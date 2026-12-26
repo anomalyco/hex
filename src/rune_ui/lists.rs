@@ -10,7 +10,9 @@ use rune::{
 };
 
 use super::Ui;
-use super::controls::{ButtonKind, DESCRIPTION, METRICS, Paint, PushSize, pulsing_dot, status_dot};
+use super::controls::{
+    self, ButtonKind, DESCRIPTION, METRICS, Paint, PushSize, pulsing_dot, status_dot,
+};
 use crate::desktop::i18n::tr;
 
 /// A [`list_row`]'s text inset.
@@ -748,6 +750,13 @@ pub(super) fn row_button(
     kind: ButtonKind,
     press: impl Fn(&mut Ui, &mut rune::Tx) + 'static,
 ) -> El {
+    if p.rows_v2 && p.k.dark && kind == ButtonKind::Primary {
+        let button =
+            controls::dark_primary_button(p, key, label, 24.0, 9.0, p.k.radius.sm, true, press);
+        #[cfg(hex_live_knobs)]
+        let button = p.action(button, true);
+        return button;
+    }
     let variant = match kind {
         ButtonKind::Primary => rune_kit::ButtonVariant::Contrast,
         ButtonKind::Secondary => rune_kit::ButtonVariant::Neutral,

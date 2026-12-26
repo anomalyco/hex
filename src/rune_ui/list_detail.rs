@@ -100,7 +100,7 @@ pub(super) fn body(p: Paint, key: &str, list: El, detail: El) -> El {
         .min_h(0.0)
         .pl(inset)
         .pr(edge)
-        .pt(tune!(p, title_gap, TITLE_GAP))
+        .pt(tune!(p, title_gap, super::controls::title_gap(p)))
         .clip_soft(0.0)
         .child(detail);
     let split = match mode {
@@ -194,7 +194,7 @@ pub(super) fn list_column_with_rail(
             col()
                 .key("search-row")
                 .px(edge)
-                .pt(tune!(p, title_gap, TITLE_GAP))
+                .pt(tune!(p, title_gap, super::controls::title_gap(p)))
                 .child(search),
         )
         .children(rail.map(|rail| {
@@ -595,9 +595,9 @@ pub(super) fn settings_body(p: Paint, key: &str, content: El) -> El {
 
 /// Cap each pane's top fade at the gap so the first row stays clear of it.
 pub(super) fn pane_scroll(p: Paint, key: &str, content: El, (top, bottom): (f32, f32)) -> El {
-    let gap = tune!(p, title_gap, TITLE_GAP);
+    let gap = tune!(p, title_gap, super::controls::title_gap(p));
     let fade = gap.min(top);
-    faded_body(p.k, key, content.mt(gap - fade), (fade, bottom))
+    faded_body(p.k, key, content.mt(gap - fade), (fade, bottom)).w_full()
 }
 
 /// A [`scroll_body`] with its own top and bottom fades, and a scroll bar to

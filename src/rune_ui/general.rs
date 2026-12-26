@@ -1429,8 +1429,8 @@ pub(super) fn keys_button(ui: &Ui, p: Paint, target: ShortcutTarget) -> El {
                 }
                 None => row()
                     .key("off")
-                    .h(s::RECORDER_HEIGHT)
-                    .px(OFF_PX)
+                    .h(s::recorder_height(p))
+                    .px(if p.rows_v2 { 4.0 } else { OFF_PX })
                     .center()
                     .child(
                         text(tr("Off"))
@@ -1451,15 +1451,26 @@ pub(super) fn keys_button(ui: &Ui, p: Paint, target: ShortcutTarget) -> El {
                 .child(keys)
         }
     };
-    let mut button = row()
+    let button = row()
         .key(s::hotkey_key(target))
         .role("button")
         .label(s::face_label(face))
-        .center_y()
-        .padding(2.0)
+        .center_y();
+    let button = if p.rows_v2 {
+        button.h(26.0).px(4.0)
+    } else {
+        button.padding(2.0)
+    };
+    let mut button = button
         // A key tray ends on the control rail; "Off" has no tray, so its
         // word does, and the hover fill hangs past it.
-        .mr(if unbound { -3.0 - OFF_PX } else { -3.0 })
+        .mr(if p.rows_v2 {
+            if unbound { -8.0 } else { -4.0 }
+        } else if unbound {
+            -3.0 - OFF_PX
+        } else {
+            -3.0
+        })
         .radius(p.k.radius.md)
         // While listening, keys reach the recorder rather than pressing it again.
         .focusable(!listening)

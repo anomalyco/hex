@@ -1,6 +1,8 @@
 use super::Entry;
 use crate::desktop::i18n::tr;
-use crate::rune_ui::controls::{KEY_GAP, KeySize, METRICS, Paint, key_paint, keycap, setting_row};
+use crate::rune_ui::controls::{
+    FLAT_KEYCAP_GAP, KEY_GAP, KeySize, METRICS, Paint, flat_keycap, key_paint, keycap, setting_row,
+};
 use rune::{El, row, text};
 
 fn spoken(key: &str) -> &str {
@@ -30,7 +32,7 @@ pub(super) fn view(p: Paint, entry: &Entry) -> El {
         .center_y()
         .justify_end()
         .flex_wrap()
-        .gaps(4.0, KEY_GAP)
+        .gaps(4.0, if p.rows_v2 { FLAT_KEYCAP_GAP } else { KEY_GAP })
         .pr(2.0)
         .a11y_hidden();
     let mut description = Vec::new();
@@ -50,7 +52,11 @@ pub(super) fn view(p: Paint, entry: &Entry) -> El {
                 "Escape" | "⎋" => "Esc",
                 other => other,
             };
-            value = value.child(keycap(paint, index, tr(legend), KeySize::Small, false));
+            value = value.child(if p.rows_v2 {
+                flat_keycap(p, index, tr(legend), false)
+            } else {
+                keycap(paint, index, tr(legend), KeySize::Small, false)
+            });
             description.push(spoken(key));
         }
     }

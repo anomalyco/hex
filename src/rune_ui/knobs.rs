@@ -81,11 +81,11 @@ catalog! { v2;
         sidebar_pad: points("Sidebar padding", if v2 { sidebar_v2::EDGE } else { sidebar::SIDEBAR_PAD }, 4.0, 16.0),
         nav_h: points("Item height", if v2 { sidebar_v2::ITEM_H } else { METRICS.nav_h }, 28.0, 48.0),
         nav_pad: points("Item padding", if v2 { sidebar_v2::INSET } else { sidebar::SIDEBAR_PAD }, 2.0, 16.0),
-        nav_gap: points("Item label gap", sidebar_v2::LABEL_GAP, 2.0, 16.0),
+        nav_gap: points("Item label gap", if v2 { sidebar_v2::LABEL_GAP } else { 8.0 }, 2.0, 16.0),
         nav_radius: corner("Item radius"),
     },
     "Settings rows", "dictation-shortcut" => {
-        row_px: points("Row inset", METRICS.row_px, 4.0, 32.0),
+        row_px: points("Row inset", if v2 { super::controls::ROW_PAD } else { METRICS.row_px }, 4.0, 32.0),
         row_h: points("Minimum height", if v2 { 0.0 } else { METRICS.row_h }, 0.0, 80.0),
         described_h: points("Described minimum", if v2 { 0.0 } else { METRICS.row_h_described }, 0.0, 96.0),
         row_icon: points("Row icon size", METRICS.icon, 12.0, 20.0),
@@ -96,19 +96,23 @@ catalog! { v2;
     "Section headings", "header" => {
         heading_pad: points("Heading inset", if v2 { 0.0 } else { METRICS.row_px }, 0.0, 32.0),
         heading_font: Knob::choice("Heading type", &["Default", "UI", "UI medium", "Body medium"], 0),
-        heading_ink: Knob::choice("Heading color", &["Muted", "Base", "Faint", "Accent"], 0),
+        heading_ink: if v2 {
+            Knob::choice("Heading color", &["Base", "Muted", "Faint", "Accent"], 0)
+        } else {
+            Knob::choice("Heading color", &["Muted", "Base", "Faint", "Accent"], 0)
+        },
     },
     "Groups", if v2 { "shortcut" } else { "basics" } => {
-        section_gap: points("Gap between groups", METRICS.section_gap + if v2 { 4.0 } else { 0.0 }, 4.0, 48.0),
-        label_gap: points("Heading to group gap", if v2 { 12.0 } else { METRICS.label_gap }, 0.0, 24.0),
-        title_gap: points("Gap below view title", super::list_detail::TITLE_GAP, 0.0, 48.0),
+        section_gap: points("Gap between groups", METRICS.section_gap + if v2 { 8.0 } else { 0.0 }, 4.0, 48.0),
+        label_gap: points("Heading to group gap", if v2 { 16.0 } else { METRICS.label_gap }, 0.0, 24.0),
+        title_gap: points("Gap below view title", if v2 { 16.0 } else { super::list_detail::TITLE_GAP }, 0.0, 48.0),
         group_radius: corner("Group radius"),
         group_fill: Knob::choice("Group fill", &["Default", "Surface", "Layer 01", "Layer 02", "Background"], 0),
         divider_ink: Knob::choice("Divider color", &["Muted", "Weak", "Base", "Hidden"], 0),
-        divider: points("Divider inset", if v2 { METRICS.row_px } else { 0.0 }, 0.0, 40.0),
+        divider: points("Divider inset", if v2 { super::controls::ROW_PAD } else { 0.0 }, 0.0, 40.0),
     },
     "Search", if v2 { "sidebar-search" } else { "find-settings" } => {
-        search_h: points("Search height", if v2 { sidebar_v2::ITEM_H } else { METRICS.nav_h }, 28.0, 48.0),
+        search_h: points("Search height", if v2 { sidebar_v2::SEARCH_H } else { METRICS.nav_h }, 28.0, 48.0),
         search_gap: points("Search bottom gap", if v2 { sidebar_v2::SEARCH_GAP } else { sidebar::SIDEBAR_PAD }, 0.0, 24.0),
         search_radius: corner("Search radius"),
         search_fill: Knob::choice("Search fill", &["Default", "Surface", "Layer 01", "Layer 02", "Background"], 0),
@@ -120,14 +124,14 @@ catalog! { v2;
         window_fill: Knob::choice("Window fill", &["Default", "Surface", "Layer 01", "Layer 02", "Background"], 0),
     },
     "View container", "panel" => {
-        edge: points("Page edge", if v2 { 20.0 } else { METRICS.edge() }, 4.0, 40.0),
+        edge: points("Page edge", if v2 { 24.0 } else { METRICS.edge() }, 4.0, 40.0),
         panel_inset: points("Inner padding", 0.0, 0.0, 24.0),
         panel_fill: Knob::choice("View fill", &["Default", "Surface", "Layer 01", "Layer 02", "Background"], 0),
         panel_radius: corner("Panel radius"),
     },
     "View heading", "pane-title" => {
-        header_h: points("Header height", METRICS.header_h - if v2 { 8.0 } else { 0.0 }, 44.0, 80.0),
-        header_top: points("Header top", if v2 { 8.0 } else { 0.0 }, 0.0, 16.0),
+        header_h: points("Header height", METRICS.header_h - if v2 { 4.0 } else { 0.0 }, 44.0, 80.0),
+        header_top: points("Header top", if v2 { 2.0 } else { 0.0 }, 0.0, 16.0),
         header_gap: points("Title to switch", 16.0, 8.0, 32.0),
         view_font: title_type("View type"),
         view_ink: Knob::choice("View color", &["Base", "Muted", "Faint", "Accent"], 0),

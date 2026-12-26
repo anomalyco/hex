@@ -5,7 +5,7 @@
 use rune::{El, Tx, col, el, row, text};
 
 use super::*;
-use crate::rune_ui::controls::{CardRow, section};
+use crate::rune_ui::controls::{self, CardRow, section};
 use crate::rune_ui::lists::{STEP_BADGE, lead_mark, step_badge};
 
 /// Whether the setup is finished: everything installed and a prompt copied.
@@ -261,9 +261,9 @@ fn done_rows(ui: &Ui, p: Paint) -> Vec<CardRow> {
         );
     let prompts = col()
         .key("agent-prompts")
-        .px(METRICS.row_px)
-        .pt(12.0)
-        .pb(14.0)
+        .px(controls::row_px(p))
+        .pt(if p.rows_v2 { 16.0 } else { 12.0 })
+        .pb(if p.rows_v2 { controls::ROW_PAD } else { 14.0 })
         .gap(10.0)
         .child(bubble)
         .child(runs)
@@ -307,7 +307,7 @@ fn step(
         .child(
             text(title.to_owned())
                 .key("label")
-                .font(p.row_title())
+                .font(controls::row_title(p))
                 .color(p.text())
                 .wrap()
                 .a11y_hidden(),
@@ -315,15 +315,15 @@ fn step(
         .children(detail.map(|detail| {
             text(detail)
                 .key("description")
-                .font(p.k.ty.text_xsmall)
+                .font(controls::row_description(p))
                 .color(p.muted())
                 .wrap()
         }))
         .children(body.map(|body| body.mt(4.0)));
     row()
         .key(key)
-        .px(METRICS.row_px)
-        .py(14.0)
+        .px(controls::row_px(p))
+        .py(if p.rows_v2 { controls::ROW_PAD } else { 14.0 })
         .gap(12.0)
         .center_y()
         .label(title)

@@ -74,6 +74,17 @@ const KEY_DOWN: Spring = Spring::new(0.08, 0.0);
 const KEY_UP: Spring = Spring::new(0.18, 0.0);
 /// Between the keycaps of a chord.
 pub(in crate::rune_ui) const KEY_GAP: f32 = 3.0;
+/// Labs › New settings window's flat keycaps: 18 pt squares.
+pub(in crate::rune_ui) const FLAT_KEYCAP_HEIGHT: f32 = 18.0;
+/// Between the flat keycaps of a chord.
+pub(in crate::rune_ui) const FLAT_KEYCAP_GAP: f32 = 3.0;
+const FLAT_KEYCAP_SIDE: f32 = 18.0;
+const FLAT_KEYCAP_PAD: f32 = 5.0;
+const FLAT_KEYCAP_RADIUS: f32 = 4.0;
+const FLAT_KEYCAP_LEGEND: TextStyle = TextStyle::new(11.0, 530.0)
+    .lh(11.0)
+    .tracking(0.05)
+    .features("'tnum' 1, 'lnum' 1");
 /// Between a tray's edge and its keys: a `Small` tray is as tall as a
 /// button.
 pub(in crate::rune_ui) const TRAY_PADDING: f32 = 3.0;
@@ -268,4 +279,40 @@ pub(in crate::rune_ui) fn keycap(
         .pt(travel)
         .motion(if down { KEY_DOWN } else { KEY_UP })
         .child(cap)
+}
+
+/// A compact flat keycap under Labs › New settings window: a filled square
+/// (or wider pill for a multi-character legend) with no face, skirt, tray,
+/// or shadow. A held key darkens its fill and ink.
+pub(in crate::rune_ui) fn flat_keycap(p: Paint, index: usize, label: &str, down: bool) -> El {
+    let upper = label.to_uppercase();
+    let alpha = if down {
+        if p.k.dark { 0.135 } else { 0.098 }
+    } else if p.k.dark {
+        0.082
+    } else {
+        0.062
+    };
+    let key = if upper.chars().count() <= 1 {
+        row().w(FLAT_KEYCAP_SIDE).h(FLAT_KEYCAP_HEIGHT)
+    } else {
+        row()
+            .h(FLAT_KEYCAP_HEIGHT)
+            .min_w(FLAT_KEYCAP_SIDE)
+            .px(FLAT_KEYCAP_PAD)
+    };
+    key.key(format!("keycap{index}"))
+        .center()
+        .radius(FLAT_KEYCAP_RADIUS)
+        .fill(p.k.c.text_base.alpha(alpha))
+        .child(
+            text(upper)
+                .key("label")
+                .font(FLAT_KEYCAP_LEGEND)
+                .color(if down {
+                    p.k.c.text_base
+                } else {
+                    p.k.c.text_muted
+                }),
+        )
 }

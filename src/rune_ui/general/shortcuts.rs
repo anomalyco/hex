@@ -4,7 +4,6 @@
 
 use super::*;
 use crate::app_settings::HotkeyBinding;
-use controls::PushSize;
 
 /// A shortcut's row with what a shortcuts portal granted, and the note when
 /// the desktop kept it.
@@ -45,20 +44,25 @@ pub(in crate::rune_ui) fn shortcut_rows(
             let hint = tr_fill("Reset to {}", &default.keycaps().join(separator));
             let restore = move |ui: &mut Ui| s::restore_default(ui, target, default.clone());
             let reset = if p.rows_v2 {
-                rune_kit::Button::new(tr("Reset"))
-                    .variant(rune_kit::ButtonVariant::GhostMuted)
-                    .leading_with(|color| {
-                        rune::icon(&rune_theme_opencode::icons::RESET, controls::METRICS.icon)
-                            .color(color)
-                            .a11y_hidden()
-                    })
-                    .on_press(restore)
-                    .build_small_push(p.k)
-                    .h(KeySize::Small.height())
-                    .label(tr("Reset"))
-                    .description(hint.clone())
-                    .help(hint)
-                    .key(key)
+                let k = p.k;
+                rune_kit::IconButton::from_el_with(|color| {
+                    rune::icon(&rune_theme_opencode::icons::RESET, 14.0)
+                        .color(color)
+                        .a11y_hidden()
+                })
+                .variant(rune_kit::IconButtonVariant::GhostMuted)
+                .control_size(rune_kit::ControlSize::Regular)
+                .skin_with(move |mut skin| {
+                    skin.icon_hover = Some(k.c.icon_base);
+                    skin.icon_pressed = Some(k.c.icon_base);
+                    skin
+                })
+                .label(tr("Reset"))
+                .help(hint)
+                .on_press(restore)
+                .build(p.k)
+                .key(key)
+                .radius(p.k.radius.sm)
             } else {
                 quiet_button(
                     p,
@@ -69,7 +73,7 @@ pub(in crate::rune_ui) fn shortcut_rows(
                 )
             };
             control = row()
-                .gap(if p.rows_v2 { 8.0 } else { 6.0 })
+                .gap(if p.rows_v2 { 4.0 } else { 6.0 })
                 .center_y()
                 .child(reset)
                 .child(control);

@@ -193,10 +193,10 @@ impl Paint {
     }
 }
 
-/// Returns `page_edge(p)` when refined navigation is active, else the legacy
-/// `METRICS.edge()` horizontal inset.
+/// Returns `page_edge(p)` when refined navigation or rows-v2 is active, else
+/// the legacy `METRICS.edge()` horizontal inset.
 pub(in crate::rune_ui) fn page_or_hang(p: Paint) -> f32 {
-    if p.refined {
+    if p.refined || p.rows_v2 {
         super::page_edge(p)
     } else {
         super::METRICS.edge()

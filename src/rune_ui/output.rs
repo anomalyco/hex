@@ -10,9 +10,9 @@ use rune::{El, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, TextInput};
 
 use super::controls::{
-    ButtonKind, CardRow, Choice, DESCRIPTION, METRICS, Paint, PushSize, button, card, card_surface,
-    folding, nested, note, page, section, section_with, select_sized, setting_row, status_dot,
-    toggle_row,
+    self, ButtonKind, CardRow, Choice, DESCRIPTION, METRICS, Paint, PushSize, button, card,
+    card_surface, folding, note, page, section, section_with, select_sized, setting_row,
+    status_dot, toggle_row,
 };
 use super::icons::MIC;
 use super::lists::{STEP_BADGE, Tone, lead_mark, tone_tag};
@@ -266,7 +266,7 @@ fn agent_card(ui: &Ui, p: Paint, reduced: bool) -> El {
     card_surface(p, "agent-card").child(
         row()
             .key("agent")
-            .px(METRICS.row_px)
+            .px(controls::row_px(p))
             .py(12.0)
             .gaps(8.0, 12.0)
             .center_y()
@@ -338,7 +338,7 @@ fn trust_card(ui: &Ui, p: Paint) -> Option<El> {
         card_surface(p, "trust-card").child(
             row()
                 .key("trust")
-                .px(METRICS.row_px)
+                .px(controls::row_px(p))
                 .py(12.0)
                 .center_y()
                 .child(lead_mark(status_dot(p.warning())))
@@ -561,7 +561,7 @@ fn try_row(ui: &Ui, p: Paint, mode: &DictationMode) -> El {
                 .child(
                     text(tr("Try"))
                         .key("label")
-                        .font(p.row_title())
+                        .font(controls::row_title(p))
                         .color(p.muted()),
                 )
                 .child(col().grow(1.0).shrink().min_w(0.0).child(input)),
@@ -578,7 +578,7 @@ fn try_row(ui: &Ui, p: Paint, mode: &DictationMode) -> El {
         );
     let mut preview = col()
         .key("preview")
-        .px(METRICS.row_px)
+        .px(controls::row_px(p))
         .py(12.0)
         .gap(8.0)
         .child(pair);
@@ -627,7 +627,7 @@ fn fix_row(ui: &Ui, p: Paint, trial: &str) -> El {
     });
     row()
         .key("try-fixes")
-        .px(METRICS.row_px)
+        .px(controls::row_px(p))
         .pb(10.0)
         .gap(4.0)
         .center_y()
@@ -651,7 +651,10 @@ fn some_apps(ui: &Ui, p: Paint, modes: &[DictationMode]) -> El {
                 .filter(|_| open)
                 .enumerate()
                 .map(|(step, item)| {
-                    nested(step_row(p, &format!("rule{index}-step{step}"), step, item))
+                    controls::nested_row(
+                        p,
+                        step_row(p, &format!("rule{index}-step{step}"), step, item),
+                    )
                 }),
         ));
     }
@@ -700,9 +703,13 @@ fn app_row(ui: &Ui, p: Paint, index: usize, mode: &DictationMode, steps: &[Step]
         .label(title.clone())
         .focusable(true)
         .focus_ring(2.0, -2.0, c.border_focus)
-        .min_h(METRICS.row_h_described)
-        .px(METRICS.row_px)
-        .py(8.0)
+        .min_h(if p.rows_v2 {
+            0.0
+        } else {
+            METRICS.row_h_described
+        })
+        .px(controls::row_px(p))
+        .py(if p.rows_v2 { 16.0 } else { 8.0 })
         .center_y()
         .radius(p.k.radius.lg)
         .hover(c.hover)
@@ -724,14 +731,18 @@ fn app_row(ui: &Ui, p: Paint, index: usize, mode: &DictationMode, steps: &[Step]
                 .child(
                     text(title)
                         .key("title")
-                        .font(p.k.ty.ui)
+                        .font(controls::row_title(p))
                         .color(p.text())
                         .truncate(),
                 )
                 .child(
                     text(summary)
                         .key("summary")
-                        .font(DESCRIPTION)
+                        .font(if p.rows_v2 {
+                            controls::row_description(p)
+                        } else {
+                            DESCRIPTION
+                        })
                         .color(p.muted())
                         .truncate(),
                 ),
