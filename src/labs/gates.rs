@@ -91,6 +91,13 @@ pub fn meeting_tags() -> bool {
     feature_on(Feature::MeetingTags)
 }
 
+/// Labs › Wait longer for summaries: a finished meeting's notes get five
+/// minutes in all, with no shorter per-request limit (every OS; read as each
+/// summary starts).
+pub fn meeting_summary_long_wait() -> bool {
+    feature_on(Feature::MeetingSummaryLongWait)
+}
+
 /// Labs › Transcribe meetings again: a finished meeting's saved audio runs
 /// through the final pass again in a chosen language, keeping the old
 /// transcript (every OS; read as each run or restore starts and where the

@@ -410,6 +410,10 @@ pub struct LabsSettings {
     /// meeting, filter the Recordings list by one, and keep them in the
     /// exported Markdown's YAML frontmatter (every OS; Labs › Meeting tags).
     pub meeting_tags: bool,
+    /// A finished meeting's summary gets five minutes in all, with no shorter
+    /// per-request limit, for slower local models (every OS; Labs › Wait
+    /// longer for summaries, issue 4492).
+    pub meeting_summary_long_wait: bool,
     /// A finished meeting's saved audio can be transcribed again in another
     /// language, keeping the old transcript (every OS; Labs › Transcribe
     /// meetings again).
@@ -935,6 +939,7 @@ impl Default for LabsSettings {
             meet_app_speaker_names: false,
             meeting_lifecycle_events: false,
             meeting_tags: false,
+            meeting_summary_long_wait: false,
             meeting_retranscribe: false,
             speaker_diarization: false,
             speaker_voice_names: false,

@@ -124,6 +124,7 @@ impl Feature {
             Self::AirpodsStereo => "Keep AirPods in stereo",
             Self::MeetingLifecycleEvents => "Meeting events for other apps",
             Self::MeetingTags => "Meeting tags",
+            Self::MeetingSummaryLongWait => "Wait longer for summaries",
             Self::MeetingRetranscribe => "Transcribe meetings again",
             Self::SpeakerDiarization => "Speaker diarization",
             Self::SpeakerVoiceNames => "Name voices from call apps",
@@ -496,6 +497,9 @@ impl Feature {
             }
             Self::MeetingTags => {
                 "Tag recordings with your own labels, filter the list by tag, and keep tags in the exported Markdown"
+            }
+            Self::MeetingSummaryLongWait => {
+                "Give a finished meeting's summary up to five minutes, for slower local models"
             }
             Self::MeetingRetranscribe => {
                 "Run a finished meeting's saved audio again in another language, keeping the old transcript to restore"

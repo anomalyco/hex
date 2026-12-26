@@ -1244,6 +1244,11 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: add and remove your own tags on finished meetings, filter the Recordings list by tag, and write tags to the exported Markdown's YAML frontmatter",
     ),
     key(
+        "labs.meeting_summary_long_wait",
+        Kind::Bool,
+        "Labs: a finished meeting's title and summary may take up to five minutes in all, including the model reading the transcript, instead of one minute per request and 90 seconds in all; off keeps the shorter limits",
+    ),
+    key(
         "labs.speaker_diarization",
         Kind::Bool,
         "Labs: tell remote speakers apart by voice in any meeting or imported recording as Speaker 1, Speaker 2, and so on, using ephemeral in-memory voice embeddings that never touch disk",
