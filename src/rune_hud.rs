@@ -754,11 +754,15 @@ const EXIT_FADE: Duration = Duration::from_millis(120);
 /// Hex for the running game (#1308). The device itself waits five minutes for
 /// the next show either way, so dictations reuse one device (#1268). The
 /// painter goes once Rune's parked device would also have gone, which is this
-/// plus the five minutes Rune parks a device (`PAINTER_IDLE`, #1431); macOS
-/// keeps it.
-#[cfg(not(target_os = "windows"))]
+/// plus the five minutes Rune parks a device (`PAINTER_IDLE`, #1431). macOS
+/// also gives the panel back as the HUD hides (Rune ignores any other delay
+/// there and would keep one panel for good): a reused hidden panel can stay
+/// tied to the Space it last showed on, so the next dictation on a full-screen
+/// Space had no HUD (#2875, #4287). Each show gets a new panel on the active
+/// Space, and the re-home in `macos.rs` still covers one that opens elsewhere.
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 const GPU_IDLE: Duration = Duration::from_secs(5 * 60);
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 const GPU_IDLE: Duration = Duration::ZERO;
 
 /// How long the hidden HUD keeps its painter on Windows and Linux, and with it
@@ -792,9 +796,9 @@ pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) -> HudSender {
         .inset(0.0)
         .interactive(false)
         .options(OverlayOptions {
-            // The first press never waits on the window: macOS keeps the
-            // panel drawn at alpha zero; elsewhere only the window waits,
-            // and its GPU surface comes with the show (`release_gpu_after`).
+            // Keeps the HUD's glyph and icon masks across hides. Windows
+            // and macOS make the window and its GPU surface at each show,
+            // the first included; Linux keeps its surface for `GPU_IDLE`.
             prewarm: true,
             #[cfg(not(target_os = "macos"))]
             display: display(),
