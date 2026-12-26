@@ -2,11 +2,19 @@
 import Foundation
 import Security
 
-/// Versioned local policy: only the typed projection crosses the network boundary.
-/// The receiver must pin this policy's digest before admitting these drops.
+/// Versioned local policies: only the typed projection crosses the network boundary.
+/// The receiver must pin each policy's digest before admitting drops that carry it.
 nonisolated enum ResearchDrop {
+    /// Every upload the user previewed and approved: real-typing drops, and practice drills
+    /// while auto-send is off.
     static let policy = "hex-keyboard-zero-prose/v1\nclosed-keyboard-contract;no-media;no-words;preview-required\n"
     static var policyHash: String { ResearchGeometry.sha256(Data(policy.utf8)) }
+    /// Practice drills sent while the user keeps typing, without a preview. Only prompt
+    /// drills qualify: the app wrote every target, so no personal text can be in them.
+    static let drillAutoPolicy = "hex-keyboard-zero-prose/v2\nclosed-keyboard-contract;no-media;no-words;drill-auto-send\n"
+    static var drillAutoPolicyHash: String { ResearchGeometry.sha256(Data(drillAutoPolicy.utf8)) }
+    /// The receiver's envelope limit (`MAX_ENVELOPE_BYTES`).
+    static let maxEnvelopeBytes = 32 * 1024
 
     struct Envelope: Encodable, Sendable {
         struct Provenance: Encodable, Sendable {
@@ -44,11 +52,14 @@ nonisolated enum ResearchDrop {
         let edgeScreen: Screen
     }
 
+    /// `autoSent` marks a practice drill sent without a preview; it is refused for anything else.
     static func encode(_ payload: KeyboardTouchPayload, split: PromptDrill.Split,
-                       participantHash: String, now: Date = Date()) throws -> Data {
+                       participantHash: String, autoSent: Bool = false, now: Date = Date()) throws -> Data {
         guard participantHash.count == 64, participantHash.allSatisfy({ "0123456789abcdef".contains($0) }) else {
             throw ResearchSieve.Failure.invalid
         }
+        // A real-typing drop is never sent without a preview.
+        guard !autoSent || payload.mode == .promptDrill else { throw ResearchSieve.Failure.invalid }
         // All payload numbers are integers and all keys/strings ASCII, so sortedKeys is RFC 8785.
         let canonical = try payload.json()
         let contentHash = ResearchGeometry.sha256(Data("crucible/drop-payload/v1\n".utf8) + canonical)
@@ -65,22 +76,50 @@ nonisolated enum ResearchDrop {
                            trainingAllowed: split == .train),
             consent: .init(mode: payload.mode == .promptDrill ? "prompt-drill" : "per-drop-previewed",
                            scope: split == .train ? ["train"] : ["eval", "arena"]),
-            edgeScreen: .init(policyHash: policyHash, scannedBytes: canonical.count)
+            edgeScreen: .init(policyHash: autoSent ? drillAutoPolicyHash : policyHash, scannedBytes: canonical.count)
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let compact = try encoder.encode(envelope)
-        guard compact.count <= 32 * 1024 else { throw ResearchSieve.Failure.tooLarge }
+        guard compact.count <= maxEnvelopeBytes else { throw ResearchSieve.Failure.tooLarge }
+        // Nobody reads an auto-sent drill, so it goes compact and fits more words per request.
+        if autoSent { return compact }
         encoder.outputFormatting.insert(.prettyPrinted)
         let pretty = try encoder.encode(envelope)
         // Small drops are easier to inspect line by line; the preview always shows the
         // same bytes as the request, including this whitespace choice.
-        return pretty.count <= 32 * 1024 ? pretty : compact
+        return pretty.count <= maxEnvelopeBytes ? pretty : compact
     }
 }
 
 nonisolated enum ResearchKeychain {
     enum Failure: Error { case unavailable }
+    private struct Receiver: Codable {
+        let endpoint: String
+        let token: String
+        /// The label the user confirmed with the receiver; absent for older or manual setups.
+        var label: String?
+    }
+    static func saveReceiver(_ config: ResearchSetupLink.Config) throws {
+        let receiver = Receiver(endpoint: config.endpoint.absoluteString, token: config.token, label: config.label)
+        let data = try JSONEncoder().encode(receiver)
+        // One atomic Keychain item: a failed save cannot pair a new host with an old token.
+        try save(String(decoding: data, as: UTF8.self), account: "receiver")
+    }
+    static func loadReceiver() throws -> (endpoint: String, token: String, label: String?)? {
+        if let value = try load("receiver") {
+            let receiver = try JSONDecoder().decode(Receiver.self, from: Data(value.utf8))
+            return (receiver.endpoint, receiver.token, receiver.label)
+        }
+        // Preserve receivers configured before setup links were added.
+        guard let endpoint = try load("endpoint"), let token = try load("bearer") else { return nil }
+        return (endpoint, token, nil)
+    }
+    /// Where uploads go, for status rows. Never includes the token.
+    static func receiverStatus() -> ResearchFlow.Receiver? {
+        guard let saved = try? loadReceiver() else { return nil }
+        return ResearchFlow.Receiver(endpoint: saved.endpoint, label: saved.label)
+    }
     static func load(_ account: String) throws -> String? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -120,24 +159,35 @@ nonisolated enum ResearchKeychain {
 
 nonisolated final class ResearchTransport: NSObject, URLSessionTaskDelegate, Sendable {
     enum Failure: Error, LocalizedError {
-        case configuration, refused(Int)
+        /// `reason` is the receiver's own word for it (`{"error": "unpinned_policy_hash"}`).
+        case configuration, refused(Int, reason: String? = nil)
+        /// A refusal that would repeat on every retry: a bad token, an unpinned policy, a
+        /// malformed or oversized drop. Timeouts, rate limits and server errors are worth retrying.
+        var isFinal: Bool {
+            switch self {
+            case .configuration: true
+            case .refused(let status, _): (400..<500).contains(status) && status != 408 && status != 429
+            }
+        }
         var errorDescription: String? {
             switch self {
             case .configuration: "Save an HTTPS drop endpoint and a write-only token."
-            case .refused(let status): "Crucible refused the drop (HTTP \(status)). Check the token and pinned policy, or export the JSON."
+            case .refused(let status, let reason):
+                "Crucible refused the drop (HTTP \(status)\(reason.map { " · \($0)" } ?? "")). Check the token and pinned policy, or export the JSON."
             }
         }
     }
     static func endpoint(_ value: String) throws -> URL {
         guard let parts = URLComponents(string: value), parts.scheme == "https",
-              parts.host != nil, parts.user == nil, parts.password == nil,
+              let host = parts.host, !host.isEmpty, parts.user == nil, parts.password == nil,
               parts.query == nil, parts.fragment == nil,
-              parts.path == "/v1/drops/keyboard.touch", let url = parts.url else { throw Failure.configuration }
+              parts.percentEncodedPath == "/v1/drops/keyboard.touch", let url = parts.url else { throw Failure.configuration }
         return url
     }
     func send(_ bytes: Data) async throws {
-        guard let endpoint = try ResearchKeychain.load("endpoint"),
-              let token = try ResearchKeychain.load("bearer"), !token.isEmpty,
+        guard let receiver = try ResearchKeychain.loadReceiver() else { throw Failure.configuration }
+        let endpoint = receiver.endpoint, token = receiver.token
+        guard !token.isEmpty,
               !token.contains("\r"), !token.contains("\n") else { throw Failure.configuration }
         var request = URLRequest(url: try Self.endpoint(endpoint))
         request.httpMethod = "POST"
@@ -150,10 +200,21 @@ nonisolated final class ResearchTransport: NSObject, URLSessionTaskDelegate, Sen
         configuration.urlCache = nil
         let session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
-        let (_, response) = try await session.data(for: request)
+        let (body, response) = try await session.data(for: request)
         guard let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode) else {
-            throw Failure.refused((response as? HTTPURLResponse)?.statusCode ?? 0)
+            throw Failure.refused((response as? HTTPURLResponse)?.statusCode ?? 0, reason: Self.reason(body))
         }
+    }
+
+    /// The receiver's `{"error": "..."}`, cut to at most 256 printable ASCII characters so
+    /// a hostile or broken body can't put anything else on screen. Nil when there isn't one.
+    static func reason(_ body: Data) -> String? {
+        guard body.count <= 4096,
+              let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+              let error = object["error"] as? String else { return nil }
+        let printable = String(String.UnicodeScalarView(error.unicodeScalars.filter { (0x20...0x7E).contains($0.value) }))
+        let trimmed = String(printable.trimmingCharacters(in: .whitespaces).prefix(256))
+        return trimmed.isEmpty ? nil : trimmed
     }
     /// Never forward credentials or a previewed payload to a redirected destination.
     func urlSession(_ session: URLSession, task: URLSessionTask,

@@ -49,6 +49,16 @@
 				<string>hex-research-dictation</string>
 			</array>
 		</dict>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>anomaly.hex.mobile.research.setup</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>hexresearch</string>
+			</array>
+		</dict>
 	</array>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
