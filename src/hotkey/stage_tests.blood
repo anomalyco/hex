@@ -182,6 +182,9 @@ test "auto_submit enables OpenCode Rune by default, encodes/decodes cleanly, and
     let empty: Vec<str> = []
     assert auto_submit_matches(AUTO_SUBMIT_DEFAULT_MASK, empty.view_of(), "anomaly.opencode-rune")
     assert auto_submit_matches(AUTO_SUBMIT_DEFAULT_MASK, empty.view_of(), "com.kitlangton.opencode-rune")
+    assert auto_submit_matches(AUTO_SUBMIT_DEFAULT_MASK, empty.view_of(), "ai.opencode.desktop")
+    assert auto_submit_matches(AUTO_SUBMIT_DEFAULT_MASK, empty.view_of(), "ai.opencode.desktop.dev")
+    assert auto_submit_bundle_bit("AI.OpenCode.Desktop.Dev") == AUTO_APP_OPENCODE_RUNE
     assert !auto_submit_matches(AUTO_SUBMIT_DEFAULT_MASK, empty.view_of(), "com.apple.Safari")
     assert auto_submit_matches(AUTO_SUBMIT_DEFAULT_MASK, empty.view_of(), "opencode.exe")
     assert auto_submit_matches(AUTO_SUBMIT_DEFAULT_MASK, empty.view_of(), "OpenCode-Desktop.EXE")

@@ -257,7 +257,8 @@ test "HotkeyMatcher supports bare Fn in Tap, HoldOrDoubleTap, and DoubleTap with
     assert am.step(.ModifiersChanged { mask: 0, t_ns: 1280 * ms }, true) is .None
     assert am.step(.ModifiersChanged { mask: MOD_FN, t_ns: 2000 * ms }, true) == .Stop { swallow: false }
 
-    // Wake filter: idle bare Fn watches MOD_FN; wake_all stays true while held and after 1st tap.
+    // Wake filter: idle bare Fn watches MOD_FN; wake_all is true while held and drops back to
+    // false after the 1st tap releases, keeping bare_mod_spec armed so the 2nd tap wakes the loop.
     let fn_2x = HotkeyBinding { fn_key: true, mode: .DoubleTap }
     let ls = LiveSettings {
         binding: fn_2x,
@@ -270,12 +271,125 @@ test "HotkeyMatcher supports bare Fn in Tap, HoldOrDoubleTap, and DoubleTap with
     }
     let cap_off = CaptureSettings { enabled: false }
     let fn_bit = MOD_FN.to_u64()
+    let fn_spec = fn_bit | (fn_bit << 16)
     let wf0 = compute_hotkey_wake_filter(ls, false, false, false, cap_off)
-    assert !wf0.wake_all && wf0.bare_mod_spec == (fn_bit | (fn_bit << 16))
+    assert !wf0.wake_all && wf0.bare_mod_spec == fn_spec
     let _ = ls.matcher.step(.ModifiersChanged { mask: MOD_FN, t_ns: 100 * ms }, false)
     assert compute_hotkey_wake_filter(ls, false, false, false, cap_off).wake_all
     let _ = ls.matcher.step(.ModifiersChanged { mask: 0, t_ns: 160 * ms }, false)
-    assert compute_hotkey_wake_filter(ls, false, false, false, cap_off).wake_all
+    let wf1 = compute_hotkey_wake_filter(ls, false, false, false, cap_off)
+    assert ls.matcher.press_ns == 0 && !wf1.wake_all && wf1.bare_mod_spec == fn_spec
+}
+
+priv fn mk_wake_test_ls(b: HotkeyBinding) -> LiveSettings {
+    LiveSettings {
+        binding: b,
+        matcher: HotkeyMatcher.new(b),
+        recorder: HotkeyRecorder.new(),
+        user_streaming: false,
+        model_path: "",
+        model_label: "",
+        home_dir: "",
+    }
+}
+
+test "HotkeyMatcher clears press_ns on release/cancel so wake_all returns to false when idle" {
+    let ms = NS_PER_MS
+    let cap_off = CaptureSettings { enabled: false }
+    let ropt_bit = MOD_R_OPT.to_u64()
+    let ropt_spec = ropt_bit | (ropt_bit << 16)
+
+    // 1. Bare-modifier Hold: idle -> held -> released.
+    let ls_h = mk_wake_test_ls(HotkeyBinding { opt: .Right, mode: .Hold })
+    assert !compute_hotkey_wake_filter(ls_h, false, false, false, cap_off).wake_all
+    assert ls_h.matcher.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: 100 * ms }, false) is .Start
+    assert compute_hotkey_wake_filter(ls_h, false, false, false, cap_off).wake_all
+    assert ls_h.matcher.step(.ModifiersChanged { mask: 0, t_ns: 500 * ms }, true) is .Stop
+    let wf_h = compute_hotkey_wake_filter(ls_h, false, false, false, cap_off)
+    assert ls_h.matcher.press_ns == 0 && !wf_h.wake_all && wf_h.bare_mod_spec == ropt_spec
+
+    // 2. Bare-modifier Tap: start tap -> active (toggled_on) -> stop tap -> idle.
+    let ls_t = mk_wake_test_ls(HotkeyBinding { opt: .Right, mode: .Tap })
+    assert !compute_hotkey_wake_filter(ls_t, false, false, false, cap_off).wake_all
+    assert ls_t.matcher.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: 100 * ms }, false) is .None
+    assert compute_hotkey_wake_filter(ls_t, false, false, false, cap_off).wake_all
+    assert ls_t.matcher.step(.ModifiersChanged { mask: 0, t_ns: 160 * ms }, false) is .Start
+    assert ls_t.matcher.press_ns == 0 && compute_hotkey_wake_filter(ls_t, true, false, false, cap_off).wake_all
+    assert ls_t.matcher.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: 600 * ms }, true) is .None
+    assert ls_t.matcher.step(.ModifiersChanged { mask: 0, t_ns: 660 * ms }, true) is .Stop
+    let wf_t = compute_hotkey_wake_filter(ls_t, false, false, false, cap_off)
+    assert ls_t.matcher.press_ns == 0 && !wf_t.wake_all && wf_t.bare_mod_spec == ropt_spec
+
+    // 3. Bare-modifier HoldOrDoubleTap: short tap -> idle (armed), then double-tap lock -> stop -> idle.
+    let ls_a = mk_wake_test_ls(HotkeyBinding { opt: .Right, mode: .HoldOrDoubleTap })
+    assert ls_a.matcher.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: 100 * ms }, false) is .Start
+    assert compute_hotkey_wake_filter(ls_a, false, false, false, cap_off).wake_all
+    assert ls_a.matcher.step(.ModifiersChanged { mask: 0, t_ns: 180 * ms }, true) is .Cancel
+    let wf_a1 = compute_hotkey_wake_filter(ls_a, false, false, false, cap_off)
+    assert ls_a.matcher.press_ns == 0 && !wf_a1.wake_all && wf_a1.bare_mod_spec == ropt_spec
+    assert ls_a.matcher.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: 300 * ms }, false) is .Start
+    assert ls_a.matcher.locked_hands_free
+    assert ls_a.matcher.step(.ModifiersChanged { mask: 0, t_ns: 360 * ms }, true) is .None
+    assert ls_a.matcher.press_ns == 0
+    assert ls_a.matcher.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: 900 * ms }, true) is .Stop
+    assert ls_a.matcher.step(.ModifiersChanged { mask: 0, t_ns: 960 * ms }, false) is .None
+    let wf_a2 = compute_hotkey_wake_filter(ls_a, false, false, false, cap_off)
+    assert ls_a.matcher.press_ns == 0 && !wf_a2.wake_all && wf_a2.bare_mod_spec == ropt_spec
+
+    // 4. Bare-modifier DoubleTap: single tap -> idle (armed), 2nd tap locks -> stop -> idle.
+    let ls_d = mk_wake_test_ls(HotkeyBinding { opt: .Right, mode: .DoubleTap })
+    assert ls_d.matcher.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: 100 * ms }, false) is .None
+    assert compute_hotkey_wake_filter(ls_d, false, false, false, cap_off).wake_all
+    assert ls_d.matcher.step(.ModifiersChanged { mask: 0, t_ns: 160 * ms }, false) is .None
+    let wf_d1 = compute_hotkey_wake_filter(ls_d, false, false, false, cap_off)
+    assert ls_d.matcher.press_ns == 0 && !wf_d1.wake_all && wf_d1.bare_mod_spec == ropt_spec
+    assert ls_d.matcher.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: 280 * ms }, false) is .None
+    assert ls_d.matcher.step(.ModifiersChanged { mask: 0, t_ns: 340 * ms }, false) is .Start
+    assert ls_d.matcher.locked_hands_free && ls_d.matcher.press_ns == 0
+    assert ls_d.matcher.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: 900 * ms }, true) is .Stop
+    assert ls_d.matcher.step(.ModifiersChanged { mask: 0, t_ns: 960 * ms }, false) is .None
+    let wf_d2 = compute_hotkey_wake_filter(ls_d, false, false, false, cap_off)
+    assert ls_d.matcher.press_ns == 0 && !wf_d2.wake_all && wf_d2.bare_mod_spec == ropt_spec
+
+    // 5. Cancel paths: stray key chord, Escape on mature hold, cancel_active, and clear_lock.
+    let ls_c = mk_wake_test_ls(HotkeyBinding { opt: .Right, mode: .Hold })
+    assert ls_c.matcher.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: 100 * ms }, false) is .Start
+    assert ls_c.matcher.step(.KeyDown { code: 8u16, mask: MOD_R_OPT, is_repeat: false, t_ns: 140 * ms }, true) is .Cancel
+    assert ls_c.matcher.step(.ModifiersChanged { mask: 0, t_ns: 200 * ms }, false) is .None
+    assert ls_c.matcher.press_ns == 0 && !compute_hotkey_wake_filter(ls_c, false, false, false, cap_off).wake_all
+
+    assert ls_c.matcher.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: 500 * ms }, false) is .Start
+    assert ls_c.matcher.step(.KeyDown { code: KEY_ESCAPE, mask: MOD_R_OPT, is_repeat: false, t_ns: 900 * ms }, true) is .Cancel
+    assert ls_c.matcher.press_ns == 0
+    assert ls_c.matcher.step(.ModifiersChanged { mask: 0, t_ns: 950 * ms }, false) is .None
+    assert ls_c.matcher.press_ns == 0 && !compute_hotkey_wake_filter(ls_c, false, false, false, cap_off).wake_all
+
+    assert ls_c.matcher.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: 1200 * ms }, false) is .Start
+    ls_c.matcher.clear_lock()
+    ls_c.matcher.chord_held = false
+    assert ls_c.matcher.press_ns == 0 && !compute_hotkey_wake_filter(ls_c, false, false, false, cap_off).wake_all
+
+    // 6. Key-chord (Ctrl+Space, code 49): KeyUp, modifier-release, and cancel_active keep mod_keys armed.
+    let space: u16 = 49
+    let space_bit = 1u64 << 49
+    let ls_k = mk_wake_test_ls(HotkeyBinding { ctrl: .Any, key_code: .Some(space), mode: .HoldOrDoubleTap })
+    let wf_k0 = compute_hotkey_wake_filter(ls_k, false, false, false, cap_off)
+    assert !wf_k0.wake_all && (wf_k0.mod_keys_lo & space_bit) != 0
+    assert ls_k.matcher.step(.KeyDown { code: space, mask: MOD_L_CTRL, is_repeat: false, t_ns: 100 * ms }, false) is .Start
+    assert compute_hotkey_wake_filter(ls_k, false, false, false, cap_off).wake_all
+    assert ls_k.matcher.step(.KeyUp { code: space, mask: MOD_L_CTRL, t_ns: 160 * ms }, true) is .Cancel
+    let wf_k1 = compute_hotkey_wake_filter(ls_k, false, false, false, cap_off)
+    assert ls_k.matcher.press_ns == 0 && !wf_k1.wake_all && (wf_k1.mod_keys_lo & space_bit) != 0
+
+    assert ls_k.matcher.step(.KeyDown { code: space, mask: MOD_L_CTRL, is_repeat: false, t_ns: 1000 * ms }, false) is .Start
+    assert ls_k.matcher.step(.ModifiersChanged { mask: 0, t_ns: 1400 * ms }, true) is .Stop
+    let wf_k2 = compute_hotkey_wake_filter(ls_k, false, false, false, cap_off)
+    assert ls_k.matcher.press_ns == 0 && !wf_k2.wake_all && (wf_k2.mod_keys_lo & space_bit) != 0
+
+    assert ls_k.matcher.step(.KeyDown { code: space, mask: MOD_L_CTRL, is_repeat: false, t_ns: 2000 * ms }, false) is .Start
+    ls_k.matcher.cancel_active(MOD_L_CTRL)
+    let wf_k3 = compute_hotkey_wake_filter(ls_k, false, false, false, cap_off)
+    assert ls_k.matcher.press_ns == 0 && !wf_k3.wake_all && (wf_k3.mod_keys_lo & space_bit) != 0
 }
 
 test "KEY_GLOBE (179) is ignored for bare Fn and recorder, but still dirties bare Option" {
