@@ -45,8 +45,10 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(5);
 /// A request can wait for the user to approve a desktop dialog.
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(60);
 /// BindShortcuts waits as long as the desktop's approval dialog may
-/// reasonably stay open. Giving up closes Hex's session, and KDE then keeps
-/// every shortcut with no key and never asks again (#898).
+/// reasonably stay open while its caller answers [`Wait::Bounded`]; the
+/// listener answers [`Wait::Unbounded`] once it serves `hex` commands, so it
+/// never gives up on an open dialog (#4568). Giving up closes Hex's session,
+/// and KDE then keeps every shortcut with no key and never asks again (#898).
 const APPROVAL_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 /// How often a pending request checks for cancellation.
 const STOP_POLL: Duration = Duration::from_millis(50);
@@ -164,6 +166,63 @@ impl std::error::Error for BackendFailure {}
 /// Whether `error` is the portal's backend failing, not a refusal.
 pub(crate) fn is_backend_failure(error: &color_eyre::eyre::Report) -> bool {
     error.downcast_ref::<BackendFailure>().is_some()
+}
+
+/// How a pending request keeps waiting, as its `waiting` callback says on
+/// every poll.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Wait {
+    /// Until the request's timeout.
+    Bounded,
+    /// For as long as the desktop takes: a listener serving `hex` commands
+    /// while the approval dialog stays open never gives up on it, since
+    /// giving up would stop that listener and, on KDE, leave the shortcuts
+    /// with no key (#898, #4568).
+    Unbounded,
+    /// Stop now.
+    Stop,
+}
+
+/// How a request's wait ended.
+#[derive(Debug)]
+enum Waited {
+    Answered(u32, Results),
+    Canceled,
+    Unanswered,
+    Disconnected,
+}
+
+/// Waits for the Response to the request at `path`, keeping the session
+/// signals that arrive meanwhile in `pending`. `waiting` runs every
+/// [`STOP_POLL`]; the wait gives up after `timeout` only while it answers
+/// [`Wait::Bounded`].
+fn wait_for_response(
+    signals: &Receiver<Signal>,
+    pending: &mut VecDeque<(String, Event)>,
+    path: &str,
+    stop: &AtomicBool,
+    timeout: Duration,
+    waiting: &mut dyn FnMut() -> Wait,
+) -> Waited {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match signals.recv_timeout(STOP_POLL) {
+            Ok(Signal::Response(answered, code, results)) if answered == path => {
+                return Waited::Answered(code, results);
+            }
+            Ok(Signal::Session(session, event)) => pending.push_back((session, event)),
+            Ok(Signal::Response(..)) | Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return Waited::Disconnected,
+        }
+        if stop.load(Ordering::Acquire) {
+            return Waited::Canceled;
+        }
+        match waiting() {
+            Wait::Stop => return Waited::Canceled,
+            Wait::Bounded if Instant::now() >= deadline => return Waited::Unanswered,
+            Wait::Bounded | Wait::Unbounded => {}
+        }
+    }
 }
 
 /// A private session-bus connection registered with the portal as Hex.
@@ -373,16 +432,19 @@ impl PortalBus {
     where
         B: serde::Serialize + zbus::Type,
     {
-        self.request_within(method, body, stop, RESPONSE_TIMEOUT)
+        self.request_within(method, body, stop, RESPONSE_TIMEOUT, &mut || Wait::Bounded)
     }
 
-    /// [`Self::request`], waiting up to `timeout` for the answer.
+    /// [`Self::request`], waiting for the answer as [`wait_for_response`]
+    /// does. A request Hex stops waiting for is closed, asking the desktop to
+    /// end its dialog (#4568).
     fn request_within<B>(
         &mut self,
         method: &str,
         body: impl FnOnce(&str) -> B,
         stop: &AtomicBool,
         timeout: Duration,
+        waiting: &mut dyn FnMut() -> Wait,
     ) -> Result<Results>
     where
         B: serde::Serialize + zbus::Type,
@@ -397,30 +459,40 @@ impl PortalBus {
                 "the {interface} portal refused {method}: {error}"
             ))));
         }
-        let deadline = Instant::now() + timeout;
-        loop {
-            match self.signals.recv_timeout(STOP_POLL) {
-                Ok(Signal::Response(answered, code, results)) if answered == path => {
-                    return match code {
-                        0 => Ok(results),
-                        1 => Err(eyre!("the {interface} request {method} was dismissed")),
-                        _ => Err(color_eyre::eyre::Report::new(BackendFailure(format!(
-                            "the {interface} portal could not complete {method}"
-                        )))),
-                    };
-                }
-                Ok(Signal::Session(session, event)) => self.pending.push_back((session, event)),
-                Ok(Signal::Response(..)) | Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => {
-                    return Err(eyre!("the portal connection closed"));
-                }
+        let waited = wait_for_response(
+            &self.signals,
+            &mut self.pending,
+            &path,
+            stop,
+            timeout,
+            waiting,
+        );
+        match waited {
+            Waited::Answered(0, results) => Ok(results),
+            Waited::Answered(1, _) => Err(eyre!("the {interface} request {method} was dismissed")),
+            Waited::Answered(..) => Err(color_eyre::eyre::Report::new(BackendFailure(format!(
+                "the {interface} portal could not complete {method}"
+            )))),
+            Waited::Disconnected => Err(eyre!("the portal connection closed")),
+            Waited::Canceled => {
+                self.close_request(&path);
+                Err(eyre!("the {interface} request {method} was canceled"))
             }
-            if stop.load(Ordering::Acquire) {
-                return Err(eyre!("the {interface} request {method} was canceled"));
+            Waited::Unanswered => {
+                self.close_request(&path);
+                Err(eyre!("the {interface} portal did not answer {method}"))
             }
-            if Instant::now() >= deadline {
-                return Err(eyre!("the {interface} portal did not answer {method}"));
+        }
+    }
+
+    /// Ends a request Hex no longer waits for, with any dialog it opened.
+    fn close_request(&self, path: &str) {
+        match self.call::<_, ()>(path, REQUEST, "Close", &()) {
+            Ok(()) => {}
+            Err(error) if unknown(&error) => {
+                tracing::debug!(%error, "the portal request was already closed");
             }
+            Err(error) => tracing::debug!(%error, "could not close a portal request"),
         }
     }
 
@@ -879,14 +951,17 @@ impl Portal {
 
     /// Binds Hex's shortcuts and returns the trigger the desktop describes
     /// for each one it bound, by id.
+    /// `waiting` runs every few milliseconds while the desktop's approval
+    /// dialog is open and says how to keep waiting ([`Wait`]).
     pub(crate) fn bind(
         &mut self,
         shortcuts: &[Shortcut],
         stop: &AtomicBool,
+        waiting: &mut dyn FnMut() -> Wait,
     ) -> Result<HashMap<String, Option<String>>> {
         let session = self.bus.create_session(stop)?;
         self.session = Some(session.clone());
-        let bound = self.bind_session(session, shortcuts, stop);
+        let bound = self.bind_session(session, shortcuts, stop, waiting);
         if desktop_is("KDE") {
             match &bound {
                 // Approved: whatever KDE keeps now, the person chose.
@@ -919,7 +994,7 @@ impl Portal {
         }
         let stop = AtomicBool::new(false);
         let session = self.bus.create_session(&stop)?;
-        self.bind_session(session, &[], &stop)?;
+        self.bind_session(session, &[], &stop, &mut || Wait::Bounded)?;
         tracing::info!("cleared Hex's shortcuts from GNOME Settings");
         Ok(())
     }
@@ -1029,6 +1104,7 @@ impl Portal {
         session: OwnedObjectPath,
         shortcuts: &[Shortcut],
         stop: &AtomicBool,
+        waiting: &mut dyn FnMut() -> Wait,
     ) -> Result<HashMap<String, Option<String>>> {
         let requested = shortcuts
             .iter()
@@ -1054,6 +1130,7 @@ impl Portal {
             },
             stop,
             APPROVAL_TIMEOUT,
+            waiting,
         )?;
         let bound = results
             .get("shortcuts")
@@ -1301,6 +1378,71 @@ pub(crate) fn readable_trigger(description: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #4568: once the listener serves commands while the approval dialog
+    /// waits, the wait outlasts the timeout instead of stopping it; a
+    /// bounded wait still gives up.
+    #[test]
+    fn an_unbounded_wait_outlasts_the_timeout_and_a_bounded_one_gives_up() {
+        let (_sender, signals) = std::sync::mpsc::channel::<Signal>();
+        let stop = AtomicBool::new(false);
+        let timeout = Duration::from_millis(60);
+        let started = Instant::now();
+        let mut polls = 0;
+        let waited = wait_for_response(
+            &signals,
+            &mut VecDeque::new(),
+            "/request",
+            &stop,
+            timeout,
+            &mut || {
+                polls += 1;
+                if started.elapsed() < timeout * 4 {
+                    Wait::Unbounded
+                } else {
+                    Wait::Stop
+                }
+            },
+        );
+        assert!(matches!(waited, Waited::Canceled), "{waited:?}");
+        assert!(started.elapsed() >= timeout * 4);
+        assert!(polls > 1);
+
+        let waited = wait_for_response(
+            &signals,
+            &mut VecDeque::new(),
+            "/request",
+            &stop,
+            timeout,
+            &mut || Wait::Bounded,
+        );
+        assert!(matches!(waited, Waited::Unanswered), "{waited:?}");
+    }
+
+    #[test]
+    fn a_wait_ends_with_its_own_response_and_keeps_session_signals() {
+        let (sender, signals) = std::sync::mpsc::channel();
+        sender
+            .send(Signal::Response("/other".into(), 0, Results::new()))
+            .unwrap();
+        sender
+            .send(Signal::Session("/session".into(), Event::Closed))
+            .unwrap();
+        sender
+            .send(Signal::Response("/request".into(), 1, Results::new()))
+            .unwrap();
+        let mut pending = VecDeque::new();
+        let waited = wait_for_response(
+            &signals,
+            &mut pending,
+            "/request",
+            &AtomicBool::new(false),
+            Duration::from_secs(5),
+            &mut || Wait::Unbounded,
+        );
+        assert!(matches!(waited, Waited::Answered(1, _)), "{waited:?}");
+        assert_eq!(pending.len(), 1);
+    }
 
     /// A session the desktop already ended answers Close with UnknownMethod
     /// or UnknownObject (GNOME 46, #739); Hex counts it as closed.

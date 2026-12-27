@@ -15,7 +15,7 @@ use super::host;
 use super::{Menu, Request, Service, ShortcutTarget, Ui};
 use crate::app_settings::{AppSettings, HotkeyBinding, HotkeyKey, HotkeyModifiers, ModifierSide};
 use crate::desktop::host::{
-    DesktopAction, DesktopGrantedShortcut, DesktopShortcut, DesktopUpdateStatus,
+    DesktopAction, DesktopGrantedShortcut, DesktopShortcut, DesktopShortcuts, DesktopUpdateStatus,
 };
 use crate::desktop::i18n::{tr, tr_fill};
 use crate::dictation::ShortcutMode;
@@ -638,6 +638,9 @@ pub(super) fn listener_card(ui: &Ui, p: Paint) -> (String, El) {
     let hint = match (running, ui.settings.shortcut_mode) {
         _ if remote_hint.is_some() => remote_hint.unwrap_or_default(),
         _ if no_model => tr("Hex can't dictate until a speech model is installed").to_string(),
+        (true, _) if ui.shortcuts() == Some(&DesktopShortcuts::AwaitingApproval) => {
+            tr("Ready anywhere · Approve Hex's shortcuts in your desktop's dialog").to_string()
+        }
         _ if !ui.records_shortcuts() => {
             tr("Ready anywhere · Use your desktop's shortcuts to dictate").to_string()
         }
