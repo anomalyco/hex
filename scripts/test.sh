@@ -77,6 +77,13 @@ if hex_is_windows; then
     export MSYS2_ENV_CONV_EXCL="${MSYS2_ENV_CONV_EXCL:+$MSYS2_ENV_CONV_EXCL;}_LINK_"
     "$BLOOD" --db "$DB" test "${TEST_FILES[@]}"
   )
+elif [ "$(uname -s)" = Linux ]; then
+  (
+    # Link ggml-vulkan when installed without injecting wgpu-native into test binaries.
+    BLOOD_HEX_NO_WGPU=1
+    setup_linux_wgpu_cc test-cc
+    "$BLOOD" --db "$DB" test "${TEST_FILES[@]}"
+  )
 else
   "$BLOOD" --db "$DB" test "${TEST_FILES[@]}"
 fi
