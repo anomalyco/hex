@@ -752,7 +752,7 @@ uint64_t hex_mac_hotkey_post_chord_breaker(uint64_t mod_bits) {
 extern CGKeyCode hex_mac_undo_keycode(void);
 
 uint64_t hex_mac_send_undo(void) {
-    return post_tagged_key(hex_mac_undo_keycode(), kCGEventFlagMaskCommand, kCGAnnotatedSessionEventTap);
+    return post_tagged_key(hex_mac_undo_keycode(), kCGEventFlagMaskCommand, kCGHIDEventTap);
 }
 
 uint64_t hex_mac_hotkey_poll(uint64_t handle, uint64_t *out_words, uint64_t word_cap) {

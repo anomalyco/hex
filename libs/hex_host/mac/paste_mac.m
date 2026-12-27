@@ -562,8 +562,8 @@ static bool post_key_pair(CGEventSourceRef src, CGKeyCode kc, CGEventFlags flags
         }
         CGEventSetIntegerValueField(down, kCGEventSourceUserData, HEX_SYNTHETIC_EVENT_TAG);
         CGEventSetIntegerValueField(up, kCGEventSourceUserData, HEX_SYNTHETIC_EVENT_TAG);
-        CGEventPost(kCGAnnotatedSessionEventTap, down);
-        CGEventPost(kCGAnnotatedSessionEventTap, up);
+        CGEventPost(kCGHIDEventTap, down);
+        CGEventPost(kCGHIDEventTap, up);
     }
     if (down) CFRelease(down);
     if (up) CFRelease(up);
