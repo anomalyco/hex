@@ -154,7 +154,7 @@ pub fn HotkeyMatcher.step(mut hm: HotkeyMatcher, ev: RawKeyEvent, active_session
 priv fn step_bare_modifier(mut hm: HotkeyMatcher, ev: RawKeyEvent, active_session: bool) -> HotkeyAction {
     match ev {
         RawKeyEvent.KeyDown { code, .. } => {
-            if code == CHORD_BREAKER_KEY_CODE || !hm.chord_held { return .None }
+            if code == CHORD_BREAKER_KEY_CODE || (code == KEY_GLOBE && hm.binding.fn_key) || !hm.chord_held { return .None }
             cancel_chord_if_hold(mut hm, active_session)
         }
         RawKeyEvent.KeyUp | RawKeyEvent.PointerDown => .None

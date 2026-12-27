@@ -12,11 +12,19 @@ test "hotkey parser rejects non-ASCII at preset, mode and key boundaries" {
     assert HotkeyBinding.from_preset("custom:2x:ctrl+Key255") == .Some(HotkeyBinding { ctrl: .Any, key_code: .Some(255), mode: .DoubleTap })
 }
 
-test "bare Globe always records and reloads as Hold; a Globe chord keeps its mode" {
-    for slug in ["fn-tap", "fn-auto", "fn-2x", "custom:auto:fn"] {
-        assert HotkeyBinding.from_preset(slug) == .Some(HotkeyBinding.fn_hold())
+test "bare Globe records and reloads across all four modes; a Globe chord keeps its mode" {
+    assert HotkeyBinding.from_preset("fn") == .Some(HotkeyBinding.fn_hold())
+    assert HotkeyBinding.from_preset("fn-tap") == .Some(HotkeyBinding { fn_key: true, mode: .Tap })
+    assert HotkeyBinding.from_preset("fn-auto") == .Some(HotkeyBinding { fn_key: true, mode: .HoldOrDoubleTap })
+    assert HotkeyBinding.from_preset("fn-2x") == .Some(HotkeyBinding { fn_key: true, mode: .DoubleTap })
+    assert HotkeyBinding.from_preset("custom:tap:fn") == .Some(HotkeyBinding { fn_key: true, mode: .Tap })
+    assert HotkeyBinding.from_preset("custom:auto:fn") == .Some(HotkeyBinding { fn_key: true, mode: .HoldOrDoubleTap })
+    assert HotkeyBinding.from_preset("custom:2x:fn") == .Some(HotkeyBinding { fn_key: true, mode: .DoubleTap })
+    for m in [HotkeyMode.Hold, HotkeyMode.Tap, HotkeyMode.HoldOrDoubleTap, HotkeyMode.DoubleTap] {
+        let b = HotkeyBinding { fn_key: true, mode: m }
+        assert HotkeyBinding.from_preset(b.slug()) == .Some(b)
+        assert hotkey_from_recorded(MOD_FN, .None, m) == .Some(b)
     }
-    assert hotkey_from_recorded(MOD_FN, .None, .DoubleTap) == .Some(HotkeyBinding.fn_hold())
     assert hotkey_from_recorded(MOD_FN | MOD_L_CMD, .None, .Tap) == .Some(HotkeyBinding { cmd: .Any, fn_key: true, mode: .Tap })
 }
 

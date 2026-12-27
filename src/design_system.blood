@@ -110,6 +110,7 @@ priv const DS_TILE: f32 = 18.0
 /// Shortcut card rows: compact keycap row on top, explicit Shortcut mode row below.
 priv const DS_STAGE_H: f32 = 54.0
 priv const DS_SHORTCUT_MODE_H: f32 = 50.0
+priv const DS_SHORTCUT_SIDE_H: f32 = DS_ROW_H
 priv const DS_SHORTCUT_CARD_H: f32 = DS_STAGE_H + DS_SHORTCUT_MODE_H
 priv const DS_KEY_ROW_H: f32 = 30.0
 priv const DS_KEY_ROW_GAP: f32 = 6.0
