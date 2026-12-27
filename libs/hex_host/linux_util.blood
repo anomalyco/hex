@@ -29,6 +29,7 @@ priv shareable extern service LinuxShim {
     fn anchor_unlock() = "hex_mac_linux_anchor_unlock"
     fn anchor_get() -> u64 = "hex_mac_linux_anchor_get"
     fn anchor_set(box_id: u64) = "hex_mac_linux_anchor_set"
+    fn kde_active_window(mut app_out: [u8], mut title_out: [u8], mut meta_out: [i64]) -> u64 = "hex_mac_linux_kde_active_window"
     fn x11_active_window(mut app_out: [u8], mut title_out: [u8], mut meta_out: [i64]) -> u64 = "hex_mac_linux_x11_active_window"
     fn xtest_chord(ctrl: u64, shift: u64, keysym: u64) -> u64 = "hex_mac_linux_xtest_chord"
     fn wayland_output_index(name: [u8]) -> u64 = "hex_mac_linux_wayland_output_index"

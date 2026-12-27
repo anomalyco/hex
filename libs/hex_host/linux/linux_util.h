@@ -28,6 +28,10 @@ void     hex_mac_linux_anchor_lock(void);
 void     hex_mac_linux_anchor_unlock(void);
 uint64_t hex_mac_linux_anchor_get(void);
 void     hex_mac_linux_anchor_set(uint64_t id);
+bool     hx_linux_is_kde_desktop(const char *xdg_desktop, const char *kde_full);
+uint64_t hex_mac_linux_kde_active_window(uint8_t *app_out, uint64_t app_cap,
+                                         uint8_t *title_out, uint64_t title_cap,
+                                         int64_t *meta_out, uint64_t meta_cap);
 uint64_t hex_mac_linux_x11_active_window(uint8_t *app_out, uint64_t app_cap,
                                          uint8_t *title_out, uint64_t title_cap,
                                          int64_t *meta_out, uint64_t meta_cap);
