@@ -373,14 +373,25 @@ pub(super) fn open_configured_input(request: &OpenRequest) -> Result<Opened> {
         } else {
             None
         };
-        let mut input = AudioInput::open_device(
+        let input = AudioInput::open_device(
             device,
             name,
             on_default_handle,
             request.renegotiate_rate,
             request.voice_processing,
             request.voice_processing_fallback,
-        )?;
+        );
+        // ALSA's default may be a sound card with no microphone when it
+        // skips the sound server, so it fails before any route check.
+        #[cfg(target_os = "linux")]
+        let input = input.map_err(|error| {
+            if follows_default {
+                crate::linux::input::route::explain_default_open_failure(error)
+            } else {
+                error
+            }
+        });
+        let mut input = input?;
         #[cfg(target_os = "macos")]
         {
             input.stereo_lease = stereo_lease;
@@ -495,10 +506,14 @@ fn open_pinned_source(
         request.voice_processing,
         request.voice_processing_fallback,
     );
-    Some(input.map(|mut input| {
-        input.selection = routed(true);
-        Opened::Input(Box::new(input))
-    }))
+    Some(
+        input
+            .map(|mut input| {
+                input.selection = routed(true);
+                Opened::Input(Box::new(input))
+            })
+            .map_err(crate::linux::input::route::explain_default_open_failure),
+    )
 }
 
 /// Returns the resolved device's name when dictation's configured input
