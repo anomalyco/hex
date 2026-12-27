@@ -98,6 +98,7 @@ static void test_null_and_glass_safety(void) {
     uint8_t buf[16] = { 0 };
     CHECK(hex_mac_status_set_icon(0, (const uint8_t *)"ruby", 4) == 0);
     CHECK(hex_mac_status_set_mode(0, 1) == 0);
+    CHECK(hex_mac_status_set_visible(0, 1) == 0);
     CHECK(hex_mac_status_set_title(0, (const uint8_t *)"hi", 2) == 0);
     CHECK(hex_mac_status_set_menu(0, (const uint8_t *)"S\n", 2) == 0);
     CHECK(hex_mac_status_poll(0) == 0);
@@ -402,6 +403,7 @@ static void test_lifecycle_ring_and_app_icon(void) {
 
     // Modes 0..6 + title + menu validation.
     for (uint64_t mode = 0; mode <= 6; mode++) CHECK(hex_mac_status_set_mode(h, mode) == 1);
+    CHECK(hex_mac_status_set_visible(h, 0) == 0);
     CHECK(hex_mac_status_set_title(h, (const uint8_t *)" 01:23 ", 7) == 1);
     CHECK(wcscmp(st->last_tip, L"Blood Hex - 01:23") == 0);
     const char *menu = "H\tReady\nI\t1\t0\t1\t\t\tGo\n";

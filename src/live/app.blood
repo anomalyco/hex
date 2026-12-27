@@ -278,6 +278,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
     }
     init_blood_meeting_capsule(mut app.meetings, env_or("BLOOD_HEX_BLOOD_CAPSULE", ""))
     app.capture.last_now_ms = host_epoch_ms().to_u64()
+    drop_sweep_temp_files(dta_scratch_dir(app), app.capture.last_now_ms)
     init_blood_shot_editor(mut app.capture, env_or("BLOOD_HEX_BLOOD_SHOT_EDITOR", ""))
     load_appearance(mut app.history, status, mut db)
     labs_sync_runtime(mut app)

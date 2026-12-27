@@ -488,3 +488,121 @@ test "history drop cancel button sits in footer status strip and fires only whil
     st.drop_status = "Waiting for model… (1 queued)"
     assert history_click(mut st, cr.x + cr.w * 0.5, cr.y + cr.h * 0.5) == .CancelDropTranscribe
 }
+
+priv fn dtt_mtime_ms(path: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let st = std.sys.Fs.stat(path)?
+    if st.modified.ns > 0 { (st.modified.ns / 1_000_000).to_u64() } else { 0u64 }
+}
+
+test "drop_sweep_temp_files removes only stale drop artifacts and skips symlinks" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let td = std.r#test.TempDir.with_prefix("bh-drop-sweep-")?
+        defer std.r#test.TempDir.close_quiet(move td)
+
+        // Empty and root paths are safe no-ops.
+        drop_sweep_temp_files("", std.u64.MAX)
+        drop_sweep_temp_files("   ", std.u64.MAX)
+        drop_sweep_temp_files("/", std.u64.MAX)
+
+        let root = "${td.path()}/scratch"
+        std.sys.Fs.make_dir_all(root)?
+        let payload = std.bytes.of_str("RIFF")
+
+        let stale_wav = "${root}/.drop-decode-1-42.wav"
+        let hist_db = "${root}/history.sqlite"
+        let user_wav = "${root}/foo.wav"
+        let wrong_ext = "${root}/.drop-decode-x.txt"
+        let bare_wav = "${root}/.drop-decode-.wav"
+        let wav_dir = "${root}/.drop-decode-2-99.wav"
+        std.sys.Fs.write(stale_wav, payload)?
+        std.sys.Fs.write(hist_db, payload)?
+        std.sys.Fs.write(user_wav, payload)?
+        std.sys.Fs.write(wrong_ext, payload)?
+        std.sys.Fs.write(bare_wav, payload)?
+        std.sys.Fs.make_dir_all(wav_dir)?
+
+        let hd_ok = "${root}/.hexdrop-aaa111"
+        let hd_ok_wav = "${hd_ok}/decoded.wav"
+        let hd_empty = "${root}/.hexdrop-bbb222"
+        let hd_other = "${root}/.hexdrop-ccc333"
+        let hd_other_wav = "${hd_other}/other.wav"
+        let hd_extra = "${root}/.hexdrop-ddd444"
+        let hd_extra_wav = "${hd_extra}/decoded.wav"
+        let hd_extra_txt = "${hd_extra}/extra.txt"
+        let hd_bare = "${root}/.hexdrop-"
+        std.sys.Fs.make_dir_all(hd_ok)?
+        std.sys.Fs.write(hd_ok_wav, payload)?
+        std.sys.Fs.make_dir_all(hd_empty)?
+        std.sys.Fs.make_dir_all(hd_other)?
+        std.sys.Fs.write(hd_other_wav, payload)?
+        std.sys.Fs.make_dir_all(hd_extra)?
+        std.sys.Fs.write(hd_extra_wav, payload)?
+        std.sys.Fs.write(hd_extra_txt, payload)?
+        std.sys.Fs.make_dir_all(hd_bare)?
+
+        let outside = "${td.path()}/outside"
+        let out_keep = "${outside}/keep.wav"
+        let out_dec = "${outside}/decoded.wav"
+        let sym_wav = "${root}/.drop-decode-9-9.wav"
+        let sym_dir = "${root}/.hexdrop-symdir"
+        let hd_sym = "${root}/.hexdrop-symwav"
+        let hd_sym_wav = "${hd_sym}/decoded.wav"
+        let root_link = "${td.path()}/scratch-link"
+        if !std.os.windows() {
+            std.sys.Fs.make_dir_all(outside)?
+            std.sys.Fs.write(out_keep, payload)?
+            std.sys.Fs.write(out_dec, payload)?
+            std.sys.Fs.symlink(out_keep, sym_wav)?
+            std.sys.Fs.symlink(outside, sym_dir)?
+            std.sys.Fs.make_dir_all(hd_sym)?
+            std.sys.Fs.symlink(out_dec, hd_sym_wav)?
+            std.sys.Fs.symlink(root, root_link)?
+        }
+
+        let m_wav = dtt_mtime_ms(stale_wav)?
+        let m_hd = dtt_mtime_ms(hd_ok)?
+        let m_hd_wav = dtt_mtime_ms(hd_ok_wav)?
+        let m_empty = dtt_mtime_ms(hd_empty)?
+        let min_ms = std.num.min(std.num.min(m_wav, m_hd), std.num.min(m_hd_wav, m_empty))
+        let max_ms = std.num.max(std.num.max(m_wav, m_hd), std.num.max(m_hd_wav, m_empty))
+        assert min_ms > 0
+
+        // Fresh entries (and clock skew before mtime) are preserved.
+        drop_sweep_temp_files(root, 0)
+        drop_sweep_temp_files(root, min_ms + DROP_TEMP_MAX_AGE_MS - 1)
+        assert std.sys.Fs.exists(stale_wav)?
+        assert std.sys.Fs.exists(hd_ok_wav)?
+        assert std.sys.Fs.exists(hd_empty)?
+
+        let stale_now = max_ms + DROP_TEMP_MAX_AGE_MS + 1_000
+        if !std.os.windows() {
+            // A symlinked scratch directory is never traversed.
+            drop_sweep_temp_files(root_link, stale_now)
+            assert std.sys.Fs.exists(stale_wav)?
+        }
+
+        // Stale sweep removes matching temp WAV and valid .hexdrop-* dirs only.
+        drop_sweep_temp_files(root, stale_now)
+        assert !std.sys.Fs.exists(stale_wav)?
+        assert !std.sys.Fs.exists(hd_ok)?
+        assert !std.sys.Fs.exists(hd_empty)?
+
+        assert std.sys.Fs.exists(hist_db)?
+        assert std.sys.Fs.exists(user_wav)?
+        assert std.sys.Fs.exists(wrong_ext)?
+        assert std.sys.Fs.exists(bare_wav)?
+        assert std.sys.Fs.exists(wav_dir)?
+        assert std.sys.Fs.exists(hd_other_wav)?
+        assert std.sys.Fs.exists(hd_extra_wav)?
+        assert std.sys.Fs.exists(hd_extra_txt)?
+        assert std.sys.Fs.exists(hd_bare)?
+
+        if !std.os.windows() {
+            assert std.sys.Fs.exists(sym_wav)?
+            assert std.sys.Fs.exists(out_keep)?
+            assert std.sys.Fs.exists(sym_dir)?
+            assert std.sys.Fs.exists(out_dec)?
+            assert std.sys.Fs.exists(hd_sym_wav)?
+        }
+    }
+}

@@ -201,6 +201,28 @@ static void test_bare_mod_and_swallow(void) {
     CHECK(!hx_win_swallow_chord_matches(ctrl_alt_v, 128, (1uLL << 4) | (1uLL << 2)));
     CHECK(!hx_win_swallow_chord_matches((176uLL << 32) | (1uLL << 31), 48, 0u)); // 8-bit keycode 176 must not alias Tab (48)
 
+    // Win+Backtick (kVK 50, VK_OEM_3): any-side Win and left-only Win.
+    CHECK(hx_vk_to_ansi_keycode(VK_OEM_3) == 50);
+    uint64_t win_grave = (50uLL << 32) | (1uLL << 31) | any_cmd;
+    CHECK(hx_win_swallow_chord_matches(win_grave, 50, 1uLL << 0));
+    CHECK(hx_win_swallow_chord_matches(win_grave, 50, 1uLL << 1));
+    CHECK(!hx_win_swallow_chord_matches(win_grave, 50, 0u));
+    CHECK(!hx_win_swallow_chord_matches(win_grave, 50, (1uLL << 0) | (1uLL << 4)));
+    uint64_t lwin_grave = (50uLL << 32) | (1uLL << 31) | (1uLL << 0) | (1uLL << 16);
+    CHECK(hx_win_swallow_chord_matches(lwin_grave, 50, 1uLL << 0));
+    CHECK(!hx_win_swallow_chord_matches(lwin_grave, 50, 1uLL << 1));
+    CHECK(!hx_win_swallow_chord_matches(lwin_grave, 50, (1uLL << 0) | (1uLL << 1)));
+    CHECK(!hx_win_swallow_chord_matches(lwin_grave, 50, 0u));
+
+    // Shift+Win+Q (kVK 12): any-side Shift + any-side Win; reject missing Shift/Win or extra Ctrl.
+    CHECK(hx_vk_to_ansi_keycode('Q') == 12);
+    uint64_t shift_win_q = (12uLL << 32) | (1uLL << 31) | any_shift | any_cmd;
+    CHECK(hx_win_swallow_chord_matches(shift_win_q, 12, (1uLL << 6) | (1uLL << 0)));
+    CHECK(hx_win_swallow_chord_matches(shift_win_q, 12, (1uLL << 7) | (1uLL << 1)));
+    CHECK(!hx_win_swallow_chord_matches(shift_win_q, 12, 1uLL << 0));
+    CHECK(!hx_win_swallow_chord_matches(shift_win_q, 12, 1uLL << 6));
+    CHECK(!hx_win_swallow_chord_matches(shift_win_q, 12, (1uLL << 6) | (1uLL << 0) | (1uLL << 4)));
+
     // allowed == 0: ONLY exact F1..F20 (rejects 102/104/108/110/112, letters, nav, and modified F-keys).
     for (int kc = 0; kc < 128; kc++) {
         bool is_f = false;
