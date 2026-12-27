@@ -440,7 +440,10 @@ static void init_run_params(
     struct transcribe_run_params *rp, struct transcribe_parakeet_vocabulary_ext *pkvb
 ) {
     transcribe_run_params_init(rp);
-    if (timed) rp->timestamps = TRANSCRIBE_TIMESTAMPS_AUTO;
+    // transcribe_run_params_init defaults timestamps to AUTO (which enables
+    // Cohere 2.0's CTC + word-boundary heads and forced alignment); request
+    // NONE for untimed runs so only submit_offline_timed pays for alignment.
+    rp->timestamps = timed ? TRANSCRIBE_TIMESTAMPS_AUTO : TRANSCRIBE_TIMESTAMPS_NONE;
     uint64_t ln = (lang && lang_len > 0) ? hex_utf8_safe_prefix((const char *)lang, lang_len, 15u) : 0u;
     if (ln > 0) { memcpy(lbuf, lang, (size_t)ln); lbuf[ln] = '\0'; rp->language = lbuf; }
     if (mode == 0u || !bytes || n_bytes == 0 || bytes[n_bytes - 1u] != '\0' || !to || n_terms == 0) return;
