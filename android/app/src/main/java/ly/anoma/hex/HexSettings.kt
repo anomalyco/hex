@@ -662,6 +662,9 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                 Toggle(stringResource(R.string.emoji_suggestions), stringResource(R.string.emoji_suggestions_detail),
                                     emojiSuggestions) { typing.emojiSuggestions = it }
                                 Rule()
+                                // Labs › Keyboard › Custom emoji shortcuts: off, the strip is as before and no shortcut is read.
+                                EmojiShortcutsRows(typing, revision)
+                                Rule()
                                 // Labs › Keyboard › Emoji search: off, the emoji panel has no search bar.
                                 Toggle(stringResource(R.string.emoji_search), stringResource(R.string.emoji_search_detail),
                                     emojiSearch) { typing.emojiSearch = it }

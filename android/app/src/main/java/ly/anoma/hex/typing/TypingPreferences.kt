@@ -61,6 +61,17 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
     var emojiSuggestions: Boolean
         get() = prefs.getBoolean(EMOJI_SUGGESTIONS, false)
         set(value) { prefs.edit().putBoolean(EMOJI_SUGGESTIONS, value).apply() }
+    /** Labs › Keyboard › Custom emoji shortcuts: your own emoji for whole words, first in the strip ([EmojiShortcuts],
+     * #4441). Off by default. */
+    var customEmoji: Boolean
+        get() = prefs.getBoolean(CUSTOM_EMOJI, false)
+        set(value) { prefs.edit().putBoolean(CUSTOM_EMOJI, value).apply() }
+    /** Labs › Keyboard › Custom emoji shortcuts' words and their emoji; kept while the lab is off. */
+    var emojiShortcuts: EmojiShortcuts
+        get() = EmojiShortcuts.decode(prefs.getString(EMOJI_SHORTCUTS, null))
+        set(value) { prefs.edit().putString(EMOJI_SHORTCUTS, value.encode()).apply() }
+    /** The saved shortcuts as stored, so the keyboard reads them again only when they change. */
+    val emojiShortcutsSaved: String? get() = prefs.getString(EMOJI_SHORTCUTS, null)
     /** Labs › Keyboard › Emoji search: a search bar atop the emoji panel, the keys typing into it. Off by default. */
     var emojiSearch: Boolean
         get() = prefs.getBoolean(EMOJI_SEARCH, false)
@@ -376,6 +387,8 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
         const val LOCAL_CURRENCY = "localCurrency"
         const val EMOJI_SUGGESTIONS = "emojiSuggestions"
         const val EMOJI_SEARCH = "emojiSearch"
+        const val CUSTOM_EMOJI = "customEmoji"
+        const val EMOJI_SHORTCUTS = "emojiShortcuts"
         const val EMOJI_FAVOURITES = "emojiFavourites"
         const val PINNED_EMOJI = "pinnedEmoji"
         const val KEYBOARD_TOOLS = "keyboardTools"

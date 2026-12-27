@@ -180,6 +180,14 @@
     <string name="labs_keyboard">Tastatur</string>
     <string name="emoji_suggestions">Emoji-Vorschläge</string>
     <string name="emoji_suggestions_detail">Zeigt ein Emoji zum englischen Wort, das du tippst, etwa 😊 für „smile“</string>
+    <string name="custom_emoji">Eigene Emoji-Kürzel</string>
+    <string name="custom_emoji_detail">Wähle eigene Emojis für ein Wort, etwa ✅ für „ja“. Tippst du das ganze Wort, stehen sie zuerst in der Leiste; das Wort bleibt, wie du es getippt hast, außer du tippst auf eins</string>
+    <string name="custom_emoji_add">Kürzel hinzufügen</string>
+    <string name="custom_emoji_word">Wort</string>
+    <string name="custom_emoji_emoji">Emojis in Reihenfolge (bis zu 3)</string>
+    <string name="custom_emoji_save">Sichern</string>
+    <string name="custom_emoji_remove">Entfernen</string>
+    <string name="custom_emoji_problem">Gib ein Wort und mindestens ein Emoji ein</string>
     <string name="signature">Signatur</string>
     <string name="signature_detail">Fügt am Ende jedes Diktats eine Zeile hinzu, etwa „Sent from Hex“</string>
     <string name="signature_one_line">Verwende eine Zeile</string>
