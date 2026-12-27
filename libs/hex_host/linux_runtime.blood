@@ -9,6 +9,7 @@ namespace hex_host
 
 priv const LINUX_PRIVATE_FILE_MAX: u64 = 16 * 1024 * 1024
 priv const LINUX_AUTOSTART_MAX: u64 = 65_536
+priv const LINUX_VERSION_MAX: u64 = 128
 
 // ---- Descriptor-relative atomic file writes (`openat` / `fsync` / `renameat` / `unlinkat`) ----
 
@@ -118,28 +119,56 @@ pub fn linux_bundle_executable_path(mut out: [u8]) -> u64 {
     }
 }
 
+priv fn linux_find_resources_dir() -> Option<str> needs { std.sys.Fs } {
+    let .Some(exe) = linux_self_exe() else { return .None }
+    let .Some((dir, _leaf)) = linux_split_parent_leaf(exe) else { return .None }
+    let cands: [str; 4] = ["resources", "../resources", "../share/blood-hex", "../share/hex"]
+    for rel in cands {
+        let probe = if dir == "/" { "/${rel}" } else { "${dir}/${rel}" }
+        if probe.len() >= LINUX_PATH_MAX || !linux_is_dir(probe) { continue }
+        if (try std.sys.Fs.resolve(probe)) is .Ok(resolved) {
+            return .Some(resolved)
+        }
+    }
+    .None
+}
+
+/// Reads a stamped `VERSION` regular file (non-symlink, <= 128 B, single line, no control bytes).
+priv fn linux_read_bundle_version(res_dir: str) -> Option<str> needs { std.sys.Fs } {
+    let path = if res_dir == "/" { "/VERSION" } else { "${res_dir}/VERSION" }
+    if path.len() >= LINUX_PATH_MAX { return .None }
+    let .Ok(st) = try std.sys.Fs.lstat(path) else { return .None }
+    if !(st.kind is .File) || st.len == 0 || st.len > LINUX_VERSION_MAX { return .None }
+    let .Ok(raw) = try std.sys.Fs.read_regular_bounded_nofollow(path, LINUX_VERSION_MAX) else {
+        return .None
+    }
+    let .Ok(txt) = try raw.to_str() else { return .None }
+    let ver = txt.trim()
+    if ver.is_empty() || linux_has_control_byte(ver) { return .None }
+    .Some(ver)
+}
+
 @target(os: "linux")
 @export("hex_mac_bundle_resources_dir")
 pub fn linux_bundle_resources_dir(mut out: [u8]) -> u64 {
     if out.is_empty() { return 0 }
     provide { std.sys.SystemFs } {
-        let .Some(exe) = linux_self_exe() else { return 0 }
-        let .Some((dir, _leaf)) = linux_split_parent_leaf(exe) else { return 0 }
-        let cands: [str; 4] = ["resources", "../resources", "../share/blood-hex", "../share/hex"]
-        for rel in cands {
-            let probe = if dir == "/" { "/${rel}" } else { "${dir}/${rel}" }
-            if probe.len() >= LINUX_PATH_MAX || !linux_is_dir(probe) { continue }
-            if (try std.sys.Fs.resolve(probe)) is .Ok(resolved) {
-                return linux_write_utf8(resolved, mut out)
-            }
-        }
-        0
+        let .Some(resolved) = linux_find_resources_dir() else { return 0 }
+        linux_write_utf8(resolved, mut out)
     }
 }
 
 @target(os: "linux")
 @export("hex_mac_bundle_short_version")
-pub fn linux_bundle_short_version(mut _out: [u8]) -> u64 { 0 }
+pub fn linux_bundle_short_version(mut out: [u8]) -> u64 {
+    if out.is_empty() { return 0 }
+    provide { std.sys.SystemFs } {
+        let .Some(res_dir) = linux_find_resources_dir() else { return 0 }
+        let .Some(ver) = linux_read_bundle_version(res_dir) else { return 0 }
+        if ver.len() > out.len() { return 0 }
+        linux_write_utf8(ver, mut out)
+    }
+}
 
 @target(os: "linux")
 @export("hex_mac_bundle_id")

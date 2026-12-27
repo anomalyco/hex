@@ -28,7 +28,7 @@ log_exit() {
 trap log_exit EXIT
 
 # Only check packages declared in this workspace.
-WORKSPACE_SOURCES=(cmd src libs tools/dsp_bench tools/declick tools/hot_dev tools/hud_bench tools/icon)
+WORKSPACE_SOURCES=(cmd src libs tools/bench_ledger tools/dsp_bench tools/declick tools/hot_dev tools/hud_bench tools/icon)
 
 # 1. File line-budget invariant (<= 800 lines per .blood file)
 OVER=0
@@ -61,7 +61,7 @@ done < <(
   {
     printf '%s\n' pkg/ui/text_field_tests.blood
     git ls-files ':(glob)cmd/**/*_tests.blood' ':(glob)src/**/*_tests.blood' ':(glob)libs/hex_dsp/**/*_tests.blood' ':(glob)libs/hex_asr/**/*_tests.blood' ':(glob)libs/hex_net/**/*_tests.blood' ':(glob)libs/hex_host/**/*_tests.blood'
-    grep -rl --include='*.blood' '^test "' cmd/ src/ libs/hex_dsp/ libs/hex_asr/ libs/hex_net/ libs/hex_host/ tools/hot_dev/ tools/hud_bench/ tools/icon/ 2>/dev/null || true
+    grep -rl --include='*.blood' '^test "' cmd/ src/ libs/hex_dsp/ libs/hex_asr/ libs/hex_net/ libs/hex_host/ tools/bench_ledger/ tools/hot_dev/ tools/hud_bench/ tools/icon/ vendor/release/ 2>/dev/null || true
   } | sort -u
 )
 # Blood 0.0.23 query-v2 tests the captured checkout directly (--store-branch is not accepted by test).
@@ -78,7 +78,7 @@ else
 fi
 
 LINT_RC=0
-LINT_OUT="$("$BLOOD" --db "$DB" --store-branch "$BRANCH" lint cmd/ src/ libs/hex_dsp/ libs/hex_asr/ libs/hex_net/ libs/hex_host/ tools/hot_dev/ tools/hud_bench/ tools/icon/ 2>&1)" || LINT_RC=$?
+LINT_OUT="$("$BLOOD" --db "$DB" --store-branch "$BRANCH" lint cmd/ src/ libs/hex_dsp/ libs/hex_asr/ libs/hex_net/ libs/hex_host/ tools/bench_ledger/ tools/hot_dev/ tools/hud_bench/ tools/icon/ 2>&1)" || LINT_RC=$?
 printf '%s\n' "$LINT_OUT"
 if [[ "$LINT_RC" -ne 0 || "$LINT_OUT" != *"ok: 0 lint findings"* ]]; then
   echo "test.sh: expected 0 lint findings in src/, libs/, and tools/ (rc=$LINT_RC)" >&2

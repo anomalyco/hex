@@ -759,3 +759,32 @@ test "linux host: pb_write_file copies PNG/JPEG bytes (nofollow, bounded) and UR
         assert linux_pb_file_payload("", LINUX_CAPTURE_CLIP_MAX_BYTES) is .None
     }
 }
+
+test "linux host: read_bundle_version reads stamped VERSION and fails closed" {
+    if std.os.windows() { return }
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let td = std.r#test.TempDir.with_prefix("bh-lin-ver-")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let dir = td.path()
+        let vp = "${dir}/VERSION"
+        assert linux_read_bundle_version(dir) is .None
+        std.sys.write_text(vp, "4.0.0-beta.7\n")?
+        assert linux_read_bundle_version(dir) == .Some("4.0.0-beta.7")
+        std.sys.write_text(vp, "   \n")?
+        assert linux_read_bundle_version(dir) is .None
+        std.sys.write_text(vp, "4.0.0\nextra\n")?
+        assert linux_read_bundle_version(dir) is .None
+        std.sys.write_text(vp, "4.0.0\0bad")?
+        assert linux_read_bundle_version(dir) is .None
+        std.sys.Fs.write(vp, Vec.filled<u8>(LINUX_VERSION_MAX + 1, '1'))?
+        assert linux_read_bundle_version(dir) is .None
+        std.sys.Fs.write(vp, [0xFFu8, 0xFEu8])?
+        assert linux_read_bundle_version(dir) is .None
+        let sym_dir = "${dir}/sym"
+        std.sys.Fs.make_dir_all(sym_dir)?
+        let real_p = "${dir}/real"
+        std.sys.write_text(real_p, "4.0.0\n")?
+        std.sys.Fs.symlink(real_p, "${sym_dir}/VERSION")?
+        assert linux_read_bundle_version(sym_dir) is .None
+    }
+}

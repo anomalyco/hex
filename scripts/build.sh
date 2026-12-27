@@ -538,6 +538,9 @@ if [ "$HOST_OS" = "Linux" ]; then
   cp -f "$ROOT/pkg/ui/linux/shaders.wgsl.inc" "$LIN_RES/shaders/shaders.wgsl.inc"
   cp -f "$ROOT/shaders/hex_hud.wgsl" "$ROOT/shaders/keycap.wgsl" "$ROOT/shaders/app_icon.wgsl" "$LIN_RES/shaders/"
   cp -f "$ROOT/LICENSE" "$ROOT/THIRD_PARTY_NOTICES.md" "$LIN_RES/"
+  if [ -n "$VERSION_OVERRIDE" ]; then
+    printf '%s\n' "$VERSION_OVERRIDE" > "$LIN_RES/VERSION"
+  fi
   find "$LIN_RES" -type d -exec chmod 0755 {} +
   find "$LIN_RES" -type f -exec chmod 0644 {} +
   echo "build.sh: staged Linux binary $STAGED_BIN, $DSP_OUT, and $LIN_RES"
@@ -769,7 +772,7 @@ cat > "$APP_DIR/Contents/Info.plist" <<PLIST
   <key>NSMicrophoneUsageDescription</key><string>${APP_NAME} uses your microphone to dictate text and to record your side of meetings. Audio stays on this Mac.</string>
   <key>NSAudioCaptureUsageDescription</key><string>${APP_NAME} records the other side of meetings and can filter system sound while you dictate. Audio stays on this Mac.</string>
   <key>NSSpeechRecognitionUsageDescription</key><string>${APP_NAME} transcribes speech locally using Parakeet on Apple Metal.</string>
-  <key>NSAppleEventsUsageDescription</key><string>${APP_NAME} pastes completed dictations into your active application and optionally checks browser call tabs when automation is granted.</string>
+  <key>NSAppleEventsUsageDescription</key><string>${APP_NAME} pastes completed dictations into your active application, pauses and resumes media players (Music, Spotify, VLC) while dictating, and optionally checks browser call tabs when automation is granted.</string>
   <key>NSAccessibilityUsageDescription</key><string>${APP_NAME} uses Accessibility to paste dictation and identify active browser calls.</string>
   <key>NSCalendarsFullAccessUsageDescription</key><string>${APP_NAME} optionally reads upcoming calendar events to name recorded meetings and show reminders.</string>
   <key>NSCalendarsUsageDescription</key><string>${APP_NAME} optionally reads upcoming calendar events to name recorded meetings and show reminders.</string>
