@@ -406,11 +406,20 @@ static void test_portal_mock_live_dbus(void) {
     mp.fail_notify_index = 2;
     int closes_before = mp.close_calls;
     pthread_mutex_unlock(&mp.mu);
-    assert(hex_mac_linux_portal_chord(1, 1, 47, 0x0076) == 0);
+    assert(hex_mac_linux_portal_chord(1, 1, 47, 0x0076) == HX_PORTAL_CHORD_NOT_SENT);
     assert(mp.nkeys == 6 && mp.close_calls == closes_before + 1);
     for (int i = 0; i < 6; i++) {
         assert(mp.keys[i].key == want_ks[i] && mp.keys[i].state == want_st[i]);
     }
+
+    // NotifyKeyboard failure after V press was accepted returns ambiguous (2) and closes session.
+    pthread_mutex_lock(&mp.mu);
+    mp.nkeys = 0;
+    mp.fail_notify_index = 4;
+    closes_before = mp.close_calls;
+    pthread_mutex_unlock(&mp.mu);
+    assert(hex_mac_linux_portal_chord(1, 1, 47, 0x0076) == HX_PORTAL_CHORD_AMBIGUOUS);
+    assert(mp.nkeys == 7 && mp.close_calls == closes_before + 1);
     hx_portal_test_shutdown();
 
     // 3. KDE v2: differing request_handle + object-path session_handle + NotifyKeyboardKeycode.

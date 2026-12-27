@@ -462,7 +462,11 @@ priv fn linux_send_chord(
         }
         // Prefer the XDG RemoteDesktop portal over ydotool on KWin/GNOME: it needs no extra
         // daemon and bypasses evdev so injected Ctrl+V does not cancel auto-submit.
-        if LinuxShim.portal_chord(c_flag, s_flag, evdev_code, xkeysym) != 0 { return 1 }
+        // 0 = not sent (safe to fall back), 1 = sent, 2 = ambiguous (may have been sent;
+        // return 0 without falling back to ydotool so we keep the clipboard and never duplicate).
+        let portal_rc = LinuxShim.portal_chord(c_flag, s_flag, evdev_code, xkeysym)
+        if portal_rc == 1 { return 1 }
+        if portal_rc != 0 { return 0 }
         if linux_has_cmd("ydotool") {
             let args: Vec<str> = ["key"]
             if ctrl { args.push("29:1") }

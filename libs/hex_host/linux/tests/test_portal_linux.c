@@ -250,7 +250,7 @@ static bool rec_notify(void *ud, int32_t key, uint32_t state, bool is_recovery) 
     KeyRec *r = (KeyRec *)ud;
     size_t idx = r->n++;
     assert(idx < 16u);
-    r->log[idx] = (HxPortalKeyEvent){ key, state };
+    r->log[idx] = (HxPortalKeyEvent){ key, state, false };
     r->rec[idx] = is_recovery;
     if (!is_recovery && r->fail_at == (int)idx) return false;
     if (is_recovery && r->fail_rec_at == (int)idx) return false;
@@ -285,30 +285,84 @@ static void test_policy_and_chords(void) {
 
     // Happy path.
     KeyRec r = { .fail_at = -1, .fail_rec_at = -1 };
-    assert(hx_portal_run_keys(evs, 6u, rec_notify, &r) && r.n == 6u);
+    assert(hx_portal_run_keys(evs, 6u, rec_notify, &r) == HX_PORTAL_CHORD_SENT && r.n == 6u);
 
-    // Failure pressing V (index 2): must release V, Shift, Ctrl in reverse order,
-    // even if releasing Shift during recovery also fails.
+    // Failure before main key press (Ctrl at 0, Shift at 1): not sent (0), reverse release.
+    r = (KeyRec){ .fail_at = 0, .fail_rec_at = -1 };
+    assert(hx_portal_run_keys(evs, 6u, rec_notify, &r) == HX_PORTAL_CHORD_NOT_SENT);
+    assert(r.n == 2u && r.rec[1] && r.log[1].key == 29 && r.log[1].state == 0);
+
+    r = (KeyRec){ .fail_at = 1, .fail_rec_at = -1 };
+    assert(hx_portal_run_keys(evs, 6u, rec_notify, &r) == HX_PORTAL_CHORD_NOT_SENT);
+    assert(r.n == 4u);
+    assert(r.rec[2] && r.log[2].key == 42 && r.log[2].state == 0);
+    assert(r.rec[3] && r.log[3].key == 29 && r.log[3].state == 0);
+
+    // Failure pressing V (index 2, not accepted): not sent (0); must release V, Shift, Ctrl
+    // in reverse order, even if releasing Shift during recovery also fails.
     r = (KeyRec){ .fail_at = 2, .fail_rec_at = 4 };
-    assert(!hx_portal_run_keys(evs, 6u, rec_notify, &r));
+    assert(hx_portal_run_keys(evs, 6u, rec_notify, &r) == HX_PORTAL_CHORD_NOT_SENT);
     assert(r.n == 6u);
     assert(r.rec[3] && r.log[3].key == 47 && r.log[3].state == 0);
     assert(r.rec[4] && r.log[4].key == 42 && r.log[4].state == 0);
     assert(r.rec[5] && r.log[5].key == 29 && r.log[5].state == 0);
 
-    // Failure releasing Shift (index 4): V already released, so release Shift then Ctrl.
+    // Failure releasing V (index 3, after main key press accepted): ambiguous (2).
+    r = (KeyRec){ .fail_at = 3, .fail_rec_at = -1 };
+    assert(hx_portal_run_keys(evs, 6u, rec_notify, &r) == HX_PORTAL_CHORD_AMBIGUOUS);
+    assert(r.n == 7u);
+    assert(r.rec[4] && r.log[4].key == 47 && r.log[4].state == 0);
+    assert(r.rec[5] && r.log[5].key == 42 && r.log[5].state == 0);
+    assert(r.rec[6] && r.log[6].key == 29 && r.log[6].state == 0);
+
+    // Failure releasing Shift (index 4): V already accepted & released -> ambiguous (2).
     r = (KeyRec){ .fail_at = 4, .fail_rec_at = -1 };
-    assert(!hx_portal_run_keys(evs, 6u, rec_notify, &r));
+    assert(hx_portal_run_keys(evs, 6u, rec_notify, &r) == HX_PORTAL_CHORD_AMBIGUOUS);
     assert(r.n == 7u);
     assert(r.rec[5] && r.log[5].key == 42 && r.log[5].state == 0);
     assert(r.rec[6] && r.log[6].key == 29 && r.log[6].state == 0);
 
+    // Failure releasing Ctrl (index 5): ambiguous (2), releases Ctrl.
+    r = (KeyRec){ .fail_at = 5, .fail_rec_at = -1 };
+    assert(hx_portal_run_keys(evs, 6u, rec_notify, &r) == HX_PORTAL_CHORD_AMBIGUOUS);
+    assert(r.n == 7u && r.rec[6] && r.log[6].key == 29 && r.log[6].state == 0);
+
     // Return (keysym, no modifiers) and invalid codes.
     assert(hx_portal_build_chord(false, false, false, 28, 0xff0d, evs) == 2u);
-    assert(evs[0].key == 0xff0d && evs[0].state == 1);
-    assert(evs[1].key == 0xff0d && evs[1].state == 0);
+    assert(evs[0].key == 0xff0d && evs[0].state == 1 && evs[0].is_main);
+    assert(evs[1].key == 0xff0d && evs[1].state == 0 && evs[1].is_main);
+    r = (KeyRec){ .fail_at = 0, .fail_rec_at = -1 };
+    assert(hx_portal_run_keys(evs, 2u, rec_notify, &r) == HX_PORTAL_CHORD_NOT_SENT);
+    r = (KeyRec){ .fail_at = 1, .fail_rec_at = -1 };
+    assert(hx_portal_run_keys(evs, 2u, rec_notify, &r) == HX_PORTAL_CHORD_AMBIGUOUS);
+    assert(hx_portal_run_keys(NULL, 2u, rec_notify, &r) == HX_PORTAL_CHORD_NOT_SENT);
+    assert(hx_portal_run_keys(evs, 0u, rec_notify, &r) == HX_PORTAL_CHORD_NOT_SENT);
     assert(hx_portal_build_chord(true, false, true, 0, 0x0076, evs) == 0u);
     assert(hx_portal_build_chord(true, false, false, 47, 0x80000000u, evs) == 0u);
+
+    // Probe TTL classification: definite answers/absences cache 60 s; timeouts/transient cache 3 s.
+    assert(HX_PORTAL_PROBE_TTL_NS == 60uLL * 1000000000uLL);
+    assert(HX_PORTAL_PROBE_RETRY_NS == 3uLL * 1000000000uLL);
+    assert(hx_portal_probe_ttl_ns(true, NULL) == HX_PORTAL_PROBE_TTL_NS);
+    assert(hx_portal_probe_ttl_ns(true, "") == HX_PORTAL_PROBE_TTL_NS);
+    assert(hx_portal_probe_ttl_ns(false, "org.freedesktop.DBus.Error.ServiceUnknown") ==
+           HX_PORTAL_PROBE_TTL_NS);
+    assert(hx_portal_probe_ttl_ns(false, "org.freedesktop.DBus.Error.UnknownInterface") ==
+           HX_PORTAL_PROBE_TTL_NS);
+    assert(hx_portal_probe_ttl_ns(false, "org.freedesktop.DBus.Error.UnknownProperty") ==
+           HX_PORTAL_PROBE_TTL_NS);
+    assert(hx_portal_probe_ttl_ns(false, "org.freedesktop.DBus.Error.UnknownObject") ==
+           HX_PORTAL_PROBE_TTL_NS);
+    assert(hx_portal_probe_ttl_ns(false, "org.freedesktop.DBus.Error.NoReply") ==
+           HX_PORTAL_PROBE_RETRY_NS);
+    assert(hx_portal_probe_ttl_ns(false, "org.freedesktop.DBus.Error.TimedOut") ==
+           HX_PORTAL_PROBE_RETRY_NS);
+    assert(hx_portal_probe_ttl_ns(false, "org.freedesktop.DBus.Error.Timeout") ==
+           HX_PORTAL_PROBE_RETRY_NS);
+    assert(hx_portal_probe_ttl_ns(false, "org.freedesktop.DBus.Error.Failed") ==
+           HX_PORTAL_PROBE_RETRY_NS);
+    assert(hx_portal_probe_ttl_ns(false, "") == HX_PORTAL_PROBE_RETRY_NS);
+    assert(hx_portal_probe_ttl_ns(false, NULL) == HX_PORTAL_PROBE_RETRY_NS);
 }
 
 static void test_dbus_asv_roundtrip(void) {
