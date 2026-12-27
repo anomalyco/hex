@@ -399,6 +399,7 @@ test "linux host: exported file, runtime, JSC, download, cleanup, and paste hook
         let r1 = StatusHost.random_u64()
         let r2 = StatusHost.random_u64()
         assert r1 != r2
+        assert StatusHost.system_has_backdrop() == 0
 
         provide { std.mem.Arena } {
             let words: [u64] = std.slice.new<u64>(5, 0)

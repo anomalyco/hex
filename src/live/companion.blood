@@ -280,6 +280,7 @@ priv fn load_appearance(mut st: HistoryUiState, status: u64, mut db: bsqlite.Dat
     st.blood_theme = load_text_setting(mut db, "theme") == .Some("blood")
     st.theme_mode = ThemeMode.from_slug(load_text_setting(mut db, "appearance") ?? "dark") ?? ThemeMode.Dark
     st.system_dark = host_system_is_dark()
+    if std.os.windows() { st.opaque_sidebar = companion_uses_opaque_sidebar(true, host_system_has_backdrop()) }
     st.app_icon = app_icon_index(load_text_setting(mut db, "app_icon") ?? "")
     let _ = host_apply_app_icon(status, app_icon_slug(st.app_icon))
 }
@@ -307,6 +308,14 @@ priv fn companion_reopen_action(reopen: bool, running: bool, companion_open: boo
     if companion_open { .Focus } else { .Open }
 }
 
+/// Returns true when a live companion window must paint the opaque sidebar/titlebar stand-in
+/// because DWM Mica is unavailable (Windows 10, pre-22621, transparency off, or high contrast).
+/// Non-Windows hosts already paint the stand-in and keep `opaque_sidebar` for headless renders.
+@budget(max_heap_allocs: 0)
+priv fn companion_uses_opaque_sidebar(is_windows: bool, has_backdrop: bool) -> bool {
+    is_windows && !has_backdrop
+}
+
 priv fn open_companion_window(mut app: LiveRuntime, tab: WindowTab, mut db: bsqlite.Database) needs { ui.WindowHost, hex_host.StatusHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, std.sys.Fs, std.sys.Stdio } {
     let _ = set_tab(mut app.history, tab)
     let win_title = app.settings.app_name.clone()
@@ -315,6 +324,7 @@ priv fn open_companion_window(mut app: LiveRuntime, tab: WindowTab, mut db: bsql
     app.history.window_active = true
     app.history.fields_dirty = true
     if app.history.theme_mode is .System { app.history.system_dark = host_system_is_dark() }
+    if std.os.windows() { app.history.opaque_sidebar = companion_uses_opaque_sidebar(true, host_system_has_backdrop()) }
     let theme = companion_ui_theme(app.history)
     // Switch to Regular before opening or raising so AppKit activates and focuses the window.
     set_live_dock_icon_visible(mut app, true)

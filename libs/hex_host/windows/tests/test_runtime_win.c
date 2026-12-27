@@ -516,24 +516,27 @@ static void test_displays_theme_and_self(void) {
     uint8_t exe[4096];
     uint64_t elen = hex_mac_win_self_exe(exe, sizeof(exe));
     assert(elen > 4 && elen < sizeof(exe));
-    assert(hex_mac_win_self_exe(exe, 2) == 0);
-    assert(hex_mac_win_self_exe(NULL, 10) == 0);
+    assert(hex_mac_win_self_exe(exe, 2) == 0 && hex_mac_win_self_exe(NULL, 10) == 0);
 
     uint8_t ver[128];
     (void)hex_mac_win_exe_version(ver, sizeof(ver));
     assert(hex_mac_win_exe_version(NULL, 10) == 0);
 
-    bool sys_light = hx_win_system_uses_light_theme();
-    bool app_dark = hx_win_apps_use_dark_theme();
-    uint64_t rm = hex_mac_win_reduce_motion();
-    assert(rm == 0 || rm == 1);
-    printf("  theme: sys_light=%d app_dark=%d reduce_motion=%llu\n", (int)sys_light, (int)app_dark, (unsigned long long)rm);
+    bool sys_light = hx_win_system_uses_light_theme(), app_dark = hx_win_apps_use_dark_theme();
+    uint64_t rm = hex_mac_win_reduce_motion(), bd = hex_mac_system_has_backdrop();
+    assert((rm == 0 || rm == 1) && (bd == 0 || bd == 1));
+    assert(!hx_win_supports_mica(6, 9600, true, true, false) && !hx_win_supports_mica(10, 19044, true, true, false));
+    assert(!hx_win_supports_mica(10, 19045, true, true, false) && !hx_win_supports_mica(10, 22000, true, true, false));
+    assert(!hx_win_supports_mica(10, 22620, true, true, false) && hx_win_supports_mica(10, 22621, true, true, false));
+    assert(hx_win_supports_mica(10, 26100, true, true, false) && hx_win_supports_mica(11, 1000, true, true, false));
+    assert(!hx_win_supports_mica(10, 22621, false, true, false) && !hx_win_supports_mica(10, 22621, true, false, false));
+    assert(!hx_win_supports_mica(10, 22621, true, true, true));
+    printf("  theme: sys_light=%d app_dark=%d reduce_motion=%llu backdrop=%llu\n", (int)sys_light, (int)app_dark, (unsigned long long)rm, (unsigned long long)bd);
 
     uint64_t did = 0;
     double rc[4] = { 0 };
-    assert(hex_mac_display_rect(0, rc, 4) == 0);
+    assert(hex_mac_display_rect(0, rc, 4) == 0 && hex_mac_display_rect(1, rc, 3) == 0);
     assert(hex_mac_display_rect((uint64_t)UINT32_MAX + 1u, rc, 4) == 0);
-    assert(hex_mac_display_rect(1, rc, 3) == 0);
     assert(hex_mac_cursor_display_rect(&did, 0, rc, 4) == 0);
     if (hex_mac_cursor_display_rect(&did, 1, rc, 4) == 1) {
         assert(did >= 1 && rc[2] > 0.0 && rc[3] > 0.0);
@@ -549,9 +552,7 @@ static void test_displays_theme_and_self(void) {
     uint8_t id[64], name[64], title[64];
     int64_t meta[4] = { -1, -1, -1, -1 };
     uint64_t fm = hex_mac_win_frontmost(id, sizeof(id), name, sizeof(name), title, sizeof(title), meta, 4);
-    assert(memchr(id, '\0', sizeof(id)) != NULL);
-    assert(memchr(name, '\0', sizeof(name)) != NULL);
-    assert(memchr(title, '\0', sizeof(title)) != NULL);
+    assert(memchr(id, '\0', sizeof(id)) && memchr(name, '\0', sizeof(name)) && memchr(title, '\0', sizeof(title)));
     if (fm == 1) {
         assert(meta[0] > 0 && meta[1] != 0);
         assert((meta[2] == 0 || meta[2] == 1) && (meta[3] == 0 || meta[3] == 1));
@@ -561,8 +562,7 @@ static void test_displays_theme_and_self(void) {
     uint8_t tiny[1] = { 0 };
     assert(hex_mac_win_file_dialog(0, NULL, 0, NULL, 0, NULL, 0, tiny, 1) == 0);
     assert(hex_mac_win_file_dialog(9, NULL, 0, NULL, 0, NULL, 0, id, sizeof(id)) == 0);
-    assert(hex_mac_win_relaunch(NULL, 0, NULL, 0) == 0);
-    assert(hex_mac_win_relaunch((const uint8_t *)"a\"b.exe", 7, NULL, 0) == 0);
+    assert(hex_mac_win_relaunch(NULL, 0, NULL, 0) == 0 && hex_mac_win_relaunch((const uint8_t *)"a\"b.exe", 7, NULL, 0) == 0);
     assert(hex_mac_win_activate_app(NULL, 0) == 0);
 }
 

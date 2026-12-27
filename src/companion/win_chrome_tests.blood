@@ -69,11 +69,27 @@ test "companion backdrop stays clear for live Windows Mica and opaque for ClearT
         st.theme_mode = .Dark
     }
 
-    // Headless frame (opaque_sidebar = true): stand-in backdrop on every OS, traffic lights only on macOS.
+    // Opaque fallback / headless frame (opaque_sidebar = true): stand-in backdrop on every OS,
+    // traffic lights only on macOS, and opaque sidebar_sel + vibrancy_standin in every theme.
     st.opaque_sidebar = true
     build_companion_frame(mut fb, mut tb, st, snap, scope, "parakeet.gguf", 1_765_735_200_000)
     assert wct_has_quad_rect(fb, 0.0, 0.0, st.width, st.height)
     assert wct_has_quad_rect(fb, 19.0, 19.0, 14.0, 14.0) == std.os.macos()
+    for blood in [false, true] {
+        st.blood_theme = blood
+        for mode in [ThemeMode.Dark, ThemeMode.Light] {
+            st.theme_mode = mode
+            let pal = companion_palette(st)
+            assert pal.vibrancy_standin.a == 1.0
+            assert pal.sidebar_sel.a == 1.0
+        }
+    }
+
+    // Live opaque-sidebar policy: only Windows without an active DWM Mica backdrop opts in.
+    assert companion_uses_opaque_sidebar(true, false)
+    assert !companion_uses_opaque_sidebar(true, true)
+    assert !companion_uses_opaque_sidebar(false, false)
+    assert !companion_uses_opaque_sidebar(false, true)
 }
 
 test "onboarding top row clears Windows titlebar at every scale and deck uses Windows bottom row" {

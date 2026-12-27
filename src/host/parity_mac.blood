@@ -176,6 +176,10 @@ priv fn host_system_is_dark() -> bool needs { hex_host.StatusHost } {
     hex_host.StatusHost.system_is_dark() != 0
 }
 
+priv fn host_system_has_backdrop() -> bool needs { hex_host.StatusHost } {
+    hex_host.StatusHost.system_has_backdrop() != 0
+}
+
 priv fn host_write_file_atomic(path: str, content: str, follow_parent: bool) -> bool needs { hex_host.StatusHost } {
     let pb = std.bytes.of_str(path)
     let cb = std.bytes.of_str(content)
