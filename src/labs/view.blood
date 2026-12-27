@@ -17,6 +17,7 @@ priv struct LabsLayout {
     bottom: f32
     // Row indices inside c1
     r_unload_min: i64
+    r_hide_menu_bar: i64
     // Row indices inside c2
     r_stop_phrase: i64
     r_sig_text: i64
@@ -31,6 +32,11 @@ priv struct LabsLayout {
 
 @budget(max_heap_allocs: 0)
 priv fn lv_layout(w_pt: f32, scroll_y: f32, snap: SettingsSnap) -> LabsLayout {
+    lv_layout_for(w_pt, scroll_y, snap, hide_menu_bar_icon_supported())
+}
+
+@budget(max_heap_allocs: 0)
+priv fn lv_layout_for(w_pt: f32, scroll_y: f32, snap: SettingsSnap, show_hide_menu_bar: bool) -> LabsLayout {
     let l = snap.labs
     let col_x = pane_content_x(w_pt)
     let col_w = pane_content_w(w_pt)
@@ -40,6 +46,11 @@ priv fn lv_layout(w_pt: f32, scroll_y: f32, snap: SettingsSnap) -> LabsLayout {
     let r_unload_min: i64 = -1
     if l.unload_idle {
         r_unload_min = n1.to_i64()
+        n1 += 1
+    }
+    let r_hide_menu_bar: i64 = -1
+    if show_hide_menu_bar {
+        r_hide_menu_bar = n1.to_i64()
         n1 += 1
     }
     let c1 = ui.Rect.new(col_x, y, col_w, n1.to_f32() * lv_row_h)
@@ -81,7 +92,7 @@ priv fn lv_layout(w_pt: f32, scroll_y: f32, snap: SettingsSnap) -> LabsLayout {
     let bottom = (c3.y + scroll_y) + c3.h + DS_SPACE_4
     LabsLayout {
         col_x, col_w, c1, c2, c3, bottom,
-        r_unload_min, r_stop_phrase, r_sig_text, r_sig_same, r_clip_text,
+        r_unload_min, r_hide_menu_bar, r_stop_phrase, r_sig_text, r_sig_same, r_clip_text,
         r_filler, r_tech, r_period, r_sig, r_clip,
     }
 }
@@ -192,6 +203,9 @@ priv fn labs_pane_click(mut st: HistoryUiState, snap: SettingsSnap, x: f32, y: f
         if segment_at(seg, labels, x, y) is .Some(idx) {
             return .Some(.SetUnloadMinutes { minutes: labs_unload_at(idx) })
         }
+    }
+    if lay.r_hide_menu_bar >= 0 && lv_row_hit_toggle(group_row_rect(lay.c1, lay.r_hide_menu_bar.to_u64(), lv_row_h), x, y) {
+        return .Some(.ToggleHideMenuBarIcon)
     }
 
     // Section 2: Speech & Text
@@ -313,7 +327,7 @@ priv fn draw_labs_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Hist
     let l = snap.labs
 
     // Section 1: Dictation & Clipboard
-    let n1: u64 = if l.unload_idle { 8 } else { 7 }
+    let n1 = (lay.c1.h / lv_row_h).to_u64()
     draw_section_label(mut fb, mut tb, lay.c1, clip, "Dictation & Clipboard", pal)
     draw_group(mut fb, lay.c1, clip, pal)
     draw_group_separators(mut fb, lay.c1, n1, lv_row_h, clip, pal)
@@ -334,6 +348,9 @@ priv fn draw_labs_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Hist
             let hov: Option<u64> = if ptr.on(seg) is .Idle { .None } else { segment_at(seg, labels, ptr.hover_x, ptr.hover_y) }
             draw_segmented(mut fb, mut tb, seg, clip, labels, labs_unload_index(l.unload_idle_minutes).to_f32(), Option<u64>.None, hov, pal.control_well, pal)
         }
+    }
+    if lay.r_hide_menu_bar >= 0 {
+        lv_draw_toggle(mut fb, mut tb, lay.c1, lay.r_hide_menu_bar.to_u64(), clip, "menubar.rectangle", "Hide menu bar icon", "Shortcuts keep working; open Hex again for Settings", l.hide_menu_bar_icon, ptr, pal)
     }
 
     // Section 2: Speech & Text

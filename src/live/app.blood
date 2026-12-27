@@ -609,6 +609,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         // Hidden mode starts before dismissal finishes; preview also uses Hidden.
         // Keep device enumeration, login-item and display-only privacy queries
         // off both animations and the deferred paste/return path.
+        sync_live_status_visibility(mut app)
         let idle = !app.hud.visible && !gates.dictation_busy && !gates.pending_cleanup && !gates.pending_paste && !gates.auto_submit && !gates.paste_restore && !gates.router_deliver
         if idle {
             labs_idle_tick(mut app, now_ns, mut db)

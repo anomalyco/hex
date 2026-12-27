@@ -172,6 +172,7 @@ pub extern service StatusHost {
     fn set_icon(handle: u64, name: [u8]) -> u64 = "hex_mac_status_set_icon"
     fn open() -> u64 = "hex_mac_status_open"
     fn set_mode(handle: u64, mode: u64) -> u64 = "hex_mac_status_set_mode"
+    fn set_visible(handle: u64, visible: u64) -> u64 = "hex_mac_status_set_visible"
     fn set_title(handle: u64, title: [u8]) -> u64 = "hex_mac_status_set_title"
     fn set_menu(handle: u64, spec: [u8]) -> u64 = "hex_mac_status_set_menu"
     fn poll(handle: u64) -> u64 = "hex_mac_status_poll"

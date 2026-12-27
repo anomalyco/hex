@@ -287,7 +287,7 @@ priv fn apply_slot_recorder_result(mut app: LiveRuntime, r: RecorderResult, mut 
 }
 
 priv fn apply_extra_settings_action(mut app: LiveRuntime, act: ExtraSettingsAction, now_ns: u64, mut db: bsqlite.Database, mut events: Vec<Event>)
-    needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, std.sys.Fs, std.sys.Stdio }
+    needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs, std.sys.Stdio }
 {
     match act {
         ExtraSettingsAction.ToggleCommands => {

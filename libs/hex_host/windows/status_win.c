@@ -613,6 +613,11 @@ uint64_t hex_mac_status_set_mode(uint64_t handle, uint64_t mode) {
     return 1u;
 }
 
+uint64_t hex_mac_status_set_visible(uint64_t handle, uint64_t visible) {
+    (void)handle; (void)visible;
+    return 0;
+}
+
 uint64_t hex_mac_status_set_title(uint64_t handle, const uint8_t *title, uint64_t len) {
     if (!handle || (len && !title) || len > 4096u) return 0;
     HxStatus *st = (HxStatus *)(uintptr_t)handle;

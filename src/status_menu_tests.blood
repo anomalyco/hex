@@ -256,3 +256,54 @@ test "status menu recent capture tag slots round-trip across 0..15 and survive l
     }
     assert build_status_menu_spec(snap).contains("R\t5015\t5115\t5215\t0\t/tmp/slot15.png\tSlot 15\t1 KB · PNG\n")
 }
+
+test "status_icon_shown matrix matches Hex 3.9.1 and keeps active meetings/clips visible" {
+    assert status_icon_shown(false, false)
+    assert status_icon_shown(false, true)
+    assert !status_icon_shown(true, false)
+    assert status_icon_shown(true, true)
+
+    let idle = MeetingMenuState.Idle
+    let starting = MeetingMenuState.Starting { stopping: false }
+    let stopping = MeetingMenuState.Starting { stopping: true }
+    let rec = MeetingMenuState.Recording {
+        id: "m1",
+        title: "Standup",
+        started_at_ms: 1000,
+        app: .None,
+        warning: .None,
+        stopping: false,
+    }
+    let transcribing = MeetingMenuState.Transcribing { id: .Some("m1") }
+
+    assert !status_icon_activity_active(idle, false)
+    assert status_icon_activity_active(idle, true)
+    assert status_icon_activity_active(starting, false)
+    assert status_icon_activity_active(stopping, false)
+    assert status_icon_activity_active(rec, false)
+    assert status_icon_activity_active(transcribing, false)
+    assert status_icon_activity_active(rec, true)
+
+    assert !status_icon_shown(true, status_icon_activity_active(idle, false))
+    assert status_icon_shown(true, status_icon_activity_active(idle, true))
+    assert status_icon_shown(true, status_icon_activity_active(starting, false))
+    assert status_icon_shown(true, status_icon_activity_active(rec, false))
+    assert status_icon_shown(true, status_icon_activity_active(transcribing, false))
+
+    // Hidden status item stays installed (status_item_available = true), so both menu bar
+    // and Dock icons may be hidden while no window is open; reopening shows the window.
+    assert !dock_icon_visible(false, false, true)
+    assert dock_icon_visible(false, true, true)
+    assert dock_icon_visible(false, false, false)
+
+    // Without a live status handle (or off macOS), visible_applied is never faked.
+    provide { hex_host.StatusHost } {
+        let st = LiveStatusState.new()
+        set_status_visibility(0, false, mut st)
+        assert st.visible_applied is .None
+        if !std.os.macos() {
+            set_status_visibility(1, false, mut st)
+            assert st.visible_applied is .None
+        }
+    }
+}

@@ -162,6 +162,7 @@ priv fn find_build_entries_for(st: HistoryUiState, p: KeycapPlatform) -> Vec<Fin
     fp_push_kw(mut out, q_low, 3u64, "mic", "Keep mic ready", "General", .SwitchTab { tab: .General }, "microphone idle indicator orange dot pre-roll release")
     if p is .Mac {
         fp_push_kw(mut out, q_low, 3u64, "dock.rectangle", "Show Dock icon", "General", .SwitchTab { tab: .General }, "dock menu bar hide icon")
+        fp_push_kw(mut out, q_low, 3u64, "menubar.rectangle", "Hide menu bar icon", "Labs", .SwitchTab { tab: .Labs }, "menu bar status item hide icon background")
     }
     fp_push_kw(mut out, q_low, 3u64, "waveform", "Waveform & Oscilloscope", "Appearance", .SwitchTab { tab: .AppIcon }, "pill style motion scope off hide indicator")
     fp_push_kw(mut out, q_low, 3u64, "app.dashed", "App Icon", "Appearance", .OpenAppIcon, if p is .Mac { "dock menu bar" } else { "taskbar system tray" })

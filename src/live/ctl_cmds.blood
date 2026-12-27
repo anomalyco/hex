@@ -320,7 +320,7 @@ priv fn ctl_import_hex(
     dry_run: bool,
     mut db: bsqlite.Database,
     mut reload_rules: bool,
-) -> str needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, std.sys.Fs, std.sys.Stdio } {
+) -> str needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.StatusHost, std.sys.Fs, std.sys.Stdio } {
     let dir = live_hex_data_dir(app.settings)
     if dry_run {
         return match dry_run_hex_import_in(dir) {
