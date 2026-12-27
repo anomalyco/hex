@@ -140,9 +140,15 @@ test "hex import maps dictation_hotkey, shortcut_mode variants, legacy shape, an
     let bopt = parse_hex_settings_json(r#"{"dictation_hotkey":{"keys":[{"modifier":"option","side":"right"},{"modifier":"option","side":"left"}]},"double_tap_lock":false}"#)
     assert bopt.hotkey == HotkeyBinding.from_preset("both-options")
 
-    // Bare Fn clamps to Hold even when Hex 3 had toggle.
-    let fn_hk = parse_hex_settings_json(r#"{"dictation_hotkey":{"keys":[{"modifier":"fn"}]},"shortcut_mode":"toggle"}"#)
-    assert fn_hk.hotkey == .Some(HotkeyBinding.fn_hold())
+    // Bare Fn preserves Hex 3's shortcut mode across Hold, Tap, HoldOrDoubleTap, and DoubleTap.
+    let fn_tap = parse_hex_settings_json(r#"{"dictation_hotkey":{"keys":[{"modifier":"fn"}]},"shortcut_mode":"toggle"}"#)
+    assert fn_tap.hotkey == HotkeyBinding.from_preset("fn-tap")
+    let fn_auto = parse_hex_settings_json(r#"{"dictation_hotkey":{"keys":[{"modifier":"fn"}]},"shortcut_mode":"hold","double_tap_lock":true}"#)
+    assert fn_auto.hotkey == HotkeyBinding.from_preset("fn-auto")
+    let fn_2x = parse_hex_settings_json(r#"{"dictation_hotkey":{"keys":[{"modifier":"fn"}]},"shortcut_mode":"hold","double_tap_lock":true,"double_tap_only":true}"#)
+    assert fn_2x.hotkey == HotkeyBinding.from_preset("fn-2x")
+    let fn_hold = parse_hex_settings_json(r#"{"dictation_hotkey":{"keys":[{"modifier":"fn"}]},"shortcut_mode":"hold","double_tap_lock":false}"#)
+    assert fn_hold.hotkey == .Some(HotkeyBinding.fn_hold())
 
     // F13, F19, Mic (by macOS keycode and by label), and chords (including code 0 'A' and Linux/Windows label-only).
     let f13 = parse_hex_settings_json(r#"{"dictation_hotkey":{"keys":[{"code":105,"label":"F13"}]},"double_tap_lock":false}"#)

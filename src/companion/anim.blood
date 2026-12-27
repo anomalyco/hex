@@ -69,6 +69,7 @@ pub struct CompanionAnim {
     /// Fractional segment indices: Pill position, Hotkey mode, Media Guard, Pill height, Motion, Rim.
     priv anchor: Spring = Spring {}
     priv mode: Spring = Spring {}
+    priv side: Spring = Spring {}
     priv media: Spring = Spring {}
     priv pill_height: Spring = Spring {}
     priv motion: Spring = Spring {}
@@ -160,6 +161,7 @@ pub fn CompanionAnim.at_rest(snap: SettingsSnap, picker: GeneralPicker) -> Compa
         middle_mouse: Spring { x: on_f(snap.middle_mouse_dictation), v: 0.0 },
         anchor: Spring { x: anchor_index(snap.anchor).to_f32(), v: 0.0 },
         mode: Spring { x: hotkey_mode_index(snap.hotkey.mode).to_f32(), v: 0.0 },
+        side: Spring { x: hotkey_side_index(hotkey_single_sided_mod(snap.hotkey) ?? .Any).to_f32(), v: 0.0 },
         media: Spring { x: media_policy_index(snap.media_policy).to_f32(), v: 0.0 },
         pill_height: Spring { x: scope_height_idx(snap.hud_height_pt).to_f32(), v: 0.0 },
         motion: Spring { x: motion_preset_idx(snap.motion_preset).to_f32(), v: 0.0 },
@@ -231,6 +233,7 @@ pub fn HistoryUiState.step_anim(mut st: HistoryUiState, dt_s: f32, snap: Setting
     if a.middle_mouse.step(goal.middle_mouse.x, DS_ANIM_SWITCH_OMEGA, dt) { live = true }
     if a.anchor.step(goal.anchor.x, DS_ANIM_THUMB_OMEGA, dt) { live = true }
     if a.mode.step(goal.mode.x, DS_ANIM_THUMB_OMEGA, dt) { live = true }
+    if a.side.step(goal.side.x, DS_ANIM_THUMB_OMEGA, dt) { live = true }
     if a.media.step(goal.media.x, DS_ANIM_THUMB_OMEGA, dt) { live = true }
     if a.pill_height.step(goal.pill_height.x, DS_ANIM_THUMB_OMEGA, dt) { live = true }
     if a.motion.step(goal.motion.x, DS_ANIM_THUMB_OMEGA, dt) { live = true }

@@ -47,9 +47,9 @@ priv fn OnbFacts.of(st: HistoryUiState, snap: SettingsSnap) -> OnbFacts {
 }
 
 /// What the practice says around its messages.
-priv fn onb_game_look(onb: OnboardingState, snap: SettingsSnap, f: OnbFacts) -> OnbGameLook {
+priv fn onb_game_look(onb: OnboardingState, f: OnbFacts) -> OnbGameLook {
     let holds = f.verb == "Hold"
-    let offer = holds && onb.stage.game.taps >= TAPS_BEFORE_OFFER && hotkey_tap_allowed(snap.hotkey)
+    let offer = holds && onb.stage.game.taps >= TAPS_BEFORE_OFFER
     let hint = if offer { "Rather not hold it? Tap to start, tap again to stop." } else {
         match onb.practice {
             .TooShort if holds => "Keep holding the shortcut while you talk, then let go."
@@ -161,7 +161,7 @@ priv fn onb_spots(st: HistoryUiState, snap: SettingsSnap, v: OnbCanvas) -> Vec<O
         .Models => onb_models(v, f.options.len()).spots(f.options.view_of())
         .Microphone | .Accessibility => onb_permits(v, onb, snap.perms, page is .Accessibility, f.brand).spots()
         .Ready => onb_ready(v, f.login, f.brand).spots()
-        .Game => onb_game_spots(v, onb.stage.game, onb_game_look(onb, snap, f))
+        .Game => onb_game_spots(v, onb.stage.game, onb_game_look(onb, f))
         .Demo => {
             let (skip, up) = onb_demo_skip(st, v, f)
             if up >= 0.0 { [skip] } else { [] }
@@ -285,7 +285,7 @@ priv fn draw_onb_page(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Histo
         }
         .Microphone | .Accessibility => draw_onb_permits(mut fb, mut tb, v, onb_permits(v, onb, snap.perms, page is .Accessibility, f.brand), if g.page == page { g.clock - g.granted } else { ONB_NEVER })
         .Sketch => { if g.sketch is .Some(scene) { draw_onb_sketch(mut fb, mut tb, v, scene, g.sketch_t(), f.brand) } }
-        .Game => draw_onb_game(mut fb, mut tb, v, g.game, onb_game_look(onb, snap, f), pill)
+        .Game => draw_onb_game(mut fb, mut tb, v, g.game, onb_game_look(onb, f), pill)
         .Ready => {
             let mark = onb_corner_pill_rect(v, f.model)
             let from: Option<ui.Rect> = if v.from is .Some { .Some(ui.Rect.new(mark.x + 9.0, mark.y + 7.0, 16.0, 16.0)) } else { .None }

@@ -208,7 +208,6 @@ priv fn parse_custom_hotkey(spec: str) -> Option<HotkeyBinding> {
     if !has_any { return .None }
     let has_mod = !(b.cmd is .Off) || !(b.opt is .Off) || !(b.ctrl is .Off) || !(b.shift is .Off) || b.fn_key
     if !has_mod { if b.key_code is .Some(kc) && !is_bare_hotkey_keycode(kc) { return .None } }
-    if !hotkey_tap_allowed(b) { b.mode = .Hold }
     .Some(b)
 }
 
@@ -247,7 +246,7 @@ pub fn HotkeyBinding.from_preset(name: str) -> Option<HotkeyBinding> {
         "cmd-shift" => HotkeyBinding.cmd_shift()
         "right-option" => HotkeyBinding.right_option()
         "both-options" => HotkeyBinding.both_options()
-        "fn" => return .Some(HotkeyBinding.fn_hold())
+        "fn" => HotkeyBinding.fn_hold()
         _ => return .None
     }
     b.mode = mode
@@ -423,10 +422,50 @@ priv fn mask_to_side(mask: u32, lbit: u32, rbit: u32, preserve_single_side: bool
     }
 }
 
-/// Bare `fn` is hold-only (a tapped Globe key opens the emoji picker).
+/// True when `b` is the bare `Fn` / Globe key with no other modifiers or keycode.
 @budget(max_heap_allocs: 0)
-priv fn hotkey_tap_allowed(b: HotkeyBinding) -> bool {
-    !(b.fn_key && b.key_code is .None && b.cmd is .Off && b.opt is .Off && b.ctrl is .Off && b.shift is .Off)
+priv fn hotkey_is_bare_fn(b: HotkeyBinding) -> bool {
+    b.fn_key && b.key_code is .None && b.cmd is .Off && b.opt is .Off && b.ctrl is .Off && b.shift is .Off
+}
+
+@budget(max_heap_allocs: 0)
+priv fn is_pickable_side(s: ModSide) -> bool {
+    s is .Left || s is .Right || s is .Any
+}
+
+/// Side of a single bare sided modifier (`ctrl`, `opt`, `shift`, or `cmd` in `.Left`, `.Right`,
+/// or `.Any`), or `.None` for `.Both`, bare `Fn`, multi-modifier chords, and modifier+key chords.
+@budget(max_heap_allocs: 0)
+priv fn hotkey_single_sided_mod(b: HotkeyBinding) -> Option<ModSide> {
+    if b.key_code is .Some || b.fn_key { return .None }
+    if is_pickable_side(b.ctrl) && b.opt is .Off && b.shift is .Off && b.cmd is .Off { return .Some(b.ctrl) }
+    if is_pickable_side(b.opt) && b.ctrl is .Off && b.shift is .Off && b.cmd is .Off { return .Some(b.opt) }
+    if is_pickable_side(b.shift) && b.ctrl is .Off && b.opt is .Off && b.cmd is .Off { return .Some(b.shift) }
+    if is_pickable_side(b.cmd) && b.ctrl is .Off && b.opt is .Off && b.shift is .Off { return .Some(b.cmd) }
+    .None
+}
+
+/// Replaces the side of a single bare sided modifier while preserving `b.mode`.
+/// Leaves `b` unchanged when ineligible or when `side` is `.Off` / `.Both`.
+@budget(max_heap_allocs: 0)
+priv fn hotkey_with_single_mod_side(b: HotkeyBinding, side: ModSide) -> HotkeyBinding {
+    if !is_pickable_side(side) || hotkey_single_sided_mod(b) is .None { return b }
+    let out = b
+    if !(out.ctrl is .Off) { out.ctrl = side }
+    else if !(out.opt is .Off) { out.opt = side }
+    else if !(out.shift is .Off) { out.shift = side }
+    else if !(out.cmd is .Off) { out.cmd = side }
+    out
+}
+
+/// Row title for the single-modifier side picker (`"Which ⌥ key"` on macOS, `"Which Alt key"` elsewhere).
+priv fn hotkey_single_sided_mod_label(b: HotkeyBinding, p: KeycapPlatform) -> str {
+    if hotkey_single_sided_mod(b) is .None { return "Shortcut side" }
+    let key = if !(b.ctrl is .Off) { p.ctrl() }
+        else if !(b.opt is .Off) { p.opt() }
+        else if !(b.shift is .Off) { p.shift() }
+        else { p.cmd() }
+    "Which ${key} key"
 }
 
 /// Builds a `HotkeyBinding` from a live recorded modifier mask and optional keycode.
@@ -457,7 +496,7 @@ priv fn hotkey_from_recorded(mask: u32, key_code: Option<u16>, mode: HotkeyMode)
         shift: mask_to_side(eff, MOD_L_SHIFT, MOD_R_SHIFT, single_bare),
         fn_key: has_fn,
         key_code,
-        mode: if single_bare && has_fn { HotkeyMode.Hold } else { mode },
+        mode,
     })
 }
 

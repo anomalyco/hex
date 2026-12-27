@@ -187,9 +187,76 @@ priv fn hotkey_reset_rect(stage: ui.Rect) -> ui.Rect {
     ui.Rect.new(stage.x + stage.w - DS_ROW_PX - DS_ICON_HIT, stage.y + (stage.h - DS_ICON_HIT) * 0.5, DS_ICON_HIT, DS_ICON_HIT)
 }
 
-priv fn hotkey_mode_detail(b: HotkeyBinding) -> str {
-    if !hotkey_tap_allowed(b) {
-        return if KeycapPlatform.current() is .Mac { "Globe key supports Hold mode only" } else { "Fn key supports Hold mode only" }
+/// True when the top Shortcut card shows Row 3 (Left | Either | Right side picker).
+/// All three host hotkey listeners (macOS, Windows, and Linux XRecord/XQueryKeymap/evdev)
+/// report distinct left and right modifier bits, matching `hotkey_from_recorded`.
+@budget(max_heap_allocs: 0)
+priv fn hotkey_side_visible(b: HotkeyBinding) -> bool {
+    hotkey_single_sided_mod(b) is .Some
+}
+
+/// Total height of the top Shortcut card (2 rows normally, 3 rows for a single sided modifier).
+@budget(max_heap_allocs: 0)
+priv fn shortcut_card_h(b: HotkeyBinding) -> f32 {
+    if hotkey_side_visible(b) { DS_SHORTCUT_CARD_H + DS_SHORTCUT_SIDE_H } else { DS_SHORTCUT_CARD_H }
+}
+
+priv fn hotkey_side_labels() -> Vec<str> {
+    ["Left", "Either", "Right"]
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hotkey_side_index(s: ModSide) -> u64 {
+    match s {
+        ModSide.Left => 0
+        ModSide.Right => 2
+        _ => 1
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hotkey_side_at(i: u64) -> ModSide {
+    match i {
+        0 => ModSide.Left
+        2 => ModSide.Right
+        _ => ModSide.Any
+    }
+}
+
+/// Row 3 of the top Shortcut card (shown only when `hotkey_side_visible` is true).
+@budget(max_heap_allocs: 0)
+priv fn hotkey_side_row(stage: ui.Rect) -> ui.Rect {
+    ui.Rect.new(stage.x, stage.y + stage.h + DS_SHORTCUT_MODE_H, stage.w, DS_SHORTCUT_SIDE_H)
+}
+
+/// Left | Either | Right segmented control on Row 3's trailing rail.
+priv fn hotkey_side_rect(stage: ui.Rect) -> ui.Rect {
+    row_segmented_rect(hotkey_side_row(stage), hotkey_side_labels())
+}
+
+/// Pure click hit-test for the top Shortcut card (reset/cancel, mode, side, then Row 1 record toggle).
+priv fn hit_hotkey_section(stage: ui.Rect, snap: SettingsSnap, x: f32, y: f32) -> Option<HistoryUiAction> {
+    if hotkey_reset_visible(snap) && rect_contains(slop(hotkey_reset_rect(stage), 3.0), x, y) {
+        return .Some(if snap.recording_hotkey && snap.recording_slot is .Primary { .CancelRecordHotkey } else { .ResetHotkey })
+    }
+    if segment_at(slop(hotkey_mode_rect(stage), 3.0), hotkey_mode_labels(), x, y) is .Some(m) {
+        let nb = snap.hotkey
+        nb.mode = hotkey_mode_at(m)
+        return .Some(.SetHotkey { preset: nb.slug() })
+    }
+    if hotkey_side_visible(snap.hotkey) {
+        if segment_at(slop(hotkey_side_rect(stage), 3.0), hotkey_side_labels(), x, y) is .Some(s) {
+            let nb = hotkey_with_single_mod_side(snap.hotkey, hotkey_side_at(s))
+            return .Some(.SetHotkey { preset: nb.slug() })
+        }
+    }
+    if rect_contains(stage, x, y) { return .Some(.ToggleRecordHotkey) }
+    .None
+}
+
+priv fn hotkey_mode_detail_for(b: HotkeyBinding, p: KeycapPlatform) -> str {
+    if p is .Mac && hotkey_is_bare_fn(b) && !(b.mode is .Hold) {
+        return "Set Press Globe key to Do Nothing in Keyboard settings"
     }
     match b.mode {
         HotkeyMode.Hold => "Hold to talk, let go to paste"
@@ -197,6 +264,10 @@ priv fn hotkey_mode_detail(b: HotkeyBinding) -> str {
         HotkeyMode.HoldOrDoubleTap => "Hold to talk, or double-tap hands-free"
         HotkeyMode.DoubleTap => "Double-tap to start, tap once to stop"
     }
+}
+
+priv fn hotkey_mode_detail(b: HotkeyBinding) -> str {
+    hotkey_mode_detail_for(b, KeycapPlatform.current())
 }
 
 /// The default `⌥` chord in `b`'s activation mode (reset keeps the chosen mode).
@@ -237,7 +308,7 @@ priv fn hotkey_verb_keys(b: HotkeyBinding) -> str {
 /// Draws the compact top Shortcut card: Row 1 = Dictation shortcut + sculpted keycaps (+ reset),
 /// Row 2 = explicit Shortcut mode label, dynamic description, and Hold | Tap | Auto | 2x control.
 priv fn draw_hotkey_section(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, stage: ui.Rect, snap: SettingsSnap, anim: CompanionAnim, ptr: Pointer, clip: ui.Rect, pal: Palette) {
-    let card = ui.Rect.new(stage.x, stage.y, stage.w, DS_SHORTCUT_CARD_H)
+    let card = ui.Rect.new(stage.x, stage.y, stage.w, shortcut_card_h(snap.hotkey))
     let rec = snap.recording_hotkey && snap.recording_slot is .Primary
     let show_reset = hotkey_reset_visible(snap)
     let rr = hotkey_reset_rect(stage)
@@ -284,10 +355,18 @@ priv fn draw_hotkey_section(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st:
     let mrow = hotkey_mode_row(stage)
     let mode = hotkey_mode_rect(stage)
     draw_row_icon_text(mut fb, mut tb, mrow, hex_dsp.f32_max(mode.x - mrow.x - DS_ROW_PX - DS_SPACE_2, 120.0), clip, "hand.tap", "Shortcut mode", hotkey_mode_detail(snap.hotkey), pal)
-    let allow_tap = hotkey_tap_allowed(snap.hotkey)
     let labels = hotkey_mode_labels()
-    let hov: Option<u64> = if allow_tap && !(ptr.on(mode) is .Idle) { segment_at(mode, labels, ptr.hover_x, ptr.hover_y) } else { .None }
-    let inks = pal
-    if !allow_tap { inks.label_secondary = pal.label_tertiary }
-    draw_segmented(mut fb, mut tb, mode, clip, labels, if allow_tap { anim.mode.x } else { 0.0 }, .None, hov, pal.control_well, inks)
+    let hov: Option<u64> = if !(ptr.on(mode) is .Idle) { segment_at(mode, labels, ptr.hover_x, ptr.hover_y) } else { .None }
+    draw_segmented(mut fb, mut tb, mode, clip, labels, anim.mode.x, .None, hov, pal.control_well, pal)
+
+    if hotkey_side_visible(snap.hotkey) {
+        let srow = hotkey_side_row(stage)
+        draw_hairline(mut fb, card.x + 1.0, srow.y, card.w - 2.0, clip, pal.row_sep)
+        let srect = hotkey_side_rect(stage)
+        let slabels = hotkey_side_labels()
+        let stitle = hotkey_single_sided_mod_label(snap.hotkey, KeycapPlatform.current())
+        draw_row_icon_text(mut fb, mut tb, srow, hex_dsp.f32_max(srect.x - srow.x - DS_ROW_PX - DS_SPACE_2, 120.0), clip, "arrow.left.and.right", stitle, "", pal)
+        let shov: Option<u64> = if !(ptr.on(srect) is .Idle) { segment_at(srect, slabels, ptr.hover_x, ptr.hover_y) } else { .None }
+        draw_segmented(mut fb, mut tb, srect, clip, slabels, anim.side.x, .None, shov, pal.control_well, pal)
+    }
 }

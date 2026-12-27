@@ -426,3 +426,107 @@ test "result handoff attributes only UI work after publication" {
     t.accept(50, 15_000_000, 17_000_000)
     assert t.draw_us == 0 && t.flush_us == 0 && t.poll_us == 0
 }
+
+test "single-modifier side helpers cover all 4 modifiers, 3 sides, 4 modes, and slug round-trips" {
+    let sides = [ModSide.Left, ModSide.Any, ModSide.Right]
+    let modes = [HotkeyMode.Hold, HotkeyMode.Tap, HotkeyMode.HoldOrDoubleTap, HotkeyMode.DoubleTap]
+    let bases = [
+        HotkeyBinding { ctrl: .Left },
+        HotkeyBinding { opt: .Left },
+        HotkeyBinding { shift: .Left },
+        HotkeyBinding { cmd: .Left },
+    ]
+    for base in bases {
+        for m in modes {
+            let cur = base
+            cur.mode = m
+            for s in sides {
+                let updated = hotkey_with_single_mod_side(cur, s)
+                assert hotkey_single_sided_mod(updated) == .Some(s)
+                assert updated.mode == m
+                assert HotkeyBinding.from_preset(updated.slug()) == .Some(updated)
+                assert hotkey_with_single_mod_side(updated, .Off) == updated
+                assert hotkey_with_single_mod_side(updated, .Both) == updated
+            }
+        }
+    }
+    // Non-eligible bindings: bare Fn, Both, multi-modifier chords, modifier+key, empty.
+    let ineligible = [
+        HotkeyBinding {},
+        HotkeyBinding.fn_hold(),
+        HotkeyBinding { fn_key: true, mode: .Tap },
+        HotkeyBinding.both_options(),
+        HotkeyBinding { cmd: .Both },
+        HotkeyBinding.cmd_shift(),
+        HotkeyBinding { opt: .Left, fn_key: true },
+        HotkeyBinding { opt: .Any, key_code: .Some(49u16) },
+        HotkeyBinding { key_code: .Some(105u16) },
+    ]
+    for b in ineligible {
+        assert hotkey_single_sided_mod(b) is .None
+        assert !hotkey_side_visible(b)
+        assert hotkey_with_single_mod_side(b, .Right) == b
+    }
+    assert hotkey_single_sided_mod_label(HotkeyBinding { ctrl: .Any }, .Mac) == "Which ⌃ key"
+    assert hotkey_single_sided_mod_label(HotkeyBinding { opt: .Left }, .Mac) == "Which ⌥ key"
+    assert hotkey_single_sided_mod_label(HotkeyBinding { shift: .Right }, .Mac) == "Which ⇧ key"
+    assert hotkey_single_sided_mod_label(HotkeyBinding { cmd: .Any }, .Mac) == "Which ⌘ key"
+    assert hotkey_single_sided_mod_label(HotkeyBinding { opt: .Left }, .Windows) == "Which Alt key"
+    assert hotkey_single_sided_mod_label(HotkeyBinding { cmd: .Left }, .Windows) == "Which Win key"
+    assert hotkey_single_sided_mod_label(HotkeyBinding { cmd: .Left }, .Linux) == "Which Super key"
+}
+
+test "shortcut card shows 3rd side row for single modifiers, shifts layout, and fits Globe hint" {
+    let st = HistoryUiState.new()
+    let opt_snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding { opt: .Left, mode: .DoubleTap })
+    let opt_lay = general_layout(st.width, opt_snap, general_open_target(st))
+    let fn_snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding { fn_key: true, mode: .Tap })
+    let fn_lay = general_layout(st.width, fn_snap, general_open_target(st))
+    let chord_snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding { opt: .Any, key_code: .Some(49u16) })
+    let chord_lay = general_layout(st.width, chord_snap, general_open_target(st))
+
+    // 3 rows for single modifier vs 2 rows for bare Fn and Opt+Space.
+    assert shortcut_card_h(opt_snap.hotkey) == DS_SHORTCUT_CARD_H + DS_SHORTCUT_SIDE_H
+    assert shortcut_card_h(fn_snap.hotkey) == DS_SHORTCUT_CARD_H
+    assert shortcut_card_h(chord_snap.hotkey) == DS_SHORTCUT_CARD_H
+    assert opt_lay.model_row.y == fn_lay.model_row.y + DS_SHORTCUT_SIDE_H
+    assert chord_lay.model_row.y == fn_lay.model_row.y
+    assert general_content_bottom(st, opt_snap) == general_content_bottom(st, fn_snap) + DS_SHORTCUT_SIDE_H
+    let srow = hotkey_side_row(opt_lay.stage)
+    let mrow = hotkey_mode_row(opt_lay.stage)
+    assert srow.y == mrow.y + mrow.h
+    assert srow.y + srow.h + DS_SECTION_GAP == opt_lay.model_row.y
+
+    // Clicking Left / Either / Right preserves DoubleTap mode and ignores clicks when hidden.
+    let sseg = hotkey_side_rect(opt_lay.stage)
+    let sl = hotkey_side_labels()
+    assert general_click(mut st, opt_snap, segment_x(sseg, sl, 0) + 8.0, sseg.y + 8.0) == .SetHotkey { preset: "custom:2x:lopt" }
+    assert general_click(mut st, opt_snap, segment_x(sseg, sl, 1) + 8.0, sseg.y + 8.0) == .SetHotkey { preset: "option-2x" }
+    assert general_click(mut st, opt_snap, segment_x(sseg, sl, 2) + 8.0, sseg.y + 8.0) == .SetHotkey { preset: "right-option-2x" }
+    assert hit_hotkey_section(fn_lay.stage, fn_snap, segment_x(sseg, sl, 1) + 8.0, sseg.y + 8.0) is .None
+    assert hit_hotkey_section(chord_lay.stage, chord_snap, segment_x(sseg, sl, 2) + 8.0, sseg.y + 8.0) is .None
+
+    // Side segmented thumb spring starts at rest (Left=0) and settles cleanly on Right (2).
+    let dt = 1.0f32 / 120.0
+    assert !st.step_anim(dt, opt_snap) && st.anim.side.x == 0.0
+    let ropt_snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding { opt: .Right, mode: .DoubleTap })
+    assert st.step_anim(dt, ropt_snap)
+    let frames: u64 = 0
+    while st.step_anim(dt, ropt_snap) && frames < 240 { frames += 1 }
+    assert frames < 120 && st.anim.side.x == 2.0
+
+    // Bare Fn non-Hold shows the macOS Globe-key hint and fits beside the mode segmented control.
+    let hint = hotkey_mode_detail_for(fn_snap.hotkey, .Mac)
+    assert hint == "Set Press Globe key to Do Nothing in Keyboard settings"
+    assert hotkey_mode_detail_for(HotkeyBinding.fn_hold(), .Mac) == "Hold to talk, let go to paste"
+    assert hotkey_mode_detail_for(fn_snap.hotkey, .Linux) == "Tap once to start, tap again to paste"
+    let mseg = hotkey_mode_rect(fn_lay.stage)
+    let avail = (mseg.x - mrow.x - DS_ROW_PX - DS_SPACE_2) - DS_ROW_ICON_W
+    assert approx_text_w(hint, DS_FONT_MICRO) < avail
+
+    // Drawing the 3-row card emits quads and text cleanly.
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+    draw_hotkey_section(mut fb, mut tb, st, opt_lay.stage, opt_snap, st.anim, Pointer {}, page_clip(st.width, st.height), Palette.dark())
+    assert fb.quads.len() > 0 && tb.len() > 0
+}

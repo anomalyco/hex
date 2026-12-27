@@ -258,7 +258,7 @@ priv fn general_layout(w_pt: f32, snap: SettingsSnap, o: GeneralOpen) -> General
     let banner = ui.Rect.new(x, y, w, banner_h)
     if banner_h > 0.0 { y += banner_h + DS_SPACE_4 }
     let stage = ui.Rect.new(x, y, w, DS_STAGE_H)
-    let inputs_top = stage.y + DS_SHORTCUT_CARD_H + DS_SECTION_GAP
+    let inputs_top = stage.y + shortcut_card_h(snap.hotkey) + DS_SECTION_GAP
     let model_row = ui.Rect.new(x, inputs_top, w, DS_ROW_H)
     let model_list = ui.Rect.new(x, inputs_top + DS_ROW_H, w, picker_list_h(o.model, o.n_models))
     let mic_row = ui.Rect.new(x, model_list.y + model_list.h, w, DS_ROW_H)
@@ -466,17 +466,7 @@ priv fn general_click(mut st: HistoryUiState, snap: SettingsSnap, x: f32, y: f32
     if rect_contains(lay.mic_row, x, y) { return toggle_picker(mut st, .Mic) }
     if rect_contains(lay.auto_row, x, y) { return toggle_picker(mut st, .AutoSubmit) }
     if rect_contains(lay.sfx_row, x, y) { return toggle_picker(mut st, .Sfx) }
-    // Hotkey: the reset and Hold | Tap on the section line, then the whole stage toggles recording.
-    if hotkey_reset_visible(snap) && rect_contains(slop(hotkey_reset_rect(lay.stage), 3.0), x, y) {
-        return if snap.recording_hotkey && snap.recording_slot is .Primary { .CancelRecordHotkey } else { .ResetHotkey }
-    }
-    if segment_at(slop(hotkey_mode_rect(lay.stage), 3.0), hotkey_mode_labels(), x, y) is .Some(m) {
-        if m != 0 && !hotkey_tap_allowed(snap.hotkey) { return .None }
-        let nb = snap.hotkey
-        nb.mode = hotkey_mode_at(m)
-        return .SetHotkey { preset: nb.slug() }
-    }
-    if rect_contains(lay.stage, x, y) { return .ToggleRecordHotkey }
+    if hit_hotkey_section(lay.stage, snap, x, y) is .Some(act) { return act }
     if extra_settings_click(lay.prefs, snap, x, y) is .Some(ea) { return .ExtraSettings { act: ea } }
     for i in 0..general_pref_count(snap) {
         let row = general_pref_row(lay, i)

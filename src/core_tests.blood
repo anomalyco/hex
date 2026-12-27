@@ -616,7 +616,7 @@ test "interactive history state, ctl protocol & strict CLI parser" {
         assert general_click(mut gs, snap, segment_x(tap_seg, hml, 1) + 8.0, tap_seg.y + 8.0) == .SetHotkey { preset: "cmd-shift-tap" }
         assert general_click(mut gs, snap, segment_x(tap_seg, hml, 2) + 8.0, tap_seg.y + 8.0) == .SetHotkey { preset: "cmd-shift-auto" }
         let fn_snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.fn_hold())
-        assert general_click(mut gs, fn_snap, segment_x(tap_seg, hml, 1) + 8.0, tap_seg.y + 8.0) == .None
+        assert general_click(mut gs, fn_snap, segment_x(tap_seg, hml, 1) + 8.0, tap_seg.y + 8.0) == .SetHotkey { preset: "fn-tap" }
         // Only the chord's keys show ([⌘] [⇧] like its caption), centered both ways in the stage,
         // DS_KEY_ROW_GAP apart; a click anywhere on the stage toggles recording.
         let caps = hotkey_keycaps_for(snap.hotkey, .Mac)
