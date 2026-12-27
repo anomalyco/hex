@@ -290,8 +290,6 @@ priv fn sync_live_status_menu(
     mut db: bsqlite.Database,
 ) needs { hex_host.AsrHost, hex_host.StatusHost, hex_host.AudioHost, hex_host.PasteHost, std.sys.Fs } {
     if status == 0 { return }
-    let want_visible = status_icon_shown(ls.labs.hide_menu_bar_icon, status_icon_activity_active(meetings.menu_state, recording_screen))
-    set_status_visibility(status, want_visible, mut st)
     // Never scan devices/FS/DB during active dictation or transcription frames.
     if mode is .Listening || mode is .Processing { return }
     let recording = meetings.menu_state is .Recording

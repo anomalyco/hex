@@ -32,6 +32,71 @@ priv fn dta_scratch_dir(app: LiveRuntime) -> str {
     ""
 }
 
+priv const DROP_TEMP_MAX_AGE_MS: u64 = 86_400_000 // 24 h, matching cap_sweep_temp_recordings
+
+priv fn dta_is_symlink(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        let _ = std.sys.Fs.read_link(path)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn dta_is_stale(st: std.sys.Stat, now_ms: u64) -> bool {
+    let mtime_ms = if st.modified.ns > 0 { (st.modified.ns / 1_000_000).to_u64() } else { now_ms }
+    now_ms > mtime_ms && (now_ms - mtime_ms) >= DROP_TEMP_MAX_AGE_MS
+}
+
+priv fn dta_is_drop_decode_wav(name: str) -> bool {
+    name.starts_with(".drop-decode-") && name.ends_with(".wav") && name.len() > 17
+}
+
+/// Removes a stale macOS `.hexdrop-*` staging directory only when it is a non-symlink directory
+/// that is empty or contains solely a stale, non-symlink regular `decoded.wav` file.
+priv fn dta_sweep_hexdrop_dir(dir: str, now_ms: u64) needs { std.sys.Fs } {
+    if dta_is_symlink(dir) { return }
+    let dst = try { std.sys.Fs.stat(dir)? } catch { std.sys.IoError { .. } => return }
+    if !(dst.kind is std.sys.FileKind.Dir) || !dta_is_stale(dst, now_ms) { return }
+    let inner = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return }
+    if inner.len() > 1 { return }
+    if inner.len() == 1 {
+        if inner[0].name != "decoded.wav" || !(inner[0].kind is std.sys.FileKind.File) { return }
+        let wav = path_join(dir, "decoded.wav")
+        if dta_is_symlink(wav) { return }
+        let wst = try { std.sys.Fs.stat(wav)? } catch { std.sys.IoError { .. } => return }
+        if !(wst.kind is std.sys.FileKind.File) || !dta_is_stale(wst, now_ms) { return }
+        let removed: bool = try {
+            std.sys.Fs.remove(wav)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        if !removed { return }
+    }
+    // `std.sys.Fs.remove` uses rmdir on directories and refuses non-empty trees.
+    dta_remove_quiet(dir)
+}
+
+/// Removes orphaned `.drop-decode-*.wav` files and `.hexdrop-*` staging dirs older than
+/// `DROP_TEMP_MAX_AGE_MS` from `scratch_dir` without following symlinks.
+priv fn drop_sweep_temp_files(scratch_dir: str, now_ms: u64) needs { std.sys.Fs } {
+    let clean = capture_strip_trailing_slashes(scratch_dir.trim())
+    if clean.len() == 0 || clean == "/" || clean == "\\" { return }
+    if clean.len() >= 2 && clean.len() <= 3 && clean.byte(1) == ':' { return }
+    if dta_is_symlink(clean) { return }
+    let is_dir: bool = try { std.sys.Fs.stat(clean)?.kind is std.sys.FileKind.Dir } catch { std.sys.IoError { .. } => false }
+    if !is_dir { return }
+    let entries: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(clean)? } catch { std.sys.IoError { .. } => return }
+    for e in entries {
+        let full = path_join(clean, e.name)
+        if e.kind is std.sys.FileKind.File && dta_is_drop_decode_wav(e.name) {
+            if dta_is_symlink(full) { continue }
+            let st = try { std.sys.Fs.stat(full)? } catch { std.sys.IoError { .. } => continue }
+            if !(st.kind is std.sys.FileKind.File) || !dta_is_stale(st, now_ms) { continue }
+            dta_remove_quiet(full)
+        } else if e.kind is std.sys.FileKind.Dir && e.name.starts_with(".hexdrop-") && e.name.len() > 9 {
+            dta_sweep_hexdrop_dir(full, now_ms)
+        }
+    }
+}
+
 priv fn dta_reset_active(mut st: DropTranscribeState) needs { std.sys.Fs } {
     let wav = drop_reset_active_state(mut st)
     dta_remove_quiet(wav)
