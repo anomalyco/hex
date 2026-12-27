@@ -1,0 +1,56 @@
+/// Sidebar row hit-slot and highlight-pill geometry tests.
+namespace hex
+
+priv fn sbt_find_filled_quad(fb: ui.engine.FrameBuffers, want: ui.Rect, col: ui.Color) -> Option<ui.Rect> {
+    let ref_q = ui.engine.quad(want, want, ui.engine.QUAD_RECT, 0u32, 0.0, 0.0, col, ui.Color.clear(), 0.0, 0.0, 0.0, 1.0)
+    let wf = std.simd.f16x4.to_array(ref_q.fill)
+    for q in fb.quads {
+        if q.kind != ui.engine.QUAD_RECT { continue }
+        let r = std.simd.f32x4.to_array(q.rect)
+        let f = std.simd.f16x4.to_array(q.fill)
+        let same_fill = f[0].to_f32() == wf[0].to_f32() && f[1].to_f32() == wf[1].to_f32() && f[2].to_f32() == wf[2].to_f32() && f[3].to_f32() == wf[3].to_f32()
+        if same_fill && r[0] == want.x && r[1] == want.y && r[2] == want.w && r[3] == want.h {
+            return .Some(ui.Rect.new(r[0], r[1], r[2], r[3]))
+        }
+    }
+    .None
+}
+
+test "sidebar row highlights keep a 2 pt gap inside touching 34 pt hit slots" {
+    let r0 = sidebar_row_rect(0)
+    let r1 = sidebar_row_rect(1)
+    assert r0.h == 34.0 && r1.h == 34.0
+    assert r0.y + r0.h == r1.y
+    let mid_x = r0.x + r0.w * 0.5
+    assert sidebar_hit(mid_x, r0.y + r0.h - 0.5) == .Some(WindowTab.General)
+    assert sidebar_hit(mid_x, r1.y) == .Some(WindowTab.AppIcon)
+    assert sidebar_hit(mid_x, r1.y + 0.5) == .Some(WindowTab.AppIcon)
+
+    let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.default())
+    let scope = DotScope.new(ScopeTuning.default())
+    let st = HistoryUiState.new()
+    st.tab = .General
+    // Hover inside Appearance's 1 pt top inset to confirm hover has no dead spot either.
+    st.pointer = Pointer { hover_x: mid_x, hover_y: r1.y + 0.5, pointer_inside: true, mouse_down: false }
+    let pal = companion_palette(st)
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+    build_companion_frame(mut fb, mut tb, st, snap, scope, "parakeet.gguf", 1_765_735_200_000)
+
+    let p0 = sidebar_pill_rect(r0)
+    let p1 = sidebar_pill_rect(r1)
+    let .Some(sel) = sbt_find_filled_quad(fb, p0, pal.sidebar_sel) else {
+        assert false
+        return
+    }
+    let .Some(hov) = sbt_find_filled_quad(fb, p1, pal.row_hover) else {
+        assert false
+        return
+    }
+    assert sel.h == 32.0 && hov.h == 32.0
+    assert hov.y - (sel.y + sel.h) == DS_NAV_ROW_GAP
+    assert DS_NAV_ROW_GAP == 2.0
+    assert sbt_find_filled_quad(fb, r0, pal.sidebar_sel) is .None
+    assert sbt_find_filled_quad(fb, r1, pal.row_hover) is .None
+    assert sidebar_shortcuts_visible(560.0)
+}

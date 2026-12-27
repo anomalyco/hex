@@ -50,12 +50,14 @@ priv const DS_PICKER_ROW_H: f32 = 32.0
 priv const DS_SECTION_GAP: f32 = 38.0
 priv const DS_SECTION_DY: f32 = 15.0
 /// Sidebar: search trigger sits below the macOS traffic lights, or 6 pt below `DS_BODY_TOP` on
-/// Windows (clearing the 36 pt drag band) and Linux (no traffic lights), followed by 32 pt nav rows.
+/// Windows (clearing the 36 pt drag band) and Linux (no traffic lights), followed by 32 pt nav pills
+/// centered in touching 34 pt hit slots (1 pt top/bottom inset, matching Hex 3's `NAV_ROW_GAP`).
 priv const DS_NAV_INSET: f32 = 8.0
 priv const DS_NAV_SEARCH_Y: f32 = if std.os.macos() { 46.0 } else { DS_BODY_TOP + 6.0 }
 priv const DS_NAV_SEARCH_H: f32 = 30.0
 priv const DS_NAV_TOP: f32 = DS_NAV_SEARCH_Y + DS_NAV_SEARCH_H + 10.0
-priv const DS_NAV_ROW_H: f32 = 32.0
+priv const DS_NAV_ROW_GAP: f32 = 2.0
+priv const DS_NAV_ROW_H: f32 = 34.0
 priv const DS_NAV_TILE_X: f32 = 8.0
 /// Bottom footer line ("Built with OpenCode") and version line above it.
 priv const DS_FOOTER_CY: f32 = 22.0
