@@ -360,6 +360,7 @@ priv fn history_bar_click(mut st: HistoryUiState, x: f32, y: f32) -> Option<Hist
         }
         return .None
     }
+    if st.drop_status.len() > 0 && rect_contains(history_drop_cancel_rect(st), x, y) { return .Some(.CancelDropTranscribe) }
     if st.total_count > 0 && rect_contains(history_clear_rect(st), x, y) {
         st.clear_confirm = true
         st.status_note = ""
@@ -631,9 +632,10 @@ priv fn draw_history_bar(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Hi
     }
     // Stats get their own line. Even the narrowest window can now show
     // a status message without pushing retention or Clear off the rail.
-    if st.status_note.len() == 0 && st.total_count == 0 { return }
-    let stats = if st.status_note.len() > 0 {
-        st.status_note.clone()
+    let note = if st.drop_status.len() > 0 { st.drop_status } else { st.status_note }
+    if note.len() == 0 && st.total_count == 0 { return }
+    let stats = if note.len() > 0 {
+        note.clone()
     } else if st.query.value.trim().len() > 0 {
         let matched = st.filtered_count
         let shown = st.entries.len().to_i64()
@@ -647,10 +649,14 @@ priv fn draw_history_bar(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Hi
         let saved = if st.time_saved_sec >= 60 { "  ·  ${st.time_saved_sec / 60} min saved" } else { "" }
         "${count}  ·  ${words}${pace}${saved}"
     }
-    let is_idle_stats = st.status_note.trim().len() == 0 && st.query.value.trim().len() == 0
+    let is_idle_stats = note.trim().len() == 0 && st.query.value.trim().len() == 0
     if !is_idle_stats || snap.labs.history_stats_strip {
-        let stats_rect = text_line(x0, cy - DS_SPACE_6 - DS_SPACE_1, hist_pane_w(st.width), DS_FONT_MICRO)
+        let has_cancel = st.drop_status.len() > 0
+        let cr = history_drop_cancel_rect(st)
+        let sw = if has_cancel { hex_dsp.f32_max(cr.x - x0 - DS_SPACE_2, 40.0) } else { hist_pane_w(st.width) }
+        let stats_rect = text_line(x0, cy - DS_SPACE_6 - DS_SPACE_1, sw, DS_FONT_MICRO)
         push_text(mut fb, mut tb, stats_rect, full, stats, DS_FONT_MICRO, ui.FACE_TABULAR_MONO, TEXT_ALIGN_LEFT, pal.label_secondary)
+        if has_cancel { draw_push_button(mut fb, mut tb, cr, full, "", "Cancel", ButtonTone.Plain, st.pointer.on(cr), pal) }
     }
 }
 

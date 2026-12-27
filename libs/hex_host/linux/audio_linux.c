@@ -746,8 +746,8 @@ static void *decode_main(void *arg) {
         (const uint8_t *)j->out_p, strlen(j->out_p));
     pthread_mutex_lock(&g_dec_mu);
     bool keep = (!g_dec_cancel && g_dec_job == j->job_id);
+    if (keep) { g_dec_done_job = j->job_id; g_dec_done_state = ok ? 2u : 3u; } else { unlink(j->out_p); }
     g_dec_busy = false;
-    if (keep) { g_dec_done_job = j->job_id; g_dec_done_state = ok ? 2u : 3u; }
     pthread_mutex_unlock(&g_dec_mu);
     if (keep) hex_mac_wake_ui();
     free(j->in_p); free(j->out_p); free(j);
@@ -764,7 +764,7 @@ uint64_t hex_mac_audio_decode_start(uint64_t job_id, const uint8_t *in_path, uin
     if (!j) { free(ip); free(op); return 0; }
     j->job_id = job_id; j->in_p = ip; j->out_p = op;
     pthread_mutex_lock(&g_dec_mu);
-    if (g_dec_busy) { pthread_mutex_unlock(&g_dec_mu); free(ip); free(op); free(j); return 0; }
+    if (g_dec_busy || g_dec_done_state) { pthread_mutex_unlock(&g_dec_mu); free(ip); free(op); free(j); return 2u; }
     g_dec_busy = true; g_dec_cancel = false; g_dec_job = job_id;
     pthread_t th;
     if (pthread_create(&th, NULL, decode_main, j) != 0) {

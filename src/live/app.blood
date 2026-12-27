@@ -379,7 +379,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
                 || app.settings.login_sync_pending
                 || app.settings.pending_click is .Some
                 || loop_st.corr_watch.inflight
-                || app.drop.queue.len() > 0
+                || drop_needs_bg_poll(app.drop)
             let wait_ms: u64 = live_base_wait_ms(LiveWaitFlags {
                 fast,
                 reveal_now,
@@ -416,6 +416,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
             let aux_dl = app.settings.aux.next_deadline_ns(app.settings.middle_mouse_dictation && !app.settings.pause.is_suspended() && !app.settings.recorder.active)
             wait_ms = clamp_wait_deadline_ms(wait_ms, pre_ns, aux_dl)
             wait_ms = clamp_wait_deadline_ms(wait_ms, pre_ns, meeting_next_deadline_ns(app.meetings, app.history.meetings))
+            wait_ms = clamp_wait_deadline_ms(wait_ms, pre_ns, drop_next_deadline_ns(app.drop))
             app.hud.handoff.poll_ns = host_now_ns()
             let (n_ev, n_comp) = if comp_open {
                 poll_hud_and_companion_live(app.panel.host_handle(), wait_ms, mut hud_evs, mut comp_evs, mut app.companion, mut app.history, mut loop_st.hist_tb, mut loop_st.preview_scope, snap, app.settings.model_label, host_epoch_ms(), appearance_scope_visible(app.history, app.settings.hud_visible, app.settings.live_preview) || loop_st.anim_live)
@@ -565,8 +566,8 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         step_live_capture(mut app, cap_now_ms)
         step_blood_shot_editor(mut app, cap_now_ms)
         step_live_paste_picker(mut app, mut db, now_ns, cap_now_ms.to_i64())
-        step_live_drop_transcribe(mut app, now_ns)
         step_model_downloads(mut app)
+        step_live_drop_transcribe(mut app, now_ns)
         upd_child = step_updater(mut app, move upd_child, now_ns)
         // Pre-decode pause-sealed spans when offline, using a separate draft, or restarting a single draft stream.
         live_tick_pauses(mut app, asr, now_ns, mut events)
