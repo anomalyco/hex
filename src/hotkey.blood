@@ -625,6 +625,27 @@ priv fn format_paste_last_setting(binding: Option<HotkeyBinding>) -> str {
     }
 }
 
+/// Parses a persisted `cancel_hotkey` setting into `(custom_binding, uses_escape)`.
+/// Absent / `"esc"` / `"escape"` / `"default"` (or bare unmodified Escape) uses `Esc`;
+/// `""` / `"none"` / `"off"` / `"disabled"` clears it; a valid key chord overrides `Esc`.
+priv fn parse_cancel_hotkey_setting(raw: Option<str>) -> (Option<HotkeyBinding>, bool) {
+    let .Some(s) = raw else { return (.None, true) }
+    let t = s.trim()
+    let low = std.text.lower(t)
+    if low == "esc" || low == "escape" || low == "default" { return (.None, true) }
+    if low.len() == 0 || low == "none" || low == "off" || low == "disabled" { return (.None, false) }
+    match parse_optional_hotkey_setting(t) {
+        .Some(b) => if b.key_code == .Some(KEY_ESCAPE) && binding_mods_match(b, 0u32) { (.None, true) } else { (.Some(b), false) }
+        .None => (.None, true)
+    }
+}
+
+/// Serializes the 3-state `cancel_hotkey` setting for SQLite persistence and `ctl`.
+priv fn format_cancel_hotkey_setting(binding: Option<HotkeyBinding>, uses_escape: bool) -> str {
+    if binding is .Some(b) { return b.slug() }
+    if uses_escape { "esc" } else { "none" }
+}
+
 /// True when `ev` matches the configured `paste_last_binding` (key-down, non-repeat).
 @budget(max_heap_allocs: 0)
 priv fn matches_paste_last_binding(binding: Option<HotkeyBinding>, ev: RawKeyEvent) -> bool {

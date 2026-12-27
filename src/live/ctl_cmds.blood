@@ -30,7 +30,7 @@ priv fn ctl_format_state_or_settings_json(app: LiveRuntime, asr: u64, audio_sr: 
         secure_input: app.settings.secure_input_active,
         hotkey: app.settings.binding.slug(),
         paste_last: format_paste_last_setting(app.settings.paste_last_binding),
-        cancel_hotkey: format_paste_last_setting(app.settings.cancel_binding),
+        cancel_hotkey: format_cancel_hotkey_setting(app.settings.cancel_binding, app.settings.cancel_uses_escape),
         sfx: app.settings.sfx.preset.slug(),
         media: app.settings.media_policy.slug(),
         compute_device: app.settings.compute_device.slug(),
@@ -62,7 +62,7 @@ priv fn ctl_format_state_or_settings_json(app: LiveRuntime, asr: u64, audio_sr: 
 priv fn ctl_get_setting(app: LiveRuntime, key: str, mut db: bsqlite.Database) -> str needs { std.sys.Fs } {
     let v = if key == "hotkey" { app.settings.binding.slug() }
         else if key == "paste_last_hotkey" { format_paste_last_setting(app.settings.paste_last_binding) }
-        else if key == "cancel_hotkey" { format_paste_last_setting(app.settings.cancel_binding) }
+        else if key == "cancel_hotkey" { format_cancel_hotkey_setting(app.settings.cancel_binding, app.settings.cancel_uses_escape) }
         else if key == "sfx_preset" { app.settings.sfx.preset.slug() }
         else if key == "while_dictating_media" { app.settings.media_policy.slug() }
         else if key == "compute_device" { app.settings.compute_device.slug() }
@@ -107,12 +107,15 @@ priv fn ctl_set_setting(
         if HotkeyBinding.from_preset(canon) is .Some(b) {
             app.settings.binding = b
             app.settings.matcher = HotkeyMatcher.synced(b, active)
-            app.settings.matcher.cancel_any_mode = app.settings.labs.cancel_any_mode
+            sync_matcher_flags(mut app.settings)
         }
     } else if key == "paste_last_hotkey" {
         app.settings.paste_last_binding = parse_paste_last_setting(canon)
     } else if key == "cancel_hotkey" {
-        app.settings.cancel_binding = parse_optional_hotkey_setting(canon)
+        let (cb, uses_esc) = parse_cancel_hotkey_setting(.Some(canon.clone()))
+        app.settings.cancel_binding = cb
+        app.settings.cancel_uses_escape = uses_esc
+        sync_matcher_flags(mut app.settings)
     } else if key == "sfx_preset" {
         if SfxPreset.from_slug(canon) is .Some(sp) {
             apply_live_sfx_preset(mut app, sp, SfxApplyOptions { persist: false, preview_cue: true }, mut db)

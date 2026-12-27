@@ -33,9 +33,11 @@ priv fn validate_setting_kv(key: str, val: str) -> Result<str, str> {
         }
     }
     if k == "cancel_hotkey" {
-        if v.len() == 0 || v == "none" || v == "off" || v == "disabled" { return .Ok("none") }
+        let low = std.text.lower(v)
+        if low.len() == 0 || low == "none" || low == "off" || low == "disabled" { return .Ok("none") }
+        if low == "esc" || low == "escape" || low == "default" { return .Ok("esc") }
         return match parse_optional_hotkey_setting(v) {
-            .Some(b) => .Ok(b.slug())
+            .Some(b) => .Ok(if b.key_code == .Some(KEY_ESCAPE) && binding_mods_match(b, 0u32) { "esc" } else { b.slug() })
             .None => .Err("invalid cancel_hotkey binding")
         }
     }
@@ -166,7 +168,7 @@ priv struct RuntimeStateJsonInput {
     secure_input: bool
     hotkey: str
     paste_last: str
-    cancel_hotkey: str = "none"
+    cancel_hotkey: str = "esc"
     sfx: str
     media: str
     compute_device: str

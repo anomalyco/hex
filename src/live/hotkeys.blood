@@ -438,7 +438,7 @@ priv fn drain_hotkeys_with(
             esc_recording = false
         }
         ls.matcher = HotkeyMatcher.synced(ls.binding, active)
-        ls.matcher.cancel_any_mode = ls.labs.cancel_any_mode
+        sync_matcher_flags(mut ls)
         ls.pending_click = .None
     }
     let target: str = ""
@@ -708,7 +708,7 @@ priv fn drain_hotkeys_with(
             }
             _ => raw_rk
         }
-        let step_active = if rk is RawKeyEvent.KeyDown { code, .. } && code == KEY_ESCAPE { if ls.labs.cancel_any_mode { active } else { esc_recording } } else { active }
+        let step_active = if rk is RawKeyEvent.KeyDown { code, .. } && code == KEY_ESCAPE { if !ls.cancel_uses_escape || ls.labs.cancel_any_mode { active } else { esc_recording } } else { active }
         match ls.matcher.step(rk, step_active) {
             HotkeyAction.Start { emit_chord_breaker, .. } => {
                 if emit_chord_breaker && hk != 0 { host_hotkey_post_chord_breaker(ls.mod_mask) }
@@ -751,7 +751,7 @@ priv fn drain_hotkeys_with(
     if ls.pause.poll(now_ns, ls.held_keys.is_neutral(ls.mod_mask)) {
         triggers.pause_changed = true
         ls.matcher = HotkeyMatcher.synced(ls.binding, active)
-        ls.matcher.cancel_any_mode = ls.labs.cancel_any_mode
+        sync_matcher_flags(mut ls)
         ls.aux.reset_transient()
         paste_gesture.cancel()
     }

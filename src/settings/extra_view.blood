@@ -41,6 +41,7 @@ priv enum ExtraSettingsAction {
     BeginRecordSlot { slot: ShortcutSlot }
     ClearSlot { slot: ShortcutSlot }
     ResetPasteLast
+    ResetCancel
     RunOnboarding
     CopyAgentPrompt
     ImportFromHex
@@ -183,14 +184,14 @@ priv fn sex_record_label(snap: SettingsSnap, slot: ShortcutSlot) -> str {
     }
     match sex_slot_binding(snap, slot) {
         .Some(b) => hotkey_verb_keys(b)
-        .None => "Not set"
+        .None => if slot == ShortcutSlot.Cancel && snap.cancel_uses_escape { "Esc" } else { "Not set" }
     }
 }
 
 priv fn sex_shortcut_icon_symbol(snap: SettingsSnap, slot: ShortcutSlot) -> str {
     match slot {
         ShortcutSlot.PasteLast => if snap.paste_last_hotkey is .Some { "xmark" } else { "arrow.counterclockwise" }
-        ShortcutSlot.Cancel => if snap.cancel_hotkey is .Some { "xmark" } else { "" }
+        ShortcutSlot.Cancel => if snap.cancel_hotkey is .Some || snap.cancel_uses_escape { "xmark" } else { "arrow.counterclockwise" }
         _ => ""
     }
 }
@@ -232,6 +233,9 @@ priv fn extra_settings_click(
         if sym.len() > 0 && rect_contains(slop(sex_icon_rect(row), 3.0), x, y) {
             if slot == ShortcutSlot.PasteLast && snap.paste_last_hotkey is .None {
                 return .Some(.ResetPasteLast)
+            }
+            if slot == ShortcutSlot.Cancel && snap.cancel_hotkey is .None && !snap.cancel_uses_escape {
+                return .Some(.ResetCancel)
             }
             return .Some(.ClearSlot { slot })
         }
