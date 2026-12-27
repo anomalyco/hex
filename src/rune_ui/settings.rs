@@ -802,6 +802,16 @@ pub(super) fn desktop_commands(ui: &Ui, p: Paint) -> El {
             &["hex dictation toggle --raw"],
         ),
     ];
+    // Labs › Model switch shortcut: the desktop binds its key too (#4606).
+    if crate::labs::Feature::ModelSwitchShortcut.on(&ui.settings) {
+        rows.push(command_row(
+            p,
+            "model-switch-command",
+            tr("Model switch shortcut"),
+            tr("Swaps dictation to the other model, and back"),
+            &["hex model switch"],
+        ));
+    }
     // Annotate's shortcut goes through the same portal, so it needs a command
     // here too while the feature is on.
     #[cfg(hex_capture)]

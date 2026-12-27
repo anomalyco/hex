@@ -4,17 +4,21 @@
 use super::*;
 
 /// The lab's rows: one recorder and the other model's speech row, shown only
-/// while Labs › Model switch shortcut is on.
+/// while Labs › Model switch shortcut is on. When the desktop binds the keys
+/// (Desktop shortcuts), only the other model's row shows (#4606).
 pub(super) fn rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
-    let mut rows = shortcut_rows(
-        ui,
-        p,
-        "model-switch-shortcut",
-        &KEYBOARD,
-        tr("Model switch shortcut"),
-        ShortcutTarget::ModelSwitch,
-        Some(tr("Swaps dictation to the other model, and back")),
-    );
+    let mut rows = Vec::new();
+    if ui.records_shortcuts() {
+        rows.extend(shortcut_rows(
+            ui,
+            p,
+            "model-switch-shortcut",
+            &KEYBOARD,
+            tr("Model switch shortcut"),
+            ShortcutTarget::ModelSwitch,
+            Some(tr("Swaps dictation to the other model, and back")),
+        ));
+    }
     rows.push(other_model_row(ui, p, layer).into());
     rows
 }

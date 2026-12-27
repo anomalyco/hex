@@ -176,6 +176,18 @@ fn general(ui: &Ui, c: &mut Catalog) {
             tr_both("Dictate without processing"),
         )
         .keywords("shortcut hotkey keybind command raw plain");
+        if Feature::ModelSwitchShortcut.on(&ui.settings) {
+            c.add(
+                g,
+                "model-switch-command",
+                commands,
+                tr_both("Model switch shortcut"),
+            )
+            .keywords("shortcut hotkey keybind command speech model swap");
+            c.add(g, "model-switch-other", None, tr_both("Other model"))
+                .about(tr("The model and language the shortcut switches to"))
+                .keywords("other model language switch swap");
+        }
         #[cfg(hex_capture)]
         if ui.platform.scrawl.is_some() && ui.settings.capture.enabled {
             c.add(g, "annotate", commands, tr_both("Annotate"))

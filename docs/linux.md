@@ -649,7 +649,12 @@ hex dictation toggle    # one key: start, then stop and transcribe
 hex paste-last          # paste the last dictation again
 hex typed-text          # Labs › Transform typed text: replace the focused field's text
 hex dictation toggle --raw  # dictate without processing: paste the words as heard
+hex model switch        # Labs › Model switch shortcut: swap to the other model, and back
 ```
+
+With Labs › Model switch shortcut on, General still shows **Other model**, the
+model and language `hex model switch` swaps to; only its key is bound in the
+desktop.
 
 For example, hold-to-dictate on F9 in Sway, and a toggle in any desktop that
 runs commands on key presses only:
