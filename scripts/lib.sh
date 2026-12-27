@@ -238,3 +238,137 @@ hex_reload_shader_and_wait() {
   printf 'shader reload timed out after %gs (last: %s)\n' "$timeout_s" "${last:-none}" >&2
   return 1
 }
+
+sh_single_quote() {
+  printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
+clang_major_version() {
+  "$1" -dumpversion 2>/dev/null | cut -d. -f1
+}
+
+# pkg/ui/linux/shaders_wgsl.h uses C23 #embed, which requires Clang 19+.
+pick_linux_clang() {
+  local cand maj
+  for cand in clang clang-24 clang-23 clang-22 clang-21 clang-20 clang-19; do
+    if command -v "$cand" >/dev/null 2>&1; then
+      maj="$(clang_major_version "$cand")"
+      case "$maj" in
+        ''|*[!0-9]*) ;;
+        *)
+          if [ "$maj" -ge 19 ]; then
+            command -v "$cand"
+            return 0
+          fi
+          ;;
+      esac
+    fi
+  done
+  if command -v clang >/dev/null 2>&1; then
+    echo "${0##*/}: warning — clang $(clang -dumpversion 2>/dev/null || echo unknown) is older than 19; pkg/ui/linux wgpu shaders require Clang 19+ for C23 #embed (set BLOOD_HEX_NO_WGPU=1 for a headless-test-only build)." >&2
+    command -v clang
+    return 0
+  fi
+  echo "${0##*/}: clang 19+ is required to build on Linux" >&2
+  return 1
+}
+
+# shellcheck disable=SC2034 # consumed by scripts/build.sh after sourcing lib.sh
+WGPU_CC_INJECTED=0
+# shellcheck disable=SC2034
+WGPU_STAGED_SO=""
+setup_linux_wgpu_cc() {
+  if [ -n "${BLOOD_CC:-}" ]; then
+    return 0
+  fi
+  local caller="${0##*/}"
+  local wgpu_ver="" wgpu_prefix="" use_wgpu=0 has_ggml_vulkan=0
+  local real_cc wrapper tmp_wrapper q_cc q_prefix
+  if [ "${BLOOD_HEX_NO_WGPU:-0}" != "1" ]; then
+    wgpu_ver="$(bash "$ROOT/scripts/install-toolchain.sh" --print-wgpu-version)"
+    wgpu_prefix="$ROOT/.toolchain/wgpu-native-${wgpu_ver}"
+    if [ -d "$wgpu_prefix/include/webgpu" ]; then
+      use_wgpu=1
+    fi
+  fi
+  if [ -f "$ROOT/libs/hex_host/vendor/transcribe/lib/libggml-vulkan.a" ]; then
+    has_ggml_vulkan=1
+  fi
+  if [ "$use_wgpu" -eq 0 ] && [ "$has_ggml_vulkan" -eq 0 ]; then
+    return 0
+  fi
+  if [ "$use_wgpu" -eq 1 ]; then
+    real_cc="$(pick_linux_clang)"
+  elif ! real_cc="$(pick_linux_clang 2>/dev/null)"; then
+    real_cc="${CC:-cc}"
+  fi
+  q_cc="$(sh_single_quote "$real_cc")"
+  q_prefix="$(sh_single_quote "$wgpu_prefix")"
+  mkdir -p "$ROOT/.build"
+  wrapper="$ROOT/.build/${1:-wgpu-cc}"
+  tmp_wrapper="$wrapper.tmp.$$"
+  cat > "$tmp_wrapper" <<EOF
+#!/bin/sh
+set -eu
+REAL_CC=${q_cc}
+USE_WGPU=${use_wgpu}
+WGPU_PREFIX=${q_prefix}
+HAS_GGML_VULKAN=${has_ggml_vulkan}
+link=1
+has_ggml=0
+has_ggml_vk=0
+for arg in "\$@"; do
+  case "\$arg" in
+    --version|-dump*|-print-*) exec "\$REAL_CC" "\$@" ;;
+    -c|-E|-S|-fsyntax-only|-M|-MM) link=0 ;;
+    -lggml|*/libggml.a) has_ggml=1 ;;
+    -lggml-vulkan|*/libggml-vulkan.a) has_ggml_vk=1 ;;
+  esac
+done
+if [ "\$#" -eq 1 ] && [ "\$1" = "-v" ]; then
+  exec "\$REAL_CC" "\$@"
+fi
+# Insert -lggml-vulkan -lvulkan right after -lggml (before -lggml-base and -lstdc++) for single-pass GNU ld.
+if [ "\$link" -eq 1 ] && [ "\$HAS_GGML_VULKAN" -eq 1 ] && [ "\$has_ggml" -eq 1 ] && [ "\$has_ggml_vk" -eq 0 ]; then
+  n=\$#
+  i=0
+  while [ "\$i" -lt "\$n" ]; do
+    arg=\$1
+    shift
+    case "\$arg" in
+      -lggml|*/libggml.a) set -- "\$@" "\$arg" -lggml-vulkan -lvulkan ;;
+      *) set -- "\$@" "\$arg" ;;
+    esac
+    i=\$((i + 1))
+  done
+fi
+if [ "\$USE_WGPU" -eq 1 ]; then
+  if [ "\$link" -eq 1 ]; then
+    exec "\$REAL_CC" -DUI_LINUX_HAS_WGPU=1 -I"\$WGPU_PREFIX/include" -Wno-unused-command-line-argument \\
+      -L"\$WGPU_PREFIX/lib" -Wl,-rpath,'\$ORIGIN' -Wl,-rpath,'\$ORIGIN/../lib' "\$@"
+  fi
+  exec "\$REAL_CC" -DUI_LINUX_HAS_WGPU=1 -I"\$WGPU_PREFIX/include" -Wno-unused-command-line-argument "\$@"
+fi
+exec "\$REAL_CC" "\$@"
+EOF
+  chmod +x "$tmp_wrapper"
+  if [ -f "$wrapper" ] && cmp -s "$tmp_wrapper" "$wrapper"; then
+    rm -f "$tmp_wrapper"
+  else
+    mv -f "$tmp_wrapper" "$wrapper"
+  fi
+  if [ "$use_wgpu" -eq 1 ] && [ -f "$wgpu_prefix/lib/libwgpu_native.so" ]; then
+    # shellcheck disable=SC2034 # consumed by scripts/build.sh
+    WGPU_STAGED_SO="$wgpu_prefix/lib/libwgpu_native.so"
+  fi
+  export BLOOD_CC="$wrapper"
+  # shellcheck disable=SC2034 # consumed by scripts/build.sh
+  WGPU_CC_INJECTED=1
+  if [ "$use_wgpu" -eq 1 ] && [ "$has_ggml_vulkan" -eq 1 ]; then
+    echo "$caller: using wgpu-native $wgpu_ver + ggml-vulkan via $wrapper ($real_cc)"
+  elif [ "$use_wgpu" -eq 1 ]; then
+    echo "$caller: using wgpu-native $wgpu_ver via $wrapper ($real_cc)"
+  else
+    echo "$caller: linking ggml-vulkan via $wrapper ($real_cc)"
+  fi
+}
