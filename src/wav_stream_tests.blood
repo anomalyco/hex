@@ -1,0 +1,314 @@
+/// Pure-Blood unit tests for bounded RIFF/WAVE header inspection and windowed `read_at` streaming.
+namespace hex
+
+priv fn wst_push_tag(mut b: Vec<u8>, c0: u8, c1: u8, c2: u8, c3: u8) {
+    b.push(c0)
+    b.push(c1)
+    b.push(c2)
+    b.push(c3)
+}
+
+priv fn wst_make_header(fmt_tag: u16, channels: u16, sample_rate: u32, bits: u16, data_bytes: u32) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(44)
+    let riff_sz: u32 = if data_bytes <= 0xffff_ffffu32 - 36u32 { 36u32 + data_bytes } else { 0xffff_ffffu32 }
+    let block_align: u16 = channels * (bits / 8)
+    let byte_rate: u32 = sample_rate * block_align.to_u32()
+    wst_push_tag(mut out, 'R', 'I', 'F', 'F')
+    wr_u32(mut out, riff_sz)
+    wst_push_tag(mut out, 'W', 'A', 'V', 'E')
+    wst_push_tag(mut out, 'f', 'm', 't', ' ')
+    wr_u32(mut out, 16)
+    wr_u16(mut out, fmt_tag)
+    wr_u16(mut out, channels)
+    wr_u32(mut out, sample_rate)
+    wr_u32(mut out, byte_rate)
+    wr_u16(mut out, block_align)
+    wr_u16(mut out, bits)
+    wst_push_tag(mut out, 'd', 'a', 't', 'a')
+    wr_u32(mut out, data_bytes)
+    out
+}
+
+test "wav_inspect_header: standard 44-byte, 4-hour, zero-frame, 48 kHz and extra JUNK/LIST chunks" {
+    // Standard 44-byte 16 kHz mono PCM16 header with 4 hours of audio (prefix-only, no payload).
+    let four_hr_bytes: u32 = 14_400u32 * 32_000u32
+    let h4 = wst_make_header(WAV_FMT_PCM, 1, 16_000, 16, four_hr_bytes)
+    let .Ok(info4) = wav_inspect_header(h4.view_of(), 44 + four_hr_bytes.to_u64()) else {
+        assert false
+        return
+    }
+    assert info4.fmt_tag == WAV_FMT_PCM && info4.channels == 1 && info4.sample_rate == 16_000
+    assert info4.bits_per_sample == 16 && info4.data_off == 44 && info4.data_len == four_hr_bytes.to_u64()
+    assert info4.frame_bytes == 2 && info4.frames == 14_400 * 16_000
+    assert drop_is_streamable_wav(info4)
+
+    // Zero-frame WAV parses with frames == 0.
+    let hz = wst_make_header(WAV_FMT_PCM, 1, 16_000, 16, 0)
+    let .Ok(infoz) = wav_inspect_header(hz.view_of(), 44) else {
+        assert false
+        return
+    }
+    assert infoz.frames == 0 && infoz.data_off == 44 && infoz.data_len == 0
+
+    // 48 kHz and stereo and IEEE float are valid WavHeaders, but rejected by drop_is_streamable_wav.
+    let h48 = wst_make_header(WAV_FMT_PCM, 1, 48_000, 16, 960)
+    let .Ok(info48) = wav_inspect_header(h48.view_of(), 44 + 960) else {
+        assert false
+        return
+    }
+    assert info48.sample_rate == 48_000 && info48.frames == 480 && !drop_is_streamable_wav(info48)
+
+    let hst = wst_make_header(WAV_FMT_PCM, 2, 16_000, 16, 64)
+    let .Ok(infost) = wav_inspect_header(hst.view_of(), 44 + 64) else {
+        assert false
+        return
+    }
+    assert infost.channels == 2 && infost.frames == 16 && !drop_is_streamable_wav(infost)
+
+    let hfl = wst_make_header(WAV_FMT_IEEE_FLOAT, 1, 16_000, 32, 64)
+    let .Ok(infofl) = wav_inspect_header(hfl.view_of(), 44 + 64) else {
+        assert false
+        return
+    }
+    assert infofl.fmt_tag == WAV_FMT_IEEE_FLOAT && infofl.frames == 16 && !drop_is_streamable_wav(infofl)
+
+    // Odd-sized JUNK chunk (3 bytes + 1 pad byte) before fmt and LIST chunk before data.
+    let extra: Vec<u8> = []
+    wst_push_tag(mut extra, 'R', 'I', 'F', 'F')
+    wr_u32(mut extra, 100)
+    wst_push_tag(mut extra, 'W', 'A', 'V', 'E')
+    wst_push_tag(mut extra, 'J', 'U', 'N', 'K')
+    wr_u32(mut extra, 3)
+    extra.push(0xaa)
+    extra.push(0xbb)
+    extra.push(0xcc)
+    extra.push(0x00) // even-byte pad
+    wst_push_tag(mut extra, 'f', 'm', 't', ' ')
+    wr_u32(mut extra, 16)
+    wr_u16(mut extra, WAV_FMT_PCM)
+    wr_u16(mut extra, 1)
+    wr_u32(mut extra, 16_000)
+    wr_u32(mut extra, 32_000)
+    wr_u16(mut extra, 2)
+    wr_u16(mut extra, 16)
+    wst_push_tag(mut extra, 'L', 'I', 'S', 'T')
+    wr_u32(mut extra, 6)
+    for _ in 0..6 { extra.push('x') }
+    wst_push_tag(mut extra, 'd', 'a', 't', 'a')
+    wr_u32(mut extra, 200)
+    let expected_off = extra.len()
+    let .Ok(infox) = wav_inspect_header(extra.view_of(), expected_off + 200) else {
+        assert false
+        return
+    }
+    assert infox.data_off == expected_off && infox.data_len == 200 && infox.frames == 100
+}
+
+test "wav_inspect_header: rejects truncated, oversized, u32::MAX overflow, and non-PCM headers" {
+    let tiny: Vec<u8> = ['R', 'I', 'F', 'F']
+    assert wav_inspect_header(tiny.view_of(), 4) == .Err(.TooShort)
+    let bad_magic: Vec<u8> = ['R', 'I', 'F', 'F', 0, 0, 0, 0, 'A', 'V', 'I', ' ']
+    assert wav_inspect_header(bad_magic.view_of(), 12) == .Err(.BadMagic)
+
+    let h = wst_make_header(WAV_FMT_PCM, 1, 16_000, 16, 100)
+    // prefix longer than file_len.
+    assert wav_inspect_header(h.view_of(), 40) == .Err(.InvalidHeader)
+    // Truncated inside fmt body (prefix stops at 28 of 36 bytes).
+    assert wav_inspect_header(h.view_of()[0..28], 144) == .Err(.TooShort)
+    // Truncated inside data chunk header (prefix stops at 40 of 44 bytes).
+    assert wav_inspect_header(h.view_of()[0..40], 144) == .Err(.TooShort)
+    // data_bytes exceeds file_len by 1 byte.
+    assert wav_inspect_header(h.view_of(), 143) == .Err(.InvalidHeader)
+    // Exact fit succeeds.
+    assert wav_inspect_header(h.view_of(), 144).is_ok()
+
+    // u32::MAX in data chunk size and in JUNK chunk size must not overflow.
+    let hmax = wst_make_header(WAV_FMT_PCM, 1, 16_000, 16, std.u32.MAX)
+    assert wav_inspect_header(hmax.view_of(), 44 + 1_000) == .Err(.InvalidHeader)
+    assert wav_inspect_header(hmax.view_of(), 44 + std.u32.MAX.to_u64() - 1) == .Err(.InvalidHeader)
+
+    let jmax: Vec<u8> = []
+    wst_push_tag(mut jmax, 'R', 'I', 'F', 'F')
+    wr_u32(mut jmax, std.u32.MAX)
+    wst_push_tag(mut jmax, 'W', 'A', 'V', 'E')
+    wst_push_tag(mut jmax, 'J', 'U', 'N', 'K')
+    wr_u32(mut jmax, std.u32.MAX)
+    assert wav_inspect_header(jmax.view_of(), 20 + 100) == .Err(.InvalidHeader)
+    // Even if file_len covers u32::MAX, scanning stops cleanly inside the prefix (no overflow).
+    assert wav_inspect_header(jmax.view_of(), std.u64.MAX) == .Err(.MissingFmt)
+
+    // Non-PCM formats (ADPCM=2, A-law=6, mu-law=7) rejected.
+    for tag in [2u16, 6u16, 7u16] {
+        let hnp = wst_make_header(tag, 1, 16_000, 16, 32)
+        assert wav_inspect_header(hnp.view_of(), 76) == .Err(.UnsupportedFormat)
+    }
+
+    // JUNK chunk exceeding 64 KiB probe cap stops without scanning past WAV_HEADER_PROBE_MAX.
+    let jbig: Vec<u8> = []
+    wst_push_tag(mut jbig, 'R', 'I', 'F', 'F')
+    wr_u32(mut jbig, 100_000)
+    wst_push_tag(mut jbig, 'W', 'A', 'V', 'E')
+    wst_push_tag(mut jbig, 'J', 'U', 'N', 'K')
+    wr_u32(mut jbig, 70_000)
+    assert wav_inspect_header(jbig.view_of(), 100_008) == .Err(.MissingFmt)
+}
+
+test "wav_read_mono_f32_range: matches wav_parse across chunks, i16 extremes, bounds, and symlinks" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let td = std.r#test.TempDir.with_prefix("bh-wav-stream-")?
+        defer std.r#test.TempDir.close_quiet(move td)
+
+        // 1. Exact i16::MIN, -1, 0, 1, i16::MAX decoding.
+        let ext_bytes = wst_make_header(WAV_FMT_PCM, 1, 16_000, 16, 10)
+        wr_u16(mut ext_bytes, 0x8000) // -32768
+        wr_u16(mut ext_bytes, 0xffff) // -1
+        wr_u16(mut ext_bytes, 0x0000) // 0
+        wr_u16(mut ext_bytes, 0x0001) // 1
+        wr_u16(mut ext_bytes, 0x7fff) // 32767
+        let ext_path = "${td.path()}/extremes.wav"
+        std.sys.Fs.write(ext_path, ext_bytes)?
+        let .Ok(eh) = wav_inspect_file(ext_path, DROP_MAX_DECODED_WAV_BYTES) else {
+            assert false
+            return
+        }
+        assert eh.frames == 5
+        let .Ok(es) = wav_read_mono_f32_range(ext_path, eh, 0, 5) else {
+            assert false
+            return
+        }
+        assert es.len() == 5
+        assert es[0] == -1.0
+        assert es[1] == (-1.0 / 32_768.0)
+        assert es[2] == 0.0
+        assert es[3] == (1.0 / 32_768.0)
+        assert es[4] == (32_767.0 / 32_768.0)
+
+        // Out-of-range start and zero-count reads return empty slice without error.
+        assert wav_read_mono_f32_range(ext_path, eh, 5, 10) == .Ok([])
+        assert wav_read_mono_f32_range(ext_path, eh, 99, 10) == .Ok([])
+        assert wav_read_mono_f32_range(ext_path, eh, std.u64.MAX, 10) == .Ok([])
+        assert wav_read_mono_f32_range(ext_path, eh, 0, 0) == .Ok([])
+
+        // max_file_bytes enforcement.
+        assert wav_inspect_file(ext_path, 53) == .Err(.TooLarge)
+        assert wav_inspect_file(ext_path, 54).is_ok()
+
+        // Directory and (on POSIX) symlink are refused by ReadNonBlockNoFollow + stat_fd.
+        assert wav_inspect_file(td.path(), 0) == .Err(.Io)
+        assert wav_read_mono_f32_range(td.path(), eh, 0, 2).is_err()
+        if !std.os.windows() {
+            let link_path = "${td.path()}/link.wav"
+            std.sys.Fs.symlink(ext_path, link_path)?
+            assert wav_inspect_file(link_path, 0) == .Err(.Io)
+            assert wav_read_mono_f32_range(link_path, eh, 0, 2).is_err()
+        }
+
+        // 2. Multi-chunk WAV (> 256 KiB so wav_read_exact_at spans multiple 262_144-byte steps)
+        // with a JUNK chunk before data; verify exact sample-for-sample parity with wav_parse.
+        let n_frames: u64 = 140_003 // 280_006 payload bytes, odd count
+        let big: Vec<u8> = Vec.with_capacity(60 + n_frames * 2)
+        let data_sz = (n_frames * 2).to_u32()
+        wst_push_tag(mut big, 'R', 'I', 'F', 'F')
+        wr_u32(mut big, 48u32 + data_sz)
+        wst_push_tag(mut big, 'W', 'A', 'V', 'E')
+        wst_push_tag(mut big, 'J', 'U', 'N', 'K')
+        wr_u32(mut big, 3)
+        big.push(1)
+        big.push(2)
+        big.push(3)
+        big.push(0)
+        wst_push_tag(mut big, 'f', 'm', 't', ' ')
+        wr_u32(mut big, 16)
+        wr_u16(mut big, WAV_FMT_PCM)
+        wr_u16(mut big, 1)
+        wr_u32(mut big, 16_000)
+        wr_u32(mut big, 32_000)
+        wr_u16(mut big, 2)
+        wr_u16(mut big, 16)
+        wst_push_tag(mut big, 'd', 'a', 't', 'a')
+        wr_u32(mut big, data_sz)
+        for i in 0..n_frames {
+            let v = ((i * 7919) & 0xffff).to_u16()
+            wr_u16(mut big, v)
+        }
+        let .Ok(ref_clip) = wav_parse(big.view_of()) else {
+            assert false
+            return
+        }
+        let big_path = "${td.path()}/multi.wav"
+        std.sys.Fs.write(big_path, big)?
+        let .Ok(bh) = wav_inspect_file(big_path, DROP_MAX_DECODED_WAV_BYTES) else {
+            assert false
+            return
+        }
+        assert bh.frames == n_frames && bh.data_off == 56
+
+        // Single read spanning > 256 KiB.
+        let .Ok(whole) = wav_read_mono_f32_range(big_path, bh, 0, n_frames) else {
+            assert false
+            return
+        }
+        assert whole.len() == n_frames
+        for i in 0..n_frames { assert whole[i] == ref_clip.samples[i] }
+
+        // Odd chunk tiling including final partial chunk.
+        let step: u64 = 33_333
+        let cur: u64 = 0
+        let last_len: u64 = 0
+        while cur < bh.frames {
+            let .Ok(part) = wav_read_mono_f32_range(big_path, bh, cur, step) else {
+                assert false
+                return
+            }
+            assert part.len() > 0 && part.len() <= step
+            for i in 0..part.len() { assert part[i] == ref_clip.samples[cur + i] }
+            last_len = part.len()
+            cur += part.len()
+        }
+        assert cur == n_frames && last_len == n_frames % step
+
+        // Truncation after inspection is reported as an error instead of silently returning short data.
+        let short_hdr = WavHeader {
+            fmt_tag: bh.fmt_tag,
+            channels: bh.channels,
+            sample_rate: bh.sample_rate,
+            bits_per_sample: bh.bits_per_sample,
+            data_off: bh.data_off,
+            data_len: bh.data_len + 16,
+            frame_bytes: bh.frame_bytes,
+            frames: bh.frames + 8,
+        }
+        assert wav_read_mono_f32_range(big_path, short_hdr, n_frames - 2, 10).is_err()
+
+        // 3. Sparse 4-hour WAV on POSIX (460.8 MB logical, only header + tail block allocated).
+        if !std.os.windows() {
+            let sp_frames: u64 = DROP_MAX_DURATION_SEC * 16_000
+            let sp_data: u32 = (sp_frames * 2).to_u32()
+            let sp_hdr = wst_make_header(WAV_FMT_PCM, 1, 16_000, 16, sp_data)
+            let sp_path = "${td.path()}/sparse4h.wav"
+            let sfd = std.sys.Fs.open(sp_path, .ReadWriteCreateNoFollow)?
+            defer std.sys.close_quiet(move sfd)
+            assert std.sys.Fs.write_at(sfd, 0, sp_hdr.view_of())? == 44
+            let tail_bytes: Vec<u8> = [0x00, 0x80, 0xff, 0x7f] // i16::MIN, i16::MAX
+            let tail_off = 44 + (sp_frames - 2) * 2
+            assert std.sys.Fs.write_at(sfd, tail_off, tail_bytes.view_of())? == 4
+
+            let .Ok(sh) = wav_inspect_file(sp_path, DROP_MAX_DECODED_WAV_BYTES) else {
+                assert false
+                return
+            }
+            assert sh.frames == sp_frames && drop_is_streamable_wav(sh)
+            // Middle hole reads as zeros; final 2 frames match written extremes.
+            let .Ok(mid) = wav_read_mono_f32_range(sp_path, sh, 100_000_000, 4) else {
+                assert false
+                return
+            }
+            assert mid.len() == 4 && mid[0] == 0.0 && mid[3] == 0.0
+            let .Ok(end_s) = wav_read_mono_f32_range(sp_path, sh, sp_frames - 2, 16) else {
+                assert false
+                return
+            }
+            assert end_s.len() == 2 && end_s[0] == -1.0 && end_s[1] == (32_767.0 / 32_768.0)
+        }
+    }
+}

@@ -730,7 +730,7 @@ uint64_t hex_mac_audio_decode_to_wav16k(const uint8_t *in_path, uint64_t in_len,
     if (!hx_copy_cstr(out_path, out_len, outp, sizeof(outp))) return 0;
     char *argv[] = { "ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-i", inp,
                      "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", outp, NULL };
-    return hx_spawn_wait(argv, 120000) == 0 ? 1u : 0u;
+    return hx_spawn_wait(argv, 300000) == 0 ? 1u : 0u;
 }
 
 static pthread_mutex_t g_dec_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -741,12 +741,13 @@ typedef struct { uint64_t job_id; char *in_p; char *out_p; } DecJob;
 
 static void *decode_main(void *arg) {
     DecJob *j = (DecJob *)arg;
-    uint64_t ok = hex_mac_audio_decode_to_wav16k(
-        (const uint8_t *)j->in_p, strlen(j->in_p),
-        (const uint8_t *)j->out_p, strlen(j->out_p));
+    uint64_t ok = hex_mac_audio_decode_to_wav16k((const uint8_t *)j->in_p, strlen(j->in_p), (const uint8_t *)j->out_p, strlen(j->out_p));
+    struct stat st;
+    uint64_t res = (ok && lstat(j->out_p, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0) ? (st.st_size > 14400LL * 32000LL + 65536LL ? 4u : 2u) : 3u;
     pthread_mutex_lock(&g_dec_mu);
     bool keep = (!g_dec_cancel && g_dec_job == j->job_id);
-    if (keep) { g_dec_done_job = j->job_id; g_dec_done_state = ok ? 2u : 3u; } else { unlink(j->out_p); }
+    if (keep) { g_dec_done_job = j->job_id; g_dec_done_state = res; }
+    if (!keep || (ok && res != 2u)) unlink(j->out_p);
     g_dec_busy = false;
     pthread_mutex_unlock(&g_dec_mu);
     if (keep) hex_mac_wake_ui();

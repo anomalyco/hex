@@ -209,9 +209,9 @@ priv fn dta_sync_chunk_cap(mut st: DropTranscribeState, max_audio_ms: u64) {
     let next_step = drop_chunk_samples_for_cap(max_audio_ms)
     if next_step == st.chunk_samples { return }
     st.chunk_samples = next_step
-    let rem = if st.pcm.len() > st.offset { st.pcm.len() - st.offset } else { 0u64 }
-    let rem_chunks = if rem == 0 { 0u64 } else { (rem + next_step - 1u64) / next_step }
-    st.chunk_total = st.chunk_idx + rem_chunks
+    let rem = if st.total_frames > st.offset { st.total_frames - st.offset } else { 0u64 }
+    let rem_chunks = drop_ceil_div(rem, next_step)
+    st.chunk_total = if st.chunk_idx > std.u64.MAX - rem_chunks { std.u64.MAX } else { st.chunk_idx + rem_chunks }
 }
 
 priv fn dta_finish_decode(mut app: LiveRuntime, dec_st: u64) needs { std.sys.Fs } {
@@ -221,21 +221,26 @@ priv fn dta_finish_decode(mut app: LiveRuntime, dec_st: u64) needs { std.sys.Fs 
         dta_record_batch_finish(mut app, false, drop_decode_error_msg(name, dec_st))
         return
     }
-    let wav_path = std.mem.replace(mut app.drop.temp_wav, "")
-    let clip_opt = history_load_audio_clip(wav_path)
-    dta_remove_quiet(wav_path)
-    match clip_opt {
-        .None => {
+    // Keep `app.drop.temp_wav` on disk while streaming chunks; every exit path unlinks it via
+    // `dta_reset_active` or `dta_cancel_all`.
+    match wav_inspect_file(app.drop.temp_wav, DROP_MAX_DECODED_WAV_BYTES) {
+        .Err(.TooLarge) => {
+            dta_reset_active(mut app.drop)
+            dta_record_batch_finish(mut app, false, drop_decode_error_msg(name, 4))
+        }
+        .Err(_) => {
             dta_reset_active(mut app.drop)
             dta_record_batch_finish(mut app, false, "Could not read decoded audio for ${name}")
         }
-        .Some(clip) => {
-            let pcm = wav_to_16k(move clip)
-            if pcm.len() == 0 {
+        .Ok(hdr) => {
+            if !drop_is_streamable_wav(hdr) {
+                dta_reset_active(mut app.drop)
+                dta_record_batch_finish(mut app, false, "Unsupported decoded audio format for ${name}")
+            } else if hdr.frames == 0 {
                 dta_reset_active(mut app.drop)
                 dta_record_batch_finish(mut app, false, "No audio samples found in ${name}")
             } else {
-                drop_begin_transcribing(mut app.drop, move pcm, app.settings.asr_max_audio_ms)
+                drop_begin_transcribing(mut app.drop, hdr, app.settings.asr_max_audio_ms)
             }
         }
     }
@@ -344,14 +349,30 @@ priv fn dta_submit_next_chunk(mut app: LiveRuntime, asr: u64, gate: DropModelGat
     }
     let _ = drop_apply_wait(mut app.drop, .None)
     dta_sync_chunk_cap(mut app.drop, app.settings.asr_max_audio_ms)
-    let (start, end) = drop_chunk_span(app.drop.pcm.len(), app.drop.offset, app.drop.chunk_samples)
+    let .Some(hdr) = app.drop.wav_hdr else {
+        dta_reset_active(mut app.drop)
+        return
+    }
+    let (start, end) = drop_chunk_span(app.drop.total_frames, app.drop.offset, app.drop.chunk_samples)
     if end <= start {
         dta_reset_active(mut app.drop)
         return
     }
-    let slice = app.drop.pcm.view_of()[start..end]
+    let want = end - start
+    let .Ok(chunk) = wav_read_mono_f32_range(app.drop.temp_wav, hdr, start, want) else {
+        let name = format_single_line(app.drop.active_name, 36)
+        dta_reset_active(mut app.drop)
+        dta_record_batch_finish(mut app, false, "Could not read decoded audio for ${name}")
+        return
+    }
+    if chunk.len() != want {
+        let name = format_single_line(app.drop.active_name, 36)
+        dta_reset_active(mut app.drop)
+        dta_record_batch_finish(mut app, false, "Could not read decoded audio for ${name}")
+        return
+    }
     let job_id = app.machine.gen + 1
-    if host_asr_submit_offline(asr, job_id, slice) {
+    if host_asr_submit_offline(asr, job_id, chunk.view_of()) {
         app.machine.gen = job_id
         app.settings.last_activity_ns = now_ns
         let cfg_ms = app.machine.cfg.offline_deadline_ms.to_u64()
