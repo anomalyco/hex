@@ -109,7 +109,10 @@ priv fn format_hex_import_note(res: HexLiveImportResult) -> str {
     if res.replacements_added > 0 {
         parts.push(plural(res.replacements_added.to_i64(), "replacement", "replacements"))
     }
-    if res.settings_applied > 0 && (res.replacements_added == 0 || res.history.imported > 0) {
+    if res.modes_added > 0 {
+        parts.push(plural(res.modes_added.to_i64(), "mode", "modes"))
+    }
+    if res.settings_applied > 0 && (res.replacements_added == 0 || res.history.imported > 0 || res.modes_added > 0 || res.hotkey_applied) {
         parts.push(plural(res.settings_applied.to_i64(), "setting", "settings"))
     }
     let skip_tail = if skipped > 0 { " (${skipped} skipped)" } else { "" }
@@ -124,6 +127,9 @@ priv fn format_hex_import_note(res: HexLiveImportResult) -> str {
     }
     if res.history_err.len() > 0 {
         base.push(" History skipped: ${res.history_err}.")
+    }
+    if res.skipped_items.len() > 0 {
+        base.push(" Skipped unsupported: ${himp_format_skipped(res.skipped_items.view_of(), HIMP_MAX_SKIPPED_NOTE)}.")
     }
     if res.swap_warn {
         base.push(" Could not switch compute device, so the previous device was kept.")
