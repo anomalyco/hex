@@ -5,6 +5,8 @@ namespace hex
 priv const DROP_AUDIO_EXTS_CSV: str = "wav,mp3,m4a,aac,flac,caf,aiff,aif,mp4,mov"
 priv const DROP_MAX_QUEUE: u64 = 16
 priv const DROP_DEFAULT_CHUNK_SAMPLES: u64 = 448_000 // 28 s at 16 kHz
+priv const DROP_MAX_DURATION_SEC: u64 = 14_400 // 4 hours
+priv const DROP_MAX_DECODED_WAV_BYTES: u64 = DROP_MAX_DURATION_SEC * 32_000 + WAV_HEADER_PROBE_MAX
 priv const DROP_RELOAD_BACKOFF_NS: u64 = 5_000_000_000 // 5 s
 
 @derive(Copy, Eq, Show)
@@ -32,7 +34,7 @@ priv enum DropModelGate {
 }
 
 /// At most one queued file decoded ahead to a temporary 16 kHz WAV on disk.
-/// Keeping it on disk avoids holding two decoded f32 PCM buffers in RAM at once.
+/// Both the active and prefetched WAVs stay on disk and stream one chunk at a time.
 priv struct DropPrefetch {
     path: str = ""
     temp_wav: str = ""
@@ -72,7 +74,8 @@ priv struct DropTranscribeState {
     chunk_started_ns: u64 = 0
     asr_elapsed_ns: u64 = 0
     submit_fails: u64 = 0
-    pcm: Vec<f32> = []
+    wav_hdr: Option<WavHeader> = .None
+    total_frames: u64 = 0
     offset: u64 = 0
     chunk_samples: u64 = DROP_DEFAULT_CHUNK_SAMPLES
     chunk_idx: u64 = 0
@@ -204,10 +207,21 @@ priv fn drop_take_prefetch_for(mut st: DropTranscribeState, path: str) -> Option
 
 priv fn drop_decode_error_msg(name: str, dec_st: u64) -> str {
     if dec_st == 4 {
-        "${name} is too long for file transcription (max ~34 min)"
+        "${name} is too long for file transcription (max 4 hours)"
     } else {
         "Could not decode audio file ${name}"
     }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn drop_is_streamable_wav(hdr: WavHeader) -> bool {
+    hdr.fmt_tag == WAV_FMT_PCM && hdr.channels == 1 && hdr.bits_per_sample == 16 && hdr.sample_rate == 16_000
+}
+
+@budget(max_heap_allocs: 0)
+priv fn drop_ceil_div(n: u64, d: u64) -> u64 {
+    if n == 0 || d == 0 { return 0 }
+    1u64 + (n - 1u64) / d
 }
 
 /// Resets the active file slot while preserving `queue`, `prefetch`, and batch counters.
@@ -223,7 +237,8 @@ priv fn drop_reset_active_state(mut st: DropTranscribeState) -> str {
     st.chunk_started_ns = 0
     st.asr_elapsed_ns = 0
     st.submit_fails = 0
-    st.pcm = []
+    st.wav_hdr = .None
+    st.total_frames = 0
     st.offset = 0
     st.chunk_idx = 0
     st.chunk_total = 0
@@ -254,10 +269,13 @@ priv fn drop_clear_state(mut st: DropTranscribeState) -> DropClearReceipt {
     }
 }
 
-priv fn drop_begin_transcribing(mut st: DropTranscribeState, move pcm: Vec<f32>, max_audio_ms: u64) {
+/// Enters `.Transcribing` using a validated on-disk WAV header while keeping `st.temp_wav`
+/// intact so each chunk is streamed via `read_at` until `drop_reset_active_state` / `drop_clear_state`.
+priv fn drop_begin_transcribing(mut st: DropTranscribeState, hdr: WavHeader, max_audio_ms: u64) {
     let cstep = drop_chunk_samples_for_cap(max_audio_ms)
-    let total_chunks = (pcm.len() + cstep - 1u64) / cstep
-    st.pcm = move pcm
+    let total_chunks = drop_ceil_div(hdr.frames, cstep)
+    st.wav_hdr = .Some(hdr)
+    st.total_frames = hdr.frames
     st.offset = 0
     st.chunk_samples = cstep
     st.chunk_idx = 0
@@ -298,10 +316,10 @@ priv fn drop_on_asr_chunk_result(mut st: DropTranscribeState, job_id: u64, ok: b
     }
     let trimmed = text.trim()
     if trimmed.len() > 0 { st.parts.push(trimmed.clone()) }
-    let (_, end) = drop_chunk_span(st.pcm.len(), st.offset, st.chunk_samples)
+    let (_, end) = drop_chunk_span(st.total_frames, st.offset, st.chunk_samples)
     st.offset = end
     st.chunk_idx += 1
-    if st.offset < st.pcm.len() { return .NextChunk }
+    if st.offset < st.total_frames { return .NextChunk }
     let joined = drop_join_chunks(st.parts.view_of())
     let src = st.active_path.clone()
     .Done { src_path: src, name, text: joined }

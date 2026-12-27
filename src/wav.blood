@@ -8,6 +8,8 @@ priv const WAV_FMT_IEEE_FLOAT: u16 = 3
 priv const WAV_FMT_EXTENSIBLE: u16 = 0xfffe
 /// Maximum mono PCM16 samples representable in a standard 32-bit RIFF WAV header.
 priv const WAV_MAX_PCM16_SAMPLES: u64 = (0xffff_ffff - 36) / 2
+/// Maximum leading bytes inspected by `wav_inspect_header` / `wav_inspect_file` (64 KiB).
+priv const WAV_HEADER_PROBE_MAX: u64 = 65_536
 
 /// Decoded mono `f32` audio clip normalized to `[-1.0, 1.0]`.
 priv struct WavClip {
@@ -25,6 +27,13 @@ priv enum WavError {
     MissingData
     UnsupportedFormat
     InvalidHeader
+}
+
+@derive(Copy, Eq, Show)
+priv enum WavFileError {
+    Io
+    TooLarge
+    Format(WavError)
 }
 
 @budget(max_heap_allocs: 0)
@@ -152,6 +161,13 @@ priv fn wav_decode_mono_frames(bytes: [u8], base_off: u64, frames: u64, hdr: Wav
     let bps = (hdr.bits_per_sample / 8).to_u64()
     let ch = hdr.channels.to_u64()
     let samples: Vec<f32> = Vec.with_capacity(frames)
+    if ch == 1 && hdr.fmt_tag == WAV_FMT_PCM && hdr.bits_per_sample == 16 {
+        for f in 0..frames {
+            let base = base_off + f * 2
+            samples.push(pcm16_sample(bytes[base], bytes[base + 1]))
+        }
+        return samples
+    }
     let inv_ch = 1.0 / ch.to_f32()
     for f in 0..frames {
         let base = base_off + f * hdr.frame_bytes
@@ -250,23 +266,154 @@ priv fn wav_open_header(path: str) -> Result<WavHeader, str> needs { std.sys.Fs 
     }
 }
 
+/// Strictly inspects a leading RIFF/WAVE header prefix (at most `WAV_HEADER_PROBE_MAX` bytes)
+/// against the full `file_len` using subtraction-form bounds checks without loading `data`.
+/// Rejects truncated headers and chunks whose declared size exceeds `file_len`.
+@budget(max_heap_allocs: 0)
+priv fn wav_inspect_header(prefix: [u8], file_len: u64) -> Result<WavHeader, WavError> {
+    if prefix.len() > file_len { return .Err(.InvalidHeader) }
+    let scan_len = std.num.min<u64>(prefix.len(), WAV_HEADER_PROBE_MAX)
+    if file_len < 12 || scan_len < 12 { return .Err(.TooShort) }
+    if !tag_eq(prefix, 0, 'R', 'I', 'F', 'F') || !tag_eq(prefix, 8, 'W', 'A', 'V', 'E') {
+        return .Err(.BadMagic)
+    }
+
+    let have_fmt = false
+    let fmt_tag: u16 = 0
+    let channels: u16 = 0
+    let sample_rate: u32 = 0
+    let bits: u16 = 0
+    let have_data = false
+    let data_off: u64 = 0
+    let data_len: u64 = 0
+
+    let pos: u64 = 12
+    let steps: u64 = 0
+    while scan_len - pos >= 8 && steps < 1_024 {
+        steps += 1
+        let sz = rd_u32(prefix, pos + 4).to_u64()
+        let body = pos + 8
+        if sz > file_len - body { return .Err(.InvalidHeader) }
+        if tag_eq(prefix, pos, 'f', 'm', 't', ' ') {
+            let need = std.num.min<u64>(sz, 40)
+            if need > scan_len - body { return .Err(.TooShort) }
+            let (ft, ch, sr, bp) = wav_parse_fmt_body(prefix, body, need)?
+            fmt_tag = ft
+            channels = ch
+            sample_rate = sr
+            bits = bp
+            have_fmt = true
+            if have_data { break }
+        } else if tag_eq(prefix, pos, 'd', 'a', 't', 'a') {
+            data_off = body
+            data_len = sz
+            have_data = true
+            if have_fmt { break }
+        }
+        // `sz` comes from a u32, so `sz + (sz & 1)` is at most `0x1_0000_0000` (no u64 overflow).
+        let step = sz + (sz & 1)
+        if step > scan_len - body { break }
+        pos = body + step
+    }
+    if !(have_fmt && have_data) && scan_len - pos > 0 && scan_len - pos < 8 {
+        return .Err(.TooShort)
+    }
+    wav_build_header(have_fmt, have_data, fmt_tag, channels, sample_rate, bits, data_off, data_len)
+}
+
+/// Opens a regular, non-symlink WAV file (`ReadNonBlockNoFollow` + `stat_fd`), optionally enforces
+/// `max_file_bytes` (when non-zero), and strictly inspects only its first `<= 64 KiB`.
+priv fn wav_inspect_file(path: str, max_file_bytes: u64) -> Result<WavHeader, WavFileError>
+    needs { std.sys.Fs }
+{
+    if path.is_empty() { return .Err(.Io) }
+    let fd: std.os.Fd = try {
+        std.sys.Fs.open(path, std.sys.OpenHow.ReadNonBlockNoFollow)?
+    } catch {
+        std.sys.IoError { .. } => return .Err(.Io)
+    }
+    defer std.sys.close_quiet(move fd)
+    let st = try {
+        std.sys.Fs.stat_fd(fd)?
+    } catch {
+        std.sys.IoError { .. } => return .Err(.Io)
+    }
+    if !(st.kind is .File) { return .Err(.Io) }
+    if max_file_bytes > 0 && st.len > max_file_bytes { return .Err(.TooLarge) }
+    let take = std.num.min<u64>(st.len, WAV_HEADER_PROBE_MAX)
+    let .Ok(prefix) = wav_read_exact_at(fd, 0, take) else { return .Err(.Io) }
+    if prefix.len() < take { return .Err(.Format(.TooShort)) }
+    match wav_inspect_header(prefix.view_of(), st.len) {
+        .Ok(hdr) => .Ok(hdr)
+        .Err(e) => .Err(.Format(e))
+    }
+}
+
+priv fn wav_read_mono_frames_fd(
+    fd: std.os.Fd,
+    file_len: u64,
+    hdr: WavHeader,
+    start_frame: u64,
+    max_frames: u64,
+) -> Result<Vec<f32>, str> needs { std.sys.Fs } {
+    if hdr.frame_bytes == 0 || hdr.channels == 0 { return .Err("invalid WAV header") }
+    if start_frame >= hdr.frames || max_frames == 0 { return .Ok([]) }
+    let count = std.num.min<u64>(max_frames, hdr.frames - start_frame)
+    if start_frame > std.u64.MAX / hdr.frame_bytes { return .Err("WAV frame offset overflow") }
+    let rel_off = start_frame * hdr.frame_bytes
+    if hdr.data_off > file_len || rel_off > file_len - hdr.data_off {
+        return .Err("WAV frame offset past end of file")
+    }
+    let byte_off = hdr.data_off + rel_off
+    if count > std.u64.MAX / hdr.frame_bytes { return .Err("WAV read length overflow") }
+    let byte_len = count * hdr.frame_bytes
+    if byte_len > file_len - byte_off { return .Err("WAV data truncated") }
+    let raw = wav_read_exact_at(fd, byte_off, byte_len)?
+    if raw.len() < byte_len { return .Err("WAV data truncated") }
+    .Ok(wav_decode_mono_frames(raw.view_of(), 0, count, hdr))
+}
+
 /// Reads and mono-downmixes up to `max_frames` starting at `start_frame` without buffering the whole file.
 priv fn wav_read_mono_frames(path: str, hdr: WavHeader, start_frame: u64, max_frames: u64) -> Result<Vec<f32>, str>
     needs { std.sys.Fs }
 {
+    if hdr.frame_bytes == 0 || hdr.channels == 0 { return .Err("invalid WAV header") }
     if start_frame >= hdr.frames || max_frames == 0 { return .Ok([]) }
-    let count = std.num.min<u64>(max_frames, hdr.frames - start_frame)
-    let byte_off = hdr.data_off + start_frame * hdr.frame_bytes
-    let byte_len = count * hdr.frame_bytes
     let fd: std.os.Fd = try {
         std.sys.Fs.open(path, std.sys.OpenHow.Read)?
     } catch {
         std.sys.IoError { .. } => return .Err("failed to read WAV file: ${path}")
     }
     defer std.sys.close_quiet(move fd)
-    let raw = wav_read_exact_at(fd, byte_off, byte_len)?
-    let actual = raw.len() / hdr.frame_bytes
-    .Ok(wav_decode_mono_frames(raw.view_of(), 0, actual, hdr))
+    let file_len = try {
+        std.sys.Fs.size(fd)?
+    } catch {
+        std.sys.IoError { .. } => return .Err("failed to read WAV file: ${path}")
+    }
+    wav_read_mono_frames_fd(fd, file_len, hdr, start_frame, max_frames)
+}
+
+/// Reads and mono-downmixes up to `frame_count` frames starting at `start_frame` from a regular,
+/// non-symlink WAV file (`ReadNonBlockNoFollow` + `stat_fd`) without buffering the whole file.
+priv fn wav_read_mono_f32_range(path: str, hdr: WavHeader, start_frame: u64, frame_count: u64) -> Result<Vec<f32>, str>
+    needs { std.sys.Fs }
+{
+    if hdr.frame_bytes == 0 || hdr.channels == 0 { return .Err("invalid WAV header") }
+    if start_frame >= hdr.frames || frame_count == 0 { return .Ok([]) }
+    if path.is_empty() { return .Err("failed to read WAV file") }
+    let fd: std.os.Fd = try {
+        std.sys.Fs.open(path, std.sys.OpenHow.ReadNonBlockNoFollow)?
+    } catch {
+        std.sys.IoError { .. } => return .Err("failed to read WAV file: ${path}")
+    }
+    defer std.sys.close_quiet(move fd)
+    let st = try {
+        std.sys.Fs.stat_fd(fd)?
+    } catch {
+        std.sys.IoError { .. } => return .Err("failed to read WAV file: ${path}")
+    }
+    if !(st.kind is .File) { return .Err("WAV path is not a regular file: ${path}") }
+    wav_read_mono_frames_fd(fd, st.len, hdr, start_frame, frame_count)
 }
 
 /// Parses raw WAV bytes into a mono `f32` `WavClip`.

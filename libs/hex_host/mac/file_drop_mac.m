@@ -20,9 +20,9 @@
 static const NSUInteger kDropMaxPerEvent = 64;
 static const NSUInteger kDropMaxQueue = 64;
 static const uint64_t kDropMaxPathBytes = 4096;
-// ~34 minutes of 16 kHz mono PCM16 WAV (keeps decoded f32 PCM under ~128 MiB in RAM).
-static const double kDropMaxDurationSec = 2048.0;
-static const off_t kDropMaxDecodedWavBytes = 64LL * 1024LL * 1024LL + 4096LL;
+// 4 hours of 16 kHz mono PCM16 WAV (~460.8 MB + 64 KiB header slack); Blood streams chunks via read_at.
+static const double kDropMaxDurationSec = 14400.0;
+static const off_t kDropMaxDecodedWavBytes = 14400LL * 32000LL + 65536LL;
 
 static pthread_mutex_t g_drop_lock = PTHREAD_MUTEX_INITIALIZER;
 static NSMutableArray<NSString *> *g_drop_queue = nil;
