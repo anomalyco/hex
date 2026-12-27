@@ -9,6 +9,18 @@ namespace hex
 
 priv const GGUF_PROBE_INITIAL: u64 = 262_144
 priv const GGUF_PROBE_MAX: u64 = 8_388_608
+/// Bounded header prefix read during model discovery (256 KiB).
+/// Covers `general.*` and `stt.capability.*` metadata (stored before large tokenizer tables)
+/// without reading multi-megabyte vocabularies or weights on every directory scan.
+priv const GGUF_META_PROBE_BYTES: u64 = 262_144
+priv const MAX_MODEL_NAME_CHARS: u64 = 64
+
+/// Lightweight metadata extracted from a GGUF v2/v3 header prefix.
+priv struct GgufModelMeta {
+    arch: str = ""
+    name: str = ""
+    streaming: Option<bool> = .None
+}
 
 priv fn gguf_status_message(status: i32, version: u32) -> str {
     if status == hex_dsp.GGUF_ERR_BAD_MAGIC {
@@ -30,16 +42,94 @@ priv fn gguf_status_message(status: i32, version: u32) -> str {
     }
 }
 
-priv fn gguf_arch_text(buf: [u8], info: hex_dsp.GgufInfo) -> str {
-    if info.arch_len == 0 || info.arch_off > buf.len() || buf.len() - info.arch_off < info.arch_len {
-        return "unknown"
+priv fn gguf_span_utf8(buf: [u8], off: u64, len: u64) -> Option<str> {
+    if len == 0 || off > buf.len() || buf.len() - off < len {
+        return .None
     }
-    let out: Vec<u8> = Vec.with_capacity(info.arch_len)
-    for i in 0..info.arch_len { out.push(buf[info.arch_off + i]) }
     try {
-        std.text.from_utf8(out)?
+        .Some(std.text.from_utf8_slice(buf[off..(off + len)])?)
     } catch {
-        Malformed { .. } => "unknown"
+        Malformed { .. } => .None
+    }
+}
+
+priv fn gguf_arch_text(buf: [u8], info: hex_dsp.GgufInfo) -> str {
+    gguf_span_utf8(buf, info.arch_off, info.arch_len) ?? "unknown"
+}
+
+/// Collapses whitespace and ASCII/C1 control characters in a GGUF `general.name`, trims edges,
+/// and clamps to `MAX_MODEL_NAME_CHARS` Unicode scalar values without splitting UTF-8 sequences.
+priv fn sanitize_gguf_model_name(raw: str) -> str {
+    let out = ""
+    let pos: u64 = 0
+    let count: u64 = 0
+    let pending_space = false
+    while pos < raw.len() && count < MAX_MODEL_NAME_CHARS {
+        let d = std.text.decode_char(raw, pos)
+        if d.len == 0 { break }
+        let cp = std.text.scalar_at(raw, pos)
+        let is_ctrl = cp < 0x20u32 || (cp >= 0x7fu32 && cp <= 0x9fu32)
+        if is_ctrl || std.text.is_whitespace(d.c) {
+            if count > 0 { pending_space = true }
+        } else {
+            if pending_space {
+                if count + 1 >= MAX_MODEL_NAME_CHARS { break }
+                out.push(" ")
+                count += 1
+                pending_space = false
+            }
+            out.push(raw[pos..(pos + d.len)])
+            count += 1
+        }
+        pos += d.len
+    }
+    out
+}
+
+priv fn parse_gguf_model_meta_with(buf: [u8], info: hex_dsp.GgufInfo) -> GgufModelMeta {
+    if info.status != hex_dsp.GGUF_OK && info.status != hex_dsp.GGUF_NEED_MORE_BYTES {
+        return GgufModelMeta {}
+    }
+    let arch = match gguf_span_utf8(buf, info.arch_off, info.arch_len) {
+        .Some(s) => s.trim()
+        .None => ""
+    }
+    let name = match gguf_span_utf8(buf, info.name_off, info.name_len) {
+        .Some(s) => sanitize_gguf_model_name(s)
+        .None => ""
+    }
+    let streaming = hex_dsp.gguf_get_bool(buf, "stt.capability.streaming")
+    GgufModelMeta { arch, name, streaming }
+}
+
+/// Parses `general.architecture`, `general.name`, and `stt.capability.streaming` from a GGUF
+/// v2/v3 header buffer or leading prefix. Returns empty metadata on malformed input.
+priv fn parse_gguf_model_meta(buf: [u8]) -> GgufModelMeta {
+    let info = hex_dsp.gguf_inspect(buf, 0)
+    parse_gguf_model_meta_with(buf, info)
+}
+
+/// Reads at most `GGUF_META_PROBE_BYTES` from `path` and extracts GGUF model metadata.
+/// Never fails or traps on missing, unreadable, truncated, or malformed files.
+priv fn read_gguf_model_meta(path: str) -> GgufModelMeta needs { std.sys.Fs } {
+    if path.len() == 0 { return GgufModelMeta {} }
+    try {
+        let fd: std.os.Fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+        defer std.sys.close_quiet(move fd)
+        let fsz = std.sys.Fs.size(fd)?
+        if fsz < 24 { return GgufModelMeta {} }
+        let cap = if fsz < GGUF_META_PROBE_BYTES { fsz } else { GGUF_META_PROBE_BYTES }
+        let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(cap)
+        let got = std.sys.Fs.read_at(fd, 0, cap, mut buf)?
+        if got < 24 { return GgufModelMeta {} }
+        let slice = buf.view_of()[0..got]
+        let info = hex_dsp.gguf_inspect(slice, 0)
+        if info.status == hex_dsp.GGUF_NEED_MORE_BYTES && got >= fsz {
+            return GgufModelMeta {}
+        }
+        parse_gguf_model_meta_with(slice, info)
+    } catch {
+        std.sys.IoError { .. } => GgufModelMeta {}
     }
 }
 

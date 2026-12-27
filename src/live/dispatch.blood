@@ -137,6 +137,7 @@ priv fn drain_asr_events_with(mut app: LiveRuntime, now_ns: u64, mut events: Vec
         match ae.kind {
             HostAsrKind.ModelReady => {
                 let caps = host_asr_get_caps(asr)
+                app.models.active_streams = caps.supports_streaming
                 app.settings.asr_max_audio_ms = caps.max_audio_ms
                 let _ = host_asr_set_language(asr, app.settings.model_lang)
                 sync_live_preview_mode(mut app)
@@ -306,7 +307,7 @@ priv fn live_finish_with_cleanup(mut app: LiveRuntime, raw: str, job_id: u64, is
         emit_cleanup_finished(is_stream, job_id, raw, now_ns, mut events)
         return
     }
-    match cleanup_start_async(rt, raw, app.settings.model_label, mi.style, job_id, is_stream) {
+    match cleanup_start_async(rt, raw, app.models.active_family, mi.style, job_id, is_stream) {
         CleanupStart.Done { text } => {
             app.hud.last_cleanup_ms = 0
             emit_cleanup_finished(is_stream, job_id, text, now_ns, mut events)

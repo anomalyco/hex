@@ -394,7 +394,13 @@ priv fn sync_live_status_menu(
     } else {
         AsrReadyState.Failed
     }
-    let m_name = if ls.model_label.len() > 0 { model_display_name(ls.model_label) } else { "" }
+    let m_name = if st.active_model_idx is .Some(ai) && ai < st.model_names.len() {
+        st.model_names[ai].clone()
+    } else if ls.model_label.len() > 0 {
+        model_display_name(ls.model_label)
+    } else {
+        ""
+    }
     let warming = if swap.is_warming() {
         model_display_name(swap.staging_path)
     } else if asr_state is .Loading && m_name.len() > 0 {

@@ -151,7 +151,7 @@ priv fn live_run_offline(mut app: LiveRuntime, gen: u64, now_ns: u64, mut follow
         followups.push(Event.OfflineFinished { gen, text: "", ok: true, t_ns: now_ns })
         return
     }
-    let fam = model_family_from_name(app.settings.model_label)
+    let fam = app.models.active_family
     let max_win = model_effective_chunk_samples(fam, app.settings.asr_max_audio_ms)
     if app.pauses.gen == gen && app.chunks.gen == gen && app.chunks.next_idx > 0 {
         let _ = live_feed_pauses(mut app.pauses, mut app.chunks, asr, cap, app.machine.replacements.view_of(), app.settings.screen_vocab_enabled, now_ns, mut followups)
@@ -210,7 +210,7 @@ priv fn live_finish_chunks(mut app: LiveRuntime, job_id: u64, now_ns: u64, mut e
 {
     let asr = app.models.active_handle
     let cap = app.audio.captured_16k.view_of()
-    let max_win = model_effective_chunk_samples(model_family_from_name(app.settings.model_label), app.settings.asr_max_audio_ms)
+    let max_win = model_effective_chunk_samples(app.models.active_family, app.settings.asr_max_audio_ms)
     if cap.len() <= max_win && !app.chunks.retried_whole && chunks_ask_before_seam(app.chunks.parts.view_of()) && submit_padded_slice(asr, job_id, cap) {
         app.chunks.reset()
         app.chunks.retried_whole = true

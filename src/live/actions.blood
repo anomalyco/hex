@@ -544,17 +544,22 @@ priv fn sync_live_preview_mode(mut app: LiveRuntime) needs { hex_host.AsrHost, s
         app.machine.set_stream_mode(if allow { StreamMode.Authoritative } else { StreamMode.Off })
         return
     }
-    if model_family_streams(app.models.active_family) {
+    if app.models.active_handle != 0 && host_asr_ready_state(app.models.active_handle) is .Ready {
+        app.models.active_streams = host_asr_get_caps(app.models.active_handle).supports_streaming
+    }
+    if app.models.active_streams {
         let old_draft = app.models.take_draft_handle()
         if old_draft != 0 { host_asr_free(old_draft) }
-    } else if app.models.active_handle != 0 && app.models.draft_handle == 0 {
-        // A separate Parakeet worker leaves the final model free for offline chunks.
+    } else if app.models.active_handle != 0 && app.models.draft_handle == 0 && !app.models.draft_failed {
+        // A separate streaming-capable Parakeet worker leaves the final model free for offline chunks.
         if discover_streaming_draft_path_in(live_hex_models_dir(app.settings), app.settings.blood_hex_home) is .Some(dp) {
-            let dh = host_asr_load_async(dp, app.settings.compute_device.use_gpu(), 0)
-            if dh != 0 {
-                app.models.draft_handle = dh
-                app.models.draft_path = dp
-                app.models.draft_ready = false
+            if !path_eq(dp, app.models.active_path) {
+                let dh = host_asr_load_async(dp, app.settings.compute_device.use_gpu(), 0)
+                if dh != 0 {
+                    app.models.draft_handle = dh
+                    app.models.draft_path = dp
+                    app.models.draft_ready = false
+                }
             }
         }
     }

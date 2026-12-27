@@ -371,12 +371,12 @@ priv fn pending_cleanup_decode(mut pc: PendingCleanup, cfg: CleanupConfig) -> Re
 priv fn cleanup_start_async(
     rt: CleanupRuntime,
     raw: str,
-    model_label: str,
+    model_family: ModelFamily,
     style: DictationStyle,
     gen: u64,
     is_stream: bool,
 ) -> CleanupStart needs { hex_host.AsrHost, hex_host.CleanupHost, std.sys.Stdio } {
-    let asr = model_cleanup_asr(model_family_from_name(model_label))
+    let asr = model_cleanup_asr(model_family)
     let prep = match cleanup_prepare(rt, raw, asr, style is .Casual) {
         .Ok(.Some(p)) => p
         .Ok(.None) => return .Done { text: raw.clone() }

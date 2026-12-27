@@ -257,7 +257,7 @@ test "resolve_blood_hex_home derives state dir from db_path when env is unset" {
         assert resolved == state_dir
 
         let p_active = path_join(active_dir, "cohere-active.gguf")
-        let p_inactive = path_join(state_models, "parakeet-inactive.gguf")
+        let p_inactive = path_join(state_models, "parakeet-unified-en-0.6b-Q8_0.gguf")
         mdt_write_sparse(p_active, 2_097_152)?
         mdt_write_sparse(p_inactive, 1_048_576)?
 
