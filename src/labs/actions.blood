@@ -33,6 +33,7 @@ priv fn labs_sync_runtime(mut app: LiveRuntime) needs { hex_host.StatusHost } {
     app.machine.cfg.toggle_stop_immediately = app.settings.labs.toggle_stop_immediately
     app.history.labs_ui.sync_from(app.settings.labs_texts)
     host_thumb_set_auto_close(app.settings.labs.screenshot_auto_close)
+    sync_live_status_visibility(mut app)
     app.menu.last_refresh_ns = 0
 }
 
@@ -43,6 +44,7 @@ priv fn labs_set_setting_runtime(mut app: LiveRuntime, key: str, canon: str) -> 
     if key == "toggle_stop_immediately"
         || key == "cancel_any_mode"
         || key == "hide_meeting_menu_bar_timer"
+        || key == "hide_menu_bar_icon"
         || key == "screenshot_auto_close"
     {
         labs_sync_runtime(mut app)
@@ -56,7 +58,7 @@ priv fn la_save_bool(mut db: bsqlite.Database, key: str, val: bool) needs { std.
     save_setting_quiet(mut db, key, labs_bool_str(val))
 }
 
-/// Persists all 22 `labs_key_specs()` entries plus the 3 `LiveSettings` keys rendered in the
+/// Persists all 23 `labs_key_specs()` entries plus the 3 `LiveSettings` keys rendered in the
 /// Labs tab (`spoken_symbols_enabled`, `stop_phrase_enabled`, `stop_phrase_text`) atomically so
 /// clicking Reset in the Labs UI restores every control shown on that page.
 priv fn la_persist_all_tx(mut db: bsqlite.Database, l: LabsSettings, t: LabsTexts, spoken_sym: bool, stop_en: bool, stop_txt: str) -> bool needs { std.sys.Fs } {
@@ -195,6 +197,10 @@ priv fn apply_labs_action(mut app: LiveRuntime, act: LabsAction, now_ns: u64, mu
             app.settings.labs.meeting_exclude_dictation = !app.settings.labs.meeting_exclude_dictation
             la_save_bool(mut db, "meeting_exclude_dictation", app.settings.labs.meeting_exclude_dictation)
         }
+        LabsAction.ToggleHideMenuBarIcon => {
+            app.settings.labs.hide_menu_bar_icon = !app.settings.labs.hide_menu_bar_icon
+            la_save_bool(mut db, "hide_menu_bar_icon", app.settings.labs.hide_menu_bar_icon)
+        }
         LabsAction.ToggleHideMeetingMenuBarTimer => {
             app.settings.labs.hide_meeting_menu_bar_timer = !app.settings.labs.hide_meeting_menu_bar_timer
             la_save_bool(mut db, "hide_meeting_menu_bar_timer", app.settings.labs.hide_meeting_menu_bar_timer)
@@ -267,7 +273,8 @@ priv fn labs_idle_tick(mut app: LiveRuntime, now_ns: u64, mut db: bsqlite.Databa
             std.sys.Stdio.eprintln("[blood-hex] model_unloaded_idle mins=${mins}")
         }
     }
-    sync_live_status_menu(app.status, now_ns, app.hud.mode, app.settings, app.models, app.audio, app.meetings, app.capture.phase is .Recording || app.capture.phase is .Paused || app.annot.phase is .Recording, mut app.menu, mut db)
+    let rec_screen = live_recording_screen(app)
+    sync_live_status_menu(app.status, now_ns, app.hud.mode, app.settings, app.models, app.audio, app.meetings, rec_screen, mut app.menu, mut db)
 }
 /// Restarts async model loading ONLY if the model was intentionally unloaded while idle
 /// (so `--no-model` launches never trigger an unexpected load). Returns true if a reload started.

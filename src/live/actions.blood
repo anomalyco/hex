@@ -138,7 +138,7 @@ priv fn format_hex_import_note(res: HexLiveImportResult) -> str {
 }
 
 priv fn run_ui_import_from_hex(mut app: LiveRuntime, mut db: bsqlite.Database)
-    needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, std.sys.Fs, std.sys.Stdio }
+    needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.StatusHost, std.sys.Fs, std.sys.Stdio }
 {
     match import_live_from_hex_dir(mut app, live_hex_data_dir(app.settings), mut db) {
         .Err(.Read(e)) => {

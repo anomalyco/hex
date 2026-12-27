@@ -569,6 +569,11 @@ priv fn host_status_meeting(h: u64, indicator: MeetingIndicator) needs { hex_hos
     if h != 0 { let _ = hex_host.StatusHost.set_mode(h, code) }
 }
 
+priv fn host_status_set_visible(h: u64, visible: bool) -> bool needs { hex_host.StatusHost } {
+    if h == 0 { return false }
+    hex_host.StatusHost.set_visible(h, if visible { 1 } else { 0 }) != 0
+}
+
 priv fn host_status_set_title(h: u64, title: str) needs { hex_host.StatusHost } {
     if h != 0 { let _ = hex_host.StatusHost.set_title(h, title) }
 }

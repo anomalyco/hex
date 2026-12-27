@@ -167,6 +167,7 @@ uint64_t hex_mac_status_open(void);
 uint64_t hex_mac_icon_rgba(const uint8_t *name, uint64_t len, uint64_t side, uint8_t *out, uint64_t cap);
 uint64_t hex_mac_status_set_icon(uint64_t handle, const uint8_t *name, uint64_t len);
 uint64_t hex_mac_status_set_mode(uint64_t handle, uint64_t mode);
+uint64_t hex_mac_status_set_visible(uint64_t handle, uint64_t visible);
 uint64_t hex_mac_status_set_title(uint64_t handle, const uint8_t *title, uint64_t len);
 uint64_t hex_mac_status_set_menu(uint64_t handle, const uint8_t *spec, uint64_t len);
 uint64_t hex_mac_status_poll(uint64_t handle);

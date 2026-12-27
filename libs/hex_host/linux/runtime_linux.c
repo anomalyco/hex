@@ -696,6 +696,11 @@ uint64_t hex_mac_status_set_mode(uint64_t h, uint64_t mode) {
     return 1u;
 }
 
+uint64_t hex_mac_status_set_visible(uint64_t h, uint64_t visible) {
+    (void)h; (void)visible;
+    return 0;
+}
+
 uint64_t hex_mac_status_set_title(uint64_t h, const uint8_t *title, uint64_t len) {
     HexStatus *s = (HexStatus *)(uintptr_t)h;
     if (!s) return 0;

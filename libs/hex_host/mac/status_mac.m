@@ -550,6 +550,16 @@ uint64_t hex_mac_status_set_mode(uint64_t handle, uint64_t mode) {
     }
 }
 
+uint64_t hex_mac_status_set_visible(uint64_t handle, uint64_t visible) {
+    if (!handle || ![NSThread isMainThread]) return 0;
+    HexStatusCtrl *ctrl = (__bridge HexStatusCtrl *)(void *)(uintptr_t)handle;
+    @autoreleasepool {
+        BOOL want = (visible != 0) ? YES : NO;
+        if (ctrl.item.visible != want) ctrl.item.visible = want;
+        return 1u;
+    }
+}
+
 uint64_t hex_mac_status_set_title(uint64_t handle, const uint8_t *title, uint64_t len) {
     if (!handle || (len > 0 && !title) || ![NSThread isMainThread]) return 0;
     HexStatusCtrl *ctrl = (__bridge HexStatusCtrl *)(void *)(uintptr_t)handle;

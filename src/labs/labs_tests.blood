@@ -135,7 +135,7 @@ test "shortcuts sheet generated from single table, opens on Cmd+/, filters, and 
 }
 test "labs key spec table is complete, unique, and round-trips through get/set and JSON" {
     let specs = labs_key_specs()
-    assert specs.len() == 22
+    assert specs.len() == 23
     for i in 0..specs.len() {
         for j in (i + 1)..specs.len() {
             assert specs[i].key != specs[j].key
@@ -244,4 +244,101 @@ test "labs_apply_text_pipeline runs enabled passes in order and gates spoken for
     let spf_only = LabsSettings { spoken_formatting_enabled: true }
     assert labs_apply_text_pipeline("Hello. New line. Next", spf_only, texts, "", false) == "Hello.\nNext"
     assert labs_apply_text_pipeline("Hello. New line. Next", spf_only, texts, "", true) == "Hello. New line. Next"
+}
+
+test "hide_menu_bar_icon defaults false, validates, gates to macOS, wires ctl, and imports from Hex 3" {
+    assert !(LabsSettings {}).hide_menu_bar_icon
+    assert !(SettingsSnap {}).labs.hide_menu_bar_icon
+    assert hide_menu_bar_icon_supported() == std.os.macos()
+    assert labs_is_bool_key("hide_menu_bar_icon")
+    assert labs_default_value("hide_menu_bar_icon") == .Some("0")
+
+    assert validate_setting_kv("hide_menu_bar_icon", "true") == .Ok("1")
+    assert validate_setting_kv("hide_menu_bar_icon", "false") == .Ok("0")
+    assert validate_setting_kv("hide_menu_bar_icon", "1") == .Ok("1")
+    assert validate_setting_kv("hide_menu_bar_icon", "0") == .Ok("0")
+    assert validate_setting_kv("hide_menu_bar_icon", "sometimes") is .Err
+
+    let f_off = labs_format_json_fragment(LabsSettings {}, "", LABS_DEFAULT_CLIP_PHRASE)
+    let f_on = labs_format_json_fragment(LabsSettings { hide_menu_bar_icon: true }, "", LABS_DEFAULT_CLIP_PHRASE)
+    assert f_off.contains("\"hide_menu_bar_icon\":false")
+    assert f_on.contains("\"hide_menu_bar_icon\":true")
+
+    // Layout places the row at the end of Section 1 on macOS only (after optional idle timeout).
+    let snap = SettingsSnap.of(.HexPearl, HotkeyBinding.cmd_shift())
+    let lay_mac = lv_layout_for(DS_WINDOW_W, 0.0, snap, true)
+    let lay_other = lv_layout_for(DS_WINDOW_W, 0.0, snap, false)
+    assert lay_mac.r_hide_menu_bar == 7 && lay_mac.c1.h == 8.0 * lv_row_h
+    assert lay_other.r_hide_menu_bar == -1 && lay_other.c1.h == 7.0 * lv_row_h
+    snap.labs.unload_idle = true
+    let lay_mac_u = lv_layout_for(DS_WINDOW_W, 0.0, snap, true)
+    assert lay_mac_u.r_unload_min == 7 && lay_mac_u.r_hide_menu_bar == 8 && lay_mac_u.c1.h == 9.0 * lv_row_h
+    snap.labs.unload_idle = false
+
+    let ui_st = HistoryUiState.new()
+    ui_st.width = DS_WINDOW_W
+    ui_st.height = 1200.0
+    let lay_cur = lv_layout(ui_st.width, 0.0, snap)
+    assert (lay_cur.r_hide_menu_bar >= 0) == std.os.macos()
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+    draw_labs_pane(mut fb, mut tb, ui_st, snap, ui.Rect.new(0.0, 0.0, ui_st.width, ui_st.height), Palette.dark())
+    let drawn = std.text.from_utf8(tb) ?? ""
+    assert drawn.contains("Hide menu bar icon") == std.os.macos()
+    if lay_cur.r_hide_menu_bar >= 0 {
+        let rr = group_row_rect(lay_cur.c1, lay_cur.r_hide_menu_bar.to_u64(), lv_row_h)
+        assert labs_pane_click(mut ui_st, snap, rr.x + 40.0, rr.y + 20.0) == .Some(.ToggleHideMenuBarIcon)
+    }
+
+    // Find popover exposes the entry only on macOS.
+    ui_st.find.field.set("hide menu bar icon")
+    let fp_mac = find_build_entries_for(ui_st, .Mac)
+    assert fp_mac.len() >= 1 && fp_mac[0].title == "Hide menu bar icon"
+    assert find_build_entries_for(ui_st, .Linux).is_empty()
+    assert find_build_entries_for(ui_st, .Windows).is_empty()
+
+    // Hex 3 settings.json import parses nested labs.hide_menu_bar_icon and ignores non-bools.
+    let p_on = parse_hex_settings_json(r#"{"labs":{"hide_menu_bar_icon":true}}"#)
+    assert p_on.hide_menu_bar_icon == .Some(true)
+    let p_off = parse_hex_settings_json(r#"{"labs":{"hide_menu_bar_icon":false}}"#)
+    assert p_off.hide_menu_bar_icon == .Some(false)
+    let p_bad = parse_hex_settings_json(r#"{"labs":{"hide_menu_bar_icon":"yes"}}"#)
+    assert p_bad.hide_menu_bar_icon is .None
+
+    // ctl get/set, settings JSON, SQLite persistence, Labs toggle/reset, and live Hex 3 import.
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-menubar-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        assert !app.settings.labs.hide_menu_bar_icon
+        assert ctl_get_setting(app, "hide_menu_bar_icon", mut db) == "0\n"
+        assert ctl_format_state_or_settings_json(app, 0, 0, false).contains("\"hide_menu_bar_icon\":false")
+
+        let reload = false
+        assert ctl_set_setting(mut app, "hide_menu_bar_icon", "1", false, 0, mut db, mut reload) == "ok hide_menu_bar_icon=1\n"
+        assert app.settings.labs.hide_menu_bar_icon
+        assert ctl_get_setting(app, "hide_menu_bar_icon", mut db) == "1\n"
+        assert ctl_format_state_or_settings_json(app, 0, 0, false).contains("\"hide_menu_bar_icon\":true")
+        assert history_get_setting(mut db, "hide_menu_bar_icon")? == .Some("1")
+
+        let flags = LiveStartupFlags { model_pinned: false, no_model: true, shader_pending: false, cleanup_available: false }
+        let (_, ls2, _) = load_live_startup_settings(mut db, "", tmp.path(), "${tmp.path()}/h.sqlite", .None, .None, "", flags)
+        assert ls2.labs.hide_menu_bar_icon
+
+        let evs: Vec<Event> = []
+        apply_history_action(mut app, .Labs { act: .ToggleHideMenuBarIcon }, 0, mut db, mut evs)
+        assert !app.settings.labs.hide_menu_bar_icon
+        assert history_get_setting(mut db, "hide_menu_bar_icon")? == .Some("0")
+
+        let applied = apply_hex_import_preview(p_on, mut db)?
+        assert applied.settings_applied == 1 && history_get_setting(mut db, "hide_menu_bar_icon")? == .Some("1")
+        let _ = sync_live_hex_import_preview(mut app, p_on, applied, mut db)
+        assert app.settings.labs.hide_menu_bar_icon
+
+        apply_history_action(mut app, .Labs { act: .ResetDefaults }, 0, mut db, mut evs)
+        assert !app.settings.labs.hide_menu_bar_icon
+        assert history_get_setting(mut db, "hide_menu_bar_icon")? == .Some("0")
+    }
 }

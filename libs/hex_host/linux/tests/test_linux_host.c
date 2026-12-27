@@ -429,6 +429,8 @@ static void test_asr_hotkey_tray_and_headless_x11(void) {
 
     uint64_t tray = hex_mac_status_open();
     assert(tray != 0);
+    assert(hex_mac_status_set_visible(0, 0) == 0);
+    assert(hex_mac_status_set_visible(tray, 0) == 0);
     assert(hex_mac_status_poll(tray) == 0);
     assert(hex_mac_status_close(tray) == 1);
 }

@@ -19,6 +19,7 @@ priv struct LabsSettings {
     keep_cancelled_words: bool = false
     unload_idle: bool = false
     unload_idle_minutes: u32 = LABS_DEFAULT_UNLOAD_MIN
+    hide_menu_bar_icon: bool = false
 
     spoken_formatting_enabled: bool = false
     filler_words_enabled: bool = false
@@ -67,6 +68,7 @@ priv enum LabsAction {
     ToggleKeepCancelledWords
     ToggleUnloadIdle
     SetUnloadMinutes { minutes: u32 }
+    ToggleHideMenuBarIcon
     ToggleSpokenFormatting
     ToggleSpokenSymbols
     ToggleStopPhrase
@@ -166,11 +168,17 @@ priv struct LabsKeySpec {
     default_val: str
 }
 
-/// Canonical spec table for all 22 persisted keys owned by `LabsSettings` and `LabsTexts`.
+/// True when the host supports hiding the menu bar status item while keeping it installed (macOS).
+@budget(max_heap_allocs: 0)
+priv fn hide_menu_bar_icon_supported() -> bool {
+    std.os.macos()
+}
+
+/// Canonical spec table for all 23 persisted keys owned by `LabsSettings` and `LabsTexts`.
 /// The order matches the legacy `labs_format_json_fragment` wire order.
 /// Three additional toggles rendered in the Labs tab (`spoken_symbols_enabled`,
 /// `stop_phrase_enabled`, `stop_phrase_text`) live on `LiveSettings` and are reset alongside
-/// these 22 keys in `labs_actions.blood`.
+/// these 23 keys in `labs_actions.blood`.
 priv fn labs_key_specs() -> Vec<LabsKeySpec> {
     [
         LabsKeySpec { key: "keep_on_clipboard", kind: LabsKeyKind.Bool, default_val: "0" },
@@ -195,6 +203,7 @@ priv fn labs_key_specs() -> Vec<LabsKeySpec> {
         LabsKeySpec { key: "hide_meeting_menu_bar_timer", kind: LabsKeyKind.Bool, default_val: "0" },
         LabsKeySpec { key: "screenshot_auto_close", kind: LabsKeyKind.Bool, default_val: "0" },
         LabsKeySpec { key: "confirm_quick_access_delete", kind: LabsKeyKind.Bool, default_val: "0" },
+        LabsKeySpec { key: "hide_menu_bar_icon", kind: LabsKeyKind.Bool, default_val: "0" },
     ]
 }
 
@@ -232,6 +241,7 @@ priv fn labs_get_setting(l: LabsSettings, t: LabsTexts, key: str) -> Option<str>
     if key == "hide_meeting_menu_bar_timer" { return .Some(labs_bool_str(l.hide_meeting_menu_bar_timer)) }
     if key == "screenshot_auto_close" { return .Some(labs_bool_str(l.screenshot_auto_close)) }
     if key == "confirm_quick_access_delete" { return .Some(labs_bool_str(l.confirm_quick_access_delete)) }
+    if key == "hide_menu_bar_icon" { return .Some(labs_bool_str(l.hide_menu_bar_icon)) }
     .None
 }
 
@@ -327,6 +337,10 @@ priv fn labs_set_setting(mut l: LabsSettings, mut t: LabsTexts, key: str, canon:
     }
     if key == "confirm_quick_access_delete" {
         l.confirm_quick_access_delete = b
+        return true
+    }
+    if key == "hide_menu_bar_icon" {
+        l.hide_menu_bar_icon = b
         return true
     }
     false
