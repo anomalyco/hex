@@ -73,7 +73,7 @@ test "ctl protocol parses json/get/set/models/stats/diff/undo/retranscribe & esc
     assert cj.contains("\"sfx_preset\":\"subtle\"") && cj.contains("\"ax_continuation_enabled\":true")
     assert cj.contains("\"live_words_max_width\":420")
     assert cj.contains("\"live_words_rim\":\"sanguine\"")
-    assert cj.contains("\"keep_mic_open\":true") && cj.contains("\"hud_visible\":true")
+    assert cj.contains("\"keep_mic_open\":true") && cj.contains("\"show_dock_icon\":true") && cj.contains("\"hud_visible\":true")
     assert cj.contains("\"capture_timer_seconds\":0")
 }
 

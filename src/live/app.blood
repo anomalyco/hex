@@ -246,6 +246,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
     ls.login_available = host_login_item_available()
     ls.login_enabled = host_login_item_enabled()
     ls.login_init_done = true
+    ls.dock_icon_available = dock_icon_supported(hud.caps)
     ls.app_name = hex_bundle_display_name(host_bundle_id())
     let app = LiveRuntime {
         machine: move machine,
@@ -322,6 +323,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         open_companion_window(mut app, .General, mut db)
         if first_launch { save_setting_quiet(mut db, "first_launch_done", "1") }
     }
+    sync_live_dock_icon(mut app)
 
     while app.running {
         let pre_ns = host_now_ns()
@@ -484,6 +486,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         match companion_reopen_action(reopen_requested, app.running, app.history_open && app.companion.is_open()) {
             .Open => open_companion_window(mut app, .General, mut db)
             .Focus => {
+                set_live_dock_icon_visible(mut app, true)
                 app.companion.set_visible(true)
                 app.history.window_active = true
                 app.history.dirty = true

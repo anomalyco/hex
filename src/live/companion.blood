@@ -123,6 +123,8 @@ priv fn companion_snap(hs: LiveHudState, ls: LiveSettings, asr: u64, now_ns: u64
         cleanup_enabled: ls.cleanup_enabled,
         login_available: ls.login_available,
         login_enabled: ls.login_enabled,
+        dock_icon_available: ls.dock_icon_available,
+        show_dock_icon: ls.show_dock_icon,
         recording_hotkey: ls.recorder.active,
         recording_slot: ls.recording_slot,
         paste_last_hotkey: ls.paste_last_binding,
@@ -314,6 +316,8 @@ priv fn open_companion_window(mut app: LiveRuntime, tab: WindowTab, mut db: bsql
     app.history.fields_dirty = true
     if app.history.theme_mode is .System { app.history.system_dark = host_system_is_dark() }
     let theme = companion_ui_theme(app.history)
+    // Switch to Regular before opening or raising so AppKit activates and focuses the window.
+    set_live_dock_icon_visible(mut app, true)
     if !app.history_open {
         app.companion = ui.Window.open(
             app.history.width,
@@ -332,6 +336,8 @@ priv fn open_companion_window(mut app: LiveRuntime, tab: WindowTab, mut db: bsql
                 let _ = host_apply_app_icon(app.status, app_icon_slug(app.history.app_icon))
             }
             let _ = host_file_drop_attach(win_title)
+        } else {
+            sync_live_dock_icon(mut app)
         }
     } else {
         let _ = app.companion.set_theme(theme)

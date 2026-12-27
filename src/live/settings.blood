@@ -38,6 +38,9 @@ priv struct LiveSettings {
     login_sync_pending: bool = false
     login_init_done: bool = false
     login_checked_ns: u64 = 0
+    dock_icon_available: bool = false
+    show_dock_icon: bool = true
+    dock_icon_applied: Option<bool> = .None
     perms: PermissionsSnap = PermissionsSnap {}
     perms_checked_ns: u64 = 0
     next_hotkey_retry_ns: u64 = 0
@@ -321,6 +324,7 @@ priv fn load_live_startup_settings(
         save_audio_enabled: load_bool_setting(mut db, "save_audio", false),
         avoid_bt_hfp: load_bool_setting(mut db, "avoid_bt_hfp", true),
         keep_mic_open: load_bool_setting(mut db, "keep_mic_open", true),
+        show_dock_icon: load_bool_setting(mut db, "show_dock_icon", true),
         screen_vocab_enabled: load_bool_setting(mut db, "screen_vocab_enabled", true),
         app_modes_enabled: load_bool_setting(mut db, "app_modes_enabled", true),
         typing_wpm: load_typing_wpm(mut db),
@@ -391,6 +395,7 @@ priv fn get_live_bool_setting(ls: LiveSettings, key: str) -> Option<bool> {
     else if key == "save_audio" { .Some(ls.save_audio_enabled) }
     else if key == "avoid_bt_hfp" { .Some(ls.avoid_bt_hfp) }
     else if key == "keep_mic_open" { .Some(ls.keep_mic_open) }
+    else if key == "show_dock_icon" { .Some(ls.show_dock_icon) }
     else if key == "screen_vocab_enabled" { .Some(ls.screen_vocab_enabled) }
     else if key == "app_modes_enabled" { .Some(ls.app_modes_enabled) }
     else { .None }
@@ -450,6 +455,45 @@ priv fn apply_live_keep_mic_open(mut app: LiveRuntime, enabled: bool) needs { he
     if !enabled && !live_mic_active(app) && app.audio.handle != 0 {
         audio_close_idle(mut app.audio)
     }
+}
+
+/// True when the host supports toggling Dock icon visibility (macOS `CAP_DOCK_ICON`).
+@budget(max_heap_allocs: 0)
+priv fn dock_icon_supported(caps: ui.Capabilities) -> bool {
+    std.os.macos() && caps.has(ui.CAP_DOCK_ICON)
+}
+
+/// Effective macOS Dock icon visibility: an open companion/Settings window (including onboarding)
+/// always keeps the Dock icon visible so hiding it cannot deactivate the app behind other windows.
+/// With no window open, the icon stays visible when `show_dock_icon` is enabled or when no
+/// menu-bar status item is installed.
+@budget(max_heap_allocs: 0)
+priv fn dock_icon_visible(show_dock_icon: bool, window_open: bool, status_item_available: bool) -> bool {
+    window_open || show_dock_icon || !status_item_available
+}
+
+/// Applies `visible` to the host Dock icon policy only when it differs from the last applied value.
+priv fn set_live_dock_icon_visible(mut app: LiveRuntime, visible: bool) needs { ui.WindowHost } {
+    if !app.settings.dock_icon_available { return }
+    if app.settings.dock_icon_applied == .Some(visible) { return }
+    if app.panel.set_dock_icon_visible(visible) {
+        app.settings.dock_icon_applied = .Some(visible)
+    }
+}
+
+/// Reconciles the macOS Dock icon policy with `show_dock_icon`, companion window state, and
+/// menu-bar status item availability.
+priv fn sync_live_dock_icon(mut app: LiveRuntime) needs { ui.WindowHost } {
+    let window_open = app.history_open && app.companion.is_open()
+    let want = dock_icon_visible(app.settings.show_dock_icon, window_open, app.status != 0)
+    set_live_dock_icon_visible(mut app, want)
+}
+
+/// Updates `show_dock_icon` and reconciles the macOS Dock icon policy immediately (an open
+/// companion window keeps the icon visible until it closes).
+priv fn apply_live_show_dock_icon(mut app: LiveRuntime, enabled: bool) needs { ui.WindowHost } {
+    app.settings.show_dock_icon = enabled
+    sync_live_dock_icon(mut app)
 }
 
 /// Toggles Launch at Login, queueing the OS update and marking menu + companion dirty.
