@@ -54,6 +54,7 @@ pub struct CompanionAnim {
     priv moving: bool = false
     priv cleanup: Spring = Spring {}
     priv login: Spring = Spring {}
+    priv dock_icon: Spring = Spring {}
     priv hud_style: Spring = Spring {}
     priv avoid_bt_hfp: Spring = Spring {}
     priv keep_mic_open: Spring = Spring {}
@@ -145,6 +146,7 @@ pub fn CompanionAnim.at_rest(snap: SettingsSnap, picker: GeneralPicker) -> Compa
         moving: false,
         cleanup: Spring { x: on_f(snap.cleanup_enabled), v: 0.0 },
         login: Spring { x: on_f(snap.login_enabled), v: 0.0 },
+        dock_icon: Spring { x: on_f(snap.show_dock_icon), v: 0.0 },
         hud_style: Spring { x: hud_style_index(snap.hud_visible, snap.live_preview).to_f32(), v: 0.0 },
         avoid_bt_hfp: Spring { x: on_f(snap.avoid_bt_hfp), v: 0.0 },
         keep_mic_open: Spring { x: on_f(snap.keep_mic_open), v: 0.0 },
@@ -215,6 +217,7 @@ pub fn HistoryUiState.step_anim(mut st: HistoryUiState, dt_s: f32, snap: Setting
     let a = st.anim
     if a.cleanup.step(goal.cleanup.x, DS_ANIM_SWITCH_OMEGA, dt) { live = true }
     if a.login.step(goal.login.x, DS_ANIM_SWITCH_OMEGA, dt) { live = true }
+    if a.dock_icon.step(goal.dock_icon.x, DS_ANIM_SWITCH_OMEGA, dt) { live = true }
     if a.hud_style.step(goal.hud_style.x, DS_ANIM_THUMB_OMEGA, dt) { live = true }
     if a.avoid_bt_hfp.step(goal.avoid_bt_hfp.x, DS_ANIM_SWITCH_OMEGA, dt) { live = true }
     if a.keep_mic_open.step(goal.keep_mic_open.x, DS_ANIM_SWITCH_OMEGA, dt) { live = true }

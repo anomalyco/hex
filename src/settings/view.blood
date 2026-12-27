@@ -107,6 +107,8 @@ priv struct SettingsSnap {
     cleanup_enabled: bool = true
     login_available: bool = false
     login_enabled: bool = false
+    dock_icon_available: bool = false
+    show_dock_icon: bool = true
     recording_hotkey: bool = false
     recording_slot: ShortcutSlot = ShortcutSlot.Primary
     paste_last_hotkey: Option<HotkeyBinding> = Option<HotkeyBinding>.None
@@ -159,6 +161,7 @@ pub fn SettingsSnap.of(scope: ScopeStyle, hotkey: HotkeyBinding) -> SettingsSnap
 priv enum PrefRow {
     Cleanup
     Login
+    DockIcon
     MediaGuard
     AvoidBluetooth
     KeepMicOpen
@@ -168,17 +171,21 @@ priv enum PrefRow {
 
 @budget(max_heap_allocs: 0)
 priv fn general_pref_count(snap: SettingsSnap) -> u64 {
-    5 + (if snap.login_available { 1 } else { 0 }) + (if snap.updater.enabled { 1 } else { 0 })
+    5 + (if snap.login_available { 1 } else { 0 }) + (if snap.dock_icon_available { 1 } else { 0 }) + (if snap.updater.enabled { 1 } else { 0 })
 }
 
-/// Preference row `i`: Clean up speech, [Launch at login], Other audio, Avoid Bluetooth mic,
-/// Keep mic ready, Keep recordings, and [Updates]. Pill position lives on Appearance.
+/// Preference row `i`: Clean up speech, [Launch at login], [Show Dock icon], Other audio,
+/// Avoid Bluetooth mic, Keep mic ready, Keep recordings, and [Updates]. Pill position lives on Appearance.
 @budget(max_heap_allocs: 0)
 priv fn general_pref_kind_for(snap: SettingsSnap, i: u64) -> PrefRow {
     if i == 0 { return .Cleanup }
     let k: u64 = 1
     if snap.login_available {
         if i == k { return .Login }
+        k += 1
+    }
+    if snap.dock_icon_available {
+        if i == k { return .DockIcon }
         k += 1
     }
     if i == k { return .MediaGuard }
@@ -404,6 +411,7 @@ priv fn pref_row_click(kind: PrefRow, row: ui.Rect, snap: SettingsSnap, x: f32, 
         }
         PrefRow.Cleanup => cleanup_pref_click(row, snap, x, y)
         PrefRow.Login => if rect_contains(slop(row_switch_rect(row), 6.0), x, y) { .ToggleLoginItem } else { .None }
+        PrefRow.DockIcon => if rect_contains(slop(row_switch_rect(row), 6.0), x, y) { .ToggleShowDockIcon } else { .None }
         PrefRow.AvoidBluetooth => if rect_contains(slop(row_switch_rect(row), 6.0), x, y) { .ToggleAvoidBtHfp } else { .None }
         PrefRow.KeepMicOpen => if rect_contains(slop(row_switch_rect(row), 6.0), x, y) { .ToggleKeepMicOpen } else { .None }
         PrefRow.KeepAudio => if rect_contains(slop(row_switch_rect(row), 6.0), x, y) { .ToggleSaveAudio } else { .None }
@@ -670,6 +678,10 @@ priv fn draw_pref_rows(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, lay: Gen
             PrefRow.Login => {
                 draw_row_icon_text(mut fb, mut tb, row, switch_text_w, clip, "arrow.up.right.square", "Launch at login", "", pal)
                 draw_switch(mut fb, sw, clip, anim.login.x, anim.login.v, sfx, pal)
+            }
+            PrefRow.DockIcon => {
+                draw_row_icon_text(mut fb, mut tb, row, switch_text_w, clip, "dock.rectangle", "Show Dock icon", "Off hides the Dock icon when this window closes", pal)
+                draw_switch(mut fb, sw, clip, anim.dock_icon.x, anim.dock_icon.v, sfx, pal)
             }
             PrefRow.MediaGuard => {
                 let seg = row_segmented_rect(row, media_labels())

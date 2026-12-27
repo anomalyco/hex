@@ -123,6 +123,7 @@ priv fn close_companion_after_onboarding(mut app: LiveRuntime)
     app.companion.close()
     app.history.window_active = false
     app.history_open = false
+    sync_live_dock_icon(mut app)
 }
 
 priv fn apply_onboarding_action(mut app: LiveRuntime, act: OnboardingAction, mut db: bsqlite.Database)

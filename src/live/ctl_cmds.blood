@@ -47,6 +47,7 @@ priv fn ctl_format_state_or_settings_json(app: LiveRuntime, asr: u64, audio_sr: 
         save_audio: app.settings.save_audio_enabled,
         avoid_bt_hfp: app.settings.avoid_bt_hfp,
         keep_mic_open: app.settings.keep_mic_open,
+        show_dock_icon: app.settings.show_dock_icon,
         hud_visible: app.settings.hud_visible,
         screen_vocab_enabled: app.settings.screen_vocab_enabled,
         app_modes_enabled: app.settings.app_modes_enabled,
@@ -143,6 +144,8 @@ priv fn ctl_set_setting(
         apply_live_avoid_bt_hfp(mut app, canon == "1")
     } else if key == "keep_mic_open" {
         apply_live_keep_mic_open(mut app, canon == "1")
+    } else if key == "show_dock_icon" {
+        apply_live_show_dock_icon(mut app, canon == "1")
     } else if key == "dictation_transform" {
         app.settings.dictation_transform = canon.clone()
     } else if key == "stop_phrase_text" {
@@ -317,7 +320,7 @@ priv fn ctl_import_hex(
     dry_run: bool,
     mut db: bsqlite.Database,
     mut reload_rules: bool,
-) -> str needs { hex_host.AsrHost, hex_host.AudioHost, std.sys.Fs, std.sys.Stdio } {
+) -> str needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, std.sys.Fs, std.sys.Stdio } {
     let dir = live_hex_data_dir(app.settings)
     if dry_run {
         return match dry_run_hex_import_in(dir) {

@@ -448,3 +448,109 @@ test "Setup card Agent setup row hits CopyAgentPrompt and matches print_help and
         assert flag_count >= 5
     }
 }
+
+test "show_dock_icon defaults true, validates, gates row to macOS cap, persists, and imports from Hex 3" {
+    // Defaults match classic Hex 3.9.1 (true); row availability is capability-gated (false by default).
+    let def_snap = SettingsSnap {}
+    assert def_snap.show_dock_icon && !def_snap.dock_icon_available
+    assert !dock_icon_supported(ui.Capabilities.from_bits(0u64))
+    assert dock_icon_supported(ui.Capabilities.from_bits(ui.CAP_DOCK_ICON)) == std.os.macos()
+
+    // Registry validation.
+    assert validate_setting_kv("show_dock_icon", "true") == .Ok("1")
+    assert validate_setting_kv("show_dock_icon", "false") == .Ok("0")
+    assert validate_setting_kv("show_dock_icon", "1") == .Ok("1")
+    assert validate_setting_kv("show_dock_icon", "0") == .Ok("0")
+    assert validate_setting_kv("show_dock_icon", "sometimes") is .Err
+
+    // Policy matrix: open window or missing status item always keeps the Dock icon visible.
+    assert dock_icon_visible(true, false, true)
+    assert dock_icon_visible(true, true, true)
+    assert dock_icon_visible(true, false, false)
+    assert !dock_icon_visible(false, false, true)
+    assert dock_icon_visible(false, true, true)
+    assert dock_icon_visible(false, false, false)
+    assert dock_icon_visible(false, true, false)
+
+    // General pane row gating, ordering, hit-testing, rendering, and switch spring.
+    let ui_st = HistoryUiState.new()
+    ui_st.height = 960.0
+    let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.cmd_shift())
+    assert general_pref_count(snap) == 5
+    assert general_pref_kind_for(snap, 1) == .MediaGuard
+    snap.dock_icon_available = true
+    assert general_pref_count(snap) == 6
+    assert general_pref_kind_for(snap, 1) == .DockIcon
+    assert general_pref_kind_for(snap, 2) == .MediaGuard
+    snap.login_available = true
+    assert general_pref_count(snap) == 7
+    assert general_pref_kind_for(snap, 1) == .Login
+    assert general_pref_kind_for(snap, 2) == .DockIcon
+    assert general_pref_kind_for(snap, 3) == .MediaGuard
+    let lay = general_layout(ui_st.width, snap, general_open_target(ui_st))
+    let dock_row = general_pref_row(lay, 2)
+    let dock_sw = row_switch_rect(dock_row)
+    assert general_click(mut ui_st, snap, dock_sw.x + dock_sw.w * 0.5, dock_sw.y + dock_sw.h * 0.5) == .ToggleShowDockIcon
+    assert general_click(mut ui_st, snap, dock_row.x + 20.0, dock_row.y + dock_row.h * 0.5) == .None
+    assert CompanionAnim.at_rest(snap, .Closed).dock_icon.x == 1.0
+    snap.show_dock_icon = false
+    assert CompanionAnim.at_rest(snap, .Closed).dock_icon.x == 0.0
+
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+    let clip = page_clip(ui_st.width, ui_st.height)
+    draw_pref_rows(mut fb, mut tb, lay, snap, CompanionAnim.at_rest(snap, .Closed), Pointer {}, clip, Palette.dark())
+    let drawn = std.text.from_utf8(tb)?
+    assert drawn.contains("Show Dock icon")
+
+    // Find popover exposes the entry only on macOS.
+    ui_st.find.field.set("show dock icon")
+    let fp = find_build_entries(ui_st)
+    assert (fp.len() >= 1 && fp[0].title == "Show Dock icon") == std.os.macos()
+
+    // Hex 3 settings.json import parsing (ignores non-bool values like classic Hex).
+    let p_off = parse_hex_settings_json(r#"{"show_dock_icon":false}"#)
+    assert p_off.show_dock_icon == .Some(false)
+    let p_on = parse_hex_settings_json(r#"{"show_dock_icon":true}"#)
+    assert p_on.show_dock_icon == .Some(true)
+    let p_bad = parse_hex_settings_json(r#"{"show_dock_icon":"sometimes"}"#)
+    assert p_bad.show_dock_icon is .None
+
+    // ctl get/set, settings JSON, SQLite persistence, UI toggle action, and live Hex 3 import.
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-dock-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        assert app.settings.show_dock_icon && ctl_get_setting(app, "show_dock_icon", mut db) == "1\n"
+        assert ctl_format_state_or_settings_json(app, 0, 0, false).contains("\"show_dock_icon\":true")
+
+        let reload = false
+        assert ctl_set_setting(mut app, "show_dock_icon", "false", false, 0, mut db, mut reload) == "ok show_dock_icon=0\n"
+        assert !app.settings.show_dock_icon && ctl_get_setting(app, "show_dock_icon", mut db) == "0\n"
+        assert ctl_format_state_or_settings_json(app, 0, 0, false).contains("\"show_dock_icon\":false")
+        assert history_get_setting(mut db, "show_dock_icon")? == .Some("0")
+
+        // Headless panel has no host handle, so dock_icon_applied stays unset rather than faked.
+        app.settings.dock_icon_available = true
+        app.status = 1
+        sync_live_dock_icon(mut app)
+        assert app.settings.dock_icon_applied is .None
+
+        let flags = LiveStartupFlags { model_pinned: false, no_model: true, shader_pending: false, cleanup_available: false }
+        let (_, ls2, _) = load_live_startup_settings(mut db, "", tmp.path(), "${tmp.path()}/h.sqlite", .None, .None, "", flags)
+        assert !ls2.show_dock_icon
+
+        // ToggleShowDockIcon flips back to true and persists.
+        let evs: Vec<Event> = []
+        apply_history_action(mut app, .ToggleShowDockIcon, 0, mut db, mut evs)
+        assert app.settings.show_dock_icon && history_get_setting(mut db, "show_dock_icon")? == .Some("1")
+
+        // Importing show_dock_icon=false updates SQLite and live state.
+        let applied = apply_hex_import_preview(p_off, mut db)?
+        assert applied.settings_applied == 1 && history_get_setting(mut db, "show_dock_icon")? == .Some("0")
+        let _ = sync_live_hex_import_preview(mut app, p_off, applied, mut db)
+        assert !app.settings.show_dock_icon
+    }
+}

@@ -177,6 +177,7 @@ priv enum HistoryUiAction {
     /// Appearance Style segment: 0 Live Words, 1 Waveform, 2 Off (preserves `live_preview`).
     SetHudStyle { index: u64 }
     ToggleLoginItem
+    ToggleShowDockIcon
     ToggleAvoidBtHfp
     ToggleKeepMicOpen
     ToggleSaveAudio

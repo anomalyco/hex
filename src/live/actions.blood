@@ -132,7 +132,7 @@ priv fn format_hex_import_note(res: HexLiveImportResult) -> str {
 }
 
 priv fn run_ui_import_from_hex(mut app: LiveRuntime, mut db: bsqlite.Database)
-    needs { hex_host.AsrHost, hex_host.AudioHost, std.sys.Fs, std.sys.Stdio }
+    needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, std.sys.Fs, std.sys.Stdio }
 {
     match import_live_from_hex_dir(mut app, live_hex_data_dir(app.settings), mut db) {
         .Err(.Read(e)) => {
@@ -175,6 +175,7 @@ priv fn apply_history_action(mut app: LiveRuntime, act: HistoryUiAction, now_ns:
             app.companion.close()
             app.history.window_active = false
             app.history_open = false
+            sync_live_dock_icon(mut app)
         }
         HistoryUiAction.Quit => {
             let _ = request_live_quit(mut app, events.view_of())
@@ -378,6 +379,13 @@ priv fn apply_history_action(mut app: LiveRuntime, act: HistoryUiAction, now_ns:
         }
         HistoryUiAction.ToggleLoginItem => {
             toggle_live_login_item(mut app)
+            if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
+        }
+        HistoryUiAction.ToggleShowDockIcon => {
+            let next = !app.settings.show_dock_icon
+            apply_live_show_dock_icon(mut app, next)
+            save_bool_setting(mut db, "show_dock_icon", next)
+            app.history.dirty = true
             if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
         }
         HistoryUiAction.OpenPrivacy { pane } => {
