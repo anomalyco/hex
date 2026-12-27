@@ -156,6 +156,41 @@ fn system_default_passes_over_a_bluetooth_default() {
 }
 
 #[test]
+fn a_bluetooth_default_passes_over_a_bridge_listed_first() {
+    use InputTarget::{Named, StandIn, SystemDefault};
+    use Transport::{Bluetooth, BuiltIn, Virtual};
+    // A third-party bridge that reports the built-in transport reads as
+    // virtual, and the internal microphone wins whatever the order (#4513).
+    let names = listed(&[
+        "Pro Tools Audio Bridge 16",
+        "AirPods Pro",
+        "MacBook Pro Microphone",
+    ]);
+    let transport = |index: usize| [Virtual, Bluetooth, BuiltIn][index];
+    let avoid = Route {
+        lid_closed: false,
+        avoid_bluetooth: true,
+    };
+    let found = |target| {
+        Ok(InputPlan {
+            target,
+            selection: Selection::InUse,
+        })
+    };
+    let plan = |selected, default| resolve_input(None, selected, &names, default, transport, avoid);
+    assert_eq!(plan(None, Some("AirPods Pro")), found(StandIn(2)));
+    // The bridge still opens as the default or by name.
+    assert_eq!(
+        plan(None, Some("Pro Tools Audio Bridge 16")),
+        found(SystemDefault)
+    );
+    assert_eq!(
+        plan(Some("Pro Tools Audio Bridge 16"), Some("AirPods Pro")),
+        found(Named(0))
+    );
+}
+
+#[test]
 fn a_meeting_keeps_the_bluetooth_default_a_call_uses() {
     use Transport::{Bluetooth, BuiltIn};
     let names = listed(&["AirPods Pro", "MacBook Pro Microphone"]);

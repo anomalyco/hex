@@ -71,19 +71,28 @@ pub(super) fn transport(device: &Device) -> Transport {
     }
 }
 
-/// Whether a built-in CoreAudio input is the internal microphone the lid
-/// switches off, from its UID and selected input data source. A microphone
-/// in the headphone jack is built in too, but stays on with the lid closed:
-/// Apple silicon lists it as its own device (`BuiltInHeadphoneInputDevice`),
-/// older Macs as the built-in input's external-microphone or line-in source.
+/// How a CoreAudio input reporting the built-in transport connects, from its
+/// UID and selected input data source. Only Apple's own audio devices are
+/// built in: Apple silicon and T2 Macs name them `BuiltIn…Device`, older
+/// Intel Macs `AppleHDAEngineInput:…`. A third-party driver that reports the
+/// built-in transport, such as Pro Tools Audio Bridge, is a virtual device,
+/// so it never stands in for (or ahead of) the internal microphone (#4513).
+/// A microphone in the headphone jack is built in too, but stays on with the
+/// lid closed: Apple silicon lists it as its own device
+/// (`BuiltInHeadphoneInputDevice`), older Macs as the built-in input's
+/// external-microphone or line-in source, so it is `Other`.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn is_lid_switched_microphone(uid: &str, data_source: Option<u32>) -> bool {
+fn built_in_transport(uid: &str, data_source: Option<u32>) -> Transport {
     const EXTERNAL_MICROPHONE: u32 = u32::from_be_bytes(*b"emic");
     const LINE_IN: u32 = u32::from_be_bytes(*b"line");
-    if uid.contains("HeadphoneInput") {
-        return false;
+    if !(uid.starts_with("BuiltIn") || uid.starts_with("AppleHDAEngineInput")) {
+        return Transport::Virtual;
     }
-    !matches!(data_source, Some(EXTERNAL_MICROPHONE | LINE_IN))
+    if uid.contains("HeadphoneInput") || matches!(data_source, Some(EXTERNAL_MICROPHONE | LINE_IN))
+    {
+        return Transport::Other;
+    }
+    Transport::BuiltIn
 }
 
 /// How CoreAudio reports `device` connects: built in, such as a MacBook's
@@ -161,11 +170,7 @@ pub(super) fn transport(device: &Device) -> Transport {
     ) {
         Some(kind) if kind == kAudioDeviceTransportTypeBuiltIn => {
             let data_source = read_u32(device_id, DATA_SOURCE_SELECTOR, INPUT_SCOPE, None, 0);
-            if is_lid_switched_microphone(id.id(), data_source) {
-                Transport::BuiltIn
-            } else {
-                Transport::Other
-            }
+            built_in_transport(id.id(), data_source)
         }
         Some(kind)
             if kind == kAudioDeviceTransportTypeBluetooth
@@ -190,25 +195,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_internal_microphone_is_switched_off_by_the_lid() {
+    fn only_apples_internal_microphone_is_built_in() {
         let source = |code: &[u8; 4]| Some(u32::from_be_bytes(*code));
-        assert!(is_lid_switched_microphone("BuiltInMicrophoneDevice", None));
-        assert!(is_lid_switched_microphone(
-            "AppleHDAEngineInput:1B,0,1,0:1",
-            source(b"imic")
-        ));
-        assert!(!is_lid_switched_microphone(
-            "BuiltInHeadphoneInputDevice",
-            None
-        ));
-        assert!(!is_lid_switched_microphone(
-            "AppleHDAEngineInput:1B,0,1,0:1",
-            source(b"emic")
-        ));
-        assert!(!is_lid_switched_microphone(
-            "AppleHDAEngineInput:1B,0,1,0:1",
-            source(b"line")
-        ));
+        let kind = built_in_transport;
+        assert_eq!(kind("BuiltInMicrophoneDevice", None), Transport::BuiltIn);
+        assert_eq!(
+            kind("AppleHDAEngineInput:1B,0,1,0:1", source(b"imic")),
+            Transport::BuiltIn
+        );
+        // The headphone jack stays on with the lid closed.
+        assert_eq!(kind("BuiltInHeadphoneInputDevice", None), Transport::Other);
+        assert_eq!(
+            kind("AppleHDAEngineInput:1B,0,1,0:1", source(b"emic")),
+            Transport::Other
+        );
+        assert_eq!(
+            kind("AppleHDAEngineInput:1B,0,1,0:1", source(b"line")),
+            Transport::Other
+        );
+        // A third-party driver reporting the built-in transport is virtual.
+        assert_eq!(
+            kind("Pro Tools Audio Bridge 16_UID", None),
+            Transport::Virtual
+        );
     }
 
     #[test]
