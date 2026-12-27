@@ -199,6 +199,7 @@ jobs:
           Categories=Utility;Accessibility;
           StartupNotify=true
           StartupWMClass=blood-hex
+          X-KDE-Wayland-Interfaces=org_kde_plasma_window_management
           DESKTOP
           chmod 0644 "$deb_root/usr/share/applications/blood-hex.desktop"
 
@@ -213,7 +214,7 @@ jobs:
           Maintainer: Anomaly <hex@anoma.ly>
           Homepage: https://anoma.ly/hex/blood/
           Depends: libc6 (>= 2.38), libgcc-s1, libstdc++6, libwayland-client0, libxkbcommon0, libxcb1, libxcb-randr0, libharfbuzz0b, libfontconfig1, libfreetype6, libvulkan1, curl
-          Recommends: mesa-vulkan-drivers, libasound2t64 | libasound2, libpulse0, libdbus-1-3, wl-clipboard, wtype, xdg-utils
+          Recommends: mesa-vulkan-drivers, libasound2t64 | libasound2, libpulse0, libdbus-1-3, wl-clipboard, wtype, ydotool, xdg-utils
           Description: Hex voice dictation (Blood beta)
            Local voice dictation and transcription written in Blood.
            Installs under /opt/blood-hex with a /usr/bin/blood-hex symlink so it can
