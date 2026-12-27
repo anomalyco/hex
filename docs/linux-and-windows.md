@@ -121,7 +121,7 @@ On non-Apple/CPU builds, Parakeet buffered streaming defaults `chunk_ms` to `640
 `scripts/test.sh` runs this suite automatically on Linux. To run it directly from the repo root (with `libs/hex_host/vendor/transcribe/include` present, using `clang` or `gcc`):
 
 ```sh
-clang -std=c11 -D_GNU_SOURCE -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+clang -std=c11 -D_GNU_SOURCE -DHX_EVDEV_DIR='""' -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
   -Wall -Wextra -Werror -pthread \
   -Ilibs/hex_host/linux -Ilibs/hex_host/mac -Ilibs/hex_host/vendor/transcribe/include \
   libs/hex_host/linux/*.c libs/hex_host/asr_shim.c \

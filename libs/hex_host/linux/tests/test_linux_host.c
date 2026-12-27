@@ -338,7 +338,7 @@ static void test_asr_hotkey_tray_and_headless_x11(void) {
     assert(hex_mac_hotkey_is_active(0) == 0);
     uint64_t hk = hex_mac_hotkey_start();
     assert(hk != 0);
-    assert(hex_mac_hotkey_is_active(hk) == hex_mac_hotkey_trusted());
+    assert(hex_mac_hotkey_is_active(hk) == hex_mac_hotkey_trusted() && (HX_EVDEV_DIR[0] != '\0' || hex_mac_hotkey_trusted() == 0));
     assert(hex_mac_hotkey_set_wake_filter(hk, 0, 0, 0, 0, 0, 0) == 1);
     assert(hex_mac_hotkey_set_swallow_chords(hk, 0, 0, 0, 0, 0, 0, 0, 0) == 1);
     assert(hex_mac_hotkey_stop(hk) == 1);

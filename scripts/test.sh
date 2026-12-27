@@ -129,7 +129,7 @@ elif [ "$(uname -s)" = Linux ]; then
     -Ilibs/hex_host/linux -Ilibs/hex_host/mac -Ilibs/hex_host/vendor/transcribe/include
   )
   echo "test.sh: compiling and running Linux C11 host tests (silent, non-invasive)..."
-  "$CC" "${LIN_CFLAGS[@]}" ${LIN_SAN_FLAGS[@]+"${LIN_SAN_FLAGS[@]}"} \
+  "$CC" "${LIN_CFLAGS[@]}" -DHX_EVDEV_DIR='""' ${LIN_SAN_FLAGS[@]+"${LIN_SAN_FLAGS[@]}"} \
     libs/hex_host/linux/*.c libs/hex_host/asr_shim.c \
     libs/hex_host/linux/tests/test_linux_host.c \
     -lm -ldl -o "$LIN_TEST_DIR/test_linux_host"
