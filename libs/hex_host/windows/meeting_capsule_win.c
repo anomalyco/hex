@@ -312,7 +312,7 @@ static void mc_draw(McState *st, HgGfx *g, float win_w, float win_h, float dpi, 
                 }
                 hg_draw_text(g, mc_s(st->title), hg_rc(lx, py, fmaxf(20, rx + 6 - 14 - lx), MC_BAN_H), 13, 500u, c_txt, 0, 2, HG_TF_ELLIPSIS | HG_TF_CLIP, 0);
             } else {
-                if (can_alw) { float wa = mc_btn_w(g, L"Always record", 12); rx -= wa; mc_draw_btn(st, g, hg_rc(rx, by, wa, bh), br, L"Always record", MC_BTN_SUBMIT, dark, MC_TAG_ALWAYS, hair, hit); rx -= 6; }
+                if (can_alw) { float wa = mc_btn_w(g, L"Always record", 12); rx -= wa; mc_draw_btn(st, g, hg_rc(rx, by, wa, bh), br, L"Always record", MC_BTN_CONTRAST, dark, MC_TAG_ALWAYS, hair, hit); rx -= 6; }
                 float wn = mc_btn_w(g, L"Don't offer", 11); rx -= wn; mc_draw_btn(st, g, hg_rc(rx, by, wn, bh), br, L"Don't offer", MC_BTN_NEUTRAL, dark, MC_TAG_NEVER, hair, hit); rx -= 6;
                 float wc = mc_btn_w(g, L"Cancel", 11); rx -= wc; mc_draw_btn(st, g, hg_rc(rx, by, wc, bh), br, L"Cancel", MC_BTN_NEUTRAL, dark, MC_TAG_OFFER_CANCEL, hair, hit);
                 float lw = fmaxf(20, rx - 14 - lx);

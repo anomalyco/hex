@@ -140,7 +140,9 @@ priv fn meeting_search_clear_rect(w_pt: f32) -> ui.Rect {
 
 /// `[Recordings | Settings]` segmented pill seated right beside the `Meetings` header title.
 priv fn meeting_header_settings_rect(st: HistoryUiState) -> ui.Rect {
-    let seg_x = meeting_pane_x(st.width) + 90.0
+    // DejaVu Sans Bold 17 pt "Meetings" runs ~90 pt wide (plus DS_SPACE_2 header clearance).
+    let title_span: f32 = if std.os.linux() { 112.0 } else { 90.0 }
+    let seg_x = meeting_pane_x(st.width) + title_span
     let sw = segmented_w(meeting_subview_labels())
     ui.Rect.new(seg_x, MEETING_HDR_CY - MEETING_HDR_CTRL_H * 0.5, sw, MEETING_HDR_CTRL_H)
 }

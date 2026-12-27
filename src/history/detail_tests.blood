@@ -150,6 +150,29 @@ test "Diff mode keeps row titles clean, badges edits, and lays out styled inline
     assert hd_format_diff(e.raw_text, e.final_text).contains("[-um]")
 }
 
+test "hd_diff_layout keeps clear word spacing for wide tokens" {
+    let spans = compute_word_diff(
+        "um ship the cross-platform pkg/ui WindowHost migration before the release",
+        "Ship the cross-platform pkg/ui WindowHost migration before release.",
+    )
+    let toks = hd_diff_layout(spans, 900.0, HD_BODY_FONT)
+    let min_gap = approx_text_w(" ", HD_BODY_FONT) * (if std.os.linux() { 1.4 } else { 1.05 })
+    let min_scale: f32 = if std.os.linux() { 1.15 } else { 1.05 }
+    let saw_wide = false
+    for i in 0..toks.len() {
+        let t = toks[i]
+        if t.word == "WindowHost" || t.word == "migration" {
+            assert t.w >= approx_text_w(t.word, HD_BODY_FONT) * min_scale
+            saw_wide = true
+        }
+        if i > 0 && toks[i - 1].line == t.line {
+            let gap = t.x - (toks[i - 1].x + toks[i - 1].w)
+            assert gap >= min_gap
+        }
+    }
+    assert saw_wide
+}
+
 test "app_display_name maps common macOS bundle IDs to their display names" {
     assert app_display_name("com.apple.iCal") == "Calendar"
     assert app_display_name("com.apple.MobileSMS") == "Messages"

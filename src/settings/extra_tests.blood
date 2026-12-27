@@ -85,11 +85,11 @@ test "extra settings cards and bottom geometry" {
     let sc = extra_settings_shortcuts_card(anchor)
     assert sc.x == anchor.x && sc.w == anchor.w && sc.y == out.y + out.h + DS_SECTION_GAP && sc.h == 4.0 * DS_DESC_ROW_H
     let setup = extra_settings_setup_card(anchor, false)
-    assert setup.x == anchor.x && setup.w == anchor.w && setup.y == sc.y + sc.h + DS_SECTION_GAP && setup.h == DS_DESC_ROW_H
+    assert setup.x == anchor.x && setup.w == anchor.w && setup.y == sc.y + sc.h + DS_SECTION_GAP && setup.h == 2.0 * DS_DESC_ROW_H
     let bot = extra_settings_bottom(anchor, false)
     assert bot == setup.y + setup.h + DS_SPACE_2 && bot > anchor.y + anchor.h
     let setup_imp = extra_settings_setup_card(anchor, true)
-    assert setup_imp.h == 2.0 * DS_DESC_ROW_H && extra_settings_bottom(anchor, true) == bot + DS_DESC_ROW_H
+    assert setup_imp.h == 3.0 * DS_DESC_ROW_H && extra_settings_bottom(anchor, true) == bot + DS_DESC_ROW_H
 }
 
 test "extra settings output clicks and labels follow host_ax_context_supported" {
@@ -370,4 +370,81 @@ test "Setup card shows Import from Hex 3 and status note only when cached source
     draw_extra_settings(mut fb, mut tb, anchor, snap, CompanionAnim.at_rest(snap, .Closed), Pointer {}, "Imported 3 transcripts from Hex.", ui.Rect.new(0.0, 0.0, 700.0, 1200.0), Palette.dark())
     let drawn = std.text.from_utf8(tb) ?? ""
     assert drawn.contains("Import from Hex 3") && drawn.contains("Imported 3 transcripts from Hex.")
+}
+
+test "Setup card Agent setup row hits CopyAgentPrompt and matches print_help and MCP tools" {
+    let anchor = ui.Rect.new(20.0, 54.0, 640.0, 84.0)
+    let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.right_option())
+    let card = extra_settings_setup_card(anchor, false)
+    let sbtn = extra_settings_setup_button(anchor)
+    let abtn = extra_settings_agent_prompt_button(anchor)
+    let ibtn = extra_settings_import_button(anchor)
+    assert abtn.y > sbtn.y && abtn.y + abtn.h <= card.y + card.h
+    assert ibtn.y > abtn.y
+    assert extra_settings_click(anchor, snap, abtn.x + abtn.w * 0.5, abtn.y + abtn.h * 0.5) == .Some(.CopyAgentPrompt)
+    assert extra_settings_click(anchor, snap, sbtn.x + sbtn.w * 0.5, sbtn.y + sbtn.h * 0.5) == .Some(.RunOnboarding)
+    assert extra_settings_click(anchor, snap, ibtn.x + ibtn.w * 0.5, ibtn.y + ibtn.h * 0.5) is .None
+
+    // Clicking the button through companion_dispatch dispatches ExtraSettings { act: CopyAgentPrompt }.
+    let st = HistoryUiState.new()
+    st.tab = .General
+    st.page_scroll = 10_000.0
+    clamp_page_scroll(mut st, snap)
+    let lay = general_layout(st.width, snap, general_open_target(st))
+    let gbtn = extra_settings_agent_prompt_button(lay.prefs)
+    let ev = ui.engine.HostEvent {
+        kind: ui.engine.EV_DOWN,
+        mods: 0,
+        a: ((gbtn.x + gbtn.w * 0.5) * 16.0).to_i32(),
+        b: ((gbtn.y + gbtn.h * 0.5) * 16.0).to_i32(),
+        t_ns: 0,
+    }
+    provide { ui.WindowHost } {
+        assert companion_dispatch(mut st, 0, snap, ev) == .ExtraSettings { act: .CopyAgentPrompt }
+    }
+
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+    draw_extra_settings(mut fb, mut tb, anchor, snap, CompanionAnim.at_rest(snap, .Closed), Pointer {}, "Copied agent prompt", ui.Rect.new(0.0, 0.0, 700.0, 1200.0), Palette.dark())
+    let drawn = std.text.from_utf8(tb) ?? ""
+    assert drawn.contains("Agent setup") && drawn.contains("Copy a prompt for CLI and MCP access")
+    assert drawn.contains("Copy prompt") && drawn.contains("Copied agent prompt")
+
+    // Every --flag and MCP tool in agent_setup_prompt must exist in print_help / mmcp_tools_json.
+    let prompt = agent_setup_prompt()
+    assert prompt.contains(" mcp") && !prompt.contains("if symlinked")
+    let tools_json = mmcp_tools_json()
+    for tool in ["list_meetings", "search_transcripts", "get_transcript", "get_meeting_notes", "get_chapters"] {
+        assert prompt.contains(tool) && tools_json.contains("\"${tool}\"")
+    }
+    provide { std.sys.SystemFs } {
+        let cli_src = std.sys.Fs.read_text("src/cli_cmd.blood")?
+        let help_pos = cli_src.find("fn print_help") ?? cli_src.len()
+        assert help_pos < cli_src.len()
+        let help_src = cli_src[help_pos..cli_src.len()]
+        assert help_src.contains("blood-hex mcp")
+        let n = prompt.len()
+        let i: u64 = 0
+        let flag_count: u64 = 0
+        while i + 2 < n {
+            if prompt.byte(i) == '-' && prompt.byte(i + 1) == '-' && prompt.byte(i + 2) >= 'a' && prompt.byte(i + 2) <= 'z' {
+                let j = i + 2
+                while j < n {
+                    let b = prompt.byte(j)
+                    if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' {
+                        j += 1
+                    } else {
+                        break
+                    }
+                }
+                let flag = prompt[i..j]
+                assert help_src.contains(flag)
+                flag_count += 1
+                i = j
+            } else {
+                i += 1
+            }
+        }
+        assert flag_count >= 5
+    }
 }
