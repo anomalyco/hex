@@ -61,7 +61,11 @@ done < <(
   {
     printf '%s\n' pkg/ui/text_field_tests.blood
     git ls-files ':(glob)cmd/**/*_tests.blood' ':(glob)src/**/*_tests.blood' ':(glob)libs/hex_dsp/**/*_tests.blood' ':(glob)libs/hex_asr/**/*_tests.blood' ':(glob)libs/hex_net/**/*_tests.blood' ':(glob)libs/hex_host/**/*_tests.blood'
-    grep -rl --include='*.blood' '^test "' cmd/ src/ libs/hex_dsp/ libs/hex_asr/ libs/hex_net/ libs/hex_host/ tools/bench_ledger/ tools/hot_dev/ tools/hud_bench/ tools/icon/ vendor/release/ 2>/dev/null || true
+    grep -rl --include='*.blood' '^test "' cmd/ src/ libs/hex_dsp/ libs/hex_asr/ libs/hex_net/ libs/hex_host/ tools/bench_ledger/ tools/hot_dev/ tools/hud_bench/ tools/icon/ 2>/dev/null || true
+    # vendor/release is the POSIX bundle updater (uses mkdir/lstat, unsupported on Windows MSVC).
+    if ! hex_is_windows; then
+      grep -rl --include='*.blood' '^test "' vendor/release/ 2>/dev/null || true
+    fi
   } | sort -u
 )
 # Blood 0.0.23 query-v2 tests the captured checkout directly (--store-branch is not accepted by test).
