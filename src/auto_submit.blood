@@ -59,13 +59,14 @@ priv fn auto_submit_app_slug(i: u64) -> str {
     }
 }
 
-/// Maps any known bundle ID or Windows `.exe` name (including aliases like dev/desktop OpenCode Rune
-/// or iTerm2) to its preset bit, case-insensitively.
+/// Maps any known bundle ID, Linux app ID, or Windows `.exe` name (including aliases like
+/// dev/desktop OpenCode Rune or iTerm2) to its preset bit, case-insensitively.
 priv fn auto_submit_bundle_bit(bundle_id: str) -> u32 {
     let b = std.text.lower(bundle_id.trim())
     match b {
         "anomaly.opencode-rune" | "com.kitlangton.opencode-rune"
         | "com.kitlangton.opencode-rune-desktop" | "opencode-rune"
+        | "ai.opencode.desktop" | "ai.opencode.desktop.dev"
         | "opencode-rune.exe" | "opencode.exe" | "opencode-desktop.exe" => AUTO_APP_OPENCODE_RUNE
         "com.anthropic.claudefordesktop" | "claude" | "claude.exe" => AUTO_APP_CLAUDE
         "com.tinyspeck.slackmacgap" | "slack" | "slack.exe" => AUTO_APP_SLACK

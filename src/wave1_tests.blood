@@ -63,6 +63,34 @@ test "escape guard and matcher pass Escape through when escape_cancels is false"
     assert hold.step(.KeyDown { code: KEY_ESCAPE, mask: mods, is_repeat: false, t_ns: 1_600_000_000 }, true) == .None
     assert !hold.dirtied_by_other_key
     assert hold.step(.ModifiersChanged { mask: 0, t_ns: 1_700_000_000 }, true) is HotkeyAction.Stop
+
+    // HoldOrDoubleTap also leaves Esc undirtied so releasing the hold still stops cleanly.
+    let auto_hm = HotkeyMatcher.new(HotkeyBinding { opt: .Right, mode: .HoldOrDoubleTap })
+    auto_hm.escape_cancels = false
+    assert auto_hm.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: 1_000_000_000 }, false) is HotkeyAction.Start
+    assert auto_hm.step(.KeyDown { code: KEY_ESCAPE, mask: MOD_R_OPT, is_repeat: false, t_ns: 1_500_000_000 }, true) == .None
+    assert !auto_hm.dirtied_by_other_key
+    assert auto_hm.step(.ModifiersChanged { mask: 0, t_ns: 1_700_000_000 }, true) is HotkeyAction.Stop
+
+    // Bare-modifier Tap/DoubleTap held while pressing Esc (e.g. Opt+Esc) dirties the chord and
+    // clears last_tap_ns so releasing the modifier does not accidentally stop the active take.
+    let tap_hm = HotkeyMatcher.synced(HotkeyBinding { opt: .Right, mode: .Tap }, true)
+    tap_hm.escape_cancels = false
+    assert tap_hm.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: 2_000_000_000 }, true) == .None
+    assert tap_hm.step(.KeyDown { code: KEY_ESCAPE, mask: MOD_R_OPT, is_repeat: false, t_ns: 2_050_000_000 }, true) == .None
+    assert tap_hm.dirtied_by_other_key && tap_hm.last_tap_ns == 0
+    assert tap_hm.step(.KeyUp { code: KEY_ESCAPE, mask: MOD_R_OPT, t_ns: 2_080_000_000 }, true) == .None
+    assert tap_hm.step(.ModifiersChanged { mask: 0, t_ns: 2_120_000_000 }, true) == .None
+    assert tap_hm.toggled_on && !tap_hm.chord_held && tap_hm.press_ns == 0
+
+    let dt_hm = HotkeyMatcher.new(HotkeyBinding { opt: .Right, mode: .DoubleTap })
+    dt_hm.escape_cancels = false
+    dt_hm.last_tap_ns = 1_900_000_000
+    assert dt_hm.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: 2_000_000_000 }, true) == .None
+    assert dt_hm.step(.KeyDown { code: KEY_ESCAPE, mask: MOD_R_OPT, is_repeat: false, t_ns: 2_050_000_000 }, true) == .None
+    assert dt_hm.dirtied_by_other_key && dt_hm.last_tap_ns == 0
+    assert dt_hm.step(.ModifiersChanged { mask: 0, t_ns: 2_120_000_000 }, true) == .None
+    assert !dt_hm.chord_held && dt_hm.press_ns == 0
 }
 
 test "cleanup policy matches Hex numbers_only, English-only auto models, and stage gates" {
