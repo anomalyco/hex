@@ -187,6 +187,14 @@ internal class LetterFeedback(private val host: ViewGroup, private val paints: K
                     'u' -> "uûùúū"; 'c' -> "cćč"; 's' -> "sßśš"; 'n' -> "nñń"; 'y' -> "yÿ"; 'z' -> "zžźż"; 'l' -> "lł"
                     else -> null
                 }
+                // Ελληνικά: each vowel's tonos form, ι and υ also with the diaeresis and with both. ΐ and ΰ have no
+                // capital, so a shifted key leaves them out. The consonants hold nothing (ς has its own key).
+                "el" -> when (lower) {
+                    'α' -> "αά"; 'ε' -> "εέ"; 'η' -> "ηή"; 'ο' -> "οό"; 'ω' -> "ωώ"
+                    'ι' -> if (c.isUpperCase()) "ιίϊ" else "ιίϊΐ"
+                    'υ' -> if (c.isUpperCase()) "υύϋ" else "υύϋΰ"
+                    else -> null
+                }
                 else -> accents[lower]
             }
             return raw.orEmpty().map { (if (c.isUpperCase()) (if (it == 'ß') 'ẞ' else LetterCase.upper(it, language)) else it).toString() }

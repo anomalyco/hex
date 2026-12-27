@@ -10,7 +10,7 @@ internal enum class Style { Polished, Casual, Notes, Verbatim }
 /** A keyboard layout's language: its keys, accents and typing model. Dictation languages are
  * [DictationLanguage]; a language can be dictated without a layout of its own, and a layout can have keys
  * without a typing model of its own yet ([hasModel] false): Русский's ЙЦУКЕН, Magyar's QWERTZ, Svenska's
- * QWERTY and Türkçe's Q type their letters as tapped. العربية is Labs › Keyboard › Arabic layout ([labs], off): its keys type as tapped too,
+ * QWERTY, Türkçe's Q and Ελληνικά's Greek keys type their letters as tapped. العربية is Labs › Keyboard › Arabic layout ([labs], off): its keys type as tapped too,
  * as iPhone Hex's Arabic does. 한국어 is Labs › Keyboard › Korean layout ([labs], off): 두벌식 keys whose jamo compose
  * into syllables as typed ([ly.anoma.hex.keyboard.HangulComposer]), with no typing model either. */
 internal enum class Spoken(val code: String, val label: String, val hasModel: Boolean = true, val labs: Boolean = false) {
@@ -18,6 +18,7 @@ internal enum class Spoken(val code: String, val label: String, val hasModel: Bo
     French("fr", "Français"), Italian("it", "Italiano"), Portuguese("pt", "Português"),
     Russian("ru", "Русский", hasModel = false), Hungarian("hu", "Magyar", hasModel = false),
     Swedish("sv", "Svenska", hasModel = false), Turkish("tr", "Türkçe", hasModel = false),
+    Greek("el", "Ελληνικά", hasModel = false),
     // Apple's Arabic keyboard's rows and holds, as iPhone Hex draws them (iOS KeyboardLanguage.swift, #2433):
     // Arabic writes without capitals, so shift types the same letters, and its digits are Eastern Arabic.
     Arabic("ar", "العربية", hasModel = false, labs = true),
@@ -48,8 +49,8 @@ internal enum class DictationLanguage(val code: String, val label: String, val l
     // model is Brazil's, with Portugal's spellings among its real words (benchmark/typing/README.md).
     Portuguese("pt", "Português", Spoken.Portuguese),
     // Polish has no layout of its own yet: its letters are held on the English keys. Russian has its ЙЦУКЕН
-    // keys, Hungarian its QWERTZ, Swedish its QWERTY and Turkish its Q, but none of them has a typing model yet, so
-    // their letters type as tapped.
+    // keys, Hungarian its QWERTZ, Swedish its QWERTY, Turkish its Q and Greek its Greek keys, but none of them has a
+    // typing model yet, so their letters type as tapped.
     Polish("pl", "Polski", null), Russian("ru", "Русский", Spoken.Russian), Hungarian("hu", "Magyar", Spoken.Hungarian),
     Swedish("sv", "Svenska", Spoken.Swedish), Turkish("tr", "Türkçe", Spoken.Turkish),
     // One entry for Mandarin in either script: Whisper has a single "zh". No layout or typing model: the text goes in as
@@ -57,7 +58,8 @@ internal enum class DictationLanguage(val code: String, val label: String, val l
     Chinese("zh", "中文", null),
     // Indonesian is typed on the English keys, with no typing model of its own yet, as Polski is. Its name is the one
     // Android gives it in its own language.
-    Indonesian("id", "Indonesia", null);
+    Indonesian("id", "Indonesia", null),
+    Greek("el", "Ελληνικά", Spoken.Greek);
 
     companion object {
         fun matching(code: String?): DictationLanguage? = when (code) {

@@ -28,6 +28,9 @@ internal object KeyboardLetters {
         // Türkçe's Q, as iPhone Hex draws it: 12, 11 and 9 letters, so shift and delete are a key and a half wide.
         // Dotless ı stands where QWERTY's i is and dotted i ends row 2; shift gives them I and İ (LetterCase).
         "tr" to listOf("qwertyuıopğü", "asdfghjklşi", "zxcvbnmöç"),
+        // Ελληνικά, the standard Greek layout: ; and ς where QWERTY has q and w, then the Greek
+        // letters in QWERTY's places, 10, 9 and 7 keys (English's shape). The tonos vowels are held (LetterFeedback).
+        "el" to listOf(";ςερτυθιοπ", "ασδφγηξκλ", "ζχψωβνμ"),
         // Labs › Keyboard › Hungarian QWERTY layout: iPhone Hex's "QWERTY – Magyar", Z and Y swapped back.
         HUNGARIAN_QWERTY to listOf("qwertyuiop", "asdfghjkl", "zxcvbnm"),
         // Labs › Keyboard › Arabic layout: Apple's Arabic keyboard on iPhone, as iPhone Hex draws it (#2433),
