@@ -140,10 +140,15 @@ mkdir -p "$work/dmg-stage"
 /usr/bin/ditto "$app" "$work/dmg-stage/$CU_DISPLAY.app"
 ln -s /Applications "$work/dmg-stage/Applications"
 for attempt in 1 2 3 4 5; do
-  hdiutil create -volname "$CU_DISPLAY" -srcfolder "$work/dmg-stage" -ov -format ULMO "$out/$dmg_name" && break
-  [[ "$attempt" -lt 5 ]] || die "hdiutil create failed after 5 attempts."
-  echo "hdiutil create failed (attempt $attempt); retrying..." >&2
-  rm -f "$out/$dmg_name"
+  # Two-step UDRO -> ULMO avoids ~113 KB of CUDIFEncoding-bytes-wasted padding from direct ULMO.
+  if hdiutil create -volname "$CU_DISPLAY" -srcfolder "$work/dmg-stage" -ov -format UDRO "$work/raw.dmg" \
+    && hdiutil convert "$work/raw.dmg" -ov -format ULMO -o "$out/$dmg_name"; then
+    rm -f "$work/raw.dmg"
+    break
+  fi
+  [[ "$attempt" -lt 5 ]] || die "hdiutil create/convert failed after 5 attempts."
+  echo "hdiutil create/convert failed (attempt $attempt); retrying..." >&2
+  rm -f "$work/raw.dmg" "$out/$dmg_name"
   sleep 10
 done
 
