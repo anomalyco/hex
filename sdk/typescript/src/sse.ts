@@ -19,6 +19,11 @@ export const consumeSse = async (
   if (response.body === null) throw new HexError("invalid-response", `HEX returned no ${description} stream`)
 
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
+  // Wake a pending read on abort even when the transport does not tie the body to the signal.
+  const onAbort = () => {
+    reader.cancel(signal.reason).catch(() => {})
+  }
+  signal.addEventListener("abort", onAbort, { once: true })
   let line = ""
   let swallowLineFeed = false
   let data: string[] = []
@@ -84,6 +89,7 @@ export const consumeSse = async (
       }
     }
   } finally {
+    signal.removeEventListener("abort", onAbort)
     // Also cancel on a terminal event, decoder error, or callback failure.
     await reader.cancel().catch(() => {})
     reader.releaseLock()

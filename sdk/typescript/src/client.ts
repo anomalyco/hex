@@ -314,12 +314,18 @@ export const makeClient = (
       }
       if (response.body === null) throw new HexError("invalid-response", "HEX returned no dictation audio stream")
       const reader = response.body.getReader()
+      // Wake a pending read on abort even when the transport does not tie the body to the signal.
+      const onAbort = () => {
+        reader.cancel(signal.reason).catch(() => {})
+      }
+      signal.addEventListener("abort", onAbort, { once: true })
       let pending = new Uint8Array(0)
       try {
         while (true) {
-          const chunk = await reader.read()
-          if (chunk.done) break
           if (signal.aborted) throw abortError(signal)
+          const chunk = await reader.read()
+          if (signal.aborted) throw abortError(signal)
+          if (chunk.done) break
           const bytes = new Uint8Array(pending.length + chunk.value.length)
           bytes.set(pending)
           bytes.set(chunk.value, pending.length)
@@ -338,7 +344,8 @@ export const makeClient = (
           throw new HexError("invalid-response", "HEX returned an incomplete Float32 audio sample")
         }
       } finally {
-        if (signal.aborted) await reader.cancel(signal.reason).catch(() => {})
+        signal.removeEventListener("abort", onAbort)
+        await reader.cancel(signal.aborted ? signal.reason : undefined).catch(() => {})
         reader.releaseLock()
       }
     })

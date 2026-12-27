@@ -116,4 +116,42 @@ describe("SDK SSE consumers", () => {
     })).rejects.toMatchObject({ code: operation === "abort" ? "cancelled" : "request-failed" })
     expect(cancel).toHaveBeenCalledTimes(1)
   })
+  it("cancels a body read waiting on a transport that ignores the abort signal", async () => {
+    const cancel = vi.fn()
+    const controller = new AbortController()
+    const transport: typeof fetch = async () => response([], cancel, false)
+    const client = makeClient(fixtureEndpoint, transport, new AbortController().signal)
+    const preparation = client.models.prepare("parakeet_v2", { signal: controller.signal })
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    controller.abort("fixture cancellation")
+    await expect(preparation).rejects.toMatchObject({ code: "cancelled" })
+    expect(cancel).toHaveBeenCalled()
+  }, 1_000)
+
+  it("closes an audio iterator whose body has not produced bytes", async () => {
+    const cancel = vi.fn()
+    const transport: typeof fetch = async (url) => {
+      if (String(url).endsWith("/dictations")) {
+        return Response.json({ id: 1, ownerToken: "x".repeat(32), sampleRate: 16_000 })
+      }
+      if (String(url).endsWith("/audio")) {
+        return new Response(new ReadableStream<Uint8Array>({ cancel }), {
+          headers: { "content-type": "application/octet-stream" },
+        })
+      }
+      return new Response(null, { status: 204 })
+    }
+    const client = makeClient(fixtureEndpoint, transport, new AbortController().signal)
+    const recording = await client.dictation.start({ source: "fixture" })
+    try {
+      const iterator = recording.audio[Symbol.asyncIterator]()
+      const next = iterator.next()
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      await expect(iterator.return?.()).resolves.toEqual({ value: undefined, done: true })
+      await expect(next).resolves.toEqual({ value: undefined, done: true })
+      expect(cancel).toHaveBeenCalled()
+    } finally {
+      await recording.cancel()
+    }
+  }, 1_000)
 })
