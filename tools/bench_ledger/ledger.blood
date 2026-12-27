@@ -1,0 +1,390 @@
+/// Schema (`hex.bench.v1`), JSONL codec, 3-baseline comparison, hard-gate checks,
+/// and Markdown reporting for `bench_ledger`.
+namespace bench_ledger
+
+priv const SCHEMA_V1: str = "hex.bench.v1"
+priv const MAX_EXACT_F64_U64: f64 = 9007199254740992.0
+
+@derive(Eq, Show)
+priv struct LedgerError {
+    priv message: str,
+}
+
+@derive(Copy, Eq, Show)
+priv enum Direction {
+    LowerIsBetter,
+    HigherIsBetter,
+}
+
+@derive(Copy, Eq, Show)
+priv enum RowKind {
+    SelfRow,
+    Rival,
+}
+
+@derive(Copy, Eq, Show)
+priv enum Verdict {
+    Better,
+    Same,
+    Worse,
+}
+
+@derive(Eq, Show)
+priv struct BreakdownEntry {
+    priv name: str,
+    priv bytes: u64,
+}
+
+@derive(Eq, Show)
+priv struct BenchRow {
+    priv tier: u64,
+    priv metric: str,
+    priv unit: str,
+    priv direction: Direction,
+    priv value: f64,
+    priv label: str,
+    priv commit: str,
+    priv kind: RowKind,
+    priv target: str,
+    priv files: u64,
+    priv breakdown: Vec<BreakdownEntry>,
+}
+
+@derive(Copy, Eq, Show)
+priv struct Delta {
+    priv diff: f64,
+    priv pct: Option<f64>,
+    priv regression_pct: Option<f64>,
+    priv verdict: Verdict,
+}
+
+@derive(Eq, Show)
+priv struct CheckBudget {
+    priv max_bytes: Option<u64>,
+    priv max_pct: Option<f64>,
+    priv anchor: Option<str>,
+}
+
+@derive(Eq, Show)
+priv struct CheckResult {
+    priv passed: bool,
+    priv failures: Vec<str>,
+    priv output: str,
+}
+
+priv fn direction_str(d: Direction) -> str {
+    match d {
+        Direction.LowerIsBetter => "lower_is_better"
+        Direction.HigherIsBetter => "higher_is_better"
+    }
+}
+
+priv fn parse_direction(s: str) -> Direction fails { LedgerError } {
+    if s == "lower_is_better" { return .LowerIsBetter }
+    if s == "higher_is_better" { return .HigherIsBetter }
+    fail LedgerError { message: "invalid direction '${s}' (expected lower_is_better or higher_is_better)" }
+}
+
+priv fn default_direction_for_unit(unit: str) -> Direction fails { LedgerError } {
+    if unit == "rtfx" { return .HigherIsBetter }
+    if unit == "bytes" || unit == "ms" || unit == "cpu_pct" || unit == "wakeups_s" || unit == "joules" || unit == "wer_pct" {
+        return .LowerIsBetter
+    }
+    fail LedgerError { message: "unsupported unit '${unit}'" }
+}
+
+priv fn is_supported_unit(unit: str) -> bool {
+    unit == "bytes" || unit == "ms" || unit == "rtfx" || unit == "cpu_pct"
+        || unit == "wakeups_s" || unit == "joules" || unit == "wer_pct"
+}
+
+priv fn kind_str(k: RowKind) -> str {
+    match k {
+        RowKind.SelfRow => "self"
+        RowKind.Rival => "rival"
+    }
+}
+
+priv fn parse_kind(s: str) -> RowKind fails { LedgerError } {
+    if s == "self" { return .SelfRow }
+    if s == "rival" { return .Rival }
+    fail LedgerError { message: "invalid kind '${s}' (expected self or rival)" }
+}
+
+priv fn clone_breakdown(items: [BreakdownEntry]) -> Vec<BreakdownEntry> {
+    let out: Vec<BreakdownEntry> = Vec.with_capacity(items.len())
+    for i in 0..items.len() {
+        out.push(BreakdownEntry { name: items[i].name.clone(), bytes: items[i].bytes })
+    }
+    out
+}
+
+priv fn clone_row(r: BenchRow) -> BenchRow {
+    BenchRow {
+        tier: r.tier,
+        metric: r.metric.clone(),
+        unit: r.unit.clone(),
+        direction: r.direction,
+        value: r.value,
+        label: r.label.clone(),
+        commit: r.commit.clone(),
+        kind: r.kind,
+        target: r.target.clone(),
+        files: r.files,
+        breakdown: clone_breakdown(r.breakdown.view_of()),
+    }
+}
+
+priv fn hex_digit(n: u8) -> u8 {
+    if n < 10 { '0' + n } else { 'a' + (n - 10) }
+}
+
+priv fn push_json_str(mut out: std.bytes.Bytes, s: str) {
+    out.push_byte('"')
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '"' { out.push_str("\\\"") }
+        else if b == '\\' { out.push_str("\\\\") }
+        else if b == '\n' { out.push_str("\\n") }
+        else if b == '\r' { out.push_str("\\r") }
+        else if b == '\t' { out.push_str("\\t") }
+        else if b < 0x20 {
+            out.push_str("\\u00")
+            out.push_byte(hex_digit(b >> 4))
+            out.push_byte(hex_digit(b & 0x0f))
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.push_byte('"')
+}
+
+priv fn format_fixed_2(v: f64) -> str {
+    if !std.f64.is_finite(v) { return "nan" }
+    let neg = v < 0.0
+    let abs_v = if neg { -v } else { v }
+    if abs_v >= 90000000000000.0 {
+        return "${v}"
+    }
+    let scaled = std.f64.floor(abs_v * 100.0 + 0.5).to_u64()
+    let whole = scaled / 100
+    let frac = scaled % 100
+    let sign = if neg && scaled > 0 { "-" } else { "" }
+    let pad = if frac < 10 { "0" } else { "" }
+    "${sign}${whole}.${pad}${frac}"
+}
+
+priv fn format_signed_2(v: f64) -> str {
+    let body = format_fixed_2(v)
+    if v > 0.0 && !body.starts_with("-") && body != "0.00" {
+        "+${body}"
+    } else {
+        body
+    }
+}
+
+priv fn format_json_value(v: f64) -> str {
+    if v >= 0.0 && v <= MAX_EXACT_F64_U64 && std.f64.floor(v) == v {
+        let n = v.to_u64()
+        return "${n}"
+    }
+    "${v}"
+}
+
+priv fn format_bytes_human(n: u64) -> str {
+    if n >= 1048576 {
+        let mib = n.to_f64() / 1048576.0
+        "${n} B (${format_fixed_2(mib)} MiB)"
+    } else if n >= 1024 {
+        let kib = n.to_f64() / 1024.0
+        "${n} B (${format_fixed_2(kib)} KiB)"
+    } else {
+        "${n} B"
+    }
+}
+
+priv fn format_metric_value(v: f64, unit: str) -> str {
+    if unit == "bytes" && v >= 0.0 && v <= MAX_EXACT_F64_U64 && std.f64.floor(v) == v {
+        return "${v.to_u64()} B"
+    }
+    if unit == "bytes" { return "${format_fixed_2(v)} B" }
+    if unit == "ms" { return "${format_fixed_2(v)} ms" }
+    if unit == "rtfx" { return "${format_fixed_2(v)}x" }
+    if unit == "cpu_pct" || unit == "wer_pct" { return "${format_fixed_2(v)}%" }
+    if unit == "wakeups_s" { return "${format_fixed_2(v)}/s" }
+    if unit == "joules" { return "${format_fixed_2(v)} J" }
+    "${format_fixed_2(v)} ${unit}"
+}
+
+priv fn format_signed_diff(diff: f64, unit: str) -> str {
+    if unit == "bytes" {
+        let abs_d = if diff < 0.0 { -diff } else { diff }
+        if abs_d <= MAX_EXACT_F64_U64 && std.f64.floor(abs_d) == abs_d {
+            let n = abs_d.to_u64()
+            if diff > 0.0 { return "+${n} B" }
+            if diff < 0.0 { return "-${n} B" }
+            return "0 B"
+        }
+    }
+    let s = format_signed_2(diff)
+    if unit == "ms" { return "${s} ms" }
+    if unit == "rtfx" { return "${s}x" }
+    if unit == "cpu_pct" || unit == "wer_pct" { return "${s} pp" }
+    if unit == "wakeups_s" { return "${s}/s" }
+    if unit == "joules" { return "${s} J" }
+    "${s} ${unit}"
+}
+
+priv fn encode_row(r: BenchRow) -> str fails { LedgerError } {
+    if !std.f64.is_finite(r.value) || r.value < 0.0 {
+        fail LedgerError { message: "row value must be finite and non-negative" }
+    }
+    let out = std.bytes.Bytes.with_capacity(256)
+    out.push_str("{\"schema\":")
+    push_json_str(mut out, SCHEMA_V1)
+    out.push_str(",\"tier\":")
+    out.push_u64(r.tier)
+    out.push_str(",\"metric\":")
+    push_json_str(mut out, r.metric)
+    out.push_str(",\"unit\":")
+    push_json_str(mut out, r.unit)
+    out.push_str(",\"direction\":")
+    push_json_str(mut out, direction_str(r.direction))
+    out.push_str(",\"value\":")
+    out.push_str(format_json_value(r.value))
+    out.push_str(",\"kind\":")
+    push_json_str(mut out, kind_str(r.kind))
+    if !r.label.is_empty() {
+        out.push_str(",\"label\":")
+        push_json_str(mut out, r.label)
+    }
+    if !r.commit.is_empty() {
+        out.push_str(",\"commit\":")
+        push_json_str(mut out, r.commit)
+    }
+    if !r.target.is_empty() {
+        out.push_str(",\"target\":")
+        push_json_str(mut out, r.target)
+    }
+    if r.files > 0 {
+        out.push_str(",\"files\":")
+        out.push_u64(r.files)
+    }
+    if !r.breakdown.is_empty() {
+        out.push_str(",\"breakdown\":[")
+        for i in 0..r.breakdown.len() {
+            if i > 0 { out.push_byte(',') }
+            out.push_str("{\"name\":")
+            push_json_str(mut out, r.breakdown[i].name)
+            out.push_str(",\"bytes\":")
+            out.push_u64(r.breakdown[i].bytes)
+            out.push_byte('}')
+        }
+        out.push_byte(']')
+    }
+    out.push_byte('}')
+    try { out.to_str()? } catch {
+        std.Malformed { .. } => fail LedgerError { message: "encoded row was not valid UTF-8" }
+    }
+}
+
+priv fn parse_breakdown(val: std.json.Cursor) -> Vec<BreakdownEntry> fails { std.json.Bad } {
+    let cur = val
+    let out: Vec<BreakdownEntry> = []
+    loop {
+        match cur.next_elem()? {
+            .Some(elem) => {
+                let ec = elem
+                let name = ""
+                let bytes: u64 = 0
+                loop {
+                    match ec.next_field()? {
+                        .Some(f) => {
+                            if f.key_eq("name") { name = f.value.as_str()? }
+                            else if f.key_eq("bytes") { bytes = f.value.as_u64()? }
+                        }
+                        .None => break
+                    }
+                }
+                out.push(BreakdownEntry { name, bytes })
+            }
+            .None => break
+        }
+    }
+    out
+}
+
+priv fn parse_row_inner(raw: str) -> BenchRow fails { std.json.Bad, LedgerError } {
+    let bytes: [u8] = raw
+    let cur = std.json.Cursor.new(bytes)
+    let schema = ""
+    let tier: u64 = 1
+    let metric = ""
+    let unit = ""
+    let dir_raw = ""
+    let has_value = false
+    let value: f64 = 0.0
+    let label = ""
+    let commit = ""
+    let kind_raw = "self"
+    let target = ""
+    let files: u64 = 0
+    let breakdown: Vec<BreakdownEntry> = []
+    loop {
+        match cur.next_field()? {
+            .Some(f) => {
+                if f.key_eq("schema") { schema = f.value.as_str()? }
+                else if f.key_eq("tier") { tier = f.value.as_u64()? }
+                else if f.key_eq("metric") { metric = f.value.as_str()? }
+                else if f.key_eq("unit") { unit = f.value.as_str()? }
+                else if f.key_eq("direction") { dir_raw = f.value.as_str()? }
+                else if f.key_eq("value") {
+                    value = f.value.as_f64()?
+                    has_value = true
+                }
+                else if f.key_eq("label") { label = f.value.as_str()? }
+                else if f.key_eq("commit") { commit = f.value.as_str()? }
+                else if f.key_eq("kind") { kind_raw = f.value.as_str()? }
+                else if f.key_eq("target") { target = f.value.as_str()? }
+                else if f.key_eq("files") { files = f.value.as_u64()? }
+                else if f.key_eq("breakdown") { breakdown = parse_breakdown(f.value)? }
+            }
+            .None => break
+        }
+    }
+    if schema != SCHEMA_V1 {
+        fail LedgerError { message: "unsupported schema '${schema}' (expected ${SCHEMA_V1})" }
+    }
+    if tier < 1 || tier > 3 {
+        fail LedgerError { message: "invalid tier ${tier} (expected 1, 2, or 3)" }
+    }
+    if metric.is_empty() { fail LedgerError { message: "missing required field 'metric'" } }
+    if !is_supported_unit(unit) { fail LedgerError { message: "unsupported unit '${unit}'" } }
+    if !has_value || !std.f64.is_finite(value) || value < 0.0 {
+        fail LedgerError { message: "missing or invalid non-negative finite 'value'" }
+    }
+    let direction = if dir_raw.is_empty() { default_direction_for_unit(unit)? } else { parse_direction(dir_raw)? }
+    let kind = parse_kind(kind_raw)?
+    BenchRow { tier, metric, unit, direction, value, label, commit, kind, target, files, breakdown }
+}
+
+priv fn parse_row(raw: str, line_no: u64) -> BenchRow fails { LedgerError } {
+    try {
+        parse_row_inner(raw)?
+    } catch {
+        std.json.Bad { .. } => fail LedgerError { message: "line ${line_no}: invalid JSON" }
+        LedgerError { message } => fail LedgerError { message: "line ${line_no}: ${message}" }
+    }
+}
+
+priv fn parse_jsonl(text: str) -> Vec<BenchRow> fails { LedgerError } {
+    let rows: Vec<BenchRow> = []
+    let lines = text.lines()
+    for i in 0..lines.len() {
+        let trimmed = lines[i].trim()
+        if !trimmed.is_empty() {
+            rows.push(parse_row(trimmed, i + 1)?)
+        }
+    }
+    rows
+}
