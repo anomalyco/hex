@@ -2,27 +2,17 @@
 // index.html repeats these values as plain text for search engines and readers without scripts,
 // and opening the page on localhost lists any spot where the two disagree.
 
-// TODO(beta.6): Version is bumped to 4.0.0-beta.6 for the draft page, while `pairs` below still
-// hold the published 4.0.0-beta.5 measurements (no invented beta.6 sizes). Once release.yml
-// publishes 4.0.0-beta.6:
-//   1. Replace `pairs.{bundle,binary,dmg,zip,libs,build}.blood` (and any re-measured memory/CLI
-//      rows) with exact beta.6 values, and mirror them into index.html's `data-n` text + meta tags.
-//   2. Fill in `downloads[*].sizeMb` below (in MB, 1 decimal) for Windows and Linux, and verify
-//      `macos-arm64-dmg` (derived from `pairs.dmg.blood`).
-//   4. Update `site/blood.test.ts` version assertions from "4.0.0-beta.5" to "4.0.0-beta.6".
-//   5. Re-render `site/public/blood/og.png` (1200x630).
 export const release = {
   version: "4.0.0-beta.6",
   baseline: "Rust Hex 3.9.1 / dev-2388",
 }
 
-// Blood Hex against Rust Hex (macOS Apple silicon). The smaller number wins every time.
-// TODO(beta.6): Update `.blood` values below once 4.0.0-beta.6 artifacts are published.
+// Blood Hex against Rust Hex (macOS Apple silicon, decimal MB). The smaller number wins every time.
 export const pairs = {
-  bundle: { blood: 23.4, rust: 125.4, unit: "MB", digits: 1, win: "smaller" },
-  binary: { blood: 13.9, rust: 124.1, unit: "MB", digits: 1, win: "smaller" },
-  dmg: { blood: 13.1, rust: 49.8, unit: "MB", digits: 1, win: "smaller" },
-  zip: { blood: 12.2, rust: 48.9, unit: "MB", digits: 1, win: "smaller" },
+  bundle: { blood: 26.4, rust: 125.4, unit: "MB", digits: 1, win: "smaller" },
+  binary: { blood: 16.9, rust: 124.1, unit: "MB", digits: 1, win: "smaller" },
+  dmg: { blood: 10.7, rust: 49.8, unit: "MB", digits: 1, win: "smaller" },
+  zip: { blood: 13.6, rust: 48.9, unit: "MB", digits: 1, win: "smaller" },
   libs: { blood: 32, rust: 70, unit: "", digits: 0, win: "fewer" },
   build: { blood: 54, rust: 351, unit: "s", digits: 0, win: "faster" },
   clip12: { blood: 132.9, rust: 529.3, unit: "ms", digits: 1, win: "faster", infer: { blood: 54, rust: 121 } },
@@ -35,46 +25,45 @@ export const pairs = {
 
 const RELEASE_BASE = "https://anoma.ly/release/hex/desktop/beta"
 
-// Direct beta-channel downloads. `sizeMb: null` hides the size badge until exact beta.6 sizes land.
-// TODO(beta.6): Fill in exact published `sizeMb` (1 decimal) for each artifact after release.yml.
+// Direct beta-channel downloads (decimal MB from 4.0.0-beta.6 beta.json).
 export const downloads = {
   "macos-arm64-dmg": {
     url: `${RELEASE_BASE}/macos-arm64-dmg`,
     label: "Download for macOS",
     meta: "macOS 15+ · Apple silicon",
-    sizeMb: pairs.dmg.blood, // TODO(beta.6): currently 4.0.0-beta.5 DMG size via pairs.dmg.blood
+    sizeMb: pairs.dmg.blood,
   },
   "windows-x64-zip": {
     url: `${RELEASE_BASE}/windows-x64-zip`,
     label: "Download for Windows",
     meta: "Windows 10/11 · x64",
-    sizeMb: null, // TODO(beta.6): exact windows-x64-zip size in MB
+    sizeMb: 25.7,
   },
   "linux-x64-deb": {
     url: `${RELEASE_BASE}/linux-x64-deb`,
     label: "Download for Linux",
     meta: "Linux x64 · .deb",
-    sizeMb: null, // TODO(beta.6): exact linux-x64-deb size in MB
+    sizeMb: 11.3,
     install: `curl -fLo /tmp/hex.deb ${RELEASE_BASE}/linux-x64-deb && sudo apt install /tmp/hex.deb`,
   },
   "linux-x64-tar": {
     url: `${RELEASE_BASE}/linux-x64-tar`,
     label: "Download for Linux",
     meta: "Linux x64 · .tar.gz",
-    sizeMb: null, // TODO(beta.6): exact linux-x64-tar size in MB
+    sizeMb: 14.0,
   },
   "linux-arm64-deb": {
     url: `${RELEASE_BASE}/linux-arm64-deb`,
     label: "Download for Linux",
     meta: "Linux arm64 · .deb",
-    sizeMb: null, // TODO(beta.6): exact linux-arm64-deb size in MB
+    sizeMb: 10.9,
     install: `curl -fLo /tmp/hex.deb ${RELEASE_BASE}/linux-arm64-deb && sudo apt install /tmp/hex.deb`,
   },
   "linux-arm64-tar": {
     url: `${RELEASE_BASE}/linux-arm64-tar`,
     label: "Download for Linux",
     meta: "Linux arm64 · .tar.gz",
-    sizeMb: null, // TODO(beta.6): exact linux-arm64-tar size in MB
+    sizeMb: 13.5,
   },
 }
 
