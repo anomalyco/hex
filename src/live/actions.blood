@@ -8,7 +8,7 @@ priv fn set_binding(nb: HotkeyBinding, active: bool, mut ls: LiveSettings, mut h
     ls.shortcut_key_down = false
     ls.binding = nb
     ls.matcher = HotkeyMatcher.synced(nb, active)
-    ls.matcher.cancel_any_mode = ls.labs.cancel_any_mode
+    sync_matcher_flags(mut ls)
     save_setting_quiet(mut db, "hotkey", nb.slug())
     hist_st.status_note = ""
     hist_st.dirty = true

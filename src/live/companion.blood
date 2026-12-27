@@ -129,6 +129,7 @@ priv fn companion_snap(hs: LiveHudState, ls: LiveSettings, asr: u64, now_ns: u64
         recording_slot: ls.recording_slot,
         paste_last_hotkey: ls.paste_last_binding,
         cancel_hotkey: ls.cancel_binding,
+        cancel_uses_escape: ls.cancel_uses_escape,
         commands_enabled: ls.commands_enabled,
         spoken_symbols_enabled: ls.spoken_symbols_enabled,
         stop_phrase_enabled: ls.stop_phrase_enabled,

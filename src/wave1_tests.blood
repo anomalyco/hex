@@ -36,6 +36,35 @@ test "escape guard ignores immature holds, repeats, and modified keys; cancels o
     assert locked.step(.KeyDown { code: KEY_ESCAPE, mask: 0, is_repeat: false, t_ns: 50_000_000 }, true) is HotkeyAction.Cancel { swallow: true }
 }
 
+test "escape guard and matcher pass Escape through when escape_cancels is false" {
+    // Toggle (Tap) and hands-free (DoubleTap) stay active and never swallow Esc, even with cancel_any_mode.
+    for mode in [HotkeyMode.Tap, HotkeyMode.DoubleTap] {
+        let hm = HotkeyMatcher.synced(HotkeyBinding { opt: .Right, mode }, true)
+        hm.escape_cancels = false
+        hm.cancel_any_mode = true
+        for phase in [DictationPhase.Recording, DictationPhase.ReleaseTail, DictationPhase.Finalizing] {
+            assert !escape_should_swallow(hm, EscapeEnv { phase, now_ns: 500_000_000, escape_cancels: false })
+            assert !escape_should_swallow(hm, EscapeEnv { phase, now_ns: 500_000_000, cancel_any_mode: true, escape_cancels: false })
+        }
+        assert hm.step(.KeyDown { code: KEY_ESCAPE, mask: 0, is_repeat: false, t_ns: 500_000_000 }, true) == .None
+        if mode is .Tap { assert hm.toggled_on } else { assert hm.locked_hands_free }
+        // Pending auto-submit still owns Escape.
+        assert escape_should_swallow(hm, EscapeEnv { phase: .Idle, auto_submit_pending: true, now_ns: 500_000_000, escape_cancels: false })
+    }
+
+    // Mature hold recording + Esc (bare or with trigger mods) neither cancels nor swallows nor dirties the hold.
+    let hold = HotkeyMatcher.new(HotkeyBinding.cmd_shift())
+    hold.escape_cancels = false
+    let mods = MOD_L_CMD | MOD_L_SHIFT
+    assert hold.step(.ModifiersChanged { mask: mods, t_ns: 1_000_000_000 }, false) is HotkeyAction.Start
+    assert !escape_should_swallow(hold, EscapeEnv { phase: .Recording, now_ns: 1_500_000_000, escape_cancels: false })
+    assert !escape_should_swallow(hold, EscapeEnv { phase: .Recording, now_ns: 1_500_000_000, cancel_any_mode: true, escape_cancels: false })
+    assert hold.step(.KeyDown { code: KEY_ESCAPE, mask: 0, is_repeat: false, t_ns: 1_500_000_000 }, true) == .None
+    assert hold.step(.KeyDown { code: KEY_ESCAPE, mask: mods, is_repeat: false, t_ns: 1_600_000_000 }, true) == .None
+    assert !hold.dirtied_by_other_key
+    assert hold.step(.ModifiersChanged { mask: 0, t_ns: 1_700_000_000 }, true) is HotkeyAction.Stop
+}
+
 test "cleanup policy matches Hex numbers_only, English-only auto models, and stage gates" {
     assert cleanup_numbers_only("One, two, three, four, five, six, seven, eight, nine, ten.")
     assert cleanup_numbers_only("1355")

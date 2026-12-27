@@ -94,7 +94,7 @@ priv fn shortcuts_build_entries_for(snap: SettingsSnap, cap_cfg: CaptureSettings
     let global: Vec<(str, str)> = [
         ("Dictate (${if snap.hotkey.mode is .Hold { "hold" } else if snap.hotkey.mode is .Tap { "tap" } else if snap.hotkey.mode is .DoubleTap { "double-tap" } else { "auto" }})", sc_bare_keys(snap.hotkey, p)),
         ("Paste last transcript (hold for picker)", sc_binding_keys(snap.paste_last_hotkey, p)),
-        ("Cancel active dictation", if snap.cancel_hotkey is .Some { sc_binding_keys(snap.cancel_hotkey, p) } else { "Esc" }),
+        ("Cancel active dictation", if snap.cancel_hotkey is .Some { sc_binding_keys(snap.cancel_hotkey, p) } else if snap.cancel_uses_escape { "Esc" } else { sc_binding_keys(.None, p) }),
         ("Capture area screenshot", sc_binding_keys(cap_cfg.area_hotkey, p)),
         ("Capture window screenshot", sc_binding_keys(cap_cfg.window_hotkey, p)),
         ("Capture full screen", sc_binding_keys(cap_cfg.screen_hotkey, p)),

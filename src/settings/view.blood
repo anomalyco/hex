@@ -113,6 +113,7 @@ priv struct SettingsSnap {
     recording_slot: ShortcutSlot = ShortcutSlot.Primary
     paste_last_hotkey: Option<HotkeyBinding> = Option<HotkeyBinding>.None
     cancel_hotkey: Option<HotkeyBinding> = Option<HotkeyBinding>.None
+    cancel_uses_escape: bool = true
     commands_enabled: bool = true
     spoken_symbols_enabled: bool = false
     stop_phrase_enabled: bool = false

@@ -37,8 +37,15 @@ test "settings registry validates all typed keys and rejects invalid slugs clean
     assert validate_setting_kv("cleanup_enabled", "true") == .Ok("1")
     assert validate_setting_kv("cleanup_enabled", "off") == .Ok("0")
     assert validate_setting_kv("hotkey", "right-option-auto") == .Ok("right-option-auto")
-    assert validate_setting_kv("cancel_hotkey", "none") == .Ok("none")
+    for cleared in ["", "none", "off", "disabled", "  NONE "] {
+        assert validate_setting_kv("cancel_hotkey", cleared) == .Ok("none")
+    }
+    for def_esc in ["esc", "escape", "default", "  Esc "] {
+        assert validate_setting_kv("cancel_hotkey", def_esc) == .Ok("esc")
+    }
     assert validate_setting_kv("cancel_hotkey", "custom:tap:ctrl+shift+X") == .Ok("custom:tap:ctrl+shift+X")
+    assert validate_setting_kv("cancel_hotkey", "custom:tap:cmd+shift+I") == .Ok("custom:tap:shift+cmd+I")
+    assert validate_setting_kv("cancel_hotkey", "custom:tap:Esc") is .Err
     assert validate_setting_kv("cancel_hotkey", "bogus-chord") is .Err
     assert is_virtual_loopback_mic("Hex Microphone") && !is_virtual_loopback_mic("Shure MV7")
     assert validate_setting_kv("nonexistent_key", "1") is .Err
@@ -74,6 +81,7 @@ test "ctl protocol parses json/get/set/models/stats/diff/undo/retranscribe & esc
     assert cj.contains("\"live_words_max_width\":420")
     assert cj.contains("\"live_words_rim\":\"sanguine\"")
     assert cj.contains("\"keep_mic_open\":true") && cj.contains("\"show_dock_icon\":true") && cj.contains("\"hud_visible\":true")
+    assert cj.contains("\"cancel_hotkey\":\"esc\"")
     assert cj.contains("\"capture_timer_seconds\":0")
 }
 

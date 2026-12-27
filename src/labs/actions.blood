@@ -29,7 +29,7 @@ priv fn load_labs_settings(mut db: bsqlite.Database) -> (LabsSettings, LabsTexts
 }
 
 priv fn labs_sync_runtime(mut app: LiveRuntime) needs { hex_host.StatusHost } {
-    app.settings.matcher.cancel_any_mode = app.settings.labs.cancel_any_mode
+    sync_matcher_flags(mut app.settings)
     app.machine.cfg.toggle_stop_immediately = app.settings.labs.toggle_stop_immediately
     app.history.labs_ui.sync_from(app.settings.labs_texts)
     host_thumb_set_auto_close(app.settings.labs.screenshot_auto_close)

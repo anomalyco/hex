@@ -64,6 +64,7 @@ pub struct HotkeyMatcher {
     priv last_tap_ns: u64 = 0
     priv locked_hands_free: bool = false
     priv cancel_any_mode: bool = false
+    priv escape_cancels: bool = true
 }
 
 @budget(max_heap_allocs: 0)
@@ -136,7 +137,7 @@ priv fn cancel_chord_if_hold(mut hm: HotkeyMatcher, active_session: bool) -> Hot
 @budget(max_heap_allocs: 0)
 pub fn HotkeyMatcher.step(mut hm: HotkeyMatcher, ev: RawKeyEvent, active_session: bool) -> HotkeyAction {
     if ev is RawKeyEvent.KeyDown { code, mask, is_repeat, t_ns } && code == KEY_ESCAPE && active_session {
-        let act = escape_match_action(hm, EscapeKey { mask, is_repeat, active_session, now_ns: t_ns, cancel_any_mode: hm.cancel_any_mode })
+        let act = escape_match_action(hm, EscapeKey { mask, is_repeat, active_session, now_ns: t_ns, cancel_any_mode: hm.cancel_any_mode, escape_cancels: hm.escape_cancels })
         if act is .Cancel {
             hm.toggled_on = false
             hm.locked_hands_free = false

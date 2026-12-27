@@ -218,6 +218,8 @@ priv fn upa_store_slot_binding(mut app: LiveRuntime, slot: ShortcutSlot, b: Opti
         }
         ShortcutSlot.Cancel => {
             app.settings.cancel_binding = b
+            app.settings.cancel_uses_escape = false
+            sync_matcher_flags(mut app.settings)
             upa_save_text_ok(mut db, "cancel_hotkey", enc)
         }
         ShortcutSlot.CapArea => {
@@ -257,6 +259,21 @@ priv fn upa_store_slot_binding(mut app: LiveRuntime, slot: ShortcutSlot, b: Opti
     saved
 }
 
+priv fn upa_reset_cancel_hotkey(mut app: LiveRuntime, mut db: bsqlite.Database) -> bool needs { std.sys.Fs } {
+    app.settings.cancel_binding = .None
+    app.settings.cancel_uses_escape = true
+    sync_matcher_flags(mut app.settings)
+    let saved = upa_save_text_ok(mut db, "cancel_hotkey", "esc")
+    app.history.status_note = if saved {
+        "${ShortcutSlot.Cancel.label()}: Esc"
+    } else {
+        "Could not save ${ShortcutSlot.Cancel.label()} shortcut (active until restart)"
+    }
+    sync_captures_panel_mem(mut app)
+    app.history.dirty = true
+    saved
+}
+
 /// Applies a recorded shortcut to a secondary (Paste Last / Cancel / Capture) slot.
 priv fn apply_slot_recorder_result(mut app: LiveRuntime, r: RecorderResult, mut db: bsqlite.Database) needs { ui.WindowHost, std.sys.Fs } {
     let slot = app.settings.recording_slot
@@ -266,8 +283,12 @@ priv fn apply_slot_recorder_result(mut app: LiveRuntime, r: RecorderResult, mut 
         RecorderResult.Cancelled => cancel_hotkey_recording(mut app)
         RecorderResult.ResetDefault => {
             app.settings.recording_slot = .Primary
-            let def: Option<HotkeyBinding> = if slot is .PasteLast { .Some(HotkeyBinding.paste_last_default()) } else { .None }
-            let _ = upa_store_slot_binding(mut app, slot, def, mut db)
+            if slot is .Cancel {
+                let _ = upa_reset_cancel_hotkey(mut app, mut db)
+            } else {
+                let def: Option<HotkeyBinding> = if slot is .PasteLast { .Some(HotkeyBinding.paste_last_default()) } else { .None }
+                let _ = upa_store_slot_binding(mut app, slot, def, mut db)
+            }
         }
         RecorderResult.Committed { binding } => {
             app.settings.recording_slot = .Primary
@@ -324,6 +345,10 @@ priv fn apply_extra_settings_action(mut app: LiveRuntime, act: ExtraSettingsActi
         ExtraSettingsAction.ResetPasteLast => {
             cancel_hotkey_recording(mut app)
             let _ = upa_store_slot_binding(mut app, .PasteLast, .Some(HotkeyBinding.paste_last_default()), mut db)
+        }
+        ExtraSettingsAction.ResetCancel => {
+            cancel_hotkey_recording(mut app)
+            let _ = upa_reset_cancel_hotkey(mut app, mut db)
         }
         ExtraSettingsAction.RunOnboarding => {
             start_live_onboarding_in_window(mut app, true, mut db)

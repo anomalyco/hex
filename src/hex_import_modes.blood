@@ -696,7 +696,7 @@ priv fn himp_sync_live_modes_and_hotkeys(mut app: LiveRuntime, preview: HexImpor
         app.settings.shortcut_key_down = false
         app.settings.binding = b
         app.settings.matcher = HotkeyMatcher.synced(b, active)
-        app.settings.matcher.cancel_any_mode = app.settings.labs.cancel_any_mode
+        sync_matcher_flags(mut app.settings)
     }
     match preview.paste_last_hotkey {
         .Absent => ()

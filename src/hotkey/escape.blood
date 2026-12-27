@@ -15,6 +15,7 @@ priv struct EscapeEnv {
     auto_submit_pending: bool = false
     now_ns: u64 = 0
     cancel_any_mode: bool = false
+    escape_cancels: bool = true
 }
 
 @derive(Copy)
@@ -24,6 +25,7 @@ priv struct EscapeKey {
     active_session: bool = false
     now_ns: u64 = 0
     cancel_any_mode: bool = false
+    escape_cancels: bool = true
 }
 
 @budget(max_heap_allocs: 0)
@@ -38,6 +40,7 @@ priv fn escape_hold_mature(hm: HotkeyMatcher, now_ns: u64) -> bool {
 priv fn escape_should_swallow(hm: HotkeyMatcher, env: EscapeEnv) -> bool {
     if env.paused || env.recording_hotkey { return false }
     if env.auto_submit_pending { return true }
+    if !env.escape_cancels { return false }
     if env.cancel_any_mode { return !(env.phase is .Idle) }
     if !(env.phase is .Recording) { return false }
     escape_hold_mature(hm, env.now_ns)
@@ -48,7 +51,7 @@ priv fn escape_should_swallow(hm: HotkeyMatcher, env: EscapeEnv) -> bool {
 /// mature hold cancels as a pass-through (never swallowed); all other Escape presses pass through.
 @budget(max_heap_allocs: 0)
 priv fn escape_match_action(hm: HotkeyMatcher, key: EscapeKey) -> HotkeyAction {
-    if !key.active_session || key.is_repeat { return .None }
+    if !key.escape_cancels || !key.active_session || key.is_repeat { return .None }
     if !key.cancel_any_mode && !escape_hold_mature(hm, key.now_ns) { return .None }
     if key.mask == 0u32 { return .Cancel { swallow: true } }
     if hm.chord_held && binding_mods_match(hm.binding, key.mask) { return .Cancel { swallow: false } }

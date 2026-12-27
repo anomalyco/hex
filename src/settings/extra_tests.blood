@@ -10,9 +10,9 @@ priv fn sex_test_binding(snap: SettingsSnap, slot: ShortcutSlot) -> Option<Hotke
 }
 
 priv fn sex_test_has_icon(snap: SettingsSnap, slot: ShortcutSlot) -> bool {
+    let _ = snap
     match slot {
-        ShortcutSlot.PasteLast => true
-        ShortcutSlot.Cancel => snap.cancel_hotkey is .Some
+        ShortcutSlot.PasteLast | ShortcutSlot.Cancel => true
         _ => false
     }
 }
@@ -23,7 +23,7 @@ priv fn sex_test_label(snap: SettingsSnap, slot: ShortcutSlot) -> str {
     }
     match sex_test_binding(snap, slot) {
         .Some(b) => hotkey_verb_keys(b)
-        .None => "Not set"
+        .None => if slot == ShortcutSlot.Cancel && snap.cancel_uses_escape { "Esc" } else { "Not set" }
     }
 }
 
@@ -123,8 +123,22 @@ test "extra settings output clicks and labels follow host_ax_context_supported" 
 test "extra settings shortcut rows record clear and reset" {
     let stage = ui.Rect.new(20.0, 54.0, 640.0, 84.0)
     let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.right_option())
+    // Default Cancel state: shows Esc with clear (xmark) button.
+    assert snap.cancel_uses_escape && snap.cancel_hotkey is .None
+    assert sex_record_label(snap, ShortcutSlot.Cancel) == "Esc"
+    assert sex_shortcut_icon_symbol(snap, ShortcutSlot.Cancel) == "xmark"
+    let c0 = sex_test_record_center(stage, snap, ShortcutSlot.Cancel)
+    assert extra_settings_click(stage, snap, c0.0, c0.1) == .Some(.BeginRecordSlot { slot: ShortcutSlot.Cancel })
+    let c0i = sex_test_icon_center(stage, snap, ShortcutSlot.Cancel)
+    assert extra_settings_click(stage, snap, c0i.0, c0i.1) == .Some(.ClearSlot { slot: ShortcutSlot.Cancel })
+
+    // Custom Cancel chord: shows chord with clear (xmark) button.
+    let custom_cancel = HotkeyBinding { cmd: .Any, shift: .Any, key_code: .Some(34u16), mode: .Tap }
     snap.paste_last_hotkey = .Some(HotkeyBinding.paste_last_default())
-    snap.cancel_hotkey = .Some(HotkeyBinding.cmd_shift())
+    snap.cancel_hotkey = .Some(custom_cancel)
+    snap.cancel_uses_escape = false
+    assert sex_record_label(snap, ShortcutSlot.Cancel) == hotkey_verb_keys(custom_cancel)
+    assert sex_shortcut_icon_symbol(snap, ShortcutSlot.Cancel) == "xmark"
 
     let p = sex_test_record_center(stage, snap, ShortcutSlot.PasteLast)
     assert extra_settings_click(stage, snap, p.0, p.1) == .Some(.BeginRecordSlot { slot: ShortcutSlot.PasteLast })
@@ -136,14 +150,20 @@ test "extra settings shortcut rows record clear and reset" {
     let ci = sex_test_icon_center(stage, snap, ShortcutSlot.Cancel)
     assert extra_settings_click(stage, snap, ci.0, ci.1) == .Some(.ClearSlot { slot: ShortcutSlot.Cancel })
 
+    // Cleared Cancel state: shows Not set with reset-to-Esc (arrow.counterclockwise) button.
     snap.paste_last_hotkey = .None
     snap.cancel_hotkey = .None
+    snap.cancel_uses_escape = false
+    assert sex_record_label(snap, ShortcutSlot.Cancel) == "Not set"
+    assert sex_shortcut_icon_symbol(snap, ShortcutSlot.Cancel) == "arrow.counterclockwise"
     let p2 = sex_test_record_center(stage, snap, ShortcutSlot.PasteLast)
     assert extra_settings_click(stage, snap, p2.0, p2.1) == .Some(.BeginRecordSlot { slot: ShortcutSlot.PasteLast })
     let p2i = sex_test_icon_center(stage, snap, ShortcutSlot.PasteLast)
     assert extra_settings_click(stage, snap, p2i.0, p2i.1) == .Some(.ResetPasteLast)
     let c2 = sex_test_record_center(stage, snap, ShortcutSlot.Cancel)
     assert extra_settings_click(stage, snap, c2.0, c2.1) == .Some(.BeginRecordSlot { slot: ShortcutSlot.Cancel })
+    let c2i = sex_test_icon_center(stage, snap, ShortcutSlot.Cancel)
+    assert extra_settings_click(stage, snap, c2i.0, c2i.1) == .Some(.ResetCancel)
 
     snap.recording_hotkey = true
     snap.recording_slot = ShortcutSlot.PasteLast
@@ -552,5 +572,102 @@ test "show_dock_icon defaults true, validates, gates row to macOS cap, persists,
         assert applied.settings_applied == 1 && history_get_setting(mut db, "show_dock_icon")? == .Some("0")
         let _ = sync_live_hex_import_preview(mut app, p_off, applied, mut db)
         assert !app.settings.show_dock_icon
+    }
+}
+
+test "cancel_hotkey 3-state parse, format, shortcuts sheet, DB round-trip, and live sync" {
+    assert parse_cancel_hotkey_setting(.None) == (.None, true)
+    for raw in ["esc", "escape", "default", "  ESC ", "bogus-chord"] {
+        assert parse_cancel_hotkey_setting(.Some(raw.clone())) == (.None, true)
+    }
+    for raw in ["", "none", "off", "disabled", "  Off "] {
+        assert parse_cancel_hotkey_setting(.Some(raw.clone())) == (.None, false)
+    }
+    let (cb, cu) = parse_cancel_hotkey_setting(.Some("custom:tap:cmd+shift+I"))
+    let .Some(custom) = cb else {
+        assert false
+        return
+    }
+    assert !cu && custom.slug() == "custom:tap:shift+cmd+I"
+    assert format_cancel_hotkey_setting(.None, true) == "esc"
+    assert format_cancel_hotkey_setting(.None, false) == "none"
+    assert format_cancel_hotkey_setting(.Some(custom), false) == "custom:tap:shift+cmd+I"
+
+    // Shortcuts sheet reflects all 3 states.
+    let snap = SettingsSnap.of(.HexPearl, HotkeyBinding.cmd_shift())
+    let sc_def = shortcuts_build_entries_for(snap, CaptureSettings {}, "Cancel active dictation", .Mac)
+    assert sc_def.len() == 2 && sc_def[1].is_set && sc_def[1].keys == "Esc"
+    snap.cancel_hotkey = .Some(custom)
+    snap.cancel_uses_escape = false
+    let sc_cus = shortcuts_build_entries_for(snap, CaptureSettings {}, "Cancel active dictation", .Mac)
+    assert sc_cus.len() == 2 && sc_cus[1].is_set && sc_cus[1].keys == sc_bare_keys(custom, .Mac)
+    snap.cancel_hotkey = .None
+    let sc_clr = shortcuts_build_entries_for(snap, CaptureSettings {}, "Cancel active dictation", .Mac)
+    assert sc_clr.len() == 2 && !sc_clr[1].is_set && sc_clr[1].keys == ""
+
+    // DB round-trip, ctl get/set, UI actions, recorder outcomes, and drain_hotkeys_with.
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-cancel-hk-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let flags = LiveStartupFlags { model_pinned: false, no_model: true, shader_pending: false, cleanup_available: false }
+        let db_path = "${tmp.path()}/h.sqlite"
+
+        // Unset in DB -> Esc default.
+        let app = lapi_new_live_app(mut db, tmp.path())
+        assert app.settings.cancel_binding is .None && app.settings.cancel_uses_escape && app.settings.matcher.escape_cancels
+        assert ctl_get_setting(app, "cancel_hotkey", mut db) == "esc\n"
+        assert ctl_format_state_or_settings_json(app, 0, 0, false).contains("\"cancel_hotkey\":\"esc\"")
+
+        // Clear via UI action -> "none", Esc disabled across restart and primary-hotkey rebind.
+        let evs: Vec<Event> = []
+        apply_extra_settings_action(mut app, .ClearSlot { slot: .Cancel }, 0, mut db, mut evs)
+        assert app.settings.cancel_binding is .None && !app.settings.cancel_uses_escape && !app.settings.matcher.escape_cancels
+        assert history_get_setting(mut db, "cancel_hotkey")? == .Some("none")
+        assert ctl_get_setting(app, "cancel_hotkey", mut db) == "none\n"
+        let (_, ls_clr, _) = load_live_startup_settings(mut db, "", tmp.path(), db_path, .None, .None, "", flags)
+        assert ls_clr.cancel_binding is .None && !ls_clr.cancel_uses_escape && !ls_clr.matcher.escape_cancels
+        set_binding(HotkeyBinding.right_option(), false, mut app.settings, mut app.history, mut db)
+        assert !app.settings.matcher.escape_cancels
+
+        // Record custom chord via ctl -> Esc stays disabled; custom chord cancels active toggle dictation.
+        let reload = false
+        assert ctl_set_setting(mut app, "cancel_hotkey", "custom:tap:cmd+shift+I", false, 0, mut db, mut reload) == "ok cancel_hotkey=custom:tap:shift+cmd+I\n"
+        assert app.settings.cancel_binding == .Some(custom) && !app.settings.cancel_uses_escape && !app.settings.matcher.escape_cancels
+        let (_, ls_cus, _) = load_live_startup_settings(mut db, "", tmp.path(), db_path, .None, .None, "", flags)
+        assert ls_cus.cancel_binding == .Some(custom) && !ls_cus.cancel_uses_escape && !ls_cus.matcher.escape_cancels
+
+        let rec_m = DictationMachine.new(DictationConfig.default())
+        let _ = rec_m.step(Event.StartRequested { is_tap_mode: true, app_bundle: "com.example.app", t_ns: 10 * NS_PER_MS })
+        let auto_sub = AutoSubmitGate.new()
+        let pg = PasteLastGesture {}
+        let tr = HotkeyTriggers {}
+        let hk_evs: Vec<Event> = []
+        let esc_ev = PolledHotkeyEvent.Key { ev: RawKeyEvent.KeyDown { code: KEY_ESCAPE, mask: 0, is_repeat: false, t_ns: 600 * NS_PER_MS } }
+        let _ = drain_hotkeys_with(0, [esc_ev], mut app.settings, rec_m, 600 * NS_PER_MS, mut auto_sub, CaptureSettings {}, mut tr, mut pg, mut hk_evs, HotkeyActiveModes {})
+        assert hk_evs.len() == 1 && (hk_evs[0] is Event.UserInputActivity)
+
+        let hk_evs2: Vec<Event> = []
+        let cus_ev = PolledHotkeyEvent.Key { ev: RawKeyEvent.KeyDown { code: 34u16, mask: MOD_L_CMD | MOD_L_SHIFT, is_repeat: false, t_ns: 700 * NS_PER_MS } }
+        let _ = drain_hotkeys_with(0, [cus_ev], mut app.settings, rec_m, 700 * NS_PER_MS, mut auto_sub, CaptureSettings {}, mut tr, mut pg, mut hk_evs2, HotkeyActiveModes {})
+        assert hk_evs2.len() == 1 && (hk_evs2[0] is Event.CancelRequested)
+
+        // Cancelling recorder preserves the custom binding; ResetDefault and ResetCancel restore Esc.
+        app.settings.recording_slot = .Cancel
+        apply_slot_recorder_result(mut app, .Cancelled, mut db)
+        assert app.settings.cancel_binding == .Some(custom) && !app.settings.cancel_uses_escape
+
+        app.settings.recording_slot = .Cancel
+        apply_slot_recorder_result(mut app, .ResetDefault, mut db)
+        assert app.settings.cancel_binding is .None && app.settings.cancel_uses_escape && app.settings.matcher.escape_cancels
+        assert history_get_setting(mut db, "cancel_hotkey")? == .Some("esc")
+
+        apply_extra_settings_action(mut app, .ClearSlot { slot: .Cancel }, 0, mut db, mut evs)
+        assert !app.settings.cancel_uses_escape
+        apply_extra_settings_action(mut app, .ResetCancel, 0, mut db, mut evs)
+        assert app.settings.cancel_binding is .None && app.settings.cancel_uses_escape && app.settings.matcher.escape_cancels
+        let (_, ls_esc, _) = load_live_startup_settings(mut db, "", tmp.path(), db_path, .None, .None, "", flags)
+        assert ls_esc.cancel_binding is .None && ls_esc.cancel_uses_escape && ls_esc.matcher.escape_cancels
     }
 }
