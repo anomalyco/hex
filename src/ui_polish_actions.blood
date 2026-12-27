@@ -14,7 +14,7 @@ priv fn is_editable_video_path(path: str) -> bool {
 
 priv fn is_blood_editable_image_path(path: str) -> bool {
     let low = std.text.lower(path.trim())
-    low.ends_with(".png") || low.ends_with(".jpg") || low.ends_with(".jpeg") || low.ends_with(".webp") || low.ends_with(".bmp") || low.ends_with(".gif")
+    low.ends_with(".png") || low.ends_with(".jpg") || low.ends_with(".jpeg")
 }
 
 priv fn open_capture_or_editor(path: str) needs { hex_host.StatusHost, hex_host.PasteHost } {

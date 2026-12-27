@@ -45,9 +45,9 @@ priv fn canonicalize_url_host(raw: str) -> str {
         if b <= 0x20u8 || b == 0x7fu8 { return "" }
     }
     let start: u64 = 0
-    if raw.is_char_boundary(8) && starts_with_ci(raw, "https://") {
+    if starts_with_ci(raw, "https://") {
         start = 8
-    } else if raw.is_char_boundary(7) && starts_with_ci(raw, "http://") {
+    } else if starts_with_ci(raw, "http://") {
         start = 7
     } else if dmd_has_scheme_marker(raw) {
         return ""

@@ -542,6 +542,9 @@ priv fn sync_live_preview_mode(mut app: LiveRuntime) needs { hex_host.AsrHost, s
         return
     }
     app.hud.preview_sync_pending = false
+    if app.models.active_handle != 0 && host_asr_ready_state(app.models.active_handle) is .Ready {
+        app.models.active_streams = host_asr_get_caps(app.models.active_handle).supports_streaming
+    }
     if !app.settings.hud_visible || !app.settings.live_preview {
         let old_draft = app.models.take_draft_handle()
         if old_draft != 0 { host_asr_free(old_draft) }
@@ -549,9 +552,6 @@ priv fn sync_live_preview_mode(mut app: LiveRuntime) needs { hex_host.AsrHost, s
         let allow = app.settings.user_streaming && caps.supports_streaming && app.models.active_family.allows_live_stream()
         app.machine.set_stream_mode(if allow { StreamMode.Authoritative } else { StreamMode.Off })
         return
-    }
-    if app.models.active_handle != 0 && host_asr_ready_state(app.models.active_handle) is .Ready {
-        app.models.active_streams = host_asr_get_caps(app.models.active_handle).supports_streaming
     }
     if app.models.active_streams {
         let old_draft = app.models.take_draft_handle()
