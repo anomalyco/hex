@@ -49,6 +49,10 @@ pub struct LiveHudState {
     priv live_words_max_width: u32 = LIVE_WORDS_DEFAULT_WIDTH
     priv live_words_rim: LiveWordsRim = LiveWordsRim.Sanguine
     priv anchor_pref: Option<HudAnchor> = Option<HudAnchor>.None
+    priv layer_shell: bool = false
+    priv layer_top: bool = false
+    priv layer_output: Option<u32> = Option<u32>.None
+    priv layer_conn: str = ""
     priv haptics_enabled: bool = true
     priv preview_until_ns: u64 = 0
     priv preview_start_ns: u64 = 0
@@ -166,13 +170,9 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
     }
     defer { bsqlite.Database.close(move db) }
 
-    let hud = ui.Window.open(
-        HUD_WIN_W.to_f32(),
-        HUD_WIN_H.to_f32(),
-        "Blood Hex HUD",
-        ui.tokens.Theme.Dark,
-        ui.SurfaceMode.OverlayHud { start_hidden: true, ignores_mouse: true },
-    )
+    let init_anchor = load_anchor_pref(mut db)
+    let (init_wl_conn, init_wl_out) = if std.os.linux() { host_wayland_focused_output() } else { ("", Option<u32>.None) }
+    let (hud, init_layer_shell) = open_hud_surface(HUD_WIN_W, HUD_WIN_H, init_anchor, init_wl_out)
     if !hud.is_open() {
         std.sys.Stdio.eprintln("error: failed to create OverlayHud window")
         return 1u8
@@ -197,6 +197,11 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         resources,
         LiveStartupFlags { model_pinned: launch.model_pinned, no_model, shader_pending, cleanup_available: false, use_env_hex_dirs: true },
     )
+    hs.layer_shell = init_layer_shell
+    hs.layer_top = hud_wayland_is_top(init_anchor)
+    hs.layer_output = init_wl_out
+    hs.layer_conn = move init_wl_conn
+    if init_layer_shell { hs.caption_above = !hs.layer_top }
 
     let hk = host_hotkey_start()
     if hk == 0 {
@@ -580,6 +585,15 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
             live_step_events(mut app, move events, mic_auth, now_ns, mut db)
         }
         live_step_post_paste(mut app, mut loop_st.corr_watch, now_ns, mut db)
+        if std.os.linux() && app.hud.layer_shell {
+            let wl_preview = now_ns < app.hud.preview_until_ns && app.hud.mode is .Hidden
+            let wl_eff = effective_hud_mode(app.hud.mode, app.settings.hud_visible, wl_preview, app.history.appearance.state, app.settings.live_preview)
+            let wl_reveal = !(wl_eff is .Hidden) && !app.hud.visible
+            let wl_anchor_flip = !(wl_eff is .Hidden) && app.hud.visible && app.hud.layer_top != hud_wayland_is_top(app.hud.anchor_pref)
+            if wl_reveal || wl_anchor_flip {
+                sync_hud_wayland_layer(mut app, mut loop_st, resources, wl_reveal)
+            }
+        }
         live_step_hud_paint(mut app, mut loop_st, hud_action, hud_vsync, hud_tick_ns, live_peak, now_ns)
 
         let engage = app.media_gate.take_trigger(now_ns)

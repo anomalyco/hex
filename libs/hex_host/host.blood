@@ -252,6 +252,7 @@ pub extern service StatusHost {
     fn cam_pip_set(visible: u64, frame_shape: u64, anchor_x: f64, anchor_y: f64, size_pt: f64) -> u64 = "hex_mac_cam_pip_set"
     fn system_is_dark() -> u64 = "hex_mac_system_is_dark"
     fn system_has_backdrop() -> u64 = "hex_mac_system_has_backdrop"
+    fn wayland_focused_output(mut out_name: [u8], mut out_idx: [u64]) -> u64 = "hex_mac_wayland_focused_output"
     fn write_file_atomic(path: [u8], data: [u8], max_bytes: u64, follow_parent: u64) -> u64 = "hex_mac_write_file_atomic"
     fn pick_open_file(title: [u8], exts_csv: [u8], mut out: [u8]) -> u64 = "hex_mac_pick_open_file"
     fn pick_save_file(title: [u8], default_name: [u8], exts_csv: [u8], mut out: [u8]) -> u64 = "hex_mac_pick_save_file"

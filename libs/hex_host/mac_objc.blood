@@ -611,3 +611,10 @@ pub fn mac_write_file_excl(path: [u8], data: [u8], max_bytes: u64) -> u64 {
         write_file_excl_fs(path, data, max_bytes)
     }
 }
+
+@target(os: "macos")
+@export("hex_mac_wayland_focused_output")
+pub fn mac_wayland_focused_output(mut _out_name: [u8], mut out_idx: [u64]) -> u64 {
+    if !out_idx.is_empty() { out_idx[0] = std.u32.MAX.to_u64() }
+    0
+}
