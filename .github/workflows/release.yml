@@ -448,9 +448,11 @@ jobs:
           bash scripts/test.sh
 
       - name: Build release binary and stage resources
+        env:
+          CU_VERSION: ${{ needs.plan.outputs.version }}
         run: |
           set -euo pipefail
-          bash scripts/build.sh --release --fast
+          bash scripts/build.sh --release --fast --version "$CU_VERSION"
 
       - id: pack
         name: Package Linux tar.gz and deb
@@ -908,7 +910,7 @@ jobs:
     name: verify-macos (unprivileged)
     if: github.ref == 'refs/heads/blood'
     needs: [plan, sign-macos]
-    runs-on: macos-15
+    runs-on: blacksmith-6vcpu-macos-26
     timeout-minutes: 25
     permissions:
       contents: read
@@ -1325,8 +1327,16 @@ jobs:
           grep -Fq '/opt/blood-hex/bin/../lib/libwgpu_native.so' <<< "$sym_ldd" || grep -Fq '/opt/blood-hex/lib/libwgpu_native.so' <<< "$sym_ldd"
 
           ver_out="$(/usr/bin/blood-hex --version)"
+          if [[ "$ver_out" != "blood-hex $CU_VERSION" ]]; then
+            echo "::error::Unexpected /usr/bin/blood-hex --version: '$ver_out' (expected 'blood-hex $CU_VERSION')"
+            exit 1
+          fi
           /usr/bin/blood-hex --help >/dev/null
-          "$tar_pkg/bin/blood-hex" --version >/dev/null
+          tar_ver_out="$("$tar_pkg/bin/blood-hex" --version)"
+          if [[ "$tar_ver_out" != "blood-hex $CU_VERSION" ]]; then
+            echo "::error::Unexpected tarball blood-hex --version: '$tar_ver_out' (expected 'blood-hex $CU_VERSION')"
+            exit 1
+          fi
 
           {
             echo "### Verified Linux $ARCH $CU_DISPLAY $CU_VERSION ($CU_CHANNEL)"
