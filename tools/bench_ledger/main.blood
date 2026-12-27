@@ -1,0 +1,478 @@
+/// Pure-Blood CLI for deterministic Tier-1 artifact sizing and 3-baseline benchmark ledgers.
+///
+///     bench-ledger size <path> [--label LABEL] [--commit SHA] [--metric NAME] [--out ledger.jsonl]
+///     bench-ledger check <ledger.jsonl> --current <row.json|path> [--max-bytes N] [--max-pct P] [--anchor LABEL] [--metric NAME]
+///     bench-ledger report <ledger.jsonl> [--metric NAME] [--anchor LABEL]
+namespace bench_ledger
+
+priv struct SizeSummary {
+    priv target: str,
+    priv is_dir: bool,
+    priv total_bytes: u64,
+    priv files: u64,
+    priv symlinks: u64,
+    priv breakdown: Vec<BreakdownEntry>,
+}
+
+priv struct SizeArgs {
+    priv path: str,
+    priv label: str,
+    priv commit: str,
+    priv metric: Option<str>,
+    priv out: Option<str>,
+}
+
+priv struct CheckArgs {
+    priv ledger: str,
+    priv current: str,
+    priv metric: Option<str>,
+    priv budget: CheckBudget,
+}
+
+priv struct ReportArgs {
+    priv ledger: str,
+    priv metric: Option<str>,
+    priv anchor: Option<str>,
+}
+
+priv enum Command {
+    Help,
+    Size(SizeArgs),
+    Check(CheckArgs),
+    Report(ReportArgs),
+}
+
+priv fn base_name(path: str) -> str {
+    let end = path.len()
+    while end > 1 && (path.byte(end - 1) == '/' || path.byte(end - 1) == '\\') {
+        end -= 1
+    }
+    let start = end
+    while start > 0 && path.byte(start - 1) != '/' && path.byte(start - 1) != '\\' {
+        start -= 1
+    }
+    if start == end { path.clone() } else { path[start..end].clone() }
+}
+
+priv fn sort_names(mut names: Vec<str>) {
+    names.sort()
+}
+
+priv fn sort_breakdown(mut items: Vec<BreakdownEntry>) {
+    let n = items.len()
+    if n < 2 { return }
+    for i in 1..n {
+        let j = i
+        while j > 0 {
+            let a = items[j - 1]
+            let b = items[j]
+            let swap = b.bytes > a.bytes || (b.bytes == a.bytes && b.name < a.name)
+            if !swap { break }
+            let tmp = BreakdownEntry { name: a.name.clone(), bytes: a.bytes }
+            items[j - 1] = BreakdownEntry { name: b.name.clone(), bytes: b.bytes }
+            items[j] = move tmp
+            j -= 1
+        }
+    }
+}
+
+/// Recursively sums regular-file byte sizes without following symlinks so bundle aliases
+/// (such as `Contents/MacOS/hex -> blood-hex`) are never double-counted.
+priv fn walk_bytes(path: str) -> (u64, u64, u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let st = std.sys.Fs.lstat(path)?
+    match st.kind {
+        std.sys.FileKind.File => (st.len, 1, 0)
+        std.sys.FileKind.Symlink => (0, 0, 1)
+        std.sys.FileKind.Other => (0, 0, 0)
+        std.sys.FileKind.Dir => {
+            let entries = std.sys.Fs.list(path)?
+            let names: Vec<str> = Vec.with_capacity(entries.len())
+            for i in 0..entries.len() {
+                names.push(entries[i].name.clone())
+            }
+            sort_names(mut names)
+            let total: u64 = 0
+            let files: u64 = 0
+            let links: u64 = 0
+            for i in 0..names.len() {
+                let child = std.path.join(path, names[i])
+                let (cb, cf, cl) = walk_bytes(child)?
+                total += cb
+                files += cf
+                links += cl
+            }
+            (total, files, links)
+        }
+    }
+}
+
+priv fn add_dir_children(
+    dir: str,
+    prefix: str,
+    mut breakdown: Vec<BreakdownEntry>,
+) -> (u64, u64, u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let entries = std.sys.Fs.list(dir)?
+    let names: Vec<str> = Vec.with_capacity(entries.len())
+    for i in 0..entries.len() {
+        names.push(entries[i].name.clone())
+    }
+    sort_names(mut names)
+    let total: u64 = 0
+    let files: u64 = 0
+    let links: u64 = 0
+    for i in 0..names.len() {
+        let name = names[i]
+        let child = std.path.join(dir, name)
+        let label = if prefix.is_empty() { name.clone() } else { "${prefix}/${name}" }
+        let (cb, cf, cl) = walk_bytes(child)?
+        total += cb
+        files += cf
+        links += cl
+        if cf > 0 || cb > 0 {
+            breakdown.push(BreakdownEntry { name: label, bytes: cb })
+        }
+    }
+    (total, files, links)
+}
+
+priv fn measure_path(path: str) -> SizeSummary needs { std.sys.Fs } fails { std.sys.IoError, LedgerError } {
+    let st = std.sys.Fs.lstat(path)?
+    let target = base_name(path)
+    match st.kind {
+        std.sys.FileKind.File => SizeSummary {
+            target,
+            is_dir: false,
+            total_bytes: st.len,
+            files: 1,
+            symlinks: 0,
+            breakdown: [],
+        }
+        std.sys.FileKind.Dir => {
+            let breakdown: Vec<BreakdownEntry> = []
+            let contents = std.path.join(path, "Contents")
+            let has_contents = match (try std.sys.Fs.lstat(contents)) {
+                .Ok(cs) => cs.kind is .Dir
+                .Err(_) => false
+            }
+            let total: u64 = 0
+            let files: u64 = 0
+            let links: u64 = 0
+            if has_contents {
+                let entries = std.sys.Fs.list(path)?
+                let names: Vec<str> = Vec.with_capacity(entries.len())
+                for i in 0..entries.len() { names.push(entries[i].name.clone()) }
+                sort_names(mut names)
+                for i in 0..names.len() {
+                    let name = names[i]
+                    let child = std.path.join(path, name)
+                    if name == "Contents" {
+                        let (cb, cf, cl) = add_dir_children(child, "Contents", mut breakdown)?
+                        total += cb
+                        files += cf
+                        links += cl
+                    } else {
+                        let (cb, cf, cl) = walk_bytes(child)?
+                        total += cb
+                        files += cf
+                        links += cl
+                        if cf > 0 || cb > 0 {
+                            breakdown.push(BreakdownEntry { name: name.clone(), bytes: cb })
+                        }
+                    }
+                }
+            } else {
+                let (cb, cf, cl) = add_dir_children(path, "", mut breakdown)?
+                total = cb
+                files = cf
+                links = cl
+            }
+            sort_breakdown(mut breakdown)
+            SizeSummary { target, is_dir: true, total_bytes: total, files, symlinks: links, breakdown }
+        }
+        std.sys.FileKind.Symlink => fail LedgerError { message: "refusing to measure symlink root '${path}'" }
+        std.sys.FileKind.Other => fail LedgerError { message: "unsupported file kind at '${path}'" }
+    }
+}
+
+priv fn summary_to_row(s: SizeSummary, label: str, commit: str, metric_override: Option<str>) -> BenchRow {
+    let metric = match metric_override {
+        .Some(m) => m.clone()
+        .None => "size.${s.target}"
+    }
+    BenchRow {
+        tier: 1,
+        metric,
+        unit: "bytes",
+        direction: .LowerIsBetter,
+        value: s.total_bytes.to_f64(),
+        label: label.clone(),
+        commit: commit.clone(),
+        kind: .SelfRow,
+        target: s.target.clone(),
+        files: s.files,
+        breakdown: clone_breakdown(s.breakdown.view_of()),
+    }
+}
+
+priv fn format_size_summary(s: SizeSummary) -> str {
+    let lines: Vec<str> = []
+    let link_note = if s.symlinks > 0 { ", ${s.symlinks} symlink(s) skipped" } else { "" }
+    let kind_note = if s.is_dir { "${s.files} file(s)${link_note}" } else { "file" }
+    lines.push("${s.target}: ${format_bytes_human(s.total_bytes)} (${kind_note})")
+    for i in 0..s.breakdown.len() {
+        let e = s.breakdown[i]
+        lines.push("  ${e.name}: ${format_bytes_human(e.bytes)}")
+    }
+    std.text.join(lines, "\n")
+}
+
+priv fn read_text_checked(path: str) -> str needs { std.sys.Fs } fails { LedgerError } {
+    try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } => fail LedgerError { message: "cannot read '${path}'" }
+        std.Malformed { .. } => fail LedgerError { message: "'${path}' is not valid UTF-8" }
+    }
+}
+
+priv fn append_jsonl_row(path: str, row_json: str) needs { std.sys.Fs } fails { LedgerError } {
+    let exists = match (try std.sys.Fs.exists(path)) {
+        .Ok(v) => v
+        .Err(_) => false
+    }
+    let existing = if exists {
+        read_text_checked(path)?
+    } else {
+        ""
+    }
+    let out = existing.clone()
+    if !out.is_empty() && !out.ends_with("\n") {
+        out.push("\n")
+    }
+    out.push(row_json)
+    out.push("\n")
+    try {
+        match (try std.path.parent(path)) {
+            .Ok(parent) => {
+                if !parent.is_empty() && parent != "." {
+                    std.sys.Fs.make_dir_all(parent)?
+                }
+            }
+            .Err(_) => {}
+        }
+        std.sys.Fs.write_atomic(path, out)?
+    } catch {
+        std.sys.IoError { .. } => fail LedgerError { message: "cannot write '${path}'" }
+    }
+}
+
+priv fn load_current(spec: str, metric_override: Option<str>) -> BenchRow needs { std.sys.Fs } fails { LedgerError } {
+    let st = try {
+        std.sys.Fs.lstat(spec)?
+    } catch {
+        std.sys.IoError { .. } => fail LedgerError { message: "cannot stat --current '${spec}'" }
+    }
+    if st.kind is .File && (spec.ends_with(".json") || spec.ends_with(".jsonl")) {
+        let text = read_text_checked(spec)?
+        let rows = parse_jsonl(text)?
+        if rows.is_empty() {
+            fail LedgerError { message: "--current '${spec}' contains no rows" }
+        }
+        let row = clone_row(rows[rows.len() - 1])
+        if metric_override is .Some(m) {
+            row.metric = m.clone()
+        }
+        return row
+    }
+    let sum = try {
+        measure_path(spec)?
+    } catch {
+        std.sys.IoError { .. } => fail LedgerError { message: "cannot measure --current '${spec}'" }
+        LedgerError { message } => fail LedgerError { message }
+    }
+    summary_to_row(sum, "current", "", metric_override)
+}
+
+priv fn take_flag_val(args: [str], mut i: u64, flag: str) -> str fails { LedgerError } {
+    if i + 1 >= args.len() {
+        fail LedgerError { message: "missing value for ${flag}" }
+    }
+    i += 1
+    args[i].clone()
+}
+
+priv fn parse_u64_flag(raw: str, flag: str) -> u64 fails { LedgerError } {
+    let parsed: Option<u64> = try std.num.parse_u64(raw)
+    let .Some(v) = parsed else {
+        fail LedgerError { message: "invalid ${flag} value '${raw}'" }
+    }
+    v
+}
+
+priv fn parse_pct_flag(raw: str) -> f64 fails { LedgerError } {
+    let .Ok(v) = try std.num.parse_f64(raw) else {
+        fail LedgerError { message: "invalid --max-pct value '${raw}'" }
+    }
+    if !std.f64.is_finite(v) || v < 0.0 {
+        fail LedgerError { message: "--max-pct must be finite and >= 0, got '${raw}'" }
+    }
+    v
+}
+
+priv fn parse_size_args(args: [str]) -> SizeArgs fails { LedgerError } {
+    let path: Option<str> = .None
+    let label = ""
+    let commit = ""
+    let metric: Option<str> = .None
+    let out: Option<str> = .None
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i]
+        if a == "--label" { label = take_flag_val(args, mut i, a)? }
+        else if a == "--commit" { commit = take_flag_val(args, mut i, a)? }
+        else if a == "--metric" { metric = .Some(take_flag_val(args, mut i, a)?) }
+        else if a == "--out" { out = .Some(take_flag_val(args, mut i, a)?) }
+        else if a.starts_with("-") { fail LedgerError { message: "unknown flag '${a}'" } }
+        else if path.is_none() { path = .Some(a.clone()) }
+        else { fail LedgerError { message: "unexpected argument '${a}'" } }
+        i += 1
+    }
+    let .Some(p) = path else { fail LedgerError { message: "size requires <path>" } }
+    SizeArgs { path: p, label, commit, metric, out }
+}
+
+priv fn parse_check_args(args: [str]) -> CheckArgs fails { LedgerError } {
+    let ledger: Option<str> = .None
+    let current: Option<str> = .None
+    let metric: Option<str> = .None
+    let max_bytes: Option<u64> = .None
+    let max_pct: Option<f64> = .None
+    let anchor: Option<str> = .None
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i]
+        if a == "--current" { current = .Some(take_flag_val(args, mut i, a)?) }
+        else if a == "--metric" { metric = .Some(take_flag_val(args, mut i, a)?) }
+        else if a == "--max-bytes" { max_bytes = .Some(parse_u64_flag(take_flag_val(args, mut i, a)?, "--max-bytes")?) }
+        else if a == "--max-pct" { max_pct = .Some(parse_pct_flag(take_flag_val(args, mut i, a)?)?) }
+        else if a == "--anchor" { anchor = .Some(take_flag_val(args, mut i, a)?) }
+        else if a.starts_with("-") { fail LedgerError { message: "unknown flag '${a}'" } }
+        else if ledger.is_none() { ledger = .Some(a.clone()) }
+        else { fail LedgerError { message: "unexpected argument '${a}'" } }
+        i += 1
+    }
+    let .Some(l) = ledger else { fail LedgerError { message: "check requires <ledger.jsonl>" } }
+    let .Some(c) = current else { fail LedgerError { message: "check requires --current <row.json|path>" } }
+    CheckArgs { ledger: l, current: c, metric, budget: CheckBudget { max_bytes, max_pct, anchor } }
+}
+
+priv fn parse_report_args(args: [str]) -> ReportArgs fails { LedgerError } {
+    let ledger: Option<str> = .None
+    let metric: Option<str> = .None
+    let anchor: Option<str> = .None
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i]
+        if a == "--metric" { metric = .Some(take_flag_val(args, mut i, a)?) }
+        else if a == "--anchor" { anchor = .Some(take_flag_val(args, mut i, a)?) }
+        else if a.starts_with("-") { fail LedgerError { message: "unknown flag '${a}'" } }
+        else if ledger.is_none() { ledger = .Some(a.clone()) }
+        else { fail LedgerError { message: "unexpected argument '${a}'" } }
+        i += 1
+    }
+    let .Some(l) = ledger else { fail LedgerError { message: "report requires <ledger.jsonl>" } }
+    ReportArgs { ledger: l, metric, anchor }
+}
+
+priv fn parse_cli(args: [str]) -> Command fails { LedgerError } {
+    if args.is_empty() { return .Help }
+    let sub = args[0]
+    if sub == "-h" || sub == "--help" || sub == "help" { return .Help }
+    if sub == "size" { return .Size(parse_size_args(args)?) }
+    if sub == "check" { return .Check(parse_check_args(args)?) }
+    if sub == "report" { return .Report(parse_report_args(args)?) }
+    fail LedgerError { message: "unknown subcommand '${sub}' (expected size, check, or report)" }
+}
+
+priv fn out_line(s: str) needs { std.sys.Stdio } {
+    let line = "${s}\n"
+    let ok = try {
+        std.sys.Stdio.write_out(line)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !ok {
+        std.sys.Stdio.eprintln("bench-ledger: stdout write failed")
+    }
+}
+
+priv fn print_help() needs { std.sys.Stdio } {
+    out_line("usage: bench-ledger <command> [options]")
+    out_line("")
+    out_line("Commands:")
+    out_line("  size <path> [--label LABEL] [--commit SHA] [--metric NAME] [--out ledger.jsonl]")
+    out_line("  check <ledger.jsonl> --current <row.json|path> [--max-bytes N] [--max-pct P] [--anchor LABEL] [--metric NAME]")
+    out_line("  report <ledger.jsonl> [--metric NAME] [--anchor LABEL]")
+    out_line("")
+    out_line("Schema: hex.bench.v1 | Units: bytes, ms, rtfx, cpu_pct, wakeups_s, joules, wer_pct")
+}
+
+priv fn run_command(cmd: Command) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { LedgerError } {
+    match cmd {
+        Command.Help => {
+            print_help()
+            0
+        }
+        Command.Size(a) => {
+            let sum = try {
+                measure_path(a.path)?
+            } catch {
+                std.sys.IoError { .. } => fail LedgerError { message: "cannot measure '${a.path}'" }
+                LedgerError { message } => fail LedgerError { message }
+            }
+            out_line(format_size_summary(sum))
+            if a.out is .Some(out_path) {
+                let row = summary_to_row(sum, a.label, a.commit, a.metric)
+                let encoded = encode_row(row)?
+                append_jsonl_row(out_path, encoded)?
+                out_line("appended: ${out_path}")
+            }
+            0
+        }
+        Command.Check(a) => {
+            let ledger = parse_jsonl(read_text_checked(a.ledger)?)?
+            let current = load_current(a.current, a.metric)?
+            let res = evaluate_check(ledger.view_of(), current, a.budget)
+            out_line(res.output)
+            if res.passed { 0 } else { 1 }
+        }
+        Command.Report(a) => {
+            let ledger = parse_jsonl(read_text_checked(a.ledger)?)?
+            out_line(render_report(ledger.view_of(), a.metric, a.anchor))
+            0
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio } {
+        let args = std.os.args()
+        let cmd = try {
+            parse_cli(args.view_of())?
+        } catch {
+            LedgerError { message } => {
+                std.sys.Stdio.eprintln("bench-ledger: error: ${message}")
+                return 2
+            }
+        }
+        try {
+            run_command(cmd)?
+        } catch {
+            LedgerError { message } => {
+                std.sys.Stdio.eprintln("bench-ledger: error: ${message}")
+                1
+            }
+        }
+    }
+}

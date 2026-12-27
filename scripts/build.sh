@@ -530,6 +530,8 @@ if [ "$HOST_OS" = "Linux" ]; then
   rm -rf "$LIN_RES"
   mkdir -p "$LIN_RES/shaders"
   cp -R "$ROOT/resources/icons" "$LIN_RES/icons"
+  rm -f "$LIN_RES/icons/onboarding/guide.hlsl" "$LIN_RES/icons/onboarding/guide.metal" \
+    "$LIN_RES/icons/menubar-idle@2x.png" "$LIN_RES/icons/menubar-recording@2x.png"
   if [ -d "$ROOT/resources/sounds" ]; then
     cp -R "$ROOT/resources/sounds" "$LIN_RES/sounds"
   fi
@@ -662,6 +664,8 @@ if hex_is_windows; then
   cp -f "$SHIM_BIN" "$STAGE_DIR/blood-hex.com"
   cp -f "$DSP_OUT" "$STAGE_DIR/hex_dsp.dll"
   cp -R "$ROOT/resources/icons" "$STAGE_DIR/resources/icons"
+  rm -f "$STAGE_DIR/resources/icons/onboarding/guide.metal" "$STAGE_DIR/resources/icons/onboarding/guide.wgsl" \
+    "$STAGE_DIR/resources/icons/menubar-idle@2x.png" "$STAGE_DIR/resources/icons/menubar-recording@2x.png"
   if [ -d "$ROOT/resources/sounds" ]; then
     cp -R "$ROOT/resources/sounds" "$STAGE_DIR/resources/sounds"
   fi
@@ -732,6 +736,7 @@ else
   cp -f "$ROOT/resources/BloodHex.icns" "$APP_DIR/Contents/Resources/BloodHex.icns"
 fi
 cp -R "$ROOT/resources/icons" "$APP_DIR/Contents/Resources/icons"
+rm -f "$APP_DIR/Contents/Resources/icons/onboarding/guide.hlsl" "$APP_DIR/Contents/Resources/icons/onboarding/guide.wgsl"
 chmod +x "$APP_DIR/Contents/MacOS/blood-hex"
 # Keep Contents/MacOS/hex for existing CLI symlinks and MCP configs replacing Rust Hex.
 ln -sfn blood-hex "$APP_DIR/Contents/MacOS/hex"

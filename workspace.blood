@@ -22,6 +22,7 @@ Workspace {
         "libs/hex_net",
         "src",
         "cmd/hex",
+        "tools/bench_ledger",
         "tools/dsp_bench",
         "tools/declick",
         "tools/hot_dev",

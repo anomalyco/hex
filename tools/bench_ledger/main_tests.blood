@@ -1,0 +1,243 @@
+/// Unit tests for `bench_ledger`: JSONL round-trip & validation, 3-baseline comparison,
+/// honest rival losses, fail-closed Tier-1 budgets, `rtfx` higher-is-better, Markdown report,
+/// and deterministic directory/bundle size breakdown.
+namespace bench_ledger
+
+priv fn make_row(
+    tier: u64,
+    metric: str,
+    unit: str,
+    dir: Direction,
+    value: f64,
+    label: str,
+    kind: RowKind,
+) -> BenchRow {
+    BenchRow {
+        tier,
+        metric: metric.clone(),
+        unit: unit.clone(),
+        direction: dir,
+        value,
+        label: label.clone(),
+        commit: "",
+        kind,
+        target: "",
+        files: 0,
+        breakdown: [],
+    }
+}
+
+test "jsonl encode/decode round-trip and escaping" {
+    let row = BenchRow {
+        tier: 1,
+        metric: "size.Blood Hex.app",
+        unit: "bytes",
+        direction: .LowerIsBetter,
+        value: 25859877.0,
+        label: "4.0.0-\"beta\".6",
+        commit: "3be9d9c4",
+        kind: .SelfRow,
+        target: "Blood Hex.app",
+        files: 84,
+        breakdown: [
+            BreakdownEntry { name: "Contents/MacOS", bytes: 16324736 },
+            BreakdownEntry { name: "Contents/Resources", bytes: 8809736 },
+        ],
+    }
+    let line = encode_row(row)?
+    assert line.contains("\"schema\":\"hex.bench.v1\"")
+    assert line.contains("\"value\":25859877")
+    let parsed = parse_jsonl("\n${line}\n  \n")?
+    assert parsed.len() == 1
+    assert parsed[0] == row
+}
+
+test "jsonl rejects invalid schema, unit, direction, tier, and negative value" {
+    assert (try parse_jsonl("{\"schema\":\"other\",\"metric\":\"m\",\"unit\":\"bytes\",\"value\":1}")) is .Err
+    assert (try parse_jsonl("{\"schema\":\"hex.bench.v1\",\"metric\":\"m\",\"unit\":\"bogus\",\"value\":1}")) is .Err
+    assert (try parse_jsonl("{\"schema\":\"hex.bench.v1\",\"metric\":\"m\",\"unit\":\"bytes\",\"direction\":\"sideways\",\"value\":1}")) is .Err
+    assert (try parse_jsonl("{\"schema\":\"hex.bench.v1\",\"tier\":4,\"metric\":\"m\",\"unit\":\"bytes\",\"value\":1}")) is .Err
+    assert (try parse_jsonl("{\"schema\":\"hex.bench.v1\",\"metric\":\"m\",\"unit\":\"bytes\",\"value\":-5}")) is .Err
+    assert (try parse_jsonl("{\"schema\":\"hex.bench.v1\",\"metric\":\"m\",\"unit\":\"bytes\",\"kind\":\"alien\",\"value\":5}")) is .Err
+    assert (try parse_jsonl("{not json")) is .Err
+}
+
+test "3-baseline comparison and honest rival loss without failing ungated check" {
+    let ledger: Vec<BenchRow> = [
+        make_row(1, "size.app", "bytes", .LowerIsBetter, 1000.0, "4.0.0-beta.6", .SelfRow),
+        make_row(1, "size.app", "bytes", .LowerIsBetter, 900.0, "best-run", .SelfRow),
+        make_row(1, "size.app", "bytes", .LowerIsBetter, 1050.0, "prev-run", .SelfRow),
+        make_row(1, "size.app", "bytes", .LowerIsBetter, 800.0, "smaller-rival", .Rival),
+        make_row(1, "size.app", "bytes", .LowerIsBetter, 1500.0, "bigger-rival", .Rival),
+    ]
+    let cur = make_row(1, "size.app", "bytes", .LowerIsBetter, 1060.0, "head", .SelfRow)
+    let res = evaluate_check(
+        ledger.view_of(),
+        cur,
+        CheckBudget { max_bytes: .None, max_pct: .None, anchor: .Some("4.0.0-beta.6") },
+    )
+    assert res.passed
+    assert res.output.contains("vs previous [prev-run]: 1050 B -> +10 B (+0.95%, worse)")
+    assert res.output.contains("vs anchor [4.0.0-beta.6]: 1000 B -> +60 B (+6.00%, worse)")
+    assert res.output.contains("vs best-ever [best-run]: 900 B -> +160 B (+17.78%, worse)")
+    assert res.output.contains("vs rival [smaller-rival]: 800 B -> +260 B (+32.50%, LOSS)")
+    assert res.output.contains("vs rival [bigger-rival]: 1500 B -> -440 B (-29.33%, WIN)")
+    assert res.output.contains("gate: PASS")
+}
+
+test "max-bytes and max-pct fail closed on Tier-1 regressions and missing baselines" {
+    let ledger: Vec<BenchRow> = [
+        make_row(1, "size.app", "bytes", .LowerIsBetter, 1000.0, "4.0.0-beta.6", .SelfRow),
+        make_row(1, "size.app", "bytes", .LowerIsBetter, 1040.0, "prev", .SelfRow),
+    ]
+    // Boiling frog: +1.92% vs prev (<= 5%), but +6.00% vs anchor (> 5%).
+    let cur = make_row(1, "size.app", "bytes", .LowerIsBetter, 1060.0, "head", .SelfRow)
+    let frog = evaluate_check(
+        ledger.view_of(),
+        cur,
+        CheckBudget { max_bytes: .None, max_pct: .Some(5.0), anchor: .Some("4.0.0-beta.6") },
+    )
+    assert !frog.passed
+    assert frog.output.contains("anchor '4.0.0-beta.6'")
+
+    // Hard byte cap.
+    let over_cap = evaluate_check(
+        ledger.view_of(),
+        cur,
+        CheckBudget { max_bytes: .Some(1050), max_pct: .None, anchor: .None },
+    )
+    assert !over_cap.passed
+    assert over_cap.output.contains("exceeded --max-bytes 1050 B")
+
+    let at_cap = evaluate_check(
+        ledger.view_of(),
+        cur,
+        CheckBudget { max_bytes: .Some(1060), max_pct: .Some(2.0), anchor: .None },
+    )
+    assert at_cap.passed
+
+    // Missing anchor or empty ledger fails closed when --max-pct is requested.
+    let missing_anc = evaluate_check(
+        ledger.view_of(),
+        cur,
+        CheckBudget { max_bytes: .None, max_pct: .Some(5.0), anchor: .Some("no-such-tag") },
+    )
+    assert !missing_anc.passed
+
+    let empty: Vec<BenchRow> = []
+    let missing_prev = evaluate_check(
+        empty.view_of(),
+        cur,
+        CheckBudget { max_bytes: .None, max_pct: .Some(5.0), anchor: .None },
+    )
+    assert !missing_prev.passed
+
+    // Tier-2 rows are advisory and do not trip a Tier-1 hard gate.
+    let t2 = make_row(2, "asr.latency", "ms", .LowerIsBetter, 200.0, "head", .SelfRow)
+    let t2_ledger: Vec<BenchRow> = [make_row(2, "asr.latency", "ms", .LowerIsBetter, 100.0, "prev", .SelfRow)]
+    let t2_res = evaluate_check(
+        t2_ledger.view_of(),
+        t2,
+        CheckBudget { max_bytes: .None, max_pct: .Some(5.0), anchor: .None },
+    )
+    assert t2_res.passed
+    assert t2_res.output.contains("advisory only")
+}
+
+test "rtfx higher-is-better comparison, gate, and unit default" {
+    let raw = "{\"schema\":\"hex.bench.v1\",\"tier\":1,\"metric\":\"asr.rtfx\",\"unit\":\"rtfx\",\"value\":50.0,\"label\":\"prev\"}\n"
+    let rows = parse_jsonl(raw)?
+    assert rows[0].direction is .HigherIsBetter
+
+    let faster = make_row(1, "asr.rtfx", "rtfx", .HigherIsBetter, 60.0, "fast", .SelfRow)
+    let ok = evaluate_check(rows.view_of(), faster, CheckBudget { max_bytes: .None, max_pct: .Some(5.0), anchor: .None })
+    assert ok.passed
+    assert ok.output.contains("+10.00x (+20.00%, better)")
+
+    let slower = make_row(1, "asr.rtfx", "rtfx", .HigherIsBetter, 40.0, "slow", .SelfRow)
+    let bad = evaluate_check(rows.view_of(), slower, CheckBudget { max_bytes: .None, max_pct: .Some(5.0), anchor: .None })
+    assert !bad.passed
+    assert bad.output.contains("-10.00x (-20.00%, worse)")
+}
+
+test "markdown report covers all supported units and shows rival losses" {
+    let ledger: Vec<BenchRow> = [
+        make_row(1, "size.bin", "bytes", .LowerIsBetter, 1000.0, "v1", .SelfRow),
+        make_row(1, "size.bin", "bytes", .LowerIsBetter, 950.0, "v2", .SelfRow),
+        make_row(2, "asr.rtfx", "rtfx", .HigherIsBetter, 40.0, "v1", .SelfRow),
+        make_row(2, "asr.rtfx", "rtfx", .HigherIsBetter, 45.0, "v2", .SelfRow),
+        make_row(2, "asr.rtfx", "rtfx", .HigherIsBetter, 55.0, "rival-a", .Rival),
+        make_row(2, "idle.cpu", "cpu_pct", .LowerIsBetter, 0.5, "v2", .SelfRow),
+        make_row(2, "idle.wake", "wakeups_s", .LowerIsBetter, 2.0, "v2", .SelfRow),
+        make_row(2, "run.energy", "joules", .LowerIsBetter, 1.25, "v2", .SelfRow),
+        make_row(3, "asr.wer", "wer_pct", .LowerIsBetter, 2.4, "v2", .SelfRow),
+        make_row(2, "paste.p50", "ms", .LowerIsBetter, 18.5, "v2", .SelfRow),
+    ]
+    let md = render_report(ledger.view_of(), .None, .Some("v1"))
+    assert md.contains("| size.bin | bytes | lower_is_better | 950 B (v2) | -50 B (-5.00%, better) |")
+    assert md.contains("| asr.rtfx | rtfx | higher_is_better | 45.00x (v2) |")
+    assert md.contains("rival-a: 55.00x [-10.00x (-18.18%, LOSS)]")
+    assert md.contains("0.50% (v2)")
+    assert md.contains("2.00/s (v2)")
+    assert md.contains("1.25 J (v2)")
+    assert md.contains("2.40% (v2)")
+    assert md.contains("18.50 ms (v2)")
+
+    let filtered = render_report(ledger.view_of(), .Some("size.bin"), .None)
+    assert filtered.contains("size.bin")
+    assert !filtered.contains("asr.rtfx")
+}
+
+test "directory and app-bundle size breakdown and jsonl append" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-ledger-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let app = std.path.join(root, "Demo.app")
+        let macos = std.path.join(app, "Contents/MacOS")
+        let res = std.path.join(app, "Contents/Resources/sub")
+        let fw = std.path.join(app, "Contents/Frameworks")
+        std.sys.Fs.make_dir_all(macos)?
+        std.sys.Fs.make_dir_all(res)?
+        std.sys.Fs.make_dir_all(fw)?
+        std.sys.write_text(std.path.join(macos, "demo"), "0123456789")?
+        std.sys.write_text(std.path.join(res, "a.bin"), "abcd")?
+        std.sys.write_text(std.path.join(fw, "lib.dylib"), "123456")?
+        std.sys.write_text(std.path.join(app, "Contents/Info.plist"), "xy")?
+
+        let sum = measure_path(app)?
+        assert sum.target == "Demo.app"
+        assert sum.is_dir
+        assert sum.total_bytes == 22
+        assert sum.files == 4
+        assert sum.breakdown.len() == 4
+        assert sum.breakdown[0].name == "Contents/MacOS" && sum.breakdown[0].bytes == 10
+        assert sum.breakdown[1].name == "Contents/Frameworks" && sum.breakdown[1].bytes == 6
+        assert sum.breakdown[2].name == "Contents/Resources" && sum.breakdown[2].bytes == 4
+        assert sum.breakdown[3].name == "Contents/Info.plist" && sum.breakdown[3].bytes == 2
+
+        let ledger_path = std.path.join(root, "out/ledger.jsonl")
+        let r1 = summary_to_row(sum, "b1", "abc123", .None)
+        append_jsonl_row(ledger_path, encode_row(r1)?)?
+        let r2 = summary_to_row(sum, "b2", "def456", .None)
+        append_jsonl_row(ledger_path, encode_row(r2)?)?
+        let loaded = parse_jsonl(read_text_checked(ledger_path)?)?
+        assert loaded.len() == 2
+        assert loaded[0].label == "b1" && loaded[1].label == "b2"
+
+        let cur = load_current(app, .None)?
+        assert cur.metric == "size.Demo.app" && cur.value == 22.0
+    }
+}
+
+test "cli parser handles size, check, report, and rejects bad flags" {
+    let s = parse_cli(["size", "bin", "--label", "v1", "--commit", "deadbeef", "--out", "l.jsonl"])?
+    assert s is .Size
+    let c = parse_cli(["check", "l.jsonl", "--current", "bin", "--max-bytes", "100", "--max-pct", "2.5", "--anchor", "v1"])?
+    assert c is .Check
+    let r = parse_cli(["report", "l.jsonl", "--metric", "size.bin", "--anchor", "v1"])?
+    assert r is .Report
+    assert (try parse_cli(["check", "l.jsonl"])) is .Err
+    assert (try parse_cli(["check", "l.jsonl", "--current", "bin", "--max-pct", "-1"])) is .Err
+    assert (try parse_cli(["nope"])) is .Err
+}

@@ -1,0 +1,238 @@
+/// Three-baseline comparison, fail-closed Tier-1 budget checks, and Markdown reporting.
+namespace bench_ledger
+
+priv fn compare_values(cur: f64, base: f64, dir: Direction) -> Delta {
+    let diff = cur - base
+    let verdict: Verdict = if diff == 0.0 {
+        .Same
+    } else if dir is .LowerIsBetter {
+        if diff < 0.0 { .Better } else { .Worse }
+    } else {
+        if diff > 0.0 { .Better } else { .Worse }
+    }
+    if base == 0.0 {
+        return Delta { diff, pct: .None, regression_pct: .None, verdict }
+    }
+    let pct = (diff / base) * 100.0
+    let reg = if dir is .LowerIsBetter { pct } else { -pct }
+    Delta { diff, pct: .Some(pct), regression_pct: .Some(reg), verdict }
+}
+
+priv fn row_tag(r: BenchRow) -> str {
+    if !r.label.is_empty() { return r.label.clone() }
+    if !r.commit.is_empty() { return r.commit.clone() }
+    if !r.target.is_empty() { return r.target.clone() }
+    "unlabeled"
+}
+
+priv fn format_delta_short(d: Delta, unit: str, is_rival: bool) -> str {
+    let tag = match d.verdict {
+        Verdict.Better => if is_rival { "WIN" } else { "better" }
+        Verdict.Same => if is_rival { "TIE" } else { "same" }
+        Verdict.Worse => if is_rival { "LOSS" } else { "worse" }
+    }
+    let diff_s = format_signed_diff(d.diff, unit)
+    match d.pct {
+        .Some(p) => "${diff_s} (${format_signed_2(p)}%, ${tag})"
+        .None => "${diff_s} (${tag})"
+    }
+}
+
+priv fn find_best_self(rows: [BenchRow], dir: Direction) -> Option<u64> {
+    if rows.is_empty() { return .None }
+    let best: u64 = 0
+    for i in 1..rows.len() {
+        let better = if dir is .LowerIsBetter { rows[i].value < rows[best].value } else { rows[i].value > rows[best].value }
+        if better { best = i }
+    }
+    .Some(best)
+}
+
+priv fn find_anchor_self(rows: [BenchRow], label: str) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i in 0..rows.len() {
+        if rows[i].label == label { found = .Some(i) }
+    }
+    found
+}
+
+priv fn collect_metric_rows(all: [BenchRow], metric: str) -> (Vec<BenchRow>, Vec<BenchRow>) {
+    let self_rows: Vec<BenchRow> = []
+    let rivals: Vec<BenchRow> = []
+    for i in 0..all.len() {
+        if all[i].metric != metric { continue }
+        if all[i].kind is .SelfRow {
+            self_rows.push(clone_row(all[i]))
+        } else {
+            let tag = row_tag(all[i])
+            let replaced = for j in 0..rivals.len() {
+                if row_tag(rivals[j]) == tag {
+                    rivals[j] = clone_row(all[i])
+                    break true
+                }
+            } else {
+                false
+            }
+            if !replaced { rivals.push(clone_row(all[i])) }
+        }
+    }
+    (self_rows, rivals)
+}
+
+priv fn evaluate_check(ledger: [BenchRow], current: BenchRow, budget: CheckBudget) -> CheckResult {
+    let (self_rows, rivals) = collect_metric_rows(ledger, current.metric)
+    let lines: Vec<str> = []
+    let failures: Vec<str> = []
+    let hard_gate = current.tier == 1
+    lines.push("metric: ${current.metric} (tier ${current.tier}, ${current.unit}, ${direction_str(current.direction)})")
+    lines.push("current: ${format_metric_value(current.value, current.unit)} [${row_tag(current)}]")
+
+    if !self_rows.is_empty() {
+        let prev = self_rows[self_rows.len() - 1]
+        let d = compare_values(current.value, prev.value, current.direction)
+        lines.push("vs previous [${row_tag(prev)}]: ${format_metric_value(prev.value, prev.unit)} -> ${format_delta_short(d, current.unit, false)}")
+        if hard_gate && budget.max_pct is .Some(lim) {
+            match d.regression_pct {
+                .Some(reg) => {
+                    if reg > lim {
+                        failures.push("exceeded --max-pct ${format_fixed_2(lim)}% vs previous (${format_signed_2(reg)}%)")
+                    }
+                }
+                .None => {
+                    if d.verdict is .Worse {
+                        failures.push("cannot verify --max-pct against zero previous baseline")
+                    }
+                }
+            }
+        }
+    } else {
+        lines.push("vs previous: (none)")
+        if hard_gate && budget.max_pct is .Some(_) {
+            failures.push("cannot verify --max-pct: no previous self baseline for '${current.metric}'")
+        }
+    }
+
+    if budget.anchor is .Some(anchor_label) {
+        match find_anchor_self(self_rows.view_of(), anchor_label) {
+            .Some(idx) => {
+                let anc = self_rows[idx]
+                let d = compare_values(current.value, anc.value, current.direction)
+                lines.push("vs anchor [${anchor_label}]: ${format_metric_value(anc.value, anc.unit)} -> ${format_delta_short(d, current.unit, false)}")
+                if hard_gate && budget.max_pct is .Some(lim) {
+                    match d.regression_pct {
+                        .Some(reg) => {
+                            if reg > lim {
+                                failures.push("exceeded --max-pct ${format_fixed_2(lim)}% vs anchor '${anchor_label}' (${format_signed_2(reg)}%)")
+                            }
+                        }
+                        .None => {
+                            if d.verdict is .Worse {
+                                failures.push("cannot verify --max-pct against zero anchor '${anchor_label}'")
+                            }
+                        }
+                    }
+                }
+            }
+            .None => {
+                lines.push("vs anchor [${anchor_label}]: (missing)")
+                if hard_gate && budget.max_pct is .Some(_) {
+                    failures.push("cannot verify --max-pct: anchor '${anchor_label}' not found for '${current.metric}'")
+                }
+            }
+        }
+    } else {
+        lines.push("vs anchor: (none specified)")
+    }
+
+    match find_best_self(self_rows.view_of(), current.direction) {
+        .Some(idx) => {
+            let best = self_rows[idx]
+            let d = compare_values(current.value, best.value, current.direction)
+            lines.push("vs best-ever [${row_tag(best)}]: ${format_metric_value(best.value, best.unit)} -> ${format_delta_short(d, current.unit, false)}")
+        }
+        .None => lines.push("vs best-ever: (none)")
+    }
+
+    for i in 0..rivals.len() {
+        let rv = rivals[i]
+        let d = compare_values(current.value, rv.value, current.direction)
+        lines.push("vs rival [${row_tag(rv)}]: ${format_metric_value(rv.value, rv.unit)} -> ${format_delta_short(d, current.unit, true)}")
+    }
+
+    if hard_gate && budget.max_bytes is .Some(cap) {
+        if current.unit != "bytes" {
+            failures.push("--max-bytes requires unit 'bytes', got '${current.unit}'")
+        } else if current.value > cap.to_f64() {
+            let over = current.value - cap.to_f64()
+            failures.push("exceeded --max-bytes ${cap} B (${format_signed_diff(over, "bytes")})")
+        }
+    }
+
+    let passed = failures.is_empty()
+    if !hard_gate && (budget.max_bytes.is_some() || budget.max_pct.is_some()) {
+        lines.push("gate: PASS (advisory only; tier ${current.tier} is not a Tier-1 hard gate)")
+    } else if passed {
+        lines.push("gate: PASS")
+    } else {
+        lines.push("gate: FAIL (${std.text.join(failures, "; ")})")
+    }
+    CheckResult { passed, failures, output: std.text.join(lines, "\n") }
+}
+
+priv fn render_report(ledger: [BenchRow], metric_filter: Option<str>, anchor: Option<str>) -> str {
+    let metrics: Vec<str> = []
+    for i in 0..ledger.len() {
+        let m = ledger[i].metric
+        if metric_filter is .Some(want) {
+            if m != want { continue }
+        }
+        if !metrics.contains(m) { metrics.push(m.clone()) }
+    }
+    let lines: Vec<str> = [
+        "| Metric | Unit | Direction | Latest | vs Previous | vs Anchor | vs Best | Rivals |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    for i in 0..metrics.len() {
+        let m = metrics[i]
+        let (self_rows, rivals) = collect_metric_rows(ledger, m)
+        if self_rows.is_empty() { continue }
+        let latest = self_rows[self_rows.len() - 1]
+        let prev_cell = if self_rows.len() >= 2 {
+            let prev = self_rows[self_rows.len() - 2]
+            format_delta_short(compare_values(latest.value, prev.value, latest.direction), latest.unit, false)
+        } else {
+            "—"
+        }
+        let anc_cell = match anchor {
+            .Some(lbl) => match find_anchor_self(self_rows.view_of(), lbl) {
+                .Some(idx) => {
+                    let anc = self_rows[idx]
+                    "${lbl}: ${format_delta_short(compare_values(latest.value, anc.value, latest.direction), latest.unit, false)}"
+                }
+                .None => "${lbl}: missing"
+            }
+            .None => "—"
+        }
+        let best_cell = match find_best_self(self_rows.view_of(), latest.direction) {
+            .Some(idx) => {
+                let best = self_rows[idx]
+                "${format_metric_value(best.value, best.unit)} (${format_delta_short(compare_values(latest.value, best.value, latest.direction), latest.unit, false)})"
+            }
+            .None => "—"
+        }
+        let rival_cell = if rivals.is_empty() {
+            "—"
+        } else {
+            let parts: Vec<str> = []
+            for j in 0..rivals.len() {
+                let rv = rivals[j]
+                let d = compare_values(latest.value, rv.value, latest.direction)
+                parts.push("${row_tag(rv)}: ${format_metric_value(rv.value, rv.unit)} [${format_delta_short(d, latest.unit, true)}]")
+            }
+            std.text.join(parts, "; ")
+        }
+        let latest_cell = "${format_metric_value(latest.value, latest.unit)} (${row_tag(latest)})"
+        lines.push("| ${m} | ${latest.unit} | ${direction_str(latest.direction)} | ${latest_cell} | ${prev_cell} | ${anc_cell} | ${best_cell} | ${rival_cell} |")
+    }
+    std.text.join(lines, "\n")
+}

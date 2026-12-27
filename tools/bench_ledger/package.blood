@@ -1,0 +1,11 @@
+/// Pure-Blood 3-tier artifact size and benchmark ledger CLI (`hex.bench.v1`).
+Package {
+    name: "bench_ledger"
+    entry: "bench_ledger.main"
+    caps: [.Fs, .Stdio, .Env]
+    test_caps: [.Fs, .Stdio, .Env]
+    ffi: Ffi {}
+    batches: [
+        Batch { name: "bench_ledger", include: ["tools/bench_ledger/*.blood"] }
+    ]
+}
