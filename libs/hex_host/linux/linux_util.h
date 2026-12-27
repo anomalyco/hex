@@ -63,6 +63,12 @@ int      hx_x11_middle_mouse_event(HxMiddlePress *st, bool enabled, const uint8_
 bool     hx_evdev_should_warn_perm(size_t opened, size_t seen, size_t perm_denied);
 uint64_t hx_hotkey_start_with_fd(int fd);
 
+// Compile-time evdev directory override; pass -DHX_EVDEV_DIR='""' in headless
+// unit tests so hotkey probes never open or watch /dev/input/event*.
+#ifndef HX_EVDEV_DIR
+#define HX_EVDEV_DIR "/dev/input"
+#endif
+
 // Lock-free SPSC float ring (used by audio_linux.c and exercised by unit tests).
 #define HX_AUDIO_RING_CAP  (1u << 18)
 #define HX_AUDIO_RING_MASK (HX_AUDIO_RING_CAP - 1u)

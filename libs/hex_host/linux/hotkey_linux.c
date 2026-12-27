@@ -464,7 +464,7 @@ static bool evdev_try_add(const char *name, int *fds, dev_t *rdevs, uint32_t *de
     while (slot < HK_MAX_EVDEV && fds[slot] >= 0) slot++;
     if (slot == HK_MAX_EVDEV) return false;
     char path[64];
-    if (snprintf(path, sizeof(path), "/dev/input/%s", name) >= (int)sizeof(path)) return false;
+    if (HX_EVDEV_DIR[0] == '\0' || snprintf(path, sizeof(path), "%s/%s", HX_EVDEV_DIR, name) >= (int)sizeof(path)) return false;
     if (scan) scan->seen++;
     int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) {
@@ -490,9 +490,9 @@ static bool evdev_try_add(const char *name, int *fds, dev_t *rdevs, uint32_t *de
 static size_t scan_evdev_dir(int *fds, dev_t *rdevs, uint32_t *dev_mods,
                              struct pollfd *pfds, HxEvdevScan *scan) {
     if (scan) { scan->seen = 0; scan->perm_denied = 0; }
-    DIR *d = opendir("/dev/input");
+    DIR *d = HX_EVDEV_DIR[0] != '\0' ? opendir(HX_EVDEV_DIR) : NULL;
     if (!d) {
-        if (scan && (errno == EACCES || errno == EPERM)) { scan->seen = 1; scan->perm_denied = 1; }
+        if (HX_EVDEV_DIR[0] != '\0' && scan && (errno == EACCES || errno == EPERM)) { scan->seen = 1; scan->perm_denied = 1; }
         return 0;
     }
     size_t added = 0;
@@ -609,7 +609,7 @@ static void run_evdev_loop(HexHotkey *h) {
     int fds[HK_MAX_EVDEV];
     dev_t rdevs[HK_MAX_EVDEV] = { 0 };
     for (size_t i = 0; i < HK_MAX_EVDEV; i++) fds[i] = -1;
-    int ino_fd = hx_evdev_watch_open("/dev/input");
+    int ino_fd = HX_EVDEV_DIR[0] != '\0' ? hx_evdev_watch_open(HX_EVDEV_DIR) : -1;
     HxEvdevScan scan = { 0, 0 };
     size_t n = scan_evdev_dir(fds, rdevs, NULL, NULL, &scan);
     if (n == 0) {
