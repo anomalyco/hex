@@ -250,7 +250,7 @@ priv fn upa_store_slot_binding(mut app: LiveRuntime, slot: ShortcutSlot, b: Opti
     app.history.status_note = if !saved {
         "Could not save ${slot.label()} shortcut (active until restart)"
     } else if b is .Some(nb) {
-        "${slot.label()}: ${nb.label()}"
+        "${slot.label()}: ${hotkey_verb_keys(nb)}"
     } else {
         "Cleared ${slot.label()} shortcut"
     }
