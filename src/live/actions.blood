@@ -411,6 +411,7 @@ priv fn apply_history_action(mut app: LiveRuntime, act: HistoryUiAction, now_ns:
             if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
         }
         HistoryUiAction.TranscribeAudioFile => trigger_pick_audio_file(mut app)
+        HistoryUiAction.CancelDropTranscribe => cancel_live_drop_transcribe(mut app)
         HistoryUiAction.CycleHistoryViewMode => {
             hist_cycle_view_mode(mut app.history)
             if !(app.history.hist_view_mode is .Final) && history_has_unloaded(app.history.entries.view_of()) {

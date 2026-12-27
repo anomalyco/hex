@@ -247,7 +247,7 @@ priv fn labs_idle_tick(mut app: LiveRuntime, now_ns: u64, mut db: bsqlite.Databa
     if app.settings.last_activity_ns == 0 { app.settings.last_activity_ns = now_ns }
     if app.settings.labs.unload_idle && app.models.active_handle != 0 && !app.models.is_warming()
         && app.retranscribe is .None && app.meetings.in_flight is .None
-        && app.meetings.menu_state is .Idle && app.drop.asr_job_id == 0
+        && app.meetings.menu_state is .Idle && !drop_has_work(app.drop)
         && app.settings.model_path.len() > 0
     {
         let mins = if app.settings.labs.unload_idle_minutes == 0 { LABS_DEFAULT_UNLOAD_MIN } else { app.settings.labs.unload_idle_minutes }

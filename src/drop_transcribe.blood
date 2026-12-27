@@ -13,17 +13,63 @@ priv enum DropPhase {
     Transcribing
 }
 
+@derive(Copy, Eq, Show)
+priv enum DropModelWait {
+    None
+    Loading
+    Downloading
+    Missing
+}
+
+@derive(Copy, Eq, Show)
+priv enum DropModelGate {
+    Ready
+    ReloadIdle
+    Loading
+    Downloading
+    Missing
+}
+
+/// At most one queued file decoded ahead to a temporary 16 kHz WAV on disk.
+/// Keeping it on disk avoids holding two decoded f32 PCM buffers in RAM at once.
+priv struct DropPrefetch {
+    path: str = ""
+    temp_wav: str = ""
+    job_id: u64 = 0
+    /// 0 = none, 1 = decoding, 2 = ok, 3 = err, 4 = too_large.
+    state: u64 = 0
+}
+
+@derive(Eq, Show)
+priv enum DropChunkOutcome {
+    Ignore
+    NextChunk
+    Failed(str)
+    Done { src_path: str, name: str, text: str }
+}
+
+priv struct DropClearReceipt {
+    active_wav: str = ""
+    prefetch_wav: str = ""
+    asr_job_id: u64 = 0
+    had_work: bool = false
+    waiting_only: bool = false
+}
+
 priv struct DropTranscribeState {
     queue: Vec<str> = []
     phase: DropPhase = DropPhase.Idle
+    wait_reason: DropModelWait = DropModelWait.None
     active_path: str = ""
     active_name: str = ""
     temp_wav: str = ""
     next_decode_id: u64 = 1
     decode_job_id: u64 = 0
+    prefetch: DropPrefetch = DropPrefetch {}
     asr_job_id: u64 = 0
     asr_deadline_ns: u64 = 0
-    wait_deadline_ns: u64 = 0
+    chunk_started_ns: u64 = 0
+    asr_elapsed_ns: u64 = 0
     submit_fails: u64 = 0
     pcm: Vec<f32> = []
     offset: u64 = 0
@@ -35,6 +81,252 @@ priv struct DropTranscribeState {
     batch_err: u64 = 0
     last_error: str = ""
     last_out_path: str = ""
+}
+
+@budget(max_heap_allocs: 0)
+priv fn drop_model_gate(
+    active_handle: u64,
+    active_state: AsrReadyState,
+    warming: bool,
+    speech_downloading: bool,
+    unloaded_idle: bool,
+) -> DropModelGate {
+    if active_handle != 0 && active_state is .Ready { return .Ready }
+    if active_handle != 0 && active_state is .Loading { return .Loading }
+    if warming { return .Loading }
+    if speech_downloading { return .Downloading }
+    if active_handle == 0 && unloaded_idle { return .ReloadIdle }
+    .Missing
+}
+
+@budget(max_heap_allocs: 0)
+priv fn drop_wait_for_gate(gate: DropModelGate) -> DropModelWait {
+    match gate {
+        DropModelGate.Ready => .None
+        DropModelGate.ReloadIdle | DropModelGate.Loading => .Loading
+        DropModelGate.Downloading => .Downloading
+        DropModelGate.Missing => .Missing
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn drop_apply_wait(mut st: DropTranscribeState, wait: DropModelWait) -> bool {
+    if st.wait_reason == wait { return false }
+    st.wait_reason = wait
+    true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn drop_pending_count(st: DropTranscribeState) -> u64 {
+    let cur = if st.phase is .Idle { 0u64 } else { 1u64 }
+    cur + st.queue.len()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn drop_has_work(st: DropTranscribeState) -> bool {
+    !(st.phase is .Idle) || st.queue.len() > 0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn drop_should_poll_decode(st: DropTranscribeState) -> bool {
+    st.phase is .Decoding || st.prefetch.state == 1 || (st.queue.len() > 0 && st.wait_reason is .None)
+}
+
+/// True only when the drop pipeline needs 64 ms background polling.
+/// Waiting for a loading, downloading, or missing model never spins; UI wakes
+/// (or the normal idle tick) resume the queue once a model becomes ready.
+@budget(max_heap_allocs: 0)
+priv fn drop_needs_bg_poll(st: DropTranscribeState) -> bool {
+    if !(st.wait_reason is .None) { return false }
+    if st.phase is .Decoding || st.prefetch.state == 1 { return true }
+    if st.phase is .Transcribing {
+        return st.asr_job_id == 0 || (st.queue.len() > 0 && st.prefetch.state == 0)
+    }
+    st.queue.len() > 0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn drop_next_deadline_ns(st: DropTranscribeState) -> Option<u64> {
+    if st.phase is .Transcribing && st.asr_job_id != 0 && st.asr_deadline_ns > 0 {
+        return .Some(st.asr_deadline_ns)
+    }
+    .None
+}
+
+@budget(max_heap_allocs: 0)
+priv fn drop_should_prefetch(st: DropTranscribeState, gate: DropModelGate, dec_busy: bool) -> bool {
+    st.phase is .Transcribing && gate is .Ready && !dec_busy && st.prefetch.state == 0 && st.queue.len() > 0
+}
+
+/// Routes a completed `host_audio_decode_poll` result to either the active file
+/// (returning `.Some(dec_st)`) or the single decode-ahead prefetch slot.
+@budget(max_heap_allocs: 0)
+priv fn drop_record_decode_poll(mut st: DropTranscribeState, dec_st: u64, dec_job: u64) -> Option<u64> {
+    if dec_st != 2 && dec_st != 3 && dec_st != 4 { return .None }
+    if st.phase is .Decoding && dec_job == st.decode_job_id { return .Some(dec_st) }
+    if st.prefetch.state == 1 && dec_job == st.prefetch.job_id {
+        st.prefetch.state = dec_st
+        st.prefetch.job_id = 0
+    }
+    .None
+}
+
+priv fn drop_take_prefetch_for(mut st: DropTranscribeState, path: str) -> Option<DropPrefetch> {
+    if st.prefetch.state == 0 || st.prefetch.path != path { return .None }
+    let pf = std.mem.replace(mut st.prefetch, DropPrefetch {})
+    .Some(pf)
+}
+
+priv fn drop_decode_error_msg(name: str, dec_st: u64) -> str {
+    if dec_st == 4 {
+        "${name} is too long for file transcription (max ~34 min)"
+    } else {
+        "Could not decode audio file ${name}"
+    }
+}
+
+/// Resets the active file slot while preserving `queue`, `prefetch`, and batch counters.
+/// Returns the active temporary WAV path (if any) for the caller to remove.
+priv fn drop_reset_active_state(mut st: DropTranscribeState) -> str {
+    let wav = std.mem.replace(mut st.temp_wav, "")
+    st.phase = DropPhase.Idle
+    st.active_path = ""
+    st.active_name = ""
+    st.decode_job_id = 0
+    st.asr_job_id = 0
+    st.asr_deadline_ns = 0
+    st.chunk_started_ns = 0
+    st.asr_elapsed_ns = 0
+    st.submit_fails = 0
+    st.pcm = []
+    st.offset = 0
+    st.chunk_idx = 0
+    st.chunk_total = 0
+    st.parts = []
+    if st.queue.len() == 0 { st.wait_reason = DropModelWait.None }
+    wav
+}
+
+/// Clears active work, the prefetch slot, queued files, and batch counters in one step.
+priv fn drop_clear_state(mut st: DropTranscribeState) -> DropClearReceipt {
+    let had_work = drop_has_work(st) || st.prefetch.state != 0
+    let waiting_only = st.phase is .Idle && st.queue.len() > 0 && st.batch_ok == 0 && st.batch_err == 0
+    let asr_job = st.asr_job_id
+    let active_wav = drop_reset_active_state(mut st)
+    let pf = std.mem.replace(mut st.prefetch, DropPrefetch {})
+    st.queue = []
+    st.wait_reason = DropModelWait.None
+    st.batch_ok = 0
+    st.batch_err = 0
+    st.last_error = ""
+    DropClearReceipt {
+        active_wav,
+        prefetch_wav: pf.temp_wav,
+        asr_job_id: asr_job,
+        had_work,
+        waiting_only,
+    }
+}
+
+priv fn drop_begin_transcribing(mut st: DropTranscribeState, move pcm: Vec<f32>, max_audio_ms: u64) {
+    let cstep = drop_chunk_samples_for_cap(max_audio_ms)
+    let total_chunks = (pcm.len() + cstep - 1u64) / cstep
+    st.pcm = move pcm
+    st.offset = 0
+    st.chunk_samples = cstep
+    st.chunk_idx = 0
+    st.chunk_total = total_chunks
+    st.parts = []
+    st.decode_job_id = 0
+    st.asr_job_id = 0
+    st.asr_deadline_ns = 0
+    st.chunk_started_ns = 0
+    st.asr_elapsed_ns = 0
+    st.submit_fails = 0
+    st.phase = DropPhase.Transcribing
+}
+
+/// Accumulates elapsed ASR time for a chunk that just completed in `drain_asr_events`.
+/// Interrupted or timed-out chunks zero `chunk_started_ns` before returning so pauses
+/// and model waits do not skew the ETA.
+@budget(max_heap_allocs: 0)
+priv fn drop_settle_chunk_elapsed(mut st: DropTranscribeState, now_ns: u64) {
+    if st.phase is .Transcribing && st.asr_job_id == 0 && st.chunk_started_ns > 0 {
+        if now_ns > st.chunk_started_ns {
+            let dt = now_ns - st.chunk_started_ns
+            st.asr_elapsed_ns = if st.asr_elapsed_ns > std.u64.MAX - dt { std.u64.MAX } else { st.asr_elapsed_ns + dt }
+        }
+        st.chunk_started_ns = 0
+    }
+}
+
+priv fn drop_on_asr_chunk_result(mut st: DropTranscribeState, job_id: u64, ok: bool, text: str) -> DropChunkOutcome {
+    if !(st.phase is .Transcribing) || st.asr_job_id != job_id { return .Ignore }
+    st.asr_job_id = 0
+    st.asr_deadline_ns = 0
+    st.submit_fails = 0
+    let name = format_single_line(st.active_name, 36)
+    if !ok {
+        st.chunk_started_ns = 0
+        return .Failed("Could not transcribe ${name}: ${format_single_line(text, 60)}")
+    }
+    let trimmed = text.trim()
+    if trimmed.len() > 0 { st.parts.push(trimmed.clone()) }
+    let (_, end) = drop_chunk_span(st.pcm.len(), st.offset, st.chunk_samples)
+    st.offset = end
+    st.chunk_idx += 1
+    if st.offset < st.pcm.len() { return .NextChunk }
+    let joined = drop_join_chunks(st.parts.view_of())
+    let src = st.active_path.clone()
+    .Done { src_path: src, name, text: joined }
+}
+
+priv fn drop_finish_batch_msg(mut st: DropTranscribeState, ok: bool, single_msg: str) -> str {
+    if ok {
+        st.batch_ok += 1
+    } else {
+        st.batch_err += 1
+        st.last_error = single_msg.clone()
+    }
+    if st.queue.len() > 0 {
+        return single_msg.clone()
+    }
+    let total_ok = st.batch_ok
+    let total_err = st.batch_err
+    let msg = if total_ok + total_err > 1 {
+        let tail = if total_err > 0 && st.last_error.len() > 0 { " (${total_err} failed: ${st.last_error})" } else { "" }
+        "Transcribed ${total_ok} file(s)${tail}"
+    } else {
+        single_msg.clone()
+    }
+    st.batch_ok = 0
+    st.batch_err = 0
+    st.last_error = ""
+    msg
+}
+
+@budget(max_heap_allocs: 0)
+priv fn drop_estimate_eta_sec(st: DropTranscribeState) -> Option<u64> {
+    if st.chunk_total <= 1 || st.chunk_idx == 0 || st.chunk_idx >= st.chunk_total || st.asr_elapsed_ns == 0 {
+        return .None
+    }
+    let avg_ns = st.asr_elapsed_ns / st.chunk_idx
+    let rem_chunks = st.chunk_total - st.chunk_idx
+    let rem_ns = if avg_ns > std.u64.MAX / rem_chunks { std.u64.MAX } else { avg_ns * rem_chunks }
+    let secs = rem_ns / 1_000_000_000u64
+    let round_up = if rem_ns % 1_000_000_000u64 >= 500_000_000u64 { 1u64 } else { 0u64 }
+    let rem_s = secs + round_up
+    if rem_s == 0 { .None } else { .Some(rem_s) }
+}
+
+priv fn drop_format_eta(rem_s: u64) -> str {
+    if rem_s < 60 { return "~${rem_s}s left" }
+    let mins = rem_s / 60
+    let secs = rem_s % 60
+    if secs == 0 { return "~${mins}m left" }
+    if rem_s < 600 { return "~${mins}m ${secs}s left" }
+    let rounded = if secs >= 30 { mins + 1 } else { mins }
+    "~${rounded}m left"
 }
 
 priv fn drop_is_supported_audio_path(path: str) -> bool {
@@ -159,21 +451,52 @@ priv fn drop_enqueue_path(mut st: DropTranscribeState, path: str) -> Result<bool
 }
 
 priv fn drop_format_status(st: DropTranscribeState) -> str {
+    if !(st.wait_reason is .None) && drop_has_work(st) {
+        let n = drop_pending_count(st)
+        let note = " (${n} queued)"
+        return match st.wait_reason {
+            DropModelWait.Downloading => "Waiting for model download…${note}"
+            DropModelWait.Loading => "Waiting for model…${note}"
+            DropModelWait.Missing => "No speech model — select or download one${note}"
+            DropModelWait.None => ""
+        }
+    }
     let q = st.queue.len()
     let q_note = if q > 0 { " (${q} queued)" } else { "" }
     let name = format_single_line(if st.active_name.len() > 0 { st.active_name } else { "audio" }, 36)
     match st.phase {
-        DropPhase.Idle => ""
+        DropPhase.Idle => {
+            if q == 0 {
+                ""
+            } else if q == 1 {
+                let first = format_single_line(path_basename(st.queue[0]), 36)
+                "Queued ${first} for transcription…"
+            } else {
+                "Queued ${q} files for transcription…"
+            }
+        }
         DropPhase.Decoding => "Decoding ${name}…${q_note}"
         DropPhase.Transcribing => {
             if st.chunk_total > 1 {
                 let cur = if st.chunk_idx < st.chunk_total { st.chunk_idx + 1 } else { st.chunk_total }
-                "Transcribing ${name} (${cur}/${st.chunk_total})…${q_note}"
+                let eta = if drop_estimate_eta_sec(st) is .Some(s) { ", ${drop_format_eta(s)}" } else { "" }
+                "Transcribing ${name} (${cur}/${st.chunk_total}${eta})…${q_note}"
             } else {
                 "Transcribing ${name}…${q_note}"
             }
         }
     }
+}
+
+/// Trailing compact `Cancel` button inside the History footer's status line while a
+/// file-transcription job is active or queued waiting for a model.
+@budget(max_heap_allocs: 0)
+priv fn history_drop_cancel_rect(st: HistoryUiState) -> ui.Rect {
+    let w = push_button_w("", "Cancel")
+    let h: f32 = 20.0
+    let right = hist_pane_x(st.width) + hist_pane_w(st.width)
+    let cy = hist_bar_cy(st) - DS_SPACE_6 - DS_SPACE_1
+    ui.Rect.new(right - w, cy - h * 0.5, w, h)
 }
 
 priv fn draw_drop_overlay(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, width: f32, height: f32, pal: Palette) {

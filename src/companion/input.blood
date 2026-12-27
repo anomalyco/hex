@@ -147,6 +147,7 @@ pub struct HistoryUiState {
     priv app_name: str = "Blood Hex"
     priv app_version: str = HEX_VERSION
     priv drop_hovering: bool = false
+    priv drop_status: str = ""
     priv dirty: bool = true
 }
 
@@ -198,6 +199,7 @@ priv enum HistoryUiAction {
     ToggleAutoSubmitApp { bit: u32 }
     CycleHistoryViewMode
     TranscribeAudioFile
+    CancelDropTranscribe
     PlayAudioRow { index: u64 }
     RetranscribeOrUndoRow { index: u64 }
     SetVocabMode { mode: VocabMode }

@@ -121,3 +121,249 @@ test "drop chunk cap never exceeds nonzero model limit" {
     assert drop_chunk_samples_for_cap(4000) == 64_000
     assert drop_chunk_samples_for_cap(10_000) == 128_000
 }
+
+test "drop model gate classifies ready, loading, downloading, reload-idle and missing" {
+    assert drop_model_gate(7, .Ready, false, false, false) == .Ready
+    assert drop_model_gate(7, .Ready, true, true, false) == .Ready
+    assert drop_model_gate(7, .Loading, false, false, false) == .Loading
+    assert drop_model_gate(0, .Failed, true, false, false) == .Loading
+    assert drop_model_gate(7, .Failed, true, false, false) == .Loading
+    assert drop_model_gate(0, .Failed, false, true, false) == .Downloading
+    assert drop_model_gate(7, .Failed, false, true, false) == .Downloading
+    assert drop_model_gate(0, .Failed, false, false, true) == .ReloadIdle
+    assert drop_model_gate(0, .Failed, false, false, false) == .Missing
+    assert drop_model_gate(7, .Failed, false, false, false) == .Missing
+    assert drop_model_gate(7, .Failed, false, false, true) == .Missing
+    assert drop_wait_for_gate(.Ready) == .None
+    assert drop_wait_for_gate(.ReloadIdle) == .Loading
+    assert drop_wait_for_gate(.Loading) == .Loading
+    assert drop_wait_for_gate(.Downloading) == .Downloading
+    assert drop_wait_for_gate(.Missing) == .Missing
+}
+
+test "drop while model downloading or loading stays queued without spinning then resumes on ready" {
+    let st = DropTranscribeState {}
+    assert drop_enqueue_path(mut st, "/x/one.wav") == .Ok(true)
+    assert drop_has_work(st) && drop_pending_count(st) == 1
+    assert drop_format_status(st) == "Queued one.wav for transcription…"
+
+    // Speech model downloading: stays queued, clear label, no bg_poll spin, no prefetch.
+    let dl_gate = drop_model_gate(0, .Failed, false, true, false)
+    assert drop_apply_wait(mut st, drop_wait_for_gate(dl_gate))
+    assert !drop_apply_wait(mut st, drop_wait_for_gate(dl_gate))
+    assert st.queue.len() == 1 && st.phase is .Idle
+    assert drop_format_status(st) == "Waiting for model download… (1 queued)"
+    assert !drop_needs_bg_poll(st)
+    assert !drop_should_poll_decode(st)
+    assert !drop_should_prefetch(st, dl_gate, false)
+
+    // Second file dropped while download finishes and model starts warming.
+    assert drop_enqueue_path(mut st, "/x/two.mp3") == .Ok(true)
+    let load_gate = drop_model_gate(0, .Failed, true, false, false)
+    assert drop_apply_wait(mut st, drop_wait_for_gate(load_gate))
+    assert st.queue.len() == 2 && drop_pending_count(st) == 2
+    assert drop_format_status(st) == "Waiting for model… (2 queued)"
+    assert !drop_needs_bg_poll(st)
+
+    // Model becomes ready: wait clears and queue is eligible to start immediately.
+    let ready_gate = drop_model_gate(42, .Ready, false, false, false)
+    assert drop_apply_wait(mut st, drop_wait_for_gate(ready_gate))
+    assert st.wait_reason is .None
+    assert st.queue.len() == 2
+    assert drop_needs_bg_poll(st)
+    assert drop_should_poll_decode(st)
+    assert drop_format_status(st) == "Queued 2 files for transcription…"
+}
+
+test "drop with no model and no download shows clear status and does not spin" {
+    let st = DropTranscribeState {}
+    assert drop_enqueue_path(mut st, "/x/memo.m4a") == .Ok(true)
+    let gate = drop_model_gate(0, .Failed, false, false, false)
+    assert gate == .Missing
+    assert drop_apply_wait(mut st, drop_wait_for_gate(gate))
+    assert !drop_apply_wait(mut st, drop_wait_for_gate(gate))
+    assert drop_format_status(st) == "No speech model — select or download one (1 queued)"
+    assert drop_has_work(st)
+    assert !drop_needs_bg_poll(st)
+    assert !drop_should_poll_decode(st)
+    assert drop_next_deadline_ns(st) is .None
+
+    // Already-decoded file waiting mid-batch also counts in pending total and does not spin.
+    let pcm: Vec<f32> = [0.0, 0.1, 0.2]
+    st.active_path = "/x/active.wav"
+    st.active_name = "active.wav"
+    drop_begin_transcribing(mut st, move pcm, 0)
+    assert drop_pending_count(st) == 2
+    assert drop_format_status(st) == "No speech model — select or download one (2 queued)"
+    assert !drop_needs_bg_poll(st)
+}
+
+test "drop clear resets waiting queue and active plus prefetch scratch files" {
+    let st = DropTranscribeState {}
+    assert drop_enqueue_path(mut st, "/x/wait1.wav") == .Ok(true)
+    assert drop_enqueue_path(mut st, "/x/wait2.wav") == .Ok(true)
+    let _ = drop_apply_wait(mut st, .Downloading)
+    let r1 = drop_clear_state(mut st)
+    assert r1.had_work && r1.waiting_only
+    assert r1.active_wav == "" && r1.prefetch_wav == "" && r1.asr_job_id == 0
+    assert !drop_has_work(st) && st.wait_reason is .None && drop_format_status(st) == ""
+    assert !drop_needs_bg_poll(st)
+
+    // Active transcription with an in-flight ASR job and a staged prefetch WAV.
+    st.phase = DropPhase.Transcribing
+    st.active_path = "/x/a.wav"
+    st.active_name = "a.wav"
+    st.temp_wav = "/tmp/active.wav"
+    st.asr_job_id = 99
+    st.asr_deadline_ns = 123_456
+    st.chunk_started_ns = 100
+    st.asr_elapsed_ns = 500
+    st.batch_ok = 1
+    st.batch_err = 1
+    st.last_error = "prev"
+    st.queue.push("/x/b.wav")
+    st.prefetch = DropPrefetch { path: "/x/b.wav", temp_wav: "/tmp/prefetch.wav", job_id: 7, state: 2 }
+    let r2 = drop_clear_state(mut st)
+    assert r2.had_work && !r2.waiting_only
+    assert r2.active_wav == "/tmp/active.wav"
+    assert r2.prefetch_wav == "/tmp/prefetch.wav"
+    assert r2.asr_job_id == 99
+    assert !drop_has_work(st) && st.prefetch.state == 0
+    assert st.batch_ok == 0 && st.batch_err == 0 && st.last_error == ""
+    assert st.asr_elapsed_ns == 0 && st.chunk_started_ns == 0
+}
+
+test "drop back-to-back prefetch is bounded to one file and survives active reset" {
+    let st = DropTranscribeState {}
+    assert drop_enqueue_path(mut st, "/x/two.wav") == .Ok(true)
+    assert drop_enqueue_path(mut st, "/x/three.wav") == .Ok(true)
+    st.active_path = "/x/one.wav"
+    st.active_name = "one.wav"
+    let pcm1: Vec<f32> = [0.1, 0.2, 0.3, 0.4]
+    drop_begin_transcribing(mut st, move pcm1, 0)
+    st.asr_job_id = 10
+    st.asr_deadline_ns = 5_000_000_000
+
+    // Prefetch allowed only when Ready, decoder idle, and slot empty.
+    assert drop_should_prefetch(st, .Ready, false)
+    assert !drop_should_prefetch(st, .Ready, true)
+    assert !drop_should_prefetch(st, .Loading, false)
+    assert drop_needs_bg_poll(st)
+    assert drop_next_deadline_ns(st) == .Some(5_000_000_000)
+
+    // Start prefetch for file 2; slot is now occupied so file 3 is not prefetched.
+    st.prefetch = DropPrefetch { path: "/x/two.wav", temp_wav: "/tmp/pf2.wav", job_id: 2, state: 1 }
+    assert !drop_should_prefetch(st, .Ready, false)
+    assert drop_needs_bg_poll(st)
+    assert drop_should_poll_decode(st)
+
+    // Unrelated decode job ignored; prefetch job 2 completes without disturbing active file 1.
+    assert drop_record_decode_poll(mut st, 2, 999) is .None
+    assert st.prefetch.state == 1
+    assert drop_record_decode_poll(mut st, 2, 2) is .None
+    assert st.prefetch.state == 2 && st.prefetch.job_id == 0
+    assert st.phase is .Transcribing && st.active_path == "/x/one.wav"
+    // Both ASR in flight and prefetch ready: no 64 ms poll spin needed; deadline stays clamped.
+    assert !drop_needs_bg_poll(st)
+    assert !drop_should_prefetch(st, .Ready, false)
+
+    // File 1 finishes; resetting active preserves file 2's ready prefetch.
+    let out1 = drop_on_asr_chunk_result(mut st, 10, true, " hello world ")
+    assert out1 == .Done { src_path: "/x/one.wav", name: "one.wav", text: "hello world" }
+    let _ = drop_reset_active_state(mut st)
+    assert st.phase is .Idle && st.prefetch.state == 2
+    assert drop_finish_batch_msg(mut st, true, "Saved transcript one.txt") == "Saved transcript one.txt"
+    assert st.batch_ok == 1 && st.batch_err == 0
+
+    // Mismatched path leaves prefetch untouched; matching path takes it cleanly.
+    assert drop_take_prefetch_for(mut st, "/x/other.wav") is .None
+    let .Some(pf) = drop_take_prefetch_for(mut st, "/x/two.wav") else {
+        assert false
+        return
+    }
+    assert pf.state == 2 && pf.temp_wav == "/tmp/pf2.wav"
+    assert st.prefetch.state == 0
+}
+
+test "drop error on file 1 preserves queue and reports summary after file 2 finishes" {
+    let st = DropTranscribeState {}
+    assert drop_enqueue_path(mut st, "/x/two.wav") == .Ok(true)
+    st.active_path = "/x/one.wav"
+    st.active_name = "one.wav"
+    let pcm1: Vec<f32> = [0.1, 0.2]
+    drop_begin_transcribing(mut st, move pcm1, 0)
+    st.asr_job_id = 11
+    st.chunk_started_ns = 1_000
+
+    // Stale job id ignored.
+    assert drop_on_asr_chunk_result(mut st, 10, false, "stale") == .Ignore
+    assert st.asr_job_id == 11
+
+    // File 1 fails.
+    let err1 = drop_on_asr_chunk_result(mut st, 11, false, "decode fault")
+    assert err1 == .Failed("Could not transcribe one.wav: decode fault")
+    assert st.chunk_started_ns == 0
+    let _ = drop_reset_active_state(mut st)
+    let m1 = drop_finish_batch_msg(mut st, false, "Could not transcribe one.wav: decode fault")
+    assert m1 == "Could not transcribe one.wav: decode fault"
+    assert st.batch_ok == 0 && st.batch_err == 1
+    assert st.queue.len() == 1 && drop_needs_bg_poll(st)
+
+    // File 2 advances and succeeds.
+    st.queue = []
+    st.active_path = "/x/two.wav"
+    st.active_name = "two.wav"
+    let pcm2: Vec<f32> = [0.3, 0.4]
+    drop_begin_transcribing(mut st, move pcm2, 0)
+    st.asr_job_id = 12
+    assert drop_on_asr_chunk_result(mut st, 12, true, "second file") == .Done { src_path: "/x/two.wav", name: "two.wav", text: "second file" }
+    let _ = drop_reset_active_state(mut st)
+    let m2 = drop_finish_batch_msg(mut st, true, "Saved transcript two.txt")
+    assert m2 == "Transcribed 1 file(s) (1 failed: Could not transcribe one.wav: decode fault)"
+    assert st.batch_ok == 0 && st.batch_err == 0 && st.last_error == ""
+    assert !drop_has_work(st) && !drop_needs_bg_poll(st)
+}
+
+test "drop multi-chunk progress accumulates ASR-only ETA and formats cleanly" {
+    let st = DropTranscribeState {}
+    st.active_path = "/x/long.wav"
+    st.active_name = "long.wav"
+    let pcm: Vec<f32> = Vec.filled(48_000, 0.0)
+    drop_begin_transcribing(mut st, move pcm, 1000) // 16_000 samples/chunk -> 3 chunks
+    assert st.chunk_total == 3 && st.chunk_idx == 0
+    assert drop_estimate_eta_sec(st) is .None
+
+    st.asr_job_id = 20
+    st.chunk_started_ns = 10_000_000_000
+    assert drop_on_asr_chunk_result(mut st, 20, true, "part one") == .NextChunk
+    drop_settle_chunk_elapsed(mut st, 15_000_000_000) // 5 s for chunk 1 -> ~10 s for 2 left
+    assert st.chunk_started_ns == 0 && st.asr_elapsed_ns == 5_000_000_000
+    assert drop_estimate_eta_sec(st) == .Some(10)
+    assert drop_format_status(st) == "Transcribing long.wav (2/3, ~10s left)…"
+
+    // Calling settle again during a pause does not add idle time.
+    drop_settle_chunk_elapsed(mut st, 99_000_000_000)
+    assert st.asr_elapsed_ns == 5_000_000_000
+
+    assert drop_format_eta(45) == "~45s left"
+    assert drop_format_eta(120) == "~2m left"
+    assert drop_format_eta(135) == "~2m 15s left"
+    assert drop_format_eta(635) == "~11m left"
+    assert drop_decode_error_msg("big.wav", 4) == "big.wav is too long for file transcription (max ~34 min)"
+    assert drop_decode_error_msg("bad.wav", 3) == "Could not decode audio file bad.wav"
+}
+
+test "history drop cancel button sits in footer status strip and fires only while active" {
+    let st = HistoryUiState.new()
+    st.tab = WindowTab.History
+    st.width = 712.0
+    st.height = 540.0
+    let cr = history_drop_cancel_rect(st)
+    let cl = history_clear_rect(st)
+    assert cr.y >= history_card_bottom(st)
+    assert cr.y + cr.h <= cl.y
+    assert cr.x + cr.w <= hist_pane_x(st.width) + hist_pane_w(st.width) + 0.5
+    assert history_click(mut st, cr.x + cr.w * 0.5, cr.y + cr.h * 0.5) == .None
+    st.drop_status = "Waiting for model… (1 queued)"
+    assert history_click(mut st, cr.x + cr.w * 0.5, cr.y + cr.h * 0.5) == .CancelDropTranscribe
+}
