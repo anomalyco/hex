@@ -28,12 +28,13 @@ priv fn side_matches(req: ModSide, mask: u32, left_bit: u32, right_bit: u32) -> 
 
 @budget(max_heap_allocs: 0)
 priv fn binding_mods_match(b: HotkeyBinding, mask: u32) -> bool {
-    let fn_down = (mask & MOD_FN) != 0
+    let eff = without_implied_fn(mask, b.key_code, b.fn_key)
+    let fn_down = (eff & MOD_FN) != 0
     fn_down == b.fn_key
-        && side_matches(b.cmd, mask, MOD_L_CMD, MOD_R_CMD)
-        && side_matches(b.opt, mask, MOD_L_OPT, MOD_R_OPT)
-        && side_matches(b.ctrl, mask, MOD_L_CTRL, MOD_R_CTRL)
-        && side_matches(b.shift, mask, MOD_L_SHIFT, MOD_R_SHIFT)
+        && side_matches(b.cmd, eff, MOD_L_CMD, MOD_R_CMD)
+        && side_matches(b.opt, eff, MOD_L_OPT, MOD_R_OPT)
+        && side_matches(b.ctrl, eff, MOD_L_CTRL, MOD_R_CTRL)
+        && side_matches(b.shift, eff, MOD_L_SHIFT, MOD_R_SHIFT)
 }
 
 @budget(max_heap_allocs: 0)
