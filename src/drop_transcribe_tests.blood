@@ -131,6 +131,8 @@ test "drop model gate classifies ready, loading, downloading, reload-idle and mi
     assert drop_model_gate(0, .Failed, false, true, false) == .Downloading
     assert drop_model_gate(7, .Failed, false, true, false) == .Downloading
     assert drop_model_gate(0, .Failed, false, false, true) == .ReloadIdle
+    assert drop_model_gate(0, .Failed, false, true, true) == .ReloadIdle
+    assert drop_model_gate(7, .Failed, false, true, true) == .Downloading
     assert drop_model_gate(0, .Failed, false, false, false) == .Missing
     assert drop_model_gate(7, .Failed, false, false, false) == .Missing
     assert drop_model_gate(7, .Failed, false, false, true) == .Missing
@@ -139,6 +141,33 @@ test "drop model gate classifies ready, loading, downloading, reload-idle and mi
     assert drop_wait_for_gate(.Loading) == .Loading
     assert drop_wait_for_gate(.Downloading) == .Downloading
     assert drop_wait_for_gate(.Missing) == .Missing
+}
+
+test "drop reload-failure backoff latches until expiry, model change, new drop or clear" {
+    let st = DropTranscribeState {}
+    assert drop_can_retry_reload(st, "/m/a.gguf", 1_000)
+    drop_record_reload_failure(mut st, "/m/a.gguf", 1_000)
+    assert !drop_can_retry_reload(st, "/m/a.gguf", 1_000)
+    assert !drop_can_retry_reload(st, "/m/a.gguf", 1_000 + DROP_RELOAD_BACKOFF_NS - 1)
+    assert drop_can_retry_reload(st, "/m/b.gguf", 1_000)
+    assert drop_can_retry_reload(st, "/m/a.gguf", 1_000 + DROP_RELOAD_BACKOFF_NS)
+
+    // New drop clears backoff immediately; duplicate drop does not.
+    drop_record_reload_failure(mut st, "/m/a.gguf", 10_000)
+    assert drop_enqueue_path(mut st, "/x/one.wav") == .Ok(true)
+    assert drop_can_retry_reload(st, "/m/a.gguf", 10_000)
+    drop_record_reload_failure(mut st, "/m/a.gguf", 10_000)
+    assert drop_enqueue_path(mut st, "/x/one.wav") == .Ok(false)
+    assert !drop_can_retry_reload(st, "/m/a.gguf", 10_000)
+
+    // Clear resets backoff; near-MAX timestamp saturates without overflow.
+    let _ = drop_clear_state(mut st)
+    assert drop_can_retry_reload(st, "/m/a.gguf", 10_000)
+    drop_record_reload_failure(mut st, "/m/a.gguf", std.u64.MAX - 10)
+    assert st.reload_retry_after_ns == std.u64.MAX
+    assert !drop_can_retry_reload(st, "/m/a.gguf", std.u64.MAX - 1)
+    drop_clear_reload_backoff(mut st)
+    assert drop_can_retry_reload(st, "/m/a.gguf", 0)
 }
 
 test "drop while model downloading or loading stays queued without spinning then resumes on ready" {

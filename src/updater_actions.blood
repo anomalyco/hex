@@ -77,7 +77,7 @@ priv fn updater_is_idle_for_apply(app: LiveRuntime) -> bool {
         && !app.paste_gate.has_pending_restore()
         && app.meetings.in_flight is .None
         && !(app.meetings.menu_state is .Recording)
-        && app.drop.asr_job_id == 0
+        && !drop_has_work(app.drop)
         && !(app.annot.phase is .Recording)
 }
 

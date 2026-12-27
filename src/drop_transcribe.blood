@@ -5,6 +5,7 @@ namespace hex
 priv const DROP_AUDIO_EXTS_CSV: str = "wav,mp3,m4a,aac,flac,caf,aiff,aif,mp4,mov"
 priv const DROP_MAX_QUEUE: u64 = 16
 priv const DROP_DEFAULT_CHUNK_SAMPLES: u64 = 448_000 // 28 s at 16 kHz
+priv const DROP_RELOAD_BACKOFF_NS: u64 = 5_000_000_000 // 5 s
 
 @derive(Copy, Eq, Show)
 priv enum DropPhase {
@@ -81,6 +82,8 @@ priv struct DropTranscribeState {
     batch_err: u64 = 0
     last_error: str = ""
     last_out_path: str = ""
+    reload_retry_after_ns: u64 = 0
+    reload_failed_path: str = ""
 }
 
 @budget(max_heap_allocs: 0)
@@ -94,9 +97,31 @@ priv fn drop_model_gate(
     if active_handle != 0 && active_state is .Ready { return .Ready }
     if active_handle != 0 && active_state is .Loading { return .Loading }
     if warming { return .Loading }
-    if speech_downloading { return .Downloading }
     if active_handle == 0 && unloaded_idle { return .ReloadIdle }
+    if speech_downloading { return .Downloading }
     .Missing
+}
+
+@budget(max_heap_allocs: 0)
+priv fn drop_can_retry_reload(st: DropTranscribeState, model_path: str, now_ns: u64) -> bool {
+    if st.reload_retry_after_ns == 0 { return true }
+    if st.reload_failed_path != model_path { return true }
+    now_ns >= st.reload_retry_after_ns
+}
+
+priv fn drop_record_reload_failure(mut st: DropTranscribeState, model_path: str, now_ns: u64) {
+    st.reload_failed_path = model_path.clone()
+    st.reload_retry_after_ns = if now_ns > std.u64.MAX - DROP_RELOAD_BACKOFF_NS {
+        std.u64.MAX
+    } else {
+        now_ns + DROP_RELOAD_BACKOFF_NS
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn drop_clear_reload_backoff(mut st: DropTranscribeState) {
+    st.reload_retry_after_ns = 0
+    st.reload_failed_path = ""
 }
 
 @budget(max_heap_allocs: 0)
@@ -219,6 +244,7 @@ priv fn drop_clear_state(mut st: DropTranscribeState) -> DropClearReceipt {
     st.batch_ok = 0
     st.batch_err = 0
     st.last_error = ""
+    drop_clear_reload_backoff(mut st)
     DropClearReceipt {
         active_wav,
         prefetch_wav: pf.temp_wav,
@@ -447,6 +473,7 @@ priv fn drop_enqueue_path(mut st: DropTranscribeState, path: str) -> Result<bool
         return .Err("Transcription queue is full (max ${DROP_MAX_QUEUE} files).")
     }
     st.queue.push(p.clone())
+    drop_clear_reload_backoff(mut st)
     .Ok(true)
 }
 

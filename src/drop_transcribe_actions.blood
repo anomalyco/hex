@@ -410,15 +410,29 @@ priv fn step_live_drop_transcribe(mut app: LiveRuntime, now_ns: u64)
 
     let asr = app.models.active_handle
     let asr_state = if asr != 0 { host_asr_ready_state(asr) } else { AsrReadyState.Failed }
+    let speech_dl = app.settings.download.is_speech_active()
     let gate = drop_model_gate(
         asr,
         asr_state,
         app.models.is_warming(),
-        app.settings.download.is_speech_active(),
+        speech_dl,
         app.models.unloaded_idle,
     )
     if gate is .ReloadIdle && drop_has_work(app.drop) {
-        gate = if labs_ensure_model_loaded(mut app, now_ns) { .Loading } else { .Missing }
+        let fallback = if speech_dl { DropModelGate.Downloading } else { DropModelGate.Missing }
+        if drop_can_retry_reload(app.drop, app.settings.model_path, now_ns) {
+            if labs_ensure_model_loaded(mut app, now_ns) {
+                drop_clear_reload_backoff(mut app.drop)
+                gate = .Loading
+            } else {
+                drop_record_reload_failure(mut app.drop, app.settings.model_path, now_ns)
+                gate = fallback
+            }
+        } else {
+            gate = fallback
+        }
+    } else if !(gate is .ReloadIdle) {
+        drop_clear_reload_backoff(mut app.drop)
     }
 
     if app.drop.phase is .Transcribing && app.drop.asr_job_id != 0 {
