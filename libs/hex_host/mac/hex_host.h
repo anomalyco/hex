@@ -4,7 +4,9 @@
 #include <stdint.h>
 
 // Magic kCGEventSourceUserData marker stamped on every synthetic event posted by Blood Hex
-// (Cmd+V paste and 0x44 chord-breaker) so the CGEventTap ignores our own synthetic input.
+// (Cmd+V paste, Return, Cmd+Z undo, paced typing, and 0x44 chord-breaker) so the CGEventTap
+// ignores our own synthetic input. Posted at kCGHIDEventTap (not kCGAnnotatedSessionEventTap)
+// so keystrokes reach keyboard-focused nonactivating NSPanels such as launcher windows.
 #define HEX_SYNTHETIC_EVENT_TAG 0x42484558LL
 
 // Truncates `len` to `<= cap` without splitting a UTF-8 multibyte codepoint sequence.

@@ -20,7 +20,29 @@ uint16_t hex_mac_undo_keycode(void) {
     return 6u;
 }
 
+#import <ApplicationServices/ApplicationServices.h>
+static bool g_test_ax_trusted = false;
+static size_t g_test_posted_n = 0;
+static CGEventTapLocation g_test_posted_loc[8];
+static int64_t g_test_posted_tag[8];
+static int64_t g_test_posted_kc[8];
+static CGEventFlags g_test_posted_flags[8];
+static Boolean test_ax_is_trusted(void) { return g_test_ax_trusted; }
+static void test_cg_event_post(CGEventTapLocation loc, CGEventRef ev) {
+    if (g_test_posted_n < 8u) {
+        size_t i = g_test_posted_n;
+        g_test_posted_loc[i] = loc;
+        g_test_posted_tag[i] = CGEventGetIntegerValueField(ev, kCGEventSourceUserData);
+        g_test_posted_kc[i] = CGEventGetIntegerValueField(ev, kCGKeyboardEventKeycode);
+        g_test_posted_flags[i] = CGEventGetFlags(ev);
+    }
+    g_test_posted_n++;
+}
+#define AXIsProcessTrusted test_ax_is_trusted
+#define CGEventPost test_cg_event_post
 #import "../hotkey_mac.m"
+#undef CGEventPost
+#undef AXIsProcessTrusted
 #import "../cleanup_mac.m"
 #import "../audio_mac.m"
 #define HEX_TEST_SCREEN_REC_FIT_ONLY 1
@@ -711,6 +733,49 @@ int main(void) {
             assert(!g_test_mel_hook_installed);
             if (saved) setenv("BLOOD_HEX_DSP_DYLIB", saved.UTF8String, 1);
             else unsetenv("BLOOD_HEX_DSP_DYLIB");
+        }
+
+        // Synthetic keystrokes (Cmd+V, Cmd+Z, Return) posted at kCGHIDEventTap must carry
+        // HEX_SYNTHETIC_EVENT_TAG and pass through on_cg_event without queueing or waking.
+        {
+            g_test_ax_trusted = true;
+            g_test_posted_n = 0;
+            assert(hex_mac_send_undo() == 1u);
+            assert(g_test_posted_n == 2u);
+            for (size_t i = 0; i < 2u; i++) {
+                assert(g_test_posted_loc[i] == kCGHIDEventTap);
+                assert(g_test_posted_tag[i] == HEX_SYNTHETIC_EVENT_TAG);
+                assert(g_test_posted_kc[i] == 6);
+                assert((g_test_posted_flags[i] & kCGEventFlagMaskCommand) != 0);
+            }
+            g_test_ax_trusted = false;
+
+            HexHotkey sh;
+            memset(&sh, 0, sizeof(sh));
+            sh.active_tap = true;
+            atomic_init(&sh.wake_all, true);
+            uint64_t shh = (uint64_t)(uintptr_t)&sh;
+            // Arm a swallow chord matching Cmd+V (keycode 9, Cmd=Any) to prove tagged events bypass it.
+            uint64_t cmd_v_slot = (9uLL << 32) | (1uLL << 31) | 0x03uLL | (1uLL << 25);
+            assert(hk_chord_matches(9u, pack_cg_mods(kCGEventFlagMaskCommand), cmd_v_slot));
+            assert(hex_mac_hotkey_set_swallow_chords(shh, 0, 0, 0, 0, 0, 0, 0, cmd_v_slot) == 1u);
+            (void)take_wakes();
+            const CGKeyCode kcs[3] = { 9, 6, 36 };
+            const CGEventFlags fls[3] = { kCGEventFlagMaskCommand, kCGEventFlagMaskCommand, 0 };
+            for (int i = 0; i < 3; i++) {
+                CGEventRef dn = CGEventCreateKeyboardEvent(NULL, kcs[i], true);
+                CGEventRef up = CGEventCreateKeyboardEvent(NULL, kcs[i], false);
+                CGEventSetFlags(dn, fls[i]);
+                CGEventSetFlags(up, fls[i]);
+                CGEventSetIntegerValueField(dn, kCGEventSourceUserData, HEX_SYNTHETIC_EVENT_TAG);
+                CGEventSetIntegerValueField(up, kCGEventSourceUserData, HEX_SYNTHETIC_EVENT_TAG);
+                assert(on_cg_event(NULL, kCGEventKeyDown, dn, &sh) == dn);
+                assert(on_cg_event(NULL, kCGEventKeyUp, up, &sh) == up);
+                CFRelease(dn);
+                CFRelease(up);
+            }
+            assert(atomic_load(&sh.w) == 0u);
+            assert(take_wakes() == 0u);
         }
 
         run_audio_route_tests();
