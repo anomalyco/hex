@@ -310,6 +310,34 @@ pub(crate) fn check_default_reaches_sound_server() {
     }
 }
 
+/// What to add to the error when ALSA's default device would not open.
+const DEFAULT_OPEN_FAILED_HINT: &str = "ALSA's default device does not reach the sound server; \
+     install pipewire-alsa, then restart Hex";
+
+/// After ALSA's default device would not open, returns the error with a
+/// `pipewire-alsa` hint when the sound server lists microphones. Without
+/// the ALSA plugin, ALSA's default is a sound card that may have no capture
+/// device at all (an HDMI-only first card), so the open fails before any
+/// stream could be looked for in the sound server (#4599). Settings shows
+/// the same note as when the stream opens on the wrong card.
+pub(crate) fn explain_default_open_failure(
+    error: color_eyre::eyre::Report,
+) -> color_eyre::eyre::Report {
+    let lists_microphones = sources().is_some_and(|sources| sources.iter().any(is_pinnable));
+    with_default_open_hint(error, lists_microphones)
+}
+
+fn with_default_open_hint(
+    error: color_eyre::eyre::Report,
+    lists_microphones: bool,
+) -> color_eyre::eyre::Report {
+    if !lists_microphones {
+        return error;
+    }
+    set_default_bypasses_sound_server(true);
+    color_eyre::eyre::eyre!("{error:#} ({DEFAULT_OPEN_FAILED_HINT})")
+}
+
 /// This process's capture streams, or `None` without a sound server to ask.
 fn own_streams(pid: u32) -> Option<Vec<SourceOutput>> {
     let json = pactl(&["-f", "json", "list", "source-outputs"])?;
@@ -497,6 +525,25 @@ mod tests {
         set_default_bypasses_sound_server(false);
         assert_eq!(listing(), before.wrapping_add(2));
         assert_eq!(crate::audio::input_route_generation(), route);
+    }
+
+    #[test]
+    fn a_default_that_will_not_open_suggests_pipewire_alsa_only_with_listed_microphones() {
+        let error = || color_eyre::eyre::eyre!("The requested audio device is not available.");
+        let plain = with_default_open_hint(error(), false);
+        assert_eq!(
+            plain.to_string(),
+            "The requested audio device is not available."
+        );
+        assert!(!default_bypasses_sound_server());
+        let hinted = with_default_open_hint(error(), true);
+        assert!(hinted.to_string().contains("install pipewire-alsa"));
+        assert!(
+            hinted
+                .to_string()
+                .starts_with("The requested audio device is not available.")
+        );
+        assert!(default_bypasses_sound_server(), "Settings shows the note");
     }
 
     #[test]
