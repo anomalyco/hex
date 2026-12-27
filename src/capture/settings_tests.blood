@@ -162,7 +162,10 @@ test "capture settings clicks card 3 shortcut record and clear" {
     let area_row = csv_row(card3, 0)
     let (clx, cly) = csv_test_center(csv_shortcut_clear_rect(area_row))
     assert capture_settings_panel_click(width, top_y, data, clx, cly) == .Some(CaptureSettingAction.ClearShortcut { slot: ShortcutSlot.CapArea })
-    let (rx, ry) = csv_test_center(csv_shortcut_button_rect(area_row, binding.label(), true))
+    let area_lbl = csv_shortcut_label(false, ShortcutSlot.Primary, .Some(binding), ShortcutSlot.CapArea)
+    assert area_lbl == hotkey_verb_keys(binding)
+    assert !area_lbl.contains("to dictate")
+    let (rx, ry) = csv_test_center(csv_shortcut_button_rect(area_row, area_lbl, true))
     assert capture_settings_panel_click(width, top_y, data, rx, ry) == .Some(CaptureSettingAction.RecordShortcut { slot: ShortcutSlot.CapArea })
 
     let window_row = csv_row(card3, 1)

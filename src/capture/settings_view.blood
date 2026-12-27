@@ -150,7 +150,7 @@ priv fn csv_shortcut_label(
 ) -> str {
     if recording_hotkey && recording_slot == slot { return "Press shortcut…" }
     match binding {
-        .Some(b) => b.label()
+        .Some(b) => hotkey_verb_keys(b)
         .None => "Not set"
     }
 }
