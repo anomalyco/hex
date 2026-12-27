@@ -453,12 +453,6 @@ priv fn apply_history_action(mut app: LiveRuntime, act: HistoryUiAction, now_ns:
             clamp_vocab_scroll(mut app.history)
         }
         HistoryUiAction.ImportFromHex => run_ui_import_from_hex(mut app, mut db)
-        HistoryUiAction.CopyAgentPrompt => {
-            let ok = host_paste_copy_user(agent_setup_prompt())
-            app.history.status_note = if ok { "Copied agent prompt" } else { "Copy failed" }
-            if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
-            app.history.dirty = true
-        }
         HistoryUiAction.AddReplacement => commit_replacement(mut app.history, mut app.machine, mut db)
         HistoryUiAction.DeleteReplacement { index } => {
             let rules = rules_without(app.history.rules, .Some(index), "")

@@ -381,11 +381,11 @@ test "Setup card Agent setup row hits CopyAgentPrompt and matches print_help and
     let ibtn = extra_settings_import_button(anchor)
     assert abtn.y > sbtn.y && abtn.y + abtn.h <= card.y + card.h
     assert ibtn.y > abtn.y
-    assert extra_settings_agent_prompt_hit(anchor, abtn.x + abtn.w * 0.5, abtn.y + abtn.h * 0.5)
-    assert !extra_settings_agent_prompt_hit(anchor, sbtn.x + sbtn.w * 0.5, sbtn.y + sbtn.h * 0.5)
-    assert !extra_settings_agent_prompt_hit(anchor, ibtn.x + ibtn.w * 0.5, ibtn.y + ibtn.h * 0.5)
+    assert extra_settings_click(anchor, snap, abtn.x + abtn.w * 0.5, abtn.y + abtn.h * 0.5) == .Some(.CopyAgentPrompt)
+    assert extra_settings_click(anchor, snap, sbtn.x + sbtn.w * 0.5, sbtn.y + sbtn.h * 0.5) == .Some(.RunOnboarding)
+    assert extra_settings_click(anchor, snap, ibtn.x + ibtn.w * 0.5, ibtn.y + ibtn.h * 0.5) is .None
 
-    // Clicking the button through companion_dispatch dispatches CopyAgentPrompt.
+    // Clicking the button through companion_dispatch dispatches ExtraSettings { act: CopyAgentPrompt }.
     let st = HistoryUiState.new()
     st.tab = .General
     st.page_scroll = 10_000.0
@@ -400,7 +400,7 @@ test "Setup card Agent setup row hits CopyAgentPrompt and matches print_help and
         t_ns: 0,
     }
     provide { ui.WindowHost } {
-        assert companion_dispatch(mut st, 0, snap, ev) == .CopyAgentPrompt
+        assert companion_dispatch(mut st, 0, snap, ev) == .ExtraSettings { act: .CopyAgentPrompt }
     }
 
     let fb = ui.engine.FrameBuffers.new()
@@ -412,7 +412,7 @@ test "Setup card Agent setup row hits CopyAgentPrompt and matches print_help and
 
     // Every --flag and MCP tool in agent_setup_prompt must exist in print_help / mmcp_tools_json.
     let prompt = agent_setup_prompt()
-    assert prompt.contains(" mcp")
+    assert prompt.contains(" mcp") && !prompt.contains("if symlinked")
     let tools_json = mmcp_tools_json()
     for tool in ["list_meetings", "search_transcripts", "get_transcript", "get_meeting_notes", "get_chapters"] {
         assert prompt.contains(tool) && tools_json.contains("\"${tool}\"")

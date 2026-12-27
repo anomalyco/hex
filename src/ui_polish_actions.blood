@@ -287,7 +287,7 @@ priv fn apply_slot_recorder_result(mut app: LiveRuntime, r: RecorderResult, mut 
 }
 
 priv fn apply_extra_settings_action(mut app: LiveRuntime, act: ExtraSettingsAction, now_ns: u64, mut db: bsqlite.Database, mut events: Vec<Event>)
-    needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, std.sys.Fs, std.sys.Stdio }
+    needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, std.sys.Fs, std.sys.Stdio }
 {
     match act {
         ExtraSettingsAction.ToggleCommands => {
@@ -327,6 +327,10 @@ priv fn apply_extra_settings_action(mut app: LiveRuntime, act: ExtraSettingsActi
         }
         ExtraSettingsAction.RunOnboarding => {
             start_live_onboarding_in_window(mut app, true, mut db)
+        }
+        ExtraSettingsAction.CopyAgentPrompt => {
+            let ok = host_paste_copy_user(agent_setup_prompt())
+            app.history.status_note = if ok { "Copied agent prompt" } else { "Copy failed" }
         }
         ExtraSettingsAction.ImportFromHex => run_ui_import_from_hex(mut app, mut db)
     }

@@ -42,6 +42,7 @@ priv enum ExtraSettingsAction {
     ClearSlot { slot: ShortcutSlot }
     ResetPasteLast
     RunOnboarding
+    CopyAgentPrompt
     ImportFromHex
 }
 
@@ -125,11 +126,6 @@ priv fn extra_settings_agent_prompt_button(anchor: ui.Rect) -> ui.Rect {
 }
 
 @budget(max_heap_allocs: 0)
-priv fn extra_settings_agent_prompt_hit(anchor: ui.Rect, x: f32, y: f32) -> bool {
-    rect_contains(slop(extra_settings_agent_prompt_button(anchor), 2.0), x, y)
-}
-
-@budget(max_heap_allocs: 0)
 priv fn extra_settings_import_button(anchor: ui.Rect) -> ui.Rect {
     let row = group_row_rect(extra_settings_setup_card(anchor, true), 2, DS_DESC_ROW_H)
     let bw = push_button_w("", "Import")
@@ -139,11 +135,11 @@ priv fn extra_settings_import_button(anchor: ui.Rect) -> ui.Rect {
 /// Self-contained plain-text prompt explaining local Hex CLI and MCP access for coding agents.
 priv fn agent_setup_prompt() -> str {
     let bin_hint = if std.os.macos() {
-        "Use `/Applications/Hex.app/Contents/MacOS/hex` (or `blood-hex` if on PATH)."
+        "Use `/Applications/Hex.app/Contents/MacOS/hex` (or `/Applications/Hex.app/Contents/MacOS/blood-hex`; or `blood-hex` if on PATH)."
     } else if std.os.windows() {
         "Use `blood-hex.com` (or `blood-hex` if on PATH) for CLI output and stdio MCP."
     } else {
-        "Use `blood-hex` on PATH (or `hex` if symlinked)."
+        "Use `blood-hex` on PATH."
     }
     let bin = if std.os.macos() {
         "/Applications/Hex.app/Contents/MacOS/hex"
@@ -248,6 +244,7 @@ priv fn extra_settings_click(
     if sex_switch_hit(group_row_rect(sc, 2, DS_DESC_ROW_H), x, y) { return .Some(.ToggleCapsLockDictation) }
     if sex_switch_hit(group_row_rect(sc, 3, DS_DESC_ROW_H), x, y) { return .Some(.ToggleMiddleMouseDictation) }
     if rect_contains(slop(extra_settings_setup_button(anchor), 2.0), x, y) { return .Some(.RunOnboarding) }
+    if rect_contains(slop(extra_settings_agent_prompt_button(anchor), 2.0), x, y) { return .Some(.CopyAgentPrompt) }
     if snap.hex_import_available && rect_contains(slop(extra_settings_import_button(anchor), 2.0), x, y) { return .Some(.ImportFromHex) }
     .None
 }
