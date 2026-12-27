@@ -1,4 +1,4 @@
-// Thin macOS CoreAudio PCM output player + HAL output volume/mute/running query + media Play/Pause key.
+// Thin macOS CoreAudio PCM output player + HAL output volume/mute/running query + explicit media pause/resume.
 // Zero business logic: cue waveform synthesis, duck/mute/pause policy, and test silence gating live in Blood.
 // All AudioUnit open/start/stop calls run off the main thread on a dedicated serial queue so UI/HUD
 // rendering and hotkey-to-paste latency are NEVER blocked by CoreAudio HAL device startup.
@@ -7,7 +7,6 @@
 #import <AppKit/AppKit.h>
 #import <AudioToolbox/AudioToolbox.h>
 #import <CoreAudio/CoreAudio.h>
-#import <IOKit/hidsystem/ev_keymap.h>
 #import <dispatch/dispatch.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -466,26 +465,250 @@ uint64_t hex_mac_output_is_running_somewhere(void) {
     return running ? 1u : 0u;
 }
 
-uint64_t hex_mac_media_send_play_pause(void) {
-    @autoreleasepool {
-        for (int pass = 0; pass < 2; pass++) {
-            NSInteger flags = (pass == 0) ? 0x0A00 : 0x0B00;
-            NSInteger data1 = ((NSInteger)NX_KEYTYPE_PLAY << 16) | flags;
-            NSEvent *ev = [NSEvent otherEventWithType:NSEventTypeSystemDefined
-                                             location:NSZeroPoint
-                                        modifierFlags:(NSEventModifierFlags)flags
-                                            timestamp:0
-                                         windowNumber:0
-                                              context:nil
-                                              subtype:8
-                                                data1:data1
-                                                data2:-1];
-            if (!ev) return 0;
-            CGEventRef cg = ev.CGEvent;
-            if (!cg) return 0;
-            CGEventSetIntegerValueField(cg, kCGEventSourceUserData, HEX_SYNTHETIC_EVENT_TAG);
-            CGEventPost(kCGHIDEventTap, cg);
-        }
-        return 1;
+// ---- Explicit per-player media pause/resume (matches Hex 3.9.1) ----
+// Never synthesize NX_KEYTYPE_PLAY: macOS routes it through com.apple.rcd as
+// TogglePlayPause, which launches Apple Music when nothing is running (#4507)
+// and starts already-paused media (#4505). Instead, query only already-running
+// supported players and send explicit pause/play via /usr/bin/osascript on a
+// dedicated serial queue so the UI, hotkey loop, and SFX queue never block.
+
+typedef enum : uint32_t {
+    HEX_MEDIA_PLAYER_MUSIC   = 1u << 0,
+    HEX_MEDIA_PLAYER_SPOTIFY = 1u << 1,
+    HEX_MEDIA_PLAYER_VLC     = 1u << 2,
+} HexMediaPlayerBit;
+
+typedef struct {
+    uint32_t    bit;
+    const char *bundle_id;
+    const char *name;
+    const char *playing_clause;
+    const char *paused_clause;
+} HexMediaPlayerSpec;
+
+static const HexMediaPlayerSpec kHexMediaPlayers[] = {
+    { HEX_MEDIA_PLAYER_MUSIC,   "com.apple.Music",    "Music",   "player state is playing", "player state is paused" },
+    { HEX_MEDIA_PLAYER_SPOTIFY, "com.spotify.client", "Spotify", "player state is playing", "player state is paused" },
+    { HEX_MEDIA_PLAYER_VLC,     "org.videolan.vlc",   "VLC",     "playing",                 "not playing" },
+};
+
+static const size_t kHexMediaPlayerCount = sizeof(kHexMediaPlayers) / sizeof(kHexMediaPlayers[0]);
+static const int64_t kHexMediaScriptTimeoutSec = 30;
+
+static NSString *hex_media_pause_script(uint32_t running_mask) {
+    NSMutableString *script = nil;
+    for (size_t i = 0; i < kHexMediaPlayerCount; i++) {
+        const HexMediaPlayerSpec *p = &kHexMediaPlayers[i];
+        if ((running_mask & p->bit) == 0u) continue;
+        if (!script) script = [NSMutableString stringWithString:@"set pausedPlayers to {}\n"];
+        [script appendFormat:
+            @"\ntry\n"
+            @"  if application \"%s\" is running then\n"
+            @"    tell application \"%s\"\n"
+            @"      if %s then\n"
+            @"        pause\n"
+            @"        set end of pausedPlayers to \"%s\"\n"
+            @"      end if\n"
+            @"    end tell\n"
+            @"  end if\n"
+            @"end try\n",
+            p->name, p->name, p->playing_clause, p->name];
     }
+    if (!script) return nil;
+    [script appendString:@"return pausedPlayers\n"];
+    return script;
+}
+
+static NSString *hex_media_resume_script(uint32_t resume_mask) {
+    NSMutableString *script = nil;
+    for (size_t i = 0; i < kHexMediaPlayerCount; i++) {
+        const HexMediaPlayerSpec *p = &kHexMediaPlayers[i];
+        if ((resume_mask & p->bit) == 0u) continue;
+        if (!script) script = [NSMutableString string];
+        [script appendFormat:
+            @"try\n"
+            @"  if application \"%s\" is running then\n"
+            @"    tell application \"%s\"\n"
+            @"      if %s then play\n"
+            @"    end tell\n"
+            @"  end if\n"
+            @"end try\n",
+            p->name, p->name, p->paused_clause];
+    }
+    return script;
+}
+
+static uint32_t hex_media_parse_paused_mask(NSString *output) {
+    if (!output || output.length == 0) return 0u;
+    NSCharacterSet *ws = [NSCharacterSet whitespaceAndNewlineCharacterSet];
+    uint32_t mask = 0u;
+    for (NSString *part in [output componentsSeparatedByString:@","]) {
+        NSString *trimmed = [part stringByTrimmingCharactersInSet:ws];
+        if (trimmed.length == 0) continue;
+        for (size_t i = 0; i < kHexMediaPlayerCount; i++) {
+            NSString *name = [NSString stringWithUTF8String:kHexMediaPlayers[i].name];
+            if ([trimmed isEqualToString:name]) {
+                mask |= kHexMediaPlayers[i].bit;
+                break;
+            }
+        }
+    }
+    return mask;
+}
+
+static uint32_t hex_media_running_players_mask(void) {
+    @autoreleasepool {
+        uint32_t mask = 0u;
+        for (size_t i = 0; i < kHexMediaPlayerCount; i++) {
+            NSString *bid = [NSString stringWithUTF8String:kHexMediaPlayers[i].bundle_id];
+            NSArray<NSRunningApplication *> *apps =
+                [NSRunningApplication runningApplicationsWithBundleIdentifier:bid];
+            for (NSRunningApplication *app in apps) {
+                if (!app.isTerminated) {
+                    mask |= kHexMediaPlayers[i].bit;
+                    break;
+                }
+            }
+        }
+        return mask;
+    }
+}
+
+static NSString *hex_media_run_osascript(NSString *script) {
+    if (!script || script.length == 0) return nil;
+    NSTask *task = [[NSTask alloc] init];
+    task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/osascript"];
+    task.arguments = @[ @"-e", script ];
+    NSPipe *out_pipe = [NSPipe pipe];
+    task.standardInput = [NSFileHandle fileHandleWithNullDevice];
+    task.standardOutput = out_pipe;
+    task.standardError = [NSFileHandle fileHandleWithNullDevice];
+
+    dispatch_semaphore_t exited = dispatch_semaphore_create(0);
+    task.terminationHandler = ^(__unused NSTask *t) {
+        dispatch_semaphore_signal(exited);
+    };
+
+    NSError *err = nil;
+    if (![task launchAndReturnError:&err]) {
+        [out_pipe.fileHandleForReading closeAndReturnError:nil];
+        [out_pipe.fileHandleForWriting closeAndReturnError:nil];
+        return nil;
+    }
+    // Output is at most "Music, Spotify, VLC\n", well under the pipe buffer, so
+    // waiting for exit before draining stdout cannot deadlock.
+    dispatch_time_t deadline = dispatch_time(DISPATCH_TIME_NOW, kHexMediaScriptTimeoutSec * NSEC_PER_SEC);
+    if (dispatch_semaphore_wait(exited, deadline) != 0) {
+        [task terminate];
+        (void)dispatch_semaphore_wait(exited, dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC));
+        [out_pipe.fileHandleForReading closeAndReturnError:nil];
+        return nil;
+    }
+    NSData *data = [out_pipe.fileHandleForReading readDataToEndOfFileAndReturnError:nil];
+    [out_pipe.fileHandleForReading closeAndReturnError:nil];
+    if (task.terminationReason != NSTaskTerminationReasonExit || task.terminationStatus != 0) {
+        return nil;
+    }
+    if (!data) return @"";
+    return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"";
+}
+
+typedef struct {
+    uint32_t (*running_mask)(void);
+    NSString *(*run_script)(NSString *script);
+} HexMediaOps;
+
+static HexMediaOps g_media_ops = {
+    .running_mask = hex_media_running_players_mask,
+    .run_script = hex_media_run_osascript,
+};
+
+typedef struct {
+    pthread_mutex_t mu;
+    uint64_t        gen;
+    bool            want_paused;
+    uint32_t        paused_mask; // owned exclusively by media_queue()
+} HexMediaState;
+
+static HexMediaState g_media = {
+    .mu = PTHREAD_MUTEX_INITIALIZER,
+    .gen = 0u,
+    .want_paused = false,
+    .paused_mask = 0u,
+};
+
+static dispatch_queue_t media_queue(void) {
+    static dispatch_queue_t q = NULL;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(
+            DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0);
+        q = dispatch_queue_create("anomaly.hex.media", attr);
+    });
+    return q;
+}
+
+static void hex_media_pause_on_queue(uint64_t my_gen, uint32_t running_mask) {
+    @autoreleasepool {
+        pthread_mutex_lock(&g_media.mu);
+        bool active = g_media.want_paused && g_media.gen == my_gen;
+        pthread_mutex_unlock(&g_media.mu);
+        if (!active) return;
+
+        NSString *script = hex_media_pause_script(running_mask);
+        if (!script) return;
+        NSString *out = g_media_ops.run_script(script);
+        if (!out) return;
+        g_media.paused_mask |= (hex_media_parse_paused_mask(out) & running_mask);
+    }
+}
+
+static void hex_media_resume_on_queue(void) {
+    @autoreleasepool {
+        pthread_mutex_lock(&g_media.mu);
+        bool still_want_paused = g_media.want_paused;
+        pthread_mutex_unlock(&g_media.mu);
+        // A newer dictation started before this resume ran; keep paused_mask so
+        // playback is not blipped on between back-to-back dictations.
+        if (still_want_paused) return;
+
+        uint32_t to_resume = g_media.paused_mask;
+        g_media.paused_mask = 0u;
+        if (to_resume == 0u) return;
+
+        uint32_t mask = to_resume & g_media_ops.running_mask();
+        NSString *script = hex_media_resume_script(mask);
+        if (!script) return;
+        (void)g_media_ops.run_script(script);
+    }
+}
+
+uint64_t hex_mac_media_pause(void) {
+    uint32_t running = g_media_ops.running_mask();
+    if (running == 0u) return 0u;
+    pthread_mutex_lock(&g_media.mu);
+    uint64_t my_gen = ++g_media.gen;
+    g_media.want_paused = true;
+    dispatch_async(media_queue(), ^{
+        hex_media_pause_on_queue(my_gen, running);
+    });
+    pthread_mutex_unlock(&g_media.mu);
+    return 1u;
+}
+
+uint64_t hex_mac_media_resume(void) {
+    pthread_mutex_lock(&g_media.mu);
+    ++g_media.gen;
+    g_media.want_paused = false;
+    dispatch_async(media_queue(), ^{
+        hex_media_resume_on_queue();
+    });
+    pthread_mutex_unlock(&g_media.mu);
+    return 1u;
+}
+
+uint64_t hex_mac_media_send_play_pause(void) {
+    // Kept for cross-platform header compatibility; macOS never posts a blind
+    // NX_KEYTYPE_PLAY toggle. Call hex_mac_media_pause / hex_mac_media_resume.
+    return 0u;
 }

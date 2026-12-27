@@ -91,6 +91,8 @@ uint64_t hex_mac_muffle_teardown(void);
 uint64_t hex_mac_output_set_muted(uint64_t muted);
 uint64_t hex_mac_output_is_running_somewhere(void);
 uint64_t hex_mac_media_send_play_pause(void);
+uint64_t hex_mac_media_pause(void);
+uint64_t hex_mac_media_resume(void);
 
 // ---- CGEventTap hotkey listener (active w/ listen-only fallback) ----
 // Packed into 4 u64 words per event: [kind, key_code, mod_bits, t_ns].

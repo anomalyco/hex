@@ -1,7 +1,7 @@
 /// Pure-Blood output media guard while dictating (`DoNothing`, `DuckOutput`, `MuteOutput`, `PauseMedia`).
 /// Safe by design:
-/// - `PauseMedia` ONLY posts Play/Pause when CoreAudio reports active output (`is_running_somewhere`),
-///   preventing accidental launches/resumes of Music/Spotify when nothing was playing.
+/// - `PauseMedia` calls explicit `host_media_pause` / `host_media_resume` when output is active,
+///   so hosts pause only verified-playing media and resume only what Hex paused.
 /// - `DuckOutput` and `MuteOutput` snapshot pre-dictation volume/mute and skip restore if the user
 ///   manually adjusted volume/mute while dictating.
 namespace hex
@@ -263,14 +263,14 @@ pub fn MediaGuard.end_at(
     act
 }
 
-/// Applies a `MediaAction` through the thin macOS host shim unless `silent_gate` is true.
-priv fn media_guard_apply_host(act: MediaAction, ramp_ms: u64, silent_gate: bool) -> bool needs { hex_host.AudioHost } {
+/// Applies a `MediaAction` through the thin host shim unless `silent_gate` is true.
+priv fn media_guard_apply_host(act: MediaAction, ramp_ms: u64, silent_gate: bool, is_start: bool) -> bool needs { hex_host.AudioHost } {
     if silent_gate { return false }
     match act {
         MediaAction.None => false
         MediaAction.SetVolume(v) => host_output_ramp_volume(v, ramp_ms)
         MediaAction.SetMuted(m) => host_output_set_muted(m)
-        MediaAction.SendPlayPause => host_media_send_play_pause()
+        MediaAction.SendPlayPause => if is_start { host_media_pause() } else { host_media_resume() }
         MediaAction.StartMuffle => host_muffle_start()
         MediaAction.StopMuffle => {
             host_muffle_stop()
@@ -286,7 +286,7 @@ priv fn media_guard_on_start(mut mg: MediaGuard, policy: MediaPolicy, silent_gat
     let running = (policy is .DuckOutput || policy is .MuffleOutput || policy is .PauseMedia) && host_output_is_running_somewhere()
     let act = mg.begin(policy, vol, muted, running)
     if act is .SetVolume(_) { mg.ramp_done_ns = now_ns + MEDIA_RAMP_SETTLE_NS }
-    let ok = media_guard_apply_host(act, 120u64, false)
+    let ok = media_guard_apply_host(act, 120u64, false, true)
     if !ok {
         match act {
             MediaAction.None => ()
@@ -296,7 +296,7 @@ priv fn media_guard_on_start(mut mg: MediaGuard, policy: MediaPolicy, silent_gat
                 if fb is .SetVolume(_) { mg.ramp_done_ns = now_ns + MEDIA_RAMP_SETTLE_NS }
                 match fb {
                     MediaAction.None => ()
-                    _ => { if !media_guard_apply_host(fb, 120u64, false) { mg.rollback() } }
+                    _ => { if !media_guard_apply_host(fb, 120u64, false, true) { mg.rollback() } }
                 }
             }
             _ => mg.rollback()
@@ -309,7 +309,6 @@ priv fn media_guard_on_stop(mut mg: MediaGuard, silent_gate: bool, now_ns: u64) 
     let vol: Option<f32> = if mg.applied_volume >= 0.0f32 { host_output_get_volume() } else { .None }
     let muted: Option<bool> = if mg.did_mute { host_output_get_muted() } else { .None }
     let act = mg.end_at(vol, muted, now_ns)
-    // If the user manually resumed playback during dictation, never pause it on stop.
-    if act is .SendPlayPause && !silent_gate && host_output_is_running_somewhere() { return }
-    let _ = media_guard_apply_host(act, 180u64, silent_gate)
+    // Each host's media_resume resumes only what Hex paused (toggle hosts guard on active output).
+    let _ = media_guard_apply_host(act, 180u64, silent_gate, false)
 }

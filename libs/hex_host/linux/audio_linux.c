@@ -713,6 +713,8 @@ uint64_t hex_mac_media_send_play_pause(void) {
     char *argv[] = { "playerctl", "play-pause", NULL };
     return hx_spawn_wait(argv, 1000) == 0 ? 1u : 0u;
 }
+uint64_t hex_mac_media_pause(void)  { return hex_mac_media_send_play_pause(); }
+uint64_t hex_mac_media_resume(void) { return hex_mac_output_is_running_somewhere() ? 0u : hex_mac_media_send_play_pause(); }
 
 uint64_t hex_mac_muffle_start(void)    { return 0u; }
 uint64_t hex_mac_muffle_stop(void)     { return 0u; }
