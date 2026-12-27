@@ -53,12 +53,34 @@ pub fn ModelFamily.slug(f: ModelFamily) -> str {
     }
 }
 
-/// Classifies a GGUF model filename/path into its ASR architecture family.
+/// Classifies a GGUF `general.architecture` value (e.g. `parakeet`, `cohere_v2`, `qwen3_asr`)
+/// into its ASR architecture family.
+priv fn model_family_from_arch(arch: str) -> ModelFamily {
+    let low = std.text.lower(arch.trim())
+    if low.starts_with("parakeet") || low.starts_with("nemotron") || low.starts_with("nemo") {
+        .Parakeet
+    } else if low.starts_with("cohere") {
+        .Cohere
+    } else if low.starts_with("qwen") {
+        .Qwen3
+    } else if low.starts_with("whisper") {
+        .Whisper
+    } else if low.starts_with("sensevoice") || low.starts_with("funasr") {
+        .SenseVoice
+    } else {
+        .Unknown
+    }
+}
+
+/// Classifies a GGUF model filename/path into its ASR architecture family (fallback when
+/// `general.architecture` is absent or unavailable).
 priv fn model_family_from_name(name_or_path: str) -> ModelFamily {
     let low = std.text.lower(path_basename(name_or_path))
-    if low.contains("parakeet") || low.contains("nemotron") || low.contains("nemo") {
+    if low.contains("parakeet") || low.contains("nemotron") || low.contains("nemo")
+        || low.contains("fluid-speech") || low.contains("fluid_speech")
+        || low.contains("orukeet") || low.contains("underdog-bark") || low.contains("underdog_bark") {
         .Parakeet
-    } else if low.contains("cohere") {
+    } else if low.contains("cohere") || low.contains("koasr") {
         .Cohere
     } else if low.contains("qwen") {
         .Qwen3
@@ -69,6 +91,15 @@ priv fn model_family_from_name(name_or_path: str) -> ModelFamily {
     } else {
         .Unknown
     }
+}
+
+/// Resolves `ModelFamily` from GGUF `general.architecture` when present and non-`unknown`,
+/// falling back to `model_family_from_name`.
+priv fn model_family_from_meta(meta: GgufModelMeta, name_or_path: str) -> ModelFamily {
+    if meta.arch.len() > 0 && !std.text.eq_ignore_ascii_case(meta.arch, "unknown") {
+        return model_family_from_arch(meta.arch)
+    }
+    model_family_from_name(name_or_path)
 }
 
 /// Default single-pass chunk window (milliseconds) for a model family, conservatively sized so
@@ -106,10 +137,22 @@ priv fn model_cleanup_asr(fam: ModelFamily) -> CleanupAsr {
     }
 }
 
-/// True when the model family natively supports streaming incremental decoding in `transcribe.cpp`.
-@budget(max_heap_allocs: 0)
-priv fn model_family_streams(fam: ModelFamily) -> bool {
-    fam is .Parakeet
+/// Conservative filename-only fallback for streaming capability when GGUF
+/// `stt.capability.streaming` and runtime `AsrCaps.supports_streaming` are unavailable.
+/// Offline Parakeet TDT (v2/v3), Fluid Speech Pro, custom Parakeet, and unknown models return false.
+priv fn model_name_streams(name_or_path: str) -> bool {
+    let low = std.text.lower(path_basename(name_or_path))
+    if !(model_family_from_name(low) is .Parakeet) { return false }
+    low.contains("unified") || low.contains("streaming") || low.contains("realtime") || low.contains("cache-aware")
+}
+
+/// Resolves streaming capability from GGUF `stt.capability.streaming` when present,
+/// falling back to `model_name_streams`. Runtime `AsrCaps.supports_streaming` overrides once loaded.
+priv fn model_streams_from_meta(meta: GgufModelMeta, name_or_path: str) -> bool {
+    match meta.streaming {
+        .Some(v) => v
+        .None => model_name_streams(name_or_path)
+    }
 }
 
 /// Minimum offline clip window (1.5 s @ 16 kHz) plus 400 ms trailing silence (Hex #657)
@@ -146,6 +189,7 @@ priv struct CatalogModel {
     filename: str
     display_name: str
     family: ModelFamily
+    supports_streaming: bool = false
     size_mb: u64
     verified: bool
     active: bool
@@ -174,24 +218,30 @@ priv fn model_has_verified_receipt(model_path: str) -> bool needs { std.sys.Fs }
 /// Discovers local GGUF speech models read-only across an already-resolved `hex_models_dir`,
 /// optional `blood_hex_home/models`, and `active_path`'s parent directory.
 priv fn discover_catalog_models_in(hex_models_dir: str, blood_hex_home: str, active_path: str) -> Vec<CatalogModel> needs { std.sys.Fs } {
-    let out: Vec<CatalogModel> = []
     let scanned: Vec<ScannedModel> = []
+    let sources: Vec<CatalogSource> = []
     for spec in collect_model_search_dirs_in(hex_models_dir, blood_hex_home, active_path) {
         let before = scanned.len()
         scan_gguf_models_in_dir(spec.dir, mut scanned)
-        for i in before..scanned.len() {
-            let s = scanned[i]
-            out.push(CatalogModel {
-                path: s.path.clone(),
-                filename: s.filename.clone(),
-                display_name: s.display_name.clone(),
-                family: model_family_from_name(s.filename),
-                size_mb: s.size_mb,
-                verified: model_has_verified_receipt(s.path),
-                active: path_eq(s.path, active_path),
-                source: spec.source,
-            })
+        for _ in before..scanned.len() {
+            sources.push(spec.source)
         }
+    }
+    disambiguate_scanned_names(mut scanned)
+    let out: Vec<CatalogModel> = []
+    for i in 0..scanned.len() {
+        let s = scanned[i]
+        out.push(CatalogModel {
+            path: s.path.clone(),
+            filename: s.filename.clone(),
+            display_name: s.display_name.clone(),
+            family: s.family,
+            supports_streaming: s.supports_streaming,
+            size_mb: s.size_mb,
+            verified: model_has_verified_receipt(s.path),
+            active: path_eq(s.path, active_path),
+            source: sources[i],
+        })
     }
     out
 }
@@ -212,7 +262,7 @@ priv fn resolve_model_query(query: str, models: [CatalogModel]) -> Option<Catalo
         if path_eq(m.path, trimmed) || std.text.eq_fold(m.path, trimmed) || std.text.eq_fold(m.filename, trimmed) {
             return .Some(CatalogModel {
                 path: m.path.clone(), filename: m.filename.clone(), display_name: m.display_name.clone(),
-                family: m.family, size_mb: m.size_mb, verified: m.verified, active: m.active, source: m.source,
+                family: m.family, supports_streaming: m.supports_streaming, size_mb: m.size_mb, verified: m.verified, active: m.active, source: m.source,
             })
         }
     }
@@ -221,7 +271,7 @@ priv fn resolve_model_query(query: str, models: [CatalogModel]) -> Option<Catalo
         if std.text.lower(m.display_name).contains(q) || m.family.slug() == q || std.text.lower(m.filename).contains(q) {
             return .Some(CatalogModel {
                 path: m.path.clone(), filename: m.filename.clone(), display_name: m.display_name.clone(),
-                family: m.family, size_mb: m.size_mb, verified: m.verified, active: m.active, source: m.source,
+                family: m.family, supports_streaming: m.supports_streaming, size_mb: m.size_mb, verified: m.verified, active: m.active, source: m.source,
             })
         }
     }

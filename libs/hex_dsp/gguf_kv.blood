@@ -54,6 +54,15 @@ pub fn gguf_find_kv_bytes(buf: [u8], key: [u8]) -> Option<(u32, u64)> {
     gguf_find_kv_entry(buf, "", key, true)
 }
 
+/// Reads a GGUF boolean KV entry (`GGUF_TYPE_BOOL`, value `0` or `1`) from a header prefix.
+@budget(max_heap_allocs: 0)
+pub fn gguf_get_bool(buf: [u8], key: str) -> Option<bool> {
+    let .Some((ty, off)) = gguf_find_kv(buf, key) else { return .None }
+    if ty != GGUF_TYPE_BOOL || off >= buf.len() { return .None }
+    let b = buf[off]
+    if b == 0u8 { .Some(false) } else if b == 1u8 { .Some(true) } else { .None }
+}
+
 @budget(max_heap_allocs: 0)
 priv fn gguf_get_u32(buf: [u8], key: str) -> Option<u32> {
     let .Some((ty, off)) = gguf_find_kv(buf, key) else { return .None }

@@ -19,12 +19,14 @@ pub struct WarmModelPool {
     priv active_handle: u64 = 0
     priv active_path: str = ""
     priv active_family: ModelFamily = ModelFamily.Parakeet
+    priv active_streams: bool = false
     priv active_device: ComputeDevice = ComputeDevice.Auto
     priv active_lang: str = "auto"
 
     priv staging_handle: u64 = 0
     priv staging_path: str = ""
     priv staging_family: ModelFamily = ModelFamily.Parakeet
+    priv staging_streams: bool = false
     priv staging_device: ComputeDevice = ComputeDevice.Auto
     priv staging_ready: bool = false
     priv staging_retried_cpu: bool = false
@@ -44,6 +46,7 @@ pub fn WarmModelPool.new(handle: u64, path: str, device: ComputeDevice, lang: st
         active_handle: handle,
         active_path: path.clone(),
         active_family: model_family_from_name(path),
+        active_streams: model_name_streams(path),
         active_device: device,
         active_lang: lang.clone(),
     }
@@ -64,6 +67,7 @@ pub fn WarmModelPool.begin_stage(
     m.staging_handle = new_handle
     m.staging_path = new_path.clone()
     m.staging_family = model_family_from_name(new_path)
+    m.staging_streams = model_name_streams(new_path)
     m.staging_device = device
     m.staging_ready = false
     m.staging_retried_cpu = false
@@ -100,9 +104,11 @@ pub fn WarmModelPool.poll_stage(
             m.active_handle = m.staging_handle
             m.active_path = m.staging_path.clone()
             m.active_family = m.staging_family
+            m.active_streams = m.staging_streams
             m.active_device = if m.staging_retried_cpu { ComputeDevice.Cpu } else { m.staging_device }
             m.staging_handle = 0
             m.staging_path = ""
+            m.staging_streams = false
             m.staging_ready = false
             m.staging_retried_cpu = false
             m.last_error = ""
@@ -125,6 +131,7 @@ pub fn WarmModelPool.clear_staging(mut m: WarmModelPool) -> u64 {
     let h = m.staging_handle
     m.staging_handle = 0
     m.staging_path = ""
+    m.staging_streams = false
     m.staging_ready = false
     m.staging_retried_cpu = false
     h
@@ -134,7 +141,7 @@ pub fn WarmModelPool.clear_staging(mut m: WarmModelPool) -> u64 {
 /// Accept the first take while it warms. Readiness is a status, not a routing gate.
 @budget(max_heap_allocs: 0)
 pub fn WarmModelPool.stream_handle(m: WarmModelPool) -> u64 {
-    if model_family_streams(m.active_family) { return m.active_handle }
+    if m.active_streams { return m.active_handle }
     m.draft_handle
 }
 
@@ -147,7 +154,7 @@ pub fn WarmModelPool.live_words_mode(m: WarmModelPool) -> StreamMode {
 /// offline pause-chunk pre-decoding while the user speaks.
 @budget(max_heap_allocs: 0)
 pub fn WarmModelPool.uses_separate_draft(m: WarmModelPool) -> bool {
-    !model_family_streams(m.active_family) && m.draft_handle != 0
+    !m.active_streams && m.draft_handle != 0
 }
 
 pub fn WarmModelPool.take_draft_handle(mut m: WarmModelPool) -> u64 {
@@ -163,7 +170,7 @@ pub fn WarmModelPool.take_draft_handle(mut m: WarmModelPool) -> u64 {
 /// across an already-resolved `hex_models_dir` and `blood_hex_home/models`.
 priv fn discover_streaming_draft_path_in(hex_models_dir: str, blood_hex_home: str) -> Option<str> needs { std.sys.Fs } {
     for m in discover_catalog_models_in(hex_models_dir, blood_hex_home, "") {
-        if m.family is .Parakeet && m.path.len() > 0 {
+        if m.family is .Parakeet && m.supports_streaming && m.path.len() > 0 {
             return .Some(m.path.clone())
         }
     }

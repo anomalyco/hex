@@ -297,6 +297,41 @@ priv fn model_row_display_label(snap: SettingsSnap, model_label: str, model_coun
     model_row_status_label(snap.model_state, model_label, model_count)
 }
 
+/// Display label for the Speech model header row, preferring the active installed model's
+/// resolved `display_name` (from GGUF `general.name` or disambiguated filename) when ready.
+priv fn model_row_display_label_for(snap: SettingsSnap, model_label: str, models: [InstalledModel]) -> str {
+    if snap.download.is_speech_active() && (models.len() == 0 || !(snap.model_state is .Ready)) {
+        return dl_progress_label(snap.download)
+    }
+    if snap.model_state is .Ready {
+        let leaf = path_basename(model_label)
+        for m in models {
+            if m.active && (leaf.len() == 0 || std.text.eq_ignore_ascii_case(m.filename, leaf)) {
+                return m.display_name.clone()
+            }
+        }
+    }
+    model_row_status_label(snap.model_state, model_label, models.len())
+}
+
+/// Returns `(name_x, name_w, size_x, size_w)` for an installed model picker row, sizing the
+/// trailing size caption to its text so long custom model names get the remaining width without
+/// overlapping the size column.
+@budget(max_heap_allocs: 0)
+priv fn model_picker_installed_cols(r: ui.Rect, size_label: str) -> (f32, f32, f32, f32) {
+    let name_x = r.x + DS_ROW_PX + DS_ROW_ICON_W
+    let right = r.x + r.w - DS_ROW_PX
+    if size_label.len() == 0 {
+        return (name_x, hex_dsp.f32_max(right - name_x, 0.0), right, 0.0)
+    }
+    let want = std.f32.ceil(approx_text_w(size_label, DS_FONT_CAPTION) * 1.2) + 4.0
+    let max_sz = hex_dsp.f32_max(r.w * 0.35, 44.0)
+    let size_w = hex_dsp.f32_clamp(want, 44.0, max_sz)
+    let size_x = right - size_w
+    let name_w = hex_dsp.f32_max(size_x - DS_SPACE_2 - name_x, 0.0)
+    (name_x, name_w, size_x, size_w)
+}
+
 /// Click hit-test for the expanded Speech model picker (installed rows + downloadable rows).
 priv fn model_picker_click(mut st: HistoryUiState, snap: SettingsSnap, list: ui.Rect, x: f32, y: f32) -> Option<HistoryUiAction> {
     for i in 0..st.models.len() {
@@ -345,8 +380,12 @@ priv fn draw_model_picker_list(
             push_symbol(mut fb, mut tb, ui.Rect.new(x + 1.0, cy - 6.5, 13.0, 13.0), clip, "checkmark", DS_FONT_SUB, ICON_WEIGHT_MEDIUM, pal.accent)
         }
         let face = if is_act { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }
-        push_text(mut fb, mut tb, text_line(x + DS_ROW_ICON_W, cy, r.w * 0.62, DS_FONT_BODY), clip, st.models[i].display_name, DS_FONT_BODY, face, TEXT_ALIGN_LEFT, pal.label_primary)
-        push_text(mut fb, mut tb, text_line(r.x + r.w * 0.6, cy, r.w * 0.4 - DS_ROW_PX, DS_FONT_CAPTION), clip, format_model_size(st.models[i].size_mb), DS_FONT_CAPTION, ui.FACE_REGULAR, TEXT_ALIGN_RIGHT, pal.label_tertiary)
+        let sz_lbl = format_model_size(st.models[i].size_mb)
+        let (name_x, name_w, size_x, size_w) = model_picker_installed_cols(r, sz_lbl)
+        push_text(mut fb, mut tb, text_line(name_x, cy, name_w, DS_FONT_BODY), clip, st.models[i].display_name, DS_FONT_BODY, face, TEXT_ALIGN_LEFT, pal.label_primary)
+        if size_w > 0.0 {
+            push_text(mut fb, mut tb, text_line(size_x, cy, size_w, DS_FONT_CAPTION), clip, sz_lbl, DS_FONT_CAPTION, ui.FACE_REGULAR, TEXT_ALIGN_RIGHT, pal.label_tertiary)
+        }
     }
     let miss_n = missing_core_speech_count(st.models.view_of())
     for j in 0..miss_n {

@@ -488,6 +488,8 @@ test "startup settings default live_words_rim to Sanguine and live_preview on fo
     assert default_live_preview(false, "")
     assert default_live_preview(false, "parakeet-unified-en-0.6b-Q8_0.gguf")
     assert !default_live_preview(false, "cohere-transcribe-2.0-Q8_0.gguf")
+    assert !default_live_preview(false, "fluid-speech-pro-Q8_0.gguf")
+    assert !default_live_preview(false, "parakeet-tdt-0.6b-v3-Q8_0.gguf")
     assert !default_live_preview(true, "")
     assert !default_live_preview(true, "parakeet-unified-en-0.6b-Q8_0.gguf")
 

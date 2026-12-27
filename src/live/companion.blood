@@ -241,7 +241,7 @@ priv fn sync_companion_text_metrics(mut st: HistoryUiState, handle: u64, snap: S
     if st.tab is .Meetings { sync_meeting_detail_turns_for(mut st.meetings, meeting_detail_visible(st)) }
     if handle == 0u64 { return }
     if st.tab is .General {
-        let mv = model_row_display_label(snap, model_label, st.models.len())
+        let mv = model_row_display_label_for(snap, model_label, st.models.view_of())
         let micv = selected_mic_label(st.mic_uid, st.mics.view_of())
         if mv != st.model_value_label || st.model_value_w <= 0.0 {
             st.model_value_w = host_measure_body(handle, mv)

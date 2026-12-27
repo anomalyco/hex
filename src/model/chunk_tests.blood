@@ -20,7 +20,7 @@ test "model catalog: family inference, chunk windows, Cleanup v3 prefixes & quer
     assert model_cleanup_asr(.Cohere) == .Parakeet
     assert ComputeDevice.from_slug("cpu") == .Some(.Cpu) && !ComputeDevice.Cpu.use_gpu()
     assert ComputeDevice.from_slug("auto") == .Some(.Auto) && ComputeDevice.Auto.use_gpu()
-    assert model_family_streams(.Parakeet) && !model_family_streams(.Cohere)
+    assert model_name_streams("parakeet-unified-en-0.6b-Q8_0.gguf") && !model_name_streams("cohere-transcribe-2.0-Q8_0.gguf") && !model_name_streams("fluid-speech-pro-Q8_0.gguf")
 
     let list: Vec<CatalogModel> = [
         CatalogModel { path: "/m/parakeet-unified-en-0.6b-Q8_0.gguf", filename: "parakeet-unified-en-0.6b-Q8_0.gguf", display_name: "Parakeet 0.6B", family: .Parakeet, size_mb: 640, verified: true, active: true, source: .Hex },
@@ -230,7 +230,7 @@ test "Live Words queues the first take while Parakeet warms without blocking Coh
     let _ = m.step(.PartialTranscript { gen: m.gen, text: "first words" })
     assert m.live_text == "first words"
     assert models.take_draft_handle() == 29 && models.stream_handle() == 0
-    let single = WarmModelPool.new(44, "/m/parakeet.gguf", .Auto, "auto")
+    let single = WarmModelPool.new(44, "/m/parakeet-unified-en-0.6b-Q8_0.gguf", .Auto, "auto")
     assert single.live_words_mode() is .DraftOnly
     assert single.stream_handle() == 44 && !single.uses_separate_draft()
 }

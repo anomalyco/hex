@@ -17,9 +17,12 @@ priv fn stage_model_swap(path: str, mut swap: WarmModelPool, mut ls: LiveSetting
         return false
     }
     let _ = host_asr_set_language(next, ls.model_lang)
+    let meta = read_gguf_model_meta(path)
     let superseded = swap.begin_stage(next, path, ls.compute_device)
+    swap.staging_family = model_family_from_meta(meta, path)
+    swap.staging_streams = model_streams_from_meta(meta, path)
     if superseded != 0 { host_asr_free(superseded) }
-    hist_st.status_note = "Warming ${model_display_name(path)}…"
+    hist_st.status_note = "Warming ${model_display_name_from_meta(meta, path)}…"
     hist_st.dirty = true
     true
 }
@@ -40,10 +43,11 @@ priv fn poll_model_swap(mut app: LiveRuntime, mut db: bsqlite.Database) needs { 
             app.models.unloaded_idle = false
             app.settings.last_model_state = AsrReadyState.Ready
             let caps = host_asr_get_caps(asr)
+            app.models.active_streams = caps.supports_streaming
             app.settings.asr_max_audio_ms = caps.max_audio_ms
             let _ = host_asr_set_language(asr, app.settings.model_lang)
             if first_model && load_text_setting(mut db, "live_preview") is .None {
-                app.settings.live_preview = model_family_streams(app.models.active_family)
+                app.settings.live_preview = caps.supports_streaming
             }
             sync_live_preview_mode(mut app)
             save_setting_quiet(mut db, "model_path", app.settings.model_path)

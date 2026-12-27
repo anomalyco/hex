@@ -568,7 +568,7 @@ priv fn draw_model_row(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Hist
     let rm = lay.model_row
     draw_row_icon_text(mut fb, mut tb, rm, 160.0, clip, "waveform", "Speech model", "", pal)
     let end = draw_disclosure(mut fb, mut tb, rm, open, clip, pal)
-    let value = model_row_display_label(snap, model_label, st.models.len())
+    let value = model_row_display_label_for(snap, model_label, st.models.view_of())
     let dot = if snap.download.is_speech_active() && (st.models.len() == 0 || !(snap.model_state is .Ready)) {
         pal.warning
     } else {

@@ -236,6 +236,11 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
     sync_asr_vocabulary(asr, machine.replacements.view_of(), false)
 
     let model_swap = WarmModelPool.new(asr, ls.model_path, ls.compute_device, ls.model_lang)
+    if ls.model_path.len() > 0 {
+        let meta = read_gguf_model_meta(ls.model_path)
+        model_swap.active_family = model_family_from_meta(meta, ls.model_path)
+        model_swap.active_streams = model_streams_from_meta(meta, ls.model_path)
+    }
 
     let audio = AudioPipeline.new()
     audio.device_uid = load_text_setting(mut db, "mic_uid") ?? ""

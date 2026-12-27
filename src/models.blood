@@ -93,13 +93,15 @@ priv fn parse_u64_opt(s: str) -> Option<u64> {
 }
 
 priv fn starts_with_ci(s: str, prefix: str) -> bool {
-    if s.len() < prefix.len() { return false }
+    if s.len() < prefix.len() || !s.is_char_boundary(prefix.len()) { return false }
     std.text.eq_ignore_ascii_case(s[0..prefix.len()], prefix)
 }
 
 priv fn ends_with_ci(s: str, suffix: str) -> bool {
     if s.len() < suffix.len() { return false }
-    std.text.eq_ignore_ascii_case(s[(s.len() - suffix.len())..s.len()], suffix)
+    let start = s.len() - suffix.len()
+    if !s.is_char_boundary(start) { return false }
+    std.text.eq_ignore_ascii_case(s[start..s.len()], suffix)
 }
 
 priv fn ascii_cap_first(s: str) -> str {
@@ -125,19 +127,31 @@ priv fn is_auxiliary_gguf(filename: str) -> bool {
     starts_with_ci(filename, "silero") || starts_with_ci(filename, "vad-") || starts_with_ci(filename, "smart-turn")
 }
 
-/// Formats model filenames into clean human labels:
-/// `parakeet-unified-en-0.6b-Q8_0.gguf` -> `Parakeet 0.6B`
-/// `Qwen3-ASR-1.7B-Q8_0.gguf` -> `Qwen3 ASR 1.7B`
-/// `cohere-transcribe-2.0-Q8_0.gguf` -> `Cohere Transcribe 2.0`
-priv fn model_display_name(file: str) -> str {
+priv fn model_file_stem(file: str) -> str {
     let leaf = path_basename(file)
-    let stem: str = if ends_with_ci(leaf, ".gguf") {
+    if ends_with_ci(leaf, ".gguf") {
         leaf[0..(leaf.len() - 5)].clone()
     } else {
         leaf.clone()
     }
+}
+
+priv fn is_quant_suffix_token(tok: str) -> bool {
+    std.text.eq_ignore_ascii_case(tok, "k") || std.text.eq_ignore_ascii_case(tok, "m")
+        || std.text.eq_ignore_ascii_case(tok, "s") || std.text.eq_ignore_ascii_case(tok, "l")
+        || std.text.eq_ignore_ascii_case(tok, "xs") || std.text.eq_ignore_ascii_case(tok, "nl")
+}
+
+/// Formats model filenames into clean human labels without dropping trailing variant words:
+/// `parakeet-unified-en-0.6b-Q8_0.gguf` -> `Parakeet 0.6B`
+/// `Qwen3-ASR-1.7B-Q8_0.gguf` -> `Qwen3 ASR 1.7B`
+/// `cohere-transcribe-2.0-Q8_0.gguf` -> `Cohere Transcribe 2.0`
+/// `parakeet-fluid-speech-pro-custom-Q8_0.gguf` -> `Parakeet Fluid Speech Pro Custom`
+priv fn model_display_name(file: str) -> str {
+    let stem = model_file_stem(file)
     let parts: Vec<str> = []
     let start: u64 = 0
+    let prev_quant = false
     for i in 0..(stem.len() + 1) {
         if i == stem.len() || stem.byte(i) == '-' || stem.byte(i) == '_' {
             if i > start {
@@ -145,8 +159,13 @@ priv fn model_display_name(file: str) -> str {
                 // Skip quantization / language / packaging noise tokens.
                 let is_quant = (tok.len() >= 2 && (tok.byte(0) == 'q' || tok.byte(0) == 'Q' || tok.byte(0) == 'f' || tok.byte(0) == 'F')
                     && tok.byte(1) >= '0' && tok.byte(1) <= '9')
-                let is_noise = is_quant || tok == "0" || tok == "1" || std.text.eq_ignore_ascii_case(tok, "unified")
+                    || std.text.eq_ignore_ascii_case(tok, "bf16")
+                    || (tok.len() >= 3 && (tok.byte(0) == 'i' || tok.byte(0) == 'I')
+                        && (tok.byte(1) == 'q' || tok.byte(1) == 'Q') && tok.byte(2) >= '0' && tok.byte(2) <= '9')
+                let is_q_tail = prev_quant && is_quant_suffix_token(tok)
+                let is_noise = is_quant || is_q_tail || tok == "0" || tok == "1" || std.text.eq_ignore_ascii_case(tok, "unified")
                     || std.text.eq_ignore_ascii_case(tok, "en") || std.text.eq_ignore_ascii_case(tok, "tdt") || std.text.eq_ignore_ascii_case(tok, "ggml")
+                prev_quant = is_quant || is_q_tail
                 if !is_noise {
                     let is_param = tok.len() >= 2 && tok.byte(0) >= '0' && tok.byte(0) <= '9'
                         && (tok.byte(tok.len() - 1) == 'b' || tok.byte(tok.len() - 1) == 'B'
@@ -165,13 +184,12 @@ priv fn model_display_name(file: str) -> str {
         }
     }
     if parts.len() == 0 { return stem }
-    let out = ""
-    let lim = if parts.len() > 3 { 3 } else { parts.len() }
-    for i in 0..lim {
-        if i > 0 { out.push(" ") }
-        out.push(parts[i])
-    }
-    out
+    std.text.join(parts, " ")
+}
+
+/// Prefers a sanitized GGUF `general.name` when present, falling back to `model_display_name`.
+priv fn model_display_name_from_meta(meta: GgufModelMeta, file: str) -> str {
+    if meta.name.len() > 0 { meta.name.clone() } else { model_display_name(file) }
 }
 
 /// Formats model size (`697` -> `"697 MB"`, `2048` -> `"2.0 GB"`).
@@ -209,7 +227,40 @@ priv struct ScannedModel {
     path: str
     filename: str
     display_name: str
+    family: ModelFamily
+    supports_streaming: bool
     size_mb: u64
+}
+
+priv fn scanned_name_collides(scanned: [ScannedModel], idx: u64) -> bool {
+    let target = scanned[idx].display_name
+    for j in 0..scanned.len() {
+        if j != idx && std.text.eq_fold(scanned[j].display_name, target) {
+            return true
+        }
+    }
+    false
+}
+
+/// Disambiguates discovered models that share the same `display_name` (for example, a fine-tune
+/// that kept the base checkpoint's `general.name`, or two quantizations of the same model).
+priv fn disambiguate_scanned_names(mut scanned: Vec<ScannedModel>) {
+    let n = scanned.len()
+    if n < 2 { return }
+    let dup1: Vec<bool> = Vec.with_capacity(n)
+    for i in 0..n { dup1.push(scanned_name_collides(scanned.view_of(), i)) }
+    for i in 0..n {
+        if dup1[i] {
+            scanned[i].display_name = model_display_name(scanned[i].filename)
+        }
+    }
+    let dup2: Vec<bool> = Vec.with_capacity(n)
+    for i in 0..n { dup2.push(scanned_name_collides(scanned.view_of(), i)) }
+    for i in 0..n {
+        if dup2[i] {
+            scanned[i].display_name = model_file_stem(scanned[i].filename)
+        }
+    }
 }
 
 priv fn push_unique_model_dir(mut dirs: Vec<ModelDirSpec>, dir: str, source: CatalogSource) {
@@ -269,10 +320,13 @@ priv fn scan_gguf_models_in_dir(dir: str, mut out: Vec<ScannedModel>) needs { st
             std.sys.IoError { .. } => 0
         }
         if sz_bytes < MODEL_MIN_BYTES { continue }
+        let meta = read_gguf_model_meta(full)
         out.push(ScannedModel {
             path: full,
             filename: e.name.clone(),
-            display_name: model_display_name(e.name),
+            display_name: model_display_name_from_meta(meta, e.name),
+            family: model_family_from_meta(meta, e.name),
+            supports_streaming: model_streams_from_meta(meta, e.name),
             size_mb: model_size_mb(sz_bytes),
         })
     }
@@ -285,6 +339,7 @@ priv fn discover_models_in(active_path: str, hex_models_dir: str, blood_hex_home
     for spec in collect_model_search_dirs_in(hex_models_dir, blood_hex_home, active_path) {
         scan_gguf_models_in_dir(spec.dir, mut scanned)
     }
+    disambiguate_scanned_names(mut scanned)
     let found: Vec<InstalledModel> = []
     for s in scanned {
         let is_active = path_eq(s.path, active_path)
@@ -310,10 +365,11 @@ priv fn discover_models_in(active_path: str, hex_models_dir: str, blood_hex_home
             let st_bytes: Option<u64> = try { .Some(std.sys.Fs.stat(active_path)?.len) } catch { std.sys.IoError { .. } => .None }
             if st_bytes is .Some(sz_bytes) && sz_bytes >= MODEL_MIN_BYTES {
                 let leaf = path_basename(active_path)
+                let meta = read_gguf_model_meta(active_path)
                 found.push(InstalledModel {
                     path: active_path.clone(),
                     filename: leaf.clone(),
-                    display_name: model_display_name(leaf),
+                    display_name: model_display_name_from_meta(meta, leaf),
                     size_mb: model_size_mb(sz_bytes),
                     active: true,
                 })
