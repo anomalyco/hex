@@ -781,9 +781,11 @@ static void test_wayland_output_index_headless(void) {
     else { assert(unsetenv("XDG_RUNTIME_DIR") == 0); }
 }
 
+#include "test_kde_linux.h"
 int main(void) {
     test_clocks_and_anchor();
     test_wayland_output_index_headless();
+    test_kde_active_window_headless();
     test_keycodes();
     test_middle_mouse_drag();
     test_x11_middle_mouse_drag();

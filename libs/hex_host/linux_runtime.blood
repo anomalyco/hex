@@ -574,6 +574,9 @@ priv fn linux_active_window_info() -> LinuxWinInfo
                 }
             }
         }
+        if linux_kde_active_window() is .Some(info) {
+            return info
+        }
     }
     provide { std.mem.Arena } {
         let app_buf: [u8] = std.slice.new<u8>(256, 0u8)
