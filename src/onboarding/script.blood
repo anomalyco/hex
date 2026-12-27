@@ -400,13 +400,15 @@ pub fn OnbScene.play(move script: OnbScript, opening: f32) -> OnbScene {
                 s.looks.push(OnbLook { at, on: .Field })
                 at += 0.3 - 0.18 * from
                 let last = (std.num.max(text.len(), 2) - 1).to_f32()
-                for k in 0..text.len() {
+                let k: u64 = 0
+                while k < text.len() {
                     n += 1
                     let c = text.byte(k)
+                    let step = std.text.scalar_len(c)
                     panic = from + (to - from) * k.to_f32() / last
                     let calm = 1.0 - panic
                     let (key, shift) = key_for(c, caps)
-                    draft.push(text[k..k + 1])
+                    draft.push(text[k..(k + step)])
                     let pace = onb_mix(0.25, 0.068, panic)
                     let burst = key_noise(n, 1.0)
                     let gap = pace * key_wobble(n)
@@ -416,12 +418,16 @@ pub fn OnbScene.play(move script: OnbScript, opening: f32) -> OnbScene {
                     if k == 0 { gap = 0.0 }
                     at += gap
                     s.key(at, hex_dsp.f32_max(gap, pace), key, shift, draft, panic)
+                    k += step
                 }
             }
             .Delete { count } => {
                 for _k in 0..count {
                     n += 1
-                    draft = draft[0..draft.len() - 1].clone()
+                    if draft.len() > 0 {
+                        let cut = draft.floor_char_boundary(draft.len() - 1)
+                        draft = draft[0..cut].clone()
+                    }
                     let gap = onb_mix(0.12, 0.055, panic) * key_wobble(n)
                     at += gap
                     s.key(at, gap, ONB_KEY_DELETE, false, draft, panic)

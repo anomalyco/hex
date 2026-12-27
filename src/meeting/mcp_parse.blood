@@ -98,8 +98,7 @@ priv fn mmcp_parse_offset_ms(raw: str) -> Option<u64> {
     let t = raw.trim()
     if t.len() == 0 { return .None }
     if t.contains(":") { return parse_meeting_offset_ms(t) }
-    let low = std.text.lower(t)
-    let last = low.byte(low.len() - 1)
+    let last = std.text.ascii_lower(t.byte(t.len() - 1))
     if last == 's' || last == 'm' || last == 'h' {
         let .Some(ms) = mmcp_parse_seconds_ms(t[0..(t.len() - 1)]) else { return .None }
         if last == 's' { return .Some(ms) }

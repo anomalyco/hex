@@ -115,7 +115,7 @@ priv fn onb_face(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPaint, p
     let hue = person.tint.hue(p.c.dark)
     onb_box(mut fb, p, r, half, d.of(hue.fill), 0.5, d.of(p.c.border_weak))
     let line = size * 0.6
-    let initial = person.name[0..1]
+    let initial = if person.name.len() > 0 { person.name[0..std.text.scalar_len(person.name.byte(0))] } else { "" }
     onb_text_in(mut fb, mut tb, p, ui.Rect.new(x, y + (size - line) * 0.5, size, line), initial, ONB_SENDER, size * 0.46, TEXT_ALIGN_CENTER, d.of(hue.ink))
 }
 
