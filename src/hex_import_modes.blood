@@ -109,6 +109,17 @@ priv fn himp_mode_id(name: str) -> str {
     out
 }
 
+/// Appends a unique replacement rule while preserving empty-output deletion rules (e.g. `"um" -> ""`).
+priv fn himp_push_replacement_rule(mut out: Vec<Replacement>, find: str, repl: str) {
+    let f = find.trim()
+    let r = repl.trim()
+    if f.len() == 0 { return }
+    for ex in out {
+        if std.text.eq_fold(ex.find, f) { return }
+    }
+    out.push(Replacement { find: f.clone(), replace: r.clone(), whole_word: true })
+}
+
 priv fn himp_parse_replacements_array(val: std.json.Cursor, mut out: Vec<Replacement>) fails { std.json.Bad } {
     if !(val.kind()? is .Array) { return }
     let cur = val
@@ -131,7 +142,7 @@ priv fn himp_parse_replacements_array(val: std.json.Cursor, mut out: Vec<Replace
             }
         }
         if mp is .Some(find) && op is .Some(repl) {
-            push_unique_replacement(mut out, find, repl)
+            himp_push_replacement_rule(mut out, find, repl)
         }
     }
 }
@@ -143,12 +154,12 @@ priv fn himp_parse_apps_array(val: std.json.Cursor, mut out: Vec<str>) fails { s
         let .Some(elem) = cur.next_elem()? else { break }
         if out.len() >= MAX_HEX_IMPORT_RULES { continue }
         let .Some(raw) = himp_as_str(elem) else { continue }
-        let app = raw.trim()
+        let app = strip_app_bundle_ext(raw)
         if app.len() == 0 { continue }
         let seen = for ex in out {
             if std.text.eq_fold(ex, app) { break true }
         } else { false }
-        if !seen { out.push(app.clone()) }
+        if !seen { out.push(app) }
     }
 }
 
@@ -279,7 +290,10 @@ priv fn himp_parse_mode_obj(val: std.json.Cursor, mut p: HexImportPreview) fails
     }
     for vr in vocab_reps { push_unique_replacement(mut reps, vr.find, vr.replace) }
     for r in reasons { himp_push_skipped(mut p.skipped, "mode '${name}': ${r}") }
-    p.modes.push(DictationMode { id: himp_mode_id(name), name, is_global: false, apps, hosts, replacements: reps, transform })
+    // In Hex 3 a matched mode's transformations replace default_mode's even when empty
+    // (or when only unsupported custom scripts were skipped); "none" blocks global fallback.
+    let mode_tx = if transform.len() > 0 { transform } else { "none" }
+    p.modes.push(DictationMode { id: himp_mode_id(name), name, is_global: false, apps, hosts, replacements: reps, transform: mode_tx })
 }
 
 priv fn himp_parse_dictation_processing(val: std.json.Cursor, mut p: HexImportPreview, mut st: HexImportScan) fails { std.json.Bad } {
@@ -326,7 +340,8 @@ priv fn himp_key_code_from_label(label: str) -> Option<u16> {
     let special: Option<u16> = match low {
         "mic" | "microphone" => .Some(KEY_MICROPHONE)
         "enter" | "return" => .Some(36u16)
-        "backspace" | "delete" => .Some(KEY_BACKSPACE)
+        "backspace" => .Some(KEY_BACKSPACE)
+        "delete" | "forwarddelete" | "forward delete" => .Some(117u16)
         "f16" => .Some(106u16)
         "f17" => .Some(64u16)
         "f18" => .Some(79u16)
@@ -335,7 +350,6 @@ priv fn himp_key_code_from_label(label: str) -> Option<u16> {
         "help" => .Some(114u16)
         "home" => .Some(115u16)
         "pageup" | "page up" => .Some(116u16)
-        "forwarddelete" | "forward delete" => .Some(117u16)
         "end" => .Some(119u16)
         "pagedown" | "page down" => .Some(121u16)
         _ => .None
@@ -348,10 +362,17 @@ priv fn himp_key_code_from_label(label: str) -> Option<u16> {
     .None
 }
 
-priv fn himp_resolve_hotkey_key(code: u16, label: str) -> Option<u16> {
+priv fn himp_resolve_hotkey_key_for(code: u16, label: str, is_macos: bool) -> Option<u16> {
     let kc = if code == 0u16 {
-        let .Some(resolved) = himp_key_code_from_label(label) else { return .None }
-        resolved
+        let t = label.trim()
+        // On macOS, code 0 is physical kVK_ANSI_A (e.g. "Q" on AZERTY, "Ф" on Cyrillic);
+        // empty or multi-character labels are Windows/Linux HotkeyKey::named sentinels.
+        if is_macos && t.len() > 0 && std.text.scalar_len(t.byte(0)) == t.len() {
+            0u16
+        } else {
+            let .Some(resolved) = himp_key_code_from_label(t) else { return .None }
+            resolved
+        }
     } else {
         // Rejects Hex 3 mouse-button codes (0x8000..0x8020) and codes outside Blood Hex's Key0..255.
         if code >= 256u16 { return .None }
@@ -359,6 +380,10 @@ priv fn himp_resolve_hotkey_key(code: u16, label: str) -> Option<u16> {
     }
     if kc == KEY_ESCAPE || kc == CHORD_BREAKER_KEY_CODE { return .None }
     .Some(kc)
+}
+
+priv fn himp_resolve_hotkey_key(code: u16, label: str) -> Option<u16> {
+    himp_resolve_hotkey_key_for(code, label, std.os.macos())
 }
 
 priv fn himp_merge_mod_side(cur: ModSide, add: ModSide) -> Option<ModSide> {
