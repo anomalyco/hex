@@ -67,19 +67,19 @@ impl Transport for HexTransport {
             }));
             // Return headers as soon as they arrive so opencode-ai's headers and
             // chunk timeouts measure their own phases. Drop of receiver cancels
-            // delivery of a late result and closes its response body.
+            // delivery of a late result and closes its response body. Awaiting
+            // the receiver wakes as soon as headers land; the timeout only bounds
+            // how long a cancel can go unnoticed.
             let (status, headers, reader) = loop {
                 if cancel.load(Ordering::Acquire) {
                     return Err(TransportError::new(CANCELLED));
                 }
-                match receiver.try_recv() {
-                    Ok(result) => break result?,
-                    Err(oneshot::error::TryRecvError::Empty) => {
-                        tokio::time::sleep(CANCEL_POLL).await;
-                    }
-                    Err(oneshot::error::TryRecvError::Closed) => {
+                match tokio::time::timeout(CANCEL_POLL, &mut receiver).await {
+                    Ok(Ok(result)) => break result?,
+                    Ok(Err(_)) => {
                         return Err(TransportError::new("custom API request task failed"));
                     }
+                    Err(_) => {}
                 }
             };
             if cancel.load(Ordering::Acquire) {
@@ -289,5 +289,39 @@ mod tests {
         let transport = HexTransport::new(Arc::new(AtomicBool::new(false)));
         let result = block_on(transport.send(HttpRequest::new("GET", "ftp://example.com/")));
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn fast_headers_return_without_waiting_for_cancel_poll() {
+        use std::io::Write;
+
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut request = Vec::new();
+            let mut buf = [0_u8; 1024];
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = stream.read(&mut buf).unwrap();
+                assert!(n > 0);
+                request.extend_from_slice(&buf[..n]);
+            }
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok")
+                .unwrap();
+        });
+        let transport = HexTransport::new(Arc::new(AtomicBool::new(false)));
+        let started = std::time::Instant::now();
+        let response = block_on(transport.send(HttpRequest::new("GET", &url))).unwrap();
+        let elapsed = started.elapsed();
+        assert_eq!(response.status, 200);
+        server.join().unwrap();
+        assert!(
+            elapsed < CANCEL_POLL,
+            "headers took {elapsed:?}, expected to arrive before the cancel poll"
+        );
     }
 }
