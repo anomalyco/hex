@@ -158,6 +158,10 @@ fn basics_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
         if let Some(row) = configure_shortcuts_row(ui, p) {
             rows.push(row.into());
         }
+    } else if crate::labs::Feature::ModelSwitchShortcut.on(&ui.settings) {
+        // The desktop binds the key (Desktop shortcuts lists its command),
+        // but the other model is still Hex's to choose (#4606).
+        rows.extend(model_switch::rows(ui, p, layer));
     }
     rows.push(language_row(ui, p, layer).into());
     rows.extend(chinese::rows(ui, p, layer));

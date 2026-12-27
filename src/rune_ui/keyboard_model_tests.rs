@@ -131,3 +131,24 @@ fn a_one_language_model_shows_its_language_fixed() {
     // Spanish doesn't switch, so it has no language.
     assert!(rt.find("input-source-language2").is_none());
 }
+
+#[test]
+fn model_switch_other_model_shows_when_the_desktop_binds_the_keys() {
+    // #4606: with the desktop owning shortcuts, Hex hides its key recorders
+    // but still lets you choose the other model, and lists the command.
+    let mut rt = runtime("commands");
+    rt.state.settings.labs.model_switch_shortcut = true;
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(rt.find("model-switch-other").is_some(), "other model row");
+    assert!(rt.find("model-switch-command").is_some(), "command row");
+    assert!(
+        rt.find("model-switch-shortcut").is_none(),
+        "no key recorder"
+    );
+    rt.state.settings.labs.model_switch_shortcut = false;
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(rt.find("model-switch-other").is_none());
+    assert!(rt.find("model-switch-command").is_none());
+}
