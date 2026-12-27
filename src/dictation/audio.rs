@@ -70,8 +70,11 @@ pub enum DictationAudioEvent {
         was_recording: bool,
         capture_generation: u64,
         gap_ms: u64,
-        /// A programmatic capture's audio delivered before the gap.
+        /// A capture's audio delivered before the gap.
         kept: Option<DictationClip>,
+        /// As in [`DictationAudioEvent::Interrupted`]: the kept clip is a
+        /// recording shortcut's, transcribed and copied instead of dropped.
+        keep_hotkey: bool,
     },
     /// Labs › Stop phrase: the capture's live text ended with the phrase
     /// (committed, or read twice in a row), so its listener finishes it as the
@@ -564,6 +567,13 @@ impl DictationAudio {
                 capture_generation,
                 kept,
                 keep_hotkey: true,
+            }
+            | DictationAudioEvent::CaptureDiscontinuity {
+                was_recording: true,
+                capture_generation,
+                kept,
+                keep_hotkey: true,
+                ..
             } if *capture_generation == generation
                 && kept
                     .as_ref()
@@ -611,6 +621,11 @@ impl DictationAudio {
                 // A finish takes kept audio first, so only a cancelled or
                 // near-silent capture still holds it here.
                 if let DictationAudioEvent::Interrupted {
+                    kept: Some(_),
+                    keep_hotkey: true,
+                    ..
+                }
+                | DictationAudioEvent::CaptureDiscontinuity {
                     kept: Some(_),
                     keep_hotkey: true,
                     ..
@@ -1083,7 +1098,10 @@ impl Owner {
                     self.discontinuity_at = Some(Instant::now());
                     let was_recording = matches!(self.slot, CaptureSlot::Recording { .. });
                     let capture_generation = self.state.capture_generation.load(Ordering::Acquire);
-                    let kept = self.keep_lost_capture(self.last_captured_through, false);
+                    // A recording shortcut keeps the audio heard before the
+                    // gap, as it does when the stream fails outright.
+                    let kept = self.keep_lost_capture(self.last_captured_through, true);
+                    let keep_hotkey = kept.is_some() && self.recording_hotkey();
                     self.capture = new_capture(self.sample_rate(), &self.recording_environment);
                     self.leave();
                     self.next_recognition_generation();
@@ -1092,6 +1110,7 @@ impl Owner {
                         capture_generation,
                         gap_ms: gap.as_millis() as u64,
                         kept,
+                        keep_hotkey,
                     });
                 }
                 self.last_captured_through = Some(captured_through);
@@ -1213,13 +1232,7 @@ impl Owner {
                 let was_recording = matches!(self.slot, CaptureSlot::Recording { .. });
                 let capture_generation = self.state.capture_generation.load(Ordering::Acquire);
                 let kept = self.keep_lost_capture(lost_through, true);
-                let keep_hotkey = kept.is_some()
-                    && matches!(
-                        self.slot,
-                        CaptureSlot::Recording {
-                            kind: CaptureKind::Hotkey
-                        }
-                    );
+                let keep_hotkey = kept.is_some() && self.recording_hotkey();
                 self.capture.cancel();
                 self.leave();
                 self.state.recovering.store(true, Ordering::Release);
@@ -1279,6 +1292,15 @@ impl Owner {
             }
         }
         self.note_open();
+    }
+
+    fn recording_hotkey(&self) -> bool {
+        matches!(
+            self.slot,
+            CaptureSlot::Recording {
+                kind: CaptureKind::Hotkey
+            }
+        )
     }
 
     fn sample_rate(&self) -> u32 {
@@ -2785,8 +2807,9 @@ pub(crate) mod tests {
                     Some(DictationAudioEvent::CaptureDiscontinuity {
                         was_recording,
                         kept,
+                        keep_hotkey,
                         ..
-                    }) if gap => (was_recording, kept, false),
+                    }) if gap => (was_recording, kept, keep_hotkey),
                     Some(DictationAudioEvent::Interrupted {
                         was_recording,
                         kept,
@@ -2796,11 +2819,11 @@ pub(crate) mod tests {
                     _ => panic!("expected the loss to be reported"),
                 };
                 assert!(was_recording);
-                // A stream failure keeps a recording shortcut's audio, but a
-                // gap still fails the capture and only a programmatic one
+                // A stream failure and a gap too long to pad (#4531) both
+                // keep a recording shortcut's audio; a programmatic capture
                 // keeps its clip for `/finish`.
-                assert_eq!(kept.is_some(), programmatic || !gap, "gap {gap}");
-                assert_eq!(keep_hotkey, !programmatic && !gap);
+                assert!(kept.is_some(), "gap {gap}");
+                assert_eq!(keep_hotkey, !programmatic, "gap {gap}");
                 if let Some(clip) = kept {
                     // The 10 ms pre-roll and the 400 ms delivered before the
                     // loss; nothing from after it.
@@ -2812,6 +2835,61 @@ pub(crate) mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_shortcut_release_after_an_unread_gap_takes_the_kept_clip() {
+        let (mut owner, input, _samples) = owner_for_test(true);
+        let at = capture_time();
+        owner.handle_input(RecoveringAudioInputEvent::Chunk {
+            samples: vec![0.25; 480],
+            captured_through: at,
+        });
+        assert!(control(&mut owner, |reply| Command::Start {
+            at,
+            kind: CaptureKind::Hotkey,
+            reply
+        }));
+        let delivered = at + Duration::from_millis(400);
+        owner.handle_input(RecoveringAudioInputEvent::Chunk {
+            samples: vec![0.25; 19_200],
+            captured_through: delivered,
+        });
+        control(&mut owner, |reply| Command::BecomeIntentional {
+            at: delivered,
+            reply,
+        });
+        owner.handle_input(RecoveringAudioInputEvent::Chunk {
+            samples: vec![0.25; 480],
+            captured_through: delivered + Duration::from_secs(1),
+        });
+
+        // The release reaches the owner after the gap, before its event is read.
+        assert!(matches!(
+            control(&mut owner, |reply| Command::Finish {
+                at: delivered + Duration::from_secs(1),
+                tail: Duration::ZERO,
+                reply,
+            }),
+            Finish::Discard
+        ));
+        let clip = input
+            .take_kept_hotkey_for(false)
+            .expect("the shortcut's kept clip");
+        assert!(
+            (405..=415).contains(&clip.duration_ms()),
+            "{}",
+            clip.duration_ms()
+        );
+        assert!(matches!(
+            input.try_recv_event(),
+            Some(DictationAudioEvent::CaptureDiscontinuity {
+                was_recording: true,
+                kept: None,
+                keep_hotkey: true,
+                ..
+            })
+        ));
     }
 
     #[test]
