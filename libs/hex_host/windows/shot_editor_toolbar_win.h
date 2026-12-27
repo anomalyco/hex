@@ -513,12 +513,14 @@ static inline void se_draw(SeState *st, HgGfx *g, float sw, float sh, float dpi,
     st->layout = se_compute_layout(st, sw, sh);
     const SeLayout *l = &st->layout;
 
-    // Translucent Mica-friendly canvas wash (slightly darker/lighter than toolbar glass plates).
+    // Translucent Mica-friendly canvas wash when DWM Mica is active; opaque fallback on
+    // Windows 10 / pre-22621, with transparency disabled, or in high contrast.
     HgRect full = hg_rc(0, 0, sw, sh);
+    float wash_a = st->has_backdrop ? (standalone_frame ? 0.90f : 0.88f) : 1.0f;
     if (standalone_frame) {
-        hg_fill_rrect(g, full, 8.0f, d ? hg_rgba(0x16171Bu, 0.90f) : hg_rgba(0xECEEF3u, 0.90f));
+        hg_fill_rrect(g, full, 8.0f, d ? hg_rgba(0x16171Bu, wash_a) : hg_rgba(0xECEEF3u, wash_a));
     } else {
-        hg_fill_rect(g, full, d ? hg_rgba(0x16171Bu, 0.88f) : hg_rgba(0xECEEF3u, 0.88f));
+        hg_fill_rect(g, full, d ? hg_rgba(0x16171Bu, wash_a) : hg_rgba(0xECEEF3u, wash_a));
     }
     bool outer_layer = standalone_frame && hg_push_rrect_layer(g, full, 8.0f, 1.0f);
 

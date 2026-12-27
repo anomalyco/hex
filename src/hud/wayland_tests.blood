@@ -49,3 +49,44 @@ test "hud wayland: needs_reopen tracks anchor, output index, and fallback connec
     assert !hud_wayland_needs_reopen(false, .None, "DP-1", false, .None, "")
     assert !hud_wayland_needs_reopen(false, .Some(1u32), "DP-2", false, .Some(1u32), "")
 }
+
+test "hud wayland: resolve_target keeps pinned output on transient empty probe" {
+    // Transient empty probe while pinned keeps both connector and output, avoiding a reopen.
+    let (c0, o0) = hud_wayland_resolve_target("DP-1", .Some(0u32), "", .None)
+    assert c0 == "DP-1"
+    assert o0 == .Some(0u32)
+    assert !hud_wayland_needs_reopen(false, .Some(0u32), "DP-1", false, o0, c0)
+    // An anchor flip during a transient empty probe still reopens, staying pinned to DP-1.
+    assert hud_wayland_needs_reopen(false, .Some(0u32), "DP-1", true, o0, c0)
+
+    // Real probe results (new output, index-only, or connector-only) replace the pin.
+    let (c1, o1) = hud_wayland_resolve_target("DP-1", .Some(0u32), "DP-2", .Some(1u32))
+    assert c1 == "DP-2" && o1 == .Some(1u32)
+    let (c2, o2) = hud_wayland_resolve_target("DP-1", .Some(0u32), "", .Some(1u32))
+    assert c2 == "" && o2 == .Some(1u32)
+    let (c3, o3) = hud_wayland_resolve_target("DP-1", .Some(0u32), "DP-2", .None)
+    assert c3 == "DP-2" && o3 is .None
+
+    // Unpinned surface with empty probe stays unpinned.
+    let (c4, o4) = hud_wayland_resolve_target("", .None, "", .None)
+    assert c4 == "" && o4 is .None
+}
+
+test "hud wayland: reopen retry backoff gates retries and saturates at u64 MAX" {
+    let hud = LiveHudState {}
+    assert hud.layer_retry_after_ns == 0
+    assert hud_wayland_can_retry(0, hud.layer_retry_after_ns)
+
+    let fail_ns: u64 = 5_000_000_000
+    let deadline = hud_wayland_next_retry_ns(fail_ns)
+    assert deadline == fail_ns + HUD_WAYLAND_RETRY_BACKOFF_NS
+    assert !hud_wayland_can_retry(fail_ns, deadline)
+    assert !hud_wayland_can_retry(deadline - 1, deadline)
+    assert hud_wayland_can_retry(deadline, deadline)
+    assert hud_wayland_can_retry(deadline + 1, deadline)
+
+    // Overflow-safe saturation near std.u64.MAX.
+    assert hud_wayland_next_retry_ns(std.u64.MAX - HUD_WAYLAND_RETRY_BACKOFF_NS) == std.u64.MAX
+    assert hud_wayland_next_retry_ns(std.u64.MAX - HUD_WAYLAND_RETRY_BACKOFF_NS + 1) == std.u64.MAX
+    assert hud_wayland_next_retry_ns(std.u64.MAX) == std.u64.MAX
+}

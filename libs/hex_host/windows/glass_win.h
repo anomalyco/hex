@@ -449,12 +449,14 @@ static inline void hg_win_apply_acrylic(HWND hwnd, bool dark) {
     int sbt = 3, wcp = 2; // DWMSBT_TRANSIENTWINDOW (Acrylic), DWMWCP_ROUND (8 DIP)
     COLORREF bc = dark ? RGB(0x3A, 0x3C, 0x44) : RGB(0xCC, 0xCE, 0xD6);
     (void)DwmSetWindowAttribute(hwnd, HG_DWMWA_DARK, &dm, sizeof(dm));
-    (void)DwmSetWindowAttribute(hwnd, HG_DWMWA_BACKDROP, &sbt, sizeof(sbt));
+    bool has_backdrop = SUCCEEDED(DwmSetWindowAttribute(hwnd, HG_DWMWA_BACKDROP, &sbt, sizeof(sbt)));
     (void)DwmSetWindowAttribute(hwnd, HG_DWMWA_CORNER, &wcp, sizeof(wcp));
     (void)DwmSetWindowAttribute(hwnd, HG_DWMWA_BORDER, &bc, sizeof(bc));
     (void)DwmSetWindowAttribute(hwnd, HG_DWMWA_NO_TRANS, &no_tr, sizeof(no_tr));
-    HgMargins m = { -1, -1, -1, -1 };
-    (void)DwmExtendFrameIntoClientArea(hwnd, &m);
+    if (has_backdrop) {
+        HgMargins m = { -1, -1, -1, -1 };
+        (void)DwmExtendFrameIntoClientArea(hwnd, &m);
+    }
     (void)SetPropW(hwnd, L"NonRudeHWND", (HANDLE)1);
 }
 static inline void hg_win_apply_layered(HWND hwnd, bool exclude_capture) {
