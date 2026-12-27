@@ -99,13 +99,15 @@ priv fn model_is_english_only(name_or_path: str) -> bool {
         || low.ends_with(".en") || low.ends_with("-en") || low.ends_with("_en")
 }
 
-/// True when Cleanup v3's English tagger applies: primary language subtag is `en`, or
-/// `auto` / empty paired with a confirmed English-only model (so default users keep Cleanup v3).
-priv fn cleanup_is_english(model_lang: str, model_label: str) -> bool {
+/// True when `model_lang` is empty or `auto` (case-insensitive).
+priv fn lang_is_auto_or_empty(model_lang: str) -> bool {
     let trimmed = std.text.lower(model_lang.trim())
-    if trimmed.len() == 0 || trimmed == "auto" {
-        return model_is_english_only(model_label)
-    }
+    trimmed.len() == 0 || trimmed == "auto"
+}
+
+/// True when `model_lang`'s primary subtag (before `-` or `_`) is `en` (case-insensitive).
+priv fn lang_primary_is_english(model_lang: str) -> bool {
+    let trimmed = std.text.lower(model_lang.trim())
     let end = trimmed.len()
     for i in 0..trimmed.len() {
         let b = trimmed.byte(i)
@@ -115,6 +117,27 @@ priv fn cleanup_is_english(model_lang: str, model_label: str) -> bool {
         }
     }
     trimmed[0..end] == "en"
+}
+
+/// True when an English-only streaming draft may run for `model_lang`: empty or `auto`
+/// (preserving default English users), or an explicit `en` primary subtag.
+priv fn lang_allows_english_only_draft(model_lang: str) -> bool {
+    lang_is_auto_or_empty(model_lang) || lang_primary_is_english(model_lang)
+}
+
+/// True when a streaming draft model is compatible with `model_lang`: multilingual drafts work
+/// for any language, while English-only drafts are skipped for explicit non-English languages.
+priv fn draft_matches_language(draft_path: str, model_lang: str) -> bool {
+    !model_is_english_only(draft_path) || lang_allows_english_only_draft(model_lang)
+}
+
+/// True when Cleanup v3's English tagger applies: primary language subtag is `en`, or
+/// `auto` / empty paired with a confirmed English-only model (so default users keep Cleanup v3).
+priv fn cleanup_is_english(model_lang: str, model_label: str) -> bool {
+    if lang_is_auto_or_empty(model_lang) {
+        return model_is_english_only(model_label)
+    }
+    lang_primary_is_english(model_lang)
 }
 
 @derive(Copy)

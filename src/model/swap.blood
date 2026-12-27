@@ -180,15 +180,21 @@ pub fn WarmModelPool.finish_idle_reload(mut m: WarmModelPool, handle: u64) {
     m.draft_failed = false
 }
 
-/// Returns the first installed streaming-capable Parakeet model path for live-preview draft mode
-/// across an already-resolved `hex_models_dir` and `blood_hex_home/models`.
-priv fn discover_streaming_draft_path_in(hex_models_dir: str, blood_hex_home: str) -> Option<str> needs { std.sys.Fs } {
+/// Returns the first installed streaming-capable Parakeet model path compatible with `model_lang`
+/// for live-preview draft mode across an already-resolved `hex_models_dir` and `blood_hex_home/models`.
+priv fn discover_streaming_draft_path_for_lang(hex_models_dir: str, blood_hex_home: str, model_lang: str) -> Option<str> needs { std.sys.Fs } {
     for m in discover_catalog_models_in(hex_models_dir, blood_hex_home, "") {
-        if m.family is .Parakeet && m.supports_streaming && m.path.len() > 0 {
+        if m.family is .Parakeet && m.supports_streaming && m.path.len() > 0 && draft_matches_language(m.path, model_lang) {
             return .Some(m.path.clone())
         }
     }
     .None
+}
+
+/// Returns the first installed streaming-capable Parakeet model path for live-preview draft mode
+/// across an already-resolved `hex_models_dir` and `blood_hex_home/models`.
+priv fn discover_streaming_draft_path_in(hex_models_dir: str, blood_hex_home: str) -> Option<str> needs { std.sys.Fs } {
+    discover_streaming_draft_path_for_lang(hex_models_dir, blood_hex_home, "auto")
 }
 
 /// Returns the first installed streaming-capable Parakeet model path for live-preview draft mode

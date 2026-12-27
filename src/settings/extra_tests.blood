@@ -376,6 +376,35 @@ test "Live Words falls back to waveform and reserves Appearance note when stream
     draw_scope_section(mut fb, mut tb, st, snap, CompanionAnim.at_rest(snap, .Closed), psc, DS_HEADER_H, ui.Rect.new(0.0, 0.0, DS_WINDOW_W, DS_WINDOW_H), Palette.dark())
     let drawn = std.text.from_utf8(tb) ?? ""
     assert drawn.contains("Live Words requires Parakeet 0.6B (English) installed. Showing the waveform for now.")
+
+    // English-only draft under `auto` reserves the note row while keeping Live Words available.
+    let pm_en = AppearancePillMode { visible: true, live_preview: true, live_words_available: true, live_words_note: .EnglishOnlyDraft }
+    assert appearance_shows_words_note(pm_en)
+    assert appearance_pill_bottom(DS_WINDOW_W, DS_HEADER_H, pm_en) == appearance_pill_bottom(DS_WINDOW_W, DS_HEADER_H, pm_ok) + APPEARANCE_NOTE_H
+    let snap_en = SettingsSnap { live_preview: true, hud_visible: true, live_words_available: true, live_words_note: .EnglishOnlyDraft }
+    let tb_en: Vec<u8> = []
+    draw_scope_section(mut fb, mut tb_en, st, snap_en, CompanionAnim.at_rest(snap_en, .Closed), psc, DS_HEADER_H, ui.Rect.new(0.0, 0.0, DS_WINDOW_W, DS_WINDOW_H), Palette.dark())
+    assert (std.text.from_utf8(tb_en) ?? "").contains("Live preview uses an English-only draft model.")
+
+    // Explicit non-English without a compatible draft explains the waveform fallback.
+    let snap_de = SettingsSnap { live_preview: true, hud_visible: true, live_words_available: false, live_words_note: .UnavailableForLanguage }
+    let tb_de: Vec<u8> = []
+    draw_scope_section(mut fb, mut tb_de, st, snap_de, CompanionAnim.at_rest(snap_de, .Closed), psc, DS_HEADER_H, ui.Rect.new(0.0, 0.0, DS_WINDOW_W, DS_WINDOW_H), Palette.dark())
+    assert (std.text.from_utf8(tb_de) ?? "").contains("Live Words is unavailable for non-English with this model. Showing the waveform.")
+
+    // Changing model_lang at runtime re-syncs Live Words (deferred while a take is active).
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-lang-sync-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        assert app.machine.is_active()
+        app.hud.preview_sync_pending = false
+        let reload = false
+        assert ctl_set_setting(mut app, "model_lang", "DE", true, 0, mut db, mut reload) == "ok model_lang=de\n"
+        assert app.settings.model_lang == "de" && app.hud.preview_sync_pending
+    }
 }
 
 test "Setup card shows Import from Hex 3 and status note only when cached source exists" {
