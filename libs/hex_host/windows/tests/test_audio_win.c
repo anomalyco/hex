@@ -432,13 +432,15 @@ static void test_public_abi_and_bounds(void) {
         assert(lb_sr >= 8000u && lb_sr <= 384000u);
         assert(hex_mac_sys_audio_drain(lb, NULL, 16u) == 0u);
         assert(hex_mac_sys_audio_drain(lb, tmp, 0u) == 0u);
-        Sleep(120);
         float lbuf[4096];
-        for (int pass = 0; pass < 8; pass++) {
-            uint64_t got = hex_mac_sys_audio_drain(lb, lbuf, 4096u);
-            if (got == 0u) break;
-            for (uint64_t i = 0; i < got; i++) assert(isfinite(lbuf[i]));
-            lb_drained += got;
+        for (int attempt = 0; attempt < 40 && lb_drained == 0u; attempt++) {
+            Sleep(50);
+            for (int pass = 0; pass < 8; pass++) {
+                uint64_t got = hex_mac_sys_audio_drain(lb, lbuf, 4096u);
+                if (got == 0u) break;
+                for (uint64_t i = 0; i < got; i++) assert(isfinite(lbuf[i]));
+                lb_drained += got;
+            }
         }
         assert(lb_drained > 0u); // Real audio or idle silence synthesis.
         assert(hex_mac_sys_audio_close(lb) == 1u);

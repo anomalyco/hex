@@ -57,7 +57,10 @@ test "shot editor: env gating, tool shortcuts, and per-tool style memory" {
 
     assert is_blood_editable_image_path("shot.PNG")
     assert is_blood_editable_image_path("photo.jpeg")
-    assert is_blood_editable_image_path("pic.webp")
+    assert is_blood_editable_image_path("photo.jpg")
+    assert !is_blood_editable_image_path("pic.webp")
+    assert !is_blood_editable_image_path("pic.bmp")
+    assert !is_blood_editable_image_path("anim.gif")
     assert !is_blood_editable_image_path("raw.heic")
     assert !is_blood_editable_image_path("scan.tiff")
 

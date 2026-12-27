@@ -137,7 +137,9 @@ priv fn drain_asr_events_with(mut app: LiveRuntime, now_ns: u64, mut events: Vec
         match ae.kind {
             HostAsrKind.ModelReady => {
                 let caps = host_asr_get_caps(asr)
-                app.models.active_streams = caps.supports_streaming
+                if !app.machine.is_active() {
+                    app.models.active_streams = caps.supports_streaming
+                }
                 app.settings.asr_max_audio_ms = caps.max_audio_ms
                 let _ = host_asr_set_language(asr, app.settings.model_lang)
                 sync_live_preview_mode(mut app)

@@ -166,6 +166,20 @@ pub fn WarmModelPool.take_draft_handle(mut m: WarmModelPool) -> u64 {
     h
 }
 
+/// Clears a prior draft-load failure so the next preview sync can retry.
+@budget(max_heap_allocs: 0)
+pub fn WarmModelPool.reset_draft_failure(mut m: WarmModelPool) {
+    m.draft_failed = false
+}
+
+/// Installs a newly reloaded active handle after idle unload and re-arms draft loading.
+@budget(max_heap_allocs: 0)
+pub fn WarmModelPool.finish_idle_reload(mut m: WarmModelPool, handle: u64) {
+    m.active_handle = handle
+    m.unloaded_idle = false
+    m.draft_failed = false
+}
+
 /// Returns the first installed streaming-capable Parakeet model path for live-preview draft mode
 /// across an already-resolved `hex_models_dir` and `blood_hex_home/models`.
 priv fn discover_streaming_draft_path_in(hex_models_dir: str, blood_hex_home: str) -> Option<str> needs { std.sys.Fs } {

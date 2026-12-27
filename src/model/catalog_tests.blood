@@ -419,3 +419,41 @@ test "model picker layout and header label: fits long names without overlapping 
     draw_model_picker_list(mut fb, mut tb, lay.model_list, lay.model_list, st, snap, Pointer {}, Palette.dark())
     assert tb.len() > 0
 }
+
+test "WarmModelPool clears draft_failed on retry and idle reload, and defers mid-take active_streams" {
+    let pool = WarmModelPool.new(10, "/m/cohere-transcribe-2.0-Q8_0.gguf", .Auto, "auto")
+    pool.draft_failed = true
+    pool.reset_draft_failure()
+    assert !pool.draft_failed && pool.active_handle == 10 && pool.draft_handle == 0
+
+    pool.active_handle = 0
+    pool.unloaded_idle = true
+    pool.draft_failed = true
+    pool.finish_idle_reload(42)
+    assert pool.active_handle == 42 && !pool.unloaded_idle && !pool.draft_failed
+
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-midtake-asr-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        assert app.machine.is_active()
+        app.models.active_handle = 0
+        app.models.active_streams = true
+        app.hud.preview_sync_pending = false
+
+        // host_asr_get_caps(0) reports supports_streaming == false; mid-take ModelReady must defer.
+        let mid_q = asr_poller_memory([HostAsrEvent { job_id: 0, kind: .ModelReady, elapsed_us: 0, ready_to_poll_us: 0, text: "" }])
+        let evs: Vec<Event> = []
+        drain_asr_events_with(mut app, 100 * NS_PER_MS, mut evs, mut db, mut mid_q)
+        assert app.models.active_streams && app.hud.preview_sync_pending
+
+        // Once idle, ModelReady updates active_streams and clears preview_sync_pending.
+        let _ = app.machine.step(.CancelRequested { t_ns: 200 * NS_PER_MS })
+        assert !app.machine.is_active()
+        let idle_q = asr_poller_memory([HostAsrEvent { job_id: 0, kind: .ModelReady, elapsed_us: 0, ready_to_poll_us: 0, text: "" }])
+        drain_asr_events_with(mut app, 300 * NS_PER_MS, mut evs, mut db, mut idle_q)
+        assert !app.models.active_streams && !app.hud.preview_sync_pending
+    }
+}
