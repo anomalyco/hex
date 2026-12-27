@@ -159,6 +159,7 @@ priv fn companion_snap(hs: LiveHudState, ls: LiveSettings, asr: u64, now_ns: u64
         live_preview: ls.live_preview,
         hud_visible: ls.hud_visible,
         live_words_available: ls.live_words_available,
+        live_words_note: ls.live_words_note,
         hex_import_available: ls.hex_import_available,
     }
 }

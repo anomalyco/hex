@@ -24,6 +24,7 @@ priv struct LiveSettings {
     live_preview: bool = false
     hud_visible: bool = true
     live_words_available: bool = true
+    live_words_note: LiveWordsNote = LiveWordsNote.None
     live_words_rim: LiveWordsRim = LiveWordsRim.Sanguine
     hud_hovering_pill: bool = false
     model_path: str

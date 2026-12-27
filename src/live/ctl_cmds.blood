@@ -132,6 +132,7 @@ priv fn ctl_set_setting(
     } else if key == "model_lang" {
         app.settings.model_lang = canon.clone()
         let _ = host_asr_set_language(asr, canon)
+        sync_live_preview_mode(mut app)
     } else if key == "streaming" {
         app.settings.user_streaming = canon == "1"
         sync_live_preview_mode(mut app)

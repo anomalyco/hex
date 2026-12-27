@@ -59,12 +59,21 @@ priv fn scope_style_blurb(s: ScopeStyle) -> str {
 /// Vertical space reserved below the controls card for the 1-line Live Words fallback note.
 priv const APPEARANCE_NOTE_H: f32 = DS_SPACE_6
 
+/// Language-specific note rendered below the Appearance controls card in Live Words mode.
+@derive(Copy, Eq, Show)
+priv enum LiveWordsNote {
+    None
+    EnglishOnlyDraft
+    UnavailableForLanguage
+}
+
 /// Layout state of the Appearance pill section (shared by drawing, hit-testing, and scroll math).
 @derive(Copy, Eq, Show)
 priv struct AppearancePillMode {
     visible: bool = true
     live_preview: bool = false
     live_words_available: bool = true
+    live_words_note: LiveWordsNote = LiveWordsNote.None
 }
 
 @budget(max_heap_allocs: 0)
@@ -73,6 +82,7 @@ priv fn appearance_pill_mode(snap: SettingsSnap) -> AppearancePillMode {
         visible: snap.hud_visible,
         live_preview: snap.live_preview,
         live_words_available: snap.live_words_available,
+        live_words_note: snap.live_words_note,
     }
 }
 
@@ -84,7 +94,17 @@ priv fn hud_style_index(hud_visible: bool, live_preview: bool) -> u64 {
 
 @budget(max_heap_allocs: 0)
 priv fn appearance_shows_words_note(pm: AppearancePillMode) -> bool {
-    pm.visible && pm.live_preview && !pm.live_words_available
+    pm.visible && pm.live_preview && (!pm.live_words_available || pm.live_words_note is .EnglishOnlyDraft)
+}
+
+priv fn appearance_words_note_text(pm: AppearancePillMode) -> str {
+    if !pm.live_words_available {
+        if pm.live_words_note is .UnavailableForLanguage {
+            return "Live Words is unavailable for non-English with this model. Showing the waveform."
+        }
+        return "Live Words requires Parakeet 0.6B (English) installed. Showing the waveform for now."
+    }
+    "Live preview uses an English-only draft model."
 }
 
 /// Hero preview stage at the top of the Appearance pane.
@@ -335,7 +355,7 @@ priv fn draw_scope_section(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: 
     if pm.live_preview {
         draw_seg_row(mut fb, mut tb, group_row_rect(c, 2, DS_ROW_H), ptr, "sun.max", "Rim", live_words_rim_labels(), anim.rim.x, clip, pal)
         if appearance_shows_words_note(pm) {
-            draw_card_note(mut fb, mut tb, c, clip, "Live Words requires Parakeet 0.6B (English) installed. Showing the waveform for now.", pal.label_tertiary)
+            draw_card_note(mut fb, mut tb, c, clip, appearance_words_note_text(pm), pal.label_tertiary)
         }
         return
     }
