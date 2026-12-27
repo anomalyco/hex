@@ -90,15 +90,18 @@ priv fn is_loopback_host(host: str) -> bool {
     host == "localhost" || host == "127.0.0.1" || host == "[::1]"
 }
 
-priv fn has_empty_port_or_userinfo(raw: str) -> bool {
-    let sep = raw.find("://") ?? return true
+/// Validate the raw authority (rejecting empty host, userinfo, and trailing empty port)
+/// and return the unnormalized raw path slice before WHATWG URL parsing resolves dot-segments.
+priv fn raw_base_path(raw: str) -> str fails { Fault } {
+    let sep = raw.find("://") ?? fail .Malformed
     let after = sep + 3
     let rest = raw[after..raw.len()].clone()
     let end = rest.find("/") ?? rest.len()
     let authority = rest[0..end].clone()
-    if authority.len() == 0 || authority.contains("@") { return true }
-    if authority.ends_with(":") { return true }
-    false
+    if authority.len() == 0 || authority.contains("@") || authority.ends_with(":") {
+        fail .Malformed
+    }
+    rest[end..rest.len()].clone()
 }
 
 /// Parse and validate `raw` as a Release v1 base URL.
@@ -106,9 +109,12 @@ priv fn has_empty_port_or_userinfo(raw: str) -> bool {
 /// credentials, query strings, fragments, empty ports, `:0`, backslashes, control chars,
 /// and path traversal segments.
 pub fn parse_base_url(raw: str, allow_insecure_loopback: bool) -> ParsedBaseUrl fails { Fault } {
-    if raw.len() == 0 || raw.len() > 1024 || has_control(raw, true, true) || raw.contains("\\") {
+    if raw.len() == 0 || raw.len() > 1024 || has_control(raw, true, true)
+        || raw.contains("\\") || raw.contains("?") || raw.contains("#") {
         fail .Malformed
     }
+    let raw_path = raw_base_path(raw)?
+    let path = normalize_base_path(raw_path)?
     let u = std.url.parse(raw) ?? fail .Malformed
     if u.userinfo.len() != 0 || !(u.query is .None) || !(u.fragment is .None) {
         fail .Malformed
@@ -122,9 +128,8 @@ pub fn parse_base_url(raw: str, allow_insecure_loopback: bool) -> ParsedBaseUrl 
         false
     }
     if !scheme_ok { fail .Malformed }
-    if has_empty_port_or_userinfo(raw) { fail .Malformed }
     if u.port is .Some(p) && p == 0 { fail .Malformed }
-    let path = normalize_base_path(u.path)?
+    if normalize_base_path(u.path)? != path { fail .Malformed }
     let origin = if u.port is .Some(p) {
         "${u.scheme}://${u.host}:$p"
     } else {

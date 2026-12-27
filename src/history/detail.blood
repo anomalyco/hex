@@ -270,12 +270,14 @@ priv fn hd_diff_spans(st: HistoryUiState, entry: TranscriptEntry) -> Vec<DiffSpa
 priv fn hd_diff_layout(spans: Vec<DiffSpan>, max_w: f32, font_pt: f32) -> Vec<HdDiffTok> {
     let out: Vec<HdDiffTok> = []
     let limit = hex_dsp.f32_max(max_w * 0.97, font_pt * 2.0)
-    let sp_w = approx_text_w(" ", font_pt) * 1.1
+    // DejaVu Sans (and its Medium/Bold fallback) runs wider than SF Pro's approx_text_w table.
+    let word_scale: f32 = if std.os.linux() { 1.18 } else { 1.06 }
+    let sp_w = approx_text_w(" ", font_pt) * (if std.os.linux() { 1.45 } else { 1.1 })
     let x: f32 = 0.0
     let line: u64 = 0
     for sp in spans {
         let pad = if sp.kind is .Equal { 0.0 } else { HD_DIFF_PAD }
-        let w = approx_text_w(sp.word, font_pt) * 1.06 + pad * 2.0
+        let w = approx_text_w(sp.word, font_pt) * word_scale + pad * 2.0
         if x > 0.0 && x + w > limit {
             line += 1
             x = 0.0

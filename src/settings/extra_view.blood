@@ -101,7 +101,7 @@ priv fn extra_settings_shortcuts_card(anchor: ui.Rect) -> ui.Rect {
 
 @budget(max_heap_allocs: 0)
 priv fn extra_settings_setup_row_count(has_import: bool) -> u64 {
-    if has_import { 2 } else { 1 }
+    if has_import { 3 } else { 2 }
 }
 
 @budget(max_heap_allocs: 0)
@@ -118,10 +118,53 @@ priv fn extra_settings_setup_button(anchor: ui.Rect) -> ui.Rect {
 }
 
 @budget(max_heap_allocs: 0)
+priv fn extra_settings_agent_prompt_button(anchor: ui.Rect) -> ui.Rect {
+    let row = group_row_rect(extra_settings_setup_card(anchor, false), 1, DS_DESC_ROW_H)
+    let bw = push_button_w("", "Copy prompt")
+    ui.Rect.new(row.x + row.w - DS_ROW_PX - bw, row.y + (row.h - DS_SEG_H) * 0.5, bw, DS_SEG_H)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn extra_settings_agent_prompt_hit(anchor: ui.Rect, x: f32, y: f32) -> bool {
+    rect_contains(slop(extra_settings_agent_prompt_button(anchor), 2.0), x, y)
+}
+
+@budget(max_heap_allocs: 0)
 priv fn extra_settings_import_button(anchor: ui.Rect) -> ui.Rect {
-    let row = group_row_rect(extra_settings_setup_card(anchor, true), 1, DS_DESC_ROW_H)
+    let row = group_row_rect(extra_settings_setup_card(anchor, true), 2, DS_DESC_ROW_H)
     let bw = push_button_w("", "Import")
     ui.Rect.new(row.x + row.w - DS_ROW_PX - bw, row.y + (row.h - DS_SEG_H) * 0.5, bw, DS_SEG_H)
+}
+
+/// Self-contained plain-text prompt explaining local Hex CLI and MCP access for coding agents.
+priv fn agent_setup_prompt() -> str {
+    let bin_hint = if std.os.macos() {
+        "Use `/Applications/Hex.app/Contents/MacOS/hex` (or `blood-hex` if on PATH)."
+    } else if std.os.windows() {
+        "Use `blood-hex.com` (or `blood-hex` if on PATH) for CLI output and stdio MCP."
+    } else {
+        "Use `blood-hex` on PATH (or `hex` if symlinked)."
+    }
+    let bin = if std.os.macos() {
+        "/Applications/Hex.app/Contents/MacOS/hex"
+    } else if std.os.windows() {
+        "blood-hex.com"
+    } else {
+        "blood-hex"
+    }
+    let out = "You can read my local Hex dictation history and meeting transcripts.\n"
+    out.push("${bin_hint}\n\n")
+    out.push("CLI commands (read-only queries):\n")
+    out.push("- `${bin} --history [QUERY]` — search or list recent dictation history\n")
+    out.push("- `${bin} --meetings list` — list recorded meetings\n")
+    out.push("- `${bin} --meetings show [ID|latest]` — read a meeting transcript\n")
+    out.push("- `${bin} --meetings search \"<query>\"` — search across meeting transcripts\n")
+    out.push("- `${bin} --meetings prompt [ID|latest]` — print a focused prompt for one meeting\n")
+    out.push("- `${bin} --help` — show all CLI commands and options\n\n")
+    out.push("Meetings MCP server (stdio, read-only):\n")
+    out.push("- Run `${bin} mcp` (optional `--meetings-dir PATH` or `--db P`).\n")
+    out.push("- Tools: list_meetings, search_transcripts, get_transcript, get_meeting_notes, get_chapters.\n")
+    out
 }
 
 @budget(max_heap_allocs: 0)
@@ -305,8 +348,13 @@ priv fn draw_extra_settings(
     let stw = hex_dsp.f32_max(sbtn.x - DS_SPACE_2 - srow.x - DS_ROW_PX, 40.0)
     draw_row_icon_text(mut fb, mut tb, srow, stw, clip, "arrow.counterclockwise", "Run setup again", "Replay the first-run guide and permission checks", pal)
     draw_push_button(mut fb, mut tb, sbtn, clip, "", "Run setup", ButtonTone.Plain, ptr.on(sbtn), pal)
+    let arow = group_row_rect(setup, 1, DS_DESC_ROW_H)
+    let abtn = extra_settings_agent_prompt_button(anchor)
+    let atw = hex_dsp.f32_max(abtn.x - DS_SPACE_2 - arow.x - DS_ROW_PX, 40.0)
+    draw_row_icon_text(mut fb, mut tb, arow, atw, clip, "terminal", "Agent setup", "Copy a prompt for CLI and MCP access", pal)
+    draw_push_button(mut fb, mut tb, abtn, clip, "", "Copy prompt", ButtonTone.Plain, ptr.on(abtn), pal)
     if snap.hex_import_available {
-        let irow = group_row_rect(setup, 1, DS_DESC_ROW_H)
+        let irow = group_row_rect(setup, 2, DS_DESC_ROW_H)
         let ibtn = extra_settings_import_button(anchor)
         let itw = hex_dsp.f32_max(ibtn.x - DS_SPACE_2 - irow.x - DS_ROW_PX, 40.0)
         draw_row_icon_text(mut fb, mut tb, irow, itw, clip, "square.and.arrow.down", "Import from Hex 3", "Copy history, settings, vocabulary, and routing (read-only)", pal)

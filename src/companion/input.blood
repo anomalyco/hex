@@ -205,6 +205,7 @@ priv enum HistoryUiAction {
     AddSnippet
     DeleteSnippet { index: u64 }
     ImportFromHex
+    CopyAgentPrompt
     SetRetention { retention: HistoryRetention }
     ClearHistory
     Meeting { act: MeetingUiAction }
@@ -451,7 +452,14 @@ priv fn companion_dispatch(mut st: HistoryUiState, host: u64, snap: SettingsSnap
                     icon_click(st, pm, x, y)
                 }
             }
-            WindowTab.General => general_click(mut st, snap, x, y)
+            WindowTab.General => {
+                let act = general_click(mut st, snap, x, y)
+                if act is .None && rect_contains(page_clip(st.width, st.height), x, y) {
+                    let lay = general_layout(st.width, snap, general_open_target(st))
+                    if extra_settings_agent_prompt_hit(lay.prefs, x, y) { return .CopyAgentPrompt }
+                }
+                act
+            }
             WindowTab.Vocabulary => vocab_click(mut st, x, y)
             WindowTab.History => history_click(mut st, x, y)
             WindowTab.Meetings => meetings_click(mut st, snap, x, y)
