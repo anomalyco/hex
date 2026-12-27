@@ -370,6 +370,10 @@ test "shot editor: JPEG round-trip and atomic file save/load guards" {
         std.sys.write_text(empty_p, "")?
         assert se_load_image_file(empty_p) is .Err
         assert se_load_image_bytes([]) is .Err
+        assert se_load_image_bytes([0x89u8, 'P', 'N', 'G', 0x0du8]) is .Err("malformed image data")
+        assert se_load_image_bytes([0xffu8, 0xd8u8, 0xffu8]) is .Err("malformed image data")
+        assert se_load_image_bytes(std.bytes.of_str("GIF89a").view_of()) is .Err("unsupported image format")
+        assert se_load_image_bytes(std.bytes.of_str("BM").view_of()) is .Err("unsupported image format")
     }
 }
 

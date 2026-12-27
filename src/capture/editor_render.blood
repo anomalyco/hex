@@ -69,13 +69,24 @@ priv fn se_image_err_text(e: image.Error) -> str {
     }
 }
 
-/// Decodes PNG/JPEG/WebP/BMP/GIF/QOI/PPM bytes into straight-alpha RGBA8 via `pkg/image`.
+/// Decodes PNG or JPEG bytes via `pkg/image` without linking unused raster decoders.
+priv fn se_decode_png_or_jpeg(bytes: [u8], caps: image.Caps) -> image.Image fails { image.Error } {
+    if bytes.len() >= 4 && bytes[0] == 0x89 && bytes[1] == 'P' && bytes[2] == 'N' && bytes[3] == 'G' {
+        return image.png_decode(bytes, caps, .Libpng)?
+    }
+    if bytes.len() >= 2 && bytes[0] == 0xff && bytes[1] == 0xd8 {
+        return image.jpeg_decode_with(bytes, caps, image.JpegOptions {})?
+    }
+    fail image.Error.Unsupported
+}
+
+/// Decodes PNG/JPEG bytes into straight-alpha RGBA8 via `pkg/image`.
 priv fn se_load_image_bytes(bytes: [u8]) -> Result<ShotImage, str> {
     if bytes.is_empty() { return .Err("empty image file") }
     if bytes.len() > SE_MAX_FILE_BYTES { return .Err("image exceeds 64 MiB limit") }
     let caps = image.Caps { max_pixels: SE_MAX_PIXELS, max_chunks: image.DEFAULT_MAX_CHUNKS }
     let dec = try {
-        image.decode(bytes, caps)?
+        se_decode_png_or_jpeg(bytes, caps)?
     } catch {
         e => return .Err(se_image_err_text(e))
     }
