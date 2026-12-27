@@ -372,6 +372,9 @@ priv fn ts_strip_module(file: str, src: str, is_ts: bool) -> Result<StrippedModu
                     let afe = ts_read_ident_end(src, af)
                     if af < n && src[af..afe] == "from" {
                         let qs = ts_skip_ws_comments(src, afe)
+                        if qs >= n || (src.byte(qs) != TS_SQUOTE && src.byte(qs) != TS_DQUOTE) {
+                            return .Err(ts_err(file, src, qs, "expected module specifier string"))
+                        }
                         let qe = ts_skip_string(src, qs)
                         let spec = ts_unquote_spec(src, qs, qe)
                         let end = ts_skip_stmt_end(src, qe)

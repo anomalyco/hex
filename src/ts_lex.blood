@@ -403,7 +403,10 @@ priv fn ts_kw_not_method(w: str) -> bool {
 }
 
 priv fn ts_unquote_spec(src: str, start: u64, end: u64) -> str {
-    if end >= start + 2 { src[(start + 1)..(end - 1)].clone() } else { "" }
+    if end < start + 2 || end > src.len() { return "" }
+    let q = src.byte(start)
+    if (q != TS_SQUOTE && q != TS_DQUOTE) || src.byte(end - 1) != q { return "" }
+    src[(start + 1)..(end - 1)].clone()
 }
 
 priv fn ts_skip_stmt_end(src: str, start: u64) -> u64 {

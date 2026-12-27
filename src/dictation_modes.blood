@@ -45,9 +45,9 @@ priv fn canonicalize_url_host(raw: str) -> str {
         if b <= 0x20u8 || b == 0x7fu8 { return "" }
     }
     let start: u64 = 0
-    if starts_with_ci(raw, "https://") {
+    if raw.is_char_boundary(8) && starts_with_ci(raw, "https://") {
         start = 8
-    } else if starts_with_ci(raw, "http://") {
+    } else if raw.is_char_boundary(7) && starts_with_ci(raw, "http://") {
         start = 7
     } else if dmd_has_scheme_marker(raw) {
         return ""
@@ -175,18 +175,17 @@ priv fn dmd_unescape_field(s: str) -> str {
             i += 1
             continue
         }
-        if i > start { out.push(s[start..i]) }
         let code = s.byte(i + 1)
+        if code != 't' && code != 'n' && code != 'r' && code != '|' && code != '\\' && code != 'e' {
+            i += 1
+            continue
+        }
+        if i > start { out.push(s[start..i]) }
         if code == 't' { out.push("\t") }
         else if code == 'n' { out.push("\n") }
         else if code == 'r' { out.push("\r") }
         else if code == '|' { out.push("|") }
         else if code == '\\' { out.push("\\") }
-        else if code == 'e' { out.push("") }
-        else {
-            out.push(s[i..(i + 1)])
-            out.push(s[(i + 1)..(i + 2)])
-        }
         i += 2
         start = i
     }

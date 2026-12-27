@@ -376,7 +376,10 @@ priv fn itn_is_written(s: str) -> bool {
         }
     }
     if colon >= 1 && colon <= 2 && colon + 3 <= s.len() {
-        if itn_is_digits(s[0..colon]) && itn_is_digits(s[(colon + 1)..(colon + 3)]) {
+        if itn_is_digits(s[0..colon])
+            && std.text.is_ascii_digit(s.byte(colon + 1))
+            && std.text.is_ascii_digit(s.byte(colon + 2))
+        {
             let tail = s[(colon + 3)..s.len()]
             if tail.len() == 0 || tail == "am" || tail == "pm" { return true }
         }

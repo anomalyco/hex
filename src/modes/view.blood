@@ -55,7 +55,7 @@ priv fn modes_parse_scopes(raw: str) -> (Vec<str>, Vec<str>) {
         let piece = raw[start..i].trim()
         start = i + 1
         if piece.len() == 0 { continue }
-        let low = std.text.lower(piece)
+        let low = std.text.ascii_lower_str(piece)
         let has_dot = false
         let has_ws = false
         for k in 0..piece.len() {

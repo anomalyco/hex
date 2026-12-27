@@ -157,7 +157,7 @@ priv fn scr_is_trailing_punct_suffix(s: str, end: u64) -> u64 {
     if end == 0 { return 0 }
     let b = s.byte(end - 1)
     if b == '.' || b == ',' || b == SCRIPT_SEMI || b == ':' { return 1 }
-    if end >= 3 {
+    if end >= 3 && s.is_char_boundary(end - 3) {
         let tail = s[(end - 3)..end]
         // U+3002 。, U+3001 、, U+FF0C ，, U+FF1B ；, U+FF1A ：
         if tail == "。" || tail == "、" || tail == "，" || tail == "；" || tail == "：" {

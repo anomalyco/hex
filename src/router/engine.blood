@@ -61,8 +61,8 @@ priv fn reng_cwd_prefix(cwd: str, prefix: str) -> bool {
     if !use_win {
         return c == p || std.path.is_under_in(.Posix, c, p)
     }
-    let nc = std.text.lower(c.replace("\\", "/"))
-    let np = std.text.lower(p.replace("\\", "/"))
+    let nc = std.text.ascii_lower_str(c.replace("\\", "/"))
+    let np = std.text.ascii_lower_str(p.replace("\\", "/"))
     if nc == np { return true }
     if nc.len() <= np.len() || !nc.starts_with(np) { return false }
     np.byte(np.len() - 1) == '/' || nc.byte(np.len()) == '/'
