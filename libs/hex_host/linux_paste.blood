@@ -1,5 +1,5 @@
 /// Pure-Blood Linux clipboard snapshot/restore (`wl-copy`/`wl-paste` on Wayland, `xclip`/`xsel` on
-/// X11), terminal-aware paste injection (`wtype`/`ydotool` on Wayland, `XTest` via `LinuxShim` /
+/// X11), terminal-aware paste injection (`wtype` / RemoteDesktop portal / `ydotool` on Wayland, `XTest` via `LinuxShim` /
 /// `xdotool` on X11), and honest AX/window-title hooks (replaces `linux/paste_linux.c`).
 ///
 /// Snapshot handles are generational, type-tagged `std.hot` shared boxes (`LinuxPbSnapshot`),
@@ -425,16 +425,18 @@ pub fn linux_pb_write_file(path: [u8]) -> u64 {
     }
 }
 
-// ---- Key injection (wtype / ydotool / XTest / xdotool) ----
+// ---- Key injection (wtype / RemoteDesktop portal / ydotool / XTest / xdotool) ----
 
 priv fn linux_send_chord(
     ctrl: bool,
     shift: bool,
     xkeysym: u64,
+    evdev_code: u64,
     wtype_key: str,
     xdotool_spec: str,
-    ydotool_code: str,
 ) -> u64 needs { std.sys.Env, std.sys.Fs, std.sys.Process, LinuxShim } {
+    let c_flag: u64 = if ctrl { 1 } else { 0 }
+    let s_flag: u64 = if shift { 1 } else { 0 }
     if linux_is_wayland() {
         if linux_has_cmd("wtype") {
             let args: Vec<str> = []
@@ -458,12 +460,15 @@ priv fn linux_send_chord(
             }
             if linux_spawn_wait("wtype", args.view_of(), 2000) { return 1 }
         }
+        // Prefer the XDG RemoteDesktop portal over ydotool on KWin/GNOME: it needs no extra
+        // daemon and bypasses evdev so injected Ctrl+V does not cancel auto-submit.
+        if LinuxShim.portal_chord(c_flag, s_flag, evdev_code, xkeysym) != 0 { return 1 }
         if linux_has_cmd("ydotool") {
             let args: Vec<str> = ["key"]
             if ctrl { args.push("29:1") }
             if shift { args.push("42:1") }
-            args.push("${ydotool_code}:1")
-            args.push("${ydotool_code}:0")
+            args.push("${evdev_code}:1")
+            args.push("${evdev_code}:0")
             if shift { args.push("42:0") }
             if ctrl { args.push("29:0") }
             if linux_spawn_wait("ydotool", args.view_of(), 2000) { return 1 }
@@ -472,8 +477,6 @@ priv fn linux_send_chord(
         // injecting a paste/undo chord into a stale XWayland window instead of the focused app.
         return 0
     }
-    let c_flag: u64 = if ctrl { 1 } else { 0 }
-    let s_flag: u64 = if shift { 1 } else { 0 }
     if LinuxShim.xtest_chord(c_flag, s_flag, xkeysym) != 0 { return 1 }
     if linux_is_x11() && linux_has_cmd("xdotool") {
         let args: [str; 3] = ["key", "--clearmodifiers", xdotool_spec.clone()]
@@ -487,9 +490,9 @@ priv fn linux_send_chord(
 pub fn linux_send_cmd_v() -> u64 {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, LinuxShim } {
         if linux_should_paste_with_shift() {
-            linux_send_chord(true, true, 0x0076, "v", "ctrl+shift+v", "47")
+            linux_send_chord(true, true, 0x0076, 47, "v", "ctrl+shift+v")
         } else {
-            linux_send_chord(true, false, 0x0076, "v", "ctrl+v", "47")
+            linux_send_chord(true, false, 0x0076, 47, "v", "ctrl+v")
         }
     }
 }
@@ -498,7 +501,7 @@ pub fn linux_send_cmd_v() -> u64 {
 @export("hex_mac_send_undo")
 pub fn linux_send_undo() -> u64 {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, LinuxShim } {
-        linux_send_chord(true, false, 0x007a, "z", "ctrl+z", "44")
+        linux_send_chord(true, false, 0x007a, 44, "z", "ctrl+z")
     }
 }
 
@@ -506,7 +509,7 @@ pub fn linux_send_undo() -> u64 {
 @export("hex_mac_send_return")
 pub fn linux_send_return() -> u64 {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, LinuxShim } {
-        linux_send_chord(false, false, 0xff0d, "Return", "Return", "28")
+        linux_send_chord(false, false, 0xff0d, 28, "Return", "Return")
     }
 }
 
@@ -515,9 +518,9 @@ pub fn linux_send_return() -> u64 {
 @target(os: "linux")
 @export("hex_mac_ax_trusted")
 pub fn linux_ax_trusted() -> u64 {
-    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, LinuxShim } {
         if linux_is_wayland() {
-            return if linux_has_cmd("wtype") || linux_has_cmd("ydotool") { 1 } else { 0 }
+            return if linux_has_cmd("wtype") || linux_has_cmd("ydotool") || LinuxShim.portal_paste_available() != 0 { 1 } else { 0 }
         }
         if linux_is_x11() { 1 } else { 0 }
     }

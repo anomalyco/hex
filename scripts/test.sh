@@ -127,6 +127,13 @@ elif [ "$(uname -s)" = Linux ]; then
     libs/hex_host/linux/tests/test_linux_host.c \
     -lm -ldl -o "$LIN_TEST_DIR/test_linux_host"
   "$LIN_TEST_DIR/test_linux_host"
+  "$CC" "${LIN_CFLAGS[@]}" ${LIN_SAN_FLAGS[@]+"${LIN_SAN_FLAGS[@]}"} \
+    libs/hex_host/linux/portal_util_linux.c libs/hex_host/linux/portal_linux.c \
+    libs/hex_host/linux/kde_linux.c \
+    libs/hex_host/linux/util_linux.c libs/hex_host/linux/runtime_linux.c \
+    libs/hex_host/linux/tests/test_portal_linux.c \
+    -lm -ldl -o "$LIN_TEST_DIR/test_portal_linux"
+  "$LIN_TEST_DIR/test_portal_linux"
   echo "test.sh: Linux C11 host tests passed."
 elif hex_is_windows; then
   # Prevent a caller-exported _LINK_ (e.g. /DELAYLOAD:vulkan-1.dll) from leaking into C11 test links.
