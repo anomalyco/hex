@@ -184,8 +184,9 @@ pub(crate) enum Command {
     },
     /// A dictation began: an idle loaded model runs a short warm-up on
     /// silence, so its weights are back on the device before the clip
-    /// arrives (#3718). A parked model stays parked, and a model that ran
-    /// recently skips it.
+    /// arrives (#3718). A model parked by Labs › Free memory when idle
+    /// reloads now, so the reload runs while the user speaks (#4546). A model
+    /// that ran recently skips it, and a failed reload waits for the clip.
     Prewarm,
     /// Parks a loaded model when nothing records, freeing its memory while
     /// keeping its selection to reload on the next command.
@@ -1213,7 +1214,11 @@ impl Worker {
                     }
                 }
                 Command::Prewarm => {
-                    if let Some(model) = self.slot.model_mut()
+                    if matches!(self.slot, ModelSlot::Parked { .. }) {
+                        // Reloading warms the model too, and runs while the
+                        // user speaks rather than after they stop (#4546).
+                        self.model();
+                    } else if let Some(model) = self.slot.model_mut()
                         && let Err(error) = model.prewarm()
                     {
                         tracing::warn!(
@@ -3058,6 +3063,27 @@ mod tests {
         );
         assert_eq!(engine.held_selection(), None);
         assert!(!engine.streams());
+    }
+
+    #[test]
+    fn a_prewarm_reloads_a_parked_model_before_any_audio_arrives() {
+        // A language no model supports fails the reload deterministically;
+        // the engine then no longer claims the parked selection.
+        let selection = crate::transcription::models::TranscriptionSelection {
+            language: "zz".into(),
+            ..Default::default()
+        };
+        let engine = TranscriptionEngine::start_parked(selection.clone()).unwrap();
+        assert!(engine.holds(&selection));
+        engine.prewarm();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while engine.holds(&selection) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            !engine.holds(&selection),
+            "the prewarm tried to reload the parked model"
+        );
     }
 
     #[test]
