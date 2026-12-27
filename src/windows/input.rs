@@ -377,12 +377,16 @@ impl CallbackState {
         }
         let menu = binding.is_some_and(WindowsHotkey::holds_menu_modifier);
         let required_down = binding.is_some_and(|binding| self.holds_any_required(binding));
-        // Every key-down of the trigger masks its menu modifier's release,
-        // auto-repeats included: `process_button` clears the flag on each
-        // non-modifier key-down before this runs, and a held capture over
-        // the repeat delay must not leak a bare Alt/Win release. Dictation
-        // and Paste Last do the same before their first-press checks.
-        self.mask_release |= is_down && menu;
+        // Labs › Share shortcut passes every dictation shortcut's key on to
+        // the app, as it does the main trigger's (#4527).
+        let shared = self.share_trigger;
+        // Every swallowed key-down of the trigger masks its menu modifier's
+        // release, auto-repeats included: `process_button` clears the flag on
+        // each non-modifier key-down before this runs, and a held capture
+        // over the repeat delay must not leak a bare Alt/Win release.
+        // Dictation and Paste Last do the same before their first-press
+        // checks. A shared key reached the app, so its chord is the app's.
+        self.mask_release |= is_down && menu && !shared;
         if is_down && !trigger_down {
             self.set_second_trigger_down(flavour, true);
             self.capture.claim(flavour);
@@ -405,7 +409,11 @@ impl CallbackState {
                 self.dirty = false;
             }
         }
-        Some(Disposition::Suppress)
+        Some(if shared {
+            Disposition::Pass
+        } else {
+            Disposition::Suppress
+        })
     }
 
     fn second_trigger_down(&self, flavour: DictationFlavour) -> bool {

@@ -404,3 +404,59 @@ fn inhibiting_shortcuts_forgets_every_held_key() {
         "the next press fires again"
     );
 }
+
+/// Labs › Share shortcut passes Dictate without processing's key on to the
+/// app like the main shortcut's, so a Discord Push to Mute on the same chord
+/// still fires, and an Alt chord's release is left to the app with it
+/// (#4527). Sharing off, the key stays Hex's and Alt's release is masked.
+#[test]
+fn a_shared_shortcut_passes_dictate_without_processing_on() {
+    let _state = state_lock();
+    let space = u16::try_from(virtual_key("space").unwrap()).unwrap();
+    for (modifier, share) in [
+        (VK_LCONTROL, true),
+        (VK_LCONTROL, false),
+        (VK_LMENU, true),
+        (VK_LMENU, false),
+    ] {
+        let alt = modifier == VK_LMENU;
+        let raw = WindowsHotkey {
+            control: (!alt).then_some(ModifierSide::Either),
+            alt: alt.then_some(ModifierSide::Either),
+            key: Some("space".into()),
+            ..WindowsHotkey::default()
+        };
+        let main = WindowsHotkey {
+            shift: Some(ModifierSide::Either),
+            ..raw.clone()
+        };
+        let (mut state, events) = callback_state_value(main, share);
+        state.raw = Some(raw);
+        state.raw_trigger_vk = Some(u32::from(space));
+        *CALLBACK_STATE
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(state);
+        let mut rig = Rig {
+            keys: Keys::default(),
+            events,
+            at: 1_000,
+        };
+        let key = if share {
+            Disposition::Pass
+        } else {
+            Disposition::Suppress
+        };
+        // Held without its event, which would warm the HUD's GPU.
+        rig.keys.set(modifier, true);
+        assert_eq!(rig.down(space), key, "{modifier:#x} shared: {share}");
+        assert_eq!(rig.next(), Some(HotkeyAction::Start));
+        assert_eq!(rig.up(space), key, "{modifier:#x} shared: {share}");
+        assert_eq!(rig.next(), Some(HotkeyAction::Finish));
+        let release = if alt && !share {
+            Disposition::Mask
+        } else {
+            Disposition::Pass
+        };
+        assert_eq!(rig.up(modifier), release, "{modifier:#x} shared: {share}");
+    }
+}
