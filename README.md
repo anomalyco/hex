@@ -54,7 +54,7 @@ Each pair used the same final model and differed by at most 250 ms of audio. The
 
 ## Build from source
 
-`scripts/install-toolchain.sh` downloads and SHA-256-verifies Blood `0.0.23` and the pinned `pkg/*` packages directly from [anomalyco/blood](https://github.com/anomalyco/blood) (no GitHub token required). The `release` auto-updater package is vendored in `vendor/release/`.
+`scripts/install-toolchain.sh` downloads and SHA-256-verifies Blood `0.0.25` and the pinned `pkg/*` packages directly from [anomalyco/blood](https://github.com/anomalyco/blood) (no GitHub token required). The `release` auto-updater package is vendored in `vendor/release/`.
 
 ### Linux (`x86_64` / `arm64`)
 
