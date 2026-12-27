@@ -8,6 +8,8 @@ namespace hex
 priv const CHORD_BREAKER_KEY_CODE: u16 = 0x44
 priv const KEY_ESCAPE: u16 = 53
 priv const KEY_V_ANSI: u16 = 9
+/// macOS virtual key code for the built-in microphone (dictation) key in F5's position.
+priv const KEY_MICROPHONE: u16 = 176
 /// Platform-normalized modifier side mask bits carried by `ModMask`.
 priv const MOD_L_CMD: u32   = 1 << 0
 priv const MOD_R_CMD: u32   = 1 << 1
@@ -103,6 +105,7 @@ priv fn key_code_name(code: u16) -> str {
 /// Parses a serialized key name back to its macOS ANSI virtual keycode.
 priv fn key_code_from_name(name: str) -> Option<u16> {
     if name.len() == 0 { return .None }
+    if name == "Mic" { return .Some(KEY_MICROPHONE) }
     for kc in 0..127u16 {
         if key_code_name(kc) == name { return .Some(kc) }
     }
@@ -136,8 +139,32 @@ priv fn push_custom_part(mut out: str, part: str) {
 }
 
 /// macOS HIToolbox virtual key codes for F1..F20 (non-contiguous; excludes Home/End/PageUp/PageDown/FwdDel/JIS).
+@budget(max_heap_allocs: 0)
 priv fn is_function_keycode(kc: u16) -> bool {
     kc == 122 || kc == 120 || kc == 99 || kc == 118 || kc == 96 || kc == 97 || kc == 98 || kc == 100 || kc == 101 || kc == 109 || kc == 103 || kc == 111 || kc == 105 || kc == 107 || kc == 113 || kc == 106 || kc == 64 || kc == 79 || kc == 80 || kc == 90
+}
+
+/// Keys permitted as a bare unmodified shortcut (F1..F20 and the macOS microphone/dictation key).
+@budget(max_heap_allocs: 0)
+priv fn is_bare_hotkey_keycode(kc: u16) -> bool {
+    is_function_keycode(kc) || kc == KEY_MICROPHONE
+}
+
+/// macOS virtual key codes whose events always carry SecondaryFn (0x800000) whether or not Fn is
+/// held: F1..F20, arrows, Home, End, Page Up, Page Down, Forward Delete, Help, and Mic (176).
+@budget(max_heap_allocs: 0)
+priv fn key_reports_function_flag(kc: u16) -> bool {
+    is_bare_hotkey_keycode(kc) || (kc >= 123 && kc <= 126) || kc == 114 || kc == 115 || kc == 116 || kc == 117 || kc == 119 || kc == 121
+}
+
+/// Clears the implied MOD_FN bit on key_reports_function_flag keys unless require_fn is true.
+@budget(max_heap_allocs: 0)
+priv fn without_implied_fn(mask: u32, key_code: Option<u16>, require_fn: bool) -> u32 {
+    if !require_fn && key_code is .Some(kc) && key_reports_function_flag(kc) {
+        mask & (std.u32.MAX ^ MOD_FN)
+    } else {
+        mask
+    }
 }
 
 priv fn parse_custom_hotkey(spec: str) -> Option<HotkeyBinding> {
@@ -180,7 +207,7 @@ priv fn parse_custom_hotkey(spec: str) -> Option<HotkeyBinding> {
     }
     if !has_any { return .None }
     let has_mod = !(b.cmd is .Off) || !(b.opt is .Off) || !(b.ctrl is .Off) || !(b.shift is .Off) || b.fn_key
-    if !has_mod { if b.key_code is .Some(kc) && !is_function_keycode(kc) { return .None } }
+    if !has_mod { if b.key_code is .Some(kc) && !is_bare_hotkey_keycode(kc) { return .None } }
     if !hotkey_tap_allowed(b) { b.mode = .Hold }
     .Some(b)
 }
@@ -316,6 +343,7 @@ pub fn KeycapPlatform.primary_chord(p: KeycapPlatform, key: str) -> str {
 priv fn key_code_label(code: u16, p: KeycapPlatform) -> str {
     if code == 36 { return p.return_word() }
     if code == KEY_BACKSPACE { return p.backspace() }
+    if code == KEY_MICROPHONE { return "Mic" }
     key_code_name(code)
 }
 
@@ -406,26 +434,27 @@ priv fn hotkey_tap_allowed(b: HotkeyBinding) -> bool {
 /// or modifier+key chords generalize to `.Any` (unless both sides of the same modifier were held).
 @budget(max_heap_allocs: 0)
 priv fn hotkey_from_recorded(mask: u32, key_code: Option<u16>, mode: HotkeyMode) -> Option<HotkeyBinding> {
-    if mask == 0 && key_code is .None { return .None }
-    let has_fn = (mask & MOD_FN) != 0
-    let n_groups: u32 = (if (mask & (MOD_L_CMD | MOD_R_CMD)) != 0 { 1u32 } else { 0u32 })
-        + (if (mask & (MOD_L_OPT | MOD_R_OPT)) != 0 { 1u32 } else { 0u32 })
-        + (if (mask & (MOD_L_CTRL | MOD_R_CTRL)) != 0 { 1u32 } else { 0u32 })
-        + (if (mask & (MOD_L_SHIFT | MOD_R_SHIFT)) != 0 { 1u32 } else { 0u32 })
+    let eff = without_implied_fn(mask, key_code, false)
+    if eff == 0 && key_code is .None { return .None }
+    let has_fn = (eff & MOD_FN) != 0
+    let n_groups: u32 = (if (eff & (MOD_L_CMD | MOD_R_CMD)) != 0 { 1u32 } else { 0u32 })
+        + (if (eff & (MOD_L_OPT | MOD_R_OPT)) != 0 { 1u32 } else { 0u32 })
+        + (if (eff & (MOD_L_CTRL | MOD_R_CTRL)) != 0 { 1u32 } else { 0u32 })
+        + (if (eff & (MOD_L_SHIFT | MOD_R_SHIFT)) != 0 { 1u32 } else { 0u32 })
         + (if has_fn { 1u32 } else { 0u32 })
     // Reject bare unmodified non-function keys (e.g. plain 'A' or Forward Delete) so typing isn't hijacked.
-    if mask == 0 {
+    if eff == 0 {
         match key_code {
-            .Some(kc) => if !is_function_keycode(kc) { return .None }
+            .Some(kc) => if !is_bare_hotkey_keycode(kc) { return .None }
             .None => return .None
         }
     }
     let single_bare = key_code is .None && n_groups == 1u32
     .Some(HotkeyBinding {
-        cmd: mask_to_side(mask, MOD_L_CMD, MOD_R_CMD, single_bare),
-        opt: mask_to_side(mask, MOD_L_OPT, MOD_R_OPT, single_bare),
-        ctrl: mask_to_side(mask, MOD_L_CTRL, MOD_R_CTRL, single_bare),
-        shift: mask_to_side(mask, MOD_L_SHIFT, MOD_R_SHIFT, single_bare),
+        cmd: mask_to_side(eff, MOD_L_CMD, MOD_R_CMD, single_bare),
+        opt: mask_to_side(eff, MOD_L_OPT, MOD_R_OPT, single_bare),
+        ctrl: mask_to_side(eff, MOD_L_CTRL, MOD_R_CTRL, single_bare),
+        shift: mask_to_side(eff, MOD_L_SHIFT, MOD_R_SHIFT, single_bare),
         fn_key: has_fn,
         key_code,
         mode: if single_bare && has_fn { HotkeyMode.Hold } else { mode },

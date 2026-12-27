@@ -109,7 +109,7 @@ uint64_t hex_mac_hotkey_set_wake_filter(
 );
 uint64_t hex_mac_hotkey_set_swallow_chords(
     uint64_t handle,
-    uint64_t c0, uint64_t c1, uint64_t c2, uint64_t c3, uint64_t c4, uint64_t c5, uint64_t c6
+    uint64_t c0, uint64_t c1, uint64_t c2, uint64_t c3, uint64_t c4, uint64_t c5, uint64_t c6, uint64_t c7
 );
 uint64_t hex_mac_hotkey_reset_caps_lock(uint64_t handle);
 uint64_t hex_mac_hotkey_post_chord_breaker(uint64_t mod_bits);

@@ -1,0 +1,198 @@
+/// Regression tests for implied macOS SecondaryFn stripping (#4506) and
+/// built-in microphone/dictation key (keycode 176) binding & swallowing (#4504).
+namespace hex
+
+test "key_reports_function_flag matches exact 31 macOS SecondaryFn keycodes" {
+    let expected: Vec<u16> = [
+        // F1..F20
+        122, 120, 99, 118, 96, 97, 98, 100, 101, 109,
+        103, 111, 105, 107, 113, 106, 64, 79, 80, 90,
+        // Arrows: Left, Right, Down, Up
+        123, 124, 125, 126,
+        // Home, End, Page Up, Page Down, Forward Delete, Help
+        115, 119, 116, 121, 117, 114,
+        // Built-in microphone/dictation key
+        176,
+    ]
+    let count: u64 = 0
+    for kc in 0..256u16 {
+        let want = expected.contains(kc)
+        assert key_reports_function_flag(kc) == want
+        if want { count += 1 }
+    }
+    assert count == 31u64
+    // Bare unmodified allowlist: F1..F20 + Mic (176) only (excludes nav keys and JIS 102/104).
+    assert is_bare_hotkey_keycode(105u16)
+    assert is_bare_hotkey_keycode(90u16)
+    assert is_bare_hotkey_keycode(KEY_MICROPHONE)
+    for denied in [0u16, 36u16, 48u16, 49u16, 51u16, 53u16, 102u16, 104u16, 114u16, 115u16, 117u16, 123u16] {
+        assert !is_bare_hotkey_keycode(denied)
+    }
+}
+
+test "HotkeyMatcher ignores implied MOD_FN on F-keys, nav keys, and Mic while keeping explicit Fn" {
+    let f13 = HotkeyBinding.from_preset("custom:F13") ?? HotkeyBinding {}
+    assert f13.key_code == .Some(105u16) && !f13.fn_key
+    let hm = HotkeyMatcher.new(f13)
+    // Extra modifier still rejected.
+    assert hm.step(.KeyDown { code: 105u16, mask: MOD_FN | MOD_L_CMD, is_repeat: false, t_ns: 10 }, false) is .None
+    // Implied MOD_FN matches bare F13 for press and release.
+    assert hm.step(.KeyDown { code: 105u16, mask: MOD_FN, is_repeat: false, t_ns: 20 }, false) is .Start { swallow: true, .. }
+    assert hm.step(.ModifiersChanged { mask: MOD_FN, t_ns: 30 }, true) is .None
+    assert hm.step(.ModifiersChanged { mask: 0, t_ns: 40 }, true) is .None
+    assert hm.step(.KeyUp { code: 105u16, mask: MOD_FN, t_ns: 50 }, true) is .Stop { swallow: true }
+
+    // Bare F20 (Key90) and bare Mic (176) in toggle mode match with implied MOD_FN.
+    let f20 = HotkeyBinding.from_preset("custom:Key90") ?? HotkeyBinding {}
+    assert f20.key_code == .Some(90u16) && !f20.fn_key
+    assert binding_mods_match(f20, MOD_FN) && binding_mods_match(f20, 0)
+
+    let mic_by_name = HotkeyBinding.from_preset("custom:tap:Mic") ?? HotkeyBinding {}
+    let mic_by_code = HotkeyBinding.from_preset("custom:tap:Key176") ?? HotkeyBinding {}
+    assert mic_by_name == mic_by_code
+    assert mic_by_name.key_code == .Some(KEY_MICROPHONE) && !mic_by_name.fn_key && mic_by_name.mode is .Tap
+    assert mic_by_name.slug() == "custom:tap:Key176"
+    assert mic_by_name.short_keys_for(.Mac) == "Mic"
+    let mm = HotkeyMatcher.new(mic_by_name)
+    assert mm.step(.KeyDown { code: KEY_MICROPHONE, mask: MOD_FN | MOD_L_SHIFT, is_repeat: false, t_ns: 10 }, false) is .None
+    assert mm.step(.KeyDown { code: KEY_MICROPHONE, mask: MOD_FN, is_repeat: false, t_ns: 20 }, false) is .Start { swallow: true, .. }
+    assert mm.step(.KeyUp { code: KEY_MICROPHONE, mask: MOD_FN, t_ns: 30 }, true) is .None
+    assert mm.step(.KeyDown { code: KEY_MICROPHONE, mask: MOD_FN, is_repeat: false, t_ns: 40 }, true) is .Stop { swallow: true }
+
+    // Previously saved explicit fn+F13 and fn+Key176 bindings keep matching when MOD_FN is present.
+    let legacy_f13 = HotkeyBinding.from_preset("custom:fn+F13") ?? HotkeyBinding {}
+    assert legacy_f13.fn_key && binding_mods_match(legacy_f13, MOD_FN) && !binding_mods_match(legacy_f13, 0)
+    let legacy_mic = HotkeyBinding.from_preset("custom:tap:fn+Key176") ?? HotkeyBinding {}
+    assert legacy_mic.fn_key && binding_mods_match(legacy_mic, MOD_FN) && !binding_mods_match(legacy_mic, 0)
+
+    // Secondary shortcuts (paste-last / capture) on F-keys and nav keys also ignore implied MOD_FN.
+    let cmd_right = parse_optional_hotkey_setting("custom:tap:cmd+Right")
+    assert matches_paste_last_binding(cmd_right, .KeyDown { code: 124u16, mask: MOD_L_CMD | MOD_FN, is_repeat: false, t_ns: 10 })
+    assert !matches_paste_last_binding(cmd_right, .KeyDown { code: 124u16, mask: MOD_L_CMD | MOD_L_SHIFT | MOD_FN, is_repeat: false, t_ns: 10 })
+
+    // Intentional Fn stays significant on normal keys and bare Fn.
+    let cmd_space = HotkeyBinding.from_preset("custom:cmd+Space") ?? HotkeyBinding {}
+    assert binding_mods_match(cmd_space, MOD_L_CMD)
+    assert !binding_mods_match(cmd_space, MOD_L_CMD | MOD_FN)
+    let fn_space = HotkeyBinding.from_preset("custom:fn+Space") ?? HotkeyBinding {}
+    assert binding_mods_match(fn_space, MOD_FN) && !binding_mods_match(fn_space, 0)
+    let bare_fn = HotkeyBinding.fn_hold()
+    assert binding_mods_match(bare_fn, MOD_FN) && !binding_mods_match(bare_fn, 0)
+}
+
+test "HotkeyRecorder strips implied MOD_FN on F-keys, nav keys, and Mic but keeps Fn on normal keys" {
+    let rec = HotkeyRecorder.new()
+
+    // F13 with implied MOD_FN records as bare custom:F13.
+    rec.begin(.Hold)
+    match rec.step(.KeyDown { code: 105u16, mask: MOD_FN, is_repeat: false, t_ns: 10 }) {
+        RecorderResult.Committed { binding } => assert binding.slug() == "custom:F13" && !binding.fn_key
+        _ => assert false
+    }
+
+    // Laptop Fn held + F5 records as bare custom:F5.
+    rec.begin(.Hold)
+    let _ = rec.step(.ModifiersChanged { mask: MOD_FN, t_ns: 20 })
+    match rec.step(.KeyDown { code: 96u16, mask: MOD_FN, is_repeat: false, t_ns: 30 }) {
+        RecorderResult.Committed { binding } => assert binding.slug() == "custom:F5" && !binding.fn_key
+        _ => assert false
+    }
+
+    // Built-in Mic key (176) with implied MOD_FN records as bare custom:tap:Key176 (label "Mic").
+    rec.begin(.Tap)
+    match rec.step(.KeyDown { code: KEY_MICROPHONE, mask: MOD_FN, is_repeat: false, t_ns: 40 }) {
+        RecorderResult.Committed { binding } => {
+            assert binding.slug() == "custom:tap:Key176" && !binding.fn_key
+            assert binding.short_keys_for(.Mac) == "Mic"
+        }
+        _ => assert false
+    }
+
+    // Bare Forward Delete (117) with implied MOD_FN is NOT recorded as custom:fn+Key117.
+    rec.begin(.Hold)
+    assert rec.step(.KeyDown { code: 117u16, mask: MOD_FN, is_repeat: false, t_ns: 50 }) is .None
+    assert rec.active
+    // Modified Opt+Forward Delete records without fn+.
+    match rec.step(.KeyDown { code: 117u16, mask: MOD_L_OPT | MOD_FN, is_repeat: false, t_ns: 60 }) {
+        RecorderResult.Committed { binding } => assert binding.slug() == "custom:opt+Key117" && !binding.fn_key
+        _ => assert false
+    }
+
+    // Modified Cmd+Right records without fn+.
+    rec.begin(.Tap)
+    match rec.step(.KeyDown { code: 124u16, mask: MOD_L_CMD | MOD_FN, is_repeat: false, t_ns: 70 }) {
+        RecorderResult.Committed { binding } => assert binding.slug() == "custom:tap:cmd+Right" && !binding.fn_key
+        _ => assert false
+    }
+
+    // Intentional Fn+Space and bare Fn keep fn_key = true.
+    rec.begin(.Hold)
+    let _ = rec.step(.ModifiersChanged { mask: MOD_FN, t_ns: 80 })
+    match rec.step(.KeyDown { code: 49u16, mask: MOD_FN, is_repeat: false, t_ns: 90 }) {
+        RecorderResult.Committed { binding } => assert binding.slug() == "custom:fn+Space" && binding.fn_key
+        _ => assert false
+    }
+    rec.begin(.Tap)
+    let _ = rec.step(.ModifiersChanged { mask: MOD_FN, t_ns: 100 })
+    match rec.step(.ModifiersChanged { mask: 0, t_ns: 110 }) {
+        RecorderResult.Committed { binding } => assert binding == HotkeyBinding.fn_hold()
+        _ => assert false
+    }
+}
+
+test "compute_hotkey_swallow_chords arms primary key-chord slot c7 for Mic and F-keys" {
+    let mic = HotkeyBinding { key_code: .Some(KEY_MICROPHONE), mode: .Tap }
+    let want_mic = (176u64 << 32) | (1u64 << 31)
+    assert hk_encode_swallow_chord(.Some(mic)) == want_mic
+    assert ((want_mic >> 32) & 0xFFu64) == 176u64
+
+    let legacy_mic = HotkeyBinding { fn_key: true, key_code: .Some(KEY_MICROPHONE), mode: .Tap }
+    let fn_bit = MOD_FN.to_u64()
+    assert hk_encode_swallow_chord(.Some(legacy_mic)) == (want_mic | fn_bit | (fn_bit << 16))
+
+    let f13 = HotkeyBinding { key_code: .Some(105u16), mode: .Hold }
+    let f20 = HotkeyBinding { key_code: .Some(90u16), mode: .Hold }
+    assert hk_encode_swallow_chord(.Some(f13)) == ((105u64 << 32) | (1u64 << 31))
+    assert hk_encode_swallow_chord(.Some(f20)) == ((90u64 << 32) | (1u64 << 31))
+    assert hk_encode_swallow_chord(.Some(HotkeyBinding { key_code: .Some(117u16) })) == 0u64
+    assert hk_encode_swallow_chord(.Some(HotkeyBinding.fn_hold())) == 0u64
+
+    let paste = HotkeyBinding.paste_last_default()
+    let ls = LiveSettings {
+        binding: mic,
+        matcher: HotkeyMatcher.new(mic),
+        recorder: HotkeyRecorder.new(),
+        user_streaming: false,
+        model_path: "",
+        model_label: "",
+        home_dir: "",
+        paste_last_binding: .Some(paste),
+    }
+    let cap_off = CaptureSettings { enabled: false }
+    let idle = HotkeyTakeFlags {}
+    let rec = HotkeyTakeFlags { active: true, capturing: true, esc_recording: true }
+    let fin = HotkeyTakeFlags { active: true, capturing: false, esc_recording: false }
+
+    // Primary Mic key stays armed while idle, recording (so toggle-stop is swallowed), and finalizing.
+    assert compute_hotkey_swallow_chords(ls, idle, false, cap_off).c7 == want_mic
+    assert compute_hotkey_swallow_chords(ls, rec, false, cap_off).c7 == want_mic
+    assert compute_hotkey_swallow_chords(ls, fin, false, cap_off).c7 == want_mic
+
+    // Bare-modifier primary binding leaves c7 clear when not recording a shortcut.
+    ls.binding = HotkeyBinding.right_option()
+    assert compute_hotkey_swallow_chords(ls, idle, false, cap_off).c7 == 0u64
+
+    // While recording a shortcut, secondary slots clear and bare Mic stays swallowed so
+    // macOS Dictation does not open mid-capture.
+    ls.recorder.active = true
+    let sw_rec = compute_hotkey_swallow_chords(ls, idle, false, cap_off)
+    assert sw_rec.c0 == 0u64 && sw_rec.c7 == want_mic
+
+    // Pausing shortcuts releases every slot including the Mic key back to macOS.
+    let _ = ls.pause.pause()
+    let sw_paused = compute_hotkey_swallow_chords(ls, idle, false, cap_off)
+    assert sw_paused.c0 == 0u64 && sw_paused.c7 == 0u64
+    ls.recorder.active = false
+    ls.binding = mic
+    assert compute_hotkey_swallow_chords(ls, idle, false, cap_off).c7 == 0u64
+}

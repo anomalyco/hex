@@ -199,6 +199,7 @@ static void test_bare_mod_and_swallow(void) {
     CHECK(!hx_win_swallow_chord_matches(ctrl_alt_v & ~(1uLL << 31), 9, (1uLL << 4) | (1uLL << 2))); // invalid bit
     CHECK(!hx_win_swallow_chord_matches(ctrl_alt_v, -1, (1uLL << 4) | (1uLL << 2)));
     CHECK(!hx_win_swallow_chord_matches(ctrl_alt_v, 128, (1uLL << 4) | (1uLL << 2)));
+    CHECK(!hx_win_swallow_chord_matches((176uLL << 32) | (1uLL << 31), 48, 0u)); // 8-bit keycode 176 must not alias Tab (48)
 
     // allowed == 0: ONLY exact F1..F20 (rejects 102/104/108/110/112, letters, nav, and modified F-keys).
     for (int kc = 0; kc < 128; kc++) {
@@ -223,7 +224,7 @@ static void test_bounds_and_guards(void) {
     CHECK(hex_mac_hotkey_set_active(0u, 1u) == 0u);
     CHECK(hex_mac_hotkey_set_aux_triggers(0u, 1u, 1u) == 0u);
     CHECK(hex_mac_hotkey_set_wake_filter(0u, 1u, 0u, 0u, 0u, 0u, 0u) == 0u);
-    CHECK(hex_mac_hotkey_set_swallow_chords(0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u) == 0u);
+    CHECK(hex_mac_hotkey_set_swallow_chords(0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u) == 0u);
     CHECK(hex_mac_hotkey_reset_caps_lock(0u) == 0u);
     CHECK(hex_mac_hotkey_poll(0u, words, 16u) == 0u);
     CHECK(hex_mac_hotkey_poll(0xdeadbeefuLL, words, 16u) == 0u);
@@ -518,7 +519,7 @@ static void test_live_hook(void) {
     CHECK(hex_mac_hotkey_set_aux_triggers(h1, 1u, 1u) == 1u);
     CHECK(hex_mac_hotkey_set_aux_triggers(h1, 0u, 0u) == 1u);
     CHECK(hex_mac_hotkey_set_wake_filter(h1, 0u, 0u, 0u, 0u, 0u, (1uLL << 2) | (1uLL << 18)) == 1u);
-    CHECK(hex_mac_hotkey_set_swallow_chords(h1, 0u, 0u, 0u, 0u, 0u, 0u, 0u) == 1u);
+    CHECK(hex_mac_hotkey_set_swallow_chords(h1, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u) == 1u);
     CHECK(hex_mac_hotkey_poll(h1, NULL, 16u) == 0u);
     CHECK(hex_mac_hotkey_poll(h1, words, 3u) == 0u);
     // Overlapping start/stop (matches src/live/hotkeys.blood tap-upgrade path).

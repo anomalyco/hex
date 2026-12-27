@@ -13,9 +13,9 @@ priv struct HotkeyWakeFilter {
     bare_mod_spec: u64 = 0
 }
 
-/// Exact secondary key-chord table mirrored into `hotkey_mac.m` so matched shortcuts
-/// (such as `⌥⇧S` or `⌘⇧4`) do not leak characters like `Í` into the frontmost app.
-@derive(Copy, Eq)
+/// Exact key-chord table mirrored into the host tap: `c0..c6` hold secondary shortcuts and
+/// `c7` holds the primary dictation key chord (e.g. F13 or Mic 176, or Mic while recording).
+@derive(Eq)
 priv struct HotkeySwallowChords {
     valid: bool = false
     c0: u64 = 0
@@ -25,6 +25,7 @@ priv struct HotkeySwallowChords {
     c4: u64 = 0
     c5: u64 = 0
     c6: u64 = 0
+    c7: u64 = 0
 }
 
 priv fn hk_binding_has_mod(b: HotkeyBinding) -> bool {
@@ -109,10 +110,10 @@ priv fn hk_encode_swallow_chord(ob: Option<HotkeyBinding>) -> u64 {
     let .Some(b) = ob else { return 0 }
     let .Some(kc_u16) = b.key_code else { return 0 }
     let kc = kc_u16.to_u64()
-    if kc >= 128 { return 0 }
+    if kc >= 256 { return 0 }
     let mod_spec = hk_encode_mod_spec(b)
-    // Never arm a swallow slot for an unmodified non-function key (e.g. plain 'S' or '4').
-    if mod_spec == 0 && !is_function_keycode(kc_u16) { return 0 }
+    // Never arm a swallow slot for an unmodified non-function/non-Mic key (e.g. plain 'S' or '4').
+    if mod_spec == 0 && !is_bare_hotkey_keycode(kc_u16) { return 0 }
     (kc << 32) | (1u64 << 31) | mod_spec
 }
 
@@ -123,14 +124,16 @@ priv fn compute_hotkey_swallow_chords(
     cap_cfg: CaptureSettings,
 ) -> HotkeySwallowChords {
     let _ = paste_held
-    if ls.recorder.active || ls.pause.is_suspended() {
-        return HotkeySwallowChords { valid: true }
+    if ls.pause.is_suspended() { return HotkeySwallowChords { valid: true } }
+    if ls.recorder.active {
+        return HotkeySwallowChords { valid: true, c7: hk_encode_swallow_chord(.Some(HotkeyBinding { key_code: .Some(KEY_MICROPHONE) })) }
     }
-    // Keep paste-last armed across holds, ReleaseTail/Finalizing, and hands-free
-    // so ⌥⇧V never leaks characters such as `◊` into the frontmost app.
+    // Keep paste-last and the primary dictation key chord armed across holds, ReleaseTail,
+    // Finalizing, and hands-free so ⌥⇧V never leaks and toggle-stop/Mic (176) stays swallowed.
     let c0 = hk_encode_swallow_chord(ls.paste_last_binding)
+    let c7 = hk_encode_swallow_chord(.Some(ls.binding))
     if !cap_cfg.enabled {
-        return HotkeySwallowChords { valid: true, c0 }
+        return HotkeySwallowChords { valid: true, c0, c7 }
     }
     // Still-capture shortcuts never touch the mic, so keep them armed across
     // ReleaseTail, Finalizing, and hands-free dictation.
@@ -139,13 +142,14 @@ priv fn compute_hotkey_swallow_chords(
     let c3 = hk_encode_swallow_chord(cap_cfg.screen_hotkey)
     let c4 = hk_encode_swallow_chord(cap_cfg.text_hotkey)
     if !hk_can_preempt_for_secondary(take, ls.matcher) {
-        return HotkeySwallowChords { valid: true, c0, c1, c2, c3, c4 }
+        return HotkeySwallowChords { valid: true, c0, c1, c2, c3, c4, c7 }
     }
     HotkeySwallowChords {
         valid: true,
         c0, c1, c2, c3, c4,
         c5: hk_encode_swallow_chord(cap_cfg.record_hotkey),
         c6: hk_encode_swallow_chord(cap_cfg.annotate_hotkey),
+        c7,
     }
 }
 
