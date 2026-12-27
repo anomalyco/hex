@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
 # Download, SHA-256-verify, and unpack the Blood Hex toolchain
 # (macOS arm64, Linux x86_64, Linux arm64, Windows x86_64):
-#   - pinned Blood 0.0.23 compiler + bundled std-store from public anomalyco/blood (v0.0.23)
-#   - pinned upstream pkg/{abi,objc,ui,bsqlite,verify,image} from public anomalyco/blood
-#     (f3fc22cb0beab5bef698feaf274a7d472deb61af, plus pkg/ui/win and win_shell_tests.blood
-#     from 8a9d5c0f0e6086107a55d0ee80148af695d5c8e8 and scripts/patches/blood-pkg-ui-win2.patch),
-#     verified against pinned SHA-256 tree digests (no GH_TOKEN required)
+#   - pinned Blood 0.0.25 compiler + bundled std-store from public anomalyco/blood (v0.0.25)
+#   - pinned upstream pkg/{abi,objc,ui,bsqlite,verify,color,gpu,motion,image} from public anomalyco/blood
+#     (427981f4d5a53da52eaa1f70b75170bd23c2de46), verified against pinned SHA-256 tree digests
+#     (no GH_TOKEN required)
 #   - (on macOS arm64 and Windows x86_64) pinned transcribe.cpp sidecar static libs, downloaded
 #     and SHA-256-verified from BLOOD_HEX_TOOLCHAIN_URL or BLOOD_HEX_TOOLCHAIN_REPO
 #     (+ BLOOD_HEX_TOOLCHAIN_TAG, default blood-toolchain) when set; on Windows, falls back to
@@ -13,7 +12,7 @@
 #     VULKAN_SDK and cmake are available (skip with BLOOD_HEX_SKIP_TRANSCRIBE=1)
 #   - (on Linux) pinned wgpu-native v29.0.1.1 headers + lib from gfx-rs/wgpu-native (skip with
 #     BLOOD_HEX_SKIP_WGPU=1) into .toolchain/wgpu-native-v29.0.1.1/
-# into .toolchain/live-f3fc22cb0/ and (on macOS arm64 and Windows x86_64) libs/hex_host/vendor/transcribe/.
+# into .toolchain/live-427981f4d/ and (on macOS arm64 and Windows x86_64) libs/hex_host/vendor/transcribe/.
 # The `release` auto-updater package is vendored directly in vendor/release/.
 #
 # Usage:
@@ -21,18 +20,16 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-BLOOD_VER="0.0.23"
-REV="f3fc22cb0"
+BLOOD_VER="0.0.25"
+REV="427981f4d"
 BLOOD_REPO="anomalyco/blood"
 BLOOD_GIT_URL="${BLOOD_GIT_URL:-https://github.com/${BLOOD_REPO}.git}"
 BLOOD_TAG="v${BLOOD_VER}"
 
-# Pinned public anomalyco/blood commits + deterministic SHA-256 tree digests (win2 overlay).
-BLOOD_PKG_COMMIT="f3fc22cb0beab5bef698feaf274a7d472deb61af"
-BLOOD_PKG_WIN_COMMIT="8a9d5c0f0e6086107a55d0ee80148af695d5c8e8"
-BLOOD_PKG_PATCH="$ROOT/scripts/patches/blood-pkg-ui-win2.patch"
-PKG_TREE_SHA256="fd52f72c4d96fcbb208f5dad9dc7b31b6d39a4f16832797de2784091c75342ee"
-IMAGE_TREE_SHA256="b945b7a6820a9c9524a345fee280c6ef2f4cb726c4810015c76fcc40dc2acfd8"
+# Pinned public anomalyco/blood commit + deterministic SHA-256 tree digests.
+BLOOD_PKG_COMMIT="427981f4d5a53da52eaa1f70b75170bd23c2de46"
+PKG_TREE_SHA256="516c06b1cfc0a5f11f258635ce57ca7149e19fb54e765d656862b1b0674edd42"
+IMAGE_TREE_SHA256="f5ef9da59a269d359372a3abb02f248a8407bb8b24c973d566622fd36af3b20d"
 
 # Prebuilt transcribe.cpp tarball source (defaults to the public anomalyco/transcribe.cpp release).
 # Override with BLOOD_HEX_TOOLCHAIN_URL (base URL) or BLOOD_HEX_TOOLCHAIN_REPO + BLOOD_HEX_TOOLCHAIN_TAG.
@@ -87,19 +84,19 @@ COMPILER_SYSROOT_REL="std-store/sysroot.k2"
 case "${HOST_OS}/${HOST_ARCH}" in
   Darwin/arm64)
     PLATFORM="macos-arm64"
-    EXPECTED_SHA256="f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355"
+    EXPECTED_SHA256="d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566"
     WGPU_ZIP_NAME=""
     WGPU_SHA256=""
     ;;
   Linux/x86_64)
     PLATFORM="linux-x86_64"
-    EXPECTED_SHA256="22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a"
+    EXPECTED_SHA256="0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84"
     WGPU_ZIP_NAME="wgpu-linux-x86_64-release.zip"
     WGPU_SHA256="95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a"
     ;;
   Linux/aarch64|Linux/arm64)
     PLATFORM="linux-arm64"
-    EXPECTED_SHA256="d91624e00ac7560d213b17b6e0e44bd147710971a15a4fbd6985bf6efb506d7e"
+    EXPECTED_SHA256="68a0dd09f4386ee8a39c4120857e015fc94afa1830ca98341bb7a0fb294b2249"
     WGPU_ZIP_NAME="wgpu-linux-aarch64-release.zip"
     WGPU_SHA256="015fcdf1dbae82e614a783cc38017e5399ae0927a889fe9b69c9b664bc61b47a"
     ;;
@@ -111,7 +108,7 @@ case "${HOST_OS}/${HOST_ARCH}" in
     COMPILER_DIR="$DEST/blood"
     COMPILER_BIN_REL="bin/blood.exe"
     COMPILER_SYSROOT_REL="share/blood/std-store/sysroot.k2"
-    EXPECTED_SHA256="5db3eb5c56217271f373b0000e5e6f8943a2eb22bf043af9d9da8aa95a2869dc"
+    EXPECTED_SHA256="5a1b0c39c73243f5371d05e60f9f9880255f1d8e3b5069a86c4c77f4bf81b914"
     WGPU_ZIP_NAME=""
     WGPU_SHA256=""
     ;;
@@ -245,7 +242,8 @@ install_pkg_bundle() {
   local need_img=1
   if [[ "$FORCE" -eq 0 && -f "$pkg_dest/abi/package.blood" && -f "$pkg_dest/objc/package.blood" \
         && -d "$pkg_dest/ui/tokens" && -f "$pkg_dest/bsqlite/fts5/fts5.blood" \
-        && -f "$pkg_dest/verify/package.blood" \
+        && -f "$pkg_dest/verify/package.blood" && -f "$pkg_dest/color/package.blood" \
+        && -f "$pkg_dest/gpu/package.blood" && -f "$pkg_dest/motion/package.blood" \
         && -f "$pkg_stamp" && "$(tr -d '\r' < "$pkg_stamp")" == "$PKG_TREE_SHA256" ]]; then
     need_pkg=0
   fi
@@ -260,10 +258,6 @@ install_pkg_bundle() {
     printf 'install-toolchain.sh: git is required to fetch pinned pkg/* from %s.\n' "$BLOOD_GIT_URL" >&2
     exit 1
   }
-  [[ -f "$BLOOD_PKG_PATCH" ]] || {
-    printf 'install-toolchain.sh: missing patch %s.\n' "$BLOOD_PKG_PATCH" >&2
-    exit 1
-  }
   (
     tmp_base="$(resolve_tmp_base)"
     mkdir -p "$tmp_base"
@@ -273,45 +267,36 @@ install_pkg_bundle() {
     unpack="$tmp_dl/unpack"
     mkdir -p "$repo_dir" "$unpack" "$pkg_dest"
 
-    printf 'Fetching pinned pkg/* from %s (%s + %s)...\n' "$BLOOD_GIT_URL" "${BLOOD_PKG_COMMIT:0:10}" "${BLOOD_PKG_WIN_COMMIT:0:10}" >&2
+    printf 'Fetching pinned pkg/* from %s (%s)...\n' "$BLOOD_GIT_URL" "${BLOOD_PKG_COMMIT:0:10}" >&2
     git -C "$repo_dir" init -q --bare
     git -C "$repo_dir" config core.autocrlf false
     git -C "$repo_dir" remote add origin "$BLOOD_GIT_URL"
-    fetch_refs=("$BLOOD_PKG_COMMIT")
-    if [[ "$need_pkg" -eq 1 ]]; then
-      fetch_refs+=("$BLOOD_PKG_WIN_COMMIT")
-    fi
     GIT_TERMINAL_PROMPT=0 git -C "$repo_dir" -c credential.helper= \
-      fetch -q --depth 1 --filter=blob:none --no-tags origin "${fetch_refs[@]}"
+      fetch -q --depth 1 --filter=blob:none --no-tags origin "$BLOOD_PKG_COMMIT"
 
     if [[ "$need_pkg" -eq 1 ]]; then
       GIT_TERMINAL_PROMPT=0 git -C "$repo_dir" -c credential.helper= \
-        archive "$BLOOD_PKG_COMMIT" pkg/abi pkg/objc pkg/ui pkg/bsqlite pkg/verify \
+        archive "$BLOOD_PKG_COMMIT" pkg/abi pkg/objc pkg/ui pkg/bsqlite pkg/verify pkg/color pkg/gpu pkg/motion \
         | tar -x -C "$unpack"
-      rm -rf "$unpack/pkg/ui/win"
-      GIT_TERMINAL_PROMPT=0 git -C "$repo_dir" -c credential.helper= \
-        archive "$BLOOD_PKG_WIN_COMMIT" pkg/ui/win pkg/ui/win_shell_tests.blood \
-        | tar -x -C "$unpack"
-      (cd "$unpack" && git -c core.autocrlf=false apply --whitespace=nowarn -p1 "$BLOOD_PKG_PATCH")
-      for p in abi objc ui bsqlite verify; do
+      for p in abi objc ui bsqlite verify color gpu motion; do
         if [[ ! -f "$unpack/pkg/$p/package.blood" ]]; then
           printf 'install-toolchain.sh: fetched archive is missing pkg/%s/package.blood.\n' "$p" >&2
           exit 1
         fi
       done
-      actual_pkg_sha="$(compute_tree_sha256 "$unpack/pkg" abi objc ui bsqlite verify)"
+      actual_pkg_sha="$(compute_tree_sha256 "$unpack/pkg" abi objc ui bsqlite verify color gpu motion)"
       if [[ "$actual_pkg_sha" != "$PKG_TREE_SHA256" ]]; then
         printf 'install-toolchain.sh: pkg/* tree SHA-256 mismatch (expected %s, got %s).\n' "$PKG_TREE_SHA256" "$actual_pkg_sha" >&2
         exit 1
       fi
       rm -f "$pkg_stamp"
-      for p in abi objc ui bsqlite verify; do
+      for p in abi objc ui bsqlite verify color gpu motion; do
         rm_tree_writable "$pkg_dest/$p"
         mv "$unpack/pkg/$p" "$pkg_dest/$p"
       done
       printf '%s\n' "$PKG_TREE_SHA256" > "$pkg_stamp.tmp"
       mv -f "$pkg_stamp.tmp" "$pkg_stamp"
-      printf 'Installed Blood pkg snapshot (%s, win2 %s) into %s\n' "$REV" "${BLOOD_PKG_WIN_COMMIT:0:9}" "$pkg_dest" >&2
+      printf 'Installed Blood pkg snapshot (%s) into %s\n' "$REV" "$pkg_dest" >&2
     fi
 
     if [[ "$need_img" -eq 1 ]]; then
