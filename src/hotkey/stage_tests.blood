@@ -517,7 +517,7 @@ test "shortcut card shows 3rd side row for single modifiers, shifts layout, and 
 
     // Bare Fn non-Hold shows the macOS Globe-key hint and fits beside the mode segmented control.
     let hint = hotkey_mode_detail_for(fn_snap.hotkey, .Mac)
-    assert hint == "Set Press Globe key to Do Nothing in Keyboard settings"
+    assert hint == "Set Globe key to Do Nothing"
     assert hotkey_mode_detail_for(HotkeyBinding.fn_hold(), .Mac) == "Hold to talk, let go to paste"
     assert hotkey_mode_detail_for(fn_snap.hotkey, .Linux) == "Tap once to start, tap again to paste"
     let mseg = hotkey_mode_rect(fn_lay.stage)

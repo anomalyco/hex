@@ -10,6 +10,8 @@ priv const KEY_ESCAPE: u16 = 53
 priv const KEY_V_ANSI: u16 = 9
 /// macOS virtual key code for the built-in microphone (dictation) key in F5's position.
 priv const KEY_MICROPHONE: u16 = 176
+/// macOS virtual key code for the Globe/Fn key's own event sent by some keyboards/remappers beside `MOD_FN`.
+priv const KEY_GLOBE: u16 = 179
 /// Platform-normalized modifier side mask bits carried by `ModMask`.
 priv const MOD_L_CMD: u32   = 1 << 0
 priv const MOD_R_CMD: u32   = 1 << 1
@@ -546,7 +548,7 @@ pub fn HotkeyRecorder.step(mut r: HotkeyRecorder, ev: RawKeyEvent) -> RecorderRe
     match ev {
         RawKeyEvent.PointerDown | RawKeyEvent.PointerDrag | RawKeyEvent.PointerClick | RawKeyEvent.KeyUp => .None
         RawKeyEvent.KeyDown { code, mask, is_repeat, .. } => {
-            if is_repeat || code == CHORD_BREAKER_KEY_CODE { return .None }
+            if is_repeat || code == CHORD_BREAKER_KEY_CODE || code == KEY_GLOBE { return .None }
             if code == KEY_ESCAPE {
                 r.cancel()
                 return .Cancelled

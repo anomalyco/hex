@@ -256,7 +256,7 @@ priv fn hit_hotkey_section(stage: ui.Rect, snap: SettingsSnap, x: f32, y: f32) -
 
 priv fn hotkey_mode_detail_for(b: HotkeyBinding, p: KeycapPlatform) -> str {
     if p is .Mac && hotkey_is_bare_fn(b) && !(b.mode is .Hold) {
-        return "Set Press Globe key to Do Nothing in Keyboard settings"
+        return "Set Globe key to Do Nothing"
     }
     match b.mode {
         HotkeyMode.Hold => "Hold to talk, let go to paste"
