@@ -1,0 +1,445 @@
+/// The guide's setup pages: downloading or picking the speech model, waiting for the rest of it, and
+/// the scene to watch meanwhile. Also what every page shares: its canvas, its press targets, the
+/// way its parts come in, and the little pill that follows the download along the top.
+namespace hex
+
+priv const ONB_WINDOW_W: f32 = 980.0
+priv const ONB_WINDOW_H: f32 = 760.0
+/// Between the parts of a page.
+priv const ONB_GAP: f32 = 22.0
+priv const ONB_COPY_W: f32 = 468.0
+priv const ONB_CARD_W: f32 = 440.0
+priv const ONB_ACTION_H: f32 = 32.0
+
+/// What a page is drawn on, how long it has been up, and where the pointer is.
+pub struct OnbCanvas {
+    priv p: OnbPaint
+    priv w: f32
+    priv h: f32
+    priv now: f32
+    priv still: bool
+    priv ptr: Pointer
+    /// Where the download flies in from, and how long until it has passed what stands in its way.
+    priv from: Option<ui.Rect> = Option<ui.Rect>.None
+    priv late: f32 = 0.0
+    /// The download already left for the next page.
+    priv flown: bool = false
+}
+
+/// Something on a page that can be pressed. Without a `look` the page draws it itself.
+pub struct OnbSpot {
+    priv act: OnboardingAction
+    priv rect: ui.Rect
+    priv label: str = ""
+    priv look: Option<OnbButtonSpec> = Option<OnbButtonSpec>.None
+}
+
+priv fn onb_button_spot(act: OnboardingAction, x: f32, y: f32, label: str, look: OnbButtonSpec) -> OnbSpot {
+    OnbSpot { act: act.clone(), rect: ui.Rect.new(x, y, look.width(label), look.h), label: label.clone(), look: .Some(look) }
+}
+
+/// The spot `dx` right and `dy` down from here.
+pub fn OnbSpot.moved(s: OnbSpot, dx: f32, dy: f32) -> OnbSpot {
+    OnbSpot { act: s.act.clone(), rect: ui.Rect.new(s.rect.x + dx, s.rect.y + dy, s.rect.w, s.rect.h), label: s.label.clone(), look: s.look }
+}
+
+/// Buttons in a row centered on `cx`, `gap` apart.
+priv fn onb_button_row(cx: f32, y: f32, gap: f32, row: [(OnboardingAction, str, OnbButtonSpec)]) -> Vec<OnbSpot> {
+    let out: Vec<OnbSpot> = []
+    let w: f32 = 0.0
+    for i in 0..row.len() {
+        let (_, label, look) = row[i]
+        w += look.width(label) + if i > 0 { gap } else { 0.0 }
+    }
+    let x = cx - w * 0.5
+    for i in 0..row.len() {
+        let (act, label, look) = row[i]
+        let spot = onb_button_spot(act, x, y, label, look)
+        x += spot.rect.w + gap
+        out.push(spot)
+    }
+    out
+}
+
+pub fn OnbSpot.draw(s: OnbSpot, mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, v: OnbCanvas, bg: ui.Color) {
+    if s.look is .Some(look) { onb_button(mut fb, mut tb, v.p, s.rect, s.label, look, v.ptr.on(s.rect), bg) }
+}
+
+/// How the `rank`th part of a page stands so soon after it opened: parts rise into place one after
+/// another.
+@budget(max_heap_allocs: 0)
+pub fn OnbCanvas.rise(v: OnbCanvas, rank: f32, travel: f32) -> OnbPose {
+    if v.still { return OnbPose { alpha: onb_spring(v.now, 0.2, 0.0) } }
+    let k = onb_spring(v.now - rank * 0.05, 0.34, 0.0)
+    OnbPose { dy: travel * (1.0 - k), alpha: k }
+}
+
+/// How something that turned up `since` seconds ago stands, growing in place around (`ox`, `oy`).
+@budget(max_heap_allocs: 0)
+pub fn OnbCanvas.arrive(v: OnbCanvas, since: f32, ox: f32, oy: f32) -> OnbPose {
+    let k = onb_spring(since, 0.3, 0.0)
+    OnbPose { ox, oy, scale: if v.still { 1.0 } else { 0.97 + 0.03 * k }, alpha: k }
+}
+
+/// How far something the download flies past has come in since it landed.
+@budget(max_heap_allocs: 0)
+pub fn OnbCanvas.landed(v: OnbCanvas) -> f32 { if v.late <= 0.0 { 1.0 } else { onb_spring(v.now - v.late, 0.24, 0.0) } }
+
+/// `from` on its way to `to`, `t` seconds after it set off. Its width can get there first.
+@budget(max_heap_allocs: 0)
+priv fn onb_flown(from: ui.Rect, to: ui.Rect, t: f32, width_leads: bool) -> ui.Rect {
+    let u = onb_spring(t, 0.42, 0.0)
+    let ux = if width_leads { onb_spring(t, 0.3276, 0.0) } else { u }
+    ui.Rect.new(onb_mix(from.x, to.x, ux), onb_mix(from.y, to.y, u), onb_mix(from.w, to.w, ux), onb_mix(from.h, to.h, u))
+}
+
+priv fn onb_title(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, v: OnbCanvas, y: f32, title: str) {
+    onb_text_mid(mut fb, mut tb, v.p, v.w * 0.5, y - 0.5, title, v.p.c.title_font(), v.p.c.text)
+}
+
+/// A page's title over its lead line, 62 points tall.
+priv fn onb_heading(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, v: OnbCanvas, y: f32, title: str, lead: str) {
+    onb_title(mut fb, mut tb, v, y, title)
+    onb_text_mid(mut fb, mut tb, v.p, v.w * 0.5, y + 40.0, lead, ONB_LEAD, v.p.c.muted)
+}
+
+/// Wrapped lines of `text`, each centered on the page.
+priv fn onb_paragraph(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, v: OnbCanvas, y: f32, text: str, lines: [(u64, u64)], font: OnbFont, ink: ui.Color) {
+    for i in 0..lines.len() {
+        let (a, b) = lines[i]
+        onb_text_mid(mut fb, mut tb, v.p, v.w * 0.5, y + i.to_f32() * font.line, text[a..b], font, ink)
+    }
+}
+
+/// A quiet line at the foot of the page behind its icon, and a second one under it.
+priv fn onb_foot(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, v: OnbCanvas, icon: OnbIcon, copy: str, under: str) {
+    let y = v.h - 58.0
+    let x = v.w * 0.5 - (19.0 + onb_text_w(copy, ONB_META)) * 0.5
+    onb_icon(mut fb, v.p, icon, x, y + 2.5, 13.0, v.p.c.muted)
+    onb_text(mut fb, mut tb, v.p, x + 19.0, y, copy, ONB_META, v.p.c.muted)
+    if under.len() > 0 { onb_text_mid(mut fb, mut tb, v.p, v.w * 0.5, y + ONB_META.line, under, ONB_META, v.p.c.muted) }
+}
+
+// --- The model --------------------------------------------------------------------------------
+
+/// The chosen speech model as the guide shows it.
+@derive(Copy)
+pub struct OnbModel {
+    priv done: u64
+    priv total: u64
+    /// All of it is on this computer.
+    priv here: bool
+    priv failed: bool
+    priv multilingual: bool
+}
+
+priv fn onb_model(onb: OnboardingState, download: ModelDownloadSnap, models: [InstalledModel]) -> OnbModel {
+    let slot = onb.selected_slot
+    let found = onboarding_chosen_installed_path(onb, models) is .Some
+    let here = onb.no_model || (found && !(onb.model_state is .Failed))
+    let on = download.is_active_slot(slot)
+    let size: u64 = match core_download_model(slot) {
+        .Some(m) => m.bytes
+        .None => 0
+    }
+    let total = if on && download.bytes_total > 0 { download.bytes_total } else { size }
+    OnbModel {
+        done: if here { total } else if on { std.num.min(download.bytes_done, total) } else { 0 }
+        total
+        here
+        failed: !here && !on && (found || download.failed_slot == slot + 1)
+        multilingual: slot == MODEL_SLOT_COHERE
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn OnbModel.fraction(m: OnbModel) -> f32 {
+    if m.here { return 1.0 }
+    if m.total == 0 { 0.0 } else { (m.done.to_f64() / m.total.to_f64()).to_f32() }
+}
+
+priv fn OnbModel.percent(m: OnbModel) -> str { "${(m.fraction() * 100.0 + 0.5).to_u64()}%" }
+
+priv fn OnbModel.language(m: OnbModel) -> str { if m.multilingual { "Multilingual" } else { "English" } }
+
+priv fn OnbModel.amount(m: OnbModel) -> str { "${(m.done + 500_000) / 1_000_000} of ${(m.total + 500_000) / 1_000_000} MB" }
+
+/// What stands under the bar while waiting: how much is here, and how long the rest should take
+/// at the `pace` of the last few seconds (nanoseconds, bytes).
+pub fn OnbModel.remaining(m: OnbModel, pace: [(u64, u64)]) -> str {
+    if pace.len() < 2 { return m.amount() }
+    let (t0, b0) = pace[0]
+    let (t1, b1) = pace[pace.len() - 1]
+    if t1 - t0 < 3_000_000_000 || b1 <= b0 || m.done >= m.total { return m.amount() }
+    let secs = (m.total - m.done).to_f64() / (b1 - b0).to_f64() * (t1 - t0).to_f64() / 1_000_000_000.0
+    if secs < 50.0 { return "${m.amount()} · less than a minute left" }
+    "${m.amount()} · about ${std.num.max((secs / 60.0 + 0.5).to_u64(), 1)} min left"
+}
+
+// --- The download pill ------------------------------------------------------------------------
+
+/// The capsule that shows the download wherever it stands on the page.
+priv fn onb_capsule(mut fb: ui.engine.FrameBuffers, p: OnbPaint, r: ui.Rect, lift: bool) {
+    if lift { onb_lift(mut fb, p, r, r.h * 0.5, .Raised, p.c.bg_deep) }
+    onb_box(mut fb, p, r, r.h * 0.5, p.c.surface_raised, 0.5, p.c.border_weak)
+}
+
+/// Where the pill rests along the top of the pages after setup.
+priv fn onb_corner_pill_rect(v: OnbCanvas, m: OnbModel) -> ui.Rect {
+    let w = 52.0 + onb_text_w(m.language(), ONB_SMALL_MEDIUM) + if m.here { 18.0 + onb_text_w("Ready", ONB_SMALL_MEDIUM) } else { 28.0 }
+    ui.Rect.new((v.w - w) * 0.5, 9.0, w, 30.0)
+}
+
+/// The download following along the top of the page, at `r` while it is still on its way there.
+priv fn draw_onb_corner_pill(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, v: OnbCanvas, m: OnbModel, r: ui.Rect) {
+    let p = v.p
+    let copy = m.language()
+    onb_capsule(mut fb, p, r, true)
+    let mid = r.y + r.h * 0.5
+    onb_hex_meter(mut fb, p, r.x + 9.0, mid - 8.0, 16.0, m.fraction())
+    onb_text(mut fb, mut tb, p, r.x + 33.0, mid - 6.0, copy, ONB_SMALL_MEDIUM, p.c.text)
+    let x = r.x + 41.0 + onb_text_w(copy, ONB_SMALL_MEDIUM)
+    if m.here {
+        onb_icon(mut fb, p, .Check, x, mid - 7.0, 14.0, p.c.success)
+        onb_text(mut fb, mut tb, p, x + 18.0, mid - 6.0, "Ready", ONB_SMALL_MEDIUM, p.c.success)
+        return
+    }
+    onb_text_in(mut fb, mut tb, p, ui.Rect.new(x - 20.0, mid - 6.0, 48.0, 12.0), m.percent(), ONB_SMALL_TNUM, 11.0, TEXT_ALIGN_RIGHT, p.c.muted)
+}
+
+// --- Setting up -------------------------------------------------------------------------------
+
+/// Where the parts of "Setting up Hex" and "Almost ready" go.
+pub struct OnbSetup {
+    priv waiting: bool
+    /// Middle of the voice pill, then the top of each part under it.
+    priv pill_y: f32
+    priv head_y: f32
+    /// The download's capsule, or its bar while waiting.
+    priv bar: ui.Rect
+    priv lang: ui.Rect
+    priv why_y: f32
+    priv why: Vec<(u64, u64)>
+    priv note_y: f32
+    priv note: Vec<(u64, u64)>
+    /// Buttons under a failed download.
+    priv help: Vec<OnbSpot>
+    /// "Watch another one", beside the bar.
+    priv more: Vec<OnbSpot>
+}
+
+priv const ONB_PILL_SCALE: f32 = 1.24
+priv const PILL_BOX_H: f32 = 62.0 * 1.24
+priv const BAR_W: f32 = 220.0
+priv const STOPPED: str = "The download stopped."
+priv const NO_MODEL: str = "Dictation won't work until you add a model in Settings."
+
+priv fn onb_failure(m: OnbModel, reason: str) -> str {
+    if !m.failed { return "" }
+    if reason.trim().len() > 0 { reason.trim().clone() } else { STOPPED.clone() }
+}
+
+/// What the page offers around the download.
+@derive(Copy)
+priv struct OnbOffer {
+    /// "Almost ready" instead of "Setting up".
+    waiting: bool
+    /// Going on without a model.
+    way_out: bool
+    /// Another scene to watch meanwhile.
+    more: bool
+}
+
+priv fn onb_setup(v: OnbCanvas, m: OnbModel, why: str, offer: OnbOffer) -> OnbSetup {
+    let waiting = offer.waiting
+    let cx = v.w * 0.5
+    let small = OnbButtonSpec { kind: .Neutral, font: ONB_SMALL_MEDIUM, h: ONB_BUTTON_SMALL_H, px: 10.0, radius: 4.0 }
+    let another = "Watch another one"
+    let lines = onb_wrap(why, ONB_LEAD, ONB_LEAD.size, ONB_COPY_W)
+    let note = onb_wrap(NO_MODEL, ONB_NOTE, ONB_NOTE.size, ONB_COPY_W)
+    let bar_h: f32 = if waiting { 28.0 } else { 32.0 }
+    let total = PILL_BOX_H + ONB_GAP + 68.0 + ONB_GAP + bar_h
+    if m.failed { total += ONB_GAP + lines.len().to_f32() * ONB_LEAD.line + 12.0 + ONB_BUTTON_H }
+    if offer.way_out { total += ONB_GAP + ONB_BUTTON_H + 6.0 + note.len().to_f32() * ONB_NOTE.line }
+    let top = (v.h - total) * 0.5
+    let head_y = top + PILL_BOX_H + ONB_GAP
+    let bar_y = head_y + 68.0 + ONB_GAP
+    let watch: Vec<OnbSpot> = []
+    let bar = if waiting {
+        let w = BAR_W + if offer.more { 18.0 + small.width(another) } else { 0.0 }
+        if offer.more { watch.push(onb_button_spot(.WatchAnother, cx - w * 0.5 + BAR_W + 18.0, bar_y + 4.0, another, small)) }
+        ui.Rect.new(cx - w * 0.5, bar_y, BAR_W, bar_h)
+    } else {
+        let status = if m.here { 22.0 + onb_text_w("Ready", ONB_NOTE) } else { onb_text_w(m.percent(), ONB_PERCENT) + if m.failed { 0.0 } else { 8.0 + onb_text_w(m.amount(), ONB_META) } }
+        let w = 49.0 + status
+        ui.Rect.new(cx - w * 0.5, bar_y, w, bar_h)
+    }
+    let y = bar_y + bar_h
+    let why_y = y + ONB_GAP
+    let help: Vec<OnbSpot> = []
+    if m.failed {
+        let push = OnbButtonSpec { kind: .Neutral }
+        y = why_y + lines.len().to_f32() * ONB_LEAD.line + 12.0
+        help = onb_button_row(cx, y, 10.0, [(OnboardingAction.UseFile, "Use a model file…", push), (OnboardingAction.RetryDownload, "Try again", push)])
+        y += ONB_BUTTON_H
+    }
+    if offer.way_out {
+        let on = OnbButtonSpec { kind: .Plain }
+        help.push(onb_button_spot(.Finish { open_settings: true }, cx - on.width("Continue without a model") * 0.5, y + ONB_GAP, "Continue without a model", on))
+        y += ONB_GAP + ONB_BUTTON_H
+    }
+    let before = onb_text_w("Downloading", ONB_LEAD)
+    let lang_w = 20.0 + onb_text_w(m.language(), ONB_UI_MEDIUM)
+    let line_w = before + 14.0 + lang_w + onb_text_w("speech model", ONB_LEAD)
+    let lang = ui.Rect.new(cx - line_w * 0.5 + before + 7.0, head_y + 41.0, lang_w, 26.0)
+    OnbSetup { waiting, pill_y: top + PILL_BOX_H * 0.5, head_y, bar, lang, why_y, why: lines, note_y: y + 6.0, note, help, more: watch }
+}
+
+/// Pressing the language switches to the other of the two models.
+pub fn OnbSetup.spots(lay: OnbSetup, m: OnbModel) -> Vec<OnbSpot> {
+    let out: Vec<OnbSpot> = []
+    for s in lay.help { out.push(s.clone()) }
+    for s in lay.more { out.push(s.clone()) }
+    if !lay.waiting { out.push(OnbSpot { act: .PickSlot { slot: if m.multilingual { MODEL_SLOT_PARAKEET } else { MODEL_SLOT_COHERE } }, rect: lay.lang }) }
+    out
+}
+
+/// "Setting up", or "Almost ready" once everything else is done.
+priv fn draw_onb_setup(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, v: OnbCanvas, lay: OnbSetup, m: OnbModel, pill: DotScope, brand: str, why: str, status: str) {
+    let p = v.p
+    let c = p.c
+    let cx = v.w * 0.5
+    let rise = v.rise(0.0, 8.0)
+    let first = OnbPose { alpha: rise.alpha * v.landed(), ..rise }
+    onb_voice_pill(mut fb, p, pill, cx, lay.pill_y + first.dy, ONB_PILL_SCALE, first.alpha)
+    let head = onb_mark(fb)
+    if lay.waiting {
+        onb_heading(mut fb, mut tb, v, lay.head_y, "Almost ready", "")
+        onb_text_mid(mut fb, mut tb, p, cx, lay.head_y + 43.0, "Finishing the speech model so ${brand} can hear you.", ONB_LEAD, c.muted)
+    } else {
+        onb_heading(mut fb, mut tb, v, lay.head_y, "Setting up ${brand}", "")
+        let r = lay.lang
+        let y = lay.head_y + 43.0
+        onb_text(mut fb, mut tb, p, r.x - 7.0 - onb_text_w("Downloading", ONB_LEAD), y, "Downloading", ONB_LEAD, c.muted)
+        onb_lift(mut fb, p, r, 13.0, .Neutral, c.bg_deep)
+        let fx = v.ptr.on(r)
+        let face = if fx is .Press { c.hairline(c.surface_raised, 0.102) } else if fx is .Hover { c.hairline(c.surface_raised, 0.059) } else { c.surface_raised }
+        onb_box(mut fb, p, r, 13.0, face, 0.5, c.hairline(c.surface_raised, 0.063))
+        onb_text_mid(mut fb, mut tb, p, r.x + r.w * 0.5, r.y + 3.0, m.language(), ONB_UI_MEDIUM, c.text)
+        onb_text(mut fb, mut tb, p, r.x + r.w + 7.0, y, "speech model", ONB_LEAD, c.muted)
+    }
+    onb_settle(mut fb, head, first)
+    let bar = onb_mark(fb)
+    let r = if v.from is .Some(from) { onb_flown(from, lay.bar, v.now, false) } else { lay.bar }
+    if v.flown { return }
+    if lay.waiting {
+        onb_fill(mut fb, p, ui.Rect.new(r.x, r.y, r.w, 4.0), 2.0, c.border_weak)
+        let w = r.w * m.fraction()
+        if w > 0.5 { onb_fill(mut fb, p, ui.Rect.new(r.x, r.y, w, 4.0), min_f32(2.0, w * 0.5), c.muted) }
+        let past = onb_mark(fb)
+        onb_text(mut fb, mut tb, p, r.x, r.y + 12.0, status, ONB_CLOCK, c.faint)
+        for s in lay.more { s.draw(mut fb, mut tb, v, c.bg_deep) }
+        onb_settle(mut fb, past, OnbPose { alpha: v.landed() })
+    } else {
+        onb_capsule(mut fb, p, r, false)
+        onb_hex_meter(mut fb, p, r.x + 10.0, r.y + 7.0, 18.0, m.fraction())
+        let x = r.x + 36.0
+        if m.here {
+            onb_icon(mut fb, p, .Check, x, r.y + 8.0, 16.0, c.success)
+            onb_text(mut fb, mut tb, p, x + 22.0, r.y + 8.0, "Ready", ONB_NOTE, c.success)
+        } else {
+            onb_text(mut fb, mut tb, p, x, r.y + 7.0, m.percent(), ONB_PERCENT, c.text)
+            if !m.failed { onb_text(mut fb, mut tb, p, x + onb_text_w(m.percent(), ONB_PERCENT) + 8.0, r.y + 7.0, m.amount(), ONB_META, c.muted) }
+        }
+    }
+    if v.from is .None { onb_settle(mut fb, bar, v.rise(2.0, 6.0)) }
+    if m.failed { onb_paragraph(mut fb, mut tb, v, lay.why_y, why, lay.why, ONB_LEAD, c.muted) }
+    for s in lay.help {
+        s.draw(mut fb, mut tb, v, c.bg_deep)
+        if s.act is .Finish { onb_paragraph(mut fb, mut tb, v, lay.note_y, NO_MODEL, lay.note, ONB_NOTE, c.muted) }
+    }
+}
+
+// --- Choosing a model ---------------------------------------------------------------------------
+
+priv const MODEL_ROW_H: f32 = 60.0
+
+pub struct OnbModels {
+    priv head_y: f32
+    priv card: ui.Rect
+    priv next: Vec<OnbSpot>
+}
+
+priv fn onb_models(v: OnbCanvas, count: u64) -> OnbModels {
+    let card_h = 8.0 + count.to_f32() * (MODEL_ROW_H + 0.5) - 0.5
+    let top = (v.h - (68.0 + 2.0 * ONB_GAP + card_h + ONB_ACTION_H)) * 0.5
+    let card = ui.Rect.new((v.w - ONB_CARD_W) * 0.5, top + 68.0 + ONB_GAP, ONB_CARD_W, card_h)
+    let next = onb_button_row(v.w * 0.5, card.y + card_h + ONB_GAP + 2.0, 0.0, [(OnboardingAction.Continue, "Continue", OnbButtonSpec { kind: .Contrast, arrow: 15.0 })])
+    OnbModels { head_y: top, card, next }
+}
+
+priv fn OnbModels.row(lay: OnbModels, i: u64) -> ui.Rect {
+    ui.Rect.new(lay.card.x + 4.0, lay.card.y + 4.0 + i.to_f32() * (MODEL_ROW_H + 0.5), lay.card.w - 8.0, MODEL_ROW_H)
+}
+
+pub fn OnbModels.spots(lay: OnbModels, options: [OnboardingModelOption]) -> Vec<OnbSpot> {
+    let out: Vec<OnbSpot> = []
+    for s in lay.next { out.push(s.clone()) }
+    for i in 0..options.len() {
+        let act = match options[i].slot {
+            .Some(slot) => OnboardingAction.PickSlot { slot }
+            .None => OnboardingAction.PickInstalled { path: options[i].installed_path.clone() }
+        }
+        out.push(OnbSpot { act, rect: lay.row(i) })
+    }
+    out
+}
+
+/// What a row says under the model's name: how the one that was picked is doing, or where the
+/// others are.
+priv fn OnboardingModelOption.whereabouts(o: OnboardingModelOption, onb: OnboardingState, m: OnbModel, brand: str) -> str {
+    if onb.picked && onboarding_option_selected(onb, o) {
+        if m.failed { return "Couldn't prepare this model" }
+        if m.here { return if onb.model_state is .Ready { "Ready" } else { "Checking…" } }
+        return "Downloading… ${m.percent()}"
+    }
+    let .Some(slot) = o.slot else { return "On this computer · not tested by ${brand}" }
+    if o.installed_path.len() > 0 { return "On this computer" }
+    match core_download_model(slot) {
+        .Some(core) => "${(core.bytes + 500_000) / 1_000_000} MB download"
+        .None => ""
+    }
+}
+
+/// "Choose a speech model", when some are already on this computer.
+priv fn draw_onb_models(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, v: OnbCanvas, lay: OnbModels, onb: OnboardingState, options: [OnboardingModelOption], m: OnbModel, brand: str) {
+    let p = v.p
+    let c = p.c
+    let head = onb_mark(fb)
+    onb_heading(mut fb, mut tb, v, lay.head_y, "Choose a speech model", "")
+    onb_text_mid(mut fb, mut tb, p, v.w * 0.5, lay.head_y + 43.0, "${brand} found speech models already on this computer.", ONB_LEAD, c.muted)
+    onb_settle(mut fb, head, v.rise(0.0, 8.0))
+    let list = onb_mark(fb)
+    onb_card(mut fb, p, lay.card)
+    for i in 0..options.len() {
+        let o = options[i]
+        let r = lay.row(i)
+        let fx = v.ptr.on(r)
+        if i > 0 { onb_fill(mut fb, p, ui.Rect.new(lay.card.x + 16.0, r.y - 0.5, lay.card.w - 32.0, 0.5), 0.0, c.hairline(c.bg_base, 0.078)) }
+        if !(fx is .Idle) { onb_fill(mut fb, p, r, 6.0, c.hairline(c.bg_base, if c.dark { 0.059 } else { 0.039 })) }
+        onb_radio(mut fb, p, r.x + 12.0, r.y + 13.5, onboarding_option_selected(onb, o))
+        onb_text(mut fb, mut tb, p, r.x + 36.0, r.y + 11.0, o.title, ONB_UI, c.text)
+        onb_text(mut fb, mut tb, p, r.x + 36.0, r.y + 37.0, o.whereabouts(onb, m, brand), ONB_SMALL, c.muted)
+        if o.slot is .Some(slot) && slot == MODEL_SLOT_PARAKEET { onb_badge(mut fb, mut tb, p, r.x + r.w - 12.0, r.y + 22.0, "Recommended") }
+    }
+    onb_settle(mut fb, list, v.rise(1.0, 8.0))
+    let foot = onb_mark(fb)
+    for s in lay.next { s.draw(mut fb, mut tb, v, c.bg_deep) }
+    onb_settle(mut fb, foot, v.arrive(v.now, v.w * 0.5, lay.card.y + lay.card.h + 38.0))
+}
+
+/// The raised card rows lie on.
+priv fn onb_card(mut fb: ui.engine.FrameBuffers, p: OnbPaint, r: ui.Rect) {
+    onb_lift(mut fb, p, r, 8.0, .Raised, p.c.bg_deep)
+    onb_box(mut fb, p, r, 8.0, p.c.bg_base, 0.5, p.c.border_weak)
+}

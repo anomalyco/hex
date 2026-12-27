@@ -1,0 +1,82 @@
+#pragma once
+#import <CoreAudio/AudioHardware.h>
+#import <Foundation/Foundation.h>
+#include <stdlib.h>
+#include <unistd.h>
+
+// Single source of truth for Blood Hex's own bundle identifiers (desktop, Live, dev).
+static inline NSArray<NSString *> *hex_own_bundle_ids(void) {
+    return @[
+        @"anomaly.hex",
+        @"anomaly.blood-hex",
+        @"anomaly.blood-hex.live",
+        @"com.kitlangton.blood-hex",
+        @"com.kitlangton.blood-hex.dev",
+    ];
+}
+
+// VoiceProcessingIO can expose a quiet microphone monitor as running *output*.
+// Never count it as media or route it through the global tap, even with other media playing.
+static inline bool hex_recorder_bundle(NSString *bundle) {
+    if (!bundle) return false;
+    for (NSString *identifier in hex_own_bundle_ids()) {
+        if ([bundle isEqualToString:identifier]) return true;
+    }
+    return [bundle hasPrefix:@"com.kitlangton.blood-hex"] || [bundle hasPrefix:@"anomaly.blood-hex."];
+}
+
+static inline AudioObjectID hex_self_audio_process_object(void) {
+    pid_t pid = getpid();
+    AudioObjectID proc_obj = kAudioObjectUnknown;
+    UInt32 sz = sizeof(proc_obj);
+    AudioObjectPropertyAddress addr = {
+        kAudioHardwarePropertyTranslatePIDToProcessObject,
+        kAudioObjectPropertyScopeGlobal,
+        kAudioObjectPropertyElementMain,
+    };
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &addr, sizeof(pid), &pid, &sz, &proc_obj) != noErr) {
+        return kAudioObjectUnknown;
+    }
+    return proc_obj;
+}
+
+static const AudioObjectPropertyAddress kHexProcessList = {
+    kAudioHardwarePropertyProcessObjectList, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain,
+};
+
+static inline AudioObjectID *hex_copy_process_list(size_t *count) {
+    *count = 0;
+    // A process may start or exit between the two HAL calls. Re-size on growth;
+    // on shrink use only the IDs actually returned.
+    for (unsigned attempt = 0; attempt < 3; ++attempt) {
+        UInt32 capacity = 0;
+        if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &kHexProcessList, 0, NULL, &capacity) != noErr ||
+            capacity < sizeof(AudioObjectID)) return NULL;
+        AudioObjectID *objects = malloc(capacity);
+        if (!objects) return NULL;
+        UInt32 bytes = capacity;
+        OSStatus status = AudioObjectGetPropertyData(kAudioObjectSystemObject, &kHexProcessList, 0, NULL, &bytes, objects);
+        if (status == noErr && bytes && bytes <= capacity && bytes % sizeof(*objects) == 0) {
+            *count = bytes / sizeof(*objects);
+            return objects;
+        }
+        free(objects);
+        if (bytes <= capacity && status != kAudioHardwareBadPropertySizeError) break;
+    }
+    return NULL;
+}
+
+static inline bool hex_exclude_audio_process(AudioObjectID object) {
+    AudioObjectPropertyAddress addr = {
+        kAudioProcessPropertyPID, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain,
+    };
+    pid_t pid = 0;
+    UInt32 bytes = sizeof(pid);
+    if (AudioObjectGetPropertyData(object, &addr, 0, NULL, &bytes, &pid) != noErr || bytes != sizeof(pid) || pid == getpid()) return true;
+    addr.mSelector = kAudioProcessPropertyBundleID;
+    CFStringRef bundle = NULL;
+    bytes = sizeof(bundle);
+    if (AudioObjectGetPropertyData(object, &addr, 0, NULL, &bytes, &bundle) != noErr) return true;
+    NSString *identifier = CFBridgingRelease(bundle);
+    return !identifier || hex_recorder_bundle(identifier);
+}

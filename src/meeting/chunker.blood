@@ -1,0 +1,225 @@
+/// Pause and soft breath-valley 16 kHz meeting track chunker and overlapped-seam text
+/// deduplicator (`Hex/src/meeting/chunker.rs` parity). Zero `hex_host` imports.
+namespace hex
+
+priv const MEETING_CHUNK_RATE: u64 = 16_000
+priv const MEETING_CHUNK_FRAME: u64 = 320
+priv const MEETING_CHUNK_MIN: u64 = 16_000 * 3
+priv const MEETING_CHUNK_TARGET: u64 = 16_000 * 6
+priv const MEETING_CHUNK_MAX: u64 = 16_000 * 14
+priv const MEETING_CHUNK_OVERLAP: u64 = 16_000 * 2
+priv const MEETING_MIN_TAIL: u64 = 4_800
+priv const MEETING_VALLEY_FRAMES: u64 = 8
+priv const MEETING_VALLEY_DROP_DB: f32 = 10.0
+
+priv struct MeetingChunk {
+    /// 16 kHz sample offset of `samples[0]` from track start.
+    start_sample: u64
+    /// Leading samples shared with the previous chunk.
+    overlap_samples: u64
+    /// Trailing samples the next chunk will re-transcribe.
+    tail_samples: u64
+    samples: Vec<f32>
+}
+
+@budget(max_heap_allocs: 0)
+priv fn meeting_samples_to_ms(samples: u64) -> u64 {
+    (samples * 1_000) / MEETING_CHUNK_RATE
+}
+
+pub struct MeetingChunker {
+    priv buffer: Vec<f32> = []
+    priv buffer_start: u64 = 0
+    priv chunk_start: u64 = 0
+    priv overlap: u64 = 0
+    priv segmenter: hex_dsp.PauseSegmenter
+    priv pauses: Vec<u64> = []
+}
+
+pub fn MeetingChunker.new() -> MeetingChunker {
+    MeetingChunker {
+        segmenter: hex_dsp.PauseSegmenter.for_meeting(),
+    }
+}
+
+/// Searches `[search_from .. search_to)` (relative to `buffer`) for the quietest `>= 160 ms`
+/// (8-frame) soft breath valley sitting `>= 10 dB` below active speech in the chunk.
+priv fn find_soft_breath_valley(buf: [f32], chunk_rel_start: u64, search_from: u64, search_to: u64) -> Option<u64> {
+    if search_to <= search_from || search_to > buf.len() { return .None }
+    let frame_dbs: Vec<f32> = []
+    let frame_offs: Vec<u64> = []
+    let off = chunk_rel_start
+    while off + MEETING_CHUNK_FRAME <= search_to {
+        frame_dbs.push(hex_dsp.level_db(buf[off..(off + MEETING_CHUNK_FRAME)]))
+        frame_offs.push(off)
+        off += MEETING_CHUNK_FRAME
+    }
+    if frame_dbs.len() < MEETING_VALLEY_FRAMES * 2 { return .None }
+    let sorted = frame_dbs.clone()
+    let .Some(speech_db) = percentile_f32(mut sorted, 0.75) else { return .None }
+    let ceiling_db = speech_db - MEETING_VALLEY_DROP_DB
+
+    let best_cut: Option<u64> = .None
+    let best_mean: f32 = 1.0e9
+    let n_win = frame_dbs.len() - MEETING_VALLEY_FRAMES + 1
+    for i in 0..n_win {
+        if frame_offs[i] >= search_from {
+            let all_quiet = true
+            let sum_db: f32 = 0.0
+            for k in 0..MEETING_VALLEY_FRAMES {
+                let d = frame_dbs[i + k]
+                if d > ceiling_db {
+                    all_quiet = false
+                    break
+                }
+                sum_db += d
+            }
+            if all_quiet {
+                let mean = sum_db / MEETING_VALLEY_FRAMES.to_f32()
+                if mean < best_mean {
+                    best_mean = mean
+                    best_cut = .Some(frame_offs[i] + (MEETING_VALLEY_FRAMES * MEETING_CHUNK_FRAME) / 2)
+                }
+            }
+        }
+    }
+    best_cut
+}
+
+priv fn MeetingChunker.emit_at(mut c: MeetingChunker, abs_end: u64, next_overlap: u64) -> Option<MeetingChunk> {
+    if abs_end <= c.chunk_start || abs_end < c.buffer_start { return .None }
+    let rel_start = c.chunk_start - c.buffer_start
+    let rel_end = abs_end - c.buffer_start
+    if rel_end > c.buffer.len() || rel_start >= rel_end { return .None }
+
+    let slice_len = rel_end - rel_start
+    let pcm = Vec.with_capacity<f32>(slice_len)
+    for i in rel_start..rel_end { pcm.push(c.buffer[i]) }
+
+    let out = MeetingChunk {
+        start_sample: c.chunk_start,
+        overlap_samples: c.overlap,
+        tail_samples: next_overlap,
+        samples: move pcm,
+    }
+    c.chunk_start = if abs_end > next_overlap { abs_end - next_overlap } else { 0 }
+    c.overlap = next_overlap
+
+    // Compact consumed prefix before `c.chunk_start`.
+    if c.chunk_start > c.buffer_start {
+        let drop_n = c.chunk_start - c.buffer_start
+        if drop_n >= c.buffer.len() {
+            c.buffer.clear()
+            c.buffer_start = c.chunk_start
+        } else if drop_n >= 32_000 {
+            let rem = Vec.with_capacity<f32>(c.buffer.len() - drop_n)
+            for i in drop_n..c.buffer.len() { rem.push(c.buffer[i]) }
+            c.buffer = move rem
+            c.buffer_start += drop_n
+        }
+    }
+    // Drop stale pause markers at or before the new chunk start + minimum piece.
+    let kept_pauses: Vec<u64> = []
+    for p in c.pauses {
+        if p > c.chunk_start + MEETING_CHUNK_MIN { kept_pauses.push(p) }
+    }
+    c.pauses = move kept_pauses
+    c.segmenter.set_piece_start(c.chunk_start)
+    .Some(out)
+}
+
+priv fn MeetingChunker.try_next_chunk(mut c: MeetingChunker) -> Option<MeetingChunk> {
+    let abs_avail = c.buffer_start + c.buffer.len()
+    if abs_avail <= c.chunk_start { return .None }
+    let piece = abs_avail - c.chunk_start
+    if piece < MEETING_CHUNK_TARGET { return .None }
+
+    // 1. Prefer the first confirmed natural pause at or after 6 s (or >= 3 s once buffer hits 14 s).
+    let min_cut = if piece >= MEETING_CHUNK_MAX {
+        c.chunk_start + MEETING_CHUNK_MIN
+    } else {
+        c.chunk_start + MEETING_CHUNK_TARGET
+    }
+    for p in c.pauses {
+        if p >= min_cut && p <= abs_avail {
+            return c.emit_at(p, 0)
+        }
+    }
+    if piece < MEETING_CHUNK_MAX { return .None }
+
+    // 2. At 14 s ceiling without a full pause, cut inside the quietest >= 160 ms soft breath valley in 6..14 s.
+    let rel_chunk = c.chunk_start - c.buffer_start
+    let rel_from = rel_chunk + MEETING_CHUNK_TARGET
+    let rel_to = rel_chunk + MEETING_CHUNK_MAX
+    if find_soft_breath_valley(c.buffer.view_of(), rel_chunk, rel_from, rel_to) is .Some(rel_valley) {
+        return c.emit_at(c.buffer_start + rel_valley, 0)
+    }
+
+    // 3. Fall back to an overlapped hard cut at 14 s with 2 s overlap.
+    c.emit_at(c.chunk_start + MEETING_CHUNK_MAX, MEETING_CHUNK_OVERLAP)
+}
+
+pub fn MeetingChunker.push(mut c: MeetingChunker, samples: [f32]) -> Vec<MeetingChunk> {
+    let chunks: Vec<MeetingChunk> = []
+    let off: u64 = 0
+    while off < samples.len() {
+        let rem = samples.len() - off
+        let step = if rem < MEETING_CHUNK_FRAME { rem } else { MEETING_CHUNK_FRAME }
+        let slice = samples[off..(off + step)]
+        for i in 0..slice.len() { c.buffer.push(slice[i]) }
+        if c.segmenter.push(slice) is .Some(cut) {
+            c.pauses.push(cut)
+        }
+        while c.try_next_chunk() is .Some(ch) {
+            chunks.push(ch)
+        }
+        off += step
+    }
+    chunks
+}
+
+pub fn MeetingChunker.finish(mut c: MeetingChunker) -> Option<MeetingChunk> {
+    let abs_avail = c.buffer_start + c.buffer.len()
+    if abs_avail <= c.chunk_start { return .None }
+    let rem = abs_avail - c.chunk_start
+    if rem <= c.overlap || rem < MEETING_MIN_TAIL { return .None }
+    c.emit_at(abs_avail, 0)
+}
+
+/// Deduplicates up to 12 repeated words across an overlapped hard-cut chunk boundary.
+priv fn dedupe_overlapped_chunk_text(prev_text: str, next_text: str) -> str {
+    let next_trim = next_text.trim()
+    let prev_trim = prev_text.trim()
+    if prev_trim.len() == 0 || next_trim.len() == 0 { return next_trim.clone() }
+    let p_words = std.text.split_whitespace(prev_trim)
+    let n_words = std.text.split_whitespace(next_trim)
+    if p_words.len() == 0 || n_words.len() == 0 { return next_trim.clone() }
+
+    let max_k0 = if p_words.len() < n_words.len() { p_words.len() } else { n_words.len() }
+    let max_k = if max_k0 < 12 { max_k0 } else { 12 }
+    let best_k: u64 = 0
+    let k = max_k
+    while k >= 1 {
+        let match_all = for i in 0..k {
+            let pw = meeting_echo_tokens(p_words[p_words.len() - k + i])
+            let nw = meeting_echo_tokens(n_words[i])
+            let p0 = if pw.len() > 0 { pw[0] } else { "" }
+            let n0 = if nw.len() > 0 { nw[0] } else { "" }
+            if p0.len() == 0 || p0 != n0 { break false }
+        } else {
+            true
+        }
+        if match_all && (k >= 2 || (k == 1 && n_words[0].len() >= 5)) {
+            best_k = k
+            break
+        }
+        k -= 1
+    }
+    if best_k == 0 { return next_trim.clone() }
+    let out = ""
+    for i in best_k..n_words.len() {
+        if out.len() > 0 { out.push(" ") }
+        out.push(n_words[i])
+    }
+    out
+}

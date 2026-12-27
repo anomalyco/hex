@@ -1,0 +1,344 @@
+/// CLI subcommand implementations (`--transcribe-wav`, `--history`, `--setting`, help & stdio helpers).
+namespace hex
+
+priv fn println(s: str) needs { std.sys.Stdio } {
+    let line = "${s}\n"
+    {
+        let b = std.bytes.of_str(line)
+        let ok: bool = try {
+            std.sys.Stdio.write_out(b.view_of())?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        if !ok { std.sys.Stdio.eprintln("blood-hex: stdout write failed") }
+    }
+}
+
+priv fn eprintln(s: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(s)
+}
+
+
+priv fn read_wav_16k(path: str) -> Result<(Vec<f32>, u32, u16), str> needs { std.sys.Fs } {
+    let raw = try {
+        std.sys.Fs.read(path)?
+    } catch {
+        std.sys.IoError { .. } => return .Err("failed to read WAV file: ${path}")
+    }
+    match wav_parse(raw.view_of()) {
+        .Err(_) => .Err("invalid or unsupported WAV format: ${path}")
+        .Ok(clip) => {
+            let sr = clip.sample_rate
+            let ch = clip.source_channels
+            let pcm = wav_to_16k(move clip)
+            .Ok((pcm, sr, ch))
+        }
+    }
+}
+
+@derive(Copy)
+priv struct TranscribeFlags {
+    use_stream: bool
+    use_gpu: bool
+}
+
+priv fn cmd_transcribe_wav(
+    wav_path: str,
+    model_path: str,
+    flags: TranscribeFlags,
+    explicit_db: Option<str>,
+    save_roundtrip: Option<str>,
+) -> u8 needs { std.sys.Fs, std.sys.Stdio, hex_host.AsrHost } {
+    let use_stream = flags.use_stream
+    let use_gpu = flags.use_gpu
+    let t_wav0 = host_now_ns()
+    let (pcm, orig_sr, orig_ch) = match read_wav_16k(wav_path) {
+        .Ok(v) => v
+        .Err(msg) => {
+            eprintln("error: ${msg}")
+            return 1u8
+        }
+    }
+    let wav_us = (host_now_ns() - t_wav0) / 1000
+    let dur_ms = (pcm.len() * 1000) / 16_000
+
+    if save_roundtrip is .Some(out_wav) {
+        let enc = wav_encode_pcm16(pcm.view_of(), 16_000u32)
+        let wrote: bool = try {
+            std.sys.Fs.write(out_wav, enc)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        if !wrote { eprintln("warning: failed to write roundtrip WAV ${out_wav}") }
+    }
+
+    let t_dsp0 = host_now_ns()
+    let db_val: f32 = hex_dsp.level_db(pcm.view_of())
+    // Match MelFrontend::compute_into(MelConfig::parakeet()) frame count in O(1);
+    // the ASR backend computes the actual spectrogram once via the mel hook.
+    let mel_cfg = hex_dsp.MelConfig.parakeet()
+    let mel_pad = (mel_cfg.n_fft / 2u32).to_u64()
+    let mel_hop = mel_cfg.hop_length.to_u64()
+    let mel_frames: u64 = if mel_hop > 0 && pcm.len() >= mel_pad + 1 {
+        pcm.len() / mel_hop + 1
+    } else {
+        0
+    }
+    let dsp_us = (host_now_ns() - t_dsp0) / 1000
+
+    if validate_gguf_model_file(model_path) is .Err(reason) {
+        eprintln("error: invalid model: ${reason}")
+        return 1u8
+    }
+    let t_load0 = host_now_ns()
+    let asr = host_asr_load(model_path, use_gpu, 0)
+    let load_ms = (host_now_ns() - t_load0) / 1_000_000
+    if asr == 0 {
+        eprintln("error: model load failed: ${host_asr_last_error()}")
+        return 1u8
+    }
+    defer { host_asr_free(asr) }
+    let backend_tag = asr_backend_tag(host_asr_get_caps(asr).backend)
+
+    if use_stream && !host_asr_supports_streaming(asr) {
+        eprintln("error: model does not support streaming mode; retry without --stream")
+        return 1u8
+    }
+
+    let t_asr0 = host_now_ns()
+    let raw_text_res: Result<str, str> = if use_stream {
+        match host_asr_stream_wav(asr, pcm.view_of(), 3200) {
+            .Ok(pair) => .Ok(pair.0)
+            .Err(e) => .Err(e)
+        }
+    } else {
+        host_asr_offline(asr, pcm.view_of())
+    }
+    let asr_ms = (host_now_ns() - t_asr0) / 1_000_000
+
+    let raw_text = match raw_text_res {
+        .Ok(t) => t
+        .Err(e) => {
+            eprintln("error: transcribe failed: ${e}")
+            return 1u8
+        }
+    }
+
+    let rules: Vec<Replacement> = []
+    if explicit_db is .Some(dp) {
+        try {
+            let db = history_open(dp)?
+            defer { bsqlite.Database.close(move db) }
+            rules = history_load_replacements(mut db)
+            let cont = ContinuationState.new()
+            let final_text = process_transcript(raw_text, rules.view_of(), cont, 0, "cli")
+            let _ = history_record(mut db, HistoryInsert { created_ms: host_epoch_ms(), raw_text: raw_text.clone(), final_text: final_text.clone(), app_bundle: "cli", model_name: path_basename(model_path), duration_ms: dur_ms.to_i64(), asr_ms: asr_ms.to_i64() })?
+            print_transcribe_summary(final_text, backend_tag, use_stream, orig_sr, orig_ch, dur_ms, db_val, mel_frames, wav_us, dsp_us, load_ms, asr_ms)
+            return 0u8
+        } catch {
+            err => {
+                eprintln("warning: failed to record transcript into ${dp}: ${bsqlite.error_text(err)}")
+            }
+        }
+    }
+
+    let cont = ContinuationState.new()
+    let final_text = process_transcript(raw_text, rules.view_of(), cont, 0, "cli")
+    print_transcribe_summary(final_text, backend_tag, use_stream, orig_sr, orig_ch, dur_ms, db_val, mel_frames, wav_us, dsp_us, load_ms, asr_ms)
+    0u8
+}
+
+priv fn asr_backend_tag(code: u64) -> str {
+    if code == 1 {
+        "metal"
+    } else if code == 2 {
+        "vulkan"
+    } else {
+        "cpu"
+    }
+}
+
+priv fn print_transcribe_summary(
+    final_text: str,
+    backend_tag: str,
+    use_stream: bool,
+    orig_sr: u32,
+    orig_ch: u16,
+    dur_ms: u64,
+    db_val: f32,
+    mel_frames: u64,
+    wav_us: u64,
+    dsp_us: u64,
+    load_ms: u64,
+    asr_ms: u64,
+) needs { std.sys.Stdio } {
+    let mode_tag = if use_stream { "stream" } else { "offline" }
+    println("transcript: ${final_text}")
+    println("meta: backend=${backend_tag} mode=${mode_tag} src=${orig_sr}Hz/${orig_ch}ch audio_ms=${dur_ms} peak_db=${db_val} mel_frames=${mel_frames} wav_us=${wav_us} dsp_us=${dsp_us} load_ms=${load_ms} asr_ms=${asr_ms}")
+}
+
+
+priv fn cmd_history(db_path: str, query: str, delete_id: Option<i64>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        let db = history_open(db_path)?
+        defer { bsqlite.Database.close(move db) }
+        if delete_id is .Some(id) {
+            if history_remove_audio(mut db, id, recordings_dir_for_db(db_path))? {
+                println("deleted #${id}")
+            } else {
+                eprintln("error: transcript #${id} not found")
+                return 1u8
+            }
+            return 0u8
+        }
+        let rows = history_search(mut db, query, 25)?
+        let st = history_stats(mut db)?
+        println("Blood Hex history: ${st.0} dictations, ${st.1} words (${db_path})")
+        for r in rows {
+            println("  #${r.id} [${r.app_bundle}] ${r.word_count}w ${r.duration_ms}ms->${r.asr_ms}ms | ${r.final_text}")
+        }
+        0u8
+    } catch {
+        err => {
+            eprintln("error: failed to access ${db_path}: ${bsqlite.error_text(err)}")
+            1u8
+        }
+    }
+}
+
+priv fn cmd_setting(db_path: str, key: str, value: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        let db = history_open(db_path)?
+        defer { bsqlite.Database.close(move db) }
+        match value {
+            .Some(v) => {
+                history_set_setting(mut db, key, v)?
+                println("${key}=${v}")
+            }
+            .None => match history_get_setting(mut db, key)? {
+                .Some(v) => println("${key}=${v}")
+                .None => println("${key}=(unset)")
+            }
+        }
+        0u8
+    } catch {
+        err => {
+            eprintln("error: failed to access settings in ${db_path}: ${bsqlite.error_text(err)}")
+            1u8
+        }
+    }
+}
+
+priv fn cmd_import_hex(db_path: str, home_dir: str, from_dir: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let base = match from_dir {
+        .Some(d) => d
+        .None => shared_hex_data_dir(home_dir)
+    }
+    if base.len() == 0 {
+        let msg = if std.os.windows() {
+            "error: home directory (USERPROFILE/HOME) is unset and no --import-hex directory was given"
+        } else {
+            "error: HOME is unset and no --import-hex directory was given"
+        }
+        eprintln(msg)
+        return 1u8
+    }
+    try {
+        let db = history_open(db_path)?
+        defer { bsqlite.Database.close(move db) }
+        let rep_added: u64 = 0
+        let rules_added: u64 = 0
+        let saw_routing = false
+        let saw_any = false
+        let failed = false
+        let settings_path = "${base}/settings.json"
+        match read_settings_json_bounded(settings_path) {
+            .Ok(.None) => ()
+            .Err(e) => {
+                saw_any = true
+                eprintln("error: ${e}")
+                failed = true
+            }
+            .Ok(.Some(raw_s)) => {
+                saw_any = true
+                let prev = parse_hex_settings_json(raw_s)
+                let applied = apply_hex_import_preview(prev, mut db)?
+                rep_added = applied.replacements_added
+                if prev.routing.present && db_path.len() > 0 && db_path != ":memory:" {
+                    saw_routing = true
+                    match import_hex_routing_for_db(mut db, path_dirname(db_path), prev.routing, home_dir)? {
+                        .Ok(n) => { rules_added = n }
+                        .Err(e) => {
+                            eprintln("error: ${e}")
+                            failed = true
+                        }
+                    }
+                }
+            }
+        }
+        let hist_path = "${base}/history.json"
+        let h_missing: bool = try {
+            let _ = std.sys.Fs.stat(hist_path)?
+            false
+        } catch { std.sys.IoError { kind, .. } => kind is .NotFound }
+        if !h_missing {
+            saw_any = true
+            match import_hex_history_from_path(hist_path, mut db, false) {
+                .Ok(st) => {
+                    let rnote = if saw_routing { ", ${rules_added} routing rules" } else { "" }
+                    println("imported: ${rep_added} replacements${rnote}, ${st.imported} transcripts (skipped ${st.skipped_duplicate} duplicates, ${st.skipped_cancelled} cancelled, ${st.skipped_empty} empty)")
+                }
+                .Err(e) => {
+                    eprintln("error: ${e}")
+                    failed = true
+                }
+            }
+        } else if saw_any {
+            if !failed {
+                let rnote = if saw_routing { ", ${rules_added} routing rules" } else { "" }
+                println("imported: ${rep_added} replacements${rnote} (no history.json found)")
+            }
+        } else {
+            eprintln("error: neither settings.json nor history.json found in ${base}")
+            return 1u8
+        }
+        if failed { 1u8 } else { 0u8 }
+    } catch {
+        err => {
+            eprintln("error: failed to access ${db_path}: ${bsqlite.error_text(err)}")
+            1u8
+        }
+    }
+}
+
+priv fn print_help(version: str) needs { std.sys.Stdio } {
+    println("Blood Hex ${version} — native voice dictation in Blood")
+    println("")
+    println("Usage:")
+    let live_desc = if std.os.macos() { "Run live menu-bar app + Liquid Glass HUD" } else { "Run live system-tray app + floating HUD" }
+    let preset_desc = if std.os.windows() {
+        "      PRESET: option-auto | option | right-option | both-options | cmd-shift | fn (optional -tap/-auto/-2x; default: Left Alt)"
+    } else {
+        "      PRESET: option-auto (default) | option | right-option | both-options | cmd-shift | fn (optional -tap/-auto/-2x)"
+    }
+    let render_desc = if std.os.windows() { "Offscreen D3D12 render (0 windows)" } else if std.os.linux() { "Offscreen wgpu render (0 windows)" } else { "Offscreen Display-P3 Metal render (0 windows)" }
+    let daemon_desc = if std.os.windows() { "Zero-CUA loopback control daemon" } else { "Zero-CUA Unix socket daemon" }
+    println("  blood-hex [--hotkey PRESET] [--db P] [--socket S]    ${live_desc}")
+    println(preset_desc)
+    println("  blood-hex --voice-pcm MODE [--cpu]                  s16le 16 kHz mono stdin → NDJSON (standby, board, dictation, opencode or tagged focus)")
+    println("  blood-hex --transcribe-wav FILE [--stream] [--cpu]   Transcribe WAV via Parakeet + DSP stats")
+    println("  blood-hex --headless-render PNG [options]            ${render_desc}")
+    println("      --showcase | --scope-options | --settings-view | --oscilloscope-view | --vocabulary-view | --history-view")
+    println("      --demo model,mic,banner,recording,custom,confirm,empty,loading,meeting-capsule-STATE | --pointer X,Y | --scope STYLE | --mode M --level L --text STR")
+    println("  blood-hex --headless-record DIR --scene NAME         Deterministic offscreen PNG sequence (--frames N --fps 60)")
+    println("  blood-hex --headless-daemon --socket PATH            ${daemon_desc}")
+    println("  blood-hex --meetings <list|show|search|transcribe-tracks|import|speaker|rename|delete|prompt> [options]")
+    println("  blood-hex mcp [--meetings-dir PATH] [--db P]         Run meetings MCP server over stdio")
+    println("  blood-hex --commands <status|list|test|init|approve> [--dir DIR]  hex.config.ts scripting & transforms")
+    println("  blood-hex --history [QUERY] [--delete ID] [--db P]   Query/delete SQLite FTS5 dictation history")
+    println("  blood-hex --import-hex [DIR] [--db P]                Read-only import of Hex vocabulary & history.json")
+    println("  blood-hex --setting KEY [VALUE] [--db P]             Read or write a persisted setting")
+    println("      Keys: hotkey, scope (hex-pearl|hex-ember|ghost-matrix|silk-braid|horizon-line), anchor, streaming,")
+    println("            haptics (true|false), replacements (\"find=>replace;~sub=>rep\")")
+    println("  blood-hex --verbose | --version | --help")
+}

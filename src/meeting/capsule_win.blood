@@ -1,0 +1,571 @@
+/// `pkg/ui` window lifecycle, Wayland layer-shell placement, X11/macOS/Windows positioning and
+/// drag-to-corner, shaped text metrics, and `--demo` presets for the pure-Blood Meeting Capsule.
+/// Zero `hex_host` calls.
+namespace hex
+
+/// Pure gate: always enabled on Linux; opt-in via `BLOOD_HEX_BLOOD_CAPSULE=1` on macOS/Windows.
+@budget(max_heap_allocs: 0)
+priv fn blood_capsule_enabled_for(is_linux: bool, env_val: str) -> bool {
+    if is_linux { return true }
+    let t = env_val.trim()
+    !t.is_empty() && t != "0" && t != "false"
+}
+
+/// Offscreen `--headless-render --demo meeting-capsule-*` inspection presets.
+@derive(Copy, Eq, Show)
+priv enum MeetingCapsuleShot {
+    Offer
+    OfferRules
+    Rec
+    RecExpanded
+    Paused
+    PausedCompact
+    Ended
+    Reminder
+    Saved
+    AutoRec
+}
+
+pub fn MeetingCapsuleShot.parse(tok: str) -> Option<MeetingCapsuleShot> {
+    match tok {
+        "meeting-capsule-offer" => .Some(.Offer)
+        "meeting-capsule-offer-rules" => .Some(.OfferRules)
+        "meeting-capsule-rec" => .Some(.Rec)
+        "meeting-capsule-rec-expanded" => .Some(.RecExpanded)
+        "meeting-capsule-paused" => .Some(.Paused)
+        "meeting-capsule-paused-compact" => .Some(.PausedCompact)
+        "meeting-capsule-ended" => .Some(.Ended)
+        "meeting-capsule-reminder" => .Some(.Reminder)
+        "meeting-capsule-saved" => .Some(.Saved)
+        "meeting-capsule-auto" => .Some(.AutoRec)
+        _ => .None
+    }
+}
+
+priv fn mcap_seed_demo_wave(mut st: MeetingCapsuleState, fw: f32) {
+    let sc = mcap_new_wave_scope()
+    let cfw = hex_dsp.f32_clamp(fw, 40.0, 176.0)
+    sc.tuning.recording_width_pt = cfw
+    sc.width_pt = cfw
+    let dt: f32 = 1.0 / 120.0
+    for i in 0..160u64 {
+        let lvl = hex_dsp.f32_clamp(0.28 + 0.62 * demo_voice_level(i.to_f32() * dt + 0.35), 0.0, 1.0)
+        let _ = sc.step(dt, .Listening, lvl)
+    }
+    st.wave = .Some(move sc)
+    st.wave_presence = 1.0
+    st.wave_presence_target = 1.0
+    st.wave_presence_vel = 0.0
+}
+
+/// Builds a deterministic, settled `MeetingCapsuleState` for offscreen inspection renders.
+priv fn mcap_seed_demo(shot: MeetingCapsuleShot, prefer_dark: bool) -> MeetingCapsuleState {
+    let st = MeetingCapsuleState { prefer_dark }
+    let t0: u64 = 1_000_000_000
+    match shot {
+        .Offer => {
+            st.apply_update(MCAP_KIND_OFFER, .TopRight, CAP_FLAG_OFFER_ON_WEB | CAP_FLAG_OFFER_CAN_ALWAYS, 0, 0, 0.0, "Record Design sync?", "Google Meet", "meet.google.com", prefer_dark, t0)
+        }
+        .OfferRules => {
+            st.apply_update(MCAP_KIND_OFFER, .TopRight, CAP_FLAG_OFFER_ON_WEB | CAP_FLAG_OFFER_CAN_ALWAYS, 0, 0, 0.0, "Record Design sync?", "Google Meet", "meet.google.com", prefer_dark, t0)
+            st.expanded = true
+        }
+        .Rec => {
+            st.apply_update(MCAP_KIND_RECORDING, .TopRight, CAPSULE_FLAG_SHOW_SWITCHES, 267, 0, 0.42, "Design sync", "", "", prefer_dark, t0)
+            st.snap_to_target()
+            mcap_seed_demo_wave(mut st, mcap_field_width_for(MCAP_KIND_RECORDING, st.target_w, 267, 0.0))
+        }
+        .RecExpanded => {
+            st.apply_update(MCAP_KIND_RECORDING, .TopRight, CAPSULE_FLAG_SHOW_SWITCHES, 267, 0, 0.42, "Design sync", "", "", prefer_dark, t0)
+            st.expanded = true
+            st.snap_to_target()
+            mcap_seed_demo_wave(mut st, mcap_field_width_for(MCAP_KIND_RECORDING, st.target_w, 267, 0.0))
+        }
+        .Paused => {
+            st.apply_update(MCAP_KIND_RECORDING, .TopRight, CAPSULE_FLAG_SHOW_SWITCHES | CAPSULE_FLAG_PAUSED, 754, 0, 0.0, "Design sync", "", "", prefer_dark, t0)
+            st.expanded = true
+        }
+        .PausedCompact => {
+            st.apply_update(MCAP_KIND_RECORDING, .TopRight, CAPSULE_FLAG_SHOW_SWITCHES | CAPSULE_FLAG_PAUSED, 754, 0, 0.0, "Design sync", "", "", prefer_dark, t0)
+        }
+        .Ended => {
+            st.apply_update(MCAP_KIND_CALL_ENDED, .TopRight, 0, 1420, 30, 0.0, "Slack Huddle call ended", "", "", prefer_dark, t0)
+            st.countdown_rem = 21.0
+        }
+        .Reminder => {
+            st.apply_update(MCAP_KIND_REMINDER, .TopRight, 0, 0, 0, 0.0, "Weekly architecture review", "Starts in 3m", "https://meet.google.com/abc-defg-hij", prefer_dark, t0)
+        }
+        .Saved => {
+            st.apply_update(MCAP_KIND_SAVED, .TopRight, 0, 1842, 0, 0.0, "Design sync", "", "", prefer_dark, t0)
+            st.stay_past = 0.28
+        }
+        .AutoRec => {
+            st.apply_update(MCAP_KIND_AUTO_REC, .TopRight, 0, 0, 0, 0.0, "Zoom", "Zoom call — Always record", "", prefer_dark, t0)
+        }
+    }
+    st.snap_to_target()
+    st
+}
+
+// --- Shaped text metrics (CoreText / HarfBuzz / DirectWrite) ------------------------------------
+
+priv fn mcap_measure(handle: u64, s: str, size: f32, face: u8) -> f32 needs { ui.WindowHost } {
+    if handle == 0 || s.is_empty() { return 0.0 }
+    let empty_b = std.bytes.of_str("")
+    let sb = std.bytes.of_str(s)
+    ui.WindowHost.measure_text(handle, sb.view_of(), size, face.to_u64(), empty_b.view_of())
+}
+
+priv fn mcap_fit_line(handle: u64, raw: str, max_w: f32, size: f32, face: u8) -> str needs { ui.WindowHost } {
+    let flat = flatten_single_line(raw)
+    if flat.is_empty() || handle == 0 || max_w <= 12.0 { return flat }
+    if mcap_measure(handle, flat, size, face) <= max_w { return flat }
+    let lo: u64 = 0
+    let hi: u64 = flat.len()
+    while lo + 1 < hi {
+        let mid = lo + (hi - lo) / 2
+        let cand = truncate_utf8_ellipsis(flat, mid)
+        if mcap_measure(handle, cand, size, face) <= max_w { lo = mid } else { hi = mid }
+    }
+    truncate_utf8_ellipsis(flat, lo)
+}
+
+/// Refreshes cached shaped text widths on `st` so buttons and banners fit any platform font.
+priv fn sync_capsule_text_metrics(mut st: MeetingCapsuleState, handle: u64) needs { ui.WindowHost } {
+    if handle == 0 { return }
+    if st.metrics.btn_record_w <= 0.0 {
+        st.metrics.btn_record_w = mcap_measure(handle, "Record", DS_FONT_CONTROL, ui.FACE_MEDIUM)
+        st.metrics.btn_not_now_w = mcap_measure(handle, "Not now", DS_FONT_CONTROL, ui.FACE_MEDIUM)
+        st.metrics.btn_cancel_w = mcap_measure(handle, "Cancel", DS_FONT_CONTROL, ui.FACE_MEDIUM)
+        st.metrics.btn_never_w = mcap_measure(handle, "Don't offer", DS_FONT_CONTROL, ui.FACE_MEDIUM)
+        st.metrics.btn_always_w = mcap_measure(handle, "Always record", DS_FONT_CONTROL, ui.FACE_MEDIUM)
+        st.metrics.btn_stop_w = mcap_measure(handle, "Stop", DS_FONT_CONTROL, ui.FACE_MEDIUM)
+        st.metrics.btn_stop_now_w = mcap_measure(handle, "Stop now", DS_FONT_CONTROL, ui.FACE_MEDIUM)
+        st.metrics.btn_stop_tx_w = mcap_measure(handle, "Stop & transcribe", DS_FONT_CONTROL, ui.FACE_MEDIUM)
+        st.metrics.btn_keep_w = mcap_measure(handle, "Keep recording", DS_FONT_CONTROL, ui.FACE_MEDIUM)
+        st.metrics.btn_join_w = mcap_measure(handle, "Join", DS_FONT_CONTROL, ui.FACE_MEDIUM)
+        st.metrics.btn_rec_banner_w = st.metrics.btn_record_w
+        st.metrics.rules_hint_w = mcap_measure(handle, "Change anytime in Settings", DS_FONT_MICRO, ui.FACE_REGULAR)
+        let est = approx_text_w("Keep recording", DS_FONT_CONTROL)
+        if est > 1.0 && st.metrics.btn_keep_w > 1.0 {
+            st.metrics.scale_hint = hex_dsp.f32_clamp(st.metrics.btn_keep_w / est, 0.95, 1.40)
+        }
+    }
+    if st.kind == MCAP_KIND_RECORDING {
+        let sample = mcap_elapsed_string(st.elapsed_sec)
+        st.metrics.timer_w = mcap_measure(handle, sample, DS_FONT_CONTROL, ui.FACE_TABULAR_MONO)
+    } else if st.kind == MCAP_KIND_OFFER {
+        st.metrics.title_w = mcap_measure(handle, st.title, DS_FONT_BODY, ui.FACE_MEDIUM)
+        st.metrics.subtitle_w = mcap_measure(handle, st.subtitle, DS_FONT_BODY, ui.FACE_MEDIUM)
+        st.fit_title = mcap_fit_line(handle, st.title, 280.0, DS_FONT_BODY, ui.FACE_MEDIUM)
+    } else if st.kind == MCAP_KIND_SAVED {
+        let raw_t = if !st.title.is_empty() { st.title.clone() } else { "Meeting" }
+        let max_tw = (MCAP_PANEL_W - 2.0 * MCAP_PAD - MCAP_CLOSE_BOX - MCAP_ROW_GAP) - 2.0 * MCAP_ROW_PX - 18.0
+        st.fit_title = mcap_fit_line(handle, raw_t, max_tw, DS_FONT_BODY, ui.FACE_MEDIUM)
+        st.metrics.title_w = mcap_measure(handle, st.fit_title, DS_FONT_BODY, ui.FACE_MEDIUM)
+    }
+    let old_w = st.target_w
+    let old_h = st.target_h
+    st.recompute_target()
+    st.metrics_dirty = false
+    if std.f32.abs(st.target_w - old_w) > 0.25 || std.f32.abs(st.target_h - old_h) > 0.25 {
+        if st.stage.initialized && st.stage.presence.x <= 0.02 {
+            let fw = mcap_field_width_for(st.kind, st.target_w, st.elapsed_sec, st.metrics.timer_w)
+            st.stage.w = mcap_track_at(st.target_w)
+            st.stage.h = mcap_track_at(st.target_h)
+            st.stage.field_w = mcap_track_at(fw)
+        } else {
+            st.stage_moving = true
+        }
+        st.dirty = true
+    }
+}
+
+// --- `ui.Window` controller ---------------------------------------------------------------------
+
+pub struct MeetingCapsuleWin {
+    priv st: MeetingCapsuleState = MeetingCapsuleState {}
+    priv win: ui.Window = ui.Window.headless(ui.tokens.Theme.Dark)
+    priv tb: Vec<u8> = []
+    /// When `true` (default in unit tests), never calls `ui.Window.open` / `open_layer`.
+    priv in_memory: bool = true
+    priv open: bool = false
+    priv visible: bool = false
+    priv layer_shell: bool = false
+    priv open_failed: bool = false
+    priv win_w: u32 = 0
+    priv win_h: u32 = 0
+    priv win_corner: CapsuleCorner = CapsuleCorner.TopRight
+    priv win_dark: bool = true
+    priv has_origin: bool = false
+    priv origin_x: f32 = 0.0
+    priv origin_y: f32 = 0.0
+    priv top_left_origin: bool = true
+    priv last_glide_ns: u64 = 0
+    priv last_cursor: ui.PointerCursor = ui.PointerCursor.Default
+}
+
+priv fn mcap_open_surface(w: u32, h: u32, corner: CapsuleCorner, dark: bool) -> (ui.Window, bool) needs { ui.WindowHost, ui.WaylandHost } {
+    let theme = if dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
+    let mode = ui.SurfaceMode.OverlayHud { start_hidden: true, ignores_mouse: false }
+    let (sh, is_layer) = if std.os.linux() {
+        let w0 = ui.Window.open_layer(w.to_f32(), h.to_f32(), "Blood Hex Meeting", theme, mode, mcap_wayland_options(corner))
+        let ls = w0.is_open() && w0.uses_layer_shell()
+        (move w0, ls)
+    } else {
+        (ui.Window.open(w.to_f32(), h.to_f32(), "Blood Hex Meeting", theme, mode), false)
+    }
+    if sh.is_open() {
+        sh.core.sidebar_w = 0.0
+        let _ = sh.set_window_level(.Floating)
+        let _ = sh.set_screen_share_private(true)
+    }
+    (move sh, is_layer)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mcap_dim_u32(v: f32, max_v: f32) -> u32 {
+    let c = hex_dsp.f32_clamp(std.f32.ceil(v), 10.0, hex_dsp.f32_max(10.0, max_v))
+    c.to_u32()
+}
+
+priv fn mcap_active_display(cw: MeetingCapsuleWin) -> Option<ui.DisplayMetrics> needs { ui.WindowHost } {
+    if cw.visible {
+        if cw.win.window_display() is .Some(dm) { return .Some(dm) }
+    }
+    cw.win.display_at_pointer()
+}
+
+priv fn mcap_place_at_corner(mut cw: MeetingCapsuleWin) needs { ui.WindowHost } {
+    if cw.layer_shell || !cw.win.has_cap(ui.CAP_PANEL_ORIGIN) { return }
+    let .Some(dm) = mcap_active_display(cw) else { return }
+    let f = std.simd.f32x4.to_array(dm.frame)
+    let hd = ui_display_to_hex(dm, f[1] + f[3])
+    let vis = ui.Rect.new(hd.vis_x, hd.vis_y, hd.vis_w, hd.vis_h)
+    let (ox, oy) = mcap_corner_origin(cw.st.corner, cw.win_w.to_f32(), cw.win_h.to_f32(), vis)
+    let py = hex_origin_to_panel_y(dm, hd, oy, cw.win_h.to_f32())
+    cw.top_left_origin = dm.top_left_origin()
+    if !cw.has_origin || std.f32.abs(ox - cw.origin_x) > 0.5 || std.f32.abs(py - cw.origin_y) > 0.5 {
+        if cw.win.set_panel_origin(ox, py) {
+            cw.origin_x = ox
+            cw.origin_y = py
+            cw.has_origin = true
+        }
+    }
+}
+
+priv fn mcap_reopen_surface(mut cw: MeetingCapsuleWin, w: u32, h: u32, dark: bool) -> bool needs { ui.WindowHost, ui.WaylandHost } {
+    if cw.open {
+        cw.win.close()
+        cw.open = false
+        cw.visible = false
+        cw.has_origin = false
+    }
+    let (sh, is_layer) = mcap_open_surface(w, h, cw.st.corner, dark)
+    if !sh.is_open() {
+        cw.win = move sh
+        cw.open_failed = true
+        return false
+    }
+    cw.win = move sh
+    cw.open = true
+    cw.layer_shell = is_layer
+    cw.open_failed = false
+    cw.win_w = w
+    cw.win_h = h
+    cw.win_corner = cw.st.corner
+    cw.win_dark = dark
+    cw.last_cursor = .Default
+    cw.st.dirty = true
+    true
+}
+
+pub fn MeetingCapsuleWin.sync_window(mut cw: MeetingCapsuleWin, allow_shrink: bool) needs { ui.WindowHost, ui.WaylandHost } {
+    if cw.in_memory { return }
+    if cw.st.kind == MCAP_KIND_HIDDEN {
+        if cw.open && cw.visible {
+            cw.win.set_visible(false)
+            cw.visible = false
+        }
+        cw.open_failed = false
+        return
+    }
+    if cw.st.dragging || cw.st.throw_st.gliding { return }
+    let dark = cw.st.resolved_dark()
+    let max_w: f32 = if cw.open {
+        match mcap_active_display(cw) {
+            .Some(dm) => {
+                let vr = dm.visible_rect()
+                if vr.w > 184.0 { vr.w - 24.0 } else { 1600.0 }
+            }
+            .None => 1600.0
+        }
+    } else { 1600.0 }
+    if !cw.open {
+        if cw.open_failed { return }
+        let iw = mcap_dim_u32(cw.st.target_w, max_w)
+        let ih = mcap_dim_u32(cw.st.target_h, 1200.0)
+        if !mcap_reopen_surface(mut cw, iw, ih, dark) { return }
+        if cw.st.metrics_dirty { sync_capsule_text_metrics(mut cw.st, cw.win.host_handle()) }
+    }
+    let tw = mcap_dim_u32(cw.st.target_w, max_w)
+    let th = mcap_dim_u32(cw.st.target_h, 1200.0)
+    let aw = mcap_dim_u32(cw.st.anim_w(), max_w)
+    let ah = mcap_dim_u32(cw.st.anim_h(), 1200.0)
+    let need_w = if allow_shrink || !cw.visible { tw } else { std.num.max<u32>(cw.win_w, std.num.max<u32>(tw, aw)) }
+    let need_h = if allow_shrink || !cw.visible { th } else { std.num.max<u32>(cw.win_h, std.num.max<u32>(th, ah)) }
+    if cw.layer_shell {
+        // Upstream win2 `blood_ui_set_logical_size` does not call `zwlr_layer_surface_v1_set_size`,
+        // so reopen cleanly when the target size class or anchored corner changes.
+        let lw = if allow_shrink || !cw.visible { tw } else { std.num.max<u32>(cw.win_w, tw) }
+        let lh = if allow_shrink || !cw.visible { th } else { std.num.max<u32>(cw.win_h, th) }
+        if lw != cw.win_w || lh != cw.win_h || cw.st.corner != cw.win_corner {
+            if !mcap_reopen_surface(mut cw, lw, lh, dark) { return }
+        }
+    } else {
+        if need_w != cw.win_w || need_h != cw.win_h {
+            cw.win.set_logical_size(need_w, need_h)
+            cw.win_w = need_w
+            cw.win_h = need_h
+            cw.has_origin = false
+            cw.st.dirty = true
+        }
+        if cw.st.corner != cw.win_corner || !cw.has_origin {
+            mcap_place_at_corner(mut cw)
+            cw.win_corner = cw.st.corner
+        }
+    }
+    if dark != cw.win_dark {
+        let _ = cw.win.set_theme(if dark { .Dark } else { .Light })
+        cw.win_dark = dark
+        cw.st.dirty = true
+    }
+    // Map before flushing: on Wayland `pkg/ui/linux` skips presenting to hidden surfaces.
+    if !cw.visible {
+        cw.win.set_visible(true)
+        cw.visible = true
+        cw.st.dirty = true
+    }
+}
+
+priv fn mcap_finish_drag(mut cw: MeetingCapsuleWin, now_ns: u64) needs { ui.WindowHost } {
+    if cw.layer_shell || !cw.win.has_cap(ui.CAP_PANEL_ORIGIN) { return }
+    let .Some(dm) = cw.win.display_at_pointer() else {
+        mcap_place_at_corner(mut cw)
+        return
+    }
+    let f = std.simd.f32x4.to_array(dm.frame)
+    let hd = ui_display_to_hex(dm, f[1] + f[3])
+    let vis = ui.Rect.new(hd.vis_x, hd.vis_y, hd.vis_w, hd.vis_h)
+    let ww = cw.win_w.to_f32()
+    let wh = cw.win_h.to_f32()
+    let (vx, vy) = cw.st.throw_st.velocity()
+    let cur_y_down = if dm.top_left_origin() { cw.origin_y } else { (f[1] + f[3]) - (cw.origin_y + wh) + hd.frame_y }
+    let vy_down = if dm.top_left_origin() { vy } else { 0.0 - vy }
+    let pred_x = cw.origin_x + ww * 0.5 + vx * MCAP_DECEL_K
+    let pred_y = cur_y_down + wh * 0.5 + vy_down * MCAP_DECEL_K
+    let best = mcap_nearest_corner(pred_x, pred_y, ww, wh, vis)
+    let (tx, ty_down) = mcap_corner_origin(best, ww, wh, vis)
+    let ty = hex_origin_to_panel_y(dm, hd, ty_down, wh)
+    if cw.st.reduced_motion {
+        let changed = best != cw.st.corner
+        cw.st.corner = best
+        cw.win_corner = best
+        if cw.win.set_panel_origin(tx, ty) {
+            cw.origin_x = tx
+            cw.origin_y = ty
+        }
+        if changed {
+            cw.st.dirty = true
+            cw.st.push_action(MCAP_TAG_CORNER_BASE + best.code())
+        }
+    } else {
+        cw.st.throw_st.start_glide(cw.origin_x, cw.origin_y, vx, vy, tx, ty, best)
+        cw.last_glide_ns = now_ns
+        cw.st.arm_wake(now_ns)
+    }
+}
+
+pub fn MeetingCapsuleWin.poll_events(mut cw: MeetingCapsuleWin, now_ns: u64) needs { ui.WindowHost } {
+    if cw.in_memory || !cw.open || !cw.visible { return }
+    let bw = cw.win_w.to_f32()
+    let bh = cw.win_h.to_f32()
+    let can_drag = !cw.layer_shell && cw.win.has_cap(ui.CAP_PANEL_ORIGIN)
+    provide { Arena } {
+        let evs: [ui.engine.HostEvent] = std.slice.new<ui.engine.HostEvent>(32, zero_host_event())
+        let n = cw.win.poll(0, mut evs)
+        for i in 0..n {
+            let ev = evs[i]
+            let x = ev.a.to_f32() / 16.0
+            let y = ev.b.to_f32() / 16.0
+            if ev.kind == ui.engine.EV_MOVE {
+                if cw.st.dragging && can_drag {
+                    let dx = x - cw.st.down_x
+                    let dy = y - cw.st.down_y
+                    if !cw.st.drag_moved && (std.f32.abs(dx) + std.f32.abs(dy)) > 3.0 {
+                        cw.st.drag_moved = true
+                    }
+                    if cw.st.drag_moved {
+                        let nx = std.f32.round(cw.origin_x + dx)
+                        let ny = std.f32.round(cw.origin_y + (if cw.top_left_origin { dy } else { 0.0 - dy }))
+                        if cw.win.set_panel_origin(nx, ny) {
+                            cw.origin_x = nx
+                            cw.origin_y = ny
+                            cw.has_origin = true
+                            cw.st.throw_st.sample(now_ns, nx, ny)
+                        }
+                    }
+                } else {
+                    cw.st.on_pointer_move(x, y, bw, bh, false, now_ns)
+                }
+            } else if ev.kind == ui.engine.EV_DOWN {
+                let began = cw.st.on_pointer_down(x, y, bw, bh, false)
+                if began && can_drag {
+                    if cw.win.panel_origin() is .Some((ox, oy)) {
+                        cw.origin_x = ox
+                        cw.origin_y = oy
+                        cw.has_origin = true
+                    }
+                    cw.st.throw_st.press(now_ns, cw.origin_x, cw.origin_y)
+                }
+            } else if ev.kind == ui.engine.EV_UP {
+                if cw.st.on_pointer_up(x, y, bw, bh, false, now_ns) {
+                    mcap_finish_drag(mut cw, now_ns)
+                }
+            } else if ev.kind == ui.engine.EV_QUIT && (ev.mods & ui.QUIT_APP) == 0u32 {
+                if cw.st.kind != MCAP_KIND_RECORDING { cw.st.push_action(MCAP_TAG_DISMISS) }
+            }
+        }
+    }
+    let want_cur = if cw.st.hovered_tag != 0 && !cw.st.dragging { ui.PointerCursor.Pointer } else { ui.PointerCursor.Default }
+    if want_cur != cw.last_cursor {
+        let _ = cw.win.set_cursor(want_cur)
+        cw.last_cursor = want_cur
+    }
+}
+
+pub fn MeetingCapsuleWin.tick(mut cw: MeetingCapsuleWin, prefer_dark: bool, now_ns: u64) needs { ui.WindowHost, ui.WaylandHost } {
+    cw.poll_events(now_ns)
+    if prefer_dark != cw.st.prefer_dark {
+        cw.st.prefer_dark = prefer_dark
+        cw.st.dirty = true
+    }
+    if cw.st.kind == MCAP_KIND_HIDDEN {
+        if cw.visible { cw.sync_window(true) }
+        cw.open_failed = false
+        return
+    }
+    if cw.open && cw.st.metrics_dirty {
+        sync_capsule_text_metrics(mut cw.st, cw.win.host_handle())
+    }
+    let hover_due = cw.st.hover_exit_deadline_ns > 0 && now_ns >= cw.st.hover_exit_deadline_ns
+    let anim_due = cw.st.anim_tier() > 0u8 && (cw.st.last_tick_ns == 0 || now_ns >= cw.st.next_wake_ns)
+    let settled = if hover_due || anim_due { cw.st.step(now_ns) } else { false }
+    if cw.st.throw_st.gliding {
+        let gdt = if cw.last_glide_ns > 0 && now_ns > cw.last_glide_ns {
+            hex_dsp.f32_clamp((now_ns - cw.last_glide_ns).to_f32() / 1_000_000_000.0, 1.0 / 240.0, 0.1)
+        } else { 1.0 / 120.0 }
+        cw.last_glide_ns = now_ns
+        let still = cw.st.throw_st.step_glide(gdt)
+        let gx = std.f32.round(cw.st.throw_st.x)
+        let gy = std.f32.round(cw.st.throw_st.y)
+        if !cw.in_memory && cw.open && cw.win.set_panel_origin(gx, gy) {
+            cw.origin_x = gx
+            cw.origin_y = gy
+            cw.has_origin = true
+        }
+        if !still {
+            let nc = cw.st.throw_st.target_corner
+            let changed = nc != cw.st.corner
+            cw.st.corner = nc
+            cw.win_corner = nc
+            if changed {
+                cw.st.dirty = true
+                cw.st.push_action(MCAP_TAG_CORNER_BASE + nc.code())
+            }
+            cw.st.arm_wake(now_ns)
+            cw.sync_window(!cw.st.stage_moving)
+        }
+    } else {
+        cw.sync_window(settled)
+    }
+    if cw.in_memory || !cw.open || !cw.visible || cw.st.kind == MCAP_KIND_HIDDEN { return }
+    if cw.st.dirty {
+        build_meeting_capsule_frame(mut cw.win.core.fb, mut cw.tb, cw.st, cw.win_w.to_f32(), cw.win_h.to_f32(), false)
+        let active = cw.st.anim_tier() > 0u8
+        let _ = cw.win.flush(cw.tb.view_of(), ui.engine.FrameKind.Paint, active)
+        cw.st.dirty = false
+    }
+}
+
+pub fn MeetingCapsuleWin.close(mut cw: MeetingCapsuleWin) needs { ui.WindowHost } {
+    cw.st.cancel_drag()
+    cw.st.finish_exit()
+    if cw.open {
+        cw.win.close()
+        cw.open = false
+        cw.visible = false
+        cw.has_origin = false
+    }
+}
+
+// --- `LiveMeetingRuntime` integration helpers ---------------------------------------------------
+
+priv fn init_blood_meeting_capsule(mut rt: LiveMeetingRuntime, env_val: str) {
+    rt.use_blood_capsule = blood_capsule_enabled_for(std.os.linux(), env_val)
+    rt.capsule_allow_window = true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn meeting_capsule_next_deadline_ns(rt: LiveMeetingRuntime) -> u64 {
+    match rt.capsule {
+        .Some(cw) => cw.st.next_deadline_ns()
+        .None => 0
+    }
+}
+
+priv fn meeting_capsule_poll_tag(mut rt: LiveMeetingRuntime, now_ns: u64) -> u64 needs { ui.WindowHost } {
+    let opt = std.mem.replace(mut rt.capsule, .None)
+    let .Some(cw) = move opt else { return 0 }
+    cw.poll_events(now_ns)
+    let tag = cw.st.pop_action()
+    rt.capsule = .Some(move cw)
+    tag
+}
+
+priv fn meeting_capsule_push_update(
+    mut rt: LiveMeetingRuntime, kind: u64, corner: CapsuleCorner, flags: u64,
+    elapsed_sec: u64, countdown_sec: u64, level: f32, title: str, subtitle: str, url: str,
+    prefer_dark: bool, now_ns: u64,
+) -> bool needs { ui.WindowHost } {
+    if kind == MCAP_KIND_HIDDEN && rt.capsule is .None { return true }
+    let opt = std.mem.replace(mut rt.capsule, .None)
+    let cw = match move opt {
+        .Some(existing) => existing
+        .None => MeetingCapsuleWin { in_memory: !rt.capsule_allow_window }
+    }
+    cw.in_memory = !rt.capsule_allow_window
+    cw.st.apply_update(kind, corner, flags, elapsed_sec, countdown_sec, level, title, subtitle, url, prefer_dark, now_ns)
+    if kind == MCAP_KIND_HIDDEN { cw.open_failed = false }
+    if cw.open && cw.st.metrics_dirty { sync_capsule_text_metrics(mut cw.st, cw.win.host_handle()) }
+    let ok = cw.in_memory || kind == MCAP_KIND_HIDDEN || !cw.open_failed
+    rt.capsule = .Some(move cw)
+    ok
+}
+
+priv fn tick_blood_meeting_capsule(mut rt: LiveMeetingRuntime, prefer_dark: bool, now_ns: u64) needs { ui.WindowHost, ui.WaylandHost } {
+    if rt.capsule is .None { return }
+    let opt = std.mem.replace(mut rt.capsule, .None)
+    let .Some(cw) = move opt else { return }
+    // Keep in sync when `step_live_meeting_for_app` clears `capsule_kind_shown` on disable.
+    if rt.capsule_kind_shown == 0 && cw.st.kind != MCAP_KIND_HIDDEN && !cw.st.exiting {
+        cw.st.hide(cw.visible, now_ns)
+    }
+    cw.tick(prefer_dark, now_ns)
+    rt.capsule = .Some(move cw)
+}
+
+priv fn close_blood_meeting_capsule(mut rt: LiveMeetingRuntime) needs { ui.WindowHost } {
+    let opt = std.mem.replace(mut rt.capsule, .None)
+    if move opt is .Some(cw) { cw.close() }
+}

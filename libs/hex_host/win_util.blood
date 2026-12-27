@@ -1,0 +1,542 @@
+/// Shared pure-Blood Windows host state, `WinShim` / `Win32Api` bindings, UTF-16LE encoding,
+/// Windows path / safe-leaf helpers, and FNV-1a / hex / RNG utilities.
+///
+/// Only `WinShim` and `Win32Api` (and `@export` roots in sibling `win_*.blood` files) carry
+/// `@target(os: "windows")`, never plain `fn`, matching `linux_util.blood` and `mac_objc.blood`.
+/// Zero `std.Unsafe`, and zero `std` Win32 shard-conflict symbols.
+namespace hex_host
+
+priv const WIN_PATH_MAX: u64 = 4096
+priv const WIN_PRIVATE_FILE_MAX: u64 = 16 * 1024 * 1024
+
+// 64-bit sign-extended ((HKEY)(ULONG_PTR)((LONG)0x80000001)).
+priv const WIN_HKEY_CURRENT_USER: u64 = 0xFFFF_FFFF_8000_0001
+priv const WIN_ERROR_SUCCESS: i32 = 0
+priv const WIN_ERROR_FILE_NOT_FOUND: i32 = 2
+priv const WIN_ERROR_MORE_DATA: i32 = 234
+priv const WIN_RRF_RT_REG_SZ: u32 = 0x0000_0002
+priv const WIN_RRF_RT_REG_BINARY: u32 = 0x0000_0008
+priv const WIN_RRF_RT_REG_DWORD: u32 = 0x0000_0010
+priv const WIN_REG_SZ: u32 = 1
+priv const WIN_KEY_SET_VALUE: u32 = 0x0002
+priv const WIN_SW_SHOWNORMAL: i32 = 1
+
+/// Stateless, thread-safe bindings to the thin C11 leaf shims in `windows/runtime_win.c`,
+/// `windows/runtime_shell_win.c`, and `windows/paste_win.c` (all covered by `"hex_mac_*"`).
+@target(os: "windows")
+priv shareable extern service WinShim {
+    fn anchor_lock() = "hex_mac_win_anchor_lock"
+    fn anchor_unlock() = "hex_mac_win_anchor_unlock"
+    fn anchor_get() -> u64 = "hex_mac_win_anchor_get"
+    fn anchor_set(box_id: u64) = "hex_mac_win_anchor_set"
+
+    fn self_exe(mut out: [u8]) -> u64 = "hex_mac_win_self_exe"
+    fn exe_version(mut out: [u8]) -> u64 = "hex_mac_win_exe_version"
+    fn frontmost(mut id_out: [u8], mut name_out: [u8], mut title_out: [u8], mut meta_out: [i64]) -> u64 = "hex_mac_win_frontmost"
+    fn activate_app(id: [u8]) -> u64 = "hex_mac_win_activate_app"
+    fn trash_path(path: [u8]) -> u64 = "hex_mac_win_trash_path"
+    fn reveal_path(path: [u8]) -> u64 = "hex_mac_win_reveal_path"
+    fn chmod_private(path: [u8]) -> u64 = "hex_mac_win_chmod_private"
+    fn file_dialog(mode: u64, title: [u8], def_name: [u8], exts_csv: [u8], mut out: [u8]) -> u64 = "hex_mac_win_file_dialog"
+    fn relaunch(exe_path: [u8], args: [u8]) -> u64 = "hex_mac_win_relaunch"
+    fn lock_try(path: [u8]) -> u64 = "hex_mac_win_lock_try"
+    fn lock_release(handle: u64) = "hex_mac_win_lock_release"
+    fn replace_file(src: [u8], dst: [u8], set_aside_on_busy: u64) -> u64 = "hex_mac_win_replace_file"
+    fn is_reparse(path: [u8]) -> u64 = "hex_mac_win_is_reparse"
+    fn reduce_motion() -> u64 = "hex_mac_win_reduce_motion"
+
+    fn pb_is_secret() -> u64 = "hex_mac_win_pb_is_secret"
+    fn pb_read_text(mut out: [u8]) -> u64 = "hex_mac_win_pb_read_text"
+    fn pb_write_text(utf8: [u8], transient: u64, mut out_seq: [u64]) -> u64 = "hex_mac_win_pb_write_text"
+    fn pb_write_file(path: [u8]) -> u64 = "hex_mac_win_pb_write_file"
+    fn pb_snap_capture() -> u64 = "hex_mac_win_pb_snap_capture"
+    fn pb_snap_restore(handle: u64, expected_seq: u64) -> u64 = "hex_mac_win_pb_snap_restore"
+    fn pb_snap_drop(handle: u64) -> u64 = "hex_mac_win_pb_snap_drop"
+    fn send_chord(kind: u64, shift: u64) -> u64 = "hex_mac_win_send_chord"
+}
+
+/// Collision-free flat Win32 imports (`advapi32`, `shell32`, `user32`).
+/// None of these symbols are declared by Blood `std`, preventing LLVM shard-record conflicts.
+@target(os: "windows")
+priv shareable extern service Win32Api {
+    fn reg_get_value_w(
+        hkey: u64,
+        @ptr sub_key: [u16],
+        @ptr value: [u16],
+        flags: u32,
+        @ptr mut out_type: [u32],
+        @ptr mut data: [u8],
+        @ptr mut cb_data: [u32],
+    ) -> i32 = "RegGetValueW"
+    fn reg_create_key_ex_w(
+        hkey: u64,
+        @ptr sub_key: [u16],
+        reserved: u32,
+        @ptr cls: Option<[u16]>,
+        options: u32,
+        sam: u32,
+        @ptr sec: Option<[u8]>,
+        @ptr mut out_key: [u64],
+        @ptr mut out_disp: [u32],
+    ) -> i32 = "RegCreateKeyExW"
+    fn reg_set_value_ex_w(
+        hkey: u64,
+        @ptr value_name: [u16],
+        reserved: u32,
+        val_type: u32,
+        @ptr data: [u8],
+        cb_data: u32,
+    ) -> i32 = "RegSetValueExW"
+    fn reg_delete_value_w(hkey: u64, @ptr value_name: [u16]) -> i32 = "RegDeleteValueW"
+    fn reg_close_key(hkey: u64) -> i32 = "RegCloseKey"
+    fn shell_execute_w(
+        hwnd: u64,
+        @ptr op: [u16],
+        @ptr file: [u16],
+        @ptr params: Option<[u16]>,
+        @ptr dir: Option<[u16]>,
+        show_cmd: i32,
+    ) -> u64 = "ShellExecuteW"
+    fn get_clipboard_sequence_number() -> u32 = "GetClipboardSequenceNumber"
+}
+
+// ---- Process-lifetime state (anchored in a `std.hot` shared box) ----
+// Lock invariant: `WinShim.anchor_lock` is a strict leaf lock. Never perform file I/O,
+// clipboard calls, sleeps, or thread joins while holding `WinState`.
+
+priv struct WinWriteJob {
+    path: str
+    data: Vec<u8>
+}
+
+priv linear struct WinAsyncWriter {
+    tx: std.sync.Sink<WinWriteJob>
+    thread: std.sys.Thread<()>
+}
+
+priv linear struct WinState {
+    last_transient_seq: u64
+    last_paste_seq: u64
+    jsc_err: str
+    writer: Option<WinAsyncWriter>
+}
+
+priv fn win_state_new() -> WinState {
+    WinState {
+        last_transient_seq: 0,
+        last_paste_seq: 0,
+        jsc_err: "",
+        writer: .None,
+    }
+}
+
+priv fn win_state_discard(move st: WinState) {
+    let WinState { writer, .. } = move st
+    if move writer is .Some(w) {
+        let WinAsyncWriter { tx, thread } = move w
+        std.sync.Sink.close(tx)
+        std.sync.Sink.release(move tx)
+        std.sys.Thread.join(move thread)
+    }
+}
+
+/// Locks the Windows host state anchor and takes the singleton `WinState` (lazily initialized).
+/// Callers must pair every `.Some((id, st))` with `win_state_put(id, move st)`.
+priv fn win_state_take() -> Option<(u64, WinState)> needs { WinShim } {
+    WinShim.anchor_lock()
+    let box_id = WinShim.anchor_get()
+    if box_id == 0 {
+        match std.hot.try_box_new_shared<WinState>(win_state_new()) {
+            .Ok(new_id) => {
+                WinShim.anchor_set(new_id)
+                box_id = new_id
+            }
+            .Err(lost) => {
+                WinShim.anchor_unlock()
+                win_state_discard(move lost)
+                return .None
+            }
+        }
+    }
+    let .Some(st) = std.hot.try_box_take<WinState>(box_id) else {
+        WinShim.anchor_unlock()
+        return .None
+    }
+    .Some((box_id, move st))
+}
+
+priv fn win_state_put(box_id: u64, move st: WinState) needs { WinShim } {
+    std.hot.box_put<WinState>(box_id, move st)
+    WinShim.anchor_unlock()
+}
+
+// ---- Bounded UTF-8, UTF-16LE, ASCII, hex, and hash helpers ----
+
+priv fn win_decode_cstr(raw: [u8], max_len: u64) -> Option<str> {
+    if raw.is_empty() || raw.len() > max_len || has_nul_byte(raw) { return .None }
+    slice_to_str_exact(raw, raw.len())
+}
+
+priv fn win_cstr_buf_to_str(buf: [u8]) -> str {
+    let n: u64 = 0
+    while n < buf.len() && buf[n] != 0u8 {
+        n += 1
+    }
+    if n == 0 { return "" }
+    slice_to_str_exact(buf, n) ?? ""
+}
+
+priv fn win_write_utf8(s: str, mut out: [u8]) -> u64 {
+    if s.is_empty() || out.is_empty() { return 0 }
+    let n = if s.len() <= out.len() { s.len() } else { s.floor_char_boundary(out.len()) }
+    for i in 0..n {
+        out[i] = s.byte(i)
+    }
+    n
+}
+
+priv fn win_write_utf8_z(s: str, mut out: [u8]) -> u64 {
+    let n = s.len()
+    if n == 0 || n >= out.len() { return 0 }
+    for i in 0..n {
+        out[i] = s.byte(i)
+    }
+    out[n] = 0u8
+    n
+}
+
+/// Encodes a UTF-8 `str` as NUL-terminated UTF-16 code units, rejecting embedded NULs.
+priv fn win_utf8_to_utf16_z(s: str) -> Option<Vec<u16>> {
+    let out: Vec<u16> = Vec.with_capacity<u16>(s.len() + 1)
+    for cp in s.chars() {
+        if cp == 0u32 { return .None }
+        if cp <= 0xFFFFu32 {
+            out.push(cp.to_u16())
+        } else if cp <= 0x10_FFFFu32 {
+            let adj = cp - 0x1_0000u32
+            let hi = 0xD800u32 + (adj >> 10u32)
+            let lo = 0xDC00u32 + (adj & 0x3FFu32)
+            out.push(hi.to_u16())
+            out.push(lo.to_u16())
+        } else {
+            return .None
+        }
+    }
+    out.push(0u16)
+    .Some(out)
+}
+
+/// Packs UTF-16 code units into little-endian bytes (for `RegSetValueExW` `REG_SZ` payloads).
+priv fn win_utf16_to_le_bytes(units: [u16]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(units.len() * 2)
+    for u in units {
+        out.push((u & 0x00FFu16).to_u8())
+        out.push(((u >> 8u16) & 0x00FFu16).to_u8())
+    }
+    out
+}
+
+priv fn win_push_utf8_scalar(mut out: std.bytes.Bytes, cp: u32) {
+    if cp <= 0x7Fu32 {
+        out.push_byte(cp.to_u8())
+    } else if cp <= 0x7FFu32 {
+        out.push_byte((0xC0u32 | (cp >> 6u32)).to_u8())
+        out.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    } else if cp <= 0xFFFFu32 {
+        out.push_byte((0xE0u32 | (cp >> 12u32)).to_u8())
+        out.push_byte((0x80u32 | ((cp >> 6u32) & 0x3Fu32)).to_u8())
+        out.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    } else {
+        out.push_byte((0xF0u32 | (cp >> 18u32)).to_u8())
+        out.push_byte((0x80u32 | ((cp >> 12u32) & 0x3Fu32)).to_u8())
+        out.push_byte((0x80u32 | ((cp >> 6u32) & 0x3Fu32)).to_u8())
+        out.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    }
+}
+
+/// Decodes UTF-16 code units up to the first NUL unit, rejecting unpaired surrogates.
+priv fn win_utf16_z_to_str(units: [u16]) -> Option<str> {
+    let out = std.bytes.Bytes.with_capacity(units.len())
+    let i: u64 = 0
+    while i < units.len() {
+        let u = units[i].to_u32()
+        if u == 0u32 { break }
+        if u >= 0xD800u32 && u <= 0xDBFFu32 {
+            if i + 1 >= units.len() { return .None }
+            let lo = units[i + 1].to_u32()
+            if lo < 0xDC00u32 || lo > 0xDFFFu32 { return .None }
+            let cp = 0x1_0000u32 + ((u - 0xD800u32) << 10u32) + (lo - 0xDC00u32)
+            win_push_utf8_scalar(mut out, cp)
+            i += 2
+        } else if u >= 0xDC00u32 && u <= 0xDFFFu32 {
+            return .None
+        } else {
+            win_push_utf8_scalar(mut out, u)
+            i += 1
+        }
+    }
+    match try out.to_str() {
+        .Ok(s) => .Some(s)
+        .Err(_) => .None
+    }
+}
+
+priv fn win_eq_ascii_ci(a: str, b: str) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if ascii_lower_byte(a.byte(i)) != ascii_lower_byte(b.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn win_ends_with_ascii_ci(s: str, suffix_lower: str) -> bool {
+    let n = s.len()
+    let m = suffix_lower.len()
+    if n < m { return false }
+    matches_ascii_ci(s, n - m, n, suffix_lower)
+}
+
+@overflow(wrap)
+priv fn win_fnv1a(bytes: [u8]) -> u64 {
+    let h: u64 = 14_695_981_039_346_656_037
+    for b in bytes {
+        h = (h ^ b.to_u64()) * 1_099_511_628_211
+    }
+    h
+}
+
+@overflow(wrap)
+priv fn win_fnv1a_mix_u64(seed: u64, v: u64) -> u64 {
+    let h = seed
+    for i in 0..8u64 {
+        let b = (v >> (i * 8)) & 0xFFu64
+        h = (h ^ b) * 1_099_511_628_211
+    }
+    h
+}
+
+priv fn win_hex_digit(nibble: u8) -> u8 {
+    if nibble < 10u8 { '0' + nibble } else { 'a' + (nibble - 10u8) }
+}
+
+priv fn win_hex_u64_padded(v: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(16)
+    for i in 0..16u64 {
+        let shift = (15 - i) * 4
+        let nib = ((v >> shift) & 0x0Fu64).to_u8()
+        out.push_byte(win_hex_digit(nib))
+    }
+    out.to_str() ?? ""
+}
+
+priv fn win_random_u64_impl() -> u64 needs { std.sys.Random } {
+    let .Ok(raw) = try std.sys.Random.bytes(8) else { return 0 }
+    if raw.len() < 8 { return 0 }
+    let v: u64 = 0
+    for i in 0..8u64 {
+        v = v | (raw[i].to_u64() << (i * 8))
+    }
+    v
+}
+
+// ---- Windows path, safe-leaf, and filesystem helpers ----
+
+priv fn win_is_sep(b: u8) -> bool {
+    b == '\\' || b == '/'
+}
+
+priv fn win_is_ascii_alpha(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+priv fn win_has_drive_prefix(s: str) -> bool {
+    s.len() >= 2 && win_is_ascii_alpha(s.byte(0)) && s.byte(1) == ':'
+}
+
+/// Splits a Windows path into `(parent_dir, leaf)` handling both `\` and `/`.
+/// Rejects empty, oversized, NUL, trailing separator, `.`, `..`, bare drive (`C:`),
+/// and drive-relative (`C:foo`) paths.
+priv fn win_split_parent_leaf(path: str) -> Option<(str, str)> {
+    let n = path.len()
+    if n == 0 || n > WIN_PATH_MAX || win_is_sep(path.byte(n - 1)) { return .None }
+    if win_has_drive_prefix(path) && (n == 2 || !win_is_sep(path.byte(2))) { return .None }
+    let last_sep: Option<u64> = .None
+    for i in 0..n {
+        let b = path.byte(i)
+        if b == 0u8 { return .None }
+        if win_is_sep(b) { last_sep = .Some(i) }
+    }
+    let (dir, leaf) = match last_sep {
+        .None => (".", path.clone())
+        .Some(idx) => {
+            let d = if idx == 0 {
+                "\\"
+            } else if idx == 2 && win_has_drive_prefix(path) {
+                path[0..3].clone()
+            } else {
+                path[0..idx].clone()
+            }
+            (d, path[(idx + 1)..n].clone())
+        }
+    }
+    if leaf.is_empty() || leaf == "." || leaf == ".." { return .None }
+    .Some((dir, leaf))
+}
+
+priv fn win_join_path(dir: str, rel: str) -> str {
+    if dir.is_empty() { return rel.clone() }
+    if win_is_sep(dir.byte(dir.len() - 1)) {
+        "${dir}${rel}"
+    } else {
+        "${dir}\\${rel}"
+    }
+}
+
+/// Strips the Win32 `\\?\` verbatim prefix for normal DOS (`\\?\C:\...`) and UNC
+/// (`\\?\UNC\server\share`) paths while leaving device namespaces (`\\?\Volume{...}`) intact.
+priv fn win_strip_verbatim_prefix(path: str) -> str {
+    let n = path.len()
+    if n >= 8 && path.starts_with("\\\\?\\") && matches_ascii_ci(path, 4, n, "unc\\") {
+        let rest = path[8..n].clone()
+        return "\\\\${rest}"
+    }
+    if n >= 7 && path.starts_with("\\\\?\\") && win_is_ascii_alpha(path.byte(4)) && path.byte(5) == ':' && win_is_sep(path.byte(6)) {
+        return path[4..n].clone()
+    }
+    path.clone()
+}
+
+priv fn win_is_reserved_device_stem(stem: str) -> bool {
+    if win_eq_ascii_ci(stem, "con") || win_eq_ascii_ci(stem, "prn")
+        || win_eq_ascii_ci(stem, "aux") || win_eq_ascii_ci(stem, "nul") {
+        return true
+    }
+    if stem.len() == 4 {
+        let d = stem.byte(3)
+        if d >= '1' && d <= '9' {
+            if matches_ascii_ci(stem, 0, 3, "com") || matches_ascii_ci(stem, 0, 3, "lpt") {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Validates a single Windows filename component (no separators, forbidden chars, control bytes,
+/// trailing space/dot, or reserved DOS device names with or without an extension).
+priv fn win_is_safe_leaf(name: str) -> bool {
+    let n = name.len()
+    if n == 0 || n > 255 || name == "." || name == ".." { return false }
+    let last = name.byte(n - 1)
+    if last == ' ' || last == '.' { return false }
+    let dot_idx: u64 = n
+    for i in 0..n {
+        let b = name.byte(i)
+        if b < 0x20u8 || b == 0x7Fu8 { return false }
+        if b == '/' || b == '\\' || b == ':' || b == '*' || b == '?'
+            || b == '"' || b == '<' || b == '>' || b == '|' {
+            return false
+        }
+        if b == '.' && dot_idx == n { dot_idx = i }
+    }
+    let stem = name[0..dot_idx].clone()
+    !win_is_reserved_device_stem(stem)
+}
+
+priv fn win_stat_follow(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    match try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) {
+        .Ok(st) => .Some(st)
+        .Err(_) => .None
+    }
+}
+
+priv fn win_is_dir(path: str) -> bool needs { std.sys.Fs } {
+    match win_stat_follow(path) {
+        .Some(st) => st.kind is .Dir
+        .None => false
+    }
+}
+
+priv fn win_remove_quiet(path: str) needs { std.sys.Fs } {
+    let _ = try {
+        std.sys.Fs.remove(path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+// ---- Thin wrappers over WinShim / Win32Api ----
+
+priv struct WinFrontmost {
+    ok: bool
+    id: str
+    name: str
+    pid: i64
+    hwnd: i64
+    is_elevated: bool
+    is_shell_desktop: bool
+}
+
+priv fn win_frontmost_info(want_name: bool) -> WinFrontmost needs { WinShim } {
+    provide { std.mem.Arena } {
+        let id_buf: [u8] = std.slice.new<u8>(512, 0u8)
+        let name_cap: u64 = if want_name { 512 } else { 0 }
+        let name_buf: [u8] = std.slice.new<u8>(name_cap, 0u8)
+        let title_buf: [u8] = std.slice.new<u8>(0, 0u8)
+        let meta: [i64] = std.slice.new<i64>(4, 0i64)
+        let ok = WinShim.frontmost(mut id_buf, mut name_buf, mut title_buf, mut meta) != 0
+        if !ok {
+            return WinFrontmost {
+                ok: false, id: "", name: "", pid: 0, hwnd: 0,
+                is_elevated: false, is_shell_desktop: false,
+            }
+        }
+        WinFrontmost {
+            ok: true,
+            id: win_cstr_buf_to_str(id_buf),
+            name: if want_name { win_cstr_buf_to_str(name_buf) } else { "" },
+            pid: meta[0],
+            hwnd: meta[1],
+            is_elevated: meta[2] != 0,
+            is_shell_desktop: meta[3] != 0,
+        }
+    }
+}
+
+priv fn win_self_exe() -> Option<str> needs { WinShim } {
+    provide { std.mem.Arena } {
+        let buf: [u8] = std.slice.new<u8>(WIN_PATH_MAX, 0u8)
+        let n = WinShim.self_exe(mut buf)
+        if n == 0 || n > buf.len() { return .None }
+        slice_to_str_exact(buf, n)
+    }
+}
+
+priv fn win_shell_open(target: str) -> bool needs { Win32Api } {
+    let .Some(op_w) = win_utf8_to_utf16_z("open") else { return false }
+    let .Some(file_w) = win_utf8_to_utf16_z(target) else { return false }
+    let none_w: Option<[u16]> = .None
+    let rc = Win32Api.shell_execute_w(0, op_w.view_of(), file_w.view_of(), none_w, none_w, WIN_SW_SHOWNORMAL)
+    rc > 32
+}
+
+priv fn win_reg_get_dword(sub_key: str, value: str) -> Option<u32> needs { Win32Api } {
+    let .Some(key_w) = win_utf8_to_utf16_z(sub_key) else { return .None }
+    let .Some(val_w) = win_utf8_to_utf16_z(value) else { return .None }
+    provide { std.mem.Arena } {
+        let out_type: [u32] = std.slice.new<u32>(1, 0u32)
+        let data: [u8] = std.slice.new<u8>(4, 0u8)
+        let cb: [u32] = std.slice.new<u32>(1, 4u32)
+        let st = Win32Api.reg_get_value_w(
+            WIN_HKEY_CURRENT_USER, key_w.view_of(), val_w.view_of(),
+            WIN_RRF_RT_REG_DWORD, mut out_type, mut data, mut cb,
+        )
+        if st != WIN_ERROR_SUCCESS || cb[0] < 4u32 { return .None }
+        let v = data[0].to_u32()
+            | (data[1].to_u32() << 8u32)
+            | (data[2].to_u32() << 16u32)
+            | (data[3].to_u32() << 24u32)
+        .Some(v)
+    }
+}

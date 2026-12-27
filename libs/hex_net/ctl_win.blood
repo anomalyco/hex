@@ -1,0 +1,522 @@
+/// Windows loopback TCP control-socket transport for `hex_net.Ctl`.
+///
+/// `std.sys.Unix` (`AF_UNIX`) returns `ENOSYS` on Windows in Blood `v0.0.23`. On Windows, `Ctl`
+/// therefore binds `127.0.0.1:0` (with `SO_EXCLUSIVEADDRUSE` set by `std.sys.Net.listen`), holds
+/// a kernel-released exclusive `std.sys.Fs.Lock` on the sibling sentinel `<dir>/.<leaf>.lock` for
+/// race-free single-instance ownership and stale-file recovery, and atomically publishes a strict
+/// 4-line endpoint file at `path`:
+///
+/// ```text
+/// blood-hex-ctl 1
+/// port=<1..65535>
+/// pid=<1..2147483647>
+/// token=<64 lowercase hex chars>
+/// ```
+///
+/// Every accepted client must send `AUTH <64 lowercase hex chars>\n` (exact 70 bytes, no `\r`) as
+/// its first line before the command line. The token is compared in constant time via
+/// `std.crypto.ct_eq`, and invalid, empty, oversized, or HTTP-like first lines are closed
+/// immediately without replying.
+///
+/// Note on Windows ACLs: `std.sys.Fs` does not write explicit NTFS DACLs, so the endpoint file
+/// inherits its parent directory's DACL (private to the current user, `SYSTEM`, and
+/// `Administrators` under `%USERPROFILE%`, `%LOCALAPPDATA%`, and `%APPDATA%`). Callers placing
+/// `--socket` in a shared directory should restrict that directory's DACL first.
+namespace hex_net
+
+/// Exact first line of a Windows `Ctl` v1 endpoint file.
+priv const CTL_WIN_MAGIC: str = "blood-hex-ctl 1"
+
+/// Maximum byte size accepted when reading a Windows `Ctl` endpoint file.
+priv const CTL_WIN_ENDPOINT_MAX: u64 = 256
+
+/// Raw random entropy bytes in a Windows `Ctl` auth token (256 bits).
+priv const CTL_WIN_TOKEN_RAW_LEN: u64 = 32
+
+/// Lowercase hex length of a Windows `Ctl` auth token.
+priv const CTL_WIN_TOKEN_HEX_LEN: u64 = 64
+
+/// Exact wire length of `AUTH <64 lowercase hex chars>\n`.
+priv const CTL_WIN_AUTH_LINE_LEN: u64 = 70
+
+/// Parsed Windows `Ctl` endpoint file with its token guarded in a linear `Secret`.
+priv linear struct CtlWinEndpoint {
+    priv port: u16
+    priv pid: u64
+    priv token: std.crypto.Secret<Vec<u8>>
+}
+
+/// Resources returned by `ctl_win_open` for embedding into `CtlServer`.
+priv linear struct CtlWinBound {
+    priv listen_fd: std.os.Fd
+    priv auth_line: std.crypto.Secret<Vec<u8>>
+    priv parent_id: Option<std.sys.FileId>
+    priv file_id: Option<std.sys.FileId>
+    priv lock: std.sys.Fs.Lock
+}
+
+/// Result of inspecting a client's buffered bytes before `s.authed` becomes `true`.
+@derive(Copy, Eq)
+priv enum CtlWinAuthStep {
+    /// Prefix matches `"AUTH "` so far and no newline has arrived yet.
+    NeedMore
+    /// Valid `AUTH <token>\n` verified, stripped, and volatile-zeroed; pipelined tail kept.
+    Accepted
+    /// Invalid, empty, CRLF, HTTP, wrong-token, or oversized first line; drop silently.
+    Rejected
+}
+
+priv fn ctl_win_wipe_opt_secret(move opt: Option<std.crypto.Secret<Vec<u8>>>) {
+    match move opt {
+        .Some(sec) => std.crypto.Secret.wipe(move sec)
+        .None => {}
+    }
+}
+
+priv fn ctl_win_release_opt_lock(move opt: Option<std.sys.Fs.Lock>) needs { std.sys.Fs } {
+    match move opt {
+        .Some(lk) => std.sys.Fs.Lock.release(move lk)
+        .None => {}
+    }
+}
+
+priv fn ctl_win_drop_endpoint(move ep: CtlWinEndpoint) {
+    let CtlWinEndpoint { token, .. } = move ep
+    std.crypto.Secret.wipe(move token)
+}
+
+priv fn ctl_win_is_lower_hex(b: [u8]) -> bool {
+    for i in 0..b.len() {
+        let c = b[i]
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+            return false
+        }
+    }
+    true
+}
+
+/// Parses a strictly positive ASCII decimal integer with no leading zeros and `1 <= val <= max_val`.
+priv fn ctl_win_parse_pos_u64(b: [u8], max_val: u64) -> Option<u64> {
+    if b.len() == 0 || b[0] < '1' || b[0] > '9' {
+        return .None
+    }
+    let val: u64 = 0
+    for i in 0..b.len() {
+        let c = b[i]
+        if c < '0' || c > '9' {
+            return .None
+        }
+        let d = (c - '0').to_u64()
+        if val > (max_val - d) / 10 {
+            return .None
+        }
+        val = val * 10 + d
+    }
+    .Some(val)
+}
+
+/// Splits one LF-terminated line starting at `pos`, returning `(line_end, next_pos)`.
+priv fn ctl_win_next_line(raw: [u8], pos: u64) -> Option<(u64, u64)> {
+    let n = raw.len()
+    if pos >= n {
+        return .None
+    }
+    let nl = std.bytes.find_byte(raw, pos, n, '\n')
+    if nl >= n {
+        return .None
+    }
+    .Some((nl, nl + 1))
+}
+
+priv fn ctl_win_strip_prefix(line: [u8], prefix: str) -> Option<u64> {
+    let plen = prefix.len()
+    if line.len() < plen || !bytes_eq_str(line[0..plen], prefix) {
+        return .None
+    }
+    .Some(plen)
+}
+
+/// Strictly parses the 4-line `blood-hex-ctl 1` endpoint format from raw bytes without copying
+/// the token into an unwiped `str`. Rejects CR, extra lines, trailing bytes, and leading zeros.
+priv fn ctl_win_parse_endpoint(raw: [u8]) -> Option<CtlWinEndpoint> {
+    if raw.len() == 0 || raw.len() > CTL_WIN_ENDPOINT_MAX || has_nul_bytes(raw) {
+        return .None
+    }
+    let .Some((e1, p2)) = ctl_win_next_line(raw, 0) else {
+        return .None
+    }
+    if !bytes_eq_str(raw[0..e1], CTL_WIN_MAGIC) {
+        return .None
+    }
+    let .Some((e2, p3)) = ctl_win_next_line(raw, p2) else {
+        return .None
+    }
+    let l2 = raw[p2..e2]
+    let .Some(port_off) = ctl_win_strip_prefix(l2, "port=") else {
+        return .None
+    }
+    let .Some(port_u64) = ctl_win_parse_pos_u64(l2[port_off..l2.len()], 65_535) else {
+        return .None
+    }
+    let .Some((e3, p4)) = ctl_win_next_line(raw, p3) else {
+        return .None
+    }
+    let l3 = raw[p3..e3]
+    let .Some(pid_off) = ctl_win_strip_prefix(l3, "pid=") else {
+        return .None
+    }
+    let .Some(pid) = ctl_win_parse_pos_u64(l3[pid_off..l3.len()], std.sys.PID_MAX) else {
+        return .None
+    }
+    let .Some((e4, end_pos)) = ctl_win_next_line(raw, p4) else {
+        return .None
+    }
+    if end_pos != raw.len() {
+        return .None
+    }
+    let l4 = raw[p4..e4]
+    let .Some(tok_off) = ctl_win_strip_prefix(l4, "token=") else {
+        return .None
+    }
+    let tok_slice = l4[tok_off..l4.len()]
+    if tok_slice.len() != CTL_WIN_TOKEN_HEX_LEN || !ctl_win_is_lower_hex(tok_slice) {
+        return .None
+    }
+    let tok_vec = slice_to_vec(tok_slice, 0, CTL_WIN_TOKEN_HEX_LEN)
+    .Some(CtlWinEndpoint {
+        port: port_u64.to_u16(),
+        pid,
+        token: std.crypto.Secret.new(move tok_vec),
+    })
+}
+
+/// Formats a `blood-hex-ctl 1` endpoint file payload into a caller-zeroized `Bytes` buffer.
+priv fn ctl_win_format_endpoint(port: u16, pid: u32, tok_hex: [u8]) -> std.bytes.Bytes {
+    let buf = std.bytes.Bytes.with_capacity(128)
+    buf.push_str(CTL_WIN_MAGIC)
+    buf.push_str("\nport=")
+    buf.push_u64(port.to_u64())
+    buf.push_str("\npid=")
+    buf.push_u64(pid.to_u64())
+    buf.push_str("\ntoken=")
+    buf.push_bytes(tok_hex)
+    buf.push_byte('\n')
+    buf
+}
+
+/// Reads and parses a Windows `Ctl` endpoint file, refusing symlinks/junctions, directories, and
+/// oversized files, and volatile-zeroing the temporary read buffer.
+priv fn ctl_win_read_endpoint(path: str) -> Option<CtlWinEndpoint> needs { std.sys.Fs } {
+    match read_file_small(path, CTL_WIN_ENDPOINT_MAX) {
+        .Ok { bytes } => {
+            let raw = move bytes
+            let parsed = ctl_win_parse_endpoint(raw.view_of())
+            wipe_vec(mut raw)
+            parsed
+        }
+        .NotFound | .Rejected => .None
+    }
+}
+
+/// While the caller holds the exclusive sibling lock for `path`, verifies that `path` is either
+/// absent or a regular file containing a valid (therefore stale) `blood-hex-ctl 1` endpoint.
+/// Refuses directories, symlinks/junctions, and unrelated regular files so they are never clobbered.
+priv fn ctl_win_endpoint_replaceable(path: str) -> bool needs { std.sys.Fs } {
+    let st_res = try std.sys.Fs.lstat(path)
+    let st = match st_res {
+        .Ok(s) => s
+        .Err(e) => return e.kind is .NotFound
+    }
+    if !(st.kind is .File) {
+        return false
+    }
+    match read_file_small(path, CTL_WIN_ENDPOINT_MAX) {
+        .NotFound => true
+        .Rejected => false
+        .Ok { bytes } => {
+            let raw = move bytes
+            let parsed = ctl_win_parse_endpoint(raw.view_of())
+            wipe_vec(mut raw)
+            match move parsed {
+                .Some(ep) => {
+                    ctl_win_drop_endpoint(move ep)
+                    true
+                }
+                .None => false
+            }
+        }
+    }
+}
+
+/// Mints a 256-bit random token, builds the guarded `AUTH <64hex>\n` line, and atomically writes
+/// the endpoint file at `path` (wiping all raw and formatted intermediates).
+priv fn ctl_win_mint_and_publish(
+    path: str,
+    port: u16,
+) -> Option<(std.crypto.Secret<Vec<u8>>, Option<std.sys.FileId>, Option<std.sys.FileId>)>
+    needs { std.sys.Fs, std.sys.Random, std.sys.Process }
+{
+    let pid = std.sys.Process.pid()
+    if pid == 0 || pid.to_u64() > std.sys.PID_MAX {
+        return .None
+    }
+    let raw_res = try std.sys.Random.bytes(CTL_WIN_TOKEN_RAW_LEN)
+    let raw = match raw_res {
+        .Ok(v) => v
+        .Err(_) => return .None
+    }
+    if raw.len() != CTL_WIN_TOKEN_RAW_LEN {
+        wipe_vec(mut raw)
+        return .None
+    }
+    let tok_hex = hex_encode_lower(raw.view_of())
+    wipe_vec(mut raw)
+
+    let auth_buf = std.bytes.Bytes.with_capacity(CTL_WIN_AUTH_LINE_LEN)
+    auth_buf.push_str("AUTH ")
+    auth_buf.push_bytes(tok_hex.view_of())
+    auth_buf.push_byte('\n')
+    let auth_vec = std.bytes.Bytes.into_vec(move auth_buf)
+    let auth_line = std.crypto.Secret.new(move auth_vec)
+
+    let payload = ctl_win_format_endpoint(port, pid, tok_hex.view_of())
+    wipe_vec(mut tok_hex)
+
+    let pub_res = write_file_private_with_id(path, payload.view_of(), SMALL_PATH_MAX)
+    payload.zeroize()
+    match pub_res {
+        .Some((parent_id, file_id)) => .Some((move auth_line, parent_id, file_id))
+        .None => {
+            std.crypto.Secret.wipe(move auth_line)
+            .None
+        }
+    }
+}
+
+/// Acquires the exclusive sibling lock, binds a non-blocking `127.0.0.1:0` TCP listener, and
+/// atomically publishes the `blood-hex-ctl 1` endpoint file at `path`.
+priv fn ctl_win_open(path: str) -> Option<CtlWinBound>
+    needs { std.sys.Net, std.sys.Fs, std.sys.Random, std.sys.Process }
+{
+    let .Some((dir, _leaf)) = split_parent_leaf(path, SMALL_PATH_MAX) else {
+        return .None
+    }
+    // Verify the immediate parent is a real directory and avoid creating a sibling lock sentinel
+    // for an obviously non-endpoint target (directory, symlink/junction, or unrelated file).
+    if parent_dir_id(dir) is .None || !ctl_win_endpoint_replaceable(path) {
+        return .None
+    }
+    let lock_res = try std.sys.Fs.try_lock_path(path, .Exclusive)
+    let lock = match move lock_res {
+        .Ok(.Some(lk)) => lk
+        .Ok(.None) | .Err(_) => return .None
+    }
+    if !ctl_win_endpoint_replaceable(path) {
+        std.sys.Fs.Lock.release(move lock)
+        return .None
+    }
+    let addr = std.sys.SocketAddr.localhost(0)
+    let opts = std.sys.ListenOptions { reuse_addr: true, reuse_port: false, backlog: CTL_BACKLOG }
+    let l_res = try std.sys.Net.listen(addr, opts)
+    let fd = match move l_res {
+        .Ok(f) => f
+        .Err(_) => {
+            std.sys.Fs.Lock.release(move lock)
+            return .None
+        }
+    }
+    if (try std.sys.Net.set_nonblocking(fd, true)) is .Err {
+        std.sys.Net.close_quiet(move fd)
+        std.sys.Fs.Lock.release(move lock)
+        return .None
+    }
+    let port_res = try std.sys.Net.local_port(fd)
+    let port = match port_res {
+        .Ok(p) => {
+            if p == 0 {
+                std.sys.Net.close_quiet(move fd)
+                std.sys.Fs.Lock.release(move lock)
+                return .None
+            }
+            p
+        }
+        .Err(_) => {
+            std.sys.Net.close_quiet(move fd)
+            std.sys.Fs.Lock.release(move lock)
+            return .None
+        }
+    }
+    let minted = ctl_win_mint_and_publish(path, port)
+    let (auth_line, parent_id, file_id) = match move minted {
+        .Some((al, pi, fi)) => (move al, pi, fi)
+        .None => {
+            std.sys.Net.close_quiet(move fd)
+            std.sys.Fs.Lock.release(move lock)
+            return .None
+        }
+    }
+    .Some(CtlWinBound {
+        listen_fd: move fd,
+        auth_line: move auth_line,
+        parent_id,
+        file_id,
+        lock: move lock,
+    })
+}
+
+/// Builds a `CtlServer` from a bound Windows listener and returns `(server, raw_listen_fd)`.
+priv fn ctl_win_make_server(path: str, move bound: CtlWinBound) -> (CtlServer, i32) {
+    let CtlWinBound { listen_fd, auth_line, parent_id, file_id, lock } = move bound
+    let raw_fd = listen_fd.borrow().raw_fd()
+    let srv = CtlServer {
+        id: 0,
+        listen_fd: move listen_fd,
+        client_fd: .None,
+        authed: false,
+        awaiting_reply: false,
+        rx_buf: std.bytes.Bytes.new(),
+        tx_buf: std.bytes.Bytes.new(),
+        tx_off: 0,
+        tx_active: false,
+        deadline_ns: 0,
+        timeout_ns: 0,
+        path: path.clone(),
+        path_dev: 0,
+        path_ino: 0,
+        path_ino_hi: 0,
+        auth_line: .Some(move auth_line),
+        win_parent_id: parent_id,
+        win_file_id: file_id,
+        win_lock: .Some(move lock),
+    }
+    (move srv, raw_fd)
+}
+
+/// Validates and consumes a client's opening `AUTH <64hex>\n` line in constant time.
+/// On `.Accepted`, volatile-zeroes `rx_buf`'s full backing allocation before restoring any
+/// pipelined command bytes that arrived in the same `recv`.
+priv fn ctl_win_check_auth(mut rx_buf: std.bytes.Bytes, expected: [u8]) -> CtlWinAuthStep {
+    if expected.len() != CTL_WIN_AUTH_LINE_LEN {
+        return .Rejected
+    }
+    let (step, tail): (CtlWinAuthStep, Vec<u8>) = {
+        let v = rx_buf.view_of()
+        let n = v.len()
+        if n == 0 {
+            return .NeedMore
+        }
+        // Check the public "AUTH " prefix immediately so HTTP probes (GET/POST/...) and blank
+        // lines drop without waiting for a newline or the full 70-byte auth line.
+        let prefix = "AUTH "
+        let pcheck = if n < prefix.len() { n } else { prefix.len() }
+        for i in 0..pcheck {
+            if v[i] != prefix.byte(i) {
+                return .Rejected
+            }
+        }
+        let scan_end = if n < CTL_WIN_AUTH_LINE_LEN { n } else { CTL_WIN_AUTH_LINE_LEN }
+        let nl = std.bytes.find_byte(v, 0, scan_end, '\n')
+        if nl < scan_end && nl < CTL_WIN_AUTH_LINE_LEN - 1 {
+            return .Rejected
+        }
+        if n < CTL_WIN_AUTH_LINE_LEN {
+            return .NeedMore
+        }
+        if v[CTL_WIN_AUTH_LINE_LEN - 1] != '\n' {
+            return .Rejected
+        }
+        if !std.crypto.ct_eq(v[0..CTL_WIN_AUTH_LINE_LEN], expected) {
+            return .Rejected
+        }
+        (CtlWinAuthStep.Accepted, slice_to_vec(v, CTL_WIN_AUTH_LINE_LEN, n))
+    }
+    rx_buf.zeroize()
+    if !tail.is_empty() {
+        rx_buf.push_bytes(tail.view_of())
+    }
+    step
+}
+
+/// Runs `ctl_win_check_auth` against `s.auth_line` without aliasing `s`.
+priv fn ctl_win_auth_server(mut s: CtlServer) -> CtlWinAuthStep {
+    let auth_opt = std.mem.replace(mut s.auth_line, .None)
+    let (step, back): (CtlWinAuthStep, Option<std.crypto.Secret<Vec<u8>>>) = match move auth_opt {
+        .Some(sec) => {
+            let st = ctl_win_check_auth(mut s.rx_buf, sec.expose_bytes())
+            (st, .Some(move sec))
+        }
+        .None => (CtlWinAuthStep.Rejected, .None)
+    }
+    let prev = std.mem.replace(mut s.auth_line, move back)
+    ctl_win_wipe_opt_secret(move prev)
+    step
+}
+
+/// Stateless Windows client implementation of `Ctl.send`.
+/// Reads the endpoint file without following symlinks, checks PID liveness to avoid dialing a
+/// recycled ephemeral port, sends `AUTH <token>\n` + `cmd` in one buffer (avoiding Nagle/delayed
+/// ACK stalls), wipes the wire buffer, and waits for at least one reply byte.
+priv fn ctl_win_send(path: str, cmd: [u8], deadline_ns: u64) -> CtlSendStatus
+    needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Process }
+{
+    let ep_opt = ctl_win_read_endpoint(path)
+    let ep = match move ep_opt {
+        .Some(e) => e
+        .None => return .Unreachable
+    }
+    let CtlWinEndpoint { port, pid, token } = move ep
+    defer std.crypto.Secret.wipe(move token)
+    if !pid_is_alive(pid) {
+        return .Unreachable
+    }
+    let p_res = try std.sys.Poll.open()
+    let p = match move p_res {
+        .Ok(poller) => poller
+        .Err(_) => return .Unreachable
+    }
+    defer close_poller_quiet(mut p)
+    let evs: Vec<std.sys.PollEvent> = Vec.with_capacity(2)
+    let no_stop = std.sync.Shared.new_atomic<bool>(false)
+    defer std.sync.Shared.release_atomic(move no_stop)
+    let fd_opt = lb_connect(mut p, mut evs, false, port, deadline_ns, false, no_stop)
+    let fd = match move fd_opt {
+        .Some(f) => f
+        .None => return .Unreachable
+    }
+    defer std.sys.Net.close_quiet(move fd)
+
+    let wire = std.bytes.Bytes.with_capacity(CTL_WIN_AUTH_LINE_LEN + cmd.len())
+    wire.push_str("AUTH ")
+    wire.push_bytes(token.expose_bytes())
+    wire.push_byte('\n')
+    wire.push_bytes(cmd)
+    let sent = send_all_until(
+        mut p,
+        mut evs,
+        fd,
+        IO_TOKEN_RAW,
+        wire.view_of(),
+        deadline_ns,
+        CTL_MAX_POLL_SLICE_NS,
+        false,
+        no_stop,
+    )
+    wire.zeroize()
+    if !sent {
+        return .NoReply
+    }
+    let buf = std.bytes.Bytes.with_capacity(256)
+    let got = recv_some_until(
+        mut p,
+        mut evs,
+        fd,
+        IO_TOKEN_RAW,
+        mut buf,
+        256,
+        deadline_ns,
+        CTL_MAX_POLL_SLICE_NS,
+        false,
+        no_stop,
+    )
+    if got is .Bytes { .Replied } else { .NoReply }
+}

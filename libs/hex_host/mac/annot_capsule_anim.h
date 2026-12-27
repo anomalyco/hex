@@ -1,0 +1,97 @@
+// How the Annotate island, its content and its session list move (annot_capsule_view.h), on the shared springs.
+// Pure C on synthetic time, so annot_overlay_tests.m can step every morph without a window.
+#ifndef HEX_ANNOT_CAPSULE_ANIM_H
+#define HEX_ANNOT_CAPSULE_ANIM_H
+
+#include "hex_glass_tokens.h"
+
+static const HgCurve AC_C_SHELL = { 0.34, 0.20 };  // the glass, and whatever rides its walls
+static const HgCurve AC_C_FOLD = { 0.30, 0.0 };    // the list folding up: the glass must not dip under the pill
+static const HgCurve AC_C_ENTER = { 0.36, 0.22 };
+static const HgCurve AC_C_APPEAR = { 0.16, 0.0 };
+static const HgCurve AC_C_EXIT = { 0.24, 0.0 };
+static const HgCurve AC_C_OUT = { 0.175, 0.0 };    // outgoing content: a faint haze after 75 ms
+static const HgCurve AC_C_IN = { 0.25, 0.0 };      // incoming content: 90% there 160 ms after it starts
+static const double AC_WAIT = 0.03;                // the glass goes first, and by then what leaves is turning to haze
+static const HgCurve AC_C_SWAP = { 0.24, 0.0 };    // one glyph or label turning into another
+static const HgCurve AC_C_POP = { 0.38, 0.30 };
+static const HgCurve AC_C_REDUCED = { 0.16, 0.0 };
+
+// ---- Blur-morph: how content looks at presence `q`, from 0 (dissolved) to 1 (crisp) ----
+// Coming and going share one curve, so a change of mind halfway turns around without a jump. Content only
+// ever shrinks toward the pill's centre line; nothing moves up or down.
+static const double AC_BLUR = 12.0, AC_SHRINK = 0.12;
+static inline double ac_look_blur(double q) { return AC_BLUR * pow(1.0 - hg_unit(q), 1.35); }
+static inline double ac_look_alpha(double q) { return pow(hg_unit(q), 1.2); }
+static inline double ac_look_scale(double q) { return 1.0 - AC_SHRINK * (1.0 - hg_unit(q)); }
+
+// ---- The glass itself: how large, where inside its fixed panel, and how present ----
+static const double AC_SEED = 0.42; // it enters at this share of its width, and leaves back into it
+typedef struct {
+    HgTrack w, h;
+    HgTrack dx, dy;              // springs back to 0 after the panel moved under the pill
+    HgTrack scale, rise, alpha;
+    bool reduced, leaving;
+} AcStage;
+
+static inline void ac_stage_init(AcStage *s, double pill_h) {
+    *s = (AcStage){ .w = hg_at(0.0), .h = hg_at(pill_h), .dx = hg_at(0.0), .dy = hg_at(0.0) };
+    s->scale = hg_at(0.86);
+    s->rise = hg_at(-12.0);
+    s->alpha = hg_at(0.0);
+}
+// Both only retarget, so an island shown again halfway through leaving turns around smoothly.
+static inline void ac_stage_enter(AcStage *s) {
+    s->leaving = false;
+    s->scale.to = 1.0; s->rise.to = 0.0; s->alpha.to = 1.0;
+}
+static inline void ac_stage_leave(AcStage *s) {
+    s->leaving = true;
+    s->scale.to = 0.88; s->rise.to = -9.0; s->alpha.to = 0.0;
+    s->w.to *= AC_SEED + 0.2;
+}
+static inline void ac_stage_settle(AcStage *s) {
+    s->scale = hg_at(s->scale.to); s->rise = hg_at(s->rise.to); s->alpha = hg_at(s->alpha.to);
+}
+static inline bool ac_stage_gone(const AcStage *s) { return s->leaving && s->alpha.x == 0.0 && s->alpha.v == 0.0; }
+static inline bool ac_stage_step(AcStage *s, double dt) {
+    bool mv = false;
+    if (s->reduced) {
+        mv = s->w.x != s->w.to || s->h.x != s->h.to || s->dx.x != 0.0 || s->dy.x != 0.0 || s->scale.x != 1.0;
+        s->w = hg_at(s->w.to);
+        s->h = hg_at(s->h.to);
+        s->dx = s->dy = s->rise = hg_at(0.0);
+        s->scale = hg_at(1.0);
+        return hg_step(&s->alpha, AC_C_REDUCED, dt, 0.004) || mv;
+    }
+    mv |= hg_step(&s->w, AC_C_SHELL, dt, 0.04);
+    mv |= hg_step_two(&s->h, AC_C_SHELL, AC_C_FOLD, dt, 0.04);
+    mv |= hg_step(&s->dx, AC_C_SHELL, dt, 0.04);
+    mv |= hg_step(&s->dy, AC_C_SHELL, dt, 0.04);
+    mv |= hg_step(&s->scale, s->leaving ? AC_C_EXIT : AC_C_ENTER, dt, 0.0004);
+    mv |= hg_step(&s->rise, s->leaving ? AC_C_EXIT : AC_C_ENTER, dt, 0.02);
+    mv |= hg_step(&s->alpha, s->leaving ? AC_C_EXIT : AC_C_APPEAR, dt, 0.004);
+    return mv;
+}
+
+// What the draw button shows. `locked` is pen mode; `held` is the momentary Shift or draw shortcut.
+typedef struct { bool locked, held, laser, stroking; } AcPenState;
+typedef struct { HgTrack on, depth, laser; } AcPen;
+
+static inline void ac_pen_aim(AcPen *p, AcPenState s) {
+    bool lit = s.locked || s.held || s.stroking;
+    p->on.to = lit ? 1.0 : 0.0;
+    p->laser.to = lit && s.laser ? 1.0 : 0.0;
+    // Latched pen mode rests partly down, then sinks further under a stroke or Shift.
+    p->depth.to = s.locked ? (s.held || s.stroking ? 0.85 : 0.35) : (lit ? 1.0 : 0.0);
+}
+static inline bool ac_pen_step(AcPen *p, double dt, bool reduced) {
+    if (reduced) p->depth = hg_at(p->depth.to);
+    bool mv = hg_step_two(&p->on, HG_C_DOWN, HG_C_HOVER_OUT, dt, 0.004);
+    mv |= hg_step_two(&p->laser, HG_C_HOVER_IN, HG_C_HOVER_OUT, dt, 0.004);
+    mv |= hg_step_two(&p->depth, HG_C_DOWN, HG_C_UP, dt, 0.004);
+    return mv;
+}
+static inline double ac_pen_scale(const AcPen *p) { return 1.0 - 0.08 * p->depth.x; }
+
+#endif

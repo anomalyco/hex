@@ -1,0 +1,521 @@
+/// Companion-window state and input routing: pointer tracking for hover / press feedback
+/// (`EV_MOVE` with negative coordinates means the pointer left), page and list scrolling, sidebar
+/// and Cmd+1..5 tab switching, the sidebar's OpenCode credit link, per-pane click dispatch, and UTF-8 text entry for History search and
+/// the Vocabulary add bar. Unit-testable without a GPU; zero hex_host imports.
+namespace hex
+
+/// Which inline General picker is expanded.
+@derive(Copy, Eq, Show)
+priv enum GeneralPicker {
+    Closed
+    Model
+    Mic
+    AutoSubmit
+    Sfx
+}
+
+/// Focused field of the Vocabulary add bar.
+@derive(Copy, Eq, Show)
+priv enum VocabField {
+    Spoken
+    Replace
+}
+
+/// Which view History rows display (Final cleaned text, Raw ASR output, or word-level Diff).
+@derive(Copy, Eq, Show)
+pub enum HistoryViewMode {
+    Final
+    Raw
+    Diff
+}
+
+pub fn HistoryViewMode.label(m: HistoryViewMode) -> str {
+    match m {
+        HistoryViewMode.Final => "Final"
+        HistoryViewMode.Raw => "Raw"
+        HistoryViewMode.Diff => "Diff"
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn HistoryViewMode.next(m: HistoryViewMode) -> HistoryViewMode {
+    match m {
+        HistoryViewMode.Final => HistoryViewMode.Raw
+        HistoryViewMode.Raw => HistoryViewMode.Diff
+        HistoryViewMode.Diff => HistoryViewMode.Final
+    }
+}
+
+/// Vocabulary pane mode (Word Replacements vs Spoken Snippets).
+@derive(Copy, Eq, Show)
+priv enum VocabMode {
+    Replacements
+    Snippets
+    Terms
+}
+
+/// Interactive UI state for the companion window (pure, unit-testable without a GPU).
+pub struct HistoryUiState {
+    priv width: f32 = DS_WINDOW_W
+    priv height: f32 = DS_WINDOW_H
+    priv tab: WindowTab = WindowTab.General
+    priv app_icon: u64 = 0
+    priv gallery: IconGallery = IconGallery {}
+    /// Appearance hero stage: preview state, sample clock, orb and Live Words conveyor.
+    priv appearance: AppearancePreview = AppearancePreview {}
+    priv icon_images: Vec<ui.ImageId> = []
+    priv icons_loaded: bool = false
+    priv companion_shader_pending: bool = false
+    priv companion_shader_ready: bool = false
+    priv blood_theme: bool = false
+    priv theme_mode: ThemeMode = ThemeMode.Dark
+    priv system_dark: bool = true
+    /// Offscreen renders have no NSVisualEffectView, so they paint the window material themselves.
+    priv opaque_sidebar: bool = false
+    /// Spring-driven control visuals (`companion_anim.blood`).
+    priv anim: CompanionAnim = CompanionAnim {}
+    /// Pointer position and button state for hover / press feedback.
+    priv pointer: Pointer = Pointer {}
+    priv query: ui.TextField = ui.TextField {}
+    priv search_focus: bool = false
+    priv window_active: bool = true
+    priv blink: ui.FieldBlink = ui.FieldBlink {}
+    priv fields_dirty: bool = true
+    priv ax_vocab: bool = false
+    priv ax_search: bool = false
+    priv ax_modes: bool = false
+    priv ime_target: u64 = 0
+    /// History list scroll and General / Vocabulary page scroll (points).
+    priv scroll_y: f32 = 0.0
+    priv detail_scroll_y: f32 = 0.0
+    priv page_scroll: f32 = 0.0
+    priv cached_diff_id: i64 = -1
+    priv cached_diff_text: str = ""
+    priv cached_diff_spans: Vec<DiffSpan> = []
+    priv pending_delete_id: i64 = -1
+    priv reset_selection_pending: bool = false
+    priv selected_idx: u64 = 0
+    priv entries: Vec<TranscriptEntry> = []
+    priv entries_rev: u64 = 0
+    priv filtered_count: i64 = 0
+    priv total_count: i64 = 0
+    priv total_words: i64 = 0
+    priv speaking_wpm: i64 = 0
+    priv time_saved_sec: i64 = 0
+    priv hist_view_mode: HistoryViewMode = HistoryViewMode.Final
+    priv playing_id: i64 = -1
+    priv status_note: str = ""
+    /// Cached read-only presence of classic Hex `settings.json` or `history.json` (never stat in draw).
+    priv hex_import_available: bool = false
+    priv suggestion: Option<VocabSuggestion> = Option<VocabSuggestion>.None
+    /// General: expanded inline picker, discovered models and inputs, the chosen input.
+    priv picker: GeneralPicker = GeneralPicker.Closed
+    priv models: Vec<InstalledModel> = []
+    priv mics: Vec<AudioDevice> = []
+    priv mic_uid: str = ""
+    /// Vocabulary: active rules, snippets, mode, and add bar.
+    priv vocab_mode: VocabMode = VocabMode.Replacements
+    priv rules: Vec<Replacement> = []
+    priv snippets: Vec<VoiceSnippet> = []
+    priv vocab_terms: Vec<VocabTerm> = []
+    priv vocab_spoken: ui.TextField = ui.TextField {}
+    priv vocab_replace: ui.TextField = ui.TextField {}
+    priv vocab_focus: VocabField = VocabField.Spoken
+    priv vocab_edit: Option<VocabEdit> = .None
+    priv other_vocab: VocabDraft = VocabDraft {}
+    /// History: inline two-step Clear confirmation is showing.
+    priv clear_confirm: bool = false
+    /// Row ID that was just copied, showing a brief green checkmark until `copied_until_ms`.
+    priv copied_id: i64 = -1
+    priv copied_until_ms: i64 = 0
+    /// Real CoreText proportional widths populated by live WindowHost.measure_text (<= 0 falls back to approx_text_w).
+    priv model_value_w: f32 = 0.0
+    priv mic_value_w: f32 = 0.0
+    priv model_value_label: str = ""
+    priv mic_value_label: str = ""
+    /// Cached CoreText-fitted single-line titles for visible History rows (cleared on set_entries/resize).
+    priv row_titles: Vec<str> = []
+    priv row_titles_w: f32 = 0.0
+    priv meetings: MeetingUiState = MeetingUiState {}
+    priv captures: CapturesUiState = CapturesUiState {}
+    priv modes: ModesUiState = ModesUiState {}
+    priv find: FindPopoverState = FindPopoverState {}
+    priv shortcuts: ShortcutsSheetState = ShortcutsSheetState {}
+    priv labs_ui: LabsUiState = LabsUiState {}
+    priv onboarding: OnboardingState = OnboardingState {}
+    priv stop_phrase_text: str = DEFAULT_STOP_PHRASE
+    priv app_name: str = "Blood Hex"
+    priv app_version: str = HEX_VERSION
+    priv drop_hovering: bool = false
+    priv dirty: bool = true
+}
+
+@derive(Eq, Show)
+priv enum HistoryUiAction {
+    None
+    QueryChanged
+    CopySelected
+    DeleteSelected
+    SetAppIcon { index: u64 }
+    SetBloodTheme { enabled: bool }
+    SetThemeMode { mode: ThemeMode }
+    FindOpened
+    Find { act: FindAction }
+    SetScope { style: ScopeStyle }
+    SetHotkey { preset: str }
+    SetAnchor { anchor: Option<HudAnchor> }
+    /// Appearance Motion segment: saves the preset and replays it on the stage.
+    SetMotion { preset: HudMotionPreset }
+    /// Appearance Rim segment for Live Words.
+    SetLiveWordsRim { rim: LiveWordsRim }
+    SetHeight { height_pt: f32 }
+    /// Waveform stage state: Listening / Processing.
+    SetPreviewState { index: u64 }
+    SetSfxPreset { preset: SfxPreset }
+    SetMediaPolicy { policy: MediaPolicy }
+    ToggleCleanup
+    /// Appearance Style segment: 0 Live Words, 1 Waveform, 2 Off (preserves `live_preview`).
+    SetHudStyle { index: u64 }
+    ToggleLoginItem
+    ToggleAvoidBtHfp
+    ToggleKeepMicOpen
+    ToggleSaveAudio
+    AcceptSuggestion
+    DismissSuggestion
+    PreviewHud
+    /// A click on the Hotkey stage: start listening, or stop if already listening.
+    ToggleRecordHotkey
+    CancelRecordHotkey
+    ResetHotkey
+    OpenPrivacy { pane: PrivacyPane }
+    /// A picker opened: rescan models and input devices.
+    RefreshDevices
+    SelectModel { path: str }
+    ModelDownload { act: ModelDownloadAction }
+    UpdaterAction
+    SelectMic { uid: str }
+    ToggleAutoSubmitApp { bit: u32 }
+    CycleHistoryViewMode
+    TranscribeAudioFile
+    PlayAudioRow { index: u64 }
+    RetranscribeOrUndoRow { index: u64 }
+    SetVocabMode { mode: VocabMode }
+    AddReplacement
+    DeleteReplacement { index: u64 }
+    AddSnippet
+    DeleteSnippet { index: u64 }
+    ImportFromHex
+    SetRetention { retention: HistoryRetention }
+    ClearHistory
+    Meeting { act: MeetingUiAction }
+    Captures { act: CapturesUiAction }
+    ExtraSettings { act: ExtraSettingsAction }
+    VocabV2 { act: VocabV2Action }
+    Modes { act: ModesUiAction }
+    Labs { act: LabsAction }
+    Onboarding { act: OnboardingAction }
+    /// The sidebar's `Built with OpenCode` credit: open opencode.ai.
+    OpenOpenCode
+    Close
+    Quit
+}
+
+pub fn HistoryUiState.new() -> HistoryUiState {
+    HistoryUiState {}
+}
+
+/// Unscrolled height of the active scrolling page (General, Vocabulary).
+priv fn page_content_bottom(st: HistoryUiState, snap: SettingsSnap) -> f32 {
+    match st.tab {
+        WindowTab.General => general_content_bottom(st, snap)
+        WindowTab.AppIcon => appearance_content_bottom(st, appearance_pill_mode(snap))
+        WindowTab.Vocabulary => vocab_content_bottom(st)
+        WindowTab.Meetings => meetings_page_content_bottom(st)
+        WindowTab.Captures => captures_page_content_bottom(st.captures)
+        WindowTab.Modes => modes_content_bottom_for(st.modes, st.width)
+        WindowTab.Labs => labs_content_bottom(st.width, snap)
+        _ => 0.0
+    }
+}
+
+priv fn clamp_page_scroll(mut st: HistoryUiState, snap: SettingsSnap) {
+    let bottom = page_content_bottom(st, snap)
+    clamp_scroll_bottom(mut st, bottom)
+}
+
+priv fn clamp_scroll_bottom(mut st: HistoryUiState, bottom: f32) {
+    let over = bottom + DS_BOTTOM_MARGIN - st.height
+    st.page_scroll = hex_dsp.f32_clamp(st.page_scroll, 0.0, hex_dsp.f32_max(over, 0.0))
+}
+
+priv fn set_tab(mut st: HistoryUiState, tab: WindowTab) -> HistoryUiAction {
+    if st.tab != tab {
+        st.blur_fields()
+        st.search_focus = false
+        st.meetings.search_focus = false
+        st.meetings.renaming = false
+        st.meetings.trash_confirm = false
+        st.gallery = IconGallery {}
+        st.page_scroll = 0.0
+        st.clear_confirm = false
+    }
+    st.tab = tab
+    if tab is .Vocabulary { st.reveal_vocab_row() }
+    // Lists load once; real changes (new meetings, captures, deletes) mark them for refresh.
+    if tab is .Meetings && !st.meetings.loaded_once { st.meetings.needs_refresh = true }
+    if tab is .Captures && !st.captures.loaded_once { st.captures.needs_refresh = true }
+    st.status_note = ""
+    st.dirty = true
+    .None
+}
+
+/// True when the open tab's list scan is due and the switch has already painted (scan next tick).
+@budget(max_heap_allocs: 0)
+priv fn companion_needs_tab_scan(st: HistoryUiState) -> bool {
+    !st.dirty && ((st.tab is .Meetings && st.meetings.needs_refresh) || (st.tab is .Captures && st.captures.needs_refresh))
+}
+
+/// Window point `(a, b)` in 1/16 pt; negative coordinates mean the pointer left the window.
+priv fn track_pointer(mut st: HistoryUiState, a: i32, b: i32, down: bool) {
+    let p = st.pointer
+    if a < 0i32 || b < 0i32 {
+        p.pointer_inside = false
+    } else {
+        p.hover_x = a.to_f32() / 16.0
+        p.hover_y = b.to_f32() / 16.0
+        p.pointer_inside = true
+    }
+    p.mouse_down = down
+    st.pointer = p
+    st.dirty = true
+}
+
+/// Esc unwinds the General pane: recording first, then an open picker, then the window.
+priv fn general_key(mut st: HistoryUiState, snap: SettingsSnap, code: i32) -> HistoryUiAction {
+    if code != 27i32 { return .None }
+    if snap.recording_hotkey { return .CancelRecordHotkey }
+    if !(st.picker is .Closed) {
+        st.picker = .Closed
+        st.dirty = true
+        return .None
+    }
+    .Close
+}
+
+/// Applies a 1/16-pt window resize to companion state (shared by `companion_dispatch` and
+/// the synchronous `inLiveResize` callback).
+priv fn companion_apply_resize(mut st: HistoryUiState, snap: SettingsSnap, a: i32, b: i32) {
+    let nw = a.to_f32() / 16.0
+    let nh = b.to_f32() / 16.0
+    if nw >= 320.0 && nh >= 240.0 {
+        st.fields_dirty = true
+        st.width = nw
+        st.height = nh
+        clamp_history_scroll(mut st)
+        clamp_history_detail_scroll(mut st)
+        clamp_meetings_list_scroll(mut st)
+        clamp_meeting_detail_scroll(mut st)
+        clamp_page_scroll(mut st, snap)
+        st.dirty = true
+    }
+}
+
+/// Applies one normalized `ui.HostEvent` to the companion window and returns the host action.
+priv fn companion_dispatch(mut st: HistoryUiState, host: u64, snap: SettingsSnap, ev: ui.engine.HostEvent) -> HistoryUiAction needs { ui.WindowHost } {
+    if !snap.recording_hotkey && ev.kind == ui.engine.EV_KEY && ev.mods == 1u32 && (ev.a == 119i32 || ev.a == 87i32) {
+        return .Close
+    }
+    // pkg/ui maps Ctrl to UI_MOD_CMD (1) on Windows/Linux; macOS routes Cmd+Q via AppKit's menu.
+    if !std.os.macos() && !snap.recording_hotkey && ev.kind == ui.engine.EV_KEY && ev.mods == 1u32 && (ev.a == 113i32 || ev.a == 81i32) {
+        return .Quit
+    }
+    if ev.kind == ui.engine.EV_FOCUS || ev.kind == ui.engine.EV_BLUR {
+        st.window_active = ev.kind == ui.engine.EV_FOCUS
+        if st.onboarding.active {
+            st.dirty = true
+        } else {
+            st.blur_fields()
+        }
+        return .None
+    }
+    if st.onboarding.active && ev.kind != ui.engine.EV_RESIZE {
+        return onboarding_dispatch(mut st, snap, ev)
+    }
+    if !snap.recording_hotkey && ev.kind == ui.engine.EV_KEY && (ev.mods == 1u32 || ev.mods == 3u32) && (ev.a == 47i32 || ev.a == 63i32) {
+        if st.shortcuts.open {
+            st.shortcuts.close()
+            st.dirty = true
+            return .None
+        }
+        st.find.close()
+        st.blur_fields()
+        st.shortcuts.open_reset()
+        st.dirty = true
+        return .None
+    }
+    if st.shortcuts.open && ev.kind != ui.engine.EV_RESIZE {
+        return shortcuts_sheet_dispatch(mut st, host, snap, ev)
+    }
+    if !snap.recording_hotkey && ev.kind == ui.engine.EV_KEY && ev.mods == 1u32 && (ev.a == 107i32 || ev.a == 75i32) {
+        if st.find.open {
+            st.find.close()
+            st.dirty = true
+            return .None
+        }
+        st.blur_fields()
+        st.find.open_reset()
+        st.dirty = true
+        return .FindOpened
+    }
+    if st.find.open && ev.kind != ui.engine.EV_RESIZE {
+        return find_popover_dispatch(mut st, host, ev)
+    }
+    if labs_pane_field_event(mut st, host, ev) is .Some(action) { return action }
+    if st.field_event(host, ev) is .Some(action) { return action }
+    if ev.kind == ui.engine.EV_QUIT {
+        return .Close
+    }
+    if ev.kind == ui.engine.EV_RESIZE {
+        companion_apply_resize(mut st, snap, ev.a, ev.b)
+        return .None
+    }
+    if ev.kind == ui.engine.EV_MOVE {
+        track_pointer(mut st, ev.a, ev.b, st.pointer.mouse_down)
+        if st.pointer.mouse_down { let _ = st.field_pointer(ev) }
+        return .None
+    }
+    if ev.kind == ui.engine.EV_UP {
+        track_pointer(mut st, ev.a, ev.b, false)
+        let _ = st.field_pointer(ev)
+        return .None
+    }
+    if ev.kind == ui.engine.EV_SCROLL {
+        st.fields_dirty = true
+        let dy = ev.b.to_f32() / 16.0
+        if st.tab is .History {
+            if hist_is_split(st.width) && rect_contains(hist_detail_rect(st), st.pointer.hover_x, st.pointer.hover_y) {
+                st.detail_scroll_y = st.detail_scroll_y - dy
+                clamp_history_detail_scroll(mut st)
+            } else {
+                st.scroll_y = st.scroll_y - dy
+                clamp_history_scroll(mut st)
+            }
+        } else if st.tab is .Meetings && meeting_split_active(st) && rect_contains(meeting_detail_rect(st), st.pointer.hover_x, st.pointer.hover_y) {
+            st.meetings.detail_scroll_y = st.meetings.detail_scroll_y - dy
+            clamp_meeting_detail_scroll(mut st)
+        } else if st.tab is .Meetings && meetings_uses_list_scroll(st) {
+            st.meetings.list_scroll_y = st.meetings.list_scroll_y - dy
+            clamp_meetings_list_scroll(mut st)
+        } else {
+            st.page_scroll = st.page_scroll - dy
+            clamp_page_scroll(mut st, snap)
+        }
+        st.dirty = true
+        return .None
+    }
+    if ev.kind == ui.engine.EV_DOWN {
+        track_pointer(mut st, ev.a, ev.b, true)
+        let x = st.pointer.hover_x
+        let y = st.pointer.hover_y
+        if !snap.recording_hotkey && rect_contains(sidebar_search_rect(), x, y) {
+            st.pointer.mouse_down = false
+            st.blur_fields()
+            st.find.open_reset()
+            st.dirty = true
+            return .FindOpened
+        }
+        if sidebar_hit(x, y) is .Some(t) { return set_tab(mut st, t) }
+        if !snap.recording_hotkey && sidebar_shortcuts_visible(st.height) && rect_contains(sidebar_shortcuts_rect(st.height), x, y) {
+            st.pointer.mouse_down = false
+            st.find.close()
+            st.blur_fields()
+            st.shortcuts.open_reset()
+            st.dirty = true
+            return .None
+        }
+        if rect_contains(sidebar_icon_rect(st.height), x, y) {
+            let r = set_tab(mut st, .AppIcon)
+            st.page_scroll = appearance_icon_scroll_for(appearance_pill_mode(snap))
+            clamp_page_scroll(mut st, snap)
+            return r
+        }
+        if rect_contains(sidebar_credit_rect(st.height), x, y) { return .OpenOpenCode }
+        let hidden_search = st.tab is .History && !history_show_controls(st)
+        if !hidden_search && st.field_pointer(ev) { return .None }
+        return match st.tab {
+            WindowTab.AppIcon => {
+                let pm = appearance_pill_mode(snap)
+                if rect_contains(page_clip(st.width, st.height), x, y) && icon_at(st, pm, x, y) is .Some(idx) {
+                    if idx != st.app_icon { .SetAppIcon { index: idx } } else { .None }
+                } else {
+                    icon_click(st, pm, x, y)
+                }
+            }
+            WindowTab.General => general_click(mut st, snap, x, y)
+            WindowTab.Vocabulary => vocab_click(mut st, x, y)
+            WindowTab.History => history_click(mut st, x, y)
+            WindowTab.Meetings => meetings_click(mut st, snap, x, y)
+            WindowTab.Captures => match captures_pane_click(st.width, st.height, st.page_scroll, st.captures, x, y) { .Some(act) => .Captures { act }, .None => .None }
+            WindowTab.Modes => match modes_pane_click(st.width, st.height, st.page_scroll, st.modes, x, y) { .Some(act) => .Modes { act }, .None => .None }
+            WindowTab.Labs => match labs_pane_click(mut st, snap, x, y) { .Some(act) => .Labs { act }, .None => .None }
+        }
+    }
+    let has_cmd = (ev.mods & 1u32) != 0u32
+    let cmd_only = ev.mods == 1u32
+    if ev.kind == ui.engine.EV_KEY {
+        let code = ev.a
+        if snap.recording_hotkey { return general_key(mut st, snap, code) }
+        if cmd_only && code == 44i32 { return set_tab(mut st, .General) } // Cmd+,
+        if cmd_only && code >= 49i32 && code <= 56i32 { return set_tab(mut st, window_tab_at((code - 49i32).to_u64())) } // Cmd+1..8
+        if cmd_only && (code == 102i32 || code == 70i32) { // Cmd+F fallback opens Find (History/Meetings already handle it)
+            st.blur_fields()
+            st.find.open_reset()
+            st.dirty = true
+            return .FindOpened
+        }
+        if (ev.mods & 15u32) == 0u32 && decode_nav_key(code) is .Some {
+            return companion_apply_nav(mut st, snap, code)
+        }
+        return match st.tab {
+            WindowTab.AppIcon => icon_key(st.app_icon, code)
+            WindowTab.Meetings => meetings_key(mut st, code, has_cmd)
+            WindowTab.Captures => {
+                let prev = st.captures.selected_idx
+                match captures_pane_key(mut st.captures, code, has_cmd) {
+                    .Some(act) => .Captures { act }
+                    .None => {
+                        if st.captures.selected_idx != prev {
+                            st.page_scroll = captures_scroll_for_selection(st.captures, st.page_scroll, st.height)
+                            clamp_page_scroll(mut st, snap)
+                            st.dirty = true
+                        }
+                        .None
+                    }
+                }
+            }
+            WindowTab.History => history_key(mut st, code, has_cmd)
+            WindowTab.Vocabulary => vocab_key(mut st, code)
+            WindowTab.General => general_key(mut st, snap, code)
+            WindowTab.Modes => {
+                if code == 9i32 {
+                    st.blur_fields()
+                    st.modes.focus_right = !st.modes.focus_right
+                    st.dirty = true
+                    .None
+                } else if code == 13i32 { .Modes { act: .AddEntry } }
+                else if code == 27i32 {
+                    if st.modes.left.value.len() > 0 || st.modes.right.value.len() > 0 {
+                        st.blur_fields()
+                        st.modes.left.set("")
+                        st.modes.right.set("")
+                        st.modes.focus_right = false
+                        st.status_note = ""
+                        .None
+                    } else { .Close }
+                } else { .None }
+            }
+            WindowTab.Labs => if code == 27i32 { .Close } else { .None }
+        }
+    }
+    .None
+}

@@ -1,0 +1,613 @@
+/// Pure-Blood macOS host leaf bridges built on `pkg/objc` (Phase 6a):
+/// - Bundle metadata (`hex_mac_bundle_{short_version,id,path,executable_path}`)
+/// - Workspace & pasteboard (`hex_mac_frontmost_app_name`, `hex_mac_activate_bundle`, `hex_mac_pb_read_text`)
+/// - Coalesced async `SMAppService` login item (`hex_mac_login_item_{status,set}`)
+/// - Exclusive file write (`hex_mac_write_file_excl` via `std.sys.Fs` `OpenHow.CreateNew`)
+///
+/// Every entry is `@target(os: "macos") @export("hex_mac_...")` with no `needs`, so `std.Unsafe`
+/// and `pkg/objc` layers stay sealed inside `hex_host`, `src/` service signatures stay unchanged,
+/// and Linux continues linking `libs/hex_host/linux/*.c` with zero duplicate symbols.
+namespace hex_host
+
+priv const NS_UTF8_ENCODING: u64 = 4
+priv const CF_STRING_ENCODING_UTF8: u32 = 134_217_984
+priv const SM_STATUS_ENABLED: i64 = 1
+priv const SM_STATUS_REQUIRES_APPROVAL: i64 = 2
+priv const QOS_CLASS_UTILITY: u32 = 17
+priv const LOGIN_CACHE_NS: u64 = 2_000_000_000
+
+// Disjoint 8-byte word offsets inside the process-lifetime `calloc`'d login-item state block.
+priv const LOGIN_LOCK: u64 = 0
+priv const LOGIN_QUEUE: u64 = 1
+priv const LOGIN_GEN: u64 = 2
+priv const LOGIN_TARGET: u64 = 3
+priv const LOGIN_SETTLED: u64 = 4
+priv const LOGIN_SETTLED_NS: u64 = 5
+priv const LOGIN_BUSY: u64 = 6
+priv const LOGIN_WORDS: u64 = 7
+
+@target(os: "macos")
+priv extern service MacObjc {
+    // Classes
+    @objc_class("NSString") fn cls_string() -> objc.ObjcClass
+    @objc_class("NSMutableArray") fn cls_mut_array() -> objc.ObjcClass
+    @objc_class("NSBundle") fn cls_bundle() -> objc.ObjcClass
+    @objc_class("NSWorkspace") fn cls_workspace() -> objc.ObjcClass
+    @objc_class("NSRunningApplication") fn cls_running_app() -> objc.ObjcClass
+    @objc_class("NSPasteboard") fn cls_pasteboard() -> objc.ObjcClass
+    @objc_class("NSOpenPanel") fn cls_open_panel() -> objc.ObjcClass
+    @objc_class("NSSavePanel") fn cls_save_panel() -> objc.ObjcClass
+    @objc_class("UTType") fn cls_uttype() -> objc.ObjcClass
+    @objc_class("NSLock") fn cls_lock() -> objc.ObjcClass
+    @objc_class("SMAppService") fn cls_app_service() -> objc.ObjcClass
+
+    // Common NSObject / NSString / NSData / NSArray / NSLock
+    @objc("new") fn new_obj(cls: objc.ObjcClass) -> Option<objc.Retained<objc.AnyObj>>
+    @objc("isKindOfClass:") fn is_kind_of(obj: objc.Id<objc.AnyObj>, cls: objc.ObjcClass) -> u8
+    @objc("stringWithUTF8String:") fn str_from_utf8(cls: objc.ObjcClass, s: std.ffi.CStr) -> Option<objc.Id<objc.AnyObj>>
+    @objc("length") fn length(obj: objc.Id<objc.AnyObj>) -> u64
+    @objc("UTF8String") fn utf8_str(s: objc.Id<objc.AnyObj>) -> Option<str>
+    @objc("fileSystemRepresentation") fn fs_rep(s: objc.Id<objc.AnyObj>) -> Option<str>
+    @objc("dataUsingEncoding:") fn data_using_encoding(s: objc.Id<objc.AnyObj>, enc: u64) -> Option<objc.Id<objc.AnyObj>>
+    @objc("getBytes:length:") fn data_get_bytes(d: objc.Id<objc.AnyObj>, @ptr mut out: [u8], len: u64)
+    @objc("array") fn mut_array(cls: objc.ObjcClass) -> Option<objc.Id<objc.AnyObj>>
+    @objc("addObject:") fn array_add(arr: objc.Id<objc.AnyObj>, obj: objc.Id<objc.AnyObj>)
+    @objc("count") fn array_count(arr: objc.Id<objc.AnyObj>) -> u64
+    @objc("objectAtIndex:") fn array_at(arr: objc.Id<objc.AnyObj>, idx: u64) -> Option<objc.Id<objc.AnyObj>>
+    @objc("lock") fn lock(lk: objc.Id<objc.AnyObj>)
+    @objc("unlock") fn unlock(lk: objc.Id<objc.AnyObj>)
+
+    // NSBundle
+    @objc("mainBundle") fn main_bundle(cls: objc.ObjcClass) -> Option<objc.Id<objc.AnyObj>>
+    @objc("objectForInfoDictionaryKey:") fn bundle_info(b: objc.Id<objc.AnyObj>, key: objc.Id<objc.AnyObj>) -> Option<objc.Id<objc.AnyObj>>
+    @objc("bundleIdentifier") fn bundle_id(b: objc.Id<objc.AnyObj>) -> Option<objc.Id<objc.AnyObj>>
+    @objc("bundlePath") fn bundle_path(b: objc.Id<objc.AnyObj>) -> Option<objc.Id<objc.AnyObj>>
+    @objc("executablePath") fn executable_path(b: objc.Id<objc.AnyObj>) -> Option<objc.Id<objc.AnyObj>>
+
+    // NSWorkspace / NSRunningApplication
+    @objc("sharedWorkspace") fn shared_workspace(cls: objc.ObjcClass) -> Option<objc.Id<objc.AnyObj>>
+    @objc("frontmostApplication") fn frontmost_app(ws: objc.Id<objc.AnyObj>) -> Option<objc.Id<objc.AnyObj>>
+    @objc("localizedName") fn localized_name(app: objc.Id<objc.AnyObj>) -> Option<objc.Id<objc.AnyObj>>
+    @objc("runningApplicationsWithBundleIdentifier:") fn running_apps(cls: objc.ObjcClass, bid: objc.Id<objc.AnyObj>) -> Option<objc.Id<objc.AnyObj>>
+    @objc("isTerminated") fn is_terminated(app: objc.Id<objc.AnyObj>) -> u8
+    @objc("activateWithOptions:") fn activate_with_options(app: objc.Id<objc.AnyObj>, opts: u64) -> u8
+    @objc("openURL:") fn open_url(ws: objc.Id<objc.AnyObj>, url: objc.Id<objc.AnyObj>) -> u8
+
+    // NSPasteboard
+    @objc("generalPasteboard") fn general_pasteboard(cls: objc.ObjcClass) -> Option<objc.Id<objc.AnyObj>>
+    @objc("types") fn pb_types(pb: objc.Id<objc.AnyObj>) -> Option<objc.Id<objc.AnyObj>>
+    @objc("stringForType:") fn pb_string_for_type(pb: objc.Id<objc.AnyObj>, ty: objc.Id<objc.AnyObj>) -> Option<objc.Id<objc.AnyObj>>
+
+    // NSOpenPanel / NSSavePanel / UTType / NSURL
+    @objc("openPanel") fn open_panel(cls: objc.ObjcClass) -> Option<objc.Id<objc.AnyObj>>
+    @objc("savePanel") fn save_panel(cls: objc.ObjcClass) -> Option<objc.Id<objc.AnyObj>>
+    @objc("setTitle:") fn set_title(p: objc.Id<objc.AnyObj>, t: objc.Id<objc.AnyObj>)
+    @objc("setNameFieldStringValue:") fn set_name_field(p: objc.Id<objc.AnyObj>, name: objc.Id<objc.AnyObj>)
+    @objc("setCanChooseFiles:") fn set_can_choose_files(p: objc.Id<objc.AnyObj>, v: u8)
+    @objc("setCanChooseDirectories:") fn set_can_choose_dirs(p: objc.Id<objc.AnyObj>, v: u8)
+    @objc("setAllowsMultipleSelection:") fn set_allows_multi(p: objc.Id<objc.AnyObj>, v: u8)
+    @objc("setResolvesAliases:") fn set_resolves_aliases(p: objc.Id<objc.AnyObj>, v: u8)
+    @objc("setCanCreateDirectories:") fn set_can_create_dirs(p: objc.Id<objc.AnyObj>, v: u8)
+    @objc("setAllowedContentTypes:") fn set_allowed_types(p: objc.Id<objc.AnyObj>, types: objc.Id<objc.AnyObj>)
+    @objc("runModal") fn run_modal(p: objc.Id<objc.AnyObj>) -> i64
+    @objc("URL") fn url(obj: objc.Id<objc.AnyObj>) -> Option<objc.Id<objc.AnyObj>>
+    @objc("isFileURL") fn is_file_url(u: objc.Id<objc.AnyObj>) -> u8
+    @objc("URLByResolvingSymlinksInPath") fn resolve_symlinks(u: objc.Id<objc.AnyObj>) -> Option<objc.Id<objc.AnyObj>>
+    @objc("path") fn url_path(u: objc.Id<objc.AnyObj>) -> Option<objc.Id<objc.AnyObj>>
+    @objc("typeWithFilenameExtension:") fn uttype_for_ext(cls: objc.ObjcClass, ext: objc.Id<objc.AnyObj>) -> Option<objc.Id<objc.AnyObj>>
+
+    // SMAppService
+    @objc("mainAppService") fn main_app_service(cls: objc.ObjcClass) -> Option<objc.Id<objc.AnyObj>>
+    @objc("status") fn status(obj: objc.Id<objc.AnyObj>) -> i64
+    @objc("registerAndReturnError:") fn register_service(svc: objc.Id<objc.AnyObj>, @ptr mut err: [u64]) -> u8
+    @objc("unregisterAndReturnError:") fn unregister_service(svc: objc.Id<objc.AnyObj>, @ptr mut err: [u64]) -> u8
+
+    // C / CoreFoundation / libdispatch / libobjc helpers
+    fn retain_to_ptr(obj: objc.Id<objc.AnyObj>) -> Option<std.ffi.Ptr<u8>> = "objc_retain"
+    fn release_ptr(p: std.ffi.Ptr<u8>) = "objc_release"
+    fn calloc_words(count: u64, size: u64) -> Option<std.ffi.MutPtr<u64>> = "calloc"
+    fn cf_str_external_rep(alloc: Option<std.ffi.Ptr<u8>>, s: objc.Id<objc.AnyObj>, enc: u32, loss_byte: u8) -> Option<objc.Retained<objc.AnyObj>> = "CFStringCreateExternalRepresentation"
+    fn dispatch_once_f(pred: std.ffi.MutPtr<u64>, ctx: Option<std.ffi.Ptr<u8>>, work: std.ffi.CFn<fn(Option<std.ffi.Ptr<u8>>) -> ()>) = "dispatch_once_f"
+    fn dispatch_sync_f(queue: std.ffi.Ptr<objc.DispatchQueueRaw>, ctx: Option<std.ffi.Ptr<u8>>, work: std.ffi.CFn<fn(Option<std.ffi.Ptr<u8>>) -> ()>) = "dispatch_sync_f"
+    fn dispatch_attr_qos(base: Option<std.ffi.Ptr<u8>>, qos: u32, rel_prio: i32) -> Option<std.ffi.Ptr<u8>> = "dispatch_queue_attr_make_with_qos_class"
+    fn dispatch_queue_create(label: std.ffi.CStr, attr: Option<std.ffi.Ptr<u8>>) -> Option<std.ffi.Ptr<objc.DispatchQueueRaw>> = "dispatch_queue_create"
+    fn now_ns() -> u64 = "hex_mac_now_ns"
+    fn wake_ui() = "hex_mac_wake_ui"
+
+    // Framework globals & process-lifetime once slots (in runtime_mac.m)
+    @c_symbol("NSApp") fn ns_app_slot() -> std.ffi.Ptr<u64>
+    @c_symbol("NSPasteboardTypeString") fn pb_type_string_slot() -> std.ffi.Ptr<u64>
+    @c_symbol("hex_mac_login_slot") fn login_slot() -> std.ffi.MutPtr<u64>
+
+    // Trampoline addresses for dispatch_{once,sync,async}_f
+    @c_symbol("hex_mac_objc_dialog_main") fn dialog_main_cb() -> std.ffi.CFn<fn(Option<std.ffi.Ptr<u8>>) -> ()>
+    @c_symbol("hex_mac_objc_frontmost_main") fn frontmost_main_cb() -> std.ffi.CFn<fn(Option<std.ffi.Ptr<u8>>) -> ()>
+    @c_symbol("hex_mac_objc_activate_main") fn activate_main_cb() -> std.ffi.CFn<fn(Option<std.ffi.Ptr<u8>>) -> ()>
+    @c_symbol("hex_mac_objc_pb_read_main") fn pb_read_main_cb() -> std.ffi.CFn<fn(Option<std.ffi.Ptr<u8>>) -> ()>
+    @c_symbol("hex_mac_objc_login_init") fn login_init_cb() -> std.ffi.CFn<fn(Option<std.ffi.Ptr<u8>>) -> ()>
+    @c_symbol("hex_mac_objc_login_worker") fn login_worker_cb() -> std.ffi.CFn<fn(Option<std.ffi.Ptr<u8>>) -> ()>
+}
+
+// ---- Shared package-internal helpers (also used by `mac_calendar.blood`) ----
+
+priv fn mac_nsstring(s: str) -> Option<objc.Id<objc.AnyObj>> needs { MacObjc } {
+    provide { std.mem.Arena } {
+        let cs_opt: Option<std.ffi.CStr> = try {
+            .Some(std.ffi.CStr.from_str(s)?)
+        } catch {
+            std.Malformed { .. } => .None
+        }
+        let .Some(cs) = cs_opt else { return .None }
+        MacObjc.str_from_utf8(MacObjc.cls_string(), cs)
+    }
+}
+
+priv fn mac_nsdata_to_vec(d: objc.Id<objc.AnyObj>) -> Vec<u8> needs { MacObjc } {
+    let n = MacObjc.length(d)
+    if n == 0 { return [] }
+    let buf: Vec<u8> = Vec.filled<u8>(n, 0u8)
+    let view_mut = buf.items.slice_mut(0, n)
+    MacObjc.data_get_bytes(d, mut view_mut, n)
+    buf
+}
+
+/// Converts an `NSString` to UTF-8 bytes via `dataUsingEncoding:NSUTF8StringEncoding`.
+/// Returns `.None` if empty or if the string contains unpaired UTF-16 surrogates.
+priv fn mac_nsstring_utf8_bytes(s: objc.Id<objc.AnyObj>) -> Option<Vec<u8>> needs { MacObjc, objc.AutoreleasePool } {
+    if MacObjc.length(s) == 0 { return .None }
+    let .Some(d) = MacObjc.data_using_encoding(s, NS_UTF8_ENCODING) else { return .None }
+    defer objc.end_autoreleased(move d)
+    let bytes = mac_nsdata_to_vec(d)
+    if bytes.is_empty() { .None } else { .Some(bytes) }
+}
+
+/// Converts an `NSString` to an owned `str`, falling back to `CFStringCreateExternalRepresentation`
+/// with `'?'` loss byte for unpaired UTF-16 surrogates (matching `calendar_mac.m`).
+priv fn mac_nsstring_to_str_lossy(s: objc.Id<objc.AnyObj>) -> str needs { MacObjc, objc.AutoreleasePool, objc.ObjcArc } {
+    if MacObjc.length(s) == 0 { return "" }
+    if MacObjc.data_using_encoding(s, NS_UTF8_ENCODING) is .Some(d) {
+        defer objc.end_autoreleased(move d)
+        let bytes = mac_nsdata_to_vec(d)
+        return std.text.from_utf8(bytes) ?? ""
+    }
+    let .Some(cf_data) = MacObjc.cf_str_external_rep(.None, s, CF_STRING_ENCODING_UTF8, '?') else { return "" }
+    defer objc.release(move cf_data)
+    let bytes = objc.with_id<objc.AnyObj, Vec<u8>>(cf_data) { id => mac_nsdata_to_vec(id) }
+    std.text.from_utf8(bytes) ?? ""
+}
+
+priv fn mac_copy_bytes(src: [u8], n: u64, mut out: [u8]) -> u64 {
+    for i in 0..n {
+        out[i] = src[i]
+    }
+    n
+}
+
+priv fn mac_copy_exact_bytes(bytes: [u8], mut out: [u8]) -> u64 {
+    let cap = out.len()
+    if cap == 0 || bytes.is_empty() || bytes.len() > cap || has_nul_byte(bytes) { return 0 }
+    mac_copy_bytes(bytes, bytes.len(), mut out)
+}
+
+priv fn mac_copy_prefix_utf8(bytes: [u8], mut out: [u8]) -> u64 {
+    let n = utf8_safe_prefix_len(bytes, out.len())
+    if n == 0 { return 0 }
+    mac_copy_bytes(bytes, n, mut out)
+}
+
+/// Allocates a `+1` instance of `cls` via `new` and returns its retained raw pointer for a
+/// process-lifetime singleton slot (or `0` on allocation failure).
+priv fn mac_new_retained_raw(cls: objc.ObjcClass) -> u64 needs { MacObjc, objc.ObjcArc } {
+    let .Some(r) = MacObjc.new_obj(cls) else { return 0 }
+    defer objc.release(move r)
+    objc.with_id<objc.AnyObj, u64>(r) { id =>
+        match MacObjc.retain_to_ptr(id) {
+            .Some(p) => p.raw()
+            .None => 0
+        }
+    }
+}
+
+priv fn mac_nslock_lock(lock_raw: u64) needs { std.Unsafe, MacObjc } {
+    if lock_raw == 0 { return }
+    objc.with_receiver<()>(std.ffi.Ptr.from_raw<u8>(lock_raw)) { lk =>
+        MacObjc.lock(lk)
+    }
+}
+
+priv fn mac_nslock_unlock(lock_raw: u64) needs { std.Unsafe, MacObjc } {
+    if lock_raw == 0 { return }
+    objc.with_receiver<()>(std.ffi.Ptr.from_raw<u8>(lock_raw)) { lk =>
+        MacObjc.unlock(lk)
+    }
+}
+
+priv fn mac_dispatch_sync_main(box_id: u64, cb: std.ffi.CFn<fn(Option<std.ffi.Ptr<u8>>) -> ()>) needs { std.Unsafe, MacObjc, objc.MainQueueSys } {
+    let .Some(q) = objc.dispatch_get_main_queue() else { return }
+    let ctx = std.ffi.Ptr.from_raw<u8>(box_id)
+    MacObjc.dispatch_sync_f(q, .Some(ctx), cb)
+}
+
+priv fn mac_ascii_lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        out.push_byte(if b >= 'A' && b <= 'Z' { b + 32u8 } else { b })
+    }
+    out.to_str() ?? ""
+}
+
+// ---- Pilot #3a: NSBundle metadata (`runtime_mac.m`) ----
+
+priv fn bundle_short_version_bytes() -> Option<Vec<u8>> needs { MacObjc, objc.AutoreleasePool } {
+    let .Some(b) = MacObjc.main_bundle(MacObjc.cls_bundle()) else { return .None }
+    defer objc.end_autoreleased(move b)
+    let .Some(key) = MacObjc.str_from_utf8(MacObjc.cls_string(), std.ffi.cstr_static("CFBundleShortVersionString")) else { return .None }
+    defer objc.end_autoreleased(move key)
+    let .Some(val) = MacObjc.bundle_info(b, key) else { return .None }
+    defer objc.end_autoreleased(move val)
+    if MacObjc.is_kind_of(val, MacObjc.cls_string()) == 0u8 { return .None }
+    if MacObjc.length(val) == 0 { return .None }
+    let .Some(ver) = MacObjc.utf8_str(val) else { return .None }
+    .Some(std.bytes.of_str(ver))
+}
+
+priv fn bundle_field_bytes(which: u8) -> Option<Vec<u8>> needs { MacObjc, objc.AutoreleasePool } {
+    let .Some(b) = MacObjc.main_bundle(MacObjc.cls_bundle()) else { return .None }
+    defer objc.end_autoreleased(move b)
+    let val_opt = match which {
+        0 => MacObjc.bundle_id(b)
+        1 => MacObjc.bundle_path(b)
+        _ => MacObjc.executable_path(b)
+    }
+    let .Some(val) = val_opt else { return .None }
+    defer objc.end_autoreleased(move val)
+    mac_nsstring_utf8_bytes(val)
+}
+
+priv fn bundle_field_copy(which: u8, mut out: [u8]) -> u64 needs { MacObjc, objc.AutoreleasePool } {
+    if out.is_empty() { return 0 }
+    let got = objc.with_autorelease_pool<Option<Vec<u8>>>() { bundle_field_bytes(which) }
+    let .Some(bytes) = got else { return 0 }
+    mac_copy_exact_bytes(bytes.view_of(), mut out)
+}
+
+@target(os: "macos")
+@export("hex_mac_bundle_short_version")
+pub fn mac_bundle_short_version(mut out: [u8]) -> u64 {
+    if out.is_empty() { return 0 }
+    provide { MacObjc, objc.Runtime, objc.DarwinAutoreleasePool } {
+        let got = objc.with_autorelease_pool<Option<Vec<u8>>>() { bundle_short_version_bytes() }
+        let .Some(bytes) = got else { return 0 }
+        mac_copy_prefix_utf8(bytes.view_of(), mut out)
+    }
+}
+
+@target(os: "macos")
+@export("hex_mac_bundle_id")
+pub fn mac_bundle_id(mut out: [u8]) -> u64 {
+    provide { MacObjc, objc.Runtime, objc.DarwinAutoreleasePool } {
+        bundle_field_copy(0u8, mut out)
+    }
+}
+
+@target(os: "macos")
+@export("hex_mac_bundle_path")
+pub fn mac_bundle_path(mut out: [u8]) -> u64 {
+    provide { MacObjc, objc.Runtime, objc.DarwinAutoreleasePool } {
+        bundle_field_copy(1u8, mut out)
+    }
+}
+
+@target(os: "macos")
+@export("hex_mac_bundle_executable_path")
+pub fn mac_bundle_executable_path(mut out: [u8]) -> u64 {
+    provide { MacObjc, objc.Runtime, objc.DarwinAutoreleasePool } {
+        bundle_field_copy(2u8, mut out)
+    }
+}
+
+// ---- Pilot #3b: NSWorkspace & NSPasteboard (`runtime_mac.m`) ----
+
+priv struct BytesReply {
+    cap: u64
+    bytes: Option<Vec<u8>>
+}
+
+priv struct ActivateReq {
+    bundle: str
+    ok: u64
+}
+
+priv fn frontmost_name_on_main() -> Option<Vec<u8>> needs { MacObjc, objc.AutoreleasePool } {
+    let .Some(ws) = MacObjc.shared_workspace(MacObjc.cls_workspace()) else { return .None }
+    defer objc.end_autoreleased(move ws)
+    let .Some(app) = MacObjc.frontmost_app(ws) else { return .None }
+    defer objc.end_autoreleased(move app)
+    let .Some(name) = MacObjc.localized_name(app) else { return .None }
+    defer objc.end_autoreleased(move name)
+    mac_nsstring_utf8_bytes(name)
+}
+
+@target(os: "macos")
+@c_fn("hex_mac_objc_frontmost_main")
+pub fn mac_objc_frontmost_main(ctx: Option<std.ffi.Ptr<u8>>) {
+    let .Some(p) = ctx else { return }
+    let id = p.raw()
+    provide { MacObjc, objc.Runtime, objc.DarwinAutoreleasePool } {
+        let rep = std.hot.box_take<BytesReply>(id)
+        defer std.hot.box_put<BytesReply>(id, move rep)
+        rep.bytes = objc.with_autorelease_pool<Option<Vec<u8>>>() { frontmost_name_on_main() }
+    }
+}
+
+@target(os: "macos")
+@export("hex_mac_frontmost_app_name")
+pub fn mac_frontmost_app_name(mut out: [u8]) -> u64 {
+    if out.is_empty() { return 0 }
+    provide { std.Unsafe, MacObjc, objc.Runtime, objc.DarwinAutoreleasePool, objc.MainThreadSys, objc.MainQueueSys } {
+        let got: Option<Vec<u8>> = if objc.MainThreadSys.pthread_main_np() != 0i32 {
+            objc.with_autorelease_pool<Option<Vec<u8>>>() { frontmost_name_on_main() }
+        } else {
+            let box_id = std.hot.box_new_shared<BytesReply>(move BytesReply { cap: out.len(), bytes: .None })
+            mac_dispatch_sync_main(box_id, MacObjc.frontmost_main_cb())
+            std.hot.box_into_inner<BytesReply>(box_id).bytes
+        }
+        let .Some(bytes) = got else { return 0 }
+        mac_copy_prefix_utf8(bytes.view_of(), mut out)
+    }
+}
+
+priv fn activate_bundle_on_main(bundle: str) -> u64 needs { MacObjc, objc.AutoreleasePool } {
+    let .Some(bid) = mac_nsstring(bundle) else { return 0 }
+    defer objc.end_autoreleased(move bid)
+    let .Some(apps) = MacObjc.running_apps(MacObjc.cls_running_app(), bid) else { return 0 }
+    defer objc.end_autoreleased(move apps)
+    let count = MacObjc.array_count(apps)
+    for i in 0..count {
+        let .Some(app) = MacObjc.array_at(apps, i) else { continue }
+        defer objc.end_autoreleased(move app)
+        if MacObjc.is_terminated(app) == 0u8 && MacObjc.activate_with_options(app, 0) != 0u8 {
+            return 1
+        }
+    }
+    0
+}
+
+@target(os: "macos")
+@c_fn("hex_mac_objc_activate_main")
+pub fn mac_objc_activate_main(ctx: Option<std.ffi.Ptr<u8>>) {
+    let .Some(p) = ctx else { return }
+    let id = p.raw()
+    provide { MacObjc, objc.Runtime, objc.DarwinAutoreleasePool } {
+        let req = std.hot.box_take<ActivateReq>(id)
+        defer std.hot.box_put<ActivateReq>(id, move req)
+        req.ok = objc.with_autorelease_pool<u64>() { activate_bundle_on_main(req.bundle) }
+    }
+}
+
+@target(os: "macos")
+@export("hex_mac_activate_bundle")
+pub fn mac_activate_bundle(bundle: [u8]) -> u64 {
+    if bundle.is_empty() || bundle.len() > 256 || has_nul_byte(bundle) { return 0 }
+    let .Some(bid) = slice_to_str_exact(bundle, bundle.len()) else { return 0 }
+    provide { std.Unsafe, MacObjc, objc.Runtime, objc.DarwinAutoreleasePool, objc.MainThreadSys, objc.MainQueueSys } {
+        if objc.MainThreadSys.pthread_main_np() != 0i32 {
+            objc.with_autorelease_pool<u64>() { activate_bundle_on_main(bid) }
+        } else {
+            let box_id = std.hot.box_new_shared<ActivateReq>(move ActivateReq { bundle: bid, ok: 0 })
+            mac_dispatch_sync_main(box_id, MacObjc.activate_main_cb())
+            std.hot.box_into_inner<ActivateReq>(box_id).ok
+        }
+    }
+}
+
+priv fn pb_read_on_main(cap: u64) -> Option<Vec<u8>> needs { std.Unsafe, MacObjc, objc.AutoreleasePool } {
+    let .Some(pb) = MacObjc.general_pasteboard(MacObjc.cls_pasteboard()) else { return .None }
+    defer objc.end_autoreleased(move pb)
+    if MacObjc.pb_types(pb) is .Some(types) {
+        defer objc.end_autoreleased(move types)
+        let count = MacObjc.array_count(types)
+        for i in 0..count {
+            let .Some(t) = MacObjc.array_at(types, i) else { continue }
+            defer objc.end_autoreleased(move t)
+            if MacObjc.utf8_str(t) is .Some(ts) && is_concealed_pasteboard_type(ts) {
+                return .None
+            }
+        }
+    }
+    let ty_raw = MacObjc.pb_type_string_slot().read()
+    if ty_raw == 0 { return .None }
+    let s_opt = objc.with_receiver<Option<objc.Id<objc.AnyObj>>>(std.ffi.Ptr.from_raw<u8>(ty_raw)) { ty =>
+        MacObjc.pb_string_for_type(pb, ty)
+    }
+    let .Some(s) = s_opt else { return .None }
+    defer objc.end_autoreleased(move s)
+    if MacObjc.length(s) == 0 { return .None }
+    let .Some(d) = MacObjc.data_using_encoding(s, NS_UTF8_ENCODING) else { return .None }
+    defer objc.end_autoreleased(move d)
+    let dlen = MacObjc.length(d)
+    if dlen == 0 || dlen > cap { return .None }
+    let bytes = mac_nsdata_to_vec(d)
+    if has_nul_byte(bytes.view_of()) { return .None }
+    .Some(bytes)
+}
+
+@target(os: "macos")
+@c_fn("hex_mac_objc_pb_read_main")
+pub fn mac_objc_pb_read_main(ctx: Option<std.ffi.Ptr<u8>>) {
+    let .Some(p) = ctx else { return }
+    let id = p.raw()
+    provide { std.Unsafe, MacObjc, objc.Runtime, objc.DarwinAutoreleasePool } {
+        let rep = std.hot.box_take<BytesReply>(id)
+        defer std.hot.box_put<BytesReply>(id, move rep)
+        rep.bytes = objc.with_autorelease_pool<Option<Vec<u8>>>() { pb_read_on_main(rep.cap) }
+    }
+}
+
+@target(os: "macos")
+@export("hex_mac_pb_read_text")
+pub fn mac_pb_read_text(mut out: [u8]) -> u64 {
+    let cap = out.len()
+    if cap == 0 { return 0 }
+    provide { std.Unsafe, MacObjc, objc.Runtime, objc.DarwinAutoreleasePool, objc.MainThreadSys, objc.MainQueueSys } {
+        let got: Option<Vec<u8>> = if objc.MainThreadSys.pthread_main_np() != 0i32 {
+            objc.with_autorelease_pool<Option<Vec<u8>>>() { pb_read_on_main(cap) }
+        } else {
+            let box_id = std.hot.box_new_shared<BytesReply>(move BytesReply { cap, bytes: .None })
+            mac_dispatch_sync_main(box_id, MacObjc.pb_read_main_cb())
+            std.hot.box_into_inner<BytesReply>(box_id).bytes
+        }
+        let .Some(bytes) = got else { return 0 }
+        if bytes.len() > cap { return 0 }
+        mac_copy_bytes(bytes.view_of(), bytes.len(), mut out)
+    }
+}
+
+// ---- Pilot #3c: Coalesced async SMAppService login item (`runtime_mac.m`) ----
+
+priv fn map_sm_status(st: i64) -> u64 {
+    if st == SM_STATUS_ENABLED { 1 }
+    else if st == SM_STATUS_REQUIRES_APPROVAL { 2 }
+    else { 0 }
+}
+
+@target(os: "macos")
+@c_fn("hex_mac_objc_login_init")
+pub fn mac_objc_login_init(_ctx: Option<std.ffi.Ptr<u8>>) {
+    provide { std.Unsafe, MacObjc, objc.Runtime, objc.TryRuntime, objc.ArcRuntime, objc.DarwinArc } {
+        let .Some(mem) = MacObjc.calloc_words(LOGIN_WORDS, 8) else { return }
+        let lk = mac_new_retained_raw(MacObjc.cls_lock())
+        let attr = MacObjc.dispatch_attr_qos(.None, QOS_CLASS_UTILITY, 0i32)
+        let q_raw = match MacObjc.dispatch_queue_create(std.ffi.cstr_static("com.kitlangton.blood-hex.login-item"), attr) {
+            .Some(q) => q.raw()
+            .None => 0
+        }
+        mem.write_at(LOGIN_LOCK, lk)
+        mem.write_at(LOGIN_QUEUE, q_raw)
+        MacObjc.login_slot().write_at(1, mem.raw())
+    }
+}
+
+priv fn login_state() -> Option<std.ffi.MutPtr<u64>> needs { std.Unsafe, MacObjc } {
+    let slot = MacObjc.login_slot()
+    MacObjc.dispatch_once_f(slot, .None, MacObjc.login_init_cb())
+    let raw = slot.read_at(1)
+    if raw == 0 { .None } else { .Some(std.ffi.MutPtr.from_raw<u64>(raw)) }
+}
+
+priv fn login_query_status() -> u64 needs { MacObjc, objc.AutoreleasePool } {
+    let .Some(svc) = MacObjc.main_app_service(MacObjc.cls_app_service()) else { return 0 }
+    defer objc.end_autoreleased(move svc)
+    map_sm_status(MacObjc.status(svc))
+}
+
+priv fn login_apply_once(want: u64) -> u64 needs { MacObjc, objc.AutoreleasePool } {
+    let .Some(svc) = MacObjc.main_app_service(MacObjc.cls_app_service()) else { return 0 }
+    defer objc.end_autoreleased(move svc)
+    provide { std.mem.Arena } {
+        let err_slice: [u64] = std.slice.new<u64>(1, 0)
+        if want != 0 {
+            let _ = MacObjc.register_service(svc, mut err_slice)
+        } else {
+            let _ = MacObjc.unregister_service(svc, mut err_slice)
+        }
+    }
+    map_sm_status(MacObjc.status(svc))
+}
+
+@target(os: "macos")
+@c_fn("hex_mac_objc_login_worker")
+pub fn mac_objc_login_worker(ctx: Option<std.ffi.Ptr<u8>>) {
+    let .Some(p) = ctx else { return }
+    provide { std.Unsafe, MacObjc, objc.Runtime, objc.DarwinAutoreleasePool } {
+        let st = std.ffi.MutPtr.from_raw<u64>(p.raw())
+        let lk = st.read_at(LOGIN_LOCK)
+        loop {
+            mac_nslock_lock(lk)
+            let gen = st.read_at(LOGIN_GEN)
+            let want = st.read_at(LOGIN_TARGET)
+            mac_nslock_unlock(lk)
+
+            let mapped = objc.with_autorelease_pool<u64>() { login_apply_once(want) }
+            let done_ns = MacObjc.now_ns()
+
+            mac_nslock_lock(lk)
+            st.write_at(LOGIN_SETTLED, mapped)
+            st.write_at(LOGIN_SETTLED_NS, done_ns)
+            let done = st.read_at(LOGIN_GEN) == gen
+            if done { st.write_at(LOGIN_BUSY, 0) }
+            mac_nslock_unlock(lk)
+            if done { break }
+        }
+        MacObjc.wake_ui()
+    }
+}
+
+/// Returns 0=disabled, 1=enabled, 2=requires approval, 3=unsupported, 4=pending-off, 5=pending-on.
+@target(os: "macos")
+@export("hex_mac_login_item_status")
+pub fn mac_login_item_status() -> u64 {
+    provide { std.Unsafe, MacObjc, objc.Runtime, objc.DarwinAutoreleasePool } {
+        let .Some(st) = login_state() else { return 3 }
+        let lk = st.read_at(LOGIN_LOCK)
+        let now = MacObjc.now_ns()
+        mac_nslock_lock(lk)
+        let busy = st.read_at(LOGIN_BUSY) != 0
+        let target = st.read_at(LOGIN_TARGET)
+        let settled = st.read_at(LOGIN_SETTLED)
+        let settled_ns = st.read_at(LOGIN_SETTLED_NS)
+        mac_nslock_unlock(lk)
+        if busy { return if target != 0 { 5 } else { 4 } }
+        if settled_ns != 0 && now >= settled_ns && (now - settled_ns) < LOGIN_CACHE_NS {
+            return settled
+        }
+        let mapped = objc.with_autorelease_pool<u64>() { login_query_status() }
+        let done_ns = MacObjc.now_ns()
+        mac_nslock_lock(lk)
+        if st.read_at(LOGIN_BUSY) == 0 {
+            st.write_at(LOGIN_SETTLED, mapped)
+            st.write_at(LOGIN_SETTLED_NS, done_ns)
+        }
+        mac_nslock_unlock(lk)
+        mapped
+    }
+}
+
+@target(os: "macos")
+@export("hex_mac_login_item_set")
+pub fn mac_login_item_set(enable: u64) -> u64 {
+    provide { std.Unsafe, MacObjc, objc.MainQueueSys } {
+        let .Some(st) = login_state() else { return 0 }
+        let lk = st.read_at(LOGIN_LOCK)
+        let q_raw = st.read_at(LOGIN_QUEUE)
+        if q_raw == 0 { return 0 }
+        mac_nslock_lock(lk)
+        st.write_at(LOGIN_TARGET, if enable != 0 { 1 } else { 0 })
+        st.write_at(LOGIN_GEN, st.read_at(LOGIN_GEN).wrapping_add(1))
+        let spawn = st.read_at(LOGIN_BUSY) == 0
+        st.write_at(LOGIN_BUSY, 1)
+        mac_nslock_unlock(lk)
+        if spawn {
+            let q = std.ffi.Ptr.from_raw<objc.DispatchQueueRaw>(q_raw)
+            let ctx = std.ffi.Ptr.from_raw<u8>(st.raw())
+            if !objc.dispatch_async_f(q, .Some(ctx), MacObjc.login_worker_cb()) {
+                mac_nslock_lock(lk)
+                st.write_at(LOGIN_BUSY, 0)
+                mac_nslock_unlock(lk)
+                return 0
+            }
+        }
+        1
+    }
+}
+
+// ---- Pilot #4: Exclusive file write (`file_drop_mac.m`) ----
+
+@target(os: "macos")
+@export("hex_mac_write_file_excl")
+pub fn mac_write_file_excl(path: [u8], data: [u8], max_bytes: u64) -> u64 {
+    provide { std.sys.SystemFs } {
+        write_file_excl_fs(path, data, max_bytes)
+    }
+}

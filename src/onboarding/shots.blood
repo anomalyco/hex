@@ -1,0 +1,193 @@
+/// Moments of the first-run guide to render offscreen, such as `--demo onboarding-demo@26.4` or
+/// `onboarding-ax-stale`. Nothing here touches permissions, downloads or devices.
+namespace hex
+
+/// What has happened on the page.
+@derive(Copy, Eq, Show)
+priv enum OnbTwist { None, Failed, Stalled, Denied, Asked, Stale, Granted, Here, Pick, Login, Play, Keep, Tap, Turn }
+
+@derive(Copy)
+priv struct OnbShot {
+    page: OnbPage = OnbPage.Setup
+    twist: OnbTwist = OnbTwist.None
+    /// Seconds into the page, or since what happened on it; below zero is once it has settled.
+    at: f32 = -1.0
+}
+
+/// Reads `onboarding[-PAGE[-TWIST]][@SECONDS]`.
+pub fn OnbShot.parse(tok: str) -> Option<OnbShot> {
+    let end = tok.len()
+    let shot = OnbShot {}
+    for i in 0..tok.len() {
+        if tok.byte(i) == '@' {
+            shot.at = parse_f32_checked(tok[(i + 1)..tok.len()])?
+            end = i
+            break
+        }
+    }
+    let spec = tok[0..end].clone()
+    let parts = spec.split("-")
+    if parts[0] != "onboarding" || parts.len() > 3 { return .None }
+    if parts.len() > 1 { shot.page = onb_page_named(parts[1])? }
+    if parts.len() > 2 { shot.twist = onb_twist_named(parts[2])? }
+    .Some(shot)
+}
+
+priv fn onb_page_named(s: str) -> Option<OnbPage> {
+    if s == "setup" { .Some(.Setup) }
+    else if s == "models" { .Some(.Models) }
+    else if s == "demo" { .Some(.Demo) }
+    else if s == "mic" { .Some(.Microphone) }
+    else if s == "ax" { .Some(.Accessibility) }
+    else if s == "download" { .Some(.Waiting) }
+    else if s == "sketch" { .Some(.Sketch) }
+    else if s == "try" { .Some(.Game) }
+    else if s == "ready" { .Some(.Ready) }
+    else { .None }
+}
+
+priv fn onb_twist_named(s: str) -> Option<OnbTwist> {
+    if s == "failed" { .Some(.Failed) }
+    else if s == "stalled" { .Some(.Stalled) }
+    else if s == "denied" { .Some(.Denied) }
+    else if s == "asked" { .Some(.Asked) }
+    else if s == "stale" { .Some(.Stale) }
+    else if s == "granted" { .Some(.Granted) }
+    else if s == "here" { .Some(.Here) }
+    else if s == "pick" { .Some(.Pick) }
+    else if s == "login" { .Some(.Login) }
+    else if s == "play" { .Some(.Play) }
+    else if s == "keep" { .Some(.Keep) }
+    else if s == "tap" { .Some(.Tap) }
+    else if s == "turn" { .Some(.Turn) }
+    else { .None }
+}
+
+/// The page a first run turns to `p` from.
+@budget(max_heap_allocs: 0)
+priv fn OnbPage.before(p: OnbPage) -> OnbPage {
+    match p {
+        .Setup | .Models | .Demo => .Setup
+        .Microphone => .Demo
+        .Accessibility => .Microphone
+        .Waiting => .Accessibility
+        .Sketch | .Game => .Waiting
+        .Ready => .Game
+    }
+}
+
+/// What the practice is answered with in a shot: two messages, then a name, then a few more.
+priv const ANSWERS: [str; 5] = ["Sure, oat or normal? Back in ten.", "Asking anyway.", "Alex Morgan", "Tell the goose I'm coming.", "Sure, five minutes."]
+/// How soon after a message lights up its answer begins, how far its words are apart, and how long
+/// a score is looked at before playing goes on.
+priv const ANSWERS_AFTER: f32 = 0.55
+priv const WORD_EVERY: f32 = 0.2
+priv const SCORE_LOOK: f32 = 4.0
+
+/// Plays the practice at `now` as a person would, and returns how loud they are.
+pub fn OnbGame.rehearse(mut g: OnbGame, now: f32, keep: bool) -> f32 {
+    if g.score is .Some(s) && !g.playing() && keep && now >= s.at + SCORE_LOOK { g.keep(now) }
+    if !g.playing() { return 0.0 }
+    // The first message still to answer, once it is lit.
+    let next = g.next() ?? return 0.0
+    let n = g.rounds[next].n
+    let lit = g.rounds[next].lit
+    if now < lit { return 0.0 }
+    let answer = ANSWERS[n % ANSWERS.len()]
+    if !g.holding {
+        if now >= lit + ANSWERS_AFTER { g.hold(now) }
+        return 0.0
+    }
+    let spoken = now - g.turned
+    let words = answer.split(" ")
+    if spoken >= WORD_EVERY * (words.len() + 2).to_f32() {
+        g.paste(answer, now)
+        return 0.0
+    }
+    words.truncate((spoken / WORD_EVERY).to_u64())
+    if words.len() > 0 { g.hear(std.text.join(words, " "), now) }
+    0.05 * demo_voice_level(spoken)
+}
+
+/// Puts the guide at `shot`: the page and its state, then every frame up to that moment.
+priv fn stage_onboarding_shot(mut st: HistoryUiState, mut snap: SettingsSnap, shot: OnbShot) {
+    let page = shot.page
+    let twist = shot.twist
+    let onb = OnboardingState { active: true, picked: true, stage: OnbStage { art: st.onboarding.stage.art } }
+    onb.step = match page {
+        .Setup | .Models => OnboardingStep.Welcome
+        .Demo => .Demo
+        .Microphone => .Microphone
+        .Accessibility => .Accessibility
+        .Waiting | .Sketch => .ModelWait
+        .Game => .TryIt
+        .Ready => .Ready
+    }
+    let here = twist is .Here || page is .Game || page is .Ready
+    let granted = here || page is .Waiting || page is .Sketch || twist is .Failed
+    let mb: u64 = if page is .Setup { 59 } else if page is .Demo || page is .Models { 307 } else { 227 }
+    if page is .Models {
+        onb.choosing = true
+        onb.picked = twist is .Pick
+    }
+    onb.had_model = page is .Game && !(twist is .Turn)
+    if page is .Models {
+        // The list is for when others are here but the recommended one isn't.
+        let others: Vec<InstalledModel> = []
+        for m in st.models { if !std.text.lower(m.filename).contains("parakeet") { others.push(m.clone()) } }
+        st.models = move others
+    } else if !here {
+        st.models = []
+    }
+    snap.perms = PermissionsSnap { mic_ok: granted || page is .Accessibility, ax_ok: granted, input_ok: true }
+    if twist is .Failed {
+        snap.download = ModelDownloadSnap { failed_slot: MODEL_SLOT_PARAKEET + 1 }
+        st.status_note = "Couldn't reach huggingface.co"
+    } else if !here {
+        snap.download = ModelDownloadSnap { state: DL_STATE_DOWNLOADING, slot: MODEL_SLOT_PARAKEET, bytes_done: mb * 1_000_000, bytes_total: 731_357_568 }
+    }
+    onb.stalled = twist is .Stalled
+    onb.mic_denied = twist is .Denied
+    onb.ax_asked = twist is .Asked || twist is .Stale
+    onb.ax_stale = twist is .Stale
+    snap.login_enabled = twist is .Login
+    onb.model_state = .Ready
+    let start: f32 = 0.0
+    if twist is .Turn && page != page.before() {
+        onb.stage.open(page.before())
+        onb.stage.run(3.0, !here, twist)
+        if page is .Sketch { onb.stage.watch() }
+        onb.stage.turn(page)
+    } else {
+        onb.stage.open(page)
+        if page is .Sketch { onb.stage.watch() }
+    }
+    if twist is .Granted || twist is .Login {
+        start = 2.0
+        onb.stage.run(start, !here, twist)
+    }
+    if twist is .Granted {
+        snap.perms.mic_ok = true
+        snap.perms.ax_ok = snap.perms.ax_ok || page is .Accessibility
+        onb.stage.granted = onb.stage.clock
+    }
+    if twist is .Login { onb.stage.login_on = onb.stage.clock }
+    if twist is .Tap {
+        onb.practice = .TooShort
+        onb.stage.game.taps = 2
+    }
+    let settled: f32 = if onb.stage.play is .Some(play) && page is .Demo { play.ends } else if page is .Sketch { SKETCH_LEAD_IN + 11.6 } else { 3.0 }
+    onb.stage.run(start + if shot.at >= 0.0 { shot.at } else { settled }, !here, twist)
+    st.onboarding = move onb
+}
+
+/// Plays the page on show up to `until`, frame by frame.
+priv fn OnbStage.run(mut g: OnbStage, until: f32, fetching: bool, twist: OnbTwist) {
+    let dt: f32 = 1.0 / 60.0
+    let plays = twist is .Play || twist is .Keep
+    while g.now() + dt <= until {
+        let voice = if plays { g.game.rehearse(g.now(), twist is .Keep) } else { 0.0 }
+        let _ = g.step(dt, fetching, voice)
+    }
+    let _ = g.step(hex_dsp.f32_max(until - g.now(), 0.0), fetching, 0.0)
+}

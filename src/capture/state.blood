@@ -1,0 +1,753 @@
+/// Capture settings, persistence, file naming/listing, and capture flow state.
+/// Zero `hex_host` imports.
+namespace hex
+
+@derive(Copy, Eq, Show)
+pub enum CaptureMode {
+    Area
+    Window
+    Screen
+    Record
+    OcrText
+}
+
+pub fn CaptureMode.code(m: CaptureMode) -> u64 {
+    match m {
+        CaptureMode.Area => 0
+        CaptureMode.Window => 1
+        CaptureMode.Screen => 2
+        CaptureMode.Record => 3
+        CaptureMode.OcrText => 4
+    }
+}
+
+pub fn CaptureMode.from_code(code: u64) -> CaptureMode {
+    if code == 1 { CaptureMode.Window }
+    else if code == 2 { CaptureMode.Screen }
+    else if code == 3 { CaptureMode.Record }
+    else if code == 4 { CaptureMode.OcrText }
+    else { CaptureMode.Area }
+}
+
+pub fn CaptureMode.slug(m: CaptureMode) -> str {
+    match m {
+        CaptureMode.Area => "area"
+        CaptureMode.Window => "window"
+        CaptureMode.Screen => "screen"
+        CaptureMode.Record => "record"
+        CaptureMode.OcrText => "ocr_text"
+    }
+}
+
+pub fn CaptureMode.try_from_slug(s: str) -> Option<CaptureMode> {
+    let t = std.text.lower(s.trim())
+    if t == "area" || t == "screenshot" { .Some(CaptureMode.Area) }
+    else if t == "window" || t == "win" { .Some(CaptureMode.Window) }
+    else if t == "screen" || t == "full_screen" || t == "full-screen" || t == "fullscreen" { .Some(CaptureMode.Screen) }
+    else if t == "record" || t == "recording" || t == "video" { .Some(CaptureMode.Record) }
+    else if t == "ocr_text" || t == "ocr-text" || t == "ocr" || t == "text" { .Some(CaptureMode.OcrText) }
+    else { .None }
+}
+
+pub fn CaptureMode.from_slug(s: str) -> CaptureMode {
+    CaptureMode.try_from_slug(s) ?? CaptureMode.Area
+}
+
+@derive(Copy, Eq, Show)
+pub enum CaptureFormat {
+    Png
+    Jpeg
+}
+
+pub fn CaptureFormat.slug(f: CaptureFormat) -> str {
+    match f {
+        CaptureFormat.Png => "png"
+        CaptureFormat.Jpeg => "jpeg"
+    }
+}
+
+pub fn CaptureFormat.from_slug(s: str) -> CaptureFormat {
+    let t = std.text.lower(s.trim())
+    if t == "jpeg" || t == "jpg" { CaptureFormat.Jpeg } else { CaptureFormat.Png }
+}
+
+pub fn CaptureFormat.ext(f: CaptureFormat) -> str {
+    match f {
+        CaptureFormat.Png => "png"
+        CaptureFormat.Jpeg => "jpg"
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum RecordCodec {
+    H264
+    Hevc
+}
+
+pub fn RecordCodec.slug(c: RecordCodec) -> str {
+    match c {
+        RecordCodec.H264 => "h264"
+        RecordCodec.Hevc => "hevc"
+    }
+}
+
+pub fn RecordCodec.from_slug(s: str) -> RecordCodec {
+    let t = std.text.lower(s.trim())
+    if t == "hevc" || t == "h265" || t == "h.265" || t == "x265" { RecordCodec.Hevc } else { RecordCodec.H264 }
+}
+
+@derive(Copy, Eq, Show)
+pub enum CaptureKind {
+    Screenshot
+    Recording
+    Annotation
+}
+
+pub fn CaptureKind.code(k: CaptureKind) -> u64 {
+    match k {
+        CaptureKind.Screenshot => 0
+        CaptureKind.Recording => 1
+        CaptureKind.Annotation => 2
+    }
+}
+
+pub fn CaptureKind.slug(k: CaptureKind) -> str {
+    match k {
+        CaptureKind.Screenshot => "screenshot"
+        CaptureKind.Recording => "recording"
+        CaptureKind.Annotation => "annotation"
+    }
+}
+
+priv struct CaptureSettings {
+    enabled: bool = true
+    format: CaptureFormat = CaptureFormat.Png
+    jpeg_quality: u64 = 90
+    scale_1x: bool = false
+    copy_file: bool = true
+    save_file: bool = true
+    quick_access: bool = true
+    stack_corner: CapsuleCorner = CapsuleCorner.BottomLeft
+    freeze_screen: bool = true
+    timer_seconds: u64 = 0
+    frame_rate: u64 = 60
+    max_resolution: u64 = 0
+    record_codec: RecordCodec = RecordCodec.H264
+    record_mic: bool = true
+    record_sys_audio: bool = false
+    record_copy_file: bool = false
+    record_save_file: bool = true
+    area_hotkey: Option<HotkeyBinding> = .None
+    window_hotkey: Option<HotkeyBinding> = .None
+    screen_hotkey: Option<HotkeyBinding> = .None
+    text_hotkey: Option<HotkeyBinding> = .None
+    record_hotkey: Option<HotkeyBinding> = .None
+    annotate_hotkey: Option<HotkeyBinding> = .None
+    folder: str = ""
+}
+
+
+priv fn cap_parse_bool(raw: str) -> Option<bool> {
+    let t = std.text.lower(raw.trim())
+    if t == "1" || t == "true" || t == "yes" || t == "on" { .Some(true) }
+    else if t == "0" || t == "false" || t == "no" || t == "off" { .Some(false) }
+    else { .None }
+}
+
+priv fn cap_load_bool(mut db: bsqlite.Database, key: str, default_val: bool) -> bool needs { std.sys.Fs } {
+    match load_text_setting(mut db, key) {
+        .Some(raw) => match cap_parse_bool(raw) {
+            .Some(v) => v
+            .None => default_val
+        }
+        .None => default_val
+    }
+}
+
+
+priv fn cap_load_u64(mut db: bsqlite.Database, key: str, default_val: u64) -> u64 needs { std.sys.Fs } {
+    match load_text_setting(mut db, key) {
+        .Some(raw) => match parse_u64_opt(raw.trim()) {
+            .Some(v) => v
+            .None => default_val
+        }
+        .None => default_val
+    }
+}
+
+priv fn cap_load_hotkey(mut db: bsqlite.Database, key: str) -> Option<HotkeyBinding> needs { std.sys.Fs } {
+    let parsed: Option<HotkeyBinding> = match load_text_setting(mut db, key) {
+        .Some(raw) => parse_optional_hotkey_setting(raw)
+        .None => Option<HotkeyBinding>.None
+    }
+    parsed
+}
+
+priv fn cap_bool_setting_str(b: bool) -> str {
+    if b { "1" } else { "0" }
+}
+
+priv fn load_capture_settings(mut db: bsqlite.Database) -> CaptureSettings needs { std.sys.Fs } {
+    let format = CaptureFormat.from_slug(load_text_setting(mut db, "capture_format") ?? "")
+    let stack_corner: CapsuleCorner = match load_text_setting(mut db, "capture_stack_corner") {
+        .Some(raw) => if raw.trim().len() == 0 { CapsuleCorner.BottomLeft } else { CapsuleCorner.from_slug(raw) }
+        .None => CapsuleCorner.BottomLeft
+    }
+    let record_codec = RecordCodec.from_slug(load_text_setting(mut db, "capture_record_codec") ?? "")
+    let folder = load_text_setting(mut db, "capture_folder") ?? ""
+    CaptureSettings {
+        enabled: cap_load_bool(mut db, "capture_enabled", true),
+        format,
+        jpeg_quality: cap_load_u64(mut db, "capture_jpeg_quality", 90),
+        scale_1x: cap_load_bool(mut db, "capture_scale_1x", false),
+        copy_file: cap_load_bool(mut db, "capture_copy_file", true),
+        save_file: cap_load_bool(mut db, "capture_save_file", true),
+        quick_access: cap_load_bool(mut db, "capture_quick_access", true),
+        stack_corner,
+        freeze_screen: cap_load_bool(mut db, "capture_freeze_screen", true),
+        timer_seconds: cap_load_u64(mut db, "capture_timer_seconds", 0),
+        frame_rate: cap_load_u64(mut db, "capture_frame_rate", 60),
+        max_resolution: cap_load_u64(mut db, "capture_max_resolution", 0),
+        record_codec,
+        record_mic: cap_load_bool(mut db, "capture_record_mic", true),
+        record_sys_audio: cap_load_bool(mut db, "capture_record_sys_audio", false),
+        record_copy_file: cap_load_bool(mut db, "capture_record_copy_file", false),
+        record_save_file: cap_load_bool(mut db, "capture_record_save_file", true),
+        area_hotkey: cap_load_hotkey(mut db, "capture_area_hotkey"),
+        window_hotkey: cap_load_hotkey(mut db, "capture_window_hotkey"),
+        screen_hotkey: cap_load_hotkey(mut db, "capture_screen_hotkey"),
+        text_hotkey: cap_load_hotkey(mut db, "capture_text_hotkey"),
+        record_hotkey: cap_load_hotkey(mut db, "capture_record_hotkey"),
+        annotate_hotkey: cap_load_hotkey(mut db, "capture_annotate_hotkey"),
+        folder,
+    }
+}
+
+priv fn save_capture_settings(mut db: bsqlite.Database, s: CaptureSettings) needs { std.sys.Fs } fails { bsqlite.Error } {
+    history_set_setting(mut db, "capture_enabled", cap_bool_setting_str(s.enabled))?
+    history_set_setting(mut db, "capture_format", s.format.slug())?
+    history_set_setting(mut db, "capture_jpeg_quality", "${s.jpeg_quality}")?
+    history_set_setting(mut db, "capture_scale_1x", cap_bool_setting_str(s.scale_1x))?
+    history_set_setting(mut db, "capture_copy_file", cap_bool_setting_str(s.copy_file))?
+    history_set_setting(mut db, "capture_save_file", cap_bool_setting_str(s.save_file))?
+    history_set_setting(mut db, "capture_quick_access", cap_bool_setting_str(s.quick_access))?
+    history_set_setting(mut db, "capture_stack_corner", s.stack_corner.slug())?
+    history_set_setting(mut db, "capture_freeze_screen", cap_bool_setting_str(s.freeze_screen))?
+    history_set_setting(mut db, "capture_timer_seconds", "${s.timer_seconds}")?
+    history_set_setting(mut db, "capture_frame_rate", "${s.frame_rate}")?
+    history_set_setting(mut db, "capture_max_resolution", "${s.max_resolution}")?
+    history_set_setting(mut db, "capture_record_codec", s.record_codec.slug())?
+    history_set_setting(mut db, "capture_record_mic", cap_bool_setting_str(s.record_mic))?
+    history_set_setting(mut db, "capture_record_sys_audio", cap_bool_setting_str(s.record_sys_audio))?
+    history_set_setting(mut db, "capture_record_copy_file", cap_bool_setting_str(s.record_copy_file))?
+    history_set_setting(mut db, "capture_record_save_file", cap_bool_setting_str(s.record_save_file))?
+    history_set_setting(mut db, "capture_area_hotkey", format_paste_last_setting(s.area_hotkey))?
+    history_set_setting(mut db, "capture_window_hotkey", format_paste_last_setting(s.window_hotkey))?
+    history_set_setting(mut db, "capture_screen_hotkey", format_paste_last_setting(s.screen_hotkey))?
+    history_set_setting(mut db, "capture_text_hotkey", format_paste_last_setting(s.text_hotkey))?
+    history_set_setting(mut db, "capture_record_hotkey", format_paste_last_setting(s.record_hotkey))?
+    history_set_setting(mut db, "capture_annotate_hotkey", format_paste_last_setting(s.annotate_hotkey))?
+    history_set_setting(mut db, "capture_folder", s.folder)?
+}
+
+priv fn cap_pad2_u64(v: u64) -> str {
+    if v < 10 { "0${v}" } else { "${v}" }
+}
+
+priv fn cap_kind_label(k: CaptureKind) -> str {
+    match k {
+        CaptureKind.Screenshot => "Screenshot"
+        CaptureKind.Recording => "Recording"
+        CaptureKind.Annotation => "Annotation"
+    }
+}
+
+priv fn capture_local_epoch_ms(epoch_ms: u64, tz_offset_secs: i64) -> u64 {
+    let mag: u64 = std.i64.unsigned_abs(tz_offset_secs)
+    if tz_offset_secs >= 0 {
+        let max_add_secs: u64 = (std.u64.MAX - epoch_ms) / 1_000
+        if mag > max_add_secs {
+            std.u64.MAX
+        } else {
+            epoch_ms + mag * 1_000
+        }
+    } else {
+        let max_sub_secs: u64 = epoch_ms / 1_000
+        if mag > max_sub_secs {
+            0u64
+        } else {
+            epoch_ms - mag * 1_000
+        }
+    }
+}
+
+priv fn capture_filename(kind: CaptureKind, fmt: CaptureFormat, epoch_ms: u64) -> str {
+    let (y, m, d) = civil_date_from_epoch_ms(epoch_ms)
+    let sec_of_day = (epoch_ms / 1_000) % 86_400
+    let hour = sec_of_day / 3_600
+    let minute = (sec_of_day % 3_600) / 60
+    let second = sec_of_day % 60
+    let ext: str = if kind is CaptureKind.Recording { "mp4" } else { fmt.ext() }
+    "Hex ${cap_kind_label(kind)} ${y}-${cap_pad2_u64(m)}-${cap_pad2_u64(d)} at ${cap_pad2_u64(hour)}.${cap_pad2_u64(minute)}.${cap_pad2_u64(second)}.${ext}"
+}
+
+priv fn capture_strip_trailing_slashes(s: str) -> str {
+    std.path.trim_dir_in(std.path.host_flavor(), s)
+}
+
+priv fn capture_default_dir(base_dir: str, kind: CaptureKind) -> str {
+    let b = capture_strip_trailing_slashes(base_dir)
+    match kind {
+        CaptureKind.Screenshot => "${b}/screenshots"
+        CaptureKind.Recording => "${b}/screen-recordings"
+        CaptureKind.Annotation => "${b}/annotations"
+    }
+}
+
+priv fn capture_temp_dir(base_dir: str) -> str {
+    "${capture_strip_trailing_slashes(base_dir)}/tmp-recordings"
+}
+
+priv fn cap_path_exists(path: str) -> bool needs { std.sys.Fs } {
+    let is_link: bool = try {
+        let _ = std.sys.Fs.read_link(path)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if is_link { return true }
+    try {
+        let _ = std.sys.Fs.stat(path)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn capture_unique_path(dir: str, kind: CaptureKind, fmt: CaptureFormat, epoch_ms: u64) -> str needs { std.sys.Fs } {
+    let d = capture_strip_trailing_slashes(dir)
+    let base = capture_filename(kind, fmt, epoch_ms)
+    let first = "${d}/${base}"
+    if !cap_path_exists(first) { return first }
+    let ext: str = if kind is CaptureKind.Recording { "mp4" } else { fmt.ext() }
+    let suffix_len = ext.len() + 1
+    let stem = if base.len() > suffix_len { base[0..(base.len() - suffix_len)] } else { base }
+    let n: u64 = 2
+    while n <= 999 {
+        let cand = "${d}/${stem} (${n}).${ext}"
+        if !cap_path_exists(cand) { return cand }
+        n += 1
+    }
+    let (pid, nonce) = std.sys.Fs.temp_seed(base)
+    "${d}/${stem}-${pid}-${nonce}.${ext}"
+}
+
+priv fn cap_has_nul(s: str) -> bool {
+    for i in 0..s.len() {
+        if s.byte(i) == 0u8 { return true }
+    }
+    false
+}
+
+priv fn cap_matches_resolved_dir(resolved_parent: str, dir: str) -> bool needs { std.sys.Fs } {
+    if dir.len() == 0 { return false }
+    let is_link: bool = try {
+        let _ = std.sys.Fs.read_link(dir)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if is_link { return false }
+    let is_dir: bool = try { std.sys.Fs.stat(dir)?.kind is std.sys.FileKind.Dir } catch { std.sys.IoError { .. } => false }
+    if !is_dir { return false }
+    let rd: str = try { std.sys.Fs.resolve(dir)? } catch { std.sys.IoError { .. } => return false }
+    path_eq(resolved_parent, rd)
+}
+
+priv fn cap_parent_in_root(resolved_parent: str, root: str) -> bool needs { std.sys.Fs } {
+    let r = capture_strip_trailing_slashes(root.trim())
+    if r.len() == 0 || path_is_root(r) { return false }
+    cap_matches_resolved_dir(resolved_parent, capture_default_dir(r, .Screenshot))
+        || cap_matches_resolved_dir(resolved_parent, capture_default_dir(r, .Recording))
+        || cap_matches_resolved_dir(resolved_parent, capture_default_dir(r, .Annotation))
+        || cap_matches_resolved_dir(resolved_parent, capture_temp_dir(r))
+}
+
+priv fn cap_parent_in_any_root(parent: str, root: str, base_dir: str) -> bool needs { std.sys.Fs } {
+    let resolved_parent: str = try { std.sys.Fs.resolve(parent)? } catch { std.sys.IoError { .. } => return false }
+    cap_parent_in_root(resolved_parent, root) || cap_parent_in_root(resolved_parent, base_dir)
+}
+
+priv fn cap_can_trash_entry(root: str, base_dir: str, target: str, is_annotation: bool) -> bool needs { std.sys.Fs } {
+    if target.len() == 0 || target.len() > 4096 || cap_has_nul(target) { return false }
+    let flavor = std.path.host_flavor()
+    let slash: i64 = -1
+    for i in 0..target.len() {
+        if std.path.is_sep_in(flavor, target.byte(i)) { slash = i.to_i64() }
+    }
+    if slash <= 0 { return false }
+    let sidx = slash.to_u64()
+    let leaf = target[(sidx + 1)..target.len()]
+    if leaf.len() == 0 || leaf == "." || leaf == ".." { return false }
+    if flavor is .Windows && leaf.contains(":") { return false }
+    if is_annotation && !leaf.ends_with(".hexannotation") && !leaf.ends_with(".scrawl") { return false }
+    let is_link: bool = try {
+        let _ = std.sys.Fs.read_link(target)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if is_link { return false }
+    let st = try { std.sys.Fs.stat(target)? } catch { std.sys.IoError { .. } => return false }
+    let kind_ok = if is_annotation { st.kind is std.sys.FileKind.Dir } else { st.kind is std.sys.FileKind.File }
+    if !kind_ok { return false }
+    let parent = if flavor is .Windows && sidx == 2 && path_is_win_drive_at(target, 0) {
+        target[0..3]
+    } else {
+        target[0..sidx]
+    }
+    cap_parent_in_any_root(parent, root, base_dir)
+}
+
+priv fn capture_can_trash_path(root: str, base_dir: str, path: str) -> bool needs { std.sys.Fs } {
+    cap_can_trash_entry(root, base_dir, path, false)
+}
+
+priv fn capture_can_trash_annotation(root: str, base_dir: str, path: str) -> bool needs { std.sys.Fs } {
+    if path.len() == 0 || path.len() > 4096 || cap_has_nul(path) { return false }
+    cap_can_trash_entry(root, base_dir, capture_strip_trailing_slashes(path), true)
+}
+
+priv struct CaptureFileItem {
+    name: str
+    path: str
+    kind: CaptureKind
+    size_bytes: u64
+    modified_ms: u64
+}
+
+priv fn cap_collect_files(dir: str, kind: CaptureKind, mut out: Vec<CaptureFileItem>) needs { std.sys.Fs } {
+    if dir.len() == 0 { return }
+    let entries: Vec<std.sys.DirEntry> = try {
+        std.sys.Fs.list(dir)?
+    } catch {
+        std.sys.IoError { .. } => return
+    }
+    for e in entries {
+        if !(e.kind is std.sys.FileKind.File) { continue }
+        let low = std.text.lower(e.name)
+        if low.ends_with(".tmp") || low.contains(".tmp") { continue }
+        let accepted: bool = match kind {
+            CaptureKind.Screenshot => low.ends_with(".png") || low.ends_with(".jpg") || low.ends_with(".jpeg")
+            CaptureKind.Recording => low.ends_with(".mp4") || low.ends_with(".mov")
+            CaptureKind.Annotation => false
+        }
+        if !accepted { continue }
+        let full = "${dir}/${e.name}"
+        let st = try {
+            std.sys.Fs.stat(full)?
+        } catch {
+            std.sys.IoError { .. } => continue
+        }
+        let modified_ms: u64 = if st.modified.ns > 0 {
+            (st.modified.ns / 1_000_000).to_u64()
+        } else {
+            0
+        }
+        out.push(CaptureFileItem {
+            name: e.name.clone(),
+            path: full,
+            kind,
+            size_bytes: st.len,
+            modified_ms,
+        })
+    }
+}
+
+priv fn capture_list_files(shots_dir: str, recs_dir: str, max_items: u64) -> Vec<CaptureFileItem> needs { std.sys.Fs } {
+    let items: Vec<CaptureFileItem> = []
+    if max_items == 0 { return items }
+    cap_collect_files(shots_dir, CaptureKind.Screenshot, mut items)
+    cap_collect_files(recs_dir, CaptureKind.Recording, mut items)
+    items.sort_by { a, b =>
+        if a.modified_ms > b.modified_ms { .Less }
+        else if a.modified_ms < b.modified_ms { .Greater }
+        else if a.name > b.name { .Less }
+        else if a.name < b.name { .Greater }
+        else { .Equal }
+    }
+    if items.len() > max_items { items.truncate(max_items) }
+    items
+}
+
+pub struct CapturesDiskCache {
+    priv valid: bool = false
+    priv shots_dir: str = ""
+    priv shots_mtime_ns: u64 = 0
+    priv recs_dir: str = ""
+    priv recs_mtime_ns: u64 = 0
+    priv annots_dir: str = ""
+    priv annots_mtime_ns: u64 = 0
+    priv files: Vec<CaptureFileItem> = []
+    priv annots: Vec<DiscoveredAnnotation> = []
+}
+
+pub fn CapturesDiskCache.invalidate(mut cache: CapturesDiskCache) {
+    cache.valid = false
+}
+
+priv fn cap_dir_mtime_ns(dir: str) -> u64 needs { std.sys.Fs } {
+    if dir.len() == 0 { return 0u64 }
+    try {
+        let st = std.sys.Fs.stat(dir)?
+        if (st.kind is std.sys.FileKind.Dir) && st.modified.ns > 0 { st.modified.ns.to_u64() } else { 0u64 }
+    } catch {
+        std.sys.IoError { .. } => 0u64
+    }
+}
+
+/// Refreshes `cache` when any capture or annotation directory path or mtime changed
+/// (or when stat fails / returns 0). Returns `true` on a cache hit.
+priv fn capture_disk_cache_sync(mut cache: CapturesDiskCache, root: str) -> bool needs { std.sys.Fs } {
+    let shots = capture_default_dir(root, .Screenshot)
+    let recs = capture_default_dir(root, .Recording)
+    let annots_dir = capture_default_dir(root, .Annotation)
+    let shots_m = cap_dir_mtime_ns(shots)
+    let recs_m = cap_dir_mtime_ns(recs)
+    let annots_m = cap_dir_mtime_ns(annots_dir)
+    let can_hit = shots_m > 0 && recs_m > 0 && annots_m > 0
+    let same_dirs = cache.shots_dir == shots && cache.recs_dir == recs && cache.annots_dir == annots_dir
+    let same_mtimes = cache.shots_mtime_ns == shots_m && cache.recs_mtime_ns == recs_m && cache.annots_mtime_ns == annots_m
+    if cache.valid && can_hit && same_dirs && same_mtimes { return true }
+    cache.files = capture_list_files(shots, recs, 200u64)
+    let aroots: Vec<str> = [annots_dir.clone()]
+    cache.annots = annot_discover(aroots.view_of())
+    cache.shots_dir = shots
+    cache.shots_mtime_ns = shots_m
+    cache.recs_dir = recs
+    cache.recs_mtime_ns = recs_m
+    cache.annots_dir = annots_dir
+    cache.annots_mtime_ns = annots_m
+    cache.valid = can_hit
+    false
+}
+
+priv fn cap_format_tenths(total: u64, unit: u64) -> str {
+    let whole = total / unit
+    let rem = total % unit
+    let rounded: u64 = (rem * 10 + unit / 2) / unit
+    let whole_out: u64 = whole
+    let tenths: u64 = rounded
+    if tenths >= 10 {
+        tenths = 0
+        whole_out += 1
+    }
+    "${whole_out}.${tenths}"
+}
+
+priv fn capture_format_bytes(n: u64) -> str {
+    if n < 1_024 {
+        return "${n} B"
+    }
+    if n < 1_048_576 {
+        let whole = n / 1_024
+        let rem = n % 1_024
+        let kb = if rem >= 512 { whole + 1 } else { whole }
+        return "${kb} KB"
+    }
+    if n < 1_073_741_824 {
+        return "${cap_format_tenths(n, 1_048_576)} MB"
+    }
+    "${cap_format_tenths(n, 1_073_741_824)} GB"
+}
+
+priv fn capture_format_elapsed(ms: u64) -> str {
+    let total_sec: u64 = ms / 1_000
+    let hours: u64 = total_sec / 3_600
+    let minutes: u64 = (total_sec % 3_600) / 60
+    let seconds: u64 = total_sec % 60
+    if hours > 0 {
+        "${hours}:${cap_pad2_u64(minutes)}:${cap_pad2_u64(seconds)}"
+    } else {
+        "${minutes}:${cap_pad2_u64(seconds)}"
+    }
+}
+
+@derive(Copy, Eq, Show)
+priv enum CapturePhase {
+    Idle
+    Picking
+    Countdown { due_ms: u64, mode: CaptureMode, target_id: u64 }
+    Starting
+    Recording
+    Paused
+    Stopping
+}
+
+@budget(max_heap_allocs: 0)
+priv fn capture_phase_slug(phase: CapturePhase) -> str {
+    match phase {
+        CapturePhase.Idle => "idle"
+        CapturePhase.Picking => "picking"
+        CapturePhase.Countdown => "countdown"
+        CapturePhase.Starting => "starting"
+        CapturePhase.Recording => "recording"
+        CapturePhase.Paused => "paused"
+        CapturePhase.Stopping => "stopping"
+    }
+}
+
+/// Confirmed still-capture target held while a post-selection countdown runs.
+@derive(Copy, Show)
+priv struct CaptureShotTarget {
+    mode: CaptureMode
+    target_id: u64 = 0
+    x: f64 = 0.0
+    y: f64 = 0.0
+    w: f64 = 0.0
+    h: f64 = 0.0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn capture_mode_is_still(mode: CaptureMode) -> bool {
+    mode is .Area || mode is .Window || mode is .Screen
+}
+
+/// Timed still shots stay live during selection so the preview matches the delayed capture.
+@budget(max_heap_allocs: 0)
+priv fn capture_should_freeze_picker(s: CaptureSettings, mode: CaptureMode) -> bool {
+    s.freeze_screen && !(capture_mode_is_still(mode) && s.timer_seconds > 0)
+}
+
+/// Whole seconds remaining until `due_ms` (rounded up, overflow-safe; 0 once due).
+@budget(max_heap_allocs: 0)
+priv fn capture_countdown_remaining_secs(due_ms: u64, now_ms: u64) -> u64 {
+    if now_ms >= due_ms { 0u64 } else { (due_ms - now_ms - 1u64) / 1_000u64 + 1u64 }
+}
+
+/// Returns the armed post-selection countdown phase for still modes when `timer_seconds > 0`,
+/// saturating `due_ms` on overflow.
+@budget(max_heap_allocs: 0)
+priv fn capture_countdown_phase(timer_seconds: u64, mode: CaptureMode, target_id: u64, now_ms: u64) -> Option<CapturePhase> {
+    if timer_seconds == 0 || !capture_mode_is_still(mode) { return .None }
+    let delay_ms = if timer_seconds > std.u64.MAX / 1_000 { std.u64.MAX } else { timer_seconds * 1_000 }
+    let due_ms = if delay_ms > std.u64.MAX - now_ms { std.u64.MAX } else { now_ms + delay_ms }
+    .Some(CapturePhase.Countdown { due_ms, mode, target_id })
+}
+
+/// Advances a pending countdown: resets `phase` to `.Idle` and returns its mode once `now_ms >= due_ms`.
+@budget(max_heap_allocs: 0)
+priv fn capture_step_countdown(mut phase: CapturePhase, now_ms: u64) -> Option<CaptureMode> {
+    if phase is CapturePhase.Countdown { due_ms, mode, .. } && now_ms >= due_ms {
+        phase = .Idle
+        return .Some(mode)
+    }
+    .None
+}
+
+/// Auth, picker, and countdown-pill adapter shared by live capture and deterministic tests.
+priv struct CapturePicker {
+    in_memory: bool = false
+    auth_ok: bool = true
+    open_ok: bool = true
+    opened: Vec<CaptureMode> = []
+    opened_freeze: Vec<bool> = []
+    shots: Vec<CaptureShotTarget> = []
+    pill_titles: Vec<str> = []
+    pill_hides: u64 = 0
+    closes: u64 = 0
+}
+
+priv fn cap_prepare_still_path(root: str, fmt: CaptureFormat, local_ms: u64) -> str needs { std.sys.Fs } {
+    let dir = capture_default_dir(root, .Screenshot)
+    let _ = try {
+        std.sys.Fs.make_dir_all(dir)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    capture_unique_path(dir, .Screenshot, fmt, local_ms)
+}
+
+priv struct LiveCaptureRuntime {
+    settings: CaptureSettings = CaptureSettings {}
+    base_dir: str = ""
+    phase: CapturePhase = CapturePhase.Idle
+    active_rec_path: str = ""
+    last_error: str = ""
+    pending_trash_path: str = ""
+    pending_trash_until_ms: u64 = 0
+    rec_hud_shown_kind: u64 = 0
+    rec_hud_last_sec: u64 = 0
+    rec_hud_last_flags: u64 = 0
+    rec_hud_last_lvl_ms: u64 = 0
+    rec_hud_display_id: u64 = 0
+    rec_hud_mode: u64 = 0
+    rec_hud_mic_on: bool = false
+    rec_hud_sys_on: bool = false
+    rec_hud_mic_muted: bool = false
+    rec_hud_sys_muted: bool = false
+    rec_hud_cam_on: bool = false
+    rec_hud_cam_frame: u64 = 0
+    rec_hud_annot_on: bool = false
+    rec_hud_clicks_on: bool = false
+    rec_hud_keys_on: bool = false
+    rec_hud_rect_x: f64 = 0.0
+    rec_hud_rect_y: f64 = 0.0
+    rec_hud_rect_w: f64 = 0.0
+    rec_hud_rect_h: f64 = 0.0
+    rec_hud_cancelled: bool = false
+    pending_shot: Option<CaptureShotTarget> = .None
+    countdown_shown_sec: u64 = 0
+    last_now_ms: u64 = 0
+    disk_cache: CapturesDiskCache = CapturesDiskCache {}
+    use_blood_shot_editor: bool = false
+    shot_editor_allow_window: bool = false
+    pending_editor_path: str = ""
+    shot_editor: Option<ShotEditorWin> = .None
+}
+
+priv fn init_live_capture(mut db: bsqlite.Database, db_path: str) -> LiveCaptureRuntime needs { std.sys.Fs } {
+    LiveCaptureRuntime {
+        settings: load_capture_settings(mut db),
+        base_dir: path_dirname(db_path),
+    }
+}
+
+priv fn cap_phase_rec_active(phase: CapturePhase) -> bool {
+    phase is .Starting || phase is .Recording || phase is .Paused || phase is .Stopping
+}
+
+priv fn capture_format_list(root: str) -> str needs { std.sys.Fs } {
+    let items = capture_list_files(capture_default_dir(root, .Screenshot), capture_default_dir(root, .Recording), 50)
+    if items.len() == 0 { return "none\n" }
+    let out = ""
+    for it in items {
+        out.push("${it.kind.slug()}\t${capture_format_bytes(it.size_bytes)}\t${it.name}\n")
+    }
+    out
+}
+
+priv fn cap_sweep_temp_recordings(base_dir: str, now_ms: u64) needs { std.sys.Fs } {
+    let clean = capture_strip_trailing_slashes(base_dir.trim())
+    if clean.len() == 0 || clean == "/" { return }
+    let tdir = capture_temp_dir(clean)
+    let is_link: bool = try {
+        let _ = std.sys.Fs.read_link(tdir)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if is_link { return }
+    let is_dir: bool = try { std.sys.Fs.stat(tdir)?.kind is std.sys.FileKind.Dir } catch { std.sys.IoError { .. } => false }
+    if !is_dir { return }
+    let entries: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(tdir)? } catch { std.sys.IoError { .. } => return }
+    for e in entries {
+        if !(e.kind is std.sys.FileKind.File) { continue }
+        let full = "${tdir}/${e.name}"
+        let f_link: bool = try {
+            let _ = std.sys.Fs.read_link(full)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        if f_link { continue }
+        let mtime_ms: u64 = try {
+            let st = std.sys.Fs.stat(full)?
+            if st.modified.ns > 0 { (st.modified.ns / 1_000_000).to_u64() } else { now_ms }
+        } catch { std.sys.IoError { .. } => continue }
+        if now_ms > mtime_ms && (now_ms - mtime_ms) >= 86_400_000u64 {
+            let _ = try {
+                std.sys.Fs.remove(full)?
+                true
+            } catch { std.sys.IoError { .. } => false }
+        }
+    }
+}
+

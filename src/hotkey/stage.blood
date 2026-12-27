@@ -1,0 +1,293 @@
+/// General → Dictation shortcut. Drawing and hit testing share one stage.
+namespace hex
+
+/// Physical identities, not positions in the row: adding a modifier can reorder the chord.
+priv struct KeyToken {
+    label: str
+    symbol: str = ""
+    side: ModSide = ModSide.Any
+    mask: u32
+}
+
+priv const KEYCAP_MAIN: u32 = 1 << 9
+
+priv fn push_side_caps(mut out: Vec<KeyToken>, side: ModSide, glyph: str, left: u32, right: u32) {
+    if side is .Any { out.push(KeyToken { label: glyph.clone(), mask: left | right }) }
+    if side is .Left || side is .Both { out.push(KeyToken { label: glyph.clone(), side: .Left, mask: left }) }
+    if side is .Right || side is .Both { out.push(KeyToken { label: glyph.clone(), side: .Right, mask: right }) }
+}
+
+/// The keycaps of chord `b` in reading order (Fn, Ctrl, Opt/Alt, Shift, Cmd/Super/Win, then the
+/// key), except that bare `Cmd + Shift` reads Cmd then Shift like its caption.
+priv fn hotkey_keycaps_for(b: HotkeyBinding, p: KeycapPlatform) -> Vec<KeyToken> {
+    let out: Vec<KeyToken> = []
+    if b.fn_key {
+        let sym = if p is .Mac { "globe" } else { "" }
+        out.push(KeyToken { label: p.fn_cap(), symbol: sym, mask: MOD_FN })
+    }
+    push_side_caps(mut out, b.ctrl, p.ctrl(), MOD_L_CTRL, MOD_R_CTRL)
+    push_side_caps(mut out, b.opt, p.opt(), MOD_L_OPT, MOD_R_OPT)
+    let cmd_first = b.key_code is .None && b.cmd is .Any && b.shift is .Any && b.opt is .Off && b.ctrl is .Off && !b.fn_key
+    if cmd_first { push_side_caps(mut out, b.cmd, p.cmd(), MOD_L_CMD, MOD_R_CMD) }
+    push_side_caps(mut out, b.shift, p.shift(), MOD_L_SHIFT, MOD_R_SHIFT)
+    if !cmd_first { push_side_caps(mut out, b.cmd, p.cmd(), MOD_L_CMD, MOD_R_CMD) }
+    if b.key_code is .Some(kc) { out.push(KeyToken { label: key_code_label(kc, p), mask: KEYCAP_MAIN }) }
+    out
+}
+
+priv fn hotkey_keycaps(b: HotkeyBinding) -> Vec<KeyToken> {
+    hotkey_keycaps_for(b, KeycapPlatform.current())
+}
+
+/// Number of characters (UTF-8 lead bytes) in `s`.
+@budget(max_heap_allocs: 0)
+priv fn glyph_count(s: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.len() {
+        if (s.byte(i) & 0xC0u8) != 0x80u8 { n += 1 }
+    }
+    n
+}
+
+/// Long chords fit even when both sides of every modifier are bound.
+@budget(max_heap_allocs: 0)
+priv fn keycap_font(t: KeyToken) -> f32 {
+    if t.symbol.len() > 0 { return DS_FONT_BODY }
+    let sided = t.side is .Left || t.side is .Right
+    let n = glyph_count(t.label)
+    if n > 1 {
+        // Scaled by DS_KEY_ROW_H / DS_KEY_H (0.6): 19 -> 11.4 pt for Alt/Ctrl/Win/Super,
+        // 16 -> 9.6 pt when stacked above Left/Right or for longer names like Return.
+        return if sided || n > 5 { DS_FONT_KEY - 6.0 } else { DS_FONT_KEY - 3.0 }
+    }
+    if sided { return DS_FONT_KEY - 3.0 }
+    DS_FONT_KEY
+}
+
+@budget(max_heap_allocs: 0)
+priv fn keycap_w(t: KeyToken) -> f32 {
+    let min_w = if t.side is .Left || t.side is .Right || t.symbol.len() > 0 { DS_KEY_SIDE_W } else { DS_KEY_MIN_W }
+    if glyph_count(t.label) == 1 || t.symbol.len() > 0 { return min_w }
+    hex_dsp.f32_max(min_w, approx_text_w(t.label, keycap_font(t)) + DS_KEY_PAD_X * 2.0)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn snap_half(v: f32) -> f32 {
+    std.f32.floor(v * 2.0 + 0.5) * 0.5
+}
+
+priv fn stage_keycap_rect_pad(stage: ui.Rect, caps: Vec<KeyToken>, i: u64, right_pad: f32) -> ui.Rect {
+    let n = caps.len()
+    let total_w: f32 = 0.0
+    for c in caps { total_w += keycap_w(c) }
+    let base_scale = DS_KEY_ROW_H / DS_KEY_H
+    let gaps = if n > 1 { (n - 1).to_f32() * DS_KEY_ROW_GAP } else { 0.0 }
+    let avail = hex_dsp.f32_max(stage.w * 0.52 - right_pad - gaps, 24.0)
+    let fit = if total_w > 0.0 { avail / total_w } else { base_scale }
+    let scale = if fit < base_scale { fit } else { base_scale }
+    let gap = hex_dsp.f32_max(DS_KEY_ROW_GAP * (scale / base_scale), 2.5)
+    let row_w = total_w * scale + (if n > 1 { (n - 1).to_f32() * gap } else { 0.0 })
+    let x = stage.x + stage.w - right_pad - row_w
+    for k in 0..i { x += keycap_w(caps[k]) * scale + gap }
+    let h = snap_half(DS_KEY_H * scale)
+    ui.Rect.new(snap_half(x), snap_half(stage.y + (stage.h - h) * 0.5), hex_dsp.f32_max(snap_half(keycap_w(caps[i]) * scale), 8.0), h)
+}
+
+priv fn stage_keycap_rect(stage: ui.Rect, caps: Vec<KeyToken>, i: u64) -> ui.Rect {
+    stage_keycap_rect_pad(stage, caps, i, DS_ROW_PX)
+}
+
+/// The face and legend share the same orthographic projection. The switch
+/// travels straight into the deck; the lamp follows a nearby pointer.
+priv fn draw_keycap(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, r: ui.Rect, clip: ui.Rect, cap: KeyToken, press: f32, pal: Palette) {
+    let scale = r.h / DS_KEY_H
+    let cx = r.x + r.w * 0.5
+    let cy = r.y + r.h * 0.5
+    let travel = DS_KEY_TRAVEL * press
+    let face_y = snap_half(cy + (travel - 1.6) * scale)
+    let dx = (st.pointer.hover_x - cx) / r.w
+    let dy = (st.pointer.hover_y - cy) / r.h
+    let near = if st.pointer.pointer_inside { hex_dsp.f32_max(0.0, 1.0 - dx*dx - dy*dy) } else { 0.0f32 }
+    let resin = color_lerp(pal.control_thumb, pal.knob, near * 0.012)
+    let warm = if st.blood_theme { press } else { 0.0f32 }
+    if st.companion_shader_ready {
+        let pad = 12.0 * scale
+        let bounds = ui.Rect.new(r.x - pad, r.y - pad, r.w + 2.0 * pad, r.h + 2.0 * pad)
+        let q = ui.engine.quad(bounds, clip, QUAD_KEYCAP, 0, 0.0, 0.0, resin, pal.accent, 0.0, warm, 0.0, 1.0)
+        q.border = std.simd.f16x4.from_array([travel.to_f16(), scale.to_f16(), (near * dx * 0.55).to_f16(), (near * dy * 0.4).to_f16()])
+        fb.quads.push(q)
+    } else {
+        // During asynchronous pipeline compilation draw the same silhouette.
+        let face = ui.Rect.new(r.x, r.y + travel * scale, r.w, r.h - DS_KEY_TRAVEL * scale)
+        fill_rect(mut fb, r, clip, DS_R_KEYCAP, pal.key_rim)
+        fill_rect(mut fb, face, clip, DS_R_KEYCAP, color_lerp(resin, pal.accent, warm * 0.12))
+    }
+    let ink = color_lerp(pal.label_primary, pal.accent_ink, warm * 0.55)
+    let size = keycap_font(cap) * scale
+    let sided = cap.side is .Left || cap.side is .Right
+    let center = if sided { face_y - 6.0 * scale } else { face_y }
+    let dy = if cap.label == "⌃" { size * 0.09 } else { 0.0 - size * 0.065 }
+    let x = r.x
+    if cap.symbol.len() > 0 {
+        let g = DS_KEY_SYMBOL * scale
+        x = cx - (g + DS_SPACE_1 * scale + approx_text_w(cap.label, size)) * 0.5
+        push_symbol(mut fb, mut tb, ui.Rect.new(x, center - g * 0.5, g, g), clip, cap.symbol, g - 2.0, ICON_WEIGHT_REGULAR, ink)
+        x += g + DS_SPACE_1 * scale
+    }
+    let align = if cap.symbol.len() > 0 { TEXT_ALIGN_LEFT } else { TEXT_ALIGN_CENTER }
+    push_text(mut fb, mut tb, text_line(x, center + dy, r.x + r.w - x, size), clip, cap.label, size, ui.FACE_REGULAR, align, ink)
+    if sided {
+        let side = if cap.side is .Left { "Left" } else { "Right" }
+        let font = DS_FONT_MICRO * scale
+        push_text(mut fb, mut tb, text_line(r.x, face_y + 10.0 * scale, r.w, font), clip, side, font, ui.FACE_MEDIUM, TEXT_ALIGN_CENTER, pal.label_secondary)
+    }
+}
+
+/// Self-explanatory shortcut trigger labels (matches Hex's four trigger modes).
+priv fn hotkey_mode_labels() -> Vec<str> {
+    ["Hold", "Tap", "Hold / 2×", "2× tap"]
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hotkey_mode_index(m: HotkeyMode) -> u64 {
+    match m {
+        HotkeyMode.Hold => 0
+        HotkeyMode.Tap => 1
+        HotkeyMode.HoldOrDoubleTap => 2
+        HotkeyMode.DoubleTap => 3
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hotkey_mode_at(i: u64) -> HotkeyMode {
+    match i {
+        0 => HotkeyMode.Hold
+        1 => HotkeyMode.Tap
+        2 => HotkeyMode.HoldOrDoubleTap
+        _ => HotkeyMode.DoubleTap
+    }
+}
+
+/// Row 2 of the top Shortcut card: explicit "Shortcut mode" label, description, and picker.
+@budget(max_heap_allocs: 0)
+priv fn hotkey_mode_row(stage: ui.Rect) -> ui.Rect {
+    ui.Rect.new(stage.x, stage.y + stage.h, stage.w, DS_SHORTCUT_MODE_H)
+}
+
+/// Hold | Tap | Auto | 2x segmented control on Row 2's trailing rail.
+priv fn hotkey_mode_rect(stage: ui.Rect) -> ui.Rect {
+    let row = hotkey_mode_row(stage)
+    let w = segmented_w(hotkey_mode_labels())
+    ui.Rect.new(row.x + row.w - DS_ROW_PX - w, row.y + (row.h - DS_SEG_H) * 0.5, w, DS_SEG_H)
+}
+
+/// Quiet circular reset/cancel button on Row 1's trailing edge (visible when customized or recording).
+@budget(max_heap_allocs: 0)
+priv fn hotkey_reset_rect(stage: ui.Rect) -> ui.Rect {
+    ui.Rect.new(stage.x + stage.w - DS_ROW_PX - DS_ICON_HIT, stage.y + (stage.h - DS_ICON_HIT) * 0.5, DS_ICON_HIT, DS_ICON_HIT)
+}
+
+priv fn hotkey_mode_detail(b: HotkeyBinding) -> str {
+    if !hotkey_tap_allowed(b) {
+        return if KeycapPlatform.current() is .Mac { "Globe key supports Hold mode only" } else { "Fn key supports Hold mode only" }
+    }
+    match b.mode {
+        HotkeyMode.Hold => "Hold to talk, let go to paste"
+        HotkeyMode.Tap => "Tap once to start, tap again to paste"
+        HotkeyMode.HoldOrDoubleTap => "Hold to talk, or double-tap hands-free"
+        HotkeyMode.DoubleTap => "Double-tap to start, tap once to stop"
+    }
+}
+
+/// The default `⌥` chord in `b`'s activation mode (reset keeps the chosen mode).
+@budget(max_heap_allocs: 0)
+priv fn hotkey_default_like(b: HotkeyBinding) -> HotkeyBinding {
+    let d = HotkeyBinding.default()
+    d.mode = b.mode
+    d
+}
+
+/// Reset shows while recording (it cancels) or once the chord differs from `⌥`.
+@budget(max_heap_allocs: 0)
+priv fn hotkey_reset_visible(snap: SettingsSnap) -> bool {
+    (snap.recording_hotkey && snap.recording_slot is .Primary) || snap.hotkey != hotkey_default_like(snap.hotkey)
+}
+
+/// Keep released modifiers in the row until the full chord commits.
+@budget(max_heap_allocs: 0)
+priv fn hotkey_stage_binding(snap: SettingsSnap) -> HotkeyBinding {
+    if !(snap.recording_hotkey && snap.recording_slot is .Primary) { return snap.hotkey }
+    match hotkey_from_recorded(snap.recorder_mask | snap.recorder_peak, Option<u16>.None, snap.hotkey.mode) {
+        .Some(b) => b
+        .None => HotkeyBinding { mode: snap.hotkey.mode }
+    }
+}
+
+/// "Hold ⌘ + ⇧ to dictate" -> "Hold ⌘ + ⇧" for `p`.
+priv fn hotkey_verb_keys_for(b: HotkeyBinding, p: KeycapPlatform) -> str {
+    let full = b.label_for(p)
+    full.strip_suffix(" to dictate") ?? full
+}
+
+/// "Hold ⌘ + ⇧ to dictate" -> "Hold ⌘ + ⇧" for the current platform.
+priv fn hotkey_verb_keys(b: HotkeyBinding) -> str {
+    hotkey_verb_keys_for(b, KeycapPlatform.current())
+}
+
+/// Draws the compact top Shortcut card: Row 1 = Dictation shortcut + sculpted keycaps (+ reset),
+/// Row 2 = explicit Shortcut mode label, dynamic description, and Hold | Tap | Auto | 2x control.
+priv fn draw_hotkey_section(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, stage: ui.Rect, snap: SettingsSnap, anim: CompanionAnim, ptr: Pointer, clip: ui.Rect, pal: Palette) {
+    let card = ui.Rect.new(stage.x, stage.y, stage.w, DS_SHORTCUT_CARD_H)
+    let rec = snap.recording_hotkey && snap.recording_slot is .Primary
+    let show_reset = hotkey_reset_visible(snap)
+    let rr = hotkey_reset_rect(stage)
+    let on_reset = show_reset && !(ptr.on(slop(rr, 3.0)) is .Idle)
+    let fx = if on_reset { Interact.Idle } else { ptr.on(stage) }
+    // The card border only breathes while recording; hover lights just Row 1's pill.
+    draw_shortcut_stage(mut fb, card, clip, Interact.Idle, anim.pulse(), pal)
+    draw_hover_pill(mut fb, stage, clip, DS_R_LIST_SEL, fx, pal)
+    draw_hairline(mut fb, card.x + 1.0, stage.y + stage.h, card.w - 2.0, clip, pal.row_sep)
+
+    let right_pad = if show_reset { DS_ROW_PX + DS_ICON_HIT + DS_SPACE_1 } else { DS_ROW_PX }
+    let sub = if rec {
+        if (snap.recorder_mask | snap.recorder_peak) == 0 { "Press your new shortcut  ·  Esc to cancel" } else { "Release to save  ·  Esc to cancel" }
+    } else if st.status_note.len() > 0 {
+        st.status_note.clone()
+    } else {
+        "${hotkey_verb_keys(snap.hotkey)}  ·  Click to change"
+    }
+    draw_row_icon_text(mut fb, mut tb, stage, hex_dsp.f32_max(stage.w * 0.48 - DS_ROW_PX, 120.0), clip, "keyboard", "Dictation shortcut", sub, pal)
+    if rec && (snap.recorder_mask | snap.recorder_peak) == 0 {
+        let pw: f32 = 122.0
+        let ph: f32 = 26.0
+        let pr = ui.Rect.new(stage.x + stage.w - right_pad - pw, stage.y + (stage.h - ph) * 0.5, pw, ph)
+        let rim = color_lerp(pal.group_border, pal.accent, 0.55 + anim.pulse() * 0.45)
+        fb.quads.push(ui.engine.quad(pr, clip, ui.engine.QUAD_RECT, 0u32, DS_R_CONTROL, 1.0, pal.control_well, rim, 0.0, 0.0, 0.0, 1.0))
+        push_text(mut fb, mut tb, text_line(pr.x, pr.y + ph * 0.5, pr.w, DS_FONT_MICRO), clip, "Press keys…", DS_FONT_MICRO, ui.FACE_MEDIUM, TEXT_ALIGN_CENTER, pal.accent_ink)
+    } else {
+        let caps = hotkey_keycaps(hotkey_stage_binding(snap))
+        for i in 0..caps.len() {
+            let kr = if show_reset { stage_keycap_rect_pad(stage, caps, i, right_pad) } else { stage_keycap_rect(stage, caps, i) }
+            draw_keycap(mut fb, mut tb, st, kr, clip, caps[i], anim.key_travel(caps[i].mask), pal)
+        }
+    }
+    if show_reset {
+        let ink = match ptr.on(slop(rr, 3.0)) {
+            Interact.Idle => pal.label_tertiary
+            Interact.Hover => pal.label_primary
+            Interact.Press => pal.label_secondary
+        }
+        let g: f32 = 15.0
+        push_symbol(mut fb, mut tb, ui.Rect.new(rr.x + (rr.w - g) * 0.5, rr.y + (rr.h - g) * 0.5, g, g), clip, "xmark.circle.fill", DS_FONT_BODY, ICON_WEIGHT_REGULAR, ink)
+    }
+
+    let mrow = hotkey_mode_row(stage)
+    let mode = hotkey_mode_rect(stage)
+    draw_row_icon_text(mut fb, mut tb, mrow, hex_dsp.f32_max(mode.x - mrow.x - DS_ROW_PX - DS_SPACE_2, 120.0), clip, "hand.tap", "Shortcut mode", hotkey_mode_detail(snap.hotkey), pal)
+    let allow_tap = hotkey_tap_allowed(snap.hotkey)
+    let labels = hotkey_mode_labels()
+    let hov: Option<u64> = if allow_tap && !(ptr.on(mode) is .Idle) { segment_at(mode, labels, ptr.hover_x, ptr.hover_y) } else { .None }
+    let inks = pal
+    if !allow_tap { inks.label_secondary = pal.label_tertiary }
+    draw_segmented(mut fb, mut tb, mode, clip, labels, if allow_tap { anim.mode.x } else { 0.0 }, .None, hov, pal.control_well, inks)
+}

@@ -1,0 +1,90 @@
+/// Offline A/B tool for canonical 44-byte mono PCM16 WAVs. Keep the original
+/// header and quantization outside the edits, including both PCM extrema.
+namespace declick
+
+priv fn valid_header(b: [u8]) -> bool {
+    b.len() >= 44 && b.len() % 2 == 0
+        && b[0..4].eq(b"RIFF") && b[8..16].eq(b"WAVEfmt ")
+        && std.bytes.load_u32_le(b, 4).to_u64() == b.len() - 8
+        && std.bytes.load_u32_le(b, 16) == 16
+        && std.bytes.load_u32_le(b, 20) == 0x0001_0001
+        && std.bytes.load_u32_le(b, 32) == 0x0010_0002
+        && b[36..40].eq(b"data")
+        && std.bytes.load_u32_le(b, 40).to_u64() == b.len() - 44
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Argv, Arena } {
+        let args = std.os.args()
+        if args.len() != 3 || args[0] == args[1] {
+            std.sys.Stdio.eprintln("usage: declick IN.wav OUT.wav gentle|balanced|strong")
+            return 2
+        }
+        let mode = args[2]
+        let strength: hex_dsp.DeclickStrength = match mode {
+            "gentle" => .Gentle
+            "balanced" => .Balanced
+            "strong" => .Strong
+            _ => {
+                std.sys.Stdio.eprintln("expected gentle, balanced or strong")
+                return 2
+            }
+        }
+        let exists = try {
+            let _ = std.sys.Fs.stat(args[1])?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        if exists {
+            std.sys.Stdio.eprintln("choose a new output path")
+            return 2
+        }
+        let b = try { std.sys.Fs.read(args[0])? } catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("could not read WAV")
+                return 1
+            }
+        }
+        if !valid_header(b) {
+            std.sys.Stdio.eprintln("expected canonical mono PCM16 WAV")
+            return 1
+        }
+        let rate = std.bytes.load_u32_le(b, 24)
+        let n = (b.len() - 44) / 2
+        let pcm: [f32] = std.slice.new<f32>(n, 0.0)
+        for i in 0..n {
+            let j = 44 + 2 * i
+            let raw = b[j].to_i32() | (b[j + 1].to_i32() << 8)
+            let s = if raw >= 32768 { raw - 65536 } else { raw }
+            pcm[i] = s.to_f32() / 32768.0
+        }
+        let start = std.perf.now_ns()
+        let .Some(count) = hex_dsp.declick(mut pcm, rate, strength) else {
+            std.sys.Stdio.eprintln("expected 16 or 48 kHz")
+            return 1
+        }
+        let us = (std.perf.now_ns() - start) / 1000
+        let changed: u64 = 0
+        for i in 0..n {
+            let j = 44 + 2 * i
+            let q = std.f32.round(hex_dsp.f32_clamp(pcm[i] * 32768.0, -32768.0, 32767.0)).to_i32()
+            let u = if q < 0 { q + 65536 } else { q }
+            let lo = (u & 255).to_u8()
+            let hi = (u >> 8).to_u8()
+            if b[j] != lo || b[j + 1] != hi {
+                b[j] = lo
+                b[j + 1] = hi
+                changed += 1
+            }
+        }
+        try { std.sys.Fs.write_atomic(args[1], b)? } catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("could not write WAV")
+                return 1
+            }
+        }
+        std.sys.Stdio.eprintln("${mode}: events=${count} changed=${changed}/${n} dsp_us=${us}")
+        0
+    }
+}

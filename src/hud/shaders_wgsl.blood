@@ -1,0 +1,142 @@
+/// In-memory WGSL splicing for Linux (`pkg/ui/linux/shaders.wgsl.inc`, wgpu-native v29).
+/// Mirrors the HLSL splicers in `src/hud/shaders.blood` while keeping `@vertex`/`@fragment`
+/// attributes attached to their entry points and computing `dpdx`/`dpdy` in uniform control flow.
+namespace hex
+
+/// Splices `hex_hud.wgsl` into `pkg/ui/linux/shaders.wgsl.inc`: quad optics ahead of `quad_fs`, and
+/// the optional Rich Loupe glyph pair in place of the stock `glyph_vs`..`struct StrokeVOut` span
+/// while preserving `txb_srgb_encode`..`glyph_fs` coverage helpers.
+priv fn splice_hud_wgsl(base: str, source: str) -> Option<str> {
+    let fragment = "@fragment\nfn quad_fs("
+    let branch = "if (q.kind == 1u) {"
+    if !base.contains(fragment) || !base.contains(branch) { return .None }
+    let marker = "// === HEX_GLYPH_EXTENSION ==="
+    let (quad_src, glyph_src): (str, str) = try {
+        let ix = source.find(marker)?
+        (source[0..ix].clone(), source[(ix + marker.len())..source.len()].clone())
+    } catch {
+        NotFound => (source.clone(), "")
+    }
+    let dispatch = "if (q.kind == QUAD_SIRI_CAUSTIC || q.kind == QUAD_INSET_GLASS) { return hex_hud(q, p, half_sz, d, aa, fill_cov * clip_cov, in.pos.xy); }"
+    let body = base.replace(branch, "${dispatch}\n    ${branch}")
+    let with_quad = body.replace(fragment, "${quad_src}\n${fragment}")
+    if glyph_src.len() == 0 { return .Some(with_quad) }
+    let g_start = "@vertex\nfn glyph_vs("
+    let g_end = "struct StrokeVOut"
+    let a: u64 = try { with_quad.find(g_start)? } catch { NotFound => return .None }
+    let b: u64 = try { with_quad.find(g_end)? } catch { NotFound => return .None }
+    if b <= a { return .None }
+    let helpers_opt: Option<str> = try {
+        let m = with_quad.find("fn txb_srgb_encode(")?
+        let f = with_quad.find("@fragment\nfn glyph_fs(")?
+        if m > a && f > m && f < b { .Some("${with_quad[m..f]}\n") } else { .None }
+    } catch { NotFound => .None }
+    let helpers = helpers_opt ?? ""
+    .Some("${with_quad[0..a]}${helpers}${glyph_src}\n${with_quad[b..with_quad.len()]}")
+}
+
+/// Routes the companion icon flags inside `pkg/ui/linux`'s `image_fs`. Computes `dpdx`/`dpdy` of
+/// `in.uv` right after the opening brace (uniform control flow, before any clip discard), then
+/// inserts the `IMAGE_ICON_PREVIEW` and `IMAGE_ICON_THUMB` returns after the rounded-clip check.
+priv fn splice_icon_image_fs_wgsl(library: str) -> Option<str> {
+    let entry = "@fragment\nfn image_fs("
+    let sample = "let c = textureSampleLevel(image_tex, image_samp, in.uv, 0.0);"
+    let a: u64 = try { library.find(entry)? } catch { NotFound => return .None }
+    let tail = library[a..library.len()]
+    let brace: u64 = try { tail.find("{")? } catch { NotFound => return .None }
+    let end: u64 = try { tail.find("\n}")? } catch { NotFound => return .None }
+    let off: u64 = try { tail.find(sample)? } catch { NotFound => return .None }
+    if brace >= off || off >= end { return .None }
+    let open_at = a + brace + 1
+    let b = a + off
+    let cov = if library[a..b].contains("var clip_cov") { " * clip_cov" } else { "" }
+    let derivs = "\n    let hex_uv_dx = dpdx(in.uv);\n    let hex_uv_dy = dpdy(in.uv);"
+    let hero = "if ((m.flags & ${IMAGE_ICON_PREVIEW}u) != 0u) { return hex_mark_glass(in.pt, m.rect, m.uv) * f16x4(m.tint).a${cov}; }"
+    let thumb = "if ((m.flags & ${IMAGE_ICON_THUMB}u) != 0u) { return hex_mark_small(in.uv, hex_uv_dx, hex_uv_dy) * f16x4(m.tint).a${cov}; }"
+    .Some("${library[0..open_at]}${derivs}${library[open_at..b]}${hero}\n    ${thumb}\n    ${library[b..library.len()]}")
+}
+
+/// Splices the companion keycap and app-icon WGSL shaders into `base` (already spliced with
+/// `hex_hud.wgsl` when present), preserving `image_fs`'s rounded-clip gate and default sampling.
+priv fn splice_companion_wgsl(base: str, keys: str, icons: str) -> Option<str> {
+    let fragment = "@fragment\nfn quad_fs("
+    let branch = "if (q.kind == 1u) {"
+    if !base.contains(fragment) || !base.contains(branch) { return .None }
+    let dispatch = "if (q.kind == ${QUAD_KEYCAP}u) { return hex_keycap(q, p, 1.0 / max(1.0, u.scale)) * clip_cov; }"
+    let body = base.replace(branch, "${dispatch}\n    ${branch}")
+    let with_keys = body.replace(fragment, "${keys}\n${icons}\n${fragment}")
+    splice_icon_image_fs_wgsl(with_keys)
+}
+
+/// Adds the first-run guide's `QUAD_HALO` and `QUAD_BURN` WGSL quad kinds to a companion library.
+priv fn splice_guide_wgsl(library: str, guide: str) -> Option<str> {
+    let fragment = "@fragment\nfn quad_fs("
+    let branch = "if (q.kind == 1u) {"
+    if !library.contains(fragment) || !library.contains(branch) || !guide.contains("fn hex_halo(") { return .None }
+    let halo = "if (q.kind == ${QUAD_HALO}u) { return hex_halo(q, p, half_sz, in.pos.xy, clip_cov); }"
+    let burn = "if (q.kind == ${QUAD_BURN}u) { return hex_burn(q, p, half_sz, aa, clip_cov); }"
+    .Some(library.replace(branch, "${halo}\n    ${burn}\n    ${branch}").replace(fragment, "${guide}\n${fragment}"))
+}
+
+/// `pkg/ui/linux/shaders.wgsl.inc` embeds `struct QuadInst` directly, so also require `fn hex_hud(`
+/// to reject the raw unspliced base library while still accepting complete pre-spliced WGSL.
+priv fn hs_is_complete_hud_wgsl(source: str) -> bool {
+    source.contains("fn quad_fs(") && source.contains("struct QuadInst") && source.contains("fn hex_hud(")
+}
+
+/// Reads the base wgpu WGSL library from a staged Linux resources directory (flat
+/// `shaders.wgsl.inc`, or `shaders/{shaders.wgsl.inc,base.wgsl}`) or in-tree `pkg/ui/linux`.
+priv fn hs_read_wgsl_base(resources: str) -> Option<str> needs { std.sys.Fs } {
+    if resources.len() == 0 {
+        return hud_msl_text("pkg/ui/linux/shaders.wgsl.inc")
+    }
+    if hud_msl_text("${resources}/shaders.wgsl.inc") is .Some(src) {
+        return .Some(src)
+    }
+    if hud_msl_text("${resources}/shaders/shaders.wgsl.inc") is .Some(src) {
+        return .Some(src)
+    }
+    hud_msl_text("${resources}/shaders/base.wgsl")
+}
+
+priv fn hs_build_hud_library_wgsl(path: str, resources: str) -> Option<str> needs { std.sys.Fs } {
+    if hs_is_companion_fragment_path(path) {
+        return .None
+    }
+    let .Some(source) = hud_msl_text(path) else { return .None }
+    if source.len() == 0 {
+        return .None
+    }
+    if hs_is_complete_hud_wgsl(source) {
+        return .Some(source)
+    }
+    if !source.contains("fn hex_hud(") {
+        return .None
+    }
+    let .Some(base) = hs_read_wgsl_base(resources) else { return .None }
+    if base.len() == 0 {
+        return .None
+    }
+    splice_hud_wgsl(base, source)
+}
+
+priv fn hs_build_companion_library_wgsl(resources: str) -> Option<str> needs { std.sys.Fs } {
+    let shader_dir = hs_dev_shader_dir(resources)
+    let .Some(keys) = hs_read_staged_fragment(shader_dir, resources, "keycap.wgsl") else { return .None }
+    let .Some(icons) = hs_read_staged_fragment(shader_dir, resources, "app_icon.wgsl") else { return .None }
+    let .Some(raw_base) = hs_read_wgsl_base(resources) else { return .None }
+    if raw_base.len() == 0 {
+        return .None
+    }
+    let hud_src = hs_read_staged_fragment(shader_dir, resources, "hex_hud.wgsl") ?? ""
+    let base = if hud_src.contains("fn hex_hud(") {
+        let .Some(spliced) = splice_hud_wgsl(raw_base, hud_src) else { return .None }
+        spliced
+    } else {
+        raw_base
+    }
+    let .Some(library) = splice_companion_wgsl(base, keys, icons) else { return .None }
+    let art_dir = if resources.len() > 0 { resources.clone() } else { "resources" }
+    let guide = hud_msl_text("${art_dir}/icons/onboarding/guide.wgsl") ?? ""
+    .Some(splice_guide_wgsl(library, guide) ?? library)
+}

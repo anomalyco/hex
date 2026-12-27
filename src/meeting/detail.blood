@@ -1,0 +1,672 @@
+/// Meetings detail reader: responsive split geometry (master list + divider + reading pane at
+/// `HIST_SPLIT_MIN_W`), narrow pushed `< All` detail, pinned metadata utility bar with status
+/// pill and ghost icon actions, inline rename & delete confirmation, optional Summary, and
+/// editorial unboxed speaker-turn transcript with hover per-turn delete.
+/// Pure geometry + `ui.FrameBuffers`; semantic `Palette` tokens only; zero host imports.
+namespace hex
+
+priv const MEETING_DETAIL_BAR_H: f32 = 26.0
+priv const MEETING_DETAIL_GAP_X: f32 = DS_SPACE_4
+priv const MEETING_TITLE_FONT: f32 = 22.0
+priv const MEETING_TITLE_LH: f32 = 28.0
+priv const MEETING_TURN_FONT: f32 = 14.0
+priv const MEETING_TURN_HDR_H: f32 = 19.0
+priv const MEETING_TURN_LH: f32 = 20.5
+priv const MEETING_TURN_GAP: f32 = 16.0
+priv const MEETING_SOURCE_TILE: f32 = 15.0
+priv const MEETING_DETAIL_ICON_SZ: f32 = 22.0
+
+@derive(Copy, Eq)
+priv enum MeetingPillKind {
+    None
+    Recording
+    Transcribing
+    Interrupted
+    Failed
+}
+
+// --- Split Geometry (mirrors history_detail.blood) --------------------------------------------
+
+@budget(max_heap_allocs: 0)
+priv fn meeting_is_split(w_pt: f32) -> bool { hist_is_split(w_pt) }
+
+@budget(max_heap_allocs: 0)
+priv fn meeting_pane_w(w_pt: f32) -> f32 { hist_pane_w(w_pt) }
+
+@budget(max_heap_allocs: 0)
+priv fn meeting_pane_x(w_pt: f32) -> f32 { hist_pane_x(w_pt) }
+
+@budget(max_heap_allocs: 0)
+priv fn meeting_master_x(w_pt: f32) -> f32 { meeting_pane_x(w_pt) }
+
+@budget(max_heap_allocs: 0)
+priv fn meeting_master_w(w_pt: f32) -> f32 {
+    let pw = meeting_pane_w(w_pt)
+    if !meeting_is_split(w_pt) { return pw }
+    hex_dsp.f32_clamp(pw * 0.40, 250.0, 316.0)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn meeting_divider_x(w_pt: f32) -> f32 {
+    meeting_master_x(w_pt) + meeting_master_w(w_pt) + DS_SPACE_4
+}
+
+/// Reading pane right of the divider, aligned with the rail's search bar down to the panel bottom.
+@budget(max_heap_allocs: 0)
+priv fn meeting_detail_rect(st: HistoryUiState) -> ui.Rect {
+    let dx = meeting_divider_x(st.width) + MEETING_DETAIL_GAP_X
+    let right = meeting_pane_x(st.width) + meeting_pane_w(st.width)
+    let top = MEETING_SEARCH_Y
+    let bot = meeting_card_bottom(st)
+    ui.Rect.new(dx, top, hex_dsp.f32_max(right - dx, 0.0), hex_dsp.f32_max(bot - top, 0.0))
+}
+
+/// Side-by-side Recordings workspace (wide window, list subview, not first-run setup).
+@budget(max_heap_allocs: 0)
+priv fn meeting_split_active(st: HistoryUiState) -> bool {
+    meeting_is_split(st.width) && (st.meetings.subview is .Recordings) && !meetings_is_setup_mode(st)
+}
+
+/// Narrow single-column detail pushed over the list (`< All` returns).
+@budget(max_heap_allocs: 0)
+priv fn meeting_pushed_detail(st: HistoryUiState) -> bool {
+    st.meetings.detail_open && !meeting_is_split(st.width) && (st.meetings.subview is .Recordings)
+}
+
+/// True whenever the selected meeting's transcript is on screen (split pane or pushed detail).
+@budget(max_heap_allocs: 0)
+priv fn meeting_detail_visible(st: HistoryUiState) -> bool {
+    meeting_split_active(st) || meeting_pushed_detail(st)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn meeting_sheet_inner(st: HistoryUiState) -> ui.Rect {
+    let s = page_body_rect(st.width, st.height)
+    ui.Rect.new(s.x + 1.0, s.y + 1.0, hex_dsp.f32_max(s.w - 2.0, 0.0), hex_dsp.f32_max(s.h - 2.0, 0.0))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn meeting_detail_bar_h(st: HistoryUiState) -> f32 {
+    if st.meetings.trash_confirm {
+        MEETING_DETAIL_BAR_H + DS_SPACE_2 + MEETING_HDR_CTRL_H + 6.0
+    } else {
+        MEETING_DETAIL_BAR_H + 6.0
+    }
+}
+
+/// Body region of the split reading pane below its pinned utility bar (scrolls by `detail_scroll_y`).
+@budget(max_heap_allocs: 0)
+priv fn meeting_detail_body_clip(st: HistoryUiState) -> ui.Rect {
+    let dr = meeting_detail_rect(st)
+    let bh = meeting_detail_bar_h(st)
+    let body = ui.Rect.new(dr.x - 2.0, dr.y + bh, dr.w + 4.0, hex_dsp.f32_max(dr.h - bh, 0.0))
+    rect_intersect(body, meeting_sheet_inner(st))
+}
+
+// --- Detail Utility Bar, Actions, Rename & Trash Geometry -------------------------------------
+
+@budget(max_heap_allocs: 0)
+priv fn meeting_detail_can_trash(st: HistoryUiState) -> bool {
+    let .Some(idx) = meeting_ui_active_index(st.meetings) else { return false }
+    !st.meetings.items[idx].in_progress && !st.meetings.items[idx].manifest.status.is_active()
+}
+
+/// Icon button slot `slot` packed right-to-left (0 = rightmost).
+@budget(max_heap_allocs: 0)
+priv fn meeting_detail_icon_rect(st: HistoryUiState, slot: u64) -> ui.Rect {
+    let (right, top) = if meeting_split_active(st) {
+        let dr = meeting_detail_rect(st)
+        (dr.x + dr.w, dr.y)
+    } else {
+        (pane_content_x(st.width) + pane_content_w(st.width), MEETING_SEARCH_Y - st.page_scroll)
+    }
+    let y = top + (MEETING_DETAIL_BAR_H - MEETING_DETAIL_ICON_SZ) * 0.5
+    ui.Rect.new(right - MEETING_DETAIL_ICON_SZ - slot.to_f32() * MEETING_DETAIL_ICON_SZ, y, MEETING_DETAIL_ICON_SZ, MEETING_DETAIL_ICON_SZ)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn meeting_detail_action_slot(st: HistoryUiState, base: u64) -> u64 {
+    if meeting_detail_can_trash(st) { base + 1 } else { base }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn meeting_detail_back_rect(st: HistoryUiState) -> ui.Rect {
+    let bw = push_button_w("chevron.left", "All")
+    let y = MEETING_SEARCH_Y - st.page_scroll + (MEETING_DETAIL_BAR_H - DS_SEG_COMPACT_H) * 0.5
+    ui.Rect.new(pane_content_x(st.width), y, bw, DS_SEG_COMPACT_H)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn meeting_rename_trigger_rect(st: HistoryUiState) -> ui.Rect {
+    meeting_detail_icon_rect(st, meeting_detail_action_slot(st, 1))
+}
+
+/// Detail action `k` (0 = Copy Markdown, 1 = Agent Prompt, 2 = Folder).
+@budget(max_heap_allocs: 0)
+priv fn meeting_detail_action_btn(st: HistoryUiState, k: u64) -> ui.Rect {
+    let base = if k == 0 { 3u64 } else if k == 1 { 2u64 } else { 0u64 }
+    meeting_detail_icon_rect(st, meeting_detail_action_slot(st, base))
+}
+
+/// Rightmost detail utility icon for deleting the active finished meeting.
+@budget(max_heap_allocs: 0)
+priv fn meeting_trash_btn_rect(st: HistoryUiState) -> ui.Rect {
+    meeting_detail_icon_rect(st, 0)
+}
+
+priv fn meeting_trash_confirm_label(st: HistoryUiState) -> str {
+    let verb = if std.os.windows() { "Delete" } else { "Trash" }
+    if meeting_active_item_index(st) is .Some(idx) && st.meetings.items[idx].manifest.export_path is .Some {
+        return "${verb} recording & Markdown"
+    }
+    "${verb} recording"
+}
+
+/// Inline trash confirmation buttons (`k == 1` confirms delete, `k == 0` cancels).
+priv fn meeting_trash_confirm_rect(st: HistoryUiState, k: u64) -> ui.Rect {
+    let (x0, y0) = if meeting_split_active(st) {
+        let dr = meeting_detail_rect(st)
+        (dr.x, dr.y + MEETING_DETAIL_BAR_H + DS_SPACE_2)
+    } else {
+        (pane_content_x(st.width), MEETING_SEARCH_Y - st.page_scroll + 60.0)
+    }
+    let cw = push_button_w("", meeting_trash_confirm_label(st)) + 4.0
+    let confirm = ui.Rect.new(x0, y0, cw, MEETING_HDR_CTRL_H)
+    if k == 1 { return confirm }
+    let nw = push_button_w("", "Cancel") + 4.0
+    ui.Rect.new(confirm.x + confirm.w + DS_SPACE_2, y0, nw, MEETING_HDR_CTRL_H)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn meeting_detail_doc_x(st: HistoryUiState) -> f32 {
+    if meeting_split_active(st) { meeting_detail_rect(st).x } else { pane_content_x(st.width) }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn meeting_detail_doc_w(st: HistoryUiState) -> f32 {
+    if meeting_split_active(st) { meeting_detail_rect(st).w } else { pane_content_w(st.width) }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn meeting_detail_doc_top(st: HistoryUiState) -> f32 {
+    if meeting_split_active(st) {
+        return meeting_detail_rect(st).y + meeting_detail_bar_h(st) + DS_SPACE_2 - st.meetings.detail_scroll_y
+    }
+    MEETING_SEARCH_Y - st.page_scroll + (if st.meetings.trash_confirm { 96.0 } else { 64.0 })
+}
+
+@budget(max_heap_allocs: 0)
+priv fn meeting_rename_field_rect(st: HistoryUiState) -> ui.Rect {
+    let x = meeting_detail_doc_x(st)
+    let w = meeting_detail_doc_w(st)
+    let y = meeting_detail_doc_top(st)
+    let sw = push_button_w("", "Save")
+    let cw = push_button_w("", "Cancel")
+    let fw = hex_dsp.f32_max(min_f32(w - sw - cw - 12.0, 320.0), 48.0)
+    ui.Rect.new(x, y, fw, MEETING_HDR_CTRL_H)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn meeting_rename_action_rect(st: HistoryUiState, save: bool) -> ui.Rect {
+    let fr = meeting_rename_field_rect(st)
+    let sw = push_button_w("", "Save")
+    let cw = push_button_w("", "Cancel")
+    let sx = fr.x + fr.w + 6.0
+    if save { return ui.Rect.new(sx, fr.y, sw, MEETING_HDR_CTRL_H) }
+    ui.Rect.new(sx + sw + 6.0, fr.y, cw, MEETING_HDR_CTRL_H)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn meeting_detail_turn_trash_rect(row: ui.Rect) -> ui.Rect {
+    ui.Rect.new(row.x + row.w - DS_ICON_HIT, row.y - 3.0, DS_ICON_HIT, 22.0)
+}
+
+priv fn meeting_detail_clip(st: HistoryUiState) -> ui.Rect {
+    if meeting_split_active(st) { return meeting_detail_body_clip(st) }
+    let inner = meeting_sheet_inner(st)
+    let top = MEETING_SEARCH_Y - 2.0
+    ui.Rect.new(inner.x, top, inner.w, hex_dsp.f32_max(inner.y + inner.h - top, 0.0))
+}
+
+
+/// Total scrollable document height (including padding) matching rendered detail layout.
+/// Returns 0 when the detail view is hidden or no meeting is active.
+priv fn meeting_detail_content_height(st: HistoryUiState) -> f32 {
+    if !meeting_detail_visible(st) { return 0.0 }
+    if meeting_split_active(st) {
+        let h = meeting_detail_doc_height(st, meeting_detail_rect(st).w, DS_SPACE_2)
+        return if h > 0.0 { h + DS_SPACE_4 } else { 0.0 }
+    }
+    let h = meeting_detail_content_h(st)
+    if h > 0.0 { h + DS_SPACE_4 } else { 0.0 }
+}
+
+/// Clamps the split reading pane's independent scroll (always 0 when not visible/split).
+priv fn clamp_meeting_detail_scroll(mut st: HistoryUiState) {
+    if st.meetings.trash_confirm && !meeting_detail_visible(st) {
+        st.meetings.trash_confirm = false
+    }
+    if !meeting_detail_visible(st) || !meeting_split_active(st) || meeting_active_item_index(st) is .None {
+        st.meetings.detail_scroll_y = 0.0
+        return
+    }
+    let body_h = hex_dsp.f32_max(meeting_detail_body_clip(st).h, 40.0)
+    let max_s = hex_dsp.f32_max(meeting_detail_content_height(st) - body_h, 0.0)
+    st.meetings.detail_scroll_y = hex_dsp.f32_clamp(st.meetings.detail_scroll_y, 0.0, max_s)
+}
+
+// --- Shared Document Measurement & Helpers ----------------------------------------------------
+
+priv fn meeting_detail_error_text(m: LoadedMeeting) -> Option<str> {
+    if m.in_progress { return .None }
+    if m.manifest.error is .Some(e) && e.trim().len() > 0 { return .Some(e.trim().clone()) }
+    if m.manifest.live_transcription_error is .Some(e) && e.trim().len() > 0 { return .Some(e.trim().clone()) }
+    .None
+}
+
+priv fn meeting_detail_summary_text(m: LoadedMeeting) -> Option<str> {
+    if m.manifest.notes is .Some(n) && n.summary.trim().len() > 0 {
+        return .Some(n.summary.trim().clone())
+    }
+    .None
+}
+
+priv fn meeting_detail_turns_start_y(st: HistoryUiState, m: LoadedMeeting, doc_w: f32, top_y: f32) -> f32 {
+    let y = top_y
+    if st.meetings.renaming {
+        y += MEETING_HDR_CTRL_H + 20.0
+    } else {
+        let tlines = hist_wrap_lines(meeting_display_title(m.manifest), doc_w, MEETING_TITLE_FONT)
+        let tn = if tlines.len() > 0 { tlines.len() } else { 1 }
+        y += tn.to_f32() * MEETING_TITLE_LH + 18.0
+    }
+    if meeting_detail_error_text(m) is .Some(err) {
+        let elines = hist_wrap_lines(err, doc_w, DS_FONT_CONTROL)
+        let en = if elines.len() > 0 { elines.len() } else { 1 }
+        y += en.to_f32() * 18.0 + 16.0
+    }
+    if meeting_detail_summary_text(m) is .Some(sum) {
+        let slines = hist_wrap_lines(sum, doc_w, MEETING_TURN_FONT)
+        let sn = if slines.len() > 0 { slines.len() } else { 1 }
+        y += 22.0 + sn.to_f32() * MEETING_TURN_LH + 20.0
+    }
+    y + 24.0
+}
+
+priv fn meeting_detail_turns_end_y(start_y: f32, doc_w: f32, turns: [MeetingTurn], st: HistoryUiState, m: LoadedMeeting) -> f32 {
+    if turns.len() == 0 { return start_y + 28.0 }
+    let y = start_y
+    for ti in 0..turns.len() {
+        let turn = turns[ti]
+        if turn.pause_before_ms is .Some { y += 22.0 }
+        let lines = hist_wrap_lines(turn.text, doc_w, MEETING_TURN_FONT)
+        let ln = if lines.len() > 0 { lines.len() } else { 1 }
+        y += MEETING_TURN_HDR_H + ln.to_f32() * MEETING_TURN_LH + MEETING_TURN_GAP
+    }
+    let live = (m.in_progress || (m.manifest.status is .Recording)) && !meeting_is_stopping(st.meetings.menu_state, m.manifest.id)
+    if live { y += 24.0 }
+    y
+}
+
+priv fn meeting_detail_doc_height(st: HistoryUiState, w: f32, base_top: f32) -> f32 {
+    let .Some(idx) = meeting_active_item_index(st) else { return 0.0 }
+    let m = st.meetings.items[idx]
+    let start_y = meeting_detail_turns_start_y(st, m, w, base_top)
+    if meeting_detail_turns_fresh(st.meetings, m) {
+        return meeting_detail_turns_end_y(start_y, w, st.meetings.detail_turns.view_of(), st, m)
+    }
+    let turns = coalesce_meeting_turns(m.manifest, m.lines.view_of())
+    meeting_detail_turns_end_y(start_y, w, turns.view_of(), st, m)
+}
+
+/// Unscrolled content height for the narrow pushed detail view (relative to `MEETING_SEARCH_Y`).
+priv fn meeting_detail_content_h(st: HistoryUiState) -> f32 {
+    let base_top = if st.meetings.trash_confirm { 96.0 } else { 64.0 }
+    meeting_detail_doc_height(st, pane_content_w(st.width), base_top)
+}
+
+// --- Click Routing -----------------------------------------------------------------------------
+
+priv fn meeting_find_trash_turn(st: HistoryUiState, idx: u64, x: f32, y: f32, turns: [MeetingTurn]) -> HistoryUiAction {
+    let m = st.meetings.items[idx]
+    let doc_x = meeting_detail_doc_x(st)
+    let doc_w = meeting_detail_doc_w(st)
+    let cur_y = meeting_detail_turns_start_y(st, m, doc_w, meeting_detail_doc_top(st))
+    for ti in 0..turns.len() {
+        let turn = turns[ti]
+        if turn.pause_before_ms is .Some { cur_y += 22.0 }
+        let lines = hist_wrap_lines(turn.text, doc_w, MEETING_TURN_FONT)
+        let ln = if lines.len() > 0 { lines.len() } else { 1 }
+        let th = MEETING_TURN_HDR_H + ln.to_f32() * MEETING_TURN_LH
+        let row = ui.Rect.new(doc_x, cur_y, doc_w, th)
+        if rect_contains(meeting_detail_turn_trash_rect(row), x, y) {
+            return wrap_m_act(.DeleteTurnLine {
+                index: idx,
+                source: turn.source,
+                start_ms: turn.start_ms,
+                end_ms: turn.end_ms,
+            })
+        }
+        cur_y += th + MEETING_TURN_GAP
+    }
+    .None
+}
+
+priv fn meeting_detail_hit(st: HistoryUiState, x: f32, y: f32, split: bool) -> HistoryUiAction {
+    if !split && rect_contains(meeting_detail_back_rect(st), x, y) {
+        return wrap_m_act(.CloseDetail)
+    }
+    if st.meetings.renaming {
+        if rect_contains(meeting_rename_action_rect(st, true), x, y) { return wrap_m_act(.CommitRename) }
+        if rect_contains(meeting_rename_action_rect(st, false), x, y) { return wrap_m_act(.CancelRename) }
+    }
+    let .Some(idx) = meeting_active_item_index(st) else { return .None }
+    if !st.meetings.renaming && !st.meetings.trash_confirm {
+        if rect_contains(meeting_rename_trigger_rect(st), x, y) { return wrap_m_act(.BeginRename) }
+        if rect_contains(meeting_detail_action_btn(st, 0), x, y) { return wrap_m_act(.CopyMarkdown { index: idx }) }
+        if rect_contains(meeting_detail_action_btn(st, 1), x, y) { return wrap_m_act(.CopyAgentPrompt { index: idx }) }
+        if rect_contains(meeting_detail_action_btn(st, 2), x, y) { return wrap_m_act(.RevealInFinder { index: idx }) }
+    }
+    if split && !rect_contains(meeting_detail_body_clip(st), x, y) { return .None }
+    let m = st.meetings.items[idx]
+    if (m.source is .Final) && !m.in_progress && !st.meetings.trash_confirm {
+        if meeting_detail_turns_fresh(st.meetings, m) {
+            return meeting_find_trash_turn(st, idx, x, y, st.meetings.detail_turns.view_of())
+        }
+        let turns = coalesce_meeting_turns(m.manifest, m.lines.view_of())
+        return meeting_find_trash_turn(st, idx, x, y, turns.view_of())
+    }
+    .None
+}
+
+/// Routes a click in the detail reader. A pushed (narrow) detail consumes every click; the split
+/// reading pane only claims clicks inside its own rect.
+priv fn meeting_detail_click(st: HistoryUiState, x: f32, y: f32) -> Option<HistoryUiAction> {
+    if meeting_split_active(st) {
+        if !rect_contains(meeting_detail_rect(st), x, y) { return .None }
+        return .Some(meeting_detail_hit(st, x, y, true))
+    }
+    if !meeting_pushed_detail(st) { return .None }
+    if !rect_contains(meeting_detail_clip(st), x, y) { return .Some(.None) }
+    .Some(meeting_detail_hit(st, x, y, false))
+}
+
+// --- Paint -------------------------------------------------------------------------------------
+
+priv fn meeting_pill_kind(st: HistoryUiState, m: LoadedMeeting) -> MeetingPillKind {
+    let stopping = meeting_is_stopping(st.meetings.menu_state, m.manifest.id)
+    match m.manifest.status {
+        MeetingStatus.Recording => if stopping { .Transcribing } else { .Recording }
+        MeetingStatus.Starting => .Recording
+        MeetingStatus.Transcribing => .Transcribing
+        MeetingStatus.Complete => if m.in_progress { .Recording } else { .None }
+        MeetingStatus.Interrupted => .Interrupted
+        MeetingStatus.Failed => .Failed
+    }
+}
+
+priv fn meeting_draw_status_pill(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, x: f32, cy: f32, clip: ui.Rect, kind: MeetingPillKind, pal: Palette) -> f32 {
+    if kind is .None { return 0.0 }
+    let light = pal_is_light(pal)
+    let (lbl, fill, dot_col) = match kind {
+        MeetingPillKind.Recording => ("Recording", color_with_alpha(pal.danger_fill, if light { 0.12 } else { 0.26 }), pal.danger)
+        MeetingPillKind.Transcribing => ("Transcribing", color_with_alpha(pal.accent, if light { 0.12 } else { 0.20 }), pal.accent_ink)
+        MeetingPillKind.Failed => ("Failed", color_with_alpha(pal.danger_fill, if light { 0.12 } else { 0.22 }), pal.danger)
+        MeetingPillKind.Interrupted => ("Interrupted", pal.control_well, pal.label_secondary)
+        MeetingPillKind.None => ("", ui.Color.clear(), pal.label_secondary)
+    }
+    let txt_col = if (kind is .Recording) && !light { pal.label_primary } else { dot_col }
+    let tw = approx_text_w(lbl, DS_FONT_CAPTION) * 1.07
+    let ph: f32 = 20.0
+    let pw = 8.0 + 5.0 + 5.0 + tw + 8.0
+    let py = cy - ph * 0.5
+    fill_rect(mut fb, ui.Rect.new(x, py, pw, ph), clip, ph * 0.5, fill)
+    fill_rect(mut fb, ui.Rect.new(x + 8.0, cy - 2.5, 5.0, 5.0), clip, 2.5, dot_col)
+    push_text(mut fb, mut tb, text_line(x + 18.0, cy, tw + 4.0, DS_FONT_CAPTION), clip, lbl, DS_FONT_CAPTION, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, txt_col)
+    pw
+}
+
+priv fn meeting_detail_meta_line(m: LoadedMeeting, now_ms: i64, now_tz_offset_secs: i64) -> str {
+    meeting_detail_meta_fit(m, now_ms, now_tz_offset_secs, 1.0e9)
+}
+
+/// Pinned-bar metadata that fits `avail` by dropping whole trailing facts instead of clipping
+/// mid-phrase (`Slack huddles · Today…`): a live recording drops its length first (the header
+/// timer already shows it), a finished one its start time, then the other; only then truncates.
+priv fn meeting_detail_meta_fit(m: LoadedMeeting, now_ms: i64, now_tz_offset_secs: i64, avail: f32) -> str {
+    let now_u = if now_ms > 0 { now_ms.to_u64() } else { 0u64 }
+    let day = meeting_day_label_offset(m.manifest.created_at_ms, now_u, m.tz_offset_secs, now_tz_offset_secs)
+    let clk = format_meeting_clock_12h_offset(m.manifest.created_at_ms, m.tz_offset_secs)
+    let len_s = meeting_format_length(meeting_elapsed(m, now_u))
+    let app_prefix = match m.manifest.app {
+        .Some(a) => if a.trim().len() > 0 { "${a.trim()} · " } else { "" }
+        .None => ""
+    }
+    let full = "${app_prefix}${day} · ${clk} · ${len_s}"
+    let (first, second) = if m.in_progress { ("${app_prefix}${day} · ${clk}", "${app_prefix}${day}") } else { ("${app_prefix}${day} · ${len_s}", "${app_prefix}${day}") }
+    let last = second.clone()
+    for cand in [full, first, second] {
+        if meeting_truncate_w(cand, avail, DS_FONT_SUB, 1.0) == cand { return cand.clone() }
+    }
+    meeting_truncate_w(last, avail, DS_FONT_SUB, 1.0)
+}
+
+priv fn draw_meeting_meta_strip(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, m: LoadedMeeting, x0: f32, cy: f32, right_limit: f32, now_ms: i64, clip: ui.Rect, pal: Palette) {
+    let mx = x0
+    let pw = meeting_draw_status_pill(mut fb, mut tb, mx, cy, clip, meeting_pill_kind(st, m), pal)
+    if pw > 0.0 { mx += pw + 8.0 }
+    if mx + MEETING_SOURCE_TILE + 6.0 < right_limit {
+        let tile = ui.Rect.new(mx, cy - MEETING_SOURCE_TILE * 0.5, MEETING_SOURCE_TILE, MEETING_SOURCE_TILE)
+        meeting_draw_source_tile(mut fb, mut tb, tile, clip, 3.5, m.manifest.app, MeetingTileTone.Muted, pal)
+        mx += MEETING_SOURCE_TILE + 6.0
+    }
+    let avail = hex_dsp.f32_max(right_limit - mx, 0.0)
+    if avail > 12.0 {
+        let meta = meeting_detail_meta_fit(m, now_ms, st.meetings.now_tz_offset_secs, avail)
+        push_text(mut fb, mut tb, text_line(mx, cy, avail, DS_FONT_SUB), clip, meta, DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_secondary)
+    }
+}
+
+priv fn draw_meeting_ghost_icon(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, r: ui.Rect, clip: ui.Rect, symbol: str, fx: Interact, rest: ui.Color, pal: Palette) {
+    if !(fx is .Idle) { fill_rect(mut fb, r, clip, DS_R_CONTROL, pal.row_hover) }
+    draw_icon_action(mut fb, mut tb, r, clip, symbol, fx, rest, pal)
+}
+
+priv fn draw_meeting_detail_actions(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, m: LoadedMeeting, ptr: Pointer, clip: ui.Rect, pal: Palette) -> f32 {
+    let copied_md = st.meetings.is_copied(m.manifest.id, .Markdown)
+    let copied_prompt = st.meetings.is_copied(m.manifest.id, .AgentPrompt)
+    let r_copy = meeting_detail_action_btn(st, 0)
+    let r_agent = meeting_detail_action_btn(st, 1)
+    let r_ren = meeting_rename_trigger_rect(st)
+    let r_dir = meeting_detail_action_btn(st, 2)
+    draw_meeting_ghost_icon(mut fb, mut tb, r_copy, clip, if copied_md { "checkmark" } else { "doc.on.doc" }, ptr.on(r_copy), if copied_md { pal.status_ok } else { pal.label_secondary }, pal)
+    draw_meeting_ghost_icon(mut fb, mut tb, r_agent, clip, if copied_prompt { "checkmark" } else { "terminal" }, ptr.on(r_agent), if copied_prompt { pal.status_ok } else { pal.label_secondary }, pal)
+    draw_meeting_ghost_icon(mut fb, mut tb, r_ren, clip, "pencil", ptr.on(r_ren), pal.label_secondary, pal)
+    draw_meeting_ghost_icon(mut fb, mut tb, r_dir, clip, "folder", ptr.on(r_dir), pal.label_secondary, pal)
+    if meeting_detail_can_trash(st) {
+        let r_tr = meeting_trash_btn_rect(st)
+        draw_meeting_ghost_icon(mut fb, mut tb, r_tr, clip, "trash", ptr.on(r_tr), pal.label_secondary, pal)
+    }
+    r_copy.x - 10.0
+}
+
+priv fn draw_meeting_trash_confirm(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, ptr: Pointer, clip: ui.Rect, pal: Palette) {
+    let confirm = meeting_trash_confirm_rect(st, 1)
+    let cancel = meeting_trash_confirm_rect(st, 0)
+    draw_push_button(mut fb, mut tb, confirm, clip, "", meeting_trash_confirm_label(st), ButtonTone.Danger, ptr.on(confirm), pal)
+    draw_push_button(mut fb, mut tb, cancel, clip, "", "Cancel", ButtonTone.Plain, ptr.on(cancel), pal)
+}
+
+priv fn meeting_transcript_heading(st: HistoryUiState, m: LoadedMeeting) -> str {
+    let stopping = meeting_is_stopping(st.meetings.menu_state, m.manifest.id)
+    match m.manifest.status {
+        MeetingStatus.Starting => "Live transcript"
+        MeetingStatus.Recording => if stopping { "Draft transcript" } else { "Live transcript" }
+        MeetingStatus.Transcribing => "Draft transcript"
+        MeetingStatus.Interrupted | MeetingStatus.Failed => "Recovered draft"
+        MeetingStatus.Complete => if m.in_progress && !stopping { "Live transcript" } else { "Transcript" }
+    }
+}
+
+priv fn draw_meeting_wrapped_block(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, lines: Vec<str>, x: f32, y: f32, w: f32, lh: f32, font_pt: f32, face: u8, col: ui.Color, clip: ui.Rect) -> f32 {
+    if lines.len() == 0 { return y + lh }
+    let cy = y
+    for li in 0..lines.len() {
+        if cy + lh >= clip.y && cy <= clip.y + clip.h {
+            push_text(mut fb, mut tb, ui.Rect.new(x, cy, w, lh), clip, lines[li], font_pt, face, TEXT_ALIGN_LEFT, col)
+        }
+        cy += lh
+    }
+    cy
+}
+
+priv fn draw_meetings_document(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, m: LoadedMeeting, doc_x: f32, doc_w: f32, top_y: f32, clip: ui.Rect, pal: Palette) {
+    let cur_y = top_y
+    let bptr = if st.pointer.pointer_inside && rect_contains(clip, st.pointer.hover_x, st.pointer.hover_y) { st.pointer } else { Pointer {} }
+    if st.meetings.renaming {
+        let fr = meeting_rename_field_rect(st)
+        draw_text_field(mut fb, mut tb, fr, clip, st.meetings.title_field, "Meeting title", st.blink.focus(st.window_active), bptr.on(fr), pal)
+        let sav_r = meeting_rename_action_rect(st, true)
+        let can_r = meeting_rename_action_rect(st, false)
+        draw_push_button(mut fb, mut tb, sav_r, clip, "", "Save", ButtonTone.OnCard, bptr.on(sav_r), pal)
+        draw_push_button(mut fb, mut tb, can_r, clip, "", "Cancel", ButtonTone.Plain, bptr.on(can_r), pal)
+        cur_y += MEETING_HDR_CTRL_H + 20.0
+    } else {
+        let tlines = hist_wrap_lines(meeting_display_title(m.manifest), doc_w, MEETING_TITLE_FONT)
+        cur_y = draw_meeting_wrapped_block(mut fb, mut tb, tlines, doc_x, cur_y, doc_w, MEETING_TITLE_LH, MEETING_TITLE_FONT, ui.FACE_SEMIBOLD, pal.label_primary, clip) + 18.0
+    }
+    if meeting_detail_error_text(m) is .Some(err) {
+        cur_y = draw_meeting_wrapped_block(mut fb, mut tb, hist_wrap_lines(err, doc_w, DS_FONT_CONTROL), doc_x, cur_y, doc_w, 18.0, DS_FONT_CONTROL, ui.FACE_REGULAR, pal.danger, clip) + 16.0
+    }
+    if meeting_detail_summary_text(m) is .Some(sum) {
+        if cur_y + 18.0 >= clip.y && cur_y <= clip.y + clip.h {
+            push_text(mut fb, mut tb, ui.Rect.new(doc_x, cur_y, doc_w, 16.0), clip, "Summary", DS_FONT_CONTROL, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, pal.label_secondary)
+        }
+        cur_y = draw_meeting_wrapped_block(mut fb, mut tb, hist_wrap_lines(sum, doc_w, MEETING_TURN_FONT), doc_x, cur_y + 22.0, doc_w, MEETING_TURN_LH, MEETING_TURN_FONT, ui.FACE_REGULAR, pal.label_primary, clip) + 20.0
+    }
+
+    if cur_y + 18.0 >= clip.y && cur_y <= clip.y + clip.h {
+        push_text(mut fb, mut tb, ui.Rect.new(doc_x, cur_y, doc_w, 16.0), clip, meeting_transcript_heading(st, m), DS_FONT_CONTROL, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, pal.label_secondary)
+    }
+    cur_y += 24.0
+
+    if meeting_detail_turns_fresh(st.meetings, m) {
+        draw_meetings_detail_turns(mut fb, mut tb, st, m, doc_x, doc_w, cur_y, clip, pal, st.meetings.detail_turns.view_of())
+    } else {
+        let turns = coalesce_meeting_turns(m.manifest, m.lines.view_of())
+        draw_meetings_detail_turns(mut fb, mut tb, st, m, doc_x, doc_w, cur_y, clip, pal, turns.view_of())
+    }
+}
+
+priv fn draw_meetings_detail_turns(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, m: LoadedMeeting, doc_x: f32, doc_w: f32, start_y: f32, clip: ui.Rect, pal: Palette, turns: [MeetingTurn]) {
+    if turns.len() == 0 {
+        let msg = if !m.lines_loaded {
+            "Loading transcript…"
+        } else if m.manifest.status is .Transcribing {
+            "Finishing transcript…"
+        } else if m.in_progress {
+            "Listening for speech…"
+        } else if m.manifest.status is .Failed {
+            "No recoverable transcript is available."
+        } else {
+            "No speech was transcribed."
+        }
+        if start_y + 20.0 >= clip.y && start_y <= clip.y + clip.h {
+            push_text(mut fb, mut tb, ui.Rect.new(doc_x, start_y, doc_w, 20.0), clip, msg, DS_FONT_BODY, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_secondary)
+        }
+        return
+    }
+    let cur_y = start_y
+    let hover_ok = rect_contains(clip, st.pointer.hover_x, st.pointer.hover_y)
+    let can_del = (m.source is .Final) && !m.in_progress && !st.meetings.trash_confirm
+    for ti in 0..turns.len() {
+        let turn = turns[ti]
+        if turn.pause_before_ms is .Some(pms) {
+            if cur_y + 16.0 >= clip.y && cur_y <= clip.y + clip.h {
+                push_text(mut fb, mut tb, ui.Rect.new(doc_x, cur_y, doc_w, 16.0), clip, "${meeting_format_length(pms)} pause", DS_FONT_CAPTION, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_tertiary)
+            }
+            cur_y += 22.0
+        }
+        let lines = hist_wrap_lines(turn.text, doc_w, MEETING_TURN_FONT)
+        let ln = if lines.len() > 0 { lines.len() } else { 1 }
+        let th = MEETING_TURN_HDR_H + ln.to_f32() * MEETING_TURN_LH
+        let row = ui.Rect.new(doc_x, cur_y, doc_w, th)
+        if row.y + row.h >= clip.y && row.y <= clip.y + clip.h {
+            let spk = if !st.meetings.settings.speaker_names && turn.source is .System { "Them" } else { turn.label.clone() }
+            let spk_w = approx_text_w(spk, DS_FONT_SUB) * 1.07
+            let ts = format_meeting_duration(turn.start_ms)
+            push_text(mut fb, mut tb, ui.Rect.new(row.x, row.y, spk_w + 4.0, 16.0), clip, spk, DS_FONT_SUB, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, pal.label_secondary)
+            push_text(mut fb, mut tb, ui.Rect.new(row.x + spk_w + 8.0, row.y + 0.5, 68.0, 15.0), clip, ts, DS_FONT_MICRO, ui.FACE_TABULAR_MONO, TEXT_ALIGN_LEFT, pal.label_tertiary)
+            for li in 0..lines.len() {
+                let ly = row.y + MEETING_TURN_HDR_H + li.to_f32() * MEETING_TURN_LH
+                if ly + MEETING_TURN_LH >= clip.y && ly <= clip.y + clip.h {
+                    push_text(mut fb, mut tb, ui.Rect.new(row.x, ly, doc_w, MEETING_TURN_LH), clip, lines[li], MEETING_TURN_FONT, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_primary)
+                }
+            }
+            if can_del && hover_ok && !(st.pointer.on(row) is .Idle) {
+                let tr = meeting_detail_turn_trash_rect(row)
+                draw_meeting_ghost_icon(mut fb, mut tb, tr, clip, "trash", st.pointer.on(tr), pal.label_tertiary, pal)
+            }
+        }
+        cur_y += th + MEETING_TURN_GAP
+    }
+    let live = (m.in_progress || (m.manifest.status is .Recording)) && !meeting_is_stopping(st.meetings.menu_state, m.manifest.id)
+    if live && cur_y + 16.0 >= clip.y && cur_y <= clip.y + clip.h {
+        push_text(mut fb, mut tb, ui.Rect.new(doc_x, cur_y, doc_w, 16.0), clip, "Listening…", DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_tertiary)
+    }
+}
+
+/// Narrow pushed detail: clean `< All` utility bar, metadata strip, and editorial transcript.
+priv fn draw_meetings_detail(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, now_ms: i64, pal: Palette) {
+    let .Some(idx) = meeting_active_item_index(st) else { return }
+    let m = st.meetings.items[idx]
+    let clip = meeting_detail_clip(st)
+    let ptr = if st.pointer.pointer_inside && rect_contains(clip, st.pointer.hover_x, st.pointer.hover_y) { st.pointer } else { Pointer {} }
+    let back_r = meeting_detail_back_rect(st)
+    draw_push_button(mut fb, mut tb, back_r, clip, "chevron.left", "All", ButtonTone.Plain, ptr.on(back_r), pal)
+    if !st.meetings.renaming && !st.meetings.trash_confirm {
+        let _ = draw_meeting_detail_actions(mut fb, mut tb, st, m, ptr, clip, pal)
+    }
+    let col_x = pane_content_x(st.width)
+    let col_w = pane_content_w(st.width)
+    let meta_cy = MEETING_SEARCH_Y - st.page_scroll + 44.0
+    draw_meeting_meta_strip(mut fb, mut tb, st, m, col_x, meta_cy, col_x + col_w, now_ms, clip, pal)
+    if st.meetings.trash_confirm {
+        draw_meeting_trash_confirm(mut fb, mut tb, st, ptr, clip, pal)
+    }
+    draw_meetings_document(mut fb, mut tb, st, m, col_x, col_w, meeting_detail_doc_top(st), clip, pal)
+}
+
+/// Wide split: full-height hairline divider plus an editorial reading pane with a pinned metadata
+/// bar (aligned with the rail search bar) and an independently scrolling document body.
+priv fn draw_meetings_split_detail(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, now_ms: i64, full: ui.Rect, pal: Palette) {
+    let div_x = meeting_divider_x(st.width)
+    let div_top = MEETING_SEARCH_Y - 2.0
+    let div_bot = st.height - DS_BODY_INSET
+    fill_rect(mut fb, ui.Rect.new(div_x, div_top, 1.0, hex_dsp.f32_max(div_bot - div_top, 0.0)), full, 0.0, color_with_alpha(pal.split_divider, 0.85))
+
+    let dr = meeting_detail_rect(st)
+    if dr.w < 120.0 || dr.h < 80.0 { return }
+    let .Some(idx) = meeting_active_item_index(st) else {
+        let cy = dr.y + dr.h * 0.42
+        let has_q = st.meetings.search.value.trim().len() > 0
+        let msg = if has_q { "No meetings match" } else { "Select a meeting" }
+        push_symbol(mut fb, mut tb, ui.Rect.new(dr.x + dr.w * 0.5 - 12.0, cy - 30.0, 24.0, 24.0), full, if has_q { "magnifyingglass" } else { "person.2.wave.2" }, 18.0, ICON_WEIGHT_REGULAR, pal.label_tertiary)
+        push_text(mut fb, mut tb, text_line(dr.x, cy + 8.0, dr.w, DS_FONT_SUB), full, msg, DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_CENTER, pal.label_tertiary)
+        return
+    }
+    let m = st.meetings.items[idx]
+    let bh = meeting_detail_bar_h(st)
+    let hdr_clip = rect_intersect(ui.Rect.new(dr.x - 2.0, dr.y - 2.0, dr.w + 4.0, bh + 4.0), meeting_sheet_inner(st))
+    let hptr = if st.pointer.pointer_inside && rect_contains(hdr_clip, st.pointer.hover_x, st.pointer.hover_y) { st.pointer } else { Pointer {} }
+    let meta_right = if st.meetings.renaming || st.meetings.trash_confirm {
+        dr.x + dr.w
+    } else {
+        draw_meeting_detail_actions(mut fb, mut tb, st, m, hptr, hdr_clip, pal)
+    }
+    draw_meeting_meta_strip(mut fb, mut tb, st, m, dr.x, dr.y + MEETING_DETAIL_BAR_H * 0.5, meta_right, now_ms, hdr_clip, pal)
+    if st.meetings.trash_confirm {
+        draw_meeting_trash_confirm(mut fb, mut tb, st, hptr, hdr_clip, pal)
+    }
+    draw_meetings_document(mut fb, mut tb, st, m, dr.x, dr.w, meeting_detail_doc_top(st), meeting_detail_body_clip(st), pal)
+}

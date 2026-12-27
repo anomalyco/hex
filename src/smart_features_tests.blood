@@ -1,0 +1,269 @@
+/// Unit tests for HUD intro/exit spring smoothness, soft-ending release tail, Screen Vocabulary,
+/// Bluetooth HFP Mic Guard, Learn-from-Corrections, and Per-App Modes.
+namespace hex
+
+test "HUD intro blooms smoothly from 0 without 0.55 snap and holds opacity across Listening->Processing" {
+    let sc = DotScope.new(ScopeTuning.default())
+    sc.motion_preset = HudMotionPreset.Quiet
+    // Frame 1 at 120 Hz starts gently from 0 (no 0.55 pop!).
+    let _ = sc.step(1.0 / 120.0, .Listening, 0.0)
+    assert sc.opacity > 0.005 && sc.opacity < 0.25
+    assert sc.enter_scale >= 0.90 && sc.enter_scale < 0.94
+    // Settle to full visibility.
+    for _ in 0..45u64 { let _ = sc.step(1.0 / 120.0, .Listening, 0.2) }
+    assert sc.opacity > 0.98 && sc.enter_scale > 0.99
+    // Switching Listening -> Processing must NEVER dip opacity (fixes mid-session blink).
+    let _ = sc.step(1.0 / 120.0, .Processing, 0.0)
+    assert sc.opacity > 0.98
+    // Exiting to Hidden smoothly springs opacity 1 -> 0 and scale 1 -> 0.90.
+    let _ = sc.step(0.05, .Hidden, 0.0)
+    assert sc.opacity > 0.20 && sc.opacity < 0.85
+    let active = true
+    for _ in 0..80u64 { active = sc.step(1.0 / 120.0, .Hidden, 0.0) }
+    assert !active && sc.opacity == 0.0
+}
+
+test "HUD Orb collapses monotonically to circle with zero outward pulse and tucks cleanly on cancel" {
+    let sc = DotScope.new(ScopeTuning.default())
+    sc.motion_preset = HudMotionPreset.Orb
+    let h = sc.tuning.height_pt
+    // Starts as a circle and unfurls to recording width.
+    let _ = sc.step(1.0 / 120.0, .Listening, 0.1)
+    assert sc.width_pt < h + 15.0
+    for _ in 0..60u64 { let _ = sc.step(1.0 / 120.0, .Listening, 0.25) }
+    assert sc.width_pt > 105.0 && sc.opacity > 0.98
+    // Even after a fast 40 ms Processing burst, completion exit collapses monotonically into the circle with zero outward swell.
+    for _ in 0..5u64 { let _ = sc.step(1.0 / 120.0, .Processing, 0.0) }
+    for _ in 0..10u64 { let _ = sc.step(1.0 / 120.0, .Hidden, 0.0) }
+    let settle = sc.motion_pose()
+    assert sc.exited_from_proc && sc.width_pt < h + 12.0
+    assert settle.sx <= 1.001 && settle.op > 0.95 && settle.rim_flash == 0.0
+    let active = true
+    for _ in 0..45u64 { active = sc.step(1.0 / 120.0, .Hidden, 0.0) }
+    assert !active && sc.opacity == 0.0
+    // Cancel exit (Listening -> Hidden) skips completion bloom and settles faster.
+    for _ in 0..45u64 { let _ = sc.step(1.0 / 120.0, .Listening, 0.15) }
+    for _ in 0..6u64 { let _ = sc.step(1.0 / 120.0, .Hidden, 0.0) }
+    let cancel_p = sc.motion_pose()
+    assert !sc.exited_from_proc && cancel_p.sx < 1.0 && cancel_p.rim_flash == 0.0
+}
+
+test "sustained trailing speech extends ReleaseTail while single key-up clicks do not" {
+    let cfg = DictationConfig.default()
+    cfg.streaming_enabled = false
+    let m = DictationMachine.new(cfg)
+    let _ = m.step(Event.StartRequested { is_tap_mode: false, app_bundle: "com.test", t_ns: 0 })
+    let _ = m.step(Event.AudioLevel { peak: 0.20, rms: 0.08, speech: true, quiet: false, sample_count: 1600, t_ns: 350 * NS_PER_MS })
+    // Brief 70 ms inter-syllable gap before releasing at 420 ms keeps full 160 ms base tail (580 ms).
+    let _ = m.step(Event.StopRequested { t_ns: 420 * NS_PER_MS })
+    assert m.phase is .ReleaseTail
+    // Sustained 3-frame trailing word at +100/+120/+140 ms extends tail to 560 + 100 = 660 ms.
+    let _ = m.step(Event.AudioLevel { peak: 0.05, rms: 0.012, speech: true, quiet: false, sample_count: 320, t_ns: 520 * NS_PER_MS })
+    let _ = m.step(Event.AudioLevel { peak: 0.05, rms: 0.012, speech: true, quiet: false, sample_count: 320, t_ns: 540 * NS_PER_MS })
+    let _ = m.step(Event.AudioLevel { peak: 0.05, rms: 0.012, speech: true, quiet: false, sample_count: 320, t_ns: 560 * NS_PER_MS })
+    let _ = m.step(Event.Tick { t_ns: 640 * NS_PER_MS })
+    assert m.phase is .ReleaseTail
+    let fin = m.step(Event.Tick { t_ns: 670 * NS_PER_MS })
+    assert m.phase is .Finalizing && fin.len() >= 2
+}
+
+test "screen vocabulary extracts identifiers and snaps multi-word and 1-edit ASR misses" {
+    let ctx = "blood-hex — dot_scope.blood\nfn DotScope.motion_pose(sc: DotScope) -> HudMotionPose\nWarmModelManager hex_dsp Parakeet hex-v4"
+    let terms = extract_screen_terms(ctx)
+    assert terms.len() >= 5
+    let snapped = apply_screen_vocab(" check dot scope and warm model manager in hex dsp on parakit.", terms.view_of())
+    assert snapped == " check DotScope and WarmModelManager in hex_dsp on Parakeet."
+    // Common English words are never falsely rewritten.
+    let safe = apply_screen_vocab("this is just a normal sentence.", terms.view_of())
+    assert safe == "this is just a normal sentence."
+}
+
+test "Bluetooth HFP guard skips AirPods default in favor of Studio or Built-in mic" {
+    let raw = "bt_airpods\tAirPods Pro\t1\t1\t0\nusb_mic\tStudio Display Microphone\t0\t0\t0\nbi_mic\tMacBook Pro Microphone\t0\t0\t1\n"
+    let devs = parse_audio_devices(raw)
+    assert devs.len() == 3 && devs[0].is_bluetooth && !devs[1].is_bluetooth && devs[2].is_builtin
+    // Prefers external Studio/USB mic over Built-in when default is Bluetooth.
+    assert pick_hfp_safe_mic_uid(devs.view_of(), true) == "usb_mic"
+    // Disabled guard leaves System Default untouched.
+    assert pick_hfp_safe_mic_uid(devs.view_of(), false) == ""
+    // Falls back to Built-in when only Bluetooth + Built-in exist.
+    let raw2 = "bt_airpods\tAirPods\t1\t1\t0\nbi_mic\tBuilt-in Mic\t0\t0\t1\n"
+    let devs2 = parse_audio_devices(raw2)
+    assert pick_hfp_safe_mic_uid(devs2.view_of(), true) == "bi_mic"
+}
+
+test "correction watch detects clean 1-2 word user edits and ignores unrelated rewrites" {
+    let existing: Vec<Replacement> = [Replacement { find: "known", replace: "Known", whole_word: true }]
+    // User edited "blood hacks" -> "Blood Hex" in place.
+    let hit = detect_single_correction(
+        "I am testing blood hacks right now",
+        "Some earlier line. I am testing Blood Hex right now",
+        existing.view_of(),
+    )
+    assert hit is .Some(("blood hacks", "Blood Hex"))
+    // Single-word edit: "dotscope" -> "DotScope".
+    let hit2 = detect_single_correction(
+        "open dotscope please",
+        "open DotScope please",
+        existing.view_of(),
+    )
+    assert hit2 is .Some(("dotscope", "DotScope"))
+    // Unrelated completely different word rewrite is ignored.
+    let miss = detect_single_correction(
+        "the weather is sunny today",
+        "the weather is catastrophic today",
+        existing.view_of(),
+    )
+    assert miss is .None
+}
+
+test "per-app modes adapt Casual chat punctuation while preserving Code and Prose" {
+    assert detect_app_mode("anomaly.opencode-rune") is .Code
+    assert detect_app_mode("com.apple.MobileSMS") is .Casual
+    assert detect_app_mode("com.tinyspeck.slackmacgap") is .Casual
+    assert detect_app_mode("com.apple.mail") is .Prose
+    // Windows .exe names match case-insensitively across terminals, editors/IDEs, chat, and Prose.
+    for exe in ["code.exe", "Code.EXE", "Cursor.exe", "zed.exe", "devenv.exe", "WindowsTerminal.exe", "pwsh.exe", "powershell.exe", "cmd.exe", "mintty.exe", "wezterm-gui.exe", "alacritty.exe", "opencode.exe", "opencode-desktop.exe", "rustrover64.exe"] {
+        assert detect_app_mode(exe) is .Code
+    }
+    for exe in ["slack.exe", "SLACK.EXE", "Discord.exe", "Telegram.exe", "WhatsApp.exe", "WhatsApp.Root.exe", "Signal.exe", "ms-teams.exe", "Teams.exe"] {
+        assert detect_app_mode(exe) is .Casual
+    }
+    for exe in ["outlook.exe", "olk.exe", "chrome.exe", "msedge.exe", "firefox.exe", "Notepad.exe", "Obsidian.exe", "Notion.exe", "WINWORD.EXE"] {
+        assert detect_app_mode(exe) is .Prose
+    }
+    // Casual trims lone trailing period on short chat replies, preserves questions/ellipses/multi-sentence.
+    assert apply_app_mode_formatting("Sounds good to me.", .Casual) == "Sounds good to me"
+    assert apply_app_mode_formatting("Sounds good?", .Casual) == "Sounds good?"
+    assert apply_app_mode_formatting("Wait...", .Casual) == "Wait..."
+    assert apply_app_mode_formatting("First sentence. Second sentence.", .Casual) == "First sentence. Second sentence."
+    assert apply_app_mode_formatting("Sounds good to me.", .Prose) == "Sounds good to me."
+}
+
+test "app_display_name strips Windows .exe suffix and formats common executables" {
+    assert app_display_name("") == "Terminal"
+    assert app_display_name("com.tinyspeck.slackmacgap") == "Slack"
+    assert app_display_name("dev.zed.Zed") == "Zed"
+    assert app_display_name("com.microsoft.VSCode") == "VS Code"
+    assert app_display_name("Code.exe") == "VS Code"
+    assert app_display_name("code.EXE") == "VS Code"
+    assert app_display_name("msedge.exe") == "Edge"
+    assert app_display_name("chrome.exe") == "Chrome"
+    assert app_display_name("WindowsTerminal.exe") == "Windows Terminal"
+    assert app_display_name("slack.exe") == "Slack"
+    assert app_display_name("Discord.exe") == "Discord"
+    assert app_display_name("ms-teams.exe") == "Teams"
+    assert app_display_name("Zoom.exe") == "Zoom"
+    assert app_display_name("Notepad.exe") == "Notepad"
+    assert app_display_name("pwsh.exe") == "PowerShell"
+    assert app_display_name("powershell.exe") == "PowerShell"
+    assert app_display_name("cmd.exe") == "Command Prompt"
+    assert app_display_name("WhatsApp.Root.exe") == "WhatsApp"
+    assert app_display_name("opencode-desktop.exe") == "OpenCode"
+    assert app_display_name("opencode-rune.exe") == "OpenCode Rune"
+    assert app_display_name("CiscoCollabHost.exe") == "Webex"
+    assert app_display_name("obsidian.exe") == "Obsidian"
+    assert app_display_name(r"C:\Program Files\Microsoft VS Code\Code.exe") == "VS Code"
+}
+
+test "MediaGuard MuteOutput falls back to volume 0 and restores when device has no mute switch" {
+    let mg = MediaGuard.new()
+    assert mg.begin(.MuteOutput, .Some(0.60f32), .None, true) == MediaAction.SetVolume(0.0f32)
+    assert mg.end_at(.Some(0.0f32), .None, std.u64.MAX) == MediaAction.SetVolume(0.60f32)
+    // Respects manual user volume change mid-dictation.
+    assert mg.begin(.MuteOutput, .Some(0.60f32), .None, true) == MediaAction.SetVolume(0.0f32)
+    assert mg.end_at(.Some(0.40f32), .None, std.u64.MAX) == MediaAction.None
+}
+
+test "MediaGuard MuffleOutput engages only while audio is running and stops cleanly" {
+    let mg = MediaGuard.new()
+    assert mg.begin(.DuckOutput, .Some(0.5f32), .Some(false), false) == MediaAction.None
+    assert mg.begin(.PauseMedia, .Some(0.5f32), .Some(false), false) == MediaAction.None
+    assert !mg.is_engaged()
+    assert mg.begin(.MuffleOutput, .Some(0.5f32), .Some(false), false) == MediaAction.None
+    assert mg.begin(.MuffleOutput, .Some(0.5f32), .Some(false), true) == MediaAction.StartMuffle
+    assert mg.is_engaged()
+    assert mg.end_at(.Some(0.5f32), .Some(false), std.u64.MAX) == MediaAction.StopMuffle
+    assert !mg.is_engaged()
+    assert MediaPolicy.from_slug("underwater") == .Some(.MuffleOutput)
+    assert validate_setting_kv("while_dictating_media", "muffle") == .Ok("muffle")
+    assert validate_setting_kv("replacements", "dax=>Dax; open code => OpenCode") == .Ok("dax=>Dax\nopen code=>OpenCode")
+}
+
+test "Cmd+Shift smart click/drag cancel: drag & non-field same-app click cancel; app-switch/field click preserves" {
+    let b = HotkeyBinding { cmd: .Any, shift: .Any, mode: .Hold }
+    let hm = HotkeyMatcher.new(b)
+    let cs = MOD_L_CMD | MOD_L_SHIFT
+    // 1. Non-preserved same-app click within 1s cancels on release (PointerDown alone does not).
+    assert hm.step(.ModifiersChanged { mask: cs, t_ns: 100 * NS_PER_MS }, false) is HotkeyAction.Start
+    assert hm.step(.PointerDown { t_ns: 300 * NS_PER_MS }, true) is HotkeyAction.None
+    assert hm.step(.PointerClick { t_ns: 350 * NS_PER_MS, preserve_dictation: false }, true) is HotkeyAction.Cancel { swallow: false }
+    assert hm.step(.ModifiersChanged { mask: 0, t_ns: 500 * NS_PER_MS }, false) is HotkeyAction.None
+    // 2. Preserved click (app switch, text input, or after speech) keeps recording alive!
+    assert hm.step(.ModifiersChanged { mask: cs, t_ns: 1_000 * NS_PER_MS }, false) is HotkeyAction.Start
+    assert hm.step(.PointerDown { t_ns: 1_150 * NS_PER_MS }, true) is HotkeyAction.None
+    assert hm.step(.PointerClick { t_ns: 1_250 * NS_PER_MS, preserve_dictation: true }, true) is HotkeyAction.None
+    assert hm.step(.ModifiersChanged { mask: 0, t_ns: 1_600 * NS_PER_MS }, true) is HotkeyAction.Stop
+    // 3. Option/Cmd+Shift drag (>= 8 pt) within 1s cancels immediately!
+    assert hm.step(.ModifiersChanged { mask: cs, t_ns: 2_000 * NS_PER_MS }, false) is HotkeyAction.Start
+    assert hm.step(.PointerDrag { t_ns: 2_250 * NS_PER_MS }, true) is HotkeyAction.Cancel { swallow: false }
+    assert hm.step(.ModifiersChanged { mask: 0, t_ns: 2_400 * NS_PER_MS }, false) is HotkeyAction.None
+    // 4. Extra modifier within 1s cancels instead of stopping.
+    assert hm.step(.ModifiersChanged { mask: cs, t_ns: 3_000 * NS_PER_MS }, false) is HotkeyAction.Start
+    assert hm.step(.ModifiersChanged { mask: cs | MOD_L_OPT, t_ns: 3_200 * NS_PER_MS }, true) is HotkeyAction.Cancel { swallow: false }
+    assert hm.step(.ModifiersChanged { mask: 0, t_ns: 3_400 * NS_PER_MS }, false) is HotkeyAction.None
+    // 5. After holding > 1s, any click or drag does NOT cancel active dictation.
+    assert hm.step(.ModifiersChanged { mask: cs, t_ns: 4_000 * NS_PER_MS }, false) is HotkeyAction.Start
+    assert hm.step(.PointerClick { t_ns: 5_500 * NS_PER_MS, preserve_dictation: false }, true) is HotkeyAction.None
+    assert hm.step(.ModifiersChanged { mask: 0, t_ns: 6_000 * NS_PER_MS }, true) is HotkeyAction.Stop
+}
+
+test "hex_import parses modern Hex vocabulary array and CamelCase spoken splits" {
+    let raw = "{\"vocabulary\": [\"OpenCode\", \"Dax\", {\"term\": \"BloodHex\", \"sounds_like\": [\"blood hacks\"]}]}"
+    let prev = parse_hex_settings_json(raw)
+    assert prev.replacements.len() >= 5
+    let out = process_transcript("tell dax about open code and blood hacks", prev.replacements.view_of(), ContinuationState.new(), 0, "")
+    assert out == "Tell Dax about OpenCode and BloodHex"
+    let screen: Vec<str> = ["Dax", "DotScope"]
+    let tsv = build_asr_vocab_tsv(prev.replacements.view_of(), screen.view_of())
+    assert tsv.contains("OpenCode\t0\topen code")
+    assert tsv.contains("Dax\t1\t")
+    assert tsv.contains("DotScope\t1\tdot scope")
+}
+
+test "TargetAppChanged retargets paste & bundled Hex sound sets decode cleanly" {
+    let m = DictationMachine.new(DictationConfig.default())
+    let _ = m.step(Event.StartRequested { is_tap_mode: false, app_bundle: "com.apple.Safari", t_ns: 0 })
+    assert m.target_app == "com.apple.Safari"
+    let _ = m.step(Event.TargetAppChanged { app_bundle: "anomaly.opencode-rune" })
+    assert m.target_app == "anomaly.opencode-rune"
+    provide { std.sys.Host } {
+        let sdir = sfx_resolve_sounds_dir("")
+        assert sdir == "resources/sounds"
+        for p in [SfxPreset.Thock, SfxPreset.Kalimba, SfxPreset.Soft, SfxPreset.Wood, SfxPreset.Analog, SfxPreset.Click, SfxPreset.Classic] {
+            if sfx_wav_subdir(p) is .Some(sub) {
+                let clip = history_load_audio_clip("${sdir}/${sub}/start.wav")
+                assert clip is .Some
+            }
+        }
+    }
+    for p in [SfxPreset.Thock, SfxPreset.Kalimba, SfxPreset.Soft, SfxPreset.Wood, SfxPreset.Analog, SfxPreset.Click, SfxPreset.Classic] {
+        assert SfxPreset.from_slug(p.slug()) == .Some(p)
+        assert sfx_wav_subdir(p) is .Some
+    }
+    assert SfxPreset.from_slug("signature") == .Some(.Kalimba)
+}
+test "selected cue bank respects silence, reuses Classic cancel for errors and never double-chimes" {
+    provide { std.sys.Host } {
+        let dir = sfx_resolve_sounds_dir("")
+        assert SfxSet.load(dir, .Thock, 1.0, true).clips.len() == 0
+        assert SfxSet.load(dir, .Off, 1.0, false).clips.len() == 0
+        let classic = SfxSet.load(dir, .Classic, 0.65, false)
+        assert classic.index(.Done) is .None
+        assert classic.index(.Cancel) is .Some
+        assert classic.index(.Error) == classic.index(.Cancel)
+        let taptic = SfxSet.load("", .Taptic, 0.65, false)
+        assert taptic.index(.Stop) is .Some
+        assert taptic.index(.Start) != taptic.index(.Stop)
+    }
+}

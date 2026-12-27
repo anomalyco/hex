@@ -1,0 +1,193 @@
+// Shared pure-C geometry helper for Blood Hex's interactive screen picker (Hex #4152 / #4182).
+// Shot and Copy Text (is_record == 0) accept any positive-area drag and reject zero-area clicks.
+// Record (is_record != 0) snaps any axis shorter than 36 pt to min(36, limit), growing from the
+// press point in the drag direction and shifting inward only to stay inside [0, limit].
+#ifndef HEX_SCREEN_PICKER_GEOM_H
+#define HEX_SCREEN_PICKER_GEOM_H
+
+#include <math.h>
+#include <stddef.h>
+
+#define HEX_PICKER_MIN_RECORD_SIDE 36.0
+
+static inline double hex_pg_clamp(double v, double lo, double hi) {
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+static inline void hex_pg_axis(double start, double end, double limit, int is_record, double *origin, double *length) {
+    double len = fabs(end - start);
+    if (!is_record || len >= HEX_PICKER_MIN_RECORD_SIDE) {
+        *origin = (start < end) ? start : end;
+        *length = len;
+        return;
+    }
+    double snapped = (HEX_PICKER_MIN_RECORD_SIDE < limit) ? HEX_PICKER_MIN_RECORD_SIDE : limit;
+    double orig = (end < start) ? (start - snapped) : start;
+    *origin = hex_pg_clamp(orig, 0.0, limit - snapped);
+    *length = snapped;
+}
+
+static inline int hex_picker_finalize_rect(
+    double sx, double sy, double ex, double ey,
+    double bw, double bh, int is_record,
+    double *ox, double *oy, double *ow, double *oh
+) {
+    if (!isfinite(sx) || !isfinite(sy) || !isfinite(ex) || !isfinite(ey) || !isfinite(bw) || !isfinite(bh)) return 0;
+    if (!(bw > 0.0) || !(bh > 0.0)) return 0;
+    double ax = hex_pg_clamp(sx, 0.0, bw);
+    double ay = hex_pg_clamp(sy, 0.0, bh);
+    double bx = hex_pg_clamp(ex, 0.0, bw);
+    double by = hex_pg_clamp(ey, 0.0, bh);
+    if (ax == bx || ay == by) return 0;
+    double x = 0.0, y = 0.0, w = 0.0, h = 0.0;
+    hex_pg_axis(ax, bx, bw, is_record, &x, &w);
+    hex_pg_axis(ay, by, bh, is_record, &y, &h);
+    if (ox) *ox = x;
+    if (oy) *oy = y;
+    if (ow) *ow = w;
+    if (oh) *oh = h;
+    return 1;
+}
+
+static inline int hex_picker_is_click(
+    double sx, double sy, double ex, double ey, double bw, double bh
+) {
+    if (!isfinite(sx) || !isfinite(sy) || !isfinite(ex) || !isfinite(ey) || !isfinite(bw) || !isfinite(bh)) return 0;
+    if (!(bw > 0.0) || !(bh > 0.0)) return 0;
+    double ax = hex_pg_clamp(sx, 0.0, bw), ay = hex_pg_clamp(sy, 0.0, bh);
+    double bx = hex_pg_clamp(ex, 0.0, bw), by = hex_pg_clamp(ey, 0.0, bh);
+    return (fabs(ax - bx) < 1.0 && fabs(ay - by) < 1.0) ? 1 : 0;
+}
+
+static inline int hex_picker_crop_span(
+    double start, double len, double origin, double scale, size_t limit,
+    size_t *out_first, size_t *out_end
+) {
+    if (limit == 0 || !isfinite(scale) || scale <= 0.0) return 0;
+    double lo = (start - origin) * scale;
+    double hi = (start + len - origin) * scale;
+    double pixels = (double)limit;
+    if (!isfinite(lo) || !isfinite(hi) || hi <= 0.0 || lo >= pixels) return 0;
+    size_t first = (size_t)hex_pg_clamp(round(lo), 0.0, pixels);
+    size_t end = (size_t)hex_pg_clamp(round(hi), 0.0, pixels);
+    if (end <= first) {
+        size_t px = (size_t)hex_pg_clamp(floor(lo), 0.0, (double)(limit - 1u));
+        first = px;
+        end = px + 1u;
+    }
+    if (out_first) *out_first = first;
+    if (out_end) *out_end = end;
+    return 1;
+}
+
+#ifdef __OBJC__
+#import <CoreGraphics/CoreGraphics.h>
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+// Consumes the pending frozen pre-input display snapshot staged when the picker committed
+// a still/OCR selection (Hex #4076). `mode` uses screen_capture_mac conventions: 0 = full
+// screen, 2 = area crop in global CG display points. Returns an owned CGImageRef (+1) or NULL.
+CGImageRef hex_mac_picker_take_frozen_image(uint64_t mode, uint64_t display_id,
+                                            CGRect global_rect_cg, uint64_t scale_1x) CF_RETURNS_RETAINED;
+void hex_mac_picker_discard_frozen_images(void);
+#ifdef __cplusplus
+}
+#endif
+
+typedef struct { uint64_t display_id; CGImageRef image; CGRect bounds_cg; } HexFrozenEntry;
+
+static inline size_t hex_picker_select_frozen(const HexFrozenEntry *entries, size_t count,
+                                              uint64_t mode, uint64_t req_id, CGRect rect_cg) {
+    if (!entries || count == 0) return SIZE_MAX;
+    if (req_id != 0) {
+        for (size_t i = 0; i < count; i++) { if (entries[i].display_id == req_id) return i; }
+        return SIZE_MAX;
+    }
+    if (mode == 2) {
+        size_t best = SIZE_MAX; CGFloat best_area = 0.0;
+        for (size_t i = 0; i < count; i++) {
+            CGRect inter = CGRectIntersection(entries[i].bounds_cg, rect_cg);
+            if (CGRectIsNull(inter) || CGRectIsEmpty(inter)) continue;
+            CGFloat area = inter.size.width * inter.size.height;
+            if (area > best_area) { best_area = area; best = i; }
+        }
+        return best;
+    }
+    uint64_t main_id = (uint64_t)CGMainDisplayID();
+    for (size_t i = 0; i < count; i++) { if (entries[i].display_id == main_id) return i; }
+    return 0;
+}
+
+// Crops (when mode == 2) and optionally downscales a frozen display CGImageRef to 1x points.
+// Consumes ownership of `src` (always releases or returns it); returns owned CGImageRef (+1) or NULL.
+static inline CGImageRef hex_picker_crop_scale_image(
+    CGImageRef src CF_CONSUMED, CGRect bounds_cg, uint64_t mode, CGRect global_rect_cg, uint64_t scale_1x
+) CF_RETURNS_RETAINED {
+    if (!src) return NULL;
+    size_t img_w = CGImageGetWidth(src), img_h = CGImageGetHeight(src);
+    if (img_w == 0 || img_h == 0 || !isfinite(bounds_cg.origin.x) || !isfinite(bounds_cg.origin.y) ||
+        !isfinite(bounds_cg.size.width) || !isfinite(bounds_cg.size.height) ||
+        bounds_cg.size.width <= 0.0 || bounds_cg.size.height <= 0.0) {
+        CGImageRelease(src); return NULL;
+    }
+    double sx = (double)img_w / (double)bounds_cg.size.width;
+    double sy = (double)img_h / (double)bounds_cg.size.height;
+    if (!isfinite(sx) || !isfinite(sy) || sx <= 0.0 || sy <= 0.0) { CGImageRelease(src); return NULL; }
+    CGImageRef cropped = src;
+    double pt_w = (double)bounds_cg.size.width, pt_h = (double)bounds_cg.size.height;
+    if (mode == 2) {
+        if (!isfinite(global_rect_cg.origin.x) || !isfinite(global_rect_cg.origin.y) ||
+            !isfinite(global_rect_cg.size.width) || !isfinite(global_rect_cg.size.height) ||
+            global_rect_cg.size.width <= 0.0 || global_rect_cg.size.height <= 0.0) {
+            CGImageRelease(src); return NULL;
+        }
+        CGRect clipped = CGRectIntersection(global_rect_cg, bounds_cg);
+        size_t x0 = 0, x1 = 0, y0 = 0, y1 = 0;
+        if (CGRectIsNull(clipped) || CGRectIsEmpty(clipped) ||
+            !hex_picker_crop_span((double)global_rect_cg.origin.x, (double)global_rect_cg.size.width,
+                                  (double)bounds_cg.origin.x, sx, img_w, &x0, &x1) ||
+            !hex_picker_crop_span((double)global_rect_cg.origin.y, (double)global_rect_cg.size.height,
+                                  (double)bounds_cg.origin.y, sy, img_h, &y0, &y1)) {
+            CGImageRelease(src); return NULL;
+        }
+        pt_w = (double)clipped.size.width;
+        pt_h = (double)clipped.size.height;
+        if (x0 != 0 || y0 != 0 || x1 != img_w || y1 != img_h) {
+            cropped = CGImageCreateWithImageInRect(
+                src, CGRectMake((CGFloat)x0, (CGFloat)y0, (CGFloat)(x1 - x0), (CGFloat)(y1 - y0)));
+            CGImageRelease(src);
+            if (!cropped) return NULL;
+        }
+    }
+    size_t cw = CGImageGetWidth(cropped), ch = CGImageGetHeight(cropped);
+    size_t tw = (size_t)llround(hex_pg_clamp(pt_w, 1.0, 100000.0));
+    size_t th = (size_t)llround(hex_pg_clamp(pt_h, 1.0, 100000.0));
+    if (scale_1x != 0 && (cw > tw || ch > th)) {
+        if (tw > cw) tw = cw;
+        if (th > ch) th = ch;
+        CGColorSpaceRef cs = CGImageGetColorSpace(cropped);
+        BOOL owned_cs = NO;
+        if (!cs || CGColorSpaceGetModel(cs) != kCGColorSpaceModelRGB || !CGColorSpaceSupportsOutput(cs)) {
+            cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+            owned_cs = YES;
+        }
+        CGContextRef ctx = cs ? CGBitmapContextCreate(
+            NULL, tw, th, 8, 0, cs, kCGBitmapByteOrder32Host | kCGImageAlphaPremultipliedFirst) : NULL;
+        if (owned_cs && cs) CGColorSpaceRelease(cs);
+        if (!ctx) { CGImageRelease(cropped); return NULL; }
+        CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+        CGContextDrawImage(ctx, CGRectMake(0.0, 0.0, (CGFloat)tw, (CGFloat)th), cropped);
+        CGImageRef scaled = CGBitmapContextCreateImage(ctx);
+        CGContextRelease(ctx);
+        CGImageRelease(cropped);
+        return scaled;
+    }
+    return cropped;
+}
+#endif
+
+#endif

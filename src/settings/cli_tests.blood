@@ -1,0 +1,743 @@
+/// Pure-Blood unit tests for Wave 6: typed settings registry validation, JSON escaping/serialization,
+/// ctl get/set/json parsing, and Oscilloscope Motion & Pill Height UI hit-testing.
+namespace hex
+
+test "settings registry validates all typed keys and rejects invalid slugs cleanly" {
+    assert validate_setting_kv("sfx_preset", "thock") == .Ok("thock")
+    assert validate_setting_kv("sfx_preset", "laser") is .Err
+    assert validate_setting_kv("while_dictating_media", "duck") == .Ok("duck")
+    assert validate_setting_kv("while_dictating_media", "explode") is .Err
+    assert validate_setting_kv("compute_device", "cpu") == .Ok("cpu")
+    assert validate_setting_kv("history_retention", "24h") == .Ok("24h")
+    assert validate_setting_kv("history_retention", "off") == .Ok("off")
+    assert validate_setting_kv("history_retention", "999y") is .Err
+    assert validate_setting_kv("hud_height", "26") == .Ok("26")
+    assert validate_setting_kv("hud_height", "28") == .Ok("28")
+    assert validate_setting_kv("hud_height", "30") == .Ok("30")
+    assert validate_setting_kv("hud_height", "24") == .Err("expected 26|28|30")
+    assert validate_setting_kv("hud_height", "32") is .Err
+    assert validate_setting_kv("hud_height", "36") is .Err
+    assert validate_setting_kv("hud_height", "99") is .Err
+    assert validate_setting_kv("live_words_max_width", "492") == .Ok("492")
+    assert validate_setting_kv("live_words_max_width", "0") is .Err
+    for slug in ["sanguine", "garnet", "flare", "pearl", "split", "prism"] {
+        assert validate_setting_kv("live_words_rim", slug) == .Ok(slug.clone())
+    }
+    assert validate_setting_kv("live_words_rim", "  Sanguine ") == .Ok("sanguine")
+    assert validate_setting_kv("live_words_rim", "neon") == .Err("expected sanguine|garnet|flare|pearl|split|prism")
+    assert validate_setting_kv("live_words_rim", "") is .Err
+    assert validate_setting_kv("live_words_rim", "27") is .Err
+    for secs in ["0", "2", "3", "5", "10", "60"] {
+        assert validate_setting_kv("capture_timer_seconds", secs) == .Ok(secs.clone())
+    }
+    assert validate_setting_kv("capture_timer_seconds", " 05 ") == .Ok("5")
+    for bad in ["", "-1", "61", "abc", "3s", "99999999999999999999"] {
+        assert validate_setting_kv("capture_timer_seconds", bad) == .Err("expected integer 0..60")
+    }
+    assert validate_setting_kv("cleanup_enabled", "true") == .Ok("1")
+    assert validate_setting_kv("cleanup_enabled", "off") == .Ok("0")
+    assert validate_setting_kv("hotkey", "right-option-auto") == .Ok("right-option-auto")
+    assert validate_setting_kv("cancel_hotkey", "none") == .Ok("none")
+    assert validate_setting_kv("cancel_hotkey", "custom:tap:ctrl+shift+X") == .Ok("custom:tap:ctrl+shift+X")
+    assert validate_setting_kv("cancel_hotkey", "bogus-chord") is .Err
+    assert is_virtual_loopback_mic("Hex Microphone") && !is_virtual_loopback_mic("Shure MV7")
+    assert validate_setting_kv("nonexistent_key", "1") is .Err
+}
+
+test "ctl protocol parses json/get/set/models/stats/diff/undo/retranscribe & escapes JSON cleanly" {
+    assert parse_ctl_command("state --json") is .StateJson
+    assert parse_ctl_command("settings --json") is .SettingsJson
+    assert parse_ctl_command("get sfx_preset") is .GetSetting { key: "sfx_preset" }
+    assert parse_ctl_command("set sfx_preset thock") is .SetSetting { key: "sfx_preset", val: "thock" }
+    assert parse_ctl_command("models") is .ListModels
+    assert parse_ctl_command("stats") is .Stats
+    assert parse_ctl_command("diff 7") is .DiffEntry { id: 7 }
+    assert parse_ctl_command("undo 7") is .UndoEntry { id: 7 }
+    assert parse_ctl_command("retranscribe 7") is .RetranscribeEntry { id: 7 }
+    assert parse_ctl_command("capture pause") is .CaptureTrigger { kind: "pause" }
+    assert parse_ctl_command("capture resume") is .CaptureTrigger { kind: "resume" }
+    assert parse_ctl_command("capture bogus") is .Invalid { message } && message.contains("pause|resume")
+
+    assert json_escape_str("a\"b\\c\nd") == "a\\\"b\\\\c\\nd"
+    let ji = RuntimeStateJsonInput {
+        mode: "hidden", scope: "hex-pearl", motion: "comet", height_pt: 28,
+        visible: false, history_open: false, asr_state: "ready", model: "parakeet.gguf",
+        audio_sr: 48_000, secure_input: false, hotkey: "cmd-shift", paste_last: "custom:tap:opt+shift+V",
+        sfx: "subtle", media: "nothing", compute_device: "auto", model_lang: "auto",
+        cleanup_enabled: true, commands_enabled: true, ax_continuation_enabled: true,
+        retention: "forever", save_audio: true,
+    }
+    let sj = format_state_json(ji)
+    let cj = format_settings_json(ji)
+    assert sj.contains("\"motion\":\"comet\"") && sj.contains("\"height_pt\":28")
+    assert cj.contains("\"sfx_preset\":\"subtle\"") && cj.contains("\"ax_continuation_enabled\":true")
+    assert cj.contains("\"live_words_max_width\":420")
+    assert cj.contains("\"live_words_rim\":\"sanguine\"")
+    assert cj.contains("\"keep_mic_open\":true") && cj.contains("\"hud_visible\":true")
+    assert cj.contains("\"capture_timer_seconds\":0")
+}
+
+test "companion UI parity: General SFX/Media, History ViewMode/Play/Undo & Vocab Snippets/Import" {
+    let st = HistoryUiState.new()
+    let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.cmd_shift())
+    snap.login_available = true
+    let lay = general_layout(st.width, snap, general_open_target(st))
+    // General: SoundEffects disclosure picker, plus MediaGuard (row 2); Processor is CLI-only now
+    assert general_click(mut st, snap, lay.sfx_row.x + 40.0, lay.sfx_row.y + 18.0) == .RefreshDevices
+    assert st.picker == GeneralPicker.Sfx
+    let lay_sfx = general_layout(st.width, snap, general_open_target(st))
+    let r_soft = picker_row_rect(lay_sfx.sfx_list, sfx_preset_picker_index(.Soft))
+    assert general_click(mut st, snap, r_soft.x + 40.0, r_soft.y + 14.0) == .SetSfxPreset { preset: .Soft }
+    st.picker = .Closed
+    let r_med = general_pref_row(lay, 2)
+    assert general_click(mut st, snap, r_med.x + r_med.w - DS_ROW_PX - 12.0, r_med.y + 18.0) == .SetMediaPolicy { policy: .PauseMedia }
+    let r_bt = general_pref_row(lay, 3)
+    let bt_sw = row_switch_rect(r_bt)
+    assert general_click(mut st, snap, bt_sw.x + bt_sw.w * 0.5, bt_sw.y + bt_sw.h * 0.5) == .ToggleAvoidBtHfp
+
+    // History: ViewMode toggle, Play & Re-transcribe/Undo row icons
+    st.tab = WindowTab.History
+    st.width = 700.0
+    let vm = history_view_mode_rect(st.width)
+    assert history_click(mut st, vm.x + 12.0, vm.y + 10.0) == .CycleHistoryViewMode
+    assert HistoryViewMode.Final.next() == .Raw && HistoryViewMode.Raw.next() == .Diff && HistoryViewMode.Diff.next() == .Final
+    let rows: Vec<TranscriptEntry> = [
+        TranscriptEntry { id: 7, created_ms: 0, raw_text: "um hi", final_text: "Hi.", app_bundle: "app", model_name: "m", duration_ms: 1000, asr_ms: 40, word_count: 1, audio_path: "/tmp/rec-7.wav", audio_bytes: 32000 },
+    ]
+    st.set_entries(move rows, 1, 1)
+    let row0 = history_row_rect(st, 0)
+    let play_r = history_row_action_rect(row0, 2)
+    let retx_r = history_row_action_rect(row0, 3)
+    assert history_click(mut st, play_r.x + 10.0, play_r.y + 10.0) == .PlayAudioRow { index: 0 }
+    assert history_click(mut st, retx_r.x + 10.0, retx_r.y + 10.0) == .RetranscribeOrUndoRow { index: 0 }
+    assert history_key(mut st, 32i32, false) == .PlayAudioRow { index: 0 }
+    assert history_key(mut st, 114i32, true) == .RetranscribeOrUndoRow { index: 0 }
+    assert history_key(mut st, 100i32, true) == .CycleHistoryViewMode
+
+    st.width = DS_WINDOW_W
+    // Vocabulary: Import Hex button & Snippets mode switch + add/delete
+    st.tab = WindowTab.Vocabulary
+    let imp = vocab_import_rect(st.width)
+    assert vocab_click(mut st, imp.x + 12.0, imp.y + 10.0) == .ImportFromHex
+    let vseg = vocab_mode_rect(st.width)
+    assert vocab_click(mut st, vseg.x + vseg.w - 12.0, vseg.y + 10.0) == .SetVocabMode { mode: .Snippets }
+    st.vocab_mode = .Snippets
+    let vlay = vocab_layout(st)
+    assert vocab_click(mut st, vlay.add_btn.x + 10.0, vlay.add_btn.y + 10.0) == .AddSnippet
+    st.snippets = [VoiceSnippet { trigger: "my email", expansion: "a@b.com" }]
+    let vlay2 = vocab_layout(st)
+    let tr = vocab_trash_rect(group_row_rect(vlay2.list, 0, DS_ROW_H))
+    assert vocab_click(mut st, tr.x + 10.0, tr.y + 10.0) == .DeleteSnippet { index: 0 }
+}
+
+test "Appearance with Live Words: a switcher-free stage, then Style, Position and Rim" {
+    let top = DS_HEADER_H
+    let words = AppearancePillMode { visible: true, live_preview: true }
+    let wave = AppearancePillMode { visible: true, live_preview: false }
+    let stage = appearance_stage_rect(640.0, top, words)
+    assert stage.h == APPEARANCE_STAGE_WORDS_H && appearance_stage_rect(640.0, top, wave).h == APPEARANCE_STAGE_WAVE_H
+    // No state switcher on the words stage: its foot is inert.
+    assert scope_hit_test_at(640.0, top, words, stage.x + stage.w * 0.5, stage.y + stage.h - 20.0) == .None
+    let c = appearance_controls_rect(640.0, top, words)
+    assert c.h == DS_ROW_H * 3.0 && appearance_controls_rect(640.0, top, wave).h == DS_ROW_H * 4.0
+    let r0 = group_row_rect(c, 0, DS_ROW_H)
+    let sl = style_labels()
+    assert sl == ["Live Words", "Waveform", "Off"]
+    let styles = row_segmented_rect(r0, sl)
+    let cy0 = r0.y + r0.h * 0.5
+    assert scope_hit_test_at(640.0, top, words, segment_x(styles, sl, 0) + 8.0, cy0) == .None
+    assert scope_hit_test_at(640.0, top, words, segment_x(styles, sl, 1) + 8.0, cy0) == .SetHudStyle { index: 1 }
+    assert scope_hit_test_at(640.0, top, words, segment_x(styles, sl, 2) + 8.0, cy0) == .SetHudStyle { index: 2 }
+    let r1 = group_row_rect(c, 1, DS_ROW_H)
+    let anchors = anchor_labels()
+    let pos = row_segmented_rect(r1, anchors)
+    let cy1 = r1.y + r1.h * 0.5
+    let want_anchor_n: u64 = if std.os.macos() { 4 } else { 3 }
+    let want_last_anchor = if std.os.macos() { HudAnchor.Notch } else { HudAnchor.TopCenter }
+    assert anchors.len() == want_anchor_n
+    for i in 0..anchors.len() {
+        let x = segment_x(pos, anchors, i) + segment_w(anchors[i]) * 0.5
+        assert scope_hit_test_at(640.0, top, words, x, cy1) == .SetAnchor { anchor: anchor_at(i) }
+    }
+    assert anchor_at(0) is .None && anchor_at(3) == .Some(want_last_anchor)
+    assert normalize_anchor_for_os(.Some(HudAnchor.Notch)) == .Some(want_last_anchor)
+    assert normalize_anchor_for_os(.Some(HudAnchor.BottomCenter)) == .Some(HudAnchor.BottomCenter)
+    let r2 = group_row_rect(c, 2, DS_ROW_H)
+    let rims = live_words_rim_labels()
+    let rseg = row_segmented_rect(r2, rims)
+    let cy2 = r2.y + r2.h * 0.5
+    assert scope_hit_test_at(640.0, top, words, segment_x(rseg, rims, 0) + 8.0, cy2) == .SetLiveWordsRim { rim: .Sanguine }
+    assert scope_hit_test_at(640.0, top, words, segment_x(rseg, rims, 1) + 8.0, cy2) == .SetLiveWordsRim { rim: .Pearl }
+    assert scope_hit_test_at(640.0, top, words, segment_x(rseg, rims, 2) + 8.0, cy2) == .SetLiveWordsRim { rim: .Prism }
+    assert live_words_rim_idx(.Sanguine) == 0 && live_words_rim_idx(.Garnet) == 0 && live_words_rim_idx(.Flare) == 0
+    assert live_words_rim_idx(.Pearl) == 1 && live_words_rim_idx(.Prism) == 2 && live_words_rim_idx(.Split) == 2
+    // Nothing below the three rows with Live Words: no height, motion or waveform rows.
+    assert scope_hit_test_at(640.0, top, words, r2.x + 24.0, r2.y + r2.h + 16.0) == .None
+    let g = scope_group_rect_at(640.0, top)
+    assert scope_hit_test_at(640.0, top, words, g.x + 40.0, g.y + 10.0) == .None
+    // Stage, controls and the Window card stay disjoint and all fit the default window.
+    let st = HistoryUiState.new()
+    st.tab = .AppIcon
+    let tr = theme_row(st, words)
+    let st_c = appearance_controls_rect(st.width, appearance_scope_top(st), words)
+    assert st_c.y + st_c.h + DS_SECTION_GAP == tr.y && st_c.y + st_c.h < tr.y
+    let ar = appearance_row(st, words)
+    assert ar.y + ar.h <= DS_WINDOW_H - DS_BOTTOM_MARGIN
+}
+
+test "Appearance with the waveform: Position, pill height, Motion, switcher and three styles" {
+    let top = DS_HEADER_H
+    let wave = AppearancePillMode { visible: true, live_preview: false }
+    let c = appearance_controls_rect(640.0, top, wave)
+    let r0 = group_row_rect(c, 0, DS_ROW_H)
+    let sl = style_labels()
+    let styles = row_segmented_rect(r0, sl)
+    let cy0 = r0.y + r0.h * 0.5
+    assert scope_hit_test_at(640.0, top, wave, segment_x(styles, sl, 0) + 8.0, cy0) == .SetHudStyle { index: 0 }
+    assert scope_hit_test_at(640.0, top, wave, segment_x(styles, sl, 1) + 8.0, cy0) == .None
+    assert scope_hit_test_at(640.0, top, wave, segment_x(styles, sl, 2) + 8.0, cy0) == .SetHudStyle { index: 2 }
+    let r1 = group_row_rect(c, 1, DS_ROW_H)
+    let pos = row_segmented_rect(r1, anchor_labels())
+    let want_last_anchor = if std.os.macos() { HudAnchor.Notch } else { HudAnchor.TopCenter }
+    assert scope_hit_test_at(640.0, top, wave, pos.x + pos.w - 6.0, r1.y + r1.h * 0.5) == .SetAnchor { anchor: .Some(want_last_anchor) }
+    let r2 = group_row_rect(c, 2, DS_ROW_H)
+    let seg = row_segmented_rect(r2, ["26", "28", "30"])
+    let cy2 = r2.y + r2.h * 0.5
+    assert scope_hit_test_at(640.0, top, wave, seg.x + 6.0, cy2) == .SetHeight { height_pt: 26.0 }
+    assert scope_hit_test_at(640.0, top, wave, seg.x + seg.w * 0.5, cy2) == .SetHeight { height_pt: 28.0 }
+    assert scope_hit_test_at(640.0, top, wave, seg.x + seg.w - 6.0, cy2) == .SetHeight { height_pt: 30.0 }
+    let r3 = group_row_rect(c, 3, DS_ROW_H)
+    let motions: Vec<str> = ["Caustic", "Zip", "Quiet"]
+    let mseg = row_segmented_rect(r3, motions)
+    let cy3 = r3.y + r3.h * 0.5
+    assert scope_hit_test_at(640.0, top, wave, segment_x(mseg, motions, 0) + 8.0, cy3) == .SetMotion { preset: .GlassSonar }
+    assert scope_hit_test_at(640.0, top, wave, segment_x(mseg, motions, 1) + 8.0, cy3) == .SetMotion { preset: .GlassMelt }
+    assert scope_hit_test_at(640.0, top, wave, segment_x(mseg, motions, 2) + 8.0, cy3) == .SetMotion { preset: .Quiet }
+    assert motion_preset_idx(.GlassMelt) == 1 && motion_preset_idx(.Quiet) == 2 && motion_preset_idx(.Comet) == 0
+    let sw = preview_switch_rect(appearance_stage_rect(640.0, top, wave))
+    let labels = preview_state_labels()
+    assert labels.len() == 2 && labels[1] == "Processing"
+    let x1 = segment_x(sw, labels, 1) + segment_w(labels[1]) * 0.5
+    assert scope_hit_test_at(640.0, top, wave, x1, sw.y + sw.h * 0.5) == .SetPreviewState { index: 1 }
+    let g = scope_group_rect_at(640.0, top)
+    assert g.h == DS_TALL_ROW_H * 3.0
+    let want: [ScopeStyle; 3] = [ScopeStyle.HexPearl, ScopeStyle.SilkBraid, ScopeStyle.HorizonLine]
+    for i in 0..3u64 {
+        let row = group_row_rect(g, i, DS_TALL_ROW_H)
+        assert scope_hit_test_at(640.0, top, wave, row.x + 40.0, row.y + 10.0) == .SetScope { style: want[i] }
+    }
+    assert scope_hit_test_at(640.0, top, wave, g.x + 40.0, g.y + g.h + 10.0) == .None
+    assert scope_style_at(4) == ScopeStyle.HorizonLine && scope_style_index(visible_scope_style_at(1)) == 3
+}
+
+test "Appearance sample phrase: orb beats, a word at a time, then a held sentence" {
+    assert appearance_sample_text(0.0) == "" && appearance_sample_text(0.95) == ""
+    assert appearance_sample_text(1.05) == "Let's"
+    let mid = appearance_sample_text(APPEARANCE_OPEN_CLOCK_S)
+    assert mid.len() > 0 && mid.starts_with("Let's ship the beta")
+    let full = appearance_sample_text(6.0)
+    assert full.ends_with("the team.")
+    assert appearance_sample_text(7.5) == ""
+    assert appearance_sample_text(APPEARANCE_CYCLE_S + 6.0) == full
+    assert appearance_preview_hud_mode(0, true) is .Listening && appearance_preview_hud_mode(1, true) is .Listening
+    assert appearance_preview_hud_mode(1, false) is .Processing && appearance_preview_hud_mode(0, false) is .Listening
+}
+
+test "Appearance stage settles a mid-sentence capsule whatever the waveform state, and glides its width" {
+    provide { ui.WindowHost } {
+        let st = HistoryUiState.new()
+        st.tab = .AppIcon
+        let scope = seed_demo_scope(.Listening, true)
+        seed_appearance_preview(mut st, 0, true, 420, 600.0, scope, APPEARANCE_RENDER_CLOCK_S)
+        assert st.appearance.cap.words.len() >= 10
+        assert st.appearance.cap.capsule_w > 200.0 && st.appearance.cap.capsule_w <= 420.0
+        assert st.appearance.cap_limit.x == 420.0
+        // Live Words ignores the waveform's Processing state.
+        st.set_preview_state(1)
+        step_appearance_preview(mut st, 0, 1.0 / 60.0, true, 420, 600.0, scope)
+        assert st.appearance.cap.words.len() >= 10
+        st.set_preview_state(9)
+        assert st.appearance.state == 1
+        // A narrower window glides the limit instead of snapping.
+        step_appearance_preview(mut st, 0, 1.0 / 60.0, true, 420, 400.0, scope)
+        assert st.appearance.cap_limit.x < 420.0 && st.appearance.cap_limit.x > 352.0
+        for _ in 0..90 { step_appearance_preview(mut st, 0, 1.0 / 60.0, true, 420, 400.0, scope) }
+        assert st.appearance.cap_limit.x == 352.0
+    }
+}
+
+test "Appearance preview tucks smoothly back to the orb across the cycle boundary" {
+    provide { ui.WindowHost } {
+        let st = HistoryUiState.new()
+        st.tab = .AppIcon
+        let scope = seed_demo_scope(.Listening, true)
+        let stage_w: f32 = 600.0
+        let col_w = stage_w - 20.0
+        seed_appearance_preview(mut st, 0, true, 420, stage_w, scope, 7.0)
+        let prev_w = unified_orb_capsule_rect(st.appearance.cap, 300.0, 64.0, col_w, HudMotionPose {}).w
+        assert prev_w > 200.0 && !st.appearance.tucking
+        let dt: f32 = 1.0 / 120.0
+        let saw_tuck_with_words = false
+        let saw_cleared_orb = false
+        let max_step: f32 = 0.0
+        let clear_step: f32 = 0.0
+        // Step from 7.0 s across the 7.2 s tuck start, 8.4 s cycle wrap, and 9.4 s next-phrase start.
+        for _ in 0..312u64 {
+            let was_tucking = st.appearance.tucking
+            step_appearance_preview(mut st, 0, dt, true, 420, stage_w, scope)
+            let w = unified_orb_capsule_rect(st.appearance.cap, 300.0, 64.0, col_w, HudMotionPose {}).w
+            let delta = std.f32.abs(w - prev_w)
+            if delta > max_step { max_step = delta }
+            if st.appearance.tucking {
+                assert st.appearance.cap.words.len() > 0
+                assert w <= prev_w + 0.001
+                saw_tuck_with_words = true
+            } else if was_tucking {
+                clear_step = delta
+                assert st.appearance.cap.words.len() == 0 && w == LIVE_CAP_H
+                assert st.appearance.clock_s < APPEARANCE_CYCLE_S + 1.0
+                saw_cleared_orb = true
+            }
+            prev_w = w
+        }
+        assert saw_tuck_with_words && saw_cleared_orb
+        assert max_step < 10.0 && clear_step <= 0.5
+        // Switching to Waveform mid-tuck clears both the tuck flag and retained words.
+        seed_appearance_preview(mut st, 0, true, 420, stage_w, scope, 7.25)
+        assert st.appearance.tucking && st.appearance.cap.words.len() > 0
+        step_appearance_preview(mut st, 0, dt, false, 420, stage_w, scope)
+        assert !st.appearance.tucking && st.appearance.cap.words.len() == 0
+    }
+}
+
+test "Motion replay plays the real exit, then the entrance, then settles" {
+    let st = HistoryUiState.new()
+    assert appearance_stage_scope_mode(mut st, 1.0 / 60.0, false) is .Listening
+    st.appearance.state = 1
+    st.appearance.motion_replay_s = 0.001
+    assert appearance_stage_scope_mode(mut st, 1.0 / 60.0, false) is .Hidden
+    for _ in 0..24 { let _ = appearance_stage_scope_mode(mut st, 1.0 / 60.0, false) }
+    assert appearance_stage_scope_mode(mut st, 1.0 / 60.0, false) is .Processing
+    assert st.appearance.motion_replay_s > 0.34
+    for _ in 0..60 { let _ = appearance_stage_scope_mode(mut st, 1.0 / 60.0, false) }
+    assert st.appearance.motion_replay_s == 0.0
+    assert appearance_stage_scope_mode(mut st, 1.0 / 60.0, false) is .Processing
+}
+
+test "Live words width: only long lines scroll and the last word holds its inset" {
+    let hud = LiveHudState {}
+    assert hud.caption_limit() == 420.0
+    let cap = LiveCaptionState.new()
+    cap.set_text_approx("A few words")
+    for _ in 0..120 { let _ = cap.step(1.0 / 60.0, hud.caption_limit()) }
+    let short_w = cap.capsule_w
+    hud.live_words_max_width = 320
+    let _ = cap.step(1.0 / 60.0, hud.caption_limit())
+    assert cap.capsule_w == short_w && cap.scroll_x == 0.0
+
+    cap.set_text_approx("A few words turn into a long sentence that keeps on going past the end of the glass and a little further")
+    for _ in 0..120 { let _ = cap.step(1.0 / 60.0, hud.caption_limit()) }
+    for w in LIVE_WORDS_WIDTHS {
+        hud.live_words_max_width = w
+        let _ = cap.step(1.0 / 60.0, hud.caption_limit())
+        let r = unified_orb_capsule_rect(cap, 260.0, 82.0, 520.0, HudMotionPose {})
+        assert r.w == w.to_f32() && r.x + r.w * 0.5 == 260.0
+        assert cap.scroll_x > 0.0
+        assert std.f32.abs(cap.total_w - cap.scroll_x + 2.0 * LIVE_CAP_PAD_X - r.w) < 0.01
+    }
+}
+
+test "default_home_dir_for_exe isolates Release from Dev and CLI" {
+    let home = "/Users/example"
+    assert default_home_dir_for_exe(home, "/Applications/Blood Hex.app/Contents/MacOS/blood-hex") == "/Users/example/.blood-hex"
+    assert default_home_dir_for_exe(home, "/Applications/Hex.app/Contents/MacOS/blood-hex") == "/Users/example/.blood-hex"
+    assert default_home_dir_for_exe(home, "/Applications/Hex.app/Contents/MacOS/hex") == "/Users/example/.blood-hex"
+    assert default_home_dir_for_exe(home, "/private/var/folders/x/AppTranslocation/ABC/d/Hex.app/Contents/MacOS/blood-hex") == "/Users/example/.blood-hex"
+    assert default_home_dir_for_exe(home, "/Users/example/.build/Blood Hex Dev.app/Contents/MacOS/blood-hex") == "/Users/example/.blood-hex-dev"
+    assert default_home_dir_for_exe(home, "/Users/example/.build/Hex Dev.app/Contents/MacOS/blood-hex") == "/Users/example/.blood-hex-dev"
+    assert default_home_dir_for_exe(home, "/Users/example/.build/blood-hex") == "/Users/example/.blood-hex-dev"
+    let whome = "C:\\home\\example"
+    assert default_home_dir_for_exe(whome, "C:\\home\\example\\AppData\\Roaming\\blood-hex\\versions\\0.1.0\\blood-hex.exe") == "C:\\home\\example\\.blood-hex"
+    assert default_home_dir_for_exe(whome, "C:\\Program Files\\Blood Hex\\blood-hex.exe") == "C:\\home\\example\\.blood-hex"
+    assert default_home_dir_for_exe(whome, "C:\\home\\example\\AppData\\Local\\Programs\\Blood Hex\\blood-hex.exe") == "C:\\home\\example\\.blood-hex"
+    assert default_home_dir_for_exe(whome, "C:\\home\\example\\AppData\\Local\\Programs\\BloodHex\\blood-hex.exe") == "C:\\home\\example\\.blood-hex"
+    assert default_home_dir_for_exe(whome, "D:\\src\\blood-hex\\.build\\blood-hex.exe") == "C:\\home\\example\\.blood-hex-dev"
+    assert default_home_dir_for_exe(whome, "D:\\src\\blood-hex\\blood-hex-dev.exe") == "C:\\home\\example\\.blood-hex-dev"
+    assert default_home_dir_for_exe(whome, "C:\\home\\example\\AppData\\Local\\Programs\\Blood Hex Dev\\blood-hex.exe") == "C:\\home\\example\\.blood-hex-dev"
+    assert default_home_dir_for_exe(whome, "C:\\home\\example\\AppData\\Roaming\\hex-dev\\versions\\0.1.0\\hex.exe") == "C:\\home\\example\\.blood-hex-dev"
+    assert default_home_dir_for_exe_channel(whome, "D:\\portable\\blood-hex.exe", "release") == "C:\\home\\example\\.blood-hex"
+    assert default_home_dir_for_exe_channel(whome, "C:\\Program Files\\Blood Hex\\blood-hex.exe", "dev") == "C:\\home\\example\\.blood-hex-dev"
+    assert hex_bundle_display_name("anomaly.hex") == "Hex"
+    assert hex_bundle_display_name("com.kitlangton.blood-hex") == "Blood Hex"
+    assert hex_bundle_display_name("") == "Blood Hex"
+}
+
+test "ctl framing separates reply status from free-form text" {
+    let (f1, r1) = ctl_unwrap_framed("framed get stop_phrase_text\n")
+    assert f1 == .Framed && r1 == "get stop_phrase_text"
+    let (f2, r2) = ctl_unwrap_framed("get stop_phrase_text\n")
+    assert f2 == .Raw && r2 == "get stop_phrase_text\n"
+    assert ctl_frame_reply(.Framed, false, "err on the side of caution\n") == "ok\nerr on the side of caution\n"
+    assert ctl_frame_reply(.Framed, true, "err invalid id\n") == "err\nerr invalid id\n"
+    assert ctl_frame_reply(.Raw, true, "err invalid id\n") == "err invalid id\n"
+    assert ctl_reply_looks_err("err invalid id\n") && ctl_reply_looks_err("err\n")
+    assert !ctl_reply_looks_err("ok\n") && !ctl_reply_looks_err("error-free\n")
+}
+
+test "Other audio hides macOS-only Muffle off macOS while mapping imported Muffle to Duck" {
+    let labels = media_labels()
+    let snap = SettingsSnap.of(.HexPearl, HotkeyBinding.default())
+    let row = ui.Rect.new(0.0, 0.0, 520.0, DS_ROW_H)
+    let seg = row_segmented_rect(row, labels)
+    let cy = row.y + row.h * 0.5
+    if std.os.macos() {
+        assert labels.len() == 5 && labels[2] == "Muffle"
+        assert media_policy_index(.MuffleOutput) == 2 && media_policy_at(2) == .MuffleOutput
+        assert media_policy_index(.MuteOutput) == 3 && media_policy_index(.PauseMedia) == 4
+    } else {
+        assert labels.len() == 4
+        assert labels[0] == "Off" && labels[1] == "Duck" && labels[2] == "Mute" && labels[3] == "Pause"
+        assert media_policy_index(.MuffleOutput) == 1
+        assert media_policy_index(.MuteOutput) == 2 && media_policy_index(.PauseMedia) == 3
+        assert media_policy_at(2) == .MuteOutput && media_policy_at(3) == .PauseMedia
+    }
+    for i in 0..labels.len() {
+        let x = segment_x(seg, labels, i) + segment_w(labels[i]) * 0.5
+        assert pref_row_click(.MediaGuard, row, snap, x, cy) == .SetMediaPolicy { policy: media_policy_at(i) }
+    }
+    assert validate_setting_kv("compute_device", "gpu") == .Ok("metal")
+    let want_err = if std.os.macos() { "expected auto|metal|cpu" } else { "expected auto|gpu|cpu" }
+    assert validate_setting_kv("compute_device", "bogus") == .Err(want_err)
+}
+
+test "companion_ui_theme resolves Light, Dark, and System; Ctrl+Q quits off macOS" {
+    let st = HistoryUiState.new()
+    st.theme_mode = .Dark
+    assert companion_ui_theme(st) is ui.tokens.Theme.Dark
+    st.theme_mode = .Light
+    assert companion_ui_theme(st) is ui.tokens.Theme.Light
+    st.theme_mode = .System
+    st.system_dark = true
+    assert companion_ui_theme(st) is ui.tokens.Theme.Dark
+    st.system_dark = false
+    assert companion_ui_theme(st) is ui.tokens.Theme.Light
+
+    let snap = SettingsSnap.of(.HexPearl, HotkeyBinding.default())
+    let q_lo = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 1u32, a: 113i32, b: 0i32, t_ns: 0u64 }
+    let q_hi = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 1u32, a: 81i32, b: 0i32, t_ns: 0u64 }
+    let q_shift = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 3u32, a: 113i32, b: 0i32, t_ns: 0u64 }
+    let q_win = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 8u32, a: 113i32, b: 0i32, t_ns: 0u64 }
+    let want = if std.os.macos() { HistoryUiAction.None } else { HistoryUiAction.Quit }
+    provide { ui.WindowHost } {
+        assert companion_dispatch(mut st, 0, snap, q_lo) == want
+        assert companion_dispatch(mut st, 0, snap, q_hi) == want
+        assert companion_dispatch(mut st, 0, snap, q_shift) == .None
+        assert companion_dispatch(mut st, 0, snap, q_win) == .None
+        st.find.open_reset()
+        assert companion_dispatch(mut st, 0, snap, q_lo) == want
+        st.find.close()
+        snap.recording_hotkey = true
+        assert companion_dispatch(mut st, 0, snap, q_lo) == .None
+    }
+}
+
+test "Microphone row clamps long device names so the 3-bar meter clears the label" {
+    let st = HistoryUiState.new()
+    st.mics = [AudioDevice {
+        uid: "intel-sst",
+        name: "Microphone Array (Intel® Smart Sound Technology for Digital Microphones)",
+        is_default: true,
+    }]
+    st.mic_value_w = 560.0
+    let snap = SettingsSnap.of(.HexPearl, HotkeyBinding.default())
+    snap.mic_level = 0.25
+    let lay = general_layout(st.width, snap, general_open_target(st))
+    let rm = lay.mic_row
+    let end = rm.x + rm.w - DS_ROW_PX - 10.0 - DS_SPACE_2
+
+    // Short label hugs the right-aligned text as before.
+    let (svx, smax, smx) = mic_row_value_layout(rm.x, end, 140.0)
+    assert smax > 140.0 && smx == end - 140.0 - DS_SPACE_2 && svx > rm.x + MIC_ROW_LABEL_END
+
+    // Long truncated label clamps the meter cleanly between the label and the value box.
+    let (lvx, lmax, lmx) = mic_row_value_layout(rm.x, end, st.mic_value_w * 1.04)
+    assert lmx - MIC_METER_W >= rm.x + MIC_ROW_LABEL_END
+    assert lmx + DS_SPACE_2 <= lvx
+    assert lvx + lmax == end
+
+    // Also verify at minimum companion window width (660 pt) and on emitted meter quads.
+    let narrow = general_layout(660.0, snap, general_open_target(st)).mic_row
+    let nend = narrow.x + narrow.w - DS_ROW_PX - 10.0 - DS_SPACE_2
+    let (nvx, nmax, nmx) = mic_row_value_layout(narrow.x, nend, 600.0)
+    assert nmax > 100.0 && nmx - MIC_METER_W >= narrow.x + MIC_ROW_LABEL_END && nmx + DS_SPACE_2 <= nvx
+
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+    draw_mic_row(mut fb, mut tb, st, lay, snap, 0.0, rm, Palette.dark())
+    // On Linux, the leading "mic" vector fallback pushes 1 capsule quad before the 3 meter bars.
+    let icon_quads: u64 = if has_native_symbols() { 0 } else { 1 }
+    assert fb.quads.len() == icon_quads + 3
+    for i in icon_quads..fb.quads.len() {
+        let r = std.simd.f32x4.to_array(fb.quads[i].rect)
+        assert r[0] >= rm.x + MIC_ROW_LABEL_END
+        assert r[0] + r[2] <= lvx - DS_SPACE_2 + 0.01
+    }
+}
+
+test "startup settings default live_words_rim to Sanguine and live_preview on for fresh installs" {
+    assert default_live_preview(false, "")
+    assert default_live_preview(false, "parakeet-unified-en-0.6b-Q8_0.gguf")
+    assert !default_live_preview(false, "cohere-transcribe-2.0-Q8_0.gguf")
+    assert !default_live_preview(true, "")
+    assert !default_live_preview(true, "parakeet-unified-en-0.6b-Q8_0.gguf")
+
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-rim-cfg-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        let db_path = "${home}/history.sqlite"
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+
+        let fresh_flags = LiveStartupFlags { model_pinned: true, no_model: false, shader_pending: false, cleanup_available: false }
+        let (_, ls_fresh, hs_fresh) = load_live_startup_settings(mut db, "", home, db_path, .None, .None, "", fresh_flags)
+        assert ls_fresh.live_words_rim == .Sanguine && hs_fresh.live_words_rim == .Sanguine
+        assert ls_fresh.live_preview
+
+        let no_model_flags = LiveStartupFlags { model_pinned: false, no_model: true, shader_pending: false, cleanup_available: false }
+        let (_, ls_nomod, _) = load_live_startup_settings(mut db, "", home, db_path, .None, .None, "", no_model_flags)
+        assert !ls_nomod.live_preview
+
+        history_set_setting(mut db, "live_preview", "0")?
+        history_set_setting(mut db, "live_words_rim", "garnet")?
+        let (_, ls_saved, hs_saved) = load_live_startup_settings(mut db, "parakeet-unified-en-0.6b-Q8_0.gguf", home, db_path, .None, .None, "", fresh_flags)
+        assert !ls_saved.live_preview
+        assert ls_saved.live_words_rim == .Garnet && hs_saved.live_words_rim == .Garnet
+
+        history_set_setting(mut db, "live_words_rim", "bogus")?
+        let (_, ls_bad, hs_bad) = load_live_startup_settings(mut db, "", home, db_path, .None, .None, "", no_model_flags)
+        assert ls_bad.live_words_rim == .Sanguine && hs_bad.live_words_rim == .Sanguine
+    }
+}
+
+test "ctl get/set capture_timer_seconds validates, persists, and live-applies" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-cap-timer-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        let reload_rules = false
+
+        assert ctl_get_setting(app, "capture_timer_seconds", mut db) == "0\n"
+        assert ctl_set_setting(mut app, "capture_timer_seconds", "5", false, 0, mut db, mut reload_rules) == "ok capture_timer_seconds=5\n"
+        assert app.capture.settings.timer_seconds == 5
+        assert app.history.captures.settings_data.cfg.timer_seconds == 5
+        assert ctl_get_setting(app, "capture_timer_seconds", mut db) == "5\n"
+        assert load_capture_settings(mut db).timer_seconds == 5
+        assert ctl_format_state_or_settings_json(app, 0, 48_000, false).contains("\"capture_timer_seconds\":5")
+
+        assert ctl_set_setting(mut app, "capture_timer_seconds", "61", false, 0, mut db, mut reload_rules) == "err expected integer 0..60\n"
+        assert app.capture.settings.timer_seconds == 5
+        assert ctl_set_setting(mut app, "capture_timer_seconds", "0", false, 0, mut db, mut reload_rules) == "ok capture_timer_seconds=0\n"
+        assert app.capture.settings.timer_seconds == 0
+        assert load_capture_settings(mut db).timer_seconds == 0
+    }
+}
+
+priv fn test_hk_settings(binding: HotkeyBinding) -> LiveSettings {
+    LiveSettings {
+        binding,
+        matcher: HotkeyMatcher.new(binding),
+        recorder: HotkeyRecorder.new(),
+        user_streaming: false,
+        model_path: "",
+        model_label: "",
+        home_dir: "",
+    }
+}
+
+priv fn test_hk_esc(mask: u32, is_repeat: bool, t_ms: u64) -> PolledHotkeyEvent {
+    .Key { ev: RawKeyEvent.KeyDown { code: KEY_ESCAPE, mask, is_repeat, t_ns: t_ms * NS_PER_MS } }
+}
+
+priv fn test_hk_mods(mask: u32, t_ms: u64) -> PolledHotkeyEvent {
+    .Key { ev: RawKeyEvent.ModifiersChanged { mask, t_ns: t_ms * NS_PER_MS } }
+}
+
+test "drain_hotkeys cancels capture countdown on bare Esc without stealing dictation Esc" {
+    provide { hex_host.HotkeyHost, hex_host.PasteHost } {
+        let opt_auto = HotkeyBinding { opt: .Any, mode: .HoldOrDoubleTap }
+        let cap = CaptureSettings { enabled: true }
+        let auto_sub = AutoSubmitGate.new()
+        let pg = PasteLastGesture {}
+        let cd = HotkeyActiveModes { capture_countdown: true }
+
+        // Bare non-repeat Esc during countdown sets capture_cancel; modified/repeat Esc do not.
+        let ls = test_hk_settings(opt_auto)
+        let idle_m = DictationMachine.new(DictationConfig.default())
+        for (ev, want) in [(test_hk_esc(MOD_L_OPT, false, 500), false), (test_hk_esc(0, true, 500), false), (test_hk_esc(0, false, 500), true)] {
+            let tr = HotkeyTriggers {}
+            let evs: Vec<Event> = []
+            let _ = drain_hotkeys_with(0, [ev], mut ls, idle_m, 500 * NS_PER_MS, mut auto_sub, cap, mut tr, mut pg, mut evs, cd)
+            assert tr.capture_cancel == want
+        }
+
+        // Shortcut recorder still owns Esc during a countdown.
+        let ls_rec_key = test_hk_settings(opt_auto)
+        ls_rec_key.recorder.begin(.HoldOrDoubleTap)
+        let tr_rk = HotkeyTriggers {}
+        let evs_rk: Vec<Event> = []
+        let rr = drain_hotkeys_with(0, [test_hk_esc(0, false, 510)], mut ls_rec_key, idle_m, 510 * NS_PER_MS, mut auto_sub, cap, mut tr_rk, mut pg, mut evs_rk, cd)
+        assert !tr_rk.capture_cancel && (rr is RecorderResult.Cancelled)
+
+        // While hands-free dictation is active and NOT counting down, Esc still cancels dictation.
+        let rec_m = DictationMachine.new(DictationConfig.default())
+        let _ = rec_m.step(Event.StartRequested { is_tap_mode: true, app_bundle: "com.example.app", t_ns: 10 * NS_PER_MS })
+        assert rec_m.phase is .Recording
+        let ls_rec = test_hk_settings(opt_auto)
+        ls_rec.matcher.lock_hands_free()
+        let tr_no_cd = HotkeyTriggers {}
+        let evs_no_cd: Vec<Event> = []
+        let _ = drain_hotkeys_with(0, [test_hk_esc(0, false, 600)], mut ls_rec, rec_m, 600 * NS_PER_MS, mut auto_sub, cap, mut tr_no_cd, mut pg, mut evs_no_cd, HotkeyActiveModes {})
+        assert !tr_no_cd.capture_cancel && evs_no_cd.len() == 1 && (evs_no_cd[0] is Event.CancelRequested)
+
+        // During countdown + hands-free dictation, first Esc cancels only countdown; second cancels dictation.
+        let ls_both = test_hk_settings(opt_auto)
+        ls_both.matcher.lock_hands_free()
+        let tr_one = HotkeyTriggers {}
+        let evs_one: Vec<Event> = []
+        let _ = drain_hotkeys_with(0, [test_hk_esc(0, false, 600)], mut ls_both, rec_m, 600 * NS_PER_MS, mut auto_sub, cap, mut tr_one, mut pg, mut evs_one, cd)
+        assert tr_one.capture_cancel && evs_one.len() == 0 && ls_both.matcher.locked_hands_free
+
+        let tr_two = HotkeyTriggers {}
+        let evs_two: Vec<Event> = []
+        let _ = drain_hotkeys_with(0, [test_hk_esc(0, false, 700), test_hk_esc(0, false, 701)], mut ls_both, rec_m, 700 * NS_PER_MS, mut auto_sub, cap, mut tr_two, mut pg, mut evs_two, cd)
+        assert tr_two.capture_cancel && evs_two.len() == 1 && (evs_two[0] is Event.CancelRequested)
+    }
+}
+
+test "drain_hotkeys suppresses only new bare-Option Start while capture picker is open" {
+    provide { hex_host.HotkeyHost, hex_host.PasteHost } {
+        let opt_auto = HotkeyBinding { opt: .Any, mode: .HoldOrDoubleTap }
+        let cap = CaptureSettings { enabled: true }
+        let auto_sub = AutoSubmitGate.new()
+        let pg = PasteLastGesture {}
+        let idle_m = DictationMachine.new(DictationConfig.default())
+        let picking = HotkeyActiveModes { capture_picking: true }
+
+        // Quick tap of bare Option during .Picking: no Start, modifier state stays tracked,
+        // release emits no bogus Cancel/Stop, and the next press after close is not double-tap locked.
+        let ls = test_hk_settings(opt_auto)
+        let tr = HotkeyTriggers {}
+        let evs: Vec<Event> = []
+        let _ = drain_hotkeys_with(0, [test_hk_mods(MOD_L_OPT, 100)], mut ls, idle_m, 100 * NS_PER_MS, mut auto_sub, cap, mut tr, mut pg, mut evs, picking)
+        assert evs.len() == 0 && ls.mod_mask == MOD_L_OPT && ls.matcher.chord_held
+        let _ = drain_hotkeys_with(0, [test_hk_mods(0, 160)], mut ls, idle_m, 160 * NS_PER_MS, mut auto_sub, cap, mut tr, mut pg, mut evs, picking)
+        assert evs.len() == 0 && ls.mod_mask == 0 && !ls.matcher.chord_held
+        let _ = drain_hotkeys_with(0, [test_hk_mods(MOD_L_OPT, 240)], mut ls, idle_m, 240 * NS_PER_MS, mut auto_sub, cap, mut tr, mut pg, mut evs, HotkeyActiveModes {})
+        assert evs.len() == 1 && (evs[0] is Event.StartRequested) && !ls.matcher.locked_hands_free
+
+        // Active bare-Option hold started before .Picking still emits Stop on release while .Picking.
+        let rec_m = DictationMachine.new(DictationConfig.default())
+        let _ = rec_m.step(Event.StartRequested { is_tap_mode: false, app_bundle: "com.example.app", t_ns: 240 * NS_PER_MS })
+        let evs_stop: Vec<Event> = []
+        let _ = drain_hotkeys_with(0, [test_hk_mods(0, 900)], mut ls, rec_m, 900 * NS_PER_MS, mut auto_sub, cap, mut tr, mut pg, mut evs_stop, picking)
+        assert evs_stop.len() == 1 && (evs_stop[0] is Event.StopRequested) && ls.mod_mask == 0
+
+        // Active hands-free dictation still cancels on Esc while .Picking.
+        let ls_hf = test_hk_settings(opt_auto)
+        ls_hf.matcher.lock_hands_free()
+        let evs_cancel: Vec<Event> = []
+        let _ = drain_hotkeys_with(0, [test_hk_esc(0, false, 950)], mut ls_hf, rec_m, 950 * NS_PER_MS, mut auto_sub, cap, mut tr, mut pg, mut evs_cancel, picking)
+        assert evs_cancel.len() == 1 && (evs_cancel[0] is Event.CancelRequested)
+
+        // Bare-Option Tap mode is also suppressed while .Picking without sticking toggled_on.
+        let ls_tap = test_hk_settings(HotkeyBinding { opt: .Any, mode: .Tap })
+        let evs_tap: Vec<Event> = []
+        let _ = drain_hotkeys_with(0, [test_hk_mods(MOD_L_OPT, 100), test_hk_mods(0, 160)], mut ls_tap, idle_m, 160 * NS_PER_MS, mut auto_sub, cap, mut tr, mut pg, mut evs_tap, picking)
+        assert evs_tap.len() == 0 && !ls_tap.matcher.toggled_on && !ls_tap.matcher.chord_held
+
+        // Non-Option binding (Cmd+Shift) is not suppressed as bare-Option.
+        let ls_cs = test_hk_settings(HotkeyBinding.cmd_shift())
+        let evs_cs: Vec<Event> = []
+        let _ = drain_hotkeys_with(0, [test_hk_mods(MOD_L_CMD | MOD_L_SHIFT, 100)], mut ls_cs, idle_m, 100 * NS_PER_MS, mut auto_sub, cap, mut tr, mut pg, mut evs_cs, picking)
+        assert evs_cs.len() == 1 && (evs_cs[0] is Event.StartRequested)
+    }
+}
+
+test "Linux ctl capture, onboarding keyboard, demo history copy, and header/footer bounds" {
+    // Onboarding bottom row uses PC order on Linux with Super labels and 14.5 total units.
+    let lx_ids: Vec<u8> = []
+    let lx_legends: Vec<str> = []
+    let lx_units: f32 = 0.0
+    for i in 53..ONB_CAPS.len() {
+        let lc = onb_cap_for(ONB_CAPS[i], .Linux)
+        lx_ids.push(lc.id)
+        lx_legends.push(onb_cap_legend(lc, .Linux))
+        lx_units += lc.units
+    }
+    assert std.f32.abs(lx_units - ROW_UNITS) < 0.001
+    assert lx_ids[0] == ONB_KEY_CONTROL && lx_ids[1] == ONB_KEY_FN
+    assert lx_ids[2] == ONB_KEY_COMMAND && lx_ids[3] == ONB_KEY_OPTION
+    assert lx_ids[4] == ONB_KEY_SPACE && lx_ids[5] == ONB_KEY_OPTION_RIGHT
+    assert lx_ids[6] == ONB_KEY_COMMAND_RIGHT
+    assert lx_legends[0] == "Ctrl" && lx_legends[2] == "Super" && lx_legends[3] == "Alt"
+    assert lx_legends[5] == "Alt" && lx_legends[6] == "Super"
+    assert onb_cap_for(ONB_CAPS[55], .Linux).legend == "Super"
+    assert onb_cap_for(ONB_CAPS[55], .Windows).legend == "Win"
+
+    // Headless-record synthetic history uses Right Option on macOS and Right Alt elsewhere.
+    let hist = rec_synthetic_history("parakeet.gguf", 1_765_735_200_000)
+    let want_key = if std.os.macos() { "Right Option" } else { "Right Alt" }
+    assert hist[4].final_text.contains(want_key)
+    assert hist[4].raw_text.contains(if std.os.macos() { "right option" } else { "right alt" })
+
+    // Vocabulary title clearance and HUD showcase footer rects stay non-overlapping.
+    if std.os.linux() {
+        let vm = vocab_mode_rect(DS_WINDOW_W)
+        assert pane_header_title_w(pane_content_x(DS_WINDOW_W), vm.x) >= 120.0
+        assert vm.x + vm.w <= vocab_import_rect(DS_WINDOW_W).x
+        let vm_680 = vocab_mode_rect(680.0)
+        assert pane_header_title_w(pane_content_x(680.0), vm_680.x) >= 115.0
+        assert vm_680.x + vm_680.w <= vocab_import_rect(680.0).x
+    }
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+    build_hud_showcase_frame(mut fb, mut tb, ScopeStyle.HexPearl, 640.0, 408.0)
+    let left_end: f32 = 0.0
+    let right_x: f32 = 0.0
+    for run in fb.runs {
+        let from = run.byte_off.to_u64()
+        let txt = std.text.from_utf8_slice(tb[from..(from + run.byte_len.to_u64())]) ?? ""
+        let r = std.simd.f32x4.to_array(run.rect)
+        if txt.starts_with("blood-hex --setting scope ") {
+            assert r[2] >= 440.0
+            left_end = r[0] + r[2]
+        } else if txt.starts_with("240 Hz sim") {
+            right_x = r[0]
+        }
+    }
+    assert left_end > 0.0 && right_x >= left_end
+
+    // On Linux, interactive ctl capture/annotate return an honest unsupported error,
+    // while paste-picker opens and closes via the pure-Blood pkg/ui picker.
+    if std.os.linux() {
+        provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+            let db = history_open_memory()?
+            defer { bsqlite.Database.close(move db) }
+            let app = guide_app(mut db)
+            assert ctl_capture_trigger(mut app, "paste-picker", mut db) == "err empty\n"
+            let _ = history_record(mut db, HistoryInsert { created_ms: 100, raw_text: "hello", final_text: "Hello.", app_bundle: "com.example.app", model_name: "m", duration_ms: 500, asr_ms: 20 })?
+            assert ctl_capture_trigger(mut app, "paste-picker", mut db) == "ok opened\n"
+            assert app.paste_picker.open && app.paste_picker.win is .Some
+            assert ctl_capture_trigger(mut app, "paste-picker", mut db) == "ok closed\n"
+            assert !app.paste_picker.open && app.paste_picker.win is .None
+            for kind in ["annotate", "area", "window", "screen", "text", "ocr", "record"] {
+                assert ctl_capture_trigger(mut app, kind, mut db) == "err unsupported on Linux\n"
+            }
+            assert !ctl_capture_trigger(mut app, "status", mut db).starts_with("err ")
+            assert !ctl_capture_trigger(mut app, "annotate-status", mut db).starts_with("err ")
+        }
+    }
+}

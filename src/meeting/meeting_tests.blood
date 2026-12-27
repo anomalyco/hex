@@ -1,0 +1,790 @@
+/// Discriminating pure-Blood unit & integration tests for Blood Hex Meetings:
+///   - Speaker sanitization, spoofing defense, and provenance upgrade order
+///   - Speaker-turn coalescing, < 500 ms tight-seam repair, Markdown, SRT & WebVTT
+///   - 20 ms dB EchoEnvelope lag/reverb/burst classification & signal+word echo suppression
+///   - MeetingChunker breath/valley splitting & 2 s overlap text deduplication
+///   - 44-byte mono IEEE-float RIFF WAV writer, dropout zero-fill, fault isolation & crash recovery
+///   - End-to-end MemFs dual-track pipeline, rename, line deletion, retention & stemmed/fuzzy BM25
+///   - Monotonic MeetingDetector state machine, idempotent control planner, preemption & companion UI
+/// Zero real audio devices, zero real displays, zero user data.
+namespace hex
+
+priv fn synth_speech_wave(samples: u64, amp: f32, freq_hz: f32, mod_hz: f32) -> Vec<f32> {
+    let out = Vec.with_capacity<f32>(samples)
+    let sr = 16_000.0f32
+    let two_pi = 6.2831853f32
+    for i in 0..samples {
+        let t = i.to_f32() / sr
+        let env = 0.35f32 + 0.65f32 * hex_dsp.f32_max(0.0f32, std.f32.sin(two_pi * mod_hz * t))
+        out.push(amp * env * std.f32.sin(two_pi * freq_hz * t))
+    }
+    out
+}
+
+test "meetings: speaker name sanitizer blocks markup, control chars & reserved labels and enforces provenance" {
+    assert SpeakerId.numbered(0u32) is .None
+    assert SpeakerId.parse("s0") is .None
+    assert SpeakerId.parse("s01") is .None
+    assert SpeakerId.parse("speaker1") is .None
+    let .Some(s1) = SpeakerId.parse("s1") else {
+        assert false
+        return
+    }
+    assert s1.format() == "s1"
+
+    // Reserved speaker labels cannot be spoofed by remote participant metadata.
+    assert SpeakerName.parse("You") is .None
+    assert SpeakerName.parse("  them ") is .None
+    assert SpeakerName.parse("**Speaker**") is .None
+    assert SpeakerName.parse("Notes") is .None
+    assert SpeakerName.parse("   ---   ") is .None
+
+    // Strips Markdown/HTML markup and collapses control whitespace to single spaces.
+    let .Some(cleaned) = SpeakerName.parse("  **José**\n<script>[Admin]</script>  ") else {
+        assert false
+        return
+    }
+    assert cleaned.text == "José scriptAdmin/script"
+
+    // Provenance upgrade law: CallApp < Calendar < User.
+    let spk = MeetingSpeakers {}
+    let .Some(n_call) = SpeakerName.parse("A. Rivera") else {
+        assert false
+        return
+    }
+    let .Some(n_cal) = SpeakerName.parse("Alex Rivera") else {
+        assert false
+        return
+    }
+    let .Some(n_usr) = SpeakerName.parse("Alex (Lead)") else {
+        assert false
+        return
+    }
+    let id = spk.add(n_call, .CallApp)
+    assert id == s1
+    assert spk.name_of(s1) == .Some("A. Rivera")
+    assert spk.rename(s1, n_cal, .Calendar)
+    assert spk.name_of(s1) == .Some("Alex Rivera")
+    assert spk.rename(s1, n_usr, .User)
+    assert spk.name_of(s1) == .Some("Alex (Lead)")
+    // Lower-trust CallApp observation must not clobber a User-assigned name.
+    assert !spk.rename(s1, n_call, .CallApp)
+    assert spk.name_of(s1) == .Some("Alex (Lead)")
+}
+
+test "meetings: turn coalescing, <500ms tight-seam repair, pause markers & Markdown/SRT/VTT rendering" {
+    let s1 = SpeakerId { num: 1u32 }
+    let spk = MeetingSpeakers {}
+    if SpeakerName.parse("Maya") is .Some(nm) { let _ = spk.insert_saved(s1, nm, .Calendar) }
+    let m = MeetingManifest {
+        id: "1765731600000",
+        title: "DSP Sync",
+        status: .Complete,
+        created_at_ms: 1_765_731_600_000,
+        duration_ms: .Some(65_000),
+        app: .Some("Slack huddles"),
+        notes: .Some(MeetingNotes { title: "DSP Sync", summary: "Locked Process Tap ring and echo thresholds." }),
+        speakers: spk,
+    }
+    let lines: Vec<MeetingLine> = [
+        // Tight seam 1 (180 ms < 500 ms): unpunctuated continuation lowercases "Process" -> "process".
+        // Tight seam 2 (200 ms < 500 ms): dangling article "the." strips spurious period while keeping acronym "SPSC" uppercase!
+        MeetingLine { source: .Microphone, start_ms: 1_000, end_ms: 3_000, text: "We wired the", speaker: .None },
+        MeetingLine { source: .Microphone, start_ms: 3_180, end_ms: 5_000, text: "Process tap into the.", speaker: .None },
+        MeetingLine { source: .Microphone, start_ms: 5_200, end_ms: 6_800, text: "SPSC ring buffer.", speaker: .None },
+        // Real pause (1200 ms >= 500 ms, <= 3000 ms): same turn, sentence period & capital preserved.
+        MeetingLine { source: .Microphone, start_ms: 8_000, end_ms: 10_000, text: "Zero heap allocations in the callback.", speaker: .None },
+        // Remote speaker turn after > 30 s silence triggers `[pause 35s]`.
+        MeetingLine { source: .System, start_ms: 45_000, end_ms: 49_500, text: "Ship it to the isolated branch.", speaker: .Some(s1) },
+    ]
+    let turns = coalesce_meeting_turns(m, lines.view_of())
+    assert turns.len() == 2
+    assert turns[0].label == "You"
+    assert turns[0].text == "We wired the process tap into the SPSC ring buffer. Zero heap allocations in the callback."
+    assert turns[1].label == "Maya"
+
+    let md = render_meeting_document(m, lines.view_of())
+    assert md.contains("# DSP Sync")
+    assert md.contains("## Summary")
+    assert md.contains("[pause 35s]")
+    assert md.contains("**Maya** · 00:45\nShip it to the isolated branch.")
+
+    let srt = render_meeting_srt(m, lines.view_of())
+    assert srt.contains("00:00:01,000 --> 00:00:10,000")
+    let vtt = render_meeting_vtt(m, lines.view_of())
+    assert vtt.starts_with("WEBVTT\n")
+    let prompt = meeting_agent_prompt(m.id, m.title, false)
+    assert prompt.contains(m.id) && prompt.contains("DSP Sync")
+}
+
+test "meetings: 20ms dB echo envelope suppresses laptop & Bluetooth bleed while preserving double-talk" {
+    // Route 1: Laptop speakers (+120 ms acoustic lag, -14 dB bleed):
+    // 1..6.5s remote speech bleed, 7.5..9.5s local double-talk interruption, 10.5..15s remote speech bleed.
+    let env = EchoEnvelope.new()
+    let sys_total = 16_000u64 * 16
+    let sys_pcm = Vec.with_capacity<f32>(sys_total)
+    let mic_pcm = Vec.with_capacity<f32>(sys_total)
+    for _ in 0..sys_total {
+        sys_pcm.push(0.0)
+        mic_pcm.push(0.0)
+    }
+
+    let seg_a = synth_speech_wave(16_000u64 * 5 + 8_000, 0.44, 380.0, 3.2)
+    let lag_a: u64 = (16_000 * 120) / 1_000
+    for i in 0..seg_a.len() {
+        sys_pcm[16_000 + i] = seg_a[i]
+        mic_pcm[16_000 + lag_a + i] = seg_a[i] * 0.20
+    }
+    let seg_c_sys = synth_speech_wave(16_000u64 * 2, 0.40, 360.0, 2.5)
+    let seg_c_mic = synth_speech_wave(16_000u64 * 2, 0.62, 520.0, 5.7)
+    for i in 0..seg_c_sys.len() {
+        sys_pcm[16_000 * 7 + 8_000 + i] = seg_c_sys[i]
+        mic_pcm[16_000 * 7 + 8_000 + lag_a + i] = seg_c_sys[i] * 0.20 + seg_c_mic[i]
+    }
+    let seg_d = synth_speech_wave(16_000u64 * 4 + 8_000, 0.44, 410.0, 2.9)
+    for i in 0..seg_d.len() {
+        sys_pcm[16_000 * 10 + 8_000 + i] = seg_d[i]
+        mic_pcm[16_000 * 10 + 8_000 + lag_a + i] = seg_d[i] * 0.20
+    }
+    env.push(.System, 0, sys_pcm.view_of(), 16_000u32)
+    env.push(.Microphone, 0, mic_pcm.view_of(), 16_000u32)
+
+    assert env.assess(1_120, 6_620) is .Some(.Bleed)
+    assert env.assess(7_600, 9_500) is .Some(.Local)
+
+    // Route 2: Bluetooth output (+260 ms lag, -12 dB leak).
+    let bt_env = EchoEnvelope.new()
+    let bt_total = 16_000u64 * 6
+    let bt_sys = Vec.with_capacity<f32>(bt_total)
+    let bt_mic = Vec.with_capacity<f32>(bt_total)
+    for _ in 0..bt_total {
+        bt_sys.push(0.0)
+        bt_mic.push(0.0)
+    }
+    let seg_b = synth_speech_wave(16_000u64 * 3, 0.42, 430.0, 2.7)
+    let lag_b: u64 = (16_000 * 260) / 1_000
+    for i in 0..seg_b.len() {
+        bt_sys[16_000 + i] = seg_b[i]
+        bt_mic[16_000 + lag_b + i] = seg_b[i] * 0.24
+    }
+    bt_env.push(.System, 0, bt_sys.view_of(), 16_000u32)
+    bt_env.push(.Microphone, 0, bt_mic.view_of(), 16_000u32)
+    assert bt_env.assess(1_260, 4_260) is .Some(.Bleed)
+
+    let raw_lines: Vec<MeetingLine> = [
+        MeetingLine.new(.System, 1_000, 6_500, "Let us review the quarterly latency numbers now."),
+        MeetingLine.new(.Microphone, 1_120, 6_620, "let us review the quarterly latency numbers"),
+        MeetingLine.new(.System, 7_500, 9_500, "Should we ship the fallback flag enabled?"),
+        MeetingLine.new(.Microphone, 7_600, 9_500, "No, keep the default conservative until benchmarks finish."),
+        // Short 2-word backchannel without signal bleed must NOT be stripped by word-only fallback.
+        MeetingLine.new(.Microphone, 9_700, 10_200, "Sounds right."),
+    ]
+    let (kept, dropped) = suppress_microphone_echo(raw_lines.view_of(), env)
+    assert dropped == 1
+    assert kept.len() == 4
+    assert kept[2].source is .Microphone && kept[2].text.starts_with("No, keep")
+    assert kept[3].text == "Sounds right."
+
+    // Overlap text seam deduplicator.
+    assert dedupe_overlapped_chunk_text(
+        "we routed system audio through coreaudio process tap",
+        "CoreAudio process tap into a lock free ring",
+    ) == "into a lock free ring"
+}
+
+test "meetings: IEEE-float RIFF WAV writer, dropout gap zero-fill, track fault isolation & crash recovery" {
+    let samples: Vec<f32> = [0.0, 0.5, -0.5, (0.0f32 / 0.0f32)]
+    let bytes = match meeting_wav_encode_float(samples.view_of(), 16_000u32) {
+        .Ok(b) => b
+        .Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert bytes.len() == 44 + 16
+    // Tag 3 (IEEE float), 1 channel, never 0xFFFE WAVE_FORMAT_EXTENSIBLE.
+    assert bytes[20] == 3u8 && bytes[21] == 0u8
+    assert bytes[22] == 1u8 && bytes[23] == 0u8
+    let parsed = match wav_parse(bytes.view_of()) {
+        .Ok(c) => c
+        .Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert parsed.sample_rate == 16_000u32 && parsed.samples.len() == 4
+    assert parsed.samples[3] == 0.0 // NaN scrubbed
+
+    // Jitter < 1s inserts 0 missing samples; 2.5s dropout inserts 40,000 samples; 10-hour idle never overflows.
+    assert meeting_missing_samples(.Some(1_000_000), 1_800_000, 16_000u32, 1_600) == 0
+    assert meeting_missing_samples(.Some(1_000_000), 3_600_000, 16_000u32, 1_600) == 40_000
+    assert meeting_missing_samples(.Some(1_000), 36_000_001_000, 16_000u32, 1_600) > 500_000_000
+
+    // Crash recovery state table.
+    assert recover_meeting_status(.Recording, MeetingRecoveryProbe { process_active: true, has_final_transcript: false }) is .Recording
+    assert recover_meeting_status(.Recording, MeetingRecoveryProbe { process_active: false, has_final_transcript: false }) is .Interrupted
+    assert recover_meeting_status(.Transcribing, MeetingRecoveryProbe { process_active: false, has_final_transcript: true }) is .Complete
+    assert recover_meeting_status(.Interrupted, MeetingRecoveryProbe { process_active: false, has_final_transcript: true }) is .Complete
+    assert recover_meeting_status(.Complete, MeetingRecoveryProbe { process_active: false, has_final_transcript: false }) is .Interrupted
+
+    // Fault isolation + digital-silence warning on MemFs.
+    provide { std.sys.Fs = std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/m/fault")?
+        let sys_tr = MeetingTrackAccumulator.new("system.wav")
+        let mic_tr = MeetingTrackAccumulator.new("microphone.wav")
+        let sys_tone = synth_speech_wave(16_000u64 * 6, 0.25, 440.0, 2.0)
+        let mic_zeros = Vec.with_capacity<f32>(16_000u64 * 6)
+        for _ in 0..(16_000u64 * 6) { mic_zeros.push(0.0) }
+
+        assert meeting_track_push(mut sys_tr, MeetingAudioPacket { source: .System, arrival_us: 100_000, sample_rate: 16_000u32, samples: sys_tone }) is .Ok
+        assert meeting_track_push(mut mic_tr, MeetingAudioPacket { source: .Microphone, arrival_us: 100_000, sample_rate: 16_000u32, samples: mic_zeros }) is .Ok
+        // Inject a mid-stream sample-rate change fault on mic ONLY; system.wav must still flush intact!
+        assert meeting_track_push(mut mic_tr, MeetingAudioPacket { source: .Microphone, arrival_us: 7_000_000, sample_rate: 48_000u32, samples: [0.1, 0.2] }) is .Err
+
+        let res = flush_dual_meeting_tracks("/m/fault", mut sys_tr, mut mic_tr)
+        assert res.system.samples == 16_000 * 6
+        assert res.microphone.warning == .Some(TrackWarning.DigitalSilence)
+        assert res.error == .Some("audio sample rate changed")
+        assert meeting_file_exists("/m/fault/system.wav")
+        assert meeting_file_exists("/m/fault/system.origin")
+        assert meeting_file_exists("/m/fault/microphone.wav")
+    }
+}
+
+test "meetings: MemFs dual-track pipeline, rename, line deletion, retention & stemmed/fuzzy BM25 search" {
+    provide { std.sys.Fs = std.sys.MemFs } {
+        let sys_speech = synth_speech_wave(16_000u64 * 6, 0.42, 390.0, 3.0)
+        let mic_local = synth_speech_wave(16_000u64 * 4, 0.52, 510.0, 4.8)
+        let total_n = 16_000u64 * 14
+        let sys_full = Vec.with_capacity<f32>(total_n)
+        let mic_full = Vec.with_capacity<f32>(total_n)
+        for _ in 0..total_n {
+            sys_full.push(0.0)
+            mic_full.push(0.0)
+        }
+        // 0.5s..6.5s: system speaks, mic picks up 100 ms delayed bleed; 6.5s..8.5s: 2s silence pause so MeetingChunker cuts cleanly!
+        for i in 0..sys_speech.len() {
+            sys_full[8_000 + i] = sys_speech[i]
+            mic_full[9_600 + i] = sys_speech[i] * 0.18
+        }
+        // 8.8s..12.8s: user speaks locally on mic.
+        for i in 0..mic_local.len() {
+            mic_full[16_000 * 8 + 12_800 + i] = mic_local[i]
+        }
+
+        let rules = parse_replacements_setting("blood hex=>Blood Hex\npara keet=>Parakeet")
+        let spec = MeetingPipelineSpec {
+            meetings_root: "/mem/meetings",
+            export_dir: "/mem/exports",
+            id: "1765732000000",
+            created_at_ms: 1_765_732_000_000,
+            ended_at_ms: 1_765_732_014_000,
+            title: .None,
+            app: .Some("Zoom"),
+            imported: false,
+            descriptive_filenames: true,
+        }
+        let sys_pkts: Vec<MeetingAudioPacket> = [MeetingAudioPacket { source: .System, arrival_us: 100_000, sample_rate: 16_000u32, samples: sys_full }]
+        let mic_pkts: Vec<MeetingAudioPacket> = [MeetingAudioPacket { source: .Microphone, arrival_us: 100_000, sample_rate: 16_000u32, samples: mic_full }]
+
+        let loaded = match transcribe_dual_tracks_pipeline(
+            spec,
+            sys_pkts.view_of(),
+            mic_pkts.view_of(),
+            rules.view_of(),
+            |src: MeetingSource, start_ms: u64, _end_ms: u64, _pcm: [f32]| -> Result<str, str> {
+                if src is .System {
+                    .Ok("para keet transcribed the remote track cleanly")
+                } else if start_ms < 6_000 {
+                    .Ok("para keet transcribed the remote track cleanly")
+                } else {
+                    .Ok("blood hex kept dictation latency under one second")
+                }
+            },
+        ) {
+            .Ok(m) => m
+            .Err(_) => {
+                assert false
+                return
+            }
+        }
+
+        // Bleed on the microphone is suppressed. Time surviving lines by
+        // actual speech, not the silence at the edges of the decoder window.
+        assert loaded.manifest.status is .Complete
+        assert loaded.manifest.echo_suppressed_utterances == 1
+        assert loaded.lines.len() == 2
+        assert loaded.lines[0].start_ms == 500 && loaded.lines[0].end_ms == 6_500
+        assert loaded.lines[1].start_ms == 8_800 && loaded.lines[1].end_ms == 12_800
+        assert loaded.lines[0].text.contains("Parakeet")
+        assert loaded.lines[1].text.contains("Blood Hex")
+        assert !meeting_file_exists("/mem/meetings/1765732000000/final.pending")
+        let .Some(old_exp) = loaded.manifest.export_path.clone() else {
+            assert false
+            return
+        }
+        assert meeting_file_exists(old_exp)
+
+        // Rename updates manifest, folder transcript.md, and replaces the exported Markdown file.
+        let renamed = match meeting_rename_in_dir(loaded.dir, "Architecture Checkpoint", true) {
+            .Ok(m) => m
+            .Err(_) => {
+                assert false
+                return
+            }
+        }
+        assert renamed.title == "Architecture Checkpoint" && renamed.title_source == .Some(TitleSource.User)
+        let .Some(new_exp) = renamed.export_path.clone() else {
+            assert false
+            return
+        }
+        assert new_exp != old_exp && !meeting_file_exists(old_exp) && meeting_file_exists(new_exp)
+
+        // Stemmed & 1-edit fuzzy BM25 search + prefix resolution.
+        let all = meeting_list_all("/mem/meetings", .None)
+        assert all.len() == 1
+        assert meeting_resolve_index(all.view_of(), "latest") == .Ok(0)
+        assert meeting_resolve_index(all.view_of(), "1765732") == .Ok(0)
+
+        // Stemming: "transcribing" matches "transcribed".
+        let stem_hits = meeting_search_library(all.view_of(), "transcribing", .None, false, 10)
+        assert stem_hits.len() >= 1 && stem_hits[0].meeting_id == "1765732000000"
+        // 1-edit fuzzy: "paraket" matches "Parakeet" only when fuzzy == true.
+        assert meeting_search_library(all.view_of(), "paraket", .None, false, 10).len() == 0
+        assert meeting_search_library(all.view_of(), "paraket", .None, true, 10).len() >= 1
+
+        // Delete 1 line and verify republication.
+        let del_key: Vec<MeetingLineKey> = [MeetingLineKey.of(all[0].lines[0])]
+        assert meeting_delete_lines_in_dir(loaded.dir, del_key.view_of()) == .Ok(1)
+        let after_del = meeting_list_all("/mem/meetings", .None)
+        assert after_del[0].lines.len() == 1
+
+        // Retention expiry check.
+        assert meeting_expired_ids(after_del.view_of(), .Week, 1_765_732_014_000 + 86_400_000 * 2).len() == 0
+        assert meeting_expired_ids(after_del.view_of(), .Day, 1_765_732_014_000 + 86_400_000 * 2).len() == 1
+        assert meeting_expired_ids(after_del.view_of(), .Forever, 1_765_732_014_000 + 86_400_000 * 999).len() == 0
+    }
+}
+
+test "meetings: call detector stability/snooze/auto-stop, control planner, preemption & companion UI" {
+    // Helper deduplication, self-exclusion, and native-before-browser priority.
+    let tsv = "101\tcom.brave.Browser.helper\tBrave Helper\n202\tcom.tinyspeck.slackmacgap.helper\tSlack Helper\n203\tcom.tinyspeck.slackmacgap\tSlack\n303\tcom.kitlangton.blood-hex.dev\tBlood Hex Dev\n304\tanomaly.blood-hex\tBlood Hex\n"
+    let apps = parse_active_mic_apps_tsv(tsv)
+    assert apps.len() == 2
+    assert apps[0].canonical_key == "com.tinyspeck.slackmacgap" && !apps[0].is_browser
+    assert apps[1].canonical_key == "com.brave.Browser" && apps[1].is_browser
+
+    let settings = MeetingSettings { enabled: true, default_policy: .Ask, stop_when_call_ends: true }
+    // Blood Slack canonicalizes to Slack huddles (Hex #4141).
+    let bs = parse_active_mic_apps_tsv("404\tanomaly.blood-slack\tBlood Slack\n")
+    assert bs.len() == 1 && bs[0].canonical_key == "com.tinyspeck.slackmacgap" && bs[0].display_name == "Slack huddles"
+
+    let zoom_apps = parse_active_mic_apps_tsv("505\tus.zoom.xos\tZoom\n")
+    let zoom_only: Vec<ActiveMicApp> = [zoom_apps[0].clone()]
+    let det = MeetingDetector.new()
+    let slack_only: Vec<ActiveMicApp> = [apps[0].clone()]
+    let empty_apps: Vec<ActiveMicApp> = []
+
+    // Slack desktop holds the mic for short audio clips, so it waits 20 s (Hex #4168).
+    for sec in 1..21u64 {
+        assert det.observe(slack_only.view_of(), settings, false, sec * 1_000) is .None
+    }
+    assert det.observe(slack_only.view_of(), settings, false, 21_000) is MeetingDetectEvent.Offer
+    // Dismissing snoozes Slack until 60 s absent.
+    det.dismiss_offer(21_100)
+    assert det.observe(slack_only.view_of(), settings, false, 24_000) is .None
+    for sec in 28..90u64 {
+        if sec % 5 == 0 || sec == 28 || sec == 89 {
+            assert det.observe(empty_apps.view_of(), settings, false, sec * 1_000) is .None
+        }
+    }
+    // Native non-Slack call (Zoom) still offers after 2,000 ms stability.
+    assert det.observe(zoom_only.view_of(), settings, false, 90_000) is .None
+    assert det.observe(zoom_only.view_of(), settings, false, 92_100) is MeetingDetectEvent.Offer
+
+    // Call-end + 30 s auto-stop countdown while recording at 1 Hz ticks.
+    det.begin_recording_watch("com.tinyspeck.slackmacgap", "Slack huddles")
+    assert det.observe(slack_only.view_of(), settings, true, 100_000) is .None
+    assert det.observe(empty_apps.view_of(), settings, true, 101_000) is .None
+    assert det.observe(empty_apps.view_of(), settings, true, 104_100) is MeetingDetectEvent.CallEnded
+    let fired_stop = false
+    for sec in 105..136u64 {
+        if det.observe(empty_apps.view_of(), settings, true, sec * 1_000) is .AutoStopDue {
+            fired_stop = true
+        }
+    }
+    assert fired_stop
+
+    // Idempotent control planner.
+    assert plan_meeting_control(.Idle, false, .Some("  Weekly Sync "), .None) == MeetingControlPlan.Start { title: .Some("Weekly Sync") }
+    assert plan_meeting_control(.Idle, true, .None, .None) is MeetingControlPlan.Unchanged
+    let rec_state = MeetingMenuState.Recording { id: "m1", title: "Sync", started_at_ms: 10, app: .None, warning: .None, stopping: false }
+    assert plan_meeting_control(rec_state, false, .None, .None) is MeetingControlPlan.Unchanged
+    assert plan_meeting_control(rec_state, true, .None, .Some("m2")) is MeetingControlPlan.MeetingMismatch
+    assert plan_meeting_control(rec_state, true, .None, .Some("m1")) == MeetingControlPlan.StopMeeting { id: "m1" }
+    assert plan_meeting_control(.Transcribing { id: .Some("m1") }, false, .None, .None) is MeetingControlPlan.Busy
+
+    // A late receipt for a preempted generation cannot consume the retry.
+    let lrt = LiveMeetingRuntime { in_flight: .Some(7), decode_deadline: 9_000_000_000 }
+    lrt.pending_chunks.push(PendingMeetingChunk { source: .System, start_ms: 0, end_ms: 1000, overlapped: false, samples: [0.1] })
+    lrt.pending_chunks.push(PendingMeetingChunk { source: .Microphone, start_ms: 1000, end_ms: 2000, overlapped: false, samples: [0.2] })
+    let generation = 8u64
+    provide { std.sys.Fs = std.sys.MemFs, hex_host.AsrHost } {
+        drive_meeting_asr(mut lrt, 0, true, mut generation, 1, 1)
+        assert generation == 8 && lrt.in_flight is .None
+        lrt.in_flight = .Some(9)
+        on_meeting_asr_result(mut lrt, 7, "stale", true, [], 1)
+    }
+    assert lrt.in_flight == .Some(9) && lrt.pending_chunks.len() == 2
+    assert lrt.pending_chunks[0].source is .System
+
+    // Companion UI: Setup -> Enable -> List -> Search -> Detail -> Rename -> Two-step Trash -> Settings.
+    provide { ui.WindowHost } {
+        let st = HistoryUiState.new()
+        let snap = SettingsSnap.of(.HexPearl, HotkeyBinding.cmd_shift())
+        let cmd5 = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 1u32, a: 53i32, b: 0i32, t_ns: 0u64 }
+        assert companion_dispatch(mut st, 0, snap, cmd5) == .None
+        assert st.tab is .Meetings && meetings_is_setup_mode(st)
+
+        let fb = ui.engine.FrameBuffers.new()
+        let tb: Vec<u8> = []
+        build_companion_frame(mut fb, mut tb, st, snap, seed_demo_scope(.Listening, true), "parakeet.gguf", 1_765_735_200_000)
+        assert fb.quads.len() > 8 && fb.runs.len() > 8
+
+        let cal_r = meeting_setup_perm_row(st.width, 2)
+        if std.os.macos() {
+            assert meetings_click(mut st, snap, cal_r.x + 8.0, cal_r.y + 8.0) == HistoryUiAction.Meeting { act: .RequestCalendarPermission }
+        } else {
+            assert meeting_setup_policy_row(st.width).y == cal_r.y
+            assert meetings_click(mut st, snap, cal_r.x + 8.0, cal_r.y + 8.0) == .None
+        }
+        let en_r = meeting_setup_enable_rect(st.width)
+        assert meetings_click(mut st, snap, en_r.x + 8.0, en_r.y + 8.0) == HistoryUiAction.Meeting { act: .EnableMeetings }
+        apply_pure_meeting_ui_state(mut st, .EnableMeetings)
+        st.meetings.set_items(sample_meetings_library(1_765_735_200_000))
+        assert !meetings_is_setup_mode(st) && st.meetings.items.len() == 2
+
+        // Live BM25 search via text entry.
+        assert companion_dispatch(mut st, 0, snap, ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: 0, a: 0, b: 'e', t_ns: 0 }) == HistoryUiAction.Meeting { act: .SearchChanged }
+        assert companion_dispatch(mut st, 0, snap, ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: 0, a: 0, b: 'c', t_ns: 0 }) == HistoryUiAction.Meeting { act: .SearchChanged }
+        assert companion_dispatch(mut st, 0, snap, ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: 0, a: 0, b: 'h', t_ns: 0 }) == HistoryUiAction.Meeting { act: .SearchChanged }
+        assert companion_dispatch(mut st, 0, snap, ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: 0, a: 0, b: 'o', t_ns: 0 }) == HistoryUiAction.Meeting { act: .SearchChanged }
+        assert st.meetings.search_hits.len() >= 1
+        build_companion_frame(mut fb, mut tb, st, snap, seed_demo_scope(.Listening, true), "parakeet.gguf", 1_765_735_200_000)
+        assert fb.quads.len() > 8
+
+        // Escape clears search; Enter opens Detail; Rename opens title field; Settings renders cleanly.
+        assert meetings_key(mut st, 27i32, false) == HistoryUiAction.Meeting { act: .SearchChanged }
+        assert st.meetings.search.value == ""
+        assert meetings_key(mut st, 13i32, false) == HistoryUiAction.Meeting { act: .SelectMeeting { index: 0, open_detail: true } }
+        apply_pure_meeting_ui_state(mut st, .SelectMeeting { index: 0, open_detail: true })
+        assert st.meetings.detail_open
+        build_companion_frame(mut fb, mut tb, st, snap, seed_demo_scope(.Listening, true), "parakeet.gguf", 1_765_735_200_000)
+        assert fb.quads.len() > 10
+
+        let ren_r = meeting_rename_trigger_rect(st)
+        assert meetings_click(mut st, snap, ren_r.x + 6.0, ren_r.y + 6.0) == HistoryUiAction.Meeting { act: .BeginRename }
+        apply_pure_meeting_ui_state(mut st, .BeginRename)
+        assert st.meetings.renaming && st.editing()
+        assert meetings_key(mut st, 13i32, false) == HistoryUiAction.Meeting { act: .CommitRename }
+        apply_pure_meeting_ui_state(mut st, .CancelRename)
+
+        // Two-step Trash confirmation in bottom bar.
+        let tr_r = meeting_trash_btn_rect(st)
+        assert meetings_click(mut st, snap, tr_r.x + 6.0, tr_r.y + 6.0) == .None && st.meetings.trash_confirm
+        let cf_r = meeting_trash_confirm_rect(st, 1)
+        assert meetings_click(mut st, snap, cf_r.x + 6.0, cf_r.y + 6.0) == HistoryUiAction.Meeting { act: .TrashMeeting { index: 0 } }
+    }
+}
+
+test "meetings: the microphone is live with the dictation hotkey up; hotkeys never replay the pre-roll" {
+    let mic = AudioPipeline.new()
+    mic.scratch_16k = [0.125]
+    mic.publish_16k(false)
+    assert mic.tap_16k.len() == 0
+    mic.tap_open = true
+    mic.scratch_16k = [0.25, 0.375]
+    mic.publish_16k(false)
+    assert mic.captured_16k.len() == 0 && mic.tap_16k.len() == 2
+    audio_begin_capture(mut mic, 200)
+    mic.scratch_16k = [0.5]
+    mic.publish_16k(true)
+    assert mic.captured_16k.len() == 4
+    audio_clear_capture(mut mic)
+    mic.scratch_16k = [0.625]
+    mic.publish_16k(false)
+    assert mic.captured_16k.len() == 0 && mic.tap_16k.len() == 4
+    assert mic.tap_16k[0] == 0.25 && mic.tap_16k[2] == 0.5 && mic.tap_16k[3] == 0.625
+    assert !meeting_audio_granted(1) && !meeting_audio_granted(3) && !meeting_audio_granted(8)
+    assert meeting_audio_granted(2) && meeting_audio_granted(10)
+}
+
+test "meetings: a live WAV opens before Stop, survives a dropout and flushes the last fraction on quit" {
+    provide { std.sys.Fs = std.sys.MemFs, hex_host.AudioHost } {
+        std.sys.Fs.make_dir_all("/m/42")?
+        let m = MeetingManifest { id: "42", title: "Call", created_at_ms: 42, status: .Recording }
+        assert write_meeting_manifest("/m/42", m) is .Ok
+        let rt = LiveMeetingRuntime { active_dir: "/m/42", active_manifest: .Some(m),
+            menu_state: .Recording { id: "42", title: "Call", started_at_ms: 42, app: .None, warning: .None, stopping: false } }
+        let first = synth_speech_wave(1600, 0.2, 430.0, 2.0)
+        let next = synth_speech_wave(16_000, 0.2, 620.0, 2.0)
+        capture_live_tracks(mut rt, first.view_of(), 100_000_000)
+        capture_live_tracks(mut rt, next.view_of(), 1_100_000_000)
+        let path = "/m/42/microphone.wav"
+        let prefix = std.sys.Fs.read(path)?
+        let .Ok(saved) = wav_parse(prefix.view_of()) else {
+            assert false
+            return
+        }
+        assert saved.samples.len() == 17_600
+        assert saved.samples[741] == first[741] && saved.samples[8296] == next[6696]
+        assert rt.microphone.wav.pcm.len() == 0
+        // Two seconds of missing audio, followed by a final short packet.
+        capture_live_tracks(mut rt, first.view_of(), 3_200_000_000)
+        assert rt.microphone.wav.manifest.gaps.len() == 1
+        close_live_meetings(mut rt, 3242)
+        let whole = std.sys.Fs.read(path)?
+        let .Ok(done) = wav_parse(whole.view_of()) else {
+            assert false
+            return
+        }
+        assert done.samples.len() == 51_200
+        assert done.samples[17_600] == 0.0 && done.samples[49_599] == 0.0
+        assert done.samples[50_341] == first[741]
+        let .Ok(closed) = read_meeting_manifest("/m/42") else {
+            assert false
+            return
+        }
+        assert !(closed.status is .Recording)
+        assert closed.microphone.samples == 51_200
+    }
+}
+
+test "meetings: refresh keeps a pending Trash confirmation bound to the same meeting" {
+    let old = LoadedMeeting { dir: "/m/1", manifest: MeetingManifest { id: "1", title: "One", created_at_ms: 1, status: .Complete },
+        in_progress: false, source: .Final, lines: [] }
+    let newer = LoadedMeeting { dir: "/m/2", manifest: MeetingManifest { id: "2", title: "Two", created_at_ms: 2, status: .Recording },
+        in_progress: true, source: .Rolling, lines: [] }
+    let ui_state = MeetingUiState {}
+    ui_state.set_items([old.clone()])
+    ui_state.trash_confirm = true
+    ui_state.set_items([newer.clone(), old.clone()])
+    assert ui_state.trash_confirm && ui_state.selected_idx == 1
+    ui_state.set_items([newer.clone()])
+    assert !ui_state.trash_confirm
+}
+
+test "meetings: leading silence must not put a reply before the question on two tracks" {
+    // The second decoder window closes first. Its speaker answered four seconds later.
+    let answer = synth_speech_wave(8_000, 0.21, 510.0, 2.0)
+    let ask = synth_speech_wave(16_000, 0.30, 390.0, 3.0)
+    let mic: Vec<f32> = []
+    let system: Vec<f32> = []
+    for _ in 0..64_000u64 { mic.push(0.0) }
+    for x in answer { mic.push(x) }
+    for x in ask { system.push(x) }
+    for _ in 0..80_000u64 { system.push(0.0) }
+    let rt = LiveMeetingRuntime {}
+    provide { std.sys.Fs = std.sys.MemFs } {
+        queue_live_chunk(mut rt, .Microphone, MeetingChunk { start_sample: 0, overlap_samples: 0, tail_samples: 0, samples: mic })
+        queue_live_chunk(mut rt, .System, MeetingChunk { start_sample: 0, overlap_samples: 0, tail_samples: 0, samples: system })
+        let rules: Vec<Replacement> = []
+        rt.in_flight = .Some(12)
+        on_meeting_asr_result(mut rt, 12, "An answer.", true, rules.view_of(), 10_000)
+        rt.in_flight = .Some(13)
+        on_meeting_asr_result(mut rt, 13, "A question?", true, rules.view_of(), 10_500)
+    }
+    assert rt.live_lines.len() == 2
+    assert rt.live_lines[0].source is .System
+    assert rt.live_lines[0].start_ms == 0 && rt.live_lines[0].end_ms == 1_000
+    assert rt.live_lines[1].source is .Microphone
+    assert rt.live_lines[1].start_ms == 4_000 && rt.live_lines[1].end_ms == 4_500
+}
+
+priv fn mt_mcp_read_md(root: str, id: str, now_ms: u64, fallback_tz: i64) -> str needs { std.sys.Fs } {
+    let req = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"resources/read\",\"params\":{\"uri\":\"hex-meeting://${id}\"}}"
+    let resp = meeting_mcp_handle_line_tz(req, root, now_ms, { _ => fallback_tz }) ?? ""
+    let val: Option<std.json.Value> = try { .Some(std.json.decode<std.json.Value>(resp)?) } catch { std.json.Bad => .None }
+    let .Some(root_v) = val else { return "" }
+    let res_v = meeting_json_get(root_v, "result")
+    let contents = meeting_json_get(res_v, "contents")
+    if contents is std.json.Value.List { items } && items.len() == 1 {
+        return meeting_json_str(items.get(0), "text") ?? ""
+    }
+    ""
+}
+
+test "meetings: pre-midnight creation offset matches across auto-export, rewrites, copy, CLI show, and MCP" {
+    // 2026-12-21T07:59:00Z is 2026-12-20 11:59 PM PST (UTC-8); UTC is already the next day.
+    let ts: u64 = 1_797_839_940_000
+    let pst: i64 = -28_800
+    let utc: i64 = 0
+    let end_ms: u64 = ts + 120_000
+    let expected_title = "Zoom call — 11:59 PM"
+    let expected_date = "- **Date:** 2026-12-20, 11:59 PM\n"
+    assert default_meeting_title_offset(.Some("Zoom"), ts, pst) == expected_title
+    assert format_meeting_date_iso_offset(ts, utc) == "2026-12-21"
+
+    provide { std.sys.Fs = std.sys.MemFs } {
+        let root = "/mem/premid/meetings"
+        let exp = "/mem/premid/exports"
+        let dir = "${root}/m-premid"
+        std.sys.Fs.make_dir_all(dir)?
+
+        let initial = MeetingManifest {
+            id: "m-premid",
+            title: expected_title.clone(),
+            status: .Transcribing,
+            created_at_ms: ts,
+            created_tz_offset_secs: .Some(pst),
+            ended_at_ms: .Some(end_ms),
+            duration_ms: .Some(120_000),
+            app: .Some("Zoom"),
+            title_source: .Some(.Call),
+        }
+        assert write_meeting_manifest(dir, initial) is .Ok
+
+        // 1. Automatic export via finalize_live_meeting_publication after local midnight.
+        let rt = LiveMeetingRuntime {}
+        rt.meetings_root = root.clone()
+        rt.active_dir = dir.clone()
+        rt.active_manifest = .Some(initial)
+        rt.active_tz_offset_secs = pst
+        rt.settings.output_folder = exp
+        rt.settings.descriptive_filenames = true
+        rt.live_lines = [
+            MeetingLine.new(.Microphone, 0, 1_500, "opening line"),
+            MeetingLine.new(.System, 2_000, 3_500, "closing line"),
+        ]
+        finalize_live_meeting_publication(mut rt, end_ms)
+
+        let .Ok(loaded) = meeting_load_dir(dir, false) else {
+            assert false
+            return
+        }
+        assert loaded.manifest.created_tz_offset_secs == .Some(pst)
+        let ep1 = loaded.manifest.export_path ?? ""
+        assert path_basename(ep1) == "2026-12-20 - Zoom call — 11-59 PM (m-premid).md"
+        let auto_md = std.sys.Fs.read_text(ep1)?
+        assert auto_md.starts_with("# ${expected_title}\n\n") && auto_md.contains(expected_date)
+        assert !auto_md.contains("2026-12-21")
+
+        // 2. Copy, CLI show, and MCP match byte-for-byte even when the viewer's fallback TZ is UTC.
+        let copy_md = render_meeting_copy_markdown(loaded.manifest, loaded.lines.view_of(), true, utc)
+        let cli_md = format_meeting_show_markdown(loaded.manifest, loaded.lines.view_of(), utc)
+        let mcp_md = mt_mcp_read_md(root, "m-premid", end_ms, utc)
+        assert copy_md == auto_md
+        assert cli_md == auto_md.trim_end()
+        assert mcp_md == auto_md
+
+        let list_req = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"list_meetings\",\"arguments\":{}}}"
+        let list_resp = meeting_mcp_handle_line_tz(list_req, root, end_ms, { _ => utc }) ?? ""
+        assert list_resp.contains("2026-12-20 11:59 PM") && !list_resp.contains("2026-12-21")
+        let tr_req = "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"get_transcript\",\"arguments\":{\"meeting_id\":\"m-premid\"}}}"
+        let tr_resp = meeting_mcp_handle_line_tz(tr_req, root, end_ms, { _ => utc }) ?? ""
+        assert tr_resp.contains("2026-12-20 11:59 PM") && !tr_resp.contains("2026-12-21")
+        let rl_req = "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"resources/list\"}"
+        let rl_resp = meeting_mcp_handle_line_tz(rl_req, root, end_ms, { _ => utc }) ?? ""
+        assert rl_resp.contains("started 2026-12-20") && !rl_resp.contains("2026-12-21")
+
+        // 3. Transcript-edit rewrites (speaker update, line deletion, rename) with UTC fallback keep 2026-12-20.
+        assert meeting_set_speaker_in_dir(dir, "new", "Alex", true, utc) is .Ok
+        let sp_md = std.sys.Fs.read_text(ep1)?
+        assert sp_md.starts_with("# ${expected_title}\n\n") && sp_md.contains(expected_date)
+
+        let del: Vec<MeetingLineKey> = [MeetingLineKey.of(loaded.lines[1])]
+        assert meeting_delete_lines_in_dir_offset(dir, del.view_of(), utc) == .Ok(1)
+        let .Ok(after_del) = meeting_load_dir(dir, false) else {
+            assert false
+            return
+        }
+        let del_md = std.sys.Fs.read_text(ep1)?
+        assert del_md.starts_with("# ${expected_title}\n\n") && del_md.contains(expected_date)
+        assert !del_md.contains("closing line") && !del_md.contains("2026-12-21")
+        assert render_meeting_copy_markdown(after_del.manifest, after_del.lines.view_of(), true, utc) == del_md
+        assert format_meeting_show_markdown(after_del.manifest, after_del.lines.view_of(), utc) == del_md.trim_end()
+        assert mt_mcp_read_md(root, "m-premid", end_ms, utc) == del_md
+
+        let .Ok(renamed) = meeting_rename_in_dir_offset(dir, "Late Sync", true, utc) else {
+            assert false
+            return
+        }
+        let ep2 = renamed.export_path ?? ""
+        assert path_basename(ep2) == "2026-12-20 - Late Sync (m-premid).md"
+        let ren_md = std.sys.Fs.read_text(ep2)?
+        assert ren_md.starts_with("# Late Sync\n\n") && ren_md.contains(expected_date)
+        let .Ok(after_ren) = meeting_load_dir(dir, false) else {
+            assert false
+            return
+        }
+        assert render_meeting_copy_markdown(after_ren.manifest, after_ren.lines.view_of(), true, utc) == ren_md
+        assert format_meeting_show_markdown(after_ren.manifest, after_ren.lines.view_of(), utc) == ren_md.trim_end()
+        assert mt_mcp_read_md(root, "m-premid", end_ms, utc) == ren_md
+    }
+
+    // 4. Offline spec (UTC-5: 2026-12-21T04:59:00Z -> 2026-12-20 11:59 PM EST) and manifest parse bounds.
+    let est_spec = MeetingPipelineSpec {
+        meetings_root: "/m",
+        export_dir: "/e",
+        id: "m-est",
+        created_at_ms: 1_797_829_140_000,
+        ended_at_ms: 1_797_829_200_000,
+        title: .None,
+        app: .None,
+        imported: false,
+        descriptive_filenames: true,
+        tz_offset_secs: -18_000,
+    }
+    let est_m = meeting_build_initial_manifest(est_spec, .Complete)
+    assert est_m.created_tz_offset_secs == .Some(-18_000) && est_m.title == "Meeting — 11:59 PM"
+    let legacy_json = "{\"id\":\"l1\",\"title\":\"Zoom call — 11:59 PM\",\"status\":\"complete\",\"created_at_ms\":1797839940000,\"created_tz_offset_secs\":-28800,\"app\":\"Zoom\"}"
+    let .Ok(legacy_m) = parse_meeting_manifest_json(legacy_json) else {
+        assert false
+        return
+    }
+    assert legacy_m.title_source == .Some(.Default) && legacy_m.created_tz_offset_secs == .Some(-28_800)
+    let bad_tz_json = "{\"id\":\"l2\",\"title\":\"Hi\",\"status\":\"complete\",\"created_at_ms\":1000,\"created_tz_offset_secs\":999999}"
+    let .Ok(bad_m) = parse_meeting_manifest_json(bad_tz_json) else {
+        assert false
+        return
+    }
+    assert bad_m.created_tz_offset_secs is .None
+    assert !serialize_meeting_manifest_json(bad_m).contains("created_tz_offset_secs")
+}
+
+test "meetings: open detail syncs live ASR lines and rebuilds turns while recording" {
+    let rt = LiveMeetingRuntime {}
+    rt.menu_state = .Recording { id: "m-live", title: "Live", started_at_ms: 1_000, app: .None, warning: .None, stopping: false }
+    let active = LoadedMeeting { dir: "/m/live", manifest: MeetingManifest { id: "m-live", title: "Live", created_at_ms: 1_000, status: .Recording }, in_progress: true, source: .Missing, lines: [], lines_loaded: true }
+    let other = LoadedMeeting { dir: "/m/old", manifest: MeetingManifest { id: "m-old", title: "Old", created_at_ms: 500, status: .Complete }, in_progress: false, source: .Final, lines: [], lines_loaded: true }
+    let st = HistoryUiState.new()
+    st.tab = .Meetings
+    st.meetings.settings.enabled = true
+    st.meetings.detail_open = true
+    st.meetings.set_items([active, other])
+    assert meeting_detail_visible(st) && st.meetings.items[0].lines.len() == 0
+    let rules: Vec<Replacement> = []
+    provide { std.sys.Fs = std.sys.MemFs } {
+        ensure_visible_meeting_lines(mut st)
+        let rev0 = st.meetings.items_rev
+        queue_live_chunk(mut rt, .System, MeetingChunk { start_sample: 0, overlap_samples: 0, tail_samples: 0, samples: synth_speech_wave(8_000, 0.25, 390.0, 1.0) })
+        rt.in_flight = .Some(1)
+        on_meeting_asr_result(mut rt, 1, "First line.", true, rules.view_of(), 2_000)
+        assert sync_active_meeting_live_lines(mut st, mut rt)
+        let rev1 = st.meetings.items_rev
+        assert rev1 > rev0 && st.meetings.items[0].lines.len() == 1 && st.meetings.items[0].source is .Rolling
+        assert st.meetings.detail_turns.len() == 1 && meeting_detail_turns_fresh(st.meetings, st.meetings.items[0])
+        assert !sync_active_meeting_live_lines(mut st, mut rt) && st.meetings.items_rev == rev1
+        queue_live_chunk(mut rt, .Microphone, MeetingChunk { start_sample: 16_000, overlap_samples: 0, tail_samples: 0, samples: synth_speech_wave(8_000, 0.25, 510.0, 2.0) })
+        rt.in_flight = .Some(2)
+        on_meeting_asr_result(mut rt, 2, "Second line.", true, rules.view_of(), 3_000)
+        assert sync_active_meeting_live_lines(mut st, mut rt)
+        assert st.meetings.items_rev > rev1 && st.meetings.items[0].lines.len() == 2 && st.meetings.detail_turns.len() == 2
+        // Viewing a different meeting leaves its transcript untouched while recording continues.
+        st.meetings.selected_idx = 1
+        queue_live_chunk(mut rt, .System, MeetingChunk { start_sample: 32_000, overlap_samples: 0, tail_samples: 0, samples: synth_speech_wave(8_000, 0.25, 420.0, 3.0) })
+        rt.in_flight = .Some(3)
+        on_meeting_asr_result(mut rt, 3, "Third line.", true, rules.view_of(), 4_000)
+        assert !sync_active_meeting_live_lines(mut st, mut rt) && st.meetings.items[1].lines.len() == 0
+    }
+}

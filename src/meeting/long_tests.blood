@@ -1,0 +1,324 @@
+/// Multi-hour meeting reliability and bounded-memory unit tests:
+///   - >16-chunk live backlog spooling to `.spool/` without permanent `decode_error`
+///   - Single-chunk retry, skip, and publication of remaining lines
+///   - O(1) rolling NDJSON append with sorted reload
+///   - Bounded `EchoTrack` sliding window across long runs and multi-hour sleep gaps
+///   - Windowed WAV header/frame streaming and `transcribe_meeting_wav_files`
+namespace hex
+
+priv fn make_test_speech_chunk(idx: u64, samples_len: u64) -> MeetingChunk {
+    let freq = 320.0 + (idx % 7).to_f32() * 45.0
+    let pcm = synth_speech_wave(samples_len, 0.25, freq, 2.5)
+    MeetingChunk {
+        start_sample: idx * 16_000,
+        overlap_samples: 0,
+        tail_samples: 0,
+        samples: move pcm,
+    }
+}
+
+test "meetings: >16-chunk backlog spools to disk, preserves FIFO order, and cleans up" {
+    provide { std.sys.Fs = std.sys.MemFs } {
+        let dir = "/m/backlog"
+        std.sys.Fs.make_dir_all(dir)?
+        let m = MeetingManifest { id: "backlog", title: "Long Call", created_at_ms: 1_000, status: .Recording }
+        assert write_meeting_manifest(dir, m) is .Ok
+
+        let rt = LiveMeetingRuntime {
+            active_dir: dir.clone(),
+            active_manifest: .Some(m),
+            menu_state: .Transcribing { id: .Some("backlog") },
+        }
+        let total: u64 = 25
+        let expected_first: Vec<f32> = []
+        for i in 0..total {
+            let ch = make_test_speech_chunk(i, 4_000)
+            expected_first.push(ch.samples[123])
+            let src = if i % 2 == 0 { MeetingSource.System } else { MeetingSource.Microphone }
+            queue_live_chunk(mut rt, src, ch)
+        }
+
+        assert rt.decode_error is .None
+        assert rt.skipped_chunks == 0
+        assert rt.pending_chunks.len() == total
+
+        // Exactly MEETING_HOT_QUEUE_MAX chunks retain PCM in RAM; the rest are spooled to disk.
+        let hot: u64 = 0
+        let spooled: u64 = 0
+        for c in rt.pending_chunks {
+            if c.spool_path.len() > 0 {
+                assert c.samples.len() == 0
+                assert meeting_file_exists(c.spool_path)
+                spooled += 1
+            } else {
+                assert c.samples.len() == 4_000
+                hot += 1
+            }
+        }
+        assert hot == MEETING_HOT_QUEUE_MAX
+        assert spooled == total - MEETING_HOT_QUEUE_MAX
+
+        // Drain all 25 chunks in FIFO order, verifying lossless PCM round-trip on spooled chunks.
+        let rules: Vec<Replacement> = []
+        for i in 0..total {
+            assert meeting_ensure_front_loaded(mut rt)
+            assert rt.pending_chunks[0].samples.len() == 4_000
+            assert rt.pending_chunks[0].samples[123] == expected_first[i]
+            let job_id = 100 + i
+            rt.in_flight = .Some(job_id)
+            on_meeting_asr_result(mut rt, job_id, "Segment ${i}.", true, rules.view_of(), 50_000 + i)
+        }
+
+        assert rt.menu_state is .Idle
+        assert rt.pending_chunks.len() == 0
+        assert !meeting_file_exists("${dir}/${MEETING_SPOOL_DIR}")
+
+        let .Ok(loaded) = meeting_load_dir(dir, false) else {
+            assert false
+            return
+        }
+        assert loaded.manifest.status is .Complete
+        assert loaded.manifest.live_transcription_error is .None
+        assert loaded.lines.len() == total
+        for i in 0..total {
+            assert loaded.lines[i].text == "Segment ${i}."
+            assert loaded.lines[i].start_ms == i * 1_000
+        }
+    }
+}
+
+test "meetings: single-chunk failure retries once, skips only that chunk, and publishes remaining lines" {
+    provide { std.sys.Fs = std.sys.MemFs } {
+        let dir = "/m/partial"
+        std.sys.Fs.make_dir_all(dir)?
+        let m = MeetingManifest { id: "partial", title: "Partial Call", created_at_ms: 2_000, status: .Transcribing }
+        assert write_meeting_manifest(dir, m) is .Ok
+
+        let rt = LiveMeetingRuntime {
+            active_dir: dir.clone(),
+            active_manifest: .Some(m),
+            menu_state: .Transcribing { id: .Some("partial") },
+        }
+        queue_live_chunk(mut rt, .System, make_test_speech_chunk(0, 4_000))
+        queue_live_chunk(mut rt, .Microphone, make_test_speech_chunk(1, 4_000))
+        queue_live_chunk(mut rt, .System, make_test_speech_chunk(2, 4_000))
+        let rules: Vec<Replacement> = []
+
+        // Chunk 0 succeeds.
+        rt.in_flight = .Some(1)
+        on_meeting_asr_result(mut rt, 1, "First sentence.", true, rules.view_of(), 3_000)
+        assert rt.pending_chunks.len() == 2
+
+        // Chunk 1 fails once -> stays queued for retry.
+        rt.in_flight = .Some(2)
+        on_meeting_asr_result(mut rt, 2, "", false, rules.view_of(), 4_000)
+        assert rt.pending_chunks.len() == 2
+        assert rt.pending_chunks[0].retries == 1
+        assert rt.skipped_chunks == 0
+        assert rt.decode_error is .None
+
+        // Chunk 1 fails a second time -> skipped without poisoning remaining chunks.
+        rt.in_flight = .Some(3)
+        on_meeting_asr_result(mut rt, 3, "", false, rules.view_of(), 5_000)
+        assert rt.pending_chunks.len() == 1
+        assert rt.skipped_chunks == 1
+        assert rt.decode_error is .None
+
+        // Chunk 2 succeeds and triggers publication of lines 0 and 2.
+        rt.in_flight = .Some(4)
+        on_meeting_asr_result(mut rt, 4, "Third sentence.", true, rules.view_of(), 6_000)
+        assert rt.menu_state is .Idle
+
+        assert meeting_file_exists("${dir}/${MEETING_FINAL_NDJSON_FILE}")
+        assert meeting_file_exists("${dir}/${MEETING_FINAL_MD_FILE}")
+        let .Ok(loaded) = meeting_load_dir(dir, false) else {
+            assert false
+            return
+        }
+        assert loaded.manifest.status is .Complete
+        assert loaded.lines.len() == 2
+        assert loaded.lines[0].text == "First sentence."
+        assert loaded.lines[1].text == "Third sentence."
+        let .Some(note) = loaded.manifest.live_transcription_error else {
+            assert false
+            return
+        }
+        assert note.contains("1 meeting segment could not be transcribed")
+    }
+}
+
+test "meetings: rolling NDJSON appends in arrival order and loads sorted chronologically" {
+    provide { std.sys.Fs = std.sys.MemFs } {
+        let dir = "/m/rolling"
+        std.sys.Fs.make_dir_all(dir)?
+        let m = MeetingManifest { id: "rolling", title: "Live", created_at_ms: 100, status: .Recording }
+        assert write_meeting_manifest(dir, m) is .Ok
+
+        let later = MeetingLine.new(.Microphone, 4_000, 4_500, "Answer.")
+        let earlier = MeetingLine.new(.System, 500, 1_200, "Question?")
+        assert append_meeting_rolling_line(dir, later) is .Ok
+        assert append_meeting_rolling_line(dir, earlier) is .Ok
+
+        let raw_lines = parse_meeting_ndjson(meeting_read_text("${dir}/${MEETING_ROLLING_FILE}"))
+        assert raw_lines.len() == 2
+        assert raw_lines[0].text == "Answer."
+        assert raw_lines[1].text == "Question?"
+
+        let .Ok(loaded) = meeting_load_dir(dir, true) else {
+            assert false
+            return
+        }
+        assert loaded.source is .Rolling
+        assert loaded.lines.len() == 2
+        assert loaded.lines[0].text == "Question?"
+        assert loaded.lines[1].text == "Answer."
+    }
+}
+
+test "meetings: EchoTrack stays bounded across long runs and multi-hour sleep gaps" {
+    let env = EchoEnvelope.new()
+    let one_sec = synth_speech_wave(16_000, 0.30, 440.0, 3.0)
+    let cap = ECHO_MAX_FRAMES + ECHO_COMPACT_SLACK
+
+    // Push 260 seconds (13,000 frames > ECHO_MAX_FRAMES + ECHO_COMPACT_SLACK).
+    for sec in 0..260u64 {
+        env.push(.Microphone, sec * 1_000, one_sec.view_of(), 16_000u32)
+        assert env.microphone.frames.len() <= cap
+    }
+    assert env.microphone.base_frame > 0
+    assert env.microphone.end_frame() == 260 * 50
+    // Evicted early frames read as silent and assess to None (falling back to text overlap).
+    assert env.microphone.at(0) == ECHO_SILENT_DB
+    assert env.assess(0, 1_000) is .None
+    // Recent frame remains populated.
+    assert env.microphone.at(259i64 * 50 + 10) > ECHO_SILENT_DB
+
+    // Simulate a 2-hour sleep gap (7,200,000 ms = 360,000 frames): must not allocate gap frames.
+    let wake_ms: u64 = 260_000 + 7_200_000
+    env.push(.Microphone, wake_ms, one_sec.view_of(), 16_000u32)
+    assert env.microphone.frames.len() == 50
+    assert env.microphone.base_frame == wake_ms / ECHO_FRAME_MS
+    assert env.microphone.at((wake_ms / ECHO_FRAME_MS + 5).to_i64()) > ECHO_SILENT_DB
+    assert env.microphone.at((wake_ms / ECHO_FRAME_MS - 1).to_i64()) == ECHO_SILENT_DB
+}
+
+test "meetings: streaming WAV reader matches wav_parse and feeds transcribe_meeting_wav_files" {
+    provide { std.sys.Fs = std.sys.MemFs, hex_host.AsrHost } {
+        std.sys.Fs.make_dir_all("/in")?
+        // 5 seconds of 16 kHz IEEE-float WAV with two speech bursts separated by silence.
+        let pcm: Vec<f32> = []
+        let burst_a = synth_speech_wave(16_000 * 2, 0.30, 390.0, 2.5)
+        let burst_b = synth_speech_wave(16_000 * 2, 0.28, 510.0, 3.0)
+        for s in burst_a { pcm.push(s) }
+        for _ in 0..16_000u64 { pcm.push(0.0) }
+        for s in burst_b { pcm.push(s) }
+
+        let .Ok(wav_bytes) = meeting_wav_encode_float(pcm.view_of(), 16_000u32) else {
+            assert false
+            return
+        }
+        std.sys.Fs.write("/in/sys.wav", wav_bytes)?
+
+        let .Ok(hdr) = wav_open_header("/in/sys.wav") else {
+            assert false
+            return
+        }
+        assert hdr.sample_rate == 16_000u32
+        assert hdr.channels == 1u16
+        assert hdr.bits_per_sample == 32u16
+        assert hdr.frames == pcm.len()
+
+        // Read in odd-sized bounded windows and verify exact sample-for-sample parity.
+        let streamed: Vec<f32> = []
+        let cur: u64 = 0
+        while cur < hdr.frames {
+            let .Ok(win) = wav_read_mono_frames("/in/sys.wav", hdr, cur, 7_777) else {
+                assert false
+                return
+            }
+            assert win.len() > 0 && win.len() <= 7_777
+            for s in win { streamed.push(s) }
+            cur += win.len()
+        }
+        assert streamed.len() == pcm.len()
+        for i in 0..pcm.len() {
+            assert streamed[i] == pcm[i]
+        }
+
+        // Also verify PCM16 streaming parity.
+        let p16 = wav_encode_pcm16(burst_a.view_of(), 16_000u32)
+        let .Ok(ref_clip) = wav_parse(p16.view_of()) else {
+            assert false
+            return
+        }
+        std.sys.Fs.write("/in/mic.wav", p16)?
+        let .Ok(hdr16) = wav_open_header("/in/mic.wav") else {
+            assert false
+            return
+        }
+        let .Ok(slice16) = wav_read_mono_frames("/in/mic.wav", hdr16, 1_000, 2_500) else {
+            assert false
+            return
+        }
+        assert slice16.len() == 2_500
+        for i in 0..2_500u64 {
+            assert slice16[i] == ref_clip.samples[1_000 + i]
+        }
+
+        // End-to-end streaming offline transcription with synthetic ASR (asr == 0).
+        let spec = MeetingPipelineSpec {
+            meetings_root: "/out",
+            export_dir: "/exports",
+            id: "stream-1",
+            created_at_ms: 1_765_735_200_000,
+            ended_at_ms: 1_765_735_205_000,
+            title: .Some("Streamed Sync"),
+        }
+        let rules: Vec<Replacement> = []
+        let .Ok(done) = transcribe_meeting_wav_files(spec, .Some("/in/sys.wav"), .Some("/in/mic.wav"), 0, rules.view_of()) else {
+            assert false
+            return
+        }
+        assert done.manifest.status is .Complete
+        assert done.manifest.system.samples == pcm.len()
+        assert done.manifest.microphone.samples == burst_a.len()
+        assert done.lines.len() >= 1
+        assert meeting_file_exists("/out/stream-1/system.wav")
+        assert meeting_file_exists("/out/stream-1/microphone.wav")
+        assert meeting_file_exists("/out/stream-1/${MEETING_FINAL_NDJSON_FILE}")
+    }
+}
+
+test "meetings: canonicalize_call_provider maps Linux pactl binaries and excludes self" {
+    assert canonicalize_call_provider("blood-hex", "Blood Hex") is .None
+    assert canonicalize_call_provider("blood-hex-dev", "Blood Hex Dev") is .None
+    assert canonicalize_call_provider("hex", "Hex") is .None
+    assert canonicalize_linux_bin_provider("brave") == .Some(("com.brave.Browser", "Brave", true))
+    assert canonicalize_linux_bin_provider("google-chrome") == .Some(("com.google.Chrome", "Chrome", true))
+    assert canonicalize_linux_bin_provider("chromium") == .Some(("com.google.Chrome", "Chrome", true))
+    assert canonicalize_linux_bin_provider("firefox") == .Some(("org.mozilla.firefox", "Firefox", true))
+    assert canonicalize_linux_bin_provider("zen") == .Some(("app.zen-browser.zen", "Zen", true))
+    assert canonicalize_linux_bin_provider("teams-for-linux") == .Some(("com.microsoft.teams2", "Microsoft Teams", false))
+    assert canonicalize_linux_bin_provider("discord") == .Some(("com.hnc.Discord", "Discord", false))
+    let tsv = "11\tbrave\tBrave input\n12\tdiscord\tWEBRTC VoiceEngine\n13\tblood-hex\tBlood Hex\n14\tteams-for-linux\tTeams\n"
+    let apps = parse_active_mic_apps_tsv(tsv)
+    if std.os.linux() {
+        assert canonicalize_call_provider("brave", "Brave input") == .Some(("com.brave.Browser", "Brave", true))
+        assert canonicalize_call_provider("google-chrome", "Google Chrome input") == .Some(("com.google.Chrome", "Chrome", true))
+        assert canonicalize_call_provider("chromium", "Chromium input") == .Some(("com.google.Chrome", "Chrome", true))
+        assert canonicalize_call_provider("firefox", "Firefox") == .Some(("org.mozilla.firefox", "Firefox", true))
+        assert canonicalize_call_provider("zen", "Zen") == .Some(("app.zen-browser.zen", "Zen", true))
+        assert canonicalize_call_provider("teams-for-linux", "Teams for Linux") == .Some(("com.microsoft.teams2", "Microsoft Teams", false))
+        assert canonicalize_call_provider("discord", "WEBRTC VoiceEngine") == .Some(("com.hnc.Discord", "Discord", false))
+        assert canonicalize_call_provider("unknown", "firefox") == .Some(("org.mozilla.firefox", "Firefox", true))
+        assert apps.len() == 3
+        assert apps[0].canonical_key == "com.hnc.Discord" && !apps[0].is_browser
+        assert apps[1].canonical_key == "com.microsoft.teams2" && !apps[1].is_browser
+        assert apps[2].canonical_key == "com.brave.Browser" && apps[2].is_browser
+    } else {
+        assert canonicalize_call_provider("com.example.other", "Slack") is .None
+        assert canonicalize_call_provider("discord", "WEBRTC VoiceEngine") is .None
+        assert canonicalize_call_provider("unknown", "firefox") is .None
+        assert apps.is_empty()
+    }
+}

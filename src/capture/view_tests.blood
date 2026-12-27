@@ -1,0 +1,181 @@
+/// Pure-Blood unit tests for the Captures tab filter, row building, header switcher, and hit-testing.
+namespace hex
+
+priv fn capvt_mid(r: ui.Rect) -> (f32, f32) {
+    (r.x + r.w * 0.5, r.y + r.h * 0.5)
+}
+
+test "captures_view: filter enum round-trip and row filtering" {
+    let filters = [CapturesFilter.All, CapturesFilter.Screenshots, CapturesFilter.Recordings, CapturesFilter.Annotations]
+    let labels = ["All", "Screenshots", "Recordings", "Annotations"]
+    for i in 0..filters.len() {
+        assert filters[i].index() == i
+        assert CapturesFilter.from_index(i) == filters[i]
+        assert filters[i].label() == labels[i]
+    }
+    assert CapturesFilter.from_index(99) == CapturesFilter.All
+
+    let now_ms: u64 = 10_000_000
+    let files: Vec<CaptureFileItem> = [
+        CaptureFileItem { name: "a.png", path: "/tmp/a.png", kind: CaptureKind.Screenshot, size_bytes: 2048, modified_ms: now_ms - 15_000 },
+        CaptureFileItem { name: "b.mp4", path: "/tmp/b.mp4", kind: CaptureKind.Recording, size_bytes: 1_048_576, modified_ms: now_ms - 120_000 },
+    ]
+    let annots: Vec<DiscoveredAnnotation> = [
+        DiscoveredAnnotation { id: "ann-1", dir: "/tmp/ann-1.hexannotation", manifest_path: "/tmp/ann-1.hexannotation/annotation.json", is_legacy: false, created_at_ms: now_ms - 3_600_000, duration_ms: 3500, summary: "Fix padding", contact_sheet: "", has_video: true, has_audio: false, pinned: false, destination_title: "" },
+    ]
+    let rows = build_captures_ui_rows(files.view_of(), annots.view_of(), now_ms)
+    assert rows.len() == 3
+    assert rows[0].kind == CaptureKind.Screenshot && rows[0].age == "just now"
+    assert rows[1].kind == CaptureKind.Recording && rows[1].detail.contains("Screen recording") && rows[1].age == "2m ago"
+    assert rows[2].kind == CaptureKind.Annotation && rows[2].name == "Fix padding" && rows[2].age == "1h ago"
+    let no_clock = build_captures_ui_rows(files.view_of(), annots.view_of(), 0)
+    assert no_clock[0].age == "" && no_clock[1].age == "" && no_clock[2].age == ""
+
+    let st = CapturesUiState { rows }
+    assert captures_filtered_indices(st).len() == 3
+    st.filter = CapturesFilter.Screenshots
+    let si = captures_filtered_indices(st)
+    assert si.len() == 1 && si[0] == 0
+    st.filter = CapturesFilter.Recordings
+    let ri = captures_filtered_indices(st)
+    assert ri.len() == 1 && ri[0] == 1
+    st.filter = CapturesFilter.Annotations
+    let ai = captures_filtered_indices(st)
+    assert ai.len() == 1 && ai[0] == 2
+    assert captures_page_content_bottom(st) > 100.0
+}
+
+test "captures_view: keyboard navigation and safe annotation trash guard" {
+    let rows: Vec<CapturesUiRow> = [
+        CapturesUiRow { kind: CaptureKind.Screenshot, name: "a.png", path: "/tmp/a.png", detail: "" },
+        CapturesUiRow { kind: CaptureKind.Annotation, name: "Note", path: "/tmp/n.hexannotation", detail: "" },
+    ]
+    let st = CapturesUiState { rows }
+    assert captures_pane_key(mut st, 63233i32, false) is .None && st.selected_idx == 1
+    assert captures_pane_key(mut st, 13i32, false) == .Some(.OpenRow { index: 1 })
+    assert captures_pane_key(mut st, 99i32, true) == .Some(.CopyRow { index: 1 })
+    assert captures_pane_key(mut st, 127i32, true) == .Some(.TrashRow { index: 1 })
+    assert captures_pane_key(mut st, 63272i32, true) == .Some(.TrashRow { index: 1 })
+    assert captures_pane_key(mut st, 117i32, true) is .None // Cmd+U must never trash
+    assert captures_pane_key(mut st, 51i32, true) is .None // Cmd+3 must never trash
+    // Invisible selection after filter change must NOT trash or skip first row
+    st.selected_idx = 0
+    st.filter = CapturesFilter.Annotations
+    assert captures_pane_key(mut st, 127i32, true) is .None
+    assert captures_pane_key(mut st, 13i32, false) is .None
+    assert captures_pane_key(mut st, 63233i32, false) is .None && st.selected_idx == 1
+    st.selected_idx = 0
+    captures_reconcile_selection(mut st)
+    assert st.selected_idx == 1
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-capv-trash-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let adir = capture_default_dir(root, .Annotation)
+        let ok1: bool = try {
+            std.sys.Fs.make_dir_all("${adir}/a.hexannotation")?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        let ok2: bool = try {
+            std.sys.Fs.make_dir_all("${adir}/plain_dir")?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        assert ok1 && ok2
+        assert capture_can_trash_annotation(root, root, "${adir}/a.hexannotation")
+        assert capture_can_trash_annotation(root, root, "${adir}/a.hexannotation/")
+        assert !capture_can_trash_annotation(root, root, "${adir}/plain_dir")
+        assert !capture_can_trash_annotation(root, root, "/tmp/outside.hexannotation")
+    }
+}
+
+test "captures pane header switcher, underline rail, actions and row hit-testing" {
+    let w = DS_WINDOW_W
+    let h = DS_WINDOW_H
+    let cs = CapturesUiState { rows: sample_captures_rows() }
+    assert cs.rows.len() == 4
+    let seg = captures_mode_seg_rect(w)
+    assert captures_pane_click(w, h, 0.0, cs, seg.x + 12.0, seg.y + seg.h * 0.5) is .None
+    assert captures_pane_click(w, h, 0.0, cs, seg.x + seg.w - 12.0, seg.y + seg.h * 0.5) == .Some(.ToggleSettings)
+
+    let overlays = host_overlays_supported()
+    let (sx, sy) = capvt_mid(captures_header_btn_rect(w, 0))
+    let (ox, oy) = capvt_mid(captures_header_btn_rect(w, 1))
+    let (rx, ry) = capvt_mid(captures_header_btn_rect(w, 2))
+    assert captures_pane_click(w, h, 0.0, cs, sx, sy) == (if overlays { .Some(.Trigger { mode: .Area }) } else { .None })
+    assert captures_pane_click(w, h, 0.0, cs, ox, oy) == (if overlays { .Some(.Trigger { mode: .OcrText }) } else { .None })
+    assert captures_pane_click(w, h, 0.0, cs, rx, ry) == (if overlays { .Some(.Trigger { mode: .Record }) } else { .None })
+
+    let (t1x, t1y) = capvt_mid(captures_filter_tab_rect(w, 0.0, cs, 1))
+    let (t2x, t2y) = capvt_mid(captures_filter_tab_rect(w, 0.0, cs, 2))
+    let (t3x, t3y) = capvt_mid(captures_filter_tab_rect(w, 0.0, cs, 3))
+    assert captures_pane_click(w, h, 0.0, cs, t1x, t1y) == .Some(.SetFilter { filter: .Screenshots })
+    assert captures_pane_click(w, h, 0.0, cs, t2x, t2y) == .Some(.SetFilter { filter: .Recordings })
+    assert captures_pane_click(w, h, 0.0, cs, t3x, t3y) == .Some(.SetFilter { filter: .Annotations })
+
+    let (wx, wy) = capvt_mid(captures_rail_action_rect(w, 0.0, cs, 0))
+    let (scx, scy) = capvt_mid(captures_rail_action_rect(w, 0.0, cs, 1))
+    let (ax, ay) = capvt_mid(captures_rail_action_rect(w, 0.0, cs, 2))
+    let (rfx, rfy) = capvt_mid(captures_rail_action_rect(w, 0.0, cs, 3))
+    assert captures_pane_click(w, h, 0.0, cs, wx, wy) == (if overlays { .Some(.Trigger { mode: .Window }) } else { .None })
+    assert captures_pane_click(w, h, 0.0, cs, scx, scy) == (if overlays { .Some(.Trigger { mode: .Screen }) } else { .None })
+    assert captures_pane_click(w, h, 0.0, cs, ax, ay) == (if overlays { .Some(.TriggerAnnotate) } else { .None })
+    assert captures_pane_click(w, h, 0.0, cs, rfx, rfy) == .Some(.Refresh)
+
+    // Row 1 is an Annotation: test copy, edit/open, reveal, trash, route, and body open.
+    let row1 = captures_row_rect(w, 0.0, cs, 1)
+    let (cx, cy) = capvt_mid(captures_row_action_rect(row1, 0))
+    let (rvx, rvy) = capvt_mid(captures_row_action_rect(row1, 1))
+    let (trx, try_y) = capvt_mid(captures_row_action_rect(row1, 2))
+    let (rtx, rty) = capvt_mid(captures_row_action_rect(row1, 3))
+    let (edx, edy) = capvt_mid(captures_row_action_rect(row1, 4))
+    assert captures_pane_click(w, h, 0.0, cs, cx, cy) == .Some(.CopyRow { index: 1 })
+    assert captures_pane_click(w, h, 0.0, cs, rvx, rvy) == .Some(.RevealRow { index: 1 })
+    assert captures_pane_click(w, h, 0.0, cs, trx, try_y) == .Some(.TrashRow { index: 1 })
+    assert captures_pane_click(w, h, 0.0, cs, rtx, rty) == .Some(.RouteRow { index: 1 })
+    assert captures_pane_click(w, h, 0.0, cs, edx, edy) == .Some(.OpenRow { index: 1 })
+    assert captures_pane_click(w, h, 0.0, cs, row1.x + 120.0, row1.y + 20.0) == .Some(.OpenRow { index: 1 })
+
+    // Settings mode flips the switcher and ignores capture triggers / filter tabs.
+    cs.settings_open = true
+    assert captures_pane_click(w, h, 0.0, cs, seg.x + seg.w - 12.0, seg.y + seg.h * 0.5) is .None
+    assert captures_pane_click(w, h, 0.0, cs, seg.x + 12.0, seg.y + seg.h * 0.5) == .Some(.ToggleSettings)
+    assert captures_pane_click(w, h, 0.0, cs, sx, sy) is .None
+    assert captures_pane_click(w, h, 0.0, cs, t1x, t1y) is .None
+}
+
+test "captures pane shows Screen Recording banner and empty state CTAs" {
+    let cs = CapturesUiState {}
+    let overlays = host_overlays_supported()
+    let (e0x, e0y) = capvt_mid(captures_empty_btn_rect(DS_WINDOW_W, 0.0, cs, 0))
+    let (e1x, e1y) = capvt_mid(captures_empty_btn_rect(DS_WINDOW_W, 0.0, cs, 1))
+    assert captures_pane_click(DS_WINDOW_W, DS_WINDOW_H, 0.0, cs, e0x, e0y) == (if overlays { .Some(.Trigger { mode: .Area }) } else { .None })
+    assert captures_pane_click(DS_WINDOW_W, DS_WINDOW_H, 0.0, cs, e1x, e1y) == (if overlays { .Some(.Trigger { mode: .Record }) } else { .None })
+
+    let base_bot = captures_page_content_bottom(cs)
+    cs.screen_rec_missing = true
+    assert captures_page_content_bottom(cs) > base_bot
+    let btn = captures_screen_banner_button(780.0, 0.0)
+    assert captures_pane_click(780.0, 620.0, 0.0, cs, btn.x + 8.0, btn.y + 8.0) == (if overlays { .Some(.OpenScreenRecordingSettings) } else { .None })
+
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+    draw_captures_pane(mut fb, mut tb, DS_WINDOW_W, 0.0, Pointer {}, cs, page_clip(DS_WINDOW_W, DS_WINDOW_H), Palette.dark())
+    let drawn = std.text.from_utf8(tb) ?? ""
+    assert drawn.contains("Open Settings") == overlays
+    assert drawn.contains("Take Screenshot") == overlays
+    assert drawn.contains("Record Screen") == overlays
+    if !overlays {
+        assert drawn.contains("Screen capture unavailable on Linux")
+        assert drawn.contains("grim")
+        assert drawn.contains("Interactive screen capture is not yet supported on Linux.")
+        assert !drawn.contains("access needed")
+    }
+}
+
+test "captures pane settings_open ignores keyboard list shortcuts" {
+    let cs = CapturesUiState {}
+    cs.rows.push(CapturesUiRow { kind: CaptureKind.Screenshot, name: "a.png", path: "/x/a.png", detail: "" })
+    cs.settings_open = true
+    assert captures_pane_key(mut cs, 13i32, false) == .None
+    assert captures_pane_key(mut cs, 127i32, true) == .None
+}

@@ -1,0 +1,45 @@
+/// CLI dispatcher for the pure-Blood 3-track Blood Hex Annotate eval suite.
+namespace annotate_evals
+
+priv fn print_usage() needs { std.sys.Stdio } {
+    out_line("usage: annotate-evals <command> [options]")
+    out_line("")
+    out_line("Commands:")
+    out_line("  index          Index local .hexannotation bundles -> manifest.json (0600)")
+    out_line("  track1         Deterministic alignment, blank-pixel & codec eval (alias: track1-align)")
+    out_line("  track2         VLM comprehension & token-Pareto harness (alias: track2-vlm)")
+    out_line("  track3         Annotation routing eval: deterministic + Jev (alias: track3-route)")
+    out_line("")
+    out_line("Run `annotate-evals <command> --help` for command-specific flags.")
+    out_line("All stdout is aggregate-only; private outputs default to ~/.local/share/blood-hex-evals/.")
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemProcess } {
+        let args = std.os.args()
+        if args.is_empty() || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
+            print_usage()
+            return 0
+        }
+        let sub = args[0]
+        let rest: Vec<str> = [args[i].clone() for i in 1..args.len()]
+        try {
+            match sub {
+                "index" => run_index_cli(rest.view_of())?,
+                "track1" | "track1-align" => run_track1_cli(rest.view_of())?,
+                "track2" | "track2-vlm" => run_track2_cli(rest.view_of())?,
+                "track3" | "track3-route" => run_track3_cli(rest.view_of())?,
+                _ => {
+                    std.sys.Stdio.eprintln("annotate-evals: unknown command '${sub}' (try --help)")
+                    return 2
+                }
+            }
+            0
+        } catch {
+            EvalError { message } => {
+                std.sys.Stdio.eprintln("error: ${message}")
+                1
+            }
+        }
+    }
+}

@@ -1,0 +1,602 @@
+/// Pure-Blood unit tests for Wave 4 parity: meeting pause/mute silencing & capsule tag decoding,
+/// stranded HUD hide guard (#4159), OCR status guidance, and distinct app_name/window_title routing.
+namespace hex
+
+test "meeting pause silences both tracks, mic mute silences only mic, and capsule tags decode" {
+    let live = MeetingMute { paused: false, mic_muted: false }
+    let paused = MeetingMute { paused: true, mic_muted: false }
+    let muted = MeetingMute { paused: false, mic_muted: true }
+    let both = MeetingMute { paused: true, mic_muted: true }
+
+    assert meeting_track_silences(.Microphone, paused)
+    assert meeting_track_silences(.System, paused)
+    assert meeting_track_silences(.Microphone, muted)
+    assert !meeting_track_silences(.System, muted)
+    assert !meeting_track_silences(.Microphone, live)
+    assert !meeting_track_silences(.System, live)
+
+    assert meeting_capsule_flags(live) == 0u64
+    assert meeting_capsule_flags(paused) == CAPSULE_FLAG_PAUSED
+    assert meeting_capsule_flags(muted) == CAPSULE_FLAG_MIC_MUTED
+    assert meeting_capsule_flags(both) == (CAPSULE_FLAG_PAUSED | CAPSULE_FLAG_MIC_MUTED)
+
+    assert decode_meeting_capsule_tag(10u64) == .TogglePause
+    assert decode_meeting_capsule_tag(11u64) == .ToggleMicMute
+}
+
+test "stranded HUD hide guard ignores active HUDs and hides stalled hidden HUDs after grace window" {
+    let active = HudHideState { visible: true, hidden_mode: false, anim_active: false }
+    let invis = HudHideState { visible: false, hidden_mode: true, anim_active: false }
+    let done = HudHideState { visible: true, hidden_mode: true, anim_active: false }
+    let fading = HudHideState { visible: true, hidden_mode: true, anim_active: true }
+
+    // Active (not hidden) never hides.
+    assert !hud_stranded_should_hide(active, 100, 10_000_000_000)
+    // Already invisible does not re-trigger hide.
+    assert !hud_stranded_should_hide(invis, 100, 10_000_000_000)
+    // Hidden and animation finished hides immediately.
+    assert hud_stranded_should_hide(done, 100, 100)
+    // Hidden with active animation stays visible during grace window, hides once elapsed.
+    let t0: u64 = 5_000_000_000
+    assert hud_track_hidden_since(0, fading, t0) == t0
+    assert hud_track_hidden_since(t0, fading, t0 + 100) == t0
+    assert hud_track_hidden_since(t0, active, t0 + 100) == 0
+    assert !hud_stranded_should_hide(fading, t0, t0 + HUD_STRANDED_HIDE_NS - 1)
+    assert hud_stranded_should_hide(fading, t0, t0 + HUD_STRANDED_HIDE_NS)
+}
+
+test "OCR status guidance distinguishes copied, denied permission, failure, and empty selection" {
+    assert utf8_char_count("café 日本") == 7u64
+    assert ocr_status_message(OCR_STATUS_OK, 42) == "Copied OCR text (42 chars)"
+    assert ocr_status_message(OCR_STATUS_TRUNCATED, 12) == "Copied OCR text (12 chars, truncated)"
+    assert ocr_status_message(OCR_STATUS_COPY_FAILED, 0).contains("clipboard")
+    let denied = ocr_status_message(OCR_STATUS_DENIED, 0)
+    if std.os.macos() {
+        assert denied.contains("System Settings")
+    } else if std.os.windows() {
+        assert denied.contains("Windows Settings") && !denied.contains("System Settings")
+    } else {
+        assert denied.contains("Screen capture permission")
+    }
+    assert ocr_status_message(OCR_STATUS_CAPTURE_FAILED, 0).contains("Could not capture")
+    assert ocr_status_message(OCR_STATUS_VISION_FAILED, 0).contains("recognition failed")
+    assert ocr_status_message(OCR_STATUS_NO_TEXT, 0) == "No text found in selection."
+    assert ocr_status_message(OCR_STATUS_OK, 0) == "No text found in selection."
+}
+
+test "router context keeps distinct app_name, bundle_id, and window_title from annotation target" {
+    let tgt = AnnotationTarget {
+        mode: "window",
+        app: "Visual Studio Code",
+        title: "main.blood — blood-hex",
+        bundle_id: "com.microsoft.VSCode",
+        frame: TargetFrame { x: 0.0, y: 0.0, width: 1280.0, height: 720.0, scale: 1.0 },
+        url: "",
+    }
+    let ctx = router_context_from_target(tgt, "com.fallback")
+    assert ctx.app == "Visual Studio Code"
+    assert ctx.bundle_id == "com.microsoft.VSCode"
+    assert ctx.window_title == "main.blood — blood-hex"
+}
+
+test "companion icon image flags avoid draw-band and clip-slot bits" {
+    // pkg/ui reserves bit 2 (QUAD_OVERLAY / UI_FLAG_OVERLAY), bit 5 (IMAGE_CLIP_INDEX),
+    // bits 8..15 (IMAGE_DRAW_BAND_MASK / 0xFF00), and bits 16..31 (FrameBuffers.clips slot).
+    assert ui.engine.QUAD_OVERLAY == 4u32 && ui.engine.IMAGE_DRAW_BAND_MASK == 0xFF00u32
+    for flag in [IMAGE_ICON_PREVIEW, IMAGE_ICON_THUMB] {
+        assert flag != 0u32 && (flag & (flag - 1u32)) == 0u32
+        assert (flag >> 16u32) == 0u32
+        assert (flag & ui.engine.IMAGE_DRAW_BAND_MASK) == 0u32 && (flag & 0xFF00u32) == 0u32
+        assert (flag & ui.engine.IMAGE_CLIP_INDEX) == 0u32 && (flag & ui.engine.QUAD_OVERLAY) == 0u32
+    }
+    assert (IMAGE_ICON_PREVIEW & IMAGE_ICON_THUMB) == 0u32
+    let r = ui.Rect.new(0.0, 0.0, 40.0, 40.0)
+    // Prior flag bits collided with clip slots 2/4 (2<<16, 4<<16) and draw bands 64/128 (1<<14, 1<<15).
+    for slot in [2u32, 4u32] {
+        let plain = ui.engine.image_inst(r, r, ui.ImageId.none(), 0u32, 1.0).with_clip_ix(slot)
+        assert (plain.flags & IMAGE_ICON_PREVIEW) == 0u32 && (plain.flags & IMAGE_ICON_THUMB) == 0u32
+        assert (plain.flags & ui.engine.IMAGE_CLIP_INDEX) != 0u32 && (plain.flags >> 16u32) == slot
+    }
+    for band in [64u32, 128u32, ui.engine.MAX_DRAW_BAND] {
+        let banded = ui.engine.image_inst(r, r, ui.ImageId.none(), band << ui.engine.IMAGE_DRAW_BAND_SHIFT, 1.0).with_clip_ix(3u32)
+        assert (banded.flags & IMAGE_ICON_PREVIEW) == 0u32 && (banded.flags & IMAGE_ICON_THUMB) == 0u32
+        assert ((banded.flags & ui.engine.IMAGE_DRAW_BAND_MASK) >> ui.engine.IMAGE_DRAW_BAND_SHIFT) == band
+    }
+    let hero_im = ui.engine.image_inst(r, r, ui.ImageId.none(), IMAGE_ICON_PREVIEW, 1.0).with_clip_ix(2u32)
+    assert (hero_im.flags & IMAGE_ICON_PREVIEW) != 0u32 && (hero_im.flags & IMAGE_ICON_THUMB) == 0u32
+    assert (hero_im.flags & ui.engine.IMAGE_DRAW_BAND_MASK) == 0u32
+    assert (hero_im.flags & ui.engine.IMAGE_CLIP_INDEX) != 0u32 && (hero_im.flags >> 16u32) == 2u32
+    let thumb_im = ui.engine.image_inst(r, r, ui.ImageId.none(), IMAGE_ICON_THUMB, 1.0).with_clip_ix(4u32)
+    assert (thumb_im.flags & IMAGE_ICON_THUMB) != 0u32 && (thumb_im.flags & IMAGE_ICON_PREVIEW) == 0u32
+    assert (thumb_im.flags & ui.engine.IMAGE_DRAW_BAND_MASK) == 0u32
+    assert (thumb_im.flags & ui.engine.IMAGE_CLIP_INDEX) != 0u32 && (thumb_im.flags >> 16u32) == 4u32
+    let combo_flags = IMAGE_ICON_PREVIEW | ui.engine.QUAD_OVERLAY | (199u32 << ui.engine.IMAGE_DRAW_BAND_SHIFT)
+    let combo = ui.engine.image_inst(r, r, ui.ImageId.none(), combo_flags, 1.0).with_clip_ix(5u32)
+    assert (combo.flags & IMAGE_ICON_PREVIEW) != 0u32 && (combo.flags & ui.engine.QUAD_OVERLAY) != 0u32
+    assert ((combo.flags & ui.engine.IMAGE_DRAW_BAND_MASK) >> ui.engine.IMAGE_DRAW_BAND_SHIFT) == 199u32
+    assert (combo.flags >> 16u32) == 5u32
+    let unclipped = combo.with_clip_ix(ui.engine.NO_CLIP)
+    assert (unclipped.flags & IMAGE_ICON_PREVIEW) != 0u32 && (unclipped.flags & ui.engine.IMAGE_CLIP_INDEX) == 0u32
+    assert ((unclipped.flags & ui.engine.IMAGE_DRAW_BAND_MASK) >> ui.engine.IMAGE_DRAW_BAND_SHIFT) == 199u32
+    let stub = "fragment float4 image_fs() {\n    float clip_cov = 1.0f;\n    if ((m.flags & 32u) != 0u) {}\n    float4 c = tex.sample(s, in.uv);\n    return c;\n}\n"
+    let spliced_stub = splice_icon_image_fs(stub) ?? ""
+    assert spliced_stub.contains("if ((m.flags & 64u) != 0u) return hex_mark_glass(tex, in.pt, m.rect, m.uv) * float(m.tint.a) * clip_cov;")
+    assert spliced_stub.contains("if ((m.flags & 128u) != 0u) return hex_mark_small(tex, in.uv) * float(m.tint.a) * clip_cov;")
+    assert !spliced_stub.contains("16384u") && !spliced_stub.contains("32768u")
+}
+
+test "companion image_fs splice keeps rounded clips" {
+    provide { std.sys.Host } {
+        let types = hud_msl_text("pkg/ui/mac/ui_types.metal.inc") ?? ""
+        let base = hud_msl_text("pkg/ui/mac/shaders.metal.inc") ?? ""
+        let hud = hud_msl_text("shaders/hex_hud.metal") ?? ""
+        let keys = hud_msl_text("shaders/keycap.metal") ?? ""
+        let icons = hud_msl_text("shaders/app_icon.metal") ?? ""
+        assert types.len() > 0 && base.len() > 0 && hud.contains("QuadFOut hex_hud(") && keys.len() > 0 && icons.len() > 0
+        let spliced = splice_hud_msl(base, hud, msl_clip_rect_abi(types, base)) ?? ""
+        assert spliced.contains("QuadFOut hex_hud(") && spliced.contains("vertex StrokeVOut stroke_vs(")
+        assert spliced.contains("fragment float4 color_glyph_fs(") && spliced.contains("float2 cell_max = in.size + ceil(in.frac);")
+        let lib = splice_companion_msl(spliced, keys, icons) ?? ""
+        assert lib.contains("hex_keycap(") && lib.contains("hex_mark_glass(") && lib.contains("hex_mark_small(")
+        for ep in ["quad_vs(", "quad_fs(", "tri_vs(", "tri_fs(", "glyph_vs(", "glyph_fs(", "color_glyph_fs(", "icon_fs(", "stroke_vs(", "stroke_fs(", "image_vs(", "image_fs(", "vs_fullscreen(", "fs_blur(", "vs_frosted(", "fs_frosted("] {
+            assert spliced.contains(ep) && lib.contains(ep)
+        }
+        let at: u64 = try { lib.find("fragment float4 image_fs(")? } catch { NotFound => 0 }
+        assert at > 0
+        let image_fs = lib[at..lib.len()]
+        let gate: u64 = try { image_fs.find("if ((m.flags & 32u) != 0u)")? } catch { NotFound => 0 }
+        let hero_stmt = "if ((m.flags & 64u) != 0u) return hex_mark_glass(tex, in.pt, m.rect, m.uv) * float(m.tint.a) * clip_cov;"
+        let thumb_stmt = "if ((m.flags & 128u) != 0u) return hex_mark_small(tex, in.uv) * float(m.tint.a) * clip_cov;"
+        let hero: u64 = try { image_fs.find(hero_stmt)? } catch { NotFound => 0 }
+        let thumb: u64 = try { image_fs.find(thumb_stmt)? } catch { NotFound => 0 }
+        let sample_at: u64 = try { image_fs.find("float4 c = tex.sample(s, in.uv);")? } catch { NotFound => 0 }
+        // The rounded-clip discard runs first, both icon returns keep clip_cov, and default sampling stays intact.
+        assert gate > 0 && hero > gate && thumb > hero && sample_at > thumb
+        assert splice_icon_image_fs("fragment float4 image_fs() {}") is .None
+        assert splice_icon_image_fs("fragment float4 image_fs() {\n}\nvoid f() { float4 c = tex.sample(s, in.uv); }") is .None
+        assert splice_companion_msl("fragment float4 image_fs() {}", keys, icons) is .None
+    }
+}
+
+test "companion shader reload preserves last good readiness on failure" {
+    let st = HistoryUiState.new()
+    st.dirty = false
+    // Idle (not pending) is a no-op.
+    apply_companion_shader_status(mut st, ui.SHADER_RELOAD_OK)
+    assert !st.companion_shader_ready && !st.companion_shader_pending && !st.dirty
+
+    // Initial load: BUSY waits, ERROR clears pending without marking ready.
+    st.companion_shader_pending = true
+    apply_companion_shader_status(mut st, ui.SHADER_RELOAD_BUSY)
+    assert st.companion_shader_pending && !st.companion_shader_ready && !st.dirty
+    apply_companion_shader_status(mut st, ui.SHADER_RELOAD_ERROR)
+    assert !st.companion_shader_pending && !st.companion_shader_ready && st.dirty
+
+    // Successful load marks the companion shader ready.
+    st.dirty = false
+    st.companion_shader_pending = true
+    apply_companion_shader_status(mut st, ui.SHADER_RELOAD_OK)
+    assert !st.companion_shader_pending && st.companion_shader_ready && st.dirty
+
+    // Subsequent failed (or idle) reload keeps the last good shader ready.
+    st.dirty = false
+    st.companion_shader_pending = true
+    apply_companion_shader_status(mut st, ui.SHADER_RELOAD_BUSY)
+    assert st.companion_shader_pending && st.companion_shader_ready && !st.dirty
+    apply_companion_shader_status(mut st, ui.SHADER_RELOAD_ERROR)
+    assert !st.companion_shader_pending && st.companion_shader_ready && st.dirty
+
+    st.dirty = false
+    st.companion_shader_pending = true
+    apply_companion_shader_status(mut st, ui.SHADER_RELOAD_IDLE)
+    assert !st.companion_shader_pending && st.companion_shader_ready && st.dirty
+
+    // Repaired reload stays ready.
+    st.dirty = false
+    st.companion_shader_pending = true
+    apply_companion_shader_status(mut st, ui.SHADER_RELOAD_OK)
+    assert !st.companion_shader_pending && st.companion_shader_ready && st.dirty
+}
+
+test "live words clear on empty text through both the approx and measured paths" {
+    let a = LiveCaptionState.new()
+    let m = LiveCaptionState.new()
+    a.set_text_approx("hello there world")
+    m.set_text_approx("hello there world")
+    assert a.words.len() == 3 && m.words.len() == 3
+    a.set_text_approx("")
+    provide { ui.WindowHost } {
+        // A live panel handle must clear on an empty line too (it never reaches CoreText).
+        m.set_text_measured(7u64, "")
+    }
+    assert a.words.len() == 0 && m.words.len() == 0
+    assert a.raw_flat.len() == 0 && m.raw_flat.len() == 0
+    assert a.total_w == 0.0 && m.total_w == 0.0 && m.capsule_w == LIVE_CAP_MIN_W
+    m.set_text_approx("hi")
+    provide { ui.WindowHost } {
+        m.set_text_measured(7u64, "   ")
+    }
+    assert m.words.len() == 0 && m.raw_flat.len() == 0
+    // Shared merge: settled words freeze, a trailing prefix extension re-glows in place, shrinks hold.
+    a.set_text_approx("okay some")
+    a.set_text_approx("Okay, something")
+    assert a.words.len() == 2 && a.words[0].text == "okay" && a.words[1].text == "something"
+    assert a.words[1].fresh.x == 1.0 && a.total_w > 0.0
+    a.set_text_approx("okay")
+    assert a.words.len() == 2
+}
+
+priv fn w4_write_str(path: str, text: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.write(path, std.bytes.of_str(text))?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+test "HUD shader reload rejects raw fragments and companion loader prefers in-tree dev shaders" {
+    assert hs_is_companion_fragment_path("app_icon.metal")
+    assert hs_is_companion_fragment_path("keycap.metal")
+    assert hs_is_companion_fragment_path("/repo/shaders/app_icon.metal")
+    assert hs_is_companion_fragment_path("/repo/shaders/keycap.metal")
+    assert !hs_is_companion_fragment_path("/repo/shaders/hex_hud.metal")
+    assert !hs_is_companion_fragment_path("/repo/shaders/custom_app_icon.metal")
+    assert hs_is_companion_fragment_path("app_icon.hlsl")
+    assert hs_is_companion_fragment_path("keycap.hlsl")
+    assert hs_is_companion_fragment_path("C:\\repo\\shaders\\app_icon.hlsl")
+    assert hs_is_companion_fragment_path("/repo/shaders/keycap.hlsl")
+    assert !hs_is_companion_fragment_path("C:\\repo\\shaders\\hex_hud.hlsl")
+    assert !hs_is_companion_fragment_path("C:\\repo\\shaders\\custom_keycap.hlsl")
+
+    assert hs_dev_shader_dir("") == "shaders"
+    assert hs_dev_shader_dir("/Applications/Blood Hex.app/Contents/Resources") == "/Applications/Blood Hex.app/Contents/Resources"
+    assert hs_dev_shader_dir("/tmp/res") == "/tmp/res"
+    assert hs_dev_shader_dir("/repo/.build/Blood Hex Dev.app/Contents/Resources") == "/repo/shaders"
+    assert hs_dev_shader_dir("D:/repo/.build/blood-hex-dev-windows-x86_64/resources") == "D:/repo/shaders"
+    assert hs_dev_shader_dir("D:\\repo\\.build\\blood-hex-dev-windows-x86_64\\resources") == "D:/repo/shaders"
+    assert hs_dev_shader_dir("D:\\repo\\.build\\blood-hex-windows-x86_64\\resources") == "D:\\repo\\.build\\blood-hex-windows-x86_64\\resources"
+
+    provide { std.sys.Host } {
+        assert hs_build_hud_library_msl("shaders/app_icon.metal", "") is .None
+        assert hs_build_hud_library_msl("shaders/keycap.metal", "") is .None
+        assert hs_build_hud_library_msl("pkg/ui/mac/shaders.metal.inc", "") is .None
+
+        let .Some(spliced) = hs_build_hud_library_msl("shaders/hex_hud.metal", "") else {
+            assert false
+            return
+        }
+        assert hs_is_complete_hud_msl(spliced)
+
+        let .Some(comp_cwd) = hs_build_companion_library_msl("") else {
+            assert false
+            return
+        }
+        assert comp_cwd.contains("hex_keycap(") && comp_cwd.contains("hex_mark_glass(")
+
+        let tmp = std.r#test.TempDir.with_prefix("bh-test-hud-shaders-f2-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let res = "${root}/.build/Blood Hex Dev.app/Contents/Resources"
+        let shdir = "${root}/shaders"
+        let mk_ok = try {
+            std.sys.Fs.make_dir_all(res)?
+            std.sys.Fs.make_dir_all(shdir)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        assert mk_ok
+        let pre_path = "${root}/prespliced.metal"
+        assert w4_write_str(pre_path, spliced)
+        assert hs_build_hud_library_msl(pre_path, "") == .Some(spliced)
+
+        let renamed_frag = "${root}/renamed_icon.metal"
+        assert w4_write_str(renamed_frag, hud_msl_text("shaders/app_icon.metal") ?? "")
+        assert hs_build_hud_library_msl(renamed_frag, "") is .None
+
+        assert w4_write_str("${res}/keycap.metal", "STALE_KEYS")
+        assert w4_write_str("${res}/app_icon.metal", "STALE_ICON")
+        assert w4_write_str("${shdir}/keycap.metal", "LIVE_KEYS")
+        let dev_dir = hs_dev_shader_dir(res)
+        assert hs_read_companion_fragment(dev_dir, res, "keycap.metal") == .Some("LIVE_KEYS")
+        assert hs_read_companion_fragment(dev_dir, res, "app_icon.metal") == .Some("STALE_ICON")
+    }
+}
+
+test "DotScope.step keeps timed-exit presets active before exit_dur and settles at exit_dur" {
+    let checked: u64 = 0
+    for i in 0..HUD_MOTION_COUNT {
+        let preset = hud_motion_at(i)
+        if !hud_motion_is_timed_exit(preset) { continue }
+        checked += 1
+        for from_proc in [false, true] {
+            let sc = DotScope.new(ScopeTuning.default())
+            sc.motion_preset = preset
+            let active_mode = if from_proc { HudMode.Processing } else { HudMode.Listening }
+            for _ in 0..10u64 {
+                let _ = sc.step(SCOPE_FIXED_DT, active_mode, 0.5)
+            }
+            let exit_dur = hud_motion_exit_dur(preset, from_proc)
+            let keep = sc.step(SCOPE_FIXED_DT, HudMode.Hidden, 0.0)
+            assert keep && sc.exited_from_proc == from_proc
+            let ticks: u64 = 1
+            while sc.elapsed_s + SCOPE_FIXED_DT < exit_dur && ticks < 200u64 {
+                keep = sc.step(SCOPE_FIXED_DT, HudMode.Hidden, 0.0)
+                assert keep
+                ticks += 1
+            }
+            assert sc.elapsed_s < exit_dur
+            assert !sc.step(SCOPE_FIXED_DT, HudMode.Hidden, 0.0)
+            assert sc.elapsed_s >= exit_dur && sc.opacity == 0.0
+        }
+    }
+    assert checked == 7u64
+}
+
+test "hs_build_companion_library returns None instead of raw_base when HUD splice fails" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-test-hud-splice-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let res = tmp.path()
+        let base_no_glyph = "fragment QuadFOut quad_fs() { if (q.kind == 1u) {} }\nfragment float4 image_fs() {\n    float4 c = tex.sample(s, in.uv);\n}\n"
+        let hud_with_glyph = "QuadFOut hex_hud() {}\n// === HEX_GLYPH_EXTENSION ===\nvertex GlyphVOut glyph_vs() {}\n"
+        assert w4_write_str("${res}/keycap.metal", "// keys\n")
+        assert w4_write_str("${res}/app_icon.metal", "// icons\n")
+        assert w4_write_str("${res}/ui_types.metal.inc", "struct QuadInst {};\n")
+        assert w4_write_str("${res}/shaders.metal.inc", base_no_glyph)
+        assert w4_write_str("${res}/hex_hud.metal", hud_with_glyph)
+        assert hs_build_companion_library_msl(res) is .None
+        let base_ok = "${base_no_glyph}vertex GlyphVOut glyph_vs() {}\nvertex StrokeVOut stroke_vs() {}\n"
+        assert w4_write_str("${res}/shaders.metal.inc", base_ok)
+        let .Some(built) = hs_build_companion_library_msl(res) else {
+            assert false
+            return
+        }
+        assert built.contains("QuadFOut hex_hud(") && built.contains("hex_keycap(") && built.contains("hex_mark_glass(")
+    }
+}
+
+test "HLSL shader splice keeps uniform ddx/ddy, rounded clips, and rejects bad anchors" {
+    assert hs_is_companion_fragment_path("app_icon.hlsl")
+    assert hs_is_companion_fragment_path("shaders\\keycap.hlsl")
+    assert !hs_is_companion_fragment_path("shaders\\hex_hud.hlsl")
+    assert !hs_is_complete_hud_hlsl("struct QuadInst {};\nfloat4 quad_fs() {}\n")
+    assert hs_is_complete_hud_hlsl("struct QuadInst {};\nfloat4 hex_hud() {}\nfloat4 quad_fs() {}\n")
+
+    let base_stub = "struct QuadInst {};\nfloat4 quad_fs(QuadVOut inp) : SV_Target0 {\n    if (q.kind == 1u) {}\n}\nGlyphVOut glyph_vs() {}\nfloat txb_srgb_encode(float l) { return l; }\nfloat4 glyph_fs() {}\nstruct StrokeVOut {};\nfloat4 image_fs(ImageVOut inp) : SV_Target0 {\n    float clip_cov = 1.0;\n    if ((m.flags & 32u) != 0u) { discard; }\n    float4 c = image_tex.SampleLevel(image_samp, inp.uv, 0.0);\n    return c;\n}\n"
+    let hud_stub = "float4 hex_hud() {}\n// === HEX_GLYPH_EXTENSION ===\nGlyphVOut glyph_vs() { /* loupe */ }\nfloat4 glyph_fs() { /* loupe */ }\n"
+    let hud_out = splice_hud_hlsl(base_stub, hud_stub) ?? ""
+    assert hs_is_complete_hud_hlsl(hud_out)
+    assert hud_out.contains("float txb_srgb_encode(") && hud_out.contains("/* loupe */") && hud_out.contains("struct StrokeVOut")
+    assert hud_out.contains("return hex_hud(q, p, half_sz, d, aa, fill_cov * clip_cov, inp.pos.xy);")
+    assert splice_hud_hlsl("float4 quad_fs() { if (q.kind == 1u) {} }\n", hud_stub) is .None
+
+    let comp_out = splice_companion_hlsl(hud_out, "// keys\n", "// icons\n") ?? ""
+    let at: u64 = try { comp_out.find("float4 image_fs(")? } catch { NotFound => 0 }
+    assert at > 0
+    let img = comp_out[at..comp_out.len()]
+    let dx_at: u64 = try { img.find("float2 hex_uv_dx = ddx(inp.uv);")? } catch { NotFound => 0 }
+    let gate: u64 = try { img.find("if ((m.flags & 32u) != 0u)")? } catch { NotFound => 0 }
+    let hero_stmt = "if ((m.flags & ${IMAGE_ICON_PREVIEW}u) != 0u) return hex_mark_glass(image_tex, inp.pt, m.rect, m.uv) * unpack_f16x4(m.tint).a * clip_cov;"
+    let thumb_stmt = "if ((m.flags & ${IMAGE_ICON_THUMB}u) != 0u) return hex_mark_small(image_tex, inp.uv, hex_uv_dx, hex_uv_dy) * unpack_f16x4(m.tint).a * clip_cov;"
+    let hero: u64 = try { img.find(hero_stmt)? } catch { NotFound => 0 }
+    let thumb: u64 = try { img.find(thumb_stmt)? } catch { NotFound => 0 }
+    let samp: u64 = try { img.find("float4 c = image_tex.SampleLevel(image_samp, inp.uv, 0.0);")? } catch { NotFound => 0 }
+    assert dx_at > 0 && gate > dx_at && hero > gate && thumb > hero && samp > thumb
+    assert comp_out.contains("if ((m.flags & 64u) != 0u)") && comp_out.contains("if ((m.flags & 128u) != 0u)")
+    assert comp_out.contains("if (q.kind == 11u) return hex_keycap(q, p, 1.0f / max(1.0f, scale)) * clip_cov;")
+
+    let guide_out = splice_guide_hlsl(comp_out, "float4 hex_halo() {}\nfloat4 hex_burn() {}\n") ?? ""
+    assert guide_out.contains("if (q.kind == 13u) return hex_halo(q, p, half_sz, inp.pos.xy, clip_cov);")
+    assert guide_out.contains("if (q.kind == 12u) return hex_burn(q, p, half_sz, aa, clip_cov);")
+    assert splice_guide_hlsl(comp_out, "") is .None
+    assert splice_icon_image_fs_hlsl("float4 image_fs() {}") is .None
+    assert splice_icon_image_fs_hlsl("float4 image_fs() {\n}\nvoid f() { float4 c = image_tex.SampleLevel(image_samp, inp.uv, 0.0); }") is .None
+    assert splice_companion_hlsl("float4 image_fs() {}", "// k", "// i") is .None
+}
+
+test "HLSL shader builders splice real pkg/ui/win shaders and support staged resources" {
+    provide { std.sys.Host } {
+        assert hs_build_hud_library_hlsl("shaders/app_icon.hlsl", "") is .None
+        assert hs_build_hud_library_hlsl("shaders/keycap.hlsl", "") is .None
+        assert hs_build_hud_library_hlsl("pkg/ui/win/shaders.hlsl", "") is .None
+
+        let .Some(hud_lib) = hs_build_hud_library_hlsl("shaders/hex_hud.hlsl", "") else {
+            assert false
+            return
+        }
+        assert hs_is_complete_hud_hlsl(hud_lib)
+        assert hud_lib.contains("c_rect.w > 26.004f && c_rect.w < 26.26f")
+        assert hud_lib.contains("34.0f * wing") && hud_lib.contains("uint iid = base_instance + inst_id;")
+        assert hud_lib.contains("float2 cell_max = inp.size + ceil(inp.frac_px);")
+
+        let .Some(comp_lib) = hs_build_companion_library_hlsl("") else {
+            assert false
+            return
+        }
+        assert comp_lib.contains("float4 hex_hud(") && comp_lib.contains("float4 hex_keycap(")
+        assert comp_lib.contains("float4 hex_mark_glass(") && comp_lib.contains("float4 hex_mark_small(")
+        assert comp_lib.contains("float4 hex_halo(") && comp_lib.contains("float4 hex_burn(")
+        for ep in ["quad_vs(", "quad_fs(", "vibrancy_fs(", "tri_vs(", "tri_fs(", "glyph_vs(", "glyph_fs(", "stroke_vs(", "stroke_fs(", "image_vs(", "image_fs("] {
+            assert hud_lib.contains(ep) && comp_lib.contains(ep)
+        }
+
+        let tmp = std.r#test.TempDir.with_prefix("bh-test-hlsl-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let res = tmp.path()
+        let sh = "${res}/shaders"
+        let mk_ok = try {
+            std.sys.Fs.make_dir_all(sh)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        assert mk_ok
+        let base_no_glyph = "struct QuadInst {};\nfloat4 quad_fs() { if (q.kind == 1u) {} }\nfloat4 image_fs() {\n    float4 c = image_tex.SampleLevel(image_samp, inp.uv, 0.0);\n}\n"
+        let hud_with_glyph = "float4 hex_hud() {}\n// === HEX_GLYPH_EXTENSION ===\nGlyphVOut glyph_vs() {}\n"
+        assert w4_write_str("${sh}/base.hlsl", base_no_glyph)
+        assert w4_write_str("${sh}/hex_hud.hlsl", hud_with_glyph)
+        assert w4_write_str("${sh}/keycap.hlsl", "// keys\n")
+        assert w4_write_str("${sh}/app_icon.hlsl", "// icons\n")
+        // Rejects broken HUD splice instead of silently returning raw_base.
+        assert hs_build_companion_library_hlsl(res) is .None
+        let base_ok = "${base_no_glyph}GlyphVOut glyph_vs() {}\nstruct StrokeVOut {};\n"
+        assert w4_write_str("${sh}/base.hlsl", base_ok)
+        let .Some(staged) = hs_build_companion_library_hlsl(res) else {
+            assert false
+            return
+        }
+        assert staged.contains("float4 hex_hud(") && staged.contains("hex_keycap(") && staged.contains("hex_mark_glass(")
+        let pre = "${res}/prespliced.hlsl"
+        assert w4_write_str(pre, hud_lib)
+        assert hs_build_hud_library_hlsl(pre, "") == .Some(hud_lib)
+    }
+}
+
+/// Exact Blood port of `glyph_fs`'s clip-height lens decoder in `shaders/hex_hud.metal`.
+/// Returns `(in_window, lens_side, lens_mode, wing)`.
+priv fn w4_decode_glyph_fs_lens(clip_h: f32) -> (bool, i32, i32, f32) {
+    let in_win = clip_h > LIVE_CAP_CLIP_WIN_MIN && clip_h < LIVE_CAP_CLIP_WIN_MAX
+    let lens_code: i32 = if in_win {
+        std.f32.round((clip_h - LIVE_CAP_CLIP_BASE_H) * 100.0f32).to_i32()
+    } else {
+        0i32
+    }
+    let lens_side = lens_code / 10i32
+    let lens_mode = lens_code % 10i32
+    let wing: f32 = 0.0
+    if lens_mode == 8i32 || lens_mode == 9i32 {
+        wing = ui.clamp01((clip_h - LIVE_CAP_CLIP_BASE_H) * 100.0f32 - (10i32 * lens_side + 8i32).to_f32())
+        lens_mode = 6i32
+    }
+    (in_win, lens_side, lens_mode, wing)
+}
+
+test "live caption lens clip-height tags round-trip through glyph_fs decode formula" {
+    provide { std.sys.Host } {
+        let msl = std.sys.Fs.read_text("shaders/hex_hud.metal")?
+        assert msl.contains("c_rect.w > 26.004f && c_rect.w < 26.26f")
+        assert msl.contains("lens_code = int(round((c_rect.w - 26.0f) * 100.0f));")
+        assert msl.contains("if (lens_mode == 8 || lens_mode == 9)")
+        assert msl.contains("wing = saturate((c_rect.w - 26.f) * 100.f - float(10 * lens_side + 8));")
+        assert HUD_WING == 34.0 && msl.contains("34.f * wing")
+    }
+    let toast = ui.Rect.new(20.0, 40.0, 320.0, LIVE_CAP_H)
+    let wings: [f32; 12] = [0.0, 0.001, 0.1, 1.0, 8.5, 16.99, 17.0, 17.01, 25.5, 33.99, 34.0, 50.0]
+    for lm in 1..=7u32 {
+        for w in wings {
+            let tag = live_caption_lens_tag(lm, 2u32, w)
+            let (mid, right, left) = live_caption_clip_rects(toast, tag)
+            let (m_in, _, m_mode, m_wing) = w4_decode_glyph_fs_lens(mid.h)
+            assert !m_in && m_mode == 0i32 && m_wing == 0.0
+            let want_wing = if lm == 6u32 && w > 0.0 { ui.clamp01(w / HUD_WING) } else { 0.0f32 }
+            for (side, ch) in [(0i32, right.h), (1i32, left.h)] {
+                assert ch <= 28.0
+                let (ok, ds, dm, dw) = w4_decode_glyph_fs_lens(ch)
+                assert ok && ds == side && dm == lm.to_i32()
+                assert std.f32.abs(dw - want_wing) < 0.0005
+            }
+        }
+    }
+    // Fine sweep across the continuous Rich Loupe wing range (codes 8..9 and 18..19, including the 8.5/18.5 round boundary).
+    for i in 1..=200u64 {
+        let norm = i.to_f32() / 200.0
+        let tag = live_caption_lens_tag(6u32, 2u32, norm * HUD_WING)
+        let (_, right, left) = live_caption_clip_rects(toast, tag)
+        for (side, ch) in [(0i32, right.h), (1i32, left.h)] {
+            let (ok, ds, dm, dw) = w4_decode_glyph_fs_lens(ch)
+            assert ok && ds == side && dm == 6i32 && std.f32.abs(dw - norm) < 0.0005
+        }
+    }
+    // Out-of-range lens modes fall back cleanly (1 for ribbon, 2 for lane).
+    for bad in [0u32, 8u32, 99u32] {
+        let (_, r1, _) = live_caption_clip_rects(toast, live_caption_lens_tag(bad, 1u32, 0.0))
+        let (_, r2, _) = live_caption_clip_rects(toast, live_caption_lens_tag(bad, 2u32, 10.0))
+        assert w4_decode_glyph_fs_lens(r1.h) == (true, 0i32, 1i32, 0.0f32)
+        assert w4_decode_glyph_fs_lens(r2.h) == (true, 0i32, 2i32, 0.0f32)
+    }
+    // End-to-end check on actual TextRun clips emitted by draw_live_words_in_lane / draw_live_word_loop.
+    let cap = LiveCaptionState.new()
+    cap.set_text_approx("alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike")
+    for _ in 0..120 { let _ = cap.step(1.0 / 60.0, 320.0) }
+    assert cap.scroll_x > 18.0
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+    draw_live_words_in_lane(mut fb, mut tb, cap, toast, 1.0, .Active, Palette.dark(), 6u32, LIVE_CAP_PAD_X, 17.0)
+    let saw_left = false
+    let saw_mid = false
+    let saw_right = false
+    for r in fb.runs {
+        let ch = std.simd.f32x4.to_array(r.clip)[3]
+        let (ok, ds, dm, dw) = w4_decode_glyph_fs_lens(ch)
+        if !ok {
+            assert ch == LIVE_CAP_CLIP_BASE_H && dm == 0i32
+            saw_mid = true
+        } else {
+            assert dm == 6i32 && std.f32.abs(dw - 0.5) < 0.0005
+            if ds == 0i32 { saw_right = true }
+            else if ds == 1i32 { saw_left = true }
+            else { assert false }
+        }
+    }
+    assert saw_left && saw_mid && saw_right
+}
+
+test "HUD pill controls and live caption skip QUAD_INSET_GLASS when shaders are not ready" {
+    let pal = Palette.dark()
+    let full = ui.Rect.new(0.0, 0.0, 520.0, 120.0)
+    let pill = ui.Rect.new(200.0, 65.0, 120.0, 30.0)
+    let c = HudPillControls {}
+    for _ in 0..60 { let _ = c.step(1.0 / 120.0, pill, false, .Hold, 260.0, 80.0) }
+    // Hover below the cancel wing midline so tilt > 0 (c.light().w would pass stock alpha discard).
+    for _ in 0..60 { let _ = c.step(1.0 / 120.0, pill, false, .Hold, c.glass.x + 12.0, 89.0) }
+    assert c.reveal.x > 0.9 && c.tilt.x > 0.1
+
+    // Linux lacks native symbols: "xmark" + "lock.fill" emit 1 QUAD_RECT (lock body) and 5 strokes.
+    let native_sym = has_native_symbols()
+    let icon_quads: u64 = if native_sym { 0 } else { 1 }
+    let want_icons: u64 = if native_sym { 2 } else { 0 }
+    let want_strokes: u64 = if native_sym { 0 } else { 5 }
+
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+    draw_hud_pill_controls(mut fb, mut tb, c, full, pal, false, false)
+    assert fb.quads.len() == icon_quads && fb.icons.len() == want_icons && fb.strokes.len() == want_strokes
+    if !native_sym { assert fb.quads[0].kind == ui.engine.QUAD_RECT }
+
+    fb.clear()
+    tb.clear()
+    draw_hud_pill_controls(mut fb, mut tb, c, full, pal, false, true)
+    assert fb.quads.len() == 1 + icon_quads && fb.quads[0].kind == QUAD_INSET_GLASS
+    assert std.simd.f16x4.to_array(fb.quads[0].shadow)[2].to_f32() == GLASS_ACTIONS.to_f32()
+    assert fb.icons.len() == want_icons && fb.strokes.len() == want_strokes
+    if !native_sym { assert fb.quads[1].kind == ui.engine.QUAD_RECT }
+
+    fb.clear()
+    tb.clear()
+    draw_hud_pill_controls(mut fb, mut tb, c, full, pal, true, true)
+    assert fb.quads.len() == icon_quads && fb.icons.len() == want_icons && fb.strokes.len() == want_strokes
+    if !native_sym { assert fb.quads[0].kind == ui.engine.QUAD_RECT }
+
+    let cap = LiveCaptionState.new()
+    cap.set_text_approx("hello world")
+    for _ in 0..60 { let _ = cap.step(1.0 / 60.0, 320.0) }
+
+    fb.clear()
+    tb.clear()
+    draw_live_caption_ribbon_lens(mut fb, mut tb, cap, 0.8, .MetalFallback, .Active, 520.0, 80.0, 15.0, true, 1.0, full, pal, 2u32, false)
+    assert fb.quads.len() == 1 && fb.quads[0].kind == ui.engine.QUAD_RECT
+    assert std.simd.f16x4.to_array(fb.quads[0].border)[0].to_f32() == 0.75
+    assert std.simd.f16x4.to_array(fb.quads[0].second_ink)[3].to_f32() > 0.0
+    assert fb.runs.len() > 0
+
+    fb.clear()
+    tb.clear()
+    draw_live_caption_ribbon_lens(mut fb, mut tb, cap, 0.8, .MetalFallback, .Active, 520.0, 80.0, 15.0, true, 1.0, full, pal, 2u32, true)
+    assert fb.quads.len() == 2
+    assert fb.quads[0].kind == ui.engine.QUAD_RECT && std.simd.f16x4.to_array(fb.quads[0].border)[0].to_f32() == 0.0
+    assert fb.quads[1].kind == QUAD_INSET_GLASS
+    assert std.simd.f16x4.to_array(fb.quads[1].shadow)[2].to_f32() == GLASS_OBSIDIAN_CLEAN.to_f32()
+    assert fb.runs.len() > 0
+}

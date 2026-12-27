@@ -1,0 +1,383 @@
+/// Zero-CUA offscreen Metal screenshot renderer and headless control-socket daemon.
+namespace hex
+
+priv fn cmd_headless_render(
+    png_path: str,
+    showcase: bool,
+    scope_options: bool,
+    companion_pane: Option<WindowTab>,
+    scope_style: ScopeStyle,
+    mode: HudMode,
+    level: f32,
+    live_text: str,
+    explicit_db: Option<str>,
+    model_path: str,
+    hotkey: HotkeyBinding,
+    demo: CompanionDemo,
+) -> u8 needs { ui.WindowHost, hex_host.AsrHost, std.sys.Stdio, std.sys.Fs, hex_host.PasteHost, hex_host.StatusHost } {
+    let mcap_demo: Option<MeetingCapsuleState> = match demo.meeting_capsule {
+        .Some(shot) => .Some(mcap_seed_demo(shot, !demo.light))
+        .None => .None
+    }
+    let (w, h): (u64, u64) = if scope_options {
+        (820, 612)
+    } else if showcase {
+        (640, 408)
+    } else if mcap_demo is .Some(ms) {
+        ((std.f32.ceil(ms.target_w + MCAP_DEMO_PAD * 2.0)).to_u64(), (std.f32.ceil(ms.target_h + MCAP_DEMO_PAD * 2.0)).to_u64())
+    } else if demo.onboarding is .Some {
+        (ONB_WINDOW_W.to_u64(), ONB_WINDOW_H.to_u64())
+    } else if companion_pane is .Some {
+        (DS_WINDOW_W.to_u64(), DS_WINDOW_H.to_u64())
+    } else if live_text.len() > 0 {
+        (380, 104)
+    } else {
+        (296, 124)
+    }
+    let theme = if (companion_pane is .Some || demo.meeting_capsule is .Some) && demo.light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
+    let sh = ui.Window.open(w.to_f32(), h.to_f32(), "Blood Hex", theme, ui.SurfaceMode.Headless {})
+    if !sh.is_open() {
+        let backend = if std.os.windows() { "D3D12" } else if std.os.linux() { "wgpu" } else { "Metal" }
+        eprintln("error: failed to open headless ${backend} surface")
+        return 1u8
+    }
+    defer { sh.close() }
+    let tb: Vec<u8> = []
+    if scope_options {
+        build_scope_options_frame(mut sh.core.fb, mut tb, w.to_f32(), h.to_f32())
+    } else if showcase {
+        build_hud_showcase_frame(mut sh.core.fb, mut tb, scope_style, w.to_f32(), h.to_f32())
+    } else if move mcap_demo is .Some(ms) {
+        sync_capsule_text_metrics(mut ms, sh.host_handle())
+        ms.snap_to_target()
+        let nw = (std.f32.ceil(ms.target_w + MCAP_DEMO_PAD * 2.0)).to_u64()
+        let nh = (std.f32.ceil(ms.target_h + MCAP_DEMO_PAD * 2.0)).to_u64()
+        if nw != w || nh != h {
+            w = nw
+            h = nh
+            sh.set_logical_size(w.to_u32(), h.to_u32())
+        }
+        if demo.pointer.pointer_inside {
+            ms.on_pointer_move(demo.pointer.hover_x, demo.pointer.hover_y, w.to_f32(), h.to_f32(), true, 1_000_000_000)
+            ms.snap_to_target()
+        }
+        build_meeting_capsule_frame(mut sh.core.fb, mut tb, ms, w.to_f32(), h.to_f32(), true)
+    } else if companion_pane is .Some(pane) {
+        let st = HistoryUiState.new()
+        if (pane is .General || pane is .AppIcon) && sh.caps.has(ui.CAP_SHADER_RELOAD) {
+            if !load_companion_shader(mut sh, host_bundle_resources_dir() ?? "") || !await_hud_shader(sh) {
+                let ext = if std.os.windows() { "hlsl" } else if std.os.linux() { "wgsl" } else { "metal" }
+                eprintln("error: could not load companion shader (keycap.${ext} / app_icon.${ext})")
+                return 1u8
+            }
+            st.companion_shader_ready = true
+        }
+        st.tab = pane
+        prepare_app_icons(mut st, mut sh)
+        st.width = w.to_f32()
+        st.height = h.to_f32()
+        st.opaque_sidebar = true
+        let m_lbl = path_basename(model_path)
+        let now_ms = host_epoch_ms()
+        if pane is .History {
+            if explicit_db is .Some(dp) {
+                try {
+                    let db = history_open(dp)?
+                    defer { bsqlite.Database.close(move db) }
+                    let rows = history_recent(mut db, 8)?
+                    let stats = history_stats(mut db)?
+                    st.set_entries(move rows, stats.0, stats.1)
+                } catch {
+                    err => eprintln("warning: could not read ${dp}: ${bsqlite.error_text(err)}")
+                }
+            }
+        }
+        let snap = SettingsSnap.of(scope_style, hotkey)
+        if demo.onboarding is .Some { st.onboarding.stage.art.load(mut sh) }
+        apply_companion_demo(mut st, mut snap, demo, m_lbl, now_ms)
+        if pane is .Meetings {
+            sync_meetings_ui_tz(mut st.meetings, if now_ms > 0 { now_ms.to_u64() } else { 0u64 })
+        }
+        let psc = seed_demo_scope(.Listening, true)
+        if pane is .AppIcon {
+            snap.live_preview = !demo.waveform
+            snap.hud_visible = !demo.hud_off
+            snap.live_words_available = !demo.no_stream
+            let pm = appearance_pill_mode(snap)
+            st.appearance.state = demo.preview_state
+            psc = seed_demo_scope(appearance_preview_hud_mode(st.appearance.state, snap.live_preview), true)
+            psc.tuning.height_pt = snap.hud_height_pt
+            psc.motion_preset = snap.motion_preset
+            if demo.edit {
+                st.page_scroll = appearance_icon_scroll_for(pm)
+                clamp_page_scroll(mut st, snap)
+            }
+            let _ = step_gallery(mut st, pm, 1.0)
+            seed_appearance_preview(mut st, sh.host_handle(), snap.live_preview, snap.live_words_max_width, pane_content_w(st.width), psc, APPEARANCE_RENDER_CLOCK_S)
+        }
+        if demo.scroll_end {
+            st.page_scroll = 10_000.0
+            clamp_page_scroll(mut st, snap)
+        }
+        sync_companion_text_metrics(mut st, sh.host_handle(), snap, m_lbl)
+        build_companion_frame(mut sh.core.fb, mut tb, st, snap, psc, m_lbl, now_ms)
+    } else {
+        let sc = DotScope.new(ScopeTuning.default())
+        let dt: f32 = 1.0 / 120.0
+        for i in 0..165u64 {
+            let sample_lvl = if mode is .Listening && level > 0.08 {
+                hex_dsp.f32_clamp(level * (0.45 + 0.85 * demo_voice_level(i.to_f32() * dt + 0.25)), 0.0, 1.0)
+            } else {
+                level
+            }
+            let _ = sc.step(dt, mode, sample_lvl)
+        }
+        build_single_pill_frame(mut sh.core.fb, mut tb, sc, scope_style, w.to_f32(), h.to_f32(), 2.0, .MattePreview, live_text)
+    }
+
+    {
+        let _ = sh.flush_offscreen(tb.view_of(), ui.engine.FrameKind.Paint, false)
+    }
+    if sh.screenshot(png_path) {
+        println("rendered: ${png_path} (${w}x${h}@2x)")
+        0u8
+    } else {
+        eprintln("error: screenshot failed for ${png_path}")
+        1u8
+    }
+}
+
+priv fn cmd_headless_daemon(
+    sock_path: str,
+    model_path: str,
+    db_path: str,
+    preload_model: bool,
+    cli_use_gpu: bool,
+) -> u8 needs { ui.WindowHost, hex_host.AsrHost, hex_host.PasteHost, hex_net.Ctl, std.sys.Fs, std.sys.Stdio } {
+    let db = try {
+        history_open(db_path)?
+    } catch {
+        err => {
+            eprintln("error: failed to open history database ${db_path}: ${bsqlite.error_text(err)}")
+            return 1u8
+        }
+    }
+    defer { bsqlite.Database.close(move db) }
+
+    let ctl = host_ctl_open(sock_path)
+    if ctl == 0 {
+        eprintln("error: failed to open control socket ${sock_path}")
+        return 1u8
+    }
+    defer { host_ctl_close(ctl) }
+
+    let sh = ui.Window.open(296.0, 124.0, "Blood Hex Daemon", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+    if !sh.is_open() {
+        let backend = if std.os.windows() { "D3D12" } else if std.os.linux() { "wgpu" } else { "Metal" }
+        eprintln("error: failed to open headless ${backend} surface")
+        return 1u8
+    }
+    defer { sh.close() }
+
+    let saved_gpu = match load_text_setting(mut db, "compute_device") {
+        .Some(v) => (ComputeDevice.from_slug(v) ?? ComputeDevice.Auto).use_gpu()
+        .None => true
+    }
+    let use_gpu = cli_use_gpu && saved_gpu
+    let asr: u64 = if preload_model {
+        // Use the async loader so Vulkan models run the worker-thread prewarm before serving.
+        let ah = host_asr_load_async(model_path, use_gpu, 0)
+        if ah == 0 {
+            eprintln("warning: preload failed: ${host_asr_last_error()}")
+            0
+        } else {
+            let preload_t0 = host_now_ns()
+            let preload_limit_ns: u64 = 180_000_000_000
+            while host_asr_ready_state(ah) is .Loading && host_now_ns() - preload_t0 < preload_limit_ns {
+                host_sleep_ms(4)
+            }
+            match host_asr_ready_state(ah) {
+                .Ready => ah
+                .Loading => {
+                    eprintln("warning: preload timed out after 180s")
+                    host_asr_free(ah)
+                    0
+                }
+                .Failed => {
+                    eprintln("warning: preload failed: ${host_asr_last_error()}")
+                    host_asr_free(ah)
+                    0
+                }
+            }
+        }
+    } else {
+        0
+    }
+    defer { host_asr_free(asr) }
+
+    let rules = history_load_replacements(mut db)
+    let cont = ContinuationState.new()
+    let sc = DotScope.new(ScopeTuning.default())
+    let cur_style = load_scope_style(mut db, .None)
+    let cur_mode = HudMode.Listening
+    let cur_level: f32 = 0.42
+    let tb: Vec<u8> = []
+    let model_label = path_basename(model_path)
+
+    println("daemon ready: ${sock_path}")
+    let running = true
+    while running {
+        match host_ctl_poll(ctl) {
+            .None => host_sleep_ms(4)
+            .Some(raw_req) => {
+                let (framed, unwrapped_req) = ctl_unwrap_framed(raw_req)
+                let cmd = parse_ctl_command(unwrapped_req)
+                let resp = match cmd {
+                    CtlCommand.Quit => {
+                        running = false
+                        "ok quit\n"
+                    }
+                    CtlCommand.State => {
+                        let loaded = if asr != 0 { "true" } else { "false" }
+                        let disp_str = match sh.display_at_pointer() {
+                            .Some(dm) => {
+                                let f = std.simd.f32x4.to_array(dm.frame)
+                                let hd = ui_display_to_hex(dm, f[1] + f[3])
+                                let has_n = if hd.has_notch() { "true" } else { "false" }
+                                let orig = place_hud(hd, HudAnchor.BottomCenter, sc.width_pt, sc.tuning.height_pt, 18.0)
+                                "display=${hd.frame_w}x${hd.frame_h} notch=${has_n} origin=${orig.x},${orig.y}"
+                            }
+                            .None => "display=headless"
+                        }
+                        "mode=${hud_mode_name(cur_mode)} scope=${cur_style.slug()} level=${cur_level} width=${sc.width_pt} model_loaded=${loaded} ${disp_str}\n"
+                    }
+                    CtlCommand.SetMode { mode } => {
+                        cur_mode = mode
+                        for _i in 0..48 { let _ = sc.step(1.0 / 120.0, cur_mode, cur_level) }
+                        "ok mode=${hud_mode_name(cur_mode)}\n"
+                    }
+                    CtlCommand.SetLevel { level } => {
+                        cur_level = level
+                        for _i in 0..24 { let _ = sc.step(1.0 / 120.0, cur_mode, cur_level) }
+                        "ok level=${cur_level}\n"
+                    }
+                    CtlCommand.SetScope { style } => {
+                        cur_style = style
+                        "ok scope=${cur_style.slug()}\n"
+                    }
+                    CtlCommand.SetGlass { name, .. } => "ok glass=${name}\n"
+                    CtlCommand.SetMotion { preset } => {
+                        sc.motion_preset = preset
+                        "ok motion=${preset.slug()}\n"
+                    }
+                    CtlCommand.SetHeight { height_pt } => {
+                        sc.tuning.height_pt = clamp_pill_height(height_pt)
+                        "ok height=${sc.tuning.height_pt.to_u64()}\n"
+                    }
+                    CtlCommand.OpenSettings | CtlCommand.OpenAppearance | CtlCommand.PreviewHud => "err live mode only\n"
+                    CtlCommand.Screenshot { path } => {
+                        for _i in 0..12 { let _ = sc.step(1.0 / 120.0, cur_mode, cur_level) }
+                        build_single_pill_frame(mut sh.core.fb, mut tb, sc, cur_style, 296.0, 124.0, 2.0, .MattePreview, "")
+                        {
+                            let _ = sh.flush_offscreen(tb.view_of(), ui.engine.FrameKind.Paint, false)
+                        }
+                        if sh.screenshot(path) { "ok ${path}\n" } else { "err screenshot failed\n" }
+                    }
+                    CtlCommand.Transcribe { path } => {
+                        if asr == 0 { asr = host_asr_load(model_path, use_gpu, 0) }
+                        if asr == 0 {
+                            "err model load: ${host_asr_last_error()}\n"
+                        } else {
+                            match read_wav_16k(path) {
+                                .Err(e) => "err ${e}\n"
+                                .Ok(tuple) => {
+                                    let t0 = host_now_ns()
+                                    let res = host_asr_offline(asr, tuple.0.view_of())
+                                    let ms = (host_now_ns() - t0) / 1_000_000
+                                    match res {
+                                        .Err(e) => "err ${e}\n"
+                                        .Ok(txt) => {
+                                            let final_txt = process_transcript(txt, rules.view_of(), cont, 0, "daemon")
+                                            let dur = (tuple.0.len() * 1000) / 16_000
+                                            let _ = try {
+                                                let _ = history_record(mut db, HistoryInsert { created_ms: host_epoch_ms(), raw_text: txt.clone(), final_text: final_txt.clone(), app_bundle: "daemon", model_name: model_label.clone(), duration_ms: dur.to_i64(), asr_ms: ms.to_i64() })?
+                                                true
+                                            } catch {
+                                                err => {
+                                                    eprintln("warning: failed to record transcript: ${bsqlite.error_text(err)}")
+                                                    false
+                                                }
+                                            }
+                                            "ok ${ms}ms ${final_txt}\n"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    CtlCommand.History { query } => format_history_ctl(mut db, query)
+                    CtlCommand.Delete { id } => delete_history_ctl(mut db, id, recordings_dir_for_db(db_path))
+                    CtlCommand.ReloadShaders { path } => {
+                        let resources = host_bundle_resources_dir() ?? ""
+                        let ok = reload_hud_shader(mut sh, path, resources)
+                            || (resources.len() > 0 && reload_hud_shader(mut sh, path, ""))
+                        if ok { "ok queued\n" } else { "err shader reload\n" }
+                    }
+                    CtlCommand.ListModels => "none\n"
+                    CtlCommand.SelectModel => "err headless mode\n"
+                    CtlCommand.ImportHex => "err headless mode\n"
+                    CtlCommand.SetSnippets => "err headless mode\n"
+                    CtlCommand.Stats => {
+                        try {
+                            let twpm = load_typing_wpm(mut db)
+                            let a = history_analytics(mut db, twpm)?
+                            "dictations=${a.total_dictations} words=${a.total_words} wpm=${a.speaking_wpm} saved_sec=${a.time_saved_sec} audio_kb=${a.total_audio_bytes / 1024}\n"
+                        } catch { err => "err sqlite: ${bsqlite.error_text(err)}\n" }
+                    }
+                    CtlCommand.PlayAudio | CtlCommand.StopAudio => "err headless mode\n"
+                    CtlCommand.DiffEntry | CtlCommand.UndoEntry | CtlCommand.RetranscribeEntry => "err headless mode\n"
+                    CtlCommand.StateJson | CtlCommand.SettingsJson | CtlCommand.GetSetting | CtlCommand.SetSetting => "err headless mode\n"
+                    CtlCommand.ShaderStatus => host_shader_status_line(sh)
+                    CtlCommand.Take48k => "err take-48k requires live mode\n"
+                    CtlCommand.OpenMeetings | CtlCommand.MeetingStart | CtlCommand.MeetingStop => "err live mode only\n"
+                    CtlCommand.MeetingStatus { json } => if json { "${format_meeting_status_json(.Idle, host_epoch_ms().to_u64())}\n" } else { "state=idle id=none enabled=false\n" }
+                    CtlCommand.MeetingList { json } => {
+                        let list = meeting_list_all(default_meetings_root_for_db(db_path), .None)
+                        let now_u = host_epoch_ms().to_u64()
+                        if json {
+                            "${format_meetings_list_json(list.view_of(), 50, now_u)}\n"
+                        } else {
+                            populate_meeting_tz_offsets(mut list)
+                            format_meetings_list_human_offset(list.view_of(), 50, now_u, host_local_tz_offset_secs(now_u))
+                        }
+                    }
+                    CtlCommand.MeetingShow { target, json } => {
+                        let list = meeting_list_headers(default_meetings_root_for_db(db_path), .None)
+                        match meeting_resolve_index(list.view_of(), target) {
+                            .Ok(idx) => {
+                                meeting_ensure_lines(mut list[idx])
+                                if json {
+                                    "${format_meeting_show_json(list[idx], list[idx].lines.view_of())}\n"
+                                } else {
+                                    render_meeting_document_offset(list[idx].manifest, list[idx].lines.view_of(), meeting_tz_offset_secs(list[idx].manifest))
+                                }
+                            }
+                            .Err(e) => "err ${e}\n"
+                        }
+                    }
+                    CtlCommand.MeetingSearch { query, json } => {
+                        let list = meeting_list_all(default_meetings_root_for_db(db_path), .None)
+                        let hits = meeting_search_library(list.view_of(), query, .None, true, 20)
+                        if json { "${format_meeting_search_json(hits.view_of())}\n" } else { format_meeting_search_human(hits.view_of()) }
+                    }
+                    CtlCommand.ToggleDictate | CtlCommand.CancelDictate | CtlCommand.CaptureTrigger => "err toggle/cancel/capture require live app\n"
+                    CtlCommand.StartDictate | CtlCommand.StopDictate | CtlCommand.OpenWindow | CtlCommand.OpenOnboarding | CtlCommand.ClearHistory => "err live mode only\n"
+                    CtlCommand.Invalid { message } => message
+                }
+                let is_err = ctl_reply_looks_err(resp)
+                host_ctl_reply(ctl, ctl_frame_reply(framed, is_err, resp))
+            }
+        }
+    }
+    0u8
+}

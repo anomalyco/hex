@@ -1,0 +1,234 @@
+/// Opt-in voice control. A complete phrase and an explicit mode are both
+/// required: no action from the "up" prefix of "up to you".
+namespace hex
+
+@derive(Copy)
+priv enum ListenSource {
+    Fixed(ListenMode)
+    Focus
+}
+
+@derive(Copy, Eq, Show)
+pub enum ListenMode {
+    Standby
+    Board
+    Dictation
+    OpenCode
+    Captions
+}
+
+priv fn listen_mode(s: str) -> Option<ListenMode> {
+    match s {
+        "standby" => .Some(.Standby)
+        "board" => .Some(.Board)
+        "dictation" => .Some(.Dictation)
+        "opencode" => .Some(.OpenCode)
+        _ => .None
+    }
+}
+
+pub fn ListenMode.name(mode: ListenMode) -> str {
+    match mode {
+        .Standby => "standby"
+        .Board => "board"
+        .Dictation => "dictation"
+        .OpenCode => "opencode"
+        .Captions => "captions"
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum ListenIntent {
+    Ignore
+    Mode(ListenMode)
+    Motion(u64)
+    Up
+    Down
+    Left
+    Right
+    Next
+    Previous
+    ScrollUp
+    ScrollDown
+    Dictate
+    Submit
+    Ask
+}
+
+pub fn ListenIntent.name(action: ListenIntent) -> str {
+    match action {
+        .Ignore => "ignore"
+        .Mode(_) => "mode"
+        .Motion(_) => "sequence"
+        .Up => "up"
+        .Down => "down"
+        .Left => "left"
+        .Right => "right"
+        .Next => "next"
+        .Previous => "previous"
+        .ScrollUp => "scroll_up"
+        .ScrollDown => "scroll_down"
+        .Dictate => "dictate"
+        .Submit => "submit"
+        .Ask => "ask"
+    }
+}
+
+priv fn phrase_key(text: str) -> str {
+    let t = text.trim()
+    let n = t.len()
+    while n > 0 {
+        let ch = t.byte(n - 1)
+        if ch != '.' && ch != '?' && ch != '!' && ch != ',' { break }
+        n -= 1
+    }
+    std.text.lower(t[0..n])
+}
+
+priv fn listen_intent(mode: ListenMode, text: str) -> ListenIntent {
+    // Captions are plain text from the standalone route: no spoken phrase
+    // on this surface can select a mode, submit, or trigger a gesture.
+    if mode == .Captions { return .Ignore }
+    let key = phrase_key(text)
+    if key.len() == 0 { return .Ignore }
+    if key == "stop listening" || key == "hex stop" { return .Mode(.Standby) }
+    if key == "hex game mode" { return .Mode(.Board) }
+    if key == "hex dictation mode" { return .Mode(.Dictation) }
+    if key == "hex open code mode" || key == "hex opencode mode" { return .Mode(.OpenCode) }
+    if mode == .Dictation {
+        return match key {
+            "all right, submit" | "all right submit" | "alright, submit" | "alright submit" => .Submit
+            "back to open code" | "back to opencode" => .Mode(.OpenCode)
+            _ => .Dictate
+        }
+    }
+    match key {
+        "game mode" => return .Mode(.Board)
+        "dictation mode" => return .Mode(.Dictation)
+        "open code mode" | "opencode mode" => return .Mode(.OpenCode)
+        _ => ()
+    }
+    if mode == .Standby { return .Ignore }
+    if key.starts_with("ask hex ") || key.starts_with("ask the agent ") ||
+       key.starts_with("make me a shortcut ") || key == "check on it later" {
+        return .Ask
+    }
+    if mode == .OpenCode && key == "scroll up" { return .ScrollUp }
+    if mode == .OpenCode && key == "scroll down" { return .ScrollDown }
+    if key == "lefts" || key == "rights" { return .Ignore }
+    surface_command(mode, key)
+}
+
+/// The surface owns its vocabulary. Homophones have a navigation meaning
+/// only when the entire utterance is a valid board command.
+priv fn surface_command(mode: ListenMode, key: str) -> ListenIntent {
+    if mode != .Board && mode != .OpenCode { return .Ignore }
+    match key {
+        "game mode" | "back to the board" | "back to the game" | "show the game" => return .Mode(.Board)
+        "open code mode" | "opencode mode" | "show sessions" | "open sessions" |
+        "back to open code" | "back to opencode" | "show me the session list" |
+        "show me my sessions" | "show the session list" => return .Mode(.OpenCode)
+        _ => ()
+    }
+    if mode == .Board {
+        return match key {
+            "up" => .Up
+            "down" => .Down
+            "left" | "lefts" => .Left
+            "right" | "write" | "wright" | "rite" | "rights" => .Right
+            _ => .Ignore
+        }
+    }
+    match key {
+        "next" | "next session" => .Next
+        "previous" | "previous session" => .Previous
+        "start a draft" | "start typing" | "open the composer" => .Mode(.Dictation)
+        _ => .Ignore
+    }
+}
+
+/// A surface byte precedes each 10 ms PCM packet in focus mode. It is
+/// authoritative, unlike a model prediction. Snapshot it at onset. 'v' is the
+/// standalone plain-text caption route and carries no lexicon authority.
+priv fn listen_surface(tag: u8) -> Option<ListenMode> {
+    match tag {
+        'b' => .Some(.Board)
+        's' => .Some(.OpenCode)
+        'd' => .Some(.Dictation)
+        '-' => .Some(.Standby)
+        'v' => .Some(.Captions)
+        _ => .None
+    }
+}
+
+/// Segment on the sample clock. Reuse the app's level classifier and keep the
+/// consonants before a wake-up. Digital zero is silence on a PCM pipe; in the
+/// live HAL path it can also mean a device stopped delivering data.
+priv const LISTEN_FRAME: u64 = 160
+priv const LISTEN_MAX: u64 = 16_000 * 12
+priv const LISTEN_PRE: u64 = 3_840
+
+@derive(Copy, Eq, Show)
+priv enum ListenEdge {
+    None
+    Start
+    Decode
+    Discard
+}
+
+pub struct ListenGate {
+    priv level: LiveVoiceGate = LiveVoiceGate {}
+    priv head: hex_dsp.AudioRing
+    priv take: Vec<f32>
+    priv active: bool = false
+    priv overflow: bool = false
+    priv voiced: u64 = 0
+    priv quiet: u64 = 0
+    priv release: u64 = 2_880
+}
+
+pub fn ListenGate.new() -> ListenGate {
+    ListenGate { head: hex_dsp.AudioRing.new(4_096), take: Vec.with_capacity(offline_padded_len(LISTEN_MAX)) }
+}
+
+pub fn ListenGate.push(mut g: ListenGate, samples: [f32], mode: ListenMode) -> ListenEdge {
+    let rms = hex_dsp.measure_chunk(samples).rms
+    let level = g.level.classify(rms, samples.len(), g.active)
+    let first = !g.active
+    if first && !level.speech {
+        g.head.push_overwrite(samples)
+        return .None
+    }
+    if first {
+        g.active = true
+        g.overflow = false
+        g.voiced = 0
+        g.quiet = 0
+        g.take.clear()
+        provide { Arena } {
+            let prefix: [f32] = std.slice.new<f32>(LISTEN_PRE, 0.0)
+            let n = g.head.snapshot_tail(LISTEN_PRE, mut prefix)
+            for _ in n..LISTEN_PRE { g.take.push(0.0) }
+            for i in 0..n { g.take.push(prefix[i]) }
+        }
+        g.head.clear()
+    }
+    if g.take.len() + samples.len() > LISTEN_MAX {
+        // Never turn the beginning or the tail of an overlong sentence into a command.
+        g.overflow = true
+    } else if !g.overflow {
+        for v in samples { g.take.push(v) }
+    }
+    if level.speech { g.voiced += samples.len() }
+    if level.quiet || rms < 0.000001 { g.quiet += samples.len() } else { g.quiet = 0 }
+    // Captions reuse the .OpenCode 180 ms VAD clock; command routes keep
+    // their existing release tails.
+    let tail: u64 = if mode == .Board || mode == .OpenCode || mode == .Captions { 2_880 } else { 6_400 }
+    if g.quiet == 0 { g.release = tail }
+    if g.quiet >= g.release {
+        g.active = false
+        if g.overflow || g.voiced < 640 { return .Discard }
+        return .Decode
+    }
+    if first { .Start } else { .None }
+}

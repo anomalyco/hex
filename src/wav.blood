@@ -1,0 +1,412 @@
+/// Pure-Blood, zero-dependency RIFF/WAVE reader (PCM 8/16/24/32-bit + IEEE float 32-bit +
+/// `WAVE_FORMAT_EXTENSIBLE` GUID validation) with automatic mono downmix and anti-aliased
+/// 16 kHz conversion via `hex_dsp`.
+namespace hex
+
+priv const WAV_FMT_PCM: u16 = 1
+priv const WAV_FMT_IEEE_FLOAT: u16 = 3
+priv const WAV_FMT_EXTENSIBLE: u16 = 0xfffe
+/// Maximum mono PCM16 samples representable in a standard 32-bit RIFF WAV header.
+priv const WAV_MAX_PCM16_SAMPLES: u64 = (0xffff_ffff - 36) / 2
+
+/// Decoded mono `f32` audio clip normalized to `[-1.0, 1.0]`.
+priv struct WavClip {
+    sample_rate: u32
+    source_channels: u16
+    bits_per_sample: u16
+    samples: Vec<f32>
+}
+
+@derive(Copy, Eq, Show)
+priv enum WavError {
+    TooShort
+    BadMagic
+    MissingFmt
+    MissingData
+    UnsupportedFormat
+    InvalidHeader
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rd_u16(b: [u8], off: u64) -> u16 {
+    b[off].to_u16() | (b[off + 1].to_u16() << 8)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rd_u32(b: [u8], off: u64) -> u32 {
+    b[off].to_u32()
+        | (b[off + 1].to_u32() << 8)
+        | (b[off + 2].to_u32() << 16)
+        | (b[off + 3].to_u32() << 24)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn tag_eq(b: [u8], off: u64, c0: u8, c1: u8, c2: u8, c3: u8) -> bool {
+    b[off] == c0 && b[off + 1] == c1 && b[off + 2] == c2 && b[off + 3] == c3
+}
+
+/// Validates the 14-byte tail of Microsoft `KSDATAFORMAT_SUBTYPE_PCM` / `IEEE_FLOAT` GUID:
+/// `00 00 00 00 10 00 80 00 00 AA 00 38 9B 71` (at bytes `body + 26 .. body + 40`).
+@budget(max_heap_allocs: 0)
+priv fn has_ks_subtype_tail(b: [u8], off: u64) -> bool {
+    b[off] == 0x00u8 && b[off + 1] == 0x00u8
+        && b[off + 2] == 0x00u8 && b[off + 3] == 0x00u8
+        && b[off + 4] == 0x10u8 && b[off + 5] == 0x00u8
+        && b[off + 6] == 0x80u8 && b[off + 7] == 0x00u8
+        && b[off + 8] == 0x00u8 && b[off + 9] == 0xaau8
+        && b[off + 10] == 0x00u8 && b[off + 11] == 0x38u8
+        && b[off + 12] == 0x9bu8 && b[off + 13] == 0x71u8
+}
+
+@budget(max_heap_allocs: 0)
+priv fn pcm16_sample(lo: u8, hi: u8) -> f32 {
+    let u = lo.to_i32() | (hi.to_i32() << 8)
+    let s = if u >= 32_768 { u - 65_536 } else { u }
+    s.to_f32() / 32_768.0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn decode_sample(b: [u8], off: u64, fmt_tag: u16, bits: u16) -> f32 {
+    if fmt_tag == WAV_FMT_IEEE_FLOAT && bits == 32 {
+        return hex_dsp.f32_sanitize(std.f32.from_bits(rd_u32(b, off)))
+    }
+    if bits == 16 {
+        return pcm16_sample(b[off], b[off + 1])
+    }
+    if bits == 24 {
+        let u = b[off].to_i32() | (b[off + 1].to_i32() << 8) | (b[off + 2].to_i32() << 16)
+        let s = if u >= 8_388_608 { u - 16_777_216 } else { u }
+        return s.to_f32() / 8_388_608.0
+    }
+    if bits == 32 {
+        let u = rd_u32(b, off).to_i64()
+        let s = if u >= 2_147_483_648 { u - 4_294_967_296 } else { u }
+        return (s.to_f64() / 2_147_483_648.0).to_f32()
+    }
+    // 8-bit unsigned PCM centered at 128.
+    (b[off].to_i32() - 128).to_f32() / 128.0
+}
+
+/// Parsed RIFF/WAVE metadata for bounded, windowed `read_at` streaming.
+@derive(Copy, Eq, Show)
+priv struct WavHeader {
+    fmt_tag: u16
+    channels: u16
+    sample_rate: u32
+    bits_per_sample: u16
+    data_off: u64
+    data_len: u64
+    frame_bytes: u64
+    frames: u64
+}
+
+@budget(max_heap_allocs: 0)
+priv fn wav_parse_fmt_body(bytes: [u8], body: u64, avail: u64) -> Result<(u16, u16, u32, u16), WavError> {
+    if avail < 16 { return .Err(.InvalidHeader) }
+    let raw_tag = rd_u16(bytes, body)
+    let channels = rd_u16(bytes, body + 2)
+    let sample_rate = rd_u32(bytes, body + 4)
+    let bits = rd_u16(bytes, body + 14)
+    let fmt_tag = if raw_tag == WAV_FMT_EXTENSIBLE {
+        if avail < 40 { return .Err(.InvalidHeader) }
+        if !has_ks_subtype_tail(bytes, body + 26) { return .Err(.UnsupportedFormat) }
+        rd_u16(bytes, body + 24)
+    } else {
+        raw_tag
+    }
+    .Ok((fmt_tag, channels, sample_rate, bits))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn wav_build_header(
+    have_fmt: bool,
+    have_data: bool,
+    fmt_tag: u16,
+    channels: u16,
+    sample_rate: u32,
+    bits: u16,
+    data_off: u64,
+    data_len: u64,
+) -> Result<WavHeader, WavError> {
+    if !have_fmt { return .Err(.MissingFmt) }
+    if !have_data { return .Err(.MissingData) }
+    if channels == 0 || sample_rate == 0 { return .Err(.InvalidHeader) }
+    let ok_pcm = fmt_tag == WAV_FMT_PCM && (bits == 8 || bits == 16 || bits == 24 || bits == 32)
+    let ok_flt = fmt_tag == WAV_FMT_IEEE_FLOAT && bits == 32
+    if !ok_pcm && !ok_flt { return .Err(.UnsupportedFormat) }
+    let frame_bytes = (bits / 8).to_u64() * channels.to_u64()
+    if frame_bytes == 0 { return .Err(.InvalidHeader) }
+    .Ok(WavHeader {
+        fmt_tag,
+        channels,
+        sample_rate,
+        bits_per_sample: bits,
+        data_off,
+        data_len,
+        frame_bytes,
+        frames: data_len / frame_bytes,
+    })
+}
+
+priv fn wav_decode_mono_frames(bytes: [u8], base_off: u64, frames: u64, hdr: WavHeader) -> Vec<f32> {
+    let bps = (hdr.bits_per_sample / 8).to_u64()
+    let ch = hdr.channels.to_u64()
+    let samples: Vec<f32> = Vec.with_capacity(frames)
+    let inv_ch = 1.0 / ch.to_f32()
+    for f in 0..frames {
+        let base = base_off + f * hdr.frame_bytes
+        if ch == 1 {
+            samples.push(decode_sample(bytes, base, hdr.fmt_tag, hdr.bits_per_sample))
+        } else {
+            let sum: f32 = 0.0
+            for c in 0..ch {
+                sum = sum + decode_sample(bytes, base + c * bps, hdr.fmt_tag, hdr.bits_per_sample)
+            }
+            samples.push(sum * inv_ch)
+        }
+    }
+    samples
+}
+
+priv fn wav_read_exact_at(fd: std.os.Fd, off: u64, want: u64) -> Result<Vec<u8>, str> needs { std.sys.Fs } {
+    let buf = std.bytes.Bytes.with_capacity(want)
+    let got: u64 = 0
+    while got < want {
+        let step = std.num.min<u64>(want - got, 262_144)
+        let n = try {
+            std.sys.Fs.read_at(fd, off + got, step, mut buf)?
+        } catch {
+            std.sys.IoError { .. } => return .Err("failed to read WAV data")
+        }
+        if n == 0 { break }
+        got += n
+    }
+    .Ok(std.bytes.Bytes.into_vec(move buf))
+}
+
+/// Reads and validates only the RIFF/WAVE chunk headers without loading `data` into RAM.
+priv fn wav_open_header(path: str) -> Result<WavHeader, str> needs { std.sys.Fs } {
+    let fd: std.os.Fd = try {
+        std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+    } catch {
+        std.sys.IoError { .. } => return .Err("failed to read WAV file: ${path}")
+    }
+    defer std.sys.close_quiet(move fd)
+    let file_len = try {
+        std.sys.Fs.size(fd)?
+    } catch {
+        std.sys.IoError { .. } => return .Err("failed to read WAV file: ${path}")
+    }
+    if file_len < 12 { return .Err("invalid or unsupported WAV format: ${path}") }
+    let head = wav_read_exact_at(fd, 0, 12)?
+    if head.len() < 12 || !tag_eq(head.view_of(), 0, 'R', 'I', 'F', 'F') || !tag_eq(head.view_of(), 8, 'W', 'A', 'V', 'E') {
+        return .Err("invalid or unsupported WAV format: ${path}")
+    }
+
+    let have_fmt = false
+    let fmt_tag: u16 = 0
+    let channels: u16 = 0
+    let sample_rate: u32 = 0
+    let bits: u16 = 0
+    let have_data = false
+    let data_off: u64 = 0
+    let data_len: u64 = 0
+
+    let pos: u64 = 12
+    let steps: u64 = 0
+    while pos + 8 <= file_len && steps < 1_024 {
+        steps += 1
+        let ch_hdr = wav_read_exact_at(fd, pos, 8)?
+        if ch_hdr.len() < 8 { break }
+        let hv = ch_hdr.view_of()
+        let sz = rd_u32(hv, 4).to_u64()
+        let body = pos + 8
+        let avail = if sz <= file_len - body { sz } else { file_len - body }
+        if tag_eq(hv, 0, 'f', 'm', 't', ' ') {
+            let take = std.num.min<u64>(avail, 40)
+            let fb = wav_read_exact_at(fd, body, take)?
+            let .Ok((ft, ch, sr, bp)) = wav_parse_fmt_body(fb.view_of(), 0, fb.len()) else {
+                return .Err("invalid or unsupported WAV format: ${path}")
+            }
+            fmt_tag = ft
+            channels = ch
+            sample_rate = sr
+            bits = bp
+            have_fmt = true
+        } else if tag_eq(hv, 0, 'd', 'a', 't', 'a') {
+            data_off = body
+            data_len = avail
+            have_data = true
+            if have_fmt { break }
+        }
+        let step = sz + (sz & 1)
+        if step > file_len - body { break }
+        pos = body + step
+    }
+
+    match wav_build_header(have_fmt, have_data, fmt_tag, channels, sample_rate, bits, data_off, data_len) {
+        .Ok(hdr) => .Ok(hdr)
+        .Err(_) => .Err("invalid or unsupported WAV format: ${path}")
+    }
+}
+
+/// Reads and mono-downmixes up to `max_frames` starting at `start_frame` without buffering the whole file.
+priv fn wav_read_mono_frames(path: str, hdr: WavHeader, start_frame: u64, max_frames: u64) -> Result<Vec<f32>, str>
+    needs { std.sys.Fs }
+{
+    if start_frame >= hdr.frames || max_frames == 0 { return .Ok([]) }
+    let count = std.num.min<u64>(max_frames, hdr.frames - start_frame)
+    let byte_off = hdr.data_off + start_frame * hdr.frame_bytes
+    let byte_len = count * hdr.frame_bytes
+    let fd: std.os.Fd = try {
+        std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+    } catch {
+        std.sys.IoError { .. } => return .Err("failed to read WAV file: ${path}")
+    }
+    defer std.sys.close_quiet(move fd)
+    let raw = wav_read_exact_at(fd, byte_off, byte_len)?
+    let actual = raw.len() / hdr.frame_bytes
+    .Ok(wav_decode_mono_frames(raw.view_of(), 0, actual, hdr))
+}
+
+/// Parses raw WAV bytes into a mono `f32` `WavClip`.
+priv fn wav_parse(bytes: [u8]) -> Result<WavClip, WavError> {
+    if bytes.len() < 12 { return .Err(.TooShort) }
+    if !tag_eq(bytes, 0, 'R', 'I', 'F', 'F') || !tag_eq(bytes, 8, 'W', 'A', 'V', 'E') {
+        return .Err(.BadMagic)
+    }
+
+    let have_fmt = false
+    let fmt_tag: u16 = 0
+    let channels: u16 = 0
+    let sample_rate: u32 = 0
+    let bits: u16 = 0
+    let have_data = false
+    let data_off: u64 = 0
+    let data_len: u64 = 0
+
+    let pos: u64 = 12
+    while pos + 8 <= bytes.len() {
+        let sz = rd_u32(bytes, pos + 4).to_u64()
+        let body = pos + 8
+        let avail = if body + sz <= bytes.len() { sz } else { bytes.len() - body }
+        if tag_eq(bytes, pos, 'f', 'm', 't', ' ') {
+            let (ft, ch, sr, bp) = wav_parse_fmt_body(bytes, body, avail)?
+            fmt_tag = ft
+            channels = ch
+            sample_rate = sr
+            bits = bp
+            have_fmt = true
+        } else if tag_eq(bytes, pos, 'd', 'a', 't', 'a') {
+            data_off = body
+            data_len = avail
+            have_data = true
+            if have_fmt { break }
+        }
+        let step = sz + (sz & 1)
+        if body + step <= pos { break }
+        pos = body + step
+    }
+
+    let hdr = wav_build_header(have_fmt, have_data, fmt_tag, channels, sample_rate, bits, data_off, data_len)?
+    let samples = wav_decode_mono_frames(bytes, hdr.data_off, hdr.frames, hdr)
+    .Ok(WavClip {
+        sample_rate: hdr.sample_rate,
+        source_channels: hdr.channels,
+        bits_per_sample: hdr.bits_per_sample,
+        samples,
+    })
+}
+
+/// Resamples a decoded `WavClip` to 16 kHz mono:
+/// - `16 kHz`: zero-copy `move` of `clip.samples`.
+/// - `48 kHz`: exact 3:1 anti-aliased FIR via `Decimator48To16`.
+/// - Other rates: Butterworth low-pass anti-aliasing (when downsampling) + `LinearResampler`.
+priv fn wav_to_16k(move clip: WavClip) -> Vec<f32> {
+    if clip.sample_rate == 16_000 {
+        return clip.samples
+    }
+    let n = clip.samples.len()
+    if n == 0 { return [] }
+    if clip.sample_rate == 48_000 {
+        let cap = n / 3 + 4
+        let out: Vec<f32> = Vec.with_capacity(cap)
+        let dec = hex_dsp.Decimator48To16.new()
+        provide { Arena } {
+            let dst: [f32] = std.slice.new<f32>(cap, 0.0)
+            let (_, produced) = dec.process(clip.samples.view_of(), mut dst)
+            for i in 0..produced { out.push(dst[i]) }
+        }
+        return out
+    }
+    let est = (n.to_f64() * 16_000.0 / clip.sample_rate.to_f64()).to_u64() + 32
+    let out: Vec<f32> = Vec.with_capacity(est)
+    let lpf = hex_dsp.BiquadLowpass.for_resample(clip.sample_rate, 16_000)
+    let rs = hex_dsp.LinearResampler.new(clip.sample_rate, 16_000)
+    provide { Arena } {
+        let filtered: [f32] = std.slice.new<f32>(n, 0.0)
+        for i in 0..n { filtered[i] = clip.samples[i] }
+        lpf.process_in_place(mut filtered)
+        let dst: [f32] = std.slice.new<f32>(est, 0.0)
+        let off: u64 = 0
+        while off < n {
+            let (consumed, produced) = rs.process(filtered[off..n], mut dst)
+            for i in 0..produced { out.push(dst[i]) }
+            if consumed == 0 { break }
+            off += consumed
+        }
+    }
+    out
+}
+
+/// Encodes mono `f32` samples as a standard 16-bit PCM WAV byte vector (clamped to RIFF u32 max).
+priv fn wav_encode_pcm16(samples: [f32], sample_rate: u32) -> Vec<u8> {
+    let count = if samples.len() > WAV_MAX_PCM16_SAMPLES { WAV_MAX_PCM16_SAMPLES } else { samples.len() }
+    let data_bytes = (count * 2).to_u32()
+    let riff_size = 36u32 + data_bytes
+    let out: Vec<u8> = Vec.with_capacity(44 + count * 2)
+    out.push('R')
+    out.push('I')
+    out.push('F')
+    out.push('F')
+    wr_u32(mut out, riff_size)
+    out.push('W')
+    out.push('A')
+    out.push('V')
+    out.push('E')
+    out.push('f')
+    out.push('m')
+    out.push('t')
+    out.push(' ')
+    wr_u32(mut out, 16)
+    wr_u16(mut out, 1)
+    wr_u16(mut out, 1)
+    wr_u32(mut out, sample_rate)
+    wr_u32(mut out, sample_rate * 2)
+    wr_u16(mut out, 2)
+    wr_u16(mut out, 16)
+    out.push('d')
+    out.push('a')
+    out.push('t')
+    out.push('a')
+    wr_u32(mut out, data_bytes)
+    for i in 0..count {
+        let c = hex_dsp.f32_clamp(hex_dsp.f32_sanitize(samples[i]), -1.0, 1.0)
+        let scaled = std.f32.round(c * 32_767.0).to_i32()
+        let u = if scaled < 0 { (scaled + 65_536).to_u16() } else { scaled.to_u16() }
+        wr_u16(mut out, u)
+    }
+    out
+}
+
+priv fn wr_u16(mut b: Vec<u8>, v: u16) {
+    b.push((v & 0xff).to_u8())
+    b.push(((v >> 8) & 0xff).to_u8())
+}
+
+priv fn wr_u32(mut b: Vec<u8>, v: u32) {
+    b.push((v & 0xff).to_u8())
+    b.push(((v >> 8) & 0xff).to_u8())
+    b.push(((v >> 16) & 0xff).to_u8())
+    b.push(((v >> 24) & 0xff).to_u8())
+}

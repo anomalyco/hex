@@ -1,0 +1,759 @@
+/// Zero-dependency geometric vector fallback for SF Symbols on Linux, where `pkg/ui` leaves
+/// `UI_CAP_ICONS` unset and only ships sparse Unicode fallbacks in `ui_icons.h`.
+/// macOS (SF Symbols) and Windows (`pkg/ui/win/shell_win.c` lowers `IconRun` to Segoe Fluent
+/// Icons via `k_win_icon_map` with `UI_CAP_ICONS` intentionally unset) keep emitting native
+/// `ui.IconRun` entries via `push_symbol` unchanged.
+/// Every glyph is authored on a 16x16 grid using `ui.engine.FrameBuffers` quads, round-capped
+/// SDF strokes, and solid triangles, tinted strictly with the caller's semantic `col`.
+namespace hex
+
+priv const IC_PI: f32 = 3.1415927
+priv const IC_HALF_PI: f32 = 1.5707963
+priv const IC_TAU: f32 = 6.2831855
+
+/// True when `p` renders `ui.IconRun` natively (macOS SF Symbols, Windows Segoe Fluent Icons).
+@budget(max_heap_allocs: 0)
+priv fn has_native_symbols_for(p: KeycapPlatform) -> bool {
+    !(p is .Linux)
+}
+
+/// True when the current target OS should emit native `ui.IconRun` instead of vector fallback.
+@budget(max_heap_allocs: 0)
+priv fn has_native_symbols() -> bool {
+    !std.os.linux()
+}
+
+@derive(Copy)
+priv struct IconPen {
+    ox: f32
+    oy: f32
+    u: f32
+    sw: f32
+    clip: ui.Rect
+    clip_ix: u32
+    ink: ui.Color
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ic_unclipped(c: ui.Rect) -> bool {
+    c.x == 0.0 && c.y == 0.0 && c.w == 0.0 && c.h == 0.0
+}
+
+/// Interns `clip` into `fb.clips`, reusing the trailing slot when consecutive icons share a clip.
+/// Returns `ui.engine.MAX_CLIPS` (fail closed) if the clip table is full.
+priv fn ic_clip_slot(mut fb: ui.engine.FrameBuffers, clip: ui.Rect) -> u32 {
+    if ic_unclipped(clip) { return ui.engine.NO_CLIP }
+    let n = fb.clips.len()
+    if n > 0 {
+        let prev = fb.clips[n - 1]
+        let r = std.simd.f32x4.to_array(prev.rect)
+        let rad = std.simd.f32x4.to_array(prev.radii)
+        let same_r = r[0] == clip.x && r[1] == clip.y && r[2] == clip.w && r[3] == clip.h
+        let flat = rad[0] == 0.0 && rad[1] == 0.0 && rad[2] == 0.0 && rad[3] == 0.0
+        if same_r && flat { return (n - 1).to_u32() }
+    }
+    if n >= ui.engine.MAX_CLIPS { return ui.engine.MAX_CLIPS.to_u32() }
+    fb.clips.push(ui.engine.clip_rect(clip))
+    n.to_u32()
+}
+
+priv fn ic_line(mut fb: ui.engine.FrameBuffers, p: IconPen, x0: f32, y0: f32, x1: f32, y1: f32) {
+    let ax = p.ox + x0 * p.u
+    let ay = p.oy + y0 * p.u
+    let bx = p.ox + x1 * p.u
+    let by = p.oy + y1 * p.u
+    let len = std.f32.hypot(bx - ax, by - ay)
+    fb.strokes.push(ui.engine.stroke_inst(
+        ax, ay, (ax + bx) * 0.5, (ay + by) * 0.5, bx, by,
+        p.sw * 0.5, len, 0.0, 1.0, 0.0, 0.0,
+        0u32, ui.engine.STROKE_LINE, ui.CAP_ROUND, p.ink, 1.0, p.clip_ix,
+    ))
+}
+
+priv fn ic_poly(mut fb: ui.engine.FrameBuffers, p: IconPen, pts: [(f32, f32)], closed: bool) {
+    let n = pts.len()
+    if n < 2 { return }
+    for i in 0..(n - 1) {
+        ic_line(mut fb, p, pts[i].0, pts[i].1, pts[i + 1].0, pts[i + 1].1)
+    }
+    if closed {
+        ic_line(mut fb, p, pts[n - 1].0, pts[n - 1].1, pts[0].0, pts[0].1)
+    }
+}
+
+priv fn ic_curve(mut fb: ui.engine.FrameBuffers, p: IconPen, x0: f32, y0: f32, cx: f32, cy: f32, x1: f32, y1: f32) {
+    let ax = p.ox + x0 * p.u
+    let ay = p.oy + y0 * p.u
+    let mx = p.ox + cx * p.u
+    let my = p.oy + cy * p.u
+    let bx = p.ox + x1 * p.u
+    let by = p.oy + y1 * p.u
+    let len = std.f32.hypot(mx - ax, my - ay) + std.f32.hypot(bx - mx, by - my)
+    fb.strokes.push(ui.engine.stroke_inst(
+        ax, ay, mx, my, bx, by,
+        p.sw * 0.5, len, 0.0, 1.0, 0.0, 0.0,
+        0u32, ui.engine.STROKE_BEZIER, ui.CAP_ROUND, p.ink, 1.0, p.clip_ix,
+    ))
+}
+
+priv fn ic_arc(mut fb: ui.engine.FrameBuffers, p: IconPen, cx: f32, cy: f32, r: f32, a0: f32, sweep: f32) {
+    let rad = r * p.u
+    let len = std.f32.abs(sweep) * rad
+    fb.strokes.push(ui.engine.stroke_inst(
+        p.ox + cx * p.u, p.oy + cy * p.u, a0, a0 + sweep, rad, 0.0,
+        p.sw * 0.5, len, 0.0, 1.0, 0.0, 0.0,
+        0u32, ui.engine.STROKE_ARC, ui.CAP_ROUND, p.ink, 1.0, p.clip_ix,
+    ))
+}
+
+/// Stroked rounded rect whose border centerline sits on `(x, y, w, h)` in the 16x16 grid.
+priv fn ic_box(mut fb: ui.engine.FrameBuffers, p: IconPen, x: f32, y: f32, w: f32, h: f32, rad: f32) {
+    let hw = p.sw * 0.5
+    let r = ui.Rect.new(p.ox + x * p.u - hw, p.oy + y * p.u - hw, w * p.u + p.sw, h * p.u + p.sw)
+    fb.quads.push(ui.engine.quad(r, p.clip, ui.engine.QUAD_RECT, 0u32, rad * p.u + hw, p.sw, ui.Color.clear(), p.ink, 0.0, 0.0, 0.0, 1.0))
+}
+
+priv fn ic_fill(mut fb: ui.engine.FrameBuffers, p: IconPen, x: f32, y: f32, w: f32, h: f32, rad: f32) {
+    let r = ui.Rect.new(p.ox + x * p.u, p.oy + y * p.u, w * p.u, h * p.u)
+    fb.quads.push(ui.engine.quad(r, p.clip, ui.engine.QUAD_RECT, 0u32, rad * p.u, 0.0, p.ink, ui.Color.clear(), 0.0, 0.0, 0.0, 1.0))
+}
+
+priv fn ic_ring(mut fb: ui.engine.FrameBuffers, p: IconPen, cx: f32, cy: f32, r: f32) {
+    ic_box(mut fb, p, cx - r, cy - r, r * 2.0, r * 2.0, r)
+}
+
+priv fn ic_disc(mut fb: ui.engine.FrameBuffers, p: IconPen, cx: f32, cy: f32, r: f32) {
+    ic_fill(mut fb, p, cx - r, cy - r, r * 2.0, r * 2.0, r)
+}
+
+/// Soft-tinted filled circle with a crisp ring for `.circle.fill` glyphs (legible on light & dark
+/// surfaces without guessing the background color behind `push_symbol`).
+priv fn ic_badge_ring(mut fb: ui.engine.FrameBuffers, p: IconPen, cx: f32, cy: f32, r: f32) {
+    let hw = p.sw * 0.5
+    let d = r * 2.0 * p.u + p.sw
+    let box = ui.Rect.new(p.ox + (cx - r) * p.u - hw, p.oy + (cy - r) * p.u - hw, d, d)
+    let wash = color_with_alpha(p.ink, p.ink.a * 0.22)
+    fb.quads.push(ui.engine.quad(box, p.clip, ui.engine.QUAD_RECT, 0u32, d * 0.5, p.sw, wash, p.ink, 0.0, 0.0, 0.0, 1.0))
+}
+
+priv fn ic_tri(mut fb: ui.engine.FrameBuffers, p: IconPen, ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32, alpha_mul: f32) {
+    fb.tris.push(ui.engine.tri_solid(
+        p.ox + ax * p.u, p.oy + ay * p.u,
+        p.ox + bx * p.u, p.oy + by * p.u,
+        p.ox + cx * p.u, p.oy + cy * p.u,
+        p.ink, alpha_mul, p.clip_ix, 0u32,
+    ))
+}
+
+// --- Shared sub-shapes -----------------------------------------------------------------------
+
+priv fn ic_xmark(mut fb: ui.engine.FrameBuffers, p: IconPen, d: f32) {
+    ic_line(mut fb, p, 8.0 - d, 8.0 - d, 8.0 + d, 8.0 + d)
+    ic_line(mut fb, p, 8.0 + d, 8.0 - d, 8.0 - d, 8.0 + d)
+}
+
+priv fn ic_check(mut fb: ui.engine.FrameBuffers, p: IconPen, x0: f32, y0: f32, xm: f32, ym: f32, x1: f32, y1: f32) {
+    ic_poly(mut fb, p, [(x0, y0), (xm, ym), (x1, y1)], false)
+}
+
+priv fn ic_refresh_cw(mut fb: ui.engine.FrameBuffers, p: IconPen) {
+    ic_arc(mut fb, p, 8.0, 8.0, 5.2, 0.25, 5.48)
+    ic_poly(mut fb, p, [(12.4, 2.5), (12.4, 5.3), (9.7, 5.1)], false)
+}
+
+priv fn ic_refresh_ccw(mut fb: ui.engine.FrameBuffers, p: IconPen) {
+    ic_arc(mut fb, p, 8.0, 8.0, 5.2, -2.59, 5.48)
+    ic_poly(mut fb, p, [(3.6, 2.5), (3.6, 5.3), (6.3, 5.1)], false)
+}
+
+priv fn ic_uturn(mut fb: ui.engine.FrameBuffers, p: IconPen, left: f32, top: f32, right: f32, r: f32, barb: f32) {
+    ic_line(mut fb, p, left, top, right, top)
+    ic_arc(mut fb, p, right, top + r, r, -IC_HALF_PI, IC_PI)
+    ic_line(mut fb, p, right, top + r * 2.0, left + 2.4, top + r * 2.0)
+    ic_poly(mut fb, p, [(left + barb, top - barb), (left, top), (left + barb, top + barb)], false)
+}
+
+priv fn ic_return_arrow(mut fb: ui.engine.FrameBuffers, p: IconPen) {
+    ic_poly(mut fb, p, [(13.0, 4.0), (13.0, 9.6), (3.2, 9.6)], false)
+    ic_poly(mut fb, p, [(6.0, 6.8), (3.2, 9.6), (6.0, 12.4)], false)
+}
+
+priv fn ic_share_box(mut fb: ui.engine.FrameBuffers, p: IconPen, up: bool, shallow: bool) {
+    let top_y: f32 = if shallow { 9.6 } else { 7.6 }
+    ic_poly(mut fb, p, [(3.0, top_y), (3.0, 13.4), (13.0, 13.4), (13.0, top_y)], false)
+    if up {
+        ic_line(mut fb, p, 8.0, 10.2, 8.0, 2.4)
+        ic_poly(mut fb, p, [(5.2, 5.2), (8.0, 2.4), (10.8, 5.2)], false)
+    } else {
+        ic_line(mut fb, p, 8.0, 2.4, 8.0, 10.2)
+        ic_poly(mut fb, p, [(5.2, 7.4), (8.0, 10.2), (10.8, 7.4)], false)
+    }
+}
+
+priv fn ic_viewfinder(mut fb: ui.engine.FrameBuffers, p: IconPen) {
+    ic_poly(mut fb, p, [(2.0, 5.0), (2.0, 2.0), (5.0, 2.0)], false)
+    ic_poly(mut fb, p, [(11.0, 2.0), (14.0, 2.0), (14.0, 5.0)], false)
+    ic_poly(mut fb, p, [(14.0, 11.0), (14.0, 14.0), (11.0, 14.0)], false)
+    ic_poly(mut fb, p, [(5.0, 14.0), (2.0, 14.0), (2.0, 11.0)], false)
+}
+
+priv fn ic_camera(mut fb: ui.engine.FrameBuffers, p: IconPen, x: f32, y: f32, w: f32, h: f32, lr: f32) {
+    ic_box(mut fb, p, x, y, w, h, 1.4)
+    let bx = x + w * 0.30
+    ic_line(mut fb, p, bx, y - 1.2, x + w * 0.70, y - 1.2)
+    ic_ring(mut fb, p, x + w * 0.5, y + h * 0.52, lr)
+}
+
+priv fn ic_video(mut fb: ui.engine.FrameBuffers, p: IconPen, filled: bool) {
+    if filled {
+        ic_fill(mut fb, p, 1.8, 4.2, 8.6, 7.6, 1.6)
+        ic_tri(mut fb, p, 10.6, 6.8, 14.2, 4.8, 14.2, 11.2, 1.0)
+        ic_tri(mut fb, p, 10.6, 6.8, 14.2, 11.2, 10.6, 9.2, 1.0)
+    } else {
+        ic_box(mut fb, p, 2.0, 4.4, 8.2, 7.2, 1.4)
+    }
+    ic_poly(mut fb, p, [(10.6, 6.8), (14.0, 5.0), (14.0, 11.0), (10.6, 9.2)], true)
+}
+
+priv fn ic_speaker(mut fb: ui.engine.FrameBuffers, p: IconPen) {
+    ic_poly(mut fb, p, [(2.2, 6.2), (4.8, 6.2), (8.2, 3.4), (8.2, 12.6), (4.8, 9.8), (2.2, 9.8)], true)
+}
+
+priv fn ic_waveform(mut fb: ui.engine.FrameBuffers, p: IconPen, short_right: bool) {
+    ic_line(mut fb, p, 2.6, 6.4, 2.6, 9.6)
+    ic_line(mut fb, p, 5.3, 4.0, 5.3, 12.0)
+    ic_line(mut fb, p, 8.0, 2.2, 8.0, 13.8)
+    ic_line(mut fb, p, 10.7, 4.2, 10.7, if short_right { 8.6 } else { 11.8 })
+    if !short_right { ic_line(mut fb, p, 13.4, 6.4, 13.4, 9.6) }
+}
+
+priv fn ic_bubble(mut fb: ui.engine.FrameBuffers, p: IconPen) {
+    ic_poly(mut fb, p, [(2.2, 3.2), (13.8, 3.2), (13.8, 11.2), (7.2, 11.2), (4.0, 13.8), (4.0, 11.2), (2.2, 11.2)], true)
+}
+
+priv fn ic_clipboard(mut fb: ui.engine.FrameBuffers, p: IconPen) {
+    ic_box(mut fb, p, 3.4, 3.4, 9.2, 10.8, 1.4)
+    ic_box(mut fb, p, 5.8, 1.8, 4.4, 2.4, 0.8)
+}
+
+priv fn ic_pencil_diag(mut fb: ui.engine.FrameBuffers, p: IconPen) {
+    ic_poly(mut fb, p, [(3.0, 13.0), (3.8, 10.0), (11.2, 2.6), (13.4, 4.8), (6.0, 12.2)], true)
+    ic_line(mut fb, p, 9.8, 4.0, 12.0, 6.2)
+}
+
+priv fn ic_pencil_nib(mut fb: ui.engine.FrameBuffers, p: IconPen, top: f32, bot: f32, hw: f32) {
+    let mid = top + (bot - top) * 0.62
+    ic_poly(mut fb, p, [(8.0, top), (8.0 + hw, mid), (8.0 + hw * 0.72, bot), (8.0 - hw * 0.72, bot), (8.0 - hw, mid)], true)
+    ic_line(mut fb, p, 8.0 - hw * 0.85, mid, 8.0 + hw * 0.85, mid)
+}
+
+priv fn ic_people(mut fb: ui.engine.FrameBuffers, p: IconPen) {
+    ic_ring(mut fb, p, 5.6, 5.6, 1.8)
+    ic_arc(mut fb, p, 5.6, 12.8, 3.5, IC_PI + 0.25, IC_PI - 0.5)
+    ic_ring(mut fb, p, 10.0, 6.0, 1.4)
+    ic_arc(mut fb, p, 10.0, 12.4, 2.7, -1.25, 1.0)
+}
+
+priv fn ic_lock(mut fb: ui.engine.FrameBuffers, p: IconPen, filled: bool) {
+    if filled {
+        ic_fill(mut fb, p, 2.8, 6.8, 10.4, 7.4, 1.6)
+    } else {
+        ic_box(mut fb, p, 3.2, 7.0, 9.6, 7.0, 1.5)
+        ic_line(mut fb, p, 8.0, 9.7, 8.0, 11.4)
+    }
+    ic_line(mut fb, p, 5.5, 7.0, 5.5, 4.8)
+    ic_arc(mut fb, p, 8.0, 4.8, 2.5, IC_PI, IC_PI)
+    ic_line(mut fb, p, 10.5, 4.8, 10.5, 7.0)
+}
+
+priv fn ic_text_lines(mut fb: ui.engine.FrameBuffers, p: IconPen, x1_mid: f32, x1_bot: f32) {
+    ic_line(mut fb, p, 2.6, 4.2, 13.4, 4.2)
+    ic_line(mut fb, p, 2.6, 8.0, x1_mid, 8.0)
+    ic_line(mut fb, p, 2.6, 11.8, x1_bot, 11.8)
+}
+
+priv fn ic_rays(mut fb: ui.engine.FrameBuffers, p: IconPen, r0: f32, r1: f32) {
+    for k in 0..8u64 {
+        let a = k.to_f32() * (IC_TAU / 8.0)
+        let ca = std.f32.cos(a)
+        let sa = std.f32.sin(a)
+        ic_line(mut fb, p, 8.0 + ca * r0, 8.0 + sa * r0, 8.0 + ca * r1, 8.0 + sa * r1)
+    }
+}
+
+// --- Glyph categories (96 distinct SF Symbols rendered in src/) ------------------------------
+
+priv fn ic_emit_nav(mut fb: ui.engine.FrameBuffers, p: IconPen, name: str) -> bool {
+    match name {
+        "chevron.left" => ic_poly(mut fb, p, [(10.2, 3.6), (5.8, 8.0), (10.2, 12.4)], false)
+        "chevron.right" => ic_poly(mut fb, p, [(5.8, 3.6), (10.2, 8.0), (5.8, 12.4)], false)
+        "chevron.down" => ic_poly(mut fb, p, [(3.6, 5.8), (8.0, 10.2), (12.4, 5.8)], false)
+        "chevron.left.forwardslash.chevron.right" => {
+            ic_poly(mut fb, p, [(4.8, 5.0), (1.8, 8.0), (4.8, 11.0)], false)
+            ic_poly(mut fb, p, [(11.2, 5.0), (14.2, 8.0), (11.2, 11.0)], false)
+            ic_line(mut fb, p, 9.2, 3.4, 6.8, 12.6)
+        }
+        "arrow.right" => {
+            ic_line(mut fb, p, 2.6, 8.0, 13.4, 8.0)
+            ic_poly(mut fb, p, [(9.2, 3.8), (13.4, 8.0), (9.2, 12.2)], false)
+        }
+        "arrow.up.and.down" => {
+            ic_line(mut fb, p, 8.0, 2.4, 8.0, 13.6)
+            ic_poly(mut fb, p, [(5.2, 5.2), (8.0, 2.4), (10.8, 5.2)], false)
+            ic_poly(mut fb, p, [(5.2, 10.8), (8.0, 13.6), (10.8, 10.8)], false)
+        }
+        "arrow.up.right.square" => {
+            ic_box(mut fb, p, 2.4, 2.4, 11.2, 11.2, 2.0)
+            ic_line(mut fb, p, 5.4, 10.6, 10.6, 5.4)
+            ic_poly(mut fb, p, [(6.8, 5.4), (10.6, 5.4), (10.6, 9.2)], false)
+        }
+        "arrow.down.circle" => {
+            ic_ring(mut fb, p, 8.0, 8.0, 5.8)
+            ic_line(mut fb, p, 8.0, 4.8, 8.0, 11.2)
+            ic_poly(mut fb, p, [(5.4, 8.6), (8.0, 11.2), (10.6, 8.6)], false)
+        }
+        "arrow.clockwise" => ic_refresh_cw(mut fb, p)
+        "arrow.counterclockwise" => ic_refresh_ccw(mut fb, p)
+        "arrow.triangle.2.circlepath" => {
+            ic_arc(mut fb, p, 8.0, 8.0, 5.2, IC_PI + 0.45, 2.24)
+            ic_poly(mut fb, p, [(12.7, 3.2), (12.7, 5.7), (10.3, 5.5)], false)
+            ic_arc(mut fb, p, 8.0, 8.0, 5.2, 0.45, 2.24)
+            ic_poly(mut fb, p, [(3.3, 12.8), (3.3, 10.3), (5.7, 10.5)], false)
+        }
+        "arrow.uturn.backward" => ic_uturn(mut fb, p, 3.0, 5.8, 10.0, 3.0, 2.4)
+        "arrow.uturn.backward.square" => {
+            ic_box(mut fb, p, 2.2, 2.2, 11.6, 11.6, 2.0)
+            ic_uturn(mut fb, p, 4.8, 6.4, 9.4, 2.0, 1.7)
+        }
+        "return" | "return.left" => ic_return_arrow(mut fb, p)
+        "square.and.arrow.up" => ic_share_box(mut fb, p, true, false)
+        "square.and.arrow.down" => ic_share_box(mut fb, p, false, false)
+        "tray.and.arrow.down" => ic_share_box(mut fb, p, false, true)
+        "plus" => {
+            ic_line(mut fb, p, 3.2, 8.0, 12.8, 8.0)
+            ic_line(mut fb, p, 8.0, 3.2, 8.0, 12.8)
+        }
+        "xmark" => ic_xmark(mut fb, p, 4.0)
+        "xmark.circle" => {
+            ic_ring(mut fb, p, 8.0, 8.0, 5.8)
+            ic_xmark(mut fb, p, 2.4)
+        }
+        "xmark.circle.fill" => {
+            ic_badge_ring(mut fb, p, 8.0, 8.0, 5.8)
+            ic_xmark(mut fb, p, 2.4)
+        }
+        "checkmark" => ic_check(mut fb, p, 3.0, 8.4, 6.4, 11.8, 13.0, 4.4)
+        "checkmark.circle.fill" => {
+            ic_badge_ring(mut fb, p, 8.0, 8.0, 5.8)
+            ic_check(mut fb, p, 5.0, 8.2, 7.1, 10.4, 11.2, 5.8)
+        }
+        "exclamationmark.triangle.fill" => {
+            ic_tri(mut fb, p, 8.0, 2.4, 14.0, 13.2, 2.0, 13.2, 0.20)
+            ic_poly(mut fb, p, [(8.0, 2.4), (14.0, 13.2), (2.0, 13.2)], true)
+            ic_line(mut fb, p, 8.0, 6.4, 8.0, 9.6)
+            ic_disc(mut fb, p, 8.0, 11.6, 0.85)
+        }
+        "magnifyingglass" => {
+            ic_ring(mut fb, p, 6.8, 6.8, 4.1)
+            ic_line(mut fb, p, 9.8, 9.8, 13.4, 13.4)
+        }
+        _ => return false
+    }
+    true
+}
+
+priv fn ic_emit_media(mut fb: ui.engine.FrameBuffers, p: IconPen, name: str) -> bool {
+    match name {
+        "play.fill" => {
+            ic_tri(mut fb, p, 4.8, 3.2, 12.6, 8.0, 4.8, 12.8, 1.0)
+            ic_poly(mut fb, p, [(4.8, 3.2), (12.6, 8.0), (4.8, 12.8)], true)
+        }
+        "stop.fill" => ic_fill(mut fb, p, 3.8, 3.8, 8.4, 8.4, 1.4)
+        "stop.circle" => {
+            ic_ring(mut fb, p, 8.0, 8.0, 5.8)
+            ic_fill(mut fb, p, 5.7, 5.7, 4.6, 4.6, 0.8)
+        }
+        "pause.circle" => {
+            ic_ring(mut fb, p, 8.0, 8.0, 5.8)
+            ic_line(mut fb, p, 6.4, 5.6, 6.4, 10.4)
+            ic_line(mut fb, p, 9.6, 5.6, 9.6, 10.4)
+        }
+        "record.circle" => {
+            ic_ring(mut fb, p, 8.0, 8.0, 5.8)
+            ic_disc(mut fb, p, 8.0, 8.0, 2.7)
+        }
+        "recordingtape" => {
+            ic_ring(mut fb, p, 4.7, 8.0, 2.6)
+            ic_ring(mut fb, p, 11.3, 8.0, 2.6)
+            ic_line(mut fb, p, 4.7, 10.6, 11.3, 10.6)
+            ic_disc(mut fb, p, 4.7, 8.0, 0.7)
+            ic_disc(mut fb, p, 11.3, 8.0, 0.7)
+        }
+        "mic" => {
+            ic_box(mut fb, p, 5.4, 1.8, 5.2, 7.6, 2.6)
+            ic_arc(mut fb, p, 8.0, 7.4, 4.2, 0.0, IC_PI)
+            ic_line(mut fb, p, 8.0, 11.6, 8.0, 14.2)
+            ic_line(mut fb, p, 5.4, 14.2, 10.6, 14.2)
+        }
+        "waveform" => ic_waveform(mut fb, p, false)
+        "waveform.badge.plus" => {
+            ic_waveform(mut fb, p, true)
+            ic_line(mut fb, p, 10.2, 11.8, 14.2, 11.8)
+            ic_line(mut fb, p, 12.2, 9.8, 12.2, 13.8)
+        }
+        "waveform.path.ecg" => {
+            ic_poly(mut fb, p, [(1.8, 8.2), (4.6, 8.2), (6.2, 3.2), (8.6, 12.8), (10.4, 6.2), (11.6, 8.2), (14.2, 8.2)], false)
+        }
+        "speaker.wave.2" => {
+            ic_speaker(mut fb, p)
+            ic_arc(mut fb, p, 9.2, 8.0, 2.3, -0.75, 1.5)
+            ic_arc(mut fb, p, 9.2, 8.0, 4.3, -0.82, 1.64)
+        }
+        "speaker.slash" => {
+            ic_speaker(mut fb, p)
+            ic_line(mut fb, p, 10.4, 6.0, 13.8, 10.0)
+            ic_line(mut fb, p, 13.8, 6.0, 10.4, 10.0)
+        }
+        "antenna.radiowaves.left.and.right" => {
+            ic_disc(mut fb, p, 8.0, 7.6, 1.2)
+            ic_line(mut fb, p, 8.0, 8.8, 8.0, 13.6)
+            ic_arc(mut fb, p, 8.0, 7.6, 3.2, -0.72, 1.44)
+            ic_arc(mut fb, p, 8.0, 7.6, 5.4, -0.78, 1.56)
+            ic_arc(mut fb, p, 8.0, 7.6, 3.2, IC_PI - 0.72, 1.44)
+            ic_arc(mut fb, p, 8.0, 7.6, 5.4, IC_PI - 0.78, 1.56)
+        }
+        "camera" => ic_camera(mut fb, p, 2.0, 4.6, 12.0, 8.4, 2.4)
+        "camera.viewfinder" => {
+            ic_viewfinder(mut fb, p)
+            ic_camera(mut fb, p, 4.2, 5.8, 7.6, 5.2, 1.4)
+        }
+        "photo" => {
+            ic_box(mut fb, p, 2.0, 3.0, 12.0, 10.0, 1.6)
+            ic_disc(mut fb, p, 5.4, 6.2, 1.1)
+            ic_poly(mut fb, p, [(2.8, 11.8), (6.4, 8.4), (8.6, 10.4), (10.8, 7.8), (13.2, 11.4)], false)
+        }
+        "video" => ic_video(mut fb, p, false)
+        "video.fill" => ic_video(mut fb, p, true)
+        "crop" => {
+            ic_poly(mut fb, p, [(4.6, 2.0), (4.6, 11.4), (14.0, 11.4)], false)
+            ic_poly(mut fb, p, [(2.0, 4.6), (11.4, 4.6), (11.4, 14.0)], false)
+        }
+        "display" => {
+            ic_box(mut fb, p, 1.8, 2.8, 12.4, 8.2, 1.3)
+            ic_line(mut fb, p, 8.0, 11.0, 8.0, 13.4)
+            ic_line(mut fb, p, 5.0, 13.4, 11.0, 13.4)
+        }
+        "macwindow" => {
+            ic_box(mut fb, p, 2.0, 3.0, 12.0, 10.0, 1.6)
+            ic_line(mut fb, p, 2.0, 6.0, 14.0, 6.0)
+            ic_disc(mut fb, p, 4.2, 4.5, 0.55)
+            ic_disc(mut fb, p, 6.0, 4.5, 0.55)
+        }
+        "menubar.rectangle" => {
+            ic_box(mut fb, p, 2.0, 3.2, 12.0, 9.6, 1.5)
+            ic_fill(mut fb, p, 2.4, 3.6, 11.2, 2.4, 0.6)
+        }
+        "rectangle.bottomthird.inset.filled" => {
+            ic_box(mut fb, p, 2.0, 3.0, 12.0, 10.0, 1.6)
+            ic_fill(mut fb, p, 3.8, 9.2, 8.4, 2.2, 0.6)
+        }
+        "rectangle.stack.badge.minus" => {
+            ic_line(mut fb, p, 4.6, 2.6, 11.4, 2.6)
+            ic_line(mut fb, p, 3.4, 4.6, 12.6, 4.6)
+            ic_box(mut fb, p, 2.4, 6.6, 11.2, 6.6, 1.3)
+            ic_line(mut fb, p, 5.8, 9.9, 10.2, 9.9)
+        }
+        _ => return false
+    }
+    true
+}
+
+priv fn ic_emit_text(mut fb: ui.engine.FrameBuffers, p: IconPen, name: str) -> bool {
+    match name {
+        "doc.on.doc" => {
+            ic_box(mut fb, p, 5.4, 4.8, 7.6, 9.0, 1.2)
+            ic_poly(mut fb, p, [(5.4, 11.0), (3.0, 11.0), (3.0, 2.2), (10.4, 2.2), (10.4, 4.8)], false)
+        }
+        "clipboard" => ic_clipboard(mut fb, p)
+        "doc.on.clipboard" => {
+            ic_clipboard(mut fb, p)
+            ic_line(mut fb, p, 5.6, 7.4, 10.4, 7.4)
+            ic_line(mut fb, p, 5.6, 10.0, 9.4, 10.0)
+        }
+        "book.closed" => {
+            ic_box(mut fb, p, 3.2, 2.2, 9.6, 11.6, 1.3)
+            ic_line(mut fb, p, 5.6, 2.2, 5.6, 13.8)
+            ic_line(mut fb, p, 7.6, 5.6, 10.6, 5.6)
+        }
+        "folder" => {
+            ic_poly(mut fb, p, [(2.0, 4.0), (6.0, 4.0), (7.4, 5.6), (14.0, 5.6), (14.0, 12.8), (2.0, 12.8)], true)
+        }
+        "trash" => {
+            ic_line(mut fb, p, 2.8, 4.4, 13.2, 4.4)
+            ic_poly(mut fb, p, [(6.0, 4.4), (6.4, 2.4), (9.6, 2.4), (10.0, 4.4)], false)
+            ic_poly(mut fb, p, [(4.2, 4.4), (4.8, 13.6), (11.2, 13.6), (11.8, 4.4)], false)
+            ic_line(mut fb, p, 6.8, 7.0, 6.8, 11.2)
+            ic_line(mut fb, p, 9.2, 7.0, 9.2, 11.2)
+        }
+        "pencil" => ic_pencil_diag(mut fb, p)
+        "pencil.and.outline" => {
+            ic_pencil_diag(mut fb, p)
+            ic_line(mut fb, p, 2.6, 13.8, 13.4, 13.8)
+        }
+        "pencil.tip" => ic_pencil_nib(mut fb, p, 2.4, 13.6, 3.4)
+        "pencil.tip.crop.circle" => {
+            ic_ring(mut fb, p, 8.0, 8.0, 5.8)
+            ic_pencil_nib(mut fb, p, 4.4, 12.6, 2.4)
+        }
+        "paperplane" => {
+            ic_poly(mut fb, p, [(13.8, 2.4), (2.2, 7.2), (7.2, 9.0), (9.0, 13.8)], true)
+            ic_line(mut fb, p, 7.2, 9.0, 13.8, 2.4)
+        }
+        "text.alignleft" => ic_text_lines(mut fb, p, 10.6, 12.2)
+        "text.append" => {
+            ic_text_lines(mut fb, p, 13.4, 8.6)
+            ic_poly(mut fb, p, [(13.4, 9.8), (13.4, 11.8), (10.4, 11.8)], false)
+        }
+        "text.badge.checkmark" => {
+            ic_text_lines(mut fb, p, 9.2, 7.6)
+            ic_check(mut fb, p, 9.4, 11.2, 11.0, 12.8, 13.8, 9.4)
+        }
+        "text.badge.minus" => {
+            ic_text_lines(mut fb, p, 9.6, 7.8)
+            ic_line(mut fb, p, 9.8, 11.8, 13.8, 11.8)
+        }
+        "text.cursor" => {
+            ic_line(mut fb, p, 5.4, 2.6, 10.6, 2.6)
+            ic_line(mut fb, p, 8.0, 2.6, 8.0, 13.4)
+            ic_line(mut fb, p, 5.4, 13.4, 10.6, 13.4)
+        }
+        "text.quote" => {
+            ic_line(mut fb, p, 2.8, 4.0, 2.8, 12.0)
+            ic_line(mut fb, p, 5.6, 4.8, 13.2, 4.8)
+            ic_line(mut fb, p, 5.6, 8.0, 12.4, 8.0)
+            ic_line(mut fb, p, 5.6, 11.2, 10.4, 11.2)
+        }
+        "text.viewfinder" => {
+            ic_viewfinder(mut fb, p)
+            ic_line(mut fb, p, 5.0, 6.0, 11.0, 6.0)
+            ic_line(mut fb, p, 5.0, 8.2, 11.0, 8.2)
+            ic_line(mut fb, p, 5.0, 10.4, 8.8, 10.4)
+        }
+        "captions.bubble" => {
+            ic_bubble(mut fb, p)
+            ic_line(mut fb, p, 4.8, 6.0, 11.2, 6.0)
+            ic_line(mut fb, p, 4.8, 8.6, 9.2, 8.6)
+        }
+        "quote.bubble" => {
+            ic_bubble(mut fb, p)
+            ic_line(mut fb, p, 6.2, 5.8, 5.6, 8.4)
+            ic_line(mut fb, p, 9.8, 5.8, 9.2, 8.4)
+        }
+        "number" => {
+            ic_line(mut fb, p, 6.4, 2.6, 4.8, 13.4)
+            ic_line(mut fb, p, 11.2, 2.6, 9.6, 13.4)
+            ic_line(mut fb, p, 2.8, 6.2, 13.4, 6.2)
+            ic_line(mut fb, p, 2.4, 9.8, 13.0, 9.8)
+        }
+        "signature" => {
+            ic_curve(mut fb, p, 2.4, 10.4, 5.4, 2.8, 7.0, 9.8)
+            ic_curve(mut fb, p, 7.0, 9.8, 8.8, 6.4, 10.4, 9.8)
+            ic_line(mut fb, p, 10.4, 9.8, 13.4, 9.2)
+            ic_line(mut fb, p, 2.4, 12.8, 13.6, 12.8)
+        }
+        "terminal" => {
+            ic_box(mut fb, p, 2.0, 3.0, 12.0, 10.0, 1.6)
+            ic_poly(mut fb, p, [(4.6, 6.0), (7.0, 8.0), (4.6, 10.0)], false)
+            ic_line(mut fb, p, 8.4, 10.0, 11.4, 10.0)
+        }
+        _ => return false
+    }
+    true
+}
+
+priv fn ic_emit_system(mut fb: ui.engine.FrameBuffers, p: IconPen, name: str) -> bool {
+    match name {
+        "gearshape" => {
+            ic_ring(mut fb, p, 8.0, 8.0, 4.3)
+            ic_ring(mut fb, p, 8.0, 8.0, 2.0)
+            ic_rays(mut fb, p, 4.4, 6.0)
+        }
+        "sun.max" => {
+            ic_ring(mut fb, p, 8.0, 8.0, 2.8)
+            ic_rays(mut fb, p, 4.5, 6.1)
+        }
+        "circle.lefthalf.filled" => {
+            ic_ring(mut fb, p, 8.0, 8.0, 5.8)
+            let half = ui.Rect.new(p.ox, p.oy, 8.0 * p.u, 16.0 * p.u)
+            let hc = if ic_unclipped(p.clip) { half } else { rect_intersect(half, p.clip) }
+            if hc.w > 0.0 && hc.h > 0.0 {
+                let d = 11.6 * p.u
+                let r = ui.Rect.new(p.ox + 2.2 * p.u, p.oy + 2.2 * p.u, d, d)
+                fb.quads.push(ui.engine.quad(r, hc, ui.engine.QUAD_RECT, 0u32, d * 0.5, 0.0, p.ink, ui.Color.clear(), 0.0, 0.0, 0.0, 1.0))
+            }
+        }
+        "paintpalette" => {
+            ic_ring(mut fb, p, 8.0, 8.0, 5.8)
+            ic_disc(mut fb, p, 5.2, 6.4, 0.9)
+            ic_disc(mut fb, p, 7.8, 4.6, 0.9)
+            ic_disc(mut fb, p, 10.8, 6.2, 0.9)
+            ic_ring(mut fb, p, 9.8, 10.2, 1.3)
+        }
+        "app.dashed" => {
+            ic_viewfinder(mut fb, p)
+            ic_line(mut fb, p, 6.8, 2.0, 9.2, 2.0)
+            ic_line(mut fb, p, 6.8, 14.0, 9.2, 14.0)
+            ic_line(mut fb, p, 2.0, 6.8, 2.0, 9.2)
+            ic_line(mut fb, p, 14.0, 6.8, 14.0, 9.2)
+        }
+        "slider.horizontal.3" => {
+            ic_line(mut fb, p, 2.2, 4.4, 13.8, 4.4)
+            ic_line(mut fb, p, 2.2, 8.0, 13.8, 8.0)
+            ic_line(mut fb, p, 2.2, 11.6, 13.8, 11.6)
+            ic_disc(mut fb, p, 6.0, 4.4, 1.45)
+            ic_disc(mut fb, p, 10.4, 8.0, 1.45)
+            ic_disc(mut fb, p, 6.8, 11.6, 1.45)
+        }
+        "flask" => {
+            ic_line(mut fb, p, 5.8, 2.2, 10.2, 2.2)
+            ic_poly(mut fb, p, [(6.6, 2.2), (6.6, 6.0), (2.8, 12.4), (3.6, 13.6), (12.4, 13.6), (13.2, 12.4), (9.4, 6.0), (9.4, 2.2)], false)
+            ic_line(mut fb, p, 4.5, 10.2, 11.5, 10.2)
+        }
+        "clock.arrow.circlepath" => {
+            ic_refresh_ccw(mut fb, p)
+            ic_poly(mut fb, p, [(8.0, 5.0), (8.0, 8.2), (10.5, 9.6)], false)
+        }
+        "timer" => {
+            ic_ring(mut fb, p, 8.0, 8.8, 5.0)
+            ic_line(mut fb, p, 6.4, 2.0, 9.6, 2.0)
+            ic_line(mut fb, p, 8.0, 8.8, 10.4, 6.4)
+        }
+        "chart.bar" => {
+            ic_fill(mut fb, p, 2.8, 9.0, 2.4, 4.6, 0.5)
+            ic_fill(mut fb, p, 6.8, 4.2, 2.4, 9.4, 0.5)
+            ic_fill(mut fb, p, 10.8, 6.8, 2.4, 6.8, 0.5)
+        }
+        "person.2.wave.2" => {
+            ic_people(mut fb, p)
+            ic_arc(mut fb, p, 11.8, 6.2, 1.5, -0.7, 1.4)
+            ic_arc(mut fb, p, 11.8, 6.2, 2.8, -0.75, 1.5)
+        }
+        "person.2.slash" => {
+            ic_people(mut fb, p)
+            ic_line(mut fb, p, 2.2, 2.4, 13.8, 13.6)
+        }
+        "eye" => {
+            ic_curve(mut fb, p, 1.6, 8.0, 8.0, 2.2, 14.4, 8.0)
+            ic_curve(mut fb, p, 1.6, 8.0, 8.0, 13.8, 14.4, 8.0)
+            ic_ring(mut fb, p, 8.0, 8.0, 2.0)
+        }
+        "eye.slash" => {
+            ic_curve(mut fb, p, 1.6, 8.0, 8.0, 2.2, 14.4, 8.0)
+            ic_curve(mut fb, p, 1.6, 8.0, 8.0, 13.8, 14.4, 8.0)
+            ic_ring(mut fb, p, 8.0, 8.0, 2.0)
+            ic_line(mut fb, p, 2.2, 2.4, 13.8, 13.6)
+        }
+        "lock" => ic_lock(mut fb, p, false)
+        "lock.fill" => ic_lock(mut fb, p, true)
+        "globe" => {
+            ic_ring(mut fb, p, 8.0, 8.0, 5.8)
+            ic_line(mut fb, p, 2.2, 8.0, 13.8, 8.0)
+            ic_curve(mut fb, p, 8.0, 2.2, 4.0, 8.0, 8.0, 13.8)
+            ic_curve(mut fb, p, 8.0, 2.2, 12.0, 8.0, 8.0, 13.8)
+        }
+        "keyboard" => {
+            ic_box(mut fb, p, 1.6, 3.6, 12.8, 8.8, 1.6)
+            ic_line(mut fb, p, 4.2, 6.6, 5.0, 6.6)
+            ic_line(mut fb, p, 7.6, 6.6, 8.4, 6.6)
+            ic_line(mut fb, p, 11.0, 6.6, 11.8, 6.6)
+            ic_line(mut fb, p, 5.2, 9.6, 10.8, 9.6)
+        }
+        "command" => {
+            ic_arc(mut fb, p, 3.9, 3.9, 1.6, IC_HALF_PI, IC_PI * 1.5)
+            ic_arc(mut fb, p, 12.1, 3.9, 1.6, IC_PI, IC_PI * 1.5)
+            ic_arc(mut fb, p, 12.1, 12.1, 1.6, -IC_HALF_PI, IC_PI * 1.5)
+            ic_arc(mut fb, p, 3.9, 12.1, 1.6, 0.0, IC_PI * 1.5)
+            ic_line(mut fb, p, 3.9, 5.5, 12.1, 5.5)
+            ic_line(mut fb, p, 3.9, 10.5, 12.1, 10.5)
+            ic_line(mut fb, p, 5.5, 3.9, 5.5, 12.1)
+            ic_line(mut fb, p, 10.5, 3.9, 10.5, 12.1)
+        }
+        "capslock" => {
+            ic_poly(mut fb, p, [(8.0, 2.2), (12.8, 7.4), (10.0, 7.4), (10.0, 10.4), (6.0, 10.4), (6.0, 7.4), (3.2, 7.4)], true)
+            ic_box(mut fb, p, 6.0, 12.2, 4.0, 1.6, 0.4)
+        }
+        "computermouse" => {
+            ic_box(mut fb, p, 4.2, 1.8, 7.6, 12.4, 3.8)
+            ic_line(mut fb, p, 8.0, 4.2, 8.0, 6.6)
+        }
+        "memorychip" => {
+            ic_box(mut fb, p, 3.8, 3.8, 8.4, 8.4, 1.4)
+            ic_box(mut fb, p, 6.2, 6.2, 3.6, 3.6, 0.5)
+            for off in [6.2f32, 9.8f32] {
+                ic_line(mut fb, p, off, 1.8, off, 3.8)
+                ic_line(mut fb, p, off, 12.2, off, 14.2)
+                ic_line(mut fb, p, 1.8, off, 3.8, off)
+                ic_line(mut fb, p, 12.2, off, 14.2, off)
+            }
+        }
+        "hand.tap" => {
+            ic_arc(mut fb, p, 7.6, 4.6, 2.4, IC_PI + 0.35, IC_PI - 0.7)
+            ic_line(mut fb, p, 7.6, 4.6, 7.6, 10.0)
+            ic_poly(mut fb, p, [(5.0, 9.6), (6.4, 13.4), (11.4, 13.4), (12.2, 9.2), (10.0, 8.2), (7.6, 8.4)], false)
+        }
+        "hand.raised" => {
+            ic_line(mut fb, p, 5.4, 4.2, 5.4, 9.2)
+            ic_line(mut fb, p, 7.4, 2.6, 7.4, 8.8)
+            ic_line(mut fb, p, 9.4, 3.0, 9.4, 8.8)
+            ic_line(mut fb, p, 11.4, 4.8, 11.4, 10.2)
+            ic_line(mut fb, p, 3.4, 8.4, 5.2, 10.6)
+            ic_arc(mut fb, p, 8.3, 10.2, 3.1, 0.0, IC_PI)
+        }
+        _ => return false
+    }
+    true
+}
+
+/// Draws a crisp vector fallback for SF Symbol `name` centered inside `rect` and clipped to `clip`.
+/// Returns `true` when `name` matched a dedicated glyph, or `false` when it fell back to a generic
+/// ring-and-dot mark (never an empty box).
+priv fn draw_symbol_fallback(
+    mut fb: ui.engine.FrameBuffers,
+    rect: ui.Rect,
+    clip: ui.Rect,
+    name: str,
+    size_pt: f32,
+    weight: u8,
+    col: ui.Color,
+) -> bool {
+    if name.len() == 0 || col.a <= 0.004 || rect.w <= 0.0 || rect.h <= 0.0 { return true }
+    if !ic_unclipped(clip) {
+        if clip.w <= 0.0 || clip.h <= 0.0 { return true }
+        if rect.x + rect.w <= clip.x || rect.x >= clip.x + clip.w { return true }
+        if rect.y + rect.h <= clip.y || rect.y >= clip.y + clip.h { return true }
+    }
+    let clip_ix = ic_clip_slot(mut fb, clip)
+    if clip_ix != ui.engine.NO_CLIP && clip_ix.to_u64() >= ui.engine.MAX_CLIPS { return true }
+    let box = min_f32(rect.w, rect.h)
+    let side = if size_pt > 0.0 { min_f32(box, size_pt * 1.15) } else { box }
+    let u = side / 16.0
+    let base_sw = if weight >= ICON_WEIGHT_MEDIUM { 1.48 * u } else { 1.24 * u }
+    let floor_sw = if weight >= ICON_WEIGHT_MEDIUM { 1.05 } else { 0.92 }
+    let sw = min_f32(hex_dsp.f32_max(base_sw, floor_sw), side * 0.16)
+    let p = IconPen {
+        ox: rect.x + (rect.w - side) * 0.5,
+        oy: rect.y + (rect.h - side) * 0.5,
+        u,
+        sw,
+        clip,
+        clip_ix,
+        ink: col,
+    }
+    if ic_emit_nav(mut fb, p, name) { return true }
+    if ic_emit_media(mut fb, p, name) { return true }
+    if ic_emit_text(mut fb, p, name) { return true }
+    if ic_emit_system(mut fb, p, name) { return true }
+    ic_ring(mut fb, p, 8.0, 8.0, 4.4)
+    ic_disc(mut fb, p, 8.0, 8.0, 1.3)
+    false
+}

@@ -1,0 +1,564 @@
+namespace hex
+priv const mmcp_RESOURCE_SCHEME: str = "hex-meeting://"
+priv const mmcp_DEFAULT_PROTOCOL: str = "2024-11-05"
+priv fn mmcp_resp_ok(id_raw: str, result: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":${id_raw},\"result\":${result}}" }
+priv fn mmcp_resp_err(id_raw: str, code: i64, message: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":${id_raw},\"error\":{\"code\":${code},\"message\":\"${json_escape_str(message)}\"}}" }
+priv fn mmcp_tool_result(text: str, is_error: bool) -> str {
+    let esc = json_escape_str(text)
+    if is_error { return "{\"content\":[{\"type\":\"text\",\"text\":\"${esc}\"}],\"isError\":true}" }
+    "{\"content\":[{\"type\":\"text\",\"text\":\"${esc}\"}]}"
+}
+priv fn mmcp_tools_json() -> str {
+    let s = "{\"tools\":["
+    s.push("{\"name\":\"list_meetings\",\"description\":\"List recorded meetings, newest first: id, title, start time, duration, status, transcript kind, and whether notes exist.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"since\":{\"type\":\"string\"},\"until\":{\"type\":\"string\"},\"query\":{\"type\":\"string\"},\"limit\":{\"type\":\"integer\"},\"include_in_progress\":{\"type\":\"boolean\"}}},\"annotations\":{\"readOnlyHint\":true,\"openWorldHint\":false}}")
+    s.push(",{\"name\":\"search_transcripts\",\"description\":\"Full-text search across meeting transcripts and stored notes. Returns ranked passages with meeting id, title, speaker, offset, and snippet.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"query\"],\"properties\":{\"query\":{\"type\":\"string\"},\"since\":{\"type\":\"string\"},\"until\":{\"type\":\"string\"},\"meeting_id\":{\"type\":\"string\"},\"limit\":{\"type\":\"integer\"},\"fuzzy\":{\"type\":\"boolean\"},\"include_in_progress\":{\"type\":\"boolean\"}}},\"annotations\":{\"readOnlyHint\":true,\"openWorldHint\":false}}")
+    s.push(",{\"name\":\"get_transcript\",\"description\":\"Read a meeting transcript as merged You/Them turns with mm:ss offsets. Optionally limit to a time range or one speaker. Long results stop at max_chars and return next_cursor.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"meeting_id\"],\"properties\":{\"meeting_id\":{\"type\":\"string\"},\"start\":{\"anyOf\":[{\"type\":\"number\"},{\"type\":\"string\"}]},\"end\":{\"anyOf\":[{\"type\":\"number\"},{\"type\":\"string\"}]},\"from\":{\"anyOf\":[{\"type\":\"number\"},{\"type\":\"string\"}]},\"to\":{\"anyOf\":[{\"type\":\"number\"},{\"type\":\"string\"}]},\"speaker\":{\"type\":\"string\"},\"max_chars\":{\"type\":\"integer\"},\"cursor\":{\"type\":\"string\"}}},\"annotations\":{\"readOnlyHint\":true,\"openWorldHint\":false}}")
+    s.push(",{\"name\":\"get_meeting_notes\",\"description\":\"The stored title and summary for a meeting. Only a short overview; read the transcript for details. Never generates notes.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"meeting_id\"],\"properties\":{\"meeting_id\":{\"type\":\"string\"}}},\"annotations\":{\"readOnlyHint\":true,\"openWorldHint\":false}}")
+    s.push(",{\"name\":\"get_chapters\",\"description\":\"A meeting's chapters: the topics it moved through, each with its name, summary, and mm:ss span. Never generates chapters.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"meeting_id\"],\"properties\":{\"meeting_id\":{\"type\":\"string\"}}},\"annotations\":{\"readOnlyHint\":true,\"openWorldHint\":false}}")
+    s.push("]}")
+    s
+}
+priv fn mmcp_source_label(s: MeetingTranscriptSource) -> str {
+    match s { MeetingTranscriptSource.Final => "final transcript", MeetingTranscriptSource.Rolling => "rolling transcript", MeetingTranscriptSource.Missing => "no transcript" }
+}
+priv fn mmcp_meeting_duration_ms(manifest: MeetingManifest, lines: [MeetingLine], in_progress: bool, now_ms: u64) -> u64 {
+    if in_progress {
+        if now_ms > manifest.created_at_ms { return now_ms - manifest.created_at_ms }
+        return 0
+    }
+    if manifest.duration_ms is .Some(d) { return d }
+    if manifest.ended_at_ms is .Some(e) && e > manifest.created_at_ms { return e - manifest.created_at_ms }
+    let best: u64 = 0
+    for i in 0..lines.len() { if lines[i].end_ms > best { best = lines[i].end_ms } }
+    best
+}
+priv fn mmcp_meeting_max_end(manifest: MeetingManifest, lines: [MeetingLine], in_progress: bool, now_ms: u64) -> u64 {
+    let end = mmcp_meeting_duration_ms(manifest, lines, in_progress, now_ms)
+    for i in 0..lines.len() { if lines[i].end_ms > end { end = lines[i].end_ms } }
+    end
+}
+priv fn mmcp_query_list(args: Option<std.json.Cursor>, root: str, now_ms: u64, tz_at: u64 -> i64) -> Result<str, str> needs { std.sys.Fs } {
+    let since_ms = mmcp_arg_time(args, "since", now_ms, false)?
+    let until_ms = mmcp_arg_time(args, "until", now_ms, true)?
+    if since_ms is .Some(s) && until_ms is .Some(u) { if s >= u { return .Err("since must be earlier than until") } }
+    let q_opt = mmcp_arg_string(args, "query")
+    let lim: u64 = match mmcp_arg_u64(args, "limit") { .Some(v) => v, .None => 20 }
+    if lim < 1 { lim = 1 }
+    if lim > 200 { lim = 200 }
+    let include_ip = match mmcp_arg_bool(args, "include_in_progress") { .Some(v) => v, .None => true }
+    let meetings = meeting_list_all(root, .None)
+    let keep: Vec<u64> = []
+    for i in 0..meetings.len() {
+        let m = meetings[i]
+        if !include_ip && m.in_progress { continue }
+        let start = m.manifest.created_at_ms
+        let dur = mmcp_meeting_duration_ms(m.manifest, m.lines.view_of(), m.in_progress, now_ms)
+        let end = if dur > 18_446_744_073_709_551_615u64 - start { 18_446_744_073_709_551_615u64 } else { start + dur }
+        if since_ms is .Some(s) && end < s { continue }
+        if until_ms is .Some(u) && start >= u { continue }
+        if q_opt is .Some(q) {
+            let qt = q.trim()
+            if qt.len() > 0 {
+                let app_s = m.manifest.app ?? ""
+                let title = meeting_display_title(m.manifest)
+                let hay = std.text.lower("${title} ${m.manifest.title} ${app_s} ${m.manifest.id}".trim())
+                let ok = true
+                let qi: u64 = 0
+                while qi < qt.len() {
+                    let b = qt.byte(qi)
+                    if b == ' ' || b == '\t' || b == '\n' || b == '\r' {
+                        qi += 1
+                        continue
+                    }
+                    let ws = qi
+                    while qi < qt.len() {
+                        let c = qt.byte(qi)
+                        if c == ' ' || c == '\t' || c == '\n' || c == '\r' { break }
+                        qi += 1
+                    }
+                    let word_owned = std.text.lower(qt[ws..qi])
+                    if !hay.contains(word_owned.trim()) {
+                        ok = false
+                        break
+                    }
+                }
+                if !ok { continue }
+            }
+        }
+        keep.push(i)
+    }
+    let total = keep.len()
+    let take = if total < lim { total } else { lim }
+    let out = ""
+    if total == 0 {
+        out.push("No meetings match.\n")
+        return .Ok(out)
+    }
+    out.push("${take} of ${total} meetings, newest first:\n")
+    for k in 0..take {
+        let m = meetings[keep[k]]
+        let title = meeting_display_title(m.manifest)
+        let dur = mmcp_meeting_duration_ms(m.manifest, m.lines.view_of(), m.in_progress, now_ms)
+        let st = m.manifest.status.slug()
+        if m.in_progress { st.push(" (in progress)") }
+        let src_lbl = mmcp_source_label(m.source)
+        let turns_n = coalesce_meeting_turns(m.manifest, m.lines.view_of()).len()
+        let notes_yes = if m.manifest.notes is .Some { "yes" } else { "no" }
+        let who = if m.manifest.imported { "Speaker" } else { "You, Them" }
+        let tz = meeting_effective_tz_offset_with(m.manifest, tz_at)
+        out.push("- ${m.manifest.id} · \"${title}\" · ${format_meeting_date_iso_offset(m.manifest.created_at_ms, tz)} ${format_meeting_clock_12h_offset(m.manifest.created_at_ms, tz)} · ${format_meeting_duration(dur)} · ${st} · ${src_lbl} (${turns_n} turns) · participants: ${who} · notes: ${notes_yes}\n")
+    }
+    .Ok(out)
+}
+priv fn mmcp_eq_ascii_ci_at(text: str, pos: u64, q: str, qs: u64, qlen: u64) -> bool {
+    if pos + qlen > text.len() { return false }
+    for k in 0..qlen {
+        let a = text.byte(pos + k)
+        let b = q.byte(qs + k)
+        let la = if a >= 'A' && a <= 'Z' { a + 32u8 } else { a }
+        let lb = if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
+        if la != lb { return false }
+    }
+    true
+}
+priv fn mmcp_highlight(text: str, query: str) -> str {
+    let out = ""
+    let last: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        let hit_len: u64 = 0
+        let qi: u64 = 0
+        while qi < query.len() {
+            let b = query.byte(qi)
+            if b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '"' {
+                qi += 1
+                continue
+            }
+            let ws = qi
+            while qi < query.len() {
+                let c = query.byte(qi)
+                if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '"' { break }
+                qi += 1
+            }
+            let tlen = qi - ws
+            if tlen > 0 && tlen > hit_len && mmcp_eq_ascii_ci_at(text, i, query, ws, tlen) { hit_len = tlen }
+        }
+        if hit_len > 0 && (i + hit_len == text.len() || (text.byte(i + hit_len) & 0xc0u8) != 0x80u8) {
+            out.push(text[last..i])
+            out.push("**")
+            out.push(text[i..(i + hit_len)])
+            out.push("**")
+            i += hit_len
+            last = i
+        } else {
+            let w = utf8_seq_len(text.byte(i))
+            i = if i + w <= text.len() { i + w } else { text.len() }
+        }
+    }
+    out.push(text[last..text.len()])
+    out
+}
+priv fn mmcp_query_search(args: Option<std.json.Cursor>, root: str, now_ms: u64) -> Result<str, str> needs { std.sys.Fs } {
+    let .Some(query) = mmcp_arg_string(args, "query") else { return .Err("Missing required argument: query") }
+    let qtrim = query.trim()
+    if qtrim.len() == 0 { return .Err("The search query has no words.") }
+    let since_ms = mmcp_arg_time(args, "since", now_ms, false)?
+    let until_ms = mmcp_arg_time(args, "until", now_ms, true)?
+    if since_ms is .Some(s) && until_ms is .Some(u) { if s >= u { return .Err("since must be earlier than until") } }
+    let mid_opt = mmcp_arg_string(args, "meeting_id")
+    let lim: u64 = match mmcp_arg_u64(args, "limit") { .Some(v) => v, .None => 10 }
+    if lim < 1 { lim = 1 }
+    if lim > 50 { lim = 50 }
+    let fuzzy = match mmcp_arg_bool(args, "fuzzy") { .Some(v) => v, .None => true }
+    let include_ip = match mmcp_arg_bool(args, "include_in_progress") { .Some(v) => v, .None => true }
+    let meetings = meeting_list_all(root, .None)
+    let cands: Vec<LoadedMeeting> = []
+    let by_id = false
+    if mid_opt is .Some(m) {
+        let mt = m.trim()
+        if mt.len() > 0 {
+            match meeting_resolve_index(meetings.view_of(), mt) {
+                .Ok(idx) => {
+                    cands.push(meetings[idx].clone())
+                    by_id = true
+                }
+                .Err(e) => return .Err(e)
+            }
+        }
+    }
+    let scope: Vec<LoadedMeeting> = []
+    let pool = if by_id { cands.view_of() } else { meetings.view_of() }
+    for i in 0..pool.len() {
+        let m = pool[i]
+        if !include_ip && m.in_progress { continue }
+        let start = m.manifest.created_at_ms
+        let dur = mmcp_meeting_duration_ms(m.manifest, m.lines.view_of(), m.in_progress, now_ms)
+        let end = if dur > 18_446_744_073_709_551_615u64 - start { 18_446_744_073_709_551_615u64 } else { start + dur }
+        if since_ms is .Some(s) && end < s { continue }
+        if until_ms is .Some(u) && start >= u { continue }
+        scope.push(m.clone())
+    }
+    let no_filter: Option<str> = .None
+    let hits = meeting_search_library(scope.view_of(), qtrim, no_filter, fuzzy, lim)
+    let out = ""
+    let mode = if fuzzy { "stemmed, fuzzy; quote words for exact phrases" } else { "stemmed, exact" }
+    if hits.len() == 0 {
+        out.push("0 matching passages for \"${qtrim}\" in ${scope.len()} meetings (${mode}).\n")
+        out.push("Try fewer or different words, fuzzy=true, or a wider since/until.\n")
+        return .Ok(out)
+    }
+    out.push("${hits.len()} matching passages for \"${qtrim}\" in ${scope.len()} meetings (${mode}).\n")
+    for i in 0..hits.len() {
+        let h = hits[i]
+        out.push("[${i + 1}] ${h.meeting_id} \"${h.meeting_title}\" · ${format_meeting_duration(h.start_ms)} · ${h.speaker_label} · score ${h.score_x1000}\n")
+        out.push("    hit: ${mmcp_highlight(h.snippet, qtrim)}\n")
+    }
+    out.push("\nRead around a hit with get_transcript(meeting_id, start=\"mm:ss\" a minute before).\n")
+    .Ok(out)
+}
+priv fn mmcp_query_transcript(args: Option<std.json.Cursor>, root: str, now_ms: u64, tz_at: u64 -> i64) -> Result<str, str> needs { std.sys.Fs } {
+    let .Some(meeting_id) = mmcp_arg_string(args, "meeting_id") else { return .Err("Missing required argument: meeting_id") }
+    let start_opt = mmcp_arg_offset(args, "start")?
+    let end_opt = mmcp_arg_offset(args, "end")?
+    let from_opt = mmcp_arg_offset(args, "from")?
+    let to_opt = mmcp_arg_offset(args, "to")?
+    if start_opt is .Some && from_opt is .Some { return .Err("Give either start or from, not both.") }
+    if end_opt is .Some && to_opt is .Some { return .Err("Give either end or to, not both.") }
+    let from_ms: Option<u64> = match start_opt { .Some(v) => .Some(v), .None => from_opt }
+    let to_ms: Option<u64> = match end_opt { .Some(v) => .Some(v), .None => to_opt }
+    let from_cmp: u64 = match from_ms { .Some(v) => v, .None => 0 }
+    if to_ms is .Some(t) { if from_cmp >= t { return .Err("The range start ${format_meeting_duration(from_cmp)} must be earlier than its end ${format_meeting_duration(t)}.") } }
+    let speaker_opt = mmcp_arg_string(args, "speaker")
+    let speaker_src: Option<MeetingSource> = .None
+    if speaker_opt is .Some(sp) {
+        let low = std.text.lower(sp.trim())
+        if low.len() == 0 || low == "all" || low == "both" || low == "any" { speaker_src = .None }
+        else if low == "you" || low == "me" || low == "microphone" || low == "mic" || low == "local" { speaker_src = .Some(.Microphone) }
+        else if low == "them" || low == "others" || low == "other" || low == "remote" || low == "system" || low == "computer" { speaker_src = .Some(.System) }
+        else { return .Err("Unknown speaker \"${low}\"; use \"you\", \"them\", or \"all\".") }
+    }
+    let max_chars: u64 = match mmcp_arg_u64(args, "max_chars") { .Some(v) => v, .None => 20_000 }
+    if max_chars == 0 { max_chars = 1 }
+    let cursor_opt = mmcp_arg_string(args, "cursor")
+    let cursor_idx: u64 = 0
+    if cursor_opt is .Some(cs) {
+        let ct = cs.trim()
+        if ct.len() > 0 {
+            let .Some(ci) = mmcp_parse_u64_digits(ct) else { return .Err("Invalid cursor; pass next_cursor from the previous call.") }
+            cursor_idx = ci
+        }
+    }
+    let meetings = meeting_list_headers(root, .None)
+    let idx = match meeting_resolve_index(meetings.view_of(), meeting_id) { .Ok(k) => k, .Err(e) => return .Err(e) }
+    meeting_ensure_lines(mut meetings[idx])
+    let m = meetings[idx]
+    let dur = mmcp_meeting_duration_ms(m.manifest, m.lines.view_of(), m.in_progress, now_ms)
+    let max_end = mmcp_meeting_max_end(m.manifest, m.lines.view_of(), m.in_progress, now_ms)
+    if from_ms is .Some(f) && f > 0 && f >= max_end {
+        let suffix = if m.in_progress { " so far" } else { "" }
+        return .Err("The range starts at ${format_meeting_duration(f)}, after the meeting's end at ${format_meeting_duration(max_end)}${suffix}.")
+    }
+    let in_range = filter_meeting_lines_range(m.lines.view_of(), from_ms, to_ms)
+    let selected: Vec<MeetingLine> = []
+    for i in 0..in_range.len() {
+        let line = in_range[i]
+        let ok = match speaker_src { .Some(s) => line.source == s, .None => true }
+        if ok { selected.push(line.clone()) }
+    }
+    let out = ""
+    let title = meeting_display_title(m.manifest)
+    let st = m.manifest.status.slug()
+    if m.in_progress { st.push(" (in progress)") }
+    let src_lbl = mmcp_source_label(m.source)
+    let tz = meeting_effective_tz_offset_with(m.manifest, tz_at)
+    out.push("${m.manifest.id} \"${title}\" · ${format_meeting_date_iso_offset(m.manifest.created_at_ms, tz)} ${format_meeting_clock_12h_offset(m.manifest.created_at_ms, tz)} · ${format_meeting_duration(dur)} · ${st} · ${src_lbl}\n")
+    if m.in_progress { out.push("Still being recorded: this is a provisional transcript and will change.\n") }
+    let turns = coalesce_meeting_turns(m.manifest, selected.view_of())
+    if selected.len() == 0 {
+        out.push("No transcript entries in this range.\n")
+        return .Ok(out)
+    }
+    if cursor_idx >= turns.len() {
+        out.push("(end of range)\n")
+        return .Ok(out)
+    }
+    let start_i = cursor_idx
+    let i = start_i
+    let used: u64 = 0
+    while i < turns.len() {
+        let t = turns[i]
+        let cost = t.text.len() + 24
+        if i > start_i && used + cost > max_chars { break }
+        used += cost
+        i += 1
+    }
+    let first_t = turns[start_i]
+    let last_t = turns[i - 1]
+    let sp_tag = match speaker_src { .Some(.Microphone) => " (You only)", .Some(.System) => " (Them only)", .None => "" }
+    out.push("Showing ${format_meeting_duration(first_t.start_ms)}–${format_meeting_duration(last_t.end_ms)}${sp_tag}:\n")
+    let k = start_i
+    while k < i {
+        let t = turns[k]
+        out.push("[${format_meeting_duration(t.start_ms)}] ${t.label}: ${t.text}\n")
+        k += 1
+    }
+    if i < turns.len() { out.push("next_cursor: ${i} (more follows; call get_transcript again with this cursor and the same filters)\n") } else { out.push("(end of range)\n") }
+    .Ok(out)
+}
+priv fn mmcp_query_notes(args: Option<std.json.Cursor>, root: str, tz_at: u64 -> i64) -> Result<str, str> needs { std.sys.Fs } {
+    let .Some(meeting_id) = mmcp_arg_string(args, "meeting_id") else { return .Err("Missing required argument: meeting_id") }
+    let meetings = meeting_list_headers(root, .None)
+    let idx = match meeting_resolve_index(meetings.view_of(), meeting_id) { .Ok(k) => k, .Err(e) => return .Err(e) }
+    let m = meetings[idx]
+    let title = meeting_display_title(m.manifest)
+    let out = "${m.manifest.id} \"${title}\" · ${format_meeting_date_iso_offset(m.manifest.created_at_ms, meeting_effective_tz_offset_with(m.manifest, tz_at))}\n"
+    if m.manifest.notes is .None {
+        if m.in_progress { out.push("No notes yet: the meeting is still ${m.manifest.status.slug()}. Stored notes are shown when present; automatic note generation is not yet enabled.\n") }
+        else {
+            out.push(if std.os.macos() { "No Apple Intelligence notes are stored for this meeting.\n" } else { "No summary notes are stored for this meeting.\n" })
+            if m.manifest.notes_error is .Some(er) { out.push("Last notes attempt failed: ${er}\n") }
+            out.push("This read-only server never generates notes. Use get_transcript to read the meeting.\n")
+        }
+        return .Ok(out)
+    }
+    let n = match m.manifest.notes { .Some(v) => v, .None => MeetingNotes {} }
+    out.push(if std.os.macos() { "Apple Intelligence title and summary for this meeting\n" } else { "Stored title and summary for this meeting\n" })
+    if n.title.trim().len() > 0 { out.push("Title: ${n.title.trim()}\n") }
+    let summ = n.summary.trim()
+    if summ.len() == 0 { out.push("Summary: (none)\n") } else { out.push("Summary: ${summ}\n") }
+    out.push("\nThis is only a short model-written overview and may be wrong. Read the transcript with get_transcript or search_transcripts for details, decisions, and action items.\n")
+    .Ok(out)
+}
+priv fn mmcp_query_chapters(args: Option<std.json.Cursor>, root: str, now_ms: u64, tz_at: u64 -> i64) -> Result<str, str> needs { std.sys.Fs } {
+    let .Some(meeting_id) = mmcp_arg_string(args, "meeting_id") else { return .Err("Missing required argument: meeting_id") }
+    let meetings = meeting_list_headers(root, .None)
+    let idx = match meeting_resolve_index(meetings.view_of(), meeting_id) { .Ok(k) => k, .Err(e) => return .Err(e) }
+    meeting_ensure_lines(mut meetings[idx])
+    let m = meetings[idx]
+    let title = meeting_display_title(m.manifest)
+    let out = "${m.manifest.id} \"${title}\" · ${format_meeting_date_iso_offset(m.manifest.created_at_ms, meeting_effective_tz_offset_with(m.manifest, tz_at))}\n"
+    let chs = m.manifest.chapters
+    if chs.len() == 0 {
+        if m.in_progress { out.push("No chapters yet: stored chapters are shown when present; automatic chapter generation is not yet enabled.\n") } else { out.push("No chapters are stored for this meeting. This read-only reader never generates them; read the meeting with get_transcript.\n") }
+        return .Ok(out)
+    }
+    out.push("${chs.len()} chapters:\n")
+    let dur = mmcp_meeting_max_end(m.manifest, m.lines.view_of(), m.in_progress, now_ms)
+    for i in 0..chs.len() {
+        let ch = chs[i]
+        let end = if i + 1 < chs.len() { chs[i + 1].start_ms } else { dur }
+        if end < ch.start_ms { end = ch.start_ms }
+        out.push("${i + 1}. ${format_meeting_duration(ch.start_ms)}–${format_meeting_duration(end)} · ${ch.title}\n")
+        if ch.summary.trim().len() > 0 { out.push("   ${ch.summary.trim()}\n") }
+    }
+    out.push("\nModel-written names that may be wrong. Read a chapter with get_transcript (start and end as shown).\n")
+    .Ok(out)
+}
+priv fn mmcp_tool_finish(res: Result<str, str>) -> Result<str, str> {
+    match res { .Ok(text) => .Ok(mmcp_tool_result(text, false)), .Err(e) => .Ok(mmcp_tool_result(e, true)) }
+}
+priv fn mmcp_call_tool(name: str, args: Option<std.json.Cursor>, root: str, now_ms: u64, tz_at: u64 -> i64) -> Result<str, str> needs { std.sys.Fs } {
+    if name == "list_meetings" { return mmcp_tool_finish(mmcp_query_list(args, root, now_ms, tz_at)) }
+    if name == "search_transcripts" { return mmcp_tool_finish(mmcp_query_search(args, root, now_ms)) }
+    if name == "get_transcript" { return mmcp_tool_finish(mmcp_query_transcript(args, root, now_ms, tz_at)) }
+    if name == "get_meeting_notes" { return mmcp_tool_finish(mmcp_query_notes(args, root, tz_at)) }
+    if name == "get_chapters" { return mmcp_tool_finish(mmcp_query_chapters(args, root, now_ms, tz_at)) }
+    .Err("Unknown tool: ${name}")
+}
+priv fn mmcp_resources_list_json(root: str, tz_at: u64 -> i64) -> str needs { std.sys.Fs } {
+    let meetings = meeting_list_headers(root, .None)
+    let s = "{\"resources\":["
+    for i in 0..meetings.len() {
+        if i > 0 { s.push(",") }
+        let m = meetings[i]
+        let title = meeting_display_title(m.manifest)
+        let desc = "Meeting transcript and notes, started ${format_meeting_date_iso_offset(m.manifest.created_at_ms, meeting_effective_tz_offset_with(m.manifest, tz_at))}"
+        s.push("{\"uri\":\"${mmcp_RESOURCE_SCHEME}${json_escape_str(m.manifest.id)}\",\"name\":\"${json_escape_str(m.manifest.id)}\",\"title\":\"${json_escape_str(title)}\",\"description\":\"${json_escape_str(desc)}\",\"mimeType\":\"text/markdown\"}")
+    }
+    s.push("]}")
+    s
+}
+priv fn mmcp_resource_read_md(root: str, uri: str, id_part: str, tz_at: u64 -> i64) -> Result<str, str> needs { std.sys.Fs } {
+    let meetings = meeting_list_headers(root, .None)
+    match meeting_resolve_index(meetings.view_of(), id_part) {
+        .Ok(idx) => {
+            meeting_ensure_lines(mut meetings[idx])
+            let m = meetings[idx]
+            let md = render_meeting_document_offset(m.manifest, m.lines.view_of(), meeting_effective_tz_offset_with(m.manifest, tz_at))
+            .Ok("{\"contents\":[{\"uri\":\"${json_escape_str(uri)}\",\"mimeType\":\"text/markdown\",\"text\":\"${json_escape_str(md)}\"}]}")
+        }
+        .Err(e) => .Err(e)
+    }
+}
+priv fn meeting_mcp_handle_line_tz(line: str, meetings_root: str, now_ms: u64, tz_at: u64 -> i64) -> Option<str> needs { std.sys.Fs } {
+    let trimmed = line.trim()
+    if trimmed.len() == 0 { return .None }
+    let src = trimmed.clone()
+    let bytes: [u8] = src
+    let scan = std.json.Cursor.new(bytes)
+    let is_obj: bool = try {
+        match scan.next_doc()? {
+            .Some(doc) => doc.kind()? is .Object
+            .None => false
+        }
+    } catch { std.json.Bad { .. } => false }
+    if !is_obj || !scan.at_end() { return .Some(mmcp_resp_err("null", -32700, "Parse error")) }
+    let root = std.json.Cursor.new(bytes)
+    let id_opt: Option<std.json.Cursor> = try { root.get_field("id")? } catch { std.json.Bad { .. } => .None }
+    let has_id = false
+    let id_raw = "null"
+    if id_opt is .Some(id_cur) {
+        has_id = true
+        let .Some(id_kind) = mmcp_kind(id_cur) else { return .Some(mmcp_resp_err("null", -32600, "Invalid Request: invalid id")) }
+        match id_kind {
+            .Str => {
+                let .Some(dec_id) = mmcp_as_str(id_cur) else { return .Some(mmcp_resp_err("null", -32600, "Invalid Request: invalid id")) }
+                id_raw = "\"${json_escape_str(dec_id)}\""
+            }
+            .Null => { id_raw = "null" }
+            .Number => {
+                let .Some(raw_num) = mmcp_raw_str(id_cur) else { return .Some(mmcp_resp_err("null", -32600, "Invalid Request: invalid id")) }
+                id_raw = raw_num
+            }
+            .Bool | .Array | .Object => return .Some(mmcp_resp_err("null", -32600, "Invalid Request: id must be string, number, or null"))
+        }
+    }
+    let err_id = id_raw.clone()
+    let method_opt: Option<std.json.Cursor> = try { root.get_field("method")? } catch { std.json.Bad { .. } => .None }
+    let method = match method_opt {
+        .Some(mc) => match mmcp_as_str(mc) { .Some(s) => s, .None => return .Some(mmcp_resp_err(err_id, -32602, "Invalid params: method must be a string")) }
+        .None => return .Some(mmcp_resp_err(err_id, -32602, "Invalid params: missing method"))
+    }
+    if method.starts_with("notifications/") { return .None }
+    if !has_id { return .None }
+    if method == "initialize" {
+        let proto = match mmcp_param_string(root, "protocolVersion") { .Some(v) => if v.len() > 0 { v } else { mmcp_DEFAULT_PROTOCOL.clone() }, .None => mmcp_DEFAULT_PROTOCOL.clone() }
+        let result = "{\"protocolVersion\":\"${json_escape_str(proto)}\",\"capabilities\":{\"tools\":{},\"resources\":{}},\"serverInfo\":{\"name\":\"hex-meetings\",\"version\":\"0.1.0-blood\",\"title\":\"Hex Meetings\"}}"
+        return .Some(mmcp_resp_ok(id_raw, result))
+    }
+    if method == "ping" { return .Some(mmcp_resp_ok(id_raw, "{}")) }
+    if method == "tools/list" { return .Some(mmcp_resp_ok(id_raw, mmcp_tools_json())) }
+    if method == "tools/call" {
+        let params_opt: Option<std.json.Cursor> = try { root.get_field("params")? } catch { std.json.Bad { .. } => .None }
+        let .Some(params) = params_opt else { return .Some(mmcp_resp_err(id_raw, -32602, "Invalid params: missing params")) }
+        if !(mmcp_kind(params) is .Some(.Object)) { return .Some(mmcp_resp_err(id_raw, -32602, "Invalid params: params must be an object")) }
+        let .Some(name) = mmcp_obj_string_field(params, "name") else { return .Some(mmcp_resp_err(id_raw, -32602, "Invalid params: missing tool name")) }
+        let args: Option<std.json.Cursor> = .None
+        let args_opt: Option<std.json.Cursor> = try { params.get_field("arguments")? } catch { std.json.Bad { .. } => .None }
+        if args_opt is .Some(ac) {
+            let .Some(ak) = mmcp_kind(ac) else { return .Some(mmcp_resp_err(id_raw, -32602, "Invalid params: arguments must be an object")) }
+            match ak {
+                .Null => {}
+                .Object => { args = .Some(ac) }
+                .Bool | .Number | .Str | .Array => return .Some(mmcp_resp_err(id_raw, -32602, "Invalid params: arguments must be an object"))
+            }
+        }
+        return match mmcp_call_tool(name, args, meetings_root, now_ms, tz_at) { .Ok(result) => .Some(mmcp_resp_ok(id_raw, result)), .Err(msg) => .Some(mmcp_resp_err(id_raw, -32602, msg)) }
+    }
+    if method == "resources/list" { return .Some(mmcp_resp_ok(id_raw, mmcp_resources_list_json(meetings_root, tz_at))) }
+    if method == "resources/templates/list" {
+        let result = "{\"resourceTemplates\":[{\"uriTemplate\":\"hex-meeting://{meeting_id}\",\"name\":\"meeting\",\"title\":\"Meeting Markdown\",\"description\":\"A meeting's metadata, stored notes, and transcript\",\"mimeType\":\"text/markdown\"}]}"
+        return .Some(mmcp_resp_ok(id_raw, result))
+    }
+    if method == "resources/read" {
+        let params_opt: Option<std.json.Cursor> = try { root.get_field("params")? } catch { std.json.Bad { .. } => .None }
+        let .Some(params) = params_opt else { return .Some(mmcp_resp_err(id_raw, -32602, "Invalid params: missing params")) }
+        if !(mmcp_kind(params) is .Some(.Object)) { return .Some(mmcp_resp_err(id_raw, -32602, "Invalid params: params must be an object")) }
+        let .Some(uri) = mmcp_obj_string_field(params, "uri") else { return .Some(mmcp_resp_err(id_raw, -32602, "Invalid params: missing uri")) }
+        if !uri.starts_with(mmcp_RESOURCE_SCHEME) { return .Some(mmcp_resp_err(id_raw, -32002, "unknown resource ${uri}")) }
+        let plen: u64 = 14
+        let id_end = uri.len()
+        while id_end > plen && uri.byte(id_end - 1) == '/' { id_end -= 1 }
+        let id_part = uri[plen..id_end].trim()
+        if id_part.len() == 0 { return .Some(mmcp_resp_err(id_raw, -32002, "unknown resource ${uri}")) }
+        return match mmcp_resource_read_md(meetings_root, uri, id_part, tz_at) { .Ok(md) => .Some(mmcp_resp_ok(id_raw, md)), .Err(e) => .Some(mmcp_resp_err(id_raw, -32002, e)) }
+    }
+    .Some(mmcp_resp_err(id_raw, -32601, "Method not found: ${method}"))
+}
+
+/// Maximum stdio line length (1 MiB) accepted by the Meetings MCP JSON-RPC server.
+priv const MMCP_MAX_LINE_BYTES: u64 = 1_048_576
+
+/// One decoded line frame emitted by `MmcpLineFramer`.
+@derive(Eq, Show)
+priv enum MmcpFrame {
+    Line { text: str }
+    InvalidUtf8
+    TooLong
+}
+
+/// Pure newline-delimited JSON-RPC frame decoder with CRLF stripping and a per-line byte cap.
+pub struct MmcpLineFramer {
+    priv buf: Vec<u8>
+    priv too_long: bool
+    priv max_line: u64
+}
+
+pub fn MmcpLineFramer.new(max_line: u64) -> MmcpLineFramer {
+    MmcpLineFramer { buf: Vec.with_capacity(256), too_long: false, max_line }
+}
+
+priv fn mmcp_take_line_frame(mut f: MmcpLineFramer) -> MmcpFrame {
+    if f.too_long {
+        f.too_long = false
+        f.buf.clear()
+        return .TooLong
+    }
+    let raw_len = f.buf.len()
+    let tlen = if raw_len > 0 && f.buf[raw_len - 1] == '\r' { raw_len - 1 } else { raw_len }
+    let all_b: [u8] = f.buf.view_of()
+    let text: Option<str> = try {
+        .Some(std.bytes.to_str(all_b[0..tlen])?)
+    } catch {
+        std.Malformed { .. } => .None
+    }
+    f.buf.clear()
+    match text {
+        .Some(s) => .Line { text: s }
+        .None => .InvalidUtf8
+    }
+}
+
+pub fn MmcpLineFramer.feed(mut f: MmcpLineFramer, chunk: [u8], mut out: Vec<MmcpFrame>) {
+    for ci in 0..chunk.len() {
+        let b = chunk[ci]
+        if b == '\n' {
+            out.push(mmcp_take_line_frame(mut f))
+        } else if !f.too_long {
+            if f.buf.len() >= f.max_line {
+                f.too_long = true
+                f.buf.clear()
+            } else {
+                f.buf.push(b)
+            }
+        }
+    }
+}
+
+pub fn MmcpLineFramer.finish(mut f: MmcpLineFramer) -> Option<MmcpFrame> {
+    if f.too_long {
+        f.too_long = false
+        f.buf.clear()
+        return .None
+    }
+    if f.buf.len() == 0 {
+        return .None
+    }
+    .Some(mmcp_take_line_frame(mut f))
+}
+
+priv fn mmcp_handle_frame_tz(frame: MmcpFrame, meetings_root: str, now_ms: u64, tz_at: u64 -> i64) -> Option<str> needs { std.sys.Fs } {
+    match frame {
+        .TooLong => .Some(mmcp_resp_err("null", -32700, "Parse error: line too long"))
+        .InvalidUtf8 => .Some(mmcp_resp_err("null", -32700, "Parse error"))
+        .Line { text } => meeting_mcp_handle_line_tz(text, meetings_root, now_ms, tz_at)
+    }
+}
+
+priv fn meeting_mcp_handle_line_live(line: str, meetings_root: str, now_ms: u64) -> Option<str> needs { std.sys.Fs, hex_host.AsrHost } {
+    meeting_mcp_handle_line_tz(line, meetings_root, now_ms, { ms => host_local_tz_offset_secs(ms) })
+}
+
+priv fn mmcp_handle_frame_live(frame: MmcpFrame, meetings_root: str, now_ms: u64) -> Option<str> needs { std.sys.Fs, hex_host.AsrHost } {
+    mmcp_handle_frame_tz(frame, meetings_root, now_ms, { ms => host_local_tz_offset_secs(ms) })
+}

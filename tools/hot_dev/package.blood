@@ -1,0 +1,11 @@
+/// Resident Blood Hex hot-reload watcher (replaces `scripts/hot-dev.py`).
+Package {
+    name: "hot_dev"
+    entry: "hot_dev.main"
+    caps: [.Fs, .Stdio, .Clock, .Env, .Process]
+    test_caps: [.Fs, .Stdio, .Clock, .Env, .Process]
+    ffi: Ffi {}
+    batches: [
+        Batch { name: "hot_dev", include: ["tools/hot_dev/*.blood"] }
+    ]
+}

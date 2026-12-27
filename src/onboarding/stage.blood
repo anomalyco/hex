@@ -1,0 +1,189 @@
+/// What the first-run guide keeps from frame to frame: one running clock, the page on show and the
+/// one on its way out, and whatever a page plays. The view only reads it, and nothing here moves
+/// once a page has settled.
+namespace hex
+
+/// What the guide shows. Setting up and waiting for the model have two pages each.
+@derive(Copy, Eq, Show)
+pub enum OnbPage {
+    Setup
+    Models
+    Demo
+    Microphone
+    Accessibility
+    Waiting
+    Sketch
+    Game
+    Ready
+}
+
+/// How long a page stays visible while it leaves.
+priv const ONB_LEAVING: f32 = 0.4
+/// After a grant the check rests a moment, then the card floats away.
+priv const ONB_GRANT_BEAT: f32 = 0.6
+priv const ONB_FLOAT_OFF: f32 = 0.7
+priv const ONB_LOGIN_BURST: f32 = 0.6
+
+priv const SKETCH_LEAD_IN: f32 = 0.6
+priv const SKETCH_HOLD: f32 = 1.6
+priv const SKETCH_COUNT: u64 = 3
+
+pub struct OnbStage {
+    priv art: OnbArt = OnbArt {}
+    /// Motion is turned down: things fade in place.
+    priv still: bool = false
+    priv clock: f32 = 0.0
+    priv page: OnbPage = OnbPage.Setup
+    priv opened: f32 = -100.0
+    /// The page just turned: the time waited for that press isn't part of its entrance.
+    priv fresh: bool = false
+    /// The page before this one, still fading out.
+    priv last: OnbPage = OnbPage.Setup
+    priv last_opened: f32 = -100.0
+    /// The demo's timetable while it is on.
+    priv play: Option<OnbPlay> = Option<OnbPlay>.None
+    /// The voice pill of the page on show and of the one leaving.
+    priv pill: OnbPill = OnbPill.new()
+    priv last_pill: OnbPill = OnbPill.new()
+    /// The practice since it was last opened, what shuffles its messages, and the most of them that
+    /// ever burned in one go.
+    priv game: OnbGame = OnbGame {}
+    priv seed: u64 = 0
+    priv best: u64 = 0
+    /// The scene playing while the model finishes, and when its first key goes down.
+    priv sketch: Option<OnbScene> = Option<OnbScene>.None
+    priv sketch_from: f32 = 0.0
+    /// How far the scene had played at the last look.
+    priv sketch_seen: f32 = 0.0
+    priv sketches_played: u64 = 0
+    /// When the permission on show was given.
+    priv granted: f32 = 1000000.0
+    /// When the model was first on this computer.
+    priv here_at: f32 = 1000000.0
+    /// When launching at login was switched on.
+    priv login_on: f32 = -100.0
+}
+
+/// Seconds the page on show has been up.
+@budget(max_heap_allocs: 0)
+pub fn OnbStage.now(g: OnbStage) -> f32 { g.clock - g.opened }
+
+/// Whether the page before this one is still on its way out.
+@budget(max_heap_allocs: 0)
+pub fn OnbStage.leaving(g: OnbStage) -> bool { !(g.last == g.page) && g.now() < ONB_LEAVING }
+
+/// Turns to `to`, restarting what it plays.
+pub fn OnbStage.turn(mut g: OnbStage, to: OnbPage) {
+    if g.page == to { return }
+    g.last = g.page
+    g.last_opened = g.opened
+    g.page = to
+    g.opened = g.clock
+    g.fresh = true
+    g.last_pill = g.pill
+    g.pill = OnbPill.new()
+    if to is .Demo { g.play = .Some(OnbPlay.new()) }
+    if to is .Game {
+        g.game = OnbGame.new(g.seed, g.best)
+        // Other messages next time; seed 0 always tells the same stories.
+        if g.seed != 0 { g.seed += 1 }
+    }
+    g.granted = ONB_NEVER
+}
+
+/// Opens the guide on `page` as if it had just appeared.
+pub fn OnbStage.open(mut g: OnbStage, page: OnbPage) {
+    g.page = if page is .Setup { .Ready } else { .Setup }
+    g.sketch = .None
+    g.sketches_played = 0
+    g.turn(page)
+    g.last = page
+}
+
+/// Seconds into the scene that is playing; below zero while its card comes in.
+@budget(max_heap_allocs: 0)
+pub fn OnbStage.sketch_t(g: OnbStage) -> f32 { g.clock - g.sketch_from }
+
+/// Whether there is another scene to watch while waiting.
+@budget(max_heap_allocs: 0)
+pub fn OnbStage.sketches_left(g: OnbStage) -> bool { g.sketches_played < SKETCH_COUNT }
+
+/// Plays the next scene.
+pub fn OnbStage.watch(mut g: OnbStage) {
+    if g.sketch is .Some || !g.sketches_left() { return }
+    g.sketch = .Some(OnbScene.play(onb_script_extra(g.sketches_played), SKETCH_LEAD_IN + 1.0))
+    g.sketch_from = g.clock + SKETCH_LEAD_IN
+    g.sketch_seen = -SKETCH_LEAD_IN
+    g.sketches_played += 1
+}
+
+/// Ends the scene once it has been read, or at its next pause when the model is `here`.
+pub fn OnbStage.direct(mut g: OnbStage, here: bool) {
+    let .Some(scene) = g.sketch else { return }
+    let t = g.sketch_t()
+    let over = t >= scene.end + SKETCH_HOLD || (here && (t < 0.0 || scene.pauses_between(g.sketch_seen, t)))
+    g.sketch_seen = t
+    if over { g.sketch = .None }
+}
+
+/// Keeps when the model turned up.
+@budget(max_heap_allocs: 0)
+pub fn OnbStage.note_model(mut g: OnbStage, here: bool) {
+    if !here { g.here_at = ONB_NEVER } else if g.here_at >= ONB_NEVER { g.here_at = g.clock }
+}
+
+/// Keeps when the permission on show was given. True once its card has floated away.
+@budget(max_heap_allocs: 0)
+pub fn OnbStage.floated_off(mut g: OnbStage, given: bool) -> bool {
+    if !given { g.granted = ONB_NEVER } else if g.granted >= ONB_NEVER { g.granted = g.clock }
+    g.clock - g.granted >= ONB_GRANT_BEAT + ONB_FLOAT_OFF
+}
+
+/// Whether the demo has played to its end.
+@budget(max_heap_allocs: 0)
+pub fn OnbStage.played(g: OnbStage) -> bool {
+    match g.play {
+        .Some(play) => g.now() >= play.ends
+        .None => true
+    }
+}
+
+/// "Done": the practice's score comes up. False if nothing was answered yet.
+pub fn OnbStage.finish_game(mut g: OnbStage) -> bool { g.game.finish(g.now()) }
+
+/// Moves the practice on, and its voice pill to what the microphone hears.
+priv fn OnbStage.step_game(mut g: OnbStage, dt: f32, voice: f32) -> bool {
+    let now = g.now()
+    g.game.tidy(now)
+    let up = g.pill.scope.step_rms(dt, g.game.hud(now), voice)
+    if up != g.game.pill_up {
+        g.game.pill_up = up
+        g.game.pill_turned = now
+    }
+    up || g.game.moves(now)
+}
+
+/// Moves the guide on by `dt` seconds. `fetching` keeps the setup pages' pill alive, and `voice` is the
+/// microphone's level. Returns whether anything still moves.
+pub fn OnbStage.step(mut g: OnbStage, dt: f32, fetching: bool, voice: f32) -> bool {
+    if g.fresh { g.fresh = false } else { g.clock += dt }
+    let now = g.now()
+    let floating = g.clock >= g.granted && g.clock - g.granted < ONB_GRANT_BEAT + ONB_FLOAT_OFF + 0.1
+    let live = now < 1.8 || floating || g.clock - g.login_on < ONB_LOGIN_BURST
+    match g.page {
+        .Demo => {
+            if g.play is .Some(play) { g.pill.follow(play, now) }
+            live = live || !g.played()
+        }
+        .Setup | .Waiting => {
+            if fetching {
+                let _ = g.pill.scope.step(dt, .Processing, 0.0)
+                live = true
+            }
+        }
+        .Sketch => { live = true }
+        .Game => { live = g.step_game(dt, voice) || live }
+        _ => ()
+    }
+    live
+}

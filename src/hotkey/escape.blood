@@ -1,0 +1,56 @@
+/// Shared Escape-ownership guard for the global hotkey event tap and matcher.
+/// Keeps quick shortcut chords (e.g. Opt+Esc) and modified/repeated Escape safe while
+/// allowing Escape to cancel mature holds, locked/toggle takes, or pending auto-submit.
+/// Zero hex_host imports.
+namespace hex
+
+/// Hex's mature-hold threshold for Escape ownership (300 ms, distinct from 220 ms double-tap).
+priv const ESCAPE_HOLD_MATURE_NS: u64 = 300_000_000
+
+@derive(Copy)
+priv struct EscapeEnv {
+    phase: DictationPhase = DictationPhase.Idle
+    paused: bool = false
+    recording_hotkey: bool = false
+    auto_submit_pending: bool = false
+    now_ns: u64 = 0
+    cancel_any_mode: bool = false
+}
+
+@derive(Copy)
+priv struct EscapeKey {
+    mask: u32 = 0
+    is_repeat: bool = false
+    active_session: bool = false
+    now_ns: u64 = 0
+    cancel_any_mode: bool = false
+}
+
+@budget(max_heap_allocs: 0)
+priv fn escape_hold_mature(hm: HotkeyMatcher, now_ns: u64) -> bool {
+    if !hm.chord_held || hm.locked_hands_free || hm.toggled_on { return true }
+    hm.press_ns > 0 && now_ns >= hm.press_ns && (now_ns - hm.press_ns) >= ESCAPE_HOLD_MATURE_NS
+}
+
+/// True when the macOS event tap should swallow an unmodified, non-repeat Escape press.
+/// Excludes paused shortcuts, shortcut recording, idle, release-tail and finalizing phases.
+@budget(max_heap_allocs: 0)
+priv fn escape_should_swallow(hm: HotkeyMatcher, env: EscapeEnv) -> bool {
+    if env.paused || env.recording_hotkey { return false }
+    if env.auto_submit_pending { return true }
+    if env.cancel_any_mode { return !(env.phase is .Idle) }
+    if !(env.phase is .Recording) { return false }
+    escape_hold_mature(hm, env.now_ns)
+}
+
+/// Matcher decision for a `KEY_ESCAPE` key-down event during an active recording session.
+/// Unmodified Escape cancels and swallows once mature; holding only the trigger modifier on a
+/// mature hold cancels as a pass-through (never swallowed); all other Escape presses pass through.
+@budget(max_heap_allocs: 0)
+priv fn escape_match_action(hm: HotkeyMatcher, key: EscapeKey) -> HotkeyAction {
+    if !key.active_session || key.is_repeat { return .None }
+    if !key.cancel_any_mode && !escape_hold_mature(hm, key.now_ns) { return .None }
+    if key.mask == 0u32 { return .Cancel { swallow: true } }
+    if hm.chord_held && binding_mods_match(hm.binding, key.mask) { return .Cancel { swallow: false } }
+    .None
+}

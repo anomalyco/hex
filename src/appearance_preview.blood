@@ -1,0 +1,264 @@
+/// Inline Appearance preview stage: a looping sample phrase streamed through the real Live Words
+/// orb -> capsule (or the waveform pill with a quiet Listening | Processing switcher and Motion
+/// replays), and the voice optics that light it.
+/// Pure geometry and stepping shared by the companion window, headless renders and the top-right
+/// Preview button. Zero host imports.
+namespace hex
+
+priv const APPEARANCE_STAGE_WORDS_H: f32 = 128.0
+priv const APPEARANCE_STAGE_WAVE_H: f32 = 152.0
+/// Motion replay: the real exit plays for the first 0.34 s, then the entrance until 1.10 s.
+priv const APPEARANCE_REPLAY_HIDE_S: f32 = 0.34
+priv const APPEARANCE_REPLAY_END_S: f32 = 1.10
+/// One loop: 1.0 s orb, words stream in, the sentence holds, then it tucks back into the orb.
+priv const APPEARANCE_CYCLE_S: f32 = 8.4
+priv const APPEARANCE_WORD_S: f32 = 0.28
+priv const APPEARANCE_SAMPLE: str = "Let's ship the beta right after lunch and share a quick note with the team."
+/// Live open starts mid-sentence; headless renders show nearly the whole phrase.
+priv const APPEARANCE_OPEN_CLOCK_S: f32 = 2.6
+priv const APPEARANCE_RENDER_CLOCK_S: f32 = 4.6
+/// Critically damped tuck back to the 38 pt orb at the end of each Live Words cycle (settles before the next phrase).
+priv const APPEARANCE_TUCK_OMEGA: f32 = 8.0
+/// Preview state for the Appearance stage (`state`: 0 Listening / 1 Processing, Waveform only;
+/// Live Words always plays the looping orb -> words capsule).
+priv struct AppearancePreview {
+    state: u64 = 0
+    /// Seconds into a Motion replay (0 = idle).
+    motion_replay_s: f32 = 0.0
+    /// Capsule width limit, gliding as the window resizes.
+    cap_limit: Spring = Spring {}
+    clock_s: f32 = APPEARANCE_OPEN_CLOCK_S
+    seeded: bool = false
+    last_text: str = ""
+    tucking: bool = false
+    tuck_from_w: f32 = LIVE_CAP_H
+    tuck_w: Spring = Spring { x: LIVE_CAP_H, v: 0.0 }
+    cap: LiveCaptionState = LiveCaptionState {}
+    orb: WrapOrbit = WrapOrbit {}
+    optic_v: f32 = 0.0
+    optic_fast: f32 = 0.0
+    optic_slow: f32 = 0.0
+    optic_pulse: f32 = 0.0
+}
+
+/// The sample phrase revealed word by word at `clock_s` (empty during the orb beats).
+priv fn appearance_sample_text(clock_s: f32) -> str {
+    let t = clock_s - std.f32.floor(clock_s / APPEARANCE_CYCLE_S) * APPEARANCE_CYCLE_S
+    if t < 1.0 || t >= 7.2 { return "" }
+    let n = std.f32.floor((t - 1.0) / APPEARANCE_WORD_S).to_u64() + 1
+    let words: u64 = 0
+    for i in 0..APPEARANCE_SAMPLE.len() {
+        if APPEARANCE_SAMPLE.byte(i) == ' ' {
+            words += 1
+            if words == n { return APPEARANCE_SAMPLE[0..i].clone() }
+        }
+    }
+    APPEARANCE_SAMPLE.clone()
+}
+
+/// HUD mode the stage (and the Preview button) shows: Live Words always listens.
+@budget(max_heap_allocs: 0)
+priv fn appearance_preview_hud_mode(state: u64, live_preview: bool) -> HudMode {
+    if !live_preview && state == 1 { HudMode.Processing } else { HudMode.Listening }
+}
+
+/// Effective HUD mode: hides non-error states when `hud_visible` is false unless the user
+/// explicitly triggered the Appearance Preview button. Errors always stay visible.
+@budget(max_heap_allocs: 0)
+priv fn effective_hud_mode(mode: HudMode, hud_visible: bool, preview_now: bool, preview_state: u64, live_preview: bool) -> HudMode {
+    if preview_now { return appearance_preview_hud_mode(preview_state, live_preview) }
+    if !hud_visible && !(mode is .Error) { return HudMode.Hidden }
+    mode
+}
+
+priv fn preview_state_labels() -> Vec<str> {
+    ["Listening", "Processing"]
+}
+
+/// Stage height: a compact words stage, a taller waveform stage with room for its switcher.
+@budget(max_heap_allocs: 0)
+priv fn appearance_stage_h(live_preview: bool) -> f32 {
+    if live_preview { APPEARANCE_STAGE_WORDS_H } else { APPEARANCE_STAGE_WAVE_H }
+}
+
+/// Picks the Waveform preview state (0 Listening, 1 Processing).
+pub fn HistoryUiState.set_preview_state(mut st: HistoryUiState, index: u64) {
+    st.appearance.state = if index > 1 { 1u64 } else { index }
+    st.dirty = true
+}
+
+/// Mode the stage scope steps with this frame: the real exit, then the real entrance, while a
+/// Motion replay runs (the replay clock advances here).
+priv fn appearance_stage_scope_mode(mut st: HistoryUiState, dt_s: f32, live_preview: bool) -> HudMode {
+    let pmode = appearance_preview_hud_mode(st.appearance.state, live_preview)
+    if st.appearance.motion_replay_s <= 0.0 { return pmode }
+    let t = st.appearance.motion_replay_s
+    st.appearance.motion_replay_s = t + hex_dsp.f32_clamp(dt_s, 0.0, 0.05)
+    if st.appearance.motion_replay_s >= APPEARANCE_REPLAY_END_S { st.appearance.motion_replay_s = 0.0 }
+    st.dirty = true
+    if t < APPEARANCE_REPLAY_HIDE_S { HudMode.Hidden } else { pmode }
+}
+
+/// Advances the stage one frame: the sample clock, voice optics, the orb and the word conveyor.
+/// `scope` is the stage's waveform scope (mic-driven, or the synthetic voice without a mic).
+priv fn step_appearance_preview(mut st: HistoryUiState, handle: u64, dt_s: f32, live_preview: bool, max_words_w: u32, stage_w: f32, scope: DotScope) needs { ui.WindowHost } {
+    if !st.appearance.seeded {
+        seed_appearance_preview(mut st, handle, live_preview, max_words_w, stage_w, scope, APPEARANCE_OPEN_CLOCK_S)
+        return
+    }
+    let dt = hex_dsp.f32_clamp(dt_s, 0.0, 0.05)
+    let glass = live_preview
+    if glass { st.appearance.clock_s = st.appearance.clock_s + dt }
+    let (lv, _) = live_voice_reactivity(scope.t0.glow_fast, scope.v0.level)
+    st.appearance.optic_v = step_optic_voice(st.appearance.optic_v, lv, dt)
+    st.appearance.optic_pulse = step_optic_syllable(mut st.appearance.optic_fast, mut st.appearance.optic_slow, lv, dt)
+    if glass {
+        let text = appearance_sample_text(st.appearance.clock_s)
+        if text != st.appearance.last_text {
+            if st.appearance.last_text.len() == 0 { st.appearance.orb.launch() }
+            if text.len() == 0 {
+                if st.appearance.cap.words.len() > 0 && st.appearance.cap.capsule_w > LIVE_CAP_H + 0.25 {
+                    st.appearance.tucking = true
+                    st.appearance.tuck_from_w = st.appearance.cap.capsule_w
+                    st.appearance.tuck_w = Spring { x: st.appearance.cap.capsule_w, v: 0.0 }
+                } else {
+                    st.appearance.tucking = false
+                    st.appearance.cap.clear()
+                }
+            } else {
+                if st.appearance.tucking {
+                    st.appearance.tucking = false
+                    st.appearance.cap.clear()
+                }
+                if handle != 0 { st.appearance.cap.set_text_measured(handle, text) }
+                else { st.appearance.cap.set_text_approx(text) }
+            }
+            st.appearance.last_text = move text
+        }
+    } else if st.appearance.last_text.len() > 0 || st.appearance.cap.words.len() > 0 || st.appearance.tucking {
+        st.appearance.last_text = ""
+        st.appearance.tucking = false
+        st.appearance.cap.clear()
+    }
+    let docked = st.appearance.cap.words.len() > 0 && !st.appearance.tucking
+    st.appearance.orb.step_words(dt, scope.input_level, docked)
+    let _ = st.appearance.cap_limit.step(appearance_cap_target(max_words_w, stage_w), DS_ANIM_THUMB_OMEGA, dt)
+    if st.appearance.tucking {
+        let moving = st.appearance.tuck_w.step(LIVE_CAP_H, APPEARANCE_TUCK_OMEGA, dt)
+        st.appearance.cap.capsule_w = hex_dsp.f32_clamp(st.appearance.tuck_w.x, LIVE_CAP_H, st.appearance.cap_limit.x)
+        if !moving || st.appearance.cap.capsule_w <= LIVE_CAP_H + 0.25 {
+            st.appearance.tucking = false
+            st.appearance.cap.clear()
+        }
+    } else {
+        let _ = st.appearance.cap.step(dt, st.appearance.cap_limit.x)
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn appearance_cap_target(max_words_w: u32, stage_w: f32) -> f32 {
+    let hi = hex_dsp.f32_max(stage_w - 48.0, LIVE_CAP_MIN_W)
+    hex_dsp.f32_clamp(max_words_w.to_f32(), LIVE_CAP_MIN_W, hi)
+}
+
+/// Settles the stage at `clock_s` (about 40 frames of pure float math) so the first frame already
+/// shows a crisp, correctly sized capsule instead of an empty orb.
+priv fn seed_appearance_preview(mut st: HistoryUiState, handle: u64, live_preview: bool, max_words_w: u32, stage_w: f32, scope: DotScope, clock_s: f32) needs { ui.WindowHost } {
+    let dt: f32 = 1.0 / 60.0
+    let frames: u64 = 40
+    st.appearance.cap.clear()
+    st.appearance.last_text = ""
+    st.appearance.tucking = false
+    st.appearance.tuck_from_w = LIVE_CAP_H
+    st.appearance.tuck_w = Spring { x: LIVE_CAP_H, v: 0.0 }
+    st.appearance.orb = WrapOrbit {}
+    st.appearance.orb.launch()
+    st.appearance.cap_limit = Spring { x: appearance_cap_target(max_words_w, stage_w), v: 0.0 }
+    st.appearance.clock_s = clock_s - frames.to_f32() * dt
+    st.appearance.seeded = true
+    for _ in 0..frames {
+        step_appearance_preview(mut st, handle, dt, live_preview, max_words_w, stage_w, scope)
+    }
+    st.dirty = true
+}
+
+/// The calm studio plate behind the preview: the HUD's own dark canvas, a whisper of state-tinted
+/// ambient light where the pill sits, and a crisp perimeter that frames it in Light mode.
+priv fn draw_stage_plate(mut fb: ui.engine.FrameBuffers, stage: ui.Rect, clip: ui.Rect, cy: f32, state: u64, live: bool, dark: Palette, pal: Palette) {
+    fb.quads.push(ui.engine.gradient_quad(stage, clip, 0u32, DS_R_CARD, dark.canvas_top, dark.canvas_bottom, true, 0.0, 0.0, 1.0))
+    let (glow_col, glow_a) = if !live && state == 1 { (dark.agent_glow, 0.036f32) } else { (dark.pill_rim, 0.09f32) }
+    fb.quads.push(ui.engine.glow_quad(stage.x + stage.w * 0.5, cy, min_f32(stage.w * 0.44, 270.0), 60.0, clip, 0u32, glow_col, 0.46, glow_a))
+    fb.quads.push(ui.engine.quad(stage, clip, ui.engine.QUAD_RECT, 0u32, DS_R_CARD, 0.75, ui.Color.clear(), pal.group_border, 0.0, 0.0, 0.0, 1.0))
+}
+
+/// The real Live Words glass: smoked squircle plate, the selected GPU Liquid Glass rim and
+/// the Rich Loupe word lane, centered on the stage.
+priv fn draw_stage_orb(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, stage: ui.Rect, clip: ui.Rect, stage_clip: ui.Rect, rim: LiveWordsRim, dark: Palette) {
+    let uni = unified_orb_capsule_rect(st.appearance.cap, stage.x + stage.w * 0.5, stage.y + stage.h * 0.5, stage.w - 20.0, HudMotionPose {})
+    fb.quads.push(ui.engine.quad(uni, stage_clip, ui.engine.QUAD_RECT, ui.engine.QUAD_SQUIRCLE, uni.h * 0.5, 0.0,
+        color_with_alpha(dark.pill_fill, 0.88), ui.Color.clear(), 10.0, 3.0, 0.42, 1.0))
+    if st.companion_shader_ready {
+        let orb = st.appearance.orb
+        let (body, onset, ang) = orb.glass_terms(uni, st.appearance.optic_v, st.appearance.optic_pulse)
+        fb.quads.push(glass_material_orb(uni, stage_clip, rim.material(), body, onset, ang, orb.dock_t, 1.0, 1.0, dark))
+    } else {
+        fb.quads.push(ui.engine.quad(uni, stage_clip, ui.engine.QUAD_RECT, ui.engine.QUAD_SQUIRCLE, uni.h * 0.5, 0.75,
+            ui.Color.clear(), dark.pill_rim_active, 0.0, 0.0, 0.0, 1.0))
+    }
+    // Loupe glyphs carry their lens mode in the clip height, so they can't be re-clipped: draw
+    // them only while the whole capsule is inside the scrolled page.
+    if st.appearance.cap.words.len() > 0 && uni.y >= clip.y + 2.0 && uni.y + uni.h <= clip.y + clip.h - 2.0 {
+        let (cap_a, cphase) = if st.appearance.tucking {
+            let span = hex_dsp.f32_max(st.appearance.tuck_from_w - LIVE_CAP_H, 1.0)
+            let t = ui.clamp01((uni.w - LIVE_CAP_H) / span)
+            (t * t, CaptionPhase.Finishing)
+        } else {
+            (1.0f32, CaptionPhase.Active)
+        }
+        if cap_a > 0.01 && (!st.appearance.tucking || uni.w > LIVE_CAP_H + 4.0) {
+            draw_live_words_in_lane(mut fb, mut tb, st.appearance.cap, uni, cap_a, cphase, dark, 6u32, LIVE_CAP_PAD_X, 0.0)
+        }
+    }
+}
+
+/// Hero preview stage: the pill at real 1:1 scale on the HUD's dark canvas. Live Words plays the
+/// looping orb -> words capsule alone; the waveform adds the Listening | Processing switcher and
+/// replays the chosen Motion through its real exit and entrance.
+priv fn draw_appearance_stage(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, snap: SettingsSnap, anim: CompanionAnim, scope: DotScope, stage: ui.Rect, clip: ui.Rect, pal: Palette) {
+    let stage_clip = rect_intersect(stage, clip)
+    if stage_clip.h <= 1.0 { return }
+    let dark = Palette.dark()
+    if !snap.hud_visible {
+        fb.quads.push(ui.engine.gradient_quad(stage, stage_clip, 0u32, DS_R_CARD, dark.canvas_top, dark.canvas_bottom, true, 0.0, 0.0, 1.0))
+        fb.quads.push(ui.engine.quad(stage, stage_clip, ui.engine.QUAD_RECT, 0u32, DS_R_CARD, 0.75, ui.Color.clear(), pal.group_border, 0.0, 0.0, 0.0, 1.0))
+        let mid_y = stage.y + stage.h * 0.5
+        push_symbol(mut fb, mut tb, ui.Rect.new(stage.x + (stage.w - 18.0) * 0.5, mid_y - 20.0, 18.0, 18.0), stage_clip, "eye.slash", 15.0, ICON_WEIGHT_REGULAR, dark.label_tertiary)
+        push_text(mut fb, mut tb, text_line(stage.x + DS_SPACE_5, mid_y + 12.0, hex_dsp.f32_max(stage.w - DS_SPACE_5 * 2.0, 0.0), DS_FONT_SUB), stage_clip, "Indicator hidden while dictating", DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_CENTER, dark.label_secondary)
+        return
+    }
+    let live = snap.live_preview
+    let cy = if live { stage.y + stage.h * 0.5 } else { stage.y + 56.0 }
+    draw_stage_plate(mut fb, stage, stage_clip, cy, st.appearance.state, live, dark, pal)
+    if live {
+        draw_stage_orb(mut fb, mut tb, st, stage, clip, stage_clip, snap.live_words_rim, dark)
+        return
+    }
+    let pose = scope.motion_pose()
+    let q0 = fb.quads.len()
+    let s0 = fb.strokes.len()
+    let t0 = fb.tris.len()
+    draw_hud_pill_ex(mut fb, scope, snap.scope, dark, stage.x + stage.w * 0.5, cy + pose.dy, 1.0, pose, 2.0, stage_clip, false, 0.0)
+    scope_clip_emitted(mut fb, q0, s0, t0, stage_clip)
+    let labels = preview_state_labels()
+    let sw = preview_switch_rect(stage)
+    let ptr = page_pointer(st)
+    let hover: Option<u64> = if ptr.on(sw) is .Idle { .None } else { segment_at(sw, labels, ptr.hover_x, ptr.hover_y) }
+    let thumb = if st.anim.seeded { anim.preview_state.x } else { st.appearance.state.to_f32() }
+    draw_segmented(mut fb, mut tb, sw, stage_clip, labels, thumb, .None, hover, dark.control_well, dark)
+}
+
+/// Waveform state switcher centered near the foot of the stage.
+priv fn preview_switch_rect(stage: ui.Rect) -> ui.Rect {
+    let w = segmented_w(preview_state_labels())
+    ui.Rect.new(stage.x + (stage.w - w) * 0.5, stage.y + stage.h - 14.0 - DS_SEG_COMPACT_H, w, DS_SEG_COMPACT_H)
+}

@@ -1,0 +1,182 @@
+/// Unit tests for responsive History master-detail geometry, UTF-8 wrapping, selected-ID
+/// preservation, inspector action clicks, and standalone `cleanup_ms` persistence.
+namespace hex
+
+test "history master-detail splits at 780 pt, keeps master and detail disjoint, and collapses below" {
+    assert !hist_is_split(660.0)
+    assert !hist_is_split(779.0)
+    assert hist_is_split(780.0)
+    assert hist_is_split(DS_WINDOW_W)
+    let st = HistoryUiState.new()
+    st.width = DS_WINDOW_W
+    st.height = DS_WINDOW_H
+    let mx = hist_master_x(st.width)
+    let mw = hist_master_w(st.width)
+    let dr = hist_detail_rect(st)
+    assert mx + mw < dr.x
+    assert dr.w >= 260.0
+    assert dr.x + dr.w <= st.width - DS_BODY_INSET
+    // Wide window caps at HIST_MAX_W and stays inside the inset body.
+    assert hist_pane_w(2400.0) == HIST_MAX_W
+    assert hist_pane_x(2400.0) >= DS_SIDEBAR_W + DS_PAGE_PAD
+    // Below breakpoint master spans the full column.
+    assert hist_master_w(700.0) == hist_pane_w(700.0)
+}
+
+test "hist_wrap_lines splits on spaces, keeps newlines, and hard-wraps UTF-8 safely" {
+    let wrapped = hist_wrap_lines("one two three four five six seven", 80.0, 13.5)
+    assert wrapped.len() >= 2
+    let multi = hist_wrap_lines("first\nsecond\n\nthird", 400.0, 13.5)
+    assert multi.len() == 3 && multi[0] == "first" && multi[1] == "second" && multi[2] == "third"
+    let utf = hist_wrap_lines("caféééééééééééééééééééé", 70.0, 13.5)
+    assert utf.len() >= 2
+    assert hist_wrap_lines("", 200.0, 13.5).len() == 0
+    let ce = TranscriptEntry { id: 2, created_ms: 1, raw_text: "half spoken", final_text: "", app_bundle: "com.a", model_name: "p", duration_ms: 100, asr_ms: 10, word_count: 2 }
+    assert hist_is_cancelled(ce) && hist_row_source_text(HistoryViewMode.Final, ce) == "half spoken"
+    assert hist_copy_text(HistoryViewMode.Final, ce) == "half spoken"
+    let cjk = hist_wrap_lines("日本語のテスト文字列を安全に折り返す確認用テキスト", 120.0, 13.5)
+    assert cjk.len() >= 3
+}
+
+test "query_changed disables ID preservation so clearing search lands on row 0" {
+    let st = HistoryUiState.new()
+    st.set_entries([
+        TranscriptEntry { id: 5, created_ms: 100, raw_text: "hit", final_text: "hit", app_bundle: "com.a", model_name: "p", duration_ms: 100, asr_ms: 10, word_count: 1 },
+    ], 2, 2)
+    let _ = query_changed(mut st)
+    st.set_entries([
+        TranscriptEntry { id: 9, created_ms: 200, raw_text: "new", final_text: "new", app_bundle: "com.a", model_name: "p", duration_ms: 100, asr_ms: 10, word_count: 1 },
+        TranscriptEntry { id: 5, created_ms: 100, raw_text: "hit", final_text: "hit", app_bundle: "com.a", model_name: "p", duration_ms: 100, asr_ms: 10, word_count: 1 },
+    ], 2, 2)
+    assert st.selected_idx == 0 && st.detail_scroll_y == 0.0
+}
+
+test "set_entries preserves selected entry ID across prepends and resets detail scroll on change" {
+    let st = HistoryUiState.new()
+    st.width = DS_WINDOW_W
+    st.height = 320.0
+    let long_txt = "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\nl11\nl12\nl13\nl14\nl15\nl16\nl17\nl18\nl19\nl20"
+    st.detail_scroll_y = 40.0
+    st.set_entries([
+        TranscriptEntry { id: 10, created_ms: 200, raw_text: "a", final_text: "a", app_bundle: "com.a", model_name: "p", duration_ms: 100, asr_ms: 10, word_count: 1 },
+        TranscriptEntry { id: 9, created_ms: 100, raw_text: long_txt.clone(), final_text: long_txt.clone(), app_bundle: "com.a", model_name: "p", duration_ms: 100, asr_ms: 10, word_count: 20 },
+    ], 2, 21)
+    st.selected_idx = 1
+    st.detail_scroll_y = 65.0
+    // Prepend newer entry 11: selection should follow ID 9 (now index 2) and keep detail scroll.
+    st.set_entries([
+        TranscriptEntry { id: 11, created_ms: 300, raw_text: "c", final_text: "c", app_bundle: "com.a", model_name: "p", duration_ms: 100, asr_ms: 10, word_count: 1 },
+        TranscriptEntry { id: 10, created_ms: 200, raw_text: "a", final_text: "a", app_bundle: "com.a", model_name: "p", duration_ms: 100, asr_ms: 10, word_count: 1 },
+        TranscriptEntry { id: 9, created_ms: 100, raw_text: long_txt.clone(), final_text: long_txt.clone(), app_bundle: "com.a", model_name: "p", duration_ms: 100, asr_ms: 10, word_count: 20 },
+    ], 3, 22)
+    assert st.selected_idx == 2 && st.detail_scroll_y == 65.0
+    // Removing ID 9 clamps selection and resets detail scroll.
+    st.set_entries([
+        TranscriptEntry { id: 11, created_ms: 300, raw_text: "c", final_text: "c", app_bundle: "com.a", model_name: "p", duration_ms: 100, asr_ms: 10, word_count: 1 },
+    ], 1, 1)
+    assert st.selected_idx == 0 && st.detail_scroll_y == 0.0
+}
+
+test "history_detail_click routes copy, delete, play, and ignores outside clicks" {
+    let st = HistoryUiState.new()
+    st.width = DS_WINDOW_W
+    st.height = DS_WINDOW_H
+    st.entries = [
+        TranscriptEntry { id: 5, created_ms: 1000, raw_text: "um hi", final_text: "Hi.", app_bundle: "com.a", model_name: "p", duration_ms: 500, asr_ms: 12, word_count: 1, audio_path: "/tmp/a.wav", audio_bytes: 2048, cleanup_ms: 4 },
+    ]
+    let dr = hist_detail_rect(st)
+    let del_r = hist_detail_action_rect(dr, st.entries[0], 0)
+    let copy_r = hist_detail_action_rect(dr, st.entries[0], 1)
+    let play_r = hist_detail_action_rect(dr, st.entries[0], 2)
+    assert del_r is .Some && copy_r is .Some && play_r is .Some
+    if copy_r is .Some(r) { assert history_detail_click(mut st, r.x + 8.0, r.y + 8.0) == .Some(.CopySelected) }
+    if del_r is .Some(r) {
+        assert r.x + r.w == dr.x + dr.w + 5.0
+        assert std.f32.abs((r.y + r.h * 0.5) - (dr.y + 11.5)) < 0.01
+        assert history_detail_click(mut st, r.x + 8.0, r.y + 8.0) == .Some(.DeleteSelected)
+        assert history_detail_click(mut st, dr.x + dr.w + 3.0, r.y + 0.25) == .Some(.DeleteSelected)
+    }
+    let rail = DS_ROW_PX - DS_HIST_INSET
+    for w in [640.0f32, DS_WINDOW_W] {
+        st.width = w
+        let rr = history_row_rect(st, 0)
+        assert std.f32.abs(hist_row_title_w(w) - (rr.w - rail * 2.0 - DS_HISTORY_AGE_W - 8.0)) < 0.01
+    }
+    st.width = DS_WINDOW_W
+    if play_r is .Some(r) { assert history_detail_click(mut st, r.x + 8.0, r.y + 8.0) == .Some(.PlayAudioRow { index: 0 }) }
+    assert history_detail_click(mut st, dr.x - 10.0, dr.y + 10.0) is .None
+}
+
+test "history_record persists cleanup_ms inline without archived audio" {
+    provide { std.sys.Host } {
+        let ok: bool = (try {
+            let db = history_open(":memory:")?
+            defer { bsqlite.Database.close(move db) }
+            let id = history_record(mut db, HistoryInsert { created_ms: 1000, raw_text: "um ok", final_text: "OK.", app_bundle: "com.a", model_name: "p", duration_ms: 500, asr_ms: 12, cleanup_ms: 7 })?
+            if history_get(mut db, id)? is .Some(r) {
+                assert r.cleanup_ms == 7 && r.audio_path == ""
+            } else {
+                assert false
+            }
+            true
+        }).ok() ?? false
+        assert ok
+    }
+}
+test "Diff mode keeps row titles clean, badges edits, and lays out styled inline spans" {
+    let e = TranscriptEntry { id: 7, created_ms: 1, raw_text: "um let's ship it friday", final_text: "Let's ship it Friday.", app_bundle: "com.apple.iCal", model_name: "p", duration_ms: 100, asr_ms: 10, word_count: 4, detail_loaded: true }
+    assert hist_row_source_text(HistoryViewMode.Diff, e) == "Let's ship it Friday."
+    assert !hist_row_source_text(HistoryViewMode.Diff, e).contains("[-")
+    assert hist_diff_badge(HistoryViewMode.Diff, e) == " · Edited" && hist_diff_badge(HistoryViewMode.Final, e) == ""
+    let st = HistoryUiState.new()
+    st.hist_view_mode = .Diff
+    assert hd_diff_active(st, e)
+    let toks = hd_diff_layout(hd_diff_spans(st, e), 600.0, HD_BODY_FONT)
+    assert hd_diff_line_count(toks) == 1
+    let removed: u64 = 0
+    let added: u64 = 0
+    for i in 0..toks.len() {
+        if toks[i].kind is .Removed { removed += 1 }
+        if toks[i].kind is .Added { added += 1 }
+        assert !toks[i].word.starts_with("[")
+        if i > 0 { assert toks[i].x >= toks[i - 1].x + toks[i - 1].w }
+    }
+    assert removed == 3 && added == 2
+    // Narrow panes wrap tokens onto further lines, never past the width.
+    let narrow = hd_diff_layout(hd_diff_spans(st, e), 90.0, HD_BODY_FONT)
+    assert hd_diff_line_count(narrow) >= 3
+    for t in narrow { assert t.x == 0.0 || t.x + t.w <= 90.0 }
+    // The plain-text ctl/CLI format is unchanged.
+    assert hd_format_diff(e.raw_text, e.final_text).contains("[-um]")
+}
+
+test "app_display_name maps common macOS bundle IDs to their display names" {
+    assert app_display_name("com.apple.iCal") == "Calendar"
+    assert app_display_name("com.apple.MobileSMS") == "Messages"
+    assert app_display_name("com.apple.AddressBook") == "Contacts"
+    assert app_display_name("com.apple.systempreferences") == "System Settings"
+    assert app_display_name("com.apple.mail") == "Mail"
+    assert app_display_name("com.apple.Notes") == "Notes"
+    assert app_display_name("com.apple.finder") == "Finder"
+    assert app_display_name("com.apple.Terminal") == "Terminal"
+    assert app_display_name("com.apple.dt.Xcode") == "Xcode"
+    assert app_display_name("com.apple.Safari") == "Safari"
+    assert app_display_name("com.apple.reminders") == "Reminders"
+}
+
+test "empty history surfaces Import from Hex 3 only when cached source exists and query is empty" {
+    let st = HistoryUiState.new()
+    st.tab = .History
+    assert history_empty_import_rect(st) is .None
+    st.hex_import_available = true
+    let .Some(btn) = history_empty_import_rect(st) else {
+        assert false
+        return
+    }
+    assert history_click(mut st, btn.x + btn.w * 0.5, btn.y + btn.h * 0.5) == .ImportFromHex
+    st.query.set("missing")
+    assert history_empty_import_rect(st) is .None
+    st.query.set("")
+    st.set_entries([TranscriptEntry { id: 1, created_ms: 1, raw_text: "hi", final_text: "Hi.", app_bundle: "app", model_name: "m", duration_ms: 100, asr_ms: 10, word_count: 1 }], 1, 1)
+    assert history_empty_import_rect(st) is .None
+}

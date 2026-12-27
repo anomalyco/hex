@@ -1,0 +1,750 @@
+/// Pure cross-platform General pane, laid out like Klack: an amber permissions banner only while a
+/// grant is missing, one inset card (Speech model and Microphone rows with spring-disclosed inline
+/// pickers, then Clean up speech and Launch at login), and the Hotkey stage (`hotkey_stage.blood`):
+/// the active shortcut's keys as centered scissor keycaps, recorded live after one click anywhere
+/// on the stage. Exact shared geometry for drawing and hit-testing. Zero hex_host imports.
+namespace hex
+
+/// macOS privacy panes the banner can open.
+@derive(Copy, Eq, Show)
+priv enum PrivacyPane {
+    Microphone
+    Accessibility
+    InputMonitoring
+}
+
+/// ASR model readiness (drives the Speech model status dot).
+@derive(Copy, Eq, Show)
+priv enum AsrReadyState {
+    Loading
+    Ready
+    Failed
+}
+
+/// Live privacy grants; the General pane shows a banner only when one is missing.
+@derive(Copy, Eq, Show)
+pub struct PermissionsSnap {
+    priv mic_ok: bool = true
+    priv ax_ok: bool = true
+    priv input_ok: bool = true
+}
+
+@budget(max_heap_allocs: 0)
+pub fn PermissionsSnap.missing_count(p: PermissionsSnap) -> u64 {
+    (if p.mic_ok { 0 } else { 1 }) + (if p.ax_ok { 0 } else { 1 }) + (if p.input_ok { 0 } else { 1 })
+}
+
+@budget(max_heap_allocs: 0)
+pub fn PermissionsSnap.missing_at(p: PermissionsSnap, idx: u64) -> Option<PrivacyPane> {
+    let k: u64 = 0
+    if !p.mic_ok {
+        if idx == k { return .Some(.Microphone) }
+        k += 1
+    }
+    if !p.ax_ok {
+        if idx == k { return .Some(.Accessibility) }
+        k += 1
+    }
+    if !p.input_ok && idx == k { return .Some(.InputMonitoring) }
+    .None
+}
+
+priv fn privacy_pane_title_for(p: PrivacyPane, kp: KeycapPlatform) -> str {
+    match p {
+        PrivacyPane.Microphone => "Microphone"
+        PrivacyPane.Accessibility => "Accessibility"
+        PrivacyPane.InputMonitoring => match kp {
+            .Mac => "Input Monitoring"
+            .Linux => "Input device"
+            .Windows => "Global hotkey"
+        }
+    }
+}
+
+priv fn PrivacyPane.title(p: PrivacyPane) -> str {
+    privacy_pane_title_for(p, KeycapPlatform.current())
+}
+
+priv fn privacy_pane_reason_for(p: PrivacyPane, app_name: str, kp: KeycapPlatform) -> str {
+    match p {
+        PrivacyPane.Microphone => "Allows ${app_name} to hear you."
+        PrivacyPane.Accessibility => "Required to paste into your apps."
+        PrivacyPane.InputMonitoring => if kp is .Linux {
+            "Add your user to the input group, then log out and back in."
+        } else {
+            "Required for the hotkey in every app."
+        }
+    }
+}
+
+priv fn PrivacyPane.reason(p: PrivacyPane, app_name: str) -> str {
+    privacy_pane_reason_for(p, app_name, KeycapPlatform.current())
+}
+
+/// Linux has no Settings pane for `/dev/input` group membership; omit the button there.
+@budget(max_heap_allocs: 0)
+priv fn privacy_pane_has_settings_button_for(p: PrivacyPane, kp: KeycapPlatform) -> bool {
+    !(kp is .Linux && p is .InputMonitoring)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn PrivacyPane.has_settings_button(p: PrivacyPane) -> bool {
+    privacy_pane_has_settings_button_for(p, KeycapPlatform.current())
+}
+
+/// Snapshot of live persisted settings passed into pure companion-window rendering & hit-testing.
+@derive(Eq, Show)
+priv struct SettingsSnap {
+    scope: ScopeStyle = ScopeStyle.HexPearl
+    hotkey: HotkeyBinding = HotkeyBinding.default()
+    anchor: Option<HudAnchor> = Option<HudAnchor>.None
+    preview_active: bool = false
+    perms: PermissionsSnap = PermissionsSnap {}
+    model_state: AsrReadyState = AsrReadyState.Ready
+    cleanup_available: bool = false
+    download: ModelDownloadSnap = ModelDownloadSnap {}
+    updater: UpdaterSnap = UpdaterSnap {}
+    cleanup_enabled: bool = true
+    login_available: bool = false
+    login_enabled: bool = false
+    recording_hotkey: bool = false
+    recording_slot: ShortcutSlot = ShortcutSlot.Primary
+    paste_last_hotkey: Option<HotkeyBinding> = Option<HotkeyBinding>.None
+    cancel_hotkey: Option<HotkeyBinding> = Option<HotkeyBinding>.None
+    commands_enabled: bool = true
+    spoken_symbols_enabled: bool = false
+    stop_phrase_enabled: bool = false
+    ax_continuation_enabled: bool = true
+    screen_vocab_enabled: bool = true
+    app_modes_enabled: bool = true
+    shortcuts_paused: bool = false
+    caps_lock_dictation: bool = false
+    middle_mouse_dictation: bool = false
+    /// Modifiers physically held while recording (`MOD_*` bits), sunk live on the Hotkey stage.
+    recorder_mask: u32 = 0
+    recorder_peak: u32 = 0
+    shortcut_down: u32 = 0
+    retention: HistoryRetention = HistoryRetention.Forever
+    /// Smoothed live input level (0..1) for the Microphone row meter.
+    mic_level: f32 = 0.0
+    /// Bitmask of enabled auto-submit apps (`AUTO_APP_*`), plus count of any custom bundle IDs.
+    auto_submit_mask: u32 = AUTO_SUBMIT_DEFAULT_MASK
+    auto_submit_extra_count: u64 = 0
+    motion_preset: HudMotionPreset = HudMotionPreset.GlassSonar
+    hud_height_pt: f32 = 28.0
+    live_words_max_width: u32 = LIVE_WORDS_DEFAULT_WIDTH
+    live_words_rim: LiveWordsRim = LiveWordsRim.Sanguine
+    sfx_preset: SfxPreset = SfxPreset.Off
+    media_policy: MediaPolicy = MediaPolicy.DoNothing
+    compute_device: ComputeDevice = ComputeDevice.Auto
+    avoid_bt_hfp: bool = true
+    keep_mic_open: bool = true
+    save_audio_enabled: bool = false
+    live_preview: bool = false
+    hud_visible: bool = true
+    live_words_available: bool = true
+    hex_import_available: bool = false
+    app_name: str = "Blood Hex"
+    labs: LabsSettings = LabsSettings {}
+}
+
+/// Defaults for everything but the scope style and trigger.
+pub fn SettingsSnap.of(scope: ScopeStyle, hotkey: HotkeyBinding) -> SettingsSnap {
+    SettingsSnap { scope, hotkey }
+}
+
+/// Plain preference rows below the pickers (live words never show above the pill, so there is
+/// no streaming row; streaming stays on quietly for faster finals).
+@derive(Copy, Eq, Show)
+priv enum PrefRow {
+    Cleanup
+    Login
+    MediaGuard
+    AvoidBluetooth
+    KeepMicOpen
+    KeepAudio
+    Updates
+}
+
+@budget(max_heap_allocs: 0)
+priv fn general_pref_count(snap: SettingsSnap) -> u64 {
+    5 + (if snap.login_available { 1 } else { 0 }) + (if snap.updater.enabled { 1 } else { 0 })
+}
+
+/// Preference row `i`: Clean up speech, [Launch at login], Other audio, Avoid Bluetooth mic,
+/// Keep mic ready, Keep recordings, and [Updates]. Pill position lives on Appearance.
+@budget(max_heap_allocs: 0)
+priv fn general_pref_kind_for(snap: SettingsSnap, i: u64) -> PrefRow {
+    if i == 0 { return .Cleanup }
+    let k: u64 = 1
+    if snap.login_available {
+        if i == k { return .Login }
+        k += 1
+    }
+    if i == k { return .MediaGuard }
+    if i == k + 1 { return .AvoidBluetooth }
+    if i == k + 2 { return .KeepMicOpen }
+    if i == k + 3 { return .KeepAudio }
+    .Updates
+}
+
+/// Disclosure amounts, list lengths and scroll feeding the General layout (target or animating).
+@derive(Copy)
+priv struct GeneralOpen {
+    model: f32 = 0.0
+    mic: f32 = 0.0
+    auto_submit: f32 = 0.0
+    sfx: f32 = 0.0
+    n_models: u64 = 0
+    n_mics: u64 = 1
+    scroll: f32 = 0.0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn on_if(b: bool) -> f32 {
+    if b { 1.0 } else { 0.0 }
+}
+
+/// Settled layout inputs (hit-testing): pickers fully open or closed.
+priv fn general_open_target(st: HistoryUiState) -> GeneralOpen {
+    let nm = model_picker_row_count(st.models.view_of())
+    GeneralOpen { model: on_if(st.picker is .Model), mic: on_if(st.picker is .Mic), auto_submit: on_if(st.picker is .AutoSubmit), sfx: on_if(st.picker is .Sfx), n_models: nm, n_mics: st.mics.len() + 1, scroll: st.page_scroll }
+}
+
+/// Mid-animation layout inputs (drawing).
+priv fn general_open_anim(st: HistoryUiState, anim: CompanionAnim) -> GeneralOpen {
+    let nm = model_picker_row_count(st.models.view_of())
+    GeneralOpen { model: anim.model_open.x, mic: anim.mic_open.x, auto_submit: anim.auto_submit_open.x, sfx: anim.sfx_open.x, n_models: nm, n_mics: st.mics.len() + 1, scroll: st.page_scroll }
+}
+
+/// The General pane: optional banner, the preferences card with inline pickers, the Hotkey stage.
+priv struct GeneralLayout {
+    /// Zero height when every grant is present.
+    banner: ui.Rect
+    prefs: ui.Rect
+    model_row: ui.Rect
+    model_list: ui.Rect
+    mic_row: ui.Rect
+    mic_list: ui.Rect
+    auto_row: ui.Rect
+    auto_list: ui.Rect
+    sfx_row: ui.Rect
+    sfx_list: ui.Rect
+    rows_top: f32
+    stage: ui.Rect
+    /// Bottom of the stage caption (scrolled coordinates).
+    bottom: f32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn picker_list_h(open: f32, n: u64) -> f32 {
+    if open <= 0.0 { 0.0 } else { open * (n.to_f32() * DS_PICKER_ROW_H + DS_SPACE_2) }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn general_layout(w_pt: f32, snap: SettingsSnap, o: GeneralOpen) -> GeneralLayout {
+    let x = pane_content_x(w_pt)
+    let w = pane_content_w(w_pt)
+    let y = DS_HEADER_H - o.scroll
+    let missing_n = snap.perms.missing_count()
+    let banner_h = if missing_n == 0 { 0.0 } else { missing_n.to_f32() * DS_BANNER_H }
+    let banner = ui.Rect.new(x, y, w, banner_h)
+    if banner_h > 0.0 { y += banner_h + DS_SPACE_4 }
+    let stage = ui.Rect.new(x, y, w, DS_STAGE_H)
+    let inputs_top = stage.y + DS_SHORTCUT_CARD_H + DS_SECTION_GAP
+    let model_row = ui.Rect.new(x, inputs_top, w, DS_ROW_H)
+    let model_list = ui.Rect.new(x, inputs_top + DS_ROW_H, w, picker_list_h(o.model, o.n_models))
+    let mic_row = ui.Rect.new(x, model_list.y + model_list.h, w, DS_ROW_H)
+    let mic_list = ui.Rect.new(x, mic_row.y + DS_ROW_H, w, picker_list_h(o.mic, o.n_mics))
+    let auto_row = ui.Rect.new(x, mic_list.y + mic_list.h, w, DS_ROW_H)
+    let auto_list = ui.Rect.new(x, auto_row.y + DS_ROW_H, w, picker_list_h(o.auto_submit, AUTO_SUBMIT_APP_COUNT))
+    let sfx_row = ui.Rect.new(x, auto_list.y + auto_list.h, w, DS_ROW_H)
+    let sfx_list = ui.Rect.new(x, sfx_row.y + DS_ROW_H, w, picker_list_h(o.sfx, SFX_PRESET_COUNT))
+    let rows_top = sfx_list.y + sfx_list.h + DS_SECTION_GAP
+    let prefs = ui.Rect.new(x, inputs_top, w, rows_top + general_pref_count(snap).to_f32() * DS_ROW_H - inputs_top)
+    GeneralLayout { banner, prefs, model_row, model_list, mic_row, mic_list, auto_row, auto_list, sfx_row, sfx_list, rows_top, stage, bottom: extra_settings_bottom(prefs, snap.hex_import_available) }
+}
+
+/// Unscrolled bottom of the General page at rest (scroll range).
+priv fn general_content_bottom(st: HistoryUiState, snap: SettingsSnap) -> f32 {
+    let o = general_open_target(st)
+    o.scroll = 0.0
+    let note_h = if st.status_note.len() > 0 && !snap.recording_hotkey { DS_SPACE_6 } else { 0.0 }
+    general_layout(st.width, snap, o).bottom + note_h
+}
+
+/// Preference row `i` below the pickers.
+@budget(max_heap_allocs: 0)
+priv fn general_pref_row(lay: GeneralLayout, i: u64) -> ui.Rect {
+    ui.Rect.new(lay.prefs.x, lay.rows_top + i.to_f32() * DS_ROW_H, lay.prefs.w, DS_ROW_H)
+}
+
+/// Inline picker sub-row `i` inside an expanded list.
+@budget(max_heap_allocs: 0)
+priv fn picker_row_rect(list: ui.Rect, i: u64) -> ui.Rect {
+    ui.Rect.new(list.x, list.y + DS_SPACE_1 + i.to_f32() * DS_PICKER_ROW_H, list.w, DS_PICKER_ROW_H)
+}
+
+/// `Open Settings` capsule on missing-permission banner row `idx`.
+@budget(max_heap_allocs: 0)
+priv fn general_banner_row_button(lay: GeneralLayout, idx: u64) -> ui.Rect {
+    let w = push_button_w("", "Open Settings")
+    let b = lay.banner
+    let ry = b.y + idx.to_f32() * DS_BANNER_H
+    ui.Rect.new(b.x + b.w - DS_ROW_PX - w, ry + (DS_BANNER_H - DS_BUTTON_H) * 0.5, w, DS_BUTTON_H)
+}
+
+priv fn anchor_labels() -> Vec<str> {
+    if std.os.macos() {
+        ["Auto", "Bottom", "Top", "Notch"]
+    } else {
+        ["Auto", "Bottom", "Top"]
+    }
+}
+
+/// Maps a persisted macOS-only Notch anchor to TopCenter on platforms without a notch.
+@budget(max_heap_allocs: 0)
+priv fn normalize_anchor_for_os(a: Option<HudAnchor>) -> Option<HudAnchor> {
+    if !std.os.macos() && a is .Some(HudAnchor.Notch) {
+        return .Some(HudAnchor.TopCenter)
+    }
+    a
+}
+
+priv fn draw_sfx_row(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, lay: GeneralLayout, snap: SettingsSnap, open: f32, clip: ui.Rect, pal: Palette) {
+    let rs = lay.sfx_row
+    draw_row_icon_text(mut fb, mut tb, rs, 160.0, clip, "speaker.wave.2", "Sound effects", "", pal)
+    let end = draw_disclosure(mut fb, mut tb, rs, open, clip, pal)
+    let cy = rs.y + rs.h * 0.5
+    push_text(mut fb, mut tb, text_line(rs.x + 160.0, cy, end - rs.x - 160.0, DS_FONT_BODY), clip, snap.sfx_preset.label(), DS_FONT_BODY, ui.FACE_MEDIUM, TEXT_ALIGN_RIGHT, pal.label_primary)
+}
+
+priv fn media_labels() -> Vec<str> {
+    if std.os.macos() {
+        ["Off", "Duck", "Muffle", "Mute", "Pause"]
+    } else {
+        ["Off", "Duck", "Mute", "Pause"]
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn media_policy_index(p: MediaPolicy) -> u64 {
+    if std.os.macos() {
+        return match p {
+            MediaPolicy.DoNothing => 0
+            MediaPolicy.DuckOutput => 1
+            MediaPolicy.MuffleOutput => 2
+            MediaPolicy.MuteOutput => 3
+            MediaPolicy.PauseMedia => 4
+        }
+    }
+    match p {
+        MediaPolicy.DoNothing => 0
+        // Imported Muffle settings fall back to DuckOutput in media_guard.blood off macOS.
+        MediaPolicy.DuckOutput | MediaPolicy.MuffleOutput => 1
+        MediaPolicy.MuteOutput => 2
+        MediaPolicy.PauseMedia => 3
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn media_policy_at(i: u64) -> MediaPolicy {
+    if std.os.macos() {
+        return match i {
+            0 => MediaPolicy.DoNothing
+            1 => MediaPolicy.DuckOutput
+            2 => MediaPolicy.MuffleOutput
+            3 => MediaPolicy.MuteOutput
+            _ => MediaPolicy.PauseMedia
+        }
+    }
+    match i {
+        0 => MediaPolicy.DoNothing
+        1 => MediaPolicy.DuckOutput
+        2 => MediaPolicy.MuteOutput
+        _ => MediaPolicy.PauseMedia
+    }
+}
+
+// Live callers normalize Notch via normalize_anchor_for_os; draw_segmented also clamps to labels.len() - 1.
+@budget(max_heap_allocs: 0)
+priv fn anchor_index(a: Option<HudAnchor>) -> u64 {
+    match a {
+        .None => 0
+        .Some(HudAnchor.BottomCenter) => 1
+        .Some(HudAnchor.TopCenter) => 2
+        .Some(_) => 3
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn anchor_at(i: u64) -> Option<HudAnchor> {
+    match i {
+        0 => Option<HudAnchor>.None
+        1 => .Some(HudAnchor.BottomCenter)
+        2 => .Some(HudAnchor.TopCenter)
+        _ => if std.os.macos() { .Some(HudAnchor.Notch) } else { .Some(HudAnchor.TopCenter) }
+    }
+}
+
+priv fn toggle_picker(mut st: HistoryUiState, p: GeneralPicker) -> HistoryUiAction {
+    let opening = st.picker != p
+    st.picker = if opening { p } else { .Closed }
+    st.dirty = true
+    if opening { .RefreshDevices } else { .None }
+}
+
+priv fn pref_row_click(kind: PrefRow, row: ui.Rect, snap: SettingsSnap, x: f32, y: f32) -> HistoryUiAction {
+    match kind {
+        PrefRow.MediaGuard => {
+            if segment_at(slop(row_segmented_rect(row, media_labels()), 3.0), media_labels(), x, y) is .Some(p) {
+                return .SetMediaPolicy { policy: media_policy_at(p) }
+            }
+            .None
+        }
+        PrefRow.Cleanup => cleanup_pref_click(row, snap, x, y)
+        PrefRow.Login => if rect_contains(slop(row_switch_rect(row), 6.0), x, y) { .ToggleLoginItem } else { .None }
+        PrefRow.AvoidBluetooth => if rect_contains(slop(row_switch_rect(row), 6.0), x, y) { .ToggleAvoidBtHfp } else { .None }
+        PrefRow.KeepMicOpen => if rect_contains(slop(row_switch_rect(row), 6.0), x, y) { .ToggleKeepMicOpen } else { .None }
+        PrefRow.KeepAudio => if rect_contains(slop(row_switch_rect(row), 6.0), x, y) { .ToggleSaveAudio } else { .None }
+        PrefRow.Updates => updater_pref_click(row, snap, x, y)
+    }
+}
+
+priv fn picker_click(mut st: HistoryUiState, snap: SettingsSnap, lay: GeneralLayout, x: f32, y: f32) -> Option<HistoryUiAction> {
+    if st.picker is .Model {
+        return model_picker_click(mut st, snap, lay.model_list, x, y)
+    }
+    if st.picker is .Mic {
+        for i in 0..(st.mics.len() + 1) {
+            if rect_contains(picker_row_rect(lay.mic_list, i), x, y) {
+                st.picker = .Closed
+                st.dirty = true
+                let uid = if i == 0 { "" } else { st.mics[i - 1].uid.clone() }
+                return .Some(.SelectMic { uid })
+            }
+        }
+    }
+    if st.picker is .AutoSubmit {
+        for i in 0..AUTO_SUBMIT_APP_COUNT {
+            if rect_contains(picker_row_rect(lay.auto_list, i), x, y) {
+                st.dirty = true
+                return .Some(.ToggleAutoSubmitApp { bit: auto_submit_app_bit(i) })
+            }
+        }
+    }
+    if st.picker is .Sfx {
+        for i in 0..SFX_PRESET_COUNT {
+            if rect_contains(picker_row_rect(lay.sfx_list, i), x, y) {
+                st.dirty = true
+                return .Some(.SetSfxPreset { preset: sfx_preset_at_picker(i) })
+            }
+        }
+    }
+    .None
+}
+
+/// Pure click hit-test for the General pane (opens and closes the inline pickers itself).
+priv fn general_click(mut st: HistoryUiState, snap: SettingsSnap, x: f32, y: f32) -> HistoryUiAction {
+    if !rect_contains(page_clip(st.width, st.height), x, y) { return .None }
+    let lay = general_layout(st.width, snap, general_open_target(st))
+    for i in 0..snap.perms.missing_count() {
+        if snap.perms.missing_at(i) is .Some(pane) && pane.has_settings_button() && rect_contains(general_banner_row_button(lay, i), x, y) {
+            return .OpenPrivacy { pane }
+        }
+    }
+    if picker_click(mut st, snap, lay, x, y) is .Some(act) { return act }
+    if rect_contains(lay.model_row, x, y) { return toggle_picker(mut st, .Model) }
+    if rect_contains(lay.mic_row, x, y) { return toggle_picker(mut st, .Mic) }
+    if rect_contains(lay.auto_row, x, y) { return toggle_picker(mut st, .AutoSubmit) }
+    if rect_contains(lay.sfx_row, x, y) { return toggle_picker(mut st, .Sfx) }
+    // Hotkey: the reset and Hold | Tap on the section line, then the whole stage toggles recording.
+    if hotkey_reset_visible(snap) && rect_contains(slop(hotkey_reset_rect(lay.stage), 3.0), x, y) {
+        return if snap.recording_hotkey && snap.recording_slot is .Primary { .CancelRecordHotkey } else { .ResetHotkey }
+    }
+    if segment_at(slop(hotkey_mode_rect(lay.stage), 3.0), hotkey_mode_labels(), x, y) is .Some(m) {
+        if m != 0 && !hotkey_tap_allowed(snap.hotkey) { return .None }
+        let nb = snap.hotkey
+        nb.mode = hotkey_mode_at(m)
+        return .SetHotkey { preset: nb.slug() }
+    }
+    if rect_contains(lay.stage, x, y) { return .ToggleRecordHotkey }
+    if extra_settings_click(lay.prefs, snap, x, y) is .Some(ea) { return .ExtraSettings { act: ea } }
+    for i in 0..general_pref_count(snap) {
+        let row = general_pref_row(lay, i)
+        if rect_contains(row, x, y) { return pref_row_click(general_pref_kind_for(snap, i), row, snap, x, y) }
+    }
+    .None
+}
+
+// --- Drawing -------------------------------------------------------------------------------
+
+/// Pointer as seen by page content: idle outside the scrolling page clip.
+@budget(max_heap_allocs: 0)
+priv fn page_pointer(st: HistoryUiState) -> Pointer {
+    if rect_contains(page_clip(st.width, st.height), st.pointer.hover_x, st.pointer.hover_y) { st.pointer } else { Pointer {} }
+}
+
+priv fn draw_permissions_banner(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, lay: GeneralLayout, snap: SettingsSnap, ptr: Pointer, clip: ui.Rect, pal: Palette) {
+    let n = snap.perms.missing_count()
+    if n == 0 { return }
+    let b = lay.banner
+    fb.quads.push(ui.engine.quad(b, clip, ui.engine.QUAD_RECT, 0u32, DS_R_CARD, 1.0, pal.warning_surface, pal.warning_border, 0.0, 0.0, 0.0, 1.0))
+    let tx = b.x + DS_ROW_PX + 18.0 + DS_SPACE_3
+    for i in 0..n {
+        let .Some(pane) = snap.perms.missing_at(i) else { continue }
+        let ry = b.y + i.to_f32() * DS_BANNER_H
+        if i > 0 { draw_hairline(mut fb, b.x + 1.0, ry, b.w - 2.0, clip, pal.warning_border) }
+        let cy = ry + DS_BANNER_H * 0.5
+        push_symbol(mut fb, mut tb, ui.Rect.new(b.x + DS_ROW_PX, cy - 9.0, 18.0, 18.0), clip, "exclamationmark.triangle.fill", DS_FONT_TITLE, ICON_WEIGHT_MEDIUM, pal.warning)
+        let show_btn = pane.has_settings_button()
+        let btn = general_banner_row_button(lay, i)
+        let tw = if show_btn { btn.x - DS_SPACE_3 - tx } else { b.x + b.w - DS_ROW_PX - tx }
+        let top = ry + (DS_BANNER_H - 33.0) * 0.5
+        push_text(mut fb, mut tb, ui.Rect.new(tx, top, tw, 18.0), clip, "${pane.title()} access needed", DS_FONT_BODY, ui.FACE_SEMIBOLD, TEXT_ALIGN_LEFT, pal.label_primary)
+        push_text(mut fb, mut tb, ui.Rect.new(tx, top + 18.0, tw, 15.0), clip, pane.reason(snap.app_name), DS_FONT_MICRO, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_secondary)
+        if show_btn {
+            draw_push_button(mut fb, mut tb, btn, clip, "", "Open Settings", ButtonTone.OnCard, ptr.on(btn), pal)
+        }
+    }
+}
+
+/// Trailing disclosure chevron on a picker row's rail; returns the x where the value text ends.
+priv fn draw_disclosure(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, row: ui.Rect, open: f32, clip: ui.Rect, pal: Palette) -> f32 {
+    let rail = row.x + row.w - DS_ROW_PX
+    let sym = if open > 0.5 { "chevron.down" } else { "chevron.right" }
+    push_symbol(mut fb, mut tb, ui.Rect.new(rail - 10.0, row.y + (row.h - 10.0) * 0.5, 10.0, 10.0), clip, sym, 9.0, ICON_WEIGHT_MEDIUM, pal.label_tertiary)
+    rail - 10.0 - DS_SPACE_2
+}
+
+/// Recessed inline picker list: checkmark on the active row, a quiet trailing detail, hover pills.
+priv fn draw_picker_list(
+    mut fb: ui.engine.FrameBuffers,
+    mut tb: Vec<u8>,
+    list: ui.Rect,
+    page: ui.Rect,
+    labels: Vec<str>,
+    details: Vec<str>,
+    active: u64,
+    ptr: Pointer,
+    pal: Palette,
+) {
+    if list.h < 0.5 { return }
+    let clip = rect_intersect(ui.Rect.new(list.x + 1.0, list.y, list.w - 2.0, list.h), page)
+    fill_rect(mut fb, clip, clip, 0.0, pal.picker_well)
+    for i in 0..labels.len() {
+        let r = picker_row_rect(list, i)
+        let fx = if rect_contains(clip, ptr.hover_x, ptr.hover_y) { ptr.on(r) } else { Interact.Idle }
+        draw_hover_pill(mut fb, r, clip, DS_R_BADGE, fx, pal)
+        let cy = r.y + r.h * 0.5
+        let x = r.x + DS_ROW_PX
+        if i == active {
+            push_symbol(mut fb, mut tb, ui.Rect.new(x + 1.0, cy - 6.5, 13.0, 13.0), clip, "checkmark", DS_FONT_SUB, ICON_WEIGHT_MEDIUM, pal.accent)
+        }
+        let face = if i == active { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }
+        push_text(mut fb, mut tb, text_line(x + DS_ROW_ICON_W, cy, r.w * 0.62, DS_FONT_BODY), clip, labels[i], DS_FONT_BODY, face, TEXT_ALIGN_LEFT, pal.label_primary)
+        push_text(mut fb, mut tb, text_line(r.x + r.w * 0.6, cy, r.w * 0.4 - DS_ROW_PX, DS_FONT_CAPTION), clip, details[i], DS_FONT_CAPTION, ui.FACE_REGULAR, TEXT_ALIGN_RIGHT, pal.label_tertiary)
+    }
+}
+
+priv fn model_row_status_label(state: AsrReadyState, model_label: str, model_count: u64) -> str {
+    match state {
+        AsrReadyState.Ready => if model_label.len() > 0 { model_display_name(model_label) } else { "Ready" }
+        AsrReadyState.Loading => "Loading…"
+        AsrReadyState.Failed => if model_count == 0 { "Not installed" } else { "Unavailable" }
+    }
+}
+
+/// Speech model row: human name with a calm status dot (green ready, amber loading, red failed).
+priv fn draw_model_row(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, lay: GeneralLayout, snap: SettingsSnap, open: f32, model_label: str, clip: ui.Rect, pal: Palette) {
+    let rm = lay.model_row
+    draw_row_icon_text(mut fb, mut tb, rm, 160.0, clip, "waveform", "Speech model", "", pal)
+    let end = draw_disclosure(mut fb, mut tb, rm, open, clip, pal)
+    let value = model_row_display_label(snap, model_label, st.models.len())
+    let dot = if snap.download.is_speech_active() && (st.models.len() == 0 || !(snap.model_state is .Ready)) {
+        pal.warning
+    } else {
+        match snap.model_state {
+            AsrReadyState.Ready => pal.status_ok
+            AsrReadyState.Loading => pal.warning
+            AsrReadyState.Failed => pal.danger
+        }
+    }
+    let val_x = rm.x + 160.0 + DS_SPACE_2 + 6.0
+    let max_val_w = hex_dsp.f32_max(end - val_x, 0.0)
+    let raw_w = if st.model_value_w > 0.0 { st.model_value_w * 1.04 } else { approx_text_w(value, DS_FONT_BODY) * 1.05 }
+    let val_w = hex_dsp.f32_clamp(raw_w, 0.0, max_val_w)
+    let cy = rm.y + rm.h * 0.5
+    push_text(mut fb, mut tb, text_line(val_x, cy, max_val_w, DS_FONT_BODY), clip, value, DS_FONT_BODY, ui.FACE_MEDIUM, TEXT_ALIGN_RIGHT, pal.label_primary)
+    let dot_x = hex_dsp.f32_max(end - val_w - DS_SPACE_2 - 3.0, rm.x + 160.0 + 3.0)
+    draw_status_dot(mut fb, dot_x, cy, clip, dot)
+}
+
+/// Width of the 3-bar Microphone row level meter (`2 * 4.5 + 2.5` pt).
+priv const MIC_METER_W: f32 = 11.5
+/// Reserved left span for the Microphone row icon, label, and trailing gap before the meter.
+priv const MIC_ROW_LABEL_END: f32 = 148.0
+
+/// Returns `(val_x, max_val_w, meter_right_x)` so long device names truncate inside the value box
+/// and the 3-bar level meter stays cleanly between the `Microphone` label and the value text.
+@budget(max_heap_allocs: 0)
+priv fn mic_row_value_layout(row_x: f32, end: f32, raw_w: f32) -> (f32, f32, f32) {
+    let meter_min_right = row_x + MIC_ROW_LABEL_END + MIC_METER_W
+    let val_x = meter_min_right + DS_SPACE_2
+    let max_val_w = hex_dsp.f32_max(end - val_x, 0.0)
+    let lbl_w = hex_dsp.f32_clamp(raw_w, 0.0, max_val_w)
+    let mx = hex_dsp.f32_max(end - lbl_w - DS_SPACE_2, meter_min_right)
+    (val_x, max_val_w, mx)
+}
+
+/// Lit bars (0..3) of the Microphone row meter for a smoothed input peak.
+@budget(max_heap_allocs: 0)
+priv fn mic_bars(level: f32) -> u64 {
+    if level > 0.22 { 3 } else if level > 0.10 { 2 } else if level > 0.03 { 1 } else { 0 }
+}
+
+/// Microphone row: the chosen input with a tiny 3-bar live level meter.
+priv fn draw_mic_row(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, lay: GeneralLayout, snap: SettingsSnap, open: f32, clip: ui.Rect, pal: Palette) {
+    let rm = lay.mic_row
+    draw_row_icon_text(mut fb, mut tb, rm, MIC_ROW_LABEL_END - DS_ROW_PX - DS_SPACE_2, clip, "mic", "Microphone", "", pal)
+    let end = draw_disclosure(mut fb, mut tb, rm, open, clip, pal)
+    let label = selected_mic_label(st.mic_uid, st.mics.view_of())
+    let raw_w = if st.mic_value_w > 0.0 { st.mic_value_w * 1.04 } else { approx_text_w(label, DS_FONT_BODY) * 1.05 }
+    let (val_x, max_val_w, mx) = mic_row_value_layout(rm.x, end, raw_w)
+    let cy = rm.y + rm.h * 0.5
+    push_text(mut fb, mut tb, text_line(val_x, cy, max_val_w, DS_FONT_BODY), clip, label, DS_FONT_BODY, ui.FACE_MEDIUM, TEXT_ALIGN_RIGHT, pal.label_primary)
+    let lit = mic_bars(snap.mic_level)
+    for i in 0..3u64 {
+        let h = 5.0 + i.to_f32() * 3.0
+        let bx = mx - (2.0 - i.to_f32()) * 4.5 - 2.5
+        let col = if i < lit { pal.status_ok } else { pal.meter_off }
+        fill_rect(mut fb, ui.Rect.new(bx, cy + 5.5 - h, 2.5, h), clip, 1.25, col)
+    }
+}
+
+priv fn draw_auto_submit_row(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, lay: GeneralLayout, snap: SettingsSnap, open: f32, clip: ui.Rect, pal: Palette) {
+    let ra = lay.auto_row
+    draw_row_icon_text(mut fb, mut tb, ra, 160.0, clip, "return", "Auto-submit", "", pal)
+    let end = draw_disclosure(mut fb, mut tb, ra, open, clip, pal)
+    let summary = auto_submit_summary(snap.auto_submit_mask, snap.auto_submit_extra_count)
+    let cy = ra.y + ra.h * 0.5
+    push_text(mut fb, mut tb, text_line(ra.x + 160.0, cy, end - ra.x - 160.0, DS_FONT_BODY), clip, summary, DS_FONT_BODY, ui.FACE_MEDIUM, TEXT_ALIGN_RIGHT, pal.label_primary)
+}
+
+priv fn draw_auto_submit_list(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, list: ui.Rect, page: ui.Rect, mask: u32, ptr: Pointer, pal: Palette) {
+    if list.h < 0.5 { return }
+    let clip = rect_intersect(ui.Rect.new(list.x + 1.0, list.y, list.w - 2.0, list.h), page)
+    fill_rect(mut fb, clip, clip, 0.0, pal.picker_well)
+    for i in 0..AUTO_SUBMIT_APP_COUNT {
+        let r = picker_row_rect(list, i)
+        let fx = if rect_contains(clip, ptr.hover_x, ptr.hover_y) { ptr.on(r) } else { Interact.Idle }
+        draw_hover_pill(mut fb, r, clip, DS_R_BADGE, fx, pal)
+        let cy = r.y + r.h * 0.5
+        let x = r.x + DS_ROW_PX
+        let on = (mask & auto_submit_app_bit(i)) != 0u32
+        if on {
+            push_symbol(mut fb, mut tb, ui.Rect.new(x + 1.0, cy - 6.5, 13.0, 13.0), clip, "checkmark", DS_FONT_SUB, ICON_WEIGHT_MEDIUM, pal.accent)
+        }
+        let face = if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }
+        push_text(mut fb, mut tb, text_line(x + DS_ROW_ICON_W, cy, r.w * 0.62, DS_FONT_BODY), clip, auto_submit_app_label(i), DS_FONT_BODY, face, TEXT_ALIGN_LEFT, pal.label_primary)
+        let detail = if !on { "" } else if std.os.macos() { "Presses Return" } else { "Presses Enter" }
+        push_text(mut fb, mut tb, text_line(r.x + r.w * 0.6, cy, r.w * 0.4 - DS_ROW_PX, DS_FONT_CAPTION), clip, detail, DS_FONT_CAPTION, ui.FACE_REGULAR, TEXT_ALIGN_RIGHT, pal.label_tertiary)
+    }
+}
+
+priv fn draw_pref_rows(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, lay: GeneralLayout, snap: SettingsSnap, anim: CompanionAnim, ptr: Pointer, clip: ui.Rect, pal: Palette) {
+    let switch_text_w = lay.prefs.w - DS_ROW_PX * 3.0 - DS_SWITCH_W
+    for i in 0..general_pref_count(snap) {
+        let row = general_pref_row(lay, i)
+        let sw = row_switch_rect(row)
+        let sfx = ptr.on(slop(sw, 6.0))
+        match general_pref_kind_for(snap, i) {
+            PrefRow.Cleanup => {
+                if !snap.cleanup_available && !cleanup_model_download_supported() {
+                    draw_row_icon_text(mut fb, mut tb, row, switch_text_w, clip, "text.badge.checkmark", "Clean up speech", "Paired spoken quotes only", pal)
+                    draw_switch(mut fb, sw, clip, anim.cleanup.x, anim.cleanup.v, sfx, pal)
+                } else {
+                    draw_cleanup_pref_row(mut fb, mut tb, row, snap, anim.cleanup, ptr, clip, pal)
+                }
+            }
+            PrefRow.Login => {
+                draw_row_icon_text(mut fb, mut tb, row, switch_text_w, clip, "arrow.up.right.square", "Launch at login", "", pal)
+                draw_switch(mut fb, sw, clip, anim.login.x, anim.login.v, sfx, pal)
+            }
+            PrefRow.MediaGuard => {
+                let seg = row_segmented_rect(row, media_labels())
+                draw_row_icon_text(mut fb, mut tb, row, row.w - DS_ROW_PX * 3.0 - seg.w, clip, "speaker.slash", "Other audio", "", pal)
+                let hov: Option<u64> = if ptr.on(seg) is .Idle { .None } else { segment_at(seg, media_labels(), ptr.hover_x, ptr.hover_y) }
+                draw_segmented(mut fb, mut tb, seg, clip, media_labels(), anim.media.x, Option<u64>.None, hov, pal.control_well, pal)
+            }
+            PrefRow.AvoidBluetooth => {
+                draw_row_icon_text(mut fb, mut tb, row, switch_text_w, clip, "antenna.radiowaves.left.and.right", "Avoid Bluetooth mic", "", pal)
+                draw_switch(mut fb, sw, clip, anim.avoid_bt_hfp.x, anim.avoid_bt_hfp.v, sfx, pal)
+            }
+            PrefRow.KeepMicOpen => {
+                draw_row_icon_text(mut fb, mut tb, row, switch_text_w, clip, "mic", "Keep mic ready", "Faster start; off hides the mic indicator when idle", pal)
+                draw_switch(mut fb, sw, clip, anim.keep_mic_open.x, anim.keep_mic_open.v, sfx, pal)
+            }
+            PrefRow.KeepAudio => {
+                draw_row_icon_text(mut fb, mut tb, row, switch_text_w, clip, "recordingtape", "Keep recordings", "", pal)
+                draw_switch(mut fb, sw, clip, anim.save_audio.x, anim.save_audio.v, sfx, pal)
+            }
+            PrefRow.Updates => draw_updates_pref_row(mut fb, mut tb, row, snap, ptr, clip, pal)
+        }
+    }
+}
+
+priv fn draw_general_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, snap: SettingsSnap, anim: CompanionAnim, model_label: str, full: ui.Rect, pal: Palette) {
+    draw_pane_header(mut fb, mut tb, st.width, full, WindowTab.General, pal)
+    let o = general_open_anim(st, anim)
+    let lay = general_layout(st.width, snap, o)
+    let clip = page_clip(st.width, st.height)
+    let ptr = page_pointer(st)
+    draw_permissions_banner(mut fb, mut tb, lay, snap, ptr, clip, pal)
+
+    draw_hotkey_section(mut fb, mut tb, st, lay.stage, snap, anim, ptr, clip, pal)
+    let inputs = ui.Rect.new(lay.prefs.x, lay.prefs.y, lay.prefs.w, lay.rows_top - DS_SECTION_GAP - lay.prefs.y)
+    let options = ui.Rect.new(lay.prefs.x, lay.rows_top, lay.prefs.w, lay.prefs.y + lay.prefs.h - lay.rows_top)
+    draw_section_label(mut fb, mut tb, inputs, clip, "Speech & Input", pal)
+    draw_group(mut fb, inputs, clip, pal)
+    draw_section_label(mut fb, mut tb, options, clip, "Preferences", pal)
+    draw_group(mut fb, options, clip, pal)
+    draw_group_separators(mut fb, options, general_pref_count(snap), DS_ROW_H, clip, pal)
+    draw_hover_pill(mut fb, lay.model_row, clip, DS_R_LIST_SEL, ptr.on(lay.model_row), pal)
+    draw_hover_pill(mut fb, lay.mic_row, clip, DS_R_LIST_SEL, ptr.on(lay.mic_row), pal)
+    draw_hover_pill(mut fb, lay.auto_row, clip, DS_R_LIST_SEL, ptr.on(lay.auto_row), pal)
+    draw_hover_pill(mut fb, lay.sfx_row, clip, DS_R_LIST_SEL, ptr.on(lay.sfx_row), pal)
+    draw_model_row(mut fb, mut tb, st, lay, snap, o.model, model_label, clip, pal)
+    draw_model_picker_list(mut fb, mut tb, lay.model_list, clip, st, snap, ptr, pal)
+    if lay.model_list.h > 0.5 { draw_hairline(mut fb, lay.prefs.x + 1.0, lay.model_list.y, lay.prefs.w - 2.0, clip, pal.row_sep) }
+    draw_hairline(mut fb, lay.prefs.x + 1.0, lay.mic_row.y, lay.prefs.w - 2.0, clip, pal.row_sep)
+    draw_mic_row(mut fb, mut tb, st, lay, snap, o.mic, clip, pal)
+    let d_labels: Vec<str> = ["System Default"]
+    let d_details: Vec<str> = [""]
+    let d_active: u64 = 0
+    for i in 0..st.mics.len() {
+        d_labels.push(st.mics[i].name.clone())
+        d_details.push(if st.mics[i].is_default { "Default" } else { "" })
+        if st.mics[i].uid == st.mic_uid { d_active = i + 1 }
+    }
+    draw_picker_list(mut fb, mut tb, lay.mic_list, clip, d_labels, d_details, d_active, ptr, pal)
+    if lay.mic_list.h > 0.5 { draw_hairline(mut fb, lay.prefs.x + 1.0, lay.mic_list.y, lay.prefs.w - 2.0, clip, pal.row_sep) }
+    draw_hairline(mut fb, lay.prefs.x + 1.0, lay.auto_row.y, lay.prefs.w - 2.0, clip, pal.row_sep)
+    draw_auto_submit_row(mut fb, mut tb, lay, snap, o.auto_submit, clip, pal)
+    draw_auto_submit_list(mut fb, mut tb, lay.auto_list, clip, snap.auto_submit_mask, ptr, pal)
+    if lay.auto_list.h > 0.5 { draw_hairline(mut fb, lay.prefs.x + 1.0, lay.auto_list.y, lay.prefs.w - 2.0, clip, pal.row_sep) }
+    draw_hairline(mut fb, lay.prefs.x + 1.0, lay.sfx_row.y, lay.prefs.w - 2.0, clip, pal.row_sep)
+    draw_sfx_row(mut fb, mut tb, lay, snap, o.sfx, clip, pal)
+    let s_labels: Vec<str> = []
+    let s_details: Vec<str> = []
+    for i in 0..SFX_PRESET_COUNT {
+        let p = sfx_preset_at_picker(i)
+        s_labels.push(p.label())
+        s_details.push(p.detail())
+    }
+    draw_picker_list(mut fb, mut tb, lay.sfx_list, clip, s_labels, s_details, sfx_preset_picker_index(snap.sfx_preset), ptr, pal)
+    if lay.sfx_list.h > 0.5 { draw_hairline(mut fb, lay.prefs.x + 1.0, lay.sfx_list.y, lay.prefs.w - 2.0, clip, pal.row_sep) }
+    draw_pref_rows(mut fb, mut tb, lay, snap, anim, ptr, clip, pal)
+
+    draw_extra_settings(mut fb, mut tb, lay.prefs, snap, anim, ptr, st.status_note, clip, pal)
+}

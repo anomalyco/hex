@@ -1,0 +1,666 @@
+/// Pure-Blood annotation pipeline: overlay TSV parsing, render-job planning, and
+/// contact-sheet / badge serialization for the native annotation media renderer.
+namespace hex
+
+priv const ANNOT_SHEET_CELL_W: i64 = 560
+priv const ANNOT_SHEET_CELL_H: i64 = 315
+priv const ANNOT_SHEET_PAD: i64 = 12
+priv const ANNOT_SHEET_HEADER: i64 = 48
+
+@derive(Eq, Show)
+priv struct AnnotFrameRenderJob {
+    index: u64
+    seek_ms: u64
+    clean_rel: str
+    marked_rel: str
+    crop: Option<NormBox> = Option<NormBox>.None
+}
+
+@derive(Eq, Show)
+priv struct AnnotExportBatch {
+    bundle: AnnotationPackage
+    jobs: Vec<AnnotFrameRenderJob>
+    cells_tsv: str
+    sheet_w: u64
+    sheet_h: u64
+    summary_md: str
+}
+
+priv fn apip_parse_i64(s: str) -> Option<i64> {
+    try { .Some(std.num.parse_i64(s)?) } catch { std.Malformed { .. } => .None, std.Overflow {} => .None }
+}
+priv fn apip_parse_f64(s: str) -> Option<f64> {
+    try { .Some(std.num.parse_f64(s)?) } catch { std.Malformed { .. } => .None }
+}
+priv fn apip_clamp_coord(v: i64) -> i64 {
+    if v < 0 { 0 } else if v > ANNOT_COORD_SCALE { ANNOT_COORD_SCALE } else { v }
+}
+priv fn clamp01_f64(x: f64) -> f64 {
+    if !std.f64.is_finite(x) { return 0.0 }
+    std.f64.clamp(x, 0.0, 1.0)
+}
+priv fn apip_tool_name(raw: str) -> str {
+    let t: str = raw.trim()
+    if t == "0" || t == "ink" { "freehand" }
+    else if t == "1" { "arrow" }
+    else if t == "2" { "rect" }
+    else if t == "3" { "circle" }
+    else if t == "4" || t == "hi" { "highlight" }
+    else if t == "5" { "laser" }
+    else { raw.clone() }
+}
+priv fn apip_mark_on_frame(m: AnnotationMark, frame_index: u64) -> bool {
+    let frame = m.frame.trim()
+    if frame.len() == 0 { return false }
+    let digits = if frame_index < 10 { "0${frame_index}" } else { "${frame_index}" }
+    let leaf = apip_path_leaf(frame)
+    leaf == "frame-${digits}.png" || leaf == "frame-${frame_index}.png"
+}
+priv fn apip_path_leaf(path: str) -> str {
+    let last: u64 = 0
+    for i in 0..path.len() {
+        if path.byte(i) == '/' || path.byte(i) == '\\' { last = i + 1 }
+    }
+    if last >= path.len() { "" } else { path[last..path.len()].clone() }
+}
+priv fn apip_has_tsv_ctrl(s: str) -> bool {
+    let i: u64 = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '\t' || b == '\r' || b == '\n' || b == 0u8 { return true }
+        i += 1u64
+    }
+    false
+}
+priv fn apip_tsv_safe(s: str) -> str {
+    if !apip_has_tsv_ctrl(s) { return s.clone() }
+    let out: Vec<u8> = Vec.with_capacity<u8>(s.len())
+    let i: u64 = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '\t' || b == '\r' || b == '\n' || b == 0u8 { out.push(' ') } else { out.push(b) }
+        i += 1u64
+    }
+    std.text.from_utf8(out) ?? ""
+}
+priv fn apip_parse_points(field: str) -> Option<Vec<i64>> {
+    let toks = field.split(",")
+    if toks.len() == 0 || toks.len() % 3u64 != 0u64 { return .None }
+    let pts: Vec<i64> = []
+    let i: u64 = 0u64
+    while i + 2u64 < toks.len() {
+        if pts.len() >= 24_000u64 { break }
+        let .Some(x) = apip_parse_i64(toks[i].trim()) else { return .None }
+        let .Some(y) = apip_parse_i64(toks[i + 1].trim()) else { return .None }
+        let .Some(dt) = parse_u64_opt(toks[i + 2].trim()) else { return .None }
+        if dt > 9_223_372_036_854_775_807u64 { return .None }
+        pts.push(apip_clamp_coord(x))
+        pts.push(apip_clamp_coord(y))
+        pts.push(dt.to_i64())
+        i += 3u64
+    }
+    if pts.len() == 0u64 { .None } else { .Some(pts) }
+}
+
+/// Parses overlay TSV lines from annot_overlay_mac.m, skipping malformed rows.
+priv fn annot_parse_overlay_strokes_tsv(tsv: str) -> Vec<AnnotationStroke> {
+    let out: Vec<AnnotationStroke> = []
+    let rows = tsv.lines()
+    let r: u64 = 0
+    while r < rows.len() && out.len() < 2_000 {
+        let line = rows[r].trim()
+        r += 1
+        if line.len() == 0 { continue }
+        let cols = line.split("\t")
+        if cols.len() != 8u64 { continue }
+        let t0: u64 = match parse_u64_opt(cols[0].trim()) { .Some(v) => v, .None => continue }
+        let t1: u64 = match parse_u64_opt(cols[1].trim()) { .Some(v) => v, .None => continue }
+        if t1 < t0 { continue }
+        let fw: i64 = match apip_parse_i64(cols[2].trim()) { .Some(v) => v, .None => continue }
+        let fh: i64 = match apip_parse_i64(cols[3].trim()) { .Some(v) => v, .None => continue }
+        let width: f64 = match apip_parse_f64(cols[6].trim()) { .Some(v) => v, .None => continue }
+        if !std.f64.is_finite(width) { continue }
+        let pts: Vec<i64> = match apip_parse_points(cols[7].trim()) { .Some(v) => v, .None => continue }
+        out.push(AnnotationStroke {
+            t0: t0, t1: t1, fw: fw, fh: fh, color: cols[5].trim().clone(),
+            width: width, tool: cols[4].trim().clone(), pts: pts,
+        })
+    }
+    out
+}
+
+priv fn apip_laser_visible_at(s: AnnotationStroke, at_ms: u64) -> bool {
+    if s.t0 > at_ms { return false }
+    let fade_end = if s.t1 > std.u64.MAX - ANNOT_LASER_MS { std.u64.MAX } else { s.t1 + ANNOT_LASER_MS }
+    at_ms <= fade_end
+}
+
+priv fn apip_push_stroke_tsv(mut out: str, s: AnnotationStroke) {
+    let tool_s = apip_tsv_safe(s.tool)
+    let color_s = apip_tsv_safe(s.color)
+    out.push("${s.t0}\t${s.t1}\t${s.fw}\t${s.fh}\t${tool_s}\t${color_s}\t${s.width}\t")
+    let n = s.pts.len() / 3
+    let limit = if n < 8_000 { n } else { 8_000 }
+    for p in 0..limit {
+        if p > 0 { out.push(",") }
+        out.push("${s.pts[p * 3]},${s.pts[p * 3 + 1]},${s.pts[p * 3 + 2]}")
+    }
+    out.push("\n")
+}
+
+
+/// Serializes only ink strokes belonging to marks bound to `frame_index` (plus any laser stroke
+/// still inside its fade window at `at_ms`), preventing earlier ink from smearing onto later frames.
+priv fn annot_format_frame_strokes_tsv(
+    strokes: [AnnotationStroke],
+    marks: [AnnotationMark],
+    frame_index: u64,
+    at_ms: u64,
+) -> str {
+    let bound: Vec<bool> = Vec.filled<bool>(strokes.len(), false)
+    for mi in 0..marks.len() {
+        if !apip_mark_on_frame(marks[mi], frame_index) { continue }
+        for si in marks[mi].strokes {
+            if si < strokes.len() { bound[si] = true }
+        }
+    }
+    let out = ""
+    for i in 0..strokes.len() {
+        let s = strokes[i]
+        if annot_is_laser_tool(s.tool) {
+            if apip_laser_visible_at(s, at_ms) { apip_push_stroke_tsv(mut out, s) }
+        } else if bound[i] {
+            apip_push_stroke_tsv(mut out, s)
+        }
+    }
+    out
+}
+
+/// Serializes badge rows (`label\tx0\ty0\tx1\ty1`) for marks bound to the 1-based `frame_index`,
+/// ordered by `t0`, so the renderer places each badge outside its mark's bounding box.
+priv fn annot_format_badges_tsv(marks: [AnnotationMark], frame_index: u64) -> str {
+    let order: Vec<u64> = []
+    for i in 0..marks.len() {
+        if apip_mark_on_frame(marks[i], frame_index) { order.push(i) }
+    }
+    order.sort_by { a, b =>
+        let c = marks[a].t0.cmp(marks[b].t0)
+        if c is .Equal { a.cmp(b) } else { c }
+    }
+    let out = ""
+    for oi in 0..order.len() {
+        let m = marks[order[oi]]
+        let label_raw = m.label.trim()
+        let label = if label_raw.len() > 0 { label_raw.clone() } else { m.id.trim().clone() }
+        if label.len() == 0 { continue }
+        let ax = clamp01_f64(m.box_norm.x0)
+        let bx = clamp01_f64(m.box_norm.x1)
+        let ay = clamp01_f64(m.box_norm.y0)
+        let by = clamp01_f64(m.box_norm.y1)
+        let x0 = std.num.min(ax, bx)
+        let x1 = std.num.max(ax, bx)
+        let y0 = std.num.min(ay, by)
+        let y1 = std.num.max(ay, by)
+        let label_s = apip_tsv_safe(label)
+        out.push("${label_s}\t${x0}\t${y0}\t${x1}\t${y1}\n")
+    }
+    out
+}
+
+priv struct AnnotPlanInput {
+    id: str
+    created_at_ms: u64
+    duration_ms: u64
+    frame_w: u64
+    frame_h: u64
+    transcript: str
+    app_name: str
+    window_title: str
+    page_url: str
+    strokes_tsv: str
+    bundle_dir: str
+    transcript_data: Option<AnnotationTranscript> = .None
+}
+
+/// Builds the full annotation bundle, per-keyframe render jobs, contact-sheet cells, and handoff.
+priv fn annot_build_pipeline_plan(input: AnnotPlanInput) -> AnnotExportBatch {
+    let AnnotPlanInput { id, created_at_ms, duration_ms, frame_w, frame_h, transcript, app_name, window_title, page_url, strokes_tsv, bundle_dir, transcript_data } = input
+    let raw_strokes: Vec<AnnotationStroke> = annot_parse_overlay_strokes_tsv(strokes_tsv)
+    let strokes: Vec<AnnotationStroke> = []
+    let events: Vec<AnnotationEvent> = []
+    let si: u64 = 0u64
+    while si < raw_strokes.len() {
+        let st: AnnotationStroke = raw_strokes[si].clone()
+        st.tool = apip_tool_name(st.tool)
+        if st.tool == "clear" {
+            strokes.clear()
+            events.clear()
+        } else if st.tool == "undo" {
+            if strokes.len() > 0 { strokes.truncate(strokes.len() - 1) }
+        } else if st.tool == "undo_click" {
+            if events.len() > 0 && events[events.len() - 1].t == st.t0 {
+                events.truncate(events.len() - 1)
+            }
+        } else if st.tool == "click" {
+            let cx: i64 = if st.pts.len() >= 2u64 { st.pts[0u64] } else { 0i64 }
+            let cy: i64 = if st.pts.len() >= 2u64 { st.pts[1u64] } else { 0i64 }
+            events.push(AnnotationEvent { t: st.t0, kind: "click", x: cx, y: cy })
+        } else {
+            strokes.push(annot_simplify_stroke(st, 10.0))
+        }
+        si += 1u64
+    }
+    let marks: Vec<AnnotationMark> = annot_group_marks(strokes.view_of())
+    let transcript_opt: Option<AnnotationTranscript> = match transcript_data {
+        .Some(td) if td.text.trim().len() > 0 || td.words.len() > 0 || td.segments.len() > 0 => .Some(td.clone())
+        _ => if transcript.trim().len() > 0 {
+            let trimmed = transcript.trim()
+            let (segs, words) = annot_spread_words(trimmed, 0, duration_ms)
+            .Some(AnnotationTranscript { source: "hex", text: transcript.clone(), segments: segs, words, estimated: true })
+        } else {
+            .None
+        }
+    }
+    let keyframes: Vec<AnnotationKeyframe> = annot_select_keyframes(
+        duration_ms, marks.view_of(), events.view_of(), transcript_opt)
+    annot_bind_mark_frames(mut marks, keyframes.view_of())
+    if transcript_opt is .Some(tr) {
+        annot_align_keyframes(mut keyframes, marks.view_of(), tr)
+    }
+    let autocrop: Option<NormBox> = annot_compute_autocrop(
+        marks.view_of(), events.view_of(), frame_w.to_f64(), frame_h.to_f64())
+    let annotation: Annotation = Annotation {
+        version: ANNOT_FORMAT_VERSION, id: id.clone(),
+        created_at_ms: created_at_ms, duration_ms: duration_ms,
+        target: AnnotationTarget {
+            mode: "screen", app: app_name.clone(), title: window_title.clone(),
+            frame: TargetFrame { x: 0.0, y: 0.0, width: frame_w.to_f64(), height: frame_h.to_f64(), scale: 1.0 },
+            url: page_url.clone(),
+        },
+        transcript: transcript_opt, strokes: strokes.clone(), marks: marks.clone(),
+        events: events.clone(), keyframes: keyframes.clone(),
+        contact_sheet: "contact-sheet.png", autocrop: autocrop,
+    }
+    let jobs: Vec<AnnotFrameRenderJob> = []
+    let fi: u64 = 0u64
+    while fi < keyframes.len() {
+        let kf: AnnotationKeyframe = keyframes[fi].clone()
+        let frame_marks: Vec<AnnotationMark> = []
+        let mi: u64 = 0u64
+        while mi < marks.len() {
+            if marks[mi].frame.len() > 0 && marks[mi].frame == kf.file { frame_marks.push(marks[mi].clone()) }
+            mi += 1u64
+        }
+        let frame_events: Vec<AnnotationEvent> = []
+        let ei: u64 = 0u64
+        while ei < events.len() {
+            let et: u64 = events[ei].t
+            let dt: u64 = if et >= kf.t { et - kf.t } else { kf.t - et }
+            if dt <= 1500u64 {
+                frame_events.push(events[ei].clone())
+            }
+            ei += 1u64
+        }
+        let crop: Option<NormBox> = annot_compute_autocrop(
+            frame_marks.view_of(), frame_events.view_of(), frame_w.to_f64(), frame_h.to_f64())
+        jobs.push(AnnotFrameRenderJob {
+            index: kf.index, seek_ms: kf.t, clean_rel: kf.clean_file.clone(),
+            marked_rel: kf.file.clone(), crop: crop,
+        })
+        fi += 1u64
+    }
+    let layout: ContactSheetLayout = annot_contact_sheet_layout(keyframes.len(), ANNOT_SHEET_CELL_W, ANNOT_SHEET_CELL_H, ANNOT_SHEET_PAD, ANNOT_SHEET_HEADER)
+    let cells_tsv: str = ""
+    let ci: u64 = 0u64
+    while ci < layout.cells.len() {
+        let cell: ContactCell = layout.cells[ci]
+        let ki: u64 = if cell.keyframe_index > 0u64 { cell.keyframe_index - 1u64 } else { 0u64 }
+        let file: str = ""
+        if ki < keyframes.len() { file = keyframes[ki].file.clone() }
+        let path: str = path_join(bundle_dir, file)
+        if !apip_has_tsv_ctrl(path) {
+            cells_tsv.push("${cell.keyframe_index}\t${cell.x}\t${cell.y}\t${cell.w}\t${cell.h}\t${path}\n")
+        }
+        ci += 1u64
+    }
+    let dir_label = if bundle_dir.len() > 0 { bundle_dir.clone() } else { id.clone() }
+    let summary_md: str = annot_render_summary_md(annotation.clone(), dir_label)
+    let bundle: AnnotationPackage = AnnotationPackage {
+        format_version: ANNOT_FORMAT_VERSION, wrapped: true, annotation: annotation, extra: [],
+    }
+    AnnotExportBatch {
+        bundle: bundle, jobs: jobs, cells_tsv: cells_tsv,
+        sheet_w: layout.width.to_u64(), sheet_h: layout.height.to_u64(), summary_md: summary_md,
+    }
+}
+
+priv const ANNOT_BATCH_MAX_FRAMES: u64 = 256
+
+priv struct AnnotBatchSpec {
+    tsv: str
+    kf_indices: Vec<u64>
+}
+
+/// Formats a tagged TSV batch spec (`H`, `F`, `S`, `B`) for `host_annot_batch_submit`,
+/// mapping each emitted `F` row back to its index in `plan.bundle.annotation.keyframes`.
+priv fn annot_format_batch_spec(
+    plan: AnnotExportBatch,
+    bundle_dir: str,
+    video_offset_ms: i64,
+    max_edge: u64,
+) -> AnnotBatchSpec {
+    let tsv = "H\t${max_edge}\t${ANNOT_SHEET_CELL_W}\t${ANNOT_SHEET_CELL_H}\t${ANNOT_SHEET_PAD}\t${ANNOT_SHEET_HEADER}\n"
+    let kf_indices: Vec<u64> = []
+    let strokes = plan.bundle.annotation.strokes.view_of()
+    let marks = plan.bundle.annotation.marks.view_of()
+    for ji in 0..plan.jobs.len() {
+        if kf_indices.len() >= ANNOT_BATCH_MAX_FRAMES { break }
+        let job = plan.jobs[ji]
+        if !annot_is_safe_rel_path(job.marked_rel) { continue }
+        let marked_abs = "${bundle_dir}/${job.marked_rel}"
+        if apip_has_tsv_ctrl(marked_abs) { continue }
+        let seek_ms = annot_video_seek_ms(job.seek_ms, video_offset_ms)
+        let (cx0, cy0, cx1, cy1) = match job.crop {
+            .Some(c) => (c.x0, c.y0, c.x1, c.y1)
+            .None => (0.0f64, 0.0f64, 1.0f64, 1.0f64)
+        }
+        tsv.push("F\t${job.index}\t${seek_ms}\t${cx0}\t${cy0}\t${cx1}\t${cy1}\t${marked_abs}\n")
+        let st_tsv = annot_format_frame_strokes_tsv(strokes, marks, job.index, job.seek_ms)
+        for line in st_tsv.lines() {
+            if line.len() > 0 { tsv.push("S\t${line}\n") }
+        }
+        let bg_tsv = annot_format_badges_tsv(marks, job.index)
+        for line in bg_tsv.lines() {
+            if line.len() > 0 { tsv.push("B\t${line}\n") }
+        }
+        kf_indices.push(ji)
+    }
+    AnnotBatchSpec { tsv, kf_indices }
+}
+
+/// Retains only keyframes whose `ok_mask` entry is true and clears `frame` on any mark
+/// whose rendered image was dropped, without rebinding it to another rendered PNG.
+priv fn annot_retain_rendered_keyframes(mut plan: AnnotExportBatch, ok_mask: [bool]) {
+    let prev_len = plan.bundle.annotation.keyframes.len()
+    let kept: Vec<AnnotationKeyframe> = []
+    for i in 0..prev_len {
+        if i < ok_mask.len() && ok_mask[i] {
+            kept.push(plan.bundle.annotation.keyframes[i].clone())
+        }
+    }
+    for mark in mut plan.bundle.annotation.marks {
+        if mark.frame.len() == 0 { continue }
+        let retained = for k in 0..kept.len() {
+            if kept[k].file == mark.frame { break true }
+        } else {
+            false
+        }
+        if !retained {
+            mark.frame = ""
+        }
+    }
+    if kept.len() > 0 && kept.len() < prev_len && plan.bundle.annotation.transcript is .Some(tr) {
+        annot_align_keyframes(mut kept, plan.bundle.annotation.marks.view_of(), tr)
+    }
+    plan.bundle.annotation.keyframes = move kept
+}
+
+priv const ANNOT_MAX_PCM_SAMPLES: u64 = 9_600_000
+priv const ANNOT_MAX_AUDIO_LEAD_MS: u64 = 600_000
+priv const ANNOT_QUIET_SEARCH_SAMPLES: u64 = 80_000
+priv const ANNOT_QUIET_SPAN_SAMPLES: u64 = 1_600
+priv const ANNOT_QUIET_HOP_SAMPLES: u64 = 160
+
+/// Monotonic capture-clock and timed-ASR state for one live annotation recording.
+priv struct AnnotAudioClock {
+    cap_start_ns: u64 = 0
+    cap_stop_ns: u64 = 0
+    rec_start_lag_ms: u64 = 0
+    audio_started: bool = false
+    audio_start_offset_ms: u64 = 0
+    audio_stopped_at_ms: u64 = 0
+    audio_capped: bool = false
+    asr_chunk_end: u64 = 0
+    asr_segments: Vec<TranscriptSegment> = []
+    asr_words: Vec<TranscriptWord> = []
+    asr_estimated: bool = false
+}
+
+priv fn annot_push_audio_tap_capped(
+    mut clk: AnnotAudioClock,
+    mut pcm_16k: Vec<f32>,
+    tap: [f32],
+    now_ns: u64,
+    mic_open: bool,
+    max_samples: u64,
+) {
+    if clk.audio_capped { return }
+    if tap.len() == 0 {
+        if clk.audio_started && !mic_open && clk.audio_stopped_at_ms == 0 {
+            let end_ms = akf_sat_add(clk.audio_start_offset_ms, pcm_16k.len() / 16)
+            clk.audio_stopped_at_ms = if end_ms > 0 { end_ms } else { 1 }
+            clk.audio_capped = true
+        }
+        return
+    }
+    if !clk.audio_started {
+        clk.audio_started = true
+        let elapsed_ms = if clk.cap_start_ns > 0 && now_ns > clk.cap_start_ns {
+            (now_ns - clk.cap_start_ns) / 1_000_000
+        } else {
+            0
+        }
+        let buf_ms = tap.len() / 16
+        let raw_off = if elapsed_ms > buf_ms { elapsed_ms - buf_ms } else { 0 }
+        clk.audio_start_offset_ms = std.num.min(raw_off, ANNOT_MAX_AUDIO_LEAD_MS)
+    }
+    let rem = if max_samples > pcm_16k.len() { max_samples - pcm_16k.len() } else { 0 }
+    let take = if tap.len() < rem { tap.len() } else { rem }
+    for i in 0..take {
+        pcm_16k.push(tap[i])
+    }
+    if take < tap.len() || pcm_16k.len() >= max_samples {
+        clk.audio_capped = true
+        if clk.audio_stopped_at_ms == 0 {
+            let end_ms = akf_sat_add(clk.audio_start_offset_ms, pcm_16k.len() / 16)
+            clk.audio_stopped_at_ms = if end_ms > 0 { end_ms } else { 1 }
+        }
+    }
+}
+
+priv fn annot_push_audio_tap(
+    mut clk: AnnotAudioClock,
+    mut pcm_16k: Vec<f32>,
+    tap: [f32],
+    now_ns: u64,
+    mic_open: bool,
+) {
+    annot_push_audio_tap_capped(mut clk, mut pcm_16k, tap, now_ns, mic_open, ANNOT_MAX_PCM_SAMPLES)
+}
+
+/// Resolves `audio_stopped_at_ms` at finalize time, also catching a silent stall > 1.5 s before stop.
+priv fn annot_resolve_audio_stopped_ms(clk: AnnotAudioClock, pcm_len: u64, duration_ms: u64) -> u64 {
+    let stopped = clk.audio_stopped_at_ms
+    if stopped == 0 && clk.audio_started {
+        let end_ms = akf_sat_add(clk.audio_start_offset_ms, pcm_len / 16)
+        if duration_ms > akf_sat_add(end_ms, 1_500) {
+            stopped = if end_ms > 0 { end_ms } else { 1 }
+        }
+    }
+    if stopped > 0 && stopped < duration_ms { stopped } else { 0 }
+}
+
+/// Picks the end sample for the next 16 kHz ASR chunk at the midpoint of the quietest 100 ms
+/// (DC-removed RMS via `hex_dsp.measure_chunk`) inside the trailing 5 s (or trailing half).
+/// Ties pick the latest window.
+priv fn annot_quiet_chunk_end(pcm: [f32], offset: u64, max_chunk_samples: u64) -> u64 {
+    if offset >= pcm.len() { return pcm.len() }
+    let cap = if max_chunk_samples == 0 { DROP_DEFAULT_CHUNK_SAMPLES } else { max_chunk_samples }
+    if pcm.len() - offset <= cap { return pcm.len() }
+    let half = cap / 2
+    let search = std.num.max(1u64, std.num.min(ANNOT_QUIET_SEARCH_SAMPLES, half))
+    let span = std.num.min(ANNOT_QUIET_SPAN_SAMPLES, search)
+    let win_start = offset + cap - search
+    let max_pos = search - span
+    let hop = std.num.max(1u64, std.num.min(ANNOT_QUIET_HOP_SAMPLES, span))
+    let best_pos: u64 = 0
+    let best_rms: f32 = hex_dsp.measure_chunk(pcm[win_start..(win_start + span)]).rms
+    let pos = hop
+    while pos <= max_pos {
+        let rms = hex_dsp.measure_chunk(pcm[(win_start + pos)..(win_start + pos + span)]).rms
+        if rms <= best_rms {
+            best_rms = rms
+            best_pos = pos
+        }
+        pos += hop
+    }
+    if max_pos > 0 && (max_pos % hop) != 0 {
+        let rms = hex_dsp.measure_chunk(pcm[(win_start + max_pos)..(win_start + max_pos + span)]).rms
+        if rms <= best_rms { best_pos = max_pos }
+    }
+    let cut = win_start + best_pos + span / 2
+    if cut <= offset { offset + 1 } else if cut > offset + cap { offset + cap } else { cut }
+}
+
+priv struct AnnotParsedTimings {
+    kind: u64 = 0
+    segments: Vec<TranscriptSegment> = []
+    words: Vec<TranscriptWord> = []
+}
+
+/// Parses `asr_format_timings_tsv` output (`K\tkind`, `S\tt0\tt1\ttext`, `W\tt0\tt1\ttext`).
+priv fn annot_parse_timings_tsv(tsv: str) -> AnnotParsedTimings {
+    let out = AnnotParsedTimings {}
+    for raw in tsv.lines() {
+        if raw.len() < 3 || raw.byte(1) != '\t' { continue }
+        let tag = raw.byte(0)
+        let rest = raw[2..raw.len()]
+        if tag == 'K' {
+            if parse_u64_opt(rest.trim()) is .Some(k) { out.kind = k }
+        } else if tag == 'S' || tag == 'W' {
+            let t1_sep = rest.find("\t") ?? rest.len()
+            if t1_sep >= rest.len() { continue }
+            let after1 = rest[(t1_sep + 1)..rest.len()]
+            let t2_sep = after1.find("\t") ?? after1.len()
+            if t2_sep >= after1.len() { continue }
+            let .Some(t0) = parse_u64_opt(rest[0..t1_sep]) else { continue }
+            let .Some(raw_t1) = parse_u64_opt(after1[0..t2_sep]) else { continue }
+            let t1 = if raw_t1 < t0 { t0 } else { raw_t1 }
+            let text = after1[(t2_sep + 1)..after1.len()].trim()
+            if text.len() == 0 { continue }
+            if tag == 'S' {
+                out.segments.push(TranscriptSegment { t0, t1, text: text.clone() })
+            } else {
+                out.words.push(TranscriptWord { t0, t1, text: text.clone() })
+            }
+        }
+    }
+    out
+}
+
+priv fn apip_push_mono_word(mut words: Vec<TranscriptWord>, raw_t0: u64, raw_t1: u64, text: str) -> TranscriptWord {
+    let t0 = raw_t0
+    let t1 = if raw_t1 < t0 { t0 } else { raw_t1 }
+    if words.len() > 0 {
+        let prev = words[words.len() - 1]
+        if t0 < prev.t0 { t0 = prev.t0 }
+        if t1 < t0 { t1 = t0 }
+        if t1 < prev.t1 { t1 = prev.t1 }
+    }
+    let w = TranscriptWord { t0, t1, text: text.clone() }
+    words.push(w.clone())
+    w
+}
+
+priv fn apip_push_mono_seg(mut segs: Vec<TranscriptSegment>, raw_t0: u64, raw_t1: u64, text: str) {
+    let t0 = raw_t0
+    let t1 = if raw_t1 < t0 { t0 } else { raw_t1 }
+    if segs.len() > 0 {
+        let prev = segs[segs.len() - 1]
+        if t0 < prev.t0 { t0 = prev.t0 }
+        if t1 < t0 { t1 = t0 }
+        if t1 < prev.t1 { t1 = prev.t1 }
+    }
+    segs.push(TranscriptSegment { t0, t1, text: text.clone() })
+}
+
+/// Appends one offline ASR chunk onto the capture timeline (`base_ms = audio_start_offset_ms +
+/// sample_offset / 16`), using native words when present, else spreading words across returned
+/// segments (Whisper), else spreading across the chunk span (Qwen3/Cohere v1) with `estimated`.
+priv fn annot_append_timed_chunk(
+    mut parts: Vec<str>,
+    mut segments: Vec<TranscriptSegment>,
+    mut words: Vec<TranscriptWord>,
+    mut estimated: bool,
+    text: str,
+    timings_tsv: str,
+    base_ms: u64,
+    chunk_dur_ms: u64,
+) {
+    let trimmed = text.trim()
+    if trimmed.len() > 0 { parts.push(trimmed.clone()) }
+    let parsed = annot_parse_timings_tsv(timings_tsv)
+    if parsed.words.len() > 0 {
+        let chunk_words: Vec<TranscriptWord> = Vec.with_capacity(parsed.words.len())
+        for w in parsed.words {
+            let shifted = apip_push_mono_word(mut words, akf_sat_add(base_ms, w.t0), akf_sat_add(base_ms, w.t1), w.text)
+            chunk_words.push(shifted)
+        }
+        if parsed.segments.len() > 1 {
+            for s in parsed.segments {
+                apip_push_mono_seg(mut segments, akf_sat_add(base_ms, s.t0), akf_sat_add(base_ms, s.t1), s.text)
+            }
+        } else {
+            let derived = annot_segments_from_words(chunk_words.view_of())
+            for s in derived {
+                apip_push_mono_seg(mut segments, s.t0, s.t1, s.text)
+            }
+        }
+        return
+    }
+    if parsed.segments.len() > 0 {
+        for s in parsed.segments {
+            let st0 = akf_sat_add(base_ms, s.t0)
+            let st1 = akf_sat_add(base_ms, s.t1)
+            apip_push_mono_seg(mut segments, st0, st1, s.text)
+            let (_, sw) = annot_spread_words(s.text, st0, st1)
+            for w in sw {
+                let _ = apip_push_mono_word(mut words, w.t0, w.t1, w.text)
+            }
+        }
+        estimated = true
+        return
+    }
+    if trimmed.len() > 0 {
+        let (ss, sw) = annot_spread_words(trimmed, base_ms, akf_sat_add(base_ms, chunk_dur_ms))
+        for s in ss { apip_push_mono_seg(mut segments, s.t0, s.t1, s.text) }
+        for w in sw { let _ = apip_push_mono_word(mut words, w.t0, w.t1, w.text) }
+        estimated = true
+    }
+}
+
+priv fn apip_put_u32_le(mut buf: Vec<u8>, off: u64, v: u32) {
+    buf[off] = (v & 0xff).to_u8()
+    buf[off + 1] = ((v >> 8) & 0xff).to_u8()
+    buf[off + 2] = ((v >> 16) & 0xff).to_u8()
+    buf[off + 3] = ((v >> 24) & 0xff).to_u8()
+}
+
+/// Encodes 16 kHz mono PCM16 WAV with `lead_ms` of leading silence so `audio.wav` shares the
+/// capture clock with strokes and shifted word timestamps.
+priv fn annot_encode_wav_with_lead(samples: [f32], lead_ms: u64) -> Vec<u8> {
+    let body = wav_encode_pcm16(samples, 16_000u32)
+    let clamped_ms = std.num.min(lead_ms, ANNOT_MAX_AUDIO_LEAD_MS)
+    if clamped_ms == 0 || body.len() < 44 { return body }
+    let lead_bytes = clamped_ms * 16 * 2
+    let orig_data = body.len() - 44
+    if lead_bytes > 0xffff_ff00u64 - orig_data { return body }
+    let total_data = orig_data + lead_bytes
+    let out: Vec<u8> = Vec.with_capacity(44 + total_data)
+    for i in 0..44u64 { out.push(body[i]) }
+    apip_put_u32_le(mut out, 4, (36 + total_data).to_u32())
+    apip_put_u32_le(mut out, 40, total_data.to_u32())
+    for _ in 0..lead_bytes { out.push(0u8) }
+    for i in 44..body.len() { out.push(body[i]) }
+    out
+}

@@ -1,0 +1,12 @@
+Package {
+    name: "declick"
+    entry: "declick.main"
+    caps: [.Scheduler, .Fs, .Stdio, .Clock, .Env]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "hex_dsp", caps: [.Scheduler], allow_ffi: true }
+    ]
+    batches: [
+        Batch { name: "declick", include: ["tools/declick/*.blood"] }
+    ]
+}

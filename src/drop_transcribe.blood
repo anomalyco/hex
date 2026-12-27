@@ -1,0 +1,194 @@
+/// Drag-and-drop audio transcription state, path helpers, chunking and overlay.
+/// Pure Blood, palette tokens only, zero hex_host calls.
+namespace hex
+
+priv const DROP_AUDIO_EXTS_CSV: str = "wav,mp3,m4a,aac,flac,caf,aiff,aif,mp4,mov"
+priv const DROP_MAX_QUEUE: u64 = 16
+priv const DROP_DEFAULT_CHUNK_SAMPLES: u64 = 448_000 // 28 s at 16 kHz
+
+@derive(Copy, Eq, Show)
+priv enum DropPhase {
+    Idle
+    Decoding
+    Transcribing
+}
+
+priv struct DropTranscribeState {
+    queue: Vec<str> = []
+    phase: DropPhase = DropPhase.Idle
+    active_path: str = ""
+    active_name: str = ""
+    temp_wav: str = ""
+    next_decode_id: u64 = 1
+    decode_job_id: u64 = 0
+    asr_job_id: u64 = 0
+    asr_deadline_ns: u64 = 0
+    wait_deadline_ns: u64 = 0
+    submit_fails: u64 = 0
+    pcm: Vec<f32> = []
+    offset: u64 = 0
+    chunk_samples: u64 = DROP_DEFAULT_CHUNK_SAMPLES
+    chunk_idx: u64 = 0
+    chunk_total: u64 = 0
+    parts: Vec<str> = []
+    batch_ok: u64 = 0
+    batch_err: u64 = 0
+    last_error: str = ""
+    last_out_path: str = ""
+}
+
+priv fn drop_is_supported_audio_path(path: str) -> bool {
+    let p = path.trim()
+    if p.len() == 0 || p.ends_with("/") || p.ends_with("\\") { return false }
+    let base = path_basename(p)
+    let dot: u64 = 0
+    let i = base.len()
+    while i > 0 {
+        i -= 1
+        if base.byte(i) == '.' {
+            dot = i
+            break
+        }
+    }
+    if dot == 0 || dot + 1 >= base.len() { return false }
+    let ext = std.text.lower(base[(dot + 1)..base.len()])
+    ext == "wav" || ext == "mp3" || ext == "m4a" || ext == "aac" || ext == "flac"
+        || ext == "caf" || ext == "aiff" || ext == "aif" || ext == "mp4" || ext == "mov"
+}
+
+priv fn drop_file_stem(path: str) -> str {
+    let base = path_basename(path.trim())
+    let dot: u64 = 0
+    let i = base.len()
+    while i > 0 {
+        i -= 1
+        if base.byte(i) == '.' {
+            dot = i
+            break
+        }
+    }
+    let stem = if dot > 0 { base[0..dot].trim() } else { base.trim() }
+    if stem.len() == 0 || stem == "." || stem == ".." { return "transcript" }
+    stem.clone()
+}
+
+priv fn drop_is_temp_path_in(path: str, temp_dir: str) -> bool {
+    let p = path.trim()
+    if p.starts_with("/tmp/") || p.starts_with("/private/tmp/")
+        || p.starts_with("/var/folders/") || p.starts_with("/private/var/folders/") {
+        return true
+    }
+    let low = std.text.lower(p.replace("\\", "/"))
+    if low.contains("/appdata/local/temp/") { return true }
+    if low.len() >= 16 && path_is_win_drive_at(low, 0) && low[2..low.len()].starts_with("/windows/temp/") {
+        return true
+    }
+    let td = temp_dir.trim()
+    if td.len() > 0 {
+        let flavor: std.path.PathFlavor = if std.os.windows() || td.contains("\\") || std.path.is_fully_qualified_win(td) {
+            .Windows
+        } else {
+            .Posix
+        }
+        if std.path.is_under_in(flavor, p, td) { return true }
+    }
+    false
+}
+
+priv fn drop_is_temp_path(path: str) -> bool {
+    drop_is_temp_path_in(path, "")
+}
+
+priv fn drop_transcript_candidate(dir: str, stem: str, attempt: u64) -> str {
+    let flavor: std.path.PathFlavor = if dir.contains("\\") || std.path.is_fully_qualified_win(dir) {
+        .Windows
+    } else {
+        .Posix
+    }
+    let clean_dir = std.path.trim_dir_in(flavor, dir)
+    let trimmed = stem.trim()
+    let safe_stem = if trimmed.len() > 0 { trimmed } else { "transcript" }
+    let suffix = if attempt == 0 { "" } else { " ${attempt + 1}" }
+    let file = "${safe_stem}${suffix}.txt"
+    if clean_dir.len() == 0 { file } else { std.path.join_in(flavor, clean_dir, file) }
+}
+
+priv fn drop_chunk_span(total_samples: u64, offset: u64, chunk_samples: u64) -> (u64, u64) {
+    if offset >= total_samples { return (total_samples, total_samples) }
+    let step = if chunk_samples == 0 { DROP_DEFAULT_CHUNK_SAMPLES } else { chunk_samples }
+    let end = if total_samples - offset > step { offset + step } else { total_samples }
+    (offset, end)
+}
+
+priv fn drop_chunk_samples_for_cap(max_audio_ms: u64) -> u64 {
+    if max_audio_ms == 0 { return DROP_DEFAULT_CHUNK_SAMPLES }
+    let usable_ms = if max_audio_ms > 4000 { max_audio_ms - 2000 } else { max_audio_ms }
+    let capped_ms = if usable_ms > 28_000 {
+        28_000u64
+    } else { usable_ms }
+    capped_ms * 16u64
+}
+
+priv fn drop_join_chunks(chunks: [str]) -> str {
+    let out = ""
+    for i in 0..chunks.len() {
+        let part = chunks[i].trim()
+        if part.len() > 0 {
+            if out.len() > 0 { out.push(" ") }
+            out.push(part)
+        }
+    }
+    out
+}
+
+priv fn drop_enqueue_path(mut st: DropTranscribeState, path: str) -> Result<bool, str> {
+    let p = path.trim()
+    if p.len() == 0 { return .Err("No audio file selected.") }
+    if !drop_is_supported_audio_path(p) {
+        return .Err("Unsupported audio file (expected WAV, MP3, M4A, AAC, FLAC, CAF, AIFF, MP4, or MOV).")
+    }
+    if !(st.phase is .Idle) && st.active_path == p { return .Ok(false) }
+    for i in 0..st.queue.len() {
+        if st.queue[i] == p { return .Ok(false) }
+    }
+    if st.queue.len() >= DROP_MAX_QUEUE {
+        return .Err("Transcription queue is full (max ${DROP_MAX_QUEUE} files).")
+    }
+    st.queue.push(p.clone())
+    .Ok(true)
+}
+
+priv fn drop_format_status(st: DropTranscribeState) -> str {
+    let q = st.queue.len()
+    let q_note = if q > 0 { " (${q} queued)" } else { "" }
+    let name = format_single_line(if st.active_name.len() > 0 { st.active_name } else { "audio" }, 36)
+    match st.phase {
+        DropPhase.Idle => ""
+        DropPhase.Decoding => "Decoding ${name}…${q_note}"
+        DropPhase.Transcribing => {
+            if st.chunk_total > 1 {
+                let cur = if st.chunk_idx < st.chunk_total { st.chunk_idx + 1 } else { st.chunk_total }
+                "Transcribing ${name} (${cur}/${st.chunk_total})…${q_note}"
+            } else {
+                "Transcribing ${name}…${q_note}"
+            }
+        }
+    }
+}
+
+priv fn draw_drop_overlay(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, width: f32, height: f32, pal: Palette) {
+    if width <= 0.0 || height <= 0.0 { return }
+    let full = ui.Rect.new(0.0, 0.0, width, height)
+    fill_rect(mut fb, full, full, 0.0, color_with_alpha(pal.page_bg, 0.72))
+    let cw = hex_dsp.f32_clamp(width - 80.0, 220.0, 340.0)
+    let ch = 112.0
+    let card = ui.Rect.new((width - cw) * 0.5, (height - ch) * 0.5, cw, ch)
+    fb.quads.push(ui.engine.quad(card, full, ui.engine.QUAD_RECT, 0u32, DS_R_CARD, 1.5,
+        color_with_alpha(pal.page_bg, 0.96), pal.accent_ink, 0.0, 0.0, 0.0, 1.0))
+    let icon_r = ui.Rect.new(card.x + (card.w - 28.0) * 0.5, card.y + 20.0, 28.0, 28.0)
+    push_symbol(mut fb, mut tb, icon_r, full, "waveform.badge.plus", 24.0, ICON_WEIGHT_MEDIUM, pal.accent_ink)
+    push_text(mut fb, mut tb, text_line(card.x, card.y + 64.0, card.w, DS_FONT_BODY), full,
+        "Drop audio to transcribe", DS_FONT_BODY, ui.FACE_MEDIUM, TEXT_ALIGN_CENTER, pal.label_primary)
+    push_text(mut fb, mut tb, text_line(card.x, card.y + 84.0, card.w, DS_FONT_SUB), full,
+        "WAV, MP3, M4A, AAC, FLAC, CAF, AIFF, MP4, MOV", DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_CENTER, pal.label_secondary)
+}

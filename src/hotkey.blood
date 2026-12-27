@@ -1,0 +1,569 @@
+/// Pure, cross-platform side-aware shortcut bindings, presets, slug/label formatting,
+/// custom chord parsing, and interactive shortcut recorder (`HotkeyMatcher` lives in
+/// `hotkey_matcher.blood`).
+namespace hex
+
+/// Unused virtual key code (`0x44`, between keypad `*` and `+`) injected on macOS so holding
+/// bare `⌥` does not misfire menu accelerators (`Hex/src/keyboard.rs`).
+priv const CHORD_BREAKER_KEY_CODE: u16 = 0x44
+priv const KEY_ESCAPE: u16 = 53
+priv const KEY_V_ANSI: u16 = 9
+/// Platform-normalized modifier side mask bits carried by `ModMask`.
+priv const MOD_L_CMD: u32   = 1 << 0
+priv const MOD_R_CMD: u32   = 1 << 1
+priv const MOD_L_OPT: u32   = 1 << 2
+priv const MOD_R_OPT: u32   = 1 << 3
+priv const MOD_L_CTRL: u32  = 1 << 4
+priv const MOD_R_CTRL: u32  = 1 << 5
+priv const MOD_L_SHIFT: u32 = 1 << 6
+priv const MOD_R_SHIFT: u32 = 1 << 7
+priv const MOD_FN: u32      = 1 << 8
+
+/// Required side of a modifier key (`Hex/src/app_settings/hotkeys.rs`).
+@derive(Copy, Eq, Show)
+priv enum ModSide {
+    Off
+    Left
+    Right
+    Any
+    Both
+}
+
+priv const HOLD_THRESHOLD_NS: u64 = 220_000_000
+priv const DOUBLE_TAP_WINDOW_NS: u64 = 320_000_000
+
+@derive(Copy, Eq, Show)
+priv enum HotkeyMode {
+    Hold
+    Tap
+    HoldOrDoubleTap
+    DoubleTap
+}
+
+/// Portable shortcut binding (set `key_code: .None` for bare-modifier dictation).
+@derive(Copy, Eq, Show)
+pub struct HotkeyBinding {
+    priv cmd: ModSide = ModSide.Off
+    priv opt: ModSide = ModSide.Off
+    priv ctrl: ModSide = ModSide.Off
+    priv shift: ModSide = ModSide.Off
+    priv fn_key: bool = false
+    priv key_code: Option<u16> = Option<u16>.None
+    priv mode: HotkeyMode = HotkeyMode.Hold
+}
+
+/// Default dictation shortcut (matches Rust Hex): Left Alt on Windows (AltGr emits synthesized
+/// Left Ctrl + Right Alt), either Option/Alt elsewhere; hold or double-tap to lock.
+@budget(max_heap_allocs: 0)
+pub fn HotkeyBinding.default() -> HotkeyBinding {
+    let opt = if std.os.windows() { ModSide.Left } else { ModSide.Any }
+    HotkeyBinding { opt, mode: .HoldOrDoubleTap }
+}
+
+/// Hold Right Option (`⌥`).
+@budget(max_heap_allocs: 0)
+pub fn HotkeyBinding.right_option() -> HotkeyBinding { HotkeyBinding { opt: .Right, mode: .Hold } }
+
+/// Dev-isolated shortcut: hold Left+Right Option (`⌥⌥`).
+@budget(max_heap_allocs: 0)
+pub fn HotkeyBinding.both_options() -> HotkeyBinding { HotkeyBinding { opt: .Both, mode: .Hold } }
+
+/// Hold `Command + Shift` (`⌘ + ⇧`) — dev trigger that never collides with Option Hex.
+@budget(max_heap_allocs: 0)
+pub fn HotkeyBinding.cmd_shift() -> HotkeyBinding { HotkeyBinding { cmd: .Any, shift: .Any, mode: .Hold } }
+
+/// Hold `Fn` / Globe key.
+@budget(max_heap_allocs: 0)
+pub fn HotkeyBinding.fn_hold() -> HotkeyBinding { HotkeyBinding { fn_key: true, mode: .Hold } }
+
+/// Default Paste Last Transcript shortcut (`⌥ + ⇧ + V`).
+@budget(max_heap_allocs: 0)
+pub fn HotkeyBinding.paste_last_default() -> HotkeyBinding { HotkeyBinding { opt: .Any, shift: .Any, key_code: .Some(KEY_V_ANSI), mode: .Tap } }
+
+priv const KEY_BACKSPACE: u16 = 51
+
+/// Human-readable macOS ANSI virtual keycode label for custom hotkey display & persistence.
+priv fn key_code_name(code: u16) -> str {
+    match code {
+        0 => "A", 1 => "S", 2 => "D", 3 => "F", 4 => "H", 5 => "G", 6 => "Z", 7 => "X",
+        8 => "C", 9 => "V", 11 => "B", 12 => "Q", 13 => "W", 14 => "E", 15 => "R",
+        16 => "Y", 17 => "T", 18 => "1", 19 => "2", 20 => "3", 21 => "4", 22 => "6",
+        23 => "5", 24 => "=", 25 => "9", 26 => "7", 27 => "-", 28 => "8", 29 => "0",
+        30 => "]", 31 => "O", 32 => "U", 33 => "[", 34 => "I", 35 => "P", 36 => "Return",
+        37 => "L", 38 => "J", 39 => "'", 40 => "K", 41 => ";", 42 => "\\", 43 => ",",
+        44 => "/", 45 => "N", 46 => "M", 47 => ".", 48 => "Tab", 49 => "Space", 50 => "`",
+        96 => "F5", 97 => "F6", 98 => "F7", 99 => "F3", 100 => "F8", 101 => "F9",
+        103 => "F11", 105 => "F13", 107 => "F14", 109 => "F10", 111 => "F12", 113 => "F15",
+        118 => "F4", 120 => "F2", 122 => "F1",
+        123 => "Left", 124 => "Right", 125 => "Down", 126 => "Up",
+        _ => "Key${code}"
+    }
+}
+
+/// Parses a serialized key name back to its macOS ANSI virtual keycode.
+priv fn key_code_from_name(name: str) -> Option<u16> {
+    if name.len() == 0 { return .None }
+    for kc in 0..127u16 {
+        if key_code_name(kc) == name { return .Some(kc) }
+    }
+    if name.len() > 3 && name.starts_with("Key") {
+        let v: u64 = 0
+        for i in 3..name.len() {
+            let b = name.byte(i)
+            if b < '0' || b > '9' { return .None }
+            v = v * 10 + (b - '0').to_u64()
+            if v >= 256 { return .None }
+        }
+        return .Some(v.to_u16())
+    }
+    .None
+}
+
+priv fn mod_side_tag(side: ModSide, base: str) -> str {
+    match side {
+        ModSide.Off => ""
+        ModSide.Any => base.clone()
+        ModSide.Left => "l${base}"
+        ModSide.Right => "r${base}"
+        ModSide.Both => "b${base}"
+    }
+}
+
+priv fn push_custom_part(mut out: str, part: str) {
+    if part.len() == 0 { return }
+    if out.len() > 0 { out.push("+") }
+    out.push(part)
+}
+
+/// macOS HIToolbox virtual key codes for F1..F20 (non-contiguous; excludes Home/End/PageUp/PageDown/FwdDel/JIS).
+priv fn is_function_keycode(kc: u16) -> bool {
+    kc == 122 || kc == 120 || kc == 99 || kc == 118 || kc == 96 || kc == 97 || kc == 98 || kc == 100 || kc == 101 || kc == 109 || kc == 103 || kc == 111 || kc == 105 || kc == 107 || kc == 113 || kc == 106 || kc == 64 || kc == 79 || kc == 80 || kc == 90
+}
+
+priv fn parse_custom_hotkey(spec: str) -> Option<HotkeyBinding> {
+    let b = HotkeyBinding {}
+    let has_any = false
+    let parts = spec.split(":")
+    if parts.len() == 2 {
+        let tag = parts[0]
+        if tag == "tap" { b.mode = .Tap }
+        else if tag == "auto" { b.mode = .HoldOrDoubleTap }
+        else if tag == "2x" { b.mode = .DoubleTap }
+        else if tag != "hold" { return .None }
+    } else if parts.len() != 1 { return .None }
+    for tok in parts[parts.len() - 1].split("+") {
+        if tok.len() == 0 { continue }
+        if tok == "cmd" { b.cmd = .Any }
+        else if tok == "lcmd" { b.cmd = .Left }
+        else if tok == "rcmd" { b.cmd = .Right }
+        else if tok == "bcmd" { b.cmd = .Both }
+        else if tok == "opt" { b.opt = .Any }
+        else if tok == "lopt" { b.opt = .Left }
+        else if tok == "ropt" { b.opt = .Right }
+        else if tok == "bopt" { b.opt = .Both }
+        else if tok == "ctrl" { b.ctrl = .Any }
+        else if tok == "lctrl" { b.ctrl = .Left }
+        else if tok == "rctrl" { b.ctrl = .Right }
+        else if tok == "bctrl" { b.ctrl = .Both }
+        else if tok == "shift" { b.shift = .Any }
+        else if tok == "lshift" { b.shift = .Left }
+        else if tok == "rshift" { b.shift = .Right }
+        else if tok == "bshift" { b.shift = .Both }
+        else if tok == "fn" { b.fn_key = true }
+        else {
+            match key_code_from_name(tok) {
+                .Some(kc) => b.key_code = .Some(kc)
+                .None => return .None
+            }
+        }
+        has_any = true
+    }
+    if !has_any { return .None }
+    let has_mod = !(b.cmd is .Off) || !(b.opt is .Off) || !(b.ctrl is .Off) || !(b.shift is .Off) || b.fn_key
+    if !has_mod { if b.key_code is .Some(kc) && !is_function_keycode(kc) { return .None } }
+    if !hotkey_tap_allowed(b) { b.mode = .Hold }
+    .Some(b)
+}
+
+priv fn mode_suffix(m: HotkeyMode) -> str {
+    match m {
+        HotkeyMode.Hold => ""
+        HotkeyMode.Tap => "-tap"
+        HotkeyMode.HoldOrDoubleTap => "-auto"
+        HotkeyMode.DoubleTap => "-2x"
+    }
+}
+
+priv fn mode_prefix(m: HotkeyMode) -> str {
+    match m {
+        HotkeyMode.Hold => ""
+        HotkeyMode.Tap => "tap:"
+        HotkeyMode.HoldOrDoubleTap => "auto:"
+        HotkeyMode.DoubleTap => "2x:"
+    }
+}
+
+/// Parses a CLI / SQLite preset or `custom:...` chord strictly (returns `.None` on unknown values).
+pub fn HotkeyBinding.from_preset(name: str) -> Option<HotkeyBinding> {
+    let t = name.trim()
+    for i in 0..t.len() { if t.byte(i) >= 0x80u8 { return .None } }
+    if t.starts_with("custom:") {
+        return parse_custom_hotkey(t.strip_prefix("custom:") ?? "")
+    }
+    let mode = if t.ends_with("-tap") { HotkeyMode.Tap }
+        else if t.ends_with("-auto") { HotkeyMode.HoldOrDoubleTap }
+        else if t.ends_with("-2x") { HotkeyMode.DoubleTap }
+        else { HotkeyMode.Hold }
+    let base = t.strip_suffix(mode_suffix(mode)) ?? ""
+    let b = match base {
+        "option" => HotkeyBinding { opt: .Any, mode: .Hold }
+        "cmd-shift" => HotkeyBinding.cmd_shift()
+        "right-option" => HotkeyBinding.right_option()
+        "both-options" => HotkeyBinding.both_options()
+        "fn" => return .Some(HotkeyBinding.fn_hold())
+        _ => return .None
+    }
+    b.mode = mode
+    .Some(b)
+}
+
+/// Canonical preset or `custom:...` slug for SQLite persistence and Settings highlight.
+pub fn HotkeyBinding.slug(b: HotkeyBinding) -> str {
+    let suf = mode_suffix(b.mode)
+    if b.key_code is .None {
+        if b.opt is .Any && b.cmd is .Off && b.ctrl is .Off && b.shift is .Off && !b.fn_key { return "option${suf}" }
+        if b.cmd is .Any && b.shift is .Any && b.opt is .Off && b.ctrl is .Off && !b.fn_key {
+            return "cmd-shift${suf}"
+        }
+        if b.opt is .Both && b.cmd is .Off && b.ctrl is .Off && b.shift is .Off && !b.fn_key {
+            return "both-options${suf}"
+        }
+        if b.opt is .Right && b.cmd is .Off && b.ctrl is .Off && b.shift is .Off && !b.fn_key {
+            return "right-option${suf}"
+        }
+        if b.fn_key && b.opt is .Off && b.cmd is .Off && b.ctrl is .Off && b.shift is .Off {
+            return "fn${suf}"
+        }
+    }
+    let body = ""
+    push_custom_part(mut body, mod_side_tag(b.ctrl, "ctrl"))
+    push_custom_part(mut body, mod_side_tag(b.opt, "opt"))
+    push_custom_part(mut body, mod_side_tag(b.shift, "shift"))
+    push_custom_part(mut body, mod_side_tag(b.cmd, "cmd"))
+    if b.fn_key { push_custom_part(mut body, "fn") }
+    if b.key_code is .Some(kc) { push_custom_part(mut body, key_code_name(kc)) }
+    "custom:${mode_prefix(b.mode)}${body}"
+}
+
+/// Target OS family for display-only keycap legends and in-app shortcut badges.
+/// Persisted hotkey slugs (`option-auto`, `custom:auto:opt`, ...) never depend on this.
+@derive(Copy, Eq, Show)
+pub enum KeycapPlatform {
+    Mac
+    Linux
+    Windows
+}
+
+@budget(max_heap_allocs: 0)
+pub fn KeycapPlatform.current() -> KeycapPlatform {
+    if std.os.macos() { .Mac } else if std.os.windows() { .Windows } else { .Linux }
+}
+
+pub fn KeycapPlatform.cmd(p: KeycapPlatform) -> str {
+    match p { .Mac => "⌘", .Linux => "Super", .Windows => "Win" }
+}
+
+pub fn KeycapPlatform.opt(p: KeycapPlatform) -> str {
+    match p { .Mac => "⌥", .Linux | .Windows => "Alt" }
+}
+
+pub fn KeycapPlatform.shift(p: KeycapPlatform) -> str {
+    match p { .Mac => "⇧", .Linux | .Windows => "Shift" }
+}
+
+pub fn KeycapPlatform.ctrl(p: KeycapPlatform) -> str {
+    match p { .Mac => "⌃", .Linux | .Windows => "Ctrl" }
+}
+
+pub fn KeycapPlatform.fn_cap(p: KeycapPlatform) -> str {
+    match p { .Mac => "fn", .Linux | .Windows => "Fn" }
+}
+
+pub fn KeycapPlatform.backspace(p: KeycapPlatform) -> str {
+    match p { .Mac => "⌫", .Linux | .Windows => "Bksp" }
+}
+
+pub fn KeycapPlatform.enter(p: KeycapPlatform) -> str {
+    match p { .Mac => "↩", .Linux | .Windows => "Enter" }
+}
+
+/// Word form of the Return/Enter key (keeps macOS `"Return"` unchanged).
+pub fn KeycapPlatform.return_word(p: KeycapPlatform) -> str {
+    match p { .Mac => "Return", .Linux | .Windows => "Enter" }
+}
+
+/// Word form of the primary in-app shortcut modifier (`pkg/ui` `UI_MOD_CMD`).
+pub fn KeycapPlatform.primary_word(p: KeycapPlatform) -> str {
+    match p { .Mac => "Cmd", .Linux | .Windows => "Ctrl" }
+}
+
+/// Formats an in-app shortcut badge for the primary modifier (`"⌘K"` on macOS, `"Ctrl+K"` elsewhere).
+pub fn KeycapPlatform.primary_chord(p: KeycapPlatform, key: str) -> str {
+    match p { .Mac => "⌘${key}", .Linux | .Windows => "Ctrl+${key}" }
+}
+
+/// Display-only key label for `code` (`key_code_name` stays unchanged for slug persistence).
+priv fn key_code_label(code: u16, p: KeycapPlatform) -> str {
+    if code == 36 { return p.return_word() }
+    if code == KEY_BACKSPACE { return p.backspace() }
+    key_code_name(code)
+}
+
+priv fn push_glyph(mut out: str, g: str, sep: str) {
+    if out.len() > 0 { out.push(sep) }
+    out.push(g)
+}
+
+priv fn push_mod_glyph(mut out: str, side: ModSide, g: str, sep: str) {
+    if side is .Off { return }
+    push_glyph(mut out, g, sep)
+    if side is .Both { push_glyph(mut out, g, sep) }
+}
+
+/// Concise platform-aware keycap glyphs for any binding (`"⌃ ⌥ K"` on macOS, `"Ctrl+Alt+K"` elsewhere).
+pub fn HotkeyBinding.short_keys_for(b: HotkeyBinding, p: KeycapPlatform) -> str {
+    let sep = if p is .Mac { " " } else { "+" }
+    let out = ""
+    if b.fn_key { push_glyph(mut out, "Fn", sep) }
+    push_mod_glyph(mut out, b.ctrl, p.ctrl(), sep)
+    push_mod_glyph(mut out, b.opt, p.opt(), sep)
+    push_mod_glyph(mut out, b.shift, p.shift(), sep)
+    push_mod_glyph(mut out, b.cmd, p.cmd(), sep)
+    if b.key_code is .Some(kc) { push_glyph(mut out, key_code_label(kc, p), sep) }
+    if out.len() == 0 { "None" } else { out }
+}
+
+/// Concise keycap glyphs for the current platform.
+pub fn HotkeyBinding.short_keys(b: HotkeyBinding) -> str {
+    b.short_keys_for(KeycapPlatform.current())
+}
+
+/// Human-readable label shown in History and Settings for `p`.
+pub fn HotkeyBinding.label_for(b: HotkeyBinding, p: KeycapPlatform) -> str {
+    let verb = match b.mode {
+        HotkeyMode.Hold => "Hold"
+        HotkeyMode.Tap => "Tap"
+        HotkeyMode.HoldOrDoubleTap => "Hold / 2x"
+        HotkeyMode.DoubleTap => "Double-tap"
+    }
+    if b.key_code is .None {
+        if b.cmd is .Any && b.shift is .Any && b.opt is .Off && b.ctrl is .Off && !b.fn_key {
+            return "${verb} ${p.cmd()} + ${p.shift()} to dictate"
+        }
+        if b.fn_key && b.opt is .Off && b.cmd is .Off && b.ctrl is .Off && b.shift is .Off {
+            return "${verb} Fn to dictate"
+        }
+        if b.opt is .Both && b.cmd is .Off && b.ctrl is .Off && b.shift is .Off && !b.fn_key {
+            return "${verb} ${p.opt()} + ${p.opt()} to dictate"
+        }
+        if b.opt is .Right && b.cmd is .Off && b.ctrl is .Off && b.shift is .Off && !b.fn_key {
+            return "${verb} Right ${p.opt()} to dictate"
+        }
+        if b.opt is .Left && b.cmd is .Off && b.ctrl is .Off && b.shift is .Off && !b.fn_key {
+            return "${verb} Left ${p.opt()} to dictate"
+        }
+    }
+    "${verb} ${b.short_keys_for(p)} to dictate"
+}
+
+/// Human-readable label shown in History and Settings for the current platform.
+pub fn HotkeyBinding.label(b: HotkeyBinding) -> str {
+    b.label_for(KeycapPlatform.current())
+}
+
+priv fn mask_to_side(mask: u32, lbit: u32, rbit: u32, preserve_single_side: bool) -> ModSide {
+    let l = (mask & lbit) != 0
+    let r = (mask & rbit) != 0
+    if l && r {
+        .Both
+    } else if l {
+        if preserve_single_side { .Left } else { .Any }
+    } else if r {
+        if preserve_single_side { .Right } else { .Any }
+    } else {
+        .Off
+    }
+}
+
+/// Bare `fn` is hold-only (a tapped Globe key opens the emoji picker).
+@budget(max_heap_allocs: 0)
+priv fn hotkey_tap_allowed(b: HotkeyBinding) -> bool {
+    !(b.fn_key && b.key_code is .None && b.cmd is .Off && b.opt is .Off && b.ctrl is .Off && b.shift is .Off)
+}
+
+/// Builds a `HotkeyBinding` from a live recorded modifier mask and optional keycode.
+/// Single bare modifiers preserve Left/Right side (so Right ⌥ stays Right ⌥); multi-modifier
+/// or modifier+key chords generalize to `.Any` (unless both sides of the same modifier were held).
+@budget(max_heap_allocs: 0)
+priv fn hotkey_from_recorded(mask: u32, key_code: Option<u16>, mode: HotkeyMode) -> Option<HotkeyBinding> {
+    if mask == 0 && key_code is .None { return .None }
+    let has_fn = (mask & MOD_FN) != 0
+    let n_groups: u32 = (if (mask & (MOD_L_CMD | MOD_R_CMD)) != 0 { 1u32 } else { 0u32 })
+        + (if (mask & (MOD_L_OPT | MOD_R_OPT)) != 0 { 1u32 } else { 0u32 })
+        + (if (mask & (MOD_L_CTRL | MOD_R_CTRL)) != 0 { 1u32 } else { 0u32 })
+        + (if (mask & (MOD_L_SHIFT | MOD_R_SHIFT)) != 0 { 1u32 } else { 0u32 })
+        + (if has_fn { 1u32 } else { 0u32 })
+    // Reject bare unmodified non-function keys (e.g. plain 'A' or Forward Delete) so typing isn't hijacked.
+    if mask == 0 {
+        match key_code {
+            .Some(kc) => if !is_function_keycode(kc) { return .None }
+            .None => return .None
+        }
+    }
+    let single_bare = key_code is .None && n_groups == 1u32
+    .Some(HotkeyBinding {
+        cmd: mask_to_side(mask, MOD_L_CMD, MOD_R_CMD, single_bare),
+        opt: mask_to_side(mask, MOD_L_OPT, MOD_R_OPT, single_bare),
+        ctrl: mask_to_side(mask, MOD_L_CTRL, MOD_R_CTRL, single_bare),
+        shift: mask_to_side(mask, MOD_L_SHIFT, MOD_R_SHIFT, single_bare),
+        fn_key: has_fn,
+        key_code,
+        mode: if single_bare && has_fn { HotkeyMode.Hold } else { mode },
+    })
+}
+
+@derive(Copy, Eq, Show)
+priv enum RecorderResult {
+    None
+    Changed
+    Cancelled
+    ResetDefault
+    Committed { binding: HotkeyBinding }
+}
+
+/// Pure click-to-record general shortcut state machine (zero OS dependencies).
+/// Supports any bare modifier chord (commits on full release of the peak chord), any modifier+key
+/// or F-key chord (commits immediately on key press), `Esc` to cancel, and plain `⌫` to reset.
+@derive(Copy)
+pub struct HotkeyRecorder {
+    priv active: bool = false
+    priv mode: HotkeyMode = HotkeyMode.Hold
+    priv held_mask: u32 = 0
+    priv peak_mask: u32 = 0
+}
+
+@budget(max_heap_allocs: 0)
+pub fn HotkeyRecorder.new() -> HotkeyRecorder {
+    HotkeyRecorder {}
+}
+
+@budget(max_heap_allocs: 0)
+pub fn HotkeyRecorder.begin(mut r: HotkeyRecorder, mode: HotkeyMode) {
+    r.active = true
+    r.mode = mode
+    r.held_mask = 0
+    r.peak_mask = 0
+}
+
+@budget(max_heap_allocs: 0)
+pub fn HotkeyRecorder.cancel(mut r: HotkeyRecorder) {
+    r.active = false
+    r.held_mask = 0
+    r.peak_mask = 0
+}
+
+@budget(max_heap_allocs: 0)
+pub fn HotkeyRecorder.step(mut r: HotkeyRecorder, ev: RawKeyEvent) -> RecorderResult {
+    if !r.active { return .None }
+    match ev {
+        RawKeyEvent.PointerDown | RawKeyEvent.PointerDrag | RawKeyEvent.PointerClick | RawKeyEvent.KeyUp => .None
+        RawKeyEvent.KeyDown { code, mask, is_repeat, .. } => {
+            if is_repeat || code == CHORD_BREAKER_KEY_CODE { return .None }
+            if code == KEY_ESCAPE {
+                r.cancel()
+                return .Cancelled
+            }
+            if code == KEY_BACKSPACE && mask == 0 && r.held_mask == 0 {
+                r.cancel()
+                return .ResetDefault
+            }
+            let eff_mask = mask | r.held_mask
+            match hotkey_from_recorded(eff_mask, .Some(code), r.mode) {
+                .Some(b) => {
+                    r.cancel()
+                    .Committed { binding: b }
+                }
+                .None => .None
+            }
+        }
+        RawKeyEvent.ModifiersChanged { mask, .. } => {
+            let prev_held = r.held_mask
+            r.held_mask = mask
+            r.peak_mask = r.peak_mask | mask
+            if mask == 0 && r.peak_mask != 0 {
+                let peak = r.peak_mask
+                let mode = r.mode
+                r.cancel()
+                match hotkey_from_recorded(peak, .None, mode) {
+                    .Some(b) => .Committed { binding: b }
+                    .None => .Cancelled
+                }
+            } else if mask != prev_held {
+                .Changed
+            } else {
+                .None
+            }
+        }
+    }
+}
+
+/// Normalized input event delivered by the OS event tap.
+@derive(Copy, Eq, Show)
+priv enum RawKeyEvent {
+    ModifiersChanged { mask: u32, t_ns: u64 }
+    KeyDown { code: u16, mask: u32, is_repeat: bool, t_ns: u64 }
+    KeyUp { code: u16, mask: u32, t_ns: u64 }
+    /// Mouse press anywhere on screen (bumps activity_rev; never cancels eagerly).
+    PointerDown { t_ns: u64 }
+    /// Mouse dragged >= 8 pt while held (cancels accidental modifier-drag like Option+drag).
+    PointerDrag { t_ns: u64 }
+    /// Non-drag click released; `preserve_dictation` is true on app switch, text field focus, or after speech.
+    PointerClick { t_ns: u64, preserve_dictation: bool }
+}
+
+/// Parses a persisted optional key-chord setting (`""` / `"none"` / `"off"` -> `.None`).
+priv fn parse_optional_hotkey_setting(s: str) -> Option<HotkeyBinding> {
+    let t = s.trim()
+    if t.len() == 0 || t == "none" || t == "off" || t == "disabled" { return .None }
+    match HotkeyBinding.from_preset(t) {
+        .Some(b) => if b.key_code is .Some { .Some(b) } else { .None }
+        .None => .None
+    }
+}
+
+/// Parses a persisted `paste_last_hotkey` setting (`"none"` / `"off"` disables; empty = default `⌥⇧V`).
+priv fn parse_paste_last_setting(s: str) -> Option<HotkeyBinding> {
+    if s.trim().len() == 0 { return .Some(HotkeyBinding.paste_last_default()) }
+    parse_optional_hotkey_setting(s)
+}
+
+/// Serializes `paste_last_binding` for SQLite persistence.
+priv fn format_paste_last_setting(binding: Option<HotkeyBinding>) -> str {
+    match binding {
+        .Some(b) => b.slug()
+        .None => "none"
+    }
+}
+
+/// True when `ev` matches the configured `paste_last_binding` (key-down, non-repeat).
+@budget(max_heap_allocs: 0)
+priv fn matches_paste_last_binding(binding: Option<HotkeyBinding>, ev: RawKeyEvent) -> bool {
+    let .Some(b) = binding else { return false }
+    let .Some(target) = b.key_code else { return false }
+    match ev {
+        RawKeyEvent.KeyDown { code, mask, is_repeat, .. } => {
+            !is_repeat && code == target && binding_mods_match(b, mask)
+        }
+        _ => false
+    }
+}

@@ -1,0 +1,388 @@
+/// Live socket commands share the same settings, model and window state as menu actions.
+/// Command-group handlers live in `ctl_cmds.blood`.
+namespace hex
+
+/// Binds the control socket for this state directory. When another Blood Hex instance is
+/// already listening on the same socket, asks it to open Settings and returns `.Err(exit_code)`
+/// so the duplicate launch never flashes a window or overwrites `local-api.json`.
+priv fn acquire_live_ctl_socket(sock_path: Option<str>) -> Result<u64, u8> needs { hex_net.Ctl, std.sys.Fs, std.sys.Stdio } {
+    let .Some(sp) = sock_path else { return .Ok(0) }
+    let parent = path_dirname(sp)
+    if parent.len() > 0 {
+        let _ = try {
+            std.sys.Fs.make_dir_all(parent)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+    }
+    let ch = host_ctl_open(sp)
+    if ch != 0 { return .Ok(ch) }
+    let focused = host_ctl_focus_existing(sp, 500)
+    if focused == 1 {
+        std.sys.Stdio.eprintln("Blood Hex is already running; opened Settings.")
+        return .Err(0u8)
+    }
+    if focused == 2 {
+        std.sys.Stdio.eprintln("Blood Hex is already running (did not respond to focus request).")
+        return .Err(1u8)
+    }
+    std.sys.Stdio.eprintln("warning: failed to bind control socket ${sp}")
+    .Ok(0)
+}
+
+priv fn handle_live_ctl(mut app: LiveRuntime, ctl: u64, now_ns: u64, mut db: bsqlite.Database, mut events: Vec<Event>) needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_net.Ctl, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs, std.sys.Stdio, hex_host.StatusHost } {
+    if !app.running { return }
+    // The socket holds one request; polling again would close a deferred ASR reply.
+    if app.retranscribe is .Some(job) && job.ctl != 0 { return }
+    let .Some(raw_req) = host_ctl_poll(ctl) else { return }
+    if eval_live_ctl_raw(mut app, raw_req, ctl, now_ns, mut db, mut events) is .Some(resp) {
+        host_ctl_reply(ctl, resp)
+    }
+}
+
+priv fn effective_dictation_active(base_active: bool, events: [Event]) -> bool {
+    let cur = base_active
+    for ev in events {
+        if ev is Event.StartRequested {
+            cur = true
+        } else if ev is Event.StopRequested || ev is Event.CancelRequested {
+            cur = false
+        }
+    }
+    cur
+}
+
+/// True when dictation is active/draining after folding same-tick events in order.
+/// Start sets busy, Cancel clears it (resets to Idle), and Stop preserves it (drains ReleaseTail/Finalizing).
+priv fn dictation_busy_or_queued(base_active: bool, events: [Event]) -> bool {
+    let busy = base_active
+    for ev in events {
+        if ev is Event.StartRequested {
+            busy = true
+        } else if ev is Event.CancelRequested {
+            busy = false
+        }
+    }
+    busy
+}
+
+/// Snapshot of the nine runtime conditions that defer live-app shutdown until work drains.
+@derive(Copy)
+pub struct ShutdownGates {
+    priv dictation_busy: bool = false
+    priv pending_cleanup: bool = false
+    priv pending_paste: bool = false
+    priv retranscribe: bool = false
+    priv auto_submit: bool = false
+    priv paste_restore: bool = false
+    priv router_deliver: bool = false
+    priv screen_rec: bool = false
+    priv annotate: bool = false
+}
+
+/// True when any in-flight dictation, paste, cleanup, retranscribe, capture, or delivery gate blocks exit.
+pub fn ShutdownGates.is_blocked(g: ShutdownGates) -> bool {
+    g.dictation_busy
+        || g.pending_cleanup
+        || g.pending_paste
+        || g.retranscribe
+        || g.auto_submit
+        || g.paste_restore
+        || g.router_deliver
+        || g.screen_rec
+        || g.annotate
+}
+
+/// Captures all shutdown-blocking gates for `app`, folding any queued same-tick `events`.
+priv fn live_shutdown_gates(app: LiveRuntime, events: [Event]) -> ShutdownGates {
+    ShutdownGates {
+        dictation_busy: dictation_busy_or_queued(app.machine.is_active(), events),
+        pending_cleanup: app.pending_cleanup is .Some,
+        pending_paste: app.pending_paste is .Some || app.pending_paste_queue.len() > 0,
+        retranscribe: app.retranscribe is .Some,
+        auto_submit: app.auto_submit.is_pending(),
+        paste_restore: app.paste_gate.has_pending_restore(),
+        router_deliver: router_deliver_pending(app.router),
+        screen_rec: cap_phase_rec_active(app.capture.phase),
+        annotate: !(app.annot.phase is .Idle),
+    }
+}
+
+/// Control-socket reply for a `quit` command given whether shutdown is currently blocked.
+priv fn ctl_quit_reply(blocked: bool) -> str {
+    if blocked { "ok quitting-after-idle\n" } else { "ok quit\n" }
+}
+
+@derive(Copy, Eq)
+priv struct ShutdownState {
+    running: bool = true
+    quit_requested: bool = false
+}
+
+/// Applies a quit request against `st`; returns `true` if shutdown is immediate.
+priv fn apply_quit_request(mut st: ShutdownState, gates: ShutdownGates) -> bool {
+    if gates.is_blocked() {
+        st.quit_requested = true
+        false
+    } else {
+        st.running = false
+        true
+    }
+}
+
+/// Clears `st.running` once a deferred quit has drained every active shutdown gate.
+priv fn finish_deferred_quit(mut st: ShutdownState, gates: ShutdownGates) {
+    if st.quit_requested && !gates.is_blocked() {
+        st.running = false
+    }
+}
+
+/// Re-evaluates `live_shutdown_gates` at the end of a tick and clears `app.running` once a deferred quit drains.
+priv fn step_live_deferred_quit(mut app: LiveRuntime) -> ShutdownGates {
+    let no_events: Vec<Event> = []
+    let gates = live_shutdown_gates(app, no_events.view_of())
+    let shut = ShutdownState { running: app.running, quit_requested: app.quit_requested }
+    finish_deferred_quit(mut shut, gates)
+    app.running = shut.running
+    gates
+}
+
+/// Defers shutdown via `quit_requested` while dictation or in-flight background work is draining;
+/// otherwise clears `running` immediately. Returns `true` for immediate shutdown, `false` if deferred.
+priv fn request_live_quit(mut app: LiveRuntime, events: [Event]) -> bool {
+    let gates = live_shutdown_gates(app, events)
+    let st = ShutdownState { running: app.running, quit_requested: app.quit_requested }
+    let imm = apply_quit_request(mut st, gates)
+    app.running = st.running
+    app.quit_requested = st.quit_requested
+    imm
+}
+
+/// Applies one same-tick dictation control command against the queued `events` batch.
+/// Returns `.Some(reply)` for start/stop/toggle/cancel commands, or `.None` for other commands.
+priv fn ctl_step_dictation_cmd(
+    cmd: CtlCommand,
+    base_active: bool,
+    app_bundle: str,
+    now_ns: u64,
+    mut events: Vec<Event>,
+) -> Option<str> {
+    let eff_active = effective_dictation_active(base_active, events.view_of())
+    let busy_active = dictation_busy_or_queued(base_active, events.view_of())
+    match cmd {
+        CtlCommand.StartDictate => {
+            if busy_active {
+                .Some("ok already-active\n")
+            } else {
+                events.push(Event.StartRequested { is_tap_mode: true, app_bundle: app_bundle.clone(), t_ns: now_ns })
+                .Some("ok starting\n")
+            }
+        }
+        CtlCommand.StopDictate => {
+            if eff_active {
+                events.push(Event.StopRequested { t_ns: now_ns })
+                .Some("ok stopping\n")
+            } else {
+                .Some("ok idle\n")
+            }
+        }
+        CtlCommand.ToggleDictate => {
+            if eff_active {
+                events.push(Event.StopRequested { t_ns: now_ns })
+                .Some("ok stopping\n")
+            } else if busy_active {
+                .Some("ok already-active\n")
+            } else {
+                events.push(Event.StartRequested { is_tap_mode: true, app_bundle: app_bundle.clone(), t_ns: now_ns })
+                .Some("ok starting\n")
+            }
+        }
+        CtlCommand.CancelDictate => {
+            events.push(Event.CancelRequested { t_ns: now_ns })
+            .Some(if eff_active { "ok cancelling\n" } else { "ok idle\n" })
+        }
+        _ => .None
+    }
+}
+
+/// Like `ctl_step_dictation_cmd`, but refuses to start a new dictation once shutdown is requested.
+priv fn ctl_step_dictation_guarded(
+    cmd: CtlCommand,
+    base_active: bool,
+    app_bundle: str,
+    now_ns: u64,
+    shutdown: ShutdownState,
+    mut events: Vec<Event>,
+) -> Option<str> {
+    let eff_active = effective_dictation_active(base_active, events.view_of())
+    let wants_start = cmd is CtlCommand.StartDictate || (cmd is CtlCommand.ToggleDictate && !eff_active)
+    if wants_start && (!shutdown.running || shutdown.quit_requested) {
+        return .Some("err shutting down\n")
+    }
+    ctl_step_dictation_cmd(cmd, base_active, app_bundle, now_ns, mut events)
+}
+
+/// Evaluates one unwrapped control command and returns `.Some((is_err, body))` (or `.None` when deferred
+/// onto the Unix control socket), keeping reply status separate from free-form `get`/`diff` text.
+priv fn eval_live_ctl_outcome(
+    mut app: LiveRuntime,
+    unwrapped_req: str,
+    ctl: u64,
+    now_ns: u64,
+    mut db: bsqlite.Database,
+    mut events: Vec<Event>,
+) -> Option<(bool, str)>
+    needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs, std.sys.Stdio, hex_host.StatusHost }
+{
+    let asr = app.models.active_handle
+    let audio_sr = app.audio.sample_rate
+    let active = app.machine.is_active()
+    let reload_rules = false
+    let cmd = parse_ctl_command(unwrapped_req)
+    if handle_live_meeting_ctl(mut app, cmd, now_ns, mut db) is .Some(mresp) {
+        return .Some((ctl_reply_looks_err(mresp), mresp))
+    }
+    if cmd is CtlCommand.StartDictate || cmd is CtlCommand.StopDictate || cmd is CtlCommand.ToggleDictate || cmd is CtlCommand.CancelDictate {
+        let can_start = app.running && !app.quit_requested
+        let bundle = if can_start && (cmd is CtlCommand.StartDictate || cmd is CtlCommand.ToggleDictate) && !dictation_busy_or_queued(active, events.view_of()) {
+            host_frontmost_bundle()
+        } else {
+            ""
+        }
+        let shut = ShutdownState { running: app.running, quit_requested: app.quit_requested }
+        return match ctl_step_dictation_guarded(cmd, active, bundle, now_ns, shut, mut events) {
+            .Some(dresp) => .Some((ctl_reply_looks_err(dresp), dresp))
+            .None => .None
+        }
+    }
+    let reply_raw_ok = false
+    let reply_explicit_err = false
+    let resp = match cmd {
+        CtlCommand.Quit => ctl_quit_reply(!request_live_quit(mut app, events.view_of()))
+        CtlCommand.State => ctl_format_state_line(app, asr, audio_sr)
+        CtlCommand.StateJson => ctl_format_state_or_settings_json(app, asr, audio_sr, true)
+        CtlCommand.SettingsJson => ctl_format_state_or_settings_json(app, asr, audio_sr, false)
+        CtlCommand.GetSetting { key } => {
+            reply_raw_ok = true
+            ctl_get_setting(app, key, mut db)
+        }
+        CtlCommand.SetSetting { key, val } => ctl_set_setting(mut app, key, val, active, asr, mut db, mut reload_rules)
+        CtlCommand.SetScope { style } => {
+            app.hud.scope_style = style
+            save_setting_quiet(mut db, "scope", style.slug())
+            app.history.dirty = true
+            "ok scope=${style.slug()}\n"
+        }
+        CtlCommand.SetGlass { preset, name } => {
+            if host_hud_set_glass_style(preset) {
+                "ok glass=${name}\n"
+            } else {
+                "err glass style unsupported on this platform\n"
+            }
+        }
+        CtlCommand.SetMotion { preset } => {
+            app.hud.motion_preset = preset
+            save_setting_quiet(mut db, "hud_motion", preset.slug())
+            "ok motion=${preset.slug()}\n"
+        }
+        CtlCommand.SetHeight { height_pt } => {
+            app.hud.pill_height_pt = clamp_pill_height(height_pt)
+            save_setting_quiet(mut db, "hud_height", "${app.hud.pill_height_pt.to_u64()}")
+            "ok height=${app.hud.pill_height_pt.to_u64()}\n"
+        }
+        CtlCommand.OpenSettings => {
+            open_companion_window(mut app, .General, mut db)
+            "ok settings\n"
+        }
+        CtlCommand.OpenAppearance => {
+            open_companion_window(mut app, .AppIcon, mut db)
+            "ok appearance\n"
+        }
+        CtlCommand.OpenWindow { tab } => {
+            open_companion_window(mut app, tab, mut db)
+            "ok window=${std.text.lower(WindowTab.title(tab))}\n"
+        }
+        CtlCommand.OpenOnboarding { reset } => open_live_onboarding(mut app, reset, mut db)
+        CtlCommand.PreviewHud => {
+            app.hud.preview_until_ns = now_ns + 6_500_000_000
+            app.hud.preview_start_ns = now_ns
+            app.history.dirty = true
+            "ok preview\n"
+        }
+        CtlCommand.History { query } => format_history_ctl(mut db, query)
+        CtlCommand.Delete { id } => ctl_delete_history(mut app, id, mut db)
+        CtlCommand.ClearHistory => ctl_clear_history(mut app, mut db)
+        CtlCommand.Screenshot { path } => {
+            if (app.history_open && app.companion.screenshot(path)) || app.panel.screenshot(path) {
+                "ok ${path}\n"
+            } else {
+                "err screenshot failed\n"
+            }
+        }
+        CtlCommand.ReloadShaders { path } => ctl_reload_shaders(mut app, path)
+        CtlCommand.ListModels => ctl_list_models(app)
+        CtlCommand.SelectModel { query } => ctl_select_model(mut app, query)
+        CtlCommand.ImportHex { dry_run } => ctl_import_hex(mut app, dry_run, mut db, mut reload_rules)
+        CtlCommand.SetSnippets { raw } => ctl_set_snippets(mut app, raw, mut db)
+        CtlCommand.Stats => {
+            try {
+                let a = history_analytics(mut db, app.settings.typing_wpm)?
+                "dictations=${a.total_dictations} words=${a.total_words} wpm=${a.speaking_wpm} saved_sec=${a.time_saved_sec} audio_kb=${a.total_audio_bytes / 1024}\n"
+            } catch {
+                err => "err sqlite: ${bsqlite.error_text(err)}\n"
+            }
+        }
+        CtlCommand.PlayAudio { id } => ctl_play_audio(app, id, mut db)
+        CtlCommand.StopAudio => {
+            host_play_stop()
+            "ok stopped\n"
+        }
+        CtlCommand.DiffEntry { id } => {
+            let (is_e, body) = ctl_diff_entry(id, mut db)
+            reply_raw_ok = true
+            reply_explicit_err = is_e
+            body
+        }
+        CtlCommand.UndoEntry { id } => {
+            try {
+                if history_undo_retranscribe(mut db, id)? {
+                    if app.history_open { refresh_history_state(mut app.history, mut db, app.settings.typing_wpm) }
+                    "ok restored #${id}\n"
+                } else {
+                    "err nothing to undo\n"
+                }
+            } catch {
+                err => "err sqlite: ${bsqlite.error_text(err)}\n"
+            }
+        }
+        CtlCommand.RetranscribeEntry { id } => {
+            match ctl_retranscribe_entry(mut app, id, active, asr, ctl, now_ns, mut db) {
+                .Some(r) => r
+                .None => return .None
+            }
+        }
+        CtlCommand.ShaderStatus => {
+            let (is_e, line) = ctl_shader_status(app)
+            reply_raw_ok = true
+            reply_explicit_err = is_e
+            line
+        }
+        CtlCommand.Take48k { arm } => ctl_take_48k(mut app, arm, active, audio_sr)
+        CtlCommand.CaptureTrigger { kind } => ctl_capture_trigger(mut app, kind, mut db)
+        CtlCommand.Invalid { message } => message
+        _ => "err unsupported in live mode (use --headless-daemon for mode/level/transcribe)\n"
+    }
+    if reload_rules {
+        app.machine.set_replacements(history_load_replacements(mut db))
+        sync_asr_vocabulary(asr, app.machine.replacements.view_of(), false)
+    }
+    let is_err = if reply_raw_ok { reply_explicit_err } else { ctl_reply_looks_err(resp) }
+    .Some((is_err, resp))
+}
+
+priv fn eval_live_ctl_raw(mut app: LiveRuntime, raw_req: str, ctl: u64, now_ns: u64, mut db: bsqlite.Database, mut events: Vec<Event>) -> Option<str> needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs, std.sys.Stdio, hex_host.StatusHost } {
+    let (framed, unwrapped_req) = ctl_unwrap_framed(raw_req)
+    match eval_live_ctl_outcome(mut app, unwrapped_req, ctl, now_ns, mut db, mut events) {
+        .Some((is_err, body)) => .Some(ctl_frame_reply(framed, is_err, body))
+        .None => .None
+    }
+}

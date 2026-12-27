@@ -1,0 +1,266 @@
+/// Pure-Blood unit tests for `HudScreenFollow`, `resolve_hud_placement`, and multi-monitor IDs.
+namespace hex
+
+priv fn test_ui_display(fx: f32, fy: f32, fw: f32, fh: f32, scale: f32, flags: u32) -> ui.DisplayMetrics {
+    ui.DisplayMetrics {
+        frame: std.simd.f32x4.from_array([fx, fy, fw, fh]),
+        visible: std.simd.f32x4.from_array([fx, fy, fw, fh - 25.0]),
+        safe_insets: std.simd.f32x4.from_array([0.0, 0.0, 0.0, 0.0]),
+        aux_top_left_w: 0.0,
+        aux_top_right_w: 0.0,
+        scale,
+        flags,
+    }
+}
+
+priv fn test_notched_display() -> DisplayMetrics {
+    DisplayMetrics {
+        frame_x: 0.0,
+        frame_y: 0.0,
+        frame_w: 1512.0,
+        frame_h: 982.0,
+        vis_x: 0.0,
+        vis_y: 38.0,
+        vis_w: 1512.0,
+        vis_h: 900.0,
+        safe_top: 32.0,
+        safe_bottom: 0.0,
+        aux_top_left_w: 660.0,
+        aux_top_right_w: 660.0,
+        scale: 2.0,
+        display_id: 1u32,
+    }
+}
+
+priv fn test_external_display() -> DisplayMetrics {
+    DisplayMetrics {
+        frame_x: 1512.0,
+        frame_y: 0.0,
+        frame_w: 2560.0,
+        frame_h: 1440.0,
+        vis_x: 1512.0,
+        vis_y: 25.0,
+        vis_w: 2560.0,
+        vis_h: 1415.0,
+        safe_top: 0.0,
+        safe_bottom: 0.0,
+        aux_top_left_w: 0.0,
+        aux_top_right_w: 0.0,
+        scale: 1.0,
+        display_id: 42u32,
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn run_follow_zero_alloc_check() -> bool {
+    let f = HudScreenFollow {}
+    let initial = f.observe(1u32, 462.0, 12.0, 2.0, 0)
+    f.note_placed(1u32, 462.0, 12.0, 2.0, 0)
+    let steady = f.observe(1u32, 462.0, 12.0, 2.0, HUD_FOLLOW_POLL_NS)
+    let cross = f.observe(2u32, 2000.0, 12.0, 1.0, 2 * HUD_FOLLOW_POLL_NS)
+    let ready = f.observe(2u32, 2000.0, 12.0, 1.0, 2 * HUD_FOLLOW_POLL_NS + HUD_FOLLOW_DWELL_NS)
+    initial && !steady && !cross && ready
+}
+
+test "HudScreenFollow: initial placement, now_ns=0, and same-screen steady state" {
+    assert run_follow_zero_alloc_check()
+
+    let f = HudScreenFollow {}
+    assert f.due(0)
+    // Sentinel display_id 0 is ignored and deferred instead of spinning.
+    assert !f.observe(0u32, 100.0, 12.0, 2.0, 0)
+    assert !f.due(99_999_999)
+    assert f.due(HUD_FOLLOW_POLL_NS)
+
+    // Unplaced state snaps immediately on first valid display.
+    assert f.observe(1u32, 462.0, 12.0, 2.0, 0)
+    f.note_placed(1u32, 462.0, 12.0, 2.0, 0)
+    assert f.display_id == 1u32
+    assert !f.due(0)
+    assert !f.due(99_999_999)
+    assert f.due(100_000_000)
+
+    // Same screen, unchanged or sub-epsilon jitter -> false (no set_panel_origin).
+    assert !f.observe(1u32, 462.0, 12.0, 2.0, 100_000_000)
+    assert f.next_poll_ns == 200_000_000
+    assert !f.observe(1u32, 462.4, 12.4, 2.005, 200_000_000)
+    assert !f.differs(1u32, 462.4, 12.4, 2.005)
+}
+
+test "HudScreenFollow: cross-display dwell moves at 120 ms and updates on note_placed" {
+    let f = HudScreenFollow {}
+    f.note_placed(1u32, 462.0, 12.0, 2.0, 0)
+
+    // Cross to screen 2 at t=0 -> schedules 60 ms recheck, does not move yet.
+    assert !f.observe(2u32, 2498.0, 12.0, 1.0, 0)
+    assert f.pending_id == 2u32 && f.pending_since_ns == 0
+    assert f.next_poll_ns == 60_000_000
+
+    // Still dwelling at +60 ms and +100 ms -> schedules exact 120 ms deadline.
+    assert !f.observe(2u32, 2498.0, 12.0, 1.0, 60_000_000)
+    assert f.next_poll_ns == 120_000_000
+    assert !f.observe(2u32, 2498.0, 12.0, 1.0, 100_000_000)
+    assert f.next_poll_ns == 120_000_000
+    assert !f.observe(2u32, 2498.0, 12.0, 1.0, 119_999_999)
+
+    // Ready at +120 ms; note_placed commits screen 2 and clears pending state.
+    assert f.observe(2u32, 2498.0, 12.0, 1.0, 120_000_000)
+    f.note_placed(2u32, 2498.0, 12.0, 1.0, 120_000_000)
+    assert f.display_id == 2u32 && f.pending_id == 0u32 && f.pending_since_ns == 0
+    assert f.next_poll_ns == 220_000_000
+    assert !f.observe(2u32, 2498.0, 12.0, 1.0, 220_000_000)
+}
+
+test "HudScreenFollow: brushing a monitor seam cancels pending dwell without flicker" {
+    let f = HudScreenFollow {}
+    f.note_placed(1u32, 462.0, 12.0, 2.0, 0)
+
+    assert !f.observe(2u32, 2498.0, 12.0, 1.0, 0)
+    assert f.pending_id == 2u32
+    // Back on screen 1 at +60 ms -> clears pending dwell, never moves.
+    assert !f.observe(1u32, 462.0, 12.0, 2.0, 60_000_000)
+    assert f.pending_id == 0u32 && f.pending_since_ns == 0
+    assert f.next_poll_ns == 160_000_000
+    // Stays on screen 1 at +200 ms.
+    assert !f.observe(1u32, 462.0, 12.0, 2.0, 200_000_000)
+    // Re-entering screen 2 later must dwell a full 120 ms again.
+    assert !f.observe(2u32, 2498.0, 12.0, 1.0, 200_000_000)
+    assert !f.observe(2u32, 2498.0, 12.0, 1.0, 300_000_000)
+    assert f.observe(2u32, 2498.0, 12.0, 1.0, 320_000_000)
+}
+
+test "HudScreenFollow: crossing screen 1 -> 2 -> 3 resets dwell timer for screen 3" {
+    let f = HudScreenFollow {}
+    f.note_placed(1u32, 462.0, 12.0, 2.0, 0)
+
+    assert !f.observe(2u32, 2498.0, 12.0, 2.0, 0)
+    assert !f.observe(3u32, -1254.0, 12.0, 1.0, 80_000_000)
+    assert f.pending_id == 3u32 && f.pending_since_ns == 80_000_000
+    assert f.next_poll_ns == 140_000_000
+
+    // 140 ms is past screen 2's old deadline, but only 60 ms on screen 3.
+    assert !f.observe(3u32, -1254.0, 12.0, 1.0, 140_000_000)
+    assert f.next_poll_ns == 200_000_000
+    assert !f.observe(3u32, -1254.0, 12.0, 1.0, 199_000_000)
+    assert f.observe(3u32, -1254.0, 12.0, 1.0, 200_000_000)
+}
+
+test "HudScreenFollow: same-screen geometry/scale changes move immediately and reset clears state" {
+    let f = HudScreenFollow {}
+    f.note_placed(1u32, 462.0, 12.0, 2.0, 1_000_000_000)
+
+    // request_poll triggers immediate recheck (e.g. anchor_pref change while previewing).
+    f.request_poll()
+    assert f.due(1_000_000_000)
+
+    // Dock / visibleFrame / anchor change (|dy| >= 0.5 or |dx| >= 0.5) moves immediately.
+    assert f.observe(1u32, 462.0, 12.5, 2.0, 1_010_000_000)
+    f.note_placed(1u32, 462.0, 12.5, 2.0, 1_010_000_000)
+    assert f.observe(1u32, 461.5, 12.5, 2.0, 1_110_000_000)
+    f.note_placed(1u32, 461.5, 12.5, 2.0, 1_110_000_000)
+
+    // Backing scale change (2.0 -> 1.0) moves immediately.
+    assert f.observe(1u32, 461.5, 12.5, 1.0, 1_210_000_000)
+    f.note_placed(1u32, 461.5, 12.5, 1.0, 1_210_000_000)
+
+    // Pending dwell and tracked display are cleared by reset() on hide.
+    assert !f.observe(2u32, 2498.0, 12.0, 2.0, 1_310_000_000)
+    assert f.pending_id == 2u32
+    f.reset()
+    assert f.display_id == 0u32 && f.pending_id == 0u32 && f.pending_since_ns == 0 && f.next_poll_ns == 0
+    assert f.due(0)
+
+    // Saturating timestamp math near std.u64.MAX never traps.
+    f.note_placed(1u32, 462.0, 12.0, 2.0, std.u64.MAX - 10)
+    assert f.next_poll_ns == std.u64.MAX
+}
+
+test "resolve_hud_placement: notched <-> non-notched transitions for auto and explicit Notch" {
+    let notched = test_notched_display()
+    let ext = test_external_display()
+    let w = HUD_WIN_W.to_f32()
+    let h = HUD_WIN_H.to_f32()
+
+    // anchor_pref = .None flips Notch (caption below) <-> BottomCenter (caption above).
+    let auto_n = resolve_hud_placement(notched, .None, w, h, 0.0)
+    assert auto_n.anchor is .Notch && !auto_n.caption_above
+    assert auto_n.origin.y == 36.0 && auto_n.origin.has_notch == 1u32 && auto_n.scale == 2.0
+
+    let auto_e = resolve_hud_placement(ext, .None, w, h, 0.0)
+    assert auto_e.anchor is .BottomCenter && auto_e.caption_above
+    assert auto_e.origin.y == 1440.0 - h - 12.0 && auto_e.origin.has_notch == 0u32 && auto_e.scale == 1.0
+
+    // anchor_pref = .Some(.Notch) sits beneath the notch, and falls back to TopCenter off-notch.
+    let pin_n = resolve_hud_placement(notched, .Some(.Notch), w, h, 0.0)
+    assert pin_n.anchor is .Notch && !pin_n.caption_above && pin_n.origin.y == 36.0
+
+    let pin_e = resolve_hud_placement(ext, .Some(.Notch), w, h, 0.0)
+    let top_e = resolve_hud_placement(ext, .Some(.TopCenter), w, h, 0.0)
+    assert pin_e.anchor is .TopCenter && !pin_e.caption_above
+    assert pin_e.origin.x == top_e.origin.x && pin_e.origin.y == top_e.origin.y
+    assert pin_e.origin.y == ext.vis_y + 12.0
+
+    // Auto-hidden Dock clearance does not double-charge an already-visible Dock inset (44 pt).
+    let bot_n = resolve_hud_placement(notched, .Some(.BottomCenter), w, h, 64.0)
+    assert bot_n.caption_above && bot_n.origin.y == (notched.vis_y + notched.vis_h) - h - 32.0
+}
+
+test "derive_display_id: distinct non-primary IDs for left, right, stacked above, and stacked below" {
+    let left_ui = test_ui_display(-1920.0, 0.0, 1920.0, 1080.0, 1.0, 0u32)
+    let right_ui = test_ui_display(1920.0, 0.0, 1920.0, 1080.0, 1.0, 0u32)
+    let above_ui = test_ui_display(0.0, 1080.0, 1920.0, 1080.0, 2.0, 0u32)
+    let below_ui = test_ui_display(0.0, -1080.0, 1920.0, 1080.0, 2.0, 0u32)
+
+    let id_l = derive_display_id(left_ui, -1920.0, 0.0, 1920.0, 1080.0)
+    let id_r = derive_display_id(right_ui, 1920.0, 0.0, 1920.0, 1080.0)
+    let id_a = derive_display_id(above_ui, 0.0, 1080.0, 1920.0, 1080.0)
+    let id_b = derive_display_id(below_ui, 0.0, -1080.0, 1920.0, 1080.0)
+
+    let ids: [u32; 4] = [id_l, id_r, id_a, id_b]
+    for i in 0..4u64 {
+        assert ids[i] != 0u32 && ids[i] != 1u32
+        for j in (i + 1)..4u64 {
+            assert ids[i] != ids[j]
+        }
+    }
+}
+
+test "LiveWordsRim defaults to Sanguine (49) and round-trips all six slugs and materials" {
+    assert LiveWordsRim.default() == .Sanguine
+    assert LiveWordsRim.default().material() == 49u32
+
+    let rims: [LiveWordsRim; 6] = [.Sanguine, .Garnet, .Flare, .Pearl, .Split, .Prism]
+    let mats: [u32; 6] = [49, 48, 50, 27, 46, 47]
+    let slugs: [str; 6] = ["sanguine", "garnet", "flare", "pearl", "split", "prism"]
+    let labels: [str; 6] = ["Sanguine", "Garnet", "Flare", "Pearl", "Split", "Prism"]
+    for i in 0..6u64 {
+        let r = rims[i]
+        assert r.material() == mats[i]
+        assert r.slug() == slugs[i]
+        assert r.label() == labels[i]
+        assert LiveWordsRim.from_slug(r.slug()) == .Some(r)
+        assert LiveWordsRim.from_slug(r.label()) == .Some(r)
+    }
+    assert LiveWordsRim.from_slug("  SANGUINE \t\n") == .Some(.Sanguine)
+    assert LiveWordsRim.from_slug("  PrIsM ") == .Some(.Prism)
+    assert LiveWordsRim.from_slug("") is .None
+    assert LiveWordsRim.from_slug("   ") is .None
+    assert LiveWordsRim.from_slug("neon") is .None
+    assert LiveWordsRim.from_slug("49") is .None
+
+    let hud = LiveHudState {}
+    assert hud.live_words_rim == .Sanguine
+    let binding = HotkeyBinding.cmd_shift()
+    let ls = LiveSettings {
+        binding,
+        matcher: HotkeyMatcher.new(binding),
+        recorder: HotkeyRecorder.new(),
+        user_streaming: false,
+        model_path: "",
+        model_label: "",
+        home_dir: "",
+    }
+    assert ls.live_words_rim == .Sanguine
+    let snap = SettingsSnap.of(ScopeStyle.HexPearl, binding)
+    assert snap.live_words_rim == .Sanguine
+}

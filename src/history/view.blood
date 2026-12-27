@@ -1,0 +1,778 @@
+/// Pure native macOS History pane: capsule header search field, a grouped inset list card whose
+/// rows carry a concentric (r = 12 - 4) accent-tint selection, hover pills and inset hairlines,
+/// copy/delete affordances on the trailing rail of the selected or hovered row, and a quiet action
+/// bar with counts, a `Keep` retention capsule (Off | 24h | 7d | 30d | Forever) and a two-step Clear.
+/// Supports live FTS5 search, scrolling, resize, discrete `↑`/`↓` selection, Enter/`⌘C` copy,
+/// and `⌘⌫` delete. Zero hex_host imports.
+namespace hex
+
+pub fn HistoryUiState.set_entries(mut st: HistoryUiState, move rows: Vec<TranscriptEntry>, total_count: i64, total_words: i64) {
+    let had_prev = !st.reset_selection_pending && st.entries.len() > 0 && st.selected_idx < st.entries.len()
+    let prev_id: i64 = if had_prev { st.entries[st.selected_idx].id } else { -1 }
+    st.reset_selection_pending = false
+    st.entries = move rows
+    st.entries_rev += 1
+    st.row_titles = []
+    st.row_titles_w = 0.0
+    st.cached_diff_id = -1
+    st.cached_diff_text = ""
+    st.filtered_count = st.entries.len().to_i64()
+    st.total_count = total_count
+    st.total_words = total_words
+    if st.entries.len() == 0 {
+        st.selected_idx = 0
+        st.scroll_y = 0.0
+        st.detail_scroll_y = 0.0
+        st.clear_confirm = false
+    } else {
+        let found = false
+        if had_prev {
+            for i in 0..st.entries.len() {
+                if st.entries[i].id == prev_id {
+                    st.selected_idx = i
+                    found = true
+                    break
+                }
+            }
+        }
+        if !found {
+            if st.selected_idx >= st.entries.len() { st.selected_idx = st.entries.len() - 1 }
+            st.detail_scroll_y = 0.0
+        }
+    }
+    clamp_history_scroll(mut st)
+    if st.entries.len() == 0 || st.entries[st.selected_idx].detail_loaded {
+        clamp_history_detail_scroll(mut st)
+    }
+    st.dirty = true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn history_sug_offset(st: HistoryUiState) -> f32 {
+    if st.suggestion is .Some { 44.0 } else { 0.0 }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hist_sug_offset(st: HistoryUiState) -> f32 { history_sug_offset(st) }
+
+priv const hist_rail_search_h: f32 = 28.0
+priv const hist_rail_gap: f32 = 8.0
+priv const hist_rail_bar_h: f32 = 26.0
+priv const hist_rail_list_gap: f32 = 10.0
+priv const hist_rail_tab_gap: f32 = 16.0
+
+@budget(max_heap_allocs: 0)
+priv fn hist_list_top(st: HistoryUiState) -> f32 {
+    if hist_is_split(st.width) {
+        return DS_HEADER_H + hist_rail_search_h + hist_rail_gap + hist_rail_bar_h + hist_rail_list_gap
+    }
+    DS_HEADER_H + hist_sug_offset(st) + DS_HIST_INSET
+}
+
+@budget(max_heap_allocs: 0)
+priv fn history_suggestion_rect(w_pt: f32) -> ui.Rect {
+    if hist_is_split(w_pt) {
+        let dx = hist_divider_x(w_pt) + DS_SPACE_4
+        let right = hist_pane_x(w_pt) + hist_pane_w(w_pt)
+        return ui.Rect.new(dx, DS_HEADER_H, hex_dsp.f32_max(right - dx, 120.0), 36.0)
+    }
+    ui.Rect.new(hist_pane_x(w_pt), DS_HEADER_H, hist_pane_w(w_pt), 36.0)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn history_suggestion_btn_rect(w_pt: f32, k: u64) -> ui.Rect {
+    let b = history_suggestion_rect(w_pt)
+    let dis_w = push_button_w("", "Dismiss")
+    let add_w = push_button_w("", "Add")
+    let y = b.y + (b.h - DS_SEG_COMPACT_H) * 0.5
+    let dis_x = b.x + b.w - DS_ROW_PX - dis_w
+    if k == 1 { return ui.Rect.new(dis_x, y, dis_w, DS_SEG_COMPACT_H) }
+    ui.Rect.new(dis_x - DS_SPACE_2 - add_w, y, add_w, DS_SEG_COMPACT_H)
+}
+
+/// Center line of the bottom action bar.
+@budget(max_heap_allocs: 0)
+priv fn hist_bar_cy(st: HistoryUiState) -> f32 { st.height - DS_BAR_CY }
+
+/// Reserve the status line and the retention controls below the list.
+@budget(max_heap_allocs: 0)
+priv fn history_card_bottom(st: HistoryUiState) -> f32 { hist_bar_cy(st) - DS_SEG_COMPACT_H * 0.5 - DS_SECTION_GAP }
+
+@budget(max_heap_allocs: 0)
+priv fn hist_card_bottom(st: HistoryUiState) -> f32 { history_card_bottom(st) }
+
+@budget(max_heap_allocs: 0)
+priv fn hist_list_bottom(st: HistoryUiState) -> f32 { hist_card_bottom(st) - DS_HIST_INSET }
+
+@budget(max_heap_allocs: 0)
+priv fn list_viewport_h(st: HistoryUiState) -> f32 {
+    hex_dsp.f32_max(hist_list_bottom(st) - hist_list_top(st), 40.0)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn max_scroll_y(st: HistoryUiState) -> f32 {
+    let over = st.entries.len().to_f32() * DS_TALL_ROW_H - list_viewport_h(st)
+    if over > 0.0 { over } else { 0.0 }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn clamp_history_scroll(mut st: HistoryUiState) {
+    st.scroll_y = hex_dsp.f32_clamp(st.scroll_y, 0.0, max_scroll_y(st))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn reveal_selected(mut st: HistoryUiState) {
+    if st.entries.len() == 0 { return }
+    let top = st.selected_idx.to_f32() * DS_TALL_ROW_H
+    let bot = top + DS_TALL_ROW_H
+    let vh = list_viewport_h(st)
+    if top < st.scroll_y {
+        st.scroll_y = top
+    } else if bot > st.scroll_y + vh {
+        st.scroll_y = bot - vh
+    }
+    clamp_history_scroll(mut st)
+}
+
+/// Row `idx` of the transcript list in window points (scrolled).
+@budget(max_heap_allocs: 0)
+priv fn history_row_rect(st: HistoryUiState, idx: u64) -> ui.Rect {
+    // Split mode has no card around the list, so its rows sit on the page title's rail.
+    let inset = hist_row_inset(st.width)
+    ui.Rect.new(hist_master_x(st.width) + inset, hist_list_top(st) + idx.to_f32() * DS_TALL_ROW_H - st.scroll_y, hist_master_w(st.width) - inset * 2.0, DS_TALL_ROW_H)
+}
+
+/// Trailing affordance `k` of a row (0 = copy, 1 = delete, 2 = play/stop audio, 3 = re-transcribe/undo):
+/// 24 pt targets aligned to the card's trailing text rail on the meta line.
+@budget(max_heap_allocs: 0)
+priv fn history_row_action_rect(row: ui.Rect, k: u64) -> ui.Rect {
+    let trash_x = row.x + row.w - (DS_ROW_PX - DS_HIST_INSET) - 19.0
+    let x = match k {
+        0 => trash_x - DS_ICON_HIT
+        1 => trash_x
+        2 => trash_x - DS_ICON_HIT * 2.0
+        _ => trash_x - DS_ICON_HIT * 3.0
+    }
+    ui.Rect.new(x, row.y + 27.0, DS_ICON_HIT, 22.0)
+}
+
+priv fn history_show_controls(st: HistoryUiState) -> bool {
+    st.total_count > 0 || st.entries.len() > 0 || st.query.value.len() > 0 || st.editing() || !hist_is_split(st.width)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn history_search_rect(w_pt: f32) -> ui.Rect {
+    if hist_is_split(w_pt) {
+        return ui.Rect.new(hist_master_x(w_pt), DS_HEADER_H, hist_master_w(w_pt), hist_rail_search_h)
+    }
+    let fw = hex_dsp.f32_clamp(hist_pane_w(w_pt) - 226.0, 110.0, DS_SEARCH_W)
+    ui.Rect.new(hist_pane_x(w_pt) + hist_pane_w(w_pt) - fw, DS_HEADER_CY - DS_FIELD_H * 0.5, fw, DS_FIELD_H)
+}
+
+/// Underline filter rail (`Final / Raw / Diff`) beneath search in split mode, or compact header button when narrow.
+@budget(max_heap_allocs: 0)
+priv fn history_view_mode_rect(w_pt: f32) -> ui.Rect {
+    let sf = history_search_rect(w_pt)
+    if hist_is_split(w_pt) {
+        return ui.Rect.new(sf.x, sf.y + sf.h + hist_rail_gap, sf.w, hist_rail_bar_h)
+    }
+    let bw: f32 = 54.0
+    ui.Rect.new(sf.x - DS_SPACE_2 - bw, sf.y, bw, DS_FIELD_H)
+}
+
+/// Compact audio file picker button: right-aligned in the split header, or left of view mode when narrow.
+priv fn history_transcribe_file_rect(w_pt: f32) -> ui.Rect {
+    let bw = push_button_w("waveform", "File…")
+    if hist_is_split(w_pt) {
+        return ui.Rect.new(hist_pane_x(w_pt) + hist_pane_w(w_pt) - bw, DS_HEADER_CY - DS_FIELD_H * 0.5, bw, DS_FIELD_H)
+    }
+    let vm = history_view_mode_rect(w_pt)
+    ui.Rect.new(vm.x - DS_SPACE_2 - bw, vm.y, bw, DS_FIELD_H)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn history_search_clear_rect(w_pt: f32) -> ui.Rect {
+    let f = history_search_rect(w_pt)
+    ui.Rect.new(f.x + f.w - DS_ICON_HIT, f.y + (f.h - 20.0) * 0.5, 20.0, 20.0)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hist_mode_index(m: HistoryViewMode) -> u64 {
+    match m {
+        HistoryViewMode.Final => 0
+        HistoryViewMode.Raw => 1
+        HistoryViewMode.Diff => 2
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hist_mode_from_index(i: u64) -> HistoryViewMode {
+    if i == 1 {
+        HistoryViewMode.Raw
+    } else if i == 2 {
+        HistoryViewMode.Diff
+    } else {
+        HistoryViewMode.Final
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hist_mode_prev(m: HistoryViewMode) -> HistoryViewMode {
+    match m {
+        HistoryViewMode.Final => HistoryViewMode.Diff
+        HistoryViewMode.Raw => HistoryViewMode.Final
+        HistoryViewMode.Diff => HistoryViewMode.Raw
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hist_mode_tab_label(idx: u64) -> str {
+    if idx == 1 {
+        "Raw"
+    } else if idx == 2 {
+        "Diff"
+    } else {
+        "Final"
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hist_mode_tab_w(idx: u64) -> f32 {
+    approx_text_w(hist_mode_tab_label(idx), DS_FONT_CAPTION) * 1.07 + 4.0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hist_mode_tab_rect(w_pt: f32, idx: u64) -> ui.Rect {
+    let rail = history_view_mode_rect(w_pt)
+    let x = rail.x - 2.0
+    for k in 0..idx {
+        x += hist_mode_tab_w(k) + hist_rail_tab_gap
+    }
+    ui.Rect.new(x, rail.y, hist_mode_tab_w(idx), rail.h)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hist_mode_tab_at(w_pt: f32, x: f32, y: f32) -> Option<u64> {
+    for k in 0..3u64 {
+        if rect_contains(slop(hist_mode_tab_rect(w_pt, k), 4.0), x, y) {
+            return .Some(k)
+        }
+    }
+    .None
+}
+
+priv fn retention_labels() -> Vec<str> {
+    ["Off", "24h", "7d", "30d", "Forever"]
+}
+
+@budget(max_heap_allocs: 0)
+priv fn retention_at(i: u64) -> HistoryRetention {
+    match i {
+        0 => HistoryRetention.Off
+        1 => HistoryRetention.Hours24
+        2 => HistoryRetention.Days7
+        3 => HistoryRetention.Days30
+        _ => HistoryRetention.Forever
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn retention_index(r: HistoryRetention) -> u64 {
+    match r {
+        HistoryRetention.Off => 0
+        HistoryRetention.Hours24 => 1
+        HistoryRetention.Days7 => 2
+        HistoryRetention.Days30 => 3
+        HistoryRetention.Forever => 4
+    }
+}
+
+/// Bottom bar button `k` from the trailing edge (0 = rightmost) for `label`, given `taken`
+/// points already used to its right.
+@budget(max_heap_allocs: 0)
+priv fn hist_bar_button_rect(st: HistoryUiState, label: str, taken: f32) -> ui.Rect {
+    let w = push_button_w("", label)
+    let right = hist_pane_x(st.width) + hist_pane_w(st.width) - taken
+    ui.Rect.new(right - w, hist_bar_cy(st) - DS_SEG_COMPACT_H * 0.5, w, DS_SEG_COMPACT_H)
+}
+
+/// Quiet `Clear…` button on the bar's trailing edge.
+@budget(max_heap_allocs: 0)
+priv fn history_clear_rect(st: HistoryUiState) -> ui.Rect {
+    hist_bar_button_rect(st, "Clear…", 0.0)
+}
+
+/// Two-step confirmation buttons: 0 = Cancel, 1 = Clear (trailing).
+@budget(max_heap_allocs: 0)
+priv fn history_confirm_rect(st: HistoryUiState, k: u64) -> ui.Rect {
+    let clear = hist_bar_button_rect(st, "Clear", 0.0)
+    if k == 1 { return clear }
+    hist_bar_button_rect(st, "Cancel", clear.w + DS_SPACE_2)
+}
+
+/// Left-aligned with the stats above it, after the Keep label.
+priv fn history_retention_rect(st: HistoryUiState) -> ui.Rect {
+    let clear = history_clear_rect(st)
+    let w = segmented_w(retention_labels())
+    ui.Rect.new(hist_pane_x(st.width) + DS_SECTION_GAP, clear.y, w, DS_SEG_COMPACT_H)
+}
+
+/// Returns the transcript row index under window point `(x, y)`, if inside the list viewport.
+@budget(max_heap_allocs: 0)
+priv fn history_hit_row(st: HistoryUiState, x: f32, y: f32) -> Option<u64> {
+    let left = hist_master_x(st.width)
+    if x < left || x > left + hist_master_w(st.width) { return .None }
+    if y < hist_list_top(st) || y >= hist_list_bottom(st) { return .None }
+    let rel = (y - hist_list_top(st)) + st.scroll_y
+    if rel < 0.0 { return .None }
+    let idx = std.f32.floor(rel / DS_TALL_ROW_H).to_u64()
+    if idx >= st.entries.len() { return .None }
+    .Some(idx)
+}
+
+priv fn clear_query(mut st: HistoryUiState) -> HistoryUiAction {
+    st.query.set("")
+    st.focus_search(false)
+    query_changed(mut st)
+}
+
+priv fn query_changed(mut st: HistoryUiState) -> HistoryUiAction {
+    st.scroll_y = 0.0
+    st.detail_scroll_y = 0.0
+    st.selected_idx = 0
+    st.reset_selection_pending = true
+    st.status_note = ""
+    st.dirty = true
+    .QueryChanged
+}
+
+priv fn history_bar_click(mut st: HistoryUiState, x: f32, y: f32) -> Option<HistoryUiAction> {
+    if st.clear_confirm {
+        if rect_contains(history_confirm_rect(st, 1), x, y) {
+            st.clear_confirm = false
+            st.dirty = true
+            return .Some(.ClearHistory)
+        }
+        if rect_contains(history_confirm_rect(st, 0), x, y) {
+            st.clear_confirm = false
+            st.dirty = true
+            return .Some(.None)
+        }
+        return .None
+    }
+    if st.total_count > 0 && rect_contains(history_clear_rect(st), x, y) {
+        st.clear_confirm = true
+        st.status_note = ""
+        st.dirty = true
+        return .Some(.None)
+    }
+    if segment_at(slop(history_retention_rect(st), 3.0), retention_labels(), x, y) is .Some(i) {
+        return .Some(.SetRetention { retention: retention_at(i) })
+    }
+    .None
+}
+
+priv fn history_click(mut st: HistoryUiState, x: f32, y: f32) -> HistoryUiAction {
+    if st.suggestion is .Some {
+        if rect_contains(history_suggestion_btn_rect(st.width, 0), x, y) { return .AcceptSuggestion }
+        if rect_contains(history_suggestion_btn_rect(st.width, 1), x, y) { return .DismissSuggestion }
+    }
+    if history_bar_click(mut st, x, y) is .Some(act) { return act }
+    let tf_r = history_transcribe_file_rect(st.width)
+    if tf_r.x >= hist_pane_x(st.width) + 72.0 && rect_contains(tf_r, x, y) {
+        return .TranscribeAudioFile
+    }
+    if history_empty_import_rect(st) is .Some(ir) && rect_contains(ir, x, y) { return .ImportFromHex }
+    if !history_show_controls(st) { return .None }
+    if hist_is_split(st.width) {
+        if hist_mode_tab_at(st.width, x, y) is .Some(mi) {
+            let target = hist_mode_from_index(mi)
+            if target == st.hist_view_mode { return .None }
+            st.hist_view_mode = hist_mode_prev(target)
+            return .CycleHistoryViewMode
+        }
+    } else if rect_contains(history_view_mode_rect(st.width), x, y) {
+        return .CycleHistoryViewMode
+    }
+    if st.query.value.len() > 0 && rect_contains(history_search_clear_rect(st.width), x, y) {
+        return clear_query(mut st)
+    }
+    if history_detail_click(mut st, x, y) is .Some(dact) { return dact }
+    if history_hit_row(st, x, y) is .Some(idx) {
+        let row = history_row_rect(st, idx)
+        let entry = st.entries[idx]
+        if st.selected_idx != idx { st.detail_scroll_y = 0.0 }
+        st.selected_idx = idx
+        st.status_note = ""
+        st.dirty = true
+        if !hist_is_split(st.width) {
+            if rect_contains(history_row_action_rect(row, 0), x, y) { return .CopySelected }
+            if rect_contains(history_row_action_rect(row, 1), x, y) { return .DeleteSelected }
+            if entry.audio_path.len() > 0 && rect_contains(history_row_action_rect(row, 2), x, y) {
+                return .PlayAudioRow { index: idx }
+            }
+            if (entry.audio_path.len() > 0 || entry.has_undo()) && rect_contains(history_row_action_rect(row, 3), x, y) {
+                return .RetranscribeOrUndoRow { index: idx }
+            }
+        }
+    }
+    .None
+}
+
+test "empty split history ignores hidden controls until Cmd+F reveals search" {
+    provide { ui.WindowHost } {
+        let st = HistoryUiState.new()
+        st.tab = .History
+        st.width = HIST_SPLIT_MIN_W
+        let snap = SettingsSnap {}
+        let raw = hist_mode_tab_rect(st.width, 1)
+        assert history_click(mut st, raw.x + 4.0, raw.y + 4.0) == .None
+        let sf = history_search_rect(st.width)
+        let click = ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0, a: ((sf.x + 8.0) * 16.0).to_i32(), b: ((sf.y + 8.0) * 16.0).to_i32(), t_ns: 0 }
+        assert companion_dispatch(mut st, 0, snap, click) == .None && !history_show_controls(st)
+        let find = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 1, a: 'f', b: 0, t_ns: 0 }
+        assert companion_dispatch(mut st, 0, snap, find) == .None && st.search_focus && history_show_controls(st)
+        assert history_key(mut st, 27, false) == .None && !history_show_controls(st)
+    }
+}
+
+priv fn history_key(mut st: HistoryUiState, code: i32, has_cmd: bool) -> HistoryUiAction {
+    // Up/Down/Home/End/Page keys move the selection in `companion_apply_nav` before this runs.
+    let has_rows = st.entries.len() > 0
+    if code == 13i32 || (has_cmd && (code == 99i32 || code == 67i32)) { // Enter or Cmd+C
+        return if has_rows { .CopySelected } else { .None }
+    }
+    if has_cmd && (code == 100i32 || code == 68i32) { // Cmd+D cycles Final / Raw / Diff
+        return if history_show_controls(st) { .CycleHistoryViewMode } else { .None }
+    }
+    if has_cmd && (code == 114i32 || code == 82i32) && has_rows { // Cmd+R re-transcribes selected WAV
+        let row = st.entries[st.selected_idx]
+        if row.audio_path.len() > 0 && !row.has_undo() {
+            return .RetranscribeOrUndoRow { index: st.selected_idx }
+        }
+        return .None
+    }
+    if has_cmd && (code == 122i32 || code == 90i32) && has_rows { // Cmd+Z undoes re-transcribe
+        if st.entries[st.selected_idx].has_undo() {
+            return .RetranscribeOrUndoRow { index: st.selected_idx }
+        }
+        return .None
+    }
+    if !has_cmd && code == 32i32 && st.query.value.len() == 0 && has_rows { // Space plays/stops archived WAV
+        if st.entries[st.selected_idx].audio_path.len() > 0 {
+            return .PlayAudioRow { index: st.selected_idx }
+        }
+        return .None
+    }
+    if code == 127i32 { // Backspace
+        if has_cmd {
+            return if has_rows { .DeleteSelected } else { .None }
+        }
+        return .None
+    }
+    if code == 27i32 { // Escape backs out of Clear, then the search, then closes.
+        if st.clear_confirm {
+            st.clear_confirm = false
+            st.dirty = true
+            return .None
+        }
+        if st.query.value.len() > 0 { return clear_query(mut st) }
+        if st.search_focus {
+            st.focus_search(false)
+            return .None
+        }
+        return .Close
+    }
+    .None
+}
+
+/// Friendly app name from a bundle identifier or Windows `.exe`
+/// (`com.tinyspeck.slackmacgap` -> `Slack`, `Code.exe` -> `VS Code`).
+priv fn app_display_name(bundle: str) -> str {
+    let trimmed = bundle.trim()
+    if trimmed.len() == 0 { return "Terminal" }
+    let base_start: u64 = 0
+    for i in 0..trimmed.len() {
+        let b = trimmed.byte(i)
+        if b == '/' || b == '\\' { base_start = i + 1 }
+    }
+    let base = trimmed[base_start..trimmed.len()]
+    let n = base.len()
+    let is_exe = n > 4
+        && base.byte(n - 4) == '.'
+        && (base.byte(n - 3) == 'e' || base.byte(n - 3) == 'E')
+        && (base.byte(n - 2) == 'x' || base.byte(n - 2) == 'X')
+        && (base.byte(n - 1) == 'e' || base.byte(n - 1) == 'E')
+    let stem = if is_exe { base[0..(n - 4)] } else { base }
+    if is_exe && std.text.lower(stem) == "whatsapp.root" { return "WhatsApp" }
+    let start: u64 = 0
+    for i in 0..stem.len() {
+        if stem.byte(i) == '.' { start = i + 1 }
+    }
+    let last: str = stem[start..stem.len()].clone()
+    let lower = std.text.lower(last)
+    match lower {
+        "slackmacgap" | "slack" => return "Slack"
+        "ical" => return "Calendar"
+        "mobilesms" => return "Messages"
+        "addressbook" => return "Contacts"
+        "systempreferences" => return "System Settings"
+        "facetime" => return "FaceTime"
+        "opencode" | "opencode-desktop" => return "OpenCode"
+        "opencode-rune" => return "OpenCode Rune"
+        "iterm2" => return "iTerm"
+        "vscode" => return "VS Code"
+        "code" if is_exe => return "VS Code"
+        "code - insiders" => return "VS Code Insiders"
+        "devenv" => return "Visual Studio"
+        "msedge" | "edgemac" => return "Edge"
+        "chrome" => return "Chrome"
+        "windowsterminal" => return "Windows Terminal"
+        "pwsh" | "powershell" => return "PowerShell"
+        "cmd" => return "Command Prompt"
+        "wezterm-gui" | "wezterm" => return "WezTerm"
+        "discord" | "discordcanary" | "discordptb" => return "Discord"
+        "ms-teams" | "teams" | "teams2" => return "Teams"
+        "zoom" => return "Zoom"
+        "ciscocollabhost" | "atmgr" | "webexhost" | "webex" => return "Webex"
+        "whatsapp" => return "WhatsApp"
+        "notepad" => return "Notepad"
+        "notepad++" => return "Notepad++"
+        "olk" | "outlook" => return "Outlook"
+        "winword" => return "Word"
+        "powerpnt" => return "PowerPoint"
+        "onenote" => return "OneNote"
+        _ => ()
+    }
+    if last.len() == 0 { return bundle.clone() }
+    let c = last.byte(0)
+    if c >= 'a' && c <= 'z' {
+        let out: Vec<u8> = Vec.with_capacity(last.len())
+        out.push(c - 32)
+        for i in 1..last.len() { out.push(last.byte(i)) }
+        return std.text.from_utf8(out) ?? last
+    }
+    last
+}
+
+/// `4120` ms -> `"4.1 s"`.
+priv fn format_duration_s(ms: i64) -> str {
+    let tenths = if ms > 0 { (ms + 50) / 100 } else { 0 }
+    "${tenths / 10}.${tenths % 10} s"
+}
+
+priv fn plural(n: i64, one: str, many: str) -> str {
+    if n == 1 { "1 ${one}" } else { "${n} ${many}" }
+}
+
+priv fn draw_history_search(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, pal: Palette) {
+    let sf = history_search_rect(st.width)
+    let split = hist_is_split(st.width)
+    let has_q = st.query.value.len() > 0
+    let active = st.editing()
+    let active_f = has_q || active
+    let fx = st.pointer.on(sf)
+    let rim = if active_f { pal.accent_ink } else if fx is .Idle { pal.group_border } else { pal.label_tertiary }
+    let bw: f32 = if active_f { 1.0 } else { 0.5 }
+    let radius = if split { DS_R_CONTROL + 1.0 } else { DS_R_CONTROL }
+    fb.quads.push(ui.engine.quad(sf, sf, ui.engine.QUAD_RECT, 0u32, radius, bw, pal.field_bg, rim, 0.0, 0.0, 0.0, 1.0))
+    push_symbol(mut fb, mut tb, ui.Rect.new(sf.x + 9.0, sf.y + (sf.h - 13.0) * 0.5, 13.0, 13.0), sf, "magnifyingglass", DS_FONT_MICRO, ICON_WEIGHT_MEDIUM, pal.label_tertiary)
+    let placeholder = if split { "Search history" } else { "Search" }
+    st.query.paint(mut fb, mut tb, search_viewport(st.width), placeholder, field_ink(pal), st.blink.focus(active))
+    if has_q {
+        let clear = history_search_clear_rect(st.width)
+        push_symbol(mut fb, mut tb, ui.Rect.new(clear.x + 3.0, clear.y + (clear.h - 14.0) * 0.5, 14.0, 14.0), sf, "xmark.circle.fill", DS_FONT_SUB, ICON_WEIGHT_REGULAR, pal.label_tertiary)
+    }
+}
+
+priv fn draw_history_mode_rail(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, clip: ui.Rect, pal: Palette) {
+    let rail = history_view_mode_rect(st.width)
+    let bot = rail.y + rail.h
+    fill_rect(mut fb, ui.Rect.new(rail.x, bot - 1.0, rail.w, 1.0), clip, 0.0, pal.split_divider)
+    let active_idx = hist_mode_index(st.hist_view_mode)
+    for k in 0..3u64 {
+        let tr = hist_mode_tab_rect(st.width, k)
+        let active = k == active_idx
+        let hot = !(st.pointer.on(slop(tr, 4.0)) is .Idle)
+        let ink = if active || hot { pal.label_primary } else { pal.label_secondary }
+        let ty = text_top(tr.y, tr.h - 2.0, DS_FONT_CAPTION)
+        push_text(mut fb, mut tb, ui.Rect.new(tr.x, ty, tr.w, 16.0), clip, hist_mode_tab_label(k), DS_FONT_CAPTION, ui.FACE_MEDIUM, TEXT_ALIGN_CENTER, ink)
+        if active {
+            fill_rect(mut fb, ui.Rect.new(tr.x + 2.0, bot - 2.0, tr.w - 4.0, 2.0), clip, 1.0, pal.accent_ink)
+        }
+    }
+}
+
+/// Quiet action bar: counts (or transient feedback) on the left; `Keep` retention + `Clear…` on
+/// the right, which turns into an inline `Cancel | Clear` confirmation.
+priv fn draw_history_bar(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, snap: SettingsSnap, full: ui.Rect, pal: Palette) {
+    let cy = hist_bar_cy(st)
+    let x0 = hist_pane_x(st.width)
+    if hist_is_split(st.width) {
+        draw_hairline(mut fb, DS_SIDEBAR_W + 0.5, hist_card_bottom(st) + DS_SPACE_2, hex_dsp.f32_max(st.width - DS_SIDEBAR_W - DS_BODY_INSET - 1.0, 0.0), full, pal.split_divider)
+    }
+    if st.clear_confirm {
+        let cancel = history_confirm_rect(st, 0)
+        let clear = history_confirm_rect(st, 1)
+        let ask = "Delete ${plural(st.total_count, "transcript", "transcripts")} permanently?"
+        push_text(mut fb, mut tb, text_line(x0, cy, cancel.x - x0 - DS_SPACE_2, DS_FONT_SUB), full, ask, DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_primary)
+        draw_push_button(mut fb, mut tb, cancel, full, "", "Cancel", ButtonTone.Plain, st.pointer.on(cancel), pal)
+        draw_push_button(mut fb, mut tb, clear, full, "", "Clear", ButtonTone.Danger, st.pointer.on(clear), pal)
+        return
+    }
+    let clear = history_clear_rect(st)
+    let seg = history_retention_rect(st)
+    let keep_w = seg.x - DS_SPACE_2 - x0
+    push_text(mut fb, mut tb, text_line(seg.x - DS_SPACE_2 - keep_w, cy, keep_w, DS_FONT_SUB), full, "Keep", DS_FONT_SUB, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, pal.label_secondary)
+    let hover_seg: Option<u64> = if st.pointer.on(seg) is .Idle { .None } else { segment_at(seg, retention_labels(), st.pointer.hover_x, st.pointer.hover_y) }
+    draw_segmented(mut fb, mut tb, seg, full, retention_labels(), retention_index(snap.retention).to_f32(), Option<u64>.None, hover_seg, pal.control_well, pal)
+    if st.total_count > 0 {
+        draw_push_button(mut fb, mut tb, clear, full, "", "Clear…", ButtonTone.Plain, st.pointer.on(clear), pal)
+    }
+    // Stats get their own line. Even the narrowest window can now show
+    // a status message without pushing retention or Clear off the rail.
+    if st.status_note.len() == 0 && st.total_count == 0 { return }
+    let stats = if st.status_note.len() > 0 {
+        st.status_note.clone()
+    } else if st.query.value.trim().len() > 0 {
+        let matched = st.filtered_count
+        let shown = st.entries.len().to_i64()
+        let hits = plural(matched, "match", "matches")
+        let total = plural(st.total_count, "transcript", "transcripts")
+        if matched > shown { "${hits} (showing ${shown})  ·  ${total} total" } else { "${hits}  ·  ${total} total" }
+    } else {
+        let count = plural(st.total_count, "transcript", "transcripts")
+        let words = plural(st.total_words, "word", "words")
+        let pace = if st.speaking_wpm > 0 { "  ·  ${st.speaking_wpm} wpm" } else { "" }
+        let saved = if st.time_saved_sec >= 60 { "  ·  ${st.time_saved_sec / 60} min saved" } else { "" }
+        "${count}  ·  ${words}${pace}${saved}"
+    }
+    let is_idle_stats = st.status_note.trim().len() == 0 && st.query.value.trim().len() == 0
+    if !is_idle_stats || snap.labs.history_stats_strip {
+        let stats_rect = text_line(x0, cy - DS_SPACE_6 - DS_SPACE_1, hist_pane_w(st.width), DS_FONT_MICRO)
+        push_text(mut fb, mut tb, stats_rect, full, stats, DS_FONT_MICRO, ui.FACE_TABULAR_MONO, TEXT_ALIGN_LEFT, pal.label_secondary)
+    }
+}
+
+priv fn draw_history_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, snap: SettingsSnap, now_ms: i64, full: ui.Rect, pal: Palette) {
+    let w_pt = st.width
+    let split = hist_is_split(w_pt)
+    let tf_r = history_transcribe_file_rect(w_pt)
+    let show_file = tf_r.x >= hist_pane_x(w_pt) + 72.0
+    let vm_r = history_view_mode_rect(w_pt)
+    let right_limit = if split { tf_r.x } else if show_file { tf_r.x } else { vm_r.x }
+    draw_pane_header_bounded(mut fb, mut tb, w_pt, hist_pane_x(w_pt), right_limit, full, WindowTab.History, pal)
+    if show_file {
+        draw_push_button(mut fb, mut tb, tf_r, full, "waveform", "File…", ButtonTone.Plain, st.pointer.on(tf_r), pal)
+    }
+    if !split {
+        draw_push_button(mut fb, mut tb, vm_r, full, "", st.hist_view_mode.label(), ButtonTone.Plain, st.pointer.on(vm_r), pal)
+    }
+    let show_controls = history_show_controls(st)
+    if show_controls {
+        draw_history_search(mut fb, mut tb, st, pal)
+        if split {
+            draw_history_mode_rail(mut fb, mut tb, st, page_clip(w_pt, st.height), pal)
+        }
+    }
+
+    let n = st.entries.len()
+    let col_x = hist_master_x(w_pt)
+    let col_w = hist_master_w(w_pt)
+    let has_q = st.query.value.len() > 0
+    if st.suggestion is .Some(sug) {
+        let sr = history_suggestion_rect(w_pt)
+        draw_group(mut fb, sr, full, pal)
+        let add_r = history_suggestion_btn_rect(w_pt, 0)
+        let dis_r = history_suggestion_btn_rect(w_pt, 1)
+        let cy = sr.y + sr.h * 0.5
+        let msg = "Add “${sug.wrong}” → “${sug.right}” to Vocabulary?"
+        let msg_w = hex_dsp.f32_max(add_r.x - sr.x - DS_ROW_PX - DS_SPACE_2, 40.0)
+        let msg_cap = hex_dsp.f32_clamp(msg_w / 5.8, 12.0, 64.0).to_u64()
+        push_text(mut fb, mut tb, text_line(sr.x + DS_ROW_PX, cy, msg_w, DS_FONT_SUB), full, format_single_line(msg, msg_cap), DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_primary)
+        draw_push_button(mut fb, mut tb, add_r, full, "", "Add", ButtonTone.OnCard, st.pointer.on(add_r), pal)
+        draw_push_button(mut fb, mut tb, dis_r, full, "", "Dismiss", ButtonTone.Plain, st.pointer.on(dis_r), pal)
+    }
+    if n == 0 {
+        draw_history_empty_state(mut fb, mut tb, st, snap, split, show_controls, has_q, pal)
+    } else {
+        // Grouped list card hugging its rows (capped at the viewport); rows clip to its interior.
+        let content_h = n.to_f32() * DS_TALL_ROW_H
+        let card_h = min_f32(content_h, list_viewport_h(st)) + DS_HIST_INSET * 2.0
+        let card_y = if split { hist_list_top(st) - DS_HIST_INSET } else { DS_HEADER_H + hist_sug_offset(st) }
+        let card = ui.Rect.new(col_x, card_y, col_w, card_h)
+        if !split { draw_group(mut fb, card, full, pal) }
+        let clip = rect_intersect(if split { card } else { ui.Rect.new(card.x + 1.0, card.y + 1.0, card.w - 2.0, card.h - 2.0) }, page_clip(w_pt, st.height))
+        let age_w = DS_HISTORY_AGE_W
+        let rail = DS_ROW_PX - DS_HIST_INSET
+        let row_rad = if split { 8.0 } else { DS_R_LIST_SEL }
+        for idx in 0..n {
+            let row = history_row_rect(st, idx)
+            if row.y + row.h < clip.y { continue }
+            if row.y > clip.y + clip.h { break }
+            let entry = st.entries[idx]
+            let sel = idx == st.selected_idx
+            let fx = if rect_contains(clip, st.pointer.hover_x, st.pointer.hover_y) { st.pointer.on(row) } else { Interact.Idle }
+            let hot = !(fx is .Idle)
+            let pill = if split { ui.Rect.new(row.x, row.y + 1.0, row.w, row.h - 2.0) } else { row }
+            if sel {
+                fill_rect(mut fb, pill, clip, row_rad, pal.list_sel)
+            } else if hot {
+                fill_rect(mut fb, pill, clip, row_rad, pal.row_hover)
+            }
+            let next_lit = idx + 1 < n && (idx + 1 == st.selected_idx || !(st.pointer.on(history_row_rect(st, idx + 1)) is .Idle))
+            if !split && !sel && !hot && idx + 1 < n && !next_lit {
+                draw_hairline(mut fb, row.x + rail, row.y + row.h, row.w - rail * 2.0, clip, pal.row_sep)
+            }
+            let ink3 = if sel { pal.label_secondary } else { pal.label_tertiary }
+            let tx = row.x + rail
+            let line_w = hist_row_title_w(w_pt)
+            let title_rect = ui.Rect.new(tx, row.y + 9.0, line_w + 8.0, 18.0)
+            if idx < st.row_titles.len() && st.row_titles[idx].len() > 0 && std.f32.abs(st.row_titles_w - line_w) < 0.5 {
+                push_text(mut fb, mut tb, title_rect, clip, st.row_titles[idx], DS_FONT_BODY, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_primary)
+            } else {
+                let shown = hist_row_source_text(st.hist_view_mode, entry)
+                push_text(mut fb, mut tb, title_rect, clip, meeting_truncate_w(shown, line_w, DS_FONT_BODY, 1.0), DS_FONT_BODY, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_primary)
+            }
+            push_text(mut fb, mut tb, ui.Rect.new(row.x + row.w - rail - age_w, row.y + 10.5, age_w, 16.0), clip, history_format_age(entry.created_ms, now_ms), DS_FONT_MICRO, ui.FACE_TABULAR_MONO, TEXT_ALIGN_RIGHT, ink3)
+            let meta = if entry.final_text.trim().len() == 0 && entry.raw_text.trim().len() > 0 {
+                if split { "Dictation · Cancelled" } else { "${app_display_name(entry.app_bundle)}  ·  Cancelled" }
+            } else if split {
+                "Dictation · ${app_display_name(entry.app_bundle)}${hist_diff_badge(st.hist_view_mode, entry)}"
+            } else if entry.asr_ms > 0 {
+                "${app_display_name(entry.app_bundle)}  ·  ${plural(entry.word_count, "word", "words")}  ·  ${format_duration_s(entry.duration_ms)}  ·  ${entry.asr_ms} ms"
+            } else {
+                "${app_display_name(entry.app_bundle)}  ·  ${plural(entry.word_count, "word", "words")}  ·  ${format_duration_s(entry.duration_ms)}"
+            }
+            let just_copied = st.copied_id == entry.id && now_ms < st.copied_until_ms
+            let show_actions = !split && (sel || hot || just_copied)
+            let has_wav = entry.audio_path.len() > 0
+            let has_undo = entry.has_undo()
+            let act_w: f32 = if has_wav || has_undo { 108.0 } else { 60.0 }
+            let meta_w = if show_actions { row.w - rail * 2.0 - act_w } else { row.w - rail * 2.0 }
+            push_text(mut fb, mut tb, ui.Rect.new(tx, row.y + 30.0, meta_w, 16.0), clip, meta, DS_FONT_CAPTION, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_secondary)
+            if show_actions {
+                let c = history_row_action_rect(row, 0)
+                let d = history_row_action_rect(row, 1)
+                let copy_sym = if just_copied { "checkmark" } else { "doc.on.doc" }
+                let copy_ink = if just_copied { pal.status_ok } else { pal.label_secondary }
+                draw_icon_action(mut fb, mut tb, c, clip, copy_sym, st.pointer.on(c), copy_ink, pal)
+                draw_icon_action(mut fb, mut tb, d, clip, "trash", st.pointer.on(d), pal.label_secondary, pal)
+                if has_wav {
+                    let p = history_row_action_rect(row, 2)
+                    let is_playing = st.playing_id == entry.id
+                    let p_sym = if is_playing { "stop.fill" } else { "play.fill" }
+                    let p_ink = if is_playing { pal.accent } else { pal.label_secondary }
+                    draw_icon_action(mut fb, mut tb, p, clip, p_sym, st.pointer.on(p), p_ink, pal)
+                }
+                if has_wav || has_undo {
+                    let r = history_row_action_rect(row, 3)
+                    let r_sym = if has_undo { "arrow.uturn.backward" } else { "arrow.clockwise" }
+                    draw_icon_action(mut fb, mut tb, r, clip, r_sym, st.pointer.on(r), pal.label_secondary, pal)
+                }
+            }
+        }
+    }
+    if n > 0 { draw_history_detail_pane(mut fb, mut tb, st, now_ms, full, pal) }
+    draw_history_bar(mut fb, mut tb, st, snap, full, pal)
+}

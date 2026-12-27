@@ -1,0 +1,195 @@
+/// The two ends of the recording glass open around the existing content.
+/// No second panel, and the conveyor never needs to move to make room.
+namespace hex
+
+priv const HUD_WING: f32 = 34.0
+priv const HUD_LOCK_GUARD_S: f32 = 0.36
+
+@derive(Copy)
+priv enum HudInteraction {
+    Inactive
+    Hold
+    Tap
+    HandsFree
+}
+
+@derive(Copy, Eq, Show)
+priv enum HudPillAction {
+    None
+    Cancel
+    LockHandsFree
+    StopLocked
+}
+
+pub struct HudPillControls {
+    priv reveal: Spring = Spring {}
+    priv cancel_hover: Spring = Spring {}
+    priv lock_hover: Spring = Spring {}
+    priv tilt: Spring = Spring {}
+    priv inset_left: Spring = Spring {}
+    priv inset_right: Spring = Spring {}
+    priv locked: bool = false
+    priv pressed: HudPillAction = .None
+    priv glass: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    priv grace_s: f32 = 0.0
+    priv guard_s: f32 = 0.0
+    priv gen: u64 = 0
+}
+
+@budget(max_heap_allocs: 0)
+pub fn HudPillControls.reset(mut c: HudPillControls) {
+    c = HudPillControls {}
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hud_hover_body(cap: LiveCaptionState, words: bool, w: f32, cy: f32, u: HudUniforms, pose: HudMotionPose) -> ui.Rect {
+    if words { return unified_orb_capsule_rect(cap, w * 0.5, cy, w, pose) }
+    let pw = u.width_pt * pose.sx
+    let ph = u.height_pt * pose.sy
+    ui.Rect.new((w - pw) * 0.5, cy - ph * 0.5, pw, ph)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn HudPillControls.wing(c: HudPillControls) -> f32 {
+    ui.clamp01(c.reveal.x) * hex_dsp.f32_clamp(c.glass.h, 26.0, HUD_WING)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn HudPillControls.hit_width(c: HudPillControls) -> f32 {
+    if c.reveal.x < 0.56 { 0.0 } else { c.wing() + 3.0 }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn HudPillControls.target(c: HudPillControls, x: f32, y: f32) -> HudPillAction {
+    let hit = c.hit_width()
+    let r = c.glass
+    if hit <= 0.0 || !rect_contains(r, x, y) { return .None }
+    if x <= r.x + hit { return .Cancel }
+    if x < r.x + r.w - hit { return .None }
+    if c.locked { .StopLocked } else { .LockHandsFree }
+}
+
+/// Lock wins over a simultaneous chord lift. Its release (or the second
+/// click of a double click) must never submit the just-locked recording.
+@budget(max_heap_allocs: 0)
+pub fn HudPillControls.pointer(mut c: HudPillControls, ev: ui.engine.HostEvent, gen: u64) -> HudPillAction {
+    if c.gen != gen || (ev.kind != ui.engine.EV_DOWN && ev.kind != ui.engine.EV_UP) { return .None }
+    let hit = c.target(ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0)
+    if ev.kind == ui.engine.EV_DOWN {
+        c.pressed = if hit is .StopLocked && c.guard_s > 0.0 { HudPillAction.None } else { hit }
+        if hit is .LockHandsFree {
+            c.locked = true
+            c.guard_s = HUD_LOCK_GUARD_S
+            return hit
+        }
+    } else {
+        let start = c.pressed
+        c.pressed = .None
+        if start == hit && !(hit is .LockHandsFree) { return hit }
+    }
+    .None
+}
+
+/// Keep the aimed-at cap fixed in screen space as new words arrive. If
+/// acquired on the 38 pt orb, let the opposite side open enough to read.
+/// Only the text viewport is constrained; the caption clock keeps running.
+@budget(max_heap_allocs: 0)
+priv fn HudPillControls.steady(mut c: HudPillControls, dt: f32, pill: ui.Rect, hit: HudPillAction) -> bool {
+    if hit is .None {
+        let a = c.inset_left.step(0.0, 32.0, dt)
+        let b = c.inset_right.step(0.0, 32.0, dt)
+        return a || b
+    }
+    let left = hit is .Cancel
+    let gap = if left { c.glass.x - pill.x } else { pill.x + pill.w - c.glass.x - c.glass.w }
+    let hold = hex_dsp.f32_max(0.0, gap + c.wing())
+    let other = hex_dsp.f32_clamp(pill.w - hold - 132.0, 0.0, hold)
+    c.inset_left = Spring { x: if left { hold } else { other } }
+    c.inset_right = Spring { x: if left { other } else { hold } }
+    false
+}
+
+@budget(max_heap_allocs: 0)
+pub fn HudPillControls.lane(c: HudPillControls, pill: ui.Rect) -> ui.Rect {
+    let free = hex_dsp.f32_max(0.0, pill.w - pill.h)
+    let left = hex_dsp.f32_clamp(c.inset_left.x, 0.0, free)
+    let right = hex_dsp.f32_clamp(c.inset_right.x, 0.0, free - left)
+    ui.Rect.new(pill.x + left, pill.y, pill.w - left - right, pill.h)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn HudPillControls.step(
+    mut c: HudPillControls, dt: f32, pill: ui.Rect, words: bool,
+    mode: HudInteraction, x: f32, y: f32,
+) -> bool {
+    let cy = pill.y + pill.h * 0.5
+    let last = c.glass
+    let near = if c.reveal.x > 0.02 { last } else { pill }
+    let halo: f32 = if c.reveal.x > 0.02 { 7.0 } else { 2.0 }
+    let over = x >= near.x - halo && x <= near.x + near.w + halo && std.f32.abs(y - cy) <= near.h * 0.5 + halo
+    c.guard_s = hex_dsp.f32_max(0.0, c.guard_s - dt)
+    if mode is .Inactive {
+        c.grace_s = 0.0
+        c.pressed = .None
+    } else {
+        c.locked = mode is .HandsFree || mode is .Tap
+        c.grace_s = if over { 0.085 } else { hex_dsp.f32_max(0.0, c.grace_s - dt) }
+    }
+    let open = mode is .HandsFree || c.grace_s > 0.0
+    let aim = if words && open { c.target(x, y) } else { HudPillAction.None }
+    let catchup = c.steady(dt, pill, aim)
+    let moving = c.reveal.step(if open { 1.0 } else { 0.0 }, if open { 34.0 } else { 29.0 }, dt)
+    let lane = c.lane(pill)
+    c.glass = lane
+    let wing = c.wing()
+    c.glass = ui.Rect.new(lane.x - wing, lane.y, lane.w + wing * 2.0, lane.h)
+    let hit = if open { c.target(x, y) } else { HudPillAction.None }
+    if hit is .None { c.pressed = .None }
+    let a = c.cancel_hover.step(if hit is .Cancel { 1.0 } else { 0.0 }, 47.0, dt)
+    let b = c.lock_hover.step(if hit is .StopLocked || hit is .LockHandsFree { 1.0 } else { 0.0 }, 47.0, dt)
+    let tilt = if hit is .None { 0.0 } else { hex_dsp.f32_clamp((y - cy) / 18.0, -1.0, 1.0) }
+    let tracking = c.tilt.step(tilt, 40.0, dt)
+    moving || catchup || a || b || tracking || c.guard_s > 0.0 || (c.grace_s > 0.0 && !over)
+}
+
+/// The rim shader takes reveal, left focus, right focus + lock impulse, tilt.
+/// The impulse decays into the existing pearl bloom instead of recoloring it.
+@budget(max_heap_allocs: 0)
+pub fn HudPillControls.light(c: HudPillControls) -> simd<f16, 4> {
+    let flash = c.guard_s / HUD_LOCK_GUARD_S
+    hud_params(ui.clamp01(c.reveal.x), ui.clamp01(c.cancel_hover.x),
+        ui.clamp01(c.lock_hover.x) + flash * flash, c.tilt.x)
+}
+
+/// Keep the two symbols optically centered even on the smaller waveform.
+priv fn draw_hud_pill_controls(
+    mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, c: HudPillControls, clip: ui.Rect, pal: Palette,
+    word_glass: bool, shader_ready: bool,
+) {
+    let r = c.glass
+    let op = smoothstep_f32(0.38, 0.96, c.reveal.x)
+    if op <= 0.001 || r.h < 16.0 { return }
+    let a = ui.clamp01(c.cancel_hover.x)
+    let b = ui.clamp01(c.lock_hover.x)
+    // The waveform and standalone light studies don't have an orb material.
+    // Skip the optical pass when custom shaders are not loaded: q.fill packs hover params, not
+    // RGBA, and stock quad_fs falls through unknown quad kinds to QUAD_RECT.
+    if !word_glass && shader_ready {
+        let q = optical_quad(r, clip, QUAD_INSET_GLASS, pal)
+        q.fill = c.light()
+        q.shadow = hud_params(1.0, 1.0, GLASS_ACTIONS.to_f32(), 0.0)
+        fb.quads.push(q)
+    }
+    for right in [false, true] {
+        let hot = if right { b } else { a }
+        let inset = r.h * 0.5
+        let cx = if right { r.x + r.w - inset } else { r.x + inset }
+        let symbol = if !right { "xmark" } else if c.locked { "checkmark" } else { "lock.fill" }
+        let accent = if right { pal.pure_pearl } else { color_lerp(pal.pure_pearl, pal.coral_core, 0.74) }
+        let ink = color_lerp(pal.pearl_core, accent, if right && c.locked { 1.0 } else { hot })
+        let k = if right && c.locked { 0.98 } else { 0.72 + 0.28 * hot }
+        let size = (if right { 12.5 } else { 11.0 }) * hex_dsp.f32_clamp(r.h / 34.0, 0.80, 1.0)
+        let box = ui.Rect.new(cx - 8.0, r.y + r.h * 0.5 - 8.0, 16.0, 16.0)
+        push_symbol(mut fb, mut tb, box, clip, symbol, size, ICON_WEIGHT_MEDIUM, color_with_alpha(ink, k * op))
+    }
+}

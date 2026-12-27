@@ -1,0 +1,751 @@
+/// Multi-threaded `AsrWorker` and `AsrRetirer` tests for abort/cancel,
+/// language & vocabulary snapshotting, sync bridge, async retire, and stress.
+namespace hex_asr
+
+test "worker: default ParakeetBuffered 1600/80/80 policy and fallback order" {
+    let st = std.sync.Shared.new_mutex(new_fake_state())
+    let gates = std.sync.Shared.new(new_fake_gates())
+    defer release_fake_state(move st)
+    defer release_fake_gates(move gates)
+
+    std.sync.Shared.with_mutex(st) { mut f => f.reject_buffered = true }
+    provide { std.sys.Host, std.sys.Threads.Live, FakeEngine(st.share(), gates.share()) } {
+        let .Ok(w) = open_fake_worker(st, gates, ModelConfig { path: "pk.gguf" }, false) else {
+            assert false
+            return
+        }
+        assert w.stream_begin() is .Ok
+        AsrWorker.close(move w)
+
+        std.sync.Shared.with_mutex(st) { mut f =>
+            f.caps.accepts_parakeet_buffered_stream = false
+        }
+        let .Ok(w2) = open_fake_worker(st, gates, ModelConfig { path: "wh.gguf" }, false) else {
+            assert false
+            return
+        }
+        assert w2.stream_begin() is .Ok
+        AsrWorker.close(move w2)
+    }
+    let policies = std.sync.Shared.with_mutex(st) { mut f => f.seen_policies.clone() }
+    assert policies == [
+        StreamPolicy.ParakeetBuffered { left_ms: 1600, chunk_ms: 80, right_ms: 80 },
+        StreamPolicy.Default,
+        StreamPolicy.Default,
+    ]
+}
+
+test "worker: mid-run abort, stream-only vs full cancel, and no stale abort" {
+    let st = std.sync.Shared.new_mutex(new_fake_state())
+    let gates = std.sync.Shared.new(new_fake_gates())
+    defer release_fake_state(move st)
+    defer release_fake_gates(move gates)
+
+    provide { std.sys.Host, std.sys.Threads.Live, FakeEngine(st.share(), gates.share()) } {
+        let .Ok(w) = open_fake_worker(st, gates, ModelConfig { path: "pk.gguf" }, false) else {
+            assert false
+            return
+        }
+        gates.with { g => g.wait_abort_in_transcribe.store(true, .Release) }
+        assert w.submit_offline(5, [1.0f32, 2.0])
+        assert gates.with { g => g.transcribe_entered.acquire_timeout(1, std.time.seconds(5)) }
+        assert w.active_job() == .Some((5u64, false))
+
+        // Queue a pending offline job 4 (<= 5) and a stream job 5; cancel_stream(5)
+        // must prune only the stream job and must NOT abort active offline job 5.
+        assert w.submit_stream_feed(5, [9.0f32])
+        assert w.submit_offline(4, [8.0f32])
+        w.cancel_stream(5)
+        assert w.stream_cancelled_upto() == 5
+        assert w.offline_cancelled_upto() == 0
+        assert (gates.with { g => g.abort_true_count.load(.Acquire) }) == 0
+        assert w.queued_pcm_bytes() == 4
+
+        // Full cancel(5) prunes job 4 and aborts active offline job 5 immediately.
+        w.cancel(5)
+        assert w.offline_cancelled_upto() == 5
+        assert w.queued_pcm_bytes() == 0
+        assert (gates.with { g => g.abort_true_count.load(.Acquire) }) == 1
+
+        // Next job 6 clears abort flag and completes cleanly (no stale abort).
+        assert w.submit_offline(6, [0.5f32])
+        let .Some(r6) = wait_poll(w, gates) else {
+            AsrWorker.close(move w)
+            assert false
+            return
+        }
+        assert r6.job_id == 6 && r6.kind == .OfflineFinal && r6.text == "off:1"
+        assert !(gates.with { g => g.abort_flag.load(.Acquire) })
+        w.stream_reset()
+        assert w.active_job() is .None
+
+        // cancel_stream aborts an in-flight streaming feed.
+        assert w.submit_stream_begin(7)
+        gates.with { g => g.wait_abort_in_feed.store(true, .Release) }
+        assert w.submit_stream_feed(7, [0.1f32])
+        assert gates.with { g => g.feed_entered.acquire_timeout(1, std.time.seconds(5)) }
+        assert w.active_job() == .Some((7u64, true))
+        w.cancel_stream(7)
+        assert (gates.with { g => g.abort_true_count.load(.Acquire) }) == 2
+
+        // Fence with offline job 8 (must not be blocked or aborted by cancel_stream(7)).
+        assert w.submit_offline(8, [0.2f32, 0.3])
+        let .Some(r8) = wait_poll(w, gates) else {
+            AsrWorker.close(move w)
+            assert false
+            return
+        }
+        assert r8.job_id == 8 && r8.text == "off:2"
+        AsrWorker.close(move w)
+    }
+}
+
+test "worker: language and vocabulary snapshotting and FNV-1a dedup" {
+    let st = std.sync.Shared.new_mutex(new_fake_state())
+    let gates = std.sync.Shared.new(new_fake_gates())
+    defer release_fake_state(move st)
+    defer release_fake_gates(move gates)
+
+    std.sync.Shared.with_mutex(st) { mut f => f.caps.vocab_support = .Offline }
+    provide { std.sys.Host, std.sys.Threads.Live, FakeEngine(st.share(), gates.share()) } {
+        let .Ok(w) = open_fake_worker(st, gates, ModelConfig { path: "wh.gguf" }, false) else {
+            assert false
+            return
+        }
+        // Initial empty TSV is a no-op.
+        assert !w.set_vocabulary_tsv("")
+        assert w.vocab_generation() == 0
+        assert w.set_vocabulary_tsv("Hex\t1\thecks\n")
+        assert w.vocab_generation() == 1
+        // Identical TSV hits FNV-1a + byte-eq fast path.
+        assert !w.set_vocabulary_tsv("Hex\t1\thecks\n")
+        assert w.vocab_generation() == 1
+        // Structured set with identical packed content is also a no-op.
+        let same = VocabSet.new()
+        let _ = same.add("Hex", true, ["hecks"])
+        assert !w.set_vocabulary(same)
+        assert w.vocab_generation() == 1
+
+        // Start offline job 1 and hold it; mutate language & vocab concurrently.
+        w.set_language("en")
+        gates.with { g => g.block_transcribe.store(true, .Release) }
+        assert w.submit_offline(1, [1.0f32])
+        assert gates.with { g => g.transcribe_entered.acquire_timeout(1, std.time.seconds(5)) }
+
+        w.set_language("fr")
+        let other = VocabSet.new()
+        let _ = other.add("Rune", false, [])
+        assert w.set_vocabulary(other)
+        assert w.vocab_generation() == 2
+        gates.with { g => g.transcribe_release.release(1) }
+        assert wait_poll(w, gates) is .Some
+
+        // Next offline job sees "fr" and "Rune"; stream_begin gets .Skip for .Offline vocab.
+        assert w.submit_offline(2, [1.0f32])
+        assert wait_poll(w, gates) is .Some
+        assert w.stream_begin() is .Ok
+
+        // Re-applying the earlier TSV must NOT be skipped after structured set_vocabulary.
+        assert w.set_vocabulary_tsv("Hex\t1\thecks\n")
+        assert w.vocab_generation() == 3
+        assert w.clear_vocabulary()
+        assert w.vocab_generation() == 4
+        assert !w.clear_vocabulary()
+        w.set_language("auto")
+        assert w.run_offline([1.0f32]) == .Ok("off:1")
+        AsrWorker.close(move w)
+    }
+    let params = std.sync.Shared.with_mutex(st) { mut f => f.seen_params.clone() }
+    assert params.len() == 4
+    assert params[0].language == "en" && params[0].vocab_mode == .TermsOnly
+    assert params[0].vocab.term_at(0) == .Some("Hex")
+    assert params[1].language == "fr" && params[1].vocab_mode == .TermsOnly
+    assert params[1].vocab.term_at(0) == .Some("Rune")
+    assert params[2].language == "fr" && params[2].vocab_mode == .Skip
+    assert params[2].vocab.is_empty()
+    assert params[3].language == "" && params[3].vocab_mode == .Skip
+}
+
+test "worker: sync CLI bridge and u64.MAX cancel isolation" {
+    let st = std.sync.Shared.new_mutex(new_fake_state())
+    let gates = std.sync.Shared.new(new_fake_gates())
+    defer release_fake_state(move st)
+    defer release_fake_gates(move gates)
+
+    provide { std.sys.Host, std.sys.Threads.Live, FakeEngine(st.share(), gates.share()) } {
+        let .Ok(w) = open_fake_worker(st, gates, ModelConfig { path: "pk.gguf" }, false) else {
+            assert false
+            return
+        }
+        assert w.run_offline([]) == .Err("invalid pcm")
+        assert w.stream_feed([]) == .Err("invalid pcm")
+
+        // Prior async cancel must not abort sync calls (they use u64.MAX).
+        w.cancel(100)
+        assert w.run_offline([0.5f32, std.f32.NAN]) == .Ok("off:2")
+        assert w.stream_begin() is .Ok
+        // Sync stream_feed returns text even when result_changed is false.
+        std.sync.Shared.with_mutex(st) { mut f => f.feed_changed = false }
+        assert w.stream_feed([std.f32.INFINITY, 0.25]) == .Ok("part:1:2")
+        assert w.stream_finalize() == .Ok("final:1")
+        assert !(std.sync.Shared.with_mutex(st) { mut f => f.stream_active })
+
+        // Sync error records last_error and resets stream on feed error.
+        assert w.stream_begin() is .Ok
+        std.sync.Shared.with_mutex(st) { mut f => f.feed_error = .Some("bad chunk") }
+        assert w.stream_feed([0.1f32]) == .Err("transcribe_stream_feed: bad chunk")
+        assert w.last_error() == "transcribe_stream_feed: bad chunk"
+        assert !(std.sync.Shared.with_mutex(st) { mut f => f.stream_active })
+
+        // cancel(u64.MAX) aborts sync calls.
+        w.cancel(std.u64.MAX)
+        assert w.run_offline([0.1f32]) == .Err("transcribe_run: aborted")
+        assert w.stream_feed([0.1f32]) == .Err("transcribe_stream_feed: aborted")
+        assert w.stream_finalize() == .Err("transcribe_stream_finalize: aborted")
+        AsrWorker.close(move w)
+    }
+    let (off_pcm, feed_pcm) = std.sync.Shared.with_mutex(st) { mut f =>
+        (f.seen_offline_pcm[0].clone(), f.seen_feed_pcm[0].clone())
+    }
+    assert off_pcm == [0.5f32, 0.0]
+    assert feed_pcm == [0.0f32, 0.25]
+}
+
+test "worker: async model retire does not block UI or reload, drains serially" {
+    let st = std.sync.Shared.new_mutex(new_fake_state())
+    let gates = std.sync.Shared.new(new_fake_gates())
+    defer release_fake_state(move st)
+    defer release_fake_gates(move gates)
+
+    provide { std.sys.Host, std.sys.Threads.Live, FakeEngine(st.share(), gates.share()) } {
+        let .Ok(ret) = start_fake_retirer(st, gates) else {
+            assert false
+            return
+        }
+        let .Ok(w1) = open_fake_worker(st, gates, ModelConfig { path: "old.gguf" }, false) else {
+            AsrRetirer.shutdown(move ret)
+            assert false
+            return
+        }
+        // Block free_model(1) to simulate unloading a 600 MB model.
+        gates.with { g => g.block_free_handle.store(1, .Release) }
+        ret.retire(move w1)
+        assert gates.with { g => g.free_entered.acquire_timeout(1, std.time.seconds(5)) }
+        assert ret.pending_count() == 1
+        assert ret.retired_count() == 0
+
+        // While model 1 is still blocked in free_model, loading & using model 2 succeeds.
+        let .Ok(w2) = open_fake_worker(st, gates, ModelConfig { path: "new.gguf" }, false) else {
+            gates.with { g => g.free_release.release(1) }
+            AsrRetirer.shutdown(move ret)
+            assert false
+            return
+        }
+        assert w2.run_offline([0.1f32, 0.2, 0.3]) == .Ok("off:3")
+        // Queue w2 behind w1; still non-blocking.
+        ret.retire(move w2)
+        assert ret.pending_count() == 2
+
+        // Hand off the gate to model 2 so we observe model 1 fully retired (serial FIFO).
+        gates.with { g =>
+            g.block_free_handle.store(2, .Release)
+            g.free_release.release(1)
+        }
+        assert gates.with { g => g.free_entered.acquire_timeout(1, std.time.seconds(5)) }
+        assert ret.pending_count() == 1
+        assert ret.retired_count() == 1
+
+        // Unblock model 2 and drain on shutdown.
+        gates.with { g =>
+            g.block_free_handle.store(0, .Release)
+            g.free_release.release(1)
+        }
+        AsrRetirer.shutdown(move ret)
+    }
+    let (freed, qos) = std.sync.Shared.with_mutex(st) { mut f =>
+        (f.freed.clone(), f.qos_calls.clone())
+    }
+    assert freed == [1u64, 2]
+    assert qos.contains(WorkerQos.Utility)
+    assert qos.contains(WorkerQos.UserInteractive)
+}
+
+test "worker: stop during in-flight async load and retire during active run" {
+    let st = std.sync.Shared.new_mutex(new_fake_state())
+    let gates = std.sync.Shared.new(new_fake_gates())
+    defer release_fake_state(move st)
+    defer release_fake_gates(move gates)
+
+    provide { std.sys.Host, std.sys.Threads.Live, FakeEngine(st.share(), gates.share()) } {
+        // 1. Stop requested while load_model is executing -> loaded handle is still freed.
+        gates.with { g => g.block_load.store(true, .Release) }
+        let .Ok(w1) = open_fake_worker(st, gates, ModelConfig { path: "slow.gguf" }, true) else {
+            assert false
+            return
+        }
+        assert gates.with { g => g.load_entered.acquire_timeout(1, std.time.seconds(5)) }
+        w1.request_stop()
+        gates.with { g =>
+            g.block_load.store(false, .Release)
+            g.load_release.release(1)
+        }
+        AsrWorker.close(move w1)
+
+        // 2. Retire while transcribe is blocked waiting on abort -> request_stop aborts it.
+        let .Ok(ret) = start_fake_retirer(st, gates) else {
+            assert false
+            return
+        }
+        let .Ok(w2) = open_fake_worker(st, gates, ModelConfig { path: "busy.gguf" }, false) else {
+            AsrRetirer.shutdown(move ret)
+            assert false
+            return
+        }
+        gates.with { g => g.wait_abort_in_transcribe.store(true, .Release) }
+        assert w2.submit_offline(99, [1.0f32])
+        assert gates.with { g => g.transcribe_entered.acquire_timeout(1, std.time.seconds(5)) }
+        ret.retire(move w2)
+        AsrRetirer.shutdown(move ret)
+    }
+    let freed = std.sync.Shared.with_mutex(st) { mut f => f.freed.clone() }
+    assert freed == [1u64, 2]
+}
+
+test "worker: rapid submit, cancel, poll, and retire stress" {
+    let st = std.sync.Shared.new_mutex(new_fake_state())
+    let gates = std.sync.Shared.new(new_fake_gates())
+    defer release_fake_state(move st)
+    defer release_fake_gates(move gates)
+
+    provide { std.sys.Host, std.sys.Threads.Live, FakeEngine(st.share(), gates.share()) } {
+        let .Ok(ret) = start_fake_retirer(st, gates) else {
+            assert false
+            return
+        }
+        for round in 0..4u64 {
+            let .Ok(w) = open_fake_worker(st, gates, ModelConfig { path: "s$round.gguf" }, true) else {
+                AsrRetirer.shutdown(move ret)
+                assert false
+                return
+            }
+            let .Some(rm) = wait_poll(w, gates) else {
+                ret.retire(move w)
+                AsrRetirer.shutdown(move ret)
+                assert false
+                return
+            }
+            assert rm.kind == .ModelReady
+
+            let id: u64 = 1
+            for step in 0..50u64 {
+                if step % 5 == 0 {
+                    assert w.submit_stream_begin(id)
+                    assert w.submit_stream_feed(id, [0.1f32, 0.2])
+                    assert w.submit_stream_feed(id, [0.3f32])
+                    assert w.submit_stream_finalize(id)
+                    // Drain until StreamFinal for `id`.
+                    let done = false
+                    for _ in 0..50u64 {
+                        if wait_poll(w, gates) is .Some(r) {
+                            if r.job_id == id && r.kind == .StreamFinal {
+                                done = true
+                                break
+                            }
+                        }
+                    }
+                    assert done
+                } else if step % 7 == 0 {
+                    assert w.submit_offline(id, [0.4f32])
+                    w.cancel(id)
+                } else {
+                    assert w.submit_offline(id, [0.5f32])
+                    let done = false
+                    for _ in 0..50u64 {
+                        if wait_poll(w, gates) is .Some(r) {
+                            if r.job_id == id && r.kind == .OfflineFinal {
+                                done = true
+                                break
+                            }
+                        }
+                    }
+                    assert done
+                }
+                id += 1
+            }
+            ret.retire(move w)
+        }
+        AsrRetirer.shutdown(move ret)
+    }
+    let freed = std.sync.Shared.with_mutex(st) { mut f => f.freed.clone() }
+    assert freed == [1u64, 2, 3, 4]
+}
+
+test "worker: streaming feed and partial coalescing with exact wake count" {
+    let st = std.sync.Shared.new_mutex(new_fake_state())
+    let gates = std.sync.Shared.new(new_fake_gates())
+    defer release_fake_state(move st)
+    defer release_fake_gates(move gates)
+
+    provide { std.sys.Host, std.sys.Threads.Live, FakeEngine(st.share(), gates.share()) } {
+        let .Ok(w) = open_fake_worker(st, gates, ModelConfig { path: "pk.gguf" }, false) else {
+            assert false
+            return
+        }
+        // Hold worker in stream_begin so 3 queued feeds merge into one call.
+        gates.with { g => g.block_begin.store(true, .Release) }
+        assert w.submit_stream_begin(1)
+        assert gates.with { g => g.begin_entered.acquire_timeout(1, std.time.seconds(5)) }
+        assert w.submit_stream_feed(1, [1.0f32, 2.0])
+        assert w.submit_stream_feed(1, [3.0f32])
+        assert w.submit_stream_feed(1, [4.0f32, 5.0])
+        assert w.queued_pcm_bytes() == 20
+        gates.with { g => g.begin_release.release(1) }
+
+        // Wait for first partial wake (do NOT poll yet so next partial coalesces).
+        assert wait_wakes(gates, 1)
+        // Second feed produces a second partial -> coalesces with first, still wakes UI.
+        assert w.submit_stream_feed(1, [6.0f32])
+        assert wait_wakes(gates, 2)
+        // Third feed with result_changed = false -> no publish, no wake.
+        std.sync.Shared.with_mutex(st) { mut f => f.feed_changed = false }
+        assert w.submit_stream_feed(1, [7.0f32])
+        assert w.submit_stream_finalize(1)
+        assert wait_wakes(gates, 3)
+
+        let .Some(p) = w.poll() else {
+            AsrWorker.close(move w)
+            assert false
+            return
+        }
+        assert p.kind == .StreamPartial && p.text == "part:2:1"
+        let .Some(fin) = w.poll() else {
+            AsrWorker.close(move w)
+            assert false
+            return
+        }
+        assert fin.kind == .StreamFinal && fin.text == "final:3"
+        assert w.poll() is .None
+        assert (gates.with { g => g.wake_count.load(.Acquire) }) == 3
+        AsrWorker.close(move w)
+    }
+    let (feeds, timings, active) = std.sync.Shared.with_mutex(st) { mut f =>
+        (f.seen_feed_pcm.clone(), f.timings_seen.clone(), f.stream_active)
+    }
+    assert feeds.len() == 3
+    assert feeds[0] == [1.0f32, 2.0, 3.0, 4.0, 5.0]
+    assert feeds[1] == [6.0f32]
+    assert feeds[2] == [7.0f32]
+    assert !active
+    assert timings.len() >= 1
+    assert timings[timings.len() - 1].kind == .StreamFinalize
+}
+
+test "worker: inactive stream feed drop, errors, and geometry fallback" {
+    let st = std.sync.Shared.new_mutex(new_fake_state())
+    let gates = std.sync.Shared.new(new_fake_gates())
+    defer release_fake_state(move st)
+    defer release_fake_gates(move gates)
+
+    provide { std.sys.Host, std.sys.Threads.Live, FakeEngine(st.share(), gates.share()) } {
+        let .Ok(w) = open_fake_worker(st, gates, ModelConfig { path: "pk.gguf" }, false) else {
+            assert false
+            return
+        }
+        // Feed while inactive is dropped silently; finalize emits "stream inactive".
+        assert w.submit_stream_feed(1, [1.0f32])
+        assert w.submit_stream_finalize(1)
+        let .Some(r1) = wait_poll(w, gates) else {
+            AsrWorker.close(move w)
+            assert false
+            return
+        }
+        assert r1.kind == .StreamError && r1.text == "stream inactive"
+        assert w.poll() is .None
+
+        // Buffered geometry (1600/80/80) rejected -> resets and falls back to .Default.
+        std.sync.Shared.with_mutex(st) { mut f =>
+            f.reject_buffered = true
+            f.feed_error = .Some("boom")
+        }
+        assert w.submit_stream_begin(2)
+        assert w.submit_stream_feed(2, [1.0f32])
+        let .Some(r2) = wait_poll(w, gates) else {
+            AsrWorker.close(move w)
+            assert false
+            return
+        }
+        assert r2.kind == .StreamError && r2.text == "boom"
+        // Feed error reset the stream to idle.
+        assert !(std.sync.Shared.with_mutex(st) { mut f => f.stream_active })
+
+        // Finalize error also resets stream to idle.
+        std.sync.Shared.with_mutex(st) { mut f =>
+            f.reject_buffered = false
+            f.feed_error = .None
+            f.finish_error = .Some("")
+        }
+        assert w.submit_stream_begin(3)
+        assert w.submit_stream_finalize(3)
+        let .Some(r3) = wait_poll(w, gates) else {
+            AsrWorker.close(move w)
+            assert false
+            return
+        }
+        assert r3.kind == .StreamError && r3.text == "stream finalize failed"
+        AsrWorker.close(move w)
+
+        // Explicit cache_right_frames never falls back to .Default.
+        std.sync.Shared.with_mutex(st) { mut f =>
+            f.seen_policies.clear()
+            f.reject_cache = true
+        }
+        let cfg = ModelConfig {
+            path: "cache.gguf",
+            stream_geometry: StreamGeometry { cache_right_frames: 2 },
+        }
+        let .Ok(wc) = open_fake_worker(st, gates, move cfg, false) else {
+            assert false
+            return
+        }
+        assert wc.submit_stream_begin(4)
+        let .Some(r4) = wait_poll(wc, gates) else {
+            AsrWorker.close(move wc)
+            assert false
+            return
+        }
+        assert r4.kind == .StreamError && r4.text == "cache rejected"
+        AsrWorker.close(move wc)
+    }
+    let policies = std.sync.Shared.with_mutex(st) { mut f => f.seen_policies.clone() }
+    assert policies == [StreamPolicy.ParakeetCache { right_frames: 2 }]
+}
+
+priv linear struct SyncHandleArg {
+    sync: AsrSyncHandle
+    st: std.sync.Shared<std.sync.Mutex<FakeState>>
+    gates: std.sync.Shared<FakeGates>
+}
+
+priv fn run_sync_handle_thread(move a: SyncHandleArg) -> Result<str, str> {
+    let SyncHandleArg { sync: sh, st: sst, gates: sg } = move a
+    let res = provide { FakeEngine(move sst, move sg) } {
+        sh.run_offline([0.25f32, 0.5])
+    }
+    AsrSyncHandle.release(move sh)
+    res
+}
+
+test "worker: AsrSyncHandle allows concurrent poll/cancel(u64.MAX) and fails closed after close" {
+    let st = std.sync.Shared.new_mutex(new_fake_state())
+    let gates = std.sync.Shared.new(new_fake_gates())
+    defer release_fake_state(move st)
+    defer release_fake_gates(move gates)
+
+    provide { std.sys.Host, std.sys.Threads.Live, FakeEngine(st.share(), gates.share()) } {
+        let .Ok(w) = open_fake_worker(st, gates, ModelConfig { path: "pk.gguf" }, false) else {
+            assert false
+            return
+        }
+        let sync = w.sync_handle()
+        let late = w.sync_handle()
+        gates.with { g => g.wait_abort_in_transcribe.store(true, .Release) }
+        let arg = SyncHandleArg { sync: move sync, st: st.share(), gates: gates.share() }
+        let opts = std.sys.Thread.Options { name: .Some("sync-handle-test") }
+        let th = match std.sys.Thread.spawn(move arg, opts, { move a => run_sync_handle_thread(move a) }) {
+            .Ok(t) => move t
+            .Err(err) => {
+                let std.sys.Thread.SpawnError { arg: lost, error: _e } = move err
+                let SyncHandleArg { sync: sh, st: sst, gates: sg } = move lost
+                AsrSyncHandle.release(move sh)
+                release_fake_state(move sst)
+                release_fake_gates(move sg)
+                AsrSyncHandle.release(move late)
+                AsrWorker.close(move w)
+                assert false
+                return
+            }
+        }
+        assert gates.with { g => g.transcribe_entered.acquire_timeout(1, std.time.seconds(5)) }
+        assert w.active_job() == .Some((std.u64.MAX, false))
+        assert w.poll() is .None
+        w.cancel(std.u64.MAX)
+        let out = std.sys.Thread.join(move th)
+        assert out == .Err("transcribe_run: aborted")
+
+        // A handle acquired before close sees slot.handle == 0 after close.
+        AsrWorker.close(move w)
+        assert late.run_offline([0.1f32]) == .Err("model not ready")
+        assert late.stream_begin() == .Err("model not ready")
+        assert late.stream_feed([0.1f32]) == .Err("model not ready")
+        assert late.stream_finalize() == .Err("model not ready")
+        late.stream_reset()
+        AsrSyncHandle.release(move late)
+    }
+}
+
+test "worker: async Vulkan prewarm runs empty-vocab silence and skips CPU, Metal, and disabled" {
+    let st = std.sync.Shared.new_mutex(new_fake_state())
+    let gates = std.sync.Shared.new(new_fake_gates())
+    defer release_fake_state(move st)
+    defer release_fake_gates(move gates)
+
+    provide { std.sys.Host, std.sys.Threads.Live, FakeEngine(st.share(), gates.share()) } {
+        // CPU, Metal, and prewarm=false must never invoke transcribe during load.
+        let skip_cases: [(AsrBackend, bool); 3] = [(.Cpu, true), (.Metal, true), (.Vulkan, false)]
+        for (be, pw) in skip_cases {
+            std.sync.Shared.with_mutex(st) { mut f => f.caps.backend = be }
+            let .Ok(w) = open_fake_worker(st, gates, ModelConfig { path: "m.gguf", prewarm: pw }, true) else {
+                assert false
+                return
+            }
+            let .Some(r) = wait_poll(w, gates) else {
+                AsrWorker.close(move w)
+                assert false
+                return
+            }
+            assert r.kind == .ModelReady && w.poll() is .None
+            AsrWorker.close(move w)
+        }
+        assert (std.sync.Shared.with_mutex(st) { mut f => f.seen_offline_pcm.len() }) == 0
+
+        // Vulkan + prewarm=true runs 1.9 s then 8.0 s silence with vocab_mode=.Skip
+        // even when a custom vocabulary and language are installed while loading.
+        std.sync.Shared.with_mutex(st) { mut f => f.caps.backend = .Vulkan }
+        gates.with { g => g.block_load.store(true, .Release) }
+        let .Ok(wv) = open_fake_worker(st, gates, ModelConfig { path: "vk.gguf", prewarm: true }, true) else {
+            assert false
+            return
+        }
+        assert gates.with { g => g.load_entered.acquire_timeout(1, std.time.seconds(5)) }
+        wv.set_language("en")
+        let _ = wv.set_vocabulary_tsv("OpenCode\nBloodHex\n")
+        gates.with { g =>
+            g.block_load.store(false, .Release)
+            g.load_release.release(1)
+        }
+        let .Some(rv) = wait_poll(wv, gates) else {
+            AsrWorker.close(move wv)
+            assert false
+            return
+        }
+        assert rv.kind == .ModelReady && wv.ready_state() == .Ready
+        assert wv.last_error() == "" && wv.poll() is .None
+        AsrWorker.close(move wv)
+
+        std.sync.Shared.with_mutex(st) { mut f =>
+            assert f.seen_offline_pcm.len() == 2
+            assert f.seen_offline_pcm[0].len() == VULKAN_PREWARM_SHORT_SAMPLES
+            assert f.seen_offline_pcm[1].len() == VULKAN_PREWARM_LONG_SAMPLES
+            assert f.seen_offline_pcm[0][0] == 0.0f32 && f.seen_offline_pcm[1][0] == 0.0f32
+            for p in f.seen_params {
+                assert p.language == "" && !p.timed
+                assert p.vocab_mode is .Skip && p.vocab.term_count() == 0
+            }
+            assert f.reset_count == 4
+            f.seen_offline_pcm.clear()
+            f.seen_params.clear()
+            f.offline_error = .Some("shader warning")
+        }
+
+        // A failing prewarm stops after pass 1, never sets last_error, and still marks Ready.
+        let .Ok(we) = open_fake_worker(st, gates, ModelConfig { path: "vke.gguf", prewarm: true }, true) else {
+            assert false
+            return
+        }
+        let .Some(re) = wait_poll(we, gates) else {
+            AsrWorker.close(move we)
+            assert false
+            return
+        }
+        assert re.kind == .ModelReady && we.ready_state() == .Ready
+        assert we.last_error() == "" && we.poll() is .None
+        AsrWorker.close(move we)
+        assert (std.sync.Shared.with_mutex(st) { mut f => f.seen_offline_pcm.len() }) == 1
+    }
+}
+
+test "worker: Vulkan prewarm aborts cleanly on close, abort_prewarm, and queued job" {
+    let st = std.sync.Shared.new_mutex(new_fake_state())
+    let gates = std.sync.Shared.new(new_fake_gates())
+    defer release_fake_state(move st)
+    defer release_fake_gates(move gates)
+
+    provide { std.sys.Host, std.sys.Threads.Live, FakeEngine(st.share(), gates.share()) } {
+        std.sync.Shared.with_mutex(st) { mut f => f.caps.backend = .Vulkan }
+
+        // 1. Closing while prewarming signals set_abort(true), skips pass 2, and frees the model.
+        gates.with { g => g.wait_abort_in_transcribe.store(true, .Release) }
+        let .Ok(wc) = open_fake_worker(st, gates, ModelConfig { path: "vk1.gguf", prewarm: true }, true) else {
+            assert false
+            return
+        }
+        assert gates.with { g => g.transcribe_entered.acquire_timeout(1, std.time.seconds(5)) }
+        assert wc.active_job() is .None
+        AsrWorker.close(move wc)
+        assert gates.with { g => g.abort_true_count.load(.Acquire) >= 1 }
+        std.sync.Shared.with_mutex(st) { mut f =>
+            assert f.seen_offline_pcm.len() == 1
+            assert f.freed.len() == 1
+            f.seen_offline_pcm.clear()
+        }
+
+        // 2. Submitting a real job + abort_prewarm cancels pass 1, skips pass 2,
+        //    clears abort_flag, marks Ready, and runs the real job.
+        gates.with { g => g.wait_abort_in_transcribe.store(true, .Release) }
+        let .Ok(wa) = open_fake_worker(st, gates, ModelConfig { path: "vk2.gguf", prewarm: true }, true) else {
+            assert false
+            return
+        }
+        assert gates.with { g => g.transcribe_entered.acquire_timeout(1, std.time.seconds(5)) }
+        assert wa.submit_offline(7, [0.25f32, 0.5])
+        wa.abort_prewarm()
+        let .Some(r0) = wait_poll(wa, gates) else {
+            AsrWorker.close(move wa)
+            assert false
+            return
+        }
+        let .Some(r1) = wait_poll(wa, gates) else {
+            AsrWorker.close(move wa)
+            assert false
+            return
+        }
+        assert r0.kind == .ModelReady && wa.last_error() == ""
+        assert r1.kind == .OfflineFinal && r1.job_id == 7 && r1.text == "off:2"
+        assert gates.with { g => !g.abort_flag.load(.Acquire) }
+        AsrWorker.close(move wa)
+        std.sync.Shared.with_mutex(st) { mut f =>
+            assert f.seen_offline_pcm.len() == 2
+            assert f.seen_offline_pcm[0].len() == VULKAN_PREWARM_SHORT_SAMPLES
+            assert f.seen_offline_pcm[1].len() == 2
+            f.seen_offline_pcm.clear()
+        }
+
+        // 3. A job queued before load finishes skips prewarm altogether.
+        gates.with { g => g.block_load.store(true, .Release) }
+        let .Ok(wq) = open_fake_worker(st, gates, ModelConfig { path: "vk3.gguf", prewarm: true }, true) else {
+            assert false
+            return
+        }
+        assert gates.with { g => g.load_entered.acquire_timeout(1, std.time.seconds(5)) }
+        assert wq.submit_offline(9, [0.1f32, 0.2, 0.3])
+        gates.with { g =>
+            g.block_load.store(false, .Release)
+            g.load_release.release(1)
+        }
+        let .Some(q0) = wait_poll(wq, gates) else {
+            AsrWorker.close(move wq)
+            assert false
+            return
+        }
+        let .Some(q1) = wait_poll(wq, gates) else {
+            AsrWorker.close(move wq)
+            assert false
+            return
+        }
+        assert q0.kind == .ModelReady && q1.kind == .OfflineFinal && q1.job_id == 9
+        AsrWorker.close(move wq)
+        std.sync.Shared.with_mutex(st) { mut f =>
+            assert f.seen_offline_pcm.len() == 1 && f.seen_offline_pcm[0].len() == 3
+        }
+    }
+}

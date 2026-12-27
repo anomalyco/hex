@@ -1,0 +1,324 @@
+/// Cross-OS pure unit tests for the Windows WinHTTP model downloader (`win_net.blood`).
+///
+/// Exercises URL parsing, Windows safe-leaf validation, SHA-256 hex/digest checks, `GGUF` magic,
+/// `Content-Range` and HTTP status classification, path/UTF-16/UTF-8 helpers, and single-handle
+/// `.partial` file I/O. Never calls `WinHttpApi`, `WinDlShim`, or the network.
+namespace hex_host
+
+test "win_net: HTTPS URL parser accepts valid hosts, ports, queries, and IPv6" {
+    let .Some(u1) = win_dl_parse_https_url("https://huggingface.co/org/repo/resolve/main/m.gguf") else {
+        assert false
+        return
+    }
+    assert u1.host == "huggingface.co"
+    assert u1.port == 443u16
+    assert u1.path_and_query == "/org/repo/resolve/main/m.gguf"
+
+    let .Some(u2) = win_dl_parse_https_url("https://example.com") else {
+        assert false
+        return
+    }
+    assert u2.host == "example.com"
+    assert u2.port == 443u16
+    assert u2.path_and_query == "/"
+
+    let .Some(u3) = win_dl_parse_https_url("HTTPS://cdn.example.com:8443/a/b.gguf?sig=abc&exp=1") else {
+        assert false
+        return
+    }
+    assert u3.host == "cdn.example.com"
+    assert u3.port == 8443u16
+    assert u3.path_and_query == "/a/b.gguf?sig=abc&exp=1"
+
+    let .Some(u4) = win_dl_parse_https_url("https://example.com?dl=1") else {
+        assert false
+        return
+    }
+    assert u4.host == "example.com"
+    assert u4.port == 443u16
+    assert u4.path_and_query == "/?dl=1"
+
+    let .Some(u5) = win_dl_parse_https_url("https://127.0.0.1:1/x") else {
+        assert false
+        return
+    }
+    assert u5.host == "127.0.0.1"
+    assert u5.port == 1u16
+
+    let .Some(u6) = win_dl_parse_https_url("https://example.com:65535/") else {
+        assert false
+        return
+    }
+    assert u6.port == 65_535u16
+
+    // WinHttpConnect requires brackets on IPv6 literals.
+    let .Some(v6a) = win_dl_parse_https_url("https://[::1]/m.gguf") else {
+        assert false
+        return
+    }
+    assert v6a.host == "[::1]"
+    assert v6a.port == 443u16
+    assert v6a.path_and_query == "/m.gguf"
+
+    let .Some(v6b) = win_dl_parse_https_url("https://[2001:db8::1]:9443/m.gguf?v=2") else {
+        assert false
+        return
+    }
+    assert v6b.host == "[2001:db8::1]"
+    assert v6b.port == 9443u16
+    assert v6b.path_and_query == "/m.gguf?v=2"
+
+    let .Some(v6c) = win_dl_parse_https_url("https://[::ffff:127.0.0.1]:443") else {
+        assert false
+        return
+    }
+    assert v6c.host == "[::ffff:127.0.0.1]"
+    assert v6c.path_and_query == "/"
+}
+
+test "win_net: HTTPS URL parser rejects unsafe schemes, userinfo, control chars, and bad ports" {
+    assert win_dl_parse_https_url("") is .None
+    assert win_dl_parse_https_url("https://") is .None
+    assert win_dl_parse_https_url("https:///path") is .None
+    assert win_dl_parse_https_url("https://?q=1") is .None
+    assert win_dl_parse_https_url("http://example.com/m.gguf") is .None
+    assert win_dl_parse_https_url("http://127.0.0.1/m.gguf") is .None
+    assert win_dl_parse_https_url("ftp://example.com/m.gguf") is .None
+    assert win_dl_parse_https_url("file:///C:/m.gguf") is .None
+    assert win_dl_parse_https_url("https:/example.com/m.gguf") is .None
+
+    // Userinfo and authority confusion.
+    assert win_dl_parse_https_url("https://user@example.com/m.gguf") is .None
+    assert win_dl_parse_https_url("https://user:pass@example.com/m.gguf") is .None
+    assert win_dl_parse_https_url("https://@example.com/m.gguf") is .None
+    assert win_dl_parse_https_url("https://example.com\\@evil.com/m.gguf") is .None
+    assert win_dl_parse_https_url("https://example.com/a\\b") is .None
+    // '@' inside path or query is valid (not in authority).
+    assert win_dl_parse_https_url("https://example.com/a@b?u=x@y") is .Some
+
+    // Whitespace, control chars, NUL, DEL, fragments, non-ASCII.
+    assert win_dl_parse_https_url("https://example.com/a b") is .None
+    assert win_dl_parse_https_url(" https://example.com/a") is .None
+    assert win_dl_parse_https_url("https://example.com/a\r\nX-Inject: 1") is .None
+    assert win_dl_parse_https_url("https://example.com/a\tb") is .None
+    assert win_dl_parse_https_url("https://example.com/a\x00b") is .None
+    assert win_dl_parse_https_url("https://example.com/a\x7fb") is .None
+    assert win_dl_parse_https_url("https://example.com/a#frag") is .None
+    assert win_dl_parse_https_url("https://example.com/caf\u{00e9}") is .None
+
+    // Bad ports and malformed hosts / IPv6.
+    assert win_dl_parse_https_url("https://example.com:/a") is .None
+    assert win_dl_parse_https_url("https://example.com:0/a") is .None
+    assert win_dl_parse_https_url("https://example.com:65536/a") is .None
+    assert win_dl_parse_https_url("https://example.com:99999/a") is .None
+    assert win_dl_parse_https_url("https://example.com:000443/a") is .None
+    assert win_dl_parse_https_url("https://example.com:abc/a") is .None
+    assert win_dl_parse_https_url("https://example.com:443:80/a") is .None
+    assert win_dl_parse_https_url("https://:443/a") is .None
+    assert win_dl_parse_https_url("https://.example.com/a") is .None
+    assert win_dl_parse_https_url("https://a..b.com/a") is .None
+    assert win_dl_parse_https_url("https://-bad.com/a") is .None
+    assert win_dl_parse_https_url("https://bad-.com/a") is .None
+    assert win_dl_parse_https_url("https://a.-b.com/a") is .None
+    assert win_dl_parse_https_url("https://example.com:+443/a") is .None
+    assert win_dl_parse_https_url("https://::1/a") is .None
+    assert win_dl_parse_https_url("https://[]/a") is .None
+    assert win_dl_parse_https_url("https://[::1/a") is .None
+    assert win_dl_parse_https_url("https://[::1]junk/a") is .None
+    assert win_dl_parse_https_url("https://[::1]:0/a") is .None
+    assert win_dl_parse_https_url("https://[::1]:65536/a") is .None
+    assert win_dl_parse_https_url("https://[:::1]/a") is .None
+    assert win_dl_parse_https_url("https://[fe80::1%25eth0]/a") is .None
+    assert win_dl_parse_https_url("https://[not-ipv6]/a") is .None
+    assert win_dl_parse_https_url("https://exa]mple.com/a") is .None
+}
+
+test "win_net: Windows safe-leaf validator rejects traversal, bad chars, and reserved devices" {
+    assert win_dl_is_safe_leaf("parakeet-unified-en-0.6b-Q8_0.gguf")
+    assert win_dl_is_safe_leaf("cohere-transcribe-2.0-Q8_0.gguf")
+    assert win_dl_is_safe_leaf("console.gguf")
+    assert win_dl_is_safe_leaf("com0.gguf")
+    assert win_dl_is_safe_leaf("com10.gguf")
+    assert win_dl_is_safe_leaf("lpt0")
+    assert win_dl_is_safe_leaf("null.gguf")
+    assert win_dl_is_safe_leaf("my model (v2).gguf")
+
+    assert !win_dl_is_safe_leaf("")
+    assert !win_dl_is_safe_leaf(".")
+    assert !win_dl_is_safe_leaf("..")
+    assert !win_dl_is_safe_leaf("...")
+    assert !win_dl_is_safe_leaf("../m.gguf")
+    assert !win_dl_is_safe_leaf("..\\m.gguf")
+    assert !win_dl_is_safe_leaf("a/b.gguf")
+    assert !win_dl_is_safe_leaf("a\\b.gguf")
+    assert !win_dl_is_safe_leaf("m.gguf:stream")
+    assert !win_dl_is_safe_leaf("m*.gguf")
+    assert !win_dl_is_safe_leaf("m?.gguf")
+    assert !win_dl_is_safe_leaf("m\"a.gguf")
+    assert !win_dl_is_safe_leaf("m<a.gguf")
+    assert !win_dl_is_safe_leaf("m>a.gguf")
+    assert !win_dl_is_safe_leaf("m|a.gguf")
+    assert !win_dl_is_safe_leaf("m\x00.gguf")
+    assert !win_dl_is_safe_leaf("m\x1f.gguf")
+    assert !win_dl_is_safe_leaf("m\x7f.gguf")
+    assert !win_dl_is_safe_leaf("m.gguf.")
+    assert !win_dl_is_safe_leaf("m.gguf ")
+
+    // Reserved DOS device names (case-insensitive, with/without extension, trailing space before dot).
+    assert !win_dl_is_safe_leaf("CON")
+    assert !win_dl_is_safe_leaf("con")
+    assert !win_dl_is_safe_leaf("PrN")
+    assert !win_dl_is_safe_leaf("AUX")
+    assert !win_dl_is_safe_leaf("NUL")
+    assert !win_dl_is_safe_leaf("nul.gguf")
+    assert !win_dl_is_safe_leaf("CON.tar.gz")
+    assert !win_dl_is_safe_leaf("aux .gguf")
+    assert !win_dl_is_safe_leaf("COM1")
+    assert !win_dl_is_safe_leaf("com9.gguf")
+    assert !win_dl_is_safe_leaf("LPT1")
+    assert !win_dl_is_safe_leaf("lpt9.bin")
+
+    let too_long = std.text.from_utf8(Vec.filled<u8>(201, 'a'))?
+    assert !win_dl_is_safe_leaf(too_long)
+    let max_ok = std.text.from_utf8(Vec.filled<u8>(200, 'a'))?
+    assert win_dl_is_safe_leaf(max_ok)
+}
+
+test "win_net: 64-lowercase-hex, GGUF magic, and constant-time SHA-256 digest checks" {
+    let abc_hex = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    let abc_upper = "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD"
+    assert win_dl_is_hex64(abc_hex)
+    assert !win_dl_is_hex64(abc_upper)
+    assert !win_dl_is_hex64("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015aD")
+    assert !win_dl_is_hex64("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015a")
+    assert !win_dl_is_hex64("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad0")
+    assert !win_dl_is_hex64("ga7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+    assert !win_dl_is_hex64("")
+
+    let digest = std.crypto.sha256("abc")
+    assert std.enc.hex_str(digest) == abc_hex
+    assert win_dl_digest_matches(digest, abc_hex)
+    assert !win_dl_digest_matches(digest, abc_upper)
+    assert !win_dl_digest_matches(digest, "0000000000000000000000000000000000000000000000000000000000000000")
+    let short_d: [u8; 4] = [0u8, 1u8, 2u8, 3u8]
+    assert !win_dl_digest_matches(short_d, abc_hex)
+
+    assert win_dl_has_gguf_magic("GGUF")
+    assert win_dl_has_gguf_magic("GGUF\x03\x00\x00\x00")
+    assert !win_dl_has_gguf_magic("GGU")
+    assert !win_dl_has_gguf_magic("")
+    assert !win_dl_has_gguf_magic("gguf\x03\x00\x00\x00")
+    assert !win_dl_has_gguf_magic("GGML\x00\x00\x00\x00")
+}
+
+test "win_net: Content-Range, Range header, status parsing, and response classification" {
+    assert (win_dl_parse_status_code("200") ?? 0u32) == 200u32
+    assert (win_dl_parse_status_code(" 206\t") ?? 0u32) == 206u32
+    assert win_dl_parse_status_code("099") is .None
+    assert win_dl_parse_status_code("600") is .None
+    assert win_dl_parse_status_code("20") is .None
+    assert win_dl_parse_status_code("2000") is .None
+    assert win_dl_parse_status_code("20a") is .None
+
+    assert win_dl_is_retryable_status(408u32)
+    assert win_dl_is_retryable_status(429u32)
+    assert win_dl_is_retryable_status(500u32)
+    assert win_dl_is_retryable_status(503u32)
+    assert !win_dl_is_retryable_status(404u32)
+    assert !win_dl_is_retryable_status(302u32)
+
+    assert win_dl_range_header(0, 100) == "Range: bytes=0-99"
+    assert win_dl_range_header(0, 20_000_000) == "Range: bytes=0-8388607"
+    assert win_dl_range_header(8_388_608, 10_000_000) == "Range: bytes=8388608-9999999"
+    assert win_dl_range_header(0, 0) == "Range: bytes=0-8388607"
+
+    let cr1 = win_dl_parse_content_range("bytes 0-8388607/10000000")
+    assert cr1 == .Some(WinDlContentRange.Span { start: 0, end: 8_388_607, total: .Some(10_000_000) })
+    let cr2 = win_dl_parse_content_range("  BYTES\t100-199/* ")
+    assert cr2 == .Some(WinDlContentRange.Span { start: 100, end: 199, total: .None })
+    let cr3 = win_dl_parse_content_range("bytes */1024")
+    assert cr3 == .Some(WinDlContentRange.Unsatisfied { total: 1024 })
+    assert win_dl_parse_content_range("bytes 10-5/100") is .None
+    assert win_dl_parse_content_range("bytes 0-100/100") is .None
+    assert win_dl_parse_content_range("bytes */*") is .None
+    assert win_dl_parse_content_range("items 0-1/2") is .None
+    assert win_dl_parse_content_range("bytes0-1/2") is .None
+    assert win_dl_parse_content_range("bytes 0-99999999999999999999999/*") is .None
+    assert win_dl_parse_content_range("bytes +0-1/2") is .None
+    assert win_dl_parse_content_range("bytes 0-+1/2") is .None
+
+    assert win_dl_classify_response(200u32, 500, 1000, .None) is .FullBody
+    assert win_dl_classify_response(206u32, 0, 10_000_000, cr1)
+        == WinDlRespAction.RangeBody { end: 8_388_607, total: .Some(10_000_000) }
+    assert win_dl_classify_response(206u32, 0, 9_999_999, cr1) is .Fail
+    assert win_dl_classify_response(206u32, 100, 10_000_000, cr1) is .RestartFromZero
+    assert win_dl_classify_response(206u32, 100, 1000, .None) is .RestartFromZero
+    assert win_dl_classify_response(206u32, 0, 1000, .None) is .Fail
+    assert win_dl_classify_response(206u32, 100, 150, cr2) is .Fail
+    let cr_max: Option<WinDlContentRange> = .Some(WinDlContentRange.Span { start: 0, end: std.u64.MAX, total: .None })
+    assert win_dl_classify_response(206u32, 0, 0, cr_max) is .Fail
+    assert win_dl_classify_response(416u32, 1024, 1024, .None) is .AlreadyComplete
+    assert win_dl_classify_response(416u32, 1024, 0, cr3) is .AlreadyComplete
+    assert win_dl_classify_response(416u32, 500, 1024, cr3) is .RestartFromZero
+    assert win_dl_classify_response(416u32, 0, 1024, .None) is .Fail
+    assert win_dl_classify_response(302u32, 0, 1024, .None) is .Fail
+    assert win_dl_classify_response(502u32, 0, 1024, .None) is .Retry
+    assert win_dl_classify_response(404u32, 0, 1024, .None) is .Fail
+}
+
+test "win_net: path joining, UTF-16 round-trip, UA sanitization, and UTF-8 safe truncation" {
+    assert win_dl_join_path("C:\\hex\\models", "m.gguf") == "C:\\hex\\models\\m.gguf"
+    assert win_dl_join_path("C:\\hex\\models\\\\", "m.gguf") == "C:\\hex\\models\\m.gguf"
+    assert win_dl_join_path("C:\\", "m.gguf") == "C:\\m.gguf"
+    assert win_dl_join_path("C:/hex/models/", ".download.lock") == "C:/hex/models\\.download.lock"
+
+    let w = win_dl_to_wide_nul("bytes 0-3/4")
+    assert w.len() == 12
+    assert w[11] == 0u16
+    assert (win_dl_wide_buf_to_str(w.view_of(), 22u32) ?? "") == "bytes 0-3/4"
+    assert (win_dl_wide_buf_to_str(w.view_of(), 24u32) ?? "") == "bytes 0-3/4"
+    let bad_surrogate: [u16; 1] = [0xD800u16]
+    assert win_dl_wide_buf_to_str(bad_surrogate, 2u32) is .None
+
+    assert win_dl_sanitize_ua("hex/0.1.0") == "hex/0.1.0"
+    assert win_dl_sanitize_ua("") == "hex/beta"
+    assert win_dl_sanitize_ua("hex/1\r\nX-Bad: 1") == "hex/beta"
+    assert win_dl_sanitize_ua("hex\x001") == "hex/beta"
+
+    let out: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+    // "ab" (2 bytes) + U+00E9 (2 bytes) fits in 4; with cap 3 it truncates cleanly to "ab".
+    let n4 = win_dl_write_utf8("ab\u{00e9}", mut out)
+    assert n4 == 4
+    let out3: [u8; 3] = [0u8, 0u8, 0u8]
+    let n3 = win_dl_write_utf8("ab\u{00e9}", mut out3)
+    assert n3 == 2
+    assert (slice_to_str_exact(out3, n3) ?? "") == "ab"
+}
+
+test "win_net: single-handle partial write_at, truncate, sync, and read_at hash" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let td = std.r#test.TempDir.with_prefix("bh-win-dl")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let part = "${td.path()}/tiny.gguf.partial"
+        let fd = std.sys.Fs.open(part, .ReadWriteCreateNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+
+        assert std.sys.Fs.write_at(fd, 0, "stale-prefix-data")? == 17
+        std.sys.Fs.truncate(fd, 0)?
+        assert std.sys.Fs.write_at(fd, 0, "GGUF")? == 4
+        assert std.sys.Fs.write_at(fd, 4, "\x03\x00\x00\x00")? == 4
+        std.sys.Fs.sync(fd, .Stable)?
+
+        let st = std.sys.Fs.stat_fd(fd)?
+        assert st.kind is .File
+        assert st.len == 8
+        let buf = std.bytes.Bytes.with_capacity(16)
+        let n = std.sys.Fs.read_at(fd, 0, 16, mut buf)?
+        assert n == 8
+        assert win_dl_has_gguf_magic(buf.view_of())
+        let hasher = std.crypto.Sha256.new()
+        hasher.update(buf.view_of())
+        let want = std.enc.hex_str(std.crypto.sha256("GGUF\x03\x00\x00\x00"))
+        assert win_dl_digest_matches(hasher.finish(), want)
+    }
+}

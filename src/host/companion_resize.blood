@@ -1,0 +1,97 @@
+/// Synchronous live-resize callback and paired poll helper for the companion window.
+/// Runs inside AppKit's modal `inLiveResize` tracking loop during both HUD and companion
+/// `ui.poll_live` calls so every drag step redraws and flushes in the same CATransaction
+/// (`presentsWithTransaction = YES`) without waiting for mouse-up. Zero hex_host imports.
+namespace hex
+
+pub extern service CompanionResizeSym {
+    @c_symbol("hex_companion_live_resize")
+    fn cb() -> std.ffi.CFn<ui.LiveEventCAbi>
+}
+
+priv struct CompanionResizeState {
+    sh: ui.Window
+    st: HistoryUiState
+    tb: Vec<u8>
+    preview_scope: DotScope
+    snap: SettingsSnap
+    model_label: str
+    now_ms: i64
+    live_anim: bool
+    resized: bool
+}
+
+@c_fn("hex_companion_live_resize")
+priv fn companion_live_resize(target_host: u64, ev: ui.engine.HostEvent, raw: u64) -> u64 needs { ui.WindowHost } {
+    if raw == 0u64 || ev.kind != ui.engine.EV_RESIZE { return 0u64 }
+    let ctx: CompanionResizeState = std.hot.box_take<CompanionResizeState>(raw)
+    defer std.hot.box_put<CompanionResizeState>(raw, move ctx)
+    let handle = ctx.sh.host_handle()
+    if handle == 0u64 || target_host != handle { return 0u64 }
+    companion_apply_resize(mut ctx.st, ctx.snap, ev.a, ev.b)
+    if ctx.st.tab is .Meetings { sync_meeting_detail_turns_for(mut ctx.st.meetings, meeting_detail_visible(ctx.st)) }
+    ctx.st.layout_fields(handle)
+    // Skip CoreText binary search across 64 History rows during live drag; build_companion_frame
+    // renders clipped approximate titles immediately and the next outer tick fits visible rows.
+    build_companion_frame(mut ctx.sh.core.fb, mut ctx.tb, ctx.st, ctx.snap, ctx.preview_scope, ctx.model_label, ctx.now_ms)
+    { let _ = ctx.sh.flush(ctx.tb.view_of(), ui.engine.FrameKind.Relayout, ctx.live_anim) }
+    ctx.resized = true
+    1u64
+}
+
+/// Polls the HUD shell (blocking up to `wait_ms`) and companion shell (non-blocking) with the
+/// live-resize callback active across both AppKit pumps, using distinct event buffers.
+priv fn poll_hud_and_companion_live(
+    hud_handle: u64,
+    wait_ms: u64,
+    mut hud_evs: [ui.engine.HostEvent],
+    mut comp_evs: [ui.engine.HostEvent],
+    mut sh: ui.Window,
+    mut st: HistoryUiState,
+    mut tb: Vec<u8>,
+    mut preview_scope: DotScope,
+    snap: SettingsSnap,
+    model_label: str,
+    now_ms: i64,
+    live_anim: bool,
+) -> (u64, u64) needs { ui.WindowHost, CompanionResizeSym } {
+    if false { let _ = companion_live_resize(0u64, zero_host_event(), 0u64) }
+    let comp_handle = sh.host_handle()
+    if comp_handle == 0u64 {
+        return (ui.WindowHost.poll(hud_handle, wait_ms, mut hud_evs), 0u64)
+    }
+    let box_id = std.hot.box_new<CompanionResizeState>(move CompanionResizeState {
+        sh: move sh,
+        st: move st,
+        tb: move tb,
+        preview_scope: move preview_scope,
+        snap: snap.clone(),
+        model_label: model_label.clone(),
+        now_ms,
+        live_anim,
+        resized: false,
+    })
+    let cb = CompanionResizeSym.cb()
+    let n_hud = ui.poll_live(hud_handle, wait_ms, mut hud_evs, cb, box_id)
+    let n_comp = ui.poll_live(comp_handle, 0u64, mut comp_evs, cb, box_id)
+    let CompanionResizeState {
+        sh: out_sh,
+        st: out_st,
+        tb: out_tb,
+        preview_scope: out_ps,
+        snap: _,
+        model_label: _,
+        now_ms: _,
+        live_anim: _,
+        resized,
+    } = std.hot.box_into_inner<CompanionResizeState>(box_id)
+    sh = move out_sh
+    st = move out_st
+    tb = move out_tb
+    preview_scope = move out_ps
+    if resized {
+        st.dirty = true
+        st.fields_dirty = true
+    }
+    (n_hud, n_comp)
+}

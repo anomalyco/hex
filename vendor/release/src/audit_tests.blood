@@ -1,0 +1,249 @@
+namespace release
+
+test "manifest identity, digest path, number, rollout, and custom base_path checks" {
+    let doc = fixture_document(3, DIGEST_ABC)
+    assert accepts_manifest(doc)
+    for bad in ["25.5", "true", "false", "-1", "101"] {
+        assert !accepts_manifest(doc.replace("percent\":100", "percent\":$bad"))
+    }
+    assert accepts_manifest(doc.replace("size\":3", "size\":8589934592"))
+    assert !accepts_manifest(doc.replace("size\":3", "size\":8589934593"))
+    assert !accepts_manifest(doc.replace("sequence\":4", "sequence\":9007199254740992"))
+    assert !accepts_manifest(doc.replace("sequence\":4", "sequence\":0"))
+    assert !accepts_manifest(doc.replace("schema\":1", "schema\":1,\"schema\":1"))
+    assert !accepts_manifest(doc.replace("/files/ba78", "/files/da78"))
+    assert !accepts_manifest(doc.replace("/release/acme/", "/release/other/"))
+    assert !accepts_manifest(doc.replace("Acme.zip", "../Acme.zip"))
+    assert !accepts_manifest(doc.replace("Acme.zip", "Acme.zip?redirect"))
+    assert !accepts_manifest(doc.replace("sha256\":\"ba78", "sha256\":\"Ba78"))
+
+    assert decide("other", "cli", "stable", doc, running()) is .Reject { reason: "wrong_app" }
+    assert decide("acme", "cli", "stable", doc, running()) is .Reject { reason: "wrong_artifact" }
+    assert decide("acme", "desktop", "stable", doc, running()) is .Reject { reason: "wrong_channel" }
+
+    // Custom mount path (root-mounted and nested prefix).
+    let root_doc = fixture_document_at("", "widget", 3, DIGEST_ABC)
+    assert (try parse_manifest(root_doc)) is .Err(.Malformed)
+    assert (try parse_manifest_at(root_doc, "")) is .Ok(_)
+    let nested_doc = fixture_document_at("/v2/updates", "widget", 3, DIGEST_ABC)
+    assert (try parse_manifest_at(nested_doc, "/v2/updates/")) is .Ok(_)
+    assert (try parse_manifest_at(nested_doc, "/v2/other")) is .Err(.Malformed)
+}
+
+test "SHA-256 and exact size apply to the same bounded regular file" {
+    provide { std.sys.SystemEnv, std.sys.FsSys, std.os.Libc, std.sys.Random.Live, std.sys.SystemFs } {
+        let dir = scratch() ?? { assert false; return }
+        defer { let _ = try std.os.remove_all(dir) }
+        let file = "$dir/a.zip"
+        write_private(file, "abc") ?? { assert false; return }
+        let target = Target { url: "", size: 3, sha256: DIGEST_ABC }
+        assert (try verify_archive(file, target)) is .Ok(_)
+        assert (try verify_archive_with(file, target, 2)) is .Err(.Size)
+        target.size = 4
+        assert (try verify_archive(file, target)) is .Err(.Size)
+        target.size = 3
+        target.sha256 = DIGEST_ABC.replace("ba781", "ca781")
+        assert (try verify_archive(file, target)) is .Err(.Digest)
+        std.sys.Fs.symlink(file, "$dir/link") ?? { assert false; return }
+        target.sha256 = DIGEST_ABC
+        assert (try verify_archive("$dir/link", target)) is .Err(_)
+        assert (try verify_archive("$dir/a\0b", target)) is .Err(.Path)
+    }
+}
+
+priv fn rename_zip_entry(data: std.bytes.Bytes, before: str, after: str, first_only: bool) -> bool {
+    if before.len() != after.len() { return false }
+    let copy = std.bytes.Bytes.new()
+    copy.push_bytes(data.view_of())
+    let n: u64 = 0
+    let at: u64 = 0
+    while at < data.len() {
+        let i = std.bytes.find(data.view_of(), at, data.len(), before)
+        if i == data.len() { break }
+        copy.copy_from_str(i, after, 0, before.len())
+        n += 1
+        if first_only { break }
+        at = i + before.len()
+    }
+    n == (if first_only { 1u64 } else { 2u64 }) &&
+        (try audit_zip(copy.view_of(), TEST_BUNDLE_NAME)) is .Err(.Path)
+}
+
+test "ZIP32 audit rejects traversal, absolute paths, local drift, wrong bundle, and truncation" {
+    let data = build_zip(bundle_zip_specs(TEST_BUNDLE_NAME, TEST_BUNDLE_ID, "2.0.0", false))
+    assert (try audit_zip(data.view_of(), TEST_BUNDLE_NAME)) is .Ok(_)
+    assert (try audit_zip(data.view_of(), "Other.app")) is .Err(.Path)
+    assert (try audit_zip(data.view_of(), "NotABundle")) is .Err(.Path)
+
+    let orig = "Acme.app/Contents/Info.plist"
+    assert rename_zip_entry(data, orig, "Acme.app/../tents/Info.plist", false)
+    assert rename_zip_entry(data, orig, "/cme.app/Contents/Info.plist", false)
+    assert rename_zip_entry(data, orig, "Acme.app/Contents/Fake.plist", true)
+    assert rename_zip_entry(data, orig, "Acme.app/Contents/Info\nplist", false)
+    assert (try audit_zip(data.view_range(0, data.len() - 1), TEST_BUNDLE_NAME)) is .Err(.Archive)
+
+    // Case-insensitive duplicate rejection.
+    let dup = build_zip([
+        zip_dir("Acme.app/"),
+        zip_file("Acme.app/README", "a"),
+        zip_file("Acme.app/readme", "b"),
+    ])
+    assert (try audit_zip(dup.view_of(), TEST_BUNDLE_NAME)) is .Err(.Path)
+
+    // Valid vs orphan AppleDouble companions.
+    let good_aux = build_zip([
+        zip_dir("Acme.app/"),
+        zip_dir("Acme.app/Contents/"),
+        zip_file("Acme.app/Contents/Info.plist", "x"),
+        zip_dir("__MACOSX/"),
+        zip_file("__MACOSX/._Acme.app", "ad"),
+        zip_dir("__MACOSX/Acme.app/"),
+        zip_dir("__MACOSX/Acme.app/Contents/"),
+        zip_file("__MACOSX/Acme.app/Contents/._Info.plist", "ad"),
+    ])
+    assert (try audit_zip(good_aux.view_of(), TEST_BUNDLE_NAME)) is .Ok(_)
+
+    let orphan_aux = build_zip([
+        zip_dir("Acme.app/"),
+        zip_file("Acme.app/a", "x"),
+        zip_dir("__MACOSX/"),
+        zip_dir("__MACOSX/Acme.app/"),
+        zip_file("__MACOSX/Acme.app/._missing", "ad"),
+    ])
+    assert (try audit_zip(orphan_aux.view_of(), TEST_BUNDLE_NAME)) is .Err(.Path)
+
+    // Zip bomb (uncompressed exceeds MAX_EXPANDED_BYTES).
+    let bomb = build_zip([
+        zip_dir("Acme.app/"),
+        ZipSpec {
+            name: "Acme.app/huge",
+            body: "x",
+            mode: 0x81a4,
+            extra: std.bytes.Bytes.new(),
+            fake_expanded: .Some(MAX_EXPANDED_BYTES + 1),
+        },
+    ])
+    assert (try audit_zip(bomb.view_of(), TEST_BUNDLE_NAME)) is .Err(.Size)
+
+    // Streaming data descriptor (flag bit 3) accepted.
+    let desc = build_zip([
+        zip_dir("Acme.app/"),
+        ZipSpec {
+            name: "Acme.app/ok",
+            body: "hello",
+            mode: 0x81a4,
+            extra: std.bytes.Bytes.new(),
+            descriptor: true,
+        },
+    ])
+    assert (try audit_zip(desc.view_of(), TEST_BUNDLE_NAME)) is .Ok(_)
+
+    // Unknown extra field header (0x9999) rejected.
+    let bad_extra = std.bytes.Bytes.new()
+    push_u16_le(mut bad_extra, 0x9999)
+    push_u16_le(mut bad_extra, 0)
+    let extra_zip = build_zip([
+        zip_dir("Acme.app/"),
+        ZipSpec { name: "Acme.app/ok", body: "hi", mode: 0x81a4, extra: bad_extra },
+    ])
+    assert (try audit_zip(extra_zip.view_of(), TEST_BUNDLE_NAME)) is .Err(.Archive)
+}
+
+test "symlinks stay inside the bundle both in ZIP32 and on disk" {
+    provide { std.sys.SystemEnv, std.sys.FsSys, std.os.Libc, std.sys.Random.Live, std.sys.SystemFs } {
+        let dir = scratch() ?? { assert false; return }
+        defer { let _ = try std.os.remove_all(dir) }
+        let bundle = fixture_bundle(dir, TEST_BUNDLE_NAME, TEST_BUNDLE_ID, "2.0.0") ?? {
+            assert false
+            return
+        }
+        let link = "$bundle/Contents/MacOS/Current"
+        for target in ["../Info.plist", "../../../outside", "/outside"] {
+            let specs = bundle_zip_specs(TEST_BUNDLE_NAME, TEST_BUNDLE_ID, "2.0.0", false)
+            specs.push(zip_link("Acme.app/Contents/MacOS/Current", target))
+            let z = build_zip(specs)
+            std.sys.Fs.symlink(target, link) ?? { assert false; return }
+            if target == "../Info.plist" {
+                assert (try audit_zip(z.view_of(), TEST_BUNDLE_NAME)) is .Ok(_)
+                assert (try audit_unpacked_symlinks(bundle)) is .Ok(_)
+            } else {
+                assert (try audit_zip(z.view_of(), TEST_BUNDLE_NAME)) is .Err(.Link)
+                assert (try audit_unpacked_symlinks(bundle)) is .Err(.Link)
+            }
+            std.os.unlink(link) ?? { assert false; return }
+        }
+
+        // File extracted beneath a symlink leaf in ZIP is rejected regardless of order.
+        let thru = build_zip([
+            zip_dir("Acme.app/"),
+            zip_link("Acme.app/sub", "other"),
+            zip_file("Acme.app/sub/evil", "x"),
+        ])
+        assert (try audit_zip(thru.view_of(), TEST_BUNDLE_NAME)) is .Err(.Link)
+    }
+}
+
+test "missing or mismatched bundle ID and mismatched version are refused before signing" {
+    provide { std.sys.SystemEnv, std.sys.FsSys, std.os.Libc, std.sys.Random.Live,
+        std.sys.SystemFs, FixtureTools, Designated } {
+        let dir = scratch() ?? { assert false; return }
+        defer { let _ = try std.os.remove_all(dir) }
+        let policy = test_signing()
+        let missing = fixture_bundle("$dir/missing", TEST_BUNDLE_NAME, "", "2.0.0") ?? {
+            assert false
+            return
+        }
+        let other = fixture_bundle("$dir/other", TEST_BUNDLE_NAME, "com.example.other", "2.0.0") ?? {
+            assert false
+            return
+        }
+        let old = fixture_bundle("$dir/old", TEST_BUNDLE_NAME, TEST_BUNDLE_ID, "1.0.0") ?? {
+            assert false
+            return
+        }
+        assert (try verify_bundle(missing, "2.0.0", policy)) is .Err(.BundleId)
+        assert (try verify_bundle(other, "2.0.0", policy)) is .Err(.BundleId)
+        assert (try verify_bundle(old, "2.0.0", policy)) is .Err(.Version)
+    }
+}
+
+test "macOS requirement compiles and unsigned staged bundle is rejected and removed" {
+    provide { std.sys.SystemEnv, std.sys.FsSys, std.os.Libc, std.sys.Random.Live,
+        std.sys.SystemFs, std.sys.SystemProcess } {
+        let cfg = test_config()
+        let req = cfg.signing.requirement()
+        assert req.contains("notarized")
+        if std.os.target_os() == 1u8 {
+            let dir = scratch() ?? { assert false; return }
+            defer { let _ = try std.os.remove_all(dir) }
+            let check = tool("/usr/bin/csreq", ["-r", "=$req", "-t"], 5)
+            assert (try run(check, .Signature)) is .Ok(_)
+            let current = fixture_bundle(dir, TEST_BUNDLE_NAME, TEST_BUNDLE_ID, "1.0.0") ?? {
+                assert false
+                return
+            }
+            let source = fixture_bundle("$dir/With Spaces", TEST_BUNDLE_NAME, TEST_BUNDLE_ID, "2.0.0") ?? {
+                assert false
+                return
+            }
+            let zip = "$dir/release.zip"
+            let pack = tool("/usr/bin/ditto", [
+                "-c", "-k", "--sequesterRsrc", "--keepParent", source, zip.clone(),
+            ], 10)
+            let _ = run(pack, .Archive) ?? { assert false; return }
+            let d = fixture_download(cfg, zip) ?? { assert false; return }
+            let rejected = try {
+                let stage = stage_archive(cfg, d, zip, current)?
+                discard(move stage)?
+                false
+            } catch {
+                e => e is .Signature
+            }
+            assert rejected
+            let children = std.sys.Fs.list(dir) ?? { assert false; return }
+            assert children.len() == 3u64
+        } else {
+            assert std.os.target_os() != 1u8
+        }
+    }
+}

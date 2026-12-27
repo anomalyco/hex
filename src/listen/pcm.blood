@@ -1,0 +1,395 @@
+/// Long-lived offline PCM worker. Reads 16 kHz mono s16le on stdin, emits one
+/// onset and one terminal record per phrase, plus bounded previews. The 'v'
+/// focus surface streams standalone caption text with no lexicon authority.
+/// No history, microphone or network.
+namespace hex
+
+@derive(std.Json)
+priv struct ListenEvent {
+    seq: u64
+    sample: u64
+    mode: str
+    action: str
+    text: str = ""
+    steps: Vec<str> = []
+    asr_us: u64 = 0
+}
+
+/// Caption previews start 320 ms into sustained speech, then follow the
+/// measured offline decode cost within 250–480 ms. Pure so the schedule can
+/// be regression-tested without a model.
+priv const CAPTION_FIRST: u64 = 5_120
+priv const CAPTION_MIN_INTERVAL: u64 = 4_000
+priv const CAPTION_MAX_INTERVAL: u64 = 7_680
+
+priv fn caption_interval_samples(asr_us: u64) -> u64 {
+    let cost = asr_us * 32 / 1_000
+    if cost < CAPTION_MIN_INTERVAL { return CAPTION_MIN_INTERVAL }
+    if cost > CAPTION_MAX_INTERVAL { return CAPTION_MAX_INTERVAL }
+    cost
+}
+
+/// Joins a committed caption chunk to the live chunk with clean spacing.
+priv fn caption_join(prefix: str, chunk: str) -> str {
+    let a = prefix.trim().clone()
+    let b = chunk.trim().clone()
+    if a.len() == 0 { return b.clone() }
+    if b.len() == 0 { return a.clone() }
+    let last = a.byte(a.len() - 1)
+    let first = b.byte(0)
+    let no_space = last == ' ' || last == '\n' || first == ',' || first == '.' || first == '!' || first == '?' || first == ';' || first == ':'
+    if !no_space { a.push(" ") }
+    a.push(b)
+    a
+}
+
+/// True when the next 10 ms frame would cross the 12 s capture window.
+priv fn caption_cut_due(take_len: u64) -> bool {
+    take_len + LISTEN_FRAME > LISTEN_MAX
+}
+
+priv struct ListenWorker {
+    mode: ListenMode
+    gate: ListenGate
+    lexicon: Lexicon = Lexicon {}
+    catalog: Vec<u8> = []
+    reading: bool = false
+    next_peek: u64 = LISTEN_MAX
+    frame: Vec<f32>
+    seq: u64 = 0
+    sample: u64 = 0
+    focus_packets: bool = false
+    want_tag: bool = false
+    stale: bool = false
+    continuation: bool = false
+    follow_mode: ListenMode = ListenMode.Standby
+    follow_until: u64 = 0
+    preview: Option<(str, u64)> = Option<(str, u64)>.None
+    low_byte: Option<u8> = Option<u8>.None
+    caption_prefix: str = ""
+    caption_next: u64 = LISTEN_MAX
+}
+
+/// A clipped monosyllable can produce no tokens at all. On the board only,
+/// give a blank short take a single slower pass, keeping the onset aligned.
+/// Never reinterpret words, and only recover complete direction names.
+priv fn decode_listen(asr: u64, mode: ListenMode, mut take: Vec<f32>) -> Result<str, str> needs { hex_host.AsrHost } {
+    let n = take.len()
+    let want = offline_padded_len(n)
+    if take.len() < want {
+        take.reserve(want - take.len())
+        while take.len() < want { take.push(0.0) }
+    }
+    let first = host_asr_offline(asr, take.view_of())?
+    if mode != .Board || first.trim().len() > 0 || n > LISTEN_PRE + 8_000 { return .Ok(first) }
+    provide { Arena } {
+        let slower: [f32] = std.slice.new<f32>(want, 0.0)
+        let rs = hex_dsp.LinearResampler.new(12_800, 16_000)
+        let _ = rs.process(take.view_of()[(LISTEN_PRE / 5)..n], mut slower)
+        let second = host_asr_offline(asr, slower)?
+        match listen_intent(mode, second) {
+            .Up | .Down | .Left | .Right => .Ok(second)
+            _ => .Ok(first)
+        }
+    }
+}
+
+/// Standalone captions are text only: one plain offline pass, with no Board
+/// retry, vocabulary plan or intent.
+priv fn decode_caption(asr: u64, mut take: Vec<f32>) -> Result<str, str> needs { hex_host.AsrHost } {
+    let want = offline_padded_len(take.len())
+    if take.len() < want {
+        take.reserve(want - take.len())
+        while take.len() < want { take.push(0.0) }
+    }
+    host_asr_offline(asr, take.view_of())
+}
+
+/// A complete @JSON line is legal only between PCM packets. A new catalog
+/// invalidates any in-flight utterance, even if the surface byte is unchanged.
+priv fn ListenWorker.bind(mut w: ListenWorker, asr: u64) -> bool needs { hex_host.AsrHost } {
+    let v = std.json.decode_bytes<Lexicon>(w.catalog.view_of()) ?? return false
+    if !v.valid() { return false }
+    if v.hints.len() > 0 || w.lexicon.hints.len() > 0 {
+        if !host_asr_set_vocabulary(asr, v.vocabulary()) { return false }
+    }
+    w.lexicon = move v
+    w.follow_until = 0
+    w.preview = .None
+    w.stale = w.gate.active
+    w.caption_prefix = ""
+    w.reading = false
+    w.catalog.clear()
+    true
+}
+
+/// A bounded decode in continuous speech can light the gesture strip. It
+/// never enters the finalization cache and has no dispatch authority.
+priv fn ListenWorker.peek(mut w: ListenWorker, asr: u64) needs { std.sys.Stdio, hex_host.AsrHost } {
+    let n = w.gate.take.len()
+    let t = host_now_ns()
+    let want = offline_padded_len(n)
+    if w.gate.take.len() < want {
+        w.gate.take.reserve(want - w.gate.take.len())
+        while w.gate.take.len() < want { w.gate.take.push(0.0) }
+    }
+    let result = host_asr_offline(asr, w.gate.take.view_of())
+    w.gate.take.truncate(n)
+    let elapsed = (host_now_ns() - t) / 1_000
+    w.next_peek = if elapsed > 95_000 { LISTEN_MAX } else { n + 5_120 }
+    let .Ok(text) = result else { return }
+    let plan = w.lexicon.plan(w.mode, text, w.continuation)
+    let steps: Vec<str> = []
+    for action in plan {
+        if !repeatable(action) { return }
+        steps.push(action.step_name(w.lexicon))
+    }
+    if steps.len() == 0 { return }
+    println(std.json.encode(ListenEvent { seq: w.seq, sample: w.sample, action: "preview", mode: w.mode.name(),
+        text: move text, steps: move steps, asr_us: elapsed }))
+}
+
+/// Plain text only: caption previews decode the current chunk and never
+/// consult the lexicon. Adaptive spacing bounds update work during sustained
+/// speech; blank decodes are ignored.
+priv fn ListenWorker.caption_suggest(mut w: ListenWorker, asr: u64) needs { std.sys.Stdio, hex_host.AsrHost } {
+    let n = w.gate.take.len()
+    let t0 = host_now_ns()
+    let result = decode_caption(asr, mut w.gate.take)
+    w.gate.take.truncate(n)
+    let elapsed = (host_now_ns() - t0) / 1_000
+    w.caption_next = w.sample + caption_interval_samples(elapsed)
+    let .Ok(chunk) = result else { return }
+    let combined = caption_join(w.caption_prefix, chunk)
+    let clean = combined.trim().clone()
+    if clean.len() == 0 { return }
+    println(std.json.encode(ListenEvent { seq: w.seq, sample: w.sample, action: "suggest", mode: "captions",
+        text: move clean, asr_us: elapsed }))
+}
+
+/// At the 12 s capture window a caption take cuts over to a fresh decode
+/// chunk. Earlier words stay in caption_prefix; commands never take this
+/// path and non-caption utterances still overflow-discard.
+priv fn ListenWorker.caption_cut(mut w: ListenWorker, asr: u64) needs { std.sys.Stdio, hex_host.AsrHost } {
+    let n = w.gate.take.len()
+    let t0 = host_now_ns()
+    let result = decode_caption(asr, mut w.gate.take)
+    w.gate.take.truncate(n)
+    let elapsed = (host_now_ns() - t0) / 1_000
+    w.gate.take.clear()
+    w.caption_next = w.sample + caption_interval_samples(elapsed)
+    let .Ok(chunk) = result else { return }
+    let combined = caption_join(w.caption_prefix, chunk)
+    let clean = combined.trim().clone()
+    if clean.len() == 0 { return }
+    w.caption_prefix = clean.clone()
+    // A cut-over during the release tail keeps the words but waits for the
+    // endpoint; suggestions belong to sustained speech only.
+    if w.gate.quiet > 0 { return }
+    println(std.json.encode(ListenEvent { seq: w.seq, sample: w.sample, action: "suggest", mode: "captions",
+        text: move clean, asr_us: elapsed }))
+}
+
+priv fn ListenWorker.feed(mut w: ListenWorker, asr: u64, bytes: [u8]) -> bool needs { std.sys.Stdio, hex_host.AsrHost } {
+    for b in bytes {
+        if w.want_tag {
+            if w.reading {
+                if b == '\n' {
+                    if !w.bind(asr) {
+                        eprintln("error: invalid voice catalog")
+                        return false
+                    }
+                } else {
+                    if w.catalog.len() >= 8_192 { return false }
+                    w.catalog.push(b)
+                }
+                continue
+            }
+            if b == '@' {
+                w.reading = true
+                continue
+            }
+            let .Some(focus) = listen_surface(b) else {
+                eprintln("error: unknown voice surface")
+                return false
+            }
+            w.want_tag = false
+            if w.gate.active {
+                if focus != w.mode {
+                    // A surface switch mid-utterance invalidates the take,
+                    // including any caption prefix already accumulated.
+                    w.stale = true
+                    w.caption_prefix = ""
+                }
+            } else {
+                w.mode = focus
+                w.stale = false
+                w.caption_prefix = ""
+            }
+            continue
+        }
+        let .Some(lo) = w.low_byte else {
+            w.low_byte = .Some(b)
+            continue
+        }
+        w.low_byte = .None
+        w.frame.push(pcm16_sample(lo, b))
+        if w.frame.len() < LISTEN_FRAME { continue }
+        w.want_tag = w.focus_packets
+        w.sample += LISTEN_FRAME
+        // Captions cut over at the 12 s window instead of overflow-discarding
+        // a long take. The last words are never reinterpreted as a command.
+        if w.mode == .Captions && w.gate.active && !w.stale && caption_cut_due(w.gate.take.len()) {
+            w.caption_cut(asr)
+        }
+        let edge = w.gate.push(w.frame.view_of(), w.mode)
+        w.frame.clear()
+        // Work during the release tail. A speculative decode is private until
+        // the full endpoint. If the speaker resumes even once, throw it out.
+        if w.gate.quiet == 0 || w.stale || edge == .Discard {
+            w.preview = .None
+        }
+        let early = w.gate.active && !w.stale && !w.gate.overflow &&
+            w.gate.voiced >= 640 && w.gate.quiet == 960 &&
+            (w.mode == .Board || w.mode == .OpenCode)
+        if edge == .None && !early {
+            if w.mode == .Captions {
+                if !w.stale && w.gate.active && w.gate.quiet == 0 &&
+                   w.gate.voiced >= 640 && w.sample >= w.caption_next {
+                    w.caption_suggest(asr)
+                }
+            } else if !w.stale && w.mode == .Board && w.gate.active && w.gate.quiet == 0 &&
+               w.gate.take.len() >= w.next_peek && w.gate.take.len() <= LISTEN_PRE + 28_800 {
+                w.peek(asr)
+            }
+            continue
+        }
+        if edge == .Start {
+            w.seq += 1
+            if w.mode == .Captions {
+                // The caption route carries no continuation or gesture state.
+                w.caption_prefix = ""
+                w.caption_next = w.sample + CAPTION_FIRST
+                w.continuation = false
+                w.follow_until = 0
+            } else {
+                w.next_peek = if w.lexicon.motions.len() > 0 { LISTEN_PRE + 7_680 } else { LISTEN_MAX }
+                w.continuation = w.sample < w.follow_until && w.mode == w.follow_mode
+                w.follow_until = 0
+            }
+        }
+        let event = ListenEvent { seq: w.seq, sample: w.sample, action: "ignore", mode: w.mode.name() }
+        if edge == .Start {
+            event.action = "start"
+        } else if w.mode == .Captions {
+            if !w.stale && edge == .Decode {
+                let n = w.gate.take.len()
+                let t0 = host_now_ns()
+                let .Ok(chunk) = decode_caption(asr, mut w.gate.take) else {
+                    eprintln("error: voice decode failed: ${host_asr_last_error()}")
+                    return false
+                }
+                w.gate.take.truncate(n)
+                let elapsed = (host_now_ns() - t0) / 1_000
+                let combined = caption_join(w.caption_prefix, chunk)
+                event.action = "final"
+                event.text = combined.trim().clone()
+                event.asr_us = elapsed
+            }
+            w.caption_prefix = ""
+            w.preview = .None
+        } else if !w.stale && (early || edge == .Decode) {
+            if w.preview is .None {
+                let n = w.gate.take.len()
+                let t0 = host_now_ns()
+                let .Ok(s) = decode_listen(asr, w.mode, mut w.gate.take) else {
+                    eprintln("error: voice decode failed: ${host_asr_last_error()}")
+                    return false
+                }
+                w.gate.take.truncate(n)
+                w.preview = .Some((s, (host_now_ns() - t0) / 1_000))
+            }
+            let .Some((text, elapsed)) = w.preview else { return false }
+            let plan = w.lexicon.plan(w.mode, text, w.continuation)
+            if early {
+                w.gate.release = navigation_release(plan.view_of(), text)
+                if text.trim().len() == 0 {
+                    // A quiet consonant may still be in the release tail. A
+                    // speculative blank must never veto a complete word.
+                    w.preview = .None
+                    continue
+                }
+                if !w.focus_packets { continue }
+                if plan.len() == 0 {
+                    event.action = "suggest"
+                } else if repeatable(plan[0]) {
+                    event.action = "preview"
+                } else {
+                    continue
+                }
+            } else if plan.len() > 0 {
+                event.action = if plan.len() == 1 { plan[0].name() } else { "sequence" }
+                for step in plan {
+                    if step is .Mode(next) {
+                        w.mode = next
+                        event.mode = next.name()
+                    }
+                }
+                if navigation_step(plan[plan.len()-1]) {
+                    w.follow_mode = w.mode
+                    w.follow_until = w.sample + 19_200
+                }
+            }
+            if early || plan.len() > 1 || event.action == "sequence" {
+                for step in plan { event.steps.push(step.step_name(w.lexicon)) }
+            }
+            if w.mode != .Standby { event.text = text.trim().clone() }
+            event.asr_us = elapsed
+            if !early { w.preview = .None }
+        }
+        println(std.json.encode(event))
+    }
+    true
+}
+
+priv fn cmd_voice_pcm(source: ListenSource, model_path: str, use_gpu: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs, hex_host.AsrHost } {
+    if validate_gguf_model_file(model_path) is .Err(reason) {
+        eprintln("error: invalid model: ${reason}")
+        return 1u8
+    }
+    let asr = host_asr_load(model_path, use_gpu, 0)
+    if asr == 0 {
+        eprintln("error: voice model load failed: ${host_asr_last_error()}")
+        return 1u8
+    }
+    defer { host_asr_free(asr) }
+    provide { Arena } {
+        let warm: [f32] = std.slice.new<f32>(offline_padded_len(0), 0.0)
+        if host_asr_offline(asr, warm) is .Err {
+            eprintln("error: voice model warmup failed: ${host_asr_last_error()}")
+            return 1u8
+        }
+    }
+    let mode = match source { .Fixed(m) => m, .Focus => ListenMode.Standby }
+    let focus_packets = source is .Focus
+    let w = ListenWorker { mode, focus_packets, want_tag: focus_packets, gate: ListenGate.new(), frame: Vec.with_capacity(LISTEN_FRAME) }
+    let input = std.bytes.Bytes.new()
+    println(std.json.encode(ListenEvent { seq: 0, sample: 0, action: "ready", mode: mode.name() }))
+    loop {
+        input.clear()
+        let n = try { std.sys.Stdio.read_in(mut input)? } catch {
+            std.sys.IoError { .. } => {
+                eprintln("error: voice input failed")
+                return 1u8
+            }
+        }
+        if n == 0 { break }
+        if !w.feed(asr, input.view_of()) { return 1u8 }
+    }
+    if w.reading || w.low_byte is .Some || (w.focus_packets && !w.want_tag) {
+        eprintln("error: truncated voice input")
+        return 1u8
+    }
+    // EOF is cancellation. A clipped prefix is not a complete spoken command.
+    0u8
+}

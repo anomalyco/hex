@@ -1,0 +1,236 @@
+/// Pure-Blood router picker card: ranks live OpenCode sessions, lays out the popover card,
+/// and shares its exact geometry between drawing and hit-testing.
+/// Semantic `Palette` tokens only; zero host imports.
+namespace hex
+
+priv const rpv_hdr_h: f32 = 48.0
+priv const rpv_row_h: f32 = DS_ROW_H
+priv const ROUTER_PICKER_MAX_SESSIONS: u64 = 12
+
+priv struct RouterPickerState {
+    active: bool = false
+    bundle_dir: str = ""
+    app_name: str = ""
+    bundle_id: str = ""
+    window_title: str = ""
+    url: str = ""
+    cwd: str = ""
+    suggested_session: str = ""
+    suggested_title: str = ""
+    reason: RouterMatchReason = RouterMatchReason.None
+    sessions: Vec<OpenCodeSession> = []
+    remember: bool = false
+}
+
+@derive(Copy, Eq, Show)
+priv enum RouterPickerAction {
+    Pick { index: u64 }
+    ToggleRemember
+    Dismiss
+    RefuseSuggestion
+    Refresh
+}
+
+priv fn rpv_push_session(mut out: Vec<OpenCodeSession>, sessions: [OpenCodeSession], idx: u64) {
+    out.push(OpenCodeSession {
+        id: sessions[idx].id.clone(),
+        title: sessions[idx].title.clone(),
+        directory: sessions[idx].directory.clone(),
+        updated_ms: sessions[idx].updated_ms,
+        busy: sessions[idx].busy,
+    })
+}
+
+priv fn router_rank_sessions(sessions: [OpenCodeSession], suggested_id: str, max_n: u64) -> Vec<OpenCodeSession> {
+    let out: Vec<OpenCodeSession> = []
+    if max_n == 0u64 { return out }
+    let sug: str = suggested_id.trim()
+    let seen: Set<str> = Set.new()
+    let rest: Vec<u64> = []
+    for i in 0..sessions.len() {
+        let id = sessions[i].id.trim()
+        if id.len() == 0 { continue }
+        let is_sug = sug.len() > 0 && id == sug
+        if !seen.insert(move id) { continue }
+        if is_sug {
+            rpv_push_session(mut out, sessions, i)
+        } else {
+            rest.push(i)
+        }
+    }
+    if out.len() >= max_n { return out }
+    rest.sort_by { a, b =>
+        let ma = sessions[a].updated_ms
+        let mb = sessions[b].updated_ms
+        if ma != mb { mb.cmp(ma) } else { a.cmp(b) }
+    }
+    let need = max_n - out.len()
+    let take = if rest.len() < need { rest.len() } else { need }
+    for k in 0..take {
+        rpv_push_session(mut out, sessions, rest[k])
+    }
+    out
+}
+
+priv fn rpv_body_rows(rp: RouterPickerState) -> u64 {
+    let n = rp.sessions.len()
+    if n == 0u64 { return 1u64 }
+    if n > ROUTER_PICKER_MAX_SESSIONS { ROUTER_PICKER_MAX_SESSIONS } else { n }
+}
+
+priv fn rpv_scope_label(rp: RouterPickerState) -> str {
+    let h = router_extract_host(rp.url)
+    if h.len() > 0 { return h }
+    if rp.app_name.trim().len() > 0 { rp.app_name.trim().clone() } else { rp.bundle_id.trim().clone() }
+}
+priv fn rpv_has_footer(rp: RouterPickerState) -> bool { rpv_scope_label(rp).len() > 0 && rp.sessions.len() > 0u64 }
+priv fn rpv_has_skip(rp: RouterPickerState) -> bool { rp.suggested_session.trim().len() > 0 && rpv_scope_label(rp).len() > 0 }
+priv fn rpv_card_at(width: f32, top_y: f32, h: f32) -> ui.Rect { ui.Rect.new(pane_content_x(width), top_y, pane_content_w(width), h) }
+priv fn rpv_card(width: f32, top_y: f32, rp: RouterPickerState) -> ui.Rect { rpv_card_at(width, top_y, router_picker_card_height(rp)) }
+
+priv fn router_picker_card_height(rp: RouterPickerState) -> f32 {
+    if !rp.active { return 0.0 }
+    let body_n = rpv_body_rows(rp)
+    let footer: f32 = if rpv_has_footer(rp) { rpv_row_h } else { 0.0 }
+    rpv_hdr_h + body_n.to_f32() * rpv_row_h + footer
+}
+
+priv fn rpv_header_rect(card: ui.Rect) -> ui.Rect { ui.Rect.new(card.x, card.y, card.w, rpv_hdr_h) }
+
+priv fn rpv_dismiss_rect(card: ui.Rect) -> ui.Rect {
+    let hdr = rpv_header_rect(card)
+    let bw = push_button_w("", "Dismiss")
+    ui.Rect.new(hdr.x + hdr.w - DS_ROW_PX - bw, hdr.y + (hdr.h - DS_BUTTON_H) * 0.5, bw, DS_BUTTON_H)
+}
+
+priv fn rpv_skip_rect(card: ui.Rect) -> ui.Rect {
+    let dim = rpv_dismiss_rect(card)
+    let bw = push_button_w("", "Skip")
+    ui.Rect.new(dim.x - DS_SPACE_2 - bw, dim.y, bw, DS_BUTTON_H)
+}
+
+priv fn rpv_hdr_refresh_rect(card: ui.Rect, rp: RouterPickerState) -> ui.Rect {
+    let anchor = if rpv_has_skip(rp) { rpv_skip_rect(card) } else { rpv_dismiss_rect(card) }
+    let bw = push_button_w("", "Refresh")
+    ui.Rect.new(anchor.x - DS_SPACE_2 - bw, anchor.y, bw, DS_BUTTON_H)
+}
+
+priv fn router_picker_dismiss_rect(width: f32, top_y: f32) -> ui.Rect { rpv_dismiss_rect(rpv_card_at(width, top_y, 0.0)) }
+priv fn router_picker_skip_rect(width: f32, top_y: f32) -> ui.Rect { rpv_skip_rect(rpv_card_at(width, top_y, 0.0)) }
+priv fn rpv_row_rect(card: ui.Rect, i: u64) -> ui.Rect { ui.Rect.new(card.x, card.y + rpv_hdr_h + i.to_f32() * rpv_row_h, card.w, rpv_row_h) }
+priv fn router_picker_row_rect(width: f32, top_y: f32, i: u64) -> ui.Rect { rpv_row_rect(rpv_card_at(width, top_y, 0.0), i) }
+
+priv fn rpv_row_button_rect(row: ui.Rect, label: str) -> ui.Rect {
+    let bw = push_button_w("", label)
+    ui.Rect.new(row.x + row.w - DS_ROW_PX - bw, row.y + (row.h - DS_BUTTON_H) * 0.5, bw, DS_BUTTON_H)
+}
+
+priv fn rpv_header_text_w(card: ui.Rect, rp: RouterPickerState) -> f32 {
+    let leftmost: f32 = if rp.sessions.len() > 0u64 { rpv_hdr_refresh_rect(card, rp).x } else if rpv_has_skip(rp) { rpv_skip_rect(card).x } else { rpv_dismiss_rect(card).x }
+    hex_dsp.f32_max(leftmost - card.x - DS_ROW_PX * 3.0, 40.0)
+}
+
+priv fn rpv_session_detail(id: str, directory: str, busy: bool, sug: str) -> str {
+    let base = path_basename(directory)
+    let is_sug = sug.len() > 0 && id == sug
+    let out: str = std.text.with_capacity(base.len() + 24)
+    if base.trim().len() > 0 { out.push(base.trim()) }
+    if is_sug {
+        if out.len() > 0 { out.push(" · ") }
+        out.push("Suggested")
+    }
+    if busy {
+        if out.len() > 0 { out.push(" · ") }
+        out.push("Busy")
+    }
+    out
+}
+
+priv fn draw_router_picker_card(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, width: f32, top_y: f32, rp: RouterPickerState, ptr: Pointer, clip: ui.Rect, pal: Palette) {
+    if !rp.active { return }
+    let card = rpv_card(width, top_y, rp)
+    let p = if ptr.pointer_inside && rect_contains(clip, ptr.hover_x, ptr.hover_y) { ptr } else { Pointer {} }
+    draw_group(mut fb, card, clip, pal)
+
+    let hdr = rpv_header_rect(card)
+    let title_w = rpv_header_text_w(card, rp)
+    let bname = path_basename(rp.bundle_dir.trim())
+    let scope = rpv_scope_label(rp)
+    let detail: str = if scope.len() > 0 && bname.len() > 0 {
+        "${format_single_line(scope, 24)} · ${format_single_line(bname, 28)}"
+    } else if scope.len() > 0 {
+        "From ${format_single_line(scope, 48)}"
+    } else if bname.len() > 0 {
+        format_single_line(bname, 48)
+    } else {
+        "Choose an OpenCode session"
+    }
+    draw_row_text(mut fb, mut tb, hdr, title_w, clip, "Send annotation to session", detail, pal)
+    let dim = rpv_dismiss_rect(card)
+    draw_push_button(mut fb, mut tb, dim, clip, "", "Dismiss", ButtonTone.Plain, p.on(dim), pal)
+    if rpv_has_skip(rp) {
+        let sk = rpv_skip_rect(card)
+        draw_push_button(mut fb, mut tb, sk, clip, "", "Skip", ButtonTone.Plain, p.on(sk), pal)
+    }
+    if rp.sessions.len() > 0u64 {
+        let rf = rpv_hdr_refresh_rect(card, rp)
+        draw_push_button(mut fb, mut tb, rf, clip, "", "Refresh", ButtonTone.Plain, p.on(rf), pal)
+    }
+
+    let body_n = rpv_body_rows(rp)
+    let sug = rp.suggested_session.trim()
+    let empty = rp.sessions.len() == 0u64
+    for i in 0..body_n {
+        let row = rpv_row_rect(card, i)
+        draw_hairline(mut fb, card.x + DS_ROW_PX, row.y, card.w - DS_ROW_PX * 2.0, clip, pal.row_sep)
+        if empty {
+            let refresh = rpv_row_button_rect(row, "Refresh")
+            let tw = hex_dsp.f32_max(row.w - DS_ROW_PX * 3.0 - refresh.w, 40.0)
+            draw_row_text(mut fb, mut tb, row, tw, clip, "No active OpenCode sessions", "Start OpenCode locally and refresh.", pal)
+            draw_push_button(mut fb, mut tb, refresh, clip, "", "Refresh", ButtonTone.Plain, p.on(refresh), pal)
+        } else {
+            let raw_title: str = if rp.sessions[i].title.trim().len() > 0 { rp.sessions[i].title.trim() } else { rp.sessions[i].id.trim() }
+            let title = format_single_line(raw_title, 64)
+            let row_detail = rpv_session_detail(rp.sessions[i].id.trim(), rp.sessions[i].directory, rp.sessions[i].busy, sug)
+            let send = rpv_row_button_rect(row, "Send")
+            let tw = hex_dsp.f32_max(row.w - DS_ROW_PX * 3.0 - send.w, 40.0)
+            draw_row_text(mut fb, mut tb, row, tw, clip, title, row_detail, pal)
+            let is_sug = sug.len() > 0 && rp.sessions[i].id.trim() == sug
+            let tone = if is_sug { ButtonTone.Entry } else { ButtonTone.Plain }
+            draw_push_button(mut fb, mut tb, send, clip, "", "Send", tone, p.on(send), pal)
+        }
+    }
+
+    if rpv_has_footer(rp) {
+        let row = rpv_row_rect(card, body_n)
+        draw_hairline(mut fb, card.x + DS_ROW_PX, row.y, card.w - DS_ROW_PX * 2.0, clip, pal.row_sep)
+        let tw = hex_dsp.f32_max(row.w - DS_ROW_PX * 3.0 - DS_SWITCH_W, 40.0)
+        let foot_text = "Always send captures from ${format_single_line(rpv_scope_label(rp), 36)} here"
+        draw_row_text(mut fb, mut tb, row, tw, clip, foot_text, "", pal)
+        let sw = row_switch_rect(row)
+        let t: f32 = if rp.remember { 1.0 } else { 0.0 }
+        draw_switch(mut fb, sw, clip, t, 0.0, p.on(slop(sw, 6.0)), pal)
+    }
+}
+
+priv fn router_picker_card_click(width: f32, top_y: f32, rp: RouterPickerState, x: f32, y: f32) -> Option<RouterPickerAction> {
+    if !rp.active { return .None }
+    let card = rpv_card(width, top_y, rp)
+    if rect_contains(rpv_dismiss_rect(card), x, y) { return .Some(RouterPickerAction.Dismiss) }
+    if rpv_has_skip(rp) && rect_contains(rpv_skip_rect(card), x, y) { return .Some(RouterPickerAction.RefuseSuggestion) }
+    if rp.sessions.len() > 0u64 && rect_contains(rpv_hdr_refresh_rect(card, rp), x, y) { return .Some(RouterPickerAction.Refresh) }
+    let body_n = rpv_body_rows(rp)
+    let empty = rp.sessions.len() == 0u64
+    for i in 0..body_n {
+        let row = rpv_row_rect(card, i)
+        if empty {
+            if rect_contains(rpv_row_button_rect(row, "Refresh"), x, y) { return .Some(RouterPickerAction.Refresh) }
+        } else if rect_contains(rpv_row_button_rect(row, "Send"), x, y) {
+            return .Some(RouterPickerAction.Pick { index: i })
+        }
+    }
+    if rpv_has_footer(rp) && rect_contains(rpv_row_rect(card, body_n), x, y) {
+        return .Some(RouterPickerAction.ToggleRemember)
+    }
+    .None
+}

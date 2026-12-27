@@ -1,0 +1,424 @@
+/// Architecture boundary & purity-scanner tests enforcing strict `hex_host` isolation,
+/// `WindowHost` migration, zero sparkle icons in `src/`, and zero semicolon-packed lines.
+namespace hex
+
+priv fn core_is_ident_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+priv fn core_raw_str_end(txt: str, start: u64) -> u64 {
+    let n = txt.len()
+    let p = start + 1
+    while p < n && txt.byte(p) == '#' { p += 1 }
+    if p >= n || txt.byte(p) != '"' { return 0 }
+    let hashes = p - (start + 1)
+    let i = p + 1
+    while i < n {
+        if txt.byte(i) == '"' {
+            let h: u64 = 0
+            while h < hashes && i + 1 + h < n && txt.byte(i + 1 + h) == '#' { h += 1 }
+            if h == hashes { return i + 1 + hashes }
+        }
+        i += 1
+    }
+    n
+}
+
+priv fn core_matches_path(txt: str, start: u64, needle: str) -> bool {
+    if !std.text.matches_at(txt, start, needle) { return false }
+    let end = start + needle.len()
+    end >= txt.len() || !core_is_ident_byte(txt.byte(end))
+}
+
+priv fn core_check_cap_only_path(txt: str, start: u64, needle: str, cap_depth: u64) -> str {
+    if !core_matches_path(txt, start, needle) { return "" }
+    let n = txt.len()
+    let p = start + needle.len()
+    while p < n && (txt.byte(p) == ' ' || txt.byte(p) == '\t') { p += 1 }
+    if p < n && (txt.byte(p) == '.' || txt.byte(p) == '(') {
+        return "direct ${needle} call"
+    }
+    if cap_depth == 0 {
+        return "${needle} outside needs/provide"
+    }
+    ""
+}
+
+/// Scans non-comment Blood code (including `${...}` string interpolations) and returns a reason if
+/// it contains any `extern` declaration, direct `std.sys.command`/`std.sys.spawn_io` call, or any
+/// `hex_host.`, `hex_net.`, `std.sys.Process`, `std.os.Libc`, or `release.Darwin` reference outside
+/// `needs`/`provide` clauses (or called directly via `.` / `(`).
+priv fn core_has_forbidden_host_or_extern(txt: str) -> str {
+    let n = txt.len()
+    let i: u64 = 0
+    let in_str = false
+    let in_char = false
+    let in_cmt = false
+    let cap_pending = false
+    let cap_depth: u64 = 0
+    let interp_braces: Vec<u64> = []
+    while i < n {
+        let b = txt.byte(i)
+        if in_cmt {
+            if b == '\n' { in_cmt = false }
+            i += 1
+        } else if in_str {
+            if b == '\\' {
+                i += 2
+            } else if b == '$' && i + 1 < n && txt.byte(i + 1) == '$' {
+                i += 2
+            } else if b == '$' && i + 1 < n && txt.byte(i + 1) == '{' {
+                interp_braces.push(0u64)
+                in_str = false
+                cap_pending = false
+                i += 2
+            } else {
+                if b == '"' { in_str = false }
+                i += 1
+            }
+        } else if in_char {
+            if b == '\\' {
+                i += 2
+            } else {
+                if b == '\'' { in_char = false }
+                i += 1
+            }
+        } else if b == '/' && i + 1 < n && txt.byte(i + 1) == '/' {
+            in_cmt = true
+            i += 2
+        } else if b == '"' {
+            in_str = true
+            cap_pending = false
+            i += 1
+        } else if b == '\'' {
+            in_char = true
+            cap_pending = false
+            i += 1
+        } else if core_is_ident_byte(b) {
+            if b == 'r' && (i == 0 || !core_is_ident_byte(txt.byte(i - 1))) {
+                let raw_end = core_raw_str_end(txt, i)
+                if raw_end > 0 {
+                    cap_pending = false
+                    i = raw_end
+                    continue
+                }
+            }
+            let j = i
+            while j < n && core_is_ident_byte(txt.byte(j)) { j += 1 }
+            let wlen = j - i
+            let is_host = wlen == 8 && std.text.matches_at(txt, i, "hex_host")
+            let is_net = wlen == 7 && std.text.matches_at(txt, i, "hex_net")
+            if (is_host || is_net) && j < n && txt.byte(j) == '.' {
+                let k = j + 1
+                if k >= n || txt.byte(k) < 'A' || txt.byte(k) > 'Z' {
+                    return if is_host { "forbidden hex_host member" } else { "forbidden hex_net member" }
+                }
+                let m = k
+                while m < n && core_is_ident_byte(txt.byte(m)) { m += 1 }
+                let p = m
+                while p < n && (txt.byte(p) == ' ' || txt.byte(p) == '\t') { p += 1 }
+                if p < n && (txt.byte(p) == '.' || txt.byte(p) == '(') {
+                    return if is_host { "direct hex_host call" } else { "direct hex_net call" }
+                }
+                if cap_depth == 0 {
+                    return if is_host { "hex_host outside needs/provide" } else { "hex_net outside needs/provide" }
+                }
+            }
+            if wlen == 3 && std.text.matches_at(txt, i, "std") && (i == 0 || txt.byte(i - 1) != '.') {
+                let pv = core_check_cap_only_path(txt, i, "std.sys.Process", cap_depth)
+                if !pv.is_empty() { return pv }
+                let lv = core_check_cap_only_path(txt, i, "std.os.Libc", cap_depth)
+                if !lv.is_empty() { return lv }
+                if core_matches_path(txt, i, "std.sys.command") || core_matches_path(txt, i, "std.sys.spawn_io") {
+                    return "direct std.sys process spawn"
+                }
+            }
+            if wlen == 7 && std.text.matches_at(txt, i, "release") && (i == 0 || txt.byte(i - 1) != '.') {
+                let rv = core_check_cap_only_path(txt, i, "release.Darwin", cap_depth)
+                if !rv.is_empty() { return rv }
+            }
+            if wlen == 6 && std.text.matches_at(txt, i, "extern") && (i == 0 || txt.byte(i - 1) != '.') {
+                return "extern declaration"
+            }
+            cap_pending = (wlen == 5 && std.text.matches_at(txt, i, "needs"))
+                || (wlen == 7 && std.text.matches_at(txt, i, "provide"))
+            i = j
+        } else if b == '{' {
+            if interp_braces.len() > 0 {
+                let top = interp_braces.len() - 1
+                interp_braces[top] += 1
+            }
+            if cap_pending {
+                cap_pending = false
+                cap_depth = 1
+            } else if cap_depth > 0 {
+                cap_depth += 1
+            }
+            i += 1
+        } else if b == '}' {
+            if cap_depth > 0 { cap_depth -= 1 }
+            cap_pending = false
+            if interp_braces.len() > 0 {
+                let top = interp_braces.len() - 1
+                if interp_braces[top] > 0 {
+                    interp_braces[top] -= 1
+                } else {
+                    interp_braces.truncate(top)
+                    in_str = true
+                }
+            }
+            i += 1
+        } else if b == ' ' || b == '\t' || b == '\n' || b == '\r' {
+            i += 1
+        } else {
+            cap_pending = false
+            i += 1
+        }
+    }
+    ""
+}
+
+test "architecture boundary: strict hex_host isolation, WindowHost migration & zero sparkles" {
+    assert core_has_forbidden_host_or_extern("fn f() needs { hex_host.CleanupHost } {}") == ""
+    assert core_has_forbidden_host_or_extern("fn f() needs { hex_net.Ctl, hex_net.LocalApi } {}") == ""
+    assert core_has_forbidden_host_or_extern("fn f() { hex_net.Ctl.open(\"x\") }") != ""
+    assert core_has_forbidden_host_or_extern("fn f() { let x = hex_net.ctl_poll }") != ""
+    assert core_has_forbidden_host_or_extern("fn f() { let x = hex_net.Ctl }") != ""
+    assert core_has_forbidden_host_or_extern("fn f() { hex_host.CleanupHost.run_v3() }") != ""
+    assert core_has_forbidden_host_or_extern("fn f() { let x = hex_host.AsrHost }") != ""
+    assert core_has_forbidden_host_or_extern("fn f() { let x = hex_host.asr_open }") != ""
+    assert core_has_forbidden_host_or_extern("fn f() needs { std.sys.Process, std.os.Libc, release.Darwin } {}") == ""
+    assert core_has_forbidden_host_or_extern("fn f() { std.sys.Process.run(cmd) }") != ""
+    assert core_has_forbidden_host_or_extern("fn f() { let x = std.sys.Process }") != ""
+    assert core_has_forbidden_host_or_extern("fn f() { let c = std.sys.command(\"/bin/ls\") }") != ""
+    assert core_has_forbidden_host_or_extern("fn f() { let _ = std.sys.spawn_io(c, o) }") != ""
+    assert core_has_forbidden_host_or_extern("fn f() { std.os.Libc.getpid() }") != ""
+    assert core_has_forbidden_host_or_extern("fn f() { let x = std.os.Libc }") != ""
+    assert core_has_forbidden_host_or_extern("fn f() { let x = release.Darwin }") != ""
+    assert core_has_forbidden_host_or_extern(r#"fn f() -> str { "${std.sys.Process.pid()}" }"#) != ""
+    assert core_has_forbidden_host_or_extern(r#"fn f() -> str { "std.sys.Process.run std.os.Libc" }"#) == ""
+    assert core_has_forbidden_host_or_extern("extern service Foo {}") != ""
+    assert core_has_forbidden_host_or_extern("// hex_host.CleanupHost.x std.sys.Process.run std.os.Libc extern service") == ""
+    provide { std.sys.Host } {
+        let stack: Vec<str> = ["src"]
+        let scanned: u64 = 0
+        let saw_host_dir = false
+        while !stack.is_empty() {
+            let dir = stack.pop() ?? ""
+            if dir.is_empty() { continue }
+            let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir)?
+            for e in entries {
+                let path = "${dir}/${e.name}"
+                if e.kind is std.sys.FileKind.Dir {
+                    if path == "src/host" {
+                        saw_host_dir = true
+                    } else {
+                        stack.push(path)
+                    }
+                    continue
+                }
+                if !(e.kind is std.sys.FileKind.File) || !e.name.ends_with(".blood") { continue }
+                if e.name.ends_with("_tests.blood") { continue }
+                scanned += 1
+                let txt = std.sys.Fs.read_text(path)?
+                let violation = core_has_forbidden_host_or_extern(txt)
+                assert violation == ""
+                assert !txt.contains("ui.MacShell") && !txt.contains("ui.MacHost")
+                assert !txt.contains("sparkles") && !txt.contains("\u{2726}")
+            }
+        }
+        assert saw_host_dir
+        assert scanned >= 180
+    }
+}
+
+test "core purity scanner checks inside string interpolations and ignores plain literals" {
+    assert core_has_forbidden_host_or_extern(r#"fn f() -> str { "${hex_host.StatusHost.system_is_dark()}" }"#) != ""
+    assert core_has_forbidden_host_or_extern(r#"fn f() -> str { "${if true { hex_host.StatusHost.system_is_dark().to_str() } else { "ok" }}" }"#) != ""
+    assert core_has_forbidden_host_or_extern(r#"fn f() -> str { "${"a"} ${hex_host.StatusHost.system_is_dark()}" }"#) != ""
+    assert core_has_forbidden_host_or_extern(r#"fn f() -> str { "prefix ${if true { "hex_host.StatusHost.system_is_dark()" } else { "ok" }} suffix" }"#) == ""
+    assert core_has_forbidden_host_or_extern(r#"fn f() -> str { "${"a"} hex_host.StatusHost.system_is_dark()" }"#) == ""
+    assert core_has_forbidden_host_or_extern(r#"fn f() -> str { "hex_host.StatusHost.system_is_dark()" }"#) == ""
+    assert core_has_forbidden_host_or_extern(r#"fn f() -> str { "$${hex_host.StatusHost.system_is_dark()}" }"#) == ""
+    assert core_has_forbidden_host_or_extern(r#"fn f() needs { hex_host.StatusHost } {}"#) == ""
+    let payload = r#"${hex_host.StatusHost.system_is_dark()}"#
+    assert core_has_forbidden_host_or_extern("r#\"${payload}\"#") == ""
+    assert core_has_forbidden_host_or_extern("r\"${payload}\"") == ""
+    assert core_has_forbidden_host_or_extern("fn f() -> str { r##\"a \"# ${payload} b\"## }") == ""
+    assert core_has_forbidden_host_or_extern("fn f() -> str { r\"\\\" } let _ = hex_host.StatusHost.system_is_dark()") != ""
+    assert core_has_forbidden_host_or_extern("let r = \"${payload}\"") != ""
+}
+
+/// Maximum allowed multi-statement semicolon-packed lines across `src/`, `libs/`, and `tools/`.
+priv const MAX_PACKED_SEMICOLON_LINES: u64 = 0
+
+/// Returns 1-based line numbers containing a `;` outside strings, raw strings, char literals,
+/// comments, and `[T; N]` brackets when followed on the same line by code other than `//` or `}`.
+/// Expressions inside `${...}` string interpolations are scanned as code.
+priv fn core_packed_semicolon_lines(txt: str) -> Vec<u64> {
+    let n = txt.len()
+    let i: u64 = 0
+    let line_no: u64 = 1
+    let bracket: u64 = 0
+    let in_str = false
+    let in_char = false
+    let in_cmt = false
+    let line_flagged = false
+    let interp_braces: Vec<u64> = []
+    let hits: Vec<u64> = []
+    while i < n {
+        let b = txt.byte(i)
+        if in_cmt {
+            if b == '\n' {
+                in_cmt = false
+                line_no += 1
+                bracket = 0
+                line_flagged = false
+            }
+            i += 1
+        } else if in_str {
+            if b == '\\' {
+                if i + 1 < n && txt.byte(i + 1) == '\n' {
+                    line_no += 1
+                    bracket = 0
+                    line_flagged = false
+                }
+                i += 2
+            } else if b == '$' && i + 1 < n && txt.byte(i + 1) == '$' {
+                i += 2
+            } else if b == '$' && i + 1 < n && txt.byte(i + 1) == '{' {
+                interp_braces.push(0u64)
+                in_str = false
+                i += 2
+            } else {
+                if b == '\n' {
+                    line_no += 1
+                    bracket = 0
+                    line_flagged = false
+                } else if b == '"' {
+                    in_str = false
+                }
+                i += 1
+            }
+        } else if in_char {
+            if b == '\\' {
+                i += 2
+            } else {
+                if b == '\'' { in_char = false }
+                i += 1
+            }
+        } else if b == '\n' {
+            line_no += 1
+            bracket = 0
+            line_flagged = false
+            i += 1
+        } else if b == '/' && i + 1 < n && txt.byte(i + 1) == '/' {
+            in_cmt = true
+            i += 2
+        } else if b == '"' {
+            in_str = true
+            i += 1
+        } else if b == '\'' {
+            in_char = true
+            i += 1
+        } else if b == 'r' && (i == 0 || !core_is_ident_byte(txt.byte(i - 1))) {
+            let raw_end = core_raw_str_end(txt, i)
+            if raw_end > 0 {
+                let k = i
+                while k < raw_end {
+                    if txt.byte(k) == '\n' {
+                        line_no += 1
+                        bracket = 0
+                        line_flagged = false
+                    }
+                    k += 1
+                }
+                i = raw_end
+            } else {
+                i += 1
+            }
+        } else if b == '{' {
+            if interp_braces.len() > 0 {
+                let top = interp_braces.len() - 1
+                interp_braces[top] += 1
+            }
+            i += 1
+        } else if b == '}' {
+            if interp_braces.len() > 0 {
+                let top = interp_braces.len() - 1
+                if interp_braces[top] > 0 {
+                    interp_braces[top] -= 1
+                } else {
+                    interp_braces.truncate(top)
+                    in_str = true
+                }
+            }
+            i += 1
+        } else if b == '[' {
+            bracket += 1
+            i += 1
+        } else if b == ']' {
+            if bracket > 0 { bracket -= 1 }
+            i += 1
+        } else if b == ';' && bracket == 0 && !line_flagged {
+            let k = i + 1
+            while k < n && (txt.byte(k) == ' ' || txt.byte(k) == '\t') { k += 1 }
+            if k < n {
+                let nb = txt.byte(k)
+                let is_cmt = nb == '/' && k + 1 < n && txt.byte(k + 1) == '/'
+                if nb != '\n' && nb != '\r' && nb != '}' && !is_cmt {
+                    hits.push(line_no)
+                    line_flagged = true
+                }
+            }
+            i += 1
+        } else {
+            i += 1
+        }
+    }
+    hits
+}
+
+test "canon: zero semicolon-packed lines across src, libs, and tools" {
+    assert core_packed_semicolon_lines("let a = 1; let b = 2\n").len() == 1
+    assert core_packed_semicolon_lines("a(); b(); c()\n").len() == 1
+    assert core_packed_semicolon_lines("if ok { a(); b() }\n").len() == 1
+    assert core_packed_semicolon_lines("let x: [u8; 4] = [0; 4]\n").is_empty()
+    assert core_packed_semicolon_lines("let s = \"a; b\"\nlet c = ';'\n// a; b\n").is_empty()
+    assert core_packed_semicolon_lines("let s = r#\"a; b\"#\n").is_empty()
+    assert core_packed_semicolon_lines("let a = 1; // trailing\nfn f() { a(); }\n").is_empty()
+    assert core_packed_semicolon_lines(r#"let s = "${if true { a(); 1 } else { 2 }}""#).len() == 1
+    assert core_packed_semicolon_lines(r#"let s = "$${a(); b()}""#).is_empty()
+    let multi = core_packed_semicolon_lines("let a = 1\nlet b = 2; let c = 3\nlet d = 4\n")
+    assert multi.len() == 1 && multi[0] == 2
+    provide { std.sys.Host } {
+        let stack: Vec<str> = ["cmd", "src", "libs", "tools"]
+        let scanned: u64 = 0
+        let violations: Vec<str> = []
+        while !stack.is_empty() {
+            let dir = stack.pop() ?? ""
+            if dir.is_empty() { continue }
+            let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir)?
+            for e in entries {
+                if e.name.starts_with(".") || e.name == "vendor" || e.name == "node_modules" {
+                    continue
+                }
+                let path = "${dir}/${e.name}"
+                if e.kind is std.sys.FileKind.Dir {
+                    stack.push(path)
+                    continue
+                }
+                if !(e.kind is std.sys.FileKind.File) || !e.name.ends_with(".blood") { continue }
+                scanned += 1
+                let txt = std.sys.Fs.read_text(path)?
+                let hits = core_packed_semicolon_lines(txt)
+                for ln in hits {
+                    violations.push("${path}:${ln}")
+                }
+            }
+        }
+        assert scanned >= 250
+        let detail = std.text.join(violations, ", ")
+        assert violations.len() <= MAX_PACKED_SEMICOLON_LINES && detail == ""
+    }
+}

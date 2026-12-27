@@ -1,0 +1,786 @@
+/// Faithful pure-Blood port of Hex's 240 Hz braided dual-oscilloscope dot-scope simulation
+/// (`../Hex/src/rune_hud/dot_scope/scope.rs`), shared across macOS Metal and Linux Vulkan/wgpu:
+///   - Exact `43 x 9` optical lattice (`pitch = 2.6 pt`, `112 x 26 pt` recording / `76 x 26 pt` processing)
+///   - Center-out traveling voice history (`150 pt/s`) feeding 4 spatial harmonics per trace
+///   - `3x` sub-column polyline sampling with exact point-to-segment distance & CRT slope brightness
+///   - Two-stage phosphor persistence (`head = 0.15 s`, `tail = 0.60 s`) yielding `(power, freshness)`
+///   - Smooth horizontal end taper & capsule SDF mask (zero hard stops on left/right edges)
+///   - Zero heap allocations on warm `step` / continuous trace sampling.
+namespace hex
+priv const SCOPE_FIXED_DT: f32 = 1.0 / 240.0
+priv const SCOPE_PI: f32 = 3.141592653589793
+priv const SCOPE_TWO_PI: f32 = 6.283185307179586
+priv const SCOPE_HIST_LEN: u64 = 192
+priv const SCOPE_HIST_STRIDE: u64 = 5
+priv const SCOPE_SUB: u64 = 3
+priv const SCOPE_PHOSPHOR_HEAD: f32 = 0.15
+priv const SCOPE_BREATH_PERIOD: f32 = 5.5
+priv const SCOPE_CARRIER_REST: f32 = 0.14
+priv const SCOPE_WORK_HELIX: f32 = 2.6
+priv const SCOPE_FLOW_SPACING: f32 = 0.7
+priv const AUTO_MIN_SPAN: f32 = 16.0
+priv const AUTO_RANGE: f32 = 24.0
+priv const AUTO_ROOM_MARGIN: f32 = 5.0
+priv const AUTO_ATTACK: f32 = 0.04
+priv const ROOM_FALL: f32 = 0.3
+priv const ROOM_RISE: f32 = 6.0
+priv const AUTO_NOISE_FLOOR: f32 = -60.0
+priv const AUTO_RELEASE: f32 = 3.0
+
+/// Selectable HUD oscilloscope rendering styles (all fade cleanly to zero at left/right edges).
+@derive(Copy, Eq, Show)
+pub enum ScopeStyle {
+    /// 1. Faithful Hex dot scope: 43x9 capsule-masked lattice, warm pearl phosphor, cool blue flow.
+    HexPearl
+    /// 2. Warm tungsten amber 43x9 dot scope with extra-feathered horizontal dissolve.
+    HexEmber
+    /// 3. Floating 43x9 phosphor braid with zero unlit rectangular dot bed (faint horizon guide).
+    GhostMatrix
+    /// 4. Continuous dual quadratic-Bezier GPU filaments (`ui.STROKE_BEZIER`) with soft glow.
+    SilkBraid
+    /// 5. Single minimalist precision CRT hairline (`ui.STROKE_BEZIER`) dissolving at both tips.
+    HorizonLine
+}
+
+pub fn ScopeStyle.from_str(name: str) -> Option<ScopeStyle> {
+    let t = name.trim()
+    if t == "hex-pearl" || t == "pearl" || t == "hex" || t == "1" {
+        .Some(ScopeStyle.HexPearl)
+    } else if t == "hex-ember" || t == "ember" || t == "amber" || t == "2" {
+        .Some(ScopeStyle.HexEmber)
+    } else if t == "ghost-matrix" || t == "ghost" || t == "floating" || t == "3" {
+        .Some(ScopeStyle.GhostMatrix)
+    } else if t == "silk-braid" || t == "silk" || t == "ribbon" || t == "4" {
+        .Some(ScopeStyle.SilkBraid)
+    } else if t == "horizon-line" || t == "horizon" || t == "line" || t == "5" {
+        .Some(ScopeStyle.HorizonLine)
+    } else {
+        .None
+    }
+}
+
+pub fn ScopeStyle.slug(s: ScopeStyle) -> str {
+    match s {
+        ScopeStyle.HexPearl => "hex-pearl"
+        ScopeStyle.HexEmber => "hex-ember"
+        ScopeStyle.GhostMatrix => "ghost-matrix"
+        ScopeStyle.SilkBraid => "silk-braid"
+        ScopeStyle.HorizonLine => "horizon-line"
+    }
+}
+
+pub fn ScopeStyle.title(s: ScopeStyle) -> str {
+    match s {
+        ScopeStyle.HexPearl => "01 · HEX PEARL (ORIGINAL)"
+        ScopeStyle.HexEmber => "02 · HEX EMBER"
+        ScopeStyle.GhostMatrix => "03 · GHOST MATRIX"
+        ScopeStyle.SilkBraid => "04 · SILK BRAID"
+        ScopeStyle.HorizonLine => "05 · HORIZON LINE"
+    }
+}
+
+pub fn ScopeStyle.subtitle(s: ScopeStyle) -> str {
+    match s {
+        ScopeStyle.HexPearl => "43×9 capsule-masked lattice · warm pearl phosphor · exact Hex physics"
+        ScopeStyle.HexEmber => "43×9 capsule-masked lattice · tungsten amber · wide end dissolve"
+        ScopeStyle.GhostMatrix => "43×9 floating phosphor braid · no unlit dot box · faint horizon ticks"
+        ScopeStyle.SilkBraid => "Dual continuous Bezier GPU filaments · soft halo · pure edge fade"
+        ScopeStyle.HorizonLine => "Single precision CRT hairline · reactive center pulse · zero box"
+    }
+}
+
+@repr(C, nopad)
+@derive(Copy, abi.C)
+priv struct ScopeTuning {
+    columns: u32
+    rows: u32
+    spacing_pt: f32
+    recording_width_pt: f32
+    processing_width_pt: f32
+    height_pt: f32
+    braid_speed: f32
+    helix_cycles: f32
+    response_hz: f32
+    release_s: f32
+    history_speed: f32
+    phosphor_s: f32
+    shimmer_pass_s: f32
+}
+
+/// Exact defaults from `../Hex/src/rune_hud/dot_scope.rs`.
+pub fn ScopeTuning.default() -> ScopeTuning {
+    ScopeTuning {
+        columns: 43,
+        rows: 9,
+        spacing_pt: 2.6,
+        recording_width_pt: 112.0,
+        processing_width_pt: 76.0,
+        height_pt: 26.0,
+        braid_speed: 1.0,
+        helix_cycles: 1.6,
+        response_hz: 11.5,
+        release_s: 0.12,
+        history_speed: 225.0,
+        phosphor_s: 0.60,
+        shimmer_pass_s: 0.55,
+    }
+}
+
+/// Snapshot of resolved pill geometry and oscillator state for GPU frame encoding.
+@repr(C, nopad)
+@derive(Copy, abi.C)
+priv struct HudUniforms {
+    width_pt: f32
+    height_pt: f32
+    radius_pt: f32
+    scale: f32
+    cols: u32
+    rows: u32
+    mode: u32
+    pad0: u32
+    energy: f32
+    phase: f32
+    opacity: f32
+    spacing_pt: f32
+    cool: f32
+    fail: f32
+    live: f32
+    glow: f32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn smoothstep_f32(a: f32, b: f32, x: f32) -> f32 {
+    if std.f32.abs(b - a) < 1.0e-6 {
+        return if x >= b { 1.0 } else { 0.0 }
+    }
+    std.f32.smoothstep(a, b, x)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn tanh_f32(x: f32) -> f32 {
+    let c = hex_dsp.f32_clamp(x, -8.0, 8.0)
+    let e2 = std.f32.exp(2.0 * c)
+    (e2 - 1.0) / (e2 + 1.0)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn bump_f32(d: f32, w: f32) -> f32 {
+    let r = d / w
+    std.f32.exp(0.0 - r * r)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rem_euclid_f32(a: f32, b: f32) -> f32 {
+    let m = a - std.f32.floor(a / b) * b
+    if m < 0.0 { m + b } else { m }
+}
+
+/// Synthetic natural multi-syllable speech envelope (`../Hex/src/rune_hud/dot_scope/scope.rs:demo_level`)
+/// used by showcase / option sheets so rendered pills show real traveling voice history.
+@budget(max_heap_allocs: 0)
+priv fn demo_voice_level(time_s: f32) -> f32 {
+    let phrase_s: f32 = 2.4
+    let spoken_s: f32 = 1.7
+    let phrase = std.f32.floor(time_s / phrase_s)
+    let t = time_s - phrase * phrase_s
+    if t > spoken_s { return 0.04 }
+    let s_raw = std.f32.sin(SCOPE_PI * t / spoken_s)
+    let shape = std.f32.pow(if s_raw > 0.0 { s_raw } else { 0.0 }, 0.4)
+    let rate = SCOPE_TWO_PI * (4.3 + 0.6 * std.f32.sin(phrase * 1.7))
+    let syl_raw = 0.5 + 0.5 * std.f32.sin(rate * t + phrase)
+    let syllable = std.f32.pow(syl_raw, 1.6)
+    let stress = 0.75 + 0.25 * std.f32.sin(SCOPE_TWO_PI * 1.1 * t + 2.0 * phrase)
+    hex_dsp.f32_clamp(0.08 + 0.82 * shape * syllable * stress, 0.0, 1.0)
+}
+
+@derive(Copy)
+priv struct VoiceState {
+    level: f32 = 0.0
+    reservoir: f32 = 0.0
+    energy: f32 = 0.0
+    band: f32 = 0.0
+}
+
+/// Converts linear RMS amplitude to dBFS (`20 * log10(rms + 1e-6)`, matching `Hex/src/rune_hud/dot_scope.rs`).
+@budget(max_heap_allocs: 0)
+priv fn loudness_db(rms: f32) -> f32 {
+    let safe = if rms > 0.0 { rms } else { 0.0 }
+    (20.0 * std.f64.ln((safe + 1.0e-6).to_f64()) / 2.302585092994046).to_f32()
+}
+
+/// Exact port of Hex's `AutoLevel`: tracks room noise floor & recent speech peak in dBFS so
+/// quiet laptop mics (-30 dBFS) and hot studio mics both drive full, immediate wave deflection.
+@derive(Copy)
+pub struct AutoLevel {
+    priv peak: f32 = -30.0
+    priv room: f32 = -55.0
+}
+
+@budget(max_heap_allocs: 0)
+pub fn AutoLevel.level(al: AutoLevel, db: f32) -> f32 {
+    let floor_m = hex_dsp.f32_max(al.room, AUTO_NOISE_FLOOR) + AUTO_ROOM_MARGIN
+    let low = hex_dsp.f32_max(floor_m, al.peak - AUTO_RANGE)
+    hex_dsp.f32_clamp((db - low) / hex_dsp.f32_max(al.peak - low, 1.0), 0.0, 1.0)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn AutoLevel.step(mut al: AutoLevel, db: f32, dt_s: f32) -> f32 {
+    let cdb = hex_dsp.f32_max(db, -120.0)
+    let h = hex_dsp.f32_clamp(dt_s, 0.0001, 0.1)
+    let r_tc = if cdb < al.room { ROOM_FALL } else { ROOM_RISE }
+    al.room = al.room + (cdb - al.room) * (1.0 - std.f32.exp(0.0 - h / r_tc))
+    let lowest = hex_dsp.f32_max(al.room, AUTO_NOISE_FLOOR) + AUTO_MIN_SPAN
+    if cdb > al.peak {
+        al.peak = al.peak + (cdb - al.peak) * (1.0 - std.f32.exp(0.0 - h / AUTO_ATTACK))
+    } else {
+        al.peak = al.peak + (lowest - al.peak) * (1.0 - std.f32.exp(0.0 - h / AUTO_RELEASE))
+    }
+    al.peak = hex_dsp.f32_max(al.peak, lowest)
+    al.level(cdb)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn voice_step(mut v: VoiceState, raw: f32, h: f32) {
+    let tc = if raw > v.level { 0.012 } else { 0.080 }
+    v.level = v.level + (raw - v.level) * (1.0 - std.f32.exp(0.0 - h / tc))
+    v.reservoir = v.reservoir + (1.75 * v.level * v.level - v.reservoir / 1.8) * h
+    if v.reservoir < 0.0 { v.reservoir = 0.0 }
+    v.energy = 1.0 - std.f32.exp(0.0 - v.reservoir * 1.45)
+    let btc = if raw > v.band { 0.025 } else { 0.14 }
+    v.band = v.band + (raw - v.band) * (1.0 - std.f32.exp(0.0 - h / btc))
+}
+
+@derive(Copy)
+priv struct TraceHead {
+    envelope: f32 = 0.0
+    amplitude: f32 = 0.0
+    amp_vel: f32 = 0.0
+    glow_fast: f32 = 0.0
+    glow_slow: f32 = 0.0
+    glow: f32 = 0.0
+    p0: f32 = 0.0
+    p1: f32 = 0.0
+    p2: f32 = 0.0
+    p3: f32 = 0.0
+    head: u64 = 0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn trace_tick(
+    mut tr: TraceHead,
+    mut hist: Vec<f32>,
+    base_off: u64,
+    v: VoiceState,
+    live: f32,
+    tuning: ScopeTuning,
+    h: f32,
+) {
+    let etc = if v.level > tr.envelope { 0.010 } else { tuning.release_s }
+    tr.envelope = tr.envelope + (v.level - tr.envelope) * (1.0 - std.f32.exp(0.0 - h / etc))
+    let w = SCOPE_TWO_PI * tuning.response_hz
+    let z: f32 = 0.52
+    tr.amp_vel = tr.amp_vel + (0.0 - w * w * (tr.amplitude - tr.envelope) - 2.0 * z * w * tr.amp_vel) * h
+    tr.amplitude = tr.amplitude + tr.amp_vel * h
+
+    let gftc = if v.level > tr.glow_fast { 0.045 } else { 0.13 }
+    tr.glow_fast = tr.glow_fast + (v.level - tr.glow_fast) * (1.0 - std.f32.exp(0.0 - h / gftc))
+    let gstc = if v.level > tr.glow_slow { 0.15 } else { 0.70 }
+    tr.glow_slow = tr.glow_slow + (v.level - tr.glow_slow) * (1.0 - std.f32.exp(0.0 - h / gstc))
+    let swell = hex_dsp.f32_max(0.0, 0.8 * (tr.glow_fast - 0.25))
+    tr.glow = hex_dsp.f32_clamp(swell + 0.42 * tr.glow_slow + 0.2 * v.energy, 0.0, 1.15) * live
+
+    let go = 0.6 + 1.1 * hex_dsp.f32_clamp(tr.envelope * 1.6, 0.0, 1.0)
+    let k = h * SCOPE_TWO_PI * go * tuning.braid_speed
+    tr.p0 = rem_euclid_f32(tr.p0 + k * 0.80, SCOPE_TWO_PI)
+    tr.p1 = rem_euclid_f32(tr.p1 + k * 1.25, SCOPE_TWO_PI)
+    tr.p2 = rem_euclid_f32(tr.p2 + k * 1.85, SCOPE_TWO_PI)
+    tr.p3 = rem_euclid_f32(tr.p3 + k * 2.60, SCOPE_TWO_PI)
+
+    let emphasis = 0.35 + 0.65 * hex_dsp.f32_clamp(v.band / (v.band + 0.06), 0.0, 2.0)
+    let amp = hex_dsp.f32_max(0.0, tr.amplitude) * live
+    let slot = base_off + tr.head * SCOPE_HIST_STRIDE
+    hist[slot + 0] = amp
+    hist[slot + 1] = amp * 0.55 * emphasis
+    hist[slot + 2] = amp * 0.42 * emphasis
+    hist[slot + 3] = amp * 0.30 * emphasis
+    hist[slot + 4] = amp * 0.20 * emphasis
+    tr.head = (tr.head + 1) % SCOPE_HIST_LEN
+}
+
+@budget(max_heap_allocs: 0)
+priv fn trace_past(hist: Vec<f32>, base_off: u64, head: u64, delay_s: f32, ch: u64) -> f32 {
+    // History pushes every 240 Hz substep.
+    let max_d = (SCOPE_HIST_LEN - 2).to_f32()
+    let d = hex_dsp.f32_clamp(delay_s / SCOPE_FIXED_DT, 0.0, max_d)
+    let idx = std.f32.floor(d).to_u64()
+    let frac = d - idx.to_f32()
+    let a = (head + 2 * SCOPE_HIST_LEN - 1 - idx) % SCOPE_HIST_LEN
+    let b = (a + SCOPE_HIST_LEN - 1) % SCOPE_HIST_LEN
+    let va = hist[base_off + a * SCOPE_HIST_STRIDE + ch]
+    let vb = hist[base_off + b * SCOPE_HIST_STRIDE + ch]
+    va * (1.0 - frac) + vb * frac
+}
+
+/// Persistent pre-allocated oscilloscope simulation (0 heap allocations after `DotScope.new`).
+pub struct DotScope {
+    priv tuning: ScopeTuning
+    priv accum_s: f32 = 0.0
+    priv time_s: f32 = 0.0
+    priv elapsed_s: f32 = 0.0
+    priv phase: f32 = 0.0
+    priv carrier: f32 = 0.0
+    priv flow_turn: f32 = 0.0
+    priv flow_offset: f32 = 0.0
+    priv energy: f32 = 0.0
+    priv width_pt: f32 = 112.0
+    priv width_vel: f32 = 0.0
+    priv opacity: f32 = 0.0
+    priv opacity_vel: f32 = 0.0
+    priv enter_scale: f32 = 0.90
+    priv enter_scale_vel: f32 = 0.0
+    priv ever_shown: bool = false
+    priv exited_from_proc: bool = false
+    priv pulse_fired: bool = false
+    priv motion_preset: HudMotionPreset = HudMotionPreset.GlassSonar
+    priv caption_alpha: f32 = 0.0
+    priv live: f32 = 0.0
+    priv cool: f32 = 0.0
+    priv fail: f32 = 0.0
+    priv steps: u64 = 0
+    priv mode: HudMode = HudMode.Hidden
+    priv input_level: f32 = 0.0
+    priv auto: AutoLevel = AutoLevel {}
+    priv v0: VoiceState = VoiceState {}
+    priv v1: VoiceState = VoiceState {}
+    priv t0: TraceHead = TraceHead {}
+    priv t1: TraceHead = TraceHead { p0: 1.7, p1: 3.1, p2: 0.9, p3: 4.4 }
+    priv hist: Vec<f32>
+    priv ys: Vec<f32>
+    priv bright: Vec<f32>
+    priv p_head: Vec<f32>
+    priv p_tail: Vec<f32>
+    priv dots: Vec<f32>
+    priv lattice: DotLatticeCache = DotLatticeCache {}
+}
+
+priv fn make_zero_vec(n: u64) -> Vec<f32> {
+    let v: Vec<f32> = Vec.with_capacity(n)
+    for _ in 0..n { v.push(0.0) }
+    v
+}
+
+pub fn DotScope.new(tuning: ScopeTuning) -> DotScope {
+    let cols = tuning.columns.to_u64()
+    let rows = tuning.rows.to_u64()
+    let n_dots = cols * rows
+    let n_samples = if cols > 1 { (cols - 1) * SCOPE_SUB + 1 } else { 1 }
+    DotScope {
+        tuning,
+        width_pt: tuning.recording_width_pt,
+        hist: make_zero_vec(2 * SCOPE_HIST_LEN * SCOPE_HIST_STRIDE),
+        ys: make_zero_vec(2 * n_samples),
+        bright: make_zero_vec(2 * n_samples),
+        p_head: make_zero_vec(2 * n_dots),
+        p_tail: make_zero_vec(2 * n_dots),
+        dots: make_zero_vec(2 * n_dots),
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn spring_step_damped(x: f32, v: f32, target: f32, omega: f32, zeta: f32, dt: f32) -> (f32, f32) {
+    let f = (target - x) * (omega * omega) - (2.0 * zeta * omega * v)
+    let nv = v + f * dt
+    (x + nv * dt, nv)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn eval_beam_at(
+    sc: DotScope,
+    trace_idx: u64,
+    x: f32,
+    width: f32,
+    mid: f32,
+    half: f32,
+    rest: f32,
+    flow_enter: f32,
+    flow_spacing: f32,
+    end_feather_pt: f32,
+) -> (f32, f32) {
+    let half_w = width * 0.5
+    if std.f32.abs(x) > half_w {
+        return (mid, 0.0)
+    }
+    let sign: f32 = if trace_idx == 0 { 1.0 } else { -1.0 }
+    let own = std.f32.abs(x)
+    let xn = (x + half_w) / width
+    let e_l = smoothstep_f32(0.0 - half_w + 1.5, 0.0 - half_w + end_feather_pt, x)
+    let e_r = smoothstep_f32(0.0 - half_w + 1.5, 0.0 - half_w + end_feather_pt, 0.0 - x)
+    let ends = if e_l < e_r { e_l } else { e_r }
+    let reach = 1.0 - 0.8 * smoothstep_f32(14.0, half_w, own)
+    let delay = own / sc.tuning.history_speed
+
+    let base_off = trace_idx * SCOPE_HIST_LEN * SCOPE_HIST_STRIDE
+    let tr = if trace_idx == 0 { sc.t0 } else { sc.t1 }
+    let a = trace_past(sc.hist, base_off, tr.head, delay, 0)
+    let s1 = trace_past(sc.hist, base_off, tr.head, delay, 1) * std.f32.sin(SCOPE_TWO_PI * 1.4 * xn - tr.p0)
+    let s2 = trace_past(sc.hist, base_off, tr.head, delay, 2) * std.f32.sin(SCOPE_TWO_PI * 2.4 * xn - tr.p1)
+    let s3 = trace_past(sc.hist, base_off, tr.head, delay, 3) * std.f32.sin(SCOPE_TWO_PI * 3.8 * xn - tr.p2)
+    let s4 = trace_past(sc.hist, base_off, tr.head, delay, 4) * std.f32.sin(SCOPE_TWO_PI * 5.6 * xn - tr.p3)
+    let spread = s1 + s2 + s3 + s4
+
+    // Processing "Flow" mode: luminous bands glide left-to-right through the turning helix.
+    let swell: f32 = 0.0
+    let work_boost: f32 = 0.0
+    if flow_enter > 0.001 && flow_spacing > 1.0 {
+        let d = rem_euclid_f32(x - sc.flow_offset + flow_spacing * 0.5, flow_spacing) - flow_spacing * 0.5
+        let light = bump_f32(d, 7.0)
+        swell = 0.9 * flow_enter * light
+        work_boost = 0.90 * flow_enter * light
+    }
+
+    let helix = (rest + swell + half * 0.55 * a * reach)
+        * std.f32.sin(SCOPE_TWO_PI * sc.tuning.helix_cycles * xn - sc.carrier)
+    let y_off = half * tanh_f32((helix + half * 0.70 * spread * reach) / half) * ends
+    let spatial = (0.32 + 0.68 * hex_dsp.f32_clamp(a * 1.8, 0.0, 1.0)) * (0.35 + 0.65 * ends)
+    let br = (spatial + work_boost) * (0.14 + 0.86 * ends)
+    (mid - sign * y_off, br)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn step_beam(mut sc: DotScope, hb: f32) {
+    let cols = sc.tuning.columns.to_u64()
+    let rows = sc.tuning.rows.to_u64()
+    if cols < 2 || rows < 2 { return }
+    let n_dots = cols * rows
+    let n_samples = (cols - 1) * SCOPE_SUB + 1
+    let pitch = sc.tuning.spacing_pt
+    let width = hex_dsp.f32_max(sc.width_pt, sc.tuning.height_pt)
+    let mid = (rows - 1).to_f32() * 0.5
+    let half = hex_dsp.f32_max(mid - 0.55, 0.5)
+    let breath = 0.5 + 0.5 * std.f32.sin(sc.time_s * SCOPE_TWO_PI / SCOPE_BREATH_PERIOD)
+    let is_proc = sc.mode is .Processing
+    let flow_enter = if is_proc { smoothstep_f32(0.0, 0.35, sc.elapsed_s) } else { 0.0 }
+    let helix_mul = 1.0 + (SCOPE_WORK_HELIX - 1.0) * flow_enter
+    let rest = (0.55 + 0.35 * breath) * (0.40 + 0.60 * sc.live) * helix_mul
+    let flow_spacing = SCOPE_FLOW_SPACING * sc.tuning.processing_width_pt
+    let col_mid = (cols - 1).to_f32() * 0.5
+    let inv_sub = 1.0 / SCOPE_SUB.to_f32()
+
+    for k in 0..2u64 {
+        let base = k * n_samples
+        for s in 0..n_samples {
+            let x = (s.to_f32() * inv_sub - col_mid) * pitch
+            let (yv, bv) = eval_beam_at(sc, k, x, width, mid, half, rest, flow_enter, flow_spacing, 13.0)
+            sc.ys[base + s] = yv
+            sc.bright[base + s] = bv
+        }
+        // CRT phosphor physics: dimmer where the vertical sweep is steepest, luminous at crests.
+        for s in 0..n_samples {
+            let sp = if s + 1 < n_samples { s + 1 } else { n_samples - 1 }
+            let sm = if s > 0 { s - 1 } else { 0 }
+            let slope = (sc.ys[base + sp] - sc.ys[base + sm]) * SCOPE_SUB.to_f32() * 0.5
+            let comp = 0.45 + 0.55 / std.f32.sqrt(1.0 + 0.22 * slope * slope)
+            sc.bright[base + s] = sc.bright[base + s] * comp
+        }
+    }
+
+    let head_keep = std.f32.exp(0.0 - hb / SCOPE_PHOSPHOR_HEAD)
+    let tail_keep = std.f32.exp(0.0 - hb / sc.tuning.phosphor_s)
+    let ys = sc.ys.view_of()
+    let bright = sc.bright.view_of()
+    for i in 0..cols {
+        let s0 = (if i >= 3 { i - 3 } else { 0 }) * SCOPE_SUB
+        let s1_raw = (i + 3) * SCOPE_SUB
+        let s1 = if s1_raw < n_samples - 1 { s1_raw } else { n_samples - 1 }
+        for group in 0..((rows + 3) / 4) {
+            let row = group * 4
+            let (d0, b0) = nearest_beam_rows(ys, bright, i, row, s0, s1)
+            let (d1, b1) = nearest_beam_rows(ys[n_samples..ys.len()], bright[n_samples..bright.len()], i, row, s0, s1)
+            for lane in 0..4u64 {
+                let j = row + lane
+                if j >= rows { break }
+                let n = j * cols + i
+                let now_sum: f32 = 0.0
+                let tot_sum: f32 = 0.0
+                let lit0: f32 = 0.0
+                let lit1: f32 = 0.0
+                for k in 0..2u64 {
+                    let pbase = k * n_dots + n
+                    let best = if k == 0 { d0[lane] } else { d1[lane] }
+                    let br = if k == 0 { b0[lane] } else { b1[lane] }
+                    // Far dots (most cells) early-out: exp(-9) < 1.2e-4 core, 0.5*exp(-sqrt(12.25)/0.8) < 6.3e-3 halo.
+                    let on_beam = if best > 2.25 { 0.0 } else { std.f32.exp(0.0 - best / 0.25) }
+                    let halo = if best > 12.25 { 0.0 } else { 0.5 * std.f32.exp(0.0 - std.f32.sqrt(best) / 0.80) }
+                    let inst = hex_dsp.f32_clamp(on_beam + halo, 0.0, 1.2) * br
+                    let core = on_beam * br
+                    let nh = hex_dsp.f32_max(sc.p_head[pbase] * head_keep, core)
+                    let nt = hex_dsp.f32_max(sc.p_tail[pbase] * tail_keep, core)
+                    sc.p_head[pbase] = nh
+                    sc.p_tail[pbase] = nt
+                    let light = hex_dsp.f32_max(hex_dsp.f32_max(inst, nh), 0.55 * nt)
+                    if k == 0 { lit0 = light } else { lit1 = light }
+                    now_sum = now_sum + inst
+                    tot_sum = tot_sum + light
+                }
+                let c0 = hex_dsp.f32_clamp(lit0, 0.0, 1.0)
+                let c1 = hex_dsp.f32_clamp(lit1, 0.0, 1.0)
+                let power = 1.0 - (1.0 - c0) * (1.0 - c1)
+                let fresh = hex_dsp.f32_clamp(now_sum / hex_dsp.f32_max(tot_sum, 1.0e-4), 0.0, 1.0)
+                sc.dots[n * 2 + 0] = hex_dsp.f32_clamp(power, 0.0, 1.0)
+                sc.dots[n * 2 + 1] = fresh
+            }
+        }
+    }
+}
+
+/// Samples continuous normalized trace `(y_offset_pt, brightness)` at point `x_pt` (from pill center)
+/// for GPU quadratic-Bezier ribbon styles (`SilkBraid`, `HorizonLine`). Zero heap allocations.
+@budget(max_heap_allocs: 0)
+pub fn DotScope.sample_ribbon(sc: DotScope, trace_idx: u64, x_pt: f32, end_feather_pt: f32) -> (f32, f32) {
+    let rows = sc.tuning.rows.to_u64()
+    let pitch = sc.tuning.spacing_pt
+    let width = hex_dsp.f32_max(sc.width_pt, sc.tuning.height_pt)
+    let mid = (rows - 1).to_f32() * 0.5
+    let half = hex_dsp.f32_max(mid - 0.55, 0.5)
+    let breath = 0.5 + 0.5 * std.f32.sin(sc.time_s * SCOPE_TWO_PI / SCOPE_BREATH_PERIOD)
+    let is_proc = sc.mode is .Processing
+    let flow_enter = if is_proc { smoothstep_f32(0.0, 0.35, sc.elapsed_s) } else { 0.0 }
+    let helix_mul = 1.0 + (SCOPE_WORK_HELIX - 1.0) * flow_enter
+    let rest = (0.55 + 0.35 * breath) * (0.40 + 0.60 * sc.live) * helix_mul
+    let flow_spacing = SCOPE_FLOW_SPACING * sc.tuning.processing_width_pt
+    let (y_row, br) = eval_beam_at(sc, trace_idx, x_pt, width, mid, half, rest, flow_enter, flow_spacing, end_feather_pt)
+    ((y_row - mid) * pitch * 0.86, br)
+}
+
+/// Advances the simulation by `dt_s` using fixed `1/240 s` substeps (beam updated at `120 Hz`),
+/// so 60 Hz, 120 Hz, and headless frames produce identical motion.
+/// Returns `true` while any animation is active.
+@budget(max_heap_allocs: 0)
+pub fn DotScope.step(mut sc: DotScope, dt_s: f32, mode: HudMode, input_level: f32) -> bool {
+    sc.input_level = if mode is .Listening { input_level } else { 0.0 }
+    if !(mode == sc.mode) {
+        if sc.mode is .Hidden && !(mode is .Hidden) {
+            if sc.opacity <= 0.004 {
+                // Fully dismissed previously: land cleanly at target width, fresh tint, and crisp bloom from 0.
+                sc.width_pt = if mode is .Processing {
+                    hud_motion_proc_width(sc.motion_preset, sc.tuning.processing_width_pt, sc.tuning.height_pt)
+                } else {
+                    hud_motion_enter_width(sc.motion_preset, sc.tuning.recording_width_pt, sc.tuning.height_pt)
+                }
+                sc.width_vel = 0.0
+                sc.opacity = 0.0
+                sc.opacity_vel = 0.0
+                sc.enter_scale = 0.92
+                sc.enter_scale_vel = 0.0
+                sc.cool = if mode is .Processing { 1.0 } else { 0.0 }
+                sc.fail = if mode is .Error { 1.0 } else { 0.0 }
+                for h in mut sc.hist { h = 0.0 }
+            }
+            sc.ever_shown = true
+            sc.pulse_fired = false
+            if mode is .Listening {
+                sc.live = hex_dsp.f32_max(sc.live, 0.80)
+                let seed = hex_dsp.f32_clamp(input_level * 1.45, 0.0, 1.0)
+                if seed > 0.05 {
+                    sc.v0.level = hex_dsp.f32_max(sc.v0.level, seed * 0.75)
+                    sc.v1.level = hex_dsp.f32_max(sc.v1.level, seed * 0.64)
+                    sc.t0.envelope = hex_dsp.f32_max(sc.t0.envelope, seed * 0.70)
+                    sc.t1.envelope = hex_dsp.f32_max(sc.t1.envelope, seed * 0.60)
+                }
+            }
+        }
+        if mode is .Hidden {
+            sc.exited_from_proc = (sc.mode is .Processing)
+        } else {
+            sc.exited_from_proc = false
+        }
+        if mode is .Processing {
+            sc.flow_offset = 0.0 - sc.width_pt * 0.5 - 4.0
+        }
+        sc.mode = mode
+        sc.elapsed_s = 0.0
+    }
+    let clamped_dt = hex_dsp.f32_clamp(dt_s, 0.0, 0.05)
+    let is_rec = mode is .Listening
+    let is_proc = mode is .Processing
+    let is_err = mode is .Error
+    let raw_lvl: f32 = if is_rec {
+        hex_dsp.f32_clamp(input_level * 1.45, 0.0, 1.0)
+    } else if is_err {
+        0.42
+    } else {
+        0.0
+    }
+    let orb_completing = (mode is .Hidden) && (sc.motion_preset is .Orb) && sc.exited_from_proc
+    let zip_shutting = (mode is .Hidden) && (sc.motion_preset is .GlassMelt)
+    let target_w = match mode {
+        HudMode.Processing => hud_motion_proc_width(sc.motion_preset, sc.tuning.processing_width_pt, sc.tuning.height_pt)
+        HudMode.Hidden => if zip_shutting { 22.0 } else if orb_completing { sc.tuning.height_pt } else { sc.width_pt }
+        _ => sc.tuning.recording_width_pt
+    }
+    let exit_dur = hud_motion_exit_dur(sc.motion_preset, sc.exited_from_proc)
+    let is_timed_exit = hud_motion_is_timed_exit(sc.motion_preset)
+    let (w_omega, w_zeta) = if zip_shutting { (38.0f32, 1.00f32) } else { hud_motion_width_spring(sc.motion_preset, is_proc || orb_completing) }
+    let target_live: f32 = if is_rec || is_err { 1.0 } else { 0.0 }
+    // Keep processing/error hue calm during Hidden fade-out instead of shifting colors mid-dissolve.
+    let target_cool: f32 = if mode is .Hidden { sc.cool } else if is_proc { 1.0 } else { 0.0 }
+    let target_fail: f32 = if mode is .Hidden { sc.fail } else if is_err { 1.0 } else { 0.0 }
+    let work_period = 2.0 * hex_dsp.f32_max(sc.tuning.shimmer_pass_s, 0.05)
+    let flow_spacing = SCOPE_FLOW_SPACING * sc.tuning.processing_width_pt
+    let flow_speed = flow_spacing / work_period
+
+    sc.accum_s = sc.accum_s + clamped_dt
+    let n_sub: u32 = 0
+    while sc.accum_s >= SCOPE_FIXED_DT && n_sub < 16 {
+        let h = SCOPE_FIXED_DT
+        sc.accum_s = sc.accum_s - h
+        voice_step(mut sc.v0, raw_lvl, h)
+        voice_step(mut sc.v1, raw_lvl * 0.85, h)
+        let live_tc: f32 = if target_live > sc.live { 0.015 } else { 0.18 }
+        sc.live = sc.live + (target_live - sc.live) * (1.0 - std.f32.exp(0.0 - h / live_tc))
+        sc.cool = sc.cool + (target_cool - sc.cool) * (1.0 - std.f32.exp(0.0 - h / 0.12))
+        sc.fail = sc.fail + (target_fail - sc.fail) * (1.0 - std.f32.exp(0.0 - h / 0.13))
+
+        trace_tick(mut sc.t0, mut sc.hist, 0, sc.v0, sc.live, sc.tuning, h)
+        trace_tick(mut sc.t1, mut sc.hist, SCOPE_HIST_LEN * SCOPE_HIST_STRIDE, sc.v1, sc.live, sc.tuning, h)
+
+        sc.energy = hex_dsp.f32_max(sc.v0.energy, sc.v1.energy)
+        let ft_target: f32 = if is_proc { 1.0 } else { 0.0 }
+        sc.flow_turn = sc.flow_turn + (ft_target - sc.flow_turn) * (1.0 - std.f32.exp(0.0 - h / 0.25))
+        if is_proc { sc.flow_offset = sc.flow_offset + flow_speed * h }
+
+        let rest_hz = SCOPE_CARRIER_REST + 0.22 * sc.energy
+        let flow_hz = flow_speed * sc.tuning.helix_cycles / hex_dsp.f32_max(sc.width_pt, 1.0)
+        let braid_boost: f32 = if is_proc && sc.motion_preset is .Cathode {
+            1.0 + 2.4 * std.f32.exp(0.0 - sc.elapsed_s / 0.26)
+        } else {
+            1.0
+        }
+        let turn_hz = (rest_hz + (flow_hz - rest_hz) * sc.flow_turn) * braid_boost
+        sc.carrier = rem_euclid_f32(sc.carrier + h * SCOPE_TWO_PI * turn_hz * sc.tuning.braid_speed, SCOPE_TWO_PI)
+        sc.phase = sc.carrier
+
+        let (nw, nwv) = spring_step_damped(sc.width_pt, sc.width_vel, target_w, w_omega, w_zeta, h)
+        sc.width_pt = nw
+        sc.width_vel = nwv
+
+        sc.elapsed_s = sc.elapsed_s + h
+        sc.time_s = sc.time_s + h
+        if is_rec && !sc.pulse_fired && sc.elapsed_s >= 0.100 {
+            sc.pulse_fired = true
+            let pulse: f32 = 0.74
+            sc.v0.level = hex_dsp.f32_max(sc.v0.level, pulse)
+            sc.v1.level = hex_dsp.f32_max(sc.v1.level, pulse * 0.86)
+            sc.t0.envelope = hex_dsp.f32_max(sc.t0.envelope, pulse * 0.85)
+            sc.t1.envelope = hex_dsp.f32_max(sc.t1.envelope, pulse * 0.76)
+            sc.t0.amplitude = hex_dsp.f32_max(sc.t0.amplitude, pulse * 0.68)
+            sc.t1.amplitude = hex_dsp.f32_max(sc.t1.amplitude, pulse * 0.58)
+            sc.t0.amp_vel = hex_dsp.f32_max(sc.t0.amp_vel, 5.5)
+            sc.t1.amp_vel = hex_dsp.f32_max(sc.t1.amp_vel, 4.6)
+            sc.t0.glow_fast = hex_dsp.f32_max(sc.t0.glow_fast, 0.85)
+            sc.t1.glow_fast = hex_dsp.f32_max(sc.t1.glow_fast, 0.75)
+        }
+        if mode is .Hidden {
+            if !sc.ever_shown {
+                sc.opacity = 0.0
+                sc.opacity_vel = 0.0
+                sc.enter_scale = 0.90
+                sc.enter_scale_vel = 0.0
+            } else if is_timed_exit {
+                let is_gl = hud_motion_is_glass_timed(sc.motion_preset)
+                let f0 = if sc.motion_preset is .GlassMelt || (sc.motion_preset is .GlassSonar && sc.exited_from_proc) { 0.50 } else if is_gl { 0.12 } else if sc.motion_preset is .Orb && sc.exited_from_proc { 0.37 } else if (sc.motion_preset is .Orb) || (sc.motion_preset is .Heartbeat) { 0.14 } else { 0.62 }
+                let f1 = if is_gl || (sc.motion_preset is .Orb) || (sc.motion_preset is .Heartbeat) { 0.98 } else { 0.84 }
+                sc.opacity = if sc.elapsed_s >= exit_dur { 0.0 } else { 1.0 - smoothstep_f32(exit_dur * f0, exit_dur * f1, sc.elapsed_s) }
+                sc.opacity_vel = 0.0
+            } else {
+                let (no, nov) = spring_step_damped(sc.opacity, sc.opacity_vel, 0.0, 30.0, 1.0, h)
+                sc.opacity = hex_dsp.f32_clamp(no, 0.0, 1.0)
+                sc.opacity_vel = nov
+                let (ns, nsv) = spring_step_damped(sc.enter_scale, sc.enter_scale_vel, 0.90, 26.0, 1.0, h)
+                sc.enter_scale = hex_dsp.f32_clamp(ns, 0.85, 1.05)
+                sc.enter_scale_vel = nsv
+            }
+        } else {
+            sc.ever_shown = true
+            let (no, nov) = spring_step_damped(sc.opacity, sc.opacity_vel, 1.0, 54.0, 1.0, h)
+            sc.opacity = hex_dsp.f32_clamp(no, 0.0, 1.0)
+            sc.opacity_vel = nov
+            let (ns, nsv) = spring_step_damped(sc.enter_scale, sc.enter_scale_vel, 1.0, 30.0, 0.96, h)
+            sc.enter_scale = hex_dsp.f32_clamp(ns, 0.85, 1.05)
+            sc.enter_scale_vel = nsv
+        }
+        sc.steps += 1
+        if (sc.steps & 1) == 0 {
+            step_beam(mut sc, 2.0 * h)
+        }
+        n_sub += 1
+    }
+
+    let settled_hidden = if is_timed_exit {
+        !sc.ever_shown || sc.elapsed_s >= exit_dur
+    } else {
+        !sc.ever_shown || sc.opacity <= 0.004 || sc.elapsed_s >= 0.35
+    }
+    if mode is .Hidden && settled_hidden {
+        sc.opacity = 0.0
+        sc.opacity_vel = 0.0
+        sc.enter_scale = 0.90
+        sc.enter_scale_vel = 0.0
+        sc.width_vel = 0.0
+        return false
+    }
+    !(mode is .Hidden) || !settled_hidden
+}
+
+/// Steps the oscilloscope directly from a live microphone linear RMS value using Hex's dBFS `AutoLevel`.
+/// Even while `Hidden`, continues adapting the room noise floor so the first syllable reacts immediately.
+@budget(max_heap_allocs: 0)
+pub fn DotScope.step_rms(mut sc: DotScope, dt_s: f32, mode: HudMode, rms_linear: f32) -> bool {
+    let lvl = sc.auto.step(loudness_db(rms_linear), dt_s)
+    sc.step(dt_s, mode, lvl)
+}
+
+/// Smoothly animates the floating caption toast above/below the pill so it glides in/out cleanly
+/// without jumping or shifting the pill. Returns `true` while the toast is still animating.
+@budget(max_heap_allocs: 0)
+pub fn DotScope.step_caption(mut sc: DotScope, dt_s: f32, has_text: bool) -> bool {
+    sc.caption_alpha = caption_opacity(sc.caption_alpha, dt_s, has_text && !(sc.mode is .Hidden))
+    sc.caption_alpha > 0.004
+}
+
+@budget(max_heap_allocs: 0)
+priv fn caption_opacity(current: f32, dt_s: f32, visible: bool) -> f32 {
+    let h = hex_dsp.f32_clamp(dt_s, 0.0, 0.05)
+    let target: f32 = if visible { 1.0 } else { 0.0 }
+    let tc: f32 = if target > current { 0.040 } else { 0.055 }
+    let a = current + (target - current) * (1.0 - std.f32.exp(0.0 - h / tc))
+    if std.f32.abs(target - a) < 0.004 { target } else { a }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn DotScope.uniforms(sc: DotScope, backing_scale: f32) -> HudUniforms {
+    let mode_u: u32 = match sc.mode {
+        HudMode.Hidden => 0
+        HudMode.Listening => 1
+        HudMode.Processing => 2
+        HudMode.Error => 3
+    }
+    HudUniforms {
+        width_pt: sc.width_pt,
+        height_pt: sc.tuning.height_pt,
+        radius_pt: sc.tuning.height_pt * 0.5,
+        scale: backing_scale,
+        cols: sc.tuning.columns,
+        rows: sc.tuning.rows,
+        mode: mode_u,
+        pad0: 0,
+        energy: sc.energy,
+        phase: sc.phase,
+        opacity: sc.opacity,
+        spacing_pt: sc.tuning.spacing_pt,
+        cool: sc.cool,
+        fail: sc.fail,
+        live: sc.live,
+        glow: (sc.t0.glow + sc.t1.glow) * 0.5,
+    }
+}

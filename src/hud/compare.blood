@@ -1,0 +1,431 @@
+/// Live HUD renderer and voice-reactive orb optics.
+namespace hex
+
+priv fn live_voice_reactivity(glow_fast: f32, fast_level: f32) -> (f32, f32) {
+    let raw = hex_dsp.f32_max(glow_fast * 1.18, fast_level * 1.12)
+    let gated = hex_dsp.f32_clamp((raw - 0.035) / 0.965, 0.0, 1.0)
+    let p = hex_dsp.f32_clamp(fast_level * 1.30, 0.0, 1.0)
+    (gated, p)
+}
+
+/// Smooth exponential filter helper (`tau` seconds).
+@budget(max_heap_allocs: 0)
+priv fn exp_chase(cur: f32, target: f32, dt: f32, tau_up: f32, tau_dn: f32) -> f32 {
+    let clamped_dt = hex_dsp.f32_clamp(dt, 0.0, 0.05)
+    let tau = if target > cur { tau_up } else { tau_dn }
+    let k = clamped_dt / (tau + clamped_dt)
+    hex_dsp.f32_clamp(cur + (hex_dsp.f32_clamp(target, 0.0, 1.0) - cur) * k, 0.0, 1.0)
+}
+
+/// Silky liquid optical envelope (75 ms attack / 260 ms release) for smooth vocal body glow.
+@budget(max_heap_allocs: 0)
+priv fn step_optic_voice(cur: f32, target: f32, dt: f32) -> f32 {
+    exp_chase(cur, target, dt, 0.075, 0.260)
+}
+
+/// Dual-channel syllable onset extractor: tracks fast (22/105 ms) vs slow (220/460 ms) envelopes so
+/// every spoken syllable pops crisply EVEN during continuous non-stop talking!
+@budget(max_heap_allocs: 0)
+priv fn step_optic_syllable(mut fast: f32, mut slow: f32, target: f32, dt: f32) -> f32 {
+    fast = exp_chase(fast, target, dt, 0.022, 0.105)
+    slow = exp_chase(slow, target, dt, 0.220, 0.460)
+    let diff = fast - 0.52 * slow
+    hex_dsp.f32_clamp(diff * 2.15, 0.0, 1.0)
+}
+
+/// Retain the live phase clock for the stationary shimmer. The glass width alone
+/// controls the edge light’s reach, independently of the clock’s spring.
+@derive(Copy)
+pub struct OrbMomentum {
+    priv angle: f32 = 0.0
+    priv vel: f32 = 2.6
+    priv docked: bool = false
+    priv target: f32 = 0.0
+    priv dock_t: f32 = 0.0
+}
+
+@budget(max_heap_allocs: 0)
+pub fn OrbMomentum.step(mut om: OrbMomentum, dt: f32, voice: f32, pulse: f32, want_dock: bool) -> (f32, f32) {
+    let turn: f32 = 6.283185307
+    let cdt = hex_dsp.f32_clamp(dt, 0.0, 0.05)
+    let v = hex_dsp.f32_clamp(voice, 0.0, 1.0)
+    let p = hex_dsp.f32_clamp(pulse, 0.0, 1.0)
+    if !want_dock {
+        om.docked = false
+        let want_v = 2.45 + 2.15 * v + 2.65 * p
+        // Integrate the exponential velocity chase, including the first frame off the spring.
+        let dv = (want_v - om.vel) * (1.0 - std.f32.exp(0.0 - cdt / 0.14))
+        om.angle = om.angle + want_v * cdt - 0.14 * dv
+        om.vel = om.vel + dv
+        om.angle = om.angle - std.f32.floor(om.angle / turn) * turn
+        om.dock_t = exp_chase(om.dock_t, 0.0, cdt, 0.14, 0.16)
+    } else {
+        let omega: f32 = 6.4
+        if !om.docked {
+            om.docked = true
+            // A critical spring approaches monotonically iff v <= omega * distance.
+            // Carry through a too-close apex rather than overshooting and reversing.
+            om.target = if turn - om.angle < om.vel / omega { turn + turn } else { turn }
+        }
+        let sp = Spring { x: om.angle, v: om.vel }
+        let _ = sp.step(om.target, omega, cdt)
+        om.angle = sp.x
+        om.vel = sp.v
+        let dist = std.f32.abs(om.target - om.angle)
+        let landed = 1.0 - hex_dsp.f32_clamp(dist / 0.95, 0.0, 1.0)
+        om.dock_t = exp_chase(om.dock_t, landed * landed * (3.0 - 2.0 * landed), cdt, 0.09, 0.14)
+    }
+    let out_ang = om.angle - std.f32.floor(om.angle / turn) * turn
+    (out_ang, om.dock_t)
+}
+
+/// Perimeter-wrap orbital clock:
+/// - Calm in silence, visibly accelerates while speaking (`gain_v` + `gain_p`).
+/// - When words appear (`want_dock = true`), fires a silky acceleration impulse and wraps
+///   around the expanding glass perimeter (`full_wrap = true` -> full extra lap; `false` ->
+///   snappy forward sweep) before cushioning smoothly into 3 o'clock (`0 mod 2*pi`)!
+@derive(Copy)
+priv enum WrapMode {
+    FullWrap
+    QuickSweep
+}
+
+@derive(Copy)
+pub struct WrapOrbit {
+    priv angle: f32 = 0.0
+    priv vel: f32 = 13.0
+    priv docked: bool = false
+    priv target: f32 = 0.0
+    priv dock_t: f32 = 0.0
+    priv age: f32 = 1.0
+    priv pressure: f32 = 0.0
+    priv accent: f32 = 0.0
+}
+
+@budget(max_heap_allocs: 0)
+pub fn WrapOrbit.launch(mut o: WrapOrbit) {
+    o.angle = 0.0
+    o.vel = 27.0
+    o.docked = false
+    o.target = 0.0
+    o.dock_t = 0.0
+    o.age = 0.0
+    o.pressure = 0.0
+    o.accent = 0.0
+}
+
+/// Short travelling catchlight on entry. The real meter remains at rest
+/// in silence even while the comet is moving at its fastest.
+@budget(max_heap_allocs: 0)
+priv fn WrapOrbit.flash(o: WrapOrbit) -> f32 {
+    smoothstep_f32(0.0, 0.048, o.age) * (1.0 - smoothstep_f32(0.048, 0.275, o.age))
+}
+
+/// While the mic is waiting for its first words, use AutoLevel *before*
+/// the phosphor boost and synthetic kickoff. As the capsule expands, hand
+/// light back to Live Words, retaining one phase and the existing wrap.
+@budget(max_heap_allocs: 0)
+pub fn WrapOrbit.step_words(mut o: WrapOrbit, dt: f32, mic: f32, dock: bool) {
+    let cdt = hex_dsp.f32_clamp(dt, 0.0, 0.05)
+    o.age = ui.clamp01(o.age + cdt)
+    let input = ui.clamp01(mic)
+    let drive = input * (0.17 + 0.83 * input)
+    o.pressure = exp_chase(o.pressure, drive, cdt, 0.024, 0.078)
+    o.accent = exp_chase(o.accent, ui.clamp01((drive - o.pressure) * 2.7), cdt, 0.009, 0.066)
+    o.step(cdt, o.pressure, o.accent, dock, .FullWrap, 1.0)
+}
+
+/// Orb -> capsule optic blend: the launch catchlight and AutoLevel pressure light the round orb, then
+/// hand over to the voice optics as `glass` opens into a capsule. Returns `(body, onset, angle)`.
+/// Shared by the live HUD and the Appearance preview stage.
+@budget(max_heap_allocs: 0)
+pub fn WrapOrbit.glass_terms(o: WrapOrbit, glass: ui.Rect, optic_v: f32, optic_p: f32) -> (f32, f32, f32) {
+    let turn: f32 = 6.283185307
+    let open = smoothstep_f32(0.0, 24.0, glass.w - glass.h)
+    let light = ui.clamp01(o.pressure + 0.68 * o.flash())
+    let spark = ui.clamp01(o.accent + o.flash())
+    (light + (optic_v - light) * open, spark + (optic_p - spark) * open, o.angle - std.f32.floor(o.angle / turn) * turn)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn WrapOrbit.step(
+    mut o: WrapOrbit,
+    dt: f32,
+    voice: f32,
+    pulse: f32,
+    want_dock: bool,
+    mode: WrapMode,
+    speed_scale: f32,
+) {
+    let full_wrap = mode is .FullWrap
+    let turn: f32 = 6.283185307
+    let cdt = hex_dsp.f32_clamp(dt, 0.0, 0.05)
+    let v = hex_dsp.f32_clamp(voice, 0.0, 1.0)
+    let p = hex_dsp.f32_clamp(pulse, 0.0, 1.0)
+    if !want_dock {
+        o.docked = false
+        let want_v = (1.35 + 4.40 * v + 4.80 * p) * speed_scale
+        let tau: f32 = if o.vel > want_v { 0.24 } else { 0.10 }
+        o.vel = o.vel + (want_v - o.vel) * (cdt / (tau + cdt))
+        o.angle = o.angle + o.vel * cdt
+        o.angle = o.angle - std.f32.floor(o.angle / turn) * turn
+        o.dock_t = exp_chase(o.dock_t, 0.0, cdt, 0.14, 0.16)
+        return
+    }
+    if !o.docked {
+        o.docked = true
+        let wrapped = o.angle - std.f32.floor(o.angle / turn) * turn
+        o.angle = wrapped
+        // Fast celebratory wrap-around (FullWrap = ~380 ms whip) or snappy forward sweep (~240 ms)!
+        o.target = if full_wrap { turn + turn } else { turn }
+        let min_launch: f32 = if full_wrap { 24.0 } else { 16.0 }
+        let boosted = o.vel + (if full_wrap { 14.0 } else { 8.0 })
+        o.vel = if boosted > min_launch { boosted } else { min_launch }
+    }
+    let omega: f32 = if full_wrap { 9.6 } else { 11.8 }
+    let sp = Spring { x: o.angle, v: o.vel }
+    let _ = sp.step(o.target, omega, cdt)
+    o.angle = sp.x
+    o.vel = sp.v
+    let dist = std.f32.abs(o.target - o.angle)
+    let landed = 1.0 - hex_dsp.f32_clamp(dist / 1.85, 0.0, 1.0)
+    let smooth_land = landed * landed * (3.0 - 2.0 * landed)
+    o.dock_t = exp_chase(o.dock_t, smooth_land, cdt, 0.055, 0.12)
+}
+
+test "Live Words: the flash and voice modulate light inside a fixed 38 pt orb" {
+    provide { hex_host.StatusHost } {
+        let hud = LiveHudState { mode: .Listening, shader_ready: true, live_preview: true }
+        let scope = DotScope.new(ScopeTuning.default())
+        let cap = LiveCaptionState.new()
+        let fb = ui.engine.FrameBuffers.new()
+        let tb: Vec<u8> = []
+        reserve_hud_buffers(mut fb, mut tb)
+        let dt = 1.0 / 120.0
+        hud.wrap_orbs[1].launch()
+        let peak = 0.0f32
+        let low = 1.0f32
+        for frame in 0..96u64 {
+            let level: f32 = if frame >= 45 && frame < 65 { 1.0 } else { 0.0 }
+            let _ = scope.step(dt, .Listening, level)
+            hud.wrap_orbs[1].step_words(dt, scope.input_level, false)
+            paint_warm_hud(mut fb, mut tb, hud, scope, scope.motion_pose(), cap)
+            let rims = 0u64
+            for q in fb.quads {
+                if q.kind != QUAD_INSET_GLASS { continue }
+                let r = std.simd.f32x4.to_array(q.rect)
+                assert r[2] == 38.0 && r[3] == 38.0
+                assert r[0] + 19.0 == hud.w.to_f32() * 0.5 && r[1] + 19.0 == hud.h.to_f32() - 38.0
+                let sh = std.simd.f16x4.to_array(q.shadow)
+                assert sh[2].to_f32() == 49.0
+                let light = sh[3].to_f32()
+                if frame >= 45 { peak = hex_dsp.f32_max(peak, light) }
+                if frame < 45 && light < low { low = light }
+                rims += 1
+            }
+            assert rims == 1
+        }
+        assert low < 0.01 && peak > 0.95
+        hud.live_words_rim = .Pearl
+        paint_warm_hud(mut fb, mut tb, hud, scope, scope.motion_pose(), cap)
+        let saw_pearl = false
+        for q in fb.quads {
+            if q.kind == QUAD_INSET_GLASS && std.simd.f16x4.to_array(q.shadow)[2].to_f32() == 27.0 { saw_pearl = true }
+        }
+        assert saw_pearl
+    }
+}
+test "Live Words: fast launch, quiet coast, pre-boost syllables and a second impulse into wrap" {
+    for hz in [60u64, 120u64] {
+        let dt = 1.0 / hz.to_f32()
+        let o = WrapOrbit {}
+        o.launch()
+        for _ in 0..(hz / 20) { o.step_words(dt, 0.0, false) }
+        assert o.vel > 19.0 && o.flash() > 0.94
+        assert o.pressure == 0.0
+        for _ in 0..(hz / 2) { o.step_words(dt, 0.0, false) }
+        assert o.flash() == 0.0 && o.vel < 5.0
+        for _ in 0..(hz / 6) { o.step_words(dt, 0.4, false) }
+        let soft = o.pressure
+        for _ in 0..(hz / 8) { o.step_words(dt, 1.0, false) }
+        assert soft > 0.1 && o.pressure > soft + 0.5
+        for _ in 0..(hz / 5) { o.step_words(dt, 0.0, false) }
+        assert o.pressure < soft
+        let coast = o.vel
+        o.step_words(dt, 0.45, true)
+        assert o.vel > coast + 12.0 && o.docked
+        for _ in 0..hz { o.step_words(dt, 0.8, true) }
+        assert o.dock_t > 0.99
+        o.launch()
+        assert o.age == 0.0 && o.pressure == 0.0 && o.dock_t == 0.0
+    }
+}
+
+priv fn cell_glass_slot_code(slot: u64, r: ui.Rect, alpha: f32, style: u64, tint: f32) -> u64
+    needs { hex_host.StatusHost }
+{
+    let radius = (if r.w < r.h { r.w } else { r.h }) * 0.5
+    host_hud_set_glass_slot_code(slot, r.x, r.y, r.w, r.h, radius, alpha, style, tint, 0.0, 0.0, 0.0, 0.0, 0)
+}
+
+/// Holds the Live Words orb steady while listening and applies a restrained symmetric exit tuck
+/// so an expanded word capsule never collapses into a clipped lozenge while fading out.
+@budget(max_heap_allocs: 0)
+priv fn unified_glass_pose(mode: HudMode, base_w: f32, pose: HudMotionPose) -> HudMotionPose {
+    if mode is .Listening { return HudMotionPose {} }
+    if mode is .Hidden {
+        let sy_t = ui.clamp01((1.0 - pose.sy) / 0.24)
+        let op_t = ui.clamp01(1.0 - pose.op)
+        let ex = hex_dsp.f32_max(sy_t, op_t)
+        if base_w <= LIVE_CAP_H + 1.0 {
+            let s = 1.0 - 0.14 * ex
+            return HudMotionPose { sx: s, sy: s, ..pose }
+        }
+        let inset_x = hex_dsp.f32_clamp(base_w * 0.02, 0.0, 7.0) * ex
+        let sx = (base_w - inset_x * 2.0) / base_w
+        let sy = 1.0 - 0.06 * ex
+        return HudMotionPose { sx: sx, sy: sy, ..pose }
+    }
+    pose
+}
+
+/// Exact unified Liquid Glass Orb (38x38 circle at rest) -> Expanding Live Words Capsule geometry.
+/// Shares `cap.capsule_w` (which starts at `LIVE_CAP_MIN_W == LIVE_CAP_H == 38.0`) so width transitions
+/// with 0.000 pt discontinuity and maintains exact symmetric 18 pt left/right text padding!
+@budget(max_heap_allocs: 0)
+priv fn unified_orb_capsule_rect(
+    cap: LiveCaptionState,
+    cx: f32,
+    cy: f32,
+    col_w: f32,
+    pose: HudMotionPose,
+) -> ui.Rect {
+    let max_w = col_w - 28.0
+    let target_w = if cap.words.len() > 0 {
+        hex_dsp.f32_clamp(cap.capsule_w, LIVE_CAP_H, max_w)
+    } else {
+        LIVE_CAP_H
+    }
+    let w = target_w * pose.sx
+    let h = LIVE_CAP_H * pose.sy
+    ui.Rect.new(cx - w * 0.5, cy - h * 0.5, w, h)
+}
+
+/// Two CPU matrices and three pairs of moving crests can be visible
+/// while Metal compiles (2 × 43 × 9 × 2 + 3 × 32 × 2), plus glass and labels.
+priv fn reserve_hud_buffers(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>) {
+    fb.quads.reserve(2048)
+    tb.reserve(1024)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn LiveHudState.has_word_glass(hud: LiveHudState) -> bool {
+    hud.live_preview && hud.live_words_available && !(hud.mode is .Error)
+}
+
+/// Returns `true` when any native Liquid Glass view mutated and needs `flush_sync` lockstep.
+priv fn paint_live_hud(
+    mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, hud: LiveHudState, scope: DotScope, pose: HudMotionPose, u: HudUniforms,
+    controls: HudPillControls, cap: LiveCaptionState, want_cap: bool, bottom_cy: f32,
+) -> bool needs { hex_host.StatusHost } {
+    let dirty = paint_hud_content(mut fb, mut tb, hud, scope, pose, u, controls, cap, want_cap, bottom_cy)
+    if controls.reveal.x > 0.005 {
+        draw_hud_pill_controls(mut fb, mut tb, controls, ui.Rect.new(0.0, 0.0, hud.w.to_f32(), hud.h.to_f32()), Palette.dark(), hud.has_word_glass(), hud.shader_ready)
+    }
+    dirty
+}
+
+priv fn paint_hud_content(
+    mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, hud: LiveHudState, scope: DotScope, pose: HudMotionPose, u: HudUniforms,
+    controls: HudPillControls, cap: LiveCaptionState, want_cap: bool, bottom_cy: f32,
+) -> bool needs { hex_host.StatusHost } {
+    let w = hud.w.to_f32()
+    let h = hud.h.to_f32()
+    let full = ui.Rect.new(0.0, 0.0, w, h)
+    let pal = Palette.dark()
+    // WindowServer multiplies the whole panel once by NSWindow.alphaValue (`hud_window_alpha`),
+    // so internal glass/rim/text alphas omit `pose.op` whenever afterglow is inactive (no op^2 fade).
+    let whole_win = pose.afterglow <= 0.004
+    let eff_op = if whole_win { 1.0 } else { pose.op }
+    let pill_a = ui.clamp01(eff_op * pose.fill_k * (1.0 - 0.55 * pose.soft_k))
+    let raw_cap_a = if whole_win { scope.caption_alpha } else { scope.caption_alpha * scope.opacity }
+    let show_words = !(hud.mode is .Error) && cap.words.len() > 0 && raw_cap_a > 0.01
+    let cap_a = if show_words { ui.clamp01(raw_cap_a) } else { 0.0 }
+    let cphase = if !want_cap { CaptionPhase.Finishing } else if scope.caption_alpha < 0.96 { CaptionPhase.Entering } else { CaptionPhase.Active }
+    let optic_v = hud.optic_v
+    let optic_p = hud.optic_pulse
+
+    if hud.has_word_glass() {
+        fb.clear()
+        tb.clear()
+        let base_full = unified_orb_capsule_rect(cap, w * 0.5, bottom_cy, w, HudMotionPose {})
+        let glass_pose = unified_glass_pose(hud.mode, base_full.w, pose)
+        let wo = hud.wrap_orbs[1]
+        let base = unified_orb_capsule_rect(cap, w * 0.5, bottom_cy, w, glass_pose)
+        let main = controls.reveal.x > 0.0
+        let uni = if main { controls.glass } else { base }
+        let lane = if main { controls.lane(base) } else { base }
+        let (raw_body, onset, ang) = wo.glass_terms(base, optic_v, optic_p)
+        let body = if hud.mode is .Processing {
+            let ramp = smoothstep_f32(0.0, 0.14, scope.elapsed_s)
+            let breath = (0.20 + 0.16 * (0.5 + 0.5 * std.f32.sin(scope.elapsed_s * 5.0))) * ramp
+            hex_dsp.f32_max(raw_body, breath)
+        } else {
+            raw_body
+        }
+        let slot_rc = cell_glass_slot_code(0, uni, pill_a, 1, 0.44)
+        if slot_rc == 0u64 {
+            fb.quads.push(ui.engine.quad(uni, full, ui.engine.QUAD_RECT, ui.engine.QUAD_SQUIRCLE, uni.h * 0.5, 0.0,
+                color_with_alpha(pal.pill_fill, 0.84), ui.Color.clear(), 8.0, 2.5, 0.34, pill_a))
+        }
+        if hud.shader_ready {
+            let rim = glass_material_orb(uni, full, hud.live_words_rim.material(), body, onset, ang, wo.dock_t, 1.0, pill_a, pal)
+            if main { rim.fill = controls.light() }
+            fb.quads.push(rim)
+        }
+        if show_words {
+            let wing = if main { controls.wing() } else { 0.0 }
+            draw_live_words_in_lane(mut fb, mut tb, cap, lane, cap_a, cphase, pal, 6, LIVE_CAP_PAD_X, wing)
+        }
+        let hid_dirty = hide_glass_from(1)
+        return slot_rc == 2u64 || hid_dirty
+    }
+    let half_h = u.height_pt * 0.5
+    let extra = controls.wing() * 2.0
+    let pw = (u.width_pt + extra) * pose.sx
+    let ph = u.height_pt * pose.sy
+    let pill = ui.Rect.new((w - pw) * 0.5, bottom_cy - ph * 0.5, pw, ph)
+    let words = if show_words {
+        live_caption_capsule_rect(cap, w, bottom_cy, half_h, hud.caption_above, cap_a, cphase)
+    } else {
+        ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    }
+    let radius = (if pw < ph { pw } else { ph }) * 0.5
+    let pills_rc = host_hud_set_glass_pills_code(
+        pill.x, pill.y, pw, ph, radius, pill_a, words.x, words.y, words.w, words.h, words.h * 0.5, cap_a,
+    )
+    let native_words = pills_rc != 0u64
+    let surface = if hud.caption_above { PillSurface.OverlayCaptionAbove } else { PillSurface.OverlayCaptionBelow }
+    let err_txt: str = if hud.mode is .Error { hud.shown_text } else { "" }
+    build_single_pill_frame_ex(mut fb, mut tb, scope, hud.scope_style, w, h, hud.scale, surface, err_txt, native_words, extra)
+    if hud.shader_ready && native_words {
+        fb.quads.push(glass_material_pulsed(pill, full, GLASS_OBSIDIAN_CLEAN, optic_v, optic_p, hud.pulse_phase, 1.0, pill_a, pal))
+        if show_words {
+            fb.quads.push(glass_material_pulsed(words, full, GLASS_OBSIDIAN_CLEAN, optic_v, optic_p, hud.pulse_phase, 1.0, cap_a, pal))
+        }
+    }
+    if show_words {
+        let backdrop = if native_words { GlassBackdrop.NativeLiquidGlass } else { GlassBackdrop.MetalFallback }
+        draw_live_caption_ribbon_lens(mut fb, mut tb, cap, optic_v, backdrop, cphase, w, bottom_cy, half_h, hud.caption_above, cap_a, full, pal, 2u32, hud.shader_ready)
+    }
+    pills_rc == 2u64
+}
+
+test "unified_glass_pose keeps orb steady on Listening, tucks orb uniformly, and avoids crushing wide capsules on exit" {
+    let p_listen = unified_glass_pose(.Listening, 38.0, HudMotionPose { sx: 0.92, sy: 0.94, op: 0.5 })
+    assert p_listen.sx == 1.0 && p_listen.sy == 1.0
+    let p_orb = unified_glass_pose(.Hidden, 38.0, HudMotionPose { sx: 0.56, sy: 0.64, op: 0.0 })
+    assert std.f32.abs(p_orb.sx - p_orb.sy) < 0.001 && p_orb.sx > 0.84 && p_orb.sx < 0.88
+    let p_wide = unified_glass_pose(.Hidden, 420.0, HudMotionPose { sx: 0.56, sy: 0.64, op: 0.0 })
+    assert 420.0 * p_wide.sx >= 404.0 && 38.0 * p_wide.sy >= 35.0
+}

@@ -1,0 +1,102 @@
+/// Pure clipboard settle-window and `changeCount`-verified restore scheduler
+/// (`Hex/src/paste/{clipboard_restore,settle}.rs`), including non-blocking queued paste support.
+namespace hex
+
+// Earliest restore handoff. The macOS host also checks that a reader
+// requested the promised text before overwriting a transient paste.
+priv const DEFAULT_RESTORE_DELAY_NS: u64 = 500_000_000
+priv const DEFAULT_SETTLE_WINDOW_NS: u64 = 80_000_000
+
+@derive(Copy, Eq, Show)
+priv enum RestoreAction {
+    Wait
+    /// Clipboard is still untouched (`current_change_count == expected`); restore snapshot now.
+    Restore { token: u64 }
+    /// User or another app wrote the clipboard during the restore window — drop snapshot safely.
+    DropUserModified { token: u64 }
+}
+
+@derive(Copy)
+priv struct PendingRestore {
+    token: u64
+    expected_change_count: i64
+    due_ns: u64
+}
+
+pub struct PasteGate {
+    priv restore_delay_ns: u64 = DEFAULT_RESTORE_DELAY_NS
+    priv settle_window_ns: u64 = DEFAULT_SETTLE_WINDOW_NS
+    priv last_paste_ns: u64 = 0
+    priv has_pasted: bool = false
+    priv next_token: u64 = 1
+    priv pending: Option<PendingRestore> = Option<PendingRestore>.None
+}
+
+@budget(max_heap_allocs: 0)
+pub fn PasteGate.new() -> PasteGate {
+    PasteGate {}
+}
+
+/// How many nanoseconds remain before another synthetic `Cmd+V` should fire so the target app
+/// has finished consuming the previous paste.
+@budget(max_heap_allocs: 0)
+pub fn PasteGate.wait_ns(pg: PasteGate, now_ns: u64) -> u64 {
+    if !pg.has_pasted { return 0 }
+    let ready_at = pg.last_paste_ns + pg.settle_window_ns
+    if now_ns >= ready_at { 0 } else { ready_at - now_ns }
+}
+
+/// Returns `true` when an existing pre-dictation clipboard snapshot should be preserved across
+/// back-to-back dictations (i.e. a restore is still pending AND the user hasn't copied since).
+@budget(max_heap_allocs: 0)
+pub fn PasteGate.should_keep_snapshot(pg: PasteGate, current_change_count: i64) -> bool {
+    match pg.pending {
+        .Some(p) => current_change_count == p.expected_change_count
+        .None => false
+    }
+}
+
+/// Records a newly issued paste and schedules clipboard restoration, returning its snapshot token.
+/// Replaces any older pending restore so back-to-back dictations restore the *original* clipboard
+/// once the final dictation settles.
+@budget(max_heap_allocs: 0)
+pub fn PasteGate.begin_paste(mut pg: PasteGate, post_write_change_count: i64, now_ns: u64) -> u64 {
+    pg.last_paste_ns = now_ns
+    pg.has_pasted = true
+    let tok = pg.next_token
+    pg.next_token += 1
+    pg.pending = .Some(PendingRestore {
+        token: tok,
+        expected_change_count: post_write_change_count,
+        due_ns: now_ns + pg.restore_delay_ns,
+    })
+    tok
+}
+
+/// Cancels any pending clipboard restore (e.g. when `Cmd+V` fails because Accessibility permission
+/// is missing, so the dictated transcript stays safe on the clipboard instead of being overwritten).
+@budget(max_heap_allocs: 0)
+pub fn PasteGate.cancel_restore(mut pg: PasteGate) {
+    pg.pending = .None
+}
+
+/// Checks whether the pending clipboard restore should execute, wait, or abort because the user
+/// copied something new during the restore window.
+@budget(max_heap_allocs: 0)
+pub fn PasteGate.poll_restore(mut pg: PasteGate, now_ns: u64, current_change_count: i64) -> RestoreAction {
+    let .Some(p) = pg.pending else { return .Wait }
+    if current_change_count != p.expected_change_count {
+        pg.pending = .None
+        return .DropUserModified { token: p.token }
+    }
+    if now_ns < p.due_ns {
+        return .Wait
+    }
+    pg.pending = .None
+    .Restore { token: p.token }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn PasteGate.has_pending_restore(pg: PasteGate) -> bool {
+    pg.pending is .Some
+}

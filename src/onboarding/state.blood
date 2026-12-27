@@ -1,0 +1,289 @@
+/// What the first-run guide knows: its steps, the speech model picked for it, how far each permission
+/// has come, and what has been practised. Zero `hex_host` imports; `onboarding_flow` moves it on and
+/// `onboarding_store` keeps it between launches.
+namespace hex
+
+@derive(Copy, Eq, Show)
+pub enum OnboardingStep {
+    Welcome
+    Demo
+    Microphone
+    Accessibility
+    ModelWait
+    TryIt
+    Ready
+}
+
+pub fn OnboardingStep.slug(s: OnboardingStep) -> str {
+    match s {
+        OnboardingStep.Welcome => "welcome"
+        OnboardingStep.Demo => "demo"
+        OnboardingStep.Microphone => "microphone"
+        OnboardingStep.Accessibility => "accessibility"
+        OnboardingStep.ModelWait => "model_wait"
+        OnboardingStep.TryIt => "try_it"
+        OnboardingStep.Ready => "ready"
+    }
+}
+
+pub fn OnboardingStep.from_slug(raw: str) -> Option<OnboardingStep> {
+    let t = std.text.lower(raw.trim())
+    if t == "welcome" { .Some(.Welcome) }
+    else if t == "demo" { .Some(.Demo) }
+    else if t == "microphone" || t == "mic" { .Some(.Microphone) }
+    else if t == "model_wait" || t == "download" { .Some(.ModelWait) }
+    else if t == "try_it" || t == "try" { .Some(.TryIt) }
+    else if t == "accessibility" || t == "ax" { .Some(.Accessibility) }
+    else if t == "ready" { .Some(.Ready) }
+    else { .None }
+}
+
+@derive(Copy, Eq, Show)
+priv enum PracticePhase {
+    Waiting
+    Listening
+    Transcribing
+    TooShort
+    NothingHeard
+    Heard
+    Failed
+}
+
+@derive(Eq, Show)
+priv enum PracticeObservation {
+    Started
+    Partial { text: str }
+    Transcribing
+    Heard { text: str }
+    Discarded
+    Cancelled
+    Failed { message: str }
+}
+
+@derive(Eq, Show)
+priv enum OnboardingAction {
+    PickSlot { slot: u64 }
+    PickInstalled { path: str }
+    Continue
+    /// Back to the list of models.
+    Back
+    /// Past the demo or the practice, to the next thing setup still needs.
+    Skip
+    RetryDownload
+    /// Pick a model file already on this computer.
+    UseFile
+    /// Play a scene while the model finishes.
+    WatchAnother
+    TryAgain
+    /// Bring the practice's score up, or go on if nothing was answered.
+    FinishPractice
+    /// Put the score away and send more messages.
+    KeepPlaying
+    /// Tap the shortcut to start and stop instead of holding it.
+    UseTap
+    Grant { pane: PrivacyPane }
+    /// Clear an older entry that keeps Accessibility off, and ask again.
+    FixGrant
+    ToggleLogin
+    Finish { open_settings: bool }
+    ExitToSettings
+}
+
+@derive(Copy, Eq, Show)
+priv enum OnboardingEffect {
+    None
+    StartDownload { slot: u64 }
+    CancelDownload
+    PickModelFile
+    OpenPrivacy { pane: PrivacyPane }
+    ToggleLogin
+    UseTap
+    Finish { open_settings: bool }
+    ExitToSettings
+}
+
+/// Live readiness snapshot fed into `OnboardingState.apply` and `OnboardingState.poll`.
+@derive(Copy, Eq, Show)
+pub struct OnboardingEnv {
+    priv perms: PermissionsSnap = PermissionsSnap {}
+    /// macOS already refused the microphone, so only System Settings can turn it on.
+    priv mic_denied: bool = false
+    /// The guide's window has the keyboard; while it doesn't, System Settings may.
+    priv front: bool = true
+    priv model_installed: bool = false
+    priv model_state: AsrReadyState = AsrReadyState.Loading
+    priv download: ModelDownloadSnap = ModelDownloadSnap {}
+    priv no_model: bool = false
+}
+
+/// The model is on this computer, so the practice can open while it still loads.
+@budget(max_heap_allocs: 0)
+pub fn OnboardingEnv.model_here(e: OnboardingEnv) -> bool {
+    e.no_model || (e.model_installed && !(e.model_state is .Failed))
+}
+
+/// Every permission is given.
+@budget(max_heap_allocs: 0)
+pub fn OnboardingEnv.granted(e: OnboardingEnv) -> bool { e.perms.mic_ok && e.perms.ax_ok }
+
+/// One row of the list of speech models.
+pub struct OnboardingModelOption {
+    /// Core download slot (`MODEL_SLOT_PARAKEET` / `MODEL_SLOT_COHERE`), or `.None` for an extra installed file.
+    priv slot: Option<u64>
+    priv title: str
+    /// Non-empty when this model is already on disk (including shared Hex models).
+    priv installed_path: str
+}
+
+/// Everything the guide keeps while it is open.
+pub struct OnboardingState {
+    priv active: bool = false
+    priv step: OnboardingStep = OnboardingStep.Welcome
+    priv selected_slot: u64 = MODEL_SLOT_PARAKEET
+    /// Non-empty only when the user picked an installed non-core GGUF model.
+    priv selected_path: str = ""
+    /// The list of models is up and holds the guide until one is chosen.
+    priv choosing: bool = false
+    /// The model was chosen from that list, so later pages lead back to it.
+    priv listed: bool = false
+    /// The chosen model may be fetched: it was picked, or there was nothing to pick from.
+    priv picked: bool = false
+    /// The model was here all along: no download follows along the top.
+    priv had_model: bool = false
+    priv mic_asked: bool = false
+    priv mic_denied: bool = false
+    priv ax_asked: bool = false
+    /// Accessibility is still off long after it should have come on.
+    priv ax_stale: bool = false
+    /// Its older entry has to be cleared.
+    priv ax_reset: bool = false
+    /// When Accessibility was asked for, whether another app came forward since, and when the
+    /// guide was back.
+    priv ax_asked_ns: u64 = 0
+    priv ax_left: bool = false
+    priv ax_back_ns: u64 = 0
+    /// The download's bytes over the last few seconds, with the time of each.
+    priv pace: Vec<(u64, u64)> = []
+    /// Bytes stopped coming a while ago.
+    priv stalled: bool = false
+    priv practice: PracticePhase = PracticePhase.Waiting
+    priv practice_text: str = ""
+    priv practice_error: str = ""
+    /// The practice was opened once.
+    priv practised: bool = false
+    /// The model the guide asked to load.
+    priv staged_path: str = ""
+    priv model_state: AsrReadyState = AsrReadyState.Loading
+    priv no_model: bool = false
+    /// Whether motion is turned down on this Mac was looked up.
+    priv motion_read: bool = false
+    /// The window's size once the guide is over.
+    priv home_w: f32 = DS_WINDOW_W
+    priv home_h: f32 = DS_WINDOW_H
+    priv stage: OnbStage = OnbStage {}
+}
+
+priv fn find_installed_by_filename(models: [InstalledModel], filename: str) -> Option<str> {
+    for m in models {
+        if std.text.eq_ignore_ascii_case(m.filename, filename) {
+            return .Some(m.path.clone())
+        }
+    }
+    .None
+}
+
+priv fn is_core_speech_filename(filename: str) -> bool {
+    for slot in 0..MODEL_SPEECH_CATALOG_COUNT {
+        if core_download_model(slot) is .Some(cm) {
+            if std.text.eq_ignore_ascii_case(filename, cm.filename) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// The models to choose from: Parakeet 0.6B, Cohere Transcribe 2.0, plus at most one
+/// extra already-installed shared model (preferring the currently active one).
+priv fn onboarding_model_options(models: [InstalledModel]) -> Vec<OnboardingModelOption> {
+    let out: Vec<OnboardingModelOption> = []
+    for slot in 0..MODEL_SPEECH_CATALOG_COUNT {
+        let .Some(cm) = core_download_model(slot) else { continue }
+        out.push(OnboardingModelOption {
+            slot: .Some(slot),
+            title: cm.display_name.clone(),
+            installed_path: find_installed_by_filename(models, cm.filename) ?? "",
+        })
+    }
+    let extra_idx: Option<u64> = .None
+    for i in 0..models.len() {
+        if !is_core_speech_filename(models[i].filename) {
+            if models[i].active || extra_idx is .None {
+                extra_idx = .Some(i)
+            }
+        }
+    }
+    if extra_idx is .Some(i) {
+        out.push(OnboardingModelOption { slot: .None, title: models[i].display_name.clone(), installed_path: models[i].path.clone() })
+    }
+    out
+}
+
+/// Returns true when `opt` matches the currently selected model in `s`.
+priv fn onboarding_option_selected(s: OnboardingState, opt: OnboardingModelOption) -> bool {
+    if s.selected_path.len() > 0 {
+        return opt.slot is .None && opt.installed_path == s.selected_path
+    }
+    match opt.slot {
+        .Some(slot) => slot == s.selected_slot
+        .None => false
+    }
+}
+
+/// Returns the on-disk path of the user's chosen model if it is already installed.
+priv fn onboarding_chosen_installed_path(s: OnboardingState, models: [InstalledModel]) -> Option<str> {
+    if s.selected_path.len() > 0 {
+        for m in models {
+            if path_eq(m.path, s.selected_path) {
+                return .Some(m.path.clone())
+            }
+        }
+        return .None
+    }
+    let .Some(cm) = core_download_model(s.selected_slot) else { return .None }
+    find_installed_by_filename(models, cm.filename)
+}
+
+/// Points the guide at the model in use, or else one already on this computer (the recommended one
+/// first), or else the recommended download.
+pub fn OnboardingState.sync_default_model(mut s: OnboardingState, models: [InstalledModel], active_path: str) {
+    for m in models {
+        if active_path.len() > 0 && path_eq(m.path, active_path) {
+            s.select_installed(m)
+            return
+        }
+    }
+    s.selected_path = ""
+    for slot in 0..MODEL_SPEECH_CATALOG_COUNT {
+        let .Some(cm) = core_download_model(slot) else { continue }
+        if find_installed_by_filename(models, cm.filename) is .Some {
+            s.selected_slot = slot
+            return
+        }
+    }
+    s.selected_slot = MODEL_SLOT_PARAKEET
+    if models.len() > 0 { s.selected_path = models[0].path.clone() }
+}
+
+/// Selects a model that is on this computer, as its catalog entry if it has one.
+priv fn OnboardingState.select_installed(mut s: OnboardingState, m: InstalledModel) {
+    for slot in 0..MODEL_SPEECH_CATALOG_COUNT {
+        let .Some(cm) = core_download_model(slot) else { continue }
+        if std.text.eq_ignore_ascii_case(m.filename, cm.filename) {
+            s.selected_slot = slot
+            s.selected_path = ""
+            return
+        }
+    }
+    s.selected_path = m.path.clone()
+}

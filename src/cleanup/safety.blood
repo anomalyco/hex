@@ -1,0 +1,427 @@
+/// Pure-Blood Cleanup v3 lossless atomization, permanent safety vetoes, and clock-time ITN.
+/// Exact port of Hex's `atoms.rs`, `safety.rs`, and `clock.rs` (0 `unsafe`, zero external crates).
+namespace hex
+
+@derive(Copy, Eq, Show)
+pub enum CleanupAction {
+    Keep
+    DeleteOpener
+    DeleteFiller
+    DeleteRestart
+    DeleteCorrection
+}
+
+pub fn CleanupAction.is_delete(a: CleanupAction) -> bool {
+    !(a is CleanupAction.Keep)
+}
+
+priv struct CleanupAtom {
+    core: str
+    trailing_sep: str
+}
+
+pub struct CleanupAtoms {
+    priv leading: str
+    priv items: Vec<CleanupAtom>
+}
+
+/// True for CJK ideographs and full-width punctuation scalars (exact match to `atoms.rs:cjk`).
+priv fn cleanup_is_cjk(cp: u32) -> bool {
+    (cp >= 0x3400u32 && cp <= 0x4dbfu32)
+        || (cp >= 0x4e00u32 && cp <= 0x9fffu32)
+        || (cp >= 0xf900u32 && cp <= 0xfaffu32)
+        || (cp >= 0x20000u32 && cp <= 0x323afu32)
+        || (cp >= 0x3000u32 && cp <= 0x303fu32)
+        || (cp >= 0xff01u32 && cp <= 0xff60u32)
+        || (cp >= 0xffe0u32 && cp <= 0xffeeu32)
+}
+
+priv fn cleanup_is_dash_cp(cp: u32) -> bool {
+    cp == 0x2014u32 || cp == 0x2013u32 // '—' or '–'
+}
+
+priv fn cleanup_starts_with(s: str, at: u64, prefix: str) -> bool {
+    if at + prefix.len() > s.len() { return false }
+    for i in 0..prefix.len() {
+        if s.byte(at + i) != prefix.byte(i) { return false }
+    }
+    true
+}
+
+priv fn cleanup_contains(s: str, needle: str) -> bool {
+    if needle.len() == 0 || needle.len() > s.len() { return false }
+    let limit = s.len() - needle.len()
+    let i: u64 = 0
+    while i <= limit {
+        if cleanup_starts_with(s, i, needle) { return true }
+        i += 1
+    }
+    false
+}
+
+priv fn cleanup_trim_end_ws(s: str) -> str {
+    let end = s.len()
+    while end > 0 {
+        let prev = std.text.char_start_before(s, end)
+        let d = std.text.decode_char(s, prev)
+        if std.text.is_whitespace(d.c) {
+            end = prev
+        } else {
+            break
+        }
+    }
+    s[0..end].clone()
+}
+
+/// Losslessly splits `text` into `leading` whitespace + `(core, trailing_sep)` atoms.
+/// Concatenating `leading` and every `(core, trailing_sep)` is byte-identical to `text`.
+pub fn CleanupAtoms.split(text: str) -> CleanupAtoms {
+    let n = text.len()
+    let first: u64 = 0
+    while first < n {
+        let d = std.text.decode_char(text, first)
+        if !std.text.is_whitespace(d.c) { break }
+        first += d.len
+    }
+    let items: Vec<CleanupAtom> = Vec.with_capacity(16)
+    let pos = first
+    while pos < n {
+        let start = pos
+        let end = pos
+        while end < n {
+            let d = std.text.decode_char(text, end)
+            if std.text.is_whitespace(d.c) { break }
+            end += d.len
+        }
+        let token = text[pos..end]
+        let opaque = cleanup_contains(token, "://")
+            || cleanup_contains(token, "@")
+            || cleanup_starts_with(text, pos, "--")
+        if opaque {
+            pos = end
+        } else {
+            let d0 = std.text.decode_char(text, pos)
+            let cp0 = std.text.scalar_at(text, pos)
+            pos += d0.len
+            if !cleanup_is_cjk(cp0) {
+                while pos < end {
+                    let d = std.text.decode_char(text, pos)
+                    let cp = std.text.scalar_at(text, pos)
+                    if cleanup_is_cjk(cp) || cleanup_is_dash_cp(cp) || cleanup_starts_with(text, pos, "--") {
+                        break
+                    }
+                    pos += d.len
+                }
+            }
+        }
+        let core_end = pos
+        while pos < n {
+            let d = std.text.decode_char(text, pos)
+            let cp = std.text.scalar_at(text, pos)
+            if std.text.is_whitespace(d.c) || cleanup_is_dash_cp(cp) {
+                pos += d.len
+            } else if cleanup_starts_with(text, pos, "--") && pos == core_end {
+                pos += 2
+            } else {
+                break
+            }
+        }
+        items.push(CleanupAtom {
+            core: text[start..core_end].clone(),
+            trailing_sep: text[core_end..pos].clone(),
+        })
+    }
+    CleanupAtoms { leading: text[0..first].clone(), items }
+}
+
+/// Model input words (`core + trailing_sep.trim_end()`, matching `atoms.rs:model_words`).
+pub fn CleanupAtoms.model_words(atoms: CleanupAtoms) -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity(atoms.items.len())
+    for i in 0..atoms.items.len() {
+        let a = atoms.items[i]
+        let trimmed_sep = cleanup_trim_end_ws(a.trailing_sep)
+        if trimmed_sep.len() == 0 {
+            out.push(a.core.clone())
+        } else {
+            out.push(std.text.concat(a.core, trimmed_sep))
+        }
+    }
+    out
+}
+
+/// Lowercase ASCII/alphanumeric core with surrounding punctuation stripped (matches `itn::norm`).
+priv fn cleanup_norm_word(word: str) -> str {
+    let start: u64 = 0
+    while start < word.len() {
+        let d = std.text.decode_char(word, start)
+        let cp = std.text.scalar_at(word, start)
+        if bpe_is_letter(cp) || bpe_is_number(cp) { break }
+        start += d.len
+    }
+    let end = word.len()
+    while end > start {
+        let prev = std.text.char_start_before(word, end)
+        let cp = std.text.scalar_at(word, prev)
+        if bpe_is_letter(cp) || bpe_is_number(cp) { break }
+        end = prev
+    }
+    // Lowercase and fold curly right apostrophe U+2019 to ASCII '\''.
+    std.text.lower(word[start..end]).replace("\u{2019}", "'")
+}
+
+/// Structured tokens must never be repunctuated (`safety.rs:surface_locked`).
+priv fn cleanup_surface_locked(word: str) -> bool {
+    let n = word.len()
+    if cleanup_starts_with(word, 0, "--") { return true }
+    let has_digit = false
+    let has_dot = false
+    let prev_lower = false
+    let pos: u64 = 0
+    while pos < n {
+        let d = std.text.decode_char(word, pos)
+        let cp = std.text.scalar_at(word, pos)
+        if cleanup_is_cjk(cp) { return true }
+        if cp == 0x40u32 || cp == 0x2fu32 || cp == 0x5cu32
+            || cp == 0x5fu32 || cp == 0x60u32 || cp == 0x2du32
+        {
+            return true
+        }
+        if cp == 0x2eu32 { has_dot = true }
+        if bpe_is_number(cp) { has_digit = true }
+        let is_upper = cp >= 0x41u32 && cp <= 0x5au32
+        let is_lower = cp >= 0x61u32 && cp <= 0x7au32
+        if prev_lower && is_upper { return true }
+        prev_lower = is_lower
+        pos += d.len
+    }
+    if has_digit {
+        let nw = cleanup_norm_word(word)
+        let all_ascii_digit = nw.len() > 0
+        for i in 0..nw.len() {
+            let b = nw.byte(i)
+            if b < '0' || b > '9' {
+                all_ascii_digit = false
+                break
+            }
+        }
+        if !all_ascii_digit { return true }
+    }
+    if has_dot {
+        let parts_with_alnum: u64 = 0
+        let part_has = false
+        let p: u64 = 0
+        while p < n {
+            let d = std.text.decode_char(word, p)
+            let cp = std.text.scalar_at(word, p)
+            if cp == 0x2eu32 {
+                if part_has { parts_with_alnum += 1 }
+                part_has = false
+            } else if bpe_is_letter(cp) || bpe_is_number(cp) {
+                part_has = true
+            }
+            p += d.len
+        }
+        if part_has { parts_with_alnum += 1 }
+        if parts_with_alnum > 1 { return true }
+    }
+    false
+}
+
+/// Case-locked atoms: every surface-locked atom plus any atom containing a digit.
+priv fn cleanup_case_locked(word: str) -> bool {
+    if cleanup_surface_locked(word) { return true }
+    let pos: u64 = 0
+    while pos < word.len() {
+        let d = std.text.decode_char(word, pos)
+        if bpe_is_number(std.text.scalar_at(word, pos)) { return true }
+        pos += d.len
+    }
+    false
+}
+
+priv fn cleanup_ends_with_ascii(s: str, suffix: str) -> bool {
+    if suffix.len() > s.len() { return false }
+    let off = s.len() - suffix.len()
+    for i in 0..suffix.len() {
+        if s.byte(off + i) != suffix.byte(i) { return false }
+    }
+    true
+}
+
+priv fn cleanup_word_protected(word: str) -> bool {
+    if cleanup_case_locked(word) { return true }
+    let bare = cleanup_norm_word(word)
+    if bare == "no" || bare == "not" || bare == "never" || bare == "none"
+        || bare == "nothing" || bare == "nobody" || bare == "cannot"
+        || bare == "neither" || bare == "nor" || bare == "without"
+    {
+        return true
+    }
+    cleanup_ends_with_ascii(bare, "n't")
+}
+
+priv fn cleanup_is_quotative(words: [str], i: u64) -> bool {
+    if i == 0 || i + 1 >= words.len() { return false }
+    if cleanup_norm_word(words[i]) != "like" { return false }
+    let left = cleanup_norm_word(words[i - 1])
+    let left_ok = left == "am" || left == "is" || left == "are" || left == "was"
+        || left == "were" || left == "be" || left == "been" || left == "i'm"
+        || left == "he's" || left == "she's" || left == "it's" || left == "we're"
+        || left == "they're" || left == "you're" || left == "say" || left == "says"
+        || left == "said" || left == "go" || left == "goes" || left == "went"
+    if !left_ok { return false }
+    let next_w = words[i + 1]
+    if next_w.len() > 0 {
+        let cp0 = std.text.scalar_at(next_w, 0)
+        if cp0 == 0x22u32 || cp0 == 0x201cu32 || cp0 == 0x2018u32 { return true }
+    }
+    let right = cleanup_norm_word(next_w)
+    right == "i" || right == "we" || right == "you" || right == "he"
+        || right == "she" || right == "they" || right == "it" || right == "let's"
+        || right == "wait" || right == "stop" || right == "hey" || right == "wow"
+        || right == "oh" || right == "what" || right == "why" || right == "how"
+}
+
+priv fn cleanup_is_subordinate_i_mean(words: [str], actions: Vec<CleanupAction>, i: u64) -> bool {
+    if i == 0 || i + 1 >= words.len() { return false }
+    if !(actions[i] is CleanupAction.DeleteFiller && actions[i + 1] is CleanupAction.DeleteFiller) {
+        return false
+    }
+    if cleanup_norm_word(words[i]) != "i" || cleanup_norm_word(words[i + 1]) != "mean" {
+        return false
+    }
+    let prev = words[i - 1]
+    if prev.len() == 0 { return false }
+    let last_cp = std.text.scalar_at(prev, std.text.char_start_before(prev, prev.len()))
+    if !bpe_is_letter(last_cp) && !bpe_is_number(last_cp) { return false }
+    let pb = cleanup_norm_word(prev)
+    pb == "when" || pb == "whenever" || pb == "what" || pb == "whatever" || pb == "if"
+}
+
+/// A restart continues into new words. A punctuated phrase repeated to a
+/// full stop, or a run like "Go, go, go!", can be the point of the sentence.
+priv fn cleanup_emphatic_restart(words: [str], actions: Vec<CleanupAction>, start: u64, end: u64, exact_repeat: bool) -> bool {
+    if end == words.len() { return false }
+    let last = words[end - 1]
+    if !cleanup_ends_with_ascii(last, ",") && !core_ends_terminal(last) { return false }
+    for i in start..end {
+        if !(actions[i] is .DeleteRestart) { return false }
+    }
+    // The prefix match already checked that the entire next copy survives.
+    if exact_repeat && core_ends_terminal(words[end + (end - start) - 1]) { return true }
+    // The tagger can delete several copies together, including just the
+    // middle of a longer run. Require a separate beat for each word.
+    if !core_ends_terminal(words[end]) { return false }
+    let beat = cleanup_norm_word(words[end])
+    if beat.len() == 0 { return false }
+    for i in start..end {
+        if !cleanup_ends_with_ascii(words[i], ",") && !core_ends_terminal(words[i]) { return false }
+        if cleanup_norm_word(words[i]) != beat { return false }
+    }
+    true
+}
+
+/// Permanent safety vetoes (`safety.rs:enforce`): reverts any proposed deletion gap that would
+/// drop a protected word, negation, code token, quotative `"like"`, or the entire utterance.
+priv fn cleanup_safety_enforce(
+    words: [str],
+    mut actions: Vec<CleanupAction>,
+    paired: [bool],
+) -> u64 {
+    let n = actions.len()
+    let restored: u64 = 0
+    let start: u64 = 0
+    while start < n {
+        if !actions[start].is_delete() {
+            start += 1
+            continue
+        }
+        let end = start
+        while end < n && actions[end].is_delete() { end += 1 }
+        let span_len = end - start
+
+        // Check repeated-prefix exemption (e.g. "can't we [uh] can't we").
+        let repeat_end: u64 = 0
+        let split = end
+        while split > start {
+            let rlen = split - start
+            if end + rlen <= n {
+                let bridge_ok = for bi in split..end {
+                    if !(actions[bi] is CleanupAction.DeleteFiller) { break false }
+                } else {
+                    true
+                }
+                let kept_ok = bridge_ok
+                if kept_ok {
+                    for ki in 0..rlen {
+                        if actions[end + ki].is_delete() {
+                            kept_ok = false
+                            break
+                        }
+                    }
+                }
+                let match_ok = kept_ok
+                if match_ok {
+                    for mi in 0..rlen {
+                        let na = cleanup_norm_word(words[start + mi])
+                        let nb = cleanup_norm_word(words[end + mi])
+                        if na.len() == 0 || na != nb {
+                            match_ok = false
+                            break
+                        }
+                    }
+                }
+                if match_ok {
+                    let neg1 = rlen == 1 && (
+                        cleanup_norm_word(words[start]) == "no"
+                        || cleanup_norm_word(words[start]) == "not"
+                        || cleanup_norm_word(words[start]) == "never"
+                    )
+                    if !neg1 {
+                        repeat_end = split
+                        break
+                    }
+                }
+            }
+            split -= 1
+        }
+
+        let veto = cleanup_emphatic_restart(words, actions, start, end, repeat_end == end)
+        for i in start..end {
+            if cleanup_is_quotative(words, i) && (actions[i] is CleanupAction.DeleteFiller) {
+                veto = true
+                break
+            }
+            let in_repeat = repeat_end > 0 && i < repeat_end
+            if !paired[i] && !in_repeat && cleanup_word_protected(words[i]) {
+                veto = true
+                break
+            }
+        }
+        if veto {
+            for i in start..end { actions[i] = CleanupAction.Keep }
+            restored += span_len
+        } else {
+            for i in start..end {
+                if cleanup_is_subordinate_i_mean(words, actions, i) {
+                    actions[i] = CleanupAction.Keep
+                    actions[i + 1] = CleanupAction.Keep
+                    restored += 2
+                }
+            }
+        }
+        start = end
+    }
+    let all_del = n > 0
+    for i in 0..n {
+        if !actions[i].is_delete() {
+            all_del = false
+            break
+        }
+    }
+    if all_del {
+        for i in 0..n { actions[i] = CleanupAction.Keep }
+        restored += n
+    }
+    restored
+}

@@ -1,0 +1,281 @@
+namespace hex
+
+priv const ANNOT_VIDEO_FILE: str = "recording.mp4"
+priv const ANNOT_AUDIO_FILE: str = "audio.wav"
+
+priv fn ast_path_exists(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) ?? false
+}
+
+/// True when rel is a non-empty relative path that stays inside its package:
+/// forward-slash separated, with no empty, '.' or '..' component and no
+/// backslash, colon, or NUL.
+priv fn annot_is_safe_rel_path(rel: str) -> bool {
+    if rel.len() == 0 { return false }
+    let parts = rel.split("/")
+    for part in parts {
+        if part.len() == 0 || part == "." || part == ".." { return false }
+        let i: u64 = 0
+        while i < part.len() {
+            let b: u8 = part.byte(i)
+            if b == '\\' || b == ':' || b == 0u8 || b == '\t' || b == '\r' || b == '\n' { return false }
+            i += 1
+        }
+    }
+    true
+}
+
+/// A fresh package directory leaf: <unix-ms>-<32 lowercase hex>.hexannotation.
+priv fn ast_push_hex16(mut s: str, v: u64) {
+    let hex = "0123456789abcdef"
+    let i: u64 = 0
+    while i < 16 {
+        let shift = (15u64 - i) * 4u64
+        let nib = (v >> shift) & 15u64
+        s.push(hex[nib..(nib + 1)])
+        i += 1
+    }
+}
+
+priv fn annot_format_dir_name(created_at_ms: u64, rand_hi: u64, rand_lo: u64) -> str {
+    let s: str = "${created_at_ms}-"
+    ast_push_hex16(mut s, rand_hi)
+    ast_push_hex16(mut s, rand_lo)
+    s.push(".hexannotation")
+    s
+}
+
+priv fn ast_strip_trailing(dir: str) -> str {
+    path_strip_trailing_dots(dir)
+}
+
+/// Publishes a package manifest last, through a same-directory atomic rename.
+priv fn annot_publish_manifest(dir: str, pkg: AnnotationPackage) -> Result<str, str> needs { std.sys.Fs } {
+    if dir.len() == 0 { return .Err("annotation directory is empty") }
+    let ndir: str = ast_strip_trailing(dir)
+    if (try std.sys.Fs.read_link(ndir)).is_ok() { return .Err("annotation directory cannot be a symlink") }
+    let text: str = annot_serialize_package_json(pkg)
+    let (tpid, tnonce) = std.sys.Fs.temp_seed("annotation.json")
+    let tmp: str = path_join(ndir, ".annotation-${tpid}-${tnonce}.tmp")
+    let dest: str = path_join(ndir, "annotation.json")
+    let made: bool = try {
+        std.sys.Fs.make_dir_all(ndir)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !made { return .Err("could not create annotation directory") }
+    let wrote: bool = try {
+        std.sys.write_text(tmp, text)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !wrote { return .Err("could not write annotation manifest") }
+    let renamed: bool = try {
+        std.sys.Fs.rename(tmp, dest)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !renamed {
+        let _ = (try std.sys.Fs.remove(tmp)).is_ok()
+        return .Err("could not publish annotation manifest")
+    }
+    .Ok(dest)
+}
+
+priv fn ast_rels_safe(paths: [str]) -> bool {
+    for p in paths {
+        if p.len() > 0 && !annot_is_safe_rel_path(p) { return false }
+    }
+    true
+}
+
+priv fn ast_annotation_paths_safe(a: Annotation) -> bool {
+    if a.video.len() > 0 && !annot_is_safe_rel_path(a.video) { return false }
+    if a.audio.len() > 0 && !annot_is_safe_rel_path(a.audio) { return false }
+    if a.contact_sheet.len() > 0 && !annot_is_safe_rel_path(a.contact_sheet) { return false }
+    if !ast_rels_safe(a.clean_frames.view_of()) { return false }
+    for i in 0..a.keyframes.len() {
+        if a.keyframes[i].file.len() > 0 && !annot_is_safe_rel_path(a.keyframes[i].file) { return false }
+        if a.keyframes[i].clean_file.len() > 0 && !annot_is_safe_rel_path(a.keyframes[i].clean_file) { return false }
+    }
+    for i in 0..a.marks.len() {
+        if a.marks[i].frame.len() > 0 && !annot_is_safe_rel_path(a.marks[i].frame) { return false }
+    }
+    true
+}
+
+priv fn annot_read_dir_unchecked(ndir: str) -> Result<(AnnotationPackage, bool), str> needs { std.sys.Fs } {
+    let path: str = ""
+    let is_legacy: bool = false
+    if ndir.ends_with(".scrawl") {
+        path = path_join(ndir, "scrawl.json")
+        is_legacy = true
+    } else if ndir.ends_with(".hexannotation") {
+        path = path_join(ndir, "annotation.json")
+    } else {
+        let new_path: str = path_join(ndir, "annotation.json")
+        if ast_path_exists(new_path) {
+            path = new_path
+        } else {
+            let legacy_path: str = path_join(ndir, "scrawl.json")
+            if ast_path_exists(legacy_path) {
+                path = legacy_path
+                is_legacy = true
+            } else {
+                return .Err("annotation manifest not found")
+            }
+        }
+    }
+    if (try std.sys.Fs.read_link(path)).is_ok() { return .Err("annotation manifest cannot be a symlink") }
+    let st: std.sys.Stat = try {
+        std.sys.Fs.stat(path)?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .NotFound { return .Err("annotation manifest not found") }
+            return .Err("could not stat annotation manifest")
+        }
+    }
+    if !(st.kind is std.sys.FileKind.File) { return .Err("annotation manifest is not a regular file") }
+    if st.len > ANNOT_MAX_MANIFEST_BYTES { return .Err("annotation manifest exceeds 64 MiB limit") }
+    let raw: str = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } => return .Err("could not read annotation manifest"),
+        std.Malformed { .. } => return .Err("annotation manifest is not UTF-8"),
+    }
+    let pkg = annot_parse_package_json(raw)?
+    if pkg.format_version != ANNOT_FORMAT_VERSION { return .Err("unsupported annotation formatVersion") }
+    if pkg.annotation.version != ANNOT_FORMAT_VERSION { return .Err("unsupported annotation version") }
+    if pkg.annotation.id.trim().len() == 0 { return .Err("annotation id is missing") }
+    if !ast_annotation_paths_safe(pkg.annotation) { return .Err("invalid asset path") }
+    .Ok((pkg, is_legacy))
+}
+
+/// Reads one package directory. .hexannotation packages must have annotation.json (a
+/// legacy scrawl.json beside a missing annotation.json is not a completed package);
+/// legacy .scrawl directories, or untyped directories without annotation.json,
+/// read scrawl.json and report is_legacy = true.
+priv fn annot_read_dir(dir: str) -> Result<(AnnotationPackage, bool), str> needs { std.sys.Fs } {
+    if dir.len() == 0 { return .Err("annotation directory is empty") }
+    let ndir: str = ast_strip_trailing(dir)
+    if (try std.sys.Fs.read_link(ndir)).is_ok() { return .Err("annotation directory cannot be a symlink") }
+    annot_read_dir_unchecked(ndir)
+}
+
+priv fn ast_summary_of(a: Annotation) -> str {
+    if a.transcript is .Some(tr) {
+        let text = tr.text.trim()
+        if text.len() > 0 { return text }
+    }
+    let title = a.target.title.trim()
+    if title.len() > 0 { return title }
+    a.target.app.trim()
+}
+
+priv fn annot_discover(roots: [str]) -> Vec<DiscoveredAnnotation> needs { std.sys.Fs } {
+    let candidates: Vec<DiscoveredAnnotation> = []
+    for root in roots {
+        let entries = std.sys.Fs.list(root) ?? []
+        for e in entries {
+            if !(e.kind is .Dir) || e.name.starts_with(".") { continue }
+            let dir = path_join(root, e.name)
+            if (try std.sys.Fs.read_link(dir)).is_ok() { continue }
+            let .Ok((pkg, is_legacy)) = annot_read_dir_unchecked(dir) else { continue }
+            let a: Annotation = pkg.annotation
+            let id: str = a.id.clone()
+            let created: u64 = a.created_at_ms
+            let duration: u64 = a.duration_ms
+            let has_video: bool = a.video.len() > 0
+            let has_audio: bool = a.audio.len() > 0
+            let contact: str = a.contact_sheet.clone()
+            let summary: str = ast_summary_of(a)
+            let dest_title: str = if a.destination is .Some(d) { d.title.clone() } else { "" }
+            let pinned: bool = a.pinned || ast_path_exists(path_join(dir, ".pinned"))
+            let manifest_name: str = if is_legacy { "scrawl.json" } else { "annotation.json" }
+            candidates.push(DiscoveredAnnotation {
+                id: id,
+                dir: dir.clone(),
+                manifest_path: path_join(dir, manifest_name),
+                is_legacy: is_legacy,
+                created_at_ms: created,
+                duration_ms: duration,
+                summary: summary,
+                contact_sheet: contact,
+                has_video: has_video,
+                has_audio: has_audio,
+                pinned: pinned,
+                destination_title: dest_title,
+            })
+        }
+    }
+    candidates.sort_by { a, b =>
+        let la: u8 = if a.is_legacy { 1 } else { 0 }
+        let lb: u8 = if b.is_legacy { 1 } else { 0 }
+        if la != lb { la.cmp(lb) } else { a.dir.cmp(b.dir) }
+    }
+    let seen: Set<str> = Set.with_capacity(candidates.len())
+    let unique: Vec<DiscoveredAnnotation> = Vec.with_capacity(candidates.len())
+    for item in candidates {
+        if !seen.contains_str(item.id) {
+            let _ = seen.insert(item.id.clone())
+            unique.push(item.clone())
+        }
+    }
+    unique.sort_by { a, b =>
+        if a.created_at_ms != b.created_at_ms { b.created_at_ms.cmp(a.created_at_ms) } else { a.dir.cmp(b.dir) }
+    }
+    unique
+}
+
+priv struct AnnotPruneBatch {
+    prune_media_files: Vec<str>,
+    expire_dirs: Vec<str>,
+}
+
+/// Plans retention: legacy and pinned packages are left alone; whole packages expire
+/// after bundle_days, and recording.mp4/audio.wav are pruned after media_days.
+priv fn annot_plan_retention(items: [DiscoveredAnnotation], now_ms: u64, media_days: u64, bundle_days: u64) -> AnnotPruneBatch {
+    let plan: AnnotPruneBatch = AnnotPruneBatch {
+        prune_media_files: [],
+        expire_dirs: [],
+    }
+    for item in items {
+        if item.is_legacy || item.pinned { continue }
+        if now_ms <= item.created_at_ms { continue }
+        let age_days: u64 = (now_ms - item.created_at_ms) / 86_400_000
+        if bundle_days > 0 && age_days >= bundle_days {
+            plan.expire_dirs.push(item.dir.clone())
+            continue
+        }
+        if media_days > 0 && age_days >= media_days {
+            if item.has_video {
+                plan.prune_media_files.push(path_join(item.dir, ANNOT_VIDEO_FILE))
+            }
+            if item.has_audio {
+                plan.prune_media_files.push(path_join(item.dir, ANNOT_AUDIO_FILE))
+            }
+        }
+    }
+    plan
+}
+
+/// Resolves "latest", an exact id, or a unique id prefix into an index into items.
+priv fn annot_resolve_id(items: [DiscoveredAnnotation], spec: str) -> Option<u64> {
+    if items.len() == 0 { return .None }
+    let q: str = spec.trim()
+    if q.len() == 0 || q == "latest" { return .Some(0) }
+    for i in 0..items.len() {
+        if items[i].id == q { return .Some(i) }
+    }
+    let found: Option<u64> = .None
+    for i in 0..items.len() {
+        if items[i].id.starts_with(q) {
+            if found is .Some { return .None }
+            found = .Some(i)
+        }
+    }
+    found
+}

@@ -1,0 +1,402 @@
+/// The first-run guide over the whole companion window: the page on show and the one it replaces, the
+/// bar along the top, and the download that flies between them. Each page is laid out once, for
+/// drawing it and for finding what a press landed on.
+namespace hex
+
+priv const TOP_ROW_Y: f32 = 8.0
+/// Past the window's traffic lights.
+priv const BACK_X: f32 = 91.0
+/// Seconds of the demo before it offers to be skipped.
+priv const SKIP_AFTER: f32 = 2.0
+/// Too short presses before the practice offers to tap the shortcut instead.
+priv const TAPS_BEFORE_OFFER: u64 = 2
+/// When the download has flown past what stands in its way.
+priv const FLOWN: f32 = 0.38
+/// Draw bands a page can use, so the one arriving covers the one leaving.
+priv const PAGE_BANDS: u32 = 46
+
+/// What the pages say, gathered once for a frame or a press.
+priv struct OnbFacts {
+    brand: str
+    /// The shortcut's keycaps, and how it is used: held, tapped or double-tapped.
+    labels: Vec<str>
+    verb: str
+    model: OnbModel
+    /// Why the model can't be had.
+    why: str
+    granted: bool
+    login: OnbLogin
+    options: Vec<OnboardingModelOption>
+}
+
+priv fn OnbFacts.of(st: HistoryUiState, snap: SettingsSnap) -> OnbFacts {
+    let onb = st.onboarding
+    let models = st.models.view_of()
+    let model = onb_model(onb, snap.download, models)
+    let options: Vec<OnboardingModelOption> = if onb.choosing { onboarding_model_options(models) } else { [] }
+    OnbFacts {
+        brand: if st.app_name.len() > 0 { st.app_name.clone() } else { "Blood Hex" }
+        labels: onb_key_labels(snap.hotkey)
+        verb: onb_verb(snap.hotkey)
+        model
+        why: onb_failure(model, st.status_note)
+        granted: snap.perms.mic_ok && snap.perms.ax_ok
+        login: OnbLogin.of(snap)
+        options
+    }
+}
+
+/// What the practice says around its messages.
+priv fn onb_game_look(onb: OnboardingState, snap: SettingsSnap, f: OnbFacts) -> OnbGameLook {
+    let holds = f.verb == "Hold"
+    let offer = holds && onb.stage.game.taps >= TAPS_BEFORE_OFFER && hotkey_tap_allowed(snap.hotkey)
+    let hint = if offer { "Rather not hold it? Tap to start, tap again to stop." } else {
+        match onb.practice {
+            .TooShort if holds => "Keep holding the shortcut while you talk, then let go."
+            .TooShort | .NothingHeard => "${f.brand} didn't hear any words. Try again a little louder."
+            .Failed => "That didn't work. Try again."
+            .Transcribing => "Typing what you said…"
+            _ => ""
+        }
+    }
+    OnbGameLook { brand: f.brand.clone(), labels: f.labels.clone(), verb: f.verb.clone(), warming: !onb.no_model && onb.model_state is .Loading, hint, offer }
+}
+
+priv fn onb_verb(b: HotkeyBinding) -> str {
+    match b.mode {
+        .Tap => "Tap"
+        .DoubleTap => "Double-tap"
+        _ => "Hold"
+    }
+}
+
+/// The guide is laid out for a window of its own size; a smaller one shows it scaled down.
+@budget(max_heap_allocs: 0)
+priv fn onb_scale(w: f32, h: f32) -> f32 { min_f32(1.0, min_f32(w / ONB_WINDOW_W, h / ONB_WINDOW_H)) }
+
+@budget(max_heap_allocs: 0)
+priv fn onb_canvas(st: HistoryUiState, move p: OnbPaint) -> OnbCanvas {
+    let k = onb_scale(st.width, st.height)
+    let g = st.onboarding.stage
+    let ptr = Pointer { hover_x: st.pointer.hover_x / k, hover_y: st.pointer.hover_y / k, ..st.pointer }
+    OnbCanvas { p, w: st.width / k, h: st.height / k, now: g.now(), still: g.still, ptr }
+}
+
+// --- Layout ----------------------------------------------------------------------------------
+
+/// The download rides along the top on the pages between setting up and being ready.
+@budget(max_heap_allocs: 0)
+priv fn OnboardingState.pill_up(s: OnboardingState, page: OnbPage) -> bool {
+    !s.had_model && !(page is .Setup) && !(page is .Models) && !(page is .Waiting) && !(page is .Ready)
+}
+
+priv fn onb_setup_page(st: HistoryUiState, v: OnbCanvas, f: OnbFacts, page: OnbPage) -> OnbSetup {
+    let onb = st.onboarding
+    let waiting = page is .Waiting
+    let blocked = f.model.failed || (onb.stalled && !f.model.here)
+    onb_setup(v, f.model, f.why, OnbOffer {
+        waiting
+        way_out: blocked && f.granted
+        more: waiting && !f.model.here && !f.model.failed && onb.stage.sketches_left()
+    })
+}
+
+/// Top of the demo's heading.
+@budget(max_heap_allocs: 0)
+priv fn demo_y(v: OnbCanvas) -> f32 { v.h * 0.5 - 332.0 }
+
+/// Whether `page` leads back to the model list.
+@budget(max_heap_allocs: 0)
+priv fn OnboardingState.backs(s: OnboardingState, page: OnbPage) -> bool {
+    s.listed && (page is .Demo || page is .Microphone || page is .Waiting || page is .Sketch)
+}
+
+/// Top row `y` in unscaled guide space: on Windows, stays at `40 pt` in window coordinates (below
+/// the 36 pt HTCAPTION drag band and 32 pt Fluent caption buttons) even when the guide scales down.
+@budget(max_heap_allocs: 0)
+priv fn onb_top_row_y(st: HistoryUiState) -> f32 {
+    if !std.os.windows() { return TOP_ROW_Y }
+    let k = hex_dsp.f32_max(onb_scale(st.width, st.height), 0.1)
+    (DS_WIN_TITLEBAR_H + 4.0) / k
+}
+
+/// Back and Skip, along the top. The demo hands its top Skip over to its own `Skip →` once
+/// that is offered, and the practice hides Skip once the finished score card is up.
+priv fn onb_chrome(st: HistoryUiState, v: OnbCanvas, f: OnbFacts, page: OnbPage) -> Vec<OnbSpot> {
+    let out: Vec<OnbSpot> = []
+    let back_x = if std.os.macos() { BACK_X } else { 20.0 }
+    let top_y = onb_top_row_y(st)
+    if st.onboarding.backs(page) { out.push(onb_button_spot(.Back, back_x, top_y, "Back", OnbButtonSpec { kind: .Plain })) }
+    let show_skip = (page is .Game && !onb_game_score_up(st.onboarding.stage.game, v.now))
+        || (page is .Demo && onb_demo_skip(st, v, f).1 < 0.0)
+    if show_skip { out.push(onb_top_skip(st, v)) }
+    out
+}
+
+/// The quiet Skip in the top-right corner.
+priv fn onb_top_skip(st: HistoryUiState, v: OnbCanvas) -> OnbSpot {
+    let quiet = OnbButtonSpec { kind: .Quiet }
+    onb_button_spot(.Skip, v.w - 20.0 - quiet.width("Skip"), onb_top_row_y(st), "Skip", quiet)
+}
+
+/// The demo's own way on, and how long it has been offered; below zero is not yet.
+priv fn onb_demo_skip(st: HistoryUiState, v: OnbCanvas, f: OnbFacts) -> (OnbSpot, f32) {
+    let onb = st.onboarding
+    let from: f32 = match onb.stage.play {
+        .Some(play) if !(onb.had_model && f.granted) => play.typing + SKIP_AFTER
+        _ => 0.0
+    }
+    let on = OnbButtonSpec { kind: .Faint, font: ONB_SMALL, h: 24.0, px: 9.0, radius: 4.0, arrow: 12.0, gap: 4.0 }
+    (onb_button_spot(.Continue, (v.w - on.width("Skip")) * 0.5, demo_y(v) + 640.0, "Skip", on), v.now - from)
+}
+
+/// Everything on the page on show that can be pressed.
+priv fn onb_spots(st: HistoryUiState, snap: SettingsSnap, v: OnbCanvas) -> Vec<OnbSpot> {
+    let onb = st.onboarding
+    let f = OnbFacts.of(st, snap)
+    let page = onb.stage.page
+    let out = onb_chrome(st, v, f, page)
+    let own: Vec<OnbSpot> = match page {
+        .Setup | .Waiting => onb_setup_page(st, v, f, page).spots(f.model)
+        .Models => onb_models(v, f.options.len()).spots(f.options.view_of())
+        .Microphone | .Accessibility => onb_permits(v, onb, snap.perms, page is .Accessibility, f.brand).spots()
+        .Ready => onb_ready(v, f.login, f.brand).spots()
+        .Game => onb_game_spots(v, onb.stage.game, onb_game_look(onb, snap, f))
+        .Demo => {
+            let (skip, up) = onb_demo_skip(st, v, f)
+            if up >= 0.0 { [skip] } else { [] }
+        }
+        .Sketch => []
+    }
+    for s in own { out.push(s.clone()) }
+    out
+}
+
+// --- Input -----------------------------------------------------------------------------------
+
+priv fn onboarding_click(st: HistoryUiState, snap: SettingsSnap, x: f32, y: f32) -> HistoryUiAction {
+    let k = onb_scale(st.width, st.height)
+    let v = onb_canvas(st, OnbPaint { c: OnbColors.of(false), clip: 0, band: 0, fonts: false, photo: ui.ImageId.none() })
+    for s in onb_spots(st, snap, v) {
+        if rect_contains(slop(s.rect, 2.0), x / k, y / k) { return .Onboarding { act: s.act.clone() } }
+    }
+    .None
+}
+
+/// What Return and Escape do on the page on show.
+priv fn onboarding_key(st: HistoryUiState, snap: SettingsSnap, key: i32) -> HistoryUiAction {
+    let onb = st.onboarding
+    let page = onb.stage.page
+    if key == 13i32 {
+        return if page is .Models || page is .Ready { .Onboarding { act: .Continue } } else { .None }
+    }
+    if key != 27i32 { return .None }
+    if page is .Demo { return .Onboarding { act: .Continue } }
+    let busy = page is .Game && (onb.practice is .Listening || onb.practice is .Transcribing)
+    if busy { .None } else { .Onboarding { act: .ExitToSettings } }
+}
+
+/// Answers typed into the practice instead of said, and its score scrolled. True if `ev` was that.
+priv fn onboarding_answer(mut st: HistoryUiState, ev: ui.engine.HostEvent) -> bool {
+    if !(st.onboarding.stage.page is .Game) { return false }
+    let now = st.onboarding.stage.now()
+    if ev.kind == ui.engine.EV_SCROLL {
+        let game = st.onboarding.stage.game
+        if game.playing() { return false }
+        st.onboarding.stage.game.scroll = hex_dsp.f32_clamp(game.scroll - ev.b.to_f32() / 16.0, 0.0, game.scroll_room())
+        return true
+    }
+    if (ev.mods & 15u32 & ~2u32) != 0u32 { return false }
+    if ev.kind == ui.engine.EV_TEXT || (ev.kind == ui.engine.EV_KEY && ev.a == 32i32) {
+        let typed = ""
+        let _ = typed.push_scalar(if ev.kind == ui.engine.EV_TEXT { ev.b.to_u32() } else { 32 })
+        st.onboarding.stage.game.type_in(typed, now)
+        return true
+    }
+    if ev.kind != ui.engine.EV_KEY { return false }
+    if ev.a == 127i32 {
+        st.onboarding.stage.game.rub_out(now)
+        return true
+    }
+    if ev.a != 13i32 { return false }
+    let typed = st.onboarding.stage.game.typed.clone()
+    if typed.trim().len() > 0 { st.onboarding.stage.game.paste(typed, now) }
+    true
+}
+
+/// Routes companion window events while the guide is open.
+priv fn onboarding_dispatch(mut st: HistoryUiState, snap: SettingsSnap, ev: ui.engine.HostEvent) -> HistoryUiAction {
+    if ev.kind == ui.engine.EV_QUIT {
+        return .Close
+    }
+    if ev.kind == ui.engine.EV_FOCUS || ev.kind == ui.engine.EV_BLUR {
+        st.window_active = ev.kind == ui.engine.EV_FOCUS
+        st.dirty = true
+        return .None
+    }
+    if ev.kind == ui.engine.EV_MOVE || ev.kind == ui.engine.EV_UP || ev.kind == ui.engine.EV_DOWN {
+        let p = st.pointer
+        if ev.a < 0i32 || ev.b < 0i32 {
+            p.pointer_inside = false
+        } else {
+            p.hover_x = ev.a.to_f32() / 16.0
+            p.hover_y = ev.b.to_f32() / 16.0
+            p.pointer_inside = true
+        }
+        p.mouse_down = if ev.kind == ui.engine.EV_DOWN { true } else if ev.kind == ui.engine.EV_UP { false } else { p.mouse_down }
+        st.pointer = p
+        st.dirty = true
+        if ev.kind == ui.engine.EV_DOWN && p.pointer_inside {
+            return onboarding_click(st, snap, p.hover_x, p.hover_y)
+        }
+        return .None
+    }
+    if onboarding_answer(mut st, ev) {
+        st.dirty = true
+        return .None
+    }
+    if ev.kind == ui.engine.EV_KEY && (ev.mods & 15u32) == 0u32 { return onboarding_key(st, snap, ev.a) }
+    .None
+}
+
+// --- Drawing ---------------------------------------------------------------------------------
+
+/// Where the download stood on `page`, for its flight to the next one.
+priv fn onb_download_rect(st: HistoryUiState, v: OnbCanvas, f: OnbFacts, page: OnbPage) -> Option<ui.Rect> {
+    if st.onboarding.pill_up(page) { return .Some(onb_corner_pill_rect(v, f.model)) }
+    if page is .Setup || page is .Waiting { .Some(onb_setup_page(st, v, f, page).bar) } else { .None }
+}
+
+/// One page at `v.now`, playing whatever it plays.
+priv fn draw_onb_page(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, snap: SettingsSnap, v: OnbCanvas, f: OnbFacts, page: OnbPage, pill: OnbPill) {
+    let onb = st.onboarding
+    let g = onb.stage
+    match page {
+        .Setup | .Waiting => draw_onb_setup(mut fb, mut tb, v, onb_setup_page(st, v, f, page), f.model, pill.scope, f.brand, f.why, f.model.remaining(onb.pace))
+        .Models => draw_onb_models(mut fb, mut tb, v, onb_models(v, f.options.len()), onb, f.options.view_of(), f.model, f.brand)
+        .Demo => {
+            if g.play is .Some(play) { draw_onb_demo(mut fb, mut tb, v.p, play, pill, v.w * 0.5, demo_y(v), f.labels, onb_deck_keys(snap.hotkey), f.verb, f.brand, v.now, v.still) }
+            let (skip, up) = onb_demo_skip(st, v, f)
+            if up >= 0.0 {
+                let m = onb_mark(fb)
+                skip.draw(mut fb, mut tb, OnbCanvas { p: v.p.up(PAGE_BANDS - 1), ..v }, v.p.c.bg_deep)
+                onb_settle(mut fb, m, OnbPose { alpha: onb_spring(up, 0.6, 0.0) })
+            }
+        }
+        .Microphone | .Accessibility => draw_onb_permits(mut fb, mut tb, v, onb_permits(v, onb, snap.perms, page is .Accessibility, f.brand), if g.page == page { g.clock - g.granted } else { ONB_NEVER })
+        .Sketch => { if g.sketch is .Some(scene) { draw_onb_sketch(mut fb, mut tb, v, scene, g.sketch_t(), f.brand) } }
+        .Game => draw_onb_game(mut fb, mut tb, v, g.game, onb_game_look(onb, snap, f), pill)
+        .Ready => {
+            let mark = onb_corner_pill_rect(v, f.model)
+            let from: Option<ui.Rect> = if v.from is .Some { .Some(ui.Rect.new(mark.x + 9.0, mark.y + 7.0, 16.0, 16.0)) } else { .None }
+            draw_onb_ready(mut fb, mut tb, v, onb_ready(v, f.login, f.brand), f.brand, f.labels, f.verb, from, g.clock - g.login_on)
+        }
+    }
+}
+
+/// A scene from life without the app, to watch while the model finishes.
+priv fn draw_onb_sketch(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, v: OnbCanvas, scene: OnbScene, t: f32, brand: str) {
+    let all = onb_mark(fb)
+    let card_h = onb_chat_h(1)
+    let top = (v.h - 84.0 - card_h) * 0.5
+    let head = onb_mark(fb)
+    onb_heading(mut fb, mut tb, v, top, "Without ${brand}", "")
+    onb_text_mid(mut fb, mut tb, v.p, v.w * 0.5, top + 43.0, scene.script.lead, ONB_LEAD, v.p.c.muted)
+    onb_settle(mut fb, head, v.rise(0.0, 8.0))
+    let card = onb_mark(fb)
+    draw_onb_scene(mut fb, mut tb, v.p, (v.w - ONB_CHAT_W) * 0.5, top + 84.0, scene, t, v.still)
+    onb_settle(mut fb, card, OnbPose { alpha: onb_spring(v.now, 0.3, 0.0) })
+    onb_settle(mut fb, all, OnbPose { alpha: v.landed() })
+}
+
+/// The quiet lines at the foot of a page: where your voice goes, or why the mic shows as on.
+@derive(Copy, Eq)
+priv enum OnbNote { None, Voice, Mic }
+
+@budget(max_heap_allocs: 0)
+priv fn onb_note(f: OnbFacts, page: OnbPage) -> OnbNote {
+    if f.model.failed { return .None }
+    match page {
+        .Setup | .Models | .Microphone => .Voice
+        .Game | .Ready => .Mic
+        _ => .None
+    }
+}
+
+priv fn draw_onb_note(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, v: OnbCanvas, f: OnbFacts, note: OnbNote, shown: f32) {
+    let m = onb_mark(fb)
+    match note {
+        .None => ()
+        .Voice => onb_foot(mut fb, mut tb, v, .Lock, "${f.brand} hears you on this computer. Your voice never leaves it.", "")
+        .Mic => {
+            let keys = onb_join_keys(f.labels, KeycapPlatform.current())
+            let when = if f.verb == "Hold" { "while you hold" } else { "after you ${std.text.lower(f.verb)}" }
+            let mic_note = if std.os.macos() {
+                "macOS shows the mic as on because ${f.brand} keeps it warm, so dictation starts instantly."
+            } else if std.os.windows() {
+                "Windows shows the mic as on because ${f.brand} keeps it warm, so dictation starts instantly."
+            } else {
+                "Your mic may show as on because ${f.brand} keeps it warm, so dictation starts instantly."
+            }
+            onb_foot(mut fb, mut tb, v, .Mic, mic_note, "It only records ${when} ${keys}.")
+        }
+    }
+    onb_settle(mut fb, m, OnbPose { alpha: shown })
+}
+
+/// Draws the guide over the whole window.
+priv fn draw_onboarding_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, snap: SettingsSnap, full: ui.Rect) {
+    let g = st.onboarding.stage
+    let clip = fb.clips.len().to_u32()
+    fb.clips.push(ui.engine.clip_rect_uniform(full, 0.0))
+    let p = OnbPaint { c: OnbColors.of(companion_is_light(st)), clip, band: 0, fonts: g.art.fonts, photo: g.art.photo, lit: st.companion_shader_ready }
+    let c = p.c
+    onb_fill(mut fb, p, full, 0.0, c.bg_deep)
+    let m = onb_mark(fb)
+    let f = OnbFacts.of(st, snap)
+    let v = onb_canvas(st, p.at(1))
+    let up = st.onboarding.pill_up(g.page)
+    let was_up = st.onboarding.pill_up(g.last)
+    let from: Option<ui.Rect> = if v.now < 1.2 && up != was_up && !v.still { onb_download_rect(st, v, f, g.last) } else { .None }
+    let flies = from is .Some && (up || g.page is .Waiting || g.page is .Ready)
+    if g.leaving() {
+        let old = onb_mark(fb)
+        let last = OnbCanvas { now: g.clock - g.last_opened, ptr: Pointer {}, flown: flies, ..v }
+        draw_onb_page(mut fb, mut tb, st, snap, last, f, g.last, g.last_pill)
+        let u = onb_spring(v.now, 0.26, 0.0)
+        onb_settle(mut fb, old, OnbPose { dy: if v.still { 0.0 } else { -8.0 * u }, alpha: 1.0 - u })
+        v = OnbCanvas { p: p.at(1 + onb_bands(g.last)), ..v }
+    }
+    if flies { v = OnbCanvas { from, late: FLOWN, ..v } }
+    draw_onb_page(mut fb, mut tb, st, snap, v, f, g.page, g.pill)
+    let bar = OnbCanvas { p: p.at(120), ..v }
+    // A note that two pages share stays where it is.
+    let note = onb_note(f, g.page)
+    let last_note = if g.last == g.page { OnbNote.None } else { onb_note(f, g.last) }
+    let turned = onb_spring(v.now, 0.3, 0.0)
+    draw_onb_note(mut fb, mut tb, bar, f, note, if note == last_note { 1.0 } else { turned })
+    if g.leaving() && note != last_note { draw_onb_note(mut fb, mut tb, bar, f, last_note, 1.0 - turned) }
+    if up {
+        let rest = onb_corner_pill_rect(bar, f.model)
+        let pill = onb_mark(fb)
+        draw_onb_corner_pill(mut fb, mut tb, bar, f.model, if from is .Some(r) { onb_flown(r, rest, v.now, true) } else { rest })
+        if from is .None && !was_up { onb_settle(mut fb, pill, bar.arrive(v.now, bar.w * 0.5, 24.0)) }
+    }
+    for s in onb_chrome(st, bar, f, g.page) {
+        let m = onb_mark(fb)
+        s.draw(mut fb, mut tb, bar, c.bg_deep)
+        if s.act is .Back && !st.onboarding.backs(g.last) { onb_settle(mut fb, m, bar.arrive(v.now, s.rect.x + s.rect.w * 0.5, s.rect.y + s.rect.h * 0.5)) }
+    }
+    let (_, demo_up) = onb_demo_skip(st, bar, f)
+    if g.page is .Demo && demo_up >= 0.0 && demo_up < 0.6 {
+        // The top Skip fades out as the demo's own `Skip →` springs in below.
+        let m = onb_mark(fb)
+        onb_top_skip(st, bar).draw(mut fb, mut tb, bar, c.bg_deep)
+        onb_settle(mut fb, m, OnbPose { alpha: 1.0 - onb_spring(demo_up, 0.6, 0.0) })
+    }
+    onb_settle(mut fb, m, OnbPose { scale: onb_scale(st.width, st.height) })
+}
+
+/// Draw bands `page` uses.
+@budget(max_heap_allocs: 0)
+priv fn onb_bands(page: OnbPage) -> u32 { if page is .Demo || page is .Sketch || page is .Game { PAGE_BANDS } else { 6 } }

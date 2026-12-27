@@ -1,0 +1,178 @@
+namespace release
+
+@derive(std.Json, std.Eq)
+pub struct Install {
+    pub version: str,
+    pub target: str,
+    pub distribution: str,
+    pub rollout_bucket: u8,
+    pub sha256: Option<str> = .None,
+    pub channel: Option<str> = .None,
+}
+
+@derive(Copy, std.Eq)
+pub enum Reason {
+    Update,
+    Required,
+    Switch,
+}
+
+/// Only an eligible direct install gets a download. Binds the display version,
+/// identity, and file together so staging never takes an unrelated expected hash.
+@derive(std.Eq)
+pub struct Download {
+    priv app: str,
+    priv artifact: str,
+    priv platform: str,
+    priv channel: str,
+    priv version: str,
+    priv file: Target,
+}
+
+pub fn Download.app(d: Download) -> str { d.app.clone() }
+pub fn Download.artifact(d: Download) -> str { d.artifact.clone() }
+pub fn Download.platform(d: Download) -> str { d.platform.clone() }
+pub fn Download.channel(d: Download) -> str { d.channel.clone() }
+pub fn Download.version(d: Download) -> str { d.version.clone() }
+pub fn Download.target(d: Download) -> Target { d.file.clone() }
+
+@derive(std.Eq)
+pub enum Decision {
+    Reject { reason: str },
+    None { reason: str },
+    Install { reason: Reason, download: Download },
+    Notify {
+        reason: Reason,
+        version: str,
+        distribution: str,
+        command: Option<str>,
+        notes_url: Option<str>,
+    },
+}
+
+/// Evaluate a Release v1 manifest using `base_path` (e.g. `"/release"` or `""`).
+/// Build identity precedes switches and mandatory releases. An older display
+/// version may deliberately be the current release, e.g. on rollback.
+pub fn decide_at(
+    base_path: str,
+    app: str,
+    artifact: str,
+    channel: str,
+    source: str,
+    install: Install,
+) -> Decision {
+    if install.version.len() == 0 || install.rollout_bucket >= 100 {
+        return .Reject { reason: "malformed" }
+    }
+    let m = parse_manifest_at(source, base_path) ?? return .Reject { reason: "malformed" }
+    if m.app != app { return .Reject { reason: "wrong_app" } }
+    if m.artifact != artifact { return .Reject { reason: "wrong_artifact" } }
+    if m.channel != channel { return .Reject { reason: "wrong_channel" } }
+
+    let rel = m.release
+    let candidate = rel.version.clone()
+    let target: Option<Target> = .None
+    let command: Option<str> = .None
+    if install.distribution == "direct" {
+        let file = rel.target(install.target) ?? return .None { reason: "no_target" }
+        target = .Some(file)
+    } else if install.distribution != "unknown" {
+        for dist in rel.distributions {
+            if dist.kind == install.distribution {
+                let current = dist.version ?? return .None { reason: "distribution_pending" }
+                candidate = current.clone()
+                command = dist.command.clone()
+                break
+            }
+        } else {
+            return .None { reason: "distribution_unlisted" }
+        }
+    }
+    let running = candidate == install.version
+    if target is .Some(file) && install.sha256 is .Some(hash) { running = file.sha256 == hash }
+    if running { return .None { reason: "up_to_date" } }
+
+    let reason: Reason = if install.channel is .Some(home) && home != channel {
+        .Switch
+    } else if rel.required {
+        .Required
+    } else if install.rollout_bucket < rel.rollout_percent {
+        .Update
+    } else {
+        return .None { reason: "rollout_deferred" }
+    }
+    if target is .Some(file) {
+        return .Install {
+            reason,
+            download: Download {
+                app: m.app,
+                artifact: m.artifact,
+                platform: install.target.clone(),
+                channel: m.channel,
+                version: candidate,
+                file: file.clone(),
+            },
+        }
+    }
+    .Notify {
+        reason,
+        version: candidate,
+        distribution: install.distribution.clone(),
+        command,
+        notes_url: rel.notes_url.clone(),
+    }
+}
+
+/// Evaluate a Release v1 manifest using the standard `"/release"` mount path.
+pub fn decide(app: str, artifact: str, channel: str, source: str, install: Install) -> Decision {
+    decide_at(DEFAULT_BASE_PATH, app, artifact, channel, source, install)
+}
+
+/// Evaluate a Release v1 manifest against the identity and base path in `config`.
+pub fn decide_with(config: Config, source: str, install: Install) -> Decision {
+    let base = config.validate() ?? return .Reject { reason: "malformed" }
+    decide_at(base.path, config.app, config.artifact, config.channel, source, install)
+}
+
+pub fn Reason.label(r: Reason) -> str {
+    match r {
+        .Update => "update",
+        .Required => "required",
+        .Switch => "switch",
+    }
+}
+
+/// The protocol's full-archive JSON projection. Managed upgrade commands are
+/// display text and are never executed by the updater.
+pub fn Decision.value(d: Decision) -> std.json.Value {
+    let out = std.json.object()
+    match d {
+        .Reject { reason } => {
+            out.push("action", .Str("reject"))
+            out.push("reason", json_string(reason))
+        }
+        .None { reason } => {
+            out.push("action", .Str("none"))
+            out.push("reason", json_string(reason))
+        }
+        .Install { reason, download } => {
+            out.push("action", .Str("install"))
+            out.push("reason", .Str(reason.label()))
+            out.push("version", json_string(download.version))
+            let file = std.json.object()
+            file.push("url", json_string(download.file.url))
+            file.push("size", json_number(download.file.size))
+            file.push("sha256", json_string(download.file.sha256))
+            out.push("target", file.finish())
+        }
+        .Notify { reason, version, distribution, command, notes_url } => {
+            out.push("action", .Str("notify"))
+            out.push("reason", .Str(reason.label()))
+            out.push("version", json_string(version))
+            out.push("distribution", json_string(distribution))
+            if command is .Some(cmd) { out.push("command", json_string(cmd)) }
+            if notes_url is .Some(url) { out.push("notes_url", json_string(url)) }
+        }
+    }
+    out.finish()
+}

@@ -1,0 +1,711 @@
+/// Thin macOS FFI wrappers for Hex parity features (annotation overlay & media renderer).
+namespace hex
+
+priv fn host_annot_overlay_open_flags(x: f64, y: f64, w: f64, h: f64, flags: u64) -> bool needs { hex_host.StatusHost } {
+    hex_host.StatusHost.annot_overlay_open(x, y, w, h, flags) != 0
+}
+
+priv fn host_annot_overlay_set_hold_draw(active: bool) needs { hex_host.StatusHost } {
+    let _ = hex_host.StatusHost.annot_overlay_set_hold_draw(if active { 1u64 } else { 0u64 })
+}
+
+priv struct HostAnnotResult {
+    kind: u64
+    title: str = ""
+    detail: str = ""
+    thumb_path: str = ""
+    sessions_tsv: str = ""
+}
+
+priv fn host_annot_capsule_set_result(res: HostAnnotResult) needs { hex_host.StatusHost } {
+    let tb = std.bytes.of_str(res.title)
+    let db = std.bytes.of_str(res.detail)
+    let pb = std.bytes.of_str(res.thumb_path)
+    let sb = std.bytes.of_str(res.sessions_tsv)
+    let _ = hex_host.StatusHost.annot_capsule_set_result(res.kind, tb.view_of(), db.view_of(), pb.view_of(), sb.view_of())
+}
+
+priv fn host_annot_overlay_update(elapsed_ms: u64, mic_level: f32) needs { hex_host.StatusHost } {
+    let _ = hex_host.StatusHost.annot_overlay_update(elapsed_ms, mic_level)
+}
+
+priv fn host_annot_overlay_poll_action() -> u64 needs { hex_host.StatusHost } {
+    hex_host.StatusHost.annot_overlay_poll_action()
+}
+
+priv fn host_annot_overlay_drain_strokes_tsv() -> str needs { hex_host.StatusHost } {
+    provide { Arena } {
+        let buf: [u8] = std.slice.new<u8>(65536, 0u8)
+        let raw_n = hex_host.StatusHost.annot_overlay_drain_strokes_tsv(mut buf)
+        let n = if raw_n > buf.len() { buf.len() } else { raw_n }
+        hex_host.slice_to_str_exact(buf, n) ?? ""
+    }
+}
+
+priv fn host_annot_overlay_close() needs { hex_host.StatusHost } {
+    let _ = hex_host.StatusHost.annot_overlay_close()
+}
+
+priv fn host_loopback_http(method: str, host: str, port: u64, path: str, auth_header: str, body: str, timeout_ms: u64) -> Option<(u64, str)> needs { hex_net.LoopbackHttp } {
+    hex_net.loopback_http_str(method, host, port, path, auth_header, body, timeout_ms)
+}
+
+/// Outcome of polling a non-blocking loopback HTTP request started with `host_loopback_http_submit`.
+priv enum AsyncHttpPoll {
+    Pending
+    Done { status: u64, body: str }
+    Failed
+}
+
+/// Queues a loopback-only HTTP request on `hex_net`'s serial worker ring. Returns `0` on invalid input, else a nonzero token.
+priv fn host_loopback_http_submit(method: str, host: str, port: u64, path: str, auth_header: str, body: str, timeout_ms: u64) -> u64 needs { hex_net.LoopbackHttp } {
+    hex_net.loopback_http_submit_str(method, host, port, path, auth_header, body, timeout_ms)
+}
+
+/// Polls a non-blocking loopback HTTP request without allocating a response buffer while pending.
+priv fn host_loopback_http_poll(token: u64) -> AsyncHttpPoll needs { hex_net.LoopbackHttp } {
+    if token == 0 {
+        return AsyncHttpPoll.Failed
+    }
+    match hex_net.loopback_http_poll_all(token) {
+        .Pending => AsyncHttpPoll.Pending
+        .Failed { .. } => AsyncHttpPoll.Failed
+        .Done { status, body } => {
+            if body.is_empty() {
+                return AsyncHttpPoll.Done { status, body: "" }
+            }
+            let text = try { std.text.from_utf8_slice(body.view_of())? } catch { std.Malformed { .. } => return AsyncHttpPoll.Failed }
+            AsyncHttpPoll.Done { status, body: text }
+        }
+    }
+}
+
+priv fn host_file_stat_dev_ino(path: str) -> Option<(u64, u64)> needs { hex_host.StatusHost } {
+    provide { Arena } {
+        let pb = std.bytes.of_str(path)
+        let words: [u64] = std.slice.new<u64>(2, 0u64)
+        if hex_host.StatusHost.file_stat_dev_ino(pb.view_of(), mut words) == 0 { return .None }
+        .Some((words[0], words[1]))
+    }
+}
+
+priv fn host_chmod_private(path: str, is_dir: bool) -> bool needs { hex_host.StatusHost } {
+    let pb = std.bytes.of_str(path)
+    hex_host.StatusHost.chmod_private(pb.view_of(), if is_dir { 1u64 } else { 0u64 }) != 0
+}
+
+priv fn host_realpath(path: str) -> Option<str> needs { hex_host.StatusHost } {
+    provide { Arena } {
+        let pb = std.bytes.of_str(path)
+        let buf: [u8] = std.slice.new<u8>(4096, 0u8)
+        let raw_n = hex_host.StatusHost.realpath_buf(pb.view_of(), mut buf)
+        hex_host.slice_to_str_exact(buf, raw_n)
+    }
+}
+
+priv fn host_random_u64() -> u64 needs { hex_host.StatusHost } {
+    hex_host.StatusHost.random_u64()
+}
+
+priv fn host_write_file_private(path: str, content: str) -> bool needs { hex_host.StatusHost } {
+    let pb = std.bytes.of_str(path)
+    let db = std.bytes.of_str(content)
+    hex_host.StatusHost.write_file_private(pb.view_of(), db.view_of()) != 0
+}
+priv fn host_paste_picker_open(rows_tsv: str, selected_idx: u64) -> bool needs { hex_host.StatusHost } {
+    let rb = std.bytes.of_str(rows_tsv)
+    hex_host.StatusHost.paste_picker_open(rb.view_of(), selected_idx) != 0
+}
+
+priv fn host_paste_picker_close() needs { hex_host.StatusHost } {
+    let _ = hex_host.StatusHost.paste_picker_close()
+}
+
+priv fn host_paste_picker_is_open() -> bool needs { hex_host.StatusHost } {
+    hex_host.StatusHost.paste_picker_is_open() != 0
+}
+
+priv fn host_paste_picker_poll() -> (u64, u64) needs { hex_host.StatusHost } {
+    provide { Arena } {
+        let words: [u64] = std.slice.new<u64>(2, 0u64)
+        let act = hex_host.StatusHost.paste_picker_poll(mut words)
+        (act, words[1])
+    }
+}
+
+priv fn host_local_api_start(discovery_path: str) -> u64 needs { hex_net.LocalApi } {
+    hex_net.LocalApi.start(discovery_path)
+}
+
+priv fn host_local_api_poll() -> Option<(u64, str, str, bool)> needs { hex_net.LocalApi } {
+    hex_net.local_api_poll_utf8()
+}
+
+/// Bounded regular-file read via `hex_net.read_file_small` (refuses symlinks on the immediate
+/// parent directory or leaf, FIFOs, sockets, directories, and files exceeding `max_bytes`).
+/// Returns `.Ok(.None)` when missing, `.Ok(.Some(text))` on success, `.Err(msg)` otherwise.
+priv fn host_read_file_small_utf8(path: str, max_bytes: u64) -> Result<Option<str>, str> needs { std.sys.Fs } {
+    let cap = if max_bytes > 1_048_576u64 { 1_048_576u64 } else { max_bytes }
+    match hex_net.read_file_small(path, cap) {
+        .NotFound => .Ok(.None)
+        .Rejected => .Err("unreadable, symlinked, or oversized file")
+        .Ok { bytes } => {
+            try { .Ok(.Some(std.text.from_utf8_slice(bytes.view_of())?)) } catch { std.Malformed { .. } => .Err("invalid utf-8") }
+        }
+    }
+}
+
+priv fn host_local_api_respond(req_id: u64, status: u64, content_type: str, body: str) -> bool needs { hex_net.LocalApi } {
+    hex_net.local_api_respond_str(req_id, status, content_type, body)
+}
+
+priv fn host_local_api_stop() needs { hex_net.LocalApi } {
+    let _ = hex_net.LocalApi.stop()
+}
+
+priv fn host_shot_editor_open(path: str) -> bool needs { hex_host.StatusHost } {
+    let pb = std.bytes.of_str(path)
+    hex_host.StatusHost.shot_editor_open(pb.view_of()) != 0
+}
+
+priv fn host_shot_editor_close() needs { hex_host.StatusHost } {
+    hex_host.StatusHost.shot_editor_close()
+}
+
+priv fn host_system_is_dark() -> bool needs { hex_host.StatusHost } {
+    hex_host.StatusHost.system_is_dark() != 0
+}
+
+priv fn host_write_file_atomic(path: str, content: str, follow_parent: bool) -> bool needs { hex_host.StatusHost } {
+    let pb = std.bytes.of_str(path)
+    let cb = std.bytes.of_str(content)
+    let fp: u64 = if follow_parent { 1u64 } else { 0u64 }
+    hex_host.StatusHost.write_file_atomic(pb.view_of(), cb.view_of(), 16_777_216u64, fp) != 0
+}
+
+
+priv fn host_pick_open_file(title: str, exts_csv: str) -> Option<str> needs { hex_host.StatusHost } {
+    let tb = std.bytes.of_str(title)
+    let eb = std.bytes.of_str(exts_csv)
+    provide { Arena } {
+        let buf: [u8] = std.slice.new<u8>(4096u64, 0u8)
+        let n = hex_host.StatusHost.pick_open_file(tb.view_of(), eb.view_of(), mut buf)
+        hex_host.slice_to_str_exact(buf, n)
+    }
+}
+
+priv fn host_pick_save_file(title: str, default_name: str, exts_csv: str) -> Option<str> needs { hex_host.StatusHost } {
+    let tb = std.bytes.of_str(title)
+    let nb = std.bytes.of_str(default_name)
+    let eb = std.bytes.of_str(exts_csv)
+    provide { Arena } {
+        let buf: [u8] = std.slice.new<u8>(4096u64, 0u8)
+        let n = hex_host.StatusHost.pick_save_file(tb.view_of(), nb.view_of(), eb.view_of(), mut buf)
+        hex_host.slice_to_str_exact(buf, n)
+    }
+}
+
+priv fn host_file_drop_attach(title: str) -> bool needs { hex_host.StatusHost } {
+    let tb = std.bytes.of_str(title)
+    hex_host.StatusHost.file_drop_attach(tb.view_of()) != 0
+}
+
+priv fn host_file_drop_detach() needs { hex_host.StatusHost } {
+    hex_host.StatusHost.file_drop_detach()
+}
+
+priv fn host_file_drop_is_hovering() -> bool needs { hex_host.StatusHost } {
+    hex_host.StatusHost.file_drop_is_hovering() != 0
+}
+
+priv fn host_file_drop_poll() -> Option<str> needs { hex_host.StatusHost } {
+    provide { Arena } {
+        let buf: [u8] = std.slice.new<u8>(4096u64, 0u8)
+        let n = hex_host.StatusHost.file_drop_poll(mut buf)
+        hex_host.slice_to_str_exact(buf, n)
+    }
+}
+
+priv fn host_audio_decode_start(job_id: u64, in_path: str, out_path: str) -> u64 needs { hex_host.StatusHost } {
+    let ib = std.bytes.of_str(in_path)
+    let ob = std.bytes.of_str(out_path)
+    hex_host.StatusHost.audio_decode_start(job_id, ib.view_of(), ob.view_of())
+}
+
+priv fn host_audio_decode_cancel() needs { hex_host.StatusHost } {
+    hex_host.StatusHost.audio_decode_cancel()
+}
+
+priv fn host_write_file_excl(path: str, content: str, max_bytes: u64) -> u64 needs { hex_host.StatusHost } {
+    let pb = std.bytes.of_str(path)
+    let cb = std.bytes.of_str(content)
+    hex_host.StatusHost.write_file_excl(pb.view_of(), cb.view_of(), max_bytes)
+}
+
+priv fn host_audio_decode_poll() -> (u64, u64) needs { hex_host.StatusHost } {
+    provide { Arena } {
+        let jid: [u64] = std.slice.new<u64>(1u64, 0u64)
+        let st = hex_host.StatusHost.audio_decode_poll(mut jid)
+        (st, jid[0])
+    }
+}
+
+priv fn host_download_start(
+    job_id: u64,
+    slot: u64,
+    kind: u64,
+    url: str,
+    models_dir: str,
+    filename: str,
+    expected_bytes: u64,
+    sha256_hex: str,
+    user_agent: str,
+) -> bool needs { hex_host.StatusHost } {
+    hex_host.StatusHost.download_start(
+        job_id,
+        slot,
+        kind,
+        url,
+        models_dir,
+        filename,
+        expected_bytes,
+        sha256_hex,
+        user_agent,
+    ) != 0
+}
+
+priv fn host_download_cancel() needs { hex_host.StatusHost } {
+    hex_host.StatusHost.download_cancel()
+}
+
+/// Returns `(state, job_id, slot, bytes_done, bytes_total, err_msg)`.
+priv fn host_download_poll() -> (u64, u64, u64, u64, u64, str) needs { hex_host.StatusHost } {
+    provide { Arena } {
+        let w: [u64] = std.slice.new<u64>(5u64, 0u64)
+        let err_buf: [u8] = std.slice.new<u8>(256u64, 0u8)
+        let en = hex_host.StatusHost.download_poll(mut w, mut err_buf)
+        let msg = hex_host.slice_to_str_exact(err_buf, en) ?? ""
+        (w[0], w[1], w[2], w[3], w[4], msg)
+    }
+}
+
+priv fn host_bundle_id() -> str needs { hex_host.PasteHost } {
+    provide { Arena } {
+        let buf: [u8] = std.slice.new<u8>(256u64, 0u8)
+        let n = hex_host.PasteHost.bundle_id(mut buf)
+        hex_host.slice_to_str_exact(buf, n) ?? ""
+    }
+}
+
+priv fn host_bundle_path() -> str needs { hex_host.PasteHost } {
+    provide { Arena } {
+        let buf: [u8] = std.slice.new<u8>(4096u64, 0u8)
+        let n = hex_host.PasteHost.bundle_path(mut buf)
+        hex_host.slice_to_str_exact(buf, n) ?? ""
+    }
+}
+
+priv fn host_bundle_executable_path() -> str needs { hex_host.PasteHost } {
+    provide { Arena } {
+        let buf: [u8] = std.slice.new<u8>(4096u64, 0u8)
+        let n = hex_host.PasteHost.bundle_executable_path(mut buf)
+        hex_host.slice_to_str_exact(buf, n) ?? ""
+    }
+}
+
+priv fn host_bundle_replaceable(path: str) -> bool needs { hex_host.PasteHost } {
+    if path.len() == 0 { return false }
+    hex_host.PasteHost.bundle_replaceable(path) != 0
+}
+
+priv fn host_relaunch_bundle(path: str) -> bool needs { hex_host.PasteHost } {
+    if path.len() == 0 { return false }
+    hex_host.PasteHost.relaunch_bundle(path) != 0
+}
+
+priv fn host_ctl_busy(handle: u64) -> bool needs { hex_net.Ctl } {
+    handle != 0 && hex_net.Ctl.busy(handle)
+}
+
+priv struct HostRecHudState {
+    kind: u64 = 0
+    mode: u64 = 0
+    flags: u64 = 0
+    elapsed_ms: u64 = 0
+    fps: u64 = 60
+    max_height: u64 = 0
+    mic_level: f32 = 0.0f32
+    sys_level: f32 = 0.0f32
+    meta_tsv: str = ""
+}
+
+priv fn host_rec_hud_update(st: HostRecHudState) -> bool needs { hex_host.StatusHost } {
+    let mb = std.bytes.of_str(st.meta_tsv)
+    hex_host.StatusHost.rec_hud_update(st.kind, st.mode, st.flags, st.elapsed_ms, st.fps, st.max_height, st.mic_level, st.sys_level, mb.view_of()) != 0
+}
+
+priv fn host_rec_hud_poll() -> (u64, u64) needs { hex_host.StatusHost } {
+    provide { Arena } {
+        let w: [u64] = std.slice.new<u64>(2, 0u64)
+        let n = hex_host.StatusHost.rec_hud_poll(mut w)
+        if n == 0 { (0u64, 0u64) } else { (w[0], w[1]) }
+    }
+}
+
+priv fn host_rec_hud_set_display(did: u64) needs { hex_host.StatusHost } {
+    let _ = hex_host.StatusHost.rec_hud_set_display(did)
+}
+
+priv fn host_rec_hud_close() needs { hex_host.StatusHost } {
+    let _ = hex_host.StatusHost.rec_hud_close()
+}
+
+priv fn host_opencode_service_json() -> str needs { hex_net.ServiceDiscovery } {
+    hex_net.ServiceDiscovery.opencode_service_json()
+}
+@derive(Copy)
+priv struct HostRecAudioMute {
+    mic: bool = false
+    sys: bool = false
+}
+
+priv fn host_screen_rec_set_audio_mute(mute: HostRecAudioMute) needs { hex_host.StatusHost } {
+    let _ = hex_host.StatusHost.screen_rec_set_audio_mute(if mute.mic { 1u64 } else { 0u64 }, if mute.sys { 1u64 } else { 0u64 })
+}
+
+priv fn host_screen_rec_set_effects_flags(flags: u64) needs { hex_host.StatusHost } {
+    let _ = hex_host.StatusHost.screen_rec_set_effects_flags(flags)
+}
+
+priv fn host_rec_editor_open(path: str) -> bool needs { hex_host.StatusHost } {
+    let pb = std.bytes.of_str(path)
+    hex_host.StatusHost.rec_editor_open(pb.view_of()) != 0
+}
+
+priv fn host_rec_editor_close() needs { hex_host.StatusHost } {
+    hex_host.StatusHost.rec_editor_close()
+}
+
+priv fn host_browser_call_pages_tsv(bundle: str) -> str needs { hex_host.AudioHost } {
+    if bundle.len() == 0 { return "" }
+    provide { Arena } {
+        let bb = std.bytes.of_str(bundle)
+        let buf: [u8] = std.slice.new<u8>(4096, 0u8)
+        let n = hex_host.AudioHost.browser_call_pages(bb.view_of(), mut buf)
+        hex_host.slice_to_str_exact(buf, n) ?? ""
+    }
+}
+
+priv fn host_slack_speakers_start() -> bool needs { hex_host.AudioHost } {
+    hex_host.AudioHost.slack_speakers_start() != 0
+}
+
+priv fn host_slack_speakers_stop() needs { hex_host.AudioHost } {
+    let _ = hex_host.AudioHost.slack_speakers_stop()
+}
+
+priv fn host_slack_speakers_poll() -> str needs { hex_host.AudioHost } {
+    provide { Arena } {
+        let buf: [u8] = std.slice.new<u8>(16384, 0u8)
+        let n = hex_host.AudioHost.slack_speakers_poll(mut buf)
+        hex_host.slice_to_str_exact(buf, n) ?? ""
+    }
+}
+
+priv fn host_cam_pip_set(visible: bool, frame_shape: u64, anchor_x: f64, anchor_y: f64, size_pt: f64) -> bool needs { hex_host.StatusHost } {
+    hex_host.StatusHost.cam_pip_set(if visible { 1u64 } else { 0u64 }, frame_shape, anchor_x, anchor_y, size_pt) != 0
+}
+
+priv struct HostJscLoadReq {
+    bundle_json: str
+    entry_name: str
+    config_dir: str
+    trust_path: str
+    timeout_ms: u64 = 2000
+}
+
+priv const HOST_JSC_STATUS_INIT_BYTES: u64 = 262_144
+priv const HOST_JSC_STATUS_MAX_BYTES: u64 = 4_194_304
+priv const HOST_JSC_OUT_BYTES: u64 = 65_536
+
+priv fn host_jsc_load_bundle(req: HostJscLoadReq) -> (bool, str)
+    needs { hex_host.StatusHost }
+{
+    let (ok, truncated, inline_st) = provide { Arena } {
+        let bb = std.bytes.of_str(req.bundle_json)
+        let eb = std.bytes.of_str(req.entry_name)
+        let db = std.bytes.of_str(req.config_dir)
+        let tb = std.bytes.of_str(req.trust_path)
+        let buf: [u8] = std.slice.new<u8>(HOST_JSC_STATUS_INIT_BYTES, 0u8)
+        let lens: [u64] = std.slice.new<u64>(2, 0u64)
+        let loaded = hex_host.StatusHost.jsc_load_bundle(bb.view_of(), eb.view_of(), db.view_of(), tb.view_of(), req.timeout_ms, mut buf, mut lens) != 0
+        let over = lens[0] > buf.len() || lens[1] > buf.len()
+        let txt = if over { "" } else { hex_host.slice_to_str_exact(buf, lens[0]) ?? "" }
+        (loaded, over, txt)
+    }
+    if truncated {
+        return (ok, host_jsc_status_json())
+    }
+    (ok, inline_st)
+}
+
+priv fn host_jsc_unload() needs { hex_host.StatusHost } {
+    hex_host.StatusHost.jsc_unload()
+}
+
+priv fn host_jsc_set_error(err: str) needs { hex_host.StatusHost } {
+    let eb = std.bytes.of_str(err)
+    hex_host.StatusHost.jsc_set_error(eb.view_of())
+}
+
+priv fn host_jsc_status_json() -> str needs { hex_host.StatusHost } {
+    provide { Arena } {
+        let buf: [u8] = std.slice.new<u8>(HOST_JSC_STATUS_INIT_BYTES, 0u8)
+        let raw_n = hex_host.StatusHost.jsc_status_json(mut buf)
+        if raw_n <= buf.len() {
+            return hex_host.slice_to_str_exact(buf, raw_n) ?? ""
+        }
+        if raw_n > HOST_JSC_STATUS_MAX_BYTES {
+            return ""
+        }
+        let big: [u8] = std.slice.new<u8>(raw_n, 0u8)
+        let got = hex_host.StatusHost.jsc_status_json(mut big)
+        if got > big.len() { return "" }
+        hex_host.slice_to_str_exact(big, got) ?? ""
+    }
+}
+
+/// Decodes a JSC call output buffer without ever returning `.Ok` on truncated or invalid UTF-8 text.
+priv fn host_jsc_decode_result(ok: bool, buf: [u8], copied: u64, required: u64) -> Result<str, str> {
+    let cap = buf.len()
+    if ok {
+        if copied > cap || required > cap {
+            let need = if required > copied { required } else { copied }
+            return .Err("Error: script output (${need} bytes) exceeded ${cap}-byte buffer")
+        }
+        if copied == 0 { return .Ok("") }
+        return match hex_host.slice_to_str_exact(buf, copied) {
+            .Some(s) => .Ok(s)
+            .None => .Err("Error: script output was not valid UTF-8")
+        }
+    }
+    if required > cap {
+        return .Err("Error: script output (${required} bytes) exceeded ${cap}-byte buffer")
+    }
+    let n = if copied > cap { cap } else { copied }
+    let msg = hex_host.slice_to_str_exact(buf, n) ?? ""
+    if msg.is_empty() { .Err("Error: script call failed") } else { .Err(msg) }
+}
+
+priv fn host_jsc_transform(id: str, text: str, ctx_json: str, timeout_ms: u64) -> Result<str, str>
+    needs { hex_host.StatusHost }
+{
+    provide { Arena } {
+        let ib = std.bytes.of_str(id)
+        let tb = std.bytes.of_str(text)
+        let cb = std.bytes.of_str(ctx_json)
+        let buf: [u8] = std.slice.new<u8>(HOST_JSC_OUT_BYTES, 0u8)
+        let lens: [u64] = std.slice.new<u64>(2, 0u64)
+        let ok = hex_host.StatusHost.jsc_transform(ib.view_of(), tb.view_of(), cb.view_of(), timeout_ms, mut buf, mut lens) != 0
+        host_jsc_decode_result(ok, buf, lens[0], lens[1])
+    }
+}
+
+priv fn host_jsc_match_command(phrase: str, ctx_json: str, timeout_ms: u64) -> Result<str, str>
+    needs { hex_host.StatusHost }
+{
+    provide { Arena } {
+        let pb = std.bytes.of_str(phrase)
+        let cb = std.bytes.of_str(ctx_json)
+        let buf: [u8] = std.slice.new<u8>(HOST_JSC_OUT_BYTES, 0u8)
+        let lens: [u64] = std.slice.new<u64>(2, 0u64)
+        let ok = hex_host.StatusHost.jsc_match_command(pb.view_of(), cb.view_of(), timeout_ms, mut buf, mut lens) != 0
+        host_jsc_decode_result(ok, buf, lens[0], lens[1])
+    }
+}
+
+priv fn host_jsc_dir_fingerprint(dir_path: str) -> u64 needs { hex_host.StatusHost } {
+    if dir_path.len() == 0 { return 0 }
+    let db = std.bytes.of_str(dir_path)
+    hex_host.StatusHost.jsc_dir_fingerprint(db.view_of())
+}
+
+/// Runs a short system command (2 s timeout), returning stdout or `.None` on failure.
+priv fn host_command_output(program: str, move args: Vec<str>) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    cmd.args = move args
+    cmd.timeout_ns = 2_000_000_000
+    try {
+        .Some(std.sys.Process.run(cmd)?.stdout)
+    } catch {
+        std.sys.IoError { .. } => .None
+        std.sys.Nonzero { .. } => .None
+    }
+}
+
+/// Reads macOS Reduce Motion (`com.apple.universalaccess reduceMotion`). Returns `false` off macOS.
+priv fn host_reduce_motion() -> bool needs { std.sys.Process } {
+    if std.os.target_os() != 1u8 { return false }
+    let calm = host_command_output("/usr/bin/defaults", ["read", "com.apple.universalaccess", "reduceMotion"])
+    calm is .Some(said) && said.trim() == "1"
+}
+
+/// Resets the app's macOS Accessibility TCC entry via `tccutil`. No-op off macOS or for empty IDs.
+priv fn host_reset_accessibility(bundle_id: str) needs { std.sys.Process } {
+    if std.os.target_os() != 1u8 || bundle_id.is_empty() { return }
+    let _ = host_command_output("/usr/bin/tccutil", ["reset", "Accessibility", bundle_id.clone()])
+}
+
+/// Spawns the updater helper subprocess with a minimal clean environment and piped stdio.
+priv fn host_spawn_updater_helper(exe_path: str, move args: Vec<str>) -> Option<std.sys.IoChild>
+    needs { std.sys.Process }
+{
+    if std.os.target_os() != 1u8 || exe_path.is_empty() { return .None }
+    let cmd = std.sys.command(exe_path)
+    cmd.args = move args
+    cmd.env = .Some(["PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL=C"])
+    try {
+        .Some(std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+}
+
+/// Hidden helper subprocess: runs `release.fetch_decision` or `download_and_stage` + `apply`.
+/// `--internal-update-check <version> <bucket> <scratch>`
+/// `--internal-update-stage <version> <bucket> <bundle_path> <scratch>`
+priv fn cmd_updater_internal(is_stage: bool, args: [str]) -> u8
+    needs { std.sys.Fs, std.sys.FsSys, std.sys.Random, std.os.Libc, std.sys.Process, std.sys.Stdio, release.Darwin }
+{
+    let need = if is_stage { 4u64 } else { 3u64 }
+    if args.len() != need {
+        write_upd_line("ERROR\tInvalid updater arguments")
+        return 2u8
+    }
+    let version = args[0]
+    let .Some(bucket_u64) = parse_u64_opt(args[1]) else {
+        write_upd_line("ERROR\tInvalid rollout bucket")
+        return 2u8
+    }
+    if bucket_u64 >= 100 || !release.is_version(version) {
+        write_upd_line("ERROR\tInvalid updater version or bucket")
+        return 2u8
+    }
+    let bundle_path = if is_stage { args[2] } else { "" }
+    let scratch = if is_stage { args[3] } else { args[2] }
+    if !scratch.starts_with("/") {
+        write_upd_line("ERROR\tInvalid scratch path")
+        return 2u8
+    }
+    if is_stage && !updater_is_eligible(UPDATER_BUNDLE_ID, bundle_path, version, true) {
+        write_upd_line("ERROR\tBundle not eligible for update")
+        return 2u8
+    }
+    let cfg = updater_config(version)
+    let install = cfg.install("direct", bucket_u64.to_u8())
+    let decision = try {
+        release.fetch_decision(cfg, install, scratch)?
+    } catch {
+        e => {
+            write_upd_line("ERROR\t${sanitize_upd_msg(e.message())}")
+            return 1u8
+        }
+    }
+    match decision {
+        release.Decision.None => {
+            write_upd_line("UP_TO_DATE")
+            return 0u8
+        }
+        release.Decision.Reject { reason } => {
+            write_upd_line("ERROR\t${sanitize_upd_msg(reason)}")
+            return 1u8
+        }
+        release.Decision.Notify { version: nver, .. } => {
+            write_upd_line("ERROR\tUpdate ${sanitize_upd_msg(nver)} requires manual install")
+            return 1u8
+        }
+        release.Decision.Install { reason, download } => {
+            if reason is .Switch {
+                write_upd_line("SWITCH\t${download.channel()}")
+                return 0u8
+            }
+            let ver = download.version()
+            if !is_stage {
+                write_upd_line("AVAILABLE\t${ver}")
+                return 0u8
+            }
+            let stage = try {
+                release.download_and_stage(cfg, download, bundle_path, scratch)?
+            } catch {
+                e => {
+                    write_upd_line("ERROR\t${sanitize_upd_msg(e.message())}")
+                    return 1u8
+                }
+            }
+            write_upd_line("STAGED\t${ver}")
+            let cmd_bytes = try {
+                std.sys.Stdio.read_all_bytes(64u64)?
+            } catch {
+                std.sys.IoError { .. } => std.bytes.Bytes.new()
+            }
+            let cmd_str = (try cmd_bytes.to_str()).ok() ?? ""
+            if cmd_str.trim() != "APPLY" {
+                let _ = try {
+                    release.discard(move stage)?
+                    true
+                } catch {
+                    e => {
+                        std.sys.Stdio.eprintln("warning: updater discard: ${e.message()}")
+                        false
+                    }
+                }
+                return 0u8
+            }
+            let promo: Option<release.Promotion> = try {
+                .Some(release.apply(mut stage)?)
+            } catch {
+                e => {
+                    if e is .Rollback {
+                        write_upd_line("ROLLBACK\t${stage.stage_dir()}")
+                    } else {
+                        write_upd_line("ERROR\t${sanitize_upd_msg(e.message())}")
+                    }
+                    let _ = try {
+                        release.discard(move stage)?
+                        true
+                    } catch {
+                        e => {
+                            std.sys.Stdio.eprintln("warning: updater discard: ${e.message()}")
+                            false
+                        }
+                    }
+                    return 1u8
+                }
+            }
+            let _ = try {
+                release.discard(move stage)?
+                true
+            } catch {
+                e => {
+                    std.sys.Stdio.eprintln("warning: updater discard: ${e.message()}")
+                    false
+                }
+            }
+            match promo {
+                .Some(release.Promotion.Applied) => {
+                    write_upd_line("APPLIED\t${ver}")
+                    0u8
+                }
+                .Some(release.Promotion.Deferred) => {
+                    write_upd_line("ERROR\tUpdate deferred")
+                    1u8
+                }
+                .Some(release.Promotion.RolledBack { cause }) => {
+                    write_upd_line("ERROR\t${sanitize_upd_msg(cause.message())}")
+                    1u8
+                }
+                .None => 1u8
+            }
+        }
+    }
+}

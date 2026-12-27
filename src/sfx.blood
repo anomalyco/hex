@@ -1,0 +1,442 @@
+/// Curated dictation sound sets (ultra-subtle pure-Blood acoustic micro-cues + bundled Hex WAV sets).
+/// Plays Start / Stop / Cancel / Error through CoreAudio unless `silent_gate` is true.
+namespace hex
+
+priv const SFX_SAMPLE_RATE: u32 = 48_000u32
+priv const SFX_TWO_PI: f64 = 6.283185307179586
+priv const SFX_PRESET_COUNT: u64 = 13
+
+@derive(Copy, Eq, Show)
+pub enum SfxPreset {
+    Off
+    Taptic
+    Felt
+    Drop
+    Whisper
+    Soft
+    Thock
+    Kalimba
+    Wood
+    Analog
+    Click
+    Classic
+    Subtle
+}
+
+@derive(Copy, Eq, Show)
+priv enum SfxKind {
+    Start
+    Stop
+    Cancel
+    Error
+}
+
+pub fn SfxPreset.slug(p: SfxPreset) -> str {
+    match p {
+        SfxPreset.Off => "off"
+        SfxPreset.Taptic => "taptic"
+        SfxPreset.Felt => "felt"
+        SfxPreset.Drop => "drop"
+        SfxPreset.Whisper => "whisper"
+        SfxPreset.Soft => "soft"
+        SfxPreset.Thock => "thock"
+        SfxPreset.Kalimba => "kalimba"
+        SfxPreset.Wood => "wood"
+        SfxPreset.Analog => "analog"
+        SfxPreset.Click => "click"
+        SfxPreset.Classic => "classic"
+        SfxPreset.Subtle => "subtle"
+    }
+}
+
+pub fn SfxPreset.label(p: SfxPreset) -> str {
+    match p {
+        SfxPreset.Off => "Off"
+        SfxPreset.Taptic => "Taptic"
+        SfxPreset.Felt => "Felt"
+        SfxPreset.Drop => "Drop"
+        SfxPreset.Whisper => "Whisper"
+        SfxPreset.Soft => "Soft tone"
+        SfxPreset.Thock => "Thock"
+        SfxPreset.Kalimba => "Kalimba"
+        SfxPreset.Wood => "Wood"
+        SfxPreset.Analog => "Warm synth"
+        SfxPreset.Click => "Click"
+        SfxPreset.Classic => "Classic keys"
+        SfxPreset.Subtle => "Subtle chime"
+    }
+}
+
+pub fn SfxPreset.detail(p: SfxPreset) -> str {
+    match p {
+        SfxPreset.Off => "Silent"
+        SfxPreset.Taptic => "Dry 12 ms haptic micro-tick"
+        SfxPreset.Felt => "Quiet damped felt tap"
+        SfxPreset.Drop => "Tiny water droplet"
+        SfxPreset.Whisper => "Barely-there soft air tick"
+        SfxPreset.Soft => "Warm, rounded blips"
+        SfxPreset.Thock => "Deep, creamy keyboard key"
+        SfxPreset.Kalimba => "Warm kalimba motif"
+        SfxPreset.Wood => "Marimba & wood blocks"
+        SfxPreset.Analog => "Mellow analogue synth"
+        SfxPreset.Click => "Mechanical key clicks"
+        SfxPreset.Classic => "Two clicks, soft swish"
+        SfxPreset.Subtle => "Soft upward micro-chime"
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sfx_preset_at_picker(i: u64) -> SfxPreset {
+    match i {
+        0 => SfxPreset.Off
+        1 => SfxPreset.Taptic
+        2 => SfxPreset.Felt
+        3 => SfxPreset.Drop
+        4 => SfxPreset.Whisper
+        5 => SfxPreset.Soft
+        6 => SfxPreset.Thock
+        7 => SfxPreset.Kalimba
+        8 => SfxPreset.Wood
+        9 => SfxPreset.Analog
+        10 => SfxPreset.Click
+        11 => SfxPreset.Classic
+        _ => SfxPreset.Subtle
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sfx_preset_picker_index(p: SfxPreset) -> u64 {
+    match p {
+        SfxPreset.Off => 0
+        SfxPreset.Taptic => 1
+        SfxPreset.Felt => 2
+        SfxPreset.Drop => 3
+        SfxPreset.Whisper => 4
+        SfxPreset.Soft => 5
+        SfxPreset.Thock => 6
+        SfxPreset.Kalimba => 7
+        SfxPreset.Wood => 8
+        SfxPreset.Analog => 9
+        SfxPreset.Click => 10
+        SfxPreset.Classic => 11
+        SfxPreset.Subtle => 12
+    }
+}
+
+pub fn SfxPreset.from_slug(s: str) -> Option<SfxPreset> {
+    let t = std.text.lower(s.trim())
+    if t == "off" || t == "none" || t == "false" || t == "0" { .Some(.Off) }
+    else if t == "taptic" || t == "tick" { .Some(.Taptic) }
+    else if t == "felt" { .Some(.Felt) }
+    else if t == "drop" || t == "droplet" || t == "water" { .Some(.Drop) }
+    else if t == "whisper" || t == "air" { .Some(.Whisper) }
+    else if t == "thock" { .Some(.Thock) }
+    else if t == "kalimba" || t == "signature" { .Some(.Kalimba) }
+    else if t == "soft" || t == "soft_tone" || t == "soft-tone" { .Some(.Soft) }
+    else if t == "wood" { .Some(.Wood) }
+    else if t == "analog" || t == "analogue" || t == "warm_synth" || t == "warm-synth" { .Some(.Analog) }
+    else if t == "click" { .Some(.Click) }
+    else if t == "classic" || t == "classic_keys" || t == "classic-keys" { .Some(.Classic) }
+    else if t == "subtle" || t == "on" || t == "true" || t == "1" { .Some(.Subtle) }
+    else { .None }
+}
+
+/// Bundled resource subfolder under `resources/sounds/` for WAV-backed Hex sound sets.
+priv fn sfx_wav_subdir(p: SfxPreset) -> Option<str> {
+    match p {
+        SfxPreset.Thock => .Some("thock")
+        SfxPreset.Kalimba => .Some("signature")
+        SfxPreset.Soft => .Some("soft")
+        SfxPreset.Wood => .Some("wood")
+        SfxPreset.Analog => .Some("analog")
+        SfxPreset.Click => .Some("click")
+        SfxPreset.Classic => .Some("classic")
+        SfxPreset.Taptic | SfxPreset.Felt | SfxPreset.Drop | SfxPreset.Whisper | SfxPreset.Subtle | SfxPreset.Off => .None
+    }
+}
+
+/// Clamps SFX volume into `[0.0, 1.0]` and scrubs non-finite inputs.
+@budget(max_heap_allocs: 0)
+priv fn sfx_clamp_volume(vol: f32) -> f32 {
+    if !(vol >= 0.0f32) { 0.0f32 }
+    else if vol > 1.0f32 { 1.0f32 }
+    else { vol }
+}
+
+priv fn sfx_finalize_dc_and_ends(mut out: Vec<f32>, sum: f64) {
+    let n = out.len()
+    if n < 2 { return }
+    let denom = (n - 1).to_f64()
+    let mean = (sum / n.to_f64()).to_f32()
+    for i in 0..n {
+        let u = i.to_f64() / denom
+        let env_w = 0.5 * (1.0 - std.f64.cos(SFX_TWO_PI * u))
+        out[i] = out[i] - mean * env_w.to_f32()
+    }
+    out[0] = 0.0f32
+    out[n - 1] = 0.0f32
+}
+
+priv fn sfx_synth_micro(preset: SfxPreset, kind: SfxKind, v: f32) -> Vec<f32> {
+    let dur_ms: u64 = match preset {
+        SfxPreset.Taptic => match kind { SfxKind.Start => 13, SfxKind.Stop => 11, _ => 17 }
+        SfxPreset.Felt => match kind { SfxKind.Start => 19, SfxKind.Stop => 17, _ => 24 }
+        SfxPreset.Drop => match kind { SfxKind.Start => 24, SfxKind.Stop => 21, _ => 28 }
+        _ => match kind { SfxKind.Start => 18, SfxKind.Stop => 16, _ => 22 }
+    }
+    let n = (SFX_SAMPLE_RATE.to_u64() * dur_ms) / 1000
+    if n < 8 { return [] }
+    let out: Vec<f32> = Vec.with_capacity(n)
+    let sr = SFX_SAMPLE_RATE.to_f64()
+    let denom = (n - 1).to_f64()
+    let ph1: f64 = 0.0
+    let ph2: f64 = 0.0
+    let lp: f64 = 0.0
+    let rng: u64 = 0x9e37_79b9_7f4a_7c15u64
+    let sum: f64 = 0.0
+    for i in 0..n {
+        let u = i.to_f64() / denom
+        let att = if u < 0.08 { 0.5 * (1.0 - std.f64.cos(3.141592653589793 * (u / 0.08))) } else { 1.0 }
+        let tail = if u > 0.85 { 0.5 * (1.0 + std.f64.cos(3.141592653589793 * ((u - 0.85) / 0.15))) } else { 1.0 }
+        let sample: f64 = match preset {
+            SfxPreset.Taptic => {
+                let (f0, f1): (f64, f64) = match kind { SfxKind.Start => (185.0, 265.0), SfxKind.Stop => (210.0, 135.0), _ => (155.0, 105.0) }
+                let f = f0 + (f1 - f0) * u
+                ph1 = ph1 + SFX_TWO_PI * f / sr
+                ph2 = ph2 + SFX_TWO_PI * 1650.0 / sr
+                let body = std.f64.sin(ph1) * std.f64.exp(-7.0 * u)
+                let click = 0.28 * std.f64.sin(ph2) * std.f64.exp(-18.0 * u)
+                (body + click) * att * tail * 0.20 * v.to_f64()
+            }
+            SfxPreset.Felt => {
+                let (f0, f1): (f64, f64) = match kind { SfxKind.Start => (255.0, 175.0), SfxKind.Stop => (195.0, 132.0), _ => (160.0, 110.0) }
+                let f = f0 + (f1 - f0) * u
+                ph1 = ph1 + SFX_TWO_PI * f / sr
+                let raw = std.f64.sin(ph1) + 0.16 * std.f64.sin(ph1 * 2.0)
+                raw * att * tail * std.f64.exp(-4.8 * u) * 0.17 * v.to_f64()
+            }
+            SfxPreset.Drop => {
+                // Minnaert water-droplet upward pitch chirp on start, gentle settle on stop.
+                let (f0, f1): (f64, f64) = match kind { SfxKind.Start => (460.0, 820.0), SfxKind.Stop => (540.0, 385.0), _ => (420.0, 290.0) }
+                let ratio = f1 / f0
+                let f = f0 * std.f64.exp(std.f64.ln(ratio) * u)
+                ph1 = ph1 + SFX_TWO_PI * f / sr
+                let env = 0.5 * (1.0 - std.f64.cos(SFX_TWO_PI * u)) * std.f64.exp(-3.4 * u)
+                std.f64.sin(ph1) * env * 0.14 * v.to_f64()
+            }
+            _ => {
+                // Whisper: barely-there soft air tick + subtle low-mid warmth.
+                let (f0, f1): (f64, f64) = match kind { SfxKind.Start => (360.0, 460.0), SfxKind.Stop => (340.0, 260.0), _ => (290.0, 210.0) }
+                ph1 = ph1 + SFX_TWO_PI * (f0 + (f1 - f0) * u) / sr
+                rng = rng ^ (rng << 13)
+                rng = rng ^ (rng >> 7)
+                rng = rng ^ (rng << 17)
+                let n01 = (((rng >> 33) & 0x7fff_ffffu64).to_f64() / 2147483648.0) * 2.0 - 1.0
+                lp = lp * 0.86 + n01 * 0.14
+                let env = 0.5 * (1.0 - std.f64.cos(SFX_TWO_PI * u)) * std.f64.exp(-3.0 * u)
+                (0.75 * std.f64.sin(ph1) + 0.45 * lp) * env * 0.11 * v.to_f64()
+            }
+        }
+        let clamped = if sample > 0.95 { 0.95 } else if sample < -0.95 { -0.95 } else { sample }
+        out.push(clamped.to_f32())
+        sum = sum + clamped
+    }
+    sfx_finalize_dc_and_ends(mut out, sum)
+    out
+}
+
+/// Synthesizes a short, click-free mono `f32` cue at `SFX_SAMPLE_RATE` (48 kHz).
+/// Used for micro presets (`Taptic`, `Felt`, `Drop`, `Whisper`, `Subtle`) and zero-asset fallback.
+priv fn sfx_synthesize(preset: SfxPreset, kind: SfxKind, volume: f32) -> Vec<f32> {
+    let v = sfx_clamp_volume(volume)
+    if preset is .Off || v <= 0.001f32 {
+        return []
+    }
+    if preset is .Taptic || preset is .Felt || preset is .Drop || preset is .Whisper {
+        return sfx_synth_micro(preset, kind, v)
+    }
+    let dur_ms: u64 = match preset {
+        SfxPreset.Thock | SfxPreset.Click => match kind { SfxKind.Start => 26, SfxKind.Stop => 24, _ => 34 }
+        SfxPreset.Soft | SfxPreset.Analog | SfxPreset.Wood => match kind { SfxKind.Start => 56, SfxKind.Stop => 52, _ => 62 }
+        _ => match kind { SfxKind.Start => 38, SfxKind.Stop => 34, _ => 46 }
+    }
+    let n = (SFX_SAMPLE_RATE.to_u64() * dur_ms) / 1000
+    if n < 8 { return [] }
+
+    let (f0, f1, harm_mix, gain): (f64, f64, f64, f64) = match preset {
+        SfxPreset.Thock | SfxPreset.Click => match kind {
+            SfxKind.Start => (240.0, 420.0, 0.35, 0.24)
+            SfxKind.Stop => (320.0, 190.0, 0.30, 0.22)
+            _ => (220.0, 140.0, 0.25, 0.22)
+        }
+        SfxPreset.Soft | SfxPreset.Analog | SfxPreset.Wood => match kind {
+            SfxKind.Start => (440.0, 660.0, 0.12, 0.15)
+            SfxKind.Stop => (587.0, 440.0, 0.10, 0.14)
+            _ => (349.0, 247.0, 0.10, 0.15)
+        }
+        _ => match kind {
+            SfxKind.Start => (540.0, 810.0, 0.22, 0.18)
+            SfxKind.Stop => (680.0, 480.0, 0.18, 0.16)
+            _ => (410.0, 260.0, 0.15, 0.18)
+        }
+    }
+
+    let out: Vec<f32> = Vec.with_capacity(n)
+    let sr = SFX_SAMPLE_RATE.to_f64()
+    let denom = (n - 1).to_f64()
+    let scale = gain * v.to_f64()
+    let phase: f64 = 0.0
+    let sum: f64 = 0.0
+    for i in 0..n {
+        let u = i.to_f64() / denom
+        let env = 0.5 * (1.0 - std.f64.cos(SFX_TWO_PI * u)) * std.f64.exp(-2.2 * u)
+        let freq = f0 + (f1 - f0) * u
+        phase = phase + SFX_TWO_PI * freq / sr
+        let raw = std.f64.sin(phase) + harm_mix * std.f64.sin(phase * 2.0)
+        let s = raw * env * scale
+        let clamped = if s > 0.95 { 0.95 } else if s < -0.95 { -0.95 } else { s }
+        out.push(clamped.to_f32())
+        sum = sum + clamped
+    }
+    sfx_finalize_dc_and_ends(mut out, sum)
+    out
+}
+
+priv fn sfx_cue_filename(kind: SfxKind) -> str {
+    match kind {
+        SfxKind.Start => "start.wav"
+        SfxKind.Stop => "stop.wav"
+        SfxKind.Cancel => "cancel.wav"
+        SfxKind.Error => "error.wav"
+    }
+}
+
+/// Resolves the bundled sounds directory (`Contents/Resources/sounds` inside `.app`, else `resources/sounds`).
+priv fn sfx_resolve_sounds_dir(bundle_resources: str) -> str needs { std.sys.Fs } {
+    if bundle_resources.len() > 0 {
+        let bundled = "${bundle_resources}/sounds"
+        let ok: bool = try {
+            let _ = std.sys.Fs.stat("${bundled}/thock/start.wav")?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        if ok { return bundled }
+    }
+    let local_ok: bool = try {
+        let _ = std.sys.Fs.stat("resources/sounds/thock/start.wav")?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if local_ok { return "resources/sounds" }
+    ""
+}
+
+priv fn sfx_try_load_wav(path: str, volume: f32) -> Option<(Vec<f32>, u32)> needs { std.sys.Fs } {
+    let bytes = try {
+        std.sys.Fs.read(path)?
+    } catch {
+        std.sys.IoError { .. } => return .None
+    }
+    match wav_parse(bytes.view_of()) {
+        .Ok(clip) => {
+            if clip.samples.len() == 0 || clip.sample_rate < 8_000 || clip.sample_rate > 192_000 { return .None }
+            let out = move clip.samples
+            for sample in mut out {
+                sample = hex_dsp.f32_clamp(sample * volume, -0.98f32, 0.98f32)
+            }
+            .Some((out, clip.sample_rate))
+        }
+        .Err(_) => .None
+    }
+}
+
+/// A bare modifier can still become someone else's shortcut. Capture and the
+/// HUD start on key-down; only the feedback waits for speech or a steady hold.
+priv const MODIFIER_CUE_HOLD_NS: u64 = 350 * NS_PER_MS
+priv const START_CUE_CHORD_GRACE_NS: u64 = 40 * NS_PER_MS
+
+@derive(Copy)
+pub struct CaptureCues {
+    priv due_ns: Option<u64> = Option<u64>.None
+    priv modifier_hold: bool = false
+    priv announced: bool = false
+}
+
+@budget(max_heap_allocs: 0)
+pub fn CaptureCues.start(matcher: HotkeyMatcher, tap: bool, now_ns: u64) -> CaptureCues {
+    let explicit = tap || matcher.locked_hands_free
+    let modifier_hold = !explicit && matcher.binding.key_code is .None
+    let delay = if explicit { 0u64 } else if modifier_hold { MODIFIER_CUE_HOLD_NS } else { START_CUE_CHORD_GRACE_NS }
+    CaptureCues { due_ns: .Some(now_ns + delay), modifier_hold }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn CaptureCues.take_start(mut c: CaptureCues, phase: DictationPhase, voice: bool, now_ns: u64) -> bool {
+    let .Some(due) = c.due_ns else { return false }
+    // A re-press during the release tail resumes the same take.
+    if phase is .ReleaseTail { return false }
+    if !(phase is .Recording) {
+        c.due_ns = .None
+        return false
+    }
+    if now_ns < due && !(c.modifier_hold && voice) { return false }
+    c.due_ns = .None
+    c.announced = true
+    true
+}
+
+/// A cancelled shortcut must not play a closing sound for a start it never heard.
+@budget(max_heap_allocs: 0)
+pub fn CaptureCues.allows(c: CaptureCues, cue: CueKind) -> bool {
+    c.announced || !(cue is .Cancel || cue is .Stop)
+}
+
+/// Only the selected preset is resident. No disk reads, synthesis or gain passes on key events.
+priv struct SfxClip {
+    kind: SfxKind
+    pcm: Vec<f32>
+    rate: u32
+}
+
+pub struct SfxSet {
+    priv preset: SfxPreset
+    priv clips: Vec<SfxClip> = []
+}
+
+pub fn SfxSet.load(sounds_dir: str, preset: SfxPreset, volume: f32, silent: bool) -> SfxSet needs { std.sys.Fs } {
+    let bank = SfxSet { preset }
+    let v = sfx_clamp_volume(volume)
+    if silent || preset is .Off || v <= 0.001f32 { return bank }
+    for kind in [SfxKind.Start, SfxKind.Stop, SfxKind.Cancel, SfxKind.Error] {
+        if sounds_dir.len() > 0 && sfx_wav_subdir(preset) is .Some(sub) {
+            let path = "${sounds_dir}/${sub}/${sfx_cue_filename(kind)}"
+            if sfx_try_load_wav(path, v * 0.72f32) is .Some((pcm, rate)) {
+                bank.clips.push(SfxClip { kind, pcm, rate })
+                continue
+            }
+            // Classic has no error.wav. Reuse the already loaded Cancel cue.
+            if kind is .Error { continue }
+        }
+        bank.clips.push(SfxClip { kind, pcm: sfx_synthesize(preset, kind, v), rate: SFX_SAMPLE_RATE })
+    }
+    bank
+}
+
+pub fn SfxSet.index(bank: SfxSet, cue: CueKind) -> Option<u64> {
+    let kind = match cue {
+        CueKind.Start => SfxKind.Start
+        CueKind.Stop => SfxKind.Stop
+        CueKind.Done => return .None
+        CueKind.Cancel => SfxKind.Cancel
+        CueKind.Error => SfxKind.Error
+    }
+    let fallback: Option<u64> = .None
+    for i in 0..bank.clips.len() {
+        if bank.clips[i].kind == kind { return .Some(i) }
+        if kind is .Error && bank.clips[i].kind is .Cancel { fallback = .Some(i) }
+    }
+    fallback
+}
+
+pub fn SfxSet.play(bank: SfxSet, cue: CueKind) -> bool needs { hex_host.AudioHost } {
+    let .Some(i) = bank.index(cue) else { return false }
+    host_play_pcm_f32(bank.clips[i].pcm.view_of(), bank.clips[i].rate)
+}

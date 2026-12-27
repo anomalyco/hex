@@ -1,0 +1,119 @@
+/// The guide inside the running app: what it takes from the window and the settings and gives back,
+/// and where a practice dictation goes.
+namespace hex
+
+/// Answers the guide's questions to the system: this person asked for less motion.
+priv layer CalmSystem: std.sys.Process {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        std.sys.Output { status: .Code(0), stdout: if cmd.args.contains("reduceMotion") { "1\n" } else { "" }, stderr: "" }
+    }
+    fn self_path() -> str fails { std.sys.IoError } { "" }
+    fn pid() -> u32 { 1 }
+    fn kill(pid: u64, sig: i32) fails { std.os.Errno } {}
+    fn ignore_sigpipe() {}
+    fn exit(code: u8) {}
+}
+
+/// The app as it stands after a launch without a speech model, its window open but off screen.
+priv fn guide_app(mut db: bsqlite.Database) -> LiveRuntime needs { hex_host.AsrHost, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let home = "/nonexistent/guide"
+    let flags = LiveStartupFlags { model_pinned: false, no_model: true, shader_pending: false, cleanup_available: false }
+    let (_, ls, hs) = load_live_startup_settings(mut db, "", home, "${home}/history.sqlite", .None, .None, "", flags)
+    let app = LiveRuntime {
+        machine: DictationMachine.new(DictationConfig.default()),
+        settings: move ls,
+        models: WarmModelPool.new(0, "", .Auto, "auto"),
+        cleanup: .None,
+        audio: AudioPipeline.new(),
+        chunks: ChunkDecodeQueue.new(),
+        pauses: LivePauseCapture.new(),
+        media: MediaGuard.new(),
+        paste_gate: PasteGate.new(),
+        auto_submit: AutoSubmitGate.new(),
+        panel: ui.Window.headless(.Dark),
+        hud: move hs,
+        companion: ui.Window.headless(.Dark),
+        history: HistoryUiState.new(),
+        history_open: true,
+        status: 0,
+        menu: LiveStatusState.new(),
+    }
+    // Nothing here may start a download.
+    app.history.onboarding.no_model = true
+    app
+}
+
+test "guide: opened from Settings it borrows the window and gives it back" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.StatusHost } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = guide_app(mut db)
+        app.history.width = 900.0
+        app.history.height = 700.0
+        let _ = set_tab(mut app.history, .Modes)
+        onboarding_save_done(mut db)
+
+        start_live_onboarding_in_window(mut app, true, mut db)
+        assert app.history.onboarding.active && app.history.tab == .General
+        assert onboarding_load_saved_step(mut db) == .Some(.Welcome)
+        assert !load_bool_setting(mut db, ONBOARDING_KEY_DONE, true)
+
+        // The window grows for the guide, then leaves at the size it came with.
+        assert app.history.width == ONB_WINDOW_W && app.history.height == ONB_WINDOW_H
+        apply_onboarding_action(mut app, .ExitToSettings, mut db)
+        assert !app.history.onboarding.active && app.history_open && app.history.tab == .General
+        assert app.history.width == 900.0 && app.history.height == 700.0
+        assert load_bool_setting(mut db, ONBOARDING_KEY_DONE, false)
+
+        // Finished from its last page, it closes the window too.
+        start_live_onboarding_in_window(mut app, true, mut db)
+        apply_onboarding_action(mut app, .Finish { open_settings: false }, mut db)
+        assert !app.history.onboarding.active && !app.history_open
+    }
+}
+
+test "guide: a practice dictation answers the conversation and is never pasted" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Process = CalmSystem, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.StatusHost } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = guide_app(mut db)
+        assert !onboarding_should_capture_paste(app)
+        onboarding_save_step(mut db, .TryIt)
+        start_live_onboarding_in_window(mut app, false, mut db)
+        assert app.history.onboarding.page() == .Game && onboarding_should_capture_paste(app)
+        // The first message lands and waits for an answer.
+        for _ in 0..240u64 { let _ = app.history.onboarding.step_stage(1.0 / 60.0, app.settings.download, 0.0) }
+
+        onboarding_observe_live_command(mut app, .StartCapture { gen: 1, pre_roll_ms: 0 })
+        assert app.history.onboarding.practice is .Listening && app.history.onboarding.stage.game.holding
+        onboarding_observe_live_command(mut app, .SetHud { mode: .Listening, live_text: "Sure" })
+        assert app.history.onboarding.practice_text == "Sure"
+        onboarding_observe_live_command(mut app, .SetHud { mode: .Processing, live_text: "" })
+        assert app.history.onboarding.practice is .Transcribing
+        onboarding_capture_practice_paste(mut app, "Sure, oat or normal?")
+        assert app.history.onboarding.practice is .Heard && app.history.onboarding.stage.game.rounds[0].answered
+
+        // Letting go too soon says so, and calling it off says nothing.
+        onboarding_observe_live_command(mut app, .StartCapture { gen: 2, pre_roll_ms: 0 })
+        onboarding_observe_live_discard(mut app, "too_short")
+        assert !(app.history.onboarding.practice is .Listening) && !app.history.onboarding.stage.game.holding
+        onboarding_observe_live_command(mut app, .StartCapture { gen: 3, pre_roll_ms: 0 })
+        onboarding_observe_live_discard(mut app, "cancelled")
+        assert app.history.onboarding.practice is .Waiting
+
+        // Tapping instead of holding is kept as the shortcut's own setting.
+        apply_onboarding_action(mut app, .UseTap, mut db)
+        assert app.settings.binding.mode == .Tap && load_text_setting(mut db, "hotkey") == .Some(app.settings.binding.slug())
+
+        // A better score is written down as it happens, and the system's motion setting is followed.
+        app.history.onboarding.stage.game.best = 7
+        step_live_onboarding(mut app, 1_000_000_001, mut db)
+        assert onboarding_load_best(mut db) == 7
+        // host_reduce_motion reads macOS defaults only and returns false off macOS.
+        assert app.history.onboarding.stage.still == (std.os.target_os() == 1u8)
+
+        // With the window closed, dictation goes where the cursor is again.
+        app.history_open = false
+        assert !onboarding_should_capture_paste(app)
+    }
+}

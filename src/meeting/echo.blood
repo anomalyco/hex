@@ -1,0 +1,581 @@
+/// Signal-level + text-evidence speaker echo suppression for Blood Hex Meetings
+/// (`Hex/src/meeting/echo.rs` and `echo_words.rs` parity).
+/// Zero `hex_host` imports; pure Blood + `hex_dsp`.
+namespace hex
+
+priv const ECHO_FRAME_MS: u64 = 20
+priv const ECHO_SILENT_DB: f32 = -100.0
+priv const ECHO_DISCONTINUITY_MS: u64 = 40
+priv const ECHO_LAG_MIN_FRAMES: i64 = -15
+priv const ECHO_LAG_MAX_FRAMES: i64 = 60
+priv const ECHO_CONTEXT_MS: u64 = 5_000
+priv const ECHO_COUPLING_CONTEXT_MS: u64 = 60_000
+priv const ECHO_COUPLING_BLOCK_FRAMES: i64 = 500
+priv const ECHO_SYSTEM_ACTIVE_DB: f32 = -55.0
+priv const ECHO_MIN_SYSTEM_FRAMES: u64 = 25
+priv const ECHO_ACTIVE_ABOVE_FLOOR_DB: f32 = 6.0
+priv const ECHO_GAIN_PERCENTILE: f32 = 0.35
+priv const ECHO_LOCAL_MARGIN_DB: f32 = 9.0
+priv const ECHO_REVERB_FRAMES: i64 = 8
+priv const ECHO_REVERB_DECAY_DB: f32 = 1.5
+priv const ECHO_MIN_CORRELATION: f32 = 0.20
+priv const ECHO_MIN_ACTIVE_FRAMES: u64 = 10
+priv const ECHO_MIN_GAIN_FRAMES: u64 = 10
+priv const ECHO_BLEED_MAX_LOCAL: f32 = 0.20
+priv const ECHO_LOCAL_MIN_LOCAL: f32 = 0.50
+priv const ECHO_BURST_WINDOW_FRAMES: u64 = 50
+priv const ECHO_BURST_MIN_FRAMES: u64 = 25
+
+priv const ECHO_WINDOW_MS: u64 = 1_500
+priv const ECHO_UTTERANCE_GAP_MS: u64 = 700
+priv const ECHO_SIMILARITY: f32 = 0.60
+priv const ECHO_SENTENCE_WORDS: u64 = 3
+
+@derive(Copy, Eq, Show)
+priv enum EchoSignal {
+    Bleed
+    Local
+}
+
+@derive(Copy, Show)
+priv struct EchoLocality {
+    share: f32
+    burst: u64
+}
+
+/// Sliding window retained per `EchoTrack`: 3 min (9,000 * 20 ms), covering `2 * ECHO_COUPLING_CONTEXT_MS`
+/// (120 s) plus block, chunk, lag, and reverb margin. Slack keeps compaction amortized O(1).
+priv const ECHO_MAX_FRAMES: u64 = 9_000
+priv const ECHO_COMPACT_SLACK: u64 = 1_500
+
+pub struct EchoTrack {
+    priv frames: Vec<f32> = []
+    priv base_frame: u64 = 0
+    priv anchor_ms: u64 = 0
+    priv rate: u32 = 0u32
+    priv samples_since_anchor: u64 = 0
+    priv sum_sq: f64 = 0.0
+    priv count: u64 = 0
+}
+
+@budget(max_heap_allocs: 0)
+pub fn EchoTrack.end_frame(t: EchoTrack) -> u64 {
+    t.base_frame + t.frames.len()
+}
+
+priv fn EchoTrack.write_frame(mut t: EchoTrack, idx: u64, val: f32) -> bool {
+    if idx < t.base_frame { return true }
+    let end = t.base_frame + t.frames.len()
+    if idx < end {
+        t.frames[idx - t.base_frame] = val
+        return idx + 1 < end
+    }
+    let gap = idx - end
+    let total = if gap >= ECHO_MAX_FRAMES { 0 } else { t.frames.len() + gap + 1 }
+    if gap >= ECHO_MAX_FRAMES || (total > ECHO_MAX_FRAMES + ECHO_COMPACT_SLACK && total - ECHO_MAX_FRAMES >= t.frames.len()) {
+        t.frames.clear()
+        t.base_frame = idx
+        t.frames.push(val)
+        return false
+    }
+    if total > ECHO_MAX_FRAMES + ECHO_COMPACT_SLACK {
+        let drop = total - ECHO_MAX_FRAMES
+        let rem = t.frames.len() - drop
+        for k in 0..rem { t.frames[k] = t.frames[k + drop] }
+        t.frames.truncate(rem)
+        t.base_frame += drop
+    }
+    if gap > 0 {
+        t.frames.reserve(gap + 1)
+        for _ in 0..gap { t.frames.push(ECHO_SILENT_DB) }
+    }
+    t.frames.push(val)
+    false
+}
+
+@budget(max_heap_allocs: 0)
+priv fn EchoTrack.expected_ms(t: EchoTrack) -> u64 {
+    let r = if t.rate > 0u32 { t.rate.to_u64() } else { 1u64 }
+    t.anchor_ms + (t.samples_since_anchor * 1_000) / r
+}
+
+@budget(max_heap_allocs: 0)
+priv fn u64_abs_diff(a: u64, b: u64) -> u64 {
+    if a >= b { a - b } else { b - a }
+}
+
+priv fn EchoTrack.push(mut t: EchoTrack, start_ms: u64, samples: [f32], rate: u32) -> bool {
+    if rate == 0u32 || samples.len() == 0 { return false }
+    if t.rate != rate || u64_abs_diff(t.expected_ms(), start_ms) > ECHO_DISCONTINUITY_MS {
+        t.anchor_ms = start_ms
+        t.rate = rate
+        t.samples_since_anchor = 0
+        t.sum_sq = 0.0
+        t.count = 0
+    }
+    let rewound = false
+    let r64 = rate.to_u64()
+    let frame_len = if (r64 * ECHO_FRAME_MS) / 1_000 > 0 { (r64 * ECHO_FRAME_MS) / 1_000 } else { 1 }
+    for i in 0..samples.len() {
+        let s = hex_dsp.f32_sanitize(samples[i]).to_f64()
+        t.sum_sq += s * s
+        t.count += 1
+        t.samples_since_anchor += 1
+        if t.count == frame_len {
+            let frame_start_ms = t.anchor_ms + ((t.samples_since_anchor - frame_len) * 1_000) / r64
+            let idx = frame_start_ms / ECHO_FRAME_MS
+            // 10 * log10(mean_sq + 1e-10) = (10 / ln(10)) * ln(mean_sq + 1e-10)
+            let mean_sq = t.sum_sq / frame_len.to_f64() + 1.0e-10
+            let db = (4.342944819032518 * std.f64.ln(mean_sq)).to_f32()
+            if t.write_frame(idx, hex_dsp.f32_max(db, ECHO_SILENT_DB)) {
+                rewound = true
+            }
+            t.sum_sq = 0.0
+            t.count = 0
+        }
+    }
+    rewound
+}
+
+@budget(max_heap_allocs: 0)
+pub fn EchoTrack.at(t: EchoTrack, frame: i64) -> f32 {
+    if frame < 0 { return ECHO_SILENT_DB }
+    let idx = frame.to_u64()
+    if idx < t.base_frame { return ECHO_SILENT_DB }
+    let rel = idx - t.base_frame
+    if rel >= t.frames.len() { ECHO_SILENT_DB } else { t.frames[rel] }
+}
+
+pub struct EchoEnvelope {
+    priv system: EchoTrack = EchoTrack {}
+    priv microphone: EchoTrack = EchoTrack {}
+    priv generation: u64 = 0
+}
+
+pub fn EchoEnvelope.new() -> EchoEnvelope {
+    EchoEnvelope {}
+}
+
+pub fn EchoEnvelope.push(mut env: EchoEnvelope, source: MeetingSource, start_ms: u64, samples: [f32], rate: u32) {
+    let rew = match source {
+        MeetingSource.System => env.system.push(start_ms, samples, rate)
+        MeetingSource.Microphone => env.microphone.push(start_ms, samples, rate)
+    }
+    if rew {
+        env.generation += 1
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn pearson_corr(xs: [f32], ys: [f32]) -> f32 {
+    let n = xs.len()
+    if n < 2 || ys.len() != n { return 0.0 }
+    let nf = n.to_f32()
+    let sum_x: f32 = 0.0
+    let sum_y: f32 = 0.0
+    for i in 0..n {
+        sum_x += xs[i]
+        sum_y += ys[i]
+    }
+    let mean_x = sum_x / nf
+    let mean_y = sum_y / nf
+    let cov: f32 = 0.0
+    let var_x: f32 = 0.0
+    let var_y: f32 = 0.0
+    for i in 0..n {
+        let dx = xs[i] - mean_x
+        let dy = ys[i] - mean_y
+        cov += dx * dy
+        var_x += dx * dx
+        var_y += dy * dy
+    }
+    let denom = std.f32.sqrt(var_x * var_y)
+    if denom <= 1.0e-7 { 0.0 } else { cov / denom }
+}
+
+priv fn sort_f32_asc(mut vals: Vec<f32>) {
+    let n = vals.len()
+    if n < 2 { return }
+    let gap = n / 2
+    while gap > 0 {
+        for i in gap..n {
+            let tmp = vals[i]
+            let j = i
+            while j >= gap && vals[j - gap] > tmp {
+                vals[j] = vals[j - gap]
+                j -= gap
+            }
+            vals[j] = tmp
+        }
+        gap /= 2
+    }
+}
+
+priv fn percentile_f32(mut vals: Vec<f32>, fraction: f32) -> Option<f32> {
+    let n = vals.len()
+    if n == 0 { return .None }
+    sort_f32_asc(mut vals)
+    let pos_f = (n - 1).to_f32() * hex_dsp.f32_clamp(fraction, 0.0, 1.0)
+    let pos = std.f32.floor(pos_f + 0.5).to_u64()
+    let clamped = if pos >= n { n - 1 } else { pos }
+    .Some(vals[clamped])
+}
+
+/// Best `(correlation, lag_frames)` of microphone behind system around `first..last`.
+priv fn EchoEnvelope.coupling(env: EchoEnvelope, first: i64, last: i64) -> Option<(f32, i64)> {
+    let block = ((first + last) / 2) / ECHO_COUPLING_BLOCK_FRAMES
+    let center = block * ECHO_COUPLING_BLOCK_FRAMES + ECHO_COUPLING_BLOCK_FRAMES / 2
+    let reach = (ECHO_COUPLING_CONTEXT_MS / ECHO_FRAME_MS).to_i64()
+    let start = if center > reach { center - reach } else { 0i64 }
+    let end = center + reach
+    let mic_base = env.microphone.base_frame.to_i64()
+    let mic_end = env.microphone.end_frame().to_i64()
+    let win_start = if start > mic_base { start } else { mic_base }
+    let win_end = if end < mic_end { end } else { mic_end }
+    if win_end <= win_start { return .None }
+
+    let best: Option<(f32, i64)> = .None
+    let cap = (win_end - win_start).to_u64()
+    let xs = Vec.with_capacity<f32>(cap)
+    let ys = Vec.with_capacity<f32>(cap)
+
+    let lag = ECHO_LAG_MIN_FRAMES
+    while lag <= ECHO_LAG_MAX_FRAMES {
+        xs.clear()
+        ys.clear()
+        let f = win_start
+        while f < win_end {
+            let sys_db = env.system.at(f - lag)
+            if sys_db > ECHO_SYSTEM_ACTIVE_DB {
+                xs.push(env.microphone.at(f))
+                ys.push(sys_db)
+            }
+            f += 1
+        }
+        if xs.len() >= ECHO_MIN_SYSTEM_FRAMES {
+            let corr = pearson_corr(xs.view_of(), ys.view_of())
+            let better = match best {
+                .Some((prev_c, _)) => corr > prev_c
+                .None => true
+            }
+            if better {
+                best = .Some((corr, lag))
+            }
+        }
+        lag += 1
+    }
+    best
+}
+
+@budget(max_heap_allocs: 0)
+priv fn remote_reverb_at(sys: EchoTrack, frame: i64, lag: i64) -> f32 {
+    let src = frame - lag
+    let best = sys.at(src + 1) - ECHO_REVERB_DECAY_DB
+    if best < ECHO_SILENT_DB { best = ECHO_SILENT_DB }
+    let r: i64 = 0
+    while r <= ECHO_REVERB_FRAMES {
+        let cand = sys.at(src - r) - r.to_f32() * ECHO_REVERB_DECAY_DB
+        if cand > best { best = cand }
+        r += 1
+    }
+    best
+}
+
+priv fn estimate_span_gain(sys: EchoTrack, mic: EchoTrack, from_f: i64, to_f: i64, lag: i64, min_frames: u64) -> Option<f32> {
+    if to_f <= from_f { return .None }
+    let loud: Vec<f32> = []
+    let f = from_f
+    while f < to_f {
+        let lvl = sys.at(f - lag)
+        if lvl > ECHO_SYSTEM_ACTIVE_DB { loud.push(lvl) }
+        f += 1
+    }
+    if loud.len() < min_frames { return .None }
+    let .Some(loud_thr) = percentile_f32(mut loud, 0.50) else { return .None }
+    let diffs: Vec<f32> = []
+    f = from_f
+    while f < to_f {
+        if sys.at(f - lag) >= loud_thr {
+            diffs.push(mic.at(f) - remote_reverb_at(sys, f, lag))
+        }
+        f += 1
+    }
+    percentile_f32(mut diffs, ECHO_GAIN_PERCENTILE)
+}
+
+priv fn EchoEnvelope.locality(env: EchoEnvelope, start_ms: u64, end_ms: u64) -> Option<EchoLocality> {
+    let first = (start_ms / ECHO_FRAME_MS).to_i64()
+    let raw_last = (end_ms / ECHO_FRAME_MS).to_i64()
+    let last = if raw_last > first + 1 { raw_last } else { first + 1 }
+    let mic_base = env.microphone.base_frame.to_i64()
+    let mic_end = env.microphone.end_frame().to_i64()
+    if last <= mic_base { return .None }
+
+    let ctx_start_ms = if start_ms > ECHO_CONTEXT_MS { start_ms - ECHO_CONTEXT_MS } else { 0 }
+    let raw_ctx_start = (ctx_start_ms / ECHO_FRAME_MS).to_i64()
+    let ctx_start = if raw_ctx_start > mic_base { raw_ctx_start } else { mic_base }
+    let raw_ctx_end = ((end_ms + ECHO_CONTEXT_MS) / ECHO_FRAME_MS).to_i64()
+    let ctx_end = if raw_ctx_end < mic_end { raw_ctx_end } else { mic_end }
+
+    let floor_vals: Vec<f32> = []
+    let f = ctx_start
+    while f < ctx_end {
+        floor_vals.push(env.microphone.at(f))
+        f += 1
+    }
+    let .Some(raw_floor) = percentile_f32(mut floor_vals, 0.10) else { return .None }
+    let floor_db = min_f32(raw_floor, -50.0)
+
+    let active: Vec<i64> = []
+    f = first
+    while f < last {
+        if env.microphone.at(f) >= floor_db + ECHO_ACTIVE_ABOVE_FLOOR_DB {
+            active.push(f)
+        }
+        f += 1
+    }
+
+    let coupled: Option<i64> = match env.coupling(first, last) {
+        .Some((corr, lag)) => if corr >= ECHO_MIN_CORRELATION { .Some(lag) } else { .None }
+        .None => .None
+    }
+    let .Some(lag) = coupled else {
+        if active.len() >= ECHO_MIN_ACTIVE_FRAMES {
+            let b = if active.len() < ECHO_BURST_WINDOW_FRAMES { active.len() } else { ECHO_BURST_WINDOW_FRAMES }
+            return .Some(EchoLocality { share: 1.0, burst: b })
+        }
+        return .None
+    }
+
+    let g_before = estimate_span_gain(env.system, env.microphone, ctx_start, first, lag, ECHO_MIN_GAIN_FRAMES)
+    let g_after = estimate_span_gain(env.system, env.microphone, last, ctx_end, lag, ECHO_MIN_GAIN_FRAMES)
+    let gain_opt: Option<f32> = match (g_before, g_after) {
+        (.Some(a), .Some(b)) => .Some(min_f32(a, b))
+        (.Some(a), .None) => .Some(a)
+        (.None, .Some(b)) => .Some(b)
+        (.None, .None) => estimate_span_gain(env.system, env.microphone, ctx_start, ctx_end, lag, 1)
+    }
+    let .Some(gain) = gain_opt else { return .None }
+
+    let local_frames: Vec<i64> = []
+    for af in active {
+        let predicted = hex_dsp.f32_max(gain + remote_reverb_at(env.system, af, lag), floor_db)
+        if env.microphone.at(af) > predicted + ECHO_LOCAL_MARGIN_DB {
+            local_frames.push(af)
+        }
+    }
+
+    if active.len() < ECHO_MIN_ACTIVE_FRAMES {
+        let remote_cnt: u64 = 0
+        f = first
+        while f < last {
+            if remote_reverb_at(env.system, f, lag) > ECHO_SYSTEM_ACTIVE_DB { remote_cnt += 1 }
+            f += 1
+        }
+        let span_u = (last - first).to_u64()
+        if local_frames.len() == 0 && remote_cnt * 2 >= span_u {
+            return .Some(EchoLocality { share: 0.0, burst: 0 })
+        }
+        return .None
+    }
+
+    let win = ECHO_BURST_WINDOW_FRAMES.to_i64()
+    let burst: u64 = 0
+    let from_i: u64 = 0
+    for to_i in 0..local_frames.len() {
+        let cur_f = local_frames[to_i]
+        while local_frames[from_i] <= cur_f - win {
+            from_i += 1
+        }
+        let span = to_i + 1 - from_i
+        if span > burst { burst = span }
+    }
+    .Some(EchoLocality {
+        share: local_frames.len().to_f32() / active.len().to_f32(),
+        burst,
+    })
+}
+
+pub fn EchoEnvelope.assess(env: EchoEnvelope, start_ms: u64, end_ms: u64) -> Option<EchoSignal> {
+    let .Some(loc) = env.locality(start_ms, end_ms) else { return .None }
+    if loc.share >= ECHO_LOCAL_MIN_LOCAL {
+        .Some(.Local)
+    } else if loc.share <= ECHO_BLEED_MAX_LOCAL && loc.burst < ECHO_BURST_MIN_FRAMES {
+        .Some(.Bleed)
+    } else {
+        .None
+    }
+}
+
+// --- Text + Signal Microphone Echo Suppression -----------------------------------------------
+
+priv fn meeting_echo_tokens(text: str) -> Vec<str> {
+    let low = std.text.lower(text)
+    let out: Vec<str> = []
+    let cur: Vec<u8> = []
+    for i in 0..low.len() {
+        let b = low.byte(i)
+        let keep = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b >= 0x80u8
+        if keep {
+            cur.push(b)
+        } else if cur.len() > 0 {
+            let tok_bytes = std.mem.take(mut cur)
+            let w = std.text.from_utf8(tok_bytes) ?? ""
+            if w.len() > 0 { out.push(w) }
+        }
+    }
+    if cur.len() > 0 {
+        let w = std.text.from_utf8(cur) ?? ""
+        if w.len() > 0 { out.push(w) }
+    }
+    out
+}
+
+priv struct RemoteEchoItem {
+    start_ms: u64
+    end_ms: u64
+    toks: Vec<str>
+}
+
+priv fn echo_token_overlap(spoken: [str], start_ms: u64, end_ms: u64, remote: [RemoteEchoItem]) -> f32 {
+    if spoken.len() == 0 || remote.len() == 0 { return 0.0 }
+    let w_start = if start_ms > ECHO_WINDOW_MS { start_ms - ECHO_WINDOW_MS } else { 0 }
+    let w_end = end_ms + ECHO_WINDOW_MS
+    let matched: u64 = 0
+    for tok in spoken {
+        let found = false
+        for item in remote {
+            if item.start_ms < w_end && w_start < item.end_ms {
+                for rt in item.toks {
+                    if rt == tok {
+                        found = true
+                        break
+                    }
+                }
+            }
+            if found { break }
+        }
+        if found { matched += 1 }
+    }
+    matched.to_f32() / spoken.len().to_f32()
+}
+
+priv fn delayed_verbatim_echo(spoken: [str], start_ms: u64, end_ms: u64, remote: [RemoteEchoItem]) -> bool {
+    if spoken.len() < 6 || echo_token_overlap(spoken, start_ms, end_ms, remote) < 0.95 {
+        return false
+    }
+    for item in remote {
+        if item.start_ms < start_ms {
+            let delay = start_ms - item.start_ms
+            if delay >= 300 && delay <= ECHO_WINDOW_MS && u64_abs_diff(end_ms, item.end_ms) <= ECHO_WINDOW_MS {
+                if item.toks.len() >= spoken.len() {
+                    let max_off = item.toks.len() - spoken.len()
+                    for off in 0..(max_off + 1) {
+                        let all_eq = for k in 0..spoken.len() {
+                            if item.toks[off + k] != spoken[k] { break false }
+                        } else {
+                            true
+                        }
+                        if all_eq { return true }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+priv fn judge_is_echo(
+    env: EchoEnvelope,
+    spoken: [str],
+    start_ms: u64,
+    end_ms: u64,
+    judge_words: bool,
+    remote: [RemoteEchoItem],
+) -> bool {
+    match env.assess(start_ms, end_ms) {
+        .Some(.Bleed) => true
+        .Some(.Local) => judge_words && delayed_verbatim_echo(spoken, start_ms, end_ms, remote)
+        .None => judge_words && echo_token_overlap(spoken, start_ms, end_ms, remote) >= ECHO_SIMILARITY
+    }
+}
+
+/// Drops microphone utterances that echo the remote `System` track. Returns `(kept_lines, dropped_utterances)`.
+priv fn suppress_microphone_echo(lines: [MeetingLine], env: EchoEnvelope) -> (Vec<MeetingLine>, u64) {
+    let remote: Vec<RemoteEchoItem> = []
+    let mic_indices: Vec<u64> = []
+    for i in 0..lines.len() {
+        let e = lines[i]
+        match e.source {
+            MeetingSource.System => remote.push(RemoteEchoItem {
+                start_ms: e.start_ms,
+                end_ms: e.end_ms,
+                toks: meeting_echo_tokens(e.text),
+            })
+            MeetingSource.Microphone => mic_indices.push(i)
+        }
+    }
+    if mic_indices.len() == 0 {
+        let all: Vec<MeetingLine> = []
+        for i in 0..lines.len() { all.push(lines[i].clone()) }
+        return (all, 0)
+    }
+
+    let dropped: Vec<bool> = Vec.with_capacity(lines.len())
+    for _ in 0..lines.len() { dropped.push(false) }
+
+    // Group adjacent microphone entries within 700 ms into utterances.
+    let dropped_utts: u64 = 0
+    let u_start: u64 = 0
+    while u_start < mic_indices.len() {
+        let u_end = u_start + 1
+        while u_end < mic_indices.len() {
+            let prev_e = lines[mic_indices[u_end - 1]]
+            let next_e = lines[mic_indices[u_end]]
+            let gap = if next_e.start_ms > prev_e.end_ms { next_e.start_ms - prev_e.end_ms } else { 0 }
+            if gap <= ECHO_UTTERANCE_GAP_MS { u_end += 1 } else { break }
+        }
+
+        let utt_toks: Vec<str> = []
+        let first_ms = lines[mic_indices[u_start]].start_ms
+        let max_end_ms: u64 = 0
+        for k in u_start..u_end {
+            let entry = lines[mic_indices[k]]
+            if entry.end_ms > max_end_ms { max_end_ms = entry.end_ms }
+            for t in meeting_echo_tokens(entry.text) { utt_toks.push(t.clone()) }
+        }
+
+        if judge_is_echo(env, utt_toks.view_of(), first_ms, max_end_ms, true, remote.view_of()) {
+            let any_dropped = false
+            for k in u_start..u_end {
+                let idx = mic_indices[k]
+                let entry = lines[idx]
+                let w = meeting_echo_tokens(entry.text)
+                let local_survives = (env.assess(entry.start_ms, entry.end_ms) == .Some(.Local))
+                    && !delayed_verbatim_echo(w.view_of(), entry.start_ms, entry.end_ms, remote.view_of())
+                if !local_survives {
+                    dropped[idx] = true
+                    any_dropped = true
+                }
+            }
+            if any_dropped { dropped_utts += 1 }
+        } else if u_end - u_start > 1 {
+            for k in u_start..u_end {
+                let idx = mic_indices[k]
+                let entry = lines[idx]
+                let w = meeting_echo_tokens(entry.text)
+                if judge_is_echo(env, w.view_of(), entry.start_ms, entry.end_ms, w.len() >= ECHO_SENTENCE_WORDS, remote.view_of()) {
+                    dropped_utts += 1
+                    dropped[idx] = true
+                }
+            }
+        }
+        u_start = u_end
+    }
+
+    let kept: Vec<MeetingLine> = []
+    for i in 0..lines.len() {
+        if !dropped[i] { kept.push(lines[i].clone()) }
+    }
+    (kept, dropped_utts)
+}

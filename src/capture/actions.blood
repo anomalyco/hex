@@ -1,0 +1,783 @@
+/// Live capture coordinator for screenshots, Vision OCR, screen recording,
+/// interactive selection picker, and the floating Quick Access thumbnail stack.
+/// Calls `host_*` wrappers only; zero direct `hex_host.*` calls.
+namespace hex
+
+
+priv fn cap_rec_hud_close_if_open(mut rt: LiveCaptureRuntime) needs { hex_host.StatusHost } {
+    if rt.rec_hud_shown_kind != 0 {
+        host_rec_hud_close()
+        rt.rec_hud_shown_kind = 0
+        rt.rec_hud_last_sec = 0
+        rt.rec_hud_last_flags = 0
+        rt.rec_hud_last_lvl_ms = 0
+    }
+}
+
+priv fn cap_rec_effects_flags(rt: LiveCaptureRuntime) -> u64 {
+    (if rt.rec_hud_clicks_on { 1u64 } else { 0u64 }) | (if rt.rec_hud_keys_on { 2u64 } else { 0u64 })
+}
+
+priv fn cap_reset_rec_controls(mut rt: LiveCaptureRuntime) needs { hex_host.StatusHost } {
+    rt.rec_hud_mic_muted = false
+    rt.rec_hud_sys_muted = false
+    if rt.rec_hud_cam_on {
+        let _ = host_cam_pip_set(false, 0u64, 0.0, 0.0, 0.0)
+    }
+    if rt.rec_hud_annot_on {
+        host_annot_overlay_close()
+    }
+    if rt.rec_hud_clicks_on || rt.rec_hud_keys_on {
+        host_screen_rec_set_effects_flags(0u64)
+    }
+    rt.rec_hud_cam_on = false
+    rt.rec_hud_cam_frame = 0
+    rt.rec_hud_annot_on = false
+    rt.rec_hud_clicks_on = false
+    rt.rec_hud_keys_on = false
+    rt.rec_hud_rect_x = 0.0
+    rt.rec_hud_rect_y = 0.0
+    rt.rec_hud_rect_w = 0.0
+    rt.rec_hud_rect_h = 0.0
+    rt.rec_hud_display_id = 0
+}
+
+priv fn cap_report_error(mut app: LiveRuntime, msg: str, show_toast: bool) needs { hex_host.StatusHost } {
+    app.capture.last_error = msg.clone()
+    app.history.status_note = msg.clone()
+    app.history.dirty = true
+    if show_toast {
+        host_annot_capsule_set_result(HostAnnotResult { kind: 5u64, title: msg.clone() })
+    }
+}
+
+priv fn cap_rec_error_msg(fallback: str) -> str needs { hex_host.StatusHost } {
+    let err = host_screen_rec_last_error()
+    if err.len() > 0 { err } else { fallback }
+}
+
+priv fn cap_rec_hud_flags(rt: LiveCaptureRuntime) -> u64 {
+    let flags = ((rt.rec_hud_cam_frame % 3u64) << 11u64) | 512u64
+    if rt.rec_hud_mic_on && !rt.rec_hud_mic_muted { flags = flags | 1u64 }
+    if rt.rec_hud_sys_on && !rt.rec_hud_sys_muted { flags = flags | 2u64 }
+    if rt.rec_hud_cam_on { flags = flags | 4u64 }
+    if rt.rec_hud_clicks_on { flags = flags | 8u64 }
+    if rt.rec_hud_keys_on { flags = flags | 16u64 }
+    if rt.rec_hud_annot_on { flags = flags | 32u64 }
+    if rt.settings.record_codec is .Hevc { flags = flags | 64u64 }
+    if !rt.settings.scale_1x { flags = flags | 128u64 }
+    if !rt.rec_hud_mic_on { flags = flags | (1u64 << 15u64) }
+    if !rt.rec_hud_sys_on { flags = flags | (1u64 << 16u64) }
+    flags
+}
+
+priv fn cap_sync_rec_hud(mut app: LiveRuntime, now_ms: u64) needs { hex_host.StatusHost } {
+    let want_kind: u64 = match app.capture.phase {
+        CapturePhase.Starting | CapturePhase.Recording | CapturePhase.Paused => 3u64
+        CapturePhase.Stopping => if app.capture.rec_hud_cancelled { 0u64 } else { 4u64 }
+        _ => 0u64
+    }
+    if want_kind == 0 {
+        cap_rec_hud_close_if_open(mut app.capture)
+        return
+    }
+    let elapsed_ms = if want_kind == 3 { host_screen_rec_elapsed_ms() } else { 0u64 }
+    let sec = elapsed_ms / 1000u64
+    let flags = cap_rec_hud_flags(app.capture)
+    let (mic_lv, sys_lv) = if want_kind == 3 { host_screen_rec_levels() } else { (0.0f32, 0.0f32) }
+    let state_changed = app.capture.rec_hud_shown_kind != want_kind
+        || app.capture.rec_hud_last_sec != sec
+        || app.capture.rec_hud_last_flags != flags
+    let lvl_due = want_kind == 3
+        && now_ms >= app.capture.rec_hud_last_lvl_ms + 66u64
+        && (mic_lv > 0.01f32 || sys_lv > 0.01f32)
+    if !state_changed && !lvl_due {
+        return
+    }
+    let fps = if app.capture.settings.frame_rate > 0 { app.capture.settings.frame_rate } else { 60u64 }
+    let updated = host_rec_hud_update(HostRecHudState {
+        kind: want_kind,
+        mode: app.capture.rec_hud_mode,
+        flags: flags,
+        elapsed_ms: elapsed_ms,
+        fps: fps,
+        max_height: app.capture.settings.max_resolution,
+        mic_level: mic_lv,
+        sys_level: sys_lv,
+        meta_tsv: "",
+    })
+    if updated {
+        app.capture.rec_hud_shown_kind = want_kind
+        app.capture.rec_hud_last_sec = sec
+        app.capture.rec_hud_last_flags = flags
+        app.capture.rec_hud_last_lvl_ms = now_ms
+    }
+}
+
+priv fn cap_poll_rec_hud(mut app: LiveRuntime) needs { hex_host.StatusHost } {
+    if app.capture.rec_hud_shown_kind == 0 && !cap_phase_rec_active(app.capture.phase) {
+        return
+    }
+    loop {
+        let (act, arg) = host_rec_hud_poll()
+        if act == 0 {
+            break
+        }
+        if act == 1 {
+            let _ = stop_live_screen_recording(mut app, false)
+        } else if act == 2 {
+            let _ = stop_live_screen_recording(mut app, true)
+        } else if act == 3 {
+            if app.capture.rec_hud_mic_on {
+                app.capture.rec_hud_mic_muted = !app.capture.rec_hud_mic_muted
+                host_screen_rec_set_audio_mute(HostRecAudioMute { mic: app.capture.rec_hud_mic_muted, sys: app.capture.rec_hud_sys_muted })
+            }
+            app.capture.rec_hud_last_flags = std.u64.MAX
+        } else if act == 4 {
+            if app.capture.rec_hud_sys_on {
+                app.capture.rec_hud_sys_muted = !app.capture.rec_hud_sys_muted
+                host_screen_rec_set_audio_mute(HostRecAudioMute { mic: app.capture.rec_hud_mic_muted, sys: app.capture.rec_hud_sys_muted })
+            }
+            app.capture.rec_hud_last_flags = std.u64.MAX
+        } else if act == 5 {
+            if !app.capture.rec_hud_cam_on {
+                app.capture.rec_hud_cam_on = host_cam_pip_set(true, app.capture.rec_hud_cam_frame, 48.0, 48.0, 180.0)
+            } else {
+                let _ = host_cam_pip_set(false, 0u64, 0.0, 0.0, 0.0)
+                app.capture.rec_hud_cam_on = false
+            }
+            app.capture.rec_hud_last_flags = std.u64.MAX
+        } else if act == 6 {
+            if !app.capture.rec_hud_annot_on {
+                if app.annot.result_open {
+                    app.annot.result_open = false
+                    app.annot.result_probe_tok = 0
+                    app.annot.result_fetch_tok = 0
+                }
+                let has_rect = app.capture.rec_hud_rect_w > 0.0 && app.capture.rec_hud_rect_h > 0.0
+                let ax = if has_rect { app.capture.rec_hud_rect_x } else { 0.0 }
+                let ay = if has_rect { app.capture.rec_hud_rect_y } else { 0.0 }
+                let aw = if has_rect { app.capture.rec_hud_rect_w } else { 0.0 }
+                let ah = if has_rect { app.capture.rec_hud_rect_h } else { 0.0 }
+                app.capture.rec_hud_annot_on = host_annot_overlay_open_flags(ax, ay, aw, ah, 4u64)
+            } else {
+                host_annot_overlay_close()
+                app.capture.rec_hud_annot_on = false
+            }
+            app.capture.rec_hud_last_flags = std.u64.MAX
+        } else if act == 14 {
+            app.capture.rec_hud_clicks_on = !app.capture.rec_hud_clicks_on
+            host_screen_rec_set_effects_flags(cap_rec_effects_flags(app.capture))
+            app.capture.rec_hud_last_flags = std.u64.MAX
+        } else if act == 15 {
+            app.capture.rec_hud_keys_on = !app.capture.rec_hud_keys_on
+            host_screen_rec_set_effects_flags(cap_rec_effects_flags(app.capture))
+            app.capture.rec_hud_last_flags = std.u64.MAX
+        } else if act == 16 {
+            app.capture.rec_hud_cam_frame = arg % 3u64
+            if app.capture.rec_hud_cam_on {
+                app.capture.rec_hud_cam_on = host_cam_pip_set(true, app.capture.rec_hud_cam_frame, 48.0, 48.0, 180.0)
+            }
+            app.capture.rec_hud_last_flags = std.u64.MAX
+        }
+    }
+}
+
+priv fn close_live_capture(mut rt: LiveCaptureRuntime) needs { ui.WindowHost, hex_host.StatusHost } {
+    host_picker_close()
+    host_rec_hud_close()
+    if !rt.rec_hud_cam_on {
+        let _ = host_cam_pip_set(false, 0u64, 0.0, 0.0, 0.0)
+    }
+    cap_reset_rec_controls(mut rt)
+    rt.rec_hud_shown_kind = 0
+    rt.rec_hud_last_sec = 0
+    rt.rec_hud_last_flags = 0
+    rt.rec_hud_last_lvl_ms = 0
+    rt.rec_hud_display_id = 0
+    rt.rec_hud_cancelled = false
+    if cap_phase_rec_active(rt.phase) {
+        if !host_screen_rec_stop_and_wait() {
+            rt.last_error = "Screen recording did not finish before exit."
+        }
+    }
+    close_blood_shot_editor(mut rt)
+    host_shot_editor_close()
+    host_rec_editor_close()
+    host_pin_close_all()
+    host_thumb_clear()
+    let picker = CapturePicker {}
+    cap_hide_countdown_pill_with(mut rt, mut picker)
+    rt.pending_shot = .None
+    rt.active_rec_path = ""
+    rt.phase = .Idle
+}
+
+priv fn capture_root_dir(rt: LiveCaptureRuntime) -> str {
+    let f = rt.settings.folder.trim()
+    capture_strip_trailing_slashes(if f.len() > 0 { f } else { rt.base_dir })
+}
+
+priv fn cap_hide_countdown_pill_with(mut rt: LiveCaptureRuntime, mut picker: CapturePicker) needs { hex_host.StatusHost } {
+    if rt.countdown_shown_sec == 0 { return }
+    rt.countdown_shown_sec = 0
+    if picker.in_memory { picker.pill_hides += 1 }
+    else { host_annot_capsule_set_result(HostAnnotResult { kind: 0u64 }) }
+}
+
+priv fn cap_sync_countdown_pill_with(mut app: LiveRuntime, now_ms: u64, mut picker: CapturePicker) needs { hex_host.StatusHost } {
+    if app.quit_requested || !(app.annot.phase is .Idle) {
+        cap_hide_countdown_pill_with(mut app.capture, mut picker)
+        return
+    }
+    let CapturePhase.Countdown { due_ms, .. } = app.capture.phase else {
+        cap_hide_countdown_pill_with(mut app.capture, mut picker)
+        return
+    }
+    let rem = capture_countdown_remaining_secs(due_ms, now_ms)
+    if rem == 0 || rem == app.capture.countdown_shown_sec { return }
+    if app.annot.result_open {
+        app.annot.result_open = false
+        app.annot.result_probe_tok = 0
+        app.annot.result_fetch_tok = 0
+    }
+    let title = "Capturing in ${rem}s"
+    app.capture.countdown_shown_sec = rem
+    if picker.in_memory { picker.pill_titles.push(title) }
+    else { host_annot_capsule_set_result(HostAnnotResult { kind: 1u64, title }) }
+}
+
+priv fn cap_open_picker_with(mut rt: LiveCaptureRuntime, mode: CaptureMode, mut picker: CapturePicker) -> bool needs { hex_host.StatusHost } {
+    let freeze = capture_should_freeze_picker(rt.settings, mode)
+    let ok = if picker.in_memory {
+        if picker.open_ok {
+            picker.opened.push(mode)
+            picker.opened_freeze.push(freeze)
+        }
+        picker.open_ok
+    } else {
+        let opts = HostPickerOptions { rec_mic: rt.settings.record_mic, rec_sys: rt.settings.record_sys_audio, freeze_screen: freeze }
+        host_picker_open(mode.code(), opts)
+    }
+    if ok {
+        rt.phase = .Picking
+        rt.pending_shot = .None
+        rt.last_error = ""
+    }
+    ok
+}
+
+/// Starts an interactive capture immediately (or stops an active screen recording when `mode` is `.Record`).
+/// Prompts for Screen Recording permission strictly on this explicit user action.
+priv fn trigger_live_capture(mut app: LiveRuntime, mode: CaptureMode) -> bool
+    needs { hex_host.PasteHost, hex_host.StatusHost }
+{
+    let picker = CapturePicker {}
+    trigger_live_capture_with(mut app, mode, mut picker)
+}
+
+priv fn trigger_live_capture_with(mut app: LiveRuntime, mode: CaptureMode, mut picker: CapturePicker) -> bool
+    needs { hex_host.PasteHost, hex_host.StatusHost }
+{
+    if !app.capture.settings.enabled || !(app.annot.phase is .Idle) { return false }
+    if app.capture.phase is .Picking || app.capture.phase is .Countdown {
+        if app.capture.phase is .Picking {
+            if picker.in_memory { picker.closes += 1 } else { host_picker_close() }
+        }
+        cap_hide_countdown_pill_with(mut app.capture, mut picker)
+        app.capture.pending_shot = .None
+        app.capture.phase = .Idle
+        return true
+    }
+    if cap_phase_rec_active(app.capture.phase) {
+        if mode is .Record && (app.capture.phase is .Starting || app.capture.phase is .Recording || app.capture.phase is .Paused) {
+            return stop_live_screen_recording(mut app, false)
+        }
+        return false
+    }
+    if !picker.in_memory && !host_overlays_supported() {
+        cap_report_error(mut app, "Interactive screen capture is not yet supported on Linux.", false)
+        return false
+    }
+    let authed = if picker.in_memory { picker.auth_ok } else { host_screen_cap_auth() }
+    if !authed {
+        if !picker.in_memory { let _ = host_screen_cap_request_auth() }
+        let msg = if std.os.macos() { "Grant Screen Recording in System Settings to capture." } else if std.os.windows() { "Allow screen capture in Windows Settings to capture." } else { "Screen capture needs grim (Wayland) or maim/scrot (X11), and overlays are not yet supported on Linux." }
+        app.history.captures.screen_rec_missing = true
+        cap_report_error(mut app, msg, false)
+        return false
+    }
+    // Always present the picker immediately; `timer_seconds` counts down after a still target is picked.
+    if !cap_open_picker_with(mut app.capture, mode, mut picker) {
+        cap_report_error(mut app, "Could not open screen picker.", false)
+        return false
+    }
+    true
+}
+
+priv fn cap_shoot_still_with(mut app: LiveRuntime, shot: CaptureShotTarget, now_ms: u64, mut picker: CapturePicker) -> bool
+    needs { hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs }
+{
+    if !app.capture.settings.save_file && !app.capture.settings.copy_file {
+        app.capture.last_error = "Enable Save or Copy to capture screenshots."
+        return false
+    }
+    if picker.in_memory {
+        picker.shots.push(shot)
+        return true
+    }
+    let native_mode: u64 = match shot.mode { CaptureMode.Screen => 0u64, CaptureMode.Window => 1u64, _ => 2u64 }
+    let out_path: str = if app.capture.settings.save_file {
+        let local_ms = capture_local_epoch_ms(now_ms, host_local_tz_offset_secs(now_ms))
+        cap_prepare_still_path(capture_root_dir(app.capture), app.capture.settings.format, local_ms)
+    } else { "" }
+    let opts = HostScreenCaptureOptions {
+        format_jpeg: app.capture.settings.format is .Jpeg,
+        jpeg_quality: app.capture.settings.jpeg_quality,
+        scale_1x: app.capture.settings.scale_1x,
+        copy_clip: app.capture.settings.copy_file,
+    }
+    let ok = host_screen_capture_png(native_mode, shot.target_id, shot.x, shot.y, shot.w, shot.h, opts, out_path)
+    if ok && out_path.len() > 0 {
+        app.capture.disk_cache.invalidate()
+        app.history.captures.needs_refresh = true
+        if app.capture.settings.quick_access {
+            let _ = host_thumb_push(out_path, CaptureKind.Screenshot.code(), app.capture.settings.stack_corner.code())
+        }
+    } else if !ok {
+        app.capture.last_error = "Screenshot capture failed."
+    }
+    ok
+}
+
+/// Arms a live post-selection countdown when `timer_seconds > 0`, otherwise captures immediately.
+priv fn cap_commit_still_with(mut app: LiveRuntime, shot: CaptureShotTarget, now_ms: u64, mut picker: CapturePicker) -> bool
+    needs { hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs }
+{
+    if !app.capture.settings.save_file && !app.capture.settings.copy_file {
+        app.capture.last_error = "Enable Save or Copy to capture screenshots."
+        return false
+    }
+    if capture_countdown_phase(app.capture.settings.timer_seconds, shot.mode, shot.target_id, now_ms) is .Some(cd) {
+        // Discard any staged frozen snapshot (e.g. switched from Text to Area) so the timer captures live.
+        if picker.in_memory { picker.closes += 1 } else { host_picker_close() }
+        app.capture.phase = cd
+        app.capture.pending_shot = .Some(shot)
+        app.capture.last_error = ""
+        cap_sync_countdown_pill_with(mut app, now_ms, mut picker)
+        return true
+    }
+    cap_shoot_still_with(mut app, shot, now_ms, mut picker)
+}
+
+priv fn step_live_capture_countdown_with(mut app: LiveRuntime, now_ms: u64, mut picker: CapturePicker) -> bool
+    needs { hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs }
+{
+    let .Some(_) = capture_step_countdown(mut app.capture.phase, now_ms) else {
+        cap_sync_countdown_pill_with(mut app, now_ms, mut picker)
+        return false
+    }
+    cap_hide_countdown_pill_with(mut app.capture, mut picker)
+    let shot_opt = app.capture.pending_shot
+    app.capture.pending_shot = .None
+    if !(app.annot.phase is .Idle) || app.quit_requested { return false }
+    let .Some(shot) = shot_opt else { return false }
+    cap_shoot_still_with(mut app, shot, now_ms, mut picker)
+}
+
+priv fn pause_live_screen_recording(mut app: LiveRuntime, paused: bool) -> bool needs { hex_host.StatusHost } {
+    let valid = if paused { app.capture.phase is .Recording } else { app.capture.phase is .Paused }
+    if !valid { return false }
+    if !host_screen_rec_pause(paused) { return false }
+    app.capture.phase = if paused { .Paused } else { .Recording }
+    app.capture.rec_hud_last_flags = std.u64.MAX
+    app.menu.last_refresh_ns = 0
+    true
+}
+
+priv fn stop_live_screen_recording(mut app: LiveRuntime, cancel: bool) -> bool needs { hex_host.StatusHost } {
+    if !cap_phase_rec_active(app.capture.phase) {
+        return false
+    }
+    let ok = host_screen_rec_stop(cancel)
+    if !ok { return false }
+    cap_reset_rec_controls(mut app.capture)
+    app.capture.rec_hud_cancelled = cancel
+    if cancel {
+        app.capture.active_rec_path = ""
+        cap_rec_hud_close_if_open(mut app.capture)
+    }
+    app.capture.phase = .Stopping
+    app.menu.last_refresh_ns = 0
+    true
+}
+
+priv fn cancel_live_capture(mut app: LiveRuntime) -> bool needs { hex_host.StatusHost } {
+    if cap_phase_rec_active(app.capture.phase) {
+        return stop_live_screen_recording(mut app, true)
+    }
+    let picker = CapturePicker {}
+    if !(app.capture.phase is .Countdown) { host_picker_close() }
+    cap_hide_countdown_pill_with(mut app.capture, mut picker)
+    app.capture.pending_shot = .None
+    app.capture.phase = .Idle
+    true
+}
+
+/// Polls countdowns, picker selections, active screen recording completion, and Quick Access thumbnail actions.
+priv fn step_live_capture(mut app: LiveRuntime, now_ms: u64)
+    needs { hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs }
+{
+    app.capture.last_now_ms = now_ms
+    let picker = CapturePicker {}
+    let _ = step_live_capture_countdown_with(mut app, now_ms, mut picker)
+    let just_started_rec = false
+    let (st, m_code, tid, x, y, w, h, flags) = host_picker_poll()
+    let rec_busy = cap_phase_rec_active(app.capture.phase)
+    if st == 2 {
+        if app.capture.phase is .Picking { app.capture.phase = .Idle }
+    } else if st == 1 && !rec_busy {
+        cap_hide_countdown_pill_with(mut app.capture, mut picker)
+        app.capture.pending_shot = .None
+        app.capture.phase = .Idle
+        let picked = CaptureMode.from_code(m_code)
+        let root = capture_root_dir(app.capture)
+        match picked {
+            CaptureMode.Area | CaptureMode.Window | CaptureMode.Screen => {
+                let shot = CaptureShotTarget { mode: picked, target_id: tid, x, y, w, h }
+                let _ = cap_commit_still_with(mut app, shot, now_ms, mut picker)
+            }
+            CaptureMode.OcrText => {
+                let (ocr_st, text) = host_screen_ocr_area(tid, x, y, w, h)
+                if (ocr_st == OCR_STATUS_OK || ocr_st == OCR_STATUS_TRUNCATED) && text.len() > 0 {
+                    if host_paste_copy_user(text) {
+                        app.capture.last_error = ""
+                        app.history.status_note = ocr_status_message(ocr_st, utf8_char_count(text))
+                    } else {
+                        let msg = ocr_status_message(OCR_STATUS_COPY_FAILED, 0)
+                        app.capture.last_error = msg.clone()
+                        app.history.status_note = msg
+                    }
+                } else {
+                    if ocr_st == OCR_STATUS_DENIED { let _ = host_screen_cap_request_auth() }
+                    let msg = ocr_status_message(ocr_st, 0)
+                    app.capture.last_error = msg.clone()
+                    app.history.status_note = msg
+                }
+                app.history.dirty = true
+            }
+            CaptureMode.Record => {
+                let rec_mic = (flags & 1u64) != 0
+                let rec_sys = (flags & 2u64) != 0
+                let want_tmp = !app.capture.settings.record_save_file
+                if want_tmp && !app.capture.settings.record_copy_file && !app.capture.settings.quick_access {
+                    app.capture.last_error = "Enable Save, Copy, or Quick Access to record screen."
+                } else {
+                if want_tmp { cap_sweep_temp_recordings(app.capture.base_dir, now_ms) }
+                let dir = if want_tmp { capture_temp_dir(app.capture.base_dir) } else { capture_default_dir(root, .Recording) }
+                let _ = try {
+                    std.sys.Fs.make_dir_all(dir)?
+                    true
+                } catch { std.sys.IoError { .. } => false }
+                let local_ms = capture_local_epoch_ms(now_ms, host_local_tz_offset_secs(now_ms))
+                let out_path = capture_unique_path(dir, .Recording, .Png, local_ms)
+                // Bit 2 (4) marks a window target so display IDs stay distinguishable from window IDs.
+                let native_mode: u64 = if (flags & 4u64) != 0 && tid != 0 {
+                    1u64
+                } else if w > 0.0 && h > 0.0 {
+                    2u64
+                } else {
+                    0u64
+                }
+                let fx_clicks = app.capture.rec_hud_clicks_on
+                let fx_keys = app.capture.rec_hud_keys_on
+                host_screen_rec_set_mic_uid(app.audio.device_uid)
+                host_screen_rec_set_effects_flags(cap_rec_effects_flags(app.capture))
+                let ok = host_screen_rec_start(
+                    native_mode, tid, x, y, w, h,
+                    HostScreenRecOptions {
+                        fps: app.capture.settings.frame_rate,
+                        codec_hevc: app.capture.settings.record_codec is .Hevc,
+                        max_height: app.capture.settings.max_resolution,
+                        scale_1x: app.capture.settings.scale_1x,
+                        cap_sys: rec_sys,
+                        cap_mic: rec_mic,
+                    },
+                    out_path,
+                )
+                if ok {
+                    // Stay in .Starting while native host is HEX_REC_STARTING (1); flip to .Recording on HEX_REC_RECORDING (2).
+                    let rst = host_screen_rec_status()
+                    app.capture.phase = if rst == 2 { .Recording } else { .Starting }
+                    app.capture.active_rec_path = out_path
+                    app.capture.rec_hud_mic_on = rec_mic
+                    app.capture.rec_hud_sys_on = rec_sys
+                    cap_reset_rec_controls(mut app.capture)
+                    app.capture.rec_hud_clicks_on = fx_clicks
+                    app.capture.rec_hud_keys_on = fx_keys
+                    if fx_clicks || fx_keys {
+                        host_screen_rec_set_effects_flags(cap_rec_effects_flags(app.capture))
+                    }
+                    if native_mode == 0 && tid != 0 {
+                        let (ok_r, dx, dy, dw, dh) = host_display_rect(tid)
+                        if ok_r {
+                            app.capture.rec_hud_rect_x = dx
+                            app.capture.rec_hud_rect_y = dy
+                            app.capture.rec_hud_rect_w = dw
+                            app.capture.rec_hud_rect_h = dh
+                        }
+                    } else {
+                        app.capture.rec_hud_rect_x = x
+                        app.capture.rec_hud_rect_y = y
+                        app.capture.rec_hud_rect_w = w
+                        app.capture.rec_hud_rect_h = h
+                    }
+                    app.capture.rec_hud_display_id = tid
+                    host_rec_hud_set_display(tid)
+                    app.capture.rec_hud_cancelled = false
+                    app.capture.rec_hud_mode = if native_mode == 1 { 1u64 } else if native_mode == 0 { 2u64 } else { 0u64 }
+                    app.capture.rec_hud_shown_kind = 0
+                    app.menu.last_refresh_ns = 0
+                    just_started_rec = true
+                } else {
+                    cap_report_error(mut app, cap_rec_error_msg("Could not start screen recording."), true)
+                }
+                }
+            }
+        }
+    }
+
+    if !just_started_rec && cap_phase_rec_active(app.capture.phase) {
+        let rst = host_screen_rec_status()
+        if rst == 0 || rst == 5 {
+            let done_path = app.capture.active_rec_path.clone()
+            app.capture.active_rec_path = ""
+            app.capture.phase = .Idle
+            cap_reset_rec_controls(mut app.capture)
+            app.capture.rec_hud_cancelled = false
+            cap_rec_hud_close_if_open(mut app.capture)
+            app.menu.last_refresh_ns = 0
+            if rst == 0 && done_path.len() > 0 {
+                let ready: bool = try {
+                    let dst = std.sys.Fs.stat(done_path)?
+                    dst.len > 0
+                } catch { std.sys.IoError { .. } => false }
+                if ready {
+                    app.capture.disk_cache.invalidate()
+                    app.history.captures.needs_refresh = true
+                    if app.capture.settings.record_copy_file { let _ = host_pb_write_file(done_path) }
+                    if app.capture.settings.quick_access {
+                        let _ = host_thumb_push(done_path, CaptureKind.Recording.code(), app.capture.settings.stack_corner.code())
+                    }
+                } else {
+                    cap_report_error(mut app, cap_rec_error_msg("Screen recording produced no file."), true)
+                }
+            } else if rst == 5 {
+                cap_report_error(mut app, cap_rec_error_msg("Screen recording failed."), true)
+            }
+        } else if !(app.capture.phase is .Stopping) {
+            if rst == 3 && !(app.capture.phase is .Paused) {
+                app.capture.phase = .Paused
+                app.menu.last_refresh_ns = 0
+            } else if rst == 2 && !(app.capture.phase is .Recording) {
+                app.capture.phase = .Recording
+                app.menu.last_refresh_ns = 0
+            } else if rst == 1 && !(app.capture.phase is .Starting) {
+                app.capture.phase = .Starting
+            }
+        }
+    }
+
+    cap_poll_rec_hud(mut app)
+    if app.capture.rec_hud_annot_on {
+        let _ = host_annot_overlay_drain_strokes_tsv()
+        let a_act = host_annot_overlay_poll_action()
+        if a_act == 1 || a_act == 2 {
+            host_annot_overlay_close()
+            app.capture.rec_hud_annot_on = false
+            app.capture.rec_hud_last_flags = std.u64.MAX
+        }
+    }
+    cap_sync_rec_hud(mut app, now_ms)
+
+    loop {
+        let (act, path) = host_thumb_poll()
+        if act == 0 { break }
+        if path.len() == 0 { continue }
+        if act == 1 {
+            queue_or_open_capture(mut app, path)
+        } else if act == 2 {
+            let _ = host_pb_write_file(path)
+        } else if act == 3 {
+            let _ = host_pin_open(path)
+        } else if act == 5 {
+            let _ = host_reveal_path(path, true)
+        } else if act == 4 {
+            let root = capture_root_dir(app.capture)
+            if capture_can_trash_path(root, app.capture.base_dir, path) || capture_can_trash_annotation(root, app.capture.base_dir, path) {
+                if labs_confirm_thumb_delete(mut app, path, now_ms) {
+                    let _ = host_trash_path(path)
+                    app.capture.disk_cache.invalidate()
+                    app.history.captures.needs_refresh = true
+                }
+            }
+        }
+    }
+    if app.history_open && (app.history.tab is .Captures) && app.history.captures.needs_refresh && !app.history.dirty {
+        refresh_captures_ui_at(mut app, now_ms)
+    }
+}
+
+priv fn refresh_captures_ui(mut app: LiveRuntime) needs { std.sys.Fs, hex_host.PasteHost } {
+    refresh_captures_ui_at(mut app, app.capture.last_now_ms)
+}
+
+priv fn refresh_captures_ui_at(mut app: LiveRuntime, now_ms: u64) needs { std.sys.Fs, hex_host.PasteHost } {
+    if now_ms > 0 { app.capture.last_now_ms = now_ms }
+    app.history.captures.screen_rec_missing = !host_screen_cap_auth()
+    let prev_path: str = if app.history.captures.selected_idx < app.history.captures.rows.len() {
+        app.history.captures.rows[app.history.captures.selected_idx].path.clone()
+    } else { "" }
+    if app.history.captures.needs_refresh && app.history.captures.loaded_once {
+        app.capture.disk_cache.invalidate()
+    }
+    let root = capture_root_dir(app.capture)
+    let _ = capture_disk_cache_sync(mut app.capture.disk_cache, root)
+    let new_rows = build_captures_ui_rows(app.capture.disk_cache.files.view_of(), app.capture.disk_cache.annots.view_of(), now_ms)
+    let found_idx = app.history.captures.selected_idx
+    if prev_path.len() > 0 {
+        let matched = for i in 0..new_rows.len() {
+            if new_rows[i].path == prev_path {
+                found_idx = i
+                break true
+            }
+        } else {
+            false
+        }
+        if !matched && found_idx >= new_rows.len() { found_idx = 0u64 }
+    } else { found_idx = 0u64 }
+    app.history.captures.rows = new_rows
+    app.history.captures.rows_rev += 1
+    app.history.captures.selected_idx = found_idx
+    captures_reconcile_selection(mut app.history.captures)
+    sync_captures_panel_data(mut app)
+    if !app.history.captures.settings_open {
+        app.history.page_scroll = captures_scroll_for_selection(app.history.captures, app.history.page_scroll, app.history.height)
+    }
+    clamp_scroll_bottom(mut app.history, captures_page_content_bottom(app.history.captures))
+    app.history.captures.needs_refresh = false
+    app.history.captures.loaded_once = true
+    app.history.dirty = true
+}
+
+priv fn apply_captures_ui_action(mut app: LiveRuntime, act: CapturesUiAction, now_ms: u64, mut db: bsqlite.Database)
+    needs { ui.WindowHost, hex_host.PasteHost, hex_host.StatusHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.AsrHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs }
+{
+    match act {
+        CapturesUiAction.SetFilter { filter } => {
+            if app.history.captures.settings_open {
+                app.history.captures.settings_open = false
+                cancel_hidden_hotkey_recording(mut app)
+            }
+            app.history.captures.filter = filter
+            captures_reconcile_selection(mut app.history.captures)
+            app.history.page_scroll = captures_scroll_for_selection(app.history.captures, 0.0, app.history.height)
+            clamp_scroll_bottom(mut app.history, captures_page_content_bottom(app.history.captures))
+            app.history.dirty = true
+        }
+        CapturesUiAction.Trigger { mode } => {
+            let _ = trigger_live_capture(mut app, mode)
+        }
+        CapturesUiAction.OpenRow { index } => {
+            if index < app.history.captures.rows.len() {
+                app.history.captures.selected_idx = index
+                let path = app.history.captures.rows[index].path.clone()
+                let kind = app.history.captures.rows[index].kind
+                if kind is .Screenshot || kind is .Recording {
+                    open_live_capture_or_editor(mut app, path)
+                } else {
+                    let _ = host_reveal_path(path, true)
+                }
+                app.history.dirty = true
+            }
+        }
+        CapturesUiAction.RevealRow { index } => {
+            if index < app.history.captures.rows.len() {
+                app.history.captures.selected_idx = index
+                let _ = host_reveal_path(app.history.captures.rows[index].path.clone(), true)
+                app.history.dirty = true
+            }
+        }
+        CapturesUiAction.CopyRow { index } => {
+            if index < app.history.captures.rows.len() {
+                app.history.captures.selected_idx = index
+                let path = app.history.captures.rows[index].path.clone()
+                let ok = if app.history.captures.rows[index].kind is .Annotation {
+                    host_paste_copy_user(path)
+                } else {
+                    host_pb_write_file(path)
+                }
+                app.history.status_note = if ok { "Copied capture to clipboard" } else { "Could not copy capture to clipboard" }
+                app.history.dirty = true
+            }
+        }
+        CapturesUiAction.TrashRow { index } => {
+            if index < app.history.captures.rows.len() {
+                let path = app.history.captures.rows[index].path.clone()
+                let is_annot = app.history.captures.rows[index].kind is .Annotation
+                let root = capture_root_dir(app.capture)
+                let allowed = if is_annot { capture_can_trash_annotation(root, app.capture.base_dir, path) } else { capture_can_trash_path(root, app.capture.base_dir, path) }
+                let bin = if std.os.windows() { "Recycle Bin" } else { "Trash" }
+                if allowed && host_trash_path(path) {
+                    app.capture.disk_cache.invalidate()
+                    refresh_captures_ui_at(mut app, now_ms)
+                    app.history.status_note = "Moved capture to ${bin}"
+                } else {
+                    app.history.status_note = "Could not move capture to ${bin}"
+                    app.history.dirty = true
+                }
+            }
+        }
+        CapturesUiAction.Refresh => {
+            app.capture.disk_cache.invalidate()
+            refresh_captures_ui_at(mut app, now_ms)
+        }
+        CapturesUiAction.ToggleSettings => {
+            app.history.captures.settings_open = !app.history.captures.settings_open
+            if app.history.captures.settings_open { sync_captures_panel_data(mut app) } else { cancel_hidden_hotkey_recording(mut app) }
+            app.history.page_scroll = 0.0
+            clamp_scroll_bottom(mut app.history, captures_page_content_bottom(app.history.captures))
+            app.history.dirty = true
+        }
+        CapturesUiAction.TriggerAnnotate => { let _ = trigger_live_annotate(mut app, now_ms) }
+        CapturesUiAction.Setting { act: sa } => apply_capture_setting_action(mut app, sa, now_ms, mut db)
+        CapturesUiAction.RouteRow { index } => {
+            if index < app.history.captures.rows.len() && app.history.captures.rows[index].kind is .Annotation {
+                open_router_picker_for_bundle(mut app, app.history.captures.rows[index].path.clone())
+            }
+        }
+        CapturesUiAction.Router { act: ra } => apply_router_picker_action(mut app, ra, now_ms)
+        CapturesUiAction.OpenScreenRecordingSettings => {
+            // open_settings_pane(4) maps directly to Privacy_ScreenCapture (host_open_url only allows http/https).
+            // Request here rather than in open_settings_pane(4), which Meetings shares for system audio.
+            if host_overlays_supported() {
+                if !host_screen_cap_auth() { let _ = host_screen_cap_request_auth() }
+                let _ = host_open_system_audio_settings()
+            }
+        }
+    }
+}
+
+priv fn format_live_capture_status(rt: LiveCaptureRuntime) -> str needs { hex_host.StatusHost } {
+    let phase_s = capture_phase_slug(rt.phase)
+    let elapsed = capture_format_elapsed(host_screen_rec_elapsed_ms())
+    "phase=${phase_s} elapsed=${elapsed} format=${rt.settings.format.slug()} codec=${rt.settings.record_codec.slug()} err=${rt.last_error}\n"
+}
+
+priv fn format_live_capture_list(rt: LiveCaptureRuntime) -> str needs { std.sys.Fs } {
+    capture_format_list(capture_root_dir(rt))
+}
+
+priv fn persist_live_capture_settings(mut app: LiveRuntime, mut db: bsqlite.Database) -> bool needs { std.sys.Fs } {
+    match (try save_capture_settings(mut db, app.capture.settings)) { .Ok(_) => true, .Err(_) => false }
+}

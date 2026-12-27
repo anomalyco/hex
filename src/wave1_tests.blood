@@ -1,0 +1,191 @@
+/// Unit tests for Monday Wave 1: Escape hold guard, Cleanup v3 stage gates & numbers-only,
+/// companion keyboard navigation & Cmd+W/Cmd+1..8/Cmd+F, exact FTS search count,
+/// unified Vocabulary segmented control, and ascending Keep retention order.
+namespace hex
+
+priv fn w1k(code: i32, mods: u32) -> ui.engine.HostEvent {
+    ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods, a: code, b: 0i32, t_ns: 0u64 }
+}
+
+test "escape guard ignores immature holds, repeats, and modified keys; cancels once mature" {
+    let b = HotkeyBinding.cmd_shift()
+    let hm = HotkeyMatcher.new(b)
+    let mods = MOD_L_CMD | MOD_L_SHIFT
+    assert hm.step(.ModifiersChanged { mask: mods, t_ns: 1_000_000_000 }, false) is HotkeyAction.Start
+
+    // 100 ms in (< 300 ms): neither swallow nor cancel (and never fall through to bare-mod cancel).
+    assert !escape_should_swallow(hm, EscapeEnv { phase: .Recording, now_ns: 1_100_000_000 })
+    assert hm.step(.KeyDown { code: KEY_ESCAPE, mask: mods, is_repeat: false, t_ns: 1_100_000_000 }, true) == .None
+    assert hm.step(.KeyDown { code: KEY_ESCAPE, mask: 0, is_repeat: false, t_ns: 1_100_000_000 }, true) == .None
+
+    // 350 ms in (>= 300 ms): swallow unmodified Escape; repeat/unrelated modifier ignored;
+    // holding only trigger modifier cancels without swallowing.
+    assert escape_should_swallow(hm, EscapeEnv { phase: .Recording, now_ns: 1_350_000_000 })
+    assert !escape_should_swallow(hm, EscapeEnv { phase: .Finalizing, now_ns: 1_350_000_000 })
+    assert !escape_should_swallow(hm, EscapeEnv { phase: .ReleaseTail, now_ns: 1_350_000_000 })
+    assert !escape_should_swallow(hm, EscapeEnv { phase: .Recording, paused: true, now_ns: 1_350_000_000 })
+    assert !escape_should_swallow(hm, EscapeEnv { phase: .Recording, recording_hotkey: true, now_ns: 1_350_000_000 })
+    assert escape_should_swallow(hm, EscapeEnv { phase: .Idle, auto_submit_pending: true, now_ns: 1_100_000_000 })
+    assert hm.step(.KeyDown { code: KEY_ESCAPE, mask: 0, is_repeat: true, t_ns: 1_350_000_000 }, true) == .None
+    assert hm.step(.KeyDown { code: KEY_ESCAPE, mask: MOD_L_OPT, is_repeat: false, t_ns: 1_350_000_000 }, true) == .None
+    assert hm.step(.KeyDown { code: KEY_ESCAPE, mask: mods, is_repeat: false, t_ns: 1_350_000_000 }, true) is HotkeyAction.Cancel { swallow: false }
+
+    // Locked hands-free (Tap/DoubleTap) cancels and swallows unmodified Escape immediately.
+    let locked = HotkeyMatcher.synced(HotkeyBinding { opt: .Right, mode: .DoubleTap }, true)
+    assert escape_should_swallow(locked, EscapeEnv { phase: .Recording, now_ns: 50_000_000 })
+    assert locked.step(.KeyDown { code: KEY_ESCAPE, mask: 0, is_repeat: false, t_ns: 50_000_000 }, true) is HotkeyAction.Cancel { swallow: true }
+}
+
+test "cleanup policy matches Hex numbers_only, English-only auto models, and stage gates" {
+    assert cleanup_numbers_only("One, two, three, four, five, six, seven, eight, nine, ten.")
+    assert cleanup_numbers_only("1355")
+    assert cleanup_numbers_only("Twenty-one point five.")
+    assert cleanup_numbers_only("one hundred and forty two")
+    assert cleanup_numbers_only("minus 4,200.50")
+    assert cleanup_numbers_only("“123”")
+    assert cleanup_numbers_only("one two")
+    assert !cleanup_numbers_only("")
+    assert !cleanup_numbers_only("And.")
+    assert !cleanup_numbers_only("Point one, the dataset has 1355 evaluation windows.")
+    assert !cleanup_numbers_only("Call me at five.")
+
+    assert cleanup_is_english("en", "Qwen3-ASR-1.7B-Q8_0.gguf")
+    assert cleanup_is_english("EN-us", "cohere-transcribe-2.0-Q8_0.gguf")
+    assert cleanup_is_english("en_GB", "cohere-transcribe-2.0-Q8_0.gguf")
+    assert !cleanup_is_english("fr", "parakeet-unified-en-0.6b-Q8_0.gguf")
+    assert cleanup_is_english("auto", "parakeet-unified-en-0.6b-Q8_0.gguf")
+    assert cleanup_is_english("auto", "parakeet-tdt-0.6b-v2.gguf")
+    assert cleanup_is_english("auto", "ggml-base.en.bin")
+    assert !cleanup_is_english("auto", "parakeet-tdt-0.6b-v3.gguf")
+    assert !cleanup_is_english("auto", "cohere-transcribe-2.0-Q8_0.gguf")
+    assert !cleanup_is_english("auto", "Qwen3-ASR-1.7B-Q8_0.gguf")
+
+    let ok_g = CleanupGateInput { enabled: true, mode_allows: true, ready: true, style: .Polished, cancelled: false, current_gen: true }
+    let en_m = "parakeet-unified-en-0.6b-Q8_0.gguf"
+    assert cleanup_should_run(ok_g, "auto", en_m, "um hello")
+    assert cleanup_should_run(CleanupGateInput { enabled: true, mode_allows: true, ready: true, style: .Casual }, "auto", en_m, "um hello")
+    assert !cleanup_should_run(CleanupGateInput { enabled: true, mode_allows: true, ready: true, style: .Verbatim }, "auto", en_m, "um hello")
+    assert !cleanup_should_run(ok_g, "auto", en_m, "1234")
+    assert !cleanup_should_run(CleanupGateInput { enabled: true, mode_allows: true, ready: true, cancelled: true }, "auto", en_m, "um hello")
+    assert !cleanup_should_run(CleanupGateInput { enabled: true, mode_allows: true, ready: true, current_gen: false }, "auto", en_m, "um hello")
+    assert !cleanup_should_run(CleanupGateInput { enabled: true, mode_allows: true, ready: false }, "auto", en_m, "um hello")
+    assert !cleanup_should_run(CleanupGateInput { enabled: true, mode_allows: false, ready: true }, "auto", en_m, "um hello")
+    assert !cleanup_should_run(CleanupGateInput { enabled: false, mode_allows: true, ready: true }, "auto", en_m, "um hello")
+    assert !cleanup_should_run(ok_g, "auto", en_m, "   ")
+
+    let evs: Vec<Event> = [Event.Tick { t_ns: 1 }, Event.CancelRequested { t_ns: 2 }]
+    assert events_has_cancel(evs.view_of())
+    let ok_evs: Vec<Event> = [Event.Tick { t_ns: 1 }]
+    assert !events_has_cancel(ok_evs.view_of())
+}
+
+test "companion Cmd+W, Cmd+1..8 order, Cmd+F, and Up/Down/Page/Home/End navigation" {
+    let st = HistoryUiState.new()
+    let snap = SettingsSnap.of(.HexPearl, HotkeyBinding.cmd_shift())
+    provide { ui.WindowHost } {
+        // Cmd+1..8 matches window_tab_at exactly (5=Meetings, 6=Captures, 7=Appearance, 8=Modes).
+        for i in 0..8i32 {
+            assert companion_dispatch(mut st, 0, snap, w1k(49i32 + i, 1u32)) == .None
+            assert st.tab == window_tab_at(i.to_u64())
+        }
+        assert companion_dispatch(mut st, 0, snap, w1k(44i32, 1u32)) == .None && st.tab is .General
+        // Cmd+Shift+2 (mods=3) must not switch tabs.
+        assert companion_dispatch(mut st, 0, snap, w1k(50i32, 3u32)) == .None && st.tab is .General
+
+        // Cmd+F opens Find on General; Cmd+W closes even when Find is open (unless recording hotkey).
+        assert companion_dispatch(mut st, 0, snap, w1k(102i32, 1u32)) == .FindOpened && st.find.open
+        assert companion_dispatch(mut st, 0, snap, w1k(119i32, 1u32)) == .Close
+        st.find.close()
+        snap.recording_hotkey = true
+        assert companion_dispatch(mut st, 0, snap, w1k(119i32, 1u32)) == .None
+        snap.recording_hotkey = false
+
+        // Up/Down/End/Home scroll General when taller than the viewport.
+        st.height = 360.0
+        st.page_scroll = 0.0
+        let _ = companion_dispatch(mut st, 0, snap, w1k(63233i32, 0u32))
+        assert st.page_scroll > 0.0
+        let _ = companion_dispatch(mut st, 0, snap, w1k(63275i32, 0u32))
+        let bottom = st.page_scroll
+        assert bottom > 0.0
+        let _ = companion_dispatch(mut st, 0, snap, w1k(63273i32, 0u32))
+        assert st.page_scroll == 0.0
+
+        // History: Cmd+F focuses search without opening Find; End/Home/PageUp/PageDown move selection.
+        let _ = companion_dispatch(mut st, 0, snap, w1k(52i32, 1u32))
+        assert st.tab is .History
+        let rows: Vec<TranscriptEntry> = []
+        for k in 0..20i64 {
+            rows.push(TranscriptEntry { id: k + 1, created_ms: k, raw_text: "r", final_text: "row", app_bundle: "a", model_name: "m", duration_ms: 100, asr_ms: 1, word_count: 1 })
+        }
+        st.set_entries(move rows, 20, 20)
+        assert companion_dispatch(mut st, 0, snap, w1k(102i32, 1u32)) == .None && !st.find.open && st.search_focus
+        // Down/PageDown pass through the focused search field to select rows.
+        let _ = companion_dispatch(mut st, 0, snap, w1k(63233i32, 0u32))
+        assert st.selected_idx == 1
+        let _ = companion_dispatch(mut st, 0, snap, w1k(63277i32, 0u32))
+        assert st.selected_idx > 1
+        // Cmd+W closes even while the search field is focused.
+        assert companion_dispatch(mut st, 0, snap, w1k(119i32, 1u32)) == .Close
+        // When search is not focused, End/Home jump straight to last/first row.
+        st.focus_search(false)
+        let _ = companion_dispatch(mut st, 0, snap, w1k(63275i32, 0u32))
+        assert st.selected_idx == 19
+        let _ = companion_dispatch(mut st, 0, snap, w1k(63273i32, 0u32))
+        assert st.selected_idx == 0
+    }
+
+    // Find popover shortcut badges match ⌘5 Meetings, ⌘6 Captures, ⌘2 Appearance (Ctrl+ off macOS).
+    let fp = find_build_entries_for(st, .Mac)
+    assert fp[4].title == "Meetings" && fp[4].subtitle.contains("⌘5")
+    assert fp[5].title == "Captures" && fp[5].subtitle.contains("⌘6")
+    assert fp[1].title == "Appearance" && fp[1].subtitle.contains("⌘2")
+    assert fp[6].title == "Modes" && fp[6].subtitle.contains("⌘7")
+    assert fp[7].title == "Labs" && fp[7].subtitle.contains("⌘8")
+    assert !fp[4].subtitle.contains("Cmd+")
+    let fl = find_build_entries_for(st, .Linux)
+    assert fl[4].subtitle.contains("Ctrl+5") && fl[7].subtitle.contains("Ctrl+8")
+}
+
+test "history_search_count returns exact FTS total beyond page limit and router preserves url" {
+    provide { std.sys.Host } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        for i in 0..70i64 {
+            let _ = history_record(mut db, HistoryInsert { created_ms: i, raw_text: "alpha token", final_text: "alpha token", app_bundle: "com.example.a", model_name: "p", duration_ms: 100, asr_ms: 5 })?
+        }
+        let _ = history_record(mut db, HistoryInsert { created_ms: 999, raw_text: "beta only", final_text: "beta only", app_bundle: "com.example.a", model_name: "p", duration_ms: 100, asr_ms: 5 })?
+        assert history_search(mut db, "alpha", 64)?.len() == 64
+        assert history_search_count(mut db, "alpha")? == 70
+        assert history_search_count(mut db, "")? == 71
+    }
+
+    let rp = RouterPickerState {
+        active: true,
+        app_name: "Brave Browser",
+        bundle_id: "com.brave.Browser",
+        window_title: "PR #180",
+        url: "https://github.com/anomalyco/hex",
+        cwd: "",
+    }
+    let ctx = rpa_context(rp)
+    assert ctx.app == "Brave Browser" && ctx.bundle_id == "com.brave.Browser"
+    assert ctx.window_title == "PR #180" && ctx.url == "https://github.com/anomalyco/hex"
+    assert rpv_scope_label(rp) == "github.com"
+
+    // URL-only target still exposes Remember footer and Skip button.
+    let url_only = RouterPickerState {
+        active: true,
+        url: "https://docs.example.com/guide",
+        suggested_session: "ses_1",
+        sessions: [OpenCodeSession { id: "ses_1", title: "Docs", directory: "/tmp/d", updated_ms: 1 }],
+    }
+    assert rpv_scope_label(url_only) == "docs.example.com"
+    assert router_picker_card_height(url_only) == rpv_hdr_h + 2.0 * rpv_row_h
+
+    // Site-specific last_host must not auto-match a browser capture with an empty URL.
+    let live: Vec<OpenCodeSession> = [OpenCodeSession { id: "ses_gh", title: "GH", directory: "/tmp/g", updated_ms: 1 }]
+    let rcfg = RouterConfig { auto_send: .Confident, last_session: "ses_gh", last_title: "GH", last_host: "github.com", last_app: "com.brave.Browser" }
+    let no_url = RouteInput { app: "Brave Browser", bundle_id: "com.brave.Browser", url: "" }
+    assert router_decide(rcfg, no_url, live.view_of()) is RouterDecision.Ask { suggested_session: "", .. }
+}

@@ -1,0 +1,525 @@
+namespace hex
+
+priv fn akf_frame_file(index: u64, folder: str) -> str {
+    let digits: str = if index < 10 { "0${index}" } else { "${index}" }
+    "${folder}/frame-${digits}.png"
+}
+
+priv fn akf_abs_diff(a: u64, b: u64) -> u64 {
+    if a > b { a - b } else { b - a }
+}
+
+priv fn akf_far_enough(keyframes: [AnnotationKeyframe], t: u64, gap: u64) -> bool {
+    for k in keyframes {
+        if akf_abs_diff(k.t, t) < gap { return false }
+    }
+    true
+}
+
+/// Selects representative keyframes for an annotation: marks first (merged within 350 ms, using a
+/// soft budget so distinct marks are never silently dropped), then clicks at least 900 ms apart,
+/// then transcript segments at least 1800 ms apart, and an overview frame when nothing else is
+/// selected.
+priv fn annot_select_keyframes(
+    duration_ms: u64,
+    marks: [AnnotationMark],
+    events: [AnnotationEvent],
+    transcript: Option<AnnotationTranscript>,
+) -> Vec<AnnotationKeyframe> {
+    let budget: u64 = annot_keyframe_budget(duration_ms)
+    let out: Vec<AnnotationKeyframe> = []
+
+    let mark_order: Vec<u64> = []
+    for i in 0..marks.len() { mark_order.push(i) }
+    mark_order.sort_by { a, b =>
+        let c = marks[a].t1.cmp(marks[b].t1)
+        if c is .Equal { a.cmp(b) } else { c }
+    }
+    let cluster_start_t: u64 = 0
+    for oi in 0..mark_order.len() {
+        let mi: u64 = mark_order[oi]
+        let t: u64 = marks[mi].t1
+        if out.len() > 0 && akf_abs_diff(t, cluster_start_t) <= 350 {
+            let last: u64 = out.len() - 1
+            out[last].t = t
+        } else {
+            cluster_start_t = t
+            out.push(AnnotationKeyframe {
+                t: t,
+                reason: "mark",
+                event: marks[mi].description.clone(),
+                mark_id: marks[mi].id.clone(),
+            })
+        }
+    }
+
+    let click_order: Vec<u64> = []
+    for i in 0..events.len() {
+        if events[i].kind.contains("click") { click_order.push(i) }
+    }
+    click_order.sort_by { a, b => events[a].t.cmp(events[b].t) }
+    for ci in 0..click_order.len() {
+        if out.len() >= budget { break }
+        let ei: u64 = click_order[ci]
+        let t: u64 = events[ei].t
+        if akf_far_enough(out.view_of(), t, 900) {
+            let text: str = if events[ei].detail.len() > 0 {
+                events[ei].detail.clone()
+            } else {
+                events[ei].kind.clone()
+            }
+            out.push(AnnotationKeyframe {
+                t: t,
+                reason: "click",
+                event: text,
+            })
+        }
+    }
+
+    if out.len() < budget && transcript is .Some(tr) {
+        let seg_order: Vec<u64> = []
+        for i in 0..tr.segments.len() { seg_order.push(i) }
+        seg_order.sort_by { a, b => tr.segments[a].t0.cmp(tr.segments[b].t0) }
+        for si in 0..seg_order.len() {
+            if out.len() >= budget { break }
+            let gi: u64 = seg_order[si]
+            let t: u64 = tr.segments[gi].t0
+            if akf_far_enough(out.view_of(), t, 1800) {
+                out.push(AnnotationKeyframe {
+                    t: t,
+                    reason: "transcript",
+                    event: tr.segments[gi].text.clone(),
+                })
+            }
+        }
+    }
+
+    if out.len() == 0 {
+        out.push(AnnotationKeyframe {
+            t: duration_ms / 2,
+            reason: "overview",
+        })
+    }
+
+    out.sort_by { a, b => a.t.cmp(b.t) }
+    for i in 0..out.len() {
+        let index: u64 = i + 1
+        out[i].index = index
+        out[i].file = akf_frame_file(index, "frames")
+        out[i].clean_file = ""
+    }
+    out
+}
+
+/// Binds each mark to the keyframe that shows it, preferring an explicit mark id match and
+/// otherwise the closest mark keyframe within the mark merge window.
+priv fn annot_bind_mark_frames(mut marks: Vec<AnnotationMark>, keyframes: [AnnotationKeyframe]) {
+    for mark in mut marks {
+        mark.frame = ""
+        let t: u64 = mark.t1
+        let chosen: str = ""
+        for k in keyframes {
+            if k.mark_id.len() > 0 && k.mark_id == mark.id {
+                chosen = k.file.clone()
+                break
+            }
+        }
+        if chosen.len() == 0 {
+            // Merged mark clusters advance `k.t` to the last mark's `t1`, so prefer the earliest
+            // mark keyframe at or after `t` before considering an earlier one.
+            let best: u64 = 351
+            for k in keyframes {
+                if k.reason == "mark" && k.t >= t {
+                    let d: u64 = k.t - t
+                    if d <= 350 && d < best {
+                        best = d
+                        chosen = k.file.clone()
+                    }
+                }
+            }
+        }
+        if chosen.len() == 0 {
+            let best: u64 = 351
+            for k in keyframes {
+                if k.reason == "mark" {
+                    let d: u64 = akf_abs_diff(k.t, t)
+                    if d <= 350 && d < best {
+                        best = d
+                        chosen = k.file.clone()
+                    }
+                }
+            }
+        }
+        if chosen.len() == 0 {
+            let best: u64 = 351
+            for k in keyframes {
+                let d: u64 = akf_abs_diff(k.t, t)
+                if d <= 350 && d < best {
+                    best = d
+                    chosen = k.file.clone()
+                }
+            }
+        }
+        mark.frame = chosen
+    }
+}
+
+/// Lays out contact-sheet thumbnails in a small fixed grid. Frames beyond nine use four columns
+/// and as many rows as needed. Cell badges sit 18 px inside each thumbnail's top-left corner.
+priv fn annot_contact_sheet_layout(
+    n_frames: u64,
+    thumb_w: i64,
+    thumb_h: i64,
+    pad: i64,
+    header_h: i64,
+) -> ContactSheetLayout {
+    let cols: u64 = if n_frames <= 1 {
+        1
+    } else if n_frames == 2 {
+        2
+    } else if n_frames <= 4 {
+        2
+    } else if n_frames <= 6 {
+        3
+    } else if n_frames <= 9 {
+        3
+    } else {
+        4
+    }
+    let rows: u64 = if n_frames <= 1 {
+        1
+    } else if n_frames == 2 {
+        1
+    } else if n_frames <= 4 {
+        2
+    } else if n_frames <= 6 {
+        2
+    } else if n_frames <= 9 {
+        3
+    } else {
+        let extra: u64 = if n_frames % 4 > 0 { 1 } else { 0 }
+        n_frames / 4 + extra
+    }
+    let cols_i: i64 = cols.to_i64()
+    let rows_i: i64 = rows.to_i64()
+    let width: i64 = cols_i * thumb_w + (cols_i + 1) * pad
+    let height: i64 = header_h + rows_i * thumb_h + (rows_i + 1) * pad
+    let cells: Vec<ContactCell> = []
+    for i in 0..n_frames {
+        let col: u64 = i % cols
+        let row: u64 = i / cols
+        let x: i64 = pad + col.to_i64() * (thumb_w + pad)
+        let y: i64 = header_h + pad + row.to_i64() * (thumb_h + pad)
+        cells.push(ContactCell {
+            index: i,
+            keyframe_index: i + 1,
+            x: x,
+            y: y,
+            w: thumb_w,
+            h: thumb_h,
+            badge_x: x + 18,
+            badge_y: y + 18,
+        })
+    }
+    ContactSheetLayout {
+        width: width,
+        height: height,
+        cols: cols,
+        rows: rows,
+        cells: cells,
+    }
+}
+
+priv const ANNOT_CLAUSE_GAP_MS: u64 = 1_500
+
+priv fn akf_sat_add(a: u64, b: u64) -> u64 {
+    if a > std.u64.MAX - b { std.u64.MAX } else { a + b }
+}
+
+priv fn akf_is_sentence_end_cp(c: u32) -> bool {
+    c == '.' || c == '!' || c == '?' || c == ';' || c == ':' ||
+        c == 0x3002 || c == 0xFF01 || c == 0xFF1F || c == 0xFF1B || c == 0xFF1A
+}
+
+priv fn akf_is_close_wrap_cp(c: u32) -> bool {
+    c == '"' || c == '\'' || c == ')' || c == ']' || c == 0x201D || c == 0x2019
+}
+
+priv fn akf_is_alnum_cp(c: u32) -> bool {
+    if (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') { return true }
+    if c < 0x00C0 { return false }
+    if (c >= 0x2000 && c <= 0x206F) || (c >= 0x3000 && c <= 0x303F) { return false }
+    if (c >= 0xFF00 && c <= 0xFF0F) || (c >= 0xFF1A && c <= 0xFF20) { return false }
+    if (c >= 0xFF3B && c <= 0xFF40) || (c >= 0xFF5B && c <= 0xFF65) { return false }
+    true
+}
+
+priv fn akf_last_core_cp(text: str) -> u32 {
+    let last: u32 = 0
+    for c: u32 in text.chars() {
+        if c != ' ' && !akf_is_close_wrap_cp(c) { last = c }
+    }
+    last
+}
+
+priv fn annot_ends_sentence(word: str) -> bool {
+    akf_is_sentence_end_cp(akf_last_core_cp(word))
+}
+
+priv fn akf_ends_clause(text: str, clause_words: u64) -> bool {
+    let last = akf_last_core_cp(text)
+    akf_is_sentence_end_cp(last) || (clause_words >= 3 && (last == ',' || last == 0xFF0C))
+}
+
+priv fn akf_word_count(text: str) -> u64 {
+    let count: u64 = 0
+    for w in std.text.split_whitespace(text) {
+        let has_alnum = for c in w.chars() {
+            if akf_is_alnum_cp(c) { break true }
+        } else {
+            false
+        }
+        if has_alnum { count += 1 }
+    }
+    if count > 0 { count } else { 1 }
+}
+
+/// Whether a transcript unit joins the previous word without a space (standalone closing
+/// punctuation or a split contraction suffix such as `'s`, `'re`, `'ll`).
+priv fn akf_closes_prev_word(unit: str) -> bool {
+    let cps: Vec<u32> = []
+    let has_alnum = false
+    for c: u32 in unit.chars() {
+        if akf_is_alnum_cp(c) { has_alnum = true }
+        cps.push(c)
+    }
+    if cps.len() == 0 { return false }
+    let first = cps[0]
+    if !has_alnum {
+        return akf_is_sentence_end_cp(first) || first == ',' || first == 0x3001 ||
+            first == 0xFF0C || first == '\'' || first == 0x2019 || first == ')' ||
+            first == ']' || first == 0x201D
+    }
+    if first != '\'' && first != 0x2019 { return false }
+    let end = cps.len()
+    while end > 1 && (akf_is_sentence_end_cp(cps[end - 1]) || cps[end - 1] == ',') {
+        end -= 1
+    }
+    let suf = ""
+    for i in 1..end {
+        let cp = cps[i]
+        if cp >= 'A' && cp <= 'Z' { suf.push_byte((cp + 32).to_u8()) }
+        else if cp >= 'a' && cp <= 'z' { suf.push_byte(cp.to_u8()) }
+        else { return false }
+    }
+    suf == "s" || suf == "d" || suf == "m" || suf == "t" || suf == "ve" || suf == "re" || suf == "ll"
+}
+
+priv fn akf_append_unit(mut dst: str, unit: str, attached: bool) {
+    let open = dst.ends_with("(") || dst.ends_with("[") || dst.ends_with("“")
+    if dst.len() > 0 && !attached && !open { dst.push(" ") }
+    dst.push(unit)
+}
+
+priv fn akf_scale_ms(start_ms: u64, span: u64, weight: u64, total: u64) -> u64 {
+    if total == 0 || span == 0 || weight == 0 { return start_ms }
+    if weight >= total { return akf_sat_add(start_ms, span) }
+    let delta = if weight <= std.u64.MAX / span {
+        (span * weight) / total
+    } else {
+        let f = (span.to_f64() * weight.to_f64()) / total.to_f64()
+        let u = if std.f64.is_finite(f) && f > 0.0 { f.to_u64() } else { 0u64 }
+        if u > span { span } else { u }
+    }
+    akf_sat_add(start_ms, delta)
+}
+
+/// Spreads `text` across `start_ms..end_ms` weighted by character count so words tile the span
+/// with no gaps or overlap; used as the `estimated` fallback when a model lacks word timestamps.
+priv fn annot_spread_words(text: str, start_ms: u64, end_ms: u64) -> (Vec<TranscriptSegment>, Vec<TranscriptWord>) {
+    let tokens = std.text.split_whitespace(text)
+    let hi = if end_ms > start_ms { end_ms } else { start_ms }
+    let span = hi - start_ms
+    let total: u64 = 0
+    for tok in tokens {
+        let cc = std.text.char_count(tok)
+        total += if cc > 0 { cc } else { 1 }
+    }
+    let words: Vec<TranscriptWord> = Vec.with_capacity(tokens.len())
+    let segments: Vec<TranscriptSegment> = []
+    let seg_start: u64 = 0
+    let weight: u64 = 0
+    for i in 0..tokens.len() {
+        let tok = tokens[i]
+        let t0 = akf_scale_ms(start_ms, span, weight, total)
+        let cc = std.text.char_count(tok)
+        weight += if cc > 0 { cc } else { 1 }
+        let t1 = akf_scale_ms(start_ms, span, weight, total)
+        words.push(TranscriptWord { t0, t1, text: tok.clone() })
+        if annot_ends_sentence(tok) || i + 1 == tokens.len() {
+            let phrase = ""
+            for k in seg_start..words.len() {
+                let u = words[k].text
+                akf_append_unit(mut phrase, u, akf_closes_prev_word(u))
+            }
+            segments.push(TranscriptSegment {
+                t0: words[seg_start].t0,
+                t1: words[words.len() - 1].t1,
+                text: phrase,
+            })
+            seg_start = words.len()
+        }
+    }
+    (segments, words)
+}
+
+/// Builds sentence/pause-bounded segments from word timings when a model returns only words or
+/// collapses an entire chunk into one segment.
+priv fn annot_segments_from_words(words: [TranscriptWord]) -> Vec<TranscriptSegment> {
+    let segments: Vec<TranscriptSegment> = []
+    if words.len() == 0 { return segments }
+    let seg_start: u64 = 0
+    for i in 0..words.len() {
+        let is_last = i + 1 == words.len()
+        let pause_break = !is_last && words[i + 1].t0 > words[i].t1 &&
+            (words[i + 1].t0 - words[i].t1) >= ANNOT_CLAUSE_GAP_MS
+        if is_last || annot_ends_sentence(words[i].text) || pause_break {
+            let phrase = ""
+            let seg_t1 = words[seg_start].t1
+            for k in seg_start..=i {
+                let u = words[k].text.trim()
+                if u.len() > 0 { akf_append_unit(mut phrase, u, akf_closes_prev_word(u)) }
+                if words[k].t1 > seg_t1 { seg_t1 = words[k].t1 }
+            }
+            if phrase.len() > 0 {
+                segments.push(TranscriptSegment { t0: words[seg_start].t0, t1: seg_t1, text: phrase })
+            }
+            seg_start = i + 1
+        }
+    }
+    segments
+}
+
+/// Partitions `tr` across keyframes in order with nothing dropped or repeated. Each keyframe
+/// begins at the start of the clause in progress at its anchor (or its own anchor when two
+/// keyframes share one clause); speech before the first keyframe belongs to it.
+priv fn annot_said_per_keyframe(times: [u64], anchors: [u64], tr: AnnotationTranscript) -> Vec<str> {
+    if times.len() == 0 { return [] }
+    let units: Vec<TranscriptWord> = []
+    if tr.words.len() > 0 {
+        for w in tr.words {
+            if w.text.trim().len() > 0 { units.push(w.clone()) }
+        }
+    } else {
+        for s in tr.segments {
+            if s.text.trim().len() > 0 {
+                units.push(TranscriptWord { t0: s.t0, t1: s.t1, text: s.text.clone() })
+            }
+        }
+    }
+    let order: Vec<u64> = Vec.with_capacity(units.len())
+    for i in 0..units.len() { order.push(i) }
+    order.sort_by { a, b =>
+        let c = units[a].t0.cmp(units[b].t0)
+        if c is .Equal { a.cmp(b) } else { c }
+    }
+    let clauses: Vec<(u64, u64)> = []
+    let have_prev = false
+    let prev_end: u64 = 0
+    let prev_text = ""
+    let clause_words: u64 = 0
+    for oi in 0..order.len() {
+        let u = units[order[oi]]
+        let seg_start = for s in tr.segments {
+            if akf_abs_diff(s.t0, u.t0) <= 20 { break true }
+        } else {
+            false
+        }
+        let gap = if u.t0 > prev_end { u.t0 - prev_end } else { 0u64 }
+        let new_clause = !have_prev || akf_ends_clause(prev_text, clause_words) ||
+            gap >= ANNOT_CLAUSE_GAP_MS || seg_start
+        if !new_clause && clauses.len() > 0 {
+            let last = clauses.len() - 1
+            let (ct0, ct1) = clauses[last]
+            clauses[last] = (ct0, if u.t1 > ct1 { u.t1 } else { ct1 })
+            clause_words += akf_word_count(u.text)
+        } else {
+            clauses.push((u.t0, u.t1))
+            clause_words = akf_word_count(u.text)
+        }
+        have_prev = true
+        prev_end = u.t1
+        prev_text = u.text.clone()
+    }
+    let starts: Vec<u64> = Vec.with_capacity(times.len())
+    for i in 0..times.len() {
+        let anchor = if i < anchors.len() { anchors[i] } else { times[i] }
+        let start = for c in clauses {
+            if c.0 <= anchor && anchor <= c.1 { break c.0 }
+        } else {
+            anchor
+        }
+        if starts.len() > 0 {
+            let prev = starts[starts.len() - 1]
+            if start <= prev {
+                let bump = akf_sat_add(prev, 1)
+                start = if anchor > bump { anchor } else { bump }
+            }
+        }
+        starts.push(start)
+    }
+    let out: Vec<str> = Vec.with_capacity(times.len())
+    for _ in 0..times.len() { out.push("") }
+    for oi in 0..order.len() {
+        let u = units[order[oi]]
+        let text = u.text.trim()
+        let cutoff = akf_sat_add(u.t0, 50)
+        let idx: u64 = 0
+        for si in 0..starts.len() {
+            if starts[si] <= cutoff { idx = si }
+        }
+        let attached = akf_closes_prev_word(text)
+        if attached && out[idx].len() == 0 {
+            let prev_i = idx
+            while prev_i > 0 && out[prev_i].len() == 0 { prev_i -= 1 }
+            if out[prev_i].len() > 0 { idx = prev_i }
+        }
+        let cur = out[idx].clone()
+        akf_append_unit(mut cur, text, attached)
+        out[idx] = cur
+    }
+    let any_text = for s in out {
+        if s.len() > 0 { break true }
+    } else {
+        false
+    }
+    if !any_text && tr.text.trim().len() > 0 {
+        out[0] = tr.text.trim().clone()
+    }
+    out
+}
+
+/// Fills `AnnotationKeyframe.said` using each keyframe's earliest bound `mark.t0` (or `kf.t`)
+/// as its speech anchor.
+priv fn annot_align_keyframes(mut keyframes: Vec<AnnotationKeyframe>, marks: [AnnotationMark], tr: AnnotationTranscript) {
+    if keyframes.len() == 0 { return }
+    let times: Vec<u64> = Vec.with_capacity(keyframes.len())
+    let anchors: Vec<u64> = Vec.with_capacity(keyframes.len())
+    for i in 0..keyframes.len() {
+        let kf = keyframes[i]
+        times.push(kf.t)
+        let anchor = kf.t
+        for mi in 0..marks.len() {
+            let by_frame = kf.file.len() > 0 && marks[mi].frame == kf.file
+            let by_id = kf.mark_id.len() > 0 && marks[mi].id == kf.mark_id
+            if (by_frame || by_id) && marks[mi].t0 < anchor {
+                anchor = marks[mi].t0
+            }
+        }
+        anchors.push(anchor)
+    }
+    let said = annot_said_per_keyframe(times.view_of(), anchors.view_of(), tr)
+    for i in 0..keyframes.len() {
+        keyframes[i].said = if i < said.len() { said[i].clone() } else { "" }
+    }
+}

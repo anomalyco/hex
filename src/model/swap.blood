@@ -1,0 +1,178 @@
+/// Zero-downtime background model swapper with automatic Metal -> CPU fallback.
+/// While a new 2 GB GGUF loads asynchronously in `staging_handle`, `active_handle` stays warm
+/// and continues serving live dictations without interruption. Promotion waits until `idle`.
+namespace hex
+
+@derive(Copy, Eq, Show)
+priv enum SwapOutcome {
+    Idle
+    /// Staging loaded cleanly and promoted to active; caller should free `old_handle` (if != 0)
+    /// and persist `active_path`.
+    Promoted { old_handle: u64 }
+    /// Staging failed on Metal under `ComputeDevice.Auto`; caller should spawn a CPU retry for `staging_path`.
+    RetryCpu
+    /// Staging failed permanently; `active_handle` remains intact.
+    Failed
+}
+
+pub struct WarmModelPool {
+    priv active_handle: u64 = 0
+    priv active_path: str = ""
+    priv active_family: ModelFamily = ModelFamily.Parakeet
+    priv active_device: ComputeDevice = ComputeDevice.Auto
+    priv active_lang: str = "auto"
+
+    priv staging_handle: u64 = 0
+    priv staging_path: str = ""
+    priv staging_family: ModelFamily = ModelFamily.Parakeet
+    priv staging_device: ComputeDevice = ComputeDevice.Auto
+    priv staging_ready: bool = false
+    priv staging_retried_cpu: bool = false
+    priv last_error: str = ""
+
+    /// Optional background Parakeet streaming draft handle used when `live_preview` is ON
+    /// alongside a non-streaming authority model (e.g. Cohere Transcribe 2.0 or Qwen3-ASR).
+    priv draft_handle: u64 = 0
+    priv draft_path: str = ""
+    priv draft_ready: bool = false
+    priv draft_failed: bool = false
+    priv unloaded_idle: bool = false
+}
+
+pub fn WarmModelPool.new(handle: u64, path: str, device: ComputeDevice, lang: str) -> WarmModelPool {
+    WarmModelPool {
+        active_handle: handle,
+        active_path: path.clone(),
+        active_family: model_family_from_name(path),
+        active_device: device,
+        active_lang: lang.clone(),
+    }
+}
+
+pub fn WarmModelPool.is_warming(m: WarmModelPool) -> bool {
+    m.staging_handle != 0
+}
+
+/// Begins staging a new model handle (returns any superseded staging handle for caller to free).
+pub fn WarmModelPool.begin_stage(
+    mut m: WarmModelPool,
+    new_handle: u64,
+    new_path: str,
+    device: ComputeDevice,
+) -> u64 {
+    let superseded = m.staging_handle
+    m.staging_handle = new_handle
+    m.staging_path = new_path.clone()
+    m.staging_family = model_family_from_name(new_path)
+    m.staging_device = device
+    m.staging_ready = false
+    m.staging_retried_cpu = false
+    m.last_error = ""
+    m.draft_failed = false
+    superseded
+}
+
+/// Replaces staging handle for an automatic CPU fallback retry (returns failed Metal handle to free).
+pub fn WarmModelPool.begin_cpu_retry(mut m: WarmModelPool, cpu_handle: u64) -> u64 {
+    let failed_gpu = m.staging_handle
+    m.staging_handle = cpu_handle
+    m.staging_ready = false
+    m.staging_retried_cpu = true
+    failed_gpu
+}
+
+/// Processes a staging poll state (`Ready` / `Failed` / `Loading`) and promotes only when `dictation_idle`.
+pub fn WarmModelPool.poll_stage(
+    mut m: WarmModelPool,
+    stage_state: AsrReadyState,
+    err_msg: str,
+    dictation_idle: bool,
+) -> SwapOutcome {
+    if m.staging_handle == 0 { return .Idle }
+    match stage_state {
+        AsrReadyState.Loading => .Idle
+        AsrReadyState.Ready => {
+            m.staging_ready = true
+            if !dictation_idle {
+                return .Idle
+            }
+            let old = m.active_handle
+            m.active_handle = m.staging_handle
+            m.active_path = m.staging_path.clone()
+            m.active_family = m.staging_family
+            m.active_device = if m.staging_retried_cpu { ComputeDevice.Cpu } else { m.staging_device }
+            m.staging_handle = 0
+            m.staging_path = ""
+            m.staging_ready = false
+            m.staging_retried_cpu = false
+            m.last_error = ""
+            m.draft_failed = false
+            .Promoted { old_handle: old }
+        }
+        AsrReadyState.Failed => {
+            if m.staging_device is .Auto && !m.staging_retried_cpu {
+                m.last_error = err_msg.clone()
+                return .RetryCpu
+            }
+            m.last_error = err_msg.clone()
+            .Failed
+        }
+    }
+}
+
+/// Clears failed staging handle and returns it for caller to free while keeping `active_handle` live.
+pub fn WarmModelPool.clear_staging(mut m: WarmModelPool) -> u64 {
+    let h = m.staging_handle
+    m.staging_handle = 0
+    m.staging_path = ""
+    m.staging_ready = false
+    m.staging_retried_cpu = false
+    h
+}
+
+/// The worker queues load before begin/feed and coalesces pending audio in order.
+/// Accept the first take while it warms. Readiness is a status, not a routing gate.
+@budget(max_heap_allocs: 0)
+pub fn WarmModelPool.stream_handle(m: WarmModelPool) -> u64 {
+    if model_family_streams(m.active_family) { return m.active_handle }
+    m.draft_handle
+}
+
+@budget(max_heap_allocs: 0)
+pub fn WarmModelPool.live_words_mode(m: WarmModelPool) -> StreamMode {
+    if m.stream_handle() != 0 { StreamMode.DraftOnly } else { StreamMode.Off }
+}
+
+/// True when live streaming runs on a separate draft handle so `active_handle` stays free for
+/// offline pause-chunk pre-decoding while the user speaks.
+@budget(max_heap_allocs: 0)
+pub fn WarmModelPool.uses_separate_draft(m: WarmModelPool) -> bool {
+    !model_family_streams(m.active_family) && m.draft_handle != 0
+}
+
+pub fn WarmModelPool.take_draft_handle(mut m: WarmModelPool) -> u64 {
+    let h = m.draft_handle
+    m.draft_handle = 0
+    m.draft_path = ""
+    m.draft_ready = false
+    m.draft_failed = false
+    h
+}
+
+/// Returns the first installed streaming-capable Parakeet model path for live-preview draft mode
+/// across an already-resolved `hex_models_dir` and `blood_hex_home/models`.
+priv fn discover_streaming_draft_path_in(hex_models_dir: str, blood_hex_home: str) -> Option<str> needs { std.sys.Fs } {
+    for m in discover_catalog_models_in(hex_models_dir, blood_hex_home, "") {
+        if m.family is .Parakeet && m.path.len() > 0 {
+            return .Some(m.path.clone())
+        }
+    }
+    .None
+}
+
+/// Returns the first installed streaming-capable Parakeet model path for live-preview draft mode
+/// across Hex's shared folder and the resolved `blood_hex_home/models` directory.
+priv fn discover_streaming_draft_path_with_home(home_dir: str, blood_hex_home: str) -> Option<str> needs { std.sys.Fs } {
+    let hex_models = if home_dir.len() > 0 { shared_models_dir(home_dir) } else { "" }
+    discover_streaming_draft_path_in(hex_models, blood_hex_home)
+}

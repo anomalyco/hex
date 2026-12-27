@@ -1,0 +1,311 @@
+namespace hex
+
+priv const ANNOT_FORMAT_VERSION: u32 = 1
+priv const ANNOT_COORD_SCALE: i64 = 10_000
+priv const ANNOT_MARK_GAP_MS: u64 = 1_200
+priv const ANNOT_MAX_MARK_STROKES: u64 = 6
+priv const ANNOT_LASER_MS: u64 = 420
+priv const ANNOT_BASE_KEYFRAMES: u64 = 6
+priv const ANNOT_MAX_KEYFRAMES: u64 = 12
+priv const ANNOT_MAX_MANIFEST_BYTES: u64 = 67_108_864
+
+@derive(Eq, Show)
+priv struct JsonRawField {
+    key: str
+    raw_json: str
+}
+
+@derive(Copy, Eq, Show)
+priv struct TargetFrame {
+    x: f64 = 0.0
+    y: f64 = 0.0
+    width: f64 = 0.0
+    height: f64 = 0.0
+    scale: f64 = 1.0
+}
+
+@derive(Eq, Show)
+priv struct AnnotationTarget {
+    mode: str = "window"
+    app: str = ""
+    title: str = ""
+    display_id: u64 = 0
+    frame: TargetFrame = TargetFrame {}
+    url: str = ""
+    bundle_id: str = ""
+    extra: Vec<JsonRawField> = []
+}
+
+@derive(Eq, Show)
+priv struct TranscriptWord {
+    t0: u64 = 0
+    t1: u64 = 0
+    text: str = ""
+}
+
+@derive(Eq, Show)
+priv struct TranscriptSegment {
+    t0: u64 = 0
+    t1: u64 = 0
+    text: str = ""
+}
+
+@derive(Eq, Show)
+priv struct AnnotationTranscript {
+    source: str = "hex"
+    text: str = ""
+    segments: Vec<TranscriptSegment> = []
+    words: Vec<TranscriptWord> = []
+    estimated: bool = false
+}
+
+@derive(Eq, Show)
+priv struct AnnotationStroke {
+    t0: u64 = 0
+    t1: u64 = 0
+    fw: i64 = 0
+    fh: i64 = 0
+    color: str = ""
+    width: f64 = 0.0
+    tool: str = ""
+    pts: Vec<i64> = []
+}
+
+@derive(Copy, Eq, Show)
+priv struct NormBox {
+    x0: f64 = 0.0
+    y0: f64 = 0.0
+    x1: f64 = 0.0
+    y1: f64 = 0.0
+}
+
+@derive(Eq, Show)
+priv struct AnnotationMark {
+    id: str = ""
+    strokes: Vec<u64> = []
+    t0: u64 = 0
+    t1: u64 = 0
+    box_norm: NormBox = NormBox {}
+    shape: str = "freehand"
+    description: str = ""
+    frame: str = ""
+    label: str = ""
+}
+
+@derive(Eq, Show)
+priv struct AnnotationEvent {
+    t: u64 = 0
+    kind: str = ""
+    x: i64 = 0
+    y: i64 = 0
+    detail: str = ""
+    raw_json: str = ""
+}
+
+@derive(Eq, Show)
+priv struct AnnotationKeyframe {
+    index: u64 = 0
+    t: u64 = 0
+    reason: str = ""
+    file: str = ""
+    clean_file: str = ""
+    event: str = ""
+    said: str = ""
+    mark_id: str = ""
+}
+
+@derive(Eq, Show)
+priv struct AnnotationDestination {
+    session: str = ""
+    title: str = ""
+    via: str = ""
+    sent_at_ms: u64 = 0
+    server: str = ""
+}
+
+@derive(Eq, Show)
+priv struct Annotation {
+    version: u32 = 1
+    id: str = ""
+    created_at_ms: u64 = 0
+    duration_ms: u64 = 0
+    target: AnnotationTarget = AnnotationTarget {}
+    transcript: Option<AnnotationTranscript> = Option<AnnotationTranscript>.None
+    strokes: Vec<AnnotationStroke> = []
+    marks: Vec<AnnotationMark> = []
+    events: Vec<AnnotationEvent> = []
+    keyframes: Vec<AnnotationKeyframe> = []
+    contact_sheet: str = ""
+    video: str = ""
+    video_offset_ms: i64 = 0
+    audio: str = ""
+    audio_stopped_at_ms: u64 = 0
+    autocrop: Option<NormBox> = Option<NormBox>.None
+    clean_frames: Vec<str> = []
+    destination: Option<AnnotationDestination> = Option<AnnotationDestination>.None
+    pinned: bool = false
+    extra: Vec<JsonRawField> = []
+}
+
+@derive(Eq, Show)
+priv struct AnnotationPackage {
+    format_version: u32 = 1
+    wrapped: bool = true
+    annotation: Annotation = Annotation {}
+    extra: Vec<JsonRawField> = []
+}
+
+@derive(Copy, Eq, Show)
+priv struct ContactCell {
+    index: u64
+    keyframe_index: u64
+    x: i64
+    y: i64
+    w: i64
+    h: i64
+    badge_x: i64
+    badge_y: i64
+}
+
+@derive(Eq, Show)
+priv struct ContactSheetLayout {
+    width: i64
+    height: i64
+    cols: u64
+    rows: u64
+    cells: Vec<ContactCell> = []
+}
+
+@derive(Eq, Show)
+priv struct DiscoveredAnnotation {
+    id: str
+    dir: str
+    manifest_path: str
+    is_legacy: bool
+    created_at_ms: u64
+    duration_ms: u64
+    summary: str
+    contact_sheet: str
+    has_video: bool
+    has_audio: bool
+    pinned: bool
+    destination_title: str
+}
+
+@derive(Eq, Show)
+priv struct PasteReceiptV1 {
+    id: str
+    created_at_ms: u64
+    ready_at_ms: u64
+    generation: str
+    sha256_hex: str
+}
+
+priv fn at_pad2_u64(v: u64) -> str {
+    if v < 10 { "0${v}" } else { "${v}" }
+}
+
+/// Formats milliseconds as `M:SS` (e.g. `0:04`, `1:23`).
+priv fn annot_format_clock(ms: u64) -> str {
+    let total_seconds: u64 = ms / 1_000
+    let minutes: u64 = total_seconds / 60
+    let seconds: u64 = total_seconds % 60
+    "${minutes}:${at_pad2_u64(seconds)}"
+}
+
+/// Formats a recording's length as `H:MM:SS` once it reaches an hour, and
+/// `M:SS` below that (e.g. `0:04`, `12:07`, `1:00:00`).
+priv fn annot_format_length(ms: u64) -> str {
+    let seconds: u64 = ms / 1_000
+    if seconds < 3_600 {
+        let minutes: u64 = seconds / 60
+        let secs: u64 = seconds % 60
+        return "${minutes}:${at_pad2_u64(secs)}"
+    }
+    let hours: u64 = seconds / 3_600
+    let minutes: u64 = (seconds % 3_600) / 60
+    let secs: u64 = seconds % 60
+    "${hours}:${at_pad2_u64(minutes)}:${at_pad2_u64(secs)}"
+}
+
+
+priv fn at_parse_f64(s: str) -> Option<f64> {
+    try {
+        .Some(std.num.parse_f64(s)?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+}
+
+/// A seconds value as milliseconds, refusing NaN, infinities, negatives, and values past u64.
+priv fn at_seconds_ms(seconds: f64) -> Option<u64> {
+    let ms: f64 = std.f64.round(seconds * 1_000.0)
+    let limit: f64 = std.u64.MAX.to_f64()
+    if std.f64.is_finite(ms) && ms >= 0.0 && ms < limit {
+        .Some(ms.to_u64())
+    } else {
+        .None
+    }
+}
+
+/// Parses a `M:SS` or `SS` or `SS.mmm` (also `90s`, `250ms`) string into milliseconds.
+priv fn annot_parse_clock_ms(input: str) -> Option<u64> {
+    let t: str = input.trim()
+    let colon: u64 = t.find(":") ?? t.len()
+    if colon < t.len() {
+        let minutes: u64 = match parse_u64_opt(t[0..colon]) {
+            .Some(v) => v,
+            .None => return .None,
+        }
+        let seconds: f64 = match at_parse_f64(t[(colon + 1)..t.len()]) {
+            .Some(v) => v,
+            .None => return .None,
+        }
+        let sec_ms: u64 = match at_seconds_ms(seconds) {
+            .Some(v) => v,
+            .None => return .None,
+        }
+        let mins_ms: u64 = try {
+            minutes.checked_mul(60_000)?
+        } catch {
+            std.Overflow {} => return .None,
+        }
+        let total: u64 = try {
+            mins_ms.checked_add(sec_ms)?
+        } catch {
+            std.Overflow {} => return .None,
+        }
+        .Some(total)
+    } else if t.ends_with("ms") {
+        parse_u64_opt(t[0..(t.len() - 2)].trim())
+    } else {
+        let sec_text: str = if t.ends_with("s") { t[0..(t.len() - 1)].clone() } else { t.clone() }
+        let seconds: f64 = match at_parse_f64(sec_text) {
+            .Some(v) => v,
+            .None => return .None,
+        }
+        at_seconds_ms(seconds)
+    }
+}
+
+/// Converts a capture-clock timestamp to a movie seek offset, clamped at the movie start.
+priv fn annot_video_seek_ms(capture_ms: u64, video_offset_ms: i64) -> u64 {
+    if video_offset_ms >= 0 {
+        let offset: u64 = video_offset_ms.to_u64()
+        if capture_ms > offset { capture_ms - offset } else { 0 }
+    } else {
+        let extra: u64 = std.i64.unsigned_abs(video_offset_ms)
+        if capture_ms > std.u64.MAX - extra {
+            std.u64.MAX
+        } else {
+            capture_ms + extra
+        }
+    }
+}
+
+/// Keyframes a capture of this length may use: six under 40 s, then one more per 20 s, up to 12.
+priv fn annot_keyframe_budget(duration_ms: u64) -> u64 {
+    let past: u64 = if duration_ms > 20_000 { duration_ms - 20_000 } else { 0 }
+    let total: u64 = ANNOT_BASE_KEYFRAMES + past / 20_000
+    if total > ANNOT_MAX_KEYFRAMES { ANNOT_MAX_KEYFRAMES } else { total }
+}

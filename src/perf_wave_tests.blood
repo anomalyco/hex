@@ -1,0 +1,738 @@
+namespace hex
+
+test "pow06_approx matches std.f32.pow(x, 0.60) within 1.5e-4 across [0, 1]" {
+    assert pow06_approx(0.0) == 0.0
+    assert pow06_approx(-0.5) == 0.0
+    assert pow06_approx(1.0) == 1.0
+    assert pow06_approx(1.5) == 1.0
+    for k in 1..2000u64 {
+        let x = k.to_f32() / 2000.0
+        let err = std.f32.abs(pow06_approx(x) - std.f32.pow(x, 0.60))
+        assert err < 0.00015
+    }
+}
+
+test "DotLatticeCache hits across all 3 preview styles and evicts past 4 entries" {
+    let sc = DotScope.new(ScopeTuning.default())
+    warm_preview_dot_lattices(mut sc)
+    assert sc.lattice.slots.len() == 3
+    let u = sc.uniforms(2.0)
+    assert sc.lattice.find(dot_lattice_key(.HexPearl, u, false)) is .Some
+    assert sc.lattice.find(dot_lattice_key(.HexEmber, u, false)) is .Some
+    assert sc.lattice.find(dot_lattice_key(.GhostMatrix, u, false)) is .Some
+    warm_preview_dot_lattices(mut sc)
+    assert sc.lattice.slots.len() == 3
+    warm_hud_dot_lattice(mut sc, .HexPearl, HudUniforms { width_pt: 76.0, ..u })
+    warm_hud_dot_lattice(mut sc, .HexPearl, HudUniforms { width_pt: 92.0, ..u })
+    assert sc.lattice.slots.len() == 4
+}
+
+test "compute_hotkey_wake_filter filters idle typing and wakes on active/transient states" {
+    let b_cmd_shift = HotkeyBinding { cmd: .Any, shift: .Any, key_code: .None }
+    let ls = LiveSettings {
+        binding: b_cmd_shift,
+        matcher: HotkeyMatcher.new(b_cmd_shift),
+        recorder: HotkeyRecorder.new(),
+        user_streaming: false,
+        model_path: "",
+        model_label: "",
+        home_dir: "",
+    }
+    let cap_off = CaptureSettings { enabled: false }
+    let f_idle = compute_hotkey_wake_filter(ls, false, false, false, cap_off)
+    assert !f_idle.wake_all
+    assert f_idle.bare_mod_spec == (0x03u64 | 0xC0u64 | (1u64 << 25) | (1u64 << 28))
+    assert (f_idle.mod_keys_lo & (1u64 << 9)) != 0
+    assert (f_idle.plain_keys_lo & (1u64 << 9)) == 0
+    assert compute_hotkey_wake_filter(ls, true, false, false, cap_off).wake_all
+    assert compute_hotkey_wake_filter(ls, false, true, false, cap_off).wake_all
+    assert compute_hotkey_wake_filter(ls, false, false, true, cap_off).wake_all
+    ls.binding = HotkeyBinding { key_code: .Some(96u16) }
+    ls.matcher = HotkeyMatcher.new(ls.binding)
+    let f_f5 = compute_hotkey_wake_filter(ls, false, false, false, cap_off)
+    assert f_f5.bare_mod_spec == 0
+    assert (f_f5.plain_keys_hi & (1u64 << 32)) != 0
+}
+
+test "sync_meeting_detail_turns caches active meeting and invalidates on edits" {
+    let ms = MeetingUiState {}
+    ms.set_items(sample_meetings_library(1_765_735_200_000))
+    assert ms.items.len() > 0
+    assert !ms.detail_open
+    assert ms.detail_turns_id == ""
+    ms.detail_open = true
+    sync_meeting_detail_turns(mut ms)
+    let first_id = ms.items[0].manifest.id.clone()
+    let first_sig = ms.detail_turns_sig
+    assert ms.detail_turns_id == first_id
+    assert meeting_detail_turns_fresh(ms, ms.items[0])
+    ms.items[0].lines.push(MeetingLine.new(.Microphone, 9_999_000, 9_999_500, "extra line"))
+    assert !meeting_detail_turns_fresh(ms, ms.items[0])
+    sync_meeting_detail_turns(mut ms)
+    assert ms.detail_turns_sig != first_sig
+    assert meeting_detail_turns_fresh(ms, ms.items[0])
+    let rev_before = ms.items_rev
+    let sig_before = ms.detail_turns_sig
+    let edited = sample_meetings_library(1_765_735_200_000)
+    ms.set_items(move edited)
+    assert ms.items_rev == rev_before + 1
+    assert ms.detail_turns_rev == ms.items_rev
+    assert ms.detail_turns_sig != sig_before
+    assert meeting_detail_turns_fresh(ms, ms.items[0])
+    ms.detail_open = false
+    sync_meeting_detail_turns(mut ms)
+    assert ms.detail_turns_id == ""
+    assert ms.detail_turns.len() == 0
+}
+
+priv fn pw_i64(rows: bsqlite.RowSet, r: u64, c: u64) -> i64 fails { bsqlite.Error } {
+    let .Some(cell) = rows.cell(r, c) else { fail bsqlite.Error.Mismatch }
+    let .Some(n) = cell.as_i64() else { fail bsqlite.Error.Mismatch }
+    n
+}
+
+priv fn pw_scan_analytics(mut db: bsqlite.Database, typing_wpm: u32) -> HistoryAnalytics needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.query("SELECT COUNT(*), COALESCE(SUM(word_count), 0), COALESCE(SUM(duration_ms), 0), COALESCE(SUM(audio_bytes), 0) FROM transcripts")?
+    history_analytics_from_totals(pw_i64(rows, 0, 0)?, pw_i64(rows, 0, 1)?, pw_i64(rows, 0, 2)?, pw_i64(rows, 0, 3)?, typing_wpm)
+}
+
+priv fn pw_assert_analytics_match(mut db: bsqlite.Database, typing_wpm: u32) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let got = history_analytics(mut db, typing_wpm)?
+    let want = pw_scan_analytics(mut db, typing_wpm)?
+    assert got.total_dictations == want.total_dictations
+    assert got.total_words == want.total_words
+    assert got.total_audio_ms == want.total_audio_ms
+    assert got.total_audio_bytes == want.total_audio_bytes
+    assert got.speaking_wpm == want.speaking_wpm
+    assert got.time_saved_sec == want.time_saved_sec
+    let (cnt, words) = history_stats(mut db)?
+    assert cnt == want.total_dictations && words == want.total_words
+}
+
+test "history_analytics matches full scan across all mutations" {
+    provide { std.sys.Host } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let sr = db.query("SELECT COUNT(*) FROM transcript_stats")?
+        assert pw_i64(sr, 0, 0)? == 1
+        pw_assert_analytics_match(mut db, 45)?
+
+        let id1 = history_record(mut db, HistoryInsert { created_ms: 1_000, raw_text: "one two", final_text: "one two", app_bundle: "app", model_name: "m", duration_ms: 2_000, asr_ms: 10 })?
+        pw_assert_analytics_match(mut db, 45)?
+        let id2 = history_record(mut db, HistoryInsert { created_ms: 5_000, raw_text: "alpha beta gamma", final_text: "alpha beta gamma", app_bundle: "app", model_name: "m", duration_ms: 3_000, asr_ms: 15 })?
+        let _ = history_record(mut db, HistoryInsert { created_ms: 9_000, raw_text: "keep me", final_text: "keep me", app_bundle: "app", model_name: "m", duration_ms: 1_000, asr_ms: 8 })?
+        pw_assert_analytics_match(mut db, 45)?
+
+        history_set_audio(mut db, id1, "/tmp/rec-1.wav", 4_000, 5)?
+        pw_assert_analytics_match(mut db, 45)?
+        history_set_audio(mut db, id1, "/tmp/rec-1.wav", 6_500, 8)?
+        history_set_audio(mut db, id2, "/tmp/rec-2.wav", 1_500, 3)?
+        pw_assert_analytics_match(mut db, 45)?
+        history_set_audio(mut db, id2, "/tmp/rec-2.wav", 1_500, 19)?
+        pw_assert_analytics_match(mut db, 45)?
+
+        assert history_update_retranscribed(mut db, id2, "a b c d e", "a b c d e", "m2", 50)?
+        pw_assert_analytics_match(mut db, 45)?
+        assert history_undo_retranscribe(mut db, id2)?
+        pw_assert_analytics_match(mut db, 45)?
+
+        history_clear_audio_metadata(mut db, ["/tmp/rec-1.wav"])?
+        pw_assert_analytics_match(mut db, 45)?
+
+        assert history_remove(mut db, id1)?
+        pw_assert_analytics_match(mut db, 45)?
+        assert history_prune_before(mut db, 6_000)? == 1
+        pw_assert_analytics_match(mut db, 45)?
+        assert history_clear_all(mut db)? == 1
+        pw_assert_analytics_match(mut db, 45)?
+        let end_st = db.query("SELECT total_dictations, total_words, total_audio_ms, total_audio_bytes FROM transcript_stats WHERE id = 1")?
+        assert end_st.len() == 1 && pw_i64(end_st, 0, 0)? == 0 && pw_i64(end_st, 0, 1)? == 0 && pw_i64(end_st, 0, 2)? == 0 && pw_i64(end_st, 0, 3)? == 0
+    }
+}
+
+test "history_analytics migrates legacy DB and falls back on readonly" {
+    provide { std.sys.Host } {
+        let dir = ".blood/perf-wave-history-mig"
+        let db_path = "${dir}/history.sqlite"
+        let _ = try {
+            std.sys.Fs.remove_tree(dir)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        let _ = try {
+            std.sys.Fs.make_dir_all(dir)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        defer {
+            let _ = try {
+                std.sys.Fs.remove_tree(dir)?
+                true
+            } catch { std.sys.IoError { .. } => false }
+        }
+        {
+            let db = history_open(db_path)?
+            defer { bsqlite.Database.close(move db) }
+            let id1 = history_record(mut db, HistoryInsert { created_ms: 1_000, raw_text: "legacy one two", final_text: "legacy one two", app_bundle: "app", model_name: "m", duration_ms: 2_500, asr_ms: 12 })?
+            history_set_audio(mut db, id1, "/tmp/rec-leg.wav", 8_192, 4)?
+            let _ = history_record(mut db, HistoryInsert { created_ms: 2_000, raw_text: "second row", final_text: "second row", app_bundle: "app", model_name: "m", duration_ms: 1_500, asr_ms: 9 })?
+            let _ = db.exec("DROP TRIGGER IF EXISTS transcript_stats_ai")?
+            let _ = db.exec("DROP TRIGGER IF EXISTS transcript_stats_ad")?
+            let _ = db.exec("DROP TRIGGER IF EXISTS transcript_stats_au")?
+            let _ = db.exec("DROP TABLE IF EXISTS transcript_stats")?
+        }
+        {
+            let ro = history_open_readonly(db_path)?
+            defer { bsqlite.Database.close(move ro) }
+            pw_assert_analytics_match(mut ro, 45)?
+            let tbl = ro.query("SELECT name FROM sqlite_schema WHERE type='table' AND name='transcript_stats'")?
+            assert tbl.len() == 0
+        }
+        {
+            let db = history_open(db_path)?
+            defer { bsqlite.Database.close(move db) }
+            let sr = db.query("SELECT total_dictations, total_words, total_audio_ms, total_audio_bytes FROM transcript_stats WHERE id = 1")?
+            assert sr.len() == 1 && pw_i64(sr, 0, 0)? == 2 && pw_i64(sr, 0, 1)? == 5 && pw_i64(sr, 0, 2)? == 4_000 && pw_i64(sr, 0, 3)? == 8_192
+            pw_assert_analytics_match(mut db, 45)?
+            let _ = history_record(mut db, HistoryInsert { created_ms: 3_000, raw_text: "third", final_text: "third", app_bundle: "app", model_name: "m", duration_ms: 500, asr_ms: 5 })?
+            pw_assert_analytics_match(mut db, 45)?
+            let _ = db.exec("DELETE FROM transcript_stats")?
+        }
+        {
+            let ro = history_open_readonly(db_path)?
+            defer { bsqlite.Database.close(move ro) }
+            pw_assert_analytics_match(mut ro, 45)?
+        }
+        {
+            let db = history_open(db_path)?
+            defer { bsqlite.Database.close(move db) }
+            let sr = db.query("SELECT COUNT(*) FROM transcript_stats")?
+            assert pw_i64(sr, 0, 0)? == 1
+            pw_assert_analytics_match(mut db, 45)?
+        }
+    }
+}
+
+test "history list projection skips raw and undo text until hydrated" {
+    provide { std.sys.SystemFs, std.sys.Stdio.Null } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let id_norm = history_record(mut db, HistoryInsert { created_ms: 1_000, raw_text: "um raw normal text", final_text: "Clean normal text.", app_bundle: "app", model_name: "m", duration_ms: 1_000, asr_ms: 10 })?
+        let id_cancel = history_record(mut db, HistoryInsert { created_ms: 2_000, raw_text: "half spoken partial", final_text: "   ", app_bundle: "app", model_name: "m", duration_ms: 800, asr_ms: 0 })?
+        let id_undo = history_record(mut db, HistoryInsert { created_ms: 3_000, raw_text: "raw v1", final_text: "First final zebra", app_bundle: "app", model_name: "m", duration_ms: 1_200, asr_ms: 12 })?
+        assert history_update_retranscribed(mut db, id_undo, "raw v2", "Second final zebra", "m2", 30)?
+
+        let list_rows = history_recent_list(mut db, 10)?
+        assert list_rows.len() == 3
+        assert list_rows[0].id == id_undo && !list_rows[0].detail_loaded
+        assert list_rows[0].raw_text == "" && list_rows[0].prev_final_text == ""
+        assert list_rows[0].has_prev_final && list_rows[0].has_undo()
+        assert list_rows[1].id == id_cancel && !list_rows[1].detail_loaded
+        assert list_rows[1].raw_text == "half spoken partial" && !list_rows[1].has_undo()
+        assert list_rows[2].id == id_norm && !list_rows[2].detail_loaded
+        assert list_rows[2].raw_text == "" && list_rows[2].prev_final_text == "" && !list_rows[2].has_undo()
+
+        let hits_undo = history_search_list(mut db, "zebra", 10)?
+        assert hits_undo.len() == 1 && hits_undo[0].id == id_undo && !hits_undo[0].detail_loaded
+        assert hits_undo[0].raw_text == "" && hits_undo[0].prev_final_text == "" && hits_undo[0].has_undo()
+
+        let hits_norm = history_search_list(mut db, "normal", 10)?
+        assert hits_norm.len() == 1 && hits_norm[0].id == id_norm && !hits_norm[0].detail_loaded
+        assert hits_norm[0].raw_text == "" && !hits_norm[0].has_undo()
+
+        let got = history_get(mut db, id_undo)?
+        assert got is .Some
+        if got is .Some(full) {
+            assert full.detail_loaded && full.raw_text == "raw v2"
+            assert full.prev_final_text == "First final zebra" && full.has_undo()
+        }
+
+        let st = HistoryUiState.new()
+        st.set_entries(move list_rows, 3, 6)
+        st.selected_idx = 2
+        assert !st.entries[2].detail_loaded && st.entries[2].raw_text == ""
+        ensure_selected_history_detail(mut st, mut db)
+        assert st.entries[2].detail_loaded && st.entries[2].raw_text == "um raw normal text"
+        assert !st.entries[0].detail_loaded
+    }
+}
+
+test "meeting_list_headers reads manifests only; meeting_ensure_lines hydrates once" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-pw-lazy-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let id = "1765731600000"
+        let dir = "${root}/${id}"
+        let made: bool = try {
+            std.sys.Fs.make_dir_all(dir)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        assert made
+        let manifest = MeetingManifest { id: id.clone(), title: "Lazy Review", status: .Complete, created_at_ms: 1_765_731_600_000, duration_ms: .Some(40_000) }
+        let wrote = match write_meeting_manifest(dir, manifest) {
+            .Ok(b) => b
+            .Err(_) => false
+        }
+        assert wrote
+        let lines: Vec<MeetingLine> = [
+            MeetingLine.new(.Microphone, 0, 9_000, "Welcome to the lazy loading review."),
+            MeetingLine.new(.System, 11_000, 20_000, "Only the selected transcript is parsed."),
+        ]
+        let published = match publish_meeting_transcript_files(dir, manifest, lines.view_of()) {
+            .Ok(b) => b
+            .Err(_) => false
+        }
+        assert published
+
+        let heads = meeting_list_headers(root, .None)
+        assert heads.len() == 1
+        assert heads[0].manifest.id == id && heads[0].source is .Final
+        assert !heads[0].lines_loaded && heads[0].lines.len() == 0
+        meeting_ensure_lines(mut heads[0])
+        assert heads[0].lines_loaded && heads[0].lines.len() == 2
+        meeting_ensure_lines(mut heads[0])
+        assert heads[0].lines.len() == 2
+        let full = meeting_list_all(root, .None)
+        assert full.len() == 1 && full[0].lines_loaded && full[0].lines.len() == 2
+
+        let ms = MeetingUiState {}
+        ms.set_items(meeting_list_headers(root, .None))
+        assert !ms.items[0].lines_loaded
+        ensure_selected_meeting_lines(mut ms)
+        assert ms.items[0].lines_loaded && ms.items[0].lines.len() == 2
+    }
+}
+
+priv fn pw_rect_inside(inner: ui.Rect, outer: ui.Rect) -> bool {
+    inner.x >= outer.x - 0.01 && inner.y >= outer.y - 0.01 && inner.x + inner.w <= outer.x + outer.w + 0.01 && inner.y + inner.h <= outer.y + outer.h + 0.01
+}
+
+test "meetings split geometry keeps master, divider, and reading pane apart; detail scroll clamps" {
+    let st = HistoryUiState.new()
+    st.tab = .Meetings
+    st.meetings.settings.enabled = true
+    st.meetings.set_items(sample_meetings_library(1_765_735_200_000))
+    st.width = 1100.0
+    assert meeting_is_split(st.width) && meeting_split_active(st) && meeting_detail_visible(st)
+    let mx = meeting_master_x(st.width)
+    let mw = meeting_master_w(st.width)
+    let dv = meeting_divider_x(st.width)
+    let dr = meeting_detail_rect(st)
+    assert mw >= 250.0 && mw <= 360.0
+    assert mx + mw < dv && dv < dr.x
+    assert dr.x + dr.w <= meeting_pane_x(st.width) + meeting_pane_w(st.width) + 0.01
+    assert dr.w > 200.0 && dr.h > 100.0
+    let row = meeting_list_row_rect(st, 0)
+    assert row.x >= mx && row.x + row.w <= dv
+    assert pw_rect_inside(meeting_rename_trigger_rect(st), dr)
+    for k in 0..3u64 { assert pw_rect_inside(meeting_detail_action_btn(st, k), dr) }
+    assert pw_rect_inside(meeting_search_rect(st.width), ui.Rect.new(meeting_pane_x(st.width), 0.0, meeting_pane_w(st.width), DS_HEADER_H))
+    assert meetings_page_content_bottom(st) == 0.0 && meetings_uses_list_scroll(st)
+
+    st.height = 300.0
+    sync_meeting_detail_turns_for(mut st.meetings, true)
+    assert st.meetings.detail_turns.len() > 0
+    st.meetings.detail_scroll_y = 100_000.0
+    clamp_meeting_detail_scroll(mut st)
+    let body_h = hex_dsp.f32_max(meeting_detail_body_clip(st).h, 40.0)
+    let want = hex_dsp.f32_max(meeting_detail_content_height(st) - body_h, 0.0)
+    assert want > 0.0 && std.f32.abs(st.meetings.detail_scroll_y - want) < 0.5
+    st.meetings.detail_scroll_y = -20.0
+    clamp_meeting_detail_scroll(mut st)
+    assert st.meetings.detail_scroll_y == 0.0
+
+    st.width = 640.0
+    st.height = DS_WINDOW_H
+    assert !meeting_is_split(st.width) && !meeting_split_active(st) && !meeting_detail_visible(st)
+    assert meeting_master_w(st.width) == meeting_pane_w(st.width)
+    assert meeting_pane_w(st.width) == pane_content_w(st.width) && meeting_pane_x(st.width) == pane_content_x(st.width)
+    st.meetings.detail_scroll_y = 50.0
+    clamp_meeting_detail_scroll(mut st)
+    assert st.meetings.detail_scroll_y == 0.0
+    st.meetings.detail_open = true
+    assert meeting_pushed_detail(st) && meeting_detail_visible(st) && !meetings_uses_list_scroll(st)
+}
+
+test "split meetings: row click selects without pushing, resets detail scroll, and routes pane actions" {
+    provide { ui.WindowHost } {
+        let st = HistoryUiState.new()
+        st.tab = .Meetings
+        st.meetings.settings.enabled = true
+        st.meetings.set_items(sample_meetings_library(1_765_735_200_000))
+        st.width = 1100.0
+        let snap = SettingsSnap.of(.HexPearl, HotkeyBinding.cmd_shift())
+        st.meetings.detail_scroll_y = 120.0
+        let r1 = meeting_list_row_rect(st, 1)
+        assert meetings_click(mut st, snap, r1.x + 20.0, r1.y + 20.0) == HistoryUiAction.Meeting { act: .SelectMeeting { index: 1, open_detail: false } }
+        assert st.meetings.selected_idx == 1 && st.meetings.detail_scroll_y == 0.0
+        apply_pure_meeting_ui_state(mut st, .SelectMeeting { index: 1, open_detail: false })
+        assert !st.meetings.detail_open && meeting_detail_visible(st)
+        let cp = meeting_detail_action_btn(st, 0)
+        assert meetings_click(mut st, snap, cp.x + 6.0, cp.y + 6.0) == HistoryUiAction.Meeting { act: .CopyMarkdown { index: 1 } }
+        let ren = meeting_rename_trigger_rect(st)
+        assert meetings_click(mut st, snap, ren.x + 6.0, ren.y + 6.0) == HistoryUiAction.Meeting { act: .BeginRename }
+        let fb = ui.engine.FrameBuffers.new()
+        let tb: Vec<u8> = []
+        build_companion_frame(mut fb, mut tb, st, snap, seed_demo_scope(.Listening, true), "parakeet.gguf", 1_765_735_200_000)
+        assert fb.quads.len() > 8 && fb.runs.len() > 8
+        assert meetings_key(mut st, 63232i32, false) == .None && st.meetings.selected_idx == 0
+        st.meetings.detail_open = true
+        assert meetings_key(mut st, 27i32, false) == .Close
+
+        st.width = 640.0
+        st.meetings.detail_open = false
+        let r0 = meeting_list_row_rect(st, 1)
+        assert meetings_click(mut st, snap, r0.x + 20.0, r0.y + 20.0) == HistoryUiAction.Meeting { act: .SelectMeeting { index: 1, open_detail: false } }
+        assert meetings_click(mut st, snap, r0.x + 20.0, r0.y + 20.0) == HistoryUiAction.Meeting { act: .SelectMeeting { index: 1, open_detail: true } }
+        apply_pure_meeting_ui_state(mut st, .SelectMeeting { index: 1, open_detail: true })
+        assert meeting_pushed_detail(st)
+        let back = meeting_detail_back_rect(st)
+        assert meetings_click(mut st, snap, back.x + 6.0, back.y + 6.0) == HistoryUiAction.Meeting { act: .CloseDetail }
+        build_companion_frame(mut fb, mut tb, st, snap, seed_demo_scope(.Listening, true), "parakeet.gguf", 1_765_735_200_000)
+        assert fb.quads.len() > 8
+    }
+}
+
+priv fn pw_make_annot(id: str, created_at_ms: u64, title: str) -> str {
+    let a = Annotation { id: id.clone(), created_at_ms, duration_ms: 1_000 }
+    a.target.app = "Example"
+    a.target.title = title.clone()
+    annot_serialize_package_json(AnnotationPackage { annotation: a })
+}
+
+test "annot_discover deduplicates via map and sorts newest first" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-pw-annot-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let r1 = "${root}/r1"
+        let r2 = "${root}/r2"
+        let d_first = "${r1}/a-first.hexannotation"
+        let d_second = "${r1}/b-second.hexannotation"
+        let d_older = "${r1}/older.hexannotation"
+        let d_partial = "${r1}/partial.hexannotation"
+        let d_legacy = "${r2}/c-legacy.scrawl"
+        let d_newer = "${r2}/newer.hexannotation"
+        let ok: bool = try {
+            std.sys.Fs.make_dir_all(d_first)?
+            std.sys.Fs.make_dir_all(d_second)?
+            std.sys.Fs.make_dir_all(d_older)?
+            std.sys.Fs.make_dir_all(d_partial)?
+            std.sys.Fs.make_dir_all(d_legacy)?
+            std.sys.Fs.make_dir_all(d_newer)?
+            std.sys.write_text("${d_first}/annotation.json", pw_make_annot("same", 2_000, "First"))?
+            std.sys.write_text("${d_second}/annotation.json", pw_make_annot("same", 5_000, "Second"))?
+            std.sys.write_text("${d_older}/annotation.json", pw_make_annot("older", 1_000, "Older"))?
+            std.sys.write_text("${d_partial}/scrawl.json", pw_make_annot("partial", 8_000, "Partial"))?
+            std.sys.write_text("${d_legacy}/scrawl.json", pw_make_annot("same", 7_000, "Legacy"))?
+            std.sys.write_text("${d_newer}/annotation.json", pw_make_annot("newer", 9_000, "Newer"))?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        assert ok
+        assert annot_read_dir(d_partial) is .Err
+        let roots: Vec<str> = [r2, r1]
+        let found = annot_discover(roots.view_of())
+        assert found.len() == 3
+        assert found[0].id == "newer"
+        assert found[1].id == "same" && !found[1].is_legacy && found[1].summary == "First"
+        assert found[2].id == "older"
+    }
+}
+
+test "CapturesDiskCache hits on matching dir mtimes and invalidates on flag or mtime change" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-pw-cap-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let shots = capture_default_dir(root, .Screenshot)
+        let recs = capture_default_dir(root, .Recording)
+        let annots = capture_default_dir(root, .Annotation)
+        let cache = CapturesDiskCache {}
+        // Missing directories must fail open (miss, valid stays false).
+        assert !capture_disk_cache_sync(mut cache, root)
+        assert !cache.valid
+        let bundle = "${annots}/one.hexannotation"
+        let ok: bool = try {
+            std.sys.Fs.make_dir_all(shots)?
+            std.sys.Fs.make_dir_all(recs)?
+            std.sys.Fs.make_dir_all(bundle)?
+            std.sys.Fs.write("${shots}/one.png", [1u8, 2u8, 3u8])?
+            std.sys.write_text("${bundle}/annotation.json", pw_make_annot("a1", 4_000, "One"))?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        assert ok
+        assert !capture_disk_cache_sync(mut cache, root)
+        assert cache.valid && cache.files.len() == 1 && cache.annots.len() == 1
+        assert capture_disk_cache_sync(mut cache, root)
+        cache.shots_mtime_ns = cache.shots_mtime_ns - 1
+        assert !capture_disk_cache_sync(mut cache, root)
+        assert cache.valid
+        cache.recs_dir = "${root}/other"
+        assert !capture_disk_cache_sync(mut cache, root)
+        assert cache.valid
+        let wrote2: bool = try {
+            std.sys.Fs.write("${shots}/two.png", [4u8, 5u8])?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        assert wrote2
+        cache.invalidate()
+        assert !cache.valid
+        assert !capture_disk_cache_sync(mut cache, root)
+        assert cache.valid && cache.files.len() == 2
+    }
+}
+
+priv fn pw_count_cmds(cmds: Vec<Command>) -> (u64, u64, u64, u64) {
+    let feeds: u64 = 0
+    let aborts: u64 = 0
+    let finishes: u64 = 0
+    let offlines: u64 = 0
+    for c in cmds {
+        match c {
+            Command.FeedStream => { feeds += 1 }
+            Command.AbortStream => { aborts += 1 }
+            Command.FinishStream => { finishes += 1 }
+            Command.RunOffline => { offlines += 1 }
+            _ => ()
+        }
+    }
+    (feeds, aborts, finishes, offlines)
+}
+
+test "DraftOnly StopRequested aborts immediately and suppresses ReleaseTail feeds while Authoritative keeps feeding" {
+    let m = DictationMachine.new(DictationConfig {})
+    m.set_stream_mode(.DraftOnly)
+    let _ = m.step(.StartRequested { is_tap_mode: false, app_bundle: "com.test", t_ns: 0 })
+    let _ = m.step(.AudioLevel { peak: 0.2, rms: 0.08, speech: true, quiet: false, sample_count: 1_280, t_ns: 200 * NS_PER_MS })
+    let stop = m.step(.StopRequested { t_ns: 350 * NS_PER_MS })
+    assert m.phase is .ReleaseTail
+    assert !m.stream_started
+    let (sf, sa, sfin, _) = pw_count_cmds(stop)
+    assert sa == 1 && sf == 0 && sfin == 0
+    for i in 1..4 {
+        let tail = m.step(.AudioLevel { peak: 0.1, rms: 0.04, speech: true, quiet: false, sample_count: 1_280, t_ns: (350 + i * 40) * NS_PER_MS })
+        let (tf, ta, _, _) = pw_count_cmds(tail)
+        assert tf == 0 && ta == 0
+    }
+    let fin = m.step(.Tick { t_ns: 1_000 * NS_PER_MS })
+    let (_, fa, ffin, foff) = pw_count_cmds(fin)
+    assert fa == 0 && ffin == 0 && foff == 1
+
+    let auth = DictationMachine.new(DictationConfig {})
+    auth.set_stream_mode(.Authoritative)
+    let _ = auth.step(.StartRequested { is_tap_mode: false, app_bundle: "com.test", t_ns: 0 })
+    let _ = auth.step(.AudioLevel { peak: 0.2, rms: 0.08, speech: true, quiet: false, sample_count: 1_280, t_ns: 200 * NS_PER_MS })
+    let astop = auth.step(.StopRequested { t_ns: 350 * NS_PER_MS })
+    assert auth.phase is .ReleaseTail
+    assert auth.stream_started
+    let (af, aa, afin, _) = pw_count_cmds(astop)
+    assert af == 1 && aa == 0 && afin == 0
+    let atail = auth.step(.AudioLevel { peak: 0.02, rms: 0.004, speech: false, quiet: true, sample_count: 640, t_ns: 390 * NS_PER_MS })
+    let (atf, _, _, _) = pw_count_cmds(atail)
+    assert atf == 1
+}
+
+test "DraftOnly flushes once on sustained quiet then suppresses feeds until speech resumes" {
+    let m = DictationMachine.new(DictationConfig {})
+    m.set_stream_mode(.DraftOnly)
+    let _ = m.step(.StartRequested { is_tap_mode: true, app_bundle: "com.test", t_ns: 0 })
+    // 1 frame (80 ms) of speech -> 1 feed.
+    let (f0, _, _, _) = pw_count_cmds(m.step(.AudioLevel { peak: 0.2, rms: 0.08, speech: true, quiet: false, sample_count: 1_280, t_ns: 80 * NS_PER_MS }))
+    assert f0 == 1
+    // First quiet frame (80 ms < 160 ms) -> normal feed.
+    let (f1, _, _, _) = pw_count_cmds(m.step(.AudioLevel { peak: 0.001, rms: 0.0005, speech: false, quiet: true, sample_count: 1_280, t_ns: 160 * NS_PER_MS }))
+    assert f1 == 1
+    // Second quiet frame (160 ms >= 160 ms) -> single trailing flush.
+    let (f2, _, _, _) = pw_count_cmds(m.step(.AudioLevel { peak: 0.001, rms: 0.0005, speech: false, quiet: true, sample_count: 1_280, t_ns: 240 * NS_PER_MS }))
+    assert f2 == 1
+    // Sustained quiet frames -> suppressed.
+    for i in 3..8 {
+        let (fq, _, _, _) = pw_count_cmds(m.step(.AudioLevel { peak: 0.001, rms: 0.0005, speech: false, quiet: true, sample_count: 1_280, t_ns: i * 80 * NS_PER_MS }))
+        assert fq == 0
+    }
+    // Speech resumes -> feeds again, and a second pause flushes once and suppresses again.
+    let (fr, _, _, _) = pw_count_cmds(m.step(.AudioLevel { peak: 0.2, rms: 0.08, speech: true, quiet: false, sample_count: 1_280, t_ns: 700 * NS_PER_MS }))
+    assert fr == 1
+    let (f3, _, _, _) = pw_count_cmds(m.step(.AudioLevel { peak: 0.001, rms: 0.0005, speech: false, quiet: true, sample_count: 2_560, t_ns: 860 * NS_PER_MS }))
+    assert f3 == 1
+    let (f4, _, _, _) = pw_count_cmds(m.step(.AudioLevel { peak: 0.001, rms: 0.0005, speech: false, quiet: true, sample_count: 1_280, t_ns: 940 * NS_PER_MS }))
+    assert f4 == 0
+}
+
+test "live_pauses_enabled covers DraftOnly and offline while staying off for Authoritative" {
+    let single = WarmModelPool.new(44, "/m/parakeet.gguf", .Auto, "auto")
+    let offline_cfg = DictationConfig { streaming_enabled: false, draft_stream_only: false }
+    let draft_cfg = DictationConfig { streaming_enabled: true, draft_stream_only: true }
+    let auth_cfg = DictationConfig { streaming_enabled: true, draft_stream_only: false }
+    assert live_pauses_enabled(draft_cfg, single)
+    assert !live_pauses_enabled(auth_cfg, single)
+    assert live_pauses_enabled(offline_cfg, single)
+
+    let separate = WarmModelPool.new(11, "/m/cohere.gguf", .Auto, "auto")
+    separate.draft_handle = 29
+    assert separate.uses_separate_draft()
+    assert live_pauses_enabled(draft_cfg, separate)
+    assert live_pauses_enabled(offline_cfg, separate)
+
+    assert combine_draft_partial("", "hello") == "hello"
+    assert combine_draft_partial("First sentence.", "   ") == "First sentence."
+    assert combine_draft_partial("First sentence.", "second part") == "First sentence. second part"
+}
+
+priv fn pw_paste(text: str, due_ns: u64) -> PendingPaste {
+    PendingPaste {
+        text: text.clone(),
+        due_ns,
+        submit_kind: AutoSubmitKind.Off,
+        target_bundle: "com.test",
+        target_url: "",
+        submitted_ns: 0,
+        release_ns: 0,
+        escape_seq: 0,
+    }
+}
+
+test "pending paste queue preserves FIFO order, spaces promotions, and bounds tail size" {
+    let gate = PasteGate.new()
+    let head: Option<PendingPaste> = .None
+    let q: Vec<PendingPaste> = []
+    let p1 = pw_paste("first", 10)
+    let p2 = pw_paste("second", 20)
+    let p3 = pw_paste("third", 50_000_000)
+    enqueue_pending_paste(mut head, mut q, move p1)
+    enqueue_pending_paste(mut head, mut q, move p2)
+    enqueue_pending_paste(mut head, mut q, move p3)
+    assert head is .Some(h0) && h0.text == "first" && h0.due_ns == 10
+    assert q.len() == 2
+
+    // Advancing while head is still populated keeps head intact (preserves defer ordering).
+    advance_pending_paste(mut head, mut q, gate, 100)
+    assert head is .Some(h1) && h1.text == "first"
+    assert q.len() == 2
+
+    head = .None
+    advance_pending_paste(mut head, mut q, gate, 100)
+    assert head is .Some(h2) && h2.text == "second" && h2.due_ns == 100 + PENDING_PASTE_GAP_NS
+    assert q.len() == 1
+
+    head = .None
+    advance_pending_paste(mut head, mut q, gate, 100)
+    assert head is .Some(h3) && h3.text == "third" && h3.due_ns == 50_000_000
+    assert q.len() == 0
+
+    head = .None
+    advance_pending_paste(mut head, mut q, gate, 200)
+    assert head is .None && q.len() == 0
+
+    let keep = pw_paste("keep", 1)
+    enqueue_pending_paste(mut head, mut q, move keep)
+    for i in 0..10u64 {
+        let item = pw_paste("q${i}", i)
+        enqueue_pending_paste(mut head, mut q, move item)
+    }
+    assert head is .Some(hk) && hk.text == "keep"
+    assert q.len() == MAX_PENDING_PASTE_QUEUE
+    head = .None
+    advance_pending_paste(mut head, mut q, gate, 0)
+    assert head is .Some(hq) && hq.text == "q2"
+    assert q[q.len() - 1].text == "q9"
+}
+
+test "pending paste promotion respects PasteGate 80 ms settle window" {
+    let gate = PasteGate.new()
+    let t0 = 1_000_000u64
+    let _ = gate.begin_paste(1, t0)
+
+    let head: Option<PendingPaste> = .None
+    let q: Vec<PendingPaste> = []
+    let p1 = pw_paste("first", t0)
+    let p2 = pw_paste("second", t0)
+    let p3 = pw_paste("third", t0)
+    enqueue_pending_paste(mut head, mut q, move p1)
+    enqueue_pending_paste(mut head, mut q, move p2)
+    enqueue_pending_paste(mut head, mut q, move p3)
+
+    head = .None
+    advance_pending_paste(mut head, mut q, gate, t0)
+    let due2 = t0 + DEFAULT_SETTLE_WINDOW_NS
+    assert head is .Some(h2) && h2.text == "second" && h2.due_ns == due2
+    assert due2 > t0 + PENDING_PASTE_GAP_NS
+    assert gate.wait_ns(t0 + PENDING_PASTE_GAP_NS) > 0
+    assert gate.wait_ns(due2 - 1) > 0
+    assert gate.wait_ns(due2) == 0
+
+    // Cancelling clipboard restore (keep-on-clipboard) still preserves the settle window.
+    gate.cancel_restore()
+    let t1 = t0 + 10_000_000
+    let khead: Option<PendingPaste> = .None
+    let kq: Vec<PendingPaste> = []
+    let pk1 = pw_paste("keep1", t1)
+    let pk2 = pw_paste("keep2", t1)
+    enqueue_pending_paste(mut khead, mut kq, move pk1)
+    enqueue_pending_paste(mut khead, mut kq, move pk2)
+    khead = .None
+    advance_pending_paste(mut khead, mut kq, gate, t1)
+    assert khead is .Some(hk2) && hk2.due_ns == due2
+
+    let _ = gate.begin_paste(2, due2)
+    head = .None
+    advance_pending_paste(mut head, mut q, gate, due2)
+    assert head is .Some(h3) && h3.text == "third" && h3.due_ns == due2 + DEFAULT_SETTLE_WINDOW_NS
+}
+
+test "host_loopback_http_poll returns Failed for unknown tokens" {
+    provide { std.sys.Host, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.LoopbackHttpLive } {
+        let r0 = host_loopback_http_poll(0)
+        let r1 = host_loopback_http_poll(999_999)
+        assert r0 is AsyncHttpPoll.Failed
+        assert r1 is AsyncHttpPoll.Failed
+    }
+}
+
+test "dictation machine: next_deadline_ns tracks ReleaseTail, Finalizing, and Error" {
+    let cfg = DictationConfig.default()
+    cfg.streaming_enabled = false
+    let m = DictationMachine.new(cfg)
+    assert m.next_deadline_ns() is .None
+
+    let _ = m.step(.StartRequested { is_tap_mode: false, app_bundle: "com.app.Edit", t_ns: 0 })
+    assert m.next_deadline_ns() is .None
+    let _ = m.step(.AudioLevel { peak: 0.25, rms: 0.1, speech: true, quiet: false, sample_count: 1_600, t_ns: 200 * NS_PER_MS })
+    let _ = m.step(.StopRequested { t_ns: 400 * NS_PER_MS })
+    assert m.phase is .ReleaseTail
+    assert m.next_deadline_ns() == .Some(560 * NS_PER_MS)
+
+    let _ = m.step(.Tick { t_ns: 560 * NS_PER_MS })
+    assert m.phase is .Finalizing
+    assert m.next_deadline_ns() == .Some((560 + cfg.offline_deadline_ms.to_u64()) * NS_PER_MS)
+
+    let _ = m.step(.ErrorOccurred { message: "boom", t_ns: 600 * NS_PER_MS })
+    assert m.phase is .Idle
+    let err_due = (600 + cfg.error_hold_ms.to_u64()) * NS_PER_MS
+    assert m.next_deadline_ns() == .Some(err_due)
+
+    let _ = m.step(.Tick { t_ns: err_due })
+    assert m.next_deadline_ns() is .None
+}
+
+test "event-loop wait: base timeout, deadline ceiling clamp, and paste settle guard" {
+    assert live_base_wait_ms(LiveWaitFlags {}) == 64
+    assert live_base_wait_ms(LiveWaitFlags { ctl_busy: true }) == 4
+    assert live_base_wait_ms(LiveWaitFlags { fast: true }) == 4
+    assert live_base_wait_ms(LiveWaitFlags { fast: true, tight_handoff: true }) == 1
+    assert live_base_wait_ms(LiveWaitFlags { fast: true, reveal_now: true, tight_handoff: true }) == 0
+
+    let now = 100 * NS_PER_MS
+    assert clamp_wait_deadline_ms(4, now, .None) == 4
+    assert clamp_wait_deadline_ms(4, now, .Some(now)) == 0
+    assert clamp_wait_deadline_ms(4, now, .Some(now - 1)) == 0
+    assert clamp_wait_deadline_ms(4, now, .Some(now + 1)) == 1
+    assert clamp_wait_deadline_ms(4, now, .Some(now + NS_PER_MS)) == 1
+    assert clamp_wait_deadline_ms(4, now, .Some(now + NS_PER_MS + 1)) == 2
+    assert clamp_wait_deadline_ms(4, now, .Some(now + 10 * NS_PER_MS)) == 4
+    assert clamp_wait_deadline_ms(64, 0, .Some(std.u64.MAX)) == 64
+
+    // Never spin at 0 ms when due_ns passed while PasteGate's settle window is still active.
+    assert pending_paste_deadline_ns(now - 1, 20 * NS_PER_MS, now) == now + 20 * NS_PER_MS
+    assert pending_paste_deadline_ns(now + 50 * NS_PER_MS, 20 * NS_PER_MS, now) == now + 50 * NS_PER_MS
+    assert pending_paste_deadline_ns(now, 100, std.u64.MAX - 10) == std.u64.MAX
+}

@@ -1,0 +1,160 @@
+namespace release
+
+priv const RENAME_SWAP: u32 = 2
+pub const IDLE_GAP_NS: u64 = 2000000000
+
+/// Atomic directory-pair exchange service (macOS `renamex_np(RENAME_SWAP)` in production;
+/// substitutable with a test layer on Linux and macOS).
+pub service Darwin {
+    fn exchange(from: str, to: str, flags: u32) -> i32 fails { std.os.Errno }
+}
+
+@target(os = "macos")
+pub extern service DarwinSys {
+    fn exchange(from: std.ffi.CStr, to: std.ffi.CStr, flags: u32) -> i32 fails { std.os.Errno } = "renamex_np";
+}
+
+/// Production `Darwin` layer backed by `renamex_np` on macOS. Fails `ENOSYS` on other targets.
+pub layer SystemDarwin: Darwin needs { DarwinSys } {
+    fn exchange(from: str, to: str, flags: u32) -> i32 fails { std.os.Errno } {
+        if std.os.target_os() == 1u8 {
+            provide { std.mem.Arena } {
+                let a = std.ffi.CStr.from_str(from) ?? fail std.os.Errno { code: std.os.EINVAL }
+                let b = std.ffi.CStr.from_str(to) ?? fail std.os.Errno { code: std.os.EINVAL }
+                DarwinSys.exchange(a, b, flags)?
+            }
+        } else {
+            let _ = from
+            let _ = to
+            let _ = flags
+            fail std.os.Errno { code: std.os.ENOSYS }
+        }
+    }
+}
+
+/// Optional host readiness gate consulted by `apply_when_idle`.
+/// Return `true` only when swapping the bundle will not disrupt active work.
+pub service IdleGate {
+    fn is_idle() -> bool fails { Fault }
+}
+
+/// Trivial `IdleGate` that always permits promotion.
+pub layer AlwaysIdle: IdleGate {
+    fn is_idle() -> bool fails { Fault } { true }
+}
+
+@derive(Copy, std.Eq)
+pub enum Promotion {
+    Deferred,
+    Applied,
+    RolledBack { cause: Fault },
+}
+
+/// Pin both inodes under nonblocking locks. After the exchange, the lock on
+/// the replacement still protects the live name until verification completes.
+priv fn locked(path: str, expected: Identity) -> std.os.Fd needs { std.os.Libc } fails { Fault } {
+    let fd = std.os.open(path, std.os.O_RDONLY | std.os.o_directory() | std.os.o_nofollow(), 0) ?? fail .Stale
+    errdefer std.os.close_quiet(move fd)
+    let stat = fd.fstat() ?? fail .Io
+    if std.sys.stat_dev(stat) != expected.device || std.sys.stat_ino(stat) != expected.inode {
+        fail .Stale
+    }
+    std.os.flock(fd, .ExclusiveNonBlocking) ?? fail .Swap
+    fd
+}
+
+priv fn aligned(s: StagedBundle, installed: Identity, staged: Identity) -> bool needs { std.sys.FsSys } {
+    let root = directory_id(s.root) ?? return false
+    let current = directory_id(s.installed) ?? return false
+    let candidate = directory_id(s.staged) ?? return false
+    root == s.container && current == installed && candidate == staged
+}
+
+priv fn exchange(s: StagedBundle) needs { Darwin } fails { Fault } {
+    let _ = Darwin.exchange(s.staged, s.installed, RENAME_SWAP) ?? fail .Swap
+}
+
+priv fn commit(mut s: StagedBundle) -> Promotion
+    needs { std.sys.FsSys, std.sys.Fs, std.sys.Process, Signature, Darwin } fails { Fault } {
+    if !aligned(s, s.original, s.replacement) { fail .Stale }
+    exchange(s)?
+    s.position = .Recovery
+    if !aligned(s, s.replacement, s.original) { fail .Rollback }
+    try {
+        verify_bundle(s.installed, s.version, s.signing)?
+    } catch {
+        cause => {
+            // No ordinary renames, deletes, or retries. Only exchange the
+            // same pair back; preserve both paths if either changed hands.
+            if !aligned(s, s.replacement, s.original) { fail .Rollback }
+            exchange(s) ?? fail .Rollback
+            if !aligned(s, s.original, s.replacement) { fail .Rollback }
+            s.position = .Reverted
+            return .RolledBack { cause }
+        }
+    }
+    if !aligned(s, s.replacement, s.original) { fail .Rollback }
+    s.position = .Installed
+    .Applied
+}
+
+priv fn promote_now(mut s: StagedBundle) -> Promotion
+    needs { std.sys.FsSys, std.sys.Fs, std.os.Libc, std.sys.Process, Darwin, Signature }
+    fails { Fault } {
+    if !(s.position is .Ready) || !aligned(s, s.original, s.replacement) { fail .Stale }
+    let old = locked(s.installed, s.original)?
+    defer std.os.close_quiet(move old)
+    let new = locked(s.staged, s.replacement)?
+    defer std.os.close_quiet(move new)
+    verify_bundle(s.staged, s.version, s.signing)?
+    commit(mut s)?
+}
+
+priv fn promote_when_idle(mut s: StagedBundle, gap_ns: u64) -> Promotion
+    needs { std.sys.FsSys, std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.Clock,
+        IdleGate, Darwin, Signature } fails { Fault } {
+    if gap_ns > std.i64.MAX.to_u64() { fail .Malformed }
+    if !(s.position is .Ready) || !aligned(s, s.original, s.replacement) { fail .Stale }
+    let old = locked(s.installed, s.original)?
+    defer std.os.close_quiet(move old)
+    let new = locked(s.staged, s.replacement)?
+    defer std.os.close_quiet(move new)
+
+    if !IdleGate.is_idle()? { return .Deferred }
+    if gap_ns > 0 {
+        let now = std.sys.Clock.now()
+        if now > std.u64.MAX - gap_ns { fail .Malformed }
+        let earliest = now + gap_ns
+        std.sys.Clock.sleep(std.time.Duration { ns: gap_ns.to_i64() })
+        if std.sys.Clock.now() < earliest { return .Deferred }
+    }
+    if !aligned(s, s.original, s.replacement) { fail .Stale }
+    verify_bundle(s.staged, s.version, s.signing)?
+    if !IdleGate.is_idle()? { return .Deferred }
+    commit(mut s)?
+}
+
+/// Atomically swap `s` into place after re-verifying its bundle and pinning both inodes.
+/// Applied or rolled-back stages are terminal; call `discard(move s)` afterward.
+/// On `Fault.Rollback`, record `s.stage_dir()` for recovery (`discard` refuses to delete it).
+pub fn apply(mut s: StagedBundle) -> Promotion
+    needs { std.sys.FsSys, std.sys.Fs, std.os.Libc, std.sys.Process, Darwin } fails { Fault } {
+    provide { Designated } { promote_now(mut s)? }
+}
+
+/// Promote `s` when `ready` is `true`; otherwise return `Deferred` without swapping.
+pub fn apply_if(mut s: StagedBundle, ready: bool) -> Promotion
+    needs { std.sys.FsSys, std.sys.Fs, std.os.Libc, std.sys.Process, Darwin } fails { Fault } {
+    if !(s.position is .Ready) { fail .Stale }
+    if !ready { return .Deferred }
+    apply(mut s)?
+}
+
+/// Require two consecutive `IdleGate.is_idle()` approvals separated by `gap_ns` nanoseconds
+/// (e.g. `IDLE_GAP_NS`) before re-verifying and atomically swapping `s`.
+/// A busy sample or short sleep returns `Deferred`; the stage stays eligible for retry.
+pub fn apply_when_idle(mut s: StagedBundle, gap_ns: u64) -> Promotion
+    needs { std.sys.FsSys, std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.Clock,
+        IdleGate, Darwin } fails { Fault } {
+    provide { Designated } { promote_when_idle(mut s, gap_ns)? }
+}

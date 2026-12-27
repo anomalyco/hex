@@ -1,0 +1,379 @@
+/// Strictly READ-ONLY importer for Rust Hex transcript history
+/// (`~/Library/Application Support/hex/history.json`). Never writes or mutates Hex's files.
+namespace hex
+
+priv struct HexHistoryRecord {
+    created_ms: i64
+    raw_text: str
+    final_text: str
+    app_bundle: str
+    model_name: str
+    duration_ms: i64
+    asr_ms: i64
+    cancelled: bool = false
+}
+
+@derive(Copy)
+priv struct HexHistoryImportStats {
+    parsed: u64 = 0
+    imported: u64 = 0
+    skipped_duplicate: u64 = 0
+    skipped_empty: u64 = 0
+    skipped_cancelled: u64 = 0
+}
+
+/// Decodes a JSON string literal starting at `open_quote`, handling escapes and surrogate pairs.
+priv fn json_decode_string_at(src: str, open_quote: u64) -> Option<(str, u64)> {
+    if open_quote >= src.len() || src.byte(open_quote) != '"' { return .None }
+    let bytes: [u8] = src
+    let at = open_quote
+    try {
+        let s = std.json.get_str(bytes, mut at)?
+        .Some((s, at))
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+}
+
+/// Maximum size (64 MiB) read from Hex's `history.json`.
+priv const MAX_HEX_HISTORY_BYTES: u64 = 67_108_864
+
+priv fn hhi_opt_str(c: std.json.Cursor) -> str fails { std.json.Bad } {
+    if c.kind()? is .Null { "" } else { c.as_str()? }
+}
+
+priv fn hhi_opt_i64(c: std.json.Cursor) -> i64 fails { std.json.Bad } {
+    if c.kind()? is .Null { 0 } else { c.as_i64()? }
+}
+
+priv fn hhi_parse_entry_cursor(entry: std.json.Cursor) -> Option<HexHistoryRecord> fails { std.json.Bad } {
+    let cur: std.json.Cursor = entry
+    let has_ts = false
+    let timestamp_ms: i64 = 0
+    let cancelled = false
+    let raw_text = ""
+    let final_text = ""
+    let application = ""
+    let model = ""
+    let audio_ms: i64 = 0
+    let inference_ms: i64 = 0
+    loop {
+        match cur.next_field()? {
+            .Some(f) => {
+                if f.key_eq("timestamp_ms") {
+                    timestamp_ms = f.value.as_i64()?
+                    has_ts = true
+                } else if f.key_eq("cancelled") {
+                    cancelled = if f.value.kind()? is .Null { false } else { f.value.as_bool()? }
+                } else if f.key_eq("raw_text") {
+                    raw_text = hhi_opt_str(f.value)?
+                } else if f.key_eq("final_text") {
+                    final_text = hhi_opt_str(f.value)?
+                } else if f.key_eq("application") {
+                    application = hhi_opt_str(f.value)?
+                } else if f.key_eq("model") {
+                    model = hhi_opt_str(f.value)?
+                } else if f.key_eq("audio_ms") {
+                    let v = hhi_opt_i64(f.value)?
+                    if v < 0 { return .None }
+                    audio_ms = v
+                } else if f.key_eq("inference_ms") {
+                    let v = hhi_opt_i64(f.value)?
+                    if v < 0 { return .None }
+                    inference_ms = v
+                }
+            }
+            .None => break
+        }
+    }
+    if !has_ts || timestamp_ms <= 0 { return .None }
+    .Some(HexHistoryRecord {
+        created_ms: timestamp_ms,
+        raw_text,
+        final_text,
+        app_bundle: application,
+        model_name: model,
+        duration_ms: audio_ms,
+        asr_ms: inference_ms,
+        cancelled,
+    })
+}
+
+/// Validates that `src` contains a single complete, balanced JSON object with valid strings,
+/// matched `{}` / `[]` delimiters (no `{]`), valid primitive tokens, and only trailing whitespace.
+/// Nesting is capped at 128 levels to stay iterative and stack-safe.
+priv fn json_is_complete_object(src: str) -> bool {
+    try {
+        let doc = std.json.Doc.parse(src)?
+        doc.root().is_object()
+    } catch {
+        std.json.Bad { .. } => false
+    }
+}
+
+/// Pure parser for a real Hex `history.json` payload (never touches disk).
+/// Returns `(records, skipped_empty, skipped_cancelled)`.
+priv fn parse_hex_history_json(src: str, include_cancelled: bool) -> Result<(Vec<HexHistoryRecord>, u64, u64), str> {
+    let bytes: [u8] = src
+    let scan = std.json.Cursor.new(bytes)
+    let valid_obj: bool = try {
+        match scan.next_doc()? {
+            .Some(doc) => doc.kind()? is .Object
+            .None => false
+        }
+    } catch {
+        std.json.Bad { .. } => false
+    }
+    if !valid_obj || !scan.at_end() { return .Err("incomplete or malformed JSON object") }
+    let root = std.json.Cursor.new(bytes)
+    let entries_opt: Option<std.json.Cursor> = try {
+        root.get_field("entries")?
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+    let .Some(entries_cur) = entries_opt else { return .Err("missing entries array") }
+    let is_arr: bool = try { entries_cur.kind()? is .Array } catch { std.json.Bad { .. } => false }
+    if !is_arr { return .Err("missing entries array") }
+    let records: Vec<HexHistoryRecord> = []
+    let skipped_empty: u64 = 0
+    let skipped_cancelled: u64 = 0
+    let it: std.json.Cursor = entries_cur
+    loop {
+        let next_el: Option<std.json.Cursor> = try {
+            it.next_elem()?
+        } catch {
+            std.json.Bad { .. } => return .Err("malformed history entry")
+        }
+        let .Some(el) = next_el else { break }
+        let is_entry_obj: bool = try { el.kind()? is .Object } catch { std.json.Bad { .. } => false }
+        if !is_entry_obj { return .Err("entries array contains a non-object element") }
+        let rec_opt: Option<HexHistoryRecord> = try {
+            hhi_parse_entry_cursor(el)?
+        } catch {
+            std.json.Bad { .. } => .None
+        }
+        let .Some(rec) = rec_opt else { return .Err("malformed history entry") }
+        let raw_empty = rec.raw_text.trim().len() == 0
+        let final_empty = rec.final_text.trim().len() == 0
+        if raw_empty && final_empty {
+            skipped_empty += 1
+            continue
+        }
+        if rec.cancelled && !include_cancelled {
+            skipped_cancelled += 1
+            continue
+        }
+        if final_empty {
+            records.push(HexHistoryRecord {
+                created_ms: rec.created_ms,
+                raw_text: rec.raw_text.clone(),
+                final_text: rec.raw_text,
+                app_bundle: rec.app_bundle,
+                model_name: rec.model_name,
+                duration_ms: rec.duration_ms,
+                asr_ms: rec.asr_ms,
+                cancelled: rec.cancelled,
+            })
+        } else {
+            records.push(rec)
+        }
+    }
+    .Ok((records, skipped_empty, skipped_cancelled))
+}
+
+priv fn hhi_history_has_duplicate(
+    mut db: bsqlite.Database,
+    created_ms: i64,
+    final_text: str,
+) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.query_params(
+        "SELECT 1 FROM transcripts WHERE created_ms = ?1 AND final_text = ?2 LIMIT 1",
+        [.Int(created_ms), bsqlite.OwnedVal.text(final_text)],
+    )?
+    rows.len() > 0
+}
+
+priv fn hhi_import_tx(
+    mut db: bsqlite.Database,
+    records: [HexHistoryRecord],
+) -> HexHistoryImportStats needs { std.sys.Fs } fails { bsqlite.Error } {
+    let stats = HexHistoryImportStats {}
+    stats.parsed = records.len()
+    for rec in records {
+        if hhi_history_has_duplicate(mut db, rec.created_ms, rec.final_text)? {
+            stats.skipped_duplicate += 1
+        } else {
+            let _id = history_record(mut db, HistoryInsert { created_ms: rec.created_ms, raw_text: rec.raw_text.clone(), final_text: rec.final_text.clone(), app_bundle: rec.app_bundle.clone(), model_name: rec.model_name.clone(), duration_ms: rec.duration_ms, asr_ms: rec.asr_ms })?
+            stats.imported += 1
+        }
+    }
+    let _ = db.exec("COMMIT")?
+    stats
+}
+
+priv fn import_hex_history_into_db(
+    mut db: bsqlite.Database,
+    records: [HexHistoryRecord],
+) -> HexHistoryImportStats needs { std.sys.Fs } fails { bsqlite.Error } {
+    if records.len() == 0 { return HexHistoryImportStats {} }
+    let _ = db.exec("BEGIN IMMEDIATE")?
+    let run: Result<HexHistoryImportStats, bsqlite.Error> = try {
+        .Ok(hhi_import_tx(mut db, records)?)
+    } catch {
+        e => .Err(e)
+    }
+    match run {
+        .Ok(stats) => stats,
+        .Err(e) => {
+            let _ = history_try_exec(mut db, "ROLLBACK")
+            fail e
+        }
+    }
+}
+
+priv fn import_hex_history_from_path(
+    path: str,
+    mut db: bsqlite.Database,
+    include_cancelled: bool,
+) -> Result<HexHistoryImportStats, str> needs { std.sys.Fs } {
+    let raw_bytes = match read_file_bounded_bytes(path, MAX_HEX_HISTORY_BYTES) {
+        .Ok(b) => b
+        .Missing => return .Err("Hex history.json not found")
+        .TooLarge => return .Err("Hex history.json exceeds 64 MiB limit")
+        .IoErr => return .Err("could not read Hex history.json")
+    }
+    let raw = try {
+        std.text.from_utf8(raw_bytes)?
+    } catch {
+        Malformed { .. } => return .Err("Hex history.json is not valid UTF-8")
+    }
+    let (records, skipped_empty, skipped_cancelled) = match parse_hex_history_json(raw, include_cancelled) {
+        .Ok(v) => v
+        .Err(e) => return .Err("invalid Hex history.json: ${e}")
+    }
+    let parsed = records.len() + skipped_empty + skipped_cancelled
+    let stats = try {
+        import_hex_history_into_db(mut db, records.view_of())?
+    } catch {
+        err => return .Err("failed to write imported history: ${bsqlite.error_text(err)}")
+    }
+    stats.parsed = parsed
+    stats.skipped_empty = skipped_empty
+    stats.skipped_cancelled = skipped_cancelled
+    .Ok(stats)
+}
+
+priv fn hex_import_file_exists(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        let st = std.sys.Fs.stat(path)?
+        st.kind is .File
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+priv fn hex_import_path_missing(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        let _ = std.sys.Fs.stat(path)?
+        false
+    } catch {
+        std.sys.IoError { kind, .. } => kind is .NotFound
+    }
+}
+
+/// Returns `true` when classic Hex has a `settings.json` or `history.json` regular file in
+/// `hex_data_dir`. Strictly read-only; callers cache this bool instead of calling on draw frames.
+priv fn hex_import_source_exists(hex_data_dir: str) -> bool needs { std.sys.Fs } {
+    if hex_data_dir.len() == 0 { return false }
+    hex_import_file_exists(path_join(hex_data_dir, "settings.json"))
+        || hex_import_file_exists(path_join(hex_data_dir, "history.json"))
+}
+
+priv struct HexLiveImportResult {
+    saw_settings: bool = false
+    saw_history: bool = false
+    replacements_seen: u64 = 0
+    replacements_added: u64 = 0
+    settings_applied: u64 = 0
+    history: HexHistoryImportStats = HexHistoryImportStats {}
+    swap_warn: bool = false
+    history_err: str = ""
+}
+
+priv enum HexLiveImportError {
+    Read(str)
+    SaveSettings(str)
+}
+
+/// Strictly read-only dry-run probe for `ctl import-hex --dry-run`.
+priv fn dry_run_hex_import_in(hex_data_dir: str) -> Result<(HexImportPreview, bool), str> needs { std.sys.Fs } {
+    if hex_data_dir.len() == 0 { return .Err("No Hex 3 settings.json or history.json found") }
+    let (saw_s, prev) = match read_settings_json_bounded(path_join(hex_data_dir, "settings.json")) {
+        .Ok(.Some(raw)) => (true, parse_hex_settings_json(raw))
+        .Ok(.None) => (false, HexImportPreview {})
+        .Err(e) => return .Err(e)
+    }
+    let has_hist = !hex_import_path_missing(path_join(hex_data_dir, "history.json"))
+    if !saw_s && !has_hist {
+        return .Err("No Hex 3 settings.json or history.json found")
+    }
+    .Ok((prev, has_hist))
+}
+
+/// Shared, opt-in, strictly read-only Hex 3 importer for `ImportFromHex` and `ctl import-hex`.
+/// Imports optional `settings.json` (settings, vocabulary replacements, allowlisted routing) and
+/// optional `history.json` (64 MiB cap, transactional, deduped on `(created_ms, final_text)`).
+/// Never writes to or mutates `hex_data_dir`.
+priv fn import_live_from_hex_dir(
+    mut app: LiveRuntime,
+    hex_data_dir: str,
+    mut db: bsqlite.Database,
+) -> Result<HexLiveImportResult, HexLiveImportError>
+    needs { hex_host.AsrHost, hex_host.AudioHost, std.sys.Fs, std.sys.Stdio }
+{
+    if hex_data_dir.len() == 0 {
+        return .Err(.Read("No Hex 3 settings.json or history.json found"))
+    }
+    let out = HexLiveImportResult {}
+    match read_settings_json_bounded(path_join(hex_data_dir, "settings.json")) {
+        .Err(e) => return .Err(.Read(e))
+        .Ok(.None) => ()
+        .Ok(.Some(raw)) => {
+            out.saw_settings = true
+            let prev = parse_hex_settings_json(raw)
+            out.replacements_seen = prev.replacements.len()
+            let applied_res: Result<HexImportApplied, str> = try {
+                .Ok(apply_hex_import_preview(prev, mut db)?)
+            } catch {
+                err => .Err(bsqlite.error_text(err))
+            }
+            let applied = match move applied_res {
+                .Ok(a) => a
+                .Err(msg) => return .Err(.SaveSettings(msg))
+            }
+            out.replacements_added = applied.replacements_added
+            out.settings_applied = applied.settings_applied
+            out.swap_warn = sync_live_hex_import_preview(mut app, prev, applied, mut db)
+        }
+    }
+    let hist_path = path_join(hex_data_dir, "history.json")
+    if !hex_import_path_missing(hist_path) {
+        out.saw_history = true
+        match import_hex_history_from_path(hist_path, mut db, false) {
+            .Ok(st) => {
+                out.history = st
+                if st.imported > 0 { app.menu.last_refresh_ns = 0 }
+                refresh_history_state(mut app.history, mut db, app.settings.typing_wpm)
+            }
+            .Err(e) => {
+                if !out.saw_settings { return .Err(.Read(e)) }
+                out.history_err = e
+            }
+        }
+    }
+    if !out.saw_settings && !out.saw_history {
+        return .Err(.Read("No Hex 3 settings.json or history.json found"))
+    }
+    app.history.dirty = true
+    .Ok(out)
+}

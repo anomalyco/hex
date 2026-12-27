@@ -1,0 +1,622 @@
+/// Pure-Blood TypeScript type-annotation stripper and ESM-to-factory module rewriter.
+/// Preserves strings, template literals (including nested expressions), comments, regex literals,
+/// and line numbers. Rejects unsupported runtime-emitting TS syntax (`enum`, `namespace`,
+/// `import x = require()`). Zero OS dependencies.
+namespace hex
+
+priv const TS_SEMI: u8 = 59u8
+priv const TS_DQUOTE: u8 = 34u8
+priv const TS_SQUOTE: u8 = 39u8
+priv const TS_BTICK: u8 = 96u8
+priv const TS_BSLASH: u8 = 92u8
+priv const TS_DOLLAR: u8 = 36u8
+
+priv struct StrippedModule {
+    code: str
+    imports: Vec<str> = []
+}
+
+priv fn ts_is_ws(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}
+
+priv fn ts_is_hws(b: u8) -> bool {
+    b == ' ' || b == '\t'
+}
+
+priv fn ts_is_ident_start(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || b == TS_DOLLAR
+}
+
+priv fn ts_is_ident_cont(b: u8) -> bool {
+    ts_is_ident_start(b) || (b >= '0' && b <= '9')
+}
+
+priv fn ts_is_digit(b: u8) -> bool {
+    b >= '0' && b <= '9'
+}
+
+priv fn ts_line_col(src: str, pos: u64) -> (u64, u64) {
+    let line: u64 = 1
+    let col: u64 = 1
+    let lim = if pos < src.len() { pos } else { src.len() }
+    for i in 0..lim {
+        if src.byte(i) == '\n' {
+            line += 1
+            col = 1
+        } else {
+            col += 1
+        }
+    }
+    (line, col)
+}
+
+priv fn ts_err(file: str, src: str, pos: u64, msg: str) -> str {
+    let (line, col) = ts_line_col(src, pos)
+    "SyntaxError: ${file}:${line}:${col}: ${msg}"
+}
+
+/// Appends only the newline bytes in `src[start..end]` so erased spans keep line numbers aligned.
+priv fn ts_emit_newlines(mut out: std.bytes.Bytes, src: str, start: u64, end: u64) {
+    let lim = if end < src.len() { end } else { src.len() }
+    let i = start
+    while i < lim {
+        if src.byte(i) == '\n' { out.push_byte('\n') }
+        i += 1
+    }
+}
+
+priv fn ts_skip_ws_comments(src: str, start: u64) -> u64 {
+    let n = src.len()
+    let i = start
+    while i < n {
+        let b = src.byte(i)
+        if ts_is_ws(b) {
+            i += 1
+        } else if b == '/' && i + 1 < n && src.byte(i + 1) == '/' {
+            i += 2
+            while i < n && src.byte(i) != '\n' { i += 1 }
+        } else if b == '/' && i + 1 < n && src.byte(i + 1) == '*' {
+            i += 2
+            while i + 1 < n && !(src.byte(i) == '*' && src.byte(i + 1) == '/') { i += 1 }
+            i = if i + 1 < n { i + 2 } else { n }
+        } else {
+            break
+        }
+    }
+    i
+}
+
+priv fn ts_skip_hws(src: str, start: u64) -> u64 {
+    let n = src.len()
+    let i = start
+    while i < n && ts_is_hws(src.byte(i)) { i += 1 }
+    i
+}
+
+priv fn ts_read_ident_end(src: str, start: u64) -> u64 {
+    let n = src.len()
+    if start >= n || !ts_is_ident_start(src.byte(start)) { return start }
+    let i = start + 1
+    while i < n && ts_is_ident_cont(src.byte(i)) { i += 1 }
+    i
+}
+
+priv fn ts_skip_string(src: str, start: u64) -> u64 {
+    let n = src.len()
+    let q = src.byte(start)
+    let i = start + 1
+    while i < n {
+        let b = src.byte(i)
+        if b == TS_BSLASH && i + 1 < n {
+            i += 2
+            continue
+        }
+        if b == q { return i + 1 }
+        i += 1
+    }
+    n
+}
+
+priv fn ts_skip_template(src: str, start: u64) -> u64 {
+    let n = src.len()
+    let i = start + 1
+    while i < n {
+        let b = src.byte(i)
+        if b == TS_BSLASH && i + 1 < n {
+            i += 2
+            continue
+        }
+        if b == TS_BTICK { return i + 1 }
+        if b == TS_DOLLAR && i + 1 < n && src.byte(i + 1) == '{' {
+            i = ts_skip_balanced(src, i + 1, '{', '}')
+            continue
+        }
+        i += 1
+    }
+    n
+}
+
+priv fn ts_skip_regex(src: str, start: u64) -> u64 {
+    let n = src.len()
+    let i = start + 1
+    let in_cls = false
+    while i < n {
+        let b = src.byte(i)
+        if b == '\n' || b == '\r' { return start + 1 }
+        if b == TS_BSLASH && i + 1 < n {
+            i += 2
+            continue
+        }
+        if b == '[' { in_cls = true }
+        else if b == ']' { in_cls = false }
+        else if b == '/' && !in_cls {
+            i += 1
+            while i < n && ts_is_ident_cont(src.byte(i)) { i += 1 }
+            return i
+        }
+        i += 1
+    }
+    n
+}
+
+priv fn ts_skip_balanced(src: str, start: u64, open: u8, close: u8) -> u64 {
+    let n = src.len()
+    if start >= n || src.byte(start) != open { return start }
+    let depth: u64 = 1
+    let i = start + 1
+    while i < n && depth > 0 {
+        let b = src.byte(i)
+        if b == TS_SQUOTE || b == TS_DQUOTE {
+            i = ts_skip_string(src, i)
+        } else if b == TS_BTICK {
+            i = ts_skip_template(src, i)
+        } else if b == '/' && i + 1 < n && src.byte(i + 1) == '/' {
+            i += 2
+            while i < n && src.byte(i) != '\n' { i += 1 }
+        } else if b == '/' && i + 1 < n && src.byte(i + 1) == '*' {
+            i += 2
+            while i + 1 < n && !(src.byte(i) == '*' && src.byte(i + 1) == '/') { i += 1 }
+            i = if i + 1 < n { i + 2 } else { n }
+        } else if b == open {
+            depth += 1
+            i += 1
+        } else if b == close {
+            depth -= 1
+            i += 1
+        } else {
+            i += 1
+        }
+    }
+    i
+}
+
+/// Checks if `src[start..]` starts a TS generic argument/parameter list `<...>` (not a comparison).
+/// Returns index just past `>` when valid.
+priv fn ts_find_angle_end(src: str, start: u64) -> Option<u64> {
+    let n = src.len()
+    if start >= n || src.byte(start) != '<' { return .None }
+    let first = ts_skip_ws_comments(src, start + 1)
+    if first >= n { return .None }
+    let fb = src.byte(first)
+    if !ts_is_ident_start(fb) && fb != '{' && fb != '[' && fb != '(' && fb != TS_SQUOTE && fb != TS_DQUOTE && !ts_is_digit(fb) {
+        return .None
+    }
+    let depth: u64 = 1
+    let i = start + 1
+    while i < n && depth > 0 {
+        let b = src.byte(i)
+        if b == TS_SQUOTE || b == TS_DQUOTE {
+            i = ts_skip_string(src, i)
+        } else if b == '(' {
+            i = ts_skip_balanced(src, i, '(', ')')
+        } else if b == '[' {
+            i = ts_skip_balanced(src, i, '[', ']')
+        } else if b == '{' {
+            i = ts_skip_balanced(src, i, '{', '}')
+        } else if b == '=' && i + 1 < n && src.byte(i + 1) == '>' {
+            i += 2
+        } else if b == '=' && i + 1 < n && src.byte(i + 1) == '=' {
+            return .None
+        } else if b == '!' && i + 1 < n && src.byte(i + 1) == '=' {
+            return .None
+        } else if (b == '&' && i + 1 < n && src.byte(i + 1) == '&') || (b == '|' && i + 1 < n && src.byte(i + 1) == '|') {
+            return .None
+        } else if b == TS_SEMI {
+            return .None
+        } else if b == '<' {
+            depth += 1
+            i += 1
+        } else if b == '>' {
+            depth -= 1
+            i += 1
+        } else {
+            i += 1
+        }
+    }
+    if depth == 0 { .Some(i) } else { .None }
+}
+
+/// Skips a TypeScript type expression starting at `start`.
+/// `stop_at_brace`: true for return types (`): T {`), false for general types.
+/// `stop_at_arrow`: true for arrow return types (`): T =>`).
+/// `stop_at_nl`: true for `as`/`satisfies` and `type` aliases (stops on newline unless `|`/`&`/`.` continues).
+@derive(Copy)
+priv struct TsTypeStop {
+    brace: bool = false
+    arrow: bool = false
+    newline: bool = false
+}
+
+priv fn ts_skip_type(src: str, start: u64, stop: TsTypeStop) -> u64 {
+    let end = ts_skip_type_raw(src, start, stop.brace, stop.arrow, stop.newline)
+    while end > start && ts_is_hws(src.byte(end - 1)) { end -= 1 }
+    end
+}
+
+priv fn ts_skip_type_raw(src: str, start: u64, stop_at_brace: bool, stop_at_arrow: bool, stop_at_nl: bool) -> u64 {
+    let n = src.len()
+    let i = ts_skip_ws_comments(src, start)
+    let seen_any = false
+    let expect_more = true
+    let saw_question = false
+    while i < n {
+        let b = src.byte(i)
+        if b == ' ' || b == '\t' || b == '\r' {
+            i += 1
+            continue
+        }
+        if b == '\n' {
+            if !stop_at_nl || expect_more {
+                i += 1
+                continue
+            }
+            let nxt = ts_skip_ws_comments(src, i + 1)
+            if nxt < n && (src.byte(nxt) == '|' || src.byte(nxt) == '&') {
+                if !(nxt + 1 < n && src.byte(nxt + 1) == src.byte(nxt)) {
+                    i = nxt
+                    continue
+                }
+            }
+            return i
+        }
+        if b == '/' && i + 1 < n && (src.byte(i + 1) == '/' || src.byte(i + 1) == '*') {
+            i = ts_skip_ws_comments(src, i)
+            continue
+        }
+        if b == TS_SEMI || b == ',' || b == ')' || b == ']' || b == '}' {
+            return i
+        }
+        if b == '=' {
+            if i + 1 < n && src.byte(i + 1) == '>' {
+                if stop_at_arrow && seen_any && !expect_more { return i }
+                i += 2
+                expect_more = true
+                continue
+            }
+            return i
+        }
+        if b == '{' {
+            if stop_at_brace && seen_any && !expect_more { return i }
+            i = ts_skip_balanced(src, i, '{', '}')
+            seen_any = true
+            expect_more = false
+            continue
+        }
+        if b == '(' {
+            i = ts_skip_balanced(src, i, '(', ')')
+            seen_any = true
+            expect_more = false
+            continue
+        }
+        if b == '[' {
+            i = ts_skip_balanced(src, i, '[', ']')
+            seen_any = true
+            expect_more = false
+            continue
+        }
+        if b == '<' {
+            if ts_find_angle_end(src, i) is .Some(ae) {
+                i = ae
+                seen_any = true
+                expect_more = false
+                continue
+            }
+            return i
+        }
+        if b == TS_SQUOTE || b == TS_DQUOTE {
+            i = ts_skip_string(src, i)
+            seen_any = true
+            expect_more = false
+            continue
+        }
+        if b == TS_BTICK {
+            i = ts_skip_template(src, i)
+            seen_any = true
+            expect_more = false
+            continue
+        }
+        if (b == '|' || b == '&') && !(i + 1 < n && src.byte(i + 1) == b) {
+            i += 1
+            expect_more = true
+            continue
+        }
+        if b == '.' {
+            i += 1
+            expect_more = true
+            continue
+        }
+        if b == '?' {
+            if stop_at_nl && !saw_question { return i }
+            saw_question = true
+            i += 1
+            expect_more = true
+            continue
+        }
+        if b == ':' {
+            if saw_question {
+                saw_question = false
+                i += 1
+                expect_more = true
+                continue
+            }
+            return i
+        }
+        if ts_is_ident_start(b) {
+            let ie = ts_read_ident_end(src, i)
+            let w = src[i..ie]
+            if w == "readonly" || w == "keyof" || w == "typeof" || w == "infer" || w == "extends" || w == "is" || w == "asserts" || w == "unique" || w == "new" {
+                i = ie
+                expect_more = true
+                continue
+            }
+            if seen_any && !expect_more {
+                return i
+            }
+            i = ie
+            seen_any = true
+            expect_more = false
+            continue
+        }
+        if ts_is_digit(b) || (b == '-' && expect_more && i + 1 < n && ts_is_digit(src.byte(i + 1))) {
+            i += 1
+            while i < n && (ts_is_ident_cont(src.byte(i)) || src.byte(i) == '.') { i += 1 }
+            seen_any = true
+            expect_more = false
+            continue
+        }
+        return i
+    }
+    i
+}
+
+priv fn ts_kw_allows_regex(w: str) -> bool {
+    w == "return" || w == "throw" || w == "case" || w == "in" || w == "of" ||
+    w == "typeof" || w == "void" || w == "delete" || w == "await" || w == "yield" ||
+    w == "new" || w == "else" || w == "do" || w == "instanceof" || w == "default"
+}
+
+priv fn ts_kw_not_method(w: str) -> bool {
+    w == "if" || w == "while" || w == "for" || w == "switch" || w == "with" ||
+    w == "return" || w == "throw" || w == "typeof" || w == "await" || w == "yield" ||
+    w == "new" || w == "delete" || w == "void" || w == "in" || w == "of" || w == "case"
+}
+
+priv fn ts_unquote_spec(src: str, start: u64, end: u64) -> str {
+    if end >= start + 2 { src[(start + 1)..(end - 1)].clone() } else { "" }
+}
+
+priv fn ts_skip_stmt_end(src: str, start: u64) -> u64 {
+    let n = src.len()
+    let i = ts_skip_hws(src, start)
+    if i < n && src.byte(i) == TS_SEMI { return i + 1 }
+    start
+}
+
+/// Parses `{ a, type b, c as d }` starting at `{`. Returns `(end_idx, pairs_of_orig_local)`.
+priv fn ts_parse_named_list(src: str, start: u64) -> (u64, Vec<(str, str)>) {
+    let end = ts_skip_balanced(src, start, '{', '}')
+    let pairs: Vec<(str, str)> = []
+    let i = start + 1
+    let lim = if end > 0 { end - 1 } else { start }
+    while i < lim {
+        i = ts_skip_ws_comments(src, i)
+        if i >= lim { break }
+        if src.byte(i) == ',' {
+            i += 1
+            continue
+        }
+        let e1 = ts_read_ident_end(src, i)
+        if e1 == i { break }
+        let w1 = src[i..e1].clone()
+        let j = ts_skip_ws_comments(src, e1)
+        let is_type_only = false
+        let orig = w1.clone()
+        if w1 == "type" && j < lim && ts_is_ident_start(src.byte(j)) {
+            let e2 = ts_read_ident_end(src, j)
+            let w2 = src[j..e2].clone()
+            let j2 = ts_skip_ws_comments(src, e2)
+            // `type as foo` imports a value named `type`; `type Foo` or `type Foo as Bar` is type-only.
+            if !(w2 == "as" && j2 < lim && ts_is_ident_start(src.byte(j2)) && (ts_skip_ws_comments(src, ts_read_ident_end(src, j2)) >= lim || src.byte(ts_skip_ws_comments(src, ts_read_ident_end(src, j2))) == ',')) {
+                is_type_only = true
+                orig = w2
+                j = j2
+            }
+        }
+        let local = orig.clone()
+        if j < lim && ts_is_ident_start(src.byte(j)) {
+            let ea = ts_read_ident_end(src, j)
+            if src[j..ea] == "as" {
+                let jb = ts_skip_ws_comments(src, ea)
+                let eb = ts_read_ident_end(src, jb)
+                if eb > jb {
+                    local = src[jb..eb].clone()
+                    j = ts_skip_ws_comments(src, eb)
+                }
+            }
+        }
+        if !is_type_only { pairs.push((orig, local)) }
+        i = j
+        if i < lim && src.byte(i) == ',' { i += 1 }
+    }
+    (end, pairs)
+}
+
+priv fn ts_push_unique(mut list: Vec<str>, item: str) {
+    if item.len() == 0 { return }
+    for x in list {
+        if x == item { return }
+    }
+    list.push(item.clone())
+}
+
+priv fn ts_format_destructure(pairs: [(str, str)]) -> str {
+    let s = "{ "
+    for k in 0..pairs.len() {
+        if k > 0 { s.push(", ") }
+        let orig = pairs[k].0
+        let local = pairs[k].1
+        if orig == local { s.push(orig) }
+        else { s.push("${orig}: ${local}") }
+    }
+    s.push(" }")
+    s
+}
+
+/// Rewrites a top-level `import ...` statement starting at `start` (the `i` of `import`).
+priv fn ts_handle_import(
+    file: str,
+    src: str,
+    start: u64,
+    mut mod_seq: u64,
+    mut imports: Vec<str>,
+    mut out: std.bytes.Bytes,
+) -> Result<u64, str> {
+    let n = src.len()
+    let i = ts_skip_ws_comments(src, start + 6)
+    if i >= n { return .Ok(start + 6) }
+    // Side-effect import: `import "./x"`
+    if src.byte(i) == TS_SQUOTE || src.byte(i) == TS_DQUOTE {
+        let se = ts_skip_string(src, i)
+        let spec = ts_unquote_spec(src, i, se)
+        let end = ts_skip_stmt_end(src, se)
+        ts_push_unique(mut imports, spec)
+        out.push_str("__hex_import(")
+        out.push_str(src[i..se])
+        out.push_str(");")
+        ts_emit_newlines(mut out, src, start, end)
+        return .Ok(end)
+    }
+    // `import type ...`
+    if ts_is_ident_start(src.byte(i)) {
+        let ie = ts_read_ident_end(src, i)
+        if src[i..ie] == "type" {
+            let after = ts_skip_ws_comments(src, ie)
+            if after < n && (src.byte(after) == '{' || src.byte(after) == '*' || (ts_is_ident_start(src.byte(after)) && src[after..ts_read_ident_end(src, after)] != "from")) {
+                let k = after
+                while k < n {
+                    let b = src.byte(k)
+                    if b == TS_SQUOTE || b == TS_DQUOTE {
+                        let se = ts_skip_string(src, k)
+                        let end = ts_skip_stmt_end(src, se)
+                        ts_emit_newlines(mut out, src, start, end)
+                        return .Ok(end)
+                    }
+                    if b == '{' { k = ts_skip_balanced(src, k, '{', '}') }
+                    else { k += 1 }
+                }
+                ts_emit_newlines(mut out, src, start, n)
+                return .Ok(n)
+            }
+        }
+        // Reject `import x = require(...)`
+        let eq = ts_skip_ws_comments(src, ie)
+        if eq < n && src.byte(eq) == '=' {
+            return .Err(ts_err(file, src, start, "import = require() is not supported"))
+        }
+    }
+
+    let def_name = ""
+    let ns_name = ""
+    let pairs: Vec<(str, str)> = []
+    let has_named = false
+    let cur = i
+    if src.byte(cur) == '*' {
+        let j = ts_skip_ws_comments(src, cur + 1)
+        let ea = ts_read_ident_end(src, j)
+        let jb = ts_skip_ws_comments(src, ea)
+        let eb = ts_read_ident_end(src, jb)
+        ns_name = src[jb..eb].clone()
+        cur = ts_skip_ws_comments(src, eb)
+    } else if src.byte(cur) == '{' {
+        let (ne, ps) = ts_parse_named_list(src, cur)
+        pairs = ps
+        has_named = true
+        cur = ts_skip_ws_comments(src, ne)
+    } else if ts_is_ident_start(src.byte(cur)) {
+        let de = ts_read_ident_end(src, cur)
+        def_name = src[cur..de].clone()
+        cur = ts_skip_ws_comments(src, de)
+        if cur < n && src.byte(cur) == ',' {
+            cur = ts_skip_ws_comments(src, cur + 1)
+            if cur < n && src.byte(cur) == '{' {
+                let (ne, ps) = ts_parse_named_list(src, cur)
+                pairs = ps
+                has_named = true
+                cur = ts_skip_ws_comments(src, ne)
+            } else if cur < n && src.byte(cur) == '*' {
+                let j = ts_skip_ws_comments(src, cur + 1)
+                let ea = ts_read_ident_end(src, j)
+                let jb = ts_skip_ws_comments(src, ea)
+                let eb = ts_read_ident_end(src, jb)
+                ns_name = src[jb..eb].clone()
+                cur = ts_skip_ws_comments(src, eb)
+            }
+        }
+    }
+    let fe = ts_read_ident_end(src, cur)
+    if src[cur..fe] != "from" {
+        return .Err(ts_err(file, src, cur, "expected 'from' in import statement"))
+    }
+    let qs = ts_skip_ws_comments(src, fe)
+    if qs >= n || (src.byte(qs) != TS_SQUOTE && src.byte(qs) != TS_DQUOTE) {
+        return .Err(ts_err(file, src, qs, "expected module specifier string"))
+    }
+    let qe = ts_skip_string(src, qs)
+    let spec = ts_unquote_spec(src, qs, qe)
+    let qstr = src[qs..qe]
+    let end = ts_skip_stmt_end(src, qe)
+
+    if def_name.len() == 0 && ns_name.len() == 0 && has_named && pairs.len() == 0 {
+        // All named specifiers were `type`-only.
+        ts_emit_newlines(mut out, src, start, end)
+        return .Ok(end)
+    }
+    ts_push_unique(mut imports, spec)
+    let kinds: u64 = (if def_name.len() > 0 { 1u64 } else { 0u64 }) +
+                     (if ns_name.len() > 0 { 1u64 } else { 0u64 }) +
+                     (if pairs.len() > 0 { 1u64 } else { 0u64 })
+    if kinds <= 1 {
+        if def_name.len() > 0 {
+            out.push_str("const ${def_name} = __hex_import(${qstr}).default;")
+        } else if ns_name.len() > 0 {
+            out.push_str("const ${ns_name} = __hex_import(${qstr});")
+        } else {
+            let d = ts_format_destructure(pairs.view_of())
+            out.push_str("const ${d} = __hex_import(${qstr});")
+        }
+    } else {
+        let tmp = "__hex_m${mod_seq}"
+        mod_seq += 1
+        out.push_str("const ${tmp} = __hex_import(${qstr});")
+        if def_name.len() > 0 { out.push_str(" const ${def_name} = ${tmp}.default;") }
+        if ns_name.len() > 0 { out.push_str(" const ${ns_name} = ${tmp};") }
+        if pairs.len() > 0 {
+            let d = ts_format_destructure(pairs.view_of())
+            out.push_str(" const ${d} = ${tmp};")
+        }
+    }
+    ts_emit_newlines(mut out, src, start, end)
+    .Ok(end)
+}
+

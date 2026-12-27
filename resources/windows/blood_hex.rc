@@ -1,0 +1,91 @@
+#include <winver.h>
+#include "resource.h"
+
+#ifndef CREATEPROCESS_MANIFEST_RESOURCE_ID
+#define CREATEPROCESS_MANIFEST_RESOURCE_ID 1
+#endif
+#ifndef RT_MANIFEST
+#define RT_MANIFEST 24
+#endif
+
+#ifndef HEX_VER_MAJOR
+#define HEX_VER_MAJOR 0
+#endif
+#ifndef HEX_VER_MINOR
+#define HEX_VER_MINOR 1
+#endif
+#ifndef HEX_VER_PATCH
+#define HEX_VER_PATCH 0
+#endif
+#ifndef HEX_VER_BUILD
+#define HEX_VER_BUILD 1
+#endif
+#ifndef HEX_VER_STR
+#define HEX_VER_STR "0.1.0"
+#endif
+#ifndef HEX_PRODUCT_NAME
+#define HEX_PRODUCT_NAME "Blood Hex"
+#endif
+#ifndef HEX_FILE_DESCRIPTION
+#define HEX_FILE_DESCRIPTION HEX_PRODUCT_NAME
+#endif
+#ifndef HEX_INTERNAL_NAME
+#define HEX_INTERNAL_NAME "blood-hex"
+#endif
+#ifndef HEX_ORIGINAL_FILENAME
+#define HEX_ORIGINAL_FILENAME "blood-hex.exe"
+#endif
+#ifndef HEX_COMPANY_NAME
+#define HEX_COMPANY_NAME "Anomaly Innovations, Inc."
+#endif
+#ifndef HEX_LEGAL_COPYRIGHT
+#define HEX_LEGAL_COPYRIGHT "Copyright (c) 2026 Christopher Langton"
+#endif
+
+#ifndef HEX_FILE_FLAGS
+#if defined(HEX_DEBUG) || defined(_DEBUG)
+#define HEX_FILE_FLAGS VS_FF_DEBUG
+#else
+#define HEX_FILE_FLAGS 0x0L
+#endif
+#endif
+
+/* Pin en-US (0x0409) so resource builds do not depend on the host OS locale. */
+LANGUAGE 0x09, 0x01
+
+/* Default application icon. Variant icons stay standalone .ico files for
+ * runtime LoadImageW(LR_LOADFROMFILE) and RelaunchIconResource so the EXE
+ * stays compact. */
+IDI_APP ICON "BloodHex.ico"
+
+/* Embedded application manifest (CREATEPROCESS_MANIFEST_RESOURCE_ID = 1, RT_MANIFEST = 24). */
+CREATEPROCESS_MANIFEST_RESOURCE_ID RT_MANIFEST "blood_hex.manifest"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION    HEX_VER_MAJOR,HEX_VER_MINOR,HEX_VER_PATCH,HEX_VER_BUILD
+PRODUCTVERSION HEX_VER_MAJOR,HEX_VER_MINOR,HEX_VER_PATCH,HEX_VER_BUILD
+FILEFLAGSMASK  VS_FFI_FILEFLAGSMASK
+FILEFLAGS      HEX_FILE_FLAGS
+FILEOS         VOS_NT_WINDOWS32
+FILETYPE       VFT_APP
+FILESUBTYPE    VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName",      HEX_COMPANY_NAME
+            VALUE "FileDescription",  HEX_FILE_DESCRIPTION
+            VALUE "FileVersion",      HEX_VER_STR
+            VALUE "InternalName",     HEX_INTERNAL_NAME
+            VALUE "LegalCopyright",   HEX_LEGAL_COPYRIGHT
+            VALUE "OriginalFilename", HEX_ORIGINAL_FILENAME
+            VALUE "ProductName",      HEX_PRODUCT_NAME
+            VALUE "ProductVersion",   HEX_VER_STR
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

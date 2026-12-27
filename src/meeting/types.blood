@@ -1,0 +1,556 @@
+/// Pure-Blood Meetings domain types, sanitized speaker table, speaker-turn coalescing
+/// (3 s turn gap + < 500 ms seam repair + pagination budgets), canonical Markdown,
+/// SRT/WebVTT subtitles, and coding-agent prompt generation.
+/// Zero `hex_host` imports; cross-platform and deterministic.
+namespace hex
+
+priv const MEETING_SAMPLE_RATE: u32 = 16_000u32
+priv const MEETING_TURN_GAP_MS: u64 = 3_000
+priv const MEETING_SEAM_CASING_MS: u64 = 500
+priv const MEETING_LONG_PAUSE_MS: u64 = 30_000
+priv const MEETING_SPEAKER_MAX_CHARS: u64 = 64
+
+/// Which track a meeting line was captured on.
+@derive(Copy, Eq, Show)
+pub enum MeetingSource {
+    System
+    Microphone
+}
+
+pub fn MeetingSource.slug(s: MeetingSource) -> str {
+    match s {
+        MeetingSource.System => "system"
+        MeetingSource.Microphone => "microphone"
+    }
+}
+
+pub fn MeetingSource.from_slug(raw: str) -> Option<MeetingSource> {
+    let t = raw.trim()
+    if t == "system" { .Some(.System) }
+    else if t == "microphone" || t == "mic" { .Some(.Microphone) }
+    else { .None }
+}
+
+/// Lifecycle state of a meeting recording folder.
+@derive(Copy, Eq, Show)
+pub enum MeetingStatus {
+    Starting
+    Recording
+    Transcribing
+    Complete
+    Interrupted
+    Failed
+}
+
+@budget(max_heap_allocs: 0)
+pub fn MeetingStatus.is_active(st: MeetingStatus) -> bool {
+    match st {
+        MeetingStatus.Starting | MeetingStatus.Recording | MeetingStatus.Transcribing => true
+        _ => false
+    }
+}
+
+pub fn MeetingStatus.slug(st: MeetingStatus) -> str {
+    match st {
+        MeetingStatus.Starting => "starting"
+        MeetingStatus.Recording => "recording"
+        MeetingStatus.Transcribing => "transcribing"
+        MeetingStatus.Complete => "complete"
+        MeetingStatus.Interrupted => "interrupted"
+        MeetingStatus.Failed => "failed"
+    }
+}
+
+
+pub fn MeetingStatus.from_slug(raw: str) -> Option<MeetingStatus> {
+    let t = raw.trim()
+    if t == "starting" { .Some(.Starting) }
+    else if t == "recording" { .Some(.Recording) }
+    else if t == "transcribing" { .Some(.Transcribing) }
+    else if t == "complete" { .Some(.Complete) }
+    else if t == "interrupted" { .Some(.Interrupted) }
+    else if t == "failed" { .Some(.Failed) }
+    else { .None }
+}
+
+/// Provenance of a meeting's title (`User` titles are never overwritten by automatic naming).
+@derive(Copy, Eq, Show)
+pub enum TitleSource {
+    Default
+    Call
+    Calendar
+    User
+}
+
+pub fn TitleSource.slug(ts: TitleSource) -> str {
+    match ts {
+        TitleSource.Default => "default"
+        TitleSource.Call => "call"
+        TitleSource.Calendar => "calendar"
+        TitleSource.User => "user"
+    }
+}
+
+pub fn TitleSource.from_slug(raw: str) -> Option<TitleSource> {
+    let t = raw.trim()
+    if t == "default" { .Some(.Default) }
+    else if t == "call" { .Some(.Call) }
+    else if t == "calendar" { .Some(.Calendar) }
+    else if t == "user" { .Some(.User) }
+    else { .None }
+}
+
+/// Policy when a call starts in a known app or browser site.
+@derive(Copy, Eq, Show)
+pub enum MeetingPolicy {
+    Ask
+    AlwaysRecord
+    NeverOffer
+}
+
+pub fn MeetingPolicy.slug(p: MeetingPolicy) -> str {
+    match p {
+        MeetingPolicy.Ask => "ask"
+        MeetingPolicy.AlwaysRecord => "always_record"
+        MeetingPolicy.NeverOffer => "never_offer"
+    }
+}
+
+pub fn MeetingPolicy.label(p: MeetingPolicy) -> str {
+    match p {
+        MeetingPolicy.Ask => "Ask each time"
+        MeetingPolicy.AlwaysRecord => "Always record"
+        MeetingPolicy.NeverOffer => "Don't offer"
+    }
+}
+
+pub fn MeetingPolicy.from_slug(raw: str) -> Option<MeetingPolicy> {
+    let t = std.text.lower(raw.trim())
+    if t == "ask" || t == "ask_each_time" { .Some(.Ask) }
+    else if t == "always_record" || t == "always" { .Some(.AlwaysRecord) }
+    else if t == "never_offer" || t == "never" || t == "off" { .Some(.NeverOffer) }
+    else { .None }
+}
+
+/// Retention horizon for finished meetings, counted from `ended_at_ms` (or `created_at_ms`).
+@derive(Copy, Eq, Show)
+pub enum MeetingRetention {
+    Day
+    Week
+    Month
+    Forever
+}
+
+pub fn MeetingRetention.slug(r: MeetingRetention) -> str {
+    match r {
+        MeetingRetention.Day => "day"
+        MeetingRetention.Week => "week"
+        MeetingRetention.Month => "month"
+        MeetingRetention.Forever => "forever"
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn MeetingRetention.max_age_ms(r: MeetingRetention) -> Option<u64> {
+    let day_ms: u64 = 86_400_000
+    match r {
+        MeetingRetention.Day => .Some(day_ms)
+        MeetingRetention.Week => .Some(day_ms * 7)
+        MeetingRetention.Month => .Some(day_ms * 30)
+        MeetingRetention.Forever => .None
+    }
+}
+
+pub fn MeetingRetention.from_slug(raw: str) -> Option<MeetingRetention> {
+    let t = std.text.lower(raw.trim())
+    if t == "day" || t == "24h" { .Some(.Day) }
+    else if t == "week" || t == "7d" { .Some(.Week) }
+    else if t == "month" || t == "30d" { .Some(.Month) }
+    else if t == "forever" { .Some(.Forever) }
+    else { .None }
+}
+
+/// Opaque per-meeting speaker id (`s1`, `s2`, ...; `num >= 1`).
+@derive(Copy, Eq, Show)
+pub struct SpeakerId {
+    priv num: u32
+}
+
+@budget(max_heap_allocs: 0)
+pub fn SpeakerId.numbered(n: u32) -> Option<SpeakerId> {
+    if n == 0u32 { .None } else { .Some(SpeakerId { num: n }) }
+}
+
+pub fn SpeakerId.format(id: SpeakerId) -> str {
+    "s${id.num}"
+}
+
+/// Parses canonical `"s<N>"` (`N >= 1`, no leading zeros or trailing junk).
+@budget(max_heap_allocs: 0)
+pub fn SpeakerId.parse(saved: str) -> Option<SpeakerId> {
+    if saved.len() < 2 || saved.byte(0) != 's' { return .None }
+    if saved.byte(1) <= '0' || saved.byte(1) > '9' { return .None }
+    let acc: u64 = 0
+    for i in 1..saved.len() {
+        let b = saved.byte(i)
+        if b < '0' || b > '9' { return .None }
+        acc = acc * 10 + (b - '0').to_u64()
+        if acc > 0xffff_ffffu64 { return .None }
+    }
+    SpeakerId.numbered(acc.to_u32())
+}
+
+/// Where a speaker's name came from.
+@derive(Copy, Eq, Show)
+pub enum NameSource {
+    CallApp
+    Calendar
+    User
+}
+
+pub fn NameSource.slug(ns: NameSource) -> str {
+    match ns {
+        NameSource.CallApp => "call_app"
+        NameSource.Calendar => "calendar"
+        NameSource.User => "user"
+    }
+}
+
+pub fn NameSource.from_slug(raw: str) -> Option<NameSource> {
+    let t = raw.trim()
+    if t == "call_app" { .Some(.CallApp) }
+    else if t == "calendar" { .Some(.Calendar) }
+    else if t == "user" { .Some(.User) }
+    else { .None }
+}
+
+/// Sanitized remote speaker display name: single line, single spaces, no control/invisible chars,
+/// no Markdown/tag markup (`*`, `` ` ``, `[`, `]`, `<`, `>`, `\`), `<= 64` scalar chars, and never
+/// one of Hex's reserved labels (`You`, `Them`, `Speaker`, `Notes`).
+@derive(Eq, Show)
+priv struct SpeakerName {
+    text: str
+}
+
+@budget(max_heap_allocs: 0)
+priv fn is_markup_byte(b: u8) -> bool {
+    b == '*' || b == '`' || b == '[' || b == ']' || b == '<' || b == '>' || b == '\\'
+}
+
+@budget(max_heap_allocs: 0)
+priv fn utf8_seq_len(b0: u8) -> u64 {
+    if b0 < 0x80u8 { 1 }
+    else if (b0 & 0xe0u8) == 0xc0u8 { 2 }
+    else if (b0 & 0xf0u8) == 0xe0u8 { 3 }
+    else if (b0 & 0xf8u8) == 0xf0u8 { 4 }
+    else { 1 }
+}
+
+/// Decodes one UTF-8 scalar at `i` (or `0xfffd` on malformed sequence) and returns `(cp, next_i)`.
+@budget(max_heap_allocs: 0)
+priv fn decode_utf8_at(s: str, i: u64) -> (u32, u64) {
+    let b0 = s.byte(i)
+    if b0 < 0x80u8 { return (b0.to_u32(), i + 1) }
+    let n = utf8_seq_len(b0)
+    if i + n > s.len() { return (0xfffdu32, i + 1) }
+    if n == 2 {
+        let cp = ((b0 & 0x1fu8).to_u32() << 6) | (s.byte(i + 1) & 0x3fu8).to_u32()
+        return (cp, i + 2)
+    }
+    if n == 3 {
+        let cp = ((b0 & 0x0fu8).to_u32() << 12)
+            | ((s.byte(i + 1) & 0x3fu8).to_u32() << 6)
+            | (s.byte(i + 2) & 0x3fu8).to_u32()
+        return (cp, i + 3)
+    }
+    let cp = ((b0 & 0x07u8).to_u32() << 18)
+        | ((s.byte(i + 1) & 0x3fu8).to_u32() << 12)
+        | ((s.byte(i + 2) & 0x3fu8).to_u32() << 6)
+        | (s.byte(i + 3) & 0x3fu8).to_u32()
+    (cp, i + 4)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn is_invisible_cp(cp: u32) -> bool {
+    cp <= 0x1fu32
+        || (cp >= 0x7fu32 && cp <= 0x9fu32)
+        || cp == 0x00adu32
+        || cp == 0x034fu32
+        || cp == 0x061cu32
+        || (cp >= 0x200bu32 && cp <= 0x200fu32)
+        || (cp >= 0x202au32 && cp <= 0x202eu32)
+        || (cp >= 0x2060u32 && cp <= 0x206fu32)
+        || cp == 0xfeffu32
+        || (cp >= 0xfe00u32 && cp <= 0xfe0fu32)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn is_ws_cp(cp: u32) -> bool {
+    cp == 0x20u32
+        || cp == 0x09u32
+        || cp == 0x0au32
+        || cp == 0x0du32
+        || cp == 0x0bu32
+        || cp == 0x0cu32
+        || cp == 0x00a0u32
+        || (cp >= 0x2000u32 && cp <= 0x200au32)
+        || cp == 0x2028u32
+        || cp == 0x2029u32
+        || cp == 0x202fu32
+        || cp == 0x205fu32
+        || cp == 0x3000u32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn is_name_word_cp(cp: u32) -> bool {
+    (cp >= 0x30u32 && cp <= 0x39u32)
+        || (cp >= 0x41u32 && cp <= 0x5au32)
+        || (cp >= 0x61u32 && cp <= 0x7au32)
+        || (cp >= 0xc0u32 && cp != 0xd7u32 && cp != 0xf7u32 && (cp < 0x2000u32 || cp > 0x206fu32))
+}
+
+pub fn SpeakerName.parse(shown: str) -> Option<SpeakerName> {
+    let out = ""
+    let chars: u64 = 0
+    let has_word = false
+    let pending_space = false
+    let i: u64 = 0
+    while i < shown.len() && chars < MEETING_SPEAKER_MAX_CHARS {
+        let (cp, next_i) = decode_utf8_at(shown, i)
+        if is_ws_cp(cp) {
+            if out.len() > 0 { pending_space = true }
+        } else if !is_invisible_cp(cp) && !(cp < 0x80u32 && is_markup_byte(cp.to_u8())) && cp != 0xfffdu32 {
+            if pending_space {
+                if chars + 1 >= MEETING_SPEAKER_MAX_CHARS { break }
+                out.push(" ")
+                chars += 1
+                pending_space = false
+            }
+            if is_name_word_cp(cp) { has_word = true }
+            out.push(shown[i..next_i])
+            chars += 1
+        }
+        i = next_i
+    }
+    if !has_word { return .None }
+    let trimmed = out.trim()
+    if trimmed.len() == 0 { return .None }
+    let low = std.text.lower(trimmed)
+    if low == "you" || low == "them" || low == "speaker" || low == "notes" {
+        return .None
+    }
+    .Some(SpeakerName { text: trimmed.clone() })
+}
+
+@derive(Eq, Show)
+priv struct MeetingSpeaker {
+    id: SpeakerId
+    name: SpeakerName
+    from: NameSource
+}
+
+@derive(Eq, Show)
+pub struct MeetingSpeakers {
+    priv items: Vec<MeetingSpeaker> = []
+}
+
+pub fn MeetingSpeakers.is_empty(sp: MeetingSpeakers) -> bool {
+    sp.items.len() == 0
+}
+
+pub fn MeetingSpeakers.name_of(sp: MeetingSpeakers, id: SpeakerId) -> Option<str> {
+    for item in sp.items {
+        if item.id == id { return .Some(item.name.text.clone()) }
+    }
+    .None
+}
+
+pub fn MeetingSpeakers.add(mut sp: MeetingSpeakers, name: SpeakerName, from: NameSource) -> SpeakerId {
+    let n: u32 = 1u32
+    while true {
+        let cand = SpeakerId { num: n }
+        if sp.name_of(cand) is .None {
+            sp.items.push(MeetingSpeaker { id: cand, name: SpeakerName { text: name.text.clone() }, from })
+            return cand
+        }
+        n += 1u32
+    }
+    SpeakerId { num: 1u32 }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn NameSource.rank(ns: NameSource) -> u8 {
+    match ns {
+        NameSource.CallApp => 0u8
+        NameSource.Calendar => 1u8
+        NameSource.User => 2u8
+    }
+}
+
+pub fn MeetingSpeakers.insert_saved(mut sp: MeetingSpeakers, id: SpeakerId, name: SpeakerName, from: NameSource) -> bool {
+    if sp.name_of(id) is .Some { return false }
+    sp.items.push(MeetingSpeaker { id, name: SpeakerName { text: name.text.clone() }, from })
+    true
+}
+
+/// Renames an existing speaker (or inserts if absent) iff `from.rank() >= existing.from.rank()`.
+pub fn MeetingSpeakers.rename(mut sp: MeetingSpeakers, id: SpeakerId, name: SpeakerName, from: NameSource) -> bool {
+    for item in mut sp.items {
+        if item.id == id {
+            if from.rank() < item.from.rank() {
+                return false
+            }
+            item = MeetingSpeaker { id, name: SpeakerName { text: name.text.clone() }, from }
+            return true
+        }
+    }
+    sp.items.push(MeetingSpeaker { id, name: SpeakerName { text: name.text.clone() }, from })
+    true
+}
+
+/// One transcribed line on the meeting clock.
+@derive(Eq, Show)
+priv struct MeetingLine {
+    source: MeetingSource
+    start_ms: u64
+    end_ms: u64
+    text: str
+    speaker: Option<SpeakerId> = Option<SpeakerId>.None
+}
+
+pub fn MeetingLine.new(source: MeetingSource, start_ms: u64, end_ms: u64, text: str) -> MeetingLine {
+    MeetingLine { source, start_ms, end_ms, text: text.clone(), speaker: .None }
+}
+
+/// Identifies one published transcript line by its track and exact span.
+@derive(Copy, Eq, Show)
+pub struct MeetingLineKey {
+    priv source: MeetingSource
+    priv start_ms: u64
+    priv end_ms: u64
+}
+
+@budget(max_heap_allocs: 0)
+pub fn MeetingLineKey.of(line: MeetingLine) -> MeetingLineKey {
+    MeetingLineKey { source: line.source, start_ms: line.start_ms, end_ms: line.end_ms }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn MeetingLineKey.matches(k: MeetingLineKey, line: MeetingLine) -> bool {
+    k.source == line.source && k.start_ms == line.start_ms && k.end_ms == line.end_ms
+}
+
+/// Track-level warning persisted in `manifest.json`.
+@derive(Copy, Eq, Show)
+pub enum TrackWarning {
+    DigitalSilence
+}
+
+pub fn TrackWarning.slug(w: TrackWarning) -> str {
+    match w {
+        TrackWarning.DigitalSilence => "digital_silence"
+    }
+}
+
+pub fn TrackWarning.from_slug(raw: str) -> Option<TrackWarning> {
+    if raw.trim() == "digital_silence" { .Some(.DigitalSilence) } else { .None }
+}
+
+@derive(Copy, Eq, Show)
+priv struct TrackGap {
+    start_ms: u64
+    duration_ms: u64
+}
+
+@derive(Eq, Show)
+priv struct TrackManifest {
+    file: str = ""
+    sample_rate: Option<u32> = Option<u32>.None
+    first_pts_us: Option<i64> = Option<i64>.None
+    last_pts_us: Option<i64> = Option<i64>.None
+    first_arrival_us: Option<u64> = Option<u64>.None
+    samples: u64 = 0
+    dropped_packets: u64 = 0
+    gaps: Vec<TrackGap> = []
+    warning: Option<TrackWarning> = Option<TrackWarning>.None
+}
+
+@derive(Eq, Show)
+priv struct MeetingNotes {
+    title: str = ""
+    summary: str = ""
+}
+
+@derive(Eq, Show)
+priv struct MeetingChapter {
+    title: str
+    summary: str = ""
+    start_ms: u64
+}
+
+@derive(Eq, Show)
+priv struct MeetingCalendar {
+    title: str
+    attendees: Vec<str> = []
+}
+
+/// Production-Hex schema-v1 compatible meeting manifest.
+@derive(Eq, Show)
+priv struct MeetingManifest {
+    schema_version: u8 = 1u8
+    id: str
+    title: str
+    status: MeetingStatus = MeetingStatus.Starting
+    created_at_ms: u64
+    created_tz_offset_secs: Option<i64> = Option<i64>.None
+    ended_at_ms: Option<u64> = Option<u64>.None
+    duration_ms: Option<u64> = Option<u64>.None
+    system: TrackManifest = TrackManifest { file: "system.wav" }
+    microphone: TrackManifest = TrackManifest { file: "microphone.wav" }
+    live_transcription_error: Option<str> = Option<str>.None
+    error: Option<str> = Option<str>.None
+    app: Option<str> = Option<str>.None
+    export_path: Option<str> = Option<str>.None
+    export_error: Option<str> = Option<str>.None
+    echo_suppressed_utterances: u64 = 0
+    provisional_title: Option<str> = Option<str>.None
+    notes: Option<MeetingNotes> = Option<MeetingNotes>.None
+    notes_error: Option<str> = Option<str>.None
+    calendar: Option<MeetingCalendar> = Option<MeetingCalendar>.None
+    title_source: Option<TitleSource> = Option<TitleSource>.None
+    chapters: Vec<MeetingChapter> = []
+    retention_applies: bool = true
+    audio_removed_at_ms: Option<u64> = Option<u64>.None
+    imported: bool = false
+    speakers: MeetingSpeakers = MeetingSpeakers {}
+}
+
+/// Resolves the effective display label for `line` (`You`, named remote speaker, `Them`, or `Speaker`).
+priv fn meeting_label_for(m: MeetingManifest, line: MeetingLine) -> str {
+    if m.imported { return "Speaker" }
+    match line.source {
+        MeetingSource.Microphone => "You"
+        MeetingSource.System => {
+            if line.speaker is .Some(sid) && m.speakers.name_of(sid) is .Some(nm) {
+                nm
+            } else {
+                "Them"
+            }
+        }
+    }
+}
+
+/// Resolves the display title shown in the UI and Markdown headers.
+priv fn meeting_display_title(m: MeetingManifest) -> str {
+    let ts = m.title_source ?? .Default
+    if ts is .User && m.title.trim().len() > 0 {
+        return m.title.trim().clone()
+    }
+    if m.notes is .Some(n) && n.title.trim().len() > 0 {
+        return n.title.trim().clone()
+    }
+    if !(ts is .User) && m.provisional_title is .Some(pt) && pt.trim().len() > 0 {
+        return pt.trim().clone()
+    }
+    if m.title.trim().len() > 0 { m.title.trim().clone() } else { "Meeting" }
+}

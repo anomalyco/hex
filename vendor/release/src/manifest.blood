@@ -1,0 +1,177 @@
+namespace release
+
+@derive(std.Eq)
+pub struct Target {
+    pub url: str,
+    pub size: u64,
+    pub sha256: str,
+}
+
+@derive(std.Eq)
+pub struct NamedTarget {
+    pub name: str,
+    pub file: Target,
+}
+
+@derive(std.Eq)
+pub struct Distribution {
+    pub kind: str,
+    pub version: Option<str> = .None,
+    pub command: Option<str> = .None,
+}
+
+@derive(std.Eq)
+pub struct Release {
+    pub version: str,
+    pub notes_url: Option<str>,
+    pub rollout_percent: u8,
+    pub required: bool,
+    pub targets: Vec<NamedTarget>,
+    pub distributions: Vec<Distribution>,
+}
+
+@derive(std.Eq)
+pub struct Manifest {
+    pub schema: u64,
+    pub app: str,
+    pub artifact: str,
+    pub channel: str,
+    pub sequence: u64,
+    pub published_at: str,
+    pub release: Release,
+}
+
+pub fn Release.target(r: Release, name: str) -> Option<Target> {
+    for t in r.targets {
+        if t.name == name { return .Some(t.file.clone()) }
+    }
+    .None
+}
+
+priv fn manifest_string(v: std.json.Value, key: str, limit: u64) -> str fails { Fault } {
+    let .Str(s) = json_field(v, key) else { fail .Malformed }
+    // The release service measures text in UTF-16 code units, not UTF-8 bytes.
+    if s.len() > limit {
+        let units: u64 = 0
+        for c in s.chars() {
+            units += if c > 65535 { 2 } else { 1 }
+        }
+        if units > limit { fail .Malformed }
+    }
+    s.clone()
+}
+
+priv fn manifest_name(v: std.json.Value, key: str) -> str fails { Fault } {
+    let s = manifest_string(v, key, 32)?
+    if !is_name(s) { fail .Malformed }
+    s
+}
+
+priv fn manifest_version(v: std.json.Value) -> str fails { Fault } {
+    let s = manifest_string(v, "version", 128)?
+    if !is_version(s) { fail .Malformed }
+    s
+}
+
+priv fn manifest_integer(v: std.json.Value, key: str, min: u64, max: u64) -> u64 fails { Fault } {
+    let .Number(n) = json_field(v, key) else { fail .Malformed }
+    let value = std.num.parse_f64(n.text) ?? fail .Malformed
+    if !value.is_finite() || value < min.to_f64() || value > max.to_f64() { fail .Malformed }
+    let exact = value.to_u64()
+    if exact.to_f64() != value { fail .Malformed }
+    exact
+}
+
+priv fn parse_distribution(raw: std.json.Value) -> Distribution fails { Fault } {
+    let dist = Distribution { kind: manifest_name(raw, "kind")? }
+    if dist.kind == "direct" { return dist }
+    if json_has(raw, "version") { dist.version = .Some(manifest_version(raw)?) }
+    if json_has(raw, "command") {
+        let cmd = manifest_string(raw, "command", 512)?
+        if cmd.len() == 0 || has_control(cmd, false, false) { fail .Malformed }
+        dist.command = .Some(cmd)
+    }
+    for key in ["package", "formula", "cask", "id", "bucket", "attribute", "repository"] {
+        if !json_has(raw, key) { continue }
+        let value = manifest_string(raw, key, 256)?
+        if value.len() == 0 || has_control(value, true, false) { fail .Malformed }
+    }
+    dist
+}
+
+priv fn parse_targets(raw: std.json.Value, base_path: str, app: str) -> Vec<NamedTarget> fails { Fault } {
+    let .Object { keys, values } = raw else { fail .Malformed }
+    if keys.len() > 64 { fail .Malformed }
+    let files = Vec.with_capacity<NamedTarget>(keys.len())
+    for i in 0..keys.len() {
+        let id = keys.get(i)
+        if !is_target_name(id) { fail .Malformed }
+        let item = values.get(i)
+        let url = manifest_string(item, "url", 2048)?
+        let sha256 = manifest_string(item, "sha256", 64)?
+        let size = manifest_integer(item, "size", 0, MAX_ARTIFACT_SIZE)?
+        if !is_sha256(sha256) || !target_url_at(url, base_path, app, sha256) { fail .Malformed }
+        files.push(NamedTarget { name: id.clone(), file: Target { url, size, sha256 } })
+    }
+    files
+}
+
+priv fn parse_release(raw: std.json.Value, base_path: str, app: str) -> Release fails { Fault } {
+    let notes: Option<str> = .None
+    if json_has(raw, "notes_url") {
+        let url = manifest_string(raw, "notes_url", 2048)?
+        if !is_https_url(url) { fail .Malformed }
+        notes = .Some(url)
+    }
+    let required = false
+    if json_has(raw, "required") {
+        let .Bool(flag) = json_field(raw, "required") else { fail .Malformed }
+        required = flag
+    }
+    let .List(items) = json_field(raw, "distributions") else { fail .Malformed }
+    if items.len() > 32 { fail .Malformed }
+    let dists = Vec.with_capacity<Distribution>(items.len())
+    let kinds = Set.new<str>()
+    for i in 0..items.len() {
+        let d = parse_distribution(items.get(i))?
+        if kinds.contains(d.kind) { fail .Malformed }
+        let _ = kinds.insert(d.kind.clone())
+        dists.push(d)
+    }
+    Release {
+        version: manifest_version(raw)?,
+        notes_url: notes,
+        required,
+        rollout_percent: manifest_integer(raw, "rollout_percent", 0, 100)?.to_u8(),
+        targets: parse_targets(json_field(raw, "targets"), base_path, app)?,
+        distributions: dists,
+    }
+}
+
+/// Parse a Release v1 manifest whose target file paths live under `base_path`
+/// (e.g. `"/release"` or `""` for a service mounted at the host root).
+/// Unknown extensions (including delta patches) are ignored. Known fields and every
+/// target must validate before a single file can become an install candidate.
+pub fn parse_manifest_at(source: str, base_path: str) -> Manifest fails { Fault } {
+    let norm = normalize_base_path(base_path)?
+    if source.len() > MAX_MANIFEST_BYTES { fail .Malformed }
+    let obj = std.json.decode<std.json.Value>(source) ?? fail .Malformed
+    if !json_unique_keys(obj) { fail .Malformed }
+    let schema = manifest_integer(obj, "schema", 1, 1)?
+    let app = manifest_name(obj, "app")?
+    let rel = parse_release(json_field(obj, "release"), norm, app)?
+    Manifest {
+        schema,
+        app,
+        artifact: manifest_name(obj, "artifact")?,
+        channel: manifest_name(obj, "channel")?,
+        sequence: manifest_integer(obj, "sequence", 1, MAX_SAFE_INTEGER)?,
+        published_at: manifest_string(obj, "published_at", 2048)?,
+        release: rel,
+    }
+}
+
+/// Parse a Release v1 manifest using the standard `"/release"` mount path.
+pub fn parse_manifest(source: str) -> Manifest fails { Fault } {
+    parse_manifest_at(source, DEFAULT_BASE_PATH)?
+}

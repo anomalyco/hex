@@ -1,0 +1,171 @@
+/// Blood Hex Design System: single source of truth for companion-window spacing, layout rails,
+/// concentric radii, the type ramp, control geometry and motion tuning (seed of `pkg/ui_kit`).
+/// Combines Hex 3.8.1's framed inset-body hierarchy and crisp neutral proportions with Blood Hex's
+/// custom keycap stage, sidebar mark, and compact controls. Colors live in `theme.blood`.
+/// Zero hex_host imports.
+namespace hex
+
+// --- Spacing scale (4 pt base) ---------------------------------------------------------------
+priv const DS_SPACE_1: f32 = 4.0
+priv const DS_SPACE_2: f32 = 8.0
+priv const DS_SPACE_3: f32 = 12.0
+priv const DS_SPACE_4: f32 = 16.0
+priv const DS_SPACE_5: f32 = 20.0
+priv const DS_SPACE_6: f32 = 24.0
+
+// --- Window & layout rails -------------------------------------------------------------------
+/// Default companion window: roomy enough for framed content and responsive History master-detail.
+priv const DS_WINDOW_W: f32 = 880.0
+priv const DS_WINDOW_H: f32 = 660.0
+priv const DS_BOTTOM_MARGIN: f32 = 24.0
+/// Leading sidebar width and outer margin around the rounded inset content body.
+priv const DS_SIDEBAR_W: f32 = 196.0
+priv const DS_BODY_INSET: f32 = 8.0
+/// Windows 11 unified-titlebar drag band height (matches `blood_win_set_titlebar` and clears the
+/// host-drawn 46x32 pt Fluent caption buttons at the top right).
+priv const DS_WIN_TITLEBAR_H: f32 = 36.0
+/// Top edge of the inset content body: clears the 36 pt Mica titlebar on Windows; equals
+/// `DS_BODY_INSET` on macOS and Linux.
+priv const DS_BODY_TOP: f32 = if std.os.windows() { DS_WIN_TITLEBAR_H } else { DS_BODY_INSET }
+/// Header band inside the inset body; a hairline sits at `DS_PAGE_CLIP_Y` with `DS_SPACE_4`
+/// breathing room before `DS_HEADER_H`.
+priv const DS_HEADER_BAR_H: f32 = 52.0
+priv const DS_HEADER_CY: f32 = DS_BODY_TOP + DS_HEADER_BAR_H * 0.5
+priv const DS_PAGE_CLIP_Y: f32 = DS_BODY_TOP + DS_HEADER_BAR_H
+priv const DS_HEADER_H: f32 = DS_PAGE_CLIP_Y + DS_SPACE_4
+/// Symmetric horizontal margin inside the inset content pane, up to the ultra-wide column cap.
+priv const DS_PAGE_PAD: f32 = 20.0
+priv const DS_MAX_COL_W: f32 = 680.0
+/// Row text & trailing-control inset inside a grouped card (strict left/right rail).
+priv const DS_ROW_PX: f32 = 16.0
+/// Horizontal stride reserved when a row leads with a monochrome SF Symbol.
+priv const DS_ROW_ICON_W: f32 = 24.0
+/// Single-line card row; two-line rows (scope styles, transcripts); inline picker rows.
+priv const DS_ROW_H: f32 = 42.0
+priv const DS_DESC_ROW_H: f32 = 50.0
+priv const DS_TALL_ROW_H: f32 = 54.0
+priv const DS_PICKER_ROW_H: f32 = 32.0
+/// Card bottom to the next card's top across a section label; the label line sits this far
+/// above its own card (closer to it than to the card above).
+priv const DS_SECTION_GAP: f32 = 38.0
+priv const DS_SECTION_DY: f32 = 15.0
+/// Sidebar: search trigger sits below the macOS traffic lights, or 6 pt below `DS_BODY_TOP` on
+/// Windows (clearing the 36 pt drag band) and Linux (no traffic lights), followed by 32 pt nav rows.
+priv const DS_NAV_INSET: f32 = 8.0
+priv const DS_NAV_SEARCH_Y: f32 = if std.os.macos() { 46.0 } else { DS_BODY_TOP + 6.0 }
+priv const DS_NAV_SEARCH_H: f32 = 30.0
+priv const DS_NAV_TOP: f32 = DS_NAV_SEARCH_Y + DS_NAV_SEARCH_H + 10.0
+priv const DS_NAV_ROW_H: f32 = 32.0
+priv const DS_NAV_TILE_X: f32 = 8.0
+/// Bottom footer line ("Built with OpenCode") and version line above it.
+priv const DS_FOOTER_CY: f32 = 22.0
+priv const DS_FOOTER_LINE: f32 = 16.0
+/// Bottom action bar center inset from the window bottom (sits cleanly inside the inset body).
+priv const DS_BAR_CY: f32 = 32.0
+priv const DS_HISTORY_AGE_W: f32 = 62.0
+
+// --- Concentric radii ------------------------------------------------------------------------
+priv const DS_R_BODY: f32 = 12.0
+priv const DS_R_CARD: f32 = 10.0
+priv const DS_R_KEYCAP: f32 = 10.0
+priv const DS_R_NAV_PILL: f32 = 7.0
+priv const DS_R_CONTROL: f32 = 6.0
+/// List rows sit this far inside their card so selection and hover pills stay concentric.
+priv const DS_HIST_INSET: f32 = 4.0
+priv const DS_R_LIST_SEL: f32 = DS_R_CARD - DS_HIST_INSET
+priv const DS_R_BADGE: f32 = 6.0
+/// Modal sheets (Quick Find, Keyboard Shortcuts): card corner, its soft shadow, and the header
+/// (query) and footer (key hints) bands.
+priv const DS_R_MODAL: f32 = 14.0
+priv const DS_MODAL_HEADER_H: f32 = 48.0
+priv const DS_MODAL_FOOTER_H: f32 = 30.0
+
+// --- Typography ramp (SF Pro points) ---------------------------------------------------------
+priv const DS_FONT_TITLE: f32 = 17.0
+priv const DS_FONT_BODY: f32 = 13.0
+priv const DS_FONT_CONTROL: f32 = 12.5
+priv const DS_FONT_SUB: f32 = 12.0
+priv const DS_FONT_CAPTION: f32 = 11.5
+priv const DS_FONT_MICRO: f32 = 11.0
+priv const DS_FONT_EMPTY: f32 = 15.0
+/// A lone-glyph keycap legend (`⌘`, `⇧`, `K`) on its sculpted cap.
+priv const DS_FONT_KEY: f32 = 22.0
+/// Line box height per point of type (text rects are centered on this).
+priv const DS_LINE: f32 = 1.32
+
+// --- Control geometry ------------------------------------------------------------------------
+/// Compact Hex-style capsule switch: 36 x 18 track with a concentric 20 x 14 capsule knob.
+priv const DS_SWITCH_W: f32 = 36.0
+priv const DS_SWITCH_H: f32 = 18.0
+priv const DS_KNOB_W: f32 = 20.0
+/// Content-fit segmented control and compact variant.
+priv const DS_SEG_H: f32 = 24.0
+priv const DS_SEG_COMPACT_H: f32 = 22.0
+priv const DS_SEG_PAD: f32 = 11.0
+priv const DS_RADIO_D: f32 = 16.0
+priv const DS_BUTTON_H: f32 = 24.0
+priv const DS_FIELD_H: f32 = 24.0
+/// Sidebar symbol bounds.
+priv const DS_TILE: f32 = 18.0
+/// Shortcut card rows: compact keycap row on top, explicit Shortcut mode row below.
+priv const DS_STAGE_H: f32 = 54.0
+priv const DS_SHORTCUT_MODE_H: f32 = 50.0
+priv const DS_SHORTCUT_CARD_H: f32 = DS_STAGE_H + DS_SHORTCUT_MODE_H
+priv const DS_KEY_ROW_H: f32 = 30.0
+priv const DS_KEY_ROW_GAP: f32 = 6.0
+/// Projected dimensions in shaders/keycap.metal.
+priv const DS_KEY_H: f32 = 50.0
+priv const DS_KEY_MIN_W: f32 = 54.0
+priv const DS_KEY_SIDE_W: f32 = 60.0
+priv const DS_KEY_PAD_X: f32 = 16.0
+priv const DS_KEY_SYMBOL: f32 = 20.0
+priv const DS_KEY_TRAVEL: f32 = 2.75
+/// Status dots, inline icon hit targets, and the permissions banner.
+priv const DS_DOT: f32 = 6.0
+priv const DS_ICON_HIT: f32 = 24.0
+priv const DS_BANNER_H: f32 = 56.0
+/// Header search field width cap.
+priv const DS_SEARCH_W: f32 = 190.0
+/// Arrow glyph slot between the two fields of an add bar (Vocabulary).
+priv const DS_ADD_ARROW_W: f32 = 16.0
+
+/// Shared Vocabulary / Modes add bar: an inset surface holding two equal fields split by a
+/// middle gap (optionally carrying an arrow glyph at `arrow_x`) and a trailing Add button.
+priv struct AddBar {
+    bar: ui.Rect
+    left: ui.Rect
+    right: ui.Rect
+    add_btn: ui.Rect
+    arrow_x: f32
+}
+
+/// Add bar geometry on the page column; equal end and vertical insets put each control's cap on
+/// the bar's cap center. `middle_gap` separates the fields; with `has_arrow` the arrow glyph
+/// slot is centered in it, otherwise `arrow_x` marks the gap's midpoint.
+@budget(max_heap_allocs: 0)
+priv fn add_bar_layout(w_pt: f32, middle_gap: f32, has_arrow: bool) -> AddBar {
+    let inset = DS_SPACE_2
+    let bar = ui.Rect.new(pane_content_x(w_pt), DS_HEADER_H, pane_content_w(w_pt), DS_FIELD_H + inset * 2.0)
+    let left_x = bar.x + inset
+    let bw = push_button_w("plus", "Add")
+    let end_inset = (bar.h - DS_BUTTON_H) * 0.5
+    let add_btn = ui.Rect.new(bar.x + bar.w - end_inset - bw, bar.y + end_inset, bw, DS_BUTTON_H)
+    let span = add_btn.x - DS_SPACE_3 - left_x
+    let fw = (span - middle_gap) * 0.5
+    let fy = bar.y + inset
+    let left = ui.Rect.new(left_x, fy, fw, DS_FIELD_H)
+    let gap_x = left_x + fw
+    let arrow_x = if has_arrow { gap_x + (middle_gap - DS_ADD_ARROW_W) * 0.5 } else { gap_x + middle_gap * 0.5 }
+    let right = ui.Rect.new(gap_x + middle_gap, fy, fw, DS_FIELD_H)
+    AddBar { bar, left, right, add_btn, arrow_x }
+}
+
+// --- Motion (critically damped springs, rad/s; crossfade time constants, s) ------------------
+priv const DS_ANIM_SWITCH_OMEGA: f32 = 30.0
+priv const DS_ANIM_THUMB_OMEGA: f32 = 36.0
+priv const DS_ANIM_DISCLOSE_OMEGA: f32 = 30.0
+priv const DS_ANIM_BLEND_TC: f32 = 0.045
+/// Keycap press travel: a quick, bounce-free sink into the skirt and rise back out.
+priv const DS_ANIM_KEY_OMEGA: f32 = 58.0
+/// Soft accent pulse on the Hotkey stage rim while recording a shortcut.
+priv const DS_ANIM_PULSE_HZ: f32 = 1.2

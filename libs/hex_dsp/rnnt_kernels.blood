@@ -1,0 +1,446 @@
+/// Pure-Blood SIMD math kernels for `rnnt_decode.blood`: sigmoid/tanh, 8-wide GEMV,
+/// LSTM gate step, joint activation, encoder projection, and entropy-normalized confidence
+/// (`0 unsafe`, `@budget(max_heap_allocs: 0)`).
+namespace hex_dsp
+
+/// Overflow-safe, `< 0.5 ULP` logistic sigmoid `1 / (1 + exp(-x))` in `f32`.
+@inline
+@budget(max_heap_allocs: 0)
+priv fn sigmoid_f32(x: f32) -> f32 {
+    if !(x == x) { return x }
+    let d = x.to_f64()
+    if d >= 0.0 {
+        (1.0 / (1.0 + std.f64.exp(-d))).to_f32()
+    } else {
+        let e = std.f64.exp(d)
+        (e / (1.0 + e)).to_f32()
+    }
+}
+
+/// Cancellation-free, `< 0.5 ULP` hyperbolic tangent `tanh(x)` in `f32` (preserves `±0.0` and `NaN`).
+@inline
+@budget(max_heap_allocs: 0)
+priv fn tanh_f32(x: f32) -> f32 {
+    if !(x == x) { return x }
+    let d = x.to_f64()
+    let ad = if d < 0.0 { -d } else { d }
+    if ad >= 20.0 { return if d < 0.0 { -1.0f32 } else { 1.0f32 } }
+    if ad < 1.0e-5 { return (d - (d * d * d) * (1.0 / 3.0)).to_f32() }
+    let e = std.f64.exp(-2.0 * ad)
+    let t = ((1.0 - e) / (1.0 + e)).to_f32()
+    if d < 0.0 { -t } else { t }
+}
+
+@inline
+@budget(max_heap_allocs: 0)
+priv fn copy_slice_f32(src: [f32], mut dst: [f32], n: u64) {
+    let i: u64 = 0
+    while i + 4 <= n {
+        std.simd.f32x4.store_slice(std.simd.f32x4.load_slice(src, i), mut dst, i)
+        i += 4
+    }
+    while i < n {
+        dst[i] = src[i]
+        i += 1
+    }
+}
+
+@inline
+@budget(max_heap_allocs: 0)
+priv fn zero_slice_f32(mut dst: [f32], n: u64) {
+    let z = std.simd.f32x4.splat(0.0f32)
+    let i: u64 = 0
+    while i + 4 <= n {
+        std.simd.f32x4.store_slice(z, mut dst, i)
+        i += 4
+    }
+    while i < n {
+        dst[i] = 0.0f32
+        i += 1
+    }
+}
+
+@inline
+@budget(max_heap_allocs: 0)
+priv fn dot_row_8w_f32(w: [f32], w0: u64, x: [f32], cols: u64) -> f32 {
+    let zero4 = std.simd.f32x4.splat(0.0f32)
+    let a0 = zero4
+    let b0 = zero4
+    let c: u64 = 0
+    while c + 8 <= cols {
+        a0 = std.simd.f32x4.fma(std.simd.f32x4.load_slice(w, w0 + c), std.simd.f32x4.load_slice(x, c), a0)
+        b0 = std.simd.f32x4.fma(std.simd.f32x4.load_slice(w, w0 + c + 4), std.simd.f32x4.load_slice(x, c + 4), b0)
+        c += 8
+    }
+    if c + 4 <= cols {
+        a0 = std.simd.f32x4.fma(std.simd.f32x4.load_slice(w, w0 + c), std.simd.f32x4.load_slice(x, c), a0)
+        c += 4
+    }
+    let s0 = std.simd.f32x4.reduce_add(a0 + b0)
+    while c < cols {
+        s0 = s0 + w[w0 + c] * x[c]
+        c += 1
+    }
+    s0
+}
+
+/// Row-major SIMD GEMV: `out[r] = bias[r] + dot(w[r * cols .. (r + 1) * cols], x[0..cols])`
+/// for `r in 0..rows` (`bias` may be empty for zero bias).
+/// Blocks 4 rows × 8 columns (`8` independent `f32x4.fma` accumulators) to reuse `x` in registers
+/// while keeping exact deterministic per-row `(acc_a, acc_b)` reduction order across all batching modes.
+@budget(max_heap_allocs: 0)
+priv fn gemv_add_bias_f32(w: [f32], x: [f32], bias: [f32], rows: u64, cols: u64, mut out: [f32]) {
+    if rows == 0 || out.len() < rows { return }
+    let has_bias = bias.len() >= rows
+    if cols == 0 {
+        for r in 0..rows { out[r] = if has_bias { bias[r] } else { 0.0f32 } }
+        return
+    }
+    if x.len() < cols || rows > w.len() / cols { return }
+
+    let zero4 = std.simd.f32x4.splat(0.0f32)
+    let r: u64 = 0
+    while r + 4 <= rows {
+        let w0 = r * cols
+        let w1 = w0 + cols
+        let w2 = w1 + cols
+        let w3 = w2 + cols
+        let a0 = zero4
+        let b0 = zero4
+        let a1 = zero4
+        let b1 = zero4
+        let a2 = zero4
+        let b2 = zero4
+        let a3 = zero4
+        let b3 = zero4
+        let c: u64 = 0
+        while c + 8 <= cols {
+            let vx0 = std.simd.f32x4.load_slice(x, c)
+            let vx1 = std.simd.f32x4.load_slice(x, c + 4)
+            a0 = std.simd.f32x4.fma(std.simd.f32x4.load_slice(w, w0 + c), vx0, a0)
+            b0 = std.simd.f32x4.fma(std.simd.f32x4.load_slice(w, w0 + c + 4), vx1, b0)
+            a1 = std.simd.f32x4.fma(std.simd.f32x4.load_slice(w, w1 + c), vx0, a1)
+            b1 = std.simd.f32x4.fma(std.simd.f32x4.load_slice(w, w1 + c + 4), vx1, b1)
+            a2 = std.simd.f32x4.fma(std.simd.f32x4.load_slice(w, w2 + c), vx0, a2)
+            b2 = std.simd.f32x4.fma(std.simd.f32x4.load_slice(w, w2 + c + 4), vx1, b2)
+            a3 = std.simd.f32x4.fma(std.simd.f32x4.load_slice(w, w3 + c), vx0, a3)
+            b3 = std.simd.f32x4.fma(std.simd.f32x4.load_slice(w, w3 + c + 4), vx1, b3)
+            c += 8
+        }
+        if c + 4 <= cols {
+            let vx0 = std.simd.f32x4.load_slice(x, c)
+            a0 = std.simd.f32x4.fma(std.simd.f32x4.load_slice(w, w0 + c), vx0, a0)
+            a1 = std.simd.f32x4.fma(std.simd.f32x4.load_slice(w, w1 + c), vx0, a1)
+            a2 = std.simd.f32x4.fma(std.simd.f32x4.load_slice(w, w2 + c), vx0, a2)
+            a3 = std.simd.f32x4.fma(std.simd.f32x4.load_slice(w, w3 + c), vx0, a3)
+            c += 4
+        }
+        let s0 = std.simd.f32x4.reduce_add(a0 + b0)
+        let s1 = std.simd.f32x4.reduce_add(a1 + b1)
+        let s2 = std.simd.f32x4.reduce_add(a2 + b2)
+        let s3 = std.simd.f32x4.reduce_add(a3 + b3)
+        while c < cols {
+            let xc = x[c]
+            s0 = s0 + w[w0 + c] * xc
+            s1 = s1 + w[w1 + c] * xc
+            s2 = s2 + w[w2 + c] * xc
+            s3 = s3 + w[w3 + c] * xc
+            c += 1
+        }
+        out[r] = s0 + (if has_bias { bias[r] } else { 0.0f32 })
+        out[r + 1] = s1 + (if has_bias { bias[r + 1] } else { 0.0f32 })
+        out[r + 2] = s2 + (if has_bias { bias[r + 2] } else { 0.0f32 })
+        out[r + 3] = s3 + (if has_bias { bias[r + 3] } else { 0.0f32 })
+        r += 4
+    }
+    while r < rows {
+        out[r] = dot_row_8w_f32(w, r * cols, x, cols) + (if has_bias { bias[r] } else { 0.0f32 })
+        r += 1
+    }
+}
+
+/// Fused dual row-major SIMD GEMV for LSTM gates:
+/// `out[r] = bias[r] + dot(wx[r*cols..(r+1)*cols], x[0..cols]) + dot(wh[r*cols..(r+1)*cols], h[0..cols])`.
+@budget(max_heap_allocs: 0)
+priv fn gemv_two_add_bias_f32(
+    wx: [f32], x: [f32], wh: [f32], h: [f32], bias: [f32], rows: u64, cols: u64, mut out: [f32],
+) {
+    if rows == 0 || out.len() < rows { return }
+    let has_bias = bias.len() >= rows
+    if cols == 0 {
+        for r in 0..rows { out[r] = if has_bias { bias[r] } else { 0.0f32 } }
+        return
+    }
+    if x.len() < cols || h.len() < cols || rows > wx.len() / cols || rows > wh.len() / cols { return }
+
+    let zero4 = std.simd.f32x4.splat(0.0f32)
+    let r: u64 = 0
+    while r + 2 <= rows {
+        let w0 = r * cols
+        let w1 = w0 + cols
+        let a0 = zero4
+        let b0 = zero4
+        let a1 = zero4
+        let b1 = zero4
+        let c: u64 = 0
+        while c + 8 <= cols {
+            let vx0 = std.simd.f32x4.load_slice(x, c)
+            let vx1 = std.simd.f32x4.load_slice(x, c + 4)
+            let vh0 = std.simd.f32x4.load_slice(h, c)
+            let vh1 = std.simd.f32x4.load_slice(h, c + 4)
+            a0 = std.simd.f32x4.fma(std.simd.f32x4.load_slice(wx, w0 + c), vx0, a0)
+            b0 = std.simd.f32x4.fma(std.simd.f32x4.load_slice(wx, w0 + c + 4), vx1, b0)
+            a0 = std.simd.f32x4.fma(std.simd.f32x4.load_slice(wh, w0 + c), vh0, a0)
+            b0 = std.simd.f32x4.fma(std.simd.f32x4.load_slice(wh, w0 + c + 4), vh1, b0)
+            a1 = std.simd.f32x4.fma(std.simd.f32x4.load_slice(wx, w1 + c), vx0, a1)
+            b1 = std.simd.f32x4.fma(std.simd.f32x4.load_slice(wx, w1 + c + 4), vx1, b1)
+            a1 = std.simd.f32x4.fma(std.simd.f32x4.load_slice(wh, w1 + c), vh0, a1)
+            b1 = std.simd.f32x4.fma(std.simd.f32x4.load_slice(wh, w1 + c + 4), vh1, b1)
+            c += 8
+        }
+        if c + 4 <= cols {
+            let vx0 = std.simd.f32x4.load_slice(x, c)
+            let vh0 = std.simd.f32x4.load_slice(h, c)
+            a0 = std.simd.f32x4.fma(std.simd.f32x4.load_slice(wx, w0 + c), vx0, a0)
+            a0 = std.simd.f32x4.fma(std.simd.f32x4.load_slice(wh, w0 + c), vh0, a0)
+            a1 = std.simd.f32x4.fma(std.simd.f32x4.load_slice(wx, w1 + c), vx0, a1)
+            a1 = std.simd.f32x4.fma(std.simd.f32x4.load_slice(wh, w1 + c), vh0, a1)
+            c += 4
+        }
+        let s0 = std.simd.f32x4.reduce_add(a0 + b0)
+        let s1 = std.simd.f32x4.reduce_add(a1 + b1)
+        while c < cols {
+            let xc = x[c]
+            let hc = h[c]
+            s0 = s0 + wx[w0 + c] * xc + wh[w0 + c] * hc
+            s1 = s1 + wx[w1 + c] * xc + wh[w1 + c] * hc
+            c += 1
+        }
+        out[r] = s0 + (if has_bias { bias[r] } else { 0.0f32 })
+        out[r + 1] = s1 + (if has_bias { bias[r + 1] } else { 0.0f32 })
+        r += 2
+    }
+    while r < rows {
+        let w0 = r * cols
+        let a0 = zero4
+        let b0 = zero4
+        let c: u64 = 0
+        while c + 8 <= cols {
+            a0 = std.simd.f32x4.fma(std.simd.f32x4.load_slice(wx, w0 + c), std.simd.f32x4.load_slice(x, c), a0)
+            b0 = std.simd.f32x4.fma(std.simd.f32x4.load_slice(wx, w0 + c + 4), std.simd.f32x4.load_slice(x, c + 4), b0)
+            a0 = std.simd.f32x4.fma(std.simd.f32x4.load_slice(wh, w0 + c), std.simd.f32x4.load_slice(h, c), a0)
+            b0 = std.simd.f32x4.fma(std.simd.f32x4.load_slice(wh, w0 + c + 4), std.simd.f32x4.load_slice(h, c + 4), b0)
+            c += 8
+        }
+        if c + 4 <= cols {
+            a0 = std.simd.f32x4.fma(std.simd.f32x4.load_slice(wx, w0 + c), std.simd.f32x4.load_slice(x, c), a0)
+            a0 = std.simd.f32x4.fma(std.simd.f32x4.load_slice(wh, w0 + c), std.simd.f32x4.load_slice(h, c), a0)
+            c += 4
+        }
+        let s0 = std.simd.f32x4.reduce_add(a0 + b0)
+        while c < cols {
+            s0 = s0 + wx[w0 + c] * x[c] + wh[w0 + c] * h[c]
+            c += 1
+        }
+        out[r] = s0 + (if has_bias { bias[r] } else { 0.0f32 })
+        r += 1
+    }
+}
+
+/// PyTorch-order `[i, f, g, o]` LSTM cell update over `hidden` units using `f32x4.fma`:
+/// `i = sigmoid(g[0..H])`, `f = sigmoid(g[H..2H])`, `g_t = tanh(g[2H..3H])`, `o = sigmoid(g[3H..4H])`,
+/// `out_c = f * prev_c + i * g_t`, `out_h = o * tanh(out_c)`.
+@budget(max_heap_allocs: 0)
+pub fn lstm_gates_step_f32(
+    gates: [f32], prev_c: [f32], hidden: u64, mut out_h: [f32], mut out_c: [f32],
+) -> bool {
+    if hidden == 0 || hidden > gates.len() / 4 { return false }
+    if prev_c.len() < hidden || out_h.len() < hidden || out_c.len() < hidden { return false }
+
+    let off_f = hidden
+    let off_g = hidden * 2
+    let off_o = hidden * 3
+    let k: u64 = 0
+    while k + 4 <= hidden {
+        let vi = std.simd.f32x4.from_array([sigmoid_f32(gates[k]), sigmoid_f32(gates[k + 1]), sigmoid_f32(gates[k + 2]), sigmoid_f32(gates[k + 3])])
+        let vf = std.simd.f32x4.from_array([sigmoid_f32(gates[off_f + k]), sigmoid_f32(gates[off_f + k + 1]), sigmoid_f32(gates[off_f + k + 2]), sigmoid_f32(gates[off_f + k + 3])])
+        let vg = std.simd.f32x4.from_array([tanh_f32(gates[off_g + k]), tanh_f32(gates[off_g + k + 1]), tanh_f32(gates[off_g + k + 2]), tanh_f32(gates[off_g + k + 3])])
+        let vo = std.simd.f32x4.from_array([sigmoid_f32(gates[off_o + k]), sigmoid_f32(gates[off_o + k + 1]), sigmoid_f32(gates[off_o + k + 2]), sigmoid_f32(gates[off_o + k + 3])])
+        let vnc = std.simd.f32x4.fma(vf, std.simd.f32x4.load_slice(prev_c, k), vi * vg)
+        std.simd.f32x4.store_slice(vnc, mut out_c, k)
+        let ca = std.simd.f32x4.to_array(vnc)
+        let vtc = std.simd.f32x4.from_array([tanh_f32(ca[0]), tanh_f32(ca[1]), tanh_f32(ca[2]), tanh_f32(ca[3])])
+        std.simd.f32x4.store_slice(vo * vtc, mut out_h, k)
+        k += 4
+    }
+    while k < hidden {
+        let nc = sigmoid_f32(gates[off_f + k]) * prev_c[k] + sigmoid_f32(gates[k]) * tanh_f32(gates[off_g + k])
+        out_c[k] = nc
+        out_h[k] = sigmoid_f32(gates[off_o + k]) * tanh_f32(nc)
+        k += 1
+    }
+    true
+}
+
+/// Elementwise joint hidden combination + activation (`0` = ReLU, `1` = tanh, `2` = sigmoid):
+/// `out[k] = activate(enc_proj[k] + pred_proj[k])` for `k in 0..dim`.
+@budget(max_heap_allocs: 0)
+pub fn joint_activate_add_f32(
+    enc_proj: [f32], pred_proj: [f32], dim: u64, activation: u32, mut out: [f32],
+) -> bool {
+    if activation > RNNT_ACT_SIGMOID { return false }
+    if enc_proj.len() < dim || pred_proj.len() < dim || out.len() < dim { return false }
+
+    if activation == RNNT_ACT_RELU {
+        let zero4 = std.simd.f32x4.splat(0.0f32)
+        let k: u64 = 0
+        while k + 16 <= dim {
+            let s0 = std.simd.f32x4.load_slice(enc_proj, k) + std.simd.f32x4.load_slice(pred_proj, k)
+            let s1 = std.simd.f32x4.load_slice(enc_proj, k + 4) + std.simd.f32x4.load_slice(pred_proj, k + 4)
+            let s2 = std.simd.f32x4.load_slice(enc_proj, k + 8) + std.simd.f32x4.load_slice(pred_proj, k + 8)
+            let s3 = std.simd.f32x4.load_slice(enc_proj, k + 12) + std.simd.f32x4.load_slice(pred_proj, k + 12)
+            std.simd.f32x4.store_slice(std.simd.f32x4.max(s0, zero4), mut out, k)
+            std.simd.f32x4.store_slice(std.simd.f32x4.max(s1, zero4), mut out, k + 4)
+            std.simd.f32x4.store_slice(std.simd.f32x4.max(s2, zero4), mut out, k + 8)
+            std.simd.f32x4.store_slice(std.simd.f32x4.max(s3, zero4), mut out, k + 12)
+            k += 16
+        }
+        while k + 4 <= dim {
+            let s0 = std.simd.f32x4.load_slice(enc_proj, k) + std.simd.f32x4.load_slice(pred_proj, k)
+            std.simd.f32x4.store_slice(std.simd.f32x4.max(s0, zero4), mut out, k)
+            k += 4
+        }
+        while k < dim {
+            let s = enc_proj[k] + pred_proj[k]
+            out[k] = if s > 0.0f32 { s } else { 0.0f32 }
+            k += 1
+        }
+        return true
+    }
+    if activation == RNNT_ACT_TANH {
+        let k: u64 = 0
+        while k + 4 <= dim {
+            let s = std.simd.f32x4.to_array(std.simd.f32x4.load_slice(enc_proj, k) + std.simd.f32x4.load_slice(pred_proj, k))
+            std.simd.f32x4.store_slice(std.simd.f32x4.from_array([tanh_f32(s[0]), tanh_f32(s[1]), tanh_f32(s[2]), tanh_f32(s[3])]), mut out, k)
+            k += 4
+        }
+        while k < dim {
+            out[k] = tanh_f32(enc_proj[k] + pred_proj[k])
+            k += 1
+        }
+        return true
+    }
+    let k: u64 = 0
+    while k + 4 <= dim {
+        let s = std.simd.f32x4.to_array(std.simd.f32x4.load_slice(enc_proj, k) + std.simd.f32x4.load_slice(pred_proj, k))
+        std.simd.f32x4.store_slice(std.simd.f32x4.from_array([sigmoid_f32(s[0]), sigmoid_f32(s[1]), sigmoid_f32(s[2]), sigmoid_f32(s[3])]), mut out, k)
+        k += 4
+    }
+    while k < dim {
+        out[k] = sigmoid_f32(enc_proj[k] + pred_proj[k])
+        k += 1
+    }
+    true
+}
+
+/// Precomputes `out[t, r] = enc_b[r] + dot(enc_w[r, :], enc_out[t, :])` for `t in 0..t_enc`,
+/// sweeping 4 encoder frames per pass over `enc_w` with the exact same `(acc_a, acc_b)` FMA tree
+/// as `gemv_add_bias_f32` (4x lower `enc_w` cache traffic and 0-ULP bit-identical across chunking!).
+@budget(max_heap_allocs: 0)
+priv fn precompute_enc_proj_f32(
+    enc_w: [f32], enc_b: [f32], enc_out: [f32], t_enc: u64, joint_h: u64, d_enc: u64, mut out: [f32],
+) {
+    let has_bias = enc_b.len() >= joint_h
+    let zero4 = std.simd.f32x4.splat(0.0f32)
+    let t: u64 = 0
+    while t + 4 <= t_enc {
+        let x0 = t * d_enc
+        let x1 = x0 + d_enc
+        let x2 = x1 + d_enc
+        let x3 = x2 + d_enc
+        let o0 = t * joint_h
+        let o1 = o0 + joint_h
+        let o2 = o1 + joint_h
+        let o3 = o2 + joint_h
+        for r in 0..joint_h {
+            let wr = r * d_enc
+            let a0 = zero4
+            let b0 = zero4
+            let a1 = zero4
+            let b1 = zero4
+            let a2 = zero4
+            let b2 = zero4
+            let a3 = zero4
+            let b3 = zero4
+            let c: u64 = 0
+            while c + 8 <= d_enc {
+                let vw0 = std.simd.f32x4.load_slice(enc_w, wr + c)
+                let vw1 = std.simd.f32x4.load_slice(enc_w, wr + c + 4)
+                a0 = std.simd.f32x4.fma(vw0, std.simd.f32x4.load_slice(enc_out, x0 + c), a0)
+                b0 = std.simd.f32x4.fma(vw1, std.simd.f32x4.load_slice(enc_out, x0 + c + 4), b0)
+                a1 = std.simd.f32x4.fma(vw0, std.simd.f32x4.load_slice(enc_out, x1 + c), a1)
+                b1 = std.simd.f32x4.fma(vw1, std.simd.f32x4.load_slice(enc_out, x1 + c + 4), b1)
+                a2 = std.simd.f32x4.fma(vw0, std.simd.f32x4.load_slice(enc_out, x2 + c), a2)
+                b2 = std.simd.f32x4.fma(vw1, std.simd.f32x4.load_slice(enc_out, x2 + c + 4), b2)
+                a3 = std.simd.f32x4.fma(vw0, std.simd.f32x4.load_slice(enc_out, x3 + c), a3)
+                b3 = std.simd.f32x4.fma(vw1, std.simd.f32x4.load_slice(enc_out, x3 + c + 4), b3)
+                c += 8
+            }
+            if c + 4 <= d_enc {
+                let vw0 = std.simd.f32x4.load_slice(enc_w, wr + c)
+                a0 = std.simd.f32x4.fma(vw0, std.simd.f32x4.load_slice(enc_out, x0 + c), a0)
+                a1 = std.simd.f32x4.fma(vw0, std.simd.f32x4.load_slice(enc_out, x1 + c), a1)
+                a2 = std.simd.f32x4.fma(vw0, std.simd.f32x4.load_slice(enc_out, x2 + c), a2)
+                a3 = std.simd.f32x4.fma(vw0, std.simd.f32x4.load_slice(enc_out, x3 + c), a3)
+                c += 4
+            }
+            let s0 = std.simd.f32x4.reduce_add(a0 + b0)
+            let s1 = std.simd.f32x4.reduce_add(a1 + b1)
+            let s2 = std.simd.f32x4.reduce_add(a2 + b2)
+            let s3 = std.simd.f32x4.reduce_add(a3 + b3)
+            while c < d_enc {
+                let wc = enc_w[wr + c]
+                s0 = s0 + wc * enc_out[x0 + c]
+                s1 = s1 + wc * enc_out[x1 + c]
+                s2 = s2 + wc * enc_out[x2 + c]
+                s3 = s3 + wc * enc_out[x3 + c]
+                c += 1
+            }
+            let br = if has_bias { enc_b[r] } else { 0.0f32 }
+            out[o0 + r] = s0 + br
+            out[o1 + r] = s1 + br
+            out[o2 + r] = s2 + br
+            out[o3 + r] = s3 + br
+        }
+        t += 4
+    }
+    while t < t_enc {
+        let x0 = t * d_enc
+        let o0 = t * joint_h
+        gemv_add_bias_f32(enc_w, enc_out[x0 .. x0 + d_enc], enc_b, joint_h, d_enc, mut out[o0 .. o0 + joint_h])
+        t += 1
+    }
+}
+
+/// Entropy-normalized token confidence matching `decoder.cpp::token_confidence` verbatim:
+/// `p_i = exp(logit_i - max_logit) / sum_exp`, `H = -sum(p_i * ln(p_i + 1e-10))`, `conf = 1 - H / ln(N)`.
+@budget(max_heap_allocs: 0)
+priv fn token_confidence_f32(token_logits: [f32], max_logit: f32, mut scratch_probs: [f32]) -> f32 {
+    let n = token_logits.len()
+    if n <= 1 || scratch_probs.len() < n { return 1.0f32 }
+    let sum_exp: f64 = 0.0
+    for i in 0..n {
+        let e = std.f32.exp(token_logits[i] - max_logit)
+        scratch_probs[i] = e
+        sum_exp = sum_exp + e.to_f64()
+    }
+    if sum_exp <= 0.0 { return 0.0f32 }
+    let inv_sum = (1.0 / sum_exp).to_f32()
+    let entropy: f64 = 0.0
+    for i in 0..n {
+        let p = (scratch_probs[i] * inv_sum).to_f64()
+        entropy = entropy - p * std.f64.ln(p + 1.0e-10)
+    }
+    let max_entropy = std.f64.ln(n.to_f64())
+    if max_entropy <= 0.0 { 1.0f32 } else { (1.0 - entropy / max_entropy).to_f32() }
+}

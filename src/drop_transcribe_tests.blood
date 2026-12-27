@@ -1,0 +1,123 @@
+/// Pure-Blood unit tests for drag-and-drop audio transcription helpers and overlay state.
+namespace hex
+test "drop audio path extension support and dotfile edge cases" {
+    assert drop_is_supported_audio_path("clip.wav") && drop_is_supported_audio_path("  /tmp/Clip.MP3  ")
+    assert drop_is_supported_audio_path("a.m4a") && drop_is_supported_audio_path("a.aac") && drop_is_supported_audio_path("a.flac") && drop_is_supported_audio_path("a.caf")
+    assert drop_is_supported_audio_path("a.aiff") && drop_is_supported_audio_path("a.aif") && drop_is_supported_audio_path("a.mp4") && drop_is_supported_audio_path("a.mov")
+    assert !drop_is_supported_audio_path("") && !drop_is_supported_audio_path("   ")
+    assert !drop_is_supported_audio_path("clip.txt") && !drop_is_supported_audio_path("clip.wav.bak")
+    assert !drop_is_supported_audio_path(".mp3") && !drop_is_supported_audio_path("/tmp/.wav")
+    assert !drop_is_supported_audio_path("clip.") && !drop_is_supported_audio_path("clip.wav/")
+    assert !drop_is_supported_audio_path("/tmp/clip.wav/  ") && !drop_is_supported_audio_path("C:\\work\\clip.wav\\") && !drop_is_supported_audio_path("noext")
+}
+test "drop file stem extraction handles suffixes and empty stems" {
+    assert drop_file_stem("/Users/example/Audio/My Recording.wav") == "My Recording" && drop_file_stem("  clip.final.mp3  ") == "clip.final"
+    assert drop_file_stem("simple") == "simple" && drop_file_stem("/tmp/ spaced name .m4a") == "spaced name"
+    assert drop_file_stem("") == "transcript" && drop_file_stem(".") == "transcript"
+    assert drop_file_stem("..") == "transcript" && drop_file_stem("/tmp/.wav") == ".wav"
+}
+test "drop temp path detection matches OS temporary prefixes" {
+    assert drop_is_temp_path("/tmp/a.wav") && drop_is_temp_path("  /private/tmp/a.wav ")
+    assert drop_is_temp_path("/var/folders/ab/cd/a.wav") && drop_is_temp_path("/private/var/folders/ab/cd/a.wav")
+    assert !drop_is_temp_path("/Users/example/tmp/a.wav") && !drop_is_temp_path("/tmp")
+    assert !drop_is_temp_path("/tmpfoo/a.wav") && !drop_is_temp_path("/var/folders")
+    assert drop_is_temp_path("C:\\home\\example\\AppData\\Local\\Temp\\a.wav")
+    assert drop_is_temp_path("C:\\Windows\\Temp\\a.wav")
+    assert !drop_is_temp_path("C:\\home\\example\\AppData\\Local\\Temp")
+    assert drop_is_temp_path_in("D:\\Scratch\\Tmp\\clip.wav", "d:/scratch/tmp/")
+    assert !drop_is_temp_path_in("D:\\Scratch\\Tmp2\\clip.wav", "D:\\Scratch\\Tmp")
+}
+test "drop transcript candidate numbers attempts and normalizes directories" {
+    assert drop_transcript_candidate("/Users/example/Desktop", "clip", 0) == "/Users/example/Desktop/clip.txt" && drop_transcript_candidate("/Users/example/Desktop/", "clip", 1) == "/Users/example/Desktop/clip 2.txt"
+    assert drop_transcript_candidate("/Users/example/Desktop///", "clip", 2) == "/Users/example/Desktop/clip 3.txt" && drop_transcript_candidate("/", "clip", 0) == "/clip.txt"
+    assert drop_transcript_candidate("///", "clip", 1) == "/clip 2.txt" && drop_transcript_candidate("", " clip ", 0) == "clip.txt"
+    assert drop_transcript_candidate("/x", "   ", 0) == "/x/transcript.txt" && drop_transcript_candidate("/x", "", 1) == "/x/transcript 2.txt"
+    assert drop_transcript_candidate("C:\\work\\audio\\", "clip", 0) == "C:\\work\\audio\\clip.txt"
+    assert drop_transcript_candidate("C:\\", "clip", 0) == "C:\\clip.txt" && drop_transcript_candidate("C:\\\\", "clip", 1) == "C:\\clip 2.txt"
+}
+test "drop chunk spans tile audio and cap respects safety margin" {
+    assert drop_chunk_span(1_000_000, 0, 448_000) == (0, 448_000) && drop_chunk_span(1_000_000, 448_000, 448_000) == (448_000, 896_000)
+    assert drop_chunk_span(1_000_000, 896_000, 448_000) == (896_000, 1_000_000) && drop_chunk_span(1_000_000, 1_000_000, 448_000) == (1_000_000, 1_000_000)
+    assert drop_chunk_span(500, 900, 448_000) == (500, 500) && drop_chunk_span(1_000_000, 0, 0) == (0, DROP_DEFAULT_CHUNK_SAMPLES)
+    assert drop_chunk_samples_for_cap(0) == DROP_DEFAULT_CHUNK_SAMPLES && drop_chunk_samples_for_cap(1000) == 16000
+    assert drop_chunk_samples_for_cap(3000) == 48_000 && drop_chunk_samples_for_cap(4000) == 64_000
+    assert drop_chunk_samples_for_cap(5000) == 48_000 && drop_chunk_samples_for_cap(20_000) == 288_000
+    assert drop_chunk_samples_for_cap(29_000) == 432_000 && drop_chunk_samples_for_cap(30_000) == DROP_DEFAULT_CHUNK_SAMPLES
+    assert drop_chunk_samples_for_cap(99_999) == DROP_DEFAULT_CHUNK_SAMPLES
+}
+test "drop chunk joining trims entries and skips blanks" {
+    let empty: Vec<str> = []
+    assert drop_join_chunks(empty.view_of()) == ""
+    let blanks: Vec<str> = ["  ", "\t", ""]
+    assert drop_join_chunks(blanks.view_of()) == ""
+    let parts: Vec<str> = ["  First line  ", "", "   ", "Second\n", " third "]
+    assert drop_join_chunks(parts.view_of()) == "First line Second third"
+    let single: Vec<str> = ["  only  "]
+    assert drop_join_chunks(single.view_of()) == "only"
+}
+test "drop enqueue validates, dedupes and enforces queue cap" {
+    let st = DropTranscribeState {}
+    assert drop_enqueue_path(mut st, "  ") == .Err("No audio file selected.")
+    assert drop_enqueue_path(mut st, "/x/a.txt") == .Err("Unsupported audio file (expected WAV, MP3, M4A, AAC, FLAC, CAF, AIFF, MP4, or MOV).")
+    assert drop_enqueue_path(mut st, "/x/one.wav") == .Ok(true)
+    assert drop_enqueue_path(mut st, " /x/one.wav ") == .Ok(false)
+    assert st.queue.len() == 1
+    assert drop_enqueue_path(mut st, "/x/two.mp3") == .Ok(true)
+    assert st.queue.len() == 2
+    st.phase = DropPhase.Transcribing
+    st.active_path = "/x/three.m4a"
+    assert drop_enqueue_path(mut st, "/x/three.m4a") == .Ok(false)
+    assert st.queue.len() == 2
+    st.phase = DropPhase.Idle
+    assert drop_enqueue_path(mut st, "/x/three.m4a") == .Ok(true)
+    assert st.queue.len() == 3
+    for i in 0..(DROP_MAX_QUEUE - 3) {
+        assert drop_enqueue_path(mut st, "/x/fill-${i}.wav") == .Ok(true)
+    }
+    assert st.queue.len() == DROP_MAX_QUEUE
+    assert drop_enqueue_path(mut st, "/x/overflow.wav") == .Err("Transcription queue is full (max ${DROP_MAX_QUEUE} files).")
+    assert st.queue.len() == DROP_MAX_QUEUE
+}
+test "drop status formats phases, queue count, chunk progress and fallback name" {
+    let st = DropTranscribeState {}
+    assert drop_format_status(st) == ""
+    st.active_name = "Interview.wav"
+    st.phase = DropPhase.Decoding
+    assert drop_format_status(st) == "Decoding Interview.wav…"
+    st.queue.push("/x/next.wav")
+    assert drop_format_status(st) == "Decoding Interview.wav… (1 queued)"
+    st.phase = DropPhase.Transcribing
+    assert drop_format_status(st) == "Transcribing Interview.wav… (1 queued)"
+    st.chunk_total = 3
+    st.chunk_idx = 0
+    assert drop_format_status(st) == "Transcribing Interview.wav (1/3)… (1 queued)"
+    st.chunk_idx = 2
+    assert drop_format_status(st) == "Transcribing Interview.wav (3/3)… (1 queued)"
+    st.chunk_idx = 99
+    assert drop_format_status(st) == "Transcribing Interview.wav (3/3)… (1 queued)"
+    st.chunk_total = 1
+    assert drop_format_status(st) == "Transcribing Interview.wav… (1 queued)"
+    st.active_name = ""
+    st.phase = DropPhase.Decoding
+    st.queue = []
+    assert drop_format_status(st) == "Decoding audio…"
+}
+test "history transcribe file button sits left of view mode without overlapping title" {
+    let tf = history_transcribe_file_rect(620.0)
+    let vm = history_view_mode_rect(620.0)
+    let sf = history_search_rect(620.0)
+    assert tf.x >= pane_content_x(620.0) + 72.0
+    assert tf.x + tf.w <= vm.x && vm.x + vm.w <= sf.x
+    let st = HistoryUiState.new()
+    st.tab = WindowTab.History
+    st.width = 712.0
+    let tf2 = history_transcribe_file_rect(712.0)
+    assert history_click(mut st, tf2.x + tf2.w * 0.5, tf2.y + tf2.h * 0.5) == .TranscribeAudioFile
+}
+
+test "drop chunk cap never exceeds nonzero model limit" {
+    assert drop_chunk_samples_for_cap(500) == 8_000
+    assert drop_chunk_samples_for_cap(1000) == 16_000
+    assert drop_chunk_samples_for_cap(4000) == 64_000
+    assert drop_chunk_samples_for_cap(10_000) == 128_000
+}

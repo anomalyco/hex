@@ -1,0 +1,391 @@
+/// Pure-Blood contact-sheet image analyzer (replaces the embedded Python/Pillow
+/// `PY_ANALYZE` script) using `pkg/image` for PNG/JPEG/WebP decode, PNG/JPEG
+/// encode, Lanczos resize, and blank-pixel stats. Lossy WebP (Q88/Q82) uses
+/// `cwebp` when installed because `pkg/image` only encodes lossless VP8L.
+namespace annotate_evals
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct CodecResult {
+    priv encoded_mime: str,
+    priv encoded_bytes: u64,
+    priv wire_mime: str,
+    priv wire_bytes: u64,
+    priv wire_base64_bytes: u64,
+    priv wire_width: u64,
+    priv wire_height: u64,
+    priv photon_changed: bool,
+    priv encode_ms: f64,
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct SheetImageAnalysis {
+    priv width: u64,
+    priv height: u64,
+    priv stored_mime: str,
+    priv stored_bytes: u64,
+    priv transparent: bool,
+    priv bg_rgb: Vec<u8>,
+    priv bg_match_pct: f64,
+    priv border_blank_pct: f64,
+    priv as_stored_wire: CodecResult,
+    @std.Json(rename: "asSentRh4035Wire", omit_empty: true)
+    priv as_sent_rh4035_wire: Option<CodecResult>,
+    priv codecs: Map<str, CodecResult>,
+}
+
+priv fn enc_png(im: image.Image) -> Vec<u8> fails { EvalError } {
+    try {
+        image.png_encode(im)?
+    } catch {
+        e => fail eval_err("png_encode failed: ${e}")
+    }
+}
+
+priv fn enc_jpeg(im: image.Image, quality: u32) -> Vec<u8> fails { EvalError } {
+    try {
+        image.jpeg_encode_420(im, quality)?
+    } catch {
+        e => fail eval_err("jpeg_encode_420(q=${quality}) failed: ${e}")
+    }
+}
+
+priv fn enc_webp_cwebp(im: image.Image, quality: u32, tmpdir: str, cwebp_bin: str) -> (Vec<u8>, f64) needs { std.sys.Fs, std.sys.Process } fails { EvalError } {
+    let inp = std.path.join(tmpdir, "in.png")
+    let outp = std.path.join(tmpdir, "out.webp")
+    let png_bytes = enc_png(im)?
+    try {
+        std.sys.Fs.write(inp, png_bytes)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail eval_err("write ${inp}: ${kind.message()}")
+    }
+    let cmd = std.sys.command(cwebp_bin)
+    std.sys.arg(mut cmd, "-q")
+    std.sys.arg(mut cmd, "${quality}")
+    std.sys.arg(mut cmd, "-quiet")
+    std.sys.arg(mut cmd, inp)
+    std.sys.arg(mut cmd, "-o")
+    std.sys.arg(mut cmd, outp)
+    let t0 = std.perf.now_ns()
+    let out = try {
+        std.sys.Process.run_status(cmd)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail eval_err("cwebp failed: ${kind.message()}")
+    }
+    let ms = (std.perf.now_ns() - t0).to_f64() / 1_000_000.0
+    let rc = exit_code(out.status)
+    if rc != 0 {
+        fail eval_err("cwebp exited ${rc}: ${slice_utf8_prefix(out.stderr.trim(), 200)}")
+    }
+    let wb = read_bytes_file(outp)?
+    (wb, ms)
+}
+
+priv fn unchanged_result(mime: str, raw_bytes: u64, w: u64, h: u64, encode_ms: f64) -> CodecResult {
+    CodecResult {
+        encoded_mime: mime.clone(),
+        encoded_bytes: raw_bytes,
+        wire_mime: mime.clone(),
+        wire_bytes: raw_bytes,
+        wire_base64_bytes: base64_length(raw_bytes),
+        wire_width: w,
+        wire_height: h,
+        photon_changed: false,
+        encode_ms: round_to(encode_ms, 2),
+    }
+}
+
+priv fn changed_result(enc_mime: str, raw_bytes: u64, wire_mime: str, wire_bytes: u64, w: u64, h: u64, encode_ms: f64) -> CodecResult {
+    CodecResult {
+        encoded_mime: enc_mime.clone(),
+        encoded_bytes: raw_bytes,
+        wire_mime: wire_mime.clone(),
+        wire_bytes,
+        wire_base64_bytes: base64_length(wire_bytes),
+        wire_width: w,
+        wire_height: h,
+        photon_changed: true,
+        encode_ms: round_to(encode_ms, 2),
+    }
+}
+
+priv fn try_encode_candidate(im: image.Image, is_png: bool, quality: u32) -> Option<u64> {
+    let res: Option<u64> = if is_png {
+        try { .Some(enc_png(im)?.len()) } catch { EvalError { .. } => .None }
+    } else {
+        try { .Some(enc_jpeg(im, quality)?.len()) } catch { EvalError { .. } => .None }
+    }
+    if res is .Some(n) {
+        if base64_length(n) <= PHOTON_MAX_BASE64_BYTES {
+            return .Some(n)
+        }
+    }
+    .None
+}
+
+priv fn photon_norm_image(im: image.Image, mime: str, raw_bytes: u64, transparent: bool, encode_ms: f64) -> CodecResult fails { EvalError } {
+    let w = im.w.to_u64()
+    let h = im.h.to_u64()
+    let b64 = base64_length(raw_bytes)
+    let fits = w <= PHOTON_MAX_WIDTH && h <= PHOTON_MAX_HEIGHT && b64 <= PHOTON_MAX_BASE64_BYTES
+    let small_png = b64 <= PHOTON_PNG_PASSTHROUGH_MAX_BASE64_BYTES || w * h <= PHOTON_SMALL_PNG_MAX_PIXELS
+    if fits && (mime != "image/png" || small_png) {
+        return unchanged_result(mime, raw_bytes, w, h, encode_ms)
+    }
+    let is_tr = mime != "image/jpeg" && transparent
+    if fits {
+        if is_tr {
+            return unchanged_result(mime, raw_bytes, w, h, encode_ms)
+        }
+        let jpg = enc_jpeg(im, 80)?
+        if base64_length(jpg.len()) < b64 {
+            return changed_result(mime, raw_bytes, "image/jpeg", jpg.len(), w, h, encode_ms)
+        }
+        return unchanged_result(mime, raw_bytes, w, h, encode_ms)
+    }
+    let sizes = photon_candidate_sizes(w, h, PHOTON_MAX_WIDTH, PHOTON_MAX_HEIGHT)
+    let jpeg_qs: [u32; 4] = [80, 70, 55, 40]
+    for sz in sizes {
+        let rim = if sz.width == w && sz.height == h {
+            image.Image { w: im.w, h: im.h, pixels: im.pixels.clone() }
+        } else {
+            try {
+                image.resample(im, sz.width.to_u32(), sz.height.to_u32(), .Lanczos)?
+            } catch {
+                e => fail eval_err("resample ${sz.width}x${sz.height} failed: ${e}")
+            }
+        }
+        let png_first = is_tr || (sz.width * sz.height <= PHOTON_SMALL_PNG_MAX_PIXELS)
+        if png_first {
+            if try_encode_candidate(rim, true, 0) is .Some(n) {
+                return changed_result(mime, raw_bytes, "image/png", n, sz.width, sz.height, encode_ms)
+            }
+        }
+        for q in jpeg_qs {
+            if try_encode_candidate(rim, false, q) is .Some(n) {
+                return changed_result(mime, raw_bytes, "image/jpeg", n, sz.width, sz.height, encode_ms)
+            }
+        }
+        if !png_first {
+            if try_encode_candidate(rim, true, 0) is .Some(n) {
+                return changed_result(mime, raw_bytes, "image/png", n, sz.width, sz.height, encode_ms)
+            }
+        }
+    }
+    unchanged_result(mime, raw_bytes, w, h, encode_ms)
+}
+
+priv fn blank_stats_sheet(im: image.Image, tol: u8) -> (Vec<u8>, f64, f64) {
+    let w = im.w.to_u64()
+    let h = im.h.to_u64()
+    let total = w * h
+    if total == 0 {
+        return ([0, 0, 0], 0.0, 0.0)
+    }
+    let px = im.pixels.view_of()
+    if w <= 640 && h <= 640 {
+        let st = compute_blank_pixel_stats(px, w, h, tol)
+        return ([st.bg_rgb[0], st.bg_rgb[1], st.bg_rgb[2]], round_to(st.bg_match_pct, 2), round_to(st.border_blank_pct, 2))
+    }
+    let bg = modal_corner_rgb(px, w, h)
+    let bg_match: u64 = 0
+    for i in 0..total {
+        let o = i * 4
+        let dr = if px[o] >= bg[0] { px[o] - bg[0] } else { bg[0] - px[o] }
+        let dg = if px[o + 1] >= bg[1] { px[o + 1] - bg[1] } else { bg[1] - px[o + 1] }
+        let db = if px[o + 2] >= bg[2] { px[o + 2] - bg[2] } else { bg[2] - px[o + 2] }
+        if dr <= tol && dg <= tol && db <= tol {
+            bg_match += 1
+        }
+    }
+    let bg_pct = (bg_match.to_f64() / total.to_f64()) * 100.0
+
+    // Border-connected flood fill on a <= 640px-edge nearest-neighbor mask.
+    let longest = std.num.max(w, h)
+    let scale = std.f64.min(1.0, 640.0 / longest.to_f64())
+    let mw = std.num.max(1u64, std.f64.round(w.to_f64() * scale).to_u64())
+    let mh = std.num.max(1u64, std.f64.round(h.to_f64() * scale).to_u64())
+    let mask: Vec<u8> = Vec.filled(mw * mh, 0u8)
+    for y in 0..mh {
+        let sy = std.num.min(h - 1, (y * h) / mh)
+        for x in 0..mw {
+            let sx = std.num.min(w - 1, (x * w) / mw)
+            let o = (sy * w + sx) * 4
+            let dr = if px[o] >= bg[0] { px[o] - bg[0] } else { bg[0] - px[o] }
+            let dg = if px[o + 1] >= bg[1] { px[o + 1] - bg[1] } else { bg[1] - px[o + 1] }
+            let db = if px[o + 2] >= bg[2] { px[o + 2] - bg[2] } else { bg[2] - px[o + 2] }
+            if dr <= tol && dg <= tol && db <= tol {
+                mask[y * mw + x] = 1
+            }
+        }
+    }
+    let border_cnt = border_flood_count(mut mask, mw, mh)
+    let border_pct = (border_cnt.to_f64() / (mw * mh).to_f64()) * 100.0
+    ([bg[0], bg[1], bg[2]], round_to(bg_pct, 2), round_to(border_pct, 2))
+}
+
+priv fn header_only_analysis(dims: ImageDims) -> SheetImageAnalysis {
+    let dec = decide_photon_normalize(PhotonInput {
+        mime: dims.mime.clone(),
+        width: dims.width,
+        height: dims.height,
+        raw_bytes: dims.bytes,
+    })
+    let wire_mime = match dec {
+        .ReencodeJpeg80 { .. } => "image/jpeg",
+        _ => dims.mime.clone(),
+    }
+    let changed = !(dec is .Unchanged { .. })
+    SheetImageAnalysis {
+        width: dims.width,
+        height: dims.height,
+        stored_mime: dims.mime.clone(),
+        stored_bytes: dims.bytes,
+        transparent: false,
+        bg_rgb: [0, 0, 0],
+        bg_match_pct: 0.0,
+        border_blank_pct: 0.0,
+        as_stored_wire: CodecResult {
+            encoded_mime: dims.mime.clone(),
+            encoded_bytes: dims.bytes,
+            wire_mime,
+            wire_bytes: dims.bytes,
+            wire_base64_bytes: base64_length(dims.bytes),
+            wire_width: dims.width,
+            wire_height: dims.height,
+            photon_changed: changed,
+            encode_ms: 0.0,
+        },
+        as_sent_rh4035_wire: .None,
+        codecs: Map.new(),
+    }
+}
+
+priv fn analyze_one_sheet(
+    path: str,
+    codecs: [str],
+    cwebp_bin: Option<str>,
+    tmpdir: str,
+) -> Option<SheetImageAnalysis> needs { std.sys.Fs, std.sys.Process } fails { EvalError } {
+    let raw = read_bytes_file(path)?
+    let stored_bytes = raw.len()
+    let mime = mime_from_ext(path)
+    let decoded: Option<image.Image> = try {
+        .Some(image.decode(raw.view_of(), image.Caps.default())?)
+    } catch {
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => .None
+    }
+    let .Some(im) = decoded else {
+        if read_image_dims_from_bytes(raw.view_of()) is .Some(dims) {
+            return .Some(header_only_analysis(dims))
+        }
+        return .None
+    }
+    let w = im.w.to_u64()
+    let h = im.h.to_u64()
+    let tr = mime != "image/jpeg" && has_transparency_rgba(im.pixels.view_of(), w, h)
+    let tol: u8 = if mime == "image/png" { 0 } else { 3 }
+    let (bg_rgb, bg_match_pct, border_blank_pct) = blank_stats_sheet(im, tol)
+    let as_stored_wire = photon_norm_image(im, mime, stored_bytes, tr, 0.0)?
+
+    let cached_png_len: Option<u64> = if mime == "image/png" { .Some(stored_bytes) } else { .None }
+    let cached_png_ms = 0.0
+
+    let as_sent_rh4035_wire: Option<CodecResult> = if mime == "image/webp" {
+        let t0 = std.perf.now_ns()
+        let pb = enc_png(im)?
+        let pms = (std.perf.now_ns() - t0).to_f64() / 1_000_000.0
+        cached_png_len = .Some(pb.len())
+        cached_png_ms = pms
+        .Some(photon_norm_image(im, "image/png", pb.len(), tr, pms)?)
+    } else {
+        .None
+    }
+
+    let codec_map: Map<str, CodecResult> = Map.new()
+    for c in codecs {
+        if c == "png" || c == "png-or-jpeg88" {
+            if cached_png_len.is_none() {
+                let t0 = std.perf.now_ns()
+                let pb = enc_png(im)?
+                cached_png_ms = (std.perf.now_ns() - t0).to_f64() / 1_000_000.0
+                cached_png_len = .Some(pb.len())
+            }
+            let plen = cached_png_len ?? 0
+            if c == "png" || base64_length(plen) <= PHOTON_PNG_PASSTHROUGH_MAX_BASE64_BYTES || tr {
+                codec_map.insert(c.clone(), photon_norm_image(im, "image/png", plen, tr, cached_png_ms)?)
+            } else {
+                let t0 = std.perf.now_ns()
+                let jb = enc_jpeg(im, 88)?
+                let jms = (std.perf.now_ns() - t0).to_f64() / 1_000_000.0
+                codec_map.insert(c.clone(), photon_norm_image(im, "image/jpeg", jb.len(), false, cached_png_ms + jms)?)
+            }
+        } else if c == "jpeg90" {
+            let t0 = std.perf.now_ns()
+            let jb = enc_jpeg(im, 90)?
+            let jms = (std.perf.now_ns() - t0).to_f64() / 1_000_000.0
+            codec_map.insert(c.clone(), photon_norm_image(im, "image/jpeg", jb.len(), false, jms)?)
+        } else if c == "webp" {
+            if cwebp_bin is .Some(bin) {
+                let (wb, wms) = enc_webp_cwebp(im, 88, tmpdir, bin)?
+                codec_map.insert(c.clone(), photon_norm_image(im, "image/webp", wb.len(), tr, wms)?)
+            }
+        } else if c == "webp82-via-png" {
+            if cwebp_bin is .Some(bin) {
+                let (wb, wms) = enc_webp_cwebp(im, 82, tmpdir, bin)?
+                let wim = try {
+                    image.decode(wb.view_of(), image.Caps.default())?
+                } catch {
+                    e => fail eval_err("decode webp82 failed: ${e}")
+                }
+                let t0 = std.perf.now_ns()
+                let pb2 = enc_png(wim)?
+                let pms2 = (std.perf.now_ns() - t0).to_f64() / 1_000_000.0
+                codec_map.insert(c.clone(), photon_norm_image(wim, "image/png", pb2.len(), tr, wms + pms2)?)
+            }
+        }
+    }
+
+    .Some(SheetImageAnalysis {
+        width: w,
+        height: h,
+        stored_mime: mime,
+        stored_bytes,
+        transparent: tr,
+        bg_rgb,
+        bg_match_pct,
+        border_blank_pct,
+        as_stored_wire,
+        as_sent_rh4035_wire,
+        codecs: codec_map,
+    })
+}
+
+priv fn analyze_sheets_batch(
+    bundles: [LoadedBundle],
+    codecs: [str],
+) -> Map<str, SheetImageAnalysis> needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { EvalError } {
+    let out: Map<str, SheetImageAnalysis> = Map.new()
+    let needs_webp = false
+    for c in codecs {
+        if c == "webp" || c == "webp82-via-png" {
+            needs_webp = true
+        }
+    }
+    let cwebp_bin: Option<str> = if needs_webp { std.sys.which("cwebp", .BinaryOnly) } else { .None }
+    let tmpdir = if cwebp_bin.is_some() { make_private_temp_dir("bhex-track1-")? } else { "" }
+    defer {
+        if !tmpdir.is_empty() {
+            remove_tree_quiet(tmpdir)
+        }
+    }
+    for b in bundles {
+        if b.contact_sheet_path is .Some(p) {
+            if analyze_one_sheet(p, codecs, cwebp_bin, tmpdir)? is .Some(entry) {
+                out.insert(b.dir.clone(), move entry)
+            }
+        }
+    }
+    out
+}

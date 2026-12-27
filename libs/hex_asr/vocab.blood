@@ -1,0 +1,605 @@
+/// Vocabulary parsing, deduplication, and flat NUL-delimited packing for ASR
+/// decoder biasing. Replaces `libs/hex_host/mac/asr_vocab.{c,h}` in pure Blood.
+namespace hex_asr
+
+/// Maximum canonical vocabulary terms accepted per set.
+pub const VOCAB_MAX_TERMS: u64 = 512
+
+/// Maximum `sounds_like` pronunciation spellings accepted per set.
+pub const VOCAB_MAX_SOUNDS_LIKE: u64 = 1024
+
+/// Default Parakeet vocabulary extension boost (`-1.0` keeps model default).
+pub const PARAKEET_VOCAB_DEFAULT_BOOST: f32 = -1.0
+
+/// Maximum UTF-8 byte length of a normalized language code (fits C `char[16]`).
+pub const MAX_LANGUAGE_BYTES: u64 = 15
+
+/// FNV-1a 64-bit offset basis (used for vocabulary change detection).
+pub const FNV1A_OFFSET_BASIS: u64 = 14695981039346656037
+
+/// FNV-1a 64-bit prime.
+priv const FNV1A_PRIME: u64 = 1099511628211
+
+/// Backend vocabulary capability matching `AsrVocabSupport`.
+@derive(Copy, Eq, Show)
+pub enum VocabSupport {
+    None
+    Offline
+    Parakeet
+}
+
+/// Converts a `VocabSupport` tag to its C-shim discriminant (`0`, `1`, `2`).
+pub fn VocabSupport.to_u32(s: VocabSupport) -> u32 {
+    match s {
+        .None => 0
+        .Offline => 1
+        .Parakeet => 2
+    }
+}
+
+/// Decodes a C-shim discriminant (`0`, `1`, `2`); unknown values map to `.None`.
+pub fn VocabSupport.from_u32(raw: u32) -> VocabSupport {
+    if raw == 2 {
+        .Parakeet
+    } else if raw == 1 {
+        .Offline
+    } else {
+        .None
+    }
+}
+
+/// Resolved per-run vocabulary attachment mode (matches `apply_run_vocab`).
+@derive(Copy, Eq, Show)
+pub enum VocabApplyMode {
+    /// Attach no vocabulary and no family extension.
+    Skip
+    /// Attach `terms` only (`rp.vocabulary` / `rp.n_vocabulary`), no family extension.
+    TermsOnly
+    /// Attach `terms` plus `transcribe_parakeet_vocabulary_ext` (`boost = -1.0`).
+    ParakeetExt
+}
+
+/// Resolves how a vocabulary should be attached to an offline or streaming run.
+pub fn vocab_apply_mode(support: VocabSupport, term_count: u64, is_stream: bool) -> VocabApplyMode {
+    if term_count == 0 {
+        return .Skip
+    }
+    match support {
+        .Parakeet => .ParakeetExt
+        .Offline => if is_stream { .Skip } else { .TermsOnly }
+        .None => .Skip
+    }
+}
+
+/// Outcome of inserting one structured entry into a `VocabSet`.
+@derive(Copy, Eq, Show)
+pub enum VocabAddStatus {
+    /// Inserted as a new canonical term at the returned index.
+    Inserted(i32)
+    /// Merged `contextual` and `sounds_like` into an existing ASCII-ci term.
+    Merged(i32)
+    /// Ignored because the trimmed term was empty or contained an interior NUL.
+    Skipped
+    /// Rejected because the term is new and `VOCAB_MAX_TERMS` is already reached.
+    TermsFull
+}
+
+/// Structured vocabulary input entry (avoids a TSV round-trip for Blood callers).
+@derive(Eq, Show)
+pub struct VocabEntry {
+    pub term: str
+    pub contextual: bool = false
+    pub sounds_like: Vec<str> = []
+}
+
+/// Validated, deduplicated vocabulary set enforcing `VOCAB_MAX_TERMS` (512),
+/// `VOCAB_MAX_SOUNDS_LIKE` (1024), `>= 2` UTF-8 codepoints for `sounds_like`,
+/// no interior NUL bytes, and ASCII case-insensitive term deduplication.
+@derive(Eq, Show)
+pub struct VocabSet {
+    priv terms: Vec<str>
+    priv sounds_like: Vec<str>
+    priv sounds_like_term: Vec<i32>
+    priv contextual_terms: Vec<i32>
+}
+
+/// Flat NUL-delimited vocabulary snapshot with `i32` byte offsets ready to hand
+/// straight to a stack-allocated C `apply_run_vocab` shim (zero C `malloc`).
+@derive(Eq, Show)
+pub struct PackedVocab {
+    /// Concatenated NUL-terminated UTF-8 strings (all terms, then all `sounds_like`).
+    pub bytes: Vec<u8>
+    /// Byte offset into `bytes` of each NUL-terminated term (`len <= 512`).
+    pub term_offsets: Vec<i32>
+    /// Byte offset into `bytes` of each NUL-terminated `sounds_like` (`len <= 1024`).
+    pub sounds_like_offsets: Vec<i32>
+    /// Canonical term index (into `term_offsets`) for each `sounds_like` spelling.
+    pub sounds_like_term: Vec<i32>
+    /// Deduplicated canonical term indices marked contextual (`len <= 512`).
+    pub contextual_terms: Vec<i32>
+}
+
+/// Computes the 64-bit FNV-1a digest of `data`.
+pub fn fnv1a_64(data: [u8]) -> u64 {
+    fnv1a_64_step(FNV1A_OFFSET_BASIS, data)
+}
+
+@overflow(wrap)
+priv fn fnv1a_64_step(seed: u64, data: [u8]) -> u64 {
+    let h = seed
+    for i in 0..data.len() {
+        h = (h ^ data[i].to_u64()) * FNV1A_PRIME
+    }
+    h
+}
+
+@overflow(wrap)
+priv fn fnv1a_64_i32s(seed: u64, vals: [i32]) -> u64 {
+    let h = seed
+    let n = vals.len()
+    for shift_i in 0..8u64 {
+        let b = (n >> (shift_i * 8)) & 0xFF
+        h = (h ^ b) * FNV1A_PRIME
+    }
+    for i in 0..n {
+        let u = vals[i].to_u32().to_u64()
+        h = (h ^ (u & 0xFF)) * FNV1A_PRIME
+        h = (h ^ ((u >> 8) & 0xFF)) * FNV1A_PRIME
+        h = (h ^ ((u >> 16) & 0xFF)) * FNV1A_PRIME
+        h = (h ^ ((u >> 24) & 0xFF)) * FNV1A_PRIME
+    }
+    h
+}
+
+/// Returns `true` if `data` contains a `0x00` byte.
+pub fn bytes_contain_nul(data: [u8]) -> bool {
+    for i in 0..data.len() {
+        if data[i] == 0 {
+            return true
+        }
+    }
+    false
+}
+
+/// Returns `true` if two byte slices are byte-for-byte equal.
+pub fn bytes_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+/// Counts UTF-8 leading (non-continuation) bytes, matching `utf8_codepoint_count`.
+pub fn utf8_codepoint_count(bytes: [u8]) -> u64 {
+    let count: u64 = 0
+    for i in 0..bytes.len() {
+        if (bytes[i] & 0xC0) != 0x80 {
+            count += 1
+        }
+    }
+    count
+}
+
+priv fn ascii_lower_byte(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' {
+        b + 32
+    } else {
+        b
+    }
+}
+
+/// ASCII case-insensitive byte comparison (non-ASCII bytes compare verbatim).
+pub fn ascii_eq_ignore_case(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if ascii_lower_byte(a[i]) != ascii_lower_byte(b[i]) {
+            return false
+        }
+    }
+    true
+}
+
+/// Trims leading and trailing `' '`, `'\r'`, and `'\t'` (matching `trim_tsv_field`).
+priv fn trim_tsv_bounds(data: [u8], start: u64, end: u64) -> (u64, u64) {
+    let lo = start
+    let hi = end
+    while lo < hi {
+        let b = data[lo]
+        if b == ' ' || b == '\r' || b == '\t' {
+            lo += 1
+        } else {
+            break
+        }
+    }
+    while hi > lo {
+        let b = data[hi - 1]
+        if b == ' ' || b == '\r' || b == '\t' {
+            hi -= 1
+        } else {
+            break
+        }
+    }
+    (lo, hi)
+}
+
+priv fn find_byte(data: [u8], start: u64, end: u64, needle: u8) -> u64 {
+    let i = start
+    while i < end {
+        if data[i] == needle {
+            return i
+        }
+        i += 1
+    }
+    end
+}
+
+/// Normalizes an ASR language code: `""` and `"auto"` map to `""`, interior NUL
+/// truncates, and longer codes clip to a UTF-8 boundary within 15 bytes.
+pub fn normalize_language(lang: str) -> str {
+    if lang.is_empty() || lang == "auto" {
+        return ""
+    }
+    let limit = if lang.len() > MAX_LANGUAGE_BYTES { MAX_LANGUAGE_BYTES } else { lang.len() }
+    let nul_at = find_byte(lang, 0, limit, 0)
+    let cut = lang.floor_char_boundary(nul_at)
+    if cut == 0 {
+        return ""
+    }
+    lang[0..cut].clone()
+}
+
+/// Creates an empty `VocabSet`.
+pub fn VocabSet.new() -> VocabSet {
+    VocabSet {
+        terms: [],
+        sounds_like: [],
+        sounds_like_term: [],
+        contextual_terms: [],
+    }
+}
+
+/// Builds a `VocabSet` from structured entries, stopping on the first new term
+/// past `VOCAB_MAX_TERMS` (matching `parse_vocab_tsv`). Returns `.None` if empty.
+pub fn VocabSet.from_entries(entries: [VocabEntry]) -> Option<VocabSet> {
+    let set = VocabSet.new()
+    for i in 0..entries.len() {
+        if set.add_entry(entries[i]) is .TermsFull {
+            break
+        }
+    }
+    if set.is_empty() {
+        .None
+    } else {
+        .Some(move set)
+    }
+}
+
+pub fn VocabSet.is_empty(v: VocabSet) -> bool {
+    v.terms.is_empty()
+}
+
+pub fn VocabSet.term_count(v: VocabSet) -> u64 {
+    v.terms.len()
+}
+
+pub fn VocabSet.sounds_like_count(v: VocabSet) -> u64 {
+    v.sounds_like.len()
+}
+
+pub fn VocabSet.contextual_count(v: VocabSet) -> u64 {
+    v.contextual_terms.len()
+}
+
+pub fn VocabSet.terms_view(v: VocabSet) -> [str] {
+    v.terms.view_of()
+}
+
+pub fn VocabSet.sounds_like_view(v: VocabSet) -> [str] {
+    v.sounds_like.view_of()
+}
+
+pub fn VocabSet.sounds_like_term_view(v: VocabSet) -> [i32] {
+    v.sounds_like_term.view_of()
+}
+
+pub fn VocabSet.contextual_terms_view(v: VocabSet) -> [i32] {
+    v.contextual_terms.view_of()
+}
+
+priv fn find_term_index(terms: [str], needle: [u8]) -> Option<i32> {
+    for i in 0..terms.len() {
+        if ascii_eq_ignore_case(terms[i], needle) {
+            return .Some(i.to_i32())
+        }
+    }
+    .None
+}
+
+priv fn mark_contextual(mut v: VocabSet, term_idx: i32) {
+    if v.contextual_terms.len() >= VOCAB_MAX_TERMS {
+        return
+    }
+    for i in 0..v.contextual_terms.len() {
+        if v.contextual_terms[i] == term_idx {
+            return
+        }
+    }
+    v.contextual_terms.push(term_idx)
+}
+
+priv fn push_sounds_like_bytes(mut v: VocabSet, term_idx: i32, raw: [u8]) {
+    if v.sounds_like.len() >= VOCAB_MAX_SOUNDS_LIKE {
+        return
+    }
+    let (lo, hi) = trim_tsv_bounds(raw, 0, raw.len())
+    if lo >= hi {
+        return
+    }
+    let slice = raw[lo..hi]
+    if bytes_contain_nul(slice) {
+        return
+    }
+    // parakeet.h requires >= 2 Unicode code points for sounds_like spellings.
+    if utf8_codepoint_count(slice) < 2 {
+        return
+    }
+    let .Ok(spelling) = try std.text.from_utf8_slice(slice) else {
+        return
+    }
+    v.sounds_like.push(move spelling)
+    v.sounds_like_term.push(term_idx)
+}
+
+priv fn add_term_bytes(mut v: VocabSet, raw_term: [u8]) -> VocabAddStatus {
+    let (lo, hi) = trim_tsv_bounds(raw_term, 0, raw_term.len())
+    if lo >= hi {
+        return .Skipped
+    }
+    let slice = raw_term[lo..hi]
+    if bytes_contain_nul(slice) {
+        return .Skipped
+    }
+    if find_term_index(v.terms.view_of(), slice) is .Some(idx) {
+        return .Merged(idx)
+    }
+    if v.terms.len() >= VOCAB_MAX_TERMS {
+        return .TermsFull
+    }
+    let .Ok(term) = try std.text.from_utf8_slice(slice) else {
+        return .Skipped
+    }
+    let idx = v.terms.len().to_i32()
+    v.terms.push(move term)
+    .Inserted(idx)
+}
+
+/// Inserts or merges a term, its contextual flag, and its `sounds_like` aliases.
+pub fn VocabSet.add(mut v: VocabSet, term: str, contextual: bool, sounds_like: [str]) -> VocabAddStatus {
+    let status = add_term_bytes(mut v, term)
+    let idx = match status {
+        .Inserted(i) => i
+        .Merged(i) => i
+        .Skipped => return .Skipped
+        .TermsFull => return .TermsFull
+    }
+    if contextual {
+        mark_contextual(mut v, idx)
+    }
+    for i in 0..sounds_like.len() {
+        if v.sounds_like.len() >= VOCAB_MAX_SOUNDS_LIKE {
+            break
+        }
+        push_sounds_like_bytes(mut v, idx, sounds_like[i])
+    }
+    status
+}
+
+/// Inserts or merges one `VocabEntry`.
+pub fn VocabSet.add_entry(mut v: VocabSet, entry: VocabEntry) -> VocabAddStatus {
+    v.add(entry.term, entry.contextual, entry.sounds_like.view_of())
+}
+
+/// Packs this `VocabSet` into flat NUL-delimited bytes with `i32` offsets.
+/// Any trailing entry whose offset would exceed `i32.MAX` is omitted safely.
+pub fn VocabSet.pack(v: VocabSet) -> PackedVocab {
+    if v.terms.is_empty() {
+        return PackedVocab.empty()
+    }
+    let total: u64 = 0
+    for i in 0..v.terms.len() {
+        total += v.terms[i].len() + 1
+    }
+    for i in 0..v.sounds_like.len() {
+        total += v.sounds_like[i].len() + 1
+    }
+    let max_off = std.i32.MAX.to_u64()
+    let cap = if total > max_off { max_off } else { total }
+    let bytes = Vec.with_capacity_u8(cap)
+    let term_offsets: Vec<i32> = Vec.with_capacity(v.terms.len())
+    for i in 0..v.terms.len() {
+        let t = v.terms[i]
+        if bytes.len() >= max_off || t.len() >= max_off - bytes.len() {
+            break
+        }
+        term_offsets.push(bytes.len().to_i32())
+        bytes.push_str(t)
+        bytes.push_byte(0)
+    }
+    let kept_terms = term_offsets.len().to_i32()
+    let sl_offsets: Vec<i32> = Vec.with_capacity(v.sounds_like.len())
+    let sl_term: Vec<i32> = Vec.with_capacity(v.sounds_like.len())
+    for i in 0..v.sounds_like.len() {
+        let ti = v.sounds_like_term[i]
+        if ti < 0 || ti >= kept_terms {
+            continue
+        }
+        let s = v.sounds_like[i]
+        if bytes.len() >= max_off || s.len() >= max_off - bytes.len() {
+            break
+        }
+        sl_offsets.push(bytes.len().to_i32())
+        sl_term.push(ti)
+        bytes.push_str(s)
+        bytes.push_byte(0)
+    }
+    let ctx: Vec<i32> = Vec.with_capacity(v.contextual_terms.len())
+    for i in 0..v.contextual_terms.len() {
+        let ci = v.contextual_terms[i]
+        if ci >= 0 && ci < kept_terms {
+            ctx.push(ci)
+        }
+    }
+    PackedVocab {
+        bytes: move bytes,
+        term_offsets: move term_offsets,
+        sounds_like_offsets: move sl_offsets,
+        sounds_like_term: move sl_term,
+        contextual_terms: move ctx,
+    }
+}
+
+/// Parses `term[\tcontextual[\tsounds_like1|sounds_like2]]` TSV bytes, matching
+/// `parse_vocab_tsv` in `asr_vocab.c`. Returns `.None` when no valid term survives.
+pub fn parse_vocab_tsv_bytes(tsv: [u8]) -> Option<VocabSet> {
+    let total = tsv.len()
+    if total == 0 {
+        return .None
+    }
+    let set = VocabSet.new()
+    let pos: u64 = 0
+    while pos < total {
+        let line_end = find_byte(tsv, pos, total, '\n')
+        let raw_end = if line_end > pos && tsv[line_end - 1] == '\r' {
+            line_end - 1
+        } else {
+            line_end
+        }
+        let line_start = pos
+        pos = if line_end < total { line_end + 1 } else { total }
+        if raw_end <= line_start {
+            continue
+        }
+
+        let t1 = find_byte(tsv, line_start, raw_end, '\t')
+        let status = add_term_bytes(mut set, tsv[line_start..t1])
+        let term_idx = match status {
+            .Inserted(i) => i
+            .Merged(i) => i
+            .Skipped => continue
+            .TermsFull => break
+        }
+
+        if t1 < raw_end {
+            let rest_start = t1 + 1
+            let t2 = find_byte(tsv, rest_start, raw_end, '\t')
+            let (clo, chi) = trim_tsv_bounds(tsv, rest_start, t2)
+            if clo < chi && tsv[clo] == '1' {
+                mark_contextual(mut set, term_idx)
+            }
+            if t2 < raw_end {
+                let spos = t2 + 1
+                while spos < raw_end && set.sounds_like.len() < VOCAB_MAX_SOUNDS_LIKE {
+                    let send = find_byte(tsv, spos, raw_end, '|')
+                    push_sounds_like_bytes(mut set, term_idx, tsv[spos..send])
+                    spos = if send < raw_end { send + 1 } else { raw_end }
+                }
+            }
+        }
+    }
+    if set.is_empty() {
+        .None
+    } else {
+        .Some(move set)
+    }
+}
+
+/// Parses a UTF-8 TSV string into a `VocabSet`. Returns `.None` when empty.
+pub fn parse_vocab_tsv(tsv: str) -> Option<VocabSet> {
+    parse_vocab_tsv_bytes(tsv)
+}
+
+/// Creates an empty `PackedVocab`.
+pub fn PackedVocab.empty() -> PackedVocab {
+    PackedVocab {
+        bytes: [],
+        term_offsets: [],
+        sounds_like_offsets: [],
+        sounds_like_term: [],
+        contextual_terms: [],
+    }
+}
+
+pub fn PackedVocab.is_empty(p: PackedVocab) -> bool {
+    p.term_offsets.is_empty()
+}
+
+pub fn PackedVocab.term_count(p: PackedVocab) -> u64 {
+    p.term_offsets.len()
+}
+
+pub fn PackedVocab.sounds_like_count(p: PackedVocab) -> u64 {
+    p.sounds_like_offsets.len()
+}
+
+pub fn PackedVocab.contextual_count(p: PackedVocab) -> u64 {
+    p.contextual_terms.len()
+}
+
+priv fn cstr_slice_at(bytes: [u8], off: i32) -> Option<[u8]> {
+    if off < 0 {
+        return .None
+    }
+    let start = off.to_u64()
+    if start >= bytes.len() {
+        return .None
+    }
+    let end = find_byte(bytes, start, bytes.len(), 0)
+    if end >= bytes.len() {
+        return .None
+    }
+    .Some(bytes[start..end])
+}
+
+/// Returns the `i`-th packed term as a `str` (without its trailing NUL).
+pub fn PackedVocab.term_at(p: PackedVocab, i: u64) -> Option<str> {
+    if i >= p.term_offsets.len() {
+        return .None
+    }
+    let .Some(raw) = cstr_slice_at(p.bytes.view_of(), p.term_offsets[i]) else {
+        return .None
+    }
+    let .Ok(s) = try std.text.from_utf8_slice(raw) else {
+        return .None
+    }
+    .Some(move s)
+}
+
+/// Returns the `i`-th packed `sounds_like` spelling as a `str` (without its trailing NUL).
+pub fn PackedVocab.sounds_like_at(p: PackedVocab, i: u64) -> Option<str> {
+    if i >= p.sounds_like_offsets.len() {
+        return .None
+    }
+    let .Some(raw) = cstr_slice_at(p.bytes.view_of(), p.sounds_like_offsets[i]) else {
+        return .None
+    }
+    let .Ok(s) = try std.text.from_utf8_slice(raw) else {
+        return .None
+    }
+    .Some(move s)
+}
+
+/// Computes a 64-bit FNV-1a digest over all packed buffers for fast dedup.
+pub fn PackedVocab.content_hash(p: PackedVocab) -> u64 {
+    let h = fnv1a_64(p.bytes.view_of())
+    h = fnv1a_64_i32s(h, p.term_offsets.view_of())
+    h = fnv1a_64_i32s(h, p.sounds_like_offsets.view_of())
+    h = fnv1a_64_i32s(h, p.sounds_like_term.view_of())
+    fnv1a_64_i32s(h, p.contextual_terms.view_of())
+}

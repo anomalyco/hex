@@ -1,0 +1,742 @@
+/// Smart rule scoping for the Annotate `Always…` configurator and Send-to picker:
+/// derives website subpath / whole-site / `*.localhost` / port-qualified loopback,
+/// terminal working folder, primary app, and other visible on-screen app scopes,
+/// plus session vs project-folder destinations and explicit rule save/remove helpers.
+namespace hex
+
+priv const ROUTER_MAX_RULE_SCOPES: u64 = 6
+priv const ROUTER_MAX_OTHER_APPS: u64 = 3
+priv const ROUTER_MAX_RULE_DESTS: u64 = 4
+priv const ROUTER_MIN_WIN_W: i64 = 120
+priv const ROUTER_MIN_WIN_H: i64 = 80
+
+@derive(Copy, Eq, Show)
+priv enum RouterScopeKind { Site, Terminal, App }
+
+@derive(Copy, Eq, Show)
+priv enum RouterDestKind { Session, Project }
+
+@derive(Eq, Show)
+priv struct RouterAppOption {
+    app: str = ""
+    bundle_id: str = ""
+}
+
+@derive(Eq, Show)
+priv struct RouterScopeOption {
+    kind: RouterScopeKind = RouterScopeKind.App
+    key: str = ""
+    label: str = ""
+    detail: str = ""
+    bundle_id: str = ""
+    is_default: bool = false
+}
+
+@derive(Eq, Show)
+priv struct RouterDestOption {
+    kind: RouterDestKind = RouterDestKind.Session
+    target: str = ""
+    label: str = ""
+    detail: str = ""
+    is_default: bool = false
+}
+
+@derive(Eq, Show)
+priv struct RouterMatchedRule {
+    kind: RouterScopeKind = RouterScopeKind.App
+    pattern: str = ""
+    target: str = ""
+}
+
+@derive(Eq, Show)
+priv struct RouterParsedHost {
+    scheme: str = ""
+    host: str = ""
+    port: Option<u64> = .None
+}
+
+priv fn rm_scope_kind_slug(kind: RouterScopeKind) -> str {
+    match kind {
+        RouterScopeKind.Site => "site"
+        RouterScopeKind.Terminal => "folder"
+        RouterScopeKind.App => "app"
+    }
+}
+
+priv fn rm_dest_kind_slug(kind: RouterDestKind) -> str {
+    match kind {
+        RouterDestKind.Session => "session"
+        RouterDestKind.Project => "project"
+    }
+}
+
+priv fn rm_parse_port(s: str, from: u64) -> Option<u64> {
+    if from >= s.len() { return .None }
+    let i: u64 = from
+    let val: u64 = 0
+    while i < s.len() {
+        let b: u8 = s.byte(i)
+        if !std.text.is_ascii_digit(b) { return .None }
+        val = val * 10 + (b - '0').to_u64()
+        if val > 65535 { return .None }
+        i += 1
+    }
+    .Some(val)
+}
+
+/// Parses optional scheme, normalized bare host (lowercased, `www.` and trailing `.` stripped,
+/// IPv6 brackets preserved), and optional explicit port from a URL or site pattern.
+priv fn router_parse_host_port(url: str) -> Option<RouterParsedHost> {
+    let s: str = url.trim()
+    if s.len() == 0 { return .None }
+    let start: u64 = 0
+    let scheme: str = ""
+    let scheme_at: Option<u64> = try { .Some(s.find("://")?) } catch { NotFound => .None }
+    if scheme_at is .Some(at) {
+        if at == 0 { return .None }
+        let si: u64 = 0
+        while si < at {
+            let b: u8 = s.byte(si)
+            let ok: bool = if si == 0 {
+                std.text.is_ascii_alpha(b)
+            } else {
+                std.text.is_ascii_alnum(b) || b == '+' || b == '-' || b == '.'
+            }
+            if !ok { return .None }
+            si += 1
+        }
+        scheme = std.text.lower(s[0..at])
+        start = at + 3
+    } else if s.starts_with("//") {
+        start = 2
+    }
+    if start >= s.len() { return .None }
+    let end: u64 = start
+    while end < s.len() {
+        let b: u8 = s.byte(end)
+        if b == '/' || b == '?' || b == '#' { break }
+        if b <= ' ' || b == 127 || b == '\\' { return .None }
+        end += 1
+    }
+    if end <= start { return .None }
+    let authority: str = s[start..end]
+    let hs: u64 = 0
+    let at_opt: Option<u64> = try { .Some(std.text.rfind(authority, "@")?) } catch { NotFound => .None }
+    if at_opt is .Some(at) { hs = at + 1 }
+    if hs >= authority.len() { return .None }
+    let hp: str = authority[hs..authority.len()]
+    let he: u64 = hp.len()
+    let port: Option<u64> = .None
+    if hp.byte(0) == '[' {
+        let close_opt: Option<u64> = try { .Some(hp.find("]")?) } catch { NotFound => .None }
+        let .Some(close) = close_opt else { return .None }
+        he = close + 1
+        if he < hp.len() {
+            if hp.byte(he) != ':' { return .None }
+            let .Some(pt) = rm_parse_port(hp, he + 1) else { return .None }
+            port = .Some(pt)
+        }
+    } else {
+        let colon_opt: Option<u64> = try { .Some(hp.find(":")?) } catch { NotFound => .None }
+        if colon_opt is .Some(colon) {
+            he = colon
+            let .Some(pt) = rm_parse_port(hp, colon + 1) else { return .None }
+            port = .Some(pt)
+        }
+    }
+    if he == 0 { return .None }
+    let host: str = std.text.lower(hp[0..he])
+    if host.byte(0) != '[' {
+        while host.len() > 0 && host.byte(host.len() - 1) == '.' {
+            host = host[0..(host.len() - 1)].clone()
+        }
+        if host.starts_with("www.") {
+            host = host[4..host.len()].clone()
+        }
+    }
+    if !reng_valid_host(host) { return .None }
+    .Some(RouterParsedHost { scheme, host, port })
+}
+
+priv fn rm_is_default_port(scheme: str, port: u64) -> bool {
+    (scheme == "http" && port == 80) || (scheme == "https" && port == 443)
+}
+
+priv fn rm_effective_port(p: RouterParsedHost) -> Option<u64> {
+    if p.port is .Some(pt) { return .Some(pt) }
+    if p.scheme == "https" { return .Some(443u64) }
+    if p.scheme == "http" { return .Some(80u64) }
+    .None
+}
+
+priv fn rm_format_host_port(p: RouterParsedHost) -> str {
+    if p.port is .Some(pt) && !rm_is_default_port(p.scheme, pt) {
+        return "${p.host}:${pt}"
+    }
+    p.host.clone()
+}
+
+priv fn rm_is_localhost_subdomain(host: str) -> bool {
+    host.len() > 10 && host.ends_with(".localhost")
+}
+
+priv fn rm_is_two_seg_host(host: str) -> bool {
+    host == "github.com" || host == "gitlab.com" || host == "bitbucket.org"
+        || host == "codeberg.org" || host == "sr.ht"
+}
+
+priv fn rm_is_one_seg_host(host: str) -> bool {
+    host == "linear.app" || host == "notion.so" || host == "notion.site"
+        || host == "figma.com" || host == "docs.google.com" || host == "drive.google.com"
+        || host == "app.slack.com" || host == "discord.com" || host == "vercel.com"
+        || host == "dash.cloudflare.com" || host == "x.com" || host == "twitter.com"
+        || host == "reddit.com"
+}
+
+priv fn rm_is_nested_one_seg(seg0: str) -> bool {
+    let s = std.text.lower(seg0)
+    s == "design" || s == "file" || s == "board" || s == "document" || s == "d" || s == "channels"
+}
+
+priv fn rm_url_path_segments(url: str) -> Vec<str> {
+    let s = url.trim()
+    let out: Vec<str> = []
+    if s.len() == 0 { return out }
+    let start: u64 = 0
+    let scheme_at: Option<u64> = try { .Some(s.find("://")?) } catch { NotFound => .None }
+    if scheme_at is .Some(at) {
+        start = at + 3
+    } else if s.starts_with("//") {
+        start = 2
+    }
+    let slash: u64 = start
+    while slash < s.len() {
+        let b = s.byte(slash)
+        if b == '/' { break }
+        if b == '?' || b == '#' { return out }
+        slash += 1
+    }
+    if slash >= s.len() { return out }
+    let end: u64 = slash
+    while end < s.len() {
+        let b = s.byte(end)
+        if b == '?' || b == '#' || b <= ' ' || b == 127 { break }
+        end += 1
+    }
+    let raw_path = s[slash..end].clone()
+    let parts = raw_path.split("/")
+    for part in parts {
+        if part.len() > 0 {
+            out.push(part.clone())
+            if out.len() >= 2 { break }
+        }
+    }
+    out
+}
+
+priv fn rm_site_subpath(url: str, bare_host: str, display_host: str) -> Option<str> {
+    let segs = rm_url_path_segments(url)
+    if segs.len() == 0 { return .None }
+    if rm_is_two_seg_host(bare_host) {
+        if segs.len() >= 2 {
+            return .Some("${display_host}/${segs[0]}/${segs[1]}")
+        }
+        return .Some("${display_host}/${segs[0]}/")
+    }
+    if rm_is_one_seg_host(bare_host) {
+        if segs.len() >= 2 && rm_is_nested_one_seg(segs[0]) {
+            return .Some("${display_host}/${segs[0]}/${segs[1]}")
+        }
+        return .Some("${display_host}/${segs[0]}/")
+    }
+    .Some("${display_host}/${segs[0]}/")
+}
+
+/// Replaces a leading `home_dir` prefix with `~` for compact display.
+priv fn router_shorten_home(path: str, home_dir: str) -> str {
+    let p = reng_trim_path(path)
+    let h = reng_trim_path(home_dir)
+    if p.len() == 0 || h.len() == 0 { return p }
+    if reng_cwd_eq(p, h) { return "~" }
+    if !reng_cwd_prefix(p, h) || p.len() <= h.len() { return p }
+    let idx: u64 = h.len()
+    let sep = p.byte(idx)
+    if sep == '/' || sep == '\\' {
+        idx += 1
+    } else if h.byte(h.len() - 1) != '/' && h.byte(h.len() - 1) != '\\' {
+        return p
+    }
+    while idx < p.len() && (p.byte(idx) == '/' || p.byte(idx) == '\\') {
+        idx += 1
+    }
+    if idx >= p.len() { return "~" }
+    let rest = p[idx..p.len()]
+    "~/${rest}"
+}
+
+priv fn rm_is_valid_terminal_folder(cwd: str, home_dir: str) -> bool {
+    let c = reng_trim_path(cwd)
+    if c.len() <= 1 || c == "/" || c == "~" { return false }
+    if std.path.is_root_in(.Windows, c) { return false }
+    let h = reng_trim_path(home_dir)
+    if h.len() > 0 && reng_cwd_eq(c, h) { return false }
+    true
+}
+
+priv fn rm_is_valid_project_dir(dir: str) -> bool {
+    let d = reng_trim_path(dir)
+    if d.len() <= 1 || !path_is_any_abs(d) { return false }
+    !std.path.is_root_in(.Windows, d)
+}
+
+priv fn rm_is_excluded_window_owner(owner: str, title: str) -> bool {
+    let o = std.text.lower(owner.trim())
+    if o.len() == 0 { return true }
+    if o == "blood hex" || o == "blood hex dev" || o == "blood-hex" || o == "blood-hex.exe"
+        || o == "hex" || o == "hex.exe" || o == "window server" || o == "windowserver"
+        || o == "dock" || o == "control center" || o == "controlcentre"
+        || o == "systemuiserver" || o == "notification center" || o == "notificationcenter"
+        || o == "spotlight" || o == "wallpaper" || o == "windowmanager"
+        || o == "loginwindow" || o == "universalcontrol"
+        || o == "textinputhost.exe" || o == "shellexperiencehost.exe"
+        || o == "searchhost.exe" || o == "startmenuexperiencehost.exe" {
+        return true
+    }
+    if o == "finder" {
+        let t = std.text.lower(title.trim())
+        if t.len() == 0 || t == "desktop" { return true }
+    }
+    false
+}
+
+/// Parses `hex_mac_screen_list_windows` 8-column TSV (`wid\tpid\tx\ty\tw\th\towner\ttitle`)
+/// into distinct visible user apps (`w >= 120 && h >= 80`), excluding system chrome and Hex.
+priv fn router_parse_visible_apps_tsv(tsv: str, max_apps: u64) -> Vec<RouterAppOption> {
+    let out: Vec<RouterAppOption> = []
+    if tsv.len() == 0 || max_apps == 0 { return out }
+    let lines = tsv.lines()
+    for line in lines {
+        if out.len() >= max_apps { break }
+        if line.len() == 0 { continue }
+        let cols = line.split("\t")
+        if cols.len() < 7 { continue }
+        let w: i64 = std.num.parse_i64(cols[4].trim()) ?? 0
+        let h: i64 = std.num.parse_i64(cols[5].trim()) ?? 0
+        if w < ROUTER_MIN_WIN_W || h < ROUTER_MIN_WIN_H { continue }
+        let owner = cols[6].trim()
+        let title = if cols.len() >= 8 { cols[7].trim() } else { "" }
+        if rm_is_excluded_window_owner(owner, title) { continue }
+        let dup = for i in 0..out.len() {
+            if reng_eq_ci(out[i].app, owner) { break true }
+        } else {
+            false
+        }
+        if !dup {
+            out.push(RouterAppOption { app: owner.clone(), bundle_id: "" })
+        }
+    }
+    out
+}
+
+priv fn rm_has_app_scope(scopes: [RouterScopeOption], app: str, bundle_id: str) -> bool {
+    for i in 0..scopes.len() {
+        if !(scopes[i].kind is .App) { continue }
+        if app.len() > 0 && (reng_eq_ci(scopes[i].label, app) || reng_eq_ci(scopes[i].key, app)) {
+            return true
+        }
+        if bundle_id.len() > 0 && (reng_eq_ci(scopes[i].bundle_id, bundle_id) || reng_eq_ci(scopes[i].key, bundle_id)) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn rm_push_app_scope(mut out: Vec<RouterScopeOption>, app: str, bundle_id: str, detail: str, is_default: bool) {
+    if out.len() >= ROUTER_MAX_RULE_SCOPES { return }
+    let a = app.trim()
+    let b = bundle_id.trim()
+    if a.len() == 0 && b.len() == 0 { return }
+    if rm_has_app_scope(out.view_of(), a, b) { return }
+    let key = if b.len() > 0 { b.clone() } else { a.clone() }
+    let label = if a.len() > 0 { a.clone() } else { b.clone() }
+    out.push(RouterScopeOption {
+        kind: RouterScopeKind.App,
+        key,
+        label,
+        detail: detail.clone(),
+        bundle_id: b.clone(),
+        is_default,
+    })
+}
+
+/// Builds up to 6 candidate "When I annotate" rule scopes for a capture context.
+priv fn router_rule_scopes(ctx: RouteInput, other_apps: [RouterAppOption], home_dir: str) -> Vec<RouterScopeOption> {
+    let out: Vec<RouterScopeOption> = []
+    let web_parsed: Option<RouterParsedHost> = match router_parse_host_port(ctx.url) {
+        .Some(p) => if p.scheme.len() == 0 || p.scheme == "http" || p.scheme == "https" { .Some(p) } else { .None }
+        .None => .None
+    }
+    if web_parsed is .Some(p) {
+        if rm_is_localhost_subdomain(p.host) {
+            out.push(RouterScopeOption {
+                kind: RouterScopeKind.Site,
+                key: p.host.clone(),
+                label: p.host.clone(),
+                detail: "This site, on any port",
+                bundle_id: "",
+                is_default: true,
+            })
+        } else {
+            let host = rm_format_host_port(p)
+            let sub = rm_site_subpath(ctx.url, p.host, host)
+            let has_sub = sub is .Some
+            if sub is .Some(sp) {
+                out.push(RouterScopeOption {
+                    kind: RouterScopeKind.Site,
+                    key: sp.clone(),
+                    label: sp.clone(),
+                    detail: "This page and pages under it",
+                    bundle_id: "",
+                    is_default: true,
+                })
+            }
+            out.push(RouterScopeOption {
+                kind: RouterScopeKind.Site,
+                key: host.clone(),
+                label: host,
+                detail: "The whole site",
+                bundle_id: "",
+                is_default: !has_sub,
+            })
+        }
+        rm_push_app_scope(mut out, ctx.app, ctx.bundle_id, "Any window of this app", false)
+    } else if rm_is_valid_terminal_folder(ctx.cwd, home_dir) {
+        let folder = reng_trim_path(ctx.cwd)
+        let label = router_shorten_home(folder, home_dir)
+        out.push(RouterScopeOption {
+            kind: RouterScopeKind.Terminal,
+            key: folder,
+            label,
+            detail: "Terminal folder, and folders in it",
+            bundle_id: "",
+            is_default: true,
+        })
+        rm_push_app_scope(mut out, ctx.app, ctx.bundle_id, "Any window of this app", false)
+    } else {
+        rm_push_app_scope(mut out, ctx.app, ctx.bundle_id, "Any window of this app", true)
+    }
+
+    let added_other: u64 = 0
+    for i in 0..other_apps.len() {
+        if added_other >= ROUTER_MAX_OTHER_APPS || out.len() >= ROUTER_MAX_RULE_SCOPES { break }
+        let oa = other_apps[i].app.trim()
+        let ob = other_apps[i].bundle_id.trim()
+        if oa.len() == 0 && ob.len() == 0 { continue }
+        if oa.len() > 0 && rm_is_excluded_window_owner(oa, "window") { continue }
+        if rm_has_app_scope(out.view_of(), oa, ob) { continue }
+        let is_def = out.len() == 0
+        rm_push_app_scope(mut out, oa, ob, "Other visible app · any window", is_def)
+        added_other += 1
+    }
+    out
+}
+
+/// Returns the default smart scope for `ctx` (used by `Shift+Return`, picker toggle, and legacy `Always`).
+priv fn router_default_scope(ctx: RouteInput, home_dir: str) -> Option<RouterScopeOption> {
+    let none_apps: Vec<RouterAppOption> = []
+    let scopes = router_rule_scopes(ctx, none_apps.view_of(), home_dir)
+    if scopes.len() == 0 { return .None }
+    for i in 0..scopes.len() {
+        if scopes[i].is_default { return .Some(scopes[i].clone()) }
+    }
+    .Some(scopes[0].clone())
+}
+
+/// Returns the TSV `scope_kind` slug (`site`, `folder`, `app`, or `""`) for `ctx`'s default scope.
+priv fn router_scope_kind_slug(ctx: RouteInput, home_dir: str) -> str {
+    match router_default_scope(ctx, home_dir) {
+        .Some(sc) => rm_scope_kind_slug(sc.kind)
+        .None => ""
+    }
+}
+
+/// Inputs for `router_rule_dests` (avoids 4 adjacent `str` parameters).
+priv struct RouterDestInput {
+    session_id: str = ""
+    session_title: str = ""
+    session_dir: str = ""
+    home_dir: str = ""
+}
+
+/// Builds the 1–2 "Send to" destination options (specific session, plus project folder when known).
+priv fn router_rule_dests(q: RouterDestInput) -> Vec<RouterDestOption> {
+    let out: Vec<RouterDestOption> = []
+    let sid = q.session_id.trim()
+    if sid.len() > 0 {
+        let st = q.session_title.trim()
+        let lbl = if st.len() > 0 { st.clone() } else { sid.clone() }
+        out.push(RouterDestOption {
+            kind: RouterDestKind.Session,
+            target: sid.clone(),
+            label: lbl,
+            detail: "This session, always",
+            is_default: true,
+        })
+    }
+    if rm_is_valid_project_dir(q.session_dir) {
+        let dir = reng_trim_path(q.session_dir)
+        let short = router_shorten_home(dir, q.home_dir)
+        let base = path_basename(dir)
+        let lbl = if base.len() > 0 { base } else { short.clone() }
+        out.push(RouterDestOption {
+            kind: RouterDestKind.Project,
+            target: dir,
+            label: lbl,
+            detail: "Newest session in ${short}",
+            is_default: out.len() == 0,
+        })
+    }
+    out
+}
+
+priv fn rm_same_rule_key(kind_a: RouterScopeKind, pat_a: str, kind_b: RouterScopeKind, pat_b: str) -> bool {
+    if kind_a != kind_b { return false }
+    match kind_a {
+        RouterScopeKind.Site => {
+            let na = router_normalize_site_pattern(pat_a)
+            na.len() > 0 && na == router_normalize_site_pattern(pat_b)
+        }
+        RouterScopeKind.Terminal => reng_trim_path(pat_a) == reng_trim_path(pat_b)
+        RouterScopeKind.App => reng_eq_ci(pat_a, pat_b)
+    }
+}
+
+priv fn rm_upsert_site_rule(mut rules: Vec<RouterRule>, norm: str, move rule: RouterRule) {
+    for i in 0..rules.len() {
+        if router_normalize_site_pattern(rules[i].pattern) == norm {
+            rules[i].pattern = rule.pattern
+            rules[i].session = rule.session
+            rules[i].title = rule.title
+            return
+        }
+    }
+    rules.push(move rule)
+}
+
+priv fn rm_clear_refusals(mut cfg: RouterConfig, kind: RouterScopeKind, clean: str, norm_site: str, target: str) {
+    let bare_host = if kind is .Site { router_extract_host(clean) } else { "" }
+    let kept: Vec<RouterRule> = []
+    for i in 0..cfg.refused_rules.len() {
+        let rs = cfg.refused_rules[i].session.trim()
+        let rp = cfg.refused_rules[i].pattern.trim()
+        let sess_exact = reng_eq_ci(rs, target)
+        let pat_hit = match kind {
+            RouterScopeKind.Site => {
+                reng_eq_ci(rp, clean)
+                    || (norm_site.len() > 0 && router_normalize_site_pattern(rp) == norm_site)
+                    || (bare_host.len() > 0 && !rp.starts_with(".") && reng_eq_ci(rp, bare_host))
+            }
+            RouterScopeKind.Terminal => reng_trim_path(rp) == clean
+            RouterScopeKind.App => reng_eq_ci(rp, clean)
+        }
+        if !(sess_exact && pat_hit) {
+            kept.push(RouterRule {
+                pattern: cfg.refused_rules[i].pattern.clone(),
+                session: cfg.refused_rules[i].session.clone(),
+                title: cfg.refused_rules[i].title.clone(),
+                server: cfg.refused_rules[i].server.clone(),
+            })
+        }
+    }
+    cfg.refused_rules = move kept
+}
+
+/// Inserts or updates an explicit site, terminal, or app rule and clears exact matching refusals.
+priv fn router_save_explicit_rule(mut cfg: RouterConfig, kind: RouterScopeKind, pattern: str, target: str, title: str) -> bool {
+    let tgt = target.trim()
+    let raw = pattern.trim()
+    if raw.len() == 0 || tgt.len() == 0 { return false }
+    let clean_title = title.trim()
+    match kind {
+        RouterScopeKind.Site => {
+            let norm = router_normalize_site_pattern(raw)
+            if norm.len() == 0 { return false }
+            rm_upsert_site_rule(mut cfg.sites, norm, RouterRule { pattern: raw.clone(), session: tgt.clone(), title: clean_title.clone(), server: "" })
+            rm_clear_refusals(mut cfg, kind, raw, norm, tgt)
+        }
+        RouterScopeKind.Terminal => {
+            let c = reng_trim_path(raw)
+            if c.len() == 0 { return false }
+            reng_upsert_rule(mut cfg.terminals, c, tgt, clean_title, true)
+            rm_clear_refusals(mut cfg, kind, c, "", tgt)
+        }
+        RouterScopeKind.App => {
+            reng_upsert_rule(mut cfg.apps, raw, tgt, clean_title, false)
+            rm_clear_refusals(mut cfg, kind, raw, "", tgt)
+        }
+    }
+    true
+}
+
+priv fn rm_filter_out_rule(rules: [RouterRule], kind: RouterScopeKind, pattern: str) -> (Vec<RouterRule>, bool) {
+    let kept: Vec<RouterRule> = []
+    let removed = false
+    for i in 0..rules.len() {
+        if rm_same_rule_key(kind, rules[i].pattern, kind, pattern) {
+            removed = true
+        } else {
+            kept.push(RouterRule {
+                pattern: rules[i].pattern.clone(),
+                session: rules[i].session.clone(),
+                title: rules[i].title.clone(),
+                server: rules[i].server.clone(),
+            })
+        }
+    }
+    (kept, removed)
+}
+
+/// Removes an explicit site, terminal, or app rule matching `(kind, pattern)`. Returns true if removed.
+priv fn router_remove_explicit_rule(mut cfg: RouterConfig, kind: RouterScopeKind, pattern: str) -> bool {
+    let raw = pattern.trim()
+    if raw.len() == 0 { return false }
+    match kind {
+        RouterScopeKind.Site => {
+            let (kept, removed) = rm_filter_out_rule(cfg.sites.view_of(), kind, raw)
+            cfg.sites = move kept
+            removed
+        }
+        RouterScopeKind.Terminal => {
+            let (kept, removed) = rm_filter_out_rule(cfg.terminals.view_of(), kind, raw)
+            cfg.terminals = move kept
+            removed
+        }
+        RouterScopeKind.App => {
+            let (kept, removed) = rm_filter_out_rule(cfg.apps.view_of(), kind, raw)
+            cfg.apps = move kept
+            removed
+        }
+    }
+}
+
+/// Finds the explicit saved rule (site, terminal, or app — excluding smart-routing fallbacks)
+/// matching `reason` and `ctx` that resolves against `live_sessions`.
+priv fn router_find_matched_rule(
+    cfg: RouterConfig,
+    ctx: RouteInput,
+    live_sessions: [OpenCodeSession],
+    reason: RouterMatchReason,
+) -> Option<RouterMatchedRule> {
+    match reason {
+        RouterMatchReason.Site => {
+            if reng_find_site_rule(cfg, ctx, live_sessions) is .Some((idx, _, _)) {
+                return .Some(RouterMatchedRule {
+                    kind: RouterScopeKind.Site,
+                    pattern: cfg.sites[idx].pattern.trim().clone(),
+                    target: cfg.sites[idx].session.trim().clone(),
+                })
+            }
+        }
+        RouterMatchReason.Terminal => {
+            if reng_find_terminal_rule(cfg, ctx, live_sessions) is .Some((idx, _, _)) {
+                return .Some(RouterMatchedRule {
+                    kind: RouterScopeKind.Terminal,
+                    pattern: cfg.terminals[idx].pattern.trim().clone(),
+                    target: cfg.terminals[idx].session.trim().clone(),
+                })
+            }
+        }
+        RouterMatchReason.App => {
+            if reng_find_app_rule(cfg, ctx, live_sessions) is .Some((idx, _, _)) {
+                return .Some(RouterMatchedRule {
+                    kind: RouterScopeKind.App,
+                    pattern: cfg.apps[idx].pattern.trim().clone(),
+                    target: cfg.apps[idx].session.trim().clone(),
+                })
+            }
+        }
+        RouterMatchReason.Alias | RouterMatchReason.LastPick | RouterMatchReason.None => {}
+    }
+    .None
+}
+
+/// Matches an explicit rule against `scopes` and `dests`, inserting the rule if it came from a
+/// broader saved pattern (e.g. `.example.com` or a parent folder) so `Always ✓` always shows it.
+priv fn router_select_matched_rule(
+    mut scopes: Vec<RouterScopeOption>,
+    mut dests: Vec<RouterDestOption>,
+    matched: RouterMatchedRule,
+    home_dir: str,
+) -> (u64, u64) {
+    let s_idx: Option<u64> = .None
+    for i in 0..scopes.len() {
+        let hit = if matched.kind is .App && scopes[i].kind is .App {
+            reng_eq_ci(scopes[i].key, matched.pattern)
+                || (scopes[i].bundle_id.len() > 0 && reng_eq_ci(scopes[i].bundle_id, matched.pattern))
+                || reng_eq_ci(scopes[i].label, matched.pattern)
+        } else {
+            rm_same_rule_key(scopes[i].kind, scopes[i].key, matched.kind, matched.pattern)
+        }
+        if hit {
+            s_idx = .Some(i)
+            break
+        }
+    }
+    let scope_i: u64 = match s_idx {
+        .Some(i) => i
+        .None => {
+            let lbl = if matched.kind is .Terminal {
+                router_shorten_home(matched.pattern, home_dir)
+            } else {
+                matched.pattern.clone()
+            }
+            let next: Vec<RouterScopeOption> = [RouterScopeOption {
+                kind: matched.kind,
+                key: matched.pattern.clone(),
+                label: lbl,
+                detail: "Saved rule that matched",
+                bundle_id: "",
+                is_default: false,
+            }]
+            for i in 0..scopes.len() {
+                if next.len() < ROUTER_MAX_RULE_SCOPES { next.push(scopes[i].clone()) }
+            }
+            scopes = move next
+            0u64
+        }
+    }
+    let d_idx: u64 = 0u64
+    let tgt = matched.target.trim()
+    if path_is_any_abs(tgt) {
+        let found: Option<u64> = .None
+        for j in 0..dests.len() {
+            if dests[j].kind is .Project && reng_cwd_eq(dests[j].target, tgt) {
+                found = .Some(j)
+                break
+            }
+        }
+        if found is .Some(j) {
+            d_idx = j
+        } else if rm_is_valid_project_dir(tgt) && dests.len() < ROUTER_MAX_RULE_DESTS {
+            let dir = reng_trim_path(tgt)
+            let short = router_shorten_home(dir, home_dir)
+            let base = path_basename(dir)
+            d_idx = dests.len()
+            dests.push(RouterDestOption {
+                kind: RouterDestKind.Project,
+                target: dir,
+                label: if base.len() > 0 { base } else { short.clone() },
+                detail: "Newest session in ${short}",
+                is_default: false,
+            })
+        }
+    } else {
+        for j in 0..dests.len() {
+            if dests[j].kind is .Session && dests[j].target == tgt {
+                d_idx = j
+                break
+            }
+        }
+    }
+    (scope_i, d_idx)
+}

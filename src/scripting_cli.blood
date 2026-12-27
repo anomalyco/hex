@@ -1,0 +1,292 @@
+/// CLI subcommand `blood-hex --commands <status|list|test|init|approve> [options]`.
+/// Never overwrites an existing user `hex.config.ts` or `hex.config.js`.
+namespace hex
+
+priv const SCRIPT_TEMPLATE_CONFIG: str = r#"import { defineHexConfig } from "@hex/commands"
+
+// Hex runs this file in-process and reloads it when you save.
+// fetch and node:child_process require explicit SHA-256 approval.
+export default defineHexConfig({
+  transformations: {
+    "trim-whitespace": {
+      name: "Trim whitespace",
+      description: "Remove leading and trailing whitespace",
+      transform: (text: string) => text.trim(),
+    },
+  },
+})
+"#
+
+priv const SCRIPT_TEMPLATE_TSCONFIG: str = r#"{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "noEmit": true
+  },
+  "include": ["*.ts", "**/*.ts"]
+}
+"#
+
+priv const SCRIPT_TEMPLATE_DTS: str = r#"// Types for Hex config scripts. Managed by Hex, edit hex.config.ts instead.
+declare module "@hex/commands" {
+  export type Modifier = "command" | "control" | "option" | "shift"
+  export type NativeAction =
+    | { readonly type: "openUrl", readonly url: string }
+    | { readonly type: "openApplication", readonly application: string }
+    | { readonly type: "openPath", readonly path: string }
+    | { readonly type: "press", readonly key: string, readonly modifiers?: readonly Modifier[], readonly repeat?: number }
+    | { readonly type: "typeText", readonly text: string }
+  export interface PressOptions {
+    readonly key: string
+    readonly modifiers?: readonly Modifier[]
+    readonly repeat?: number
+  }
+  export function openUrl(url: string): NativeAction
+  export function openApplication(application: string): NativeAction
+  export function openPath(path: string): NativeAction
+  export function press(input: string | PressOptions): NativeAction
+  export function typeText(text: string): NativeAction
+  export interface Hex {
+    readonly openUrl: (url: string) => Promise<void>
+    readonly openApplication: (application: string) => Promise<void>
+    readonly openPath: (path: string) => Promise<void>
+    readonly press: (input: string | PressOptions) => Promise<void>
+    readonly typeText: (text: string) => Promise<void>
+  }
+  export interface DigitCapture { readonly type: "digit", readonly min: number, readonly max: number }
+  export interface LetterCapture { readonly type: "letter" }
+  export interface TextCapture { readonly type: "text" }
+  export interface ChoiceCapture { readonly type: "choice", readonly choices: Readonly<Record<string, readonly string[]>> }
+  export type AtomicCaptureDescriptor = DigitCapture | LetterCapture | ChoiceCapture
+  export interface UnionCapture { readonly type: "union", readonly members: readonly AtomicCaptureDescriptor[] }
+  export type CaptureDescriptor = AtomicCaptureDescriptor | UnionCapture | TextCapture
+  export function digit(options?: { readonly min?: number, readonly max?: number }): DigitCapture
+  export function letter(): LetterCapture
+  export function text(): TextCapture
+  export function choice(values: readonly string[] | Readonly<Record<string, readonly string[]>>): ChoiceCapture
+  export function union(...members: readonly (AtomicCaptureDescriptor | UnionCapture)[]): UnionCapture
+  export interface HandlerContext {
+    readonly source?: "dictation" | "typed-text"
+    readonly application?: string
+    readonly browserHost?: string
+    readonly browserUrl?: string
+    readonly windowTitle?: string
+  }
+  export interface HandlerArguments {
+    readonly hex: Hex
+    readonly context: HandlerContext
+    readonly captures: Readonly<Record<string, string | number>>
+  }
+  export type HandlerResult = void | NativeAction | readonly NativeAction[]
+  export type Handler = (args: HandlerArguments) => HandlerResult | Promise<HandlerResult>
+  export type Transformation = (text: string, context: HandlerContext) => string | Promise<string>
+  export interface TransformationDefinition {
+    readonly name: string
+    readonly description?: string
+    readonly transform: Transformation
+    readonly timeout?: number
+  }
+  export interface CommandDefinition {
+    readonly phrases: readonly [string, ...string[]]
+    readonly group?: string
+    readonly description?: string
+    readonly when?: { readonly application: string } | { readonly browserHost: string }
+    readonly captures?: Readonly<Record<string, CaptureDescriptor>>
+    readonly action?: NativeAction
+    readonly run?: NativeAction | Handler
+  }
+  export interface DictationProtocolConfig {
+    readonly start: readonly [string, ...string[]]
+    readonly stop: readonly [string, ...string[]]
+    readonly send: readonly [string, ...string[]]
+    readonly cancel: readonly [string, ...string[]]
+  }
+  export interface HexConfig {
+    readonly dictation?: DictationProtocolConfig
+    readonly transformations?: Readonly<Record<string, TransformationDefinition>>
+    readonly commands?: Readonly<Record<string, CommandDefinition>>
+  }
+  export function defineHexConfig<T extends HexConfig>(config: T): T
+}
+"#
+
+/// Initializes `dir` with `hex.d.ts`, `tsconfig.json`, and a starter `hex.config.ts`.
+/// Never overwrites an existing `hex.config.ts`, `hex.config.js`, or `tsconfig.json`.
+priv fn scripting_init_workspace(dir: str) -> Result<bool, str> needs { std.sys.Fs } {
+    if dir.len() == 0 { return .Err("config directory is empty") }
+    let mk = (try std.sys.Fs.make_dir_all(dir)).is_ok()
+    if !mk { return .Err("failed to create directory: ${dir}") }
+    let dts_path = "${dir}/hex.d.ts"
+    if !((try std.sys.Fs.exists(dts_path)).ok() ?? false) {
+        if !(try std.sys.write_text(dts_path, SCRIPT_TEMPLATE_DTS)).is_ok() {
+            return .Err("failed to write ${dts_path}")
+        }
+    }
+    let tsc_path = "${dir}/tsconfig.json"
+    if !((try std.sys.Fs.exists(tsc_path)).ok() ?? false) {
+        if !(try std.sys.write_text(tsc_path, SCRIPT_TEMPLATE_TSCONFIG)).is_ok() {
+            return .Err("failed to write ${tsc_path}")
+        }
+    }
+    let has_ts = (try std.sys.Fs.exists("${dir}/hex.config.ts")).ok() ?? false
+    let has_js = (try std.sys.Fs.exists("${dir}/hex.config.js")).ok() ?? false
+    if has_ts || has_js { return .Ok(false) }
+    let cfg_path = "${dir}/hex.config.ts"
+    if !(try std.sys.write_text(cfg_path, SCRIPT_TEMPLATE_CONFIG)).is_ok() {
+        return .Err("failed to write ${cfg_path}")
+    }
+    .Ok(true)
+}
+
+priv fn scli_format_action(a: ScriptNativeAction) -> str {
+    match a {
+        .OpenUrl { url } => "openUrl(${url})"
+        .OpenApplication { application } => "openApplication(${application})"
+        .OpenPath { path } => "openPath(${path})"
+        .Press { key, modifiers, repeat } => "press(key=${key}, mods=[${std.text.join(modifiers, ",")}], repeat=${repeat})"
+        .TypeText { text } => "typeText(${text})"
+    }
+}
+
+priv fn cmd_commands_cli(args: [str], db_path: str, home_dir: str, env_dir: str) -> u8
+    needs { std.sys.Fs, std.sys.Stdio, hex_host.StatusHost }
+{
+    let sub = ""
+    let dir_override = env_dir.clone()
+    let app = ""
+    let url = ""
+    let test_cmd = false
+    let pos: Vec<str> = []
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        if a == "--dir" && i + 1 < args.len() {
+            i += 1
+            dir_override = args[i].clone()
+        } else if a == "--app" && i + 1 < args.len() {
+            i += 1
+            app = args[i].clone()
+        } else if a == "--url" && i + 1 < args.len() {
+            i += 1
+            url = args[i].clone()
+        } else if a == "--command" {
+            test_cmd = true
+        } else if sub.len() == 0 {
+            sub = a.clone()
+        } else {
+            pos.push(a.clone())
+        }
+        i += 1
+    }
+    if sub.len() == 0 { sub = "status" }
+    let dir = default_hex_config_dir(home_dir, dir_override)
+    let trust_path = default_transform_trust_path(db_path)
+
+    if sub == "init" {
+        return match scripting_init_workspace(dir) {
+            .Ok(created) => {
+                if created { println("initialized ${dir}/hex.config.ts") }
+                else { println("kept existing config in ${dir}") }
+                0u8
+            }
+            .Err(e) => {
+                eprintln("error: ${e}")
+                1u8
+            }
+        }
+    }
+
+    let rt = ScriptingRuntime { config_dir: dir.clone(), trust_path: trust_path.clone(), initialized: true }
+    let loaded = scripting_reload(mut rt)
+    defer { host_jsc_unload() }
+
+    if sub == "status" {
+        println("state: ${rt.status.state.slug()}")
+        println("dir: ${dir}")
+        if rt.status.config_file.len() > 0 { println("config: ${rt.status.config_file} (gen ${rt.status.generation})") }
+        let custom_n = if rt.status.transformations.len() >= 3 { rt.status.transformations.len() - 3 } else { 0u64 }
+        println("transformations: ${custom_n} custom, 3 built-in")
+        println("commands: ${rt.status.commands.len()}")
+        if rt.status.permissions is .Some(p) {
+            let tag = if p.approved { "approved" } else { "needs approval" }
+            println("permissions: ${tag} (fetch=${p.fetch}, exec=${p.exec}, hash=${p.hash})")
+        }
+        if rt.status.last_error.len() > 0 { println("error: ${rt.status.last_error}") }
+        return if loaded { 0u8 } else { 1u8 }
+    }
+
+    if sub == "list" {
+        println("Transformations:")
+        for t in rt.status.transformations {
+            let kind = if t.builtin { "built-in" } else { "custom" }
+            println("  ${t.id} (${kind}) - ${t.name}")
+        }
+        if rt.status.commands.len() > 0 {
+            println("Commands:")
+            for c in rt.status.commands {
+                println("  ${c.id}: ${std.text.join(c.phrases, " | ")}")
+            }
+        }
+        return if loaded { 0u8 } else { 1u8 }
+    }
+
+    if sub == "approve" {
+        let p = match rt.status.permissions {
+            .Some(v) => v
+            .None => {
+                println("config does not request fetch or node:child_process")
+                return 0u8
+            }
+        }
+        let body = "{\"approved\":\"${p.hash}\"}\n"
+        let ok = (try std.sys.write_text(trust_path, body)).is_ok()
+        if !ok {
+            eprintln("error: failed to write ${trust_path}")
+            return 1u8
+        }
+        println("approved ${p.hash} -> ${trust_path}")
+        return 0u8
+    }
+
+    if sub == "test" {
+        let ctx = ScriptContext {
+            source: "dictation",
+            application: app,
+            browser_host: canonicalize_url_host(url),
+            browser_url: url,
+        }
+        if test_cmd {
+            if pos.len() < 1 {
+                eprintln("usage: blood-hex --commands test --command PHRASE [--app APP] [--url URL] [--dir DIR]")
+                return 2u8
+            }
+            return match scripting_match_command(rt, pos[0], ctx) {
+                .Ok(m) => {
+                    if !m.matched {
+                        println("matched: false")
+                    } else {
+                        println("matched: ${m.command_id}")
+                        for a in m.actions { println("  action: ${scli_format_action(a)}") }
+                    }
+                    0u8
+                }
+                .Err(e) => {
+                    eprintln("error: ${e}")
+                    1u8
+                }
+            }
+        }
+        if pos.len() < 2 {
+            eprintln("usage: blood-hex --commands test TRANSFORM_ID TEXT [--app APP] [--url URL] [--dir DIR]")
+            return 2u8
+        }
+        let out = scripting_apply_transform(rt, pos[0], pos[1], ctx)
+        println(out)
+        return 0u8
+    }
+
+    eprintln("error: unknown --commands subcommand '${sub}' (expected status|list|test|init|approve)")
+    2u8
+}

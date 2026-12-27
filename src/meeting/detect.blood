@@ -1,0 +1,700 @@
+/// Pure-Blood call provider catalog, `MeetingSettings` policy model, monotonic `MeetingDetector`
+/// state machine (2 s call stability, 20 s unknown browser stability, 2 s dropout grace,
+/// 10 s sleep gap reset, 60 s snooze reset, 3 s call-end + 30 s auto-stop countdown),
+/// and idempotent `plan_meeting_control` (`Hex/src/control/meetings.rs` parity).
+/// Zero `hex_host` imports.
+namespace hex
+
+priv const DETECT_STABLE_CALL_MS: u64 = 2_000
+priv const DETECT_STABLE_BROWSER_MS: u64 = 20_000
+priv const DETECT_DROPOUT_GRACE_MS: u64 = 2_000
+priv const DETECT_MAX_OBS_GAP_MS: u64 = 10_000
+priv const DETECT_ABSENT_RESET_MS: u64 = 60_000
+priv const DETECT_CALL_ENDED_MS: u64 = 3_000
+priv const DETECT_AUTO_STOP_GRACE_MS: u64 = 30_000
+
+@derive(Eq, Show)
+priv struct ActiveMicApp {
+    pid: i32
+    bundle_id: str
+    canonical_key: str
+    display_name: str
+    is_browser: bool
+}
+
+/// Maps a lowercased Windows `.exe` name to its canonical provider key, display label, and browser flag.
+priv fn canonicalize_win_exe_provider(low: str) -> Option<(str, str, bool)> {
+    match low {
+        "slack.exe" | "blood-slack.exe" => .Some(("com.tinyspeck.slackmacgap", "Slack huddles", false))
+        "zoom.exe" => .Some(("us.zoom.xos", "Zoom", false))
+        "ms-teams.exe" | "teams.exe" => .Some(("com.microsoft.teams2", "Microsoft Teams", false))
+        "whatsapp.exe" | "whatsapp.root.exe" => .Some(("net.whatsapp.WhatsApp", "WhatsApp", false))
+        "gather.exe" | "gatherv2.exe" => .Some(("com.gather.GatherV2", "Gather", false))
+        "discord.exe" | "discordcanary.exe" | "discordptb.exe" | "vesktop.exe" => .Some(("com.hnc.Discord", "Discord", false))
+        "tuple.exe" => .Some(("app.tuple.app", "Tuple", false))
+        "signal.exe" | "signal-desktop.exe" => .Some(("org.whispersystems.signal-desktop", "Signal", false))
+        "telegram.exe" | "telegram-desktop.exe" => .Some(("ru.keepcoder.Telegram", "Telegram", false))
+        "webex.exe" | "ciscocollabhost.exe" | "webexhost.exe" | "atmgr.exe" => .Some(("com.webex.meetingmanager", "Webex", false))
+        "wemeetapp.exe" | "wemeet.exe" => .Some(("com.tencent.meeting", "Tencent Meeting", false))
+        "lark.exe" => .Some(("com.larksuite.larkApp", "Lark", false))
+        "roam.exe" => .Some(("inc.wonder.roam", "Roam", false))
+        "brave.exe" => .Some(("com.brave.Browser", "Brave", true))
+        "chrome.exe" | "chromium.exe" => .Some(("com.google.Chrome", "Chrome", true))
+        "arc.exe" => .Some(("company.thebrowser.Browser", "Arc", true))
+        "firefox.exe" => .Some(("org.mozilla.firefox", "Firefox", true))
+        "msedge.exe" => .Some(("com.microsoft.edgemac", "Edge", true))
+        "vivaldi.exe" => .Some(("com.vivaldi.Vivaldi", "Vivaldi", true))
+        "opera.exe" | "opera_gx.exe" => .Some(("com.operasoftware.Opera", "Opera", true))
+        "zen.exe" => .Some(("app.zen-browser.zen", "Zen", true))
+        _ => .None
+    }
+}
+
+/// Maps a lowercased Linux process binary or app name (from `pactl list source-outputs`)
+/// to its canonical provider key, display label, and browser flag.
+priv fn canonicalize_linux_bin_provider(low: str) -> Option<(str, str, bool)> {
+    match low {
+        "slack" | "blood-slack" | "blood slack" => .Some(("com.tinyspeck.slackmacgap", "Slack huddles", false))
+        "zoom" | "zoom.us" => .Some(("us.zoom.xos", "Zoom", false))
+        "teams-for-linux" | "teams" => .Some(("com.microsoft.teams2", "Microsoft Teams", false))
+        "discord" | "discord-canary" | "discord-ptb" | "vesktop" => .Some(("com.hnc.Discord", "Discord", false))
+        "brave" | "brave-browser" => .Some(("com.brave.Browser", "Brave", true))
+        "google-chrome" | "chrome" | "chromium" | "chromium-browser" => .Some(("com.google.Chrome", "Chrome", true))
+        "firefox" | "firefox-bin" | "firefox-esr" => .Some(("org.mozilla.firefox", "Firefox", true))
+        "zen" | "zen-bin" => .Some(("app.zen-browser.zen", "Zen", true))
+        _ => .None
+    }
+}
+
+/// Maps raw macOS bundle IDs (including WebKit/Electron/Chromium audio helper sub-bundles),
+/// Windows `.exe` names, and Linux binary names to canonical call-app or browser provider keys.
+priv fn canonicalize_call_provider(raw_bundle: str, raw_name: str) -> Option<(str, str, bool)> {
+    let b = raw_bundle.trim()
+    if b.len() == 0 { return .None }
+    let low_b = std.text.lower(b)
+    if b.starts_with("com.kitlangton.blood-hex") || b == "anomaly.hex" || b == "anomaly.blood-hex" || b.starts_with("anomaly.blood-hex.") { return .None }
+    if low_b == "blood-hex.exe" || low_b == "blood-hex-dev.exe" || low_b == "hex.exe" || low_b == "blood-hex" || low_b == "blood-hex-dev" || low_b == "hex" { return .None }
+    if low_b.ends_with(".exe") {
+        if canonicalize_win_exe_provider(low_b) is .Some(hit) { return .Some(hit) }
+    }
+
+    if b.starts_with("com.tinyspeck.slackmacgap") || b == "anomaly.blood-slack" || b.starts_with("anomaly.blood-slack.") {
+        return .Some(("com.tinyspeck.slackmacgap", "Slack huddles", false))
+    }
+    if b.starts_with("us.zoom.xos") { return .Some(("us.zoom.xos", "Zoom", false)) }
+    if b.starts_with("com.microsoft.teams2") || b.starts_with("com.microsoft.teams") {
+        return .Some(("com.microsoft.teams2", "Microsoft Teams", false))
+    }
+    if b.starts_with("com.apple.FaceTime") || b == "com.apple.avconferenced" {
+        return .Some(("com.apple.FaceTime", "FaceTime", false))
+    }
+    if b.starts_with("net.whatsapp.WhatsApp") { return .Some(("net.whatsapp.WhatsApp", "WhatsApp", false)) }
+    if b.starts_with("com.gather.GatherV2") { return .Some(("com.gather.GatherV2", "Gather", false)) }
+    if b.starts_with("com.hnc.Discord") { return .Some(("com.hnc.Discord", "Discord", false)) }
+    if b.starts_with("app.tuple.app") { return .Some(("app.tuple.app", "Tuple", false)) }
+    if b.starts_with("org.whispersystems.signal-desktop") { return .Some(("org.whispersystems.signal-desktop", "Signal", false)) }
+    if b.starts_with("ru.keepcoder.Telegram") { return .Some(("ru.keepcoder.Telegram", "Telegram", false)) }
+    if b.starts_with("com.webex.meetingmanager") || b.starts_with("Cisco-Systems.Spark") {
+        return .Some(("com.webex.meetingmanager", "Webex", false))
+    }
+    if b.starts_with("com.tencent.meeting") { return .Some(("com.tencent.meeting", "Tencent Meeting", false)) }
+    if b.starts_with("com.larksuite.larkApp") { return .Some(("com.larksuite.larkApp", "Lark", false)) }
+    if b.starts_with("inc.wonder.roam") { return .Some(("inc.wonder.roam", "Roam", false)) }
+    if b.starts_with("com.apple.mobilephone") { return .Some(("com.apple.mobilephone", "Phone", false)) }
+
+    // Browsers and their WebContent/Audio helpers.
+    if b.starts_with("com.brave.Browser") { return .Some(("com.brave.Browser", "Brave", true)) }
+    if b.starts_with("com.google.Chrome") { return .Some(("com.google.Chrome", "Chrome", true)) }
+    if b.starts_with("company.thebrowser.Browser") { return .Some(("company.thebrowser.Browser", "Arc", true)) }
+    if b.starts_with("com.apple.Safari") || b.starts_with("com.apple.WebKit") {
+        return .Some(("com.apple.Safari", "Safari", true))
+    }
+    if b.starts_with("org.mozilla.firefox") { return .Some(("org.mozilla.firefox", "Firefox", true)) }
+    if b.starts_with("com.microsoft.edgemac") { return .Some(("com.microsoft.edgemac", "Edge", true)) }
+    if b.starts_with("com.vivaldi.Vivaldi") { return .Some(("com.vivaldi.Vivaldi", "Vivaldi", true)) }
+    if b.starts_with("com.operasoftware.Opera") { return .Some(("com.operasoftware.Opera", "Opera", true)) }
+    if b.starts_with("app.zen-browser.zen") { return .Some(("app.zen-browser.zen", "Zen", true)) }
+
+    if !std.os.linux() { return .None }
+    if canonicalize_linux_bin_provider(low_b) is .Some(hit) { return .Some(hit) }
+    let low_n = std.text.lower(raw_name.trim())
+    canonicalize_linux_bin_provider(low_n)
+}
+
+/// Parses `pid\tbundle_id\tname\n` TSV from `host_active_mic_apps_tsv`, deduplicating helper
+/// processes per canonical provider and ordering native call apps ahead of browsers.
+priv fn parse_active_mic_apps_tsv(tsv: str) -> Vec<ActiveMicApp> {
+    let apps: Vec<ActiveMicApp> = []
+    let start: u64 = 0
+    for i in 0..(tsv.len() + 1) {
+        if i == tsv.len() || tsv.byte(i) == '\n' {
+            let line = tsv[start..i].trim()
+            if line.len() > 0 {
+                let t1: Option<u64> = .None
+                let t2: Option<u64> = .None
+                for k in 0..line.len() {
+                    if line.byte(k) == '\t' {
+                        if t1 is .None { t1 = .Some(k) }
+                        else if t2 is .None {
+                            t2 = .Some(k)
+                            break
+                        }
+                    }
+                }
+                if t1 is .Some(a) && t2 is .Some(b) {
+                    let pid_i = parse_i64_checked(line[0..a]) ?? 0
+                    let bundle = line[(a + 1)..b].trim()
+                    let name = line[(b + 1)..line.len()].trim()
+                    if pid_i > 0 && canonicalize_call_provider(bundle, name) is .Some((ckey, label, is_br)) {
+                        let dup = for ex in apps {
+                            if ex.canonical_key == ckey { break true }
+                        } else {
+                            false
+                        }
+                        if !dup {
+                            apps.push(ActiveMicApp {
+                                pid: pid_i.to_i32(),
+                                bundle_id: bundle.clone(),
+                                canonical_key: ckey,
+                                display_name: label,
+                                is_browser: is_br,
+                            })
+                        }
+                    }
+                }
+            }
+            start = i + 1
+        }
+    }
+    // Prioritize native call apps (`is_browser == false`) ahead of browsers.
+    let n = apps.len()
+    for i in 1..n {
+        let j = i
+        while j > 0 && apps[j - 1].is_browser && !apps[j].is_browser {
+            let prev = apps[j - 1].clone()
+            apps[j - 1] = apps[j].clone()
+            apps[j] = prev
+            j -= 1
+        }
+    }
+    apps
+}
+
+// --- Meeting Settings & Provider Policies ----------------------------------------------------
+
+@derive(Eq, Show)
+priv struct MeetingProviderChoice {
+    key: str
+    label: str
+    policy: MeetingPolicy
+}
+
+@derive(Eq, Show)
+pub struct MeetingSettings {
+    priv enabled: bool = false
+    priv default_policy: MeetingPolicy = MeetingPolicy.Ask
+    priv providers: Vec<MeetingProviderChoice> = []
+    priv retention: Option<MeetingRetention> = Option<MeetingRetention>.None
+    priv show_recording_indicator: bool = true
+    priv stop_when_call_ends: bool = false
+    priv speaker_names: bool = true
+    priv descriptive_filenames: bool = true
+    priv output_folder: str = ""
+}
+
+pub fn MeetingSettings.effective_retention(s: MeetingSettings) -> MeetingRetention {
+    s.retention ?? .Week
+}
+
+priv fn canonicalize_provider_site_key(key: str) -> str {
+    let t = key.trim()
+    if t == "teams.live.com" || t == "teams.microsoft.com" {
+        return "com.microsoft.teams2"
+    }
+    t.clone()
+}
+
+pub fn MeetingSettings.policy_for(s: MeetingSettings, key: str) -> MeetingPolicy {
+    let ck = canonicalize_provider_site_key(key)
+    for p in s.providers {
+        if canonicalize_provider_site_key(p.key) == ck { return p.policy }
+    }
+    s.default_policy
+}
+
+
+/// Updates `default_policy`, moving any provider entries that followed the previous default
+/// (`Hex/src/app_settings/meetings.rs` parity).
+pub fn MeetingSettings.set_default_policy(mut s: MeetingSettings, policy: MeetingPolicy) {
+    let old = s.default_policy
+    for p in mut s.providers {
+        if p.policy == old {
+            p.policy = policy
+        }
+    }
+    s.default_policy = policy
+}
+
+pub fn MeetingSettings.set_provider(mut s: MeetingSettings, key: str, label: str, policy: MeetingPolicy) -> bool {
+    let ck = canonicalize_provider_site_key(key)
+    let match_idx: Option<u64> = .None
+    let has_dups = false
+    for i in 0..s.providers.len() {
+        if canonicalize_provider_site_key(s.providers[i].key) == ck {
+            if match_idx is .None { match_idx = .Some(i) } else { has_dups = true }
+        }
+    }
+    if !has_dups {
+        if match_idx is .Some(idx) {
+            let changed = s.providers[idx].policy != policy || s.providers[idx].key != ck
+            s.providers[idx] = MeetingProviderChoice { key: ck, label: label.clone(), policy }
+            return changed
+        }
+        s.providers.push(MeetingProviderChoice { key: ck, label: label.clone(), policy })
+        return true
+    }
+    let kept: Vec<MeetingProviderChoice> = []
+    for i in 0..s.providers.len() {
+        if match_idx == .Some(i) {
+            kept.push(s.providers[i].clone())
+        } else if canonicalize_provider_site_key(s.providers[i].key) != ck {
+            kept.push(s.providers[i].clone())
+        }
+    }
+    kept[match_idx ?? 0] = MeetingProviderChoice { key: ck, label: label.clone(), policy }
+    s.providers = move kept
+    true
+}
+
+/// Serializes `providers` to compact `key|label|policy;...` for SQLite `settings`.
+priv fn serialize_meeting_providers(providers: [MeetingProviderChoice]) -> str {
+    let out = ""
+    for i in 0..providers.len() {
+        if i > 0 { out.push(";") }
+        let p = providers[i]
+        out.push("${p.key}|${p.label}|${p.policy.slug()}")
+    }
+    out
+}
+
+priv fn parse_meeting_providers(raw: str) -> Vec<MeetingProviderChoice> {
+    let out: Vec<MeetingProviderChoice> = []
+    let start: u64 = 0
+    for i in 0..(raw.len() + 1) {
+        if i == raw.len() || raw.byte(i) == ';' {
+            let item = raw[start..i].trim()
+            if item.len() > 0 {
+                let p1: Option<u64> = .None
+                let p2: Option<u64> = .None
+                for k in 0..item.len() {
+                    if item.byte(k) == '|' {
+                        if p1 is .None { p1 = .Some(k) }
+                        else if p2 is .None {
+                            p2 = .Some(k)
+                            break
+                        }
+                    }
+                }
+                if p1 is .Some(a) && p2 is .Some(b) {
+                    let key = item[0..a].trim()
+                    let label = item[(a + 1)..b].trim()
+                    if key.len() > 0 && MeetingPolicy.from_slug(item[(b + 1)..item.len()]) is .Some(pol) {
+                        let ck = canonicalize_provider_site_key(key)
+                        let dup = for ex in out {
+                            if ex.key == ck { break true }
+                        } else {
+                            false
+                        }
+                        if !dup {
+                            out.push(MeetingProviderChoice {
+                                key: ck.clone(),
+                                label: if label.len() > 0 { label.clone() } else { ck.clone() },
+                                policy: pol,
+                            })
+                        }
+                    }
+                }
+            }
+            start = i + 1
+        }
+    }
+    out
+}
+
+// --- Monotonic Call Detector & Auto-Stop State Machine ---------------------------------------
+
+@derive(Eq, Show)
+pub struct MeetingCandidate {
+    priv provider_key: str
+    priv app_label: str
+    priv bundle_id: str
+    priv is_browser: bool
+}
+
+pub fn MeetingCandidate.offer_headline(c: MeetingCandidate) -> str {
+    if c.provider_key == "com.tinyspeck.slackmacgap" {
+        "Slack huddle detected"
+    } else {
+        "${c.app_label} call detected"
+    }
+}
+
+@derive(Eq, Show)
+priv enum MeetingDetectEvent {
+    None
+    Offer { offer_id: u64, candidate: MeetingCandidate }
+    AutoRecord { candidate: MeetingCandidate }
+    OfferWithdrawn { offer_id: u64 }
+    CallEnded { app_label: str, auto_stop_at_ms: Option<u64> }
+    CallReturned
+    AutoStopDue
+}
+
+pub struct MeetingDetector {
+    priv candidate_key: str = ""
+    priv candidate_since_ms: u64 = 0
+    priv candidate_last_seen_ms: u64 = 0
+    priv last_obs_ms: u64 = 0
+    priv active_offer_id: u64 = 0
+    priv active_offer_key: str = ""
+    priv next_offer_id: u64 = 1
+    priv snoozed_key: str = ""
+    priv snoozed_absent_since_ms: u64 = 0
+    /// Active recording call-end tracking.
+    priv rec_watch_key: str = ""
+    priv rec_watch_label: str = ""
+    priv rec_seen_on_mic: bool = false
+    priv rec_absent_since_ms: u64 = 0
+    priv rec_call_ended_emitted: bool = false
+    priv rec_auto_stop_due_ms: u64 = 0
+    priv rec_keep_recording: bool = false
+}
+
+pub fn MeetingDetector.new() -> MeetingDetector {
+    MeetingDetector {}
+}
+
+pub fn MeetingDetector.begin_recording_watch(mut d: MeetingDetector, provider_key: str, app_label: str) {
+    d.active_offer_id = 0
+    d.active_offer_key = ""
+    d.rec_watch_key = provider_key.clone()
+    d.rec_watch_label = app_label.clone()
+    d.rec_seen_on_mic = false
+    d.rec_absent_since_ms = 0
+    d.rec_call_ended_emitted = false
+    d.rec_auto_stop_due_ms = 0
+    d.rec_keep_recording = false
+}
+
+pub fn MeetingDetector.clear_recording_watch(mut d: MeetingDetector, snooze_at_ms: u64) {
+    if d.rec_watch_key.len() > 0 {
+        d.snoozed_key = d.rec_watch_key.clone()
+        d.snoozed_absent_since_ms = snooze_at_ms
+    }
+    d.rec_watch_key = ""
+    d.rec_watch_label = ""
+    d.rec_seen_on_mic = false
+    d.rec_absent_since_ms = 0
+    d.rec_call_ended_emitted = false
+    d.rec_auto_stop_due_ms = 0
+    d.rec_keep_recording = false
+}
+
+pub fn MeetingDetector.dismiss_offer(mut d: MeetingDetector, now_ms: u64) {
+    if d.active_offer_key.len() > 0 {
+        d.snoozed_key = d.active_offer_key.clone()
+        d.snoozed_absent_since_ms = now_ms
+    }
+    d.active_offer_id = 0
+    d.active_offer_key = ""
+}
+
+pub fn MeetingDetector.keep_recording(mut d: MeetingDetector) {
+    d.rec_keep_recording = true
+    d.rec_auto_stop_due_ms = 0
+    d.rec_call_ended_emitted = false
+}
+
+/// Steps call detection on one observation of active microphone applications.
+pub fn MeetingDetector.observe(
+    mut d: MeetingDetector,
+    apps: [ActiveMicApp],
+    settings: MeetingSettings,
+    is_recording: bool,
+    now_ms: u64,
+) -> MeetingDetectEvent {
+    if !settings.enabled { return .None }
+    let sleep_gap = d.last_obs_ms > 0 && now_ms > d.last_obs_ms + DETECT_MAX_OBS_GAP_MS
+    d.last_obs_ms = now_ms
+
+    // 1. While recording a tracked call app, watch for call end / return.
+    if is_recording {
+        if d.rec_watch_key.len() == 0 { return .None }
+        let present = for a in apps {
+            if a.canonical_key == d.rec_watch_key { break true }
+        } else {
+            false
+        }
+        if present {
+            d.rec_seen_on_mic = true
+            d.rec_absent_since_ms = 0
+            let was_ended = d.rec_call_ended_emitted
+            d.rec_call_ended_emitted = false
+            d.rec_auto_stop_due_ms = 0
+            d.rec_keep_recording = false
+            return if was_ended { .CallReturned } else { .None }
+        }
+        if !d.rec_seen_on_mic { return .None }
+        if d.rec_absent_since_ms == 0 || sleep_gap {
+            d.rec_absent_since_ms = now_ms
+            return .None
+        }
+        if d.rec_auto_stop_due_ms > 0 && now_ms >= d.rec_auto_stop_due_ms && !d.rec_keep_recording {
+            d.rec_auto_stop_due_ms = 0
+            return .AutoStopDue
+        }
+        if !d.rec_call_ended_emitted && !d.rec_keep_recording && now_ms >= d.rec_absent_since_ms + DETECT_CALL_ENDED_MS {
+            d.rec_call_ended_emitted = true
+            let stop_at: Option<u64> = if settings.stop_when_call_ends {
+                let due = now_ms + DETECT_AUTO_STOP_GRACE_MS
+                d.rec_auto_stop_due_ms = due
+                .Some(due)
+            } else {
+                .None
+            }
+            return .CallEnded { app_label: d.rec_watch_label.clone(), auto_stop_at_ms: stop_at }
+        }
+        return .None
+    }
+
+    // 2. Clear snooze once the snoozed app has stayed off the microphone for 60 s.
+    if d.snoozed_key.len() > 0 {
+        let snoozed_present = for a in apps {
+            if a.canonical_key == d.snoozed_key { break true }
+        } else {
+            false
+        }
+        if snoozed_present {
+            d.snoozed_absent_since_ms = 0
+        } else if d.snoozed_absent_since_ms == 0 {
+            d.snoozed_absent_since_ms = now_ms
+        } else if now_ms >= d.snoozed_absent_since_ms + DETECT_ABSENT_RESET_MS {
+            d.snoozed_key = ""
+            d.snoozed_absent_since_ms = 0
+        }
+    }
+
+    // 3. Withdraw an unanswered offer if its app left the microphone beyond dropout grace.
+    if d.active_offer_id != 0 {
+        let still_here = for a in apps {
+            if a.canonical_key == d.active_offer_key { break true }
+        } else {
+            false
+        }
+        if still_here {
+            d.candidate_last_seen_ms = now_ms
+            return .None
+        }
+        if now_ms > d.candidate_last_seen_ms + DETECT_DROPOUT_GRACE_MS {
+            let old_id = d.active_offer_id
+            d.active_offer_id = 0
+            d.active_offer_key = ""
+            d.candidate_key = ""
+            return .OfferWithdrawn { offer_id: old_id }
+        }
+        return .None
+    }
+
+    // 4. Pick highest-priority eligible active mic app.
+    let picked: Option<ActiveMicApp> = .None
+    for a in apps {
+        if a.canonical_key != d.snoozed_key {
+            let pol = settings.policy_for(a.canonical_key)
+            if !(pol is .NeverOffer) {
+                picked = .Some(a.clone())
+                break
+            }
+        }
+    }
+    let .Some(app) = picked else {
+        if d.candidate_key.len() > 0 && now_ms > d.candidate_last_seen_ms + DETECT_DROPOUT_GRACE_MS {
+            d.candidate_key = ""
+        }
+        return .None
+    }
+
+    if sleep_gap || d.candidate_key != app.canonical_key {
+        d.candidate_key = app.canonical_key.clone()
+        d.candidate_since_ms = now_ms
+        d.candidate_last_seen_ms = now_ms
+        return .None
+    }
+    d.candidate_last_seen_ms = now_ms
+    // Slack desktop holds the mic for short audio clips too, so require browser-length stability (Hex #4168).
+    let needed = if app.is_browser || app.canonical_key == "com.tinyspeck.slackmacgap" { DETECT_STABLE_BROWSER_MS } else { DETECT_STABLE_CALL_MS }
+    if now_ms < d.candidate_since_ms + needed {
+        return .None
+    }
+
+    let cand = MeetingCandidate {
+        provider_key: app.canonical_key.clone(),
+        app_label: app.display_name.clone(),
+        bundle_id: app.bundle_id.clone(),
+        is_browser: app.is_browser,
+    }
+    match settings.policy_for(app.canonical_key) {
+        MeetingPolicy.AlwaysRecord => {
+            d.candidate_key = ""
+            .AutoRecord { candidate: cand }
+        }
+        MeetingPolicy.Ask => {
+            let oid = d.next_offer_id
+            d.next_offer_id += 1
+            d.active_offer_id = oid
+            d.active_offer_key = cand.provider_key.clone()
+            .Offer { offer_id: oid, candidate: cand }
+        }
+        MeetingPolicy.NeverOffer => .None
+    }
+}
+
+// --- Idempotent Meeting Control Planner (`Hex/src/control/meetings.rs` parity) ---------------
+
+@derive(Eq, Show)
+pub enum MeetingMenuState {
+    Idle
+    Starting { stopping: bool }
+    Recording {
+        id: str
+        title: str
+        started_at_ms: u64
+        app: Option<str>
+        warning: Option<TrackWarning>
+        stopping: bool
+    }
+    Transcribing { id: Option<str> }
+}
+
+pub fn MeetingMenuState.state_slug(st: MeetingMenuState) -> str {
+    match st {
+        MeetingMenuState.Idle => "idle"
+        MeetingMenuState.Starting { stopping } => if stopping { "stopping" } else { "starting" }
+        MeetingMenuState.Recording { stopping, .. } => if stopping { "stopping" } else { "recording" }
+        MeetingMenuState.Transcribing => "transcribing"
+    }
+}
+
+pub fn MeetingMenuState.meeting_id(st: MeetingMenuState) -> Option<str> {
+    match st {
+        MeetingMenuState.Recording { id, .. } => .Some(id.clone())
+        MeetingMenuState.Transcribing { id } => id.clone()
+        _ => .None
+    }
+}
+
+@derive(Eq, Show)
+priv enum MeetingControlPlan {
+    Start { title: Option<str> }
+    Stop
+    StopMeeting { id: str }
+    Unchanged { message: str }
+    Busy { message: str }
+    MeetingMismatch { message: str }
+}
+
+/// Exact control transition planner matching `Hex/src/control/meetings.rs::plan`.
+priv fn plan_meeting_control(
+    state: MeetingMenuState,
+    stop: bool,
+    title: Option<str>,
+    expected_id: Option<str>,
+) -> MeetingControlPlan {
+    if stop {
+        if expected_id is .Some(exp) && exp.trim().len() > 0 {
+            let e = exp.trim()
+            match state {
+                MeetingMenuState.Recording { id, .. } => {
+                    if id != e {
+                        return .MeetingMismatch { message: "the meeting recording is ${id}, not ${e}" }
+                    }
+                }
+                MeetingMenuState.Starting => {
+                    return .MeetingMismatch { message: "a meeting is still starting and has no id yet, so it isn't ${e}" }
+                }
+                _ => ()
+            }
+        }
+        return match state {
+            MeetingMenuState.Idle => .Unchanged { message: "No meeting is recording" }
+            MeetingMenuState.Transcribing => .Unchanged { message: "The meeting is already transcribing" }
+            MeetingMenuState.Starting { stopping } => {
+                if stopping {
+                    .Unchanged { message: "The meeting is already stopping" }
+                } else {
+                    match expected_id {
+                        .Some(id) => if id.trim().len() > 0 { .StopMeeting { id: id.trim().clone() } } else { .Stop }
+                        .None => .Stop
+                    }
+                }
+            }
+            MeetingMenuState.Recording { stopping, .. } => {
+                if stopping {
+                    .Unchanged { message: "The meeting is already stopping" }
+                } else {
+                    match expected_id {
+                        .Some(id) => if id.trim().len() > 0 { .StopMeeting { id: id.trim().clone() } } else { .Stop }
+                        .None => .Stop
+                    }
+                }
+            }
+        }
+    }
+
+    match state {
+        MeetingMenuState.Starting { stopping } => {
+            if stopping {
+                .Busy { message: "the last meeting is stopping; a new recording can start once it finishes transcribing" }
+            } else {
+                .Unchanged { message: "A meeting recording is already starting" }
+            }
+        }
+        MeetingMenuState.Recording { title: rec_title, stopping, .. } => {
+            if stopping {
+                .Busy { message: "the last meeting is stopping; a new recording can start once it finishes transcribing" }
+            } else {
+                .Unchanged { message: "Already recording \"${rec_title}\"" }
+            }
+        }
+        MeetingMenuState.Transcribing => {
+            .Busy { message: "the last meeting is still transcribing; try again when it finishes" }
+        }
+        MeetingMenuState.Idle => {
+            let clean_title: Option<str> = match title {
+                .Some(t) => if t.trim().len() > 0 { .Some(t.trim().clone()) } else { .None }
+                .None => .None
+            }
+            .Start { title: clean_title }
+        }
+    }
+}
+
+priv fn format_meeting_status_json(state: MeetingMenuState, now_ms: u64) -> str {
+    let s = "{\"state\":\"${state.state_slug()}\""
+    match state {
+        MeetingMenuState.Recording { id, title, started_at_ms, app, warning, .. } => {
+            let elapsed = if now_ms > started_at_ms { (now_ms - started_at_ms) / 1_000 } else { 0 }
+            s.push(",\"id\":\"${json_escape_str(id)}\"")
+            s.push(",\"title\":\"${json_escape_str(title)}\"")
+            s.push(",\"elapsed_seconds\":${elapsed}")
+            s.push(",\"started_at_ms\":${started_at_ms}")
+            if app is .Some(a) { s.push(",\"app\":\"${json_escape_str(a)}\"") }
+            if warning is .Some(w) { s.push(",\"warning\":\"${w.slug()}\"") }
+        }
+        MeetingMenuState.Transcribing { id } => {
+            if id is .Some(mid) { s.push(",\"id\":\"${json_escape_str(mid)}\"") }
+        }
+        _ => ()
+    }
+    s.push("}")
+    s
+}

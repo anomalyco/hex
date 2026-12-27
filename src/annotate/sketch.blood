@@ -1,0 +1,484 @@
+namespace hex
+
+priv const ask_group_pad: f64 = 0.08
+priv const ask_autocrop_margin: f64 = 0.12
+priv const ask_autocrop_min_w: f64 = 0.35
+priv const ask_autocrop_min_h: f64 = 0.28
+priv const ask_autocrop_max_cover: f64 = 0.88
+priv fn ask_pt_x(pts: [i64], i: u64) -> f64 { pts[i * 3u64].to_f64() }
+priv fn ask_pt_y(pts: [i64], i: u64) -> f64 { pts[i * 3u64 + 1u64].to_f64() }
+priv fn ask_dist(ax: f64, ay: f64, bx: f64, by: f64) -> f64 {
+    let dx: f64 = bx - ax
+    let dy: f64 = by - ay
+    std.f64.sqrt(dx * dx + dy * dy)
+}
+priv fn ask_dist2_to_seg(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64) -> f64 {
+    let dx: f64 = bx - ax
+    let dy: f64 = by - ay
+    let len2: f64 = dx * dx + dy * dy
+    if len2 <= 0.0 {
+        let ex: f64 = px - ax
+        let ey: f64 = py - ay
+        return ex * ex + ey * ey
+    }
+    let t_raw: f64 = ((px - ax) * dx + (py - ay) * dy) / len2
+    let t: f64 = if t_raw < 0.0 { 0.0 } else if t_raw > 1.0 { 1.0 } else { t_raw }
+    let qx: f64 = ax + t * dx
+    let qy: f64 = ay + t * dy
+    let ex: f64 = px - qx
+    let ey: f64 = py - qy
+    ex * ex + ey * ey
+}
+priv fn ask_box_from_pts(pts: [i64]) -> Option<NormBox> {
+    let n: u64 = pts.len() / 3u64
+    if n == 0u64 { return .None }
+    let min_x: i64 = pts[0u64]
+    let max_x: i64 = min_x
+    let min_y: i64 = pts[1u64]
+    let max_y: i64 = min_y
+    let i: u64 = 1u64
+    while i < n {
+        let x: i64 = pts[i * 3u64]
+        let y: i64 = pts[i * 3u64 + 1u64]
+        if x < min_x { min_x = x }
+        if x > max_x { max_x = x }
+        if y < min_y { min_y = y }
+        if y > max_y { max_y = y }
+        i += 1u64
+    }
+    let scale: f64 = ANNOT_COORD_SCALE.to_f64()
+    .Some(NormBox {
+        x0: min_x.to_f64() / scale, y0: min_y.to_f64() / scale,
+        x1: max_x.to_f64() / scale, y1: max_y.to_f64() / scale,
+    })
+}
+priv fn annot_simplify_stroke(s: AnnotationStroke, eps_scaled: f64) -> AnnotationStroke {
+    let n: u64 = s.pts.len() / 3u64
+    if n <= 2u64 || !std.f64.is_finite(eps_scaled) || eps_scaled <= 0.0 { return s.clone() }
+    let eps2: f64 = eps_scaled * eps_scaled
+    let src_pts: Vec<i64> = s.pts.clone()
+    let pts: [i64] = src_pts.view_of()
+    let keep: Vec<u8> = Vec.with_capacity(n)
+    for _ in 0..n { keep.push(0u8) }
+    keep[0u64] = 1u8
+    keep[n - 1u64] = 1u8
+    let stack: Vec<u64> = []
+    stack.push(0u64)
+    stack.push(n - 1u64)
+    while stack.len() >= 2u64 {
+        let slen: u64 = stack.len()
+        let end: u64 = stack[slen - 1u64]
+        let start: u64 = stack[slen - 2u64]
+        stack.truncate(slen - 2u64)
+        if end <= start + 1u64 { continue }
+        let ax: f64 = ask_pt_x(pts, start)
+        let ay: f64 = ask_pt_y(pts, start)
+        let bx: f64 = ask_pt_x(pts, end)
+        let by: f64 = ask_pt_y(pts, end)
+        let far: u64 = start
+        let far_d2: f64 = 0.0
+        let k: u64 = start + 1u64
+        while k < end {
+            let px: f64 = ask_pt_x(pts, k)
+            let py: f64 = ask_pt_y(pts, k)
+            let d2: f64 = ask_dist2_to_seg(px, py, ax, ay, bx, by)
+            if d2 > far_d2 {
+                far_d2 = d2
+                far = k
+            }
+            k += 1u64
+        }
+        if far_d2 > eps2 {
+            keep[far] = 1u8
+            stack.push(start)
+            stack.push(far)
+            stack.push(far)
+            stack.push(end)
+        }
+    }
+    let out_pts: Vec<i64> = Vec.with_capacity(n * 3u64)
+    let i: u64 = 0u64
+    while i < n {
+        if keep[i] != 0u8 {
+            out_pts.push(pts[i * 3u64])
+            out_pts.push(pts[i * 3u64 + 1u64])
+            out_pts.push(pts[i * 3u64 + 2u64])
+        }
+        i += 1u64
+    }
+    let out: AnnotationStroke = s.clone()
+    out.pts = out_pts
+    out
+}
+priv fn ask_line_desc(px_w: f64, px_h: f64) -> str {
+    if px_w >= px_h * 2.0 { "underline" }
+    else if px_h >= px_w * 2.0 { "vertical line" }
+    else { "diagonal line" }
+}
+priv fn ask_classify_points(pts: [i64], fw: i64, fh: i64, tool: str) -> (str, str) {
+    if tool == "arrow" { return ("arrow", "arrow") }
+    if tool == "rect" || tool == "rectangle" || tool == "box" { return ("rect", "boxed area") }
+    if tool == "circle" || tool == "ellipse" || tool == "oval" { return ("circle", "circled area") }
+    if tool == "dot" || tool == "point" { return ("dot", "point") }
+    if tool == "underline" { return ("line", "underline") }
+    let n: u64 = pts.len() / 3u64
+    if n == 0u64 { return ("freehand", "sketch") }
+    if n == 1u64 { return ("dot", "point") }
+    let scale: f64 = ANNOT_COORD_SCALE.to_f64()
+    let min_x: f64 = pts[0u64].to_f64() / scale
+    let max_x: f64 = min_x
+    let min_y: f64 = pts[1u64].to_f64() / scale
+    let max_y: f64 = min_y
+    let path_len: f64 = 0.0
+    let prev_x: f64 = min_x
+    let prev_y: f64 = min_y
+    let i: u64 = 1u64
+    while i < n {
+        let x: f64 = pts[i * 3u64].to_f64() / scale
+        let y: f64 = pts[i * 3u64 + 1u64].to_f64() / scale
+        if x < min_x { min_x = x }
+        if x > max_x { max_x = x }
+        if y < min_y { min_y = y }
+        if y > max_y { max_y = y }
+        path_len += ask_dist(prev_x, prev_y, x, y)
+        prev_x = x
+        prev_y = y
+        i += 1u64
+    }
+    let w: f64 = max_x - min_x
+    let h: f64 = max_y - min_y
+    let diag: f64 = std.f64.sqrt(w * w + h * h)
+    let aspect: f64 = if fw > 0 && fh > 0 { fw.to_f64() / fh.to_f64() } else { 1.0 }
+    let px_w: f64 = w * aspect
+    let px_h: f64 = h
+    if (w <= 0.025 && h <= 0.025) || (n <= 2u64 && diag <= 0.03) {
+        return ("dot", "point")
+    }
+    let fx: f64 = pts[0u64].to_f64() / scale
+    let fy: f64 = pts[1u64].to_f64() / scale
+    let lx: f64 = pts[(n - 1u64) * 3u64].to_f64() / scale
+    let ly: f64 = pts[(n - 1u64) * 3u64 + 1u64].to_f64() / scale
+    let gap: f64 = ask_dist(fx, fy, lx, ly)
+    let max_chord_dev: f64 = 0.0
+    if gap > 0.0001 {
+        let j: u64 = 0u64
+        while j < n {
+            let x: f64 = pts[j * 3u64].to_f64() / scale
+            let y: f64 = pts[j * 3u64 + 1u64].to_f64() / scale
+            let d: f64 = std.f64.sqrt(ask_dist2_to_seg(x, y, fx, fy, lx, ly))
+            if d > max_chord_dev { max_chord_dev = d }
+            j += 1u64
+        }
+    }
+    let straight: bool = gap > 0.0001 && path_len <= gap * 1.2 + 0.004 && max_chord_dev <= gap * 0.10 + 0.004
+    let closed: bool = path_len > 0.06 && gap <= path_len * 0.15 && gap <= diag * 0.5
+    let corner_r: f64 = std.num.max(0.006, std.num.min(w, h) * 0.05)
+    let tl: bool = false
+    let tr: bool = false
+    let bl: bool = false
+    let br: bool = false
+    let idx: u64 = 0u64
+    while idx < n {
+        let x: f64 = pts[idx * 3u64].to_f64() / scale
+        let y: f64 = pts[idx * 3u64 + 1u64].to_f64() / scale
+        if !tl && ask_dist(x, y, min_x, min_y) <= corner_r { tl = true }
+        if !tr && ask_dist(x, y, max_x, min_y) <= corner_r { tr = true }
+        if !bl && ask_dist(x, y, min_x, max_y) <= corner_r { bl = true }
+        if !br && ask_dist(x, y, max_x, max_y) <= corner_r { br = true }
+        idx += 1u64
+    }
+    let corners: u64 = 0u64
+    if tl { corners += 1u64 }
+    if tr { corners += 1u64 }
+    if bl { corners += 1u64 }
+    if br { corners += 1u64 }
+    if !straight && w >= 0.02 && h >= 0.02 && corners >= 3u64 && (closed || corners >= 4u64) {
+        return ("rect", "boxed area")
+    }
+    let mx: f64 = std.num.max(px_w, px_h)
+    let mn: f64 = std.num.min(px_w, px_h)
+    let nmin: f64 = std.num.min(w, h)
+    if closed && w >= 0.025 && h >= 0.025 && mn > 0.0 && mx <= mn * 2.2 && path_len >= 2.0 * nmin {
+        return ("circle", "circled area")
+    }
+    if straight { return ("line", ask_line_desc(px_w, px_h)) }
+    ("freehand", "sketch")
+}
+priv fn annot_classify_stroke(s: AnnotationStroke) -> (str, str) {
+    let pts: [i64] = s.pts.view_of()
+    ask_classify_points(pts, s.fw, s.fh, s.tool)
+}
+priv fn ask_box_union(a: NormBox, b: NormBox) -> NormBox {
+    NormBox {
+        x0: std.num.min(a.x0, b.x0), y0: std.num.min(a.y0, b.y0),
+        x1: std.num.max(a.x1, b.x1), y1: std.num.max(a.y1, b.y1),
+    }
+}
+priv fn ask_boxes_overlap_padded(a: NormBox, b: NormBox, pad: f64) -> bool {
+    a.x0 <= b.x1 + pad && b.x0 <= a.x1 + pad && a.y0 <= b.y1 + pad && b.y0 <= a.y1 + pad
+}
+priv fn ask_arrow_orient(shaft: AnnotationStroke, head: AnnotationStroke) -> bool {
+    let sp: [i64] = shaft.pts.view_of()
+    let hp: [i64] = head.pts.view_of()
+    let (s_shape, _) = ask_classify_points(sp, shaft.fw, shaft.fh, shaft.tool)
+    if s_shape != "line" { return false }
+    let sn: u64 = sp.len() / 3u64
+    let hn: u64 = hp.len() / 3u64
+    if sn < 2u64 || hn < 2u64 { return false }
+    let scale: f64 = ANNOT_COORD_SCALE.to_f64()
+    let ax: f64 = sp[0u64].to_f64() / scale
+    let ay: f64 = sp[1u64].to_f64() / scale
+    let bx: f64 = sp[(sn - 1u64) * 3u64].to_f64() / scale
+    let by: f64 = sp[(sn - 1u64) * 3u64 + 1u64].to_f64() / scale
+    let shaft_len: f64 = ask_dist(ax, ay, bx, by)
+    if shaft_len < 0.04 { return false }
+    let (hs, _) = ask_classify_points(hp, head.fw, head.fh, head.tool)
+    if hs == "rect" || hs == "circle" || hs == "dot" { return false }
+    let path_len: f64 = 0.0
+    let prev_x: f64 = hp[0u64].to_f64() / scale
+    let prev_y: f64 = hp[1u64].to_f64() / scale
+    let min_end: f64 = 1.0e9
+    let i: u64 = 0u64
+    while i < hn {
+        let x: f64 = hp[i * 3u64].to_f64() / scale
+        let y: f64 = hp[i * 3u64 + 1u64].to_f64() / scale
+        if i > 0u64 { path_len += ask_dist(prev_x, prev_y, x, y) }
+        let da: f64 = ask_dist(x, y, ax, ay)
+        let db: f64 = ask_dist(x, y, bx, by)
+        let dm: f64 = std.num.min(da, db)
+        if dm < min_end { min_end = dm }
+        prev_x = x
+        prev_y = y
+        i += 1u64
+    }
+    let hfx: f64 = hp[0u64].to_f64() / scale
+    let hfy: f64 = hp[1u64].to_f64() / scale
+    let hlx: f64 = hp[(hn - 1u64) * 3u64].to_f64() / scale
+    let hly: f64 = hp[(hn - 1u64) * 3u64 + 1u64].to_f64() / scale
+    let h_chord: f64 = ask_dist(hfx, hfy, hlx, hly)
+    if h_chord <= 0.008 { return false }
+    if path_len < h_chord * 1.25 { return false }
+    if path_len > shaft_len * 1.1 { return false }
+    let tol: f64 = std.num.max(0.06, shaft_len * 0.25)
+    if min_end > tol { return false }
+    let max_dev: f64 = 0.0
+    let j: u64 = 0u64
+    while j < hn {
+        let x: f64 = hp[j * 3u64].to_f64() / scale
+        let y: f64 = hp[j * 3u64 + 1u64].to_f64() / scale
+        let d: f64 = std.f64.sqrt(ask_dist2_to_seg(x, y, hfx, hfy, hlx, hly))
+        if d > max_dev { max_dev = d }
+        j += 1u64
+    }
+    max_dev >= h_chord * 0.12
+}
+priv fn ask_cross_orient(a: AnnotationStroke, b: AnnotationStroke) -> bool {
+    let ap: [i64] = a.pts.view_of()
+    let bp: [i64] = b.pts.view_of()
+    let (sa, _) = ask_classify_points(ap, a.fw, a.fh, a.tool)
+    let (sb, _) = ask_classify_points(bp, b.fw, b.fh, b.tool)
+    if sa != "line" || sb != "line" { return false }
+    let an: u64 = ap.len() / 3u64
+    let bn: u64 = bp.len() / 3u64
+    if an < 2u64 || bn < 2u64 { return false }
+    let scale: f64 = ANNOT_COORD_SCALE.to_f64()
+    let a0x: f64 = ap[0u64].to_f64() / scale
+    let a0y: f64 = ap[1u64].to_f64() / scale
+    let a1x: f64 = ap[(an - 1u64) * 3u64].to_f64() / scale
+    let a1y: f64 = ap[(an - 1u64) * 3u64 + 1u64].to_f64() / scale
+    let b0x: f64 = bp[0u64].to_f64() / scale
+    let b0y: f64 = bp[1u64].to_f64() / scale
+    let b1x: f64 = bp[(bn - 1u64) * 3u64].to_f64() / scale
+    let b1y: f64 = bp[(bn - 1u64) * 3u64 + 1u64].to_f64() / scale
+    let al: f64 = ask_dist(a0x, a0y, a1x, a1y)
+    let bl: f64 = ask_dist(b0x, b0y, b1x, b1y)
+    if al < 0.03 || bl < 0.03 { return false }
+    let rx: f64 = a1x - a0x
+    let ry: f64 = a1y - a0y
+    let sx: f64 = b1x - b0x
+    let sy: f64 = b1y - b0y
+    let denom: f64 = rx * sy - ry * sx
+    let sin_angle: f64 = std.f64.abs(denom) / (al * bl)
+    if sin_angle < 0.45 { return false }
+    let qx: f64 = b0x - a0x
+    let qy: f64 = b0y - a0y
+    let t: f64 = (qx * sy - qy * sx) / denom
+    let u: f64 = (qx * ry - qy * rx) / denom
+    t >= 0.12 && t <= 0.88 && u >= 0.12 && u <= 0.88
+}
+priv fn ask_classify_pair(a: AnnotationStroke, b: AnnotationStroke) -> (str, str) {
+    if ask_arrow_orient(a, b) || ask_arrow_orient(b, a) {
+        return ("arrow", "arrow")
+    }
+    if ask_cross_orient(a, b) { return ("cross", "crossed lines") }
+    ("freehand", "sketch")
+}
+priv fn annot_is_laser_tool(tool: str) -> bool {
+    let t = tool.trim()
+    t == "laser" || t == "5"
+}
+
+priv fn annot_group_marks(strokes: [AnnotationStroke]) -> Vec<AnnotationMark> {
+    let marks: Vec<AnnotationMark> = []
+    let i: u64 = 0u64
+    while i < strokes.len() {
+        let stroke: AnnotationStroke = strokes[i].clone()
+        if annot_is_laser_tool(stroke.tool) {
+            i += 1u64
+            continue
+        }
+        let pts: [i64] = stroke.pts.view_of()
+        let box_opt: Option<NormBox> = ask_box_from_pts(pts)
+        if box_opt is .Some(box) {
+            let t_a: u64 = if stroke.t0 <= stroke.t1 { stroke.t0 } else { stroke.t1 }
+            let t_b: u64 = if stroke.t0 <= stroke.t1 { stroke.t1 } else { stroke.t0 }
+            let chosen: u64 = marks.len()
+            let j: u64 = marks.len()
+            while j > 0u64 {
+                j -= 1u64
+                let m: AnnotationMark = marks[j].clone()
+                let gap_ms: u64 = if t_a > m.t1 { t_a - m.t1 } else if m.t0 > t_b { m.t0 - t_b } else { 0u64 }
+                let can_add: bool = m.strokes.len() < ANNOT_MAX_MARK_STROKES
+                if can_add && gap_ms <= ANNOT_MARK_GAP_MS && ask_boxes_overlap_padded(m.box_norm, box, ask_group_pad) {
+                    chosen = j
+                    break
+                }
+            }
+            if chosen < marks.len() {
+                let updated: AnnotationMark = marks[chosen].clone()
+                updated.strokes.push(i)
+                if t_a < updated.t0 { updated.t0 = t_a }
+                if t_b > updated.t1 { updated.t1 = t_b }
+                updated.box_norm = ask_box_union(updated.box_norm, box)
+                marks[chosen] = updated
+            } else {
+                let next_id: u64 = marks.len() + 1u64
+                let id_text: str = "m${next_id}"
+                marks.push(AnnotationMark {
+                    id: id_text, strokes: [i], t0: t_a, t1: t_b, box_norm: box,
+                    shape: "freehand", description: "sketch", frame: "", label: "",
+                })
+            }
+        }
+        i += 1u64
+    }
+    let total: u64 = marks.len()
+    let mi: u64 = 0u64
+    while mi < total {
+        let m: AnnotationMark = marks[mi].clone()
+        let shape: str = "freehand"
+        let desc: str = "sketch"
+        let scount: u64 = m.strokes.len()
+        if scount == 1u64 {
+            let si: u64 = m.strokes[0u64]
+            let st: AnnotationStroke = strokes[si].clone()
+            let (cs, cd): (str, str) = annot_classify_stroke(st)
+            shape = cs
+            desc = cd
+        } else if scount == 2u64 {
+            let ia: u64 = m.strokes[0u64]
+            let ib: u64 = m.strokes[1u64]
+            let sa: AnnotationStroke = strokes[ia].clone()
+            let sb: AnnotationStroke = strokes[ib].clone()
+            let (cs, cd): (str, str) = ask_classify_pair(sa, sb)
+            shape = cs
+            desc = cd
+        }
+        let updated: AnnotationMark = m
+        updated.shape = shape
+        updated.description = desc
+        marks[mi] = updated
+        mi += 1u64
+    }
+    marks
+}
+priv fn ask_min_span(lo: f64, hi: f64, min_span: f64) -> (f64, f64) {
+    let a: f64 = lo
+    let b: f64 = hi
+    let w: f64 = b - a
+    if w < min_span {
+        let center: f64 = (a + b) * 0.5
+        a = center - min_span * 0.5
+        b = center + min_span * 0.5
+        if a < 0.0 {
+            a = 0.0
+            b = min_span
+        }
+        if b > 1.0 {
+            b = 1.0
+            a = 1.0 - min_span
+        }
+        if a < 0.0 { a = 0.0 }
+    }
+    (a, b)
+}
+priv fn annot_compute_autocrop(
+    marks: [AnnotationMark],
+    events: [AnnotationEvent],
+    frame_w: f64,
+    frame_h: f64,
+) -> Option<NormBox> {
+    let have: bool = false
+    let x0: f64 = 1.0
+    let y0: f64 = 1.0
+    let x1: f64 = 0.0
+    let y1: f64 = 0.0
+    let i: u64 = 0u64
+    while i < marks.len() {
+        let b: NormBox = marks[i].box_norm
+        if b.x1 >= b.x0 && b.y1 >= b.y0 {
+            if !have {
+                x0 = b.x0
+                y0 = b.y0
+                x1 = b.x1
+                y1 = b.y1
+                have = true
+            } else {
+                if b.x0 < x0 { x0 = b.x0 }
+                if b.y0 < y0 { y0 = b.y0 }
+                if b.x1 > x1 { x1 = b.x1 }
+                if b.y1 > y1 { y1 = b.y1 }
+            }
+        }
+        i += 1u64
+    }
+    let frame_ok: bool = std.f64.is_finite(frame_w) && std.f64.is_finite(frame_h) && frame_w > 0.0 && frame_h > 0.0
+    if frame_ok {
+        i = 0u64
+        while i < events.len() {
+            let e: AnnotationEvent = events[i].clone()
+            let ex: i64 = e.x
+            let ey: i64 = e.y
+            if !(ex == 0 && ey == 0) && ex >= 0 && ey >= 0 && ex <= 10000 && ey <= 10000 {
+                let nx: f64 = ex.to_f64() / 10000.0
+                let ny: f64 = ey.to_f64() / 10000.0
+                if nx >= 0.0 && nx <= 1.0 && ny >= 0.0 && ny <= 1.0 {
+                    if !have {
+                        x0 = nx
+                        y0 = ny
+                        x1 = nx
+                        y1 = ny
+                        have = true
+                    } else {
+                        if nx < x0 { x0 = nx }
+                        if ny < y0 { y0 = ny }
+                        if nx > x1 { x1 = nx }
+                        if ny > y1 { y1 = ny }
+                    }
+                }
+            }
+            i += 1u64
+        }
+    }
+    if !have { return .None }
+    let pad: f64 = ask_autocrop_margin
+    let px0: f64 = clamp01_f64(x0 - pad)
+    let py0: f64 = clamp01_f64(y0 - pad)
+    let px1: f64 = clamp01_f64(x1 + pad)
+    let py1: f64 = clamp01_f64(y1 + pad)
+    let (mx0, mx1): (f64, f64) = ask_min_span(px0, px1, ask_autocrop_min_w)
+    let (my0, my1): (f64, f64) = ask_min_span(py0, py1, ask_autocrop_min_h)
+    let cover: f64 = (mx1 - mx0) * (my1 - my0)
+    if cover >= ask_autocrop_max_cover { return .None }
+    .Some(NormBox { x0: mx0, y0: my0, x1: mx1, y1: my1 })
+}

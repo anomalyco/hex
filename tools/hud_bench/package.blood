@@ -1,0 +1,11 @@
+/// ABBA offscreen Metal HUD benchmark harness (replaces `libs/hex_host/mac/tests/hud_bench.py`).
+Package {
+    name: "hud_bench"
+    entry: "hud_bench.main"
+    caps: [.Fs, .Stdio, .Clock, .Env, .Process]
+    test_caps: [.Fs, .Stdio, .Clock, .Env, .Process]
+    ffi: Ffi {}
+    batches: [
+        Batch { name: "hud_bench", include: ["tools/hud_bench/*.blood"] }
+    ]
+}

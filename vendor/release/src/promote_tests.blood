@@ -1,0 +1,198 @@
+namespace release
+
+priv fn staged_fixture(dir: str, rollback: bool) -> StagedBundle
+    needs { std.sys.Fs, std.sys.FsSys, std.os.Libc, std.sys.Random, std.sys.Process, Signature }
+    fails { Fault } {
+    let cfg = test_config()
+    let installed = fixture_bundle(dir, TEST_BUNDLE_NAME, TEST_BUNDLE_ID, "1.0.0")?
+    let archive = "$dir/release.zip"
+    write_bundle_zip(archive, TEST_BUNDLE_NAME, TEST_BUNDLE_ID, "2.0.0", rollback)?
+    prepare(cfg, fixture_download(cfg, archive)?, archive, installed)?
+}
+
+priv layer BusyGate: IdleGate {
+    fn is_idle() -> bool fails { Fault } { false }
+}
+
+priv layer FailingGate: IdleGate {
+    fn is_idle() -> bool fails { Fault } { fail .IdleGate }
+}
+
+/// First probe returns idle (`true`), second returns busy (`false`).
+priv layer FlipToBusyGate(): IdleGate {
+    let calls: std.sync.Shared<std.sync.Atomic<u64>> = std.sync.Shared.new_atomic<u64>(0)
+    fn is_idle() -> bool fails { Fault } {
+        let prev: u64 = std.sync.Shared.with(calls, |a| a.fetch_add(1, std.sync.Ordering.Relaxed))
+        prev == 0u64
+    }
+}
+
+/// Fails on the second exchange call to simulate an unrecoverable rollback failure.
+priv layer FailRollbackDarwin(): Darwin needs { std.sys.Fs } {
+    let calls: std.sync.Shared<std.sync.Atomic<u64>> = std.sync.Shared.new_atomic<u64>(0)
+    fn exchange(from: str, to: str, flags: u32) -> i32 fails { std.os.Errno } {
+        let prev: u64 = std.sync.Shared.with(calls, |a| a.fetch_add(1, std.sync.Ordering.Relaxed))
+        if prev >= 1u64 || flags != RENAME_SWAP { fail std.os.Errno { code: std.os.EINVAL } }
+        let tmp = "$to.__swap_tmp__"
+        std.sys.Fs.rename(to, tmp) ?? fail std.os.Errno { code: std.os.EINVAL }
+        std.sys.Fs.rename(from, to) ?? fail std.os.Errno { code: std.os.EINVAL }
+        std.sys.Fs.rename(tmp, from) ?? fail std.os.Errno { code: std.os.EINVAL }
+        0i32
+    }
+}
+
+test "stage_archive validates bundle_name and apply swaps, locks out retry, and discards" {
+    provide { std.sys.SystemEnv, std.sys.FsSys, std.os.Libc, std.sys.Random.Live,
+        std.sys.SystemFs, FixtureTools, SwapDarwin } {
+        let dir = scratch() ?? { assert false; return }
+        defer { let _ = try std.os.remove_all(dir) }
+        let cfg = test_config()
+        let installed = fixture_bundle(dir, TEST_BUNDLE_NAME, TEST_BUNDLE_ID, "1.0.0") ?? {
+            assert false
+            return
+        }
+        let archive = "$dir/release.zip"
+        write_bundle_zip(archive, TEST_BUNDLE_NAME, TEST_BUNDLE_ID, "2.0.0", false) ?? {
+            assert false
+            return
+        }
+        let dl = fixture_download(cfg, archive) ?? { assert false; return }
+
+        // Missing bundle_name in Config is rejected when staging.
+        let no_name = cfg.clone()
+        no_name.bundle_name = ""
+        let bad1 = try {
+            let s = stage_archive(no_name, dl, archive, installed)?
+            let _ = try discard(move s)
+            false
+        } catch {
+            e => e is .Path
+        }
+        assert bad1
+
+        // Wrong installed path suffix is rejected.
+        let bad2 = try {
+            let s = stage_archive(cfg, dl, archive, "$dir/Other.app")?
+            let _ = try discard(move s)
+            false
+        } catch {
+            e => e is .Path
+        }
+        assert bad2
+
+        let stage = stage_archive(cfg, dl, archive, installed) ?? { assert false; return }
+        let root = stage.stage_dir()
+        assert root.contains("/.acme-update-2.0.0-")
+        let st = std.sys.zero_stat()
+        assert (try std.sys.FsSys.lstat(root, mut st)) is .Ok(_)
+        assert (std.sys.stat_mode(st) & 511) == 448
+
+        assert (try apply_if(mut stage, false)) is .Ok(.Deferred)
+        assert (try apply_if(mut stage, true)) is .Ok(.Applied)
+        assert (std.sys.Fs.read_text("$installed/Contents/MacOS/Acme") ?? "") == "2.0.0"
+        assert (std.sys.Fs.read_text("$root/$TEST_BUNDLE_NAME/Contents/MacOS/Acme") ?? "") == "1.0.0"
+        assert (try apply(mut stage)) is .Err(.Stale)
+        assert (try apply_if(mut stage, false)) is .Err(.Stale)
+        assert (try discard(move stage)) is .Ok(_)
+        assert !(std.sys.Fs.exists(root) ?? true)
+    }
+}
+
+test "apply_when_idle requires two consecutive idle samples separated by gap_ns" {
+    provide { std.sys.SystemEnv, std.sys.FsSys, std.os.Libc, std.sys.Random.Live,
+        std.sys.SystemFs, FixtureTools, SwapDarwin, FixtureSignature,
+        std.sim.SimClockStore, std.sim.SimClock } {
+        let dir = scratch() ?? { assert false; return }
+        defer { let _ = try std.os.remove_all(dir) }
+        let stage = staged_fixture(dir, false) ?? { assert false; return }
+
+        // Busy on first sample: defer without sleeping.
+        std.sim.ClockCtrl.reset()
+        let r1 = provide { BusyGate } { try apply_when_idle(mut stage, IDLE_GAP_NS) }
+        assert r1 is .Ok(.Deferred)
+        assert std.sim.ClockCtrl.sleeps() == 0u64
+
+        // Idle then busy: sleeps once for IDLE_GAP_NS, then defers.
+        std.sim.ClockCtrl.reset()
+        let r2 = provide { FlipToBusyGate } { try apply_when_idle(mut stage, IDLE_GAP_NS) }
+        assert r2 is .Ok(.Deferred)
+        assert std.sim.ClockCtrl.sleeps() == 1u64
+        assert std.sim.ClockCtrl.peek_ns() == IDLE_GAP_NS
+
+        // Failing gate fails closed with Fault.IdleGate.
+        let r3 = provide { FailingGate } { try apply_when_idle(mut stage, IDLE_GAP_NS) }
+        assert r3 is .Err(.IdleGate)
+
+        // Two idle samples separated by IDLE_GAP_NS swap cleanly.
+        std.sim.ClockCtrl.reset()
+        let r4 = provide { AlwaysIdle } { try apply_when_idle(mut stage, IDLE_GAP_NS) }
+        assert r4 is .Ok(.Applied)
+        assert std.sim.ClockCtrl.sleeps() == 1u64
+        assert (std.sys.Fs.read_text("$dir/$TEST_BUNDLE_NAME/Contents/MacOS/Acme") ?? "") == "2.0.0"
+        discard(move stage) ?? { assert false; return }
+    }
+}
+
+test "failed verification after swap rolls back cleanly and restores original" {
+    provide { std.sys.SystemEnv, std.sys.FsSys, std.os.Libc, std.sys.Random.Live,
+        std.sys.SystemFs, FixtureTools, SwapDarwin, FixtureSignature } {
+        let dir = scratch() ?? { assert false; return }
+        defer { let _ = try std.os.remove_all(dir) }
+        let stage = staged_fixture(dir, true) ?? { assert false; return }
+        assert (try promote_now(mut stage)) is .Ok(.RolledBack { cause: .Signature })
+        assert (std.sys.Fs.read_text("$dir/$TEST_BUNDLE_NAME/Contents/MacOS/Acme") ?? "") == "1.0.0"
+        assert (try discard(move stage)) is .Ok(_)
+    }
+}
+
+test "failed rollback returns Fault.Rollback and discard preserves stage_dir" {
+    provide { std.sys.SystemEnv, std.sys.FsSys, std.os.Libc, std.sys.Random.Live,
+        std.sys.SystemFs, FixtureTools, FailRollbackDarwin, FixtureSignature } {
+        let dir = scratch() ?? { assert false; return }
+        defer { let _ = try std.os.remove_all(dir) }
+        let stage = staged_fixture(dir, true) ?? { assert false; return }
+        let recovery = stage.stage_dir()
+        assert (try promote_now(mut stage)) is .Err(.Rollback)
+        assert (try discard(move stage)) is .Err(.Rollback)
+        assert std.sys.Fs.exists(recovery) ?? false
+    }
+}
+
+test "replacing a staged directory invalidates both promotion and discard" {
+    provide { std.sys.SystemEnv, std.sys.FsSys, std.os.Libc, std.sys.Random.Live,
+        std.sys.SystemFs, FixtureTools, SwapDarwin, FixtureSignature } {
+        let dir = scratch() ?? { assert false; return }
+        defer { let _ = try std.os.remove_all(dir) }
+        let stage = staged_fixture(dir, false) ?? { assert false; return }
+        let root = stage.stage_dir()
+        let path = "$root/$TEST_BUNDLE_NAME"
+        assert (try std.sys.Fs.rename(path, "$root/retained")) is .Ok(_)
+        assert (try std.sys.Fs.create_dir(path)) is .Ok(_)
+        assert (try promote_now(mut stage)) is .Err(.Stale)
+        assert (try discard(move stage)) is .Err(.Stale)
+        assert std.sys.Fs.exists(path) ?? false
+        assert (std.sys.Fs.read_text("$dir/$TEST_BUNDLE_NAME/Contents/MacOS/Acme") ?? "") == "1.0.0"
+    }
+}
+
+test "SystemDarwin uses renamex_np on macOS and fails ENOSYS elsewhere" {
+    provide { std.sys.SystemEnv, std.sys.FsSys, std.os.Libc, std.sys.Random.Live,
+        std.sys.SystemFs, DarwinSys, SystemDarwin } {
+        if std.os.target_os() == 1u8 {
+            let dir = scratch() ?? { assert false; return }
+            defer { let _ = try std.os.remove_all(dir) }
+            let a = "$dir/a"
+            let b = "$dir/b"
+            std.sys.Fs.make_dir_all(a) ?? { assert false; return }
+            std.sys.Fs.make_dir_all(b) ?? { assert false; return }
+            write_private("$a/v", "1") ?? { assert false; return }
+            write_private("$b/v", "2") ?? { assert false; return }
+            let _ = Darwin.exchange(a, b, RENAME_SWAP) ?? { assert false; return }
+            assert (std.sys.Fs.read_text("$a/v") ?? "") == "2"
+            assert (std.sys.Fs.read_text("$b/v") ?? "") == "1"
+        } else {
+            let res = try Darwin.exchange("/nonexistent-a", "/nonexistent-b", RENAME_SWAP)
+            assert res is .Err(e) && e.code == std.os.ENOSYS
+        }
+    }
+}

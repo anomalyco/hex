@@ -1,0 +1,346 @@
+/// Pure, cross-platform side-aware shortcut matcher supporting bare modifier chords
+/// (`Right ⌥`, `Left+Right ⌥`, `Fn`) as well as modifier+key chords (`Ctrl+Shift+Space`),
+/// hold-to-talk, tap-to-toggle, double-tap, `Esc` cancellation, and chord-breaker suppression.
+namespace hex
+
+/// High-level action emitted by `HotkeyMatcher.step`.
+@derive(Copy, Eq, Show)
+priv enum HotkeyAction {
+    None
+    /// Start recording; `swallow` tells the event tap to suppress the trigger key.
+    Start { swallow: bool, emit_chord_breaker: bool }
+    Stop { swallow: bool }
+    Cancel { swallow: bool }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn side_matches(req: ModSide, mask: u32, left_bit: u32, right_bit: u32) -> bool {
+    let l = (mask & left_bit) != 0
+    let r = (mask & right_bit) != 0
+    match req {
+        ModSide.Off => !l && !r
+        ModSide.Left => l && !r
+        ModSide.Right => r && !l
+        ModSide.Any => l || r
+        ModSide.Both => l && r
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn binding_mods_match(b: HotkeyBinding, mask: u32) -> bool {
+    let fn_down = (mask & MOD_FN) != 0
+    fn_down == b.fn_key
+        && side_matches(b.cmd, mask, MOD_L_CMD, MOD_R_CMD)
+        && side_matches(b.opt, mask, MOD_L_OPT, MOD_R_OPT)
+        && side_matches(b.ctrl, mask, MOD_L_CTRL, MOD_R_CTRL)
+        && side_matches(b.shift, mask, MOD_L_SHIFT, MOD_R_SHIFT)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn binding_is_bare_modifier(b: HotkeyBinding) -> bool {
+    b.key_code is .None
+}
+
+@budget(max_heap_allocs: 0)
+priv fn binding_uses_option_only(b: HotkeyBinding) -> bool {
+    binding_is_bare_modifier(b)
+        && !(b.opt is .Off)
+        && b.cmd is .Off
+        && b.ctrl is .Off
+        && b.shift is .Off
+        && !b.fn_key
+}
+
+/// Stateful chord detector supporting Hold, Tap, HoldOrDoubleTap (Auto), and DoubleTap,
+/// with stray-key invalidation (so `Right ⌥ + C` never sticks dictation).
+@derive(Copy)
+pub struct HotkeyMatcher {
+    priv binding: HotkeyBinding
+    priv chord_held: bool
+    priv toggled_on: bool
+    priv dirtied_by_other_key: bool
+    priv press_ns: u64 = 0
+    priv last_tap_ns: u64 = 0
+    priv locked_hands_free: bool = false
+    priv cancel_any_mode: bool = false
+}
+
+@budget(max_heap_allocs: 0)
+pub fn HotkeyMatcher.new(binding: HotkeyBinding) -> HotkeyMatcher {
+    HotkeyMatcher {
+        binding,
+        chord_held: false,
+        toggled_on: false,
+        dirtied_by_other_key: false,
+    }
+}
+
+/// A fresh matcher for `binding` already in step with a session that is `active` (rebinding or a
+/// mode switch mid-dictation can never leave `toggled_on` / `locked_hands_free` desynced).
+@budget(max_heap_allocs: 0)
+pub fn HotkeyMatcher.synced(binding: HotkeyBinding, active: bool) -> HotkeyMatcher {
+    let hm = HotkeyMatcher.new(binding)
+    hm.toggled_on = active && (binding.mode is .Tap)
+    hm.locked_hands_free = active && (binding.mode is .HoldOrDoubleTap || binding.mode is .DoubleTap)
+    hm
+}
+
+priv const CHORD_CANCEL_WINDOW_NS: u64 = 1_000_000_000
+
+@budget(max_heap_allocs: 0)
+priv fn side_down(req: ModSide, mask: u32, l: u32, r: u32) -> bool {
+    match req { .Off => true, .Left => (mask & l) != 0, .Right => (mask & r) != 0, .Any => (mask & (l | r)) != 0, .Both => (mask & l) != 0 && (mask & r) != 0 }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn req_mods_still_down(b: HotkeyBinding, mask: u32) -> bool {
+    (!b.fn_key || (mask & MOD_FN) != 0) && side_down(b.cmd, mask, MOD_L_CMD, MOD_R_CMD) && side_down(b.opt, mask, MOD_L_OPT, MOD_R_OPT) && side_down(b.ctrl, mask, MOD_L_CTRL, MOD_R_CTRL) && side_down(b.shift, mask, MOD_L_SHIFT, MOD_R_SHIFT)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn in_chord_cancel_window(hm: HotkeyMatcher, t_ns: u64) -> bool {
+    hm.press_ns == 0 || t_ns <= hm.press_ns || (t_ns - hm.press_ns) < CHORD_CANCEL_WINDOW_NS
+}
+
+@budget(max_heap_allocs: 0)
+pub fn HotkeyMatcher.lock_hands_free(mut hm: HotkeyMatcher) {
+    hm.locked_hands_free = true
+    hm.last_tap_ns = 0
+    hm.dirtied_by_other_key = false
+}
+@budget(max_heap_allocs: 0)
+pub fn HotkeyMatcher.clear_lock(mut hm: HotkeyMatcher) {
+    hm.locked_hands_free = false
+    hm.toggled_on = false
+    hm.last_tap_ns = 0
+}
+@budget(max_heap_allocs: 0)
+pub fn HotkeyMatcher.cancel_active(mut hm: HotkeyMatcher, mask: u32) {
+    hm.locked_hands_free = false
+    hm.toggled_on = false
+    hm.last_tap_ns = 0
+    if hm.binding.key_code is .None {
+        hm.dirtied_by_other_key = true
+        hm.chord_held = hm.chord_held || (mask != 0)
+    } else { hm.chord_held = false }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn cancel_chord_if_hold(mut hm: HotkeyMatcher, active_session: bool) -> HotkeyAction {
+    hm.dirtied_by_other_key = true
+    hm.last_tap_ns = 0
+    if ((hm.binding.mode is .Hold || hm.binding.mode is .HoldOrDoubleTap) && !hm.locked_hands_free) && active_session { .Cancel { swallow: false } } else { .None }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn HotkeyMatcher.step(mut hm: HotkeyMatcher, ev: RawKeyEvent, active_session: bool) -> HotkeyAction {
+    if ev is RawKeyEvent.KeyDown { code, mask, is_repeat, t_ns } && code == KEY_ESCAPE && active_session {
+        let act = escape_match_action(hm, EscapeKey { mask, is_repeat, active_session, now_ns: t_ns, cancel_any_mode: hm.cancel_any_mode })
+        if act is .Cancel {
+            hm.toggled_on = false
+            hm.locked_hands_free = false
+            hm.last_tap_ns = 0
+            hm.dirtied_by_other_key = true
+        }
+        return act
+    }
+    if binding_is_bare_modifier(hm.binding) { return step_bare_modifier(mut hm, ev, active_session) }
+    if ev is RawKeyEvent.PointerDown || ev is RawKeyEvent.PointerDrag || ev is RawKeyEvent.PointerClick { return .None }
+    step_key_chord(mut hm, ev, active_session)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn step_bare_modifier(mut hm: HotkeyMatcher, ev: RawKeyEvent, active_session: bool) -> HotkeyAction {
+    match ev {
+        RawKeyEvent.KeyDown { code, .. } => {
+            if code == CHORD_BREAKER_KEY_CODE || !hm.chord_held { return .None }
+            cancel_chord_if_hold(mut hm, active_session)
+        }
+        RawKeyEvent.KeyUp | RawKeyEvent.PointerDown => .None
+        RawKeyEvent.PointerDrag { t_ns } => {
+            if !hm.chord_held || !in_chord_cancel_window(hm, t_ns) { return .None }
+            cancel_chord_if_hold(mut hm, active_session)
+        }
+        RawKeyEvent.PointerClick { t_ns, preserve_dictation } => {
+            if preserve_dictation || !hm.chord_held || !in_chord_cancel_window(hm, t_ns) { return .None }
+            cancel_chord_if_hold(mut hm, active_session)
+        }
+        RawKeyEvent.ModifiersChanged { mask, t_ns } => {
+            let matched = binding_mods_match(hm.binding, mask)
+            let is_hold_like = hm.binding.mode is .Hold || hm.binding.mode is .HoldOrDoubleTap
+            if matched && !hm.chord_held && active_session {
+                if is_hold_like || hm.locked_hands_free {
+                    hm.chord_held = true
+                    hm.dirtied_by_other_key = true
+                    hm.locked_hands_free = false
+                    hm.last_tap_ns = 0
+                    return .Stop { swallow: false }
+                }
+            }
+            if matched && !hm.chord_held {
+                hm.chord_held = true
+                hm.dirtied_by_other_key = false
+                hm.press_ns = t_ns
+                match hm.binding.mode {
+                    HotkeyMode.Hold => .Start { swallow: false, emit_chord_breaker: binding_uses_option_only(hm.binding) }
+                    HotkeyMode.HoldOrDoubleTap => {
+                        let is_second = hm.last_tap_ns > 0 && t_ns >= hm.last_tap_ns && (t_ns - hm.last_tap_ns) <= DOUBLE_TAP_WINDOW_NS
+                        if is_second {
+                            hm.locked_hands_free = true
+                            hm.last_tap_ns = 0
+                        }
+                        .Start { swallow: false, emit_chord_breaker: binding_uses_option_only(hm.binding) }
+                    }
+                    HotkeyMode.Tap | HotkeyMode.DoubleTap => .None
+                }
+            } else if !matched && hm.chord_held {
+                // Extra modifier added while required chord stays held (e.g. ⌘⇧ + ⌥) cancels like any other chorded key.
+                if !hm.dirtied_by_other_key && req_mods_still_down(hm.binding, mask) && in_chord_cancel_window(hm, t_ns) {
+                    hm.locked_hands_free = false
+                    return cancel_chord_if_hold(mut hm, active_session)
+                }
+                let dirty = hm.dirtied_by_other_key
+                let all_released = mask == 0
+                if !all_released && dirty {
+                    return .None
+                }
+                hm.chord_held = false
+                hm.dirtied_by_other_key = false
+                match hm.binding.mode {
+                    HotkeyMode.Hold => if dirty || hm.locked_hands_free { .None } else { .Stop { swallow: false } }
+                    HotkeyMode.HoldOrDoubleTap => {
+                        if dirty {
+                            hm.last_tap_ns = 0
+                            return .None
+                        }
+                        if hm.locked_hands_free {
+                            return .None
+                        }
+                        let held_ns = if t_ns >= hm.press_ns { t_ns - hm.press_ns } else { HOLD_THRESHOLD_NS }
+                        if held_ns < HOLD_THRESHOLD_NS {
+                            hm.last_tap_ns = t_ns
+                            .Cancel { swallow: false }
+                        } else {
+                            hm.last_tap_ns = 0
+                            .Stop { swallow: false }
+                        }
+                    }
+                    HotkeyMode.Tap => {
+                        if dirty { return .None }
+                        if active_session || hm.toggled_on {
+                            hm.toggled_on = false
+                            .Stop { swallow: false }
+                        } else {
+                            hm.toggled_on = true
+                            .Start { swallow: false, emit_chord_breaker: false }
+                        }
+                    }
+                    HotkeyMode.DoubleTap => {
+                        if dirty {
+                            hm.last_tap_ns = 0
+                            return .None
+                        }
+                        if active_session || hm.locked_hands_free {
+                            hm.locked_hands_free = false
+                            hm.last_tap_ns = 0
+                            return .Stop { swallow: false }
+                        }
+                        if hm.last_tap_ns > 0 && t_ns >= hm.last_tap_ns && (t_ns - hm.last_tap_ns) <= DOUBLE_TAP_WINDOW_NS {
+                            hm.last_tap_ns = 0
+                            hm.locked_hands_free = true
+                            .Start { swallow: false, emit_chord_breaker: false }
+                        } else {
+                            hm.last_tap_ns = t_ns
+                            .None
+                        }
+                    }
+                }
+            } else {
+                .None
+            }
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn step_key_chord(mut hm: HotkeyMatcher, ev: RawKeyEvent, active_session: bool) -> HotkeyAction {
+    let .Some(target) = hm.binding.key_code else { return .None }
+    match ev {
+        RawKeyEvent.KeyDown { code, mask, is_repeat, t_ns } => {
+            if code != target || is_repeat { return .None }
+            if !binding_mods_match(hm.binding, mask) { return .None }
+            if active_session && !hm.chord_held {
+                if hm.binding.mode is .Hold || hm.binding.mode is .HoldOrDoubleTap || hm.locked_hands_free {
+                    hm.locked_hands_free = false
+                    hm.last_tap_ns = 0
+                    return .Stop { swallow: true }
+                }
+            }
+            hm.chord_held = true
+            hm.press_ns = t_ns
+            match hm.binding.mode {
+                HotkeyMode.Hold => .Start { swallow: true, emit_chord_breaker: false }
+                HotkeyMode.HoldOrDoubleTap => {
+                    let is_second = hm.last_tap_ns > 0 && t_ns >= hm.last_tap_ns && (t_ns - hm.last_tap_ns) <= DOUBLE_TAP_WINDOW_NS
+                    if is_second {
+                        hm.locked_hands_free = true
+                        hm.last_tap_ns = 0
+                    }
+                    .Start { swallow: true, emit_chord_breaker: false }
+                }
+                HotkeyMode.Tap => {
+                    if active_session || hm.toggled_on {
+                        hm.toggled_on = false
+                        .Stop { swallow: true }
+                    } else {
+                        hm.toggled_on = true
+                        .Start { swallow: true, emit_chord_breaker: false }
+                    }
+                }
+                HotkeyMode.DoubleTap => {
+                    if active_session || hm.locked_hands_free {
+                        hm.locked_hands_free = false
+                        hm.last_tap_ns = 0
+                        .Stop { swallow: true }
+                    } else if hm.last_tap_ns > 0 && t_ns >= hm.last_tap_ns && (t_ns - hm.last_tap_ns) <= DOUBLE_TAP_WINDOW_NS {
+                        hm.last_tap_ns = 0
+                        hm.locked_hands_free = true
+                        .Start { swallow: true, emit_chord_breaker: false }
+                    } else {
+                        hm.last_tap_ns = t_ns
+                        .None
+                    }
+                }
+            }
+        }
+        RawKeyEvent.KeyUp { code, t_ns, .. } => {
+            if code != target || !hm.chord_held { return .None }
+            hm.chord_held = false
+            match hm.binding.mode {
+                HotkeyMode.Hold => if hm.locked_hands_free { .None } else { .Stop { swallow: true } }
+                HotkeyMode.HoldOrDoubleTap => {
+                    if hm.locked_hands_free { return .None }
+                    let held_ns = if t_ns >= hm.press_ns { t_ns - hm.press_ns } else { HOLD_THRESHOLD_NS }
+                    if held_ns < HOLD_THRESHOLD_NS {
+                        hm.last_tap_ns = t_ns
+                        .Cancel { swallow: true }
+                    }
+                    else {
+                        hm.last_tap_ns = 0
+                        .Stop { swallow: true }
+                    }
+                }
+                HotkeyMode.Tap | HotkeyMode.DoubleTap => .None
+            }
+        }
+        RawKeyEvent.ModifiersChanged { mask, .. } => {
+            if hm.chord_held && (hm.binding.mode is .Hold || hm.binding.mode is .HoldOrDoubleTap) && !binding_mods_match(hm.binding, mask) {
+                hm.chord_held = false
+                if hm.locked_hands_free { return .None }
+                return .Stop { swallow: false }
+            }
+            .None
+        }
+        RawKeyEvent.PointerDown | RawKeyEvent.PointerDrag | RawKeyEvent.PointerClick => .None
+    }
+}

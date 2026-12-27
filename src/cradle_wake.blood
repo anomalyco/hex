@@ -1,0 +1,10 @@
+/// Shared native glass-slot helper for the floating HUD pill.
+namespace hex
+
+priv fn hide_glass_from(first: u64) -> bool needs { hex_host.StatusHost } {
+    let dirty = false
+    for k in first..12u64 {
+        if cell_glass_slot_code(k, ui.Rect.new(0.0, 0.0, 0.0, 0.0), 0.0, 1, 0.0) == 2u64 { dirty = true }
+    }
+    dirty
+}

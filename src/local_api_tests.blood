@@ -1,0 +1,778 @@
+/// Pure-Blood unit tests for the local HTTP API v6 router and transcript v1 JSON formatters.
+namespace hex
+
+test "local_api_route handles health, capabilities, dictations, and control commands" {
+    let caps = local_api_capabilities_json()
+    let bad_arg = LocalApiAction.Respond { status: 400, content_type: "application/json", body: "{\"ok\":false,\"error\":\"invalid_argument\"}" }
+    assert local_api_route("GET /health", "", caps) == .Respond { status: 200, content_type: "application/json", body: "{\"ok\":true,\"version\":6}" }
+    assert local_api_route("GET /capabilities", "", caps) == .Respond { status: 200, content_type: "application/json", body: caps.clone() }
+    assert local_api_route("GET /dictations?q=hello%20world&limit=10", "", caps) == .ListDictations { query: "hello world", limit: 10 }
+    assert local_api_route("GET /dictations?q=hi+there", "", caps) == .ListDictations { query: "hi there", limit: 50 }
+    assert local_api_route("GET /meetings?limit=5", "", caps) == .ListMeetings { limit: 5 }
+    assert local_api_route("POST /control", "{\"command\":\"status\"}", caps) == .Ctl { line: "state --json", raw_json: true }
+    assert local_api_route("POST /control", "{\"command\":\"start_dictation\"}", caps) == .Ctl { line: "start", raw_json: false }
+    assert local_api_route("POST /control", "{\"command\":\"stop_dictation\"}", caps) == .Ctl { line: "stop", raw_json: false }
+    assert local_api_route("POST /control", "{\"command\":\"settings.get\",\"args\":{\"key\":\"sfx_preset\"}}", caps) == .Ctl { line: "get sfx_preset", raw_json: false }
+    assert local_api_route("POST /control", "{\"command\":\"settings.set\",\"args\":{\"key\":\"sfx_preset\",\"value\":\"thock\"}}", caps) == .Ctl { line: "set sfx_preset thock", raw_json: false }
+    assert local_api_route("POST /control", "{\"command\":\"screenshot\"}", caps) == .TriggerCapture { mode_slug: "screenshot" }
+    assert local_api_route("POST /control", "{\"command\":\"record\"}", caps) == .TriggerCapture { mode_slug: "record" }
+    assert local_api_route("POST /control", "{\"command\":\"annotate\"}", caps) == .TriggerCapture { mode_slug: "annotate" }
+    assert local_api_route("POST /control", "{\"command\":\"restart\"}", caps) == .Restart
+    assert local_api_route("POST /control", "{\"command\":\"check_for_updates\"}", caps) == .CheckUpdates
+    assert local_api_route("POST /control", "{\"command\":\"settings.get\",\"args\":{\"key\":\"sfx\\r\\nquit\"}}", caps) == bad_arg
+    assert local_api_route("POST /control", "{\"command\":\"settings.set\",\"args\":{\"key\":\"sfx_preset\",\"value\":\"thock\\nquit\"}}", caps) == bad_arg
+    assert local_api_route("POST /control", "{\"command\":\"screenshot\",\"args\":{\"mode\":\"screen\\rquit\"}}", caps) == bad_arg
+
+    let unknown = local_api_route("GET /does-not-exist", "", caps)
+    assert unknown == .Respond { status: 404, content_type: "application/json", body: "{\"ok\":false,\"error\":\"not_found\"}" }
+    let bad_method = local_api_route("POST /health", "", caps)
+    assert bad_method == .Respond { status: 404, content_type: "application/json", body: "{\"ok\":false,\"error\":\"not_found\"}" }
+}
+
+test "local_api_capabilities_json reports version 6 and expected features" {
+    let caps = local_api_capabilities_json()
+    let overlays = host_overlays_supported()
+    assert caps.starts_with("{\"version\":6,") && caps == local_api_capabilities_json_for(overlays)
+    let with_ov = local_api_capabilities_json_for(true)
+    let no_ov = local_api_capabilities_json_for(false)
+    for core in ["\"dictation\"", "\"meetings\"", "\"mcp\"", "\"router\"", "\"paste_picker\"", "\"modes\"", "\"history_v1\""] {
+        assert caps.contains(core) && with_ov.contains(core) && no_ov.contains(core)
+    }
+    for feat in ["\"screenshots\"", "\"screen_recording\"", "\"ocr\"", "\"annotations\""] {
+        assert caps.contains(feat) == overlays && with_ov.contains(feat) && !no_ov.contains(feat)
+    }
+}
+
+test "local_api_wrap_ctl_reply wraps JSON, errors, and plain OK lines" {
+    let (ok_status, ok_body) = local_api_wrap_ctl_status(false, "  {\"ok\":true,\"state\":\"idle\"}  \n", true)
+    assert ok_status == 200
+    assert ok_body == "{\"ok\":true,\"state\":\"idle\"}"
+
+    let (err_status, err_body) = local_api_wrap_ctl_status(true, "err invalid key", false)
+    assert err_status == 400
+    assert err_body == "{\"ok\":false,\"error\":\"invalid key\"}"
+
+    let (esc_status, esc_body) = local_api_wrap_ctl_status(true, "err bad \"quote\"", false)
+    assert esc_status == 400
+    assert esc_body == "{\"ok\":false,\"error\":\"bad \\\"quote\\\"\"}"
+
+    let (plain_status, plain_body) = local_api_wrap_ctl_status(false, "  state ok \n", false)
+    assert plain_status == 200
+    assert plain_body == "{\"ok\":true,\"result\":\"state ok\"}"
+
+    let (json_status, json_body) = local_api_wrap_ctl_status(true, "  err x", true)
+    assert json_status == 400
+    assert json_body == "{\"ok\":false,\"error\":\"x\"}"
+}
+
+test "format_history_v1_json serializes entries with escaping and empty lists" {
+    let rows: [TranscriptEntry] = [
+        TranscriptEntry { id: 7, created_ms: 100, raw_text: "um \"hi\"", final_text: "Hi.\nBye", app_bundle: "com.example.app", model_name: "parakeet", duration_ms: 1200, asr_ms: 40, word_count: 2, audio_path: "audio/rec-7.wav", audio_bytes: 3200, prev_final_text: "Prev", cleanup_ms: 12 },
+        TranscriptEntry { id: 8, created_ms: 200, raw_text: "ok", final_text: "Okay.", app_bundle: "app", model_name: "m", duration_ms: 500, asr_ms: 10, word_count: 1 },
+    ]
+    let out = format_history_v1_json(rows, 2, 5)
+    assert out.starts_with("{\"version\":1,\"total\":2,\"total_words\":5,\"entries\":[")
+    assert out.contains("\"id\":7")
+    assert out.contains("\"raw_text\":\"um \\\"hi\\\"\"")
+    assert out.contains("\"final_text\":\"Hi.\\nBye\"")
+    assert out.contains("\"app_bundle\":\"com.example.app\"")
+    assert out.contains("\"audio_path\":\"audio/rec-7.wav\"")
+    assert out.contains("\"audio_bytes\":3200")
+    assert out.contains("\"prev_final_text\":\"Prev\"")
+    assert out.contains("\"cleanup_ms\":12")
+    assert out.contains("\"id\":8")
+    assert out.ends_with("]}")
+
+    let empty: [TranscriptEntry] = []
+    assert format_history_v1_json(empty, 0, 0) == "{\"version\":1,\"total\":0,\"total_words\":0,\"entries\":[]}"
+}
+
+test "format_meetings_v1_json serializes meetings with status, app, and source" {
+    let lines: Vec<MeetingLine> = [
+        MeetingLine.new(.System, 0, 1000, "hello"),
+        MeetingLine.new(.Microphone, 10, 500, "hi"),
+    ]
+    let m1 = LoadedMeeting {
+        dir: "/m/1",
+        manifest: MeetingManifest { id: "m1", title: "Standup \"Q4\"", status: .Complete, created_at_ms: 1000, duration_ms: .Some(4200), app: .Some("com.example.call") },
+        in_progress: false,
+        source: .Final,
+        lines,
+    }
+    let m2 = LoadedMeeting {
+        dir: "/m/2",
+        manifest: MeetingManifest { id: "m2", title: "", status: .Recording, created_at_ms: 2000 },
+        in_progress: true,
+        source: .Rolling,
+        lines: [],
+    }
+    let items: [LoadedMeeting] = [m1, m2]
+    let out = format_meetings_v1_json(items)
+    assert out.starts_with("{\"version\":1,\"meetings\":[")
+    assert out.contains("\"id\":\"m1\"")
+    assert out.contains("\"title\":\"Standup \\\"Q4\\\"\"")
+    assert out.contains("\"status\":\"complete\"")
+    assert out.contains("\"in_progress\":false")
+    assert out.contains("\"created_at_ms\":1000")
+    assert out.contains("\"duration_ms\":4200")
+    assert out.contains("\"app\":\"com.example.call\"")
+    assert out.contains("\"transcript_source\":\"final\"")
+    assert out.contains("\"lines\":2")
+    assert out.contains("\"id\":\"m2\"")
+    assert out.contains("\"title\":\"Meeting\"")
+    assert out.contains("\"status\":\"recording\"")
+    assert out.contains("\"in_progress\":true")
+    assert out.contains("\"created_at_ms\":2000")
+    assert out.contains("\"duration_ms\":0")
+    assert out.contains("\"transcript_source\":\"rolling\"")
+    assert out.contains("\"lines\":0")
+    assert out.ends_with("]}")
+}
+
+test "local_api hardening: strict JSON, control chars, token args, raw_json gate, limit validation, semver" {
+    let caps = local_api_capabilities_json()
+    let bad400 = LocalApiAction.Respond { status: 400, content_type: "application/json", body: "{\"ok\":false,\"error\":\"invalid control body\"}" }
+    let inv400 = LocalApiAction.Respond { status: 400, content_type: "application/json", body: "{\"ok\":false,\"error\":\"invalid_argument\"}" }
+    assert local_api_route("POST /control", "{\"command\":\"quit\",\"args\":{\"x\":", caps) == bad400
+    assert local_api_route("POST /control", "{\"command\":\"quit\",\"args\":[1,2}", caps) == bad400
+    assert local_api_route("POST /control", "{\"command\":\"quit\",\"args\":[1,2]}", caps) == bad400
+    assert local_api_route("POST /control", "{\"command\":\"quit\"} trailing", caps) == bad400
+    assert local_api_route("POST /control", "{\"command\":123}", caps) == bad400
+    assert local_api_route("POST /control", "{\"command\":\"settings.get\",\"args\":{\"key\":\"a b\"}}", caps) == inv400
+    assert local_api_route("POST /control", "{\"command\":\"settings.get\",\"args\":{\"key\":\"--flag\"}}", caps) == inv400
+    assert local_api_route("POST /control", "{\"command\":\"settings.get\",\"args\":{\"key\":\"a\\u0000b\"}}", caps) == inv400
+    assert local_api_route("POST /control", "{\"command\":\"settings.set\",\"args\":{\"key\":\"sfx_preset\",\"value\":null}}", caps) == inv400
+    assert local_api_route("POST /control", "{\"command\":\"meetings.start\",\"args\":{\"title\":\"Team Sync\"}}", caps) == .Ctl { line: "meeting start Team Sync", raw_json: false }
+    assert local_api_route("GET /dictations?limit=999abc", "", caps) == .ListDictations { query: "", limit: 50 }
+    assert local_api_route("GET /dictations?limit=9999", "", caps) == .ListDictations { query: "", limit: 500 }
+    let (s_esc, b_esc) = local_api_wrap_ctl_status(false, "{not json", false)
+    assert s_esc == 200 && b_esc == "{\"ok\":true,\"result\":\"{not json\"}"
+    let (s_esc2, b_esc2) = local_api_wrap_ctl_status(false, "{not json", true)
+    assert s_esc2 == 200 && b_esc2 == "{\"ok\":true,\"result\":\"{not json\"}"
+    assert local_api_compare_semver("0.2.0", "0.1.0") == .Some(1)
+    assert local_api_compare_semver("0.1.0", "0.2.0") == .Some(-1)
+    assert local_api_compare_semver("0.2.0", "0.2.0") == .Some(0)
+    assert local_api_compare_semver("v1.2.3", "1.2.3-beta") == .Some(1)
+    assert local_api_compare_semver("", "0.1.0") == .None
+    assert local_api_compare_semver("nope", "0.1.0") == .None
+    assert local_api_compare_semver("1.0.0-rc.10", "1.0.0-rc.2") == .Some(1)
+    assert local_api_compare_semver("1.2.3-", "1.2.3") == .None
+    assert local_api_compare_semver("1.2.3+", "1.2.3") == .None
+}
+
+priv fn lapi_expect_ctl_line(body: str, caps: str) -> str {
+    match local_api_route("POST /control", body, caps) {
+        .Ctl { line, .. } => line.clone()
+        _ => {
+            assert false
+            ""
+        }
+    }
+}
+
+priv fn lapi_expect_valid_ctl(body: str, caps: str) -> CtlCommand {
+    let line = lapi_expect_ctl_line(body, caps)
+    let cmd = parse_ctl_command(line)
+    assert !(cmd is CtlCommand.Invalid)
+    cmd
+}
+
+priv fn lapi_assert_window_tab(slug: str, want: WindowTab, caps: str) {
+    let cmd = lapi_expect_valid_ctl("{\"command\":\"window.open\",\"args\":{\"tab\":\"${slug}\"}}", caps)
+    assert cmd is .OpenWindow { tab } && tab == want
+}
+
+test "local_api_route control Ctl lines all parse to expected CtlCommand variants" {
+    let caps = local_api_capabilities_json()
+    assert lapi_expect_valid_ctl("{\"command\":\"status\"}", caps) is .StateJson
+    assert lapi_expect_valid_ctl("{\"command\":\"start_dictation\"}", caps) is .StartDictate
+    assert lapi_expect_valid_ctl("{\"command\":\"stop_dictation\"}", caps) is .StopDictate
+    assert lapi_expect_valid_ctl("{\"command\":\"cancel_dictation\"}", caps) is .CancelDictate
+    assert lapi_expect_valid_ctl("{\"command\":\"quit\"}", caps) is .Quit
+    assert lapi_expect_valid_ctl("{\"command\":\"settings.list\"}", caps) is .SettingsJson
+    assert lapi_expect_valid_ctl("{\"command\":\"models.list\"}", caps) is .ListModels
+    assert lapi_expect_valid_ctl("{\"command\":\"history.clear\"}", caps) is .ClearHistory
+    assert lapi_expect_valid_ctl("{\"command\":\"meetings.status\"}", caps) is .MeetingStatus { json } && !json
+    assert lapi_expect_valid_ctl("{\"command\":\"settings.get\",\"args\":{\"key\":\"sfx_preset\"}}", caps) is .GetSetting { key: "sfx_preset" }
+    assert lapi_expect_valid_ctl("{\"command\":\"settings.set\",\"args\":{\"key\":\"sfx_preset\",\"value\":\"thock\"}}", caps) is .SetSetting { key: "sfx_preset", val: "thock" }
+    assert lapi_expect_valid_ctl("{\"command\":\"meetings.start\",\"args\":{\"title\":\"Standup\"}}", caps) is .MeetingStart { title } && title == .Some("Standup")
+    assert lapi_expect_valid_ctl("{\"command\":\"meetings.stop\",\"args\":{\"id\":\"mtg-1\"}}", caps) is .MeetingStop { expected_id } && expected_id == .Some("mtg-1")
+    lapi_assert_window_tab("general", WindowTab.General, caps)
+    lapi_assert_window_tab("settings", WindowTab.General, caps)
+    lapi_assert_window_tab("appearance", WindowTab.AppIcon, caps)
+    lapi_assert_window_tab("app-icon", WindowTab.AppIcon, caps)
+    lapi_assert_window_tab("icon", WindowTab.AppIcon, caps)
+    lapi_assert_window_tab("vocabulary", WindowTab.Vocabulary, caps)
+    lapi_assert_window_tab("vocab", WindowTab.Vocabulary, caps)
+    lapi_assert_window_tab("history", WindowTab.History, caps)
+    lapi_assert_window_tab("meetings", WindowTab.Meetings, caps)
+    lapi_assert_window_tab("captures", WindowTab.Captures, caps)
+    lapi_assert_window_tab("modes", WindowTab.Modes, caps)
+    lapi_assert_window_tab("replacements", WindowTab.Modes, caps)
+    lapi_assert_window_tab("labs", WindowTab.Labs, caps)
+    let bad_win = parse_ctl_command(lapi_expect_ctl_line("{\"command\":\"window.open\",\"args\":{\"tab\":\"bogus\"}}", caps))
+    assert bad_win is CtlCommand.Invalid
+    assert parse_ctl_command("window") is .OpenWindow { tab } && tab == WindowTab.General
+}
+
+test "effective_dictation_active reflects same-tick start, stop, and cancel events" {
+    let empty: Vec<Event> = []
+    assert !effective_dictation_active(false, empty.view_of())
+    assert effective_dictation_active(true, empty.view_of())
+
+    let seq: Vec<Event> = [
+        Event.StartRequested { is_tap_mode: true, app_bundle: "com.test", t_ns: 1 },
+    ]
+    assert effective_dictation_active(false, seq.view_of())
+    seq.push(Event.Tick { t_ns: 2 })
+    assert effective_dictation_active(false, seq.view_of())
+    seq.push(Event.StopRequested { t_ns: 3 })
+    assert !effective_dictation_active(false, seq.view_of())
+    assert !effective_dictation_active(true, seq.view_of())
+    seq.push(Event.StartRequested { is_tap_mode: true, app_bundle: "com.test", t_ns: 4 })
+    assert effective_dictation_active(false, seq.view_of())
+    seq.push(Event.CancelRequested { t_ns: 5 })
+    assert !effective_dictation_active(true, seq.view_of())
+
+    // Quit and Start must treat a queued StopRequested as still busy (draining ReleaseTail/Finalizing).
+    assert !dictation_busy_or_queued(false, empty.view_of())
+    assert dictation_busy_or_queued(true, empty.view_of())
+    let stop_only: Vec<Event> = [Event.StopRequested { t_ns: 10 }]
+    assert dictation_busy_or_queued(true, stop_only.view_of())
+    assert !dictation_busy_or_queued(false, stop_only.view_of())
+    let start_then_stop: Vec<Event> = [
+        Event.StartRequested { is_tap_mode: true, app_bundle: "com.test", t_ns: 11 },
+        Event.StopRequested { t_ns: 12 },
+    ]
+    assert !effective_dictation_active(false, start_then_stop.view_of())
+    assert dictation_busy_or_queued(false, start_then_stop.view_of())
+    let cancel_only: Vec<Event> = [Event.CancelRequested { t_ns: 13 }]
+    assert !dictation_busy_or_queued(true, cancel_only.view_of())
+    let start_cancel: Vec<Event> = [
+        Event.StartRequested { is_tap_mode: true, app_bundle: "com.test", t_ns: 14 },
+        Event.CancelRequested { t_ns: 15 },
+    ]
+    assert !dictation_busy_or_queued(false, start_cancel.view_of())
+    let cancel_then_start: Vec<Event> = [
+        Event.CancelRequested { t_ns: 16 },
+        Event.StartRequested { is_tap_mode: true, app_bundle: "com.test", t_ns: 17 },
+    ]
+    assert dictation_busy_or_queued(true, cancel_then_start.view_of())
+}
+
+priv fn lapi_new_active_machine() -> DictationMachine {
+    let cfg = DictationConfig.default()
+    cfg.streaming_enabled = false
+    let m = DictationMachine.new(cfg)
+    let _ = m.step(Event.StartRequested { is_tap_mode: true, app_bundle: "com.test", t_ns: 1 })
+    assert m.phase == .Recording && m.gen == 1
+    m
+}
+
+priv fn lapi_step_ctl_batch_at(mut m: DictationMachine, commands: [str], start_ns: u64) -> (Vec<str>, bool, u64) {
+    let base_active = m.is_active()
+    let events: Vec<Event> = []
+    let replies: Vec<str> = []
+    let quit_deferred = false
+    let t = start_ns
+    for line in commands {
+        let cmd = parse_ctl_command(line)
+        if cmd is CtlCommand.Quit {
+            let gates = ShutdownGates { dictation_busy: dictation_busy_or_queued(base_active, events.view_of()) }
+            quit_deferred = gates.is_blocked()
+            replies.push(ctl_quit_reply(quit_deferred))
+        } else {
+            replies.push(ctl_step_dictation_cmd(cmd, base_active, "com.test", t, mut events) ?? "err unexpected\n")
+        }
+        t += 1
+    }
+    let queued = events.len()
+    for ev in events {
+        let _ = m.step(ev)
+    }
+    (replies, quit_deferred, queued)
+}
+
+priv fn lapi_step_ctl_batch(mut m: DictationMachine, commands: [str]) -> (Vec<str>, bool, u64) {
+    lapi_step_ctl_batch_at(mut m, commands, 100)
+}
+
+test "ctl_step_dictation_cmd batches match replies, quit deferral, and DictationMachine state" {
+    let caps = local_api_capabilities_json()
+    let start_line = lapi_expect_ctl_line("{\"command\":\"start_dictation\"}", caps)
+    let stop_line = lapi_expect_ctl_line("{\"command\":\"stop_dictation\"}", caps)
+    let cancel_line = lapi_expect_ctl_line("{\"command\":\"cancel_dictation\"}", caps)
+    let quit_line = lapi_expect_ctl_line("{\"command\":\"quit\"}", caps)
+
+    // Cancel -> Start while active cancels old gen and starts a fresh recording.
+    let m_cs = lapi_new_active_machine()
+    let (r_cs, q_cs, n_cs) = lapi_step_ctl_batch(mut m_cs, [cancel_line.clone(), start_line.clone()])
+    assert r_cs.len() == 2 && r_cs[0] == "ok cancelling\n" && r_cs[1] == "ok starting\n"
+    assert !q_cs && n_cs == 2 && m_cs.phase == .Recording && m_cs.gen == 3
+
+    // Start -> Cancel -> Start while idle ends recording on a fresh gen.
+    let cfg = DictationConfig.default()
+    cfg.streaming_enabled = false
+    let m_scs = DictationMachine.new(cfg)
+    let (r_scs, q_scs, n_scs) = lapi_step_ctl_batch(mut m_scs, [start_line.clone(), cancel_line.clone(), start_line.clone()])
+    assert r_scs.len() == 3 && r_scs[0] == "ok starting\n" && r_scs[1] == "ok cancelling\n" && r_scs[2] == "ok starting\n"
+    assert !q_scs && n_scs == 3 && m_scs.phase == .Recording && m_scs.gen == 3
+
+    // Stop -> Start while active refuses restart and drains ReleaseTail.
+    let m_ss = lapi_new_active_machine()
+    let (r_ss, _, n_ss) = lapi_step_ctl_batch(mut m_ss, [stop_line.clone(), start_line.clone()])
+    assert r_ss.len() == 2 && r_ss[0] == "ok stopping\n" && r_ss[1] == "ok already-active\n"
+    assert n_ss == 1 && m_ss.phase == .ReleaseTail && m_ss.is_active()
+    let (ws, wb) = local_api_wrap_ctl_status(false, r_ss[1], false)
+    assert ws == 200 && wb == "{\"ok\":true,\"result\":\"ok already-active\"}"
+
+    // Stop -> Quit defers shutdown while draining; Cancel -> Quit exits immediately.
+    let m_sq = lapi_new_active_machine()
+    let (r_sq, q_sq, n_sq) = lapi_step_ctl_batch(mut m_sq, [stop_line.clone(), quit_line.clone()])
+    assert r_sq.len() == 2 && r_sq[0] == "ok stopping\n" && r_sq[1] == "ok quitting-after-idle\n"
+    assert q_sq && n_sq == 1 && m_sq.phase == .ReleaseTail
+
+    let m_cq = lapi_new_active_machine()
+    let (r_cq, q_cq, n_cq) = lapi_step_ctl_batch(mut m_cq, [cancel_line.clone(), quit_line])
+    assert r_cq.len() == 2 && r_cq[0] == "ok cancelling\n" && r_cq[1] == "ok quit\n"
+    assert !q_cq && n_cq == 1 && m_cq.phase == .Idle
+
+    // Stop -> Toggle does not start a new take while draining (active or idle start-stop-toggle).
+    let m_st = lapi_new_active_machine()
+    let (r_st, _, n_st) = lapi_step_ctl_batch(mut m_st, [stop_line.clone(), "toggle"])
+    assert r_st.len() == 2 && r_st[0] == "ok stopping\n" && r_st[1] == "ok already-active\n"
+    assert n_st == 1 && m_st.phase == .ReleaseTail
+
+    let m_sst = DictationMachine.new(cfg)
+    let (r_sst, _, n_sst) = lapi_step_ctl_batch(mut m_sst, [start_line, stop_line, "toggle"])
+    assert r_sst.len() == 3 && r_sst[0] == "ok starting\n" && r_sst[1] == "ok stopping\n" && r_sst[2] == "ok already-active\n"
+    assert n_sst == 2 && m_sst.phase == .ReleaseTail
+
+    // Toggle starts when idle and after a same-tick Cancel.
+    let m_t = DictationMachine.new(cfg)
+    let (r_t, _, n_t) = lapi_step_ctl_batch(mut m_t, ["toggle"])
+    assert r_t.len() == 1 && r_t[0] == "ok starting\n" && n_t == 1 && m_t.phase == .Recording
+
+    let m_ct = lapi_new_active_machine()
+    let (r_ct, _, n_ct) = lapi_step_ctl_batch(mut m_ct, [cancel_line, "toggle"])
+    assert r_ct.len() == 2 && r_ct[0] == "ok cancelling\n" && r_ct[1] == "ok starting\n"
+    assert n_ct == 2 && m_ct.phase == .Recording
+}
+
+test "ShutdownGates and delayed OfflineFinished plus PasteGate defer quit until fully idle" {
+    assert !ShutdownGates.is_blocked(ShutdownGates {})
+    assert ShutdownGates.is_blocked(ShutdownGates { dictation_busy: true })
+    assert ShutdownGates.is_blocked(ShutdownGates { pending_cleanup: true })
+    assert ShutdownGates.is_blocked(ShutdownGates { pending_paste: true })
+    assert ShutdownGates.is_blocked(ShutdownGates { retranscribe: true })
+    assert ShutdownGates.is_blocked(ShutdownGates { auto_submit: true })
+    assert ShutdownGates.is_blocked(ShutdownGates { paste_restore: true })
+    assert ShutdownGates.is_blocked(ShutdownGates { router_deliver: true })
+    assert ctl_quit_reply(true) == "ok quitting-after-idle\n"
+    assert ctl_quit_reply(false) == "ok quit\n"
+
+    let m = lapi_new_active_machine()
+    let _ = m.step(.AudioLevel { peak: 0.3, rms: 0.12, speech: true, quiet: false, sample_count: 6_400, t_ns: 200 * NS_PER_MS })
+
+    // Same-tick stop + quit defers shutdown while draining ReleaseTail.
+    let (replies, quit_deferred, queued) = lapi_step_ctl_batch_at(mut m, ["stop", "quit"], 300 * NS_PER_MS)
+    assert replies.len() == 2 && replies[0] == "ok stopping\n" && replies[1] == ctl_quit_reply(true)
+    assert quit_deferred && queued == 1 && m.phase == .ReleaseTail && m.is_active()
+
+    let empty: Vec<Event> = []
+    let tail_gates = ShutdownGates { dictation_busy: dictation_busy_or_queued(m.is_active(), empty.view_of()) }
+    assert tail_gates.is_blocked()
+
+    // Release tail elapses into Finalizing awaiting delayed OfflineFinished.
+    let fin_cmds = m.step(.Tick { t_ns: 600 * NS_PER_MS })
+    let saw_offline = false
+    for c in fin_cmds {
+        if c is .RunOffline { gen } {
+            if gen == 1 {
+                saw_offline = true
+            }
+        }
+    }
+    assert saw_offline && m.phase == .Finalizing && m.waiting_offline && m.is_active()
+    let fin_gates = ShutdownGates { dictation_busy: dictation_busy_or_queued(m.is_active(), empty.view_of()) }
+    assert fin_gates.is_blocked()
+
+    // Delayed OfflineFinished commits transcript and emits Paste, leaving machine Idle.
+    let done_cmds = m.step(.OfflineFinished { gen: 1, text: "hello world", ok: true, t_ns: 800 * NS_PER_MS })
+    let saw_paste = false
+    for c in done_cmds {
+        if c is .Paste {
+            saw_paste = true
+        }
+    }
+    assert saw_paste && m.phase == .Idle && !m.is_active()
+
+    // Queued paste and pending PasteGate clipboard restore keep shutdown blocked after Idle.
+    let pending_paste_gates = ShutdownGates {
+        dictation_busy: dictation_busy_or_queued(m.is_active(), empty.view_of()),
+        pending_paste: true,
+    }
+    assert pending_paste_gates.is_blocked()
+
+    let pg = PasteGate.new()
+    let tok = pg.begin_paste(42, 810 * NS_PER_MS)
+    assert pg.has_pending_restore()
+    let restore_gates = ShutdownGates {
+        dictation_busy: dictation_busy_or_queued(m.is_active(), empty.view_of()),
+        paste_restore: pg.has_pending_restore(),
+    }
+    assert restore_gates.is_blocked()
+    assert ctl_quit_reply(restore_gates.is_blocked()) == "ok quitting-after-idle\n"
+
+    // Still blocked before the clipboard restore deadline elapses.
+    assert pg.poll_restore(1_000 * NS_PER_MS, 42) == .Wait
+    assert ShutdownGates.is_blocked(ShutdownGates { paste_restore: pg.has_pending_restore() })
+
+    // Once restored, all gates clear and quit exits immediately.
+    assert pg.poll_restore(1_310 * NS_PER_MS, 42) == .Restore { token: tok }
+    assert !pg.has_pending_restore()
+    let clear_gates = ShutdownGates {
+        dictation_busy: dictation_busy_or_queued(m.is_active(), empty.view_of()),
+        paste_restore: pg.has_pending_restore(),
+    }
+    assert !clear_gates.is_blocked()
+    assert ctl_quit_reply(clear_gates.is_blocked()) == "ok quit\n"
+}
+
+test "local API batch stops after immediate quit and rejects start during deferred shutdown" {
+    let shut = ShutdownState {}
+    let events: Vec<Event> = []
+    let cmds = ["quit", "start"]
+    let replies: Vec<str> = []
+    let processed: u64 = 0
+    while processed < cmds.len() && local_api_should_continue(9876, shut.running, processed) {
+        let cmd = parse_ctl_command(cmds[processed])
+        processed += 1
+        if cmd is CtlCommand.Quit {
+            let imm = apply_quit_request(mut shut, ShutdownGates {})
+            replies.push(ctl_quit_reply(!imm))
+        } else if ctl_step_dictation_guarded(cmd, false, "com.test", 100, shut, mut events) is .Some(r) {
+            replies.push(r)
+        }
+    }
+    assert replies.len() == 1 && replies[0] == "ok quit\n"
+    assert !shut.running && !shut.quit_requested && events.len() == 0
+
+    // Even if a start reaches eval_live_ctl_raw while draining a deferred quit, it is refused.
+    let shut2 = ShutdownState {}
+    let m = lapi_new_active_machine()
+    let _ = m.step(.AudioLevel { peak: 0.3, rms: 0.12, speech: true, quiet: false, sample_count: 6_400, t_ns: 200 * NS_PER_MS })
+    let ev2: Vec<Event> = []
+    assert ctl_step_dictation_guarded(.StopDictate, m.is_active(), "", 300 * NS_PER_MS, shut2, mut ev2) == .Some("ok stopping\n")
+    let imm2 = apply_quit_request(mut shut2, ShutdownGates { dictation_busy: dictation_busy_or_queued(m.is_active(), ev2.view_of()) })
+    assert !imm2 && shut2.running && shut2.quit_requested
+    assert ctl_step_dictation_guarded(.StartDictate, false, "com.test", 301 * NS_PER_MS, shut2, mut ev2) == .Some("err shutting down\n")
+    assert ctl_step_dictation_guarded(.ToggleDictate, false, "com.test", 302 * NS_PER_MS, shut2, mut ev2) == .Some("err shutting down\n")
+    assert ev2.len() == 1
+
+    // Running stays true while PasteGate waits to restore, then clears once restored.
+    let pg = PasteGate.new()
+    let _ = pg.begin_paste(9, 800 * NS_PER_MS)
+    finish_deferred_quit(mut shut2, ShutdownGates { paste_restore: pg.has_pending_restore() })
+    assert shut2.running
+    assert pg.poll_restore(1_300 * NS_PER_MS, 9) is .Restore
+    finish_deferred_quit(mut shut2, ShutdownGates { paste_restore: pg.has_pending_restore() })
+    assert !shut2.running
+}
+
+priv fn lapi_new_live_app(mut db: bsqlite.Database, home: str) -> LiveRuntime
+    needs { hex_host.AsrHost, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+{
+    let flags = LiveStartupFlags { model_pinned: false, no_model: true, shader_pending: false, cleanup_available: false }
+    let (_, ls, hs) = load_live_startup_settings(mut db, "", home, "${home}/history.sqlite", .None, .None, "", flags)
+    let app = LiveRuntime {
+        machine: lapi_new_active_machine(), settings: move ls, models: WarmModelPool.new(0, "", .Auto, "auto"),
+        cleanup: .None, audio: AudioPipeline.new(), chunks: ChunkDecodeQueue.new(), pauses: LivePauseCapture.new(),
+        media: MediaGuard.new(), paste_gate: PasteGate.new(), auto_submit: AutoSubmitGate.new(),
+        panel: ui.Window.headless(.Dark), hud: move hs, companion: ui.Window.headless(.Dark),
+        history: HistoryUiState.new(), history_open: false, status: 0, menu: LiveStatusState.new(),
+    }
+    // Keep the test strictly silent, headless, and free of AX/disk side effects.
+    app.settings.sfx = SfxSet { preset: SfxPreset.Off }
+    app.settings.save_audio_enabled = false
+    app.settings.app_modes_enabled = false
+    app.settings.ax_continuation_enabled = false
+    app.settings.screen_vocab_enabled = false
+    app.hud.haptics_enabled = false
+    app
+}
+
+priv fn lapi_read_auth(discovery_path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
+    let disc = std.json.decode<std.json.Value>(std.sys.Fs.read_text(discovery_path)?)?
+    let std.json.Value.Str { value: token } = disc.get("token")? else { return "" }
+    "Bearer ${token}"
+}
+
+/// Non-destructively waits until the host local API has queued one pending request (keeps
+/// request ordering deterministic on both macOS's serial queue and Linux's per-request threads).
+priv fn lapi_wait_queued() -> bool needs { hex_net.LocalApi, hex_host.AsrHost } {
+    for _ in 0..1000u64 {
+        if hex_net.LocalApi.peek() is .Some { return true }
+        host_sleep_ms(2)
+    }
+    false
+}
+
+priv fn lapi_pump_until_done(
+    mut app: LiveRuntime,
+    now_ns: u64,
+    mut db: bsqlite.Database,
+    mut events: Vec<Event>,
+    tok: u64,
+) -> (u64, str)
+    needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_net.LocalApi, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs, std.sys.Stdio, hex_host.StatusHost }
+{
+    for _ in 0..1000u64 {
+        // Call unconditionally so tests verify step_live_local_api itself stops once !app.running.
+        step_live_local_api(mut app, now_ns, mut db, mut events)
+        match host_loopback_http_poll(tok) {
+            AsyncHttpPoll.Done { status, body } => return (status, body)
+            AsyncHttpPoll.Failed => return (0, "failed")
+            AsyncHttpPoll.Pending => host_sleep_ms(2)
+        }
+    }
+    (0, "timeout")
+}
+
+test "step_live_local_api defers Stop + Quit through actual paste and clipboard restore" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-lapi-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+
+        let app = lapi_new_live_app(mut db, dir)
+        let _ = app.machine.step(.AudioLevel { peak: 0.3, rms: 0.12, speech: true, quiet: false, sample_count: 6_400, t_ns: 200 * NS_PER_MS })
+        app.local_api = init_live_local_api("${dir}/history.sqlite")
+        assert app.local_api.port > 0
+        defer { host_local_api_stop() }
+        let auth = lapi_read_auth(app.local_api.discovery_path)?
+        assert auth.len() > 7
+        let port = app.local_api.port
+
+        // Queue Stop then Quit into one shared tick event batch.
+        let tok_stop = host_loopback_http_submit("POST", "127.0.0.1", port, "/control", auth, "{\"command\":\"stop_dictation\"}", 2_000)
+        assert tok_stop != 0 && lapi_wait_queued()
+        let tok_quit = host_loopback_http_submit("POST", "127.0.0.1", port, "/control", auth, "{\"command\":\"quit\"}", 2_000)
+        assert tok_quit != 0
+        let events: Vec<Event> = []
+        let (st_stop, body_stop) = lapi_pump_until_done(mut app, 300 * NS_PER_MS, mut db, mut events, tok_stop)
+        let (st_quit, body_quit) = lapi_pump_until_done(mut app, 300 * NS_PER_MS, mut db, mut events, tok_quit)
+        assert st_stop == 200 && body_stop == "{\"ok\":true,\"result\":\"ok stopping\"}"
+        assert st_quit == 200 && body_quit == "{\"ok\":true,\"result\":\"ok quitting-after-idle\"}"
+        assert app.running && app.quit_requested && app.machine.gen == 1
+        assert events.len() == 1 && events[0] is Event.StopRequested
+
+        // New dictation and capture starts arriving during deferred shutdown are refused.
+        let tok_start = host_loopback_http_submit("POST", "127.0.0.1", port, "/control", auth, "{\"command\":\"start_dictation\"}", 2_000)
+        let (st_start, body_start) = lapi_pump_until_done(mut app, 301 * NS_PER_MS, mut db, mut events, tok_start)
+        assert st_start == 400 && body_start == "{\"ok\":false,\"error\":\"shutting down\"}"
+        let tok_rec = host_loopback_http_submit("POST", "127.0.0.1", port, "/control", auth, "{\"command\":\"record\"}", 2_000)
+        let (st_rec, body_rec) = lapi_pump_until_done(mut app, 302 * NS_PER_MS, mut db, mut events, tok_rec)
+        assert st_rec == 400 && body_rec == "{\"ok\":false,\"error\":\"shutting down\"}"
+        assert events.len() == 1 && app.machine.gen == 1
+        close_live_local_api(mut app.local_api)
+
+        // Drain queued Stop -> ReleaseTail, then hold delayed ASR in Finalizing.
+        for ev in events { let _ = app.machine.step(ev) }
+        assert app.machine.phase == .ReleaseTail && step_live_deferred_quit(mut app).dictation_busy
+        assert app.running && app.quit_requested && app.machine.gen == 1
+        let fin_cmds = app.machine.step(.Tick { t_ns: 600 * NS_PER_MS })
+        let saw_offline = for c in fin_cmds {
+            if c is .RunOffline { gen } && gen == 1 { break true }
+        } else { false }
+        assert saw_offline && app.machine.phase == .Finalizing
+        assert step_live_deferred_quit(mut app).dictation_busy && app.running && app.quit_requested
+
+        // Release delayed OfflineFinished inside PasteGate's settle window so Command.Paste queues
+        // into app.pending_paste and Command.SaveHistory writes once to the in-memory DB.
+        app.paste_gate.has_pasted = true
+        app.paste_gate.last_paste_ns = 790 * NS_PER_MS
+        let done_evs: Vec<Event> = [Event.OfflineFinished { gen: 1, text: "hello world", ok: true, t_ns: 800 * NS_PER_MS }]
+        live_step_events(mut app, move done_evs, .Authorized, 800 * NS_PER_MS, mut db)
+        assert app.machine.phase == .Idle && app.machine.gen == 1
+        let (hist_1, _) = history_stats(mut db)?
+        assert hist_1 == 1 && app.pending_paste is .Some && app.pending_paste_queue.len() == 0
+
+        // Drive the real live_step_post_paste_with against an in-memory clipboard (no OS pasteboard).
+        let pb = pb_memory("original-clip")
+        let cw = CorrectionWatch.new()
+        live_step_post_paste_with(mut app, mut cw, 800 * NS_PER_MS, mut db, mut pb)
+        let g_wait = step_live_deferred_quit(mut app)
+        assert g_wait.pending_paste && !g_wait.paste_restore && pb.mem.pastes.len() == 0
+        assert app.running && app.quit_requested
+
+        // Settle window elapses (790 + 80 = 870 ms): execute_paste_now snapshots and pastes once.
+        live_step_post_paste_with(mut app, mut cw, 880 * NS_PER_MS, mut db, mut pb)
+        let g_pasted = step_live_deferred_quit(mut app)
+        assert !g_pasted.pending_paste && g_pasted.paste_restore && app.pending_snap != 0
+        assert pb.mem.pastes.len() == 1 && pb.mem.restores == 0 && pb.mem.content == pb.mem.pastes[0]
+        assert pb.mem.content != "original-clip" && app.running && app.quit_requested
+
+        // Still blocked before the 500 ms restore deadline (880 + 500 = 1,380 ms).
+        live_step_post_paste_with(mut app, mut cw, 1_200 * NS_PER_MS, mut db, mut pb)
+        assert step_live_deferred_quit(mut app).paste_restore && pb.mem.restores == 0 && app.running
+
+        // At the deadline, clipboard restores to the original text and deferred quit exits cleanly.
+        live_step_post_paste_with(mut app, mut cw, 1_380 * NS_PER_MS, mut db, mut pb)
+        assert !step_live_deferred_quit(mut app).is_blocked()
+        assert !app.running && app.quit_requested && app.machine.gen == 1
+        assert app.pending_snap == 0 && pb.mem.content == "original-clip"
+        assert pb.mem.pastes.len() == 1 && pb.mem.restores == 1 && pb.mem.drops == 0
+
+        // Extra tick stays idempotent: still exactly one history row, paste, and restore.
+        live_step_post_paste_with(mut app, mut cw, 2_000 * NS_PER_MS, mut db, mut pb)
+        let (hist_2, _) = history_stats(mut db)?
+        assert hist_2 == 1 && pb.mem.pastes.len() == 1 && pb.mem.restores == 1
+    }
+}
+
+test "drain_asr_events_with drops stale OfflineFinal and holds Stop + Quit until restore" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-lapi-asr-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        // Cancel the initial take (bumps gen) and start a fresh take so stale_gen is genuinely stale.
+        let stale_gen = app.machine.gen
+        let _ = app.machine.step(.CancelRequested { t_ns: 50 * NS_PER_MS })
+        let _ = app.machine.step(.StartRequested { is_tap_mode: true, app_bundle: "com.test", t_ns: 100 * NS_PER_MS })
+        let cur_gen = app.machine.gen
+        assert app.machine.phase == .Recording && cur_gen > stale_gen
+        let _ = app.machine.step(.AudioLevel { peak: 0.3, rms: 0.12, speech: true, quiet: false, sample_count: 6_400, t_ns: 200 * NS_PER_MS })
+        let events: Vec<Event> = []
+        assert eval_live_ctl_raw(mut app, "stop", 0, 300 * NS_PER_MS, mut db, mut events) == .Some("ok stopping\n")
+        assert eval_live_ctl_raw(mut app, "quit", 0, 300 * NS_PER_MS, mut db, mut events) == .Some("ok quitting-after-idle\n")
+        assert app.running && app.quit_requested && events.len() == 1
+        for ev in events { let _ = app.machine.step(ev) }
+        let _ = app.machine.step(.Tick { t_ns: 600 * NS_PER_MS })
+        assert app.machine.phase == .Finalizing && step_live_deferred_quit(mut app).dictation_busy && app.running
+        let pb = pb_memory("original-clip")
+        let cw = CorrectionWatch.new()
+        // Stale gen alone is ignored by drain_asr_events_with; nothing pastes and quit stays deferred.
+        let stale_q = asr_poller_memory([HostAsrEvent { job_id: stale_gen, kind: .OfflineFinal, elapsed_us: 4_000, ready_to_poll_us: 10, text: "stale ghost" }])
+        let stale_evs: Vec<Event> = []
+        drain_asr_events_with(mut app, 700 * NS_PER_MS, mut stale_evs, mut db, mut stale_q)
+        assert stale_evs.len() == 0 && app.machine.phase == .Finalizing
+        live_step_events_with(mut app, move stale_evs, .Authorized, 700 * NS_PER_MS, mut db, mut pb)
+        assert pb.mem.pastes.len() == 0 && app.pending_paste is .None && step_live_deferred_quit(mut app).dictation_busy && app.running
+        // Queue stale gen ahead of current gen; only cur_gen emits and pastes once (no hand-set paste_gate).
+        let batch_q = asr_poller_memory([
+            HostAsrEvent { job_id: stale_gen, kind: .OfflineFinal, elapsed_us: 4_000, ready_to_poll_us: 10, text: "stale ghost" },
+            HostAsrEvent { job_id: cur_gen, kind: .OfflineFinal, elapsed_us: 9_000, ready_to_poll_us: 10, text: "fresh words" },
+        ])
+        let done_evs: Vec<Event> = []
+        drain_asr_events_with(mut app, 800 * NS_PER_MS, mut done_evs, mut db, mut batch_q)
+        assert done_evs.len() == 1 && done_evs[0] is Event.OfflineFinished { gen, ok: true, .. } && gen == cur_gen
+        live_step_events_with(mut app, move done_evs, .Authorized, 800 * NS_PER_MS, mut db, mut pb)
+        assert app.machine.phase == .Idle && pb.mem.pastes.len() == 1 && pb.mem.restores == 0 && app.pending_snap != 0
+        let pasted_low = std.text.lower(pb.mem.pastes[0])
+        assert pasted_low.contains("fresh words") && !pasted_low.contains("stale")
+        let (hist_n, _) = history_stats(mut db)?
+        assert hist_n == 1 && step_live_deferred_quit(mut app).paste_restore && app.running
+        // A late duplicate OfflineFinal after returning to Idle is also dropped.
+        let late_q = asr_poller_memory([HostAsrEvent { job_id: cur_gen, kind: .OfflineFinal, elapsed_us: 1_000, ready_to_poll_us: 5, text: "dup" }])
+        let late_evs: Vec<Event> = []
+        drain_asr_events_with(mut app, 900 * NS_PER_MS, mut late_evs, mut db, mut late_q)
+        assert late_evs.len() == 0 && pb.mem.pastes.len() == 1
+        // running stays true before the 500 ms restore deadline and clears only after clipboard restore.
+        live_step_post_paste_with(mut app, mut cw, 1_200 * NS_PER_MS, mut db, mut pb)
+        assert pb.mem.restores == 0 && step_live_deferred_quit(mut app).paste_restore && app.running
+        live_step_post_paste_with(mut app, mut cw, 1_300 * NS_PER_MS, mut db, mut pb)
+        assert !step_live_deferred_quit(mut app).is_blocked() && !app.running
+        assert app.pending_snap == 0 && pb.mem.content == "original-clip" && pb.mem.pastes.len() == 1 && pb.mem.restores == 1
+    }
+}
+
+test "step_live_local_api stops after idle Quit and never acknowledges queued Start" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-lapi-idle-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+
+        let app = lapi_new_live_app(mut db, dir)
+        let cfg = DictationConfig.default()
+        cfg.streaming_enabled = false
+        app.machine = DictationMachine.new(cfg)
+        app.settings.stop_phrase_text = "err on the side of caution"
+        assert app.machine.phase == .Idle && app.machine.gen == 0 && app.running && !app.quit_requested
+
+        app.local_api = init_live_local_api("${dir}/history.sqlite")
+        assert app.local_api.port > 0
+        defer { host_local_api_stop() }
+        let auth = lapi_read_auth(app.local_api.discovery_path)?
+        let port = app.local_api.port
+        let events: Vec<Event> = []
+
+        // settings.get preserves literal `err ...` text as HTTP 200 rather than a 400 error.
+        let tok_get = host_loopback_http_submit("POST", "127.0.0.1", port, "/control", auth, "{\"command\":\"settings.get\",\"args\":{\"key\":\"stop_phrase_text\"}}", 2_000)
+        let (st_get, body_get) = lapi_pump_until_done(mut app, 50 * NS_PER_MS, mut db, mut events, tok_get)
+        assert st_get == 200 && body_get == "{\"ok\":true,\"result\":\"err on the side of caution\"}"
+
+        // Queue idle Quit, confirm it is seated in the server slot, then queue Start behind it.
+        let tok_quit = host_loopback_http_submit("POST", "127.0.0.1", port, "/control", auth, "{\"command\":\"quit\"}", 2_000)
+        assert tok_quit != 0 && lapi_wait_queued()
+        let tok_start = host_loopback_http_submit("POST", "127.0.0.1", port, "/control", auth, "{\"command\":\"start_dictation\"}", 2_000)
+        assert tok_start != 0
+        let (st_quit, body_quit) = lapi_pump_until_done(mut app, 100 * NS_PER_MS, mut db, mut events, tok_quit)
+        assert st_quit == 200 && body_quit == "{\"ok\":true,\"result\":\"ok quit\"}"
+        assert !app.running && !app.quit_requested && events.len() == 0
+
+        // Once Start reaches the server slot, calling step_live_local_api must not poll or ack it.
+        assert lapi_wait_queued()
+        for _ in 0..3u64 { step_live_local_api(mut app, 101 * NS_PER_MS, mut db, mut events) }
+        assert host_loopback_http_poll(tok_start) is AsyncHttpPoll.Pending
+        assert events.len() == 0 && app.machine.phase == .Idle && app.machine.gen == 0
+
+        // Direct ctl evaluation after immediate quit also rejects Start and retranscribe.
+        assert eval_live_ctl_raw(mut app, "start", 0, 102 * NS_PER_MS, mut db, mut events) == .Some("err shutting down\n")
+        assert eval_live_ctl_raw(mut app, "retranscribe 1", 0, 103 * NS_PER_MS, mut db, mut events) == .Some("err shutting down\n")
+        assert events.len() == 0
+
+        // Closing the server on exit terminates the queued Start without an `ok starting` reply.
+        close_live_local_api(mut app.local_api)
+        let (st_start, body_start) = lapi_pump_until_done(mut app, 104 * NS_PER_MS, mut db, mut events, tok_start)
+        assert st_start != 200 && !body_start.contains("ok starting")
+    }
+}
+
+test "eval_live_ctl_raw frames free-form get, diff, and shader-status separately from errors" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-ctl-frame-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        let events: Vec<Event> = []
+
+        app.settings.stop_phrase_text = "err on the side of caution"
+        assert eval_live_ctl_raw(mut app, "framed get stop_phrase_text\n", 0, 1, mut db, mut events) == .Some("ok\nerr on the side of caution\n")
+        app.settings.stop_phrase_text = "err"
+        assert eval_live_ctl_raw(mut app, "framed get stop_phrase_text\n", 0, 2, mut db, mut events) == .Some("ok\nerr\n")
+        let miss_get = eval_live_ctl_raw(mut app, "framed get\n", 0, 3, mut db, mut events) ?? ""
+        assert miss_get.starts_with("err\n")
+
+        let id = history_record(mut db, HistoryInsert { created_ms: 100, raw_text: "err on the side", final_text: "err on the side of caution", app_bundle: "com.test", model_name: "m", duration_ms: 500, asr_ms: 20 })?
+        assert eval_live_ctl_raw(mut app, "framed diff ${id}\n", 0, 4, mut db, mut events) == .Some("ok\nerr on the side [+of] [+caution]\n")
+        assert eval_live_ctl_raw(mut app, "framed diff bad\n", 0, 5, mut db, mut events) == .Some("err\nerr invalid id\n")
+        assert eval_live_ctl_raw(mut app, "framed diff 0\n", 0, 6, mut db, mut events) == .Some("err\nerr invalid id\n")
+        assert eval_live_ctl_raw(mut app, "framed diff 99999\n", 0, 7, mut db, mut events) == .Some("err\nerr not found\n")
+        let want_glass = if std.os.macos() { "ok\nok glass=smoked\n" } else { "err\nerr glass style unsupported on this platform\n" }
+        assert eval_live_ctl_raw(mut app, "framed glass smoked\n", 0, 8, mut db, mut events) == .Some(want_glass)
+
+        assert ctl_format_shader_status("status=ok gen=1", .Some("status=error gen=2 msg=bad")) == (true, "status=ok gen=1 | companion: status=error gen=2 msg=bad\n")
+        assert ctl_format_shader_status("status=error gen=1", .Some("status=ok gen=2")) == (true, "status=error gen=1 | companion: status=ok gen=2\n")
+        assert ctl_format_shader_status("status=ok gen=1 msg=status=error", .None) == (false, "status=ok gen=1 msg=status=error | companion: closed\n")
+        assert local_api_wrap_ctl_status(true, "err", false) == (400u64, "{\"ok\":false,\"error\":\"error\"}")
+        assert local_api_wrap_ctl_status(false, "err on the side\n", false) == (200u64, "{\"ok\":true,\"result\":\"err on the side\"}")
+    }
+}

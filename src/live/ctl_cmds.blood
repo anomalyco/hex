@@ -1,0 +1,510 @@
+/// Live control-socket command handlers for state, settings, models, history, shaders, and capture.
+namespace hex
+
+priv fn ctl_asr_tag(asr: u64) -> str needs { hex_host.AsrHost } {
+    match host_asr_ready_state(asr) {
+        AsrReadyState.Ready => "ready"
+        AsrReadyState.Loading => "loading"
+        AsrReadyState.Failed => "unavailable"
+    }
+}
+
+priv fn ctl_format_state_line(app: LiveRuntime, asr: u64, audio_sr: u32) -> str needs { hex_host.AsrHost } {
+    let asr_tag = ctl_asr_tag(asr)
+    "mode=${hud_mode_name(app.hud.mode)} draft_ready=${app.models.draft_ready} scope=${app.hud.scope_style.slug()} motion=${app.hud.motion_preset.slug()} height=${app.hud.pill_height_pt.to_i64()} visible=${app.hud.visible} history_open=${app.history_open} asr=${asr_tag} audio_sr=${audio_sr} hfp=${is_bluetooth_hfp_rate(audio_sr)} sfx=${app.settings.sfx.preset.slug()} media=${app.settings.media_policy.slug()} paste_last=${format_paste_last_setting(app.settings.paste_last_binding)} live_preview=${app.settings.live_preview} secure=${app.settings.secure_input_active} pause=${app.settings.pause.state.slug()}\n"
+}
+
+priv fn ctl_format_state_or_settings_json(app: LiveRuntime, asr: u64, audio_sr: u32, is_state: bool) -> str needs { hex_host.AsrHost } {
+    let ji = RuntimeStateJsonInput {
+        mode: hud_mode_name(app.hud.mode),
+        scope: app.hud.scope_style.slug(),
+        motion: app.hud.motion_preset.slug(),
+        height_pt: app.hud.pill_height_pt.to_i64(),
+        live_words_max_width: app.hud.live_words_max_width,
+        live_words_rim: app.settings.live_words_rim.slug(),
+        visible: app.hud.visible,
+        history_open: app.history_open,
+        asr_state: ctl_asr_tag(asr),
+        model: app.settings.model_label.clone(),
+        audio_sr,
+        secure_input: app.settings.secure_input_active,
+        hotkey: app.settings.binding.slug(),
+        paste_last: format_paste_last_setting(app.settings.paste_last_binding),
+        cancel_hotkey: format_paste_last_setting(app.settings.cancel_binding),
+        sfx: app.settings.sfx.preset.slug(),
+        media: app.settings.media_policy.slug(),
+        compute_device: app.settings.compute_device.slug(),
+        model_lang: app.settings.model_lang.clone(),
+        cleanup_ready: app.cleanup is .Some,
+        cleanup_enabled: app.settings.cleanup_enabled,
+        commands_enabled: app.settings.commands_enabled,
+        spoken_symbols_enabled: app.settings.spoken_symbols_enabled,
+        stop_phrase_enabled: app.settings.stop_phrase_enabled,
+        stop_phrase_text: app.settings.stop_phrase_text.clone(),
+        pause_state: app.settings.pause.state.slug(),
+        ax_continuation_enabled: app.settings.ax_continuation_enabled,
+        retention: app.settings.retention.slug(),
+        save_audio: app.settings.save_audio_enabled,
+        avoid_bt_hfp: app.settings.avoid_bt_hfp,
+        keep_mic_open: app.settings.keep_mic_open,
+        hud_visible: app.settings.hud_visible,
+        screen_vocab_enabled: app.settings.screen_vocab_enabled,
+        app_modes_enabled: app.settings.app_modes_enabled,
+        capture_timer_seconds: app.capture.settings.timer_seconds,
+        labs: app.settings.labs,
+        signature_text: app.settings.labs_texts.signature_text.clone(),
+        clipboard_phrase_text: app.settings.labs_texts.clipboard_phrase_text.clone(),
+    }
+    if is_state { format_state_json(ji) } else { format_settings_json(ji) }
+}
+
+priv fn ctl_get_setting(app: LiveRuntime, key: str, mut db: bsqlite.Database) -> str needs { std.sys.Fs } {
+    let v = if key == "hotkey" { app.settings.binding.slug() }
+        else if key == "paste_last_hotkey" { format_paste_last_setting(app.settings.paste_last_binding) }
+        else if key == "cancel_hotkey" { format_paste_last_setting(app.settings.cancel_binding) }
+        else if key == "sfx_preset" { app.settings.sfx.preset.slug() }
+        else if key == "while_dictating_media" { app.settings.media_policy.slug() }
+        else if key == "compute_device" { app.settings.compute_device.slug() }
+        else if key == "model_lang" { app.settings.model_lang.clone() }
+        else if get_live_bool_setting(app.settings, key) is .Some(b) { bool_setting_val(b) }
+        else if key == "stop_phrase_text" { app.settings.stop_phrase_text.clone() }
+        else if key == "dictation_transform" { app.settings.dictation_transform.clone() }
+        else if key == "history_retention" { app.settings.retention.slug() }
+        else if key == "scope_style" { app.hud.scope_style.slug() }
+        else if key == "hud_motion" { app.hud.motion_preset.slug() }
+        else if key == "hud_height" { "${app.hud.pill_height_pt.to_i64()}" }
+        else if key == "live_words_max_width" { "${app.hud.live_words_max_width}" }
+        else if key == "live_words_rim" { app.settings.live_words_rim.slug() }
+        else if key == "capture_timer_seconds" { "${app.capture.settings.timer_seconds}" }
+        else { labs_get_setting(app.settings.labs, app.settings.labs_texts, key) ?? (load_text_setting(mut db, key) ?? "") }
+    "${v}\n"
+}
+
+priv fn ctl_set_setting(
+    mut app: LiveRuntime,
+    key: str,
+    val: str,
+    active: bool,
+    asr: u64,
+    mut db: bsqlite.Database,
+    mut reload_rules: bool,
+) -> str needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs, std.sys.Stdio } {
+    let canon = match validate_setting_kv(key, val) {
+        .Err(e) => return "err ${e}\n"
+        .Ok(c) => c
+    }
+    let save_err = try {
+        history_set_setting(mut db, if key == "scope_style" { "scope" } else { key }, canon)?
+        ""
+    } catch { err => bsqlite.error_text(err) }
+    if save_err.len() > 0 {
+        app.history.status_note = "Could not save setting: ${save_err}"
+        app.history.dirty = true
+        return "err failed to save setting: ${save_err}\n"
+    }
+    if key == "hotkey" {
+        if HotkeyBinding.from_preset(canon) is .Some(b) {
+            app.settings.binding = b
+            app.settings.matcher = HotkeyMatcher.synced(b, active)
+            app.settings.matcher.cancel_any_mode = app.settings.labs.cancel_any_mode
+        }
+    } else if key == "paste_last_hotkey" {
+        app.settings.paste_last_binding = parse_paste_last_setting(canon)
+    } else if key == "cancel_hotkey" {
+        app.settings.cancel_binding = parse_optional_hotkey_setting(canon)
+    } else if key == "sfx_preset" {
+        if SfxPreset.from_slug(canon) is .Some(sp) {
+            apply_live_sfx_preset(mut app, sp, SfxApplyOptions { persist: false, preview_cue: true }, mut db)
+        }
+    } else if key == "while_dictating_media" {
+        if MediaPolicy.from_slug(canon) is .Some(mp) { app.settings.media_policy = mp }
+    } else if key == "compute_device" {
+        if ComputeDevice.from_slug(canon) is .Some(cd) && app.settings.compute_device != cd {
+            app.settings.compute_device = cd
+            if app.settings.model_path.len() > 0 {
+                let _ = stage_model_swap(app.settings.model_path, mut app.models, mut app.settings, mut app.history)
+            }
+        }
+    } else if key == "model_lang" {
+        app.settings.model_lang = canon.clone()
+        let _ = host_asr_set_language(asr, canon)
+    } else if key == "streaming" {
+        app.settings.user_streaming = canon == "1"
+        sync_live_preview_mode(mut app)
+    } else if key == "live_preview" {
+        app.settings.live_preview = canon == "1"
+        sync_live_preview_mode(mut app)
+    } else if key == "hud_visible" {
+        app.settings.hud_visible = canon == "1"
+        sync_live_preview_mode(mut app)
+    } else if apply_live_bool_setting(mut app.settings, key, canon == "1") {
+        if key == "cleanup_enabled" { app.menu.last_refresh_ns = 0 }
+    } else if key == "avoid_bt_hfp" {
+        apply_live_avoid_bt_hfp(mut app, canon == "1")
+    } else if key == "keep_mic_open" {
+        apply_live_keep_mic_open(mut app, canon == "1")
+    } else if key == "dictation_transform" {
+        app.settings.dictation_transform = canon.clone()
+    } else if key == "stop_phrase_text" {
+        app.settings.stop_phrase_text = canon.clone()
+        app.history.stop_phrase_text = canon.clone()
+        app.settings.stop_detector.reset()
+    } else if labs_set_setting_runtime(mut app, key, canon) {
+        ()
+    } else if key == "history_retention" {
+        app.settings.retention = HistoryRetention.from_slug(canon)
+        prune_history(mut db, app.settings.retention, app.settings.recordings_dir)
+        refresh_history_state(mut app.history, mut db, app.settings.typing_wpm)
+    } else if key == "scope_style" {
+        if ScopeStyle.from_str(canon) is .Some(ss) { app.hud.scope_style = ss }
+    } else if key == "hud_motion" {
+        if HudMotionPreset.from_slug(canon) is .Some(mp) { app.hud.motion_preset = mp }
+    } else if key == "hud_height" {
+        if parse_i64_checked(canon) is .Some(h) { app.hud.pill_height_pt = clamp_pill_height(h.to_f32()) }
+    } else if key == "live_words_max_width" {
+        if parse_live_words_width(canon) is .Some(w) { app.hud.live_words_max_width = w }
+    } else if key == "live_words_rim" {
+        if LiveWordsRim.from_slug(canon) is .Some(r) {
+            app.settings.live_words_rim = r
+            app.hud.live_words_rim = r
+        }
+    } else if key == "capture_timer_seconds" {
+        if parse_u64_opt(canon) is .Some(secs) {
+            app.capture.settings.timer_seconds = secs
+            sync_captures_panel_mem(mut app)
+        }
+    } else if key == "snippets" {
+        app.settings.snippets = parse_snippets_setting(canon)
+        app.history.snippets = parse_snippets_setting(canon)
+    } else if key == "replacements" {
+        app.history.rules = parse_replacements_setting(canon)
+        reload_rules = true
+    } else if key == "appearance" {
+        if ThemeMode.from_slug(canon) is .Some(tm) {
+            app.history.theme_mode = tm
+            app.history.system_dark = host_system_is_dark()
+            let _ = app.companion.set_theme(companion_ui_theme(app.history))
+        }
+    } else if key.starts_with("meetings_") {
+        sync_meeting_setting_from_ctl(mut app, key, mut db, app.settings.db_path)
+    }
+    app.history.dirty = true
+    "ok ${key}=${canon}\n"
+}
+
+priv fn ctl_delete_history(mut app: LiveRuntime, id: i64, mut db: bsqlite.Database) -> str needs { hex_host.AudioHost, std.sys.Fs, std.sys.Stdio } {
+    if app.history.playing_id == id {
+        host_play_stop()
+        app.history.playing_id = -1
+    }
+    let r = try {
+        if history_remove_audio(mut db, id, recordings_dir_for_db(app.settings.db_path))? { "ok deleted #${id}\n" } else { "err not found\n" }
+    } catch {
+        err => "err sqlite: ${bsqlite.error_text(err)}\n"
+    }
+    if r.starts_with("ok ") { app.menu.last_refresh_ns = 0 }
+    if app.history_open { refresh_history_state(mut app.history, mut db, app.settings.typing_wpm) }
+    r
+}
+
+priv fn ctl_clear_history(mut app: LiveRuntime, mut db: bsqlite.Database) -> str needs { hex_host.AudioHost, std.sys.Fs, std.sys.Stdio } {
+    if app.history.playing_id >= 0 {
+        host_play_stop()
+        app.history.playing_id = -1
+    }
+    let r = try {
+        let n = history_clear_all_audio(mut db, app.settings.recordings_dir)?
+        "ok cleared ${n}\n"
+    } catch {
+        err => "err sqlite: ${bsqlite.error_text(err)}\n"
+    }
+    if r.starts_with("ok ") {
+        app.menu.last_refresh_ns = 0
+        if app.history_open {
+            refresh_history_state(mut app.history, mut db, app.settings.typing_wpm)
+        }
+    }
+    r
+}
+
+priv fn ctl_reload_shaders(mut app: LiveRuntime, path: str) -> str needs { ui.WindowHost, hex_host.PasteHost, std.sys.Fs } {
+    let resources = host_bundle_resources_dir() ?? ""
+    if hs_is_companion_fragment_path(path) {
+        if !app.history_open {
+            return "ok companion closed\n"
+        }
+        let ok = load_companion_shader(mut app.companion, resources)
+        if ok {
+            app.history.companion_shader_pending = true
+        }
+        app.history.dirty = true
+        return if ok { "ok companion shader reload\n" } else { "err companion shader reload\n" }
+    }
+    let ok = reload_hud_shader(mut app.panel, path, resources)
+    if ok {
+        app.hud.shader_pending = true
+    }
+    let comp_ok = if app.history_open {
+        let loaded = load_companion_shader(mut app.companion, resources)
+        if loaded {
+            app.history.companion_shader_pending = true
+        }
+        app.history.dirty = true
+        loaded
+    } else {
+        true
+    }
+    if ok && comp_ok {
+        "ok queued\n"
+    } else if !ok {
+        "err hud shader reload\n"
+    } else {
+        "err companion shader reload\n"
+    }
+}
+
+/// Formats combined HUD and optional companion shader-status lines and reports whether either window errored.
+priv fn ctl_format_shader_status(hud_raw: str, comp_raw: Option<str>) -> (bool, str) {
+    let hud_st = hud_raw.trim()
+    let hud_err = hud_st == "status=error" || hud_st.starts_with("status=error ")
+    match comp_raw {
+        .Some(raw) => {
+            let comp_st = raw.trim()
+            let comp_err = comp_st == "status=error" || comp_st.starts_with("status=error ")
+            (hud_err || comp_err, "${hud_st} | companion: ${comp_st}\n")
+        }
+        .None => (hud_err, "${hud_st} | companion: closed\n")
+    }
+}
+
+priv fn ctl_shader_status(app: LiveRuntime) -> (bool, str) needs { ui.WindowHost } {
+    let hud_raw = host_shader_status_line(app.panel)
+    let comp_raw: Option<str> = if app.history_open {
+        .Some(host_shader_status_line(app.companion))
+    } else {
+        .None
+    }
+    ctl_format_shader_status(hud_raw, comp_raw)
+}
+
+priv fn ctl_list_models(app: LiveRuntime) -> str needs { std.sys.Fs } {
+    let list = discover_catalog_models_in(live_hex_models_dir(app.settings), app.settings.blood_hex_home, app.settings.model_path)
+    let out = ""
+    for m in list {
+        let mark = if m.active { "*" } else { " " }
+        let ver = if m.verified { " verified" } else { "" }
+        out.push("${mark} ${m.display_name} [${m.family.slug()}] ${m.size_mb}MB${ver} (${m.filename})\n")
+    }
+    if out.len() == 0 { "none\n" } else { out }
+}
+
+priv fn ctl_select_model(mut app: LiveRuntime, query: str) -> str needs { hex_host.AsrHost, std.sys.Fs, std.sys.Stdio } {
+    let list = discover_catalog_models_in(live_hex_models_dir(app.settings), app.settings.blood_hex_home, app.settings.model_path)
+    match resolve_model_query(query, list.view_of()) {
+        .Some(m) => {
+            if stage_model_swap(m.path, mut app.models, mut app.settings, mut app.history) {
+                "ok warming ${m.display_name}\n"
+            } else {
+                "err model swap failed\n"
+            }
+        }
+        .None => "err model not found\n"
+    }
+}
+
+priv fn ctl_import_hex(
+    mut app: LiveRuntime,
+    dry_run: bool,
+    mut db: bsqlite.Database,
+    mut reload_rules: bool,
+) -> str needs { hex_host.AsrHost, hex_host.AudioHost, std.sys.Fs, std.sys.Stdio } {
+    let dir = live_hex_data_dir(app.settings)
+    if dry_run {
+        return match dry_run_hex_import_in(dir) {
+            .Err(e) => "err ${e}\n"
+            .Ok((prev, has_hist)) => "ok dry-run replacements=${prev.replacements.len()} cleanup=${prev.cleanup_enabled is .Some} media=${prev.media_policy is .Some} sfx=${prev.sfx_preset is .Some} history=${has_hist}\n"
+        }
+    }
+    match import_live_from_hex_dir(mut app, dir, mut db) {
+        .Err(.Read(e)) => "err ${e}\n"
+        .Err(.SaveSettings(msg)) => {
+            app.history.status_note = "Could not save imported settings: ${msg}"
+            app.history.dirty = true
+            "err failed to save imported settings: ${msg}\n"
+        }
+        .Ok(res) => {
+            if res.replacements_added > 0 { reload_rules = true }
+            app.history.status_note = format_hex_import_note(res)
+            let skipped = res.history.skipped_duplicate + res.history.skipped_cancelled + res.history.skipped_empty
+            let warn = if res.swap_warn { " warning=compute_device_swap_failed" } else if res.history_err.len() > 0 { " warning=history_import_failed" } else { "" }
+            "ok imported replacements=${res.replacements_seen} transcripts=${res.history.imported} skipped=${skipped}${warn}\n"
+        }
+    }
+}
+
+priv fn ctl_set_snippets(mut app: LiveRuntime, raw: str, mut db: bsqlite.Database) -> str needs { std.sys.Fs } {
+    let parsed = parse_snippets_setting(raw)
+    let enc = serialize_snippets_setting(parsed.view_of())
+    let saved: Result<(), str> = try {
+        history_set_setting(mut db, "snippets", enc)?
+        .Ok(())
+    } catch { err => .Err(bsqlite.error_text(err)) }
+    match saved {
+        .Err(msg) => "err sqlite: ${msg}\n"
+        .Ok(()) => {
+            let count = parsed.len()
+            app.history.snippets = parse_snippets_setting(enc)
+            app.history.dirty = true
+            app.settings.snippets = move parsed
+            "ok snippets=${count}\n"
+        }
+    }
+}
+
+priv fn ctl_play_audio(app: LiveRuntime, id: i64, mut db: bsqlite.Database) -> str needs { hex_host.AudioHost, std.sys.Fs } {
+    try {
+        match history_get(mut db, id)? {
+            .Some(row) => {
+                if row.audio_path.len() == 0 {
+                    "err no audio archived for #${id}\n"
+                } else if app.settings.silent_gate {
+                    "ok silent-gate #${id}\n"
+                } else if history_load_audio_clip(row.audio_path) is .Some(clip) && host_play_pcm_f32(clip.samples.view_of(), clip.sample_rate) {
+                    "ok playing #${id}\n"
+                } else {
+                    "err playback failed\n"
+                }
+            }
+            .None => "err not found\n"
+        }
+    } catch {
+        err => "err sqlite: ${bsqlite.error_text(err)}\n"
+    }
+}
+
+/// Returns `(is_err, body)` so diffs whose first word is `err` stay tagged as success.
+priv fn ctl_diff_entry(id: i64, mut db: bsqlite.Database) -> (bool, str) needs { std.sys.Fs } {
+    try {
+        match history_get(mut db, id)? {
+            .Some(row) => {
+                let spans = compute_word_diff(row.raw_text, row.final_text)
+                (false, "${format_word_diff_compact(spans.view_of())}\n")
+            }
+            .None => (true, "err not found\n")
+        }
+    } catch {
+        err => (true, "err sqlite: ${bsqlite.error_text(err)}\n")
+    }
+}
+
+priv fn ctl_retranscribe_entry(
+    mut app: LiveRuntime,
+    id: i64,
+    active: bool,
+    asr: u64,
+    ctl: u64,
+    now_ns: u64,
+    mut db: bsqlite.Database,
+) -> Option<str> needs { hex_host.AsrHost, std.sys.Fs } {
+    if !app.running || app.quit_requested {
+        return .Some("err shutting down\n")
+    }
+    if active || asr == 0 || app.retranscribe is .Some {
+        return .Some("err busy or model unavailable\n")
+    }
+    try {
+        match history_get(mut db, id)? {
+            .Some(row) => {
+                if row.audio_path.len() == 0 {
+                    .Some("err no audio archived for #${id}\n")
+                } else if ctl == 0 {
+                    .Some("err retranscribe requires Unix ctl socket\n")
+                } else if queue_history_decode(mut app, id, row.audio_path, ctl, now_ns) {
+                    .None
+                } else {
+                    .Some("err failed to decode archived wav\n")
+                }
+            }
+            .None => .Some("err not found\n")
+        }
+    } catch {
+        err => .Some("err sqlite: ${bsqlite.error_text(err)}\n")
+    }
+}
+
+priv fn ctl_take_48k(mut app: LiveRuntime, arm: bool, active: bool, audio_sr: u32) -> str {
+    if active {
+        "err dictation in progress\n"
+    } else if !arm {
+        app.audio.take.reset()
+        "ok normal archive\n"
+    } else if !app.settings.save_audio_enabled || app.settings.retention.is_disabled() {
+        "err recording history disabled\n"
+    } else if audio_sr != 48_000 || app.audio.handle == 0 || !app.audio.arm_full_band() {
+        "err needs a 48 kHz input\n"
+    } else {
+        "ok next dictation at 48000 Hz (60 s max)\n"
+    }
+}
+
+priv fn ctl_capture_trigger(mut app: LiveRuntime, kind: str, mut db: bsqlite.Database) -> str
+    needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs }
+{
+    if kind == "status" {
+        format_live_capture_status(app.capture)
+    } else if kind == "list" {
+        format_live_capture_list(app.capture)
+    } else if kind == "save-settings" {
+        if persist_live_capture_settings(mut app, mut db) { "ok saved\n" } else { "err sqlite save failed\n" }
+    } else if kind == "stop" {
+        if stop_live_screen_recording(mut app, false) { "ok stopping\n" } else { "err not recording\n" }
+    } else if kind == "pause" {
+        if pause_live_screen_recording(mut app, true) { "ok paused\n" } else { "err not recording\n" }
+    } else if kind == "resume" {
+        if pause_live_screen_recording(mut app, false) { "ok resumed\n" } else { "err not paused\n" }
+    } else if kind == "annotate" {
+        if std.os.linux() {
+            "err unsupported on Linux\n"
+        } else if trigger_live_annotate(mut app, host_epoch_ms().to_u64()) {
+            "ok annotate\n"
+        } else {
+            "err annotate unavailable\n"
+        }
+    } else if kind == "annotate-stop" {
+        if finish_live_annotate(mut app, false, host_epoch_ms().to_u64()) { "ok finalizing\n" } else { "err not annotating\n" }
+    } else if kind == "annotate-cancel" {
+        if finish_live_annotate(mut app, true, host_epoch_ms().to_u64()) { "ok cancelled\n" } else { "err not annotating\n" }
+    } else if kind == "annotate-status" {
+        format_live_annot_status(app.annot)
+    } else if kind == "route-status" {
+        let rdir = router_dir_for_root(capture_root_dir(app.capture))
+        let ok = router_probe_opencode(router_discover_endpoint())
+        "configured=${router_config_exists(rdir)} opencode=${ok}\n"
+    } else if kind == "route-retries" {
+        let rdir = router_dir_for_root(capture_root_dir(app.capture))
+        let items = router_list_retries(rdir)
+        "retries=${items.len()}\n"
+    } else if kind == "paste-picker" {
+        if app.paste_picker.open {
+            close_live_paste_picker(mut app.paste_picker)
+            "ok closed\n"
+        } else if open_live_paste_picker(mut app, mut db, host_epoch_ms()) {
+            "ok opened\n"
+        } else {
+            "err empty\n"
+        }
+    } else if kind == "cancel" {
+        if !(app.annot.phase is .Idle) {
+            if finish_live_annotate(mut app, true, host_epoch_ms().to_u64()) { "ok cancelled\n" } else { "err annotate busy\n" }
+        } else if cancel_live_capture(mut app) {
+            "ok cancelled\n"
+        } else {
+            "err capture busy\n"
+        }
+    } else if std.os.linux() {
+        "err unsupported on Linux\n"
+    } else {
+        let mode = CaptureMode.from_slug(kind)
+        if trigger_live_capture(mut app, mode) { "ok capture=${mode.slug()}\n" } else { "err capture unavailable\n" }
+    }
+}

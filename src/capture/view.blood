@@ -1,0 +1,764 @@
+/// Native macOS Captures companion pane: header bar with the `Captures | Settings` switcher and
+/// compact primary capture triggers, an underline filter rail (`All / Screenshots / Recordings /
+/// Annotations`) with quiet secondary triggers and refresh, and spacious 64 pt capture rows with
+/// rounded 64x40 preview tiles, right-aligned relative age, and hover/selection ghost actions.
+/// Semantic `Palette` tokens only; pure views with zero `hex_host` imports.
+namespace hex
+
+@derive(Copy, Eq, Show)
+pub enum CapturesFilter {
+    All
+    Screenshots
+    Recordings
+    Annotations
+}
+
+pub fn CapturesFilter.index(f: CapturesFilter) -> u64 {
+    if f is .Screenshots {
+        1u64
+    } else if f is .Recordings {
+        2u64
+    } else if f is .Annotations {
+        3u64
+    } else {
+        0u64
+    }
+}
+
+pub fn CapturesFilter.from_index(i: u64) -> CapturesFilter {
+    if i == 1 {
+        CapturesFilter.Screenshots
+    } else if i == 2 {
+        CapturesFilter.Recordings
+    } else if i == 3 {
+        CapturesFilter.Annotations
+    } else {
+        CapturesFilter.All
+    }
+}
+
+pub fn CapturesFilter.label(f: CapturesFilter) -> str {
+    if f is .Screenshots {
+        "Screenshots"
+    } else if f is .Recordings {
+        "Recordings"
+    } else if f is .Annotations {
+        "Annotations"
+    } else {
+        "All"
+    }
+}
+
+priv struct CapturesUiRow {
+    kind: CaptureKind
+    name: str
+    path: str
+    detail: str
+    age: str = ""
+}
+
+priv struct CapturesUiState {
+    filter: CapturesFilter = CapturesFilter.All
+    rows: Vec<CapturesUiRow> = []
+    rows_rev: u64 = 0
+    selected_idx: u64 = 0
+    needs_refresh: bool = true
+    /// True once the folders have been scanned (tab switches reuse the rows).
+    loaded_once: bool = false
+    settings_open: bool = false
+    screen_rec_missing: bool = false
+    settings_data: CaptureSettingsPanelData = CaptureSettingsPanelData {}
+    router_ask: RouterPickerState = RouterPickerState {}
+}
+
+@derive(Copy, Eq, Show)
+priv enum CapturesUiAction {
+    SetFilter { filter: CapturesFilter }
+    Trigger { mode: CaptureMode }
+    OpenRow { index: u64 }
+    RevealRow { index: u64 }
+    CopyRow { index: u64 }
+    TrashRow { index: u64 }
+    Refresh
+    ToggleSettings
+    TriggerAnnotate
+    Setting { act: CaptureSettingAction }
+    RouteRow { index: u64 }
+    Router { act: RouterPickerAction }
+    OpenScreenRecordingSettings
+}
+
+priv const capv_seg_offset_x: f32 = 88.0
+priv const capv_rail_y: f32 = DS_PAGE_CLIP_Y + DS_SPACE_3
+priv const capv_rail_h: f32 = 30.0
+priv const capv_rail_gap: f32 = 16.0
+priv const capv_body_top: f32 = capv_rail_y + capv_rail_h + DS_SPACE_3
+priv const capv_settings_base_y: f32 = DS_HEADER_H + DS_SECTION_DY + DS_SPACE_2
+priv const capv_row_h: f32 = 64.0
+priv const capv_row_radius: f32 = 12.0
+priv const capv_row_overhang: f32 = 8.0
+priv const capv_thumb_w: f32 = 64.0
+priv const capv_thumb_h: f32 = 40.0
+priv const capv_thumb_gap: f32 = 14.0
+priv const capv_empty_h: f32 = 260.0
+priv const capv_icon_btn_w: f32 = 28.0
+
+priv fn capv_kind_label(k: CaptureKind) -> str {
+    if k is CaptureKind.Screenshot {
+        "Screenshot"
+    } else if k is CaptureKind.Recording {
+        "Screen recording"
+    } else {
+        "Annotation"
+    }
+}
+
+priv fn capv_mode_seg_labels() -> Vec<str> {
+    ["Captures", "Settings"]
+}
+
+priv fn capv_header_btn_spec(k: u64) -> (str, str, CaptureMode) {
+    if k == 0 {
+        ("crop", "Screenshot", CaptureMode.Area)
+    } else if k == 1 {
+        ("text.viewfinder", "OCR", CaptureMode.OcrText)
+    } else {
+        ("record.circle", "Record", CaptureMode.Record)
+    }
+}
+
+priv fn capv_rail_action_spec(k: u64) -> (str, str) {
+    if k == 0 {
+        ("macwindow", "Window")
+    } else if k == 1 {
+        ("display", "Screen")
+    } else if k == 2 {
+        ("pencil.tip.crop.circle", "Annotate")
+    } else {
+        ("arrow.clockwise", "")
+    }
+}
+
+priv fn capv_header_clip(width: f32) -> ui.Rect {
+    let w = hex_dsp.f32_max(width - DS_SIDEBAR_W - DS_BODY_INSET - 2.0, 0.0)
+    let h = hex_dsp.f32_max(DS_PAGE_CLIP_Y - DS_BODY_TOP - 1.0, 0.0)
+    ui.Rect.new(DS_SIDEBAR_W + 1.0, DS_BODY_TOP + 1.0, w, h)
+}
+
+/// `[Captures | Settings]` segmented pill positioned beside the pane title in the fixed header.
+priv fn captures_mode_seg_rect(width: f32) -> ui.Rect {
+    let w = segmented_w(capv_mode_seg_labels())
+    ui.Rect.new(pane_content_x(width) + capv_seg_offset_x, DS_HEADER_CY - DS_SEG_H * 0.5, w, DS_SEG_H)
+}
+
+priv fn capv_header_labels_fit(width: f32) -> bool {
+    let seg = captures_mode_seg_rect(width)
+    let right = pane_content_x(width) + pane_content_w(width)
+    let total = push_button_w("crop", "Screenshot") + push_button_w("text.viewfinder", "OCR") + push_button_w("record.circle", "Record") + DS_SPACE_2 * 2.0
+    right - (seg.x + seg.w + DS_SPACE_3) >= total
+}
+
+/// Compact header action button `k` (0 = Screenshot, 1 = OCR, 2 = Record), right-aligned.
+priv fn captures_header_btn_rect(width: f32, k: u64) -> ui.Rect {
+    let labeled = capv_header_labels_fit(width)
+    let gap = if labeled { DS_SPACE_2 } else { DS_SPACE_1 }
+    let w0 = if labeled { push_button_w("crop", "Screenshot") } else { capv_icon_btn_w }
+    let w1 = if labeled { push_button_w("text.viewfinder", "OCR") } else { capv_icon_btn_w }
+    let w2 = if labeled { push_button_w("record.circle", "Record") } else { capv_icon_btn_w }
+    let right = pane_content_x(width) + pane_content_w(width)
+    let y = DS_HEADER_CY - DS_BUTTON_H * 0.5
+    if k == 2 {
+        ui.Rect.new(right - w2, y, w2, DS_BUTTON_H)
+    } else if k == 1 {
+        ui.Rect.new(right - w2 - gap - w1, y, w1, DS_BUTTON_H)
+    } else {
+        ui.Rect.new(right - w2 - gap - w1 - gap - w0, y, w0, DS_BUTTON_H)
+    }
+}
+
+priv fn capv_tab_count(cs: CapturesUiState, idx: u64) -> u64 {
+    if idx == 0 { return cs.rows.len() }
+    let count: u64 = 0
+    for r in cs.rows {
+        let hit = if idx == 1 {
+            r.kind is CaptureKind.Screenshot
+        } else if idx == 2 {
+            r.kind is CaptureKind.Recording
+        } else {
+            r.kind is CaptureKind.Annotation
+        }
+        if hit { count += 1 }
+    }
+    count
+}
+
+priv fn capv_tab_w(cs: CapturesUiState, idx: u64) -> f32 {
+    let lbl = CapturesFilter.from_index(idx).label()
+    let w = approx_text_w(lbl, DS_FONT_SUB) * 1.07
+    if cs.rows.len() > 0 {
+        let cstr = "${capv_tab_count(cs, idx)}"
+        w += 4.0 + approx_text_w(cstr, DS_FONT_MICRO)
+    }
+    w
+}
+
+/// Underline filter rail tab `idx` (0 = All, 1 = Screenshots, 2 = Recordings, 3 = Annotations).
+priv fn captures_filter_tab_rect(width: f32, scroll_y: f32, cs: CapturesUiState, idx: u64) -> ui.Rect {
+    let x = pane_content_x(width)
+    for k in 0..idx {
+        x += capv_tab_w(cs, k) + capv_rail_gap
+    }
+    ui.Rect.new(x, capv_rail_y - scroll_y, capv_tab_w(cs, idx), capv_rail_h)
+}
+
+priv fn capv_rail_end_x(width: f32, cs: CapturesUiState) -> f32 {
+    let last = captures_filter_tab_rect(width, 0.0, cs, 3u64)
+    last.x + last.w
+}
+
+priv fn capv_rail_action_w_full(k: u64) -> f32 {
+    if k == 3 { return DS_ICON_HIT }
+    let (_, lbl) = capv_rail_action_spec(k)
+    14.0 + approx_text_w(lbl, DS_FONT_CAPTION) * 1.07 + 12.0
+}
+
+priv fn capv_rail_labels_fit(width: f32, cs: CapturesUiState) -> bool {
+    let right = pane_content_x(width) + pane_content_w(width)
+    let total = capv_rail_action_w_full(0) + capv_rail_action_w_full(1) + capv_rail_action_w_full(2) + capv_rail_action_w_full(3) + 6.0
+    right - (capv_rail_end_x(width, cs) + DS_SPACE_3) >= total
+}
+
+/// Secondary quiet action `k` on the filter rail (0 = Window, 1 = Screen, 2 = Annotate, 3 = Refresh).
+priv fn captures_rail_action_rect(width: f32, scroll_y: f32, cs: CapturesUiState, k: u64) -> ui.Rect {
+    let labeled = capv_rail_labels_fit(width, cs)
+    let w0 = if labeled { capv_rail_action_w_full(0) } else { DS_ICON_HIT }
+    let w1 = if labeled { capv_rail_action_w_full(1) } else { DS_ICON_HIT }
+    let w2 = if labeled { capv_rail_action_w_full(2) } else { DS_ICON_HIT }
+    let w3 = DS_ICON_HIT
+    let gap: f32 = 2.0
+    let right = pane_content_x(width) + pane_content_w(width)
+    let y = capv_rail_y - scroll_y + (capv_rail_h - DS_ICON_HIT) * 0.5 - 1.0
+    if k == 3 {
+        ui.Rect.new(right - w3, y, w3, DS_ICON_HIT)
+    } else if k == 2 {
+        ui.Rect.new(right - w3 - gap - w2, y, w2, DS_ICON_HIT)
+    } else if k == 1 {
+        ui.Rect.new(right - w3 - gap - w2 - gap - w1, y, w1, DS_ICON_HIT)
+    } else {
+        ui.Rect.new(right - w3 - gap - w2 - gap - w1 - gap - w0, y, w0, DS_ICON_HIT)
+    }
+}
+
+priv fn capv_settings_top(scroll_y: f32) -> f32 {
+    capv_settings_base_y - scroll_y
+}
+
+priv fn captures_screen_banner_rect(width: f32, scroll_y: f32) -> ui.Rect {
+    ui.Rect.new(pane_content_x(width), capv_body_top - scroll_y, pane_content_w(width), DS_BANNER_H)
+}
+
+priv fn captures_screen_banner_button(width: f32, scroll_y: f32) -> ui.Rect {
+    let b = captures_screen_banner_rect(width, scroll_y)
+    let w = push_button_w("", "Open Settings")
+    ui.Rect.new(b.x + b.w - DS_ROW_PX - w, b.y + (b.h - DS_BUTTON_H) * 0.5, w, DS_BUTTON_H)
+}
+
+priv fn capv_banner_offset(cs: CapturesUiState) -> f32 {
+    if cs.screen_rec_missing { DS_BANNER_H + DS_SPACE_4 } else { 0.0 }
+}
+
+priv fn capv_list_offset(cs: CapturesUiState) -> f32 {
+    if cs.settings_open { return 0.0 }
+    let off = capv_banner_offset(cs)
+    if cs.router_ask.active {
+        let h = router_picker_card_height(cs.router_ask)
+        if h > 0.0 { off += h + DS_SPACE_4 }
+    }
+    off
+}
+
+priv fn capv_list_rect_n(width: f32, scroll_y: f32, n: u64, offset: f32) -> ui.Rect {
+    let h: f32 = if n == 0 { capv_empty_h } else { n.to_f32() * capv_row_h }
+    ui.Rect.new(pane_content_x(width), capv_body_top + offset - scroll_y, pane_content_w(width), h)
+}
+
+/// Bounds of visible capture row `pos` (0-based within filtered rows).
+priv fn captures_row_rect(width: f32, scroll_y: f32, cs: CapturesUiState, pos: u64) -> ui.Rect {
+    let y = capv_body_top + capv_list_offset(cs) - scroll_y + pos.to_f32() * capv_row_h
+    ui.Rect.new(pane_content_x(width), y, pane_content_w(width), capv_row_h)
+}
+
+/// Trailing affordance `k` of a row: 0 = copy, 1 = reveal, 2 = trash, 3 = route, 4 = edit/open.
+priv fn captures_row_action_rect(row: ui.Rect, k: u64) -> ui.Rect {
+    let trash_x = row.x + row.w - (DS_ICON_HIT - 5.0)
+    let x = if k == 3 {
+        trash_x - DS_ICON_HIT * 4.0
+    } else if k == 0 {
+        trash_x - DS_ICON_HIT * 3.0
+    } else if k == 4 {
+        trash_x - DS_ICON_HIT * 2.0
+    } else if k == 1 {
+        trash_x - DS_ICON_HIT
+    } else {
+        trash_x
+    }
+    ui.Rect.new(x, row.y + 31.0, DS_ICON_HIT, 22.0)
+}
+
+/// Centered empty-state CTA button `k` (0 = Take Screenshot, 1 = Record Screen).
+priv fn captures_empty_btn_rect(width: f32, scroll_y: f32, cs: CapturesUiState, k: u64) -> ui.Rect {
+    let list_top = capv_body_top + capv_list_offset(cs) - scroll_y
+    let w0 = push_button_w("crop", "Take Screenshot")
+    let w1 = push_button_w("record.circle", "Record Screen")
+    let total = w0 + DS_SPACE_2 + w1
+    let x0 = pane_content_x(width) + (pane_content_w(width) - total) * 0.5
+    let y = list_top + 178.0
+    if k == 0 {
+        ui.Rect.new(x0, y, w0, DS_BUTTON_H)
+    } else {
+        ui.Rect.new(x0 + w0 + DS_SPACE_2, y, w1, DS_BUTTON_H)
+    }
+}
+
+priv fn captures_filtered_indices(cs: CapturesUiState) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..cs.rows.len() {
+        let k = cs.rows[i].kind
+        let keep = if cs.filter is .All {
+            true
+        } else if cs.filter is .Screenshots {
+            k is CaptureKind.Screenshot
+        } else if cs.filter is .Recordings {
+            k is CaptureKind.Recording
+        } else {
+            k is CaptureKind.Annotation
+        }
+        if keep { out.push(i) }
+    }
+    out
+}
+
+priv fn captures_page_content_bottom(cs: CapturesUiState) -> f32 {
+    if cs.settings_open {
+        return capture_settings_panel_bottom(capv_settings_base_y, cs.settings_data.cfg)
+    }
+    let n = captures_filtered_indices(cs).len()
+    let h: f32 = if n == 0 { capv_empty_h } else { n.to_f32() * capv_row_h }
+    capv_body_top + capv_list_offset(cs) + h
+}
+
+priv fn capv_format_age(ts_ms: u64, now_ms: u64) -> str {
+    let max_i64 = std.i64.MAX.to_u64()
+    if ts_ms == 0 || now_ms == 0 || ts_ms > max_i64 || now_ms > max_i64 { return "" }
+    history_format_age(ts_ms.to_i64(), now_ms.to_i64())
+}
+
+priv fn build_captures_ui_rows(files: [CaptureFileItem], annots: [DiscoveredAnnotation], now_ms: u64) -> Vec<CapturesUiRow> {
+    let rows: Vec<CapturesUiRow> = []
+    for f in files {
+        let kind_lbl = capv_kind_label(f.kind)
+        let size_lbl = capture_format_bytes(f.size_bytes)
+        rows.push(CapturesUiRow {
+            kind: f.kind,
+            name: f.name.clone(),
+            path: f.path.clone(),
+            detail: "${kind_lbl} · ${size_lbl}",
+            age: capv_format_age(f.modified_ms, now_ms),
+        })
+    }
+    for a in annots {
+        let summary = a.summary.trim()
+        let id = a.id.trim()
+        let name: str = if summary.len() > 0 {
+            summary.clone()
+        } else if id.len() > 0 {
+            id.clone()
+        } else {
+            "Annotation"
+        }
+        let dest = a.destination_title.trim()
+        let detail: str = if a.duration_ms > 0 {
+            "Annotation · ${annot_format_length(a.duration_ms)}"
+        } else if dest.len() > 0 {
+            "Annotation · ${dest}"
+        } else {
+            "Annotation"
+        }
+        rows.push(CapturesUiRow {
+            kind: CaptureKind.Annotation,
+            name,
+            path: a.dir.clone(),
+            detail,
+            age: capv_format_age(a.created_at_ms, now_ms),
+        })
+    }
+    rows
+}
+
+priv fn capv_strip_ext(name: str) -> str {
+    if name.len() > 4 && (name.ends_with(".png") || name.ends_with(".jpg") || name.ends_with(".mp4") || name.ends_with(".mov")) {
+        return name[0..(name.len() - 4)].clone()
+    }
+    name.clone()
+}
+
+priv fn capv_empty_spec(filter: CapturesFilter) -> (str, str, str) {
+    let (sym, headline, sub) = if filter is .Screenshots {
+        ("photo", "No screenshots yet", "Capture an area, window, or full screen.")
+    } else if filter is .Recordings {
+        ("video", "No recordings yet", "Record your screen to find it here.")
+    } else if filter is .Annotations {
+        ("pencil.tip.crop.circle", "No annotations yet", "Mark up a capture to find it here.")
+    } else {
+        ("camera.viewfinder", "No captures yet", "Screenshots, recordings, and annotations appear here.")
+    }
+    if !host_overlays_supported() { (sym, headline, "Interactive screen capture is not yet supported on Linux.") } else { (sym, headline, sub) }
+}
+
+priv fn capv_thumb_tint(kind: CaptureKind, pal: Palette) -> ui.Color {
+    if kind is CaptureKind.Annotation {
+        pal.tile_amber
+    } else if kind is CaptureKind.Recording {
+        pal.tile_indigo
+    } else {
+        pal.tile_blue
+    }
+}
+
+/// Preview tile tinted by capture kind: a soft wash with one glyph, quiet enough to sit beside text.
+priv fn capv_draw_thumb(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, row: ui.Rect, kind: CaptureKind, clip: ui.Rect, pal: Palette) {
+    let t = ui.Rect.new(row.x, row.y + (row.h - capv_thumb_h) * 0.5, capv_thumb_w, capv_thumb_h)
+    let tint = capv_thumb_tint(kind, pal)
+    fb.quads.push(ui.engine.quad(t, clip, ui.engine.QUAD_RECT, 0u32, capv_row_radius - capv_row_overhang, 1.0, color_lerp(pal.group_bg, tint, 0.10), color_lerp(pal.group_border, tint, 0.18), 0.0, 0.0, 0.0, 1.0))
+    let sym = if kind is CaptureKind.Recording { "play.fill" } else if kind is CaptureKind.Annotation { "pencil.tip" } else { "photo" }
+    push_symbol(mut fb, mut tb, ui.Rect.new(t.x + (t.w - 18.0) * 0.5, t.y + (t.h - 18.0) * 0.5, 18.0, 18.0), clip, sym, DS_FONT_EMPTY, ICON_WEIGHT_MEDIUM, tint)
+}
+
+priv fn capv_draw_row(
+    mut fb: ui.engine.FrameBuffers,
+    mut tb: Vec<u8>,
+    row: ui.Rect,
+    item: CapturesUiRow,
+    idx: u64,
+    selected_idx: u64,
+    ptr: Pointer,
+    clip: ui.Rect,
+    pal: Palette,
+) {
+    let pill = ui.Rect.new(row.x - capv_row_overhang, row.y + 4.0, row.w + capv_row_overhang * 2.0, row.h - 8.0)
+    let fx = ptr.on(pill)
+    let hot = !(fx is .Idle)
+    let selected = idx == selected_idx
+    if selected {
+        fill_rect(mut fb, pill, clip, capv_row_radius, pal.list_sel)
+    } else if hot {
+        let fill = if fx is .Press { color_lerp(pal.row_hover, pal.button_press, 0.5) } else { pal.row_hover }
+        fill_rect(mut fb, pill, clip, capv_row_radius, fill)
+    }
+    capv_draw_thumb(mut fb, mut tb, row, item.kind, clip, pal)
+    let is_annot = item.kind is CaptureKind.Annotation
+    let first_k = if is_annot { 3u64 } else { 0u64 }
+    let first_act_x = captures_row_action_rect(row, first_k).x
+    let has_age = item.age.len() > 0
+    let show_actions = hot || selected
+    let age_w = if has_age { approx_text_w(item.age, DS_FONT_CAPTION) * 1.1 + 2.0 } else { 0.0 }
+    let title_right = if has_age { row.x + row.w - age_w - DS_SPACE_3 } else { row.x + row.w }
+    let detail_right = if show_actions { first_act_x - DS_SPACE_3 } else { row.x + row.w }
+    let tx = row.x + capv_thumb_w + capv_thumb_gap
+    let tw = hex_dsp.f32_max(title_right - tx, 40.0)
+    let dw = hex_dsp.f32_max(detail_right - tx, 40.0)
+    let top = row.y + (row.h - 38.0) * 0.5
+    let title = capv_strip_ext(item.name)
+    push_text(mut fb, mut tb, ui.Rect.new(tx, top, tw, 19.0), clip, meeting_truncate_w(title, tw, 13.5, 1.05), 13.5, ui.FACE_SEMIBOLD, TEXT_ALIGN_LEFT, pal.label_primary)
+    push_text(mut fb, mut tb, ui.Rect.new(tx, top + 21.0, dw, 16.0), clip, meeting_truncate_w(item.detail, dw, DS_FONT_SUB, 1.0), DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_secondary)
+    if has_age {
+        let age_ink = if selected { pal.label_secondary } else { pal.label_tertiary }
+        push_text(mut fb, mut tb, ui.Rect.new(row.x + row.w - age_w, top + 2.0, age_w, 16.0), clip, item.age, DS_FONT_CAPTION, ui.FACE_TABULAR_MONO, TEXT_ALIGN_RIGHT, age_ink)
+    }
+    if show_actions {
+        let rest = pal.label_secondary
+        if is_annot {
+            let send_r = captures_row_action_rect(row, 3)
+            draw_icon_action(mut fb, mut tb, send_r, clip, "paperplane", ptr.on(send_r), rest, pal)
+        }
+        let copy_r = captures_row_action_rect(row, 0)
+        let edit_r = captures_row_action_rect(row, 4)
+        let reveal_r = captures_row_action_rect(row, 1)
+        let trash_r = captures_row_action_rect(row, 2)
+        draw_icon_action(mut fb, mut tb, copy_r, clip, "doc.on.doc", ptr.on(copy_r), rest, pal)
+        draw_icon_action(mut fb, mut tb, edit_r, clip, "pencil", ptr.on(edit_r), rest, pal)
+        draw_icon_action(mut fb, mut tb, reveal_r, clip, "folder", ptr.on(reveal_r), rest, pal)
+        draw_icon_action(mut fb, mut tb, trash_r, clip, "trash", ptr.on(trash_r), rest, pal)
+    }
+}
+
+priv fn capv_draw_header(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, width: f32, pointer: Pointer, cs: CapturesUiState, pal: Palette) {
+    let hclip = capv_header_clip(width)
+    let hptr = if pointer.pointer_inside && rect_contains(hclip, pointer.hover_x, pointer.hover_y) { pointer } else { Pointer {} }
+    let seg = captures_mode_seg_rect(width)
+    let seg_labels = capv_mode_seg_labels()
+    let seg_hov: Option<u64> = if hptr.on(seg) is .Idle { .None } else { segment_at(seg, seg_labels, hptr.hover_x, hptr.hover_y) }
+    let thumb: f32 = if cs.settings_open { 1.0 } else { 0.0 }
+    draw_segmented(mut fb, mut tb, seg, hclip, seg_labels, thumb, Option<u64>.None, seg_hov, pal.control_well, pal)
+    if cs.settings_open || !host_overlays_supported() { return }
+    let labeled = capv_header_labels_fit(width)
+    for k in 0..3u64 {
+        let br = captures_header_btn_rect(width, k)
+        if br.x < seg.x + seg.w + DS_SPACE_1 { continue }
+        let (sym, full_lbl, _) = capv_header_btn_spec(k)
+        let lbl = if labeled { full_lbl } else { "" }
+        draw_push_button(mut fb, mut tb, br, hclip, sym, lbl, ButtonTone.Plain, hptr.on(br), pal)
+    }
+}
+
+priv fn capv_draw_filter_rail(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, width: f32, scroll_y: f32, ptr: Pointer, cs: CapturesUiState, clip: ui.Rect, pal: Palette) {
+    let rail_y = capv_rail_y - scroll_y
+    let rail_bot = rail_y + capv_rail_h
+    fill_rect(mut fb, ui.Rect.new(pane_content_x(width), rail_bot - 1.0, pane_content_w(width), 1.0), clip, 0.0, pal.split_divider)
+    let has_rows = cs.rows.len() > 0
+    let active_idx = cs.filter.index()
+    for k in 0..4u64 {
+        let tr = captures_filter_tab_rect(width, scroll_y, cs, k)
+        let active = k == active_idx
+        let hot = !(ptr.on(slop(tr, 4.0)) is .Idle)
+        let lbl = CapturesFilter.from_index(k).label()
+        let lbl_w = approx_text_w(lbl, DS_FONT_SUB) * 1.07
+        let ink = if active || hot { pal.label_primary } else { pal.label_secondary }
+        let ty = text_top(tr.y, tr.h - 2.0, DS_FONT_SUB)
+        push_text(mut fb, mut tb, ui.Rect.new(tr.x, ty, lbl_w + 4.0, 16.0), clip, lbl, DS_FONT_SUB, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, ink)
+        if has_rows {
+            let cstr = "${capv_tab_count(cs, k)}"
+            let cink = if active || hot { pal.label_secondary } else { pal.label_tertiary }
+            let cy = text_top(tr.y, tr.h - 2.0, DS_FONT_MICRO)
+            push_text(mut fb, mut tb, ui.Rect.new(tr.x + lbl_w + 4.0, cy, tr.w - lbl_w, 15.0), clip, cstr, DS_FONT_MICRO, ui.FACE_TABULAR_MONO, TEXT_ALIGN_LEFT, cink)
+        }
+        if active {
+            fill_rect(mut fb, ui.Rect.new(tr.x, rail_bot - 2.0, tr.w, 2.0), clip, 1.0, pal.accent_ink)
+        }
+    }
+    let rail_end = capv_rail_end_x(width, cs)
+    let labeled = capv_rail_labels_fit(width, cs)
+    for k in 0..4u64 {
+        if k < 3 && !host_overlays_supported() { continue }
+        let ar = captures_rail_action_rect(width, scroll_y, cs, k)
+        if ar.x < rail_end + DS_SPACE_2 { continue }
+        let fx = ptr.on(ar)
+        let hot = !(fx is .Idle)
+        if hot {
+            let fill = if fx is .Press { pal.button_press } else { pal.row_hover }
+            fill_rect(mut fb, ar, clip, DS_R_CONTROL, fill)
+        }
+        let ink = if hot { pal.label_primary } else { pal.label_secondary }
+        let (sym, full_lbl) = capv_rail_action_spec(k)
+        if k == 3 || !labeled {
+            push_symbol(mut fb, mut tb, ui.Rect.new(ar.x + (ar.w - 13.0) * 0.5, ar.y + (ar.h - 13.0) * 0.5, 13.0, 13.0), clip, sym, DS_FONT_MICRO, ICON_WEIGHT_REGULAR, ink)
+        } else {
+            push_symbol(mut fb, mut tb, ui.Rect.new(ar.x + 6.0, ar.y + (ar.h - 12.0) * 0.5, 12.0, 12.0), clip, sym, 10.5, ICON_WEIGHT_REGULAR, ink)
+            push_text(mut fb, mut tb, ui.Rect.new(ar.x + 21.0, text_top(ar.y, ar.h, DS_FONT_CAPTION), ar.w - 25.0, 15.0), clip, full_lbl, DS_FONT_CAPTION, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, ink)
+        }
+    }
+}
+
+priv fn draw_captures_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, width: f32, scroll_y: f32,
+    pointer: Pointer, cs: CapturesUiState, clip: ui.Rect, pal: Palette) {
+    capv_draw_header(mut fb, mut tb, width, pointer, cs, pal)
+    let ptr = if pointer.pointer_inside && rect_contains(clip, pointer.hover_x, pointer.hover_y) { pointer } else { Pointer {} }
+    if cs.settings_open {
+        draw_capture_settings_panel(mut fb, mut tb, width, capv_settings_top(scroll_y), cs.settings_data, ptr, clip, pal)
+        return
+    }
+    capv_draw_filter_rail(mut fb, mut tb, width, scroll_y, ptr, cs, clip, pal)
+    if cs.screen_rec_missing {
+        let b = captures_screen_banner_rect(width, scroll_y)
+        fb.quads.push(ui.engine.quad(b, clip, ui.engine.QUAD_RECT, 0u32, DS_R_CARD, 1.0, pal.warning_surface, pal.warning_border, 0.0, 0.0, 0.0, 1.0))
+        let cy = b.y + b.h * 0.5
+        push_symbol(mut fb, mut tb, ui.Rect.new(b.x + DS_ROW_PX, cy - 9.0, 18.0, 18.0), clip, "exclamationmark.triangle.fill", DS_FONT_TITLE, ICON_WEIGHT_MEDIUM, pal.warning)
+        let show_btn = host_overlays_supported()
+        let btn = captures_screen_banner_button(width, scroll_y)
+        let tx = b.x + DS_ROW_PX + 18.0 + DS_SPACE_3
+        let tw = if show_btn { btn.x - DS_SPACE_3 - tx } else { b.x + b.w - DS_ROW_PX - tx }
+        let top = b.y + (b.h - 33.0) * 0.5
+        let banner_title = if std.os.macos() { "Screen Recording access needed" } else if show_btn { "Screen capture access needed" } else { "Screen capture unavailable on Linux" }
+        let banner_sub = if show_btn { "Needed for screenshots, OCR, and screen recordings." } else { "Missing grim (Wayland) or maim/scrot (X11). Overlays not yet supported." }
+        push_text(mut fb, mut tb, ui.Rect.new(tx, top, tw, 18.0), clip, banner_title, DS_FONT_BODY, ui.FACE_SEMIBOLD, TEXT_ALIGN_LEFT, pal.label_primary)
+        push_text(mut fb, mut tb, ui.Rect.new(tx, top + 18.0, tw, 15.0), clip, banner_sub, DS_FONT_MICRO, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_secondary)
+        if show_btn {
+            draw_push_button(mut fb, mut tb, btn, clip, "", "Open Settings", ButtonTone.OnCard, ptr.on(btn), pal)
+        }
+    }
+    let picker_top = capv_body_top - scroll_y + capv_banner_offset(cs)
+    if cs.router_ask.active {
+        draw_router_picker_card(mut fb, mut tb, width, picker_top, cs.router_ask, ptr, clip, pal)
+    }
+    let idxs = captures_filtered_indices(cs)
+    let n = idxs.len()
+    let area = capv_list_rect_n(width, scroll_y, n, capv_list_offset(cs))
+    if n == 0 {
+        let (sym, headline, sub) = capv_empty_spec(cs.filter)
+        let cy = area.y + 118.0
+        draw_empty_state(mut fb, mut tb, area, cy, clip, sym, headline, sub, pal)
+        if host_overlays_supported() {
+            let b0 = captures_empty_btn_rect(width, scroll_y, cs, 0)
+            let b1 = captures_empty_btn_rect(width, scroll_y, cs, 1)
+            draw_push_button(mut fb, mut tb, b0, clip, "crop", "Take Screenshot", ButtonTone.Accent, ptr.on(b0), pal)
+            draw_push_button(mut fb, mut tb, b1, clip, "record.circle", "Record Screen", ButtonTone.Plain, ptr.on(b1), pal)
+        }
+        return
+    }
+    let list_clip = rect_intersect(ui.Rect.new(area.x - capv_row_overhang - 2.0, area.y, area.w + capv_row_overhang * 2.0 + 4.0, area.h), clip)
+    if list_clip.h <= 0.0 { return }
+    for pos in 0..n {
+        let row = captures_row_rect(width, scroll_y, cs, pos)
+        if row.y + row.h < list_clip.y { continue }
+        if row.y > list_clip.y + list_clip.h { break }
+        let idx = idxs[pos]
+        capv_draw_row(mut fb, mut tb, row, cs.rows[idx], idx, cs.selected_idx, ptr, list_clip, pal)
+    }
+}
+
+priv fn captures_pane_click(width: f32, height: f32, scroll_y: f32, cs: CapturesUiState, x: f32, y: f32) -> Option<CapturesUiAction> {
+    if rect_contains(capv_header_clip(width), x, y) {
+        let seg = captures_mode_seg_rect(width)
+        if segment_at(slop(seg, 2.0), capv_mode_seg_labels(), x, y) is .Some(si) {
+            if (si == 1 && !cs.settings_open) || (si == 0 && cs.settings_open) {
+                return .Some(.ToggleSettings)
+            }
+            return .None
+        }
+        if !cs.settings_open && host_overlays_supported() {
+            for k in 0..3u64 {
+                let br = captures_header_btn_rect(width, k)
+                if br.x >= seg.x + seg.w + DS_SPACE_1 && rect_contains(slop(br, 2.0), x, y) {
+                    let (_, _, mode) = capv_header_btn_spec(k)
+                    return .Some(.Trigger { mode })
+                }
+            }
+        }
+        return .None
+    }
+    if !rect_contains(page_clip(width, height), x, y) { return .None }
+    if cs.settings_open {
+        return match capture_settings_panel_click(width, capv_settings_top(scroll_y), cs.settings_data, x, y) {
+            .Some(sa) => .Some(.Setting { act: sa })
+            .None => .None
+        }
+    }
+    for k in 0..4u64 {
+        if rect_contains(slop(captures_filter_tab_rect(width, scroll_y, cs, k), 4.0), x, y) {
+            return .Some(.SetFilter { filter: CapturesFilter.from_index(k) })
+        }
+    }
+    let rail_end = capv_rail_end_x(width, cs)
+    for k in 0..4u64 {
+        if k < 3 && !host_overlays_supported() { continue }
+        let ar = captures_rail_action_rect(width, scroll_y, cs, k)
+        if ar.x >= rail_end + DS_SPACE_2 && rect_contains(slop(ar, 1.0), x, y) {
+            if k == 0 { return .Some(.Trigger { mode: CaptureMode.Window }) }
+            if k == 1 { return .Some(.Trigger { mode: CaptureMode.Screen }) }
+            if k == 2 { return .Some(.TriggerAnnotate) }
+            return .Some(.Refresh)
+        }
+    }
+    if cs.screen_rec_missing && host_overlays_supported() && rect_contains(captures_screen_banner_button(width, scroll_y), x, y) {
+        return .Some(.OpenScreenRecordingSettings)
+    }
+    if cs.router_ask.active {
+        let picker_top = capv_body_top - scroll_y + capv_banner_offset(cs)
+        if router_picker_card_click(width, picker_top, cs.router_ask, x, y) is .Some(ra) {
+            return .Some(.Router { act: ra })
+        }
+    }
+    let idxs = captures_filtered_indices(cs)
+    let n = idxs.len()
+    if n == 0 {
+        if host_overlays_supported() {
+            if rect_contains(slop(captures_empty_btn_rect(width, scroll_y, cs, 0), 2.0), x, y) {
+                return .Some(.Trigger { mode: CaptureMode.Area })
+            }
+            if rect_contains(slop(captures_empty_btn_rect(width, scroll_y, cs, 1), 2.0), x, y) {
+                return .Some(.Trigger { mode: CaptureMode.Record })
+            }
+        }
+        return .None
+    }
+    let area = capv_list_rect_n(width, scroll_y, n, capv_list_offset(cs))
+    let hit_area = ui.Rect.new(area.x - capv_row_overhang, area.y, area.w + capv_row_overhang * 2.0, area.h)
+    if !rect_contains(hit_area, x, y) { return .None }
+    let pos = std.f32.floor((y - area.y) / capv_row_h).to_u64()
+    if pos >= n { return .None }
+    let row = captures_row_rect(width, scroll_y, cs, pos)
+    let idx = idxs[pos]
+    if cs.rows[idx].kind is CaptureKind.Annotation && rect_contains(captures_row_action_rect(row, 3), x, y) {
+        return .Some(.RouteRow { index: idx })
+    }
+    if rect_contains(captures_row_action_rect(row, 2), x, y) { return .Some(.TrashRow { index: idx }) }
+    if rect_contains(captures_row_action_rect(row, 0), x, y) { return .Some(.CopyRow { index: idx }) }
+    if rect_contains(captures_row_action_rect(row, 4), x, y) { return .Some(.OpenRow { index: idx }) }
+    if rect_contains(captures_row_action_rect(row, 1), x, y) { return .Some(.RevealRow { index: idx }) }
+    .Some(.OpenRow { index: idx })
+}
+
+priv fn captures_reconcile_selection(mut cs: CapturesUiState) {
+    let idxs = captures_filtered_indices(cs)
+    if idxs.len() == 0 {
+        cs.selected_idx = 0u64
+        return
+    }
+    for i in 0..idxs.len() {
+        if idxs[i] == cs.selected_idx { return }
+    }
+    cs.selected_idx = idxs[0]
+}
+
+priv fn captures_scroll_for_selection(cs: CapturesUiState, scroll_y: f32, view_h: f32) -> f32 {
+    let idxs = captures_filtered_indices(cs)
+    let pos: u64 = idxs.len()
+    for i in 0..idxs.len() {
+        if idxs[i] == cs.selected_idx {
+            pos = i
+            break
+        }
+    }
+    if pos >= idxs.len() { return scroll_y }
+    let list_top = capv_body_top + capv_list_offset(cs)
+    let row_top = list_top + pos.to_f32() * capv_row_h
+    let row_bot = row_top + capv_row_h
+    let vis_top = scroll_y + DS_PAGE_CLIP_Y
+    let vis_bot = scroll_y + view_h - DS_BOTTOM_MARGIN
+    if row_top < vis_top {
+        hex_dsp.f32_max(row_top - DS_PAGE_CLIP_Y, 0.0)
+    } else if row_bot > vis_bot {
+        hex_dsp.f32_max(row_bot - (view_h - DS_BOTTOM_MARGIN), 0.0)
+    } else {
+        scroll_y
+    }
+}
+
+priv fn captures_pane_key(mut cs: CapturesUiState, code: i32, has_cmd: bool) -> Option<CapturesUiAction> {
+    if cs.settings_open { return .None }
+    let idxs = captures_filtered_indices(cs)
+    let n = idxs.len()
+    if n == 0 { return .None }
+    let pos: u64 = n
+    for i in 0..n {
+        if idxs[i] == cs.selected_idx {
+            pos = i
+            break
+        }
+    }
+    if code == 63232i32 { // Up arrow
+        if pos == n { cs.selected_idx = idxs[n - 1] }
+        else if pos > 0 { cs.selected_idx = idxs[pos - 1] }
+        return .None
+    }
+    if code == 63233i32 { // Down arrow
+        if pos == n { cs.selected_idx = idxs[0] }
+        else if pos + 1 < n { cs.selected_idx = idxs[pos + 1] }
+        return .None
+    }
+    if pos == n { return .None }
+    if code == 13i32 { return .Some(.OpenRow { index: cs.selected_idx }) } // Return
+    if has_cmd && (code == 99i32 || code == 67i32) { return .Some(.CopyRow { index: cs.selected_idx }) } // Cmd+C
+    if has_cmd && (code == 127i32 || code == 63272i32 || code == 8i32) { return .Some(.TrashRow { index: cs.selected_idx }) } // Cmd+Delete / Cmd+ForwardDelete
+    .None
+}

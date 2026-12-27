@@ -1,0 +1,680 @@
+/// Track 2 — Dry-run cost/token estimator, live chat-completions gateway
+/// transport (via `curl`), and CLI entry point.
+namespace annotate_evals
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct DryRunSolverRow {
+    priv solver: str,
+    priv trials: u64,
+    priv est_turn1_tokens: u64,
+    priv est_total_tokens: u64,
+    priv est_marginal_usd: f64,
+    priv est_list_usd: f64,
+    priv billing_note: str,
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct DryRunArmRow {
+    priv arm: str,
+    priv cases: u64,
+    priv trials: u64,
+    priv mean_turn1_tokens: u64,
+    priv mean_total_tokens: u64,
+    priv mean_payload_kb: f64,
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct DryRunSummary {
+    priv cases: u64,
+    priv dense_cases: u64,
+    priv arms: Vec<str>,
+    priv solvers: Vec<str>,
+    priv judges: Vec<str>,
+    priv solver_trials: u64,
+    priv judge_calls: u64,
+    priv skipped_ax_trials: u64,
+    priv est_payload_bytes: u64,
+    priv est_turn1_input_tokens: u64,
+    priv est_total_input_tokens: u64,
+    priv est_solver_output_tokens: u64,
+    priv est_judge_input_tokens: u64,
+    priv est_judge_output_tokens: u64,
+    priv est_marginal_usd: f64,
+    priv est_list_usd: f64,
+    priv by_solver: Vec<DryRunSolverRow>,
+    priv by_arm: Vec<DryRunArmRow>,
+}
+
+@derive(Copy, Eq, Show)
+priv struct SolverAcc {
+    priv trials: u64,
+    priv t1: u64,
+    priv tot: u64,
+    priv marg: f64,
+    priv list: f64,
+}
+
+priv struct ArmAcc {
+    priv cases: Set<str>,
+    priv trials: u64,
+    priv t1: u64,
+    priv tot: u64,
+    priv bytes: u64,
+}
+
+priv fn has_ax_labels(b: LoadedBundle) -> bool {
+    for m in b.annotation.marks {
+        if m.has_on {
+            return true
+        }
+    }
+    for e in b.annotation.events {
+        if e.label is .Some(l) {
+            if !l.is_empty() {
+                return true
+            }
+        }
+        if e.role is .Some(r) {
+            if !r.is_empty() {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn compute_dry_run(
+    entries: [ManifestEntry],
+    arms: [str],
+    solvers: [str],
+    judges: [str],
+    allow_same_family: bool,
+    token_preset: str,
+) -> DryRunSummary needs { std.sys.Fs } fails { EvalError } {
+    for m in solvers { assert_allowed_model_route(m)? }
+    for m in judges { assert_allowed_model_route(m)? }
+
+    let arm_specs: Vec<ArmSpec> = Vec.with_capacity(arms.len())
+    for id in arms {
+        let .Some(s) = lookup_arm(id) else {
+            let known: Vec<str> = [a.id.clone() for a in arm_catalog()]
+            fail eval_err("Unknown arm: ${id}. Known: ${std.text.join(known, ", ")}")
+        }
+        arm_specs.push(s)
+    }
+
+    let solver_out_per_trial: u64 = 450
+    let judge_in_per_trial: u64 = 1200
+    let judge_out_per_trial: u64 = 120
+
+    let case_count: u64 = 0
+    let dense_cases: u64 = 0
+    let solver_trials: u64 = 0
+    let judge_calls: u64 = 0
+    let skipped_ax_trials: u64 = 0
+    let est_payload_bytes: u64 = 0
+    let est_turn1_input_tokens: u64 = 0
+    let est_total_input_tokens: u64 = 0
+    let est_solver_output_tokens: u64 = 0
+    let est_judge_input_tokens: u64 = 0
+    let est_judge_output_tokens: u64 = 0
+    let est_marginal_usd = 0.0
+    let est_list_usd = 0.0
+
+    let by_solver_map: Map<str, SolverAcc> = Map.new()
+    let by_arm_map: Map<str, ArmAcc> = Map.new()
+
+    for entry in entries {
+        if !path_exists(entry.dir) {
+            continue
+        }
+        let bundle = load_bundle(entry.dir)?
+        case_count += 1
+        if entry.stratum == "dense" {
+            dense_cases += 1
+        }
+        let sheet_dims: Option<ImageDims> = match bundle.contact_sheet_path {
+            .Some(p) => read_image_dims(p),
+            .None => .None,
+        }
+        let sheet_est = match sheet_dims {
+            .Some(d) => estimate_image_tokens(d.width, d.height),
+            .None => ImageTokenEstimate { patch28: 1536, patch28_standard: 1536, patch32: 1412, flat: 1120 },
+        }
+        let sheet_bytes = match sheet_dims {
+            .Some(d) => d.bytes,
+            .None => 150_000u64,
+        }
+        let summary_path = std.path.join(bundle.dir, "summary.md")
+        let summary_text = if path_exists(summary_path) { read_text_file(summary_path)? } else { "" }
+        let prompt_tok = estimate_text_tokens(summary_text) + 250
+        let frame_dims: Vec<ImageDims> = []
+        for fp in bundle.frame_paths {
+            if read_image_dims(fp) is .Some(d) {
+                frame_dims.push(d)
+            }
+        }
+        let ax_present = has_ax_labels(bundle)
+
+        for arm in arm_specs {
+            if arm.dense_only && entry.stratum != "dense" {
+                continue
+            }
+            if arm.requires_ax && !ax_present {
+                skipped_ax_trials += solvers.len()
+                continue
+            }
+            let hero_est: Option<ImageTokenEstimate> = if arm.include_hero_crop && entry.stratum == "dense" {
+                .Some(estimate_image_tokens(768, 512))
+            } else {
+                .None
+            }
+
+            for solver in solvers {
+                let judge = pick_cross_family_judge(solver, judges, entry.id, allow_same_family)?
+                let raw_sheet_tok = tokens_for_preset(sheet_est, token_preset)
+                let adj_sheet_tok = if token_preset == "flat" {
+                    raw_sheet_tok
+                } else {
+                    std.f64.round(raw_sheet_tok.to_f64() * arm.est_sheet_token_factor).to_u64()
+                }
+                let hero_tok = match hero_est {
+                    .Some(he) => tokens_for_preset(he, token_preset),
+                    .None => 0,
+                }
+                let t1 = prompt_tok + adj_sheet_tok + hero_tok
+
+                let all_frames_tok: u64 = 0
+                for fd in frame_dims {
+                    all_frames_tok += tokens_for_preset(estimate_image_tokens(fd.width, fd.height), token_preset)
+                }
+                let est_opened_tok = std.f64.round(all_frames_tok.to_f64() * arm.est_frame_open_rate).to_u64()
+                let tot = t1 + est_opened_tok
+
+                let hero_bytes: u64 = if hero_est.is_some() { 80_000 } else { 0 }
+                let payload_bytes = sheet_bytes + hero_bytes + summary_text.len()
+                let sp = pricing_for_model(solver)
+                let jp = pricing_for_model(judge)
+                let s_marg = (tot.to_f64() * sp.marginal_input_per_mtok + solver_out_per_trial.to_f64() * sp.marginal_output_per_mtok) / 1_000_000.0
+                let s_list = (tot.to_f64() * sp.list_input_per_mtok + solver_out_per_trial.to_f64() * sp.list_output_per_mtok) / 1_000_000.0
+                let j_marg = (judge_in_per_trial.to_f64() * jp.marginal_input_per_mtok + judge_out_per_trial.to_f64() * jp.marginal_output_per_mtok) / 1_000_000.0
+                let j_list = (judge_in_per_trial.to_f64() * jp.list_input_per_mtok + judge_out_per_trial.to_f64() * jp.list_output_per_mtok) / 1_000_000.0
+
+                solver_trials += 1
+                judge_calls += 1
+                est_payload_bytes += payload_bytes
+                est_turn1_input_tokens += t1
+                est_total_input_tokens += tot
+                est_solver_output_tokens += solver_out_per_trial
+                est_judge_input_tokens += judge_in_per_trial
+                est_judge_output_tokens += judge_out_per_trial
+                est_marginal_usd += s_marg + j_marg
+                est_list_usd += s_list + j_list
+
+                let sm = by_solver_map.get(solver) ?? SolverAcc { trials: 0, t1: 0, tot: 0, marg: 0.0, list: 0.0 }
+                sm.trials += 1
+                sm.t1 += t1
+                sm.tot += tot
+                sm.marg += s_marg
+                sm.list += s_list
+                by_solver_map.insert(solver.clone(), sm)
+
+                let am = by_arm_map.lookup(arm.id) ?? ArmAcc { cases: Set.new(), trials: 0, t1: 0, tot: 0, bytes: 0 }
+                let _ = am.cases.insert(entry.id.clone())
+                am.trials += 1
+                am.t1 += t1
+                am.tot += tot
+                am.bytes += payload_bytes
+                by_arm_map.insert(arm.id.clone(), move am)
+            }
+        }
+    }
+
+    let by_solver: Vec<DryRunSolverRow> = []
+    for s in solvers {
+        let m = by_solver_map.get(s) ?? SolverAcc { trials: 0, t1: 0, tot: 0, marg: 0.0, list: 0.0 }
+        by_solver.push(DryRunSolverRow {
+            solver: s.clone(),
+            trials: m.trials,
+            est_turn1_tokens: m.t1,
+            est_total_tokens: m.tot,
+            est_marginal_usd: round_to(m.marg, 2),
+            est_list_usd: round_to(m.list, 2),
+            billing_note: pricing_for_model(s).billing_note,
+        })
+    }
+    let by_arm: Vec<DryRunArmRow> = []
+    for a in arm_specs {
+        match by_arm_map.get_view(a.id) {
+            .Some(m) => by_arm.push(DryRunArmRow {
+                arm: a.id.clone(),
+                cases: m.cases.len(),
+                trials: m.trials,
+                mean_turn1_tokens: if m.trials > 0 { std.f64.round(m.t1.to_f64() / m.trials.to_f64()).to_u64() } else { 0 },
+                mean_total_tokens: if m.trials > 0 { std.f64.round(m.tot.to_f64() / m.trials.to_f64()).to_u64() } else { 0 },
+                mean_payload_kb: if m.trials > 0 { round_to(m.bytes.to_f64() / m.trials.to_f64() / 1024.0, 1) } else { 0.0 },
+            }),
+            .None => by_arm.push(DryRunArmRow {
+                arm: a.id.clone(),
+                cases: 0,
+                trials: 0,
+                mean_turn1_tokens: 0,
+                mean_total_tokens: 0,
+                mean_payload_kb: 0.0,
+            }),
+        }
+    }
+
+    DryRunSummary {
+        cases: case_count,
+        dense_cases,
+        arms: [a.clone() for a in arms],
+        solvers: [s.clone() for s in solvers],
+        judges: [j.clone() for j in judges],
+        solver_trials,
+        judge_calls,
+        skipped_ax_trials,
+        est_payload_bytes,
+        est_turn1_input_tokens,
+        est_total_input_tokens,
+        est_solver_output_tokens,
+        est_judge_input_tokens,
+        est_judge_output_tokens,
+        est_marginal_usd: round_to(est_marginal_usd, 2),
+        est_list_usd: round_to(est_list_usd, 2),
+        by_solver,
+        by_arm,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Live chat-completions / OpenCode gateway transport (via curl)
+// ---------------------------------------------------------------------------
+
+priv fn text_part(text: str) -> std.json.Value {
+    let o = std.json.object()
+    o.push("type", j_str_val("text"))
+    o.push("text", j_str_val(text))
+    o.finish()
+}
+
+priv fn image_part(img: ImageAttachment) -> std.json.Value {
+    let u = std.json.object()
+    u.push("url", j_str_val("data:${img.mime};base64,${img.data_base64}"))
+    let o = std.json.object()
+    o.push("type", j_str_val("image_url"))
+    o.push("image_url", u.finish())
+    o.finish()
+}
+
+priv fn post_chat(
+    base_url: str,
+    api_key: str,
+    model: str,
+    move messages: Vec<std.json.Value>,
+) -> (str, TokenUsage) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { EvalError } {
+    let trimmed_base = if base_url.ends_with("/") { base_url[0..(base_url.len() - 1)].clone() } else { base_url.clone() }
+    let url = "${trimmed_base}/chat/completions"
+    let body = std.json.object()
+    body.push("model", j_str_val(model_base(model)))
+    body.push("temperature", j_num_u64(0))
+    body.push("messages", j_list_val(move messages))
+    let res = curl_post_json(url, api_key, [], std.json.encode(body.finish()), 120_000)?
+    if res.status < 200 || res.status >= 300 {
+        fail eval_err("Gateway HTTP ${res.status} for ${model}: ${slice_utf8_prefix(res.body, 240)}")
+    }
+    let data = j_parse(res.body)?
+    let choices = j_list(data, "choices")
+    let text = if !choices.is_empty() {
+        match j_get(choices[0], "message") {
+            .Some(msg) => j_str(msg, "content") ?? "",
+            .None => "",
+        }
+    } else {
+        ""
+    }
+    let usage = match j_get(data, "usage") {
+        .Some(uv) => TokenUsage {
+            input_tokens: j_u64(uv, "prompt_tokens") ?? 0,
+            output_tokens: j_u64(uv, "completion_tokens") ?? 0,
+        },
+        .None => TokenUsage { input_tokens: 0, output_tokens: 0 },
+    }
+    (text, usage)
+}
+
+priv fn parse_tool_calls(text: str) -> Vec<ToolCall> {
+    let trimmed = text.trim()
+    if !trimmed.starts_with("{") || !trimmed.contains("\"tool_calls\"") {
+        return []
+    }
+    let parsed = try { j_parse(trimmed)? } catch { EvalError { .. } => return [] }
+    let out: Vec<ToolCall> = []
+    for item in j_list(parsed, "tool_calls") {
+        if j_str(item, "name") is .Some(name) {
+            if name == "read_frame" || name == "read_manifest" {
+                let arg: Option<str> = match j_get(item, "arg") {
+                    .Some(av) => match av {
+                        .Str { value } => .Some(value.clone()),
+                        .Number { value } => .Some(value.text.clone()),
+                        _ => .None,
+                    },
+                    .None => .None,
+                }
+                out.push(ToolCall { name, arg })
+            }
+        }
+    }
+    out
+}
+
+priv fn gateway_solve_turn(
+    base_url: str,
+    api_key: str,
+    req: SolverTurnRequest,
+) -> SolverTurnResponse needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { EvalError } {
+    let content: Vec<std.json.Value> = [text_part(req.prompt)]
+    for img in req.images {
+        content.push(image_part(img))
+    }
+    for tr in req.tool_results {
+        let arg_s = tr.call.arg.clone() ?? ""
+        content.push(text_part("[tool:${tr.call.name}(${arg_s})] ${tr.text}"))
+        if tr.image is .Some(img) {
+            content.push(image_part(img))
+        }
+    }
+    let sys = "You are receiving a screen annotation. Identify every marked UI referent, quote exact readable UI text (write UNREADABLE if blurry), and state the requested change. To inspect a zoomed frame (1..${req.available_frames}) or annotation.json before answering, reply ONLY with JSON: {\"tool_calls\":[{\"name\":\"read_frame\",\"arg\":1}]}. Otherwise reply with your concise final answer."
+    let m_sys = std.json.object()
+    m_sys.push("role", j_str_val("system"))
+    m_sys.push("content", j_str_val(sys))
+    let m_user = std.json.object()
+    m_user.push("role", j_str_val("user"))
+    m_user.push("content", j_list_val(move content))
+    let (text, usage) = post_chat(base_url, api_key, req.model, [m_sys.finish(), m_user.finish()])?
+    let calls = parse_tool_calls(text)
+    if !calls.is_empty() {
+        return SolverTurnResponse { text: .None, tool_calls: calls, usage: .Some(usage) }
+    }
+    SolverTurnResponse { text: .Some(text), tool_calls: [], usage: .Some(usage) }
+}
+
+priv fn gateway_judge(
+    base_url: str,
+    api_key: str,
+    req: JudgeRequest,
+) -> JudgeResponse needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { EvalError } {
+    let m_user = std.json.object()
+    m_user.push("role", j_str_val("user"))
+    m_user.push("content", j_str_val(req.prompt))
+    let (text, usage) = post_chat(base_url, api_key, req.model, [m_user.finish()])?
+    let start = try { text.find("{")? } catch { NotFound { .. } => fail eval_err("Judge returned non-JSON: ${slice_utf8_prefix(text, 160)}") }
+    let end = try { std.text.rfind(text, "}")? } catch { NotFound { .. } => fail eval_err("Judge returned non-JSON: ${slice_utf8_prefix(text, 160)}") }
+    if end < start {
+        fail eval_err("Judge returned non-JSON: ${slice_utf8_prefix(text, 160)}")
+    }
+    let slice = text[start..(end + 1)]
+    let grade = try {
+        std.json.decode<JudgeGrade>(slice)?
+    } catch {
+        b => fail eval_err("Judge returned invalid JSON grade: ${b.format()}")
+    }
+    JudgeResponse { grade, usage: .Some(usage) }
+}
+
+priv layer GatewayVlm(base_url: str, api_key: str): VlmTransport needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } {
+    fn solve_turn(req: SolverTurnRequest) -> SolverTurnResponse fails { EvalError } {
+        gateway_solve_turn(base_url, api_key, req)?
+    }
+    fn judge(req: JudgeRequest) -> JudgeResponse fails { EvalError } {
+        gateway_judge(base_url, api_key, req)?
+    }
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Track2Report {
+    priv generated_at: str,
+    priv pareto: Vec<ParetoRow>,
+    priv trials: Vec<TrialRecord>,
+}
+
+priv fn select_entries(manifest: CorpusManifest, sample_mode: str, limit: Option<u64>) -> Vec<ManifestEntry> {
+    let out: Vec<ManifestEntry> = if sample_mode == "stratified32" {
+        let set: Set<str> = Set.new()
+        for id in manifest.sample32_ids {
+            let _ = set.insert(id.clone())
+        }
+        [e.clone() for e in manifest.entries if set.contains(e.id)]
+    } else if sample_mode == "dense" {
+        [e.clone() for e in manifest.entries if e.stratum == "dense"]
+    } else {
+        manifest.entries.clone()
+    }
+    if limit is .Some(lim) {
+        if lim > 0 && lim < out.len() {
+            return [out[i].clone() for i in 0..lim]
+        }
+    }
+    out
+}
+
+priv fn run_live_trials(
+    entries: [ManifestEntry],
+    arms: [str],
+    solvers: [str],
+    judges: [str],
+    allow_same_family: bool,
+    gt_by_id: Map<str, CaseGroundTruth>,
+    rendered_dir: Option<str>,
+    max_frame_reads: u64,
+    token_preset: str,
+) -> Vec<TrialRecord> needs { VlmTransport, std.sys.Fs } fails { EvalError } {
+    let trials: Vec<TrialRecord> = []
+    for entry in entries {
+        let .Some(gt) = gt_by_id.get_view(entry.id) else { continue }
+        if !path_exists(entry.dir) {
+            continue
+        }
+        let bundle = load_bundle(entry.dir)?
+        let shuffled_arms = seeded_shuffle_strs(arms, hash_string(entry.id))
+        for arm_id in shuffled_arms {
+            let .Some(spec) = lookup_arm(arm_id) else {
+                fail eval_err("Unknown arm: ${arm_id}")
+            }
+            if spec.dense_only && entry.stratum != "dense" {
+                continue
+            }
+            if spec.requires_ax && !has_ax_labels(bundle) {
+                continue
+            }
+            let summary_path = match rendered_dir {
+                .Some(rd) => {
+                    let cand = std.path.join(std.path.join(std.path.join(rd, entry.id), arm_id), "summary.md")
+                    if path_exists(cand) { cand } else { std.path.join(bundle.dir, "summary.md") }
+                }
+                .None => std.path.join(bundle.dir, "summary.md"),
+            }
+            let raw_summary = if path_exists(summary_path) { read_text_file(summary_path)? } else { "" }
+            let prompt = shape_prompt_text(raw_summary, spec, bundle.frame_paths.len())
+            let initial_images: Vec<ImageAttachment> = match bundle.contact_sheet_path {
+                .Some(sp) => [load_attachment(sp)?],
+                .None => [],
+            }
+            let manifest_json = read_text_file(std.path.join(bundle.dir, "annotation.json"))?
+
+            for solver in solvers {
+                let judge = pick_cross_family_judge(solver, judges, entry.id, allow_same_family)?
+                let rec = try {
+                    let run = run_tool_enabled_solver(SolverParams {
+                        model: solver.clone(),
+                        prompt: prompt.clone(),
+                        initial_images: initial_images.clone(),
+                        frame_paths: bundle.frame_paths.clone(),
+                        manifest_json: .Some(manifest_json.clone()),
+                        max_frame_reads,
+                        max_turns: 6,
+                        token_preset: token_preset.clone(),
+                    })?
+                    let j_res = VlmTransport.judge(JudgeRequest {
+                        model: judge.clone(),
+                        prompt: build_blind_judge_prompt(gt, run.answer),
+                    })?
+                    let cs = compute_composite_score(j_res.grade)
+                    TrialRecord {
+                        case_id: entry.id.clone(),
+                        stratum: entry.stratum.clone(),
+                        arm: arm_id.clone(),
+                        solver: solver.clone(),
+                        judge: judge.clone(),
+                        ok: true,
+                        grade: .Some(j_res.grade),
+                        score: cs.score,
+                        legacy_score: cs.legacy_score,
+                        turn1_input_tokens: run.turn1_input_tokens,
+                        tool_frame_tokens: run.tool_frame_tokens,
+                        total_input_tokens: run.total_input_tokens,
+                        frames_opened: run.frames_opened.len(),
+                        wire_kb: round_to(run.wire_bytes.to_f64() / 1024.0, 1),
+                    }
+                } catch {
+                    EvalError { message } => TrialRecord {
+                        case_id: entry.id.clone(),
+                        stratum: entry.stratum.clone(),
+                        arm: arm_id.clone(),
+                        solver: solver.clone(),
+                        judge: judge.clone(),
+                        ok: false,
+                        error: .Some(message),
+                        score: 0.0,
+                        legacy_score: 0.0,
+                        turn1_input_tokens: 0,
+                        tool_frame_tokens: 0,
+                        total_input_tokens: 0,
+                        frames_opened: 0,
+                        wire_kb: 0.0,
+                    }
+                }
+                trials.push(rec)
+            }
+        }
+    }
+    trials
+}
+
+priv fn run_track2_cli(argv: [str]) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { EvalError } {
+    if wants_help(argv) {
+        out_line("usage: annotate-evals track2 [--dry-run] [--screen] [--sample stratified32|dense|all] [--limit N]")
+        out_line("                             [--arms LIST] --models LIST --judge LIST [--allow-same-family]")
+        out_line("                             [--tokenizer patch28|patch28_standard|patch32|flat]")
+        out_line("                             [--gt PATH] [--rendered DIR] [--max-frame-reads N] [--manifest PATH] [--out DIR]")
+        out_line("")
+        out_line("Runs paired VLM comprehension & token-Pareto evaluation (start with --dry-run).")
+        out_line("Models are required via --models/--model (or ANNOT_EVAL_MODEL / ANNOT_EVAL_SCREEN_MODEL)")
+        out_line("and --judge (or ANNOT_EVAL_JUDGE_MODEL), e.g. provider-a/model-a and provider-b/model-b.")
+        out_line("Optional env: ANNOT_EVAL_BLOCKED_PREFIXES (comma-separated), ANNOT_EVAL_TOKENIZER.")
+        return
+    }
+    let args = parse_args(argv)
+    let solvers = resolve_solver_models(args)?
+    let judges = resolve_judge_models(args)?
+    let token_preset = resolve_token_preset(args)?
+    let blocked = blocked_model_prefixes_from_env()
+    for m in solvers { assert_allowed_model_route_with(m, blocked.view_of())? }
+    for m in judges { assert_allowed_model_route_with(m, blocked.view_of())? }
+    let out_dir = resolve_path(expand_home(get_flag(args, "out") ?? default_evals_dir()))
+    let m_raw = get_flag(args, "manifest") ?? (get_flag(args, "corpus") ?? std.path.join(out_dir, "manifest.json"))
+    let manifest_path = resolve_path(expand_home(m_raw))
+    if !path_exists(manifest_path) {
+        fail eval_err("Manifest not found at ${display_path(manifest_path)}. Run: blood run -- index")
+    }
+    let manifest = load_manifest(manifest_path)?
+    let sample_mode = get_flag(args, "sample") ?? "stratified32"
+    let limit: Option<u64> = match get_flag(args, "limit") {
+        .Some(v) => {
+            let n = get_int_flag(args, "limit", 0)?
+            if n > 0 { .Some(n.to_u64()) } else if v.is_empty() { .None } else { .None }
+        }
+        .None => .None,
+    }
+    let entries = select_entries(manifest, sample_mode, limit)
+    let arms = get_list_flag(args, "arms") ?? default_arms()
+    let allow_same_family = has_flag(args, "allow-same-family")
+
+    if has_flag(args, "dry-run") {
+        let summary = compute_dry_run(entries.view_of(), arms.view_of(), solvers.view_of(), judges.view_of(), allow_same_family, token_preset)?
+        out_line("Track 2 — DRY RUN (zero API calls)")
+        out_line("cases=${summary.cases} (dense=${summary.dense_cases}) | arms=${summary.arms.len()} | solvers=${summary.solvers.len()} | solver_trials=${summary.solver_trials} | judge_calls=${summary.judge_calls} | skipped_ax=${summary.skipped_ax_trials}")
+        let mib = fmt_num(round_to(summary.est_payload_bytes.to_f64() / (1024.0 * 1024.0), 2))
+        out_line("est_payload=${mib} MiB | turn1_in=${fmt_u64_commas(summary.est_turn1_input_tokens)} tok | total_in(incl. est frames)=${fmt_u64_commas(summary.est_total_input_tokens)} tok | solver_out=${fmt_u64_commas(summary.est_solver_output_tokens)} tok | judge_in=${fmt_u64_commas(summary.est_judge_input_tokens)} tok")
+        out_line("est_cost: marginal=${fmt_usd(summary.est_marginal_usd, 2)} | list_api=${fmt_usd(summary.est_list_usd, 2)} (incl. judge calls)")
+        out_line("")
+        out_line(r#"| Solver | Trials | Turn-1 tok | Est total tok | Marginal $ | List $ | Note |"#)
+        out_line("|---|---:|---:|---:|---:|---:|---|")
+        for s in summary.by_solver {
+            out_line("| ${s.solver} | ${s.trials} | ${fmt_u64_commas(s.est_turn1_tokens)} | ${fmt_u64_commas(s.est_total_tokens)} | ${fmt_usd(s.est_marginal_usd, 2)} | ${fmt_usd(s.est_list_usd, 2)} | ${s.billing_note} |")
+        }
+        out_line("\n| Arm | Cases | Trials | Mean turn-1 tok | Mean total tok | Mean payload KiB |")
+        out_line("|---|---:|---:|---:|---:|---:|")
+        for a in summary.by_arm {
+            out_line("| ${a.arm} | ${a.cases} | ${a.trials} | ${a.mean_turn1_tokens} | ${a.mean_total_tokens} | ${fmt_num(a.mean_payload_kb)} |")
+        }
+        let out_path = std.path.join(out_dir, "track2-dry-run.json")
+        write_private_json(out_path, summary)?
+        out_line("\nWrote dry-run plan -> ${display_path(out_path)} (mode 0600)")
+        return
+    }
+
+    let gt_path = resolve_path(expand_home(get_flag(args, "gt") ?? std.path.join(out_dir, "gt.json")))
+    if !path_exists(gt_path) {
+        fail eval_err("Ground truth not found at ${display_path(gt_path)}. Generate private 2-family GT first, or pass --dry-run.")
+    }
+    let api_key = (std.sys.Env.var_non_empty("OPENCODE_API_KEY") ?? "").trim()
+    if api_key.is_empty() {
+        fail eval_err("Set OPENCODE_API_KEY (and optionally OPENCODE_GATEWAY_URL) for live Track 2 runs, or pass --dry-run.")
+    }
+    let base_url_raw = (std.sys.Env.var_non_empty("OPENCODE_GATEWAY_URL") ?? "").trim()
+    let base_url = if base_url_raw.is_empty() { "https://opencode.ai/inference/v1" } else { base_url_raw }
+    let rendered_dir: Option<str> = match get_flag(args, "rendered") {
+        .Some(r) => .Some(resolve_path(expand_home(r))),
+        .None => .None,
+    }
+    let mfr = std.num.max(0i64, get_int_flag(args, "max-frame-reads", 12)?).to_u64()
+    let gt_text = read_text_file(gt_path)?
+    let gt_list = try {
+        std.json.decode<Vec<CaseGroundTruth>>(gt_text)?
+    } catch {
+        b => fail eval_err("invalid ground truth JSON: ${b.format()}")
+    }
+    let gt_by_id: Map<str, CaseGroundTruth> = Map.new()
+    for g in move gt_list {
+        let k = g.id.clone()
+        gt_by_id.insert(k, move g)
+    }
+
+    let trials = provide { GatewayVlm(base_url, api_key) } {
+        run_live_trials(entries.view_of(), arms.view_of(), solvers.view_of(), judges.view_of(), allow_same_family, gt_by_id, rendered_dir, mfr, token_preset)?
+    }
+    if arms.is_empty() {
+        fail eval_err("No arms specified")
+    }
+    let base_arm = if arms.contains("A1_rh_parity") { "A1_rh_parity" } else { arms[0].clone() }
+    let pareto = build_paired_pareto(trials.view_of(), arms.view_of(), base_arm)
+    let run_dir = std.path.join(out_dir, "track2-${now_ms()}")
+    let report_path = std.path.join(run_dir, "report.json")
+    let report = Track2Report { generated_at: now_iso(), pareto: pareto.clone(), trials }
+    write_private_json(report_path, report)?
+    out_line("| Arm | n (dense) | Score | Dense | Legib | Total InTok | Frames | Wire KiB | Sc/kTok | Δ vs base (95% CI) |")
+    out_line("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+    for r in pareto {
+        let d = match r.delta_vs_base {
+            .Some(dv) => "${fmt_num(dv.mean)} [${fmt_num(dv.lo)}, ${fmt_num(dv.hi)}]",
+            .None => "base",
+        }
+        out_line("| ${r.arm} | ${r.paired_n} (${r.dense_n}) | ${fmt_num(r.score)} | ${fmt_num(r.dense_score)} | ${fmt_num(r.legibility)} | ${r.total_input_tokens} | ${fmt_num(r.frames_opened)} | ${fmt_num(r.wire_kb)} | ${fmt_num(r.score_per_ktok)} | ${d} |")
+    }
+    out_line("Wrote private report -> ${display_path(report_path)}")
+}

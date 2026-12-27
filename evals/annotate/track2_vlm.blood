@@ -1,0 +1,770 @@
+/// Track 2 — Core VLM comprehension & token-Pareto types, arm catalog, scoring,
+/// cross-family judge rotation, prompt shaping, tool-enabled solver loop, and
+/// paired Pareto aggregation with bootstrap 95% CIs.
+namespace annotate_evals
+
+@derive(Eq, Show)
+priv struct ArmSpec {
+    priv id: str,
+    priv description: str,
+    priv prompt_mode: str,
+    priv codec: str,
+    priv include_hero_crop: bool,
+    priv requires_ax: bool,
+    priv dense_only: bool = false,
+    priv est_frame_open_rate: f64,
+    priv est_sheet_token_factor: f64,
+}
+
+priv fn arm_catalog() -> Vec<ArmSpec> {
+    [
+        ArmSpec {
+            id: "A0_bh_current", prompt_mode: "look_at_images", codec: "png",
+            description: "Current Blood Hex (1-seg, hard cap, center mN, 560x315 PNG, LOOK_AT_IMAGES)",
+            include_hero_crop: false, requires_ax: false, est_frame_open_rate: 0.6, est_sheet_token_factor: 1.0,
+        },
+        ArmSpec {
+            id: "A1_rh_parity", prompt_mode: "look_at_images", codec: "webp82-via-png",
+            description: "Rust Hex parity (said_per_kf, justified <=1600px, outer badges, WebP82->PNG->JPEG80, LOOK_AT_IMAGES)",
+            include_hero_crop: false, requires_ax: false, est_frame_open_rate: 0.6, est_sheet_token_factor: 1.0,
+        },
+        ArmSpec {
+            id: "A2_inline_packed", prompt_mode: "look_at_images", codec: "png-or-jpeg88",
+            description: "A1 + global inline [1..N] DP transcript + native-4K crop + PNG<=288KiB/JPEG88 + <=1568px sheet",
+            include_hero_crop: false, requires_ax: false, est_frame_open_rate: 0.5, est_sheet_token_factor: 0.85,
+        },
+        ArmSpec {
+            id: "A3_static_collapse", prompt_mode: "look_at_images", codec: "png-or-jpeg88",
+            description: "A2 + static-screen collapse (<=8 marks / <3 overlaps) + revisit tags",
+            include_hero_crop: false, requires_ax: false, est_frame_open_rate: 0.5, est_sheet_token_factor: 0.72,
+        },
+        ArmSpec {
+            id: "A4_lazy_prompt", prompt_mode: "lazy_frames", codec: "png-or-jpeg88",
+            description: "A3 with LOOK_AT_IMAGES stripped -> lazy-frames/ prompt (tool-enabled read_frame)",
+            include_hero_crop: false, requires_ax: false, est_frame_open_rate: 0.1, est_sheet_token_factor: 0.72,
+        },
+        ArmSpec {
+            id: "A5_cond_hero", prompt_mode: "lazy_frames", codec: "png-or-jpeg88",
+            description: "A4 + 1 conditional zoomed hero crop when mark downscaled >2.5x or overlaps >=3",
+            include_hero_crop: true, requires_ax: false, est_frame_open_rate: 0.05, est_sheet_token_factor: 0.72,
+        },
+        ArmSpec {
+            id: "A6_plus_ax", prompt_mode: "lazy_frames", codec: "png-or-jpeg88",
+            description: "A4 + live AX role/label grounding (fresh AX-enabled captures only)",
+            include_hero_crop: false, requires_ax: true, est_frame_open_rate: 0.08, est_sheet_token_factor: 0.72,
+        },
+        ArmSpec {
+            id: "C_png_oc_jpeg80", prompt_mode: "lazy_frames", codec: "png", dense_only: true,
+            description: "Codec sub-slice (dense): A3 as PNG -> OpenCode JPEG Q80",
+            include_hero_crop: false, requires_ax: false, est_frame_open_rate: 0.1, est_sheet_token_factor: 0.72,
+        },
+        ArmSpec {
+            id: "C_jpeg88", prompt_mode: "lazy_frames", codec: "jpeg88", dense_only: true,
+            description: "Codec sub-slice (dense): A3 as single-pass JPEG Q88",
+            include_hero_crop: false, requires_ax: false, est_frame_open_rate: 0.1, est_sheet_token_factor: 0.72,
+        },
+        ArmSpec {
+            id: "C_webp88", prompt_mode: "lazy_frames", codec: "webp88", dense_only: true,
+            description: "Codec sub-slice (dense): A3 as direct WebP Q88",
+            include_hero_crop: false, requires_ax: false, est_frame_open_rate: 0.1, est_sheet_token_factor: 0.72,
+        },
+        ArmSpec {
+            id: "C_webp82_via_png", prompt_mode: "lazy_frames", codec: "webp82-via-png", dense_only: true,
+            description: "Codec sub-slice (dense): A3 as WebP Q82 -> PNG -> JPEG Q80",
+            include_hero_crop: false, requires_ax: false, est_frame_open_rate: 0.1, est_sheet_token_factor: 0.72,
+        },
+    ]
+}
+
+priv fn lookup_arm(id: str) -> Option<ArmSpec> {
+    for spec in arm_catalog() {
+        if spec.id == id {
+            return .Some(spec.clone())
+        }
+    }
+    .None
+}
+
+priv fn default_arms() -> Vec<str> {
+    ["A0_bh_current", "A1_rh_parity", "A2_inline_packed", "A3_static_collapse", "A4_lazy_prompt", "A5_cond_hero"]
+}
+
+priv fn env_model_list(name: str) -> Option<Vec<str>> needs { std.sys.Env } {
+    let .Some(raw) = std.sys.Env.var_non_empty(name) else { return .None }
+    let items = parse_csv_list(raw)
+    if items.is_empty() { .None } else { .Some(items) }
+}
+
+priv fn resolve_solver_models(args: ParsedArgs) -> Vec<str> needs { std.sys.Env } fails { EvalError } {
+    for flag in ["models", "model", "solver"] {
+        if get_list_flag(args, flag) is .Some(list) {
+            if !list.is_empty() { return list.clone() }
+        }
+    }
+    if has_flag(args, "screen") {
+        if env_model_list("ANNOT_EVAL_SCREEN_MODEL") is .Some(list) { return list.clone() }
+    }
+    if env_model_list("ANNOT_EVAL_MODEL") is .Some(list) { return list.clone() }
+    if has_flag(args, "screen") {
+        fail eval_err("No solver model configured for --screen. Pass --models/--model (e.g. provider-a/model-a) or set ANNOT_EVAL_SCREEN_MODEL or ANNOT_EVAL_MODEL.")
+    }
+    fail eval_err("No solver model configured. Pass --models/--model (e.g. provider-a/model-a,provider-b/model-b) or set ANNOT_EVAL_MODEL.")
+}
+
+priv fn resolve_judge_models(args: ParsedArgs) -> Vec<str> needs { std.sys.Env } fails { EvalError } {
+    if get_list_flag(args, "judge") is .Some(list) {
+        if !list.is_empty() { return list.clone() }
+    }
+    if env_model_list("ANNOT_EVAL_JUDGE_MODEL") is .Some(list) { return list.clone() }
+    fail eval_err("No judge model configured. Pass --judge (e.g. provider-b/model-b) or set ANNOT_EVAL_JUDGE_MODEL.")
+}
+
+priv fn resolve_token_preset(args: ParsedArgs) -> str needs { std.sys.Env } fails { EvalError } {
+    let raw = get_flag(args, "tokenizer")
+        ?? (std.sys.Env.var_non_empty("ANNOT_EVAL_TOKENIZER") ?? "patch28")
+    let p = raw.trim()
+    match p {
+        "patch28" | "patch28_standard" | "patch28-standard" | "patch32" | "flat" => p,
+        _ => fail eval_err("Unknown --tokenizer preset '${p}'. Expected one of: patch28, patch28_standard, patch32, flat."),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Ground truth, rubric & scoring
+// ---------------------------------------------------------------------------
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct AtomicMarkGt {
+    priv mark_id: str,
+    priv referent: str,
+    priv ui_text: str,
+    priv intent: str,
+}
+
+@derive(Eq, Show, std.Json)
+priv struct LegacyQaGt {
+    priv q_text: str,
+    priv a_text: str,
+    priv q_target: str,
+    priv a_target: str,
+    priv q_intent: str,
+    priv a_intent: str,
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct CaseGroundTruth {
+    priv id: str,
+    @std.Json(omit_empty: true)
+    priv marks: Option<Vec<AtomicMarkGt>>,
+    @std.Json(omit_empty: true)
+    priv overall_intent: Option<str>,
+    @std.Json(omit_empty: true)
+    priv qa: Option<LegacyQaGt>,
+}
+
+@derive(Eq, Show, std.Json)
+priv struct JudgeGrade {
+    priv referent: f64,
+    priv intent: f64,
+    priv legibility: f64,
+    priv hallucination: f64,
+    @std.Json(omit_empty: true)
+    priv note: Option<str> = .None,
+}
+
+@derive(Copy, Eq, Show)
+priv struct CompositeScore {
+    priv score: f64,
+    priv legacy_score: f64,
+}
+
+priv fn clamp01(x: f64) -> f64 {
+    if !std.f64.is_finite(x) { 0.0 } else { std.f64.clamp(x, 0.0, 1.0) }
+}
+
+/// Keeps Dec 5 weights (0.45 legibility + 0.35 referent + 0.20 intent) when
+/// hallucination == 0, minus a 0.20 hallucination penalty, clamped to [0, 1].
+priv fn compute_composite_score(g: JudgeGrade) -> CompositeScore {
+    let leg = clamp01(g.legibility)
+    let rf = clamp01(g.referent)
+    let it = clamp01(g.intent)
+    let hal = clamp01(g.hallucination)
+    let legacy = leg * 0.45 + rf * 0.35 + it * 0.2
+    let score = clamp01(legacy - hal * 0.2)
+    CompositeScore { score: round_to(score, 4), legacy_score: round_to(legacy, 4) }
+}
+
+priv fn pick_cross_family_judge(
+    solver_model: str,
+    judges: [str],
+    case_id: str,
+    allow_same_family: bool,
+) -> str fails { EvalError } {
+    let solver_fam = model_family(solver_model)
+    let eligible: Vec<str> = []
+    for j in judges {
+        if allow_same_family || model_family(j) != solver_fam {
+            eligible.push(j.clone())
+        }
+    }
+    if eligible.is_empty() {
+        let jvec: Vec<str> = [j.clone() for j in judges]
+        fail eval_err("No cross-family judge available for solver ${solver_model} (family=${solver_fam}) in [${std.text.join(jvec, ", ")}]. Pass a judge from another family via --judge.")
+    }
+    let idx = hash_string("${solver_model}:${case_id}").to_u64() % eligible.len()
+    eligible[idx].clone()
+}
+
+// ---------------------------------------------------------------------------
+// Prompt shaping & tool-enabled read_frame(n) execution
+// ---------------------------------------------------------------------------
+
+/// Matches `/Open\s+contact-sheet\S*\s+and\s+frames\/[^\n]*/i` starting at `at`
+/// in `low` (ASCII-lowercased copy of the source, identical byte offsets).
+priv fn match_look_at_images_end(low: str, at: u64) -> Option<u64> {
+    let n = low.len()
+    if !std.text.matches_at(low, at, "open") {
+        return .None
+    }
+    let i = at + 4
+    let s1 = i
+    while i < n && std.text.is_ascii_space(low.byte(i)) {
+        i += 1
+    }
+    if i == s1 || !std.text.matches_at(low, i, "contact-sheet") {
+        return .None
+    }
+    i += 13
+    while i < n && !std.text.is_ascii_space(low.byte(i)) {
+        i += 1
+    }
+    let s2 = i
+    while i < n && std.text.is_ascii_space(low.byte(i)) {
+        i += 1
+    }
+    if i == s2 || !std.text.matches_at(low, i, "and") {
+        return .None
+    }
+    i += 3
+    let s3 = i
+    while i < n && std.text.is_ascii_space(low.byte(i)) {
+        i += 1
+    }
+    if i == s3 || !std.text.matches_at(low, i, "frames/") {
+        return .None
+    }
+    i += 7
+    while i < n && low.byte(i) != '\n' {
+        i += 1
+    }
+    .Some(i)
+}
+
+priv fn strip_look_at_images(raw: str) -> str {
+    let low = std.text.ascii_lower_str(raw)
+    let out = std.text.with_capacity(raw.len())
+    let cursor: u64 = 0
+    let search: u64 = 0
+    while search < low.len() {
+        let pos = try {
+            low.find_from("open", search)?
+        } catch {
+            NotFound { .. } => break
+        }
+        if match_look_at_images_end(low, pos) is .Some(end) {
+            out.push(raw[cursor..pos])
+            cursor = end
+            search = end
+        } else {
+            search = pos + 4
+        }
+    }
+    out.push(raw[cursor..raw.len()])
+    // Collapse 3+ consecutive newlines to 2.
+    let collapsed = std.bytes.Bytes.with_capacity(out.len())
+    let nl_run: u64 = 0
+    for i in 0..out.len() {
+        let b = out.byte(i)
+        if b == '\n' {
+            nl_run += 1
+            if nl_run <= 2 {
+                collapsed.push_byte(b)
+            }
+        } else {
+            nl_run = 0
+            collapsed.push_byte(b)
+        }
+    }
+    let text = collapsed.to_str() ?? out
+    text.trim()
+}
+
+priv fn shape_prompt_text(raw_summary: str, arm: ArmSpec, frame_count: u64) -> str {
+    if arm.prompt_mode == "look_at_images" {
+        return raw_summary.clone()
+    }
+    let stripped = strip_look_at_images(raw_summary)
+    if frame_count > 0 {
+        stripped.push("\n\nThe contact sheet is already attached. Call read_frame(n) (1..${frame_count}) ONLY if a specific mark or small UI label is too blurry to read on the sheet.")
+    }
+    stripped
+}
+
+@derive(Eq, Show)
+priv struct ToolCall {
+    priv name: str,
+    priv arg: Option<str> = .None,
+}
+
+@derive(Eq, Show)
+priv struct ImageAttachment {
+    priv name: str,
+    priv mime: str,
+    priv data_base64: str,
+    priv width: u64,
+    priv height: u64,
+    priv raw_bytes: u64,
+}
+
+@derive(Eq, Show)
+priv struct ToolResult {
+    priv call: ToolCall,
+    priv text: str,
+    priv image: Option<ImageAttachment>,
+}
+
+@derive(Copy, Eq, Show)
+priv struct TokenUsage {
+    priv input_tokens: u64,
+    priv output_tokens: u64,
+}
+
+priv struct SolverTurnRequest {
+    priv model: str,
+    priv turn: u64,
+    priv prompt: str,
+    priv images: Vec<ImageAttachment>,
+    priv tool_results: Vec<ToolResult>,
+    priv available_frames: u64,
+}
+
+priv struct SolverTurnResponse {
+    priv text: Option<str> = .None,
+    priv tool_calls: Vec<ToolCall> = [],
+    priv usage: Option<TokenUsage> = .None,
+}
+
+priv struct JudgeRequest {
+    priv model: str,
+    priv prompt: str,
+}
+
+priv struct JudgeResponse {
+    priv grade: JudgeGrade,
+    priv usage: Option<TokenUsage> = .None,
+}
+
+priv service VlmTransport {
+    fn solve_turn(req: SolverTurnRequest) -> SolverTurnResponse fails { EvalError };
+    fn judge(req: JudgeRequest) -> JudgeResponse fails { EvalError };
+}
+
+priv fn is_all_ascii_digits(s: str) -> bool {
+    if s.is_empty() {
+        return false
+    }
+    for i in 0..s.len() {
+        if !std.text.is_ascii_digit(s.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn resolve_frame_path(frame_paths: [str], arg: Option<str>) -> Option<str> {
+    if frame_paths.len() == 0 {
+        return .None
+    }
+    let .Some(raw) = arg else { return .None }
+    let trimmed = raw.trim()
+    if is_all_ascii_digits(trimmed) {
+        let n = std.num.parse_u64(trimmed) ?? 0
+        if n >= 1 && n <= frame_paths.len() {
+            return .Some(frame_paths[n - 1].clone())
+        }
+        return .None
+    }
+    let needle = path_basename(trimmed)
+    for p in frame_paths {
+        if path_basename(p) == needle {
+            return .Some(p.clone())
+        }
+    }
+    .None
+}
+
+priv fn load_attachment(file_path: str) -> ImageAttachment needs { std.sys.Fs } fails { EvalError } {
+    let buf = read_bytes_file(file_path)?
+    let dims = read_image_dims_from_bytes(buf.view_of())
+    let mime = match dims {
+        .Some(d) => d.mime.clone(),
+        .None => mime_from_ext(file_path),
+    }
+    let (w, h) = match dims {
+        .Some(d) => (d.width, d.height),
+        .None => (0u64, 0u64),
+    }
+    ImageAttachment {
+        name: path_basename(file_path),
+        mime,
+        data_base64: std.enc.base64_str(buf.view_of(), .Standard),
+        width: w,
+        height: h,
+        raw_bytes: buf.len(),
+    }
+}
+
+priv struct SolverParams {
+    priv model: str,
+    priv prompt: str,
+    priv initial_images: Vec<ImageAttachment>,
+    priv frame_paths: Vec<str>,
+    priv manifest_json: Option<str> = .None,
+    priv max_frame_reads: u64 = 12,
+    priv max_turns: u64 = 6,
+    priv token_preset: str = "patch28",
+}
+
+@derive(Eq, Show)
+priv struct SolverRunResult {
+    priv answer: str,
+    priv turns: u64,
+    priv turn1_input_tokens: u64,
+    priv tool_frame_tokens: u64,
+    priv total_input_tokens: u64,
+    priv output_tokens: u64,
+    priv frames_opened: Vec<str>,
+    priv frame_read_calls: u64,
+    priv manifest_opened: bool,
+    priv wire_bytes: u64,
+}
+
+priv fn run_tool_enabled_solver(params: SolverParams) -> SolverRunResult needs { VlmTransport, std.sys.Fs } fails { EvalError } {
+    let opened_set: Set<str> = Set.new()
+    let frame_read_calls: u64 = 0
+    let manifest_opened = false
+    let turn1_input_tokens: u64 = 0
+    let tool_frame_tokens: u64 = 0
+    let total_input_tokens: u64 = 0
+    let output_tokens: u64 = 0
+    let wire_bytes: u64 = 0
+    let initial_est = estimate_text_tokens(params.prompt)
+    for img in params.initial_images {
+        wire_bytes += img.raw_bytes
+        initial_est += tokens_for_preset(estimate_image_tokens(img.width, img.height), params.token_preset)
+    }
+
+    let tool_results: Vec<ToolResult> = []
+    let answer = ""
+    let turns: u64 = 0
+
+    for turn in 1..=params.max_turns {
+        turns = turn
+        let res = VlmTransport.solve_turn(SolverTurnRequest {
+            model: params.model.clone(),
+            turn,
+            prompt: params.prompt.clone(),
+            images: params.initial_images.clone(),
+            tool_results: tool_results.clone(),
+            available_frames: params.frame_paths.len(),
+        })?
+
+        let has_usage = res.usage.is_some()
+        if turn == 1 {
+            turn1_input_tokens = match res.usage {
+                .Some(u) => u.input_tokens,
+                .None => initial_est,
+            }
+            total_input_tokens += turn1_input_tokens
+        } else if res.usage is .Some(u) {
+            total_input_tokens += u.input_tokens
+        }
+        let res_text = res.text.clone() ?? ""
+        output_tokens += match res.usage {
+            .Some(u) => u.output_tokens,
+            .None => estimate_text_tokens(res_text),
+        }
+
+        if res.tool_calls.is_empty() {
+            answer = res_text
+            break
+        }
+
+        for call in res.tool_calls {
+            if call.name == "read_manifest" {
+                manifest_opened = true
+                let txt = params.manifest_json.clone() ?? "{}"
+                if !has_usage {
+                    total_input_tokens += estimate_text_tokens(txt)
+                }
+                tool_results.push(ToolResult { call: call.clone(), text: txt, image: .None })
+            } else if call.name == "read_frame" {
+                if frame_read_calls >= params.max_frame_reads {
+                    tool_results.push(ToolResult {
+                        call: call.clone(),
+                        text: "error: max_frame_reads (${params.max_frame_reads}) reached",
+                        image: .None,
+                    })
+                    continue
+                }
+                let .Some(fp) = resolve_frame_path(params.frame_paths.view_of(), call.arg) else {
+                    let shown = call.arg.clone() ?? "undefined"
+                    tool_results.push(ToolResult {
+                        call: call.clone(),
+                        text: "error: frame ${shown} not found",
+                        image: .None,
+                    })
+                    continue
+                }
+                frame_read_calls += 1
+                let att = load_attachment(fp)?
+                let _ = opened_set.insert(att.name.clone())
+                let f_tok = tokens_for_preset(estimate_image_tokens(att.width, att.height), params.token_preset)
+                tool_frame_tokens += f_tok
+                wire_bytes += att.raw_bytes
+                if !has_usage {
+                    total_input_tokens += f_tok
+                }
+                let label = "Loaded ${att.name} (${att.width}x${att.height})"
+                tool_results.push(ToolResult { call: call.clone(), text: label, image: .Some(move att) })
+            }
+        }
+        if turn == params.max_turns {
+            answer = res_text
+        }
+    }
+
+    let frames_opened: Vec<str> = [s.clone() for s in opened_set.items_view()]
+    frames_opened.sort()
+    SolverRunResult {
+        answer,
+        turns,
+        turn1_input_tokens,
+        tool_frame_tokens,
+        total_input_tokens,
+        output_tokens,
+        frames_opened,
+        frame_read_calls,
+        manifest_opened,
+        wire_bytes,
+    }
+}
+
+priv fn build_blind_judge_prompt(gt: CaseGroundTruth, candidate_answer: str) -> str {
+    let gt_block = match gt.marks {
+        .Some(ms) if !ms.is_empty() => {
+            let lines: Vec<str> = []
+            for i in 0..ms.len() {
+                let m = ms[i]
+                lines.push("${i + 1}. [${m.mark_id}] referent=\"${m.referent}\" | ui_text=\"${m.ui_text}\" | intent=\"${m.intent}\"")
+            }
+            let body = std.text.join(lines, "\n")
+            if gt.overall_intent is .Some(oi) {
+                if !oi.is_empty() {
+                    body.push("\nOverall intent: ${oi}")
+                }
+            }
+            body
+        }
+        _ => match gt.qa {
+            .Some(qa) => "Q1 (UI text): ${qa.q_text}\nGT A1: ${qa.a_text}\nQ2 (Target): ${qa.q_target}\nGT A2: ${qa.a_target}\nQ3 (Intent): ${qa.q_intent}\nGT A3: ${qa.a_intent}",
+            .None => std.json.encode(gt),
+        },
+    }
+    let lines: Vec<str> = [
+        "You are a blind, strict evaluator grading an assistant's reading of a screen annotation.",
+        "No arm or model identity is provided. Return JSON ONLY with keys:",
+        r#"  {"referent": 0..1, "intent": 0..1, "legibility": 0..1, "hallucination": 0..1, "note": "one short line"}"#,
+        "Rubric:",
+        "- referent: fraction of marked UI elements/regions accurately identified (0, 0.5, or 1 per mark; dropped marks score 0).",
+        "- intent: completeness of the requested bug/change across all marks (0..1).",
+        "- legibility: exact or near-exact literal UI text under/near marks (UNREADABLE or missing = 0; partial = 0.5; exact = 1).",
+        "- hallucination: 0 = no invented UI text or targets; 0.5 = minor unsupported detail; 1 = fabricated UI text or wrong element stated as fact.",
+        "",
+        "--- FULL-RESOLUTION GROUND TRUTH ---",
+        gt_block,
+        "--- CANDIDATE RESPONSE ---",
+        candidate_answer.clone(),
+    ]
+    std.text.join(lines, "\n")
+}
+
+// ---------------------------------------------------------------------------
+// Paired Pareto aggregation
+// ---------------------------------------------------------------------------
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct TrialRecord {
+    priv case_id: str,
+    priv stratum: str,
+    priv arm: str,
+    priv solver: str,
+    priv judge: str,
+    priv ok: bool,
+    @std.Json(omit_empty: true)
+    priv error: Option<str> = .None,
+    @std.Json(omit_empty: true)
+    priv grade: Option<JudgeGrade> = .None,
+    priv score: f64,
+    priv legacy_score: f64,
+    priv turn1_input_tokens: u64,
+    priv tool_frame_tokens: u64,
+    priv total_input_tokens: u64,
+    priv frames_opened: u64,
+    priv wire_kb: f64,
+}
+
+@derive(Eq, Show, std.Json)
+priv struct ParetoDelta {
+    priv base: str,
+    priv mean: f64,
+    priv lo: f64,
+    priv hi: f64,
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct ParetoRow {
+    priv arm: str,
+    priv paired_n: u64,
+    priv dense_n: u64,
+    priv score: f64,
+    priv dense_score: f64,
+    priv referent: f64,
+    priv intent: f64,
+    priv legibility: f64,
+    priv hallucination: f64,
+    priv turn1_input_tokens: u64,
+    priv total_input_tokens: u64,
+    priv frames_opened: f64,
+    priv wire_kb: f64,
+    @std.Json(rename: "scorePerKTok")
+    priv score_per_ktok: f64,
+    @std.Json(omit_empty: true)
+    priv delta_vs_base: Option<ParetoDelta>,
+}
+
+priv fn build_paired_pareto(trials: [TrialRecord], arms: [str], base_arm: str) -> Vec<ParetoRow> {
+    let by_key: Map<str, Map<str, u64>> = Map.new()
+    for i in 0..trials.len() {
+        let t = trials[i]
+        if !t.ok {
+            continue
+        }
+        let key = "${t.case_id}::${t.solver}"
+        let inner = by_key.lookup(key) ?? Map.new()
+        inner.insert(t.arm.clone(), i)
+        by_key.insert(key, move inner)
+    }
+    let complete_keys: Vec<str> = []
+    for k in by_key.keys_view() {
+        if by_key.get_view(k) is .Some(m) {
+            let all_ok = for a in arms {
+                if !m.contains(a) { break false }
+            } else {
+                true
+            }
+            if all_ok {
+                complete_keys.push(k.clone())
+            }
+        }
+    }
+    let has_base = false
+    for a in arms {
+        if a == base_arm {
+            has_base = true
+        }
+    }
+
+    let out: Vec<ParetoRow> = Vec.with_capacity(arms.len())
+    for arm in arms {
+        let scores: Vec<f64> = []
+        let dense_scores: Vec<f64> = []
+        let refs: Vec<f64> = []
+        let ints: Vec<f64> = []
+        let legs: Vec<f64> = []
+        let hals: Vec<f64> = []
+        let t1s: Vec<f64> = []
+        let tots: Vec<f64> = []
+        let fopens: Vec<f64> = []
+        let wkbs: Vec<f64> = []
+        let diffs: Vec<f64> = []
+
+        for k in complete_keys {
+            if by_key.get_view(k) is .Some(m) {
+                let idx = m.get(arm) ?? 0
+                let r = trials[idx]
+                scores.push(r.score)
+                if r.stratum == "dense" {
+                    dense_scores.push(r.score)
+                }
+                match r.grade {
+                    .Some(g) => {
+                        refs.push(g.referent)
+                        ints.push(g.intent)
+                        legs.push(g.legibility)
+                        hals.push(g.hallucination)
+                    }
+                    .None => {
+                        refs.push(0.0)
+                        ints.push(0.0)
+                        legs.push(0.0)
+                        hals.push(0.0)
+                    }
+                }
+                t1s.push(r.turn1_input_tokens.to_f64())
+                tots.push(r.total_input_tokens.to_f64())
+                fopens.push(r.frames_opened.to_f64())
+                wkbs.push(r.wire_kb)
+                if arm != base_arm && has_base {
+                    let bidx = m.get(base_arm) ?? 0
+                    diffs.push(r.score - trials[bidx].score)
+                }
+            }
+        }
+        let sc = mean(scores.view_of())
+        let tot_tok = mean(tots.view_of())
+        let delta_vs_base: Option<ParetoDelta> = if arm != base_arm && has_base && !diffs.is_empty() {
+            let ci = paired_bootstrap_ci(diffs.view_of(), 2000, 20_261_224)
+            .Some(ParetoDelta {
+                base: base_arm.clone(),
+                mean: round_to(ci.mean, 4),
+                lo: round_to(ci.lo, 4),
+                hi: round_to(ci.hi, 4),
+            })
+        } else {
+            .None
+        }
+        out.push(ParetoRow {
+            arm: arm.clone(),
+            paired_n: scores.len(),
+            dense_n: dense_scores.len(),
+            score: round_to(sc, 4),
+            dense_score: round_to(mean(dense_scores.view_of()), 4),
+            referent: round_to(mean(refs.view_of()), 4),
+            intent: round_to(mean(ints.view_of()), 4),
+            legibility: round_to(mean(legs.view_of()), 4),
+            hallucination: round_to(mean(hals.view_of()), 4),
+            turn1_input_tokens: std.f64.round(mean(t1s.view_of())).to_u64(),
+            total_input_tokens: std.f64.round(tot_tok).to_u64(),
+            frames_opened: round_to(mean(fopens.view_of()), 2),
+            wire_kb: round_to(mean(wkbs.view_of()), 1),
+            score_per_ktok: if tot_tok > 0.0 { round_to(sc / (tot_tok / 1000.0), 4) } else { 0.0 },
+            delta_vs_base,
+        })
+    }
+    out
+}

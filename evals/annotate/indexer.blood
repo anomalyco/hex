@@ -1,0 +1,410 @@
+/// Private-data-free corpus indexer for `.hexannotation` bundles.
+///
+/// Writes the full manifest (including local bundle paths and a deterministic
+/// 32-case stratified sample) to `~/.local/share/blood-hex-evals/manifest.json`
+/// (mode 0600 inside a 0700 dir). Prints AGGREGATE STATS ONLY to stdout.
+namespace annotate_evals
+
+@derive(Copy, Eq, Show)
+priv struct SampleQuotas {
+    priv simple: u64,
+    priv medium: u64,
+    priv dense: u64,
+    priv click_or_no_ink: u64,
+}
+
+priv const SAMPLE_32_QUOTAS: SampleQuotas = SampleQuotas {
+    simple: 4,
+    medium: 8,
+    dense: 14,
+    click_or_no_ink: 6,
+}
+
+priv const SAME_SCREEN_LUMA_THRESHOLD: f64 = 0.05
+
+priv fn quota_for(q: SampleQuotas, stratum: str) -> u64 {
+    match stratum {
+        "simple" => q.simple,
+        "medium" => q.medium,
+        "dense" => q.dense,
+        "click_or_no_ink" => q.click_or_no_ink,
+        _ => 0,
+    }
+}
+
+priv fn classify_duration(duration_ms: f64) -> str {
+    if duration_ms < 20_000.0 {
+        return "short"
+    }
+    if duration_ms <= 60_000.0 {
+        return "medium"
+    }
+    "long"
+}
+
+priv fn classify_stratum(mark_count: u64, keyframe_count: u64, click_count: u64) -> str {
+    if mark_count == 0 {
+        return "click_or_no_ink"
+    }
+    if click_count >= 5 && click_count >= mark_count * 2 && mark_count <= 3 {
+        return "click_or_no_ink"
+    }
+    if mark_count >= 6 || keyframe_count >= 5 {
+        return "dense"
+    }
+    if mark_count >= 3 {
+        return "medium"
+    }
+    "simple"
+}
+
+/// Deterministic stratified 32-case sample weighted toward hard cases:
+/// 4 simple, 8 medium, 14 dense, 6 click_or_no_ink.
+/// Pins unbound-mark cases first, then interleaves blood and rust deterministically.
+@overflow(wrap)
+priv fn select_stratified_sample(entries: [ManifestEntry], quotas: SampleQuotas, seed: u32) -> Vec<str> {
+    let target_total = quotas.simple + quotas.medium + quotas.dense + quotas.click_or_no_ink
+    if entries.len() <= target_total {
+        return [e.id.clone() for e in entries]
+    }
+    let chosen: Set<str> = Set.new()
+    let order = ["dense", "medium", "click_or_no_ink", "simple"]
+
+    for stratum in order {
+        let quota = quota_for(quotas, stratum)
+        let pool_ids: Vec<u64> = []
+        for i in 0..entries.len() {
+            if entries[i].stratum == stratum {
+                pool_ids.push(i)
+            }
+        }
+        if pool_ids.len() <= quota {
+            for idx in pool_ids {
+                let _ = chosen.insert(entries[idx].id.clone())
+            }
+            continue
+        }
+        let pinned: Vec<str> = []
+        let blood_raw: Vec<str> = []
+        let rust_raw: Vec<str> = []
+        for idx in pool_ids {
+            let e = entries[idx]
+            if e.unbound_mark_count > 0 {
+                pinned.push(e.id.clone())
+            } else if e.source == "blood" {
+                blood_raw.push(e.id.clone())
+            } else if e.source == "rust" {
+                rust_raw.push(e.id.clone())
+            }
+        }
+        let slen = stratum.len().to_u32()
+        let blood = seeded_shuffle_strs(blood_raw.view_of(), seed + slen * 31u32)
+        let rust = seeded_shuffle_strs(rust_raw.view_of(), seed + slen * 97u32)
+        let ranked = pinned
+        let bi: u64 = 0
+        let ri: u64 = 0
+        while bi < blood.len() || ri < rust.len() {
+            if bi < blood.len() {
+                ranked.push(blood[bi].clone())
+                bi += 1
+            }
+            if ri < rust.len() {
+                ranked.push(rust[ri].clone())
+                ri += 1
+            }
+        }
+        let take = std.num.min(quota, ranked.len())
+        for i in 0..take {
+            let _ = chosen.insert(ranked[i].clone())
+        }
+    }
+
+    if chosen.len() < target_total {
+        for stratum in order {
+            let rem_raw: Vec<str> = []
+            for e in entries {
+                if e.stratum == stratum && !chosen.contains(e.id) {
+                    rem_raw.push(e.id.clone())
+                }
+            }
+            let rem = seeded_shuffle_strs(rem_raw.view_of(), seed + 999u32)
+            for id in rem {
+                if chosen.len() >= target_total {
+                    break
+                }
+                let _ = chosen.insert(id.clone())
+            }
+        }
+    }
+    let out: Vec<str> = [id.clone() for id in chosen.items_view()]
+    out.sort()
+    out
+}
+
+/// Decodes an image in pure Blood via `pkg/image`, converts to ITU-R 601-2 luma
+/// (matching Pillow `convert("L")`), and resamples to 64x36 bilinear.
+priv fn load_luma_grid_64x36(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let bytes = try {
+        std.sys.Fs.read(path)?
+    } catch {
+        std.sys.IoError { .. } => return .None
+    }
+    let src = try {
+        image.decode(bytes.view_of(), image.Caps.default())?
+    } catch {
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => return .None
+    }
+    let n = src.w.to_u64() * src.h.to_u64()
+    let gray_px: Vec<u8> = Vec.with_capacity(n * 4)
+    for i in 0..n {
+        let o = i * 4
+        let r = src.pixels[o].to_u32()
+        let g = src.pixels[o + 1].to_u32()
+        let b = src.pixels[o + 2].to_u32()
+        let l = ((r * 299 + g * 587 + b * 114 + 500) / 1000).to_u8()
+        gray_px.push(l)
+        gray_px.push(l)
+        gray_px.push(l)
+        gray_px.push(255)
+    }
+    let gray = image.Image { w: src.w, h: src.h, pixels: gray_px }
+    let small = try {
+        image.resample(gray, 64, 36, .Bilinear)?
+    } catch {
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => return .None
+    }
+    let grid: Vec<u8> = Vec.with_capacity(64 * 36)
+    for i in 0..(64u64 * 36u64) {
+        grid.push(small.pixels[i * 4])
+    }
+    .Some(grid)
+}
+
+/// Computes max pairwise normalized 64x36 luma MAE (0..1) across consecutive frames.
+priv fn compute_screen_diff(paths: [str]) -> Option<f64> needs { std.sys.Fs } {
+    if paths.len() < 2 {
+        return .None
+    }
+    let grids: Vec<Vec<u8>> = []
+    for p in paths {
+        if load_luma_grid_64x36(p) is .Some(g) {
+            grids.push(move g)
+        }
+    }
+    if grids.len() < 2 {
+        return .None
+    }
+    let mx = 0.0
+    for i in 1..grids.len() {
+        let a = grids[i - 1]
+        let b = grids[i]
+        let s: u64 = 0
+        for k in 0..a.len() {
+            let x = a[k]
+            let y = b[k]
+            s += (if x >= y { x - y } else { y - x }).to_u64()
+        }
+        let d = s.to_f64() / (a.len().to_f64() * 255.0)
+        if d > mx {
+            mx = d
+        }
+    }
+    .Some(round_to(mx, 5))
+}
+
+priv fn discover_bundle_dirs(roots: [str]) -> Vec<str> needs { std.sys.Fs } {
+    let dirs: Vec<str> = []
+    for root in roots {
+        if !path_exists(root) {
+            continue
+        }
+        let entries: Vec<std.sys.DirEntry> = try {
+            std.sys.Fs.list(root)?
+        } catch {
+            std.sys.IoError { .. } => continue
+        }
+        let names: Vec<str> = [e.name.clone() for e in entries if e.name.ends_with(".hexannotation")]
+        names.sort()
+        for name in names {
+            let full = std.path.join(root, name)
+            if is_directory(full) && path_exists(std.path.join(full, "annotation.json")) {
+                dirs.push(full)
+            }
+        }
+    }
+    dirs
+}
+
+priv fn build_manifest(roots: [str], seed: u32, skip_screen_diff: bool) -> CorpusManifest needs { std.sys.Fs, std.sys.Clock } fails { EvalError } {
+    let dirs = discover_bundle_dirs(roots)
+    let entries: Vec<ManifestEntry> = Vec.with_capacity(dirs.len())
+    for dir in dirs {
+        let b = load_bundle(dir)?
+        let a = b.annotation
+        let seg_count = match a.transcript {
+            .Some(tr) => tr.segments.len(),
+            .None => 0,
+        }
+        let word_count = match a.transcript {
+            .Some(tr) => tr.words.len(),
+            .None => 0,
+        }
+        let unbound: u64 = 0
+        for m in a.marks {
+            if is_mark_unbound(m, .Some(b.dir.clone())) {
+                unbound += 1
+            }
+        }
+        let clicks: u64 = 0
+        for ev in a.events {
+            if ev.kind == .Some("click") {
+                clicks += 1
+            }
+        }
+        let max_frame_diff: Option<f64> = if skip_screen_diff {
+            .None
+        } else if b.clean_frame_paths.len() >= 2 {
+            compute_screen_diff(b.clean_frame_paths.view_of())
+        } else if b.frame_paths.len() >= 2 {
+            compute_screen_diff(b.frame_paths.view_of())
+        } else {
+            .None
+        }
+        let screen_mode = if b.frame_paths.len() <= 1 && b.clean_frame_paths.len() <= 1 {
+            "single_frame"
+        } else {
+            match max_frame_diff {
+                .Some(d) => if d < SAME_SCREEN_LUMA_THRESHOLD { "static" } else { "multi_screen" },
+                .None => "unknown",
+            }
+        }
+        let contact_sheet_ext: Option<str> = match b.contact_sheet_path {
+            .Some(p) => .Some(path_extname_lower(p)),
+            .None => .None,
+        }
+        let mark_count = a.marks.len()
+        let keyframe_count = a.keyframes.len()
+        entries.push(ManifestEntry {
+            id: b.id.clone(),
+            dir: b.dir.clone(),
+            source: b.source.clone(),
+            created_at_ms: a.created_at_ms,
+            duration_ms: a.duration_ms,
+            duration_bucket: classify_duration(a.duration_ms),
+            mark_count,
+            unbound_mark_count: unbound,
+            stroke_count: a.stroke_count,
+            keyframe_count,
+            event_count: a.events.len(),
+            click_count: clicks,
+            segment_count: seg_count,
+            word_count,
+            has_transcript_text: transcript_has_text(a),
+            has_words: word_count > 0,
+            has_recording: b.has_recording,
+            has_audio: b.has_audio,
+            has_routing: b.has_routing,
+            has_contact_sheet: b.contact_sheet_path.is_some(),
+            contact_sheet_ext,
+            frame_count: b.frame_paths.len(),
+            clean_frame_count: b.clean_frame_paths.len(),
+            clean_frames_bytes: sum_file_bytes(b.clean_frame_paths.view_of()),
+            screen_mode,
+            max_frame_diff,
+            stratum: classify_stratum(mark_count, keyframe_count, clicks),
+        })
+    }
+    let sample32_ids = select_stratified_sample(entries.view_of(), SAMPLE_32_QUOTAS, seed)
+    let total_bundles = entries.len()
+    CorpusManifest {
+        schema_version: 1,
+        generated_at: now_iso(),
+        roots: [r.clone() for r in roots],
+        total_bundles,
+        sample32_ids,
+        entries,
+    }
+}
+
+priv fn bump_count(mut m: Map<str, u64>, key: str) {
+    let cur = m.get(key) ?? 0
+    m.insert(key.clone(), cur + 1)
+}
+
+priv fn summarize_group(label: str, xs: [ManifestEntry]) -> str {
+    let marks: u64 = 0
+    let unbound: u64 = 0
+    let with_words: u64 = 0
+    let with_rec: u64 = 0
+    let with_aud: u64 = 0
+    let with_rout: u64 = 0
+    let clean_bytes: u64 = 0
+    let strata: Map<str, u64> = Map.new()
+    let screens: Map<str, u64> = Map.new()
+    let durs: Map<str, u64> = Map.new()
+    for e in xs {
+        marks += e.mark_count
+        unbound += e.unbound_mark_count
+        if e.has_words { with_words += 1 }
+        if e.has_recording { with_rec += 1 }
+        if e.has_audio { with_aud += 1 }
+        if e.has_routing { with_rout += 1 }
+        clean_bytes += e.clean_frames_bytes
+        bump_count(mut strata, e.stratum)
+        bump_count(mut screens, e.screen_mode)
+        bump_count(mut durs, e.duration_bucket)
+    }
+    let clean_mb = fmt_num(round_to(clean_bytes.to_f64() / (1024.0 * 1024.0), 2))
+    let n = xs.len()
+    let l1 = "${label}: ${n} bundles | marks=${marks} (unbound=${unbound}) | words[]=${with_words}/${n} | mp4=${with_rec}/${n} | wav=${with_aud}/${n} | routing.json=${with_rout}/${n} | frames-clean=${clean_mb} MiB"
+    let l2 = "  strata=${std.json.encode(strata)} | screens=${std.json.encode(screens)} | duration=${std.json.encode(durs)}"
+    "${l1}\n${l2}"
+}
+
+priv fn format_aggregate_summary(manifest: CorpusManifest) -> str {
+    let rust_xs: Vec<ManifestEntry> = [e.clone() for e in manifest.entries if e.source == "rust"]
+    let blood_xs: Vec<ManifestEntry> = [e.clone() for e in manifest.entries if e.source == "blood"]
+    let lines: Vec<str> = [
+        "Indexed ${manifest.total_bundles} bundles (aggregate stats only; zero private text):",
+        summarize_group("  rust", rust_xs.view_of()),
+        summarize_group("  blood", blood_xs.view_of()),
+        summarize_group("  total", manifest.entries.view_of()),
+    ]
+    let sample_set: Set<str> = Set.new()
+    for id in manifest.sample32_ids {
+        let _ = sample_set.insert(id.clone())
+    }
+    let s_sources: Map<str, u64> = Map.new()
+    let s_strata: Map<str, u64> = Map.new()
+    let s_count: u64 = 0
+    for e in manifest.entries {
+        if sample_set.contains(e.id) {
+            s_count += 1
+            bump_count(mut s_sources, e.source)
+            bump_count(mut s_strata, e.stratum)
+        }
+    }
+    lines.push("  sample32: ${s_count} selected | sources=${std.json.encode(s_sources)} | strata=${std.json.encode(s_strata)}")
+    std.text.join(lines, "\n")
+}
+
+priv fn run_index_cli(argv: [str]) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { EvalError } {
+    if wants_help(argv) {
+        out_line("usage: annotate-evals index [--roots DIR1,DIR2] [--out DIR] [--seed N] [--skip-screen-diff]")
+        out_line("")
+        out_line("Indexes local .hexannotation bundles into manifest.json (mode 0600, aggregate stdout only).")
+        return
+    }
+    let args = parse_args(argv)
+    let raw_roots = get_list_flag(args, "roots") ?? default_annotation_roots()
+    let roots: Vec<str> = [resolve_path(expand_home(r)) for r in raw_roots]
+    let out_dir = resolve_path(expand_home(get_flag(args, "out") ?? default_evals_dir()))
+    let manifest_path = std.path.join(out_dir, "manifest.json")
+    let seed = get_int_flag(args, "seed", 20_261_224)?.to_u32()
+    let skip_screen_diff = has_flag(args, "skip-screen-diff")
+
+    let manifest = build_manifest(roots.view_of(), seed, skip_screen_diff)?
+    write_private_json(manifest_path, manifest)?
+    out_line(format_aggregate_summary(manifest))
+    out_line("Wrote private manifest -> ${display_path(manifest_path)} (mode 0600)")
+}

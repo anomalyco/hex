@@ -1,0 +1,484 @@
+/// `AsrWorker` inspection, settings, async submit/cancel/poll, and synchronous
+/// CLI bridge operations (matching `transcribe_mac.m` and `asr_linux.c`).
+namespace hex_asr
+
+/// Unique process-wide instance identifier for this worker.
+pub fn AsrWorker.id(w: AsrWorker) -> u64 {
+    w.id
+}
+
+pub fn AsrWorker.ready_state(w: AsrWorker) -> AsrReadyState {
+    AsrReadyState.from_u64(w.sig.with { s => s.ready_state.load(.Acquire) })
+}
+
+pub fn AsrWorker.supports_streaming(w: AsrWorker) -> bool {
+    w.sig.with { s => s.supports_streaming.load(.Acquire) }
+}
+
+pub fn AsrWorker.caps(w: AsrWorker) -> ModelCaps {
+    std.sync.Shared.with_mutex(w.state) { mut st => st.caps }
+}
+
+pub fn AsrWorker.last_error(w: AsrWorker) -> str {
+    std.sync.Shared.with_mutex(w.state) { mut st => st.last_error.clone() }
+}
+
+pub fn AsrWorker.queued_pcm_bytes(w: AsrWorker) -> u64 {
+    std.sync.Shared.with_mutex(w.state) { mut st => st.queue.queued_pcm_bytes() }
+}
+
+pub fn AsrWorker.vocab_generation(w: AsrWorker) -> u64 {
+    w.sig.with { s => s.vocab_gen.load(.Acquire) }
+}
+
+pub fn AsrWorker.stream_cancelled_upto(w: AsrWorker) -> u64 {
+    w.sig.with { s => s.stream_cancelled_upto.load(.Acquire) }
+}
+
+pub fn AsrWorker.offline_cancelled_upto(w: AsrWorker) -> u64 {
+    w.sig.with { s => s.offline_cancelled_upto.load(.Acquire) }
+}
+
+/// Returns `(job_id, is_stream)` for the currently executing job, if any.
+pub fn AsrWorker.active_job(w: AsrWorker) -> Option<(u64, bool)> {
+    std.sync.Shared.with_mutex(w.state) { mut st =>
+        if st.active_job_id == 0 {
+            .None
+        } else {
+            .Some((st.active_job_id, st.active_is_stream))
+        }
+    }
+}
+
+/// Sets the language code for subsequent runs (`""` or `"auto"` clears it).
+pub fn AsrWorker.set_language(w: AsrWorker, lang: str) {
+    let norm = normalize_language(lang)
+    std.sync.Shared.with_mutex(w.state) { mut st =>
+        st.language = move norm
+    }
+}
+
+/// Replaces the active vocabulary with a pre-packed snapshot. Returns `true` if changed.
+pub fn AsrWorker.set_packed_vocabulary(w: AsrWorker, move packed: PackedVocab) -> bool {
+    let h = packed.content_hash()
+    std.sync.Shared.with_mutex(w.state) { mut st =>
+        if h == st.vocab_hash && st.vocab == packed {
+            false
+        } else {
+            st.vocab = move packed
+            st.vocab_hash = h
+            st.vocab_tsv_valid = false
+            st.vocab_tsv_bytes.clear()
+            st.vocab_tsv_hash = 0
+            st.vocab_gen += 1
+            let g = st.vocab_gen
+            w.sig.with { s => s.vocab_gen.store(g, .Release) }
+            true
+        }
+    }
+}
+
+/// Replaces the active vocabulary from a structured `VocabSet` (no TSV round-trip).
+/// Returns `true` if the packed vocabulary changed.
+pub fn AsrWorker.set_vocabulary(w: AsrWorker, vocab: VocabSet) -> bool {
+    w.set_packed_vocabulary(vocab.pack())
+}
+
+/// Clears the active vocabulary. Returns `true` if a non-empty vocabulary was cleared.
+pub fn AsrWorker.clear_vocabulary(w: AsrWorker) -> bool {
+    w.set_packed_vocabulary(PackedVocab.empty())
+}
+
+/// Parses and installs a TSV vocabulary with FNV-1a + byte-equality dedup.
+/// Parsing runs outside the lock. Returns `true` if the TSV changed.
+pub fn AsrWorker.set_vocabulary_tsv_bytes(w: AsrWorker, tsv: [u8]) -> bool {
+    let h = fnv1a_64(tsv)
+    let same = std.sync.Shared.with_mutex(w.state) { mut st =>
+        st.vocab_tsv_valid &&
+            tsv.len() == st.vocab_tsv_bytes.len() &&
+            h == st.vocab_tsv_hash &&
+            bytes_eq(st.vocab_tsv_bytes.view_of(), tsv)
+    }
+    if same {
+        return false
+    }
+    let packed = match parse_vocab_tsv_bytes(tsv) {
+        .Some(set) => set.pack()
+        .None => PackedVocab.empty()
+    }
+    let ph = packed.content_hash()
+    let raw = Vec.with_capacity_u8(tsv.len())
+    raw.push_bytes(tsv)
+    std.sync.Shared.with_mutex(w.state) { mut st =>
+        st.vocab = move packed
+        st.vocab_hash = ph
+        st.vocab_tsv_valid = true
+        st.vocab_tsv_hash = h
+        st.vocab_tsv_bytes = move raw
+        st.vocab_gen += 1
+        let g = st.vocab_gen
+        w.sig.with { s => s.vocab_gen.store(g, .Release) }
+    }
+    true
+}
+
+/// Parses and installs a UTF-8 TSV vocabulary string. Returns `true` if changed.
+pub fn AsrWorker.set_vocabulary_tsv(w: AsrWorker, tsv: str) -> bool {
+    w.set_vocabulary_tsv_bytes(tsv)
+}
+
+priv fn enqueue_worker_job(
+    w: AsrWorker,
+    kind: AsrJobKind,
+    job_id: u64,
+    pcm: [f32],
+) -> bool needs { std.sys.Clock } {
+    if !(kind is .LoadModel) && w.ready_state() is .Failed {
+        return false
+    }
+    let now_ns = std.sys.Clock.now()
+    let .Some(job) = prepare_job(kind, job_id, pcm, now_ns, w.max_pcm_bytes) else {
+        return false
+    }
+    let (accepted, wake) = std.sync.Shared.with_mutex(w.state) { mut st =>
+        if !st.queue.enqueue_owned(move job) {
+            (false, false)
+        } else if st.waiter_parked {
+            st.waiter_parked = false
+            (true, true)
+        } else {
+            (true, false)
+        }
+    }
+    if wake {
+        let _ = w.wake_tx.try_send(1u8)
+    }
+    accepted
+}
+
+/// Submits an asynchronous offline transcription job (rejects empty PCM).
+pub fn AsrWorker.submit_offline(w: AsrWorker, job_id: u64, pcm: [f32]) -> bool needs { std.sys.Clock } {
+    if pcm.is_empty() || pcm.len() > MAX_SYNC_PCM_SAMPLES {
+        return false
+    }
+    enqueue_worker_job(w, .Offline, job_id, pcm)
+}
+
+/// Submits an asynchronous offline transcription job requesting timestamps.
+pub fn AsrWorker.submit_offline_timed(w: AsrWorker, job_id: u64, pcm: [f32]) -> bool needs { std.sys.Clock } {
+    if pcm.is_empty() || pcm.len() > MAX_SYNC_PCM_SAMPLES {
+        return false
+    }
+    enqueue_worker_job(w, .OfflineTimed, job_id, pcm)
+}
+
+/// Submits an asynchronous streaming-session begin job.
+pub fn AsrWorker.submit_stream_begin(w: AsrWorker, job_id: u64) -> bool needs { std.sys.Clock } {
+    enqueue_worker_job(w, .StreamBegin, job_id, [])
+}
+
+/// Submits an asynchronous streaming PCM chunk (rejects empty PCM).
+/// Contiguous feeds for the same `job_id` coalesce on dequeue.
+pub fn AsrWorker.submit_stream_feed(w: AsrWorker, job_id: u64, pcm: [f32]) -> bool needs { std.sys.Clock } {
+    if pcm.is_empty() || pcm.len() > MAX_SYNC_PCM_SAMPLES {
+        return false
+    }
+    enqueue_worker_job(w, .StreamFeed, job_id, pcm)
+}
+
+/// Submits an asynchronous streaming-session finalize job.
+pub fn AsrWorker.submit_stream_finalize(w: AsrWorker, job_id: u64) -> bool needs { std.sys.Clock } {
+    enqueue_worker_job(w, .StreamFinalize, job_id, [])
+}
+
+priv fn apply_cancel(w: AsrWorker, stream_only: bool, upto: u64) needs { AsrEngine } {
+    std.sync.Shared.with_mutex(w.state) { mut st =>
+        if upto > st.stream_cancelled_upto {
+            st.stream_cancelled_upto = upto
+        }
+        if !stream_only && upto > st.offline_cancelled_upto {
+            st.offline_cancelled_upto = upto
+        }
+        w.sig.with { s =>
+            bump_atomic_max(s.stream_cancelled_upto, upto)
+            if !stream_only {
+                bump_atomic_max(s.offline_cancelled_upto, upto)
+            }
+        }
+        let _ = st.queue.prune(stream_only, upto)
+        if st.active_handle != 0 && job_cancelled_locked(st, st.active_is_stream, st.active_job_id) {
+            AsrEngine.set_abort(st.active_handle, true)
+        }
+    }
+}
+
+/// Cancels pending and in-flight streaming jobs with `0 < id <= job_id`.
+/// Offline and timed-offline jobs (and staged timings) are preserved.
+pub fn AsrWorker.cancel_stream(w: AsrWorker, job_id: u64) needs { AsrEngine } {
+    apply_cancel(w, true, job_id)
+}
+
+/// Cancels all pending and in-flight jobs (stream and offline) with `0 < id <= job_id`,
+/// and clears any staged timings sidecar with `0 < id <= job_id`.
+pub fn AsrWorker.cancel(w: AsrWorker, job_id: u64) needs { AsrEngine } {
+    apply_cancel(w, false, job_id)
+}
+
+/// Signals `set_abort` if a post-load Vulkan prewarm pass is currently running,
+/// leaving real offline and streaming jobs untouched.
+pub fn AsrWorker.abort_prewarm(w: AsrWorker) needs { AsrEngine } {
+    std.sync.Shared.with_mutex(w.state) { mut st =>
+        if st.active_is_prewarm && st.active_handle != 0 {
+            AsrEngine.set_abort(st.active_handle, true)
+        }
+    }
+}
+
+/// Polls the next published result (lock-free fast path when empty).
+pub fn AsrWorker.poll(w: AsrWorker) -> Option<AsrResult> needs { std.sys.Clock } {
+    let any = w.sig.with { s => s.has_result.load(.Acquire) }
+    if !any {
+        return .None
+    }
+    std.sync.Shared.with_mutex(w.state) { mut st =>
+        let res = st.queue.poll(std.sys.Clock.now())
+        if !st.queue.has_result() {
+            w.sig.with { s => s.has_result.store(false, .Release) }
+        }
+        res
+    }
+}
+
+/// Consumes and returns the staged timings TSV for `job_id`, if present.
+pub fn AsrWorker.take_timings(w: AsrWorker, job_id: u64) -> Option<str> {
+    if job_id == 0 {
+        return .None
+    }
+    std.sync.Shared.with_mutex(w.state) { mut st =>
+        st.queue.take_timings(job_id)
+    }
+}
+
+/// Clones the worker's `state` and `session` references so callers can release
+/// an outer slot mutex before executing a blocking synchronous `AsrEngine` call.
+/// `AsrWorker.close` aborts active runs, waits on `session`, and zeroes the
+/// backend handle, so a handle acquired before close stays safe to use.
+pub fn AsrWorker.sync_handle(w: AsrWorker) -> AsrSyncHandle {
+    AsrSyncHandle { state: w.state.share(), session: w.session.share() }
+}
+
+/// Releases the shared references held by an `AsrSyncHandle`.
+pub fn AsrSyncHandle.release(move h: AsrSyncHandle) {
+    let AsrSyncHandle { state, session } = move h
+    std.sync.Shared.release_mutex(move state)
+    std.sync.Shared.release_mutex(move session)
+}
+
+priv fn run_offline_clean(
+    state: std.sync.Shared<std.sync.Mutex<SharedState>>,
+    session: std.sync.Shared<std.sync.Mutex<SessionSlot>>,
+    pcm: [f32],
+) -> Result<str, str> needs { AsrEngine } {
+    std.sync.Shared.with_mutex(session) { mut slot =>
+        if slot.handle == 0 {
+            set_last_error(state, "model not ready")
+            return .Err("model not ready")
+        }
+        // `u64.MAX` isolates sync calls from prior async cancels while still
+        // allowing `cancel(u64.MAX)` / `request_stop` to abort them.
+        if !begin_active_job(state, slot.handle, false, std.u64.MAX) {
+            let msg = "transcribe_run: aborted"
+            set_last_error(state, msg)
+            return .Err(msg)
+        }
+        AsrEngine.stream_reset(slot.handle)
+        let params = snapshot_run_params(state, slot.caps.vocab_support, false, false)
+        let outcome = AsrEngine.transcribe(slot.handle, pcm, params)
+        end_active_job(state)
+        match move outcome {
+            .Ok(out) => .Ok(out.text)
+            .Aborted => {
+                let msg = "transcribe_run: aborted"
+                set_last_error(state, msg)
+                .Err(msg)
+            }
+            .Err(err) => {
+                let msg = "transcribe_run: $err"
+                set_last_error(state, msg)
+                .Err(move msg)
+            }
+        }
+    }
+}
+
+priv fn run_offline_on(
+    state: std.sync.Shared<std.sync.Mutex<SharedState>>,
+    session: std.sync.Shared<std.sync.Mutex<SessionSlot>>,
+    pcm: [f32],
+) -> Result<str, str> needs { AsrEngine } {
+    if pcm.is_empty() || pcm.len() > MAX_SYNC_PCM_SAMPLES {
+        return .Err("invalid pcm")
+    }
+    if has_nonfinite_pcm(pcm) {
+        let clean = sanitize_pcm(pcm)
+        run_offline_clean(state, session, clean.view_of())
+    } else {
+        run_offline_clean(state, session, pcm)
+    }
+}
+
+priv fn stream_begin_on(
+    state: std.sync.Shared<std.sync.Mutex<SharedState>>,
+    session: std.sync.Shared<std.sync.Mutex<SessionSlot>>,
+) -> Result<(), str> needs { AsrEngine } {
+    std.sync.Shared.with_mutex(session) { mut slot =>
+        if slot.handle == 0 {
+            set_last_error(state, "model not ready")
+            .Err("model not ready")
+        } else {
+            AsrEngine.stream_reset(slot.handle)
+            let params = snapshot_run_params(state, slot.caps.vocab_support, true, false)
+            match begin_stream_with_policy(slot.handle, slot.caps, slot.config.stream_geometry, params) {
+                .Ok(()) => .Ok(())
+                .Err(err) => {
+                    let msg = "transcribe_stream_begin: $err"
+                    set_last_error(state, msg)
+                    .Err(move msg)
+                }
+            }
+        }
+    }
+}
+
+priv fn stream_feed_clean(
+    state: std.sync.Shared<std.sync.Mutex<SharedState>>,
+    session: std.sync.Shared<std.sync.Mutex<SessionSlot>>,
+    pcm: [f32],
+) -> Result<str, str> needs { AsrEngine } {
+    std.sync.Shared.with_mutex(session) { mut slot =>
+        if slot.handle == 0 {
+            set_last_error(state, "model not ready")
+            return .Err("model not ready")
+        }
+        if !begin_active_job(state, slot.handle, true, std.u64.MAX) {
+            let msg = "transcribe_stream_feed: aborted"
+            set_last_error(state, msg)
+            return .Err(msg)
+        }
+        let res = AsrEngine.stream_feed(slot.handle, pcm)
+        let out: Result<str, str> = match move res {
+            .Ok(upd) => .Ok(upd.text ?? "")
+            .Err(err) => {
+                AsrEngine.stream_reset(slot.handle)
+                let msg = "transcribe_stream_feed: $err"
+                set_last_error(state, msg)
+                .Err(move msg)
+            }
+        }
+        end_active_job(state)
+        out
+    }
+}
+
+priv fn stream_feed_on(
+    state: std.sync.Shared<std.sync.Mutex<SharedState>>,
+    session: std.sync.Shared<std.sync.Mutex<SessionSlot>>,
+    pcm: [f32],
+) -> Result<str, str> needs { AsrEngine } {
+    if pcm.is_empty() || pcm.len() > MAX_SYNC_PCM_SAMPLES {
+        return .Err("invalid pcm")
+    }
+    if has_nonfinite_pcm(pcm) {
+        let clean = sanitize_pcm(pcm)
+        stream_feed_clean(state, session, clean.view_of())
+    } else {
+        stream_feed_clean(state, session, pcm)
+    }
+}
+
+priv fn stream_finalize_on(
+    state: std.sync.Shared<std.sync.Mutex<SharedState>>,
+    session: std.sync.Shared<std.sync.Mutex<SessionSlot>>,
+) -> Result<str, str> needs { AsrEngine } {
+    std.sync.Shared.with_mutex(session) { mut slot =>
+        if slot.handle == 0 {
+            set_last_error(state, "model not ready")
+            return .Err("model not ready")
+        }
+        if !begin_active_job(state, slot.handle, true, std.u64.MAX) {
+            let msg = "transcribe_stream_finalize: aborted"
+            set_last_error(state, msg)
+            return .Err(msg)
+        }
+        let res = AsrEngine.stream_finish(slot.handle)
+        AsrEngine.stream_reset(slot.handle)
+        end_active_job(state)
+        match move res {
+            .Ok(txt) => .Ok(move txt)
+            .Err(err) => {
+                let msg = "transcribe_stream_finalize: $err"
+                set_last_error(state, msg)
+                .Err(move msg)
+            }
+        }
+    }
+}
+
+priv fn stream_reset_on(session: std.sync.Shared<std.sync.Mutex<SessionSlot>>) needs { AsrEngine } {
+    std.sync.Shared.with_mutex(session) { mut slot =>
+        if slot.handle != 0 {
+            AsrEngine.stream_reset(slot.handle)
+        }
+    }
+}
+
+/// Synchronous offline transcription via a shared `AsrSyncHandle`.
+pub fn AsrSyncHandle.run_offline(h: AsrSyncHandle, pcm: [f32]) -> Result<str, str> needs { AsrEngine } {
+    run_offline_on(h.state, h.session, pcm)
+}
+
+/// Synchronous streaming-session begin via a shared `AsrSyncHandle`.
+pub fn AsrSyncHandle.stream_begin(h: AsrSyncHandle) -> Result<(), str> needs { AsrEngine } {
+    stream_begin_on(h.state, h.session)
+}
+
+/// Synchronous streaming PCM feed via a shared `AsrSyncHandle`.
+pub fn AsrSyncHandle.stream_feed(h: AsrSyncHandle, pcm: [f32]) -> Result<str, str> needs { AsrEngine } {
+    stream_feed_on(h.state, h.session, pcm)
+}
+
+/// Synchronous streaming finalize via a shared `AsrSyncHandle`.
+pub fn AsrSyncHandle.stream_finalize(h: AsrSyncHandle) -> Result<str, str> needs { AsrEngine } {
+    stream_finalize_on(h.state, h.session)
+}
+
+/// Synchronously resets the streaming session via a shared `AsrSyncHandle`.
+pub fn AsrSyncHandle.stream_reset(h: AsrSyncHandle) needs { AsrEngine } {
+    stream_reset_on(h.session)
+}
+
+/// Synchronous offline transcription bridge. Borrows finite PCM in place and
+/// copies only when `NaN`/`±Inf` samples must be replaced with `0.0`.
+pub fn AsrWorker.run_offline(w: AsrWorker, pcm: [f32]) -> Result<str, str> needs { AsrEngine } {
+    run_offline_on(w.state, w.session, pcm)
+}
+
+/// Synchronous streaming-session begin bridge.
+pub fn AsrWorker.stream_begin(w: AsrWorker) -> Result<(), str> needs { AsrEngine } {
+    stream_begin_on(w.state, w.session)
+}
+
+/// Synchronous streaming PCM feed bridge. Borrows finite PCM in place.
+pub fn AsrWorker.stream_feed(w: AsrWorker, pcm: [f32]) -> Result<str, str> needs { AsrEngine } {
+    stream_feed_on(w.state, w.session, pcm)
+}
+
+/// Synchronous streaming finalize bridge; always resets the stream to idle.
+pub fn AsrWorker.stream_finalize(w: AsrWorker) -> Result<str, str> needs { AsrEngine } {
+    stream_finalize_on(w.state, w.session)
+}
+
+/// Synchronously resets the streaming session to idle if a model is loaded.
+pub fn AsrWorker.stream_reset(w: AsrWorker) needs { AsrEngine } {
+    stream_reset_on(w.session)
+}

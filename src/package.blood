@@ -1,0 +1,23 @@
+/// `hex`: Blood Hex voice dictation app & cross-platform core.
+/// Zero `.Net` capability — compiler enforces offline dictation core.
+Package {
+    name: "hex"
+    caps: [.Fs, .Clock, .Env, .Stdio, .Scheduler, .Process, .Random]
+    test_caps: [.Net, .Fs, .Clock, .Env, .Scheduler, .Process, .Random]
+    ffi: Ffi { symbols: ["hex_companion_live_resize"] }
+    deps: [
+        Dep { name: "abi" }
+        Dep { name: "hex_dsp", caps: [.Scheduler], allow_ffi: true }
+        Dep { name: "hex_host", caps: [.Fs, .Scheduler, .Clock, .Env, .Process, .Random], allow_ffi: true }
+        Dep { name: "hex_net" }
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.tokens" }
+        Dep { name: "bsqlite", caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "image" }
+        Dep { name: "release", caps: [.Clock, .Fs, .Process, .Random], allow_ffi: true }
+    ]
+    batches: [
+        Batch { name: "hex", include: ["src/*.blood"], exclude: ["src/*_tests.blood"] }
+        Batch { name: "hex-tests", marks: [.Leaf], include: ["src/*_tests.blood"] }
+    ]
+}

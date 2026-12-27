@@ -1,0 +1,585 @@
+/// Pure-Blood tests for live pause planning on long non-streaming dictations: sealed spans are
+/// emitted while the user is still speaking (>= 12 s and a natural pause), leaving only the
+/// trailing remainder for release (`LivePausePlanner.take_tail`).
+namespace hex
+
+/// Noise at a target dBFS; also used for room tone between speech runs.
+priv fn pp_noise(mut dst: Vec<f32>, duration_ms: u64, target_db: f32, seed: u32) {
+    let amp = std.f32.pow(10.0f32, target_db / 20.0f32) * std.f32.sqrt(3.0f32)
+    let count = duration_ms * 16_000 / 1_000
+    let s = seed
+    for _ in 0..count {
+        let next = ((s.to_u64() * 1_664_525) + 1_013_904_223) & 0xffff_ffff
+        s = next.to_u32()
+        let unit = (s >> 8).to_f32() / 16_777_216.0f32 * 2.0f32 - 1.0f32
+        dst.push(amp * unit)
+    }
+}
+
+/// Speech-like noise: loud 20 ms frames with a brief quiet frame every 240 ms, so the adaptive
+/// noise floor keeps tracking room tone instead of climbing over a constant tone.
+priv fn pp_speech(mut dst: Vec<f32>, duration_ms: u64, seed: u32) {
+    let frames = duration_ms / 20
+    let s = seed
+    for f in 0..frames {
+        let db = if f % 12 == 0 { -60.0f32 } else { -20.0f32 }
+        let amp = std.f32.pow(10.0f32, db / 20.0f32) * std.f32.sqrt(3.0f32)
+        for _ in 0..320 {
+            let next = ((s.to_u64() * 1_664_525) + 1_013_904_223) & 0xffff_ffff
+            s = next.to_u32()
+            let unit = (s >> 8).to_f32() / 16_777_216.0f32 * 2.0f32 - 1.0f32
+            dst.push(amp * unit)
+        }
+    }
+}
+
+test "live pause planner seals a 12s+ dictation before release and keeps the tail" {
+    let audio: Vec<f32> = []
+    pp_noise(mut audio, 100, -60.0, 11)
+    pp_speech(mut audio, 12_400, 12)
+    pp_noise(mut audio, 900, -60.0, 13)
+    pp_speech(mut audio, 2_500, 14)
+    let lp = LivePausePlanner.new()
+    let spans: Vec<AudioChunkSpan> = []
+    let wrote = provide { Arena } {
+        let out: [AudioChunkSpan] = std.slice.new<AudioChunkSpan>(4, AudioChunkSpan { start: 0, end: 0 })
+        let n = lp.feed_into(audio.view_of(), mut out)
+        for i in 0..n { spans.push(out[i]) }
+        n
+    }
+    assert wrote >= 1
+    assert spans.len() == wrote
+    assert spans[0].start == 0
+    let seal = spans[0].end
+    // Nothing is sealed before the 12 s minimum, and the seal lands inside the clip.
+    assert seal >= 12 * 16_000
+    assert seal < audio.len()
+    assert lp.total_samples == audio.len()
+    assert lp.sealed_until() == seal
+    assert lp.pending() == audio.len() - seal
+
+    let tail = lp.take_tail()
+    assert tail is .Some
+    if tail is .Some(t) {
+        assert t.start == seal
+        assert t.end == audio.len()
+        assert t.end - t.start > 0
+    }
+    assert lp.take_tail() is .None
+}
+
+test "live pause planner keeps a sub-12s dictation whole" {
+    let audio: Vec<f32> = []
+    pp_noise(mut audio, 100, -60.0, 21)
+    pp_speech(mut audio, 8_000, 22)
+    pp_noise(mut audio, 900, -60.0, 23)
+    pp_speech(mut audio, 2_000, 24)
+    assert audio.len() < 12 * 16_000
+    let lp = LivePausePlanner.new()
+    let wrote = provide { Arena } {
+        let out: [AudioChunkSpan] = std.slice.new<AudioChunkSpan>(2, AudioChunkSpan { start: 0, end: 0 })
+        lp.feed_into(audio.view_of(), mut out)
+    }
+    assert wrote == 0
+    assert lp.sealed_until() == 0
+    let tail = lp.take_tail()
+    assert tail is .Some
+    if tail is .Some(t) {
+        assert t.start == 0
+        assert t.end == audio.len()
+    }
+}
+
+test "live pause planner emits two contiguous seals and leaves the trailing remainder" {
+    let audio: Vec<f32> = []
+    pp_noise(mut audio, 100, -60.0, 31)
+    pp_speech(mut audio, 12_400, 32)
+    pp_noise(mut audio, 900, -60.0, 33)
+    pp_speech(mut audio, 12_400, 34)
+    pp_noise(mut audio, 900, -60.0, 35)
+    pp_speech(mut audio, 2_000, 36)
+    let lp = LivePausePlanner.new()
+    let spans: Vec<AudioChunkSpan> = []
+    let wrote = provide { Arena } {
+        let out: [AudioChunkSpan] = std.slice.new<AudioChunkSpan>(8, AudioChunkSpan { start: 0, end: 0 })
+        let n = lp.feed_into(audio.view_of(), mut out)
+        for i in 0..n { spans.push(out[i]) }
+        n
+    }
+    assert wrote >= 2
+    let last = spans[wrote - 1]
+    // Sealed spans tile [0, sealed_until) without overlap so joining needs no dedupe.
+    for i in 1..wrote {
+        assert spans[i].start == spans[i - 1].end
+    }
+    assert last.end < audio.len()
+    assert lp.sealed_until() == last.end
+    let remainder = audio.len() - last.end
+    assert remainder > 0 && remainder < 4_000 * 16
+    let tail = lp.take_tail()
+    assert tail is .Some
+    if tail is .Some(t) {
+        assert t.start == last.end
+        assert t.end == audio.len()
+        assert t.end - t.start == remainder
+    }
+}
+
+priv fn room_frame(mut ap: AudioPipeline, mut m: DictationMachine, at_ms: u64, rms: f32) {
+    let pcm: Vec<f32> = []
+    for _ in 0..160 {
+        pcm.push(0.03f32 + rms)
+        pcm.push(0.03f32 - rms)
+    }
+    let events: Vec<Event> = []
+    let _ = live_levels(mut ap.voice, pcm.view_of(), true, at_ms * NS_PER_MS, mut events)
+    for ev in events { let _ = m.step(ev) }
+}
+
+test "live room tone after startup zeros cannot extend the release tail and ambiguous trailing speech keeps full base tail" {
+    let ap = AudioPipeline.new()
+    let m = DictationMachine.new(DictationConfig.default())
+    let _ = m.step(.StartRequested { is_tap_mode: false, app_bundle: "", t_ns: 0 })
+    room_frame(mut ap, mut m, 20, 0.0)
+    for i in 2..12 { room_frame(mut ap, mut m, i * 20, 0.014) }
+    for i in 12..30 { room_frame(mut ap, mut m, i * 20, 0.08) }
+    // Quiet at room floor (0.014 <= 1.55 * 0.012 = 0.0186) trims cleanly down to 80 ms floor.
+    for i in 30..35 { room_frame(mut ap, mut m, i * 20, 0.014) }
+    let _ = m.step(.StopRequested { t_ns: 696 * NS_PER_MS })
+    assert m.tail_due_ns == 776 * NS_PER_MS
+    for i in 35..40 {
+        room_frame(mut ap, mut m, i * 20, 0.014)
+        let _ = m.step(.Tick { t_ns: i * 20 * NS_PER_MS })
+    }
+    assert m.phase is .Finalizing
+    assert m.quiet_samples == 100 * 16
+
+    // Ambiguous trailing syllable (rms = 0.019 against room = 0.010, speech = 0.039) must NOT count as quiet!
+    let ap2 = AudioPipeline.new()
+    let m2 = DictationMachine.new(DictationConfig.default())
+    let _ = m2.step(.StartRequested { is_tap_mode: false, app_bundle: "", t_ns: 0 })
+    for i in 1..10 { room_frame(mut ap2, mut m2, i * 20, 0.010) }
+    for i in 10..20 { room_frame(mut ap2, mut m2, i * 20, 0.039) }
+    for i in 20..25 { room_frame(mut ap2, mut m2, i * 20, 0.019) }
+    let _ = m2.step(.StopRequested { t_ns: 500 * NS_PER_MS })
+    assert m2.quiet_samples == 0 && m2.tail_due_ns == 660 * NS_PER_MS
+}
+
+test "live room tone after startup zeros lets opt-in speculation start" {
+    let ap = AudioPipeline.new()
+    let cfg = DictationConfig.default()
+    cfg.speculative_silence_ms = 320u32
+    let m = DictationMachine.new(cfg)
+    let _ = m.step(.StartRequested { is_tap_mode: false, app_bundle: "", t_ns: 0 })
+    room_frame(mut ap, mut m, 20, 0.0)
+    for i in 2..12 { room_frame(mut ap, mut m, i * 20, 0.012) }
+    for i in 12..30 { room_frame(mut ap, mut m, i * 20, 0.05) }
+    for i in 30..47 { room_frame(mut ap, mut m, i * 20, 0.014) }
+    assert m.speculative_in_flight
+    let _ = m.step(.StreamFinished { gen: m.gen, text: "ready", ok: true, t_ns: 950 * NS_PER_MS })
+    let _ = m.step(.StopRequested { t_ns: 960 * NS_PER_MS })
+    assert m.phase is .Idle && m.last_pasted == "Ready"
+}
+
+test "48 kHz callback-sized drains: a noisy mic preserves ongoing speech and ends on room tone" {
+    let ap = AudioPipeline.new()
+    let m = DictationMachine.new(DictationConfig.default())
+    let _ = m.step(.StartRequested { is_tap_mode: false, app_bundle: "", t_ns: 0 })
+    // 256 HAL samples -> alternating 85/86 sample drains. Exercise decimator
+    // history, DC rejection, digital mute, varying gain, and a word across key-up.
+    provide { Arena } {
+        let raw: [f32] = std.slice.new<f32>(256, 0.0)
+        let out: [f32] = std.slice.new<f32>(96, 0.0)
+        for i in 0..150 {
+            let ns = (i + 1) * 256 * 1_000_000_000 / 48_000
+            let rms: f32 = if i < 6 || i == 40 { 0.0 }
+                else if i < 60 || i >= 120 { if i % 2 == 0 { 0.009 } else { 0.020 } }
+                else if i < 100 { 0.15 } else { 0.05 }
+            for j in 0..256 {
+                let phase = ((i * 256 + j) % 48).to_f32() * 0.1308997f32
+                raw[j] = 0.03f32 + 1.414214f32 * rms * std.f32.sin(phase)
+            }
+            let (used, n) = ap.dec48.process(raw, mut out)
+            assert used == 256
+            let events: Vec<Event> = []
+            let _ = live_levels(mut ap.voice, out[0..n], true, ns, mut events)
+            for ev in events { let _ = m.step(ev) }
+            if i == 59 { assert !m.heard_signal }
+            if i == 89 {
+                assert m.heard_signal
+                let _ = m.step(.StopRequested { t_ns: ns })
+            }
+            let _ = m.step(.Tick { t_ns: ns })
+            if i >= 90 && i < 135 { assert m.phase is .ReleaseTail }
+        }
+    }
+    assert m.phase is .Finalizing
+    assert m.tail_due_ns >= 720 * NS_PER_MS && m.tail_due_ns <= 770 * NS_PER_MS
+}
+
+test "hardware-gated webcam mic: post-speech AGC decay does not extend tail past 160ms base and quiet triggers opt-in speculation" {
+    let ap = AudioPipeline.new()
+    let cfg = DictationConfig.default()
+    cfg.speculative_silence_ms = 320u32
+    let m = DictationMachine.new(cfg)
+    // Idle hardware gate shuts to 0.001 before press.
+    for _ in 0..50 { let _ = ap.voice.classify(0.001, 320, false) }
+    let _ = m.step(.StartRequested { is_tap_mode: false, app_bundle: "", t_ns: 0 })
+    let gen = m.gen
+    // Active speech at rms = 0.075 (typical Insta360 Link 2 Pro voice level).
+    for i in 1..15 { room_frame(mut ap, mut m, i * 20, 0.075) }
+    // Quiet at 0.002 triggers opt-in speculative finalize; single 20 ms click must NOT wipe it.
+    for i in 15..32 { room_frame(mut ap, mut m, i * 20, 0.002) }
+    assert m.speculative_in_flight
+    let _ = m.step(.StreamFinished { gen, text: "instant paste", ok: true, t_ns: 660 * NS_PER_MS })
+    assert m.speculative_ready
+    room_frame(mut ap, mut m, 680, 0.030)
+    assert m.speculative_ready
+    let stop = m.step(.StopRequested { t_ns: 700 * NS_PER_MS })
+    assert m.phase is .Idle && m.last_pasted == "Instant paste" && stop.len() >= 4
+}
+
+test "confirmed 2-frame resumed speech invalidates opt-in speculative pre-finalize and falls back to offline" {
+    let ap = AudioPipeline.new()
+    let cfg = DictationConfig.default()
+    cfg.speculative_silence_ms = 320u32
+    let m = DictationMachine.new(cfg)
+    for _ in 0..50 { let _ = ap.voice.classify(0.001, 320, false) }
+    let _ = m.step(.StartRequested { is_tap_mode: false, app_bundle: "", t_ns: 0 })
+    let gen = m.gen
+    for i in 1..15 { room_frame(mut ap, mut m, i * 20, 0.05) }
+    for i in 15..32 { room_frame(mut ap, mut m, i * 20, 0.001) }
+    assert m.speculative_in_flight
+    // Two consecutive voiced frames (40 ms) clearly confirm resumed speech.
+    room_frame(mut ap, mut m, 540, 0.030)
+    room_frame(mut ap, mut m, 560, 0.030)
+    assert !m.speculative_in_flight && !m.stream_started
+    let _ = m.step(.StopRequested { t_ns: 560 * NS_PER_MS })
+    assert m.phase is .ReleaseTail
+    let late = m.step(.StreamFinished { gen, text: "partial", ok: true, t_ns: 560 * NS_PER_MS })
+    assert late.len() == 0 && !m.speculative_ready
+    let _ = m.step(.Tick { t_ns: 730 * NS_PER_MS })
+    assert m.waiting_offline
+}
+
+test "MediaEngageGate is voice-gated in Hold mode, ignores silent chords/clicks/speakers, and immediate in Tap" {
+    let g = MediaEngageGate {}
+    let t0 = 1_000_000_000u64
+    // Hold mode with speaker baseline rms=0.030:
+    g.arm(false, t0, 0.030f32)
+    // Even held silently for 800 ms (hesitant Cmd+Shift chord), never triggers!
+    assert !g.take_trigger(t0 + 400_000_000u64)
+    assert !g.take_trigger(t0 + 800_000_000u64)
+    // Speech within 60 ms chord guard (key thump) is ignored.
+    assert !g.on_audio(0.12f32, true, 640u64, t0 + 40_000_000u64)
+    assert !g.take_trigger(t0 + 40_000_000u64)
+    // Steady speaker music (rms=0.045 <= 1.8 * 0.030 = 0.054) does NOT trigger!
+    assert !g.on_audio(0.045f32, true, 640u64, t0 + 100_000_000u64)
+    // Single 20 ms spike (320 samples) followed by non-speech resets streak.
+    assert !g.on_audio(0.09f32, true, 320u64, t0 + 120_000_000u64)
+    assert !g.on_audio(0.01f32, false, 320u64, t0 + 140_000_000u64)
+    assert !g.on_audio(0.09f32, true, 320u64, t0 + 160_000_000u64)
+    assert !g.take_trigger(t0 + 160_000_000u64)
+    // Second consecutive 20 ms speech frame above 1.8x baseline triggers immediately!
+    assert g.on_audio(0.09f32, true, 320u64, t0 + 180_000_000u64)
+    assert g.take_trigger(t0 + 180_000_000u64)
+    assert !g.take_trigger(t0 + 200_000_000u64)
+
+    // Long silent hold (1.2 s) still triggers fallback cleanly.
+    g.arm(false, t0, 0.005f32)
+    assert !g.take_trigger(t0 + 1_199_000_000u64)
+    assert g.take_trigger(t0 + 1_200_000_000u64)
+
+    // Tap mode triggers immediately (0 ms).
+    g.arm(true, t0, 0.005f32)
+    assert g.take_trigger(t0)
+}
+
+test "MediaGuard DuckOutput restores cleanly even when released mid-ramp" {
+    let mg = MediaGuard.new()
+    let t0 = 5_000_000_000u64
+    assert mg.begin(.DuckOutput, .Some(0.60f32), .Some(false), true) == MediaAction.SetVolume(0.60f32 * MEDIA_DUCK_RATIO)
+    mg.ramp_done_ns = t0 + MEDIA_RAMP_SETTLE_NS
+    // Released 60 ms later while volume is mid-ramp (0.40 instead of 0.12): MUST still restore 0.60!
+    assert mg.end_at(.Some(0.40f32), .Some(false), t0 + 60_000_000u64) == MediaAction.SetVolume(0.60f32)
+
+    // Once ramp settled, manual user volume change is still respected.
+    assert mg.begin(.DuckOutput, .Some(0.60f32), .Some(false), true) == MediaAction.SetVolume(0.60f32 * MEDIA_DUCK_RATIO)
+    mg.ramp_done_ns = t0 + MEDIA_RAMP_SETTLE_NS
+    assert mg.end_at(.Some(0.40f32), .Some(false), t0 + 500_000_000u64) == MediaAction.None
+}
+
+test "Parakeet skips chunked streaming (Hex #1933) and offline pad adds 400ms trailing silence after 1.5s floor (Hex #657)" {
+    assert !ModelFamily.Parakeet.allows_live_stream()
+    assert ModelFamily.Qwen3.allows_live_stream()
+    // Short clip (100ms) -> 1.5s floor + 400ms trailing silence = 30,400 samples
+    assert offline_padded_len(1_600u64) == 30_400u64
+    // Normal clip (3s = 48,000) -> 48,000 + 6,400 = 54,400 samples
+    assert offline_padded_len(48_000u64) == 54_400u64
+}
+
+test "format_live_line keeps newest words with leading ellipsis on clean word boundary" {
+    assert format_live_line("hello world", 56) == "hello world"
+    let long_s = "this is a longer sentence that should keep the newest trailing words cleanly"
+    let out = format_live_line(long_s, 36)
+    assert out.len() <= 36
+    assert out.starts_with("…")
+    assert out.ends_with("words cleanly")
+}
+
+test "Live Words feeds the whole pre-roll first, then follows PCM across uneven callback times" {
+    let m = DictationMachine.new(DictationConfig {})
+    m.set_stream_mode(.DraftOnly)
+    let ap = AudioPipeline.new()
+    let speech: Vec<f32> = []
+    pp_speech(mut speech, 300, 11)
+    ap.pre_roll.push_overwrite(speech.view_of())
+    let cmds = m.step(.StartRequested { is_tap_mode: false, app_bundle: "", t_ns: 0 })
+    assert cmds.len() >= 3
+    let Command.StartCapture { pre_roll_ms, .. } = cmds[0] else {
+        assert false
+        return
+    }
+    audio_begin_capture(mut ap, pre_roll_ms)
+    assert cmds[1] is Command.BeginStream { gen: 1 } && cmds[2] is Command.FeedStream { gen: 1 }
+    assert ap.stream_cursor == 0 && ap.captured_16k.len() == 3_840
+    assert ap.captured_16k[0] == speech[960] && ap.captured_16k[3_839] == speech[4_799]
+
+    // Seven 512-sample callbacks at 48 kHz drained together, then the
+    // eighth crosses the frame boundary on the very next tick.
+    m.total_samples = ap.captured_16k.len()
+    for i in 1..8 {
+        let n = i * 512 / 3 - (i - 1) * 512 / 3
+        let early = m.step(.AudioLevel { peak: 0.02, rms: 0.01, speech: true, quiet: false, sample_count: n, t_ns: 92 * NS_PER_MS })
+        assert early.len() == 0
+    }
+    let due = m.step(.AudioLevel { peak: 0.02, rms: 0.01, speech: true, quiet: false, sample_count: 171, t_ns: 93 * NS_PER_MS })
+    assert due.len() == 1 && due[0] is Command.FeedStream { gen: 1 }
+}
+
+// Opt in with BLOOD_HEX_TEST_PARAKEET pointing at the unified-en-0.6b Q8_0 GGUF.
+test "Live Words keeps both opening words of quiet speech on the real buffered decoder" {
+    provide { std.sys.Host, hex_host.AsrHost } {
+        let model = env_or("BLOOD_HEX_TEST_PARAKEET", "")
+        if model.len() == 0 { return }
+        let .Ok((speech, _, _)) = read_wav_16k("../Hex/tests/fixtures/vocabulary/audio/term-parakeet-1.wav") else {
+            assert false
+            return
+        }
+        // The public fixture has ~120 ms of room tone. Add 180 ms, mix at 0.010
+        // speech RMS over 0.0015 RMS room noise, and stop before the old first emission.
+        let offset = hex_dsp.ms_to_samples(180)
+        let pcm: Vec<f32> = []
+        pp_noise(mut pcm, 2_000, -56.5, 8_102_315)
+        assert speech.len() >= pcm.len() - offset
+        let gain = 0.010 / hex_dsp.measure_chunk(speech.view_of()).rms
+        let room: f32 = 0.0
+        for i in 0..pcm.len() {
+            room = room * 0.93 + pcm[i] * 0.37
+            pcm[i] = room
+            if i >= offset { pcm[i] += speech[i - offset] * gain }
+        }
+        let h = host_asr_load(model, true, 4)
+        assert h != 0
+        defer { host_asr_free(h) }
+        let .Ok((text, nonempty)) = host_asr_stream_wav(h, pcm.view_of(), 640) else {
+            assert false
+            return
+        }
+        // Nonempty snapshots on at least 21 of 50 feeds: the first is due by 1,200 ms.
+        assert nonempty >= 21
+        assert std.text.lower(text).starts_with("parakeet transcribes")
+    }
+}
+
+test "Live Words keeps the start of repeated and new phrases after pauses" {
+    provide { std.sys.Host, hex_host.AsrHost } {
+        let model = env_or("BLOOD_HEX_TEST_PARAKEET", "")
+        if model.len() == 0 { return }
+        let .Ok((a, _, _)) = read_wav_16k("../Hex/tests/fixtures/vocabulary/audio/distractor-03.wav") else {
+            assert false
+            return
+        }
+        let .Ok((b, _, _)) = read_wav_16k("../Hex/tests/fixtures/vocabulary/audio/distractor-07.wav") else {
+            assert false
+            return
+        }
+        let pcm: Vec<f32> = []
+        for gap in [240u32, 480u32] {
+            for _ in 0..hex_dsp.ms_to_samples(gap) { pcm.push(0.0) }
+            for i in 0..a.len() { pcm.push(a[i]) }
+        }
+        for _ in 0..hex_dsp.ms_to_samples(640) { pcm.push(0.0) }
+        for i in 0..b.len() { pcm.push(b[i]) }
+        for _ in 0..hex_dsp.ms_to_samples(240) { pcm.push(0.0) }
+
+        let h = host_asr_load(model, true, 4)
+        assert h != 0
+        defer { host_asr_free(h) }
+        let .Ok((text, _)) = host_asr_stream_wav(h, pcm.view_of(), 1280) else {
+            assert false
+            return
+        }
+        let words = std.text.lower(text)
+        assert words.split("the stone").len() == 3
+        assert words.contains("please check the text")
+    }
+}
+
+test "StreamMode.DraftOnly emits live partials while recording then aborts draft and runs offline on release" {
+    let cfg = DictationConfig {}
+    let m = DictationMachine.new(cfg)
+    m.set_stream_mode(.DraftOnly)
+    let t0 = 1_000_000_000u64
+    let c0 = m.step(.StartRequested { is_tap_mode: true, app_bundle: "com.apple.TextEdit", t_ns: t0 })
+    let saw_begin = false
+    for c in c0 { if c is Command.BeginStream { saw_begin = true } }
+    assert saw_begin
+    let _ = m.step(.AudioLevel { peak: 0.2, rms: 0.08, speech: true, quiet: false, sample_count: 320, t_ns: t0 + 100 * NS_PER_MS })
+    let cp = m.step(.PartialTranscript { gen: m.gen, text: "testing live words" })
+    let saw_hud = false
+    for c in cp {
+        if c is Command.SetHud { live_text, .. } && live_text == "testing live words" { saw_hud = true }
+    }
+    assert saw_hud
+    // Release MUST abort the doomed draft stream immediately (no trailing FeedStream).
+    let cs = m.step(.StopRequested { t_ns: t0 + 500 * NS_PER_MS })
+    let saw_abort_stop = false
+    let saw_feed_stop = false
+    for c in cs {
+        if c is Command.AbortStream { saw_abort_stop = true }
+        if c is Command.FeedStream { saw_feed_stop = true }
+    }
+    assert saw_abort_stop && !saw_feed_stop
+    // Release tail finishes -> emits RunOffline (no FinishStream, no duplicate AbortStream).
+    let cf = m.step(.Tick { t_ns: t0 + 1_200 * NS_PER_MS })
+    let saw_abort_tick = false
+    let saw_offline = false
+    let saw_finish = false
+    for c in cf {
+        if c is Command.AbortStream { saw_abort_tick = true }
+        if c is Command.RunOffline { saw_offline = true }
+        if c is Command.FinishStream { saw_finish = true }
+    }
+    assert !saw_abort_tick && saw_offline && !saw_finish
+}
+
+test "Orb keeps clockwise momentum on either side of the apex and releases from rest" {
+    let starts: [f32; 4] = [0.1, 1.76, 3.14, 6.21]
+    for start in starts {
+        let m = OrbMomentum { angle: start, vel: 5.0 }
+        let _ = m.step(0.0001, 0.6, 0.9, true)
+        assert std.f32.abs((m.angle - start) / 0.0001 - 5.0) < 0.05
+        for i in 0..180u64 {
+            let before = m.angle
+            let _ = m.step(1.0 / 60.0, 0.6, 0.9, true)
+            assert m.angle >= before && m.vel >= 0.0
+        }
+        assert m.angle == m.target && m.vel == 0.0 && m.dock_t > 0.999
+        let (released, bloom) = m.step(1.0 / 60.0, 0.1, 0.0, false)
+        assert released > 0.0 && released < 0.005 && bloom > 0.89
+    }
+}
+
+test "Unified Orb->Capsule starts 38x38, expands continuously, and spawns every word strictly off-screen right" {
+    let cap = LiveCaptionState.new()
+    let pose = HudMotionPose { op: 1.0, sx: 1.0, sy: 1.0, fill_k: 1.0, soft_k: 0.0, dy: 0.0, afterglow: 0.0 }
+    let orb = unified_orb_capsule_rect(cap, 200.0, 100.0, 400.0, pose)
+    assert orb.w == LIVE_CAP_H && orb.h == LIVE_CAP_H
+
+    // Word 0 arrives: Frame 0 width matches orb exactly AND Word 0 spawns strictly outside right curved rim!
+    cap.set_text_approx("hello")
+    let r0 = unified_orb_capsule_rect(cap, 200.0, 100.0, 400.0, pose)
+    assert r0.w == LIVE_CAP_H
+    let x0_spawn = live_word_render_x(cap, 0, r0, LIVE_CAP_PAD_X)
+    assert x0_spawn >= r0.x + r0.w + 10.0
+
+    // Advance until settled: capsule has exact symmetric 18 pt left and right padding!
+    for _ in 0..120 { let _ = cap.step(0.008_333, 372.0) }
+    let r_settle = unified_orb_capsule_rect(cap, 200.0, 100.0, 400.0, pose)
+    let x0_rest = live_word_render_x(cap, 0, r_settle, LIVE_CAP_PAD_X)
+    let left_pad = x0_rest - r_settle.x
+    let right_pad = (r_settle.x + r_settle.w) - (x0_rest + cap.words[0].w)
+    assert left_pad > 17.0 && left_pad < 19.0 && right_pad > 17.0 && right_pad < 19.0
+
+    // Multi-word burst arrives: ALL new words spawn strictly outside right curved rim on Frame 0!
+    cap.set_text_approx("hello world today")
+    let r_burst = unified_orb_capsule_rect(cap, 200.0, 100.0, 400.0, pose)
+    assert live_word_render_x(cap, 1, r_burst, LIVE_CAP_PAD_X) >= r_burst.x + r_burst.w + 10.0
+    assert live_word_render_x(cap, 2, r_burst, LIVE_CAP_PAD_X) >= r_burst.x + r_burst.w + 10.0
+}
+
+test "LiveCaptionState continuous conveyor slides words progressively from off-screen right with zero overshoot" {
+    let lc = LiveCaptionState.new()
+    lc.set_text_approx("hello world")
+    assert lc.words.len() == 2
+    // Conveyor starts at 0.0 so even the first words enter smoothly from behind the right glass rim!
+    assert lc.conveyor_w.x == 0.0
+    for _ in 0..80 { let _ = lc.step(0.008333, 360.0) }
+    assert lc.conveyor_w.x > lc.total_w * 0.92 && lc.conveyor_w.x <= lc.total_w + 0.5
+    let saved_conv = lc.conveyor_w.x
+    // Appending new words keeps conveyor_w continuous so new words begin off-screen right (x >= conveyor_w)!
+    lc.set_text_approx("hello world this is a much longer live streaming dictation sentence that scrolls smoothly across the glass capsule")
+    assert lc.words.len() == 18
+    assert lc.conveyor_w.x == saved_conv
+    assert lc.words[2].x >= lc.conveyor_w.x
+    for _ in 0..100 { let _ = lc.step(0.008333, 360.0) }
+    assert lc.scroll_x > 50.0
+    assert lc.capsule_w > 350.0 && lc.capsule_w <= 360.5
+    // Linear mask: 0 at left edge, 0.5 at midpoint, 1.0 past ramp, 0 at right edge.
+    // Strict monotonic live draft: commas/periods stripped, settled words frozen, trailing BPE extends smoothly, never shrinks!
+    let lc2 = LiveCaptionState.new()
+    lc2.set_text_approx("okay, it's real-time some")
+    for _ in 0..80 { let _ = lc2.step(0.008333, 440.0) }
+    assert lc2.words[0].text == "okay" && lc2.words[1].text == "it's" && lc2.words[2].text == "real-time"
+    let old_x2 = lc2.words[2].pos_x.x
+    lc2.set_text_approx("Okay, it's real-time something now.")
+    assert lc2.words.len() == 5 && lc2.words[0].text == "okay" && lc2.words[2].pos_x.x == old_x2 && lc2.words[3].text == "something" && lc2.words[4].text == "now"
+    // Momentary shorter partial never deletes displayed words!
+    lc2.set_text_approx("Okay, it's")
+    assert lc2.words.len() == 5
+}
+
+// Opt-in with BLOOD_HEX_TEST_PARAKEET, like the other decoder fixtures.
+test "Live Words catches up from audio queued before the first model-ready event" {
+    provide { std.sys.Host, hex_host.AsrHost } {
+        let model = env_or("BLOOD_HEX_TEST_PARAKEET", "")
+        if model.len() == 0 { return }
+        let .Ok((pcm, _, _)) = read_wav_16k("../Hex/tests/fixtures/vocabulary/audio/term-parakeet-1.wav") else {
+            assert false
+            return
+        }
+        let h = host_asr_load_async(model, false, 4)
+        assert h != 0
+        defer { host_asr_free(h) }
+        let models = WarmModelPool.new(0, "/m/cohere.gguf", .Auto, "auto")
+        models.draft_handle = h
+        let stream = models.stream_handle()
+        assert host_asr_submit_stream_begin(stream, 1)
+        let head = 3_840
+        assert host_asr_submit_stream_feed(stream, 1, pcm.view_of()[0..head])
+        assert host_asr_submit_stream_feed(stream, 1, pcm.view_of()[head..pcm.len()])
+        // No finalize or subsequent microphone callback: the queued samples alone
+        // must produce a partial containing the beginning of the sentence.
+        let deadline = host_now_ns() + 15_000 * NS_PER_MS
+        while host_now_ns() < deadline {
+            let .Some(update) = host_asr_poll(h) else {
+                host_sleep_ms(4)
+                continue
+            }
+            match update.kind {
+                .ModelReady => { models.draft_ready = true }
+                .StreamPartial => {
+                    assert models.draft_ready && update.job_id == 1
+                    assert std.text.lower(update.text).starts_with("parakeet transcribes")
+                    return
+                }
+                _ => {
+                    assert false
+                    return
+                }
+            }
+        }
+        assert false
+    }
+}

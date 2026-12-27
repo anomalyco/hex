@@ -1,0 +1,45 @@
+namespace release
+
+/// Read one bounded, non-symlink regular file. Keep those exact bytes through
+/// verification and unpacking rather than reopening the download by name.
+priv fn read_bounded(path: str, cap: u64, expected: Option<u64>) -> std.bytes.Bytes
+    needs { std.os.Libc } fails { Fault } {
+    if path.len() == 0 || path.contains("\0") { fail .Path }
+    let fd = std.os.open(path, std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow(), 0) ?? fail .Io
+    defer std.os.close_quiet(move fd)
+    let stat = fd.fstat() ?? fail .Io
+    if std.sys.stat_mode(stat) & 0xf000 != 0x8000 { fail .Path }
+    let len = std.sys.stat_size(stat)
+    if len < 0 || len.to_u64() > cap { fail .Size }
+    let size = len.to_u64()
+    if expected is .Some(n) && n != size { fail .Size }
+    let bytes = std.bytes.Bytes.zeroed(size)
+    let pos: u64 = 0
+    while pos < size {
+        let chunk = bytes.slice_mut(pos, size)
+        let got = fd.read(mut chunk) ?? fail .Io
+        if got == 0 { fail .Size }
+        pos += got
+    }
+    let after = fd.fstat() ?? fail .Io
+    if std.sys.stat_size(after) != len { fail .Size }
+    bytes
+}
+
+/// Verify that `path` is a non-symlink regular file matching `target.size` (bounded by `cap`)
+/// and `target.sha256`, returning the verified bytes for subsequent auditing and unpacking.
+pub fn verify_archive_with(path: str, target: Target, cap: u64) -> std.bytes.Bytes
+    needs { std.os.Libc } fails { Fault } {
+    if target.size > cap || cap > MAX_ARTIFACT_SIZE { fail .Size }
+    if !is_sha256(target.sha256) { fail .Digest }
+    let bytes = read_bounded(path, cap, .Some(target.size))?
+    let actual = std.enc.hex_32(std.crypto.sha256(bytes.view_of()))
+    if !std.crypto.ct_eq(actual, target.sha256) { fail .Digest }
+    bytes
+}
+
+/// Verify `path` against `target` using the default `MAX_ARCHIVE_BYTES` limit.
+pub fn verify_archive(path: str, target: Target) -> std.bytes.Bytes
+    needs { std.os.Libc } fails { Fault } {
+    verify_archive_with(path, target, MAX_ARCHIVE_BYTES)?
+}

@@ -1,0 +1,699 @@
+/// Pure-Blood vector icons (16x16 `pkg/ui` SDF strokes/quads/tris) for the Shot Editor toolbar
+/// and popups, plus a crisp geometric vector-stroke sans-serif ASCII font (32..126) for
+/// deterministic, anti-aliased, GPU-free text and step-badge PNG/JPEG export.
+/// Zero `hex_host` references; all colors come from caller-supplied semantic tokens or swatches.
+namespace hex
+
+@derive(Copy, Eq, Show)
+priv enum ShotIcon {
+    Select, Arrow, Line, Rect, Ellipse, Pen, Highlight, Spotlight, Redact, Text, Step, Crop,
+    Undo, Redo, Frame, Save, SaveAs, Copy, Check, More, ChevronDown, Fill, Round,
+    Pixelate, Lock, Drop, BlackOut, Trash, Pin, Folder, List, Reset, Close, Plus, Minus,
+}
+
+@budget(max_heap_allocs: 0)
+priv fn se_tool_icon(t: ShotTool) -> ShotIcon {
+    match t {
+        .Select => .Select, .Arrow => .Arrow, .Line => .Line, .Rect => .Rect,
+        .Ellipse => .Ellipse, .Pen => .Pen, .Highlight => .Highlight, .Spotlight => .Spotlight,
+        .Redact => .Redact, .Text => .Text, .Step => .Step, .Crop => .Crop,
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn se_redact_icon(m: ShotRedactMode) -> ShotIcon {
+    match m { .Pixelate => .Pixelate, .Secure => .Lock, .Smooth => .Drop, .Black => .BlackOut }
+}
+
+@derive(Copy)
+priv struct SeFbMark {
+    q: u64
+    r: u64
+    i: u64
+    m: u64
+    s: u64
+    t: u64
+}
+
+@budget(max_heap_allocs: 0)
+priv fn se_fb_mark(fb: ui.engine.FrameBuffers) -> SeFbMark {
+    SeFbMark {
+        q: fb.quads.len(), r: fb.runs.len(), i: fb.icons.len(),
+        m: fb.images.len(), s: fb.strokes.len(), t: fb.tris.len(),
+    }
+}
+
+/// Stamps ascending draw `band` onto every primitive pushed since `mk` so canvas images,
+/// live annotations, selection/crop handles, and floating toolbar plates never interleave.
+priv fn se_stamp_band(mut fb: ui.engine.FrameBuffers, mk: SeFbMark, band: u32) {
+    let b = band & ui.engine.MAX_DRAW_BAND
+    let qmask = 0xFFFF_FFFFu32 ^ ui.engine.QUAD_DRAW_BAND_MASK
+    let qbits = b << ui.engine.QUAD_DRAW_BAND_SHIFT
+    for i in mk.q..fb.quads.len() {
+        fb.quads[i].flags = (fb.quads[i].flags & qmask) | qbits
+    }
+    let imask = 0xFFFF_FFFFu32 ^ ui.engine.IMAGE_DRAW_BAND_MASK
+    let ibits = b << ui.engine.IMAGE_DRAW_BAND_SHIFT
+    for i in mk.m..fb.images.len() {
+        fb.images[i].flags = (fb.images[i].flags & imask) | ibits
+    }
+    for i in mk.s..fb.strokes.len() {
+        fb.strokes[i] = fb.strokes[i].with_band(b)
+    }
+    for i in mk.t..fb.tris.len() {
+        fb.tris[i] = fb.tris[i].with_band(b)
+    }
+    for i in mk.i..fb.icons.len() {
+        fb.icons[i] = fb.icons[i].with_band(b)
+    }
+    for i in mk.r..fb.runs.len() {
+        let run = fb.runs[i]
+        let c = std.simd.f32x4.to_array(run.clip)
+        let cix = if (run.align & ui.engine.RUN_CLIP_INDEX) != 0u8 {
+            std.f32.to_bits(c[0])
+        } else {
+            ic_clip_slot(mut fb, ui.Rect.new(c[0], c[1], c[2], c[3]))
+        }
+        fb.runs[i] = ui.engine.TextRun {
+            align: run.align | ui.engine.RUN_CLIP_INDEX | ui.engine.RUN_BANDED,
+            clip: std.simd.f32x4.from_array([std.f32.from_bits(cix), std.f32.from_bits(b), 0.0, 0.0]),
+            ..run
+        }
+    }
+}
+
+priv fn se_ic_tri(mut fb: ui.engine.FrameBuffers, p: IconPen, x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f32) {
+    fb.tris.push(ui.engine.tri_solid(
+        p.ox + x0 * p.u, p.oy + y0 * p.u,
+        p.ox + x1 * p.u, p.oy + y1 * p.u,
+        p.ox + x2 * p.u, p.oy + y2 * p.u,
+        p.ink, 1.0, p.clip_ix, 0u32,
+    ))
+}
+
+/// Draws a crisp 16x16 geometric icon centered inside `rect` on all 3 OSes.
+priv fn se_draw_icon(mut fb: ui.engine.FrameBuffers, rect: ui.Rect, clip: ui.Rect, icon: ShotIcon, size_pt: f32, ink: ui.Color) {
+    let cix = ic_clip_slot(mut fb, clip)
+    if cix.to_u64() >= ui.engine.MAX_CLIPS && cix != ui.engine.NO_CLIP { return }
+    let u = size_pt / 16.0
+    let p = IconPen {
+        ox: rect.x + (rect.w - size_pt) * 0.5,
+        oy: rect.y + (rect.h - size_pt) * 0.5,
+        u,
+        sw: hex_dsp.f32_max(1.25, size_pt * 0.105),
+        clip,
+        clip_ix: cix,
+        ink,
+    }
+    match icon {
+        .Select => ic_poly(mut fb, p, [(4.0, 2.2), (4.0, 12.6), (6.9, 9.9), (9.2, 13.8), (11.0, 12.9), (8.7, 9.0), (12.2, 8.8)], true)
+        .Arrow => {
+            ic_line(mut fb, p, 3.2, 12.8, 12.6, 3.4)
+            ic_line(mut fb, p, 6.8, 3.4, 12.6, 3.4)
+            ic_line(mut fb, p, 12.6, 9.2, 12.6, 3.4)
+        }
+        .Line => ic_line(mut fb, p, 3.0, 13.0, 13.0, 3.0)
+        .Rect => ic_box(mut fb, p, 2.5, 3.8, 11.0, 8.4, 1.4)
+        .Ellipse => ic_arc(mut fb, p, 8.0, 8.0, 5.2, 0.0, IC_TAU)
+        .Pen => {
+            ic_curve(mut fb, p, 2.6, 11.5, 4.8, 3.0, 8.2, 8.2)
+            ic_curve(mut fb, p, 8.2, 8.2, 11.4, 13.0, 13.4, 4.5)
+        }
+        .Highlight => {
+            ic_poly(mut fb, p, [(4.5, 9.6), (10.6, 3.2), (13.0, 5.6), (6.9, 12.0)], true)
+            ic_line(mut fb, p, 2.6, 13.4, 5.8, 13.4)
+            ic_line(mut fb, p, 3.8, 12.8, 4.8, 10.4)
+        }
+        .Spotlight => {
+            ic_arc(mut fb, p, 8.0, 8.0, 3.4, 0.0, IC_TAU)
+            ic_line(mut fb, p, 8.0, 1.8, 8.0, 3.2)
+            ic_line(mut fb, p, 8.0, 12.8, 8.0, 14.2)
+            ic_line(mut fb, p, 1.8, 8.0, 3.2, 8.0)
+            ic_line(mut fb, p, 12.8, 8.0, 14.2, 8.0)
+            ic_line(mut fb, p, 3.6, 3.6, 4.6, 4.6)
+            ic_line(mut fb, p, 11.4, 11.4, 12.4, 12.4)
+            ic_line(mut fb, p, 12.4, 3.6, 11.4, 4.6)
+            ic_line(mut fb, p, 4.6, 11.4, 3.6, 12.4)
+        }
+        .Redact | .Pixelate => {
+            ic_box(mut fb, p, 2.4, 3.2, 11.2, 9.6, 1.2)
+            ic_fill(mut fb, p, 3.8, 4.6, 2.8, 2.8, 0.4)
+            ic_fill(mut fb, p, 9.4, 4.6, 2.8, 2.8, 0.4)
+            ic_fill(mut fb, p, 6.6, 7.4, 2.8, 2.8, 0.4)
+            ic_fill(mut fb, p, 3.8, 9.2, 2.8, 2.2, 0.4)
+            ic_fill(mut fb, p, 9.4, 9.2, 2.8, 2.2, 0.4)
+        }
+        .Text => {
+            ic_line(mut fb, p, 3.4, 3.6, 12.6, 3.6)
+            ic_line(mut fb, p, 8.0, 3.6, 8.0, 12.8)
+            ic_line(mut fb, p, 5.6, 12.8, 10.4, 12.8)
+        }
+        .Step => {
+            ic_arc(mut fb, p, 8.0, 8.0, 5.6, 0.0, IC_TAU)
+            ic_line(mut fb, p, 6.6, 6.2, 8.3, 4.9)
+            ic_line(mut fb, p, 8.3, 4.9, 8.3, 11.1)
+            ic_line(mut fb, p, 6.6, 11.1, 10.0, 11.1)
+        }
+        .Crop => {
+            ic_line(mut fb, p, 4.8, 2.0, 4.8, 11.2)
+            ic_line(mut fb, p, 4.8, 11.2, 14.0, 11.2)
+            ic_line(mut fb, p, 2.0, 4.8, 11.2, 4.8)
+            ic_line(mut fb, p, 11.2, 4.8, 11.2, 14.0)
+        }
+        .Undo => {
+            ic_line(mut fb, p, 3.2, 6.4, 6.4, 3.4)
+            ic_line(mut fb, p, 3.2, 6.4, 6.4, 9.4)
+            ic_line(mut fb, p, 3.4, 6.4, 9.6, 6.4)
+            ic_arc(mut fb, p, 9.6, 9.6, 3.2, -IC_HALF_PI, IC_PI)
+            ic_line(mut fb, p, 9.6, 12.8, 6.8, 12.8)
+        }
+        .Redo => {
+            ic_line(mut fb, p, 12.8, 6.4, 9.6, 3.4)
+            ic_line(mut fb, p, 12.8, 6.4, 9.6, 9.4)
+            ic_line(mut fb, p, 12.6, 6.4, 6.4, 6.4)
+            ic_arc(mut fb, p, 6.4, 9.6, 3.2, IC_HALF_PI, IC_PI)
+            ic_line(mut fb, p, 6.4, 12.8, 9.2, 12.8)
+        }
+        .Frame => {
+            ic_box(mut fb, p, 2.2, 2.8, 11.6, 10.4, 2.0)
+            ic_fill(mut fb, p, 5.0, 5.4, 6.0, 5.2, 1.0)
+        }
+        .Save => {
+            ic_line(mut fb, p, 8.0, 2.6, 8.0, 10.2)
+            ic_line(mut fb, p, 4.8, 7.2, 8.0, 10.4)
+            ic_line(mut fb, p, 11.2, 7.2, 8.0, 10.4)
+            ic_poly(mut fb, p, [(3.0, 10.8), (3.0, 13.2), (13.0, 13.2), (13.0, 10.8)], false)
+        }
+        .SaveAs => {
+            ic_poly(mut fb, p, [(3.4, 2.4), (9.8, 2.4), (12.6, 5.2), (12.6, 13.6), (3.4, 13.6)], true)
+            ic_line(mut fb, p, 8.0, 6.8, 8.0, 11.2)
+            ic_line(mut fb, p, 5.8, 9.0, 10.2, 9.0)
+        }
+        .Copy => {
+            ic_box(mut fb, p, 5.4, 5.2, 7.8, 8.4, 1.5)
+            ic_poly(mut fb, p, [(10.2, 5.0), (10.2, 2.8), (3.0, 2.8), (3.0, 10.6), (5.2, 10.6)], false)
+        }
+        .Check => ic_poly(mut fb, p, [(3.0, 8.4), (6.4, 11.8), (13.0, 4.6)], false)
+        .More => {
+            ic_fill(mut fb, p, 2.8, 6.8, 2.4, 2.4, 1.2)
+            ic_fill(mut fb, p, 6.8, 6.8, 2.4, 2.4, 1.2)
+            ic_fill(mut fb, p, 10.8, 6.8, 2.4, 2.4, 1.2)
+        }
+        .ChevronDown => ic_poly(mut fb, p, [(3.8, 6.2), (8.0, 10.4), (12.2, 6.2)], false)
+        .Fill => ic_fill(mut fb, p, 2.6, 3.6, 10.8, 8.8, 1.8)
+        .Round => ic_box(mut fb, p, 2.2, 3.8, 11.6, 8.4, 2.8)
+        .Lock => {
+            ic_fill(mut fb, p, 3.4, 7.4, 9.2, 6.2, 1.4)
+            ic_arc(mut fb, p, 8.0, 6.2, 2.8, IC_PI, IC_PI)
+            ic_line(mut fb, p, 5.2, 6.2, 5.2, 7.8)
+            ic_line(mut fb, p, 10.8, 6.2, 10.8, 7.8)
+        }
+        .Drop => {
+            ic_arc(mut fb, p, 8.0, 9.8, 3.8, 0.0, IC_PI)
+            ic_line(mut fb, p, 4.2, 9.8, 8.0, 2.8)
+            ic_line(mut fb, p, 11.8, 9.8, 8.0, 2.8)
+        }
+        .BlackOut => ic_fill(mut fb, p, 2.2, 3.6, 11.6, 8.8, 1.0)
+        .Trash => {
+            ic_line(mut fb, p, 3.0, 4.6, 13.0, 4.6)
+            ic_poly(mut fb, p, [(4.6, 4.6), (5.2, 13.2), (10.8, 13.2), (11.4, 4.6)], false)
+            ic_line(mut fb, p, 6.2, 2.8, 9.8, 2.8)
+        }
+        .Pin => {
+            ic_poly(mut fb, p, [(5.2, 3.0), (10.8, 3.0), (10.2, 7.6), (12.4, 9.6), (3.6, 9.6), (5.8, 7.6)], true)
+            ic_line(mut fb, p, 8.0, 9.6, 8.0, 13.8)
+        }
+        .Folder => ic_poly(mut fb, p, [(2.2, 4.2), (6.4, 4.2), (7.8, 5.8), (13.8, 5.8), (13.8, 12.6), (2.2, 12.6)], true)
+        .List => {
+            ic_line(mut fb, p, 5.4, 4.6, 13.2, 4.6)
+            ic_line(mut fb, p, 5.4, 8.0, 13.2, 8.0)
+            ic_line(mut fb, p, 5.4, 11.4, 13.2, 11.4)
+            ic_fill(mut fb, p, 2.4, 3.8, 1.6, 1.6, 0.8)
+            ic_fill(mut fb, p, 2.4, 7.2, 1.6, 1.6, 0.8)
+            ic_fill(mut fb, p, 2.4, 10.6, 1.6, 1.6, 0.8)
+        }
+        .Reset => {
+            ic_arc(mut fb, p, 8.0, 8.2, 4.8, -2.2, 4.9)
+            se_ic_tri(mut fb, p, 3.0, 3.2, 6.4, 3.8, 3.8, 6.8)
+        }
+        .Close => {
+            ic_line(mut fb, p, 4.0, 4.0, 12.0, 12.0)
+            ic_line(mut fb, p, 12.0, 4.0, 4.0, 12.0)
+        }
+        .Plus => {
+            ic_line(mut fb, p, 3.8, 8.0, 12.2, 8.0)
+            ic_line(mut fb, p, 8.0, 3.8, 8.0, 12.2)
+        }
+        .Minus => ic_line(mut fb, p, 3.8, 8.0, 12.2, 8.0)
+    }
+}
+
+// ---- Geometric vector-stroke sans-serif ASCII font (for pure-Blood PNG/JPEG export) ----
+// Grid: x in 0..=6 (digit '0'..'6'), y in 0..=10 ('0'..'9', 'a'=10).
+// Cap top = 1, x-height = 4, baseline = 8, descender = 10.
+// Polylines are encoded as pairs of (x, y) chars separated by '|'; prefix 'q' starts a
+// quadratic Bezier using 3 pairs (start, ctrl, end) for crisp curved counters.
+
+@budget(max_heap_allocs: 0)
+priv fn se_glyph_coord(b: u8) -> f32 {
+    if b >= '0' && b <= '9' { (b - '0').to_f32() }
+    else if b >= 'a' && b <= 'f' { (b - 'a' + 10).to_f32() }
+    else { 0.0 }
+}
+
+/// Returns `(advance_units, stroke_spec)` on the 0..6 x 0..10 glyph grid.
+priv fn se_glyph_spec(ch: u8) -> (f32, str) {
+    match ch {
+        ' ' => (3.4, ""), '!' => (2.4, "1115|1818"), '"' => (3.4, "1113|3133"),
+        '#' => (5.6, "1343|1646|2118|4138"), '$' => (5.2, "421214454818|2029"), '%' => (6.0, "1851|12212212|47575848"),
+        '&' => (5.8, "581412314225173856"), '\'' => (2.0, "1113"), '(' => (3.0, "q210428"),
+        ')' => (3.0, "q113418"), '*' => (4.2, "2226|0444|0246|4206"), '+' => (4.8, "0545|2327"),
+        ',' => (2.2, "1709"), '-' => (4.0, "0535"), '.' => (2.2, "1818"),
+        '/' => (3.8, "0831"), '0' => (5.0, "0306|4346|q032043|q062946"), '1' => (4.4, "032128|0848"),
+        '2' => (4.8, "q032043|430848"), '3' => (5.2, "q022042|q424424|q244446|q462907"), '4' => (5.4, "38310656"),
+        '5' => (5.2, "411114|q144346|q463907"), '6' => (5.2, "q422014|1417|q172947|q474424|2415"), '7' => (5.0, "014118"),
+        '8' => (5.2, "q122042|q424424|q240412|q240507|q072947|q474524"), '9' => (5.2, "q442503|q032043|4346|q462917"), ':' => (2.2, "1414|1818"),
+        ';' => (2.2, "1414|1709"), '<' => (4.6, "420548"), '=' => (4.8, "0444|0646"),
+        '>' => (4.6, "024508"), '?' => (4.8, "q022042|q424425|2526|2828"), '@' => (6.4, "463425274755|q555121|q210105|q050848"),
+        'A' => (5.6, "082148|1636"), 'B' => (5.2, "0108|0131|q315234|3404|3434|q345638|3808"), 'C' => (5.2, "q422003|0306|q062947"),
+        'D' => (5.4, "0108|0121|q215154|q545828|2808"), 'E' => (4.8, "41010848|0434"), 'F' => (4.6, "410108|0434"),
+        'G' => (5.6, "q422003|0306|q062947|474525"), 'H' => (5.4, "0108|4148|0444"), 'I' => (2.8, "1118|0121|0828"),
+        'J' => (4.4, "3136|q362907"), 'K' => (5.2, "0108|4105|1448"), 'L' => (4.4, "010848"),
+        'M' => (6.4, "0801255158"), 'N' => (5.4, "08014841"), 'O' => (5.6, "0306|4346|q032043|q062946"),
+        'P' => (5.0, "080131|q315335|3505"), 'Q' => (5.6, "0306|4346|q032043|q062946|3659"), 'R' => (5.2, "080131|q315335|3505|2548"),
+        'S' => (5.0, "q422002|q020424|q244446|q462907"), 'T' => (5.0, "0141|2128"), 'U' => (5.4, "0106|4146|q062946"),
+        'V' => (5.4, "012841"), 'W' => (6.6, "0118345861"), 'X' => (5.2, "0148|4108"),
+        'Y' => (5.2, "012541|2528"), 'Z' => (5.0, "01410848"), '[' => (3.0, "21010828"),
+        '\\' => (3.8, "0138"), ']' => (3.0, "01212808"), '^' => (4.4, "042144"),
+        '_' => (4.6, "0949"), '`' => (2.4, "1123"), 'a' => (4.8, "q052335|3538|q350507|q072937"),
+        'b' => (4.8, "0108|q053336|q363907"), 'c' => (4.4, "q351306|q061937"), 'd' => (4.8, "3138|q350306|q060937"),
+        'e' => (4.8, "0636|q363314|q140406|q061937"), 'f' => (3.4, "q311113|1318|0434"), 'g' => (4.8, "3439|q350306|q060937|q392a09"),
+        'h' => (4.8, "0108|q053336|3638"), 'i' => (2.2, "1212|1418"), 'j' => (2.8, "2222|2429|q291a09"),
+        'k' => (4.6, "0108|3406|1638"), 'l' => (2.4, "1118"), 'm' => (6.4, "0408|q052326|2628|q255356|5658"),
+        'n' => (4.8, "0408|q053336|3638"), 'o' => (4.8, "q060324|q244446|q464928|q280806"), 'p' => (4.8, "040a|q053336|q363907"),
+        'q' => (4.8, "343a|q350306|q060937"), 'r' => (3.6, "0408|q051334"), 's' => (4.4, "q341305|q053637|q371907"),
+        't' => (3.4, "1217|q171838|0434"), 'u' => (4.8, "0407|q072937|3438"), 'v' => (4.6, "042844"),
+        'w' => (6.0, "0418355864"), 'x' => (4.4, "0438|3408"), 'y' => (4.6, "0428|441a"),
+        'z' => (4.4, "04340838"), '{' => (3.2, "21121405161728"), '|' => (2.2, "1118"),
+        '}' => (3.2, "01121425161708"), '~' => (4.8, "q051325|q253745"), _ => (4.6, "0232370702"),
+    }
+}
+
+// ---- Responsive toolbar & canvas layout (single source of truth for view & input) ----
+
+@budget(max_heap_allocs: 0)
+priv fn se_top_inset() -> f32 { if std.os.macos() { 28.0 } else { 0.0 } }
+
+priv fn se_options_inner_w(st: ShotEditorState) -> f32 {
+    let s = se_active_style(st)
+    match se_active_tool(st) {
+        .Select => 0.0
+        .Arrow | .Line | .Pen | .Step => 44.0 + SE_OPT_GAP + 80.0
+        .Rect => 44.0 + SE_OPT_GAP + 80.0 + SE_OPT_GAP + SE_BTN + SE_OPT_GAP + SE_BTN
+        .Ellipse => 44.0 + SE_OPT_GAP + 80.0 + SE_OPT_GAP + SE_BTN
+        .Highlight => 44.0 + SE_OPT_GAP + 76.0
+        .Spotlight => 34.0 + SE_SLIDER_W + 38.0
+        .Redact => if s.redaction is .Black { 108.0 } else { 108.0 + SE_OPT_GAP + SE_SLIDER_W + 30.0 }
+        .Text => 44.0 + SE_OPT_GAP + 68.0 + SE_OPT_GAP + 88.0
+        .Crop => 68.0 + SE_OPT_GAP + 54.0 + SE_OPT_GAP + 56.0
+    }
+}
+
+priv fn se_compute_layout(st: ShotEditorState) -> ShotLayout {
+    let sw = hex_dsp.f32_max(st.win_w, 320.0)
+    let sh = hex_dsp.f32_max(st.win_h, 240.0)
+    let top_in = se_top_inset()
+    let bar_y = top_in + SE_PAD
+    let tools_w = SE_TOOL_COUNT.to_f32() * SE_BTN + SE_PLATE_IN * 2.0
+    let tools_r = ui.Rect.new(SE_PAD, bar_y, tools_w, SE_TOOLS_H)
+    let ox = tools_r.x + tools_r.w + SE_PLATE_GAP
+    let opt_in = se_options_inner_w(st)
+    let opt_w = if opt_in > 0.0 { opt_in + SE_PLATE_IN * 2.0 } else { 0.0 }
+    let opt_need = if opt_w > 0.0 { opt_w + SE_PLATE_GAP } else { 0.0 }
+    let avail_right = (sw - SE_PAD) - ox - opt_need
+    let copy_full: f32 = 88.0
+    let done_w: f32 = 62.0
+    let hist_w = SE_BTN * 2.0 + SE_PLATE_IN * 2.0
+    let act4 = SE_BTN * 4.0 + SE_PLATE_IN * 2.0
+    let act3 = SE_BTN * 3.0 + SE_PLATE_IN * 2.0
+    let act2 = SE_BTN * 2.0 + SE_PLATE_IN * 2.0
+    let show_done = avail_right >= copy_full + SE_PLATE_GAP + done_w + SE_PLATE_GAP + act4 + SE_PLATE_GAP + hist_w
+    let show_save_as = avail_right >= copy_full + SE_PLATE_GAP + act4 + SE_PLATE_GAP + hist_w
+    let show_history = avail_right >= copy_full + SE_PLATE_GAP + act3 + SE_PLATE_GAP + hist_w
+    let show_frame_btn = avail_right >= copy_full + SE_PLATE_GAP + act3
+    let compact_copy = !show_frame_btn && avail_right < copy_full + SE_PLATE_GAP + act2
+    let cw = if compact_copy { SE_TOOLS_H } else { copy_full }
+    let right = sw - SE_PAD
+    let copy_r = ui.Rect.new(right - cw, bar_y, cw, SE_TOOLS_H)
+    right = copy_r.x - SE_PLATE_GAP
+    let done_r = if show_done {
+        let r = ui.Rect.new(right - done_w, bar_y, done_w, SE_TOOLS_H)
+        right = r.x - SE_PLATE_GAP
+        r
+    } else { ui.Rect.zero() }
+    let act_n: f32 = if show_save_as { 4.0 } else if show_frame_btn { 3.0 } else { 2.0 }
+    let act_w = act_n * SE_BTN + SE_PLATE_IN * 2.0
+    let actions_r = ui.Rect.new(right - act_w, bar_y, act_w, SE_TOOLS_H)
+    right = actions_r.x - SE_PLATE_GAP
+    let history_r = if show_history {
+        let r = ui.Rect.new(right - hist_w, bar_y, hist_w, SE_TOOLS_H)
+        right = r.x - SE_PLATE_GAP
+        r
+    } else { ui.Rect.zero() }
+    let opt_room = right - ox
+    let show_options = opt_w > 0.0 && opt_room >= 56.0
+    let options_r = if show_options { ui.Rect.new(ox, bar_y, min_f32(opt_w, opt_room), SE_TOOLS_H) } else { ui.Rect.zero() }
+    let cpad = if st.tool is .Crop { SE_CROP_PAD } else { 4.0 }
+    let stage_top = bar_y + SE_TOOLS_H + SE_GAP + cpad
+    let stage_bot = sh - SE_PAD - SE_BOTTOM_H - SE_GAP - cpad
+    let stage = ui.Rect.new(SE_PAD + cpad, stage_top, hex_dsp.f32_max(sw - (SE_PAD + cpad) * 2.0, 40.0), hex_dsp.f32_max(stage_bot - stage_top, 40.0))
+    let vp = se_active_viewport(st)
+    let fpad = if st.frame_on && !(st.tool is .Crop) && vp.w >= 1.0 && vp.h >= 1.0 { se_frame_pad_px(vp.w, vp.h) } else { 0.0 }
+    let tot_w = hex_dsp.f32_max(vp.w + fpad * 2.0, 1.0)
+    let tot_h = hex_dsp.f32_max(vp.h + fpad * 2.0, 1.0)
+    let base_fit = min_f32(stage.w / tot_w, stage.h / tot_h)
+    let fit = if st.zoom_is_100 { 1.0 / hex_dsp.f32_max(st.shot_scale, 1.0) } else { base_fit * hex_dsp.f32_clamp(st.zoom, SE_ZOOM_MIN, SE_ZOOM_MAX) }
+    let iw = vp.w * fit
+    let ih = vp.h * fit
+    let ix = std.f32.round(stage.x + (stage.w - iw) * 0.5 + st.pan_x)
+    let iy = std.f32.round(stage.y + (stage.h - ih) * 0.5 + st.pan_y)
+    let fp = fpad * fit
+    let bot_y = sh - SE_PAD - SE_BOTTOM_H
+    let zoom_w: f32 = 156.0
+    ShotLayout {
+        top_inset: top_in, stage,
+        frame_r: ui.Rect.new(ix - fp, iy - fp, iw + fp * 2.0, ih + fp * 2.0),
+        image: ui.Rect.new(ix, iy, iw, ih), viewport: vp,
+        tools_r, options_r, history_r, actions_r, done_r, copy_r,
+        zoom_r: ui.Rect.new(sw - SE_PAD - zoom_w, bot_y, zoom_w, SE_BOTTOM_H),
+        status_r: ui.Rect.new(SE_PAD, bot_y, hex_dsp.f32_max(sw - SE_PAD * 3.0 - zoom_w, 120.0), SE_BOTTOM_H),
+        fit, base_fit, frame_pad: fp,
+        show_options, show_history, show_save_as, show_frame_btn, show_done, compact_copy,
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn se_shot_to_view(lay: ShotLayout, p: ShotPt) -> ShotPt {
+    ShotPt { x: lay.image.x + (p.x - lay.viewport.x) * lay.fit, y: lay.image.y + (p.y - lay.viewport.y) * lay.fit }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn se_view_to_shot(lay: ShotLayout, x: f32, y: f32, iw: f32, ih: f32) -> ShotPt {
+    let f = hex_dsp.f32_max(lay.fit, 0.0001)
+    ShotPt {
+        x: hex_dsp.f32_clamp(lay.viewport.x + (x - lay.image.x) / f, 0.0, iw),
+        y: hex_dsp.f32_clamp(lay.viewport.y + (y - lay.image.y) / f, 0.0, ih),
+    }
+}
+
+priv fn se_hit_test(hits: [ShotHitItem], x: f32, y: f32) -> (ShotHit, bool) {
+    let n = hits.len()
+    for step in 0..n {
+        let it = hits[n - 1 - step]
+        if rect_contains(it.rect, x, y) {
+            return if it.enabled { (it.hit, it.pointer) } else { (.None, false) }
+        }
+    }
+    (.None, false)
+}
+
+priv fn se_inline_field_rect(st: ShotEditorState, lay: ShotLayout) -> ui.Rect {
+    let vp = se_shot_to_view(lay, st.typing_at)
+    let fsz = hex_dsp.f32_clamp(st.typing_style.size.to_f32() * st.shot_scale * lay.fit, 12.0, 40.0)
+    let est = se_text_est_w(st.text_field.value, fsz, st.typing_style.text)
+    let w = hex_dsp.f32_clamp(est + 44.0, 140.0, hex_dsp.f32_max(st.win_w - 40.0, 140.0))
+    let h = std.f32.round(fsz * 1.45 + 10.0)
+    let x = hex_dsp.f32_clamp(vp.x - 8.0, SE_PAD, hex_dsp.f32_max(st.win_w - w - SE_PAD, SE_PAD))
+    let y = hex_dsp.f32_clamp(vp.y - 5.0, lay.stage.y, hex_dsp.f32_max(st.win_h - h - SE_PAD - SE_BOTTOM_H, lay.stage.y))
+    ui.Rect.new(x, y, w, h)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn se_drag_box_rect(start: ShotRect, p: ShotPt, handle: i64, iw: f32, ih: f32, min_sz: f32) -> ShotRect {
+    let x0 = start.x
+    let y0 = start.y
+    let x1 = start.x + start.w
+    let y1 = start.y + start.h
+    let px = hex_dsp.f32_clamp(p.x, 0.0, iw)
+    let py = hex_dsp.f32_clamp(p.y, 0.0, ih)
+    if handle == 0 || handle == 6 || handle == 7 { x0 = px }
+    if handle == 2 || handle == 3 || handle == 4 { x1 = px }
+    if handle == 0 || handle == 1 || handle == 2 { y0 = py }
+    if handle == 4 || handle == 5 || handle == 6 { y1 = py }
+    let cw = min_f32(hex_dsp.f32_max(std.f32.abs(x1 - x0), min_sz), iw)
+    let ch = min_f32(hex_dsp.f32_max(std.f32.abs(y1 - y0), min_sz), ih)
+    ShotRect { x: hex_dsp.f32_clamp(min_f32(x0, x1), 0.0, iw - cw), y: hex_dsp.f32_clamp(min_f32(y0, y1), 0.0, ih - ch), w: cw, h: ch }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn se_drag_crop_rect(start: ShotRect, start_pt: ShotPt, p: ShotPt, handle: i64, iw: f32, ih: f32) -> ShotRect {
+    if handle == 8 {
+        let cw = min_f32(start.w, iw)
+        let ch = min_f32(start.h, ih)
+        return ShotRect {
+            x: hex_dsp.f32_clamp(start.x + (p.x - start_pt.x), 0.0, hex_dsp.f32_max(iw - cw, 0.0)),
+            y: hex_dsp.f32_clamp(start.y + (p.y - start_pt.y), 0.0, hex_dsp.f32_max(ih - ch, 0.0)),
+            w: cw, h: ch,
+        }
+    }
+    se_drag_box_rect(start, p, handle, iw, ih, 4.0)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn se_fit_aspect(base: ShotRect, ratio: f32, iw: f32, ih: f32) -> ShotRect {
+    if ratio <= 0.0 || iw <= 0.0 || ih <= 0.0 { return base }
+    let bw = if base.w >= 4.0 { base.w } else { iw }
+    let bh = if base.h >= 4.0 { base.h } else { ih }
+    let nw = if bw / ratio > bh { bh * ratio } else { bw }
+    let nh = if bw / ratio > bh { bh } else { bw / ratio }
+    let cw = hex_dsp.f32_clamp(nw, 4.0, iw)
+    let ch = hex_dsp.f32_clamp(nh, 4.0, ih)
+    ShotRect {
+        x: hex_dsp.f32_clamp(base.x + bw * 0.5 - cw * 0.5, 0.0, iw - cw),
+        y: hex_dsp.f32_clamp(base.y + bh * 0.5 - ch * 0.5, 0.0, ih - ch),
+        w: cw, h: ch,
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn se_constrain_pt(tool: ShotTool, a: ShotPt, b: ShotPt) -> ShotPt {
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    if tool is .Rect || tool is .Ellipse {
+        let side = hex_dsp.f32_max(std.f32.abs(dx), std.f32.abs(dy))
+        return ShotPt { x: a.x + (if dx < 0.0 { -side } else { side }), y: a.y + (if dy < 0.0 { -side } else { side }) }
+    }
+    if tool is .Line || tool is .Arrow {
+        let len = std.f32.hypot(dx, dy)
+        if len <= 0.5 { return b }
+        let step = 3.1415927 / 4.0
+        let ang = std.f32.round(std.f32.atan2(dy, dx) / step) * step
+        return ShotPt { x: a.x + std.f32.cos(ang) * len, y: a.y + std.f32.sin(ang) * len }
+    }
+    b
+}
+
+@budget(max_heap_allocs: 0)
+priv fn se_active_viewport(st: ShotEditorState) -> ShotRect {
+    let iw = st.img.w.to_f32()
+    let ih = st.img.h.to_f32()
+    if !(st.tool is .Crop) && st.has_crop && st.crop.w >= 1.0 && st.crop.h >= 1.0 {
+        let x0 = hex_dsp.f32_clamp(st.crop.x, 0.0, iw)
+        let y0 = hex_dsp.f32_clamp(st.crop.y, 0.0, ih)
+        let x1 = hex_dsp.f32_clamp(st.crop.x + st.crop.w, x0, iw)
+        let y1 = hex_dsp.f32_clamp(st.crop.y + st.crop.h, y0, ih)
+        if x1 - x0 >= 1.0 && y1 - y0 >= 1.0 { return ShotRect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 } }
+    }
+    ShotRect { x: 0.0, y: 0.0, w: iw, h: ih }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn se_crop_or_full(st: ShotEditorState) -> ShotRect {
+    if st.has_crop && st.crop.w >= 1.0 && st.crop.h >= 1.0 { st.crop }
+    else { ShotRect { x: 0.0, y: 0.0, w: st.img.w.to_f32(), h: st.img.h.to_f32() } }
+}
+
+priv fn se_clamp_pan(mut st: ShotEditorState) {
+    let lay = se_compute_layout(st)
+    let mx = hex_dsp.f32_max((lay.frame_r.w - lay.stage.w) * 0.5 + 48.0, 0.0)
+    let my = hex_dsp.f32_max((lay.frame_r.h - lay.stage.h) * 0.5 + 48.0, 0.0)
+    st.pan_x = if lay.frame_r.w <= lay.stage.w { 0.0 } else { hex_dsp.f32_clamp(st.pan_x, -mx, mx) }
+    st.pan_y = if lay.frame_r.h <= lay.stage.h { 0.0 } else { hex_dsp.f32_clamp(st.pan_y, -my, my) }
+}
+
+priv fn se_zoom_by(mut st: ShotEditorState, factor: f32) {
+    let lay = se_compute_layout(st)
+    let cur = if st.zoom_is_100 { lay.fit / hex_dsp.f32_max(lay.base_fit, 0.0001) } else { st.zoom }
+    st.zoom_is_100 = false
+    st.zoom = hex_dsp.f32_clamp(cur * factor, SE_ZOOM_MIN, SE_ZOOM_MAX)
+    se_clamp_pan(mut st)
+    st.ui_dirty = true
+}
+
+priv fn se_zoom_fit(mut st: ShotEditorState) {
+    st.zoom_is_100 = false
+    st.zoom = 1.0
+    st.pan_x = 0.0
+    st.pan_y = 0.0
+    st.ui_dirty = true
+}
+
+priv fn se_zoom_100(mut st: ShotEditorState) {
+    st.zoom_is_100 = true
+    se_clamp_pan(mut st)
+    st.ui_dirty = true
+}
+
+// ---- Low-level pkg/ui canvas primitives ----
+
+priv fn se_add_hit(mut st: ShotEditorState, rect: ui.Rect, hit: ShotHit, enabled: bool, pointer: bool) {
+    if rect.w <= 0.0 || rect.h <= 0.0 { return }
+    st.hits.push(ShotHitItem { rect, hit, enabled, pointer })
+}
+
+priv fn se_quad(mut fb: ui.engine.FrameBuffers, r: ui.Rect, clip: ui.Rect, rad: f32, bw: f32, fill: ui.Color, border: ui.Color) {
+    if r.w <= 0.0 || r.h <= 0.0 { return }
+    fb.quads.push(ui.engine.quad(r, clip, ui.engine.QUAD_RECT, 0u32, rad, bw, fill, border, 0.0, 0.0, 0.0, 1.0))
+}
+
+priv fn se_quad_shadow(mut fb: ui.engine.FrameBuffers, r: ui.Rect, clip: ui.Rect, rad: f32, bw: f32, fill: ui.Color, border: ui.Color, blur: f32, dy: f32, sa: f32) {
+    if r.w <= 0.0 || r.h <= 0.0 { return }
+    fb.quads.push(ui.engine.quad(r, clip, ui.engine.QUAD_RECT, 0u32, rad, bw, fill, border, blur, dy, sa, 1.0))
+}
+
+priv fn se_line(mut fb: ui.engine.FrameBuffers, cix: u32, x0: f32, y0: f32, x1: f32, y1: f32, w: f32, ink: ui.Color) {
+    let len = std.f32.hypot(x1 - x0, y1 - y0)
+    fb.strokes.push(ui.engine.stroke_inst(
+        x0, y0, (x0 + x1) * 0.5, (y0 + y1) * 0.5, x1, y1,
+        hex_dsp.f32_max(w * 0.5, 0.4), len, 0.0, 1.0, 0.0, 0.0,
+        0u32, ui.engine.STROKE_LINE, ui.CAP_ROUND, ink, 1.0, cix,
+    ))
+}
+
+priv fn se_clip_round_slot(mut fb: ui.engine.FrameBuffers, r: ui.Rect, rad: f32) -> u32 {
+    let n = fb.clips.len()
+    if n >= ui.engine.MAX_CLIPS { return ui.engine.NO_CLIP }
+    fb.clips.push(ui.engine.clip_rect_uniform(r, rad))
+    n.to_u32()
+}
+
+priv fn se_draw_plate(mut fb: ui.engine.FrameBuffers, mut st: ShotEditorState, r: ui.Rect, full: ui.Rect, pal: Palette) {
+    let sa: f32 = if st.light { 0.11 } else { 0.42 }
+    let rim = if st.light { pal.group_border } else { pal.modal_rim }
+    se_quad_shadow(mut fb, r, full, r.h * 0.5, 1.0, pal.group_bg, rim, 14.0, 4.0, sa)
+    se_add_hit(mut st, r, .PopupShell, true, false)
+}
+
+priv fn se_draw_checker(mut fb: ui.engine.FrameBuffers, img_r: ui.Rect, clip: ui.Rect, pal: Palette) {
+    let vis = rect_intersect(img_r, clip)
+    if vis.w <= 1.0 || vis.h <= 1.0 { return }
+    let tile = hex_dsp.f32_max(12.0, std.f32.ceil(std.f32.sqrt(vis.w * vis.h / 360.0)))
+    let c_alt = ui.Color.mix_srgb(pal.control_well, pal.label_tertiary, 0.18)
+    let cols = std.f32.ceil(vis.w / tile).to_u64()
+    let rows = std.f32.ceil(vis.h / tile).to_u64()
+    for ry in 0..rows {
+        for rx in 0..cols {
+            if ((rx + ry) & 1) == 0 { continue }
+            let cr = ui.Rect.new(vis.x + rx.to_f32() * tile, vis.y + ry.to_f32() * tile, tile, tile)
+            se_quad(mut fb, cr, vis, 0.0, 0.0, c_alt, ui.Color.clear())
+        }
+    }
+}
+
+priv fn se_draw_dim_outside(mut fb: ui.engine.FrameBuffers, outer: ui.Rect, hole: ui.Rect, clip: ui.Rect, col: ui.Color) {
+    let hx0 = hex_dsp.f32_clamp(hole.x, outer.x, outer.x + outer.w)
+    let hy0 = hex_dsp.f32_clamp(hole.y, outer.y, outer.y + outer.h)
+    let hx1 = hex_dsp.f32_clamp(hole.x + hole.w, hx0, outer.x + outer.w)
+    let hy1 = hex_dsp.f32_clamp(hole.y + hole.h, hy0, outer.y + outer.h)
+    let ox1 = outer.x + outer.w
+    let oy1 = outer.y + outer.h
+    se_quad(mut fb, ui.Rect.new(outer.x, outer.y, outer.w, hy0 - outer.y), clip, 0.0, 0.0, col, ui.Color.clear())
+    se_quad(mut fb, ui.Rect.new(outer.x, hy1, outer.w, oy1 - hy1), clip, 0.0, 0.0, col, ui.Color.clear())
+    se_quad(mut fb, ui.Rect.new(outer.x, hy0, hx0 - outer.x, hy1 - hy0), clip, 0.0, 0.0, col, ui.Color.clear())
+    se_quad(mut fb, ui.Rect.new(hx1, hy0, ox1 - hx1, hy1 - hy0), clip, 0.0, 0.0, col, ui.Color.clear())
+}
+
+priv fn se_shot_rect_to_view(lay: ShotLayout, r: ShotRect) -> ui.Rect {
+    let tl = se_shot_to_view(lay, ShotPt { x: r.x, y: r.y })
+    ui.Rect.new(tl.x, tl.y, r.w * lay.fit, r.h * lay.fit)
+}
+
+priv fn se_draw_ellipse_gpu(mut fb: ui.engine.FrameBuffers, r: ui.Rect, cix: u32, lw: f32, filled: bool, col: ui.Color) {
+    if r.w <= 0.5 || r.h <= 0.5 { return }
+    let cx = r.x + r.w * 0.5
+    let cy = r.y + r.h * 0.5
+    let rx = r.w * 0.5
+    let ry = r.h * 0.5
+    let segs: u64 = 48
+    let px = cx + rx
+    let py = cy
+    for i in 1..=segs {
+        let a = (i.to_f32() / segs.to_f32()) * IC_TAU
+        let nx = cx + std.f32.cos(a) * rx
+        let ny = cy + std.f32.sin(a) * ry
+        if filled {
+            fb.tris.push(ui.engine.tri_solid(cx, cy, px, py, nx, ny, col, 1.0, cix, 0u32))
+        } else {
+            se_line(mut fb, cix, px, py, nx, ny, lw, col)
+        }
+        px = nx
+        py = ny
+    }
+}
+
+priv fn se_update_slider(mut st: ShotEditorState, vx: f32) {
+    let tr = st.slider_track
+    if tr.w <= SE_SLIDER_KNOB { return }
+    let f = ui.clamp01((vx - tr.x - SE_SLIDER_KNOB * 0.5) / (tr.w - SE_SLIDER_KNOB))
+    let at = se_active_tool(st)
+    if at is .Spotlight {
+        let nv = std.f32.round(f * 95.0).to_u8()
+        if nv != st.dim {
+            if !st.drag_pushed_undo {
+                se_push_undo(mut st)
+                st.drag_pushed_undo = true
+            }
+            st.dim = nv
+            if se_last_redact_idx(st) >= 0 { st.raster_rev += 1 }
+            st.ui_dirty = true
+        }
+    } else if at is .Redact {
+        let s = se_active_style(st)
+        let nv = std.f32.round(1.0 + f * 99.0).to_u8()
+        if nv != s.strength {
+            let push = !st.drag_pushed_undo && st.tool is .Select && st.sel >= 0
+            if push { st.drag_pushed_undo = true }
+            s.strength = nv
+            se_apply_style(mut st, s, push)
+        }
+    }
+}
+
+priv fn se_apply_picker_choice(mut st: ShotEditorState, idx: u64) {
+    let s = se_active_style(st)
+    let at = se_active_tool(st)
+    let changed = true
+    match st.open_picker {
+        .Color => if idx < 10 { s.color = if at is .Highlight { SE_SWATCH_HIGHLIGHTERS[idx] } else { SE_SWATCH_PALETTE[idx] } } else { changed = false }
+        .Width => if idx < 9 { s.size = SE_WIDTHS[idx] } else { changed = false }
+        .Font => if idx < 12 { s.size = SE_FONT_SIZES[idx] } else { changed = false }
+        .TextStyle => if idx < 5 { s.text = SE_TEXT_STYLES[idx] } else { changed = false }
+        .Mask => if idx < 4 { s.redaction = SE_REDACT_MODES[idx] } else { changed = false }
+        .Opacity => if idx < 5 { s.opacity = SE_OPACITIES[idx] } else { changed = false }
+        .Aspect => {
+            changed = false
+            if idx < 5 {
+                st.crop_aspect = SE_ASPECTS[idx]
+                let ratio = se_aspect_ratio(st.crop_aspect)
+                if ratio > 0.0 {
+                    se_push_undo(mut st)
+                    st.crop = se_fit_aspect(se_crop_or_full(st), ratio, st.img.w.to_f32(), st.img.h.to_f32())
+                    st.has_crop = true
+                }
+            }
+        }
+    }
+    if changed { se_apply_style(mut st, s, true) }
+    st.popup = .None
+    st.ui_dirty = true
+}

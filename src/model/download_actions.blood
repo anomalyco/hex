@@ -1,0 +1,254 @@
+/// Runtime lifecycle for warm background model swaps and SHA-256-verified in-app model downloads.
+namespace hex
+
+/// Stages a background model swap without interrupting the active resident model.
+priv fn stage_model_swap(path: str, mut swap: WarmModelPool, mut ls: LiveSettings, mut hist_st: HistoryUiState) -> bool needs { hex_host.AsrHost, std.sys.Fs, std.sys.Stdio } {
+    if swap.active_handle != 0 && path_eq(path, swap.active_path) && swap.active_device == ls.compute_device && !swap.is_warming() { return true }
+    if validate_gguf_model_file(path) is .Err(reason) {
+        std.sys.Stdio.eprintln("error: refused invalid model ${path}: ${reason}")
+        hist_st.status_note = "Invalid model file"
+        hist_st.dirty = true
+        return false
+    }
+    let next = host_asr_load_async(path, ls.compute_device.use_gpu(), 0)
+    if next == 0 {
+        hist_st.status_note = "Model load failed"
+        hist_st.dirty = true
+        return false
+    }
+    let _ = host_asr_set_language(next, ls.model_lang)
+    let superseded = swap.begin_stage(next, path, ls.compute_device)
+    if superseded != 0 { host_asr_free(superseded) }
+    hist_st.status_note = "Warming ${model_display_name(path)}…"
+    hist_st.dirty = true
+    true
+}
+
+/// Polls any background model swap, promoting when idle or auto-retrying on CPU if Metal fails.
+priv fn poll_model_swap(mut app: LiveRuntime, mut db: bsqlite.Database) needs { hex_host.AsrHost, std.sys.Fs, std.sys.Stdio } {
+    if !app.models.is_warming() { return }
+    let st = host_asr_ready_state(app.models.staging_handle)
+    let err = if st is .Failed { host_asr_last_error() } else { "" }
+    match app.models.poll_stage(st, err, !app.machine.is_active() && app.retranscribe is .None && app.meetings.in_flight is .None && app.drop.asr_job_id == 0) {
+        SwapOutcome.Idle => ()
+        SwapOutcome.Promoted { old_handle } => {
+            if old_handle != 0 { host_asr_free(old_handle) }
+            let first_model = app.settings.model_path.len() == 0
+            let asr = app.models.active_handle
+            app.settings.model_path = app.models.active_path.clone()
+            app.settings.model_label = path_basename(app.settings.model_path)
+            app.models.unloaded_idle = false
+            app.settings.last_model_state = AsrReadyState.Ready
+            let caps = host_asr_get_caps(asr)
+            app.settings.asr_max_audio_ms = caps.max_audio_ms
+            let _ = host_asr_set_language(asr, app.settings.model_lang)
+            if first_model && load_text_setting(mut db, "live_preview") is .None {
+                app.settings.live_preview = model_family_streams(app.models.active_family)
+            }
+            sync_live_preview_mode(mut app)
+            save_setting_quiet(mut db, "model_path", app.settings.model_path)
+            app.history.models = discover_models_in(app.settings.model_path, live_hex_models_dir(app.settings), app.settings.blood_hex_home)
+            app.history.status_note = ""
+            app.menu.last_refresh_ns = 0
+            app.history.dirty = true
+            std.sys.Stdio.eprintln("[blood-hex] model_promoted path=${app.settings.model_label} device=${app.models.active_device.slug()} stream=${caps.supports_streaming} max_ms=${caps.max_audio_ms}")
+        }
+        SwapOutcome.RetryCpu => {
+            let gpu_name = if std.os.macos() { "Metal" } else { "GPU" }
+            std.sys.Stdio.eprintln("warning: ${gpu_name} load failed for ${app.models.staging_path} (${err}); retrying on CPU")
+            let cpu_h = host_asr_load_async(app.models.staging_path, false, 0)
+            let failed_gpu = app.models.begin_cpu_retry(cpu_h)
+            if failed_gpu != 0 { host_asr_free(failed_gpu) }
+            if cpu_h != 0 {
+                let _ = host_asr_set_language(cpu_h, app.settings.model_lang)
+                app.history.status_note = "Retrying ${model_display_name(app.models.staging_path)} on CPU…"
+            } else {
+                let _ = app.models.clear_staging()
+                app.history.status_note = "Model load failed"
+            }
+            app.history.dirty = true
+        }
+        SwapOutcome.Failed => {
+            let dead = app.models.clear_staging()
+            if dead != 0 { host_asr_free(dead) }
+            std.sys.Stdio.eprintln("error: warm model swap failed: ${app.models.last_error}")
+            app.history.status_note = "Model load failed"
+            app.history.dirty = true
+        }
+    }
+}
+
+@derive(Copy)
+priv struct ModelDownloadRuntime {
+    next_job_id: u64 = 1
+    active_job_id: u64 = 0
+    handled_job_id: u64 = 0
+    last_pct: u64 = 0
+}
+
+priv fn dl_action_allowed(rt: ModelDownloadRuntime, act: ModelDownloadAction) -> bool {
+    match act {
+        ModelDownloadAction.Start { slot } => rt.active_job_id == 0 && (slot != MODEL_SLOT_CLEANUP || cleanup_model_download_supported())
+        ModelDownloadAction.Cancel => true
+    }
+}
+
+priv fn dl_reserve_job(mut rt: ModelDownloadRuntime) -> Option<u64> {
+    if rt.active_job_id != 0 { return .None }
+    let jid = rt.next_job_id
+    rt.next_job_id += 1
+    .Some(jid)
+}
+
+priv fn dl_mark_started(mut rt: ModelDownloadRuntime, mut snap: ModelDownloadSnap, jid: u64, slot: u64, bytes_total: u64) {
+    rt.active_job_id = jid
+    rt.last_pct = 0
+    snap.state = DL_STATE_DOWNLOADING
+    snap.slot = slot
+    snap.bytes_done = 0
+    snap.bytes_total = bytes_total
+    snap.failed_slot = 0
+}
+
+priv fn dl_apply_progress(
+    mut rt: ModelDownloadRuntime,
+    mut snap: ModelDownloadSnap,
+    st: u64,
+    slot: u64,
+    done_b: u64,
+    total_b: u64,
+    warming: bool,
+) -> bool {
+    let prev_st = snap.state
+    let next = ModelDownloadSnap {
+        state: st,
+        slot,
+        bytes_done: done_b,
+        bytes_total: total_b,
+        cleanup_warming: warming,
+        failed_slot: 0,
+    }
+    let pct = next.percent()
+    if st != prev_st || pct != rt.last_pct {
+        snap.state = next.state
+        snap.slot = next.slot
+        snap.bytes_done = next.bytes_done
+        snap.bytes_total = next.bytes_total
+        snap.cleanup_warming = next.cleanup_warming
+        snap.failed_slot = 0
+        rt.last_pct = pct
+        return true
+    }
+    false
+}
+
+priv fn dl_finalize(
+    mut rt: ModelDownloadRuntime,
+    mut snap: ModelDownloadSnap,
+    st: u64,
+    jid: u64,
+    slot: u64,
+    warming: bool,
+) -> bool {
+    if rt.active_job_id == 0 || jid != rt.active_job_id || jid == rt.handled_job_id { return false }
+    if st != DL_STATE_DONE && st != DL_STATE_CANCELLED && st != DL_STATE_FAILED { return false }
+    rt.handled_job_id = jid
+    rt.active_job_id = 0
+    snap.state = DL_STATE_IDLE
+    snap.slot = 0
+    snap.bytes_done = 0
+    snap.bytes_total = 0
+    snap.cleanup_warming = warming
+    snap.failed_slot = if st == DL_STATE_FAILED { slot + 1 } else { 0 }
+    true
+}
+
+priv fn apply_model_download_action(mut app: LiveRuntime, act: ModelDownloadAction)
+    needs { hex_host.StatusHost, hex_host.PasteHost, std.sys.Env, std.sys.Stdio }
+{
+    match act {
+        ModelDownloadAction.Cancel => {
+            host_download_cancel()
+            app.history.status_note = "Cancelling download…"
+            app.history.dirty = true
+        }
+        ModelDownloadAction.Start { slot } => {
+            if !dl_action_allowed(app.downloads, act) { return }
+            let .Some(m) = core_download_model(slot) else { return }
+            let dir = live_hex_models_dir(app.settings)
+            if dir.len() == 0 {
+                app.history.status_note = "Could not locate models folder"
+                app.history.dirty = true
+                return
+            }
+            let hf_env = env_or("HF_ENDPOINT", "")
+            let url = core_model_download_url(m, hf_env)
+            let ua = "hex/${host_app_version()}"
+            let .Some(jid) = dl_reserve_job(mut app.downloads) else { return }
+            if host_download_start(jid, slot, m.kind, url, dir, m.filename, m.bytes, m.sha256, ua) {
+                dl_mark_started(mut app.downloads, mut app.settings.download, jid, slot, m.bytes)
+                app.history.status_note = "Downloading ${m.display_name}…"
+                app.history.dirty = true
+                std.sys.Stdio.eprintln("[blood-hex] model_download start slot=${slot} file=${m.filename} bytes=${m.bytes}")
+            } else {
+                app.settings.download.failed_slot = slot + 1
+                app.history.status_note = "Could not start download for ${m.display_name}"
+                app.history.dirty = true
+            }
+        }
+    }
+}
+
+priv fn step_model_downloads(mut app: LiveRuntime)
+    needs { hex_host.StatusHost, hex_host.AsrHost, hex_host.CleanupHost, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+{
+    let warming = app.cleanup_loader.is_active()
+    if warming != app.settings.download.cleanup_warming {
+        app.settings.download.cleanup_warming = warming
+        app.history.dirty = true
+    }
+    if app.downloads.active_job_id == 0 { return }
+    let (st, jid, slot, done_b, total_b, err_msg) = host_download_poll()
+    if jid != app.downloads.active_job_id || jid == app.downloads.handled_job_id { return }
+
+    if st >= DL_STATE_WAITING_LOCK && st <= DL_STATE_INSTALLING {
+        if dl_apply_progress(mut app.downloads, mut app.settings.download, st, slot, done_b, total_b, warming) {
+            app.history.dirty = true
+        }
+        return
+    }
+
+    if dl_finalize(mut app.downloads, mut app.settings.download, st, jid, slot, warming) {
+        if st == DL_STATE_DONE {
+            if core_download_model(slot) is .Some(m) {
+                std.sys.Stdio.eprintln("[blood-hex] model_download done slot=${slot} file=${m.filename}")
+                if m.kind == DL_KIND_GGUF {
+                    let models_dir = live_hex_models_dir(app.settings)
+                    app.history.models = discover_models_in(app.settings.model_path, models_dir, app.settings.blood_hex_home)
+                    app.menu.last_refresh_ns = 0
+                    let dest = path_join(models_dir, m.filename)
+                    if app.models.active_handle == 0 && !app.models.is_warming() {
+                        let _ = stage_model_swap(dest, mut app.models, mut app.settings, mut app.history)
+                    } else {
+                        sync_live_preview_mode(mut app)
+                        app.history.status_note = "Downloaded ${m.display_name}"
+                    }
+                } else {
+                    if app.cleanup is .None && !app.cleanup_loader.is_active() {
+                        app.cleanup_loader = cleanup_start_default(false)
+                        app.settings.download.cleanup_warming = app.cleanup_loader.is_active()
+                    }
+                    app.history.status_note = "Smart Cleanup installed"
+                }
+            }
+        } else if st == DL_STATE_CANCELLED {
+            app.history.status_note = "Download cancelled"
+            std.sys.Stdio.eprintln("[blood-hex] model_download cancelled slot=${slot}")
+        } else {
+            let reason = if err_msg.len() > 0 { err_msg } else { "Download failed" }
+            app.history.status_note = reason.clone()
+            std.sys.Stdio.eprintln("[blood-hex] model_download failed slot=${slot}: ${reason}")
+        }
+        app.history.dirty = true
+    }
+}

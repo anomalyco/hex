@@ -1,0 +1,778 @@
+namespace hex
+
+priv fn atst_mkdir(path: str) -> bool needs { std.sys.Fs } {
+    (try std.sys.Fs.make_dir_all(path)).is_ok()
+}
+
+priv fn atst_write(path: str, text: str) -> bool needs { std.sys.Fs } {
+    (try std.sys.write_text(path, text)).is_ok()
+}
+
+priv fn atst_marked_json() -> str {
+    "{\"version\":1,\"id\":\"chart-note\",\"createdAtMs\":1777000000123,\"durationMs\":3200,\"target\":{\"mode\":\"window\",\"app\":\"Example\",\"displayId\":1,\"frame\":{\"x\":0,\"y\":0,\"width\":400,\"height\":300,\"scale\":1}},\"transcript\":{\"source\":\"hex\",\"text\":\"Move this\",\"segments\":[{\"t0\":400,\"t1\":1050,\"text\":\"Move this\"}],\"words\":[{\"t0\":400,\"t1\":650,\"text\":\"Move\"},{\"t0\":700,\"t1\":1050,\"text\":\"this\"}]},\"strokes\":[{\"t0\":600,\"t1\":790,\"fw\":400,\"fh\":300,\"pts\":[1000,2000,0,5000,2000,190]}],\"marks\":[{\"id\":\"m1\",\"strokes\":[0],\"t0\":600,\"t1\":790,\"boxNorm\":[0.1,0.2,0.5,0.2],\"shape\":\"line\",\"description\":\"underline\",\"frame\":\"frames/frame-01.png\"}],\"events\":[],\"keyframes\":[{\"index\":1,\"t\":790,\"reason\":\"mark\",\"file\":\"frames/frame-01.png\",\"event\":\"underline\",\"markId\":\"m1\"}],\"contactSheet\":\"contact-sheet.png\",\"video\":\"recording.mp4\",\"videoOffsetMs\":120,\"audio\":\"audio.wav\",\"audioStoppedAtMs\":3000,\"destination\":{\"session\":\"example-session\",\"title\":\"Example\",\"via\":\"chosen\"}}"
+}
+
+priv fn atst_parse_ok(src: str) -> AnnotationPackage {
+    match annot_parse_package_json(src) {
+        .Ok(p) => p,
+        .Err(e) => {
+            assert e == ""
+            AnnotationPackage {}
+        }
+    }
+}
+
+priv fn atst_update_ok(src: str, dest: Option<AnnotationDestination>) -> str {
+    match annot_update_destination_json(src, dest) {
+        .Ok(s) => s,
+        .Err(e) => {
+            assert e == ""
+            ""
+        }
+    }
+}
+
+priv fn atst_dest(opt: Option<AnnotationDestination>) -> AnnotationDestination {
+    match opt {
+        .Some(d) => d.clone(),
+        .None => AnnotationDestination {}
+    }
+}
+
+priv fn atst_pkg(id: str, created_at_ms: u64, title: str, video: bool, audio: bool, pinned: bool) -> AnnotationPackage {
+    let a: Annotation = Annotation { id: id.clone(), created_at_ms: created_at_ms, duration_ms: 5000 }
+    a.target.app = "Example"
+    a.target.title = title.clone()
+    if video { a.video = "recording.mp4" }
+    if audio { a.audio = "audio.wav" }
+    a.pinned = pinned
+    AnnotationPackage { annotation: a }
+}
+
+priv fn atst_item(id: str, dir: str, created_at_ms: u64, is_legacy: bool, pinned: bool, video: bool, audio: bool) -> DiscoveredAnnotation {
+    DiscoveredAnnotation { id: id.clone(), dir: dir.clone(), manifest_path: "", is_legacy: is_legacy, created_at_ms: created_at_ms, duration_ms: 1000, summary: "", contact_sheet: "", has_video: video, has_audio: audio, pinned: pinned, destination_title: "" }
+}
+
+test "annot format clock, length, parse clock, seek and keyframe budget" {
+    assert annot_format_clock(0) == "0:00" && annot_format_clock(4_000) == "0:04"
+    assert annot_format_clock(83_000) == "1:23" && annot_format_clock(3_600_000) == "60:00"
+    assert annot_format_length(0) == "0:00" && annot_format_length(83_000) == "1:23"
+    assert annot_format_length(3_600_000) == "1:00:00" && annot_format_length(3_661_000) == "1:01:01"
+    assert annot_parse_clock_ms("1:23") == .Some(83_000) && annot_parse_clock_ms(" 0:04.500 ") == .Some(4_500)
+    assert annot_parse_clock_ms("90") == .Some(90_000) && annot_parse_clock_ms("250ms") == .Some(250) && annot_parse_clock_ms("1.5s") == .Some(1_500)
+    assert annot_parse_clock_ms("nope") is .None && annot_parse_clock_ms("-5") is .None
+    assert annot_parse_clock_ms("1:bad") is .None && annot_parse_clock_ms("999999999999999999999:00") is .None
+    assert annot_video_seek_ms(5_000, 120) == 4_880 && annot_video_seek_ms(100, 120) == 0
+    assert annot_video_seek_ms(500, -250) == 750 && annot_video_seek_ms(0, 0) == 0
+    assert annot_video_seek_ms(std.u64.MAX, -5) == std.u64.MAX && annot_video_seek_ms(std.u64.MAX, 10) == std.u64.MAX - 10
+    assert annot_keyframe_budget(0) == 6 && annot_keyframe_budget(20_000) == 6 && annot_keyframe_budget(39_999) == 6
+    assert annot_keyframe_budget(40_000) == 7 && annot_keyframe_budget(60_000) == 8 && annot_keyframe_budget(140_000) == 12 && annot_keyframe_budget(9_999_999) == 12
+}
+
+test "annot codec round-trips marked v1 and preserves additive fields" {
+    let pkg: AnnotationPackage = atst_parse_ok(atst_marked_json())
+    assert !pkg.wrapped && pkg.format_version == 1
+    let a: Annotation = pkg.annotation.clone()
+    assert a.version == 1 && a.id == "chart-note" && a.created_at_ms == 1_777_000_000_123 && a.duration_ms == 3200
+    assert a.target.mode == "window" && a.target.app == "Example" && a.target.display_id == 1
+    assert a.target.frame.width == 400.0 && a.target.frame.height == 300.0 && a.target.frame.scale == 1.0
+    let tr: AnnotationTranscript = match a.transcript.clone() { .Some(t) => t, .None => AnnotationTranscript {} }
+    assert tr.source == "hex" && tr.text == "Move this" && tr.segments.len() == 1 && tr.words.len() == 2
+    assert tr.segments[0].t0 == 400 && tr.segments[0].t1 == 1050 && tr.words[1].text == "this"
+    assert a.strokes.len() == 1 && a.strokes[0].pts.len() == 6 && a.strokes[0].t0 == 600 && a.strokes[0].t1 == 790 && a.strokes[0].fw == 400 && a.strokes[0].fh == 300
+    assert a.strokes[0].pts[0] == 1000 && a.strokes[0].pts[5] == 190
+    assert a.marks.len() == 1 && a.marks[0].id == "m1" && a.marks[0].description == "underline" && a.marks[0].frame == "frames/frame-01.png"
+    assert a.marks[0].box_norm.x0 == 0.1 && a.marks[0].box_norm.y0 == 0.2 && a.marks[0].box_norm.x1 == 0.5 && a.marks[0].box_norm.y1 == 0.2
+    assert a.keyframes.len() == 1 && a.keyframes[0].index == 1 && a.keyframes[0].t == 790 && a.keyframes[0].mark_id == "m1"
+    assert a.contact_sheet == "contact-sheet.png" && a.video == "recording.mp4" && a.video_offset_ms == 120 && a.audio == "audio.wav" && a.audio_stopped_at_ms == 3000
+    let dest: AnnotationDestination = atst_dest(a.destination)
+    assert dest.session == "example-session" && dest.title == "Example" && dest.via == "chosen"
+    let json: str = annot_serialize_package_json(pkg)
+    assert atst_parse_ok(json) == pkg
+    let wrapped = "{\"formatVersion\":1,\"annotation\":{\"version\":1,\"id\":\"wrapped-note\",\"createdAtMs\":1777000000000,\"durationMs\":1000,\"futureField\":{\"x\":123}},\"outerExtra\":\"keep\"}"
+    let wpkg: AnnotationPackage = atst_parse_ok(wrapped)
+    assert wpkg.extra.len() == 1 && wpkg.extra[0].key == "outerExtra" && wpkg.extra[0].raw_json == "\"keep\""
+    assert wpkg.annotation.extra.len() == 1 && wpkg.annotation.extra[0].key == "futureField" && wpkg.annotation.extra[0].raw_json == "{\"x\":123}"
+    let dest2 = AnnotationDestination { session: "example-session", title: "Example", via: "chosen", sent_at_ms: 1_777_000_000_999, server: "local" }
+    let upkg: AnnotationPackage = atst_parse_ok(atst_update_ok(wrapped, .Some(dest2)))
+    assert upkg.extra.len() == 1 && upkg.extra[0].key == "outerExtra" && upkg.extra[0].raw_json == "\"keep\""
+    assert upkg.annotation.extra.len() == 1 && upkg.annotation.extra[0].key == "futureField" && upkg.annotation.extra[0].raw_json == "{\"x\":123}"
+    let ud: AnnotationDestination = atst_dest(upkg.annotation.destination)
+    assert ud.session == "example-session" && ud.title == "Example" && ud.via == "chosen" && ud.sent_at_ms == 1_777_000_000_999 && ud.server == "local"
+    let cpkg: AnnotationPackage = atst_parse_ok(atst_update_ok(wrapped, .None))
+    assert cpkg.annotation.destination is .None && cpkg.extra.len() == 1 && cpkg.annotation.extra.len() == 1
+    let bad_ver = "{\"formatVersion\":2,\"annotation\":{\"version\":1,\"id\":\"x\"}}"
+    assert annot_parse_package_json(bad_ver) is .Err
+    assert annot_update_destination_json(bad_ver, .None) is .Err
+    assert annot_parse_package_json("{\"formatVersion\":1,\"annotation\":{\"version\":1,\"id\":\"x\"") is .Err
+    assert annot_parse_package_json("{\"formatVersion\":1,\"annotation\":{\"version\":1,\"id\":\"x\",\"strokes\":[{\"t0\":0,\"t1\":1,\"pts\":[1000,2000,0,5000]}]}}") is .Err
+}
+
+test "annot safe paths, dir names, atomic publish, discovery and retention" {
+    assert annot_is_safe_rel_path("frames/frame-01.png") && annot_is_safe_rel_path("recording.mp4")
+    assert !annot_is_safe_rel_path("") && !annot_is_safe_rel_path("../escape.png") && !annot_is_safe_rel_path("frames/../escape.png")
+    assert !annot_is_safe_rel_path("/abs/path.png") && !annot_is_safe_rel_path("frames\\frame.png") && !annot_is_safe_rel_path("a//b.png")
+    assert !annot_is_safe_rel_path("./a.png") && !annot_is_safe_rel_path("a:b.png")
+    assert annot_format_dir_name(1_777_000_000_123, 15, 255) == "1777000000123-000000000000000f00000000000000ff.hexannotation"
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-atst-store-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let pub_dir = path_join(root, "pub.hexannotation")
+        let pkg: AnnotationPackage = atst_pkg("pub-one", 1_777_000_000_100, "Published", true, true, false)
+        let manifest: str = match annot_publish_manifest(pub_dir, pkg) {
+            .Ok(p) => p
+            .Err(e) => {
+                assert e == ""
+                ""
+            }
+        }
+        assert manifest == path_join(pub_dir, "annotation.json")
+        let has_manifest: bool = try { std.sys.Fs.exists(manifest)? } catch { std.sys.IoError { .. } => false }
+        let has_tmp: bool = try { std.sys.Fs.exists("${pub_dir}/annotation.json.tmp")? } catch { std.sys.IoError { .. } => false }
+        assert has_manifest && !has_tmp
+        let (read_pkg, read_legacy): (AnnotationPackage, bool) = match annot_read_dir(pub_dir) {
+            .Ok(v) => v
+            .Err(e) => {
+                assert e == ""
+                (AnnotationPackage {}, false)
+            }
+        }
+        assert read_pkg == pkg && !read_legacy
+        let no_id_dir = "${root}/noid.hexannotation"
+        assert atst_mkdir(no_id_dir) && atst_write("${no_id_dir}/annotation.json", annot_serialize_package_json(atst_pkg("", 1, "Bad", false, false, false)))
+        assert annot_read_dir(no_id_dir) is .Err
+        let disc_root = "${root}/disc"
+        assert atst_mkdir(disc_root)
+        let legacy_dir = "${disc_root}/dup.scrawl"
+        let new_dir = path_join(disc_root, "dup-new.hexannotation")
+        let newer_dir = "${disc_root}/newer.hexannotation"
+        let partial_dir = "${disc_root}/partial.hexannotation"
+        assert atst_mkdir(legacy_dir) && atst_mkdir(new_dir) && atst_mkdir(newer_dir) && atst_mkdir(partial_dir)
+        assert atst_write("${legacy_dir}/scrawl.json", annot_serialize_package_json(atst_pkg("dup", 1_700_000_000_000, "Old Dup", false, false, false)))
+        assert atst_write("${new_dir}/annotation.json", annot_serialize_package_json(atst_pkg("dup", 1_700_000_000_100, "New Dup", true, false, false)))
+        assert atst_write("${newer_dir}/annotation.json", annot_serialize_package_json(atst_pkg("newest", 1_700_000_000_500, "Newest", true, true, true)))
+        assert atst_write("${partial_dir}/scrawl.json", annot_serialize_package_json(atst_pkg("partial", 1_700_000_000_200, "Partial", false, false, false)))
+        let roots: Vec<str> = [disc_root.clone()]
+        let found: Vec<DiscoveredAnnotation> = annot_discover(roots.view_of())
+        assert found.len() == 2
+        assert found[0].id == "newest" && found[0].created_at_ms == 1_700_000_000_500 && found[0].pinned && found[0].has_video && found[0].has_audio && !found[0].is_legacy
+        assert found[1].id == "dup" && !found[1].is_legacy && found[1].dir == new_dir && found[1].summary == "New Dup" && found[1].manifest_path == path_join(new_dir, "annotation.json")
+        let now_ms: u64 = 100 * 86_400_000
+        let items: Vec<DiscoveredAnnotation> = [
+            atst_item("fresh", "/tmp/bh-test-atst-fresh", now_ms - 86_400_000, false, false, true, true),
+            atst_item("media", "/tmp/bh-test-atst-media", now_ms - 4 * 86_400_000, false, false, true, true),
+            atst_item("old", "/tmp/bh-test-atst-old", now_ms - 12 * 86_400_000, false, false, true, true),
+            atst_item("pinned", "/tmp/bh-test-atst-pinned", now_ms - 20 * 86_400_000, false, true, true, true),
+            atst_item("legacy", "/tmp/bh-test-atst-legacy", now_ms - 20 * 86_400_000, true, false, true, true),
+        ]
+        let plan: AnnotPruneBatch = annot_plan_retention(items.view_of(), now_ms, 3, 10)
+        assert plan.expire_dirs.len() == 1 && plan.expire_dirs[0] == "/tmp/bh-test-atst-old"
+        assert plan.prune_media_files.len() == 2 && plan.prune_media_files[0] == path_join("/tmp/bh-test-atst-media", "recording.mp4") && plan.prune_media_files[1] == path_join("/tmp/bh-test-atst-media", "audio.wav")
+    }
+}
+
+test "annot sketch simplify, classify, group marks and autocrop" {
+    let base: AnnotationStroke = AnnotationStroke { t0: 600, t1: 790, fw: 400, fh: 300, color: "red", width: 3.0, tool: "", pts: [0, 0, 0, 5000, 0, 95, 10000, 0, 190] }
+    let simplified = annot_simplify_stroke(base, 10.0)
+    assert simplified.pts.len() == 6 && simplified.pts[0] == 0 && simplified.pts[1] == 0 && simplified.pts[2] == 0 && simplified.pts[3] == 10000 && simplified.pts[4] == 0 && simplified.pts[5] == 190
+    assert simplified.t0 == 600 && simplified.t1 == 790 && simplified.width == 3.0 && simplified.color == "red"
+    let bent = annot_simplify_stroke(AnnotationStroke { t0: 1, t1: 2, fw: 400, fh: 300, pts: [0, 0, 0, 5000, 3000, 1, 10000, 0, 2] }, 10.0)
+    let coarse = annot_simplify_stroke(AnnotationStroke { t0: 1, t1: 2, fw: 400, fh: 300, pts: [0, 0, 0, 5000, 3000, 1, 10000, 0, 2] }, 5000.0)
+    let two = annot_simplify_stroke(AnnotationStroke { t0: 1, t1: 2, pts: [0, 0, 0, 10000, 0, 1] }, 10.0)
+    let unchanged = annot_simplify_stroke(base, -1.0)
+    assert bent.pts.len() == 9 && coarse.pts.len() == 6 && two.pts.len() == 6 && unchanged.pts.len() == 9
+    let underline = annot_classify_stroke(AnnotationStroke { fw: 400, fh: 300, pts: [1000, 9000, 0, 8000, 9000, 100] })
+    let vertical = annot_classify_stroke(AnnotationStroke { fw: 400, fh: 300, pts: [5000, 1000, 0, 5000, 8000, 100] })
+    let circle = annot_classify_stroke(AnnotationStroke { fw: 400, fh: 300, pts: [7000,5000,0, 6414,6414,20, 5000,7000,40, 3586,6414,60, 3000,5000,80, 3586,3586,100, 5000,3000,120, 6414,3586,140, 7000,5000,160] })
+    let rect = annot_classify_stroke(AnnotationStroke { fw: 400, fh: 300, pts: [2000,2000,0, 8000,2000,40, 8000,6000,80, 2000,6000,120, 2000,2000,160] })
+    let dot = annot_classify_stroke(AnnotationStroke { fw: 400, fh: 300, pts: [5000, 5000, 0] })
+    assert underline.0 == "line" && underline.1 == "underline" && vertical.0 == "line" && vertical.1 == "vertical line"
+    assert circle.0 == "circle" && circle.1 == "circled area" && rect.0 == "rect" && rect.1 == "boxed area"
+    assert dot.0 == "dot" && dot.1 == "point"
+    let strokes_vec: Vec<AnnotationStroke> = [
+        AnnotationStroke { t0: 600, t1: 790, fw: 400, fh: 300, pts: [1000, 2000, 0, 5000, 4000, 190] },
+        AnnotationStroke { t0: 900, t1: 1000, fw: 400, fh: 300, pts: [4000, 3000, 0, 7000, 5000, 100] },
+        AnnotationStroke { t0: 5000, t1: 6000, fw: 400, fh: 300, pts: [1000, 1000, 0, 3000, 3000, 200] },
+    ]
+    let marks: Vec<AnnotationMark> = annot_group_marks(strokes_vec.view_of())
+    assert marks.len() == 2
+    assert marks[0].id == "m1" && marks[0].strokes.len() == 2 && marks[0].strokes[0] == 0 && marks[0].strokes[1] == 1 && marks[0].t0 == 600 && marks[0].t1 == 1000
+    assert marks[0].box_norm.x0 == 0.1 && marks[0].box_norm.y0 == 0.2 && marks[0].box_norm.x1 == 0.7 && marks[0].box_norm.y1 == 0.5
+    assert marks[1].id == "m2" && marks[1].strokes.len() == 1 && marks[1].strokes[0] == 2 && marks[1].t0 == 5000 && marks[1].t1 == 6000
+    let full_marks: Vec<AnnotationMark> = [AnnotationMark { id: "full", box_norm: NormBox { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0 } }]
+    let no_events: Vec<AnnotationEvent> = []
+    assert annot_compute_autocrop(full_marks.view_of(), no_events.view_of(), 400.0, 300.0) is .None
+    let corner_marks: Vec<AnnotationMark> = [AnnotationMark { id: "corner", box_norm: NormBox { x0: 0.05, y0: 0.05, x1: 0.15, y1: 0.15 } }]
+    let crop = annot_compute_autocrop(corner_marks.view_of(), no_events.view_of(), 400.0, 300.0)
+    assert crop is .Some
+    if crop is .Some(b) { assert b.x0 == 0.0 && b.y0 == 0.0 && std.f64.abs(b.x1 - 0.35) < 0.0001 && std.f64.abs(b.y1 - 0.28) < 0.0001 }
+}
+
+test "annot keyframes budget, mark merge, binding and contact sheet layout" {
+    let no_marks: Vec<AnnotationMark> = []
+    let clicks: Vec<AnnotationEvent> = [
+        AnnotationEvent { t: 1000, kind: "left_click", detail: "Go" }, AnnotationEvent { t: 2000, kind: "click", detail: "" },
+        AnnotationEvent { t: 3000, kind: "click", detail: "" }, AnnotationEvent { t: 4000, kind: "click", detail: "" },
+        AnnotationEvent { t: 5000, kind: "click", detail: "" }, AnnotationEvent { t: 6000, kind: "click", detail: "" },
+        AnnotationEvent { t: 7000, kind: "click", detail: "" },
+    ]
+    let no_transcript: Option<AnnotationTranscript> = .None
+    let capped: Vec<AnnotationKeyframe> = annot_select_keyframes(30_000, no_marks.view_of(), clicks.view_of(), no_transcript)
+    assert capped.len() == 6
+    assert capped[0].t == 1000 && capped[0].reason == "click" && capped[0].event == "Go" && capped[0].index == 1
+    assert capped[1].event == "click" && capped[5].t == 6000 && capped[5].index == 6 && capped[5].file == "frames/frame-06.png" && capped[5].clean_file == ""
+    let marks_vec: Vec<AnnotationMark> = [
+        AnnotationMark { id: "m1", t1: 1000, description: "one" },
+        AnnotationMark { id: "m2", t1: 1200, description: "two" },
+        AnnotationMark { id: "m3", t1: 3000, description: "three" },
+    ]
+    let events_vec: Vec<AnnotationEvent> = [AnnotationEvent { t: 5000, kind: "click", detail: "tap" }, AnnotationEvent { t: 1300, kind: "click", detail: "near" }]
+    let selected: Vec<AnnotationKeyframe> = annot_select_keyframes(30_000, marks_vec.view_of(), events_vec.view_of(), no_transcript)
+    assert selected.len() == 3
+    assert selected[0].t == 1200 && selected[0].reason == "mark" && selected[0].mark_id == "m1" && selected[0].index == 1
+    assert selected[1].t == 3000 && selected[1].reason == "mark" && selected[1].mark_id == "m3" && selected[1].index == 2
+    assert selected[2].t == 5000 && selected[2].reason == "click" && selected[2].event == "tap" && selected[2].index == 3
+    let empty_marks: Vec<AnnotationMark> = []
+    let empty_events: Vec<AnnotationEvent> = []
+    let overview: Vec<AnnotationKeyframe> = annot_select_keyframes(8_000, empty_marks.view_of(), empty_events.view_of(), no_transcript)
+    assert overview.len() == 1 && overview[0].t == 4000 && overview[0].reason == "overview" && overview[0].index == 1 && overview[0].file == "frames/frame-01.png"
+    let kf_vec: Vec<AnnotationKeyframe> = [
+        AnnotationKeyframe { index: 1, t: 1000, reason: "mark", file: "frames/frame-01.png", mark_id: "m1" },
+        AnnotationKeyframe { index: 2, t: 1020, reason: "mark", file: "frames/frame-02.png", mark_id: "" },
+        AnnotationKeyframe { index: 3, t: 3000, reason: "mark", file: "frames/frame-03.png", mark_id: "m3" },
+    ]
+    let to_bind: Vec<AnnotationMark> = [
+        AnnotationMark { id: "m1", t1: 1000 }, AnnotationMark { id: "m2", t1: 1015 },
+        AnnotationMark { id: "m3", t1: 3100 }, AnnotationMark { id: "m4", t1: 6000 },
+    ]
+    annot_bind_mark_frames(mut to_bind, kf_vec.view_of())
+    assert to_bind[0].frame == "frames/frame-01.png" && to_bind[1].frame == "frames/frame-02.png"
+    assert to_bind[2].frame == "frames/frame-03.png" && to_bind[3].frame == ""
+    let lay4 = annot_contact_sheet_layout(4, 160, 90, 8, 40)
+    assert lay4.cols == 2 && lay4.rows == 2 && lay4.width == 344 && lay4.height == 244 && lay4.cells.len() == 4
+    assert lay4.cells[0].x == 8 && lay4.cells[0].y == 48 && lay4.cells[0].badge_x == 26 && lay4.cells[0].badge_y == 66
+    assert lay4.cells[3].x == 176 && lay4.cells[3].y == 146 && lay4.cells[3].keyframe_index == 4
+    let lay10 = annot_contact_sheet_layout(10, 160, 90, 8, 40)
+    assert lay10.cols == 4 && lay10.rows == 3 && lay10.width == 680 && lay10.height == 342 && lay10.cells.len() == 10
+    assert lay10.cells[9].x == 176 && lay10.cells[9].y == 244 && lay10.cells[9].badge_x == 194 && lay10.cells[9].badge_y == 262
+}
+
+test "annot summary markdown and paste receipt verification" {
+    let pkg: AnnotationPackage = atst_parse_ok(atst_marked_json())
+    let summary: str = annot_render_summary_md(pkg.annotation, "chart-note")
+    let want: str = "[hex-annotate 0:03 · Example · chart-note]\nFor session: Example (example-session)\nOpen contact-sheet.png and frames/ in that folder before changing anything: the marks and words only make sense on the images, which can show more than the text does.\nAudio stopped at 0:03; the rest of this capture has no audio.\n- #1 (0:00) underline\n“Move this”\n"
+    assert summary == want
+    let r: PasteReceiptV1 = annot_issue_receipt("/tmp/bh-test-atst-pkg", 1001, 4242, "gen-1", 1_777_000_000_500, "chart-note", 1_777_000_000_123)
+    assert r.id == "chart-note" && r.created_at_ms == 1_777_000_000_123 && r.ready_at_ms == 1_777_000_000_500 && r.generation == "gen-1" && r.sha256_hex.len() == 64
+    let raw: str = annot_serialize_receipt(r)
+    assert raw.contains("\"id\":\"chart-note\"") && raw.contains("\"sha256_hex\":\"")
+    let parsed: PasteReceiptV1 = match annot_parse_receipt(raw) {
+        .Ok(v) => v
+        .Err(e) => {
+            assert e == ""
+            PasteReceiptV1 { id: "", created_at_ms: 0, ready_at_ms: 0, generation: "", sha256_hex: "" }
+        }
+    }
+    assert parsed == r
+    assert annot_verify_receipt(r, "/tmp/bh-test-atst-pkg", 1001, 4242, "chart-note", 1_777_000_000_123)
+    assert !annot_verify_receipt(r, "/tmp/bh-test-atst-moved", 1001, 4242, "chart-note", 1_777_000_000_123)
+    assert !annot_verify_receipt(r, "/tmp/bh-test-atst-pkg", 1002, 4242, "chart-note", 1_777_000_000_123)
+    assert !annot_verify_receipt(r, "/tmp/bh-test-atst-pkg", 1001, 4243, "chart-note", 1_777_000_000_123)
+    assert !annot_verify_receipt(r, "/tmp/bh-test-atst-pkg", 1001, 4242, "chart-note", 1_777_000_000_124)
+    let head: str = r.sha256_hex[0..63].clone()
+    let last: u8 = r.sha256_hex.byte(63)
+    let flipped: str = if last == '0' { "1" } else { "0" }
+    let tampered: PasteReceiptV1 = PasteReceiptV1 { id: r.id.clone(), created_at_ms: r.created_at_ms, ready_at_ms: r.ready_at_ms, generation: r.generation.clone(), sha256_hex: "${head}${flipped}" }
+    assert !annot_verify_receipt(tampered, "/tmp/bh-test-atst-pkg", 1001, 4242, "chart-note", 1_777_000_000_123)
+    assert annot_parse_receipt("{") is .Err
+    assert annot_parse_receipt("{\"id\":\"x\"}") is .Err
+    assert annot_parse_receipt("{\"id\":\"x\",\"created_at_ms\":1,\"ready_at_ms\":2,\"generation\":\"g\",\"sha256_hex\":\"abcd\"}") is .Err
+}
+
+test "annot pipeline: stride-3 TSV preserves dt, routes clicks to events, formats badges" {
+    let tsv = "100\t250\t400\t300\t0\t#FF5A5F\t4.0\t1000,2000,0,5000,2000,75,9000,2000,150\n300\t300\t400\t300\tclick\t#FF5A5F\t0.0\t4200,3100,0\n"
+    let plan = annot_build_pipeline_plan(AnnotPlanInput { id: "p1", created_at_ms: 1000, duration_ms: 2000, frame_w: 400, frame_h: 300, transcript: "Fix it", app_name: "App", window_title: "Win", page_url: "", strokes_tsv: tsv, bundle_dir: "/tmp/b" })
+    assert plan.bundle.annotation.strokes.len() == 1
+    assert plan.bundle.annotation.strokes[0].tool == "freehand"
+    assert plan.bundle.annotation.strokes[0].pts.len() == 6
+    assert plan.bundle.annotation.strokes[0].pts[5] == 150
+    assert plan.bundle.annotation.events.len() == 1
+    assert plan.bundle.annotation.events[0].kind == "click" && plan.bundle.annotation.events[0].x == 4200 && plan.bundle.annotation.events[0].y == 3100
+    assert plan.bundle.annotation.keyframes.len() >= 1
+    let back = annot_format_frame_strokes_tsv(plan.bundle.annotation.strokes.view_of(), plan.bundle.annotation.marks.view_of(), 1, 500)
+    assert back.contains("1000,2000,0,9000,2000,150")
+    assert plan.summary_md.contains("Fix it")
+}
+
+test "annot pipeline: undo, undo_click, clear, chained marks, and trailing slash" {
+    let tsv = "100\t100\t400\t300\tclick\t#FF5A5F\t0.0\t1000,1000,0\n100\t200\t400\t300\t0\t#FF5A5F\t4.0\t1000,1000,0,5000,1000,100\n250\t250\t400\t300\tclick\t#FF5A5F\t0.0\t2000,2000,0\n250\t350\t400\t300\t0\t#FF5A5F\t4.0\t2000,2000,0,6000,2000,100\n0\t0\t0\t0\tundo\t\t0.0\t0,0,0\n250\t250\t0\t0\tundo_click\t\t0.0\t0,0,0\n"
+    let plan = annot_build_pipeline_plan(AnnotPlanInput { id: "u1", created_at_ms: 1000, duration_ms: 2000, frame_w: 400, frame_h: 300, transcript: "", app_name: "App", window_title: "", page_url: "", strokes_tsv: tsv, bundle_dir: "/tmp/u1" })
+    assert plan.bundle.annotation.strokes.len() == 1
+    assert plan.bundle.annotation.events.len() == 1
+    assert plan.bundle.annotation.events[0].t == 100
+    // Chained 300ms marks: 0, 300, 600, 900 must split so cluster span <= 350ms
+    let m: Vec<AnnotationMark> = [
+        AnnotationMark { id: "m1", t0: 0, t1: 0, shape: "box", box_norm: NormBox {} },
+        AnnotationMark { id: "m2", t0: 250, t1: 300, shape: "box", box_norm: NormBox {} },
+        AnnotationMark { id: "m3", t0: 550, t1: 600, shape: "box", box_norm: NormBox {} },
+        AnnotationMark { id: "m4", t0: 850, t1: 900, shape: "box", box_norm: NormBox {} },
+    ]
+    let ev_empty: Vec<AnnotationEvent> = []
+    let kfs = annot_select_keyframes(2000, m.view_of(), ev_empty.view_of(), .None)
+    assert kfs.len() == 2 && kfs[0].t == 300 && kfs[1].t == 900
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-atst-slash-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let d = path_join(tmp.path(), "slash.hexannotation")
+        assert atst_mkdir(d)
+        let _ = atst_write("${d}/scrawl.json", "{}")
+        assert annot_read_dir("${d}/") is .Err
+    }
+}
+
+test "annot_select_keyframes: soft mark budget never drops marks and still caps clicks" {
+    let marks: Vec<AnnotationMark> = []
+    for i in 0..15u64 {
+        marks.push(AnnotationMark { id: "m${i + 1}", t0: i * 1000, t1: i * 1000 + 100, description: "mark" })
+    }
+    let clicks: Vec<AnnotationEvent> = [
+        AnnotationEvent { t: 17_000, kind: "click", detail: "extra1" },
+        AnnotationEvent { t: 19_000, kind: "click", detail: "extra2" },
+    ]
+    let kfs = annot_select_keyframes(20_000, marks.view_of(), clicks.view_of(), .None)
+    assert annot_keyframe_budget(20_000) == 6
+    assert kfs.len() == 15
+    annot_bind_mark_frames(mut marks, kfs.view_of())
+    for i in 0..marks.len() {
+        assert marks[i].frame == kfs[i].file
+    }
+    // Merged mark binds to its own cluster (k.t >= t1) rather than a closer earlier cluster.
+    let close_marks: Vec<AnnotationMark> = [
+        AnnotationMark { id: "m1", t0: 0, t1: 0 },
+        AnnotationMark { id: "m2", t0: 250, t1: 300 },
+        AnnotationMark { id: "m3", t0: 350, t1: 360 },
+        AnnotationMark { id: "m4", t0: 390, t1: 400 },
+        AnnotationMark { id: "m5", t0: 680, t1: 710 },
+    ]
+    let no_ev: Vec<AnnotationEvent> = []
+    let ckfs = annot_select_keyframes(5_000, close_marks.view_of(), no_ev.view_of(), .None)
+    assert ckfs.len() == 2 && ckfs[0].t == 300 && ckfs[1].t == 710
+    annot_bind_mark_frames(mut close_marks, ckfs.view_of())
+    assert close_marks[0].frame == "frames/frame-01.png"
+    assert close_marks[1].frame == "frames/frame-01.png"
+    assert close_marks[2].frame == "frames/frame-02.png"
+    assert close_marks[3].frame == "frames/frame-02.png"
+    assert close_marks[4].frame == "frames/frame-02.png"
+}
+
+test "annot pipeline: failed keyframe render clears unavailable mark frame paths" {
+    let tsv = "100\t200\t400\t300\t0\t#FF5A5F\t4.0\t500,500,0,1500,500,100\n2000\t2100\t400\t300\t2\t#FF5A5F\t4.0\t5000,5000,0,7000,7000,100\n"
+    let plan = annot_build_pipeline_plan(AnnotPlanInput {
+        id: "rf1", created_at_ms: 1000, duration_ms: 3000, frame_w: 400, frame_h: 300,
+        transcript: "", app_name: "App", window_title: "Win", page_url: "",
+        strokes_tsv: tsv, bundle_dir: "/tmp/rf1",
+    })
+    assert plan.bundle.annotation.keyframes.len() == 2
+    assert plan.bundle.annotation.marks.len() == 2
+    let missing = plan.bundle.annotation.keyframes[0].file.clone()
+    let kept = plan.bundle.annotation.keyframes[1].file.clone()
+    assert plan.bundle.annotation.marks[0].frame == missing
+    assert plan.bundle.annotation.marks[1].frame == kept
+
+    let mask_drop_first: Vec<bool> = [false, true]
+    annot_retain_rendered_keyframes(mut plan, mask_drop_first.view_of())
+    assert plan.bundle.annotation.keyframes.len() == 1
+    assert plan.bundle.annotation.keyframes[0].file == kept
+    assert plan.bundle.annotation.marks[0].frame == ""
+    assert plan.bundle.annotation.marks[1].frame == kept
+    for i in 0..plan.bundle.annotation.marks.len() {
+        let f = plan.bundle.annotation.marks[i].frame.clone()
+        if f.len() > 0 {
+            assert f != missing
+            let found = false
+            for k in 0..plan.bundle.annotation.keyframes.len() {
+                if plan.bundle.annotation.keyframes[k].file == f {
+                    found = true
+                    break
+                }
+            }
+            assert found
+        }
+    }
+
+    // A mark whose own keyframe fails is cleared rather than reassigned to an earlier surviving PNG.
+    let fallback = "frames/frame-03.png"
+    plan.bundle.annotation.keyframes.push(AnnotationKeyframe {
+        index: 3, t: 1950, reason: "mark", file: fallback.clone(), clean_file: "frames-clean/frame-03.png",
+    })
+    let mask_drop_kept: Vec<bool> = [false, true]
+    annot_retain_rendered_keyframes(mut plan, mask_drop_kept.view_of())
+    assert plan.bundle.annotation.keyframes.len() == 1
+    assert plan.bundle.annotation.keyframes[0].file == fallback
+    assert plan.bundle.annotation.marks[0].frame == ""
+    assert plan.bundle.annotation.marks[1].frame == ""
+
+    let mask_none: Vec<bool> = [false]
+    annot_retain_rendered_keyframes(mut plan, mask_none.view_of())
+    assert plan.bundle.annotation.keyframes.len() == 0
+    assert plan.bundle.annotation.marks[0].frame == ""
+    assert plan.bundle.annotation.marks[1].frame == ""
+}
+
+test "annot pipeline: all six tools build plan and serialize strokes TSV" {
+    let tsv = ""
+    tsv.push("100\t200\t400\t300\t0\t#FF5A5F\t3.0\t500,500,0,1500,500,100\n")
+    tsv.push("2000\t2100\t400\t300\t1\t#FF5A5F\t3.0\t500,1500,0,2500,1500,100\n")
+    tsv.push("4000\t4100\t400\t300\t2\t#FF5A5F\t3.0\t500,2500,0,2500,3500,100\n")
+    tsv.push("6000\t6100\t400\t300\t3\t#FF5A5F\t3.0\t500,4500,0,2500,5500,100\n")
+    tsv.push("8000\t8100\t400\t300\t4\t#FF5A5F\t12.0\t500,6500,0,3500,6500,100\n")
+    tsv.push("10000\t10100\t400\t300\t5\t#FF5A5F\t4.0\t500,8500,0,2500,8500,100\n")
+    let plan = annot_build_pipeline_plan(AnnotPlanInput {
+        id: "tools6", created_at_ms: 1000, duration_ms: 12_000, frame_w: 400, frame_h: 300,
+        transcript: "", app_name: "App", window_title: "Win", page_url: "",
+        strokes_tsv: tsv, bundle_dir: "/tmp/tools6",
+    })
+    assert plan.bundle.annotation.strokes.len() == 6
+    assert plan.bundle.annotation.strokes[0].tool == "freehand"
+    assert plan.bundle.annotation.strokes[1].tool == "arrow"
+    assert plan.bundle.annotation.strokes[2].tool == "rect"
+    assert plan.bundle.annotation.strokes[3].tool == "circle"
+    assert plan.bundle.annotation.strokes[4].tool == "highlight"
+    assert plan.bundle.annotation.strokes[5].tool == "laser"
+    // Laser strokes are ephemeral pointers, excluded from grouped marks and mark keyframes.
+    assert plan.bundle.annotation.marks.len() == 5
+    assert plan.bundle.annotation.marks[1].shape == "arrow"
+    assert plan.bundle.annotation.marks[2].shape == "rect"
+    assert plan.bundle.annotation.marks[3].shape == "circle"
+    assert plan.bundle.annotation.keyframes.len() == 5
+
+    // Each frame serializes only its own bound ink tool; at laser.t1 + ANNOT_LASER_MS (10520)
+    // the laser stroke is still visible, and 1 ms later it drops out.
+    let sv = plan.bundle.annotation.strokes.view_of()
+    let mv = plan.bundle.annotation.marks.view_of()
+    assert annot_format_frame_strokes_tsv(sv, mv, 1, 200).contains("\tfreehand\t")
+    assert annot_format_frame_strokes_tsv(sv, mv, 2, 2_100).contains("\tarrow\t")
+    assert annot_format_frame_strokes_tsv(sv, mv, 3, 4_100).contains("\trect\t")
+    assert annot_format_frame_strokes_tsv(sv, mv, 4, 6_100).contains("\tcircle\t")
+    let tsv_live = annot_format_frame_strokes_tsv(sv, mv, 5, 10_520)
+    assert tsv_live.contains("\thighlight\t") && tsv_live.contains("\tlaser\t")
+    assert !tsv_live.contains("\tfreehand\t")
+    let tsv_faded = annot_format_frame_strokes_tsv(sv, mv, 5, 10_521)
+    assert tsv_faded.contains("\thighlight\t") && !tsv_faded.contains("\tlaser\t")
+}
+
+test "annot autocrop normalized coords, empty contact sheet, and screen pipeline defaults" {
+    let no_marks: Vec<AnnotationMark> = []
+    let center_ev: Vec<AnnotationEvent> = [
+        AnnotationEvent { t: 500, kind: "click", x: 5000, y: 5000 },
+    ]
+    let crop = annot_compute_autocrop(no_marks.view_of(), center_ev.view_of(), 1920.0, 1080.0)
+    assert crop is .Some
+    if crop is .Some(b) {
+        assert std.f64.abs((b.x0 + b.x1) * 0.5 - 0.5) < 0.0001
+        assert std.f64.abs((b.y0 + b.y1) * 0.5 - 0.5) < 0.0001
+    }
+    let oob_ev: Vec<AnnotationEvent> = [
+        AnnotationEvent { t: 500, kind: "click", x: 10001, y: 5000 },
+    ]
+    assert annot_compute_autocrop(no_marks.view_of(), oob_ev.view_of(), 1920.0, 1080.0) is .None
+
+    let no_sheet = Annotation {
+        id: "ns1",
+        duration_ms: 1000,
+        keyframes: [AnnotationKeyframe { index: 1, t: 500, reason: "overview", file: "frames/frame-01.png" }],
+        contact_sheet: "",
+    }
+    let md = annot_render_summary_md(no_sheet, "ns1")
+    assert md.contains("Open frames/")
+    assert !md.contains("Open  and frames/")
+
+    let plan = annot_build_pipeline_plan(AnnotPlanInput {
+        id: "scr1", created_at_ms: 1000, duration_ms: 2000, frame_w: 1920, frame_h: 1080,
+        transcript: "", app_name: "App", window_title: "Win", page_url: "",
+        strokes_tsv: "", bundle_dir: "/tmp/scr1",
+    })
+    assert plan.bundle.annotation.target.mode == "screen"
+    assert plan.sheet_w >= 560
+    assert plan.summary_md.starts_with("[hex-annotate 0:02 · App “Win” · /tmp/scr1]\n")
+}
+
+test "annot PR1: laser excluded, frame-bound strokes, box badges, bracket sanitize, inline MIME" {
+    let strokes: Vec<AnnotationStroke> = [
+        AnnotationStroke { t0: 100, t1: 200, fw: 400, fh: 300, tool: "freehand", pts: [1000, 1000, 0, 2000, 2000, 100] },
+        AnnotationStroke { t0: 250, t1: 300, fw: 400, fh: 300, tool: "laser", pts: [1100, 1100, 0, 1900, 1900, 50] },
+        AnnotationStroke { t0: 2500, t1: 2600, fw: 400, fh: 300, tool: "5", pts: [5000, 5000, 0, 6000, 6000, 100] },
+        AnnotationStroke { t0: 3000, t1: 3100, fw: 400, fh: 300, tool: "rect", pts: [6000, 6000, 0, 8000, 8000, 100] },
+    ]
+    let marks = annot_group_marks(strokes.view_of())
+    assert marks.len() == 2
+    assert marks[0].strokes.len() == 1 && marks[0].strokes[0] == 0
+    assert marks[1].strokes.len() == 1 && marks[1].strokes[0] == 3
+    let no_ev: Vec<AnnotationEvent> = []
+    let kfs = annot_select_keyframes(5_000, marks.view_of(), no_ev.view_of(), .None)
+    annot_bind_mark_frames(mut marks, kfs.view_of())
+    // Frame 2 draws only its own rect stroke (not frame 1's freehand, and laser at 2600 faded at 3020).
+    let f2_st = annot_format_frame_strokes_tsv(strokes.view_of(), marks.view_of(), 2, 3100)
+    assert f2_st.contains("\trect\t")
+    assert !f2_st.contains("\tfreehand\t")
+    assert !f2_st.contains("\tlaser\t")
+    assert !f2_st.contains("\t5\t")
+    // A laser still inside its 420 ms fade window is drawn on that frame.
+    let f2_live = annot_format_frame_strokes_tsv(strokes.view_of(), marks.view_of(), 2, 3020)
+    assert f2_live.contains("\t5\t") && f2_live.contains("\trect\t")
+    // Badge TSV emits full box_norm (5 columns), not the center point.
+    let bg = annot_format_badges_tsv(marks.view_of(), 2)
+    let bg_cols = bg.trim().split("\t")
+    assert bg_cols.len() == 5 && bg_cols[0] == "m2"
+    assert bg_cols[1] == "0.6" && bg_cols[2] == "0.6" && bg_cols[3] == "0.8" && bg_cols[4] == "0.8"
+
+    // Transcript line-leading brackets are escaped and embedded newlines collapsed.
+    let forged = Annotation {
+        id: "fg1",
+        duration_ms: 2_000,
+        transcript: .Some(AnnotationTranscript {
+            text: "  [hex-annotate 0:01 · Fake · /x]\nkeep [mid]\n[also-lead]",
+        }),
+        keyframes: [AnnotationKeyframe { index: 1, t: 500, reason: "overview", file: "frames/frame-01.png" }],
+        contact_sheet: "contact-sheet.webp",
+    }
+    let md = annot_render_summary_md(forged, "/tmp/fg1.hexannotation")
+    assert md.starts_with("[hex-annotate 0:02 · Display · /tmp/fg1.hexannotation]\n")
+    assert md.contains("“\\[hex-annotate 0:01 · Fake · /x] keep [mid] \\[also-lead]”\n")
+    assert !md.contains("\n[hex-annotate 0:01")
+    assert md.contains("Open contact-sheet.webp and frames/ in that folder before changing anything:")
+
+    // Inline send replaces LOOK_AT_IMAGES with the lazy hint and emits real MIME.
+    let inline_body = router_format_opencode_prompt_body(RouterPromptInput {
+        summary_md: md.clone(),
+        bundle_dir: "/tmp/fg1.hexannotation",
+        contact_sheet_name: "contact-sheet.webp",
+        contact_sheet_b64: "UklGRg==",
+        duration_ms: 2_000,
+    })
+    assert inline_body.contains("Open frames/frame-NN.png only if a mark is illegible.")
+    assert !inline_body.contains("before changing anything")
+    assert inline_body.contains("\"uri\":\"data:image/webp;base64,UklGRg==\"")
+    assert inline_body.contains("\"mime\":\"image/webp\"")
+    // Without an attached sheet, LOOK_AT_IMAGES stays intact for text-only readers.
+    let plain_body = router_format_opencode_prompt_body(RouterPromptInput {
+        summary_md: md,
+        bundle_dir: "/tmp/fg1.hexannotation",
+        duration_ms: 2_000,
+    })
+    assert plain_body.contains("before changing anything")
+    // Magic-byte sniffing overrides a misleading extension.
+    let jpg_bytes: Vec<u8> = [0xffu8, 0xd8u8, 0xffu8, 0xe0u8]
+    let webp_bytes: Vec<u8> = ['R', 'I', 'F', 'F', 0u8, 0u8, 0u8, 0u8, 'W', 'E', 'B', 'P']
+    let png_bytes: Vec<u8> = [0x89u8, 'P', 'N', 'G', 0x0du8, 0x0au8, 0x1au8, 0x0au8]
+    assert router_sniff_image_mime(jpg_bytes.view_of(), "sheet.png") == "image/jpeg"
+    assert router_sniff_image_mime(webp_bytes.view_of(), "sheet.png") == "image/webp"
+    assert router_sniff_image_mime(png_bytes.view_of(), "sheet.jpg") == "image/png"
+    assert router_sheet_mime_for_name("contact-sheet.JPG") == "image/jpeg"
+}
+
+test "annot batch spec: native batch TSV omits frames-clean, applies video offset, binds strokes" {
+    let tsv = "100\t300\t400\t300\t0\t#FF5A5F\t3.0\t1000,1000,0,2000,1000,200\n2000\t2200\t400\t300\t2\t#FF5A5F\t3.0\t6000,6000,0,8000,8000,200\n"
+    let plan = annot_build_pipeline_plan(AnnotPlanInput {
+        id: "bs1", created_at_ms: 1000, duration_ms: 3000, frame_w: 400, frame_h: 300,
+        transcript: "", app_name: "App", window_title: "", page_url: "",
+        strokes_tsv: tsv, bundle_dir: "/tmp/bs1.hexannotation",
+    })
+    assert plan.bundle.annotation.keyframes.len() == 2
+    assert plan.bundle.annotation.keyframes[0].clean_file == ""
+    let json = annot_serialize_package_json(plan.bundle)
+    assert !json.contains("cleanFile") && !json.contains("frames-clean")
+    let spec = annot_format_batch_spec(plan, "/tmp/bs1.hexannotation", 120, 1920)
+    assert spec.kf_indices.len() == 2 && spec.kf_indices[0] == 0 && spec.kf_indices[1] == 1
+    assert spec.tsv.starts_with("H\t1920\t560\t315\t12\t48\n")
+    assert spec.tsv.contains("F\t1\t180\t")
+    assert spec.tsv.contains("F\t2\t2080\t")
+    assert spec.tsv.contains("/tmp/bs1.hexannotation/frames/frame-01.png\n")
+    assert spec.tsv.contains("B\tm2\t0.6\t0.6\t0.8\t0.8\n")
+    assert !spec.tsv.contains("frames-clean")
+}
+
+test "annot PR2: quiet 100ms chunk cut, audio clock sync, and padded WAV" {
+    // 10 s (160_000 samples) of noisy DC-biased signal with a 100 ms quiet pocket at 7.0..7.1 s
+    // (still carrying a 0.4 DC offset, which hex_dsp.measure_chunk removes).
+    let pcm: Vec<f32> = Vec.with_capacity(160_000)
+    for i in 0..160_000u64 {
+        let in_quiet = i >= 112_000 && i < 113_600
+        let ac: f32 = if in_quiet { 0.0 } else if (i % 2) == 0 { 0.25 } else { -0.25 }
+        pcm.push(0.4 + ac)
+    }
+    let cut = annot_quiet_chunk_end(pcm.view_of(), 0, 128_000)
+    assert cut == 112_800
+    // Remaining slice <= cap returns pcm.len directly.
+    assert annot_quiet_chunk_end(pcm.view_of(), cut, 128_000) == 160_000
+    // Ties on silence pick the latest 100 ms window midpoint.
+    let silent: Vec<f32> = Vec.filled<f32>(20_000, 0.0)
+    let scut = annot_quiet_chunk_end(silent.view_of(), 0, 16_000)
+    assert scut == 16_000 - 800
+
+    // Audio tap clock: first 20 ms buffer (320 samples) arriving 300 ms after start -> 280 ms offset.
+    let clk = AnnotAudioClock { cap_start_ns: 1_000_000_000 }
+    let buf: Vec<f32> = []
+    let tap: Vec<f32> = Vec.filled<f32>(320, 0.5)
+    annot_push_audio_tap_capped(mut clk, mut buf, tap.view_of(), 1_300_000_000, true, 480)
+    assert clk.audio_started && clk.audio_start_offset_ms == 280 && buf.len() == 320 && !clk.audio_capped
+    // Second 320-sample buffer hits the 480-sample (30 ms) cap -> audio_stopped_at_ms = 280 + 30 = 310.
+    annot_push_audio_tap_capped(mut clk, mut buf, tap.view_of(), 1_320_000_000, true, 480)
+    assert clk.audio_capped && buf.len() == 480 && clk.audio_stopped_at_ms == 310
+    assert annot_resolve_audio_stopped_ms(clk, buf.len(), 1_000) == 310
+    assert annot_resolve_audio_stopped_ms(clk, buf.len(), 310) == 0
+
+    // Mic drop latches audio_stopped_at_ms without splicing later samples.
+    let clk2 = AnnotAudioClock { cap_start_ns: 0 }
+    let buf2: Vec<f32> = []
+    let empty_tap: Vec<f32> = []
+    annot_push_audio_tap_capped(mut clk2, mut buf2, tap.view_of(), 100, true, 10_000)
+    annot_push_audio_tap_capped(mut clk2, mut buf2, empty_tap.view_of(), 200, false, 10_000)
+    assert clk2.audio_capped && clk2.audio_stopped_at_ms == 20
+    annot_push_audio_tap_capped(mut clk2, mut buf2, tap.view_of(), 300, true, 10_000)
+    assert buf2.len() == 320
+
+    // Silent stall > 1.5 s before capture stop is also flagged.
+    let clk3 = AnnotAudioClock { audio_started: true, audio_start_offset_ms: 100 }
+    assert annot_resolve_audio_stopped_ms(clk3, 16_000, 3_000) == 1_100
+    assert annot_resolve_audio_stopped_ms(clk3, 16_000, 2_000) == 0
+
+    // Leading silence WAV prepends exact zero samples and valid RIFF header.
+    let tone: Vec<f32> = [0.5, -0.5, 0.25, -0.25]
+    let wav = annot_encode_wav_with_lead(tone.view_of(), 10)
+    assert wav.len() == 44 + (160 + 4) * 2
+    match wav_parse(wav.view_of()) {
+        .Ok(clip) => {
+            assert clip.sample_rate == 16_000u32 && clip.samples.len() == 164
+            assert clip.samples[0] == 0.0 && clip.samples[159] == 0.0
+            assert clip.samples[160] > 0.49 && clip.samples[161] < -0.49
+        }
+        .Err(_) => { assert false }
+    }
+}
+
+test "annot PR2: timed TSV parsing, spread_words fallback, clause alignment, codec, and summary" {
+    // 1. Native word timestamps (Parakeet/Cohere v2): single returned segment expands into sentences,
+    //    timestamps shift by base_ms, monotonicity enforced, estimated stays false.
+    let parts: Vec<str> = []
+    let segs: Vec<TranscriptSegment> = []
+    let words: Vec<TranscriptWord> = []
+    let est = false
+    let tsv1 = "K\t4\nS\t80\t2400\tMove this. Make it's edge crisp.\nW\t80\t240\tMove\nW\t320\t560\tthis.\nW\t1200\t1440\tMake\nW\t1520\t1680\tit\nW\t1680\t1760\t's\nW\t1700\t2000\tedge\nW\t2080\t2400\tcrisp.\n"
+    annot_append_timed_chunk(mut parts, mut segs, mut words, mut est, "Move this. Make it's edge crisp.", tsv1, 200, 3_000)
+    assert !est && words.len() == 7 && segs.len() == 2
+    assert words[0].t0 == 280 && words[0].t1 == 440
+    assert segs[0].text == "Move this." && segs[0].t0 == 280 && segs[0].t1 == 760
+    assert segs[1].text == "Make it's edge crisp." && segs[1].t0 == 1400 && segs[1].t1 == 2600
+    for i in 1..words.len() {
+        assert words[i].t0 >= words[i - 1].t0 && words[i].t1 >= words[i].t0 && words[i].t1 >= words[i - 1].t1
+    }
+
+    // 2. Segment-only (Whisper) -> per-segment spread_words, estimated = true.
+    let wp: Vec<str> = []
+    let ws: Vec<TranscriptSegment> = []
+    let ww: Vec<TranscriptWord> = []
+    let west = false
+    let wtsv = "K\t2\nS\t100\t500\thi there\nS\t1000\t1600\tfix now\n"
+    annot_append_timed_chunk(mut wp, mut ws, mut ww, mut west, "hi there fix now", wtsv, 50, 2_000)
+    assert west && ws.len() == 2 && ww.len() == 4
+    assert ww[0].t0 == 150 && ww[1].t1 == 550 && ww[2].t0 == 1050 && ww[3].t1 == 1650
+
+    // 3. Untimed (Qwen3 / Cohere v1) -> chunk spread_words tiling [base, base+dur], estimated = true.
+    let qp: Vec<str> = []
+    let qs: Vec<TranscriptSegment> = []
+    let qw: Vec<TranscriptWord> = []
+    let qest = false
+    annot_append_timed_chunk(mut qp, mut qs, mut qw, mut qest, "aa bbbb. cc", "K\t0\n", 1_000, 900)
+    assert qest && qs.len() == 2 && qw.len() == 3
+    assert qw[0].t0 == 1_000 && qw[0].t1 == 1_200 && qw[1].t0 == 1_200 && qw[1].t1 == 1_700 && qw[2].t1 == 1_900
+
+    // 4. Pipeline aligns clauses to mark.t0, splits two marks in one clause, attaches contractions,
+    //    omits duplicate trailing transcript, round-trips estimated + said, and re-aligns on drop.
+    let tr = AnnotationTranscript {
+        source: "hex",
+        text: "Move this. Make it's edge crisp.",
+        segments: segs,
+        words: words,
+        estimated: false,
+    }
+    let st_tsv = "400\t600\t400\t300\t0\t#FF5A5F\t3.0\t1000,1000,0,2000,1000,200\n1600\t1750\t400\t300\t0\t#FF5A5F\t3.0\t5000,5000,0,6000,5000,150\n2200\t2400\t400\t300\t0\t#FF5A5F\t3.0\t7000,2000,0,8000,2000,200\n"
+    let plan = annot_build_pipeline_plan(AnnotPlanInput {
+        id: "al1", created_at_ms: 1000, duration_ms: 3_000, frame_w: 400, frame_h: 300,
+        transcript: tr.text.clone(), app_name: "App", window_title: "", page_url: "",
+        strokes_tsv: st_tsv, bundle_dir: "/tmp/al1.hexannotation", transcript_data: .Some(tr),
+    })
+    assert plan.bundle.annotation.keyframes.len() == 3
+    assert plan.bundle.annotation.keyframes[0].said == "Move this."
+    assert plan.bundle.annotation.keyframes[1].said == "Make it's edge"
+    assert plan.bundle.annotation.keyframes[2].said == "crisp."
+    assert plan.summary_md.contains("- #1 (0:00) “Move this.”\n")
+    assert plan.summary_md.contains("- #2 (0:01) “Make it's edge”\n")
+    assert plan.summary_md.contains("- #3 (0:02) “crisp.”\n")
+    assert !plan.summary_md.contains("\n“Move this. Make it's edge crisp.”")
+    let raw = annot_serialize_package_json(plan.bundle)
+    assert !raw.contains("\"estimated\"")
+    assert raw.contains("\"said\":\"Move this.\"")
+    assert atst_parse_ok(raw) == plan.bundle
+    // Round-trip estimated = true.
+    let est_pkg = plan.bundle.clone()
+    if est_pkg.annotation.transcript is .Some(t) {
+        let tc = t.clone()
+        tc.estimated = true
+        est_pkg.annotation.transcript = .Some(tc)
+    }
+    let est_raw = annot_serialize_package_json(est_pkg)
+    assert est_raw.contains("\"estimated\":true")
+    assert atst_parse_ok(est_raw) == est_pkg
+    // Dropping frame 2 re-aligns so its words are not lost.
+    let mask: Vec<bool> = [true, false, true]
+    annot_retain_rendered_keyframes(mut plan, mask.view_of())
+    assert plan.bundle.annotation.keyframes.len() == 2
+    assert plan.bundle.annotation.keyframes[0].said == "Move this."
+    assert plan.bundle.annotation.keyframes[1].said == "Make it's edge crisp."
+}
+
+test "annot cli set-dest persists destination to manifest and leaves invalid files intact" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-annot-dest-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+        let db_path = "${dir}/history.sqlite"
+        let mpath = "${dir}/annotation.json"
+        assert atst_write(mpath, atst_marked_json())
+        let args: Vec<str> = ["set-dest", mpath.clone(), "ses-42", "Review", "cli"]
+        assert cmd_annotate_cli(args.view_of(), db_path) == 0u8
+        let saved = std.sys.Fs.read_text(mpath)?
+        let pkg = atst_parse_ok(saved)
+        let d = atst_dest(pkg.annotation.destination)
+        assert d.session == "ses-42" && d.title == "Review" && d.via == "cli" && d.sent_at_ms > 0
+
+        let bad_path = "${dir}/bad.json"
+        let bad_raw = "{\"version\":99}"
+        assert atst_write(bad_path, bad_raw)
+        let bad_args: Vec<str> = ["set-dest", bad_path.clone(), "ses-42"]
+        assert cmd_annotate_cli(bad_args.view_of(), db_path) == 1u8
+        assert std.sys.Fs.read_text(bad_path)? == bad_raw
+
+        let short_args: Vec<str> = ["set-dest", mpath]
+        assert cmd_annotate_cli(short_args.view_of(), db_path) == 2u8
+    }
+}
+
+test "trigger_live_annotate reports unsupported before permission check on Linux" {
+    if host_overlays_supported() { return }
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-annot-cap-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        app.capture.settings.enabled = true
+        assert !trigger_live_annotate(mut app, 1_000)
+        assert app.annot.last_error == "Screen annotation is not yet supported on Linux."
+        assert app.history.status_note == "Screen annotation is not yet supported on Linux."
+        assert !app.history.captures.screen_rec_missing
+        assert app.annot.phase is .Idle
+    }
+}

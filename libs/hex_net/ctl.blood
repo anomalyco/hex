@@ -1,0 +1,747 @@
+/// Non-blocking Unix-domain control socket server and single-instance client (`ctl_mac.m` /
+/// `ctl_linux.c` replacement).
+///
+/// Platform & `v0.0.23` `std` notes:
+/// - `std.sys.Unix` is not `shareable`, so `Ctl` is a caller-thread service (matching `ctl_poll`);
+///   only the one-shot readiness watcher (`ctl_watch.blood`) runs on a background thread.
+/// - Windows: `AF_UNIX` returns `ENOSYS` in `v0.0.23`, so `ctl_win.blood` binds `127.0.0.1:0`
+///   with an exclusive sibling `Fs.Lock` and a `blood-hex-ctl 1` endpoint/token file at `path`,
+///   requiring a constant-time-verified `AUTH <64hex>\n` first line on every connection.
+/// - Wasm: unsupported (`open` returns `0`, `send` returns `.Unreachable`).
+/// - `std.sys.Unix.connect` has no timeout or non-blocking variant in `v0.0.23`: stale sockets
+///   return `ECONNREFUSED` immediately and missing sockets return `NotFound`, while `send` switches
+///   the connected socket to non-blocking and enforces `timeout_ms` via `std.sys.Poll`. On Linux,
+///   a live server with a completely full listen backlog (8) can block inside `Unix.connect` until
+///   `std.sys.Unix.connect_start` / `connect_nonblocking` lands.
+/// - `std.sys.Net` does not expose `SO_SNDBUF`; `flush_reply` still writes at most `CTL_TX_CHUNK`
+///   (64 KiB) per tick and handles `WouldBlock` without blocking the UI loop.
+namespace hex_net
+
+/// Maximum control-socket request line length in bytes (matches `ctl_mac.m` and `host.blood`).
+pub const CTL_RX_CAP: u64 = 4096
+
+/// Maximum bytes written in one non-blocking `reply` / `poll_bytes` drain step (64 KiB).
+pub const CTL_TX_CHUNK: u64 = 65_536
+
+/// Per-client read/write stall timeout in nanoseconds (2 s, reset on write progress).
+pub const CTL_CLIENT_TIMEOUT_NS: u64 = 2_000_000_000
+
+/// Kernel listen backlog for the control socket.
+pub const CTL_BACKLOG: i32 = 8
+
+/// Default timeout for `Ctl.send` when `timeout_ms == 0`.
+pub const CTL_DEFAULT_SEND_TIMEOUT_MS: u64 = 250
+
+/// Maximum single `Poll.wait` slice in `Ctl.send` (60 s, matching `ctl_mac.m`).
+priv const CTL_MAX_POLL_SLICE_NS: u64 = 60_000_000_000
+
+/// Outcome of `Ctl.send` (matches `hex_mac_ctl_send` codes `0`, `1`, `2`).
+@derive(Copy, Eq, Show)
+pub enum CtlSendStatus {
+    /// Invalid input, unsupported target, or no reachable listener at `path` (code `0`).
+    Unreachable
+    /// Command written and at least one reply byte received before deadline (code `1`).
+    Replied
+    /// Connected, but write/reply timed out, closed with EOF, or failed (code `2`).
+    NoReply
+}
+
+/// Converts a `CtlSendStatus` to the legacy `hex_mac_ctl_send` integer code (`0`, `1`, `2`).
+pub fn CtlSendStatus.code(s: CtlSendStatus) -> u64 {
+    match s {
+        .Unreachable => 0
+        .Replied => 1
+        .NoReply => 2
+    }
+}
+
+/// Narrow Unix-domain control socket service. Handles are monotonic nonzero `u64` IDs (never raw
+/// pointers), so stale handles safely fail closed.
+pub service Ctl {
+    /// Atomically binds a `0o600` non-blocking Unix-domain listener at `path`.
+    /// Removes an existing entry only when it is a socket whose `connect` probe returns
+    /// `ECONNREFUSED` and whose `(dev, inode)` still matches. Returns `0` on failure.
+    fn open(path: str) -> u64
+    /// Sends `cmd` to an existing control socket at `path` and waits for at least one reply byte.
+    fn send(path: str, cmd: [u8], timeout_ms: u64) -> CtlSendStatus
+    /// Non-blocking poll for one newline-terminated (or EOF-terminated) request line, up to
+    /// `min(max_bytes, CTL_RX_CAP)`. If a previous reply is still draining, performs at most one
+    /// non-blocking write chunk and returns `.None`. If still awaiting a reply, drops that client.
+    fn poll_bytes(handle: u64, max_bytes: u64) -> Option<Vec<u8>>
+    /// Queues `resp` for the currently awaiting client and performs one non-blocking write chunk.
+    fn reply(handle: u64, resp: [u8]) -> bool
+    /// True while a client connection is open (reading, awaiting reply, or draining a reply).
+    fn busy(handle: u64) -> bool
+    /// Stops watching, drops any client, closes the listener, and unlinks `path` only if it is
+    /// still the exact socket inode opened by this handle.
+    fn close(handle: u64) -> bool
+    /// Total UI wakes emitted by the listener readiness watcher.
+    fn wake_count() -> u64
+}
+
+/// Convenience wrapper matching `hex_host.ctl_poll`: polls up to `CTL_RX_CAP` bytes and decodes
+/// UTF-8 (returning `"<invalid utf-8>"` on malformed bytes).
+pub fn ctl_poll(handle: u64) -> Option<str> needs { Ctl } {
+    if handle == 0 {
+        return .None
+    }
+    let .Some(bytes) = Ctl.poll_bytes(handle, CTL_RX_CAP) else {
+        return .None
+    }
+    if bytes.is_empty() {
+        return .None
+    }
+    let text = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => "<invalid utf-8>" }
+    .Some(text)
+}
+
+/// Convenience wrapper matching `hex_host.ctl_reply`.
+pub fn ctl_reply(handle: u64, resp: str) -> bool needs { Ctl } {
+    if handle == 0 {
+        return false
+    }
+    let bytes = std.bytes.of_str(resp)
+    Ctl.reply(handle, bytes.view_of())
+}
+
+/// Convenience wrapper for `Ctl.send` taking a `str` command.
+pub fn ctl_send_str(path: str, cmd: str, timeout_ms: u64) -> CtlSendStatus needs { Ctl } {
+    let bytes = std.bytes.of_str(cmd)
+    Ctl.send(path, bytes.view_of(), timeout_ms)
+}
+
+priv linear struct CtlServer {
+    priv id: u64
+    priv listen_fd: std.os.Fd
+    priv client_fd: Option<std.os.Fd>
+    priv authed: bool
+    priv awaiting_reply: bool
+    priv rx_buf: std.bytes.Bytes
+    priv tx_buf: std.bytes.Bytes
+    priv tx_off: u64
+    priv tx_active: bool
+    priv deadline_ns: u64
+    priv timeout_ns: u64
+    priv path: str
+    priv path_dev: u64
+    priv path_ino: u64
+    priv path_ino_hi: u64
+    priv auth_line: Option<std.crypto.Secret<Vec<u8>>>
+    priv win_parent_id: Option<std.sys.FileId>
+    priv win_file_id: Option<std.sys.FileId>
+    priv win_lock: Option<std.sys.Fs.Lock>
+}
+
+priv linear struct CtlTable {
+    priv next_id: u64
+    priv timeout_ns: u64
+    priv servers: Vec<CtlServer>
+    priv watch: Option<CtlWatchHandle>
+}
+
+priv fn ctl_path_valid(path: str) -> bool {
+    match std.os.target() {
+        .Linux | .MacOs => {
+            let n = path.len()
+            n > 0 && n <= std.os.UNIX_PATH_MAX && n < 256 && !has_nul_str(path)
+        }
+        .Windows => split_parent_leaf(path, SMALL_PATH_MAX) is .Some
+        .Wasm => false
+    }
+}
+
+priv fn ctl_unlink_socket(path: str, dev: u64, ino: u64, ino_hi: u64) -> bool needs { std.sys.Fs } {
+    let st_res = try std.sys.Fs.lstat(path)
+    let st = match st_res {
+        .Ok(s) => s
+        .Err(e) => return e.kind is .NotFound
+    }
+    if !is_socket_mode(st.mode) || st.dev != dev || st.inode != ino || st.inode_hi != ino_hi {
+        return false
+    }
+    let rm = try std.sys.Fs.remove(path)
+    match rm {
+        .Ok(_) => true
+        .Err(e) => e.kind is .NotFound
+    }
+}
+
+/// Ensures `path` is free to bind without clobbering a live server or non-socket entry.
+/// Only a refused connection (`ECONNREFUSED`) proves an existing socket is stale.
+priv fn ctl_prepare_socket_path(path: str) -> bool needs { std.sys.Fs, std.sys.Unix, std.sys.Net } {
+    let st_res = try std.sys.Fs.lstat(path)
+    let st = match st_res {
+        .Ok(s) => s
+        .Err(e) => return e.kind is .NotFound
+    }
+    if !is_socket_mode(st.mode) {
+        return false
+    }
+    let probe = try std.sys.Unix.connect(path)
+    match move probe {
+        .Ok(fd) => {
+            std.sys.Net.close_quiet(move fd)
+            false
+        }
+        .Err(e) => {
+            match e.kind {
+                .NotFound => true
+                .Other { code } => {
+                    if code == std.os.ECONNREFUSED {
+                        ctl_unlink_socket(path, st.dev, st.inode, st.inode_hi)
+                    } else {
+                        false
+                    }
+                }
+                _ => false
+            }
+        }
+    }
+}
+
+priv fn ctl_drop_client(mut s: CtlServer) needs { std.sys.Net } {
+    let old = std.mem.replace(mut s.client_fd, .None)
+    match move old {
+        .Some(fd) => std.sys.Net.close_quiet(move fd)
+        .None => {}
+    }
+    s.authed = !(s.auth_line is .Some)
+    s.awaiting_reply = false
+    s.tx_buf = std.bytes.Bytes.new()
+    s.tx_off = 0
+    s.tx_active = false
+    if s.auth_line is .Some {
+        s.rx_buf.zeroize()
+    } else {
+        s.rx_buf.clear()
+    }
+    s.deadline_ns = 0
+}
+
+/// Performs at most one non-blocking write of up to `CTL_TX_CHUNK` bytes.
+/// Resets the stall deadline on forward progress.
+priv fn ctl_flush_reply(mut s: CtlServer) -> bool needs { std.sys.Net, std.sys.Clock } {
+    let total = s.tx_buf.len()
+    if !s.tx_active || s.tx_off >= total {
+        ctl_drop_client(mut s)
+        return true
+    }
+    let left = total - s.tx_off
+    let chunk = if left < CTL_TX_CHUNK { left } else { CTL_TX_CHUNK }
+    let end = s.tx_off + chunk
+    let write_res: Option<Result<u64, std.sys.IoError>> = match s.client_fd {
+        .Some(fd) => .Some(try send_slice_once(fd, s.tx_buf.view_range(s.tx_off, end)))
+        .None => .None
+    }
+    let .Some(res) = write_res else {
+        ctl_drop_client(mut s)
+        return false
+    }
+    match res {
+        .Ok(n) => {
+            if n > 0 {
+                s.tx_off += n
+                if s.tx_off == total {
+                    ctl_drop_client(mut s)
+                } else {
+                    s.deadline_ns = deadline_after_ns(s.timeout_ns)
+                }
+                true
+            } else {
+                ctl_drop_client(mut s)
+                false
+            }
+        }
+        .Err(e) => {
+            if (is_interrupted(e) || is_would_block(e)) && std.sys.Clock.now() < s.deadline_ns {
+                true
+            } else {
+                ctl_drop_client(mut s)
+                false
+            }
+        }
+    }
+}
+
+priv fn ctl_server_reply(mut s: CtlServer, resp: [u8]) -> bool needs { std.sys.Net, std.sys.Clock } {
+    if !(s.client_fd is .Some) || !s.awaiting_reply {
+        return false
+    }
+    if resp.len() == 0 {
+        ctl_drop_client(mut s)
+        return true
+    }
+    let owned = std.bytes.Bytes.with_capacity(resp.len())
+    owned.push_bytes(resp)
+    s.tx_buf = move owned
+    s.tx_off = 0
+    s.tx_active = true
+    s.awaiting_reply = false
+    s.deadline_ns = deadline_after_ns(s.timeout_ns)
+    ctl_flush_reply(mut s)
+}
+
+priv fn ctl_request_too_long(mut s: CtlServer) needs { std.sys.Net, std.sys.Clock } {
+    let msg = std.bytes.of_str("err request too long\n")
+    s.awaiting_reply = true
+    let _ = ctl_server_reply(mut s, msg.view_of())
+}
+
+/// Polls one `CtlServer`. Returns `(request_line, should_rearm_watcher)`.
+priv fn ctl_server_poll(mut s: CtlServer, max_bytes: u64) -> (Option<Vec<u8>>, bool)
+    needs { std.sys.Unix, std.sys.Net, std.sys.Clock }
+{
+    if s.tx_active {
+        let _ = ctl_flush_reply(mut s)
+        return (.None, false)
+    }
+    if s.awaiting_reply {
+        ctl_drop_client(mut s)
+    }
+    if !(s.client_fd is .Some) {
+        let acc = if std.os.target() is .Windows {
+            try std.sys.Net.accept_nonblocking(s.listen_fd)
+        } else {
+            try std.sys.Unix.accept(s.listen_fd)
+        }
+        let cli = match move acc {
+            .Ok(fd) => fd
+            .Err(_) => return (.None, true)
+        }
+        let nb = try std.sys.Net.set_nonblocking(cli, true)
+        if nb is .Err {
+            std.sys.Net.close_quiet(move cli)
+            return (.None, false)
+        }
+        let prev_fd = std.mem.replace(mut s.client_fd, .Some(move cli))
+        match move prev_fd {
+            .Some(fd) => std.sys.Net.close_quiet(move fd)
+            .None => {}
+        }
+        s.authed = !(s.auth_line is .Some)
+        s.rx_buf.clear()
+        s.deadline_ns = deadline_after_ns(s.timeout_ns)
+    }
+
+    loop {
+        let prev = s.rx_buf.len()
+        let cap = if s.authed { CTL_RX_CAP } else { CTL_WIN_AUTH_LINE_LEN + CTL_RX_CAP }
+        if prev >= cap {
+            if s.authed {
+                ctl_request_too_long(mut s)
+                return (.None, false)
+            }
+            ctl_drop_client(mut s)
+            return (.None, true)
+        }
+        let want = cap - prev
+        let cli_opt = std.mem.replace(mut s.client_fd, .None)
+        let cli = match move cli_opt {
+            .Some(fd) => fd
+            .None => return (.None, false)
+        }
+        let recv_res = try std.sys.Net.recv_upto(cli, mut s.rx_buf, want)
+        let old = std.mem.replace(mut s.client_fd, .Some(move cli))
+        match move old {
+            .Some(fd) => std.sys.Net.close_quiet(move fd)
+            .None => {}
+        }
+        match recv_res {
+            .Ok(n) => {
+                if n > 0 {
+                    let scan_from = prev
+                    if !s.authed {
+                        match ctl_win_auth_server(mut s) {
+                            .NeedMore => continue
+                            .Rejected => {
+                                ctl_drop_client(mut s)
+                                return (.None, true)
+                            }
+                            .Accepted => {
+                                s.authed = true
+                                scan_from = 0
+                            }
+                        }
+                    }
+                    let cur_len = s.rx_buf.len()
+                    let nl = std.bytes.find_byte(s.rx_buf.view_of(), scan_from, cur_len, '\n')
+                    if nl < cur_len {
+                        let line_len = nl + 1
+                        if line_len > max_bytes {
+                            ctl_request_too_long(mut s)
+                            return (.None, false)
+                        }
+                        let out = slice_to_vec(s.rx_buf.view_of(), 0, line_len)
+                        s.awaiting_reply = true
+                        return (.Some(out), false)
+                    }
+                } else {
+                    if !s.authed {
+                        ctl_drop_client(mut s)
+                        return (.None, true)
+                    }
+                    if s.rx_buf.is_empty() {
+                        ctl_drop_client(mut s)
+                        return (.None, false)
+                    }
+                    let got = s.rx_buf.len()
+                    if got > max_bytes {
+                        ctl_request_too_long(mut s)
+                        return (.None, false)
+                    }
+                    let out = slice_to_vec(s.rx_buf.view_of(), 0, got)
+                    s.awaiting_reply = true
+                    return (.Some(out), false)
+                }
+            }
+            .Err(e) => {
+                if is_interrupted(e) {
+                    continue
+                }
+                if is_would_block(e) {
+                    if std.sys.Clock.now() >= s.deadline_ns {
+                        let rearm = !s.authed
+                        ctl_drop_client(mut s)
+                        return (.None, rearm)
+                    }
+                    return (.None, false)
+                }
+                let rearm = !s.authed
+                ctl_drop_client(mut s)
+                return (.None, rearm)
+            }
+        }
+    }
+}
+
+priv fn ctl_server_destroy(move srv: CtlServer) needs { std.sys.Fs, std.sys.Net } {
+    let s = move srv
+    ctl_drop_client(mut s)
+    let CtlServer { listen_fd, client_fd, path, path_dev, path_ino, path_ino_hi, auth_line, win_parent_id, win_file_id, win_lock, .. } = move s
+    match move client_fd {
+        .Some(fd) => std.sys.Net.close_quiet(move fd)
+        .None => {}
+    }
+    if std.os.target() is .Windows {
+        unlink_regular_if_matches(path, win_parent_id, win_file_id)
+    } else {
+        let _ = ctl_unlink_socket(path, path_dev, path_ino, path_ino_hi)
+    }
+    std.sys.Net.close_quiet(move listen_fd)
+    ctl_win_wipe_opt_secret(move auth_line)
+    // Release the Windows sibling lock after unlinking and closing so a concurrent open cannot race.
+    ctl_win_release_opt_lock(move win_lock)
+}
+
+priv fn ctl_take_server(mut servers: Vec<CtlServer>, id: u64) -> Option<CtlServer> {
+    let found: Option<u64> = .None
+    let v = servers.view_linear()
+    for i in 0..v.len() {
+        if v[i].id == id {
+            found = .Some(i)
+            break
+        }
+    }
+    let .Some(idx) = found else {
+        return .None
+    }
+    match try servers.swap_remove(idx) {
+        .Ok(srv) => .Some(move srv)
+        .Err(_) => .None
+    }
+}
+
+priv fn ctl_table_new(timeout_ns: u64) -> std.sync.Mutex<CtlTable>
+    needs { std.sys.Poll, std.sys.Threads, Wake }
+{
+    let wh = ctl_watch_start()
+    std.sync.Mutex.new(CtlTable {
+        next_id: 0,
+        timeout_ns,
+        servers: Vec.new_linear(),
+        watch: .Some(move wh),
+    })
+}
+
+priv fn ctl_table_drop(move m: std.sync.Mutex<CtlTable>) needs { std.sys.Fs, std.sys.Net } {
+    let CtlTable { servers, watch, .. } = std.sync.Mutex.into_inner(move m)
+    // Stop and join the watcher BEFORE closing any listener fd.
+    match move watch {
+        .Some(wh) => ctl_watch_stop(move wh)
+        .None => {}
+    }
+    std.Vec.drain_with(move servers, { move srv => ctl_server_destroy(move srv) })
+}
+
+priv fn ctl_put_watch(tbl: view std.sync.Mutex<CtlTable>, move wh: CtlWatchHandle) {
+    let prev = tbl.with { mut t => std.mem.replace(mut t.watch, .Some(move wh)) }
+    match move prev {
+        .Some(old) => ctl_watch_stop(move old)
+        .None => {}
+    }
+}
+
+priv fn ctl_register_server(tbl: view std.sync.Mutex<CtlTable>, move srv: CtlServer, raw_fd: i32) -> u64 {
+    let (id, wh_opt) = tbl.with { mut t =>
+        let nid = next_nonzero_id(mut t.next_id)
+        let s = move srv
+        s.id = nid
+        s.timeout_ns = t.timeout_ns
+        t.servers.push_linear(move s)
+        let wh = std.mem.replace(mut t.watch, .None)
+        (nid, move wh)
+    }
+    match move wh_opt {
+        .Some(wh) => {
+            ctl_watch_add(wh, id, raw_fd)
+            ctl_put_watch(tbl, move wh)
+        }
+        .None => {}
+    }
+    id
+}
+
+priv fn ctl_do_open(tbl: view std.sync.Mutex<CtlTable>, path: str) -> u64
+    needs { std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Random, std.sys.Process }
+{
+    if !ctl_path_valid(path) {
+        return 0
+    }
+    if std.os.target() is .Windows {
+        let bound_opt = ctl_win_open(path)
+        let bound = match move bound_opt {
+            .Some(b) => b
+            .None => return 0
+        }
+        let (srv, raw_fd) = ctl_win_make_server(path, move bound)
+        return ctl_register_server(tbl, move srv, raw_fd)
+    }
+    if !ctl_prepare_socket_path(path) {
+        return 0
+    }
+    let l_res = try std.sys.Unix.listen_with_mode(path, CTL_BACKLOG, 0o600)
+    let fd = match move l_res {
+        .Ok(f) => f
+        .Err(_) => return 0
+    }
+    let nb = try std.sys.Net.set_nonblocking(fd, true)
+    if nb is .Err {
+        std.sys.Net.close_quiet(move fd)
+        return 0
+    }
+    let st_res = try std.sys.Fs.lstat(path)
+    let st = match st_res {
+        .Ok(s) => s
+        .Err(_) => {
+            std.sys.Net.close_quiet(move fd)
+            return 0
+        }
+    }
+    if !is_socket_mode(st.mode) {
+        std.sys.Net.close_quiet(move fd)
+        return 0
+    }
+    let raw_fd = fd.borrow().raw_fd()
+    let srv = CtlServer {
+        id: 0,
+        listen_fd: move fd,
+        client_fd: .None,
+        authed: true,
+        awaiting_reply: false,
+        rx_buf: std.bytes.Bytes.new(),
+        tx_buf: std.bytes.Bytes.new(),
+        tx_off: 0,
+        tx_active: false,
+        deadline_ns: 0,
+        timeout_ns: 0,
+        path: path.clone(),
+        path_dev: st.dev,
+        path_ino: st.inode,
+        path_ino_hi: st.inode_hi,
+        auth_line: .None,
+        win_parent_id: .None,
+        win_file_id: .None,
+        win_lock: .None,
+    }
+    ctl_register_server(tbl, move srv, raw_fd)
+}
+
+priv fn ctl_do_poll(tbl: view std.sync.Mutex<CtlTable>, handle: u64, max_bytes: u64) -> Option<Vec<u8>>
+    needs { std.sys.Unix, std.sys.Net, std.sys.Clock }
+{
+    if handle == 0 || max_bytes == 0 || (std.os.target() is .Wasm) {
+        return .None
+    }
+    let srv_opt = tbl.with { mut t => ctl_take_server(mut t.servers, handle) }
+    let srv = match move srv_opt {
+        .Some(s) => s
+        .None => return .None
+    }
+    let (line, rearm) = ctl_server_poll(mut srv, max_bytes)
+    let wh_opt = tbl.with { mut t =>
+        t.servers.push_linear(move srv)
+        let out: Option<CtlWatchHandle> = if rearm { std.mem.replace(mut t.watch, .None) } else { .None }
+        out
+    }
+    match move wh_opt {
+        .Some(wh) => {
+            ctl_watch_arm(wh, handle)
+            ctl_put_watch(tbl, move wh)
+        }
+        .None => {}
+    }
+    line
+}
+
+priv fn ctl_do_reply(tbl: view std.sync.Mutex<CtlTable>, handle: u64, resp: [u8]) -> bool
+    needs { std.sys.Net, std.sys.Clock }
+{
+    if handle == 0 {
+        return false
+    }
+    let srv_opt = tbl.with { mut t => ctl_take_server(mut t.servers, handle) }
+    let srv = match move srv_opt {
+        .Some(s) => s
+        .None => return false
+    }
+    let ok = ctl_server_reply(mut srv, resp)
+    tbl.with { mut t => t.servers.push_linear(move srv) }
+    ok
+}
+
+priv fn ctl_do_busy(tbl: view std.sync.Mutex<CtlTable>, handle: u64) -> bool {
+    if handle == 0 {
+        return false
+    }
+    tbl.with { mut t =>
+        let v = t.servers.view_linear()
+        let out = false
+        for i in 0..v.len() {
+            if v[i].id == handle {
+                out = v[i].client_fd is .Some
+                break
+            }
+        }
+        out
+    }
+}
+
+priv fn ctl_do_close(tbl: view std.sync.Mutex<CtlTable>, handle: u64) -> bool
+    needs { std.sys.Fs, std.sys.Net }
+{
+    if handle == 0 {
+        return false
+    }
+    let (srv_opt, wh_opt) = tbl.with { mut t =>
+        let s = ctl_take_server(mut t.servers, handle)
+        let w: Option<CtlWatchHandle> = if s is .Some { std.mem.replace(mut t.watch, .None) } else { .None }
+        (move s, move w)
+    }
+    let srv = match move srv_opt {
+        .Some(s) => s
+        .None => {
+            match move wh_opt {
+                .Some(wh) => {
+                    ctl_put_watch(tbl, move wh)
+                }
+                .None => {}
+            }
+            return false
+        }
+    }
+    match move wh_opt {
+        .Some(wh) => {
+            ctl_watch_remove(wh, handle)
+            ctl_put_watch(tbl, move wh)
+        }
+        .None => {}
+    }
+    ctl_server_destroy(move srv)
+    true
+}
+
+priv fn ctl_do_wake_count(tbl: view std.sync.Mutex<CtlTable>) -> u64 {
+    tbl.with { mut t =>
+        match t.watch {
+            .Some(wh) => load_u64(wh.wakes)
+            .None => 0
+        }
+    }
+}
+
+/// Stateless client implementation of `Ctl.send`.
+priv fn ctl_do_send(path: str, cmd: [u8], timeout_ms: u64) -> CtlSendStatus
+    needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Process }
+{
+    if !ctl_path_valid(path) || cmd.len() == 0 || cmd.len() > CTL_RX_CAP {
+        return .Unreachable
+    }
+    let tmo_ms = if timeout_ms > 0 { timeout_ms } else { CTL_DEFAULT_SEND_TIMEOUT_MS }
+    let deadline_ns = deadline_after_ns(ms_to_ns_sat(tmo_ms))
+    if std.os.target() is .Windows {
+        return ctl_win_send(path, cmd, deadline_ns)
+    }
+    let conn = try std.sys.Unix.connect(path)
+    let fd = match move conn {
+        .Ok(f) => f
+        .Err(_) => return .Unreachable
+    }
+    defer std.sys.Net.close_quiet(move fd)
+    if (try std.sys.Net.set_nonblocking(fd, true)) is .Err {
+        return .Unreachable
+    }
+    let p_res = try std.sys.Poll.open()
+    let p = match move p_res {
+        .Ok(poller) => poller
+        .Err(_) => return .NoReply
+    }
+    defer close_poller_quiet(mut p)
+    let evs: Vec<std.sys.PollEvent> = Vec.with_capacity(2)
+    let no_stop = std.sync.Shared.new_atomic<bool>(false)
+    defer std.sync.Shared.release_atomic(move no_stop)
+    let sent = send_all_until(
+        mut p,
+        mut evs,
+        fd,
+        IO_TOKEN_RAW,
+        cmd,
+        deadline_ns,
+        CTL_MAX_POLL_SLICE_NS,
+        false,
+        no_stop,
+    )
+    if !sent {
+        return .NoReply
+    }
+    let buf = std.bytes.Bytes.with_capacity(256)
+    let got = recv_some_until(
+        mut p,
+        mut evs,
+        fd,
+        IO_TOKEN_RAW,
+        mut buf,
+        256,
+        deadline_ns,
+        CTL_MAX_POLL_SLICE_NS,
+        false,
+        no_stop,
+    )
+    if got is .Bytes { .Replied } else { .NoReply }
+}
+
+/// Live `Ctl` provider using the standard 2 s client stall timeout.
+pub layer CtlLive: Ctl
+    needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Threads, Wake }
+{
+    let tbl: std.sync.Mutex<CtlTable> = ctl_table_new(CTL_CLIENT_TIMEOUT_NS)
+    defer ctl_table_drop(move tbl)
+
+    fn open(path: str) -> u64 { ctl_do_open(tbl, path) }
+    fn send(path: str, cmd: [u8], timeout_ms: u64) -> CtlSendStatus { ctl_do_send(path, cmd, timeout_ms) }
+    fn poll_bytes(handle: u64, max_bytes: u64) -> Option<Vec<u8>> { ctl_do_poll(tbl, handle, max_bytes) }
+    fn reply(handle: u64, resp: [u8]) -> bool { ctl_do_reply(tbl, handle, resp) }
+    fn busy(handle: u64) -> bool { ctl_do_busy(tbl, handle) }
+    fn close(handle: u64) -> bool { ctl_do_close(tbl, handle) }
+    fn wake_count() -> u64 { ctl_do_wake_count(tbl) }
+}
+

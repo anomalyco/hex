@@ -1,0 +1,285 @@
+/// Narrow synchronous `AsrEngine` service contract and configuration types.
+/// In production, a single ~180-line shared C shim over `transcribe.cpp`
+/// implements `AsrEngine` via a stateless `shareable` layer; tests provide a
+/// deterministic fake layer.
+namespace hex_asr
+
+/// Default Parakeet buffered-stream left context (20 past 80 ms frames).
+/// Matches `g_blood_buf_left_ms` in `transcribe_parakeet_hooks.m`.
+pub const DEFAULT_BUF_LEFT_MS: i32 = 1600
+
+/// Default Parakeet buffered-stream chunk size (1 frame = 80 ms).
+pub const DEFAULT_BUF_CHUNK_MS: i32 = 80
+
+/// Default Parakeet buffered-stream right lookahead (1 future 80 ms frame).
+pub const DEFAULT_BUF_RIGHT_MS: i32 = 80
+
+/// Maximum model file path byte length (fits C `char[4096]` with NUL).
+pub const MAX_MODEL_PATH_BYTES: u64 = 4095
+
+/// Maximum explicit session thread count forwarded to `transcribe.cpp`.
+pub const MAX_ENGINE_THREADS: u64 = 64
+
+/// Short Vulkan silence prewarm duration in milliseconds (matches `offline_padded_len(0)`).
+pub const VULKAN_PREWARM_SHORT_MS: u64 = 1_900
+
+/// Short Vulkan silence prewarm length in 16 kHz mono samples (1.9 s).
+/// Covers narrow and small matmul tiles used by brief utterances.
+pub const VULKAN_PREWARM_SHORT_SAMPLES: u64 = 30_400
+
+/// Sentence-length Vulkan silence prewarm duration in milliseconds.
+pub const VULKAN_PREWARM_LONG_MS: u64 = 8_000
+
+/// Sentence-length Vulkan silence prewarm length in 16 kHz mono samples (8.0 s).
+/// Covers medium and large matmul tiles plus flash-attention split-K reduction.
+pub const VULKAN_PREWARM_LONG_SAMPLES: u64 = 128_000
+
+/// Queue-wait threshold (ms) for `asr_slow` diagnostics.
+pub const SLOW_WAIT_MS: u64 = 80
+
+/// Execution-time threshold (ms) for `asr_slow` diagnostics.
+pub const SLOW_RUN_MS: u64 = 250
+
+/// Scheduling priority hint for dedicated ASR threads.
+@derive(Copy, Eq, Show)
+pub enum WorkerQos {
+    /// Live dictation worker (`QOS_CLASS_USER_INTERACTIVE` on macOS).
+    UserInteractive
+    /// Background model-retire worker (`QOS_CLASS_UTILITY` on macOS).
+    Utility
+}
+
+/// Lifecycle state of an `AsrWorker` (matches `HEX_ASR_STATE_*`).
+@derive(Copy, Eq, Show)
+pub enum AsrReadyState {
+    Loading
+    Ready
+    Failed
+}
+
+/// Returns the legacy `HEX_ASR_STATE_*` numeric code (`0`, `1`, `2`).
+pub fn AsrReadyState.to_u64(s: AsrReadyState) -> u64 {
+    match s {
+        .Loading => 0
+        .Ready => 1
+        .Failed => 2
+    }
+}
+
+/// Decodes a legacy `HEX_ASR_STATE_*` numeric code; unknown values map to `.Failed`.
+pub fn AsrReadyState.from_u64(raw: u64) -> AsrReadyState {
+    if raw == 0 {
+        .Loading
+    } else if raw == 1 {
+        .Ready
+    } else {
+        .Failed
+    }
+}
+
+/// Parakeet streaming geometry (matches `transcribe_parakeet_hooks.m`).
+/// Setting `cache_right_frames >= 0` selects explicit cache-aware streaming
+/// with no silent fallback on error.
+@derive(Copy, Eq, Show)
+pub struct StreamGeometry {
+    pub left_ms: i32 = 1600
+    pub chunk_ms: i32 = 80
+    pub right_ms: i32 = 80
+    pub cache_right_frames: i32 = -1
+}
+
+/// Validates and applies optional buffered-stream overrides using the exact
+/// 80 ms-multiple bounds from `init_blood_parakeet_hooks`.
+pub fn StreamGeometry.with_buffered_overrides(
+    g: StreamGeometry,
+    left_ms: Option<i32>,
+    chunk_ms: Option<i32>,
+    right_ms: Option<i32>,
+) -> StreamGeometry {
+    let out = g
+    if left_ms is .Some(lv) {
+        if lv >= 0 && (lv % 80) == 0 && lv <= 16000 {
+            out.left_ms = lv
+        }
+    }
+    if chunk_ms is .Some(cv) {
+        if cv >= 80 && (cv % 80) == 0 && cv <= 4000 {
+            out.chunk_ms = cv
+        }
+    }
+    if right_ms is .Some(rv) {
+        if rv >= 0 && (rv % 80) == 0 && rv <= 4000 {
+            out.right_ms = rv
+        }
+    }
+    out
+}
+
+/// Concrete stream-begin policy chosen by the worker from `ModelCaps` and `StreamGeometry`.
+@derive(Copy, Eq, Show)
+pub enum StreamPolicy {
+    /// Model-default stream parameters (`sp.family = NULL`).
+    Default
+    /// Parakeet buffered streaming; worker resets and retries `.Default` once if rejected.
+    ParakeetBuffered { left_ms: i32, chunk_ms: i32, right_ms: i32 }
+    /// Parakeet cache-aware streaming (`att_context_right`); never falls back.
+    ParakeetCache { right_frames: i32 }
+}
+
+/// Model-open options for `AsrWorker`.
+@derive(Eq, Show)
+pub struct ModelConfig {
+    pub path: str
+    pub use_gpu: bool = true
+    pub n_threads: u64 = 0
+    pub stream_geometry: StreamGeometry = StreamGeometry {}
+    /// Runs cancelable, empty-vocabulary silence passes after an async Vulkan load
+    /// to compile or restore SPIR-V pipelines before `.ModelReady`. Ignored on CPU/Metal.
+    pub prewarm: bool = false
+}
+
+/// Runtime compute backend actually bound to a loaded model (after any GPU-to-CPU fallback).
+@derive(Copy, Eq, Show)
+pub enum AsrBackend {
+    Cpu
+    Metal
+    Vulkan
+}
+
+/// Encodes `AsrBackend` into the `hex_asr_get_caps` / `hex_asr_shim_load` word (`0`, `1`, `2`).
+pub fn AsrBackend.to_u64(b: AsrBackend) -> u64 {
+    match b {
+        .Cpu => 0
+        .Metal => 1
+        .Vulkan => 2
+    }
+}
+
+/// Decodes a `hex_asr_shim_load` backend word; unknown values map to `.Cpu`.
+pub fn AsrBackend.from_u64(raw: u64) -> AsrBackend {
+    if raw == 1 {
+        .Metal
+    } else if raw == 2 {
+        .Vulkan
+    } else {
+        .Cpu
+    }
+}
+
+/// Capabilities reported by a loaded model.
+@derive(Copy, Eq, Show)
+pub struct ModelCaps {
+    pub supports_streaming: bool = false
+    pub supports_lang_detect: bool = false
+    pub max_audio_ms: u64 = 0
+    pub n_languages: u64 = 0
+    pub vocab_support: VocabSupport = .None
+    pub accepts_parakeet_buffered_stream: bool = false
+    pub backend: AsrBackend = .Cpu
+}
+
+/// Opaque backend handle (`!= 0`) and capabilities returned by `AsrEngine.load_model`.
+@derive(Copy, Eq, Show)
+pub struct LoadedModel {
+    pub handle: u64
+    pub caps: ModelCaps
+}
+
+/// Immutable per-run settings snapshot handed to `transcribe` and `stream_begin`.
+@derive(Eq, Show)
+pub struct RunParams {
+    /// Empty string means auto / model default (never `"auto"`).
+    pub language: str
+    /// Requests `TRANSCRIBE_TIMESTAMPS_AUTO` on offline runs.
+    pub timed: bool
+    /// Pre-resolved vocabulary attachment mode.
+    pub vocab_mode: VocabApplyMode
+    /// Flat NUL-delimited vocabulary; empty when `vocab_mode is .Skip`.
+    pub vocab: PackedVocab
+}
+
+/// Successful offline transcription output.
+@derive(Eq, Show)
+pub struct OfflineOutput {
+    pub text: str
+    pub timings: Option<Timings> = .None
+}
+
+/// Outcome of one synchronous offline `AsrEngine.transcribe` call.
+/// `.Aborted` maps to `transcribe_was_aborted(session) == true` (checked before status).
+@derive(Eq, Show)
+pub enum OfflineOutcome {
+    Ok(OfflineOutput)
+    Aborted
+    Err(str)
+}
+
+/// Output of one synchronous `AsrEngine.stream_feed` call.
+@derive(Eq, Show)
+pub struct StreamFeedOutput {
+    /// Mirrors `transcribe_stream_update.result_changed`.
+    pub result_changed: bool
+    /// Full stream text when `transcribe_stream_get_text` returned non-null.
+    pub text: Option<str>
+}
+
+/// Per-job queue and execution timing reported for `StreamFinalize` and slow jobs.
+@derive(Copy, Eq, Show)
+pub struct JobTiming {
+    pub kind: AsrJobKind
+    pub queue_us: u64
+    pub run_us: u64
+    pub n_samples: u64
+}
+
+/// Returns `true` when queue wait `>= 80 ms` or run time `>= 250 ms`.
+pub fn JobTiming.is_slow(t: JobTiming) -> bool {
+    t.queue_us / 1000 >= SLOW_WAIT_MS || t.run_us / 1000 >= SLOW_RUN_MS
+}
+
+/// Formats the `transcribe_mac.m`-compatible diagnostic line(s) for `t`.
+pub fn JobTiming.format_log(t: JobTiming) -> str {
+    let out = ""
+    if t.kind is .StreamFinalize {
+        out.push("[blood-hex] stream_finalize queue_us=${t.queue_us} run_us=${t.run_us}\n")
+    }
+    if t.is_slow() {
+        let wait_ms = t.queue_us / 1000
+        let run_ms = t.run_us / 1000
+        out.push("[blood-hex] asr_slow kind=${t.kind.label()} wait_ms=$wait_ms run_ms=$run_ms samples=${t.n_samples}\n")
+    }
+    out
+}
+
+/// Narrow, synchronous, thread-safe ASR backend service.
+///
+/// `AsrWorker` serializes all model/session operations (`load_model`, `transcribe`,
+/// `stream_*`) per worker handle under `sync_mu`. Only `set_abort` may be called
+/// concurrently from another thread while a run is in flight; it must be a
+/// non-blocking atomic store and must never call back into `AsrWorker`.
+pub shareable service AsrEngine {
+    /// Sets the calling thread's OS scheduling QoS class.
+    fn set_worker_qos(qos: WorkerQos)
+    /// Loads a model and initializes its session (`n_threads` is `0` or `1..=64`).
+    fn load_model(path: str, use_gpu: bool, n_threads: u64) -> Result<LoadedModel, str>
+    /// Frees a session and model previously returned by `load_model`.
+    fn free_model(handle: u64)
+    /// Sets or clears the per-session atomic abort flag polled by `on_asr_abort`.
+    fn set_abort(handle: u64, aborted: bool)
+    /// Runs one synchronous offline transcription (caller resets stream first).
+    fn transcribe(handle: u64, pcm: [f32], params: RunParams) -> OfflineOutcome
+    /// Begins a streaming session with `policy` (caller resets stream first).
+    fn stream_begin(handle: u64, params: RunParams, policy: StreamPolicy) -> Result<(), str>
+    /// Feeds 16 kHz mono PCM into an active streaming session.
+    fn stream_feed(handle: u64, pcm: [f32]) -> Result<StreamFeedOutput, str>
+    /// Finalizes an active streaming session and returns the final text.
+    fn stream_finish(handle: u64) -> Result<str, str>
+    /// Resets the session to idle and clears stale results and `was_aborted`, even when already idle.
+    fn stream_reset(handle: u64)
+    /// Returns `true` iff the session's stream state is active.
+    fn stream_is_active(handle: u64) -> bool
+    /// Wakes the UI run loop after a result is published (called without locks held).
+    fn wake_ui()
+    /// Optional hook for `StreamFinalize` and slow-job timing telemetry.
+    fn on_job_timing(_timing: JobTiming) {}
+}

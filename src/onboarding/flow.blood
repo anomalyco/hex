@@ -1,0 +1,386 @@
+/// How the first-run guide moves on: what each press does, what it waits for, and in which order its
+/// steps come. After the demo it stops only for what setup still needs.
+namespace hex
+
+/// How long "Setting up" stays before the demo takes over.
+priv const SETUP_HOLD: f32 = 1.6
+/// From the model landing to the practice, while its meter closes.
+priv const LANDED_HOLD: f32 = 0.9
+/// How far back the download's pace is measured.
+priv const PACE_WINDOW_NS: u64 = 8_000_000_000
+/// A download that gained nothing for this long has stalled.
+priv const STALLED_NS: u64 = 30_000_000_000
+/// How long Accessibility may stay off once System Settings was left again, or stood beside the
+/// guide all along, before an older entry is suspected.
+priv const STALE_BACK_NS: u64 = 2_000_000_000
+priv const STALE_BESIDE_NS: u64 = 6_000_000_000
+
+/// Opens the guide at `step`, passing over what is already done. A run `again` keeps the model in
+/// use; a first one offers the models it found if the recommended one isn't among them.
+pub fn OnboardingState.begin(mut s: OnboardingState, step: OnboardingStep, env: OnboardingEnv, models: [InstalledModel], active_path: str, again: bool) {
+    let stage = OnbStage { art: s.stage.art, still: s.stage.still, seed: s.stage.seed, best: s.stage.best }
+    s = OnboardingState { active: true, no_model: env.no_model, stage, home_w: s.home_w, home_h: s.home_h }
+    s.sync_default_model(models, active_path)
+    s.had_model = env.no_model || onboarding_chosen_installed_path(s, models) is .Some
+    if step is .Welcome && !again && !env.no_model && models.len() > 0 && !recommended_here(models) {
+        s.offer_models()
+    } else {
+        s.picked = true
+    }
+    let now = OnboardingEnv { model_installed: s.had_model, ..env }
+    s.step = match step {
+        .Welcome => if s.had_model { OnboardingStep.Demo } else { OnboardingStep.Welcome }
+        .Demo | .Ready => step
+        _ => s.needs(now)
+    }
+    s.practised = s.step is .TryIt || s.step is .Ready
+    s.stage.open(s.page())
+}
+
+/// Puts the list of models up, the recommended one selected.
+priv fn OnboardingState.offer_models(mut s: OnboardingState) {
+    s.choosing = true
+    s.had_model = false
+    s.selected_slot = MODEL_SLOT_PARAKEET
+    s.selected_path = ""
+}
+
+priv fn recommended_here(models: [InstalledModel]) -> bool {
+    let .Some(cm) = core_download_model(MODEL_SLOT_PARAKEET) else { return false }
+    for m in models {
+        if std.text.eq_ignore_ascii_case(m.filename, cm.filename) { return true }
+    }
+    false
+}
+
+/// The page that shows where the guide is.
+@budget(max_heap_allocs: 0)
+pub fn OnboardingState.page(s: OnboardingState) -> OnbPage {
+    match s.step {
+        .Welcome => if s.choosing { .Models } else { .Setup }
+        .Demo => .Demo
+        .Microphone => .Microphone
+        .Accessibility => .Accessibility
+        .ModelWait => if s.stage.sketch is .Some { .Sketch } else { .Waiting }
+        .TryIt => .Game
+        .Ready => .Ready
+    }
+}
+
+/// True while the user is on the practice step and finished text should stay in the guide.
+@budget(max_heap_allocs: 0)
+pub fn OnboardingState.captures_practice(s: OnboardingState) -> bool {
+    s.active && s.step is .TryIt
+}
+
+/// The first thing setup still needs, or the practice once it needs nothing.
+@budget(max_heap_allocs: 0)
+priv fn OnboardingState.needs(s: OnboardingState, env: OnboardingEnv) -> OnboardingStep {
+    if !env.perms.mic_ok { .Microphone }
+    else if !env.perms.ax_ok { .Accessibility }
+    else if !env.model_here() { .ModelWait }
+    else { .TryIt }
+}
+
+/// Whether the chosen model should be fetched now.
+@budget(max_heap_allocs: 0)
+pub fn OnboardingState.fetches(s: OnboardingState, env: OnboardingEnv) -> bool {
+    s.active && s.picked && !s.no_model && s.selected_path.len() == 0 && !env.model_installed
+        && !env.download.is_active() && env.download.failed_slot != s.selected_slot + 1
+}
+
+priv fn OnboardingState.enter(mut s: OnboardingState, next: OnboardingStep) {
+    s.step = next
+    if !(next is .TryIt) { return }
+    s.practised = true
+    s.practice = .Waiting
+    s.practice_text = ""
+    s.practice_error = ""
+}
+
+/// Applies one user action and returns what the host has to do for it.
+pub fn OnboardingState.apply(mut s: OnboardingState, act: OnboardingAction, env: OnboardingEnv, models: [InstalledModel]) -> OnboardingEffect {
+    let effect = s.press(act, env, models)
+    s.stage.turn(s.page())
+    effect
+}
+
+priv fn OnboardingState.press(mut s: OnboardingState, act: OnboardingAction, env: OnboardingEnv, models: [InstalledModel]) -> OnboardingEffect {
+    match act {
+        .PickSlot { slot } => {
+            if slot >= MODEL_SPEECH_CATALOG_COUNT { return .None }
+            s.selected_slot = slot
+            s.pick("", env)
+        }
+        .PickInstalled { path } => if path.len() > 0 { s.pick(path, env) } else { .None }
+        .Grant { pane } => {
+            if pane is .Microphone { s.mic_asked = true }
+            if pane is .Accessibility { s.ask_accessibility() }
+            .OpenPrivacy { pane }
+        }
+        .FixGrant => {
+            s.ask_accessibility()
+            s.ax_reset = true
+            .None
+        }
+        .RetryDownload => {
+            // Asking for the model again also loads one that is here and wouldn't.
+            s.staged_path = ""
+            if s.selected_path.len() > 0 || env.model_installed { .None } else { .StartDownload { slot: s.selected_slot } }
+        }
+        .UseFile => .PickModelFile
+        .WatchAnother => {
+            if s.step is .ModelWait && !env.model_here() { s.stage.watch() }
+            .None
+        }
+        .TryAgain => {
+            s.enter(.TryIt)
+            .None
+        }
+        .FinishPractice => {
+            let scored = s.stage.finish_game()
+            if s.step is .TryIt && !scored { s.press(.Continue, env, models) } else { .None }
+        }
+        .KeepPlaying => {
+            s.stage.game.keep(s.stage.now())
+            .None
+        }
+        .UseTap => {
+            s.stage.game.taps = 0
+            s.practice = .Waiting
+            .UseTap
+        }
+        .ToggleLogin => {
+            s.stage.login_on = s.stage.clock
+            .ToggleLogin
+        }
+        .Back => {
+            if s.listed {
+                s.choosing = true
+                s.enter(.Welcome)
+            }
+            .None
+        }
+        .Skip => {
+            if s.step is .Demo || s.step is .TryIt {
+                let next = s.needs(env)
+                s.enter(if next is .TryIt { .Ready } else { next })
+            }
+            .None
+        }
+        .Continue => {
+            match s.step {
+                .Welcome => {
+                    if !s.choosing { return .None }
+                    s.choosing = false
+                    s.listed = true
+                    s.picked = true
+                    s.had_model = env.model_installed
+                    s.enter(.Demo)
+                }
+                .Demo => s.enter(s.needs(env))
+                .TryIt => s.enter(if env.granted() { .Ready } else { s.needs(env) })
+                .Ready => { return s.press(.Finish { open_settings: false }, env, models) }
+                .Microphone | .Accessibility | .ModelWait => ()
+            }
+            .None
+        }
+        .Finish { open_settings } => {
+            s.active = false
+            .Finish { open_settings }
+        }
+        .ExitToSettings => {
+            s.active = false
+            .ExitToSettings
+        }
+    }
+}
+
+/// Goes on with the model file at `path`.
+pub fn OnboardingState.use_file(mut s: OnboardingState, path: str) {
+    s.selected_path = path.clone()
+    s.staged_path = ""
+    s.picked = true
+}
+
+/// Chooses the selected catalog model, or the file at `path`; a download of another one stops.
+priv fn OnboardingState.pick(mut s: OnboardingState, path: str, env: OnboardingEnv) -> OnboardingEffect {
+    s.selected_path = path.clone()
+    s.staged_path = ""
+    s.picked = true
+    s.pace.clear()
+    s.stalled = false
+    if env.download.is_speech_active() && (path.len() > 0 || env.download.slot != s.selected_slot) { .CancelDownload } else { .None }
+}
+
+priv fn OnboardingState.ask_accessibility(mut s: OnboardingState) {
+    s.ax_asked = true
+    s.ax_stale = false
+    s.ax_asked_ns = 0
+    s.ax_left = false
+    s.ax_back_ns = 0
+}
+
+/// Takes in what changed since the last look and moves on when a step is done. Returns whether
+/// anything visible changed.
+pub fn OnboardingState.poll(mut s: OnboardingState, env: OnboardingEnv, now_ns: u64) -> bool {
+    if !s.active { return false }
+    let changed = s.follow_download(env.download, now_ns)
+    if s.follow_accessibility(env, now_ns) { changed = true }
+    if s.mic_denied != env.mic_denied || s.model_state != env.model_state {
+        s.mic_denied = env.mic_denied
+        s.model_state = env.model_state
+        changed = true
+    }
+    let here = env.model_here()
+    s.stage.note_model(here)
+    if s.failed(env) { s.stage.sketch = .None } else { s.stage.direct(here) }
+    match s.step {
+        .Welcome => { if !s.choosing && s.stage.now() >= SETUP_HOLD { s.enter(.Demo) } }
+        .Demo => { if s.stage.page is .Demo && s.stage.played() { s.enter(s.needs(env)) } }
+        .Microphone => { if s.stage.floated_off(env.perms.mic_ok) { s.enter(s.needs(env)) } }
+        .Accessibility => {
+            if s.stage.floated_off(env.granted()) { s.enter(if s.practised { .Ready } else { s.needs(env) }) }
+        }
+        .ModelWait => {
+            if here && s.stage.sketch is .None && s.stage.clock - s.stage.here_at >= LANDED_HOLD { s.enter(s.needs(env)) }
+        }
+        .TryIt => { if !here { s.enter(.ModelWait) } }
+        .Ready => ()
+    }
+    let page = s.page()
+    if s.stage.page != page {
+        s.stage.turn(page)
+        changed = true
+    }
+    changed
+}
+
+/// Moves whatever the guide plays on by `dt` seconds, its voice pill to a microphone that hears
+/// `voice` (a linear level); returns whether it still moves.
+@budget(max_heap_allocs: 0)
+pub fn OnboardingState.step_stage(mut s: OnboardingState, dt: f32, download: ModelDownloadSnap, voice: f32) -> bool {
+    s.active && s.stage.step(hex_dsp.f32_clamp(dt, 0.0, 0.05), download.is_active_slot(s.selected_slot), voice)
+}
+
+/// The chosen model can't be had as things stand: its download stopped, or it wouldn't load.
+@budget(max_heap_allocs: 0)
+pub fn OnboardingState.failed(s: OnboardingState, env: OnboardingEnv) -> bool {
+    if s.no_model { return false }
+    if env.model_installed { return env.model_state is .Failed }
+    s.selected_path.len() == 0 && !env.download.is_active_slot(s.selected_slot) && env.download.failed_slot == s.selected_slot + 1
+}
+
+/// Keeps the download's pace over the last few seconds and notices when it stands still.
+priv fn OnboardingState.follow_download(mut s: OnboardingState, download: ModelDownloadSnap, now_ns: u64) -> bool {
+    if !download.is_active_slot(s.selected_slot) {
+        let was = s.stalled
+        s.stalled = false
+        s.pace.clear()
+        return was
+    }
+    let n = s.pace.len()
+    if n == 0 || s.pace[n - 1].1 != download.bytes_done { s.pace.push((now_ns, download.bytes_done)) }
+    if s.pace.len() > 2 && now_ns - s.pace[0].0 > PACE_WINDOW_NS { let _ = s.pace.remove(0) ?? s.pace[0] }
+    let stalled = now_ns - s.pace[s.pace.len() - 1].0 >= STALLED_NS
+    let changed = stalled != s.stalled
+    s.stalled = stalled
+    changed
+}
+
+/// Suspects an older entry once Accessibility was asked for and still isn't on.
+priv fn OnboardingState.follow_accessibility(mut s: OnboardingState, env: OnboardingEnv, now_ns: u64) -> bool {
+    if !s.ax_asked || env.perms.ax_ok || s.ax_stale { return false }
+    if s.ax_asked_ns == 0 { s.ax_asked_ns = now_ns }
+    if !env.front {
+        s.ax_left = true
+        s.ax_back_ns = 0
+        return false
+    }
+    if s.ax_left && s.ax_back_ns == 0 { s.ax_back_ns = now_ns }
+    s.ax_stale = if s.ax_left { now_ns - s.ax_back_ns >= STALE_BACK_NS } else { now_ns - s.ax_asked_ns >= STALE_BESIDE_NS }
+    s.ax_stale
+}
+
+/// Feeds a dictation lifecycle observation into the practice. Returns `true` when state changed;
+/// ignored whenever the practice isn't open.
+pub fn OnboardingState.observe_practice(mut s: OnboardingState, obs: PracticeObservation) -> bool {
+    if !s.captures_practice() {
+        return false
+    }
+    let now = s.stage.now()
+    match obs {
+        PracticeObservation.Started => {
+            s.practice = .Listening
+            s.practice_text = ""
+            s.practice_error = ""
+            s.stage.game.hold(now)
+            true
+        }
+        PracticeObservation.Partial { text } => {
+            let t = text.trim()
+            if t.len() == 0 || (s.practice is .Heard) {
+                return false
+            }
+            if s.practice_text == t && s.practice is .Listening {
+                return false
+            }
+            s.practice = .Listening
+            s.practice_text = t.clone()
+            s.stage.game.hear(t, now)
+            true
+        }
+        PracticeObservation.Transcribing => {
+            if s.practice is .Transcribing || s.practice is .Heard {
+                return false
+            }
+            s.practice = .Transcribing
+            s.stage.game.release(now)
+            true
+        }
+        PracticeObservation.Heard { text } => {
+            let t = text.trim()
+            if t.len() == 0 {
+                s.practice = .NothingHeard
+                s.practice_text = ""
+                s.stage.game.forget(now)
+                return true
+            }
+            s.practice = .Heard
+            s.practice_text = t.clone()
+            s.practice_error = ""
+            s.stage.game.paste(t, now)
+            true
+        }
+        PracticeObservation.Discarded => {
+            if s.practice is .Heard {
+                return false
+            }
+            if s.practice is .Transcribing {
+                s.practice = .NothingHeard
+            } else {
+                s.practice = .TooShort
+                s.stage.game.taps += 1
+            }
+            s.practice_text = ""
+            s.stage.game.forget(now)
+            true
+        }
+        PracticeObservation.Cancelled => {
+            if s.practice is .Heard || s.practice is .Waiting {
+                return false
+            }
+            s.practice = .Waiting
+            s.practice_text = ""
+            s.practice_error = ""
+            s.stage.game.forget(now)
+            true
+        }
+        PracticeObservation.Failed { message } => {
+            s.stage.game.forget(now)
+            s.practice = .Failed
+            s.practice_error = if message.trim().len() > 0 { message.trim().clone() } else { "Could not transcribe. Try again." }
+            true
+        }
+    }
+}

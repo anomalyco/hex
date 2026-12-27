@@ -1,0 +1,653 @@
+/// FTS5 SQLite transcription history & key-value settings store over linear `bsqlite.Database`.
+namespace hex
+
+pub struct TranscriptEntry {
+    priv id: i64
+    priv created_ms: i64
+    priv raw_text: str
+    priv final_text: str
+    priv app_bundle: str
+    priv model_name: str
+    priv duration_ms: i64
+    priv asr_ms: i64
+    priv word_count: i64
+    priv audio_path: str = ""
+    priv audio_bytes: i64 = 0
+    priv prev_final_text: str = ""
+    priv cleanup_ms: i64 = 0
+    priv detail_loaded: bool = true
+    priv has_prev_final: bool = false
+}
+
+pub fn TranscriptEntry.has_undo(e: TranscriptEntry) -> bool {
+    e.has_prev_final || e.prev_final_text.len() > 0
+}
+
+@derive(Copy)
+priv struct HistoryAnalytics {
+    total_dictations: i64 = 0
+    total_words: i64 = 0
+    total_audio_ms: i64 = 0
+    total_audio_bytes: i64 = 0
+    speaking_wpm: i64 = 0
+    time_saved_sec: i64 = 0
+}
+
+/// Additive transcript schema version tracked in SQLite's `PRAGMA user_version`.
+priv const HISTORY_SCHEMA_VERSION: i64 = 3
+
+priv const SELECT_TRANSCRIPT_COLS: str = "id, created_ms, raw_text, final_text, app_bundle, model_name, duration_ms, asr_ms, word_count, audio_path, audio_bytes, prev_final_text, cleanup_ms"
+priv const SELECT_TRANSCRIPT_JOIN_COLS: str = "t.id, t.created_ms, t.raw_text, t.final_text, t.app_bundle, t.model_name, t.duration_ms, t.asr_ms, t.word_count, t.audio_path, t.audio_bytes, t.prev_final_text, t.cleanup_ms"
+priv const SELECT_TRANSCRIPT_LIST_COLS: str = "id, created_ms, CASE WHEN trim(final_text) = '' THEN raw_text ELSE '' END, final_text, app_bundle, model_name, duration_ms, asr_ms, word_count, audio_path, audio_bytes, CASE WHEN prev_final_text != '' THEN 1 ELSE 0 END, cleanup_ms"
+priv const SELECT_TRANSCRIPT_LIST_JOIN_COLS: str = "t.id, t.created_ms, CASE WHEN trim(t.final_text) = '' THEN t.raw_text ELSE '' END, t.final_text, t.app_bundle, t.model_name, t.duration_ms, t.asr_ms, t.word_count, t.audio_path, t.audio_bytes, CASE WHEN t.prev_final_text != '' THEN 1 ELSE 0 END, t.cleanup_ms"
+
+priv fn row_i64(rows: bsqlite.RowSet, r: u64, c: u64) -> i64 fails { bsqlite.Error } {
+    let .Some(cell) = rows.cell(r, c) else { fail bsqlite.Error.Mismatch }
+    let .Some(n) = cell.as_i64() else { fail bsqlite.Error.Mismatch }
+    n
+}
+
+priv fn row_str(rows: bsqlite.RowSet, r: u64, c: u64) -> str fails { bsqlite.Error } {
+    let .Some(cell) = rows.cell(r, c) else { fail bsqlite.Error.Mismatch }
+    let .Some(s) = cell.as_str() else { fail bsqlite.Error.Mismatch }
+    s
+}
+
+priv fn reject_symlink(path: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let st = match (try std.sys.Fs.lstat(path)) {
+        .Ok(s) => s
+        .Err(_) => return
+    }
+    if st.kind is .Symlink { fail bsqlite.Error.Io }
+}
+
+/// Reads SQLite's `PRAGMA user_version` (`0` on a brand-new database).
+priv fn schema_user_version(mut db: bsqlite.Database) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.returning_params("PRAGMA user_version", [])?
+    if rows.len() > 0 { row_i64(rows, 0, 0)? } else { 0 }
+}
+
+/// True when `transcripts` already carries column `name`. Older builds migrated the v2 columns
+/// without stamping `user_version`, so column presence still decides each additive ALTER.
+priv fn transcript_has_column(mut db: bsqlite.Database, name: str) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.returning_params("PRAGMA table_info(transcripts)", [])?
+    for i in 0..rows.len() {
+        if row_str(rows, i, 1)? == name { return true }
+    }
+    false
+}
+
+priv fn init_schema(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec("BEGIN IMMEDIATE")?
+    let err: Option<bsqlite.Error> = try {
+        let _ = db.exec("CREATE TABLE IF NOT EXISTS transcripts (id INTEGER PRIMARY KEY AUTOINCREMENT, created_ms INTEGER NOT NULL, raw_text TEXT NOT NULL, final_text TEXT NOT NULL, app_bundle TEXT NOT NULL, model_name TEXT NOT NULL, duration_ms INTEGER NOT NULL, asr_ms INTEGER NOT NULL, word_count INTEGER NOT NULL)")?
+        let _ = db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS transcripts_fts USING fts5(final_text, app_bundle, content='transcripts', content_rowid='id')")?
+        let _ = db.exec("CREATE TRIGGER IF NOT EXISTS transcripts_ai AFTER INSERT ON transcripts BEGIN INSERT INTO transcripts_fts(rowid, final_text, app_bundle) VALUES (new.id, new.final_text, new.app_bundle); END")?
+        let _ = db.exec("CREATE TRIGGER IF NOT EXISTS transcripts_ad AFTER DELETE ON transcripts BEGIN INSERT INTO transcripts_fts(transcripts_fts, rowid, final_text, app_bundle) VALUES('delete', old.id, old.final_text, old.app_bundle); END")?
+        let _ = db.exec("CREATE TRIGGER IF NOT EXISTS transcripts_au AFTER UPDATE ON transcripts BEGIN INSERT INTO transcripts_fts(transcripts_fts, rowid, final_text, app_bundle) VALUES('delete', old.id, old.final_text, old.app_bundle); INSERT INTO transcripts_fts(rowid, final_text, app_bundle) VALUES (new.id, new.final_text, new.app_bundle); END")?
+        let _ = db.exec("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")?
+        let _ = db.exec("CREATE INDEX IF NOT EXISTS idx_transcripts_created_ms ON transcripts(created_ms DESC, id DESC)")?
+        // Schema v2 additive migrations, gated by `PRAGMA user_version` so warm opens skip them entirely
+        // and a real ALTER failure surfaces instead of being swallowed every launch.
+        if schema_user_version(mut db)? < HISTORY_SCHEMA_VERSION {
+            if !transcript_has_column(mut db, "audio_path")? {
+                let _ = db.exec("ALTER TABLE transcripts ADD COLUMN audio_path TEXT NOT NULL DEFAULT ''")?
+            }
+            if !transcript_has_column(mut db, "audio_bytes")? {
+                let _ = db.exec("ALTER TABLE transcripts ADD COLUMN audio_bytes INTEGER NOT NULL DEFAULT 0")?
+            }
+            if !transcript_has_column(mut db, "prev_final_text")? {
+                let _ = db.exec("ALTER TABLE transcripts ADD COLUMN prev_final_text TEXT NOT NULL DEFAULT ''")?
+            }
+            if !transcript_has_column(mut db, "cleanup_ms")? {
+                let _ = db.exec("ALTER TABLE transcripts ADD COLUMN cleanup_ms INTEGER NOT NULL DEFAULT 0")?
+            }
+            // Schema v3: preserve prior raw_text, model_name, and asr_ms for lossless 1-click Undo.
+            // `prev_asr_ms = -1` marks rows without a v3 backup (including migrated v2 undo rows).
+            if !transcript_has_column(mut db, "prev_raw_text")? {
+                let _ = db.exec("ALTER TABLE transcripts ADD COLUMN prev_raw_text TEXT NOT NULL DEFAULT ''")?
+            }
+            if !transcript_has_column(mut db, "prev_model_name")? {
+                let _ = db.exec("ALTER TABLE transcripts ADD COLUMN prev_model_name TEXT NOT NULL DEFAULT ''")?
+            }
+            if !transcript_has_column(mut db, "prev_asr_ms")? {
+                let _ = db.exec("ALTER TABLE transcripts ADD COLUMN prev_asr_ms INTEGER NOT NULL DEFAULT -1")?
+            }
+            let _ = db.exec("PRAGMA user_version = ${HISTORY_SCHEMA_VERSION}")?
+        }
+        // 1-row O(1) analytics summary kept in sync by triggers; installed after v2 ALTERs so audio_bytes exists.
+        let _ = db.exec("CREATE TABLE IF NOT EXISTS transcript_stats (id INTEGER PRIMARY KEY CHECK (id = 1), total_dictations INTEGER NOT NULL, total_words INTEGER NOT NULL, total_audio_ms INTEGER NOT NULL, total_audio_bytes INTEGER NOT NULL)")?
+        let _ = db.exec("CREATE TRIGGER IF NOT EXISTS transcript_stats_ai AFTER INSERT ON transcripts BEGIN UPDATE transcript_stats SET total_dictations = total_dictations + 1, total_words = total_words + new.word_count, total_audio_ms = total_audio_ms + new.duration_ms, total_audio_bytes = total_audio_bytes + new.audio_bytes WHERE id = 1; END")?
+        let _ = db.exec("CREATE TRIGGER IF NOT EXISTS transcript_stats_ad AFTER DELETE ON transcripts BEGIN UPDATE transcript_stats SET total_dictations = total_dictations - 1, total_words = total_words - old.word_count, total_audio_ms = total_audio_ms - old.duration_ms, total_audio_bytes = total_audio_bytes - old.audio_bytes WHERE id = 1; END")?
+        let _ = db.exec("CREATE TRIGGER IF NOT EXISTS transcript_stats_au AFTER UPDATE OF word_count, duration_ms, audio_bytes ON transcripts BEGIN UPDATE transcript_stats SET total_words = total_words + new.word_count - old.word_count, total_audio_ms = total_audio_ms + new.duration_ms - old.duration_ms, total_audio_bytes = total_audio_bytes + new.audio_bytes - old.audio_bytes WHERE id = 1; END")?
+        let seeded = db.query("SELECT id FROM transcript_stats WHERE id = 1")?
+        if seeded.len() == 0 {
+            let _ = db.exec("INSERT OR IGNORE INTO transcript_stats (id, total_dictations, total_words, total_audio_ms, total_audio_bytes) SELECT 1, COUNT(*), COALESCE(SUM(word_count), 0), COALESCE(SUM(duration_ms), 0), COALESCE(SUM(audio_bytes), 0) FROM transcripts")?
+        }
+        let _ = db.exec("COMMIT")?
+        .None
+    } catch {
+        e => .Some(e)
+    }
+    match err {
+        .Some(e) => {
+            let _ = history_try_exec(mut db, "ROLLBACK")
+            fail e
+        }
+        .None => ()
+    }
+}
+
+priv fn finish_open(move db: bsqlite.Database, is_file: bool) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.Error } {
+    errdefer { bsqlite.Database.close(move db) }
+    db.set_busy_timeout(std.time.millis(5_000))
+    let _ = db.exec("PRAGMA trusted_schema = OFF")?
+    let _ = db.exec("PRAGMA foreign_keys = ON")?
+    if is_file {
+        let _ = db.exec("PRAGMA journal_mode = WAL")?
+        let _ = db.exec("PRAGMA synchronous = NORMAL")?
+    }
+    init_schema(mut db)?
+    move db
+}
+
+priv fn history_open(path: str) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.Error } {
+    if path == ":memory:" {
+        return history_open_memory()?
+    }
+    reject_symlink(path)?
+    // Blood Hex's own local history database: skip the full-DB B-tree/freelist
+    // admission walk on every open while keeping header, lease, and schema checks.
+    let db = bsqlite.Database.open_rw_trusted(path)?
+    finish_open(move db, true)?
+}
+
+priv fn history_open_readonly(path: str) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.Error } {
+    reject_symlink(path)?
+    let db = bsqlite.Database.open(path)?
+    errdefer { bsqlite.Database.close(move db) }
+    db.set_busy_timeout(std.time.millis(5_000))
+    let _ = db.exec("PRAGMA trusted_schema = OFF")?
+    move db
+}
+
+priv fn history_open_memory() -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_memory_rw()?
+    finish_open(move db, false)?
+}
+
+@budget(max_heap_allocs: 0)
+priv fn count_words(s: str) -> i64 {
+    let n: i64 = 0
+    let in_word = false
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let ws = b == ' ' || b == '\t' || b == '\n' || b == '\r'
+        if !ws && !in_word {
+            n += 1
+            in_word = true
+        } else if ws {
+            in_word = false
+        }
+    }
+    n
+}
+
+/// Formats relative age for History cards (`"just now"`, `"4m ago"`, `"2h ago"`, `"3d ago"`).
+priv fn history_format_age(created_ms: i64, now_ms: i64) -> str {
+    if created_ms <= 0 || now_ms <= 0 || created_ms > now_ms { return "" }
+    let sec = (now_ms - created_ms) / 1_000
+    if sec < 60 { return "just now" }
+    let min = sec / 60
+    if min < 60 { return "${min}m ago" }
+    let hr = min / 60
+    if hr < 24 { return "${hr}h ago" }
+    let day = hr / 24
+    "${day}d ago"
+}
+
+priv struct HistoryInsert {
+    created_ms: i64 = 0
+    raw_text: str = ""
+    final_text: str = ""
+    app_bundle: str = ""
+    model_name: str = ""
+    duration_ms: i64 = 0
+    asr_ms: i64 = 0
+    cleanup_ms: i64 = 0
+}
+
+priv fn history_record(mut db: bsqlite.Database, row: HistoryInsert) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let words = count_words(row.final_text)
+    let _ = db.exec_params(
+        "INSERT INTO transcripts (created_ms, raw_text, final_text, app_bundle, model_name, duration_ms, asr_ms, word_count, cleanup_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        [
+            .Int(row.created_ms),
+            bsqlite.OwnedVal.text(row.raw_text),
+            bsqlite.OwnedVal.text(row.final_text),
+            bsqlite.OwnedVal.text(row.app_bundle),
+            bsqlite.OwnedVal.text(row.model_name),
+            .Int(row.duration_ms),
+            .Int(row.asr_ms),
+            .Int(words),
+            .Int(row.cleanup_ms),
+        ],
+    )?
+    db.last_insert_rowid()
+}
+
+priv fn read_entry_mode(rows: bsqlite.RowSet, r: u64, full: bool) -> TranscriptEntry fails { bsqlite.Error } {
+    let prev_final = if full { row_str(rows, r, 11)? } else { "" }
+    let has_prev = if full { prev_final.len() > 0 } else { row_i64(rows, r, 11)? != 0 }
+    TranscriptEntry {
+        id: row_i64(rows, r, 0)?,
+        created_ms: row_i64(rows, r, 1)?,
+        raw_text: row_str(rows, r, 2)?,
+        final_text: row_str(rows, r, 3)?,
+        app_bundle: row_str(rows, r, 4)?,
+        model_name: row_str(rows, r, 5)?,
+        duration_ms: row_i64(rows, r, 6)?,
+        asr_ms: row_i64(rows, r, 7)?,
+        word_count: row_i64(rows, r, 8)?,
+        audio_path: row_str(rows, r, 9)?,
+        audio_bytes: row_i64(rows, r, 10)?,
+        prev_final_text: move prev_final,
+        cleanup_ms: row_i64(rows, r, 12)?,
+        detail_loaded: full,
+        has_prev_final: has_prev,
+    }
+}
+
+priv fn read_entry(rows: bsqlite.RowSet, r: u64) -> TranscriptEntry fails { bsqlite.Error } {
+    read_entry_mode(rows, r, true)?
+}
+
+priv fn read_entries(rows: bsqlite.RowSet, full: bool) -> Vec<TranscriptEntry> fails { bsqlite.Error } {
+    let out: Vec<TranscriptEntry> = []
+    for i in 0..rows.len() {
+        out.push(read_entry_mode(rows, i, full)?)
+    }
+    out
+}
+
+priv fn history_get(mut db: bsqlite.Database, id: i64) -> Option<TranscriptEntry> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.query_params("SELECT ${SELECT_TRANSCRIPT_COLS} FROM transcripts WHERE id = ?1", [.Int(id)])?
+    if rows.len() > 0 { .Some(read_entry(rows, 0)?) } else { .None }
+}
+
+priv fn query_recent(mut db: bsqlite.Database, limit: i64, full: bool) -> Vec<TranscriptEntry> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let lim = if limit <= 0 { 50 } else { limit }
+    let cols = if full { SELECT_TRANSCRIPT_COLS } else { SELECT_TRANSCRIPT_LIST_COLS }
+    let rows = db.query_params("SELECT ${cols} FROM transcripts ORDER BY created_ms DESC, id DESC LIMIT ?1", [.Int(lim)])?
+    read_entries(rows, full)?
+}
+
+priv fn history_recent(mut db: bsqlite.Database, limit: i64) -> Vec<TranscriptEntry> needs { std.sys.Fs } fails { bsqlite.Error } {
+    query_recent(mut db, limit, true)?
+}
+
+priv fn history_recent_list(mut db: bsqlite.Database, limit: i64) -> Vec<TranscriptEntry> needs { std.sys.Fs } fails { bsqlite.Error } {
+    query_recent(mut db, limit, false)?
+}
+
+/// Newest non-empty saved transcript, the fallback for Paste Last and Copy Last.
+priv fn history_latest_text(mut db: bsqlite.Database) -> Option<str> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.query("SELECT final_text FROM transcripts WHERE final_text != '' ORDER BY created_ms DESC, id DESC LIMIT 1")?
+    if rows.len() > 0 { .Some(row_str(rows, 0, 0)?) } else { .None }
+}
+
+/// Sanitizes free-form user search text into quoted FTS5 prefix tokens.
+/// Excludes ASCII punctuation (including `.` so `"."` / `"..."` never raise `fts5: syntax error`)
+/// and preserves UTF-8 multibyte bytes (`>= 0x80`) so accented and CJK queries work natively.
+priv fn fts_query_expr(raw: str) -> str {
+    let bytes: Vec<u8> = []
+    let in_tok = false
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b >= 0x80u8
+        if ok {
+            if !in_tok {
+                if bytes.len() > 0 { bytes.push(' ') }
+                bytes.push('"')
+                in_tok = true
+            }
+            bytes.push(b)
+        } else if in_tok {
+            bytes.push('"')
+            bytes.push('*')
+            in_tok = false
+        }
+    }
+    if in_tok {
+        bytes.push('"')
+        bytes.push('*')
+    }
+    // ASCII token separators never appear inside UTF-8 multibyte sequences, so valid input stays valid.
+    try {
+        std.text.from_utf8(bytes)?
+    } catch {
+        Malformed { .. } => "\"_\""
+    }
+}
+
+priv fn query_search(mut db: bsqlite.Database, query: str, limit: i64, full: bool) -> Vec<TranscriptEntry> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let q = fts_query_expr(query)
+    if q.len() == 0 {
+        return query_recent(mut db, limit, full)?
+    }
+    let lim = if limit <= 0 { 50 } else { limit }
+    let cols = if full { SELECT_TRANSCRIPT_JOIN_COLS } else { SELECT_TRANSCRIPT_LIST_JOIN_COLS }
+    let rows = db.query_params(
+        "SELECT ${cols} FROM transcripts t JOIN transcripts_fts f ON t.id = f.rowid WHERE transcripts_fts MATCH ?1 ORDER BY t.created_ms DESC, t.id DESC LIMIT ?2",
+        [bsqlite.OwnedVal.text(q), .Int(lim)],
+    )?
+    read_entries(rows, full)?
+}
+
+priv fn history_search(mut db: bsqlite.Database, query: str, limit: i64) -> Vec<TranscriptEntry> needs { std.sys.Fs } fails { bsqlite.Error } {
+    query_search(mut db, query, limit, true)?
+}
+
+priv fn history_search_list(mut db: bsqlite.Database, query: str, limit: i64) -> Vec<TranscriptEntry> needs { std.sys.Fs } fails { bsqlite.Error } {
+    query_search(mut db, query, limit, false)?
+}
+
+/// Exact total match count for `query` using the same FTS5 expression as `history_search`.
+priv fn history_search_count(mut db: bsqlite.Database, query: str) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let q = fts_query_expr(query)
+    if q.len() == 0 {
+        return history_stats(mut db)?.0
+    }
+    let rows = db.query_params(
+        "SELECT COUNT(*) FROM transcripts t JOIN transcripts_fts f ON t.id = f.rowid WHERE transcripts_fts MATCH ?1",
+        [bsqlite.OwnedVal.text(q)],
+    )?
+    if rows.len() > 0 { row_i64(rows, 0, 0)? } else { 0i64 }
+}
+
+/// Collects non-empty `audio_path` values from a `SELECT audio_path ...` query.
+priv fn select_audio_paths(mut db: bsqlite.Database, sql: str, id: i64, bind_id: bool) -> Vec<str> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = if bind_id { db.query_params(sql, [.Int(id)])? } else { db.query(sql)? }
+    let out: Vec<str> = []
+    for i in 0..rows.len() {
+        let p = row_str(rows, i, 0)?
+        if p.len() > 0 { out.push(move p) }
+    }
+    out
+}
+
+/// Unlinks every strictly validated direct `rec-*.wav` child of `recordings_dir` named in `paths`.
+/// Path traversal, symlinks and anything outside the recordings dir are silently skipped.
+priv fn unlink_recording_paths(recordings_dir: str, paths: [str]) needs { std.sys.Fs } {
+    if recordings_dir.len() == 0 { return }
+    for p in paths {
+        if !is_safe_recording_path(recordings_dir, p) { continue }
+        let _ = try {
+            std.sys.Fs.remove(p)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+    }
+}
+
+priv fn history_remove(mut db: bsqlite.Database, id: i64) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    db.exec_params("DELETE FROM transcripts WHERE id = ?1", [.Int(id)])? > 0
+}
+
+priv fn read_transcript_totals(mut db: bsqlite.Database) -> (i64, i64, i64, i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let fast: Option<bsqlite.RowSet> = try {
+        .Some(db.query("SELECT total_dictations, total_words, total_audio_ms, total_audio_bytes FROM transcript_stats WHERE id = 1")?)
+    } catch {
+        e => if e is .NotFound { .None } else { fail e }
+    }
+    if fast is .Some(rows) && rows.len() > 0 {
+        return (row_i64(rows, 0, 0)?, row_i64(rows, 0, 1)?, row_i64(rows, 0, 2)?, row_i64(rows, 0, 3)?)
+    }
+    let rows = db.query("SELECT COUNT(*), COALESCE(SUM(word_count), 0), COALESCE(SUM(duration_ms), 0), COALESCE(SUM(audio_bytes), 0) FROM transcripts")?
+    if rows.len() > 0 {
+        (row_i64(rows, 0, 0)?, row_i64(rows, 0, 1)?, row_i64(rows, 0, 2)?, row_i64(rows, 0, 3)?)
+    } else {
+        (0, 0, 0, 0)
+    }
+}
+
+priv fn history_stats(mut db: bsqlite.Database) -> (i64, i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let t = read_transcript_totals(mut db)?
+    (t.0, t.1)
+}
+
+priv fn history_try_exec(mut db: bsqlite.Database, sql: str) -> bool needs { std.sys.Fs } {
+    match (try db.exec(sql)) { .Ok(_) => true, .Err(_) => false }
+}
+
+priv fn history_set_setting(mut db: bsqlite.Database, key: str, value: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params(
+        "INSERT INTO settings(key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [bsqlite.OwnedVal.text(key), bsqlite.OwnedVal.text(value)],
+    )?
+}
+
+priv fn history_get_setting(mut db: bsqlite.Database, key: str) -> Option<str> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.query_params("SELECT value FROM settings WHERE key = ?1", [bsqlite.OwnedVal.text(key)])?
+    if rows.len() > 0 { .Some(row_str(rows, 0, 0)?) } else { .None }
+}
+
+@derive(Copy, Eq, Show)
+pub enum HistoryRetention {
+    Forever
+    Days30
+    Days7
+    Hours24
+    Off
+}
+
+pub fn HistoryRetention.slug(r: HistoryRetention) -> str {
+    match r {
+        HistoryRetention.Forever => "forever"
+        HistoryRetention.Days30 => "30d"
+        HistoryRetention.Days7 => "7d"
+        HistoryRetention.Hours24 => "24h"
+        HistoryRetention.Off => "off"
+    }
+}
+
+pub fn HistoryRetention.from_slug(s: str) -> HistoryRetention {
+    if s == "off" || s == "none" {
+        .Off
+    } else if s == "24h" || s == "1d" {
+        .Hours24
+    } else if s == "7d" {
+        .Days7
+    } else if s == "30d" {
+        .Days30
+    } else {
+        .Forever
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn HistoryRetention.is_disabled(r: HistoryRetention) -> bool {
+    r is .Off
+}
+
+/// Retention cutoff in milliseconds prior to `now_ms` (`0` for `Forever` / `Off`).
+@budget(max_heap_allocs: 0)
+pub fn HistoryRetention.cutoff_ms(r: HistoryRetention, now_ms: i64) -> i64 {
+    let day_ms: i64 = 86_400_000
+    match r {
+        HistoryRetention.Forever | HistoryRetention.Off => 0
+        HistoryRetention.Days30 => if now_ms > day_ms * 30 { now_ms - day_ms * 30 } else { 0 }
+        HistoryRetention.Days7 => if now_ms > day_ms * 7 { now_ms - day_ms * 7 } else { 0 }
+        HistoryRetention.Hours24 => if now_ms > day_ms { now_ms - day_ms } else { 0 }
+    }
+}
+
+/// Attaches an archived WAV recording path and size to an existing transcript row.
+priv fn history_set_audio(mut db: bsqlite.Database, id: i64, audio_path: str, audio_bytes: i64, cleanup_ms: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params(
+        "UPDATE transcripts SET audio_path = ?1, audio_bytes = ?2, cleanup_ms = ?3 WHERE id = ?4",
+        [bsqlite.OwnedVal.text(audio_path), .Int(audio_bytes), .Int(cleanup_ms), .Int(id)],
+    )?
+}
+
+
+/// Updates a transcript with re-transcribed output, preserving previous `final_text`, `raw_text`,
+/// `model_name`, and `asr_ms` for lossless 1-click Undo.
+priv fn history_update_retranscribed(
+    mut db: bsqlite.Database,
+    id: i64,
+    new_raw: str,
+    new_final: str,
+    new_model: str,
+    new_asr_ms: i64,
+) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    let words = count_words(new_final)
+    db.exec_params(
+        "UPDATE transcripts SET prev_final_text = final_text, prev_raw_text = raw_text, prev_model_name = model_name, prev_asr_ms = CASE WHEN asr_ms >= 0 THEN asr_ms ELSE 0 END, raw_text = ?1, final_text = ?2, model_name = ?3, asr_ms = ?4, word_count = ?5, cleanup_ms = 0 WHERE id = ?6",
+        [
+            bsqlite.OwnedVal.text(new_raw),
+            bsqlite.OwnedVal.text(new_final),
+            bsqlite.OwnedVal.text(new_model),
+            .Int(new_asr_ms),
+            .Int(words),
+            .Int(id),
+        ],
+    )? > 0
+}
+
+/// Restores `final_text`, `word_count`, and (when saved by schema v3) `raw_text`, `model_name`,
+/// and `asr_ms` after a re-transcription. Returns `true` if a backup existed.
+priv fn history_undo_retranscribe(mut db: bsqlite.Database, id: i64) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.query_params(
+        "SELECT prev_final_text, prev_raw_text, prev_model_name, prev_asr_ms FROM transcripts WHERE id = ?1",
+        [.Int(id)],
+    )?
+    if rows.len() == 0 { return false }
+    let restored = row_str(rows, 0, 0)?
+    if restored.len() == 0 { return false }
+    let prev_raw = row_str(rows, 0, 1)?
+    let prev_model = row_str(rows, 0, 2)?
+    let prev_asr_ms = row_i64(rows, 0, 3)?
+    let words = count_words(restored)
+    if prev_asr_ms >= 0 {
+        return db.exec_params(
+            "UPDATE transcripts SET final_text = ?1, raw_text = ?2, model_name = ?3, asr_ms = ?4, word_count = ?5, prev_final_text = '', prev_raw_text = '', prev_model_name = '', prev_asr_ms = -1 WHERE id = ?6",
+            [
+                bsqlite.OwnedVal.text(restored),
+                bsqlite.OwnedVal.text(prev_raw),
+                bsqlite.OwnedVal.text(prev_model),
+                .Int(prev_asr_ms),
+                .Int(words),
+                .Int(id),
+            ],
+        )? > 0
+    }
+    // Legacy v2 row re-transcribed before v3 migration: keep existing raw/model/asr_ms intact.
+    db.exec_params(
+        "UPDATE transcripts SET final_text = ?1, prev_final_text = '', word_count = ?2 WHERE id = ?3",
+        [bsqlite.OwnedVal.text(restored), .Int(words), .Int(id)],
+    )? > 0
+}
+
+priv fn history_analytics_from_totals(dictations: i64, words: i64, audio_ms: i64, audio_bytes: i64, typing_wpm: u32) -> HistoryAnalytics {
+    let speaking_wpm = if audio_ms > 0 { (words * 60_000) / audio_ms } else { 0 }
+    let twpm: i64 = if typing_wpm < 10 { DEFAULT_TYPING_WPM.to_i64() } else { typing_wpm.to_i64() }
+    let typing_sec = (words * 60) / twpm
+    let speaking_sec = audio_ms / 1_000
+    let time_saved_sec = if typing_sec > speaking_sec { typing_sec - speaking_sec } else { 0 }
+    HistoryAnalytics {
+        total_dictations: dictations,
+        total_words: words,
+        total_audio_ms: audio_ms,
+        total_audio_bytes: audio_bytes,
+        speaking_wpm,
+        time_saved_sec,
+    }
+}
+
+/// Computes lifetime dictation volume, speaking WPM, and time saved compared to `typing_wpm`.
+priv fn history_analytics(mut db: bsqlite.Database, typing_wpm: u32) -> HistoryAnalytics needs { std.sys.Fs } fails { bsqlite.Error } {
+    let t = read_transcript_totals(mut db)?
+    history_analytics_from_totals(t.0, t.1, t.2, t.3, typing_wpm)
+}
+
+/// Removes all stored transcripts and returns the number of deleted rows.
+priv fn history_clear_all(mut db: bsqlite.Database) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    db.exec_params("DELETE FROM transcripts", [])?
+}
+
+/// Prunes transcripts strictly older than `cutoff_ms` (no-op when `cutoff_ms <= 0`).
+priv fn history_prune_before(mut db: bsqlite.Database, cutoff_ms: i64) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    if cutoff_ms <= 0 { return 0 }
+    db.exec_params("DELETE FROM transcripts WHERE created_ms > 0 AND created_ms < ?1", [.Int(cutoff_ms)])?
+}
+
+/// Deletes transcript `id` and unlinks its archived `rec-*.wav` file (if any).
+priv fn history_remove_audio(mut db: bsqlite.Database, id: i64, recordings_dir: str) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    let paths = select_audio_paths(mut db, "SELECT audio_path FROM transcripts WHERE id = ?1", id, true)?
+    let removed = history_remove(mut db, id)?
+    if removed { unlink_recording_paths(recordings_dir, paths.view_of()) }
+    removed
+}
+
+/// Prunes transcripts older than `cutoff_ms` and unlinks each archived WAV it removed.
+priv fn history_prune_before_audio(mut db: bsqlite.Database, cutoff_ms: i64, recordings_dir: str) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    if cutoff_ms <= 0 { return 0 }
+    let paths = select_audio_paths(mut db, "SELECT audio_path FROM transcripts WHERE created_ms > 0 AND created_ms < ?1", cutoff_ms, true)?
+    let n = history_prune_before(mut db, cutoff_ms)?
+    if n > 0 { unlink_recording_paths(recordings_dir, paths.view_of()) }
+    n
+}
+
+/// Deletes every transcript and unlinks all archived WAVs.
+priv fn history_clear_all_audio(mut db: bsqlite.Database, recordings_dir: str) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let paths = select_audio_paths(mut db, "SELECT audio_path FROM transcripts", 0, false)?
+    let n = history_clear_all(mut db)?
+    if n > 0 { unlink_recording_paths(recordings_dir, paths.view_of()) }
+    n
+}
+
+/// Clears stale audio metadata for rows whose WAV files the 512 MiB cap just evicted, so the
+/// History play/re-transcribe affordances disappear instead of pointing at a deleted file.
+priv fn history_clear_audio_metadata(mut db: bsqlite.Database, paths: [str]) needs { std.sys.Fs } fails { bsqlite.Error } {
+    for p in paths {
+        if p.len() == 0 { continue }
+        let _ = db.exec_params(
+            "UPDATE transcripts SET audio_path = '', audio_bytes = 0 WHERE audio_path = ?1",
+            [bsqlite.OwnedVal.text(p)],
+        )?
+    }
+}
+
+/// Persists replacement rules in the `settings` table.
+priv fn history_save_replacements(mut db: bsqlite.Database, rules: [Replacement]) needs { std.sys.Fs } fails { bsqlite.Error } {
+    history_set_setting(mut db, "replacements", serialize_replacements_setting(rules))?
+}
+
+/// Loads user word replacement rules from the `settings` table (`key = "replacements"`).
+priv fn history_load_replacements(mut db: bsqlite.Database) -> Vec<Replacement> needs { std.sys.Fs } {
+    match load_text_setting(mut db, "replacements") {
+        .Some(raw) => parse_replacements_setting(raw)
+        .None => []
+    }
+}
+
+/// Shared control-socket formatter for `history [query]`.
+priv fn format_history_ctl(mut db: bsqlite.Database, query: str) -> str needs { std.sys.Fs } {
+    try {
+        let rows = history_search(mut db, query, 10)?
+        let out = "count=${rows.len()}\n"
+        for r in rows { out.push("#${r.id} (${r.asr_ms}ms) ${r.final_text}\n") }
+        out
+    } catch {
+        e => "err sqlite: ${bsqlite.error_text(e)}\n"
+    }
+}
+
+/// Shared control-socket helper for `delete ID`.
+priv fn delete_history_ctl(mut db: bsqlite.Database, id: i64, recordings_dir: str) -> str needs { std.sys.Fs } {
+    try {
+        if history_remove_audio(mut db, id, recordings_dir)? { "ok deleted #${id}\n" } else { "err not found\n" }
+    } catch {
+        e => "err sqlite: ${bsqlite.error_text(e)}\n"
+    }
+}

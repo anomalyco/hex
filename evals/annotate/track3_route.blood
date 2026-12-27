@@ -1,0 +1,682 @@
+/// Track 3 — Core annotation routing eval types, Jev thresholds, deterministic
+/// `BH_ladder` and `BH_weigh` routers, V1 prompt state, ECE-15, and metrics.
+namespace annotate_evals
+
+@derive(Copy, Eq, Show)
+priv struct JevThresholds {
+    priv send_at: f64,
+    priv margin_at: f64,
+    priv send_fits_at: f64,
+    priv offer_at: f64,
+    priv no_fit_at: f64,
+    priv max_targets: u64,
+    priv timeout_ms: u64,
+    priv offer_top_k: u64,
+}
+
+priv const JEV_THRESHOLDS: JevThresholds = JevThresholds {
+    send_at: 0.88,
+    margin_at: 0.3,
+    send_fits_at: 0.3,
+    offer_at: 0.5,
+    no_fit_at: 0.2,
+    max_targets: 20,
+    timeout_ms: 3000,
+    offer_top_k: 3,
+}
+
+@derive(Eq, Show)
+priv struct RouteCandidate {
+    priv id: str,
+    priv title: Option<str> = .None,
+    priv repo: Option<str> = .None,
+    priv directory: Option<str> = .None,
+    priv updated_ms: Option<f64> = .None,
+    priv viewed_ms: Option<f64> = .None,
+    priv created_ms: Option<f64> = .None,
+}
+
+@derive(Eq, Show)
+priv struct RouteClueObject {
+    priv kind: Option<str> = .None,
+    priv id: Option<str> = .None,
+    priv path: Option<str> = .None,
+    priv repo: Option<str> = .None,
+    priv root: Option<str> = .None,
+    priv tree: Option<str> = .None,
+    priv words: Vec<str> = [],
+    priv has_words: bool = false,
+}
+
+@derive(Eq, Show)
+priv enum RouteCluePointer {
+    Text(str),
+    Obj(RouteClueObject),
+}
+
+@derive(Eq, Show)
+priv struct RouteClue {
+    priv source: Option<str> = .None,
+    priv pointer: Option<RouteCluePointer> = .None,
+    priv note: Option<str> = .None,
+}
+
+priv fn opt_eq_low(a: Option<str>, b_low: str) -> bool {
+    match a {
+        .Some(s) => std.text.ascii_lower_str(s) == b_low,
+        .None => false,
+    }
+}
+
+priv fn clue_matches_candidate(cl: RouteClue, cand: RouteCandidate) -> bool {
+    let .Some(p) = cl.pointer else { return false }
+    match p {
+        .Text(s) => !s.is_empty() && s == cand.id,
+        .Obj(o) => {
+            if o.id is .Some(id) {
+                if !id.is_empty() && id == cand.id {
+                    return true
+                }
+            }
+            let dir = match cand.directory {
+                .Some(d) => std.text.ascii_lower_str(d),
+                .None => "",
+            }
+            if !dir.is_empty() && (opt_eq_low(o.path, dir) || opt_eq_low(o.root, dir) || opt_eq_low(o.tree, dir)) {
+                return true
+            }
+            if o.repo is .Some(pr) {
+                if cand.repo is .Some(cr) {
+                    if std.text.ascii_lower_str(pr) == std.text.ascii_lower_str(cr) {
+                        return true
+                    }
+                }
+            }
+            if !o.words.is_empty() {
+                let r = cand.repo.clone() ?? ""
+                let t = cand.title.clone() ?? ""
+                let hay = std.text.ascii_lower_str("${r} ${t}")
+                for w in o.words {
+                    if w.len() >= 3 && hay.contains(std.text.ascii_lower_str(w)) {
+                        return true
+                    }
+                }
+            }
+            false
+        }
+    }
+}
+
+priv fn format_clue_pointer(p: Option<RouteCluePointer>) -> str {
+    let .Some(ptr) = p else { return "" }
+    match ptr {
+        .Text(s) => s.clone(),
+        .Obj(o) => {
+            if o.id is .Some(id) {
+                if !id.is_empty() { return id.clone() }
+            }
+            if o.repo is .Some(repo) {
+                if !repo.is_empty() { return "repo:${repo}" }
+            }
+            if o.path is .Some(path) {
+                if !path.is_empty() { return path.clone() }
+            }
+            if o.root is .Some(root) {
+                if !root.is_empty() { return root.clone() }
+            }
+            if o.has_words {
+                return std.text.join(o.words, " ")
+            }
+            o.kind.clone() ?? ""
+        }
+    }
+}
+
+@derive(Eq, Show)
+priv struct RoutingCase {
+    priv id: str,
+    priv now_ms: f64,
+    priv gold_id: Option<str>,
+    priv user_chosen: bool,
+    priv app: Option<str> = .None,
+    priv window_title: Option<str> = .None,
+    priv url: Option<str> = .None,
+    priv transcript: Option<str> = .None,
+    priv alias_target_id: Option<str> = .None,
+    priv last_pick_id: Option<str> = .None,
+    priv clues: Vec<RouteClue> = [],
+    priv candidates: Vec<RouteCandidate> = [],
+    priv contact_sheet_path: Option<str> = .None,
+}
+
+@derive(Eq, Show)
+priv struct ThresholdDecision {
+    priv top_id: Option<str>,
+    priv top_prob: f64,
+    priv second_prob: f64,
+    priv action: str,
+    priv offered_ids: Vec<str>,
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct RoutePrediction {
+    priv top_id: Option<str>,
+    priv top_prob: f64,
+    priv second_prob: f64,
+    priv any_fits: f64,
+    priv action: str,
+    priv offered_ids: Vec<str>,
+    priv probabilities: Map<str, f64>,
+    priv latency_ms: f64,
+    priv input_tokens: u64,
+    priv cost_usd: f64,
+}
+
+@derive(Eq, Show)
+priv struct RouteArmSpec {
+    priv id: str,
+    priv kind: str,
+    priv model: Option<str>,
+    priv include_image: bool,
+}
+
+priv fn route_arm_catalog() -> Vec<RouteArmSpec> {
+    [
+        RouteArmSpec { id: "BH_ladder", kind: "deterministic", model: .None, include_image: false },
+        RouteArmSpec { id: "BH_weigh", kind: "deterministic", model: .None, include_image: false },
+        RouteArmSpec { id: "jev-1.13-v1", kind: "jev", model: .Some("opencode/jev-1.13"), include_image: false },
+        RouteArmSpec { id: "jev-1.13-v2-img", kind: "jev", model: .Some("opencode/jev-1.13"), include_image: true },
+        RouteArmSpec { id: "jev-1.14-v1", kind: "jev", model: .Some("opencode/jev-1.14"), include_image: false },
+    ]
+}
+
+priv fn lookup_route_arm(id: str) -> Option<RouteArmSpec> {
+    for a in route_arm_catalog() {
+        if a.id == id {
+            return .Some(a.clone())
+        }
+    }
+    .None
+}
+
+priv fn default_route_arms() -> Vec<str> {
+    ["BH_ladder", "BH_weigh", "jev-1.13-v1"]
+}
+
+/// Apply Rust Hex / DUMBER Jev decision thresholds to a probability map.
+priv fn apply_jev_thresholds(probabilities: Map<str, f64>, any_fits: f64, t: JevThresholds) -> ThresholdDecision {
+    let ranked: Vec<(str, f64)> = []
+    for k in probabilities.keys_view() {
+        let p = probabilities.get(k) ?? 0.0
+        ranked.push((k.clone(), p))
+    }
+    ranked.sort_by { a, b =>
+        if a.1 > b.1 {
+            .Less
+        } else if a.1 < b.1 {
+            .Greater
+        } else {
+            std.text.cmp(a.0, b.0)
+        }
+    }
+    if ranked.is_empty() || any_fits < t.no_fit_at {
+        return ThresholdDecision {
+            top_id: if ranked.is_empty() { .None } else { .Some(ranked[0].0.clone()) },
+            top_prob: if ranked.is_empty() { 0.0 } else { ranked[0].1 },
+            second_prob: if ranked.len() > 1 { ranked[1].1 } else { 0.0 },
+            action: "abstain",
+            offered_ids: [],
+        }
+    }
+    let top_id = ranked[0].0.clone()
+    let top_prob = ranked[0].1
+    let second_prob = if ranked.len() > 1 { ranked[1].1 } else { 0.0 }
+    let margin = top_prob - second_prob
+    let k = std.num.min(t.offer_top_k, ranked.len())
+    let offered_ids: Vec<str> = [ranked[i].0.clone() for i in 0..k]
+
+    if top_prob >= t.send_at && margin >= t.margin_at && any_fits >= t.send_fits_at {
+        return ThresholdDecision { top_id: .Some(top_id), top_prob, second_prob, action: "send", offered_ids }
+    }
+    if top_prob >= t.offer_at || any_fits >= t.no_fit_at {
+        return ThresholdDecision { top_id: .Some(top_id), top_prob, second_prob, action: "ask", offered_ids }
+    }
+    ThresholdDecision { top_id: .Some(top_id), top_prob, second_prob, action: "abstain", offered_ids: [] }
+}
+
+priv fn ladder_pick(id: Option<str>, prob: f64, action: str, candidates: [RouteCandidate], t0_ns: u64) -> RoutePrediction {
+    let latency_ms = (std.perf.now_ns() - t0_ns).to_f64() / 1_000_000.0
+    let probs: Map<str, f64> = Map.new()
+    match id {
+        .Some(sel) if !sel.is_empty() => {
+            probs.insert(sel.clone(), prob)
+            let offered: Vec<str> = [sel.clone()]
+            for x in candidates {
+                if x.id != sel && offered.len() < 3 {
+                    offered.push(x.id.clone())
+                }
+            }
+            RoutePrediction {
+                top_id: .Some(sel.clone()),
+                top_prob: prob,
+                second_prob: 0.0,
+                any_fits: prob,
+                action: action.clone(),
+                offered_ids: offered,
+                probabilities: probs,
+                latency_ms,
+                input_tokens: 0,
+                cost_usd: 0.0,
+            }
+        }
+        _ => RoutePrediction {
+            top_id: .None,
+            top_prob: 0.0,
+            second_prob: 0.0,
+            any_fits: 0.0,
+            action: "abstain",
+            offered_ids: [],
+            probabilities: probs,
+            latency_ms,
+            input_tokens: 0,
+            cost_usd: 0.0,
+        },
+    }
+}
+
+priv fn source_matches_rung(src_low: str, rung: u8) -> bool {
+    match rung {
+        0 => src_low == "rule",
+        1 => src_low.contains("site") || src_low.contains("url") || src_low.contains("host"),
+        2 => src_low.contains("term") || src_low.contains("cwd") || src_low.contains("dir"),
+        _ => src_low.contains("apprule"),
+    }
+}
+
+priv fn match_clue_rung(clues: [RouteClue], sorted: [RouteCandidate], rung: u8) -> Option<str> {
+    for cl in clues {
+        let src_low = match cl.source {
+            .Some(s) => std.text.ascii_lower_str(s),
+            .None => "",
+        }
+        if !source_matches_rung(src_low, rung) {
+            continue
+        }
+        for cand in sorted {
+            if clue_matches_candidate(cl, cand) {
+                return .Some(cand.id.clone())
+            }
+        }
+    }
+    .None
+}
+
+/// Deterministic 5-rung Blood Hex ladder: Alias -> Site -> Terminal -> App -> LastPick.
+priv fn run_bh_ladder(c: RoutingCase, candidates: [RouteCandidate]) -> RoutePrediction {
+    let t0 = std.perf.now_ns()
+    let ids: Set<str> = Set.new()
+    for x in candidates {
+        let _ = ids.insert(x.id.clone())
+    }
+    let sorted: Vec<RouteCandidate> = [x.clone() for x in candidates]
+    sorted.sort_by { a, b => std.text.cmp(a.id, b.id) }
+
+    if c.alias_target_id is .Some(aid) {
+        if !aid.is_empty() && ids.contains(aid) {
+            return ladder_pick(.Some(aid.clone()), 0.95, "send", candidates, t0)
+        }
+    }
+    if match_clue_rung(c.clues.view_of(), sorted.view_of(), 0) is .Some(hit) {
+        return ladder_pick(.Some(hit), 0.95, "send", candidates, t0)
+    }
+    if match_clue_rung(c.clues.view_of(), sorted.view_of(), 1) is .Some(hit) {
+        return ladder_pick(.Some(hit), 0.9, "send", candidates, t0)
+    }
+    if match_clue_rung(c.clues.view_of(), sorted.view_of(), 2) is .Some(hit) {
+        return ladder_pick(.Some(hit), 0.85, "ask", candidates, t0)
+    }
+    if match_clue_rung(c.clues.view_of(), sorted.view_of(), 3) is .Some(hit) {
+        return ladder_pick(.Some(hit), 0.75, "ask", candidates, t0)
+    }
+    if c.app is .Some(app) {
+        if !app.is_empty() {
+            let app_low = std.text.ascii_lower_str(app)
+            for x in candidates {
+                let repo_hit = match x.repo {
+                    .Some(r) => std.text.ascii_lower_str(r) == app_low,
+                    .None => false,
+                }
+                let title_hit = match x.title {
+                    .Some(t) => std.text.ascii_lower_str(t).contains(app_low),
+                    .None => false,
+                }
+                if repo_hit || title_hit {
+                    return ladder_pick(.Some(x.id.clone()), 0.65, "ask", candidates, t0)
+                }
+            }
+        }
+    }
+    if c.last_pick_id is .Some(lid) {
+        if !lid.is_empty() && ids.contains(lid) {
+            return ladder_pick(.Some(lid.clone()), 0.55, "ask", candidates, t0)
+        }
+    }
+    ladder_pick(.None, 0.0, "abstain", candidates, t0)
+}
+
+/// Deterministic weighted scorer (Policy::Weigh + portless + .opencode-session + named + recency).
+priv fn run_bh_weigh(c: RoutingCase, candidates: [RouteCandidate]) -> RoutePrediction {
+    let t0 = std.perf.now_ns()
+    if candidates.len() == 0 {
+        return RoutePrediction {
+            top_id: .None,
+            top_prob: 0.0,
+            second_prob: 0.0,
+            any_fits: 0.0,
+            action: "abstain",
+            offered_ids: [],
+            probabilities: Map.new(),
+            latency_ms: 0.0,
+            input_tokens: 0,
+            cost_usd: 0.0,
+        }
+    }
+    let spoken = std.text.ascii_lower_str(c.transcript.clone() ?? "")
+    let title = std.text.ascii_lower_str(c.window_title.clone() ?? "")
+    let url = std.text.ascii_lower_str(c.url.clone() ?? "")
+    let scores: Map<str, f64> = Map.new()
+    let max_s = std.f64.NEG_INFINITY
+
+    for cand in candidates {
+        let s: f64 = 0.05
+        if c.alias_target_id == .Some(cand.id.clone()) {
+            s += 4.0
+        }
+        for cl in c.clues {
+            if !clue_matches_candidate(cl, cand) {
+                continue
+            }
+            let src = std.text.ascii_lower_str(cl.source.clone() ?? "")
+            if src.contains("opencode-session") || src.contains("meta") || src.contains("served") {
+                s += 5.0
+            } else if src == "rule" || src == "apprule" {
+                s += 4.0
+            } else if src.contains("port") || src.contains("nexus") || src.contains("devbuild") {
+                s += 3.5
+            } else if src.contains("named") || src == "speech" {
+                s += 2.5
+            } else {
+                s += 2.0
+            }
+        }
+        if cand.repo is .Some(r) {
+            let repo = std.text.ascii_lower_str(r)
+            if repo.len() >= 3 {
+                if spoken.contains(repo) { s += 1.5 }
+                if title.contains(repo) { s += 1.2 }
+                if url.contains(repo) { s += 1.0 }
+            }
+        }
+        let age_ms = match cand.updated_ms {
+            .Some(u) if u != 0.0 => std.f64.max(0.0, c.now_ms - u),
+            _ => std.f64.INFINITY,
+        }
+        if age_ms < 5.0 * 60_000.0 {
+            s += 0.6
+        } else if age_ms < 60.0 * 60_000.0 {
+            s += 0.25
+        }
+        if c.last_pick_id == .Some(cand.id.clone()) {
+            s += 0.4
+        }
+        if s > max_s {
+            max_s = s
+        }
+        scores.insert(cand.id.clone(), s)
+    }
+
+    let sum_exp = 0.0
+    let exps: Vec<(str, f64)> = []
+    for id in scores.keys_view() {
+        let s = scores.get(id) ?? 0.0
+        let e = std.f64.exp(s - max_s)
+        exps.push((id.clone(), e))
+        sum_exp += e
+    }
+    let probs: Map<str, f64> = Map.new()
+    for (id, e) in exps {
+        probs.insert(id.clone(), e / sum_exp)
+    }
+    let any_fits = if max_s >= 1.0 {
+        std.f64.min(0.99, 1.0 - std.f64.exp(-max_s * 0.6))
+    } else {
+        0.15
+    }
+    let dec = apply_jev_thresholds(probs, any_fits, JEV_THRESHOLDS)
+    RoutePrediction {
+        top_id: dec.top_id,
+        top_prob: dec.top_prob,
+        second_prob: dec.second_prob,
+        any_fits,
+        action: dec.action,
+        offered_ids: dec.offered_ids,
+        probabilities: probs,
+        latency_ms: (std.perf.now_ns() - t0).to_f64() / 1_000_000.0,
+        input_tokens: 0,
+        cost_usd: 0.0,
+    }
+}
+
+/// Build the V1 inline-criteria Jev state (no targets.tN indirection, no recency bias line).
+priv fn build_jev_v1_state(c: RoutingCase, candidates: [RouteCandidate]) -> str {
+    let lines: Vec<str> = ["Route this developer screen annotation to the single active coding session it belongs to."]
+    if c.app is .Some(v) {
+        if !v.is_empty() { lines.push("App: ${v}") }
+    }
+    if c.window_title is .Some(v) {
+        if !v.is_empty() { lines.push("Window: ${v}") }
+    }
+    if c.url is .Some(v) {
+        if !v.is_empty() { lines.push("URL: ${v}") }
+    }
+    if !c.clues.is_empty() {
+        let parts: Vec<str> = []
+        for cl in c.clues {
+            let src = cl.source.clone() ?? "clue"
+            parts.push("${src}=${format_clue_pointer(cl.pointer)}")
+        }
+        let joined = std.text.join(parts, "; ")
+        lines.push("Clues: ${joined}")
+    }
+    if c.transcript is .Some(v) {
+        if !v.is_empty() { lines.push("Spoken: ${slice_utf8_prefix(v, 1200)}") }
+    }
+    lines.push("Candidates:")
+    for i in 0..candidates.len() {
+        let x = candidates[i]
+        let repo = x.repo.clone() ?? "-"
+        let title = x.title.clone() ?? "-"
+        let dir = x.directory.clone() ?? "-"
+        lines.push("  ${i + 1}. id=${x.id} | repo=${repo} | title=${title} | dir=${dir}")
+    }
+    std.text.join(lines, "\n")
+}
+
+priv struct DecisionRequest {
+    priv model: str,
+    priv state: str,
+    priv candidate_ids: Vec<str>,
+    priv image_base64: Option<str>,
+}
+
+priv struct DecisionResponse {
+    priv probabilities: Map<str, f64>,
+    priv any_fits: f64,
+    priv input_tokens: u64,
+    priv latency_ms: f64,
+}
+
+priv service DecisionTransport {
+    fn decide(req: DecisionRequest) -> DecisionResponse fails { EvalError };
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct RouteTrial {
+    priv case_id: str,
+    priv arm: str,
+    priv rep: u64,
+    priv shuffled: bool,
+    priv gold_id: Option<str>,
+    priv user_chosen: bool,
+    priv pred: RoutePrediction,
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct RouteArmMetrics {
+    priv arm: str,
+    priv cases: u64,
+    priv normal_trials: u64,
+    priv shuffled_trials: u64,
+    priv top1_all_pct: f64,
+    priv top1_chosen_pct: f64,
+    priv wrong_auto_send_pct: f64,
+    priv auto_send_precision_pct: f64,
+    priv auto_send_coverage_pct: f64,
+    priv abstain_pct: f64,
+    priv offer_hit_pct: f64,
+    priv order_flip_pct: f64,
+    priv brier: f64,
+    priv ece15: f64,
+    priv p50_ms: f64,
+    priv p95_ms: f64,
+    priv cost_per_call_usd: f64,
+    priv total_cost_usd: f64,
+}
+
+@derive(Copy, Eq, Show)
+priv struct CalPair {
+    priv conf: f64,
+    priv correct: f64,
+}
+
+priv fn compute_ece(pairs: [CalPair], bins: u64) -> f64 {
+    if pairs.len() == 0 || bins == 0 {
+        return 0.0
+    }
+    let ece = 0.0
+    let bf = bins.to_f64()
+    for b in 0..bins {
+        let lo = b.to_f64() / bf
+        let hi = (b + 1).to_f64() / bf
+        let confs: Vec<f64> = []
+        let accs: Vec<f64> = []
+        for p in pairs {
+            let in_bin = if b == bins - 1 { p.conf >= lo && p.conf <= hi } else { p.conf >= lo && p.conf < hi }
+            if in_bin {
+                confs.push(p.conf)
+                accs.push(p.correct)
+            }
+        }
+        if !confs.is_empty() {
+            let avg_conf = mean(confs.view_of())
+            let avg_acc = mean(accs.view_of())
+            ece += (confs.len().to_f64() / pairs.len().to_f64()) * std.f64.abs(avg_conf - avg_acc)
+        }
+    }
+    ece
+}
+
+priv fn summarize_route_trials(arm: str, trials: [RouteTrial]) -> RouteArmMetrics {
+    let case_ids: Set<str> = Set.new()
+    let norm_n: u64 = 0
+    let shuf_n: u64 = 0
+    let chosen_n: u64 = 0
+    let top1_all: u64 = 0
+    let top1_chosen: u64 = 0
+    let sends: u64 = 0
+    let right_sends: u64 = 0
+    let asks: u64 = 0
+    let ask_hits: u64 = 0
+    let abstains: u64 = 0
+    let norm_top_by_case: Map<str, Option<str>> = Map.new()
+    let cal_pairs: Vec<CalPair> = []
+    let brier_terms: Vec<f64> = []
+    let latencies: Vec<f64> = []
+    let total_cost = 0.0
+
+    for t in trials {
+        let _ = case_ids.insert(t.case_id.clone())
+        latencies.push(t.pred.latency_ms)
+        total_cost += t.pred.cost_usd
+        if t.shuffled {
+            shuf_n += 1
+            continue
+        }
+        norm_n += 1
+        let eq_gold = t.pred.top_id == t.gold_id
+        let hit_non_null = t.gold_id.is_some() && eq_gold
+        if eq_gold { top1_all += 1 }
+        if t.user_chosen {
+            chosen_n += 1
+            if eq_gold { top1_chosen += 1 }
+        }
+        if t.pred.action == "send" {
+            sends += 1
+            if hit_non_null { right_sends += 1 }
+        } else if t.pred.action == "ask" {
+            asks += 1
+            if t.gold_id is .Some(gid) {
+                if t.pred.offered_ids.contains(gid) { ask_hits += 1 }
+            }
+        } else if t.pred.action == "abstain" {
+            abstains += 1
+        }
+        if !norm_top_by_case.contains(t.case_id) {
+            norm_top_by_case.insert(t.case_id.clone(), t.pred.top_id.clone())
+        }
+        let conf = std.f64.clamp(t.pred.top_prob, 0.0, 1.0)
+        let correct = if hit_non_null { 1.0 } else { 0.0 }
+        cal_pairs.push(CalPair { conf, correct })
+        let d = conf - correct
+        brier_terms.push(d * d)
+    }
+
+    let flip_pairs: u64 = 0
+    let flips: u64 = 0
+    for t in trials {
+        if !t.shuffled {
+            continue
+        }
+        if norm_top_by_case.get_view(t.case_id) is .Some(nt) {
+            flip_pairs += 1
+            if nt != t.pred.top_id {
+                flips += 1
+            }
+        }
+    }
+    let wrong_sends = sends - right_sends
+    let pct: fn(u64, u64, u32) -> f64 = { a, b, d => if b > 0 { round_to((a.to_f64() / b.to_f64()) * 100.0, d) } else { 0.0 } }
+    RouteArmMetrics {
+        arm: arm.clone(),
+        cases: case_ids.len(),
+        normal_trials: norm_n,
+        shuffled_trials: shuf_n,
+        top1_all_pct: pct(top1_all, norm_n, 1),
+        top1_chosen_pct: pct(top1_chosen, chosen_n, 1),
+        wrong_auto_send_pct: pct(wrong_sends, norm_n, 2),
+        auto_send_precision_pct: pct(right_sends, sends, 1),
+        auto_send_coverage_pct: pct(sends, norm_n, 1),
+        abstain_pct: pct(abstains, norm_n, 1),
+        offer_hit_pct: pct(ask_hits, asks, 1),
+        order_flip_pct: pct(flips, flip_pairs, 1),
+        brier: round_to(mean(brier_terms.view_of()), 4),
+        ece15: round_to(compute_ece(cal_pairs.view_of(), 15), 4),
+        p50_ms: round_to(quantile(latencies.view_of(), 0.5), 1),
+        p95_ms: round_to(quantile(latencies.view_of(), 0.95), 1),
+        cost_per_call_usd: if trials.len() > 0 { round_to(total_cost / trials.len().to_f64(), 6) } else { 0.0 },
+        total_cost_usd: round_to(total_cost, 4),
+    }
+}

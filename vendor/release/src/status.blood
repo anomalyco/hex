@@ -1,0 +1,80 @@
+namespace release
+
+/// Structured error carried by `Status.Error`.
+@derive(std.Eq)
+pub struct UpdateError {
+    pub fault: Fault,
+    pub message: str,
+}
+
+pub fn UpdateError.new(fault: Fault, message: str) -> UpdateError {
+    UpdateError { fault, message: message.clone() }
+}
+
+pub fn UpdateError.from_fault(fault: Fault) -> UpdateError {
+    UpdateError { fault, message: fault.message() }
+}
+
+/// Pure, UI-friendly updater state that any application can store directly without I/O.
+@derive(std.Eq)
+pub enum Status {
+    Idle,
+    Checking,
+    UpToDate,
+    Available(Download),
+    Downloading { bytes: u64, total: u64 },
+    ReadyToRestart { version: str },
+    Notify { message: str },
+    SwitchChannel { channel: str },
+    Error(UpdateError),
+}
+
+priv fn notify_message(version: str, distribution: str, command: Option<str>) -> str {
+    if command is .Some(cmd) {
+        "Update $version is available via $distribution: $cmd"
+    } else if distribution != "unknown" {
+        "Update $version is available via $distribution"
+    } else {
+        "Update $version is available"
+    }
+}
+
+/// Map a Release v1 `Decision` into a UI-ready `Status`.
+/// Channel switches emit `SwitchChannel` so callers prompt before switching.
+pub fn Status.from_decision(d: Decision) -> Status {
+    match d {
+        .None { .. } => .UpToDate,
+        .Reject { reason } => {
+            let fault = if reason == "wrong_app" || reason == "wrong_artifact" || reason == "wrong_channel" {
+                Fault.WrongTarget
+            } else {
+                Fault.Malformed
+            }
+            .Error(UpdateError.new(fault, reason))
+        }
+        .Install { reason, download } => {
+            if reason is .Switch {
+                .SwitchChannel { channel: download.channel() }
+            } else {
+                .Available(download.clone())
+            }
+        }
+        .Notify { version, distribution, command, .. } => {
+            .Notify { message: notify_message(version, distribution, command) }
+        }
+    }
+}
+
+/// Construct a `Downloading` progress status.
+pub fn Status.progress(bytes: u64, total: u64) -> Status {
+    .Downloading { bytes, total }
+}
+
+/// Map a `Promotion` outcome into the next UI `Status`. `Deferred` preserves `current`.
+pub fn Status.from_promotion(p: Promotion, version: str, current: Status) -> Status {
+    match p {
+        .Deferred => current.clone(),
+        .Applied => .ReadyToRestart { version: version.clone() },
+        .RolledBack { cause } => .Error(UpdateError.from_fault(cause)),
+    }
+}

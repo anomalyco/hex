@@ -1,0 +1,784 @@
+/// Strictly READ-ONLY importer for Rust Hex settings (`~/Library/Application Support/hex/settings.json`).
+/// Never writes, locks, or touches any file under `~/Library/Application Support/hex/`.
+namespace hex
+
+priv struct HexImportPreview {
+    replacements: Vec<Replacement> = []
+    media_policy: Option<MediaPolicy> = Option<MediaPolicy>.None
+    sfx_preset: Option<SfxPreset> = Option<SfxPreset>.None
+    cleanup_enabled: Option<bool> = Option<bool>.None
+    commands_enabled: Option<bool> = Option<bool>.None
+    retention: Option<HistoryRetention> = Option<HistoryRetention>.None
+    compute_device: Option<ComputeDevice> = Option<ComputeDevice>.None
+    typing_wpm: Option<u32> = Option<u32>.None
+    avoid_bt_hfp: Option<bool> = Option<bool>.None
+    keep_mic_open: Option<bool> = Option<bool>.None
+    hud_visible: Option<bool> = Option<bool>.None
+    anchor: Option<HudAnchor> = Option<HudAnchor>.None
+    save_audio: Option<bool> = Option<bool>.None
+    screen_vocabulary: Option<bool> = Option<bool>.None
+    routing: HexImportedRouting = HexImportedRouting {}
+}
+
+/// Allowlisted subset of Rust Hex's `capture.routing` (never copies `jevApiKey` or secrets).
+priv struct HexImportedRouting {
+    present: bool = false
+    auto_send: Option<RouterAutoSend> = Option<RouterAutoSend>.None
+    smart_routing: Option<bool> = Option<bool>.None
+    apps: Vec<RouterRule> = []
+    sites: Vec<RouterRule> = []
+    terminals: Vec<RouterRule> = []
+}
+
+
+priv struct HexImportScan {
+    seen_mask: u32 = 0u32
+    sound_effects: Option<bool> = Option<bool>.None
+    sound_theme: Option<str> = Option<str>.None
+    recording_audio_behavior: Option<str> = Option<str>.None
+    history_retention: Option<str> = Option<str>.None
+    transcription_device: Option<str> = Option<str>.None
+    indicator_position: Option<str> = Option<str>.None
+    vocab_reps: Vec<Replacement> = []
+}
+
+priv fn himp_take_bit(mut st: HexImportScan, bit: u32) -> bool {
+    if (st.seen_mask & bit) != 0u32 { return false }
+    st.seen_mask = st.seen_mask | bit
+    true
+}
+
+priv fn himp_as_str(val: std.json.Cursor) -> Option<str> {
+    try {
+        let s: str = val.as_str()?
+        .Some(s)
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+}
+
+priv fn himp_as_bool(val: std.json.Cursor) -> Option<bool> {
+    try {
+        let b: bool = val.as_bool()?
+        .Some(b)
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+}
+
+priv fn himp_as_u32(val: std.json.Cursor) -> Option<u32> {
+    try {
+        let v: u64 = val.as_u64()?
+        if v <= MAX_TYPING_WPM { .Some(v.to_u32()) } else { .None }
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+}
+
+priv fn push_unique_replacement(mut out: Vec<Replacement>, find: str, repl: str) {
+    let f = find.trim()
+    let r = repl.trim()
+    if f.len() == 0 || r.len() == 0 { return }
+    for ex in out {
+        if std.text.eq_fold(ex.find, f) { return }
+    }
+    out.push(Replacement { find: f.clone(), replace: r.clone(), whole_word: true })
+}
+
+/// Adds canonical casing rule (`"opencode" => "OpenCode"`) plus split spoken form (`"open code" => "OpenCode"`).
+priv fn push_hex_vocab_term(mut out: Vec<Replacement>, term: str) {
+    let t = term.trim()
+    if t.len() == 0 { return }
+    let low = std.text.lower(t)
+    if low != t {
+        push_unique_replacement(mut out, low, t)
+    }
+    let parts = split_identifier_parts(t)
+    if parts.len() >= 2 {
+        let spoken = ""
+        for i in 0..parts.len() {
+            if i > 0 { spoken.push(" ") }
+            spoken.push(parts[i])
+        }
+        if spoken != low {
+            push_unique_replacement(mut out, spoken, t)
+        }
+    }
+}
+
+priv fn himp_collect_str_array(val: std.json.Cursor, mut out: Vec<str>) fails { std.json.Bad } {
+    let k: std.json.Kind = val.kind()?
+    if !(k is .Array) { return }
+    let cur: std.json.Cursor = val
+    loop {
+        match cur.next_elem()? {
+            .Some(elem) => {
+                if himp_as_str(elem) is .Some(s) { out.push(s) }
+            }
+            .None => break
+        }
+    }
+}
+
+priv fn himp_parse_vocab_entry(val: std.json.Cursor, mut out: Vec<Replacement>) fails { std.json.Bad } {
+    let cur: std.json.Cursor = val
+    let saw_term = false
+    let has_term = false
+    let term: str = ""
+    let saw_snake = false
+    let snake_sounds: Vec<str> = []
+    let saw_camel = false
+    let camel_sounds: Vec<str> = []
+    loop {
+        match cur.next_field()? {
+            .Some(f) => {
+                if !saw_term && f.key_eq("term") {
+                    saw_term = true
+                    if himp_as_str(f.value) is .Some(s) {
+                        term = s
+                        has_term = true
+                    }
+                } else if !saw_snake && f.key_eq("sounds_like") {
+                    saw_snake = true
+                    himp_collect_str_array(f.value, mut snake_sounds)?
+                } else if !saw_camel && f.key_eq("soundsLike") {
+                    saw_camel = true
+                    himp_collect_str_array(f.value, mut camel_sounds)?
+                }
+            }
+            .None => break
+        }
+    }
+    if has_term {
+        push_hex_vocab_term(mut out, term)
+        if saw_snake {
+            for sl in snake_sounds { push_unique_replacement(mut out, sl, term) }
+        } else if saw_camel {
+            for sl in camel_sounds { push_unique_replacement(mut out, sl, term) }
+        }
+    }
+}
+
+/// Parses modern Hex `"vocabulary": [ "OpenCode", "Dax", { "term": "...", "sounds_like": [...] } ]`.
+priv fn himp_parse_vocab_array(val: std.json.Cursor, mut out: Vec<Replacement>) fails { std.json.Bad } {
+    let k: std.json.Kind = val.kind()?
+    if !(k is .Array) { return }
+    let cur: std.json.Cursor = val
+    loop {
+        match cur.next_elem()? {
+            .Some(elem) => {
+                let ek: std.json.Kind = elem.kind()?
+                match ek {
+                    .Str => {
+                        let term: str = elem.as_str()?
+                        push_hex_vocab_term(mut out, term)
+                    }
+                    .Object => himp_parse_vocab_entry(elem, mut out)?
+                    .Array | .Number | .Bool | .Null => ()
+                }
+            }
+            .None => break
+        }
+    }
+}
+
+priv fn himp_walk_object(val: std.json.Cursor, mut p: HexImportPreview, mut st: HexImportScan) fails { std.json.Bad } {
+    let cur: std.json.Cursor = val
+    let saw_mp = false
+    let has_mp = false
+    let mp: str = ""
+    let saw_op = false
+    let has_op = false
+    let op: str = ""
+    loop {
+        match cur.next_field()? {
+            .Some(f) => {
+                if f.key_eq("clean_up_what_i_say") {
+                    if himp_take_bit(mut st, 1u32) { p.cleanup_enabled = himp_as_bool(f.value) }
+                } else if f.key_eq("commands_enabled") {
+                    if himp_take_bit(mut st, 2u32) { p.commands_enabled = himp_as_bool(f.value) }
+                } else if f.key_eq("typing_wpm") {
+                    if himp_take_bit(mut st, 4u32) { p.typing_wpm = himp_as_u32(f.value) }
+                } else if f.key_eq("avoid_bluetooth_microphone") {
+                    if himp_take_bit(mut st, 8u32) { p.avoid_bt_hfp = himp_as_bool(f.value) }
+                } else if f.key_eq("keep_recordings") {
+                    if himp_take_bit(mut st, 16u32) { p.save_audio = himp_as_bool(f.value) }
+                } else if f.key_eq("screen_vocabulary") {
+                    if himp_take_bit(mut st, 32u32) { p.screen_vocabulary = himp_as_bool(f.value) }
+                } else if f.key_eq("recording_audio_behavior") {
+                    if himp_take_bit(mut st, 64u32) { st.recording_audio_behavior = himp_as_str(f.value) }
+                } else if f.key_eq("sound_effects") {
+                    if himp_take_bit(mut st, 128u32) { st.sound_effects = himp_as_bool(f.value) }
+                } else if f.key_eq("sound_theme") {
+                    if himp_take_bit(mut st, 256u32) { st.sound_theme = himp_as_str(f.value) }
+                } else if f.key_eq("history_retention") {
+                    if himp_take_bit(mut st, 512u32) { st.history_retention = himp_as_str(f.value) }
+                } else if f.key_eq("transcription_device") {
+                    if himp_take_bit(mut st, 1024u32) { st.transcription_device = himp_as_str(f.value) }
+                } else if f.key_eq("vocabulary") {
+                    if himp_take_bit(mut st, 2048u32) { himp_parse_vocab_array(f.value, mut st.vocab_reps)? }
+                } else if f.key_eq("capture") {
+                    if himp_take_bit(mut st, 4096u32) { himp_parse_capture_routing(f.value, mut p.routing)? }
+                } else if f.key_eq("release_microphone_while_idle") {
+                    if himp_take_bit(mut st, 8192u32) {
+                        if himp_as_bool(f.value) is .Some(v) { p.keep_mic_open = .Some(!v) }
+                    }
+                } else if f.key_eq("indicator_position") {
+                    if himp_take_bit(mut st, 16384u32) { st.indicator_position = himp_as_str(f.value) }
+                } else if !saw_mp && f.key_eq("matched_phrase") {
+                    saw_mp = true
+                    if himp_as_str(f.value) is .Some(s) {
+                        mp = s
+                        has_mp = true
+                        if has_op { push_unique_replacement(mut p.replacements, mp, op) }
+                    }
+                } else if !saw_op && f.key_eq("output") {
+                    saw_op = true
+                    if himp_as_str(f.value) is .Some(s) {
+                        op = s
+                        has_op = true
+                        if has_mp { push_unique_replacement(mut p.replacements, mp, op) }
+                    }
+                }
+                himp_walk_value(f.value, mut p, mut st)?
+            }
+            .None => break
+        }
+    }
+}
+
+priv fn himp_walk_value(val: std.json.Cursor, mut p: HexImportPreview, mut st: HexImportScan) fails { std.json.Bad } {
+    let k: std.json.Kind = val.kind()?
+    match k {
+        .Object => himp_walk_object(val, mut p, mut st)?
+        .Array => {
+            let cur: std.json.Cursor = val
+            loop {
+                match cur.next_elem()? {
+                    .Some(elem) => himp_walk_value(elem, mut p, mut st)?
+                    .None => break
+                }
+            }
+        }
+        .Str | .Number | .Bool | .Null => ()
+    }
+}
+
+/// Pure parser for a real Hex `settings.json` payload (never touches disk).
+priv fn parse_hex_settings_json(src: str) -> HexImportPreview {
+    if !json_is_complete_object(src) { return HexImportPreview {} }
+    let p = HexImportPreview {}
+    let st = HexImportScan {}
+    let bytes: [u8] = src
+    let parsed: bool = try {
+        himp_walk_value(std.json.Cursor.new(bytes), mut p, mut st)?
+        true
+    } catch {
+        std.json.Bad { .. } => false
+    }
+    if !parsed { return HexImportPreview {} }
+
+    if st.recording_audio_behavior is .Some(ab) {
+        let low = std.text.lower(ab)
+        if low.contains("duck") { p.media_policy = .Some(.DuckOutput) }
+        else if low.contains("mute") { p.media_policy = .Some(.MuteOutput) }
+        else if low.contains("pause") { p.media_policy = .Some(.PauseMedia) }
+        else if low.contains("none") || low.contains("nothing") { p.media_policy = .Some(.DoNothing) }
+    }
+
+    if st.sound_effects is .Some(se) {
+        if !se {
+            p.sfx_preset = .Some(.Off)
+        } else if st.sound_theme is .Some(theme) {
+            p.sfx_preset = .Some(SfxPreset.from_slug(theme) ?? SfxPreset.Thock)
+        } else {
+            p.sfx_preset = .Some(.Thock)
+        }
+    }
+
+    if st.history_retention is .Some(hr) {
+        let low = std.text.lower(hr)
+        if low.contains("forever") || low.contains("keep") { p.retention = .Some(.Forever) }
+        else if low.contains("30") || low.contains("month") { p.retention = .Some(.Days30) }
+        else if low.contains("7") || low.contains("week") { p.retention = .Some(.Days7) }
+        else if low.contains("24") || low.contains("day") { p.retention = .Some(.Hours24) }
+        else if low.contains("off") || low.contains("none") || low.contains("never") { p.retention = .Some(.Off) }
+    }
+
+    if st.transcription_device is .Some(td) {
+        let low = std.text.lower(td)
+        if low.contains("cpu") { p.compute_device = .Some(.Cpu) }
+        else if low.contains("gpu") || low.contains("metal") { p.compute_device = .Some(.Metal) }
+        else { p.compute_device = .Some(.Auto) }
+    }
+
+    if st.indicator_position is .Some(ip) {
+        let low = std.text.lower(ip.trim())
+        if low == "hidden" {
+            p.hud_visible = .Some(false)
+        } else if low == "top" {
+            p.hud_visible = .Some(true)
+            p.anchor = .Some(.TopCenter)
+        } else if low == "bottom" {
+            p.hud_visible = .Some(true)
+            p.anchor = .Some(.BottomCenter)
+        }
+    }
+
+    for r in st.vocab_reps {
+        push_unique_replacement(mut p.replacements, r.find, r.replace)
+    }
+    p
+}
+
+/// Maximum size (1 MiB) read from Hex's `settings.json`.
+priv const MAX_HEX_SETTINGS_BYTES: u64 = 1_048_576
+/// Chunk size used for bounded `read_at` reads of Hex's `settings.json`.
+priv const HEX_SETTINGS_READ_CHUNK: u64 = 65_536
+
+priv enum BoundedRead {
+    Missing
+    Ok(Vec<u8>)
+    TooLarge
+    IoErr
+}
+
+/// Reads at most `max_bytes` from a regular file at `path` in bounded chunks via the opened fd,
+/// stopping immediately once `max_bytes + 1` bytes are read so a growing file cannot force an
+/// unbounded read (and avoiding a `stat`-then-`open` race).
+priv fn read_file_bounded_bytes(path: str, max_bytes: u64) -> BoundedRead needs { std.sys.Fs } {
+    try {
+        let fd: std.os.Fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+        defer std.sys.close_quiet(move fd)
+        let st = std.sys.Fs.stat_fd(fd)?
+        if !(st.kind is .File) {
+            BoundedRead.IoErr
+        } else if st.len > max_bytes {
+            BoundedRead.TooLarge
+        } else {
+            let limit = max_bytes + 1
+            let init_cap = std.num.min<u64>(st.len, MAX_HEX_SETTINGS_BYTES)
+            let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(init_cap)
+            let offset: u64 = 0
+            let oversize = false
+            let bad_read = false
+            while offset < limit {
+                let want = std.num.min<u64>(limit - offset, HEX_SETTINGS_READ_CHUNK)
+                let n = std.sys.Fs.read_at(fd, offset, want, mut buf)?
+                if n == 0 {
+                    break
+                }
+                if n > want {
+                    bad_read = true
+                    break
+                }
+                offset += n
+                if offset > max_bytes || buf.len() > max_bytes {
+                    oversize = true
+                    break
+                }
+            }
+            if bad_read {
+                BoundedRead.IoErr
+            } else if oversize {
+                BoundedRead.TooLarge
+            } else {
+                BoundedRead.Ok(std.bytes.Bytes.into_vec(move buf))
+            }
+        }
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .NotFound { BoundedRead.Missing } else { BoundedRead.IoErr }
+        }
+    }
+}
+
+/// Reads a `settings.json` file bounded to `MAX_HEX_SETTINGS_BYTES + 1` bytes from the opened fd,
+/// validating UTF-8 and verifying `json_is_complete_object` (no trailing garbage or non-object root).
+/// Returns `.Ok(.None)` when the file does not exist, `.Ok(.Some(raw))` on success, or `.Err(msg)`.
+priv fn read_settings_json_bounded(path: str) -> Result<Option<str>, str> needs { std.sys.Fs } {
+    let raw_bytes = match read_file_bounded_bytes(path, MAX_HEX_SETTINGS_BYTES) {
+        .Ok(b) => b
+        .Missing => return .Ok(.None)
+        .TooLarge => return .Err("Hex settings.json exceeds 1 MiB limit")
+        .IoErr => return .Err("could not read Hex settings.json")
+    }
+    let raw = try {
+        std.text.from_utf8(raw_bytes)?
+    } catch {
+        Malformed { .. } => return .Err("Hex settings.json is not valid UTF-8")
+    }
+    if !json_is_complete_object(raw) {
+        return .Err("Hex settings.json is not a valid complete JSON object")
+    }
+    .Ok(.Some(raw))
+}
+
+/// Reads `<hex_data_dir>/settings.json` strictly read-only and parses importable items.
+priv fn read_hex_settings_readonly_in(hex_data_dir: str) -> Result<HexImportPreview, str> needs { std.sys.Fs } {
+    if hex_data_dir.len() == 0 { return .Err("Hex settings.json not found") }
+    let path = path_join(hex_data_dir, "settings.json")
+    match read_settings_json_bounded(path) {
+        .Ok(.Some(raw)) => .Ok(parse_hex_settings_json(raw))
+        .Ok(.None) => .Err("Hex settings.json not found")
+        .Err(e) => .Err(e)
+    }
+}
+
+/// Reads the shared Hex `settings.json` derived from `home_dir` strictly read-only.
+priv fn read_hex_settings_readonly(home_dir: str) -> Result<HexImportPreview, str> needs { std.sys.Fs } {
+    read_hex_settings_readonly_in(shared_hex_data_dir(home_dir))
+}
+
+
+priv const MAX_HEX_IMPORT_RULES: u64 = 512
+
+priv fn himp_parse_routing_map(val: std.json.Cursor, is_site: bool, mut out: Vec<RouterRule>) fails { std.json.Bad } {
+    if !(val.kind()? is .Object) { return }
+    let cur = val
+    loop {
+        match cur.next_field()? {
+            .Some(f) => {
+                if out.len() >= MAX_HEX_IMPORT_RULES { continue }
+                let raw_k = f.key_str()?
+                let .Some(raw_v) = himp_as_str(f.value) else { continue }
+                let pat = if is_site { router_normalize_site_pattern(raw_k) } else { raw_k.trim().clone() }
+                let target = raw_v.trim().clone()
+                if pat.len() == 0 || target.len() == 0 { continue }
+                out.push(RouterRule { pattern: pat, session: target, title: "", server: "" })
+            }
+            .None => break
+        }
+    }
+}
+
+priv fn himp_parse_routing_obj(val: std.json.Cursor, mut out: HexImportedRouting) fails { std.json.Bad } {
+    if !(val.kind()? is .Object) { return }
+    out.present = true
+    let cur = val
+    loop {
+        match cur.next_field()? {
+            .Some(f) => {
+                // Strict allowlist: never read jevApiKey, jev_api_key, jev, or other unknown/secret keys.
+                if f.key_eq("autoSend") || f.key_eq("auto_send") {
+                    if himp_as_str(f.value) is .Some(s) {
+                        out.auto_send = RouterAutoSend.from_slug(s)
+                    }
+                } else if f.key_eq("smartRouting") || f.key_eq("smart_routing") {
+                    out.smart_routing = himp_as_bool(f.value)
+                } else if f.key_eq("apps") {
+                    himp_parse_routing_map(f.value, false, mut out.apps)?
+                } else if f.key_eq("sites") {
+                    himp_parse_routing_map(f.value, true, mut out.sites)?
+                } else if f.key_eq("terminals") {
+                    himp_parse_routing_map(f.value, false, mut out.terminals)?
+                }
+            }
+            .None => break
+        }
+    }
+}
+
+priv fn himp_parse_capture_routing(val: std.json.Cursor, mut out: HexImportedRouting) fails { std.json.Bad } {
+    if !(val.kind()? is .Object) { return }
+    let cur = val
+    loop {
+        match cur.next_field()? {
+            .Some(f) => {
+                if f.key_eq("routing") {
+                    himp_parse_routing_obj(f.value, mut out)?
+                    return
+                }
+            }
+            .None => break
+        }
+    }
+}
+
+priv fn himp_expand_target(raw: str, home_dir: str) -> str {
+    let t = raw.trim()
+    if t.starts_with("~/") || t.starts_with("~\\") || path_is_any_abs(t) {
+        return router_expand_home(t, home_dir)
+    }
+    t.clone()
+}
+
+/// Merges allowlisted Rust Hex `capture.routing` fields into `cfg`, expanding `~/` paths.
+/// Returns the number of rules upserted.
+priv fn apply_imported_hex_routing(mut cfg: RouterConfig, imp: HexImportedRouting, home_dir: str) -> u64 {
+    if !imp.present { return 0u64 }
+    if imp.auto_send is .Some(mode) { cfg.auto_send = mode }
+    if imp.smart_routing is .Some(sr) { cfg.smart_routing = sr }
+    let count: u64 = 0
+    for r in imp.sites {
+        let pat = router_normalize_site_pattern(r.pattern)
+        let tgt = himp_expand_target(r.session, home_dir)
+        if pat.len() > 0 && tgt.len() > 0 {
+            reng_upsert_rule(mut cfg.sites, pat, tgt, "", false)
+            count += 1
+        }
+    }
+    for r in imp.apps {
+        let pat = r.pattern.trim()
+        let tgt = himp_expand_target(r.session, home_dir)
+        if pat.len() > 0 && tgt.len() > 0 {
+            reng_upsert_rule(mut cfg.apps, pat, tgt, "", false)
+            count += 1
+        }
+    }
+    let home_norm = router_expand_home(home_dir, "")
+    for r in imp.terminals {
+        let pat = router_expand_home(r.pattern, home_dir)
+        let tgt = himp_expand_target(r.session, home_dir)
+        if pat.len() > 1 && pat != "~" && !std.path.is_root_in(.Windows, pat) && (home_norm.len() == 0 || !reng_cwd_eq(pat, home_norm)) && tgt.len() > 0 {
+            reng_upsert_rule(mut cfg.terminals, pat, tgt, "", true)
+            count += 1
+        }
+    }
+    count
+}
+
+/// Writes imported Rust Hex routing rules into Blood Hex's `annotation-router/config.json`.
+/// Never reads or writes the source Hex directory.
+priv fn import_hex_routing_to_dir(rdir: str, imp: HexImportedRouting, home_dir: str) -> Result<u64, str> needs { std.sys.Fs } {
+    if !imp.present { return .Ok(0u64) }
+    if !rst_ensure_dir(rdir) { return .Err("could not create annotation-router directory") }
+    let cfg = router_load_config(rdir)
+    let count = apply_imported_hex_routing(mut cfg, imp, home_dir)
+    let path = "${rdir}/config.json"
+    if !rst_write_atomic(path, router_config_serialize(cfg)) {
+        return .Err("could not write annotation-router/config.json")
+    }
+    .Ok(count)
+}
+
+/// Resolves the annotation-router directory from `capture_folder` (or `fallback_root`) and writes
+/// allowlisted `capture.routing` rules.
+priv fn import_hex_routing_for_db(
+    mut db: bsqlite.Database,
+    fallback_root: str,
+    imp: HexImportedRouting,
+    home_dir: str,
+) -> Result<u64, str> needs { std.sys.Fs } fails { bsqlite.Error } {
+    if !imp.present || fallback_root.is_empty() { return .Ok(0u64) }
+    let cap_root = match history_get_setting(mut db, "capture_folder")? {
+        .Some(raw_cf) => {
+            let cf = raw_cf.trim()
+            if cf.len() > 0 { capture_strip_trailing_slashes(cf) } else { fallback_root.clone() }
+        }
+        .None => fallback_root.clone()
+    }
+    import_hex_routing_to_dir(router_dir_for_root(cap_root), imp, home_dir)
+}
+
+priv struct HexImportApplied {
+    replacements_added: u64 = 0
+    settings_applied: u64 = 0
+    merged_replacements: Vec<Replacement> = []
+}
+
+@budget(max_heap_allocs: 0)
+priv fn retention_rank(r: HistoryRetention) -> u8 {
+    match r {
+        .Off => 0
+        .Hours24 => 1
+        .Days7 => 2
+        .Days30 => 3
+        .Forever => 4
+    }
+}
+
+priv fn himp_apply_tx(preview: HexImportPreview, mut db: bsqlite.Database) -> HexImportApplied
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    let res = HexImportApplied {}
+    if preview.replacements.len() > 0 {
+        let cur = match history_get_setting(mut db, "replacements")? {
+            .Some(v) => parse_replacements_setting(v)
+            .None => []
+        }
+        for nr in preview.replacements {
+            let seen = for ex in cur {
+                if std.text.eq_fold(ex.find, nr.find) { break true }
+            } else {
+                false
+            }
+            if !seen {
+                cur.push(Replacement { find: nr.find.clone(), replace: nr.replace.clone(), whole_word: nr.whole_word })
+                res.replacements_added += 1
+            }
+        }
+        if res.replacements_added > 0 {
+            let enc = serialize_replacements_setting(cur.view_of())
+            history_set_setting(mut db, "replacements", enc)?
+            res.merged_replacements = parse_replacements_setting(enc)
+        } else {
+            res.merged_replacements = move cur
+        }
+    }
+    if preview.media_policy is .Some(mp) {
+        history_set_setting(mut db, "while_dictating_media", mp.slug())?
+        res.settings_applied += 1
+    }
+    if preview.sfx_preset is .Some(sp) {
+        history_set_setting(mut db, "sfx_preset", sp.slug())?
+        res.settings_applied += 1
+    }
+    if preview.cleanup_enabled is .Some(v) {
+        history_set_setting(mut db, "cleanup_enabled", bool_setting_val(v))?
+        res.settings_applied += 1
+    }
+    if preview.commands_enabled is .Some(v) {
+        history_set_setting(mut db, "commands_enabled", bool_setting_val(v))?
+        res.settings_applied += 1
+    }
+    if preview.retention is .Some(r) {
+        // Never tighten retention on import: Hex 3 defaults to 7d and next startup's
+        // load_retention would prune older (including just-imported) transcripts and WAVs.
+        let cur = HistoryRetention.from_slug(history_get_setting(mut db, "history_retention")? ?? "forever")
+        if retention_rank(r) > retention_rank(cur) {
+            history_set_setting(mut db, "history_retention", r.slug())?
+            res.settings_applied += 1
+        }
+    }
+    if preview.compute_device is .Some(cd) {
+        history_set_setting(mut db, "compute_device", cd.slug())?
+        res.settings_applied += 1
+    }
+    if preview.typing_wpm is .Some(wpm) {
+        history_set_setting(mut db, "typing_wpm", "${wpm}")?
+        res.settings_applied += 1
+    }
+    if preview.avoid_bt_hfp is .Some(v) {
+        history_set_setting(mut db, "avoid_bt_hfp", bool_setting_val(v))?
+        res.settings_applied += 1
+    }
+    if preview.keep_mic_open is .Some(v) {
+        history_set_setting(mut db, "keep_mic_open", bool_setting_val(v))?
+        res.settings_applied += 1
+    }
+    if preview.hud_visible is .Some(v) {
+        history_set_setting(mut db, "hud_visible", bool_setting_val(v))?
+        res.settings_applied += 1
+    }
+    if preview.anchor is .Some(a) {
+        history_set_setting(mut db, "anchor", a.slug())?
+        res.settings_applied += 1
+    }
+    if preview.save_audio is .Some(v) {
+        history_set_setting(mut db, "save_audio", bool_setting_val(v))?
+        res.settings_applied += 1
+    }
+    if preview.screen_vocabulary is .Some(v) {
+        history_set_setting(mut db, "screen_vocab_enabled", bool_setting_val(v))?
+        res.settings_applied += 1
+    }
+    let _ = db.exec("COMMIT")?
+    res
+}
+
+/// Persists every parsed SQLite-backed `HexImportPreview` field into `db` in one transaction.
+/// Call only on explicit user invocation (`--import-hex`, `ctl import-hex`, or `ImportFromHex`).
+/// File-backed `preview.routing` is written separately via `import_hex_routing_for_db`.
+priv fn apply_hex_import_preview(preview: HexImportPreview, mut db: bsqlite.Database) -> HexImportApplied
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    let _ = db.exec("BEGIN IMMEDIATE")?
+    let run: Result<HexImportApplied, bsqlite.Error> = try {
+        .Ok(himp_apply_tx(preview, mut db)?)
+    } catch {
+        e => .Err(e)
+    }
+    match run {
+        .Ok(applied) => applied
+        .Err(e) => {
+            let _ = history_try_exec(mut db, "ROLLBACK")
+            fail e
+        }
+    }
+}
+
+/// Applies an already-persisted `HexImportPreview` to live in-memory state (and writes
+/// `preview.routing` if present). Returns `true` when a requested `compute_device` model swap
+/// could not be staged (in which case `compute_device` is reverted to its prior value).
+priv fn sync_live_hex_import_preview(
+    mut app: LiveRuntime,
+    preview: HexImportPreview,
+    applied: HexImportApplied,
+    mut db: bsqlite.Database,
+) -> bool needs { hex_host.AsrHost, hex_host.AudioHost, std.sys.Fs, std.sys.Stdio } {
+    if applied.replacements_added > 0 {
+        let enc = serialize_replacements_setting(applied.merged_replacements.view_of())
+        app.machine.set_replacements(parse_replacements_setting(enc))
+        app.history.rules = parse_replacements_setting(enc)
+    }
+    if preview.cleanup_enabled is .Some(v) {
+        let _ = apply_live_bool_setting(mut app.settings, "cleanup_enabled", v)
+        app.menu.last_refresh_ns = 0
+    }
+    if preview.commands_enabled is .Some(v) {
+        let _ = apply_live_bool_setting(mut app.settings, "commands_enabled", v)
+    }
+    if preview.save_audio is .Some(v) {
+        let _ = apply_live_bool_setting(mut app.settings, "save_audio", v)
+    }
+    if preview.screen_vocabulary is .Some(v) {
+        let _ = apply_live_bool_setting(mut app.settings, "screen_vocab_enabled", v)
+    }
+    // Apply keep_mic_open before avoid_bt_hfp so importing both never briefly reopens an idle mic.
+    if preview.keep_mic_open is .Some(v) {
+        apply_live_keep_mic_open(mut app, v)
+    }
+    if preview.avoid_bt_hfp is .Some(v) {
+        apply_live_avoid_bt_hfp(mut app, v)
+    }
+    if preview.anchor is .Some(a) {
+        app.hud.anchor_pref = normalize_anchor_for_os(.Some(a))
+        app.hud.screen_follow.request_poll()
+    }
+    if preview.hud_visible is .Some(v) {
+        app.settings.hud_visible = v
+        sync_live_preview_mode(mut app)
+    }
+    if preview.media_policy is .Some(mp) {
+        app.settings.media_policy = mp
+    }
+    if preview.sfx_preset is .Some(sp) {
+        apply_live_sfx_preset(mut app, sp, SfxApplyOptions { persist: false, preview_cue: false }, mut db)
+    }
+    if preview.typing_wpm is .Some(wpm) {
+        app.settings.typing_wpm = wpm
+    }
+    if preview.retention is .Some(r) && retention_rank(r) > retention_rank(app.settings.retention) {
+        // Only widen retention to match himp_apply_tx; never tighten on import.
+        app.settings.retention = r
+        refresh_history_state(mut app.history, mut db, app.settings.typing_wpm)
+    } else if preview.typing_wpm is .Some && app.history_open {
+        refresh_history_state(mut app.history, mut db, app.settings.typing_wpm)
+    }
+    let swap_warn = false
+    if preview.compute_device is .Some(cd) {
+        let prev_cd = app.settings.compute_device
+        let mp = app.settings.model_path.clone()
+        let warming_target = app.models.is_warming() && app.models.staging_path == mp && app.models.staging_device == cd
+        let needs_swap = mp.len() > 0 && !warming_target && (prev_cd != cd || (app.models.active_handle != 0 && app.models.active_device != cd))
+        app.settings.compute_device = cd
+        if needs_swap && !stage_model_swap(mp, mut app.models, mut app.settings, mut app.history) {
+            app.settings.compute_device = prev_cd
+            save_setting_quiet(mut db, "compute_device", prev_cd.slug())
+            swap_warn = true
+        }
+    }
+    if preview.routing.present && app.settings.blood_hex_home.len() > 0 {
+        let rres: Result<u64, str> = try {
+            import_hex_routing_for_db(mut db, app.settings.blood_hex_home, preview.routing, app.settings.home_dir)?
+        } catch {
+            e => .Err(bsqlite.error_text(e))
+        }
+        if rres is .Err(msg) {
+            std.sys.Stdio.eprintln("warning: failed to import Hex routing rules: ${msg}")
+        }
+    }
+    app.history.dirty = true
+    swap_warn
+}

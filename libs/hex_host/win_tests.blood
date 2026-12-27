@@ -1,0 +1,307 @@
+/// Unit tests for the pure-Blood Windows host helpers (`win_*.blood`).
+///
+/// Never references `WinShim` or `Win32Api` directly so macOS and Linux builds stay clean.
+/// Native C11 runtime shims are exercised by `libs/hex_host/windows/tests/test_runtime_win.c`;
+/// end-to-end `PasteHost` / `StatusHost` / `CleanupHost` export tests follow once `windows: Link`
+/// is wired in `libs/hex_host/package.blood`.
+namespace hex_host
+
+test "windows host: UTF-16LE round-trip, surrogates, NUL rejection, and C-string buffers" {
+    let .Some(empty_w) = win_utf8_to_utf16_z("") else {
+        assert false
+        return
+    }
+    assert empty_w.len() == 1 && empty_w[0] == 0u16
+    assert (win_utf16_z_to_str(empty_w.view_of()) ?? "x") == ""
+
+    // "A" + U+00E9 + U+1F3A4 (surrogate pair D83C DFA4).
+    let raw: [u8; 7] = ['A', 0xC3u8, 0xA9u8, 0xF0u8, 0x9Fu8, 0x8Eu8, 0xA4u8]
+    let sample = std.text.from_utf8_slice(raw)?
+    let .Some(w) = win_utf8_to_utf16_z(sample) else {
+        assert false
+        return
+    }
+    assert w.len() == 5
+    assert w[0] == 0x0041u16
+    assert w[1] == 0x00E9u16
+    assert w[2] == 0xD83Cu16
+    assert w[3] == 0xDFA4u16
+    assert w[4] == 0u16
+    assert (win_utf16_z_to_str(w.view_of()) ?? "") == sample
+
+    let le = win_utf16_to_le_bytes(w.view_of())
+    assert le.len() == 10
+    assert le[0] == 0x41u8 && le[1] == 0x00u8
+    assert le[4] == 0x3Cu8 && le[5] == 0xD8u8
+    assert le[8] == 0x00u8 && le[9] == 0x00u8
+
+    // Embedded NUL and unpaired surrogates are rejected.
+    assert win_utf8_to_utf16_z("a\0b") is .None
+    let lone_hi: [u16; 2] = [0xD800u16, 0u16]
+    let lone_lo: [u16; 2] = [0xDC00u16, 0u16]
+    let trunc_hi: [u16; 1] = [0xD83Cu16]
+    assert win_utf16_z_to_str(lone_hi) is .None
+    assert win_utf16_z_to_str(lone_lo) is .None
+    assert win_utf16_z_to_str(trunc_hi) is .None
+
+    let cbuf: [u8; 6] = ['C', 'o', 'd', 'e', 0u8, 'Z']
+    assert win_cstr_buf_to_str(cbuf) == "Code"
+    assert win_hex_u64_padded(0x00ABu64) == "00000000000000ab"
+    assert win_fnv1a("abc") != win_fnv1a("abd")
+    assert win_fnv1a_mix_u64(1, 2) != win_fnv1a_mix_u64(1, 3)
+
+    provide { std.mem.Arena } {
+        let out: [u8] = std.slice.new<u8>(5, 0u8)
+        assert win_write_utf8(sample, mut out) == 3
+        assert slice_to_str(out, 3) == sample[0..3]
+        assert win_write_utf8_z("hello", mut out) == 0
+        assert win_write_utf8_z("hi", mut out) == 2 && out[2] == 0u8
+    }
+}
+
+test "windows host: path splitting, joining, verbatim prefix, and safe-leaf validation" {
+    let .Some((d1, l1)) = win_split_parent_leaf("C:\\foo.txt") else {
+        assert false
+        return
+    }
+    assert d1 == "C:\\" && l1 == "foo.txt"
+    let .Some((d2, l2)) = win_split_parent_leaf("C:\\dir\\sub\\a.gguf") else {
+        assert false
+        return
+    }
+    assert d2 == "C:\\dir\\sub" && l2 == "a.gguf"
+    let .Some((d3, l3)) = win_split_parent_leaf("C:/dir/a.txt") else {
+        assert false
+        return
+    }
+    assert d3 == "C:/dir" && l3 == "a.txt"
+    let .Some((d4, l4)) = win_split_parent_leaf("\\\\srv\\share\\f.bin") else {
+        assert false
+        return
+    }
+    assert d4 == "\\\\srv\\share" && l4 == "f.bin"
+    let .Some((d5, l5)) = win_split_parent_leaf("plain.txt") else {
+        assert false
+        return
+    }
+    assert d5 == "." && l5 == "plain.txt"
+
+    assert win_split_parent_leaf("") is .None
+    assert win_split_parent_leaf("C:") is .None
+    assert win_split_parent_leaf("C:\\") is .None
+    assert win_split_parent_leaf("C:rel.txt") is .None
+    assert win_split_parent_leaf("C:dir\\rel.txt") is .None
+    assert win_split_parent_leaf("C:dir/rel.txt") is .None
+    assert win_split_parent_leaf("dir\\") is .None
+    assert win_split_parent_leaf("dir/") is .None
+    assert win_split_parent_leaf(".") is .None
+    assert win_split_parent_leaf("..") is .None
+    assert win_split_parent_leaf("dir\\..") is .None
+    assert win_split_parent_leaf("a\0b") is .None
+
+    assert win_join_path("C:\\", "a.txt") == "C:\\a.txt"
+    assert win_join_path("C:\\dir", "a.txt") == "C:\\dir\\a.txt"
+    assert win_join_path("", "a.txt") == "a.txt"
+
+    assert win_strip_verbatim_prefix("\\\\?\\C:\\app\\hex.exe") == "C:\\app\\hex.exe"
+    assert win_strip_verbatim_prefix("\\\\?\\UNC\\srv\\share\\x") == "\\\\srv\\share\\x"
+    assert win_strip_verbatim_prefix("\\\\?\\unc\\srv\\share\\x") == "\\\\srv\\share\\x"
+    assert win_strip_verbatim_prefix("\\\\?\\Volume{abc}\\x") == "\\\\?\\Volume{abc}\\x"
+    assert win_strip_verbatim_prefix("D:\\data\\x") == "D:\\data\\x"
+
+    assert win_is_safe_leaf("parakeet-v3.gguf")
+    assert win_is_safe_leaf("console.txt")
+    assert win_is_safe_leaf("COM10.bin")
+    assert !win_is_safe_leaf("")
+    assert !win_is_safe_leaf(".")
+    assert !win_is_safe_leaf("..")
+    assert !win_is_safe_leaf("a/b")
+    assert !win_is_safe_leaf("a\\b")
+    assert !win_is_safe_leaf("a:b")
+    assert !win_is_safe_leaf("a*b")
+    assert !win_is_safe_leaf("trail.")
+    assert !win_is_safe_leaf("trail ")
+    assert !win_is_safe_leaf("bad\x01name")
+    assert !win_is_safe_leaf("CON")
+    assert !win_is_safe_leaf("nul.gguf")
+    assert !win_is_safe_leaf("PrN.txt")
+    assert !win_is_safe_leaf("aux")
+    assert !win_is_safe_leaf("COM1")
+    assert !win_is_safe_leaf("lpt9.bin")
+}
+
+test "windows host: URL validation, settings pane URIs, and autostart helpers" {
+    assert win_is_http_url("https://opencode.ai")
+    assert win_is_http_url("HTTPS://Example.COM/path?a=1")
+    assert win_is_http_url("http://127.0.0.1:8080/ok")
+    assert win_is_http_url("http://[::1]:8080/ok")
+    assert !win_is_http_url("")
+    assert !win_is_http_url("https://")
+    assert !win_is_http_url("http://")
+    assert !win_is_http_url("https:///no-host")
+    assert !win_is_http_url("https://?q=1")
+    assert !win_is_http_url("https://:443")
+    assert !win_is_http_url("https://[]/")
+    assert !win_is_http_url("https://user@")
+    assert !win_is_http_url("https://example.com/a b")
+    assert !win_is_http_url("https://example.com/\nbad")
+    assert !win_is_http_url("https://example.com/\"bad")
+    assert !win_is_http_url("https://example.com/?q=\"x\"")
+    assert !win_is_http_url("file:///C:/Windows/win.ini")
+    assert !win_is_http_url("javascript:alert(1)")
+
+    assert (win_settings_pane_uri(0) ?? "") == "ms-settings:privacy-microphone"
+    assert (win_settings_pane_uri(1) ?? "") == "ms-settings:easeofaccess"
+    assert (win_settings_pane_uri(2) ?? "") == "ms-settings:privacy"
+    assert (win_settings_pane_uri(3) ?? "") == "https://opencode.ai"
+    assert (win_settings_pane_uri(4) ?? "") == "ms-settings:privacy-graphicscaptureprogrammatic"
+    assert (win_settings_pane_uri(5) ?? "") == "ms-settings:privacy-calendar"
+    assert win_settings_pane_uri(6) is .None
+
+    let en: [u8; 4] = [0x02u8, 0u8, 0u8, 0u8]
+    let dis: [u8; 4] = [0x03u8, 0u8, 0u8, 0u8]
+    assert !win_startup_approved_disabled(en, 4)
+    assert win_startup_approved_disabled(dis, 4)
+    assert !win_startup_approved_disabled(dis, 0)
+    assert (win_format_run_command("C:\\App\\blood-hex.exe") ?? "") == "\"C:\\App\\blood-hex.exe\""
+    assert win_format_run_command("C:\\App\\bad\"name.exe") is .None
+    assert win_format_run_command("") is .None
+}
+
+test "windows host: paste chord selection and send_return gating" {
+    let none: Option<str> = .None
+    assert win_paste_uses_shift("mintty.exe", none)
+    assert win_paste_uses_shift("Alacritty.EXE", none)
+    assert win_paste_uses_shift("wezterm-gui.exe", none)
+    assert win_paste_uses_shift("kitty.exe", none)
+
+    assert !win_paste_uses_shift("WindowsTerminal.exe", none)
+    assert !win_paste_uses_shift("cmd.exe", none)
+    assert !win_paste_uses_shift("powershell.exe", none)
+    assert !win_paste_uses_shift("pwsh.exe", none)
+    assert !win_paste_uses_shift("java.exe", none)
+    assert !win_paste_uses_shift("javaw.exe", none)
+    assert !win_paste_uses_shift("Code.exe", none)
+    assert !win_paste_uses_shift("", none)
+
+    assert win_paste_uses_shift("Code.exe", .Some("1"))
+    assert !win_paste_uses_shift("alacritty.exe", .Some("0"))
+    assert win_paste_uses_shift("alacritty.exe", .Some("auto"))
+
+
+    assert win_next_paste_seq(42, 42) == 42
+    assert win_next_paste_seq(42, 43) == 0
+    assert win_next_paste_seq(0, 42) == 0
+
+    assert win_send_return_allowed(false, 42, 42)
+    assert !win_send_return_allowed(true, 42, 42)
+    assert !win_send_return_allowed(false, 0, 0)
+    assert !win_send_return_allowed(false, 42, 43)
+}
+
+test "windows host: JSC status JSON, dual out_len sizing, and bounded dir fingerprint" {
+    assert win_jsc_escape("a\"b\\c\n\r\t\x01") == "a\\\"b\\\\c\\n\\r\\t\\u0001"
+    let idle = win_jsc_format_status("")
+    assert idle.contains("\"hostState\":\"notConfigured\"")
+    assert idle.contains("\"lastReloadError\":\"\"")
+    let failed = win_jsc_format_status("bad \"cfg\"")
+    assert failed.contains("\"hostState\":\"error\"")
+    assert failed.contains("bad \\\"cfg\\\"")
+
+    assert win_jsc_sanitize_error("") == ""
+    let bad: [u8; 2] = [0xFFu8, 0xFEu8]
+    assert win_jsc_sanitize_error(bad) == "Error: reload failed"
+    let long_err: Vec<u8> = Vec.filled<u8>(5000, 'e')
+    assert win_jsc_sanitize_error(long_err.view_of()).len() == WIN_JSC_MAX_ERROR_BYTES
+
+    provide { std.mem.Arena } {
+        let small: [u8] = std.slice.new<u8>(12, 0u8)
+        let lens: [u64] = std.slice.new<u64>(2, 0u64)
+        let full = win_jsc_copy_out(idle, mut small, mut lens)
+        assert full == idle.len()
+        assert lens[0] == 12
+        assert lens[1] == idle.len()
+
+        // Multibyte boundary truncation preserves both copied and full lengths.
+        let mb_raw: [u8; 5] = ['x', 'y', 0xE2u8, 0x82u8, 0xACu8]
+        let mb = std.text.from_utf8_slice(mb_raw)?
+        let tiny: [u8] = std.slice.new<u8>(4, 0u8)
+        assert win_jsc_copy_out(mb, mut tiny, mut lens) == 5
+        assert lens[0] == 2 && lens[1] == 5
+    }
+
+    assert win_jsc_is_watched_name("hex.config.ts")
+    assert win_jsc_is_watched_name("util.JS")
+    assert win_jsc_is_watched_name("mod.mts")
+    assert win_jsc_is_watched_name("mod.mjs")
+    assert win_jsc_is_watched_name("package.json")
+    assert !win_jsc_is_watched_name("types.d.ts")
+    assert !win_jsc_is_watched_name("types.d.mts")
+    assert !win_jsc_is_watched_name("notes.txt")
+}
+
+test "windows host: dir fingerprint, lstat dev/inode, realpath, and exclusive write" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let td = std.r#test.TempDir.with_prefix("bh-win-fs")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let dir = td.path()
+
+        if std.os.windows() {
+            assert win_jsc_dir_fingerprint_impl(dir) == 0
+            std.sys.write_text("${dir}\\.hidden.ts", "1")?
+            std.sys.write_text("${dir}\\types.d.ts", "1")?
+            std.sys.write_text("${dir}\\note.txt", "1")?
+            std.sys.Fs.make_dir_all("${dir}\\node_modules")?
+            std.sys.write_text("${dir}\\node_modules\\pkg.js", "1")?
+            assert win_jsc_dir_fingerprint_impl(dir) == 0
+
+            std.sys.write_text("${dir}\\hex.config.ts", "export default 1")?
+            let fp1 = win_jsc_dir_fingerprint_impl(dir)
+            assert fp1 != 0
+            assert win_jsc_dir_fingerprint_impl(dir) == fp1
+
+            std.sys.Fs.make_dir_all("${dir}\\sub")?
+            std.sys.write_text("${dir}\\sub\\helper.mjs", "export const x = 1")?
+            let fp2 = win_jsc_dir_fingerprint_impl(dir)
+            assert fp2 != fp1
+
+            std.sys.write_text("${dir}\\hex.config.ts", "export default 123456")?
+            assert win_jsc_dir_fingerprint_impl(dir) != fp2
+
+            let a = "${dir}\\a.txt"
+            let b = "${dir}\\b.txt"
+            assert write_file_excl_fs(a, "one", 1024) == 1
+            assert write_file_excl_fs(a, "two", 1024) == 2
+            assert write_file_excl_fs(b, "two", 1024) == 1
+
+            let .Some((dev_a, ino_a)) = win_file_stat_dev_ino_impl(a) else {
+                assert false
+                return
+            }
+            let .Some((dev_b, ino_b)) = win_file_stat_dev_ino_impl(b) else {
+                assert false
+                return
+            }
+            let .Some((dev_d, ino_d)) = win_file_stat_dev_ino_impl(dir) else {
+                assert false
+                return
+            }
+            assert dev_a != 0 && ino_a != 0
+            assert dev_a == dev_b && ino_a != ino_b
+            assert dev_d != 0 && ino_d != 0
+            assert win_file_stat_dev_ino_impl("${dir}\\missing.txt") is .None
+
+            provide { std.mem.Arena } {
+                let buf: [u8] = std.slice.new<u8>(1024, 0u8)
+                let rn = win_realpath_impl(a, mut buf)
+                assert rn > 0 && buf[rn] == 0u8
+                let resolved = slice_to_str(buf, rn)
+                assert !resolved.starts_with("\\\\?\\")
+                assert resolved.ends_with("a.txt")
+                assert win_realpath_impl("${dir}\\missing.txt", mut buf) == 0
+                let tiny: [u8] = std.slice.new<u8>(4, 0u8)
+                assert win_realpath_impl(a, mut tiny) == 0
+            }
+        }
+    }
+}

@@ -1,0 +1,345 @@
+/// Pure Appearance pill section: the hero preview stage, the Style / Position card (plus Rim with
+/// Live Words, or Pill height and Motion with the waveform) and, in Waveform mode, three live scope styles as radio rows (hover
+/// pills, spring radios, a live capsule per row). One geometry source for drawing and hit-testing.
+/// Zero host imports.
+namespace hex
+
+@budget(max_heap_allocs: 0)
+priv fn scope_style_at(i: u64) -> ScopeStyle {
+    match i {
+        0 => ScopeStyle.HexPearl
+        1 => ScopeStyle.HexEmber
+        2 => ScopeStyle.GhostMatrix
+        3 => ScopeStyle.SilkBraid
+        _ => ScopeStyle.HorizonLine
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn scope_style_index(s: ScopeStyle) -> u64 {
+    match s {
+        ScopeStyle.HexPearl => 0
+        ScopeStyle.HexEmber => 1
+        ScopeStyle.GhostMatrix => 2
+        ScopeStyle.SilkBraid => 3
+        ScopeStyle.HorizonLine => 4
+    }
+}
+
+/// The three distinct styles the picker offers (the others stay valid for saved settings and CLI).
+priv const VISIBLE_SCOPE_COUNT: u64 = 3
+/// `scope_style_at` indices of Hex Pearl, Silk Braid and Horizon Line.
+priv const VISIBLE_SCOPE_INDICES: [u64; 3] = [0, 3, 4]
+
+@budget(max_heap_allocs: 0)
+priv fn visible_scope_style_at(i: u64) -> ScopeStyle {
+    scope_style_at(VISIBLE_SCOPE_INDICES[if i < VISIBLE_SCOPE_COUNT { i } else { VISIBLE_SCOPE_COUNT - 1 }])
+}
+
+priv fn scope_style_name(s: ScopeStyle) -> str {
+    match s {
+        ScopeStyle.HexPearl => "Hex Pearl"
+        ScopeStyle.HexEmber => "Hex Ember"
+        ScopeStyle.GhostMatrix => "Ghost Matrix"
+        ScopeStyle.SilkBraid => "Silk Braid"
+        ScopeStyle.HorizonLine => "Horizon Line"
+    }
+}
+
+priv fn scope_style_blurb(s: ScopeStyle) -> str {
+    match s {
+        ScopeStyle.HexPearl => "A warm grid of pearl dots"
+        ScopeStyle.HexEmber => "A soft amber glow"
+        ScopeStyle.GhostMatrix => "Floating dots on dark glass"
+        ScopeStyle.SilkBraid => "Two soft braided ribbons"
+        ScopeStyle.HorizonLine => "A single fine line"
+    }
+}
+
+/// Vertical space reserved below the controls card for the 1-line Live Words fallback note.
+priv const APPEARANCE_NOTE_H: f32 = DS_SPACE_6
+
+/// Layout state of the Appearance pill section (shared by drawing, hit-testing, and scroll math).
+@derive(Copy, Eq, Show)
+priv struct AppearancePillMode {
+    visible: bool = true
+    live_preview: bool = false
+    live_words_available: bool = true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn appearance_pill_mode(snap: SettingsSnap) -> AppearancePillMode {
+    AppearancePillMode {
+        visible: snap.hud_visible,
+        live_preview: snap.live_preview,
+        live_words_available: snap.live_words_available,
+    }
+}
+
+/// Active segment index for `style_labels()`: 0 Live Words, 1 Waveform, 2 Off.
+@budget(max_heap_allocs: 0)
+priv fn hud_style_index(hud_visible: bool, live_preview: bool) -> u64 {
+    if !hud_visible { 2 } else if live_preview { 0 } else { 1 }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn appearance_shows_words_note(pm: AppearancePillMode) -> bool {
+    pm.visible && pm.live_preview && !pm.live_words_available
+}
+
+/// Hero preview stage at the top of the Appearance pane.
+@budget(max_heap_allocs: 0)
+priv fn appearance_stage_rect(w_pt: f32, top: f32, pm: AppearancePillMode) -> ui.Rect {
+    let compact = !pm.visible || pm.live_preview
+    ui.Rect.new(pane_content_x(w_pt), top, pane_content_w(w_pt), appearance_stage_h(compact))
+}
+
+/// Controls card under the stage: Style only when Off; Style/Position/Rim with Live Words;
+/// Style/Position/Pill height/Motion with Waveform.
+@budget(max_heap_allocs: 0)
+priv fn appearance_controls_rect(w_pt: f32, top: f32, pm: AppearancePillMode) -> ui.Rect {
+    let s = appearance_stage_rect(w_pt, top, pm)
+    let rows: f32 = if !pm.visible { 1.0 } else if pm.live_preview { 3.0 } else { 4.0 }
+    ui.Rect.new(s.x, s.y + s.h + DS_SPACE_4, s.w, DS_ROW_H * rows)
+}
+
+/// The three waveform style rows (shown only in Waveform mode).
+@budget(max_heap_allocs: 0)
+priv fn scope_group_rect_at(w_pt: f32, top: f32) -> ui.Rect {
+    let c = appearance_controls_rect(w_pt, top, AppearancePillMode { visible: true, live_preview: false })
+    ui.Rect.new(c.x, c.y + c.h + DS_SPACE_4, c.w, DS_TALL_ROW_H * VISIBLE_SCOPE_COUNT.to_f32())
+}
+
+/// Bottom of the pill section: stage and controls, plus the fallback note (Live Words without a
+/// streaming model) or the three style rows (Waveform).
+@budget(max_heap_allocs: 0)
+priv fn appearance_pill_bottom(w_pt: f32, top: f32, pm: AppearancePillMode) -> f32 {
+    if !pm.visible {
+        let c = appearance_controls_rect(w_pt, top, pm)
+        return c.y + c.h
+    }
+    if pm.live_preview {
+        let c = appearance_controls_rect(w_pt, top, pm)
+        return c.y + c.h + (if appearance_shows_words_note(pm) { APPEARANCE_NOTE_H } else { 0.0 })
+    }
+    let g = scope_group_rect_at(w_pt, top)
+    g.y + g.h
+}
+
+/// Soft Preview button on the header row, right-aligned on the page column.
+@budget(max_heap_allocs: 0)
+priv fn scope_preview_button_rect(w_pt: f32) -> ui.Rect {
+    pane_header_accessory_rect(w_pt, 88.0, DS_BUTTON_H)
+}
+
+priv fn style_labels() -> Vec<str> {
+    ["Live Words", "Waveform", "Off"]
+}
+
+/// The only pill heights `clamp_pill_height` produces (26 / 28 / 30 pt), in order.
+priv fn scope_height_labels() -> Vec<str> {
+    ["26", "28", "30"]
+}
+
+@budget(max_heap_allocs: 0)
+priv fn scope_height_at(idx: u64) -> f32 {
+    match idx {
+        0 => 26.0
+        1 => 28.0
+        _ => 30.0
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn scope_height_idx(h: f32) -> u64 {
+    if h < 27.0 { 0 } else if h < 29.0 { 1 } else { 2 }
+}
+
+/// The three motions the picker offers: Prism Caustic, Zip Shut and Quiet.
+priv fn motion_labels() -> Vec<str> {
+    ["Caustic", "Zip", "Quiet"]
+}
+
+/// `hud_motion_at` indices behind the Motion segments (Glass Sonar, Glass Melt, Quiet).
+priv const MOTION_SEGMENT_PRESETS: [u64; 3] = [0, 1, 11]
+
+@budget(max_heap_allocs: 0)
+priv fn motion_preset_at(i: u64) -> HudMotionPreset {
+    hud_motion_at(MOTION_SEGMENT_PRESETS[if i < 3 { i } else { 2u64 }])
+}
+
+/// Motion segment for a preset (legacy presets light Caustic).
+@budget(max_heap_allocs: 0)
+priv fn motion_preset_idx(p: HudMotionPreset) -> u64 {
+    let k = p.index()
+    for i in 0..3u64 {
+        if MOTION_SEGMENT_PRESETS[i] == k { return i }
+    }
+    0
+}
+
+/// The three Live Words rims the picker offers (Garnet, Flare and Split stay available via CLI).
+priv fn live_words_rim_labels() -> Vec<str> {
+    [LiveWordsRim.Sanguine.label(), LiveWordsRim.Pearl.label(), LiveWordsRim.Prism.label()]
+}
+
+@budget(max_heap_allocs: 0)
+priv fn live_words_rim_at(i: u64) -> LiveWordsRim {
+    match i {
+        0 => LiveWordsRim.Sanguine
+        1 => LiveWordsRim.Pearl
+        _ => LiveWordsRim.Prism
+    }
+}
+
+/// Rim segment for a material (CLI-only Garnet and Flare light Sanguine; Split lights Prism).
+@budget(max_heap_allocs: 0)
+priv fn live_words_rim_idx(r: LiveWordsRim) -> u64 {
+    match r {
+        LiveWordsRim.Sanguine | LiveWordsRim.Garnet | LiveWordsRim.Flare => 0
+        LiveWordsRim.Pearl => 1
+        LiveWordsRim.Prism | LiveWordsRim.Split => 2
+    }
+}
+
+/// Pure click hit-test for the pill section of the Appearance pane (stage switcher and cards).
+priv fn scope_hit_test_at(w_pt: f32, top: f32, pm: AppearancePillMode, x: f32, y: f32) -> HistoryUiAction {
+    let stage = appearance_stage_rect(w_pt, top, pm)
+    if pm.visible && !pm.live_preview && segment_at(slop(preview_switch_rect(stage), 4.0), preview_state_labels(), x, y) is .Some(i) {
+        return .SetPreviewState { index: i }
+    }
+    let c = appearance_controls_rect(w_pt, top, pm)
+    let styles = style_labels()
+    let cur = hud_style_index(pm.visible, pm.live_preview)
+    if segment_at(row_segmented_rect(group_row_rect(c, 0, DS_ROW_H), styles), styles, x, y) is .Some(i) {
+        return if i != cur { .SetHudStyle { index: i } } else { .None }
+    }
+    if !pm.visible { return .None }
+    let anchors = anchor_labels()
+    if segment_at(row_segmented_rect(group_row_rect(c, 1, DS_ROW_H), anchors), anchors, x, y) is .Some(i) {
+        return .SetAnchor { anchor: anchor_at(i) }
+    }
+    if pm.live_preview {
+        let rims = live_words_rim_labels()
+        if segment_at(row_segmented_rect(group_row_rect(c, 2, DS_ROW_H), rims), rims, x, y) is .Some(i) {
+            return .SetLiveWordsRim { rim: live_words_rim_at(i) }
+        }
+        return .None
+    }
+    let heights = scope_height_labels()
+    if segment_at(row_segmented_rect(group_row_rect(c, 2, DS_ROW_H), heights), heights, x, y) is .Some(i) {
+        return .SetHeight { height_pt: scope_height_at(i) }
+    }
+    let motions = motion_labels()
+    if segment_at(row_segmented_rect(group_row_rect(c, 3, DS_ROW_H), motions), motions, x, y) is .Some(i) {
+        return .SetMotion { preset: motion_preset_at(i) }
+    }
+    let g = scope_group_rect_at(w_pt, top)
+    for i in 0..VISIBLE_SCOPE_COUNT {
+        if rect_contains(group_row_rect(g, i, DS_TALL_ROW_H), x, y) { return .SetScope { style: visible_scope_style_at(i) } }
+    }
+    .None
+}
+
+priv fn scope_clip_emitted(mut fb: ui.engine.FrameBuffers, q0: u64, s0: u64, t0: u64, clip: ui.Rect) {
+    let cx1 = clip.x + clip.w
+    let cy1 = clip.y + clip.h
+    for qi in q0..fb.quads.len() {
+        let q = fb.quads[qi]
+        let c = std.simd.f32x4.to_array(q.clip)
+        let ix0 = if c[2] > 0.0 || c[3] > 0.0 { hex_dsp.f32_max(c[0], clip.x) } else { clip.x }
+        let iy0 = if c[2] > 0.0 || c[3] > 0.0 { hex_dsp.f32_max(c[1], clip.y) } else { clip.y }
+        let ix1 = if c[2] > 0.0 || c[3] > 0.0 { min_f32(c[0] + c[2], cx1) } else { cx1 }
+        let iy1 = if c[2] > 0.0 || c[3] > 0.0 { min_f32(c[1] + c[3], cy1) } else { cy1 }
+        if ix1 <= ix0 || iy1 <= iy0 {
+            q.rect = std.simd.f32x4.from_array([0.0, 0.0, 0.0, 0.0])
+            q.clip = std.simd.f32x4.from_array([clip.x, clip.y, clip.w, clip.h])
+        } else {
+            q.clip = std.simd.f32x4.from_array([ix0, iy0, ix1 - ix0, iy1 - iy0])
+        }
+        fb.quads[qi] = q
+    }
+    if fb.strokes.len() > s0 || fb.tris.len() > t0 {
+        let ci = fb.clips.len().to_u32()
+        if fb.clips.len() < ui.engine.MAX_CLIPS {
+            fb.clips.push(ui.engine.clip_rect(clip))
+            for si in s0..fb.strokes.len() {
+                let s = fb.strokes[si]
+                let m = std.simd.u32x4.to_array(s.meta)
+                s.meta = std.simd.u32x4.from_array([ci, m[1], m[2], m[3]])
+                fb.strokes[si] = s
+            }
+            for ti in t0..fb.tris.len() {
+                let t = fb.tris[ti]
+                let m = std.simd.u32x4.to_array(t.meta)
+                t.meta = std.simd.u32x4.from_array([ci, m[1], m[2], m[3]])
+                fb.tris[ti] = t
+            }
+        }
+    }
+}
+
+priv fn seg_hover(ptr: Pointer, seg: ui.Rect, labels: Vec<str>) -> Option<u64> {
+    if ptr.on(seg) is .Idle { .None } else { segment_at(seg, labels, ptr.hover_x, ptr.hover_y) }
+}
+
+/// Three style radios with a live 0.90x capsule each; they follow the stage's preview state.
+priv fn draw_scope_styles(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, anim: CompanionAnim, preview_scope: DotScope, top: f32, clip: ui.Rect, pal: Palette) {
+    let ptr = page_pointer(st)
+    let g = scope_group_rect_at(st.width, top)
+    draw_group(mut fb, g, clip, pal)
+    draw_group_separators(mut fb, g, VISIBLE_SCOPE_COUNT, DS_TALL_ROW_H, clip, pal)
+    for i in 0..VISIBLE_SCOPE_COUNT {
+        let style = visible_scope_style_at(i)
+        let row = group_row_rect(g, i, DS_TALL_ROW_H)
+        let fx = ptr.on(row)
+        draw_hover_pill(mut fb, row, clip, DS_R_LIST_SEL, fx, pal)
+        draw_radio(mut fb, row.x + DS_ROW_PX + DS_RADIO_D * 0.5, row.y + row.h * 0.5, anim.scope_lit(scope_style_index(style)), fx, clip, pal)
+        let lead = DS_RADIO_D + DS_SPACE_3
+        let text_row = ui.Rect.new(row.x + lead, row.y, row.w - lead, row.h)
+        draw_row_text(mut fb, mut tb, text_row, row.w - 170.0, clip, scope_style_name(style), scope_style_blurb(style), pal)
+        let pill_clip = ui.Rect.new(row.x, hex_dsp.f32_max(row.y, clip.y), row.w, hex_dsp.f32_max(0.0, min_f32(row.y + row.h, clip.y + clip.h) - hex_dsp.f32_max(row.y, clip.y)))
+        if pill_clip.h > 1.0 {
+            let q0 = fb.quads.len()
+            let s0 = fb.strokes.len()
+            let t0 = fb.tris.len()
+            let cx = row.x + row.w - DS_ROW_PX - preview_scope.width_pt * 0.90 * 0.5
+            draw_hud_pill(mut fb, preview_scope, style, pal, cx, row.y + row.h * 0.5, 0.90, 2.0, pill_clip)
+            scope_clip_emitted(mut fb, q0, s0, t0, pill_clip)
+        }
+    }
+}
+
+/// One segmented card row: SF Symbol, title, and a trailing segmented control.
+priv fn draw_seg_row(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, row: ui.Rect, ptr: Pointer, sym: str, title: str, labels: Vec<str>, thumb: f32, clip: ui.Rect, pal: Palette) {
+    let seg = row_segmented_rect(row, labels)
+    draw_row_icon_text(mut fb, mut tb, row, seg.x - row.x - DS_ROW_PX * 2.0, clip, sym, title, "", pal)
+    draw_segmented(mut fb, mut tb, seg, clip, labels, thumb, .None, seg_hover(ptr, seg, labels), pal.control_well, pal)
+}
+
+/// Draws the pill section of the scrollable Appearance pane: stage, controls and style rows.
+priv fn draw_scope_section(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, snap: SettingsSnap, anim: CompanionAnim, preview_scope: DotScope, top: f32, clip: ui.Rect, pal: Palette) {
+    let w_pt = st.width
+    let pm = appearance_pill_mode(snap)
+    let ptr = page_pointer(st)
+    draw_appearance_stage(mut fb, mut tb, st, snap, anim, preview_scope, appearance_stage_rect(w_pt, top, pm), clip, pal)
+
+    let c = appearance_controls_rect(w_pt, top, pm)
+    let rows: u64 = if !pm.visible { 1 } else if pm.live_preview { 3 } else { 4 }
+    draw_group(mut fb, c, clip, pal)
+    draw_group_separators(mut fb, c, rows, DS_ROW_H, clip, pal)
+    let style_sym = if !pm.visible { "eye.slash" } else if pm.live_preview { "captions.bubble" } else { "waveform" }
+    draw_seg_row(mut fb, mut tb, group_row_rect(c, 0, DS_ROW_H), ptr, style_sym, "Style", style_labels(), anim.hud_style.x, clip, pal)
+    if !pm.visible { return }
+    draw_seg_row(mut fb, mut tb, group_row_rect(c, 1, DS_ROW_H), ptr, "rectangle.bottomthird.inset.filled", "Position", anchor_labels(), anim.anchor.x, clip, pal)
+    if pm.live_preview {
+        draw_seg_row(mut fb, mut tb, group_row_rect(c, 2, DS_ROW_H), ptr, "sun.max", "Rim", live_words_rim_labels(), anim.rim.x, clip, pal)
+        if appearance_shows_words_note(pm) {
+            draw_card_note(mut fb, mut tb, c, clip, "Live Words requires Parakeet 0.6B (English) installed. Showing the waveform for now.", pal.label_tertiary)
+        }
+        return
+    }
+    draw_seg_row(mut fb, mut tb, group_row_rect(c, 2, DS_ROW_H), ptr, "arrow.up.and.down", "Pill height", scope_height_labels(), anim.pill_height.x, clip, pal)
+    draw_seg_row(mut fb, mut tb, group_row_rect(c, 3, DS_ROW_H), ptr, "waveform.path.ecg", "Motion", motion_labels(), anim.motion.x, clip, pal)
+    draw_scope_styles(mut fb, mut tb, st, anim, preview_scope, top, clip, pal)
+}

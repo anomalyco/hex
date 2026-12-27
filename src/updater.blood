@@ -1,0 +1,223 @@
+/// Pure auto-updater policy, protocol codec, UI state snapshot, menu bar copy, and
+/// Settings General → Updates row renderer backed by the pinned `release` package.
+/// Strictly gated to bundled `anomaly.hex` `Hex.app` builds targeting `hex/desktop` `beta`.
+/// Zero `hex_host` imports.
+namespace hex
+
+priv const UPDATER_BASE_URL: str = "https://anoma.ly/release"
+priv const UPDATER_APP: str = "hex"
+priv const UPDATER_ARTIFACT: str = "desktop"
+priv const UPDATER_CHANNEL: str = "beta"
+priv const UPDATER_BUNDLE_NAME: str = "Hex.app"
+priv const UPDATER_BUNDLE_ID: str = "anomaly.hex"
+priv const UPDATER_TEAM_ID: str = "5NZ4Q7NXJ4"
+
+priv const UPDATER_STARTUP_DELAY_NS: u64 = 20_000_000_000
+priv const UPDATER_CHECK_INTERVAL_NS: u64 = 21_600_000_000_000
+priv const UPDATER_APPLY_TIMEOUT_NS: u64 = 30_000_000_000
+
+@derive(Copy, Eq, Show)
+priv enum UpdaterPhase {
+    Idle
+    Checking
+    UpToDate
+    Available
+    Downloading
+    ReadyToRestart
+    Applying
+    Error
+}
+
+@derive(Copy, Eq, Show)
+priv enum UpdaterCmd {
+    None
+    Check
+    Install
+    Restart
+}
+
+@derive(Eq, Show)
+priv struct UpdaterSnap {
+    enabled: bool = false
+    phase: UpdaterPhase = UpdaterPhase.Idle
+    current_version: str = ""
+    available_version: str = ""
+    error_msg: str = ""
+    pending_restart: bool = false
+}
+
+priv fn updater_snap_clone(u: UpdaterSnap) -> UpdaterSnap {
+    UpdaterSnap {
+        enabled: u.enabled,
+        phase: u.phase,
+        current_version: u.current_version.clone(),
+        available_version: u.available_version.clone(),
+        error_msg: u.error_msg.clone(),
+        pending_restart: u.pending_restart,
+    }
+}
+
+@derive(Eq, Show)
+priv enum UpdaterEvent {
+    UpToDate
+    Available { version: str }
+    Staged { version: str }
+    Applied { version: str }
+    SwitchChannel { channel: str }
+    Rollback { stage_dir: str }
+    Error { message: str }
+}
+
+/// Returns `true` only for replaceable, non-translocated `anomaly.hex` `Hex.app` bundles
+/// carrying a valid Release v1 SemVer version string.
+priv fn updater_is_eligible(bundle_id: str, bundle_path: str, version: str, replaceable: bool) -> bool {
+    if !replaceable { return false }
+    if bundle_id != UPDATER_BUNDLE_ID { return false }
+    if !bundle_path.starts_with("/") || !bundle_path.ends_with("/${UPDATER_BUNDLE_NAME}") { return false }
+    if bundle_path.contains("/AppTranslocation/") { return false }
+    if bundle_path.starts_with("/System/") { return false }
+    release.is_version(version)
+}
+
+/// Builds the hardcoded Release v1 configuration for `hex/desktop` on `beta`.
+priv fn updater_config(version: str) -> release.Config {
+    release.Config {
+        base_url: UPDATER_BASE_URL,
+        app: UPDATER_APP,
+        artifact: UPDATER_ARTIFACT,
+        channel: UPDATER_CHANNEL,
+        version: version.clone(),
+        target: release.current_target(),
+        bundle_name: UPDATER_BUNDLE_NAME,
+        signing: release.SigningPolicy.Notarized {
+            bundle_id: UPDATER_BUNDLE_ID,
+            team_id: UPDATER_TEAM_ID,
+        },
+        allow_insecure_loopback: false,
+    }
+}
+
+/// Parses one newline-stripped event emitted by `--internal-update-{check,stage}`.
+priv fn updater_parse_event(line: str) -> Option<UpdaterEvent> {
+    let t = line.trim()
+    if t.len() == 0 { return .None }
+    if t == "UP_TO_DATE" { return .Some(.UpToDate) }
+    let tab = t.find("\t") ?? return .None
+    let kind = t[0..tab]
+    let arg = t[tab + 1..t.len()].trim()
+    if arg.len() == 0 { return .None }
+    if kind == "AVAILABLE" && release.is_version(arg) { return .Some(.Available { version: arg.clone() }) }
+    if kind == "STAGED" && release.is_version(arg) { return .Some(.Staged { version: arg.clone() }) }
+    if kind == "APPLIED" && release.is_version(arg) { return .Some(.Applied { version: arg.clone() }) }
+    if kind == "SWITCH" && release.is_name(arg) { return .Some(.SwitchChannel { channel: arg.clone() }) }
+    if kind == "ROLLBACK" { return .Some(.Rollback { stage_dir: arg.clone() }) }
+    if kind == "ERROR" { return .Some(.Error { message: arg.clone() }) }
+    .None
+}
+
+/// Returns `(label, enabled)` for the menu bar item; empty label omits the item.
+priv fn updater_menu_item(snap: UpdaterSnap) -> (str, bool) {
+    if !snap.enabled { return ("", false) }
+    if snap.pending_restart { return ("Restarting to Update…", false) }
+    match snap.phase {
+        UpdaterPhase.Idle => ("Check for Updates…", true)
+        UpdaterPhase.Checking => ("Checking for Updates…", false)
+        UpdaterPhase.UpToDate => ("Check for Updates…", true)
+        UpdaterPhase.Available => ("Update to ${snap.available_version}…", true)
+        UpdaterPhase.Downloading => ("Downloading Update…", false)
+        UpdaterPhase.ReadyToRestart => ("Restart to Update…", true)
+        UpdaterPhase.Applying => ("Installing Update…", false)
+        UpdaterPhase.Error => ("Retry Update Check…", true)
+    }
+}
+
+/// Maps a user click on the Updates button or menu item to the next command.
+priv fn updater_next_cmd(snap: UpdaterSnap) -> UpdaterCmd {
+    if !snap.enabled || snap.pending_restart { return .None }
+    match snap.phase {
+        UpdaterPhase.Idle => .Check
+        UpdaterPhase.UpToDate => .Check
+        UpdaterPhase.Error => .Check
+        UpdaterPhase.Available => .Install
+        UpdaterPhase.ReadyToRestart => .Restart
+        UpdaterPhase.Checking => .None
+        UpdaterPhase.Downloading => .None
+        UpdaterPhase.Applying => .None
+    }
+}
+
+priv fn updater_button_label(snap: UpdaterSnap) -> str {
+    if snap.pending_restart { return "" }
+    match snap.phase {
+        UpdaterPhase.Idle => "Check"
+        UpdaterPhase.UpToDate => "Check"
+        UpdaterPhase.Error => "Retry"
+        UpdaterPhase.Available => "Update"
+        UpdaterPhase.ReadyToRestart => "Restart"
+        UpdaterPhase.Checking => ""
+        UpdaterPhase.Downloading => ""
+        UpdaterPhase.Applying => ""
+    }
+}
+
+priv fn updater_note_text(snap: UpdaterSnap) -> str {
+    if snap.pending_restart { return "Waiting for idle…" }
+    match snap.phase {
+        UpdaterPhase.Idle => if snap.current_version.len() > 0 { "${snap.current_version} · Beta" } else { "Beta" }
+        UpdaterPhase.Checking => "Checking…"
+        UpdaterPhase.UpToDate => if snap.current_version.len() > 0 { "Up to date · ${snap.current_version}" } else { "Up to date" }
+        UpdaterPhase.Available => "${snap.available_version} available"
+        UpdaterPhase.Downloading => "Downloading…"
+        UpdaterPhase.ReadyToRestart => "Ready · ${snap.available_version}"
+        UpdaterPhase.Applying => "Installing…"
+        UpdaterPhase.Error => if snap.error_msg.len() > 0 { format_single_line(snap.error_msg, 28) } else { "Update failed" }
+    }
+}
+
+priv fn updater_button_rect(row: ui.Rect, snap: UpdaterSnap) -> ui.Rect {
+    let lbl = updater_button_label(snap)
+    let bw = push_button_w("", lbl)
+    ui.Rect.new(row.x + row.w - DS_ROW_PX - bw, row.y + (row.h - DS_SEG_H) * 0.5, bw, DS_SEG_H)
+}
+
+priv fn updater_pref_click(row: ui.Rect, snap: SettingsSnap, x: f32, y: f32) -> HistoryUiAction {
+    if !snap.updater.enabled { return .None }
+    if updater_button_label(snap.updater).len() == 0 { return .None }
+    if rect_contains(slop(updater_button_rect(row, snap.updater), 2.0), x, y) {
+        return .UpdaterAction
+    }
+    .None
+}
+
+priv fn draw_updates_pref_row(
+    mut fb: ui.engine.FrameBuffers,
+    mut tb: Vec<u8>,
+    row: ui.Rect,
+    snap: SettingsSnap,
+    ptr: Pointer,
+    clip: ui.Rect,
+    pal: Palette,
+) {
+    let u = snap.updater
+    let cy = row.y + row.h * 0.5
+    let lbl = updater_button_label(u)
+    let note = updater_note_text(u)
+    let note_col = if u.phase is .Error && !u.pending_restart {
+        pal.danger
+    } else if (u.phase is .Available || u.phase is .ReadyToRestart) && !u.pending_restart {
+        pal.accent
+    } else {
+        pal.label_tertiary
+    }
+    if lbl.len() == 0 {
+        draw_row_icon_text(mut fb, mut tb, row, row.w * 0.55, clip, "arrow.triangle.2.circlepath", "Updates", "", pal)
+        push_text(mut fb, mut tb, text_line(row.x + row.w * 0.5, cy, row.w * 0.5 - DS_ROW_PX, DS_FONT_CAPTION), clip, note, DS_FONT_CAPTION, ui.FACE_REGULAR, TEXT_ALIGN_RIGHT, note_col)
+        return
+    }
+    let btn = updater_button_rect(row, u)
+    let note_w = approx_text_w(note, DS_FONT_CAPTION) * 1.1
+    let text_w = hex_dsp.f32_max(btn.x - note_w - DS_SPACE_3 - row.x - DS_ROW_PX, 60.0)
+    draw_row_icon_text(mut fb, mut tb, row, text_w, clip, "arrow.triangle.2.circlepath", "Updates", "", pal)
+    push_text(mut fb, mut tb, text_line(btn.x - note_w - DS_SPACE_2, cy, note_w, DS_FONT_CAPTION), clip, note, DS_FONT_CAPTION, ui.FACE_REGULAR, TEXT_ALIGN_RIGHT, note_col)
+    draw_push_button(mut fb, mut tb, btn, clip, "", lbl, ButtonTone.Plain, ptr.on(btn), pal)
+}

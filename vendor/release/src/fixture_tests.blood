@@ -1,0 +1,302 @@
+namespace release
+
+priv const DIGEST_ABC: str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+priv const TEST_BASE_URL: str = "https://anoma.ly/release"
+priv const TEST_APP: str = "acme"
+priv const TEST_BUNDLE_NAME: str = "Acme.app"
+priv const TEST_BUNDLE_ID: str = "com.example.acme"
+priv const TEST_TEAM_ID: str = "AB12CD34EF"
+
+priv fn test_signing() -> SigningPolicy {
+    .Notarized { bundle_id: TEST_BUNDLE_ID, team_id: TEST_TEAM_ID }
+}
+
+priv fn test_config() -> Config {
+    Config {
+        base_url: TEST_BASE_URL,
+        app: TEST_APP,
+        artifact: "desktop",
+        channel: "dev",
+        version: "1.0.0",
+        target: "macos-arm64",
+        signing: test_signing(),
+        bundle_name: TEST_BUNDLE_NAME,
+    }
+}
+
+priv fn scratch() -> str needs { std.sys.Env, std.sys.FsSys, std.sys.Random } fails { Fault } {
+    let base = std.sys.Env.var("TMPDIR") ?? "/tmp"
+    let sep = if base.ends_with("/") { "" } else { "/" }
+    private_dir("$base${sep}br-")?
+}
+
+priv fn push_u16_le(mut out: std.bytes.Bytes, v: u64) {
+    out.push_u16_le((v & 0xffff).to_u16())
+}
+
+priv fn push_u32_le(mut out: std.bytes.Bytes, v: u64) {
+    out.push_u32_le((v & 0xffffffff).to_u32())
+}
+
+priv struct ZipSpec {
+    name: str,
+    body: str,
+    mode: u64,
+    extra: std.bytes.Bytes,
+    descriptor: bool = false,
+    fake_expanded: Option<u64> = .None,
+}
+
+priv fn zip_dir(name: str) -> ZipSpec {
+    ZipSpec { name: name.clone(), body: "", mode: 0x41ed, extra: std.bytes.Bytes.new() }
+}
+
+priv fn zip_file(name: str, body: str) -> ZipSpec {
+    ZipSpec { name: name.clone(), body: body.clone(), mode: 0x81a4, extra: std.bytes.Bytes.new() }
+}
+
+priv fn zip_link(name: str, target: str) -> ZipSpec {
+    ZipSpec { name: name.clone(), body: target.clone(), mode: 0xa1ff, extra: std.bytes.Bytes.new() }
+}
+
+/// Pure-Blood stored (method 0) ZIP32 builder so ZIP audit tests run identically on Linux and macOS.
+priv fn build_zip(specs: Vec<ZipSpec>) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let offsets: Vec<u64> = []
+    let crcs: Vec<u64> = []
+    let comps: Vec<u64> = []
+    let uncomps: Vec<u64> = []
+    for i in 0..specs.len() {
+        let s = specs[i]
+        let off = out.len()
+        let crc = std.hash.crc32(s.body).to_u64()
+        let comp = s.body.len()
+        let uncomp = if s.fake_expanded is .Some(n) { n } else { comp }
+        let flags: u64 = if s.descriptor { 8 } else { 0 }
+        let method: u64 = if s.fake_expanded is .Some(_) { 8 } else { 0 }
+        offsets.push(off)
+        crcs.push(crc)
+        comps.push(comp)
+        uncomps.push(uncomp)
+
+        push_u32_le(mut out, 0x04034b50)
+        push_u16_le(mut out, 20)
+        push_u16_le(mut out, flags)
+        push_u16_le(mut out, method)
+        push_u16_le(mut out, 0)
+        push_u16_le(mut out, 0)
+        if s.descriptor {
+            push_u32_le(mut out, 0)
+            push_u32_le(mut out, 0)
+            push_u32_le(mut out, 0)
+        } else {
+            push_u32_le(mut out, crc)
+            push_u32_le(mut out, comp)
+            push_u32_le(mut out, uncomp)
+        }
+        push_u16_le(mut out, s.name.len())
+        push_u16_le(mut out, s.extra.len())
+        out.push_bytes(s.name)
+        out.push_bytes(s.extra.view_of())
+        out.push_bytes(s.body)
+        if s.descriptor {
+            push_u32_le(mut out, 0x08074b50)
+            push_u32_le(mut out, crc)
+            push_u32_le(mut out, comp)
+            push_u32_le(mut out, uncomp)
+        }
+    }
+    let cd_offset = out.len()
+    for i in 0..specs.len() {
+        let s = specs[i]
+        let flags: u64 = if s.descriptor { 8 } else { 0 }
+        let method: u64 = if s.fake_expanded is .Some(_) { 8 } else { 0 }
+        push_u32_le(mut out, 0x02014b50)
+        push_u16_le(mut out, 0x031e)
+        push_u16_le(mut out, 20)
+        push_u16_le(mut out, flags)
+        push_u16_le(mut out, method)
+        push_u16_le(mut out, 0)
+        push_u16_le(mut out, 0)
+        push_u32_le(mut out, crcs[i])
+        push_u32_le(mut out, comps[i])
+        push_u32_le(mut out, uncomps[i])
+        push_u16_le(mut out, s.name.len())
+        push_u16_le(mut out, s.extra.len())
+        push_u16_le(mut out, 0)
+        push_u16_le(mut out, 0)
+        push_u16_le(mut out, 0)
+        push_u16_le(mut out, 0)
+        push_u16_le(mut out, s.mode)
+        push_u32_le(mut out, offsets[i])
+        out.push_bytes(s.name)
+        out.push_bytes(s.extra.view_of())
+    }
+    let cd_size = out.len() - cd_offset
+    push_u32_le(mut out, 0x06054b50)
+    push_u16_le(mut out, 0)
+    push_u16_le(mut out, 0)
+    push_u16_le(mut out, specs.len())
+    push_u16_le(mut out, specs.len())
+    push_u32_le(mut out, cd_size)
+    push_u32_le(mut out, cd_offset)
+    push_u16_le(mut out, 0)
+    out
+}
+
+priv fn plist_xml(id: str, version: str) -> str {
+    let identity = if id.len() == 0 {
+        ""
+    } else {
+        "<key>CFBundleIdentifier</key><string>$id</string>"
+    }
+    "<plist version=\"1.0\"><dict>$identity<key>CFBundleShortVersionString</key><string>$version</string><key>CFBundleExecutable</key><string>Acme</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>"
+}
+
+priv fn bundle_zip_specs(bundle_name: str, id: str, version: str, rollback_marker: bool) -> Vec<ZipSpec> {
+    let specs: Vec<ZipSpec> = [
+        zip_dir("$bundle_name/"),
+        zip_dir("$bundle_name/Contents/"),
+        zip_dir("$bundle_name/Contents/MacOS/"),
+        zip_file("$bundle_name/Contents/Info.plist", plist_xml(id, version)),
+        zip_file("$bundle_name/Contents/MacOS/Acme", version),
+    ]
+    if rollback_marker {
+        specs.push(zip_file("$bundle_name/rollback", "reject at installed path"))
+    }
+    specs
+}
+
+priv fn write_bundle_zip(path: str, bundle_name: str, id: str, version: str, rollback_marker: bool)
+    needs { std.os.Libc } fails { Fault } {
+    let bytes = build_zip(bundle_zip_specs(bundle_name, id, version, rollback_marker))
+    write_private(path, bytes.view_of())?
+}
+
+priv fn fixture_bundle(parent: str, bundle_name: str, id: str, version: str) -> str
+    needs { std.sys.Fs, std.os.Libc } fails { Fault } {
+    let path = "$parent/$bundle_name"
+    let dir = "$path/Contents"
+    std.sys.Fs.make_dir_all("$dir/MacOS") ?? fail .Io
+    write_private("$dir/Info.plist", plist_xml(id, version))?
+    write_private("$dir/MacOS/Acme", version)?
+    path
+}
+
+priv fn fixture_document_at(base_path: str, app: str, size: u64, hash: str) -> str {
+    let file = "{\"url\":\"$base_path/$app/files/$hash/Acme.zip\",\"size\":$size,\"sha256\":\"$hash\"}"
+    let rel = "{\"version\":\"2.0.0\",\"rollout_percent\":100,\"targets\":{\"macos-arm64\":$file},\"distributions\":[]}"
+    "{\"schema\":1,\"app\":\"$app\",\"artifact\":\"desktop\",\"channel\":\"dev\",\"sequence\":4,\"published_at\":\"2026-01-01\",\"release\":$rel}"
+}
+
+priv fn fixture_document(size: u64, hash: str) -> str {
+    fixture_document_at("/release", TEST_APP, size, hash)
+}
+
+priv fn running() -> Install {
+    Install { version: "1.0.0", target: "macos-arm64", distribution: "direct", rollout_bucket: 0 }
+}
+
+priv fn fixture_download(config: Config, path: str) -> Download needs { std.os.Libc } fails { Fault } {
+    let base = config.validate()?
+    let bytes = read_bounded(path, MAX_ARCHIVE_BYTES, .None)?
+    let digest = std.enc.hex_32(std.crypto.sha256(bytes.view_of()))
+    let doc = fixture_document_at(base.path, config.app, bytes.len(), digest)
+    let .Install { download, .. } = decide_with(config, doc, running()) else { fail .Malformed }
+    download
+}
+
+/// Extract `<key>K</key><string>V</string>` from our fixture XML plist for Linux tests.
+priv fn extract_plist_xml(xml: str, key: str) -> Option<str> {
+    let marker = "<key>$key</key><string>"
+    let start = xml.find(marker) ?? return .None
+    let after = start + marker.len()
+    let rest = xml[after..xml.len()].clone()
+    let end = rest.find("</string>") ?? return .None
+    .Some(rest[0..end].clone())
+}
+
+/// Unpack a stored (method 0) ZIP32 into `dest` for Linux tests (replaces `/usr/bin/ditto`).
+priv fn unpack_stored_zip(zip_path: str, dest: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let raw = std.sys.Fs.read(zip_path)?
+    let data = raw.view_of()
+    let pos: u64 = 0
+    while pos + 30 <= data.len() && long(data, pos) == 0x04034b50 {
+        let comp = long(data, pos + 18)
+        let nlen = word(data, pos + 26)
+        let elen = word(data, pos + 28)
+        let name = std.bytes.to_str(data[pos + 30..pos + 30 + nlen]) ?? fail std.sys.io(.Invalid, zip_path)
+        let body_start = pos + 30 + nlen + elen
+        let body_end = body_start + comp
+        let out_path = "$dest/$name"
+        if name.ends_with("/") {
+            std.sys.Fs.make_dir_all(out_path)?
+        } else {
+            if (try out_path.rfind("/")) is .Ok(slash) {
+                std.sys.Fs.make_dir_all(out_path[0..slash].clone())?
+            }
+            let buf: Vec<u8> = []
+            for i in body_start..body_end { buf.push(data[i]) }
+            std.sys.Fs.write(out_path, buf)?
+        }
+        pos = body_end
+    }
+}
+
+/// Fake `std.sys.Process` serving `/usr/bin/plutil`, `/usr/bin/ditto`, and `/usr/bin/codesign`
+/// so staging, rollback, and promotion tests run natively on Linux without macOS tools.
+priv layer FixtureTools: std.sys.Process needs { std.sys.Fs } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let fail_out = std.sys.Output { status: .Code { code: 1 }, stdout: "", stderr: "refused" }
+        let args = cmd.args
+        if cmd.program == "/usr/bin/plutil" && args.len() >= 10 && args[0] == "-extract" {
+            let key = args[1]
+            let path = args[args.len() - 1]
+            let xml = std.sys.Fs.read_text(path) ?? return fail_out
+            let .Some(val) = extract_plist_xml(xml, key) else { return fail_out }
+            return std.sys.Output { status: .Code { code: 0 }, stdout: val, stderr: "" }
+        }
+        if cmd.program == "/usr/bin/ditto" && args.len() == 5 && args[0] == "-x" && args[1] == "-k" {
+            unpack_stored_zip(args[3], args[4]) ?? return fail_out
+            return std.sys.Output { status: .Code { code: 0 }, stdout: "", stderr: "" }
+        }
+        if cmd.program == "/usr/bin/codesign" && args.len() >= 1 {
+            let bundle = args[args.len() - 1]
+            let marker = std.sys.Fs.read_text("$bundle/Contents/MacOS/Acme") ?? return fail_out
+            if marker != "2.0.0" { return fail_out }
+            if !bundle.contains("/.acme-update-") && (std.sys.Fs.exists("$bundle/rollback") ?? true) {
+                return fail_out
+            }
+            return std.sys.Output { status: .Code { code: 0 }, stdout: "", stderr: "" }
+        }
+        fail_out
+    }
+    fn self_path() -> str fails { std.sys.IoError } { fail std.sys.io(.Invalid, "") }
+    fn pid() -> u32 { 1 }
+    fn kill(_pid: u64, _sig: i32) fails { std.os.Errno } { fail std.os.Errno { code: std.os.EINVAL } }
+    fn ignore_sigpipe() {}
+    fn exit(_code: u8) {}
+}
+
+/// Three-way rename swap simulating `renamex_np(RENAME_SWAP)` for cross-platform unit tests.
+priv layer SwapDarwin: Darwin needs { std.sys.Fs } {
+    fn exchange(from: str, to: str, flags: u32) -> i32 fails { std.os.Errno } {
+        if flags != RENAME_SWAP { fail std.os.Errno { code: std.os.EINVAL } }
+        let tmp = "$to.__swap_tmp__"
+        std.sys.Fs.rename(to, tmp) ?? fail std.os.Errno { code: std.os.EINVAL }
+        std.sys.Fs.rename(from, to) ?? fail std.os.Errno { code: std.os.EINVAL }
+        std.sys.Fs.rename(tmp, from) ?? fail std.os.Errno { code: std.os.EINVAL }
+        0i32
+    }
+}
+
+priv layer FixtureSignature: Signature needs { std.sys.Fs } {
+    fn verify(bundle: str, policy: SigningPolicy) fails { Fault } {
+        let _ = policy
+        let marker = std.sys.Fs.read_text("$bundle/Contents/MacOS/Acme") ?? fail .Signature
+        if marker != "2.0.0" { fail .Signature }
+        if !bundle.contains("/.acme-update-") && (std.sys.Fs.exists("$bundle/rollback") ?? true) {
+            fail .Signature
+        }
+    }
+}

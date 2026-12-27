@@ -1,0 +1,449 @@
+/// Unit tests for the pure-Blood Meeting Capsule (`capsule_{anim,state,view,win}.blood`):
+/// formatting, tag parity, geometry/non-overlap across all 6 visible kinds & 4 corners,
+/// hit-testing and pointer dispatch, hover/pin/offer-rules/saved-pause flows, spring &
+/// wave & throw settling (zero idle CPU spin), corner/Wayland placement, frame encoding,
+/// `in_memory` OS-window guard, env gate, and `--demo` parsing.
+namespace hex
+
+priv fn mcap_test_rects_overlap(a: ui.Rect, b: ui.Rect) -> bool {
+    let eps: f32 = 0.01
+    a.x + a.w > b.x + eps && b.x + b.w > a.x + eps
+        && a.y + a.h > b.y + eps && b.y + b.h > a.y + eps
+}
+
+priv fn mcap_test_rect_inside(inner: ui.Rect, outer: ui.Rect) -> bool {
+    let eps: f32 = 0.05
+    inner.w > 0.0 && inner.h > 0.0
+        && inner.x >= outer.x - eps
+        && inner.y >= outer.y - eps
+        && inner.x + inner.w <= outer.x + outer.w + eps
+        && inner.y + inner.h <= outer.y + outer.h + eps
+}
+
+priv fn mcap_test_assert_hits_clean(st: MeetingCapsuleState, expected_tags: [u64]) {
+    let bw = st.target_w
+    let bh = st.target_h
+    let pill = ui.Rect.new(0.0, 0.0, bw, bh)
+    let hits = mcap_collect_hits(st, bw, bh, false)
+    assert hits.len() == expected_tags.len()
+    for i in 0..hits.len() {
+        assert mcap_test_rect_inside(hits[i].rect, pill)
+        for j in (i + 1)..hits.len() {
+            assert !mcap_test_rects_overlap(hits[i].rect, hits[j].rect)
+        }
+        let cx = hits[i].rect.x + hits[i].rect.w * 0.5
+        let cy = hits[i].rect.y + hits[i].rect.h * 0.5
+        assert mcap_hit_tag_at(st, bw, bh, cx, cy, false) == hits[i].tag
+    }
+    for want in expected_tags {
+        let found = false
+        for h in hits {
+            if h.tag == want { found = true }
+        }
+        assert found
+    }
+    // Points outside the tight-fit pill never hit a button.
+    assert mcap_hit_tag_at(st, bw, bh, -1.0, -1.0, false) == 0
+    assert mcap_hit_tag_at(st, bw, bh, bw + 2.0, bh * 0.5, false) == 0
+}
+
+priv fn mcap_test_click_tag(mut st: MeetingCapsuleState, tag: u64, now_ns: u64) {
+    let bw = st.target_w
+    let bh = st.target_h
+    let hits = mcap_collect_hits(st, bw, bh, false)
+    let found = false
+    for h in hits {
+        if h.tag == tag {
+            let cx = h.rect.x + h.rect.w * 0.5
+            let cy = h.rect.y + h.rect.h * 0.5
+            let drag = st.on_pointer_down(cx, cy, bw, bh, false)
+            assert !drag
+            let ended_drag = st.on_pointer_up(cx, cy, bw, bh, false, now_ns)
+            assert !ended_drag
+            found = true
+            break
+        }
+    }
+    assert found
+}
+
+priv fn mcap_test_settle(mut st: MeetingCapsuleState, mut now_ns: u64, max_steps: u64) -> u64 {
+    for _ in 0..max_steps {
+        if st.anim_tier() == 0u8 && st.hover_exit_deadline_ns == 0 { return now_ns }
+        now_ns += 16_000_000
+        let _ = st.step(now_ns)
+    }
+    now_ns
+}
+
+test "meeting capsule: formatting, titles, flags & action tag parity" {
+    assert mcap_elapsed_string(0) == "00:00"
+    assert mcap_elapsed_string(9) == "00:09"
+    assert mcap_elapsed_string(267) == "04:27"
+    assert mcap_elapsed_string(3599) == "59:59"
+    assert mcap_elapsed_string(3600) == "1:00:00"
+    assert mcap_elapsed_string(45296) == "12:34:56"
+
+    assert mcap_timer_width(59, 0.0) < mcap_timer_width(3600, 0.0)
+    assert mcap_timer_width(3600, 0.0) < mcap_timer_width(36000, 0.0)
+    assert mcap_timer_width(12, 30.0) == 38.0
+    assert mcap_timer_width(12, 46.2) == 49.0
+
+    assert mcap_call_ended_title("") == "Call ended"
+    assert mcap_call_ended_title("  Zoom  ") == "Zoom call ended"
+    assert mcap_call_ended_title("Microsoft Teams") == "Teams call ended"
+    assert mcap_call_ended_title("Slack Huddle call ended") == "Slack call ended"
+    assert mcap_auto_subtitle("Zoom call — Always record") == "Zoom · Always record"
+    assert mcap_auto_subtitle("  Meet — Auto  ") == "Meet · Auto"
+
+    assert mcap_clamp_level(-0.5) == 0.0
+    assert mcap_clamp_level(1.5) == 1.0
+    assert mcap_clamp_level(0.4) == 0.4
+    assert mcap_clamp_level(0.0 / 0.0) == 0.0
+
+    // Every emitted tag matches `decode_meeting_capsule_tag` (native C ABI parity).
+    assert decode_meeting_capsule_tag(MCAP_TAG_RECORD) == .Record
+    assert decode_meeting_capsule_tag(MCAP_TAG_STOP) == .Stop
+    assert decode_meeting_capsule_tag(MCAP_TAG_DISMISS) == .Dismiss
+    assert decode_meeting_capsule_tag(MCAP_TAG_ALWAYS) == .Always
+    assert decode_meeting_capsule_tag(MCAP_TAG_NEVER) == .Never
+    assert decode_meeting_capsule_tag(MCAP_TAG_KEEP) == .KeepRecording
+    assert decode_meeting_capsule_tag(MCAP_TAG_OPEN) == .Open
+    assert decode_meeting_capsule_tag(MCAP_TAG_COPY) == .Copy
+    assert decode_meeting_capsule_tag(MCAP_TAG_JOIN) == .JoinUrl
+    assert decode_meeting_capsule_tag(MCAP_TAG_PAUSE) == .TogglePause
+    assert decode_meeting_capsule_tag(MCAP_TAG_MUTE) == .ToggleMicMute
+    assert decode_meeting_capsule_tag(MCAP_TAG_COPY_PROMPT) == .CopyAgentPrompt
+    assert decode_meeting_capsule_tag(MCAP_TAG_OFFER_MORE) == .OfferMoreOpen
+    assert decode_meeting_capsule_tag(MCAP_TAG_OFFER_CANCEL) == .OfferMoreClose
+    for code in 0..4u64 {
+        let c = CapsuleCorner.from_code(code)
+        assert decode_meeting_capsule_tag(MCAP_TAG_CORNER_BASE + code) == .CornerChanged { corner: c }
+    }
+    assert (CAPSULE_FLAG_PAUSED | CAPSULE_FLAG_MIC_MUTED | CAPSULE_FLAG_COPIED_MD | CAPSULE_FLAG_COPIED_PROMPT | CAPSULE_FLAG_SHOW_SWITCHES) == CAPSULE_FLAG_MASK
+    assert (CAP_FLAG_OFFER_ON_WEB | CAP_FLAG_OFFER_CAN_ALWAYS) == CAPSULE_FLAG_OFFER_MASK
+}
+
+test "meeting capsule: geometry, bounds, non-overlap & hit-testing across all states and corners" {
+    let corners: [CapsuleCorner; 4] = [.TopLeft, .TopRight, .BottomLeft, .BottomRight]
+    let t0: u64 = 1_000_000_000
+    for c in corners {
+        // Recording compact: no row buttons (background click/hover/drag only).
+        let st = MeetingCapsuleState {}
+        st.apply_update(MCAP_KIND_RECORDING, c, CAPSULE_FLAG_SHOW_SWITCHES, 42, 0, 0.2, "Sync", "", "", true, t0)
+        st.snap_to_target()
+        assert st.target_h == MCAP_HEADER_H
+        mcap_test_assert_hits_clean(st, [])
+
+        // Recording expanded (4 rows when switches off and not paused/muted).
+        let st4 = MeetingCapsuleState {}
+        st4.apply_update(MCAP_KIND_RECORDING, c, 0, 42, 0, 0.2, "Sync", "", "", true, t0)
+        st4.expanded = true
+        st4.snap_to_target()
+        assert st4.target_w == MCAP_PANEL_W
+        assert st4.target_h == 176.0
+        mcap_test_assert_hits_clean(st4, [MCAP_TAG_STOP, MCAP_TAG_COPY_PROMPT, MCAP_TAG_COPY, MCAP_TAG_OPEN])
+
+        // Recording expanded (6 rows with switches, paused, and muted).
+        let st6 = MeetingCapsuleState {}
+        st6.apply_update(MCAP_KIND_RECORDING, c, CAPSULE_FLAG_SHOW_SWITCHES | CAPSULE_FLAG_PAUSED | CAPSULE_FLAG_MIC_MUTED, 3661, 0, 0.0, "Sync", "", "", true, t0)
+        st6.expanded = true
+        st6.snap_to_target()
+        assert st6.target_h == 244.0
+        mcap_test_assert_hits_clean(st6, [MCAP_TAG_STOP, MCAP_TAG_PAUSE, MCAP_TAG_MUTE, MCAP_TAG_COPY_PROMPT, MCAP_TAG_COPY, MCAP_TAG_OPEN])
+        assert mcap_rec_row_label(MCAP_TAG_PAUSE, st6.flags) == "Resume"
+        assert mcap_rec_row_label(MCAP_TAG_MUTE, st6.flags) == "Unmute mic"
+
+        // Offer page 0 (with and without provider subtitle -> `···` button).
+        let off = MeetingCapsuleState {}
+        off.apply_update(MCAP_KIND_OFFER, c, CAP_FLAG_OFFER_ON_WEB | CAP_FLAG_OFFER_CAN_ALWAYS, 0, 0, 0.0, "Record Design sync?", "Google Meet", "meet.google.com", true, t0)
+        off.snap_to_target()
+        mcap_test_assert_hits_clean(off, [MCAP_TAG_RECORD, MCAP_TAG_DISMISS, MCAP_TAG_OFFER_MORE])
+
+        let off_min = MeetingCapsuleState {}
+        off_min.apply_update(MCAP_KIND_OFFER, c, 0, 0, 0, 0.0, "Record call?", "", "", true, t0)
+        off_min.snap_to_target()
+        mcap_test_assert_hits_clean(off_min, [MCAP_TAG_RECORD, MCAP_TAG_DISMISS])
+
+        // Offer rules page (with and without `Always record`).
+        off.expanded = true
+        off.snap_to_target()
+        mcap_test_assert_hits_clean(off, [MCAP_TAG_ALWAYS, MCAP_TAG_NEVER, MCAP_TAG_OFFER_CANCEL])
+
+        let off_no_always = MeetingCapsuleState {}
+        off_no_always.apply_update(MCAP_KIND_OFFER, c, CAP_FLAG_OFFER_ON_WEB, 0, 0, 0.0, "Record call?", "Browser", "com.brave.Browser", true, t0)
+        off_no_always.expanded = true
+        off_no_always.snap_to_target()
+        mcap_test_assert_hits_clean(off_no_always, [MCAP_TAG_NEVER, MCAP_TAG_OFFER_CANCEL])
+
+        // Call ended (with and without countdown).
+        let end_cd = MeetingCapsuleState {}
+        end_cd.apply_update(MCAP_KIND_CALL_ENDED, c, 0, 600, 20, 0.0, "Slack Huddle", "", "", true, t0)
+        end_cd.snap_to_target()
+        mcap_test_assert_hits_clean(end_cd, [MCAP_TAG_STOP, MCAP_TAG_KEEP])
+
+        let end_idle = MeetingCapsuleState {}
+        end_idle.apply_update(MCAP_KIND_CALL_ENDED, c, 0, 600, 0, 0.0, "Zoom", "", "", true, t0)
+        end_idle.snap_to_target()
+        mcap_test_assert_hits_clean(end_idle, [MCAP_TAG_STOP, MCAP_TAG_KEEP])
+
+        // Calendar reminder (with and without join URL).
+        let rem = MeetingCapsuleState {}
+        rem.apply_update(MCAP_KIND_REMINDER, c, 0, 0, 0, 0.0, "Standup", "Starts in 2m", "https://meet.google.com/abc-defg-hij", true, t0)
+        rem.snap_to_target()
+        mcap_test_assert_hits_clean(rem, [MCAP_TAG_DISMISS, MCAP_TAG_RECORD, MCAP_TAG_JOIN])
+
+        let rem_no_url = MeetingCapsuleState {}
+        rem_no_url.apply_update(MCAP_KIND_REMINDER, c, 0, 0, 0, 0.0, "Standup", "Starts in 2m", "", true, t0)
+        rem_no_url.snap_to_target()
+        mcap_test_assert_hits_clean(rem_no_url, [MCAP_TAG_DISMISS, MCAP_TAG_RECORD])
+
+        // Saved toast.
+        let sav = MeetingCapsuleState {}
+        sav.apply_update(MCAP_KIND_SAVED, c, 0, 900, 0, 0.0, "Design sync", "", "", false, t0)
+        sav.snap_to_target()
+        assert sav.resolved_dark()
+        assert sav.target_w == MCAP_PANEL_W && sav.target_h == MCAP_SAVED_H
+        mcap_test_assert_hits_clean(sav, [MCAP_TAG_OPEN, MCAP_TAG_DISMISS, MCAP_TAG_COPY_PROMPT, MCAP_TAG_COPY])
+
+        // Auto-recording banner.
+        let ar = MeetingCapsuleState {}
+        ar.apply_update(MCAP_KIND_AUTO_REC, c, 0, 0, 0, 0.0, "Zoom", "Zoom call — Always record", "", false, t0)
+        ar.snap_to_target()
+        assert !ar.resolved_dark()
+        mcap_test_assert_hits_clean(ar, [MCAP_TAG_DISMISS, MCAP_TAG_STOP])
+    }
+}
+
+test "meeting capsule: button clicks, swipe cancel, hover expand, pin, offer rules & saved pause" {
+    let t: u64 = 1_000_000_000
+
+    // Every recording expanded button dispatches its exact tag.
+    let rec = MeetingCapsuleState {}
+    rec.apply_update(MCAP_KIND_RECORDING, .TopRight, CAPSULE_FLAG_SHOW_SWITCHES, 10, 0, 0.0, "Sync", "", "", true, t)
+    rec.snap_to_target()
+    // Hover expands; leaving collapses.
+    rec.on_pointer_move(20.0, 18.0, rec.target_w, rec.target_h, false, t)
+    assert rec.expanded && rec.pointer_inside
+    rec.snap_to_target()
+    let rec_tags: [u64; 6] = [MCAP_TAG_STOP, MCAP_TAG_PAUSE, MCAP_TAG_MUTE, MCAP_TAG_COPY_PROMPT, MCAP_TAG_COPY, MCAP_TAG_OPEN]
+    for tag in rec_tags {
+        mcap_test_click_tag(mut rec, tag, t)
+        assert rec.pop_action() == tag
+    }
+    assert rec.pop_action() == 0
+
+    // Swipe > 4 pt off a pressed button cancels activation.
+    let hits = mcap_collect_hits(rec, rec.target_w, rec.target_h, false)
+    let hx = hits[0].rect.x + 10.0
+    let hy = hits[0].rect.y + 10.0
+    assert !rec.on_pointer_down(hx, hy, rec.target_w, rec.target_h, false)
+    rec.on_pointer_move(hx + 12.0, hy, rec.target_w, rec.target_h, false, t)
+    assert !rec.on_pointer_up(hx, hy, rec.target_w, rec.target_h, false, t)
+    assert rec.pop_action() == 0
+
+    // Pointer leave collapses unpinned recording capsule.
+    rec.on_pointer_move(-1.0, -1.0, rec.target_w, rec.target_h, false, t + 1_000_000)
+    assert !rec.expanded
+    rec.snap_to_target()
+
+    // Background click pins expanded so pointer leave stays open; second click unpins.
+    assert rec.on_pointer_down(20.0, 18.0, rec.target_w, rec.target_h, false)
+    assert !rec.on_pointer_up(20.0, 18.0, rec.target_w, rec.target_h, false, t + 2_000_000)
+    assert rec.expanded && rec.pinned_expanded
+    rec.snap_to_target()
+    rec.on_pointer_move(20.0, 18.0, rec.target_w, rec.target_h, false, t + 3_000_000)
+    rec.on_pointer_move(-1.0, -1.0, rec.target_w, rec.target_h, false, t + 4_000_000)
+    assert rec.expanded && rec.pinned_expanded
+    assert rec.on_pointer_down(20.0, 18.0, rec.target_w, rec.target_h, false)
+    assert !rec.on_pointer_up(20.0, 18.0, rec.target_w, rec.target_h, false, t + 5_000_000)
+    assert !rec.expanded && !rec.pinned_expanded
+
+    // Offer More -> rules page -> Cancel -> page 0; title change while on rules emits OfferMoreClose.
+    let off = MeetingCapsuleState {}
+    off.apply_update(MCAP_KIND_OFFER, .TopRight, CAP_FLAG_OFFER_CAN_ALWAYS, 0, 0, 0.0, "Call A", "Zoom", "us.zoom.xos", true, t)
+    off.snap_to_target()
+    mcap_test_click_tag(mut off, MCAP_TAG_OFFER_MORE, t)
+    assert off.expanded && off.pop_action() == MCAP_TAG_OFFER_MORE
+    off.snap_to_target()
+    mcap_test_click_tag(mut off, MCAP_TAG_ALWAYS, t)
+    assert off.pop_action() == MCAP_TAG_ALWAYS
+    mcap_test_click_tag(mut off, MCAP_TAG_NEVER, t)
+    assert off.pop_action() == MCAP_TAG_NEVER
+    mcap_test_click_tag(mut off, MCAP_TAG_OFFER_CANCEL, t)
+    assert !off.expanded && off.pop_action() == MCAP_TAG_OFFER_CANCEL
+    off.snap_to_target()
+    mcap_test_click_tag(mut off, MCAP_TAG_OFFER_MORE, t)
+    assert off.pop_action() == MCAP_TAG_OFFER_MORE
+    off.apply_update(MCAP_KIND_OFFER, .TopRight, CAP_FLAG_OFFER_CAN_ALWAYS, 0, 0, 0.0, "Call B", "Zoom", "us.zoom.xos", true, t + 10_000_000)
+    assert !off.expanded && off.pop_action() == MCAP_TAG_OFFER_CANCEL
+
+    // Saved toast pauses its 15 s drain ring while hovered, resuming on leave.
+    let sav = MeetingCapsuleState {}
+    sav.apply_update(MCAP_KIND_SAVED, .TopRight, 0, 120, 0, 0.0, "Sync", "", "", true, t)
+    sav.snap_to_target()
+    assert sav.stay_running
+    sav.on_pointer_move(30.0, 20.0, sav.target_w, sav.target_h, false, t + 3_000_000_000)
+    assert !sav.stay_running
+    let paused_past = sav.stay_past
+    assert paused_past > 0.18 && paused_past < 0.22
+    assert sav.anim_tier() == 0u8
+    assert sav.next_deadline_ns() == 0
+    let _ = sav.step(t + 8_000_000_000)
+    assert std.f32.abs(sav.stay_past - paused_past) < 0.001
+    sav.on_pointer_move(-1.0, -1.0, sav.target_w, sav.target_h, false, t + 8_000_000_000)
+    assert sav.stay_running && sav.anim_tier() == 1u8
+    let _ = sav.step(t + 11_000_000_000)
+    assert sav.stay_past > paused_past + 0.15
+}
+
+test "meeting capsule: animation, wave, exit & throw all settle to zero idle spin" {
+    let t: u64 = 1_000_000_000
+    let st = MeetingCapsuleState {}
+    assert st.anim_tier() == 0u8 && st.next_deadline_ns() == 0
+
+    // Enter offer -> settles to tier 0, deadline 0.
+    st.apply_update(MCAP_KIND_OFFER, .TopLeft, CAP_FLAG_OFFER_CAN_ALWAYS, 0, 0, 0.0, "Record Sync?", "Slack", "com.tinyspeck.slackmacgap", true, t)
+    assert st.anim_tier() == 3u8 && st.next_deadline_ns() > t
+    t = mcap_test_settle(mut st, mut t, 120)
+    assert st.anim_tier() == 0u8 && st.next_deadline_ns() == 0
+    assert st.stage.presence.x == 1.0
+
+    // Offer rules flip -> settles.
+    st.set_offer_more_open(true, t)
+    t = mcap_test_settle(mut st, mut t, 120)
+    assert st.anim_tier() == 0u8 && st.next_deadline_ns() == 0
+    let (rules, oa) = mcap_stage_offer_page(st.stage)
+    assert rules && oa == 1.0
+
+    // Recording with active voice -> tier 2 after enter; then silence/pause -> settles to tier 0.
+    st.apply_update(MCAP_KIND_RECORDING, .TopRight, CAPSULE_FLAG_SHOW_SWITCHES, 5, 0, 0.25, "Sync", "", "", true, t)
+    for _ in 0..80u64 {
+        t += 16_000_000
+        let _ = st.step(t)
+    }
+    assert st.wave_presence > 0.9 && st.anim_tier() == 2u8
+    st.apply_update(MCAP_KIND_RECORDING, .TopRight, CAPSULE_FLAG_SHOW_SWITCHES | CAPSULE_FLAG_PAUSED, 6, 0, 0.0, "Sync", "", "", true, t)
+    t = mcap_test_settle(mut st, mut t, 180)
+    assert st.wave_presence == 0.0 && st.anim_tier() == 0u8 && st.next_deadline_ns() == 0
+
+    // Expand + collapse + reduced motion -> settles cleanly.
+    st.set_recording_expanded(true, t)
+    t = mcap_test_settle(mut st, mut t, 120)
+    assert st.anim_tier() == 0u8 && st.anim_h() == 244.0
+    st.reduced_motion = true
+    st.set_recording_expanded(false, t)
+    t += 16_000_000
+    let _ = st.step(t)
+    assert st.anim_h() == MCAP_HEADER_H
+    t = mcap_test_settle(mut st, mut t, 120)
+    assert st.anim_tier() == 0u8
+
+    // Exit -> transitions to hidden with zero deadline.
+    st.reduced_motion = false
+    st.hide(true, t)
+    assert st.exiting && st.anim_tier() == 3u8
+    t = mcap_test_settle(mut st, mut t, 120)
+    assert st.kind == MCAP_KIND_HIDDEN && !st.exiting && st.anim_tier() == 0u8 && st.next_deadline_ns() == 0
+
+    // Throw velocity, coast & glide settle.
+    let th = CapThrow {}
+    th.press(1_000_000_000, 100.0, 100.0)
+    th.sample(1_020_000_000, 180.0, 140.0)
+    let (vx, vy) = th.velocity()
+    assert vx > 3500.0 && vy > 1500.0
+    th.start_glide(180.0, 140.0, vx, vy, 1200.0, 700.0, .BottomRight)
+    let still = true
+    for _ in 0..160u64 {
+        still = th.step_glide(1.0 / 60.0)
+        if !still { break }
+    }
+    assert !still && !th.gliding && th.x == 1200.0 && th.y == 700.0
+}
+
+test "meeting capsule: corner placement, Wayland options, gate, demo & in-memory guard" {
+    let vis = ui.Rect.new(0.0, 25.0, 1440.0, 875.0)
+    assert mcap_corner_origin(.TopLeft, 200.0, 44.0, vis) == (12.0, 37.0)
+    assert mcap_corner_origin(.TopRight, 200.0, 44.0, vis) == (1228.0, 37.0)
+    assert mcap_corner_origin(.BottomLeft, 200.0, 44.0, vis) == (12.0, 844.0)
+    assert mcap_corner_origin(.BottomRight, 200.0, 44.0, vis) == (1228.0, 844.0)
+
+    // Narrow display clamps safely to `vis.x`.
+    let narrow = ui.Rect.new(10.0, 0.0, 180.0, 100.0)
+    assert mcap_corner_origin(.TopRight, 240.0, 44.0, narrow) == (10.0, 12.0)
+
+    assert mcap_nearest_corner(100.0, 100.0, 200.0, 44.0, vis) == .TopLeft
+    assert mcap_nearest_corner(1300.0, 100.0, 200.0, 44.0, vis) == .TopRight
+    assert mcap_nearest_corner(100.0, 800.0, 200.0, 44.0, vis) == .BottomLeft
+    assert mcap_nearest_corner(1300.0, 800.0, 200.0, 44.0, vis) == .BottomRight
+
+    // Wayland layer-shell anchors + 12 pt margins + NoKey keyboard interactivity.
+    let wl_tr = mcap_wayland_options(.TopRight)
+    assert wl_tr.layer == .Some(.Top) && wl_tr.keyboard == .None && wl_tr.exclusive_zone == 0
+    assert wl_tr.top == .Some(12i32) && wl_tr.right == .Some(12i32) && wl_tr.bottom is .None && wl_tr.left is .None
+    let wl_bl = mcap_wayland_options(.BottomLeft)
+    assert wl_bl.bottom == .Some(12i32) && wl_bl.left == .Some(12i32) && wl_bl.top is .None && wl_bl.right is .None
+
+    // Gate: always on for Linux; opt-in via non-empty != "0" elsewhere.
+    assert blood_capsule_enabled_for(true, "")
+    assert blood_capsule_enabled_for(true, "0")
+    assert !blood_capsule_enabled_for(false, "")
+    assert !blood_capsule_enabled_for(false, "0")
+    assert !blood_capsule_enabled_for(false, "false")
+    assert !blood_capsule_enabled_for(false, "  ")
+    assert blood_capsule_enabled_for(false, "1")
+
+    // Demo parsing & frame encoding across every preset (dark + light), plus empty hidden frame.
+    let slugs: [str; 10] = [
+        "meeting-capsule-offer", "meeting-capsule-offer-rules",
+        "meeting-capsule-rec", "meeting-capsule-rec-expanded",
+        "meeting-capsule-paused", "meeting-capsule-paused-compact",
+        "meeting-capsule-ended", "meeting-capsule-reminder",
+        "meeting-capsule-saved", "meeting-capsule-auto",
+    ]
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+    for s in slugs {
+        let d = CompanionDemo.parse(s).ok() ?? CompanionDemo {}
+        let .Some(shot) = d.meeting_capsule else {
+            assert false
+            return
+        }
+        for dark_i in 0..2u64 {
+            let st = mcap_seed_demo(shot, dark_i == 0)
+            build_meeting_capsule_frame(mut fb, mut tb, st, st.target_w, st.target_h, false)
+            assert fb.quads.len() > 2
+            assert fb.runs.len() >= 1
+            for q in fb.quads {
+                let r = std.simd.f32x4.to_array(q.rect)
+                assert std.f32.is_finite(r[0]) && std.f32.is_finite(r[1]) && std.f32.is_finite(r[2]) && std.f32.is_finite(r[3])
+            }
+        }
+    }
+    assert CompanionDemo.parse("meeting-capsule-bogus") is .Err
+    build_meeting_capsule_frame(mut fb, mut tb, MeetingCapsuleState {}, 200.0, 44.0, false)
+    assert fb.quads.is_empty() && fb.runs.is_empty() && fb.strokes.is_empty()
+
+    // Default `LiveMeetingRuntime` keeps `capsule_allow_window = false` and never opens an OS window.
+    provide { ui.WindowHost, ui.WaylandHost } {
+        let rt = LiveMeetingRuntime {}
+        assert !rt.capsule_allow_window
+        assert meeting_next_deadline_ns(rt, MeetingUiState {}) is .None
+        assert meeting_capsule_push_update(mut rt, MCAP_KIND_OFFER, .TopRight, CAP_FLAG_OFFER_CAN_ALWAYS, 0, 0, 0.0, "Record?", "Meet", "meet.google.com", true, 1_000_000_000)
+        rt.capsule_kind_shown = MCAP_KIND_OFFER
+        tick_blood_meeting_capsule(mut rt, true, 1_008_000_000)
+        assert meeting_capsule_poll_tag(mut rt, 1_008_000_000) == 0
+        assert meeting_next_deadline_ns(rt, MeetingUiState {}) is .Some
+        if rt.capsule is .Some(cw) {
+            assert cw.in_memory && !cw.open && !cw.win.is_open()
+        } else {
+            assert false
+        }
+        // Clearing `capsule_kind_shown` (as on Meetings disable) hides and clears deadline.
+        rt.capsule_kind_shown = 0
+        tick_blood_meeting_capsule(mut rt, true, 1_016_000_000)
+        assert meeting_next_deadline_ns(rt, MeetingUiState {}) is .None
+        close_blood_meeting_capsule(mut rt)
+        assert rt.capsule is .None
+    }
+}

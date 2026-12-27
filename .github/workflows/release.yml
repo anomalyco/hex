@@ -1,0 +1,1581 @@
+name: Release
+
+# Release pipeline for the Blood rewrite of Hex, publishing to regular Hex's
+# `hex/desktop` `beta` channel (macOS `Hex.app` / `anomaly.hex`, Windows x64
+# portable zip, and Linux x64/arm64 tar.gz + .deb). Does not touch `hex/desktop`
+# `stable` or `dev`:
+#
+#   0. plan           — resolves version + channel and checks that the repo's
+#                       toolchain installer exists. No secrets, no id-token.
+#   1. build-macos    — installs the pinned Blood toolchain (commits + SHA-256
+#                       hardcoded in scripts/install-toolchain.sh; optional mirror vars)
+#                       and runs `scripts/build.sh --release --unsigned` to pack an
+#                       unsigned "Hex.app" zip. No release environment, no
+#                       secrets, no id-token, and no caches.
+#      build-windows  — builds and packs an unsigned Windows x64 zip
+#                       (`Hex-windows-x64-unsigned.zip`) on `windows-2025` and
+#                       checks PE hygiene and stamped VERSIONINFO.
+#      build-linux    — matrix (`ubuntu-24.04` x64, `ubuntu-24.04-arm` arm64);
+#                       builds pinned public `anomalyco/transcribe.cpp`, runs
+#                       `scripts/test.sh` and `scripts/build.sh --release --fast`,
+#                       and stages deterministic `Hex-linux-<arch>.tar.gz` and
+#                       `Hex-linux-<arch>.deb` via `scripts/install.sh`.
+#   2. sign-macos     — runs inside the `release` environment, checks out only
+#                       `.github/release/`, verifies the input SHA-256, signs
+#                       inside-out with hardened runtime, notarizes and staples
+#                       the app zip (`macos-arm64`) and DMG (`macos-arm64-dmg`).
+#      sign-windows   — runs inside the `release` environment (no repo checkout),
+#                       verifies the input SHA-256 and strict PE allowlist, and
+#                       Authenticode-signs `blood-hex.exe`, `blood-hex.com`, and
+#                       `hex_dsp.dll` via Azure Artifact Signing (OIDC) when all
+#                       6 `AZURE_*` vars are set; otherwise passes the unsigned
+#                       zip through with `signed=false` (allowed on `check` only;
+#                       `publish` refuses unsigned Windows artifacts on `beta`).
+#   3. verify-macos   — checks out only `.github/release/`, verifies digests,
+#                       `codesign -R` against `update-requirement.txt`, Gatekeeper,
+#                       stapled tickets, entitlements, dylib deps, and DMG layout.
+#      verify-windows — unprivileged (no checkout); verifies digest, PE allowlist,
+#                       PE hygiene, Authenticode + RFC 3161 timestamp when signed,
+#                       and `blood-hex.com --version` smoke.
+#      verify-linux   — unprivileged (no checkout); verifies digests, ELF arch,
+#                       `RUNPATH`, `apt-get install` of the `.deb` on a clean
+#                       runner, `ldd` / `LD_TRACE_LOADED_OBJECTS`, and `--version`.
+#   4. publish        — uploads all 7 artifacts to anoma.ly/release via GitHub
+#                       OIDC, publishes the `hex/desktop` beta manifest (with
+#                       public `notes_url`), and downloads every served file to
+#                       verify it byte for byte.
+#
+# Target names `windows-x64-zip`, `linux-x64-tar`, and `linux-arm64-tar` stay
+# distinct from Rust Hex's bare-binary `windows-x64`, `linux-x64`, and
+# `linux-arm64` targets. `windows-arm64` is omitted until upstream Blood ships
+# a `windows-arm64` compiler asset.
+#
+# The macOS app's only Mach-O code must be Contents/MacOS/blood-hex and
+# Contents/Frameworks/libhex_dsp.dylib; sign-macos.sh enforces the allowlist.
+# The Windows zip's only first-party PEs are blood-hex.exe, blood-hex.com, and
+# hex_dsp.dll (plus optional Microsoft-signed MSVC CRT DLLs, never re-signed).
+# Manual dispatch only (beta channel is opt-in while regular Hex serves stable/dev).
+on:
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: check (build, sign, and verify only) or beta
+        type: choice
+        options: [check, beta]
+        default: check
+      version:
+        description: Semver for beta (e.g. 4.0.0-beta.1); check defaults to 0.0.0-dev-<run>
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-blood-${{ inputs.channel || 'check' }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CU_SLUG: hex
+  CU_ARTIFACT: desktop
+  CU_DISPLAY: Hex
+  CU_FILE: Hex
+  CU_EXE: blood-hex
+  CU_BUNDLE_ID: anomaly.hex
+  CU_TEAM_ID: 5NZ4Q7NXJ4
+  RELEASE_ORIGIN: https://anoma.ly/release
+  RELEASE_NOTES_URL: https://anoma.ly/hex/blood/
+
+jobs:
+  # ---- 0. Plan (no secrets or OIDC) -------------------------------------------
+
+  plan:
+    name: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      channel: ${{ steps.meta.outputs.channel }}
+    steps:
+      - name: Require blood branch
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          if [[ "$REF" != "refs/heads/blood" ]]; then
+            echo "::error::Release workflow must run from refs/heads/blood (got $REF)."
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: /scripts/install-toolchain.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - id: meta
+        name: Resolve version and channel
+        env:
+          INPUT_CHANNEL: ${{ inputs.channel }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          channel="${INPUT_CHANNEL:-check}"
+          if [[ ! "$channel" =~ ^(check|beta)$ ]]; then
+            echo "::error::Invalid release channel: $channel"
+            exit 1
+          fi
+          ver="$INPUT_VERSION"
+          if [[ -n "$ver" ]]; then
+            if [[ ! "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::Invalid semver input version: $ver"
+              exit 1
+            fi
+          elif [[ "$channel" == "beta" ]]; then
+            echo "::error::A beta release needs an explicit semver (for example 4.0.0-beta.1)."
+            exit 1
+          fi
+          if [[ "$channel" != "beta" && "$ver" != *-* ]]; then
+            ver="0.0.0-dev-${GITHUB_RUN_NUMBER}"
+          fi
+          if [[ ! -f scripts/install-toolchain.sh ]]; then
+            echo "::error::Missing scripts/install-toolchain.sh."
+            exit 1
+          fi
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+
+  # ---- 1. Build (unsigned; no secrets, OIDC or caches) ------------------------
+
+  build-macos:
+    name: build-macos (unsigned)
+    needs: plan
+    runs-on: blacksmith-6vcpu-macos-26
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    outputs:
+      sha256: ${{ steps.pack.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Verify entitlements and update requirement match release boundary copies
+        run: |
+          cmp -s scripts/entitlements-release.plist ".github/release/blood-hex.entitlements" || {
+            echo "::error::scripts/entitlements-release.plist differs from .github/release/blood-hex.entitlements"
+            exit 1
+          }
+          update_req="$(< .github/release/update-requirement.txt)"
+          [[ -n "$update_req" ]] || {
+            echo "::error::.github/release/update-requirement.txt is empty"
+            exit 1
+          }
+          /usr/bin/csreq -r "=$update_req" -t >/dev/null
+
+      - name: Install pinned Blood toolchain
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BLOOD_HEX_TOOLCHAIN_URL: ${{ vars.BLOOD_HEX_TOOLCHAIN_URL }}
+          BLOOD_HEX_TOOLCHAIN_REPO: ${{ vars.BLOOD_HEX_TOOLCHAIN_REPO }}
+          BLOOD_HEX_TOOLCHAIN_TAG: ${{ vars.BLOOD_HEX_TOOLCHAIN_TAG }}
+        run: |
+          bash scripts/install-toolchain.sh
+          bash scripts/bootstrap.sh
+
+      - name: Build and pack unsigned app
+        env:
+          CU_VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/unsigned"
+          bash scripts/build.sh --release --unsigned --fast \
+            --name "$CU_DISPLAY" \
+            --id "$CU_BUNDLE_ID" \
+            --version "$CU_VERSION" \
+            --build-number "$GITHUB_RUN_NUMBER" \
+            --zip "$RUNNER_TEMP/unsigned/$CU_FILE-unsigned.zip"
+
+      - id: pack
+        name: Check unsigned app zip
+        env:
+          CU_VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          zip_path="$RUNNER_TEMP/unsigned/$CU_FILE-unsigned.zip"
+          check="$(mktemp -d)"
+          /usr/bin/ditto -x -k "$zip_path" "$check"
+          app="$check/$CU_DISPLAY.app"
+          [[ -d "$app" && "$(find "$check" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')" == "1" ]] || {
+            echo "::error::The unsigned zip must contain exactly $CU_DISPLAY.app."
+            exit 1
+          }
+          plist="$app/Contents/Info.plist"
+          for spec in "CFBundleIdentifier|$CU_BUNDLE_ID" "CFBundleShortVersionString|$CU_VERSION" "CFBundleExecutable|$CU_EXE"; do
+            IFS='|' read -r key want <<< "$spec"
+            got="$(plutil -extract "$key" raw -o - "$plist")"
+            [[ "$got" == "$want" ]] || { echo "::error::$key is '$got', expected '$want'."; exit 1; }
+          done
+          rm -rf "$check"
+          digest="$(shasum -a 256 "$zip_path" | awk '{ print $1 }')"
+          echo "sha256=$digest" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: unsigned-macos-arm64
+          path: ${{ runner.temp }}/unsigned
+          if-no-files-found: error
+          retention-days: 1
+
+  build-windows:
+    name: build-windows (unsigned x64)
+    needs: plan
+    runs-on: windows-2025
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      BLOOD_TOOLCHAIN: local
+      SOURCE_DATE_EPOCH: "1700000000"
+    outputs:
+      sha256: ${{ steps.pack.outputs.sha256 }}
+    steps:
+      - name: Configure Git line endings
+        run: |
+          set -euo pipefail
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Locate LLVM Clang
+        run: |
+          set -euo pipefail
+          pf="$(cygpath -u "${ProgramFiles:-C:/Program Files}")"
+          pf86="$(cygpath -u "$(printenv 'ProgramFiles(x86)' 2>/dev/null || printf 'C:/Program Files (x86)')")"
+          candidates=("$pf/LLVM/bin")
+          vswhere="$pf86/Microsoft Visual Studio/Installer/vswhere.exe"
+          if [[ -x "$vswhere" ]]; then
+            vs_dir="$("$vswhere" -latest -products '*' -property installationPath 2>/dev/null | tr -d '\r' || true)"
+            if [[ -n "$vs_dir" ]]; then
+              candidates+=("$(cygpath -u "$vs_dir")/VC/Tools/Llvm/x64/bin")
+            fi
+          fi
+          for base in "$pf" "$pf86"; do
+            for cand in "$base"/Microsoft\ Visual\ Studio/*/*/VC/Tools/Llvm/x64/bin; do
+              [[ -d "$cand" ]] && candidates+=("$cand")
+            done
+          done
+          found="$(command -v clang.exe 2>/dev/null || true)"
+          if [[ -n "$found" ]]; then
+            candidates+=("$(cd "$(dirname "$found")" && pwd)")
+          fi
+
+          llvm_bin=""
+          for dir in "${candidates[@]}"; do
+            if [[ -x "$dir/clang.exe" && -x "$dir/lld-link.exe" ]]; then
+              llvm_bin="$dir"
+              break
+            fi
+          done
+          if [[ -z "$llvm_bin" ]]; then
+            echo "::error::Could not find LLVM clang.exe and lld-link.exe on this runner."
+            exit 1
+          fi
+
+          llvm_bin_win="$(cygpath -w "$llvm_bin")"
+          clang_win="$(cygpath -w "$llvm_bin/clang.exe")"
+          cache_dir="$(cygpath -u "$RUNNER_TEMP")/blood-cache"
+          mkdir -p "$cache_dir"
+          cache_dir_win="$(cygpath -w "$cache_dir")"
+          printf '%s\n' "$llvm_bin_win" >> "$GITHUB_PATH"
+          printf 'BLOOD_CC=%s\n' "$clang_win" >> "$GITHUB_ENV"
+          printf 'BLOOD_CACHE_DIR=%s\n' "$cache_dir_win" >> "$GITHUB_ENV"
+          "$llvm_bin/clang.exe" --version
+          "$llvm_bin/lld-link.exe" --version
+
+      - name: Install pinned Blood toolchain and transcribe.cpp
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BLOOD_HEX_TOOLCHAIN_URL: ${{ vars.BLOOD_HEX_TOOLCHAIN_URL }}
+          BLOOD_HEX_TOOLCHAIN_REPO: ${{ vars.BLOOD_HEX_TOOLCHAIN_REPO }}
+          BLOOD_HEX_TOOLCHAIN_TAG: ${{ vars.BLOOD_HEX_TOOLCHAIN_TAG }}
+        run: |
+          set -euo pipefail
+          bash scripts/install-toolchain.sh
+          bash scripts/bootstrap.sh
+
+      - name: Build and pack unsigned Windows zip
+        env:
+          CU_VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          out_dir="$(cygpath -u "$RUNNER_TEMP")/unsigned"
+          mkdir -p "$out_dir"
+          bash scripts/build.sh --release --unsigned --fast \
+            --name "$CU_DISPLAY" \
+            --id "$CU_BUNDLE_ID" \
+            --version "$CU_VERSION" \
+            --build-number "$GITHUB_RUN_NUMBER" \
+            --zip "$out_dir/$CU_FILE-windows-x64-unsigned.zip"
+
+      - id: pack
+        name: Check unsigned Windows zip and stamped resources
+        shell: pwsh
+        env:
+          CU_VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Join-Path $env:RUNNER_TEMP "unsigned\$($env:CU_FILE)-windows-x64-unsigned.zip"
+          if (-not (Test-Path -LiteralPath $zip -PathType Leaf)) { throw "Missing unsigned zip: $zip" }
+
+          $unpack = Join-Path $env:RUNNER_TEMP 'check-win'
+          if (Test-Path -LiteralPath $unpack) { Remove-Item -Recurse -Force -LiteralPath $unpack }
+          New-Item -ItemType Directory -Force -Path $unpack | Out-Null
+          & "$env:SystemRoot\System32\tar.exe" -xf $zip -C $unpack
+          if ($LASTEXITCODE -ne 0) { throw "Failed to extract $zip" }
+
+          $top = @(Get-ChildItem -LiteralPath $unpack -Force)
+          if ($top.Count -ne 1 -or $top[0].Name -cne 'blood-hex-windows-x86_64' -or -not $top[0].PSIsContainer) {
+            throw "Expected single top-level directory blood-hex-windows-x86_64, got: $($top.Name -join ', ')"
+          }
+          $pkg = $top[0].FullName
+          $exe = Join-Path $pkg 'blood-hex.exe'
+          $com = Join-Path $pkg 'blood-hex.com'
+          $dsp = Join-Path $pkg 'hex_dsp.dll'
+          foreach ($f in @($exe, $com, $dsp)) {
+            if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { throw "Missing packaged file: $f" }
+          }
+
+          & '.\.build\stamp_res.exe' --verify $exe
+          if ($LASTEXITCODE -ne 0) { throw "stamp_res.exe --verify failed (exit $LASTEXITCODE)" }
+
+          $vi = (Get-Item -LiteralPath $exe).VersionInfo
+          if ($vi.ProductName -cne $env:CU_DISPLAY) {
+            throw "ProductName is '$($vi.ProductName)', expected '$($env:CU_DISPLAY)'"
+          }
+          if ($vi.FileVersion -cne $env:CU_VERSION) {
+            throw "FileVersion is '$($vi.FileVersion)', expected '$($env:CU_VERSION)'"
+          }
+          if ($vi.ProductVersion -cne $env:CU_VERSION) {
+            throw "ProductVersion is '$($vi.ProductVersion)', expected '$($env:CU_VERSION)'"
+          }
+
+          Remove-Item -Recurse -Force -LiteralPath $unpack
+          $digest = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "sha256=$digest" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          Write-Output "Unsigned Windows zip OK: $digest ($($vi.ProductName) $($vi.FileVersion))"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: unsigned-windows-x64
+          path: ${{ runner.temp }}/unsigned
+          if-no-files-found: error
+          retention-days: 1
+
+  build-linux:
+    name: build-linux (${{ matrix.arch }})
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            arch: x64
+            tc_target: linux-x86_64
+            deb_arch: amd64
+          - os: ubuntu-24.04-arm
+            arch: arm64
+            tc_target: linux-arm64
+            deb_arch: arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      BLOOD_TOOLCHAIN: local
+    outputs:
+      x64_tar_sha256: ${{ steps.pack.outputs.x64_tar_sha256 }}
+      x64_deb_sha256: ${{ steps.pack.outputs.x64_deb_sha256 }}
+      arm64_tar_sha256: ${{ steps.pack.outputs.arm64_tar_sha256 }}
+      arm64_deb_sha256: ${{ steps.pack.outputs.arm64_deb_sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Install Linux build dependencies
+        run: |
+          set -euo pipefail
+          sudo DEBIAN_FRONTEND=noninteractive apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential clang clang-19 cmake ninja-build pkg-config \
+            curl unzip jq dpkg-dev \
+            libwayland-dev libxcb1-dev libxcb-randr0-dev libxkbcommon-dev \
+            libfreetype-dev libharfbuzz-dev libfontconfig-dev \
+            libvulkan-dev mesa-vulkan-drivers
+          clang-19 --version
+          cache_dir="$RUNNER_TEMP/blood-cache"
+          mkdir -p "$cache_dir"
+          chmod 0700 "$cache_dir"
+          printf 'BLOOD_CACHE_DIR=%s\n' "$cache_dir" >> "$GITHUB_ENV"
+
+      - name: Install pinned Blood toolchain
+        run: |
+          set -euo pipefail
+          bash scripts/install-toolchain.sh
+          bash scripts/bootstrap.sh
+
+      - name: Build pinned transcribe.cpp
+        env:
+          TC_TARGET: ${{ matrix.tc_target }}
+        run: |
+          set -euo pipefail
+          CMAKE_GENERATOR=Ninja bash scripts/build-transcribe.sh "$TC_TARGET" --install
+
+      - name: Run workspace tests, lint, and Linux host suite
+        run: |
+          set -euo pipefail
+          bash scripts/test.sh
+
+      - name: Build release binary and stage resources
+        run: |
+          set -euo pipefail
+          bash scripts/build.sh --release --fast
+
+      - id: pack
+        name: Package Linux tar.gz and deb
+        env:
+          ARCH: ${{ matrix.arch }}
+          DEB_ARCH: ${{ matrix.deb_arch }}
+          CU_VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          export SOURCE_DATE_EPOCH
+
+          pkg_dir="${CU_FILE}-linux-${ARCH}"
+          tar_name="${pkg_dir}.tar.gz"
+          deb_name="${pkg_dir}.deb"
+          stage="$RUNNER_TEMP/stage"
+          deb_root="$RUNNER_TEMP/deb-root"
+          out_dir="$RUNNER_TEMP/out"
+          rm -rf "$stage" "$deb_root" "$out_dir"
+          mkdir -p "$stage" "$out_dir"
+
+          PREFIX="$stage/$pkg_dir" bash scripts/install.sh
+          tar --sort=name --mtime="@${SOURCE_DATE_EPOCH}" --owner=0 --group=0 --numeric-owner \
+            -cf - -C "$stage" "$pkg_dir" | gzip -n -9 > "$out_dir/$tar_name"
+
+          # Keep bundled libwgpu_native.so and libhex_dsp.so under /opt/blood-hex/lib
+          # (matched by RUNPATH $ORIGIN/../lib) so we never pollute /usr/lib.
+          PREFIX="$deb_root/opt/blood-hex" bash scripts/install.sh
+          install -d -m 0755 \
+            "$deb_root/usr/bin" \
+            "$deb_root/usr/share/applications" \
+            "$deb_root/usr/share/icons/hicolor/512x512/apps" \
+            "$deb_root/usr/share/doc/blood-hex" \
+            "$deb_root/DEBIAN"
+          ln -s /opt/blood-hex/bin/blood-hex "$deb_root/usr/bin/blood-hex"
+          install -m 0644 resources/icons/ruby.png "$deb_root/usr/share/icons/hicolor/512x512/apps/blood-hex.png"
+          install -m 0644 LICENSE "$deb_root/usr/share/doc/blood-hex/copyright"
+          cat > "$deb_root/usr/share/applications/blood-hex.desktop" <<'DESKTOP'
+          [Desktop Entry]
+          Type=Application
+          Version=1.0
+          Name=Blood Hex
+          Comment=Local voice dictation and transcription
+          Exec=/usr/bin/blood-hex
+          Icon=blood-hex
+          Terminal=false
+          Categories=Utility;Accessibility;
+          StartupNotify=true
+          StartupWMClass=blood-hex
+          DESKTOP
+          chmod 0644 "$deb_root/usr/share/applications/blood-hex.desktop"
+
+          # Map semver '-' to Debian '~' so prereleases (e.g. 4.0.0~beta.6) sort before 4.0.0.
+          deb_ver="${CU_VERSION//-/\~}"
+          installed_kb="$(/usr/bin/du -sk "$deb_root/opt" "$deb_root/usr" | awk '{ s += $1 } END { print s }')"
+          cat > "$deb_root/DEBIAN/control" <<CONTROL
+          Package: blood-hex
+          Version: ${deb_ver}
+          Section: utils
+          Priority: optional
+          Architecture: ${DEB_ARCH}
+          Installed-Size: ${installed_kb}
+          Maintainer: Anomaly <hex@anoma.ly>
+          Homepage: ${RELEASE_NOTES_URL}
+          Depends: libc6 (>= 2.38), libgcc-s1, libstdc++6, libwayland-client0, libxkbcommon0, libxcb1, libxcb-randr0, libharfbuzz0b, libfontconfig1, libfreetype6, libvulkan1, curl
+          Recommends: mesa-vulkan-drivers, libasound2t64 | libasound2, libpulse0, libdbus-1-3, wl-clipboard, wtype, xdg-utils
+          Description: Hex voice dictation (Blood beta)
+           Local voice dictation and transcription written in Blood.
+           Installs under /opt/blood-hex with a /usr/bin/blood-hex symlink so it can
+           coexist alongside the stable hex package.
+          CONTROL
+          chmod 0644 "$deb_root/DEBIAN/control"
+          dpkg-deb --root-owner-group --build "$deb_root" "$out_dir/$deb_name"
+
+          staged_bin="$stage/$pkg_dir/bin/blood-hex"
+          staged_dsp="$stage/$pkg_dir/lib/libhex_dsp.so"
+          staged_dyn="$(readelf -d "$staged_bin")"
+          grep -Fq '[libwgpu_native.so]' <<< "$staged_dyn"
+          for elf in "$staged_bin" "$staged_dsp"; do
+            rpath_lines="$(readelf -d "$elf" | grep -E 'RPATH|RUNPATH' || true)"
+            if grep -Fq '.toolchain' <<< "$rpath_lines"; then
+              echo "::error::$elf RUNPATH references .toolchain"
+              exit 1
+            fi
+            ldd_out="$(ldd "$elf")"
+            if grep -Fq 'not found' <<< "$ldd_out" || grep -Fq '.toolchain' <<< "$ldd_out"; then
+              echo "::error::Unexpected ldd output for $elf"
+              printf '%s\n' "$ldd_out"
+              exit 1
+            fi
+          done
+          "$staged_bin" --version
+
+          (
+            cd "$out_dir"
+            sha256sum "$tar_name" > "$tar_name.sha256"
+            sha256sum "$deb_name" > "$deb_name.sha256"
+          )
+          tar_sha="$(awk '{ print $1 }' "$out_dir/$tar_name.sha256")"
+          deb_sha="$(awk '{ print $1 }' "$out_dir/$deb_name.sha256")"
+          echo "${ARCH}_tar_sha256=$tar_sha" >> "$GITHUB_OUTPUT"
+          echo "${ARCH}_deb_sha256=$deb_sha" >> "$GITHUB_OUTPUT"
+          ls -lh "$out_dir"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: linux-${{ matrix.arch }}
+          path: ${{ runner.temp }}/out
+          if-no-files-found: error
+          retention-days: 7
+
+  # ---- 2. Sign (isolated release environment) ---------------------------------
+
+  sign-macos:
+    name: sign-macos (Developer ID + notary)
+    if: github.ref == 'refs/heads/blood'
+    needs: [plan, build-macos]
+    runs-on: macos-15
+    timeout-minutes: 60
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      sha256: ${{ steps.sign.outputs.sha256 }}
+      dmg_sha256: ${{ steps.sign.outputs.dmg_sha256 }}
+    steps:
+      - name: Check out release scripts and entitlements only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: /.github/release/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Download unsigned bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-macos-arm64
+          path: ${{ runner.temp }}/in
+
+      - name: Verify unsigned artifact digest
+        env:
+          EXPECTED_SHA: ${{ needs.build-macos.outputs.sha256 }}
+        run: |
+          zip="$RUNNER_TEMP/in/$CU_FILE-unsigned.zip"
+          actual="$(shasum -a 256 "$zip" | awk '{ print $1 }')"
+          [[ "$actual" == "$EXPECTED_SHA" ]] || {
+            echo "::error::Unsigned zip digest mismatch (expected $EXPECTED_SHA, got $actual)."
+            exit 1
+          }
+
+      - name: Require Apple notary identifiers
+        env:
+          KEY_ID: ${{ vars.APPLE_NOTARY_KEY_ID }}
+          ISSUER: ${{ vars.APPLE_NOTARY_ISSUER_ID }}
+        run: |
+          for name in KEY_ID ISSUER; do
+            [[ -n "${!name}" ]] || { echo "::error::Missing required release environment var: $name"; exit 1; }
+          done
+
+      - id: aws
+        name: Assume release signing role via OIDC
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: arn:aws:iam::604439173067:role/github/hex-release
+          role-session-name: hex-blood-${{ github.run_id }}
+          role-duration-seconds: 900
+          aws-region: us-east-1
+          output-env-credentials: false
+          output-credentials: true
+
+      - name: Import signing certificate into ephemeral keychain
+        env:
+          AWS_ACCESS_KEY_ID: ${{ steps.aws.outputs.aws-access-key-id }}
+          AWS_SECRET_ACCESS_KEY: ${{ steps.aws.outputs.aws-secret-access-key }}
+          AWS_SESSION_TOKEN: ${{ steps.aws.outputs.aws-session-token }}
+        run: |
+          bash .github/release/with-secrets.sh \
+            APPLE_SIGNING_CERTIFICATE=shared/APPLE_SIGNING_CERTIFICATE \
+            APPLE_NOTARY_KEY=shared/APPLE_NOTARY_KEY \
+            -- bash .github/release/macos-credentials.sh "$RUNNER_TEMP/credentials"
+
+      - id: sign
+        name: Sign inside-out, notarize, and staple
+        env:
+          CU_VERSION: ${{ needs.plan.outputs.version }}
+          CU_NOTARY_KEY_ID: ${{ vars.APPLE_NOTARY_KEY_ID }}
+          CU_NOTARY_ISSUER: ${{ vars.APPLE_NOTARY_ISSUER_ID }}
+        run: |
+          bash .github/release/sign-macos.sh \
+            "$RUNNER_TEMP/in/$CU_FILE-unsigned.zip" \
+            ".github/release/blood-hex.entitlements" \
+            "$RUNNER_TEMP/out"
+          digest="$(awk '{ print $1 }' "$RUNNER_TEMP/out/$CU_FILE.zip.sha256")"
+          dmg_digest="$(awk '{ print $1 }' "$RUNNER_TEMP/out/$CU_FILE.dmg.sha256")"
+          [[ -n "$digest" && -n "$dmg_digest" ]] || {
+            echo "::error::Missing signed zip or DMG SHA-256 output."
+            exit 1
+          }
+          echo "sha256=$digest" >> "$GITHUB_OUTPUT"
+          echo "dmg_sha256=$dmg_digest" >> "$GITHUB_OUTPUT"
+
+      - name: Clean up signing credentials
+        if: always()
+        run: |
+          if [[ -f .github/release/macos-credentials.sh ]]; then
+            bash .github/release/macos-credentials.sh --cleanup "$RUNNER_TEMP/credentials"
+          else
+            security delete-keychain "$RUNNER_TEMP/credentials/signing.keychain-db" 2>/dev/null || true
+            rm -rf "$RUNNER_TEMP/credentials"
+          fi
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: signed-macos-arm64
+          path: ${{ runner.temp }}/out
+          if-no-files-found: error
+          retention-days: 7
+
+  sign-windows:
+    name: sign-windows (Azure Artifact Signing)
+    if: github.ref == 'refs/heads/blood'
+    needs: [plan, build-windows]
+    runs-on: windows-2025
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      CU_CHANNEL: ${{ needs.plan.outputs.channel }}
+      EXPECTED_SHA: ${{ needs.build-windows.outputs.sha256 }}
+      AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      AZURE_TRUSTED_SIGNING_ENDPOINT: ${{ vars.AZURE_TRUSTED_SIGNING_ENDPOINT }}
+      AZURE_TRUSTED_SIGNING_ACCOUNT_NAME: ${{ vars.AZURE_TRUSTED_SIGNING_ACCOUNT_NAME }}
+      AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE: ${{ vars.AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE }}
+    outputs:
+      signed: ${{ steps.credentials.outputs.available }}
+      sha256: ${{ steps.finalize.outputs.sha256 }}
+    steps:
+      - name: Download unsigned Windows bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-windows-x64
+          path: ${{ runner.temp }}/in
+
+      - name: Verify unsigned digest and enforce PE allowlist
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:EXPECTED_SHA -cnotmatch '^[0-9a-f]{64}$') {
+            throw "Invalid EXPECTED_SHA: '$($env:EXPECTED_SHA)'"
+          }
+          $zip = Join-Path $env:RUNNER_TEMP "in\$($env:CU_FILE)-windows-x64-unsigned.zip"
+          $actual = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -cne $env:EXPECTED_SHA) {
+            throw "Unsigned Windows zip digest mismatch (expected $($env:EXPECTED_SHA), got $actual)."
+          }
+
+          $unpack = Join-Path $env:RUNNER_TEMP 'unpack'
+          $signWork = Join-Path $env:RUNNER_TEMP 'sign-work'
+          foreach ($d in @($unpack, $signWork)) {
+            if (Test-Path -LiteralPath $d) { Remove-Item -Recurse -Force -LiteralPath $d }
+            New-Item -ItemType Directory -Force -Path $d | Out-Null
+          }
+          & "$env:SystemRoot\System32\tar.exe" -xf $zip -C $unpack
+          if ($LASTEXITCODE -ne 0) { throw "Failed to extract $zip" }
+
+          $top = @(Get-ChildItem -LiteralPath $unpack -Force)
+          if ($top.Count -ne 1 -or $top[0].Name -cne 'blood-hex-windows-x86_64' -or -not $top[0].PSIsContainer) {
+            throw "Expected single top-level directory blood-hex-windows-x86_64, got: $($top.Name -join ', ')"
+          }
+          if (($top[0].Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw 'Top-level directory must not be a reparse point.'
+          }
+          $pkg = $top[0].FullName
+
+          $firstParty = @('blood-hex.exe', 'blood-hex.com', 'hex_dsp.dll')
+          $allowedCrt = @('vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll')
+          $peExts = @('.exe', '.com', '.dll', '.sys', '.ocx', '.scr', '.cpl', '.drv', '.efi', '.msi', '.msix', '.cab', '.cat', '.ps1', '.bat', '.cmd', '.vbs', '.lnk')
+
+          foreach ($item in (Get-ChildItem -LiteralPath $pkg -Recurse -Force)) {
+            if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+              throw "Disallowed reparse point/symlink in bundle: $($item.FullName)"
+            }
+            if ($item.PSIsContainer) { continue }
+            $rel = [System.IO.Path]::GetRelativePath($pkg, $item.FullName).Replace('\', '/')
+            $isMz = $false
+            if ($item.Length -ge 2) {
+              $fs = [System.IO.File]::OpenRead($item.FullName)
+              try {
+                $b0 = $fs.ReadByte()
+                $b1 = $fs.ReadByte()
+                $isMz = ($b0 -eq 0x4D -and $b1 -eq 0x5A)
+              } finally {
+                $fs.Dispose()
+              }
+            }
+            if ($isMz -or ($item.Extension.ToLowerInvariant() -in $peExts)) {
+              if (($rel -cnotin $firstParty) -and ($rel -cnotin $allowedCrt)) {
+                throw "Disallowed PE, script, or executable file in Windows bundle: $rel"
+              }
+            }
+          }
+
+          foreach ($name in $allowedCrt) {
+            $crtPath = Join-Path $pkg $name
+            if (Test-Path -LiteralPath $crtPath -PathType Leaf) {
+              $sig = Get-AuthenticodeSignature -LiteralPath $crtPath
+              if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation\b' -or $sig.SignerCertificate.Issuer -notmatch 'CN=Microsoft Code Signing PCA\b' -or $sig.SignerCertificate.Issuer -notmatch 'O=Microsoft Corporation\b') {
+                throw "Bundled MSVC CRT $name lacks a valid Microsoft Code Signing PCA Authenticode signature: $($sig.Status) (subject='$($sig.SignerCertificate.Subject)', issuer='$($sig.SignerCertificate.Issuer)')"
+              }
+              Write-Output "ok - bundled CRT $name (kept as-is, signed by $($sig.SignerCertificate.Subject), issuer $($sig.SignerCertificate.Issuer))"
+            }
+          }
+
+          foreach ($name in $firstParty) {
+            $src = Join-Path $pkg $name
+            if (-not (Test-Path -LiteralPath $src -PathType Leaf)) {
+              throw "Missing required first-party PE: $name"
+            }
+            Copy-Item -LiteralPath $src -Destination (Join-Path $signWork $name)
+          }
+          $stagedNames = (Get-ChildItem -LiteralPath $signWork -Force | Sort-Object Name).Name -join ','
+          if ($stagedNames -cne 'blood-hex.com,blood-hex.exe,hex_dsp.dll') {
+            throw "Unexpected signing work directory contents: $stagedNames"
+          }
+
+      - id: credentials
+        name: Check Azure Artifact Signing configuration
+        run: |
+          set -euo pipefail
+          missing=""
+          for name in \
+            AZURE_CLIENT_ID \
+            AZURE_TENANT_ID \
+            AZURE_SUBSCRIPTION_ID \
+            AZURE_TRUSTED_SIGNING_ENDPOINT \
+            AZURE_TRUSTED_SIGNING_ACCOUNT_NAME \
+            AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE; do
+            if [[ -z "${!name:-}" ]]; then
+              missing="$missing $name"
+            fi
+          done
+          if [[ -z "$missing" ]]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Windows signing skipped (unsigned $CU_CHANNEL artifact): release environment is missing:$missing"
+            {
+              echo "### Windows signing skipped (UNSIGNED)"
+              echo "- \`windows-x64-zip\` will be emitted **unsigned** because the \`release\` environment is missing:$missing."
+              echo "- To enable Authenticode signing, add all 6 \`AZURE_*\` variables and an Azure OIDC federated credential for \`repo:${GITHUB_REPOSITORY}:environment:release\`."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Sign in to Azure via OIDC
+        if: steps.credentials.outputs.available == 'true'
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ env.AZURE_CLIENT_ID }}
+          tenant-id: ${{ env.AZURE_TENANT_ID }}
+          subscription-id: ${{ env.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Sign first-party PEs via Azure Artifact Signing
+        if: steps.credentials.outputs.available == 'true'
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ env.AZURE_TRUSTED_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ env.AZURE_TRUSTED_SIGNING_ACCOUNT_NAME }}
+          certificate-profile-name: ${{ env.AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE }}
+          files-folder: ${{ runner.temp }}\sign-work
+          files-folder-filter: exe,com,dll
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          description: Hex
+          description-url: https://anoma.ly/hex/blood/
+          exclude-environment-credential: true
+          exclude-workload-identity-credential: true
+          exclude-managed-identity-credential: true
+          exclude-shared-token-cache-credential: true
+          exclude-visual-studio-credential: true
+          exclude-visual-studio-code-credential: true
+          exclude-azure-cli-credential: false
+          exclude-azure-powershell-credential: true
+          exclude-azure-developer-cli-credential: true
+          exclude-interactive-browser-credential: true
+          # Fetch signing tools fresh so this release-environment job never
+          # restores a cache entry shared with untrusted build jobs.
+          cache-dependencies: false
+
+      - id: finalize
+        name: Finalize Windows zip and digest
+        shell: pwsh
+        env:
+          SIGNED: ${{ steps.credentials.outputs.available }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $outDir = Join-Path $env:RUNNER_TEMP 'out'
+          if (Test-Path -LiteralPath $outDir) { Remove-Item -Recurse -Force -LiteralPath $outDir }
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+
+          $zipName = "$($env:CU_FILE)-windows-x64.zip"
+          $outZip = Join-Path $outDir $zipName
+          $inZip = Join-Path $env:RUNNER_TEMP "in\$($env:CU_FILE)-windows-x64-unsigned.zip"
+
+          if ($env:SIGNED -ceq 'true') {
+            $signWork = Join-Path $env:RUNNER_TEMP 'sign-work'
+            $unpack = Join-Path $env:RUNNER_TEMP 'unpack'
+            $pkg = Join-Path $unpack 'blood-hex-windows-x86_64'
+            foreach ($name in @('blood-hex.exe', 'blood-hex.com', 'hex_dsp.dll')) {
+              $signedFile = Join-Path $signWork $name
+              $sig = Get-AuthenticodeSignature -LiteralPath $signedFile
+              if ($sig.Status -ne 'Valid') {
+                throw "$name is not validly signed: $($sig.Status) $($sig.StatusMessage)"
+              }
+              # Artifact Signing certificates are short-lived; require an RFC 3161 timestamp.
+              if (-not $sig.TimeStamperCertificate) {
+                throw "$name has no RFC 3161 timestamp."
+              }
+              Write-Output "ok - $name signed by $($sig.SignerCertificate.Subject)"
+              Copy-Item -LiteralPath $signedFile -Destination (Join-Path $pkg $name) -Force
+            }
+            & "$env:SystemRoot\System32\tar.exe" -a -cf $outZip -C $unpack 'blood-hex-windows-x86_64'
+            if ($LASTEXITCODE -ne 0) { throw "Failed to pack signed $outZip" }
+          } elseif ($env:SIGNED -ceq 'false') {
+            Copy-Item -LiteralPath $inZip -Destination $outZip -Force
+          } else {
+            throw "Unexpected SIGNED value: '$($env:SIGNED)'"
+          }
+
+          $digest = (Get-FileHash -LiteralPath $outZip -Algorithm SHA256).Hash.ToLowerInvariant()
+          $shaPath = "$outZip.sha256"
+          [System.IO.File]::WriteAllText($shaPath, "$digest  $zipName`n", [System.Text.UTF8Encoding]::new($false))
+          "sha256=$digest" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-x64
+          path: ${{ runner.temp }}/out
+          if-no-files-found: error
+          retention-days: 7
+
+  # ---- 3. Verify artifacts (unprivileged; no secrets or OIDC) -----------------
+
+  verify-macos:
+    name: verify-macos (unprivileged)
+    if: github.ref == 'refs/heads/blood'
+    needs: [plan, sign-macos]
+    runs-on: macos-15
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    env:
+      CU_VERSION: ${{ needs.plan.outputs.version }}
+      CU_CHANNEL: ${{ needs.plan.outputs.channel }}
+      EXPECTED_SHA: ${{ needs.sign-macos.outputs.sha256 }}
+      EXPECTED_DMG_SHA: ${{ needs.sign-macos.outputs.dmg_sha256 }}
+    steps:
+      - name: Check out release verification requirements only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: /.github/release/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Download signed artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed-macos-arm64
+          path: ${{ runner.temp }}/signed
+
+      - name: Verify codesign, update requirement, entitlements, DMG, spctl and staple
+        run: |
+          dir="$RUNNER_TEMP/signed"
+          zip="$dir/$CU_FILE.zip"
+          dmg="$dir/$CU_FILE.dmg"
+
+          actual="$(shasum -a 256 "$zip" | awk '{ print $1 }')"
+          [[ "$actual" == "$EXPECTED_SHA" ]] || {
+            echo "::error::Signed zip digest mismatch (expected $EXPECTED_SHA, got $actual)."
+            exit 1
+          }
+          actual_dmg="$(shasum -a 256 "$dmg" | awk '{ print $1 }')"
+          [[ "$actual_dmg" == "$EXPECTED_DMG_SHA" ]] || {
+            echo "::error::Signed DMG digest mismatch (expected $EXPECTED_DMG_SHA, got $actual_dmg)."
+            exit 1
+          }
+          (cd "$dir" && shasum -a 256 -c "$CU_FILE.zip.sha256" && shasum -a 256 -c "$CU_FILE.dmg.sha256")
+
+          check="$(mktemp -d)"
+          trap 'hdiutil detach -quiet "$check/dmg" 2>/dev/null || hdiutil detach -force -quiet "$check/dmg" 2>/dev/null || true; rm -rf "$check"' EXIT
+
+          xcrun stapler validate "$dmg"
+          spctl -a -t open --context context:primary-signature -v "$dmg" 2>&1 | tee "$check/spctl-dmg.txt"
+          grep -q 'source=Notarized Developer ID' "$check/spctl-dmg.txt" || {
+            echo "::error::DMG Gatekeeper assessment failed."
+            exit 1
+          }
+
+          /usr/bin/ditto -x -k "$zip" "$check/zip"
+          app="$check/zip/$CU_DISPLAY.app"
+
+          mkdir -p "$check/dmg"
+          hdiutil attach -quiet -nobrowse -readonly -mountpoint "$check/dmg" "$dmg"
+          [[ "$(readlink "$check/dmg/Applications")" == "/Applications" ]] || {
+            echo "::error::$CU_FILE.dmg is missing the /Applications symlink."
+            exit 1
+          }
+          diff -qr "$check/dmg/$CU_DISPLAY.app" "$app"
+
+          update_req="$(< .github/release/update-requirement.txt)"
+          [[ -n "$update_req" ]] || {
+            echo "::error::.github/release/update-requirement.txt is empty"
+            exit 1
+          }
+          /usr/bin/csreq -r "=$update_req" -t >/dev/null
+
+          codesign --verify --deep --strict --all-architectures --verbose=2 -R "=$update_req" "$app"
+          codesign --verify --strict --all-architectures --verbose=2 "$app/Contents/Frameworks/libhex_dsp.dylib"
+
+          for bin in "$app/Contents/MacOS/$CU_EXE" "$app/Contents/Frameworks/libhex_dsp.dylib"; do
+            if otool -L "$bin" | grep -iE '/opt/homebrew|/usr/local|/Users/|sqlite'; then
+              echo "::error::$bin links a disallowed or non-system dylib."
+              exit 1
+            fi
+          done
+
+          details="$(codesign --display --verbose=4 "$app" 2>&1)"
+          grep -qx "TeamIdentifier=$CU_TEAM_ID" <<< "$details" || { echo "::error::Wrong TeamIdentifier"; exit 1; }
+          grep -q 'flags=.*(runtime)' <<< "$details" || { echo "::error::Hardened runtime missing"; exit 1; }
+          grep -q '^Timestamp=' <<< "$details" || { echo "::error::Secure timestamp missing"; exit 1; }
+
+          codesign -d --entitlements - --xml "$app" > "$check/entitlements.plist"
+          plutil -convert xml1 -o "$check/expected.plist" ".github/release/blood-hex.entitlements"
+          plutil -convert xml1 "$check/entitlements.plist"
+          diff -q "$check/expected.plist" "$check/entitlements.plist" || {
+            echo "::error::Signed entitlements differ from .github/release/blood-hex.entitlements."
+            exit 1
+          }
+
+          spctl -a -vv --type execute "$app" 2>&1 | tee "$check/spctl.txt"
+          grep -q 'source=Notarized Developer ID' "$check/spctl.txt" || {
+            echo "::error::Gatekeeper assessment failed."
+            exit 1
+          }
+          xcrun stapler validate "$app"
+
+          {
+            echo "### Signed $CU_DISPLAY $CU_VERSION ($CU_CHANNEL)"
+            echo "- Zip (\`macos-arm64\`): \`$actual\`"
+            echo "- DMG (\`macos-arm64-dmg\`): \`$actual_dmg\`"
+            echo '```'
+            codesign -dv "$app" 2>&1 | grep -E '^(Identifier|TeamIdentifier|Authority=Developer)'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  verify-windows:
+    name: verify-windows (unprivileged)
+    if: github.ref == 'refs/heads/blood'
+    needs: [plan, build-windows, sign-windows]
+    runs-on: windows-2025
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      CU_VERSION: ${{ needs.plan.outputs.version }}
+      CU_CHANNEL: ${{ needs.plan.outputs.channel }}
+      WIN_SIGNED: ${{ needs.sign-windows.outputs.signed }}
+      EXPECTED_SHA: ${{ needs.sign-windows.outputs.sha256 }}
+      UNSIGNED_SHA: ${{ needs.build-windows.outputs.sha256 }}
+    steps:
+      - name: Download Windows artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-x64
+          path: ${{ runner.temp }}/pkg
+
+      - name: Verify digest, PE hygiene, signatures, and --version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:WIN_SIGNED -cne 'true' -and $env:WIN_SIGNED -cne 'false') {
+            throw "Unexpected WIN_SIGNED value: '$($env:WIN_SIGNED)'"
+          }
+          if ($env:EXPECTED_SHA -cnotmatch '^[0-9a-f]{64}$') {
+            throw "Invalid EXPECTED_SHA: '$($env:EXPECTED_SHA)'"
+          }
+          if ($env:WIN_SIGNED -ceq 'false' -and $env:EXPECTED_SHA -cne $env:UNSIGNED_SHA) {
+            throw "Unsigned Windows zip digest changed across sign-windows (expected $($env:UNSIGNED_SHA), got $($env:EXPECTED_SHA))."
+          }
+
+          $zipName = "$($env:CU_FILE)-windows-x64.zip"
+          $zip = Join-Path $env:RUNNER_TEMP "pkg\$zipName"
+          $shaFile = "$zip.sha256"
+          $actual = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -cne $env:EXPECTED_SHA) {
+            throw "Windows zip digest mismatch (expected $($env:EXPECTED_SHA), got $actual)."
+          }
+          $shaLine = (Get-Content -LiteralPath $shaFile -Raw).Trim()
+          if ($shaLine -cne "$actual  $zipName") {
+            throw "Unexpected $zipName.sha256 contents: '$shaLine'"
+          }
+
+          $unpack = Join-Path $env:RUNNER_TEMP 'verify-win'
+          if (Test-Path -LiteralPath $unpack) { Remove-Item -Recurse -Force -LiteralPath $unpack }
+          New-Item -ItemType Directory -Force -Path $unpack | Out-Null
+          & "$env:SystemRoot\System32\tar.exe" -xf $zip -C $unpack
+          if ($LASTEXITCODE -ne 0) { throw "Failed to extract $zip" }
+
+          $top = @(Get-ChildItem -LiteralPath $unpack -Force)
+          if ($top.Count -ne 1 -or $top[0].Name -cne 'blood-hex-windows-x86_64' -or -not $top[0].PSIsContainer) {
+            throw "Expected single top-level directory blood-hex-windows-x86_64, got: $($top.Name -join ', ')"
+          }
+          if (($top[0].Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw 'Top-level directory must not be a reparse point.'
+          }
+          $pkg = $top[0].FullName
+
+          $firstParty = @('blood-hex.exe', 'blood-hex.com', 'hex_dsp.dll')
+          $allowedCrt = @('vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll')
+          $peExts = @('.exe', '.com', '.dll', '.sys', '.ocx', '.scr', '.cpl', '.drv', '.efi', '.msi', '.msix', '.cab', '.cat', '.ps1', '.bat', '.cmd', '.vbs', '.lnk')
+          foreach ($item in (Get-ChildItem -LiteralPath $pkg -Recurse -Force)) {
+            if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+              throw "Disallowed reparse point/symlink in bundle: $($item.FullName)"
+            }
+            if ($item.PSIsContainer) { continue }
+            $rel = [System.IO.Path]::GetRelativePath($pkg, $item.FullName).Replace('\', '/')
+            $isMz = $false
+            if ($item.Length -ge 2) {
+              $fs = [System.IO.File]::OpenRead($item.FullName)
+              try {
+                $isMz = ($fs.ReadByte() -eq 0x4D -and $fs.ReadByte() -eq 0x5A)
+              } finally {
+                $fs.Dispose()
+              }
+            }
+            if ($isMz -or ($item.Extension.ToLowerInvariant() -in $peExts)) {
+              if (($rel -cnotin $firstParty) -and ($rel -cnotin $allowedCrt)) {
+                throw "Disallowed PE, script, or executable file in Windows bundle: $rel"
+              }
+            }
+          }
+
+          foreach ($rel in @('blood-hex.exe', 'blood-hex.com', 'hex_dsp.dll', 'resources\icons\ruby.png', 'resources\shaders\hex_hud.hlsl', 'resources\LICENSE', 'resources\THIRD_PARTY_NOTICES.md')) {
+            $p = Join-Path $pkg $rel
+            if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { throw "Missing packaged file: $rel" }
+          }
+
+          $exe = Join-Path $pkg 'blood-hex.exe'
+          $com = Join-Path $pkg 'blood-hex.com'
+          $dsp = Join-Path $pkg 'hex_dsp.dll'
+
+          $vsRoots = @("${env:ProgramFiles}\Microsoft Visual Studio", "${env:ProgramFiles(x86)}\Microsoft Visual Studio") |
+            Where-Object { Test-Path -LiteralPath $_ }
+          $dumpbin = Get-ChildItem -Path $vsRoots -Recurse -Filter dumpbin.exe -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match 'Hostx64\\x64' } |
+            Select-Object -First 1
+          if (-not $dumpbin) { throw 'dumpbin.exe (Hostx64\x64) not found' }
+
+          $exeHdr = (& $dumpbin.FullName /headers $exe) -join "`n"
+          if ($LASTEXITCODE -ne 0) { throw 'dumpbin /headers blood-hex.exe failed' }
+          if ($exeHdr -notmatch '8664 machine \(x64\)') { throw 'blood-hex.exe is not x64' }
+          if ($exeHdr -notmatch 'subsystem \(Windows GUI\)') { throw 'blood-hex.exe is not Windows GUI subsystem' }
+
+          $exeDeps = (& $dumpbin.FullName /dependents $exe) -join "`n"
+          if ($LASTEXITCODE -ne 0) { throw 'dumpbin /dependents blood-hex.exe failed' }
+          $parts = $exeDeps -split 'delay load dependencies', 2
+          $eager = $parts[0]
+          $delayed = if ($parts.Count -gt 1) { $parts[1] } else { '' }
+          if ($eager -match '(?i)vulkan-1\.dll') { throw 'blood-hex.exe eagerly imports vulkan-1.dll' }
+          if ($delayed -notmatch '(?i)vulkan-1\.dll') { throw 'blood-hex.exe does not delay-import vulkan-1.dll' }
+          if ($eager -match '(?i)sqlite') { throw 'blood-hex.exe imports an unexpected sqlite DLL' }
+
+          $comHdr = (& $dumpbin.FullName /headers $com) -join "`n"
+          if ($LASTEXITCODE -ne 0) { throw 'dumpbin /headers blood-hex.com failed' }
+          if ($comHdr -notmatch '8664 machine \(x64\)') { throw 'blood-hex.com is not x64' }
+          if ($comHdr -notmatch 'subsystem \(Windows CUI\)') { throw 'blood-hex.com is not Windows CUI subsystem' }
+
+          $comDeps = (& $dumpbin.FullName /dependents $com) -join "`n"
+          if ($LASTEXITCODE -ne 0) { throw 'dumpbin /dependents blood-hex.com failed' }
+          if ($comDeps -match '(?i)VCRUNTIME|MSVCP|vulkan-1\.dll') { throw 'blood-hex.com has unexpected runtime or Vulkan imports' }
+
+          $dspHdr = (& $dumpbin.FullName /headers $dsp) -join "`n"
+          if ($LASTEXITCODE -ne 0) { throw 'dumpbin /headers hex_dsp.dll failed' }
+          if ($dspHdr -notmatch '8664 machine \(x64\)') { throw 'hex_dsp.dll is not x64' }
+
+          $vi = (Get-Item -LiteralPath $exe).VersionInfo
+          if ($vi.ProductName -cne $env:CU_DISPLAY -or $vi.FileVersion -cne $env:CU_VERSION) {
+            throw "Unexpected VersionInfo: ProductName='$($vi.ProductName)' FileVersion='$($vi.FileVersion)'"
+          }
+
+          foreach ($name in $allowedCrt) {
+            $crtPath = Join-Path $pkg $name
+            if (Test-Path -LiteralPath $crtPath -PathType Leaf) {
+              $sig = Get-AuthenticodeSignature -LiteralPath $crtPath
+              if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation\b' -or $sig.SignerCertificate.Issuer -notmatch 'CN=Microsoft Code Signing PCA\b' -or $sig.SignerCertificate.Issuer -notmatch 'O=Microsoft Corporation\b') {
+                throw "Bundled MSVC CRT $name lacks a valid Microsoft Code Signing PCA Authenticode signature: $($sig.Status) (subject='$($sig.SignerCertificate.Subject)', issuer='$($sig.SignerCertificate.Issuer)')"
+              }
+            }
+          }
+
+          $signerSummary = 'UNSIGNED (AZURE_* release environment vars not configured)'
+          if ($env:WIN_SIGNED -ceq 'true') {
+            foreach ($name in $firstParty) {
+              $sig = Get-AuthenticodeSignature -LiteralPath (Join-Path $pkg $name)
+              if ($sig.Status -ne 'Valid') {
+                throw "$name is not validly signed: $($sig.Status) $($sig.StatusMessage)"
+              }
+              if (-not $sig.TimeStamperCertificate) {
+                throw "$name has no RFC 3161 timestamp."
+              }
+              $signerSummary = "Signed ($($sig.SignerCertificate.Subject))"
+              Write-Output "ok - $name signed by $($sig.SignerCertificate.Subject)"
+            }
+          }
+
+          $smoke = Join-Path $env:RUNNER_TEMP 'smoke-win'
+          New-Item -ItemType Directory -Force -Path (Join-Path $smoke 'home'), (Join-Path $smoke 'hex') | Out-Null
+          $env:BLOOD_HEX_HOME = Join-Path $smoke 'home'
+          $env:HEX_APPLICATION_SUPPORT_DIR = Join-Path $smoke 'hex'
+          $env:GGML_DISABLE_VULKAN = '1'
+          $verOut = (& $com --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0) { throw "blood-hex.com --version failed (exit $LASTEXITCODE)" }
+          if ($verOut -cne "blood-hex $($env:CU_VERSION)") {
+            throw "Unexpected --version output: '$verOut' (expected 'blood-hex $($env:CU_VERSION)')"
+          }
+          & $com --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "blood-hex.com --help failed (exit $LASTEXITCODE)" }
+
+          @(
+            "### Verified Windows x64 $($env:CU_DISPLAY) $($env:CU_VERSION) ($($env:CU_CHANNEL))"
+            "- Zip (``windows-x64-zip``): ``$actual``"
+            "- Authenticode: $signerSummary"
+            "- Smoke: ``$verOut``"
+          ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+
+  verify-linux:
+    name: verify-linux (${{ matrix.arch }}, unprivileged)
+    if: github.ref == 'refs/heads/blood'
+    needs: [plan, build-linux]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            arch: x64
+            deb_arch: amd64
+            elf_machine: X86-64
+          - os: ubuntu-24.04-arm
+            arch: arm64
+            deb_arch: arm64
+            elf_machine: AArch64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      CU_VERSION: ${{ needs.plan.outputs.version }}
+      CU_CHANNEL: ${{ needs.plan.outputs.channel }}
+      ARCH: ${{ matrix.arch }}
+      DEB_ARCH: ${{ matrix.deb_arch }}
+      ELF_MACHINE: ${{ matrix.elf_machine }}
+      EXPECTED_TAR_SHA: ${{ needs.build-linux.outputs[format('{0}_tar_sha256', matrix.arch)] }}
+      EXPECTED_DEB_SHA: ${{ needs.build-linux.outputs[format('{0}_deb_sha256', matrix.arch)] }}
+    steps:
+      - name: Download Linux artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-${{ matrix.arch }}
+          path: ${{ runner.temp }}/pkg
+
+      - name: Verify digests, ELF metadata, deb install, ldd, and --version
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/pkg"
+          pkg_dir="${CU_FILE}-linux-${ARCH}"
+          tar_name="${pkg_dir}.tar.gz"
+          deb_name="${pkg_dir}.deb"
+          tar_path="$dir/$tar_name"
+          deb_path="$dir/$deb_name"
+
+          [[ "$EXPECTED_TAR_SHA" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::Invalid EXPECTED_TAR_SHA: $EXPECTED_TAR_SHA"; exit 1; }
+          [[ "$EXPECTED_DEB_SHA" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::Invalid EXPECTED_DEB_SHA: $EXPECTED_DEB_SHA"; exit 1; }
+          actual_tar="$(sha256sum "$tar_path" | awk '{ print $1 }')"
+          actual_deb="$(sha256sum "$deb_path" | awk '{ print $1 }')"
+          [[ "$actual_tar" == "$EXPECTED_TAR_SHA" ]] || { echo "::error::Tarball digest mismatch (expected $EXPECTED_TAR_SHA, got $actual_tar)."; exit 1; }
+          [[ "$actual_deb" == "$EXPECTED_DEB_SHA" ]] || { echo "::error::Deb digest mismatch (expected $EXPECTED_DEB_SHA, got $actual_deb)."; exit 1; }
+          (cd "$dir" && sha256sum -c "$tar_name.sha256" "$deb_name.sha256")
+
+          unpack="$(mktemp -d)"
+          trap 'rm -rf "$unpack"' EXIT
+          tar -xzf "$tar_path" -C "$unpack"
+          [[ -d "$unpack/$pkg_dir" && "$(find "$unpack" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')" == "1" ]] || {
+            echo "::error::$tar_name must contain exactly $pkg_dir."
+            exit 1
+          }
+          tar_pkg="$unpack/$pkg_dir"
+          for rel in bin/blood-hex lib/libhex_dsp.so lib/libwgpu_native.so \
+            share/blood-hex/icons/ruby.png share/blood-hex/shaders/hex_hud.wgsl \
+            share/blood-hex/LICENSE share/blood-hex/THIRD_PARTY_NOTICES.md; do
+            test -f "$tar_pkg/$rel"
+          done
+          test -x "$tar_pkg/bin/blood-hex"
+
+          for elf in "$tar_pkg/bin/blood-hex" "$tar_pkg/lib/libhex_dsp.so" "$tar_pkg/lib/libwgpu_native.so"; do
+            machine_line="$(readelf -h "$elf" | grep -E '^[[:space:]]*Machine:' || true)"
+            grep -Fq "$ELF_MACHINE" <<< "$machine_line" || {
+              echo "::error::$elf does not match expected ELF machine $ELF_MACHINE (got: $machine_line)"
+              exit 1
+            }
+            rpath_lines="$(readelf -d "$elf" | grep -E 'RPATH|RUNPATH' || true)"
+            if grep -Fq '.toolchain' <<< "$rpath_lines"; then
+              echo "::error::$elf RUNPATH references .toolchain"
+              exit 1
+            fi
+          done
+          tar_dyn="$(readelf -d "$tar_pkg/bin/blood-hex")"
+          grep -Fq '[libwgpu_native.so]' <<< "$tar_dyn"
+
+          deb_ver="${CU_VERSION//-/\~}"
+          dpkg-deb --info "$deb_path"
+          [[ "$(dpkg-deb -f "$deb_path" Package)" == "blood-hex" ]]
+          [[ "$(dpkg-deb -f "$deb_path" Architecture)" == "$DEB_ARCH" ]]
+          [[ "$(dpkg-deb -f "$deb_path" Version)" == "$deb_ver" ]]
+          deb_listing="$(dpkg-deb -c "$deb_path")"
+          grep -Fq './usr/bin/blood-hex -> /opt/blood-hex/bin/blood-hex' <<< "$deb_listing"
+
+          # Install on a clean runner (no -dev packages or .toolchain) to verify Depends.
+          sudo DEBIAN_FRONTEND=noninteractive apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$deb_path"
+
+          [[ "$(readlink /usr/bin/blood-hex)" == "/opt/blood-hex/bin/blood-hex" ]]
+          test -f /usr/share/applications/blood-hex.desktop
+          test -f /usr/share/icons/hicolor/512x512/apps/blood-hex.png
+          test -f /opt/blood-hex/share/blood-hex/icons/ruby.png
+          test -f /opt/blood-hex/share/blood-hex/shaders/hex_hud.wgsl
+          diff -qr "$tar_pkg" /opt/blood-hex
+
+          # ldd invokes ld.so directly (which does not follow symlinks for $ORIGIN);
+          # check both the resolved binary with ldd and real execve via LD_TRACE_LOADED_OBJECTS.
+          real_bin="$(readlink -f /usr/bin/blood-hex)"
+          for elf in "$real_bin" /opt/blood-hex/lib/libhex_dsp.so "$tar_pkg/bin/blood-hex"; do
+            ldd_out="$(ldd "$elf")"
+            if grep -q 'not found' <<< "$ldd_out" || grep -q '\.toolchain' <<< "$ldd_out"; then
+              echo "::error::Unexpected ldd output for $elf"
+              printf '%s\n' "$ldd_out"
+              exit 1
+            fi
+          done
+          tar_ldd="$(ldd "$tar_pkg/bin/blood-hex")"
+          grep -Fq "$tar_pkg/bin/../lib/libwgpu_native.so" <<< "$tar_ldd" || grep -Fq "$tar_pkg/lib/libwgpu_native.so" <<< "$tar_ldd"
+          sym_ldd="$(LD_TRACE_LOADED_OBJECTS=1 /usr/bin/blood-hex)"
+          if grep -Fq 'not found' <<< "$sym_ldd" || grep -Fq '.toolchain' <<< "$sym_ldd"; then
+            echo "::error::Unexpected LD_TRACE_LOADED_OBJECTS output for /usr/bin/blood-hex"
+            printf '%s\n' "$sym_ldd"
+            exit 1
+          fi
+          grep -Fq '/opt/blood-hex/bin/../lib/libwgpu_native.so' <<< "$sym_ldd" || grep -Fq '/opt/blood-hex/lib/libwgpu_native.so' <<< "$sym_ldd"
+
+          ver_out="$(/usr/bin/blood-hex --version)"
+          /usr/bin/blood-hex --help >/dev/null
+          "$tar_pkg/bin/blood-hex" --version >/dev/null
+
+          {
+            echo "### Verified Linux $ARCH $CU_DISPLAY $CU_VERSION ($CU_CHANNEL)"
+            echo "- Tarball (\`linux-$ARCH-tar\`): \`$actual_tar\`"
+            echo "- Deb (\`linux-$ARCH-deb\`, version \`$deb_ver\`): \`$actual_deb\`"
+            echo "- Smoke: \`$ver_out\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # ---- 4. Publish verified artifacts as inert data via OIDC ------------------
+
+  publish:
+    name: publish (anoma.ly/release)
+    needs: [plan, sign-macos, verify-macos, sign-windows, verify-windows, build-linux, verify-linux]
+    if: github.ref == 'refs/heads/blood' && needs.plan.outputs.channel != 'check'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      CU_VERSION: ${{ needs.plan.outputs.version }}
+      CU_CHANNEL: ${{ needs.plan.outputs.channel }}
+      EXPECTED_SHA: ${{ needs.sign-macos.outputs.sha256 }}
+      EXPECTED_DMG_SHA: ${{ needs.sign-macos.outputs.dmg_sha256 }}
+      EXPECTED_WIN_SHA: ${{ needs.sign-windows.outputs.sha256 }}
+      WIN_SIGNED: ${{ needs.sign-windows.outputs.signed }}
+      EXPECTED_LINUX_X64_TAR_SHA: ${{ needs.build-linux.outputs.x64_tar_sha256 }}
+      EXPECTED_LINUX_X64_DEB_SHA: ${{ needs.build-linux.outputs.x64_deb_sha256 }}
+      EXPECTED_LINUX_ARM64_TAR_SHA: ${{ needs.build-linux.outputs.arm64_tar_sha256 }}
+      EXPECTED_LINUX_ARM64_DEB_SHA: ${{ needs.build-linux.outputs.arm64_deb_sha256 }}
+    steps:
+      - name: Download signed macOS artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed-macos-arm64
+          path: ${{ runner.temp }}/artifacts/macos-arm64
+
+      - name: Download Windows x64 artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-x64
+          path: ${{ runner.temp }}/artifacts/windows-x64
+
+      - name: Download Linux x64 artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-x64
+          path: ${{ runner.temp }}/artifacts/linux-x64
+
+      - name: Download Linux arm64 artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-arm64
+          path: ${{ runner.temp }}/artifacts/linux-arm64
+
+      - name: Verify all 7 artifact digests and sizes before publishing
+        run: |
+          set -euo pipefail
+          if [[ "$CU_CHANNEL" == "beta" && "$WIN_SIGNED" != "true" ]]; then
+            echo "::error::Refusing to publish unsigned Windows artifact to beta (WIN_SIGNED='$WIN_SIGNED')."
+            exit 1
+          fi
+          base="$RUNNER_TEMP/artifacts"
+          max_single_upload=$((95 * 1024 * 1024))
+          specs=(
+            "macos-arm64|$base/macos-arm64/$CU_FILE.zip|$EXPECTED_SHA"
+            "macos-arm64-dmg|$base/macos-arm64/$CU_FILE.dmg|$EXPECTED_DMG_SHA"
+            "windows-x64-zip|$base/windows-x64/$CU_FILE-windows-x64.zip|$EXPECTED_WIN_SHA"
+            "linux-x64-tar|$base/linux-x64/$CU_FILE-linux-x64.tar.gz|$EXPECTED_LINUX_X64_TAR_SHA"
+            "linux-x64-deb|$base/linux-x64/$CU_FILE-linux-x64.deb|$EXPECTED_LINUX_X64_DEB_SHA"
+            "linux-arm64-tar|$base/linux-arm64/$CU_FILE-linux-arm64.tar.gz|$EXPECTED_LINUX_ARM64_TAR_SHA"
+            "linux-arm64-deb|$base/linux-arm64/$CU_FILE-linux-arm64.deb|$EXPECTED_LINUX_ARM64_DEB_SHA"
+          )
+          for spec in "${specs[@]}"; do
+            IFS='|' read -r target file expected_sha <<< "$spec"
+            [[ "$expected_sha" =~ ^[0-9a-f]{64}$ ]] || {
+              echo "::error::Invalid expected SHA-256 for $target: '$expected_sha'."
+              exit 1
+            }
+            actual="$(sha256sum "$file" | awk '{ print $1 }')"
+            [[ "$actual" == "$expected_sha" ]] || {
+              echo "::error::$target digest mismatch (expected $expected_sha, got $actual)."
+              exit 1
+            }
+            size="$(wc -c < "$file" | tr -d ' ')"
+            if (( size <= 0 || size > max_single_upload )); then
+              echo "::error::$target size $size exceeds single-PUT limit ($max_single_upload bytes)."
+              exit 1
+            fi
+          done
+
+      - name: Publish to anoma.ly/release via OIDC and verify served bytes
+        run: |
+          set -euo pipefail
+          base="$RUNNER_TEMP/artifacts"
+          zip_name="$CU_FILE.zip"
+          dmg_name="$CU_FILE.dmg"
+          win_name="$CU_FILE-windows-x64.zip"
+          lx64_tar_name="$CU_FILE-linux-x64.tar.gz"
+          lx64_deb_name="$CU_FILE-linux-x64.deb"
+          larm_tar_name="$CU_FILE-linux-arm64.tar.gz"
+          larm_deb_name="$CU_FILE-linux-arm64.deb"
+          notes_url="$RELEASE_NOTES_URL"
+
+          specs=(
+            "macos-arm64|$zip_name|$base/macos-arm64/$zip_name|$EXPECTED_SHA"
+            "macos-arm64-dmg|$dmg_name|$base/macos-arm64/$dmg_name|$EXPECTED_DMG_SHA"
+            "windows-x64-zip|$win_name|$base/windows-x64/$win_name|$EXPECTED_WIN_SHA"
+            "linux-x64-tar|$lx64_tar_name|$base/linux-x64/$lx64_tar_name|$EXPECTED_LINUX_X64_TAR_SHA"
+            "linux-x64-deb|$lx64_deb_name|$base/linux-x64/$lx64_deb_name|$EXPECTED_LINUX_X64_DEB_SHA"
+            "linux-arm64-tar|$larm_tar_name|$base/linux-arm64/$larm_tar_name|$EXPECTED_LINUX_ARM64_TAR_SHA"
+            "linux-arm64-deb|$larm_deb_name|$base/linux-arm64/$larm_deb_name|$EXPECTED_LINUX_ARM64_DEB_SHA"
+          )
+
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          token_cfg="$tmp/token.curl"
+          refresh_oidc_token() {
+            (
+              umask 077
+              oidc_token="$(curl -fsS -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+                "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${RELEASE_ORIGIN}" | jq -er .value)"
+              printf 'header = "Authorization: Bearer %s"\n' "$oidc_token" > "$token_cfg"
+            )
+          }
+
+          refresh_oidc_token
+          for spec in "${specs[@]}"; do
+            IFS='|' read -r target file_name local_file expected_sha <<< "$spec"
+            curl -fsS --config "$token_cfg" --retry 3 --retry-all-errors \
+              -X PUT -H "x-checksum-sha256: $expected_sha" --data-binary @"$local_file" \
+              "$RELEASE_ORIGIN/$CU_SLUG/files/$file_name" > /dev/null
+            echo "Uploaded $target ($file_name, $expected_sha)"
+          done
+
+          deb_x64_cmd="curl -fLo /tmp/$lx64_deb_name $RELEASE_ORIGIN/$CU_SLUG/$CU_ARTIFACT/$CU_CHANNEL/linux-x64-deb && sudo apt install /tmp/$lx64_deb_name"
+          deb_arm64_cmd="curl -fLo /tmp/$larm_deb_name $RELEASE_ORIGIN/$CU_SLUG/$CU_ARTIFACT/$CU_CHANNEL/linux-arm64-deb && sudo apt install /tmp/$larm_deb_name"
+
+          jq -n \
+            --arg channel "$CU_CHANNEL" \
+            --arg version "$CU_VERSION" \
+            --arg notes_url "$notes_url" \
+            --arg zip_file "$zip_name" \
+            --arg zip_sha "$EXPECTED_SHA" \
+            --arg dmg_file "$dmg_name" \
+            --arg dmg_sha "$EXPECTED_DMG_SHA" \
+            --arg win_file "$win_name" \
+            --arg win_sha "$EXPECTED_WIN_SHA" \
+            --arg lx64_tar_file "$lx64_tar_name" \
+            --arg lx64_tar_sha "$EXPECTED_LINUX_X64_TAR_SHA" \
+            --arg lx64_deb_file "$lx64_deb_name" \
+            --arg lx64_deb_sha "$EXPECTED_LINUX_X64_DEB_SHA" \
+            --arg larm_tar_file "$larm_tar_name" \
+            --arg larm_tar_sha "$EXPECTED_LINUX_ARM64_TAR_SHA" \
+            --arg larm_deb_file "$larm_deb_name" \
+            --arg larm_deb_sha "$EXPECTED_LINUX_ARM64_DEB_SHA" \
+            --arg deb_x64_cmd "$deb_x64_cmd" \
+            --arg deb_arm64_cmd "$deb_arm64_cmd" \
+            '{
+              channel: $channel,
+              version: $version,
+              notes_url: $notes_url,
+              targets: {
+                "macos-arm64": { file: $zip_file, sha256: $zip_sha },
+                "macos-arm64-dmg": { file: $dmg_file, sha256: $dmg_sha },
+                "windows-x64-zip": { file: $win_file, sha256: $win_sha },
+                "linux-x64-tar": { file: $lx64_tar_file, sha256: $lx64_tar_sha },
+                "linux-x64-deb": { file: $lx64_deb_file, sha256: $lx64_deb_sha },
+                "linux-arm64-tar": { file: $larm_tar_file, sha256: $larm_tar_sha },
+                "linux-arm64-deb": { file: $larm_deb_file, sha256: $larm_deb_sha }
+              },
+              distributions: [
+                { kind: "direct" },
+                { kind: "deb-x64", package: "blood-hex", version: $version, command: $deb_x64_cmd },
+                { kind: "deb-arm64", package: "blood-hex", version: $version, command: $deb_arm64_cmd }
+              ]
+            }' > "$tmp/release.json"
+
+          refresh_oidc_token
+          status="$(curl -sS --config "$token_cfg" --retry 3 --retry-all-errors \
+            -o "$tmp/publish-resp.json" -w '%{http_code}' \
+            -H 'content-type: application/json' --data-binary @"$tmp/release.json" \
+            "$RELEASE_ORIGIN/$CU_SLUG/$CU_ARTIFACT/releases")"
+          if [[ "$status" != 2* ]]; then
+            if [[ "$status" == "400" ]] && grep -Fq "$CU_VERSION is already the current release" "$tmp/publish-resp.json"; then
+              echo "$CU_CHANNEL already has $CU_VERSION; verifying served artifacts match byte-for-byte."
+            else
+              echo "::error::Release publish failed (HTTP $status): $(cat "$tmp/publish-resp.json")"
+              exit 1
+            fi
+          fi
+
+          manifest_url="$RELEASE_ORIGIN/$CU_SLUG/$CU_ARTIFACT/$CU_CHANNEL.json"
+          curl -fsS --retry 3 --retry-all-errors "$manifest_url" -o "$tmp/manifest.json"
+          jq -e --arg v "$CU_VERSION" '.release.version == $v' "$tmp/manifest.json" > /dev/null || {
+            echo "::error::Published manifest version mismatch at $manifest_url"
+            exit 1
+          }
+          jq -e --arg n "$notes_url" '.release.notes_url == $n' "$tmp/manifest.json" > /dev/null || {
+            echo "::error::Published manifest notes_url mismatch at $manifest_url"
+            exit 1
+          }
+
+          origin_root="${RELEASE_ORIGIN%/release}"
+          for spec in "${specs[@]}"; do
+            IFS='|' read -r target expected_name local_file expected_sha <<< "$spec"
+            expected_size="$(wc -c < "$local_file" | tr -d ' ')"
+            entry="$(jq -ec --arg t "$target" '.release.targets[$t]' "$tmp/manifest.json")"
+            manifest_sha="$(jq -er '.sha256' <<< "$entry")"
+            manifest_size="$(jq -er '.size' <<< "$entry")"
+            raw_url="$(jq -er '.url' <<< "$entry")"
+            [[ "$manifest_sha" == "$expected_sha" ]] || {
+              echo "::error::Manifest sha256 mismatch for $target (expected $expected_sha, got $manifest_sha)"
+              exit 1
+            }
+            [[ "$manifest_size" == "$expected_size" ]] || {
+              echo "::error::Manifest size mismatch for $target (expected $expected_size, got $manifest_size)"
+              exit 1
+            }
+            expected_path="/release/$CU_SLUG/files/$expected_sha/$expected_name"
+            if [[ "$raw_url" == "$expected_path" ]]; then
+              download_url="${origin_root}${raw_url}"
+            elif [[ "$raw_url" == "${origin_root}${expected_path}" ]]; then
+              download_url="$raw_url"
+            else
+              echo "::error::Unexpected target URL for $target: $raw_url (expected $expected_path)"
+              exit 1
+            fi
+            served="$tmp/served-$target"
+            curl -fsS --retry 3 --retry-all-errors "$download_url" -o "$served"
+            served_sha="$(sha256sum "$served" | awk '{ print $1 }')"
+            [[ "$served_sha" == "$expected_sha" ]] || {
+              echo "::error::Downloaded $target SHA-256 mismatch from $download_url (expected $expected_sha, got $served_sha)"
+              exit 1
+            }
+            cmp -s "$local_file" "$served" || {
+              echo "::error::Downloaded $target bytes differ from local $expected_name"
+              exit 1
+            }
+            echo "Verified served $target ($served_sha, $expected_size bytes): $download_url"
+          done
+
+          win_label="UNSIGNED"
+          if [[ "$WIN_SIGNED" == "true" ]]; then
+            win_label="signed"
+          fi
+          {
+            echo "### Published $CU_DISPLAY $CU_VERSION (\`$CU_SLUG/$CU_ARTIFACT/$CU_CHANNEL\`)"
+            echo "- macOS zip (\`macos-arm64\`): $RELEASE_ORIGIN/$CU_SLUG/$CU_ARTIFACT/$CU_CHANNEL/macos-arm64"
+            echo "- macOS DMG (\`macos-arm64-dmg\`): $RELEASE_ORIGIN/$CU_SLUG/$CU_ARTIFACT/$CU_CHANNEL/macos-arm64-dmg"
+            echo "- Windows x64 zip (\`windows-x64-zip\`, $win_label): $RELEASE_ORIGIN/$CU_SLUG/$CU_ARTIFACT/$CU_CHANNEL/windows-x64-zip"
+            echo "- Linux x64 tar.gz (\`linux-x64-tar\`): $RELEASE_ORIGIN/$CU_SLUG/$CU_ARTIFACT/$CU_CHANNEL/linux-x64-tar"
+            echo "- Linux x64 deb (\`linux-x64-deb\`): $RELEASE_ORIGIN/$CU_SLUG/$CU_ARTIFACT/$CU_CHANNEL/linux-x64-deb"
+            echo "- Linux arm64 tar.gz (\`linux-arm64-tar\`): $RELEASE_ORIGIN/$CU_SLUG/$CU_ARTIFACT/$CU_CHANNEL/linux-arm64-tar"
+            echo "- Linux arm64 deb (\`linux-arm64-deb\`): $RELEASE_ORIGIN/$CU_SLUG/$CU_ARTIFACT/$CU_CHANNEL/linux-arm64-deb"
+            echo "- Notes URL: $notes_url"
+            echo "- Manifest: $manifest_url"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "Published $CU_DISPLAY $CU_VERSION to $manifest_url"

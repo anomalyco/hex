@@ -1,0 +1,187 @@
+/// Unit tests for pure-Blood Cleanup v3 Head-5 closed-grammar ITN (`cleanup_itn.blood`) and
+/// deterministic post-processing (`cleanup_post.blood`) — 1:1 parity with Hex `itn_tests.rs`,
+/// `clock.rs`, `post.rs`, and `post/dev_itn.rs`.
+namespace hex
+
+priv fn itn_check(kind: ItnKind, spoken: str, want: str) -> bool {
+    let ws = std.text.split_whitespace(spoken)
+    match itn_format_with_punctuation(kind, ws.view_of()) {
+        .Some(got) => got == want
+        .None => false
+    }
+}
+
+priv fn itn_check_none(kind: ItnKind, spoken: str) -> bool {
+    let ws = std.text.split_whitespace(spoken)
+    itn_format_with_punctuation(kind, ws.view_of()) is .None
+}
+
+test "ITN BIO span id mapping covers B_Number, B_Email, B_Url, B_Code, B_Unit and rejects inside tags and O" {
+    assert itn_kind_from_span_id(1) == .Some(ItnKind.Number)
+    assert itn_kind_from_span_id(3) == .Some(ItnKind.Email)
+    assert itn_kind_from_span_id(5) == .Some(ItnKind.Url)
+    assert itn_kind_from_span_id(7) == .Some(ItnKind.Code)
+    assert itn_kind_from_span_id(9) == .Some(ItnKind.Unit)
+    assert itn_kind_from_span_id(0) is .None
+    assert itn_kind_from_span_id(2) is .None
+    assert itn_kind_from_span_id(4) is .None
+    assert itn_kind_from_span_id(6) is .None
+    assert itn_kind_from_span_id(8) is .None
+    assert itn_kind_from_span_id(10) is .None
+    assert itn_kind_from_span_id(11) is .None
+}
+
+test "ITN numbers: cardinals, decimals, currency, comma grouping, ordinals, suffixes, times, and wrappers" {
+    assert itn_check(ItnKind.Number, "eight eight four one", "8841")
+    assert itn_check(ItnKind.Number, "four oh one seven", "4017")
+    assert itn_check(ItnKind.Number, "twenty four hundred", "2400")
+    assert itn_check(ItnKind.Number, "two hundred fifty", "250")
+    assert itn_check(ItnKind.Number, "one thousand two hundred", "1200")
+    assert itn_check(ItnKind.Number, "forty two", "42")
+    assert itn_check(ItnKind.Number, "twenty-one", "21")
+    assert itn_check(ItnKind.Number, "three point one four", "3.14")
+    assert itn_check(ItnKind.Number, "three point five", "3.5")
+    assert itn_check(ItnKind.Number, "zero point zero five", "0.05")
+    assert itn_check(ItnKind.Number, "eighteen hundred and fifty dollars", "$1,850")
+    assert itn_check(ItnKind.Number, "twenty four hundred dollars", "$2,400")
+    assert itn_check(ItnKind.Number, "five hundred dollars", "$500")
+    assert itn_check(ItnKind.Number, "forty two dollars and fifty cents", "$42.50")
+    assert itn_check(ItnKind.Number, "forty-two dollars and fifty cents", "$42.50")
+    assert itn_check(ItnKind.Number, "(two hundred fifty dollars),", "($250),")
+    assert itn_check(ItnKind.Number, "twenty euros", "\u{20ac}20")
+    assert itn_check(ItnKind.Number, "eighty pounds", "\u{a3}80")
+    assert itn_check(ItnKind.Number, "twenty percent", "20%")
+    assert itn_check(ItnKind.Number, "three point five percent", "3.5%")
+    assert itn_check(ItnKind.Number, "seven thirty", "7:30")
+    assert itn_check(ItnKind.Number, "seven thirty pm", "7:30 pm")
+    assert itn_check(ItnKind.Number, "seven oh five am", "7:05 am")
+    assert itn_check(ItnKind.Number, "nine o'clock", "9:00")
+    assert itn_check(ItnKind.Number, "twenty thirty hours", "20:30")
+    assert itn_check(ItnKind.Number, "twenty three thirty", "23:30")
+    assert itn_check(ItnKind.Number, "23 59", "23:59")
+    assert itn_check(ItnKind.Number, "18 05", "18:05")
+    assert itn_check(ItnKind.Number, "twenty first", "21st")
+    assert itn_check(ItnKind.Number, "twenty-first", "21st")
+    assert itn_check(ItnKind.Number, "third", "3rd")
+    assert itn_check(ItnKind.Number, "ninth", "9th")
+    assert itn_check(ItnKind.Number, "fifty k", "50k")
+    assert itn_check(ItnKind.Number, "twelve oh eight", "1208")
+    assert itn_check(ItnKind.Number, "twenty oh four", "2004")
+    assert itn_check(ItnKind.Number, "twelve oh eight pm", "12:08 pm")
+    assert itn_check(ItnKind.Number, "one million two hundred thousand", "1200000")
+    assert itn_check(ItnKind.Number, "three billion dollars", "$3,000,000,000")
+    assert itn_check(ItnKind.Number, "minus five", "-5")
+    assert itn_check(ItnKind.Number, "negative three point one four", "-3.14")
+    assert !itn_check(ItnKind.Number, "nineteen forty five", "19:45")
+    assert itn_check_none(ItnKind.Number, "hello world")
+    assert itn_check_none(ItnKind.Number, "foo dollars")
+    assert itn_check_none(ItnKind.Number, "two two hundred")
+    assert itn_check_none(ItnKind.Number, "hundred hundred")
+    assert itn_check_none(ItnKind.Number, "twenty thirty pm")
+    let huge = std.text.repeat("9", 45)
+    let huge_words = [huge, "dollars"]
+    assert itn_format_with_punctuation(ItnKind.Number, huge_words) is .None
+}
+
+test "ITN units: abbreviations, full words, temperature scales, and ordinal collision guards" {
+    assert itn_check(ItnKind.Unit, "Six feet", "6 ft")
+    assert itn_check(ItnKind.Unit, "one foot", "1 ft")
+    assert itn_check(ItnKind.Unit, "six inches", "6 in")
+    assert itn_check(ItnKind.Unit, "two hundred fifty milliseconds", "250 milliseconds")
+    assert itn_check(ItnKind.Unit, "fifty megabytes", "50 MB")
+    assert itn_check(ItnKind.Unit, "fifty megs", "50 MB")
+    assert itn_check(ItnKind.Unit, "four gigabytes", "4 GB")
+    assert itn_check(ItnKind.Unit, "two terabytes", "2 TB")
+    assert itn_check(ItnKind.Unit, "sixteen kilobytes", "16 KB")
+    assert itn_check(ItnKind.Unit, "eight bytes", "8 B")
+    assert itn_check(ItnKind.Unit, "seventy two degrees fahrenheit", "72 \u{b0}F")
+    assert itn_check(ItnKind.Unit, "twenty-one degrees celsius", "21 \u{b0}C")
+    assert itn_check(ItnKind.Unit, "negative forty degrees celsius", "-40 \u{b0}C")
+    assert itn_check(ItnKind.Unit, "twelve kilograms", "12 kg")
+    assert itn_check(ItnKind.Unit, "five hundred grams", "500 g")
+    assert itn_check(ItnKind.Unit, "ten pounds", "10 lb")
+    assert itn_check(ItnKind.Unit, "sixteen ounces", "16 oz")
+    assert itn_check(ItnKind.Unit, "five kilometers", "5 km")
+    assert itn_check(ItnKind.Unit, "ten meters", "10 m")
+    assert itn_check(ItnKind.Unit, "thirty centimeters", "30 cm")
+    assert itn_check(ItnKind.Unit, "eight millimeters", "8 mm")
+    assert itn_check(ItnKind.Unit, "three miles", "3 mi")
+    assert itn_check(ItnKind.Unit, "sixty seconds", "60 seconds")
+    assert itn_check(ItnKind.Unit, "one second", "1 second")
+    assert itn_check(ItnKind.Unit, "ten minutes", "10 minutes")
+    assert itn_check(ItnKind.Unit, "two hours", "2 hours")
+    assert itn_check(ItnKind.Unit, "twenty five milligrams", "25 milligrams")
+    assert itn_check(ItnKind.Unit, "sixty hertz", "60 Hz")
+    assert itn_check(ItnKind.Unit, "forty eight kilohertz", "48 kHz")
+    assert itn_check(ItnKind.Unit, "hundred megahertz", "100 MHz")
+    assert itn_check(ItnKind.Unit, "three point five gigahertz", "3.5 GHz")
+    assert itn_check(ItnKind.Unit, "sixty five watts", "65 W")
+    assert itn_check(ItnKind.Unit, "two kilowatts", "2 kW")
+    assert itn_check(ItnKind.Unit, "five volts", "5 V")
+    assert itn_check(ItnKind.Unit, "fifteen amps", "15 A")
+    assert itn_check(ItnKind.Unit, "twelve pixels", "12 px")
+    assert itn_check(ItnKind.Unit, "sixty five mph", "65 mph")
+    assert itn_check_none(ItnKind.Unit, "many milliseconds")
+    assert itn_check_none(ItnKind.Unit, "five bananas")
+    assert itn_check_none(ItnKind.Unit, "twenty second")
+}
+
+test "ITN spoken emails, URLs, and code tokens match Hex 1:1" {
+    assert itn_check(ItnKind.Email, "john at foo dot com", "john@foo.com")
+    assert itn_check(ItnKind.Email, "priya dot raman at northwind dot io", "priya.raman@northwind.io")
+    assert itn_check(ItnKind.Email, "priya.raman at northwind.io", "priya.raman@northwind.io")
+    assert itn_check(ItnKind.Email, "alice underscore chen at example dot org", "alice_chen@example.org")
+    assert itn_check(ItnKind.Email, "alice plus dev at north-wind dot ai", "alice+dev@north-wind.ai")
+    assert itn_check(ItnKind.Email, "\u{201c}ops at northwind.io.\u{201d}", "\u{201c}ops@northwind.io.\u{201d}")
+    assert itn_check_none(ItnKind.Email, "meet at noon")
+    assert itn_check_none(ItnKind.Email, "at foo dot com")
+    assert itn_check_none(ItnKind.Email, "be ops at northwind.io")
+
+    assert itn_check(ItnKind.Url, "foo dot com slash docs", "foo.com/docs")
+    assert itn_check(ItnKind.Url, "https colon slash slash docs dot example dot com slash v2", "https://docs.example.com/v2")
+    assert itn_check(ItnKind.Url, "w w w dot example dot org", "www.example.org")
+    assert itn_check(ItnKind.Url, "northwind.io slash api slash streams", "northwind.io/api/streams")
+    assert itn_check_none(ItnKind.Url, "hello world")
+
+    assert itn_check(ItnKind.Code, "foo underscore bar", "foo_bar")
+    assert itn_check(ItnKind.Code, "billing dot t s", "billing.ts")
+    assert itn_check(ItnKind.Code, "src slash main dot r s", "src/main.rs")
+    assert itn_check(ItnKind.Code, "dash dash dry dash run", "--dry-run")
+    assert itn_check(ItnKind.Code, "use state", "useState")
+    assert itn_check(ItnKind.Code, "get user by id", "getUserById")
+    assert itn_check(ItnKind.Code, "at slash components", "@/components")
+    assert itn_check(ItnKind.Code, "tilde slash", "~/")
+    assert itn_check(ItnKind.Code, "dot dot slash", "../")
+    assert itn_check(ItnKind.Code, "foo colon colon bar", "foo::bar")
+    assert itn_check(ItnKind.Code, "foo double colon bar", "foo::bar")
+    assert itn_check(ItnKind.Code, "foo arrow bar", "foo->bar")
+    assert itn_check_none(ItnKind.Code, "single")
+}
+
+test "cleanup_post_finish: dotted/military/range clocks, mixed-dot emails, handle alignment, and dev ITN" {
+    assert cleanup_post_finish("at 2.30") == "at 2:30"
+    assert cleanup_post_finish("Let's meet on Thursday at 2.30.") == "Let's meet on Thursday at 2:30."
+    assert cleanup_post_finish("Lunch is 12.30 pm") == "Lunch is 12:30 pm"
+    assert cleanup_post_finish("(2.30pm)") == "(2:30pm)"
+    assert cleanup_post_finish("7.05PM") == "7:05PM"
+    assert cleanup_post_finish("at 0000") == "at 00:00"
+    assert cleanup_post_finish("2030 your time") == "20:30 your time"
+    assert cleanup_post_finish("from 09 to\t08,  30") == "from 09:00 to\t08:30"
+    assert cleanup_post_finish("from 18 to 20, 30") == "from 18:00 to 20:30"
+    assert cleanup_post_finish("version 2.30") == "version 2.30"
+    assert cleanup_post_finish("Upgrade to version 2.30 today") == "Upgrade to version 2.30 today"
+    assert cleanup_post_finish("2.30 meters") == "2.30 meters"
+    assert cleanup_post_finish("The pole is at 2.30 meters") == "The pole is at 2.30 meters"
+    assert cleanup_post_finish("Memory peaked at 2.30 GB") == "Memory peaked at 2.30 GB"
+    assert cleanup_post_finish("Shares trading at 2.30 today") == "Shares trading at 2.30 today"
+    assert cleanup_post_finish("in 2026 and port 1800") == "in 2026 and port 1800"
+
+    assert cleanup_post_finish("alex.smith at example.com") == "alex.smith@example.com"
+    assert cleanup_post_finish("Copy (alex.j.smith at mail.company.co.uk), please.") == "Copy (alex.j.smith@mail.company.co.uk), please."
+    assert cleanup_post_finish("Email first.last at example dot co dot uk.") == "Email first.last@example.co.uk."
+    assert cleanup_post_finish("Check billing.ts at github.com") == "Check billing.ts at github.com"
+    assert cleanup_post_finish("Upgrade v2.1 at example.com") == "Upgrade v2.1 at example.com"
+    assert cleanup_post_finish("Hi Elena Morales, email Elena.morals at example.com.") == "Hi Elena Morales, email elena.morales@example.com."
+    assert cleanup_post_finish("Ship (V twenty four dot zero dot one) in main dot rs and types dot d dot ts.") == "Ship (V24.0.1) in main.rs and types.d.ts."
+    assert cleanup_post_finish("put a dot on it and section two dot one") == "put a dot on it and section two dot one"
+}

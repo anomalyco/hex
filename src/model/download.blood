@@ -1,0 +1,456 @@
+/// Pure cross-platform catalog, URL builder, state, and General-pane UI helpers for
+/// SHA-256-verified in-app downloads of core models (Parakeet, Cohere Transcribe 2.0,
+/// and Smart Cleanup v3.1). Saves into regular Hex's shared models directory using the
+/// exact lock files, `.partial` naming, `.verified.json` receipts, and `.pin` marker.
+/// Zero `hex_host` imports.
+namespace hex
+
+priv const MODEL_SLOT_PARAKEET: u64 = 0
+priv const MODEL_SLOT_COHERE: u64 = 1
+priv const MODEL_SLOT_CLEANUP: u64 = 2
+priv const MODEL_SPEECH_CATALOG_COUNT: u64 = 2
+
+priv const DL_STATE_IDLE: u64 = 0
+priv const DL_STATE_WAITING_LOCK: u64 = 1
+priv const DL_STATE_DOWNLOADING: u64 = 2
+priv const DL_STATE_VERIFYING: u64 = 3
+priv const DL_STATE_INSTALLING: u64 = 4
+priv const DL_STATE_DONE: u64 = 5
+priv const DL_STATE_CANCELLED: u64 = 6
+priv const DL_STATE_FAILED: u64 = 7
+
+priv const DL_KIND_GGUF: u64 = 0
+priv const DL_KIND_CLEANUP_ZIP: u64 = 1
+
+priv const HF_DEFAULT_ENDPOINT: str = "https://huggingface.co"
+
+priv struct DownloadableModel {
+    slot: u64
+    kind: u64
+    display_name: str
+    size_label: str
+    filename: str
+    bytes: u64
+    sha256: str
+    hf_repo: str
+    hf_rev: str
+    direct_url: str
+}
+
+priv fn core_download_model(slot: u64) -> Option<DownloadableModel> {
+    if slot == MODEL_SLOT_PARAKEET {
+        .Some(DownloadableModel {
+            slot: MODEL_SLOT_PARAKEET,
+            kind: DL_KIND_GGUF,
+            display_name: "Parakeet 0.6B",
+            size_label: "697 MB",
+            filename: "parakeet-unified-en-0.6b-Q8_0.gguf",
+            bytes: 731_357_568u64,
+            sha256: "4b50b6dd862bf6e346929aaf4f5eaacec003bfa3f56462d6c874b41ef2f38795",
+            hf_repo: "handy-computer/parakeet-unified-en-0.6b-gguf",
+            hf_rev: "7e948f21b7bdbac698d3318db9d350f1096f3b6c",
+            direct_url: "",
+        })
+    } else if slot == MODEL_SLOT_COHERE {
+        .Some(DownloadableModel {
+            slot: MODEL_SLOT_COHERE,
+            kind: DL_KIND_GGUF,
+            display_name: "Cohere Transcribe 2.0",
+            size_label: "2.2 GB",
+            filename: "cohere-transcribe-2.0-Q8_0.gguf",
+            bytes: 2_352_361_856u64,
+            sha256: "5541edf296d1c2eac72aa299d653ad750dc1161c8986e1a3df560c3f1507d9ca",
+            hf_repo: "handy-computer/cohere-transcribe-2.0-gguf",
+            hf_rev: "c5ee570b152bafdede71a08da15a10526d889209",
+            direct_url: "",
+        })
+    } else if slot == MODEL_SLOT_CLEANUP {
+        .Some(DownloadableModel {
+            slot: MODEL_SLOT_CLEANUP,
+            kind: DL_KIND_CLEANUP_ZIP,
+            display_name: "Smart Cleanup",
+            size_label: "29 MB",
+            filename: "HexCleanupTagger-3-macos.zip",
+            bytes: 30_444_561u64,
+            sha256: "7fe0c6d2d0330ad0ed7ceaf82c518cef4c04b12b28dfd12490a7dca9cdc1f603",
+            hf_repo: "",
+            hf_rev: "",
+            direct_url: "https://github.com/anomalyco/hex/releases/download/model-cleanup-tagger-3/HexCleanupTagger-3-macos.zip",
+        })
+    } else {
+        .None
+    }
+}
+
+/// Validates an optional `HF_ENDPOINT` override (matching regular Hex: plain `https://` URL,
+/// non-empty host, no credentials/query/fragment/backslash/control chars, trailing `/` stripped).
+priv fn resolve_hf_endpoint(raw: str) -> str {
+    let t = raw.trim()
+    if t.len() < 9 || !starts_with_ci(t, "https://") { return HF_DEFAULT_ENDPOINT }
+    for i in 0..t.len() {
+        let c = t.byte(i)
+        if c <= ' ' || c == 0x7fu8 || c == '@' || c == '?' || c == '#' || c == '\\' {
+            return HF_DEFAULT_ENDPOINT
+        }
+    }
+    let end = t.len()
+    while end > 8 && t.byte(end - 1) == '/' { end -= 1 }
+    if end <= 8 || t.byte(8) == '/' || t.byte(8) == ':' { return HF_DEFAULT_ENDPOINT }
+    let slash = try { t[0..end].find_from("/", 8)? } catch { NotFound => end }
+    if slash == 8 || t.byte(slash - 1) == ':' { return HF_DEFAULT_ENDPOINT }
+    t[0..end].clone()
+}
+
+priv fn core_model_download_url(m: DownloadableModel, hf_endpoint_env: str) -> str {
+    if m.direct_url.len() > 0 { return m.direct_url.clone() }
+    let base = resolve_hf_endpoint(hf_endpoint_env)
+    "${base}/${m.hf_repo}/resolve/${m.hf_rev}/${m.filename}"
+}
+
+@derive(Copy, Eq, Show)
+priv enum DataDirOs {
+    MacOs
+    Linux
+    Windows
+}
+
+priv fn current_data_dir_os() -> DataDirOs {
+    if std.os.linux() { return .Linux }
+    if std.os.windows() { return .Windows }
+    .MacOs
+}
+
+/// Resolves the shared Hex data directory (settings, history, meetings) for a target OS without
+/// touching the environment. Keeps macOS at `~/Library/Application Support/hex`, honors absolute
+/// `XDG_DATA_HOME` (else `~/.local/share/hex`) on Linux, and uses `APPDATA` (else
+/// `<home>\AppData\Roaming\hex`) on Windows.
+priv fn shared_hex_data_dir_for(home_dir: str, xdg_data_home: str, appdata: str, os: DataDirOs) -> str {
+    match os {
+        .Linux => {
+            if xdg_data_home.len() > 0 && xdg_data_home.starts_with("/") {
+                return std.path.join_in(.Posix, xdg_data_home, "hex")
+            }
+            if home_dir.len() > 0 { std.path.join_in(.Posix, home_dir, ".local/share/hex") } else { "" }
+        }
+        .Windows => {
+            if appdata.len() > 0 { return std.path.join_in(.Windows, appdata, "hex") }
+            if home_dir.len() > 0 { std.path.join_in(.Windows, home_dir, "AppData\\Roaming\\hex") } else { "" }
+        }
+        .MacOs => {
+            if home_dir.len() > 0 { std.path.join_in(.Posix, home_dir, "Library/Application Support/hex") } else { "" }
+        }
+    }
+}
+
+/// Resolves the shared Hex machine-local directory (models, logs, annotations) for a target OS.
+/// On Windows, uses `LOCALAPPDATA` (else `<home>\AppData\Local\hex`) to stay out of Roaming
+/// Profiles, matching Rust Hex; on macOS and Linux, matches `shared_hex_data_dir_for`.
+priv fn shared_hex_local_dir_for(home_dir: str, xdg_data_home: str, local_appdata: str, os: DataDirOs) -> str {
+    match os {
+        .Windows => {
+            if local_appdata.len() > 0 { return std.path.join_in(.Windows, local_appdata, "hex") }
+            if home_dir.len() > 0 { std.path.join_in(.Windows, home_dir, "AppData\\Local\\hex") } else { "" }
+        }
+        .Linux | .MacOs => shared_hex_data_dir_for(home_dir, xdg_data_home, "", os),
+    }
+}
+
+/// Pure shared Hex data directory derived from `home_dir` for the current compile target.
+priv fn shared_hex_data_dir(home_dir: str) -> str {
+    shared_hex_data_dir_for(home_dir, "", "", current_data_dir_os())
+}
+
+/// Pure shared Hex machine-local directory derived from `home_dir` for the current compile target.
+priv fn shared_hex_local_dir(home_dir: str) -> str {
+    shared_hex_local_dir_for(home_dir, "", "", current_data_dir_os())
+}
+
+/// Shared Hex data directory from process environment (`HEX_APPLICATION_SUPPORT_DIR`,
+/// `XDG_DATA_HOME` on Linux, `APPDATA` on Windows, `std.sys.home_dir()` fallback).
+priv fn shared_hex_data_dir_env() -> str needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("HEX_APPLICATION_SUPPORT_DIR") is .Some(ov) {
+        return ov
+    }
+    let home = std.sys.home_dir() ?? ""
+    let xdg = std.sys.Env.var("XDG_DATA_HOME") ?? ""
+    let appdata = std.sys.Env.var("APPDATA") ?? ""
+    shared_hex_data_dir_for(home, xdg, appdata, current_data_dir_os())
+}
+
+/// Shared Hex machine-local directory from process environment. A non-empty
+/// `HEX_APPLICATION_SUPPORT_DIR` overrides both data and local dirs into one directory,
+/// matching Rust Hex; otherwise Windows reads `LOCALAPPDATA` (else `<home>\AppData\Local\hex`).
+priv fn shared_hex_local_dir_env() -> str needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("HEX_APPLICATION_SUPPORT_DIR") is .Some(ov) {
+        return ov
+    }
+    let home = std.sys.home_dir() ?? ""
+    let xdg = std.sys.Env.var("XDG_DATA_HOME") ?? ""
+    let local_appdata = std.sys.Env.var("LOCALAPPDATA") ?? ""
+    shared_hex_local_dir_for(home, xdg, local_appdata, current_data_dir_os())
+}
+
+priv fn shared_models_dir(home_dir: str) -> str {
+    let base = shared_hex_local_dir(home_dir)
+    if base.len() == 0 { return "" }
+    path_join(base, "models")
+}
+
+priv fn shared_models_dir_env() -> str needs { std.sys.Env } {
+    let base = shared_hex_local_dir_env()
+    if base.len() == 0 { return "" }
+    path_join(base, "models")
+}
+
+@derive(Copy, Eq, Show)
+pub struct ModelDownloadSnap {
+    priv state: u64 = DL_STATE_IDLE
+    priv slot: u64 = 0
+    priv bytes_done: u64 = 0
+    priv bytes_total: u64 = 0
+    priv cleanup_warming: bool = false
+    /// `slot + 1` of the most recent failed download, or `0` when none.
+    priv failed_slot: u64 = 0
+}
+
+@derive(Copy, Eq, Show)
+priv enum ModelDownloadAction {
+    Start { slot: u64 }
+    Cancel
+}
+
+@budget(max_heap_allocs: 0)
+pub fn ModelDownloadSnap.is_active(d: ModelDownloadSnap) -> bool {
+    d.state >= DL_STATE_WAITING_LOCK && d.state <= DL_STATE_INSTALLING
+}
+
+@budget(max_heap_allocs: 0)
+pub fn ModelDownloadSnap.is_active_slot(d: ModelDownloadSnap, slot: u64) -> bool {
+    d.is_active() && d.slot == slot
+}
+
+@budget(max_heap_allocs: 0)
+pub fn ModelDownloadSnap.is_speech_active(d: ModelDownloadSnap) -> bool {
+    d.is_active() && d.slot < MODEL_SPEECH_CATALOG_COUNT
+}
+
+@budget(max_heap_allocs: 0)
+pub fn ModelDownloadSnap.percent(d: ModelDownloadSnap) -> u64 {
+    if d.bytes_total == 0 { return 0 }
+    if d.bytes_done >= d.bytes_total { return 100 }
+    (d.bytes_done * 100) / d.bytes_total
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ModelDownloadSnap.fraction(d: ModelDownloadSnap) -> f32 {
+    if d.bytes_total == 0 { return 0.0 }
+    if d.bytes_done >= d.bytes_total { return 1.0 }
+    d.bytes_done.to_f32() / d.bytes_total.to_f32()
+}
+
+priv fn dl_progress_label(d: ModelDownloadSnap) -> str {
+    if d.state == DL_STATE_WAITING_LOCK { return "Waiting…" }
+    if d.state == DL_STATE_VERIFYING { return "Verifying…" }
+    if d.state == DL_STATE_INSTALLING { return "Installing…" }
+    "Downloading ${d.percent()}%"
+}
+
+priv fn model_filename_installed(models: [InstalledModel], filename: str) -> bool {
+    for m in models {
+        if std.text.eq_ignore_ascii_case(m.filename, filename) { return true }
+    }
+    false
+}
+
+/// Number of core downloadable speech models not yet present in `models`.
+priv fn missing_core_speech_count(models: [InstalledModel]) -> u64 {
+    let n: u64 = 0
+    for s in 0..MODEL_SPEECH_CATALOG_COUNT {
+        if core_download_model(s) is .Some(m) && !model_filename_installed(models, m.filename) {
+            n += 1
+        }
+    }
+    n
+}
+
+/// Returns the catalog slot of the `idx`-th missing core speech model.
+priv fn missing_core_speech_slot_at(models: [InstalledModel], idx: u64) -> Option<u64> {
+    let k: u64 = 0
+    for s in 0..MODEL_SPEECH_CATALOG_COUNT {
+        if core_download_model(s) is .Some(m) && !model_filename_installed(models, m.filename) {
+            if k == idx { return .Some(s) }
+            k += 1
+        }
+    }
+    .None
+}
+
+priv fn model_picker_row_count(models: [InstalledModel]) -> u64 {
+    models.len() + missing_core_speech_count(models)
+}
+
+/// Display label for the Speech model header row, reflecting active speech downloads.
+priv fn model_row_display_label(snap: SettingsSnap, model_label: str, model_count: u64) -> str {
+    if snap.download.is_speech_active() && (model_count == 0 || !(snap.model_state is .Ready)) {
+        return dl_progress_label(snap.download)
+    }
+    model_row_status_label(snap.model_state, model_label, model_count)
+}
+
+/// Click hit-test for the expanded Speech model picker (installed rows + downloadable rows).
+priv fn model_picker_click(mut st: HistoryUiState, snap: SettingsSnap, list: ui.Rect, x: f32, y: f32) -> Option<HistoryUiAction> {
+    for i in 0..st.models.len() {
+        if rect_contains(picker_row_rect(list, i), x, y) {
+            st.picker = .Closed
+            st.dirty = true
+            return .Some(.SelectModel { path: st.models[i].path.clone() })
+        }
+    }
+    let miss_n = missing_core_speech_count(st.models.view_of())
+    for j in 0..miss_n {
+        if rect_contains(picker_row_rect(list, st.models.len() + j), x, y) {
+            if missing_core_speech_slot_at(st.models.view_of(), j) is .Some(slot) {
+                if snap.download.is_active_slot(slot) {
+                    return .Some(.ModelDownload { act: .Cancel })
+                }
+                return .Some(.ModelDownload { act: .Start { slot } })
+            }
+        }
+    }
+    .None
+}
+
+/// Draws installed speech models followed by any missing core downloadable models.
+priv fn draw_model_picker_list(
+    mut fb: ui.engine.FrameBuffers,
+    mut tb: Vec<u8>,
+    list: ui.Rect,
+    page: ui.Rect,
+    st: HistoryUiState,
+    snap: SettingsSnap,
+    ptr: Pointer,
+    pal: Palette,
+) {
+    if list.h < 0.5 { return }
+    let clip = rect_intersect(ui.Rect.new(list.x + 1.0, list.y, list.w - 2.0, list.h), page)
+    fill_rect(mut fb, clip, clip, 0.0, pal.picker_well)
+    for i in 0..st.models.len() {
+        let r = picker_row_rect(list, i)
+        let fx = if rect_contains(clip, ptr.hover_x, ptr.hover_y) { ptr.on(r) } else { Interact.Idle }
+        draw_hover_pill(mut fb, r, clip, DS_R_BADGE, fx, pal)
+        let cy = r.y + r.h * 0.5
+        let x = r.x + DS_ROW_PX
+        let is_act = st.models[i].active
+        if is_act {
+            push_symbol(mut fb, mut tb, ui.Rect.new(x + 1.0, cy - 6.5, 13.0, 13.0), clip, "checkmark", DS_FONT_SUB, ICON_WEIGHT_MEDIUM, pal.accent)
+        }
+        let face = if is_act { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }
+        push_text(mut fb, mut tb, text_line(x + DS_ROW_ICON_W, cy, r.w * 0.62, DS_FONT_BODY), clip, st.models[i].display_name, DS_FONT_BODY, face, TEXT_ALIGN_LEFT, pal.label_primary)
+        push_text(mut fb, mut tb, text_line(r.x + r.w * 0.6, cy, r.w * 0.4 - DS_ROW_PX, DS_FONT_CAPTION), clip, format_model_size(st.models[i].size_mb), DS_FONT_CAPTION, ui.FACE_REGULAR, TEXT_ALIGN_RIGHT, pal.label_tertiary)
+    }
+    let miss_n = missing_core_speech_count(st.models.view_of())
+    for j in 0..miss_n {
+        let .Some(slot) = missing_core_speech_slot_at(st.models.view_of(), j) else { continue }
+        let .Some(m) = core_download_model(slot) else { continue }
+        let r = picker_row_rect(list, st.models.len() + j)
+        let fx = if rect_contains(clip, ptr.hover_x, ptr.hover_y) { ptr.on(r) } else { Interact.Idle }
+        draw_hover_pill(mut fb, r, clip, DS_R_BADGE, fx, pal)
+        let cy = r.y + r.h * 0.5
+        let x = r.x + DS_ROW_PX
+        let active_dl = snap.download.is_active_slot(slot)
+        let sym = if active_dl { "xmark.circle" } else { "arrow.down.circle" }
+        let sym_col = if active_dl { pal.warning } else { pal.accent }
+        push_symbol(mut fb, mut tb, ui.Rect.new(x + 1.0, cy - 6.5, 13.0, 13.0), clip, sym, DS_FONT_SUB, ICON_WEIGHT_MEDIUM, sym_col)
+        push_text(mut fb, mut tb, text_line(x + DS_ROW_ICON_W, cy, r.w * 0.56, DS_FONT_BODY), clip, m.display_name, DS_FONT_BODY, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_primary)
+        let (detail, dcol) = if active_dl {
+            ("${dl_progress_label(snap.download)} · Cancel", pal.label_secondary)
+        } else if snap.download.failed_slot == slot + 1 {
+            ("Retry · ${m.size_label}", pal.danger)
+        } else {
+            ("Download · ${m.size_label}", pal.accent)
+        }
+        push_text(mut fb, mut tb, text_line(r.x + r.w * 0.52, cy, r.w * 0.48 - DS_ROW_PX, DS_FONT_CAPTION), clip, detail, DS_FONT_CAPTION, ui.FACE_MEDIUM, TEXT_ALIGN_RIGHT, dcol)
+        if active_dl && snap.download.state == DL_STATE_DOWNLOADING {
+            let bw = (r.w - DS_ROW_PX * 2.0) * snap.download.fraction()
+            if bw > 1.0 {
+                fill_rect(mut fb, ui.Rect.new(x, r.y + r.h - 2.5, bw, 2.0), clip, 1.0, pal.accent)
+            }
+        }
+    }
+}
+
+/// The downloadable Cleanup v3 tagger archive is a macOS-only CoreML bundle.
+priv fn cleanup_model_download_supported() -> bool {
+    std.os.macos()
+}
+
+priv fn cleanup_button_label(snap: SettingsSnap) -> str {
+    if snap.download.is_active_slot(MODEL_SLOT_CLEANUP) { "Cancel" }
+    else if snap.download.failed_slot == MODEL_SLOT_CLEANUP + 1 { "Retry" }
+    else { "Download" }
+}
+
+priv fn cleanup_button_rect(row: ui.Rect, snap: SettingsSnap) -> ui.Rect {
+    let bw = push_button_w("", cleanup_button_label(snap))
+    ui.Rect.new(row.x + row.w - DS_ROW_PX - bw, row.y + (row.h - DS_SEG_H) * 0.5, bw, DS_SEG_H)
+}
+
+priv fn cleanup_pref_click(row: ui.Rect, snap: SettingsSnap, x: f32, y: f32) -> HistoryUiAction {
+    if snap.cleanup_available || !cleanup_model_download_supported() {
+        return if rect_contains(slop(row_switch_rect(row), 6.0), x, y) { .ToggleCleanup } else { .None }
+    }
+    if snap.download.cleanup_warming && !snap.download.is_active_slot(MODEL_SLOT_CLEANUP) {
+        return .None
+    }
+    if rect_contains(slop(cleanup_button_rect(row, snap), 2.0), x, y) {
+        if snap.download.is_active_slot(MODEL_SLOT_CLEANUP) {
+            return .ModelDownload { act: .Cancel }
+        }
+        return .ModelDownload { act: .Start { slot: MODEL_SLOT_CLEANUP } }
+    }
+    .None
+}
+
+priv fn draw_cleanup_pref_row(
+    mut fb: ui.engine.FrameBuffers,
+    mut tb: Vec<u8>,
+    row: ui.Rect,
+    snap: SettingsSnap,
+    sw_anim: Spring,
+    ptr: Pointer,
+    clip: ui.Rect,
+    pal: Palette,
+) {
+    if snap.cleanup_available || !cleanup_model_download_supported() {
+        let sw = row_switch_rect(row)
+        let tw = row.w - DS_ROW_PX * 3.0 - DS_SWITCH_W
+        draw_row_icon_text(mut fb, mut tb, row, tw, clip, "text.badge.checkmark", "Clean up speech", "", pal)
+        draw_switch(mut fb, sw, clip, sw_anim.x, sw_anim.v, ptr.on(slop(sw, 6.0)), pal)
+        return
+    }
+    let cy = row.y + row.h * 0.5
+    if snap.download.cleanup_warming && !snap.download.is_active_slot(MODEL_SLOT_CLEANUP) {
+        draw_row_icon_text(mut fb, mut tb, row, row.w * 0.65, clip, "text.badge.checkmark", "Clean up speech", "", pal)
+        push_text(mut fb, mut tb, text_line(row.x + row.w * 0.6, cy, row.w * 0.4 - DS_ROW_PX, DS_FONT_CAPTION), clip, "Warming…", DS_FONT_CAPTION, ui.FACE_REGULAR, TEXT_ALIGN_RIGHT, pal.label_tertiary)
+        return
+    }
+    let lbl = cleanup_button_label(snap)
+    let btn = cleanup_button_rect(row, snap)
+    let note = if snap.download.is_active_slot(MODEL_SLOT_CLEANUP) {
+        dl_progress_label(snap.download)
+    } else if snap.download.failed_slot == MODEL_SLOT_CLEANUP + 1 {
+        "Download failed"
+    } else {
+        "29 MB"
+    }
+    let note_col = if snap.download.failed_slot == MODEL_SLOT_CLEANUP + 1 && !snap.download.is_active_slot(MODEL_SLOT_CLEANUP) {
+        pal.danger
+    } else {
+        pal.label_tertiary
+    }
+    let note_w = approx_text_w(note, DS_FONT_CAPTION) * 1.1
+    let text_w = hex_dsp.f32_max(btn.x - note_w - DS_SPACE_3 - row.x - DS_ROW_PX, 60.0)
+    draw_row_icon_text(mut fb, mut tb, row, text_w, clip, "text.badge.checkmark", "Clean up speech", "", pal)
+    push_text(mut fb, mut tb, text_line(btn.x - note_w - DS_SPACE_2, cy, note_w, DS_FONT_CAPTION), clip, note, DS_FONT_CAPTION, ui.FACE_REGULAR, TEXT_ALIGN_RIGHT, note_col)
+    draw_push_button(mut fb, mut tb, btn, clip, "", lbl, ButtonTone.Plain, ptr.on(btn), pal)
+}

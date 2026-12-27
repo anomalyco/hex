@@ -1,0 +1,784 @@
+/// Pure-Blood RGBA8 pixel compositor, 4-mode destructive redaction engine,
+/// optional gradient frame/shadow exporter, and `pkg/image` PNG/JPEG I/O.
+/// Zero `hex_host` references; redactions genuinely overwrite underlying RGBA pixels.
+namespace hex
+
+priv fn se_scan_has_alpha(px: [u8]) -> bool {
+    let i: u64 = 3
+    let n = px.len()
+    while i < n {
+        if px[i] < 255 { return true }
+        i += 4
+    }
+    false
+}
+
+priv fn se_image_clone(src: ShotImage) -> ShotImage {
+    ShotImage { w: src.w, h: src.h, has_alpha: src.has_alpha, pixels: src.pixels.clone() }
+}
+
+/// Returns an alpha-weighted box-downscaled copy when `src` exceeds `max_dim` on either axis,
+/// or `.None` when it already fits. Leaves `src` untouched for coordinates and full-res export.
+priv fn se_downscale_preview(src: ShotImage, max_dim: u32) -> Option<ShotImage> {
+    let (dw, dh) = se_fit_max_dim(src.w, src.h, max_dim)
+    if dw == 0 || dh == 0 || (dw == src.w && dh == src.h) { return .None }
+    let sw = src.w.to_u64()
+    let sh = src.h.to_u64()
+    let px = src.pixels.view_of()
+    if px.len() < sw * sh * 4 { return .None }
+    let uw = dw.to_u64()
+    let uh = dh.to_u64()
+    let out: Vec<u8> = Vec.filled(uw * uh * 4, 0u8)
+    for dy in 0..uh {
+        let y0 = dy * sh / uh
+        let y1 = std.num.max(y0 + 1, (dy + 1) * sh / uh)
+        for dx in 0..uw {
+            let x0 = dx * sw / uw
+            let x1 = std.num.max(x0 + 1, (dx + 1) * sw / uw)
+            let (sr, sg, sb, sa): (u64, u64, u64, u64) = (0, 0, 0, 0)
+            for sy in y0..y1 {
+                let row = sy * sw
+                for sx in x0..x1 {
+                    let o = (row + sx) * 4
+                    let a = px[o + 3].to_u64()
+                    sr += px[o].to_u64() * a
+                    sg += px[o + 1].to_u64() * a
+                    sb += px[o + 2].to_u64() * a
+                    sa += a
+                }
+            }
+            let cnt = (y1 - y0) * (x1 - x0)
+            let dst = (dy * uw + dx) * 4
+            if sa > 0 {
+                let ha = sa / 2
+                out[dst] = ((sr + ha) / sa).to_u8()
+                out[dst + 1] = ((sg + ha) / sa).to_u8()
+                out[dst + 2] = ((sb + ha) / sa).to_u8()
+                out[dst + 3] = ((sa + cnt / 2) / cnt).to_u8()
+            }
+        }
+    }
+    .Some(ShotImage { w: dw, h: dh, has_alpha: src.has_alpha, pixels: move out })
+}
+
+priv fn se_image_err_text(e: image.Error) -> str {
+    match e {
+        .Malformed => "malformed image data"
+        .Unsupported => "unsupported image format"
+        .PixelLimit { w, h } => "image exceeds pixel limit (${w}x${h})"
+    }
+}
+
+/// Decodes PNG/JPEG/WebP/BMP/GIF/QOI/PPM bytes into straight-alpha RGBA8 via `pkg/image`.
+priv fn se_load_image_bytes(bytes: [u8]) -> Result<ShotImage, str> {
+    if bytes.is_empty() { return .Err("empty image file") }
+    if bytes.len() > SE_MAX_FILE_BYTES { return .Err("image exceeds 64 MiB limit") }
+    let caps = image.Caps { max_pixels: SE_MAX_PIXELS, max_chunks: image.DEFAULT_MAX_CHUNKS }
+    let dec = try {
+        image.decode(bytes, caps)?
+    } catch {
+        e => return .Err(se_image_err_text(e))
+    }
+    if !se_dims_valid(dec.w, dec.h) { return .Err("invalid image dimensions (${dec.w}x${dec.h})") }
+    let need = dec.w.to_u64() * dec.h.to_u64() * 4
+    if dec.pixels.len() < need { return .Err("truncated decoded pixel buffer") }
+    let has_a = se_scan_has_alpha(dec.pixels.view_of())
+    .Ok(ShotImage { w: dec.w, h: dec.h, has_alpha: has_a, pixels: move dec.pixels })
+}
+
+priv fn se_is_symlink(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        let _ = std.sys.Fs.read_link(path)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// Loads a regular, non-symlink image file (<= 64 MiB, <= 16384 px per axis).
+priv fn se_load_image_file(path: str) -> Result<ShotImage, str> needs { std.sys.Fs } {
+    let p = path.trim()
+    if p.is_empty() || p.len() >= 4096 || p.ends_with("/") { return .Err("invalid image path") }
+    if se_is_symlink(p) { return .Err("refusing symlinked image") }
+    let st = try { std.sys.Fs.stat(p)? } catch { std.sys.IoError { .. } => return .Err("could not stat image") }
+    if !(st.kind is std.sys.FileKind.File) { return .Err("not a regular file") }
+    if st.len == 0 { return .Err("empty image file") }
+    if st.len > SE_MAX_FILE_BYTES { return .Err("image exceeds 64 MiB limit") }
+    let raw = try { std.sys.Fs.read(p)? } catch { std.sys.IoError { .. } => return .Err("could not read image") }
+    se_load_image_bytes(raw.view_of())
+}
+
+priv fn se_encode_png(img: ShotImage) -> Result<Vec<u8>, str> {
+    if !se_dims_valid(img.w, img.h) { return .Err("invalid image dimensions") }
+    let src = image.Image { w: img.w, h: img.h, pixels: img.pixels.clone() }
+    try { .Ok(image.png_encode(src)?) } catch { e => .Err(se_image_err_text(e)) }
+}
+
+priv fn se_encode_jpeg(img: ShotImage, quality: u32) -> Result<Vec<u8>, str> {
+    if !se_dims_valid(img.w, img.h) { return .Err("invalid image dimensions") }
+    let q = if quality < 1 { 1u32 } else if quality > 100 { 100u32 } else { quality }
+    let src = image.Image { w: img.w, h: img.h, pixels: img.pixels.clone() }
+    try { .Ok(image.jpeg_encode(src, q)?) } catch { e => .Err(se_image_err_text(e)) }
+}
+
+priv fn se_path_is_jpeg(path: str) -> bool {
+    let low = std.text.lower(path.trim())
+    low.ends_with(".jpg") || low.ends_with(".jpeg")
+}
+
+/// Encodes `img` (JPEG q=92 for `.jpg`/`.jpeg`, PNG otherwise) and writes atomically via a
+/// sibling temp file + rename. Refuses symlink targets.
+priv fn se_save_image_file(path: str, img: ShotImage, nonce: u64) -> Result<(), str> needs { std.sys.Fs } {
+    let p = path.trim()
+    if p.is_empty() || p.len() >= 4096 || p.ends_with("/") { return .Err("invalid output path") }
+    if se_is_symlink(p) { return .Err("refusing symlinked output path") }
+    let encoded = if se_path_is_jpeg(p) { se_encode_jpeg(img, 92) } else { se_encode_png(img) }
+    let .Ok(bytes) = encoded else {
+        return match encoded { .Err(e) => .Err(e), .Ok(_) => .Err("encode failed") }
+    }
+    let dir = path_dirname(p)
+    if !dir.is_empty() {
+        let _ = try {
+            std.sys.Fs.make_dir_all(dir)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+    }
+    let tmp = "${p}.bh-tmp-${nonce}"
+    if se_is_symlink(tmp) { return .Err("refusing symlinked temp path") }
+    let err = if (try std.sys.Fs.write(tmp, bytes)).is_err() { "could not write image file" }
+        else if (try std.sys.Fs.rename(tmp, p)).is_err() { "could not replace output file" }
+        else { "" }
+    if !err.is_empty() {
+        let _ = try {
+            std.sys.Fs.remove(tmp)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        return .Err(err)
+    }
+    .Ok(())
+}
+
+// ---- Low-level straight-alpha sRGB pixel blending & SDF primitives ----
+
+@budget(max_heap_allocs: 0)
+priv fn se_clamp_i64(v: i64, lo: i64, hi: i64) -> i64 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn se_px_blend(mut img: ShotImage, x: u64, y: u64, rgb: u32, alpha: f32) {
+    let sa = ui.clamp01(alpha)
+    if sa <= 0.002 { return }
+    let off = (y * img.w.to_u64() + x) * 4
+    let sr = ((rgb >> 16) & 255).to_f32()
+    let sg = ((rgb >> 8) & 255).to_f32()
+    let sb = (rgb & 255).to_f32()
+    if sa >= 0.998 {
+        img.pixels[off] = (sr + 0.5).to_u8()
+        img.pixels[off + 1] = (sg + 0.5).to_u8()
+        img.pixels[off + 2] = (sb + 0.5).to_u8()
+        img.pixels[off + 3] = 255
+        return
+    }
+    let da = img.pixels[off + 3].to_f32() / 255.0
+    let inv = 1.0 - sa
+    let oa = sa + da * inv
+    if oa <= 0.0001 { return }
+    let dr = img.pixels[off].to_f32()
+    let dg = img.pixels[off + 1].to_f32()
+    let db = img.pixels[off + 2].to_f32()
+    let w_d = da * inv
+    img.pixels[off] = hex_dsp.f32_clamp((sr * sa + dr * w_d) / oa + 0.5, 0.0, 255.0).to_u8()
+    img.pixels[off + 1] = hex_dsp.f32_clamp((sg * sa + dg * w_d) / oa + 0.5, 0.0, 255.0).to_u8()
+    img.pixels[off + 2] = hex_dsp.f32_clamp((sb * sa + db * w_d) / oa + 0.5, 0.0, 255.0).to_u8()
+    img.pixels[off + 3] = hex_dsp.f32_clamp(oa * 255.0 + 0.5, 0.0, 255.0).to_u8()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn se_bounds_i64(x0: f32, y0: f32, x1: f32, y1: f32, w: u32, h: u32) -> (u64, u64, u64, u64) {
+    let iw = w.to_i64()
+    let ih = h.to_i64()
+    let lx = se_clamp_i64(std.f32.floor(x0).to_i64(), 0, iw).to_u64()
+    let ty = se_clamp_i64(std.f32.floor(y0).to_i64(), 0, ih).to_u64()
+    let rx = se_clamp_i64(std.f32.ceil(x1).to_i64(), 0, iw).to_u64()
+    let by = se_clamp_i64(std.f32.ceil(y1).to_i64(), 0, ih).to_u64()
+    (lx, ty, rx, by)
+}
+
+/// Anti-aliased round-cap capsule segment (used for lines, arrows, pen strokes, and export glyphs).
+priv fn se_px_capsule(mut img: ShotImage, ax: f32, ay: f32, bx: f32, by: f32, rad: f32, rgb: u32, alpha: f32) {
+    if img.w == 0 || img.h == 0 || alpha <= 0.002 { return }
+    let r = hex_dsp.f32_max(rad, 0.4)
+    let pad = r + 1.5
+    let (x0, y0, x1, y1) = se_bounds_i64(min_f32(ax, bx) - pad, min_f32(ay, by) - pad, hex_dsp.f32_max(ax, bx) + pad, hex_dsp.f32_max(ay, by) + pad, img.w, img.h)
+    let dx = bx - ax
+    let dy = by - ay
+    let l2 = dx * dx + dy * dy
+    for y in y0..y1 {
+        let py = y.to_f32() + 0.5
+        for x in x0..x1 {
+            let px = x.to_f32() + 0.5
+            let t = if l2 <= 0.0001 { 0.0 } else { hex_dsp.f32_clamp(((px - ax) * dx + (py - ay) * dy) / l2, 0.0, 1.0) }
+            let d = std.f32.hypot(px - (ax + t * dx), py - (ay + t * dy)) - r
+            let cov = ui.clamp01(0.5 - d)
+            if cov > 0.0 { se_px_blend(mut img, x, y, rgb, alpha * cov) }
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn se_sdf_rrect(px: f32, py: f32, cx: f32, cy: f32, hx: f32, hy: f32, rad: f32) -> f32 {
+    let r = min_f32(hex_dsp.f32_max(rad, 0.0), min_f32(hx, hy))
+    let qx = std.f32.abs(px - cx) - (hx - r)
+    let qy = std.f32.abs(py - cy) - (hy - r)
+    let ox = hex_dsp.f32_max(qx, 0.0)
+    let oy = hex_dsp.f32_max(qy, 0.0)
+    std.f32.hypot(ox, oy) + min_f32(hex_dsp.f32_max(qx, qy), 0.0) - r
+}
+
+priv fn se_px_rrect(mut img: ShotImage, rect: ShotRect, rad: f32, stroke_w: f32, filled: bool, rgb: u32, alpha: f32) {
+    if rect.w <= 0.2 || rect.h <= 0.2 || alpha <= 0.002 { return }
+    let hw = if filled { 0.0 } else { hex_dsp.f32_max(stroke_w * 0.5, 0.5) }
+    let pad = hw + 1.5
+    let (x0, y0, x1, y1) = se_bounds_i64(rect.x - pad, rect.y - pad, rect.x + rect.w + pad, rect.y + rect.h + pad, img.w, img.h)
+    let cx = rect.x + rect.w * 0.5
+    let cy = rect.y + rect.h * 0.5
+    let hx = rect.w * 0.5
+    let hy = rect.h * 0.5
+    for y in y0..y1 {
+        let py = y.to_f32() + 0.5
+        for x in x0..x1 {
+            let d = se_sdf_rrect(x.to_f32() + 0.5, py, cx, cy, hx, hy, rad)
+            let cov = if filled { ui.clamp01(0.5 - d) } else { ui.clamp01(0.5 - (std.f32.abs(d) - hw)) }
+            if cov > 0.0 { se_px_blend(mut img, x, y, rgb, alpha * cov) }
+        }
+    }
+}
+
+priv fn se_px_rrect_shadow(mut img: ShotImage, rect: ShotRect, rad: f32, blur: f32, dy: f32, alpha: f32) {
+    if rect.w <= 0.2 || rect.h <= 0.2 || alpha <= 0.002 || blur <= 0.1 { return }
+    let pad = blur * 2.0 + 2.0
+    let (x0, y0, x1, y1) = se_bounds_i64(rect.x - pad, rect.y + dy - pad, rect.x + rect.w + pad, rect.y + rect.h + dy + pad, img.w, img.h)
+    let cx = rect.x + rect.w * 0.5
+    let cy = rect.y + rect.h * 0.5 + dy
+    let hx = rect.w * 0.5
+    let hy = rect.h * 0.5
+    for y in y0..y1 {
+        let py = y.to_f32() + 0.5
+        for x in x0..x1 {
+            let d = se_sdf_rrect(x.to_f32() + 0.5, py, cx, cy, hx, hy, rad)
+            let t = if d <= 0.0 { 1.0 } else { std.f32.exp(-(d * d) / (blur * blur * 0.65)) }
+            if t > 0.004 { se_px_blend(mut img, x, y, 0x000000, alpha * t) }
+        }
+    }
+}
+
+/// Anti-aliased ellipse (gradient-normalized implicit SDF for crisp arbitrary aspect ratios).
+priv fn se_px_ellipse(mut img: ShotImage, rect: ShotRect, stroke_w: f32, filled: bool, rgb: u32, alpha: f32) {
+    if rect.w <= 0.5 || rect.h <= 0.5 || alpha <= 0.002 { return }
+    let rx = rect.w * 0.5
+    let ry = rect.h * 0.5
+    let cx = rect.x + rx
+    let cy = rect.y + ry
+    let hw = if filled { 0.0 } else { hex_dsp.f32_max(stroke_w * 0.5, 0.5) }
+    let pad = hw + 1.5
+    let (x0, y0, x1, y1) = se_bounds_i64(rect.x - pad, rect.y - pad, rect.x + rect.w + pad, rect.y + rect.h + pad, img.w, img.h)
+    for y in y0..y1 {
+        let dy = (y.to_f32() + 0.5) - cy
+        let ny = dy / ry
+        let gy = dy / (ry * ry)
+        for x in x0..x1 {
+            let dx = (x.to_f32() + 0.5) - cx
+            let nx = dx / rx
+            let k0 = std.f32.hypot(nx, ny)
+            let d = if k0 <= 0.0001 { -min_f32(rx, ry) } else {
+                let k1 = hex_dsp.f32_max(std.f32.hypot(dx / (rx * rx), gy), 0.00001)
+                k0 * (k0 - 1.0) / k1
+            }
+            let cov = if filled { ui.clamp01(0.5 - d) } else { ui.clamp01(0.5 - (std.f32.abs(d) - hw)) }
+            if cov > 0.0 { se_px_blend(mut img, x, y, rgb, alpha * cov) }
+        }
+    }
+}
+
+priv fn se_px_spotlight(mut img: ShotImage, hole: ShotRect, dim: u8) {
+    let a = hex_dsp.f32_clamp(dim.to_f32() / 100.0, 0.0, 0.95)
+    if a <= 0.002 { return }
+    let iw = img.w.to_u64()
+    let ih = img.h.to_u64()
+    let cx = hole.x + hole.w * 0.5
+    let cy = hole.y + hole.h * 0.5
+    let hx = hex_dsp.f32_max(hole.w * 0.5, 0.0)
+    let hy = hex_dsp.f32_max(hole.h * 0.5, 0.0)
+    let rad = min_f32(6.0, min_f32(hx, hy))
+    for y in 0..ih {
+        let py = y.to_f32() + 0.5
+        for x in 0..iw {
+            let d = se_sdf_rrect(x.to_f32() + 0.5, py, cx, cy, hx, hy, rad)
+            let cov = ui.clamp01(d + 0.5)
+            if cov > 0.0 { se_px_blend(mut img, x, y, 0x000000, a * cov) }
+        }
+    }
+}
+
+// ---- 4-mode destructive redaction (genuinely destroys underlying pixels) ----
+
+@budget(max_heap_allocs: 0)
+priv fn se_box_radius(sigma: f32) -> u64 {
+    let r = std.f32.round(std.f32.sqrt(sigma * sigma + 0.25) - 0.5)
+    if r < 1.0 { 1 } else if r > 96.0 { 96 } else { r.to_u64() }
+}
+
+/// 1-D horizontal + vertical sliding-window box blur on a tightly packed RGB (3-byte) buffer.
+priv fn se_box_blur_rgb_pass(src: [u8], mut tmp: Vec<u8>, mut dst: Vec<u8>, w: u64, h: u64, rad: u64) {
+    let r = rad.to_i64()
+    let wi = w.to_i64()
+    let hi = h.to_i64()
+    let win = (rad * 2 + 1)
+    let half = win / 2
+    for y in 0..h {
+        let row = y * w * 3
+        let sr: u64 = 0
+        let sg: u64 = 0
+        let sb: u64 = 0
+        for k in 0..win {
+            let sx = se_clamp_i64(k.to_i64() - r, 0, wi - 1).to_u64()
+            let o = row + sx * 3
+            sr += src[o].to_u64()
+            sg += src[o + 1].to_u64()
+            sb += src[o + 2].to_u64()
+        }
+        for x in 0..w {
+            let o = row + x * 3
+            tmp[o] = ((sr + half) / win).to_u8()
+            tmp[o + 1] = ((sg + half) / win).to_u8()
+            tmp[o + 2] = ((sb + half) / win).to_u8()
+            let out_x = se_clamp_i64(x.to_i64() - r, 0, wi - 1).to_u64()
+            let in_x = se_clamp_i64(x.to_i64() + r + 1, 0, wi - 1).to_u64()
+            let oo = row + out_x * 3
+            let io = row + in_x * 3
+            sr = sr + src[io].to_u64() - src[oo].to_u64()
+            sg = sg + src[io + 1].to_u64() - src[oo + 1].to_u64()
+            sb = sb + src[io + 2].to_u64() - src[oo + 2].to_u64()
+        }
+    }
+    let stride = w * 3
+    for x in 0..w {
+        let col = x * 3
+        let sr: u64 = 0
+        let sg: u64 = 0
+        let sb: u64 = 0
+        for k in 0..win {
+            let sy = se_clamp_i64(k.to_i64() - r, 0, hi - 1).to_u64()
+            let o = sy * stride + col
+            sr += tmp[o].to_u64()
+            sg += tmp[o + 1].to_u64()
+            sb += tmp[o + 2].to_u64()
+        }
+        for y in 0..h {
+            let o = y * stride + col
+            dst[o] = ((sr + half) / win).to_u8()
+            dst[o + 1] = ((sg + half) / win).to_u8()
+            dst[o + 2] = ((sb + half) / win).to_u8()
+            let out_y = se_clamp_i64(y.to_i64() - r, 0, hi - 1).to_u64()
+            let in_y = se_clamp_i64(y.to_i64() + r + 1, 0, hi - 1).to_u64()
+            let oo = out_y * stride + col
+            let io = in_y * stride + col
+            sr = sr + tmp[io].to_u64() - tmp[oo].to_u64()
+            sg = sg + tmp[io + 1].to_u64() - tmp[oo + 1].to_u64()
+            sb = sb + tmp[io + 2].to_u64() - tmp[oo + 2].to_u64()
+        }
+    }
+}
+
+priv fn se_apply_redact(mut img: ShotImage, rect: ShotRect, mode: ShotRedactMode, strength: u8, scale: f32) {
+    let (x0, y0, x1, y1) = se_bounds_i64(rect.x, rect.y, rect.x + rect.w, rect.y + rect.h, img.w, img.h)
+    if x1 <= x0 || y1 <= y0 { return }
+    let rw = x1 - x0
+    let rh = y1 - y0
+    let iw = img.w.to_u64()
+    let str_f = hex_dsp.f32_clamp(strength.to_f32(), 1.0, 100.0)
+    let sc = hex_dsp.f32_max(scale, 1.0)
+    if mode is .Black {
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let o = (y * iw + x) * 4
+                img.pixels[o] = 0
+                img.pixels[o + 1] = 0
+                img.pixels[o + 2] = 0
+                img.pixels[o + 3] = 255
+            }
+        }
+        return
+    }
+    if mode is .Pixelate {
+        let blk_f = std.f32.round((2.0 + str_f * 0.24) * sc)
+        let blk: u64 = if blk_f < 2.0 { 2 } else { blk_f.to_u64() }
+        let by = y0
+        while by < y1 {
+            let by1 = if by + blk < y1 { by + blk } else { y1 }
+            let bx = x0
+            while bx < x1 {
+                let bx1 = if bx + blk < x1 { bx + blk } else { x1 }
+                let sr: u64 = 0
+                let sg: u64 = 0
+                let sb: u64 = 0
+                let cnt: u64 = 0
+                for y in by..by1 {
+                    for x in bx..bx1 {
+                        let o = (y * iw + x) * 4
+                        sr += img.pixels[o].to_u64()
+                        sg += img.pixels[o + 1].to_u64()
+                        sb += img.pixels[o + 2].to_u64()
+                        cnt += 1
+                    }
+                }
+                let half = cnt / 2
+                let ar = ((sr + half) / cnt).to_u8()
+                let ag = ((sg + half) / cnt).to_u8()
+                let ab = ((sb + half) / cnt).to_u8()
+                for y in by..by1 {
+                    for x in bx..bx1 {
+                        let o = (y * iw + x) * 4
+                        img.pixels[o] = ar
+                        img.pixels[o + 1] = ag
+                        img.pixels[o + 2] = ab
+                        img.pixels[o + 3] = 255
+                    }
+                }
+                bx += blk
+            }
+            by += blk
+        }
+        return
+    }
+    // 3-pass separable box blur: `Secure` synthesizes a dummy document mask (never reads source pixels);
+    // `Smooth` blurs the clamped source region in-place.
+    let n3 = rw * rh * 3
+    let buf_a: Vec<u8> = Vec.filled(n3, 0u8)
+    let buf_t: Vec<u8> = Vec.filled(n3, 0u8)
+    let buf_b: Vec<u8> = Vec.filled(n3, 0u8)
+    let rad = if mode is .Secure {
+        let step = hex_dsp.f32_max(12.0 * sc, 2.0)
+        let fh = rh.to_f32()
+        for y in 0..rh {
+            let yf = y.to_f32()
+            for x in 0..rw {
+                let xf = x.to_f32()
+                let idx = std.f32.floor(xf / step)
+                let rel = xf - idx * step
+                let bw = (5.0 + (idx.to_u64() % 7).to_f32()) * sc * 0.7
+                let top = fh * 0.25
+                let bh = fh * (0.35 + 0.2 * std.f32.sin(idx))
+                let is_ink = rel < bw && yf >= top && yf <= top + bh
+                let o = (y * rw + x) * 3
+                buf_a[o] = if is_ink { 0x67 } else { 0xc7 }
+                buf_a[o + 1] = if is_ink { 0x72 } else { 0xcb }
+                buf_a[o + 2] = if is_ink { 0x7f } else { 0xd1 }
+            }
+        }
+        se_box_radius((3.0 + str_f * 0.23) * sc)
+    } else {
+        for y in 0..rh {
+            for x in 0..rw {
+                let so = ((y0 + y) * iw + (x0 + x)) * 4
+                let o = (y * rw + x) * 3
+                buf_a[o] = img.pixels[so]
+                buf_a[o + 1] = img.pixels[so + 1]
+                buf_a[o + 2] = img.pixels[so + 2]
+            }
+        }
+        se_box_radius((1.0 + str_f * 0.24) * sc)
+    }
+    se_box_blur_rgb_pass(buf_a.view_of(), mut buf_t, mut buf_b, rw, rh, rad)
+    se_box_blur_rgb_pass(buf_b.view_of(), mut buf_t, mut buf_a, rw, rh, rad)
+    se_box_blur_rgb_pass(buf_a.view_of(), mut buf_t, mut buf_b, rw, rh, rad)
+    for y in 0..rh {
+        for x in 0..rw {
+            let o = (y * rw + x) * 3
+            let doff = ((y0 + y) * iw + (x0 + x)) * 4
+            img.pixels[doff] = buf_b[o]
+            img.pixels[doff + 1] = buf_b[o + 1]
+            img.pixels[doff + 2] = buf_b[o + 2]
+            img.pixels[doff + 3] = 255
+        }
+    }
+}
+
+// ---- Mark rasterization, crop, gradient frame, and full export ----
+
+priv fn se_raster_mark(mut img: ShotImage, m: ShotMark, scale: f32, dim: u8) {
+    if m.pts.is_empty() { return }
+    let s = m.style
+    let lw = hex_dsp.f32_max(s.size.to_f32() * scale, 1.0)
+    match m.tool {
+        .Select | .Crop => ()
+        .Pen => {
+            if m.pts.len() == 1 {
+                se_px_capsule(mut img, m.pts[0].x, m.pts[0].y, m.pts[0].x, m.pts[0].y, lw * 0.5, s.color, 1.0)
+            } else {
+                for i in 1..m.pts.len() {
+                    se_px_capsule(mut img, m.pts[i - 1].x, m.pts[i - 1].y, m.pts[i].x, m.pts[i].y, lw * 0.5, s.color, 1.0)
+                }
+            }
+        }
+        .Line | .Arrow => {
+            if m.pts.len() < 2 { return }
+            let a = m.pts[0]
+            let b = m.pts[m.pts.len() - 1]
+            se_px_capsule(mut img, a.x, a.y, b.x, b.y, lw * 0.5, s.color, 1.0)
+            if m.tool is .Arrow && se_arrow_head_pts(a, b, s.size, scale) is .Some((hl, hr)) {
+                se_px_capsule(mut img, b.x, b.y, hl.x, hl.y, lw * 0.5, s.color, 1.0)
+                se_px_capsule(mut img, b.x, b.y, hr.x, hr.y, lw * 0.5, s.color, 1.0)
+            }
+        }
+        .Rect => {
+            let r = se_mark_bounds(m, scale)
+            let rad = if s.rounded { se_round_radius(r.w, r.h, scale) } else { 0.0 }
+            se_px_rrect(mut img, r, rad, lw, s.filled, s.color, 1.0)
+        }
+        .Ellipse => {
+            se_px_ellipse(mut img, se_mark_bounds(m, scale), lw, s.filled, s.color, 1.0)
+        }
+        .Highlight => {
+            let r = se_mark_bounds(m, scale)
+            let op = hex_dsp.f32_clamp(s.opacity.to_f32() / 100.0, 0.0, 1.0)
+            se_px_rrect(mut img, r, min_f32(4.0 * scale, min_f32(r.w, r.h) * 0.25), 0.0, true, s.color, op)
+        }
+        .Spotlight => {
+            se_px_spotlight(mut img, se_mark_bounds(m, scale), dim)
+        }
+        .Redact => {
+            se_apply_redact(mut img, se_mark_bounds(m, scale), s.redaction, s.strength, scale)
+        }
+        .Step => {
+            let p = m.pts[0]
+            let r = se_step_radius(s, scale)
+            let br = ShotRect { x: p.x - r, y: p.y - r, w: r * 2.0, h: r * 2.0 }
+            se_px_rrect_shadow(mut img, br, r, 4.5 * scale, 1.5 * scale, 0.34)
+            se_px_ellipse(mut img, br, 0.0, true, s.color, 1.0)
+            let ring_w = hex_dsp.f32_max(1.8 * scale, 1.0)
+            let ring_c: u32 = if s.color == 0xffffff { 0x171717 } else { 0xffffff }
+            let ir = ShotRect { x: br.x + ring_w * 0.5, y: br.y + ring_w * 0.5, w: br.w - ring_w, h: br.h - ring_w }
+            se_px_ellipse(mut img, ir, ring_w, false, ring_c, 0.94)
+            let num = if m.step_num > 0 { m.step_num } else { 1u32 }
+            let lbl = "${num}"
+            let fsz = r * (if num >= 10 { 0.92 } else { 1.12 })
+            let tw = se_stroke_text_width(lbl, fsz, false)
+            let sr = hex_dsp.f32_max(fsz * 0.085, 0.8)
+            se_raster_stroke_text(mut img, lbl, p.x - tw * 0.5, p.y - fsz * 0.62, fsz, false, sr, se_contrast_ink(s.color), 1.0)
+        }
+        .Text => {
+            if m.text.is_empty() { return }
+            let p = m.pts[0]
+            let fsz = hex_dsp.f32_max(s.size.to_f32() * scale, 8.0)
+            let mono = s.text is .Mono
+            let tw = se_stroke_text_width(m.text, fsz, mono)
+            let lh = fsz * 1.25
+            let (px, py, rad) = se_text_pad(fsz, s.text)
+            let sr = hex_dsp.f32_max(fsz * (if mono { 0.058 } else { 0.068 }), 0.65)
+            let ci = se_contrast_ink(s.color)
+            if se_text_is_backed(s.text) {
+                let br = ShotRect { x: p.x - px, y: p.y - py, w: tw + px * 2.0, h: lh + py * 2.0 }
+                se_px_rrect_shadow(mut img, br, rad, 4.0 * scale, 1.5 * scale, 0.24)
+                se_px_rrect(mut img, br, rad, 0.0, true, s.color, 1.0)
+                se_raster_stroke_text(mut img, m.text, p.x, p.y, fsz, mono, sr, ci, 1.0)
+            } else if s.text is .Outlined {
+                se_raster_stroke_text(mut img, m.text, p.x, p.y, fsz, false, sr + hex_dsp.f32_max(fsz * 0.09, 1.5), ci, 1.0)
+                se_raster_stroke_text(mut img, m.text, p.x, p.y, fsz, false, sr, s.color, 1.0)
+            } else {
+                se_raster_stroke_text(mut img, m.text, p.x, p.y, fsz, mono, sr, s.color, 1.0)
+            }
+        }
+    }
+}
+
+priv fn se_crop_image(src: ShotImage, crop: ShotRect) -> ShotImage {
+    let (x0, y0, x1, y1) = se_bounds_i64(crop.x, crop.y, crop.x + crop.w, crop.y + crop.h, src.w, src.h)
+    let ow = if x1 > x0 { x1 - x0 } else { 1 }
+    let oh = if y1 > y0 { y1 - y0 } else { 1 }
+    let sx0 = if x0 + ow <= src.w.to_u64() { x0 } else { 0 }
+    let sy0 = if y0 + oh <= src.h.to_u64() { y0 } else { 0 }
+    let out: Vec<u8> = Vec.filled(ow * oh * 4, 0u8)
+    let sw = src.w.to_u64()
+    for y in 0..oh {
+        let srow = ((sy0 + y) * sw + sx0) * 4
+        let drow = y * ow * 4
+        for k in 0..(ow * 4) { out[drow + k] = src.pixels[srow + k] }
+    }
+    ShotImage { w: ow.to_u32(), h: oh.to_u32(), has_alpha: src.has_alpha, pixels: move out }
+}
+
+priv fn se_frame_image(src: ShotImage, preset: u64) -> ShotImage {
+    let pad = se_frame_pad_px(src.w.to_f32(), src.h.to_f32()).to_u64()
+    let ow = src.w.to_u64() + pad * 2
+    let oh = src.h.to_u64() + pad * 2
+    if !se_dims_valid(ow.to_u32(), oh.to_u32()) { return se_image_clone(src) }
+    let (c0, c1) = se_frame_grad(preset)
+    let r0 = ((c0 >> 16) & 255).to_f32()
+    let g0 = ((c0 >> 8) & 255).to_f32()
+    let b0 = (c0 & 255).to_f32()
+    let r1 = ((c1 >> 16) & 255).to_f32()
+    let g1 = ((c1 >> 8) & 255).to_f32()
+    let b1 = (c1 & 255).to_f32()
+    let px: Vec<u8> = Vec.filled(ow * oh * 4, 255u8)
+    let denom = hex_dsp.f32_max((ow + oh).to_f32() - 2.0, 1.0)
+    for y in 0..oh {
+        for x in 0..ow {
+            let t = (x + y).to_f32() / denom
+            let o = (y * ow + x) * 4
+            px[o] = (r0 + (r1 - r0) * t + 0.5).to_u8()
+            px[o + 1] = (g0 + (g1 - g0) * t + 0.5).to_u8()
+            px[o + 2] = (b0 + (b1 - b0) * t + 0.5).to_u8()
+        }
+    }
+    let out = ShotImage { w: ow.to_u32(), h: oh.to_u32(), has_alpha: false, pixels: move px }
+    let inner = ShotRect { x: pad.to_f32(), y: pad.to_f32(), w: src.w.to_f32(), h: src.h.to_f32() }
+    let rad = min_f32(12.0, min_f32(inner.w, inner.h) * 0.1)
+    let sa: f32 = if preset % SE_FRAME_COUNT == 3 { 0.28 } else { 0.48 }
+    se_px_rrect_shadow(mut out, inner, rad, pad.to_f32() * 0.42, pad.to_f32() * 0.16, sa)
+    let sw = src.w.to_u64()
+    let sh = src.h.to_u64()
+    let cx = inner.x + inner.w * 0.5
+    let cy = inner.y + inner.h * 0.5
+    for y in 0..sh {
+        let dy = pad + y
+        for x in 0..sw {
+            let dx = pad + x
+            let d = se_sdf_rrect(dx.to_f32() + 0.5, dy.to_f32() + 0.5, cx, cy, inner.w * 0.5, inner.h * 0.5, rad)
+            let cov = ui.clamp01(0.5 - d)
+            if cov <= 0.0 { continue }
+            let so = (y * sw + x) * 4
+            let rgb = (src.pixels[so].to_u32() << 16) | (src.pixels[so + 1].to_u32() << 8) | src.pixels[so + 2].to_u32()
+            let a = (src.pixels[so + 3].to_f32() / 255.0) * cov
+            se_px_blend(mut out, dx, dy, rgb, a)
+        }
+    }
+    out
+}
+
+/// Renders the live GPU base texture: the source image plus all marks up through the last
+/// `Redact` mark (and an in-progress `Redact` draft, if any). Returns `.None` when no
+/// redaction is present so callers can upload `st.img.pixels` directly with zero copy.
+priv fn se_render_live_base(st: ShotEditorState) -> Option<ShotImage> {
+    let last_r = se_last_redact_idx(st)
+    let draft_r = match st.draft { .Some(d) => d.tool is .Redact, .None => false }
+    if last_r < 0 && !draft_r { return .None }
+    let out = se_image_clone(st.img)
+    let upto = if draft_r { st.marks.len() } else { (last_r + 1).to_u64() }
+    for i in 0..upto {
+        if st.is_typing && st.edit_text_idx == i.to_i64() { continue }
+        se_raster_mark(mut out, st.marks[i], st.shot_scale, st.dim)
+    }
+    if draft_r && st.draft is .Some(d) {
+        se_raster_mark(mut out, d, st.shot_scale, st.dim)
+    }
+    .Some(out)
+}
+
+/// Composites all marks in insertion order (with cumulative destructive redaction),
+/// applies crop if active, and wraps in the optional gradient frame/shadow.
+priv fn se_render_flattened(st: ShotEditorState) -> Result<ShotImage, str> {
+    if !se_dims_valid(st.img.w, st.img.h) { return .Err("no image loaded") }
+    let out = se_image_clone(st.img)
+    for m in st.marks {
+        se_raster_mark(mut out, m, st.shot_scale, st.dim)
+    }
+    if st.has_crop && st.crop.w >= 1.0 && st.crop.h >= 1.0 {
+        out = se_crop_image(out, st.crop)
+    }
+    if st.frame_on {
+        out = se_frame_image(out, st.frame_preset)
+    }
+    .Ok(out)
+}
+
+priv fn se_stroke_text_width(text: str, fsz: f32, mono: bool) -> f32 {
+    let unit = fsz / 9.2
+    let w: f32 = 0.0
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b >= 0x80 && b < 0xC0 { continue }
+        let (adv, _) = se_glyph_spec(if b < 0x80 { b } else { '?' })
+        w += (if mono { 5.4 } else { adv + 0.55 }) * unit
+    }
+    if w > 0.0 { w - (if mono { 0.0 } else { 0.55 * unit }) } else { 0.0 }
+}
+
+/// Rasterizes `text` into `img` using anti-aliased round-cap capsule strokes.
+/// `x, y` is the top-left of the line box (`lh = fsz * 1.25`).
+priv fn se_raster_stroke_text(mut img: ShotImage, text: str, x: f32, y: f32, fsz: f32, mono: bool, stroke_r: f32, rgb: u32, alpha: f32) {
+    let unit = fsz / 9.2
+    let cx = x + 0.35 * unit
+    let cy = y + fsz * 0.14
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b >= 0x80 && b < 0xC0 { continue }
+        let (adv, spec) = se_glyph_spec(if b < 0x80 { b } else { '?' })
+        let gx = if mono { cx + hex_dsp.f32_max((5.0 - adv) * 0.5, 0.0) * unit } else { cx }
+        se_raster_glyph_spec(mut img, spec, gx, cy, unit, stroke_r, rgb, alpha)
+        cx += (if mono { 5.4 } else { adv + 0.55 }) * unit
+    }
+}
+
+priv fn se_raster_glyph_spec(mut img: ShotImage, spec: str, gx: f32, gy: f32, unit: f32, rad: f32, rgb: u32, alpha: f32) {
+    let n = spec.len()
+    let i: u64 = 0
+    while i < n {
+        if spec.byte(i) == '|' {
+            i += 1
+            continue
+        }
+        if spec.byte(i) == 'q' && i + 6 < n {
+            let x0 = gx + se_glyph_coord(spec.byte(i + 1)) * unit
+            let y0 = gy + se_glyph_coord(spec.byte(i + 2)) * unit
+            let mx = gx + se_glyph_coord(spec.byte(i + 3)) * unit
+            let my = gy + se_glyph_coord(spec.byte(i + 4)) * unit
+            let x1 = gx + se_glyph_coord(spec.byte(i + 5)) * unit
+            let y1 = gy + se_glyph_coord(spec.byte(i + 6)) * unit
+            let px = x0
+            let py = y0
+            let steps: u64 = 6
+            for s in 1..=steps {
+                let t = s.to_f32() / steps.to_f32()
+                let it = 1.0 - t
+                let nx = it * it * x0 + 2.0 * it * t * mx + t * t * x1
+                let ny = it * it * y0 + 2.0 * it * t * my + t * t * y1
+                se_px_capsule(mut img, px, py, nx, ny, rad, rgb, alpha)
+                px = nx
+                py = ny
+            }
+            i += 7
+            continue
+        }
+        if i + 1 >= n { break }
+        let px = gx + se_glyph_coord(spec.byte(i)) * unit
+        let py = gy + se_glyph_coord(spec.byte(i + 1)) * unit
+        i += 2
+        let drew = false
+        while i + 1 < n && spec.byte(i) != '|' && spec.byte(i) != 'q' {
+            let nx = gx + se_glyph_coord(spec.byte(i)) * unit
+            let ny = gy + se_glyph_coord(spec.byte(i + 1)) * unit
+            se_px_capsule(mut img, px, py, nx, ny, rad, rgb, alpha)
+            px = nx
+            py = ny
+            drew = true
+            i += 2
+        }
+        if !drew {
+            se_px_capsule(mut img, px, py, px, py, rad, rgb, alpha)
+        }
+    }
+}
+
+priv fn se_stage_temp_png(st: ShotEditorState, base_dir: str, prefix: str, nonce: u64) -> Result<str, str>
+    needs { std.sys.Fs }
+{
+    let .Ok(flat) = se_render_flattened(st) else { return .Err("Could not render image") }
+    let clean = capture_strip_trailing_slashes(base_dir.trim())
+    let dir = if !clean.is_empty() { capture_temp_dir(clean) } else { path_dirname(st.file_path) }
+    if dir.is_empty() { return .Err("No temporary directory available") }
+    let out = "${dir}/${prefix}-${nonce}.png"
+    match se_save_image_file(out, flat, nonce) {
+        .Ok(()) => .Ok(out)
+        .Err(e) => .Err(e)
+    }
+}

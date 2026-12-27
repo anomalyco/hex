@@ -1,0 +1,240 @@
+/// Unit tests for Modes & Commands pane parsing, summaries, layout, geometry, and click hits.
+namespace hex
+
+priv fn mdv_test_center(r: ui.Rect) -> (f32, f32) {
+    (r.x + r.w * 0.5, r.y + r.h * 0.5)
+}
+
+priv fn mdv_test_mode_card(width: f32, scroll_y: f32, i: u64) -> ui.Rect {
+    let lay = modes_add_layout(width)
+    let y = lay.list_top - scroll_y + i.to_f32() * (84.0 + DS_SPACE_3)
+    ui.Rect.new(pane_content_x(width), y, pane_content_w(width), 84.0)
+}
+
+priv fn mdv_test_mode_trash(card: ui.Rect) -> ui.Rect {
+    ui.Rect.new(card.x + card.w - DS_ROW_PX - 19.0, card.y + (DS_ROW_H - DS_ICON_HIT) * 0.5, DS_ICON_HIT, DS_ICON_HIT)
+}
+
+priv fn mdv_test_style_click(card: ui.Rect, idx: u64) -> (f32, f32) {
+    let w0 = segment_w("Verbatim")
+    let w1 = segment_w("Polished")
+    let w2 = segment_w("Casual")
+    let w3 = segment_w("Notes")
+    let sx = card.x + DS_ROW_PX
+    let sy = card.y + DS_ROW_H + (DS_ROW_H - DS_SEG_H) * 0.5
+    let cy = sy + DS_SEG_H * 0.5
+    let x = if idx == 0u64 {
+        sx + w0 * 0.5
+    } else if idx == 1u64 {
+        sx + w0 + w1 * 0.5
+    } else if idx == 2u64 {
+        sx + w0 + w1 + w2 * 0.5
+    } else {
+        sx + w0 + w1 + w2 + w3 * 0.5
+    }
+    (x, cy)
+}
+
+priv fn mdv_test_toggle_click(card: ui.Rect, which: u64) -> (f32, f32) {
+    let y = card.y + DS_ROW_H + (DS_ROW_H - DS_BUTTON_H) * 0.5
+    let right = card.x + card.w - DS_ROW_PX
+    let w_cjk = push_button_w("", "CJK")
+    let w_send = push_button_w("", "Send")
+    let w_clean = push_button_w("", "Clean")
+    let has_clean = cleanup_model_download_supported()
+    let clean = ui.Rect.new(right - w_clean, y, w_clean, DS_BUTTON_H)
+    let send_right = if has_clean { clean.x - DS_SPACE_1 } else { right }
+    let send = ui.Rect.new(send_right - w_send, y, w_send, DS_BUTTON_H)
+    let cjk = ui.Rect.new(send.x - DS_SPACE_1 - w_cjk, y, w_cjk, DS_BUTTON_H)
+    let picked = if which == 0u64 { cjk } else if which == 1u64 { send } else { clean }
+    mdv_test_center(picked)
+}
+
+priv fn mdv_test_cmd_trash(row: ui.Rect) -> ui.Rect {
+    let sw = row_switch_rect(row)
+    ui.Rect.new(sw.x - DS_SPACE_2 - DS_ICON_HIT, row.y + (row.h - DS_ICON_HIT) * 0.5, DS_ICON_HIT, DS_ICON_HIT)
+}
+
+test "modes parse scopes splits apps and hosts, canonicalizes hosts, dedupes case-insensitively" {
+    let (apps, hosts) = modes_parse_scopes("Slack, slack, Notes, com.apple.Safari, org.mozilla.firefox, io.demo.client, app:app.local, My App, foo. bar, no-dot, HTTPS://WWW.Example.COM/path, docs.example.com, app.slack.com, dev.azure.com, DOCS.EXAMPLE.COM")
+    assert apps.len() == 9
+    assert apps[0] == "Slack" && apps[1] == "Notes" && apps[2] == "com.apple.Safari"
+    assert apps[3] == "org.mozilla.firefox" && apps[4] == "io.demo.client" && apps[5] == "app.local"
+    assert apps[6] == "My App" && apps[7] == "foo. bar" && apps[8] == "no-dot"
+    assert hosts.len() == 4
+    assert hosts[0] == "example.com" && hosts[1] == "docs.example.com" && hosts[2] == "app.slack.com" && hosts[3] == "dev.azure.com"
+    let (empty_apps, empty_hosts) = modes_parse_scopes("  , , ")
+    assert empty_apps.len() == 0 && empty_hosts.len() == 0
+    let (no_dot_apps, no_dot_hosts) = modes_parse_scopes("Safari,Firefox")
+    assert no_dot_apps.len() == 2 && no_dot_hosts.len() == 0
+}
+
+test "modes scope summary reports global, unscoped, apps and hosts, language and replacement counts" {
+    let greps: Vec<Replacement> = []
+    greps.push(Replacement { find: "a", replace: "b", whole_word: false })
+    let g = DictationMode { id: "global", name: "Global", is_global: true, apps: ["Slack"], hosts: ["docs.example.com"], lang_override: "ja-JP", replacements: greps }
+    assert modes_scope_summary(g) == "Default for all apps"
+    assert modes_scope_summary(DictationMode { id: "m", name: "M" }) == "Unscoped"
+    assert modes_scope_summary(DictationMode { id: "m", name: "M", hosts: [".example.org"] }) == ".example.org"
+    assert modes_scope_summary(DictationMode { id: "m", name: "M", apps: ["Slack"], lang_override: "ja-JP" }) == "Slack · ja-JP"
+    let reps: Vec<Replacement> = []
+    reps.push(Replacement { find: "open code", replace: "OpenCode", whole_word: true })
+    reps.push(Replacement { find: "hex", replace: "Hex", whole_word: false })
+    let rich = DictationMode { id: "m", name: "M", apps: ["Slack", "Notes"], hosts: ["docs.example.com"], lang_override: "en-US", replacements: reps }
+    assert modes_scope_summary(rich) == "Slack, Notes, docs.example.com · en-US · 2 rules"
+    let one_rep: Vec<Replacement> = []
+    one_rep.push(Replacement { find: "x", replace: "y", whole_word: true })
+    assert modes_scope_summary(DictationMode { id: "m", name: "M", replacements: one_rep }) == "Unscoped · 1 rules"
+}
+
+test "modes add layout matches the vocabulary bar geometry with two equal fields" {
+    let w = DS_WINDOW_W
+    let lay = modes_add_layout(w)
+    assert lay.add.x == pane_content_x(w)
+    assert lay.add.w == pane_content_w(w)
+    assert lay.add.y == DS_HEADER_H
+    assert lay.add.h == DS_FIELD_H + DS_SPACE_2 * 2.0
+    assert lay.left.x == lay.add.x + DS_SPACE_2
+    assert lay.left.y == lay.add.y + DS_SPACE_2
+    assert lay.right.y == lay.left.y
+    assert lay.left.h == DS_FIELD_H && lay.right.h == DS_FIELD_H
+    assert lay.left.w == lay.right.w
+    assert lay.right.x == lay.left.x + lay.left.w + DS_SPACE_2
+    assert lay.add_btn.w == push_button_w("plus", "Add")
+    assert lay.add_btn.h == DS_BUTTON_H
+    assert lay.add_btn.x + lay.add_btn.w == lay.add.x + lay.add.w - (lay.add.h - DS_BUTTON_H) * 0.5
+    assert lay.right.x + lay.right.w == lay.add_btn.x - DS_SPACE_3
+    assert lay.list_top == lay.add.y + lay.add.h + DS_SECTION_GAP
+}
+
+test "modes content bottom tracks card heights, spacing, and subtab content" {
+    let top = modes_add_layout(DS_WINDOW_W).list_top
+    let ms = ModesUiState {}
+    assert modes_content_bottom(ms) == top + 84.0
+    ms.modes.push(DictationMode { id: "global", name: "Global", is_global: true })
+    assert modes_content_bottom(ms) == top + 84.0
+    ms.modes.push(DictationMode { id: "slack", name: "Slack", apps: ["Slack"] })
+    assert modes_content_bottom(ms) == top + 2.0 * 84.0 + DS_SPACE_3
+    ms.modes.push(DictationMode { id: "docs", name: "Docs", hosts: ["docs.example.com"] })
+    assert modes_content_bottom(ms) == top + 3.0 * 84.0 + 2.0 * DS_SPACE_3
+    ms.subtab = ModesSubTab.Commands
+    assert modes_content_bottom(ms) == top + 84.0
+    ms.commands.push(PersonalTextCommand { id: "sig", trigger: "Sign off", replacement: "Best", enabled: true })
+    assert modes_content_bottom(ms) == top + DS_ROW_H
+    ms.commands.push(PersonalTextCommand { id: "date", trigger: "Date", replacement: "Today", enabled: false })
+    assert modes_content_bottom(ms) == top + 2.0 * DS_ROW_H
+}
+
+test "modes pane clicks switch subtabs, add entries, and clip list clicks to the page" {
+    let w = DS_WINDOW_W
+    let h = DS_WINDOW_H
+    let ms = ModesUiState {}
+    let hdr_w = segment_w("Modes") + segment_w("Commands")
+    let hdr = pane_header_accessory_rect(w, hdr_w, DS_SEG_H)
+    let hy = hdr.y + DS_SEG_H * 0.5
+    let x_cmd = hdr.x + segment_w("Modes") + segment_w("Commands") * 0.5
+    let x_modes = hdr.x + segment_w("Modes") * 0.5
+    assert modes_pane_click(w, h, 0.0, ms, x_cmd, hy) == .Some(ModesUiAction.SetSubTab { sub: ModesSubTab.Commands })
+    assert modes_pane_click(w, h, 0.0, ms, x_modes, hy) == .Some(ModesUiAction.SetSubTab { sub: ModesSubTab.Modes })
+    ms.subtab = ModesSubTab.Commands
+    assert modes_pane_click(w, h, 0.0, ms, x_modes, hy) == .Some(ModesUiAction.SetSubTab { sub: ModesSubTab.Modes })
+    let lay = modes_add_layout(w)
+    let (ax, ay) = mdv_test_center(lay.add_btn)
+    assert modes_pane_click(w, h, 0.0, ms, ax, ay) == .Some(ModesUiAction.AddEntry)
+    let (fx, fy) = mdv_test_center(lay.left)
+    assert modes_pane_click(w, h, 0.0, ms, fx, fy) == .None
+    ms.subtab = ModesSubTab.Modes
+    assert modes_pane_click(w, h, 0.0, ms, ax, ay) == .Some(ModesUiAction.AddEntry)
+    ms.modes.push(DictationMode { id: "global", name: "Global", is_global: true })
+    let clipped = mdv_test_mode_card(w, 160.0, 0)
+    let (cx, cy) = mdv_test_style_click(clipped, 0)
+    assert cy < DS_PAGE_CLIP_Y
+    assert modes_pane_click(w, h, 160.0, ms, cx, cy) == .None
+    let (nx, ny) = mdv_test_style_click(mdv_test_mode_card(w, 0.0, 0), 0)
+    assert modes_pane_click(w, h, 0.0, ms, nx, ny) == .Some(ModesUiAction.SetModeStyle { index: 0, style: DictationStyle.Verbatim })
+}
+
+test "modes card clicks set style, toggle options, delete custom modes, and guard global delete" {
+    let w = DS_WINDOW_W
+    let h = DS_WINDOW_H
+    let ms = ModesUiState {}
+    ms.modes.push(DictationMode { id: "global", name: "Global", is_global: true })
+    ms.modes.push(DictationMode { id: "slack", name: "Slack", apps: ["Slack"], style: DictationStyle.Casual, cjk_spacing: true, cleanup_enabled: false, auto_submit: false })
+    let card0 = mdv_test_mode_card(w, 0.0, 0)
+    let card1 = mdv_test_mode_card(w, 0.0, 1)
+    let (gtx, gty) = mdv_test_center(mdv_test_mode_trash(card0))
+    assert modes_pane_click(w, h, 0.0, ms, gtx, gty) == .None
+    let (tx, ty) = mdv_test_center(mdv_test_mode_trash(card1))
+    assert modes_pane_click(w, h, 0.0, ms, tx, ty) == .Some(ModesUiAction.DeleteMode { index: 1 })
+    let (s0x, s0y) = mdv_test_style_click(card1, 0)
+    assert modes_pane_click(w, h, 0.0, ms, s0x, s0y) == .Some(ModesUiAction.SetModeStyle { index: 1, style: DictationStyle.Verbatim })
+    let (s1x, s1y) = mdv_test_style_click(card1, 1)
+    assert modes_pane_click(w, h, 0.0, ms, s1x, s1y) == .Some(ModesUiAction.SetModeStyle { index: 1, style: DictationStyle.Polished })
+    let (s2x, s2y) = mdv_test_style_click(card1, 2)
+    assert modes_pane_click(w, h, 0.0, ms, s2x, s2y) == .Some(ModesUiAction.SetModeStyle { index: 1, style: DictationStyle.Casual })
+    let (s3x, s3y) = mdv_test_style_click(card1, 3)
+    assert modes_pane_click(w, h, 0.0, ms, s3x, s3y) == .Some(ModesUiAction.SetModeStyle { index: 1, style: DictationStyle.Notes })
+    let (cjk_x, cjk_y) = mdv_test_toggle_click(card1, 0)
+    assert modes_pane_click(w, h, 0.0, ms, cjk_x, cjk_y) == .Some(ModesUiAction.ToggleModeCjk { index: 1 })
+    let (send_x, send_y) = mdv_test_toggle_click(card1, 1)
+    assert modes_pane_click(w, h, 0.0, ms, send_x, send_y) == .Some(ModesUiAction.ToggleModeAutoSubmit { index: 1 })
+    let (g_sx, g_sy) = mdv_test_style_click(card0, 1)
+    assert modes_pane_click(w, h, 0.0, ms, g_sx, g_sy) == .Some(ModesUiAction.SetModeStyle { index: 0, style: DictationStyle.Polished })
+    if cleanup_model_download_supported() {
+        let (clean_x, clean_y) = mdv_test_toggle_click(card1, 2)
+        assert modes_pane_click(w, h, 0.0, ms, clean_x, clean_y) == .Some(ModesUiAction.ToggleModeCleanup { index: 1 })
+        let (g_cx, g_cy) = mdv_test_toggle_click(card0, 2)
+        assert modes_pane_click(w, h, 0.0, ms, g_cx, g_cy) == .Some(ModesUiAction.ToggleModeCleanup { index: 0 })
+    } else {
+        let (cjk_r, _, clean_r) = mdv_toggle_rects(card1)
+        assert clean_r.w == 0.0
+        assert modes_pane_click(w, h, 0.0, ms, cjk_r.x - 10.0, cjk_y) is .None
+    }
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+    draw_modes_pane(mut fb, mut tb, w, h, 0.0, true, ui.FieldBlink {}, Pointer {}, "", ms, ui.Rect.new(0.0, 0.0, w, h), Palette.dark())
+    let drawn = std.text.from_utf8(tb) ?? ""
+    assert drawn.contains("Clean") == cleanup_model_download_supported()
+}
+
+test "command clicks toggle enabled, delete rows, and ignore empty rows" {
+    let w = DS_WINDOW_W
+    let h = DS_WINDOW_H
+    let ms = ModesUiState {}
+    ms.subtab = ModesSubTab.Commands
+    let lay = modes_add_layout(w)
+    let (ax, ay) = mdv_test_center(lay.add_btn)
+    assert modes_pane_click(w, h, 0.0, ms, ax, ay) == .Some(ModesUiAction.AddEntry)
+    let empty_card = ui.Rect.new(pane_content_x(w), lay.list_top, pane_content_w(w), 84.0)
+    let (ecx, ecy) = mdv_test_center(empty_card)
+    assert modes_pane_click(w, h, 0.0, ms, ecx, ecy) == .None
+    ms.commands.push(PersonalTextCommand { id: "sig", trigger: "Sign off", replacement: "Best,\nMe", enabled: true })
+    ms.commands.push(PersonalTextCommand { id: "date", trigger: "Date", replacement: "Today", enabled: false })
+    let card = ui.Rect.new(pane_content_x(w), lay.list_top, pane_content_w(w), 2.0 * DS_ROW_H)
+    let row0 = group_row_rect(card, 0, DS_ROW_H)
+    let row1 = group_row_rect(card, 1, DS_ROW_H)
+    let (sw0x, sw0y) = mdv_test_center(row_switch_rect(row0))
+    assert modes_pane_click(w, h, 0.0, ms, sw0x, sw0y) == .Some(ModesUiAction.ToggleCommand { index: 0 })
+    let (sw1x, sw1y) = mdv_test_center(row_switch_rect(row1))
+    assert modes_pane_click(w, h, 0.0, ms, sw1x, sw1y) == .Some(ModesUiAction.ToggleCommand { index: 1 })
+    let (tr0x, tr0y) = mdv_test_center(mdv_test_cmd_trash(row0))
+    assert modes_pane_click(w, h, 0.0, ms, tr0x, tr0y) == .Some(ModesUiAction.DeleteCommand { index: 0 })
+    let (tr1x, tr1y) = mdv_test_center(mdv_test_cmd_trash(row1))
+    assert modes_pane_click(w, h, 0.0, ms, tr1x, tr1y) == .Some(ModesUiAction.DeleteCommand { index: 1 })
+    assert modes_pane_click(w, h, 0.0, ms, row0.x + DS_ROW_PX + 10.0, row0.y + row0.h * 0.5) == .None
+}
+
+test "modes scopes distinguish web subdomains from bundle IDs and support explicit prefixes" {
+    let (a, h) = modes_parse_scopes("app.slack.com, dev.azure.com, com.apple.Safari, host:mybox, app:my.tool.com")
+    assert a.len() == 2 && a[0] == "com.apple.Safari" && a[1] == "my.tool.com"
+    assert h.len() == 3 && h[0] == "app.slack.com" && h[1] == "dev.azure.com" && h[2] == "mybox"
+}
+
+test "modes pane click ignores cards scrolled underneath the pinned add bar" {
+    let ms = ModesUiState {}
+    ms.modes.push(DictationMode { id: "m0", name: "First", is_global: false })
+    let lay = modes_add_layout(712.0)
+    assert modes_pane_click(712.0, 616.0, 120.0, ms, lay.add.x + 20.0, lay.add.y + 10.0) == .None
+}
+
+priv fn modes_content_bottom(ms: ModesUiState) -> f32 { modes_content_bottom_for(ms, DS_WINDOW_W) }

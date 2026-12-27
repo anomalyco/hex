@@ -1,0 +1,600 @@
+/// Drawing kit for the first-run guide: text in the guide's own faces, boxes with their light and
+/// shadows, keycaps, buttons and the motion curves. A caller puts its clip and draw band in one
+/// `OnbPaint`; a finished group can be moved, scaled or faded as a whole with `onb_settle`.
+namespace hex
+
+priv const ONB_TAU: f32 = 6.2831855
+
+/// Where and with which colors a piece of the guide draws. Later bands cover earlier ones whatever
+/// kind of primitive they hold; inside a band text is always on top of boxes.
+pub struct OnbPaint {
+    priv c: OnbColors
+    /// Slot in `FrameBuffers.clips` everything is cut to.
+    priv clip: u32
+    priv band: u32
+    /// The guide's own fonts are loaded; without them it falls back to the system face.
+    priv fonts: bool
+    /// Jay's photo, if it loaded.
+    priv photo: ui.ImageId
+    /// Boxes get continuous corners.
+    priv soft: bool = false
+    /// The window's shaders hold the guide's own quad kinds.
+    priv lit: bool = false
+}
+
+@budget(max_heap_allocs: 0)
+pub fn OnbPaint.up(p: OnbPaint, by: u32) -> OnbPaint { OnbPaint { band: p.band + by, ..p.clone() } }
+
+@budget(max_heap_allocs: 0)
+pub fn OnbPaint.at(p: OnbPaint, band: u32) -> OnbPaint { OnbPaint { band, ..p.clone() } }
+
+@budget(max_heap_allocs: 0)
+pub fn OnbPaint.softly(p: OnbPaint) -> OnbPaint { OnbPaint { soft: true, ..p.clone() } }
+
+/// `p` cut to the rounded rect `r` instead (a full clip table keeps the outer clip).
+priv fn onb_clipped(mut fb: ui.engine.FrameBuffers, p: OnbPaint, r: ui.Rect, radius: f32) -> OnbPaint {
+    let slot = fb.clips.len()
+    if slot >= ui.engine.MAX_CLIPS { return p.clone() }
+    fb.clips.push(ui.engine.clip_rect_uniform(r, radius))
+    OnbPaint { clip: slot.to_u32(), ..p.clone() }
+}
+
+// --- Motion ----------------------------------------------------------------------------------
+
+/// A spring's travel from 0 to 1 `t` seconds after it was let go: `response` is its period and
+/// `bounce` how much it overshoots (0 settles without crossing).
+@budget(max_heap_allocs: 0)
+priv fn onb_spring(t: f32, response: f32, bounce: f32) -> f32 {
+    if t <= 0.0 { return 0.0 }
+    let omega = ONB_TAU / hex_dsp.f32_max(response, 0.01)
+    let zeta = 1.0 - bounce
+    let fall = std.f32.exp(-zeta * omega * t)
+    if bounce <= 0.001 { return 1.0 - fall * (1.0 + omega * t) }
+    let root = std.f32.sqrt(1.0 - zeta * zeta)
+    let swing = omega * root * t
+    1.0 - fall * (std.f32.cos(swing) + zeta / root * std.f32.sin(swing))
+}
+
+/// How far `t` is from `a` to `b`, 0..1.
+@budget(max_heap_allocs: 0)
+priv fn onb_ramp(t: f32, a: f32, b: f32) -> f32 {
+    if b <= a { return if t >= b { 1.0 } else { 0.0 } }
+    ui.clamp01((t - a) / (b - a))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn onb_smooth(t: f32) -> f32 {
+    let k = ui.clamp01(t)
+    k * k * (3.0 - 2.0 * k)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn onb_ease_out(t: f32) -> f32 {
+    let k = 1.0 - ui.clamp01(t)
+    1.0 - k * k * k
+}
+
+@budget(max_heap_allocs: 0)
+priv fn onb_mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+/// A repeatable value in 0..1 for step `n` of an effect seeded by `seed`.
+@budget(max_heap_allocs: 0)
+priv fn onb_noise(seed: f32, n: f32) -> f32 {
+    let v = std.f32.sin(seed * 12.9898 + n * 78.233) * 43758.547
+    v - std.f32.floor(v)
+}
+
+// --- Color -----------------------------------------------------------------------------------
+
+/// `fg` laid over opaque `bg` at `a`, blended the way the guide was designed (in sRGB).
+@budget(max_heap_allocs: 0)
+priv fn onb_over(bg: ui.Color, fg: ui.Color, a: f32) -> ui.Color { ui.Color.over_srgb(bg, fg, a) }
+
+/// The black alpha that darkens `bg` in linear light as much as `a` does in sRGB.
+@budget(max_heap_allocs: 0)
+priv fn onb_shade(bg: ui.Color, a: f32) -> f32 {
+    if a <= 0.0 { return 0.0 }
+    let s = linear_to_srgb_u8(bg.g).to_f32() / 255.0
+    let lit = hex_dsp.f32_max(s, 0.02)
+    let dim = lit * (1.0 - ui.clamp01(a))
+    ui.clamp01(1.0 - onb_decode(dim) / onb_decode(lit))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn onb_decode(s: f32) -> f32 {
+    if s <= 0.04045 { s / 12.92 } else { std.f32.pow((s + 0.055) / 1.055, 2.4) }
+}
+
+/// `ink` with the alpha that shows as strongly over `bg` in linear light as `a` does in sRGB.
+@budget(max_heap_allocs: 0)
+priv fn onb_veil(bg: ui.Color, ink: ui.Color, a: f32) -> ui.Color {
+    let to = onb_over(bg, ink, a)
+    let r = std.f32.abs(ink.r - bg.r)
+    let g = std.f32.abs(ink.g - bg.g)
+    let b = std.f32.abs(ink.b - bg.b)
+    // The channel with the farthest to go speaks for all three.
+    let k: f32 = if r >= g && r >= b { std.f32.abs(to.r - bg.r) / hex_dsp.f32_max(r, 0.0001) } else if g >= b { std.f32.abs(to.g - bg.g) / hex_dsp.f32_max(g, 0.0001) } else { std.f32.abs(to.b - bg.b) / hex_dsp.f32_max(b, 0.0001) }
+    color_with_alpha(ink, ui.clamp01(k))
+}
+
+@budget(max_heap_allocs: 0)
+pub fn OnbColors.title_font(c: OnbColors) -> OnbFont { if c.dark { ONB_TITLE_DARK } else { ONB_TITLE_LIGHT } }
+
+@budget(max_heap_allocs: 0)
+pub fn OnbColors.name_font(c: OnbColors) -> OnbFont { if c.dark { ONB_NAME_DARK } else { ONB_NAME_LIGHT } }
+
+/// The theme's translucent hairlines, resolved over `bg`.
+@budget(max_heap_allocs: 0)
+pub fn OnbColors.hairline(c: OnbColors, bg: ui.Color, a: f32) -> ui.Color {
+    onb_over(bg, if c.dark { c.white } else { c.black }, a)
+}
+
+// --- Text ------------------------------------------------------------------------------------
+
+/// The plain letter under each accented one, from U+00C0 on.
+priv const UNACCENTED: str = "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYPsaaaaaaaceeeeiiiidnooooo+ouuuuypy"
+
+/// Where `cp` stands in the metrics, an accented letter as its plain one; `ONB_GLYPHS` if the guide's
+/// faces don't hold it.
+@budget(max_heap_allocs: 0)
+priv fn onb_glyph(cp: u32) -> u64 {
+    if cp >= 32 && cp < 127 { return cp.to_u64() - 32 }
+    for i in 0..ONB_EXTRA_GLYPHS.len() {
+        if ONB_EXTRA_GLYPHS[i] == cp { return 95 + i }
+    }
+    if cp >= 0xC0 && cp < 0x100 { UNACCENTED.byte((cp - 0xC0).to_u64()).to_u64() - 32 } else { ONB_GLYPHS }
+}
+
+/// About how wide the system draws `cp`, in ems, where the guide's faces don't hold it: what
+/// someone says in the practice can be in any language.
+@budget(max_heap_allocs: 0)
+priv fn onb_stand_in(cp: u32) -> f32 {
+    let joins = (cp >= 0x300 && cp < 0x370) || (cp >= 0x200B && cp < 0x2010) || (cp >= 0xFE00 && cp < 0xFE10)
+    let square = (cp >= 0x1100 && cp < 0x1200) || (cp >= 0x2E80 && cp < 0xA4D0) || (cp >= 0xAC00 && cp < 0xD7B0) || (cp >= 0xF900 && cp < 0xFB00) || (cp >= 0xFF00 && cp < 0xFF61)
+    if joins { 0.0 } else if cp >= 0x1F000 { 1.3 } else if square { 1.0 } else { 0.6 }
+}
+
+/// What the second glyph of a pair moves by, in font units.
+@budget(max_heap_allocs: 0)
+priv fn onb_kern(first: u64, second: u64) -> f32 {
+    let pair = first * ONB_GLYPHS + second
+    let lo: u64 = 0
+    let hi = ONB_KERNED.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if ONB_KERNED[mid].to_u64() < pair { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < ONB_KERNED.len() && ONB_KERNED[lo].to_u64() == pair { ONB_KERNS[lo].to_f32() } else { 0.0 }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn onb_text_w_at(text: str, font: OnbFont, size: f32) -> f32 {
+    let units: f32 = 0.0
+    let last: u64 = 0
+    for cp in text.chars() {
+        let glyph = onb_glyph(cp)
+        if glyph >= ONB_GLYPHS {
+            units += onb_stand_in(cp) * ONB_EM
+            last = 0
+            continue
+        }
+        units += ONB_ADVANCES[font.ix * ONB_GLYPHS + glyph].to_f32() + onb_kern(last, glyph)
+        last = glyph
+    }
+    units * size / ONB_EM
+}
+
+@budget(max_heap_allocs: 0)
+priv fn onb_text_w(text: str, font: OnbFont) -> f32 { onb_text_w_at(text, font, font.size) }
+
+/// One line of `text` in the line box `r`, at any point size of `font`.
+priv fn onb_text_in(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPaint, r: ui.Rect, text: str, font: OnbFont, size: f32, align: u8, ink: ui.Color) {
+    if text.len() == 0 || ink.a <= 0.004 { return }
+    let off = tb.len().to_u32()
+    tb.push_str(text)
+    let face = if p.fonts { ui.FACE_USER + font.ix.to_u8() } else { font.fallback }
+    // A run is cut to its own rect, so descenders and tight line heights need room around the box.
+    // Past 2.2 em the host sets a paragraph from the top instead of centering one line.
+    let half = min_f32(r.h * 0.5 + size * 0.5, size * 1.08)
+    let run = ui.engine.text_run(
+        ui.Rect.new(r.x, r.y + r.h * 0.5 - half, r.w, half * 2.0),
+        ui.Rect.zero(),
+        off,
+        text.len().to_u32(),
+        size,
+        face,
+        align,
+        linear_to_srgb_u8(ink.r),
+        linear_to_srgb_u8(ink.g),
+        linear_to_srgb_u8(ink.b),
+        alpha_to_u8(ink.a),
+    )
+    fb.runs.push(ui.engine.TextRun {
+        align: run.align | ui.engine.RUN_CLIP_INDEX | ui.engine.RUN_BANDED
+        clip: std.simd.f32x4.from_array([std.f32.from_bits(p.clip), std.f32.from_bits(p.band), 0.0, 0.0])
+        ..run
+    })
+}
+
+/// One left-aligned line of `text` with the top of its line box at `y`.
+priv fn onb_text(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPaint, x: f32, y: f32, text: str, font: OnbFont, ink: ui.Color) {
+    onb_text_in(mut fb, mut tb, p, ui.Rect.new(x, y, onb_text_w(text, font) + 24.0, font.line), text, font, font.size, TEXT_ALIGN_LEFT, ink)
+}
+
+/// One line of `text` centered on `cx`.
+priv fn onb_text_mid(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPaint, cx: f32, y: f32, text: str, font: OnbFont, ink: ui.Color) {
+    let w = onb_text_w(text, font) + 24.0
+    onb_text_in(mut fb, mut tb, p, ui.Rect.new(cx - w * 0.5, y, w, font.line), text, font, font.size, TEXT_ALIGN_CENTER, ink)
+}
+
+/// Byte ranges of the lines `text` wraps to within `max_w`, breaking at spaces. A last word is
+/// never left on a line of its own if the one before it can come along.
+priv fn onb_wrap(text: str, font: OnbFont, size: f32, max_w: f32) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let n = text.len()
+    let line: u64 = 0
+    let fit: u64 = 0
+    let at: u64 = 0
+    while at < n {
+        let end = at
+        while end < n && text.byte(end) != ' ' && text.byte(end) != '\n' { end += 1 }
+        if fit > line && onb_text_w_at(text[line..end], font, size) > max_w {
+            out.push((line, fit))
+            line = at
+        }
+        fit = end
+        if end < n && text.byte(end) == '\n' {
+            out.push((line, end))
+            line = end + 1
+            fit = line
+        }
+        at = end + 1
+    }
+    if fit > line || out.len() == 0 { out.push((line, fit)) }
+    let count = out.len()
+    if count < 2 { return out }
+    let (tail, end) = out[count - 1]
+    let (head, _) = out[count - 2]
+    if text[tail..end].contains(" ") { return out }
+    let cut = tail - 1
+    while cut > head && text.byte(cut - 1) != ' ' { cut -= 1 }
+    if cut > head && text.byte(tail - 1) == ' ' && onb_text_w_at(text[cut..end], font, size) <= max_w {
+        out[count - 2] = (head, cut - 1)
+        out[count - 1] = (cut, end)
+    }
+    out
+}
+
+// --- Boxes -----------------------------------------------------------------------------------
+
+@budget(max_heap_allocs: 0)
+pub fn OnbPaint.quad_flags(p: OnbPaint) -> u32 {
+    let band = (p.band & ui.engine.MAX_DRAW_BAND) << ui.engine.QUAD_DRAW_BAND_SHIFT
+    if p.soft { band | ui.engine.QUAD_SQUIRCLE } else { band }
+}
+
+/// The radius that gives the host's superellipse the shape of Apple's continuous corner of
+/// `radius`: within 0.02 points along the whole arc, down to a plain half circle on a capsule.
+@budget(max_heap_allocs: 0)
+priv fn onb_corner(r: ui.Rect, radius: f32) -> f32 {
+    let half = min_f32(r.w, r.h) * 0.5
+    if half <= 0.0 { return radius }
+    radius * min_f32(hex_dsp.f32_max(1.593 - 0.68 * radius / half, 1.0), 1.28)
+}
+
+/// A rounded box; `border` sits inside its edge.
+priv fn onb_box(mut fb: ui.engine.FrameBuffers, p: OnbPaint, r: ui.Rect, radius: f32, fill: ui.Color, border_w: f32, border: ui.Color) {
+    let rad = if p.soft { onb_corner(r, radius) } else { radius }
+    fb.quads.push(ui.engine.quad(r, ui.Rect.zero(), ui.engine.QUAD_RECT, p.quad_flags(), rad, border_w, fill, border, 0.0, 0.0, 0.0, 1.0).with_clip_ix(p.clip))
+}
+
+priv fn onb_fill(mut fb: ui.engine.FrameBuffers, p: OnbPaint, r: ui.Rect, radius: f32, fill: ui.Color) {
+    onb_box(mut fb, p, r, radius, fill, 0.0, fill)
+}
+
+/// A box shaded from `top` down to `bottom`, with the soft corners of the guide's keys.
+priv fn onb_shaded(mut fb: ui.engine.FrameBuffers, p: OnbPaint, r: ui.Rect, radius: f32, top: ui.Color, bottom: ui.Color) {
+    fb.quads.push(ui.engine.gradient_quad(r, ui.Rect.zero(), p.quad_flags() | ui.engine.QUAD_SQUIRCLE, onb_corner(r, radius), top, bottom, true, 0.0, 0.0, 1.0).with_clip_ix(p.clip))
+}
+
+/// The shadow `r` casts `dy` points down, `blur` wide, at sRGB alpha `a` over the page.
+priv fn onb_shadow(mut fb: ui.engine.FrameBuffers, p: OnbPaint, r: ui.Rect, radius: f32, dy: f32, blur: f32, a: f32) {
+    if a <= 0.002 { return }
+    let alpha = onb_shade(p.c.bg_deep, a)
+    let rad = if p.soft { onb_corner(r, radius) } else { radius }
+    fb.quads.push(ui.engine.quad(r, ui.Rect.zero(), ui.engine.QUAD_RECT, p.quad_flags(), rad, 0.0, ui.Color.clear(), ui.Color.clear(), hex_dsp.f32_max(blur, 0.1), dy, alpha, 1.0).with_clip_ix(p.clip))
+}
+
+priv fn onb_dot(mut fb: ui.engine.FrameBuffers, p: OnbPaint, cx: f32, cy: f32, radius: f32, ink: ui.Color) {
+    onb_fill(mut fb, p, ui.Rect.new(cx - radius, cy - radius, radius * 2.0, radius * 2.0), radius, ink)
+}
+
+/// Soft light around (`cx`, `cy`) from something `rx` by `ry` in half size, fading over `blur`.
+priv fn onb_glow(mut fb: ui.engine.FrameBuffers, p: OnbPaint, cx: f32, cy: f32, rx: f32, ry: f32, ink: ui.Color, blur: f32) {
+    if ink.a <= 0.002 { return }
+    fb.quads.push(ui.engine.glow_quad(cx, cy, rx + blur * 2.0, ry + blur * 2.0, ui.Rect.zero(), p.quad_flags(), ink, 0.45, 1.0).with_clip_ix(p.clip))
+}
+
+/// The quad kind of a box's colored light, from `resources/icons/onboarding/guide.metal`.
+priv const QUAD_HALO: u32 = 13
+
+/// The colored light a box casts around itself on `bg`, `blur` wide and `a` strong (sRGB) at the box.
+priv fn onb_halo(mut fb: ui.engine.FrameBuffers, p: OnbPaint, r: ui.Rect, radius: f32, blur: f32, bg: ui.Color, ink: ui.Color, a: f32) {
+    if a <= 0.004 { return }
+    if p.lit {
+        let far = blur * 1.5
+        let q = ui.engine.quad(ui.Rect.new(r.x - far, r.y - far, r.w + far * 2.0, r.h + far * 2.0), ui.Rect.zero(), QUAD_HALO, p.quad_flags(), 0.0, 0.0, bg, ink, 0.0, 0.0, 0.0, 1.0).with_clip_ix(p.clip)
+        fb.quads.push(ui.engine.QuadInst { radii: onb_ink4(radius, blur, far, 0.0), border: onb_ink4(0.0, a, 0.0, 0.0), ..q })
+        return
+    }
+    let under: f32 = 0.0
+    let steps: u64 = 14
+    for i in 1..=steps {
+        let out = blur * 1.1 * (1.0 - i.to_f32() / steps.to_f32())
+        // A blurred edge `out` points past it, with half the blur as its deviation.
+        let want = onb_veil(bg, ink, a / (1.0 + std.f32.exp(3.4 * out / blur))).a
+        let layer = (want - under) / (1.0 - under)
+        onb_fill(mut fb, p, ui.Rect.new(r.x - out, r.y - out, r.w + out * 2.0, r.h + out * 2.0), radius + out, color_with_alpha(ink, layer))
+        under = want
+    }
+}
+
+/// A straight stroke of `width` with round ends.
+priv fn onb_line(mut fb: ui.engine.FrameBuffers, p: OnbPaint, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, ink: ui.Color) {
+    if ink.a <= 0.002 { return }
+    let len = std.f32.hypot(x1 - x0, y1 - y0)
+    fb.strokes.push(ui.engine.stroke_inst(x0, y0, (x0 + x1) * 0.5, (y0 + y1) * 0.5, x1, y1, width * 0.5, len, 0.0, 1.0, 0.0, 0.0, 0, ui.engine.STROKE_LINE, ui.CAP_ROUND, ink, 1.0, p.clip).with_band(p.band))
+}
+
+/// A quadratic curve of `width` with round ends.
+priv fn onb_curve(mut fb: ui.engine.FrameBuffers, p: OnbPaint, x0: f32, y0: f32, cx: f32, cy: f32, x1: f32, y1: f32, width: f32, ink: ui.Color) {
+    if ink.a <= 0.002 { return }
+    let len = std.f32.hypot(cx - x0, cy - y0) + std.f32.hypot(x1 - cx, y1 - cy)
+    fb.strokes.push(ui.engine.stroke_inst(x0, y0, cx, cy, x1, y1, width * 0.5, len, 0.0, 1.0, 0.0, 0.0, 0, ui.engine.STROKE_BEZIER, ui.CAP_ROUND, ink, 1.0, p.clip).with_band(p.band))
+}
+
+/// The part of a circle from angle `a0` over `sweep` radians.
+priv fn onb_arc(mut fb: ui.engine.FrameBuffers, p: OnbPaint, cx: f32, cy: f32, radius: f32, a0: f32, sweep: f32, width: f32, ink: ui.Color) {
+    if ink.a <= 0.002 { return }
+    let len = std.f32.abs(sweep) * radius
+    fb.strokes.push(ui.engine.stroke_inst(cx, cy, a0, a0 + sweep, radius, 0.0, width * 0.5, len, 0.0, 1.0, 0.0, 0.0, 0, ui.engine.STROKE_ARC, ui.CAP_ROUND, ink, 1.0, p.clip).with_band(p.band))
+}
+
+/// How a surface stands off the page: a light line along its top edge, a hairline ring around it
+/// and two soft drops.
+@derive(Copy, Eq)
+priv enum OnbLift { Neutral, Contrast, Raised, Floating, Overlay }
+
+/// One drop shadow of a lifted surface: its offset, blur, and alpha in each appearance.
+@derive(Copy)
+priv struct OnbDrop {
+    dy: f32
+    blur: f32
+    dark: f32
+    light: f32
+}
+
+/// The ring, top line and drops of `lift` around `r`; draw the surface itself over it. `bg` is
+/// what it stands on.
+priv fn onb_lift(mut fb: ui.engine.FrameBuffers, p: OnbPaint, r: ui.Rect, radius: f32, lift: OnbLift, bg: ui.Color) {
+    let c = p.c
+    let key = lift is .Neutral || lift is .Contrast
+    let near = match lift {
+        .Neutral => OnbDrop { dy: 1.0, blur: if c.dark { 2.0 } else { 1.5 }, dark: 0.4, light: 0.102 }
+        .Contrast => OnbDrop { dy: 1.0, blur: if c.dark { 2.0 } else { 1.5 }, dark: 0.4, light: 0.2 }
+        .Raised => OnbDrop { dy: 1.0, blur: 2.0, dark: 0.302, light: 0.04 }
+        .Floating => OnbDrop { dy: 4.0, blur: 8.0, dark: 0.302, light: 0.078 }
+        .Overlay => OnbDrop { dy: 8.0, blur: 16.0, dark: 0.302, light: 0.078 }
+    }
+    if !key {
+        onb_shadow(mut fb, p, r, radius, near.dy * 2.0, near.blur * 2.0, if c.dark { near.dark } else { 0.039 })
+    }
+    onb_shadow(mut fb, p, r, radius, near.dy, near.blur, if c.dark { near.dark } else { near.light })
+    let ring: f32 = if lift is .Contrast { 0.4 } else if lift is .Neutral { if c.dark { 0.2 } else { 0.141 } } else if c.dark { 0.161 } else { 0.122 }
+    // See-through, so the drops darken it where they show from under the surface.
+    let edge = if lift is .Contrast && !c.dark { c.icon_base } else { onb_veil(bg, if c.dark { c.white } else { c.black }, ring) }
+    // Hollow, so nothing shines through the surface while it fades in or out.
+    onb_box(mut fb, p, ui.Rect.new(r.x - 0.5, r.y - 0.5, r.w + 1.0, r.h + 1.0), radius + 0.5, ui.Color.clear(), 1.0, edge)
+    if c.dark {
+        let top: f32 = if lift is .Contrast { 0.302 } else if lift is .Neutral { 0.102 } else { 0.059 }
+        onb_box(mut fb, p, ui.Rect.new(r.x, r.y - 0.5, r.w, r.h), radius, ui.Color.clear(), 1.0, onb_over(c.hairline(bg, ring), c.white, top))
+    }
+}
+
+/// Shades the inside edge of `r` as if light fell from above: nested boxes from the rim inward,
+/// each a step lighter, over a surface running from `top` to `bottom`.
+priv fn onb_well(mut fb: ui.engine.FrameBuffers, p: OnbPaint, r: ui.Rect, radius: f32, dy: f32, blur: f32, a: f32, top: ui.Color, bottom: ui.Color) {
+    let cut = onb_clipped(mut fb, p, r, radius)
+    let sigma = hex_dsp.f32_max(blur * 0.5, 0.25)
+    let steps: u64 = 9
+    for i in 0..steps {
+        // Darkness of a blurred edge at depth `d`, from outside the rim to well inside it.
+        let d = onb_mix(-1.6, 2.0, i.to_f32() / (steps - 1).to_f32()) * sigma
+        let dark = a * (1.0 - 1.0 / (1.0 + std.f32.exp(-1.7 * d / sigma)))
+        let in_x = d - sigma * 0.225
+        let inner = ui.Rect.new(r.x + in_x, r.y + dy + in_x, r.w - in_x * 2.0, r.h - in_x * 2.0)
+        let layer = if i == 0 { r } else { inner }
+        if layer.w <= 0.0 || layer.h <= 0.0 { continue }
+        onb_shaded(mut fb, cut, layer, hex_dsp.f32_max(radius - in_x, 0.0), onb_over(top, p.c.black, dark), onb_over(bottom, p.c.black, dark))
+    }
+}
+
+// --- Groups ----------------------------------------------------------------------------------
+
+/// Everything drawn so far, so `onb_settle` can move what follows as one piece.
+@derive(Copy)
+priv struct OnbMark {
+    quads: u64
+    tris: u64
+    icons: u64
+    runs: u64
+    strokes: u64
+    images: u64
+    clips: u64
+}
+
+@budget(max_heap_allocs: 0)
+priv fn onb_mark(fb: ui.engine.FrameBuffers) -> OnbMark {
+    OnbMark { quads: fb.quads.len(), tris: fb.tris.len(), icons: fb.icons.len(), runs: fb.runs.len(), strokes: fb.strokes.len(), images: fb.images.len(), clips: fb.clips.len() }
+}
+
+/// How a group is posed: scaled about (`ox`, `oy`), then moved, then faded.
+@derive(Copy)
+priv struct OnbPose {
+    ox: f32 = 0.0
+    oy: f32 = 0.0
+    scale: f32 = 1.0
+    dx: f32 = 0.0
+    dy: f32 = 0.0
+    alpha: f32 = 1.0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn OnbPose.x(q: OnbPose, x: f32) -> f32 { q.ox + (x - q.ox) * q.scale + q.dx }
+
+@budget(max_heap_allocs: 0)
+priv fn OnbPose.y(q: OnbPose, y: f32) -> f32 { q.oy + (y - q.oy) * q.scale + q.dy }
+
+@budget(max_heap_allocs: 0)
+priv fn OnbPose.rect(q: OnbPose, r: simd<f32, 4>) -> simd<f32, 4> {
+    let a = std.simd.f32x4.to_array(r)
+    std.simd.f32x4.from_array([q.x(a[0]), q.y(a[1]), a[2] * q.scale, a[3] * q.scale])
+}
+
+@budget(max_heap_allocs: 0)
+priv fn onb_half_scaled(v: simd<f16, 4>, k: [f32; 4]) -> simd<f16, 4> {
+    let a = std.simd.f16x4.to_array(v)
+    std.simd.f16x4.from_array([(a[0].to_f32() * k[0]).to_f16(), (a[1].to_f32() * k[1]).to_f16(), (a[2].to_f32() * k[2]).to_f16(), (a[3].to_f32() * k[3]).to_f16()])
+}
+
+@budget(max_heap_allocs: 0)
+priv fn onb_faded_u8(a: u8, k: f32) -> u8 { (a.to_f32() * k + 0.5).to_u8() }
+
+/// `v` faded toward `on` by `k`: a solid ink mixes with it in sRGB, a see-through one thins out.
+@budget(max_heap_allocs: 0)
+priv fn onb_faded(v: simd<f16, 4>, on: ui.Color, k: f32) -> simd<f16, 4> {
+    let c = std.simd.f16x4.to_array(v)
+    if c[3].to_f32() < 0.98 { return onb_half_scaled(v, [k, k, k, k]) }
+    let to = onb_over(on, ui.Color { r: c[0].to_f32(), g: c[1].to_f32(), b: c[2].to_f32(), a: 1.0 }, k)
+    std.simd.f16x4.from_array([to.r.to_f16(), to.g.to_f16(), to.b.to_f16(), 1.0f32.to_f16()])
+}
+
+/// Fades everything drawn since `m` toward the flat page `on`, as one see-through group would.
+@budget(max_heap_allocs: 0)
+priv fn onb_fade(mut fb: ui.engine.FrameBuffers, m: OnbMark, on: ui.Color, a: f32) {
+    let k = ui.clamp01(a)
+    if k >= 0.999 { return }
+    for i in m.quads..fb.quads.len() {
+        let q = fb.quads[i]
+        fb.quads[i] = ui.engine.QuadInst {
+            fill: onb_faded(q.fill, on, k)
+            second_ink: onb_faded(q.second_ink, on, k)
+            shadow: if q.kind == ui.engine.QUAD_RECT { onb_half_scaled(q.shadow, [1.0, 1.0, 1.0, k]) } else { q.shadow }
+            ..q
+        }
+    }
+    for i in m.tris..fb.tris.len() {
+        let t = fb.tris[i]
+        fb.tris[i] = ui.engine.TriInst { ink_a: onb_faded(t.ink_a, on, k), ink_b: onb_faded(t.ink_b, on, k), ink_c: onb_faded(t.ink_c, on, k), ..t }
+    }
+    for i in m.strokes..fb.strokes.len() {
+        let s = fb.strokes[i]
+        fb.strokes[i] = ui.engine.StrokeInst { ink: onb_faded(s.ink, on, k), ..s }
+    }
+    let back: [f32; 3] = [linear_to_srgb_u8(on.r).to_f32(), linear_to_srgb_u8(on.g).to_f32(), linear_to_srgb_u8(on.b).to_f32()]
+    for i in m.runs..fb.runs.len() {
+        let t = fb.runs[i]
+        let c = t.rgba
+        fb.runs[i] = ui.engine.TextRun {
+            rgba: if c[3] < 250 { [c[0], c[1], c[2], onb_faded_u8(c[3], k)] } else {
+                [onb_mix(back[0], c[0].to_f32(), k).to_u8(), onb_mix(back[1], c[1].to_f32(), k).to_u8(), onb_mix(back[2], c[2].to_f32(), k).to_u8(), c[3]]
+            }
+            ..t
+        }
+    }
+}
+
+/// Poses everything drawn since `m`. Text keeps its resting line and is shifted from it, so it
+/// glides between pixels and lands sharp.
+@budget(max_heap_allocs: 0)
+priv fn onb_settle(mut fb: ui.engine.FrameBuffers, m: OnbMark, q: OnbPose) {
+    if q.scale == 1.0 && q.dx == 0.0 && q.dy == 0.0 && q.alpha >= 1.0 { return }
+    let s = q.scale
+    let a = ui.clamp01(q.alpha)
+    let all: [f32; 4] = [a, a, a, a]
+    for i in m.quads..fb.quads.len() {
+        let k = fb.quads[i]
+        let flat = k.kind == ui.engine.QUAD_RECT
+        fb.quads[i] = ui.engine.QuadInst {
+            rect: q.rect(k.rect)
+            radii: onb_half_scaled(k.radii, [s, s, s, s])
+            border: onb_half_scaled(k.border, [s, 1.0, 1.0, 1.0])
+            fill: onb_half_scaled(k.fill, all)
+            second_ink: onb_half_scaled(k.second_ink, all)
+            shadow: if flat { onb_half_scaled(k.shadow, [s, s, s, a]) } else { k.shadow }
+            ..k
+        }
+    }
+    for i in m.tris..fb.tris.len() {
+        let k = fb.tris[i]
+        let pa = std.simd.f32x2.to_array(k.a)
+        let pb = std.simd.f32x2.to_array(k.b)
+        let pc = std.simd.f32x2.to_array(k.c)
+        fb.tris[i] = ui.engine.TriInst {
+            a: std.simd.f32x2.from_array([q.x(pa[0]), q.y(pa[1])])
+            b: std.simd.f32x2.from_array([q.x(pb[0]), q.y(pb[1])])
+            c: std.simd.f32x2.from_array([q.x(pc[0]), q.y(pc[1])])
+            ink_a: onb_half_scaled(k.ink_a, all)
+            ink_b: onb_half_scaled(k.ink_b, all)
+            ink_c: onb_half_scaled(k.ink_c, all)
+            ..k
+        }
+    }
+    for i in m.icons..fb.icons.len() {
+        let k = fb.icons[i]
+        // A color icon's zero alpha means "opaque" to the host, so make a faded one explicit.
+        let solid: u8 = if k.rgba[3] == 0 { 255 } else { k.rgba[3] }
+        fb.icons[i] = ui.engine.IconRun {
+            rect: q.rect(k.rect)
+            size_milli: (k.size_milli.to_f32() * s + 0.5).to_u16()
+            rgba: [k.rgba[0], k.rgba[1], k.rgba[2], if a < 1.0 { std.num.max(onb_faded_u8(solid, a), 1) } else { k.rgba[3] }]
+            ..k
+        }
+    }
+    for i in m.runs..fb.runs.len() {
+        let k = fb.runs[i]
+        let r = std.simd.f32x4.to_array(k.rect)
+        let to = std.simd.f32x4.to_array(q.rect(k.rect))
+        let was = std.simd.f32x2.to_array(k.shift)
+        let still = s == 1.0
+        fb.runs[i] = ui.engine.TextRun {
+            rect: if still { k.rect } else { q.rect(k.rect) }
+            shift: std.simd.f32x2.from_array([was[0] * s + if still { to[0] - r[0] } else { 0.0 }, was[1] * s + if still { to[1] - r[1] } else { 0.0 }])
+            loose: if still { k.loose } else { 1.0 }
+            size_milli: (k.size_milli.to_f32() * s + 0.5).to_u16()
+            rgba: [k.rgba[0], k.rgba[1], k.rgba[2], onb_faded_u8(k.rgba[3], a)]
+            ..k
+        }
+    }
+    for i in m.strokes..fb.strokes.len() {
+        let k = fb.strokes[i]
+        let e = std.simd.f32x4.to_array(k.ctrl)
+        let w = std.simd.f32x4.to_array(k.end_w)
+        let arc = std.simd.u32x4.to_array(k.meta)[3] == ui.engine.STROKE_ARC
+        fb.strokes[i] = ui.engine.StrokeInst {
+            ctrl: std.simd.f32x4.from_array([q.x(e[0]), q.y(e[1]), if arc { e[2] } else { q.x(e[2]) }, if arc { e[3] } else { q.y(e[3]) }])
+            end_w: std.simd.f32x4.from_array([if arc { w[0] * s } else { q.x(w[0]) }, if arc { w[1] } else { q.y(w[1]) }, w[2] * s, w[3] * s])
+            ink: onb_half_scaled(k.ink, all)
+            ..k
+        }
+    }
+    for i in m.images..fb.images.len() {
+        let k = fb.images[i]
+        fb.images[i] = ui.engine.ImageInst { rect: q.rect(k.rect), tint: onb_half_scaled(k.tint, all), ..k }
+    }
+    for i in m.clips..fb.clips.len() {
+        let k = fb.clips[i]
+        let r = std.simd.f32x4.to_array(k.radii)
+        fb.clips[i] = ui.engine.ClipRect { rect: q.rect(k.rect), radii: std.simd.f32x4.from_array([r[0] * s, r[1] * s, r[2] * s, r[3] * s]) }
+    }
+}

@@ -1,0 +1,716 @@
+/// Pure-Blood scripting & transformations layer for `hex.config.ts` / `hex.config.js`:
+/// built-in transforms (`lowercase`, `spongebob-case`, `no-trailing-punctuation`),
+/// bounded relative-module bundler, status/command JSON codecs, debounced mtime polling,
+/// and dictation-pipeline transform dispatch (delegating JS execution to `host_jsc_*`).
+namespace hex
+
+priv const SCRIPT_DEFAULT_LOAD_TIMEOUT_MS: u64 = 2000
+priv const SCRIPT_DEFAULT_TRANSFORM_TIMEOUT_MS: u64 = 500
+priv const SCRIPT_DEFAULT_COMMAND_TIMEOUT_MS: u64 = 1000
+priv const SCRIPT_POLL_INTERVAL_NS: u64 = 350_000_000
+priv const SCRIPT_RELOAD_DEBOUNCE_NS: u64 = 350_000_000
+priv const SCRIPT_MAX_MODULES: u64 = 32
+priv const SCRIPT_MAX_MODULE_BYTES: u64 = 524_288
+priv const SCRIPT_MAX_CHAIN: u64 = 32
+priv const SCRIPT_SEMI: u8 = 59u8
+
+@derive(Copy, Eq, Show)
+pub enum ScriptHostState {
+    NotConfigured
+    Active
+    Error
+}
+
+pub fn ScriptHostState.slug(st: ScriptHostState) -> str {
+    match st {
+        .NotConfigured => "notConfigured"
+        .Active => "active"
+        .Error => "error"
+    }
+}
+
+priv struct ScriptTransformInfo {
+    id: str
+    name: str
+    description: str = ""
+    timeout_ms: u64 = 0
+    builtin: bool = false
+}
+
+priv struct ScriptCommandInfo {
+    id: str
+    phrases: Vec<str> = []
+    group: str = ""
+    description: str = ""
+    when_app: str = ""
+    when_host: str = ""
+}
+
+priv struct ScriptDictationTriggers {
+    start: Vec<str> = []
+    stop: Vec<str> = []
+    send: Vec<str> = []
+    cancel: Vec<str> = []
+}
+
+priv struct ScriptPermissions {
+    hash: str = ""
+    fetch: bool = false
+    exec: bool = false
+    approved: bool = false
+    needs_approval: bool = false
+    hosts: Vec<str> = []
+    programs: Vec<str> = []
+    partial: bool = false
+}
+
+priv struct ScriptStatus {
+    state: ScriptHostState = ScriptHostState.NotConfigured
+    generation: u64 = 0
+    config_file: str = ""
+    last_error: str = ""
+    transformations: Vec<ScriptTransformInfo> = []
+    commands: Vec<ScriptCommandInfo> = []
+    dictation: ScriptDictationTriggers = ScriptDictationTriggers {}
+    permissions: Option<ScriptPermissions> = Option<ScriptPermissions>.None
+}
+
+priv struct ScriptContext {
+    source: str = "dictation"
+    application: str = ""
+    browser_host: str = ""
+    browser_url: str = ""
+    window_title: str = ""
+}
+
+priv fn ScriptContext.to_json(ctx: ScriptContext) -> str {
+    let src_val = if ctx.source == "typed-text" { "typed-text" } else { "dictation" }
+    let out = "{\"source\":\"${src_val}\""
+    if ctx.application.len() > 0 { out.push(",\"application\":\"${json_escape_str(ctx.application)}\"") }
+    if ctx.browser_host.len() > 0 { out.push(",\"browserHost\":\"${json_escape_str(ctx.browser_host)}\"") }
+    if ctx.browser_url.len() > 0 { out.push(",\"browserUrl\":\"${json_escape_str(ctx.browser_url)}\"") }
+    if ctx.window_title.len() > 0 { out.push(",\"windowTitle\":\"${json_escape_str(ctx.window_title)}\"") }
+    out.push("}")
+    out
+}
+
+@derive(Eq, Show)
+priv enum ScriptNativeAction {
+    OpenUrl { url: str }
+    OpenApplication { application: str }
+    OpenPath { path: str }
+    Press { key: str, modifiers: Vec<str>, repeat: u64 }
+    TypeText { text: str }
+}
+
+priv struct ScriptCommandMatch {
+    matched: bool = false
+    command_id: str = ""
+    actions: Vec<ScriptNativeAction> = []
+}
+
+priv struct ScriptingRuntime {
+    config_dir: str = ""
+    trust_path: str = ""
+    status: ScriptStatus = ScriptStatus {}
+    last_fp: u64 = 0
+    pending_fp: u64 = 0
+    pending_since_ns: u64 = 0
+    has_pending: bool = false
+    last_poll_ns: u64 = 0
+    initialized: bool = false
+}
+
+// ---- Built-in transformations (exact parity with Rust Hex) ----
+
+priv fn builtin_transformations() -> Vec<ScriptTransformInfo> {
+    [
+        ScriptTransformInfo { id: "lowercase", name: "Lowercase", description: "Convert the final text to lowercase", builtin: true },
+        ScriptTransformInfo { id: "spongebob-case", name: "SpongeBob case", description: "Alternate lowercase and uppercase letters", builtin: true },
+        ScriptTransformInfo { id: "no-trailing-punctuation", name: "No final period", description: "Remove the final period, keeping ? and !", builtin: true },
+    ]
+}
+
+priv fn is_builtin_transformation(id: str) -> bool {
+    id == "lowercase" || id == "spongebob-case" || id == "no-trailing-punctuation"
+}
+
+priv fn scr_spongebob_case(text: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    let upper = false
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b >= 'a' && b <= 'z' {
+            out.push_byte(if upper { b - 32u8 } else { b })
+            upper = !upper
+        } else if b >= 'A' && b <= 'Z' {
+            out.push_byte(if upper { b } else { b + 32u8 })
+            upper = !upper
+        } else {
+            out.push_byte(b)
+        }
+    }
+    try { out.to_str()? } catch { Malformed { .. } => text.clone() }
+}
+
+priv fn scr_is_trailing_punct_suffix(s: str, end: u64) -> u64 {
+    if end == 0 { return 0 }
+    let b = s.byte(end - 1)
+    if b == '.' || b == ',' || b == SCRIPT_SEMI || b == ':' { return 1 }
+    if end >= 3 {
+        let tail = s[(end - 3)..end]
+        // U+3002 。, U+3001 、, U+FF0C ，, U+FF1B ；, U+FF1A ：
+        if tail == "。" || tail == "、" || tail == "，" || tail == "；" || tail == "：" {
+            return 3
+        }
+    }
+    0
+}
+
+priv fn scr_remove_trailing_punctuation(text: str) -> str {
+    let body_end = text.len()
+    while body_end > 0 {
+        let b = text.byte(body_end - 1)
+        if b == ' ' || b == '\t' || b == '\n' || b == '\r' { body_end -= 1 }
+        else { break }
+    }
+    let body = text[0..body_end]
+    if body.ends_with("...") { return text.clone() }
+    let cut = body_end
+    while cut > 0 {
+        let n = scr_is_trailing_punct_suffix(text, cut)
+        if n == 0 { break }
+        cut -= n
+    }
+    if cut == body_end { return text.clone() }
+    let out = text[0..cut].clone()
+    if body_end < text.len() { out.push(text[body_end..text.len()]) }
+    out
+}
+
+/// Applies a built-in transformation, or returns `.None` when `id` is not built in.
+priv fn apply_builtin_transformation(id: str, text: str) -> Option<str> {
+    if id == "lowercase" { return .Some(std.text.lower(text)) }
+    if id == "spongebob-case" { return .Some(scr_spongebob_case(text)) }
+    if id == "no-trailing-punctuation" { return .Some(scr_remove_trailing_punctuation(text)) }
+    .None
+}
+
+// ---- Settings validation ----
+
+priv fn scr_valid_id_char(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.'
+}
+
+priv fn parse_transform_chain(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let t = raw.trim()
+    if t.len() == 0 || t == "none" || t == "off" { return out }
+    let parts = t.split(",")
+    for p in parts {
+        let id = p.trim()
+        if id.len() > 0 && out.len() < SCRIPT_MAX_CHAIN { out.push(id.clone()) }
+    }
+    out
+}
+
+priv fn validate_dictation_transform_setting(val: str) -> Result<str, str> {
+    let t = val.trim()
+    if t.len() == 0 || t == "none" || t == "off" { return .Ok("") }
+    let parts = t.split(",")
+    if parts.len() > SCRIPT_MAX_CHAIN { return .Err("too many chained transformations (max 32)") }
+    let clean: Vec<str> = []
+    for p in parts {
+        let id = p.trim()
+        if id.len() == 0 || id.len() > 64 { return .Err("invalid transformation id") }
+        for i in 0..id.len() {
+            if !scr_valid_id_char(id.byte(i)) { return .Err("transformation id may only contain [a-zA-Z0-9._-]") }
+        }
+        clean.push(id.clone())
+    }
+    .Ok(std.text.join(clean, ","))
+}
+
+// ---- JSON codecs ----
+
+priv fn scr_read_str_array(val: std.json.Cursor) -> Vec<str> fails { std.json.Bad } {
+    let cur = val
+    let out: Vec<str> = []
+    loop {
+        match cur.next_elem()? {
+            .Some(el) => out.push(el.as_str()?)
+            .None => break
+        }
+    }
+    out
+}
+
+priv fn scr_read_transform(val: std.json.Cursor) -> ScriptTransformInfo fails { std.json.Bad } {
+    let cur = val
+    let id = ""
+    let name = ""
+    let desc = ""
+    let timeout_ms: u64 = 0
+    loop {
+        match cur.next_field()? {
+            .Some(f) => {
+                if f.key_eq("id") { id = f.value.as_str()? }
+                else if f.key_eq("name") { name = f.value.as_str()? }
+                else if f.key_eq("description") { desc = f.value.as_str()? }
+                else if f.key_eq("timeout") { timeout_ms = f.value.as_u64()? }
+            }
+            .None => break
+        }
+    }
+    ScriptTransformInfo { id, name, description: desc, timeout_ms, builtin: false }
+}
+
+priv fn scr_read_command(val: std.json.Cursor) -> ScriptCommandInfo fails { std.json.Bad } {
+    let cur = val
+    let info = ScriptCommandInfo { id: "" }
+    loop {
+        match cur.next_field()? {
+            .Some(f) => {
+                if f.key_eq("id") { info.id = f.value.as_str()? }
+                else if f.key_eq("phrases") { info.phrases = scr_read_str_array(f.value)? }
+                else if f.key_eq("group") { info.group = f.value.as_str()? }
+                else if f.key_eq("description") { info.description = f.value.as_str()? }
+                else if f.key_eq("whenApp") { info.when_app = f.value.as_str()? }
+                else if f.key_eq("whenHost") { info.when_host = f.value.as_str()? }
+            }
+            .None => break
+        }
+    }
+    info
+}
+
+priv fn scr_read_dictation(val: std.json.Cursor) -> ScriptDictationTriggers fails { std.json.Bad } {
+    let cur = val
+    let d = ScriptDictationTriggers {}
+    loop {
+        match cur.next_field()? {
+            .Some(f) => {
+                if f.key_eq("start") { d.start = scr_read_str_array(f.value)? }
+                else if f.key_eq("stop") { d.stop = scr_read_str_array(f.value)? }
+                else if f.key_eq("send") { d.send = scr_read_str_array(f.value)? }
+                else if f.key_eq("cancel") { d.cancel = scr_read_str_array(f.value)? }
+            }
+            .None => break
+        }
+    }
+    d
+}
+
+priv fn scr_read_permissions(val: std.json.Cursor) -> ScriptPermissions fails { std.json.Bad } {
+    let cur = val
+    let p = ScriptPermissions {}
+    loop {
+        match cur.next_field()? {
+            .Some(f) => {
+                if f.key_eq("hash") { p.hash = f.value.as_str()? }
+                else if f.key_eq("fetch") { p.fetch = f.value.as_bool()? }
+                else if f.key_eq("exec") { p.exec = f.value.as_bool()? }
+                else if f.key_eq("approved") { p.approved = f.value.as_bool()? }
+                else if f.key_eq("needsApproval") { p.needs_approval = f.value.as_bool()? }
+                else if f.key_eq("hosts") { p.hosts = scr_read_str_array(f.value)? }
+                else if f.key_eq("programs") { p.programs = scr_read_str_array(f.value)? }
+                else if f.key_eq("partial") { p.partial = f.value.as_bool()? }
+            }
+            .None => break
+        }
+    }
+    p
+}
+
+priv fn scr_parse_status_inner(raw: str) -> ScriptStatus fails { std.json.Bad } {
+    let st = ScriptStatus { transformations: builtin_transformations() }
+    if raw.len() == 0 { return st }
+    let bytes: [u8] = raw
+    let cur = std.json.Cursor.new(bytes)
+    loop {
+        match cur.next_field()? {
+            .Some(f) => {
+                if f.key_eq("hostState") {
+                    let s = f.value.as_str()?
+                    st.state = if s == "active" { .Active } else if s == "error" { .Error } else { .NotConfigured }
+                } else if f.key_eq("activeGeneration") {
+                    st.generation = f.value.as_u64()?
+                } else if f.key_eq("configFile") {
+                    st.config_file = f.value.as_str()?
+                } else if f.key_eq("lastReloadError") {
+                    st.last_error = f.value.as_str()?
+                } else if f.key_eq("transformations") {
+                    let it = f.value
+                    loop {
+                        match it.next_elem()? {
+                            .Some(el) => {
+                                let ti = scr_read_transform(el)?
+                                if ti.id.len() > 0 && !is_builtin_transformation(ti.id) {
+                                    st.transformations.push(move ti)
+                                }
+                            }
+                            .None => break
+                        }
+                    }
+                } else if f.key_eq("commands") {
+                    let it = f.value
+                    loop {
+                        match it.next_elem()? {
+                            .Some(el) => st.commands.push(scr_read_command(el)?)
+                            .None => break
+                        }
+                    }
+                } else if f.key_eq("dictation") {
+                    st.dictation = scr_read_dictation(f.value)?
+                } else if f.key_eq("permissions") {
+                    st.permissions = .Some(scr_read_permissions(f.value)?)
+                }
+            }
+            .None => break
+        }
+    }
+    st
+}
+
+priv fn parse_script_status_json(raw: str) -> ScriptStatus {
+    try { scr_parse_status_inner(raw)? } catch {
+        std.json.Bad { .. } => ScriptStatus {
+            state: .Error,
+            last_error: "Error: malformed scripting status JSON",
+            transformations: builtin_transformations(),
+        }
+    }
+}
+
+priv fn scr_read_action(val: std.json.Cursor) -> Option<ScriptNativeAction> fails { std.json.Bad } {
+    let cur = val
+    let kind = ""
+    let url = ""
+    let app = ""
+    let path = ""
+    let key = ""
+    let text = ""
+    let mods: Vec<str> = []
+    let rep: u64 = 1
+    loop {
+        match cur.next_field()? {
+            .Some(f) => {
+                if f.key_eq("type") { kind = f.value.as_str()? }
+                else if f.key_eq("url") { url = f.value.as_str()? }
+                else if f.key_eq("application") { app = f.value.as_str()? }
+                else if f.key_eq("path") { path = f.value.as_str()? }
+                else if f.key_eq("key") { key = f.value.as_str()? }
+                else if f.key_eq("text") { text = f.value.as_str()? }
+                else if f.key_eq("modifiers") { mods = scr_read_str_array(f.value)? }
+                else if f.key_eq("repeat") { rep = f.value.as_u64()? }
+            }
+            .None => break
+        }
+    }
+    if kind == "openUrl" { .Some(.OpenUrl { url }) }
+    else if kind == "openApplication" { .Some(.OpenApplication { application: app }) }
+    else if kind == "openPath" { .Some(.OpenPath { path }) }
+    else if kind == "press" { .Some(.Press { key, modifiers: mods, repeat: rep }) }
+    else if kind == "typeText" { .Some(.TypeText { text }) }
+    else { .None }
+}
+
+priv fn parse_command_match_json(raw: str) -> ScriptCommandMatch {
+    let res = ScriptCommandMatch {}
+    if raw.len() == 0 { return res }
+    let ok: bool = try {
+        let bytes: [u8] = raw
+        let cur = std.json.Cursor.new(bytes)
+        loop {
+            match cur.next_field()? {
+                .Some(f) => {
+                    if f.key_eq("matched") { res.matched = f.value.as_bool()? }
+                    else if f.key_eq("commandId") { res.command_id = f.value.as_str()? }
+                    else if f.key_eq("actions") {
+                        let it = f.value
+                        loop {
+                            match it.next_elem()? {
+                                .Some(el) => {
+                                    if scr_read_action(el)? is .Some(a) { res.actions.push(move a) }
+                                }
+                                .None => break
+                            }
+                        }
+                    }
+                }
+                .None => break
+            }
+        }
+        true
+    } catch {
+        std.json.Bad { .. } => false
+    }
+    if !ok { return ScriptCommandMatch {} }
+    res
+}
+
+// ---- Paths, discovery & relative-module bundling ----
+
+priv fn default_hex_config_dir(home_dir: str, override_dir: str) -> str {
+    if override_dir.trim().len() > 0 { return override_dir.trim().clone() }
+    if home_dir.len() == 0 { return "" }
+    "${home_dir}/.config/hex"
+}
+
+priv fn default_transform_trust_path(db_path: str) -> str {
+    "${path_dirname(db_path)}/transform-trust.json"
+}
+
+/// Resolves a relative specifier (`./foo`, `../bar.ts`) against `from_name`, rejecting root escape.
+priv fn resolve_relative_module(from_name: str, spec: str) -> Option<str> {
+    if !spec.starts_with("./") && !spec.starts_with("../") { return .None }
+    let parts: Vec<str> = []
+    let base_segs = from_name.split("/")
+    if base_segs.len() > 1 {
+        for i in 0..(base_segs.len() - 1) {
+            if base_segs[i].len() > 0 { parts.push(base_segs[i].clone()) }
+        }
+    }
+    let segs = spec.split("/")
+    for s in segs {
+        if s.len() == 0 || s == "." { continue }
+        if s == ".." {
+            if parts.len() == 0 { return .None }
+            let _ = (try parts.pop()).ok()
+        } else {
+            parts.push(s.clone())
+        }
+    }
+    if parts.len() == 0 { return .None }
+    .Some(std.text.join(parts, "/"))
+}
+
+priv fn find_hex_config_entry(dir: str) -> Result<Option<str>, str> needs { std.sys.Fs } {
+    if dir.len() == 0 { return .Ok(.None) }
+    let has_ts = (try std.sys.Fs.exists("${dir}/hex.config.ts")).ok() ?? false
+    let has_js = (try std.sys.Fs.exists("${dir}/hex.config.js")).ok() ?? false
+    if has_ts && has_js {
+        return .Err("Error: both hex.config.ts and hex.config.js exist in ${dir}; keep only one")
+    }
+    if has_ts { return .Ok(.Some("hex.config.ts")) }
+    if has_js { return .Ok(.Some("hex.config.js")) }
+    .Ok(.None)
+}
+
+priv fn scr_find_module_file(dir: str, rel: str) -> Option<str> needs { std.sys.Fs } {
+    let cands: Vec<str> = [rel.clone(), "${rel}.ts", "${rel}.js", "${rel}.mts", "${rel}.mjs", "${rel}.json"]
+    for c in cands {
+        if (try std.sys.Fs.exists("${dir}/${c}")).ok() ?? false { return .Some(c.clone()) }
+    }
+    .None
+}
+
+priv fn scr_is_builtin_spec(spec: str) -> bool {
+    spec == "@hex/commands" || spec == "node:util" || spec == "util" ||
+    spec == "node:child_process" || spec == "child_process"
+}
+
+priv fn scripting_build_bundle(dir: str, entry: str) -> Result<str, str> needs { std.sys.Fs } {
+    let queue: Vec<str> = [entry.clone()]
+    let seen: Vec<str> = []
+    let out = "["
+    let count: u64 = 0
+    let qi: u64 = 0
+    while qi < queue.len() {
+        let name = queue[qi].clone()
+        qi += 1
+        if seen.contains(name) { continue }
+        if seen.len() >= SCRIPT_MAX_MODULES {
+            return .Err("Error: config imports exceed ${SCRIPT_MAX_MODULES} modules")
+        }
+        seen.push(name.clone())
+        let full = "${dir}/${name}"
+        let raw = try {
+            std.sys.Fs.read_text(full)?
+        } catch {
+            std.sys.IoError { .. } => return .Err("Error: could not read ${name}")
+            Malformed { .. } => return .Err("Error: ${name} is not valid UTF-8")
+        }
+        if raw.len() > SCRIPT_MAX_MODULE_BYTES {
+            return .Err("Error: ${name} exceeds 512 KiB limit")
+        }
+        let code = if name.ends_with(".json") {
+            let valid = (try std.json.decode<std.json.Value>(raw)).is_ok()
+            if !valid { return .Err("SyntaxError: ${name}: invalid JSON") }
+            "__hex_exports.default = ${raw};"
+        } else {
+            let is_ts = name.ends_with(".ts") || name.ends_with(".mts")
+            let sm = ts_strip_module(name, raw, is_ts)?
+            for spec in sm.imports {
+                if scr_is_builtin_spec(spec) { continue }
+                if !spec.starts_with("./") && !spec.starts_with("../") {
+                    return .Err("Error: ${name}: import not allowed: ${spec}")
+                }
+                let rel = match resolve_relative_module(name, spec) {
+                    .Some(r) => r
+                    .None => return .Err("Error: ${name}: import escapes config folder: ${spec}")
+                }
+                let found = match scr_find_module_file(dir, rel) {
+                    .Some(f) => f
+                    .None => return .Err("Error: ${name}: module not found: ${spec}")
+                }
+                queue.push(found)
+            }
+            sm.code
+        }
+        if count > 0 { out.push(",") }
+        out.push("{\"name\":\"${json_escape_str(name)}\",\"code\":\"${json_escape_str(code)}\",\"raw\":\"${json_escape_str(raw)}\"}")
+        count += 1
+    }
+    out.push("]")
+    .Ok(out)
+}
+
+// ---- Runtime lifecycle & live pipeline hook ----
+
+priv fn scripting_reload(mut rt: ScriptingRuntime) -> bool needs { std.sys.Fs, hex_host.StatusHost } {
+    if rt.config_dir.len() == 0 {
+        rt.status = ScriptStatus { transformations: builtin_transformations() }
+        return true
+    }
+    let entry_opt = match find_hex_config_entry(rt.config_dir) {
+        .Ok(v) => v
+        .Err(msg) => {
+            host_jsc_set_error(msg)
+            rt.status = parse_script_status_json(host_jsc_status_json())
+            return false
+        }
+    }
+    let entry = match entry_opt {
+        .Some(e) => e
+        .None => {
+            host_jsc_unload()
+            rt.status = ScriptStatus { transformations: builtin_transformations() }
+            return true
+        }
+    }
+    let bundle = match scripting_build_bundle(rt.config_dir, entry) {
+        .Ok(b) => b
+        .Err(msg) => {
+            host_jsc_set_error(msg)
+            rt.status = parse_script_status_json(host_jsc_status_json())
+            return false
+        }
+    }
+    let (ok, st_json) = host_jsc_load_bundle(HostJscLoadReq { bundle_json: bundle, entry_name: entry, config_dir: rt.config_dir.clone(), trust_path: rt.trust_path.clone(), timeout_ms: SCRIPT_DEFAULT_LOAD_TIMEOUT_MS })
+    rt.status = parse_script_status_json(st_json)
+    ok
+}
+
+priv fn init_live_scripting(home_dir: str, db_path: str, override_dir: str) -> ScriptingRuntime
+    needs { std.sys.Fs, hex_host.StatusHost, std.sys.Stdio }
+{
+    let dir = default_hex_config_dir(home_dir, override_dir)
+    let rt = ScriptingRuntime {
+        config_dir: dir.clone(),
+        trust_path: default_transform_trust_path(db_path),
+        status: ScriptStatus { transformations: builtin_transformations() },
+        initialized: true,
+    }
+    rt.last_fp = host_jsc_dir_fingerprint(dir)
+    if rt.last_fp != 0 {
+        let ok = scripting_reload(mut rt)
+        if !ok && rt.status.last_error.len() > 0 {
+            std.sys.Stdio.eprintln("[blood-hex:script] ${rt.status.last_error}")
+        }
+    }
+    rt
+}
+
+priv fn scripting_poll_tick(mut rt: ScriptingRuntime, now_ns: u64)
+    needs { std.sys.Fs, hex_host.StatusHost, std.sys.Stdio }
+{
+    if !rt.initialized || rt.config_dir.len() == 0 { return }
+    if now_ns < rt.last_poll_ns + SCRIPT_POLL_INTERVAL_NS { return }
+    rt.last_poll_ns = now_ns
+    let fp = host_jsc_dir_fingerprint(rt.config_dir)
+    if fp != rt.last_fp {
+        if !rt.has_pending || rt.pending_fp != fp {
+            rt.has_pending = true
+            rt.pending_fp = fp
+            rt.pending_since_ns = now_ns
+            return
+        }
+        if now_ns >= rt.pending_since_ns + SCRIPT_RELOAD_DEBOUNCE_NS {
+            rt.has_pending = false
+            rt.last_fp = fp
+            let ok = scripting_reload(mut rt)
+            if ok {
+                std.sys.Stdio.eprintln("[blood-hex:script] reloaded (gen ${rt.status.generation})")
+            } else if rt.status.last_error.len() > 0 {
+                std.sys.Stdio.eprintln("[blood-hex:script] reload failed (kept last good): ${rt.status.last_error}")
+            }
+        }
+    } else {
+        rt.has_pending = false
+    }
+}
+
+priv fn scr_timeout_for(st: ScriptStatus, id: str) -> u64 {
+    for t in st.transformations {
+        if t.id == id && t.timeout_ms > 0 { return t.timeout_ms }
+    }
+    SCRIPT_DEFAULT_TRANSFORM_TIMEOUT_MS
+}
+
+/// Runs a single or comma-separated chain of transformations. Returns `text` unchanged on error/timeout.
+priv fn scripting_apply_transform(rt: ScriptingRuntime, transform_spec: str, text: str, ctx: ScriptContext) -> str
+    needs { hex_host.StatusHost, std.sys.Stdio }
+{
+    let ids = parse_transform_chain(transform_spec)
+    if ids.len() == 0 || text.len() == 0 { return text.clone() }
+    let cur = text.clone()
+    let ctx_json = ctx.to_json()
+    for id in ids {
+        if apply_builtin_transformation(id, cur) is .Some(next) {
+            cur = next
+            continue
+        }
+        if !(rt.status.state is .Active) { continue }
+        let tmo = scr_timeout_for(rt.status, id)
+        match host_jsc_transform(id, cur, ctx_json, tmo) {
+            .Ok(next) => { cur = next }
+            .Err(err) => {
+                std.sys.Stdio.eprintln("[blood-hex:script] transform '${id}' failed: ${err}")
+            }
+        }
+    }
+    cur
+}
+
+priv fn scripting_match_command(rt: ScriptingRuntime, phrase: str, ctx: ScriptContext) -> Result<ScriptCommandMatch, str>
+    needs { hex_host.StatusHost }
+{
+    if !(rt.status.state is .Active) || rt.status.commands.len() == 0 {
+        return .Ok(ScriptCommandMatch {})
+    }
+    match host_jsc_match_command(phrase, ctx.to_json(), SCRIPT_DEFAULT_COMMAND_TIMEOUT_MS) {
+        .Ok(raw) => .Ok(parse_command_match_json(raw))
+        .Err(e) => .Err(e)
+    }
+}
+
+/// Live dictation pipeline hook: selects the active mode's `transform`, falling back to
+/// `app.settings.dictation_transform`, and applies it after replacements/cleanup.
+priv fn apply_live_script_transform(app: LiveRuntime, text: str, target_bundle: str, page_url: str) -> str
+    needs { hex_host.StatusHost, std.sys.Stdio }
+{
+    let mode_tx = live_dictation_mode_transform(app.paste_picker, target_bundle, page_url, app.settings.app_modes_enabled)
+    let spec = if mode_tx.len() > 0 { mode_tx } else { app.settings.dictation_transform.clone() }
+    if spec.len() == 0 { return text.clone() }
+    let ctx = ScriptContext {
+        source: "dictation",
+        application: target_bundle.clone(),
+        browser_host: canonicalize_url_host(page_url),
+        browser_url: page_url.clone(),
+    }
+    let has_lead = text.len() > 0 && text.byte(0) == ' '
+    let core = if has_lead { text[1..text.len()].clone() } else { text.clone() }
+    let out = scripting_apply_transform(app.scripting, spec, core, ctx)
+    if has_lead && out.len() > 0 && out.byte(0) != ' ' && out.byte(0) != '\n' { " ${out}" } else { out }
+}

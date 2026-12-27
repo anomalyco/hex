@@ -1,0 +1,27 @@
+namespace hex
+
+/// One lane per row. Scan segments in original order so ties still take the
+/// first segment's brightness. Extra lanes past the bottom are ignored.
+@budget(max_heap_allocs: 0)
+priv fn nearest_beam_rows(ys: [f32], bright: [f32], col: u64, row: u64, s0: u64, s1: u64) -> ([f32; 4], [f32; 4]) {
+    let dx = 1.0 / SCOPE_SUB.to_f32()
+    let step = std.simd.f32x4.splat(dx)
+    let zero = std.simd.f32x4.splat(0.0)
+    let one = std.simd.f32x4.splat(1.0)
+    let rows = std.simd.f32x4.splat(row.to_f32()) + std.simd.f32x4.from_array([0.0, 1.0, 2.0, 3.0])
+    let best = std.simd.f32x4.splat(1.0e9)
+    let light = std.simd.f32x4.splat(bright[col * SCOPE_SUB])
+    for s in s0..s1 {
+        let dy = std.simd.f32x4.splat(ys[s + 1] - ys[s])
+        let px = std.simd.f32x4.splat(col.to_f32() - s.to_f32() * dx)
+        let py = rows - std.simd.f32x4.splat(ys[s])
+        let proj = (px * step + py * dy) / (step * step + dy * dy)
+        let t = std.simd.f32x4.min(one, std.simd.f32x4.max(zero, proj))
+        let ex = px - t * step
+        let ey = py - t * dy
+        let d2 = ex * ex + ey * ey
+        light = std.simd.f32x4.select(d2 < best, std.simd.f32x4.splat(bright[s]), light)
+        best = std.simd.f32x4.min(d2, best)
+    }
+    (std.simd.f32x4.to_array(best), std.simd.f32x4.to_array(light))
+}

@@ -1,0 +1,346 @@
+/// Deterministic sample data and inspection states for offscreen companion renders
+/// (`--headless-render PNG --settings-view --demo model,banner --pointer 420,180`). Nothing here
+/// touches the user's history, models or devices. Zero hex_host imports.
+namespace hex
+
+/// Optional UI states to show in an offscreen companion render.
+@derive(Copy)
+priv struct CompanionDemo {
+    picker: GeneralPicker = GeneralPicker.Closed
+    banner: bool = false
+    recording: bool = false
+    blood: bool = false
+    light: bool = false
+    /// Named as the release build is.
+    release: bool = false
+    /// Motion turned down, as the Mac's setting asks.
+    still: bool = false
+    custom: bool = false
+    confirm: bool = false
+    field: bool = false
+    edit: bool = false
+    empty: bool = false
+    loading: bool = false
+    shortcuts: bool = false
+    /// Quick Find: 0 closed, 1 open with an empty query, 2 open on `hotkey`.
+    find: u8 = 0
+    /// History detail in Diff mode.
+    diff: bool = false
+    onboarding: Option<OnbShot> = Option<OnbShot>.None
+    meeting_capsule: Option<MeetingCapsuleShot> = Option<MeetingCapsuleShot>.None
+    /// Appearance stage: Waveform style instead of Live Words, and the previewed waveform state
+    /// (0 Listening, 1 Processing).
+    waveform: bool = false
+    hud_off: bool = false
+    no_stream: bool = false
+    hex_import: bool = false
+    scroll_end: bool = false
+    preview_state: u64 = 0
+    pointer: Pointer = Pointer {}
+}
+
+/// Parses `--demo` tokens: model, mic, banner, recording, blood, custom, confirm, field, edit, empty, loading,
+/// shortcuts, find, find-hotkey, diff, and the Appearance stage's waveform and processing.
+pub fn CompanionDemo.parse(spec: str) -> Result<CompanionDemo, str> {
+    let d = CompanionDemo {}
+    let start: u64 = 0
+    for i in 0..(spec.len() + 1) {
+        if i == spec.len() || spec.byte(i) == ',' {
+            let tok = spec[start..i].trim()
+            if tok == "model" { d.picker = .Model }
+            else if tok == "mic" { d.picker = .Mic }
+            else if tok == "banner" { d.banner = true }
+            else if tok == "recording" { d.recording = true }
+            else if tok == "blood" { d.blood = true }
+            else if tok == "light" { d.light = true }
+            else if tok == "release" { d.release = true }
+            else if tok == "still" { d.still = true }
+            else if tok == "custom" { d.custom = true }
+            else if tok == "confirm" { d.confirm = true }
+            else if tok == "field" { d.field = true }
+            else if tok == "edit" { d.edit = true }
+            else if tok == "empty" { d.empty = true }
+            else if tok == "loading" { d.loading = true }
+            else if tok == "shortcuts" { d.shortcuts = true }
+            else if tok == "find" { d.find = 1 }
+            else if tok == "find-hotkey" { d.find = 2 }
+            else if tok == "diff" { d.diff = true }
+            else if OnbShot.parse(tok) is .Some(shot) { d.onboarding = .Some(shot) }
+            else if MeetingCapsuleShot.parse(tok) is .Some(shot) { d.meeting_capsule = .Some(shot) }
+            else if tok == "waveform" { d.waveform = true }
+            else if tok == "hud-off" { d.hud_off = true }
+            else if tok == "no-stream" { d.no_stream = true }
+            else if tok == "hex-import" { d.hex_import = true }
+            else if tok == "bottom" { d.scroll_end = true }
+            else if tok == "processing" { d.preview_state = 1 }
+            else if tok.len() > 0 { return .Err("unknown --demo state '${tok}' (model|mic|banner|recording|blood|light|release|still|custom|confirm|field|edit|empty|loading|shortcuts|find|find-hotkey|diff|onboarding[-PAGE[-TWIST]][@SECONDS]|meeting-capsule-STATE|waveform|hud-off|no-stream|hex-import|bottom|processing)") }
+            start = i + 1
+        }
+    }
+    .Ok(d)
+}
+
+/// Parses `--pointer X,Y` (window points) into a hovering pointer.
+priv fn parse_pointer_arg(spec: str) -> Option<Pointer> {
+    for i in 0..spec.len() {
+        if spec.byte(i) == ',' {
+            let x = parse_f32_checked(spec[0..i].trim())?
+            let y = parse_f32_checked(spec[(i + 1)..spec.len()].trim())?
+            return .Some(Pointer { hover_x: x, hover_y: y, pointer_inside: true, mouse_down: false })
+        }
+    }
+    .None
+}
+
+priv fn sample_history_entries(model_label: str, now_ms: i64) -> Vec<TranscriptEntry> {
+    let asr_backend = if std.os.windows() { "Vulkan" } else if std.os.linux() { "CPU" } else { "Metal" }
+    let hold_key = if std.os.windows() { "Left Alt" } else if std.os.linux() { "Right Alt" } else { "Right Option" }
+    [
+        TranscriptEntry {
+            id: 3, created_ms: now_ms - 95_000,
+            raw_text: "um ship the cross-platform pkg/ui WindowHost migration before the release",
+            final_text: "Ship the cross-platform pkg/ui WindowHost migration before release.",
+            app_bundle: "com.anomaly.opencode", model_name: model_label.clone(),
+            duration_ms: 2840, asr_ms: 39, word_count: 9, cleanup_ms: if std.os.macos() { 4 } else { 0 },
+        },
+        TranscriptEntry {
+            id: 2, created_ms: now_ms - 1_260_000,
+            raw_text: "Parakeet runs on ${asr_backend} while hex_dsp computes log-Mel in 141 microseconds.",
+            final_text: "Parakeet runs on ${asr_backend} while hex_dsp computes log-Mel in 141 microseconds.",
+            app_bundle: "com.tinyspeck.slackmacgap", model_name: model_label.clone(),
+            duration_ms: 4120, asr_ms: 52, word_count: 12,
+        },
+        TranscriptEntry {
+            id: 1, created_ms: now_ms - 10_800_000,
+            raw_text: "${hold_key} holds to dictate and never steals focus from the active editor.",
+            final_text: "${hold_key} holds to dictate and never steals focus from the active editor.",
+            app_bundle: "dev.zed.Zed", model_name: model_label.clone(),
+            duration_ms: 3450, asr_ms: 44, word_count: 13,
+        },
+    ]
+}
+
+priv fn sample_model(file: str, size_mb: u64, active_file: str) -> InstalledModel {
+    InstalledModel { path: "/models/${file}", filename: file.clone(), display_name: model_display_name(file), size_mb, active: file == active_file }
+}
+
+/// Fills an offscreen companion state with sample models, inputs, rules and transcripts plus the
+/// requested `demo` states.
+priv fn apply_companion_demo(mut st: HistoryUiState, mut snap: SettingsSnap, demo: CompanionDemo, model_label: str, now_ms: i64) {
+    st.models = [
+        sample_model("parakeet-unified-en-0.6b-Q8_0.gguf", 697, model_label),
+        sample_model("Qwen3-ASR-1.7B-Q8_0.gguf", 2048, model_label),
+        sample_model("cohere-transcribe-2.0-Q8_0.gguf", 2250, model_label),
+    ]
+    st.mics = [
+        AudioDevice { uid: "builtin-mic", name: if std.os.macos() { "MacBook Pro Microphone" } else { "Studio Microphone" }, is_default: true },
+        AudioDevice { uid: "display-mic", name: if std.os.macos() { "Studio Display Microphone" } else { "Desktop Microphone" }, is_default: false },
+        AudioDevice { uid: "usb-mic", name: "USB Podcast Mic", is_default: false },
+    ]
+    if !demo.empty {
+        st.rules = parse_replacements_setting("open code=>OpenCode\nblood hex=>Blood Hex\npara keet=>Parakeet\nhex dsp=>hex_dsp")
+        if st.entries.len() == 0 {
+            let rows = sample_history_entries(model_label, now_ms)
+            st.set_entries(move rows, 3, 34)
+        }
+    }
+    if demo.field {
+        st.vocab_spoken.set("café au lait")
+        st.vocab_spoken.select(0, 5)
+        st.vocab_replace.set("Café au lait ☕")
+        st.query.set("migration")
+        st.query.select(3, 3)
+        if st.tab is .History && !demo.empty {
+            let rows = sample_history_entries(model_label, now_ms)
+            rows.truncate(1)
+            st.set_entries(move rows, 3, 34)
+        }
+        st.search_focus = true
+    }
+    if demo.edit && st.tab is .Vocabulary { st.edit_vocab_row(1, .Replace) }
+    if demo.release { st.app_name = hex_bundle_display_name(UPDATER_BUNDLE_ID) }
+    st.blood_theme = demo.blood
+    st.theme_mode = if demo.light { .Light } else { .Dark }
+    if !demo.empty && st.modes.modes.len() == 0 {
+        st.modes.modes = [
+            DictationMode { id: "global", name: "Global", is_global: true, style: DictationStyle.Polished, cjk_spacing: true, cleanup_enabled: true },
+            DictationMode { id: "chat", name: "Chat", is_global: false, apps: ["Slack"], style: DictationStyle.Casual, cjk_spacing: false, cleanup_enabled: true },
+        ]
+    }
+    st.picker = demo.picker
+    st.pointer = demo.pointer
+    st.clear_confirm = demo.confirm && st.total_count > 0
+    snap.login_available = true
+    snap.cleanup_available = std.os.macos()
+    snap.live_preview = true
+    snap.hud_visible = !demo.hud_off
+    snap.live_words_available = !demo.no_stream
+    snap.hex_import_available = demo.hex_import
+    st.hex_import_available = demo.hex_import
+    snap.mic_level = 0.16
+    if demo.banner { snap.perms = PermissionsSnap { mic_ok: true, ax_ok: false, input_ok: true } }
+    if demo.loading { snap.model_state = .Loading }
+    if demo.custom || demo.recording {
+        snap.hotkey = HotkeyBinding.from_preset("custom:ctrl+opt+K") ?? snap.hotkey
+    }
+    if demo.recording && !(st.tab is .Meetings) {
+        snap.recording_hotkey = true
+        snap.recorder_mask = MOD_L_CTRL | MOD_L_OPT
+    }
+    if st.tab is .Labs && !demo.empty {
+        snap.labs.keep_on_clipboard = true
+        snap.labs.unload_idle = true
+        snap.labs.tech_words_enabled = true
+        snap.labs.strip_trailing_period = true
+        snap.labs.signature_enabled = true
+        st.labs_ui.sig_field.set("— sent with Blood Hex")
+    }
+    if demo.shortcuts { st.shortcuts.open_reset() }
+    if demo.find > 0 {
+        st.find.open_reset()
+        if demo.find == 2 { st.find.field.set("hotkey") }
+    }
+    if demo.diff { st.hist_view_mode = .Diff }
+    if demo.onboarding is .Some(shot) {
+        stage_onboarding_shot(mut st, mut snap, shot)
+        st.onboarding.stage.still = demo.still
+    }
+    apply_captures_demo(mut st, demo)
+    apply_meetings_demo(mut st, demo, now_ms)
+}
+
+priv fn sample_captures_rows() -> Vec<CapturesUiRow> {
+    [
+        CapturesUiRow {
+            kind: CaptureKind.Screenshot,
+            name: "Hex Screenshot 2026-11-08 at 14.03.22",
+            path: "/demo/captures/shot-1.png",
+            detail: "Screenshot · 2880 × 1800",
+            age: "2m ago",
+        },
+        CapturesUiRow {
+            kind: CaptureKind.Annotation,
+            name: "The send button overlaps the counter once the list scrolls.",
+            path: "/demo/captures/annot-1.hexannotation",
+            detail: "Annotation · 0:18",
+            age: "20m ago",
+        },
+        CapturesUiRow {
+            kind: CaptureKind.Recording,
+            name: "Here the deploy button stays grey after the build finishes, even though the logs say it passed.",
+            path: "/demo/captures/rec-1.mp4",
+            detail: "Screen recording · 0:42",
+            age: "48m ago",
+        },
+        CapturesUiRow {
+            kind: CaptureKind.Screenshot,
+            name: "The settings sheet clips its last row on a small display.",
+            path: "/demo/captures/shot-2.png",
+            detail: "Screenshot · 2880 × 1800",
+            age: "1d ago",
+        },
+    ]
+}
+
+priv fn apply_captures_demo(mut st: HistoryUiState, demo: CompanionDemo) {
+    if demo.banner && st.tab is .Captures { st.captures.screen_rec_missing = true }
+    if demo.custom && st.tab is .Captures { st.captures.settings_open = true }
+    if demo.empty || st.captures.rows.len() > 0 { return }
+    st.captures.rows = sample_captures_rows()
+    st.captures.rows_rev += 1
+    st.captures.selected_idx = 0
+    st.captures.loaded_once = true
+    st.captures.needs_refresh = false
+}
+
+priv fn sample_meetings_library(now_ms: i64) -> Vec<LoadedMeeting> {
+    let base = if now_ms > 86_400_000 { now_ms.to_u64() } else { 1_765_735_200_000u64 }
+    let s1 = SpeakerId { num: 1u32 }
+    let spk = MeetingSpeakers {}
+    if SpeakerName.parse("Alex") is .Some(alex) {
+        let _ = spk.insert_saved(s1, alex, .Calendar)
+    }
+    let m1 = MeetingManifest {
+        id: "1765731600000",
+        title: if std.os.macos() { "Process Tap & Echo Envelope Review" } else { "Audio Loopback & Echo Envelope Review" },
+        status: .Complete,
+        created_at_ms: base - 1_800_000,
+        ended_at_ms: .Some(base - 690_000),
+        duration_ms: .Some(1_110_000),
+        app: .Some("Slack huddles"),
+        echo_suppressed_utterances: 2,
+        title_source: .Some(.User),
+        speakers: spk,
+    }
+    let l1: Vec<MeetingLine> = [
+        MeetingLine { source: .System, start_ms: 4_000, end_ms: 9_200, text: if std.os.windows() { "Did the WASAPI loopback capture stay glitch-free across route switches?" } else if std.os.linux() { "Did the system audio capture stay glitch-free across route switches?" } else { "Did the unmuted CoreAudio Process Tap stay glitch-free across route switches?" }, speaker: .Some(s1) },
+        MeetingLine { source: .Microphone, start_ms: 10_100, end_ms: 17_400, text: "Yes, the real-time callback writes into the lock-free SPSC ring with zero allocations.", speaker: .None },
+        MeetingLine { source: .System, start_ms: 18_500, end_ms: 25_000, text: "Nice. And how did the 20 millisecond dB echo envelope handle laptop speaker bleed?", speaker: .Some(s1) },
+        MeetingLine { source: .Microphone, start_ms: 25_800, end_ms: 33_600, text: "It suppressed pure bleed at a 120 millisecond acoustic lag while preserving double-talk bursts.", speaker: .None },
+    ]
+    let m2 = MeetingManifest {
+        id: "1765645200000",
+        title: "Blood Store Incremental Edit Sync",
+        status: .Complete,
+        created_at_ms: base - 82_000_000,
+        ended_at_ms: .Some(base - 80_520_000),
+        duration_ms: .Some(1_480_000),
+        app: .Some("Zoom"),
+        title_source: .Some(.User),
+    }
+    let l2: Vec<MeetingLine> = [
+        MeetingLine.new(.System, 2_000, 8_400, "Warm incremental checks finished in under one second across eight meeting modules."),
+        MeetingLine.new(.Microphone, 9_000, 15_200, "And active dictation immediately preempts any queued background meeting chunk."),
+    ]
+    [
+        LoadedMeeting { dir: "/demo/meetings/1765731600000", manifest: m1, in_progress: false, source: .Final, lines: l1 },
+        LoadedMeeting { dir: "/demo/meetings/1765645200000", manifest: m2, in_progress: false, source: .Final, lines: l2 },
+    ]
+}
+
+priv fn apply_meetings_demo(mut st: HistoryUiState, demo: CompanionDemo, now_ms: i64) {
+    st.meetings.sys_audio_ok = !demo.banner
+    if demo.empty {
+        st.meetings.settings.enabled = false
+        st.meetings.set_items([])
+        return
+    }
+    st.meetings.settings.enabled = true
+    if st.meetings.items.len() == 0 {
+        st.meetings.set_items(sample_meetings_library(now_ms))
+    }
+    if demo.banner && st.tab is .Meetings {
+        st.meetings.sys_audio_ok = true
+        st.meetings.active_offer = .Some(MeetingCandidate {
+            provider_key: "com.tinyspeck.slackmacgap",
+            app_label: "Slack huddles",
+            bundle_id: "com.tinyspeck.slackmacgap",
+            is_browser: false,
+        })
+    }
+    if demo.recording && st.tab is .Meetings {
+        let base = if now_ms > 138_000 { now_ms.to_u64() - 138_000 } else { 0 }
+        st.meetings.menu_state = MeetingMenuState.Recording {
+            id: "1765735062000",
+            title: "Slack huddle · Live",
+            started_at_ms: base,
+            app: .Some("Slack huddles"),
+            warning: .None,
+            stopping: false,
+        }
+    }
+    if demo.edit && st.tab is .Meetings {
+        st.meetings.detail_open = true
+    }
+    if demo.custom && st.tab is .Meetings {
+        st.meetings.subview = .Settings
+    }
+    if demo.field && st.tab is .Meetings {
+        st.meetings.search.set("echo")
+        st.meetings.search_focus = true
+        apply_pure_meeting_ui_state(mut st, .SearchChanged)
+    }
+    if demo.confirm && st.tab is .Meetings && st.meetings.items.len() > 0 {
+        st.meetings.trash_confirm = true
+    }
+}

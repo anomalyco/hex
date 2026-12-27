@@ -1,0 +1,228 @@
+/// Offline CLI subcommands for Hex Annotation bundles (`blood-hex annotate ...`).
+namespace hex
+
+priv fn acli_default_root(db_path: str) -> str {
+    capture_default_dir(path_dirname(db_path), .Annotation)
+}
+
+priv fn cmd_annotate_cli(args: [str], db_path: str) -> u8 needs { hex_host.AsrHost, std.sys.Fs, std.sys.Stdio } {
+    let sub = if args.len() > 0 { args[0] } else { "list" }
+    let root = acli_default_root(db_path)
+    let i: u64 = 1
+    let pos: Vec<str> = []
+    let apply = false
+    let media_days: u64 = 14
+    let bundle_days: u64 = 30
+    while i < args.len() {
+        let a = args[i]
+        if a == "--dir" && i + 1 < args.len() {
+            i += 1
+            root = args[i].clone()
+        } else if a == "--apply" {
+            apply = true
+        } else if a == "--media-days" && i + 1 < args.len() {
+            i += 1
+            let .Some(v) = parse_u64_opt(args[i]) else {
+                std.sys.Stdio.eprintln("error: invalid --media-days")
+                return 2u8
+            }
+            media_days = v
+        } else if a == "--bundle-days" && i + 1 < args.len() {
+            i += 1
+            let .Some(v) = parse_u64_opt(args[i]) else {
+                std.sys.Stdio.eprintln("error: invalid --bundle-days")
+                return 2u8
+            }
+            bundle_days = v
+        } else if a.starts_with("--") {
+            std.sys.Stdio.eprintln("error: unknown option '${a}'")
+            return 2u8
+        } else {
+            pos.push(a.clone())
+        }
+        i += 1
+    }
+    let roots: Vec<str> = [root.clone()]
+    if sub == "list" {
+        let items = annot_discover(roots.view_of())
+        for it in items {
+            let len_s = annot_format_length(it.duration_ms)
+            println("${it.id}\t${len_s}\t${it.summary}")
+        }
+        return 0u8
+    }
+    if sub == "show" || sub == "summary" || sub == "validate" {
+        if pos.len() == 0 {
+            std.sys.Stdio.eprintln("error: expected annotation id or path")
+            return 2u8
+        }
+        let items = annot_discover(roots.view_of())
+        let target_dir: str = match annot_resolve_id(items.view_of(), pos[0]) {
+            .Some(idx) => items[idx].dir.clone()
+            .None => pos[0].clone()
+        }
+        match annot_read_dir(target_dir) {
+            .Ok((pkg, _)) => {
+                if sub == "validate" {
+                    let budget = annot_keyframe_budget(pkg.annotation.duration_ms)
+                    println("ok ${pkg.annotation.id} strokes=${pkg.annotation.strokes.len()} marks=${pkg.annotation.marks.len()} keyframes=${pkg.annotation.keyframes.len()} budget=${budget}")
+                } else if sub == "summary" {
+                    println(annot_render_summary_md(pkg.annotation, ast_strip_trailing(target_dir)))
+                } else {
+                    println(annot_serialize_annotation_json(pkg.annotation))
+                }
+                return 0u8
+            }
+            .Err(e) => {
+                std.sys.Stdio.eprintln("error: ${e}")
+                return 1u8
+            }
+        }
+    }
+    if sub == "set-dest" {
+        if pos.len() < 2 {
+            std.sys.Stdio.eprintln("error: expected <manifest.json> <session> [title] [via]")
+            return 2u8
+        }
+        if (try std.sys.Fs.read_link(pos[0])).is_ok() {
+            std.sys.Stdio.eprintln("error: manifest cannot be a symlink")
+            return 1u8
+        }
+        let raw = try {
+            std.sys.Fs.read_text(pos[0])?
+        } catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("error: cannot read manifest")
+                return 1u8
+            }
+            std.Malformed { .. } => {
+                std.sys.Stdio.eprintln("error: invalid utf-8")
+                return 1u8
+            }
+        }
+        let title = if pos.len() >= 3 { pos[2].clone() } else { pos[1].clone() }
+        let via = if pos.len() >= 4 { pos[3].clone() } else { "cli" }
+        let dest = AnnotationDestination { session: pos[1].clone(), title, via, sent_at_ms: host_epoch_ms().to_u64() }
+        match annot_update_destination_json(raw, .Some(dest)) {
+            .Ok(updated) => {
+                if !aact_write_text_atomic(pos[0], updated) {
+                    std.sys.Stdio.eprintln("error: cannot write manifest")
+                    return 1u8
+                }
+                println(updated)
+                return 0u8
+            }
+            .Err(e) => {
+                std.sys.Stdio.eprintln("error: ${e}")
+                return 1u8
+            }
+        }
+    }
+    if sub == "prune" {
+        if pos.len() > 0 {
+            std.sys.Stdio.eprintln("error: unexpected argument '${pos[0]}'")
+            return 2u8
+        }
+        let items = annot_discover(roots.view_of())
+        let plan = annot_plan_retention(items.view_of(), host_epoch_ms().to_u64(), media_days, bundle_days)
+        println("prune_media=${plan.prune_media_files.len()} expire_dirs=${plan.expire_dirs.len()}")
+        if apply {
+            let errs: u64 = 0
+            for f in plan.prune_media_files {
+                if (try std.sys.Fs.read_link(f)).is_ok() {
+                    std.sys.Stdio.eprintln("skip symlink: ${f}")
+                    errs += 1
+                    continue
+                }
+                if !(try std.sys.Fs.remove(f)).is_ok() {
+                    std.sys.Stdio.eprintln("error: failed to remove ${f}")
+                    errs += 1
+                }
+            }
+            for d in plan.expire_dirs {
+                if (try std.sys.Fs.read_link(d)).is_ok() || !d.ends_with(".hexannotation") {
+                    std.sys.Stdio.eprintln("skip unsafe dir: ${d}")
+                    errs += 1
+                    continue
+                }
+                if !(try std.sys.Fs.remove_tree(d)).is_ok() {
+                    std.sys.Stdio.eprintln("error: failed to remove ${d}")
+                    errs += 1
+                }
+            }
+            if errs > 0 { return 1u8 }
+        }
+        return 0u8
+    }
+    if sub == "receipt" {
+        if pos.len() < 5 {
+            std.sys.Stdio.eprintln("error: expected <dir> <dev> <ino> <gen> <id> [created_ms]")
+            return 2u8
+        }
+        let .Some(dev) = parse_u64_opt(pos[1]) else { return 2u8 }
+        let .Some(ino) = parse_u64_opt(pos[2]) else { return 2u8 }
+        let created: u64 = if pos.len() >= 6 {
+            let .Some(v) = parse_u64_opt(pos[5]) else { return 2u8 }
+            v
+        } else {
+            0u64
+        }
+        let r = annot_issue_receipt(pos[0], dev, ino, pos[3], host_epoch_ms().to_u64(), pos[4], created)
+        println(annot_serialize_receipt(r))
+        return 0u8
+    }
+    if sub == "verify-receipt" {
+        if pos.len() < 5 {
+            std.sys.Stdio.eprintln("error: expected <receipt.json> <dir> <dev> <ino> <id> [created_ms]")
+            return 2u8
+        }
+        let raw = try {
+            std.sys.Fs.read_text(pos[0])?
+        } catch {
+            std.sys.IoError { .. } => return 1u8
+            std.Malformed { .. } => return 1u8
+        }
+        let .Some(dev) = parse_u64_opt(pos[2]) else { return 2u8 }
+        let .Some(ino) = parse_u64_opt(pos[3]) else { return 2u8 }
+        let created: u64 = if pos.len() >= 6 {
+            let .Some(v) = parse_u64_opt(pos[5]) else { return 2u8 }
+            v
+        } else {
+            0u64
+        }
+        match annot_parse_receipt(raw) {
+            .Ok(r) => {
+                if annot_verify_receipt(r, pos[1], dev, ino, pos[4], created) {
+                    println("ok")
+                    return 0u8
+                }
+                std.sys.Stdio.eprintln("mismatch")
+                return 1u8
+            }
+            .Err(e) => {
+                std.sys.Stdio.eprintln("error: ${e}")
+                return 1u8
+            }
+        }
+    }
+    if sub == "seek" {
+        if pos.len() == 0 {
+            std.sys.Stdio.eprintln("error: expected <clock> [offset_ms]")
+            return 2u8
+        }
+        let .Some(ms) = annot_parse_clock_ms(pos[0]) else {
+            std.sys.Stdio.eprintln("error: invalid clock")
+            return 2u8
+        }
+        let off = if pos.len() >= 2 {
+            try { std.num.parse_i64(pos[1])? } catch { std.Malformed { .. } => return 2u8, std.Overflow {} => return 2u8 }
+        } else {
+            0i64
+        }
+        let target = annot_video_seek_ms(ms, off)
+        println("${target}\t${annot_format_clock(target)}")
+        return 0u8
+    }
+    std.sys.Stdio.eprintln("usage: blood-hex annotate <list|show|summary|validate|set-dest|prune|receipt|verify-receipt|seek> [--dir PATH]")
+    2u8
+}

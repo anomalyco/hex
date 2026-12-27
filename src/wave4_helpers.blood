@@ -1,0 +1,91 @@
+/// Pure cross-platform helpers for Wave 4 parity (meeting pause/mute silencing, capsule flags,
+/// OCR status guidance, and stranded dictation HUD hide guard). Zero hex_host imports.
+namespace hex
+
+/// Maximum grace window (ns) a visible HUD may remain in `HudMode.Hidden` while an exit animation
+/// fails to finish (e.g. stranded on another Space without display-link frames; Hex #4159).
+priv const HUD_STRANDED_HIDE_NS: u64 = 1_200_000_000
+
+priv const OCR_STATUS_NO_TEXT: u64 = 0
+priv const OCR_STATUS_OK: u64 = 1
+priv const OCR_STATUS_DENIED: u64 = 2
+priv const OCR_STATUS_CAPTURE_FAILED: u64 = 3
+priv const OCR_STATUS_VISION_FAILED: u64 = 4
+priv const OCR_STATUS_TRUNCATED: u64 = 5
+priv const OCR_STATUS_COPY_FAILED: u64 = 6
+
+priv const CAPSULE_FLAG_PAUSED: u64 = 1
+priv const CAPSULE_FLAG_MIC_MUTED: u64 = 2
+
+/// Snapshot of meeting recording pause/mute switches (Hex #4162).
+@derive(Copy)
+priv struct MeetingMute {
+    paused: bool = false
+    mic_muted: bool = false
+}
+
+/// Snapshot of dictation HUD visibility and exit-animation state for the stranded-hide guard.
+@derive(Copy)
+priv struct HudHideState {
+    visible: bool = false
+    hidden_mode: bool = false
+    anim_active: bool = false
+}
+
+/// Tracks when the HUD entered `Hidden` mode while still visible; resets to 0 otherwise.
+@budget(max_heap_allocs: 0)
+priv fn hud_track_hidden_since(prev: u64, st: HudHideState, now_ns: u64) -> u64 {
+    if !st.hidden_mode || !st.visible { return 0u64 }
+    if prev != 0u64 { prev } else if now_ns != 0u64 { now_ns } else { 1u64 }
+}
+
+/// True when a visible HUD whose dictation has ended (`Hidden`) should be hidden now — either
+/// because its exit animation finished, or because it stayed stranded past `HUD_STRANDED_HIDE_NS`.
+@budget(max_heap_allocs: 0)
+priv fn hud_stranded_should_hide(st: HudHideState, hidden_since_ns: u64, now_ns: u64) -> bool {
+    if !st.visible || !st.hidden_mode { return false }
+    if !st.anim_active { return true }
+    hidden_since_ns != 0u64 && now_ns >= hidden_since_ns && (now_ns - hidden_since_ns) >= HUD_STRANDED_HIDE_NS
+}
+
+/// True when a meeting audio packet should be zero-filled while keeping its packet length
+/// (pausing silences both tracks; muting silences only the microphone; Hex #4162).
+@budget(max_heap_allocs: 0)
+priv fn meeting_track_silences(source: MeetingSource, mute: MeetingMute) -> bool {
+    mute.paused || (mute.mic_muted && source is .Microphone)
+}
+
+/// Encodes meeting recording pause/mute switches for `host_meeting_capsule_update`.
+@budget(max_heap_allocs: 0)
+priv fn meeting_capsule_flags(mute: MeetingMute) -> u64 {
+    (if mute.paused { CAPSULE_FLAG_PAUSED } else { 0u64 }) | (if mute.mic_muted { CAPSULE_FLAG_MIC_MUTED } else { 0u64 })
+}
+
+/// Counts UTF-8 Unicode scalar values (non-continuation bytes) without allocating.
+@budget(max_heap_allocs: 0)
+priv fn utf8_char_count(s: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.len() {
+        if (s.byte(i) & 0xC0u8) != 0x80u8 { n += 1 }
+    }
+    n
+}
+
+/// User-facing status text for an OCR selection outcome.
+priv fn ocr_status_message(status: u64, char_count: u64) -> str {
+    if status == OCR_STATUS_OK && char_count > 0 { return "Copied OCR text (${char_count} chars)" }
+    if status == OCR_STATUS_TRUNCATED && char_count > 0 { return "Copied OCR text (${char_count} chars, truncated)" }
+    if status == OCR_STATUS_COPY_FAILED { return "Could not copy OCR text to clipboard." }
+    if status == OCR_STATUS_DENIED {
+        if std.os.macos() {
+            return "Screen Recording permission required for OCR. Grant access in System Settings → Privacy & Security → Screen Recording."
+        }
+        if std.os.windows() {
+            return "Screen capture access is required for OCR. Check Privacy & security in Windows Settings."
+        }
+        return "Screen capture permission is required for OCR."
+    }
+    if status == OCR_STATUS_CAPTURE_FAILED { return "Could not capture screen area for OCR." }
+    if status == OCR_STATUS_VISION_FAILED { return "Text recognition failed for selection." }
+    "No text found in selection."
+}

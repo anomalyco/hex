@@ -1,0 +1,746 @@
+/// Pure-Blood `pkg/ui` window lifecycle and event dispatch for the floating Paste Last picker.
+/// Opens a centered Wayland layer-shell surface (`OnDemand` keyboard) on Linux and a
+/// `FloatingPanel` on X11, macOS, and Windows, or an in-memory `ui.Window.headless` in
+/// headless/test runs. Zero `hex_host` references.
+namespace hex
+
+priv const PP_KEY_TAB: i32 = 9
+priv const PP_KEY_RETURN: i32 = 13
+priv const PP_KEY_ESC: i32 = 27
+priv const PP_KEY_SPACE: i32 = 32
+priv const PP_KEY_BACKSPACE: i32 = 127
+priv const PP_KEY_UP: i32 = 0xF700
+priv const PP_KEY_DOWN: i32 = 0xF701
+priv const PP_KEY_LEFT: i32 = 0xF702
+priv const PP_KEY_RIGHT: i32 = 0xF703
+priv const PP_KEY_HOME: i32 = 0xF729
+priv const PP_KEY_END: i32 = 0xF72B
+priv const PP_KEY_PAGE_UP: i32 = 0xF72C
+priv const PP_KEY_PAGE_DOWN: i32 = 0xF72D
+
+priv const PP_THUMB_MAX_BYTES: u64 = 32 * 1024 * 1024
+priv const PP_THUMB_MAX_PIXELS: u64 = 32_000_000
+priv const PP_THUMB_MAX_EDGE: u32 = 640
+priv const PP_THUMB_CACHE_MAX: u64 = 16
+priv const PP_THUMB_DECODES_PER_TICK: u64 = 2
+
+@derive(Copy)
+priv struct PastePickerThumbSlot {
+    item_idx: u64
+    tex: ui.ImageId
+    last_use: u64
+}
+
+priv struct PastePickerDecodedThumb {
+    orig_w: u32
+    orig_h: u32
+    img: image.Image
+}
+
+priv struct PastePickerWin {
+    sh: ui.Window
+    st: PastePickerView
+    tb: Vec<u8> = []
+    thumb_cache: Vec<PastePickerThumbSlot> = []
+    thumb_failed: Vec<bool> = []
+    thumb_clock: u64 = 0
+    headless: bool = false
+    /// Arms `EV_BLUR` dismissal once the live window has actually gained focus or input,
+    /// so a synthetic pre-focus blur during initial map/adopt cannot dismiss immediately.
+    saw_focus: bool = false
+    theme: ui.tokens.Theme = .Dark
+}
+
+@budget(max_heap_allocs: 0)
+priv fn paste_picker_card_rect() -> ui.Rect {
+    ui.Rect.new(0.0, 0.0, PP_W, PP_H)
+}
+
+/// Computes the native `set_panel_origin` `(x, y)` centering a `w × h` panel on `dm`'s
+/// visible work area (handles both top-left y-down and AppKit bottom-left y-up displays).
+@budget(max_heap_allocs: 0)
+priv fn paste_picker_center_origin(dm: ui.DisplayMetrics, w: f32, h: f32) -> (f32, f32) {
+    let f = std.simd.f32x4.to_array(dm.frame)
+    let hd = ui_display_to_hex(dm, f[1] + f[3])
+    let vw = if hd.vis_w > 0.0 { hd.vis_w } else { hd.frame_w }
+    let vh = if hd.vis_h > 0.0 { hd.vis_h } else { hd.frame_h }
+    let vx = if hd.vis_w > 0.0 { hd.vis_x } else { hd.frame_x }
+    let vy = if hd.vis_h > 0.0 { hd.vis_y } else { hd.frame_y }
+    let max_x = if vw > w { vx + vw - w } else { vx }
+    let max_y = if vh > h { vy + vh - h } else { vy }
+    let ox = std.f32.round(hex_dsp.f32_clamp(vx + (vw - w) * 0.5, vx, max_x))
+    let oy = std.f32.round(hex_dsp.f32_clamp(vy + (vh - h) * 0.5, vy, max_y))
+    (ox, hex_origin_to_panel_y(dm, hd, oy, h))
+}
+
+priv fn paste_picker_hit_at(lay: PastePickerLayout, x: f32, y: f32) -> PastePickerHit {
+    if lay.has_clear && rect_contains(lay.clear_r, x, y) { return .Clear }
+    for c in lay.chips {
+        if rect_contains(c.rect, x, y) { return .Chip { scope: c.scope } }
+    }
+    if lay.has_item {
+        if rect_contains(lay.paste_r, x, y) { return .Paste }
+        if rect_contains(lay.copy_r, x, y) { return .Copy }
+    }
+    if lay.has_open && rect_contains(lay.open_r, x, y) { return .Open }
+    if lay.has_seg {
+        if rect_contains(lay.clean_r, x, y) { return .Clean }
+        if rect_contains(lay.raw_r, x, y) { return .Raw }
+    }
+    if lay.has_pic && rect_contains(lay.pic_r, x, y) { return .Preview }
+    .None
+}
+
+/// Returns the filtered row index under `(x, y)`, or `-1`. Blocks click-through on a pinned day header.
+@budget(max_heap_allocs: 0)
+priv fn paste_picker_row_at(st: PastePickerView, card: ui.Rect, x: f32, y: f32) -> i64 {
+    if st.filt.is_empty() { return -1i64 }
+    let lx = x - card.x
+    let ly = y - (card.y + PP_SH)
+    if lx < PP_IN || lx > PP_RW - PP_IN || ly < 0.0 || ly >= PP_BH { return -1i64 }
+    let (pin_day, push) = ppv_sticky_at(st, st.rail_scroll)
+    if pin_day >= 0 && ly < hex_dsp.f32_max(0.0, PP_DH + push) { return -1i64 }
+    let cy = ly + st.rail_scroll
+    for sl in st.slots {
+        if cy >= sl.y && cy < sl.y + sl.h {
+            return if sl.is_day { -1i64 } else { sl.idx.to_i64() }
+        }
+    }
+    -1i64
+}
+
+priv fn paste_picker_cursor(st: PastePickerView, card: ui.Rect, plat: KeycapPlatform) -> ui.PointerCursor {
+    if !st.pointer.pointer_inside { return .Default }
+    let lay = paste_picker_layout(st, card, plat)
+    let x = st.pointer.hover_x
+    let y = st.pointer.hover_y
+    if !(paste_picker_hit_at(lay, x, y) is .None) { return .Pointer }
+    if rect_contains(lay.search_hit_r, x, y) { return .Text }
+    .Default
+}
+
+priv fn paste_picker_layout_field(mut st: PastePickerView, host: u64, card: ui.Rect, plat: KeycapPlatform)
+    needs { ui.WindowHost }
+{
+    let lay = paste_picker_layout(st, card, plat)
+    let font = ui.FieldFont { size: PP_SEARCH_FONT, face: ui.FACE_REGULAR }
+    st.field.layout(host, font, lay.query_r.w)
+}
+
+priv fn ppw_trigger_hit(mut st: PastePickerView, hit: PastePickerHit, now_ns: u64) -> PastePickerAction {
+    match hit {
+        .None => .None
+        .Clear => {
+            st.clear_search()
+            .None
+        }
+        .Chip { scope } => {
+            if scope != st.scope {
+                st.scope = scope
+                st.refilter(.None, true)
+            }
+            .None
+        }
+        .Clean => {
+            if st.show_raw {
+                st.show_raw = false
+                st.insp_scroll = 0.0
+                st.dirty = true
+            }
+            .None
+        }
+        .Raw => {
+            if !st.show_raw {
+                st.show_raw = true
+                st.insp_scroll = 0.0
+                st.dirty = true
+            }
+            .None
+        }
+        .Paste => {
+            let .Some(ii) = st.cur_item_idx() else { return .None }
+            let it = st.items[ii]
+            .Paste { orig_idx: it.orig_idx, raw: it.has_raw && st.show_raw }
+        }
+        .Copy => {
+            let .Some(ii) = st.cur_item_idx() else { return .None }
+            let it = st.items[ii]
+            let base = if now_ns > 0 { now_ns } else { 1u64 }
+            st.copied_until_ns = if base > std.u64.MAX - PP_COPY_FLASH_NS { std.u64.MAX } else { base + PP_COPY_FLASH_NS }
+            st.dirty = true
+            .Copy { orig_idx: it.orig_idx, raw: it.has_raw && st.show_raw }
+        }
+        .Open | .Preview => {
+            let .Some(ii) = st.cur_item_idx() else { return .None }
+            let it = st.items[ii]
+            if it.kind == 0 { .None } else { .Open { orig_idx: it.orig_idx } }
+        }
+    }
+}
+
+priv fn ppw_forward_field(mut st: PastePickerView, host: u64, ev: ui.engine.HostEvent, keep_sel: bool)
+    needs { ui.WindowHost }
+{
+    let keep: Option<u64> = if keep_sel {
+        match st.cur_item_idx() {
+            .Some(ii) => .Some(st.items[ii].orig_idx)
+            .None => .None
+        }
+    } else {
+        .None
+    }
+    let fact = modal_field_handle(mut st.field, host, ev)
+    if st.field.value.len() > PP_MAX_QUERY_BYTES {
+        let cut = st.field.value.floor_char_boundary(PP_MAX_QUERY_BYTES)
+        st.field.set(st.field.value[0..cut].clone())
+    }
+    if fact is .Changed {
+        st.refilter(keep, true)
+    } else if !(fact is .Pass) {
+        st.dirty = true
+    }
+}
+
+priv fn ppw_refresh_hover(mut st: PastePickerView, card: ui.Rect, lay: PastePickerLayout) {
+    let x = st.pointer.hover_x
+    let y = st.pointer.hover_y
+    let inside = st.pointer.pointer_inside && rect_contains(card, x, y)
+    let nh: PastePickerHit = if inside { paste_picker_hit_at(lay, x, y) } else { .None }
+    let nr = if inside && nh is .None { paste_picker_row_at(st, card, x, y) } else { -1i64 }
+    if nh != st.hov_hit || nr != st.hov_row {
+        st.hov_hit = nh
+        st.hov_row = nr
+        st.dirty = true
+    }
+}
+
+priv fn ppw_handle_key(mut st: PastePickerView, host: u64, ev: ui.engine.HostEvent, now_ns: u64) -> PastePickerAction
+    needs { ui.WindowHost }
+{
+    let m = ui.engine.mac_mods(ev.mods)
+    let code = ev.a
+    if m.ctrl { return .None }
+    if m.cmd {
+        if !m.shift && !m.opt {
+            if code == 'c' || code == 'C' {
+                if st.search_focused && !st.field.selected().is_empty() {
+                    ppw_forward_field(mut st, host, ev, true)
+                    return .None
+                }
+                return ppw_trigger_hit(mut st, .Copy, now_ns)
+            }
+            if code == 'o' || code == 'O' {
+                return ppw_trigger_hit(mut st, .Open, now_ns)
+            }
+            if code == PP_KEY_RETURN {
+                return ppw_trigger_hit(mut st, .Paste, now_ns)
+            }
+            if code == 'v' || code == 'V' {
+                st.search_focused = true
+                ppw_forward_field(mut st, host, ev, true)
+                return .None
+            }
+            if code == PP_KEY_BACKSPACE && !st.field.value.is_empty() {
+                ppw_forward_field(mut st, host, ev, false)
+                if st.field.value.is_empty() { st.search_focused = false }
+                return .None
+            }
+        }
+        if st.search_focused {
+            ppw_forward_field(mut st, host, ev, true)
+        }
+        return .None
+    }
+    if m.opt {
+        if st.search_focused { ppw_forward_field(mut st, host, ev, true) }
+        return .None
+    }
+    if code == PP_KEY_ESC {
+        if !st.field.value.is_empty() {
+            st.clear_search()
+            return .None
+        }
+        return .Dismiss
+    }
+    if code == PP_KEY_UP {
+        st.move_by(-1)
+        return .None
+    }
+    if code == PP_KEY_DOWN {
+        st.move_by(1)
+        return .None
+    }
+    if code == PP_KEY_PAGE_UP {
+        st.move_by(-5)
+        return .None
+    }
+    if code == PP_KEY_PAGE_DOWN {
+        st.move_by(5)
+        return .None
+    }
+    if code == PP_KEY_RETURN {
+        return ppw_trigger_hit(mut st, .Paste, now_ns)
+    }
+    if code == PP_KEY_TAB && !m.shift {
+        if st.cur_item_idx() is .Some(ii) && st.items[ii].has_raw {
+            return ppw_trigger_hit(mut st, if st.show_raw { .Clean } else { .Raw }, now_ns)
+        }
+        return .None
+    }
+    if !st.search_focused {
+        if code == PP_KEY_LEFT {
+            st.step_scope(-1)
+            return .None
+        }
+        if code == PP_KEY_RIGHT {
+            st.step_scope(1)
+            return .None
+        }
+        if code == PP_KEY_HOME {
+            st.select(0)
+            return .None
+        }
+        if code == PP_KEY_END {
+            if !st.filt.is_empty() { st.select(st.filt.len() - 1) }
+            return .None
+        }
+        if code == PP_KEY_BACKSPACE && !st.field.value.is_empty() {
+            ppw_forward_field(mut st, host, ev, false)
+            st.search_focused = !st.field.value.is_empty()
+            st.dirty = true
+            return .None
+        }
+        if code == PP_KEY_SPACE {
+            st.search_focused = true
+            ppw_forward_field(mut st, host, ev, true)
+            return .None
+        }
+        return .None
+    }
+    ppw_forward_field(mut st, host, ev, true)
+    .None
+}
+
+/// Dispatches one `HostEvent` against `st` (card-relative coordinates inside `card`).
+priv fn paste_picker_dispatch_for(
+    mut st: PastePickerView,
+    host: u64,
+    card: ui.Rect,
+    plat: KeycapPlatform,
+    ev: ui.engine.HostEvent,
+    now_ns: u64,
+) -> PastePickerAction needs { ui.WindowHost } {
+    if ev.kind == ui.engine.EV_QUIT || ev.kind == ui.engine.EV_BLUR {
+        return .Dismiss
+    }
+    if ev.kind == ui.engine.EV_RESIZE || ev.kind == ui.engine.EV_FOCUS {
+        st.dirty = true
+        return .None
+    }
+    let ts = if ev.t_ns > 0 { ev.t_ns } else { now_ns }
+    if ev.kind == ui.engine.EV_MOVE {
+        let x = ev.a.to_f32() / 16.0
+        let y = ev.b.to_f32() / 16.0
+        st.pointer.hover_x = x
+        st.pointer.hover_y = y
+        st.pointer.pointer_inside = rect_contains(card, x, y)
+        let lay = paste_picker_layout(st, card, plat)
+        if st.search_focused && st.pointer.mouse_down && st.field.pointer_event(lay.query_r, ev) {
+            st.dirty = true
+        }
+        ppw_refresh_hover(mut st, card, lay)
+        return .None
+    }
+    if ev.kind == ui.engine.EV_UP {
+        st.pointer.mouse_down = false
+        st.field.release()
+        if !(st.press_hit is .None) {
+            st.press_hit = .None
+            st.dirty = true
+        }
+        return .None
+    }
+    if ev.kind == ui.engine.EV_DOWN {
+        let x = ev.a.to_f32() / 16.0
+        let y = ev.b.to_f32() / 16.0
+        st.pointer.hover_x = x
+        st.pointer.hover_y = y
+        st.pointer.pointer_inside = rect_contains(card, x, y)
+        st.pointer.mouse_down = true
+        if !st.pointer.pointer_inside { return .Dismiss }
+        let lay = paste_picker_layout(st, card, plat)
+        let hit = paste_picker_hit_at(lay, x, y)
+        if !(hit is .None) {
+            st.press_hit = hit
+            st.dirty = true
+            return ppw_trigger_hit(mut st, hit, ts)
+        }
+        if rect_contains(lay.search_hit_r, x, y) {
+            st.search_focused = true
+            let _ = st.field.pointer_event(lay.query_r, ev)
+            st.dirty = true
+            return .None
+        }
+        let row = paste_picker_row_at(st, card, x, y)
+        if row >= 0 {
+            if st.search_focused {
+                st.search_focused = false
+                st.field.blur()
+                st.dirty = true
+            }
+            let is_dbl = st.last_click_row == row && ts > 0 && st.last_click_ns > 0 && ts >= st.last_click_ns && ts - st.last_click_ns <= PP_DBLCLICK_NS
+            st.last_click_row = row
+            st.last_click_ns = ts
+            st.select(row.to_u64())
+            if is_dbl { return ppw_trigger_hit(mut st, .Paste, ts) }
+        }
+        return .None
+    }
+    if ev.kind == ui.engine.EV_SCROLL {
+        let m = ui.engine.mac_mods(ev.mods)
+        let raw_dy = ev.b.to_f32() / 16.0
+        let dy = if m.shift && raw_dy == 0.0 { ev.a.to_f32() / 16.0 } else { raw_dy }
+        if dy == 0.0 { return .None }
+        let lay = paste_picker_layout(st, card, plat)
+        let in_insp = st.pointer.pointer_inside && rect_contains(lay.insp_r, st.pointer.hover_x, st.pointer.hover_y)
+        let is_txt = if st.cur_item_idx() is .Some(ii) { st.items[ii].kind == 0 } else { false }
+        if in_insp && is_txt {
+            let mx = hex_dsp.f32_max(0.0, st.insp_text_h() - lay.insp_body_r.h)
+            let nxt = hex_dsp.f32_clamp(st.insp_scroll - dy, 0.0, mx)
+            if nxt != st.insp_scroll {
+                st.insp_scroll = nxt
+                st.dirty = true
+            }
+        } else {
+            let mx = st.max_rail_scroll()
+            let nxt = hex_dsp.f32_clamp(st.rail_scroll - dy, 0.0, mx)
+            if nxt != st.rail_scroll {
+                st.rail_scroll = nxt
+                st.dirty = true
+                ppw_refresh_hover(mut st, card, lay)
+            }
+        }
+        return .None
+    }
+    if ev.kind == ui.engine.EV_KEY {
+        return ppw_handle_key(mut st, host, ev, ts)
+    }
+    if ev.kind == ui.engine.EV_TEXT {
+        let m = ui.engine.mac_mods(ev.mods)
+        if m.cmd || m.ctrl || ev.b < 0x20 || ev.b == 0x7F { return .None }
+        if !st.search_focused && !m.opt {
+            if !m.shift && (ev.b == 'j' || ev.b == 'k') {
+                st.move_by(if ev.b == 'j' { 1 } else { -1 })
+                return .None
+            }
+            if !m.shift && st.field.value.is_empty() && ev.b >= '1' && ev.b <= '9' {
+                let idx = (ev.b - '1').to_u64()
+                if idx < st.filt.len() {
+                    st.select(idx)
+                    return ppw_trigger_hit(mut st, .Paste, ts)
+                }
+                return .None
+            }
+            if ev.b == '/' {
+                st.search_focused = true
+                st.dirty = true
+                return .None
+            }
+        }
+        st.search_focused = true
+        ppw_forward_field(mut st, host, ev, true)
+        return .None
+    }
+    if ev.kind == ui.engine.EV_COMMIT || ev.kind == ui.engine.EV_PREEDIT {
+        st.search_focused = true
+        ppw_forward_field(mut st, host, ev, true)
+    }
+    .None
+}
+
+priv fn paste_picker_dispatch(mut st: PastePickerView, host: u64, ev: ui.engine.HostEvent, now_ns: u64) -> PastePickerAction
+    needs { ui.WindowHost }
+{
+    paste_picker_dispatch_for(mut st, host, paste_picker_card_rect(), KeycapPlatform.current(), ev, now_ns)
+}
+
+priv fn ppw_open_surface(theme: ui.tokens.Theme) -> ui.Window needs { ui.WindowHost } {
+    // Windows NonActivating sets WS_EX_NOACTIVATE (no WM_KEYDOWN without a hook), so opt-in
+    // Windows builds activate to accept keyboard input; macOS/X11/Wayland stay NonActivating.
+    let focus = if std.os.windows() { ui.PanelFocus.Activating } else { ui.PanelFocus.NonActivating }
+    let mode = ui.SurfaceMode.FloatingPanel { start_hidden: true, focus, ignores_mouse: false }
+    // On Wayland, pkg/ui's Window.open for FloatingPanel defaults to zwlr_layer_shell_v1
+    // Top layer, centered (anchors = 0), exclusive_zone = 0, and OnDemand keyboard
+    // interactivity (identical to open_layer with default WaylandOptions), without
+    // requiring ui.WaylandHost to be wired through cmd/hex and every caller.
+    ui.Window.open(PP_W, PP_H, "Paste Last", theme, mode)
+}
+
+priv fn ppw_center(mut sh: ui.Window, parent: ui.Window) needs { ui.WindowHost } {
+    if !sh.has_cap(ui.HostCap.PanelOrigin.mask()) { return }
+    let dm_opt: Option<ui.DisplayMetrics> = match sh.display_at_pointer() {
+        .Some(d) => .Some(d)
+        .None => match parent.display_at_pointer() {
+            .Some(d) => .Some(d)
+            .None => sh.window_display()
+        }
+    }
+    if dm_opt is .Some(dm) {
+        let (ox, oy) = paste_picker_center_origin(dm, PP_W, PP_H)
+        let _ = sh.set_panel_origin(ox, oy)
+    }
+}
+
+/// Decodes PNG/JPEG/WebP/GIF/BMP bytes (bounded to 32 MiB and 32M pixels) and downscales via
+/// `pkg/image` so the long edge is at most `PP_THUMB_MAX_EDGE`, preserving original dimensions.
+priv fn ppw_decode_thumb_bytes(bytes: [u8]) -> Option<PastePickerDecodedThumb> {
+    if bytes.is_empty() || bytes.len() > PP_THUMB_MAX_BYTES { return .None }
+    let caps = image.Caps { max_pixels: PP_THUMB_MAX_PIXELS, max_chunks: image.DEFAULT_MAX_CHUNKS }
+    let .Ok(dec) = try image.decode(bytes, caps) else { return .None }
+    if dec.w == 0 || dec.h == 0 { return .None }
+    let px = dec.w.to_u64() * dec.h.to_u64()
+    if px > PP_THUMB_MAX_PIXELS || dec.pixels.len() < px * 4 { return .None }
+    let orig_w = dec.w
+    let orig_h = dec.h
+    let (tw, th) = se_fit_max_dim(orig_w, orig_h, PP_THUMB_MAX_EDGE)
+    if tw == orig_w && th == orig_h {
+        return .Some(PastePickerDecodedThumb { orig_w, orig_h, img: move dec })
+    }
+    let .Ok(scaled) = try image.resize(dec, tw, th) else { return .None }
+    if scaled.w == 0 || scaled.h == 0 || scaled.pixels.len() < scaled.w.to_u64() * scaled.h.to_u64() * 4 {
+        return .None
+    }
+    .Some(PastePickerDecodedThumb { orig_w, orig_h, img: move scaled })
+}
+
+/// Reads and decodes a regular, non-symlink raster image file bounded to `max_bytes`.
+priv fn ppw_decode_thumb_file_bounded(path: str, max_bytes: u64) -> Option<PastePickerDecodedThumb>
+    needs { std.sys.Fs }
+{
+    let p = path.trim()
+    if p.is_empty() || p.len() >= 4096 || p.ends_with("/") || p.ends_with("\\") { return .None }
+    if !is_blood_editable_image_path(p) { return .None }
+    let cap = std.num.min(max_bytes, PP_THUMB_MAX_BYTES)
+    let .Ok(raw) = try std.sys.Fs.read_regular_bounded_nofollow(p, cap) else { return .None }
+    if raw.is_empty() { return .None }
+    ppw_decode_thumb_bytes(raw.view_of())
+}
+
+priv fn ppw_decode_thumb_file(path: str) -> Option<PastePickerDecodedThumb> needs { std.sys.Fs } {
+    ppw_decode_thumb_file_bounded(path, PP_THUMB_MAX_BYTES)
+}
+
+/// Returns image-eligible item indices in decode priority order: selected row first, then visible rail rows.
+priv fn ppw_thumb_candidates(st: PastePickerView) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let sel_ii = st.cur_item_idx()
+    if sel_ii is .Some(ii) && ppv_item_wants_thumb(st.items[ii]) {
+        out.push(ii)
+    }
+    let sy = st.rail_scroll
+    for sl in st.slots {
+        if sl.is_day { continue }
+        if sl.y + sl.h < sy - 2.0 || sl.y > sy + PP_BH + 2.0 { continue }
+        let ii = st.filt[sl.idx]
+        if sel_ii == .Some(ii) { continue }
+        if ppv_item_wants_thumb(st.items[ii]) { out.push(ii) }
+    }
+    out
+}
+
+priv fn ppw_thumb_find(cache: [PastePickerThumbSlot], item_idx: u64) -> Option<u64> {
+    for i in 0..cache.len() {
+        if cache[i].item_idx == item_idx { return .Some(i) }
+    }
+    .None
+}
+
+priv fn ppw_thumb_evict_lru(mut w: PastePickerWin) -> Option<ui.ImageId> needs { ui.WindowHost } {
+    if w.thumb_cache.is_empty() { return .None }
+    let best: u64 = 0
+    for i in 1..w.thumb_cache.len() {
+        if w.thumb_cache[i].last_use < w.thumb_cache[best].last_use { best = i }
+    }
+    let ev = w.thumb_cache[best]
+    let last = w.thumb_cache.len() - 1
+    if best != last { w.thumb_cache[best] = w.thumb_cache[last] }
+    let _ = w.thumb_cache.pop() catch { NotFound => ev }
+    if !ev.tex.is_none() && !w.headless && w.sh.is_open() { w.sh.release_image(ev.tex) }
+    if ev.item_idx < w.st.thumbs.len() {
+        let prev = w.st.thumbs[ev.item_idx]
+        w.st.thumbs[ev.item_idx] = PastePickerThumb { orig_w: prev.orig_w, orig_h: prev.orig_h }
+    }
+    w.st.dirty = true
+    .Some(ev.tex)
+}
+
+priv fn ppw_thumb_record(mut w: PastePickerWin, item_idx: u64, thumb: PastePickerThumb, max_slots: u64) -> Option<ui.ImageId>
+    needs { ui.WindowHost }
+{
+    if max_slots == 0 {
+        if !thumb.tex.is_none() && !w.headless && w.sh.is_open() { w.sh.release_image(thumb.tex) }
+        return .Some(thumb.tex)
+    }
+    let evicted: Option<ui.ImageId> = .None
+    while w.thumb_cache.len() >= max_slots {
+        evicted = ppw_thumb_evict_lru(mut w)
+    }
+    w.thumb_clock += 1
+    w.thumb_cache.push(PastePickerThumbSlot { item_idx, tex: thumb.tex, last_use: w.thumb_clock })
+    if item_idx < w.st.thumbs.len() { w.st.thumbs[item_idx] = thumb }
+    w.st.dirty = true
+    evicted
+}
+
+/// Releases every uploaded thumbnail texture ID and clears cached texture handles from `w.st`.
+priv fn ppw_release_thumbs(mut w: PastePickerWin) -> u64 needs { ui.WindowHost } {
+    let can_release = !w.headless && w.sh.is_open()
+    let released: u64 = 0
+    for slot in w.thumb_cache {
+        if !slot.tex.is_none() {
+            if can_release { w.sh.release_image(slot.tex) }
+            released += 1
+        }
+    }
+    w.thumb_cache.clear()
+    for th in mut w.st.thumbs {
+        th.tex = ui.ImageId.none()
+        th.tex_w = 0
+        th.tex_h = 0
+    }
+    released
+}
+
+/// Lazily decodes and uploads at most `budget` thumbnails for the selected and visible rows.
+priv fn ppw_sync_thumbs(mut w: PastePickerWin, budget: u64) needs { ui.WindowHost, std.sys.Fs } {
+    if w.headless || !w.sh.is_open() || budget == 0 { return }
+    let n = w.st.items.len()
+    if w.thumb_failed.len() != n { w.thumb_failed = Vec.filled(n, false) }
+    if w.st.thumbs.len() != n { w.st.thumbs = Vec.filled(n, PastePickerThumb {}) }
+    let cands = ppw_thumb_candidates(w.st)
+    for ii in cands {
+        if ppw_thumb_find(w.thumb_cache.view_of(), ii) is .Some(ci) {
+            w.thumb_clock += 1
+            w.thumb_cache[ci].last_use = w.thumb_clock
+        }
+    }
+    let decoded: u64 = 0
+    for ii in cands {
+        if decoded >= budget { break }
+        if w.thumb_failed[ii] || ppw_thumb_find(w.thumb_cache.view_of(), ii) is .Some { continue }
+        decoded += 1
+        let path = w.st.items[ii].preview_path.clone()
+        let .Some(dec) = ppw_decode_thumb_file(path) else {
+            w.thumb_failed[ii] = true
+            continue
+        }
+        while w.thumb_cache.len() >= PP_THUMB_CACHE_MAX {
+            let _ = ppw_thumb_evict_lru(mut w)
+        }
+        let tex = w.sh.upload_image(dec.img.pixels.view_of(), dec.img.w.to_u64(), dec.img.h.to_u64())
+        if tex.is_none() {
+            w.thumb_failed[ii] = true
+            w.st.thumbs[ii] = PastePickerThumb { orig_w: dec.orig_w, orig_h: dec.orig_h }
+            w.st.dirty = true
+            continue
+        }
+        let th = PastePickerThumb { tex, orig_w: dec.orig_w, orig_h: dec.orig_h, tex_w: dec.img.w, tex_h: dec.img.h }
+        let _ = ppw_thumb_record(mut w, ii, th, PP_THUMB_CACHE_MAX)
+    }
+}
+
+priv fn ppw_paint(mut w: PastePickerWin, pal: Palette) needs { ui.WindowHost } {
+    let card = paste_picker_card_rect()
+    let plat = KeycapPlatform.current()
+    paste_picker_layout_field(mut w.st, w.sh.host_handle(), card, plat)
+    build_paste_picker_frame(mut w.sh.core.fb, mut w.tb, w.st, card, card, pal, plat)
+    if !w.headless && w.sh.is_open() {
+        let _ = w.sh.flush(w.tb.view_of(), ui.engine.FrameKind.Paint, false)
+    }
+    w.st.dirty = false
+}
+
+priv fn ppw_open(
+    rows: [PastePickerRow],
+    sel: u64,
+    parent: ui.Window,
+    theme: ui.tokens.Theme,
+    pal: Palette,
+    headless: bool,
+) -> Option<PastePickerWin> needs { ui.WindowHost } {
+    let st = PastePickerView {}
+    st.populate(rows, sel)
+    if headless {
+        let w = PastePickerWin { sh: ui.Window.headless(theme), st: move st, headless: true, saw_focus: true, theme }
+        ppw_paint(mut w, pal)
+        return .Some(move w)
+    }
+    let sh = ppw_open_surface(theme)
+    if !sh.is_open() { return .None }
+    let _ = sh.set_window_level(.Floating)
+    ppw_center(mut sh, parent)
+    sh.set_visible(true)
+    let w = PastePickerWin { sh: move sh, st: move st, headless: false, saw_focus: false, theme }
+    ppw_paint(mut w, pal)
+    .Some(move w)
+}
+
+priv fn ppw_is_alive(w: PastePickerWin) -> bool {
+    w.headless || w.sh.is_open()
+}
+
+priv fn ppw_close(move w: PastePickerWin) needs { ui.WindowHost } {
+    let _ = ppw_release_thumbs(mut w)
+    if !w.headless && w.sh.is_open() {
+        w.sh.set_visible(false)
+        w.sh.close()
+    }
+}
+
+/// Applies one event to `w`, guarding against pre-focus `EV_BLUR` on freshly mapped live windows.
+priv fn ppw_step_event(mut w: PastePickerWin, ev: ui.engine.HostEvent, now_ns: u64) -> PastePickerAction
+    needs { ui.WindowHost }
+{
+    if ev.kind == ui.engine.EV_FOCUS || ev.kind == ui.engine.EV_DOWN || ev.kind == ui.engine.EV_KEY || ev.kind == ui.engine.EV_TEXT {
+        w.saw_focus = true
+    }
+    if ev.kind == ui.engine.EV_BLUR && !w.saw_focus {
+        return .None
+    }
+    paste_picker_dispatch(mut w.st, w.sh.host_handle(), ev, now_ns)
+}
+
+/// Non-blocking poll and dirty-only repaint for an open `PastePickerWin`.
+/// Returns the native-compatible `(act, orig_idx)` pair.
+priv fn ppw_poll(mut w: PastePickerWin, now_ns: u64, theme: ui.tokens.Theme, pal: Palette) -> (u64, u64)
+    needs { ui.WindowHost, std.sys.Fs }
+{
+    w.st.tick(now_ns)
+    if (theme is .Light) != (w.theme is .Light) {
+        w.theme = theme
+        if !w.headless && w.sh.is_open() { let _ = w.sh.set_theme(theme) }
+        w.st.dirty = true
+    }
+    let out = PastePickerAction.None
+    if !w.headless && w.sh.is_open() {
+        provide { Arena } {
+            let evs: [ui.engine.HostEvent] = std.slice.new<ui.engine.HostEvent>(32, zero_host_event())
+            let n = w.sh.poll(0u64, mut evs)
+            for i in 0..n {
+                let act = ppw_step_event(mut w, evs[i], now_ns)
+                if !(act is .None) {
+                    out = act
+                    if !(act is .Copy) { break }
+                }
+            }
+        }
+        let cur = paste_picker_cursor(w.st, paste_picker_card_rect(), KeycapPlatform.current())
+        if cur != w.sh.cursor { let _ = w.sh.set_cursor(cur) }
+    }
+    let closing = out is .Paste || out is .Open || out is .Dismiss
+    if !closing {
+        ppw_sync_thumbs(mut w, PP_THUMB_DECODES_PER_TICK)
+        if w.st.dirty { ppw_paint(mut w, pal) }
+    }
+    out.to_code()
+}

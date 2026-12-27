@@ -1,0 +1,511 @@
+/// Pure-Blood unit tests for ThemeMode, Palette.light(), Appearance row bounds,
+/// and the `Cmd+K` Find popover.
+namespace hex
+
+priv fn fp_key(code: i32, mods: u32) -> ui.engine.HostEvent {
+    ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods, a: code, b: 0i32, t_ns: 0u64 }
+}
+
+priv fn fp_txt(cp: i32) -> ui.engine.HostEvent {
+    ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: 0u32, a: 0i32, b: cp, t_ns: 0u64 }
+}
+
+test "ThemeMode roundtrip, Palette.light contrast, and settings validator" {
+    assert ThemeMode.from_slug("dark") == .Some(.Dark)
+    assert ThemeMode.from_slug("LIGHT") == .Some(.Light)
+    assert ThemeMode.from_slug("system") == .Some(.System)
+    assert ThemeMode.from_slug("auto") == .Some(.System)
+    assert ThemeMode.from_slug("neon") == .None
+    assert validate_setting_kv("appearance", "Light") == .Ok("light")
+    assert validate_setting_kv("appearance", "bogus") is .Err
+
+    let st = HistoryUiState.new()
+    st.opaque_sidebar = true
+    st.theme_mode = .Dark
+    let dp = companion_palette(st)
+    assert dp.label_primary.r > dp.page_bg.r
+
+    st.theme_mode = .Light
+    let lp = companion_palette(st)
+    assert lp.page_bg.r > lp.label_primary.r
+    assert lp.accent.b > lp.accent.r
+    assert std.f32.abs(lp.diff_removed_fill.a - 0.14) < 0.001
+    assert std.f32.abs(lp.diff_added_fill.a - 0.13) < 0.001
+    assert std.f32.abs(dp.diff_removed_fill.a - 0.13) < 0.001
+    assert std.f32.abs(dp.diff_added_fill.a - 0.15) < 0.001
+    st.blood_theme = true
+    let lbp = companion_palette(st)
+    assert lbp.accent.r > lbp.accent.b
+
+    st.blood_theme = false
+    st.theme_mode = .System
+    st.system_dark = true
+    assert !companion_is_light(st)
+    st.system_dark = false
+    assert companion_is_light(st)
+}
+
+test "Appearance segmented row fits inside default window and returns SetThemeMode" {
+    let st = HistoryUiState.new()
+    st.tab = .AppIcon
+    // With Live Words the whole stage, controls and Window card open above the fold.
+    let words = AppearancePillMode { visible: true, live_preview: true }
+    let wave = AppearancePillMode { visible: true, live_preview: false }
+    let tr = theme_row(st, words)
+    let ar = appearance_row(st, words)
+    assert ar.y >= tr.y + tr.h
+    assert ar.y + ar.h < DS_WINDOW_H - DS_BOTTOM_MARGIN
+    let seg = row_segmented_rect(ar, appearance_labels())
+    let y = seg.y + seg.h * 0.5
+    assert icon_click(st, words, seg.x + seg.w * 0.5, y) == .SetThemeMode { mode: .Light }
+    assert icon_click(st, words, seg.x + seg.w - 6.0, y) == .SetThemeMode { mode: .System }
+    // The waveform's taller stage, one extra row and three styles push the Window card down exactly.
+    let extra = (APPEARANCE_STAGE_WAVE_H - APPEARANCE_STAGE_WORDS_H) + DS_ROW_H + DS_SPACE_4 + DS_TALL_ROW_H * 3.0
+    assert theme_row(st, wave).y == tr.y + extra
+    st.find.field.set("keep mic ready")
+    let km = find_build_entries(st)
+    assert km.len() >= 1 && km[0].title == "Keep mic ready" && km[0].action == .SwitchTab { tab: .General }
+    st.find.field.set("import from hex")
+    let k0 = fp_source_key(st)
+    assert find_build_entries(st).len() == 0
+    st.hex_import_available = true
+    assert fp_source_key(st) != k0
+    let imp = find_build_entries(st)
+    assert imp.len() == 1 && imp[0].action == .ImportFromHex
+    st.find.field.set("pill position")
+    let hits = find_build_entries(st)
+    assert hits.len() >= 1 && hits[0].action == .SwitchTab { tab: .AppIcon }
+    st.find.field.set("sanguine")
+    let rim_hits = find_build_entries(st)
+    assert rim_hits.len() >= 1 && rim_hits[0].action == .SwitchTab { tab: .AppIcon }
+}
+
+test "Cmd+K Find popover toggles, filters via EV_TEXT, navigates, and executes" {
+    let st = HistoryUiState.new()
+    st.entries.push(TranscriptEntry { id: 42, created_ms: 1, raw_text: "hello", final_text: "quarterly budget memo", app_bundle: "com.example.app", model_name: "parakeet", duration_ms: 500, asr_ms: 10, word_count: 3 })
+    st.entries_rev += 1
+    st.captures.rows.push(CapturesUiRow { kind: .Screenshot, name: "shot-alpha.png", path: "/tmp/shot-alpha.png", detail: "2m" })
+    st.captures.rows_rev += 1
+    let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.cmd_shift())
+
+    provide { ui.WindowHost } {
+        assert companion_dispatch(mut st, 0, snap, fp_key(107, 1)) == .FindOpened
+        assert st.find.open
+        // Esc closes without closing window
+        assert companion_dispatch(mut st, 0, snap, fp_key(27, 0)) == .None
+        assert !st.find.open
+        // Reopen with Cmd+K and type "budget"
+        assert companion_dispatch(mut st, 0, snap, fp_key(107, 1)) == .FindOpened
+        let _ = companion_dispatch(mut st, 0, snap, fp_txt('b'))
+        let _ = companion_dispatch(mut st, 0, snap, fp_txt('u'))
+        let _ = companion_dispatch(mut st, 0, snap, fp_txt('d'))
+        let _ = companion_dispatch(mut st, 0, snap, fp_txt('g'))
+        let _ = companion_dispatch(mut st, 0, snap, fp_txt('e'))
+        let _ = companion_dispatch(mut st, 0, snap, fp_txt('t'))
+        let entries = find_build_entries(st)
+        assert entries.len() == 1
+        assert companion_dispatch(mut st, 0, snap, fp_key(13, 0)) == .Find { act: .SelectHistory { id: 42 } }
+        assert !st.find.open
+        // Backdrop click closes
+        assert companion_dispatch(mut st, 0, snap, fp_key(107, 1)) == .FindOpened
+        let click_out = ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0, a: 16, b: 16, t_ns: 0 }
+        assert companion_dispatch(mut st, 0, snap, click_out) == .None
+        assert !st.find.open
+    }
+    assert is_editable_image_path("/Users/example/shot.PNG")
+    assert is_editable_image_path("/Users/example/photo.jpeg")
+    assert !is_editable_image_path("/Users/example/rec.mov")
+    assert !is_editable_image_path("/Users/example/a.hexannotation")
+}
+test "Find popover scroll persistence, bottom padding dead zone, small card height, and >64-byte transcript match" {
+    let st = HistoryUiState.new()
+    st.entries.push(TranscriptEntry { id: 99, created_ms: 1, raw_text: "", final_text: "0123456789012345678901234567890123456789012345678901234567890123456789 needleword", app_bundle: "com.example.app", model_name: "p", duration_ms: 1, asr_ms: 1, word_count: 2 })
+    st.entries_rev += 1
+    let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.cmd_shift())
+    provide { ui.WindowHost } {
+        // Cmd+Shift+K (mods=3) does not open
+        assert companion_dispatch(mut st, 0, snap, fp_key(107, 3)) == .None
+        assert !st.find.open
+        assert companion_dispatch(mut st, 0, snap, fp_key(107, 1)) == .FindOpened
+        // Scroll down persists across subsequent mouse move
+        assert companion_dispatch(mut st, 0, snap, ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: 0, a: 0, b: -16, t_ns: 0 }) == .None
+        assert st.find.scroll_idx == 1
+        let _ = companion_dispatch(mut st, 0, snap, ui.engine.HostEvent { kind: ui.engine.EV_MOVE, mods: 0, a: 160, b: 160, t_ns: 0 })
+        assert st.find.scroll_idx == 1
+        // Dynamic card height shrinks to match count while keeping y anchored to max height.
+        let c_full = find_popover_card_for(st.width, st.height, 12)
+        let c_three = find_popover_card_for(st.width, st.height, 3)
+        let c_empty = find_popover_card_for(st.width, st.height, 0)
+        assert c_full.h == 356.0 && c_three.h == 204.0 && c_empty.h == 166.0
+        assert c_three.y == c_full.y && c_empty.y == c_full.y
+        // Click in bottom 6pt padding below row 6 (7 * 38 = 266) must not activate row 7
+        let card = find_popover_card(st.width, st.height)
+        let pad_y = card.y + 48.0 + 6.0 + 270.0
+        let pad_x = card.x + 100.0
+        assert companion_dispatch(mut st, 0, snap, ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0, a: (pad_x * 16.0).to_i32(), b: (pad_y * 16.0).to_i32(), t_ns: 0 }) == .None
+        assert st.find.open
+        // Small window clamps visible rows to 3 and scrolls selection into view
+        st.height = 280.0
+        st.find.selected_idx = 0
+        st.find.scroll_idx = 0
+        let _ = companion_dispatch(mut st, 0, snap, fp_key(63233, 0))
+        let _ = companion_dispatch(mut st, 0, snap, fp_key(63233, 0))
+        let _ = companion_dispatch(mut st, 0, snap, fp_key(63233, 0))
+        assert st.find.selected_idx == 3 && st.find.scroll_idx == 1
+        // Match past byte 64
+        st.find.field.set("modes")
+        let mode_hits = find_build_entries(st)
+        assert mode_hits.len() == 1 && mode_hits[0].action == .SwitchTab { tab: .Modes }
+        st.find.field.set("needleword")
+        let hits = find_build_entries(st)
+        assert hits.len() == 1 && hits[0].action == .SelectHistory { id: 99 }
+    }
+}
+
+test "Find EV_MOVE only moves hover over cached rows; a query edit rebuilds them" {
+    let st = HistoryUiState.new()
+    let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.cmd_shift())
+    provide { ui.WindowHost } {
+        assert companion_dispatch(mut st, 0, snap, fp_key(107, 1)) == .FindOpened
+        assert !st.find.entries_fresh
+        let card = find_popover_card(st.width, st.height)
+        let x = ((card.x + 100.0) * 16.0).to_i32()
+        let row_y = card.y + DS_MODAL_HEADER_H + 6.0 + 19.0
+        let _ = companion_dispatch(mut st, 0, snap, ui.engine.HostEvent { kind: ui.engine.EV_MOVE, mods: 0, a: x, b: (row_y * 16.0).to_i32(), t_ns: 0 })
+        assert st.find.entries_fresh && st.find.hover_idx == 0
+        let n = st.find.entries.len()
+        assert n > 2
+        // A sentinel row survives pointer motion: EV_MOVE reuses the cache instead of rebuilding.
+        st.find.entries.push(FindEntry { icon: "flask", title: "sentinel", subtitle: "", score: 0, action: .OpenShortcuts })
+        let _ = companion_dispatch(mut st, 0, snap, ui.engine.HostEvent { kind: ui.engine.EV_MOVE, mods: 0, a: x, b: ((row_y + 38.0) * 16.0).to_i32(), t_ns: 0 })
+        assert st.find.hover_idx == 1 && st.find.entries.len() == n + 1
+        assert st.find.entries[n].title == "sentinel"
+        // Typing changes the query, which rebuilds and drops the sentinel.
+        let _ = companion_dispatch(mut st, 0, snap, fp_txt('l'))
+        assert st.find.entries_fresh && st.find.entries_query == "l" && st.find.hover_idx == -1
+        for e in st.find.entries { assert e.title != "sentinel" }
+        // Closing invalidates and drops the cached rows.
+        st.find.close()
+        assert !st.find.entries_fresh && st.find.entries.len() == 0
+    }
+}
+
+priv fn fp_test_entry(id: i64, text: str) -> TranscriptEntry {
+    TranscriptEntry {
+        id: id,
+        created_ms: id,
+        raw_text: "",
+        final_text: text.clone(),
+        app_bundle: "com.example.app",
+        model_name: "parakeet",
+        duration_ms: 100,
+        asr_ms: 10,
+        word_count: 2,
+    }
+}
+
+test "Find cache invalidates on same-length history eviction, in-place edit, capture swap, and meeting swap" {
+    let st = HistoryUiState.new()
+    for i in 1..=64u64 {
+        let label = "alpha archived transcript row ${i} payload"
+        st.entries.push(fp_test_entry(i.to_i64(), label))
+    }
+    st.captures.rows.push(CapturesUiRow {
+        kind: .Screenshot,
+        name: "capture-alpha-0001.png",
+        path: "/tmp/capture-alpha-0001.png",
+        detail: "1m ago",
+    })
+    st.meetings.items.push(LoadedMeeting {
+        dir: "/tmp/m-alpha-1",
+        manifest: MeetingManifest {
+            id: "mtg-alpha-1",
+            title: "Alpha Sync With Long Heap Title",
+            created_at_ms: 1,
+            status: .Complete,
+            provisional_title: .Some("Provisional Alpha Meeting Title"),
+            notes: .Some(MeetingNotes { title: "Alpha Notes Heading Long String" }),
+        },
+        in_progress: false,
+        source: .Final,
+        lines: [],
+    })
+    let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.cmd_shift())
+    provide { ui.WindowHost } {
+        assert companion_dispatch(mut st, 0, snap, fp_key(107, 1)) == .FindOpened
+        let _ = companion_dispatch(mut st, 0, snap, fp_txt('z'))
+        let _ = companion_dispatch(mut st, 0, snap, fp_txt('z'))
+        let _ = companion_dispatch(mut st, 0, snap, fp_txt('q'))
+        assert fp_cache_fresh(st)
+        // EV_MOVE keeps the cache fresh when sources do not change.
+        let mv = ui.engine.HostEvent { kind: ui.engine.EV_MOVE, mods: 0, a: 160, b: 160, t_ns: 0 }
+        let _ = companion_dispatch(mut st, 0, snap, mv)
+        assert fp_cache_fresh(st)
+
+        // Replace row 63 (evicting id 64) and row 0 with identical 64-row length.
+        st.entries[0] = fp_test_entry(1000, "zzq brand new transcript replacing first row")
+        st.entries[63] = fp_test_entry(65, "alpha archived transcript row 65 payload")
+        st.entries_rev += 1
+        assert st.entries.len() == 64
+        assert !fp_cache_fresh(st)
+
+        let _ = companion_dispatch(mut st, 0, snap, mv)
+        assert fp_cache_fresh(st)
+        assert st.find.entries.len() == 1
+        assert st.find.entries[0].action == .SelectHistory { id: 1000 }
+        for e in st.find.entries {
+            assert e.action != .SelectHistory { id: 64 }
+        }
+        assert companion_dispatch(mut st, 0, snap, fp_key(13, 0)) == .Find { act: .SelectHistory { id: 1000 } }
+
+        // Reopen and verify same-ID, same-byte-length in-place final_text edit invalidates cache.
+        assert companion_dispatch(mut st, 0, snap, fp_key(107, 1)) == .FindOpened
+        st.entries[0] = fp_test_entry(1000, "zzq same length transcript version alpha one")
+        st.entries_rev += 1
+        let _ = companion_dispatch(mut st, 0, snap, mv)
+        assert fp_cache_fresh(st)
+        st.entries[0] = fp_test_entry(1000, "zzq same length transcript version bravo two")
+        st.entries_rev += 1
+        assert !fp_cache_fresh(st)
+        let _ = companion_dispatch(mut st, 0, snap, mv)
+        assert fp_cache_fresh(st)
+
+        // Same-length capture swap invalidates cache.
+        st.captures.rows[0] = CapturesUiRow {
+            kind: .Screenshot,
+            name: "capture-bravo-0002.png",
+            path: "/tmp/capture-bravo-0002.png",
+            detail: "1m ago",
+        }
+        st.captures.rows_rev += 1
+        assert !fp_cache_fresh(st)
+        let _ = companion_dispatch(mut st, 0, snap, mv)
+        assert fp_cache_fresh(st)
+
+        // Same-length meeting swap invalidates cache when items_rev bumps.
+        st.meetings.items[0] = LoadedMeeting {
+            dir: "/tmp/m-bravo-2",
+            manifest: MeetingManifest {
+                id: "mtg-bravo-2",
+                title: "Bravo Sync With Long Heap Title",
+                created_at_ms: 2,
+                status: .Complete,
+            },
+            in_progress: false,
+            source: .Final,
+            lines: [],
+        }
+        st.meetings.items_rev += 1
+        assert !fp_cache_fresh(st)
+    }
+}
+
+test "Find cache invalidates on byte-80 edit in 512-byte transcript via set_entries and stays warm on hover" {
+    let st = HistoryUiState.new()
+    let prefix = std.text.repeat("a", 80u64)
+    let suffix = std.text.repeat("b", 426u64)
+    let body_a = "${prefix}zzqhit${suffix}"
+    let body_b = "${prefix}zzqalt${suffix}"
+    assert body_a.len() == 512u64 && body_b.len() == 512u64
+    let rows_a: Vec<TranscriptEntry> = [fp_test_entry(700, body_a)]
+    st.set_entries(move rows_a, 1, 1)
+    assert st.entries_rev == 1u64
+    let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.cmd_shift())
+    provide { ui.WindowHost } {
+        assert companion_dispatch(mut st, 0, snap, fp_key(107, 1)) == .FindOpened
+        let word: [i32; 6] = ['z', 'z', 'q', 'h', 'i', 't']
+        for cp in word {
+            let _ = companion_dispatch(mut st, 0, snap, fp_txt(cp))
+        }
+        assert fp_cache_fresh(st)
+        assert st.find.entries.len() == 1
+        assert st.find.entries[0].action == .SelectHistory { id: 700 }
+        // Unchanged EV_MOVE preserves fp_cache_fresh and cached entries without rebuilding.
+        let card = find_popover_card(st.width, st.height)
+        let mv = ui.engine.HostEvent { kind: ui.engine.EV_MOVE, mods: 0, a: ((card.x + 80.0) * 16.0).to_i32(), b: ((card.y + DS_MODAL_HEADER_H + 20.0) * 16.0).to_i32(), t_ns: 0 }
+        st.find.entries.push(FindEntry { icon: "flask", title: "sentinel", subtitle: "", score: 0, action: .OpenShortcuts })
+        let _ = companion_dispatch(mut st, 0, snap, mv)
+        assert fp_cache_fresh(st)
+        assert st.find.entries.len() == 2 && st.find.entries[1].title == "sentinel"
+        // Replace token at byte 80 (same ID, same 512-byte length) via set_entries -> cache invalidates.
+        let rows_b: Vec<TranscriptEntry> = [fp_test_entry(700, body_b)]
+        st.set_entries(move rows_b, 1, 1)
+        assert st.entries_rev == 2u64
+        assert !fp_cache_fresh(st)
+        let _ = companion_dispatch(mut st, 0, snap, mv)
+        assert fp_cache_fresh(st)
+        assert st.find.entries.len() == 0
+        assert companion_dispatch(mut st, 0, snap, fp_key(13, 0)) == .None
+        assert st.find.open
+        // Restore token at byte 80 via set_entries -> Return refreshes and activates id 700 again.
+        let rows_a2: Vec<TranscriptEntry> = [fp_test_entry(700, body_a)]
+        st.set_entries(move rows_a2, 1, 1)
+        assert st.entries_rev == 3u64
+        assert !fp_cache_fresh(st)
+        assert companion_dispatch(mut st, 0, snap, fp_key(13, 0)) == .Find { act: .SelectHistory { id: 700 } }
+    }
+}
+
+test "Shortcuts sheet shows the dictation mode only in the row title" {
+    let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.cmd_shift())
+    for mode in [HotkeyMode.Hold, HotkeyMode.Tap, HotkeyMode.HoldOrDoubleTap, HotkeyMode.DoubleTap] {
+        snap.hotkey.mode = mode
+        let rows = shortcuts_build_entries_for(snap, CaptureSettings {}, "Dictate (", .Mac)
+        assert rows.len() == 2
+        if mode is .Hold { assert rows[1].title == "Dictate (hold)" }
+        assert rows[1].keys == "⌘ + ⇧"
+        let lin = shortcuts_build_entries_for(snap, CaptureSettings {}, "Dictate (", .Linux)
+        assert lin[1].keys == "Super + Shift"
+        let win = shortcuts_build_entries_for(snap, CaptureSettings {}, "Dictate (", .Windows)
+        assert win[1].keys == "Win + Shift"
+    }
+}
+
+test "Shortcuts sheet scrolls, clamps with Home/End, and closes on a backdrop press" {
+    let st = HistoryUiState.new()
+    let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.cmd_shift())
+    provide { ui.WindowHost } {
+        assert companion_dispatch(mut st, 0, snap, fp_key(47, 1)) == .None && st.shortcuts.open
+        assert companion_dispatch(mut st, 0, snap, ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: 0, a: 0, b: -16 * 60, t_ns: 0 }) == .None
+        assert st.shortcuts.scroll_y > 0.0
+        let _ = companion_dispatch(mut st, 0, snap, fp_key(63275, 0))
+        let bottom = st.shortcuts.scroll_y
+        assert bottom >= 60.0 && bottom < 1_000_000.0
+        let _ = companion_dispatch(mut st, 0, snap, fp_key(63233, 0))
+        assert st.shortcuts.scroll_y == bottom
+        let _ = companion_dispatch(mut st, 0, snap, fp_key(63273, 0))
+        assert st.shortcuts.scroll_y == 0.0
+        // A press inside the card keeps the sheet; a press on the scrim closes it.
+        let card = shortcuts_sheet_card(st.width, st.height)
+        let inside = ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0, a: ((card.x + 20.0) * 16.0).to_i32(), b: ((card.y + 80.0) * 16.0).to_i32(), t_ns: 0 }
+        assert companion_dispatch(mut st, 0, snap, inside) == .None && st.shortcuts.open
+        let outside = ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0, a: 16, b: 16, t_ns: 0 }
+        assert companion_dispatch(mut st, 0, snap, outside) == .None && !st.shortcuts.open
+        // An unbound capture hotkey renders as an unset row, never as a literal keycap string.
+        let rows = shortcuts_build_entries(snap, CaptureSettings {}, "")
+        let saw_unset = false
+        let saw_set = false
+        for e in rows {
+            if e.is_header { continue }
+            if !e.is_set {
+                saw_unset = true
+                assert e.keys.len() == 0
+            } else {
+                saw_set = true
+                assert e.keys.len() > 0
+            }
+        }
+        assert saw_unset && saw_set
+    }
+}
+
+test "Quick Find matches hidden synonyms (hotkey, mic, dark, whisper) without cluttering subtitles" {
+    let st = HistoryUiState.new()
+    st.find.field.set("hotkey")
+    let hits = find_build_entries(st)
+    assert hits.len() >= 3
+    assert hits[0].title == "Dictation Shortcut" && hits[0].action == .SwitchTab { tab: .General }
+    assert hits[1].title == "Shortcut Mode" && hits[1].action == .SwitchTab { tab: .General }
+    assert hits[2].title == "Keyboard Shortcuts" && hits[2].action == .OpenShortcuts
+    assert hits[0].subtitle == "General" && !hits[0].subtitle.contains("hotkey")
+    assert !hits[2].subtitle.contains("hotkey")
+    st.find.field.set("hotkeys")
+    let hks = find_build_entries(st)
+    assert hks.len() >= 1 && hks[0].title == "Keyboard Shortcuts" && hks[0].action == .OpenShortcuts
+    for q in ["keybind", "trigger"] {
+        st.find.field.set(q)
+        let kh = find_build_entries(st)
+        assert kh.len() >= 1 && kh[0].title == "Dictation Shortcut"
+    }
+    st.find.field.set("mic")
+    let mh = find_build_entries(st)
+    assert mh.len() >= 1 && mh[0].title == "Microphone"
+    st.find.field.set("whisper")
+    let wh = find_build_entries(st)
+    assert wh.len() >= 1 && wh[0].title == "Speech Model"
+    st.find.field.set("dark")
+    let dh = find_build_entries(st)
+    assert dh.len() >= 1 && (dh[0].action == .SwitchTab { tab: .AppIcon } || dh[0].action == .CycleAppearance)
+    // Shortcut badges use platform glyphs, never ASCII `Cmd+`.
+    st.find.field.set("keyboard shortcuts")
+    let ks = find_build_entries_for(st, .Mac)
+    assert ks.len() >= 1 && ks[0].subtitle == "Action  ⌘/"
+    let kw = find_build_entries_for(st, .Windows)
+    assert kw.len() >= 1 && kw[0].subtitle == "Action  Ctrl+/"
+}
+
+test "Quick Find rows give the subtitle its full width when the row has room" {
+    let (tw, sw) = fp_row_split(452.0, "Shortcut Mode", "General  hold tap double-tap")
+    assert sw >= approx_text_w("General  hold tap double-tap", 11.0) && tw >= approx_text_w("Shortcut Mode", 13.0)
+    // A long title still keeps a readable subtitle floor and never overlaps it.
+    let long_t = "Here the deploy button stays grey after the build finishes again"
+    let (tw2, sw2) = fp_row_split(452.0, long_t, "Capture  Screen recording · 2m")
+    assert sw2 >= 120.0 && tw2 + sw2 + 16.0 <= 452.0 - 44.0 + 0.01
+}
+
+test "Quick Find subtitle truncation strips trailing separators before the ellipsis" {
+    let cases = [
+        "Capture  Screenshot · 2880 × 1800",
+        "Capture  Screen recording · 0:42",
+        "Capture  Annotation - 0:18",
+        "Capture  Note | 2m",
+        "Alpha · - | \t Beta",
+    ]
+    for s in cases {
+        for w in 0..250u64 {
+            let fitted = fp_fit_subtitle(s, w.to_f32())
+            assert !fitted.ends_with("·…") && !fitted.ends_with(" …") && !fitted.ends_with("\t…")
+            assert !fitted.ends_with("-…") && !fitted.ends_with("|…")
+        }
+    }
+    let shot_sub = "Capture  Screenshot · 2880 × 1800"
+    let (_, sw) = fp_row_split(452.0, "Hex Screenshot 2026-11-08 at 14.03.22", shot_sub)
+    assert fp_fit_subtitle(shot_sub, sw) == "Capture  Screenshot…"
+    assert fp_fit_subtitle("Action  ⌘/", 132.0) == "Action  ⌘/"
+    assert fp_fit_subtitle(shot_sub, 300.0) == shot_sub
+    assert fp_fit_subtitle(shot_sub, 0.0) == ""
+
+    // Drawn "screen" query emits the stripped subtitle, never a dangling middot before `…`.
+    let st = HistoryUiState.new()
+    st.captures.rows = sample_captures_rows()
+    st.captures.rows_rev += 1
+    st.find.open_reset()
+    st.find.field.set("screen")
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+    draw_find_popover(mut fb, mut tb, st, ui.Rect.new(0.0, 0.0, st.width, st.height), Palette.dark())
+    let saw_clean = false
+    for run in fb.runs {
+        let from = run.byte_off.to_u64()
+        let txt = std.text.from_utf8_slice(tb[from..(from + run.byte_len.to_u64())]) ?? ""
+        assert !txt.ends_with("·…") && !txt.ends_with(" …")
+        if txt == "Capture  Screenshot…" { saw_clean = true }
+    }
+    assert saw_clean
+}
+
+test "Quick Find omits interactive capture and annotate on Linux while keeping Paste Last Picker" {
+    let st = HistoryUiState.new()
+    let queries = [
+        "Capture Area Screenshot",
+        "Capture Window Screenshot",
+        "Record Screen",
+        "Copy Text from Screen (OCR)",
+        "Annotate Screen",
+    ]
+    for q in queries {
+        st.find.field.set(q)
+        assert find_build_entries_for(st, .Linux).is_empty()
+        assert find_build_entries_for(st, .Mac).len() == 1
+        assert find_build_entries_for(st, .Windows).len() == 1
+        let cur = find_build_entries(st)
+        assert cur.len() == (if std.os.linux() { 0u64 } else { 1u64 })
+    }
+    st.find.field.set("Open Paste Last Picker")
+    assert find_build_entries_for(st, .Linux).len() == 1
+    assert find_build_entries_for(st, .Mac).len() == 1
+    assert find_build_entries_for(st, .Windows).len() == 1
+    assert find_build_entries(st).len() == 1
+    st.find.field.set("Switch Light / Dark Appearance")
+    assert find_build_entries_for(st, .Linux).len() == 1
+}

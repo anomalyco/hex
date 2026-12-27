@@ -1,0 +1,760 @@
+/// Calendar meeting helpers, capsule action decoding, and MCP meeting server tests.
+namespace hex
+
+priv fn mmcpt_req(root: str, line: str, now_ms: u64) -> str needs { std.sys.Fs } {
+    match meeting_mcp_handle_line(line, root, now_ms) {
+        .Some(resp) => resp
+        .None => ""
+    }
+}
+
+priv fn mmcpt_tool_call(root: str, id: u64, name: str, args_json: str, now_ms: u64) -> str needs { std.sys.Fs } {
+    let line = "{\"jsonrpc\":\"2.0\",\"id\":${id},\"method\":\"tools/call\",\"params\":{\"name\":\"${name}\",\"arguments\":${args_json}}}"
+    mmcpt_req(root, line, now_ms)
+}
+
+priv fn mmcpt_clear_dir(root: str) needs { std.sys.Fs } {
+    let _ = try {
+        std.sys.Fs.remove_tree(root)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn mmcpt_exists(path: str) -> bool needs { std.sys.Fs } {
+    let ex: bool = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => true }
+    ex
+}
+
+test "mmcpt: calendar auth, capsule corner roundtrip & meeting capsule action tags" {
+    assert CalendarAuth.from_code(0) == .NotDetermined
+    assert CalendarAuth.from_code(1) == .Restricted
+    assert CalendarAuth.from_code(2) == .Denied
+    assert CalendarAuth.from_code(3) == .FullAccess
+    assert CalendarAuth.from_code(4) == .WriteOnly
+    assert CalendarAuth.from_code(77) == .Denied
+
+    let corners: Vec<CapsuleCorner> = [.TopLeft, .TopRight, .BottomLeft, .BottomRight]
+    for i in 0..corners.len() {
+        let c = corners[i]
+        assert CapsuleCorner.from_code(c.code()) == c
+        assert CapsuleCorner.from_slug(c.slug()) == c
+        assert decode_meeting_capsule_tag(c.code() + 100u64) == .CornerChanged { corner: c }
+    }
+    assert corners[0].code() == 0 && corners[3].code() == 3
+    assert corners[1].slug() == "top_right" && corners[2].slug() == "bottom_left"
+    assert CapsuleCorner.from_slug("  TOP-RIGHT ") == .TopRight
+    assert CapsuleCorner.from_slug("bottom-left") == .BottomLeft
+    assert CapsuleCorner.from_slug("Bottom_Right") == .BottomRight
+    assert CapsuleCorner.from_slug("somewhere") == .TopLeft
+
+    let tags: Vec<MeetingCapsuleAction> = [
+        .Record, .Stop, .Dismiss, .Always, .Never, .KeepRecording, .Open, .Copy, .JoinUrl, .TogglePause, .ToggleMicMute,
+    ]
+    for i in 0..tags.len() {
+        assert decode_meeting_capsule_tag(i + 1u64) == tags[i]
+    }
+    let corner_tags: Vec<MeetingCapsuleAction> = [
+        MeetingCapsuleAction.CornerChanged { corner: CapsuleCorner.TopLeft },
+        MeetingCapsuleAction.CornerChanged { corner: CapsuleCorner.TopRight },
+        MeetingCapsuleAction.CornerChanged { corner: CapsuleCorner.BottomLeft },
+        MeetingCapsuleAction.CornerChanged { corner: CapsuleCorner.BottomRight },
+    ]
+    for i in 0..corner_tags.len() {
+        assert decode_meeting_capsule_tag(100u64 + i) == corner_tags[i]
+    }
+    assert decode_meeting_capsule_tag(0) == .None
+    assert decode_meeting_capsule_tag(12) == .None
+    assert decode_meeting_capsule_tag(13) == .CopyAgentPrompt
+    assert decode_meeting_capsule_tag(14) == .OfferMoreOpen
+    assert decode_meeting_capsule_tag(15) == .OfferMoreClose
+    assert decode_meeting_capsule_tag(16) == .None
+    assert decode_meeting_capsule_tag(99) == .None
+    assert decode_meeting_capsule_tag(104) == .None
+}
+
+test "mmcpt: calendar TSV parsing, attendee cap and safe URL extraction" {
+    let tsv = "e1\tStandup\t1000\t5000\t0\t0\t0\t0\thttps://meet.example/room\tZoom\tAnn, Bob, , Cara\ne2\tAll Day\t6000\t7000\t1\ttrue\t0\t0\t\t\t\nbad\tline\nnotnum\tBad\tx\ty\t0\t0\t0\t0\t\t\t\ne3\tFree\t8000\t9000\t0\t1\t0\t0\thttps://x.test\t\tDana\nov\tOverflow\t18446744073709551616\t9000\t0\t0\t0\t0\t\t\t"
+    let evs = parse_calendar_events_tsv(tsv)
+    assert evs.len() == 3
+    assert evs[0].id == "e1" && evs[0].title == "Standup" && evs[0].start_ms == 1000 && evs[0].end_ms == 5000
+    assert evs[0].url == "https://meet.example/room" && evs[0].location == "Zoom"
+    assert evs[0].attendees.len() == 3 && evs[0].attendees[0] == "Ann" && evs[0].attendees[2] == "Cara"
+    assert evs[1].all_day && evs[1].free && !evs[1].cancelled && !evs[1].declined
+    assert evs[2].free && !evs[2].all_day && evs[2].attendees.len() == 1 && evs[2].attendees[0] == "Dana"
+
+    let att_raw = ""
+    for i in 0..40 {
+        if i > 0 { att_raw.push(",") }
+        att_raw.push("P${i}")
+    }
+    let cap = parse_calendar_events_tsv("cap\tCap\t100\t200\t0\t0\t0\t0\t\t\t${att_raw}")
+    assert cap.len() == 1 && cap[0].attendees.len() == 32 && cap[0].attendees[31] == "P31"
+
+    assert is_safe_http_url("https://example.com/a?b=1")
+    assert is_safe_http_url("http://example.com")
+    assert is_safe_http_url("  HTTPS://Example.com/Path  ")
+    assert !is_safe_http_url("javascript:alert(1)")
+    assert !is_safe_http_url("file:///etc/passwd")
+    assert !is_safe_http_url("https://example.com/a b")
+    assert !is_safe_http_url("https://")
+    assert !is_safe_http_url("https:///path")
+    assert !is_safe_http_url("ftp://example.com")
+
+    let ev_url = CalendarEvent { id: "u1", title: "Call", start_ms: 1, end_ms: 2, url: " https://meet.example/x " }
+    assert extract_call_url(ev_url) == .Some("https://meet.example/x")
+    let ev_loc = CalendarEvent { id: "u2", title: "Call", start_ms: 1, end_ms: 2, url: "javascript:alert(1)", location: "Join at https://call.example/abc)." }
+    assert extract_call_url(ev_loc) == .Some("https://call.example/abc")
+    let ev_none = CalendarEvent { id: "u3", title: "Call", start_ms: 1, end_ms: 2, url: "file:///tmp/x", location: "Room 4" }
+    assert extract_call_url(ev_none) is .None
+}
+
+test "mmcpt: active event matching, reminders, menu lookahead and relative starts" {
+    let now: u64 = 1_000_000
+    let overlap = CalendarEvent { id: "ov", title: "Overlap", start_ms: 940_000, end_ms: 1_060_000 }
+    let grace = CalendarEvent { id: "gr", title: "Grace", start_ms: 1_120_000, end_ms: 1_200_000 }
+    let both: Vec<CalendarEvent> = [grace, overlap.clone()]
+    assert match_active_calendar_event(both.view_of(), now) == .Some(overlap)
+    let edge = CalendarEvent { id: "edge", title: "Edge", start_ms: now + 300_000, end_ms: now + 360_000 }
+    let edge_list: Vec<CalendarEvent> = [edge.clone()]
+    assert match_active_calendar_event(edge_list.view_of(), now) == .Some(edge)
+    let late = CalendarEvent { id: "late", title: "Late", start_ms: now + 300_001, end_ms: now + 360_000 }
+    let late_list: Vec<CalendarEvent> = [late]
+    assert match_active_calendar_event(late_list.view_of(), now) is .None
+
+    let ignored: Vec<CalendarEvent> = [
+        CalendarEvent { id: "allday", title: "All Day", start_ms: now - 1000, end_ms: now + 1000, all_day: true },
+        CalendarEvent { id: "free", title: "Free", start_ms: now - 1000, end_ms: now + 1000, free: true },
+        CalendarEvent { id: "cancel", title: "Cancelled", start_ms: now - 1000, end_ms: now + 1000, cancelled: true },
+        CalendarEvent { id: "decline", title: "Declined", start_ms: now - 1000, end_ms: now + 1000, declined: true },
+        CalendarEvent { id: "blank", title: "  ", start_ms: now - 1000, end_ms: now + 1000 },
+    ]
+    assert match_active_calendar_event(ignored.view_of(), now) is .None
+    let huge = CalendarEvent { id: "huge", title: "Huge", start_ms: 18_446_744_073_709_551_615u64, end_ms: 18_446_744_073_709_551_615u64 }
+    let huge_list: Vec<CalendarEvent> = [huge]
+    assert match_active_calendar_event(huge_list.view_of(), 0) is .None
+    let past = CalendarEvent { id: "past", title: "Past", start_ms: 0, end_ms: 100 }
+    let past_list: Vec<CalendarEvent> = [past]
+    assert match_active_calendar_event(past_list.view_of(), 18_446_744_073_709_551_615u64) is .None
+
+    let ended = CalendarEvent { id: "ended", title: "Ended", start_ms: 400_000, end_ms: 600_000 }
+    let soon_a = CalendarEvent { id: "a", title: "Soon A", start_ms: now + 120_000, end_ms: now + 300_000 }
+    let soon_b = CalendarEvent { id: "b", title: "Soon B", start_ms: now + 60_000, end_ms: now + 300_000 }
+    let reminder_list: Vec<CalendarEvent> = [ended, soon_a.clone(), soon_b.clone()]
+    let none_dismissed: Vec<str> = []
+    assert next_reminder_event(reminder_list.view_of(), now, 600_000, none_dismissed.view_of()) == .Some(soon_b)
+    let dismissed: Vec<str> = ["b"]
+    assert next_reminder_event(reminder_list.view_of(), now, 600_000, dismissed.view_of()) == .Some(soon_a)
+    let far = CalendarEvent { id: "far", title: "Far", start_ms: now + 700_000, end_ms: now + 800_000 }
+    let far_list: Vec<CalendarEvent> = [far]
+    assert next_reminder_event(far_list.view_of(), now, 600_000, none_dismissed.view_of()) is .None
+
+    let menu_events: Vec<CalendarEvent> = [
+        CalendarEvent { id: "late", title: "Late", start_ms: now + 10_000_000, end_ms: now + 10_600_000 },
+        CalendarEvent { id: "soon", title: "Soon", start_ms: now + 1_000_000, end_ms: now + 1_600_000 },
+        CalendarEvent { id: "free", title: "Free Now", start_ms: now + 2_000_000, end_ms: now + 2_600_000, free: true },
+        CalendarEvent { id: "past", title: "Past", start_ms: now - 500_000, end_ms: now - 100_000 },
+        CalendarEvent { id: "far", title: "Far", start_ms: now + 50_000_000, end_ms: now + 50_600_000 },
+        CalendarEvent { id: "allday", title: "All Day", start_ms: now, end_ms: now + 1000, all_day: true },
+        CalendarEvent { id: "cancel", title: "Cancelled", start_ms: now + 500_000, end_ms: now + 900_000, cancelled: true },
+        CalendarEvent { id: "decline", title: "Declined", start_ms: now + 500_000, end_ms: now + 900_000, declined: true },
+    ]
+    let up = upcoming_menu_events(menu_events.view_of(), now, 2)
+    assert up.len() == 2 && up[0].id == "soon" && up[1].id == "free"
+    let up_all = upcoming_menu_events(menu_events.view_of(), now, 10)
+    assert up_all.len() == 3 && up_all[0].id == "soon" && up_all[1].id == "free" && up_all[2].id == "late"
+    let up_zero = upcoming_menu_events(menu_events.view_of(), now, 0)
+    assert up_zero.len() == 0
+
+    assert format_relative_start(1_000, 1_000) == "now"
+    assert format_relative_start(999, 1_000) == "now"
+    assert format_relative_start(1_000 + 59_999, 1_000) == "in <1m"
+    assert format_relative_start(1_000 + 60_000, 1_000) == "in 1m"
+    assert format_relative_start(1_000 + 5 * 60_000, 1_000) == "in 5m"
+    assert format_relative_start(1_000 + 60 * 60_000, 1_000) == "in 1h"
+    assert format_relative_start(1_000 + 90 * 60_000, 1_000) == "in 1h 30m"
+}
+
+test "mmcpt: MCP protocol envelopes, errors and tool schemas" {
+    provide { std.sys.Fs = std.sys.MemFs } {
+        let root = "/mem/meetings"
+        let init = mmcpt_req(root, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\"}}", 1_000_000)
+        assert init.contains("\"id\":1") && init.contains("\"protocolVersion\":\"2025-03-26\"")
+        assert init.contains("\"name\":\"hex-meetings\"") && init.contains("\"tools\":{}") && init.contains("\"resources\":{}")
+        let init_default = mmcpt_req(root, "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"initialize\"}", 1_000_000)
+        assert init_default.contains("\"protocolVersion\":\"2024-11-05\"")
+        let notif = meeting_mcp_handle_line("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}", root, 1_000_000)
+        assert notif is .None
+        let ping = mmcpt_req(root, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}", 1_000_000)
+        assert ping.contains("\"id\":2") && ping.contains("\"result\":{}")
+        let tools = mmcpt_req(root, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/list\"}", 1_000_000)
+        assert tools.contains("\"tools\":[") && tools.contains("\"name\":\"list_meetings\"")
+        assert tools.contains("\"name\":\"search_transcripts\"") && tools.contains("\"name\":\"get_transcript\"")
+        assert tools.contains("\"name\":\"get_meeting_notes\"") && tools.contains("\"name\":\"get_chapters\"")
+        let bad = mmcpt_req(root, "{not json", 1_000_000)
+        assert bad.contains("\"id\":null") && bad.contains("-32700")
+        let unk = mmcpt_req(root, "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"unknown/method\"}", 1_000_000)
+        assert unk.contains("\"id\":4") && unk.contains("-32601") && unk.contains("Method not found")
+        let both = mmcpt_tool_call(root, 5, "get_transcript", "{\"meeting_id\":\"m1\",\"start\":\"0:10\",\"from\":\"0:20\"}", 1_000_000)
+        assert both.contains("\"isError\":true") && both.contains("either start or from")
+        let bad_uri = mmcpt_req(root, "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"resources/read\",\"params\":{\"uri\":\"https://example.com/x\"}}", 1_000_000)
+        assert bad_uri.contains("-32002") && bad_uri.contains("unknown resource")
+    }
+}
+
+test "mmcpt: MCP tools and resources read a real meeting folder" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-mmcpt-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let id = "1765731600000"
+        let dir = "${root}/${id}"
+        let made: bool = try {
+            std.sys.Fs.make_dir_all(dir)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        assert made
+        let manifest = MeetingManifest {
+            id: id.clone(),
+            title: "Launch Review",
+            status: .Complete,
+            created_at_ms: 1_765_731_600_000,
+            duration_ms: .Some(65_000),
+            app: .Some("Zoom"),
+            notes: .Some(MeetingNotes { title: "Launch Review", summary: "Ship the checklist on Friday." }),
+            chapters: [
+                MeetingChapter { title: "Kickoff", summary: "Scope and owners.", start_ms: 0 },
+                MeetingChapter { title: "Rollout", summary: "Phased launch.", start_ms: 30_000 },
+            ],
+        }
+        let wrote = match write_meeting_manifest(dir, manifest) {
+            .Ok(b) => b
+            .Err(_) => false
+        }
+        assert wrote
+        let lines: Vec<MeetingLine> = [
+            MeetingLine.new(.Microphone, 0, 12_000, "Welcome to the Quarterly launch review."),
+            MeetingLine.new(.System, 14_000, 32_000, "We will ship the rollout on Friday."),
+        ]
+        let published = match publish_meeting_transcript_files(dir, manifest, lines.view_of()) {
+            .Ok(b) => b
+            .Err(_) => false
+        }
+        assert published
+        let now_ms: u64 = 1_765_731_700_000
+
+        let list = mmcpt_tool_call(root, 1, "list_meetings", "{}", now_ms)
+        assert list.contains(id) && list.contains("Launch Review") && list.contains("complete")
+        assert list.contains("final transcript") && list.contains("notes: yes")
+        let search = mmcpt_tool_call(root, 2, "search_transcripts", "{\"query\":\"quarterly\"}", now_ms)
+        assert search.contains("matching passages") && search.contains(id) && search.contains("**Quarterly**")
+        let s_id_ok = mmcpt_tool_call(root, 21, "search_transcripts", "{\"query\":\"quarterly\",\"meeting_id\":\"${id}\"}", now_ms)
+        assert s_id_ok.contains("1 matching passages") && s_id_ok.contains(id)
+        let s_id_late = mmcpt_tool_call(root, 22, "search_transcripts", "{\"query\":\"quarterly\",\"meeting_id\":\"${id}\",\"since\":\"2099-01-01\"}", now_ms)
+        assert s_id_late.contains("0 matching passages") && !s_id_late.contains("**Quarterly**")
+        let s_id_early = mmcpt_tool_call(root, 23, "search_transcripts", "{\"query\":\"quarterly\",\"meeting_id\":\"${id}\",\"until\":\"1999-01-01\"}", now_ms)
+        assert s_id_early.contains("0 matching passages") && !s_id_early.contains("**Quarterly**")
+        let tr = mmcpt_tool_call(root, 3, "get_transcript", "{\"meeting_id\":\"${id}\"}", now_ms)
+        assert tr.contains("Launch Review") && tr.contains("[00:00] You: Welcome to the Quarterly launch review.")
+        assert tr.contains("[00:14] Them: We will ship the rollout on Friday.") && tr.contains("end of range")
+        let notes = mmcpt_tool_call(root, 4, "get_meeting_notes", "{\"meeting_id\":\"${id}\"}", now_ms)
+        assert notes.contains("Title: Launch Review") && notes.contains("Summary: Ship the checklist on Friday.")
+        let chapters = mmcpt_tool_call(root, 5, "get_chapters", "{\"meeting_id\":\"${id}\"}", now_ms)
+        assert chapters.contains("2 chapters:") && chapters.contains("00:00") && chapters.contains("00:30")
+        assert chapters.contains("Kickoff") && chapters.contains("Rollout")
+        let rlist = mmcpt_req(root, "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"resources/list\"}", now_ms)
+        assert rlist.contains("\"resources\":[") && rlist.contains("hex-meeting://${id}") && rlist.contains("Launch Review")
+        let rread = mmcpt_req(root, "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"resources/read\",\"params\":{\"uri\":\"hex-meeting://${id}\"}}", now_ms)
+        assert rread.contains("\"contents\":[") && rread.contains("\"mimeType\":\"text/markdown\"")
+        assert rread.contains("hex-meeting://${id}") && rread.contains("## Summary") && rread.contains("Launch Review")
+
+        mmcpt_clear_dir(root)
+        assert !mmcpt_exists(root)
+    }
+}
+
+test "meeting mcp: non-string since fails and save_meeting_settings clears retention and folder" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-mmcp4-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let bad = mmcpt_tool_call(root, 91, "search_transcripts", "{\"query\":\"hi\",\"since\":12345}", 1_000_000)
+        assert bad.contains("\"isError\":true") && bad.contains("Expected a string")
+        assert default_meetings_root_for_db("history.db") == "meetings"
+        assert default_meetings_export_for_db("history.db") == "Hex Meetings"
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let s = MeetingSettings { retention: .Some(.Week), output_folder: "/tmp/custom-m" }
+        save_meeting_settings(mut db, s)
+        let r1 = load_meeting_settings(mut db, "history.db")
+        assert r1.retention == .Some(.Week) && r1.output_folder == "/tmp/custom-m"
+        s.retention = .None
+        s.output_folder = "   "
+        save_meeting_settings(mut db, s)
+        let r2 = load_meeting_settings(mut db, "history.db")
+        assert r2.retention is .None && r2.output_folder == "Hex Meetings"
+    }
+}
+
+test "mmcpt: MmcpLineFramer handles CRLF splits, oversize lines, invalid UTF-8 and EOF" {
+    let framer = MmcpLineFramer.new(12)
+    let frames: Vec<MmcpFrame> = []
+    assert framer.finish() is .None
+
+    // Split CRLF across chunks, plus an empty line.
+    let c1 = std.bytes.of_str("{\"id\":1}\r")
+    let c2 = std.bytes.of_str("\n\r\n{\"id\":2}")
+    framer.feed(c1.view_of(), mut frames)
+    assert frames.len() == 0
+    framer.feed(c2.view_of(), mut frames)
+    assert frames.len() == 2
+    assert frames[0] == MmcpFrame.Line { text: "{\"id\":1}" }
+    assert frames[1] == MmcpFrame.Line { text: "" }
+    // Trailing line without trailing newline flushes on EOF.
+    assert framer.finish() == .Some(MmcpFrame.Line { text: "{\"id\":2}" })
+    assert framer.finish() is .None
+
+    // Oversize line emits TooLong at newline and recovers cleanly for the next line.
+    frames.clear()
+    let over = std.bytes.of_str("0123456789abcdef\n{\"ok\":true}\n")
+    framer.feed(over.view_of(), mut frames)
+    assert frames.len() == 2
+    assert frames[0] == MmcpFrame.TooLong
+    assert frames[1] == MmcpFrame.Line { text: "{\"ok\":true}" }
+
+    // Invalid UTF-8 emits InvalidUtf8 and recovers for the next line.
+    frames.clear()
+    let bad: Vec<u8> = [0xFFu8, 0xFEu8, '\n', 'h', 'i', '\r', '\n']
+    framer.feed(bad.view_of(), mut frames)
+    assert frames.len() == 2
+    assert frames[0] == MmcpFrame.InvalidUtf8
+    assert frames[1] == MmcpFrame.Line { text: "hi" }
+
+    // Oversize line at EOF without newline resets cleanly and returns None.
+    frames.clear()
+    let over_eof = std.bytes.of_str("0123456789abcdef")
+    framer.feed(over_eof.view_of(), mut frames)
+    assert frames.len() == 0
+    assert framer.finish() is .None
+    let after = std.bytes.of_str("ok\r")
+    framer.feed(after.view_of(), mut frames)
+    assert framer.finish() == .Some(MmcpFrame.Line { text: "ok" })
+
+    provide { std.sys.Fs = std.sys.MemFs } {
+        let root = "/mem/meetings-frame"
+        let r_over = match mmcp_handle_frame(.TooLong, root, 1_000) {
+            .Some(s) => s
+            .None => ""
+        }
+        assert r_over.contains("-32700") && r_over.contains("line too long")
+        let r_utf8 = match mmcp_handle_frame(.InvalidUtf8, root, 1_000) {
+            .Some(s) => s
+            .None => ""
+        }
+        assert r_utf8.contains("-32700") && r_utf8.contains("Parse error")
+        let r_ping = match mmcp_handle_frame(.Line { text: "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\"}" }, root, 1_000) {
+            .Some(s) => s
+            .None => ""
+        }
+        assert r_ping.contains("\"id\":7") && r_ping.contains("\"result\":{}")
+        assert mmcp_handle_frame(.Line { text: "" }, root, 1_000) is .None
+    }
+}
+
+test "mmcpt: mcli_import_hex_meetings imports valid entries and skips symlinks" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-mcli-imp-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let outside = "${root}/outside"
+        let src_root = "${root}/src"
+        let dst_root = "${root}/dst"
+        let dst_audio = "${root}/dst-audio"
+        std.sys.Fs.make_dir_all(outside)?
+        std.sys.Fs.make_dir_all(src_root)?
+
+        let ext_manifest = MeetingManifest {
+            id: "ext-1",
+            title: "Outside",
+            status: .Complete,
+            created_at_ms: 1_765_731_600_000,
+        }
+        assert write_meeting_manifest(outside, ext_manifest) is .Ok
+        std.sys.write_text("${outside}/transcript.ndjson", "")?
+
+        let valid_dir = "${src_root}/m-valid"
+        std.sys.Fs.make_dir_all(valid_dir)?
+        let valid_manifest = MeetingManifest {
+            id: "m-valid",
+            title: "Valid Sync",
+            status: .Complete,
+            created_at_ms: 1_765_731_600_000,
+        }
+        assert write_meeting_manifest(valid_dir, valid_manifest) is .Ok
+        std.sys.write_text("${valid_dir}/transcript.ndjson", "")?
+        std.sys.Fs.write("${valid_dir}/system.wav", [1u8, 2u8, 3u8, 4u8])?
+
+        // Symlinked meeting directory and directory containing a symlinked manifest or transcript.
+        // std.sys.Fs.symlink returns ENOSYS on Windows in Blood 0.0.23.
+        if !std.os.windows() {
+            std.sys.Fs.symlink(outside, "${src_root}/m-link-dir")?
+            let link_manifest_dir = "${src_root}/m-link-manifest"
+            std.sys.Fs.make_dir_all(link_manifest_dir)?
+            std.sys.Fs.symlink("${outside}/manifest.json", "${link_manifest_dir}/manifest.json")?
+            let link_tr_dir = "${src_root}/m-link-transcript"
+            std.sys.Fs.make_dir_all(link_tr_dir)?
+            assert write_meeting_manifest(link_tr_dir, valid_manifest) is .Ok
+            std.sys.Fs.symlink("${outside}/transcript.ndjson", "${link_tr_dir}/transcript.ndjson")?
+        }
+
+        // Missing or malformed manifest directories are skipped.
+        std.sys.Fs.make_dir_all("${src_root}/m-no-manifest")?
+        std.sys.Fs.make_dir_all("${src_root}/m-bad-manifest")?
+        std.sys.write_text("${src_root}/m-bad-manifest/manifest.json", "{not json")?
+
+        assert mcli_import_hex_meetings(src_root, dst_root, false) == 0u8
+        assert mmcpt_exists("${dst_root}/m-valid/manifest.json")
+        assert mmcpt_exists("${dst_root}/m-valid/transcript.ndjson")
+        assert !mmcpt_exists("${dst_root}/m-valid/system.wav")
+        assert !mmcpt_exists("${dst_root}/m-link-dir")
+        assert !mmcpt_exists("${dst_root}/m-link-manifest")
+        assert !mmcpt_exists("${dst_root}/m-link-transcript")
+        assert !mmcpt_exists("${dst_root}/m-no-manifest")
+        assert !mmcpt_exists("${dst_root}/m-bad-manifest")
+        let dst_entries = std.sys.Fs.list(dst_root)?
+        assert dst_entries.len() == 1
+
+        // Re-importing skips already present entries without overwriting.
+        assert mcli_import_hex_meetings(src_root, dst_root, true) == 0u8
+        assert !mmcpt_exists("${dst_root}/m-valid/system.wav")
+
+        // Importing with copy_audio copies system.wav for valid entries and still skips symlinks.
+        assert mcli_import_hex_meetings(src_root, dst_audio, true) == 0u8
+        assert mmcpt_exists("${dst_audio}/m-valid/system.wav")
+        assert !mmcpt_exists("${dst_audio}/m-link-dir")
+
+        // Same-directory import is a clean no-op.
+        assert mcli_import_hex_meetings(src_root, src_root, false) == 0u8
+    }
+}
+
+test "mmcpt: local timezone offsets split UTC-same-day midnight and DST boundaries" {
+    let pst: i64 = -28_800
+    let pdt: i64 = -25_200
+    // 2026-12-21T07:59:00Z (Dec 20 11:59 PM PST) vs 2026-12-21T08:01:00Z (Dec 21 12:01 AM PST).
+    let before_mid: u64 = 1_797_839_940_000
+    let after_mid: u64 = 1_797_840_060_000
+    // 2026-12-19T07:59:00Z (Dec 18 11:59 PM PST).
+    let two_days_back: u64 = 1_797_667_140_000
+    assert format_meeting_clock_12h_offset(before_mid, pst) == "11:59 PM"
+    assert format_meeting_clock_12h_offset(after_mid, pst) == "12:01 AM"
+    assert meeting_day_label_offset(before_mid, after_mid, pst, pst) == "Yesterday"
+    assert meeting_day_label_offset(after_mid, after_mid, pst, pst) == "Today"
+    assert meeting_day_label_offset(two_days_back, after_mid, pst, pst) == "2026-12-18"
+    assert default_meeting_title_offset(.Some("Zoom"), before_mid, pst) == "Zoom call — 11:59 PM"
+    assert default_meeting_title_offset(.None, after_mid, pst) == "Meeting — 12:01 AM"
+
+    // US fall-back DST boundary on 2026-11-01 (PDT -7h -> PST -8h).
+    let pdt_prev_day: u64 = 1_793_516_340_000
+    let pdt_same_day: u64 = 1_793_516_460_000
+    let pst_morning: u64 = 1_793_525_400_000
+    assert format_meeting_clock_12h_offset(pdt_prev_day, pdt) == "11:59 PM"
+    assert format_meeting_clock_12h_offset(pdt_same_day, pdt) == "12:01 AM"
+    assert format_meeting_clock_12h_offset(pst_morning, pst) == "1:30 AM"
+    assert meeting_day_label_offset(pdt_prev_day, pst_morning, pdt, pst) == "Yesterday"
+    assert meeting_day_label_offset(pdt_same_day, pst_morning, pdt, pst) == "Today"
+
+    // Negative offset past epoch zero keeps local day separation and saturates clock shift.
+    assert meeting_day_label_offset(0, 28_800_000, pst, pst) == "Yesterday"
+    assert format_meeting_clock_12h_offset(0, pst) == "12:00 AM"
+    assert format_meeting_clock_12h_offset(0, std.i64.MIN) == "12:00 AM"
+    assert format_meeting_clock_12h_offset(std.u64.MAX, 3_600) == "2:25 PM"
+}
+
+test "mmcpt: render_meeting_document_offset matches local default title across UTC midnight" {
+    let pst: i64 = -28_800
+    // 2026-12-21T07:59:00Z -> 2026-12-20 11:59 PM PST.
+    let ts: u64 = 1_797_839_940_000
+    assert default_meeting_title_offset(.None, ts, pst) == "Meeting — 11:59 PM"
+    assert format_meeting_date_iso_offset(ts, pst) == "2026-12-20"
+    let m = MeetingManifest {
+        id: "tz-doc",
+        title: default_meeting_title_offset(.None, ts, pst),
+        status: .Complete,
+        created_at_ms: ts,
+    }
+    let empty: Vec<MeetingLine> = []
+    let md = render_meeting_document_offset(m, empty.view_of(), pst)
+    assert md.contains("# Meeting — 11:59 PM\n")
+    assert md.contains("- **Date:** 2026-12-20, 11:59 PM\n")
+    assert !md.contains("2026-12-21")
+    let md_utc = render_meeting_document(m, empty.view_of())
+    assert md_utc.contains("- **Date:** 2026-12-21, 7:59 AM\n")
+}
+
+test "mmcpt: MeetingResampler16k resets cleanly across sample-rate switches" {
+    let rs = MeetingResampler16k.new()
+    let empty: Vec<f32> = []
+    assert rs.push(empty.view_of(), 48_000u32).len() == 0
+
+    // 48 kHz -> 16 kHz (481 samples leaves decimator phase non-zero and fills FIR history).
+    let in48: Vec<f32> = Vec.with_capacity<f32>(481)
+    for i in 0..481u64 {
+        in48.push(std.f64.sin(i.to_f64() * 0.05).to_f32() * 0.4f32)
+    }
+    let out48 = rs.push(in48.view_of(), 48_000u32)
+    assert rs.src_rate == 48_000u32
+    assert out48.len() == 161
+    for i in 0..out48.len() {
+        assert std.f32.is_finite(out48[i])
+    }
+
+    // Switch to 44.1 kHz -> 16 kHz (10 ms = 441 samples -> ~160 samples).
+    let in44: Vec<f32> = Vec.with_capacity<f32>(441)
+    for i in 0..441u64 {
+        in44.push(std.f64.sin(i.to_f64() * 0.07).to_f32() * 0.3f32)
+    }
+    let out44 = rs.push(in44.view_of(), 44_100u32)
+    assert rs.src_rate == 44_100u32
+    assert out44.len() >= 158 && out44.len() <= 162
+    for i in 0..out44.len() {
+        assert std.f32.is_finite(out44[i])
+    }
+
+    // Switch to 16 kHz passthrough.
+    let in16: Vec<f32> = Vec.with_capacity<f32>(160)
+    for i in 0..160u64 {
+        in16.push((i.to_f32() - 80.0f32) * 0.005f32)
+    }
+    let out16 = rs.push(in16.view_of(), 16_000u32)
+    assert rs.src_rate == 16_000u32
+    assert out16.len() == 160
+    for i in 0..out16.len() {
+        assert std.f32.is_finite(out16[i]) && out16[i] == in16[i]
+    }
+
+    // Switch back to 48 kHz with silence: reset wipes prior decimator phase and FIR history.
+    let zeros48: Vec<f32> = Vec.with_capacity<f32>(30)
+    for _ in 0..30u64 {
+        zeros48.push(0.0f32)
+    }
+    let out_zero = rs.push(zeros48.view_of(), 48_000u32)
+    assert rs.src_rate == 48_000u32
+    assert out_zero.len() == 10
+    for i in 0..out_zero.len() {
+        assert out_zero[i] == 0.0f32
+    }
+    assert rs.push(in16.view_of(), 0u32).len() == 0
+}
+
+test "mmcpt: meeting copy feedback scopes by id and kind and expires at 1500ms" {
+    let t0: u64 = 10_000_000_000
+    let st = HistoryUiState.new()
+    st.dirty = false
+    st.meetings.mark_copied("m1", .Markdown, t0)
+    st.status_note = "Copied Markdown"
+    assert st.meetings.copied_meeting_until_ns == t0 + 1_500_000_000
+    assert st.meetings.is_copied("m1", .Markdown)
+    assert !st.meetings.is_copied("m1", .AgentPrompt)
+    assert !st.meetings.is_copied("m1", .Transcript)
+    assert !st.meetings.is_copied("m1", .None)
+    assert !st.meetings.is_copied("m2", .Markdown)
+
+    let t1 = t0 + 500_000_000
+    st.meetings.mark_copied("m1", .AgentPrompt, t1)
+    st.status_note = "Copied agent prompt"
+    assert st.meetings.is_copied("m1", .AgentPrompt)
+    assert !st.meetings.is_copied("m1", .Markdown)
+    assert !st.meetings.expire_copied(t1 + 1_499_999_999)
+    assert st.meetings.is_copied_at("m1", .AgentPrompt, t1 + 1_499_999_999)
+    assert !st.meetings.is_copied_at("m1", .AgentPrompt, t1 + 1_500_000_000)
+
+    meeting_expire_copied_note(mut st, t1 + 1_500_000_000)
+    assert st.meetings.copied_meeting_id == ""
+    assert st.meetings.copied_meeting_kind == MeetingCopyKind.None
+    assert st.meetings.copied_meeting_until_ns == 0
+    assert st.status_note == ""
+    assert st.dirty
+    assert !st.meetings.is_copied("m1", .AgentPrompt)
+    assert !st.meetings.expire_copied(t1 + 1_500_000_000)
+
+    st.meetings.mark_copied("m1", .None, t0)
+    assert st.meetings.copied_meeting_until_ns == 0
+}
+
+test "mmcpt: call-ended 30s countdown uses ceiling seconds and CallReturned clears it" {
+    let rt = LiveMeetingRuntime {}
+    rt.settings.stop_when_call_ends = true
+    let t0_ms: u64 = 50_000
+    let t0_ns: u64 = 50_000_000_000
+
+    meeting_on_call_ended(mut rt, "Zoom", .Some(t0_ms + 30_000), t0_ms, t0_ns)
+    assert !rt.call_ended_active && rt.call_ended_deadline_ns == 0
+
+    rt.menu_state = MeetingMenuState.Recording {
+        id: "m1",
+        title: "Standup",
+        started_at_ms: 1_000,
+        app: .Some("Zoom"),
+        warning: .None,
+        stopping: false,
+    }
+    meeting_on_call_ended(mut rt, "Zoom", .Some(t0_ms + 30_000), t0_ms, t0_ns)
+    assert rt.call_ended_active && rt.call_ended_app == "Zoom"
+    assert rt.call_ended_deadline_ns == t0_ns + MEETING_AUTO_STOP_GRACE_NS
+    assert meeting_countdown_sec(rt.call_ended_deadline_ns, t0_ns) == 30
+    assert meeting_countdown_sec(rt.call_ended_deadline_ns, t0_ns + 999_999_999) == 30
+    assert meeting_countdown_sec(rt.call_ended_deadline_ns, t0_ns + 1_000_000_000) == 29
+    assert meeting_countdown_sec(rt.call_ended_deadline_ns, t0_ns + 29_999_999_999) == 1
+    assert meeting_countdown_sec(rt.call_ended_deadline_ns, t0_ns + 30_000_000_000) == 0
+    assert !meeting_call_ended_due(mut rt, t0_ns + 29_999_999_999)
+
+    meeting_clear_call_ended(mut rt)
+    assert !rt.call_ended_active && rt.call_ended_deadline_ns == 0 && rt.call_ended_app == ""
+    assert rt.menu_state is .Recording
+
+    meeting_on_call_ended(mut rt, "Zoom", .Some(t0_ms + 30_000), t0_ms, t0_ns)
+    assert meeting_call_ended_due(mut rt, t0_ns + 30_000_000_000)
+    assert !rt.call_ended_active && rt.call_ended_deadline_ns == 0
+
+    rt.settings.stop_when_call_ends = false
+    meeting_on_call_ended(mut rt, "Zoom", .Some(t0_ms + 30_000), t0_ms, t0_ns)
+    assert !meeting_call_ended_due(mut rt, t0_ns + 30_000_000_000)
+    assert rt.call_ended_active && rt.call_ended_deadline_ns == 0
+
+    meeting_clear_call_ended(mut rt)
+    meeting_on_call_ended(mut rt, "Zoom", .None, t0_ms, t0_ns)
+    assert rt.call_ended_active && rt.call_ended_deadline_ns == 0
+}
+
+test "mmcpt: offer timeout expires at 20s and preserves muted system meter" {
+    let rt = LiveMeetingRuntime {}
+    let cand = MeetingCandidate {
+        provider_key: "us.zoom.xos",
+        app_label: "Zoom",
+        bundle_id: "us.zoom.xos",
+        is_browser: false,
+    }
+    rt.detector.active_offer_id = 1
+    rt.detector.active_offer_key = "us.zoom.xos"
+    let t0_ns: u64 = 100_000_000_000
+    meeting_set_offer(mut rt, cand, t0_ns)
+    assert rt.active_offer is .Some
+    assert rt.offer_expires_ns == t0_ns + 20_000_000_000
+    assert !meeting_expire_offer(mut rt, 10_000, t0_ns + 19_999_999_999)
+    assert rt.active_offer is .Some
+    assert meeting_expire_offer(mut rt, 30_000, t0_ns + 20_000_000_000)
+    assert rt.active_offer is .None && rt.offer_expires_ns == 0
+    assert rt.detector.active_offer_id == 0 && rt.detector.snoozed_key == "us.zoom.xos"
+
+    let ui_st = MeetingUiState {}
+    assert meeting_next_deadline_ns(rt, ui_st) is .None
+    assert MEETING_READY_TIMEOUT_NS == 15_000_000_000
+    rt.saved_toast_until_ns = t0_ns + 400_000_000
+    meeting_extend_saved_toast(mut rt, t0_ns)
+    assert rt.saved_toast_until_ns == t0_ns + 1_500_000_000
+    rt.saved_toast_until_ns = t0_ns + 10_000_000_000
+    meeting_extend_saved_toast(mut rt, t0_ns)
+    assert rt.saved_toast_until_ns == t0_ns + 10_000_000_000
+    ui_st.copied_meeting_until_ns = t0_ns + 1_500_000_000
+    rt.call_ended_deadline_ns = t0_ns + 30_000_000_000
+    rt.offer_expires_ns = t0_ns + 20_000_000_000
+    assert meeting_next_deadline_ns(rt, ui_st) == .Some(t0_ns + 1_500_000_000)
+
+    assert meeting_capsule_level(MeetingMute { paused: false, mic_muted: true }, 0.8f32, 0.35f32) == 0.35f32
+    assert meeting_capsule_level(MeetingMute { paused: false, mic_muted: false }, 0.2f32, 0.35f32) == 0.35f32
+    assert meeting_capsule_level(MeetingMute { paused: false, mic_muted: false }, 0.6f32, 0.35f32) == 0.6f32
+    assert meeting_capsule_level(MeetingMute { paused: true, mic_muted: false }, 0.6f32, 0.35f32) == 0.0f32
+}
+
+// UTC-only test helpers (kept in *_tests.blood so production unwired_export lint stays strict
+// and src/meeting/meeting_tests.blood stays untouched while PR #200 is open).
+priv fn render_meeting_document(manifest: MeetingManifest, lines: [MeetingLine]) -> str {
+    render_meeting_document_offset(manifest, lines, 0i64)
+}
+
+priv fn meeting_rename_in_dir(dir: str, new_title: str, descriptive_filenames: bool) -> Result<MeetingManifest, str> needs { std.sys.Fs } {
+    meeting_rename_in_dir_offset(dir, new_title, descriptive_filenames, 0i64)
+}
+
+priv fn meeting_delete_lines_in_dir(dir: str, keys: [MeetingLineKey]) -> Result<u64, str> needs { std.sys.Fs } {
+    meeting_delete_lines_in_dir_offset(dir, keys, 0i64)
+}
+
+priv fn meeting_mcp_handle_line(line: str, meetings_root: str, now_ms: u64) -> Option<str> needs { std.sys.Fs } {
+    meeting_mcp_handle_line_tz(line, meetings_root, now_ms, { _ => 0i64 })
+}
+
+priv fn mmcp_handle_frame(frame: MmcpFrame, meetings_root: str, now_ms: u64) -> Option<str> needs { std.sys.Fs } {
+    mmcp_handle_frame_tz(frame, meetings_root, now_ms, { _ => 0i64 })
+}
+
+priv fn mmcpt_read_text(path: str) -> str needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } => "<io-error>"
+        std.Malformed { .. } => "<malformed-utf8>"
+    }
+}
+
+test "mmcpt: local creation offset stays consistent across export, rename, delete, and MCP" {
+    let ts: u64 = 1_797_820_200_000
+    let pst: i64 = -28_800
+    provide { std.sys.Fs = std.sys.MemFs } {
+        let root = "/mem/meetings-tz"
+        let exp = "/mem/exports-tz"
+        let dir = "${root}/m-late"
+        assert (try {
+            std.sys.Fs.make_dir_all(dir)?
+            true
+        } catch { std.sys.IoError { .. } => false })
+        let m = MeetingManifest {
+            id: "m-late",
+            title: default_meeting_title_offset(.Some("Zoom"), ts, pst),
+            status: .Complete,
+            created_at_ms: ts,
+            app: .Some("Zoom"),
+            title_source: .Some(.Call),
+        }
+        let lines: Vec<MeetingLine> = [
+            MeetingLine.new(.Microphone, 0, 1_000, "first line"),
+            MeetingLine.new(.System, 1_200, 2_200, "second line"),
+        ]
+        assert publish_meeting_transcript_files(dir, m, lines.view_of()) is .Ok
+        let ep1 = match export_meeting_markdown(exp, mut m, lines.view_of(), true, pst) {
+            .Ok(p) => p
+            .Err(e) => {
+                assert e == ""
+                ""
+            }
+        }
+        assert ep1.contains("/2026-12-20 - ")
+        let body1 = mmcpt_read_text(ep1)
+        assert body1.contains("**Date:** 2026-12-20,")
+        assert write_meeting_manifest(dir, m) is .Ok
+
+        let renamed = match meeting_rename_in_dir_offset(dir, "Late Sync", true, pst) {
+            .Ok(rm) => rm
+            .Err(e) => {
+                assert e == ""
+                m.clone()
+            }
+        }
+        let ep2 = renamed.export_path ?? ""
+        assert ep2.contains("/2026-12-20 - Late Sync")
+        let body2 = mmcpt_read_text(ep2)
+        assert body2.contains("**Date:** 2026-12-20,")
+
+        let del: Vec<MeetingLineKey> = [MeetingLineKey.of(lines[1])]
+        assert meeting_delete_lines_in_dir_offset(dir, del.view_of(), pst) == .Ok(1)
+        let body3 = mmcpt_read_text(ep2)
+        assert body3.contains("**Date:** 2026-12-20,") && !body3.contains("second line")
+
+        let read_req = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"resources/read\",\"params\":{\"uri\":\"hex-meeting://m-late\"}}"
+        let read_resp = meeting_mcp_handle_line_tz(read_req, root, ts + 5_000, { _ => pst }) ?? ""
+        assert read_resp.contains("**Date:** 2026-12-20,")
+        let list_req = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"list_meetings\",\"arguments\":{}}}"
+        let list_resp = meeting_mcp_handle_line_tz(list_req, root, ts + 5_000, { _ => pst }) ?? ""
+        assert list_resp.contains("2026-12-20 ")
+    }
+}

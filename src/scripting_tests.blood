@@ -1,0 +1,280 @@
+/// Pure-Blood unit tests for built-in transforms, TypeScript stripping + ESM rewriting,
+/// scripting status/command JSON parsing, path safety, and `dictation_modes` backwards compatibility.
+namespace hex
+
+test "scripting built-in transforms match Rust Hex parity" {
+    assert is_builtin_transformation("lowercase")
+    assert is_builtin_transformation("spongebob-case")
+    assert is_builtin_transformation("no-trailing-punctuation")
+    assert !is_builtin_transformation("custom-id")
+
+    assert apply_builtin_transformation("lowercase", "Hello WORLD!") == .Some("hello world!")
+    assert apply_builtin_transformation("spongebob-case", "Hello, world! 123") == .Some("hElLo, WoRlD! 123")
+    assert apply_builtin_transformation("no-trailing-punctuation", "Hello world.") == .Some("Hello world")
+    assert apply_builtin_transformation("no-trailing-punctuation", "Hello world.,:   ") == .Some("Hello world   ")
+    assert apply_builtin_transformation("no-trailing-punctuation", "Wait...") == .Some("Wait...")
+    assert apply_builtin_transformation("no-trailing-punctuation", "Really?") == .Some("Really?")
+    assert apply_builtin_transformation("no-trailing-punctuation", "Nice!") == .Some("Nice!")
+    assert apply_builtin_transformation("no-trailing-punctuation", "こんにちは。") == .Some("こんにちは")
+    assert apply_builtin_transformation("no-trailing-punctuation", "你好， ") == .Some("你好 ")
+    assert apply_builtin_transformation("unknown", "abc") == .None
+}
+
+test "ts_strip erases type imports, interfaces, type aliases, annotations, generics, as/satisfies" {
+    let src = r#"import type { HandlerContext } from "@hex/commands"
+import { defineHexConfig, type NativeAction, openUrl as go } from "@hex/commands"
+import helper from "./lib"
+
+interface ConfigNote<T> {
+  readonly label: string
+  value: T
+}
+
+type Mode =
+  | "fast"
+  | "slow"
+
+const prefix: string = "hi"
+function wrap<T>(x: T, opt?: number = 1): string {
+  const m = new Map<string, number>()
+  const ok = 1 < 2 && 3 > (0)
+  return (String(x) as string) + (ok ? prefix : "")
+}
+
+export const version: number = 2
+export default defineHexConfig({
+  transformations: {
+    t: {
+      name: "T",
+      transform: (text: string, ctx: HandlerContext): string => {
+        return `${wrap<string>(text)}:${ctx.application ?? ""}`
+      },
+    },
+  },
+}) satisfies Record<string, unknown>
+"#
+    let res = ts_strip_module("hex.config.ts", src, true)
+    assert res is .Ok
+    if res is .Ok(sm) {
+        assert sm.imports.len() == 2
+        assert sm.imports[0] == "@hex/commands"
+        assert sm.imports[1] == "./lib"
+        assert !sm.code.contains("interface ConfigNote")
+        assert !sm.code.contains("type Mode")
+        assert !sm.code.contains("HandlerContext")
+        assert !sm.code.contains("NativeAction")
+        assert !sm.code.contains(": string")
+        assert !sm.code.contains("as string")
+        assert !sm.code.contains("satisfies")
+        assert !sm.code.contains("<string, number>")
+        assert sm.code.contains("1 < 2 && 3 > (0)")
+        assert sm.code.contains("openUrl: go")
+        assert sm.code.contains("__hex_import(\"./lib\").default")
+        assert sm.code.contains("__hex_exports.default = ")
+        assert sm.code.contains("__hex_exports.version = version;")
+        assert sm.code.contains("function wrap(x, opt = 1)")
+    }
+}
+
+test "ts_strip preserves strings, comments, template literals, and regex literals" {
+    let src = r#"// enum Fake { A } interface Nope {}
+/* namespace AlsoFake { const x: number = 1 } */
+const s: string = "enum Real { A } x as string : number"
+const r = /a: string\/[b]/gi
+const t = `hello ${s as string} : keep`
+export default { s, r, t }
+"#
+    let res = ts_strip_module("hex.config.ts", src, true)
+    assert res is .Ok
+    if res is .Ok(sm) {
+        assert sm.code.contains("// enum Fake { A } interface Nope {}")
+        assert sm.code.contains("/* namespace AlsoFake { const x: number = 1 } */")
+        assert sm.code.contains("\"enum Real { A } x as string : number\"")
+        assert sm.code.contains("/a: string\\/[b]/gi")
+        assert sm.code.contains(": keep`")
+        assert !sm.code.contains("s as string")
+    }
+}
+
+test "ts_strip rejects unsupported enum, const enum, namespace, and import = require" {
+    let e1 = ts_strip_module("hex.config.ts", "const a = 1\nenum Color { Red }\n", true)
+    assert e1 is .Err
+    if e1 is .Err(msg) {
+        assert msg.contains("hex.config.ts:2:1")
+        assert msg.contains("enums")
+    }
+    let e2 = ts_strip_module("hex.config.ts", "export const enum Dir { Up }\n", true)
+    assert e2 is .Err
+    let e3 = ts_strip_module("hex.config.ts", "namespace Foo { export const x = 1 }\n", true)
+    assert e3 is .Err
+    if e3 is .Err(msg) { assert msg.contains("namespaces") }
+    let e4 = ts_strip_module("hex.config.ts", "import fs = require('fs')\n", true)
+    assert e4 is .Err
+}
+
+test "scripting status & command match JSON parsing and path resolution" {
+    let raw = r#"{"hostState":"active","activeGeneration":3,"configFile":"hex.config.ts","lastReloadError":"","transformations":[{"id":"lowercase","name":"Dup"},{"id":"trim","name":"Trim","description":"d","timeout":250}],"commands":[{"id":"go","phrases":["open {q}"],"whenHost":"example.com"}],"permissions":{"hash":"abcd","fetch":true,"exec":false,"approved":false,"needsApproval":true,"hosts":["example.com"],"programs":[],"partial":false}}"#
+    let st = parse_script_status_json(raw)
+    assert st.state == ScriptHostState.Active
+    assert st.generation == 3
+    assert st.transformations.len() == 4
+    assert st.transformations[3].id == "trim"
+    assert st.transformations[3].timeout_ms == 250
+    assert st.commands.len() == 1
+    assert st.commands[0].when_host == "example.com"
+    assert st.permissions is .Some
+    if st.permissions is .Some(p) {
+        assert p.needs_approval && !p.approved && p.fetch && !p.exec
+    }
+
+    let cm = parse_command_match_json(r#"{"matched":true,"commandId":"tab","actions":[{"type":"press","key":"3","modifiers":["command"],"repeat":2}]}"#)
+    assert cm.matched && cm.command_id == "tab" && cm.actions.len() == 1
+    assert cm.actions[0] == ScriptNativeAction.Press { key: "3", modifiers: ["command"], repeat: 2 }
+
+    assert resolve_relative_module("hex.config.ts", "./lib/a.ts") == .Some("lib/a.ts")
+    assert resolve_relative_module("lib/a.ts", "../shared.js") == .Some("shared.js")
+    assert resolve_relative_module("hex.config.ts", "../escape.ts") == .None
+    assert resolve_relative_module("hex.config.ts", "node:fs") == .None
+
+    assert validate_dictation_transform_setting("none") == .Ok("")
+    assert validate_dictation_transform_setting("lowercase, trim-ws") == .Ok("lowercase,trim-ws")
+    assert validate_dictation_transform_setting("bad id!") is .Err
+}
+
+test "dictation_modes TSV stays byte-identical without transform and round-trips with transform" {
+    let legacy = "global\tGlobal\t1\t\t\tpolished\t1\t1\t0\t\\e\t\\e\t\\e"
+    let parsed = parse_dictation_modes(legacy)
+    assert parsed.len() == 1
+    assert parsed[0].id == "global"
+    assert parsed[0].transform == ""
+    // Must not append a 13th column when no transform is set!
+    assert serialize_dictation_modes(parsed.view_of()) == legacy
+
+    parsed[0].transform = "lowercase,no-trailing-punctuation"
+    let ser = serialize_dictation_modes(parsed.view_of())
+    assert ser == "${legacy}\tlowercase,no-trailing-punctuation"
+    let rt = parse_dictation_modes(ser)
+    assert rt.len() == 1
+    assert rt[0].transform == "lowercase,no-trailing-punctuation"
+}
+
+test "scripting_init_workspace never overwrites existing config and bundler resolves relative imports" {
+    provide { std.sys.MemFs } {
+        let dir = "/virtual/hex-cfg"
+        assert scripting_init_workspace(dir) == .Ok(true)
+        assert find_hex_config_entry(dir) == .Ok(.Some("hex.config.ts"))
+        std.sys.write_text("${dir}/hex.config.ts", "import { f } from './lib'\nexport default { f }\n")?
+        std.sys.write_text("${dir}/lib.ts", "export const f = (s: string): string => s.trim()\n")?
+        // Re-running init must preserve user config.
+        assert scripting_init_workspace(dir) == .Ok(false)
+        let kept = std.sys.Fs.read_text("${dir}/hex.config.ts")?
+        assert kept.contains("import { f }")
+        let bundle = scripting_build_bundle(dir, "hex.config.ts")
+        assert bundle is .Ok
+        if bundle is .Ok(b) {
+            assert b.contains("lib.ts")
+            assert b.contains("const f = (s) => s.trim()")
+            assert b.contains("__hex_exports.f = f;")
+        }
+        // Reject escaping relative import.
+        std.sys.write_text("${dir}/hex.config.ts", "import x from '../secret'\nexport default {}\n")?
+        assert scripting_build_bundle(dir, "hex.config.ts") is .Err
+        // Reject having both hex.config.ts and hex.config.js.
+        std.sys.write_text("${dir}/hex.config.js", "export default {}\n")?
+        assert find_hex_config_entry(dir) is .Err
+    }
+}
+
+test "ts_strip exports destructuring, multi-declarator, and generator bindings" {
+    let lib = r#"const o = { a: 1, b: 2, e: 5, f: 6 }
+const k = "dyn"
+const nested = { p: { q: 7 }, dyn: 8, "s-t": 9 }
+export const { a, b: c, d = 4, ...rest } = o
+export const [x, , y = 20, ...tail]: number[] = [10, 11, 12, 13]
+export const { p: { q }, [k]: r, "s-t": u } = nested
+export const m = 1, n: number = 2
+export let u1: Record<string, number> = { z: 3 }, u2 = "a, b", u3 = [1, 2].join(",")
+export const asi = 42
+const hidden = 99
+export function* g(v: number): Generator<number> { yield v; yield v + 1 }
+export async function* ag(v: number) { yield v * 10 }
+"#
+    let res = ts_strip_module("lib.ts", lib, true)
+    assert res is .Ok
+    if res is .Ok(sm) {
+        for nm in ["a", "c", "d", "rest", "x", "y", "tail", "q", "r", "u", "m", "n", "u1", "u2", "u3", "asi", "g", "ag"] {
+            assert sm.code.contains("__hex_exports.${nm} = ${nm};")
+        }
+        for absent in ["b", "p", "k", "o", "nested", "hidden", "z", "v"] {
+            assert !sm.code.contains("__hex_exports.${absent} =")
+        }
+    }
+
+    // Verify importers actually receive every binding inside JavaScriptCore on macOS.
+    let entry = r#"import { a, c, d, rest, x, y, tail, q, r, u, m, n, u1, u2, u3, asi, g, ag } from "./lib"
+export default {
+  transformations: {
+    check: {
+      name: "Check",
+      transform: async () => {
+        const gs = Array.from(g(3)).join("-")
+        const agv = (await ag(5).next()).value
+        return [a, c, d, rest.e + rest.f, x, y, tail.join("+"), q, r, u, m, n, u1.z, u2, u3, asi, gs, agv].join("|")
+      },
+    },
+    huge: {
+      name: "Huge",
+      transform: () => "x".repeat(70000),
+    },
+  },
+}
+"#
+    let bundle_res = provide { std.sys.MemFs } {
+        let dir = "/virtual/exp"
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.write_text("${dir}/lib.ts", lib)?
+        std.sys.write_text("${dir}/hex.config.ts", entry)?
+        scripting_build_bundle(dir, "hex.config.ts")
+    }
+    assert bundle_res is .Ok
+    if std.os.target_os() == 1u8 && bundle_res is .Ok(bundle_json) {
+        provide { hex_host.StatusHost } {
+            defer { host_jsc_unload() }
+            let (ok, _st) = host_jsc_load_bundle(HostJscLoadReq {
+                bundle_json,
+                entry_name: "hex.config.ts",
+                config_dir: "",
+                trust_path: "",
+                timeout_ms: 2000,
+            })
+            assert ok
+            let got = host_jsc_transform("check", "", "{}", 1000)
+            assert got == .Ok("1|2|4|11|10|12|13|7|8|9|1|2|3|a, b|1,2|42|3-4|50")
+            let over = host_jsc_transform("huge", "", "{}", 1000)
+            assert over is .Err(msg) && msg.contains("exceeded")
+        }
+    }
+}
+
+test "host_jsc_decode_result rejects truncated and invalid UTF-8 buffers" {
+    let buf: Vec<u8> = ['o', 'k', 0u8, 0u8]
+    assert host_jsc_decode_result(true, buf.view_of(), 2, 2) == .Ok("ok")
+    assert host_jsc_decode_result(true, buf.view_of(), 0, 0) == .Ok("")
+    assert host_jsc_decode_result(true, buf.view_of(), 4, 10) is .Err(m1) && m1.contains("10 bytes")
+    assert host_jsc_decode_result(true, buf.view_of(), 5, 0) is .Err(m2) && m2.contains("exceeded")
+    assert host_jsc_decode_result(false, buf.view_of(), 2, 10) is .Err(m3) && m3.contains("10 bytes")
+    let bad: Vec<u8> = [0xFFu8, 0xFEu8]
+    assert host_jsc_decode_result(true, bad.view_of(), 2, 2) is .Err(m4) && m4.contains("UTF-8")
+}
+
+test "apply_casual_style preserves trailing period on multi-sentence, newline, and abbreviation text" {
+    assert apply_dictation_style("Sounds good to me.", .Casual, false) == "sounds good to me"
+    assert apply_dictation_style("First sentence. Second sentence.", .Casual, false) == "first sentence. Second sentence."
+    assert apply_dictation_style("Wait! Really.", .Casual, false) == "wait! Really."
+    assert apply_dictation_style("Ready? Let us go.", .Casual, false) == "ready? Let us go."
+    assert apply_dictation_style("Line one\nLine two.", .Casual, false) == "line one\nLine two."
+    assert apply_dictation_style("Line one\rLine two.", .Casual, false) == "line one\rLine two."
+    assert apply_dictation_style("Use e.g.", .Casual, false) == "use e.g."
+    assert apply_dictation_style("Wait...", .Casual, false) == "wait..."
+    assert apply_dictation_style(".", .Casual, false) == "."
+}

@@ -1,0 +1,38 @@
+namespace release
+
+priv fn json_string(s: str) -> std.json.Value { .Str(s.clone()) }
+
+priv fn json_number(n: u64) -> std.json.Value { .Number(std.json.Number { text: "$n" }) }
+
+priv fn json_field(v: std.json.Value, key: str) -> std.json.Value { v.get(key) ?? .Null }
+
+priv fn json_has(v: std.json.Value, key: str) -> bool {
+    if v is .Object { keys, .. } {
+        for i in 0..keys.len() {
+            if keys.get(i) == key { return true }
+        }
+    }
+    false
+}
+
+/// Reject duplicate object keys anywhere in the JSON document so schema
+/// validation and downstream consumers always see the same value.
+priv fn json_unique_keys(v: std.json.Value) -> bool {
+    match v {
+        .Object { keys, values } => {
+            let seen = Set.new<str>()
+            for i in 0..keys.len() {
+                let k = keys.get(i)
+                if seen.contains(k) || !json_unique_keys(values.get(i)) { return false }
+                let _ = seen.insert(k.clone())
+            }
+        }
+        .List(items) => {
+            for i in 0..items.len() {
+                if !json_unique_keys(items.get(i)) { return false }
+            }
+        }
+        _ => ()
+    }
+    true
+}

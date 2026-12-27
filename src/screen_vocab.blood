@@ -1,0 +1,392 @@
+/// Zero-latency screen vocabulary extraction and phonetic/identifier snapping.
+/// Consumes the off-thread AX snapshot (focused window title + nearby text) captured at recording
+/// start and snaps near-miss ASR words (`"dot scope"` -> `DotScope`, `"hex dsp"` -> `hex_dsp`,
+/// `"parakit"` -> `Parakeet`) in pure Blood (< 1 ms, zero cloud, zero OS imports).
+namespace hex
+
+@budget(max_heap_allocs: 0)
+priv fn sv_is_upper(b: u8) -> bool { b >= 'A' && b <= 'Z' }
+
+@budget(max_heap_allocs: 0)
+priv fn sv_is_lower(b: u8) -> bool { b >= 'a' && b <= 'z' }
+
+@budget(max_heap_allocs: 0)
+priv fn sv_is_alpha(b: u8) -> bool { sv_is_upper(b) || sv_is_lower(b) }
+
+@budget(max_heap_allocs: 0)
+priv fn sv_is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+@budget(max_heap_allocs: 0)
+priv fn sv_to_lower(b: u8) -> u8 { if sv_is_upper(b) { b + 32 } else { b } }
+
+@budget(max_heap_allocs: 0)
+priv fn sv_is_ident_char(b: u8) -> bool {
+    sv_is_alpha(b) || sv_is_digit(b) || b == '_' || b == '-'
+}
+
+priv fn sv_is_stopword(low: str) -> bool {
+    low == "the" || low == "this" || low == "that" || low == "with" || low == "from"
+        || low == "have" || low == "will" || low == "your" || low == "just" || low == "into"
+        || low == "when" || low == "then" || low == "what" || low == "where" || low == "which"
+        || low == "about" || low == "there" || low == "their" || low == "these" || low == "those"
+        || low == "would" || low == "could" || low == "should" || low == "after" || low == "before"
+        || low == "right" || low == "still" || low == "think" || low == "really" || low == "please"
+        || low == "thanks" || low == "hello" || low == "make" || low == "also" || low == "some"
+        || low == "more" || low == "only" || low == "very" || low == "good" || low == "well"
+        || low == "here" || low == "file" || low == "code" || low == "text" || low == "line"
+        || low == "open" || low == "close" || low == "save" || low == "edit" || low == "view"
+        || low == "window" || low == "help" || low == "settings" || low == "general" || low == "history"
+        || low == "untitled" || low == "document" || low == "search" || low == "default"
+}
+
+/// True when `tok` looks like a distinctive code identifier, versioned name, or proper noun.
+priv fn is_distinctive_term(tok: str) -> bool {
+    if tok.len() < 4 || tok.len() > 48 { return false }
+    let has_upper = false
+    let has_inner_upper = false
+    let has_lower = false
+    let has_sep = false
+    let has_digit = false
+    for i in 0..tok.len() {
+        let b = tok.byte(i)
+        if sv_is_upper(b) {
+            has_upper = true
+            if i > 0 && (sv_is_lower(tok.byte(i - 1)) || sv_is_digit(tok.byte(i - 1))) {
+                has_inner_upper = true
+            }
+        } else if sv_is_lower(b) {
+            has_lower = true
+        } else if sv_is_digit(b) {
+            has_digit = true
+        } else if (b == '_' || b == '-') && i > 0 && i + 1 < tok.len() {
+            has_sep = true
+        }
+    }
+    if !(has_upper || has_lower) { return false }
+    // Code identifiers: CamelCase, snake_case, kebab-case, or alpha+digit (`hex-v4`, `f32x4`).
+    if has_inner_upper || has_sep || (has_digit && (has_lower || has_upper)) {
+        return true
+    }
+    // Capitalized proper noun (not ALLCAPS noise unless short acronym, and not a stopword).
+    if sv_is_upper(tok.byte(0)) && has_lower {
+        let low = std.text.lower(tok)
+        return !sv_is_stopword(low)
+    }
+    false
+}
+
+/// Extracts up to 48 unique distinctive identifiers and proper nouns from an AX screen context.
+priv fn extract_screen_terms(context: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if context.len() == 0 { return out }
+    let i: u64 = 0
+    while i < context.len() && out.len() < 48 {
+        while i < context.len() && !sv_is_ident_char(context.byte(i)) { i += 1 }
+        let start = i
+        while i < context.len() && sv_is_ident_char(context.byte(i)) { i += 1 }
+        if i <= start { continue }
+        // Trim leading/trailing hyphens or underscores.
+        let s = start
+        let e = i
+        while s < e && (context.byte(s) == '-' || context.byte(s) == '_') { s += 1 }
+        while e > s && (context.byte(e - 1) == '-' || context.byte(e - 1) == '_') { e -= 1 }
+        if e <= s { continue }
+        let tok: str = context[s..e].clone()
+        if !is_distinctive_term(tok) { continue }
+        let dup = for ex in out {
+            if ex == tok { break true }
+        } else {
+            false
+        }
+        if !dup { out.push(tok) }
+    }
+    out
+}
+
+/// Splits a distinctive identifier into lowercase spoken sub-words:
+/// `"DotScope"` -> `["dot", "scope"]`, `"hex_dsp"` -> `["hex", "dsp"]`, `"hex-v4"` -> `["hex", "v4"]`.
+priv fn split_identifier_parts(term: str) -> Vec<str> {
+    let parts: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..term.len() {
+        let b = term.byte(i)
+        if b == '_' || b == '-' {
+            if i > start { parts.push(std.text.lower(term[start..i])) }
+            start = i + 1
+            continue
+        }
+        if sv_is_upper(b) && i > start {
+            let prev = term.byte(i - 1)
+            let next_lower = i + 1 < term.len() && sv_is_lower(term.byte(i + 1))
+            if sv_is_lower(prev) || sv_is_digit(prev) || (sv_is_upper(prev) && next_lower) {
+                parts.push(std.text.lower(term[start..i]))
+                start = i
+            }
+        }
+    }
+    if term.len() > start { parts.push(std.text.lower(term[start..term.len()])) }
+    parts
+}
+
+/// Bounded Levenshtein edit distance on lowercase ASCII bytes (returns `max_d + 1` on early exit).
+priv fn bounded_edit_dist(a: str, b: str, max_d: u64) -> u64 {
+    let la = a.len()
+    let lb = b.len()
+    let diff = if la > lb { la - lb } else { lb - la }
+    if diff > max_d { return max_d + 1 }
+    if la == 0 { return lb }
+    if lb == 0 { return la }
+    let prev: Vec<u64> = Vec.with_capacity(lb + 1)
+    let curr: Vec<u64> = Vec.with_capacity(lb + 1)
+    for j in 0..(lb + 1) {
+        prev.push(j)
+        curr.push(0)
+    }
+    for i in 1..(la + 1) {
+        curr[0] = i
+        let row_min = i
+        let ca = sv_to_lower(a.byte(i - 1))
+        for j in 1..(lb + 1) {
+            let cb = sv_to_lower(b.byte(j - 1))
+            let cost: u64 = if ca == cb { 0 } else { 1 }
+            let del = prev[j] + 1
+            let ins = curr[j - 1] + 1
+            let sub = prev[j - 1] + cost
+            let best = if del < ins { del } else { ins }
+            let best2 = if sub < best { sub } else { best }
+            curr[j] = best2
+            if best2 < row_min { row_min = best2 }
+        }
+        if row_min > max_d { return max_d + 1 }
+        for j in 0..(lb + 1) { prev[j] = curr[j] }
+    }
+    prev[lb]
+}
+
+priv fn sv_word_is_punct(b: u8) -> bool {
+    b == '.' || b == ',' || b == '?' || b == '!' || b == ':' || b == ';' || b == '"' || b == ')' || b == '(' || b == ']' || b == '['
+}
+
+/// Splits a whitespace-delimited token into `(leading_punct, core_word, trailing_punct)`.
+priv fn peel_word_punct(tok: str) -> (str, str, str) {
+    let s: u64 = 0
+    let e: u64 = tok.len()
+    while s < e && sv_word_is_punct(tok.byte(s)) { s += 1 }
+    while e > s && sv_word_is_punct(tok.byte(e - 1)) { e -= 1 }
+    (tok[0..s].clone(), tok[s..e].clone(), tok[e..tok.len()].clone())
+}
+
+/// Splits `text` on ASCII spaces into tokens (preserving single-space reconstruction).
+priv fn split_spaces(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < text.len() {
+        while i < text.len() && text.byte(i) == ' ' { i += 1 }
+        let s = i
+        while i < text.len() && text.byte(i) != ' ' { i += 1 }
+        if i > s { out.push(text[s..i].clone()) }
+    }
+    out
+}
+
+/// Snaps spoken multi-word identifiers and near-phonetic ASR misses in `text` against `terms`
+/// extracted from the focused window and caret context. Preserves leading whitespace and punctuation.
+priv fn apply_screen_vocab(text: str, terms: [str]) -> str {
+    if text.len() == 0 || terms.len() == 0 { return text.clone() }
+    // Preserve any single leading space (e.g. from continuation join).
+    let lead_sp = text.byte(0) == ' '
+    let words = split_spaces(text)
+    if words.len() == 0 { return text.clone() }
+
+    // Precompute split parts and normalized lowercase forms for each screen term.
+    let term_parts: Vec<Vec<str>> = []
+    let term_lows: Vec<str> = []
+    for ti in 0..terms.len() {
+        term_parts.push(split_identifier_parts(terms[ti]))
+        term_lows.push(std.text.lower(terms[ti]))
+    }
+
+    let out_words: Vec<str> = []
+    let wi: u64 = 0
+    while wi < words.len() {
+        let (lp, core, rp) = peel_word_punct(words[wi])
+        // Pass 1: multi-word spoken identifier collapse (`"dot scope"` -> `"DotScope"`).
+        let matched_len: u64 = 0
+        let matched_score: u64 = 0
+        let matched_term = ""
+        let matched_rp = ""
+        if core.len() > 0 && rp.len() == 0 {
+            for ti in 0..terms.len() {
+                let parts = term_parts[ti]
+                let plen = parts.len()
+                let cand = terms[ti]
+                let cand_score: u64 = if sv_is_upper(cand.byte(0)) { 2 } else { 1 }
+                if plen < 2 || wi + plen > words.len() { continue }
+                if plen < matched_len || (plen == matched_len && cand_score <= matched_score) { continue }
+                let ok = true
+                let tail_rp = ""
+                for pk in 0..plen {
+                    let (plp, pcore, prp) = peel_word_punct(words[wi + pk])
+                    if pk > 0 && plp.len() > 0 {
+                        ok = false
+                        break
+                    }
+                    if pk + 1 < plen && prp.len() > 0 {
+                        ok = false
+                        break
+                    }
+                    if !std.text.eq_fold(pcore, parts[pk]) {
+                        ok = false
+                        break
+                    }
+                    if pk + 1 == plen { tail_rp = prp }
+                }
+                if ok {
+                    matched_len = plen
+                    matched_score = cand_score
+                    matched_term = cand.clone()
+                    matched_rp = tail_rp
+                }
+            }
+        }
+        if matched_len >= 2 {
+            out_words.push("${lp}${matched_term}${matched_rp}")
+            wi += matched_len
+            continue
+        }
+
+        // Pass 2: single-word exact case-fold or 1-edit phonetic snap for distinctive terms (>= 5 chars).
+        let replaced = ""
+        if core.len() >= 4 {
+            let core_low = std.text.lower(core)
+            if !sv_is_stopword(core_low) {
+                let best_d: u64 = 99
+                for ti in 0..terms.len() {
+                    let t = terms[ti]
+                    let tl = term_lows[ti]
+                    if core_low == tl {
+                        replaced = t.clone()
+                        best_d = 0
+                        break
+                    }
+                    if t.len() >= 5 && core_low.len() >= 5 && core_low.byte(0) == tl.byte(0) {
+                        let max_d: u64 = if t.len() >= 8 { 2 } else { 1 }
+                        let d = bounded_edit_dist(core_low, tl, max_d)
+                        if d <= max_d && d < best_d {
+                            best_d = d
+                            replaced = t.clone()
+                        }
+                    }
+                }
+            }
+        }
+        if replaced.len() > 0 {
+            out_words.push("${lp}${replaced}${rp}")
+        } else {
+            out_words.push(words[wi].clone())
+        }
+        wi += 1
+    }
+
+    let res = if lead_sp { " " } else { "" }
+    for k in 0..out_words.len() {
+        if k > 0 { res.push(" ") }
+        res.push(out_words[k])
+    }
+    res
+}
+
+priv fn sanitize_tsv_cell(s: str) -> str {
+    let out = ""
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '\t' || b == '\n' || b == '\r' || b == '|' { out.push(" ") }
+        else { out.push(s[i..(i + 1)]) }
+    }
+    out.trim().clone()
+}
+
+/// Builds the newline-delimited TSV payload (`term\tcontextual\tsounds_like1|sounds_like2`) for
+/// Parakeet's in-decoder vocabulary tree rescorer (`hex_asr_set_vocabulary`).
+/// Combines user vocabulary rules (grouping aliases under canonical target terms) with live
+/// screen-vocabulary corroboration (`contextual = 1` when visible on screen).
+priv fn build_asr_vocab_tsv(rules: [Replacement], screen_terms: [str]) -> str {
+    let terms: Vec<str> = []
+    let term_lows: Vec<str> = []
+    let contextual: Vec<bool> = []
+    let sounds: Vec<Vec<str>> = []
+
+    for ri in 0..rules.len() {
+        let term = sanitize_tsv_cell(rules[ri].replace)
+        if term.len() < 2 || term.len() > 64 { continue }
+        let tlow = std.text.lower(term)
+        let idx: i64 = -1
+        for i in 0..terms.len() {
+            if term_lows[i] == tlow {
+                idx = i.to_i64()
+                break
+            }
+        }
+        if idx < 0 {
+            if terms.len() >= 256 { continue }
+            idx = terms.len().to_i64()
+            terms.push(term.clone())
+            term_lows.push(tlow.clone())
+            contextual.push(false)
+            sounds.push([])
+        }
+        let ui = idx.to_u64()
+        let alias = sanitize_tsv_cell(rules[ri].find)
+        if alias.len() >= 2 && !std.text.eq_fold(alias, term) {
+            let dup = for ex in sounds[ui] {
+                if std.text.eq_fold(ex, alias) { break true }
+            } else {
+                false
+            }
+            if !dup && sounds[ui].len() < 8 { sounds[ui].push(alias) }
+        }
+    }
+
+    for si in 0..screen_terms.len() {
+        let st = sanitize_tsv_cell(screen_terms[si])
+        if st.len() < 3 || st.len() > 48 { continue }
+        let slow = std.text.lower(st)
+        let found: i64 = -1
+        for i in 0..terms.len() {
+            if term_lows[i] == slow {
+                found = i.to_i64()
+                break
+            }
+        }
+        if found >= 0 {
+            contextual[found.to_u64()] = true
+        } else if terms.len() < 320 {
+            terms.push(st.clone())
+            term_lows.push(slow)
+            contextual.push(true)
+            let sl: Vec<str> = []
+            let parts = split_identifier_parts(st)
+            if parts.len() >= 2 {
+                let spoken = ""
+                for pk in 0..parts.len() {
+                    if pk > 0 { spoken.push(" ") }
+                    spoken.push(parts[pk])
+                }
+                if spoken.len() >= 3 { sl.push(spoken) }
+            }
+            sounds.push(move sl)
+        }
+    }
+
+    let out = ""
+    for i in 0..terms.len() {
+        if i > 0 { out.push("\n") }
+        out.push(terms[i])
+        out.push(if contextual[i] { "\t1\t" } else { "\t0\t" })
+        for j in 0..sounds[i].len() {
+            if j > 0 { out.push("|") }
+            out.push(sounds[i][j])
+        }
+    }
+    out
+}

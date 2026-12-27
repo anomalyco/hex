@@ -1,0 +1,725 @@
+/// Pure-Blood Paste Last hold-vs-tap gesture detector and unified picker row builder.
+namespace hex
+
+/// How long Paste Last is held before it opens the picker.
+priv const PASTE_PICKER_HOLD_NS: u64 = 200_000_000
+
+@derive(Copy, Eq, Show)
+priv enum PasteGestureAction {
+    None
+    PasteLatest
+    OpenPicker
+}
+
+@derive(Copy)
+pub struct PasteLastGesture {
+    priv held: bool = false
+    priv press_ns: u64 = 0
+    priv fired_picker: bool = false
+}
+
+pub fn PasteLastGesture.on_down(mut g: PasteLastGesture, t_ns: u64) -> PasteGestureAction {
+    if g.held { return .None }
+    g.held = true
+    g.press_ns = t_ns
+    g.fired_picker = false
+    .None
+}
+
+pub fn PasteLastGesture.on_tick(mut g: PasteLastGesture, t_ns: u64) -> PasteGestureAction {
+    if g.held && !g.fired_picker && t_ns >= g.press_ns && t_ns - g.press_ns >= PASTE_PICKER_HOLD_NS {
+        g.fired_picker = true
+        return .OpenPicker
+    }
+    .None
+}
+
+pub fn PasteLastGesture.on_up(mut g: PasteLastGesture) -> PasteGestureAction {
+    let action: PasteGestureAction = if g.held && !g.fired_picker { .PasteLatest } else { .None }
+    g.held = false
+    g.fired_picker = false
+    g.press_ns = 0
+    action
+}
+
+pub fn PasteLastGesture.cancel(mut g: PasteLastGesture) {
+    g.held = false
+    g.fired_picker = false
+    g.press_ns = 0
+}
+
+pub fn PasteLastGesture.next_deadline_ns(g: PasteLastGesture) -> Option<u64> {
+    if !g.held || g.fired_picker { return .None }
+    .Some(g.press_ns + PASTE_PICKER_HOLD_NS)
+}
+
+/// Steps an active Paste Last hold using the raw event's edge timestamp, matching
+/// Rust Hex's `src/paste/gesture.rs`: cancels on an unrelated key-down, mouse-down,
+/// or extra modifier; releases before 200 ms paste latest; at/after 200 ms open the picker.
+pub fn PasteLastGesture.on_edge(mut g: PasteLastGesture, binding: HotkeyBinding, ev: RawKeyEvent) -> PasteGestureAction {
+    if !g.held { return .None }
+    let .Some(tk) = binding.key_code else {
+        g.cancel()
+        return .None
+    }
+    let at_ns = raw_event_ts(ev)
+    if at_ns < g.press_ns { return .None }
+    let released = match ev {
+        RawKeyEvent.KeyDown { code, .. } => {
+            if code == tk { return .None }
+            g.cancel()
+            return .None
+        }
+        RawKeyEvent.KeyUp { code, .. } => code == tk
+        RawKeyEvent.ModifiersChanged { mask, .. } => {
+            if binding_mods_match(binding, mask) {
+                false
+            } else if req_mods_still_down(binding, mask) {
+                g.cancel()
+                return .None
+            } else {
+                true
+            }
+        }
+        RawKeyEvent.PointerDown => {
+            g.cancel()
+            return .None
+        }
+        _ => false
+    }
+    if !released { return .None }
+    if !g.fired_picker && at_ns - g.press_ns >= PASTE_PICKER_HOLD_NS {
+        g.cancel()
+        return .OpenPicker
+    }
+    g.on_up()
+}
+
+/// Resolved paste/copy payload for a `.hexannotation` bundle: the rendered
+/// `summary.md` text (never the raw directory path) plus an optional contact sheet.
+priv struct AnnotPastePayload {
+    summary: str
+    sheet_path: str
+}
+
+/// True for terminal emulator bundle IDs where pasting a PNG does not attach an image.
+priv fn is_terminal_app_bundle(bundle: str) -> bool {
+    let low = std.text.lower(bundle.trim())
+    if low.len() == 0 { return false }
+    low == "com.apple.terminal"
+        || low == "com.googlecode.iterm2"
+        || low == "com.mitchellh.ghostty"
+        || low == "net.kovidgoyal.kitty"
+        || low == "io.alacritty"
+        || low == "org.wezfurlong.wezterm"
+        || low == "dev.warp.warp-stable"
+        || low == "co.zeit.hyper"
+        || low == "windowsterminal.exe"
+        || low == "wt.exe"
+        || low == "cmd.exe"
+        || low == "powershell.exe"
+        || low == "pwsh.exe"
+        || low == "conhost.exe"
+        || low == "mintty.exe"
+        || low == "wezterm-gui.exe"
+        || low == "alacritty.exe"
+        || low == "warp.exe"
+        || low == "ghostty.exe"
+        || low == "kitty.exe"
+        || low == "hyper.exe"
+        || low == "tabby.exe"
+}
+
+priv fn ppk_is_image_path(path: str) -> bool {
+    let low = std.text.lower(path)
+    low.ends_with(".png") || low.ends_with(".jpg") || low.ends_with(".jpeg")
+}
+
+priv fn ppk_file_exists(path: str) -> bool needs { std.sys.Fs } {
+    if path.len() == 0 { return false }
+    try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+}
+
+/// Reads an annotation bundle's `summary.md` (falling back to rendering the manifest,
+/// then `fallback_summary`) and locates its contact sheet image when present.
+priv fn resolve_annotation_paste_payload(
+    dir: str,
+    preview_path: str,
+    fallback_summary: str,
+) -> AnnotPastePayload needs { std.sys.Fs } {
+    let summary = ""
+    if dir.len() > 0 {
+        let md_path = "${dir}/summary.md"
+        let read_md: Option<str> = (try std.sys.Fs.read_text(md_path)).ok()
+        if read_md is .Some(md) && md.trim().len() > 0 {
+            summary = md
+        } else if annot_read_dir(dir) is .Ok((pkg, _)) {
+            let rendered = annot_render_summary_md(pkg.annotation, dir)
+            if rendered.trim().len() > 0 { summary = rendered }
+        }
+    }
+    if summary.len() == 0 && fallback_summary.trim().len() > 0 {
+        summary = fallback_summary.clone()
+    }
+    let sheet_path = ""
+    if preview_path.len() > 0 && ppk_is_image_path(preview_path) && ppk_file_exists(preview_path) {
+        sheet_path = preview_path.clone()
+    } else if dir.len() > 0 {
+        let def_sheet = "${dir}/contact-sheet.png"
+        if ppk_file_exists(def_sheet) { sheet_path = def_sheet }
+    }
+    AnnotPastePayload { summary, sheet_path }
+}
+
+/// Formats an annotation payload for a terminal target (path + summary as plain text).
+priv fn format_annotation_terminal_text(payload: AnnotPastePayload) -> str {
+    if payload.sheet_path.len() == 0 { return payload.summary.clone() }
+    if payload.summary.len() == 0 { return payload.sheet_path.clone() }
+    if payload.summary.contains(payload.sheet_path) { return payload.summary.clone() }
+    "${payload.sheet_path}\n${payload.summary}"
+}
+
+/// Selects the single newest pasteable item across dictations, capture files, and
+/// screen annotations using the same ordering rule as `build_paste_picker_rows`.
+/// `mem_text` / `mem_ms` preserve the latest in-memory dictation when history
+/// retention is disabled.
+priv fn select_latest_paste_row(
+    transcripts: [TranscriptEntry],
+    captures: [CaptureFileItem],
+    annots: [DiscoveredAnnotation],
+    mem_text: str,
+    mem_ms: i64,
+    now_ms: i64,
+) -> Option<PastePickerRow> {
+    let non_empty: Vec<TranscriptEntry> = []
+    let best_t_ms: i64 = -1
+    for i in 0..transcripts.len() {
+        let t = transcripts[i]
+        if t.final_text.trim().len() == 0 { continue }
+        if t.created_ms > best_t_ms { best_t_ms = t.created_ms }
+        non_empty.push(t.clone())
+    }
+    if mem_text.trim().len() > 0 && (non_empty.len() == 0 || mem_ms > best_t_ms) {
+        let at_ms = if mem_ms > 0 { mem_ms } else { 0i64 }
+        non_empty.push(TranscriptEntry {
+            id: 0,
+            created_ms: at_ms,
+            raw_text: "",
+            final_text: mem_text.clone(),
+            app_bundle: "",
+            model_name: "",
+            duration_ms: 0,
+            asr_ms: 0,
+            word_count: 0,
+        })
+    }
+    let rows = build_paste_picker_rows(non_empty.view_of(), captures, annots, now_ms, 1u64)
+    if rows.len() == 0 { return .None }
+    .Some(rows[0].clone())
+}
+
+/// One unified Paste Last picker row: kind is 0 for a dictation, 1 for a
+/// capture file, and 2 for an annotation bundle.
+priv struct PastePickerRow {
+    kind: u64
+    id: str
+    title: str
+    subtitle: str
+    preview_path: str
+    full_text: str
+    day_label: str = ""
+    raw_text: str = ""
+    app_name: str = ""
+    stats: str = ""
+    at_ms: i64 = 0
+}
+
+priv const ppk_kind_transcript: u64 = 0
+priv const ppk_kind_capture: u64 = 1
+priv const ppk_kind_annotation: u64 = 2
+
+priv struct PickerItem {
+    at_ms: i64
+    row: PastePickerRow
+}
+
+priv fn ppk_escape_field(s: str) -> str {
+    if s.len() == 0 { return "" }
+    let out = ""
+    let start: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b != '\\' && b != '\t' && b != '\r' && b != '\n' { continue }
+        if i > start { out.push(s[start..i]) }
+        if b == '\\' { out.push("\\\\") }
+        else if b == '\t' { out.push("\\t") }
+        else if b == '\r' { out.push("\\r") }
+        else { out.push("\\n") }
+        start = i + 1
+    }
+    if start < s.len() { out.push(s[start..s.len()]) }
+    out
+}
+
+priv fn ppk_join_preview_path(dir: str, name: str) -> str {
+    if name.len() == 0 { return "" }
+    if path_is_any_abs(name) || dir.len() == 0 { return name.clone() }
+    path_join(dir, name)
+}
+
+priv fn ppk_day_index(ms: i64) -> i64 {
+    let secs = ms / 1_000
+    if secs >= 0 {
+        secs / 86_400
+    } else {
+        (secs + 1) / 86_400 - 1
+    }
+}
+
+priv fn ppk_day_label(at_ms: i64, now_ms: i64) -> str {
+    if at_ms <= 0 || now_ms <= 0 {
+        return ""
+    }
+    let d_now = ppk_day_index(now_ms)
+    let d_then = ppk_day_index(at_ms)
+    if d_then >= d_now {
+        return "Today"
+    }
+    if d_now > std.i64.MIN && d_then == d_now - 1 {
+        return "Yesterday"
+    }
+    "Earlier"
+}
+
+priv fn ppk_format_ms(ms: i64) -> str {
+    if ms < 1_000 {
+        return "${ms} ms"
+    }
+    let tenths = (ms + 50) / 100
+    "${tenths / 10}.${tenths % 10} s"
+}
+
+priv fn ppk_format_stats(duration_ms: i64, asr_ms: i64, is_audio: bool) -> str {
+    let out = ""
+    if duration_ms > 0 {
+        let dur: str = if duration_ms < 60_000 {
+            let tenths = (duration_ms + 50) / 100
+            "${tenths / 10}.${tenths % 10} s"
+        } else {
+            let total_s = (duration_ms + 500) / 1_000
+            let mins = total_s / 60
+            let secs = total_s % 60
+            if secs < 10 {
+                "${mins}:0${secs}"
+            } else {
+                "${mins}:${secs}"
+            }
+        }
+        if is_audio {
+            out.push("${dur} audio")
+        } else {
+            out.push(dur)
+        }
+    }
+    if asr_ms > 0 {
+        if out.len() > 0 {
+            out.push(" · ")
+        }
+        out.push("Latency ${ppk_format_ms(asr_ms)}")
+    }
+    out
+}
+
+priv fn ppk_format_bytes(n: u64) -> str {
+    if n == 0 {
+        return ""
+    }
+    if n < 1_024 {
+        return "${n} B"
+    }
+    let kb = (n + 512) / 1_024
+    if kb < 1_024 {
+        return "${kb} KB"
+    }
+    let mb_t = (n + 52_428) / 104_858
+    "${mb_t / 10}.${mb_t % 10} MB"
+}
+
+/// Merges transcripts, capture files, and annotation bundles newest first,
+/// caps at `limit`, and formats each row's relative age, day group, and
+/// optional inspector metadata beside its title.
+priv fn build_paste_picker_rows(
+    transcripts: [TranscriptEntry],
+    captures: [CaptureFileItem],
+    annots: [DiscoveredAnnotation],
+    now_ms: i64,
+    limit: u64,
+) -> Vec<PastePickerRow> {
+    let empty: Vec<PastePickerRow> = []
+    if limit == 0 { return empty }
+    let items: Vec<PickerItem> = []
+    for i in 0..transcripts.len() {
+        let t = transcripts[i]
+        let text: str = t.final_text.clone()
+        let raw_trim = t.raw_text.trim()
+        let raw_s: str = if raw_trim.len() > 0 && raw_trim != text.trim() {
+            t.raw_text.clone()
+        } else {
+            ""
+        }
+        let app_s: str = if t.app_bundle.len() > 0 {
+            app_display_name(t.app_bundle)
+        } else {
+            ""
+        }
+        items.push(PickerItem {
+            at_ms: t.created_ms,
+            row: PastePickerRow {
+                kind: ppk_kind_transcript,
+                id: "${t.id}",
+                title: text.clone(),
+                subtitle: history_format_age(t.created_ms, now_ms),
+                preview_path: "",
+                full_text: text,
+                day_label: ppk_day_label(t.created_ms, now_ms),
+                raw_text: raw_s,
+                app_name: app_s,
+                stats: ppk_format_stats(t.duration_ms, t.asr_ms, true),
+                at_ms: t.created_ms,
+            },
+        })
+    }
+    for i in 0..captures.len() {
+        let c = captures[i]
+        let at_ms: i64 = c.modified_ms.to_i64()
+        let path: str = c.path.clone()
+        items.push(PickerItem {
+            at_ms,
+            row: PastePickerRow {
+                kind: ppk_kind_capture,
+                id: path.clone(),
+                title: c.name.clone(),
+                subtitle: history_format_age(at_ms, now_ms),
+                preview_path: path,
+                full_text: "",
+                day_label: ppk_day_label(at_ms, now_ms),
+                raw_text: "",
+                app_name: "",
+                stats: ppk_format_bytes(c.size_bytes),
+                at_ms,
+            },
+        })
+    }
+    for i in 0..annots.len() {
+        let a = annots[i]
+        let at_ms: i64 = a.created_at_ms.to_i64()
+        let title: str = if a.summary.len() > 0 {
+            a.summary.clone()
+        } else if a.destination_title.len() > 0 {
+            a.destination_title.clone()
+        } else {
+            a.id.clone()
+        }
+        let app_s: str = if a.summary.len() > 0 && a.destination_title.len() > 0 {
+            a.destination_title.clone()
+        } else {
+            ""
+        }
+        items.push(PickerItem {
+            at_ms,
+            row: PastePickerRow {
+                kind: ppk_kind_annotation,
+                id: a.id.clone(),
+                title,
+                subtitle: history_format_age(at_ms, now_ms),
+                preview_path: ppk_join_preview_path(a.dir, a.contact_sheet),
+                full_text: a.summary.clone(),
+                day_label: ppk_day_label(at_ms, now_ms),
+                raw_text: "",
+                app_name: app_s,
+                stats: ppk_format_stats(a.duration_ms.to_i64(), 0i64, false),
+                at_ms,
+            },
+        })
+    }
+    items.sort_by { a, b =>
+        if a.at_ms != b.at_ms {
+            return if a.at_ms > b.at_ms { .Less } else { .Greater }
+        }
+        if a.row.kind != b.row.kind {
+            return if a.row.kind < b.row.kind { .Less } else { .Greater }
+        }
+        a.row.id.cmp(b.row.id)
+    }
+    if items.len() > limit { items.truncate(limit) }
+    let out: Vec<PastePickerRow> = Vec.with_capacity(items.len())
+    for item in items { out.push(item.row.clone()) }
+    out
+}
+
+/// Serializes rows as escaped TSV: kind, id, title, subtitle, preview_path,
+/// and full_text per line, followed by optional trailing columns (day_label,
+/// raw_text, app_name, stats, at_ms) whenever any optional field is set.
+priv fn serialize_paste_picker_rows_tsv(rows: [PastePickerRow]) -> str {
+    let out = ""
+    for i in 0..rows.len() {
+        let r = rows[i]
+        out.push("${r.kind}")
+        out.push("\t")
+        out.push(ppk_escape_field(r.id))
+        out.push("\t")
+        out.push(ppk_escape_field(r.title))
+        out.push("\t")
+        out.push(ppk_escape_field(r.subtitle))
+        out.push("\t")
+        out.push(ppk_escape_field(r.preview_path))
+        out.push("\t")
+        out.push(ppk_escape_field(r.full_text))
+        let at_s: str = if r.at_ms > 0 { "${r.at_ms}" } else { "" }
+        let has_tail = r.day_label.len() > 0 || r.raw_text.len() > 0 || r.app_name.len() > 0 || r.stats.len() > 0 || at_s.len() > 0
+        if has_tail {
+            out.push("\t")
+            out.push(ppk_escape_field(r.day_label))
+            out.push("\t")
+            out.push(ppk_escape_field(r.raw_text))
+            out.push("\t")
+            out.push(ppk_escape_field(r.app_name))
+            out.push("\t")
+            out.push(ppk_escape_field(r.stats))
+            out.push("\t")
+            out.push(at_s)
+        }
+        out.push("\n")
+    }
+    out
+}
+
+/// True when the interactive Paste Last picker is available on this OS.
+/// Linux uses the pure-Blood `pkg/ui` picker; macOS and Windows use their native
+/// overlays by default and opt into the Blood picker via `BLOOD_HEX_BLOOD_PASTE_PICKER=1`.
+@budget(max_heap_allocs: 0)
+priv fn paste_picker_supported() -> bool { true }
+
+priv const PP_MAX_ROWS: u64 = 128
+
+@derive(Copy, Eq, Show)
+pub enum PastePickerScope { All, Dictations, Shots, Videos, Annotations }
+
+pub fn PastePickerScope.code(s: PastePickerScope) -> u64 {
+    match s { .All => 0, .Dictations => 1, .Shots => 2, .Videos => 3, .Annotations => 4 }
+}
+
+pub fn PastePickerScope.label(s: PastePickerScope) -> str {
+    match s { .All => "All", .Dictations => "Dictations", .Shots => "Shots", .Videos => "Videos", .Annotations => "Annotations" }
+}
+
+/// Action emitted by the pure-Blood picker, matching native `host_paste_picker_poll` codes:
+/// 1 paste, 2 copy, 3 open/reveal, 4 dismiss, 5 paste raw, 6 copy raw.
+@derive(Copy, Eq, Show)
+pub enum PastePickerAction {
+    None
+    Paste { orig_idx: u64, raw: bool }
+    Copy { orig_idx: u64, raw: bool }
+    Open { orig_idx: u64 }
+    Dismiss
+}
+
+pub fn PastePickerAction.to_code(a: PastePickerAction) -> (u64, u64) {
+    match a {
+        .None => (0u64, 0u64)
+        .Paste { orig_idx, raw } => (if raw { 5u64 } else { 1u64 }, orig_idx)
+        .Copy { orig_idx, raw } => (if raw { 6u64 } else { 2u64 }, orig_idx)
+        .Open { orig_idx } => (3u64, orig_idx)
+        .Dismiss => (4u64, std.u64.MAX)
+    }
+}
+
+priv struct PastePickerItem {
+    orig_idx: u64
+    /// Normalized display kind: 0 dictation, 1 screenshot/audio, 2 video, 3 annotation.
+    kind: u64
+    is_audio: bool
+    has_raw: bool
+    title: str
+    disp_title: str
+    subtitle: str
+    preview_path: str
+    full_text: str
+    raw_text: str
+    day_label: str
+    app_name: str
+    stats: str
+    haystack: str
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ppv_text_w(s: str, font_pt: f32) -> f32 {
+    let em: f32 = 0.0
+    let pos: u64 = 0
+    while pos < s.len() {
+        let d = std.text.decode_char(s, pos)
+        let step = if d.len > 0 { d.len } else { 1u64 }
+        let cp = std.text.scalar_at(s, pos)
+        if cp < 0x80u32 { em += char_em(s.byte(pos)) * 1.03 }
+        else if cp == 0x2013u32 || cp == 0x00B7u32 { em += 0.50 }
+        else if cp == 0x2026u32 || (cp >= 0x2190u32 && cp <= 0x21FFu32) || cp == 0x2318u32 { em += 0.78 }
+        else if cp >= 0x2E80u32 { em += 1.12 }
+        else { em += 0.76 }
+        pos += step
+    }
+    em * font_pt
+}
+
+priv fn ppv_is_audio_path(path: str) -> bool {
+    let low = std.text.lower(path)
+    low.ends_with(".wav") || low.ends_with(".m4a") || low.ends_with(".mp3") || low.ends_with(".ogg") || low.ends_with(".flac")
+}
+
+priv fn ppv_kind_name(kind: u64, is_audio: bool) -> str {
+    if kind == 0 { "Dictation" } else if kind == 2 { "Video" } else if kind == 3 { "Annotation" } else if is_audio { "Audio" } else { "Screenshot" }
+}
+
+priv fn ppv_kind_symbol(kind: u64, is_audio: bool) -> str {
+    if kind == 0 || is_audio { "waveform" } else if kind == 2 { "video" } else if kind == 3 { "pencil.and.outline" } else { "photo" }
+}
+
+priv fn ppv_infer_day(sub: str) -> str {
+    let l = std.text.lower(sub.trim())
+    if l.is_empty() { return "" }
+    if l == "just now" || l == "now" || l == "today" || l.ends_with("s ago") || l.ends_with("m ago") || l.ends_with("h ago") { return "Today" }
+    if l == "1d ago" || l == "yesterday" { return "Yesterday" }
+    if l.ends_with("d ago") || l.ends_with("w ago") { "Earlier" } else { "" }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ppv_is_ws(b: u8) -> bool { b == ' ' || b == '\t' || b == '\n' || b == '\r' }
+
+priv fn ppv_tokens(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < s.len() {
+        while i < s.len() && ppv_is_ws(s.byte(i)) { i += 1 }
+        let start = i
+        while i < s.len() && !ppv_is_ws(s.byte(i)) { i += 1 }
+        if i > start { out.push(s[start..i].clone()) }
+    }
+    out
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ppv_word_count(s: str) -> u64 {
+    let n: u64 = 0
+    let in_w = false
+    for i in 0..s.len() {
+        if ppv_is_ws(s.byte(i)) { in_w = false }
+        else if !in_w {
+            in_w = true
+            n += 1
+        }
+    }
+    n
+}
+
+priv fn ppv_collapse_ws(s: str) -> str {
+    let toks = ppv_tokens(s)
+    if toks.is_empty() { "" } else { std.text.join(toks, " ") }
+}
+
+/// Truncates `s` to fit inside `max_w` with a trailing `…` on a UTF-8 scalar boundary.
+priv fn ppv_fit_line(s: str, max_w: f32, font_pt: f32) -> str {
+    if s.is_empty() || max_w <= 2.0 { return "" }
+    if ppv_text_w(s, font_pt) <= max_w { return s.clone() }
+    let limit = hex_dsp.f32_max(max_w - ppv_text_w("…", font_pt), 0.0)
+    let acc: f32 = 0.0
+    let best: u64 = 0
+    let pos: u64 = 0
+    while pos < s.len() {
+        let d = std.text.decode_char(s, pos)
+        let step = if d.len > 0 { d.len } else { 1u64 }
+        let next = pos + step
+        let gw = ppv_text_w(s[pos..next], font_pt)
+        if acc + gw > limit { break }
+        acc += gw
+        let b = s.byte(pos)
+        let is_dot = step == 2 && b == 0xC2u8 && s.byte(pos + 1) == 0xB7u8
+        if !ppv_is_ws(b) && !is_dot && b != '.' && b != '-' && b != '|' { best = next }
+        pos = next
+    }
+    if best == 0 { "…" } else { "${s[0..best]}…" }
+}
+
+/// Wraps inspector body text while preserving single blank lines between paragraphs.
+priv fn ppv_wrap_body(text: str, max_w: f32, font_pt: f32) -> Vec<str> {
+    let out: Vec<str> = []
+    let pending_blank = false
+    for raw in text.lines() {
+        let para = raw.trim()
+        if para.is_empty() {
+            if !out.is_empty() { pending_blank = true }
+            continue
+        }
+        if pending_blank {
+            out.push("")
+            pending_blank = false
+        }
+        let wrapped = hist_wrap_lines(para, max_w, font_pt)
+        for ln in wrapped { out.push(ln.clone()) }
+    }
+    out
+}
+
+/// Wraps `text` to at most `max_lines` lines, appending `…` when text overflows.
+priv fn ppv_wrap_clamped(text: str, max_w: f32, font_pt: f32, max_lines: u64) -> Vec<str> {
+    let lines = hist_wrap_lines(text, max_w, font_pt)
+    if lines.len() <= max_lines || max_lines == 0 { return lines }
+    let out: Vec<str> = Vec.with_capacity(max_lines)
+    for i in 0..(max_lines - 1) { out.push(lines[i].clone()) }
+    let fitted = ppv_fit_line("${lines[max_lines - 1]} ${lines[max_lines]}", max_w, font_pt)
+    out.push(if fitted.ends_with("…") { fitted } else { ppv_fit_line("${lines[max_lines - 1]}…", max_w, font_pt) })
+    out
+}
+
+priv fn ppv_shown_text(show_raw: bool, it: PastePickerItem) -> str {
+    if show_raw && it.has_raw { it.raw_text.clone() }
+    else if !it.full_text.is_empty() { it.full_text.clone() }
+    else { it.title.clone() }
+}
+
+priv fn ppv_when_text(it: PastePickerItem) -> str {
+    if !it.day_label.is_empty() && !it.subtitle.is_empty() { "${it.day_label} · ${it.subtitle}" }
+    else if !it.subtitle.is_empty() { it.subtitle.clone() }
+    else { it.day_label.clone() }
+}
+
+priv fn ppv_stats_text(show_raw: bool, it: PastePickerItem) -> str {
+    let parts: Vec<str> = []
+    let wc = if it.kind != 0 { ppv_word_count(it.full_text) } else { ppv_word_count(ppv_shown_text(show_raw, it)) }
+    if wc == 1 { parts.push("1 word") } else if wc > 1 { parts.push("${wc} words") }
+    if !it.stats.is_empty() { parts.push(it.stats.clone()) }
+    if parts.is_empty() { "" } else { std.text.join(parts, " · ") }
+}
+
+/// Converts structured `PastePickerRow` slices directly into normalized picker items (no TSV).
+priv fn ppv_build_items(rows: [PastePickerRow]) -> Vec<PastePickerItem> {
+    let cap = if rows.len() > PP_MAX_ROWS { PP_MAX_ROWS } else { rows.len() }
+    let out: Vec<PastePickerItem> = Vec.with_capacity(cap)
+    for i in 0..cap {
+        let r = rows[i]
+        let kind = ppa_native_kind(r)
+        let is_audio = kind == 1 && ppv_is_audio_path(r.preview_path)
+        let disp = ppv_collapse_ws(if !r.title.is_empty() { r.title } else { r.full_text })
+        let disp_title = if !disp.is_empty() { disp } else { ppv_kind_name(kind, is_audio) }
+        let rt = r.raw_text.trim()
+        let has_raw = kind == 0 && !rt.is_empty() && rt != r.full_text.trim()
+        let day_label = if !r.day_label.is_empty() { r.day_label.clone() } else { ppv_infer_day(r.subtitle) }
+        let haystack = std.text.lower("${r.title}\n${r.full_text}\n${r.raw_text}\n${r.app_name}\n${r.subtitle}")
+        out.push(PastePickerItem {
+            orig_idx: i, kind, is_audio, has_raw,
+            title: r.title.clone(), disp_title, subtitle: r.subtitle.clone(),
+            preview_path: r.preview_path.clone(), full_text: r.full_text.clone(),
+            raw_text: r.raw_text.clone(), day_label, app_name: r.app_name.clone(),
+            stats: r.stats.clone(), haystack,
+        })
+    }
+    out
+}

@@ -1,0 +1,438 @@
+/// Companion-window and onboarding scene drivers for `--headless-record` (100% synthetic data).
+namespace hex
+
+priv fn rec_synthetic_history(model_label: str, now_ms: i64) -> Vec<TranscriptEntry> {
+    [
+        TranscriptEntry {
+            id: 6, created_ms: now_ms - 75_000,
+            raw_text: "um let's ship the new audio pipeline before friday and uh send a quick note",
+            final_text: "Let's ship the new audio pipeline before Friday and send a quick note.",
+            app_bundle: "com.tinyspeck.slackmacgap", model_name: model_label.clone(),
+            duration_ms: 3420, asr_ms: 41, word_count: 13, cleanup_ms: 5,
+        },
+        TranscriptEntry {
+            id: 5, created_ms: now_ms - 640_000,
+            raw_text: "schedule design review with the team for thursday at two pm",
+            final_text: "Schedule design review with the team for Thursday at 2:00 PM.",
+            app_bundle: "com.apple.iCal", model_name: model_label.clone(),
+            duration_ms: 2910, asr_ms: 37, word_count: 11, cleanup_ms: 4,
+        },
+        TranscriptEntry {
+            id: 4, created_ms: now_ms - 1_920_000,
+            raw_text: "the streaming pipeline keeps the gpu model warm across shader reloads with zero dropouts",
+            final_text: "The streaming pipeline keeps the GPU model warm across shader reloads with zero dropouts.",
+            app_bundle: "dev.zed.Zed", model_name: model_label.clone(),
+            duration_ms: 4180, asr_ms: 49, word_count: 14, cleanup_ms: 3,
+        },
+        TranscriptEntry {
+            id: 3, created_ms: now_ms - 5_400_000,
+            raw_text: "please double check the release checklist and verify the signed macos bundle",
+            final_text: "Please double-check the release checklist and verify the signed macOS bundle.",
+            app_bundle: "com.anomaly.opencode", model_name: model_label.clone(),
+            duration_ms: 3150, asr_ms: 43, word_count: 11, cleanup_ms: 4,
+        },
+        TranscriptEntry {
+            id: 2, created_ms: now_ms - 14_400_000,
+            raw_text: if std.os.macos() { "hold right option to dictate and release to paste without stealing editor focus" } else { "hold right alt to dictate and release to paste without stealing editor focus" },
+            final_text: if std.os.macos() { "Hold Right Option to dictate and release to paste without stealing editor focus." } else { "Hold Right Alt to dictate and release to paste without stealing editor focus." },
+            app_bundle: "com.apple.Notes", model_name: model_label.clone(),
+            duration_ms: 3680, asr_ms: 46, word_count: 13,
+        },
+        TranscriptEntry {
+            id: 1, created_ms: now_ms - 82_000_000,
+            raw_text: "add a regression test for the pause boundary before opening the pull request",
+            final_text: "Add a regression test for the pause boundary before opening the pull request.",
+            app_bundle: "com.anomaly.opencode", model_name: model_label.clone(),
+            duration_ms: 3290, asr_ms: 40, word_count: 13,
+        },
+    ]
+}
+
+priv fn rec_seed_live_meeting(mut st: HistoryUiState, now_ms: i64, line_count: u64) {
+    let base = if now_ms > 138_000 { now_ms.to_u64() - 138_000 } else { 0 }
+    let s1 = SpeakerId { num: 1u32 }
+    let spk = MeetingSpeakers {}
+    if SpeakerName.parse("Maya") is .Some(maya) {
+        let _ = spk.insert_saved(s1, maya, .Calendar)
+    }
+    let all_lines: Vec<MeetingLine> = [
+        MeetingLine { source: .System, start_ms: 8_000, end_ms: 14_200, text: "Let's walk through the audio pipeline changes before Friday's cut.", speaker: .Some(s1) },
+        MeetingLine { source: .Microphone, start_ms: 15_100, end_ms: 22_400, text: "Pre-roll capture and the release tail are both green, with zero dropped frames.", speaker: .None },
+        MeetingLine { source: .System, start_ms: 24_000, end_ms: 30_500, text: "Awesome. Does the Live Words capsule tuck cleanly back to the orb now?", speaker: .Some(s1) },
+        MeetingLine { source: .Microphone, start_ms: 31_400, end_ms: 38_200, text: "Yes, it uses a critically damped spring and settles before the next phrase begins.", speaker: .None },
+        MeetingLine { source: .System, start_ms: 40_100, end_ms: 45_600, text: "Great, let's schedule the final design review for Thursday afternoon.", speaker: .Some(s1) },
+    ]
+    let keep = if line_count < all_lines.len() { line_count } else { all_lines.len() }
+    all_lines.truncate(keep)
+    let live_m = LoadedMeeting {
+        dir: "/demo/meetings/1765735062000",
+        manifest: MeetingManifest {
+            id: "1765735062000",
+            title: "Weekly Design & Audio Sync",
+            status: .Recording,
+            created_at_ms: base,
+            ended_at_ms: .None,
+            duration_ms: .None,
+            app: .Some("Slack huddles"),
+            title_source: .Some(.User),
+            speakers: spk,
+        },
+        in_progress: true,
+        source: .Rolling,
+        lines: all_lines,
+    }
+    let items = sample_meetings_library(now_ms)
+    let out: Vec<LoadedMeeting> = [live_m]
+    for m in items { out.push(m.clone()) }
+    st.meetings.settings.enabled = true
+    st.meetings.sys_audio_ok = true
+    st.meetings.set_items(move out)
+    st.meetings.selected_idx = 0
+    st.meetings.detail_scroll_y = 0.0
+    st.meetings.detail_open = true
+    st.meetings.menu_state = MeetingMenuState.Recording {
+        id: "1765735062000",
+        title: "Weekly Design & Audio Sync",
+        started_at_ms: base,
+        app: .Some("Slack huddles"),
+        warning: .None,
+        stopping: false,
+    }
+}
+
+priv fn rec_step_companion_scene(
+    scene: str, t: f32, now_ms: i64, m_lbl: str,
+    mut st: HistoryUiState, mut snap: SettingsSnap, mut last_q: str, mut last_n: u64,
+) -> (f32, f32, bool, f32) {
+    let cur: (f32, f32, bool, f32) = (0.0, 0.0, false, 0.0)
+    if scene == "comp-sidebar" {
+        let slot_s: f32 = 0.70
+        let idx = std.f32.floor(t / slot_s).to_u64()
+        let clamped = if idx >= WINDOW_TAB_COUNT { WINDOW_TAB_COUNT - 1 } else { idx }
+        let prev = if clamped > 0 { clamped - 1 } else { 0 }
+        let local = t - clamped.to_f32() * slot_s
+        let r0 = sidebar_row_rect(prev)
+        let r1 = sidebar_row_rect(clamped)
+        let k = if clamped == 0 { 1.0 } else { rec_ease(local, 0.0, 0.22) }
+        let px = r1.x + r1.w * 0.56
+        let py = rec_lerp(r0.y + r0.h * 0.5, r1.y + r1.h * 0.5, k)
+        let down = clamped > 0 && local >= 0.22 && local < 0.31
+        st.pointer = Pointer { hover_x: px, hover_y: py, pointer_inside: true, mouse_down: down }
+        let target_tab = if clamped == 0 || local >= 0.22 { window_tab_at(clamped) } else { window_tab_at(prev) }
+        if st.tab != target_tab {
+            st.tab = target_tab
+            st.page_scroll = 0.0
+        }
+        return (px, py, down, 0.92)
+    }
+    if scene == "comp-find" {
+        if t < 0.35 || t >= 4.75 {
+            if st.find.open { st.find.close() }
+        } else {
+            if !st.find.open {
+                st.find.open_reset()
+                st.blink.wake()
+            }
+            if t < 0.95 {
+                let _ = rec_set_field(mut st.find.field, mut st.blink, "")
+            } else if t < 2.25 {
+                let q = rec_type_prefix("hotkey", t, 0.95, 0.085)
+                if rec_set_field(mut st.find.field, mut st.blink, q) { st.find.selected_idx = 0 }
+                if t >= 1.85 && t < 2.25 { st.find.selected_idx = 1 }
+            } else if t < 2.65 {
+                let _ = rec_set_field(mut st.find.field, mut st.blink, "hotkey")
+                st.find.field.select(0, 6)
+            } else {
+                let q = rec_type_prefix("screen", t, 2.65, 0.085)
+                if rec_set_field(mut st.find.field, mut st.blink, q) { st.find.selected_idx = 0 }
+                if t >= 3.35 && t < 3.70 { st.find.selected_idx = 1 }
+                else if t >= 3.70 && t < 4.10 { st.find.selected_idx = 2 }
+                else if t >= 4.10 { st.find.selected_idx = 1 }
+            }
+            fp_refresh_entries(mut st)
+            fp_reveal_sel(mut st.find, st.find.entries.len(), fp_visible_count(find_popover_card(st.width, st.height)))
+        }
+        return cur
+    }
+    if scene == "comp-shortcuts" {
+        if t < 0.35 || t >= 4.20 {
+            if st.shortcuts.open { st.shortcuts.close() }
+        } else {
+            if !st.shortcuts.open {
+                st.shortcuts.open_reset()
+                st.blink.wake()
+            }
+            if t < 1.35 {
+                let down_k = rec_ease(t, 0.60, 0.95)
+                let up_k = rec_ease(t, 1.05, 1.32)
+                st.shortcuts.scroll_y = 180.0 * (down_k - up_k)
+            } else if t < 2.75 {
+                st.shortcuts.scroll_y = 0.0
+                let q = rec_type_prefix("capture", t, 1.35, 0.085)
+                let _ = rec_set_field(mut st.shortcuts.field, mut st.blink, q)
+            } else if t < 3.10 {
+                let _ = rec_set_field(mut st.shortcuts.field, mut st.blink, "capture")
+                st.shortcuts.field.select(0, 7)
+            } else {
+                let q = rec_type_prefix("paste", t, 3.10, 0.085)
+                let _ = rec_set_field(mut st.shortcuts.field, mut st.blink, q)
+            }
+        }
+        return cur
+    }
+    if scene == "comp-appearance-waveform" {
+        snap.live_preview = false
+        if t < 1.25 {
+            st.appearance.state = 0
+            snap.motion_preset = .GlassSonar
+        } else if t < 2.35 {
+            st.appearance.state = 1
+        } else if t < 3.55 {
+            st.appearance.state = 0
+            if last_n < 1 {
+                last_n = 1
+                snap.motion_preset = .GlassMelt
+                st.appearance.motion_replay_s = 0.001
+            }
+        } else {
+            if last_n < 2 {
+                last_n = 2
+                snap.motion_preset = .Quiet
+                st.appearance.motion_replay_s = 0.001
+            }
+        }
+        return cur
+    }
+    if scene == "comp-hotkey" {
+        let lay = general_layout(st.width, snap, general_open_target(st))
+        let sx = lay.stage.x + lay.stage.w - 88.0
+        let sy = lay.stage.y + lay.stage.h * 0.5
+        let sweep = std.f32.sin(t * 2.1) * 44.0
+        let px = sx + sweep
+        let py = sy + std.f32.cos(t * 1.7) * 8.0
+        st.pointer = Pointer { hover_x: px, hover_y: py, pointer_inside: t < 4.0, mouse_down: false }
+        if t < 1.45 {
+            snap.recording_hotkey = false
+            snap.hotkey = HotkeyBinding.default()
+            let pressed = (t >= 0.45 && t < 0.78) || (t >= 1.00 && t < 1.28)
+            snap.shortcut_down = if pressed { MOD_L_OPT | MOD_R_OPT } else { 0 }
+        } else if t < 3.05 {
+            snap.shortcut_down = 0
+            snap.recording_hotkey = true
+            if t < 1.90 { snap.recorder_mask = 0 }
+            else if t < 2.35 { snap.recorder_mask = MOD_L_CTRL }
+            else { snap.recorder_mask = MOD_L_CTRL | MOD_L_OPT }
+        } else {
+            snap.recording_hotkey = false
+            snap.recorder_mask = 0
+            snap.hotkey = HotkeyBinding.from_preset("custom:ctrl+opt+K") ?? snap.hotkey
+            let pressed = t >= 3.30 && t < 3.72
+            snap.shortcut_down = if pressed { MOD_L_CTRL | MOD_L_OPT | KEYCAP_MAIN } else { 0 }
+            if t >= 3.95 { snap.hotkey.mode = .Tap }
+            st.picker = if t >= 4.25 && t < 5.05 { .Model } else { .Closed }
+        }
+        return (px, py, false, if t < 3.9 { 0.85 } else { 0.0 })
+    }
+    if scene == "comp-history" {
+        let want_q = if t >= 2.95 && t < 4.75 { rec_type_prefix("pipeline", t, 2.95, 0.085) } else { "" }
+        if want_q != last_q {
+            last_q = want_q.clone()
+            let _ = rec_set_field(mut st.query, mut st.blink, want_q)
+            let all = rec_synthetic_history(m_lbl, now_ms)
+            let ql = std.text.lower(want_q)
+            let filtered: Vec<TranscriptEntry> = []
+            for r in all {
+                if ql.len() == 0 || std.text.lower(r.final_text).contains(ql) || std.text.lower(r.raw_text).contains(ql) {
+                    filtered.push(r.clone())
+                }
+            }
+            st.reset_selection_pending = true
+            st.set_entries(move filtered, 6, 75)
+        }
+        st.search_focus = t >= 2.75 && t < 4.90
+        let want_mode = if t >= 1.65 && t < 2.15 { HistoryViewMode.Raw }
+        else if t >= 2.15 && t < 2.95 { HistoryViewMode.Diff }
+        else { HistoryViewMode.Final }
+        if st.hist_view_mode != want_mode {
+            st.hist_view_mode = want_mode
+            st.row_titles.clear()
+        }
+        if t < 0.55 { st.selected_idx = 0 }
+        else if t < 1.00 { st.selected_idx = 1 }
+        else if t < 1.40 { st.selected_idx = 2 }
+        else if t < 2.95 { st.selected_idx = 0 }
+        else if t >= 4.05 && t < 4.75 && st.entries.len() > 1 { st.selected_idx = 1 }
+        return cur
+    }
+    if scene == "comp-app-icon" {
+        let pm = appearance_pill_mode(snap)
+        let tray = icon_tray(st, pm)
+        let cx = tray.x + tray.w * 0.5
+        let cy = icon_center_y(st, pm)
+        let slot = std.f32.floor(t / 1.05).to_u64()
+        st.app_icon = slot % APP_ICON_COUNT
+        let ang = t * 2.9
+        let px = cx + std.f32.cos(ang) * 96.0
+        let py = cy + std.f32.sin(ang * 1.15) * 68.0
+        st.pointer = Pointer { hover_x: px, hover_y: py, pointer_inside: true, mouse_down: false }
+        return (px, py, false, 0.80)
+    }
+    if scene == "comp-meetings-live" {
+        let want_n: u64 = if t < 1.1 { 3 } else if t < 2.5 { 4 } else { 5 }
+        if want_n != last_n {
+            last_n = want_n
+            rec_seed_live_meeting(mut st, now_ms, want_n)
+        }
+        return cur
+    }
+    cur
+}
+
+priv fn rec_run_companion(
+    mut sh: ui.Window, dir: str, scene: str, frames: u64, dt: f32,
+    w: f32, h: f32, style: ScopeStyle, hotkey: HotkeyBinding, m_lbl: str, demo: CompanionDemo,
+) -> bool needs { ui.WindowHost, hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs, std.sys.Stdio } {
+    let st = HistoryUiState.new()
+    if sh.caps.has(ui.CAP_SHADER_RELOAD) {
+        if !load_companion_shader(mut sh, host_bundle_resources_dir() ?? "") || !await_hud_shader(sh) {
+            eprintln("error: could not load companion shader")
+            return false
+        }
+        st.companion_shader_ready = true
+    }
+    st.width = w
+    st.height = h
+    st.opaque_sidebar = true
+    st.window_active = true
+    st.tab = if scene == "comp-appearance-preview" || scene == "comp-appearance-waveform" || scene == "comp-app-icon" {
+        .AppIcon
+    } else if scene == "comp-history" || scene == "pane-history-diff" {
+        .History
+    } else if scene == "comp-meetings-live" {
+        .Meetings
+    } else {
+        .General
+    }
+    prepare_app_icons(mut st, mut sh)
+    load_icon_shelf(mut st, mut sh)
+    let snap = SettingsSnap.of(style, hotkey)
+    apply_companion_demo(mut st, mut snap, demo, m_lbl, REC_NOW_MS)
+    if !demo.empty {
+        st.set_entries(rec_synthetic_history(m_lbl, REC_NOW_MS), 6, 75)
+        st.speaking_wpm = 162
+        st.time_saved_sec = 85
+    }
+    let psc = seed_demo_scope(.Listening, true)
+    if scene == "comp-appearance-waveform" {
+        snap.live_preview = false
+    } else if scene == "comp-app-icon" {
+        snap.live_preview = true
+        st.page_scroll = appearance_icon_scroll_for(appearance_pill_mode(snap))
+        clamp_page_scroll(mut st, snap)
+    } else if scene == "comp-meetings-live" {
+        let init_n: u64 = if frames == 1 { 5 } else { 3 }
+        rec_seed_live_meeting(mut st, REC_NOW_MS, init_n)
+    } else if scene == "pane-history-diff" {
+        st.hist_view_mode = .Diff
+        st.selected_idx = 0
+        st.row_titles.clear()
+    }
+    let start_clk: f32 = if scene == "comp-appearance-preview" { 3.5 } else { APPEARANCE_RENDER_CLOCK_S }
+    seed_appearance_preview(mut st, sh.host_handle(), snap.live_preview, snap.live_words_max_width, pane_content_w(st.width), psc, start_clk)
+    let _ = st.step_anim(dt, snap)
+    let tb: Vec<u8> = []
+    let full = ui.Rect.new(0.0, 0.0, w, h)
+    let last_q = ""
+    let last_n: u64 = if scene == "comp-meetings-live" { if frames == 1 { 5 } else { 3 } } else { 0 }
+    for i in 0..frames {
+        let t = i.to_f32() * dt
+        let frame_ms = REC_NOW_MS + (t * 1000.0).to_i64()
+        let cur = if frames == 1 && scene == "comp-meetings-live" {
+            (0.0f32, 0.0f32, false, 0.0f32)
+        } else {
+            rec_step_companion_scene(scene, t, REC_NOW_MS, m_lbl, mut st, mut snap, mut last_q, mut last_n)
+        }
+        if st.tab is .AppIcon {
+            psc.motion_preset = snap.motion_preset
+            psc.tuning.height_pt = snap.hud_height_pt
+            let pmode = appearance_stage_scope_mode(mut st, dt, snap.live_preview)
+            let plvl = if pmode is .Listening { rec_speech(t + 0.3) } else { 0.0 }
+            rec_step_scope_120(mut psc, dt, pmode, plvl)
+            step_appearance_preview(mut st, sh.host_handle(), dt, snap.live_preview, snap.live_words_max_width, pane_content_w(st.width), psc)
+        }
+        let _ = st.step_anim(dt, snap)
+        let _ = st.tick_blink(1_000_000_000u64 + (t * 1_000_000_000.0).to_u64())
+        sync_companion_text_metrics(mut st, sh.host_handle(), snap, m_lbl)
+        build_companion_frame(mut sh.core.fb, mut tb, st, snap, psc, m_lbl, frame_ms)
+        if cur.3 > 0.01 {
+            rec_draw_cursor(mut sh.core.fb, full, cur.0, cur.1, cur.2, cur.3)
+        }
+        if !rec_save_frame(mut sh, tb.view_of(), dir, i) { return false }
+    }
+    true
+}
+
+priv fn rec_run_onboarding(
+    mut sh: ui.Window, dir: str, scene: str, frames: u64, dt: f32,
+    w: f32, h: f32, style: ScopeStyle, hotkey: HotkeyBinding, m_lbl: str, demo: CompanionDemo,
+) -> bool needs { ui.WindowHost, hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs, std.sys.Stdio } {
+    let st = HistoryUiState.new()
+    if sh.caps.has(ui.CAP_SHADER_RELOAD) {
+        if !load_companion_shader(mut sh, host_bundle_resources_dir() ?? "") || !await_hud_shader(sh) {
+            eprintln("error: could not load companion/guide shader")
+            return false
+        }
+        st.companion_shader_ready = true
+    }
+    st.width = w
+    st.height = h
+    st.opaque_sidebar = true
+    st.window_active = true
+    prepare_app_icons(mut st, mut sh)
+    st.onboarding.stage.art.load(mut sh)
+    let snap = SettingsSnap.of(style, hotkey)
+    let shot = if scene == "onb-demo-melt" { OnbShot { page: .Demo, twist: .None, at: 0.0 } }
+    else if scene == "onb-sketch" { OnbShot { page: .Sketch, twist: .None, at: 2.2 } }
+    else if scene == "onb-game-burn" { OnbShot { page: .Game, twist: .Play, at: 0.0 } }
+    else if scene == "onb-game-cert" { OnbShot { page: .Game, twist: .Play, at: 5.8 } }
+    else { OnbShot { page: .Microphone, twist: .None, at: 1.2 } }
+    let d = CompanionDemo { onboarding: .Some(shot), ..demo }
+    apply_companion_demo(mut st, mut snap, d, m_lbl, REC_NOW_MS)
+    if scene == "onb-demo-melt" {
+        let start: f32 = if st.onboarding.stage.play is .Some(play) {
+            hex_dsp.f32_max(play.voice - 1.8, 0.0)
+        } else {
+            0.0
+        }
+        let step_dt: f32 = 1.0 / 60.0
+        while st.onboarding.stage.now() + step_dt <= start {
+            let _ = st.onboarding.stage.step(step_dt, true, 0.0)
+        }
+    }
+    let plays = scene == "onb-game-burn" || scene == "onb-game-cert"
+    let fetching = scene == "onb-demo-melt" || scene == "onb-sketch" || scene == "onb-perm-grant"
+    let granted_done = false
+    let turned_ax = false
+    let psc = DotScope.new(ScopeTuning.default())
+    let tb: Vec<u8> = []
+    for i in 0..frames {
+        let t = i.to_f32() * dt
+        if scene == "onb-perm-grant" {
+            if t >= 0.55 && !granted_done {
+                granted_done = true
+                snap.perms.mic_ok = true
+                st.onboarding.stage.granted = st.onboarding.stage.clock
+            }
+            if granted_done && !turned_ax && st.onboarding.stage.floated_off(true) {
+                turned_ax = true
+                st.onboarding.step = .Accessibility
+                st.onboarding.stage.turn(.Accessibility)
+            }
+        }
+        let voice = if plays { st.onboarding.stage.game.rehearse(st.onboarding.stage.now(), false) } else { 0.0 }
+        let _ = st.onboarding.stage.step(dt, fetching, voice)
+        build_companion_frame(mut sh.core.fb, mut tb, st, snap, psc, m_lbl, REC_NOW_MS)
+        if !rec_save_frame(mut sh, tb.view_of(), dir, i) { return false }
+    }
+    true
+}

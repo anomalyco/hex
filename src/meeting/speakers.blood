@@ -1,0 +1,652 @@
+/// Slack huddle speaker-name attribution for Blood Hex Meetings:
+///   - Pure Slack tile snapshot parser (`p-huddle_peer_tile`, self vs remote, `View X's profile`)
+///   - Append-only `speakers.ndjson` evidence codec (`participant`, `floor`, `untrusted`, `correction`)
+///   - `SpeakerPollState` (opaque `p1`, `p2` keys; Slack user IDs never leave memory)
+///   - `FloorTransitionTracker` (800 ms hold, 2 s gap)
+///   - Conservative floor-timeline resolver preserving `NameSource.User` renames
+///   - `LiveMeetingSpeakers` runtime hooks (calls `host_*` wrappers only; zero direct `hex_host.*` calls)
+namespace hex
+
+priv const SLACK_BUNDLE_ID: str = "com.tinyspeck.slackmacgap"
+priv const SLACK_TILE_ID_PREFIX: str = "huddle-grid-gridcell-"
+priv const SLACK_OWN_TILE_ID_PREFIX: str = "huddle-grid-gridcell-self_"
+priv const MEETING_SPEAKERS_FILE: str = "speakers.ndjson"
+
+priv const SPEAKER_POLL_REACH_MS: u64 = 750
+priv const SPEAKER_BREATH_SPAN_MS: u64 = 1_250
+priv const SPEAKER_MAX_LOOK_MS: u64 = 600
+priv const SPEAKER_FLOOR_HEARTBEAT_MS: u64 = 375
+priv const SPEAKER_SLOW_LOOK_MS: u64 = 400
+priv const SPEAKER_MIN_FLOOR_HOLD_MS: u64 = 800
+priv const SPEAKER_MAX_HOLD_GAP_MS: u64 = 2_000
+priv const SPEAKER_CALL_APP_WAIT_NS: u64 = 5_000_000_000
+
+// --- Evidence Types & `speakers.ndjson` Codec ------------------------------------------------
+
+/// Opaque per-meeting participant key (`p1`, `p2`, ...; `num >= 1`).
+/// A call app's own user ID is never persisted as a key.
+@derive(Copy, Eq, Show)
+priv struct ParticipantKey {
+    num: u32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ParticipantKey.numbered(n: u32) -> Option<ParticipantKey> {
+    if n == 0u32 { .None } else { .Some(ParticipantKey { num: n }) }
+}
+
+priv fn ParticipantKey.format(k: ParticipantKey) -> str {
+    "p${k.num}"
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ParticipantKey.following(k: ParticipantKey) -> ParticipantKey {
+    if k.num == 0xffff_ffffu32 { k } else { ParticipantKey { num: k.num + 1u32 } }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ParticipantKey.parse(saved: str) -> Option<ParticipantKey> {
+    if saved.len() < 2 || saved.byte(0) != 'p' { return .None }
+    if saved.byte(1) <= '0' || saved.byte(1) > '9' { return .None }
+    let acc: u64 = 0
+    for i in 1..saved.len() {
+        let b = saved.byte(i)
+        if b < '0' || b > '9' { return .None }
+        acc = acc * 10 + (b - '0').to_u64()
+        if acc > 0xffff_ffffu64 { return .None }
+    }
+    ParticipantKey.numbered(acc.to_u32())
+}
+
+@derive(Copy, Eq, Show)
+pub struct SpeakerInterval {
+    priv start_ms: u64
+    priv end_ms: u64
+}
+
+@budget(max_heap_allocs: 0)
+pub fn SpeakerInterval.new(a: u64, b: u64) -> SpeakerInterval {
+    if a <= b {
+        SpeakerInterval { start_ms: a, end_ms: b }
+    } else {
+        SpeakerInterval { start_ms: b, end_ms: a }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn SpeakerInterval.middle_ms(iv: SpeakerInterval) -> u64 {
+    iv.start_ms + (iv.end_ms - iv.start_ms) / 2
+}
+
+@budget(max_heap_allocs: 0)
+pub fn SpeakerInterval.contains(iv: SpeakerInterval, ms: u64) -> bool {
+    ms >= iv.start_ms && ms <= iv.end_ms
+}
+
+@derive(Copy, Eq, Show)
+priv enum SpeakerUntrusted {
+    CutShort
+    WindowHidden
+    TwoWindows
+    FailedHealthCheck
+}
+
+priv fn SpeakerUntrusted.slug(u: SpeakerUntrusted) -> str {
+    match u {
+        SpeakerUntrusted.CutShort => "cut_short"
+        SpeakerUntrusted.WindowHidden => "window_hidden"
+        SpeakerUntrusted.TwoWindows => "two_windows"
+        SpeakerUntrusted.FailedHealthCheck => "failed_health_check"
+    }
+}
+
+priv fn SpeakerUntrusted.from_slug(raw: str) -> Option<SpeakerUntrusted> {
+    let t = raw.trim()
+    if t == "cut_short" { .Some(.CutShort) }
+    else if t == "window_hidden" { .Some(.WindowHidden) }
+    else if t == "two_windows" { .Some(.TwoWindows) }
+    else if t == "failed_health_check" { .Some(.FailedHealthCheck) }
+    else { .None }
+}
+
+@derive(Eq, Show)
+priv struct SpeakerParticipant {
+    key: ParticipantKey
+    name: Option<SpeakerName>
+    is_local: bool
+    at_ms: u64
+}
+
+@derive(Eq, Show)
+priv enum SpeakerCorrection {
+    Said { during: SpeakerInterval, by: Option<ParticipantKey> }
+    Named { key: ParticipantKey, name: SpeakerName }
+}
+
+@derive(Eq, Show)
+priv enum SpeakerEvidence {
+    Participant { participant: SpeakerParticipant }
+    Floor { at_ms: u64, holder: Option<ParticipantKey>, local_speaking: bool, took_ms: u64 }
+    Untrusted { at_ms: u64, reason: SpeakerUntrusted }
+    Correction { correction: SpeakerCorrection }
+}
+
+priv fn spk_json_get(obj: std.json.Value, key: str) -> std.json.Value {
+    obj.get(key) ?? std.json.Value.Null
+}
+
+priv fn spk_json_str(obj: std.json.Value, key: str) -> Option<str> {
+    match spk_json_get(obj, key) {
+        std.json.Value.Str { value } => .Some(value)
+        _ => .None
+    }
+}
+
+priv fn spk_json_bool(obj: std.json.Value, key: str) -> Option<bool> {
+    match spk_json_get(obj, key) {
+        std.json.Value.Bool { value } => .Some(value)
+        _ => .None
+    }
+}
+
+priv fn spk_parse_u64(raw: str) -> Option<u64> {
+    let t = raw.trim()
+    if t.len() == 0 { return .None }
+    try {
+        .Some(std.num.parse_u64(t)?)
+    } catch {
+        std.Malformed { .. } => .None
+        std.Overflow { .. } => .None
+    }
+}
+
+priv fn spk_json_u64(obj: std.json.Value, key: str) -> Option<u64> {
+    match spk_json_get(obj, key) {
+        std.json.Value.Number { value } => spk_parse_u64(value.text)
+        _ => .None
+    }
+}
+
+priv fn spk_json_opt_key(obj: std.json.Value, key: str) -> Option<Option<ParticipantKey>> {
+    match spk_json_get(obj, key) {
+        std.json.Value.Null => .Some(.None)
+        std.json.Value.Str { value } => {
+            let .Some(pk) = ParticipantKey.parse(value) else { return .None }
+            .Some(.Some(pk))
+        }
+        _ => .None
+    }
+}
+
+priv fn serialize_speaker_evidence_json(ev: SpeakerEvidence) -> str {
+    match ev {
+        SpeakerEvidence.Participant { participant } => {
+            let name_json = match participant.name {
+                .Some(nm) => "\"${json_escape_str(nm.text)}\""
+                .None => "null"
+            }
+            let loc = if participant.is_local { "true" } else { "false" }
+            "{\"kind\":\"participant\",\"key\":\"${participant.key.format()}\",\"name\":${name_json},\"is_local\":${loc},\"at_ms\":${participant.at_ms}}"
+        }
+        SpeakerEvidence.Floor { at_ms, holder, local_speaking, took_ms } => {
+            let h_json = match holder {
+                .Some(k) => "\"${k.format()}\""
+                .None => "null"
+            }
+            let s = "{\"kind\":\"floor\",\"at_ms\":${at_ms},\"holder\":${h_json}"
+            if local_speaking { s.push(",\"local_speaking\":true") }
+            if took_ms > 0 { s.push(",\"took_ms\":${took_ms}") }
+            s.push("}")
+            s
+        }
+        SpeakerEvidence.Untrusted { at_ms, reason } => {
+            "{\"kind\":\"untrusted\",\"at_ms\":${at_ms},\"reason\":\"${reason.slug()}\"}"
+        }
+        SpeakerEvidence.Correction { correction } => match correction {
+            SpeakerCorrection.Said { during, by } => {
+                let by_json = match by {
+                    .Some(k) => "\"${k.format()}\""
+                    .None => "null"
+                }
+                "{\"kind\":\"correction\",\"correction\":\"said\",\"during\":{\"start_ms\":${during.start_ms},\"end_ms\":${during.end_ms}},\"by\":${by_json}}"
+            }
+            SpeakerCorrection.Named { key, name } => {
+                "{\"kind\":\"correction\",\"correction\":\"named\",\"key\":\"${key.format()}\",\"name\":\"${json_escape_str(name.text)}\"}"
+            }
+        }
+    }
+}
+
+priv fn parse_speaker_evidence_json(raw_line: str) -> Option<SpeakerEvidence> {
+    let trimmed = raw_line.trim()
+    if trimmed.len() == 0 { return .None }
+    let bytes = std.bytes.of_str(trimmed)
+    let at: u64 = 0
+    let obj: std.json.Value = try {
+        std.json.Value.from_json(bytes.view_of(), mut at)?
+    } catch {
+        std.json.Bad { .. } => return .None
+    }
+    let kind = spk_json_str(obj, "kind")?
+    if kind == "participant" {
+        let key = ParticipantKey.parse(spk_json_str(obj, "key")?)?
+        let name: Option<SpeakerName> = match spk_json_get(obj, "name") {
+            std.json.Value.Null => .None
+            std.json.Value.Str { value } => SpeakerName.parse(value)
+            _ => return .None
+        }
+        let is_local = spk_json_bool(obj, "is_local")?
+        let at_ms = spk_json_u64(obj, "at_ms")?
+        return .Some(.Participant { participant: SpeakerParticipant { key, name, is_local, at_ms } })
+    }
+    if kind == "floor" {
+        let at_ms = spk_json_u64(obj, "at_ms")?
+        let holder = spk_json_opt_key(obj, "holder")?
+        let local_speaking = spk_json_bool(obj, "local_speaking") ?? false
+        let took_ms = spk_json_u64(obj, "took_ms") ?? 0
+        return .Some(.Floor { at_ms, holder, local_speaking, took_ms })
+    }
+    if kind == "untrusted" {
+        let at_ms = spk_json_u64(obj, "at_ms")?
+        let reason = SpeakerUntrusted.from_slug(spk_json_str(obj, "reason")?)?
+        return .Some(.Untrusted { at_ms, reason })
+    }
+    if kind == "correction" {
+        let ckind = spk_json_str(obj, "correction")?
+        if ckind == "said" {
+            let dv = spk_json_get(obj, "during")
+            let s_ms = spk_json_u64(dv, "start_ms")?
+            let e_ms = spk_json_u64(dv, "end_ms")?
+            let by = spk_json_opt_key(obj, "by")?
+            return .Some(.Correction { correction: .Said { during: SpeakerInterval.new(s_ms, e_ms), by } })
+        }
+        if ckind == "named" {
+            let key = ParticipantKey.parse(spk_json_str(obj, "key")?)?
+            let name = SpeakerName.parse(spk_json_str(obj, "name")?)?
+            return .Some(.Correction { correction: .Named { key, name } })
+        }
+    }
+    .None
+}
+
+/// Parses complete newline-terminated lines from `speakers.ndjson`.
+/// Trailing partial lines (e.g. from a crash) and unknown/malformed lines are skipped.
+priv fn parse_speaker_evidence_ndjson(content: str) -> Vec<SpeakerEvidence> {
+    let out: Vec<SpeakerEvidence> = []
+    let start: u64 = 0
+    for i in 0..content.len() {
+        if content.byte(i) == '\n' {
+            let line = content[start..i].trim()
+            if line.len() > 0 && parse_speaker_evidence_json(line) is .Some(ev) {
+                out.push(ev)
+            }
+            start = i + 1
+        }
+    }
+    out
+}
+
+priv fn read_speaker_evidence(dir: str) -> Vec<SpeakerEvidence> needs { std.sys.Fs } {
+    if dir.len() == 0 { return [] }
+    let raw = meeting_read_text("${dir}/${MEETING_SPEAKERS_FILE}")
+    if raw.len() == 0 { return [] }
+    parse_speaker_evidence_ndjson(raw)
+}
+
+priv fn append_speaker_evidence_impl(
+    dir: str,
+    lines: [SpeakerEvidence],
+    check_trailing_nl: bool,
+) -> Result<bool, str> needs { std.sys.Fs } {
+    if lines.len() == 0 { return .Ok(true) }
+    if dir.len() == 0 { return .Err("empty meeting directory") }
+    let path = "${dir}/${MEETING_SPEAKERS_FILE}"
+    let payload = ""
+    let exists = meeting_file_exists(path)
+    if exists && check_trailing_nl {
+        let prev = meeting_read_text(path)
+        if prev.len() > 0 && prev.byte(prev.len() - 1) != '\n' {
+            payload.push("\n")
+        }
+    }
+    for ev in lines {
+        payload.push(serialize_speaker_evidence_json(ev))
+        payload.push("\n")
+    }
+    let bytes = std.bytes.of_str(payload)
+    try {
+        let how: std.sys.OpenHow = if exists { .Append } else { .CreateNew }
+        let file = std.sys.Fs.open(path, how)?
+        defer std.sys.close_quiet(move file)
+        std.sys.Fs.write_all(file, bytes.view_of())?
+        .Ok(true)
+    } catch {
+        std.sys.IoError { .. } => .Err("failed to append ${path}")
+    }
+}
+
+priv fn append_speaker_evidence(dir: str, lines: [SpeakerEvidence]) -> Result<bool, str> needs { std.sys.Fs } {
+    append_speaker_evidence_impl(dir, lines, true)
+}
+
+// --- Slack Tile Snapshot Parsing (mirrors Rust Hex `speakers/slack.rs`) ----------------------
+
+@derive(Eq, Show)
+priv struct SlackTileRecord {
+    win_idx: u64
+    speaking: bool
+    dom_id: str
+    overlay_names: str
+    title: str
+    desc: str
+}
+
+@derive(Eq, Show)
+priv struct SlackSnapshot {
+    sample_ns: u64
+    took_ms: u64
+    cut_short: bool
+    no_windows: bool
+    tiles: Vec<SlackTileRecord>
+}
+
+@derive(Eq, Show)
+priv struct ObservedParticipant {
+    /// In-memory Slack participant identifier; never persisted or logged.
+    id: str
+    name: Option<SpeakerName>
+    is_local: bool
+}
+
+@derive(Eq, Show)
+priv enum SpeakerObservation {
+    Active { roster: Vec<ObservedParticipant>, floor: Option<str>, local_speaking: bool }
+    NoCallWindow
+    Untrusted { reason: SpeakerUntrusted }
+}
+
+priv fn split_byte(s: str, sep: u8) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..(s.len() + 1) {
+        if i == s.len() || s.byte(i) == sep {
+            out.push(s[start..i].clone())
+            start = i + 1
+        }
+    }
+    out
+}
+
+/// Extracts the person's name from Slack's `"View X's profile"` (ASCII or curly apostrophe).
+priv fn slack_profile_name(label: str) -> Option<str> {
+    let t = label.trim()
+    let prefix = "View "
+    if !t.starts_with(prefix) { return .None }
+    let rest = t[prefix.len()..t.len()]
+    let ascii_end = "'s profile"
+    if rest.ends_with(ascii_end) {
+        return .Some(rest[0..(rest.len() - ascii_end.len())].clone())
+    }
+    let curly_end = "’s profile"
+    if rest.ends_with(curly_end) {
+        return .Some(rest[0..(rest.len() - curly_end.len())].clone())
+    }
+    .None
+}
+
+/// Extracts `(app_participant_id, is_local)` from a Slack huddle tile DOM id.
+/// `huddle-grid-gridcell-<conn>_<user>` yields `<user>` so reconnects stay one person;
+/// `huddle-grid-gridcell-self_<user>` marks the local user's own tile.
+priv fn slack_person(dom_id: str) -> Option<(str, bool)> {
+    let id = dom_id.trim().clone()
+    if dom_id.starts_with(SLACK_TILE_ID_PREFIX) {
+        let rest = dom_id[SLACK_TILE_ID_PREFIX.len()..dom_id.len()]
+        let last_us: Option<u64> = .None
+        for i in 0..rest.len() {
+            if rest.byte(i) == '_' { last_us = .Some(i) }
+        }
+        if last_us is .Some(pos) {
+            let user = rest[(pos + 1)..rest.len()].trim()
+            if user.len() > 0 { id = user.clone() }
+        }
+    }
+    if id.len() == 0 { return .None }
+    .Some((id, dom_id.starts_with(SLACK_OWN_TILE_ID_PREFIX)))
+}
+
+priv fn slack_tile_name(tile: SlackTileRecord) -> Option<SpeakerName> {
+    if tile.overlay_names.len() > 0 {
+        let parts = split_byte(tile.overlay_names, 0x1fu8)
+        for p in parts {
+            if SpeakerName.parse(p) is .Some(nm) { return .Some(nm) }
+        }
+    }
+    if slack_profile_name(tile.title) is .Some(t) && SpeakerName.parse(t) is .Some(nm) {
+        return .Some(nm)
+    }
+    if slack_profile_name(tile.desc) is .Some(d) && SpeakerName.parse(d) is .Some(nm) {
+        return .Some(nm)
+    }
+    .None
+}
+
+priv fn parse_slack_snapshot(raw: str) -> Option<SlackSnapshot> {
+    if raw.len() == 0 { return .None }
+    let lines = split_byte(raw, '\n')
+    if lines.len() == 0 { return .None }
+    let hdr = split_byte(lines[0], '\t')
+    if hdr.len() < 4 || hdr[0] != "S" { return .None }
+    let sample_ns = spk_parse_u64(hdr[1])?
+    let took_ms = spk_parse_u64(hdr[2])?
+    let status = hdr[3].trim()
+    let cut_short = status == "cut_short"
+    let no_windows = status == "no_windows"
+    if !cut_short && !no_windows && status != "ok" { return .None }
+    let tiles: Vec<SlackTileRecord> = []
+    for i in 1..lines.len() {
+        let ln = lines[i]
+        if ln.len() == 0 { continue }
+        let cols = split_byte(ln, '\t')
+        if cols.len() < 7 || cols[0] != "T" { continue }
+        let .Some(win_idx) = spk_parse_u64(cols[1]) else { continue }
+        tiles.push(SlackTileRecord {
+            win_idx,
+            speaking: cols[2] == "1",
+            dom_id: cols[3].clone(),
+            overlay_names: cols[4].clone(),
+            title: cols[5].clone(),
+            desc: cols[6].clone(),
+        })
+    }
+    .Some(SlackSnapshot { sample_ns, took_ms, cut_short, no_windows, tiles })
+}
+
+priv fn observe_slack_snapshot(snap: SlackSnapshot) -> SpeakerObservation {
+    if snap.cut_short { return .Untrusted { reason: .CutShort } }
+    if snap.no_windows || snap.tiles.len() == 0 { return .NoCallWindow }
+    let first_win = snap.tiles[0].win_idx
+    for t in snap.tiles {
+        if t.win_idx != first_win { return .Untrusted { reason: .TwoWindows } }
+    }
+    let roster: Vec<ObservedParticipant> = []
+    let speaking: Vec<str> = []
+    let unknown_speaker = false
+    for tile in snap.tiles {
+        let .Some((id, is_local)) = slack_person(tile.dom_id) else {
+            if tile.speaking { unknown_speaker = true }
+            continue
+        }
+        if tile.speaking && !speaking.contains(id) {
+            speaking.push(id.clone())
+        }
+        let merged = for known in mut roster {
+            if known.id == id {
+                known.is_local = known.is_local || is_local
+                if known.name is .None { known.name = slack_tile_name(tile) }
+                break true
+            }
+        } else {
+            false
+        }
+        if !merged {
+            roster.push(ObservedParticipant { id, name: slack_tile_name(tile), is_local })
+        }
+    }
+    // Partition after building the roster so duplicate tiles have merged `is_local`.
+    let local_speakers: Vec<str> = []
+    let remote_speakers: Vec<str> = []
+    for id in speaking {
+        let is_loc = for p in roster {
+            if p.id == id && p.is_local { break true }
+        } else {
+            false
+        }
+        if is_loc { local_speakers.push(id.clone()) } else { remote_speakers.push(id.clone()) }
+    }
+    let local_speaking = local_speakers.len() > 0
+    let floor: Option<str> = if unknown_speaker {
+        .None
+    } else if remote_speakers.len() == 1 {
+        .Some(remote_speakers[0].clone())
+    } else if remote_speakers.len() == 0 && local_speakers.len() == 1 {
+        .Some(local_speakers[0].clone())
+    } else {
+        .None
+    }
+    .Active { roster, floor, local_speaking }
+}
+
+// --- `SpeakerPollState` (mirrors Rust Hex `speakers/reader.rs`) ------------------------------
+
+priv struct KnownParticipant {
+    app_id: str
+    key: ParticipantKey
+    has_written: bool
+    written_name: Option<SpeakerName>
+    written_local: bool
+}
+
+@derive(Copy, Eq)
+priv struct LastFloorSample {
+    at_ms: u64
+    holder: Option<ParticipantKey>
+    local_speaking: bool
+    streak: u8
+}
+
+pub struct SpeakerPollState {
+    priv next: ParticipantKey = ParticipantKey { num: 1u32 }
+    priv people: Vec<KnownParticipant> = []
+    priv last_floor: Option<LastFloorSample> = .None
+}
+
+pub fn SpeakerPollState.new() -> SpeakerPollState {
+    SpeakerPollState {}
+}
+
+pub fn SpeakerPollState.mark_unsaved(mut st: SpeakerPollState) {
+    st.last_floor = .None
+    for p in mut st.people { p.has_written = false }
+}
+
+priv fn SpeakerPollState.key_for(st: SpeakerPollState, app_id: str) -> Option<ParticipantKey> {
+    for p in st.people {
+        if p.app_id == app_id { return .Some(p.key) }
+    }
+    .None
+}
+
+pub fn SpeakerPollState.observe_timed(
+    mut st: SpeakerPollState,
+    at_ms: u64,
+    took_ms: u64,
+    obs: SpeakerObservation,
+) -> Vec<SpeakerEvidence> {
+    let out: Vec<SpeakerEvidence> = []
+    match obs {
+        SpeakerObservation.NoCallWindow => {
+            st.last_floor = .None
+        }
+        SpeakerObservation.Untrusted { reason } => {
+            st.last_floor = .None
+            out.push(.Untrusted { at_ms, reason })
+        }
+        SpeakerObservation.Active { roster, floor, local_speaking } => {
+            let met: Vec<ParticipantKey> = []
+            for p in roster {
+                let idx_opt: Option<u64> = .None
+                for i in 0..st.people.len() {
+                    if st.people[i].app_id == p.id {
+                        idx_opt = .Some(i)
+                        break
+                    }
+                }
+                let idx = match idx_opt {
+                    .Some(i) => i
+                    .None => {
+                        let key = st.next
+                        st.next = key.following()
+                        st.people.push(KnownParticipant {
+                            app_id: p.id.clone(),
+                            key,
+                            has_written: false,
+                            written_name: .None,
+                            written_local: false,
+                        })
+                        st.people.len() - 1
+                    }
+                }
+                let key = st.people[idx].key
+                if met.contains(key) { continue }
+                met.push(key)
+                let changed = !st.people[idx].has_written
+                    || st.people[idx].written_local != p.is_local
+                    || st.people[idx].written_name != p.name
+                if changed {
+                    out.push(.Participant {
+                        participant: SpeakerParticipant { key, name: p.name.clone(), is_local: p.is_local, at_ms },
+                    })
+                    st.people[idx].has_written = true
+                    st.people[idx].written_name = p.name.clone()
+                    st.people[idx].written_local = p.is_local
+                }
+            }
+            let introduced = out.len() > 0
+            let holder: Option<ParticipantKey> = match floor {
+                .None => .None
+                .Some(fid) => {
+                    let .Some(k) = st.key_for(fid) else {
+                        st.last_floor = .None
+                        return out
+                    }
+                    .Some(k)
+                }
+            }
+            let same: Option<LastFloorSample> = match st.last_floor {
+                .Some(prev) => if prev.holder == holder && prev.local_speaking == local_speaking && at_ms >= prev.at_ms {
+                    .Some(prev)
+                } else {
+                    .None
+                }
+                .None => .None
+            }
+            let confirm_hold = match same {
+                .Some(prev) => prev.streak == 1u8 && (holder.is_some() || local_speaking)
+                .None => false
+            }
+            let heartbeat_due = match same {
+                .Some(prev) => at_ms - prev.at_ms >= SPEAKER_FLOOR_HEARTBEAT_MS
+                .None => false
+            }
+            if same.is_none() || introduced || took_ms > SPEAKER_SLOW_LOOK_MS || confirm_hold || heartbeat_due {
+                out.push(.Floor { at_ms, holder, local_speaking, took_ms })
+                let streak: u8 = match same {
+                    .Some(_) => 2u8
+                    .None => 1u8
+                }
+                st.last_floor = .Some(LastFloorSample { at_ms, holder, local_speaking, streak })
+            }
+        }
+    }
+    out
+}

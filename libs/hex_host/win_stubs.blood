@@ -1,0 +1,106 @@
+/// Honest capability-gated Windows stubs for macOS-only CoreML cleanup v3 (13),
+/// Slack AX speakers (3), and EventKit calendar (4) (20 exports).
+///
+/// All 41 floating-overlay, annotation-renderer, and editor symbols are wired to native
+/// C11 implementations under `libs/hex_host/windows/`. Every remaining entry matches
+/// `libs/hex_host/host.blood` (plus the header-only `hex_mac_cleanup_run_v3` in
+/// `libs/hex_host/mac/hex_host.h`) and is strictly `@target(os: "windows")`.
+namespace hex_host
+
+// ---- CoreML cleanup v3 (13, macOS-only) ----
+
+@target(os: "windows")
+@export("hex_mac_cleanup_open")
+pub fn win_cleanup_open(_folder: [u8]) -> u64 { 0 }
+
+@target(os: "windows")
+@export("hex_mac_cleanup_open_async")
+pub fn win_cleanup_open_async(_folder: [u8]) -> u64 { 0 }
+
+@target(os: "windows")
+@export("hex_mac_cleanup_poll")
+pub fn win_cleanup_poll(_loader: u64, mut out_handle: [u64]) -> u64 {
+    if !out_handle.is_empty() { out_handle[0] = 0 }
+    2
+}
+
+@target(os: "windows")
+@export("hex_mac_cleanup_loader_close")
+pub fn win_cleanup_loader_close(_loader: u64) -> u64 { 1 }
+
+@target(os: "windows")
+@export("hex_mac_cleanup_run_v3")
+pub fn win_cleanup_run_v3(
+    _handle: u64, _ids: [i32],
+    mut _action: [f32], mut _left: [f32], mut _right: [f32], mut _casing: [f32], mut _span: [f32],
+) -> u64 { 0 }
+
+@target(os: "windows")
+@export("hex_mac_cleanup_run_v3_until")
+pub fn win_cleanup_run_v3_until(
+    _handle: u64, _deadline_ns: u64, _ids: [i32],
+    mut _action: [f32], mut _left: [f32], mut _right: [f32], mut _casing: [f32], mut _span: [f32],
+) -> u64 { 0 }
+
+@target(os: "windows")
+@export("hex_mac_cleanup_submit_v3")
+pub fn win_cleanup_submit_v3(_handle: u64, _deadline_ns: u64, _ids: [i32]) -> u64 { 0 }
+
+@target(os: "windows")
+@export("hex_mac_cleanup_job_state_v3")
+pub fn win_cleanup_job_state_v3(_job_handle: u64) -> u64 { 2 }
+
+@target(os: "windows")
+@export("hex_mac_cleanup_poll_v3")
+pub fn win_cleanup_poll_v3(
+    _job_handle: u64,
+    mut _action: [f32], mut _left: [f32], mut _right: [f32], mut _casing: [f32], mut _span: [f32],
+) -> u64 { 2 }
+
+@target(os: "windows")
+@export("hex_mac_cleanup_cancel_v3")
+pub fn win_cleanup_cancel_v3(_job_handle: u64) -> u64 { 1 }
+
+@target(os: "windows")
+@export("hex_mac_cleanup_warm_v3")
+pub fn win_cleanup_warm_v3() -> u64 { 0 }
+
+@target(os: "windows")
+@export("hex_mac_cleanup_close")
+pub fn win_cleanup_close(_handle: u64) -> u64 { 1 }
+
+@target(os: "windows")
+@export("hex_mac_cleanup_last_error")
+pub fn win_cleanup_last_error(mut out: [u8]) -> u64 {
+    win_write_utf8("CoreML cleanup v3 is macOS-only (not yet supported on Windows)", mut out)
+}
+
+// ---- Slack AX speakers (3, macOS-only) & calendar (4, T2) ----
+
+@target(os: "windows")
+@export("hex_mac_slack_speakers_start")
+pub fn win_slack_speakers_start() -> u64 { 0 }
+
+@target(os: "windows")
+@export("hex_mac_slack_speakers_stop")
+pub fn win_slack_speakers_stop() -> u64 { 1 }
+
+@target(os: "windows")
+@export("hex_mac_slack_speakers_poll")
+pub fn win_slack_speakers_poll(mut _out: [u8]) -> u64 { 0 }
+
+@target(os: "windows")
+@export("hex_mac_calendar_auth")
+pub fn win_calendar_auth() -> u64 { 0 }
+
+@target(os: "windows")
+@export("hex_mac_calendar_request_access")
+pub fn win_calendar_request_access() -> u64 { 0 }
+
+@target(os: "windows")
+@export("hex_mac_calendar_change_count")
+pub fn win_calendar_change_count() -> u64 { 0 }
+
+@target(os: "windows")
+@export("hex_mac_calendar_events")
+pub fn win_calendar_events(_from_ms: i64, _to_ms: i64, mut _out: [u8]) -> u64 { 0 }

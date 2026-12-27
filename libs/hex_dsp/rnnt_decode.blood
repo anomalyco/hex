@@ -1,0 +1,393 @@
+/// Pure-Blood SIMD RNN-T & NeMo FastConformer-TDT (Token-and-Duration Transducer) greedy decoder
+/// (`caps: []`, `0 unsafe`, `@budget(max_heap_allocs = 0)` across every steady-state kernel & step).
+///
+/// Bit-for-bit aligned with `transcribe.cpp` (`src/arch/parakeet/decoder.cpp`):
+/// - Start-of-sequence embedding (`last_token < 0` / `-1`): feeds `pred_hidden` zeros (`0.0f32`),
+///   NOT `embed_w[blank_id]`; once a non-blank token `tok >= 0` is emitted, feeds `embed_w[tok, :]`.
+/// - PyTorch `[i, f, g, o]` LSTM gate layout (`Wx @ in + Wh @ h_prev + b`):
+///   `i = sigmoid(g[0..H])`, `f = sigmoid(g[H..2H])`, `g_t = tanh(g[2H..3H])`, `o = sigmoid(g[3H..4H])`,
+///   `c' = f * c + i * g_t`, `h' = o * tanh(c')`.
+/// - Blank-emission predictor & `pred_proj` caching: `(state_h, state_c, last_token)` commit ONLY on
+///   non-blank emissions; consecutive blank steps reuse `next_h` and `pred_proj` without re-running LSTM.
+/// - Joint activations: `0 = ReLU`, `1 = tanh`, `2 = sigmoid`.
+/// - TDT duration advance, `blank + duration == 0` fast-forward, `tdt_max_symbols` stuck-loop guard,
+///   `tdt_global_budget` mode, entropy-normalized token confidence `p`, and stateful streaming decode.
+namespace hex_dsp
+
+priv const RNNT_HEAD_TDT: u32 = 0u32
+priv const RNNT_HEAD_RNNT: u32 = 1u32
+priv const RNNT_ACT_RELU: u32 = 0u32
+priv const RNNT_ACT_TANH: u32 = 1u32
+pub const RNNT_ACT_SIGMOID: u32 = 2u32
+priv const RNNT_ERR_BUFFER: i64 = -2
+priv const RNNT_ERR_INPUT: i64 = -3
+
+/// Pure-Blood / C11 configuration for RNN-T (`head_kind = 1`) and TDT (`head_kind = 0`) greedy decoding.
+@repr(C, nopad)
+@derive(Copy, abi.C, Eq, Show)
+pub struct RnntConfig {
+    pub head_kind: u32
+    pub d_enc: u32
+    pub pred_hidden: u32
+    pub pred_n_layers: u32
+    pub pred_vocab: u32
+    pub joint_h: u32
+    pub joint_n: u32
+    pub blank_id: u32
+    pub activation: u32
+    pub tdt_max_symbols: u32
+    pub tdt_global_budget: u32
+    pub n_durations: u32
+}
+
+pub fn RnntConfig.parakeet_tdt_v2() -> RnntConfig {
+    RnntConfig {
+        head_kind: RNNT_HEAD_TDT, d_enc: 1024u32, pred_hidden: 640u32, pred_n_layers: 2u32,
+        pred_vocab: 1025u32, joint_h: 640u32, joint_n: 1030u32, blank_id: 1024u32,
+        activation: RNNT_ACT_RELU, tdt_max_symbols: 10u32, tdt_global_budget: 0u32, n_durations: 5u32,
+    }
+}
+
+pub fn RnntConfig.parakeet_tdt_v3() -> RnntConfig {
+    RnntConfig {
+        head_kind: RNNT_HEAD_TDT, d_enc: 1024u32, pred_hidden: 640u32, pred_n_layers: 2u32,
+        pred_vocab: 8193u32, joint_h: 640u32, joint_n: 8198u32, blank_id: 8192u32,
+        activation: RNNT_ACT_RELU, tdt_max_symbols: 10u32, tdt_global_budget: 0u32, n_durations: 5u32,
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn RnntConfig.is_valid(cfg: RnntConfig) -> bool {
+    if cfg.head_kind != RNNT_HEAD_TDT && cfg.head_kind != RNNT_HEAD_RNNT { return false }
+    if cfg.d_enc == 0u32 || cfg.pred_hidden == 0u32 || cfg.pred_n_layers == 0u32 { return false }
+    if cfg.pred_vocab == 0u32 || cfg.joint_h == 0u32 || cfg.joint_n == 0u32 { return false }
+    if cfg.blank_id >= cfg.pred_vocab || cfg.activation > RNNT_ACT_SIGMOID { return false }
+    if cfg.head_kind == RNNT_HEAD_TDT {
+        if cfg.n_durations == 0u32 { return false }
+        if cfg.joint_n.to_u64() < cfg.pred_vocab.to_u64() + cfg.n_durations.to_u64() { return false }
+    } else if cfg.joint_n < cfg.pred_vocab {
+        return false
+    }
+    true
+}
+
+/// Emitted non-blank transducer token — binary-identical to C `struct transcribe_parakeet_emitted_token`.
+@repr(C, nopad)
+@derive(Copy, abi.C, Eq, Show)
+pub struct RnntToken {
+    pub id: i32
+    pub step_at_emit: i32
+    pub duration_frames: i32
+    pub p: f32
+}
+
+/// Reusable pre-allocated decode workspace so steady-state `rnnt_decode_greedy` calls perform
+/// **zero** per-step (and zero per-call after warm-up) heap allocations.
+pub struct RnntScratch {
+    priv enc_proj: Vec<f32>
+    priv state_h: Vec<f32>
+    priv state_c: Vec<f32>
+    priv next_h: Vec<f32>
+    priv next_c: Vec<f32>
+    priv zero_x: Vec<f32>
+    priv gates: Vec<f32>
+    priv pred_proj: Vec<f32>
+    priv joint_act: Vec<f32>
+    priv logits: Vec<f32>
+    priv probs: Vec<f32>
+}
+
+pub fn RnntScratch.new() -> RnntScratch {
+    RnntScratch {
+        enc_proj: [], state_h: [], state_c: [], next_h: [], next_c: [],
+        zero_x: [], gates: [], pred_proj: [], joint_act: [], logits: [], probs: [],
+    }
+}
+
+pub fn RnntScratch.with_capacity(cfg: RnntConfig, max_frames: u64) -> RnntScratch {
+    let sc = RnntScratch.new()
+    sc.ensure(cfg, max_frames)
+    sc
+}
+
+priv fn RnntScratch.ensure(mut sc: RnntScratch, cfg: RnntConfig, t_enc: u64) {
+    let h = cfg.pred_hidden.to_u64()
+    let lh = cfg.pred_n_layers.to_u64() * h
+    let four_h = 4 * h
+    let jh = cfg.joint_h.to_u64()
+    let jn = cfg.joint_n.to_u64()
+    let pv = cfg.pred_vocab.to_u64()
+    let ep_need = t_enc * jh
+    if sc.enc_proj.len() < ep_need { sc.enc_proj = Vec.filled(ep_need, 0.0f32) }
+    if sc.state_h.len() < lh { sc.state_h = Vec.filled(lh, 0.0f32) }
+    if sc.state_c.len() < lh { sc.state_c = Vec.filled(lh, 0.0f32) }
+    if sc.next_h.len() < lh { sc.next_h = Vec.filled(lh, 0.0f32) }
+    if sc.next_c.len() < lh { sc.next_c = Vec.filled(lh, 0.0f32) }
+    if sc.zero_x.len() < h { sc.zero_x = Vec.filled(h, 0.0f32) }
+    if sc.gates.len() < four_h { sc.gates = Vec.filled(four_h, 0.0f32) }
+    if sc.pred_proj.len() < jh { sc.pred_proj = Vec.filled(jh, 0.0f32) }
+    if sc.joint_act.len() < jh { sc.joint_act = Vec.filled(jh, 0.0f32) }
+    if sc.logits.len() < jn { sc.logits = Vec.filled(jn, 0.0f32) }
+    if sc.probs.len() < pv { sc.probs = Vec.filled(pv, 0.0f32) }
+}
+
+/// Executes one multi-layer predictor step + joint predictor projection (`pred_w @ h_top + pred_b`).
+/// Start state (`last_token < 0`) feeds `zero_x` (`[0.0f32; H]`); `last_token >= 0` feeds `embed_w[last_token]`.
+@budget(max_heap_allocs: 0)
+priv fn predictor_step_f32(
+    embed_w: [f32], lstm_wx: [f32], lstm_wh: [f32], lstm_b: [f32],
+    pred_w: [f32], pred_b: [f32], n_layers: u64, hidden: u64, joint_h: u64,
+    last_token: i32, zero_x: [f32], prev_h: [f32], prev_c: [f32],
+    mut next_h: [f32], mut next_c: [f32], mut gates: [f32], mut pred_proj: [f32],
+) -> bool {
+    let four_h = 4 * hidden
+    let mat_sz = four_h * hidden
+    for l in 0..n_layers {
+        let w_off = l * mat_sz
+        let b_off = l * four_h
+        let s_off = l * hidden
+        let wx_l = lstm_wx[w_off .. w_off + mat_sz]
+        let wh_l = lstm_wh[w_off .. w_off + mat_sz]
+        let b_l = lstm_b[b_off .. b_off + four_h]
+        let ph_l = prev_h[s_off .. s_off + hidden]
+        if l == 0 {
+            if last_token < 0i32 {
+                gemv_two_add_bias_f32(wx_l, zero_x[0..hidden], wh_l, ph_l, b_l, four_h, hidden, mut gates)
+            } else {
+                let e_off = last_token.to_u64() * hidden
+                gemv_two_add_bias_f32(wx_l, embed_w[e_off .. e_off + hidden], wh_l, ph_l, b_l, four_h, hidden, mut gates)
+            }
+        } else {
+            let prev_off = (l - 1) * hidden
+            gemv_two_add_bias_f32(wx_l, next_h[prev_off .. prev_off + hidden], wh_l, ph_l, b_l, four_h, hidden, mut gates)
+        }
+        let pc_l = prev_c[s_off .. s_off + hidden]
+        if !lstm_gates_step_f32(gates, pc_l, hidden, mut next_h[s_off .. s_off + hidden], mut next_c[s_off .. s_off + hidden]) {
+            return false
+        }
+    }
+    let top_off = (n_layers - 1) * hidden
+    gemv_add_bias_f32(pred_w, next_h[top_off .. top_off + hidden], pred_b, joint_h, hidden, mut pred_proj)
+    true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn commit_emitted_token(
+    pred_token: u32, emit_step: i32, dur_frames: i32, max_logit: f32, pv: u64, lh: u64,
+    mut sc: RnntScratch, mut out_tokens: [RnntToken], emitted: u64,
+) {
+    let tl = sc.logits.view_of()[0..pv]
+    let pr = std.buf.slice_mut<f32>(mut sc.probs.items, 0, pv)
+    let conf = token_confidence_f32(tl, max_logit, mut pr)
+    out_tokens[emitted] = RnntToken { id: pred_token.to_i32(), step_at_emit: emit_step, duration_frames: dur_frames, p: conf }
+    let nh = sc.next_h.view_of()[0..lh]
+    let sh = std.buf.slice_mut<f32>(mut sc.state_h.items, 0, lh)
+    copy_slice_f32(nh, mut sh, lh)
+    let nc = sc.next_c.view_of()[0..lh]
+    let sc_c = std.buf.slice_mut<f32>(mut sc.state_c.items, 0, lh)
+    copy_slice_f32(nc, mut sc_c, lh)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn joint_step_f32(
+    out_w: [f32], out_b: [f32], step: u64, jh: u64, jn: u64, activation: u32, mut sc: RnntScratch,
+) -> bool {
+    let ep_off = step * jh
+    let ep_row = sc.enc_proj.view_of()[ep_off .. ep_off + jh]
+    let pp = sc.pred_proj.view_of()[0..jh]
+    let ja = std.buf.slice_mut<f32>(mut sc.joint_act.items, 0, jh)
+    if !joint_activate_add_f32(ep_row, pp, jh, activation, mut ja) { return false }
+    let ja_ro = sc.joint_act.view_of()[0..jh]
+    let lg = std.buf.slice_mut<f32>(mut sc.logits.items, 0, jn)
+    gemv_add_bias_f32(out_w, ja_ro, out_b, jn, jh, mut lg)
+    true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rnnt_decode_core(
+    cfg: RnntConfig,
+    embed_w: [f32], lstm_wx: [f32], lstm_wh: [f32], lstm_b: [f32],
+    enc_w: [f32], enc_b: [f32], pred_w: [f32], pred_b: [f32], out_w: [f32], out_b: [f32],
+    tdt_durations: [i32], enc_out: [f32], t_enc: u64,
+    streaming: bool, frame_offset: i32,
+    mut io_h: [f32], mut io_c: [f32], mut io_last_token: [i32],
+    mut sc: RnntScratch, mut out_tokens: [RnntToken],
+) -> i64 {
+    let h = cfg.pred_hidden.to_u64()
+    let l_cnt = cfg.pred_n_layers.to_u64()
+    let lh = l_cnt * h
+    let four_h = 4 * h
+    let pv = cfg.pred_vocab.to_u64()
+    let d_enc = cfg.d_enc.to_u64()
+    let jh = cfg.joint_h.to_u64()
+    let jn = cfg.joint_n.to_u64()
+    let n_dur = cfg.n_durations.to_u64()
+    let is_tdt = cfg.head_kind == RNNT_HEAD_TDT
+
+    let ep = std.buf.slice_mut<f32>(mut sc.enc_proj.items, 0, t_enc * jh)
+    precompute_enc_proj_f32(enc_w, enc_b, enc_out, t_enc, jh, d_enc, mut ep)
+
+    let last_token: i32 = -1i32
+    let sh0 = std.buf.slice_mut<f32>(mut sc.state_h.items, 0, lh)
+    let sc0 = std.buf.slice_mut<f32>(mut sc.state_c.items, 0, lh)
+    if streaming {
+        copy_slice_f32(io_h, mut sh0, lh)
+        copy_slice_f32(io_c, mut sc0, lh)
+        last_token = io_last_token[0]
+    } else {
+        zero_slice_f32(mut sh0, lh)
+        zero_slice_f32(mut sc0, lh)
+    }
+
+    let step: u64 = 0
+    let new_symbols: u32 = 0u32
+    let max_iters: u64 = 16 * t_enc + 1024
+    let iter: u64 = 0
+    let predictor_dirty = true
+    let global_budget = is_tdt && cfg.tdt_global_budget != 0u32
+    let steps_remaining: i64 = cfg.tdt_max_symbols.to_i64() * t_enc.to_i64()
+    let emitted: u64 = 0
+
+    while step < t_enc && iter < max_iters && (!global_budget || steps_remaining > 0) {
+        iter += 1
+        if predictor_dirty {
+            let zx = sc.zero_x.view_of()[0..h]
+            let sh = sc.state_h.view_of()[0..lh]
+            let sc_c = sc.state_c.view_of()[0..lh]
+            let nh = std.buf.slice_mut<f32>(mut sc.next_h.items, 0, lh)
+            let nc = std.buf.slice_mut<f32>(mut sc.next_c.items, 0, lh)
+            let gt = std.buf.slice_mut<f32>(mut sc.gates.items, 0, four_h)
+            let pp = std.buf.slice_mut<f32>(mut sc.pred_proj.items, 0, jh)
+            if !predictor_step_f32(
+                embed_w, lstm_wx, lstm_wh, lstm_b, pred_w, pred_b,
+                l_cnt, h, jh, last_token, zx, sh, sc_c, mut nh, mut nc, mut gt, mut pp,
+            ) { return RNNT_ERR_INPUT }
+            predictor_dirty = false
+        }
+        if !joint_step_f32(out_w, out_b, step, jh, jn, cfg.activation, mut sc) { return RNNT_ERR_INPUT }
+
+        let lg_view = sc.logits.view_of()[0..jn]
+        let tok_res = argmax_f32(lg_view[0..pv])
+        if tok_res.valid == 0u32 { return RNNT_ERR_INPUT }
+        let pred_token = tok_res.index
+        let is_blank = pred_token == cfg.blank_id
+
+        if is_tdt {
+            let dur_res = argmax_f32(lg_view[pv .. pv + n_dur])
+            if dur_res.valid == 0u32 { return RNNT_ERR_INPUT }
+            let dur_i32 = tdt_durations[dur_res.index.to_u64()]
+            if dur_i32 < 0i32 { return RNNT_ERR_INPUT }
+            let duration = dur_i32.to_u64()
+
+            if !is_blank {
+                if emitted >= out_tokens.len() { return RNNT_ERR_BUFFER }
+                commit_emitted_token(pred_token, frame_offset + step.to_i32(), dur_i32, tok_res.value, pv, lh, mut sc, mut out_tokens, emitted)
+                emitted += 1
+                last_token = pred_token.to_i32()
+                predictor_dirty = true
+            }
+
+            if global_budget {
+                step += if is_blank && duration == 0 { 1 } else { duration }
+                steps_remaining -= 1
+            } else {
+                step += duration
+                new_symbols += 1u32
+                if duration != 0 {
+                    new_symbols = 0u32
+                } else if cfg.tdt_max_symbols > 0u32 && new_symbols >= cfg.tdt_max_symbols {
+                    step += 1
+                    new_symbols = 0u32
+                } else if is_blank && cfg.tdt_max_symbols > 0u32 {
+                    let skip = (cfg.tdt_max_symbols - new_symbols).to_u64()
+                    if skip > 0 && iter + skip < max_iters {
+                        iter += skip
+                        step += 1
+                        new_symbols = 0u32
+                    }
+                }
+            }
+        } else if is_blank {
+            step += 1
+            new_symbols = 0u32
+        } else {
+            if emitted >= out_tokens.len() { return RNNT_ERR_BUFFER }
+            commit_emitted_token(pred_token, frame_offset + step.to_i32(), 1i32, tok_res.value, pv, lh, mut sc, mut out_tokens, emitted)
+            emitted += 1
+            last_token = pred_token.to_i32()
+            predictor_dirty = true
+
+            new_symbols += 1u32
+            if cfg.tdt_max_symbols > 0u32 && new_symbols >= cfg.tdt_max_symbols {
+                step += 1
+                new_symbols = 0u32
+            }
+        }
+    }
+
+    if iter >= max_iters && !global_budget { return RNNT_ERR_INPUT }
+
+    if streaming {
+        let sh = sc.state_h.view_of()[0..lh]
+        let sc_c = sc.state_c.view_of()[0..lh]
+        copy_slice_f32(sh, mut io_h, lh)
+        copy_slice_f32(sc_c, mut io_c, lh)
+        io_last_token[0] = last_token
+    }
+    emitted.to_i64()
+}
+
+/// End-to-end pure-Blood RNN-T & TDT greedy decoder supporting both 1-shot offline (`streaming: false`)
+/// and stateful chunked streaming (`streaming: true`, updating `io_h`, `io_c`, `io_last_token` in place
+/// and offsetting emitted timestamps by `frame_offset`).
+/// Returns emitted token count (`>= 0`), `-2` (`RNNT_ERR_BUFFER`) on undersized output/state buffers,
+/// or `-3` (`RNNT_ERR_INPUT`) on invalid configuration, weight dimensions, or runaway iteration cap.
+pub fn rnnt_decode_greedy(
+    cfg: RnntConfig,
+    embed_w: [f32], lstm_wx: [f32], lstm_wh: [f32], lstm_b: [f32],
+    enc_w: [f32], enc_b: [f32], pred_w: [f32], pred_b: [f32], out_w: [f32], out_b: [f32],
+    tdt_durations: [i32], enc_out: [f32], t_enc: u64,
+    streaming: bool, frame_offset: i32,
+    mut io_h: [f32], mut io_c: [f32], mut io_last_token: [i32],
+    mut sc: RnntScratch, mut out_tokens: [RnntToken],
+) -> i64 {
+    if !cfg.is_valid() || frame_offset < 0i32 { return RNNT_ERR_INPUT }
+    let h = cfg.pred_hidden.to_u64()
+    let l_cnt = cfg.pred_n_layers.to_u64()
+    let pv = cfg.pred_vocab.to_u64()
+    let d_enc = cfg.d_enc.to_u64()
+    let jh = cfg.joint_h.to_u64()
+    let jn = cfg.joint_n.to_u64()
+    if l_cnt > 32 || h > 65_536 || pv > 1_048_576 || d_enc > 65_536 || jh > 65_536 || jn > 1_048_576 {
+        return RNNT_ERR_INPUT
+    }
+    let lh = l_cnt * h
+    let four_h = 4 * h
+    let mat_sz = four_h * h
+
+    if embed_w.len() < pv * h { return RNNT_ERR_INPUT }
+    if lstm_wx.len() < l_cnt * mat_sz || lstm_wh.len() < l_cnt * mat_sz || lstm_b.len() < l_cnt * four_h {
+        return RNNT_ERR_INPUT
+    }
+    if enc_w.len() < jh * d_enc || (enc_b.len() != 0 && enc_b.len() < jh) { return RNNT_ERR_INPUT }
+    if pred_w.len() < jh * h || (pred_b.len() != 0 && pred_b.len() < jh) { return RNNT_ERR_INPUT }
+    if out_w.len() < jn * jh || (out_b.len() != 0 && out_b.len() < jn) { return RNNT_ERR_INPUT }
+    if cfg.head_kind == RNNT_HEAD_TDT {
+        let nd = cfg.n_durations.to_u64()
+        if tdt_durations.len() < nd { return RNNT_ERR_INPUT }
+        for i in 0..nd { if tdt_durations[i] < 0i32 { return RNNT_ERR_INPUT } }
+    }
+    if streaming {
+        if io_h.len() < lh || io_c.len() < lh || io_last_token.len() < 1 { return RNNT_ERR_BUFFER }
+        if io_last_token[0] >= cfg.pred_vocab.to_i32() { return RNNT_ERR_INPUT }
+    }
+    if t_enc == 0 { return 0 }
+    if t_enc > enc_out.len() / d_enc { return RNNT_ERR_INPUT }
+
+    sc.ensure(cfg, t_enc)
+    rnnt_decode_core(
+        cfg, embed_w, lstm_wx, lstm_wh, lstm_b, enc_w, enc_b, pred_w, pred_b, out_w, out_b,
+        tdt_durations, enc_out, t_enc, streaming, frame_offset,
+        mut io_h, mut io_c, mut io_last_token, mut sc, mut out_tokens,
+    )
+}

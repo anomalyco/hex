@@ -1,0 +1,720 @@
+/// Pure-Blood Meeting Capsule formatting, sizing, corner/Wayland placement math, and
+/// `MeetingCapsuleState` animation/pointer/action-queue state machine.
+/// Zero `hex_host` calls and zero `ui.WindowHost` requirements.
+namespace hex
+
+// --- Pure formatting, sizing, and corner geometry -----------------------------------------------
+
+@budget(max_heap_allocs: 0)
+priv fn mcap_clamp_level(level: f32) -> f32 {
+    if !(level >= 0.0) { 0.0 } else if level > 1.0 { 1.0 } else { level }
+}
+
+priv fn mcap_elapsed_string(secs: u64) -> str {
+    let h = secs / 3600
+    let m = (secs % 3600) / 60
+    let s = secs % 60
+    let out = ""
+    if h > 0 {
+        std.text.push_u64(mut out, h)
+        out.push(":")
+    }
+    if m < 10 { out.push("0") }
+    std.text.push_u64(mut out, m)
+    out.push(":")
+    if s < 10 { out.push("0") }
+    std.text.push_u64(mut out, s)
+    out
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mcap_timer_width(secs: u64, measured: f32) -> f32 {
+    let h = secs / 3600
+    let base: f32 = if h == 0 {
+        42.0
+    } else {
+        let extra: u64 = 0
+        let t = h
+        while t >= 10 {
+            extra += 1
+            t /= 10
+        }
+        58.0 + extra.to_f32() * 8.0
+    }
+    if measured > 0.0 { hex_dsp.f32_max(38.0, std.f32.ceil(measured) + 2.0) } else { base }
+}
+
+priv fn mcap_auto_subtitle(raw: str) -> str {
+    raw.replace(" call — ", " · ").replace(" — ", " · ").trim().clone()
+}
+
+priv fn mcap_call_ended_title(raw: str) -> str {
+    let t = raw.trim().clone()
+    if t.is_empty() { return "Call ended" }
+    if t.starts_with("Microsoft Teams") {
+        t = "Teams${t[15..t.len()]}"
+    } else if t.starts_with("Slack Huddle") {
+        t = "Slack${t[12..t.len()]}"
+    }
+    if std.text.lower(t).ends_with("ended") { t } else { "${t} call ended" }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mcap_recording_row_count(flags: u64) -> u64 {
+    if (flags & (CAPSULE_FLAG_PAUSED | CAPSULE_FLAG_MIC_MUTED | CAPSULE_FLAG_SHOW_SWITCHES)) != 0 { 6 } else { 4 }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mcap_est_w(label: str, size_pt: f32, cached: f32, scale_hint: f32) -> f32 {
+    if cached > 0.0 { std.f32.ceil(cached) } else { std.f32.ceil(approx_text_w(label, size_pt) * scale_hint) }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mcap_btn_w(label: str, cached: f32, pad: f32, scale_hint: f32) -> f32 {
+    mcap_est_w(label, DS_FONT_CONTROL, cached, scale_hint) + pad
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mcap_compute_size(kind: u64, expanded: bool, flags: u64, elapsed_sec: u64, title: str, subtitle: str, m: CapsuleTextMetrics) -> (f32, f32) {
+    let sc = if m.scale_hint > 0.5 { m.scale_hint } else { 1.12 }
+    if kind == MCAP_KIND_RECORDING {
+        if !expanded {
+            let tw = mcap_timer_width(elapsed_sec, m.timer_w)
+            return (min_f32(MCAP_PANEL_W, MCAP_REST_PL + MCAP_FIELD_REST_W + MCAP_METER_GAP + tw + MCAP_REST_PX), MCAP_HEADER_H)
+        }
+        let n = mcap_recording_row_count(flags)
+        return (MCAP_PANEL_W, MCAP_HEADER_H + n.to_f32() * MCAP_ROW_H + (n - 1).to_f32() * MCAP_ROW_GAP + MCAP_PAD)
+    }
+    if kind == MCAP_KIND_OFFER {
+        let lead = MCAP_OFFER_MARK_X + MCAP_OFFER_MARK_SZ + MCAP_OFFER_MARK_GAP
+        if !expanded {
+            let text_w = hex_dsp.f32_clamp(mcap_est_w(title, DS_FONT_BODY, m.title_w, sc) + 2.0, 28.0, 280.0)
+            let more_w = if !subtitle.is_empty() { MCAP_OFFER_MORE_W + MCAP_OFFER_GAP } else { 0.0 }
+            let act_w = more_w + mcap_btn_w("Not now", m.btn_not_now_w, 22.0, sc) + MCAP_OFFER_GAP + mcap_btn_w("Record", m.btn_record_w, 22.0, sc)
+            return (std.f32.ceil(lead + text_w + MCAP_OFFER_GROUP_GAP + act_w + MCAP_OFFER_PR), MCAP_BANNER_H)
+        }
+        let prov = if !subtitle.is_empty() { subtitle } else { title }
+        let prov_c = if !subtitle.is_empty() { m.subtitle_w } else { m.title_w }
+        let text_w = hex_dsp.f32_clamp(hex_dsp.f32_max(mcap_est_w(prov, DS_FONT_BODY, prov_c, sc), mcap_est_w("Change anytime in Settings", DS_FONT_MICRO, m.rules_hint_w, sc)) + 2.0, 60.0, 280.0)
+        let always_w = if (flags & CAP_FLAG_OFFER_CAN_ALWAYS) != 0 { MCAP_OFFER_GAP + mcap_btn_w("Always record", m.btn_always_w, 22.0, sc) } else { 0.0 }
+        let act_w = mcap_btn_w("Cancel", m.btn_cancel_w, 22.0, sc) + MCAP_OFFER_GAP + mcap_btn_w("Don't offer", m.btn_never_w, 22.0, sc) + always_w
+        return (std.f32.ceil(lead + text_w + MCAP_OFFER_GROUP_GAP + act_w + MCAP_OFFER_PR), MCAP_BANNER_H)
+    }
+    if kind == MCAP_KIND_CALL_ENDED {
+        let stop_w = hex_dsp.f32_max(mcap_btn_w("Stop now", m.btn_stop_now_w, 24.0, sc), mcap_btn_w("Stop & transcribe", m.btn_stop_tx_w, 24.0, sc))
+        let keep_w = mcap_btn_w("Keep recording", m.btn_keep_w, 24.0, sc)
+        return (hex_dsp.f32_max(452.0, std.f32.ceil(MCAP_PAD + MCAP_RING_SIZE + MCAP_BODY_GAP + 148.0 + MCAP_BODY_GAP + keep_w + MCAP_PAD + stop_w + MCAP_PAD)), MCAP_BANNER_H)
+    }
+    if kind == MCAP_KIND_REMINDER { return (512.0, MCAP_BANNER_H) }
+    if kind == MCAP_KIND_SAVED { return (MCAP_PANEL_W, MCAP_SAVED_H) }
+    if kind == MCAP_KIND_AUTO_REC {
+        let stop_w = mcap_btn_w("Stop", m.btn_stop_w, 24.0, sc)
+        return (hex_dsp.f32_max(292.0, std.f32.ceil(MCAP_ICON_INSET + MCAP_ICON_TILE + MCAP_BODY_GAP + 116.0 + MCAP_BODY_GAP + stop_w + MCAP_PAD + MCAP_ROW_H + MCAP_PAD)), MCAP_BANNER_H)
+    }
+    (150.0, MCAP_HEADER_H)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mcap_field_width_for(kind: u64, pill_w: f32, elapsed_sec: u64, timer_measured: f32) -> f32 {
+    if kind != MCAP_KIND_RECORDING { return MCAP_FIELD_REST_W }
+    hex_dsp.f32_max(40.0, pill_w - MCAP_REST_PL - MCAP_REST_PX - MCAP_METER_GAP - mcap_timer_width(elapsed_sec, timer_measured))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mcap_corner_is_right(c: CapsuleCorner) -> bool { c is .TopRight || c is .BottomRight }
+
+@budget(max_heap_allocs: 0)
+priv fn mcap_corner_is_bottom(c: CapsuleCorner) -> bool { c is .BottomLeft || c is .BottomRight }
+
+@budget(max_heap_allocs: 0)
+priv fn mcap_corner_origin(corner: CapsuleCorner, w: f32, h: f32, vis: ui.Rect) -> (f32, f32) {
+    let raw_x = if mcap_corner_is_right(corner) { vis.x + vis.w - MCAP_SCREEN_MARGIN - w } else { vis.x + MCAP_SCREEN_MARGIN }
+    let raw_y = if mcap_corner_is_bottom(corner) { vis.y + vis.h - MCAP_SCREEN_MARGIN - h } else { vis.y + MCAP_SCREEN_MARGIN }
+    let max_x = hex_dsp.f32_max(vis.x, vis.x + vis.w - w)
+    let max_y = hex_dsp.f32_max(vis.y, vis.y + vis.h - h)
+    (std.f32.round(hex_dsp.f32_clamp(raw_x, vis.x, max_x)), std.f32.round(hex_dsp.f32_clamp(raw_y, vis.y, max_y)))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mcap_nearest_corner(mid_x: f32, mid_y: f32, w: f32, h: f32, vis: ui.Rect) -> CapsuleCorner {
+    let best = CapsuleCorner.TopLeft
+    let best_d: f32 = 1.0e30
+    for code in 0..4u64 {
+        let c = CapsuleCorner.from_code(code)
+        let (ox, oy) = mcap_corner_origin(c, w, h, vis)
+        let dx = (ox + w * 0.5) - mid_x
+        let dy = (oy + h * 0.5) - mid_y
+        let d = dx * dx + dy * dy
+        if d < best_d {
+            best_d = d
+            best = c
+        }
+    }
+    best
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mcap_pill_in_bounds(bw: f32, bh: f32, pw: f32, ph: f32, corner: CapsuleCorner, centered: bool) -> ui.Rect {
+    if centered { return ui.Rect.new(std.f32.round((bw - pw) * 0.5), std.f32.round((bh - ph) * 0.5), pw, ph) }
+    let x = if mcap_corner_is_right(corner) { bw - pw } else { 0.0 }
+    let y = if mcap_corner_is_bottom(corner) { bh - ph } else { 0.0 }
+    ui.Rect.new(x, y, pw, ph)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mcap_wayland_options(corner: CapsuleCorner) -> ui.WaylandOptions {
+    let m: i32 = 12i32
+    let right = mcap_corner_is_right(corner)
+    let bottom = mcap_corner_is_bottom(corner)
+    ui.WaylandOptions {
+        layer: .Some(.Top),
+        top: if bottom { .None } else { .Some(m) },
+        right: if right { .Some(m) } else { .None },
+        bottom: if bottom { .Some(m) } else { .None },
+        left: if right { .None } else { .Some(m) },
+        exclusive_zone: 0,
+        keyboard: .None,
+    }
+}
+
+priv fn mcap_new_wave_scope() -> DotScope {
+    let t = ScopeTuning.default()
+    t.columns = MCAP_WAVE_COLS
+    t.rows = MCAP_WAVE_ROWS
+    t.spacing_pt = MCAP_WAVE_PITCH
+    t.recording_width_pt = MCAP_FIELD_REST_W
+    t.processing_width_pt = MCAP_FIELD_REST_W
+    t.height_pt = MCAP_WAVE_PLATE_H
+    t.history_speed = 150.0
+    DotScope.new(t)
+}
+
+// --- Pure MeetingCapsuleState -------------------------------------------------------------------
+
+pub struct MeetingCapsuleState {
+    priv kind: u64 = 0
+    priv corner: CapsuleCorner = CapsuleCorner.TopRight
+    priv flags: u64 = 0
+    priv elapsed_sec: u64 = 0
+    priv elapsed_base_sec: u64 = 0
+    priv elapsed_base_ns: u64 = 0
+    priv elapsed_valid: bool = false
+    priv countdown_base_sec: u64 = 0
+    priv countdown_base_ns: u64 = 0
+    priv countdown_valid: bool = false
+    priv countdown_rem: f32 = 0.0
+    priv stay_left_s: f32 = 0.0
+    priv stay_resume_ns: u64 = 0
+    priv stay_running: bool = false
+    priv stay_past: f32 = 0.0
+    priv level: f32 = 0.0
+    priv title: str = ""
+    priv subtitle: str = ""
+    priv url: str = ""
+    priv fit_title: str = ""
+    priv metrics: CapsuleTextMetrics = CapsuleTextMetrics {}
+    priv metrics_dirty: bool = true
+    priv prefer_dark: bool = true
+    priv reduced_motion: bool = false
+    priv expanded: bool = false
+    priv pinned_expanded: bool = false
+    priv exiting: bool = false
+    priv stage_moving: bool = false
+    priv target_w: f32 = 150.0
+    priv target_h: f32 = MCAP_HEADER_H
+    priv stage: CapStage = CapStage {}
+    priv throw_st: CapThrow = CapThrow {}
+    priv wave: Option<DotScope> = .None
+    priv wave_presence: f32 = 0.0
+    priv wave_presence_vel: f32 = 0.0
+    priv wave_presence_target: f32 = 0.0
+    priv pointer_inside: bool = false
+    priv pointer_in_target: bool = false
+    priv hover_exit_deadline_ns: u64 = 0
+    priv hovered_tag: u64 = 0
+    priv pressed_tag: u64 = 0
+    priv dragging: bool = false
+    priv drag_moved: bool = false
+    priv down_x: f32 = 0.0
+    priv down_y: f32 = 0.0
+    priv last_tick_ns: u64 = 0
+    priv next_wake_ns: u64 = 0
+    priv dirty: bool = false
+    priv actions: Vec<u64> = []
+}
+
+@budget(max_heap_allocs: 0)
+pub fn MeetingCapsuleState.resolved_dark(st: MeetingCapsuleState) -> bool {
+    st.kind == MCAP_KIND_RECORDING || st.kind == MCAP_KIND_SAVED || st.prefer_dark
+}
+
+@budget(max_heap_allocs: 0)
+pub fn MeetingCapsuleState.anim_w(st: MeetingCapsuleState) -> f32 {
+    if st.stage.initialized { std.f32.round(st.stage.w.x * 64.0) / 64.0 } else { st.target_w }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn MeetingCapsuleState.anim_h(st: MeetingCapsuleState) -> f32 {
+    if st.stage.initialized { std.f32.round(st.stage.h.x * 64.0) / 64.0 } else { st.target_h }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn MeetingCapsuleState.wave_active(st: MeetingCapsuleState) -> bool {
+    if st.kind != MCAP_KIND_RECORDING || st.exiting { return false }
+    let rms = if (st.flags & CAPSULE_FLAG_PAUSED) != 0 { 0.0 } else { st.level }
+    rms >= MCAP_WAVE_FLOOR || st.wave_presence > 0.001
+}
+
+/// 0 = idle (zero spin), 1 = 30 Hz ring drain, 2 = 60 Hz waveform, 3 = 120 Hz spring/glide/exit.
+@budget(max_heap_allocs: 0)
+pub fn MeetingCapsuleState.anim_tier(st: MeetingCapsuleState) -> u8 {
+    if st.kind == MCAP_KIND_HIDDEN { return 0u8 }
+    if st.stage_moving || st.throw_st.gliding || st.exiting { return 3u8 }
+    if st.wave_active() { return 2u8 }
+    if (st.kind == MCAP_KIND_CALL_ENDED && st.countdown_base_sec > 0 && st.countdown_rem > 0.0)
+        || (st.kind == MCAP_KIND_OFFER && st.countdown_base_sec > 0 && st.countdown_rem > 0.0)
+        || (st.kind == MCAP_KIND_SAVED && st.stay_running && st.stay_past < 1.0) {
+        return 1u8
+    }
+    0u8
+}
+
+@budget(max_heap_allocs: 0)
+pub fn MeetingCapsuleState.next_deadline_ns(st: MeetingCapsuleState) -> u64 {
+    if st.kind == MCAP_KIND_HIDDEN { return 0 }
+    let a = if st.anim_tier() > 0u8 { st.next_wake_ns } else { 0 }
+    let b = st.hover_exit_deadline_ns
+    if a == 0 { b } else if b == 0 { a } else if a < b { a } else { b }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn MeetingCapsuleState.arm_wake(mut st: MeetingCapsuleState, now_ns: u64) {
+    let tier = st.anim_tier()
+    if tier == 0u8 {
+        st.next_wake_ns = 0
+        st.last_tick_ns = 0
+        return
+    }
+    let gap = if tier == 3u8 { MCAP_TICK_FAST_NS } else if tier == 2u8 { MCAP_TICK_WAVE_NS } else { MCAP_TICK_RING_NS }
+    st.next_wake_ns = meeting_sat_add_u64(now_ns, gap)
+}
+
+pub fn MeetingCapsuleState.push_action(mut st: MeetingCapsuleState, tag: u64) {
+    if tag > 0 && st.actions.len() < MCAP_ACTION_CAP { st.actions.push(tag) }
+}
+
+pub fn MeetingCapsuleState.pop_action(mut st: MeetingCapsuleState) -> u64 {
+    if st.actions.is_empty() { return 0 }
+    let first = st.actions[0]
+    let n = st.actions.len()
+    for i in 1..n { st.actions[i - 1] = st.actions[i] }
+    st.actions.truncate(n - 1)
+    first
+}
+
+@budget(max_heap_allocs: 0)
+pub fn MeetingCapsuleState.cur_elapsed(st: MeetingCapsuleState, now_ns: u64) -> u64 {
+    if st.kind == MCAP_KIND_SAVED || !st.elapsed_valid || (st.flags & CAPSULE_FLAG_PAUSED) != 0 { return st.elapsed_base_sec }
+    let extra = if now_ns > st.elapsed_base_ns { (now_ns - st.elapsed_base_ns) / 1_000_000_000 } else { 0 }
+    meeting_sat_add_u64(st.elapsed_base_sec, extra)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn MeetingCapsuleState.cur_countdown(st: MeetingCapsuleState, now_ns: u64) -> f32 {
+    if !st.countdown_valid || st.countdown_base_sec == 0 { return 0.0 }
+    let dt = if now_ns > st.countdown_base_ns { (now_ns - st.countdown_base_ns).to_f32() / 1_000_000_000.0 } else { 0.0 }
+    hex_dsp.f32_max(0.0, st.countdown_base_sec.to_f32() - dt)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn MeetingCapsuleState.cur_stay_past(st: MeetingCapsuleState, now_ns: u64) -> f32 {
+    let dt = if st.stay_running && now_ns > st.stay_resume_ns { (now_ns - st.stay_resume_ns).to_f32() / 1_000_000_000.0 } else { 0.0 }
+    let left = hex_dsp.f32_clamp(st.stay_left_s - dt, 0.0, MCAP_READY_STAY_S)
+    1.0 - left / MCAP_READY_STAY_S
+}
+
+@budget(max_heap_allocs: 0)
+pub fn MeetingCapsuleState.recompute_target(mut st: MeetingCapsuleState) {
+    let (w, h) = mcap_compute_size(st.kind, st.expanded, st.flags, st.elapsed_sec, st.title, st.subtitle, st.metrics)
+    st.target_w = w
+    st.target_h = h
+}
+
+@budget(max_heap_allocs: 0)
+pub fn MeetingCapsuleState.cancel_drag(mut st: MeetingCapsuleState) {
+    st.dragging = false
+    st.drag_moved = false
+    st.pressed_tag = 0
+    st.hovered_tag = 0
+}
+
+@budget(max_heap_allocs: 0)
+pub fn MeetingCapsuleState.finish_exit(mut st: MeetingCapsuleState) {
+    st.exiting = false
+    st.stage_moving = false
+    st.kind = MCAP_KIND_HIDDEN
+    st.expanded = false
+    st.pinned_expanded = false
+    st.elapsed_valid = false
+    st.countdown_valid = false
+    st.stay_running = false
+    st.flags = 0
+    st.hover_exit_deadline_ns = 0
+    st.pointer_inside = false
+    st.pointer_in_target = false
+    st.wave_presence = 0.0
+    st.wave_presence_vel = 0.0
+    st.wave_presence_target = 0.0
+    st.stage = CapStage {}
+    st.throw_st = CapThrow {}
+    st.last_tick_ns = 0
+    st.next_wake_ns = 0
+    st.dirty = true
+}
+
+pub fn MeetingCapsuleState.hide(mut st: MeetingCapsuleState, visible: bool, now_ns: u64) {
+    st.cancel_drag()
+    st.pointer_inside = false
+    st.pointer_in_target = false
+    st.hover_exit_deadline_ns = 0
+    st.throw_st = CapThrow {}
+    if st.kind == MCAP_KIND_HIDDEN { return }
+    if !visible {
+        st.finish_exit()
+        return
+    }
+    st.exiting = true
+    st.stage_moving = true
+    st.dirty = true
+    st.arm_wake(now_ns)
+}
+
+pub fn MeetingCapsuleState.apply_update(
+    mut st: MeetingCapsuleState, raw_kind: u64, corner: CapsuleCorner, raw_flags: u64,
+    elapsed: u64, countdown: u64, level: f32, title: str, subtitle: str, url: str,
+    prefer_dark: bool, now_ns: u64,
+) {
+    let kind = if raw_kind > MCAP_KIND_AUTO_REC { MCAP_KIND_HIDDEN } else { raw_kind }
+    if kind == MCAP_KIND_HIDDEN {
+        st.hide(st.stage.initialized, now_ns)
+        return
+    }
+    let nf = if kind == MCAP_KIND_RECORDING || kind == MCAP_KIND_SAVED { raw_flags & CAPSULE_FLAG_MASK }
+        else if kind == MCAP_KIND_OFFER { raw_flags & CAPSULE_FLAG_OFFER_MASK } else { 0 }
+    if prefer_dark != st.prefer_dark {
+        st.prefer_dark = prefer_dark
+        st.dirty = true
+    }
+    if !st.exiting && st.kind == MCAP_KIND_RECORDING && kind == MCAP_KIND_RECORDING && st.stage.initialized
+        && st.corner == corner && st.flags == nf && st.elapsed_valid
+        && title == st.title && subtitle == st.subtitle && url == st.url {
+        st.level = mcap_clamp_level(level)
+        if elapsed != st.elapsed_base_sec {
+            let old_tw = mcap_timer_width(st.elapsed_base_sec, 0.0)
+            let new_tw = mcap_timer_width(elapsed, 0.0)
+            st.elapsed_base_sec = elapsed
+            st.elapsed_base_ns = now_ns
+            st.elapsed_sec = elapsed
+            if old_tw != new_tw {
+                st.metrics_dirty = true
+                st.recompute_target()
+                st.stage_moving = true
+            }
+            st.dirty = true
+        }
+        if st.next_wake_ns == 0 { st.arm_wake(now_ns) }
+        return
+    }
+    let was_hidden = st.kind == MCAP_KIND_HIDDEN || !st.stage.initialized
+    let kind_changed = st.kind != kind || st.exiting
+    st.exiting = false
+    st.hover_exit_deadline_ns = 0
+    if kind_changed || (kind == MCAP_KIND_OFFER && title != st.title) {
+        if !kind_changed && kind == MCAP_KIND_OFFER && st.expanded { st.push_action(MCAP_TAG_OFFER_CANCEL) }
+        st.expanded = false
+        st.pinned_expanded = false
+        st.cancel_drag()
+        st.throw_st = CapThrow {}
+        if kind == MCAP_KIND_RECORDING {
+            st.wave = .Some(mcap_new_wave_scope())
+            st.wave_presence = 0.0
+            st.wave_presence_vel = 0.0
+            st.wave_presence_target = 0.0
+        }
+        if kind == MCAP_KIND_SAVED {
+            st.stay_left_s = MCAP_READY_STAY_S
+            st.stay_resume_ns = now_ns
+            st.stay_running = true
+        }
+    }
+    if kind_changed || title != st.title || subtitle != st.subtitle {
+        st.metrics_dirty = true
+        st.fit_title = ""
+    }
+    st.kind = kind
+    st.corner = corner
+    st.flags = nf
+    st.level = mcap_clamp_level(level)
+    if kind_changed || !st.elapsed_valid || elapsed != st.elapsed_base_sec {
+        st.elapsed_base_sec = elapsed
+        st.elapsed_base_ns = now_ns
+        st.elapsed_valid = true
+    }
+    if kind_changed || !st.countdown_valid || countdown != st.countdown_base_sec {
+        st.countdown_base_sec = countdown
+        st.countdown_base_ns = now_ns
+        st.countdown_valid = true
+    }
+    st.title = title.clone()
+    st.subtitle = subtitle.clone()
+    st.url = url.clone()
+    st.elapsed_sec = st.cur_elapsed(now_ns)
+    st.countdown_rem = st.cur_countdown(now_ns)
+    st.stay_past = if kind == MCAP_KIND_SAVED { st.cur_stay_past(now_ns) } else { 0.0 }
+    st.recompute_target()
+    if was_hidden {
+        let fw = mcap_field_width_for(kind, st.target_w, st.elapsed_sec, st.metrics.timer_w)
+        let vr = if kind == MCAP_KIND_RECORDING && st.expanded { mcap_recording_row_count(nf) } else { 0 }
+        mcap_stage_snap(mut st.stage, st.target_w, st.target_h, MCAP_RADIUS, fw, 0.0, vr, kind == MCAP_KIND_OFFER && st.expanded)
+        st.stage.reduced = st.reduced_motion
+    }
+    st.stage_moving = true
+    st.dirty = true
+    st.arm_wake(now_ns)
+}
+
+pub fn MeetingCapsuleState.set_recording_expanded(mut st: MeetingCapsuleState, exp: bool, now_ns: u64) {
+    if st.kind != MCAP_KIND_RECORDING || st.exiting || st.expanded == exp { return }
+    st.expanded = exp
+    st.hover_exit_deadline_ns = 0
+    st.recompute_target()
+    st.stage_moving = true
+    st.dirty = true
+    st.arm_wake(now_ns)
+}
+
+pub fn MeetingCapsuleState.set_offer_more_open(mut st: MeetingCapsuleState, open: bool, now_ns: u64) {
+    if st.kind != MCAP_KIND_OFFER || st.exiting || st.expanded == open { return }
+    st.expanded = open
+    st.cancel_drag()
+    st.recompute_target()
+    st.stage_moving = true
+    st.dirty = true
+    st.arm_wake(now_ns)
+}
+
+pub fn MeetingCapsuleState.trigger_action(mut st: MeetingCapsuleState, tag: u64, now_ns: u64) {
+    if st.exiting || tag == 0 { return }
+    if st.kind == MCAP_KIND_OFFER && tag == MCAP_TAG_OFFER_MORE {
+        st.set_offer_more_open(true, now_ns)
+    } else if st.kind == MCAP_KIND_OFFER && tag == MCAP_TAG_OFFER_CANCEL {
+        st.set_offer_more_open(false, now_ns)
+    }
+    st.push_action(tag)
+}
+
+pub fn MeetingCapsuleState.on_hover_changed(mut st: MeetingCapsuleState, inside: bool, now_ns: u64) {
+    if st.exiting { return }
+    if st.kind == MCAP_KIND_RECORDING && !st.dragging {
+        if inside {
+            st.hover_exit_deadline_ns = 0
+            st.set_recording_expanded(true, now_ns)
+        } else if !st.pinned_expanded && st.expanded {
+            if st.pointer_in_target && std.f32.abs(st.stage.h.x - st.target_h) > 2.0 {
+                st.hover_exit_deadline_ns = meeting_sat_add_u64(now_ns, MCAP_HOVER_EXIT_NS)
+            } else {
+                st.set_recording_expanded(false, now_ns)
+            }
+        }
+    } else if st.kind == MCAP_KIND_SAVED {
+        if inside && st.stay_running {
+            let dt = if now_ns > st.stay_resume_ns { (now_ns - st.stay_resume_ns).to_f32() / 1_000_000_000.0 } else { 0.0 }
+            st.stay_left_s = hex_dsp.f32_max(0.0, st.stay_left_s - dt)
+            st.stay_running = false
+        } else if !inside && !st.stay_running {
+            st.stay_resume_ns = now_ns
+            st.stay_running = true
+        }
+        st.stay_past = st.cur_stay_past(now_ns)
+        st.dirty = true
+        st.arm_wake(now_ns)
+    }
+}
+
+pub fn MeetingCapsuleState.step_wave(mut st: MeetingCapsuleState, dt: f32, fw: f32) -> bool {
+    let rms = if (st.flags & CAPSULE_FLAG_PAUSED) != 0 { 0.0 } else { st.level }
+    if rms < MCAP_WAVE_FLOOR && st.wave_presence <= 0.001 {
+        if st.wave_presence != 0.0 {
+            st.wave_presence = 0.0
+            st.wave_presence_vel = 0.0
+            return true
+        }
+        return false
+    }
+    let target: f32 = if rms >= MCAP_WAVE_FLOOR { 1.0 } else { 0.0 }
+    let dur: f32 = if rms >= MCAP_WAVE_FLOOR { 0.16 } else { 0.55 }
+    if target != st.wave_presence_target {
+        st.wave_presence_vel = 0.0
+        st.wave_presence_target = target
+    }
+    let (np, nv) = mcap_spring_crit(st.wave_presence, st.wave_presence_vel, target, dur, dt)
+    if std.f32.abs(target - np) < 0.001 {
+        st.wave_presence = target
+        st.wave_presence_vel = 0.0
+    } else {
+        st.wave_presence = np
+        st.wave_presence_vel = nv
+    }
+    let w_opt = std.mem.replace(mut st.wave, .None)
+    let sc = match move w_opt {
+        .Some(s) => s
+        .None => mcap_new_wave_scope()
+    }
+    let clamped_fw = hex_dsp.f32_clamp(fw, 40.0, 176.0)
+    sc.tuning.recording_width_pt = clamped_fw
+    sc.width_pt = clamped_fw
+    let _ = sc.step_rms(dt, .Listening, rms)
+    st.wave = .Some(move sc)
+    true
+}
+
+/// Advances springs, hover-exit grace, waveform, and countdowns. Returns `true` if `stage` just settled.
+pub fn MeetingCapsuleState.step(mut st: MeetingCapsuleState, now_ns: u64) -> bool {
+    if st.kind == MCAP_KIND_HIDDEN {
+        st.next_wake_ns = 0
+        return false
+    }
+    let dt = if st.last_tick_ns > 0 && now_ns > st.last_tick_ns {
+        hex_dsp.f32_clamp((now_ns - st.last_tick_ns).to_f32() / 1_000_000_000.0, 1.0 / 240.0, 0.1)
+    } else { 1.0 / 120.0 }
+    st.last_tick_ns = now_ns
+    if st.hover_exit_deadline_ns > 0 && now_ns >= st.hover_exit_deadline_ns {
+        st.hover_exit_deadline_ns = 0
+        if !st.pointer_inside && !st.pinned_expanded && st.kind == MCAP_KIND_RECORDING && st.expanded {
+            st.expanded = false
+            st.recompute_target()
+            st.stage_moving = true
+        }
+    }
+    let was_moving = st.stage_moving
+    let tw = if st.exiting { st.stage.w.to } else { st.target_w }
+    let th = if st.exiting { st.stage.h.to } else { st.target_h }
+    let tfw = if st.exiting { st.stage.field_w.to } else { mcap_field_width_for(st.kind, st.target_w, st.elapsed_sec, st.metrics.timer_w) }
+    let vr = if st.exiting { st.stage.prev_rows } else if st.kind == MCAP_KIND_RECORDING && st.expanded { mcap_recording_row_count(st.flags) } else { 0 }
+    let offer_rules = if st.exiting { st.stage.offer_t.to > 0.5 } else { st.kind == MCAP_KIND_OFFER && st.expanded }
+    st.stage_moving = mcap_stage_step(mut st.stage, dt, tw, th, MCAP_RADIUS, tfw, if st.exiting { 0.0 } else { 1.0 }, vr, offer_rules, st.reduced_motion)
+    if st.exiting && !st.stage_moving && st.stage.presence.x <= 0.005 {
+        st.finish_exit()
+        return true
+    }
+    if st.stage_moving || was_moving { st.dirty = true }
+    if st.kind == MCAP_KIND_RECORDING {
+        let el = st.cur_elapsed(now_ns)
+        if el != st.elapsed_sec {
+            let old_w = st.target_w
+            st.elapsed_sec = el
+            st.recompute_target()
+            if std.f32.abs(st.target_w - old_w) > 0.1 { st.stage_moving = true }
+            st.dirty = true
+        }
+        if st.step_wave(dt, st.stage.field_w.x) { st.dirty = true }
+    } else if st.kind == MCAP_KIND_CALL_ENDED || (st.kind == MCAP_KIND_OFFER && st.countdown_base_sec > 0) {
+        let rem = st.cur_countdown(now_ns)
+        if std.f32.abs(rem - st.countdown_rem) > 0.001 {
+            st.countdown_rem = rem
+            st.dirty = true
+        }
+    } else if st.kind == MCAP_KIND_SAVED {
+        let sp = st.cur_stay_past(now_ns)
+        if std.f32.abs(sp - st.stay_past) > 0.0005 {
+            st.stay_past = sp
+            st.dirty = true
+        }
+    }
+    st.arm_wake(now_ns)
+    was_moving && !st.stage_moving
+}
+
+/// Pure pointer move in window-local points (`(-1, -1)` signals pointer leave).
+pub fn MeetingCapsuleState.on_pointer_move(mut st: MeetingCapsuleState, x: f32, y: f32, bw: f32, bh: f32, centered: bool, now_ns: u64) {
+    if st.kind == MCAP_KIND_HIDDEN || st.exiting { return }
+    if st.pressed_tag != 0 {
+        if std.f32.hypot(x - st.down_x, y - st.down_y) > 4.0 { st.drag_moved = true }
+        let ht = mcap_hit_tag_at(st, bw, bh, x, y, centered)
+        if ht != st.hovered_tag {
+            st.hovered_tag = ht
+            st.dirty = true
+        }
+        return
+    }
+    if st.dragging { return }
+    let pr = mcap_pill_in_bounds(bw, bh, st.anim_w(), st.anim_h(), st.corner, centered)
+    let tr = mcap_pill_in_bounds(bw, bh, st.target_w, st.target_h, st.corner, centered)
+    let inside = rect_contains(pr, x, y)
+    st.pointer_in_target = rect_contains(tr, x, y)
+    let tag = if inside { mcap_hit_tag_at(st, bw, bh, x, y, centered) } else { 0 }
+    if tag != st.hovered_tag {
+        st.hovered_tag = tag
+        st.dirty = true
+    }
+    if inside != st.pointer_inside {
+        st.pointer_inside = inside
+        st.on_hover_changed(inside, now_ns)
+    }
+}
+
+/// Returns `true` when the press started a background drag (rather than hitting a button).
+pub fn MeetingCapsuleState.on_pointer_down(mut st: MeetingCapsuleState, x: f32, y: f32, bw: f32, bh: f32, centered: bool) -> bool {
+    if st.kind == MCAP_KIND_HIDDEN || st.exiting { return false }
+    let pr = mcap_pill_in_bounds(bw, bh, st.anim_w(), st.anim_h(), st.corner, centered)
+    if !rect_contains(pr, x, y) { return false }
+    st.down_x = x
+    st.down_y = y
+    st.drag_moved = false
+    let tag = mcap_hit_tag_at(st, bw, bh, x, y, centered)
+    if tag != 0 {
+        st.pressed_tag = tag
+        st.dragging = false
+        st.dirty = true
+        return false
+    }
+    st.dragging = true
+    st.pressed_tag = 0
+    st.hover_exit_deadline_ns = 0
+    true
+}
+
+/// Returns `true` when releasing a moved background drag (caller finishes corner throw/snap).
+pub fn MeetingCapsuleState.on_pointer_up(mut st: MeetingCapsuleState, x: f32, y: f32, bw: f32, bh: f32, centered: bool, now_ns: u64) -> bool {
+    if st.pressed_tag != 0 {
+        let tag = st.pressed_tag
+        let swiped = st.drag_moved
+        st.pressed_tag = 0
+        st.drag_moved = false
+        st.dirty = true
+        if !swiped && mcap_hit_tag_at(st, bw, bh, x, y, centered) == tag {
+            st.trigger_action(tag, now_ns)
+        }
+        return false
+    }
+    if !st.dragging { return false }
+    let moved = st.drag_moved
+    st.dragging = false
+    st.drag_moved = false
+    if moved { return true }
+    if st.kind == MCAP_KIND_RECORDING && !st.exiting {
+        st.pinned_expanded = !st.expanded
+        st.set_recording_expanded(st.pinned_expanded, now_ns)
+    }
+    false
+}
+
+/// Snaps `st`'s spring stage straight to its current target (used by headless demo renders & tests).
+pub fn MeetingCapsuleState.snap_to_target(mut st: MeetingCapsuleState) {
+    st.recompute_target()
+    let fw = mcap_field_width_for(st.kind, st.target_w, st.elapsed_sec, st.metrics.timer_w)
+    let vr = if st.kind == MCAP_KIND_RECORDING && st.expanded { mcap_recording_row_count(st.flags) } else { 0 }
+    mcap_stage_snap(mut st.stage, st.target_w, st.target_h, MCAP_RADIUS, fw, 1.0, vr, st.kind == MCAP_KIND_OFFER && st.expanded)
+    st.stage_moving = false
+    st.dirty = true
+}

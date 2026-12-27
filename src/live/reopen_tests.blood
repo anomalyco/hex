@@ -1,0 +1,49 @@
+/// Unit tests for macOS app-reopen (`ui.EV_REOPEN`) detection and companion window policy.
+namespace hex
+
+priv fn rt_ev(kind: u32, mods: u32, a: i32) -> ui.engine.HostEvent {
+    ui.engine.HostEvent { kind, mods, a, b: 0i32, t_ns: 0u64 }
+}
+
+test "has_reopen_event detects ui.EV_REOPEN within polled count" {
+    let empty: [ui.engine.HostEvent] = []
+    assert !has_reopen_event(empty, 0)
+    assert !has_reopen_event(empty, 4)
+
+    let other = [
+        rt_ev(ui.engine.EV_TICK, 0, 0),
+        rt_ev(ui.engine.EV_FOCUS, 0, 0),
+        rt_ev(ui.engine.EV_QUIT, 0, 0),
+    ]
+    assert !has_reopen_event(other, 3)
+
+    let hidden = [
+        rt_ev(ui.engine.EV_TICK, 0, 0),
+        rt_ev(ui.EV_REOPEN, 0, 0),
+    ]
+    assert !has_reopen_event(hidden, 0)
+    assert !has_reopen_event(hidden, 1)
+    assert has_reopen_event(hidden, 2)
+    assert has_reopen_event(hidden, 8)
+
+    let visible = [rt_ev(ui.EV_REOPEN, 1, 1)]
+    assert has_reopen_event(visible, 1)
+}
+
+test "companion_reopen_action opens when closed, focuses when open, ignores while quitting" {
+    assert companion_reopen_action(false, true, false) == .None
+    assert companion_reopen_action(false, true, true) == .None
+    assert companion_reopen_action(true, false, false) == .None
+    assert companion_reopen_action(true, false, true) == .None
+    assert companion_reopen_action(true, true, false) == .Open
+    assert companion_reopen_action(true, true, true) == .Focus
+}
+
+test "companion_handle_event ignores ui.EV_REOPEN" {
+    provide { ui.WindowHost } {
+        let st = HistoryUiState.new()
+        let snap = SettingsSnap {}
+        assert companion_handle_event(mut st, snap, rt_ev(ui.EV_REOPEN, 0, 0)) == .None
+        assert companion_handle_event(mut st, snap, rt_ev(ui.EV_REOPEN, 1, 1)) == .None
+    }
+}

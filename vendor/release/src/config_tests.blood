@@ -1,0 +1,192 @@
+namespace release
+
+test "base_url normalization and strict scheme, authority, and path validation" {
+    let a = parse_base_url("https://anoma.ly/release/", false) ?? { assert false; return }
+    assert a.origin == "https://anoma.ly"
+    assert a.path == "/release"
+    assert a.normalized == "https://anoma.ly/release"
+
+    let b = parse_base_url("https://updates.example.com/", false) ?? { assert false; return }
+    assert b.origin == "https://updates.example.com"
+    assert b.path == ""
+    assert b.normalized == "https://updates.example.com"
+
+    let c = parse_base_url("HTTPS://CDN.Example.COM:8443/v1/releases", false) ?? { assert false; return }
+    assert c.origin == "https://cdn.example.com:8443"
+    assert c.path == "/v1/releases"
+
+    assert (try parse_base_url("https://[::1]:8443/release", false)) is .Ok(_)
+    assert (try parse_base_url("https://[::1]:/release", false)) is .Err(.Malformed)
+
+    for bad in [
+        "",
+        "http://anoma.ly/release",
+        "http://127.0.0.1:8080/release",
+        "http://localhost:8080",
+        "http://[::1]:8080",
+        "ftp://example.com/release",
+        "https://",
+        "https:///release",
+        "https://user:pass@example.com/release",
+        "https://user@example.com/release",
+        "https://@example.com/release",
+        "https://example.com/release?foo=bar",
+        "https://example.com/release#frag",
+        "https://example.com:0/release",
+        "https://example.com:/release",
+        "https://example.com/../etc",
+        "https://example.com/release/../other",
+        "https://example.com/./release",
+        "https://example.com//release",
+        "https://example.com/release//",
+        "https://example.com/%2e%2e",
+        "https://example.com/release%2fother",
+        "https://example.com\\release",
+        "https://example.com/release ",
+        "https://example.com/rel\nease",
+        "https://example.com/rel\0ease",
+    ] {
+        assert (try parse_base_url(bad, false)) is .Err(.Malformed)
+    }
+
+    assert (try parse_base_url("http://127.0.0.1:8080/release/", true)) is .Ok(_)
+    assert (try parse_base_url("http://localhost:3000", true)) is .Ok(_)
+    assert (try parse_base_url("http://[::1]:9000/v1", true)) is .Ok(_)
+    for bad_loopback in [
+        "http://example.com/release",
+        "http://127.0.0.2:8080/release",
+        "http://localhost.evil.com/release",
+        "http://127.0.0.1:8080/release?x=1",
+        "http://user@127.0.0.1:8080/release",
+    ] {
+        assert (try parse_base_url(bad_loopback, true)) is .Err(.Malformed)
+    }
+}
+
+test "Config rejects invalid tokens, version, target, signing policy, and bundle_name" {
+    let base = test_config()
+    assert (try base.validate()) is .Ok(_)
+    assert base.user_agent() == "acme/dev/1.0.0"
+
+    let inst = base.install("direct", 42)
+    assert inst.version == "1.0.0" && inst.target == "macos-arm64" && inst.rollout_bucket == 42
+
+    let ca = base.clone()
+    let cr = base.clone()
+    let cc = base.clone()
+    for bad_tok in ["", "Acme", "1acme", "my_app", "my/app", "..", "a-12345678901234567890123456789012"] {
+        ca.app = bad_tok.clone()
+        assert (try ca.validate()) is .Err(.Malformed)
+
+        cr.artifact = bad_tok.clone()
+        assert (try cr.validate()) is .Err(.Malformed)
+
+        cc.channel = bad_tok.clone()
+        assert (try cc.validate()) is .Err(.Malformed)
+    }
+
+    let cv = base.clone()
+    cv.version = "v1.0.0"
+    assert (try cv.validate()) is .Err(.Version)
+
+    let ct = base.clone()
+    ct.target = "MacOS-arm64"
+    assert (try ct.validate()) is .Err(.WrongTarget)
+
+    // SigningPolicy validation blocks quotes and injection into codesign -R.
+    let cb1 = base.clone()
+    cb1.signing = .Notarized { bundle_id: "com.example.\" or true", team_id: TEST_TEAM_ID }
+    assert (try cb1.validate()) is .Err(.BundleId)
+
+    let cb2 = base.clone()
+    cb2.signing = .Notarized { bundle_id: ".com.example", team_id: TEST_TEAM_ID }
+    assert (try cb2.validate()) is .Err(.BundleId)
+
+    let ct1 = base.clone()
+    ct1.signing = .Notarized { bundle_id: TEST_BUNDLE_ID, team_id: "short" }
+    assert (try ct1.validate()) is .Err(.Malformed)
+
+    let ct2 = base.clone()
+    ct2.signing = .Notarized { bundle_id: TEST_BUNDLE_ID, team_id: "ab12cd34ef" }
+    assert (try ct2.validate()) is .Err(.Malformed)
+
+    let cr1 = base.clone()
+    cr1.signing = .Requirement { bundle_id: TEST_BUNDLE_ID, designated: "" }
+    assert (try cr1.validate()) is .Err(.Malformed)
+
+    let cr2 = base.clone()
+    cr2.signing = .Requirement { bundle_id: TEST_BUNDLE_ID, designated: "identifier \"com.example.acme\"" }
+    assert (try cr2.validate()) is .Ok(_)
+    assert cr2.signing.requirement() == "identifier \"com.example.acme\""
+
+    let req = base.signing.requirement()
+    assert req.contains("identifier \"com.example.acme\"")
+    assert req.contains("subject.OU] = \"AB12CD34EF\"")
+    assert req.ends_with("and notarized")
+
+    // Empty bundle_name is allowed for check-only Config; invalid non-empty names are rejected.
+    let cn0 = base.clone()
+    cn0.bundle_name = ""
+    assert (try cn0.validate()) is .Ok(_)
+
+    let cn = base.clone()
+    for bad_name in [".app", ".Hidden.app", "Acme", "dir/Acme.app", "Acme..app", "Acme:1.app"] {
+        cn.bundle_name = bad_name.clone()
+        assert (try cn.validate()) is .Err(.Path)
+    }
+
+    let cs = base.clone()
+    cs.max_archive_bytes = 10
+    assert (try cs.validate()) is .Err(.Size)
+}
+
+test "current_target returns a valid Release v1 target string" {
+    let t = current_target()
+    assert is_target_name(t)
+    let expected_os = match std.os.target() {
+        .MacOs => "macos-",
+        .Linux => "linux-",
+        .Windows => "windows-",
+        .Wasm => "wasm32",
+    }
+    assert t.starts_with(expected_os)
+}
+
+test "Status transitions cover all Decision and Promotion variants" {
+    assert Status.from_decision(.None { reason: "up_to_date" }) == Status.UpToDate
+    assert Status.from_decision(.Reject { reason: "malformed" }) ==
+        Status.Error(UpdateError.new(.Malformed, "malformed"))
+    assert Status.from_decision(.Reject { reason: "wrong_app" }) ==
+        Status.Error(UpdateError.new(.WrongTarget, "wrong_app"))
+
+    let doc = fixture_document(100, DIGEST_ABC)
+    let d_upd = decide_with(test_config(), doc, running())
+    let .Install { download, .. } = d_upd else { assert false; return }
+    assert Status.from_decision(d_upd) == Status.Available(download.clone())
+
+    let inst_switch = Install {
+        version: "1.0.0", target: "macos-arm64", distribution: "direct",
+        rollout_bucket: 99, channel: .Some("stable"),
+    }
+    let d_sw = decide_with(test_config(), doc, inst_switch)
+    assert Status.from_decision(d_sw) == Status.SwitchChannel { channel: "dev" }
+
+    let s_cmd = Status.from_decision(.Notify {
+        reason: .Update, version: "2.0.0", distribution: "brew",
+        command: .Some("brew upgrade acme"), notes_url: .None,
+    })
+    assert s_cmd == Status.Notify { message: "Update 2.0.0 is available via brew: brew upgrade acme" }
+
+    let s_unk = Status.from_decision(.Notify {
+        reason: .Update, version: "2.0.0", distribution: "unknown",
+        command: .None, notes_url: .None,
+    })
+    assert s_unk == Status.Notify { message: "Update 2.0.0 is available" }
+
+    let prog = Status.progress(50, 100)
+    assert prog == Status.Downloading { bytes: 50, total: 100 }
+    assert Status.from_promotion(.Deferred, "2.0.0", prog) == prog
+    assert Status.from_promotion(.Applied, "2.0.0", prog) == Status.ReadyToRestart { version: "2.0.0" }
+    assert Status.from_promotion(.RolledBack { cause: .Signature }, "2.0.0", prog) ==
+        Status.Error(UpdateError.from_fault(.Signature))
+}

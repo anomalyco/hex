@@ -1,0 +1,741 @@
+/// Comprehensive unit & deterministic race-condition tests for the pure `hex` core.
+namespace hex
+
+@derive(Copy, Eq, Show)
+priv enum CmdTag {
+    Start
+    Stop
+    BeginStream
+    FeedStream
+    FinishStream
+    AbortStream
+    CancelAsr
+    RunOffline
+    Paste
+    PasteSaved
+    SaveHistory
+    SetHud
+    Cue
+}
+
+priv fn has_cmd(cmds: Vec<Command>, want: CmdTag) -> bool {
+    for c in cmds {
+        let tag = match c {
+            Command.StartCapture => CmdTag.Start
+            Command.StopCapture => CmdTag.Stop
+            Command.BeginStream => CmdTag.BeginStream
+            Command.FeedStream => CmdTag.FeedStream
+            Command.FinishStream => CmdTag.FinishStream
+            Command.AbortStream => CmdTag.AbortStream
+            Command.CancelAsr => CmdTag.CancelAsr
+            Command.RunOffline => CmdTag.RunOffline
+            Command.Paste => CmdTag.Paste
+            Command.PasteSaved => CmdTag.PasteSaved
+            Command.SaveHistory => CmdTag.SaveHistory
+            Command.SetHud => CmdTag.SetHud
+            Command.PlayCue => CmdTag.Cue
+        }
+        if tag == want { return true }
+    }
+    false
+}
+
+priv fn last_hud_mode(cmds: Vec<Command>) -> Option<HudMode> {
+    let out: Option<HudMode> = .None
+    for c in cmds {
+        if c is Command.SetHud { mode, .. } { out = .Some(mode) }
+    }
+    out
+}
+
+priv fn ms(n: u64) -> u64 { n * NS_PER_MS }
+
+priv fn push_u16_le(mut b: Vec<u8>, v: u16) {
+    b.push((v & 0xff).to_u8())
+    b.push(((v >> 8) & 0xff).to_u8())
+}
+
+priv fn push_u32_le(mut b: Vec<u8>, v: u32) {
+    b.push((v & 0xff).to_u8())
+    b.push(((v >> 8) & 0xff).to_u8())
+    b.push(((v >> 16) & 0xff).to_u8())
+    b.push(((v >> 24) & 0xff).to_u8())
+}
+
+priv fn push_tag(mut b: Vec<u8>, c0: u8, c1: u8, c2: u8, c3: u8) {
+    b.push(c0)
+    b.push(c1)
+    b.push(c2)
+    b.push(c3)
+}
+
+test "wav roundtrip PCM16 mono and 48k/44.1k/8k->16k resampling" {
+    let src: Vec<f32> = Vec.with_capacity(480)
+    for i in 0..480 {
+        src.push(std.f32.sin(0.08 * i.to_f32()) * 0.5)
+    }
+    let encoded = wav_encode_pcm16(src.view_of(), 48_000)
+    let parsed = wav_parse(encoded.view_of())
+    let .Ok(clip) = parsed else {
+        assert false
+        return
+    }
+    assert clip.sample_rate == 48_000
+    assert clip.source_channels == 1
+    assert clip.bits_per_sample == 16
+    assert clip.samples.len() == 480
+    assert std.f32.abs(clip.samples[10] - src[10]) < 0.0002
+
+    let mono16 = wav_to_16k(move clip)
+    assert mono16.len() == 160
+
+    // 8 kHz upsampling (Bluetooth HFP) produces ~2x samples without dropping half.
+    let s8: Vec<f32> = Vec.with_capacity(160)
+    for _ in 0..160 { s8.push(0.25) }
+    let e8 = wav_encode_pcm16(s8.view_of(), 8_000)
+    let .Ok(c8) = wav_parse(e8.view_of()) else {
+        assert false
+        return
+    }
+    let u16k = wav_to_16k(move c8)
+    assert u16k.len() >= 318 && u16k.len() <= 322
+    assert std.f32.abs(u16k[100] - 0.25) < 0.001
+
+    // 44.1 kHz downsampling with Butterworth anti-aliasing preserves DC cleanly.
+    let s44: Vec<f32> = Vec.with_capacity(441)
+    for _ in 0..441 { s44.push(0.5) }
+    let e44 = wav_encode_pcm16(s44.view_of(), 44_100)
+    let .Ok(c44) = wav_parse(e44.view_of()) else {
+        assert false
+        return
+    }
+    let d16k = wav_to_16k(move c44)
+    assert d16k.len() >= 158 && d16k.len() <= 162
+    assert std.f32.abs(d16k[80] - 0.5) < 0.002
+}
+
+test "wav rejects truncated headers and validates WAVE_FORMAT_EXTENSIBLE GUID" {
+    let bad: Vec<u8> = ['N', 'O', 'P', 'E']
+    assert wav_parse(bad.view_of()) is .Err(.TooShort)
+    let bad2: Vec<u8> = ['X', 'X', 'X', 'X', 0, 0, 0, 0, 'W', 'A', 'V', 'E']
+    assert wav_parse(bad2.view_of()) is .Err(.BadMagic)
+
+    // Truncated 26-byte EXTENSIBLE fmt must be rejected as InvalidHeader.
+    let trunc: Vec<u8> = []
+    push_tag(mut trunc, 'R', 'I', 'F', 'F')
+    push_u32_le(mut trunc, 50)
+    push_tag(mut trunc, 'W', 'A', 'V', 'E')
+    push_tag(mut trunc, 'f', 'm', 't', ' ')
+    push_u32_le(mut trunc, 26)
+    push_u16_le(mut trunc, WAV_FMT_EXTENSIBLE)
+    push_u16_le(mut trunc, 1)
+    push_u32_le(mut trunc, 16_000)
+    push_u32_le(mut trunc, 32_000)
+    push_u16_le(mut trunc, 2)
+    push_u16_le(mut trunc, 16)
+    push_u16_le(mut trunc, 8)
+    push_u16_le(mut trunc, 16)
+    push_u32_le(mut trunc, 4)
+    push_u16_le(mut trunc, WAV_FMT_PCM)
+    push_tag(mut trunc, 'd', 'a', 't', 'a')
+    push_u32_le(mut trunc, 2)
+    push_u16_le(mut trunc, 0)
+    assert wav_parse(trunc.view_of()) is .Err(.InvalidHeader)
+
+    // Full 40-byte EXTENSIBLE PCM preceded by JUNK chunk parses cleanly; mutated GUID fails.
+    let ext: Vec<u8> = []
+    push_tag(mut ext, 'R', 'I', 'F', 'F')
+    push_u32_le(mut ext, 80)
+    push_tag(mut ext, 'W', 'A', 'V', 'E')
+    push_tag(mut ext, 'J', 'U', 'N', 'K')
+    push_u32_le(mut ext, 3)
+    ext.push(1)
+    ext.push(2)
+    ext.push(3)
+    ext.push(0)
+    push_tag(mut ext, 'f', 'm', 't', ' ')
+    push_u32_le(mut ext, 40)
+    push_u16_le(mut ext, WAV_FMT_EXTENSIBLE)
+    push_u16_le(mut ext, 2)
+    push_u32_le(mut ext, 16_000)
+    push_u32_le(mut ext, 128_000)
+    push_u16_le(mut ext, 8)
+    push_u16_le(mut ext, 32)
+    push_u16_le(mut ext, 22)
+    push_u16_le(mut ext, 32)
+    push_u32_le(mut ext, 3)
+    push_u16_le(mut ext, WAV_FMT_IEEE_FLOAT)
+    let tail: Vec<u8> = [0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71]
+    for tb in tail { ext.push(tb) }
+    push_tag(mut ext, 'd', 'a', 't', 'a')
+    push_u32_le(mut ext, 8)
+    push_u32_le(mut ext, std.f32.to_bits(0.25))
+    push_u32_le(mut ext, std.f32.to_bits(0.75))
+    let .Ok(ec) = wav_parse(ext.view_of()) else {
+        assert false
+        return
+    }
+    assert ec.source_channels == 2 && ec.samples.len() == 1
+    assert std.f32.abs(ec.samples[0] - 0.5) < 0.0001
+
+    ext[68] = 0x99u8 // corrupt GUID tail byte
+    assert wav_parse(ext.view_of()) is .Err(.UnsupportedFormat)
+}
+
+test "hotkey matcher: right option, dirty-hold invariant, key-chord autorepeat & paste-last" {
+    let hm = HotkeyMatcher.new(HotkeyBinding.right_option())
+    assert hm.step(.ModifiersChanged { mask: MOD_L_OPT, t_ns: 0 }, false) == .None
+    assert hm.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: ms(10) }, false) == .Start { swallow: false, emit_chord_breaker: true }
+    assert hm.step(.KeyDown { code: CHORD_BREAKER_KEY_CODE, mask: MOD_R_OPT, is_repeat: false, t_ns: ms(12) }, true) == .None
+    assert hm.step(.PointerDown { t_ns: ms(1_200) }, true) == .None
+    assert hm.step(.ModifiersChanged { mask: 0, t_ns: ms(1_500) }, true) == .Stop { swallow: false }
+
+    // Dirty-hold invariant: Right Opt + Shift + C cancels; releasing Shift while Right Opt stays held
+    // MUST NOT fire a phantom Start!
+    assert hm.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: ms(600) }, false) == .Start { swallow: false, emit_chord_breaker: true }
+    assert hm.step(.KeyDown { code: 8, mask: MOD_R_OPT, is_repeat: false, t_ns: ms(620) }, true) == .Cancel { swallow: false }
+    assert hm.step(.ModifiersChanged { mask: MOD_R_OPT | MOD_L_SHIFT, t_ns: ms(640) }, false) == .None
+    assert hm.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: ms(660) }, false) == .None
+    assert hm.step(.ModifiersChanged { mask: 0, t_ns: ms(700) }, false) == .None
+
+    // Tap-mode key chord ignores OS autorepeat (is_repeat = true).
+    let kb = HotkeyBinding { ctrl: .Any, key_code: .Some(49u16), mode: .Tap }
+    let km = HotkeyMatcher.new(kb)
+    assert km.step(.KeyDown { code: 49, mask: MOD_L_CTRL, is_repeat: false, t_ns: ms(10) }, false) == .Start { swallow: true, emit_chord_breaker: false }
+    assert km.step(.KeyDown { code: 49, mask: MOD_L_CTRL, is_repeat: true, t_ns: ms(310) }, true) == .None
+    assert km.step(.KeyDown { code: 49, mask: MOD_L_CTRL, is_repeat: false, t_ns: ms(500) }, true) == .Stop { swallow: true }
+
+    // Option+Shift+V paste-last helper (ignores repeats and Cmd+Option+Shift+V).
+    let def_pl: Option<HotkeyBinding> = .Some(HotkeyBinding.paste_last_default())
+    assert matches_paste_last_binding(def_pl, .KeyDown { code: KEY_V_ANSI, mask: MOD_L_OPT | MOD_L_SHIFT, is_repeat: false, t_ns: 0 })
+    assert !matches_paste_last_binding(def_pl, .KeyDown { code: KEY_V_ANSI, mask: MOD_L_OPT | MOD_L_SHIFT, is_repeat: true, t_ns: 0 })
+    assert !matches_paste_last_binding(def_pl, .KeyDown { code: KEY_V_ANSI, mask: MOD_L_OPT | MOD_L_SHIFT | MOD_L_CMD, is_repeat: false, t_ns: 0 })
+
+    // Strict preset parser.
+    assert HotkeyBinding.from_preset("both-options") == .Some(HotkeyBinding.both_options())
+    assert HotkeyBinding.from_preset("bogus") is .None
+}
+
+test "text pipeline: UTF-8 word bounds, replacements parser, continuation quotes/hyphens & truncation" {
+    let rules = parse_replacements_setting("open code => OpenCode; cpp => C++; caf => coffee; ~foo => BAR")
+    assert rules.len() == 4
+    let cont = ContinuationState.new()
+    let t1 = process_transcript("  hello   open code, café!  ", rules.view_of(), cont, 1, "com.app.Notes")
+    // Whole-word "caf" MUST NOT corrupt accented "café"!
+    assert t1 == "Hello OpenCode, café!"
+
+    let sub = process_transcript("prefoo", rules.view_of(), cont, 1, "com.app.Notes")
+    assert sub == "preBAR"
+
+    cont.record("hello OpenCode,", 1, "com.app.Notes")
+    let t2 = process_transcript("Built with cpp.", rules.view_of(), cont, 1, "com.app.Notes")
+    assert t2 == " built with C++."
+
+    // Closing quote after period still capitalizes the next sentence.
+    cont.record("He said \"Hello.\"", 1, "com.app.Notes")
+    let t3 = process_transcript("next thought", rules.view_of(), cont, 1, "com.app.Notes")
+    assert t3 == " Next thought"
+
+    // Hyphen & open paren join with NO extra space.
+    let no_rules: Vec<Replacement> = []
+    cont.record("pre-", 1, "com.app.Notes")
+    assert process_transcript("release", no_rules.view_of(), cont, 1, "com.app.Notes") == "release"
+    cont.record("(", 1, "com.app.Notes")
+    assert process_transcript("note", no_rules.view_of(), cont, 1, "com.app.Notes") == "note"
+
+    // User activity bump (key/click) starts standalone without leading space.
+    assert process_transcript("fresh", no_rules.view_of(), cont, 2, "com.app.Notes") == "Fresh"
+
+    // UTF-8 safe single-line truncation never splits multibyte characters.
+    let flat = format_single_line("line1\n\tline2 café", 16)
+    assert flat.ends_with("…")
+}
+
+test "paste gate: preserves original snapshot across back-to-back pastes and AX cancel" {
+    let pg = PasteGate.new()
+    assert pg.wait_ns(ms(100)) == 0
+    assert !pg.should_keep_snapshot(41)
+
+    let tok1 = pg.begin_paste(42, ms(100))
+    assert pg.wait_ns(ms(120)) == ms(60)
+    assert pg.wait_ns(ms(180)) == 0
+    // Back-to-back paste at 150 ms with unchanged changeCount keeps original snapshot!
+    assert pg.should_keep_snapshot(42)
+    assert !pg.should_keep_snapshot(43)
+    let tok2 = pg.begin_paste(43, ms(150))
+    assert tok2 != tok1
+    assert pg.poll_restore(ms(649), 43) == .Wait
+    assert pg.poll_restore(ms(650), 43) == .Restore { token: tok2 }
+    assert !pg.has_pending_restore()
+
+    // Failed Cmd+V cancels restore so transcript remains untouched on clipboard.
+    let _ = pg.begin_paste(44, ms(500))
+    pg.cancel_restore()
+    assert !pg.has_pending_restore()
+
+    // User copy during window aborts restore immediately.
+    let tok3 = pg.begin_paste(45, ms(600))
+    assert pg.poll_restore(ms(620), 46) == .DropUserModified { token: tok3 }
+}
+
+test "dictation machine: stream error immediate fallback, error hold timer & offline watchdog" {
+    let m = DictationMachine.new(DictationConfig.default())
+    let _ = m.step(.StartRequested { is_tap_mode: true, app_bundle: "com.app.Edit", t_ns: ms(0) })
+    let gen = m.gen
+    let _ = m.step(.AudioLevel { peak: 0.3, rms: 0.12, speech: true, quiet: false, sample_count: 6_400, t_ns: ms(400) })
+    let _ = m.step(.StopRequested { t_ns: ms(500) })
+    let _ = m.step(.Tick { t_ns: ms(730) })
+    assert m.phase is .Finalizing && !m.waiting_offline
+
+    // Stream error falls back IMMEDIATELY (0 ms wait) using AbortStream (not CancelAsr!).
+    let fb = m.step(.StreamFinished { gen, text: "", ok: false, t_ns: ms(750) })
+    assert m.waiting_offline
+    assert has_cmd(fb, .AbortStream) && !has_cmd(fb, .CancelAsr) && has_cmd(fb, .RunOffline)
+
+    // Offline failure keeps HudMode.Error visible until error_hold_ms elapses!
+    let fail_cmds = m.step(.OfflineFinished { gen, text: "", ok: false, t_ns: ms(800) })
+    assert m.phase is .Idle
+    assert m.is_showing_error()
+    assert last_hud_mode(fail_cmds) == .Some(.Error)
+    let still_err = m.step(.Tick { t_ns: ms(2_000) })
+    assert still_err.len() == 0 && m.is_showing_error()
+    let cleared = m.step(.Tick { t_ns: ms(2_200) })
+    assert !m.is_showing_error()
+    assert last_hud_mode(cleared) == .Some(.Hidden)
+
+    // Offline watchdog prevents permanent Finalizing wedge.
+    let _ = m.step(.StartRequested { is_tap_mode: true, app_bundle: "com.app.Edit", t_ns: ms(5_000) })
+    let _ = m.step(.AudioLevel { peak: 0.3, rms: 0.1, speech: true, quiet: false, sample_count: 3_200, t_ns: ms(5_200) })
+    let _ = m.step(.StopRequested { t_ns: ms(5_300) })
+    let _ = m.step(.Tick { t_ns: ms(5_530) })
+    let _ = m.step(.Tick { t_ns: ms(7_050) }) // 1.5s stream deadline -> offline
+    assert m.waiting_offline
+    let wd = m.step(.Tick { t_ns: ms(37_100) }) // >30s offline deadline
+    assert m.phase is .Idle && has_cmd(wd, .CancelAsr)
+    assert last_hud_mode(wd) == .Some(.Error)
+}
+
+test "dictation machine: quick tap cancels, release tail resumes & Esc invalidates worker" {
+    let m = DictationMachine.new(DictationConfig.default())
+    let c1 = m.step(.StartRequested { is_tap_mode: false, app_bundle: "com.app.Term", t_ns: ms(0) })
+    assert has_cmd(c1, .Start) && has_cmd(c1, .BeginStream)
+    let c2 = m.step(.StopRequested { t_ns: ms(90) })
+    assert has_cmd(c2, .AbortStream) && !has_cmd(c2, .FinishStream)
+    assert m.phase is .Idle
+
+    let _ = m.step(.StartRequested { is_tap_mode: false, app_bundle: "com.app.Term", t_ns: ms(1_000) })
+    let gen = m.gen
+    let _ = m.step(.AudioLevel { peak: 0.25, rms: 0.1, speech: true, quiet: false, sample_count: 3_200, t_ns: ms(1_250) })
+    let _ = m.step(.StopRequested { t_ns: ms(1_600) })
+    assert m.phase is .ReleaseTail
+    let _ = m.step(.StartRequested { is_tap_mode: false, app_bundle: "com.app.Term", t_ns: ms(1_700) })
+    assert m.phase is .Recording
+    let _ = m.step(.StopRequested { t_ns: ms(2_000) })
+    let _ = m.step(.Tick { t_ns: ms(2_180) })
+    let _ = m.step(.CancelRequested { t_ns: ms(2_200) })
+    assert m.phase is .Idle
+    assert m.step(.StreamFinished { gen, text: "stale", ok: true, t_ns: ms(2_250) }).len() == 0
+}
+
+test "dictation machine: 50ms stale-pause release tail floor vs 80ms min floor and 160ms recent speech" {
+    let cfg = DictationConfig.default()
+    cfg.streaming_enabled = false
+    assert cfg.stale_release_tail_ms == 50u32 && cfg.min_release_tail_ms == 80u32 && cfg.release_tail_ms == 160u32
+    let m = DictationMachine.new(cfg)
+
+    // 1. A 60 ms delivery gap without quiet samples earns no credit (400 -> 560 ms).
+    let _ = m.step(.StartRequested { is_tap_mode: false, app_bundle: "com.app.Edit", t_ns: ms(0) })
+    let _ = m.step(.AudioLevel { peak: 0.25, rms: 0.1, speech: true, quiet: false, sample_count: 1_600, t_ns: ms(340) })
+    let _ = m.step(.StopRequested { t_ns: ms(400) })
+    assert m.phase is .ReleaseTail
+    let _ = m.step(.Tick { t_ns: ms(555) })
+    assert m.phase is .ReleaseTail
+    let _ = m.step(.Tick { t_ns: ms(560) })
+    assert m.phase is .Finalizing
+    let _ = m.step(.CancelRequested { t_ns: ms(565) })
+
+    // 2. Stale pause (silent_ms = 260 >= 120): trims all the way down to 50 ms stale floor (1_500 -> 1_550 ms).
+    let _ = m.step(.StartRequested { is_tap_mode: false, app_bundle: "com.app.Edit", t_ns: ms(1_000) })
+    let _ = m.step(.AudioLevel { peak: 0.25, rms: 0.1, speech: true, quiet: false, sample_count: 1_600, t_ns: ms(1_240) })
+    let _ = m.step(.AudioLevel { peak: 0.004, rms: 0.002, speech: false, quiet: true, sample_count: 260 * 16, t_ns: ms(1_500) })
+    let _ = m.step(.StopRequested { t_ns: ms(1_500) })
+    assert m.phase is .ReleaseTail
+    let _ = m.step(.Tick { t_ns: ms(1_545) })
+    assert m.phase is .ReleaseTail
+    let _ = m.step(.Tick { t_ns: ms(1_550) })
+    assert m.phase is .Finalizing
+    let _ = m.step(.CancelRequested { t_ns: ms(1_555) })
+
+    // 3. Brief pause < 120 ms (silent_ms = 115) still honors 80 ms min_release_tail_ms floor.
+    let cfg_short = DictationConfig.default()
+    cfg_short.streaming_enabled = false
+    let m2 = DictationMachine.new(cfg_short)
+    let _ = m2.step(.StartRequested { is_tap_mode: false, app_bundle: "com.app.Edit", t_ns: ms(0) })
+    let _ = m2.step(.AudioLevel { peak: 0.25, rms: 0.1, speech: true, quiet: false, sample_count: 1_600, t_ns: ms(285) })
+    let _ = m2.step(.AudioLevel { peak: 0.004, rms: 0.002, speech: false, quiet: true, sample_count: 115 * 16, t_ns: ms(400) })
+    let _ = m2.step(.StopRequested { t_ns: ms(400) })
+    let _ = m2.step(.Tick { t_ns: ms(475) })
+    assert m2.phase is .ReleaseTail
+    let _ = m2.step(.Tick { t_ns: ms(480) })
+    assert m2.phase is .Finalizing
+}
+
+test "dot scope: 60Hz==120Hz parity, edge taper & Processing->Hidden holds 76pt width" {
+    let a = DotScope.new(ScopeTuning.default())
+    a.motion_preset = HudMotionPreset.Quiet
+    let b = DotScope.new(ScopeTuning.default())
+    b.motion_preset = HudMotionPreset.Quiet
+    for _ in 0..12 { let _ = a.step(1.0 / 60.0, .Listening, 0.35) }
+    for _ in 0..24 { let _ = b.step(1.0 / 120.0, .Listening, 0.35) }
+    assert std.f32.abs(a.energy - b.energy) < 0.001
+    assert std.f32.abs(a.phase - b.phase) < 0.002
+    // Left/right outermost columns fade gently vs center voice energy (no hard box stop).
+    let cols = a.tuning.columns.to_u64()
+    let mid_r = a.tuning.rows.to_u64() / 2
+    let edge_p = a.dots[(mid_r * cols + 0) * 2]
+    let ctr_p = a.dots[(mid_r * cols + cols / 2) * 2]
+    assert edge_p < 0.45 && (ctr_p > edge_p || a.sample_ribbon(0, 0.0, 17.0).1 > a.sample_ribbon(0, 52.0, 17.0).1)
+    assert ScopeStyle.from_str("silk-braid") == .Some(ScopeStyle.SilkBraid)
+    assert ScopeStyle.from_str("horizon") == .Some(ScopeStyle.HorizonLine)
+    assert ScopeStyle.from_str("unknown") is .None
+    // AutoLevel maps normal laptop speech (-30 dBFS, linear RMS ~0.0316) to strong deflection, silence (-65 dBFS) to 0.
+    let al = AutoLevel {}
+    assert al.level(loudness_db(0.0005)) < 0.02
+    assert al.level(loudness_db(0.0316)) > 0.85
+
+    for _ in 0..120 { let _ = a.step(1.0 / 120.0, .Processing, 0.2) }
+    let proc_w = a.width_pt
+    assert std.f32.abs(proc_w - 76.0) < 0.5
+    // Transitioning Processing -> Hidden must NOT expand back toward 112 pt.
+    for _ in 0..30 {
+        let _ = a.step(1.0 / 120.0, .Hidden, 0.0)
+        assert a.width_pt <= proc_w + 0.5
+    }
+    let active = true
+    for _ in 0..240 { active = a.step(1.0 / 60.0, .Hidden, 0.0) }
+    assert !active && a.opacity == 0.0
+}
+
+test "text pipeline: sentence-start capitalization after . / ? / ! and accidental article stutter dedupe" {
+    assert fix_sentence_caps_and_stutters("Are you back on Monday? when are you back?") == "Are you back on Monday? When are you back?"
+    assert fix_sentence_caps_and_stutters("That's the exact blood logo. but you get the idea.") == "That's the exact blood logo. But you get the idea."
+    assert fix_sentence_caps_and_stutters("Doesn't feel like old Hex. so yeah, closer.") == "Doesn't feel like old Hex. So yeah, closer."
+    assert fix_sentence_caps_and_stutters("It's a a maxed out mini with a a red logo.") == "It's a maxed out mini with a red logo."
+    assert fix_sentence_caps_and_stutters("Damn. Damn, damn, damn!") == "Damn. Damn, damn, damn!"
+    assert fix_sentence_caps_and_stutters("Try e.g. macOS or v1. foo.blood now.") == "Try e.g. macOS or v1. foo.blood now."
+}
+
+/// Budget the complete HUD pass here, including tags, captions and the
+/// CPU fallback. In the app, error toasts can format arbitrary messages.
+@budget(max_heap_allocs: 0)
+priv fn paint_warm_hud(
+    mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, hud: LiveHudState, scope: DotScope, pose: HudMotionPose, cap: LiveCaptionState,
+) needs { hex_host.StatusHost } {
+    let _ = paint_live_hud(mut fb, mut tb, hud, scope, pose, scope.uniforms(2.0),
+        HudPillControls {}, cap, true, hud.h.to_f32() - 38.0)
+}
+
+test "HUD paint: single-pill and live-words glass stay within window bounds" {
+    let scope = DotScope.new(ScopeTuning.default())
+    scope.tuning.height_pt = 28.0
+    let cap = LiveCaptionState.new()
+    cap.set_text_approx("hello")
+    for _ in 0..120 {
+        let _ = scope.step_rms(1.0 / 120.0, .Listening, 0.024)
+        let _ = scope.step_caption(1.0 / 120.0, true)
+        let _ = cap.step(1.0 / 120.0, live_caption_max_w(520.0))
+    }
+    let hud = LiveHudState { mode: .Listening, shader_ready: true, pulse_phase: 0.05f32 }
+    hud.optic_v = 1.0
+    hud.optic_pulse = 1.0
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+    reserve_hud_buffers(mut fb, mut tb)
+    // No NSWindow in the test process: exercise the Metal glass fallback.
+    provide { hex_host.StatusHost } {
+        for lp in [false, true] {
+            hud.live_preview = lp
+            paint_warm_hud(mut fb, mut tb, hud, scope, scope.motion_pose(), cap)
+            let rims: u64 = 0
+            for q in fb.quads {
+                if q.kind != QUAD_INSET_GLASS { continue }
+                let r = std.simd.f32x4.to_array(q.rect)
+                assert r[0] >= 0.0 && r[0] + r[2] <= hud.w.to_f32()
+                assert r[1] >= 0.0 && r[1] + r[3] <= hud.h.to_f32()
+                let params = std.simd.f16x4.to_array(q.shadow)
+                if lp { assert r[3] == LIVE_CAP_H && params[2].to_f32() == 49.0 }
+                rims += 1
+            }
+            // Both paths emit 1 inset glass quad under Metal fallback: the caption ribbon (lp=false) or the unified orb capsule (lp=true).
+            assert rims == 1u64
+            assert fb.runs.len() > 0
+        }
+        // Without custom shaders loaded, neither path emits custom quad kinds (still zero-alloc).
+        hud.shader_ready = false
+        for lp in [false, true] {
+            hud.live_preview = lp
+            paint_warm_hud(mut fb, mut tb, hud, scope, scope.motion_pose(), cap)
+            for q in fb.quads {
+                assert q.kind <= ui.engine.QUAD_GRADIENT
+            }
+            assert fb.runs.len() > 0
+        }
+    }
+}
+
+test "multi-monitor y-flip roundtrip, distinct display IDs & un-notched menu-bar clamping" {
+    let primary_top: f32 = 982.0
+    // Stacked display ABOVE primary (AppKit frame.y = 982, height = 1440 -> top = 2422).
+    let above_ui = ui.DisplayMetrics {
+        frame: std.simd.f32x4.from_array([0.0, 982.0, 2560.0, 1440.0]),
+        visible: std.simd.f32x4.from_array([0.0, 982.0, 2560.0, 1415.0]),
+        safe_insets: std.simd.f32x4.from_array([0.0, 0.0, 0.0, 0.0]),
+        aux_top_left_w: 0.0,
+        aux_top_right_w: 0.0,
+        scale: 2.0,
+        flags: 0u32,
+    }
+    // Stacked display BELOW primary (AppKit frame.y = -1080, height = 1080).
+    let below_ui = ui.DisplayMetrics {
+        frame: std.simd.f32x4.from_array([-1920.0, -1080.0, 1920.0, 1080.0]),
+        visible: std.simd.f32x4.from_array([-1920.0, -1080.0, 1920.0, 1055.0]),
+        safe_insets: std.simd.f32x4.from_array([0.0, 0.0, 0.0, 0.0]),
+        aux_top_left_w: 0.0,
+        aux_top_right_w: 0.0,
+        scale: 1.0,
+        flags: 0u32,
+    }
+    let above = ui_display_to_hex(above_ui, primary_top)
+    let below = ui_display_to_hex(below_ui, primary_top)
+    assert above.display_id != below.display_id && above.display_id != 1u32
+    assert above.frame_y == -1440.0 && above.vis_y == -1415.0
+    assert below.frame_y == 982.0 && below.vis_y == 1007.0
+
+    // BottomCenter with margin 18 on `above` -> AppKit panel_y must be 982 + 18 = 1000!
+    let orig_a = place_hud(above, .BottomCenter, 128.0, 48.0, 18.0)
+    let py_a = hex_origin_to_panel_y(above_ui, above, orig_a.y, 48.0)
+    assert std.f32.abs(py_a - 1000.0) < 0.5
+
+    // TopCenter with negative margin clamps at vis_y (never overlaps menu bar!).
+    let orig_top = place_hud(below, .TopCenter, 128.0, 48.0, -40.0)
+    assert orig_top.y == below.vis_y
+}
+
+test "sqlite FTS5 handles punctuation-only, UTF-8 accented/CJK queries & UPDATE trigger" {
+    provide { std.sys.Host } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let id1 = history_record(mut db, HistoryInsert { created_ms: 1000, raw_text: "café notes", final_text: "café notes", app_bundle: "com.anomaly.opencode", model_name: "parakeet", duration_ms: 900, asr_ms: 35 })?
+        let id2 = history_record(mut db, HistoryInsert { created_ms: 2000, raw_text: "日本語テスト", final_text: "日本語テスト", app_bundle: "dev.zed.Zed", model_name: "parakeet", duration_ms: 1100, asr_ms: 41 })?
+        let _ = history_record(mut db, HistoryInsert { created_ms: 3000, raw_text: "C++ compiler", final_text: "C++ compiler", app_bundle: "dev.zed.Zed", model_name: "parakeet", duration_ms: 1200, asr_ms: 39 })?
+
+        // Previously threw SQLITE_ERROR: fts5: syntax error near "*"!
+        assert history_search(mut db, ".", 10)?.len() == 3
+        assert history_search(mut db, "...", 10)?.len() == 3
+        // "C++" sanitizes to prefix token "C"* (matches "café" & "C++ compiler", never errors).
+        assert history_search(mut db, "C++", 10)?.len() == 2
+        assert history_search(mut db, "café", 10)?[0].id == id1
+        assert history_search(mut db, "日本語", 10)?[0].id == id2
+
+        // UPDATE trigger keeps FTS5 consistent.
+        let _ = db.exec("UPDATE transcripts SET final_text = 'updated espresso' WHERE id = ${id1}")?
+        let uh = history_search(mut db, "espresso", 10)?
+        assert uh.len() == 1 && uh[0].id == id1
+        assert history_format_age(1_000, 50_000) == "just now" && history_format_age(1_000, 60_999) == "just now" && history_format_age(1_000, 62_000) == "1m ago"
+    }
+}
+
+test "interactive history state, ctl protocol & strict CLI parser" {
+    let st = HistoryUiState.new()
+    let rows: Vec<TranscriptEntry> = [
+        TranscriptEntry { id: 2, created_ms: 0, raw_text: "a", final_text: "first", app_bundle: "app", model_name: "m", duration_ms: 100, asr_ms: 10, word_count: 1 },
+        TranscriptEntry { id: 1, created_ms: 0, raw_text: "b", final_text: "second", app_bundle: "app", model_name: "m", duration_ms: 100, asr_ms: 12, word_count: 1 },
+    ]
+    st.set_entries(move rows, 2, 2)
+    let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.cmd_shift())
+    // Cmd+3 opens Vocabulary, Cmd+4 History; Cmd+, returns to General; Cmd+2 opens Oscilloscope.
+    provide { ui.WindowHost } {
+        assert companion_handle_event(mut st, snap, ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 1u32, a: 51i32, b: 0i32, t_ns: 0u64 }) == .None
+        assert st.tab == WindowTab.Vocabulary
+        assert companion_handle_event(mut st, snap, ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 1u32, a: 52i32, b: 0i32, t_ns: 0u64 }) == .None
+        assert st.tab == WindowTab.History
+        assert companion_handle_event(mut st, snap, ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 0u32, a: 63233i32, b: 0i32, t_ns: 0u64 }) == .None
+        assert st.selected_idx == 1
+        assert companion_handle_event(mut st, snap, ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: 0u32, a: 0i32, b: 0xE9i32, t_ns: 0u64 }) == .QueryChanged
+        assert st.query.value == "é"
+        assert companion_handle_event(mut st, snap, ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 0u32, a: 127i32, b: 0i32, t_ns: 0u64 }) == .QueryChanged
+        assert st.query.value == ""
+        // While editing, Command-Backspace must never delete the selected transcript.
+        assert companion_handle_event(mut st, snap, ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 1, a: 127, b: 0, t_ns: 0 }) == .None
+        assert companion_handle_event(mut st, snap, ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 0, a: 27, b: 0, t_ns: 0 }) == .None
+        assert companion_handle_event(mut st, snap, ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 1u32, a: 127i32, b: 0i32, t_ns: 0u64 }) == .DeleteSelected
+        // Click selects row 0 (x = 400 pt, y = 70 pt); a second click on its copy affordance copies.
+        assert companion_handle_event(mut st, snap, ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0u32, a: 6400i32, b: 1120i32, t_ns: 0u64 }) == .None
+        assert st.selected_idx == 0
+        st.width = 700.0
+        let copy_r = history_row_action_rect(history_row_rect(st, 0), 0)
+        let cx = ((copy_r.x + copy_r.w * 0.5) * 16.0).to_i32()
+        let cy = ((copy_r.y + copy_r.h * 0.5) * 16.0).to_i32()
+        assert companion_handle_event(mut st, snap, ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0u32, a: cx, b: cy, t_ns: 0u64 }) == .CopySelected
+        // Sidebar click switches panes (General row at DS_NAV_TOP..DS_NAV_TOP+DS_NAV_ROW_H).
+        let gen_y = ((DS_NAV_TOP + DS_NAV_ROW_H * 0.5) * 16.0).to_i32()
+        assert companion_handle_event(mut st, snap, ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0u32, a: 1280i32, b: gen_y, t_ns: 0u64 }) == .None
+        assert st.tab == WindowTab.General
+        assert companion_handle_event(mut st, snap, ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 1u32, a: 50i32, b: 0i32, t_ns: 0u64 }) == .None
+        assert st.tab == WindowTab.AppIcon
+        assert companion_handle_event(mut st, snap, ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 0u32, a: 32i32, b: 0i32, t_ns: 0u64 }) == .PreviewHud
+
+        assert parse_i64_checked("99999999999999999999") is .None
+        assert parse_i64_checked("-42") == .Some(-42)
+        assert parse_ctl_command("mode bogus\n") is CtlCommand.Invalid
+        assert parse_ctl_command("delete abc\n") is CtlCommand.Invalid
+        assert parse_ctl_command("shader-status\n") is .ShaderStatus
+        assert parse_ctl_command("scope ghost-matrix\n") is CtlCommand.SetScope { style } && style == ScopeStyle.GhostMatrix
+        assert parse_ctl_command("scope bogus\n") is CtlCommand.Invalid
+        assert parse_ctl_command("settings\n") is .OpenSettings
+        assert parse_ctl_command("appearance\n") is .OpenAppearance
+        assert parse_ctl_command("preview\n") is .PreviewHud
+        assert parse_ctl_command("cancel\n") is .CancelDictate
+        assert HotkeyBinding.from_preset("cmd-shift") == .Some(HotkeyBinding.cmd_shift())
+        // Cmd+Shift starts on chord hold, cancels cleanly on Cmd+Shift+4 (screenshot) without sticking.
+        let cm = HotkeyMatcher.new(HotkeyBinding.cmd_shift())
+        assert cm.step(.ModifiersChanged { mask: MOD_L_CMD | MOD_L_SHIFT, t_ns: 10 }, false) is HotkeyAction.Start
+        assert cm.step(.KeyDown { code: 21, mask: MOD_L_CMD | MOD_L_SHIFT, is_repeat: false, t_ns: 20 }, true) is HotkeyAction.Cancel
+        assert cm.step(.ModifiersChanged { mask: 0, t_ns: 30 }, false) == .None
+        // Pane hit-tests share exact geometry with rendering.
+        assert sidebar_hit(60.0, DS_NAV_TOP + 1.0 * DS_NAV_ROW_H + 10.0) == .Some(WindowTab.AppIcon)
+        assert sidebar_hit(60.0, DS_NAV_TOP + 2.0 * DS_NAV_ROW_H + 10.0) == .Some(WindowTab.Vocabulary)
+        assert sidebar_hit(60.0, DS_NAV_TOP + 3.0 * DS_NAV_ROW_H + 10.0) == .Some(WindowTab.History)
+        assert sidebar_hit(60.0, 20.0) == .None
+        let sg = scope_group_rect_at(640.0, DS_HEADER_H)
+        assert scope_hit_test_at(640.0, DS_HEADER_H, AppearancePillMode {}, sg.x + 40.0, sg.y + 10.0) == .SetScope { style: ScopeStyle.HexPearl }
+        let gs = HistoryUiState.new()
+        let gl = general_layout(gs.width, snap, general_open_target(gs))
+        let tap_seg = hotkey_mode_rect(gl.stage)
+        let hml = hotkey_mode_labels()
+        assert general_click(mut gs, snap, segment_x(tap_seg, hml, 1) + 8.0, tap_seg.y + 8.0) == .SetHotkey { preset: "cmd-shift-tap" }
+        assert general_click(mut gs, snap, segment_x(tap_seg, hml, 2) + 8.0, tap_seg.y + 8.0) == .SetHotkey { preset: "cmd-shift-auto" }
+        let fn_snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.fn_hold())
+        assert general_click(mut gs, fn_snap, segment_x(tap_seg, hml, 1) + 8.0, tap_seg.y + 8.0) == .None
+        // Only the chord's keys show ([⌘] [⇧] like its caption), centered both ways in the stage,
+        // DS_KEY_ROW_GAP apart; a click anywhere on the stage toggles recording.
+        let caps = hotkey_keycaps_for(snap.hotkey, .Mac)
+        assert caps.len() == 2 && caps[0].label == "⌘" && caps[1].label == "⇧"
+        let k0 = stage_keycap_rect(gl.stage, caps, 0)
+        let k1 = stage_keycap_rect(gl.stage, caps, 1)
+        assert k0.h == DS_KEY_ROW_H && k1.x > k0.x + k0.w && k1.x + k1.w <= gl.stage.x + gl.stage.w - DS_ROW_PX + 0.5
+        assert std.f32.abs((k0.y - gl.stage.y) - (gl.stage.y + gl.stage.h - k0.y - k0.h)) <= 0.5
+        assert k0.x > gl.stage.x + gl.stage.w * 0.45
+        assert general_click(mut gs, snap, k0.x + 10.0, k0.y + 10.0) == .ToggleRecordHotkey
+        assert general_click(mut gs, snap, gl.stage.x + 2.0, gl.stage.y + 2.0) == .ToggleRecordHotkey
+        // Clean up speech leads the preference rows (Pill position lives on Appearance, Processor in
+        // the CLI); the default chord hides reset.
+        assert general_pref_kind_for(snap, 0) == PrefRow.Cleanup && general_pref_kind_for(snap, 1) == PrefRow.MediaGuard && general_pref_count(snap) == 5
+        assert hotkey_reset_visible(snap) && !hotkey_reset_visible(SettingsSnap {})
+        // The sidebar credit opens opencode.ai; the version line above it does not.
+        let cr = sidebar_credit_rect(gs.height)
+        assert companion_handle_event(mut gs, snap, ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0u32, a: ((cr.x + cr.w - 4.0) * 16.0).to_i32(), b: ((cr.y + 10.0) * 16.0).to_i32(), t_ns: 0u64 }) == .OpenOpenCode
+        assert companion_handle_event(mut gs, snap, ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0u32, a: ((cr.x + 8.0) * 16.0).to_i32(), b: ((cr.y - 12.0) * 16.0).to_i32(), t_ns: 0u64 }) == .None
+    }
+    // Wide windows cap the page column and center it in the pane.
+    assert pane_content_w(2400.0) == DS_MAX_COL_W
+    assert pane_content_x(2400.0) == DS_SIDEBAR_W + (2400.0 - DS_SIDEBAR_W - DS_BODY_INSET - DS_MAX_COL_W) * 0.5
+    assert app_display_name("com.tinyspeck.slackmacgap") == "Slack"
+    assert app_display_name("dev.zed.Zed") == "Zed"
+    assert format_duration_s(4120) == "4.1 s"
+    assert model_display_name("parakeet-unified-en-0.6b-Q8_0.gguf") == "Parakeet 0.6B"
+    assert model_display_name("Qwen3-ASR-1.7B-Q8_0.gguf") == "Qwen3 ASR 1.7B"
+    assert model_display_name("cohere-transcribe-2.0-Q8_0.gguf") == "Cohere Transcribe 2.0"
+    assert model_display_name("whisper.gguf") == "Whisper"
+    assert is_auxiliary_gguf("silero-vad-v6.2-F32.gguf")
+    assert !is_auxiliary_gguf("parakeet-unified-en-0.6b-Q8_0.gguf")
+    assert format_model_size(697) == "697 MB"
+    assert format_model_size(2048) == "2.0 GB"
+
+    let devs = parse_audio_devices("uid-mac\tMacBook Pro Mic\t1\nuid-usb\tShure MV7\t0\n")
+    assert devs.len() == 2
+    assert devs[0].is_default && devs[1].name == "Shure MV7"
+    assert selected_mic_label("", devs.view_of()) == "Default (MacBook Pro Mic)"
+    assert selected_mic_label("uid-usb", devs.view_of()) == "Shure MV7"
+    assert hotkey_verb_keys_for(HotkeyBinding.cmd_shift(), .Mac) == "Hold ⌘ + ⇧"
+    assert parse_cli_args(["--scope", "silk-braid", "--scope-options"]) is .Ok
+    assert parse_cli_args(["--scope", "bogus"]) is .Err
+    assert parse_cli_args(["--unknown-flag"]) is .Err
+    assert parse_cli_args(["--hotkey", "invalid"]) is .Err
+    assert parse_cli_args(["--delete", "notanumber"]) is .Err
+    assert parse_cli_args(["--model"]) is .Err
+}
+
+priv struct FakeBtAudioState {
+    next_handle: u64 = 1
+    opened: Vec<str> = []
+    closed: Vec<u64> = []
+}
+
+priv fn release_fake_bt_audio(move st: std.sync.Shared<std.sync.Mutex<FakeBtAudioState>>) {
+    std.sync.Shared.release_mutex(move st)
+}
+
+priv layer FakeBtAudioIo(move st: std.sync.Shared<std.sync.Mutex<FakeBtAudioState>>): AudioDevIo {
+    defer release_fake_bt_audio(move st)
+    fn mic_auth() -> MicAuth { .Authorized }
+    fn mic_request_auth() {}
+    fn route_gen() -> u64 { 7 }
+    fn route_dirty(_handle: u64) -> bool { false }
+    fn list_inputs() -> Vec<AudioDevice> {
+        parse_audio_devices("bt\tHeadset\t1\t1\t0\nusb\tUSB Mic\t0\t0\t0\n")
+    }
+    fn open_device(uid: str) -> (u64, u32) {
+        let name = uid.clone()
+        let h = std.sync.Shared.with_mutex(st) { mut s =>
+            let id = s.next_handle
+            s.next_handle += 1
+            s.opened.push(move name)
+            id
+        }
+        (h, 48_000u32)
+    }
+    fn close(handle: u64) {
+        std.sync.Shared.with_mutex(st) { mut s => s.closed.push(handle) }
+    }
+}
+
+test "audio_pipe: toggling avoid_bt_hfp mid-recording defers rebind until stop" {
+    let st = std.sync.Shared.new_mutex(FakeBtAudioState {})
+    defer release_fake_bt_audio(move st)
+    provide { FakeBtAudioIo(st.share()) } {
+        let ap = AudioPipeline.new()
+        assert audio_ensure_open_io(mut ap, false, 1_000_000) is .Authorized
+        assert ap.handle == 1 && ap.opened_uid == "usb" && !ap.pending_bt_rebind
+
+        // Toggle off mid-recording: must stay on usb and arm pending_bt_rebind.
+        ap.avoid_bt_hfp = false
+        audio_on_avoid_bt_changed_io(mut ap, true, 1_500_000)
+        assert ap.pending_bt_rebind && ap.handle == 1 && ap.opened_uid == "usb"
+        assert audio_ensure_open_io(mut ap, true, 2_000_000) is .Authorized
+        assert ap.pending_bt_rebind && ap.handle == 1 && ap.opened_uid == "usb"
+
+        // Recording stops with unchanged route_gen: rebinds to raw default ("").
+        assert audio_ensure_open_io(mut ap, false, 3_000_000) is .Authorized
+        assert !ap.pending_bt_rebind && ap.handle == 2 && ap.opened_uid == ""
+
+        // Toggle back on mid-recording: rebinds to usb after stop.
+        ap.avoid_bt_hfp = true
+        audio_on_avoid_bt_changed_io(mut ap, true, 3_500_000)
+        assert audio_ensure_open_io(mut ap, true, 4_000_000) is .Authorized
+        assert ap.handle == 2 && ap.opened_uid == ""
+        assert audio_ensure_open_io(mut ap, false, 5_000_000) is .Authorized
+        assert !ap.pending_bt_rebind && ap.handle == 3 && ap.opened_uid == "usb"
+
+        // Double-toggle back to same setting mid-recording: no spurious reopen.
+        ap.avoid_bt_hfp = false
+        audio_on_avoid_bt_changed_io(mut ap, true, 5_200_000)
+        ap.avoid_bt_hfp = true
+        audio_on_avoid_bt_changed_io(mut ap, true, 5_400_000)
+        assert audio_ensure_open_io(mut ap, false, 6_000_000) is .Authorized
+        assert !ap.pending_bt_rebind && ap.handle == 3 && ap.opened_uid == "usb"
+    }
+    let (opened, closed) = std.sync.Shared.with_mutex(st) { mut s => (s.opened.clone(), s.closed.clone()) }
+    assert opened == ["usb", "", "usb"]
+    assert closed == [1u64, 2u64]
+}

@@ -1,0 +1,351 @@
+/// Tests for `write_file_private`, `read_file_small`, `split_parent_leaf_in`,
+/// `opencode_service_json`, and `ServiceDiscovery` (ported from `parity_host_tests.m` plus
+/// PID/symlink/junction/env and Windows path edge cases).
+namespace hex_net
+
+priv fn find_dead_pid() -> u64 needs { std.sys.Process } {
+    // Probe a high valid PID range that is virtually guaranteed unused, confirming ESRCH.
+    let cand: u64 = 2_000_000_000
+    for _i in 0..1000u64 {
+        let r = try std.sys.Process.kill(cand, 0)
+        if r is .Err(e) && e.code == std.os.ESRCH {
+            return cand
+        }
+        cand -= 1
+    }
+    2_147_483_646
+}
+
+/// Creates a directory symlink on POSIX or an NTFS directory junction on Windows (which requires
+/// no elevated privilege or Developer Mode, unlike `Fs.symlink` which returns `ENOSYS` in `v0.0.23`).
+priv fn make_dir_link(target: str, link: str) -> bool
+    needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError }
+{
+    if std.os.target() is .Windows {
+        let cmd = std.sys.command("cmd.exe")
+        std.sys.arg(mut cmd, "/c")
+        std.sys.arg(mut cmd, "mklink")
+        std.sys.arg(mut cmd, "/J")
+        std.sys.arg(mut cmd, link)
+        std.sys.arg(mut cmd, target)
+        let out = std.sys.Process.run_status(cmd)?
+        match out.status {
+            .Code { code } => code == 0
+            .Signal { .. } | .Unknown => false
+        }
+    } else {
+        std.sys.Fs.symlink(target, link)?
+        true
+    }
+}
+
+/// Removes a directory symlink/junction without deleting its target directory.
+priv fn remove_dir_link_quiet(link: str) needs { std.sys.Fs, std.sys.Process } {
+    if std.os.target() is .Windows {
+        let cmd = std.sys.command("cmd.exe")
+        std.sys.arg(mut cmd, "/c")
+        std.sys.arg(mut cmd, "rmdir")
+        std.sys.arg(mut cmd, link)
+        let _ = try std.sys.Process.run_status(cmd)
+    } else {
+        let _ = try std.sys.Fs.remove(link)
+    }
+}
+
+test "split_parent_leaf_in handles POSIX and Windows paths, roots, UNC, and ADS" {
+    // POSIX flavor (unchanged: backslash and colon are ordinary filename bytes).
+    assert split_parent_leaf_in(.Posix, "a.txt", 64) == .Some((".", "a.txt"))
+    assert split_parent_leaf_in(.Posix, "/a.txt", 64) == .Some(("/", "a.txt"))
+    assert split_parent_leaf_in(.Posix, "/dir/sub/a.txt", 64) == .Some(("/dir/sub", "a.txt"))
+    assert split_parent_leaf_in(.Posix, "dir/a.txt", 64) == .Some(("dir", "a.txt"))
+    assert split_parent_leaf_in(.Posix, "a\\b", 64) == .Some((".", "a\\b"))
+    assert split_parent_leaf_in(.Posix, "a:b", 64) == .Some((".", "a:b"))
+    assert split_parent_leaf_in(.Posix, "", 64) is .None
+    assert split_parent_leaf_in(.Posix, "/", 64) is .None
+    assert split_parent_leaf_in(.Posix, "a/", 64) is .None
+    assert split_parent_leaf_in(.Posix, ".", 64) is .None
+    assert split_parent_leaf_in(.Posix, "..", 64) is .None
+    assert split_parent_leaf_in(.Posix, "/dir/.", 64) is .None
+    assert split_parent_leaf_in(.Posix, "/dir/..", 64) is .None
+    assert split_parent_leaf_in(.Posix, "a\0b", 64) is .None
+    assert split_parent_leaf_in(.Posix, "abcd", 4) is .None
+
+    // Windows flavor: both '/' and '\\', drive roots, UNC, verbatim, relative, and rejections.
+    assert split_parent_leaf_in(.Windows, "a.txt", 128) == .Some((".", "a.txt"))
+    assert split_parent_leaf_in(.Windows, "dir\\a.txt", 128) == .Some(("dir", "a.txt"))
+    assert split_parent_leaf_in(.Windows, "dir/a.txt", 128) == .Some(("dir", "a.txt"))
+    assert split_parent_leaf_in(.Windows, "C:\\a.txt", 128) == .Some(("C:\\", "a.txt"))
+    assert split_parent_leaf_in(.Windows, "C:/a.txt", 128) == .Some(("C:/", "a.txt"))
+    assert split_parent_leaf_in(.Windows, "C:\\dir\\sub\\a.txt", 128) == .Some(("C:\\dir\\sub", "a.txt"))
+    assert split_parent_leaf_in(.Windows, "C:\\dir/sub\\a.txt", 128) == .Some(("C:\\dir/sub", "a.txt"))
+    assert split_parent_leaf_in(.Windows, "C:\\dir\\sub/a.txt", 128) == .Some(("C:\\dir\\sub", "a.txt"))
+    assert split_parent_leaf_in(.Windows, "\\\\srv\\share\\a.txt", 128) == .Some(("\\\\srv\\share\\", "a.txt"))
+    assert split_parent_leaf_in(.Windows, "\\\\srv\\share\\d\\a.txt", 128) == .Some(("\\\\srv\\share\\d", "a.txt"))
+    assert split_parent_leaf_in(.Windows, "\\\\?\\C:\\a.txt", 128) == .Some(("\\\\?\\C:\\", "a.txt"))
+    assert split_parent_leaf_in(.Windows, "\\a.txt", 128) == .Some(("\\", "a.txt"))
+
+    assert split_parent_leaf_in(.Windows, "", 128) is .None
+    assert split_parent_leaf_in(.Windows, "C:\\", 128) is .None
+    assert split_parent_leaf_in(.Windows, "C:/", 128) is .None
+    assert split_parent_leaf_in(.Windows, "C:", 128) is .None
+    assert split_parent_leaf_in(.Windows, "C:foo.txt", 128) is .None
+    assert split_parent_leaf_in(.Windows, "C:\\dir\\", 128) is .None
+    assert split_parent_leaf_in(.Windows, "C:\\dir/", 128) is .None
+    assert split_parent_leaf_in(.Windows, "C:\\dir\\.", 128) is .None
+    assert split_parent_leaf_in(.Windows, "C:\\dir\\..", 128) is .None
+    assert split_parent_leaf_in(.Windows, "\\\\srv\\share", 128) is .None
+    assert split_parent_leaf_in(.Windows, "\\\\srv\\share\\", 128) is .None
+    assert split_parent_leaf_in(.Windows, "\\\\.\\pipe\\hex", 128) is .None
+    assert split_parent_leaf_in(.Windows, "\\\\.\\COM1", 128) is .None
+    assert split_parent_leaf_in(.Windows, "C:\\dir\\a.txt:stream", 128) is .None
+    assert split_parent_leaf_in(.Windows, "\\\\?\\C:\\a/b", 128) is .None
+    assert split_parent_leaf_in(.Windows, "C:\\a\0b", 128) is .None
+}
+
+test "write_file_private and read_file_small enforce 0600 and reject symlinks/dirs/NUL/oversize" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("bh-fs-")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let dir = td.path()
+        let reg = td.join("r.txt")?
+        let sym = td.join("s.txt")?
+        let big = td.join("b.txt")?
+        let missing = td.join("missing.txt")?
+        let sub = td.join("sub")?
+        let subsym = td.join("subsym")?
+        let through = join_dir_leaf(subsym, "x.txt")
+        let real_x = join_dir_leaf(sub, "x.txt")
+
+        std.sys.Fs.create_dir_mode(sub, 0o700)?
+        assert make_dir_link(sub, subsym)?
+        defer remove_dir_link_quiet(subsym)
+
+        assert write_file_private(real_x, std.bytes.of_str("ok").view_of())
+        assert write_file_private(reg, std.bytes.of_str("hello").view_of())
+        let st = std.sys.Fs.lstat(reg)?
+        assert st.kind is .File
+        if !std.os.windows() {
+            assert (st.mode & 0o777) == 0o600
+        }
+
+        // Overwrite preserves 0600 (on POSIX) and updates content atomically.
+        assert write_file_private(reg, std.bytes.of_str("world!").view_of())
+        if !std.os.windows() {
+            assert (std.sys.Fs.lstat(reg)?.mode & 0o777) == 0o600
+        }
+
+        // Directory symlink (POSIX) / NTFS junction (Windows) parent and leaf are rejected.
+        assert !write_file_private(through, std.bytes.of_str("no").view_of())
+        assert !write_file_private(subsym, std.bytes.of_str("no").view_of())
+        if !std.os.windows() {
+            std.sys.Fs.symlink(reg, sym)?
+            assert !write_file_private(sym, std.bytes.of_str("no").view_of())
+        }
+        assert !write_file_private(dir, std.bytes.of_str("no").view_of())
+        assert !write_file_private("", std.bytes.of_str("x").view_of())
+        assert !write_file_private("a/", std.bytes.of_str("x").view_of())
+        assert !write_file_private("a\0b", std.bytes.of_str("x").view_of())
+        assert !write_file_private("${dir}/.", std.bytes.of_str("x").view_of())
+        assert !write_file_private("${dir}/..", std.bytes.of_str("x").view_of())
+        if std.os.windows() {
+            assert !write_file_private("a\\", std.bytes.of_str("x").view_of())
+            assert !write_file_private("C:rel.txt", std.bytes.of_str("x").view_of())
+            assert !write_file_private("${reg}:ads", std.bytes.of_str("x").view_of())
+            assert !write_file_private("${dir}\\.", std.bytes.of_str("x").view_of())
+            assert !write_file_private("${dir}\\..", std.bytes.of_str("x").view_of())
+        }
+
+        // Original targets untouched.
+        assert std.sys.Fs.read_text(real_x)? == "ok"
+        assert std.sys.Fs.read_text(reg)? == "world!"
+
+        assert read_file_small(missing, 8) is .NotFound
+        assert read_file_small("${dir}/nope/x.txt", 8) is .NotFound
+        match read_file_small(reg, 8) {
+            .Ok { bytes } => assert std.text.from_utf8(bytes)? == "world!"
+            .NotFound | .Rejected => assert false
+        }
+        // Exact boundary succeeds; one byte smaller rejects.
+        assert read_file_small(reg, 6) is .Ok
+        assert read_file_small(reg, 5) is .Rejected
+        if !std.os.windows() {
+            assert read_file_small(sym, 8) is .Rejected
+        }
+        assert read_file_small(through, 8) is .Rejected
+        assert read_file_small(subsym, 8) is .Rejected
+        assert read_file_small(dir, 8) is .Rejected
+        assert write_file_private(big, std.bytes.of_str("0123456789").view_of())
+        assert read_file_small(big, 8) is .Rejected
+        assert read_file_small("a\0b", 8) is .Rejected
+        assert read_file_small("a/", 8) is .Rejected
+        assert read_file_small("", 8) is .Rejected
+        if std.os.windows() {
+            assert read_file_small("a\\", 8) is .Rejected
+            assert read_file_small("C:rel.txt", 8) is .Rejected
+            assert read_file_small("${reg}:ads", 8) is .Rejected
+        }
+    }
+}
+
+test "opencode_service_json_in checks PID liveness, sorted fallback, symlinks, and bounds" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("bh-svc-")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let dir = td.path()
+        let my_pid = std.sys.Process.pid()
+        let dead_pid = find_dead_pid()
+
+        // Zero cap and empty dir.
+        assert opencode_service_json_in(dir, 0).is_empty()
+        assert opencode_service_json_in(dir).is_empty()
+        assert opencode_service_json_in("", 1024).is_empty()
+        assert opencode_service_json_in("${dir}\0x", 1024).is_empty()
+
+        // Dead primary + dead/invalid service-*.json + two live ones -> sorted first live wins.
+        std.sys.write_text(td.join("service.json")?, "{\"pid\":${dead_pid},\"port\":1}")?
+        std.sys.write_text(td.join("other.json")?, "{\"pid\":${my_pid},\"port\":2}")?
+        std.sys.write_text(td.join("service-a.json")?, "{\"pid\":0,\"port\":3}")?
+        std.sys.write_text(td.join("service-b.json")?, "{\"pid\":-5,\"port\":4}")?
+        std.sys.write_text(td.join("service-c.json")?, "{\"pid\":99999999999,\"port\":5}")?
+        std.sys.write_text(td.join("service-d.json")?, "{\"pid\":99999999999999999999999,\"port\":6}")?
+        std.sys.write_text(td.join("service-e.json")?, "")?
+        let live_f = "{\"pid\":${my_pid},\"port\":4096}"
+        let live_g = "{\"pid\":${my_pid},\"port\":4097}"
+        std.sys.write_text(td.join("service-g.json")?, live_g)?
+        std.sys.write_text(td.join("service-f.json")?, live_f)?
+
+        let got = opencode_service_json_in(dir)
+        assert std.text.from_utf8(got)? == live_f
+
+        // Truncation at max_bytes and 0 cap even when live file exists.
+        assert opencode_service_json_in(dir, 0).is_empty()
+        let trunc = opencode_service_json_in(dir, 5)
+        assert trunc.len() == 5
+        assert std.text.from_utf8(trunc)? == "{\"pid"
+
+        // Symlinked service.json is refused via ReadNonBlockNoFollow (falls through to service-f).
+        // Blood v0.0.23 returns ENOSYS for Fs.symlink on Windows.
+        std.sys.Fs.remove(td.join("service.json")?)?
+        if !std.os.windows() {
+            std.sys.Fs.symlink(td.join("service-g.json")?, td.join("service.json")?)?
+            assert std.text.from_utf8(opencode_service_json_in(dir))? == live_f
+            std.sys.Fs.remove(td.join("service.json")?)?
+        }
+
+        // Directory named service.json is refused.
+        std.sys.Fs.create_dir_mode(td.join("service.json")?, 0o700)?
+        assert std.text.from_utf8(opencode_service_json_in(dir))? == live_f
+
+        // Oversized (> 16384) service.json is refused.
+        std.sys.Fs.remove(td.join("service.json")?)?
+        let pad = repeat_byte_str(' ', SERVICE_JSON_MAX_BYTES + 1)
+        std.sys.write_text(td.join("service.json")?, pad)?
+        assert std.text.from_utf8(opencode_service_json_in(dir))? == live_f
+
+        // Missing pid field is treated as alive (matches loopback_http_mac.m), primary wins.
+        let no_pid = "{\"port\":4099}"
+        std.sys.write_text(td.join("service.json")?, no_pid)?
+        assert std.text.from_utf8(opencode_service_json_in(dir))? == no_pid
+
+        // "service-.json" has length 13 and matches `name.length >= 13u`.
+        let td2 = std.r#test.TempDir.with_prefix("bh-svc2-")?
+        defer std.r#test.TempDir.close_quiet(move td2)
+        std.sys.write_text(td2.join("service-.json")?, live_g)?
+        assert std.text.from_utf8(opencode_service_json_in(td2.path()))? == live_g
+    }
+}
+
+test "ServiceDiscovery resolves XDG_STATE_HOME (absolute only) and HOME fallback" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("bh-env-")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let xdg = td.join("xdg")?
+        let home = td.join("home")?
+        std.sys.Fs.make_dir_all("${xdg}/opencode")?
+        std.sys.Fs.make_dir_all("${home}/.local/state/opencode")?
+        let my_pid = std.sys.Process.pid()
+        let xdg_json = "{\"pid\":${my_pid},\"src\":\"xdg\"}"
+        let home_json = "{\"pid\":${my_pid},\"src\":\"home\"}"
+        std.sys.write_text("${xdg}/opencode/service.json", xdg_json)?
+        std.sys.write_text("${home}/.local/state/opencode/service.json", home_json)?
+
+        // Absolute XDG_STATE_HOME wins over HOME.
+        let m1 = std.sys.EnvMap.empty().set("XDG_STATE_HOME", xdg)?.set("HOME", home)?
+        provide { std.sys.Env.Fixed(move m1), ServiceDiscoveryLive } {
+            assert ServiceDiscovery.opencode_service_json() == xdg_json
+            assert ServiceDiscovery.opencode_service_json_bytes(0).is_empty()
+            assert ServiceDiscovery.opencode_service_json_bytes(6).len() == 6
+        }
+
+        // Relative XDG_STATE_HOME is ignored; falls back to HOME/.local/state/opencode.
+        let m2 = std.sys.EnvMap.empty().set("XDG_STATE_HOME", "relative/state")?.set("HOME", home)?
+        provide { std.sys.Env.Fixed(move m2), ServiceDiscoveryLive } {
+            assert ServiceDiscovery.opencode_service_json() == home_json
+        }
+
+        // Empty env returns empty.
+        provide { std.sys.Env.Empty, ServiceDiscoveryLive } {
+            assert ServiceDiscovery.opencode_service_json() == ""
+        }
+
+        if std.os.windows() {
+            let prof = td.join("prof")?
+            let empty_prof = td.join("empty-prof")?
+            let empty_xdg = td.join("empty-xdg")?
+            let local = td.join("local")?
+            std.sys.Fs.make_dir_all("${prof}/.local/state/opencode")?
+            std.sys.Fs.make_dir_all(empty_prof)?
+            std.sys.Fs.make_dir_all(empty_xdg)?
+            std.sys.Fs.make_dir_all("${local}/opencode")?
+            let prof_json = "{\"pid\":${my_pid},\"src\":\"profile\"}"
+            let local_json = "{\"pid\":${my_pid},\"src\":\"local\"}"
+            std.sys.write_text("${prof}/.local/state/opencode/service.json", prof_json)?
+            std.sys.write_text("${local}/opencode/service.json", local_json)?
+
+            // USERPROFILE/.local/state wins over HOME and LOCALAPPDATA.
+            let mw1 = std.sys.EnvMap.empty()
+                .set("USERPROFILE", prof)?
+                .set("HOME", home)?
+                .set("LOCALAPPDATA", local)?
+            provide { std.sys.Env.Fixed(move mw1), ServiceDiscoveryLive } {
+                assert ServiceDiscovery.opencode_service_json() == prof_json
+            }
+
+            // Falls back to LOCALAPPDATA when USERPROFILE has no live service.json.
+            let mw2 = std.sys.EnvMap.empty()
+                .set("USERPROFILE", empty_prof)?
+                .set("LOCALAPPDATA", local)?
+            provide { std.sys.Env.Fixed(move mw2), ServiceDiscoveryLive } {
+                assert ServiceDiscovery.opencode_service_json() == local_json
+            }
+
+            // Drive-relative and drive-less rooted XDG_STATE_HOME are ignored.
+            let mw3 = std.sys.EnvMap.empty().set("XDG_STATE_HOME", "C:rel")?.set("USERPROFILE", prof)?
+            provide { std.sys.Env.Fixed(move mw3), ServiceDiscoveryLive } {
+                assert ServiceDiscovery.opencode_service_json() == prof_json
+            }
+            let mw4 = std.sys.EnvMap.empty().set("XDG_STATE_HOME", "\\rooted")?.set("USERPROFILE", prof)?
+            provide { std.sys.Env.Fixed(move mw4), ServiceDiscoveryLive } {
+                assert ServiceDiscovery.opencode_service_json() == prof_json
+            }
+
+            // Explicit absolute XDG_STATE_HOME does not leak USERPROFILE or LOCALAPPDATA.
+            let mw5 = std.sys.EnvMap.empty()
+                .set("XDG_STATE_HOME", empty_xdg)?
+                .set("USERPROFILE", prof)?
+                .set("LOCALAPPDATA", local)?
+            provide { std.sys.Env.Fixed(move mw5), ServiceDiscoveryLive } {
+                assert ServiceDiscovery.opencode_service_json() == ""
+            }
+        }
+
+        // Invalid UTF-8 service.json returns "" from strict-UTF-8 wrapper.
+        let bad: Vec<u8> = [0xff, 0xfe]
+        std.sys.Fs.write("${xdg}/opencode/service.json", bad)?
+        let m3 = std.sys.EnvMap.empty().set("XDG_STATE_HOME", xdg)?
+        provide { std.sys.Env.Fixed(move m3), ServiceDiscoveryLive } {
+            assert ServiceDiscovery.opencode_service_json() == ""
+            assert ServiceDiscovery.opencode_service_json_bytes(16).len() == 2
+        }
+    }
+}

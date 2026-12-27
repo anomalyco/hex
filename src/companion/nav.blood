@@ -1,0 +1,134 @@
+/// Shared keyboard navigation decoder (Up/Down/PageUp/PageDown/Home/End) for companion panes.
+/// Keeps selection movement in list panes and discrete step/page scrolling in form/detail panes
+/// consistent across tabs. Zero hex_host imports.
+namespace hex
+
+@derive(Copy, Eq, Show)
+priv enum NavKey {
+    Up
+    Down
+    PageUp
+    PageDown
+    Home
+    End
+}
+
+@budget(max_heap_allocs: 0)
+priv fn decode_nav_key(code: i32) -> Option<NavKey> {
+    match code {
+        63232i32 => .Some(.Up)
+        63233i32 => .Some(.Down)
+        63273i32 => .Some(.Home)
+        63275i32 => .Some(.End)
+        63276i32 => .Some(.PageUp)
+        63277i32 => .Some(.PageDown)
+        _ => .None
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn nav_step_index(cur: u64, count: u64, page_rows: u64, nav: NavKey) -> u64 {
+    if count == 0 { return 0 }
+    let step = if page_rows == 0 { 1 } else { page_rows }
+    let last = count - 1
+    match nav {
+        NavKey.Up => if cur > 0 { cur - 1 } else { 0 }
+        NavKey.Down => if cur < last { cur + 1 } else { last }
+        NavKey.PageUp => if cur > step { cur - step } else { 0 }
+        NavKey.PageDown => if cur + step < last { cur + step } else { last }
+        NavKey.Home => 0
+        NavKey.End => last
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn nav_page_delta(view_h: f32) -> f32 {
+    hex_dsp.f32_max(view_h - DS_HEADER_H - DS_BOTTOM_MARGIN - DS_ROW_H, DS_ROW_H)
+}
+
+priv fn companion_scroll_page(mut st: HistoryUiState, snap: SettingsSnap, nav: NavKey) {
+    let page = nav_page_delta(st.height)
+    let next = match nav {
+        NavKey.Up => st.page_scroll - DS_ROW_H
+        NavKey.Down => st.page_scroll + DS_ROW_H
+        NavKey.PageUp => st.page_scroll - page
+        NavKey.PageDown => st.page_scroll + page
+        NavKey.Home => 0.0
+        NavKey.End => 1_000_000.0
+    }
+    st.page_scroll = next
+    clamp_page_scroll(mut st, snap)
+    st.fields_dirty = true
+    st.dirty = true
+}
+
+/// Applies unhandled vertical navigation to the active companion pane (list selection or page scroll).
+priv fn companion_apply_nav(mut st: HistoryUiState, snap: SettingsSnap, code: i32) -> HistoryUiAction {
+    let nav = match decode_nav_key(code) {
+        .Some(n) => n
+        .None => return .None
+    }
+    match st.tab {
+        WindowTab.History => {
+            let n = st.entries.len()
+            if n == 0 { return .None }
+            let rows = hex_dsp.f32_max(std.f32.floor(list_viewport_h(st) / DS_TALL_ROW_H) - 1.0, 1.0).to_u64()
+            let next = nav_step_index(st.selected_idx, n, rows, nav)
+            if next != st.selected_idx {
+                st.selected_idx = next
+                st.detail_scroll_y = 0.0
+                st.status_note = ""
+                reveal_selected(mut st)
+                st.dirty = true
+            }
+            .None
+        }
+        WindowTab.Meetings => {
+            if st.meetings.renaming { return .None }
+            if meetings_uses_list_scroll(st) {
+                let n = meeting_visible_row_count(st)
+                if n == 0 { return .None }
+                let rows = hex_dsp.f32_max(std.f32.floor(meeting_list_viewport_h(st) / DS_TALL_ROW_H) - 1.0, 1.0).to_u64()
+                let next = nav_step_index(st.meetings.selected_idx, n, rows, nav)
+                if next != st.meetings.selected_idx {
+                    st.meetings.selected_idx = next
+                    st.meetings.detail_scroll_y = 0.0
+                    reveal_selected_meeting(mut st)
+                    st.dirty = true
+                }
+            } else {
+                companion_scroll_page(mut st, snap, nav)
+            }
+            .None
+        }
+        WindowTab.Captures => {
+            if st.captures.settings_open {
+                companion_scroll_page(mut st, snap, nav)
+                return .None
+            }
+            let idxs = captures_filtered_indices(st.captures)
+            let n = idxs.len()
+            if n == 0 { return .None }
+            let pos: u64 = 0
+            for i in 0..n {
+                if idxs[i] == st.captures.selected_idx {
+                    pos = i
+                    break
+                }
+            }
+            let rows = hex_dsp.f32_max(std.f32.floor((st.height - DS_HEADER_H) / 56.0) - 1.0, 1.0).to_u64()
+            let next_pos = nav_step_index(pos, n, rows, nav)
+            if idxs[next_pos] != st.captures.selected_idx {
+                st.captures.selected_idx = idxs[next_pos]
+                st.page_scroll = captures_scroll_for_selection(st.captures, st.page_scroll, st.height)
+                clamp_page_scroll(mut st, snap)
+                st.dirty = true
+            }
+            .None
+        }
+        WindowTab.General | WindowTab.AppIcon | WindowTab.Vocabulary | WindowTab.Modes | WindowTab.Labs => {
+            companion_scroll_page(mut st, snap, nav)
+            .None
+        }
+    }
+}

@@ -1,0 +1,756 @@
+/// Pure-Blood Shot Editor document model, annotation geometry, hit-testing,
+/// undo/redo stack, crop/aspect math, and zoom/pan state.
+/// Zero `hex_host` references; shared by `editor_glyphs`, `editor_render`, `editor_view`, and `editor_win`.
+namespace hex
+
+priv const SE_MAX_FILE_BYTES: u64 = 64 * 1024 * 1024
+priv const SE_MAX_DIM: u32 = 16384
+/// Default `wgpu` `maxTextureDimension2D` on Linux; larger previews are downscaled for GPU upload only.
+priv const SE_MAX_PREVIEW_DIM: u32 = 8192
+priv const SE_MAX_PIXELS: u64 = 64 * 1024 * 1024
+priv const SE_MAX_MARKS: u64 = 1024
+priv const SE_MAX_POINTS: u64 = 1500
+priv const SE_MAX_UNDO: u64 = 64
+priv const SE_TOOL_COUNT: u64 = 12
+priv const SE_FRAME_COUNT: u64 = 4
+
+priv const SE_DEFAULT_W: f32 = 1040.0
+priv const SE_DEFAULT_H: f32 = 680.0
+priv const SE_MIN_W: f32 = 620.0
+priv const SE_MIN_H: f32 = 400.0
+priv const SE_PAD: f32 = 12.0
+priv const SE_GAP: f32 = 10.0
+priv const SE_TOOLS_H: f32 = 38.0
+priv const SE_PLATE_IN: f32 = 5.0
+priv const SE_PLATE_GAP: f32 = 8.0
+priv const SE_BTN: f32 = 28.0
+priv const SE_OPT_GAP: f32 = 2.0
+priv const SE_CROP_PAD: f32 = 16.0
+priv const SE_INNER_R: f32 = 8.0
+priv const SE_HANDLE_SZ: f32 = 9.0
+priv const SE_SLIDER_W: f32 = 92.0
+priv const SE_SLIDER_KNOB: f32 = 13.0
+priv const SE_BOTTOM_H: f32 = 30.0
+priv const SE_MORE_W: f32 = 232.0
+priv const SE_FLASH_MS: u64 = 1400
+priv const SE_TOAST_MS: u64 = 1800
+priv const SE_CARET_MS: u64 = 530
+priv const SE_ZOOM_MIN: f32 = 0.25
+priv const SE_ZOOM_MAX: f32 = 4.0
+
+/// User-selectable annotation ink swatches (matches native macOS/Windows `SE_PALETTE`).
+priv const SE_SWATCH_PALETTE: [u32; 10] = [
+    0x171717, 0xed3838, 0xff812d, 0xffdc00, 0x26b653,
+    0x00b9aa, 0x2477ed, 0x9551ed, 0xff54a7, 0xffffff,
+]
+
+/// User-selectable highlighter swatches (matches native `SE_HIGHLIGHTERS`).
+priv const SE_SWATCH_HIGHLIGHTERS: [u32; 10] = [
+    0xffdc00, 0xff912f, 0xff7161, 0xff72b9, 0xc491ff,
+    0x58baff, 0x4cdeef, 0x50e887, 0xffffff, 0x171717,
+]
+
+priv const SE_WIDTHS: [u16; 9] = [1, 2, 3, 4, 6, 8, 12, 16, 24]
+priv const SE_FONT_SIZES: [u16; 12] = [12, 14, 16, 18, 20, 24, 28, 32, 40, 48, 64, 96]
+priv const SE_OPACITIES: [u8; 5] = [20, 40, 60, 80, 100]
+
+@derive(Copy, Eq, Show)
+priv enum ShotTool { Select, Arrow, Line, Rect, Ellipse, Pen, Highlight, Spotlight, Redact, Text, Step, Crop }
+
+priv const SE_ALL_TOOLS: [ShotTool; 12] = [
+    .Select, .Arrow, .Line, .Rect, .Ellipse, .Pen, .Highlight, .Spotlight, .Redact, .Text, .Step, .Crop,
+]
+
+@derive(Copy, Eq, Show)
+priv enum ShotTextStyle { Standard, Outlined, Label, Pill, Mono }
+priv const SE_TEXT_STYLES: [ShotTextStyle; 5] = [.Standard, .Outlined, .Label, .Pill, .Mono]
+
+@derive(Copy, Eq, Show)
+priv enum ShotRedactMode { Pixelate, Secure, Smooth, Black }
+priv const SE_REDACT_MODES: [ShotRedactMode; 4] = [.Pixelate, .Secure, .Smooth, .Black]
+
+@derive(Copy, Eq, Show)
+priv enum ShotAspect { Free, R16x9, R4x3, R1x1, R9x16 }
+priv const SE_ASPECTS: [ShotAspect; 5] = [.Free, .R16x9, .R4x3, .R1x1, .R9x16]
+
+@derive(Copy, Eq, Show)
+priv enum ShotPickerKind { Color, Width, Font, TextStyle, Mask, Opacity, Aspect }
+
+@derive(Copy, Eq, Show)
+priv enum ShotPopupKind { None, Picker, More, Marks, Frame }
+
+@derive(Copy, Eq, Show)
+priv enum ShotDragKind { None, Draw, Move, Resize, Crop, Slider, Pan }
+
+@derive(Copy, Eq, Show)
+priv enum ShotHit {
+    None, Tool { tool: ShotTool }, Picker { kind: ShotPickerKind },
+    ToggleFill, ToggleRound, Slider, CropReset, CropDone,
+    Undo, Redo, Frame, Save, SaveAs, Pin, More, Done, Copy,
+    ZoomOut, ZoomIn, ZoomFit, Zoom100, PopupShell,
+    Choice { idx: u64 }, FrameChoice { idx: u64 },
+    MoreMarks, MoreDelete, MoreClear, MoreReveal, MoreClose,
+    MarkPick { idx: u64 }, MarkDel { idx: u64 },
+}
+
+@derive(Copy)
+priv struct ShotHitItem { rect: ui.Rect, hit: ShotHit, enabled: bool, pointer: bool }
+
+@derive(Copy, Eq, Show)
+priv struct ShotPt { x: f32 = 0.0, y: f32 = 0.0 }
+
+@derive(Copy, Eq, Show)
+priv struct ShotRect { x: f32 = 0.0, y: f32 = 0.0, w: f32 = 0.0, h: f32 = 0.0 }
+
+@derive(Copy, Eq, Show)
+priv struct ShotStyle {
+    color: u32 = 0xed3838, size: u16 = 4, text: ShotTextStyle = .Pill,
+    redaction: ShotRedactMode = .Pixelate, opacity: u8 = 40, strength: u8 = 50,
+    filled: bool = false, rounded: bool = false,
+}
+
+priv struct ShotMark {
+    tool: ShotTool, style: ShotStyle, pts: Vec<ShotPt> = [], text: str = "", step_num: u32 = 0,
+}
+
+priv struct ShotUndoEntry {
+    marks: Vec<ShotMark>, has_crop: bool, crop: ShotRect, dim: u8,
+    frame_on: bool, frame_preset: u64, sel: i64,
+}
+
+priv struct ShotImage { w: u32 = 0, h: u32 = 0, has_alpha: bool = false, pixels: Vec<u8> = [] }
+
+priv struct ShotLayout {
+    top_inset: f32 = 0.0,
+    stage: ui.Rect = ui.Rect.zero(),
+    frame_r: ui.Rect = ui.Rect.zero(),
+    image: ui.Rect = ui.Rect.zero(),
+    viewport: ShotRect = ShotRect {},
+    tools_r: ui.Rect = ui.Rect.zero(),
+    options_r: ui.Rect = ui.Rect.zero(),
+    history_r: ui.Rect = ui.Rect.zero(),
+    actions_r: ui.Rect = ui.Rect.zero(),
+    done_r: ui.Rect = ui.Rect.zero(),
+    copy_r: ui.Rect = ui.Rect.zero(),
+    zoom_r: ui.Rect = ui.Rect.zero(),
+    status_r: ui.Rect = ui.Rect.zero(),
+    fit: f32 = 1.0, base_fit: f32 = 1.0, frame_pad: f32 = 0.0,
+    show_options: bool = false, show_history: bool = false, show_save_as: bool = false,
+    show_frame_btn: bool = false, show_done: bool = false, compact_copy: bool = false,
+}
+
+priv struct ShotEditorState {
+    img: ShotImage = ShotImage {},
+    file_path: str = "",
+    marks: Vec<ShotMark> = [],
+    draft: Option<ShotMark> = .None,
+    undo: Vec<ShotUndoEntry> = [],
+    redo: Vec<ShotUndoEntry> = [],
+    tool: ShotTool = .Arrow,
+    styles: Vec<ShotStyle> = [],
+    typing_style: ShotStyle = ShotStyle { size: 24, text: .Pill },
+    text_field: ui.TextField = ui.TextField {},
+    is_typing: bool = false, edit_text_idx: i64 = -1, typing_at: ShotPt = ShotPt {},
+    caret_on: bool = true, caret_next_ms: u64 = 0,
+    has_crop: bool = false, crop: ShotRect = ShotRect {},
+    crop_prev_has: bool = false, crop_prev: ShotRect = ShotRect {},
+    crop_aspect: ShotAspect = .Free,
+    dim: u8 = 45, frame_on: bool = false, frame_preset: u64 = 0, sel: i64 = -1,
+    dirty: bool = false, ui_dirty: bool = true, fields_dirty: bool = false, raster_rev: u64 = 1,
+    zoom: f32 = 1.0, zoom_is_100: bool = false, pan_x: f32 = 0.0, pan_y: f32 = 0.0,
+    shot_scale: f32 = 1.0, space_down: bool = false,
+    win_w: f32 = SE_DEFAULT_W, win_h: f32 = SE_DEFAULT_H,
+    light: bool = false, blood_theme: bool = false,
+    popup: ShotPopupKind = .None, open_picker: ShotPickerKind = .Color,
+    popup_scroll: f32 = 0.0, popup_scroll_r: ui.Rect = ui.Rect.zero(), popup_max_scroll: f32 = 0.0,
+    slider_track: ui.Rect = ui.Rect.zero(),
+    hover_hit: ShotHit = .None, press_hit: ShotHit = .None,
+    pointer: Pointer = Pointer {}, hits: Vec<ShotHitItem> = [],
+    drag_kind: ShotDragKind = .None, drag_handle: i64 = -1, drag_pushed_undo: bool = false,
+    drag_start_shot: ShotPt = ShotPt {}, drag_start_vp: ShotPt = ShotPt {},
+    drag_start_rect: ShotRect = ShotRect {}, drag_pts: Vec<ShotPt> = [], pan_start: ShotPt = ShotPt {},
+    last_click_ms: u64 = 0, last_click_pt: ShotPt = ShotPt {},
+    copied_until_ms: u64 = 0, saved_until_ms: u64 = 0,
+    toast: str = "", toast_until_ms: u64 = 0,
+}
+
+@budget(max_heap_allocs: 0)
+priv fn se_tool_index(t: ShotTool) -> u64 {
+    match t {
+        .Select => 0, .Arrow => 1, .Line => 2, .Rect => 3, .Ellipse => 4, .Pen => 5,
+        .Highlight => 6, .Spotlight => 7, .Redact => 8, .Text => 9, .Step => 10, .Crop => 11,
+    }
+}
+
+priv fn se_tool_name(t: ShotTool) -> str {
+    match t {
+        .Select => "Select", .Arrow => "Arrow", .Line => "Line", .Rect => "Rectangle",
+        .Ellipse => "Ellipse", .Pen => "Pen", .Highlight => "Highlight", .Spotlight => "Spotlight",
+        .Redact => "Redact", .Text => "Text", .Step => "Step", .Crop => "Crop",
+    }
+}
+
+priv fn se_tool_key_label(t: ShotTool) -> str {
+    match t {
+        .Select => "V", .Arrow => "A", .Line => "L", .Rect => "R", .Ellipse => "O", .Pen => "P",
+        .Highlight => "H", .Spotlight => "S", .Redact => "B", .Text => "T", .Step => "N", .Crop => "C",
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn se_tool_from_key(code: i32) -> Option<ShotTool> {
+    let c = if code >= 65 && code <= 90 { code + 32 } else { code }
+    if c < 0 || c > 127 { return .None }
+    match c.to_u8() {
+        'v' => .Some(.Select), 'a' => .Some(.Arrow), 'l' => .Some(.Line), 'r' => .Some(.Rect),
+        'o' => .Some(.Ellipse), 'p' => .Some(.Pen), 'h' => .Some(.Highlight), 's' => .Some(.Spotlight),
+        'b' => .Some(.Redact), 't' => .Some(.Text), 'n' => .Some(.Step), 'c' => .Some(.Crop),
+        _ => .None,
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn se_tool_is_box(t: ShotTool) -> bool {
+    t is .Rect || t is .Ellipse || t is .Highlight || t is .Spotlight || t is .Redact
+}
+
+priv fn se_text_style_name(ts: ShotTextStyle) -> str {
+    match ts { .Standard => "Standard", .Outlined => "Outlined", .Label => "Label", .Pill => "Pill", .Mono => "Mono" }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn se_text_is_backed(ts: ShotTextStyle) -> bool { ts is .Label || ts is .Pill }
+
+priv fn se_redact_name(m: ShotRedactMode) -> str {
+    match m { .Pixelate => "Pixelate", .Secure => "Blur (secure)", .Smooth => "Blur (smooth)", .Black => "Black Out" }
+}
+
+priv fn se_redact_short(m: ShotRedactMode) -> str {
+    match m { .Pixelate => "Pixelate", .Secure => "Secure", .Smooth => "Smooth", .Black => "Black Out" }
+}
+
+priv fn se_aspect_name(a: ShotAspect) -> str {
+    match a { .Free => "Free", .R16x9 => "16:9", .R4x3 => "4:3", .R1x1 => "1:1", .R9x16 => "9:16" }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn se_aspect_ratio(a: ShotAspect) -> f32 {
+    match a { .Free => 0.0, .R16x9 => 16.0 / 9.0, .R4x3 => 4.0 / 3.0, .R1x1 => 1.0, .R9x16 => 9.0 / 16.0 }
+}
+
+/// Active by default on Linux; opt-in on macOS/Windows via `BLOOD_HEX_BLOOD_SHOT_EDITOR=1`.
+priv fn se_should_use_blood(env_val: str, is_linux: bool) -> bool {
+    let v = std.text.lower(env_val.trim())
+    if v == "1" || v == "true" || v == "yes" || v == "on" { return true }
+    if v == "0" || v == "false" || v == "no" || v == "off" { return false }
+    is_linux
+}
+
+@budget(max_heap_allocs: 0)
+priv fn se_dims_valid(w: u32, h: u32) -> bool {
+    w > 0 && h > 0 && w <= SE_MAX_DIM && h <= SE_MAX_DIM && w.to_u64() * h.to_u64() <= SE_MAX_PIXELS
+}
+
+/// Computes aspect-preserving `(w, h)` clamped so `max(w, h) <= max_dim` (both `>= 1` when non-zero).
+@budget(max_heap_allocs: 0)
+priv fn se_fit_max_dim(w: u32, h: u32, max_dim: u32) -> (u32, u32) {
+    if w == 0 || h == 0 || max_dim == 0 { return (0u32, 0u32) }
+    if w <= max_dim && h <= max_dim { return (w, h) }
+    let md = max_dim.to_u64()
+    if w >= h {
+        let nh = (h.to_u64() * md + w.to_u64() / 2) / w.to_u64()
+        (max_dim, std.num.clamp(nh, 1u64, md).to_u32())
+    } else {
+        let nw = (w.to_u64() * md + h.to_u64() / 2) / h.to_u64()
+        (std.num.clamp(nw, 1u64, md).to_u32(), max_dim)
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn se_swatch_color(rgb: u32, alpha: f32) -> ui.Color { ui.Color.from_rgb(rgb, ui.clamp01(alpha)) }
+
+@budget(max_heap_allocs: 0)
+priv fn se_contrast_ink(rgb: u32) -> u32 {
+    let r = (rgb >> 16) & 255
+    let g = (rgb >> 8) & 255
+    let b = rgb & 255
+    if 30 * r + 59 * g + 11 * b > 15000 { 0x171717 } else { 0xffffff }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn se_frame_grad(preset: u64) -> (u32, u32) {
+    match preset % SE_FRAME_COUNT {
+        1 => (0x153B4C, 0x2B7A78), 2 => (0x5A2A4C, 0xB5535C),
+        3 => (0xDCE3F0, 0xBFCBE2), _ => (0x22304F, 0x4E4A8A),
+    }
+}
+
+priv fn se_frame_name(preset: u64) -> str {
+    match preset % SE_FRAME_COUNT { 1 => "Teal", 2 => "Rose", 3 => "Mist", _ => "Indigo" }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn se_frame_pad_px(w: f32, h: f32) -> f32 {
+    std.f32.round(hex_dsp.f32_clamp(min_f32(w, h) * 0.08, 24.0, 96.0))
+}
+
+priv fn se_opacity_label(op: u8) -> str {
+    if op <= 20 { "Faint" } else if op <= 40 { "Light" } else if op <= 60 { "Medium" } else if op <= 80 { "Strong" } else { "Full" }
+}
+
+priv fn se_hex_label(rgb: u32) -> str {
+    let digits = "0123456789ABCDEF"
+    let out = std.bytes.Bytes.with_capacity(7)
+    out.push_byte('#')
+    for i in 0..6u64 {
+        let nib = ((rgb >> ((5 - i) * 4).to_u32()) & 15).to_u64()
+        out.push_byte(digits.byte(nib))
+    }
+    (try out.to_str()).ok() ?? "#000000"
+}
+
+priv fn se_mark_clone(m: ShotMark) -> ShotMark {
+    ShotMark { tool: m.tool, style: m.style, pts: m.pts.clone(), text: m.text.clone(), step_num: m.step_num }
+}
+
+priv fn se_marks_clone(ms: [ShotMark]) -> Vec<ShotMark> {
+    let out: Vec<ShotMark> = Vec.with_capacity(ms.len())
+    for m in ms { out.push(se_mark_clone(m)) }
+    out
+}
+
+priv fn se_default_styles() -> Vec<ShotStyle> {
+    let out: Vec<ShotStyle> = Vec.with_capacity(SE_TOOL_COUNT)
+    for i in 0..SE_TOOL_COUNT {
+        let s = ShotStyle {}
+        let t = SE_ALL_TOOLS[i]
+        if t is .Highlight { s.color = SE_SWATCH_HIGHLIGHTERS[0] }
+        else if t is .Text { s.size = 24 }
+        out.push(s)
+    }
+    out
+}
+
+priv fn se_state_new(move img: ShotImage, path: str, light: bool, blood_theme: bool) -> ShotEditorState {
+    let scale: f32 = if img.w >= 1800 || img.h >= 1200 { 2.0 } else { 1.0 }
+    ShotEditorState { img: move img, file_path: path.clone(), styles: se_default_styles(), shot_scale: scale, light, blood_theme }
+}
+
+priv fn se_active_tool(st: ShotEditorState) -> ShotTool {
+    if st.is_typing { return .Text }
+    if st.tool is .Select && st.sel >= 0 && st.sel.to_u64() < st.marks.len() { return st.marks[st.sel.to_u64()].tool }
+    st.tool
+}
+
+priv fn se_tool_style(st: ShotEditorState, t: ShotTool) -> ShotStyle {
+    let ix = se_tool_index(t)
+    if ix < st.styles.len() { st.styles[ix] } else { ShotStyle {} }
+}
+
+priv fn se_active_style(st: ShotEditorState) -> ShotStyle {
+    if st.is_typing { return st.typing_style }
+    if st.tool is .Select && st.sel >= 0 && st.sel.to_u64() < st.marks.len() { return st.marks[st.sel.to_u64()].style }
+    se_tool_style(st, st.tool)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn se_palette_for(light: bool, blood_theme: bool) -> Palette {
+    let pal = if light { Palette.light() } else { Palette.dark() }
+    if blood_theme { pal.accent = pal.garnet }
+    else if light { pal.accent_ink = pal.accent }
+    else { pal.accent_ink = ui.Color.mix_srgb(pal.accent, pal.knob, 0.35) }
+    pal
+}
+
+/// Index of the last `Redact` mark (or `-1` if none). Marks `0..=idx` are baked into the
+/// live GPU base texture so cumulative redaction matches the flattened PNG export exactly.
+priv fn se_last_redact_idx(st: ShotEditorState) -> i64 {
+    let last: i64 = -1
+    for i in 0..st.marks.len() {
+        if st.marks[i].tool is .Redact { last = i.to_i64() }
+    }
+    last
+}
+
+priv fn se_bump_raster_if_needed(mut st: ShotEditorState, tool: ShotTool, idx: i64) {
+    if tool is .Redact || idx <= se_last_redact_idx(st) { st.raster_rev += 1 }
+}
+
+priv fn se_capture_entry(st: ShotEditorState) -> ShotUndoEntry {
+    ShotUndoEntry {
+        marks: se_marks_clone(st.marks.view_of()), has_crop: st.has_crop, crop: st.crop,
+        dim: st.dim, frame_on: st.frame_on, frame_preset: st.frame_preset, sel: st.sel,
+    }
+}
+
+priv fn se_push_undo(mut st: ShotEditorState) {
+    if st.undo.len() >= SE_MAX_UNDO {
+        let kept: Vec<ShotUndoEntry> = Vec.with_capacity(SE_MAX_UNDO)
+        for i in 1..st.undo.len() {
+            let e = st.undo[i]
+            kept.push(ShotUndoEntry {
+                marks: se_marks_clone(e.marks.view_of()), has_crop: e.has_crop, crop: e.crop,
+                dim: e.dim, frame_on: e.frame_on, frame_preset: e.frame_preset, sel: e.sel,
+            })
+        }
+        st.undo = move kept
+    }
+    let snap = se_capture_entry(st)
+    st.undo.push(move snap)
+    st.redo.clear()
+    st.dirty = true
+}
+
+priv fn se_restore_entry(mut st: ShotEditorState, move e: ShotUndoEntry) {
+    st.marks = move e.marks
+    st.has_crop = e.has_crop
+    st.crop = e.crop
+    st.dim = e.dim
+    st.frame_on = e.frame_on
+    st.frame_preset = e.frame_preset
+    st.sel = if e.sel >= 0 && e.sel.to_u64() < st.marks.len() { e.sel } else { -1 }
+    st.draft = .None
+    st.popup = .None
+    st.is_typing = false
+    st.edit_text_idx = -1
+    st.dirty = true
+    st.raster_rev += 1
+    st.ui_dirty = true
+}
+
+priv fn se_undo(mut st: ShotEditorState) -> bool {
+    if st.is_typing {
+        se_commit_text(mut st, false)
+        return true
+    }
+    let .Ok(prev) = (try st.undo.pop()) else { return false }
+    let cur = se_capture_entry(st)
+    st.redo.push(move cur)
+    se_restore_entry(mut st, move prev)
+    true
+}
+
+priv fn se_redo(mut st: ShotEditorState) -> bool {
+    let .Ok(next) = (try st.redo.pop()) else { return false }
+    let cur = se_capture_entry(st)
+    st.undo.push(move cur)
+    se_restore_entry(mut st, move next)
+    true
+}
+
+priv fn se_next_step_num(st: ShotEditorState) -> u32 {
+    let mx: u32 = 0
+    for m in st.marks {
+        if m.tool is .Step && m.step_num > mx { mx = m.step_num }
+    }
+    mx + 1
+}
+
+priv fn se_remove_mark_at(mut st: ShotEditorState, idx: u64) -> bool {
+    if idx >= st.marks.len() { return false }
+    let had_redact = st.marks[idx].tool is .Redact || idx.to_i64() <= se_last_redact_idx(st)
+    se_push_undo(mut st)
+    let kept: Vec<ShotMark> = Vec.with_capacity(st.marks.len() - 1)
+    for i in 0..st.marks.len() {
+        if i != idx { kept.push(se_mark_clone(st.marks[i])) }
+    }
+    st.marks = move kept
+    if st.sel == idx.to_i64() { st.sel = -1 }
+    else if st.sel > idx.to_i64() { st.sel -= 1 }
+    if had_redact { st.raster_rev += 1 }
+    st.ui_dirty = true
+    true
+}
+
+priv fn se_delete_selected(mut st: ShotEditorState) -> bool {
+    if st.sel < 0 || st.sel.to_u64() >= st.marks.len() { return false }
+    se_remove_mark_at(mut st, st.sel.to_u64())
+}
+
+priv fn se_clear_all(mut st: ShotEditorState) {
+    if st.marks.is_empty() && !st.has_crop && !st.frame_on { return }
+    se_push_undo(mut st)
+    st.marks.clear()
+    st.has_crop = false
+    st.crop = ShotRect {}
+    st.crop_aspect = .Free
+    st.frame_on = false
+    st.sel = -1
+    st.draft = .None
+    st.popup = .None
+    st.raster_rev += 1
+    st.ui_dirty = true
+}
+
+priv fn se_apply_style(mut st: ShotEditorState, next: ShotStyle, push_undo: bool) {
+    if st.is_typing {
+        st.typing_style = next
+        let ix = se_tool_index(.Text)
+        if ix < st.styles.len() { st.styles[ix] = next }
+        st.fields_dirty = true
+        st.ui_dirty = true
+        return
+    }
+    if st.tool is .Select && st.sel >= 0 && st.sel.to_u64() < st.marks.len() {
+        let i = st.sel.to_u64()
+        let mt = st.marks[i].tool
+        if push_undo { se_push_undo(mut st) } else { st.dirty = true }
+        st.marks[i].style = next
+        let ix = se_tool_index(mt)
+        if ix < st.styles.len() { st.styles[ix] = next }
+        se_bump_raster_if_needed(mut st, mt, st.sel)
+        st.ui_dirty = true
+        return
+    }
+    let ix = se_tool_index(st.tool)
+    if ix < st.styles.len() { st.styles[ix] = next }
+    st.ui_dirty = true
+}
+
+priv fn se_begin_text(mut st: ShotEditorState, at: ShotPt, edit_idx: i64, now_ms: u64) {
+    if edit_idx >= 0 && edit_idx.to_u64() < st.marks.len() {
+        let m = st.marks[edit_idx.to_u64()]
+        st.typing_style = m.style
+        st.typing_at = if !m.pts.is_empty() { m.pts[0] } else { at }
+        st.text_field.set(m.text)
+        st.text_field.select_all()
+        st.edit_text_idx = edit_idx
+    } else {
+        st.typing_style = se_tool_style(st, .Text)
+        st.typing_at = at
+        st.text_field.set("")
+        st.edit_text_idx = -1
+    }
+    st.is_typing = true
+    st.popup = .None
+    st.caret_on = true
+    st.caret_next_ms = now_ms + SE_CARET_MS
+    st.fields_dirty = true
+    st.ui_dirty = true
+}
+
+priv fn se_commit_text(mut st: ShotEditorState, keep: bool) {
+    if !st.is_typing { return }
+    let raw = st.text_field.value.trim()
+    let ei = st.edit_text_idx
+    let ts = st.typing_style
+    let at = st.typing_at
+    st.is_typing = false
+    st.edit_text_idx = -1
+    st.text_field.set("")
+    st.fields_dirty = true
+    if keep {
+        let ix = se_tool_index(.Text)
+        if ix < st.styles.len() { st.styles[ix] = ts }
+        if ei >= 0 && ei.to_u64() < st.marks.len() {
+            if raw.is_empty() {
+                let _ = se_remove_mark_at(mut st, ei.to_u64())
+            } else {
+                se_push_undo(mut st)
+                st.marks[ei.to_u64()].text = raw
+                st.marks[ei.to_u64()].style = ts
+                st.sel = ei
+                se_bump_raster_if_needed(mut st, .Text, ei)
+            }
+        } else if !raw.is_empty() && st.marks.len() < SE_MAX_MARKS {
+            se_push_undo(mut st)
+            st.marks.push(ShotMark { tool: .Text, style: ts, pts: [at], text: raw, step_num: 0 })
+            st.sel = (st.marks.len() - 1).to_i64()
+        }
+    }
+    st.ui_dirty = true
+}
+
+priv fn se_pick_tool(mut st: ShotEditorState, t: ShotTool) {
+    if st.is_typing { se_commit_text(mut st, true) }
+    st.popup = .None
+    st.popup_scroll = 0.0
+    if t is .Crop && !(st.tool is .Crop) {
+        st.crop_prev_has = st.has_crop
+        st.crop_prev = st.crop
+        st.zoom = 1.0
+        st.zoom_is_100 = false
+        st.pan_x = 0.0
+        st.pan_y = 0.0
+        st.sel = -1
+    } else if !(t is .Select) && !(t is .Crop) {
+        st.sel = -1
+    }
+    st.tool = t
+    st.ui_dirty = true
+}
+
+priv fn se_cancel_crop(mut st: ShotEditorState) {
+    st.has_crop = st.crop_prev_has
+    st.crop = st.crop_prev
+    st.tool = .Select
+    st.popup = .None
+    st.ui_dirty = true
+}
+
+priv fn se_nudge_selected(mut st: ShotEditorState, dx: f32, dy: f32) -> bool {
+    if st.sel < 0 || st.sel.to_u64() >= st.marks.len() { return false }
+    let i = st.sel.to_u64()
+    let mt = st.marks[i].tool
+    se_push_undo(mut st)
+    let iw = st.img.w.to_f32()
+    let ih = st.img.h.to_f32()
+    for k in 0..st.marks[i].pts.len() {
+        let p = st.marks[i].pts[k]
+        st.marks[i].pts[k] = ShotPt { x: hex_dsp.f32_clamp(p.x + dx, 0.0, iw), y: hex_dsp.f32_clamp(p.y + dy, 0.0, ih) }
+    }
+    se_bump_raster_if_needed(mut st, mt, st.sel)
+    st.ui_dirty = true
+    true
+}
+
+priv fn se_set_toast(mut st: ShotEditorState, msg: str, now_ms: u64) {
+    st.toast = msg.clone()
+    st.toast_until_ms = now_ms + SE_TOAST_MS
+    st.ui_dirty = true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn se_step_radius(s: ShotStyle, sf: f32) -> f32 {
+    (11.0 + hex_dsp.f32_clamp(s.size.to_f32(), 1.0, 24.0) * 0.9) * sf
+}
+
+@budget(max_heap_allocs: 0)
+priv fn se_round_radius(w: f32, h: f32, sf: f32) -> f32 { min_f32(18.0 * sf, min_f32(w, h) * 0.25) }
+
+@budget(max_heap_allocs: 0)
+priv fn se_arrow_head_pts(a: ShotPt, b: ShotPt, size: u16, sf: f32) -> Option<(ShotPt, ShotPt)> {
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let len = std.f32.hypot(dx, dy)
+    if len <= 0.5 { return .None }
+    let ux = dx / len
+    let uy = dy / len
+    let head = min_f32(len * 0.6, (9.0 + size.to_f32() * 2.5) * sf)
+    let ca = std.f32.cos(0.55)
+    let sa = std.f32.sin(0.55)
+    let l = ShotPt { x: b.x + (-ux * ca + uy * sa) * head, y: b.y + (-ux * sa - uy * ca) * head }
+    let r = ShotPt { x: b.x + (-ux * ca - uy * sa) * head, y: b.y + (ux * sa - uy * ca) * head }
+    .Some((l, r))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn se_text_pad(fsz: f32, ts: ShotTextStyle) -> (f32, f32, f32) {
+    if !se_text_is_backed(ts) { return (0.0, 0.0, 0.0) }
+    let lh = fsz * 1.25
+    let px = if ts is .Pill { fsz * 0.54 } else { fsz * 0.34 }
+    let py = fsz * 0.18
+    let rad = if ts is .Pill { (lh + py * 2.0) * 0.5 } else { fsz * 0.24 }
+    (px, py, rad)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn se_text_est_w(text: str, fsz: f32, ts: ShotTextStyle) -> f32 {
+    if text.is_empty() { return fsz * 0.6 }
+    if ts is .Mono { return text.len().to_f32() * fsz * 0.62 }
+    approx_text_w(text, fsz) * 1.08
+}
+
+priv fn se_mark_bounds(m: ShotMark, scale: f32) -> ShotRect {
+    if m.pts.is_empty() { return ShotRect {} }
+    if m.tool is .Step {
+        let r = se_step_radius(m.style, scale)
+        return ShotRect { x: m.pts[0].x - r, y: m.pts[0].y - r, w: r * 2.0, h: r * 2.0 }
+    }
+    if m.tool is .Text {
+        let fsz = m.style.size.to_f32() * scale
+        let (px, py, _) = se_text_pad(fsz, m.style.text)
+        return ShotRect { x: m.pts[0].x - px, y: m.pts[0].y - py, w: se_text_est_w(m.text, fsz, m.style.text) + px * 2.0, h: fsz * 1.25 + py * 2.0 }
+    }
+    let x0 = m.pts[0].x
+    let y0 = m.pts[0].y
+    let x1 = x0
+    let y1 = y0
+    for p in m.pts {
+        if p.x < x0 { x0 = p.x }
+        if p.y < y0 { y0 = p.y }
+        if p.x > x1 { x1 = p.x }
+        if p.y > y1 { y1 = p.y }
+    }
+    ShotRect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn se_dist_seg(p: ShotPt, a: ShotPt, b: ShotPt) -> f32 {
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let l2 = dx * dx + dy * dy
+    if l2 <= 0.0001 { return std.f32.hypot(p.x - a.x, p.y - a.y) }
+    let t = hex_dsp.f32_clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / l2, 0.0, 1.0)
+    std.f32.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn se_rect_contains_pad(r: ShotRect, p: ShotPt, pad: f32) -> bool {
+    p.x >= r.x - pad && p.x <= r.x + r.w + pad && p.y >= r.y - pad && p.y <= r.y + r.h + pad
+}
+
+priv fn se_hit_test_marks(marks: [ShotMark], p: ShotPt, scale: f32) -> i64 {
+    let pad = 7.0 * scale
+    let n = marks.len()
+    for step in 0..n {
+        let i = n - 1 - step
+        let m = marks[i]
+        if m.pts.is_empty() { continue }
+        let reach = pad + m.style.size.to_f32() * scale * 0.5
+        if m.tool is .Line || m.tool is .Arrow {
+            if m.pts.len() >= 2 && se_dist_seg(p, m.pts[0], m.pts[m.pts.len() - 1]) <= reach { return i.to_i64() }
+        } else if m.tool is .Pen {
+            if m.pts.len() == 1 && std.f32.hypot(p.x - m.pts[0].x, p.y - m.pts[0].y) <= reach { return i.to_i64() }
+            for k in 1..m.pts.len() {
+                if se_dist_seg(p, m.pts[k - 1], m.pts[k]) <= reach { return i.to_i64() }
+            }
+        } else if m.tool is .Step {
+            if std.f32.hypot(p.x - m.pts[0].x, p.y - m.pts[0].y) <= se_step_radius(m.style, scale) + 4.0 * scale { return i.to_i64() }
+        } else if se_rect_contains_pad(se_mark_bounds(m, scale), p, pad) {
+            return i.to_i64()
+        }
+    }
+    -1
+}
+
+/// 8 handles in clockwise order: 0=TL, 1=T, 2=TR, 3=R, 4=BR, 5=B, 6=BL, 7=L.
+@budget(max_heap_allocs: 0)
+priv fn se_box_handles(r: ShotRect) -> [ShotPt; 8] {
+    let mx = r.x + r.w * 0.5
+    let my = r.y + r.h * 0.5
+    let x1 = r.x + r.w
+    let y1 = r.y + r.h
+    [
+        ShotPt { x: r.x, y: r.y }, ShotPt { x: mx, y: r.y }, ShotPt { x: x1, y: r.y }, ShotPt { x: x1, y: my },
+        ShotPt { x: x1, y: y1 }, ShotPt { x: mx, y: y1 }, ShotPt { x: r.x, y: y1 }, ShotPt { x: r.x, y: my },
+    ]
+}
+
+priv fn se_hit_mark_handle(m: ShotMark, p: ShotPt, fit: f32, scale: f32) -> i64 {
+    let reach = 9.0 / hex_dsp.f32_max(fit, 0.05)
+    if m.tool is .Line || m.tool is .Arrow {
+        if m.pts.len() < 2 { return -1 }
+        if std.f32.hypot(p.x - m.pts[0].x, p.y - m.pts[0].y) <= reach { return 0 }
+        let last = m.pts[m.pts.len() - 1]
+        return if std.f32.hypot(p.x - last.x, p.y - last.y) <= reach { 1 } else { -1 }
+    }
+    if se_tool_is_box(m.tool) {
+        let hs = se_box_handles(se_mark_bounds(m, scale))
+        for i in 0..8u64 {
+            if std.f32.hypot(p.x - hs[i].x, p.y - hs[i].y) <= reach { return i.to_i64() }
+        }
+    }
+    -1
+}
+
+/// Returns `0..7` for the 8 crop handles, `8` for inside (move), `-1` for outside (new drag).
+@budget(max_heap_allocs: 0)
+priv fn se_hit_crop_handle(crop: ShotRect, p: ShotPt, fit: f32) -> i64 {
+    let reach = 12.0 / hex_dsp.f32_max(fit, 0.05)
+    let hs = se_box_handles(crop)
+    for i in 0..8u64 {
+        if std.f32.hypot(p.x - hs[i].x, p.y - hs[i].y) <= reach { return i.to_i64() }
+    }
+    if se_rect_contains_pad(crop, p, 0.0) { 8 } else { -1 }
+}

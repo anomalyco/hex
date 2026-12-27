@@ -1,0 +1,784 @@
+/// Loopback-only OpenCode annotation router: config persistence, discovery, delivery with
+/// retry/undo queues, `.hex-annotate-v1` receipt issuance, live auto-route hook, and CLI.
+namespace hex
+
+priv struct RouterEndpoint {
+    host: str = "127.0.0.1"
+    port: u64 = 4096
+    auth: str = ""
+}
+
+/// Returns the canonical loopback OpenCode server endpoint.
+priv fn router_default_endpoint() -> RouterEndpoint {
+    RouterEndpoint {}
+}
+
+priv fn ract_is_safe_session_id(s: str) -> bool {
+    if s.len() == 0 || s.len() > 128 || s == "." || s == ".." { return false }
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
+        if !ok { return false }
+        i += 1
+    }
+    true
+}
+
+priv fn ract_hex16(v: u64) -> str {
+    let digits = "0123456789abcdef"
+    let out = std.text.with_capacity(16)
+    let i: u64 = 0
+    while i < 16 {
+        let nib = (v >> ((15u64 - i) * 4u64)) & 15u64
+        out.push(digits[nib..(nib + 1)])
+        i += 1
+    }
+    out
+}
+
+priv fn ract_is_safe_cid(cid: str) -> bool {
+    if cid.len() == 0 || cid.len() > 128 || cid.contains("/") || cid.contains("\\") || cid.contains("..") { return false }
+    annot_is_safe_rel_path(cid)
+}
+
+priv fn ract_valid_port(port: u64) -> bool { port >= 1 && port <= 65535 }
+
+priv fn ract_undo_until(now_ms: u64, undo_sec: u64) -> u64 {
+    let capped = if undo_sec > 86_400u64 { 86_400u64 } else { undo_sec }
+    let delta = capped * 1000u64
+    if now_ms > std.u64.MAX - delta { std.u64.MAX } else { now_ms + delta }
+}
+
+priv fn ract_write_private(path: str, content: str) -> bool needs { hex_host.StatusHost } {
+    host_write_file_private(path, content)
+}
+
+priv fn ract_ensure_private_dir(dir: str) -> bool needs { hex_host.StatusHost, std.sys.Fs } {
+    if !rst_ensure_dir(dir) {
+        return false
+    }
+    host_chmod_private(dir, true)
+}
+
+priv fn ract_save_retry_private(rdir: str, rec: RouterDeliveryRecord) -> bool needs { hex_host.StatusHost, std.sys.Fs } {
+    let .Some(path) = router_record_path(rdir, "retries", rec.capture_id) else {
+        return false
+    }
+    if !ract_ensure_private_dir(rdir) || !ract_ensure_private_dir(path_join(rdir, "retries")) {
+        return false
+    }
+    if !router_save_retry(rdir, rec) {
+        return false
+    }
+    host_chmod_private(path, false)
+}
+
+priv fn ract_save_undo_private(rdir: str, rec: RouterDeliveryRecord) -> bool needs { hex_host.StatusHost, std.sys.Fs } {
+    let .Some(path) = router_record_path(rdir, "undo", rec.capture_id) else {
+        return false
+    }
+    if !ract_ensure_private_dir(rdir) || !ract_ensure_private_dir(path_join(rdir, "undo")) {
+        return false
+    }
+    if !router_save_undo(rdir, rec) {
+        return false
+    }
+    host_chmod_private(path, false)
+}
+
+priv fn ract_append_log_private(rdir: str, entry: RouterLogEntry) -> bool needs { hex_host.StatusHost, std.sys.Fs } {
+    let .Some(path) = router_log_path(rdir) else {
+        return false
+    }
+    if !ract_ensure_private_dir(rdir) {
+        return false
+    }
+    if !router_append_log(rdir, entry) {
+        return false
+    }
+    host_chmod_private(path, false)
+}
+
+priv fn router_dir_for_root(base_root: str) -> str {
+    path_join(base_root, "annotation-router")
+}
+
+priv fn router_config_exists(rdir: str) -> bool needs { std.sys.Fs } {
+    if rst_is_symlink(rdir) { return false }
+    let p = "${rdir}/config.json"
+    if rst_is_symlink(p) { return false }
+    try { std.sys.Fs.exists(p)? } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn router_load_config(rdir: str) -> RouterConfig needs { std.sys.Fs } {
+    if !router_config_exists(rdir) { return RouterConfig {} }
+    let p = "${rdir}/config.json"
+    let raw = try { std.sys.Fs.read_text(p)? } catch { std.sys.IoError { .. } => return RouterConfig {}, std.Malformed { .. } => return RouterConfig {} }
+    router_config_parse(raw)
+}
+
+priv fn router_save_config(rdir: str, cfg: RouterConfig) -> bool needs { hex_host.StatusHost, std.sys.Fs } {
+    if rst_is_symlink(rdir) { return false }
+    let made: bool = try {
+        std.sys.Fs.make_dir_all(rdir)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if !made { return false }
+    if !host_chmod_private(rdir, true) { return false }
+    ract_write_private("${rdir}/config.json", router_config_serialize(cfg))
+}
+
+priv fn router_probe_opencode(ep: RouterEndpoint) -> bool needs { hex_net.LoopbackHttp } {
+    if !router_is_loopback_host(ep.host) || !ract_valid_port(ep.port) { return false }
+    let chost = std.text.lower(ep.host.trim())
+    match host_loopback_http("GET", chost, ep.port, "/api/info", ep.auth, "", 1500) {
+        .Some((status, body)) => status >= 200 && status < 300 && router_parse_opencode_info_ok(body)
+        .None => false
+    }
+}
+
+priv fn router_fetch_sessions(ep: RouterEndpoint) -> Vec<OpenCodeSession> needs { hex_net.LoopbackHttp } {
+    if !router_is_loopback_host(ep.host) || !ract_valid_port(ep.port) { return [] }
+    let chost = std.text.lower(ep.host.trim())
+    match host_loopback_http("GET", chost, ep.port, ROUTER_SESSIONS_QUERY_PATH, ep.auth, "", ROUTER_SESSIONS_TIMEOUT_MS) {
+        .Some((status, body)) => if status >= 200 && status < 300 { router_parse_opencode_sessions_json(body) } else { [] }
+        .None => []
+    }
+}
+
+priv fn ract_write_receipt(rdir: str, real_dir: str, cid: str, created_ms: u64, now_ms: u64) -> bool needs { hex_host.StatusHost, std.sys.Fs } {
+    if rdir.len() == 0 || rst_is_symlink(rdir) || !ract_is_safe_cid(cid) { return false }
+    let .Some((dev, ino)) = host_file_stat_dev_ino(real_dir) else { return false }
+    let gen = ract_hex16(host_random_u64())
+    let rcpt = annot_issue_receipt(real_dir, dev, ino, gen, now_ms, cid, created_ms)
+    let ddir = "${rdir}/deliveries"
+    if rst_is_symlink(ddir) { return false }
+    let made: bool = try {
+        std.sys.Fs.make_dir_all(ddir)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if !made || !host_chmod_private(ddir, true) { return false }
+    ract_write_private("${ddir}/${cid}.hex-annotate-v1", annot_serialize_receipt(rcpt))
+}
+
+priv fn ract_contained_real(real_root: str, target: str) -> Option<str> needs { hex_host.StatusHost, std.sys.Fs } {
+    if rst_is_symlink(target) { return .None }
+    let .Some(rt) = host_realpath(target) else { return .None }
+    if !std.path.is_under_in(std.path.host_flavor(), rt, real_root) { return .None }
+    .Some(rt)
+}
+
+priv struct PreparedRouterDelivery {
+    real_bundle: str
+    rec: RouterDeliveryRecord
+    created_at_ms: u64
+    host: str
+    port: u64
+    auth: str
+    api_path: str
+    payload: str
+}
+
+priv fn ract_clone_record(rec_in: RouterDeliveryRecord, status: str) -> RouterDeliveryRecord {
+    RouterDeliveryRecord {
+        capture_id: rec_in.capture_id.clone(),
+        bundle_dir: rec_in.bundle_dir.clone(),
+        session: rec_in.session.clone(),
+        title: rec_in.title.clone(),
+        via: rec_in.via.clone(),
+        sent_at_ms: rec_in.sent_at_ms,
+        undo_until_ms: rec_in.undo_until_ms,
+        status: status.clone(),
+    }
+}
+
+priv fn ract_clone_route_input(ctx: RouteInput) -> RouteInput {
+    RouteInput {
+        app: ctx.app.clone(),
+        bundle_id: ctx.bundle_id.clone(),
+        window_title: ctx.window_title.clone(),
+        url: ctx.url.clone(),
+        cwd: ctx.cwd.clone(),
+        explicit_alias: ctx.explicit_alias.clone(),
+    }
+}
+
+priv fn ract_prepare_delivery(
+    bundle_dir: str,
+    rec_in: RouterDeliveryRecord,
+    ep: RouterEndpoint,
+    queue: bool,
+    now_ms: u64,
+    undo_window_sec: u64,
+) -> Result<PreparedRouterDelivery, str> needs { hex_host.StatusHost, std.sys.Fs } {
+    if !router_is_loopback_host(ep.host) { return .Err("non-loopback host rejected") }
+    if !ract_valid_port(ep.port) { return .Err("invalid port (expected 1..=65535)") }
+    if !ract_is_safe_session_id(rec_in.session) { return .Err("invalid session id") }
+    if rst_is_symlink(bundle_dir) { return .Err("bundle directory cannot be a symlink") }
+    let .Some(real_bundle) = host_realpath(bundle_dir) else { return .Err("cannot resolve bundle directory") }
+    let (pkg, _) = match annot_read_dir(real_bundle) {
+        .Ok(v) => v
+        .Err(e) => return .Err(e)
+    }
+    let cid = if rec_in.capture_id.len() > 0 { rec_in.capture_id.clone() } else { pkg.annotation.id.clone() }
+    if !ract_is_safe_cid(cid) { return .Err("invalid capture id") }
+    let summary_cand = "${real_bundle}/summary.md"
+    let summary_md = match ract_contained_real(real_bundle, summary_cand) {
+        .Some(sp) => try { std.sys.Fs.read_text(sp)? } catch {
+            std.sys.IoError { .. } => annot_render_summary_md(pkg.annotation, real_bundle),
+            std.Malformed { .. } => annot_render_summary_md(pkg.annotation, real_bundle),
+        }
+        .None => annot_render_summary_md(pkg.annotation, real_bundle)
+    }
+    let sheet_path = if pkg.annotation.contact_sheet.len() > 0 && annot_is_safe_rel_path(pkg.annotation.contact_sheet) {
+        let cand = "${real_bundle}/${pkg.annotation.contact_sheet}"
+        match ract_contained_real(real_bundle, cand) {
+            .Some(rp) => if (try { std.sys.Fs.exists(rp)? } catch { std.sys.IoError { .. } => false }) { rp } else { "" }
+            .None => ""
+        }
+    } else { "" }
+    let (sheet_b64, sheet_mime) = router_read_inline_sheet(sheet_path)
+    let sheet_name = if sheet_b64.len() > 0 { pkg.annotation.contact_sheet.clone() } else { "" }
+    let payload = router_format_opencode_prompt_body(RouterPromptInput { summary_md, bundle_dir: real_bundle.clone(), contact_sheet_name: sheet_name, contact_sheet_b64: sheet_b64, contact_sheet_mime: sheet_mime, duration_ms: pkg.annotation.duration_ms, queue })
+    let api_path = "/api/session/${rec_in.session}/prompt"
+    let chost = std.text.lower(ep.host.trim())
+    let undo_until = ract_undo_until(now_ms, undo_window_sec)
+    let rec = RouterDeliveryRecord {
+        capture_id: cid,
+        bundle_dir: real_bundle.clone(),
+        session: rec_in.session.clone(),
+        title: rec_in.title.clone(),
+        via: rec_in.via.clone(),
+        sent_at_ms: now_ms,
+        undo_until_ms: undo_until,
+        status: "sent",
+    }
+    .Ok(PreparedRouterDelivery {
+        real_bundle,
+        rec,
+        created_at_ms: pkg.annotation.created_at_ms,
+        host: chost,
+        port: ep.port,
+        auth: ep.auth.clone(),
+        api_path,
+        payload,
+    })
+}
+
+priv struct RouterDeliveryDone {
+    msg: str
+    removed_retry: bool
+}
+
+priv fn ract_finish_delivery(
+    rdir: str,
+    real_bundle: str,
+    rec_in: RouterDeliveryRecord,
+    created_at_ms: u64,
+    status_opt: Option<u64>,
+) -> Result<RouterDeliveryDone, str> needs { hex_host.StatusHost, std.sys.Fs } {
+    let cid = rec_in.capture_id
+    let now_ms = rec_in.sent_at_ms
+    match status_opt {
+        .Some(status) => {
+            if status >= 200 && status < 300 {
+                let removed_retry = router_remove_retry(rdir, cid)
+                let undo_ok = ract_save_undo_private(rdir, ract_clone_record(rec_in, "sent"))
+                let _ = ract_append_log_private(rdir, RouterLogEntry {
+                    now_ms,
+                    capture_id: cid.clone(),
+                    action: "deliver",
+                    session: rec_in.session.clone(),
+                    detail: rec_in.via.clone(),
+                })
+                let rcpt_ok = ract_write_receipt(rdir, real_bundle, cid, created_at_ms, now_ms)
+                let warn = if !undo_ok || !rcpt_ok { " (warning: failed to persist local undo/receipt)" } else { "" }
+                return .Ok(RouterDeliveryDone {
+                    msg: "delivered ${cid} -> ${rec_in.session}${warn}",
+                    removed_retry,
+                })
+            }
+            let queued = ract_save_retry_private(rdir, ract_clone_record(rec_in, "retry"))
+            let _ = ract_append_log_private(rdir, RouterLogEntry {
+                now_ms,
+                capture_id: cid.clone(),
+                action: if queued { "retry" } else { "retry_save_failed" },
+                session: rec_in.session.clone(),
+                detail: "http ${status}",
+            })
+            if queued {
+                .Err("delivery failed (HTTP ${status}); queued for retry")
+            } else {
+                .Err("delivery failed (HTTP ${status}); failed to save retry record")
+            }
+        }
+        .None => {
+            let queued = ract_save_retry_private(rdir, ract_clone_record(rec_in, "retry"))
+            let _ = ract_append_log_private(rdir, RouterLogEntry {
+                now_ms,
+                capture_id: cid.clone(),
+                action: if queued { "retry" } else { "retry_save_failed" },
+                session: rec_in.session.clone(),
+                detail: "unreachable",
+            })
+            if queued {
+                .Err("OpenCode loopback unreachable; queued for retry")
+            } else {
+                .Err("OpenCode loopback unreachable; failed to save retry record")
+            }
+        }
+    }
+}
+
+priv fn router_deliver_bundle(
+    rdir: str,
+    bundle_dir: str,
+    rec_in: RouterDeliveryRecord,
+    ep: RouterEndpoint,
+    queue: bool,
+    now_ms: u64,
+    undo_window_sec: u64,
+) -> Result<RouterDeliveryDone, str> needs { hex_host.StatusHost, hex_net.LoopbackHttp, std.sys.Fs } {
+    let prep = match ract_prepare_delivery(bundle_dir, rec_in, ep, queue, now_ms, undo_window_sec) {
+        .Ok(p) => p
+        .Err(e) => return .Err(e)
+    }
+    let status_opt: Option<u64> = match host_loopback_http("POST", prep.host, prep.port, prep.api_path, prep.auth, prep.payload, 5000) {
+        .Some((status, _)) => .Some(status)
+        .None => .None
+    }
+    ract_finish_delivery(rdir, prep.real_bundle, prep.rec, prep.created_at_ms, status_opt)
+}
+
+priv fn ract_has_pending_deliver(rt: RouterRuntime) -> bool {
+    match rt.pending {
+        .Some(op) => match op {
+            RouterPendingOp.Deliver => true
+            RouterPendingOp.PickerProbe | RouterPendingOp.PickerFetch => false
+        }
+        .None => false
+    }
+}
+
+priv fn ract_pending_token(op: RouterPendingOp) -> u64 {
+    match op {
+        RouterPendingOp.PickerProbe { token, .. } => token
+        RouterPendingOp.PickerFetch { token, .. } => token
+        RouterPendingOp.Deliver { token, .. } => token
+    }
+}
+
+/// Drops any pending picker probe/fetch without interrupting an in-flight delivery.
+priv fn router_cancel_picker_pending(mut rt: RouterRuntime) {
+    if !ract_has_pending_deliver(rt) {
+        rt.pending = .None
+    }
+}
+
+/// Starts a non-blocking `/api/info` probe (followed by `/api/session`) for the router picker.
+priv fn router_start_picker_refresh(mut app: LiveRuntime, rdir: str, bundle_dir: str, ctx: RouteInput) -> Result<(), str>
+    needs { hex_net.LoopbackHttp, hex_net.ServiceDiscovery }
+{
+    if ract_has_pending_deliver(app.router) {
+        return .Err("Delivery in progress — wait before refreshing")
+    }
+    let ep = router_discover_endpoint()
+    if !router_is_loopback_host(ep.host) || !ract_valid_port(ep.port) {
+        return .Err("Invalid OpenCode endpoint")
+    }
+    let chost = std.text.lower(ep.host.trim())
+    let tok = host_loopback_http_submit("GET", chost, ep.port, "/api/info", ep.auth, "", 1500)
+    if tok == 0 {
+        return .Err("Could not reach OpenCode server")
+    }
+    app.router.pending = .Some(RouterPendingOp.PickerProbe {
+        token: tok,
+        rdir: rdir.clone(),
+        ctx: ract_clone_route_input(ctx),
+        bundle_dir: bundle_dir.clone(),
+    })
+    .Ok(())
+}
+
+/// Submits a non-blocking annotation delivery from the picker. Returns `.Ok(token)` once queued,
+/// or `.Err(msg)` if validation or queueing failed (persisting a retry record on submit failure).
+priv fn router_deliver_async(
+    mut app: LiveRuntime,
+    rdir: str,
+    bundle_dir: str,
+    rec_in: RouterDeliveryRecord,
+    ep: RouterEndpoint,
+    mode: RouterDeliveryMode,
+    now_ms: u64,
+    undo_window_sec: u64,
+    ctx: RouteInput,
+    remember: bool,
+) -> Result<u64, str> needs { hex_host.StatusHost, hex_net.LoopbackHttp, std.sys.Fs } {
+    if ract_has_pending_deliver(app.router) {
+        return .Err("another delivery is already in progress")
+    }
+    let prep = match ract_prepare_delivery(bundle_dir, rec_in, ep, mode is .Queue, now_ms, undo_window_sec) {
+        .Ok(p) => p
+        .Err(e) => return .Err(e)
+    }
+    let PreparedRouterDelivery { real_bundle, rec, created_at_ms, host, port, auth, api_path, payload } = prep
+    let tok = host_loopback_http_submit("POST", host, port, api_path, auth, payload, 5000)
+    if tok == 0 {
+        return match ract_finish_delivery(rdir, real_bundle, rec, created_at_ms, .None) {
+            .Ok(_) => .Err("failed to queue delivery")
+            .Err(e) => .Err(e)
+        }
+    }
+    app.router.pending = .Some(RouterPendingOp.Deliver {
+        token: tok,
+        rdir: rdir.clone(),
+        real_bundle,
+        picker_bundle_dir: bundle_dir.clone(),
+        rec,
+        created_at_ms,
+        ctx: ract_clone_route_input(ctx),
+        remember,
+    })
+    .Ok(tok)
+}
+
+priv fn ract_on_picker_probe(mut app: LiveRuntime, rdir: str, ctx: RouteInput, bundle_dir: str, res: AsyncHttpPoll)
+    needs { hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs }
+{
+    if !app.history.captures.router_ask.active || app.history.captures.router_ask.bundle_dir != bundle_dir {
+        return
+    }
+    let ok = match res {
+        AsyncHttpPoll.Done { status, body } => status >= 200 && status < 300 && router_parse_opencode_info_ok(body)
+        AsyncHttpPoll.Pending | AsyncHttpPoll.Failed => false
+    }
+    if !ok {
+        let empty: Vec<OpenCodeSession> = []
+        rpa_apply_picker_sessions(mut app, rdir, ctx, empty.view_of(), "OpenCode server not reachable")
+        return
+    }
+    let ep = router_discover_endpoint()
+    let chost = std.text.lower(ep.host.trim())
+    let ftok = host_loopback_http_submit("GET", chost, ep.port, ROUTER_SESSIONS_QUERY_PATH, ep.auth, "", ROUTER_SESSIONS_TIMEOUT_MS)
+    if ftok == 0 {
+        let empty: Vec<OpenCodeSession> = []
+        rpa_apply_picker_sessions(mut app, rdir, ctx, empty.view_of(), "Could not refresh OpenCode sessions")
+        return
+    }
+    app.router.pending = .Some(RouterPendingOp.PickerFetch {
+        token: ftok,
+        rdir: rdir.clone(),
+        ctx: ract_clone_route_input(ctx),
+        bundle_dir: bundle_dir.clone(),
+    })
+}
+
+priv fn ract_on_picker_fetch(mut app: LiveRuntime, rdir: str, ctx: RouteInput, bundle_dir: str, res: AsyncHttpPoll)
+    needs { std.sys.Fs }
+{
+    if !app.history.captures.router_ask.active || app.history.captures.router_ask.bundle_dir != bundle_dir {
+        return
+    }
+    let sessions: Vec<OpenCodeSession> = match res {
+        AsyncHttpPoll.Done { status, body } => if status >= 200 && status < 300 {
+            router_parse_opencode_sessions_json(body)
+        } else {
+            []
+        }
+        AsyncHttpPoll.Pending | AsyncHttpPoll.Failed => []
+    }
+    rpa_apply_picker_sessions(mut app, rdir, ctx, sessions.view_of(), "No active OpenCode sessions found")
+}
+
+/// Returns whether an async picker delivery may write shared companion tab UI (`status_note`, `dirty`).
+priv fn ract_should_write_picker_status(tab: WindowTab) -> bool {
+    tab is .Captures
+}
+
+/// Writes an async picker delivery status note only while `.Captures` is active,
+/// preserving another tab's shared `status_note`, `page_scroll`, and `dirty` flag.
+priv fn ract_apply_picker_deliver_note(mut st: HistoryUiState, note: str) {
+    if ract_should_write_picker_status(st.tab) {
+        st.status_note = note.clone()
+        st.dirty = true
+    }
+}
+
+priv fn ract_on_picker_deliver(
+    mut app: LiveRuntime,
+    rdir: str,
+    real_bundle: str,
+    picker_bundle_dir: str,
+    rec_in: RouterDeliveryRecord,
+    created_at_ms: u64,
+    ctx: RouteInput,
+    remember: bool,
+    res: AsyncHttpPoll,
+) needs { ui.WindowHost, hex_host.StatusHost, std.sys.Fs } {
+    let (status_opt, resp_body): (Option<u64>, str) = match res {
+        AsyncHttpPoll.Done { status, body } => (.Some(status), body.clone())
+        AsyncHttpPoll.Pending | AsyncHttpPoll.Failed => (.None, "")
+    }
+    let on_captures = ract_should_write_picker_status(app.history.tab)
+    let is_capsule = rec_in.via == "capsule"
+    match ract_finish_delivery(rdir, real_bundle, rec_in, created_at_ms, status_opt) {
+        .Ok(done) => {
+            let RouterDeliveryDone { msg, removed_retry: _ } = done
+            let note = msg
+            let has_scope = ctx.app.len() > 0 || ctx.bundle_id.len() > 0 || router_extract_host(ctx.url).len() > 0 || ctx.cwd.len() > 0
+            if has_scope || remember {
+                let cfg = router_load_config(rdir)
+                router_learn_choice_with_home(mut cfg, ctx, rec_in.session, rec_in.title, remember, app.settings.home_dir)
+                if !router_save_config(rdir, cfg) {
+                    note = "${note} (rule not saved)"
+                } else if remember && has_scope {
+                    note = "${note} · remembered rule"
+                }
+            }
+            if app.history.captures.router_ask.active && app.history.captures.router_ask.bundle_dir == picker_bundle_dir {
+                if on_captures {
+                    rpa_close_picker(mut app)
+                } else {
+                    app.history.captures.router_ask = RouterPickerState {}
+                }
+            }
+            sync_captures_panel_data(mut app)
+            ract_apply_picker_deliver_note(mut app.history, note)
+            if on_captures && app.hud.haptics_enabled {
+                let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT)
+            }
+            if is_capsule { aact_on_capsule_delivered(mut app, rdir, rec_in, ctx, remember, resp_body) }
+        }
+        .Err(e) => {
+            sync_captures_panel_data(mut app)
+            if is_capsule { aact_on_capsule_failed(mut app, e) }
+            ract_apply_picker_deliver_note(mut app.history, e)
+        }
+    }
+}
+
+/// Polls any in-flight async annotation-router HTTP job and advances picker/delivery UI state.
+/// Call once per tick from `run_live_app` (including while non-idle).
+priv fn router_poll_pending(mut app: LiveRuntime, now_ns: u64)
+    needs { ui.WindowHost, hex_host.StatusHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs }
+{
+    let _ = now_ns
+    let .Some(job) = Option.take(mut app.router.pending) else {
+        return
+    }
+    let tok = ract_pending_token(job)
+    let res = host_loopback_http_poll(tok)
+    if res is AsyncHttpPoll.Pending {
+        app.router.pending = .Some(job)
+        return
+    }
+    match job {
+        RouterPendingOp.PickerProbe { rdir, ctx, bundle_dir, .. } => {
+            ract_on_picker_probe(mut app, rdir, ctx, bundle_dir, res)
+        }
+        RouterPendingOp.PickerFetch { rdir, ctx, bundle_dir, .. } => {
+            ract_on_picker_fetch(mut app, rdir, ctx, bundle_dir, res)
+        }
+        RouterPendingOp.Deliver { rdir, real_bundle, picker_bundle_dir, rec, created_at_ms, ctx, remember, .. } => {
+            ract_on_picker_deliver(mut app, rdir, real_bundle, picker_bundle_dir, rec, created_at_ms, ctx, remember, res)
+        }
+    }
+}
+/// Builds a `RouteInput` from an annotation's captured target, extracting terminal `cwd` from
+/// the window title when available (use `router_context_from_target_with_home` to expand `~/`).
+priv fn router_context_from_target(target: AnnotationTarget, fallback_bundle: str) -> RouteInput {
+    let fb = fallback_bundle.trim()
+    let ta = target.app.trim()
+    let tb = target.bundle_id.trim()
+    let bid = if tb.len() > 0 { tb.clone() } else if fb.len() > 0 { fb.clone() } else { ta.clone() }
+    let app = if ta.len() > 0 { ta.clone() } else { bid.clone() }
+    let title = target.title.trim().clone()
+    let cwd = router_extract_terminal_cwd(TerminalCwdQuery { bundle_id: bid.clone(), app: app.clone(), window_title: title.clone() })
+    RouteInput { app, bundle_id: bid, window_title: title, url: target.url.trim().clone(), cwd }
+}
+
+priv fn ract_default_router_dir(db_path: str) -> str needs { std.sys.Fs } {
+    let base = path_dirname(db_path)
+    if db_path.len() > 0 && db_path != ":memory:" {
+        let custom: Option<str> = (try {
+            let db = history_open_readonly(db_path)?
+            defer { bsqlite.Database.close(move db) }
+            history_get_setting(mut db, "capture_folder")?
+        }).ok() ?? .None
+        if custom is .Some(raw) {
+            let f = raw.trim()
+            if f.len() > 0 { return router_dir_for_root(capture_strip_trailing_slashes(f)) }
+        }
+    }
+    router_dir_for_root(base)
+}
+
+priv fn cmd_router_cli(args: [str], db_path: str) -> u8
+    needs { hex_host.AsrHost, hex_host.StatusHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs, std.sys.Stdio }
+{
+    let sub = if args.len() > 0 { args[0] } else { "status" }
+    let rdir: str = ""
+    let explicit_dir = false
+    let ep = router_discover_endpoint()
+    let pos: Vec<str> = []
+    let save_rule = false
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i]
+        if a == "--dir" && i + 1 < args.len() {
+            i += 1
+            rdir = args[i].clone()
+            explicit_dir = true
+        } else if a == "--host" && i + 1 < args.len() {
+            i += 1
+            ep.host = args[i].clone()
+        } else if a == "--port" && i + 1 < args.len() {
+            i += 1
+            ep.port = try { std.num.parse_u64(args[i])? } catch { std.Malformed { .. } => return 2u8, std.Overflow {} => return 2u8 }
+            if !ract_valid_port(ep.port) {
+                std.sys.Stdio.eprintln("error: invalid --port (expected 1..=65535)")
+                return 2u8
+            }
+        } else if a == "--save-rule" { save_rule = true }
+        else if a.starts_with("--") {
+            std.sys.Stdio.eprintln("error: unknown option '${a}'")
+            return 2u8
+        } else { pos.push(a.clone()) }
+        i += 1
+    }
+    if !explicit_dir { rdir = ract_default_router_dir(db_path) }
+    let now_ms = host_epoch_ms().to_u64()
+    if sub == "status" {
+        let cfg = router_load_config(rdir)
+        let ok = router_probe_opencode(ep)
+        let retries = router_list_retries(rdir)
+        println("configured=${router_config_exists(rdir)} send=${cfg.send_captures} auto=${cfg.auto_send.slug()} delivery=${cfg.delivery.slug()} opencode=${ok} retries=${retries.len()}")
+        return 0u8
+    }
+    if sub == "sessions" {
+        for s in router_fetch_sessions(ep) { println("${s.id}\t${s.title}\t${s.directory}") }
+        return 0u8
+    }
+    if sub == "config" {
+        println(router_config_serialize(router_load_config(rdir)))
+        return 0u8
+    }
+    if sub == "set" {
+        if pos.len() < 2 {
+            std.sys.Stdio.eprintln("error: expected <auto|delivery|send> <value>")
+            return 2u8
+        }
+        let cfg = router_load_config(rdir)
+        if pos[0] == "auto" {
+            match RouterAutoSend.from_slug(pos[1]) { .Some(m) => cfg.auto_send = m, .None => return 2u8 }
+        } else if pos[0] == "delivery" {
+            match RouterDeliveryMode.from_slug(pos[1]) { .Some(m) => cfg.delivery = m, .None => return 2u8 }
+        } else if pos[0] == "send" {
+            cfg.send_captures = pos[1] == "true" || pos[1] == "1" || pos[1] == "on"
+        } else { return 2u8 }
+        if !router_save_config(rdir, cfg) {
+            std.sys.Stdio.eprintln("error: failed to save config")
+            return 1u8
+        }
+        println("ok")
+        return 0u8
+    }
+    if sub == "decide" {
+        let cfg = router_load_config(rdir)
+        let ctx = RouteInput {
+            app: if pos.len() >= 1 { pos[0].clone() } else { "" },
+            url: if pos.len() >= 2 { pos[1].clone() } else { "" },
+            cwd: if pos.len() >= 3 { pos[2].clone() } else { "" },
+            explicit_alias: if pos.len() >= 4 { pos[3].clone() } else { "" },
+        }
+        let host = router_extract_host(ctx.url)
+        let sessions = router_fetch_sessions(ep)
+        match router_decide(cfg, ctx, sessions.view_of()) {
+            .Disabled => println("disabled host=${host}")
+            .Deliver { session, title, reason, via } => println("deliver\t${session}\t${reason.slug()}\t${via}\t${title}")
+            .Ask { suggested_session, suggested_title, reason } => println("ask\t${suggested_session}\t${reason.slug()}\t${suggested_title}")
+        }
+        return 0u8
+    }
+    if sub == "send" {
+        if pos.len() < 2 {
+            std.sys.Stdio.eprintln("error: expected <bundle_dir> <session_id> [title]")
+            return 2u8
+        }
+        let cfg = router_load_config(rdir)
+        let title = if pos.len() >= 3 { pos[2].clone() } else { pos[1].clone() }
+        let rec = RouterDeliveryRecord {
+            capture_id: "", bundle_dir: pos[0].clone(), session: pos[1].clone(),
+            title: title, via: "cli", sent_at_ms: now_ms,
+            undo_until_ms: 0u64, status: "pending",
+        }
+        match router_deliver_bundle(rdir, pos[0], rec, ep, cfg.delivery is .Queue, now_ms, cfg.undo_window_sec) {
+            .Ok(done) => {
+                println(done.msg)
+                return 0u8
+            }
+            .Err(e) => {
+                std.sys.Stdio.eprintln("error: ${e}")
+                return 1u8
+            }
+        }
+    }
+    if sub == "retries" {
+        for r in router_list_retries(rdir) { println("${r.capture_id}\t${r.session}\t${r.bundle_dir}") }
+        return 0u8
+    }
+    if sub == "retry-all" {
+        let cfg = router_load_config(rdir)
+        let errs: u64 = 0
+        for r in router_list_retries(rdir) {
+            let bdir = r.bundle_dir.clone()
+            match router_deliver_bundle(rdir, bdir, r, ep, cfg.delivery is .Queue, now_ms, cfg.undo_window_sec) {
+                .Ok(done) => println(done.msg)
+                .Err(e) => {
+                    std.sys.Stdio.eprintln("error: ${e}")
+                    errs += 1
+                }
+            }
+        }
+        return if errs > 0 { 1u8 } else { 0u8 }
+    }
+    if sub == "undo" {
+        if pos.len() < 1 {
+            std.sys.Stdio.eprintln("error: expected <capture_id>")
+            return 2u8
+        }
+        match router_take_undo(rdir, pos[0], now_ms) {
+            .Ok(r) => {
+                let _ = ract_append_log_private(rdir, RouterLogEntry { now_ms, capture_id: r.capture_id.clone(), action: "undo_local", session: r.session.clone(), detail: "dismissed local undo token" })
+                println("undo-cleared (local only; remote message already posted) ${r.capture_id} (${r.session})")
+                return 0u8
+            }
+            .Err(e) => {
+                std.sys.Stdio.eprintln("error: ${e}")
+                return 1u8
+            }
+        }
+    }
+    if sub == "learn" || sub == "refuse" {
+        if pos.len() < 2 {
+            std.sys.Stdio.eprintln("error: expected <app> <session_id> [url]")
+            return 2u8
+        }
+        let cfg = router_load_config(rdir)
+        let ctx = RouteInput { app: pos[0].clone(), url: if pos.len() >= 3 { pos[2].clone() } else { "" } }
+        if sub == "learn" {
+            let refused = router_is_refused(cfg, ctx, pos[1])
+            router_learn_choice(mut cfg, ctx, pos[1], pos[1], save_rule)
+            if !router_save_config(rdir, cfg) { return 1u8 }
+            println("learned (was_refused=${refused})")
+        } else {
+            router_record_refusal(mut cfg, ctx, pos[1])
+            if !router_save_config(rdir, cfg) { return 1u8 }
+            println("refused")
+        }
+        return 0u8
+    }
+    std.sys.Stdio.eprintln("usage: blood-hex router <status|sessions|config|set|decide|send|retries|retry-all|undo|learn|refuse>")
+    2u8
+}

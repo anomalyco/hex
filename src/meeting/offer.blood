@@ -1,0 +1,452 @@
+/// Browser call-page enrichment and offer-capsule presentation helpers
+/// (`Hex/src/meeting/detection.rs` + `Hex/src/rune_ui/meeting_capsules/offer.rs` parity).
+/// Keeps `src/meeting/detect.blood` untouched and performs zero direct `hex_host` imports.
+namespace hex
+
+priv const BROWSER_PAGE_MEMORY_MS: u64 = 60_000
+priv const CAP_FLAG_OFFER_ON_WEB: u64 = 32u64
+priv const CAP_FLAG_OFFER_CAN_ALWAYS: u64 = 64u64
+
+priv struct BrowserPageCache {
+    bundle: str = ""
+    url: str = ""
+    title: str = ""
+    updated_ms: u64 = 0
+    rec_bundle: str = ""
+    rec_key: str = ""
+}
+
+priv fn meeting_is_browser_exe(raw: str) -> bool {
+    match std.text.lower(raw.trim()) {
+        "chrome.exe" | "chromium.exe" | "msedge.exe" | "brave.exe" | "firefox.exe"
+        | "arc.exe" | "vivaldi.exe" | "opera.exe" | "opera_gx.exe" | "zen.exe" => true
+        _ => false
+    }
+}
+
+priv fn meeting_is_unknown_browser_key(key: str) -> bool {
+    key == "com.brave.Browser"
+        || key == "com.google.Chrome"
+        || key == "company.thebrowser.Browser"
+        || key == "com.apple.Safari"
+        || key == "org.mozilla.firefox"
+        || key == "com.microsoft.edgemac"
+        || key == "com.vivaldi.Vivaldi"
+        || key == "com.operasoftware.Opera"
+        || key == "app.zen-browser.zen"
+        || meeting_is_browser_exe(key)
+}
+
+priv fn meeting_is_browser_bundle_prefix(bundle: str) -> bool {
+    bundle.starts_with("com.brave.Browser")
+        || bundle.starts_with("com.google.Chrome")
+        || bundle.starts_with("company.thebrowser.Browser")
+        || bundle.starts_with("com.apple.Safari")
+        || bundle.starts_with("com.apple.WebKit")
+        || bundle.starts_with("org.mozilla.firefox")
+        || bundle.starts_with("com.microsoft.edgemac")
+        || bundle.starts_with("com.vivaldi.Vivaldi")
+        || bundle.starts_with("com.operasoftware.Opera")
+        || bundle.starts_with("app.zen-browser.zen")
+        || meeting_is_browser_exe(bundle)
+}
+
+/// Whether `candidate` runs inside a browser rather than a dedicated desktop call app.
+priv fn meeting_is_web_candidate(c: MeetingCandidate) -> bool {
+    c.is_browser || meeting_is_browser_bundle_prefix(c.bundle_id)
+}
+
+/// Never allow `Always record` for an unknown browser page (would record every website).
+priv fn meeting_offer_can_always_record(c: MeetingCandidate) -> bool {
+    !(c.is_browser && meeting_is_unknown_browser_key(c.provider_key))
+}
+
+priv fn meeting_url_authority_end(url: str, start: u64) -> u64 {
+    for i in start..url.len() {
+        let ch = url.byte(i)
+        if ch == '/' || ch == '?' || ch == '#' { return i }
+    }
+    url.len()
+}
+
+/// Extracts a normalized lowercase hostname (no `www.`, no port, no trailing dot) from `http(s)://`.
+priv fn meeting_extract_url_host(url: str) -> Option<str> {
+    let t = url.trim()
+    let lo = std.text.lower(t)
+    let start: u64 = if lo.starts_with("https://") {
+        8u64
+    } else if lo.starts_with("http://") {
+        7u64
+    } else {
+        return .None
+    }
+    let auth_end = meeting_url_authority_end(lo, start)
+    let auth = lo[start..auth_end]
+    if auth.len() == 0 { return .None }
+    let at_pos: u64 = 0
+    for i in 0..auth.len() {
+        if auth.byte(i) == '@' { at_pos = i + 1 }
+    }
+    let hp = auth[at_pos..auth.len()]
+    if hp.len() == 0 || hp.byte(0) == '[' { return .None }
+    let host_end = hp.len()
+    for i in 0..hp.len() {
+        if hp.byte(i) == ':' {
+            host_end = i
+            break
+        }
+    }
+    let h = hp[0..host_end]
+    while h.len() > 0 && h.byte(h.len() - 1) == '.' {
+        h = h[0..(h.len() - 1)]
+    }
+    if h.starts_with("www.") && h.len() > 4 { h = h[4..h.len()] }
+    if h.len() == 0 { return .None }
+    for i in 0..h.len() {
+        let ch = h.byte(i)
+        if ch <= ' ' || ch == '/' || ch == '\\' || ch == ';' || ch == '|' { return .None }
+    }
+    if h == "webex.com" || h.ends_with(".webex.com") { return .Some("webex.com") }
+    .Some(h.clone())
+}
+
+/// Returns the trimmed path segment of an `http(s)://` URL (no leading/trailing `/`, no query/fragment).
+priv fn meeting_extract_url_path(url: str) -> str {
+    let t = url.trim()
+    let lo = std.text.lower(t)
+    let start: u64 = if lo.starts_with("https://") {
+        8u64
+    } else if lo.starts_with("http://") {
+        7u64
+    } else {
+        return ""
+    }
+    let p_start = meeting_url_authority_end(lo, start)
+    if p_start >= lo.len() || lo.byte(p_start) != '/' { return "" }
+    let p_end = lo.len()
+    for i in p_start..lo.len() {
+        let ch = lo.byte(i)
+        if ch == '?' || ch == '#' {
+            p_end = i
+            break
+        }
+    }
+    let a = p_start
+    let b = p_end
+    while a < b && lo.byte(a) == '/' { a += 1 }
+    while b > a && lo.byte(b - 1) == '/' { b -= 1 }
+    if a >= b { "" } else { lo[a..b].clone() }
+}
+
+priv fn meeting_is_google_meet_call(url: str, host: str) -> bool {
+    if host != "meet.google.com" { return false }
+    let path = meeting_extract_url_path(url)
+    path.len() > 0 && path != "landing" && path != "new"
+}
+
+priv fn meeting_strip_suffix(s: str, suf: str) -> str {
+    if s.len() >= suf.len() && s.ends_with(suf) { s[0..(s.len() - suf.len())].trim().clone() } else { s }
+}
+
+priv fn meeting_strip_browser_suffix(title: str) -> str {
+    let s = title.trim().clone()
+    s = meeting_strip_suffix(s, " - Audio playing - Brave")
+    s = meeting_strip_suffix(s, " - Brave")
+    s = meeting_strip_suffix(s, " - Audio playing - Google Chrome")
+    s = meeting_strip_suffix(s, " - Google Chrome")
+    s = meeting_strip_suffix(s, " - Arc")
+    s = meeting_strip_suffix(s, " - Safari")
+    s = meeting_strip_suffix(s, " - Microsoft Edge")
+    s = meeting_strip_suffix(s, " — Mozilla Firefox")
+    s = meeting_strip_suffix(s, " - Mozilla Firefox")
+    s
+}
+
+/// Cleans a Google Meet tab title (`"Meet - Design sync - Brave"` -> `"Design sync"`).
+priv fn meeting_clean_google_meet_title(title: str) -> str {
+    let s = meeting_strip_browser_suffix(title)
+    s = meeting_strip_suffix(s, " - Google Meet")
+    s = meeting_strip_suffix(s, " | Google Meet")
+    if s.starts_with("Meet - ") { return s[7..s.len()].trim().clone() }
+    if s.starts_with("Meet – ") { return s[9..s.len()].trim().clone() }
+    if s.starts_with("Meet — ") { return s[9..s.len()].trim().clone() }
+    ""
+}
+
+priv fn meeting_is_meet_code(s: str) -> bool {
+    if s.len() != 12 { return false }
+    if s.byte(3) != '-' || s.byte(8) != '-' { return false }
+    for i in 0..12 {
+        if i != 3 && i != 8 {
+            let ch = s.byte(i)
+            if ch < 'a' || ch > 'z' { return false }
+        }
+    }
+    true
+}
+
+priv fn meeting_is_subdomain_or_eq(host: str, base: str) -> bool {
+    host == base || (host.len() > base.len() && host.ends_with(base) && host.byte(host.len() - base.len() - 1) == '.')
+}
+
+/// Maps verified web call pages to `(provider_key, display_label)`.
+priv fn meeting_known_site_call(url: str, host: str) -> Option<(str, str)> {
+    if meeting_is_google_meet_call(url, host) { return .Some(("meet.google.com", "Google Meet")) }
+    if host == "teams.microsoft.com" || host == "teams.cloud.microsoft" || host == "teams.live.com" {
+        return .Some(("com.microsoft.teams2", "Microsoft Teams"))
+    }
+    if meeting_is_subdomain_or_eq(host, "zoom.us") || meeting_is_subdomain_or_eq(host, "zoom.com") {
+        let p = meeting_extract_url_path(url)
+        if p.starts_with("j/") || p.starts_with("wc/") || p.starts_with("s/") || p.starts_with("my/") {
+            return .Some(("us.zoom.xos", "Zoom"))
+        }
+    }
+    if host == "app.slack.com" { return .Some(("com.tinyspeck.slackmacgap", "Slack huddles")) }
+    if host == "web.whatsapp.com" { return .Some(("net.whatsapp.WhatsApp", "WhatsApp")) }
+    if host == "app.gather.town" || host == "app.v2.gather.town" { return .Some(("com.gather.GatherV2", "Gather")) }
+    if host == "discord.com" { return .Some(("com.hnc.Discord", "Discord")) }
+    if host == "webex.com" { return .Some(("com.webex.meetingmanager", "Webex")) }
+    if host == "banshee.app" { return .Some(("banshee.app", "Banshee")) }
+    if host == "meet.jit.si" { return .Some(("meet.jit.si", "Jitsi")) }
+    if host == "talk.brave.com" { return .Some(("talk.brave.com", "Brave Talk")) }
+    if host == "facetime.apple.com" { return .Some(("facetime.apple.com", "FaceTime (web)")) }
+    if host == "voice.google.com" { return .Some(("voice.google.com", "Google Voice")) }
+    if host == "messenger.com" { return .Some(("messenger.com", "Messenger")) }
+    if host == "ro.am" { return .Some(("inc.wonder.roam", "Roam")) }
+    if meeting_is_subdomain_or_eq(host, "whereby.com") && meeting_extract_url_path(url).len() > 0 {
+        return .Some(("whereby.com", "Whereby"))
+    }
+    if meeting_is_subdomain_or_eq(host, "daily.co") && host != "daily.co" && meeting_extract_url_path(url).len() > 0 {
+        return .Some(("daily.co", "Daily"))
+    }
+    if host == "cal.com" && meeting_extract_url_path(url).starts_with("video/") {
+        return .Some(("cal.com", "Cal Video"))
+    }
+    .None
+}
+
+/// Picks the best `(url, title)` from `host_browser_call_pages_tsv`, preferring known call pages.
+priv fn meeting_choose_browser_page(tsv: str) -> (str, str) {
+    let first_url = ""
+    let call_url = ""
+    let first_title = ""
+    let call_title = ""
+    let start: u64 = 0
+    for i in 0..(tsv.len() + 1) {
+        if i == tsv.len() || tsv.byte(i) == '\n' {
+            let line = tsv[start..i].trim()
+            if line.len() > 2 && line.byte(1) == '\t' {
+                let tag = line.byte(0)
+                let val = line[2..line.len()].trim()
+                if tag == 'U' && val.len() > 0 {
+                    if first_url.len() == 0 { first_url = val.clone() }
+                    if call_url.len() == 0 {
+                        if meeting_extract_url_host(val) is .Some(h) && meeting_known_site_call(val, h) is .Some {
+                            call_url = val.clone()
+                        }
+                    }
+                } else if tag == 'T' && val.len() > 0 {
+                    if first_title.len() == 0 { first_title = val.clone() }
+                    if call_title.len() == 0 && meeting_clean_google_meet_title(val).len() > 0 {
+                        call_title = val.clone()
+                    }
+                }
+            }
+            start = i + 1
+        }
+    }
+    (
+        if call_url.len() > 0 { call_url } else { first_url },
+        if call_title.len() > 0 { call_title } else { first_title },
+    )
+}
+
+priv fn meeting_recall_browser_page(mut cache: BrowserPageCache, bundle: str, raw_tsv: str, now_ms: u64) -> (str, str) {
+    let (u, t) = meeting_choose_browser_page(raw_tsv)
+    if u.len() > 0 || t.len() > 0 {
+        cache.bundle = bundle.clone()
+        cache.url = u.clone()
+        cache.title = t.clone()
+        cache.updated_ms = now_ms
+        return (u, t)
+    }
+    if cache.bundle == bundle && cache.updated_ms > 0 && now_ms >= cache.updated_ms && (now_ms - cache.updated_ms) <= BROWSER_PAGE_MEMORY_MS {
+        return (cache.url.clone(), cache.title.clone())
+    }
+    ("", "")
+}
+
+/// Resolves active browser mic entries to their website host or known call service.
+priv fn meeting_enrich_browser_apps(mut rt: LiveMeetingRuntime, mut apps: Vec<ActiveMicApp>, now_ms: u64) needs { hex_host.AudioHost } {
+    let is_rec = rt.menu_state is .Recording
+    if !is_rec {
+        rt.browser_page.rec_bundle = ""
+        rt.browser_page.rec_key = ""
+    }
+    let has_browser = false
+    for app in mut apps {
+        if !app.is_browser { continue }
+        has_browser = true
+        let raw_bundle = app.canonical_key.clone()
+        let raw_tsv = host_browser_call_pages_tsv(raw_bundle)
+        let (url, title) = meeting_recall_browser_page(mut rt.browser_page, raw_bundle, raw_tsv, now_ms)
+        let resolved_call = false
+        if meeting_extract_url_host(url) is .Some(host) {
+            if meeting_known_site_call(url, host) is .Some((pkey, label)) {
+                app.canonical_key = pkey
+                app.display_name = label
+                app.is_browser = false
+                resolved_call = true
+            } else {
+                app.canonical_key = host.clone()
+                app.display_name = host
+            }
+        } else if meeting_clean_google_meet_title(title).len() > 0 {
+            app.canonical_key = "meet.google.com"
+            app.display_name = "Google Meet"
+            app.is_browser = false
+            resolved_call = true
+        }
+        if is_rec && rt.detector.rec_watch_key.len() > 0 {
+            if app.canonical_key == rt.detector.rec_watch_key {
+                rt.browser_page.rec_bundle = raw_bundle
+                rt.browser_page.rec_key = app.canonical_key.clone()
+            } else if !resolved_call && rt.browser_page.rec_bundle == raw_bundle && rt.browser_page.rec_key == rt.detector.rec_watch_key {
+                app.canonical_key = rt.detector.rec_watch_key.clone()
+            }
+        }
+    }
+    if !has_browser {
+        rt.browser_page.bundle = ""
+        rt.browser_page.url = ""
+        rt.browser_page.title = ""
+        rt.browser_page.updated_ms = 0
+    }
+}
+
+/// Builds `(flags, headline, provider_label, icon_hint)` for `host_meeting_capsule_update` kind `2`.
+priv fn meeting_offer_capsule_payload(rt: LiveMeetingRuntime, c: MeetingCandidate) -> (u64, str, str, str) {
+    let on_web = meeting_is_web_candidate(c)
+    let can_always = meeting_offer_can_always_record(c)
+    let flags = (if on_web { CAP_FLAG_OFFER_ON_WEB } else { 0u64 }) | (if can_always { CAP_FLAG_OFFER_CAN_ALWAYS } else { 0u64 })
+    let headline = c.offer_headline()
+    if c.provider_key == "meet.google.com" {
+        let named = meeting_clean_google_meet_title(rt.browser_page.title)
+        if named.len() > 0 && named != "Google Meet" && !meeting_is_meet_code(std.text.lower(named)) {
+            headline = named
+        }
+    }
+    (flags, headline, c.app_label.clone(), c.provider_key.clone())
+}
+
+/// Pauses offer timeout while the user inspects the `More` (`···`) rule page.
+priv fn meeting_offer_open_more(mut rt: LiveMeetingRuntime) {
+    if rt.active_offer is .Some {
+        rt.offer_more_open = true
+    }
+}
+
+/// Resumes offer timeout when closing `More`, re-arming a fresh 20 s window if it elapsed.
+priv fn meeting_offer_close_more(mut rt: LiveMeetingRuntime, now_ns: u64) {
+    if !rt.offer_more_open { return }
+    rt.offer_more_open = false
+    if rt.active_offer is .Some && (rt.offer_expires_ns == 0 || now_ns >= rt.offer_expires_ns) {
+        rt.offer_expires_ns = meeting_sat_add_u64(now_ns, MEETING_OFFER_TIMEOUT_NS)
+    }
+}
+
+test "meeting_offer: url host, known call sites, page selection & offer payload" {
+    assert meeting_extract_url_host("http://blood-assemble.localhost:1355/take") == .Some("blood-assemble.localhost")
+    assert meeting_extract_url_host("https://WWW.Example.COM./board?x=1") == .Some("example.com")
+    assert meeting_extract_url_host("https://acme.webex.com/meet/room") == .Some("webex.com")
+    assert meeting_extract_url_host("brave://settings") is .None
+
+    assert meeting_known_site_call("https://meet.google.com/abc-defg-hij", "meet.google.com") == .Some(("meet.google.com", "Google Meet"))
+    assert meeting_known_site_call("https://meet.google.com/landing", "meet.google.com") is .None
+    assert meeting_known_site_call("https://teams.microsoft.com/v2/", "teams.microsoft.com") == .Some(("com.microsoft.teams2", "Microsoft Teams"))
+    assert meeting_known_site_call("https://us02web.zoom.us/j/123456", "us02web.zoom.us") == .Some(("us.zoom.xos", "Zoom"))
+    assert meeting_known_site_call("https://zoom.us/pricing", "zoom.us") is .None
+    assert meeting_known_site_call("http://blood-assemble.localhost:1355/", "blood-assemble.localhost") is .None
+    assert meeting_clean_google_meet_title("Meet - Design sync - Audio playing - Brave") == "Design sync"
+
+    let tsv = "U\thttps://docs.google.com/doc\nU\thttps://meet.google.com/abc-defg-hij\nT\tDocs\nT\tMeet - Design sync - Brave\n"
+    let (u, t) = meeting_choose_browser_page(tsv)
+    assert u == "https://meet.google.com/abc-defg-hij"
+    assert t == "Meet - Design sync - Brave"
+
+    let site_cand = MeetingCandidate { provider_key: "blood-assemble.localhost", app_label: "blood-assemble.localhost", bundle_id: "com.brave.Browser", is_browser: true }
+    let unknown_cand = MeetingCandidate { provider_key: "com.brave.Browser", app_label: "Brave", bundle_id: "com.brave.Browser", is_browser: true }
+    let meet_cand = MeetingCandidate { provider_key: "meet.google.com", app_label: "Google Meet", bundle_id: "com.brave.Browser", is_browser: false }
+    let slack_cand = MeetingCandidate { provider_key: "com.tinyspeck.slackmacgap", app_label: "Slack huddles", bundle_id: "com.tinyspeck.slackmacgap.helper", is_browser: false }
+
+    assert meeting_is_web_candidate(site_cand) && meeting_offer_can_always_record(site_cand)
+    assert meeting_is_web_candidate(unknown_cand) && !meeting_offer_can_always_record(unknown_cand)
+    assert meeting_is_web_candidate(meet_cand) && meeting_offer_can_always_record(meet_cand)
+    assert !meeting_is_web_candidate(slack_cand) && meeting_offer_can_always_record(slack_cand)
+
+    let rt = LiveMeetingRuntime {}
+    rt.browser_page.title = "Meet - Design sync - Brave"
+    let (sf, sh, sl, su) = meeting_offer_capsule_payload(rt, site_cand)
+    assert sf == (CAP_FLAG_OFFER_ON_WEB | CAP_FLAG_OFFER_CAN_ALWAYS)
+    assert sh == "blood-assemble.localhost call detected" && sl == "blood-assemble.localhost" && su == "blood-assemble.localhost"
+    let (uf, uh, _, _) = meeting_offer_capsule_payload(rt, unknown_cand)
+    assert uf == CAP_FLAG_OFFER_ON_WEB && uh == "Brave call detected"
+    let (mf, mh, ml, _) = meeting_offer_capsule_payload(rt, meet_cand)
+    assert mf == (CAP_FLAG_OFFER_ON_WEB | CAP_FLAG_OFFER_CAN_ALWAYS) && mh == "Design sync" && ml == "Google Meet"
+    let (kf, kh, _, ku) = meeting_offer_capsule_payload(rt, slack_cand)
+    assert kf == CAP_FLAG_OFFER_CAN_ALWAYS && kh == "Slack huddle detected" && ku == "com.tinyspeck.slackmacgap"
+
+    // More page pauses offer expiry and rearms on close if the deadline elapsed while open.
+    meeting_set_offer(mut rt, site_cand, 1_000)
+    meeting_offer_open_more(mut rt)
+    assert meeting_next_deadline_ns(rt, MeetingUiState {}) is .None
+    assert !meeting_expire_offer(mut rt, 50_000, 1_000 + MEETING_OFFER_TIMEOUT_NS + 5)
+    assert rt.active_offer is .Some
+    meeting_offer_close_more(mut rt, 1_000 + MEETING_OFFER_TIMEOUT_NS + 5)
+    assert rt.offer_expires_ns == 1_000 + 2 * MEETING_OFFER_TIMEOUT_NS + 5
+}
+
+test "meeting_detect & offer: Windows .exe call apps, browsers, and self-exclusion" {
+    assert canonicalize_call_provider("blood-hex.exe", "Blood Hex") is .None
+    assert canonicalize_call_provider("Blood-Hex-Dev.EXE", "Blood Hex Dev") is .None
+    assert canonicalize_call_provider("hex.exe", "Hex") is .None
+
+    assert canonicalize_call_provider("Zoom.exe", "Zoom") == .Some(("us.zoom.xos", "Zoom", false))
+    assert canonicalize_call_provider("ms-teams.exe", "Teams") == .Some(("com.microsoft.teams2", "Microsoft Teams", false))
+    assert canonicalize_call_provider("Teams.EXE", "Teams") == .Some(("com.microsoft.teams2", "Microsoft Teams", false))
+    assert canonicalize_call_provider("slack.exe", "Slack") == .Some(("com.tinyspeck.slackmacgap", "Slack huddles", false))
+    assert canonicalize_call_provider("Discord.exe", "Discord") == .Some(("com.hnc.Discord", "Discord", false))
+    assert canonicalize_call_provider("DiscordCanary.exe", "Discord") == .Some(("com.hnc.Discord", "Discord", false))
+    assert canonicalize_call_provider("CiscoCollabHost.exe", "Webex") == .Some(("com.webex.meetingmanager", "Webex", false))
+    assert canonicalize_call_provider("atmgr.exe", "Webex") == .Some(("com.webex.meetingmanager", "Webex", false))
+    assert canonicalize_call_provider("WhatsApp.Root.exe", "WhatsApp") == .Some(("net.whatsapp.WhatsApp", "WhatsApp", false))
+    assert canonicalize_call_provider("Signal.exe", "Signal") == .Some(("org.whispersystems.signal-desktop", "Signal", false))
+    assert canonicalize_call_provider("Telegram.exe", "Telegram") == .Some(("ru.keepcoder.Telegram", "Telegram", false))
+
+    assert canonicalize_call_provider("chrome.exe", "Chrome") == .Some(("com.google.Chrome", "Chrome", true))
+    assert canonicalize_call_provider("msedge.exe", "Edge") == .Some(("com.microsoft.edgemac", "Edge", true))
+    assert canonicalize_call_provider("brave.exe", "Brave") == .Some(("com.brave.Browser", "Brave", true))
+    assert canonicalize_call_provider("firefox.exe", "Firefox") == .Some(("org.mozilla.firefox", "Firefox", true))
+    assert canonicalize_call_provider("Arc.exe", "Arc") == .Some(("company.thebrowser.Browser", "Arc", true))
+    assert canonicalize_call_provider("vivaldi.exe", "Vivaldi") == .Some(("com.vivaldi.Vivaldi", "Vivaldi", true))
+    assert canonicalize_call_provider("opera.exe", "Opera") == .Some(("com.operasoftware.Opera", "Opera", true))
+    assert canonicalize_call_provider("zen.exe", "Zen") == .Some(("app.zen-browser.zen", "Zen", true))
+
+    // Native call app sorts ahead of browser, duplicates collapse, and self is excluded.
+    let tsv = "11\tmsedge.exe\tMicrosoft Edge\n22\tZoom.exe\tZoom\n33\tzoom.exe\tZoom\n44\tblood-hex.exe\tBlood Hex\n"
+    let apps = parse_active_mic_apps_tsv(tsv)
+    assert apps.len() == 2
+    assert apps[0].canonical_key == "us.zoom.xos" && !apps[0].is_browser
+    assert apps[1].canonical_key == "com.microsoft.edgemac" && apps[1].is_browser
+
+    // Resolved web call in a Windows browser keeps on-web flag; unknown browser blocks Always record.
+    let win_meet = MeetingCandidate { provider_key: "meet.google.com", app_label: "Google Meet", bundle_id: "msedge.exe", is_browser: false }
+    let win_unknown = MeetingCandidate { provider_key: "app.zen-browser.zen", app_label: "Zen", bundle_id: "Zen.exe", is_browser: true }
+    let win_raw_unknown = MeetingCandidate { provider_key: "Chrome.exe", app_label: "Chrome", bundle_id: "Chrome.exe", is_browser: true }
+    let win_slack = MeetingCandidate { provider_key: "com.tinyspeck.slackmacgap", app_label: "Slack huddles", bundle_id: "slack.exe", is_browser: false }
+    assert meeting_is_web_candidate(win_meet) && meeting_offer_can_always_record(win_meet)
+    assert meeting_is_web_candidate(win_unknown) && !meeting_offer_can_always_record(win_unknown)
+    assert meeting_is_web_candidate(win_raw_unknown) && !meeting_offer_can_always_record(win_raw_unknown)
+    assert !meeting_is_web_candidate(win_slack) && meeting_offer_can_always_record(win_slack)
+    assert win_slack.offer_headline() == "Slack huddle detected"
+}

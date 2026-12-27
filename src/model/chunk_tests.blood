@@ -1,0 +1,296 @@
+/// Pure-Blood unit tests for Wave 2: model catalog classification, effective chunk budgets,
+/// WarmModelPool zero-downtime promotion & Metal->CPU auto-recovery, silence gate, and
+/// 95-second pause-aligned long-form chunking + transcript joining.
+namespace hex
+
+test "model catalog: family inference, chunk windows, Cleanup v3 prefixes & query resolution" {
+    assert model_family_from_name("parakeet-unified-en-0.6b-Q8_0.gguf") == .Parakeet
+    assert model_family_from_name("cohere-transcribe-2.0-Q8_0.gguf") == .Cohere
+    assert model_family_from_name("Qwen3-ASR-1.7B-Q8_0.gguf") == .Qwen3
+    assert model_family_from_name("ggml-large-v3-turbo.gguf") == .Whisper
+    assert model_family_from_name("sensevoice-small.gguf") == .SenseVoice
+
+    assert model_effective_chunk_samples(.Whisper, 0) == 28_000 * 16
+    assert model_effective_chunk_samples(.Cohere, 0) == 32_000 * 16
+    assert model_effective_chunk_samples(.Parakeet, 0) == 45_000 * 16
+    assert model_effective_chunk_samples(.Parakeet, 20_000) == 19_000 * 16
+
+    assert model_cleanup_asr(.Qwen3) == .Qwen3
+    assert model_cleanup_asr(.Parakeet) == .Parakeet
+    assert model_cleanup_asr(.Cohere) == .Parakeet
+    assert ComputeDevice.from_slug("cpu") == .Some(.Cpu) && !ComputeDevice.Cpu.use_gpu()
+    assert ComputeDevice.from_slug("auto") == .Some(.Auto) && ComputeDevice.Auto.use_gpu()
+    assert model_family_streams(.Parakeet) && !model_family_streams(.Cohere)
+
+    let list: Vec<CatalogModel> = [
+        CatalogModel { path: "/m/parakeet-unified-en-0.6b-Q8_0.gguf", filename: "parakeet-unified-en-0.6b-Q8_0.gguf", display_name: "Parakeet 0.6B", family: .Parakeet, size_mb: 640, verified: true, active: true, source: .Hex },
+        CatalogModel { path: "/m/cohere-transcribe-2.0-Q8_0.gguf", filename: "cohere-transcribe-2.0-Q8_0.gguf", display_name: "Cohere Transcribe 2.0", family: .Cohere, size_mb: 2200, verified: true, active: false, source: .Hex },
+    ]
+    let found = resolve_model_query("cohere", list.view_of())
+    assert found is .Some
+    if found is .Some(m) { assert m.family == .Cohere }
+    assert resolve_model_query("nonexistent", list.view_of()) is .None
+}
+
+test "warm model swap: active stays live while staging, promotes on idle, auto-retries CPU on Metal fail" {
+    let m = WarmModelPool.new(101, "/m/parakeet.gguf", .Auto, "auto")
+    assert !m.is_warming() && m.active_handle == 101
+
+    assert m.begin_stage(202, "/m/cohere.gguf", .Auto) == 0
+    assert m.is_warming() && m.active_handle == 101
+
+    assert m.poll_stage(.Ready, "", false) is .Idle
+    assert m.active_handle == 101 && m.staging_ready
+
+    let prom = m.poll_stage(.Ready, "", true)
+    assert prom == .Promoted { old_handle: 101 }
+    assert m.active_handle == 202 && m.active_family == .Cohere && !m.is_warming()
+
+    let _ = m.begin_stage(303, "/m/qwen3.gguf", .Auto)
+    assert m.poll_stage(.Failed, "metal oom", true) is .RetryCpu
+    assert m.begin_cpu_retry(304) == 303
+    assert m.poll_stage(.Ready, "", true) == .Promoted { old_handle: 202 }
+    assert m.active_handle == 304 && m.active_device == .Cpu
+
+    let _ = m.begin_stage(404, "/m/bad.gguf", .Auto)
+    assert m.poll_stage(.Failed, "err1", true) is .RetryCpu
+    let _ = m.begin_cpu_retry(405)
+    assert m.poll_stage(.Failed, "err2", true) is .Failed
+    assert m.clear_staging() == 405
+    assert m.active_handle == 304 && !m.is_warming()
+}
+
+test "silence gate rejects quiet room noise/clicks and passes real speech" {
+    let silent: Vec<f32> = Vec.filled(16_000, 0.0f32)
+    assert !audio_has_speech(silent.view_of())
+
+    let hum: Vec<f32> = Vec.with_capacity(16_000)
+    for i in 0..16_000u64 {
+        hum.push(0.0008f32 * std.f32.sin(0.05f32 * i.to_f32()))
+    }
+    assert !audio_has_speech(hum.view_of())
+
+    // Three scattered 40 ms loud key clicks separated by 100 ms silence must not pass (Hex #4098).
+    let clicks: Vec<f32> = Vec.with_capacity(16_000)
+    for i in 0..16_000u64 {
+        let burst = (i >= 1_600 && i < 2_240) || (i >= 4_800 && i < 5_440) || (i >= 8_000 && i < 8_640)
+        let amp: f32 = if burst { 0.08f32 } else { 0.0005f32 }
+        clicks.push(amp * std.f32.sin(0.18f32 * i.to_f32()))
+    }
+    assert !audio_has_speech(clicks.view_of())
+    assert !live_text_has_word("  ... !? ")
+    assert !live_text_has_word("… 。「」")
+    assert live_text_has_word("ok")
+    assert live_text_has_word("café")
+    assert live_text_has_word("好")
+
+    let speech: Vec<f32> = Vec.with_capacity(16_000)
+    for i in 0..16_000u64 {
+        let amp: f32 = if i >= 4_800 && i < 11_200 { 0.14f32 } else { 0.0005f32 }
+        speech.push(amp * std.f32.sin(0.18f32 * i.to_f32()))
+    }
+    assert audio_has_speech(speech.view_of())
+}
+
+test "silence phrases drop only in a quiet clip and never real speech" {
+    let silent: Vec<f32> = Vec.filled(16_000, 0.0f32)
+
+    assert is_silence_hallucination(" Thank you. ")
+    assert is_silence_hallucination("Thank you!")
+    assert is_silence_hallucination("thanks for watching!")
+    assert is_silence_hallucination("\"Thank you very much.\"")
+    assert is_silence_hallucination("Okay.")
+    assert is_silence_hallucination("OK")
+    assert is_silence_hallucination("Bye bye.")
+    assert is_silence_hallucination("You")
+    assert !is_silence_hallucination("")
+    assert !is_silence_hallucination("Okay, let's go.")
+    assert !is_silence_hallucination("Toplantı yarın. Thank you.")
+
+    assert filter_quiet_hallucination(silent.view_of(), " Thank you. ") == ""
+    assert filter_quiet_hallucination(silent.view_of(), "Okay.") == ""
+    assert filter_quiet_hallucination(silent.view_of(), "we ship on Friday") == "we ship on Friday"
+
+    let speech: Vec<f32> = Vec.with_capacity(16_000)
+    for i in 0..16_000u64 {
+        let amp: f32 = if i >= 4_800 && i < 11_200 { 0.14f32 } else { 0.0005f32 }
+        speech.push(amp * std.f32.sin(0.18f32 * i.to_f32()))
+    }
+    assert audio_has_speech(speech.view_of())
+    assert filter_quiet_hallucination(speech.view_of(), "Thank you.") == "Thank you."
+}
+
+test "a chunk ending on a question mark before the last asks for a whole-clip decode" {
+    assert asks_at_seam("Can you check whether the backup finished?")
+    assert asks_at_seam("make exports faster?")
+    assert asks_at_seam("he asked \"why?\"")
+    assert asks_at_seam("好吗？")
+    assert asks_at_seam("is it done? ")
+    assert !asks_at_seam("I tried it last night.")
+    assert !asks_at_seam("what? no")
+    assert !asks_at_seam("send it to")
+    assert !asks_at_seam("wow!")
+
+    let asked: Vec<str> = ["did the backup finish?", "it did.", "we ship tomorrow."]
+    assert chunks_ask_before_seam(asked.view_of())
+    let calm: Vec<str> = ["the backup finished.", "we ship tomorrow.", "is it done?"]
+    assert !chunks_ask_before_seam(calm.view_of())
+    let single: Vec<str> = ["is it done?"]
+    assert !chunks_ask_before_seam(single.view_of())
+}
+
+test "long chunker splits 95s audio inside natural pauses and joins transcripts cleanly" {
+    let n: u64 = 95 * 16_000
+    let pcm: Vec<f32> = Vec.with_capacity(n)
+    for i in 0..n {
+        let sec = i / 16_000
+        let in_pause = (sec == 25) || (sec == 52) || (sec == 78)
+        let amp: f32 = if in_pause { 0.0002f32 } else { 0.15f32 }
+        pcm.push(amp * std.f32.sin(0.11f32 * (i % 1024).to_f32()))
+    }
+    let spans = plan_audio_chunks(pcm.view_of(), 28_000 * 16)
+    assert spans.len() >= 4 && spans.len() <= 5
+    assert spans[0].start == 0
+    assert spans[spans.len() - 1].end == n
+    for i in 0..spans.len() {
+        assert spans[i].end > spans[i].start && spans[i].end - spans[i].start <= 28_000 * 16
+        if i > 0 { assert spans[i].start == spans[i - 1].end }
+    }
+    let cut0 = spans[0].end
+    assert cut0 >= 24_800 * 16 && cut0 <= 26_300 * 16
+    assert plan_audio_chunks(pcm.view_of()[0..160_000], 28_000 * 16).len() == 1
+
+    let parts: Vec<str> = ["Hello world", "this is chunk two.", ", and three!"]
+    assert join_chunk_transcripts(parts.view_of()) == "Hello world this is chunk two., and three!"
+}
+
+test "offline watchdog counts from the latest window and still cancels a stalled successor" {
+    let m = DictationMachine.new(DictationConfig { streaming_enabled: false, release_tail_ms: 0 })
+    let _ = m.step(.StartRequested { is_tap_mode: true, app_bundle: "", t_ns: 0 })
+    let cancel = m.step(.CancelRequested { t_ns: NS_PER_MS })
+    assert cancel.len() > 1 && cancel[1] is Command.CancelAsr { gen: 1 }
+    let _ = m.step(.StartRequested { is_tap_mode: true, app_bundle: "", t_ns: 2 * NS_PER_MS })
+    m.heard_signal = true
+    let _ = m.step(.StopRequested { t_ns: 100 * NS_PER_MS })
+    m.renew_offline_deadline(25_100 * NS_PER_MS)
+    let _ = m.step(.Tick { t_ns: 30_100 * NS_PER_MS })
+    assert m.phase is .Finalizing
+    let timeout = m.step(.Tick { t_ns: 55_100 * NS_PER_MS })
+    assert timeout.len() > 0 && timeout[0] is Command.CancelAsr && m.phase is .Idle
+}
+
+test "a spoken snippet commits its expansion once; scratch leaves paste-last and continuation intact" {
+    let m = DictationMachine.new(DictationConfig { streaming_enabled: false, release_tail_ms: 0 })
+    let snippets: Vec<VoiceSnippet> = [VoiceSnippet { trigger: "signature", expansion: "Best regards" }]
+    for phrase in ["Signature.", "Scratch that."] {
+        let _ = m.step(.StartRequested { is_tap_mode: true, app_bundle: "editor", t_ns: NS_PER_MS })
+        m.heard_signal = true
+        let _ = m.step(.StopRequested { t_ns: 300 * NS_PER_MS })
+        let pending: Option<PendingTranscript> = .None
+        let gen = m.gen
+        let cmds = m.step_until_transcript(.OfflineFinished { gen, text: phrase.clone(), ok: true, t_ns: 310 * NS_PER_MS }, mut pending)
+        let .Some(p) = pending else {
+            assert false
+            return
+        }
+        let action = apply_voice_commands_and_snippets(p.text, snippets.view_of(), true)
+        m.commit_transcript(p, action, mut cmds)
+        assert m.phase is .Idle && m.last_pasted == "Best regards"
+        assert m.continuation.last_text == "Best regards"
+        let pasted = false
+        let saved = false
+        for cmd in cmds {
+            if cmd is Command.Paste { text, .. } {
+                pasted = true
+                assert text == "Best regards"
+            }
+            if cmd is Command.SaveHistory { final_text, .. } {
+                saved = true
+                assert final_text == "Best regards"
+            }
+        }
+        assert pasted == (phrase == "Signature.") && saved == pasted
+    }
+}
+
+test "Live Words queues the first take while Parakeet warms without blocking Cohere" {
+    let models = WarmModelPool.new(11, "/m/cohere.gguf", .Auto, "auto")
+    assert models.live_words_mode() is .Off
+    models.draft_handle = 29
+    assert !models.draft_ready
+    assert models.stream_handle() == 29 && models.uses_separate_draft()
+
+    let m = DictationMachine.new(DictationConfig {})
+    m.set_stream_mode(models.live_words_mode())
+    let start = m.step(.StartRequested { is_tap_mode: false, app_bundle: "notes", t_ns: NS_PER_MS })
+    assert start[1] == Command.BeginStream { gen: m.gen }
+    assert start[2] == Command.FeedStream { gen: m.gen }
+    models.draft_ready = true
+    assert models.stream_handle() == 29 && models.active_handle == 11
+    let _ = m.step(.PartialTranscript { gen: m.gen, text: "first words" })
+    assert m.live_text == "first words"
+    assert models.take_draft_handle() == 29 && models.stream_handle() == 0
+    let single = WarmModelPool.new(44, "/m/parakeet.gguf", .Auto, "auto")
+    assert single.live_words_mode() is .DraftOnly
+    assert single.stream_handle() == 44 && !single.uses_separate_draft()
+}
+
+test "Paste Last falls back to the newest saved transcript when none is in memory" {
+    // Fresh launch, or the last transcript never reached this session's memory.
+    let m = DictationMachine.new(DictationConfig.default())
+    let cmds = m.step(.PasteLastRequested { app_bundle: "com.test.editor", t_ns: 0 })
+    assert cmds.len() == 1
+    assert cmds[0] == Command.PasteSaved { gen: m.gen, app_bundle: "com.test.editor" }
+
+    // The host resolves it from history, skipping empty rows, then Paste Last pastes that text.
+    let latest: Option<str> = provide { std.sys.Host } {
+        (try {
+            let db = history_open_memory()?
+            defer { bsqlite.Database.close(move db) }
+            assert history_latest_text(mut db)? is .None
+            let _ = history_record(mut db, HistoryInsert { created_ms: 1000, raw_text: "older", final_text: "Older note.", app_bundle: "com.test", model_name: "m", duration_ms: 100, asr_ms: 10 })?
+            let _ = history_record(mut db, HistoryInsert { created_ms: 2000, raw_text: "newest", final_text: "Newest note.", app_bundle: "com.test", model_name: "m", duration_ms: 100, asr_ms: 10 })?
+            let _ = history_record(mut db, HistoryInsert { created_ms: 3000, raw_text: "", final_text: "", app_bundle: "com.test", model_name: "m", duration_ms: 100, asr_ms: 10 })?
+            history_latest_text(mut db)?
+        }).ok() ?? .None
+    }
+    assert latest == .Some("Newest note.")
+    m.last_pasted = "Newest note."
+    let again = m.step(.PasteLastRequested { app_bundle: "com.test.editor", t_ns: 1 })
+    assert again.len() == 1
+    assert again[0] == Command.Paste { gen: m.gen, text: "Newest note.", app_bundle: "com.test.editor", remember_last: false }
+
+    // Never paste over an active dictation.
+    let busy = DictationMachine.new(DictationConfig.default())
+    let _ = busy.step(.StartRequested { is_tap_mode: true, app_bundle: "notes", t_ns: NS_PER_MS })
+    assert busy.step(.PasteLastRequested { app_bundle: "notes", t_ns: 2 * NS_PER_MS }).len() == 0
+}
+
+test "audio_has_speech matches speech_sample_span on short, weak-peak DC-shifted, and long clips" {
+    let tiny = Vec.with_capacity<f32>(400)
+    for _ in 0..400u64 { tiny.push(0.5f32) }
+    assert audio_has_speech(tiny.view_of()) == (speech_sample_span(tiny.view_of()) is .Some)
+
+    // Weak alternating signal near SILENCE_FLOOR_PEAK_MIN (0.004 < 2 * 0.003) exercises fallback peak check.
+    let weak = Vec.with_capacity<f32>(3200)
+    for i in 0..3200u64 {
+        weak.push(0.01f32 + (if (i & 1u64) == 0u64 { 0.004f32 } else { -0.004f32 }))
+    }
+    assert audio_has_speech(weak.view_of()) == (speech_sample_span(weak.view_of()) is .Some)
+
+    // Borderline below floor (0.002) must remain false.
+    let quiet = Vec.with_capacity<f32>(3200)
+    for i in 0..3200u64 {
+        quiet.push(if (i & 1u64) == 0u64 { 0.002f32 } else { -0.002f32 })
+    }
+    assert !audio_has_speech(quiet.view_of())
+    assert speech_sample_span(quiet.view_of()) is .None
+
+    // Strong early speech inside a 0.5 s clip hits early exit and matches speech_sample_span.
+    let clip = Vec.with_capacity<f32>(8_000)
+    for i in 0..8_000u64 {
+        clip.push(if i < 2000u64 { if (i & 1u64) == 0u64 { 0.1f32 } else { -0.1f32 } } else { 0.0f32 })
+    }
+    assert audio_has_speech(clip.view_of())
+    assert speech_sample_span(clip.view_of()) is .Some
+}

@@ -1,0 +1,283 @@
+/// Live-runtime wiring for the first-run guide: launch gating, effect execution, permission, model
+/// and motion checks, and practice capture. Calls only `host_*` wrappers and existing live action
+/// helpers.
+namespace hex
+
+priv const ONB_PERM_POLL_NS: u64 = 350_000_000
+
+priv fn onboarding_env(app: LiveRuntime) -> OnboardingEnv needs { hex_host.AsrHost, hex_host.AudioHost } {
+    let installed_path = onboarding_chosen_installed_path(app.history.onboarding, app.history.models.view_of())
+    let model_state = match installed_path {
+        .Some(p) => chosen_model_state(app, p)
+        .None => AsrReadyState.Loading
+    }
+    let mic_ok = app.settings.perms.mic_ok
+    let auth = if mic_ok { MicAuth.Authorized } else { host_mic_auth() }
+    OnboardingEnv {
+        perms: app.settings.perms,
+        mic_denied: auth is .Denied || auth is .Restricted,
+        front: app.history.window_active,
+        model_installed: installed_path is .Some,
+        model_state,
+        download: app.settings.download,
+        no_model: app.history.onboarding.no_model,
+    }
+}
+
+/// How loading the model at `path` goes. It failed if the guide asked for it and nothing came of it.
+priv fn chosen_model_state(app: LiveRuntime, path: str) -> AsrReadyState needs { hex_host.AsrHost } {
+    if app.models.is_warming() { return .Loading }
+    if app.models.active_handle != 0 && path == app.models.active_path { return host_asr_ready_state(app.models.active_handle) }
+    if path == app.history.onboarding.staged_path { .Failed } else { .Loading }
+}
+
+/// Checks persisted settings at startup and prepares the guide when needed.
+/// Returns `true` when the companion window should open straight into it.
+priv fn init_live_onboarding(mut app: LiveRuntime, policy: LaunchWindowPolicy, mut db: bsqlite.Database) -> bool
+    needs { hex_host.AsrHost, hex_host.AudioHost, std.sys.Fs }
+{
+    app.history.onboarding.no_model = policy.no_model
+    let .Some(step) = onboarding_load_launch_step(mut db, policy) else {
+        return false
+    }
+    app.history.width = ONB_WINDOW_W
+    app.history.height = ONB_WINDOW_H
+    begin_live_onboarding(mut app, step, false, mut db)
+    onboarding_save_step(mut db, app.history.onboarding.step)
+    true
+}
+
+/// Opens the guide at `step` with the models found just now.
+priv fn begin_live_onboarding(mut app: LiveRuntime, step: OnboardingStep, again: bool, mut db: bsqlite.Database) needs { hex_host.AsrHost, hex_host.AudioHost, std.sys.Fs } {
+    app.history.onboarding.stage.seed = host_now_ns()
+    app.history.onboarding.stage.best = onboarding_load_best(mut db)
+    app.history.models = discover_models_in(app.settings.model_path, live_hex_models_dir(app.settings), app.settings.blood_hex_home)
+    app.history.onboarding.begin(step, onboarding_env(app), app.history.models.view_of(), app.settings.model_path, again)
+    app.history.dirty = true
+}
+
+/// Opens (or resets) the guide inside an already-open companion window.
+priv fn start_live_onboarding_in_window(mut app: LiveRuntime, reset: bool, mut db: bsqlite.Database)
+    needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, std.sys.Fs }
+{
+    app.history.find.close()
+    app.history.shortcuts.close()
+    app.history.blur_fields()
+    cancel_hotkey_recording(mut app)
+    let _ = set_tab(mut app.history, .General)
+    let step = if reset {
+        OnboardingStep.Welcome
+    } else {
+        onboarding_load_saved_step(mut db) ?? OnboardingStep.Welcome
+    }
+    if !app.history.onboarding.active {
+        app.history.onboarding.home_w = app.history.width
+        app.history.onboarding.home_h = app.history.height
+    }
+    if app.history.width < ONB_WINDOW_W || app.history.height < ONB_WINDOW_H {
+        // Sync logical size immediately (matching leave_live_onboarding): Windows only emits
+        // EV_RESIZE from set_logical_size when the monitor work area clamps the requested size.
+        app.history.width = ONB_WINDOW_W
+        app.history.height = ONB_WINDOW_H
+        app.companion.set_logical_size(ONB_WINDOW_W.to_u32(), ONB_WINDOW_H.to_u32())
+    }
+    begin_live_onboarding(mut app, step, true, mut db)
+    if reset {
+        onboarding_save_reset(mut db)
+    } else {
+        onboarding_save_step(mut db, app.history.onboarding.step)
+    }
+}
+
+/// Opens the companion window and enters the guide (used by `ctl onboarding [reset]`).
+priv fn open_live_onboarding(mut app: LiveRuntime, reset: bool, mut db: bsqlite.Database) -> str
+    needs { ui.WindowHost, hex_host.StatusHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, std.sys.Fs, std.sys.Stdio }
+{
+    open_companion_window(mut app, .General, mut db)
+    start_live_onboarding_in_window(mut app, reset, mut db)
+    "ok onboarding=${app.history.onboarding.step.slug()}\n"
+}
+
+/// Settings take over the window, at the size it had before.
+priv fn leave_live_onboarding(mut app: LiveRuntime, mut db: bsqlite.Database) needs { ui.WindowHost, std.sys.Fs } {
+    onboarding_save_done(mut db)
+    let _ = set_tab(mut app.history, .General)
+    app.history.width = app.history.onboarding.home_w
+    app.history.height = app.history.onboarding.home_h
+    app.companion.set_logical_size(app.history.width.to_u32(), app.history.height.to_u32())
+}
+
+priv fn close_companion_after_onboarding(mut app: LiveRuntime)
+    needs { ui.WindowHost, hex_host.StatusHost, hex_host.AudioHost }
+{
+    if app.history.playing_id >= 0 {
+        host_play_stop()
+        app.history.playing_id = -1
+    }
+    app.history.find.close()
+    app.history.shortcuts.close()
+    app.history.blur_fields()
+    cancel_hotkey_recording(mut app)
+    host_file_drop_detach()
+    app.history.drop_hovering = false
+    app.companion.close()
+    app.history.window_active = false
+    app.history_open = false
+}
+
+priv fn apply_onboarding_action(mut app: LiveRuntime, act: OnboardingAction, mut db: bsqlite.Database)
+    needs { ui.WindowHost, hex_host.StatusHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+{
+    let prev_step = app.history.onboarding.step
+    let env = onboarding_env(app)
+    let eff = app.history.onboarding.apply(act, env, app.history.models.view_of())
+    if app.history.onboarding.active && app.history.onboarding.step != prev_step {
+        onboarding_save_step(mut db, app.history.onboarding.step)
+    }
+    match eff {
+        OnboardingEffect.None => ()
+        OnboardingEffect.StartDownload { slot } => {
+            apply_model_download_action(mut app, .Start { slot })
+        }
+        OnboardingEffect.CancelDownload => {
+            apply_model_download_action(mut app, .Cancel)
+        }
+        OnboardingEffect.PickModelFile => {
+            if host_pick_open_file("Use a Model File", "gguf") is .Some(path) {
+                app.history.models = discover_models_in(path, live_hex_models_dir(app.settings), app.settings.blood_hex_home)
+                app.history.onboarding.use_file(path)
+            }
+        }
+        OnboardingEffect.OpenPrivacy { pane } => {
+            if pane is .Microphone && host_mic_auth() is .NotDetermined {
+                host_mic_request_auth()
+            } else {
+                let _ = host_open_settings_pane(pane)
+            }
+            app.settings.perms_checked_ns = 0
+        }
+        OnboardingEffect.ToggleLogin => {
+            toggle_live_login_item(mut app)
+            if app.hud.haptics_enabled {
+                let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT)
+            }
+        }
+        OnboardingEffect.UseTap => {
+            let binding = app.settings.binding
+            binding.mode = HotkeyMode.Tap
+            set_binding(binding, app.machine.is_active(), mut app.settings, mut app.history, mut db)
+        }
+        OnboardingEffect.Finish { open_settings } => {
+            leave_live_onboarding(mut app, mut db)
+            if !open_settings {
+                close_companion_after_onboarding(mut app)
+            }
+        }
+        OnboardingEffect.ExitToSettings => leave_live_onboarding(mut app, mut db)
+    }
+    app.history.dirty = true
+}
+
+/// Keeps permissions fresh, fetches and loads the chosen model, and moves the guide on.
+priv fn step_live_onboarding(mut app: LiveRuntime, now_ns: u64, mut db: bsqlite.Database)
+    needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio }
+{
+    if !app.history.onboarding.active {
+        return
+    }
+    app.history.onboarding.stage.art.load(mut app.companion)
+    if !app.history.onboarding.motion_read {
+        app.history.onboarding.motion_read = true
+        app.history.onboarding.stage.still = host_reduce_motion()
+    }
+    let st = app.history.onboarding.step
+    if app.history.onboarding.ax_reset {
+        app.history.onboarding.ax_reset = false
+        host_reset_accessibility(host_bundle_id())
+        let _ = host_open_settings_pane(.Accessibility)
+        app.settings.perms_checked_ns = 0
+    }
+    if (st is .Microphone || st is .Accessibility) && !app.machine.is_active() {
+        if app.settings.perms_checked_ns == 0 || now_ns >= app.settings.perms_checked_ns + ONB_PERM_POLL_NS {
+            app.settings.perms_checked_ns = 0
+            if refresh_perms(mut app.settings, now_ns) {
+                app.history.dirty = true
+            }
+        }
+    }
+    let env = onboarding_env(app)
+    if app.history.onboarding.fetches(env) {
+        apply_model_download_action(mut app, .Start { slot: app.history.onboarding.selected_slot })
+    }
+    // The chosen model is here, but another one is resident: load it.
+    if app.history.onboarding.picked && !env.no_model && !app.models.is_warming() && !app.machine.is_active() {
+        if onboarding_chosen_installed_path(app.history.onboarding, app.history.models.view_of()) is .Some(path) {
+            if (app.models.active_handle == 0 || path != app.models.active_path) && path != app.history.onboarding.staged_path {
+                app.history.onboarding.staged_path = path.clone()
+                let _ = stage_model_swap(path, mut app.models, mut app.settings, mut app.history)
+            }
+        }
+    }
+    if app.history.onboarding.stage.game.best > app.history.onboarding.stage.best {
+        app.history.onboarding.stage.best = app.history.onboarding.stage.game.best
+        onboarding_save_best(mut db, app.history.onboarding.stage.best)
+    }
+    let prev_step = app.history.onboarding.step
+    if app.history.onboarding.poll(onboarding_env(app), now_ns) {
+        if app.history.onboarding.step != prev_step {
+            onboarding_save_step(mut db, app.history.onboarding.step)
+        }
+        app.history.dirty = true
+    }
+}
+
+/// True when a completed dictation should land in the onboarding practice card instead of pasting.
+@budget(max_heap_allocs: 0)
+priv fn onboarding_should_capture_paste(app: LiveRuntime) -> bool {
+    app.history_open && app.history.onboarding.captures_practice()
+}
+
+/// Records a completed practice dictation inside the onboarding card without pasting externally.
+priv fn onboarding_capture_practice_paste(mut app: LiveRuntime, text: str) {
+    if app.history.onboarding.observe_practice(.Heard { text: text.clone() }) {
+        app.history.dirty = true
+    }
+}
+
+/// Observes `DictationMachine` commands while the `TryIt` practice step is open.
+priv fn onboarding_observe_live_command(mut app: LiveRuntime, cmd: Command) {
+    if !onboarding_should_capture_paste(app) {
+        return
+    }
+    let changed = match cmd {
+        .StartCapture => app.history.onboarding.observe_practice(.Started)
+        .CancelAsr => app.history.onboarding.observe_practice(.Cancelled)
+        .SetHud { mode, live_text } => match mode {
+            .Listening => app.history.onboarding.observe_practice(.Partial { text: live_text.clone() })
+            .Processing => app.history.onboarding.observe_practice(.Transcribing)
+            .Error => app.history.onboarding.observe_practice(.Failed { message: live_text.clone() })
+            .Hidden => false
+        }
+        _ => false
+    }
+    if changed {
+        app.history.dirty = true
+    }
+}
+
+/// Observes a discarded/empty dictation take while the `TryIt` practice step is open.
+priv fn onboarding_observe_live_discard(mut app: LiveRuntime, reason: str) {
+    if !onboarding_should_capture_paste(app) {
+        return
+    }
+    let obs = if reason == "cancelled" {
+        PracticeObservation.Cancelled
+    } else if reason == "offline_err" {
+        PracticeObservation.Failed { message: "Transcription failed. Try again." }
+    } else {
+        PracticeObservation.Discarded
+    }
+    if app.history.onboarding.observe_practice(obs) {
+        app.history.dirty = true
+    }
+}

@@ -1,0 +1,134 @@
+namespace release
+
+/// Build the validated Release v1 channel manifest URL:
+/// `<normalized_base_url>/<app>/<artifact>/<channel>.json`.
+pub fn manifest_url(config: Config) -> str fails { Fault } {
+    let base = config.validate()?
+    "${base.normalized}/${config.app}/${config.artifact}/${config.channel}.json"
+}
+
+/// Resolve a validated Release v1 file path against `config`'s origin.
+/// Never takes the host, scheme, or output filename from the manifest.
+pub fn Download.url(d: Download, config: Config) -> str fails { Fault } {
+    let base = config.validate()?
+    if d.app != config.app || d.artifact != config.artifact || d.platform != config.target {
+        fail .WrongTarget
+    }
+    if !is_version(d.version) || !target_url_at(d.file.url, base.path, d.app, d.file.sha256) {
+        fail .WrongTarget
+    }
+    "${base.origin}${d.file.url}"
+}
+
+priv linear struct Transfer { root: str, id: Identity, path: str }
+
+priv fn remove_owned(root: str, id: Identity) needs { std.os.Libc, std.sys.FsSys } {
+    if (try directory_id(root)) is .Ok(found) && found == id {
+        let _ = try std.os.remove_all(root)
+    }
+}
+
+priv fn release_file(move file: Transfer) needs { std.os.Libc, std.sys.FsSys } {
+    let Transfer { root, id, .. } = move file
+    remove_owned(root, id)
+}
+
+priv fn fetch_file(
+    app: str,
+    user_agent: str,
+    base: str,
+    url: str,
+    is_https: bool,
+    limit: u64,
+    timeout: u64,
+) -> Transfer needs { std.sys.FsSys, std.sys.Random, std.os.Libc, std.sys.Process } fails { Fault } {
+    if !base.starts_with("/") || base.contains("\0") { fail .Path }
+    let _ = directory_id(base)?
+    let root = private_dir("$base/.$app-fetch-")?
+    let id = directory_id(root)?
+    let done = false
+    defer { if !done { remove_owned(root, id) } }
+    let path = "$root/body"
+    write_private(path, b"")?
+    let args: Vec<str> = [
+        "--disable", "--silent", "--show-error", "--fail",
+        "--user-agent", user_agent.clone(),
+    ]
+    if is_https {
+        args.push("--location")
+        args.push("--max-redirs")
+        args.push("5")
+        args.push("--proto")
+        args.push("=https")
+        args.push("--proto-redir")
+        args.push("=https")
+    } else {
+        // Plain HTTP is restricted to explicit loopback tests; refuse redirects so a
+        // loopback fixture cannot bounce the request onto a non-loopback HTTP host.
+        args.push("--max-redirs")
+        args.push("0")
+        args.push("--proto")
+        args.push("=http")
+    }
+    args.push("--max-time")
+    args.push("$timeout")
+    args.push("--max-filesize")
+    args.push("$limit")
+    args.push("--output")
+    args.push(path.clone())
+    args.push("--write-out")
+    args.push("%{http_code}")
+    args.push("--")
+    args.push(url.clone())
+    let cmd = tool("/usr/bin/curl", move args, timeout + 5)
+    if run(cmd, .Download)? != "200" { fail .Download }
+    done = true
+    Transfer { root: root.clone(), id, path }
+}
+
+/// Fetch and evaluate the channel manifest into a `Decision`.
+/// `scratch` is an existing absolute local directory. Rollout bucket, distribution,
+/// and installed digest are never sent to the service.
+pub fn fetch_decision(config: Config, install: Install, scratch: str) -> Decision
+    needs { std.sys.FsSys, std.sys.Random, std.os.Libc, std.sys.Process } fails { Fault } {
+    let base = config.validate()?
+    let url = "${base.normalized}/${config.app}/${config.artifact}/${config.channel}.json"
+    let file = fetch_file(
+        config.app,
+        config.user_agent(),
+        scratch,
+        url,
+        base.scheme == "https",
+        MAX_MANIFEST_BYTES,
+        60,
+    )?
+    defer release_file(move file)
+    let bytes = read_bounded(file.path, MAX_MANIFEST_BYTES, .None)?
+    let source = bytes.to_str() ?? fail .Malformed
+    decide_at(base.path, config.app, config.artifact, config.channel, source, install)
+}
+
+/// Download `d` into a private directory under `scratch`, verify size, SHA-256, ZIP layout,
+/// plist, and signature, and return a staged sibling ready for `apply`.
+pub fn download_and_stage(
+    config: Config,
+    d: Download,
+    installed_bundle: str,
+    scratch: str,
+) -> StagedBundle
+    needs { std.sys.Fs, std.sys.FsSys, std.sys.Random, std.os.Libc, std.sys.Process } fails { Fault } {
+    let base = config.validate()?
+    if d.file.size < 22 || d.file.size > config.max_archive_bytes { fail .Size }
+    let url = d.url(config)?
+    let file = fetch_file(
+        config.app,
+        config.user_agent(),
+        scratch,
+        url,
+        base.scheme == "https",
+        d.file.size,
+        300,
+    )?
+    defer release_file(move file)
+    stage_archive(config, d, file.path, installed_bundle)?
+}

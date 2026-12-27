@@ -1,0 +1,378 @@
+/// Runtime actions for drag-and-drop and file-picker audio transcription.
+/// Decodes arbitrary macOS-supported audio off the main thread via `host_audio_decode_start`,
+/// feeds <= 28 s chunks through the active ASR worker whenever dictation/meetings are idle,
+/// and saves `<stem>.txt` exclusively (O_CREAT|O_EXCL|O_NOFOLLOW) beside the source file
+/// (or in Downloads for temp/unwritable paths).
+namespace hex
+
+priv const dta_max_attempts: u64 = 999
+priv const dta_min_deadline_ms: u64 = 60_000
+priv const dta_wait_asr_ns: u64 = 30_000_000_000
+priv const dta_max_submit_fails: u64 = 3
+priv const dta_max_output_bytes: u64 = 16_777_216
+
+priv fn dta_remove_quiet(path: str) needs { std.sys.Fs } {
+    if path.len() == 0 { return }
+    let _ = try {
+        std.sys.Fs.remove(path)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn dta_scratch_dir(app: LiveRuntime) -> str {
+    if app.settings.db_path.len() > 0 {
+        let d = path_dirname(app.settings.db_path)
+        if d.len() > 0 { return d }
+    }
+    if app.settings.recordings_dir.len() > 0 {
+        let d = path_dirname(app.settings.recordings_dir)
+        if d.len() > 0 { return d }
+    }
+    ""
+}
+
+priv fn dta_reset_active(mut st: DropTranscribeState) needs { std.sys.Fs } {
+    dta_remove_quiet(st.temp_wav)
+    st.phase = DropPhase.Idle
+    st.active_path = ""
+    st.active_name = ""
+    st.temp_wav = ""
+    st.decode_job_id = 0
+    st.asr_job_id = 0
+    st.asr_deadline_ns = 0
+    st.wait_deadline_ns = 0
+    st.submit_fails = 0
+    st.pcm = []
+    st.offset = 0
+    st.chunk_idx = 0
+    st.chunk_total = 0
+    st.parts = []
+}
+
+priv fn dta_try_write_dir(dir: str, stem: str, content: str) -> Option<str>
+    needs { hex_host.StatusHost }
+{
+    if dir.len() == 0 || content.len() > dta_max_output_bytes { return .None }
+    for attempt in 0..dta_max_attempts {
+        let cand = drop_transcript_candidate(dir, stem, attempt)
+        let rc = host_write_file_excl(cand, content, dta_max_output_bytes)
+        if rc == 1 { return .Some(cand) }
+        if rc == 2 { continue }
+        return .None
+    }
+    .None
+}
+
+priv fn dta_write_transcript(app: LiveRuntime, src_path: str, text: str) -> Option<(str, bool)>
+    needs { hex_host.StatusHost, std.sys.Fs }
+{
+    let stem = drop_file_stem(src_path)
+    let body = if text.ends_with("\n") { text.clone() } else { "${text}\n" }
+    if !drop_is_temp_path_in(src_path, app.settings.temp_dir) {
+        let parent = path_dirname(src_path)
+        if parent.len() > 0 {
+            if dta_try_write_dir(parent, stem, body) is .Some(p) { return .Some((p, false)) }
+        }
+    }
+    if app.settings.home_dir.len() > 0 {
+        let downloads = path_join(app.settings.home_dir, "Downloads")
+        let _ = try {
+            std.sys.Fs.make_dir_all(downloads)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        if dta_try_write_dir(downloads, stem, body) is .Some(p) { return .Some((p, true)) }
+    }
+    .None
+}
+
+priv fn dta_pop_front(mut q: Vec<str>) -> Option<str> {
+    if q.len() == 0 { return .None }
+    let first = q[0].clone()
+    let rest: Vec<str> = Vec.with_capacity(q.len() - 1)
+    for i in 1..q.len() { rest.push(q[i].clone()) }
+    q = move rest
+    .Some(first)
+}
+
+priv fn dta_record_batch_finish(mut app: LiveRuntime, ok: bool, single_msg: str) {
+    if ok {
+        app.drop.batch_ok += 1
+    } else {
+        app.drop.batch_err += 1
+        app.drop.last_error = single_msg.clone()
+    }
+    if app.drop.queue.len() > 0 {
+        app.history.status_note = single_msg.clone()
+    } else if app.drop.batch_ok + app.drop.batch_err > 1 {
+        let total_ok = app.drop.batch_ok
+        let total_err = app.drop.batch_err
+        let tail = if total_err > 0 && app.drop.last_error.len() > 0 { " (${total_err} failed: ${app.drop.last_error})" } else { "" }
+        app.history.status_note = "Transcribed ${total_ok} file(s)${tail}"
+        app.drop.batch_ok = 0
+        app.drop.batch_err = 0
+        app.drop.last_error = ""
+    } else {
+        app.history.status_note = single_msg.clone()
+        app.drop.batch_ok = 0
+        app.drop.batch_err = 0
+        app.drop.last_error = ""
+    }
+    app.history.dirty = true
+}
+
+priv fn close_live_drop_transcribe(mut app: LiveRuntime) needs { hex_host.AsrHost, hex_host.StatusHost, std.sys.Fs } {
+    host_file_drop_detach()
+    host_audio_decode_cancel()
+    if app.drop.asr_job_id != 0 && app.models.active_handle != 0 {
+        host_asr_cancel_all(app.models.active_handle, app.drop.asr_job_id)
+    }
+    app.history.drop_hovering = false
+    dta_reset_active(mut app.drop)
+    app.drop.queue = []
+    app.drop.batch_ok = 0
+    app.drop.batch_err = 0
+    app.drop.last_error = ""
+}
+
+priv fn enqueue_live_audio_file(mut app: LiveRuntime, path: str) {
+    match drop_enqueue_path(mut app.drop, path) {
+        .Ok(added) => {
+            if added {
+                let name = format_single_line(path_basename(path.trim()), 36)
+                app.history.status_note = if app.drop.phase is .Idle {
+                    "Queued ${name} for transcription…"
+                } else {
+                    "Queued ${name} (${app.drop.queue.len()} waiting)"
+                }
+                app.history.dirty = true
+            }
+        }
+        .Err(e) => {
+            app.history.status_note = e
+            app.history.dirty = true
+        }
+    }
+}
+
+priv fn trigger_pick_audio_file(mut app: LiveRuntime) needs { hex_host.StatusHost } {
+    if host_pick_open_file("Transcribe Audio File", DROP_AUDIO_EXTS_CSV) is .Some(path) {
+        enqueue_live_audio_file(mut app, path)
+    }
+}
+
+priv fn on_drop_transcribe_asr_result(mut app: LiveRuntime, job_id: u64, ok: bool, text: str)
+    needs { hex_host.StatusHost, std.sys.Fs }
+{
+    if !(app.drop.phase is .Transcribing) || app.drop.asr_job_id != job_id { return }
+    app.drop.asr_job_id = 0
+    app.drop.asr_deadline_ns = 0
+    app.drop.submit_fails = 0
+    let name = format_single_line(app.drop.active_name, 36)
+    if !ok {
+        dta_reset_active(mut app.drop)
+        dta_record_batch_finish(mut app, false, "Could not transcribe ${name}: ${format_single_line(text, 60)}")
+        return
+    }
+    let trimmed = text.trim()
+    if trimmed.len() > 0 { app.drop.parts.push(trimmed.clone()) }
+    let (_, end) = drop_chunk_span(app.drop.pcm.len(), app.drop.offset, app.drop.chunk_samples)
+    app.drop.offset = end
+    app.drop.chunk_idx += 1
+    if app.drop.offset < app.drop.pcm.len() {
+        app.history.status_note = drop_format_status(app.drop)
+        app.history.dirty = true
+        return
+    }
+    let joined = drop_join_chunks(app.drop.parts.view_of())
+    let src = app.drop.active_path.clone()
+    let saved = dta_write_transcript(app, src, joined)
+    dta_reset_active(mut app.drop)
+    match saved {
+        .Some((out_path, in_downloads)) => {
+            app.drop.last_out_path = out_path.clone()
+            let out_name = format_single_line(path_basename(out_path), 44)
+            let loc = if in_downloads { " in Downloads" } else { "" }
+            let msg = if joined.len() == 0 {
+                "Saved empty transcript ${out_name}${loc} (no speech detected)"
+            } else {
+                "Saved transcript ${out_name}${loc}"
+            }
+            dta_record_batch_finish(mut app, true, msg)
+        }
+        .None => dta_record_batch_finish(mut app, false, "Could not save transcript for ${name}")
+    }
+}
+
+priv fn dta_sync_chunk_cap(mut st: DropTranscribeState, max_audio_ms: u64) {
+    let next_step = drop_chunk_samples_for_cap(max_audio_ms)
+    if next_step == st.chunk_samples { return }
+    st.chunk_samples = next_step
+    let rem = if st.pcm.len() > st.offset { st.pcm.len() - st.offset } else { 0u64 }
+    let rem_chunks = if rem == 0 { 0u64 } else { (rem + next_step - 1u64) / next_step }
+    st.chunk_total = st.chunk_idx + rem_chunks
+}
+
+priv fn step_live_drop_transcribe(mut app: LiveRuntime, now_ns: u64)
+    needs { hex_host.AsrHost, hex_host.StatusHost, std.sys.Fs }
+{
+    if app.history_open {
+        let hov = host_file_drop_is_hovering()
+        if app.history.drop_hovering != hov {
+            app.history.drop_hovering = hov
+            app.history.dirty = true
+        }
+        loop {
+            match host_file_drop_poll() {
+                .Some(p) => enqueue_live_audio_file(mut app, p)
+                .None => break
+            }
+        }
+    } else if app.history.drop_hovering {
+        app.history.drop_hovering = false
+    }
+
+    let (dec_st, dec_job) = host_audio_decode_poll()
+    if app.drop.phase is .Decoding && dec_job == app.drop.decode_job_id && (dec_st == 2 || dec_st == 3 || dec_st == 4) {
+        let name = format_single_line(app.drop.active_name, 36)
+        if dec_st != 2 {
+            dta_reset_active(mut app.drop)
+            let msg = if dec_st == 4 {
+                "${name} is too long for file transcription (max ~34 min)"
+            } else {
+                "Could not decode audio file ${name}"
+            }
+            dta_record_batch_finish(mut app, false, msg)
+        } else {
+            let wav_path = app.drop.temp_wav.clone()
+            let clip_opt = history_load_audio_clip(wav_path)
+            dta_remove_quiet(wav_path)
+            app.drop.temp_wav = ""
+            match clip_opt {
+                .None => {
+                    dta_reset_active(mut app.drop)
+                    dta_record_batch_finish(mut app, false, "Could not read decoded audio for ${name}")
+                }
+                .Some(clip) => {
+                    let pcm = wav_to_16k(move clip)
+                    if pcm.len() == 0 {
+                        dta_reset_active(mut app.drop)
+                        dta_record_batch_finish(mut app, false, "No audio samples found in ${name}")
+                    } else {
+                        let cstep = drop_chunk_samples_for_cap(app.settings.asr_max_audio_ms)
+                        let total_chunks = (pcm.len() + cstep - 1u64) / cstep
+                        app.drop.pcm = move pcm
+                        app.drop.offset = 0
+                        app.drop.chunk_samples = cstep
+                        app.drop.chunk_idx = 0
+                        app.drop.chunk_total = total_chunks
+                        app.drop.parts = []
+                        app.drop.wait_deadline_ns = 0
+                        app.drop.submit_fails = 0
+                        app.drop.phase = DropPhase.Transcribing
+                        app.history.status_note = drop_format_status(app.drop)
+                        app.history.dirty = true
+                    }
+                }
+            }
+        }
+    }
+
+    if app.drop.phase is .Idle && app.drop.queue.len() > 0 && dec_st != 1 {
+        let next_path = app.drop.queue[0].clone()
+        let name = format_single_line(path_basename(next_path), 36)
+        let sdir = dta_scratch_dir(app)
+        if sdir.len() == 0 {
+            let _ = dta_pop_front(mut app.drop.queue)
+            dta_record_batch_finish(mut app, false, "No scratch directory available for ${name}")
+            return
+        }
+        let jid = app.drop.next_decode_id
+        let _ = try {
+            std.sys.Fs.make_dir_all(sdir)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        let nonce = host_random_u64()
+        let tmp_w = "${sdir}/.drop-decode-${jid}-${nonce}.wav"
+        let rc = host_audio_decode_start(jid, next_path, tmp_w)
+        if rc == 1 {
+            let _ = dta_pop_front(mut app.drop.queue)
+            app.drop.next_decode_id = jid + 1
+            app.drop.decode_job_id = jid
+            app.drop.active_path = next_path.clone()
+            app.drop.active_name = path_basename(next_path)
+            app.drop.temp_wav = move tmp_w
+            app.drop.phase = DropPhase.Decoding
+            app.history.status_note = drop_format_status(app.drop)
+            app.history.dirty = true
+        } else if rc == 0 {
+            let _ = dta_pop_front(mut app.drop.queue)
+            dta_record_batch_finish(mut app, false, "Could not start decoding ${name}")
+        }
+        return
+    }
+
+    if app.drop.phase is .Transcribing {
+        let asr = app.models.active_handle
+        if app.drop.asr_job_id != 0 {
+            if app.machine.gen != app.drop.asr_job_id {
+                host_asr_cancel_all(asr, app.drop.asr_job_id)
+                app.drop.asr_job_id = 0
+                app.drop.asr_deadline_ns = 0
+                return
+            }
+            if now_ns >= app.drop.asr_deadline_ns {
+                host_asr_cancel_all(asr, app.drop.asr_job_id)
+                let name = format_single_line(app.drop.active_name, 36)
+                dta_reset_active(mut app.drop)
+                dta_record_batch_finish(mut app, false, "Timed out transcribing ${name}")
+            }
+            return
+        }
+        if app.machine.is_active() || app.retranscribe is .Some || app.meetings.in_flight is .Some || app.annot.asr_job_id != 0 {
+            app.drop.wait_deadline_ns = 0
+            return
+        }
+        if asr == 0 && app.models.unloaded_idle {
+            let _ = labs_ensure_model_loaded(mut app, now_ns)
+            return
+        }
+        if asr == 0 {
+            if app.drop.wait_deadline_ns == 0 {
+                app.drop.wait_deadline_ns = now_ns + dta_wait_asr_ns
+                app.history.status_note = "Waiting for speech model…"
+                app.history.dirty = true
+            } else if now_ns >= app.drop.wait_deadline_ns {
+                let name = format_single_line(app.drop.active_name, 36)
+                dta_reset_active(mut app.drop)
+                dta_record_batch_finish(mut app, false, "No speech model ready for ${name}")
+            }
+            return
+        }
+        app.drop.wait_deadline_ns = 0
+        dta_sync_chunk_cap(mut app.drop, app.settings.asr_max_audio_ms)
+        let (start, end) = drop_chunk_span(app.drop.pcm.len(), app.drop.offset, app.drop.chunk_samples)
+        if end <= start {
+            dta_reset_active(mut app.drop)
+            return
+        }
+        let slice = app.drop.pcm.view_of()[start..end]
+        let job_id = app.machine.gen + 1
+        if host_asr_submit_offline(asr, job_id, slice) {
+            app.machine.gen = job_id
+            let cfg_ms = app.machine.cfg.offline_deadline_ms.to_u64()
+            let dl_ms = if cfg_ms > dta_min_deadline_ms { cfg_ms } else { dta_min_deadline_ms }
+            app.drop.asr_job_id = job_id
+            app.drop.asr_deadline_ns = now_ns + dl_ms * NS_PER_MS
+            app.drop.submit_fails = 0
+            app.history.status_note = drop_format_status(app.drop)
+            app.history.dirty = true
+        } else {
+            app.drop.submit_fails += 1
+            if app.drop.submit_fails >= dta_max_submit_fails {
+                let name = format_single_line(app.drop.active_name, 36)
+                dta_reset_active(mut app.drop)
+                dta_record_batch_finish(mut app, false, "Speech worker rejected ${name}")
+            }
+        }
+    }
+}

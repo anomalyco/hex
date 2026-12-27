@@ -1,0 +1,398 @@
+namespace hex
+
+priv fn ahf_pad2(v: u64) -> str {
+    if v < 10 { "0${v}" } else { "${v}" }
+}
+
+priv const ANNOT_LOOK_AT_IMAGES_SUFFIX: str = " in that folder before changing anything: the marks and words only make sense on the images, which can show more than the text does."
+priv const ANNOT_INLINE_FRAMES_HINT: str = "Open frames/frame-NN.png only if a mark is illegible."
+
+/// Collapses control characters, Unicode line separators, and whitespace into single spaces.
+priv fn ahf_clean_line(raw: str) -> str {
+    let clean: str = std.text.with_capacity(raw.len())
+    for c in raw.chars() {
+        if c < 32 || c == 127 || c == 0x85 || c == 0x2028 || c == 0x2029 {
+            clean.push(" ")
+        } else {
+            clean.push_char(c)
+        }
+    }
+    std.text.join(std.text.split_whitespace(clean), " ")
+}
+
+/// Cleans transcript text to a single line and escapes line-leading `[` so ASR output cannot
+/// forge a `[hex-annotate …]` header line.
+priv fn ahf_sanitize_transcript(raw: str) -> str {
+    let parts: Vec<str> = []
+    for line in raw.lines() {
+        let cleaned = ahf_clean_line(line)
+        if cleaned.len() == 0 { continue }
+        if cleaned.starts_with("[") {
+            parts.push("\\${cleaned}")
+        } else {
+            parts.push(cleaned)
+        }
+    }
+    std.text.join(parts, " ")
+}
+
+/// Replaces the on-disk `LOOK_AT_IMAGES` preamble line with a concise lazy-frame hint when the
+/// contact sheet is already attached inline.
+priv fn annot_strip_look_at_images_for_inline(summary_md: str) -> str {
+    let lines = summary_md.lines()
+    let out: Vec<str> = Vec.with_capacity(lines.len())
+    let in_preamble = true
+    for line in lines {
+        let trimmed = line.trim()
+        if in_preamble && (trimmed.starts_with("- #") || trimmed.starts_with("“") || trimmed.starts_with("· ")) {
+            in_preamble = false
+        }
+        if in_preamble && trimmed.starts_with("Open ") && trimmed.ends_with(ANNOT_LOOK_AT_IMAGES_SUFFIX) {
+            out.push(ANNOT_INLINE_FRAMES_HINT.clone())
+        } else {
+            out.push(line.clone())
+        }
+    }
+    std.text.join(out, "\n")
+}
+
+/// A safe single-line header value: brackets escaped so app text cannot forge a header.
+priv fn ahf_header_value(raw: str, max_chars: u64) -> str {
+    let squashed: str = ahf_clean_line(raw)
+    let escaped: str = std.text.with_capacity(squashed.len())
+    for c in squashed.chars() {
+        if c == '[' { escaped.push("\\[") }
+        else if c == ']' { escaped.push("\\]") }
+        else { escaped.push_char(c) }
+    }
+    if std.text.char_count(escaped) <= max_chars { return escaped }
+    let cut: str = std.text.with_capacity(escaped.len())
+    let limit: u64 = max_chars - 1
+    let count: u64 = 0
+    for c in escaped.chars() {
+        if count >= limit { break }
+        cut.push_char(c)
+        count += 1
+    }
+    "${cut.trim_end()}…"
+}
+
+/// Formats a coordinate stored at ANNOT_COORD_SCALE with two decimals.
+priv fn ahf_coord_text(v: i64) -> str {
+    let neg: bool = v < 0
+    let mag: u64 = std.i64.unsigned_abs(v)
+    let whole: u64 = mag / 10_000
+    let frac: u64 = (mag % 10_000) / 100
+    let sign: str = if neg { "-" } else { "" }
+    "${sign}${whole}.${ahf_pad2(frac)}"
+}
+
+priv fn ahf_box_text(b: NormBox) -> str {
+    let x0: i64 = std.f64.round(b.x0 * 10_000.0).to_i64()
+    let y0: i64 = std.f64.round(b.y0 * 10_000.0).to_i64()
+    let x1: i64 = std.f64.round(b.x1 * 10_000.0).to_i64()
+    let y1: i64 = std.f64.round(b.y1 * 10_000.0).to_i64()
+    "x ${ahf_coord_text(x0)}–${ahf_coord_text(x1)}, y ${ahf_coord_text(y0)}–${ahf_coord_text(y1)}"
+}
+
+priv fn ahf_circled(n: u64) -> str {
+    let glyphs: [str; 20] = ["①", "②", "③", "④", "⑤", "⑥", "⑦", "⑧", "⑨", "⑩",
+        "⑪", "⑫", "⑬", "⑭", "⑮", "⑯", "⑰", "⑱", "⑲", "⑳"]
+    if n >= 1 && n <= 20 { return glyphs[n - 1].clone() }
+    "${n}."
+}
+
+priv fn ahf_is_context(kind: str) -> bool {
+    let k: str = kind.trim()
+    k == "app" || k == "app_event" || k == "app_change" ||
+        k == "context" || k == "context_change" || k.starts_with("app_")
+}
+
+priv fn ahf_event_text(kind: str, x: i64, y: i64, detail: str) -> str {
+    let k: str = kind.trim()
+    let d: str = ahf_clean_line(detail)
+    if k == "app" || k == "app_event" {
+        if d.len() > 0 { return "app: ${d}" }
+        return "app event"
+    }
+    if k == "key" && d.len() > 0 { return "pressed ${d}" }
+    if k == "scroll" && d.len() > 0 { return "scrolled ${d}" }
+    if k == "app_change" {
+        if d.len() > 0 { return "switched to ${d}" }
+        return "switched app"
+    }
+    if d.len() > 0 { return d }
+    let at: str = "x ${ahf_coord_text(x)}, y ${ahf_coord_text(y)}"
+    if k == "click" { return "clicked (${at})" }
+    if k == "tap" { return "tapped (${at})" }
+    if k == "point" { return "pointed at (${at})" }
+    if k == "scroll" { return "scrolled" }
+    if k == "drag" { return "dragged (${at})" }
+    if k == "key" { return "pressed a key" }
+    if k.len() > 0 { return "${k} (${at})" }
+    "event"
+}
+
+priv fn ahf_mark_text(shape: str, description: str, label: str, box: NormBox, stroke_count: u64) -> str {
+    let desc: str = ahf_clean_line(description)
+    let text: str = ""
+    if desc.len() > 0 {
+        text = desc
+    } else {
+        let area_str: str = ahf_box_text(box)
+        let many: str = if stroke_count > 1 { " (${stroke_count} strokes)" } else { "" }
+        let s: str = shape.trim()
+        if s == "circle" { text = "circled region ${area_str}${many}" }
+        else if s == "underline" { text = "underlined region ${area_str}${many}" }
+        else if s == "line" { text = "drew a line in ${area_str}" }
+        else if s == "arrow" { text = "drew an arrow in ${area_str}" }
+        else if s == "rect" || s == "box" { text = "boxed region ${area_str}${many}" }
+        else if s == "flag" { text = "flagged this moment" }
+        else { text = "marked region ${area_str}${many}" }
+    }
+    let lab: str = ahf_clean_line(label)
+    if lab.len() > 0 { text.push(" over “${lab}”") }
+    text
+}
+
+priv fn ahf_json_str(root: std.json.Value, key: str) -> Option<str> {
+    let item: Option<std.json.Value> = try { .Some(root.get(key)?) } catch { NotFound => .None }
+    let .Some(value) = item else { return .None }
+    if value is .Str { value: s } { .Some(s) } else { .None }
+}
+
+priv fn ahf_json_u64(root: std.json.Value, key: str) -> Option<u64> {
+    let item: Option<std.json.Value> = try { .Some(root.get(key)?) } catch { NotFound => .None }
+    let .Some(value) = item else { return .None }
+    let .Number { value: num } = value else { return .None }
+    try { .Some(std.num.parse_u64(num.text)?) } catch {
+        std.Malformed => .None
+        std.Overflow => .None
+    }
+}
+
+priv fn ahf_is_hex64(s: str) -> bool {
+    if s.len() != 64 { return false }
+    for i in 0..64 {
+        let b = s.byte(i)
+        let digit = b >= '0' && b <= '9'
+        let lower = b >= 'a' && b <= 'f'
+        let upper = b >= 'A' && b <= 'F'
+        if !(digit || lower || upper) { return false }
+    }
+    true
+}
+
+/// Human-readable handoff matching Hex's annotated summary format.
+priv fn annot_render_summary_md(a: Annotation, dir_label: str) -> str {
+    let out: str = std.text.with_capacity(512)
+    let app: str = ahf_header_value(a.target.app.trim(), 200)
+    let target: str = if app.len() > 0 { app } else { "Display" }
+    let title: str = ahf_header_value(a.target.title, 200)
+    if title.len() > 0 && title != target { target.push(" “${title}”") }
+    out.push("[hex-annotate ${annot_format_clock(a.duration_ms)} · ${target} · ${dir_label}]\n")
+    if a.destination is .Some(dest) {
+        let dest_title_raw: str = if dest.title.trim().len() > 0 { dest.title.trim() } else { dest.session.trim() }
+        let dest_title: str = ahf_header_value(dest_title_raw, 200)
+        out.push("For session: ${dest_title} (${dest.session})")
+        let page_raw: str = a.target.url.trim()
+        if page_raw.len() > 0 { out.push(" · page ${ahf_header_value(page_raw, 512)}") }
+        out.push("\n")
+    }
+    if a.keyframes.len() > 0 {
+        if a.contact_sheet.len() > 0 {
+            out.push("Open ${a.contact_sheet} and frames/${ANNOT_LOOK_AT_IMAGES_SUFFIX}\n")
+        } else {
+            out.push("Open frames/${ANNOT_LOOK_AT_IMAGES_SUFFIX}\n")
+        }
+    }
+    if a.audio_stopped_at_ms > 0 {
+        out.push("Audio stopped at ${annot_format_length(a.audio_stopped_at_ms)}; the rest of this capture has no audio.\n")
+    }
+    if a.autocrop is .Some(crop) { out.push("Cropped to: ${ahf_box_text(crop)}\n") }
+    let event_order: Vec<u64> = []
+    for i in 0..a.events.len() {
+        event_order.push(i)
+        let at: u64 = event_order.len() - 1
+        while at > 0 {
+            let prev: u64 = event_order[at - 1]
+            if a.events[prev].t <= a.events[i].t { break }
+            event_order[at] = prev
+            at -= 1
+        }
+        event_order[at] = i
+    }
+    let any_kf_said = false
+    if a.keyframes.len() > 0 {
+        let first_t: u64 = a.keyframes[0].t
+        for k in 0..event_order.len() {
+            let ei: u64 = event_order[k]
+            if a.events[ei].t < first_t && ahf_is_context(a.events[ei].kind) {
+                let text: str = ahf_event_text(
+                    a.events[ei].kind, a.events[ei].x, a.events[ei].y, a.events[ei].detail)
+                out.push("  · ${annot_format_clock(a.events[ei].t)} ${text}\n")
+            }
+        }
+        for i in 0..a.keyframes.len() {
+            let head: str = ""
+            let event_raw: str = a.keyframes[i].event.trim()
+            if event_raw.len() > 0 {
+                head = ahf_clean_line(event_raw)
+            } else if a.keyframes[i].mark_id.len() > 0 {
+                for mi in 0..a.marks.len() {
+                    if a.marks[mi].id == a.keyframes[i].mark_id {
+                        head = ahf_mark_text(
+                            a.marks[mi].shape, a.marks[mi].description, a.marks[mi].label,
+                            a.marks[mi].box_norm, a.marks[mi].strokes.len())
+                        break
+                    }
+                }
+            }
+            if head.len() == 0 {
+                let reason: str = a.keyframes[i].reason.trim()
+                head = if reason.len() > 0 { ahf_clean_line(reason) } else { "keyframe" }
+            }
+            let flag_mark: bool = false
+            if a.keyframes[i].mark_id.len() > 0 {
+                for mi in 0..a.marks.len() {
+                    if a.marks[mi].id == a.keyframes[i].mark_id {
+                        flag_mark = a.marks[mi].shape.trim() == "flag"
+                        break
+                    }
+                }
+            }
+            let kf_said = ahf_sanitize_transcript(a.keyframes[i].said)
+            out.push("- #${a.keyframes[i].index} (${annot_format_clock(a.keyframes[i].t)})")
+            if kf_said.len() > 0 {
+                any_kf_said = true
+                if flag_mark {
+                    out.push(" ⚑")
+                } else if a.keyframes[i].reason.trim() == "click" {
+                    let cut = head.find(" (") ?? head.len()
+                    let compact = ahf_header_value(head[0..cut], 120)
+                    if compact.len() > 0 { out.push(" [${compact}]") }
+                }
+                out.push(" “${kf_said}”\n")
+            } else {
+                if flag_mark { out.push(" ⚑") }
+                out.push(" ${head}\n")
+            }
+            let shown: Vec<u64> = []
+            for mi in 0..a.marks.len() {
+                if a.marks[mi].strokes.len() == 0 { continue }
+                let by_id: bool = a.keyframes[i].mark_id.len() > 0 &&
+                    a.marks[mi].id == a.keyframes[i].mark_id
+                let by_frame: bool = a.keyframes[i].file.len() > 0 &&
+                    a.marks[mi].frame == a.keyframes[i].file
+                if by_id || by_frame {
+                    shown.push(mi)
+                    let at: u64 = shown.len() - 1
+                    while at > 0 {
+                        let prev: u64 = shown[at - 1]
+                        if a.marks[prev].t0 <= a.marks[mi].t0 { break }
+                        shown[at] = prev
+                        at -= 1
+                    }
+                    shown[at] = mi
+                }
+            }
+            if shown.len() >= 2 {
+                for n in 0..shown.len() {
+                    let mi: u64 = shown[n]
+                    let text: str = ahf_mark_text(
+                        a.marks[mi].shape, a.marks[mi].description, a.marks[mi].label,
+                        a.marks[mi].box_norm, a.marks[mi].strokes.len())
+                    out.push("  ${ahf_circled(n + 1)} ${text}\n")
+                }
+            }
+            let next_t: u64 = if i + 1 < a.keyframes.len() { a.keyframes[i + 1].t } else { std.u64.MAX }
+            for k in 0..event_order.len() {
+                let ei: u64 = event_order[k]
+                let t: u64 = a.events[ei].t
+                if ahf_is_context(a.events[ei].kind) &&
+                    ((t < next_t || i + 1 == a.keyframes.len()) && t >= a.keyframes[i].t) {
+                    let text: str = ahf_event_text(
+                        a.events[ei].kind, a.events[ei].x, a.events[ei].y, a.events[ei].detail)
+                    out.push("  · ${annot_format_clock(t)} ${text}\n")
+                }
+            }
+        }
+    } else if event_order.len() > 0 {
+        for k in 0..event_order.len() {
+            let ei: u64 = event_order[k]
+            let text: str = ahf_event_text(
+                a.events[ei].kind, a.events[ei].x, a.events[ei].y, a.events[ei].detail)
+            out.push("· ${annot_format_clock(a.events[ei].t)} ${text}\n")
+        }
+    }
+    if !any_kf_said && a.transcript is .Some(transcript) {
+        let said = ahf_sanitize_transcript(transcript.text)
+        if said.len() > 0 { out.push("“${said}”\n") }
+    }
+    out
+}
+
+/// SHA-256 binding for a paste receipt, matching Hex's ready-stamp framing.
+priv fn annot_receipt_digest_hex(canonical_dir: str, dev: u64, ino: u64, generation: str,
+    ready_at_ms: u64, id: str, created_at_ms: u64) -> str {
+    let raw: std.bytes.Bytes = std.bytes.Bytes.with_capacity(160)
+    raw.push_str("hex-annotate-ready-v1")
+    raw.push_byte(0u8)
+    raw.push_u64_le(canonical_dir.len())
+    raw.push_str(canonical_dir)
+    raw.push_u64_le(dev)
+    raw.push_u64_le(ino)
+    raw.push_str(generation)
+    raw.push_u64_le(ready_at_ms)
+    raw.push_u64_le(id.len())
+    raw.push_str(id)
+    raw.push_u64_le(created_at_ms)
+    let data = raw.view_of()
+    let digest: [u8; 32] = std.crypto.sha256(data)
+    std.enc.hex_32(digest)
+}
+
+priv fn annot_issue_receipt(canonical_dir: str, dev: u64, ino: u64, generation: str,
+    ready_at_ms: u64, id: str, created_at_ms: u64) -> PasteReceiptV1 {
+    let digest: str = annot_receipt_digest_hex(
+        canonical_dir, dev, ino, generation, ready_at_ms, id, created_at_ms)
+    PasteReceiptV1 {
+        id: id.clone(), created_at_ms: created_at_ms, ready_at_ms: ready_at_ms,
+        generation: generation.clone(), sha256_hex: digest,
+    }
+}
+
+priv fn annot_serialize_receipt(r: PasteReceiptV1) -> str {
+    "{\"id\":${std.json.encode(r.id)},\"created_at_ms\":${r.created_at_ms},\"ready_at_ms\":${r.ready_at_ms},\"generation\":${std.json.encode(r.generation)},\"sha256_hex\":${std.json.encode(r.sha256_hex)}}"
+}
+
+priv fn annot_parse_receipt(raw: str) -> Result<PasteReceiptV1, str> {
+    let root: std.json.Value = try { std.json.decode<std.json.Value>(raw)? } catch {
+        std.json.Bad => return .Err("receipt is not valid JSON"),
+    }
+    let id: str = match ahf_json_str(root, "id") { .Some(v) => v, .None => return .Err("receipt id is missing") }
+    let created_at_ms: u64 = match ahf_json_u64(root, "created_at_ms") { .Some(v) => v, .None => return .Err("receipt created_at_ms is invalid") }
+    let ready_at_ms: u64 = match ahf_json_u64(root, "ready_at_ms") { .Some(v) => v, .None => return .Err("receipt ready_at_ms is invalid") }
+    let generation: str = match ahf_json_str(root, "generation") { .Some(v) => v, .None => return .Err("receipt generation is missing") }
+    let sha256_hex: str = match ahf_json_str(root, "sha256_hex") { .Some(v) => v, .None => return .Err("receipt sha256_hex is missing") }
+    if !ahf_is_hex64(sha256_hex) { return .Err("receipt sha256_hex must be 64 hex characters") }
+    .Ok(PasteReceiptV1 {
+        id: id.clone(), created_at_ms: created_at_ms, ready_at_ms: ready_at_ms,
+        generation: generation.clone(), sha256_hex: sha256_hex.clone(),
+    })
+}
+
+priv fn annot_verify_receipt(r: PasteReceiptV1, canonical_dir: str, dev: u64, ino: u64,
+    id: str, created_at_ms: u64) -> bool {
+    let expected: str = annot_receipt_digest_hex(
+        canonical_dir, dev, ino, r.generation, r.ready_at_ms, id, created_at_ms)
+    let actual: str = r.sha256_hex
+    if expected.len() != 64 || actual.len() != 64 { return false }
+    let diff: u8 = 0u8
+    let i: u64 = 0
+    while i < 64 {
+        diff = diff | (expected.byte(i) ^ actual.byte(i))
+        i += 1
+    }
+    diff == 0
+}

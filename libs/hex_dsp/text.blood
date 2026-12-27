@@ -1,0 +1,242 @@
+/// Pure-Blood, zero-allocation UTF-8 transcript post-processing primitives shared via C11 ABI
+/// (`caps: []`, 0 `unsafe`, `@budget(max_heap_allocs = 0)` on every function).
+///
+/// Mirrors `Hex/src/continuation.rs` and `src/text_pipeline.blood`:
+/// - `text_normalize_ws`: trims leading/trailing whitespace & collapses space/tab runs (keeps `\n`)
+/// - `text_flatten_line`: collapses all whitespace including newlines to single ASCII spaces
+/// - `text_truncate_ellipsis`: UTF-8 codepoint-boundary truncation with `…` (U+2026)
+/// - `text_continuation_join`: smart spacing & capitalization between back-to-back dictations
+/// - `text_replace_literal`: case-insensitive ASCII replacement with UTF-8 word boundaries
+namespace hex_dsp
+
+@budget(max_heap_allocs: 0)
+priv fn txt_is_ws(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\r' || b == '\n'
+}
+
+@budget(max_heap_allocs: 0)
+priv fn txt_is_word(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b >= 0x80u8
+}
+
+@budget(max_heap_allocs: 0)
+priv fn txt_lower(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn txt_upper(b: u8) -> u8 {
+    if b >= 'a' && b <= 'z' { b - 32u8 } else { b }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn txt_trim_bounds(src: [u8]) -> (u64, u64) {
+    let lo: u64 = 0
+    let hi: u64 = src.len()
+    while lo < hi && txt_is_ws(src[lo]) { lo += 1 }
+    while hi > lo && txt_is_ws(src[hi - 1]) { hi -= 1 }
+    (lo, hi)
+}
+
+/// Trims leading/trailing whitespace and collapses inline runs of spaces/tabs/CR into `' '`,
+/// preserving explicit `'\n'` line breaks. Returns bytes written into `out` (`<= out.len`).
+@budget(max_heap_allocs: 0)
+pub fn text_normalize_ws(src: [u8], mut out: [u8]) -> u64 {
+    let (lo, hi) = txt_trim_bounds(src)
+    if lo >= hi || out.len() == 0 { return 0 }
+    let w: u64 = 0
+    let prev_space = false
+    let truncated = for i in lo..hi {
+        let b = src[i]
+        if b == '\n' {
+            if w > 0 && out[w - 1] == ' ' { w -= 1 }
+            if w >= out.len() { break true }
+            out[w] = '\n'
+            w += 1
+            prev_space = false
+        } else if txt_is_ws(b) {
+            if !prev_space && w > 0 && out[w - 1] != '\n' {
+                if w >= out.len() { break true }
+                out[w] = ' '
+                w += 1
+                prev_space = true
+            }
+        } else {
+            if w >= out.len() { break true }
+            out[w] = b
+            w += 1
+            prev_space = false
+        }
+    } else {
+        false
+    }
+    if w > 0 && out[w - 1] == ' ' { w -= 1 }
+    if truncated { clamp_utf8_tail(out, w) } else { w }
+}
+
+/// Flattens all whitespace runs (including newlines) into single ASCII spaces.
+@budget(max_heap_allocs: 0)
+pub fn text_flatten_line(src: [u8], mut out: [u8]) -> u64 {
+    let (lo, hi) = txt_trim_bounds(src)
+    if lo >= hi || out.len() == 0 { return 0 }
+    let w: u64 = 0
+    let prev_ws = false
+    let truncated = for i in lo..hi {
+        let b = src[i]
+        if txt_is_ws(b) {
+            if !prev_ws && w > 0 {
+                if w >= out.len() { break true }
+                out[w] = ' '
+                w += 1
+                prev_ws = true
+            }
+        } else {
+            if w >= out.len() { break true }
+            out[w] = b
+            w += 1
+            prev_ws = false
+        }
+    } else {
+        false
+    }
+    if w > 0 && out[w - 1] == ' ' { w -= 1 }
+    if truncated { clamp_utf8_tail(out, w) } else { w }
+}
+
+/// Truncates UTF-8 `src` to at most `max_bytes` bytes (never splitting a multi-byte codepoint),
+/// trims trailing space before appending `…` (`U+2026` = 3 bytes) when truncated.
+@budget(max_heap_allocs: 0)
+pub fn text_truncate_ellipsis(src: [u8], max_bytes: u64, mut out: [u8]) -> u64 {
+    let lim = if max_bytes < out.len() { max_bytes } else { out.len() }
+    if lim == 0 || src.len() == 0 { return 0 }
+    if src.len() <= lim {
+        for i in 0..src.len() { out[i] = src[i] }
+        return src.len()
+    }
+    if lim < 3 {
+        let c = lim
+        while c > 0 && (src[c] & 0xC0u8) == 0x80u8 { c -= 1 }
+        for i in 0..c { out[i] = src[i] }
+        return c
+    }
+    let cut = lim - 3
+    while cut > 0 && (src[cut] & 0xC0u8) == 0x80u8 { cut -= 1 }
+    while cut > 0 && src[cut - 1] == ' ' { cut -= 1 }
+    for i in 0..cut { out[i] = src[i] }
+    out[cut] = 0xE2u8
+    out[cut + 1] = 0x80u8
+    out[cut + 2] = 0xA6u8
+    cut + 3
+}
+
+/// Computes the adjusted paste string for a back-to-back dictation `next` immediately following
+/// `prev` in the same app without user input (`Hex/src/continuation.rs` rules).
+/// Returns bytes written into `out`, or `-2` (`ERR_BUFFER`) if `out` is too small.
+@budget(max_heap_allocs: 0)
+pub fn text_continuation_join(prev: [u8], next: [u8], mut out: [u8]) -> i64 {
+    if next.len() == 0 { return 0 }
+    // Find last non-whitespace byte of `prev` and punctuation before closing quotes/parens.
+    let tail: u8 = 0u8
+    let saw_nl = false
+    let i = prev.len()
+    while i > 0 {
+        i -= 1
+        let b = prev[i]
+        if b == '\n' || b == '\r' {
+            saw_nl = true
+            continue
+        }
+        if !txt_is_ws(b) {
+            tail = b
+            break
+        }
+    }
+    if saw_nl { tail = '\n' }
+    if tail == 0u8 {
+        if out.len() < next.len() { return -2 }
+        for k in 0..next.len() { out[k] = next[k] }
+        return next.len().to_i64()
+    }
+    let punct: u8 = 0u8
+    let pi = prev.len()
+    while pi > 0 {
+        pi -= 1
+        let b = prev[pi]
+        if txt_is_ws(b) || b == '"' || b == '\'' || b == ')' || b == ']' { continue }
+        punct = b
+        break
+    }
+    let first = next[0]
+    let no_space = tail == '\n' || tail == '-' || tail == '(' || tail == '['
+        || first == '.' || first == ',' || first == '!' || first == '?'
+        || first == ';' || first == ':' || first == ')' || first == ']'
+
+    let is_sent_end = saw_nl || punct == '.' || punct == '!' || punct == '?' || punct == '\n'
+    let is_joiner = tail == ',' || tail == ';' || tail == ':' || tail == '-'
+    let starts_i = first == 'I' && (next.len() == 1 || !txt_is_word(next[1]))
+
+    let adj = first
+    if is_sent_end && first >= 'a' && first <= 'z' {
+        adj = txt_upper(first)
+    } else if is_joiner && first >= 'A' && first <= 'Z' && !starts_i {
+        let second_upper = next.len() >= 2 && next[1] >= 'A' && next[1] <= 'Z'
+        if !second_upper { adj = txt_lower(first) }
+    }
+
+    let need = next.len() + (if no_space { 0 } else { 1 })
+    if out.len() < need { return -2 }
+    let w: u64 = 0
+    if !no_space {
+        out[0] = ' '
+        w = 1
+    }
+    out[w] = adj
+    for k in 1..next.len() { out[w + k] = next[k] }
+    need.to_i64()
+}
+
+/// Case-insensitive ASCII literal replacement with optional UTF-8-safe whole-word boundaries.
+/// Returns bytes written into `out`, or `-2` if `out` is too small.
+@budget(max_heap_allocs: 0)
+pub fn text_replace_literal(
+    src: [u8],
+    find: [u8],
+    replace: [u8],
+    whole_word: bool,
+    mut out: [u8],
+) -> i64 {
+    if find.len() == 0 || src.len() < find.len() {
+        if out.len() < src.len() { return -2 }
+        for i in 0..src.len() { out[i] = src[i] }
+        return src.len().to_i64()
+    }
+    let i: u64 = 0
+    let w: u64 = 0
+    while i < src.len() {
+        let hit = false
+        if i + find.len() <= src.len() {
+            hit = true
+            for j in 0..find.len() {
+                if txt_lower(src[i + j]) != txt_lower(find[j]) {
+                    hit = false
+                    break
+                }
+            }
+        }
+        let end = i + find.len()
+        let ok_l = !whole_word || i == 0 || !txt_is_word(src[i - 1])
+        let ok_r = !whole_word || end >= src.len() || !txt_is_word(src[end])
+        if hit && ok_l && ok_r {
+            if w > out.len() || out.len() - w < replace.len() { return -2 }
+            for j in 0..replace.len() { out[w + j] = replace[j] }
+            w += replace.len()
+            i = end
+        } else {
+            if w >= out.len() { return -2 }
+            out[w] = src[i]
+            w += 1
+            i += 1
+        }
+    }
+    w.to_i64()
+}

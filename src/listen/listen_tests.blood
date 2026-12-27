@@ -1,0 +1,189 @@
+namespace hex
+
+test "voice mode follows the speaker and isolated words follow the focused surface" {
+    let m = ListenMode.Standby
+    assert listen_intent(m, "Up.") == .Ignore
+    assert listen_intent(m, "Game mode.") == .Mode(.Board)
+    assert listen_intent(.Board, "UP!") == .Up
+    assert listen_intent(.Board, "Up to you.") == .Ignore
+    assert listen_intent(.Board, "Don't go left.") == .Ignore
+    assert listen_intent(.OpenCode, "Next session") == .Next
+    assert listen_intent(.OpenCode, "Next session works for me.") == .Ignore
+    assert listen_intent(.OpenCode, "Start a draft.") == .Mode(.Dictation)
+    assert listen_intent(.Dictation, "Next.") == .Dictate
+    assert listen_intent(.Dictation, "Up to you.") == .Dictate
+    assert listen_intent(.Dictation, "I said all right, submit") == .Dictate
+    assert listen_intent(.Dictation, "All right, submit.") == .Submit
+    assert listen_intent(.OpenCode, "All right, submit.") == .Ignore
+    assert listen_intent(.OpenCode, "Check on it later.") == .Ask
+    assert listen_intent(.Dictation, "Check on it later.") == .Dictate
+    assert listen_intent(.Dictation, "Stop listening.") == .Mode(.Standby)
+}
+
+test "the gap in left to right does not commit an arrow; sustained speech cannot leave a command tail" {
+    let g = ListenGate.new()
+    let voiced: [f32; 8] = [0.0, 0.04, -0.11, 0.04, 0.0, -0.08, 0.12, 0.0]
+    let zero: [f32; 8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    assert g.push(zero[0..8], .Board) == .None
+    assert g.push(voiced[0..8], .Board) == .Start
+    for _ in 1..400 { assert g.push(voiced[0..8], .Board) == .None }
+    for _ in 0..320 { assert g.push(zero[0..8], .Board) == .None }
+    for _ in 0..550 { assert g.push(voiced[0..8], .Board) == .None }
+    for _ in 0..359 { assert g.push(zero[0..8], .Board) == .None }
+    assert g.push(zero[0..8], .Board) == .Decode
+    assert g.take.len() == LISTEN_PRE + 8 * (400 + 320 + 550 + 360)
+    assert g.push(voiced[0..8], .Board) == .Start
+    for _ in 1..25_000 { assert g.push(voiced[0..8], .Board) == .None }
+    for _ in 0..359 { assert g.push(zero[0..8], .Board) == .None }
+    assert g.push(zero[0..8], .Board) == .Discard
+    assert g.take.len() <= LISTEN_MAX
+}
+
+test "explicit voice entry rejects invalid modes instead of starting dictation" {
+    assert parse_cli_args(["--voice-pcm", "anything"]) is .Err
+    assert parse_cli_args(["--voice-pcm", "board", "--voice-pcm", "focus"]) is .Err
+    let .Ok(opts) = parse_cli_args(["--voice-pcm", "focus"]) else {
+        assert false
+        return
+    }
+    assert opts.listen is .Some(.Focus)
+    assert pcm16_sample(0, 128) == -1.0
+    assert pcm16_sample(255, 127) < 1.0 && pcm16_sample(255, 127) > 0.99
+}
+
+test "one breath carries an ordered stream of moves; repeats are deliberate" {
+    let turns = Lexicon {}.plan(.Board, "Right twice, down, then left.", false)
+    assert turns.len() == 4
+    assert turns[0] == .Right && turns[1] == .Right && turns[2] == .Down && turns[3] == .Left
+    for words in ["Write twice", "right right!", "move right 2 times", "two rights", "2 rights", "Double right"] {
+        let pair = Lexicon {}.plan(.Board, words, false)
+        assert pair.len() == 2 && pair[0] == .Right && pair[1] == .Right
+    }
+    let one = Lexicon {}.plan(.Board, "Right", false)
+    assert one.len() == 1 && one[0] == .Right
+    let run = Lexicon {}.plan(.Board, "Go up and then move to the right, left down", false)
+    assert run.len() == 4
+    assert run[0] == .Up && run[1] == .Right && run[2] == .Left && run[3] == .Down
+    assert Lexicon {}.plan(.Board, "Then left.", false).len() == 0
+    let last = Lexicon {}.plan(.Board, "Then left.", true)
+    assert last.len() == 1 && last[0] == .Left
+}
+
+test "a command chain checks each next surface and never consumes a draft as commands" {
+    let plan = Lexicon {}.plan(.Board, "Show me the session list, next, then start a draft", false)
+    assert plan.len() == 3
+    assert plan[0] == .Mode(.OpenCode) && plan[1] == .Next && plan[2] == .Mode(.Dictation)
+    let cycle = Lexicon {}.plan(.OpenCode, "Next twice and previous", false)
+    assert cycle.len() == 3 && cycle[1] == .Next && cycle[2] == .Previous
+    assert Lexicon {}.plan(.Board, "Up and next", false).len() == 0
+    assert Lexicon {}.plan(.OpenCode, "Next and left", false).len() == 0
+    assert Lexicon {}.plan(.OpenCode, "Next and start a draft and submit", false).len() == 0
+    for words in ["Up then down", "Write twice", "Right, right.", "Next and submit"] {
+        let typed = Lexicon {}.plan(.Dictation, words, true)
+        assert typed.len() == 1 && typed[0] == .Dictate
+    }
+}
+
+test "an incomplete, excessive or conversational chain does not spend a single key" {
+    for words in ["Right now", "Up to you.", "Left to right", "Up then", "Left, no, wait",
+                  "Write it down", "Down the street.", "Left right now", "Go right twice for me",
+                  "Two rights twice", "Right 0 times", "Right 17 times", "Up 7 times, down 6 times",
+                  "Go", "Triple", "Down then go", "and", "not right", "Up, then ask Hex to leave"] {
+        assert Lexicon {}.plan(.Board, words, true).len() == 0
+    }
+}
+
+test "a focused app can teach new moves, never new authority" {
+    let data = "{\"motions\":[{\"id\":\"game.hop\",\"say\":[\"jump\",\"hop\"]},{\"id\":\"game.dance\",\"say\":[\"turn left\"]}],\"hints\":[\"Rune\"]}"
+    let v = std.json.decode<Lexicon>(data) ?? Lexicon {}
+    assert v.valid() && v.motions.len() == 2
+    assert v.vocabulary() == "Rune\t1\t"
+    let chain = v.plan(.Board, "Right twice, jump, turn left, then up.", false)
+    assert chain.len() == 5 && chain[0] == .Right && chain[1] == .Right
+    assert chain[2].step_name(v) == "game.hop" && chain[3].step_name(v) == "game.dance"
+    assert chain[4] == .Up && v.plan(.Board, "Hop twice", false).len() == 2
+    assert v.plan(.Board, "Jump to conclusions", false).len() == 0
+    assert v.plan(.Board, "Jump then submit", false).len() == 0
+    assert v.plan(.Board, "Rune", false).len() == 0
+    assert v.plan(.Dictation, "Jump twice", false)[0] == .Dictate
+    assert v.plan(.OpenCode, "Jump twice", false).len() == 0
+    assert Lexicon {}.plan(.Board, "Jump twice", false).len() == 0
+    v.motions[0].id = "submit"
+    assert !v.valid()
+    v.motions[0].id = "game.hop"
+    v.motions[1].say = ["jump"]
+    assert !v.valid()
+}
+
+test "natural human fillers and action wrappers still require a complete command" {
+    let v = std.json.decode<Lexicon>("{\"motions\":[{\"id\":\"game.jump\",\"say\":[\"jump\",\"hop\"]},{\"id\":\"game.wave\",\"say\":[\"wave\"]},{\"id\":\"game.spin\",\"say\":[\"spin\"]}]}") ?? Lexicon {}
+    let kit = v.plan(.Board, "Oh sorry, down, then right three times.", false)
+    assert kit.len() == 4 && kit[0] == .Down && kit[1] == .Right && kit[2] == .Right && kit[3] == .Right
+    let polite = v.plan(.Board, "Okay, uh, can you do a jump and then wave?", false)
+    assert polite.len() == 2 && polite[0].step_name(v) == "game.jump" && polite[1].step_name(v) == "game.wave"
+    let spaces = v.plan(.Board, "Please go right two spaces and do a spin.", false)
+    assert spaces.len() == 3 && spaces[0] == .Right && spaces[1] == .Right && spaces[2].step_name(v) == "game.spin"
+    assert v.plan(.Board, "Oh sorry, right now.", false).len() == 0
+    assert v.plan(.Board, "Okay, don't go left.", false).len() == 0
+    let asr_i = v.plan(.Board, "I go right and then up.", false)
+    assert asr_i.len() == 2 && asr_i[0] == .Right && asr_i[1] == .Up
+    let wait_go = v.plan(.Board, "Wait, go left twice.", false)
+    assert wait_go.len() == 2 && wait_go[0] == .Left && wait_go[1] == .Left
+    assert v.plan(.Board, "I go to the store.", false).len() == 0
+    assert v.plan(.Board, "Wait.", false).len() == 0
+    assert v.plan(.Board, "Please.", false).len() == 0
+}
+
+test "captions stream plain text on their own clock and never gain command authority" {
+    let caps = ListenMode.Captions
+    assert caps.name() == "captions"
+    assert listen_surface('b') is .Some(.Board)
+    assert listen_surface('-') is .Some(.Standby)
+    assert listen_surface('v') is .Some(.Captions)
+    assert listen_mode("captions") is .None
+    assert parse_cli_args(["--voice-pcm", "captions"]) is .Err
+    let .Ok(opts) = parse_cli_args(["--voice-pcm", "focus"]) else {
+        assert false
+        return
+    }
+    assert opts.listen is .Some(.Focus)
+    assert listen_intent(.Captions, "Game mode.") == .Ignore
+    assert listen_intent(.Captions, "Right.") == .Ignore
+    assert listen_intent(.Captions, "All right, submit.") == .Ignore
+    assert Lexicon {}.plan(.Captions, "Right twice, then up.", true).len() == 0
+    assert Lexicon {}.plan(.Captions, "Start a draft.", false).len() == 0
+    let hints_only = std.json.decode<Lexicon>("{\"motions\":[],\"hints\":[\"Rune\"]}") ?? Lexicon {}
+    assert hints_only.valid() && hints_only.vocabulary() == "Rune\t1\t"
+    assert CAPTION_FIRST == 5_120
+    assert caption_interval_samples(0) == CAPTION_MIN_INTERVAL
+    assert caption_interval_samples(100_000) == CAPTION_MIN_INTERVAL
+    assert caption_interval_samples(150_000) == 4_800
+    assert caption_interval_samples(400_000) == CAPTION_MAX_INTERVAL
+    assert caption_join("", "") == ""
+    assert caption_join("", "  hello ") == "hello"
+    assert caption_join("hello", "") == "hello"
+    assert caption_join("hello world", " again") == "hello world again"
+    assert caption_join("hello", ", world") == "hello, world"
+    assert caption_join(caption_join("first", "second"), "third") == "first second third"
+}
+
+test "the captions clock ends on 180 ms and a cut-over keeps long speech" {
+    let g = ListenGate.new()
+    let voiced: [f32; 8] = [0.0, 0.04, -0.11, 0.04, 0.0, -0.08, 0.12, 0.0]
+    let zero: [f32; 8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    assert g.push(voiced[0..8], .Captions) == .Start
+    for _ in 1..80 { assert g.push(voiced[0..8], .Captions) == .None }
+    for _ in 0..359 { assert g.push(zero[0..8], .Captions) == .None }
+    assert g.push(zero[0..8], .Captions) == .Decode
+    assert !caption_cut_due(0)
+    assert !caption_cut_due(LISTEN_MAX - LISTEN_FRAME)
+    assert caption_cut_due(LISTEN_MAX - LISTEN_FRAME + 1)
+    let gate2 = ListenGate.new()
+    assert gate2.push(voiced[0..8], .Captions) == .Start
+    for _ in 0..30_000 {
+        if caption_cut_due(gate2.take.len()) { gate2.take.clear() }
+        assert gate2.push(voiced[0..8], .Captions) == .None
+    }
+    assert !gate2.overflow
+    assert gate2.take.len() <= LISTEN_MAX
+}

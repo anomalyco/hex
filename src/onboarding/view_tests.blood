@@ -1,0 +1,434 @@
+/// The guide as its window shows it, at the moments `--demo` can stage: what each page reads, what a
+/// press or a key does there, that nothing moves with motion turned down, and that a settled page
+/// draws no more frames.
+namespace hex
+
+priv const NOW_MS: i64 = 1_765_735_200_000
+/// Long enough for any page but the demo to have settled.
+priv const SETTLED: f32 = 3.0
+
+/// The guide `at` seconds into `moment`, in a window of its own size. The clock jumps there: only
+/// the voice pill needs every frame on the way.
+priv fn onb_test_window(moment: str, at: f32) -> (HistoryUiState, SettingsSnap) {
+    let st = HistoryUiState.new()
+    let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.default())
+    let demo = CompanionDemo.parse("${moment}@0").ok() ?? CompanionDemo {}
+    assert demo.onboarding is .Some
+    apply_companion_demo(mut st, mut snap, demo, "parakeet.gguf", NOW_MS)
+    st.width = ONB_WINDOW_W
+    st.height = ONB_WINDOW_H
+    st.onboarding.stage.clock += at
+    (st, snap)
+}
+
+/// Plays the practice on to `at`, answered as it is in the shots.
+priv fn HistoryUiState.play_to(mut st: HistoryUiState, at: f32, keep: bool) {
+    while st.onboarding.stage.now() < at {
+        st.onboarding.stage.clock += 1.0 / 60.0
+        let now = st.onboarding.stage.now()
+        let _ = st.onboarding.stage.game.rehearse(now, keep)
+        st.onboarding.stage.game.tidy(now)
+    }
+}
+
+/// A piece of text in the window and its middle.
+priv struct OnbSeen {
+    text: str
+    x: f32
+    y: f32
+}
+
+/// Whether `rest` has the same text in the same place.
+priv fn OnbSeen.stands_in(s: OnbSeen, rest: [OnbSeen]) -> bool {
+    for r in rest { if r.text == s.text && std.f32.abs(r.x - s.x) + std.f32.abs(r.y - s.y) < 0.1 { return true } }
+    false
+}
+
+/// Draws one frame of the window and returns every piece of text that shows in it.
+priv fn onb_test_draw(mut fb: ui.engine.FrameBuffers, st: HistoryUiState, snap: SettingsSnap) -> Vec<OnbSeen> {
+    let tb: Vec<u8> = []
+    build_companion_frame(mut fb, mut tb, st, snap, DotScope.new(ScopeTuning.default()), "parakeet.gguf", NOW_MS)
+    let out: Vec<OnbSeen> = []
+    for run in fb.runs {
+        if run.rgba[3] < 8 { continue }
+        let from = run.byte_off.to_u64()
+        let r = std.simd.f32x4.to_array(run.rect)
+        let by = std.simd.f32x2.to_array(run.shift)
+        out.push(OnbSeen { text: std.text.from_utf8_slice(tb[from..(from + run.byte_len.to_u64())]) ?? "", x: r[0] + r[2] * 0.5 + by[0], y: r[1] + r[3] * 0.5 + by[1] })
+    }
+    out
+}
+
+/// Which of `lines` (between bars) don't stand in the window.
+priv fn HistoryUiState.lacks(st: HistoryUiState, snap: SettingsSnap, mut fb: ui.engine.FrameBuffers, lines: str) -> str {
+    let all = "|"
+    for seen in onb_test_draw(mut fb, st, snap) { all.push("${seen.text}|") }
+    let out = ""
+    for line in lines.split("|") { if !all.contains("|${line}|") { out.push("no \"${line}\"\n") } }
+    out
+}
+
+/// Presses the topmost thing that reads `label`, or the lowest one.
+priv fn HistoryUiState.press(mut st: HistoryUiState, snap: SettingsSnap, mut fb: ui.engine.FrameBuffers, label: str, lowest: bool) -> HistoryUiAction {
+    let x: f32 = -100.0
+    let y: f32 = -100.0
+    for seen in onb_test_draw(mut fb, st, snap) {
+        if seen.text != label || (y > 0.0 && (seen.y > y) != lowest) { continue }
+        x = seen.x
+        y = seen.y
+    }
+    onboarding_dispatch(mut st, snap, ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0, a: (x * 16.0).to_i32(), b: (y * 16.0).to_i32(), t_ns: 0 })
+}
+
+priv fn HistoryUiState.tap(mut st: HistoryUiState, snap: SettingsSnap, key: i32) -> HistoryUiAction {
+    onboarding_dispatch(mut st, snap, ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 0, a: key, b: 0, t_ns: 0 })
+}
+
+priv fn HistoryUiState.enter_char(mut st: HistoryUiState, snap: SettingsSnap, ch: i32, mods: u32) -> HistoryUiAction {
+    onboarding_dispatch(mut st, snap, ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods, a: 0, b: ch, t_ns: 0 })
+}
+
+priv fn HistoryUiState.wheel(mut st: HistoryUiState, snap: SettingsSnap, by: i32) {
+    let _ = onboarding_dispatch(mut st, snap, ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: 0, a: 0, b: by, t_ns: 0 })
+}
+
+test "guide: every page says what it is for" {
+    let fb = ui.engine.FrameBuffers.new()
+    let kp = KeycapPlatform.current()
+    let opt_key = if std.os.windows() { "Left ${kp.opt()}" } else { kp.opt() }
+    let settings_name = if std.os.macos() { "System Settings" } else if std.os.windows() { "Windows Settings" } else { "Settings" }
+    let mic_denied_copy = if std.os.macos() || std.os.windows() { "Switch on Blood Hex in|${settings_name}|Open ${settings_name}" } else { "Switch on Blood Hex in ${settings_name}|Open ${settings_name}" }
+    let stale_copy = if std.os.macos() { "An older Blood Hex entry can keep this off|Still grey? Fix it" } else { "Switch on Blood Hex in ${settings_name}|Open" }
+    let chat_label = if std.os.macos() { "iMessage" } else { "Messages" }
+    let tray = if std.os.macos() { "menu bar" } else { "system tray" }
+    let start_when = if std.os.macos() { "when your Mac starts" } else { "when you sign in" }
+    let pages: [(str, f32, str); 18] = [
+        ("onboarding", SETTLED, "Setting up Blood Hex|Downloading|English|speech model|8%|59 of 731 MB|Blood Hex hears you on this computer. Your voice never leaves it."),
+        ("onboarding-setup-failed", SETTLED, "Couldn't reach huggingface.co|Use a model file…|Try again|Continue without a model|Dictation won't work until you add a model in Settings."),
+        ("onboarding-models", SETTLED, "Choose a speech model|Blood Hex found speech models already on this computer.|Recommended|On this computer|Continue"),
+        ("onboarding-models-pick", SETTLED, "Downloading… 42%"),
+        ("onboarding-demo", 26.6, "With Blood Hex"),
+        ("onboarding-mic", SETTLED, "Let Blood Hex hear you|Blood Hex listens only while you hold your shortcut.|Microphone|Allow|English|31%"),
+        ("onboarding-mic-denied", SETTLED, mic_denied_copy),
+        ("onboarding-mic-granted", 0.4, "Allowed"),
+        ("onboarding-ax", SETTLED, "Make it work everywhere|Let Blood Hex notice your shortcut and type your words in any app.|Accessibility|Notices the shortcut and pastes your words|Allow"),
+        ("onboarding-ax-asked", SETTLED, "Switch on Blood Hex in ${settings_name}|Open"),
+        ("onboarding-ax-stale", SETTLED, stale_copy),
+        ("onboarding-download", SETTLED, "Almost ready|Finishing the speech model so Blood Hex can hear you.|227 of 731 MB|Watch another one"),
+        ("onboarding-sketch", SETTLED, "Without Blood Hex"),
+        ("onboarding-try", 0.5, "With Blood Hex|Hold|${opt_key}|and answer the one that's lit.|Done|Skip|It only records while you hold ${opt_key}."),
+        ("onboarding-try", SETTLED, "Sam next door|are you near the store? could you grab some milk|${chat_label}|Not recording"),
+        ("onboarding-try-tap", SETTLED, "Rather not hold it? Tap to start, tap again to stop.|Use tap to start"),
+        ("onboarding-ready", SETTLED, "Blood Hex is ready|Hold|${opt_key}|anywhere, then talk.|Lives quietly in your ${tray}|Open Blood Hex ${start_when}?|Launch at login|Try again|Start using Blood Hex"),
+        ("onboarding-ready-login", SETTLED, "Blood Hex opens ${start_when}.|Launches at login|It'll be there before your coffee is."),
+    ]
+    let missing = ""
+    for (moment, at, lines) in pages {
+        let (st, snap) = onb_test_window(moment, at)
+        let lacks = st.lacks(snap, mut fb, lines)
+        if lacks != "" { missing.push("${moment}: ${lacks}") }
+    }
+    assert missing == ""
+
+    // It goes by the app's name and the shortcut in use.
+    let (st, snap) = onb_test_window("onboarding-ready", SETTLED)
+    st.app_name = "Hex"
+    snap.hotkey = HotkeyBinding { mode: .DoubleTap, ..HotkeyBinding.cmd_shift() }
+    assert st.lacks(snap, mut fb, "Hex is ready|Double-tap|${kp.cmd()}|${kp.shift()}|Start using Hex") == ""
+
+    // The practice from the first message to its score.
+    let (play, play_snap) = onb_test_window("onboarding-try", 0.0)
+    play.play_to(4.2, false)
+    assert play.lacks(play_snap, mut fb, "1|destroyed") == ""
+    play.play_to(6.6, false)
+    assert play.lacks(play_snap, mut fb, "2|destroyed|Certificate of completion|I hereby certify that I have completed Blood Hex onboarding.") == ""
+    play.play_to(14.0, false)
+    assert play.lacks(play_snap, mut fb, "3|New high score|Alex Morgan|Keep playing|Continue") == ""
+}
+
+/// Fails for a number that isn't one, a piece of text without letters or a draw band out of range.
+priv fn onb_test_sound(fb: ui.engine.FrameBuffers, seen: [OnbSeen]) {
+    assert fb.quads.len() > 0 && fb.clips.len() < ui.engine.MAX_CLIPS
+    for s in seen { assert s.text.len() > 0 && s.x == s.x && s.y == s.y }
+    for run in fb.runs { assert std.f32.to_bits(std.simd.f32x4.to_array(run.clip)[1]) <= ui.engine.MAX_DRAW_BAND }
+    for q in fb.quads {
+        let r = std.simd.f32x4.to_array(q.rect)
+        assert std.f32.abs(r[0] + r[1]) + std.f32.abs(r[2] + r[3]) < 100000.0
+    }
+    for t in fb.tris {
+        let a = std.simd.f32x2.to_array(t.a)
+        assert std.f32.abs(a[0] + a[1]) < 100000.0
+    }
+}
+
+test "guide: every moment draws, dark and light, with and without its shaders" {
+    let fb = ui.engine.FrameBuffers.new()
+    let moments: [(str, f32, f32); 14] = [
+        ("onboarding", 1.0, 0.2), ("onboarding-setup-stalled", 0.5, 0.25), ("onboarding-models-pick", 1.0, 0.2), ("onboarding-demo", 36.0, 0.3),
+        ("onboarding-demo-turn", 1.0, 0.1), ("onboarding-mic-turn", 1.0, 0.1), ("onboarding-mic-granted", 1.4, 0.1), ("onboarding-ax-turn", 1.0, 0.1),
+        ("onboarding-download-turn", 1.0, 0.1), ("onboarding-sketch-turn", 16.0, 0.4), ("onboarding-try-turn", 1.0, 0.1), ("onboarding-try-tap", 3.0, 0.3),
+        ("onboarding-ready-turn", 1.2, 0.1), ("onboarding-ready-login", 0.8, 0.1),
+    ]
+    for (moment, until, every) in moments {
+        let (st, snap) = onb_test_window(moment, 0.0)
+        for i in 0..=(until / every).to_u64() {
+            st.theme_mode = if i % 2 == 0 { .Dark } else { .Light }
+            st.companion_shader_ready = i % 3 != 0
+            st.width = if i % 5 == 1 { 700.0 } else { ONB_WINDOW_W }
+            let seen = onb_test_draw(mut fb, st, snap)
+            onb_test_sound(fb, seen)
+            st.onboarding.stage.clock += every
+        }
+    }
+    let (st, snap) = onb_test_window("onboarding-try", 0.0)
+    for i in 0..110u64 {
+        st.play_to(i.to_f32() * 0.21, true)
+        st.theme_mode = if i % 2 == 0 { .Dark } else { .Light }
+        st.companion_shader_ready = i % 3 != 0
+        let seen = onb_test_draw(mut fb, st, snap)
+        onb_test_sound(fb, seen)
+    }
+    assert st.onboarding.stage.game.dealt > 4
+}
+
+test "guide: a settled page keeps its text inside the window at any size" {
+    let fb = ui.engine.FrameBuffers.new()
+    let out = ""
+    for moment in ["onboarding", "onboarding-setup-failed", "onboarding-models", "onboarding-demo", "onboarding-mic-denied", "onboarding-ax-stale", "onboarding-download", "onboarding-sketch", "onboarding-try", "onboarding-ready"] {
+        let (st, snap) = onb_test_window(moment, if moment == "onboarding-demo" { 36.0 } else { SETTLED })
+        for size in [(980.0f32, 760.0f32), (700.0f32, 500.0f32), (1600.0f32, 1000.0f32)] {
+            let (w, h) = size
+            st.width = w
+            st.height = h
+            for s in onb_test_draw(mut fb, st, snap) {
+                if s.x <= 0.0 || s.x >= w || s.y <= 0.0 || s.y >= h { out.push("${s.text} on ${moment}\n") }
+            }
+        }
+    }
+    assert out == ""
+}
+
+test "guide: every button does what it says" {
+    let fb = ui.engine.FrameBuffers.new()
+    let cases: Vec<(str, str, OnboardingAction)> = [
+        ("onboarding", "English", .PickSlot { slot: MODEL_SLOT_COHERE }),
+        ("onboarding-setup-failed", "Use a model file…", .UseFile),
+        ("onboarding-setup-failed", "Try again", .RetryDownload),
+        ("onboarding-setup-failed", "Continue without a model", .Finish { open_settings: true }),
+        ("onboarding-models", "Continue", .Continue),
+        ("onboarding-models", "Recommended", .PickSlot { slot: MODEL_SLOT_PARAKEET }),
+        ("onboarding-demo", "Skip", .Skip),
+        ("onboarding-mic", "Allow", .Grant { pane: .Microphone }),
+        ("onboarding-mic-denied", if std.os.macos() { "Open System Settings" } else if std.os.windows() { "Open Windows Settings" } else { "Open Settings" }, .Grant { pane: .Microphone }),
+        ("onboarding-ax", "Allow", .Grant { pane: .Accessibility }),
+        ("onboarding-ax-asked", "Open", .Grant { pane: .Accessibility }),
+        ("onboarding-ax-stale", if std.os.macos() { "Still grey? Fix it" } else { "Open" }, if std.os.macos() { OnboardingAction.FixGrant } else { OnboardingAction.Grant { pane: .Accessibility } }),
+        ("onboarding-download", "Watch another one", .WatchAnother),
+        ("onboarding-try", "Done", .FinishPractice),
+        ("onboarding-try", "Skip", .Skip),
+        ("onboarding-try-tap", "Use tap to start", .UseTap),
+        ("onboarding-ready", "Try again", .TryAgain),
+        ("onboarding-ready", "Start using Blood Hex", .Finish { open_settings: false }),
+        ("onboarding-ready", "Launch at login", .ToggleLogin),
+    ]
+    let wrong = ""
+    for (moment, label, act) in cases {
+        let (st, snap) = onb_test_window(moment, SETTLED)
+        let want = HistoryUiAction.Onboarding { act: act.clone() }
+        for size in [1.0f32, 0.6f32, 1.4f32] {
+            st.width = ONB_WINDOW_W * size
+            st.height = ONB_WINDOW_H * size
+            if st.press(snap, mut fb, label, false) != want { wrong.push("${label} on ${moment} at ${size}\n") }
+        }
+    }
+    assert wrong == ""
+
+    // The other model is one press away, and back.
+    let (st, snap) = onb_test_window("onboarding", SETTLED)
+    st.onboarding.selected_slot = MODEL_SLOT_COHERE
+    assert st.press(snap, mut fb, "Multilingual", false) == .Onboarding { act: .PickSlot { slot: MODEL_SLOT_PARAKEET } }
+
+    // The demo offers its own way on once its message has been typed for a while.
+    let (demo, demo_snap) = onb_test_window("onboarding-demo", 3.0)
+    assert demo.press(demo_snap, mut fb, "Skip", true) == .Onboarding { act: .Skip }
+    demo.onboarding.stage.clock += 10.0
+    assert demo.press(demo_snap, mut fb, "Skip", true) == .Onboarding { act: .Continue }
+    assert demo.press(demo_snap, mut fb, "Back", false) == .None
+    demo.onboarding.listed = true
+    assert demo.press(demo_snap, mut fb, "Back", false) == .Onboarding { act: .Back }
+
+    // The score covers the practice's own buttons and hides the redundant top-right Skip.
+    let (play, play_snap) = onb_test_window("onboarding-try", 0.0)
+    play.play_to(0.5, false)
+    let skip_x: f32 = -1.0
+    let skip_y: f32 = -1.0
+    for seen in onb_test_draw(mut fb, play, play_snap) {
+        if seen.text == "Skip" {
+            skip_x = seen.x
+            skip_y = seen.y
+        }
+    }
+    assert skip_x > 0.0 && onboarding_click(play, play_snap, skip_x, skip_y) == .Onboarding { act: .Skip }
+    play.play_to(14.0, false)
+    assert play.press(play_snap, mut fb, "Keep playing", false) == .Onboarding { act: .KeepPlaying }
+    assert play.press(play_snap, mut fb, "Continue", false) == .Onboarding { act: .Continue }
+    assert play.press(play_snap, mut fb, "Done", false) == .None
+    assert play.lacks(play_snap, mut fb, "Skip") != ""
+    assert play.press(play_snap, mut fb, "Skip", false) == .None
+    assert onboarding_click(play, play_snap, skip_x, skip_y) == .None
+    // Resuming via "Keep playing" brings the top-right Skip back during active gameplay.
+    play.onboarding.stage.game.keep(play.onboarding.stage.now())
+    assert play.lacks(play_snap, mut fb, "Skip") == ""
+    assert onboarding_click(play, play_snap, skip_x, skip_y) == .Onboarding { act: .Skip }
+}
+
+test "guide: Return and Escape on every page" {
+    let on = HistoryUiAction.Onboarding { act: .Continue }
+    let out = HistoryUiAction.Onboarding { act: .ExitToSettings }
+    let cases: Vec<(str, HistoryUiAction, HistoryUiAction)> = [
+        ("onboarding", .None, out.clone()),
+        ("onboarding-models", on.clone(), out.clone()),
+        ("onboarding-demo", .None, on.clone()),
+        ("onboarding-mic", .None, out.clone()),
+        ("onboarding-ax-stale", .None, out.clone()),
+        ("onboarding-download", .None, out.clone()),
+        ("onboarding-try", .None, out.clone()),
+        ("onboarding-ready", on.clone(), out.clone()),
+    ]
+    for (moment, enter, escape) in cases {
+        let (st, snap) = onb_test_window(moment, SETTLED)
+        assert st.tap(snap, 13) == enter
+        assert st.tap(snap, 27) == escape
+    }
+
+    // Escape cancels a dictation before it leaves the practice.
+    let (st, snap) = onb_test_window("onboarding-try", SETTLED)
+    st.onboarding.practice = .Listening
+    assert st.tap(snap, 27) == .None
+    assert onboarding_dispatch(mut st, snap, ui.engine.HostEvent { kind: ui.engine.EV_QUIT, mods: 0, a: 0, b: 0, t_ns: 0 }) == .Close
+}
+
+test "guide: focus and blur events update window_active" {
+    let (st, snap) = onb_test_window("onboarding-ax", SETTLED)
+    st.window_active = true
+    let blur = ui.engine.HostEvent { kind: ui.engine.EV_BLUR, mods: 0, a: 0, b: 0, t_ns: 0 }
+    let focus = ui.engine.HostEvent { kind: ui.engine.EV_FOCUS, mods: 0, a: 0, b: 0, t_ns: 0 }
+    assert onboarding_dispatch(mut st, snap, blur) == .None
+    assert !st.window_active
+    assert onboarding_dispatch(mut st, snap, focus) == .None
+    assert st.window_active
+    provide { ui.WindowHost } {
+        assert companion_dispatch(mut st, 0, snap, blur) == .None
+        assert !st.window_active
+        assert companion_dispatch(mut st, 0, snap, focus) == .None
+        assert st.window_active
+    }
+}
+
+test "guide: the practice takes typed answers and its score scrolls" {
+    let (st, snap) = onb_test_window("onboarding-try", SETTLED)
+    assert st.enter_char(snap, 'O', 2) == .None && st.enter_char(snap, 'k', 0) == .None
+    let _ = st.tap(snap, 32)
+    let _ = st.enter_char(snap, 0x1F44D, 0)
+    // With Command down it is a shortcut, not an answer.
+    let _ = st.enter_char(snap, 'w', 1)
+    assert st.onboarding.stage.game.typed == "Ok 👍" && st.dirty
+    let _ = st.tap(snap, 127)
+    assert st.onboarding.stage.game.typed == "Ok "
+    assert st.tap(snap, 13) == .None
+    assert st.onboarding.stage.game.said.len() == 1 && st.onboarding.stage.game.typed == ""
+
+    let game = OnbGame.new(0, 0)
+    let now: f32 = 2.0
+    for n in 0..9u64 {
+        if n == 3 { game.keep(now) }
+        game.paste("Sorry, I'm stuck in a canoe with the goose, your cousin and the boiler. Back by nine.", now)
+        now += 4.0
+        game.tidy(now)
+    }
+    assert game.finish(now) && game.scroll_room() > 100.0
+    st.onboarding.stage.game = move game
+    st.wheel(snap, -800)
+    assert st.onboarding.stage.game.scroll == 50.0
+    st.wheel(snap, -900000)
+    assert st.onboarding.stage.game.scroll == st.onboarding.stage.game.scroll_room()
+    st.wheel(snap, 900000)
+    assert st.onboarding.stage.game.scroll == 0.0
+}
+
+test "guide: with motion turned down pages change without moving anything" {
+    let fb = ui.engine.FrameBuffers.new()
+    let moved = ""
+    for (from, to) in [("onboarding-mic-turn", "onboarding-ax"), ("onboarding-ax-turn", "onboarding-download"), ("onboarding-download-here", "onboarding-try"), ("onboarding-try-turn", "onboarding-ready")] {
+        let rest: Vec<OnbSeen> = []
+        for moment in [from.clone(), "${to}-turn"] {
+            let (st, snap) = onb_test_window(moment, SETTLED)
+            st.onboarding.stage.still = true
+            for seen in onb_test_draw(mut fb, st, snap) { rest.push(OnbSeen { text: seen.text.clone(), ..seen }) }
+        }
+        let (st, snap) = onb_test_window("${to}-turn", 0.0)
+        st.onboarding.stage.still = true
+        for _ in 0..8u64 {
+            for seen in onb_test_draw(mut fb, st, snap) {
+                if !seen.stands_in(rest) { moved.push("${seen.text} on the way to ${to}\n") }
+            }
+            st.onboarding.stage.clock += 0.06
+        }
+    }
+    assert moved == ""
+
+    // In the practice no word flies either: all of its text ever stands in a few places.
+    let (play, play_snap) = onb_test_window("onboarding-try", 0.0)
+    play.onboarding.stage.still = true
+    let places: Vec<OnbSeen> = []
+    for i in 0..48u64 {
+        play.play_to(i.to_f32() * 0.25, false)
+        for seen in onb_test_draw(mut fb, play, play_snap) {
+            if !seen.stands_in(places) { places.push(OnbSeen { text: seen.text.clone(), ..seen }) }
+        }
+    }
+    assert places.len() < 70
+    assert play.lacks(play_snap, mut fb, "Keep playing|New high score") == ""
+}
+
+test "guide: a settled page draws no more frames" {
+    let moving = ""
+    for (moment, at) in [("onboarding-setup-failed", SETTLED), ("onboarding-models", SETTLED), ("onboarding-mic", SETTLED), ("onboarding-mic-denied", SETTLED), ("onboarding-ax", SETTLED), ("onboarding-ax-stale", SETTLED), ("onboarding-download-failed", SETTLED), ("onboarding-try", 50.0f32), ("onboarding-ready", SETTLED), ("onboarding-ready-login", SETTLED)] {
+        let (st, snap) = onb_test_window(moment, at)
+        for _ in 0..90u64 { let _ = st.step_anim(1.0 / 60.0, snap) }
+        st.dirty = false
+        if st.step_anim(1.0 / 60.0, snap) || st.dirty { moving.push("${moment}\n") }
+    }
+    assert moving == ""
+
+    let resting = ""
+    for (moment, at) in [("onboarding", SETTLED), ("onboarding-demo", 5.0f32), ("onboarding-mic", 0.5f32), ("onboarding-mic-granted", 0.8f32), ("onboarding-download", SETTLED), ("onboarding-sketch", 2.0f32), ("onboarding-try", SETTLED), ("onboarding-ready-login", 0.1f32)] {
+        let (st, snap) = onb_test_window(moment, at)
+        if !st.step_anim(1.0 / 60.0, snap) { resting.push("${moment}\n") }
+    }
+    assert resting == ""
+}
+
+test "guide: its fonts, photo and shaders are all there" {
+    provide { std.sys.Host } {
+        assert ONB_ADVANCES.len() == ONB_FONT_COUNT * ONB_GLYPHS && ONB_KERNED.len() == ONB_KERNS.len()
+        for i in 1..ONB_KERNED.len() { assert ONB_KERNED[i - 1] < ONB_KERNED[i] }
+        for i in 0..ONB_FONT_COUNT { assert std.sys.Fs.exists("resources/icons/onboarding/${ONB_FONT_FILES[i]}.ttf")? }
+        assert std.sys.Fs.exists("resources/icons/jay.png")?
+
+        let guide = hud_msl_text("resources/icons/onboarding/guide.metal") ?? ""
+        let base = hud_msl_text("pkg/ui/mac/shaders.metal.inc") ?? ""
+        let lib = splice_guide_msl(base, guide) ?? ""
+        assert lib.contains("if (q.kind == 13u) return hex_halo(") && lib.contains("if (q.kind == 12u) return hex_burn(")
+        assert lib.contains("QuadFOut hex_halo(") && lib.contains("QuadFOut hex_burn(")
+        // Without the file, or with another host, the window keeps the shaders it has.
+        assert splice_guide_msl(base, "") is .None && splice_guide_msl("fragment", guide) is .None
+
+        let guide_hlsl = hud_msl_text("resources/icons/onboarding/guide.hlsl") ?? ""
+        let base_hlsl = hud_msl_text("pkg/ui/win/shaders.hlsl") ?? ""
+        let lib_hlsl = splice_guide_hlsl(base_hlsl, guide_hlsl) ?? ""
+        assert lib_hlsl.contains("if (q.kind == 13u) return hex_halo(") && lib_hlsl.contains("if (q.kind == 12u) return hex_burn(")
+        assert lib_hlsl.contains("float4 hex_halo(") && lib_hlsl.contains("float4 hex_burn(")
+        assert splice_guide_hlsl(base_hlsl, "") is .None && splice_guide_hlsl("float4", guide_hlsl) is .None
+    }
+}

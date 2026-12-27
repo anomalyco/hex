@@ -1,0 +1,536 @@
+/// Generate Windows multi-size `.ico` files from the checked-in macOS icon masters.
+///
+///     blood run win_icons.main -- [--out-dir DIR] [--pad FLOAT] [--dib-max INT] [--root DIR]
+///
+/// Reads the 1024x1024 `ic10` PNG chunk from `resources/BloodHex.icns` for `BloodHex.ico` and the
+/// five 512x512 variant PNGs in `resources/icons/` for `{ruby,garnet,capillary,eclipse,classic}.ico`.
+///
+/// Each master carries a ~10% macOS transparent margin around its centered opaque squircle face
+/// (824/1024 or 412/512). This tool crops to the opaque face (alpha >= 128) with a balanced 4%
+/// padding per side (92.0% fill), smoothly feathers any outer drop-shadow tail to zero before the
+/// crop edge so shadows never clip on light surfaces, and downsamples in premultiplied linear light
+/// (IEC 61966-2-1 sRGB) with a separable Lanczos-3 filter so thin glowing rails stay crisp with
+/// zero dark fringes or white halos.
+///
+/// Output entries (16, 20, 24, 32, 40, 48, 64, 128, 256 px):
+/// - 16..64 px: uncompressed 32-bit BGRA BI_RGB DIB (straight alpha, bottom-up) with a
+///   DWORD-aligned 1-bit AND mask for full Win32 API compatibility.
+/// - 128 and 256 px: compressed 32-bit RGBA PNG (keeps the bundle compact while matching Windows
+///   10/11 Shell, LoadImageW, and LoadIconWithScaleDown).
+namespace win_icons
+
+priv const SIZES: [u64; 9] = [16, 20, 24, 32, 40, 48, 64, 128, 256]
+priv const DIB_MAX_SIZE: u64 = 64
+priv const PAD_FRACTION: f64 = 0.04
+priv const MAX_PAD_FRACTION: f64 = 0.25
+priv const FACE_ALPHA_THRESHOLD: u8 = 128
+priv const LANCZOS_LOBES: u64 = 3
+
+@derive(Eq, Show)
+priv struct IconError {
+    priv message: str,
+}
+
+priv struct RgbaImage {
+    priv width: u64,
+    priv height: u64,
+    priv pixels: Vec<u8>,
+}
+
+priv struct FloatImage {
+    priv side: u64,
+    priv data: Vec<f64>,
+}
+
+@derive(Copy)
+priv struct KernelSpan {
+    priv start: u64,
+    priv offset: u64,
+    priv count: u64,
+}
+
+priv struct LanczosKernel {
+    priv spans: Vec<KernelSpan>,
+    priv weights: Vec<f64>,
+}
+
+priv struct CliOptions {
+    priv root: Option<str>,
+    priv out_dir: Option<str>,
+    priv pad: f64,
+    priv dib_max: u64,
+    priv help: bool,
+}
+
+priv fn variants() -> Vec<str> {
+    ["ruby", "garnet", "capillary", "eclipse", "classic"]
+}
+
+/// IEEE 754 round-to-nearest-even for non-negative finite floats (matches Python `round`/`np.rint`).
+priv fn round_even_u64(x: f64) -> u64 {
+    if x <= 0.0 { return 0 }
+    let fl = std.f64.floor(x)
+    let frac = x - fl
+    let n = fl.to_u64()
+    if frac < 0.5 {
+        n
+    } else if frac > 0.5 {
+        n + 1
+    } else if (n & 1) == 0 {
+        n
+    } else {
+        n + 1
+    }
+}
+
+priv fn clamp_f64(x: f64, lo: f64, hi: f64) -> f64 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+/// Crops tightly around the opaque face (alpha >= 128) with symmetric padding and feathered shadow edges.
+priv fn crop_with_padding(img: RgbaImage, pad_fraction: f64) -> FloatImage fails { IconError } {
+    if !std.f64.is_finite(pad_fraction) || pad_fraction < 0.0 || pad_fraction > MAX_PAD_FRACTION {
+        fail IconError { message: "pad fraction must be in [0.0, 0.25]" }
+    }
+    let w = img.width
+    let h = img.height
+    let px = img.pixels.view_of()
+    let found = false
+    let x0: u64 = w
+    let x1: u64 = 0
+    let y0: u64 = h
+    let y1: u64 = 0
+    for y in 0..h {
+        let row = y * w * 4
+        for x in 0..w {
+            if px[row + x * 4 + 3] >= FACE_ALPHA_THRESHOLD {
+                if !found {
+                    x0 = x
+                    x1 = x
+                    y0 = y
+                    y1 = y
+                    found = true
+                } else {
+                    if x < x0 { x0 = x }
+                    if x > x1 { x1 = x }
+                    if y < y0 { y0 = y }
+                    if y > y1 { y1 = y }
+                }
+            }
+        }
+    }
+    if !found {
+        fail IconError { message: "source icon has no opaque pixels" }
+    }
+
+    let fw = x1 - x0 + 1
+    let fh = y1 - y0 + 1
+    let face = if fw >= fh { fw } else { fh }
+    // Keep (crop_size - face) even so the squircle stays centered on both axes.
+    let crop_size = round_even_u64(face.to_f64() / (1.0 - 2.0 * pad_fraction))
+    if (crop_size - face) % 2 != 0 {
+        crop_size += 1
+    }
+    let margin = (crop_size - face) / 2
+    let cx0 = x0.to_i64() - ((face - fw) / 2).to_i64() - margin.to_i64()
+    let cy0 = y0.to_i64() - ((face - fh) / 2).to_i64() - margin.to_i64()
+    let cs_i = crop_size.to_i64()
+    let sx0 = if cx0 > 0 { cx0 } else { 0 }
+    let sy0 = if cy0 > 0 { cy0 } else { 0 }
+    let sx1 = if cx0 + cs_i < w.to_i64() { cx0 + cs_i } else { w.to_i64() }
+    let sy1 = if cy0 + cs_i < h.to_i64() { cy0 + cs_i } else { h.to_i64() }
+
+    let canvas = Vec.filled<f64>(crop_size * crop_size * 4, 0.0)
+    let sy = sy0
+    while sy < sy1 {
+        let dy = (sy - cy0).to_u64()
+        let sy_u = sy.to_u64()
+        let sx = sx0
+        while sx < sx1 {
+            let dx = (sx - cx0).to_u64()
+            let sp = (sy_u * w + sx.to_u64()) * 4
+            let dp = (dy * crop_size + dx) * 4
+            canvas[dp] = px[sp].to_f64() / 255.0
+            canvas[dp + 1] = px[sp + 1].to_f64() / 255.0
+            canvas[dp + 2] = px[sp + 2].to_f64() / 255.0
+            canvas[dp + 3] = px[sp + 3].to_f64() / 255.0
+            sx += 1
+        }
+        sy += 1
+    }
+
+    // Feather only the outer shadow margin, leaving the opaque face and its
+    // 3-pixel (scaled) anti-aliased skirt untouched.
+    let guard_raw = round_even_u64(crop_size.to_f64() * 3.0 / 448.0)
+    let aa_guard = if guard_raw > 2 { guard_raw } else { 2 }
+    if margin > aa_guard + 1 {
+        let fade_w = (margin - aa_guard).to_f64()
+        let ramp = Vec.with_capacity<f64>(crop_size)
+        for i in 0..crop_size {
+            let rev = (crop_size - 1) - i
+            let dist = (if i < rev { i } else { rev }).to_f64()
+            let t = clamp_f64(dist / fade_w, 0.0, 1.0)
+            ramp.push(t * t * (3.0 - 2.0 * t))
+        }
+        for y in 0..crop_size {
+            let ry = ramp[y]
+            let row = y * crop_size * 4
+            for x in 0..crop_size {
+                canvas[row + x * 4 + 3] *= ry * ramp[x]
+            }
+        }
+    }
+    FloatImage { side: crop_size, data: canvas }
+}
+
+priv fn srgb_to_linear(c: f64) -> f64 {
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        std.f64.pow((c + 0.055) / 1.055, 2.4)
+    }
+}
+
+priv fn linear_to_srgb(c: f64) -> f64 {
+    if c <= 0.0031308 {
+        c * 12.92
+    } else {
+        1.055 * std.f64.pow(std.f64.max(c, 0.0), 1.0 / 2.4) - 0.055
+    }
+}
+
+priv fn to_premul_linear(mut img: FloatImage) {
+    let n = img.side * img.side
+    for i in 0..n {
+        let p = i * 4
+        let a = img.data[p + 3]
+        img.data[p] = srgb_to_linear(img.data[p]) * a
+        img.data[p + 1] = srgb_to_linear(img.data[p + 1]) * a
+        img.data[p + 2] = srgb_to_linear(img.data[p + 2]) * a
+    }
+}
+
+priv fn sinc(x: f64) -> f64 {
+    if x == 0.0 {
+        1.0
+    } else {
+        let px = std.f64.PI * x
+        std.f64.sin(px) / px
+    }
+}
+
+/// Builds sparse Lanczos-N resampling rows with transparent (zero) borders.
+/// Weights are normalized against the full unbounded kernel support so samples outside the canvas
+/// act as transparent (0, 0, 0, 0) rather than brightening the border.
+priv fn lanczos_weights(src_len: u64, dst_len: u64, lobes: u64) -> LanczosKernel {
+    let scale = src_len.to_f64() / dst_len.to_f64()
+    let filter_scale = if scale > 1.0 { scale } else { 1.0 }
+    let lobes_f = lobes.to_f64()
+    let radius = lobes_f * filter_scale
+    let spans = Vec.with_capacity<KernelSpan>(dst_len)
+    let weights: Vec<f64> = []
+    let scratch: Vec<f64> = []
+    let src_i = src_len.to_i64()
+
+    for j in 0..dst_len {
+        let center = (j.to_f64() + 0.5) * scale - 0.5
+        let lo = std.f64.floor(center - radius).to_i64()
+        let hi = std.f64.ceil(center + radius).to_i64()
+        scratch.clear()
+        let total: f64 = 0.0
+        let k = lo
+        while k <= hi {
+            let u = (k.to_f64() - center) / filter_scale
+            let au = if u < 0.0 { -u } else { u }
+            let w = if au < lobes_f { sinc(u) * sinc(u / lobes_f) } else { 0.0 }
+            scratch.push(w)
+            total += w
+            k += 1
+        }
+        let offset = weights.len()
+        let start: u64 = 0
+        let count: u64 = 0
+        let inv = if total != 0.0 { 1.0 / total } else { 0.0 }
+        let idx: u64 = 0
+        let kk = lo
+        while kk <= hi {
+            if kk >= 0 && kk < src_i {
+                if count == 0 { start = kk.to_u64() }
+                weights.push(if total != 0.0 { scratch[idx] * inv } else { 0.0 })
+                count += 1
+            }
+            idx += 1
+            kk += 1
+        }
+        spans.push(KernelSpan { start: start, offset: offset, count: count })
+    }
+    LanczosKernel { spans: spans, weights: weights }
+}
+
+/// Downsamples a square premultiplied linear RGBA float64 image to straight sRGB uint8.
+priv fn downsample_premul_linear(premul: FloatImage, size: u64) -> RgbaImage {
+    let src_side = premul.side
+    let kern = lanczos_weights(src_side, size, LANCZOS_LOBES)
+    let src = premul.data.view_of()
+    let kw = kern.weights.view_of()
+
+    // Vertical pass: (src_side, src_side, 4) -> (size, src_side, 4).
+    let tmp = Vec.filled<f64>(size * src_side * 4, 0.0)
+    for dy in 0..size {
+        let sp = kern.spans[dy]
+        let dst_row = dy * src_side * 4
+        for t in 0..sp.count {
+            let wt = kw[sp.offset + t]
+            if wt == 0.0 { continue }
+            let src_row = (sp.start + t) * src_side * 4
+            for x in 0..src_side {
+                let dp = dst_row + x * 4
+                let ip = src_row + x * 4
+                tmp[dp] += wt * src[ip]
+                tmp[dp + 1] += wt * src[ip + 1]
+                tmp[dp + 2] += wt * src[ip + 2]
+                tmp[dp + 3] += wt * src[ip + 3]
+            }
+        }
+    }
+
+    // Horizontal pass + clamp + unpremultiply + linear-to-sRGB.
+    let out = Vec.with_capacity<u8>(size * size * 4)
+    let tv = tmp.view_of()
+    for dy in 0..size {
+        let row = dy * src_side * 4
+        for dx in 0..size {
+            let sp = kern.spans[dx]
+            let r: f64 = 0.0
+            let g: f64 = 0.0
+            let b: f64 = 0.0
+            let a: f64 = 0.0
+            for t in 0..sp.count {
+                let wt = kw[sp.offset + t]
+                let ip = row + (sp.start + t) * 4
+                r += wt * tv[ip]
+                g += wt * tv[ip + 1]
+                b += wt * tv[ip + 2]
+                a += wt * tv[ip + 3]
+            }
+            // Clamp negative Lanczos ringing in premultiplied space and bound RGB <= A
+            // so unpremultiplying faint edge pixels never produces bright halos.
+            let alpha = clamp_f64(a, 0.0, 1.0)
+            let alpha_u8 = round_even_u64(alpha * 255.0).to_u8()
+            if alpha_u8 == 0 {
+                out.push(0)
+                out.push(0)
+                out.push(0)
+                out.push(0)
+            } else {
+                let rs = clamp_f64(linear_to_srgb(clamp_f64(r, 0.0, alpha) / alpha), 0.0, 1.0)
+                let gs = clamp_f64(linear_to_srgb(clamp_f64(g, 0.0, alpha) / alpha), 0.0, 1.0)
+                let bs = clamp_f64(linear_to_srgb(clamp_f64(b, 0.0, alpha) / alpha), 0.0, 1.0)
+                out.push(round_even_u64(rs * 255.0).to_u8())
+                out.push(round_even_u64(gs * 255.0).to_u8())
+                out.push(round_even_u64(bs * 255.0).to_u8())
+                out.push(alpha_u8)
+            }
+        }
+    }
+    RgbaImage { width: size, height: size, pixels: out }
+}
+
+priv fn build_one(
+    src: RgbaImage,
+    out_path: str,
+    pad_fraction: f64,
+    dib_max_size: u64,
+) -> u64 needs { std.sys.Fs } fails { IconError, std.sys.IoError } {
+    let cropped = crop_with_padding(src, pad_fraction)?
+    to_premul_linear(mut cropped)
+    let images: Vec<RgbaImage> = Vec.with_capacity(SIZES.len())
+    for size in SIZES {
+        images.push(downsample_premul_linear(cropped, size))
+    }
+    let data = encode_ico(images.view_of(), dib_max_size)
+    let nbytes = data.len()
+    let parent = std.path.parent(out_path) ?? ""
+    if !parent.is_empty() {
+        std.sys.Fs.make_dir_all(parent)?
+    }
+    std.sys.Fs.write(out_path, data)?
+    nbytes
+}
+
+priv fn pad_right(s: str, width: u64) -> str {
+    let out = s.clone()
+    while out.len() < width { out.push(" ") }
+    out
+}
+
+priv fn pad_left(s: str, width: u64) -> str {
+    let out = ""
+    let n = s.len()
+    while out.len() + n < width { out.push(" ") }
+    out.push(s)
+    out
+}
+
+priv fn format_kib_1(bytes: u64) -> str {
+    let tenths = round_even_u64(bytes.to_f64() * 10.0 / 1024.0)
+    "${tenths / 10}.${tenths % 10}"
+}
+
+priv fn out_line(s: str) needs { std.sys.Stdio } {
+    let line = "${s}\n"
+    let ok = try {
+        std.sys.Stdio.write_out(line)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !ok {
+        std.sys.Stdio.eprintln("win-icons: stdout write failed")
+    }
+}
+
+priv fn print_help() needs { std.sys.Stdio } {
+    out_line("usage: win-icons [--out-dir DIR] [--pad FLOAT] [--dib-max INT] [--root DIR] [-h]")
+    out_line("")
+    out_line("Generate Windows multi-size .ico files from the checked-in macOS icon masters.")
+    out_line("  --out-dir DIR   Output directory (default: <root>/resources/windows)")
+    out_line("  --pad FLOAT     Padding fraction per side in [0.0, 0.25] (default: 0.04)")
+    out_line("  --dib-max INT   Largest side encoded as 32bpp DIB instead of PNG (default: 64)")
+    out_line("  --root DIR      Repository root (default: BLOOD_HEX_ROOT or current directory)")
+    out_line("  -h, --help      Show this help and exit")
+}
+
+priv fn parse_pad(raw: str) -> f64 fails { IconError } {
+    let .Ok(v) = try std.num.parse_f64(raw) else {
+        fail IconError { message: "invalid --pad value: ${raw}" }
+    }
+    if !std.f64.is_finite(v) || v < 0.0 || v > MAX_PAD_FRACTION {
+        fail IconError { message: "--pad must be in [0.0, 0.25], got ${raw}" }
+    }
+    v
+}
+
+priv fn parse_dib_max(raw: str) -> u64 fails { IconError } {
+    let parsed: Option<u64> = try std.num.parse_u64(raw)
+    let .Some(v) = parsed else {
+        fail IconError { message: "invalid --dib-max value: ${raw}" }
+    }
+    v
+}
+
+priv fn parse_cli(args: [str]) -> CliOptions fails { IconError } {
+    let root: Option<str> = .None
+    let out_dir: Option<str> = .None
+    let pad = PAD_FRACTION
+    let dib_max = DIB_MAX_SIZE
+    let help = false
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        if a == "-h" || a == "--help" {
+            help = true
+        } else if a == "--out-dir" {
+            if i + 1 >= args.len() { fail IconError { message: "missing value for --out-dir" } }
+            i += 1
+            out_dir = .Some(args[i].clone())
+        } else if a.starts_with("--out-dir=") {
+            out_dir = .Some(a[10..a.len()].clone())
+        } else if a == "--root" {
+            if i + 1 >= args.len() { fail IconError { message: "missing value for --root" } }
+            i += 1
+            root = .Some(args[i].clone())
+        } else if a.starts_with("--root=") {
+            root = .Some(a[7..a.len()].clone())
+        } else if a == "--pad" {
+            if i + 1 >= args.len() { fail IconError { message: "missing value for --pad" } }
+            i += 1
+            pad = parse_pad(args[i])?
+        } else if a.starts_with("--pad=") {
+            pad = parse_pad(a[6..a.len()])?
+        } else if a == "--dib-max" {
+            if i + 1 >= args.len() { fail IconError { message: "missing value for --dib-max" } }
+            i += 1
+            dib_max = parse_dib_max(args[i])?
+        } else if a.starts_with("--dib-max=") {
+            dib_max = parse_dib_max(a[10..a.len()])?
+        } else {
+            fail IconError { message: "unknown argument: ${a}" }
+        }
+        i += 1
+    }
+    CliOptions { root: root, out_dir: out_dir, pad: pad, dib_max: dib_max, help: help }
+}
+
+priv fn run_all(
+    resources_dir: str,
+    out_dir: str,
+    pad: f64,
+    dib_max: u64,
+) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { IconError, std.sys.IoError } {
+    let icns_path = std.path.join(resources_dir, "BloodHex.icns")
+    let icns_bytes = std.sys.Fs.read(icns_path)?
+    let main_img = extract_icns_png(icns_bytes.view_of(), icns_path)?
+
+    let names: Vec<str> = ["BloodHex"]
+    let imgs: Vec<RgbaImage> = [move main_img]
+    let icons_dir = std.path.join(resources_dir, "icons")
+    for slug in variants() {
+        let p = std.path.join(icons_dir, "${slug}.png")
+        let raw = std.sys.Fs.read(p)?
+        let img = decode_png_rgba(raw.view_of(), p)?
+        names.push(slug.clone())
+        imgs.push(move img)
+    }
+
+    let total: u64 = 0
+    for i in 0..names.len() {
+        let fname = "${names[i]}.ico"
+        let dest = std.path.join(out_dir, fname)
+        let w = imgs[i].width
+        let h = imgs[i].height
+        let nbytes = build_one(imgs[i], dest, pad, dib_max)?
+        total += nbytes
+        let col_name = pad_right(fname, 14)
+        let col_size = pad_left("${nbytes}", 7)
+        out_line("${col_name} ${col_size} bytes (${w}x${h} -> ${SIZES.len()} sizes)")
+    }
+    let tot_str = pad_left("${total}", 7)
+    out_line("total          ${tot_str} bytes (${format_kib_1(total)} KiB)")
+    total
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio } {
+        let args = std.os.args()
+        let opts = try {
+            parse_cli(args.view_of())?
+        } catch {
+            IconError { message } => {
+                std.sys.Stdio.eprintln("win-icons: error: ${message}")
+                return 2
+            }
+        }
+        if opts.help {
+            print_help()
+            return 0
+        }
+        let root = opts.root ?? (std.sys.Env.var_non_empty("BLOOD_HEX_ROOT") ?? ".")
+        let resources_dir = std.path.join(root, "resources")
+        let out_dir = opts.out_dir ?? std.path.join(resources_dir, "windows")
+        let ok = try {
+            let _ = run_all(resources_dir, out_dir, opts.pad, opts.dib_max)?
+            true
+        } catch {
+            IconError { message } => {
+                std.sys.Stdio.eprintln("win-icons: error: ${message}")
+                false
+            }
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("win-icons: I/O error reading ${resources_dir} or writing ${out_dir}")
+                false
+            }
+        }
+        if ok { 0 } else { 1 }
+    }
+}

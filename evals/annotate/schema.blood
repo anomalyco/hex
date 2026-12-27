@@ -1,0 +1,515 @@
+/// `.hexannotation` bundle schema (Rust Hex and Blood Hex v1), tolerant JSON
+/// loader, and `CorpusManifest` types with exact camelCase JSON wire parity.
+namespace annotate_evals
+
+@derive(Eq, Show, std.Json)
+priv struct TranscriptWord {
+    priv t0: f64,
+    priv t1: f64,
+    priv text: str,
+}
+
+@derive(Eq, Show, std.Json)
+priv struct TranscriptSegment {
+    priv t0: f64,
+    priv t1: f64,
+    priv text: str,
+}
+
+@derive(Eq, Show)
+priv struct AnnotationMark {
+    priv id: str,
+    priv t0: f64,
+    priv t1: f64,
+    priv frame: Option<str>,
+    priv shape: Option<str>,
+    priv label: Option<str>,
+    priv has_on: bool,
+}
+
+@derive(Eq, Show)
+priv struct AnnotationKeyframe {
+    priv index: Option<u64>,
+    priv t: f64,
+    priv file: Option<str>,
+    priv clean_file: Option<str>,
+    priv mark_id: Option<str>,
+    priv reason: Option<str>,
+    priv said: Option<str>,
+}
+
+@derive(Eq, Show)
+priv struct AnnotationEvent {
+    priv kind: Option<str>,
+    priv t: f64,
+    priv t1: Option<f64>,
+    priv x: Option<f64>,
+    priv y: Option<f64>,
+    priv label: Option<str>,
+    priv role: Option<str>,
+}
+
+@derive(Eq, Show)
+priv struct AnnotationTarget {
+    priv app: Option<str>,
+    priv bundle_id: Option<str>,
+    priv mode: Option<str>,
+    priv title: Option<str>,
+    priv window_title: Option<str>,
+    priv has_window_title_key: bool,
+    priv url: Option<str>,
+}
+
+@derive(Eq, Show)
+priv struct AnnotationTranscript {
+    priv text: Option<str>,
+    priv segments: Vec<TranscriptSegment>,
+    priv words: Vec<TranscriptWord>,
+}
+
+@derive(Eq, Show)
+priv struct AnnotationPayload {
+    priv id: Option<str>,
+    priv created_at_ms: f64,
+    priv duration_ms: f64,
+    priv contact_sheet: Option<str>,
+    priv audio: Option<str>,
+    priv video: Option<str>,
+    priv has_clean_frames_key: bool,
+    priv has_audio_stopped_key: bool,
+    priv target: Option<AnnotationTarget>,
+    priv transcript: Option<AnnotationTranscript>,
+    priv marks: Vec<AnnotationMark>,
+    priv stroke_count: u64,
+    priv keyframes: Vec<AnnotationKeyframe>,
+    priv events: Vec<AnnotationEvent>,
+}
+
+priv struct LoadedBundle {
+    priv dir: str,
+    priv id: str,
+    priv source: str,
+    priv annotation: AnnotationPayload,
+    priv contact_sheet_path: Option<str>,
+    priv frame_paths: Vec<str>,
+    priv clean_frame_paths: Vec<str>,
+    priv has_recording: bool,
+    priv has_audio: bool,
+    priv has_routing: bool,
+    priv has_summary: bool,
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct ManifestEntry {
+    priv id: str,
+    priv dir: str,
+    priv source: str,
+    priv created_at_ms: f64,
+    priv duration_ms: f64,
+    priv duration_bucket: str,
+    priv mark_count: u64,
+    priv unbound_mark_count: u64,
+    priv stroke_count: u64,
+    priv keyframe_count: u64,
+    priv event_count: u64,
+    priv click_count: u64,
+    priv segment_count: u64,
+    priv word_count: u64,
+    priv has_transcript_text: bool,
+    priv has_words: bool,
+    priv has_recording: bool,
+    priv has_audio: bool,
+    priv has_routing: bool,
+    priv has_contact_sheet: bool,
+    priv contact_sheet_ext: Option<str>,
+    priv frame_count: u64,
+    priv clean_frame_count: u64,
+    priv clean_frames_bytes: u64,
+    priv screen_mode: str,
+    priv max_frame_diff: Option<f64>,
+    priv stratum: str,
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct CorpusManifest {
+    priv schema_version: u64,
+    priv generated_at: str,
+    priv roots: Vec<str>,
+    priv total_bundles: u64,
+    @std.Json(rename: "sample32Ids")
+    priv sample32_ids: Vec<str>,
+    priv entries: Vec<ManifestEntry>,
+}
+
+// ---------------------------------------------------------------------------
+// Tolerant JSON DOM helpers (handles loose Rust/Blood Hex v1 fields)
+// ---------------------------------------------------------------------------
+
+priv fn j_parse(text: str) -> std.json.Value fails { EvalError } {
+    try {
+        std.json.decode_value_bytes(text, std.json.MAX_DEPTH)?
+    } catch {
+        b => fail eval_err("invalid JSON: ${b.format()}")
+    }
+}
+
+priv fn j_has(v: std.json.Value, key: str) -> bool {
+    match v {
+        .Object { keys, .. } => {
+            for i in 0..keys.len() {
+                if keys.get(i) == key {
+                    return true
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+priv fn j_get(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    try {
+        .Some(v.get(key)?)
+    } catch {
+        NotFound { .. } => .None
+    }
+}
+
+priv fn j_str(v: std.json.Value, key: str) -> Option<str> {
+    let .Some(fv) = j_get(v, key) else { return .None }
+    match fv {
+        .Str { value } => .Some(value.clone()),
+        _ => .None,
+    }
+}
+
+priv fn j_f64(v: std.json.Value, key: str) -> Option<f64> {
+    let .Some(fv) = j_get(v, key) else { return .None }
+    match fv {
+        .Number { value } => try {
+            .Some(std.num.parse_f64(value.text)?)
+        } catch {
+            std.Malformed { .. } => .None
+        },
+        _ => .None,
+    }
+}
+
+priv fn j_u64(v: std.json.Value, key: str) -> Option<u64> {
+    let .Some(n) = j_f64(v, key) else { return .None }
+    if n < 0.0 || !std.f64.is_finite(n) {
+        return .None
+    }
+    .Some(n.to_u64())
+}
+
+priv fn j_truthy(v: std.json.Value) -> bool {
+    match v {
+        .Null => false,
+        .Bool { value } => value,
+        .Str { value } => !value.is_empty(),
+        .Number { value } => {
+            let n = std.num.parse_f64(value.text) ?? 0.0
+            n != 0.0 && !std.f64.is_nan(n)
+        }
+        .List { .. } => true,
+        .Object { .. } => true,
+    }
+}
+
+priv fn j_list(v: std.json.Value, key: str) -> Vec<std.json.Value> {
+    let .Some(fv) = j_get(v, key) else { return [] }
+    match fv {
+        .List { items } => [items.get(i).clone() for i in 0..items.len()],
+        _ => [],
+    }
+}
+
+priv fn j_str_val(s: str) -> std.json.Value {
+    .Str { value: s.clone() }
+}
+
+priv fn j_num_u64(n: u64) -> std.json.Value {
+    .Number { value: std.json.Number { text: "${n}" } }
+}
+
+priv fn j_num_f64(n: f64) -> std.json.Value {
+    .Number { value: std.json.Number { text: fmt_num(n) } }
+}
+
+priv fn j_list_val(move items: Vec<std.json.Value>) -> std.json.Value {
+    let b = std.buf.new<std.json.Value>()
+    for it in move items {
+        b.push(move it)
+    }
+    .List { items: b }
+}
+
+priv fn parse_annotation(ann: std.json.Value) -> AnnotationPayload {
+    let target: Option<AnnotationTarget> = match j_get(ann, "target") {
+        .Some(tv) => match tv {
+            .Object { .. } => .Some(AnnotationTarget {
+                app: j_str(tv, "app"),
+                bundle_id: j_str(tv, "bundleId"),
+                mode: j_str(tv, "mode"),
+                title: j_str(tv, "title"),
+                window_title: j_str(tv, "windowTitle"),
+                has_window_title_key: j_has(tv, "windowTitle"),
+                url: j_str(tv, "url"),
+            }),
+            _ => .None,
+        },
+        .None => .None,
+    }
+
+    let transcript: Option<AnnotationTranscript> = match j_get(ann, "transcript") {
+        .Some(tr) => match tr {
+            .Object { .. } => {
+                let segs: Vec<TranscriptSegment> = []
+                for sv in j_list(tr, "segments") {
+                    segs.push(TranscriptSegment {
+                        t0: j_f64(sv, "t0") ?? 0.0,
+                        t1: j_f64(sv, "t1") ?? 0.0,
+                        text: j_str(sv, "text") ?? "",
+                    })
+                }
+                let words: Vec<TranscriptWord> = []
+                for wv in j_list(tr, "words") {
+                    words.push(TranscriptWord {
+                        t0: j_f64(wv, "t0") ?? 0.0,
+                        t1: j_f64(wv, "t1") ?? 0.0,
+                        text: j_str(wv, "text") ?? "",
+                    })
+                }
+                .Some(AnnotationTranscript {
+                    text: j_str(tr, "text"),
+                    segments: segs,
+                    words,
+                })
+            }
+            _ => .None,
+        },
+        .None => .None,
+    }
+
+    let marks: Vec<AnnotationMark> = []
+    for mv in j_list(ann, "marks") {
+        let has_on = match j_get(mv, "on") {
+            .Some(ov) => j_truthy(ov),
+            .None => false,
+        }
+        marks.push(AnnotationMark {
+            id: j_str(mv, "id") ?? "",
+            t0: j_f64(mv, "t0") ?? 0.0,
+            t1: j_f64(mv, "t1") ?? 0.0,
+            frame: j_str(mv, "frame"),
+            shape: j_str(mv, "shape"),
+            label: j_str(mv, "label"),
+            has_on,
+        })
+    }
+
+    let keyframes: Vec<AnnotationKeyframe> = []
+    for kv in j_list(ann, "keyframes") {
+        keyframes.push(AnnotationKeyframe {
+            index: j_u64(kv, "index"),
+            t: j_f64(kv, "t") ?? 0.0,
+            file: j_str(kv, "file"),
+            clean_file: j_str(kv, "cleanFile"),
+            mark_id: j_str(kv, "markId"),
+            reason: j_str(kv, "reason"),
+            said: j_str(kv, "said"),
+        })
+    }
+
+    let events: Vec<AnnotationEvent> = []
+    for ev in j_list(ann, "events") {
+        events.push(AnnotationEvent {
+            kind: j_str(ev, "kind"),
+            t: j_f64(ev, "t") ?? 0.0,
+            t1: j_f64(ev, "t1"),
+            x: j_f64(ev, "x"),
+            y: j_f64(ev, "y"),
+            label: j_str(ev, "label"),
+            role: j_str(ev, "role"),
+        })
+    }
+
+    let stroke_count = j_list(ann, "strokes").len()
+    AnnotationPayload {
+        id: j_str(ann, "id"),
+        created_at_ms: j_f64(ann, "createdAtMs") ?? 0.0,
+        duration_ms: j_f64(ann, "durationMs") ?? 0.0,
+        contact_sheet: j_str(ann, "contactSheet"),
+        audio: j_str(ann, "audio"),
+        video: j_str(ann, "video"),
+        has_clean_frames_key: j_has(ann, "cleanFrames"),
+        has_audio_stopped_key: j_has(ann, "audioStoppedAtMs"),
+        target,
+        transcript,
+        marks,
+        stroke_count,
+        keyframes,
+        events,
+    }
+}
+
+priv fn detect_bundle_source(dir: str, ann: AnnotationPayload) -> str needs { std.sys.Fs } {
+    if dir.contains(".blood-hex") {
+        return "blood"
+    }
+    if path_exists(std.path.join(dir, "frames-clean")) {
+        return "blood"
+    }
+    if ann.has_clean_frames_key || ann.has_audio_stopped_key {
+        return "blood"
+    }
+    if ann.target is .Some(t) {
+        if t.mode == .Some("screen") {
+            return "blood"
+        }
+    }
+    if path_exists(std.path.join(dir, "routing.json")) || path_exists(std.path.join(dir, "capture.json")) {
+        return "rust"
+    }
+    if ann.target is .Some(t) {
+        if t.mode == .Some("display") || t.has_window_title_key {
+            return "rust"
+        }
+    }
+    let sheet = ann.contact_sheet.clone() ?? ""
+    if sheet.ends_with(".webp") {
+        return "rust"
+    }
+    "blood"
+}
+
+priv fn list_image_files(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    if !path_exists(dir) {
+        return []
+    }
+    let entries: Vec<std.sys.DirEntry> = try {
+        std.sys.Fs.list(dir)?
+    } catch {
+        std.sys.IoError { .. } => return []
+    }
+    let names: Vec<str> = []
+    for e in entries {
+        let ext = path_extname_lower(e.name)
+        if ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".webp" {
+            names.push(e.name.clone())
+        }
+    }
+    names.sort()
+    [std.path.join(dir, n) for n in names]
+}
+
+priv fn find_contact_sheet(dir: str, ann: AnnotationPayload) -> Option<str> needs { std.sys.Fs } {
+    if ann.contact_sheet is .Some(cs) {
+        if !cs.is_empty() {
+            let p = std.path.join(dir, cs)
+            if path_exists(p) {
+                return .Some(p)
+            }
+        }
+    }
+    for name in ["contact-sheet.png", "contact-sheet.webp", "contact-sheet.jpg", "contact-sheet.jpeg"] {
+        let p = std.path.join(dir, name)
+        if path_exists(p) {
+            return .Some(p)
+        }
+    }
+    .None
+}
+
+priv fn load_bundle(dir: str) -> LoadedBundle needs { std.sys.Fs } fails { EvalError } {
+    let ann_path = std.path.join(dir, "annotation.json")
+    let raw = j_parse(read_text_file(ann_path)?)?
+    let inner = match j_get(raw, "annotation") {
+        .Some(v) => match v {
+            .Object { .. } => v,
+            _ => raw,
+        },
+        .None => raw,
+    }
+    let annotation = parse_annotation(inner)
+    let fallback_id = {
+        let base = path_basename(dir)
+        if base.ends_with(".hexannotation") {
+            base[0..(base.len() - 14)].clone()
+        } else {
+            base
+        }
+    }
+    let id = match annotation.id {
+        .Some(s) => s.clone(),
+        .None => fallback_id,
+    }
+    let source = detect_bundle_source(dir, annotation)
+    let contact_sheet_path = find_contact_sheet(dir, annotation)
+    let video_rel = match annotation.video {
+        .Some(v) => if v.is_empty() { "recording.mp4" } else { v.clone() },
+        .None => "recording.mp4",
+    }
+    let audio_rel = match annotation.audio {
+        .Some(a) => if a.is_empty() { "audio.wav" } else { a.clone() },
+        .None => "audio.wav",
+    }
+    LoadedBundle {
+        dir: dir.clone(),
+        id,
+        source,
+        annotation,
+        contact_sheet_path,
+        frame_paths: list_image_files(std.path.join(dir, "frames")),
+        clean_frame_paths: list_image_files(std.path.join(dir, "frames-clean")),
+        has_recording: path_exists(std.path.join(dir, video_rel)),
+        has_audio: path_exists(std.path.join(dir, audio_rel)),
+        has_routing: path_exists(std.path.join(dir, "routing.json")),
+        has_summary: path_exists(std.path.join(dir, "summary.md")),
+    }
+}
+
+priv fn is_mark_unbound(mark: AnnotationMark, bundle_dir: Option<str>) -> bool needs { std.sys.Fs } {
+    let .Some(f) = mark.frame else { return true }
+    if f.trim().is_empty() {
+        return true
+    }
+    if bundle_dir is .Some(dir) {
+        let direct = std.path.join(dir, f)
+        let in_frames = std.path.join(std.path.join(dir, "frames"), f)
+        if !path_exists(direct) && !path_exists(in_frames) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn sum_file_bytes(paths: [str]) -> u64 needs { std.sys.Fs } {
+    let total: u64 = 0
+    for p in paths {
+        total += file_size(p) ?? 0
+    }
+    total
+}
+
+priv fn load_manifest(path: str) -> CorpusManifest needs { std.sys.Fs } fails { EvalError } {
+    let text = read_text_file(path)?
+    try {
+        std.json.decode<CorpusManifest>(text)?
+    } catch {
+        b => fail eval_err("invalid manifest ${path}: ${b.format()}")
+    }
+}
+
+priv fn transcript_has_text(ann: AnnotationPayload) -> bool {
+    match ann.transcript {
+        .Some(tr) => match tr.text {
+            .Some(t) => !t.trim().is_empty(),
+            .None => false,
+        },
+        .None => false,
+    }
+}

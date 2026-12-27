@@ -1,0 +1,247 @@
+/// Pure-Blood unit tests for Wave 3 Labs state validation, text post-processing pipeline,
+/// Labs view layout/hit-testing, Escape `cancel_any_mode`, immediate tap stop, and
+/// the searchable `Cmd+/` Keyboard Shortcuts sheet.
+namespace hex
+
+priv fn lt_key(code: i32, mods: u32) -> ui.engine.HostEvent {
+    ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods, a: code, b: 0i32, t_ns: 0u64 }
+}
+
+priv fn lt_txt(cp: i32) -> ui.engine.HostEvent {
+    ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: 0u32, a: 0i32, b: cp, t_ns: 0u64 }
+}
+
+test "labs text pipeline: fillers, tech casing, trailing period, clipboard phrase, signature" {
+    assert labs_remove_filler_words("Um, let us uh ship it.") == "Let us ship it."
+    assert labs_remove_filler_words(" um hi") == " hi"
+    assert labs_remove_filler_words("Keep this, um.") == "Keep this."
+    assert labs_remove_filler_words("umbrella is fine") == "umbrella is fine"
+
+    assert labs_normalize_tech_words("push typescript to github on macos with sqlite json.") == "push TypeScript to GitHub on macOS with SQLite JSON."
+    // Never mangle URLs, paths, or snake_case identifiers.
+    assert labs_normalize_tech_words("https://github.com/org/api_v2 and my_json_file") == "https://github.com/org/api_v2 and my_json_file"
+
+    assert labs_strip_trailing_period("Sounds good.") == "Sounds good"
+    assert labs_strip_trailing_period("Wait...") == "Wait..."
+    assert labs_strip_trailing_period("Meet Dr.") == "Meet Dr."
+    assert labs_strip_trailing_period("First sentence. Second.") == "First sentence. Second."
+    assert labs_strip_trailing_period("Line one\nLine two.") == "Line one\nLine two."
+    assert labs_strip_trailing_period(" ok.") == " ok"
+
+    assert labs_text_mentions_phrase("Check Paste Clipboard please", "paste clipboard")
+    assert !labs_text_mentions_phrase("Check paste please", "paste")
+    assert labs_expand_clipboard_phrase("See paste clipboard now", "paste clipboard", "hello world") == "See \"hello world\" now"
+
+    assert labs_append_signature("Hello", "Thanks!", false) == "Hello\nThanks!"
+    assert labs_append_signature("Hello", "Thanks!", true) == "Hello Thanks!"
+    assert labs_append_signature("Hello Thanks!", "Thanks!", true) == "Hello Thanks!"
+    assert labs_append_signature("   ", "Thanks!", false) == "   "
+    assert labs_append_signature("é", "x", false) == "é\nx"
+    assert labs_expand_clipboard_phrase("éé paste clipboard", "paste clipboard", "ok") == "éé \"ok\""
+    assert labs_expand_clipboard_phrase("café", "fe", "ok") == "café"
+    assert labs_remove_filler_words("Line one.\nUm, line two.") == "Line one.\nLine two."
+}
+
+test "labs settings validation, sanitization, and JSON fragment" {
+    assert labs_is_bool_key("keep_on_clipboard")
+    assert labs_is_bool_key("history_stats_strip")
+    assert !labs_is_bool_key("hotkey")
+    assert validate_setting_kv("copy_only", "true") == .Ok("1")
+    assert validate_setting_kv("copy_only", "nope") is .Err
+    assert validate_setting_kv("unload_idle_minutes", "30m") == .Ok("30")
+    assert validate_setting_kv("unload_idle_minutes", "7") is .Err
+    assert validate_setting_kv("signature_text", "  Best,\nAlex  ") == .Ok("Best, Alex")
+    assert validate_setting_kv("clipboard_phrase_text", "oneword") is .Err
+    assert validate_setting_kv("clipboard_phrase_text", "Insert Clip") == .Ok("insert clip")
+    assert validate_setting_kv("clipboard_phrase_text", "   ") == .Ok("paste clipboard")
+
+    let frag = labs_format_json_fragment(LabsSettings { copy_only: true, unload_idle_minutes: 30 }, "Hi \"x\"", "paste clipboard")
+    assert frag.contains("\"copy_only\":true")
+    assert frag.contains("\"unload_idle_minutes\":30")
+    assert frag.contains("\"signature_text\":\"Hi \\\"x\\\"\"")
+}
+
+test "cancel_any_mode and toggle_stop_immediately guard behavior" {
+    let hm = HotkeyMatcher.new(HotkeyBinding.cmd_shift())
+    let mods = MOD_L_CMD | MOD_L_SHIFT
+    assert hm.step(.ModifiersChanged { mask: mods, t_ns: 1_000_000_000 }, false) is HotkeyAction.Start
+    // Default (false): 100 ms in does not swallow or cancel.
+    assert !escape_should_swallow(hm, EscapeEnv { phase: .Recording, now_ns: 1_100_000_000 })
+    assert !escape_should_swallow(hm, EscapeEnv { phase: .ReleaseTail, now_ns: 1_500_000_000 })
+    // Enabled (true): immediate cancel across Recording, ReleaseTail, Finalizing (never when paused).
+    hm.cancel_any_mode = true
+    assert escape_should_swallow(hm, EscapeEnv { phase: .Recording, now_ns: 1_100_000_000, cancel_any_mode: true })
+    assert escape_should_swallow(hm, EscapeEnv { phase: .ReleaseTail, now_ns: 1_100_000_000, cancel_any_mode: true })
+    assert escape_should_swallow(hm, EscapeEnv { phase: .Finalizing, now_ns: 1_100_000_000, cancel_any_mode: true })
+    assert !escape_should_swallow(hm, EscapeEnv { phase: .Recording, paused: true, now_ns: 1_100_000_000, cancel_any_mode: true })
+    assert hm.step(.KeyDown { code: KEY_ESCAPE, mask: 0, is_repeat: false, t_ns: 1_100_000_000 }, true) is HotkeyAction.Cancel { swallow: true }
+
+    let cfg = DictationConfig.default()
+    cfg.toggle_stop_immediately = true
+    let m = DictationMachine.new(cfg)
+    let _ = m.step(.StartRequested { is_tap_mode: true, app_bundle: "com.a", t_ns: 1_000_000_000 })
+    let _ = m.step(.AudioLevel { peak: 0.2, rms: 0.1, speech: true, quiet: false, sample_count: 320, t_ns: 1_200_000_000 })
+    let _ = m.step(.StopRequested { t_ns: 1_300_000_000 })
+    assert m.phase is .Finalizing
+}
+
+test "labs pane layout expands for conditional rows and hits Reset & switches inside clip" {
+    let st = HistoryUiState.new()
+    st.width = DS_WINDOW_W
+    st.height = DS_WINDOW_H
+    let snap = SettingsSnap.of(.HexPearl, HotkeyBinding.cmd_shift())
+    let base_b = labs_content_bottom(st.width, snap)
+    snap.labs.unload_idle = true
+    snap.labs.signature_enabled = true
+    snap.labs.clipboard_phrase_enabled = true
+    assert labs_content_bottom(st.width, snap) > base_b + 150.0
+
+    let rr = labs_reset_rect(st.width)
+    assert labs_pane_click(mut st, snap, rr.x + 8.0, rr.y + 8.0) == .Some(.ResetDefaults)
+    // Click above page clip (other than Reset) is ignored.
+    assert labs_pane_click(mut st, snap, DS_SIDEBAR_W + 40.0, 20.0) is .None
+    // First row in Section 1 toggles keep_on_clipboard.
+    let rx = pane_content_x(st.width) + 40.0
+    let ry = DS_HEADER_H + DS_SPACE_5 + 20.0
+    assert labs_pane_click(mut st, snap, rx, ry) == .Some(.ToggleKeepOnClipboard)
+}
+
+test "shortcuts sheet generated from single table, opens on Cmd+/, filters, and closes on Esc" {
+    let snap = SettingsSnap.of(.HexPearl, HotkeyBinding.cmd_shift())
+    let all = shortcuts_build_entries(snap, CaptureSettings {}, "")
+    assert all.len() > 25
+    let filtered = shortcuts_build_entries_for(snap, CaptureSettings {}, "labs", .Mac)
+    assert filtered.len() == 2 && filtered[0].is_header && filtered[1].keys == "⌘8"
+    let filtered_lin = shortcuts_build_entries_for(snap, CaptureSettings {}, "labs", .Linux)
+    assert filtered_lin.len() == 2 && filtered_lin[1].keys == "Ctrl+8"
+
+    let st = HistoryUiState.new()
+    provide { ui.WindowHost } {
+        assert companion_dispatch(mut st, 0, snap, lt_key(47i32, 1u32)) == .None && st.shortcuts.open
+        let _ = companion_dispatch(mut st, 0, snap, lt_txt(108i32)) // 'l'
+        assert st.shortcuts.field.value == "l"
+        // First Esc clears filter, second closes sheet.
+        let _ = companion_dispatch(mut st, 0, snap, lt_key(27i32, 0u32))
+        assert st.shortcuts.open && st.shortcuts.field.value == ""
+        let _ = companion_dispatch(mut st, 0, snap, lt_key(27i32, 0u32))
+        assert !st.shortcuts.open
+        // Cmd+9 switches to Labs tab.
+        assert companion_dispatch(mut st, 0, snap, lt_key(56i32, 1u32)) == .None && st.tab is .Labs
+        // Sidebar Shortcuts button opens sheet and clears mouse_down.
+        let sr = sidebar_shortcuts_rect(st.height)
+        assert companion_dispatch(mut st, 0, snap, ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0u32, a: ((sr.x + 12.0) * 16.0).to_i32(), b: ((sr.y + 12.0) * 16.0).to_i32(), t_ns: 0u64 }) == .None
+        assert st.shortcuts.open && !st.pointer.mouse_down
+    }
+}
+test "labs key spec table is complete, unique, and round-trips through get/set and JSON" {
+    let specs = labs_key_specs()
+    assert specs.len() == 22
+    for i in 0..specs.len() {
+        for j in (i + 1)..specs.len() {
+            assert specs[i].key != specs[j].key
+        }
+    }
+
+    let (def_l, def_t) = labs_default_state()
+    assert def_l == LabsSettings {}
+    assert def_t.signature_text == ""
+    assert def_t.clipboard_phrase_text == LABS_DEFAULT_CLIP_PHRASE
+    assert labs_default_value("not_a_labs_key") is .None
+    assert labs_get_setting(def_l, def_t, "not_a_labs_key") is .None
+
+    let l = LabsSettings {}
+    let t = LabsTexts {}
+    assert !labs_set_setting(mut l, mut t, "not_a_labs_key", "1")
+    for spec in specs {
+        let want_bool = spec.kind is LabsKeyKind.Bool
+        assert labs_is_bool_key(spec.key) == want_bool
+        assert labs_default_value(spec.key) == .Some(spec.default_val.clone())
+        assert labs_get_setting(def_l, def_t, spec.key) == .Some(spec.default_val.clone())
+        let alt = match spec.kind {
+            LabsKeyKind.Bool => if spec.default_val == "1" { "0" } else { "1" }
+            LabsKeyKind.U32 => "30"
+            LabsKeyKind.Str => if spec.key == "signature_text" { "Best, Alex" } else { "drop clip" }
+        }
+        assert labs_set_setting(mut l, mut t, spec.key, alt)
+        assert labs_get_setting(l, t, spec.key) == .Some(alt)
+    }
+
+    let frag = labs_format_json_fragment(l, t.signature_text, t.clipboard_phrase_text)
+    for spec in specs {
+        assert frag.contains("\"${spec.key}\":")
+    }
+    assert frag.contains("\"history_stats_strip\":false")
+    assert frag.contains("\"unload_idle_minutes\":30")
+    assert frag.contains("\"signature_text\":\"Best, Alex\"")
+    assert frag.contains("\"clipboard_phrase_text\":\"drop clip\"")
+}
+
+test "labs load_labs_settings and la_persist_all_tx round-trip and fall back on invalid values" {
+    provide { std.sys.Host } {
+        let db = history_open(":memory:")?
+        defer { bsqlite.Database.close(move db) }
+
+        let (empty_l, empty_t) = load_labs_settings(mut db)
+        assert empty_l == LabsSettings {}
+        assert empty_t.signature_text == ""
+        assert empty_t.clipboard_phrase_text == LABS_DEFAULT_CLIP_PHRASE
+
+        let custom_l = LabsSettings {
+            copy_only: true,
+            unload_idle: true,
+            unload_idle_minutes: 60,
+            history_stats_strip: false,
+            signature_enabled: true,
+        }
+        let custom_t = LabsTexts { signature_text: "Cheers", clipboard_phrase_text: "insert clip" }
+        assert la_persist_all_tx(mut db, custom_l, custom_t, true, true, "over and out")
+        let (loaded_l, loaded_t) = load_labs_settings(mut db)
+        assert loaded_l == custom_l
+        assert loaded_t.signature_text == "Cheers"
+        assert loaded_t.clipboard_phrase_text == "insert clip"
+        assert load_bool_setting(mut db, "spoken_symbols_enabled", false)
+        assert load_bool_setting(mut db, "stop_phrase_enabled", false)
+        assert load_text_setting(mut db, "stop_phrase_text") == .Some("over and out")
+
+        history_set_setting(mut db, "unload_idle_minutes", "999")?
+        history_set_setting(mut db, "clipboard_phrase_text", "oneword")?
+        history_set_setting(mut db, "signature_text", "  Hi\nThere  ")?
+        history_set_setting(mut db, "copy_only", "no")?
+        let (fb_l, fb_t) = load_labs_settings(mut db)
+        assert fb_l.unload_idle_minutes == LABS_DEFAULT_UNLOAD_MIN
+        assert !fb_l.copy_only
+        assert fb_t.clipboard_phrase_text == LABS_DEFAULT_CLIP_PHRASE
+        assert fb_t.signature_text == "Hi There"
+    }
+}
+
+test "labs_sanitize_single_line strips control chars and truncates on UTF-8 boundaries" {
+    assert labs_sanitize_single_line("  a\r\n\tb  ", 64) == "a b"
+    assert labs_sanitize_single_line("hi\0\u{07}ok\u{7f}!", 64) == "hiok!"
+    assert labs_sanitize_single_line("abcdef", 4) == "abcd"
+    assert labs_sanitize_single_line("aé", 2) == "a"
+    assert labs_sanitize_single_line("aé", 3) == "aé"
+    assert labs_sanitize_single_line("abc", 0) == ""
+    assert labs_sanitize_single_line("   \r\n\t  ", 16) == ""
+}
+
+test "labs_apply_text_pipeline runs enabled passes in order and gates spoken formatting" {
+    let texts = LabsTexts { signature_text: "Best", clipboard_phrase_text: "paste clipboard" }
+    assert labs_apply_text_pipeline("", LabsSettings { filler_words_enabled: true }, texts, "now", false) == ""
+    assert labs_apply_text_pipeline("Um, push typescript.", LabsSettings {}, texts, "now", false) == "Um, push typescript."
+
+    let all_on = LabsSettings {
+        spoken_formatting_enabled: true,
+        filler_words_enabled: true,
+        tech_words_enabled: true,
+        clipboard_phrase_enabled: true,
+        strip_trailing_period: true,
+        signature_enabled: true,
+    }
+    assert labs_apply_text_pipeline("Um, push typescript paste clipboard.", all_on, texts, "now", false) == "Push TypeScript \"now\"\nBest"
+    assert labs_apply_text_pipeline("Um, push typescript paste clipboard.", all_on, texts, "", false) == "Push TypeScript paste clipboard\nBest"
+
+    let spf_only = LabsSettings { spoken_formatting_enabled: true }
+    assert labs_apply_text_pipeline("Hello. New line. Next", spf_only, texts, "", false) == "Hello.\nNext"
+    assert labs_apply_text_pipeline("Hello. New line. Next", spf_only, texts, "", true) == "Hello. New line. Next"
+}

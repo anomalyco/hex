@@ -1,0 +1,62 @@
+/// An app can extend the motion vocabulary without adding a mode or an
+/// intent to the recognizer. Only the provider can interpret a game.* ID.
+namespace hex
+
+@derive(std.Json)
+priv struct Motion {
+    id: str
+    say: Vec<str>
+}
+
+@derive(std.Json)
+pub struct Lexicon {
+    priv motions: Vec<Motion> = []
+    priv hints: Vec<str> = []
+}
+
+pub fn Lexicon.valid(v: Lexicon) -> bool {
+    if v.motions.len() > 24 || v.hints.len() > 64 { return false }
+    for i in 0..v.motions.len() {
+        let m = v.motions[i]
+        if !m.id.starts_with("game.") || m.id.len() < 6 || m.id.len() > 36 ||
+           m.say.len() == 0 || m.say.len() > 8 { return false }
+        for j in 5..m.id.len() {
+            let c = m.id.byte(j)
+            if c != '_' && (c < 'a' || c > 'z') { return false }
+        }
+        for word in m.say {
+            if word.len() == 0 || word.len() > 48 || word != phrase_key(word) { return false }
+            if listen_intent(.Board, word) != .Ignore { return false }
+            for j in 0..i {
+                if v.motions[j].id == m.id { return false }
+                for other in v.motions[j].say { if word == other { return false } }
+            }
+        }
+    }
+    for term in v.hints {
+        if term.len() < 2 || term.len() > 64 || term.contains("\n") || term.contains("\t") || term.contains("\r") { return false }
+    }
+    true
+}
+
+/// Contextual rescore only. A hint cannot enroll a command or trigger a write.
+pub fn Lexicon.vocabulary(v: Lexicon) -> str {
+    let tsv = ""
+    for term in v.hints {
+        if tsv.len() != 0 { tsv.push("\n") }
+        tsv.push(term)
+        tsv.push("\t1\t")
+    }
+    tsv
+}
+
+pub fn Lexicon.match_motion(v: Lexicon, mode: ListenMode, phrase: str) -> ListenIntent {
+    if mode == .Board {
+        for i in 0..v.motions.len() {
+            for name in v.motions[i].say {
+                if name == phrase { return .Motion(i) }
+            }
+        }
+    }
+    surface_command(mode, phrase)
+}

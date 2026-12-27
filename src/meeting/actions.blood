@@ -1,0 +1,501 @@
+/// Live companion UI actions, dictation preemption, and retention sweeps for Blood Hex
+/// Meetings. Calls `host_*` wrappers only; zero direct `hex_host.*` calls.
+namespace hex
+
+priv fn init_live_meetings(mut db: bsqlite.Database, db_path: str) -> LiveMeetingRuntime needs { std.sys.Fs } {
+    let rt = LiveMeetingRuntime.new(load_meeting_settings(mut db, db_path), default_meetings_root_for_db(db_path))
+    if load_text_setting(mut db, "meeting_capsule_corner") is .Some(slug) {
+        rt.capsule_corner = CapsuleCorner.from_slug(slug)
+    }
+    rt
+}
+
+priv fn close_live_meetings(mut rt: LiveMeetingRuntime, now_ms: u64) needs { hex_host.AudioHost, std.sys.Fs } {
+    defer rt.release_writer()
+    if rt.menu_state is .Recording {
+        let _ = stop_live_meeting(mut rt, now_ms)
+    }
+    if rt.menu_state is .Transcribing {
+        meeting_cleanup_spool(rt.active_dir)
+        if read_meeting_manifest(rt.active_dir) is .Ok(m) {
+            m.status = .Interrupted
+            let _ = write_meeting_manifest(rt.active_dir, m)
+        }
+    }
+    if rt.sys_tap_handle != 0 {
+        host_sys_audio_close(rt.sys_tap_handle)
+        rt.sys_tap_handle = 0
+    }
+}
+
+// Screen Recording alone does not grant permission to record system audio.
+priv fn meeting_audio_granted(bits: u64) -> bool { (bits & 3) == 2 }
+
+priv fn clear_saved_toast(mut rt: LiveMeetingRuntime) {
+    rt.saved_toast_id = ""
+    rt.saved_toast_title = ""
+    rt.saved_toast_until_ns = 0
+    rt.saved_toast_duration_sec = 0
+}
+
+/// Parses transcripts for every header-only row (full-text search needs all of them).
+priv fn meeting_hydrate_lines(mut items: Vec<LoadedMeeting>) -> bool needs { std.sys.Fs } {
+    let hydrated = false
+    for item in mut items {
+        if !item.lines_loaded {
+            meeting_ensure_lines(mut item)
+            hydrated = true
+        }
+    }
+    hydrated
+}
+
+/// Loads the selected meeting's transcript on demand and invalidates its cached turns.
+priv fn ensure_selected_meeting_lines(mut ms: MeetingUiState) needs { std.sys.Fs } {
+    let .Some(idx) = meeting_ui_active_index(ms) else { return }
+    if ms.items[idx].lines_loaded { return }
+    meeting_ensure_lines(mut ms.items[idx])
+    ms.items_rev += 1
+    ms.detail_turns_id = ""
+}
+
+/// Hydrates every header-only meeting so an active library search stays lossless.
+priv fn ensure_all_meeting_lines(mut ms: MeetingUiState) needs { std.sys.Fs } {
+    if meeting_hydrate_lines(mut ms.items) { ms.items_rev += 1 }
+}
+
+/// Copies newly decoded `rt.live_lines` (and live speaker labels) into the open meeting detail
+/// when it shows the active recording, bumping `items_rev` so cached detail turns rebuild.
+priv fn sync_active_meeting_live_lines(mut st: HistoryUiState, mut rt: LiveMeetingRuntime) -> bool {
+    if !(rt.menu_state is .Recording) || !meeting_detail_visible(st) { return false }
+    let .Some(active_id) = rt.menu_state.meeting_id() else { return false }
+    let .Some(idx) = meeting_ui_active_index(st.meetings) else { return false }
+    if st.meetings.items[idx].manifest.id != active_id { return false }
+    let same_len = st.meetings.items[idx].lines.len() == rt.live_lines.len()
+    let same_rev = rt.live_synced_rev == rt.live_lines_rev && rt.live_synced_items_rev == st.meetings.items_rev
+    if same_len && same_rev && st.meetings.items[idx].lines_loaded { return false }
+    st.meetings.items[idx].lines = rt.live_lines.clone()
+    st.meetings.items[idx].lines_loaded = true
+    if rt.live_lines.len() > 0 && st.meetings.items[idx].source is .Missing {
+        st.meetings.items[idx].source = .Rolling
+    }
+    if rt.active_manifest is .Some(am) && am.id == active_id {
+        st.meetings.items[idx].manifest.speakers = am.speakers.clone()
+    }
+    st.meetings.items_rev += 1
+    rt.live_synced_rev = rt.live_lines_rev
+    rt.live_synced_items_rev = st.meetings.items_rev
+    sync_meeting_detail_turns_for(mut st.meetings, true)
+    clamp_meeting_detail_scroll(mut st)
+    st.dirty = true
+    true
+}
+
+/// Hydrates the selected meeting when its transcript is on screen (split pane or pushed detail),
+/// then refreshes cached turns and the reading pane's scroll bounds.
+priv fn ensure_visible_meeting_lines(mut st: HistoryUiState) needs { std.sys.Fs } {
+    if !meeting_detail_visible(st) { return }
+    let before = st.meetings.detail_turns_id.clone()
+    let before_sig = st.meetings.detail_turns_sig
+    ensure_selected_meeting_lines(mut st.meetings)
+    sync_meeting_detail_turns_for(mut st.meetings, true)
+    if st.meetings.detail_turns_id != before || st.meetings.detail_turns_sig != before_sig {
+        clamp_meeting_detail_scroll(mut st)
+        st.dirty = true
+    }
+}
+
+/// Resolves a meeting's creation-time UTC offset, preferring the persisted manifest offset
+/// and falling back to the host timezone at `created_at_ms` for legacy manifests.
+priv fn meeting_tz_offset_secs(manifest: MeetingManifest) -> i64 needs { hex_host.AsrHost } {
+    match manifest.created_tz_offset_secs {
+        .Some(off) => off
+        .None => host_local_tz_offset_secs(manifest.created_at_ms)
+    }
+}
+
+/// Populates each meeting row's local UTC offset once per load using its creation-time offset.
+priv fn populate_meeting_tz_offsets(mut items: Vec<LoadedMeeting>) needs { hex_host.AsrHost } {
+    for item in mut items {
+        item.tz_offset_secs = meeting_tz_offset_secs(item.manifest)
+    }
+}
+
+priv fn sync_meetings_ui_tz(mut ms: MeetingUiState, now_u: u64) needs { hex_host.AsrHost } {
+    let ts = if now_u > 0 { now_u } else { host_epoch_ms().to_u64() }
+    ms.now_tz_offset_secs = host_local_tz_offset_secs(ts)
+    ms.now_tz_checked_min = ts / 60_000
+    populate_meeting_tz_offsets(mut ms.items)
+    ms.tz_synced = true
+}
+
+priv fn refresh_meetings_ui_with_tz(mut app: LiveRuntime, now_u: u64)
+    needs { std.sys.Fs, hex_host.AudioHost, hex_host.PasteHost, hex_host.AsrHost }
+{
+    refresh_meetings_ui(mut app, now_u)
+    sync_meetings_ui_tz(mut app.history.meetings, now_u)
+}
+
+/// Syncs `HistoryUiState.meetings` from `LiveMeetingRuntime` + disk manifests (transcripts load lazily).
+priv fn refresh_meetings_ui(mut app: LiveRuntime, now_u: u64) needs { std.sys.Fs, hex_host.AudioHost, hex_host.PasteHost } {
+    app.history.meetings.settings = app.meetings.settings.clone()
+    app.history.meetings.menu_state = app.meetings.menu_state.clone()
+    app.history.meetings.active_offer = app.meetings.active_offer.clone()
+    app.history.meetings.sys_audio_ok = meeting_audio_granted(host_sys_audio_auth_bits())
+    app.history.meetings.calendar_ok = CalendarAuth.from_code(host_calendar_auth()) is .FullAccess
+
+    let active_id = app.meetings.menu_state.meeting_id()
+    let searching = app.history.meetings.search.value.trim().len() > 0
+    let loaded = meeting_list_headers(app.meetings.meetings_root, active_id)
+
+    // Sweep retention-expired finished meetings quietly into the Trash.
+    let expired: Vec<str> = if now_u > 0 {
+        meeting_expired_ids(loaded.view_of(), app.meetings.settings.effective_retention(), now_u)
+    } else {
+        []
+    }
+    if expired.len() > 0 {
+        let exp_set: Map<str, bool> = Map.with_capacity(expired.len())
+        for eid in expired { let _ = Map.put(mut exp_set, eid.clone(), true) }
+        let kept: Vec<LoadedMeeting> = Vec.with_capacity(loaded.len())
+        for m in loaded {
+            let drop = false
+            if Map.lookup_str(exp_set, m.manifest.id) is .Some {
+                if trash_meeting_by_loaded(m) is .Ok { drop = true }
+            }
+            if !drop { kept.push(m.clone()) }
+        }
+        loaded = move kept
+    }
+    if searching { let _ = meeting_hydrate_lines(mut loaded) }
+    app.history.meetings.set_items(move loaded)
+    clamp_meetings_list_scroll(mut app.history)
+    ensure_visible_meeting_lines(mut app.history)
+    clamp_meeting_detail_scroll(mut app.history)
+    app.history.meetings.tz_synced = false
+    app.history.meetings.needs_refresh = false
+    app.history.meetings.loaded_once = true
+    app.history.dirty = true
+}
+
+/// Steps live meeting capture/detection/ASR on each `run_live_app` tick.
+priv fn step_live_meeting_for_app(mut app: LiveRuntime, asr: u64, now_ns: u64, mut db: bsqlite.Database)
+    needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.StatusHost }
+{
+    if app.history.meetings.loaded_once {
+        let now_u = host_epoch_ms().to_u64()
+        let cur_min = now_u / 60_000
+        if !app.history.meetings.tz_synced {
+            sync_meetings_ui_tz(mut app.history.meetings, now_u)
+            app.history.dirty = true
+        } else if cur_min != app.history.meetings.now_tz_checked_min {
+            let off = host_local_tz_offset_secs(now_u)
+            app.history.meetings.now_tz_checked_min = cur_min
+            if off != app.history.meetings.now_tz_offset_secs {
+                app.history.meetings.now_tz_offset_secs = off
+                app.history.dirty = true
+            }
+        }
+    }
+    let visible = app.history_open && app.history.tab is .Meetings
+    if visible && (meetings_is_setup_mode(app.history) || app.history.meetings.subview is .Settings) && now_ns >= app.meetings.next_auth_ns {
+        app.meetings.next_auth_ns = now_ns + 1_000_000_000
+        let granted = meeting_audio_granted(host_sys_audio_auth_bits())
+        let cal_ok = CalendarAuth.from_code(host_calendar_auth()) is .FullAccess
+        if granted != app.history.meetings.sys_audio_ok || cal_ok != app.history.meetings.calendar_ok {
+            app.history.meetings.sys_audio_ok = granted
+            app.history.meetings.calendar_ok = cal_ok
+            app.history.dirty = true
+        }
+    }
+    if !app.meetings.settings.enabled && app.meetings.menu_state is .Idle {
+        meeting_clear_offer(mut app.meetings)
+        meeting_reset_call_state(mut app.meetings)
+        clear_saved_toast(mut app.meetings)
+        app.meetings.last_completed_dir = ""
+        app.meetings.active_reminder = .None
+        if app.meetings.calendar_events.len() > 0 {
+            app.meetings.calendar_events = []
+            app.meetings.calendar_change_gen = 18_446_744_073_709_551_615u64
+            app.meetings.calendar_last_fetch_ns = 0
+            app.menu.last_refresh_ns = 0
+        }
+        if app.meetings.capsule_kind_shown != 0 {
+            let _ = host_meeting_capsule_update(0, app.meetings.capsule_corner.code(), 0, 0, 0, 0.0f32, "", "", "")
+            app.meetings.capsule_kind_shown = 0
+            app.meetings.capsule_flags_shown = 0
+        }
+        if !app.history_open {
+            meeting_expire_copied_note(mut app.history, now_ns)
+        }
+        if !visible || !app.history.meetings.needs_refresh || app.history.dirty { return }
+    }
+    let dict_busy = app.machine.is_active() || (app.retranscribe is .Some)
+    let prev_slug = app.meetings.menu_state.state_slug()
+    let prev_offer = app.meetings.active_offer.clone()
+    let now_ms = host_epoch_ms().to_u64()
+    if app.models.unloaded_idle && app.meetings.pending_chunks.len() > 0 { let _ = labs_ensure_model_loaded(mut app, now_ns) }
+    let m_asr = if asr != 0 { asr } else { app.models.active_handle }
+    step_live_meeting(mut app.meetings, m_asr, dict_busy, mut app.machine.gen, now_ms, now_ns)
+    if app.meetings.last_completed_dir.len() > 0 {
+        let done_dir = app.meetings.last_completed_dir.clone()
+        app.meetings.last_completed_dir = ""
+        if read_meeting_manifest(done_dir) is .Ok(dm) && dm.status is .Complete {
+            app.meetings.saved_toast_id = dm.id.clone()
+            app.meetings.saved_toast_title = meeting_display_title(dm)
+            app.meetings.saved_toast_duration_sec = (dm.duration_ms ?? 0) / 1_000
+            app.meetings.saved_toast_until_ns = meeting_sat_add_u64(now_ns, MEETING_READY_TIMEOUT_NS)
+        }
+    }
+    step_meeting_calendar_and_capsule(mut app, now_ms, now_ns, mut db)
+    if !app.history_open {
+        meeting_expire_copied_note(mut app.history, now_ns)
+    }
+
+    if visible {
+        ensure_visible_meeting_lines(mut app.history)
+        let state_changed = app.meetings.menu_state.state_slug() != prev_slug || app.meetings.active_offer != prev_offer
+        if state_changed { app.history.meetings.needs_refresh = true }
+        // Let a pending tab switch paint first; the scan runs on the next tick.
+        if app.history.meetings.needs_refresh && !app.history.dirty {
+            refresh_meetings_ui_with_tz(mut app, now_ms)
+        } else {
+            app.history.meetings.menu_state = app.meetings.menu_state.clone()
+            if app.meetings.menu_state is .Recording {
+                app.history.dirty = true
+            }
+        }
+        let _ = sync_active_meeting_live_lines(mut app.history, mut app.meetings)
+    }
+}
+
+/// Applies a companion `MeetingUiAction` against `LiveRuntime`, SQLite settings, and disk storage.
+priv fn apply_meeting_ui_action(
+    mut app: LiveRuntime,
+    act: MeetingUiAction,
+    now_ns: u64,
+    mut db: bsqlite.Database,
+) needs { ui.WindowHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.AsrHost, std.sys.Fs } {
+    let now_ms = host_epoch_ms().to_u64()
+    match act {
+        MeetingUiAction.EnableMeetings => {
+            app.meetings.settings.enabled = true
+            save_meeting_settings(mut db, app.meetings.settings)
+            refresh_meetings_ui_with_tz(mut app, now_ms)
+        }
+        MeetingUiAction.RequestMicPermission => {
+            if host_mic_auth() is .NotDetermined {
+                host_mic_request_auth()
+            } else {
+                let _ = host_open_settings_pane(.Microphone)
+            }
+            app.settings.perms_checked_ns = 0
+            app.history.dirty = true
+        }
+        MeetingUiAction.RequestSysAudioPermission => {
+            if (host_sys_audio_auth_bits() & 3) == 1 {
+                let _ = host_open_system_audio_settings()
+            } else {
+                let tap = host_sys_audio_open()
+                if tap != 0 { host_sys_audio_close(tap) }
+            }
+            app.meetings.next_auth_ns = 0
+            app.history.meetings.sys_audio_ok = meeting_audio_granted(host_sys_audio_auth_bits())
+            app.history.dirty = true
+        }
+        MeetingUiAction.RequestCalendarPermission => {
+            let auth = CalendarAuth.from_code(host_calendar_auth())
+            if auth is .NotDetermined {
+                let _ = host_calendar_request_access()
+            } else if !(auth is .FullAccess) {
+                let _ = host_open_calendar_settings()
+            }
+            app.meetings.next_auth_ns = 0
+            app.meetings.next_calendar_poll_ns = 0
+            app.history.meetings.calendar_ok = CalendarAuth.from_code(host_calendar_auth()) is .FullAccess
+            app.history.dirty = true
+        }
+        MeetingUiAction.StartRecording => {
+            let cal_title: Option<str> = match match_active_calendar_event(app.meetings.calendar_events.view_of(), now_ms) {
+                .Some(ev) => .Some(ev.title.clone())
+                .None => .None
+            }
+            match start_live_meeting(mut app.meetings, cal_title, .None, "", now_ms, now_ns) {
+                .Ok(_) => {
+                    app.history.status_note = ""
+                    refresh_meetings_ui_with_tz(mut app, now_ms)
+                }
+                .Err(e) => {
+                    app.history.status_note = e
+                    app.history.dirty = true
+                }
+            }
+        }
+        MeetingUiAction.AcceptOffer => {
+            let (app_opt, pkey): (Option<str>, str) = match app.meetings.active_offer.clone() {
+                .Some(c) => (.Some(c.app_label), c.provider_key)
+                .None => (.None, "")
+            }
+            let cal_title: Option<str> = match match_active_calendar_event(app.meetings.calendar_events.view_of(), now_ms) {
+                .Some(ev) => .Some(ev.title.clone())
+                .None => .None
+            }
+            match start_live_meeting(mut app.meetings, cal_title, app_opt, pkey, now_ms, now_ns) {
+                .Ok(_) => {
+                    app.history.status_note = ""
+                    refresh_meetings_ui_with_tz(mut app, now_ms)
+                }
+                .Err(e) => {
+                    app.history.status_note = e
+                    app.history.dirty = true
+                }
+            }
+        }
+        MeetingUiAction.DismissOffer => {
+            app.meetings.detector.dismiss_offer(now_ms)
+            meeting_clear_offer(mut app.meetings)
+            apply_pure_meeting_ui_state(mut app.history, .DismissOffer)
+        }
+        MeetingUiAction.StopRecording => {
+            match stop_live_meeting(mut app.meetings, now_ms) {
+                .Ok(_) => {
+                    app.history.status_note = ""
+                    refresh_meetings_ui_with_tz(mut app, now_ms)
+                }
+                .Err(e) => {
+                    app.history.status_note = e
+                    app.history.dirty = true
+                }
+            }
+        }
+        MeetingUiAction.SetEnabled
+        | MeetingUiAction.SetDefaultPolicy
+        | MeetingUiAction.SetRetention
+        | MeetingUiAction.ToggleStopOnEnd
+        | MeetingUiAction.ToggleDescriptiveFilenames
+        | MeetingUiAction.ToggleSpeakerNames
+        | MeetingUiAction.CycleProviderPolicy => {
+            let sweep = act is .SetRetention
+            apply_pure_meeting_ui_state(mut app.history, act)
+            app.meetings.settings = app.history.meetings.settings.clone()
+            if !app.meetings.settings.stop_when_call_ends {
+                app.meetings.call_ended_deadline_ns = 0
+            }
+            save_meeting_settings(mut db, app.meetings.settings)
+            if sweep {
+                refresh_meetings_ui_with_tz(mut app, now_ms)
+            } else {
+                app.history.dirty = true
+            }
+        }
+        MeetingUiAction.CommitRename => {
+            if meeting_active_item_index(app.history) is .Some(idx) {
+                let dir = app.history.meetings.items[idx].dir.clone()
+                let next_title = app.history.meetings.title_field.value.trim().clone()
+                match meeting_rename_in_dir_offset(dir, next_title, app.meetings.settings.descriptive_filenames, meeting_tz_offset_secs(app.history.meetings.items[idx].manifest)) {
+                    .Ok(_) => {
+                        app.history.meetings.renaming = false
+                        app.history.meetings.title_field.blur()
+                        app.history.fields_dirty = true
+                        app.history.status_note = "Renamed meeting"
+                        refresh_meetings_ui_with_tz(mut app, now_ms)
+                    }
+                    .Err(e) => {
+                        app.history.status_note = e
+                        app.history.dirty = true
+                    }
+                }
+            }
+        }
+        MeetingUiAction.CopyMarkdown { index } => {
+            if index < app.history.meetings.items.len() {
+                if !app.history.meetings.items[index].lines_loaded {
+                    meeting_ensure_lines(mut app.history.meetings.items[index])
+                    app.history.meetings.items_rev += 1
+                }
+                let m = app.history.meetings.items[index]
+                let md = render_meeting_copy_markdown(m.manifest, m.lines.view_of(), app.meetings.settings.speaker_names, meeting_tz_offset_secs(m.manifest))
+                let ok = host_paste_copy_user(md)
+                if ok {
+                    let mid = m.manifest.id.clone()
+                    app.history.meetings.mark_copied(mid, .Markdown, now_ns)
+                }
+                app.history.status_note = if ok { "Copied Markdown" } else { "Copy failed" }
+                app.history.dirty = true
+            }
+        }
+        MeetingUiAction.CopyAgentPrompt { index } => {
+            if index < app.history.meetings.items.len() {
+                let m = app.history.meetings.items[index]
+                let p = meeting_agent_prompt(m.manifest.id, meeting_display_title(m.manifest), m.in_progress)
+                let ok = host_paste_copy_user(p)
+                if ok {
+                    let mid = m.manifest.id.clone()
+                    app.history.meetings.mark_copied(mid, .AgentPrompt, now_ns)
+                }
+                app.history.status_note = if ok { "Copied agent prompt" } else { "Copy failed" }
+                app.history.dirty = true
+            }
+        }
+        MeetingUiAction.RevealInFinder { index } => {
+            if index < app.history.meetings.items.len() {
+                let m = app.history.meetings.items[index]
+                let (target, is_file) = match m.manifest.export_path {
+                    .Some(ep) => if meeting_file_exists(ep) { (ep.clone(), true) } else { (m.dir.clone(), false) }
+                    .None => (m.dir.clone(), false)
+                }
+                let _ = host_reveal_path(target, is_file)
+            }
+        }
+        MeetingUiAction.TrashMeeting { index } => {
+            if index < app.history.meetings.items.len() {
+                let m = app.history.meetings.items[index]
+                match trash_meeting_by_loaded(m) {
+                    .Ok(_) => {
+                        app.history.meetings.detail_open = false
+                        app.history.meetings.trash_confirm = false
+                        app.history.status_note = if std.os.windows() { "Moved meeting to Recycle Bin" } else { "Moved meeting to Trash" }
+                        refresh_meetings_ui_with_tz(mut app, now_ms)
+                    }
+                    .Err(e) => {
+                        app.history.status_note = e
+                        app.history.dirty = true
+                    }
+                }
+            }
+        }
+        MeetingUiAction.DeleteTurnLine { index, source, start_ms, end_ms } => {
+            if index < app.history.meetings.items.len() {
+                if !app.history.meetings.items[index].lines_loaded {
+                    meeting_ensure_lines(mut app.history.meetings.items[index])
+                    app.history.meetings.items_rev += 1
+                }
+                let m = app.history.meetings.items[index]
+                let keys: Vec<MeetingLineKey> = []
+                for l in m.lines {
+                    if l.source == source && l.start_ms >= start_ms && l.end_ms <= end_ms {
+                        keys.push(MeetingLineKey.of(l))
+                    }
+                }
+                match meeting_delete_lines_in_dir_offset(m.dir, keys.view_of(), meeting_tz_offset_secs(m.manifest)) {
+                    .Ok(n) => {
+                        app.history.status_note = if n > 0 { "Removed ${plural(n.to_i64(), "segment", "segments")}" } else { "" }
+                        refresh_meetings_ui_with_tz(mut app, now_ms)
+                    }
+                    .Err(e) => {
+                        app.history.status_note = e
+                        app.history.dirty = true
+                    }
+                }
+            }
+        }
+        MeetingUiAction.SearchChanged => {
+            if app.history.meetings.search.value.trim().len() > 0 {
+                ensure_all_meeting_lines(mut app.history.meetings)
+            }
+            apply_pure_meeting_ui_state(mut app.history, act)
+        }
+        _ => apply_pure_meeting_ui_state(mut app.history, act)
+    }
+    if app.history.tab is .Meetings { ensure_visible_meeting_lines(mut app.history) }
+}

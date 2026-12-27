@@ -1,0 +1,231 @@
+/// Hex Annotation Router data model: settings, routing context, decisions and delivery records.
+namespace hex
+
+@derive(Copy, Eq, Show)
+pub enum RouterAutoSend { Rules, Confident, Never }
+
+@derive(Copy, Eq, Show)
+pub enum RouterDeliveryMode { Steer, Queue }
+
+@derive(Copy, Eq, Show)
+pub enum RouterMatchReason { Alias, Site, Terminal, App, LastPick, None }
+
+priv struct RouterRule { pattern: str, session: str, title: str = "", server: str = "" }
+
+priv struct RouterConfig {
+    send_captures: bool = true, auto_send: RouterAutoSend = RouterAutoSend.Rules,
+    delivery: RouterDeliveryMode = RouterDeliveryMode.Steer, undo_window_sec: u64 = 12,
+    smart_routing: bool = true,
+    aliases: Vec<RouterRule> = [], sites: Vec<RouterRule> = [], terminals: Vec<RouterRule> = [],
+    apps: Vec<RouterRule> = [], refused_rules: Vec<RouterRule> = [],
+    last_session: str = "", last_title: str = "", last_host: str = "", last_app: str = "",
+}
+
+priv struct RouteInput {
+    app: str = "", bundle_id: str = "", window_title: str = "",
+    url: str = "", cwd: str = "", explicit_alias: str = "",
+}
+
+priv struct OpenCodeSession {
+    id: str, title: str = "", directory: str = "", updated_ms: u64 = 0, busy: bool = false,
+}
+
+@derive(Eq, Show)
+priv enum RouterDecision {
+    Disabled,
+    Deliver { session: str, title: str, reason: RouterMatchReason, via: str },
+    Ask { suggested_session: str, suggested_title: str, reason: RouterMatchReason },
+}
+
+priv struct RouterDeliveryRecord {
+    capture_id: str, bundle_dir: str, session: str, title: str, via: str,
+    sent_at_ms: u64, undo_until_ms: u64, status: str,
+}
+
+pub fn RouterAutoSend.slug(mode: RouterAutoSend) -> str {
+    match mode {
+        RouterAutoSend.Rules => "rules"
+        RouterAutoSend.Confident => "confident"
+        RouterAutoSend.Never => "never"
+    }
+}
+
+pub fn RouterAutoSend.from_slug(raw: str) -> Option<RouterAutoSend> {
+    let t: str = std.text.lower(raw.trim())
+    if t == "rules" { .Some(RouterAutoSend.Rules) }
+    else if t == "confident" { .Some(RouterAutoSend.Confident) }
+    else if t == "never" { .Some(RouterAutoSend.Never) } else { .None }
+}
+
+pub fn RouterDeliveryMode.slug(mode: RouterDeliveryMode) -> str {
+    match mode {
+        RouterDeliveryMode.Steer => "steer"
+        RouterDeliveryMode.Queue => "queue"
+    }
+}
+
+pub fn RouterDeliveryMode.from_slug(raw: str) -> Option<RouterDeliveryMode> {
+    let t: str = std.text.lower(raw.trim())
+    if t == "steer" { .Some(RouterDeliveryMode.Steer) }
+    else if t == "queue" { .Some(RouterDeliveryMode.Queue) } else { .None }
+}
+
+pub fn RouterMatchReason.slug(reason: RouterMatchReason) -> str {
+    match reason {
+        RouterMatchReason.Alias => "alias"
+        RouterMatchReason.Site => "site"
+        RouterMatchReason.Terminal => "terminal"
+        RouterMatchReason.App => "app"
+        RouterMatchReason.LastPick => "last_pick"
+        RouterMatchReason.None => "none"
+    }
+}
+
+priv fn rty_default_config() -> RouterConfig {
+    RouterConfig {
+        send_captures: true, auto_send: RouterAutoSend.Rules, delivery: RouterDeliveryMode.Steer,
+        undo_window_sec: 12, smart_routing: true, aliases: [], sites: [], terminals: [],
+        apps: [], refused_rules: [], last_session: "", last_title: "", last_host: "", last_app: "",
+    }
+}
+
+
+priv fn rty_read_rule(val: std.json.Cursor) -> RouterRule fails { std.json.Bad } {
+    let cur: std.json.Cursor = val
+    let pattern: str = ""
+    let session: str = ""
+    let title: str = ""
+    let server: str = ""
+    loop {
+        match cur.next_field()? {
+            .Some(f) => {
+                if f.key_eq("pattern") { pattern = f.value.as_str()? }
+                else if f.key_eq("session") { session = f.value.as_str()? }
+                else if f.key_eq("title") { title = f.value.as_str()? }
+                else if f.key_eq("server") { server = f.value.as_str()? }
+            }
+            .None => break
+        }
+    }
+    RouterRule { pattern: pattern, session: session, title: title, server: server }
+}
+
+priv fn rty_read_rules(val: std.json.Cursor) -> Vec<RouterRule> fails { std.json.Bad } {
+    let cur: std.json.Cursor = val
+    let out: Vec<RouterRule> = []
+    loop {
+        match cur.next_elem()? {
+            .Some(elem) => out.push(rty_read_rule(elem)?)
+            .None => break
+        }
+    }
+    out
+}
+
+priv fn rty_parse_config_cursor(raw: str) -> Option<RouterConfig> fails { std.json.Bad } {
+    let cfg: RouterConfig = rty_default_config()
+    let bytes: [u8] = raw
+    let cur: std.json.Cursor = std.json.Cursor.new(bytes)
+    loop {
+        match cur.next_field()? {
+            .Some(f) => {
+                if f.key_eq("send_captures") || f.key_eq("sendCaptures") { cfg.send_captures = f.value.as_bool()? }
+                else if f.key_eq("auto_send") || f.key_eq("autoSend") {
+                    let s: str = f.value.as_str()?
+                    if RouterAutoSend.from_slug(s) is .Some(mode) { cfg.auto_send = mode }
+                } else if f.key_eq("delivery") {
+                    let s: str = f.value.as_str()?
+                    if RouterDeliveryMode.from_slug(s) is .Some(mode) { cfg.delivery = mode }
+                } else if f.key_eq("undo_window_sec") || f.key_eq("undoWindowSec") { cfg.undo_window_sec = f.value.as_u64()? }
+                else if f.key_eq("smart_routing") || f.key_eq("smartRouting") { cfg.smart_routing = f.value.as_bool()? }
+                else if f.key_eq("aliases") { cfg.aliases = rty_read_rules(f.value)? }
+                else if f.key_eq("sites") { cfg.sites = rty_read_rules(f.value)? }
+                else if f.key_eq("terminals") { cfg.terminals = rty_read_rules(f.value)? }
+                else if f.key_eq("apps") { cfg.apps = rty_read_rules(f.value)? }
+                else if f.key_eq("refused_rules") || f.key_eq("refusedRules") { cfg.refused_rules = rty_read_rules(f.value)? }
+                else if f.key_eq("last_session") || f.key_eq("lastSession") { cfg.last_session = f.value.as_str()? }
+                else if f.key_eq("last_title") || f.key_eq("lastTitle") { cfg.last_title = f.value.as_str()? }
+                else if f.key_eq("last_host") || f.key_eq("lastHost") { cfg.last_host = f.value.as_str()? }
+                else if f.key_eq("last_app") || f.key_eq("lastApp") { cfg.last_app = f.value.as_str()? }
+            }
+            .None => break
+        }
+    }
+    if !cur.at_end() { return .None }
+    .Some(cfg)
+}
+
+priv fn router_config_parse(raw: str) -> RouterConfig {
+    let parsed: Option<RouterConfig> = try { rty_parse_config_cursor(raw)? } catch { std.json.Bad { .. } => .None }
+    match parsed {
+        .Some(cfg) => cfg
+        .None => rty_default_config()
+    }
+}
+
+priv fn rty_json_rule(r: RouterRule) -> str {
+    "{\"pattern\":\"${json_escape_str(r.pattern)}\",\"session\":\"${json_escape_str(r.session)}\",\"title\":\"${json_escape_str(r.title)}\",\"server\":\"${json_escape_str(r.server)}\"}"
+}
+
+priv fn rty_json_rules(items: [RouterRule]) -> str {
+    let out = "["
+    for i in 0..items.len() {
+        if i > 0 { out.push(",") }
+        let encoded = rty_json_rule(items[i])
+        out.push(encoded)
+    }
+    out.push("]")
+    out
+}
+
+priv fn router_config_serialize(cfg: RouterConfig) -> str {
+    let send_json: str = if cfg.send_captures { "true" } else { "false" }
+    let smart_json: str = if cfg.smart_routing { "true" } else { "false" }
+    let auto_slug: str = cfg.auto_send.slug()
+    let delivery_slug: str = cfg.delivery.slug()
+    let aliases_json: str = rty_json_rules(cfg.aliases.view_of())
+    let sites_json: str = rty_json_rules(cfg.sites.view_of())
+    let terminals_json: str = rty_json_rules(cfg.terminals.view_of())
+    let apps_json: str = rty_json_rules(cfg.apps.view_of())
+    let refused_json: str = rty_json_rules(cfg.refused_rules.view_of())
+    let out = "{\"send_captures\":${send_json}"
+    out.push(",\"auto_send\":\"${auto_slug}\",\"delivery\":\"${delivery_slug}\"")
+    out.push(",\"undo_window_sec\":${cfg.undo_window_sec},\"smart_routing\":${smart_json}")
+    out.push(",\"aliases\":${aliases_json},\"sites\":${sites_json}")
+    out.push(",\"terminals\":${terminals_json},\"apps\":${apps_json}")
+    out.push(",\"refused_rules\":${refused_json}")
+    out.push(",\"last_session\":\"${json_escape_str(cfg.last_session)}\",\"last_title\":\"${json_escape_str(cfg.last_title)}\"")
+    out.push(",\"last_host\":\"${json_escape_str(cfg.last_host)}\",\"last_app\":\"${json_escape_str(cfg.last_app)}\"")
+    out.push("}")
+    out
+}
+/// In-flight non-blocking loopback HTTP operation owned by `RouterRuntime`.
+priv enum RouterPendingOp {
+    PickerProbe {
+        token: u64
+        rdir: str
+        ctx: RouteInput
+        bundle_dir: str
+    }
+    PickerFetch {
+        token: u64
+        rdir: str
+        ctx: RouteInput
+        bundle_dir: str
+    }
+    Deliver {
+        token: u64
+        rdir: str
+        real_bundle: str
+        picker_bundle_dir: str
+        rec: RouterDeliveryRecord
+        created_at_ms: u64
+        ctx: RouteInput
+        remember: bool
+    }
+}
+
+/// Non-blocking annotation router HTTP state stored on `LiveRuntime`.
+priv struct RouterRuntime {
+    pending: Option<RouterPendingOp> = Option<RouterPendingOp>.None
+}

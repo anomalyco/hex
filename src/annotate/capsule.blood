@@ -1,0 +1,754 @@
+/// Post-capture Annotate capsule coordinator: OpenCode session discovery, auto-routing,
+/// "Always" rule persistence (Shift+Return / Shift+click / picker toggle / post-send chip),
+/// and non-blocking post-send Undo (interrupt + revert stage/commit when message_id is known).
+namespace hex
+
+priv const ANNOT_CAPSULE_MAX_SESSIONS: u64 = ROUTER_MAX_SESSIONS
+priv const ANNOT_ACT_DISMISS: u64 = 10
+priv const ANNOT_ACT_COPY: u64 = 11
+priv const ANNOT_ACT_INSPECT: u64 = 12
+priv const ANNOT_ACT_ALWAYS: u64 = 13
+priv const ANNOT_ACT_UNDO: u64 = 14
+priv const ANNOT_ACT_ALWAYS_REMOVE: u64 = 15
+priv const ANNOT_ACT_SEND_BASE: u64 = 100
+priv const ANNOT_ACT_SEND_ALWAYS_BASE: u64 = 10_000
+priv const ANNOT_ACT_SEND_SPAN: u64 = 1_000
+priv const ANNOT_ACT_ALWAYS_SAVE_BASE: u64 = 20_000
+priv const ANNOT_ACT_ALWAYS_SAVE_DEST_STRIDE: u64 = 4
+priv const ANNOT_ACT_ALWAYS_SAVE_SPAN: u64 = 64
+/// How long past its deadline Undo still works. Its ring pauses while the pointer rests on the capsule, for up to
+/// 25 s (`AC_UNDO_STRETCH_MS` in annot_overlay_capsule.h), so a click can come late and still be one it offered.
+priv const ANNOT_UNDO_GRACE_MS: u64 = 30_000
+/// Backstop expiry for a post-send capsule whose dismiss event was missed; wide enough to configure `Always…`.
+priv const ANNOT_SENT_SAFETY_MS: u64 = 180_000
+
+/// Tracks an in-flight or recently delivered capsule send for post-send `Always…` and `Undo`.
+priv struct AnnotSentState {
+    active: bool = false
+    rdir: str = ""
+    capture_id: str = ""
+    session: str = ""
+    session_dir: str = ""
+    title: str = ""
+    message_id: str = ""
+    undo_until_ms: u64 = 0
+    expires_at_ms: u64 = 0
+    always_saved: bool = false
+    scopes: Vec<RouterScopeOption> = []
+    dests: Vec<RouterDestOption> = []
+    saved_scope_idx: u64 = 0
+    saved_dest_idx: u64 = 0
+    saved_kind: RouterScopeKind = RouterScopeKind.App
+    saved_pattern: str = ""
+    // 0 = idle, 1 = interrupt, 2 = revert/stage, 3 = revert/commit, 4 = revert/unstage
+    undo_stage: u64 = 0
+    undo_tok: u64 = 0
+}
+
+priv struct CapsuleDeliverTarget {
+    rdir: str
+    bdir: str
+    session: str
+    session_dir: str = ""
+    raw_title: str
+    remember: bool = false
+    from_rule: bool = false
+    matched_rule: Option<RouterMatchedRule> = .None
+}
+
+/// Decodes an inline `Always…` save action (`20000 + scope_idx * 4 + dest_idx`) into `(scope_idx, dest_idx)`.
+priv fn annot_decode_always_save(act: u64, scope_count: u64, dest_count: u64) -> Option<(u64, u64)> {
+    if act < ANNOT_ACT_ALWAYS_SAVE_BASE || act >= ANNOT_ACT_ALWAYS_SAVE_BASE + ANNOT_ACT_ALWAYS_SAVE_SPAN {
+        return .None
+    }
+    let rel = act - ANNOT_ACT_ALWAYS_SAVE_BASE
+    let s = rel / ANNOT_ACT_ALWAYS_SAVE_DEST_STRIDE
+    let d = rel % ANNOT_ACT_ALWAYS_SAVE_DEST_STRIDE
+    if s < scope_count && d < dest_count { .Some((s, d)) } else { .None }
+}
+
+/// Snapshots distinct visible on-screen user apps at capture start (non-blocking, no prompt).
+priv fn aact_snapshot_visible_apps() -> Vec<RouterAppOption> needs { hex_host.PasteHost } {
+    let tsv = host_screen_list_windows()
+    router_parse_visible_apps_tsv(tsv, 8u64)
+}
+
+/// Decodes a capsule send action (`100+i` plain, `10000+i` send + Always) into `(index, remember)`.
+priv fn annot_decode_capsule_send(act: u64, count: u64) -> Option<(u64, bool)> {
+    if act >= ANNOT_ACT_SEND_ALWAYS_BASE && act < ANNOT_ACT_SEND_ALWAYS_BASE + ANNOT_ACT_SEND_SPAN {
+        let idx = act - ANNOT_ACT_SEND_ALWAYS_BASE
+        return if idx < count { .Some((idx, true)) } else { .None }
+    }
+    if act >= ANNOT_ACT_SEND_BASE && act < ANNOT_ACT_SEND_BASE + ANNOT_ACT_SEND_SPAN {
+        let idx = act - ANNOT_ACT_SEND_BASE
+        return if idx < count { .Some((idx, false)) } else { .None }
+    }
+    .None
+}
+
+/// Formats `sessions_tsv` with an optional `#meta` header (including `scope_kind`) and 5-column rows.
+priv fn annot_format_capsule_sessions_tsv_with_kind(
+    sessions: [OpenCodeSession],
+    suggested_id: str,
+    reason: RouterMatchReason,
+    scope_label: str,
+    scope_kind: str,
+) -> str {
+    let out = std.text.with_capacity(sessions.len() * 128 + 96)
+    let scope = apip_tsv_safe(scope_label)
+    let sk = apip_tsv_safe(scope_kind)
+    if scope.len() > 0 {
+        if sk.len() > 0 {
+            out.push("#meta\tscope=${scope}\tscope_kind=${sk}\n")
+        } else {
+            out.push("#meta\tscope=${scope}\n")
+        }
+    }
+    let sug = suggested_id.trim()
+    let why_lbl = apip_tsv_safe(router_reason_label(reason))
+    for i in 0..sessions.len() {
+        let sid = apip_tsv_safe(sessions[i].id)
+        let st = apip_tsv_safe(sessions[i].title)
+        let sd = apip_tsv_safe(sessions[i].directory)
+        let is_sug = sug.len() > 0 && sessions[i].id.trim() == sug
+        if is_sug {
+            out.push("${sid}\t${st}\t${sd}\t1\t${why_lbl}\n")
+        } else {
+            out.push("${sid}\t${st}\t${sd}\t0\t\n")
+        }
+    }
+    out
+}
+
+/// Formats `sessions_tsv` with an optional `#meta` header and 5-column rows for the Send-to picker.
+priv fn annot_format_capsule_sessions_tsv(sessions: [OpenCodeSession], suggested_id: str, reason: RouterMatchReason, scope_label: str) -> str {
+    annot_format_capsule_sessions_tsv_with_kind(sessions, suggested_id, reason, scope_label, "")
+}
+
+/// Formats the `#meta` header passed to the `AC_SENT` capsule for `Always` and `Undo`.
+priv fn annot_format_capsule_sent_meta(scope_label: str, undo_ms: u64, always_state: u64) -> str {
+    let scope = apip_tsv_safe(scope_label)
+    "#meta\tscope=${scope}\tundo_ms=${undo_ms}\talways=${always_state}\n"
+}
+
+/// Formats `#meta`, `#scope`, and `#dest` TSV lines for the `AC_SENT` inline `Always…` configurator.
+priv fn annot_format_capsule_sent_tsv(sent: AnnotSentState, scope_label: str, scope_kind: str, undo_ms: u64, always_state: u64) -> str {
+    let out = std.text.with_capacity(256 + (sent.scopes.len() + sent.dests.len()) * 128)
+    let scope = apip_tsv_safe(scope_label)
+    let sk = apip_tsv_safe(scope_kind)
+    let ss = if sent.saved_scope_idx < sent.scopes.len() { sent.saved_scope_idx } else { 0u64 }
+    let sd = if sent.saved_dest_idx < sent.dests.len() { sent.saved_dest_idx } else { 0u64 }
+    out.push("#meta\tscope=${scope}\tscope_kind=${sk}\tundo_ms=${undo_ms}\talways=${always_state}\tsaved_scope=${ss}\tsaved_dest=${sd}\n")
+    for i in 0..sent.scopes.len() {
+        let k = rm_scope_kind_slug(sent.scopes[i].kind)
+        let lbl = apip_tsv_safe(sent.scopes[i].label)
+        let det = apip_tsv_safe(sent.scopes[i].detail)
+        let bid = apip_tsv_safe(sent.scopes[i].bundle_id)
+        let def = if sent.scopes[i].is_default { "1" } else { "0" }
+        out.push("#scope\t${k}\t${lbl}\t${det}\t${bid}\t${def}\n")
+    }
+    for j in 0..sent.dests.len() {
+        let k = rm_dest_kind_slug(sent.dests[j].kind)
+        let lbl = apip_tsv_safe(sent.dests[j].label)
+        let det = apip_tsv_safe(sent.dests[j].detail)
+        let def = if sent.dests[j].is_default { "1" } else { "0" }
+        out.push("#dest\t${k}\t${lbl}\t${det}\t${def}\n")
+    }
+    out
+}
+
+priv fn aact_default_scope_idx(scopes: [RouterScopeOption]) -> u64 {
+    for i in 0..scopes.len() {
+        if scopes[i].is_default { return i }
+    }
+    0u64
+}
+
+priv fn aact_find_session_dir(sessions: [OpenCodeSession], session_id: str) -> str {
+    let want = session_id.trim()
+    if want.len() == 0 { return "" }
+    for i in 0..sessions.len() {
+        if sessions[i].id.trim() == want { return sessions[i].directory.trim().clone() }
+    }
+    ""
+}
+
+priv fn aact_push_sent_capsule(sent: AnnotSentState, ctx: RouteInput, home_dir: str, undo_ms: u64) needs { hex_host.StatusHost } {
+    let scope = router_scope_label(ctx, home_dir)
+    let has_any = sent.scopes.len() > 0 || scope.len() > 0
+    let always_state: u64 = if !has_any { 0u64 } else if sent.always_saved { 2u64 } else { 1u64 }
+    let tsv = annot_format_capsule_sent_tsv(sent, scope, router_scope_kind_slug(ctx, home_dir), undo_ms, always_state)
+    host_annot_capsule_set_result(HostAnnotResult { kind: 4u64, title: "Sent to ${sent.title}", sessions_tsv: tsv })
+}
+
+priv fn aact_init_sent_options(
+    mut sent: AnnotSentState,
+    ctx: RouteInput,
+    other_apps: [RouterAppOption],
+    home_dir: str,
+    matched: Option<RouterMatchedRule>,
+    remember: bool,
+) {
+    let scopes = router_rule_scopes(ctx, other_apps, home_dir)
+    let dests = router_rule_dests(RouterDestInput { session_id: sent.session.clone(), session_title: sent.title.clone(), session_dir: sent.session_dir.clone(), home_dir: home_dir.clone() })
+    let def_s = aact_default_scope_idx(scopes.view_of())
+    let s_idx = def_s
+    let d_idx: u64 = 0u64
+    let skind = if scopes.len() > 0 { scopes[def_s].kind } else { RouterScopeKind.App }
+    let spat = ""
+    if matched is .Some(mr) {
+        let (ms, md) = router_select_matched_rule(mut scopes, mut dests, mr, home_dir)
+        s_idx = ms
+        d_idx = md
+        skind = mr.kind
+        spat = mr.pattern.clone()
+    } else if remember && scopes.len() > 0 {
+        skind = scopes[def_s].kind
+        spat = scopes[def_s].key.clone()
+    }
+    sent.scopes = move scopes
+    sent.dests = move dests
+    sent.saved_scope_idx = s_idx
+    sent.saved_dest_idx = d_idx
+    sent.saved_kind = skind
+    sent.saved_pattern = spat
+}
+
+/// Saves an explicit "Always" routing rule to `rdir/config.json` (creating the directory/file if needed).
+priv fn annot_persist_always_rule(rdir: str, ctx: RouteInput, session: str, title: str, home_dir: str) -> bool
+    needs { hex_host.StatusHost, std.sys.Fs }
+{
+    if router_scope_label(ctx, home_dir).len() == 0 || session.trim().len() == 0 { return false }
+    let cfg = router_load_config(rdir)
+    router_learn_choice_with_home(mut cfg, ctx, session, title, true, home_dir)
+    router_save_config(rdir, cfg)
+}
+
+priv fn aact_deliver_capsule(
+    mut app: LiveRuntime,
+    dst: CapsuleDeliverTarget,
+    cfg: RouterConfig,
+    ctx: RouteInput,
+    now_ms: u64,
+) needs { hex_host.StatusHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs } {
+    let stitle = if dst.raw_title.len() > 0 { dst.raw_title.clone() } else { dst.session.clone() }
+    let rec = RouterDeliveryRecord {
+        capture_id: "",
+        bundle_dir: dst.bdir.clone(),
+        session: dst.session.clone(),
+        title: stitle.clone(),
+        via: "capsule",
+        sent_at_ms: now_ms,
+        undo_until_ms: 0u64,
+        status: "pending",
+    }
+    let ep = router_discover_endpoint()
+    match router_deliver_async(mut app, dst.rdir, dst.bdir, rec, ep, cfg.delivery, now_ms, cfg.undo_window_sec, ctx, dst.remember) {
+        .Ok(_) => {
+            app.annot.result_open = true
+            app.annot.result_probe_tok = 0
+            app.annot.result_fetch_tok = 0
+            app.annot.result_ctx = aact_clone_ctx(ctx)
+            let raw_dir = dst.session_dir.trim()
+            let sdir = if raw_dir.len() > 0 { raw_dir.clone() } else { aact_find_session_dir(app.annot.result_sessions.view_of(), dst.session) }
+            let sent = AnnotSentState {
+                active: false, rdir: dst.rdir.clone(), session: dst.session.clone(),
+                session_dir: sdir, title: stitle.clone(), always_saved: dst.remember || dst.from_rule,
+            }
+            aact_init_sent_options(mut sent, ctx, app.annot.result_other_apps.view_of(), app.settings.home_dir, dst.matched_rule, dst.remember)
+            app.annot.sent = move sent
+            host_annot_capsule_set_result(HostAnnotResult { kind: 3u64, title: "Sending to ${stitle}…" })
+        }
+        .Err(e) => {
+            host_annot_capsule_set_result(HostAnnotResult { kind: 5u64, title: e })
+            aact_clear_result(mut app.annot)
+        }
+    }
+}
+
+/// Called by `ract_on_picker_deliver` when a capsule-initiated send succeeds.
+priv fn aact_on_capsule_delivered(
+    mut app: LiveRuntime,
+    rdir: str,
+    rec: RouterDeliveryRecord,
+    ctx: RouteInput,
+    remember: bool,
+    resp_body: str,
+) needs { hex_host.StatusHost } {
+    let prev = std.mem.replace(mut app.annot.sent, AnnotSentState {})
+    let saved = remember || prev.always_saved
+    let undo_ms = if rec.undo_until_ms > rec.sent_at_ms { rec.undo_until_ms - rec.sent_at_ms } else { 0u64 }
+    let msg_id = router_parse_posted_message_id(resp_body) ?? ""
+    let cap_title = if rec.title.len() > 0 { rec.title.clone() } else { rec.session.clone() }
+    let sdir = if prev.session_dir.len() > 0 { prev.session_dir } else { aact_find_session_dir(app.annot.result_sessions.view_of(), rec.session) }
+    let base_ms = if rec.undo_until_ms > 0 { rec.undo_until_ms } else { rec.sent_at_ms }
+    let sent = AnnotSentState {
+        active: true, rdir: rdir.clone(), capture_id: rec.capture_id.clone(),
+        session: rec.session.clone(), session_dir: sdir, title: cap_title, message_id: msg_id,
+        undo_until_ms: rec.undo_until_ms,
+        expires_at_ms: if base_ms > 0 { base_ms + ANNOT_SENT_SAFETY_MS } else { 0u64 },
+        always_saved: saved, scopes: move prev.scopes, dests: move prev.dests,
+        saved_scope_idx: prev.saved_scope_idx, saved_dest_idx: prev.saved_dest_idx,
+        saved_kind: prev.saved_kind, saved_pattern: prev.saved_pattern,
+    }
+    if sent.scopes.len() == 0 || sent.dests.len() == 0 {
+        aact_init_sent_options(mut sent, ctx, app.annot.result_other_apps.view_of(), app.settings.home_dir, .None, saved)
+    }
+    app.annot.result_open = true
+    app.annot.result_ctx = aact_clone_ctx(ctx)
+    aact_push_sent_capsule(sent, ctx, app.settings.home_dir, undo_ms)
+    app.annot.sent = move sent
+}
+
+/// Called by `ract_on_picker_deliver` when a capsule-initiated send fails.
+priv fn aact_on_capsule_failed(mut app: LiveRuntime, err: str) needs { hex_host.StatusHost } {
+    host_annot_capsule_set_result(HostAnnotResult { kind: 5u64, title: err.clone() })
+    aact_clear_result(mut app.annot)
+}
+
+priv fn aact_save_explicit_always(mut app: LiveRuntime, scope_idx: u64, dest_idx: u64, now_ms: u64)
+    needs { hex_host.StatusHost, std.sys.Fs }
+{
+    if !app.annot.sent.active { return }
+    if scope_idx >= app.annot.sent.scopes.len() || dest_idx >= app.annot.sent.dests.len() { return }
+    let rdir = app.annot.sent.rdir.clone()
+    let sc = app.annot.sent.scopes[scope_idx].clone()
+    let ds = app.annot.sent.dests[dest_idx].clone()
+    let cfg = router_load_config(rdir)
+    if app.annot.sent.always_saved && app.annot.sent.saved_pattern.len() > 0 {
+        if !rm_same_rule_key(app.annot.sent.saved_kind, app.annot.sent.saved_pattern, sc.kind, sc.key) {
+            let _ = router_remove_explicit_rule(mut cfg, app.annot.sent.saved_kind, app.annot.sent.saved_pattern)
+        }
+    }
+    if router_save_explicit_rule(mut cfg, sc.kind, sc.key, ds.target, ds.label) && router_save_config(rdir, cfg) {
+        app.annot.sent.always_saved = true
+        app.annot.sent.saved_scope_idx = scope_idx
+        app.annot.sent.saved_dest_idx = dest_idx
+        app.annot.sent.saved_kind = sc.kind
+        app.annot.sent.saved_pattern = sc.key.clone()
+        app.annot.sent.expires_at_ms = now_ms + ANNOT_SENT_SAFETY_MS
+        let left = if app.annot.sent.undo_until_ms > now_ms { app.annot.sent.undo_until_ms - now_ms } else { 0u64 }
+        aact_push_sent_capsule(app.annot.sent, app.annot.result_ctx, app.settings.home_dir, left)
+        app.history.status_note = "Always sending ${sc.label} to ${ds.label}"
+        app.history.dirty = true
+    } else {
+        app.history.status_note = "Could not save routing rule for ${sc.label}"
+        app.history.dirty = true
+    }
+}
+
+priv fn aact_remove_post_send_always(mut app: LiveRuntime, now_ms: u64)
+    needs { hex_host.StatusHost, std.sys.Fs }
+{
+    if !app.annot.sent.active || !app.annot.sent.always_saved { return }
+    let rdir = app.annot.sent.rdir.clone()
+    let kind = app.annot.sent.saved_kind
+    let pat = app.annot.sent.saved_pattern.clone()
+    let si = app.annot.sent.saved_scope_idx
+    if pat.len() == 0 && si < app.annot.sent.scopes.len() {
+        kind = app.annot.sent.scopes[si].kind
+        pat = app.annot.sent.scopes[si].key.clone()
+    }
+    let lbl = if si < app.annot.sent.scopes.len() { app.annot.sent.scopes[si].label.clone() } else { pat.clone() }
+    let cfg = router_load_config(rdir)
+    let _ = router_remove_explicit_rule(mut cfg, kind, pat)
+    if router_save_config(rdir, cfg) {
+        app.annot.sent.always_saved = false
+        app.annot.sent.saved_pattern = ""
+        app.annot.sent.saved_scope_idx = aact_default_scope_idx(app.annot.sent.scopes.view_of())
+        app.annot.sent.saved_dest_idx = 0u64
+        app.annot.sent.expires_at_ms = now_ms + ANNOT_SENT_SAFETY_MS
+        let left = if app.annot.sent.undo_until_ms > now_ms { app.annot.sent.undo_until_ms - now_ms } else { 0u64 }
+        aact_push_sent_capsule(app.annot.sent, app.annot.result_ctx, app.settings.home_dir, left)
+        app.history.status_note = "Removed routing rule for ${lbl}"
+        app.history.dirty = true
+    } else {
+        app.history.status_note = "Could not remove routing rule for ${lbl}"
+        app.history.dirty = true
+    }
+}
+
+priv fn aact_save_post_send_always(mut app: LiveRuntime, now_ms: u64)
+    needs { hex_host.StatusHost, std.sys.Fs }
+{
+    if !app.annot.sent.active || app.annot.sent.always_saved { return }
+    if app.annot.sent.scopes.len() > 0 && app.annot.sent.dests.len() > 0 {
+        let def_s = aact_default_scope_idx(app.annot.sent.scopes.view_of())
+        aact_save_explicit_always(mut app, def_s, 0u64, now_ms)
+        return
+    }
+    let ctx = aact_clone_ctx(app.annot.result_ctx)
+    let scope = router_scope_label(ctx, app.settings.home_dir)
+    let sess = app.annot.sent.session.clone()
+    let title = app.annot.sent.title.clone()
+    if scope.len() == 0 || sess.len() == 0 { return }
+    let ok = annot_persist_always_rule(app.annot.sent.rdir, ctx, sess, title, app.settings.home_dir)
+    if ok {
+        app.annot.sent.always_saved = true
+        app.annot.sent.expires_at_ms = now_ms + ANNOT_SENT_SAFETY_MS
+        let left = if app.annot.sent.undo_until_ms > now_ms { app.annot.sent.undo_until_ms - now_ms } else { 0u64 }
+        aact_push_sent_capsule(app.annot.sent, ctx, app.settings.home_dir, left)
+    }
+    app.history.status_note = if ok { "Always sending ${scope} to ${title}" } else { "Could not save routing rule for ${scope}" }
+    app.history.dirty = true
+}
+
+priv fn aact_finish_undo(mut app: LiveRuntime, kind: u64, title: str, action: str, detail: str, now_ms: u64)
+    needs { hex_host.StatusHost, std.sys.Fs }
+{
+    let rdir = app.annot.sent.rdir.clone()
+    let cid = app.annot.sent.capture_id.clone()
+    let sess = app.annot.sent.session.clone()
+    if rdir.len() > 0 && cid.len() > 0 {
+        let _ = ract_append_log_private(rdir, RouterLogEntry {
+            now_ms,
+            capture_id: cid,
+            action: action.clone(),
+            session: sess,
+            detail: detail.clone(),
+        })
+    }
+    host_annot_capsule_set_result(HostAnnotResult { kind, title: title.clone() })
+    app.history.status_note = title.clone()
+    app.history.dirty = true
+    aact_clear_result(mut app.annot)
+}
+
+/// Resets post-send tracking so a reverted capture returns to the saved/picker capsule without auto-resending.
+priv fn aact_prepare_repick(mut rt: LiveAnnotRuntime) -> bool {
+    if rt.result_bundle_dir.len() == 0 { return false }
+    rt.sent = AnnotSentState {}
+    rt.result_open = true
+    rt.result_skip_auto = true
+    rt.result_probe_tok = 0
+    rt.result_fetch_tok = 0
+    true
+}
+
+/// Logs a successful Undo and returns the capsule to the saved state so the user can pick another session.
+priv fn aact_reopen_after_undo(mut app: LiveRuntime, action: str, detail: str, now_ms: u64)
+    needs { hex_host.StatusHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs }
+{
+    let rdir = app.annot.sent.rdir.clone()
+    let cid = app.annot.sent.capture_id.clone()
+    let sess = app.annot.sent.session.clone()
+    if rdir.len() > 0 && cid.len() > 0 {
+        let _ = ract_append_log_private(rdir, RouterLogEntry {
+            now_ms,
+            capture_id: cid,
+            action: action.clone(),
+            session: sess,
+            detail: detail.clone(),
+        })
+    }
+    app.history.status_note = "Taken back"
+    app.history.dirty = true
+    if !aact_prepare_repick(mut app.annot) {
+        host_annot_capsule_set_result(HostAnnotResult { kind: 4u64, title: "Taken back" })
+        aact_clear_result(mut app.annot)
+        return
+    }
+    if app.annot.result_sessions.len() > 0 {
+        let cfg_dir = if rdir.len() > 0 { rdir } else { router_dir_for_root(capture_root_dir(app.capture)) }
+        let cfg = router_load_config(cfg_dir)
+        let ctx = aact_clone_ctx(app.annot.result_ctx)
+        let (suggested, reason) = match router_decide(cfg, ctx, app.annot.result_sessions.view_of()) {
+            RouterDecision.Deliver { session, reason, .. } => (session.clone(), reason)
+            RouterDecision.Ask { suggested_session, reason, .. } => (suggested_session.clone(), reason)
+            RouterDecision.Disabled => ("", RouterMatchReason.None)
+        }
+        let scope = router_scope_label(ctx, app.settings.home_dir)
+        let sk = router_scope_kind_slug(ctx, app.settings.home_dir)
+        let tsv = annot_format_capsule_sessions_tsv_with_kind(app.annot.result_sessions.view_of(), suggested, reason, scope, sk)
+        aact_show_saved(app.annot, "", tsv)
+        return
+    }
+    let ep = router_discover_endpoint()
+    let ftok = host_loopback_http_submit(
+        "GET", std.text.lower(ep.host.trim()), ep.port,
+        ROUTER_SESSIONS_QUERY_PATH, ep.auth, "", ROUTER_SESSIONS_TIMEOUT_MS,
+    )
+    app.annot.result_fetch_tok = ftok
+    aact_show_saved(app.annot, if ftok != 0 { "Checking OpenCode…" } else { "OpenCode offline" }, "")
+}
+
+/// The moment an Undo click at `now_ms` counts as made.
+priv fn annot_undo_click_ms(now_ms: u64, until_ms: u64) -> u64 {
+    if now_ms > until_ms && now_ms - until_ms <= ANNOT_UNDO_GRACE_MS { until_ms } else { now_ms }
+}
+
+priv fn aact_begin_capsule_undo(mut app: LiveRuntime, now_ms: u64)
+    needs { hex_host.StatusHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs }
+{
+    if !app.annot.sent.active || app.annot.sent.undo_stage != 0 { return }
+    let rdir = app.annot.sent.rdir.clone()
+    let cid = app.annot.sent.capture_id.clone()
+    let sess = app.annot.sent.session.clone()
+    if sess.len() == 0 || !ract_is_safe_session_id(sess) {
+        aact_finish_undo(mut app, 5u64, "Couldn't undo", "undo_failed", "invalid session", now_ms)
+        return
+    }
+    let until_ms = app.annot.sent.undo_until_ms
+    let clicked_ms = annot_undo_click_ms(now_ms, until_ms)
+    if cid.len() > 0 {
+        match router_take_undo(rdir, cid, clicked_ms) {
+            .Ok(_) => ()
+            .Err(e) => {
+                if e == "too-old" {
+                    aact_finish_undo(mut app, 5u64, "Too late to undo", "undo_too_old", e, now_ms)
+                    return
+                }
+            }
+        }
+    } else if until_ms > 0 && clicked_ms > until_ms {
+        aact_finish_undo(mut app, 5u64, "Too late to undo", "undo_too_old", "expired", now_ms)
+        return
+    }
+    let ep = router_discover_endpoint()
+    let tok = host_loopback_http_submit(
+        "POST", std.text.lower(ep.host.trim()), ep.port,
+        "/api/session/${sess}/interrupt?resume=false", ep.auth, "{}", 1500,
+    )
+    if tok == 0 {
+        aact_finish_undo(mut app, 5u64, "Couldn't undo (OpenCode unreachable)", "undo_failed", "submit", now_ms)
+        return
+    }
+    app.annot.sent.undo_stage = 1u64
+    app.annot.sent.undo_tok = tok
+    host_annot_capsule_set_result(HostAnnotResult { kind: 3u64, title: "Taking back…" })
+}
+
+priv fn aact_step_capsule_undo(mut app: LiveRuntime, now_ms: u64)
+    needs { hex_host.StatusHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs }
+{
+    let tok = app.annot.sent.undo_tok
+    if tok == 0 { return }
+    let res = host_loopback_http_poll(tok)
+    if res is AsyncHttpPoll.Pending { return }
+    app.annot.sent.undo_tok = 0
+    let status: u64 = match res {
+        AsyncHttpPoll.Done { status, .. } => status
+        AsyncHttpPoll.Pending | AsyncHttpPoll.Failed => 0u64
+    }
+    let stage = app.annot.sent.undo_stage
+    let sess = app.annot.sent.session.clone()
+    let title = app.annot.sent.title.clone()
+    let msg_id = app.annot.sent.message_id.clone()
+    let ep = router_discover_endpoint()
+    let chost = std.text.lower(ep.host.trim())
+
+    if stage == 1u64 {
+        if status == 404 {
+            aact_reopen_after_undo(mut app, "undo_gone", "session 404", now_ms)
+            return
+        }
+        if status < 200 || status >= 300 {
+            aact_finish_undo(mut app, 5u64, "Couldn't undo (OpenCode unreachable)", "undo_failed", "interrupt ${status}", now_ms)
+            return
+        }
+        if msg_id.len() == 0 {
+            aact_finish_undo(mut app, 4u64, "Interrupted ${title} (message kept)", "undo_interrupted", "no message id", now_ms)
+            return
+        }
+        let body = "{\"messageID\":\"${msg_id}\"}"
+        let ntok = host_loopback_http_submit("POST", chost, ep.port, "/api/session/${sess}/revert/stage", ep.auth, body, 1500)
+        if ntok == 0 {
+            aact_finish_undo(mut app, 4u64, "Interrupted ${title} (message kept)", "undo_interrupted", "stage submit", now_ms)
+            return
+        }
+        app.annot.sent.undo_stage = 2u64
+        app.annot.sent.undo_tok = ntok
+        return
+    }
+    if stage == 2u64 {
+        if status == 404 {
+            aact_reopen_after_undo(mut app, "undo_gone", "stage 404", now_ms)
+            return
+        }
+        if status < 200 || status >= 300 {
+            aact_finish_undo(mut app, 5u64, "Couldn't revert — already started in ${title}", "undo_too_late", "stage ${status}", now_ms)
+            return
+        }
+        let ntok = host_loopback_http_submit("POST", chost, ep.port, "/api/session/${sess}/revert/commit", ep.auth, "{}", 1500)
+        if ntok == 0 {
+            let _ = host_loopback_http_submit("DELETE", chost, ep.port, "/api/session/${sess}/revert", ep.auth, "", 1000)
+            aact_finish_undo(mut app, 5u64, "Couldn't finish revert in ${title}", "undo_failed", "commit submit", now_ms)
+            return
+        }
+        app.annot.sent.undo_stage = 3u64
+        app.annot.sent.undo_tok = ntok
+        return
+    }
+    if stage == 3u64 {
+        if (status >= 200 && status < 300) || status == 404 {
+            aact_reopen_after_undo(mut app, "undo_reverted", msg_id, now_ms)
+            return
+        }
+        let ntok = host_loopback_http_submit("DELETE", chost, ep.port, "/api/session/${sess}/revert", ep.auth, "", 1000)
+        if ntok != 0 {
+            app.annot.sent.undo_stage = 4u64
+            app.annot.sent.undo_tok = ntok
+            return
+        }
+        aact_finish_undo(mut app, 5u64, "Couldn't finish revert in ${title}", "undo_failed", "commit ${status}", now_ms)
+        return
+    }
+    aact_finish_undo(mut app, 5u64, "Couldn't revert — message kept in ${title}", "undo_unstaged", "cleared staged revert", now_ms)
+}
+
+priv fn aact_step_result(mut app: LiveRuntime, now_ms: u64)
+    needs { hex_host.PasteHost, hex_host.StatusHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs }
+{
+    if app.annot.sent.undo_tok != 0 {
+        aact_step_capsule_undo(mut app, now_ms)
+        if !app.annot.result_open { return }
+    }
+    if app.annot.result_probe_tok != 0 {
+        let probe_res = host_loopback_http_poll(app.annot.result_probe_tok)
+        if !(probe_res is AsyncHttpPoll.Pending) {
+            app.annot.result_probe_tok = 0
+            let ok = match probe_res {
+                AsyncHttpPoll.Done { status, body } => status >= 200 && status < 300 && router_parse_opencode_info_ok(body)
+                AsyncHttpPoll.Pending | AsyncHttpPoll.Failed => false
+            }
+            if ok {
+                let ep = router_discover_endpoint()
+                let ftok = host_loopback_http_submit(
+                    "GET", std.text.lower(ep.host.trim()), ep.port,
+                    ROUTER_SESSIONS_QUERY_PATH, ep.auth, "", ROUTER_SESSIONS_TIMEOUT_MS,
+                )
+                app.annot.result_fetch_tok = ftok
+                if ftok == 0 { aact_show_saved(app.annot, "OpenCode offline", "") }
+            } else {
+                aact_show_saved(app.annot, "OpenCode offline", "")
+            }
+        }
+    }
+    if app.annot.result_fetch_tok != 0 {
+        let fetch_res = host_loopback_http_poll(app.annot.result_fetch_tok)
+        let fetch_body: Option<str> = .None
+        if !(fetch_res is AsyncHttpPoll.Pending) {
+            app.annot.result_fetch_tok = 0
+            fetch_body = match fetch_res {
+                AsyncHttpPoll.Done { status, body } => if status >= 200 && status < 300 { .Some(body) } else { .None }
+                AsyncHttpPoll.Pending | AsyncHttpPoll.Failed => .None
+            }
+            if fetch_body is .None { aact_show_saved(app.annot, "OpenCode offline", "") }
+        }
+        if fetch_body is .Some(body) {
+            let sessions = router_parse_opencode_sessions_json(body)
+            let rdir = router_dir_for_root(capture_root_dir(app.capture))
+            let cfg = router_load_config(rdir)
+            let ctx = aact_clone_ctx(app.annot.result_ctx)
+            let decide = router_decide(cfg, ctx, sessions.view_of())
+            let (suggested, auto_session, auto_title, reason, is_rule_reason) = match decide {
+                RouterDecision.Deliver { session, title, reason, .. } => {
+                    let is_rule = !(reason is .LastPick) && !(reason is .None) && !(reason is .Alias)
+                    (session.clone(), session.clone(), title.clone(), reason, is_rule)
+                }
+                RouterDecision.Ask { suggested_session, reason, .. } => (suggested_session.clone(), "", "", reason, false)
+                RouterDecision.Disabled => ("", "", "", RouterMatchReason.None, false)
+            }
+            if !app.annot.result_skip_auto && router_config_exists(rdir) && cfg.send_captures && auto_session.len() > 0 {
+                let bdir = app.annot.result_bundle_dir.clone()
+                let sdir = aact_find_session_dir(sessions.view_of(), auto_session)
+                let matched: Option<RouterMatchedRule> = if is_rule_reason { router_find_matched_rule(cfg, ctx, sessions.view_of(), reason) } else { .None }
+                let from_rule = matched is .Some
+                aact_deliver_capsule(
+                    mut app,
+                    CapsuleDeliverTarget { rdir, bdir, session: auto_session, session_dir: sdir, raw_title: auto_title.trim().clone(), remember: false, from_rule, matched_rule: matched },
+                    cfg, ctx, now_ms,
+                )
+                return
+            }
+            let rank = router_rank_sessions(sessions.view_of(), suggested, ANNOT_CAPSULE_MAX_SESSIONS)
+            let scope = router_scope_label(ctx, app.settings.home_dir)
+            let sk = router_scope_kind_slug(ctx, app.settings.home_dir)
+            let tsv = annot_format_capsule_sessions_tsv_with_kind(rank.view_of(), suggested, reason, scope, sk)
+            let detail = if rank.len() == 0 { "No open sessions" } else { "" }
+            app.annot.result_sessions = move rank
+            aact_show_saved(app.annot, detail, tsv)
+        }
+    }
+    let iters: u64 = 0
+    while app.annot.result_open && !app.capture.rec_hud_annot_on && iters < 16 {
+        iters += 1
+        let act = host_annot_overlay_poll_action()
+        if act == 0 { break }
+        if act == ANNOT_ACT_DISMISS {
+            aact_clear_result(mut app.annot)
+        } else if act == ANNOT_ACT_COPY {
+            let _ = host_paste_copy_user(app.annot.result_summary_md)
+            app.history.status_note = "Copied annotation summary"
+            app.history.dirty = true
+        } else if act == ANNOT_ACT_INSPECT {
+            if app.annot.result_sheet_path.len() > 0 {
+                let _ = host_reveal_path(app.annot.result_sheet_path, true)
+            } else if app.annot.result_bundle_dir.len() > 0 {
+                let _ = host_reveal_path(app.annot.result_bundle_dir, true)
+            }
+        } else if act == ANNOT_ACT_ALWAYS {
+            aact_save_post_send_always(mut app, now_ms)
+        } else if act == ANNOT_ACT_ALWAYS_REMOVE {
+            aact_remove_post_send_always(mut app, now_ms)
+        } else if act == ANNOT_ACT_UNDO {
+            aact_begin_capsule_undo(mut app, now_ms)
+        } else if annot_decode_always_save(act, app.annot.sent.scopes.len(), app.annot.sent.dests.len()) is .Some((si, di)) {
+            aact_save_explicit_always(mut app, si, di, now_ms)
+        } else if annot_decode_capsule_send(act, app.annot.result_sessions.len()) is .Some((idx, remember)) {
+            let sess_id = app.annot.result_sessions[idx].id.trim().clone()
+            let sess_dir = app.annot.result_sessions[idx].directory.trim().clone()
+            let raw_title = app.annot.result_sessions[idx].title.trim().clone()
+            let bdir = app.annot.result_bundle_dir.clone()
+            let ctx = aact_clone_ctx(app.annot.result_ctx)
+            let rdir = router_dir_for_root(capture_root_dir(app.capture))
+            let cfg = router_load_config(rdir)
+            aact_deliver_capsule(
+                mut app,
+                CapsuleDeliverTarget { rdir, bdir, session: sess_id, session_dir: sess_dir, raw_title, remember, from_rule: false },
+                cfg, ctx, now_ms,
+            )
+        }
+    }
+    // Safety expiry so a dismissed/hidden post-send capsule never keeps the live loop fast forever.
+    if app.annot.result_open && app.annot.sent.active && app.annot.sent.undo_stage == 0 {
+        let exp = app.annot.sent.expires_at_ms
+        let until = app.annot.sent.undo_until_ms
+        let cap_ms = if exp > 0 { exp } else if until > 0 { until + ANNOT_SENT_SAFETY_MS } else { 0u64 }
+        if cap_ms > 0 && now_ms > cap_ms { aact_clear_result(mut app.annot) }
+    }
+}
+
+test "Undo works for as long as its paused ring can be on screen" {
+    let until: u64 = 12_000
+    assert annot_undo_click_ms(9_000, until) == 9_000 && annot_undo_click_ms(until + 25_000, until) == until
+    assert annot_undo_click_ms(until + ANNOT_UNDO_GRACE_MS + 1, until) > until
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-annot-undo-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+        assert router_save_undo(dir, RouterDeliveryRecord {
+            capture_id: "cap-1", bundle_dir: "/tmp/b", session: "ses_1", title: "Docs", via: "capsule",
+            sent_at_ms: 0, undo_until_ms: until, status: "sent",
+        })
+        assert router_take_undo(dir, "cap-1", annot_undo_click_ms(until + 25_000, until)) is .Ok
+    }
+}
+
+test "Undo repick keeps the saved capture and blocks auto-resend" {
+    let rt = LiveAnnotRuntime {
+        result_open: true,
+        result_bundle_dir: "/tmp/cap.hexannotation",
+        result_snippet: "Fix the button",
+        result_sessions: [OpenCodeSession { id: "ses_1", title: "Docs" }],
+        result_probe_tok: 7,
+        result_fetch_tok: 8,
+        sent: AnnotSentState { active: true, session: "ses_1", undo_stage: 3 },
+    }
+    assert aact_prepare_repick(mut rt)
+    assert rt.result_open && rt.result_skip_auto && !rt.sent.active && rt.sent.undo_stage == 0
+    assert rt.result_probe_tok == 0 && rt.result_fetch_tok == 0
+    assert rt.result_bundle_dir == "/tmp/cap.hexannotation" && rt.result_sessions.len() == 1
+    let empty = LiveAnnotRuntime {}
+    assert !aact_prepare_repick(mut empty)
+}

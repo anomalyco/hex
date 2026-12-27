@@ -1,0 +1,229 @@
+/// Pure-Blood ASR model catalog, family classification, chunk-window budgets, compute-device
+/// preference, and read-only multi-directory GGUF + `.verified.json` receipt discovery.
+/// Strictly read-only on `~/Library/Application Support/hex/models/` and `~/.cache/huggingface/hub/`.
+namespace hex
+
+@derive(Copy, Eq, Show)
+pub enum ModelFamily {
+    Parakeet
+    Cohere
+    Qwen3
+    Whisper
+    SenseVoice
+    Unknown
+}
+
+@derive(Copy, Eq, Show)
+pub enum ComputeDevice {
+    Auto
+    Metal
+    Cpu
+}
+
+pub fn ComputeDevice.slug(d: ComputeDevice) -> str {
+    match d {
+        ComputeDevice.Auto => "auto"
+        ComputeDevice.Metal => "metal"
+        ComputeDevice.Cpu => "cpu"
+    }
+}
+
+
+pub fn ComputeDevice.from_slug(s: str) -> Option<ComputeDevice> {
+    let t = s.trim()
+    if t == "auto" || t == "" { .Some(.Auto) }
+    else if t == "metal" || t == "gpu" { .Some(.Metal) }
+    else if t == "cpu" { .Some(.Cpu) }
+    else { .None }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn ComputeDevice.use_gpu(d: ComputeDevice) -> bool {
+    !(d is .Cpu)
+}
+
+pub fn ModelFamily.slug(f: ModelFamily) -> str {
+    match f {
+        ModelFamily.Parakeet => "parakeet"
+        ModelFamily.Cohere => "cohere"
+        ModelFamily.Qwen3 => "qwen"
+        ModelFamily.Whisper => "whisper"
+        ModelFamily.SenseVoice => "sensevoice"
+        ModelFamily.Unknown => "unknown"
+    }
+}
+
+/// Classifies a GGUF model filename/path into its ASR architecture family.
+priv fn model_family_from_name(name_or_path: str) -> ModelFamily {
+    let low = std.text.lower(path_basename(name_or_path))
+    if low.contains("parakeet") || low.contains("nemotron") || low.contains("nemo") {
+        .Parakeet
+    } else if low.contains("cohere") {
+        .Cohere
+    } else if low.contains("qwen") {
+        .Qwen3
+    } else if low.contains("whisper") || low.contains("distil-large") || low.contains("large-v") || low.contains("ggml-medium") || low.contains("ggml-small") || low.contains("ggml-tiny") || low.contains("ggml-base") {
+        .Whisper
+    } else if low.contains("sensevoice") || low.contains("funasr") {
+        .SenseVoice
+    } else {
+        .Unknown
+    }
+}
+
+/// Default single-pass chunk window (milliseconds) for a model family, conservatively sized so
+/// long dictations split cleanly inside natural pauses before encoder positional/context limits.
+@budget(max_heap_allocs: 0)
+priv fn model_default_chunk_ms(fam: ModelFamily) -> u64 {
+    match fam {
+        ModelFamily.Whisper => 28_000
+        ModelFamily.SenseVoice => 28_000
+        ModelFamily.Cohere => 32_000
+        ModelFamily.Parakeet => 45_000
+        ModelFamily.Qwen3 => 45_000
+        ModelFamily.Unknown => 30_000
+    }
+}
+
+/// Effective single-pass window in 16 kHz samples, honoring native `caps.max_audio_ms` if tighter.
+@budget(max_heap_allocs: 0)
+priv fn model_effective_chunk_samples(fam: ModelFamily, native_max_audio_ms: u64) -> u64 {
+    let def_ms = model_default_chunk_ms(fam)
+    let ms = if native_max_audio_ms >= 5_000 && native_max_audio_ms < def_ms {
+        native_max_audio_ms - 1_000
+    } else {
+        def_ms
+    }
+    ms * 16
+}
+
+/// Selects the Cleanup v3 `<asr:*>` conditioning prefix matching the active speech model family.
+@budget(max_heap_allocs: 0)
+priv fn model_cleanup_asr(fam: ModelFamily) -> CleanupAsr {
+    match fam {
+        ModelFamily.Qwen3 => CleanupAsr.Qwen3
+        ModelFamily.Parakeet | ModelFamily.Cohere | ModelFamily.Whisper | ModelFamily.SenseVoice | ModelFamily.Unknown => CleanupAsr.Parakeet
+    }
+}
+
+/// True when the model family natively supports streaming incremental decoding in `transcribe.cpp`.
+@budget(max_heap_allocs: 0)
+priv fn model_family_streams(fam: ModelFamily) -> bool {
+    fam is .Parakeet
+}
+
+/// Minimum offline clip window (1.5 s @ 16 kHz) plus 400 ms trailing silence (Hex #657)
+/// so Parakeet Unified English always keeps its final word and closing punctuation.
+priv const OFFLINE_MIN_SAMPLES: u64 = 24_000
+priv const OFFLINE_TRAILING_SILENCE_SAMPLES: u64 = 6_400
+
+@budget(max_heap_allocs: 0)
+priv fn offline_padded_len(n: u64) -> u64 {
+    let base = if n < OFFLINE_MIN_SAMPLES { OFFLINE_MIN_SAMPLES } else { n }
+    base + OFFLINE_TRAILING_SILENCE_SAMPLES
+}
+
+/// Decides whether a live dictation take opens a streaming session.
+/// Matches Hex #1933: when the HUD does not render live partial words, Parakeet's chunked
+/// buffered stream drops trailing words/punctuation and is slower than whole-clip offline
+/// (`blood-par` + 2-worker `blood-i8`), so Parakeet always decodes whole-clip offline +
+/// background `LivePauseCapture` for >12 s takes.
+@budget(max_heap_allocs: 0)
+pub fn ModelFamily.allows_live_stream(fam: ModelFamily) -> bool {
+    !(fam is .Parakeet)
+}
+
+@derive(Copy, Eq, Show)
+priv enum CatalogSource {
+    Hex
+    BloodHex
+    Custom
+}
+
+/// Rich discovered GGUF catalog entry.
+priv struct CatalogModel {
+    path: str
+    filename: str
+    display_name: str
+    family: ModelFamily
+    size_mb: u64
+    verified: bool
+    active: bool
+    source: CatalogSource
+}
+
+/// Checks whether a read-only `.verified.json` receipt exists beside `model_path` (never writes).
+priv fn model_has_verified_receipt(model_path: str) -> bool needs { std.sys.Fs } {
+    let rec_a = "${model_path}.verified.json"
+    let ok_a: bool = try {
+        let _ = std.sys.Fs.stat(rec_a)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if ok_a { return true }
+    if model_path.len() > 5 && ends_with_ci(model_path, ".gguf") {
+        let stem = model_path[0..(model_path.len() - 5)]
+        let rec_b = "${stem}.verified.json"
+        return try {
+            let _ = std.sys.Fs.stat(rec_b)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+    }
+    false
+}
+
+/// Discovers local GGUF speech models read-only across an already-resolved `hex_models_dir`,
+/// optional `blood_hex_home/models`, and `active_path`'s parent directory.
+priv fn discover_catalog_models_in(hex_models_dir: str, blood_hex_home: str, active_path: str) -> Vec<CatalogModel> needs { std.sys.Fs } {
+    let out: Vec<CatalogModel> = []
+    let scanned: Vec<ScannedModel> = []
+    for spec in collect_model_search_dirs_in(hex_models_dir, blood_hex_home, active_path) {
+        let before = scanned.len()
+        scan_gguf_models_in_dir(spec.dir, mut scanned)
+        for i in before..scanned.len() {
+            let s = scanned[i]
+            out.push(CatalogModel {
+                path: s.path.clone(),
+                filename: s.filename.clone(),
+                display_name: s.display_name.clone(),
+                family: model_family_from_name(s.filename),
+                size_mb: s.size_mb,
+                verified: model_has_verified_receipt(s.path),
+                active: path_eq(s.path, active_path),
+                source: spec.source,
+            })
+        }
+    }
+    out
+}
+
+/// Discovers local GGUF speech models read-only across Hex, optional `blood_hex_home/models`,
+/// and `active_path`'s parent directory using the shared model scanner.
+priv fn discover_catalog_models_with_home(home_dir: str, blood_hex_home: str, active_path: str) -> Vec<CatalogModel> needs { std.sys.Fs } {
+    let hex_models = if home_dir.len() > 0 { shared_models_dir(home_dir) } else { "" }
+    discover_catalog_models_in(hex_models, blood_hex_home, active_path)
+}
+
+/// Resolves a user query (family alias like `"parakeet"` / `"cohere"` / `"qwen"`, filename, or full path)
+/// against the discovered catalog.
+priv fn resolve_model_query(query: str, models: [CatalogModel]) -> Option<CatalogModel> {
+    let trimmed = query.trim()
+    if trimmed.len() == 0 { return .None }
+    for m in models {
+        if path_eq(m.path, trimmed) || std.text.eq_fold(m.path, trimmed) || std.text.eq_fold(m.filename, trimmed) {
+            return .Some(CatalogModel {
+                path: m.path.clone(), filename: m.filename.clone(), display_name: m.display_name.clone(),
+                family: m.family, size_mb: m.size_mb, verified: m.verified, active: m.active, source: m.source,
+            })
+        }
+    }
+    let q = std.text.lower(trimmed)
+    for m in models {
+        if std.text.lower(m.display_name).contains(q) || m.family.slug() == q || std.text.lower(m.filename).contains(q) {
+            return .Some(CatalogModel {
+                path: m.path.clone(), filename: m.filename.clone(), display_name: m.display_name.clone(),
+                family: m.family, size_mb: m.size_mb, verified: m.verified, active: m.active, source: m.source,
+            })
+        }
+    }
+    .None
+}

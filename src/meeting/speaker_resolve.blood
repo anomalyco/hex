@@ -1,0 +1,597 @@
+/// Floor transition tracking, conservative speaker-timeline resolution, and live
+/// meeting speaker-watcher hooks for Blood Hex Meetings.
+/// Calls `host_*` wrappers only; zero direct `hex_host.*` calls.
+namespace hex
+
+// --- `FloorTransitionTracker` (mirrors Rust Hex `speakers/watch.rs`) -------------------------
+
+@derive(Copy, Eq)
+priv struct HoldCandidate {
+    who: ParticipantKey
+    start_ms: u64
+    last_ms: u64
+}
+
+@derive(Copy, Eq)
+priv struct RosterRemoteFlag {
+    key: ParticipantKey
+    is_remote: bool
+}
+
+/// Tracks confirmed remote `Holder(A) -> Holder(B)` (`A != B`) floor switches
+/// with an 800 ms minimum continuous hold and a 2,000 ms maximum poll gap.
+pub struct FloorTransitionTracker {
+    priv flags: Vec<RosterRemoteFlag> = []
+    priv committed: Option<ParticipantKey> = .None
+    priv candidate: Option<HoldCandidate> = .None
+}
+
+pub fn FloorTransitionTracker.new() -> FloorTransitionTracker {
+    FloorTransitionTracker {}
+}
+
+priv fn FloorTransitionTracker.set_remote(mut tr: FloorTransitionTracker, key: ParticipantKey, is_remote: bool) {
+    for f in mut tr.flags {
+        if f.key == key {
+            f.is_remote = is_remote
+            return
+        }
+    }
+    tr.flags.push(RosterRemoteFlag { key, is_remote })
+}
+
+priv fn FloorTransitionTracker.is_remote(tr: FloorTransitionTracker, key: ParticipantKey) -> bool {
+    for f in tr.flags {
+        if f.key == key { return f.is_remote }
+    }
+    false
+}
+
+pub fn FloorTransitionTracker.observe(mut tr: FloorTransitionTracker, lines: [SpeakerEvidence]) -> Vec<u64> {
+    let switches: Vec<u64> = []
+    for ev in lines {
+        match ev {
+            SpeakerEvidence.Participant { participant } => {
+                tr.set_remote(participant.key, !participant.is_local)
+            }
+            SpeakerEvidence.Untrusted => {
+                tr.candidate = .None
+            }
+            SpeakerEvidence.Floor { at_ms, holder, took_ms, .. } => {
+                if took_ms > SPEAKER_MAX_LOOK_MS {
+                    tr.candidate = .None
+                    continue
+                }
+                let .Some(who) = holder else {
+                    tr.candidate = .None
+                    continue
+                }
+                if !tr.is_remote(who) || tr.committed == .Some(who) {
+                    tr.candidate = .None
+                    continue
+                }
+                let extended = match tr.candidate {
+                    .Some(cand) => cand.who == who && at_ms >= cand.last_ms && at_ms - cand.last_ms <= SPEAKER_MAX_HOLD_GAP_MS
+                    .None => false
+                }
+                if extended {
+                    let .Some(cand) = tr.candidate else { continue }
+                    if at_ms - cand.start_ms >= SPEAKER_MIN_FLOOR_HOLD_MS {
+                        let had_prev = tr.committed.is_some()
+                        tr.committed = .Some(who)
+                        tr.candidate = .None
+                        if had_prev { switches.push(cand.start_ms) }
+                    } else {
+                        tr.candidate = .Some(HoldCandidate { who, start_ms: cand.start_ms, last_ms: at_ms })
+                    }
+                } else {
+                    tr.candidate = .Some(HoldCandidate { who, start_ms: at_ms, last_ms: at_ms })
+                }
+            }
+            SpeakerEvidence.Correction => ()
+        }
+    }
+    switches
+}
+
+// --- Floor Timeline & Resolver ---------------------------------------------------------------
+
+priv struct SpeakerRoster {
+    people: Vec<SpeakerParticipant> = []
+}
+
+priv fn SpeakerRoster.of(evidence: [SpeakerEvidence]) -> SpeakerRoster {
+    let people: Vec<SpeakerParticipant> = []
+    for ev in evidence {
+        if ev is SpeakerEvidence.Participant { participant } {
+            let found = for known in mut people {
+                if known.key == participant.key {
+                    known.is_local = participant.is_local
+                    if participant.name is .Some(nm) { known.name = .Some(nm.clone()) }
+                    break true
+                }
+            } else {
+                false
+            }
+            if !found { people.push(participant.clone()) }
+        }
+    }
+    SpeakerRoster { people }
+}
+
+priv fn SpeakerRoster.person(r: SpeakerRoster, key: ParticipantKey) -> Option<SpeakerParticipant> {
+    for p in r.people {
+        if p.key == key { return .Some(p.clone()) }
+    }
+    .None
+}
+
+priv fn SpeakerRoster.is_remote(r: SpeakerRoster, key: ParticipantKey) -> bool {
+    match r.person(key) {
+        .Some(p) => !p.is_local
+        .None => false
+    }
+}
+
+priv fn SpeakerRoster.only_remote(r: SpeakerRoster) -> Option<ParticipantKey> {
+    let only: Option<ParticipantKey> = .None
+    for p in r.people {
+        if !p.is_local {
+            if only.is_some() { return .None }
+            only = .Some(p.key)
+        }
+    }
+    only
+}
+
+@derive(Copy, Eq)
+priv enum FloorLook {
+    Holder { key: ParticipantKey }
+    Local
+    Nobody
+    Unobserved
+    Untrusted
+}
+
+@derive(Copy, Eq)
+priv struct FloorPoll {
+    at_ms: u64
+    look: FloorLook
+}
+
+@derive(Copy, Eq)
+priv enum FloorSpanState {
+    Held { key: ParticipantKey }
+    Edge { key: ParticipantKey }
+    Handover
+    Nobody
+    Unobserved
+    Untrusted
+}
+
+@derive(Copy, Eq)
+priv struct FloorSpan {
+    start_ms: u64
+    end_ms: u64
+    state: FloorSpanState
+}
+
+priv fn build_floor_spans(evidence: [SpeakerEvidence], roster: SpeakerRoster) -> Vec<FloorSpan> {
+    let polls: Vec<FloorPoll> = []
+    for ev in evidence {
+        match ev {
+            SpeakerEvidence.Floor { at_ms, holder, took_ms, .. } => {
+                let look: FloorLook = if took_ms > SPEAKER_MAX_LOOK_MS {
+                    .Untrusted
+                } else {
+                    match holder {
+                        .Some(k) => if roster.is_remote(k) {
+                            .Holder { key: k }
+                        } else if roster.person(k).is_some() {
+                            .Local
+                        } else {
+                            .Unobserved
+                        }
+                        .None => .Nobody
+                    }
+                }
+                polls.push(FloorPoll { at_ms, look })
+            }
+            SpeakerEvidence.Untrusted { at_ms, .. } => {
+                polls.push(FloorPoll { at_ms, look: .Untrusted })
+            }
+            _ => ()
+        }
+    }
+    // Insertion sort (evidence is already almost always sorted by `at_ms`).
+    for i in 1..polls.len() {
+        let cur = polls[i]
+        let j = i
+        while j > 0 && polls[j - 1].at_ms > cur.at_ms {
+            polls[j] = polls[j - 1]
+            j -= 1
+        }
+        polls[j] = cur
+    }
+    // Bridge brief mid-sentence breaths (<= 1,250 ms) between the same remote holder.
+    let idx: u64 = 0
+    while idx < polls.len() {
+        let run_end = idx
+        while run_end < polls.len() && (polls[run_end].look is .Nobody || polls[run_end].look is .Local) {
+            run_end += 1
+        }
+        if run_end == idx {
+            idx += 1
+            continue
+        }
+        if idx > 0 && run_end < polls.len() {
+            let before = polls[idx - 1]
+            let after = polls[run_end]
+            if before.look is .Holder { key: was } && after.look is .Holder { key: now } && was == now {
+                let near = for k in (idx - 1)..run_end {
+                    if polls[k + 1].at_ms - polls[k].at_ms > SPEAKER_POLL_REACH_MS { break false }
+                } else {
+                    true
+                }
+                if near && after.at_ms - before.at_ms <= SPEAKER_BREATH_SPAN_MS {
+                    for k in idx..run_end { polls[k].look = .Holder { key: was } }
+                }
+            }
+        }
+        idx = run_end
+    }
+    let spans: Vec<FloorSpan> = []
+    if polls.len() < 2 { return spans }
+    for i in 0..(polls.len() - 1) {
+        let a = polls[i]
+        let b = polls[i + 1]
+        if b.at_ms <= a.at_ms { continue }
+        let state: FloorSpanState = if b.at_ms - a.at_ms > SPEAKER_POLL_REACH_MS {
+            .Unobserved
+        } else {
+            match (a.look, b.look) {
+                (.Untrusted, _) | (_, .Untrusted) => .Untrusted
+                (.Unobserved, _) | (_, .Unobserved) => .Unobserved
+                (.Holder { key: ka }, .Holder { key: kb }) => if ka == kb { .Held { key: ka } } else { .Handover }
+                (.Holder { key: ka }, _) => .Edge { key: ka }
+                (_, .Holder { key: kb }) => .Edge { key: kb }
+                _ => .Nobody
+            }
+        }
+        spans.push(FloorSpan { start_ms: a.at_ms, end_ms: b.at_ms, state })
+    }
+    spans
+}
+
+priv fn resolve_line_key(
+    line: MeetingLine,
+    roster: SpeakerRoster,
+    spans: [FloorSpan],
+    said_corrs: [(SpeakerInterval, Option<ParticipantKey>)],
+) -> Option<ParticipantKey> {
+    if !(line.source is .System) { return .None }
+    let iv = SpeakerInterval.new(line.start_ms, line.end_ms)
+    let mid = iv.middle_ms()
+    let corrected = false
+    let corr_by: Option<ParticipantKey> = .None
+    for (during, by) in said_corrs {
+        if during.contains(mid) {
+            corrected = true
+            corr_by = by
+        }
+    }
+    if corrected { return corr_by }
+    if roster.only_remote() is .Some(only) { return .Some(only) }
+    let winner: Option<ParticipantKey> = .None
+    let held_ms: u64 = 0
+    let covered_ms: u64 = 0
+    let mid_covered = false
+    for sp in spans {
+        if sp.end_ms <= iv.start_ms { continue }
+        if sp.start_ms > iv.end_ms { break }
+        let lo = if sp.start_ms > iv.start_ms { sp.start_ms } else { iv.start_ms }
+        let hi = if sp.end_ms < iv.end_ms { sp.end_ms } else { iv.end_ms }
+        let ov = if hi > lo { hi - lo } else { 0 }
+        let hits_point = iv.start_ms == iv.end_ms && sp.start_ms <= mid && mid < sp.end_ms
+        if ov == 0 && !hits_point { continue }
+        if sp.start_ms <= mid && mid < sp.end_ms && !(sp.state is .Unobserved) { mid_covered = true }
+        match sp.state {
+            FloorSpanState.Untrusted | FloorSpanState.Handover => return .None
+            FloorSpanState.Unobserved => ()
+            FloorSpanState.Nobody => { covered_ms += ov }
+            FloorSpanState.Edge { key } => {
+                if winner is .Some(w) {
+                    if w != key { return .None }
+                }
+                winner = .Some(key)
+                covered_ms += ov
+            }
+            FloorSpanState.Held { key } => {
+                if winner is .Some(w) {
+                    if w != key { return .None }
+                }
+                winner = .Some(key)
+                held_ms += if hits_point { 1 } else { ov }
+                covered_ms += ov
+            }
+        }
+    }
+    let total = iv.end_ms - iv.start_ms
+    if held_ms == 0 || !mid_covered { return .None }
+    if total > 0 && covered_ms * 2 <= total { return .None }
+    winner
+}
+
+@derive(Copy, Eq, Show)
+priv struct SpeakerKeyBinding {
+    key: ParticipantKey
+    id: SpeakerId
+}
+
+priv fn binding_for_key(map: [SpeakerKeyBinding], key: ParticipantKey) -> Option<SpeakerId> {
+    for b in map {
+        if b.key == key { return .Some(b.id) }
+    }
+    .None
+}
+
+priv fn binding_uses_id(map: [SpeakerKeyBinding], id: SpeakerId) -> bool {
+    for b in map {
+        if b.id == id { return true }
+    }
+    false
+}
+
+/// Resolves remote (`System`) `MeetingLine.speaker` IDs and updates `speakers` from `evidence`.
+/// Preserves existing `SpeakerId` bindings and never overwrites `NameSource.User` manual renames.
+priv fn resolve_meeting_speakers(
+    evidence: [SpeakerEvidence],
+    mut speakers: MeetingSpeakers,
+    mut lines: Vec<MeetingLine>,
+    mut key_map: Vec<SpeakerKeyBinding>,
+) -> bool {
+    if evidence.len() == 0 { return false }
+    let roster = SpeakerRoster.of(evidence)
+    let spans = build_floor_spans(evidence, roster)
+    let said_corrs: Vec<(SpeakerInterval, Option<ParticipantKey>)> = []
+    let named_corrs: Vec<(ParticipantKey, SpeakerName)> = []
+    for ev in evidence {
+        if ev is SpeakerEvidence.Correction { correction } {
+            match correction {
+                SpeakerCorrection.Said { during, by } => said_corrs.push((during, by))
+                SpeakerCorrection.Named { key, name } => named_corrs.push((key, name.clone()))
+            }
+        }
+    }
+    let changed = false
+    for line in mut lines {
+        if !(line.source is .System) { continue }
+        let resolved: Option<SpeakerId> = match resolve_line_key(line, roster, spans.view_of(), said_corrs.view_of()) {
+            .None => .None
+            .Some(key) => {
+                let .Some(person) = roster.person(key) else { continue }
+                if person.is_local {
+                    .None
+                } else {
+                    let corr_name: Option<SpeakerName> = .None
+                    for (ck, cn) in named_corrs {
+                        if ck == key { corr_name = .Some(cn.clone()) }
+                    }
+                    let shown: Option<(SpeakerName, NameSource)> = match corr_name {
+                        .Some(cn) => .Some((cn, NameSource.User))
+                        .None => match person.name {
+                            .Some(pn) => .Some((pn, NameSource.CallApp))
+                            .None => .None
+                        }
+                    }
+                    match shown {
+                        .None => .None
+                        .Some((nm, src)) => {
+                            let sid = match binding_for_key(key_map.view_of(), key) {
+                                .Some(existing) => existing
+                                .None => {
+                                    let reused: Option<SpeakerId> = match line.speaker {
+                                        .Some(ls) => if speakers.name_of(ls).is_some() && !binding_uses_id(key_map.view_of(), ls) {
+                                            .Some(ls)
+                                        } else {
+                                            .None
+                                        }
+                                        .None => .None
+                                    }
+                                    let chosen = match reused {
+                                        .Some(r) => r
+                                        .None => {
+                                            let by_name: Option<SpeakerId> = .None
+                                            for item in speakers.items {
+                                                if item.from is .CallApp && item.name.text == nm.text && !binding_uses_id(key_map.view_of(), item.id) {
+                                                    by_name = .Some(item.id)
+                                                    break
+                                                }
+                                            }
+                                            match by_name {
+                                                .Some(b) => b
+                                                .None => {
+                                                    changed = true
+                                                    speakers.add(nm, src)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    key_map.push(SpeakerKeyBinding { key, id: chosen })
+                                    chosen
+                                }
+                            }
+                            let prev_name = speakers.name_of(sid)
+                            // `MeetingSpeakers.rename` rejects lower-rank sources, keeping `User` renames intact.
+                            if speakers.rename(sid, nm, src) && prev_name != .Some(nm.text.clone()) {
+                                changed = true
+                            }
+                            .Some(sid)
+                        }
+                    }
+                }
+            }
+        }
+        if line.speaker != resolved {
+            line.speaker = resolved
+            changed = true
+        }
+    }
+    changed
+}
+
+priv fn merge_user_speaker_renames(mut target: MeetingSpeakers, stored: MeetingSpeakers) {
+    for item in stored.items {
+        if item.from is .User {
+            let _ = target.rename(item.id, item.name, .User)
+        }
+    }
+}
+
+priv fn strip_call_app_speakers(mut speakers: MeetingSpeakers, mut lines: Vec<MeetingLine>) {
+    let kept: Vec<MeetingSpeaker> = []
+    for item in speakers.items {
+        if !(item.from is .CallApp) { kept.push(item.clone()) }
+    }
+    speakers.items = kept
+    for line in mut lines {
+        if line.speaker is .Some(sid) && speakers.name_of(sid).is_none() {
+            line.speaker = .None
+        }
+    }
+}
+
+/// Returns `manifest` with remote speaker names cleared when `speaker_names` is off,
+/// matching `meeting_detail.blood` so exported/copied Markdown falls back to `Them`.
+priv fn meeting_manifest_for_export(manifest: MeetingManifest, speaker_names: bool) -> MeetingManifest {
+    let out = manifest.clone()
+    if !speaker_names { out.speakers = MeetingSpeakers {} }
+    out
+}
+
+// --- Live Meeting Runtime Hooks --------------------------------------------------------------
+
+priv struct LiveMeetingSpeakers {
+    eligible: bool = false
+    waiting_for_slack: bool = false
+    watcher_running: bool = false
+    file_checked: bool = false
+    next_probe_ns: u64 = 0
+    poll_state: SpeakerPollState = SpeakerPollState.new()
+    transitions: FloorTransitionTracker = FloorTransitionTracker.new()
+    transition_ms: Vec<u64> = []
+    evidence: Vec<SpeakerEvidence> = []
+    key_map: Vec<SpeakerKeyBinding> = []
+}
+
+pub fn LiveMeetingSpeakers.new() -> LiveMeetingSpeakers {
+    LiveMeetingSpeakers {}
+}
+
+priv fn meeting_speakers_start(mut rt: LiveMeetingRuntime, provider_key: str) needs { hex_host.AudioHost } {
+    rt.speakers = LiveMeetingSpeakers.new()
+    if !rt.settings.speaker_names { return }
+    if provider_key == SLACK_BUNDLE_ID {
+        rt.speakers.eligible = true
+        rt.speakers.watcher_running = host_slack_speakers_start()
+    } else if provider_key.len() == 0 {
+        rt.speakers.eligible = true
+        rt.speakers.waiting_for_slack = true
+    }
+}
+
+priv fn meeting_speakers_drain(mut rt: LiveMeetingRuntime) needs { std.sys.Fs, hex_host.AudioHost } {
+    for _ in 0..16u64 {
+        let raw = host_slack_speakers_poll()
+        if raw.len() == 0 { break }
+        let .Some(snap) = parse_slack_snapshot(raw) else { continue }
+        let at_ms = if snap.sample_ns > rt.started_ns { (snap.sample_ns - rt.started_ns) / 1_000_000 } else { 0 }
+        let obs = observe_slack_snapshot(snap)
+        let added = rt.speakers.poll_state.observe_timed(at_ms, snap.took_ms, obs)
+        if added.len() == 0 { continue }
+        let write_res = if !rt.speakers.file_checked {
+            append_speaker_evidence(rt.active_dir, added.view_of())
+        } else {
+            append_speaker_evidence_impl(rt.active_dir, added.view_of(), false)
+        }
+        if write_res is .Err {
+            rt.speakers.poll_state.mark_unsaved()
+            continue
+        }
+        rt.speakers.file_checked = true
+        let sw = rt.speakers.transitions.observe(added.view_of())
+        for t in sw { rt.speakers.transition_ms.push(t) }
+        for ev in added { rt.speakers.evidence.push(ev.clone()) }
+    }
+}
+
+priv fn meeting_speakers_stop(mut rt: LiveMeetingRuntime) needs { std.sys.Fs, hex_host.AudioHost } {
+    if rt.speakers.watcher_running {
+        if rt.settings.speaker_names && rt.active_dir.len() > 0 {
+            meeting_speakers_drain(mut rt)
+        }
+        host_slack_speakers_stop()
+        rt.speakers.watcher_running = false
+    }
+    rt.speakers.waiting_for_slack = false
+    rt.speakers.eligible = false
+}
+
+priv fn meeting_speakers_step(mut rt: LiveMeetingRuntime, now_ns: u64) needs { std.sys.Fs, hex_host.AudioHost } {
+    if !(rt.menu_state is .Recording) || !rt.settings.speaker_names {
+        if rt.speakers.watcher_running { meeting_speakers_stop(mut rt) }
+        return
+    }
+    if !rt.speakers.eligible { return }
+    if rt.speakers.waiting_for_slack {
+        if now_ns < rt.speakers.next_probe_ns { return }
+        rt.speakers.next_probe_ns = now_ns + SPEAKER_CALL_APP_WAIT_NS
+        let apps = parse_active_mic_apps_tsv(host_active_mic_apps_tsv())
+        let has_slack = for a in apps {
+            if a.canonical_key == SLACK_BUNDLE_ID { break true }
+        } else {
+            false
+        }
+        if !has_slack { return }
+        rt.speakers.waiting_for_slack = false
+        rt.speakers.watcher_running = host_slack_speakers_start()
+    }
+    if rt.speakers.watcher_running { meeting_speakers_drain(mut rt) }
+}
+
+priv fn meeting_speakers_apply_live(mut rt: LiveMeetingRuntime) needs { std.sys.Fs } {
+    if !rt.settings.speaker_names || rt.speakers.evidence.len() == 0 { return }
+    let .Some(m) = rt.active_manifest.clone() else { return }
+    let prev = m.speakers.clone()
+    let _ = resolve_meeting_speakers(rt.speakers.evidence.view_of(), mut m.speakers, mut rt.live_lines, mut rt.speakers.key_map)
+    if m.speakers != prev {
+        if rt.active_dir.len() > 0 && read_meeting_manifest(rt.active_dir) is .Ok(disk_m) {
+            merge_user_speaker_renames(mut m.speakers, disk_m.speakers)
+            disk_m.speakers = m.speakers.clone()
+            let _ = write_meeting_manifest(rt.active_dir, disk_m)
+        }
+        rt.active_manifest = .Some(m)
+    }
+}
+
+priv fn meeting_speakers_finalize(
+    mut rt: LiveMeetingRuntime,
+    mut m: MeetingManifest,
+    mut lines: Vec<MeetingLine>,
+) needs { std.sys.Fs } {
+    if rt.active_dir.len() > 0 && read_meeting_manifest(rt.active_dir) is .Ok(stored) {
+        merge_user_speaker_renames(mut m.speakers, stored.speakers)
+    }
+    if !rt.settings.speaker_names {
+        strip_call_app_speakers(mut m.speakers, mut lines)
+        return
+    }
+    let ev = if rt.speakers.evidence.len() > 0 {
+        rt.speakers.evidence.clone()
+    } else {
+        read_speaker_evidence(rt.active_dir)
+    }
+    if ev.len() > 0 {
+        let _ = resolve_meeting_speakers(ev.view_of(), mut m.speakers, mut lines, mut rt.speakers.key_map)
+    }
+}

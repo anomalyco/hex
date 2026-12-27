@@ -1,0 +1,769 @@
+/// `ui.Window` (`SurfaceMode.Standard`) lifecycle, GPU texture management, mouse/keyboard/scroll
+/// dispatch, and Save / Save As / Copy / Done / Pin / Reveal actions for the Blood Shot Editor.
+/// All host calls go through `src/host/*` wrappers; unit tests stay strictly headless.
+namespace hex
+
+@derive(Eq, Show)
+priv enum ShotEditorCmd { None, Close, Save, SaveAs, Copy, Done, Pin, Reveal, CopyText { text: str }, PasteText }
+
+priv struct ShotEditorWin {
+    sh: ui.Window, st: ShotEditorState, tex: ui.ImageId = ui.ImageId.none(), tex_rev: u64 = 0,
+    tb: Vec<u8> = [], theme: ui.tokens.Theme = .Dark, headless: bool = false, last_cursor: ui.PointerCursor = .Default,
+}
+
+/// Initializes the Blood Shot Editor policy for the live app (default on Linux, opt-in via
+/// `BLOOD_HEX_BLOOD_SHOT_EDITOR=1` on macOS/Windows) and arms real OS window creation.
+priv fn init_blood_shot_editor(mut rt: LiveCaptureRuntime, env_val: str) {
+    rt.use_blood_shot_editor = se_should_use_blood(env_val, std.os.linux())
+    rt.shot_editor_allow_window = true
+}
+
+priv fn se_win_title(path: str) -> str {
+    let base = path_basename(path)
+    if base.is_empty() { "Screenshot" } else { base }
+}
+
+priv fn se_release_tex(mut win: ShotEditorWin) needs { ui.WindowHost } {
+    if !win.tex.is_none() {
+        if win.sh.is_open() { win.sh.release_image(win.tex) }
+        win.tex = ui.ImageId.none()
+    }
+    win.tex_rev = 0
+}
+
+priv fn se_upload_preview(mut sh: ui.Window, img: ShotImage) -> ui.ImageId needs { ui.WindowHost } {
+    if se_downscale_preview(img, SE_MAX_PREVIEW_DIM) is .Some(small) {
+        return sh.upload_image(small.pixels.view_of(), small.w.to_u64(), small.h.to_u64())
+    }
+    sh.upload_image(img.pixels.view_of(), img.w.to_u64(), img.h.to_u64())
+}
+
+/// Uploads the source image (or the live redacted composite when `Redact` marks exist),
+/// downscaling only the GPU copy past `SE_MAX_PREVIEW_DIM` and releasing any prior texture ID.
+priv fn se_sync_texture(mut win: ShotEditorWin) needs { ui.WindowHost } {
+    if win.headless || !win.sh.is_open() { return }
+    if !win.tex.is_none() && win.tex_rev == win.st.raster_rev { return }
+    if !se_dims_valid(win.st.img.w, win.st.img.h) {
+        se_release_tex(mut win)
+        return
+    }
+    let old = win.tex
+    let next = match se_render_live_base(win.st) {
+        .Some(baked) => se_upload_preview(mut win.sh, baked)
+        .None => se_upload_preview(mut win.sh, win.st.img)
+    }
+    if !next.is_none() {
+        if !old.is_none() && old.raw != next.raw { win.sh.release_image(old) }
+        win.tex = next
+        win.tex_rev = win.st.raster_rev
+    }
+}
+
+priv fn se_close_win(mut win: ShotEditorWin) needs { ui.WindowHost } {
+    se_release_tex(mut win)
+    if win.sh.is_open() { win.sh.close() }
+}
+
+priv fn close_blood_shot_editor(mut rt: LiveCaptureRuntime) needs { ui.WindowHost } {
+    rt.pending_editor_path = ""
+    let prev = std.mem.replace<Option<ShotEditorWin>>(mut rt.shot_editor, .None)
+    if move prev is .Some(win) { se_close_win(mut win) }
+}
+
+priv fn se_sync_text_field(mut win: ShotEditorWin) needs { ui.WindowHost } {
+    if !win.st.fields_dirty && !win.st.is_typing { return }
+    win.st.fields_dirty = false
+    if !win.st.is_typing {
+        if !win.headless && win.sh.is_open() { let _ = win.sh.set_ime_cursor(ui.ImeCursor.inactive()) }
+        return
+    }
+    let lay = se_compute_layout(win.st)
+    let fr = se_inline_field_rect(win.st, lay)
+    let fsz = hex_dsp.f32_clamp(win.st.typing_style.size.to_f32() * win.st.shot_scale * lay.fit, 12.0, 40.0)
+    let face = if win.st.typing_style.text is .Mono { ui.FACE_MONO } else { ui.FACE_MEDIUM }
+    let vp = ui.Rect.new(fr.x + 8.0, fr.y + 4.0, hex_dsp.f32_max(fr.w - 16.0, 12.0), hex_dsp.f32_max(fr.h - 8.0, 12.0))
+    let host = if win.headless { 0u64 } else { win.sh.host_handle() }
+    win.st.text_field.layout(host, ui.FieldFont { size: fsz, face }, vp.w)
+    if !win.headless && win.sh.is_open() {
+        let _ = win.sh.set_ime_cursor(win.st.text_field.ime_cursor(vp))
+    }
+}
+
+priv fn se_open_headless_win(move img: ShotImage, path: str, light: bool) -> ShotEditorWin {
+    let theme = if light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
+    ShotEditorWin { sh: ui.Window.headless(theme), st: se_state_new(move img, path, light, false), theme, headless: true }
+}
+
+/// Opens `path` in the pure-Blood Shot Editor, reusing an already-open editor window so
+/// repeated opens never leak toward `ui.MAX_WINDOWS`. Refuses to create an OS window in
+/// headless/unit-test runtimes (`!shot_editor_allow_window || !app.panel.is_open()`).
+priv fn open_blood_shot_editor(mut app: LiveRuntime, path: str) -> bool needs { ui.WindowHost, std.sys.Fs } {
+    if !app.capture.shot_editor_allow_window || !app.panel.is_open() { return false }
+    let .Ok(img) = se_load_image_file(path) else { return false }
+    let light = companion_is_light(app.history)
+    let theme = if light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
+    let title = se_win_title(path)
+    let st = se_state_new(move img, path, light, app.history.blood_theme)
+    let prev = std.mem.replace<Option<ShotEditorWin>>(mut app.capture.shot_editor, .None)
+    if move prev is .Some(win) {
+        if win.sh.is_open() {
+            se_release_tex(mut win)
+            st.win_w = win.st.win_w
+            st.win_h = win.st.win_h
+            win.st = move st
+            win.theme = theme
+            let _ = win.sh.set_theme(theme)
+            let _ = win.sh.set_title(title)
+            win.sh.set_visible(true)
+            se_sync_texture(mut win)
+            app.capture.shot_editor = .Some(move win)
+            return true
+        }
+        se_close_win(mut win)
+    }
+    let sh = ui.Window.open(
+        SE_DEFAULT_W, SE_DEFAULT_H, title, theme,
+        ui.SurfaceMode.Standard { unified_toolbar: false, min_w_pt: SE_MIN_W, min_h_pt: SE_MIN_H },
+    )
+    if !sh.is_open() { return false }
+    sh.core.sidebar_w = 0.0
+    let win = ShotEditorWin { sh: move sh, st: move st, theme }
+    se_sync_texture(mut win)
+    app.capture.shot_editor = .Some(move win)
+    true
+}
+
+priv fn se_dispatch_hit(mut st: ShotEditorState, hit: ShotHit, vx: f32) -> ShotEditorCmd {
+    let cmd: ShotEditorCmd = match hit {
+        .Save => .Save, .SaveAs => .SaveAs, .Copy => .Copy, .Done => .Done,
+        .Pin => .Pin, .MoreReveal => .Reveal, .MoreClose => .Close, _ => .None,
+    }
+    if !(cmd is .None) {
+        st.popup = .None
+        st.ui_dirty = true
+        return cmd
+    }
+    match hit {
+        .Tool { tool } => se_pick_tool(mut st, tool)
+        .Picker { kind } => {
+            if st.popup is .Picker && st.open_picker == kind { st.popup = .None }
+            else {
+                st.popup = .Picker
+                st.open_picker = kind
+                st.popup_scroll = 0.0
+            }
+            st.ui_dirty = true
+        }
+        .ToggleFill => {
+            let s = se_active_style(st)
+            s.filled = !s.filled
+            se_apply_style(mut st, s, true)
+        }
+        .ToggleRound => {
+            let s = se_active_style(st)
+            s.rounded = !s.rounded
+            se_apply_style(mut st, s, true)
+        }
+        .Slider => {
+            st.drag_kind = .Slider
+            st.drag_pushed_undo = false
+            se_update_slider(mut st, vx)
+        }
+        .CropReset => if st.has_crop {
+            se_push_undo(mut st)
+            st.has_crop = false
+            st.crop = ShotRect {}
+            st.crop_aspect = .Free
+            st.ui_dirty = true
+        }
+        .CropDone => se_pick_tool(mut st, .Select)
+        .Undo => { let _ = se_undo(mut st) }
+        .Redo => { let _ = se_redo(mut st) }
+        .Frame => {
+            st.popup = if st.popup is .Frame { .None } else { .Frame }
+            st.ui_dirty = true
+        }
+        .More => {
+            st.popup = if st.popup is .More || st.popup is .Marks { .None } else { .More }
+            st.ui_dirty = true
+        }
+        .ZoomOut => se_zoom_by(mut st, 0.8)
+        .ZoomIn => se_zoom_by(mut st, 1.25)
+        .ZoomFit => se_zoom_fit(mut st)
+        .Zoom100 => se_zoom_100(mut st)
+        .Choice { idx } => se_apply_picker_choice(mut st, idx)
+        .FrameChoice { idx } => {
+            se_push_undo(mut st)
+            st.frame_on = idx > 0
+            if idx > 0 { st.frame_preset = (idx - 1) % SE_FRAME_COUNT }
+            st.popup = .None
+            st.ui_dirty = true
+        }
+        .MoreMarks => {
+            st.popup = .Marks
+            st.popup_scroll = 0.0
+            st.ui_dirty = true
+        }
+        .MoreDelete => {
+            let _ = se_delete_selected(mut st)
+            st.popup = .None
+            st.ui_dirty = true
+        }
+        .MoreClear => se_clear_all(mut st)
+        .MarkPick { idx } => if idx < st.marks.len() {
+            st.tool = .Select
+            st.sel = idx.to_i64()
+            st.popup = .None
+            st.ui_dirty = true
+        }
+        .MarkDel { idx } => { let _ = se_remove_mark_at(mut st, idx) }
+        _ => ()
+    }
+    .None
+}
+
+priv fn se_handle_down(mut st: ShotEditorState, vx: f32, vy: f32, mods: u32, now_ms: u64) -> ShotEditorCmd {
+    st.drag_kind = .None
+    st.drag_pushed_undo = false
+    let btn = (mods & ui.engine.BUTTON_MASK) >> ui.engine.BUTTON_SHIFT
+    if btn == 2 || (btn == 0 && st.space_down) {
+        st.drag_kind = .Pan
+        st.drag_start_vp = ShotPt { x: vx, y: vy }
+        st.pan_start = ShotPt { x: st.pan_x, y: st.pan_y }
+        return .None
+    }
+    if btn != 0 { return .None }
+    let (hit, _) = se_hit_test(st.hits.view_of(), vx, vy)
+    if !(hit is .None) {
+        if hit is .PopupShell { return .None }
+        return se_dispatch_hit(mut st, hit, vx)
+    }
+    if !(st.popup is .None) {
+        st.popup = .None
+        st.ui_dirty = true
+        return .None
+    }
+    let lay = se_compute_layout(st)
+    if st.is_typing {
+        if rect_contains(se_inline_field_rect(st, lay), vx, vy) { return .None }
+        se_commit_text(mut st, true)
+        return .None
+    }
+    let pad = if st.tool is .Crop { 16.0 } else { 8.0 }
+    if !rect_contains(slop(lay.image, pad), vx, vy) {
+        if st.sel >= 0 {
+            st.sel = -1
+            st.ui_dirty = true
+        }
+        return .None
+    }
+    let iw = st.img.w.to_f32()
+    let ih = st.img.h.to_f32()
+    let sp = se_view_to_shot(lay, vx, vy, iw, ih)
+    let is_dbl = now_ms > st.last_click_ms && (now_ms - st.last_click_ms) <= 420
+        && std.f32.hypot(vx - st.last_click_pt.x, vy - st.last_click_pt.y) <= 6.0
+    st.last_click_ms = now_ms
+    st.last_click_pt = ShotPt { x: vx, y: vy }
+    if st.tool is .Crop {
+        let cur = se_crop_or_full(st)
+        let h = se_hit_crop_handle(cur, sp, lay.fit)
+        st.drag_kind = .Crop
+        st.drag_start_shot = sp
+        if h >= 0 {
+            st.drag_handle = h
+            st.drag_start_rect = cur
+        } else {
+            se_push_undo(mut st)
+            st.drag_pushed_undo = true
+            st.drag_handle = 4
+            st.drag_start_rect = ShotRect { x: sp.x, y: sp.y, w: 0.0, h: 0.0 }
+            st.crop = ShotRect { x: sp.x, y: sp.y, w: 4.0, h: 4.0 }
+            st.has_crop = true
+            st.ui_dirty = true
+        }
+        return .None
+    }
+    if st.tool is .Text {
+        se_begin_text(mut st, sp, -1, now_ms)
+        return .None
+    }
+    if st.tool is .Step {
+        if st.marks.len() < SE_MAX_MARKS {
+            let num = se_next_step_num(st)
+            let sty = se_tool_style(st, .Step)
+            se_push_undo(mut st)
+            st.marks.push(ShotMark { tool: .Step, style: sty, pts: [sp], text: "", step_num: num })
+            st.ui_dirty = true
+        }
+        return .None
+    }
+    if st.tool is .Select {
+        if st.sel >= 0 && st.sel.to_u64() < st.marks.len() {
+            let m = st.marks[st.sel.to_u64()]
+            let h = se_hit_mark_handle(m, sp, lay.fit, st.shot_scale)
+            if h >= 0 {
+                st.drag_kind = .Resize
+                st.drag_handle = h
+                st.drag_start_shot = sp
+                st.drag_start_rect = se_mark_bounds(m, st.shot_scale)
+                st.drag_pts = m.pts.clone()
+                return .None
+            }
+        }
+        let idx = se_hit_test_marks(st.marks.view_of(), sp, st.shot_scale)
+        st.sel = idx
+        st.ui_dirty = true
+        if idx >= 0 {
+            let m = st.marks[idx.to_u64()]
+            if is_dbl && m.tool is .Text {
+                se_begin_text(mut st, sp, idx, now_ms)
+            } else {
+                st.drag_kind = .Move
+                st.drag_start_shot = sp
+                st.drag_pts = m.pts.clone()
+            }
+        }
+        return .None
+    }
+    if st.marks.len() < SE_MAX_MARKS {
+        let sty = se_tool_style(st, st.tool)
+        let pts: Vec<ShotPt> = if st.tool is .Pen { [sp] } else { [sp, sp] }
+        st.draft = .Some(ShotMark { tool: st.tool, style: sty, pts: move pts, text: "", step_num: 0 })
+        st.drag_kind = .Draw
+        st.drag_start_shot = sp
+        if st.tool is .Redact { st.raster_rev += 1 }
+        st.ui_dirty = true
+    }
+    .None
+}
+
+priv fn se_handle_move(mut st: ShotEditorState, vx: f32, vy: f32, mods: u32) {
+    if vx < 0.0 || vy < 0.0 {
+        st.pointer.pointer_inside = false
+        if !(st.hover_hit is .None) {
+            st.hover_hit = .None
+            st.ui_dirty = true
+        }
+        return
+    }
+    st.pointer.hover_x = vx
+    st.pointer.hover_y = vy
+    st.pointer.pointer_inside = true
+    if st.drag_kind is .None {
+        let (h, _) = se_hit_test(st.hits.view_of(), vx, vy)
+        if h != st.hover_hit {
+            st.hover_hit = h
+            st.ui_dirty = true
+        }
+        return
+    }
+    if st.drag_kind is .Slider {
+        se_update_slider(mut st, vx)
+        return
+    }
+    if st.drag_kind is .Pan {
+        st.pan_x = st.pan_start.x + (vx - st.drag_start_vp.x)
+        st.pan_y = st.pan_start.y + (vy - st.drag_start_vp.y)
+        se_clamp_pan(mut st)
+        st.ui_dirty = true
+        return
+    }
+    let lay = se_compute_layout(st)
+    let iw = st.img.w.to_f32()
+    let ih = st.img.h.to_f32()
+    let sp = se_view_to_shot(lay, vx, vy, iw, ih)
+    let shift = (mods & 2u32) != 0u32
+    match st.drag_kind {
+        .Draw => {
+            let cur = std.mem.replace<Option<ShotMark>>(mut st.draft, .None)
+            if move cur is .Some(d) {
+                if d.tool is .Pen {
+                    let last = d.pts[d.pts.len() - 1]
+                    if d.pts.len() < SE_MAX_POINTS && std.f32.hypot(sp.x - last.x, sp.y - last.y) >= 1.5 {
+                        d.pts.push(sp)
+                    }
+                } else if d.pts.len() >= 2 {
+                    let ep = if shift { se_constrain_pt(d.tool, d.pts[0], sp) } else { sp }
+                    d.pts[1] = ShotPt { x: hex_dsp.f32_clamp(ep.x, 0.0, iw), y: hex_dsp.f32_clamp(ep.y, 0.0, ih) }
+                }
+                if d.tool is .Redact { st.raster_rev += 1 }
+                st.draft = .Some(move d)
+                st.ui_dirty = true
+            }
+        }
+        .Move => if st.sel >= 0 && st.sel.to_u64() < st.marks.len() {
+            let dx = sp.x - st.drag_start_shot.x
+            let dy = sp.y - st.drag_start_shot.y
+            if !st.drag_pushed_undo && std.f32.hypot(dx, dy) > 1.0 {
+                se_push_undo(mut st)
+                st.drag_pushed_undo = true
+            }
+            if st.drag_pushed_undo {
+                let i = st.sel.to_u64()
+                let mt = st.marks[i].tool
+                for k in 0..st.drag_pts.len() {
+                    if k < st.marks[i].pts.len() {
+                        st.marks[i].pts[k] = ShotPt {
+                            x: hex_dsp.f32_clamp(st.drag_pts[k].x + dx, 0.0, iw),
+                            y: hex_dsp.f32_clamp(st.drag_pts[k].y + dy, 0.0, ih),
+                        }
+                    }
+                }
+                se_bump_raster_if_needed(mut st, mt, st.sel)
+                st.ui_dirty = true
+            }
+        }
+        .Resize => if st.sel >= 0 && st.sel.to_u64() < st.marks.len() {
+            if !st.drag_pushed_undo {
+                se_push_undo(mut st)
+                st.drag_pushed_undo = true
+            }
+            let i = st.sel.to_u64()
+            let mt = st.marks[i].tool
+            if (mt is .Line || mt is .Arrow) && st.marks[i].pts.len() >= 2 {
+                let last_i = st.marks[i].pts.len() - 1
+                if st.drag_handle == 0 { st.marks[i].pts[0] = sp } else { st.marks[i].pts[last_i] = sp }
+            } else if se_tool_is_box(mt) && st.marks[i].pts.len() >= 2 {
+                let nr = se_drag_box_rect(st.drag_start_rect, sp, st.drag_handle, iw, ih, 4.0)
+                st.marks[i].pts[0] = ShotPt { x: nr.x, y: nr.y }
+                st.marks[i].pts[1] = ShotPt { x: nr.x + nr.w, y: nr.y + nr.h }
+            }
+            se_bump_raster_if_needed(mut st, mt, st.sel)
+            st.ui_dirty = true
+        }
+        .Crop => {
+            if !st.drag_pushed_undo {
+                se_push_undo(mut st)
+                st.drag_pushed_undo = true
+            }
+            let nr = se_drag_crop_rect(st.drag_start_rect, st.drag_start_shot, sp, st.drag_handle, iw, ih)
+            let ratio = se_aspect_ratio(st.crop_aspect)
+            st.crop = if ratio > 0.0 && st.drag_handle != 8 { se_fit_aspect(nr, ratio, iw, ih) } else { nr }
+            st.has_crop = true
+            st.ui_dirty = true
+        }
+        _ => ()
+    }
+}
+
+priv fn se_handle_up(mut st: ShotEditorState) {
+    if st.drag_kind is .Draw {
+        let cur = std.mem.replace<Option<ShotMark>>(mut st.draft, .None)
+        if move cur is .Some(d) {
+            let keep = d.tool is .Pen || (d.pts.len() >= 2 && std.f32.hypot(d.pts[1].x - d.pts[0].x, d.pts[1].y - d.pts[0].y) >= 4.0 * st.shot_scale)
+            let is_r = d.tool is .Redact
+            if keep && st.marks.len() < SE_MAX_MARKS {
+                se_push_undo(mut st)
+                st.marks.push(move d)
+            }
+            if is_r { st.raster_rev += 1 }
+            st.ui_dirty = true
+        }
+    }
+    st.drag_kind = .None
+    st.drag_handle = -1
+    st.drag_pushed_undo = false
+    st.drag_pts.clear()
+}
+
+priv fn se_handle_key(mut st: ShotEditorState, code: i32, mods: u32) -> ShotEditorCmd {
+    let m = mods & 15u32
+    let cmd = (m & 1u32) != 0u32 || (!std.os.macos() && (m & 8u32) != 0u32)
+    let shift = (m & 2u32) != 0u32
+    let alt = (m & 4u32) != 0u32
+    let lc = if code >= 65 && code <= 90 { code + 32 } else { code }
+    if cmd && !alt {
+        if lc < 0 || lc > 127 { return .None }
+        let b = lc.to_u8()
+        if b == 's' { return if shift { .SaveAs } else { .Save } }
+        if b == 'c' && !shift { return .Copy }
+        if b == 'w' && !shift { return .Close }
+        if b == 'z' { if shift { let _ = se_redo(mut st) } else { let _ = se_undo(mut st) } }
+        else if b == 'y' && !shift { let _ = se_redo(mut st) }
+        else if b == '=' || b == '+' { se_zoom_by(mut st, 1.25) }
+        else if b == '-' { se_zoom_by(mut st, 0.8) }
+        else if b == '0' { se_zoom_fit(mut st) }
+        else if b == '1' { se_zoom_100(mut st) }
+        return .None
+    }
+    if alt || (m & 8u32) != 0u32 { return .None }
+    if code == ui.engine.HOST_KEY_ESCAPE {
+        if !(st.popup is .None) { st.popup = .None }
+        else if st.sel >= 0 { st.sel = -1 }
+        else if st.tool is .Crop { se_cancel_crop(mut st) }
+        else { return .Close }
+        st.ui_dirty = true
+        return .None
+    }
+    let step: f32 = if shift { 10.0 } else { 1.0 }
+    if code == ui.engine.HOST_KEY_ENTER { if st.tool is .Crop { se_pick_tool(mut st, .Select) } }
+    else if code == ui.engine.HOST_KEY_BACKSPACE || code == ui.engine.HOST_KEY_DELETE { let _ = se_delete_selected(mut st) }
+    else if code == ui.engine.HOST_KEY_SPACE { st.space_down = true }
+    else if code == ui.engine.HOST_KEY_LEFT { let _ = se_nudge_selected(mut st, -step, 0.0) }
+    else if code == ui.engine.HOST_KEY_RIGHT { let _ = se_nudge_selected(mut st, step, 0.0) }
+    else if code == ui.engine.HOST_KEY_UP { let _ = se_nudge_selected(mut st, 0.0, -step) }
+    else if code == ui.engine.HOST_KEY_DOWN { let _ = se_nudge_selected(mut st, 0.0, step) }
+    else if se_tool_from_key(code) is .Some(t) { se_pick_tool(mut st, t) }
+    .None
+}
+
+priv fn se_handle_event(mut st: ShotEditorState, host: u64, ev: ui.engine.HostEvent, now_ms: u64) -> ShotEditorCmd needs { ui.WindowHost } {
+    if ev.kind == ui.engine.EV_QUIT { return .Close }
+    if ev.kind == ui.engine.EV_RESIZE {
+        let nw = ev.a.to_f32() / 16.0
+        let nh = ev.b.to_f32() / 16.0
+        if nw >= 120.0 && nh >= 120.0 {
+            st.win_w = nw
+            st.win_h = nh
+            se_clamp_pan(mut st)
+            st.fields_dirty = true
+            st.ui_dirty = true
+        }
+        return .None
+    }
+    if ev.kind == ui.engine.EV_KEY_UP && ev.a == ui.engine.HOST_KEY_SPACE {
+        st.space_down = false
+        return .None
+    }
+    if ev.kind == ui.engine.EV_BLUR {
+        st.space_down = false
+        if st.is_typing { st.text_field.blur() }
+        return .None
+    }
+    if st.is_typing && (ev.kind == ui.engine.EV_KEY || ev.kind == ui.engine.EV_TEXT || ev.kind == ui.engine.EV_COMMIT || ev.kind == ui.engine.EV_PREEDIT) {
+        if ev.kind == ui.engine.EV_KEY && ev.a == ui.engine.HOST_KEY_ESCAPE {
+            se_commit_text(mut st, false)
+            return .None
+        }
+        if ev.kind == ui.engine.EV_KEY && ev.a == ui.engine.HOST_KEY_ENTER {
+            se_commit_text(mut st, true)
+            return .None
+        }
+        let fa = st.text_field.handle(host, ev)
+        if !(fa is .Pass) {
+            st.caret_on = true
+            st.caret_next_ms = now_ms + SE_CARET_MS
+            st.fields_dirty = true
+            st.ui_dirty = true
+        }
+        return match fa {
+            .Copy => .CopyText { text: st.text_field.selected() }
+            .Cut => {
+                let sel = st.text_field.selected()
+                let _ = st.text_field.cut()
+                .CopyText { text: sel }
+            }
+            .Paste => .PasteText
+            _ => .None
+        }
+    }
+    if ev.kind == ui.engine.EV_MOVE {
+        se_handle_move(mut st, ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0, ev.mods)
+        return .None
+    }
+    if ev.kind == ui.engine.EV_DOWN {
+        st.pointer.mouse_down = true
+        return se_handle_down(mut st, ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0, ev.mods, now_ms)
+    }
+    if ev.kind == ui.engine.EV_UP {
+        st.pointer.mouse_down = false
+        se_handle_up(mut st)
+        return .None
+    }
+    if ev.kind == ui.engine.EV_SCROLL {
+        let dx = ev.a.to_f32() / 16.0
+        let dy = ev.b.to_f32() / 16.0
+        if !(st.popup is .None) && st.popup_max_scroll > 0.0 && rect_contains(st.popup_scroll_r, st.pointer.hover_x, st.pointer.hover_y) {
+            st.popup_scroll = hex_dsp.f32_clamp(st.popup_scroll - dy, 0.0, st.popup_max_scroll)
+            st.ui_dirty = true
+            return .None
+        }
+        let cmd = (ev.mods & 1u32) != 0u32 || (!std.os.macos() && (ev.mods & 8u32) != 0u32)
+        if cmd {
+            if dy > 0.5 { se_zoom_by(mut st, 1.1) }
+            else if dy < -0.5 { se_zoom_by(mut st, 0.9) }
+        } else {
+            st.pan_x += dx
+            st.pan_y += dy
+            se_clamp_pan(mut st)
+            st.ui_dirty = true
+        }
+        return .None
+    }
+    if ev.kind == ui.engine.EV_KEY { return se_handle_key(mut st, ev.a, ev.mods) }
+    .None
+}
+
+priv fn se_cursor_for(st: ShotEditorState) -> ui.PointerCursor {
+    if !st.pointer.pointer_inside { return .Default }
+    let (_, is_ptr) = se_hit_test(st.hits.view_of(), st.pointer.hover_x, st.pointer.hover_y)
+    if is_ptr { return .Pointer }
+    if st.popup is .None && st.tool is .Text {
+        let lay = se_compute_layout(st)
+        if rect_contains(lay.image, st.pointer.hover_x, st.pointer.hover_y) { return .Text }
+    }
+    .Default
+}
+
+priv fn se_do_save_to(mut win: ShotEditorWin, path: str, now_ms: u64) -> bool needs { ui.WindowHost, hex_host.StatusHost, std.sys.Fs } {
+    if win.st.is_typing { se_commit_text(mut win.st, true) }
+    let .Ok(flat) = se_render_flattened(win.st) else {
+        se_set_toast(mut win.st, "Could not render image", now_ms)
+        return false
+    }
+    let nonce = host_random_u64()
+    if se_save_image_file(path, flat, nonce) is .Ok(()) {
+        win.st.file_path = path.clone()
+        win.st.dirty = false
+        win.st.saved_until_ms = now_ms + SE_FLASH_MS
+        if !win.headless && win.sh.is_open() { let _ = win.sh.set_title(se_win_title(path)) }
+        se_set_toast(mut win.st, "Saved", now_ms)
+        return true
+    }
+    se_set_toast(mut win.st, "Could not save image", now_ms)
+    false
+}
+
+priv fn se_do_save_as(mut win: ShotEditorWin, now_ms: u64) -> bool needs { ui.WindowHost, hex_host.StatusHost, std.sys.Fs } {
+    let def = if win.st.file_path.is_empty() { "screenshot.png" } else { path_basename(win.st.file_path) }
+    let .Some(picked) = host_pick_save_file("Save Screenshot", def, "png,jpg,jpeg") else { return false }
+    let low = std.text.lower(picked.trim())
+    let dst = if low.ends_with(".png") || low.ends_with(".jpg") || low.ends_with(".jpeg") { picked } else { "${picked}.png" }
+    se_do_save_to(mut win, dst, now_ms)
+}
+
+priv fn se_do_save(mut win: ShotEditorWin, now_ms: u64) -> bool needs { ui.WindowHost, hex_host.StatusHost, std.sys.Fs } {
+    let low = std.text.lower(win.st.file_path.trim())
+    if !low.is_empty() && (low.ends_with(".png") || low.ends_with(".jpg") || low.ends_with(".jpeg")) {
+        let p = win.st.file_path.clone()
+        if se_do_save_to(mut win, p, now_ms) { return true }
+    }
+    se_do_save_as(mut win, now_ms)
+}
+
+/// Polls, dispatches, and paints the open Blood Shot Editor window (and drains any queued
+/// Quick Access thumbnail open request from `step_live_capture`).
+priv fn step_blood_shot_editor(mut app: LiveRuntime, now_ms: u64) needs { ui.WindowHost, hex_host.StatusHost, hex_host.PasteHost, std.sys.Fs } {
+    if !app.capture.pending_editor_path.is_empty() {
+        let p = std.mem.replace<str>(mut app.capture.pending_editor_path, "")
+        open_live_capture_or_editor(mut app, p)
+    }
+    let cur = std.mem.replace<Option<ShotEditorWin>>(mut app.capture.shot_editor, .None)
+    let .Some(win) = move cur else { return }
+    if !win.headless && !win.sh.is_open() {
+        se_close_win(mut win)
+        return
+    }
+    let light = companion_is_light(app.history)
+    let theme = if light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
+    if win.st.light != light || win.st.blood_theme != app.history.blood_theme {
+        win.st.light = light
+        win.st.blood_theme = app.history.blood_theme
+        win.theme = theme
+        if !win.headless { let _ = win.sh.set_theme(theme) }
+        win.st.ui_dirty = true
+    }
+    let should_close = false
+    let saved_any = false
+    let cmds: Vec<ShotEditorCmd> = []
+    if !win.headless {
+        provide { Arena } {
+            let evs: [ui.engine.HostEvent] = std.slice.new<ui.engine.HostEvent>(64, zero_host_event())
+            let n = win.sh.poll(0, mut evs)
+            let host = win.sh.host_handle()
+            for i in 0..n {
+                let c = se_handle_event(mut win.st, host, evs[i], now_ms)
+                if !(c is .None) { cmds.push(move c) }
+            }
+        }
+    }
+    for cmd in cmds {
+        match cmd {
+            .None => ()
+            .Close => { should_close = true }
+            .Save => if se_do_save(mut win, now_ms) { saved_any = true }
+            .SaveAs => if se_do_save_as(mut win, now_ms) { saved_any = true }
+            .Done => {
+                if win.st.is_typing { se_commit_text(mut win.st, true) }
+                if !win.st.dirty || se_do_save(mut win, now_ms) {
+                    if !win.st.dirty { saved_any = true }
+                    should_close = true
+                }
+            }
+            .Copy => {
+                if win.st.is_typing { se_commit_text(mut win.st, true) }
+                let low = std.text.lower(win.st.file_path.trim())
+                let ok = if !win.st.dirty && !low.is_empty() && (low.ends_with(".png") || low.ends_with(".jpg") || low.ends_with(".jpeg")) {
+                    host_pb_write_file(win.st.file_path)
+                } else if se_stage_temp_png(win.st, app.capture.base_dir, "shot-copy", host_random_u64()) is .Ok(tp) {
+                    host_pb_write_file(tp)
+                } else { false }
+                if ok {
+                    win.st.copied_until_ms = now_ms + SE_FLASH_MS
+                    se_set_toast(mut win.st, "Copied to clipboard", now_ms)
+                } else {
+                    se_set_toast(mut win.st, "Could not copy image", now_ms)
+                }
+            }
+            .Pin => {
+                if win.st.is_typing { se_commit_text(mut win.st, true) }
+                let ok = if host_overlays_supported() && se_stage_temp_png(win.st, app.capture.base_dir, "shot-pin", host_random_u64()) is .Ok(tp) {
+                    host_pin_open(tp)
+                } else { false }
+                se_set_toast(mut win.st, if ok { "Pinned to screen" } else { "Pin unavailable" }, now_ms)
+            }
+            .Reveal => if !win.st.file_path.is_empty() { let _ = host_reveal_path(win.st.file_path, true) }
+            .CopyText { text } => if !text.is_empty() { let _ = host_paste_copy_user(text) }
+            .PasteText => {
+                let clip = host_paste_read_text()
+                if !clip.is_empty() {
+                    let _ = win.st.text_field.paste(clip)
+                    win.st.fields_dirty = true
+                    win.st.ui_dirty = true
+                }
+            }
+        }
+    }
+    if saved_any {
+        app.capture.disk_cache.invalidate()
+        app.history.captures.needs_refresh = true
+    }
+    if should_close || app.quit_requested {
+        se_close_win(mut win)
+        return
+    }
+    if win.st.copied_until_ms > 0 && now_ms >= win.st.copied_until_ms {
+        win.st.copied_until_ms = 0
+        win.st.ui_dirty = true
+    }
+    if win.st.saved_until_ms > 0 && now_ms >= win.st.saved_until_ms {
+        win.st.saved_until_ms = 0
+        win.st.ui_dirty = true
+    }
+    if win.st.toast_until_ms > 0 && now_ms >= win.st.toast_until_ms {
+        win.st.toast = ""
+        win.st.toast_until_ms = 0
+        win.st.ui_dirty = true
+    }
+    if win.st.is_typing && now_ms >= win.st.caret_next_ms {
+        win.st.caret_on = !win.st.caret_on
+        win.st.caret_next_ms = now_ms + SE_CARET_MS
+        win.st.ui_dirty = true
+    }
+    if !win.headless {
+        let cur_c = se_cursor_for(win.st)
+        if cur_c != win.last_cursor {
+            win.last_cursor = cur_c
+            let _ = win.sh.set_cursor(cur_c)
+        }
+    }
+    if win.st.ui_dirty {
+        se_sync_text_field(mut win)
+        se_sync_texture(mut win)
+        let pal = se_palette_for(win.st.light, win.st.blood_theme)
+        se_build_frame(mut win.sh.core.fb, mut win.tb, mut win.st, win.tex, pal, host_overlays_supported(), now_ms)
+        if !win.headless { let _ = win.sh.flush(win.tb.view_of(), ui.engine.FrameKind.Paint, false) }
+        win.st.ui_dirty = false
+    }
+    app.capture.shot_editor = .Some(move win)
+}

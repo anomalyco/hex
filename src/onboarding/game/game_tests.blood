@@ -1,0 +1,231 @@
+/// The guide's practice: messages come and light up in turn, answers fly in as they are said or typed,
+/// lightning follows the last word, and the certificate brings up the score.
+namespace hex
+
+/// Answers whatever is lit, waits for it to burn and returns the time then.
+priv fn OnbGame.answer(mut g: OnbGame, text: str, now: f32) -> f32 {
+    g.paste(text, now)
+    g.tidy(now + 4.0)
+    now + 4.0
+}
+
+/// Messages still to answer.
+priv fn OnbGame.open(g: OnbGame) -> u64 {
+    let n: u64 = 0
+    for r in g.rounds { if !r.answered { n += 1 } }
+    n
+}
+
+/// Every message a practice with `seed` sends in the first time through all stories.
+priv fn onb_test_letters(seed: u64) -> Vec<u64> {
+    let g = OnbGame.new(seed, 0)
+    let now: f32 = 2.0
+    let out: Vec<u64> = []
+    for _ in 0..28u64 {
+        if g.score is .Some && !g.playing() { g.keep(now) }
+        for r in g.rounds {
+            if r.answered { continue }
+            if r.letter is .Some(ix) { out.push(ix) }
+            break
+        }
+        now = g.answer("Ok.", now)
+    }
+    out
+}
+
+test "practice: words fly as they are heard and lightning follows the last" {
+    let g = OnbGame.new(0, 0)
+    assert g.playing() && g.rounds.len() == 1 && g.hud(0.0) is .Hidden
+
+    // Holding the shortcut lights the message up at once and sends for the next.
+    g.hold(1.0)
+    assert g.rounds[0].lit == 1.0 && g.rounds.len() == 2 && g.hud(1.0) is .Listening
+    g.hear("Sure, oat", 1.4)
+    g.hear("Sure, oat or normal?", 1.8)
+    let r = g.rounds[0].clone()
+    assert r.text == "Sure, oat or normal?" && r.launch.len() == 4 && !r.answered
+    assert r.launch[0] == 1.4 && r.launch[1] > 1.4 && r.launch[2] == 1.8 && r.launch[3] > 1.8
+
+    // Let go, the pill works until the text is in, though not forever.
+    g.release(2.4)
+    assert g.hud(2.5) is .Processing && g.hud(9.0) is .Hidden
+    g.paste("Sure, oat or normal? Back in ten.", 2.8)
+    assert g.hud(2.9) is .Hidden && g.words == 7 && g.said.len() == 1
+
+    let done = g.rounds[0].clone()
+    let slots = done.slots()
+    let flights = done.flights(slots)
+    assert done.answered && flights.len() == 7
+    for f in flights { assert f.arrives() < done.strike }
+    assert g.burnt(done.strike) == 0 && g.burnt(done.burst()) == 1
+
+    // The next one lights up once this one burns.
+    assert g.rounds[1].lit > done.burst() && g.rounds[1].lit < done.burst() + 1.5
+}
+
+test "practice: the certificate brings up the score and playing can go on" {
+    let g = OnbGame.new(0, 2)
+    let now = g.answer("On my way.", 2.0)
+    now = g.answer("Fine.", now)
+    assert g.rounds.len() == 3 && g.rounds[2].letter is .None
+    now = g.answer("Alex Morgan", now)
+    let score = g.score ?? OnbScore { at: 0.0, x: 0.0, y: 0.0, burnt: 0, best: 0 }
+    assert score.burnt == 3 && score.best == 2 && g.best == 3
+    assert score.verdict() == "New high score · best was 2"
+    assert g.signature() == "Alex Morgan" && g.said.len() == 2
+
+    // While the score is up nothing can be answered.
+    assert !g.playing()
+    g.hold(now)
+    g.hear("Hello?", now + 0.2)
+    g.paste("Hello?", now + 0.4)
+    assert g.rounds.len() == 3 && g.said.len() == 2 && g.finish(now + 0.5)
+
+    // Playing on sends message after message, and clears the burnt ones away.
+    g.keep(now + 1.0)
+    now += 1.0
+    assert g.playing() && g.rounds.len() == 4 && g.rounds[3].lit == now + 1.0
+    for n in 4..=12u64 {
+        now = g.answer("Sure.", now)
+        assert g.burnt(now) == n && g.open() == 1
+    }
+    assert g.rounds.len() <= 6 && g.swept >= 7
+
+    // Done brings the new score up; it counts what burned before too.
+    assert g.finish(now)
+    score = g.score ?? score
+    assert score.burnt == 12 && score.best == 3 && g.best == 12
+
+    assert OnbScore { burnt: 1, best: 0, ..score }.verdict() == "New high score"
+    assert OnbScore { burnt: 12, best: 12, ..score }.verdict() == "Ties your best"
+    assert OnbScore { burnt: 3, best: 12, ..score }.verdict() == "Your best is 12"
+}
+
+test "practice: an answer fills its field and no more" {
+    let long = "This answer goes on and on, long past the point where anyone would still be reading it, and then it goes on some more until the field is full"
+    let g = OnbGame.new(0, 0)
+    g.paste("   ", 2.0)
+    assert !g.rounds[0].answered && g.said.len() == 0
+
+    let now = g.answer(long, 2.0)
+    let first = g.rounds[0].clone()
+    assert onb_slot_lines(first.slots()) == 3 && first.text.len() < long.len()
+    assert long[0..first.text.len()] == first.text
+
+    // A certificate is signed on one line.
+    now = g.answer("Ok.", now)
+    let _ = g.answer(long, now)
+    let signed = g.rounds[2].clone()
+    assert onb_slot_lines(signed.slots()) == 1 && g.signature() == signed.text && signed.text.len() > 0
+
+    // Words stand side by side within the field, whatever they are written in.
+    for text in ["Sí, mañana.", "日本 ok 👍", "Très bien, à demain !"] {
+        let at: f32 = 0.0
+        for s in onb_slots(text, ONB_FIELD, 294.0) {
+            let half = onb_text_w(text[s.from..s.to], ONB_FIELD) * 0.5
+            assert s.line == 0 && half > 0.0 && s.x - half >= at
+            at = s.x + half
+        }
+        assert at < 294.0
+    }
+}
+
+test "practice: typing answers too, and words that come to nothing are taken back" {
+    let g = OnbGame.new(0, 0)
+    for typed in ["O", "k", " ", "é"] { g.type_in(typed, 2.0) }
+    assert g.typed == "Ok é" && g.rounds[0].text == "Ok é" && g.keys == 4
+    g.rub_out(2.1)
+    assert g.typed == "Ok " && g.rounds[0].text == "Ok"
+    g.tidy(30.0)
+    assert g.rounds[0].text == "Ok"
+    for _ in 0..4u64 { g.rub_out(30.1) }
+    assert g.typed == "" && g.rounds[0].text == ""
+
+    // Heard but never finished, words stay a while. Keys pressed while talking aren't an answer.
+    g.hold(40.0)
+    g.hear("never mind", 40.2)
+    g.type_in("x", 40.3)
+    assert g.typed == ""
+    g.release(40.4)
+    g.tidy(40.5)
+    g.tidy(48.0)
+    assert g.rounds[0].text == "never mind"
+    g.tidy(49.0)
+    assert g.rounds[0].text == ""
+
+    // A press that came to nothing puts the pill away at once.
+    g.hold(50.0)
+    g.hear("no", 50.2)
+    g.forget(50.4)
+    assert g.hud(50.4) is .Hidden && g.rounds[0].text == "" && !g.finish(50.5)
+}
+
+test "practice: every story is told before one comes again" {
+    let told = onb_test_letters(0)
+    assert told.len() == 27
+    for i in 0..27u64 { assert told[i] == i }
+    let shuffled: u64 = 0
+    for seed in 1..=6u64 {
+        let letters = onb_test_letters(seed)
+        let seen = [false; 9]
+        for i in 0..9u64 {
+            let first = letters[i * 3]
+            assert first % 3 == 0 && !seen[first / 3]
+            assert letters[i * 3 + 1] == first + 1 && letters[i * 3 + 2] == first + 2
+            seen[first / 3] = true
+            if first / 3 != i { shuffled += 1 }
+        }
+    }
+    assert shuffled > 20
+}
+
+test "practice: it stops beckoning when nobody plays" {
+    let g = OnbGame.new(0, 0)
+    assert g.moves(30.0) && g.beckons(30.0) == 1.0
+    assert !g.moves(46.0) && g.beckons(46.0) == 0.0
+    g.hold(60.0)
+    assert g.moves(60.1) && g.beckons(60.0) == 0.0 && g.beckons(61.0) == 1.0
+}
+
+/// Lets `secs` pass with the microphone at `voice`.
+priv fn OnboardingState.pass(mut s: OnboardingState, secs: f32, voice: f32) {
+    for _ in 0..(secs * 60.0).to_u64() { let _ = s.step_stage(1.0 / 60.0, ModelDownloadSnap {}, voice) }
+}
+
+test "practice: what the microphone hears drives it" {
+    let env = OnboardingEnv { perms: PermissionsSnap { mic_ok: true, ax_ok: true, input_ok: true }, model_installed: true, model_state: .Ready }
+    let s = OnboardingState {}
+    let models = [InstalledModel { path: "/models/a.gguf", filename: "a.gguf", display_name: "A", size_mb: 700, active: true }]
+    s.begin(.TryIt, env, models, "/models/a.gguf", false)
+    s.pass(2.0, 0.0)
+    assert !s.observe_practice(.Cancelled) && !s.stage.game.pill_up
+
+    // The voice pill comes up while the shortcut is held and goes once the text is in.
+    assert s.observe_practice(.Started) && s.practice is .Listening
+    assert s.observe_practice(.Partial { text: "On my" }) && !s.observe_practice(.Partial { text: "On my" })
+    s.pass(0.5, 0.05)
+    assert s.stage.game.pill_up && s.stage.game.rounds[0].text == "On my"
+    assert s.observe_practice(.Transcribing) && !s.observe_practice(.Transcribing)
+    assert s.observe_practice(.Heard { text: "On my way." })
+    s.pass(2.0, 0.0)
+    assert !s.stage.game.pill_up && s.stage.game.burnt(s.stage.now()) == 1
+
+    // Too short, silent and failed attempts each say so, and leave nothing in the field.
+    let _ = s.observe_practice(.Started)
+    assert s.observe_practice(.Discarded) && s.practice is .TooShort && s.stage.game.taps == 1
+    let _ = s.observe_practice(.Started)
+    let _ = s.observe_practice(.Transcribing)
+    assert s.observe_practice(.Discarded) && s.practice is .NothingHeard && s.stage.game.taps == 1
+    let _ = s.observe_practice(.Started)
+    assert s.observe_practice(.Heard { text: "  " }) && s.practice is .NothingHeard
+    let _ = s.observe_practice(.Started)
+    let _ = s.observe_practice(.Partial { text: "Al" })
+    assert s.observe_practice(.Failed { message: "" }) && s.practice is .Failed && s.practice_error == "Could not transcribe. Try again."
+    for r in s.stage.game.rounds { assert r.answered || r.text == "" }
+    let _ = s.observe_practice(.Started)
+    assert s.observe_practice(.Cancelled) && s.practice is .Waiting
+
+    // Elsewhere in the app nothing is practised.
+    s.step = .Ready
+    assert !s.observe_practice(.Started) && s.practice is .Waiting
+}

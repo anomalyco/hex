@@ -1,0 +1,360 @@
+/// Pure-Blood GPT-2 Byte-Level BPE encoder for Hugging Face `tokenizer.json` (Cleanup v3),
+/// backed by a flat open-addressed power-of-2 merge hash table (JSON and `.btok` v1 codec live
+/// in `bpe_codec.blood`). Zero `unsafe`, zero external crates.
+namespace hex
+
+priv const BPE_MISSING_ID: u32 = 0xffff_ffffu32
+priv const BPE_EMPTY_KEY: u64 = 0xffff_ffff_ffff_ffffu64
+
+priv struct BpeAddedToken {
+    content: str
+    id: u32
+}
+
+priv struct BpeWindow {
+    word_start: u64
+    word_end: u64
+    input_ids: Vec<i32>
+    first: Vec<u64>
+}
+
+pub struct CleanupBpe {
+    priv merge_keys: Vec<u64>
+    priv merge_vals: Vec<u64>
+    priv merge_mask: u64
+    priv merge_count: u64
+    priv byte_ids: Vec<u32>
+    priv added: Vec<BpeAddedToken>
+    priv added_first_mask: [u64; 4] = [0u64, 0u64, 0u64, 0u64]
+    priv cls: u32
+    priv sep: u32
+}
+
+/// Builds a 256-bit bitmap over the first byte of each non-empty `added` token.
+priv fn bpe_added_mask(added: [BpeAddedToken]) -> [u64; 4] {
+    let mask: [u64; 4] = [0u64, 0u64, 0u64, 0u64]
+    for i in 0..added.len() {
+        let content = added[i].content
+        if content.len() > 0 {
+            let b = content.byte(0).to_u64()
+            let slot = b >> 6
+            mask[slot] = mask[slot] | (1u64 << (b & 63u64))
+        }
+    }
+    mask
+}
+
+/// Returns `true` when any byte in `word[from..]` matches the 256-bit `mask`.
+@inline
+priv fn bpe_may_contain_added(word: str, from: u64, mask: [u64; 4]) -> bool {
+    for i in from..word.len() {
+        let b = word.byte(i).to_u64()
+        if (mask[b >> 6] & (1u64 << (b & 63u64))) != 0 { return true }
+    }
+    false
+}
+
+/// Smallest power-of-2 slot count `>= 16` and `>= 2.2 * merge_count` (131,072 slots for ~50k merges).
+priv fn bpe_table_cap(merge_count: u64) -> u64 {
+    let cap: u64 = 16
+    let need = merge_count * 11
+    while cap * 5 < need { cap = cap * 2 }
+    cap
+}
+
+/// Fast mix34 / fmix64 slot hash: `((pair_k ^ (pair_k >> 33)) * 0xff51afd7ed558ccdu64) & mask`.
+@inline
+@overflow(wrap)
+priv fn bpe_hash_slot(pair_k: u64, mask: u64) -> u64 {
+    ((pair_k ^ (pair_k >> 33)) * 0xff51afd7ed558ccdu64) & mask
+}
+
+/// Linearly probes `pair_k` in the flat open-addressed merge table (`BPE_EMPTY_KEY` when absent).
+@inline
+@overflow(wrap)
+priv fn bpe_merge_get(keys: [u64], vals: [u64], mask: u64, pair_k: u64) -> u64 {
+    if keys.len() == 0 || pair_k == BPE_EMPTY_KEY { return BPE_EMPTY_KEY }
+    let slot = ((pair_k ^ (pair_k >> 33)) * 0xff51afd7ed558ccdu64) & mask
+    loop {
+        let k = keys[slot]
+        if k == pair_k { return vals[slot] }
+        if k == BPE_EMPTY_KEY { return BPE_EMPTY_KEY }
+        slot = (slot + 1) & mask
+    }
+}
+
+/// Doubles the flat open-addressed merge table in place, preserving all `(pair_k, packed)` entries.
+priv fn bpe_grow_table(mut keys: Vec<u64>, mut vals: Vec<u64>, mut mask: u64) {
+    let old_cap = mask + 1
+    let new_mask = old_cap * 2 - 1
+    let old_k: Vec<u64> = Vec.with_capacity(old_cap)
+    let old_v: Vec<u64> = Vec.with_capacity(old_cap)
+    for i in 0..old_cap {
+        if keys[i] != BPE_EMPTY_KEY {
+            old_k.push(keys[i])
+            old_v.push(vals[i])
+        }
+        keys[i] = BPE_EMPTY_KEY
+        vals[i] = 0
+    }
+    keys.reserve(old_cap)
+    vals.reserve(old_cap)
+    for _ in 0..old_cap {
+        keys.push(BPE_EMPTY_KEY)
+        vals.push(0)
+    }
+    for j in 0..old_k.len() {
+        let k = old_k[j]
+        let s = bpe_hash_slot(k, new_mask)
+        while keys[s] != BPE_EMPTY_KEY { s = (s + 1) & new_mask }
+        keys[s] = k
+        vals[s] = old_v[j]
+    }
+    mask = new_mask
+}
+
+/// Inserts `(pair_k, packed)` if `pair_k` is absent (preserving lowest-rank first merge).
+priv fn bpe_merge_put_if_absent(
+    mut keys: Vec<u64>,
+    mut vals: Vec<u64>,
+    mut mask: u64,
+    mut count: u64,
+    pair_k: u64,
+    packed: u64,
+) {
+    if pair_k == BPE_EMPTY_KEY { return }
+    if (count + 1) * 11 > (mask + 1) * 5 {
+        bpe_grow_table(mut keys, mut vals, mut mask)
+    }
+    let slot = bpe_hash_slot(pair_k, mask)
+    loop {
+        let k = keys[slot]
+        if k == pair_k { return }
+        if k == BPE_EMPTY_KEY {
+            keys[slot] = pair_k
+            vals[slot] = packed
+            count += 1
+            return
+        }
+        slot = (slot + 1) & mask
+    }
+}
+
+priv fn bpe_ensure_merge_table(mut keys: Vec<u64>, mut vals: Vec<u64>, mut mask: u64, hint: u64) {
+    if keys.len() > 0 { return }
+    let init_cap = bpe_table_cap(hint)
+    keys.reserve(init_cap)
+    vals.reserve(init_cap)
+    for _ in 0..init_cap {
+        keys.push(BPE_EMPTY_KEY)
+        vals.push(0)
+    }
+    mask = init_cap - 1
+}
+
+/// Returns the token ID for a special prefix token (e.g. `"<asr:parakeet>"`, `"<style:prose>"`).
+pub fn CleanupBpe.prefix_id(bpe: CleanupBpe, token: str) -> Option<i32> {
+    for i in 0..bpe.added.len() {
+        if bpe.added[i].content == token { return .Some(bpe.added[i].id.to_i32()) }
+    }
+    .None
+}
+
+priv fn bpe_is_letter(cp: u32) -> bool {
+    if (cp >= 0x41u32 && cp <= 0x5au32) || (cp >= 0x61u32 && cp <= 0x7au32) { return true }
+    if cp < 0x80u32 { return false }
+    (cp >= 0xc0u32 && cp <= 0x2afu32 && cp != 0xd7u32 && cp != 0xf7u32)
+        || (cp >= 0x370u32 && cp <= 0x52fu32)
+        || (cp >= 0x1e00u32 && cp <= 0x1fffu32)
+        || (cp >= 0x3040u32 && cp <= 0x30ffu32)
+        || (cp >= 0x3400u32 && cp <= 0x9fffu32)
+        || (cp >= 0xac00u32 && cp <= 0xd7afu32)
+        || (cp >= 0xf900u32 && cp <= 0xfaffu32)
+        || (cp >= 0x20000u32 && cp <= 0x323afu32)
+}
+
+priv fn bpe_is_number(cp: u32) -> bool {
+    (cp >= 0x30u32 && cp <= 0x39u32) || (cp >= 0xff10u32 && cp <= 0xff19u32)
+}
+
+priv fn bpe_char_kind(c: std.text.Char, cp: u32) -> u8 {
+    if std.text.is_whitespace(c) { 2u8 } else if bpe_is_letter(cp) { 0u8 } else if bpe_is_number(cp) { 1u8 } else { 3u8 }
+}
+
+priv fn bpe_scan_run(text: str, from: u64, kind: u8) -> u64 {
+    let scan = from
+    while scan < text.len() {
+        let d = std.text.decode_char(text, scan)
+        if bpe_char_kind(d.c, std.text.scalar_at(text, scan)) != kind { break }
+        scan += d.len
+    }
+    scan
+}
+
+priv fn bpe_match_contraction(s: str, at: u64) -> u64 {
+    if at + 1 >= s.len() || s.byte(at) != '\'' { return 0 }
+    let b1 = s.byte(at + 1)
+    if b1 == 's' || b1 == 't' || b1 == 'm' || b1 == 'd' { return 2 }
+    if at + 2 < s.len() {
+        let b2 = s.byte(at + 2)
+        if (b1 == 'r' && b2 == 'e') || (b1 == 'v' && b2 == 'e') || (b1 == 'l' && b2 == 'l') { return 3 }
+    }
+    0
+}
+
+/// BPE-merges one pre-tokenized piece into `out_ids` via flat open-addressed linear probing.
+priv fn bpe_encode_piece(bpe: CleanupBpe, piece: str, mut out_ids: Vec<u32>) {
+    let syms: Vec<u32> = Vec.with_capacity(piece.len())
+    for i in 0..piece.len() {
+        let tid = bpe.byte_ids[piece.byte(i).to_u64()]
+        if tid != BPE_MISSING_ID { syms.push(tid) }
+    }
+    let keys = bpe.merge_keys.view_of()
+    let vals = bpe.merge_vals.view_of()
+    let mask = bpe.merge_mask
+    while syms.len() >= 2 {
+        let best_rank: u64 = BPE_EMPTY_KEY
+        let best_at: u64 = 0
+        let best_merged: u32 = 0
+        let found = false
+        for i in 0..(syms.len() - 1) {
+            let pair_k = (syms[i].to_u64() << 32) | syms[i + 1].to_u64()
+            let packed = bpe_merge_get(keys, vals, mask, pair_k)
+            if packed != BPE_EMPTY_KEY {
+                let r = packed >> 32
+                if !found || r < best_rank {
+                    found = true
+                    best_rank = r
+                    best_at = i
+                    best_merged = (packed & 0xffff_ffffu64).to_u32()
+                }
+            }
+        }
+        if !found { break }
+        syms[best_at] = best_merged
+        let last = syms.len() - 1
+        let k = best_at + 1
+        while k < last {
+            syms[k] = syms[k + 1]
+            k += 1
+        }
+        syms.truncate(last)
+    }
+    for i in 0..syms.len() { out_ids.push(syms[i]) }
+}
+
+/// Splits `text` using the exact GPT-2 pre-tokenizer regex and BPE-encodes each piece.
+priv fn bpe_encode_text(bpe: CleanupBpe, text: str, mut out_ids: Vec<u32>) {
+    let n = text.len()
+    let pos: u64 = 0
+    while pos < n {
+        let clen = bpe_match_contraction(text, pos)
+        if clen > 0 {
+            bpe_encode_piece(bpe, text[pos..(pos + clen)], mut out_ids)
+            pos += clen
+            continue
+        }
+        let start = pos
+        if text.byte(pos) == ' ' && pos + 1 < n {
+            let nxt = std.text.decode_char(text, pos + 1)
+            let nk = bpe_char_kind(nxt.c, std.text.scalar_at(text, pos + 1))
+            if nk != 2u8 {
+                let end = bpe_scan_run(text, pos + 1 + nxt.len, nk)
+                bpe_encode_piece(bpe, text[start..end], mut out_ids)
+                pos = end
+                continue
+            }
+        }
+        let d0 = std.text.decode_char(text, pos)
+        let k0 = bpe_char_kind(d0.c, std.text.scalar_at(text, pos))
+        let end = bpe_scan_run(text, pos + d0.len, k0)
+        bpe_encode_piece(bpe, text[start..end], mut out_ids)
+        pos = end
+    }
+}
+
+priv fn bpe_find_sub(hay: str, from: u64, needle: str) -> u64 {
+    if needle.len() == 0 || from + needle.len() > hay.len() { return hay.len() + 1 }
+    std.text.find_sub_in(hay, from, hay.len(), needle) ?? (hay.len() + 1)
+}
+
+/// Encodes one word (`is_split_into_words`), cutting out leftmost-longest `added_tokens` first.
+pub fn CleanupBpe.encode_word(bpe: CleanupBpe, word: str) -> Vec<u32> {
+    let ids: Vec<u32> = Vec.with_capacity(8)
+    if bpe.added.len() == 0 {
+        bpe_encode_text(bpe, word, mut ids)
+        return ids
+    }
+    let mask = bpe.added_first_mask
+    let has_mask = (mask[0] | mask[1] | mask[2] | mask[3]) != 0
+    let pos: u64 = 0
+    while pos < word.len() {
+        if has_mask && !bpe_may_contain_added(word, pos, mask) {
+            bpe_encode_text(bpe, word[pos..word.len()], mut ids)
+            break
+        }
+        let best_at = word.len() + 1
+        let best_len: u64 = 0
+        let best_id: u32 = 0
+        for ai in 0..bpe.added.len() {
+            let tok = bpe.added[ai]
+            let at = bpe_find_sub(word, pos, tok.content)
+            if at <= word.len() && (at < best_at || (at == best_at && tok.content.len() > best_len)) {
+                best_at = at
+                best_len = tok.content.len()
+                best_id = tok.id
+            }
+        }
+        if best_at > word.len() {
+            bpe_encode_text(bpe, word[pos..word.len()], mut ids)
+            break
+        }
+        if best_at > pos { bpe_encode_text(bpe, word[pos..best_at], mut ids) }
+        ids.push(best_id)
+        pos = best_at + best_len
+    }
+    ids
+}
+
+/// Builds overlapping `[CLS] + prefix + words... + [SEP]` windows matching Hex's `Bpe::overlapping`.
+pub fn CleanupBpe.overlapping(
+    bpe: CleanupBpe,
+    words: [str],
+    max_tokens: u64,
+    prefix: [i32],
+    overlap: u64,
+) -> Vec<BpeWindow> {
+    let overhead = 2 + prefix.len()
+    let room = if max_tokens > overhead { max_tokens - overhead } else { 1 }
+    let encoded: Vec<Vec<u32>> = Vec.with_capacity(words.len())
+    for i in 0..words.len() {
+        let ids = bpe.encode_word(words[i])
+        if ids.len() > room { ids.truncate(room) }
+        encoded.push(move ids)
+    }
+    let windows: Vec<BpeWindow> = Vec.with_capacity(2)
+    let start: u64 = 0
+    while start < words.len() {
+        let ids: Vec<i32> = Vec.with_capacity(max_tokens)
+        ids.push(bpe.cls.to_i32())
+        for pi in 0..prefix.len() { ids.push(prefix[pi]) }
+        let first: Vec<u64> = Vec.with_capacity(words.len() - start)
+        let end = start
+        let used: u64 = 0
+        while end < words.len() && used + encoded[end].len() <= room {
+            first.push(ids.len())
+            let wlen = encoded[end].len()
+            for j in 0..wlen { ids.push(encoded[end][j].to_i32()) }
+            used += wlen
+            end += 1
+        }
+        ids.push(bpe.sep.to_i32())
+        windows.push(BpeWindow { word_start: start, word_end: end, input_ids: move ids, first: move first })
+        if end >= words.len() { break }
+        let span = end - start
+        let cap_ov = if span > 1 { if overlap < span - 1 { overlap } else { span - 1 } } else { 0 }
+        let next_start = if end > cap_ov { end - cap_ov } else { 0 }
+        start = if next_start > start + 1 { next_start } else { start + 1 }
+    }
+    windows
+}

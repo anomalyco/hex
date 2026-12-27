@@ -1,0 +1,710 @@
+/// Track 1 — Deterministic alignment, dedup, codec & sheet-geometry eval ($0).
+///
+/// Reads the private manifest from `~/.local/share/blood-hex-evals/manifest.json`
+/// (or `--manifest` / `--corpus`), writes full per-bundle results to
+/// `track1-latest.json` (mode 0600), and prints AGGREGATE STATS ONLY to stdout.
+namespace annotate_evals
+
+priv fn default_codecs() -> Vec<str> {
+    ["png", "png-or-jpeg88", "jpeg90", "webp"]
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct WordLagSpec {
+    priv name: str,
+    priv start_ms: f64,
+    priv start_after_pause_ms: f64,
+    priv pause_ms: f64,
+    priv end_ms: f64,
+}
+
+priv fn default_word_lags() -> Vec<WordLagSpec> {
+    [
+        WordLagSpec { name: "none", start_ms: 0.0, start_after_pause_ms: 0.0, pause_ms: 250.0, end_ms: 0.0 },
+        WordLagSpec { name: "lag_100_200", start_ms: 100.0, start_after_pause_ms: 200.0, pause_ms: 250.0, end_ms: 100.0 },
+        WordLagSpec { name: "lag_200_350", start_ms: 200.0, start_after_pause_ms: 350.0, pause_ms: 250.0, end_ms: 150.0 },
+        WordLagSpec { name: "rh_parakeet", start_ms: 280.0, start_after_pause_ms: 520.0, pause_ms: 250.0, end_ms: 195.0 },
+        WordLagSpec { name: "lag_350_600", start_ms: 350.0, start_after_pause_ms: 600.0, pause_ms: 250.0, end_ms: 250.0 },
+        WordLagSpec { name: "lag_450_700", start_ms: 450.0, start_after_pause_ms: 700.0, pause_ms: 250.0, end_ms: 300.0 },
+    ]
+}
+
+priv fn is_deictic_cue(tok: str) -> bool {
+    match tok {
+        "now" | "here" | "look" | "watch" | "this" | "that" | "there" | "these" | "those" => true,
+        _ => false,
+    }
+}
+
+priv fn clean_token(s: str) -> str {
+    let low = std.text.ascii_lower_str(s)
+    let start: u64 = 0
+    while start < low.len() && !std.text.is_ascii_alnum(low.byte(start)) {
+        start += 1
+    }
+    let end = low.len()
+    while end > start && !std.text.is_ascii_alnum(low.byte(end - 1)) {
+        end -= 1
+    }
+    if start >= end {
+        return ""
+    }
+    low[start..end].clone()
+}
+
+@derive(Copy, Eq, Show)
+priv struct MonotonicityReport {
+    priv total: u64,
+    priv monotonic: bool,
+    priv inverted_spans: u64,
+    priv out_of_order: u64,
+    priv past_duration: u64,
+}
+
+priv fn check_word_monotonicity(words: [TranscriptWord], duration_ms: Option<f64>) -> MonotonicityReport {
+    let inverted: u64 = 0
+    let ooo: u64 = 0
+    let past: u64 = 0
+    for i in 0..words.len() {
+        let w = words[i]
+        if w.t1 < w.t0 {
+            inverted += 1
+        }
+        if i > 0 && w.t0 < words[i - 1].t0 {
+            ooo += 1
+        }
+        if duration_ms is .Some(dur) {
+            if dur > 0.0 && w.t1 > dur + 500.0 {
+                past += 1
+            }
+        }
+    }
+    MonotonicityReport {
+        total: words.len(),
+        monotonic: inverted == 0 && ooo == 0,
+        inverted_spans: inverted,
+        out_of_order: ooo,
+        past_duration: past,
+    }
+}
+
+priv fn apply_word_lags(words: [TranscriptWord], lag: WordLagSpec) -> Vec<TranscriptWord> {
+    let out: Vec<TranscriptWord> = Vec.with_capacity(words.len())
+    for i in 0..words.len() {
+        let w = words[i]
+        let after_pause = i == 0 || (w.t0 - words[i - 1].t1) >= lag.pause_ms
+        let shift_start = if after_pause { lag.start_after_pause_ms } else { lag.start_ms }
+        let t0 = std.f64.max(0.0, w.t0 - shift_start)
+        let t1 = std.f64.max(t0, w.t1 - lag.end_ms)
+        out.push(TranscriptWord { t0, t1, text: w.text.clone() })
+    }
+    out
+}
+
+priv struct WordLagItem {
+    priv id: str,
+    priv words: Vec<TranscriptWord>,
+    priv marks: Vec<AnnotationMark>,
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct WordLagSweepRow {
+    priv name: str,
+    priv spec: WordLagSpec,
+    priv bundles_evaluated: u64,
+    priv monotonic_bundle_pct: f64,
+    priv marks_evaluated: u64,
+    priv deictic_hit_pct: f64,
+    priv median_abs_mark_to_word_ms: f64,
+    priv p90_abs_mark_to_word_ms: f64,
+    @std.Json(omit_empty: true)
+    priv ref_dev_median_dt0_ms: Option<f64>,
+    @std.Json(omit_empty: true)
+    priv ref_dev_p90_dt0_ms: Option<f64>,
+    @std.Json(omit_empty: true)
+    priv ref_heldout_median_dt0_ms: Option<f64>,
+    @std.Json(omit_empty: true)
+    priv ref_heldout_p90_dt0_ms: Option<f64>,
+    @std.Json(omit_empty: true)
+    priv ref_heldout_median_dt1_ms: Option<f64>,
+}
+
+priv fn sweep_word_lags(
+    items: [WordLagItem],
+    specs: [WordLagSpec],
+    ref_words_by_id: Option<Map<str, Vec<TranscriptWord>>>,
+) -> Vec<WordLagSweepRow> {
+    let with_words: Vec<u64> = []
+    for i in 0..items.len() {
+        if !items[i].words.is_empty() {
+            with_words.push(i)
+        }
+    }
+    let rows: Vec<WordLagSweepRow> = Vec.with_capacity(specs.len())
+    for spec in specs {
+        let mono_ok: u64 = 0
+        let marks_eval: u64 = 0
+        let deictic_hits: u64 = 0
+        let abs_offsets: Vec<f64> = []
+        let dev_dt0: Vec<f64> = []
+        let held_dt0: Vec<f64> = []
+        let held_dt1: Vec<f64> = []
+
+        for idx in 0..with_words.len() {
+            let item = items[with_words[idx]]
+            let shifted = apply_word_lags(item.words.view_of(), spec)
+            if check_word_monotonicity(shifted.view_of(), .None).monotonic {
+                mono_ok += 1
+            }
+            for m in item.marks {
+                marks_eval += 1
+                let best_abs = std.f64.INFINITY
+                let hit_deictic = false
+                for w in shifted {
+                    let dist = if m.t0 < w.t0 {
+                        w.t0 - m.t0
+                    } else if m.t0 > w.t1 {
+                        m.t0 - w.t1
+                    } else {
+                        0.0
+                    }
+                    if dist < best_abs {
+                        best_abs = dist
+                    }
+                    let delta = m.t0 - w.t0
+                    if delta >= -300.0 && delta <= 1200.0 && is_deictic_cue(clean_token(w.text)) {
+                        hit_deictic = true
+                    }
+                }
+                if std.f64.is_finite(best_abs) {
+                    abs_offsets.push(best_abs)
+                }
+                if hit_deictic {
+                    deictic_hits += 1
+                }
+            }
+            if ref_words_by_id is .Some(ref_map) {
+                if ref_map.get_view(item.id) is .Some(ref_ws) {
+                    if ref_ws.len() == shifted.len() {
+                        let is_dev = idx % 2 == 0
+                        for i in 0..ref_ws.len() {
+                            let dt0 = std.f64.abs(shifted[i].t0 - ref_ws[i].t0)
+                            let dt1 = std.f64.abs(shifted[i].t1 - ref_ws[i].t1)
+                            if is_dev {
+                                dev_dt0.push(dt0)
+                            } else {
+                                held_dt0.push(dt0)
+                                held_dt1.push(dt1)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let nw = with_words.len()
+        rows.push(WordLagSweepRow {
+            name: spec.name.clone(),
+            spec: spec.clone(),
+            bundles_evaluated: nw,
+            monotonic_bundle_pct: if nw > 0 { round_to((mono_ok.to_f64() / nw.to_f64()) * 100.0, 1) } else { 100.0 },
+            marks_evaluated: marks_eval,
+            deictic_hit_pct: if marks_eval > 0 { round_to((deictic_hits.to_f64() / marks_eval.to_f64()) * 100.0, 1) } else { 0.0 },
+            median_abs_mark_to_word_ms: round_to(quantile(abs_offsets.view_of(), 0.5), 1),
+            p90_abs_mark_to_word_ms: round_to(quantile(abs_offsets.view_of(), 0.9), 1),
+            ref_dev_median_dt0_ms: if dev_dt0.is_empty() { .None } else { .Some(round_to(quantile(dev_dt0.view_of(), 0.5), 1)) },
+            ref_dev_p90_dt0_ms: if dev_dt0.is_empty() { .None } else { .Some(round_to(quantile(dev_dt0.view_of(), 0.9), 1)) },
+            ref_heldout_median_dt0_ms: if held_dt0.is_empty() { .None } else { .Some(round_to(quantile(held_dt0.view_of(), 0.5), 1)) },
+            ref_heldout_p90_dt0_ms: if held_dt0.is_empty() { .None } else { .Some(round_to(quantile(held_dt0.view_of(), 0.9), 1)) },
+            ref_heldout_median_dt1_ms: if held_dt1.is_empty() { .None } else { .Some(round_to(quantile(held_dt1.view_of(), 0.5), 1)) },
+        })
+    }
+    rows
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct BundleTrack1Row {
+    priv id: str,
+    priv source: str,
+    priv duration_ms: f64,
+    priv mark_count: u64,
+    priv unbound_mark_count: u64,
+    priv keyframe_count: u64,
+    priv has_transcript_text: bool,
+    priv word_count: u64,
+    priv words_monotonic: bool,
+    priv inverted_spans: u64,
+    priv out_of_order_words: u64,
+    priv frame_count: u64,
+    priv frames_bytes: u64,
+    @std.Json(rename: "framesOver288KiB")
+    priv frames_over_288_kib: u64,
+    priv clean_frames_bytes: u64,
+    priv sheet: Option<SheetImageAnalysis>,
+    priv sheet_tokens: ImageTokenEstimate,
+    priv frames_tokens: ImageTokenEstimate,
+    priv sheet_plus_frames_tokens: ImageTokenEstimate,
+}
+
+@derive(Copy, Eq, Show, std.Json)
+priv struct MeanTokenTriple {
+    priv patch28: u64,
+    priv patch32: u64,
+    priv flat: u64,
+}
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct CodecAggregate {
+    priv n: u64,
+    priv mean_encoded_kb: f64,
+    priv mean_wire_kb: f64,
+    priv median_wire_kb: f64,
+    priv photon_changed: u64,
+    priv mean_encode_ms: f64,
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct GroupAggregate {
+    priv group: str,
+    priv bundles: u64,
+    priv total_marks: u64,
+    priv unbound_marks: u64,
+    priv unbound_mark_pct: f64,
+    priv bundles_with_unbound_marks: u64,
+    priv bundles_with_transcript_text: u64,
+    priv bundles_with_words: u64,
+    priv words_coverage_pct: f64,
+    priv words_coverage_of_non_empty_pct: f64,
+    priv total_words: u64,
+    priv monotonic_bundles_pct: f64,
+    priv sheets_analyzed: u64,
+    priv mean_bg_match_pct: f64,
+    priv median_bg_match_pct: f64,
+    priv mean_border_blank_pct: f64,
+    priv median_border_blank_pct: f64,
+    priv mean_stored_sheet_kb: f64,
+    priv mean_as_stored_wire_kb: f64,
+    priv mean_as_sent_wire_kb: f64,
+    priv as_stored_photon_changed: u64,
+    priv mean_frames_count: f64,
+    priv mean_frames_kb: f64,
+    @std.Json(rename: "totalCleanFramesMiB")
+    priv total_clean_frames_mib: f64,
+    priv mean_sheet_tokens: MeanTokenTriple,
+    priv mean_frames_tokens: MeanTokenTriple,
+    priv mean_sheet_plus_frames_tokens: MeanTokenTriple,
+    priv codecs: Map<str, CodecAggregate>,
+}
+
+@derive(Eq, Show, std.Json)
+priv struct Track1Aggregates {
+    priv rust: GroupAggregate,
+    priv blood: GroupAggregate,
+    priv total: GroupAggregate,
+}
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Track1Gates {
+    priv blood_unbound_marks_zero: bool,
+    @std.Json(rename: "bloodWordsMonotonic100")
+    priv blood_words_monotonic_100: bool,
+    @std.Json(rename: "bloodWastedPxUnder12Pct")
+    priv blood_wasted_px_under_12_pct: bool,
+    priv rust_unbound_marks_zero: bool,
+    @std.Json(rename: "rustWordsMonotonic100")
+    priv rust_words_monotonic_100: bool,
+    @std.Json(rename: "rustWastedPxUnder12Pct")
+    priv rust_wasted_px_under_12_pct: bool,
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Track1Env {
+    priv image_backend: str,
+    priv cwebp_available: bool,
+    priv codecs: Vec<str>,
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Track1Report {
+    priv schema_version: u64,
+    priv generated_at: str,
+    priv env: Track1Env,
+    priv aggregates: Track1Aggregates,
+    priv word_lag_sweep: Vec<WordLagSweepRow>,
+    priv gates: Track1Gates,
+    priv rows: Vec<BundleTrack1Row>,
+}
+
+priv fn round_mean_u64(xs: [f64]) -> u64 {
+    std.f64.round(mean(xs)).to_u64()
+}
+
+priv fn aggregate_group(group: str, rows: [BundleTrack1Row], codecs: [str]) -> GroupAggregate {
+    let total_marks: u64 = 0
+    let unbound_marks: u64 = 0
+    let with_unbound: u64 = 0
+    let with_text: u64 = 0
+    let with_text_and_words: u64 = 0
+    let with_words: u64 = 0
+    let mono_ok: u64 = 0
+    let total_words: u64 = 0
+    let clean_bytes: u64 = 0
+    let photon_changed: u64 = 0
+
+    let bg_pcts: Vec<f64> = []
+    let border_pcts: Vec<f64> = []
+    let stored_kbs: Vec<f64> = []
+    let stored_wire_kbs: Vec<f64> = []
+    let sent_wire_kbs: Vec<f64> = []
+    let frame_counts: Vec<f64> = []
+    let frame_kbs: Vec<f64> = []
+    let st_p28: Vec<f64> = []
+    let st_p32: Vec<f64> = []
+    let st_flat: Vec<f64> = []
+    let ft_p28: Vec<f64> = []
+    let ft_p32: Vec<f64> = []
+    let ft_flat: Vec<f64> = []
+    let tt_p28: Vec<f64> = []
+    let tt_p32: Vec<f64> = []
+    let tt_flat: Vec<f64> = []
+    let sheets: Vec<SheetImageAnalysis> = []
+
+    for r in rows {
+        total_marks += r.mark_count
+        unbound_marks += r.unbound_mark_count
+        if r.unbound_mark_count > 0 { with_unbound += 1 }
+        if r.has_transcript_text {
+            with_text += 1
+            if r.word_count > 0 { with_text_and_words += 1 }
+        }
+        if r.word_count > 0 {
+            with_words += 1
+            if r.words_monotonic { mono_ok += 1 }
+        }
+        total_words += r.word_count
+        clean_bytes += r.clean_frames_bytes
+        frame_counts.push(r.frame_count.to_f64())
+        frame_kbs.push(r.frames_bytes.to_f64() / 1024.0)
+        st_p28.push(r.sheet_tokens.patch28.to_f64())
+        st_p32.push(r.sheet_tokens.patch32.to_f64())
+        st_flat.push(r.sheet_tokens.flat.to_f64())
+        ft_p28.push(r.frames_tokens.patch28.to_f64())
+        ft_p32.push(r.frames_tokens.patch32.to_f64())
+        ft_flat.push(r.frames_tokens.flat.to_f64())
+        tt_p28.push(r.sheet_plus_frames_tokens.patch28.to_f64())
+        tt_p32.push(r.sheet_plus_frames_tokens.patch32.to_f64())
+        tt_flat.push(r.sheet_plus_frames_tokens.flat.to_f64())
+        if r.sheet is .Some(s) {
+            bg_pcts.push(s.bg_match_pct)
+            border_pcts.push(s.border_blank_pct)
+            stored_kbs.push(s.stored_bytes.to_f64() / 1024.0)
+            stored_wire_kbs.push(s.as_stored_wire.wire_bytes.to_f64() / 1024.0)
+            let sent_b = match s.as_sent_rh4035_wire {
+                .Some(sw) => sw.wire_bytes,
+                .None => s.as_stored_wire.wire_bytes,
+            }
+            sent_wire_kbs.push(sent_b.to_f64() / 1024.0)
+            if s.as_stored_wire.photon_changed { photon_changed += 1 }
+            sheets.push(s.clone())
+        }
+    }
+
+    let codec_agg: Map<str, CodecAggregate> = Map.new()
+    for c in codecs {
+        let enc_kbs: Vec<f64> = []
+        let wire_kbs: Vec<f64> = []
+        let enc_ms: Vec<f64> = []
+        let changed: u64 = 0
+        for s in sheets {
+            if s.codecs.get_view(c) is .Some(cr) {
+                enc_kbs.push(cr.encoded_bytes.to_f64() / 1024.0)
+                wire_kbs.push(cr.wire_bytes.to_f64() / 1024.0)
+                enc_ms.push(cr.encode_ms)
+                if cr.photon_changed { changed += 1 }
+            }
+        }
+        if !enc_kbs.is_empty() {
+            codec_agg.insert(c.clone(), CodecAggregate {
+                n: enc_kbs.len(),
+                mean_encoded_kb: round_to(mean(enc_kbs.view_of()), 1),
+                mean_wire_kb: round_to(mean(wire_kbs.view_of()), 1),
+                median_wire_kb: round_to(quantile(wire_kbs.view_of(), 0.5), 1),
+                photon_changed: changed,
+                mean_encode_ms: round_to(mean(enc_ms.view_of()), 1),
+            })
+        }
+    }
+
+    let n = rows.len()
+    GroupAggregate {
+        group: group.clone(),
+        bundles: n,
+        total_marks,
+        unbound_marks,
+        unbound_mark_pct: if total_marks > 0 { round_to((unbound_marks.to_f64() / total_marks.to_f64()) * 100.0, 2) } else { 0.0 },
+        bundles_with_unbound_marks: with_unbound,
+        bundles_with_transcript_text: with_text,
+        bundles_with_words: with_words,
+        words_coverage_pct: if n > 0 { round_to((with_words.to_f64() / n.to_f64()) * 100.0, 1) } else { 0.0 },
+        words_coverage_of_non_empty_pct: if with_text > 0 { round_to((with_text_and_words.to_f64() / with_text.to_f64()) * 100.0, 1) } else { 0.0 },
+        total_words,
+        monotonic_bundles_pct: if with_words > 0 { round_to((mono_ok.to_f64() / with_words.to_f64()) * 100.0, 1) } else { 0.0 },
+        sheets_analyzed: sheets.len(),
+        mean_bg_match_pct: round_to(mean(bg_pcts.view_of()), 1),
+        median_bg_match_pct: round_to(quantile(bg_pcts.view_of(), 0.5), 1),
+        mean_border_blank_pct: round_to(mean(border_pcts.view_of()), 1),
+        median_border_blank_pct: round_to(quantile(border_pcts.view_of(), 0.5), 1),
+        mean_stored_sheet_kb: round_to(mean(stored_kbs.view_of()), 1),
+        mean_as_stored_wire_kb: round_to(mean(stored_wire_kbs.view_of()), 1),
+        mean_as_sent_wire_kb: round_to(mean(sent_wire_kbs.view_of()), 1),
+        as_stored_photon_changed: photon_changed,
+        mean_frames_count: round_to(mean(frame_counts.view_of()), 1),
+        mean_frames_kb: round_to(mean(frame_kbs.view_of()), 1),
+        total_clean_frames_mib: round_to(clean_bytes.to_f64() / (1024.0 * 1024.0), 2),
+        mean_sheet_tokens: MeanTokenTriple {
+            patch28: round_mean_u64(st_p28.view_of()),
+            patch32: round_mean_u64(st_p32.view_of()),
+            flat: round_mean_u64(st_flat.view_of()),
+        },
+        mean_frames_tokens: MeanTokenTriple {
+            patch28: round_mean_u64(ft_p28.view_of()),
+            patch32: round_mean_u64(ft_p32.view_of()),
+            flat: round_mean_u64(ft_flat.view_of()),
+        },
+        mean_sheet_plus_frames_tokens: MeanTokenTriple {
+            patch28: round_mean_u64(tt_p28.view_of()),
+            patch32: round_mean_u64(tt_p32.view_of()),
+            flat: round_mean_u64(tt_flat.view_of()),
+        },
+        codecs: codec_agg,
+    }
+}
+
+priv struct Track1Options {
+    priv codecs: Vec<str>,
+    priv ref_words_by_id: Option<Map<str, Vec<TranscriptWord>>> = .None,
+    priv skip_codecs: bool = false,
+}
+
+priv fn run_track1(
+    manifest: CorpusManifest,
+    opts: Track1Options,
+) -> Track1Report needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { EvalError } {
+    let cwebp_available = has_command("cwebp")
+    let requested_codecs: Vec<str> = if opts.skip_codecs { [] } else { opts.codecs.clone() }
+    let bundles: Vec<LoadedBundle> = []
+    for e in manifest.entries {
+        if path_exists(e.dir) {
+            bundles.push(load_bundle(e.dir)?)
+        }
+    }
+    let sheet_map = analyze_sheets_batch(bundles.view_of(), requested_codecs.view_of())?
+
+    let rows: Vec<BundleTrack1Row> = Vec.with_capacity(bundles.len())
+    let lag_items: Vec<WordLagItem> = Vec.with_capacity(bundles.len())
+    for b in bundles {
+        let a = b.annotation
+        let words: Vec<TranscriptWord> = match a.transcript {
+            .Some(tr) => tr.words.clone(),
+            .None => [],
+        }
+        let mono = check_word_monotonicity(words.view_of(), .Some(a.duration_ms))
+        let sheet = sheet_map.lookup(b.dir)
+        let sheet_tokens = match sheet {
+            .Some(s) => estimate_image_tokens(s.as_stored_wire.wire_width, s.as_stored_wire.wire_height),
+            .None => zero_tokens(),
+        }
+        let frames_tokens = zero_tokens()
+        let frames_bytes: u64 = 0
+        let frames_over_288: u64 = 0
+        for fp in b.frame_paths {
+            let dims = read_image_dims(fp)
+            let sz = match dims {
+                .Some(d) => d.bytes,
+                .None => file_size(fp) ?? 0,
+            }
+            frames_bytes += sz
+            if base64_length(sz) > PHOTON_PNG_PASSTHROUGH_MAX_BASE64_BYTES {
+                frames_over_288 += 1
+            }
+            if dims is .Some(d) {
+                let dec = decide_photon_normalize(PhotonInput {
+                    mime: d.mime.clone(),
+                    width: d.width,
+                    height: d.height,
+                    raw_bytes: d.bytes,
+                })
+                let (w, h) = match dec {
+                    .ResizeAndEncode { sizes, .. } => (sizes[0].width, sizes[0].height),
+                    _ => (d.width, d.height),
+                }
+                frames_tokens = add_tokens(frames_tokens, estimate_image_tokens(w, h))
+            }
+        }
+        let unbound: u64 = 0
+        for m in a.marks {
+            if is_mark_unbound(m, .Some(b.dir.clone())) {
+                unbound += 1
+            }
+        }
+        let word_count = words.len()
+        lag_items.push(WordLagItem {
+            id: b.id.clone(),
+            words,
+            marks: a.marks.clone(),
+        })
+        rows.push(BundleTrack1Row {
+            id: b.id.clone(),
+            source: b.source.clone(),
+            duration_ms: a.duration_ms,
+            mark_count: a.marks.len(),
+            unbound_mark_count: unbound,
+            keyframe_count: a.keyframes.len(),
+            has_transcript_text: transcript_has_text(a),
+            word_count,
+            words_monotonic: mono.monotonic,
+            inverted_spans: mono.inverted_spans,
+            out_of_order_words: mono.out_of_order,
+            frame_count: b.frame_paths.len(),
+            frames_bytes,
+            frames_over_288_kib: frames_over_288,
+            clean_frames_bytes: sum_file_bytes(b.clean_frame_paths.view_of()),
+            sheet,
+            sheet_tokens,
+            frames_tokens,
+            sheet_plus_frames_tokens: add_tokens(sheet_tokens, frames_tokens),
+        })
+    }
+
+    let rust_rows: Vec<BundleTrack1Row> = [r.clone() for r in rows if r.source == "rust"]
+    let blood_rows: Vec<BundleTrack1Row> = [r.clone() for r in rows if r.source == "blood"]
+    let rust_agg = aggregate_group("rust", rust_rows.view_of(), requested_codecs.view_of())
+    let blood_agg = aggregate_group("blood", blood_rows.view_of(), requested_codecs.view_of())
+    let total_agg = aggregate_group("total", rows.view_of(), requested_codecs.view_of())
+
+    let specs = default_word_lags()
+    let word_lag_sweep = sweep_word_lags(lag_items.view_of(), specs.view_of(), opts.ref_words_by_id)
+
+    let gates = Track1Gates {
+        blood_unbound_marks_zero: blood_agg.unbound_marks == 0,
+        blood_words_monotonic_100: blood_agg.bundles_with_words > 0 && blood_agg.monotonic_bundles_pct == 100.0,
+        blood_wasted_px_under_12_pct: blood_agg.sheets_analyzed > 0 && blood_agg.mean_border_blank_pct < 12.0,
+        rust_unbound_marks_zero: rust_agg.unbound_marks == 0,
+        rust_words_monotonic_100: rust_agg.bundles_with_words > 0 && rust_agg.monotonic_bundles_pct == 100.0,
+        rust_wasted_px_under_12_pct: rust_agg.sheets_analyzed > 0 && rust_agg.mean_border_blank_pct < 12.0,
+    }
+
+    Track1Report {
+        schema_version: 1,
+        generated_at: now_iso(),
+        env: Track1Env {
+            image_backend: "pkg/image",
+            cwebp_available,
+            codecs: requested_codecs,
+        },
+        aggregates: Track1Aggregates { rust: rust_agg, blood: blood_agg, total: total_agg },
+        word_lag_sweep,
+        gates,
+        rows,
+    }
+}
+
+priv fn print_group_row(g: GroupAggregate) needs { std.sys.Stdio } {
+    out_line("| ${g.group} | ${g.bundles} | ${g.total_marks} (${g.unbound_marks}, ${fmt_num(g.unbound_mark_pct)}%, ${g.bundles_with_unbound_marks}b) | ${g.bundles_with_words}/${g.bundles} (${fmt_num(g.words_coverage_pct)}% / ${fmt_num(g.words_coverage_of_non_empty_pct)}%) | ${fmt_num(g.monotonic_bundles_pct)}% | ${fmt_num(g.mean_border_blank_pct)}% / ${fmt_num(g.mean_bg_match_pct)}% | ${fmt_num(g.mean_stored_sheet_kb)} -> ${fmt_num(g.mean_as_stored_wire_kb)} / ${fmt_num(g.mean_as_sent_wire_kb)} | ${fmt_num(g.total_clean_frames_mib)} |")
+}
+
+priv fn print_token_row(g: GroupAggregate) needs { std.sys.Stdio } {
+    let s = g.mean_sheet_tokens
+    let f = g.mean_frames_tokens
+    let t = g.mean_sheet_plus_frames_tokens
+    out_line("| ${g.group} | ${fmt_num(g.mean_frames_count)} | ${s.patch28} / ${s.patch32} / ${s.flat} | ${f.patch28} / ${f.patch32} / ${f.flat} | ${t.patch28} / ${t.patch32} / ${t.flat} |")
+}
+
+priv fn print_codec_rows(g: GroupAggregate) needs { std.sys.Stdio } {
+    for name in g.codecs.keys_view() {
+        if g.codecs.get_view(name) is .Some(c) {
+            out_line("| ${g.group} | ${name} | ${c.n} | ${fmt_num(c.mean_encoded_kb)} | ${fmt_num(c.mean_wire_kb)} / ${fmt_num(c.median_wire_kb)} | ${c.photon_changed}/${c.n} | ${fmt_num(c.mean_encode_ms)} |")
+        }
+    }
+}
+
+priv fn print_track1_report(report: Track1Report) needs { std.sys.Stdio } {
+    let codecs_str = if report.env.codecs.is_empty() { "none" } else { std.text.join(report.env.codecs, ",") }
+    out_line("Track 1 — Aggregate Baseline (zero private text)")
+    out_line("env: image=${report.env.image_backend} cwebp=${report.env.cwebp_available} codecs=${codecs_str}")
+    out_line("\n| Group | N | Marks (unbound) | words[] (of non-empty) | Mono % | Blank % (border / bg) | Sheet KiB (disk -> wire / sent) | frames-clean MiB |")
+    out_line("|---|---:|---:|---:|---:|---:|---:|---:|")
+    print_group_row(report.aggregates.rust)
+    print_group_row(report.aggregates.blood)
+    print_group_row(report.aggregates.total)
+
+    out_line("\n| Group | Mean frames | Sheet tok (patch28 / patch32 / flat) | frames/ tok (p28 / p32 / flat) | Sheet+frames tok (p28 / p32 / flat) |")
+    out_line("|---|---:|---:|---:|---:|")
+    print_token_row(report.aggregates.rust)
+    print_token_row(report.aggregates.blood)
+    print_token_row(report.aggregates.total)
+
+    if !report.env.codecs.is_empty() {
+        out_line("\nCodec comparison (post-photon-normalize wire KiB, mean / median, raw bytes / 1024):")
+        out_line("| Group | Codec | n | Encoded KiB | Wire KiB (mean / med) | Re-encoded by OC | Encode ms |")
+        out_line("|---|---|---:|---:|---:|---:|---:|")
+        print_codec_rows(report.aggregates.rust)
+        print_codec_rows(report.aggregates.blood)
+        print_codec_rows(report.aggregates.total)
+    }
+
+    out_line("\nWORD_LAGS sweep (bundles with words[]):")
+    out_line("| Preset | start/pause/end ms | Bundles | Mono % | Marks | Deictic hit % | |Δ| med / p90 ms |")
+    out_line("|---|---|---:|---:|---:|---:|---:|")
+    for r in report.word_lag_sweep {
+        out_line("| ${r.name} | ${fmt_num(r.spec.start_ms)}/${fmt_num(r.spec.start_after_pause_ms)}/${fmt_num(r.spec.end_ms)} | ${r.bundles_evaluated} | ${fmt_num(r.monotonic_bundle_pct)}% | ${r.marks_evaluated} | ${fmt_num(r.deictic_hit_pct)}% | ${fmt_num(r.median_abs_mark_to_word_ms)} / ${fmt_num(r.p90_abs_mark_to_word_ms)} |")
+    }
+    out_line("\nGates: ${std.json.encode(report.gates)}")
+}
+
+priv fn run_track1_cli(argv: [str]) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { EvalError } {
+    if wants_help(argv) {
+        out_line("usage: annotate-evals track1 [--manifest PATH] [--out DIR] [--codecs LIST] [--ref-words JSON] [--skip-codecs]")
+        out_line("")
+        out_line("Runs deterministic alignment, blank-pixel, photon-normalize, and codec checks.")
+        return
+    }
+    let args = parse_args(argv)
+    let out_dir = resolve_path(expand_home(get_flag(args, "out") ?? default_evals_dir()))
+    let m_raw = get_flag(args, "manifest") ?? (get_flag(args, "corpus") ?? std.path.join(out_dir, "manifest.json"))
+    let manifest_path = resolve_path(expand_home(m_raw))
+    if !path_exists(manifest_path) {
+        fail eval_err("Manifest not found at ${display_path(manifest_path)}. Run: blood run -- index")
+    }
+    let manifest = load_manifest(manifest_path)?
+    let codecs = get_list_flag(args, "codecs") ?? default_codecs()
+    let ref_words_by_id: Option<Map<str, Vec<TranscriptWord>>> = match get_flag(args, "ref-words") {
+        .Some(rp) => {
+            let txt = read_text_file(resolve_path(expand_home(rp)))?
+            let parsed = try {
+                std.json.decode<Map<str, Vec<TranscriptWord>>>(txt)?
+            } catch {
+                b => fail eval_err("invalid --ref-words JSON: ${b.format()}")
+            }
+            .Some(parsed)
+        }
+        .None => .None,
+    }
+    let report = run_track1(manifest, Track1Options {
+        codecs,
+        ref_words_by_id,
+        skip_codecs: has_flag(args, "skip-codecs"),
+    })?
+    let out_path = std.path.join(out_dir, "track1-latest.json")
+    write_private_json(out_path, report)?
+    print_track1_report(report)
+    out_line("\nWrote private report -> ${display_path(out_path)} (mode 0600)")
+}

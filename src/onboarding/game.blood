@@ -1,0 +1,537 @@
+/// The guide's practice, "With Hex": messages drift in, the lit one is answered out loud, and the
+/// answer's last word calls down lightning that burns the message away. The third is a certificate,
+/// signed by saying your name; after its score you can keep playing. Here are the messages, the
+/// rounds and the score, all timed on the page's own clock.
+namespace hex
+
+/// The practice's own stage, which every place below is given on.
+priv const ONB_GAME_W: f32 = 880.0
+priv const ONB_GAME_H: f32 = 620.0
+/// Middle of the voice pill, where the words start from.
+priv const ONB_GAME_PILL_X: f32 = 440.0
+priv const ONB_GAME_PILL_Y: f32 = 586.0
+priv const ONB_LETTER_W: f32 = 404.0
+priv const ONB_CERT_H: f32 = 150.0
+/// Top of the line the certificate is signed on.
+priv const ONB_SIGN_Y: f32 = 96.0
+/// How long a message takes to drift in.
+priv const ONB_DRIFT: f32 = 1.7
+/// From the last word landing to the strike, and from the strike to the fire.
+priv const ONB_AFTER_LAND: f32 = 0.12
+priv const ONB_HITSTOP: f32 = 0.07
+
+/// How many messages come before the score: two to answer and the certificate.
+priv const OPENING: u64 = 3
+priv const CERTIFICATE: u64 = 2
+priv const FIRST_ARRIVES: f32 = 0.3
+priv const FIRST_LIGHTS: f32 = 1.0
+/// Gap between two words leaving the pill as they are heard, and once the whole answer is in.
+priv const STAGGER: f32 = 0.04
+priv const BURST: f32 = 0.06
+/// How long words without an answer stay in the field.
+priv const WAIT: f32 = 8.0
+/// How long the pill waits for the text of what was said.
+priv const LAND_TIMEOUT: f32 = 6.0
+/// How long the practice keeps beckoning when nobody plays.
+priv const BECKONS: f32 = 45.0
+priv const REPLY_LINES: u64 = 3
+priv const REPLY_W: f32 = 294.0
+priv const SIGN_W: f32 = 372.0
+priv const BODY_W: f32 = 334.0
+
+/// A message to answer, and how hard its answer hits (0..1).
+priv struct OnbLetter {
+    from: str
+    /// The channel or group it was posted in.
+    place: str = ""
+    slack: bool = false
+    body: str
+    heat: f32
+}
+
+/// Nine little stories of three messages each.
+priv const ONB_LETTERS: [OnbLetter; 27] = [
+    OnbLetter { from: "Sam next door", body: "are you near the store? could you grab some milk", heat: 0.5 },
+    OnbLetter { from: "Sam next door", body: "also eggs. and a ladder. don't ask", heat: 0.65 },
+    OnbLetter { from: "Sam next door", body: "fine. the goose is on the roof again", heat: 0.92 },
+    OnbLetter { from: "Priya", place: "#general", slack: true, body: "can we sync for 5 mins before standup?", heat: 0.5 },
+    OnbLetter { from: "Priya", place: "#general", slack: true, body: "update: the 5 min sync is now a two-day offsite", heat: 0.65 },
+    OnbLetter { from: "Priya", place: "#general", slack: true, body: "the offsite is in a canoe. bring your laptop", heat: 0.9 },
+    OnbLetter { from: "Mom", place: "Family chat", body: "who has the tupperware with the blue lid", heat: 0.6 },
+    OnbLetter { from: "Mom", place: "Family chat", body: "your father says it's an heirloom now", heat: 0.7 },
+    OnbLetter { from: "Mom", place: "Family chat", body: "christmas is cancelled until the lid comes home", heat: 0.92 },
+    OnbLetter { from: "Dave · Landlord", body: "stopping by tuesday to check the smoke alarm", heat: 0.5 },
+    OnbLetter { from: "Dave · Landlord", body: "bringing my cousin. he's sort of a plumber", heat: 0.8 },
+    OnbLetter { from: "Dave · Landlord", body: "good news, my cousin lives in your boiler now", heat: 0.9 },
+    OnbLetter { from: "Jordan · Hinge", body: "hey! still on for coffee saturday?", heat: 0.5 },
+    OnbLetter { from: "Jordan · Hinge", body: "my mom's coming too. she wants to vet you", heat: 0.65 },
+    OnbLetter { from: "Jordan · Hinge", body: "mom booked a venue. we get engaged at two", heat: 0.92 },
+    OnbLetter { from: "Tom", place: "#group-4", slack: true, body: "did anyone start the slides?", heat: 0.55 },
+    OnbLetter { from: "Tom", place: "#group-4", slack: true, body: "ok I started. it's one slide. it says hi", heat: 0.7 },
+    OnbLetter { from: "Tom", place: "#group-4", slack: true, body: "we present in 10. I'm at the airport. good luck", heat: 0.92 },
+    OnbLetter { from: "Riley · Pet sitter", body: "fed the cat! she seems a bit judgmental", heat: 0.6 },
+    OnbLetter { from: "Riley · Pet sitter", body: "she found the thermostat. it's 90 degrees", heat: 0.7 },
+    OnbLetter { from: "Riley · Pet sitter", body: "she changed the wifi password and won't tell me", heat: 0.95 },
+    OnbLetter { from: "Dad", body: "how do I make the text bigger", heat: 0.5 },
+    OnbLetter { from: "Dad", body: "the text is huge now. one word per screen", heat: 0.65 },
+    OnbLetter { from: "Dad", body: "I pressed something and the fridge is on zoom", heat: 0.92 },
+    OnbLetter { from: "Dax", place: "#opencode", slack: true, body: "can you look at the effect PR before 5", heat: 0.6 },
+    OnbLetter { from: "Adam", place: "#hex", slack: true, body: "hex just typed my standup into figma", heat: 0.75 },
+    OnbLetter { from: "Frank", place: "#hex", slack: true, body: "the PR is reviewing us now. changes requested", heat: 0.92 },
+]
+priv const STORIES: u64 = 9
+
+/// Where a card comes to rest, and how far off it starts.
+@derive(Copy)
+priv struct OnbHome {
+    x: f32
+    y: f32
+    from_x: f32
+    from_y: f32
+}
+
+priv const FIRST_HOMES: [OnbHome; 3] = [
+    OnbHome { x: 30.0, y: 128.0, from_x: -520.0, from_y: 40.0 },
+    OnbHome { x: 446.0, y: 218.0, from_x: 520.0, from_y: -30.0 },
+    OnbHome { x: 30.0, y: 318.0, from_x: -80.0, from_y: 420.0 },
+]
+priv const LATER_HOMES: [OnbHome; 4] = [
+    OnbHome { x: 446.0, y: 140.0, from_x: 500.0, from_y: -60.0 },
+    OnbHome { x: 30.0, y: 260.0, from_x: -520.0, from_y: 0.0 },
+    OnbHome { x: 446.0, y: 330.0, from_x: 480.0, from_y: 300.0 },
+    OnbHome { x: 30.0, y: 128.0, from_x: -520.0, from_y: -30.0 },
+]
+
+/// The order the stories come in, shuffled anew every time through them. Seed 0 keeps the order above.
+priv fn story_at(seed: u64, n: u64) -> u64 {
+    let order: [u64; 9] = [0, 1, 2, 3, 4, 5, 6, 7, 8]
+    let at = n % STORIES
+    if seed == 0 { return at }
+    let state = seed ^ (n / STORIES).wrapping_mul(0x9E3779B97F4A7C15u64)
+    let i = STORIES - 1
+    while i > 0 {
+        state = state.wrapping_add(0x9E3779B97F4A7C15u64)
+        let z = (state ^ (state >> 30)).wrapping_mul(0xBF58476D1CE4E5B9u64)
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EBu64)
+        let j = (z ^ (z >> 31)) % (i + 1)
+        let was = order[i]
+        order[i] = order[j]
+        order[j] = was
+        i -= 1
+    }
+    order[at]
+}
+
+// --- One message ------------------------------------------------------------------------------
+
+/// A word of an answer: its bytes, the middle of its place in the field, and its line.
+@derive(Copy)
+priv struct OnbSlot {
+    from: u64
+    to: u64
+    x: f32
+    line: u64
+}
+
+/// Where each word of `text` stands in a field `width` wide. A word that would run past it starts the
+/// next line.
+priv fn onb_slots(text: str, font: OnbFont, width: f32) -> Vec<OnbSlot> {
+    let out: Vec<OnbSlot> = []
+    let line: u64 = 0
+    let start: u64 = 0
+    let at: u64 = 0
+    while at < text.len() {
+        let end = at
+        while end < text.len() && text.byte(end) != ' ' { end += 1 }
+        if end > at {
+            if at > start && onb_text_w(text[start..end], font) > width {
+                line += 1
+                start = at
+            }
+            out.push(OnbSlot { from: at, to: end, line, x: onb_text_w(text[start..at], font) + onb_text_w(text[at..end], font) * 0.5 })
+        }
+        at = end + 1
+    }
+    out
+}
+
+/// One message of the practice, and the answer on its way to it.
+pub struct OnbRound {
+    priv n: u64
+    /// Its place in `ONB_LETTERS`; the certificate has none.
+    priv letter: Option<u64>
+    priv heat: f32
+    priv x: f32
+    priv y: f32
+    priv from_x: f32
+    priv from_y: f32
+    priv arrive: f32
+    /// When it lights up as the one to answer.
+    priv lit: f32 = 1000000.0
+    priv text: str = ""
+    /// When each word of the answer leaves the pill.
+    priv launch: Vec<f32> = []
+    priv answered: bool = false
+    /// When lightning strikes it.
+    priv strike: f32 = 1000000.0
+}
+
+priv fn OnbRound.deal(seed: u64, n: u64, arrive: f32) -> OnbRound {
+    let home = if n < OPENING { FIRST_HOMES[n] } else { LATER_HOMES[(n - OPENING) % LATER_HOMES.len()] }
+    let ix = if n < CERTIFICATE { n } else { n - 1 }
+    let story = story_at(seed, ix / 3) * 3 + ix % 3
+    let signs = n == CERTIFICATE
+    OnbRound {
+        n
+        letter: if signs { Option<u64>.None } else { .Some(story) }
+        heat: if signs { 0.62 } else { ONB_LETTERS[story].heat }
+        x: home.x
+        y: home.y
+        from_x: home.from_x
+        from_y: home.from_y
+        arrive
+    }
+}
+
+pub fn OnbRound.font(r: OnbRound) -> OnbFont { if r.letter is .Some { ONB_FIELD } else { ONB_SIGN } }
+
+pub fn OnbRound.slots(r: OnbRound) -> Vec<OnbSlot> { onb_slots(r.text, r.font(), if r.letter is .Some { REPLY_W } else { SIGN_W }) }
+
+/// Lines the reply field stands tall for `slots`.
+priv fn onb_slot_lines(slots: [OnbSlot]) -> u64 { if slots.len() == 0 { 1 } else { slots[slots.len() - 1].line + 1 } }
+
+/// Lines the message itself takes up.
+pub fn OnbRound.body(r: OnbRound) -> Vec<(u64, u64)> {
+    match r.letter {
+        .Some(ix) => onb_wrap(ONB_LETTERS[ix].body, ONB_UI, ONB_UI.size, BODY_W)
+        .None => []
+    }
+}
+
+/// Top of the reply field, or of the line to sign on.
+pub fn OnbRound.reply_y(r: OnbRound) -> f32 {
+    if r.letter is .None { return ONB_SIGN_Y }
+    24.0 + hex_dsp.f32_max(34.0 + ONB_UI.line * r.body().len().to_f32(), 32.0)
+}
+
+pub fn OnbRound.height(r: OnbRound, lines: u64) -> f32 {
+    if r.letter is .None { return ONB_CERT_H }
+    r.reply_y() + 28.0 + ONB_FIELD.line * lines.to_f32()
+}
+
+/// Where the first letter of the answer goes, from the card's top left.
+pub fn OnbRound.words_at(r: OnbRound) -> (f32, f32) { if r.letter is .None { (16.0, ONB_SIGN_Y) } else { (26.0, r.reply_y() + 7.0) } }
+
+/// The way of every word from the pill to its place, on the stage.
+pub fn OnbRound.flights(r: OnbRound, slots: [OnbSlot]) -> Vec<OnbFlight> {
+    let out: Vec<OnbFlight> = []
+    let font = r.font()
+    let (x, y) = r.words_at()
+    for i in 0..std.num.min(slots.len(), r.launch.len()) {
+        let s = slots[i]
+        out.push(OnbFlight.new(ONB_GAME_PILL_X, ONB_GAME_PILL_Y, r.x + x + s.x, r.y + y + (s.line.to_f32() + 0.5) * font.line, r.launch[i], r.heat, font.size, i))
+    }
+    out
+}
+
+/// Where the lightning hits the card, from its top left: at the last word of the answer.
+pub fn OnbRound.hit_at(r: OnbRound, slots: [OnbSlot]) -> (f32, f32) {
+    let (x, y) = r.words_at()
+    if slots.len() == 0 { return (x, y) }
+    let last = slots[slots.len() - 1]
+    (x + last.x, y + (last.line.to_f32() + 0.5) * r.font().line)
+}
+
+/// When the card starts to burn.
+@budget(max_heap_allocs: 0)
+pub fn OnbRound.burst(r: OnbRound) -> f32 { r.strike + ONB_HITSTOP }
+
+/// Puts `text` in the reply as far as it fits, launching the words that weren't there yet.
+priv fn OnbRound.set(mut r: OnbRound, text: str, now: f32, gap: f32) {
+    let said: Vec<str> = []
+    for word in text.replace("\n", " ").split(" ") {
+        let bare = word.trim()
+        if bare.len() > 0 { said.push(bare.clone()) }
+    }
+    r.text = std.text.join(said, " ")
+    let slots = r.slots()
+    let room: u64 = if r.letter is .Some { REPLY_LINES } else { 1 }
+    let count: u64 = 0
+    while count < slots.len() && slots[count].line < room { count += 1 }
+    r.text = if count == 0 { "" } else { r.text[0..slots[count - 1].to].clone() }
+    r.launch.truncate(count)
+    while r.launch.len() < count {
+        let n = r.launch.len()
+        r.launch.push(if n == 0 { now } else { hex_dsp.f32_max(r.launch[n - 1] + gap, now) })
+    }
+}
+
+// --- The practice -----------------------------------------------------------------------------
+
+/// The score card: when it comes up and from where, how many messages burned and the best before.
+@derive(Copy)
+pub struct OnbScore {
+    priv at: f32
+    priv x: f32
+    priv y: f32
+    priv burnt: u64
+    priv best: u64
+}
+
+/// The practice as it is being played.
+pub struct OnbGame {
+    priv seed: u64 = 0
+    priv rounds: Vec<OnbRound> = []
+    /// Messages sent out so far, and burnt ones already cleared from `rounds`.
+    priv dealt: u64 = 0
+    priv swept: u64 = 0
+    priv holding: bool = false
+    /// When the shortcut last went down or came up.
+    priv turned: f32 = -100.0
+    /// When it was let go of while its text is still to come.
+    priv let_go: f32 = 1000000.0
+    priv typed: str = ""
+    /// When the first answer began.
+    priv began: f32 = 1000000.0
+    /// When live words stopped coming without an answer.
+    priv hushed: f32 = 1000000.0
+    priv score: Option<OnbScore> = Option<OnbScore>.None
+    /// When playing went on after the score.
+    priv kept: f32 = 1000000.0
+    priv best: u64 = 0
+    /// What was answered: the message's place in `ONB_LETTERS` and the reply.
+    priv said: Vec<(u64, str)> = []
+    /// How far the replies on the score card are scrolled.
+    priv scroll: f32 = 0.0
+    priv words: u64 = 0
+    priv keys: u64 = 0
+    /// Too short presses, which make it offer to tap instead of hold.
+    priv taps: u64 = 0
+    /// The voice pill is up, and when it last came or went.
+    priv pill_up: bool = false
+    priv pill_turned: f32 = -100.0
+    priv stirred: f32 = 0.0
+    priv woke: f32 = -100.0
+}
+
+/// Starts playing: the first message is on its way.
+pub fn OnbGame.new(seed: u64, best: u64) -> OnbGame {
+    let g = OnbGame { seed, best }
+    g.deal(FIRST_ARRIVES)
+    g.rounds[0].lit = FIRST_ARRIVES + FIRST_LIGHTS
+    g
+}
+
+/// Sends the next message out, past the certificate only once playing goes on.
+priv fn OnbGame.deal(mut g: OnbGame, at: f32) {
+    if g.dealt >= OPENING && g.kept >= ONB_NEVER { return }
+    g.rounds.push(OnbRound.deal(g.seed, g.dealt, at))
+    g.dealt += 1
+}
+
+/// Whether messages can be answered; not while the score is up.
+@budget(max_heap_allocs: 0)
+pub fn OnbGame.playing(g: OnbGame) -> bool { g.score is .None || g.kept < ONB_NEVER }
+
+/// Something was done at `now`, so the practice beckons again.
+@budget(max_heap_allocs: 0)
+priv fn OnbGame.stir(mut g: OnbGame, now: f32) {
+    if now - g.stirred >= BECKONS - 5.0 { g.woke = now }
+    g.stirred = now
+}
+
+/// How lively the practice still beckons, 0..1: it rests when nobody plays.
+@budget(max_heap_allocs: 0)
+pub fn OnbGame.beckons(g: OnbGame, now: f32) -> f32 { onb_smooth((now - g.woke) / 0.6) * (1.0 - onb_smooth((now - g.stirred - BECKONS + 5.0) / 5.0)) }
+
+/// Whether anything moves at `now`.
+@budget(max_heap_allocs: 0)
+pub fn OnbGame.moves(g: OnbGame, now: f32) -> bool {
+    if !g.playing() && g.score is .Some(s) { return now < s.at + 2.6 }
+    now < g.stirred + BECKONS + 0.1
+}
+
+@budget(max_heap_allocs: 0)
+priv fn OnbGame.waiting(g: OnbGame) -> u64 {
+    let n: u64 = 0
+    for r in g.rounds { if !r.answered { n += 1 } }
+    n
+}
+
+/// The first message still to answer.
+@budget(max_heap_allocs: 0)
+pub fn OnbGame.next(g: OnbGame) -> Option<u64> {
+    for i in 0..g.rounds.len() { if !g.rounds[i].answered { return .Some(i) } }
+    .None
+}
+
+/// The message an answer that starts at `now` goes to, lit at once.
+priv fn OnbGame.answering(mut g: OnbGame, now: f32) -> Option<u64> {
+    if !g.playing() { return .None }
+    if g.began >= ONB_NEVER { g.began = now }
+    let i = g.next()?
+    if g.rounds[i].lit > now { g.rounds[i].lit = now }
+    .Some(i)
+}
+
+/// The shortcut went down.
+pub fn OnbGame.hold(mut g: OnbGame, now: f32) {
+    g.stir(now)
+    g.let_go = ONB_NEVER
+    if g.holding { return }
+    if g.answering(now) is .Some && g.waiting() == 1 { g.deal(now) }
+    g.holding = true
+    g.turned = now
+}
+
+/// The shortcut came up; the text of what was said is still to come.
+pub fn OnbGame.release(mut g: OnbGame, now: f32) {
+    g.stir(now)
+    if !g.holding { return }
+    g.holding = false
+    g.turned = now
+    g.let_go = now
+}
+
+/// The words so far, spoken or typed: each flies to its place as it comes.
+pub fn OnbGame.hear(mut g: OnbGame, text: str, now: f32) {
+    if text.trim().len() == 0 { return }
+    g.stir(now)
+    g.hushed = ONB_NEVER
+    if g.answering(now) is .Some(i) { g.rounds[i].set(text, now, STAGGER) }
+}
+
+/// The whole answer is in: it is sent, and strikes once its last word has landed.
+pub fn OnbGame.paste(mut g: OnbGame, text: str, now: f32) {
+    g.release(now)
+    g.let_go = ONB_NEVER
+    g.hushed = ONB_NEVER
+    g.typed = ""
+    let .Some(i) = g.answering(now) else { return }
+    g.rounds[i].set(text, now, BURST)
+    let r = g.rounds[i].clone()
+    if r.text.len() == 0 { return }
+    let slots = r.slots()
+    let landed = now
+    for f in r.flights(slots) { landed = hex_dsp.f32_max(landed, f.arrives()) }
+    g.rounds[i].answered = true
+    g.rounds[i].strike = landed + ONB_AFTER_LAND
+    let burst = g.rounds[i].burst()
+    g.words += slots.len()
+    if r.letter is .Some(ix) { g.said.push((ix, r.text.clone())) }
+    if r.n == CERTIFICATE {
+        g.settle_score(OnbScore { at: burst + 0.85, x: r.x + ONB_LETTER_W * 0.5, y: r.y + ONB_CERT_H * 0.5, burnt: 0, best: 0 })
+        return
+    }
+    if g.waiting() == 0 { g.deal(now) }
+    if g.next() is .Some(j) && g.rounds[j].lit >= ONB_NEVER {
+        g.rounds[j].lit = hex_dsp.f32_max(g.rounds[j].arrive + 1.1, burst + 0.6)
+    }
+}
+
+/// Counts up what will have burned by the time the score is up.
+priv fn OnbGame.settle_score(mut g: OnbGame, score: OnbScore) {
+    let burnt = g.swept
+    for r in g.rounds { if r.answered && r.burst() <= score.at { burnt += 1 } }
+    g.score = .Some(OnbScore { burnt, best: g.best, ..score })
+    g.kept = ONB_NEVER
+    g.best = std.num.max(g.best, burnt)
+    g.scroll = 0.0
+}
+
+/// "Done": the score comes up once the last answer has burned. False if nothing was answered.
+pub fn OnbGame.finish(mut g: OnbGame, now: f32) -> bool {
+    if !g.playing() { return true }
+    let any = g.swept > 0
+    let at = now
+    for r in g.rounds {
+        if !r.answered { continue }
+        any = true
+        at = hex_dsp.f32_max(at, r.burst() + 0.35)
+    }
+    if !any { return false }
+    g.forget(now)
+    g.settle_score(OnbScore { at, x: ONB_GAME_W * 0.5, y: ONB_GAME_PILL_Y, burnt: 0, best: 0 })
+    true
+}
+
+/// Takes back the words of an answer that came to nothing.
+pub fn OnbGame.forget(mut g: OnbGame, now: f32) {
+    g.release(now)
+    g.let_go = ONB_NEVER
+    g.hushed = ONB_NEVER
+    g.typed = ""
+    for i in 0..g.rounds.len() {
+        if g.rounds[i].answered { continue }
+        g.rounds[i].text = ""
+        g.rounds[i].launch.clear()
+    }
+}
+
+/// "Keep playing": the score folds away and messages keep coming.
+pub fn OnbGame.keep(mut g: OnbGame, now: f32) {
+    if g.playing() { return }
+    g.kept = now
+    g.stirred = now
+    g.woke = now
+    if g.waiting() == 0 { g.deal(now) }
+    if g.next() is .Some(i) { g.rounds[i].lit = now + FIRST_LIGHTS }
+}
+
+/// A character typed instead of spoken.
+pub fn OnbGame.type_in(mut g: OnbGame, text: str, now: f32) {
+    if !g.playing() || g.holding { return }
+    g.typed.push(text)
+    g.keys += 1
+    g.hear(g.typed.clone(), now)
+}
+
+/// The last typed character is taken back.
+pub fn OnbGame.rub_out(mut g: OnbGame, now: f32) {
+    if g.typed.len() == 0 { return }
+    let end = g.typed.len() - 1
+    while end > 0 && (g.typed.byte(end) & 0xC0u8) == 0x80u8 { end -= 1 }
+    let left = g.typed[0..end].clone()
+    if left.trim().len() == 0 { g.forget(now) } else { g.hear(left, now) }
+    g.typed = left
+}
+
+/// Lets words nobody finished go after a while, and clears burnt messages away.
+pub fn OnbGame.tidy(mut g: OnbGame, now: f32) {
+    if !g.holding && g.typed.len() == 0 && g.next() is .Some(i) && g.rounds[i].text.len() > 0 {
+        if g.hushed >= ONB_NEVER { g.hushed = now }
+        if now - g.hushed > WAIT { g.forget(now) }
+    }
+    // The opening ones stay: one of them holds the signature.
+    while g.rounds.len() > OPENING && now >= g.rounds[OPENING].burst() + 3.0 {
+        let _ = g.rounds.remove(OPENING) ?? return
+        g.swept += 1
+    }
+}
+
+/// What the voice pill does: listens while the shortcut is held, then works until the text is in.
+@budget(max_heap_allocs: 0)
+pub fn OnbGame.hud(g: OnbGame, now: f32) -> HudMode {
+    if g.holding { return .Listening }
+    if g.let_go <= now && now - g.let_go < LAND_TIMEOUT { .Processing } else { .Hidden }
+}
+
+/// Messages burnt by `now`.
+@budget(max_heap_allocs: 0)
+pub fn OnbGame.burnt(g: OnbGame, now: f32) -> u64 {
+    let n = g.swept
+    for r in g.rounds { if now >= r.burst() { n += 1 } }
+    n
+}
+
+/// The signed certificate's name.
+pub fn OnbGame.signature(g: OnbGame) -> str {
+    for r in g.rounds { if r.n == CERTIFICATE && r.answered { return r.text.clone() } }
+    ""
+}
+
+/// How far a round has faded for the score to take its place.
+@budget(max_heap_allocs: 0)
+pub fn OnbGame.cleared(g: OnbGame, r: OnbRound, now: f32) -> f32 {
+    if r.n == CERTIFICATE && g.score is .Some(s) { 1.0 - onb_smooth((now - s.at) / 0.14) } else { 1.0 }
+}

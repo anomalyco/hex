@@ -1,0 +1,324 @@
+/// Pure-Blood silence gate and pause-aware long-form audio chunker (> 30 s dictations).
+/// Uses `hex_dsp.measure_chunk` and `hex_dsp.SpeechFramer` so:
+/// 1. Pure silence / room noise / tiny mic clicks skip ASR cleanly (eliminating Whisper/Qwen
+///    "Thank you." silence hallucinations).
+/// 2. Multi-minute dictations split right inside the quietest 100 ms natural pause within the
+///    trailing 6 s of each model window. Each sample belongs to exactly one decode.
+/// 3. A stock silence phrase ("Thank you.", "Okay.") a model invents for a clip the speech
+///    detector heard nothing in is dropped; the same words from real speech are kept (Hex #3575).
+/// 4. A chunk that ends on a question mark is flagged so release decodes the whole clip rather
+///    than joining at a seam only half a question survives (Hex #3582).
+namespace hex
+
+priv const CHUNK_SEARCH_TAIL_SAMPLES: u64 = 96_000   // search quietest pause in trailing 6.0 s
+priv const CHUNK_ENERGY_WIN_SAMPLES: u64 = 1_600     // 100 ms energy window
+priv const CHUNK_ENERGY_STEP_SAMPLES: u64 = 320      // 20 ms stride
+priv const LIVE_SEAL_MIN_SAMPLES: u64 = 192_000      // live sealing starts once a piece passes 12.0 s
+priv const LIVE_FEED_WINDOW_SAMPLES: u64 = 16_000    // 1.0 s windows: at most one 650 ms pause cut each
+priv const SILENCE_MIN_SPEECH_FRAMES: u64 = 4        // 80 ms of framed speech above adaptive floor (catches short "ok"/"yeah")
+priv const SILENCE_LOUD_PEAK_MIN: f32 = 0.014f32     // ~-37 dBFS short utterance override
+priv const SILENCE_FLOOR_PEAK_MIN: f32 = 0.003f32    // ~-50 dBFS minimum signal peak
+
+@derive(Copy, Eq, Show)
+priv struct AudioChunkSpan {
+    start: u64
+    end: u64
+}
+
+/// First and last speech frames on the same adaptive gate used for dictation.
+/// A decoder window can begin seconds before this speaker starts talking.
+@budget(max_heap_allocs: 0)
+priv fn speech_sample_span(pcm: [f32]) -> Option<AudioChunkSpan> {
+    if pcm.len() < 800 { return .None }
+    if hex_dsp.measure_chunk(pcm).peak < SILENCE_FLOOR_PEAK_MIN { return .None }
+    let floor_rms: f32 = 0.002
+    let speech_run: u64 = 0
+    let max_speech_run: u64 = 0
+    let loud_run: u64 = 0
+    let max_loud_run: u64 = 0
+    let first = pcm.len()
+    let last: u64 = 0
+    let off: u64 = 0
+    let frame_len: u64 = 320
+    while off + frame_len <= pcm.len() {
+        let fm = hex_dsp.measure_chunk(pcm[off..(off + frame_len)])
+        let thr = hex_dsp.f32_max(floor_rms * 2.6, 0.0025)
+        let speech = fm.rms >= thr && fm.peak >= SILENCE_FLOOR_PEAK_MIN
+        let loud = fm.rms >= SILENCE_LOUD_PEAK_MIN
+        if speech {
+            speech_run += 1
+            if speech_run > max_speech_run { max_speech_run = speech_run }
+        } else {
+            speech_run = 0
+            floor_rms = floor_rms * 0.92 + fm.rms * 0.08
+        }
+        if loud {
+            loud_run += 1
+            if loud_run > max_loud_run { max_loud_run = loud_run }
+        } else {
+            loud_run = 0
+        }
+        if speech || loud {
+            if first == pcm.len() { first = off }
+            last = off + frame_len
+        }
+        off += frame_len
+    }
+    // Require a consecutive voiced run so scattered 20-40 ms key clicks do not pass (Hex #4098).
+    if max_speech_run < SILENCE_MIN_SPEECH_FRAMES && max_loud_run < 5 { return .None }
+    .Some(AudioChunkSpan { start: first, end: last })
+}
+
+@budget(max_heap_allocs: 0)
+priv fn audio_has_speech(pcm: [f32]) -> bool {
+    if pcm.len() < 800 { return false }
+    let floor_rms: f32 = 0.002
+    let speech_run: u64 = 0
+    let loud_run: u64 = 0
+    let saw_strong_peak = false
+    let off: u64 = 0
+    let frame_len: u64 = 320
+    while off + frame_len <= pcm.len() {
+        let fm = hex_dsp.measure_chunk(pcm[off..(off + frame_len)])
+        // Per-frame DC-removed peak can exceed whole-clip peak by up to 2x near the floor;
+        // once a frame reaches 2x the floor, the whole-clip pre-pass is guaranteed to pass.
+        if fm.peak >= SILENCE_FLOOR_PEAK_MIN * 2.0 { saw_strong_peak = true }
+        let thr = hex_dsp.f32_max(floor_rms * 2.6, 0.0025)
+        if fm.rms >= thr && fm.peak >= SILENCE_FLOOR_PEAK_MIN {
+            speech_run += 1
+        } else {
+            speech_run = 0
+            floor_rms = floor_rms * 0.92 + fm.rms * 0.08
+        }
+        if fm.rms >= SILENCE_LOUD_PEAK_MIN {
+            loud_run += 1
+        } else {
+            loud_run = 0
+        }
+        if speech_run >= SILENCE_MIN_SPEECH_FRAMES || loud_run >= 5 {
+            return saw_strong_peak || hex_dsp.measure_chunk(pcm).peak >= SILENCE_FLOOR_PEAK_MIN
+        }
+        off += frame_len
+    }
+    false
+}
+
+/// Stock phrases Whisper and Qwen invent for a near-silent clip, lowercase and ASCII-safe
+/// (Hex `subtitle_credits::SILENCE_PHRASES`, #3573).
+priv const SILENCE_PHRASES: [str; 11] = [
+    "thank you",
+    "thank you very much",
+    "thank you so much",
+    "thank you for watching",
+    "thanks for watching",
+    "thanks",
+    "okay",
+    "ok",
+    "bye",
+    "bye bye",
+    "you",
+]
+
+/// Whitespace and outer punctuation a model appends around a stock phrase: `"Thank you."`,
+/// `Okay!`, `"Thanks for watching…"`, `(谢谢观看)`.
+priv const SILENCE_EDGE: str = " \t\r\n.,!?;:-–—…。，！？；：、'’‘“”\"()[]{}"
+
+/// Whether `text` is nothing but one of `SILENCE_PHRASES`, after trimming whitespace and outer
+/// punctuation and folding case (Hex `subtitle_credits::is_silence_phrase`, #3575).
+priv fn is_silence_hallucination(text: str) -> bool {
+    let trimmed = std.text.trim_matches(text, SILENCE_EDGE)
+    if trimmed.len() == 0 { return false }
+    for i in 0..SILENCE_PHRASES.len() {
+        if std.text.eq_fold(trimmed, SILENCE_PHRASES[i]) { return true }
+    }
+    false
+}
+
+/// Drops a stock silence phrase decoded from a clip the speech detector heard nothing in. Real
+/// speech that says the same words is kept (Hex `subtitle_credits::is_silence_phrase`, #3575).
+priv fn filter_quiet_hallucination(pcm: [f32], text: str) -> str {
+    // Only a stock phrase can be suppressed. Avoid scanning the entire recording for ordinary text.
+    if is_silence_hallucination(text) && !audio_has_speech(pcm) { return "" }
+    text.clone()
+}
+
+/// Closing quotes and brackets that may follow a chunk's final punctuation.
+priv const SEAM_CLOSERS: str = "'\"”’)]}）】」』》—"
+
+/// Whether a chunk ends on a question mark after any closing quote or bracket. A clause decoded
+/// without the words after it often gains one, and text alone cannot tell it from a real
+/// question, so release decodes the whole clip instead of joining here (Hex #3582).
+priv fn asks_at_seam(piece: str) -> bool {
+    let t = std.text.trim_matches(piece.trim_end(), SEAM_CLOSERS)
+    t.ends_with("?") || t.ends_with("？")
+}
+
+/// Whether any chunk but the last ends on a question mark, which asks release for a whole-clip
+/// decode instead of a join at that seam (Hex `pause_casing::asks_at_seam`, #3582).
+priv fn chunks_ask_before_seam(parts: [str]) -> bool {
+    if parts.len() < 2 { return false }
+    for i in 0..(parts.len() - 1) {
+        if asks_at_seam(parts[i]) { return true }
+    }
+    false
+}
+
+/// Finds the sample index at the center of the quietest `100 ms` window inside `[lo .. hi)`.
+@budget(max_heap_allocs: 0)
+priv fn find_quietest_cut(pcm: [f32], lo: u64, hi: u64) -> u64 {
+    if hi <= lo + CHUNK_ENERGY_WIN_SAMPLES {
+        return hi
+    }
+    let best_pos = hi
+    let best_e: f64 = 1.0e300
+    let pos = lo
+    let limit = hi - CHUNK_ENERGY_WIN_SAMPLES
+    while pos <= limit {
+        let e: f64 = 0.0
+        let k = pos
+        let end = pos + CHUNK_ENERGY_WIN_SAMPLES
+        while k < end {
+            let v = pcm[k].to_f64()
+            e = e + v * v
+            k += 4
+        }
+        if e < best_e {
+            best_e = e
+            best_pos = pos + (CHUNK_ENERGY_WIN_SAMPLES >> 1)
+        }
+        pos += CHUNK_ENERGY_STEP_SAMPLES
+    }
+    best_pos
+}
+
+/// Plans pause-aligned chunk spans covering `[0 .. pcm.len)` so every chunk stays `<= max_window_samples`.
+/// Short clips (`pcm.len <= max_window_samples`) return a single `[0, pcm.len)` span with zero work.
+priv fn plan_audio_chunks(pcm: [f32], max_window_samples: u64) -> Vec<AudioChunkSpan> {
+    let n = pcm.len()
+    if n == 0 { return [] }
+    let win = if max_window_samples < 32_000 { 32_000 } else { max_window_samples }
+    if n <= win {
+        return [AudioChunkSpan { start: 0, end: n }]
+    }
+    let out: Vec<AudioChunkSpan> = []
+    let cursor: u64 = 0
+    while cursor < n {
+        let rem = n - cursor
+        if rem <= win {
+            out.push(AudioChunkSpan { start: cursor, end: n })
+            break
+        }
+        let hard_end = cursor + win
+        let tail = if win > CHUNK_SEARCH_TAIL_SAMPLES { CHUNK_SEARCH_TAIL_SAMPLES } else { win / 3 }
+        let search_lo = hard_end - tail
+        let cut = find_quietest_cut(pcm, search_lo, hard_end)
+        let safe_cut = if cut <= cursor + 16_000 { hard_end } else { cut }
+        out.push(AudioChunkSpan { start: cursor, end: safe_cut })
+        cursor = safe_cut
+    }
+    out
+}
+
+/// Live long-dictation planner: wraps `hex_dsp.PauseSegmenter` (dictation profile: 12 s minimum
+/// piece, 650 ms pause, 480 ms once past 18 s) over the 16 kHz capture stream so sealed
+/// `AudioChunkSpan`s can be pre-encoded while the user is still talking, instead of waiting for
+/// release and chunking the whole clip offline.
+///
+/// Sealed spans tile `[0, total_samples)` contiguously with no overlap and no padding: a span ends
+/// exactly at the pause midpoint the segmenter chose, so concatenating their transcripts needs no
+/// dedupe. Nothing is sealed before `LIVE_SEAL_MIN_SAMPLES` (12 s) so short dictations stay whole,
+/// and the trailing partial piece is taken once at release with `take_tail`.
+pub struct LivePausePlanner {
+    priv seg: hex_dsp.PauseSegmenter
+    priv total_samples: u64 = 0
+    priv emitted_until: u64 = 0
+}
+
+pub fn LivePausePlanner.new() -> LivePausePlanner {
+    LivePausePlanner { seg: hex_dsp.PauseSegmenter.for_dictation() }
+}
+
+/// Absolute sample where the last sealed span ended; everything before it is already covered.
+pub fn LivePausePlanner.sealed_until(lp: LivePausePlanner) -> u64 {
+    lp.emitted_until
+}
+
+/// Samples captured past the last seal (the piece still open at release).
+pub fn LivePausePlanner.pending(lp: LivePausePlanner) -> u64 {
+    lp.total_samples - lp.emitted_until
+}
+
+/// Feeds one live 16 kHz mono capture chunk and appends every pause-sealed span to `out` (capped at
+/// `out.len`). Returns the number written, usually 0. Zero heap allocations.
+@budget(max_heap_allocs: 0)
+pub fn LivePausePlanner.feed_into(mut lp: LivePausePlanner, pcm: [f32], mut out: [AudioChunkSpan]) -> u64 {
+    let written: u64 = 0
+    let off: u64 = 0
+    while off < pcm.len() {
+        let rem = pcm.len() - off
+        let take = if rem < LIVE_FEED_WINDOW_SAMPLES { rem } else { LIVE_FEED_WINDOW_SAMPLES }
+        let end = off + take
+        lp.total_samples += take
+        let cut = lp.seg.push(pcm[off..end])
+        off = end
+        if cut is .Some(c) {
+            if lp.total_samples >= LIVE_SEAL_MIN_SAMPLES && c > lp.emitted_until && written < out.len() {
+                out[written] = AudioChunkSpan { start: lp.emitted_until, end: c }
+                lp.emitted_until = c
+                written += 1
+            }
+        }
+    }
+    written
+}
+
+/// Seals the open tail `[emitted_until, total_samples)` at release; `None` when nothing is pending.
+@budget(max_heap_allocs: 0)
+pub fn LivePausePlanner.take_tail(mut lp: LivePausePlanner) -> Option<AudioChunkSpan> {
+    let tail = lp.total_samples
+    if tail <= lp.emitted_until { return .None }
+    let span = AudioChunkSpan { start: lp.emitted_until, end: tail }
+    lp.emitted_until = tail
+    .Some(span)
+}
+
+/// Concatenates multi-chunk transcripts cleanly with single-space separation and normalized whitespace.
+priv fn join_chunk_transcripts(parts: [str]) -> str {
+    let out = ""
+    for p in parts {
+        let t = p.trim()
+        if t.len() == 0 { continue }
+        if out.len() > 0 {
+            let prev_last = out.byte(out.len() - 1)
+            let next_first = t.byte(0)
+            let no_space = prev_last == ' ' || prev_last == '\n' || next_first == ',' || next_first == '.' || next_first == '!' || next_first == '?' || next_first == ';' || next_first == ':'
+            if !no_space { out.push(" ") }
+        }
+        out.push(t)
+    }
+    out
+}
+
+/// Active multi-chunk offline decode queue for long (> 30 s) recordings.
+pub struct ChunkDecodeQueue {
+    priv gen: u64 = 0
+    priv spans: Vec<AudioChunkSpan> = []
+    priv next_idx: u64 = 0
+    priv parts: Vec<str> = []
+    priv total_asr_ms: i64 = 0
+    priv retried_whole: bool = false
+}
+
+pub fn ChunkDecodeQueue.new() -> ChunkDecodeQueue {
+    ChunkDecodeQueue {}
+}
+
+
+pub fn ChunkDecodeQueue.reset(mut q: ChunkDecodeQueue) {
+    q.gen = 0
+    q.spans.clear()
+    q.next_idx = 0
+    q.parts.clear()
+    q.total_asr_ms = 0
+    q.retried_whole = false
+}

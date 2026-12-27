@@ -1,0 +1,591 @@
+/// Silky 120 Hz real macOS 26 Liquid Glass live-words caption ribbon:
+/// - Strict monotonic live-draft stream: strips volatile streaming punctuation (`, . ? ! ; :`) and
+///   freezes already-settled words so commas, periods, and retroactive edits NEVER jump in or out!
+/// - Unified continuous conveyor (`conveyor_w` critically damped spring) + Apple-grade quartic
+///   ease-out (`rem^4`) off-screen ingress from behind the right curved glass rim.
+/// - Generous symmetric `18 pt` padding + deep smoothstep S-curve edge absorption so even wide
+///   glyphs dissolve smoothly to `0%` well before touching the curved glass border.
+/// - Luminous pearl-white incoming words (`1.00` alpha) calming gracefully to `0.50` settled ink.
+/// - Cooperates directly with native macOS 26 `NSGlassEffectView` (`GlassBackdrop.NativeLiquidGlass`).
+/// Pure Blood — zero hex_host imports.
+namespace hex
+
+@derive(Copy, Eq, Show)
+priv enum LiveCaptionStyle {
+    LiquidGlass
+    FrostedLens
+    KineticPrism
+    FloatingGlass
+}
+
+@derive(Copy, Eq, Show)
+priv enum GlassBackdrop {
+    MetalFallback
+    NativeLiquidGlass
+}
+
+priv const LIVE_CAP_FONT_PT: f32 = 15.0
+priv const LIVE_CAP_H: f32 = 38.0
+priv const LIVE_CAP_GAP: f32 = 10.0
+priv const LIVE_CAP_PAD_X: f32 = 18.0
+priv const LIVE_CAP_MIN_W: f32 = 38.0
+
+/// Cap the conveyor and the glass together: once full, each new word
+/// scrolls the line by its advance while the capsule stays centered.
+priv const LIVE_WORDS_DEFAULT_WIDTH: u32 = 420
+priv const LIVE_WORDS_WIDTHS: [u32; 3] = [320, LIVE_WORDS_DEFAULT_WIDTH, 492]
+
+priv const LIVE_CAP_INGRESS_EXTRA_PT: f32 = 12.0
+priv const LIVE_CAP_INGRESS_DUR_S: f32 = 0.22
+priv const LIVE_CAP_BURST_STAGGER_S: f32 = 0.022
+priv const LIVE_CAP_OMEGA_CONVEYOR: f32 = 17.5
+priv const LIVE_CAP_OMEGA_POS: f32 = 25.0
+priv const LIVE_CAP_OMEGA_FRESH: f32 = 2.8
+
+/// Sub-pixel clip-height lens encoding shared with `glyph_fs` in `shaders/hex_hud.metal`.
+priv const LIVE_CAP_CLIP_BASE_H: f32 = 26.0
+priv const LIVE_CAP_CLIP_LEFT_OFF: f32 = 0.1
+priv const LIVE_CAP_CLIP_WIN_MIN: f32 = 26.004
+priv const LIVE_CAP_CLIP_WIN_MAX: f32 = 26.26
+priv const LIVE_CAP_CLIP_WING_TAG: f32 = 0.08
+priv const LIVE_CAP_CLIP_TAG_STEP: f32 = 0.01
+
+/// One word inside the continuous live streaming ribbon.
+priv struct LiveWord {
+    text: str
+    /// Target horizontal offset from the start of the ribbon (exact CoreText points).
+    x: f32 = 0.0
+    /// Smoothly interpolated horizontal offset so trailing prefix extensions never snap.
+    pos_x: Spring = Spring {}
+    /// Remaining stagger delay (seconds) for multi-word bursts so each word glides out cleanly in turn.
+    ingress_delay_s: f32 = 0.0
+    /// Normalized quartic ease-out ingress progress (`0.0 -> 1.0` over `LIVE_CAP_INGRESS_DUR_S`):
+    /// enters from off-screen right at peak velocity and cushions to a velvet zero-overshoot stop.
+    ingress_t: f32 = 0.0
+    /// Measured CoreText width of this word at `FACE_MEDIUM` (points).
+    w: f32 = 0.0
+    /// Freshness emphasis (1 -> 0): incoming words glow crisp pearl-white then calm to settled ink.
+    fresh: Spring = Spring { x: 1.0, v: 0.0 }
+}
+
+/// Persistent 120 Hz continuous-conveyor animation state for the live-words caption ribbon.
+pub struct LiveCaptionState {
+    priv words: Vec<LiveWord> = []
+    priv raw_flat: str = ""
+    priv space_w: f32 = 4.0
+    priv space_measured: bool = false
+    priv total_w: f32 = 0.0
+    /// Unified critically damped conveyor tracking `total_w`: drives capsule width & scroll smoothly.
+    priv conveyor_w: Spring = Spring {}
+    priv capsule_w: f32 = LIVE_CAP_MIN_W
+    priv scroll_x: f32 = 0.0
+    priv seeded: bool = false
+}
+
+pub fn LiveCaptionState.new() -> LiveCaptionState {
+    LiveCaptionState {}
+}
+
+pub fn LiveCaptionState.clear(mut st: LiveCaptionState) {
+    st.words = []
+    st.raw_flat = ""
+    st.total_w = 0.0
+    st.conveyor_w = Spring {}
+    st.capsule_w = LIVE_CAP_MIN_W
+    st.scroll_x = 0.0
+    st.seeded = false
+}
+
+@budget(max_heap_allocs: 0)
+priv fn is_volatile_punct(b: u8) -> bool {
+    b == ',' || b == '.' || b == '?' || b == '!' || b == ';' || b == ':'
+}
+
+/// Strips volatile streaming clause punctuation (`, . ? ! ; :`) from token edges while keeping
+/// internal apostrophes & hyphens (`"it's"`, `"real-time"`) so commas never jump in or out!
+priv fn clean_live_token(raw: str) -> str {
+    let s: u64 = 0
+    let e: u64 = raw.len()
+    while s < e && is_volatile_punct(raw.byte(s)) { s += 1 }
+    while e > s && is_volatile_punct(raw.byte(e - 1)) { e -= 1 }
+    if s == e { "" } else { raw[s..e].clone() }
+}
+
+/// Splits an already-flattened string into clean live-preview tokens (zero volatile commas/periods).
+priv fn split_live_words(flat: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < flat.len() {
+        while i < flat.len() && flat.byte(i) == ' ' { i += 1 }
+        let start = i
+        while i < flat.len() && flat.byte(i) != ' ' { i += 1 }
+        if i > start {
+            let cleaned = clean_live_token(flat[start..i])
+            if cleaned.len() > 0 {
+                out.push(move cleaned)
+            }
+        }
+    }
+    out
+}
+
+/// True when `next_tok` is a strict case-insensitive prefix extension of `old_tok`
+/// (e.g. BPE completing `"some"` -> `"something"`), allowing smooth trailing completion with zero jump.
+@budget(max_heap_allocs: 0)
+priv fn is_prefix_extension(old_tok: str, next_tok: str) -> bool {
+    if next_tok.len() <= old_tok.len() || old_tok.len() == 0 { return false }
+    for k in 0..old_tok.len() {
+        let a = old_tok.byte(k)
+        let b = next_tok.byte(k)
+        let la = if a >= 'A' && a <= 'Z' { a + 32u8 } else { a }
+        let lb = if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
+        if la != lb { return false }
+    }
+    true
+}
+
+/// Measures one caption string using real CoreText metrics at `FACE_MEDIUM`,
+/// falling back to `approx_text_w` in headless unit tests.
+priv fn measure_live_str(panel_handle: u64, s: str) -> f32 needs { ui.WindowHost } {
+    if s.len() == 0 { return 0.0 }
+    if panel_handle != 0u64 {
+        let empty_b = std.bytes.of_str("")
+        let sb = std.bytes.of_str(s)
+        let mw = ui.WindowHost.measure_text(panel_handle, sb.view_of(), LIVE_CAP_FONT_PT, ui.FACE_MEDIUM.to_u64(), empty_b.view_of())
+        if mw > 0.1 { return mw }
+    }
+    approx_text_w(s, LIVE_CAP_FONT_PT)
+}
+
+priv fn clone_live_word(old: LiveWord) -> LiveWord {
+    LiveWord {
+        text: old.text.clone(),
+        x: old.x,
+        pos_x: old.pos_x,
+        ingress_delay_s: old.ingress_delay_s,
+        ingress_t: old.ingress_t,
+        w: old.w,
+        fresh: old.fresh,
+    }
+}
+
+/// Recomputes target `x` coordinates and total ribbon width. Newly appended words (`i >= prev_len`)
+/// seed `pos_x` directly at their target `x` so they enter smoothly from off-screen right.
+priv fn relayout_live_words(mut words: Vec<LiveWord>, space_w: f32, prev_len: u64, mut total_w: f32) {
+    let cx: f32 = 0.0
+    for i in 0..words.len() {
+        if i > 0 { cx = cx + space_w }
+        words[i].x = cx
+        if i >= prev_len {
+            words[i].pos_x = Spring { x: cx, v: 0.0 }
+        }
+        cx = cx + words[i].w
+    }
+    total_w = cx
+}
+
+/// Shared monotonic merge front half: flattens `text`, clears the ribbon on empty text, and returns
+/// the clean tokens to merge (empty when nothing changed or a partial momentarily shrank, since
+/// already-displayed words are never dropped).
+priv fn live_merge_tokens(mut st: LiveCaptionState, text: str) -> Vec<str> {
+    let none: Vec<str> = []
+    let flat = flatten_single_line(text)
+    if flat == st.raw_flat { return none }
+    if flat.len() == 0 {
+        st.clear()
+        return none
+    }
+    st.raw_flat = flat.clone()
+    let next_tokens = split_live_words(flat)
+    if next_tokens.len() < st.words.len() { return none }
+    next_tokens
+}
+
+/// First token index whose width the caller must measure: the trailing word when it is a clean BPE
+/// prefix extension (`"some"` -> `"something"`), otherwise the first new word.
+priv fn live_merge_from(st: LiveCaptionState, tokens: Vec<str>) -> u64 {
+    let prev_len = st.words.len()
+    if prev_len > 0 && is_prefix_extension(st.words[prev_len - 1].text, tokens[prev_len - 1]) { prev_len - 1 } else { prev_len }
+}
+
+/// Shared monotonic merge back half: settled words stay 100% frozen (zero punctuation pop-in, zero
+/// retroactive jump), a trailing prefix extension keeps its position and re-glows, and every new word
+/// (including Word 0) starts strictly off-screen behind the right curved glass rim with a burst stagger.
+/// `widths[k]` is the measured width of `tokens[from + k]`.
+priv fn live_merge_apply(mut st: LiveCaptionState, tokens: Vec<str>, from: u64, widths: Vec<f32>, space_w: f32) {
+    if from >= tokens.len() { return }
+    let prev_len = st.words.len()
+    let kept: Vec<LiveWord> = []
+    for i in 0..prev_len {
+        if i >= from {
+            kept.push(LiveWord {
+                text: tokens[i].clone(),
+                x: st.words[i].x,
+                pos_x: st.words[i].pos_x,
+                ingress_delay_s: st.words[i].ingress_delay_s,
+                ingress_t: st.words[i].ingress_t,
+                w: widths[i - from],
+                fresh: Spring { x: 1.0, v: 0.0 },
+            })
+        } else {
+            kept.push(clone_live_word(st.words[i]))
+        }
+    }
+    for i in prev_len..tokens.len() {
+        let stagger = hex_dsp.f32_clamp((i - prev_len).to_f32() * LIVE_CAP_BURST_STAGGER_S, 0.0, 0.096)
+        kept.push(LiveWord { text: tokens[i].clone(), w: widths[i - from], ingress_delay_s: stagger, ingress_t: 0.0 })
+    }
+    st.space_w = space_w
+    relayout_live_words(mut kept, st.space_w, prev_len, mut st.total_w)
+    st.words = move kept
+}
+
+/// Pure fallback measurement (no WindowHost needed) for unit tests and offline renders.
+/// Strictly monotonic: settled words NEVER change or disappear, and volatile punctuation never pops in!
+pub fn LiveCaptionState.set_text_approx(mut st: LiveCaptionState, text: str) {
+    let tokens = live_merge_tokens(mut st, text)
+    if tokens.len() == 0 { return }
+    let from = live_merge_from(st, tokens)
+    let widths: Vec<f32> = []
+    for i in from..tokens.len() {
+        widths.push(approx_text_w(tokens[i], LIVE_CAP_FONT_PT))
+    }
+    live_merge_apply(mut st, tokens, from, widths, 4.0)
+}
+
+/// Monotonic CoreText-measured live-words update (same merge as `set_text_approx`, including
+/// clearing on empty text), measuring only the re-glowing trailing word and new appends.
+pub fn LiveCaptionState.set_text_measured(mut st: LiveCaptionState, panel_handle: u64, text: str) needs { ui.WindowHost } {
+    // Steady frames usually already have the canonical single-line text.
+    if text == st.raw_flat { return }
+    if panel_handle == 0u64 {
+        st.set_text_approx(text)
+        return
+    }
+    let tokens = live_merge_tokens(mut st, text)
+    if tokens.len() == 0 { return }
+    if !st.space_measured {
+        let ab = measure_live_str(panel_handle, "a b")
+        let a = measure_live_str(panel_handle, "a")
+        let b = measure_live_str(panel_handle, "b")
+        let sp = ab - a - b
+        st.space_w = if sp > 2.0 && sp < 9.0 { sp } else { 4.0 }
+        st.space_measured = true
+    }
+    let from = live_merge_from(st, tokens)
+    let widths: Vec<f32> = []
+    for i in from..tokens.len() {
+        widths.push(measure_live_str(panel_handle, tokens[i]))
+    }
+    let sw = st.space_w
+    live_merge_apply(mut st, tokens, from, widths, sw)
+}
+
+/// Advances the unified continuous conveyor spring, quartic ease-out ingress, and freshness springs.
+/// Returns `true` while any animation is still in motion.
+pub fn LiveCaptionState.step(mut st: LiveCaptionState, dt_s: f32, max_capsule_w: f32) -> bool {
+    if st.words.len() == 0 { return false }
+    let dt = hex_dsp.f32_clamp(dt_s, 0.0, 0.05)
+    let inner_max = hex_dsp.f32_max(16.0, max_capsule_w - LIVE_CAP_PAD_X * 2.0)
+    let active = false
+    if !st.seeded {
+        st.seeded = true
+        st.conveyor_w = Spring { x: 0.0, v: 0.0 }
+    }
+    if st.conveyor_w.step(st.total_w, LIVE_CAP_OMEGA_CONVEYOR, dt) { active = true }
+    st.capsule_w = hex_dsp.f32_clamp(st.conveyor_w.x + LIVE_CAP_PAD_X * 2.0, LIVE_CAP_MIN_W, max_capsule_w)
+    st.scroll_x = hex_dsp.f32_max(0.0, st.conveyor_w.x - inner_max)
+
+    for word in mut st.words {
+        if word.pos_x.step(word.x, LIVE_CAP_OMEGA_POS, dt) { active = true }
+        if word.ingress_delay_s > 0.0 {
+            word.ingress_delay_s = hex_dsp.f32_max(0.0, word.ingress_delay_s - dt)
+            active = true
+        } else if word.ingress_t < 1.0 {
+            word.ingress_t = hex_dsp.f32_clamp(word.ingress_t + dt / LIVE_CAP_INGRESS_DUR_S, 0.0, 1.0)
+            active = true
+        }
+        // Pure recency phosphor flash-decay: every word flashes bright on generation then
+        // decays smoothly toward calm settled ink even if you pause (matching the dot scope!).
+        if word.fresh.step(0.0, LIVE_CAP_OMEGA_FRESH, dt) { active = true }
+    }
+    active
+}
+
+@budget(max_heap_allocs: 0)
+priv fn live_caption_max_w(w_pt: f32) -> f32 {
+    hex_dsp.f32_max(LIVE_CAP_MIN_W, w_pt - 28.0)
+}
+
+priv fn parse_live_words_width(s: str) -> Option<u32> {
+    for w in LIVE_WORDS_WIDTHS {
+        if s == "${w}" { return .Some(w) }
+    }
+    .None
+}
+
+@budget(max_heap_allocs: 0)
+pub fn LiveHudState.caption_limit(hud: LiveHudState) -> f32 {
+    let cell_w = hud.w.to_f32()
+    hex_dsp.f32_clamp(hud.live_words_max_width.to_f32(), LIVE_CAP_MIN_W, live_caption_max_w(cell_w))
+}
+
+/// Single source of truth for the live-words glass capsule rectangle so native macOS 26
+/// `NSGlassEffectView` and Metal typography share exact subpixel-locked geometry.
+/// Lifecycle phase for the live-words glass pill (drives symmetric entrance & finish tuck-dissolve).
+@derive(Copy, Eq, Show)
+priv enum CaptionPhase {
+    Entering
+    Active
+    Finishing
+}
+
+@budget(max_heap_allocs: 0)
+priv fn live_caption_capsule_rect(
+    cap: LiveCaptionState,
+    w_pt: f32,
+    cy: f32,
+    pill_half_h: f32,
+    caption_above: bool,
+    cap_a: f32,
+    phase: CaptionPhase,
+) -> ui.Rect {
+    let max_w = live_caption_max_w(w_pt)
+    let a = hex_dsp.f32_clamp(cap_a, 0.0, 1.0)
+    let inv = 1.0 - a
+    let ease = inv * inv * (3.0 - 2.0 * inv)
+    let slide_pt: f32 = match phase {
+        CaptionPhase.Finishing => ease * 11.0
+        _ => ease * 8.0
+    }
+    let shrink_w: f32 = match phase {
+        CaptionPhase.Finishing => ease * 26.0
+        CaptionPhase.Entering => ease * 12.0
+        CaptionPhase.Active => 0.0
+    }
+    let toast_y = if caption_above {
+        cy - pill_half_h - LIVE_CAP_GAP - LIVE_CAP_H + slide_pt
+    } else {
+        cy + pill_half_h + LIVE_CAP_GAP - slide_pt
+    }
+    let toast_w = hex_dsp.f32_clamp(cap.capsule_w - shrink_w, LIVE_CAP_MIN_W, max_w)
+    ui.Rect.new((w_pt - toast_w) * 0.5, toast_y, toast_w, LIVE_CAP_H)
+}
+
+priv fn draw_live_caption_styled_lens(
+    mut fb: ui.engine.FrameBuffers,
+    mut tb: Vec<u8>,
+    cap: LiveCaptionState,
+    style: LiveCaptionStyle,
+    voice_energy: f32,
+    backdrop: GlassBackdrop,
+    phase: CaptionPhase,
+    w_pt: f32,
+    cy: f32,
+    pill_half_h: f32,
+    caption_above: bool,
+    cap_a: f32,
+    full: ui.Rect,
+    pal: Palette,
+    lens_mode: u32,
+    shader_ready: bool,
+) {
+    if cap.words.len() == 0 || cap_a <= 0.01 { return }
+    let toast_r = live_caption_capsule_rect(cap, w_pt, cy, pill_half_h, caption_above, cap_a, phase)
+    let pill_r = toast_r.h * 0.5
+    let _ = voice_energy
+    // Wide clip outside outer-edge-zeroed fade bounds so NO glyph or fringe EVER hits a hard vertical cut!
+    // Encode GPU edge-lens preset (1..7) in clip sub-pixel height (26.01..26.07 right rim,
+    // 26.11..26.17 left rim) strictly inside single-line rect_h = 28 pt (<= 31.9 pt so metal_mac.m
+    // NEVER enters multiline CTFramesetter and TEXT_ALIGN_RIGHT works to 0.000 px!).
+    let tag = live_caption_lens_tag(lens_mode, 1u32, 0.0)
+
+    if style is .FloatingGlass {
+        fb.quads.push(ui.engine.glow_quad(
+            w_pt * 0.5, toast_r.y + toast_r.h * 0.5,
+            toast_r.w * 0.58, toast_r.h * 0.72,
+            full, 0u32, pal.pill_shadow, 0.48, cap_a * 0.52,
+        ))
+    } else if backdrop is .MetalFallback {
+        // Single clean continuous squircle glass capsule (zero double rim).
+        // Without custom shaders, stock quad_fs treats QUAD_INSET_GLASS's packed shadow lanes as
+        // a black box shadow, so draw a hairline border on the capsule itself instead.
+        let (rim_w, rim_col) = if shader_ready { (0.0f32, ui.Color.clear()) } else { (0.75f32, pal.pill_rim) }
+        fb.quads.push(ui.engine.quad(
+            toast_r, full, ui.engine.QUAD_RECT, ui.engine.QUAD_SQUIRCLE, pill_r, rim_w,
+            color_with_alpha(pal.pill_fill, 0.84), rim_col, 8.5, 2.5, 0.34, cap_a,
+        ))
+        if shader_ready {
+            fb.quads.push(glass_material(toast_r, full, GLASS_OBSIDIAN_CLEAN, voice_energy, 0.0, 1.0, cap_a, pal))
+        }
+    }
+
+    let scroll_ratio = hex_dsp.f32_clamp(cap.scroll_x / 18.0, 0.0, 1.0)
+    draw_live_word_loop(mut fb, mut tb, cap, toast_r, LIVE_CAP_PAD_X, tag, scroll_ratio, cap_a, phase, pal)
+
+    if style is .FrostedLens {
+        let frost_clip = ui.Rect.new(toast_r.x + 2.0, toast_r.y + 2.0, toast_r.w - 4.0, toast_r.h - 4.0)
+        if scroll_ratio > 0.05 {
+            let ws: [f32; 3] = [20.0, 38.0, 56.0]
+            let fs: [f32; 3] = [0.55, 0.32, 0.16]
+            for k in 0..3u64 {
+                let lw = ws[k] * scroll_ratio
+                let r = ui.Rect.new(toast_r.x - 10.0, toast_r.y + 1.0, lw + 10.0, toast_r.h - 2.0)
+                let fq = ui.engine.quad(r, frost_clip, ui.engine.QUAD_RECT, ui.engine.QUAD_OVERLAY, pill_r, 0.0, ui.Color.clear(), ui.Color.clear(), 0.0, 0.0, 0.0, cap_a)
+                fb.quads.push(ui.engine.frosted(fq, fs[k] * scroll_ratio * cap_a))
+            }
+        }
+        let rws: [f32; 2] = [12.0, 22.0]
+        let rfs: [f32; 2] = [0.40, 0.18]
+        for k in 0..2u64 {
+            let rw = rws[k]
+            let r = ui.Rect.new(toast_r.x + toast_r.w - rw, toast_r.y + 1.0, rw + 10.0, toast_r.h - 2.0)
+            let fq = ui.engine.quad(r, frost_clip, ui.engine.QUAD_RECT, ui.engine.QUAD_OVERLAY, pill_r, 0.0, ui.Color.clear(), ui.Color.clear(), 0.0, 0.0, 0.0, cap_a)
+            fb.quads.push(ui.engine.frosted(fq, rfs[k] * cap_a))
+        }
+    }
+}
+
+/// Default live HUD ribbon entry point (`LiveCaptionStyle.LiquidGlass`).
+priv fn draw_live_caption_ribbon_lens(
+    mut fb: ui.engine.FrameBuffers,
+    mut tb: Vec<u8>,
+    cap: LiveCaptionState,
+    voice_energy: f32,
+    backdrop: GlassBackdrop,
+    phase: CaptionPhase,
+    w_pt: f32,
+    cy: f32,
+    pill_half_h: f32,
+    caption_above: bool,
+    cap_a: f32,
+    full: ui.Rect,
+    pal: Palette,
+    lens_mode: u32,
+    shader_ready: bool,
+) {
+    draw_live_caption_styled_lens(mut fb, mut tb, cap, LiveCaptionStyle.LiquidGlass, voice_energy, backdrop, phase, w_pt, cy, pill_half_h, caption_above, cap_a, full, pal, lens_mode, shader_ready)
+}
+
+/// Draws Live Words inside an explicit capsule rect `toast_r` (used by Unified Single-Capsule & 3x2 compare grid)
+/// using the continuous-field GPU convex loupe (`lens_mode` 1..4) with zero CPU word doubling.
+/// Exact subpixel horizontal render coordinate for word `i` inside `toast_r`.
+/// Guarantees every freshly appended word (`ingress_t == 0`) spawns strictly outside the right
+/// curved glass rim (`wx >= toast_r.x + toast_r.w + LIVE_CAP_INGRESS_EXTRA_PT`) so zero words pop in.
+@budget(max_heap_allocs: 0)
+priv fn live_word_render_x(cap: LiveCaptionState, i: u64, toast_r: ui.Rect, pad_right: f32) -> f32 {
+    let wd = cap.words[i]
+    let right_rest = toast_r.x + toast_r.w - pad_right
+    let ribbon_origin = right_rest - cap.conveyor_w.x
+    let rem = 1.0 - hex_dsp.f32_clamp(wd.ingress_t, 0.0, 1.0)
+    let rem2 = rem * rem
+    let slide_dist = pad_right + LIVE_CAP_INGRESS_EXTRA_PT
+    ribbon_origin + wd.pos_x.x + rem2 * rem2 * slide_dist
+}
+
+/// Encodes a `glyph_fs` lens mode (`1..=7`, or continuous Rich Loupe wing `8..=9` when `wing > 0`)
+/// as a sub-pixel clip-height offset in hundredths of a point.
+@budget(max_heap_allocs: 0)
+priv fn live_caption_lens_tag(lens_mode: u32, fallback_mode: u32, wing: f32) -> f32 {
+    let lm = if lens_mode >= 1 && lens_mode <= 7 { lens_mode } else { fallback_mode }
+    if wing > 0.0 && lm == 6 {
+        LIVE_CAP_CLIP_WING_TAG + LIVE_CAP_CLIP_TAG_STEP * ui.clamp01(wing / HUD_WING)
+    } else {
+        lm.to_f32() * LIVE_CAP_CLIP_TAG_STEP
+    }
+}
+
+/// Builds the `(mid, right, left)` caption clip rects carrying `tag` in the right/left clip heights.
+@budget(max_heap_allocs: 0)
+priv fn live_caption_clip_rects(toast_r: ui.Rect, tag: f32) -> (ui.Rect, ui.Rect, ui.Rect) {
+    let clip_y = toast_r.y + (toast_r.h - LIVE_CAP_CLIP_BASE_H) * 0.5
+    let x = toast_r.x + 1.0
+    let w = toast_r.w - 2.0
+    (
+        ui.Rect.new(x, clip_y, w, LIVE_CAP_CLIP_BASE_H),
+        ui.Rect.new(x, clip_y, w, LIVE_CAP_CLIP_BASE_H + tag),
+        ui.Rect.new(x, clip_y, w, (LIVE_CAP_CLIP_BASE_H + LIVE_CAP_CLIP_LEFT_OFF) + tag),
+    )
+}
+
+/// The ink clips to the word lane, but its optics follow the actual glass.
+/// Clip-height codes 8..9 and 18..19 carry the two Rich Loupe wing offsets
+/// continuously in hundredths of a point. See glyph_fs in hex_hud.metal.
+priv fn draw_live_words_in_lane(
+    mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, cap: LiveCaptionState, toast_r: ui.Rect,
+    cap_a: f32, phase: CaptionPhase, pal: Palette, lens_mode: u32, pad_right: f32, wing: f32,
+) {
+    if cap.words.len() == 0 || cap_a <= 0.01 { return }
+    let tag = live_caption_lens_tag(lens_mode, 2u32, wing)
+    // An aimed control can temporarily narrow the viewport before the ordinary scroll limit.
+    let overflow = hex_dsp.f32_max(cap.scroll_x, cap.conveyor_w.x + 2.0 * pad_right - toast_r.w)
+    let scroll_ratio = hex_dsp.f32_clamp(overflow / 18.0, 0.0, 1.0)
+    draw_live_word_loop(mut fb, mut tb, cap, toast_r, pad_right, tag, scroll_ratio, cap_a, phase, pal)
+}
+
+/// ONE clean GPU-shifted word draw per word (zero CPU character splitting, zero word doubling),
+/// shared by the styled ribbon and the explicit word lane. Metal glyph_fs handles curved-wall
+/// Fresnel absorption, convex loupe magnification and R/G/B IOR. `tag` is the edge-lens code carried
+/// in the clip's sub-pixel height (26.0x right rim, 26.1x left rim), strictly inside the single-line
+/// rect_h = 28 pt (<= 14.5 * 2.2 = 31.9 pt so metal_mac.m never enters multiline CTFramesetter and
+/// TEXT_ALIGN_RIGHT stays exact). A wide clip outside the edge-zeroed fade means no glyph ever hits a
+/// hard vertical cut.
+priv fn draw_live_word_loop(
+    mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, cap: LiveCaptionState, toast_r: ui.Rect,
+    pad_right: f32, tag: f32, scroll_ratio: f32, cap_a: f32, phase: CaptionPhase, pal: Palette,
+) {
+    let (clip_mid, clip_right, clip_left) = live_caption_clip_rects(toast_r, tag)
+    let rect_h: f32 = 28.0
+    let rect_y = toast_r.y + (toast_r.h - rect_h) * 0.5
+    let _ = phase
+    let text_alpha_scale = cap_a
+    let settled_ink = color_with_alpha(pal.label_primary, 0.62)
+    let active_ink = pal.pearl_core
+    let vis_left = toast_r.x - 4.0
+    let vis_right = toast_r.x + toast_r.w + 4.0
+    let left_zone = toast_r.x + 68.0
+    let right_zone = toast_r.x + toast_r.w - 50.0
+    for i in 0..cap.words.len() {
+        let wd = cap.words[i]
+        let rem = 1.0 - hex_dsp.f32_clamp(wd.ingress_t, 0.0, 1.0)
+        let wx = live_word_render_x(cap, i, toast_r, pad_right)
+        if wx + wd.w < vis_left || wx > vis_right { continue }
+        let fr = hex_dsp.f32_clamp(hex_dsp.f32_max(wd.fresh.x, rem), 0.0, 1.0)
+        let ink = color_lerp(settled_ink, active_ink, fr)
+        let base_a = text_alpha_scale * ink.a
+        let base_rgb = ui.Color { r: ink.r, g: ink.g, b: ink.b, a: 1.0 }
+        let near_left = scroll_ratio > 0.02 && wx < left_zone
+        let near_right = wx + wd.w > right_zone
+        if near_left {
+            // Right-aligned 500 pt box anchored so clip_left.x stays EXACTLY at the left curved glass wall!
+            let run_index = fb.runs.len()
+            push_text_shifted(
+                mut fb, mut tb,
+                ui.Rect.new(0.0, rect_y, 500.0, rect_h),
+                clip_left, wd.text, LIVE_CAP_FONT_PT, ui.FACE_MEDIUM, TEXT_ALIGN_RIGHT,
+                color_with_alpha(base_rgb, base_a),
+                (wx + wd.w) - 500.0, 0.0, 1.0,
+            )
+            // Metal drops unfeathered clips when all glyphs fit. The smallest vertical
+            // feather keeps the lens tag so the word fades before crossing the left rim.
+            if fb.runs.len() > run_index { fb.runs[run_index].fade_y = 1.0 / 64.0 }
+        } else if near_right {
+            // Left-aligned 500 pt box anchored so clip_right.x + w stays EXACTLY at the right curved glass wall!
+            push_text_shifted(
+                mut fb, mut tb,
+                ui.Rect.new(0.0, rect_y, 500.0, rect_h),
+                clip_right, wd.text, LIVE_CAP_FONT_PT, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT,
+                color_with_alpha(base_rgb, base_a),
+                wx, 0.0, 1.0,
+            )
+        } else {
+            push_text_shifted(
+                mut fb, mut tb,
+                ui.Rect.new(0.0, rect_y, wd.w + 16.0, rect_h),
+                clip_mid, wd.text, LIVE_CAP_FONT_PT, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT,
+                color_with_alpha(base_rgb, base_a),
+                wx, 0.0, 1.0,
+            )
+        }
+    }
+}

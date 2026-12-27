@@ -1,0 +1,201 @@
+/// Pure-Blood typed settings registry, canonical validator, and JSON serializers for
+/// `ctl state --json`, `ctl settings --json`, `ctl get <key>`, and `ctl set <key> <value>`.
+namespace hex
+
+/// Escapes a UTF-8 string for embedding inside a JSON double-quoted string literal.
+priv fn json_escape_str(s: str) -> str {
+    let q = std.json.encode<str>(s)
+    if q.len() >= 2 { q[1..(q.len() - 1)].clone() } else { q }
+}
+
+priv fn parse_bool_flag(val: str) -> Option<bool> {
+    let low = std.text.lower(val.trim())
+    if low == "1" || low == "true" || low == "on" || low == "yes" { .Some(true) }
+    else if low == "0" || low == "false" || low == "off" || low == "no" { .Some(false) }
+    else { .None }
+}
+
+/// Validates a `(key, value)` setting update and returns its canonical persisted string value.
+priv fn validate_setting_kv(key: str, val: str) -> Result<str, str> {
+    let k = key.trim()
+    let v = val.trim()
+    if k == "hotkey" {
+        return match HotkeyBinding.from_preset(v) {
+            .Some(b) => .Ok(b.slug())
+            .None => .Err("invalid hotkey preset")
+        }
+    }
+    if k == "paste_last_hotkey" {
+        if v == "none" || v == "off" || v == "disabled" { return .Ok("none") }
+        return match parse_paste_last_setting(v) {
+            .Some(b) => .Ok(b.slug())
+            .None => .Err("invalid paste_last_hotkey binding")
+        }
+    }
+    if k == "cancel_hotkey" {
+        if v.len() == 0 || v == "none" || v == "off" || v == "disabled" { return .Ok("none") }
+        return match parse_optional_hotkey_setting(v) {
+            .Some(b) => .Ok(b.slug())
+            .None => .Err("invalid cancel_hotkey binding")
+        }
+    }
+    if k == "sfx_preset" {
+        return match SfxPreset.from_slug(v) {
+            .Some(p) => .Ok(p.slug())
+            .None => .Err("expected off|taptic|felt|drop|whisper|soft|thock|kalimba|wood|analog|click|classic|subtle")
+        }
+    }
+    if k == "while_dictating_media" {
+        return match MediaPolicy.from_slug(v) {
+            .Some(p) => .Ok(p.slug())
+            .None => .Err("expected nothing|duck|muffle|mute|pause")
+        }
+    }
+    if k == "compute_device" {
+        return match ComputeDevice.from_slug(v) {
+            .Some(d) => .Ok(d.slug())
+            .None => .Err(if std.os.macos() { "expected auto|metal|cpu" } else { "expected auto|gpu|cpu" })
+        }
+    }
+    if k == "history_retention" {
+        let low = std.text.lower(v)
+        if low == "off" || low == "24h" || low == "7d" || low == "30d" || low == "forever" {
+            return .Ok(HistoryRetention.from_slug(low).slug())
+        }
+        return .Err("expected off|24h|7d|30d|forever")
+    }
+    if k == "scope_style" {
+        return match ScopeStyle.from_str(v) {
+            .Some(s) => .Ok(s.slug())
+            .None => .Err("unknown scope_style")
+        }
+    }
+    if k == "hud_motion" {
+        return match HudMotionPreset.from_slug(v) {
+            .Some(m) => .Ok(m.slug())
+            .None => .Err("unknown hud_motion preset")
+        }
+    }
+    if k == "hud_height" {
+        if v == "26" || v == "28" || v == "30" { return .Ok(v.clone()) }
+        return .Err("expected 26|28|30")
+    }
+    if k == "live_words_max_width" {
+        if parse_live_words_width(v) is .Some { return .Ok(v.clone()) }
+        return .Err("expected 320|420|492")
+    }
+    if k == "live_words_rim" {
+        return match LiveWordsRim.from_slug(v) {
+            .Some(r) => .Ok(r.slug())
+            .None => .Err("expected sanguine|garnet|flare|pearl|split|prism")
+        }
+    }
+    if k == "capture_timer_seconds" {
+        return match parse_u64_opt(v) {
+            .Some(n) if n <= 60 => .Ok("${n}")
+            _ => .Err("expected integer 0..60")
+        }
+    }
+    if k == "appearance" {
+        return match ThemeMode.from_slug(v) {
+            .Some(m) => .Ok(m.slug())
+            .None => .Err("expected dark|light|system")
+        }
+    }
+    if k == "model_lang" {
+        if v.len() == 0 || v.len() > 12 { return .Err("expected auto or ISO language code") }
+        return .Ok(std.text.lower(v))
+    }
+    if k == "meetings_policy" {
+        return match MeetingPolicy.from_slug(v) {
+            .Some(p) => .Ok(p.slug())
+            .None => .Err("expected ask|always_record|never_offer")
+        }
+    }
+    if k == "meetings_retention" {
+        return match MeetingRetention.from_slug(v) {
+            .Some(r) => .Ok(r.slug())
+            .None => .Err("expected 24h|7d|30d|forever")
+        }
+    }
+    if k == "meetings_output_folder" {
+        if v.len() == 0 { return .Err("expected non-empty output folder path") }
+        return .Ok(v.clone())
+    }
+    if k == "meetings_providers" {
+        let parsed = parse_meeting_providers(v)
+        return .Ok(serialize_meeting_providers(parsed.view_of()))
+    }
+    if k == "stop_phrase_text" {
+        return stop_phrase_validate(v)
+    }
+    if k == "dictation_transform" {
+        return validate_dictation_transform_setting(v)
+    }
+    if labs_validate_extra_kv(k, v) is .Some(lr) { return lr }
+    if k == "streaming" || k == "live_preview" || k == "hud_visible" || k == "cleanup_enabled" || k == "commands_enabled" || k == "spoken_symbols_enabled" || k == "stop_phrase_enabled" || k == "caps_lock_dictation" || k == "middle_mouse_dictation" || k == "ax_continuation_enabled" || k == "save_audio" || k == "avoid_bt_hfp" || k == "keep_mic_open" || k == "screen_vocab_enabled" || k == "app_modes_enabled" || k == "meetings_enabled" || k == "meetings_indicator" || k == "meetings_stop_on_end" || k == "meetings_speaker_names" || k == "meetings_descriptive_filenames" || labs_is_bool_key(k) {
+        return match parse_bool_flag(v) {
+            .Some(b) => .Ok(if b { "1" } else { "0" })
+            .None => .Err("expected true|false|1|0")
+        }
+    }
+    if k == "snippets" {
+        let parsed = parse_snippets_setting(v)
+        return .Ok(serialize_snippets_setting(parsed.view_of()))
+    }
+    if k == "replacements" {
+        let parsed = parse_replacements_setting(v)
+        return .Ok(serialize_replacements_setting(parsed.view_of()))
+    }
+    .Err("unknown setting key")
+}
+
+/// Snapshot passed to JSON serializers (pure data, zero host dependencies).
+priv struct RuntimeStateJsonInput {
+    mode: str
+    scope: str
+    motion: str
+    height_pt: i64
+    live_words_max_width: u32 = LIVE_WORDS_DEFAULT_WIDTH
+    live_words_rim: str = "sanguine"
+    visible: bool
+    history_open: bool
+    asr_state: str
+    model: str
+    audio_sr: u32
+    secure_input: bool
+    hotkey: str
+    paste_last: str
+    cancel_hotkey: str = "none"
+    sfx: str
+    media: str
+    compute_device: str
+    model_lang: str
+    cleanup_ready: bool = false
+    cleanup_enabled: bool
+    commands_enabled: bool
+    spoken_symbols_enabled: bool = false
+    stop_phrase_enabled: bool = false
+    stop_phrase_text: str = DEFAULT_STOP_PHRASE
+    pause_state: str = "running"
+    ax_continuation_enabled: bool
+    retention: str
+    save_audio: bool
+    avoid_bt_hfp: bool = true
+    keep_mic_open: bool = true
+    hud_visible: bool = true
+    screen_vocab_enabled: bool = true
+    app_modes_enabled: bool = true
+    capture_timer_seconds: u64 = 0
+    labs: LabsSettings = LabsSettings {}
+    signature_text: str = ""
+    clipboard_phrase_text: str = LABS_DEFAULT_CLIP_PHRASE
+}
+
+priv fn format_state_json(s: RuntimeStateJsonInput) -> str {
+    "{\"mode\":\"${json_escape_str(s.mode)}\",\"scope\":\"${json_escape_str(s.scope)}\",\"motion\":\"${json_escape_str(s.motion)}\",\"height_pt\":${s.height_pt},\"visible\":${s.visible},\"history_open\":${s.history_open},\"asr\":\"${json_escape_str(s.asr_state)}\",\"model\":\"${json_escape_str(s.model)}\",\"audio_sr\":${s.audio_sr},\"hfp\":${is_bluetooth_hfp_rate(s.audio_sr)},\"secure_input\":${s.secure_input},\"pause_state\":\"${json_escape_str(s.pause_state)}\",\"cleanup_ready\":${s.cleanup_ready}}\n"
+}
+
+priv fn format_settings_json(s: RuntimeStateJsonInput) -> str {
+    "{\"hotkey\":\"${json_escape_str(s.hotkey)}\",\"paste_last_hotkey\":\"${json_escape_str(s.paste_last)}\",\"cancel_hotkey\":\"${json_escape_str(s.cancel_hotkey)}\",\"model\":\"${json_escape_str(s.model)}\",\"model_lang\":\"${json_escape_str(s.model_lang)}\",\"compute_device\":\"${json_escape_str(s.compute_device)}\",\"cleanup_enabled\":${s.cleanup_enabled},\"commands_enabled\":${s.commands_enabled},\"spoken_symbols_enabled\":${s.spoken_symbols_enabled},\"stop_phrase_enabled\":${s.stop_phrase_enabled},\"stop_phrase_text\":\"${json_escape_str(s.stop_phrase_text)}\",\"ax_continuation_enabled\":${s.ax_continuation_enabled},\"sfx_preset\":\"${json_escape_str(s.sfx)}\",\"while_dictating_media\":\"${json_escape_str(s.media)}\",\"scope_style\":\"${json_escape_str(s.scope)}\",\"hud_motion\":\"${json_escape_str(s.motion)}\",\"hud_height\":${s.height_pt},\"live_words_max_width\":${s.live_words_max_width},\"live_words_rim\":\"${json_escape_str(s.live_words_rim)}\",\"history_retention\":\"${json_escape_str(s.retention)}\",\"save_audio\":${s.save_audio},\"avoid_bt_hfp\":${s.avoid_bt_hfp},\"keep_mic_open\":${s.keep_mic_open},\"hud_visible\":${s.hud_visible},\"screen_vocab_enabled\":${s.screen_vocab_enabled},\"app_modes_enabled\":${s.app_modes_enabled},\"capture_timer_seconds\":${s.capture_timer_seconds}${labs_format_json_fragment(s.labs, s.signature_text, s.clipboard_phrase_text)}}\n"
+}

@@ -1,0 +1,737 @@
+/// Eight pure zero-alloc native Blood + Metal HUD pill choreographies (`HudMotionPreset`)
+/// driving `DotScope` and `hud_view.blood`'s real `QUAD_GLASS_PILL` / `QUAD_GLOW` / `DotScope` Metal renderer.
+/// Every highlight, comet, scanline, ripple, and rim glint stays strictly inside or on the rounded capsule SDF.
+namespace hex
+
+@derive(Copy, Eq, Show)
+pub enum HudMotionPreset {
+    GlassSonar
+    GlassMelt
+    GlassTuck
+    Orb
+    Comet
+    Heartbeat
+    Cathode
+    Sonar
+    Prism
+    Aperture
+    Pendulum
+    Quiet
+}
+
+priv const HUD_MOTION_COUNT: u64 = 12
+
+@budget(max_heap_allocs: 0)
+priv fn hud_motion_at(i: u64) -> HudMotionPreset {
+    match i {
+        0 => HudMotionPreset.GlassSonar
+        1 => HudMotionPreset.GlassMelt
+        2 => HudMotionPreset.GlassTuck
+        3 => HudMotionPreset.Orb
+        4 => HudMotionPreset.Comet
+        5 => HudMotionPreset.Heartbeat
+        6 => HudMotionPreset.Cathode
+        7 => HudMotionPreset.Sonar
+        8 => HudMotionPreset.Prism
+        9 => HudMotionPreset.Aperture
+        10 => HudMotionPreset.Pendulum
+        _ => HudMotionPreset.Quiet
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn HudMotionPreset.index(p: HudMotionPreset) -> u64 {
+    match p {
+        HudMotionPreset.GlassSonar => 0
+        HudMotionPreset.GlassMelt => 1
+        HudMotionPreset.GlassTuck => 2
+        HudMotionPreset.Orb => 3
+        HudMotionPreset.Comet => 4
+        HudMotionPreset.Heartbeat => 5
+        HudMotionPreset.Cathode => 6
+        HudMotionPreset.Sonar => 7
+        HudMotionPreset.Prism => 8
+        HudMotionPreset.Aperture => 9
+        HudMotionPreset.Pendulum => 10
+        HudMotionPreset.Quiet => 11
+    }
+}
+
+pub fn HudMotionPreset.slug(p: HudMotionPreset) -> str {
+    match p {
+        HudMotionPreset.GlassSonar => "glass-sonar"
+        HudMotionPreset.GlassMelt => "glass-melt"
+        HudMotionPreset.GlassTuck => "glass-tuck"
+        HudMotionPreset.Orb => "orb"
+        HudMotionPreset.Comet => "comet"
+        HudMotionPreset.Heartbeat => "heartbeat"
+        HudMotionPreset.Cathode => "cathode"
+        HudMotionPreset.Sonar => "sonar"
+        HudMotionPreset.Prism => "prism"
+        HudMotionPreset.Aperture => "aperture"
+        HudMotionPreset.Pendulum => "pendulum"
+        HudMotionPreset.Quiet => "quiet"
+    }
+}
+
+pub fn HudMotionPreset.from_slug(raw: str) -> Option<HudMotionPreset> {
+    let t = std.text.lower(raw.trim())
+    if t == "prism-caustic" || t == "caustic" || t == "clean-pop" || t == "pop" || t == "glass-sonar" || t == "gsonar" || t == "0" { .Some(HudMotionPreset.GlassSonar) }
+    else if t == "zip-shut" || t == "zip" || t == "glass-melt" || t == "gmelt" || t == "melt" || t == "1" { .Some(HudMotionPreset.GlassMelt) }
+    else if t == "edge-fade" || t == "glass-tuck" || t == "gtuck" || t == "tuck" || t == "2" { .Some(HudMotionPreset.GlassTuck) }
+    else if t == "orb" || t == "drop" || t == "mercury" || t == "classic" || t == "3" { .Some(HudMotionPreset.Orb) }
+    else if t == "comet" || t == "4" { .Some(HudMotionPreset.Comet) }
+    else if t == "heartbeat" || t == "keycap" || t == "5" { .Some(HudMotionPreset.Heartbeat) }
+    else if t == "cathode" || t == "crt" || t == "6" { .Some(HudMotionPreset.Cathode) }
+    else if t == "sonar" || t == "ripple" || t == "7" { .Some(HudMotionPreset.Sonar) }
+    else if t == "prism" || t == "8" { .Some(HudMotionPreset.Prism) }
+    else if t == "aperture" || t == "iris" || t == "9" { .Some(HudMotionPreset.Aperture) }
+    else if t == "pendulum" || t == "10" { .Some(HudMotionPreset.Pendulum) }
+    else if t == "quiet" || t == "11" { .Some(HudMotionPreset.Quiet) }
+    else { .None }
+}
+
+/// Normalized pill height option (`26`, `28`, or `30` pt).
+@budget(max_heap_allocs: 0)
+priv fn clamp_pill_height(h: f32) -> f32 {
+    if h >= 29.0 { 30.0 } else if h >= 27.0 { 28.0 } else { 26.0 }
+}
+
+/// Complete per-frame physical & optical pose evaluated purely in Blood (`0` heap allocs).
+priv struct HudMotionPose {
+    sx: f32 = 1.0
+    sy: f32 = 1.0
+    dy: f32 = 0.0
+    op: f32 = 1.0
+    rim_flash: f32 = 0.0
+    prism_boost: f32 = 0.0
+    /// Perimeter comet normalized phase `[0, 1)` around the rounded capsule rim (`comet_alpha > 0`).
+    comet_phase: f32 = 0.0
+    comet_alpha: f32 = 0.0
+    /// Twin symmetric glints along the horizontal capsule axis (`0` = center, `1` = ends).
+    twin_pos: f32 = 0.0
+    twin_alpha: f32 = 0.0
+    /// Lattice phosphor scan band X (`-1..+1`) & intensity (`scan_alpha > 0`), masked strictly to dots.
+    scan_x: f32 = 0.0
+    scan_alpha: f32 = 0.0
+    /// Center-out ripple ring radius (`0..1.2` of half-width) & intensity (`ripple_alpha > 0`), masked strictly to dots.
+    ripple_r: f32 = 0.0
+    ripple_alpha: f32 = 0.0
+    /// Center-out dot reveal radius (`>= 2.0` disables reveal masking; `0..1.2` wakes dots outward from center).
+    reveal_r: f32 = 2.0
+    /// Horizontal center filament intensity (`> 0` on CRT power-on / Aperture lock / CRT TV-off collapse).
+    filament: f32 = 0.0
+    /// Dead-center phosphor afterglow dot (`0..1`) after CRT TV-off / Aperture pinch-off.
+    afterglow: f32 = 0.0
+    /// Braid angular speed multiplier during Processing (`1.0` = normal, up to `3.4` on Cathode).
+    braid_mul: f32 = 1.0
+    /// Center-out dot clear wave radius (`0` = off, `0.01..1.4` clears dots cleanly outward).
+    clear_r: f32 = 0.0
+    /// Contact shadow multiplier (`1` = full shadow, `0` = dropped ahead of glass un-tint).
+    shadow_k: f32 = 1.0
+    /// Smoked body fill multiplier (`1` = smoked glass, `0` = clear crystal rim).
+    fill_k: f32 = 1.0
+    /// Optical edge defocus (`0` = razor glass, `1` = soft out-of-focus glass melt).
+    soft_k: f32 = 0.0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn damped_unit_spring(t: f32, omega: f32, zeta: f32) -> f32 {
+    if t <= 0.0 { return 0.0 }
+    if zeta >= 1.0 {
+        return 1.0 - std.f32.exp(0.0 - omega * t) * (1.0 + omega * t)
+    }
+    let wd = omega * std.f32.sqrt(1.0 - zeta * zeta)
+    let env = std.f32.exp(0.0 - zeta * omega * t)
+    1.0 - env * (std.f32.cos(wd * t) + (zeta * omega / wd) * std.f32.sin(wd * t))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn damped_impulse(t: f32, freq_hz: f32, tau: f32) -> f32 {
+    if t <= 0.0 { return 0.0 }
+    std.f32.exp(0.0 - t / tau) * std.f32.sin(SCOPE_TWO_PI * freq_hz * t)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hud_motion_is_glass_timed(p: HudMotionPreset) -> bool {
+    (p is .GlassSonar) || (p is .GlassMelt) || (p is .GlassTuck)
+}
+
+/// Presets whose Hidden exit runs on the fixed `hud_motion_exit_dur` clock (glass trio, Orb,
+/// Heartbeat, Cathode, Aperture) instead of fading out on opacity.
+@budget(max_heap_allocs: 0)
+priv fn hud_motion_is_timed_exit(p: HudMotionPreset) -> bool {
+    hud_motion_is_glass_timed(p) || (p is .Orb) || (p is .Heartbeat) || (p is .Cathode) || (p is .Aperture)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hud_motion_exit_dur(p: HudMotionPreset, from_proc: bool) -> f32 {
+    match p {
+        HudMotionPreset.GlassSonar => if from_proc { 0.165 } else { 0.140 }
+        HudMotionPreset.GlassMelt => 0.180
+        HudMotionPreset.GlassTuck => 0.165
+        HudMotionPreset.Orb => if from_proc { 0.230 } else { 0.145 }
+        HudMotionPreset.Cathode => 0.190
+        HudMotionPreset.Heartbeat => 0.185
+        HudMotionPreset.Comet | HudMotionPreset.Sonar => 0.160
+        HudMotionPreset.Aperture => 0.165
+        HudMotionPreset.Prism => 0.155
+        HudMotionPreset.Pendulum => 0.175
+        HudMotionPreset.Quiet => 0.160
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hud_motion_proc_width(p: HudMotionPreset, default_w: f32, height_pt: f32) -> f32 {
+    match p {
+        HudMotionPreset.GlassTuck | HudMotionPreset.Aperture => 68.0
+        HudMotionPreset.Orb => height_pt
+        _ => default_w
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hud_motion_enter_width(p: HudMotionPreset, rec_w: f32, height_pt: f32) -> f32 {
+    match p {
+        HudMotionPreset.Orb => height_pt
+        HudMotionPreset.GlassMelt | HudMotionPreset.Aperture => 38.0
+        HudMotionPreset.Pendulum => 70.0
+        _ => rec_w
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hud_motion_width_spring(p: HudMotionPreset, is_proc: bool) -> (f32, f32) {
+    if is_proc {
+        match p {
+            HudMotionPreset.GlassSonar => (28.0, 1.00)
+            HudMotionPreset.GlassMelt => (26.0, 1.00)
+            HudMotionPreset.GlassTuck => (32.0, 1.00)
+            HudMotionPreset.Orb => (40.0, 0.76)
+            HudMotionPreset.Heartbeat => (36.0, 0.54)
+            HudMotionPreset.Aperture => (34.0, 0.72)
+            HudMotionPreset.Cathode => (28.0, 0.90)
+            HudMotionPreset.Quiet => (24.0, 1.00)
+            _ => (32.0, 0.65)
+        }
+    } else {
+        match p {
+            HudMotionPreset.GlassSonar | HudMotionPreset.GlassMelt | HudMotionPreset.GlassTuck => (28.0, 1.00)
+            HudMotionPreset.Orb => (32.0, 0.74)
+            HudMotionPreset.Aperture => (34.0, 0.72)
+            HudMotionPreset.Pendulum => (30.0, 0.56)
+            HudMotionPreset.Quiet => (24.0, 1.00)
+            _ => (28.0, 0.68)
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn eval_crt_exit(t: f32, sc_op: f32) -> HudMotionPose {
+    let ka = hex_dsp.f32_clamp(t / 0.075, 0.0, 1.0)
+    let kb = hex_dsp.f32_clamp((t - 0.075) / 0.070, 0.0, 1.0)
+    let ka2 = ka * ka
+    let kb2 = kb * kb
+    let curve_op = 1.0 - smoothstep_f32(0.120, 0.150, t)
+    let op = if sc_op < curve_op { hex_dsp.f32_clamp(sc_op, 0.0, 1.0) } else { curve_op }
+    let after = smoothstep_f32(0.100, 0.140, t) * (1.0 - smoothstep_f32(0.140, 0.190, t))
+    HudMotionPose {
+        sx: hex_dsp.f32_max(1.0 - 0.96 * kb2, 0.03),
+        sy: hex_dsp.f32_max(1.0 - 0.94 * ka2, 0.06),
+        dy: 0.0,
+        op,
+        rim_flash: 0.72 * ka2 * (1.0 - kb2 * 0.6),
+        filament: smoothstep_f32(0.030, 0.075, t) * op,
+        afterglow: after,
+    }
+}
+
+/// Evaluates the live motion pose for `sc` using `sc.motion_preset` (`0` heap allocs).
+@budget(max_heap_allocs: 0)
+pub fn DotScope.motion_pose(sc: DotScope) -> HudMotionPose {
+    let t = sc.elapsed_s
+    let p = sc.motion_preset
+    let sc_op = hex_dsp.f32_clamp(sc.opacity, 0.0, 1.0)
+    match sc.mode {
+        HudMode.Hidden => {
+            let is_timed = hud_motion_is_timed_exit(p)
+            let dur = hud_motion_exit_dur(p, sc.exited_from_proc)
+            if !sc.ever_shown || (is_timed && t >= dur) || (!is_timed && sc_op <= 0.004) {
+                return HudMotionPose { op: 0.0 }
+            }
+            match p {
+                HudMotionPreset.GlassSonar => {
+                    // Clean solid inward pop with ZERO second flash/sweep on exit:
+                    // gently tapers off any residual prism glint from Processing while pulling
+                    // 1.0 -> 0.56 inward and fading cleanly over 165 ms.
+                    let dur: f32 = if sc.exited_from_proc { 0.165 } else { 0.140 }
+                    let k = hex_dsp.f32_clamp(t / dur, 0.0, 1.0)
+                    let e = k * k * (2.5 - 1.5 * k)
+                    if sc.exited_from_proc {
+                        let op = 1.0 - smoothstep_f32(0.075, 0.162, t)
+                        HudMotionPose {
+                            sx: 1.0 - 0.44 * e,
+                            sy: 1.0 - 0.36 * e,
+                            dy: 0.0,
+                            op: if sc_op < op { sc_op } else { op },
+                            prism_boost: 0.32 * (1.0 - smoothstep_f32(0.0, 0.11, t)),
+                        }
+                    } else {
+                        let op = 1.0 - smoothstep_f32(0.015, 0.138, t)
+                        HudMotionPose {
+                            sx: 1.0 - 0.24 * e,
+                            sy: 1.0 - 0.20 * e,
+                            dy: 0.0,
+                            op: if sc_op < op { sc_op } else { op },
+                        }
+                    }
+                }
+                HudMotionPreset.GlassMelt => {
+                    // 2. Zip Shut: capsule width zips smoothly closed (76 -> 22 pt via DotScope spring)
+                    // around the still-living dots (zero empty pill!), then the tiny lit bead pops out.
+                    let pop_k = hex_dsp.f32_clamp((t - 0.095) / 0.085, 0.0, 1.0)
+                    let pop_e = pop_k * pop_k
+                    let op = 1.0 - smoothstep_f32(0.095, 0.178, t)
+                    HudMotionPose {
+                        sx: 1.0 - 0.42 * pop_e,
+                        sy: 1.0 - 0.42 * pop_e,
+                        dy: 0.0,
+                        op: if sc_op < op { sc_op } else { op },
+                    }
+                }
+                HudMotionPreset.GlassTuck => {
+                    // 3. Edge Fade: whole solid pill glides 8 pt toward screen edge while tightening
+                    // slightly (1.0 -> 0.80) and fading all together as one surface over 165 ms.
+                    let k = hex_dsp.f32_clamp(t / 0.165, 0.0, 1.0)
+                    let e = k * k * (3.0 - 2.0 * k)
+                    let op = 1.0 - smoothstep_f32(0.015, 0.162, t)
+                    HudMotionPose {
+                        sx: 1.0 - 0.20 * e,
+                        sy: 1.0 - 0.16 * e,
+                        dy: 8.0 * e,
+                        op: if sc_op < op { sc_op } else { op },
+                    }
+                }
+                HudMotionPreset.Orb => {
+                    if sc.exited_from_proc {
+                        // Monotonic inward collapse: finish settling into 28x28 orb (0..85 ms), then
+                        // shrink smoothly inward (1.0 -> 0.56) with single-surface dissolve — zero outward pulse.
+                        let k = hex_dsp.f32_clamp((t - 0.080) / 0.150, 0.0, 1.0)
+                        let e = k * k * (3.0 - 2.0 * k)
+                        let s = 1.0 - 0.44 * e
+                        let op = 1.0 - smoothstep_f32(0.085, 0.225, t)
+                        HudMotionPose {
+                            sx: s,
+                            sy: s,
+                            dy: 0.0,
+                            op: if sc_op < op { sc_op } else { op },
+                            rim_flash: 0.0,
+                            comet_phase: rem_euclid_f32(t / 0.58, 1.0),
+                            comet_alpha: (1.0 - smoothstep_f32(0.01, 0.120, t)) * 0.65,
+                        }
+                    } else {
+                        // Clean cancel tuck (Esc / Cmd+Shift+Click).
+                        let k = hex_dsp.f32_clamp(t / 0.145, 0.0, 1.0)
+                        let e = k * k
+                        let op = 1.0 - smoothstep_f32(0.015, 0.140, t)
+                        HudMotionPose {
+                            sx: 1.0 - 0.20 * e,
+                            sy: 1.0 - 0.16 * e,
+                            dy: 0.0,
+                            op: if sc_op < op { sc_op } else { op },
+                        }
+                    }
+                }
+                HudMotionPreset.Cathode => eval_crt_exit(t, sc_op)
+                HudMotionPreset.Heartbeat => {
+                    // Smooth inward shrink-out as it dissolves (1.0 -> 0.50 sx, 0.56 sy; zero outward puff).
+                    let k = hex_dsp.f32_clamp(t / 0.185, 0.0, 1.0)
+                    let e = k * k * (2.2 - 1.2 * k)
+                    let op = 1.0 - smoothstep_f32(0.03, 0.180, t)
+                    HudMotionPose {
+                        sx: 1.0 - 0.50 * e,
+                        sy: 1.0 - 0.44 * e,
+                        dy: 0.0,
+                        op: if sc_op < op { sc_op } else { op },
+                    }
+                }
+                HudMotionPreset.Comet | HudMotionPreset.Sonar => {
+                    HudMotionPose {
+                        sx: sc.enter_scale,
+                        sy: sc.enter_scale,
+                        dy: 0.0,
+                        op: sc_op,
+                    }
+                }
+                HudMotionPreset.Aperture => {
+                    // Pinch cleanly to a luminous jewel point, then vanish.
+                    let k = hex_dsp.f32_clamp(t / 0.165, 0.0, 1.0)
+                    let e = k * k
+                    let op = 1.0 - smoothstep_f32(0.55, 1.0, k)
+                    let after = smoothstep_f32(0.55, 0.78, k) * (1.0 - smoothstep_f32(0.78, 1.0, k))
+                    HudMotionPose {
+                        sx: hex_dsp.f32_max(1.0 - 0.88 * e, 0.12),
+                        sy: hex_dsp.f32_max(1.0 - 0.82 * e, 0.18),
+                        op: if sc_op < op { sc_op } else { op },
+                        rim_flash: 0.55 * (1.0 - k),
+                        afterglow: after,
+                    }
+                }
+                HudMotionPreset.Prism => {
+                    let k = hex_dsp.f32_clamp(t / 0.155, 0.0, 1.0)
+                    let e = k * k
+                    let op = 1.0 - smoothstep_f32(0.25, 1.0, k)
+                    HudMotionPose {
+                        sx: 1.0 - 0.16 * e,
+                        sy: 1.0 - 0.24 * e,
+                        op: if sc_op < op { sc_op } else { op },
+                        rim_flash: 0.50 * (1.0 - k),
+                        prism_boost: 0.85 * (1.0 - k),
+                        twin_pos: 1.0 - k,
+                        twin_alpha: 0.55 * (1.0 - k),
+                    }
+                }
+                HudMotionPreset.Pendulum => {
+                    let k = hex_dsp.f32_clamp(t / 0.175, 0.0, 1.0)
+                    let e = k * k
+                    let op = 1.0 - smoothstep_f32(0.20, 1.0, k)
+                    HudMotionPose {
+                        sx: 1.0 - 0.22 * e,
+                        sy: 1.0 - 0.12 * e,
+                        op: if sc_op < op { sc_op } else { op },
+                        rim_flash: 0.35 * (1.0 - k),
+                    }
+                }
+                HudMotionPreset.Quiet => {
+                    HudMotionPose {
+                        sx: sc.enter_scale,
+                        sy: sc.enter_scale,
+                        dy: 0.0,
+                        op: sc_op,
+                    }
+                }
+            }
+        }
+        HudMode.Processing => {
+            match p {
+                HudMotionPreset.GlassSonar => {
+                    // Symmetric outside-in edge pulse: both outer ends sweep inward toward center
+                    // (1.08 -> 0.0 over 140 ms) with a clean prismatic rim catch (one single pass).
+                    let pull = hex_dsp.f32_clamp(t / 0.140, 0.0, 1.0)
+                    let r_in = 1.08 * (1.0 - pull)
+                    let pa = (1.0 - smoothstep_f32(0.78, 1.0, pull)) * smoothstep_f32(0.0, 0.08, pull)
+                    HudMotionPose {
+                        sx: 1.0,
+                        sy: 1.0,
+                        op: sc_op,
+                        rim_flash: 0.52 * (1.0 - std.f32.exp(0.0 - t / 0.015)) * std.f32.exp(0.0 - t / 0.105),
+                        prism_boost: 0.88 * std.f32.exp(0.0 - t / 0.155),
+                        ripple_r: if pull < 1.0 { r_in } else { 0.0 },
+                        ripple_alpha: if pull < 1.0 { pa * 0.92 } else { 0.0 },
+                    }
+                }
+                HudMotionPreset.GlassMelt => {
+                    // Calm, steady Liquid Glass pill while working (zero bounce, zero repeating pulses).
+                    HudMotionPose {
+                        sx: 1.0,
+                        sy: 1.0,
+                        op: sc_op,
+                    }
+                }
+                HudMotionPreset.GlassTuck => {
+                    // Sleek 68 pt calm pill while working (zero bounce, zero repeating pulses).
+                    HudMotionPose {
+                        sx: 1.0,
+                        sy: 1.0,
+                        op: sc_op,
+                    }
+                }
+                HudMotionPreset.Orb => {
+                    let lap = rem_euclid_f32(t / 0.58, 1.0)
+                    let ca = smoothstep_f32(0.0, 0.045, t)
+                    HudMotionPose {
+                        sx: sc.enter_scale,
+                        sy: sc.enter_scale,
+                        op: sc_op,
+                        rim_flash: 0.0,
+                        comet_phase: lap,
+                        comet_alpha: ca * 0.78,
+                    }
+                }
+                HudMotionPreset.Comet => {
+                    let i = damped_impulse(t, 5.8, 0.075)
+                    let lap = rem_euclid_f32(t / 0.72, 1.0)
+                    let ca = smoothstep_f32(0.0, 0.035, t)
+                    HudMotionPose {
+                        sx: 1.0 + 0.025 * i,
+                        sy: 1.0 - 0.045 * i,
+                        op: sc_op,
+                        rim_flash: 0.42 * std.f32.exp(0.0 - t / 0.09),
+                        comet_phase: lap,
+                        comet_alpha: ca * 0.92,
+                    }
+                }
+                HudMotionPreset.Heartbeat => {
+                    let i = damped_impulse(t, 6.8, 0.08)
+                    let beat: f32 = 0.50
+                    let tb = if t >= beat { rem_euclid_f32(t, beat) } else { 0.0 - 1.0 }
+                    let i2 = if tb >= 0.0 { damped_impulse(tb, 9.0, 0.048) } else { 0.0 }
+                    let cyc = rem_euclid_f32(t, beat) / beat
+                    let twin_k = hex_dsp.f32_clamp(cyc / 0.42, 0.0, 1.0)
+                    HudMotionPose {
+                        sx: 1.0 + 0.048 * i + 0.016 * i2,
+                        sy: 1.0 - 0.105 * i - 0.032 * i2,
+                        op: sc_op,
+                        rim_flash: 0.62 * std.f32.exp(0.0 - t / 0.085) + (if tb >= 0.0 { 0.28 * std.f32.exp(0.0 - tb / 0.06) } else { 0.0 }),
+                        twin_pos: 1.0 - twin_k,
+                        twin_alpha: (1.0 - smoothstep_f32(0.28, 0.45, cyc)) * 0.65,
+                    }
+                }
+                HudMotionPreset.Cathode => {
+                    let cyc = rem_euclid_f32(t / 0.52, 1.0)
+                    HudMotionPose {
+                        op: sc_op,
+                        rim_flash: 0.40 * std.f32.exp(0.0 - t / 0.10),
+                        scan_x: (0.0 - 1.0) + 2.0 * cyc,
+                        scan_alpha: 0.78 * smoothstep_f32(0.0, 0.04, t),
+                        braid_mul: 1.0 + 2.4 * std.f32.exp(0.0 - t / 0.26),
+                    }
+                }
+                HudMotionPreset.Sonar => {
+                    let cyc = rem_euclid_f32(t / 0.56, 1.0)
+                    HudMotionPose {
+                        op: sc_op,
+                        rim_flash: 0.35 * std.f32.exp(0.0 - t / 0.09) + 0.28 * (1.0 - smoothstep_f32(0.65, 1.0, cyc)) * smoothstep_f32(0.55, 0.72, cyc),
+                        ripple_r: cyc * 1.15,
+                        ripple_alpha: (1.0 - cyc * 0.65) * 0.85,
+                    }
+                }
+                HudMotionPreset.Prism => {
+                    let cyc = rem_euclid_f32(t / 0.62, 1.0)
+                    let wave = 0.5 - 0.5 * std.f32.cos(cyc * SCOPE_TWO_PI)
+                    HudMotionPose {
+                        op: sc_op,
+                        rim_flash: 0.45 * std.f32.exp(0.0 - t / 0.11) + 0.22 * wave,
+                        prism_boost: 0.90 * (0.45 + 0.55 * wave),
+                        comet_phase: cyc,
+                        comet_alpha: 0.68,
+                    }
+                }
+                HudMotionPreset.Aperture => {
+                    let breath = 0.5 + 0.5 * std.f32.sin(t * SCOPE_TWO_PI * 1.6)
+                    HudMotionPose {
+                        sx: 1.0 + 0.015 * breath,
+                        sy: 1.0 - 0.015 * breath,
+                        op: sc_op,
+                        rim_flash: 0.48 * std.f32.exp(0.0 - t / 0.09) + 0.14 * breath,
+                        filament: 0.55 * smoothstep_f32(0.0, 0.06, t),
+                    }
+                }
+                HudMotionPreset.Pendulum => {
+                    let swing = std.f32.sin(t * SCOPE_TWO_PI * 1.25)
+                    HudMotionPose {
+                        op: sc_op,
+                        rim_flash: 0.36 * std.f32.exp(0.0 - t / 0.09),
+                        scan_x: swing * 0.88,
+                        scan_alpha: 0.75 * smoothstep_f32(0.0, 0.04, t),
+                    }
+                }
+                HudMotionPreset.Quiet => {
+                    HudMotionPose {
+                        sx: sc.enter_scale,
+                        sy: sc.enter_scale,
+                        op: sc_op,
+                        rim_flash: 0.0,
+                    }
+                }
+            }
+        }
+        HudMode.Listening | HudMode.Error => {
+            match p {
+                HudMotionPreset.GlassSonar => {
+                    // Blooms cleanly into place first, then at t = 100 ms fires the Liquid Glass
+                    // specular rim flash + prism glint in lockstep with the synthetic oscilloscope pulse.
+                    let s = damped_unit_spring(t, 44.0, 1.00)
+                    let tp = t - 0.100
+                    let fl: f32 = if tp >= 0.0 { 0.96 * std.f32.exp(0.0 - tp / 0.095) } else { 0.0 }
+                    let pb: f32 = if tp >= 0.0 { 0.72 * std.f32.exp(0.0 - tp / 0.115) } else { 0.0 }
+                    HudMotionPose {
+                        sx: 0.92 + 0.08 * s,
+                        sy: 0.94 + 0.06 * s,
+                        op: sc_op,
+                        rim_flash: fl,
+                        prism_boost: pb,
+                    }
+                }
+                HudMotionPreset.GlassMelt => {
+                    // Unfurls cleanly from a compact 38 pt pill to full 112 pt width (critically damped, zero bounce).
+                    let s = damped_unit_spring(t, 36.0, 1.00)
+                    HudMotionPose {
+                        sx: 0.94 + 0.06 * s,
+                        sy: 0.94 + 0.06 * s,
+                        op: sc_op,
+                    }
+                }
+                HudMotionPreset.GlassTuck => {
+                    // Quiet +6 pt rise from the screen edge into place (critically damped, zero bounce).
+                    let s = damped_unit_spring(t, 34.0, 1.00)
+                    HudMotionPose {
+                        sx: 0.93 + 0.07 * s,
+                        sy: 0.94 + 0.06 * s,
+                        dy: 6.0 * (1.0 - s),
+                        op: sc_op,
+                    }
+                }
+                HudMotionPreset.Orb => {
+                    HudMotionPose {
+                        sx: sc.enter_scale,
+                        sy: sc.enter_scale,
+                        dy: 0.0,
+                        op: sc_op,
+                        rim_flash: 0.0,
+                    }
+                }
+                HudMotionPreset.Comet => {
+                    let s = damped_unit_spring(t, 28.0, 0.58)
+                    let flash = 0.95 * (1.0 - std.f32.exp(0.0 - t / 0.020)) * std.f32.exp(0.0 - t / 0.115)
+                    HudMotionPose {
+                        sx: 0.80 + 0.20 * s,
+                        sy: 0.84 + 0.16 * s,
+                        op: sc_op,
+                        rim_flash: flash,
+                    }
+                }
+                HudMotionPreset.Heartbeat => {
+                    let s = damped_unit_spring(t, 32.0, 0.46)
+                    let flash = 0.88 * std.f32.exp(0.0 - t / 0.075)
+                    HudMotionPose {
+                        sx: 0.86 + 0.14 * s,
+                        sy: 1.12 - 0.12 * s,
+                        op: sc_op,
+                        rim_flash: flash,
+                    }
+                }
+                HudMotionPreset.Cathode => {
+                    let s_y = damped_unit_spring(t, 38.0, 0.62)
+                    let s_x = damped_unit_spring(t, 30.0, 1.00)
+                    let rev = hex_dsp.f32_clamp(0.18 + t * 9.5, 0.0, 2.0)
+                    HudMotionPose {
+                        sx: 1.04 - 0.04 * s_x,
+                        sy: 0.28 + 0.72 * s_y,
+                        op: sc_op,
+                        rim_flash: 0.85 * std.f32.exp(0.0 - t / 0.075),
+                        reveal_r: rev,
+                        filament: 0.72 * (1.0 - smoothstep_f32(0.015, 0.095, t)),
+                    }
+                }
+                HudMotionPreset.Sonar => {
+                    let s = damped_unit_spring(t, 28.0, 0.62)
+                    let r = t * 6.2
+                    HudMotionPose {
+                        sx: 0.84 + 0.16 * s,
+                        sy: 0.86 + 0.14 * s,
+                        op: sc_op,
+                        rim_flash: 0.78 * smoothstep_f32(0.05, 0.14, t) * std.f32.exp(0.0 - hex_dsp.f32_max(t - 0.12, 0.0) / 0.11),
+                        ripple_r: if r < 1.25 { r } else { 0.0 },
+                        ripple_alpha: if r < 1.25 { (1.0 - r / 1.25) * 0.90 } else { 0.0 },
+                    }
+                }
+                HudMotionPreset.Prism => {
+                    let s = damped_unit_spring(t, 30.0, 0.56)
+                    let k = hex_dsp.f32_clamp(t / 0.18, 0.0, 1.0)
+                    HudMotionPose {
+                        sx: 0.82 + 0.18 * s,
+                        sy: 0.84 + 0.16 * s,
+                        op: sc_op,
+                        rim_flash: 0.85 * std.f32.exp(0.0 - t / 0.10),
+                        prism_boost: 1.0 * std.f32.exp(0.0 - t / 0.18),
+                        twin_pos: k,
+                        twin_alpha: (1.0 - smoothstep_f32(0.10, 0.22, t)) * 0.75,
+                    }
+                }
+                HudMotionPreset.Aperture => {
+                    let k = smoothstep_f32(0.0, 0.20, t)
+                    HudMotionPose {
+                        op: sc_op,
+                        rim_flash: 0.60 * std.f32.exp(0.0 - t / 0.11),
+                        twin_pos: k * 0.92,
+                        twin_alpha: (1.0 - smoothstep_f32(0.14, 0.24, t)) * 0.72,
+                    }
+                }
+                HudMotionPreset.Pendulum => {
+                    let flash = 0.72 * std.f32.exp(0.0 - t / 0.09)
+                    HudMotionPose {
+                        op: sc_op,
+                        rim_flash: flash,
+                    }
+                }
+                HudMotionPreset.Quiet => {
+                    HudMotionPose {
+                        sx: sc.enter_scale,
+                        sy: sc.enter_scale,
+                        dy: 0.0,
+                        op: sc_op,
+                        rim_flash: 0.0,
+                    }
+                }
+            }
+        }
+    }
+}
+/// Evaluates a point `(px, py)` at normalized perimeter distance `u in [0, 1)` along the exact
+/// rounded-capsule centerline inset slightly inside `(w, h, r)` so rim comets hug the Metal glass edge.
+@budget(max_heap_allocs: 0)
+priv fn capsule_perimeter_pt(u_in: f32, w: f32, h: f32, r_in: f32) -> (f32, f32) {
+    let r = hex_dsp.f32_max(r_in - 0.8, 1.0)
+    let straight = hex_dsp.f32_max(w - 2.0 * r_in, 0.0)
+    let arc = 3.141_592_7 * r
+    let perim = 2.0 * straight + 2.0 * arc
+    let s = rem_euclid_f32(u_in, 1.0) * perim
+    let hx = straight * 0.5
+    if s < straight {
+        (0.0 - hx + s, 0.0 - r)
+    } else if s < straight + arc {
+        let ang = (0.0 - 1.570_796_3) + ((s - straight) / hex_dsp.f32_max(arc, 0.001)) * 3.141_592_7
+        (hx + r * std.f32.cos(ang), r * std.f32.sin(ang))
+    } else if s < 2.0 * straight + arc {
+        (hx - (s - straight - arc), r)
+    } else {
+        let ang = 1.570_796_3 + ((s - 2.0 * straight - arc) / hex_dsp.f32_max(arc, 0.001)) * 3.141_592_7
+        (0.0 - hx + r * std.f32.cos(ang), r * std.f32.sin(ang))
+    }
+}
+
+/// Draws a luminous 6-tap bead comet orbiting the exact rounded-capsule rim (strictly follows the SDF edge).
+priv fn draw_rim_comet(
+    mut fb: ui.engine.FrameBuffers,
+    cx: f32,
+    cy: f32,
+    w: f32,
+    h: f32,
+    r: f32,
+    scale_mul: f32,
+    phase: f32,
+    alpha: f32,
+    core_col: ui.Color,
+    glow_col: ui.Color,
+    clip: ui.Rect,
+) {
+    let a = hex_dsp.f32_clamp(alpha, 0.0, 1.0)
+    if a <= 0.01 || h < 6.0 { return }
+    for tap in 0..10u64 {
+        let k = tap.to_f32() / 9.0
+        let tail_a = a * (1.0 - k) * (1.0 - k * 0.45)
+        let (px, py) = capsule_perimeter_pt(phase - k * 0.085, w, h, r)
+        let bx = cx + px
+        let by = cy + py
+        let hr = (4.0 - 1.9 * k) * scale_mul
+        fb.quads.push(ui.engine.glow_quad(bx, by, hr, hr, clip, 0u32, glow_col, 0.44, tail_a * 0.42))
+        if tap == 0 {
+            let dr = 1.05 * scale_mul
+            fb.quads.push(ui.engine.quad(
+                ui.Rect.new(bx - dr, by - dr, dr * 2.0, dr * 2.0),
+                clip, ui.engine.QUAD_RECT, 0u32, dr, 0.0, core_col, ui.Color.clear(), 0.0, 0.0, 0.0, a * 0.92,
+            ))
+        }
+    }
+}

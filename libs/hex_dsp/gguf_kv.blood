@@ -1,0 +1,261 @@
+/// Zero-copy GGUF v2/v3 typed KV metadata reader, automatic `MelConfig` builder (`stt.frontend.*`),
+/// and single-pass CSR `TokenVocab` loader (`tokenizer.ggml.tokens`) straight from `.gguf` header
+/// bytes (`caps: []`, 0 `unsafe`).
+///
+/// Every scalar/span lookup is `@budget(max_heap_allocs = 0)` — zero intermediate `String` or
+/// hash-map allocations.
+namespace hex_dsp
+
+@budget(max_heap_allocs: 0)
+priv fn slice_eq_bytes(buf: [u8], off: u64, len: u64, target: [u8]) -> bool {
+    if len != target.len() || off > buf.len() || buf.len() - off < len { return false }
+    for i in 0..len {
+        if buf[off + i] != target[i] { return false }
+    }
+    true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn gguf_kv_count(buf: [u8]) -> Option<u64> {
+    let (hst, _ver, _n_tensors, n_kv) = gguf_read_header(buf)
+    if hst != GGUF_OK { return .None }
+    .Some(n_kv)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn gguf_find_kv_entry(buf: [u8], key_str: str, key_bytes: [u8], use_bytes: bool) -> Option<(u32, u64)> {
+    let .Some(n_kv) = gguf_kv_count(buf) else { return .None }
+    let pos: u64 = 24
+    for _ in 0..n_kv {
+        let (kst, koff, klen, vty, vpos) = gguf_scan_kv(buf, pos)
+        if kst != GGUF_OK { return .None }
+        let matched = if use_bytes {
+            slice_eq_bytes(buf, koff, klen, key_bytes)
+        } else {
+            slice_eq_str(buf, koff, klen, key_str)
+        }
+        if matched { return .Some((vty, vpos)) }
+        let (vst, nxt) = gguf_skip_value(buf, vpos, vty, 0u32)
+        if vst != GGUF_OK { return .None }
+        pos = nxt
+    }
+    .None
+}
+
+/// Locates a GGUF KV entry by exact ASCII key name, returning `(value_type, value_offset)` in `buf`.
+@budget(max_heap_allocs: 0)
+priv fn gguf_find_kv(buf: [u8], key: str) -> Option<(u32, u64)> {
+    gguf_find_kv_entry(buf, key, buf[0..0], false)
+}
+
+/// Byte-slice variant of `gguf_find_kv` for C11 ABI callers without constructing a `str`.
+@budget(max_heap_allocs: 0)
+pub fn gguf_find_kv_bytes(buf: [u8], key: [u8]) -> Option<(u32, u64)> {
+    gguf_find_kv_entry(buf, "", key, true)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn gguf_get_u32(buf: [u8], key: str) -> Option<u32> {
+    let .Some((ty, off)) = gguf_find_kv(buf, key) else { return .None }
+    rd_u32_kv(buf, ty, off)
+}
+
+/// Returns `(elem_type, count, first_elem_offset)` for a GGUF array KV entry after validating
+/// `elem_type` and the full array element span within `buf`.
+@budget(max_heap_allocs: 0)
+priv fn gguf_get_array_info(buf: [u8], key: str) -> Option<(u32, u64, u64)> {
+    let .Some((ty, off)) = gguf_find_kv(buf, key) else { return .None }
+    if ty != GGUF_TYPE_ARRAY { return .None }
+    let (st, _end) = gguf_skip_value(buf, off, GGUF_TYPE_ARRAY, 0u32)
+    if st != GGUF_OK { return .None }
+    let .Some(elem_ty) = rd_u32_le(buf, off) else { return .None }
+    let .Some(count) = rd_u64_le(buf, off + 4) else { return .None }
+    .Some((elem_ty, count, off + 12))
+}
+
+/// Extended `MelConfig` + extra normalization knobs parsed in **one single linear pass**
+/// over a `.gguf` header (never rescans 150k-token vocab string arrays).
+@derive(Copy)
+pub struct GgufMelSpec {
+    pub cfg: MelConfig
+    pub global_log_mel_max: f32
+    pub log_clamp_min: f32
+    pub top_db: f32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn slice_has_prefix(buf: [u8], off: u64, len: u64, prefix: str) -> bool {
+    if len < prefix.len() || off > buf.len() || buf.len() - off < prefix.len() { return false }
+    for i in 0..prefix.len() {
+        if buf[off + i] != prefix.byte(i) { return false }
+    }
+    true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rd_u32_kv(buf: [u8], ty: u32, off: u64) -> Option<u32> {
+    if ty == GGUF_TYPE_UINT32 {
+        rd_u32_le(buf, off)
+    } else if ty == GGUF_TYPE_INT32 {
+        let .Some(raw) = rd_u32_le(buf, off) else { return .None }
+        if (raw & 0x8000_0000u32) != 0u32 { .None } else { .Some(raw) }
+    } else {
+        .None
+    }
+}
+
+/// Single-pass zero-allocation parser for all `stt.frontend.*` KV keys in a `.gguf` header.
+@budget(max_heap_allocs: 0)
+pub fn gguf_read_mel_spec(buf: [u8]) -> Option<GgufMelSpec> {
+    let .Some(n_kv) = gguf_kv_count(buf) else { return .None }
+
+    let has_mels = false
+    let num_mels: u32 = 0u32
+    let sample_rate: u32 = 16_000u32
+    let n_fft: u32 = 512u32
+    let win_length: u32 = 400u32
+    let hop_length: u32 = 160u32
+    let pre_emphasis: f32 = 0.0
+    let f_min: f32 = 0.0
+    let has_f_max = false
+    let f_max: f32 = 8_000.0
+    let pad_mode: u32 = 0u32
+    let center_false = false
+    let window_type: u32 = 0u32
+    let normalize: u32 = 0u32
+    let ceil_flag: u32 = 0u32
+    let global_log_mel_max: f32 = 1.5
+    let log_clamp_min: f32 = 0.0
+    let top_db: f32 = 0.0
+
+    let pos: u64 = 24
+    for _ in 0..n_kv {
+        let (kst, koff, klen, vty, vpos) = gguf_scan_kv(buf, pos)
+        if kst != GGUF_OK { return .None }
+        if slice_has_prefix(buf, koff, klen, "stt.frontend.") {
+            let so = koff + 13
+            let sl = klen - 13
+            if slice_eq_str(buf, so, sl, "num_mels") {
+                if rd_u32_kv(buf, vty, vpos) is .Some(v) {
+                    num_mels = v
+                    has_mels = true
+                }
+            } else if slice_eq_str(buf, so, sl, "sample_rate") {
+                if rd_u32_kv(buf, vty, vpos) is .Some(v) { sample_rate = v }
+            } else if slice_eq_str(buf, so, sl, "n_fft") {
+                if rd_u32_kv(buf, vty, vpos) is .Some(v) { n_fft = v }
+            } else if slice_eq_str(buf, so, sl, "win_length") {
+                if rd_u32_kv(buf, vty, vpos) is .Some(v) { win_length = v }
+            } else if slice_eq_str(buf, so, sl, "hop_length") {
+                if rd_u32_kv(buf, vty, vpos) is .Some(v) { hop_length = v }
+            } else if vty == GGUF_TYPE_FLOAT32 && slice_eq_str(buf, so, sl, "pre_emphasis") {
+                if rd_u32_le(buf, vpos) is .Some(b) { pre_emphasis = std.f32.from_bits(b) }
+            } else if vty == GGUF_TYPE_FLOAT32 && slice_eq_str(buf, so, sl, "f_min") {
+                if rd_u32_le(buf, vpos) is .Some(b) { f_min = std.f32.from_bits(b) }
+            } else if vty == GGUF_TYPE_FLOAT32 && slice_eq_str(buf, so, sl, "f_max") {
+                if rd_u32_le(buf, vpos) is .Some(b) {
+                    f_max = std.f32.from_bits(b)
+                    has_f_max = true
+                }
+            } else if vty == GGUF_TYPE_FLOAT32 && slice_eq_str(buf, so, sl, "global_log_mel_max") {
+                if rd_u32_le(buf, vpos) is .Some(b) { global_log_mel_max = std.f32.from_bits(b) }
+            } else if vty == GGUF_TYPE_FLOAT32 && slice_eq_str(buf, so, sl, "log_clamp_min") {
+                if rd_u32_le(buf, vpos) is .Some(b) { log_clamp_min = std.f32.from_bits(b) }
+            } else if vty == GGUF_TYPE_FLOAT32 && slice_eq_str(buf, so, sl, "top_db") {
+                if rd_u32_le(buf, vpos) is .Some(b) { top_db = std.f32.from_bits(b) }
+            } else if vty == GGUF_TYPE_BOOL && vpos < buf.len() && slice_eq_str(buf, so, sl, "center") {
+                if buf[vpos] == 0u8 { center_false = true }
+            } else if vty == GGUF_TYPE_BOOL && vpos < buf.len() && slice_eq_str(buf, so, sl, "nemo_seq_len_ceil") {
+                if buf[vpos] == 1u8 { ceil_flag = 1u32 }
+            } else if vty == GGUF_TYPE_STRING {
+                let (sst, vo, vl, _vn) = gguf_read_str_span(buf, vpos, 256)
+                if sst == GGUF_OK {
+                    if slice_eq_str(buf, so, sl, "pad_mode") {
+                        if slice_eq_str(buf, vo, vl, "constant") { pad_mode = 1u32 }
+                        else if slice_eq_str(buf, vo, vl, "none") { pad_mode = 2u32 }
+                    } else if slice_eq_str(buf, so, sl, "window") {
+                        if slice_eq_str(buf, vo, vl, "hann_periodic") { window_type = 1u32 }
+                        else if slice_eq_str(buf, vo, vl, "hamming_periodic") || slice_eq_str(buf, vo, vl, "hamming") { window_type = 2u32 }
+                    } else if slice_eq_str(buf, so, sl, "normalize") {
+                        if slice_eq_str(buf, vo, vl, "per_utterance") { normalize = 1u32 }
+                        else if slice_eq_str(buf, vo, vl, "none") || slice_eq_str(buf, vo, vl, "NA") { normalize = 2u32 }
+                        else if slice_eq_str(buf, vo, vl, "global") { normalize = 3u32 }
+                        else if slice_eq_str(buf, vo, vl, "sentence_mean") { normalize = 4u32 }
+                    }
+                }
+            }
+        }
+        let (vst, nxt) = gguf_skip_value(buf, vpos, vty, 0u32)
+        if vst != GGUF_OK { return .None }
+        pos = nxt
+    }
+    if !has_mels { return .None }
+    if center_false { pad_mode = 2u32 }
+    if !has_f_max { f_max = sample_rate.to_f32() * 0.5 }
+    .Some(GgufMelSpec {
+        cfg: MelConfig {
+            sample_rate, num_mels, n_fft, win_length, hop_length,
+            pad_mode, window_type, normalize, pre_emphasis, f_min, f_max,
+            nemo_seq_len_ceil: ceil_flag,
+        },
+        global_log_mel_max,
+        log_clamp_min,
+        top_db,
+    })
+}
+
+/// Auto-constructs a `MelConfig` directly from a `.gguf` model header in one single pass.
+@budget(max_heap_allocs: 0)
+priv fn gguf_read_mel_config(buf: [u8]) -> Option<MelConfig> {
+    let .Some(sp) = gguf_read_mel_spec(buf) else { return .None }
+    .Some(sp.cfg)
+}
+
+/// Loads `tokenizer.ggml.tokens` (`ARRAY[STRING]`) straight out of a `.gguf` header prefix into
+/// our compact 4-allocation CSR `TokenVocab` (zero per-token heap allocations!).
+/// Returns `.None` if the key is absent, truncated, or exceeds safety caps.
+pub fn gguf_load_vocab(buf: [u8]) -> Option<TokenVocab> {
+    let .Some((elem_ty, count, start)) = gguf_get_array_info(buf, "tokenizer.ggml.tokens") else {
+        return .None
+    }
+    if elem_ty != GGUF_TYPE_STRING || count == 0 || count > 2_097_152 {
+        return .None
+    }
+    // Pass 1: measure total UTF-8 byte size & validate every string span before allocating.
+    let pos = start
+    let total_bytes: u64 = 0
+    for _ in 0..count {
+        let (st, _doff, dlen, nxt) = gguf_read_str_span(buf, pos, 65_536)
+        if st != GGUF_OK { return .None }
+        total_bytes += dlen
+        pos = nxt
+    }
+    // Pass 2: fill contiguous CSR vectors directly (4 exact-capacity allocations total).
+    let bytes: Vec<u8> = Vec.with_capacity(total_bytes)
+    let offsets: Vec<u64> = Vec.with_capacity(count + 1)
+    let flags: Vec<u8> = Vec.with_capacity(count)
+    let byte_vals: Vec<u8> = Vec.with_capacity(count)
+
+    let p = start
+    let cur: u64 = 0
+    offsets.push(0)
+    for _ in 0..count {
+        let (_st, doff, dlen, nxt) = gguf_read_str_span(buf, p, 65_536)
+        let bv = parse_byte_fallback(buf, doff, dlen)
+        if bv >= 0i32 {
+            flags.push(PIECE_FLAG_BYTE)
+            byte_vals.push(bv.to_u8())
+        } else if is_special_piece(buf, doff, dlen) {
+            flags.push(PIECE_FLAG_SPECIAL)
+            byte_vals.push(0u8)
+        } else {
+            flags.push(0u8)
+            byte_vals.push(0u8)
+        }
+        for k in 0..dlen { bytes.push(buf[doff + k]) }
+        cur += dlen
+        offsets.push(cur)
+        p = nxt
+    }
+    .Some(TokenVocab { bytes, offsets, flags, byte_vals })
+}

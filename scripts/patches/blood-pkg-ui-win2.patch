@@ -1,0 +1,204 @@
+--- a/pkg/ui/package.blood
++++ b/pkg/ui/package.blood
+@@ -15,7 +15,7 @@
+     ]
+     test_deps: [Dep { name: "verify" }]
+     ffi: .Some { value: Ffi {
+-        symbols: ["blood_ui_*", "blood_mac_*", "blood_linux_*"]
++        symbols: ["blood_ui_*", "blood_mac_*", "blood_linux_*", "blood_win_*"]
+         // Common C sources would root desktop callbacks even in a zero-import WebAssembly build.
+         common: Link { include_dirs: ["."] }
+         macos: Link {
+--- a/pkg/ui/ui_host_abi.h
++++ b/pkg/ui/ui_host_abi.h
+@@ -124,7 +124,9 @@
+ #define UI_A11Y_ROLE_TEXT_FIELD  8u
+ #define UI_A11Y_ROLE_SWITCH      9u
+ #define UI_A11Y_ROLE_DIALOG      10u
+-#define UI_A11Y_ROLE_EMBED       11u
++#define UI_A11Y_ROLE_EMBED        11u
++#define UI_A11Y_ROLE_RADIO_BUTTON 12u
++#define UI_A11Y_ROLE_IMAGE        13u
+ // UiA11yNode.flags bits matching pkg/ui/a11y.blood's CHECKED/EXPANDED/SELECTED/DISABLED/SELECTABLE/READ_ONLY.
+ #define UI_A11Y_FLAG_CHECKED  1u
+ #define UI_A11Y_FLAG_EXPANDED 2u
+@@ -139,6 +141,8 @@
+ #endif
+ 
+ // Modifier bits blood_ui_register_hotkey and HostEvent.mods share (bits 0..3).
++// EV_RESIZE (kind == 2) carries logical client width/height in 1/16 pt in a/b (width = a / 16.0,
++// height = b / 16.0).
+ // EV_SCROLL (kind == 6) carries 1/16 pt content-motion deltas in a/b (+a content right / viewport
+ // left, +b content down / viewport up, matching AppKit scrollingDelta{X,Y}) and also packs
+ // UI_WHEEL_* in bits 16..22; bits 0..3 stay unchanged.
+--- a/pkg/ui/win/shell_win.c
++++ b/pkg/ui/win/shell_win.c
+@@ -65,7 +65,6 @@
+ _Static_assert(EV_KEY == UI_INBOX_EV_KEY, "EV_KEY must match UI_INBOX_EV_KEY");
+ _Static_assert(EV_TEXT == UI_INBOX_EV_TEXT, "EV_TEXT must match UI_INBOX_EV_TEXT");
+ _Static_assert(EV_QUIT == UI_INBOX_EV_QUIT, "EV_QUIT must match UI_INBOX_EV_QUIT");
+-_Static_assert((UI_BUTTON_MASK & (UI_MOD_CMD | UI_MOD_SHIFT | UI_MOD_OPT | UI_MOD_CTRL | UI_MOD_REPEAT)) == 0u, "UI_BUTTON_MASK/UI_MOD_* overlap");
+ 
+ #define INBOX_CAP         256u
+ #define BENCH_MAX         4096u
+@@ -536,7 +535,6 @@
+     bool              in_present;
+     int               nc_hover;   // 0 or HTMINBUTTON / HTMAXBUTTON / HTCLOSE
+     int               nc_pressed; // 0 or HTMINBUTTON / HTMAXBUTTON / HTCLOSE
+-    uint8_t           buttons_down; // bit 0 left, bit 1 right, bit 2 middle
+     bool              focused;
+     bool              has_origin;
+     bool              theme_light;
+@@ -900,14 +898,6 @@
+     return m;
+ }
+ 
+-static inline uint8_t win_wparam_buttons(WPARAM wp) {
+-    uint8_t m = 0u;
+-    if (wp & MK_LBUTTON) m |= (uint8_t)(1u << UI_BUTTON_LEFT);
+-    if (wp & MK_RBUTTON) m |= (uint8_t)(1u << UI_BUTTON_RIGHT);
+-    if (wp & MK_MBUTTON) m |= (uint8_t)(1u << UI_BUTTON_MIDDLE);
+-    return m;
+-}
+-
+ // Win32 WM_KEYDOWN/WM_SYSKEYDOWN/WM_CHAR/WM_UNICHAR set bit 30 (previous key state down) and
+ // bit 31 (KF_UP transition to released; e.g. Alt+Numpad WM_CHAR from WM_SYSKEYUP). Require
+ // bit 30 set and bit 31 clear so only held-down repeats carry UI_MOD_REPEAT.
+@@ -2332,12 +2322,7 @@
+             }
+             return 0;
+ 
+-        case WM_CAPTURECHANGED:
+-            s->buttons_down = 0u;
+-            return 0;
+-
+         case WM_CANCELMODE:
+-            s->buttons_down = 0u;
+             if (s->unified_toolbar && (s->nc_hover != 0 || s->nc_pressed != 0)) {
+                 s->nc_hover = 0;
+                 s->nc_pressed = 0;
+@@ -2346,24 +2331,15 @@
+             if (GetCapture() == hwnd) ReleaseCapture();
+             return def_window_proc_unborrowed(&wb, hwnd, msg, wp, lp);
+ 
+-        case WM_LBUTTONDOWN:
+-        case WM_RBUTTONDOWN:
+-        case WM_MBUTTONDOWN: {
+-            uint32_t btn = msg == WM_LBUTTONDOWN ? UI_BUTTON_LEFT
+-                : (msg == WM_RBUTTONDOWN ? UI_BUTTON_RIGHT : UI_BUTTON_MIDDLE);
+-            uint8_t bit = (uint8_t)(1u << btn);
+-            uint8_t held = (uint8_t)(win_wparam_buttons(wp) | bit);
+-            if (GetCapture() != hwnd) {
+-                s->buttons_down = 0u;
+-                SetCapture(hwnd);
+-            }
+-            s->buttons_down = (GetCapture() == hwnd) ? (uint8_t)(held & 0x07u) : 0u;
++        // Primary button only until the host event wire carries button identity (matches macOS/X11/Wayland).
++        case WM_LBUTTONDOWN: {
++            SetCapture(hwnd);
+             float es = effective_scale(s);
+             double x_pt = (double)win_lparam_x(lp) / (double)es;
+             double y_pt = (double)win_lparam_y(lp) / (double)es;
+             (void)push_event_shell(s, (HostEvent){
+                 .kind = EV_DOWN,
+-                .mods = win_current_mods() | (btn << UI_BUTTON_SHIFT),
++                .mods = win_current_mods(),
+                 .a = clamp_fp16(x_pt),
+                 .b = clamp_fp16(y_pt),
+                 .t_ns = mono_ns(),
+@@ -2371,20 +2347,14 @@
+             return 0;
+         }
+ 
+-        case WM_LBUTTONUP:
+-        case WM_RBUTTONUP:
+-        case WM_MBUTTONUP: {
+-            uint32_t btn = msg == WM_LBUTTONUP ? UI_BUTTON_LEFT
+-                : (msg == WM_RBUTTONUP ? UI_BUTTON_RIGHT : UI_BUTTON_MIDDLE);
+-            uint8_t bit = (uint8_t)(1u << btn);
+-            s->buttons_down &= (uint8_t)(win_wparam_buttons(wp) & (uint8_t)~bit);
+-            if (s->buttons_down == 0u && GetCapture() == hwnd) ReleaseCapture();
++        case WM_LBUTTONUP: {
++            if (GetCapture() == hwnd) ReleaseCapture();
+             float es = effective_scale(s);
+             double x_pt = (double)win_lparam_x(lp) / (double)es;
+             double y_pt = (double)win_lparam_y(lp) / (double)es;
+             (void)push_event_shell(s, (HostEvent){
+                 .kind = EV_UP,
+-                .mods = win_current_mods() | (btn << UI_BUTTON_SHIFT),
++                .mods = win_current_mods(),
+                 .a = clamp_fp16(x_pt),
+                 .b = clamp_fp16(y_pt),
+                 .t_ns = mono_ns(),
+@@ -3900,11 +3870,9 @@
+         return 0uLL;
+     }
+     if (s->headless) s->custom_headless = true;
+-    s->buttons_down = 0u;
+     s->nc_hover = 0;
+     s->nc_pressed = 0;
+     s->cap_frame.valid = false;
+-    HWND adopt_hwnd = s->headless ? NULL : s->hwnd;
+     s->pending_high_surrogate = 0u;
+     s->consumed_keys = 0u;
+     win_clear_pending_char(s);
+@@ -3951,7 +3919,6 @@
+     ReleaseSRWLockExclusive(&s->mu);
+     ReleaseSRWLockExclusive(&s->a11y_mu);
+     if (discard_a11y) ui_win_a11y_destroy(discard_a11y);
+-    if (adopt_hwnd && GetCapture() == adopt_hwnd) ReleaseCapture();
+     signal_wake_post_hwnd(s);
+     return host;
+ }
+--- a/pkg/ui/win_shell_tests.blood
++++ b/pkg/ui/win_shell_tests.blood
+@@ -730,40 +730,17 @@
+     }
+ }
+ 
+-test "Windows shell carries EV_DOWN/EV_UP button identity for all three mouse buttons and shares the UI_BUTTON_* wire bits" {
+-    assert ui.engine.BUTTON_SHIFT == 16u32 && ui.engine.BUTTON_MASK == 0x00030000u32
++test "Windows shell routes only WM_LBUTTON* to EV_DOWN/EV_UP so secondary clicks do not activate buttons" {
+     provide { std.sys.FsSys, std.sys.SystemFs } {
+         let sh: str = std.sys.Fs.read_text("pkg/ui/win/shell_win.c")?
+-        let abi: str = std.sys.Fs.read_text("pkg/ui/ui_host_abi.h")?
+-        for row in [
+-            "case WM_LBUTTONDOWN:", "case WM_RBUTTONDOWN:", "case WM_MBUTTONDOWN:",
+-            "case WM_LBUTTONUP:", "case WM_RBUTTONUP:", "case WM_MBUTTONUP:",
+-            "UI_BUTTON_LEFT", "UI_BUTTON_RIGHT", "UI_BUTTON_MIDDLE", "UI_BUTTON_SHIFT",
+-            "buttons_down", "SetCapture(hwnd);", "ReleaseCapture()", "WM_CAPTURECHANGED",
+-            "win_wparam_buttons", "MK_LBUTTON", "MK_RBUTTON", "MK_MBUTTON", "GetCapture() != hwnd",
+-            "(btn << UI_BUTTON_SHIFT)",
+-            "_Static_assert((UI_BUTTON_MASK & (UI_MOD_CMD | UI_MOD_SHIFT | UI_MOD_OPT | UI_MOD_CTRL | UI_MOD_REPEAT)) == 0u",
+-        ] { assert sh.contains(row) }
+-        let cancel_ix = sh.find("case WM_CANCELMODE:") ?? 0
+-        let ldown_ix = sh.find("case WM_LBUTTONDOWN:") ?? 0
+-        assert cancel_ix > 0 && ldown_ix > cancel_ix
+-        let cancel: str = sh[cancel_ix..ldown_ix].clone()
+-        assert cancel.contains("s->buttons_down = 0u;")
+-        assert cancel.contains("if (GetCapture() == hwnd) ReleaseCapture();")
+-        assert cancel.contains("def_window_proc_unborrowed(&wb, hwnd, msg, wp, lp);")
+-        let adopt_ix = sh.find("uint64_t blood_ui_adopt(uint64_t host)") ?? 0
+-        let adopt_end = sh.find("// 4. blood_ui_set_visible") ?? 0
+-        assert adopt_ix > 0 && adopt_end > adopt_ix
+-        let adopt: str = sh[adopt_ix..adopt_end].clone()
+-        assert adopt.contains("s->buttons_down = 0u;")
+-        assert adopt.contains("if (adopt_hwnd && GetCapture() == adopt_hwnd) ReleaseCapture();")
+-        for row in [
+-            "#define UI_BUTTON_LEFT    0u",
+-            "#define UI_BUTTON_RIGHT   1u",
+-            "#define UI_BUTTON_MIDDLE  2u",
+-            "#define UI_BUTTON_SHIFT   16u",
+-            "#define UI_BUTTON_MASK    0x00030000u",
+-        ] { assert abi.contains(row) }
++        assert sh.contains("case WM_LBUTTONDOWN:")
++        assert sh.contains("case WM_LBUTTONUP:")
++        assert sh.contains("SetCapture(hwnd);")
++        assert sh.contains("if (GetCapture() == hwnd) ReleaseCapture();")
++        assert !sh.contains("WM_RBUTTONDOWN")
++        assert !sh.contains("WM_MBUTTONDOWN")
++        assert !sh.contains("WM_RBUTTONUP")
++        assert !sh.contains("WM_MBUTTONUP")
+     }
+ }
+ 

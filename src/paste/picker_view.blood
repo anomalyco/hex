@@ -1,0 +1,786 @@
+/// Pure-Blood Paste Last picker state, filtering, layout, and `FrameBuffers` renderer.
+/// Matches the split-pane geometry and concentric radii of the native macOS/Windows pickers
+/// using semantic `Palette` tokens only. Zero `hex_host` references and zero `needs`.
+namespace hex
+
+priv const PP_MAX_QUERY_BYTES: u64 = 512
+priv const PP_COPY_FLASH_NS: u64 = 1_100_000_000
+priv const PP_DBLCLICK_NS: u64 = 450_000_000
+
+// Every radius is its parent's radius minus the inset between them (concentric corners).
+priv const PP_W: f32 = 700.0
+priv const PP_H: f32 = 514.0
+priv const PP_RAD: f32 = 22.0
+priv const PP_IN: f32 = 6.0
+priv const PP_SH: f32 = 48.0
+priv const PP_FH: f32 = 44.0
+priv const PP_BH: f32 = PP_H - PP_SH - PP_FH
+priv const PP_RW: f32 = 300.0
+priv const PP_RPX: f32 = 10.0
+priv const PP_RH: f32 = 72.0
+priv const PP_RGAP: f32 = 2.0
+priv const PP_LH: f32 = 18.0
+priv const PP_DH: f32 = 28.0
+priv const PP_FADE: f32 = 8.0
+priv const PP_DIG: f32 = 18.0
+priv const PP_TW: f32 = 44.0
+priv const PP_TH: f32 = 32.0
+priv const PP_PAD: f32 = 16.0
+priv const PP_BIN: f32 = 8.0
+priv const PP_AH: f32 = 28.0
+priv const PP_CH: f32 = 26.0
+priv const PP_CHIN: f32 = 5.0
+priv const PP_SEGIN: f32 = 2.0
+priv const PP_TX: f32 = 44.0
+priv const PP_R1: f32 = PP_RAD - PP_IN
+priv const PP_RCHIP: f32 = PP_R1 - PP_CHIN
+priv const PP_RKEY: f32 = PP_R1 - PP_RPX
+priv const PP_R2: f32 = PP_R1 - PP_BIN
+priv const PP_RSEG: f32 = PP_R2 - PP_SEGIN
+priv const PP_SEARCH_FONT: f32 = 13.5
+priv const PP_INSP_FONT: f32 = 13.5
+priv const PP_INSP_LH: f32 = 21.0
+priv const PP_INSP_TOP: f32 = 56.0
+priv const PP_INSP_PAD_Y: f32 = 12.0
+
+@derive(Copy, Eq, Show)
+priv enum PastePickerHit { None, Paste, Copy, Open, Clean, Raw, Clear, Preview, Chip { scope: PastePickerScope } }
+
+@derive(Copy, Eq, Show)
+priv enum PastePickerBtnKind { Normal, Primary, Ghost, Segment, ChipActive }
+
+@derive(Copy)
+priv struct PastePickerSlot { is_day: bool, idx: u64, y: f32, h: f32 }
+
+@derive(Copy)
+priv struct PastePickerChip { scope: PastePickerScope, rect: ui.Rect }
+
+@derive(Copy, Eq, Show)
+priv struct PastePickerThumb { tex: ui.ImageId = ui.ImageId.none(), orig_w: u32 = 0, orig_h: u32 = 0, tex_w: u32 = 0, tex_h: u32 = 0 }
+
+priv struct PastePickerLayout {
+    field_r: ui.Rect
+    query_r: ui.Rect
+    search_hit_r: ui.Rect
+    clear_r: ui.Rect
+    count_r: ui.Rect
+    count_text: str
+    chips: Vec<PastePickerChip>
+    rail_r: ui.Rect
+    insp_r: ui.Rect
+    insp_body_r: ui.Rect
+    pic_r: ui.Rect
+    seg_r: ui.Rect
+    clean_r: ui.Rect
+    raw_r: ui.Rect
+    paste_r: ui.Rect
+    copy_r: ui.Rect
+    open_r: ui.Rect
+    has_clear: bool
+    has_item: bool
+    has_seg: bool
+    has_open: bool
+    has_pic: bool
+}
+
+pub struct PastePickerView {
+    priv items: Vec<PastePickerItem> = []
+    priv thumbs: Vec<PastePickerThumb> = []
+    priv filt: Vec<u64> = []
+    priv scopes: Vec<PastePickerScope> = []
+    priv scope: PastePickerScope = .All
+    priv days: Vec<str> = []
+    priv slots: Vec<PastePickerSlot> = []
+    priv sel: u64 = 0
+    priv rail_h: f32 = 0.0
+    priv rail_scroll: f32 = 0.0
+    priv insp_scroll: f32 = 0.0
+    priv field: ui.TextField = ui.TextField {}
+    priv search_focused: bool = false
+    priv show_raw: bool = false
+    priv copied_until_ns: u64 = 0
+    priv pointer: Pointer = Pointer {}
+    priv hov_row: i64 = -1
+    priv hov_hit: PastePickerHit = .None
+    priv press_hit: PastePickerHit = .None
+    priv last_click_row: i64 = -1
+    priv last_click_ns: u64 = 0
+    priv dirty: bool = true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ppv_kind_tint(kind: u64, is_audio: bool, pal: Palette) -> ui.Color {
+    if kind == 2 { pal.warning } else if kind == 3 { pal.tile_indigo } else if is_audio { pal.tile_amber } else { pal.tile_blue }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ppv_thumb_ready(th: PastePickerThumb) -> bool { !th.tex.is_none() && th.tex_w > 0 && th.tex_h > 0 }
+
+@budget(max_heap_allocs: 0)
+priv fn ppv_thumb_at(st: PastePickerView, ii: u64) -> PastePickerThumb { if ii < st.thumbs.len() { st.thumbs[ii] } else { PastePickerThumb {} } }
+
+priv fn ppv_item_wants_thumb(it: PastePickerItem) -> bool { ((it.kind == 1 && !it.is_audio) || it.kind == 3) && is_blood_editable_image_path(it.preview_path) }
+
+@budget(max_heap_allocs: 0)
+priv fn ppv_aspect_fit(box: ui.Rect, iw: u32, ih: u32) -> ui.Rect {
+    if iw == 0 || ih == 0 || box.w <= 0.0 || box.h <= 0.0 { return ui.Rect.zero() }
+    let fw = iw.to_f32()
+    let fh = ih.to_f32()
+    let sc = min_f32(box.w / fw, box.h / fh)
+    let rw = hex_dsp.f32_clamp(std.f32.round(fw * sc), 1.0, box.w)
+    let rh = hex_dsp.f32_clamp(std.f32.round(fh * sc), 1.0, box.h)
+    ui.Rect.new(std.f32.round(box.x + (box.w - rw) * 0.5), std.f32.round(box.y + (box.h - rh) * 0.5), rw, rh)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ppv_aspect_fill_uv(box: ui.Rect, iw: u32, ih: u32) -> [f32; 4] {
+    if iw == 0 || ih == 0 || box.w <= 0.0 || box.h <= 0.0 { return [0.0, 0.0, 1.0, 1.0] }
+    let ba = box.w / box.h
+    let ia = iw.to_f32() / ih.to_f32()
+    if ia > ba {
+        let pad = (1.0 - ba / ia) * 0.5
+        [pad, 0.0, 1.0 - pad, 1.0]
+    } else {
+        let pad = (1.0 - ia / ba) * 0.5
+        [0.0, pad, 1.0, 1.0 - pad]
+    }
+}
+
+priv fn ppv_insp_stats(show_raw: bool, it: PastePickerItem, th: PastePickerThumb) -> str {
+    let base = ppv_stats_text(show_raw, it)
+    if th.orig_w == 0 || th.orig_h == 0 { return base }
+    let dims = "${th.orig_w}×${th.orig_h}"
+    if base.is_empty() { dims } else { "${dims} · ${base}" }
+}
+
+/// Draws `tex` at `dst` clipped to `clip_box ∩ outer` with rounded corners on unclipped edges,
+/// plus a band-1 hairline around `clip_box` so the stroke stays crisp above the raster pixels.
+priv fn ppv_push_clipped_image(
+    mut fb: ui.engine.FrameBuffers, dst: ui.Rect, clip_box: ui.Rect, outer: ui.Rect,
+    rad: f32, tex: ui.ImageId, uv: [f32; 4], rim: ui.Color,
+) {
+    let vis = rect_intersect(clip_box, outer)
+    let im_vis = rect_intersect(dst, vis)
+    if tex.is_none() || im_vis.w <= 0.5 || im_vis.h <= 0.5 { return }
+    let r = min_f32(rad, min_f32(clip_box.w, clip_box.h) * 0.5)
+    let top_ok = vis.y <= clip_box.y + 0.01
+    let bot_ok = vis.y + vis.h >= clip_box.y + clip_box.h - 0.01
+    let left_ok = vis.x <= clip_box.x + 0.01
+    let right_ok = vis.x + vis.w >= clip_box.x + clip_box.w - 0.01
+    let nr = ui.normalize_clip_radii([
+        if top_ok && left_ok { r } else { 0.0 }, if top_ok && right_ok { r } else { 0.0 },
+        if bot_ok && right_ok { r } else { 0.0 }, if bot_ok && left_ok { r } else { 0.0 },
+    ], vis.w, vis.h)
+    let base = ui.engine.image_inst(dst, im_vis, tex, 0u32, 1.0)
+    let im = ui.engine.ImageInst { uv: std.simd.f32x4.from_array(uv), ..base }
+    if ui.has_clip_radii(nr) && fb.clips.len() < ui.engine.MAX_CLIPS {
+        let cix = fb.clips.len().to_u32()
+        fb.clips.push(ui.engine.clip_rect_rounded(vis, nr[0], nr[1], nr[2], nr[3]))
+        fb.images.push(im.with_clip_ix(cix))
+    } else {
+        fb.images.push(im)
+    }
+    if rim.a > 0.004 {
+        let b1 = 1u32 << ui.engine.QUAD_DRAW_BAND_SHIFT
+        fb.quads.push(ui.engine.quad(clip_box, outer, ui.engine.QUAD_RECT, b1, r, 0.75, ui.Color.clear(), rim, 0.0, 0.0, 0.0, 1.0))
+    }
+}
+
+pub fn PastePickerView.cur_item_idx(st: PastePickerView) -> Option<u64> {
+    if st.sel < st.filt.len() { .Some(st.filt[st.sel]) } else { .None }
+}
+
+pub fn PastePickerView.is_copied(st: PastePickerView) -> bool { st.copied_until_ns > 0 }
+
+pub fn PastePickerView.show_digits(st: PastePickerView) -> bool { st.field.value.is_empty() && !st.search_focused }
+
+pub fn PastePickerView.count_text(st: PastePickerView) -> str {
+    if !st.field.value.is_empty() || !(st.scope is .All) { "${st.filt.len()} of ${st.items.len()}" }
+    else if st.items.len() == 1 { "1 item" }
+    else { "${st.items.len()} items" }
+}
+
+pub fn PastePickerView.rebuild_scopes(mut st: PastePickerView) {
+    let has_shot = false
+    let has_vid = false
+    let has_annot = false
+    for i in 0..st.items.len() {
+        let k = st.items[i].kind
+        if k == 1 { has_shot = true } else if k == 2 { has_vid = true } else if k == 3 { has_annot = true }
+    }
+    st.scopes = [.All, .Dictations]
+    if has_shot { st.scopes.push(.Shots) }
+    if has_vid { st.scopes.push(.Videos) }
+    if has_annot { st.scopes.push(.Annotations) }
+}
+
+pub fn PastePickerView.row_slot_y(st: PastePickerView, fi: u64) -> Option<(f32, f32)> {
+    for sl in st.slots {
+        if !sl.is_day && sl.idx == fi { return .Some((sl.y, sl.h)) }
+    }
+    .None
+}
+
+@budget(max_heap_allocs: 0)
+pub fn PastePickerView.max_rail_scroll(st: PastePickerView) -> f32 { hex_dsp.f32_max(0.0, st.rail_h - PP_BH) }
+
+@budget(max_heap_allocs: 0)
+pub fn PastePickerView.insp_body_h() -> f32 {
+    hex_dsp.f32_max(0.0, (PP_H - PP_SH - PP_IN) - PP_INSP_TOP - PP_BIN * 2.0 - PP_AH)
+}
+
+pub fn PastePickerView.insp_text_h(st: PastePickerView) -> f32 {
+    let .Some(ii) = st.cur_item_idx() else { return 0.0 }
+    let it = st.items[ii]
+    if it.kind != 0 { return 0.0 }
+    let iw = (PP_W - PP_RW - PP_IN) - PP_PAD * 2.0
+    ppv_wrap_body(ppv_shown_text(st.show_raw, it), iw, PP_INSP_FONT).len().to_f32() * PP_INSP_LH + PP_INSP_PAD_Y * 2.0
+}
+
+pub fn PastePickerView.reveal_sel(mut st: PastePickerView) {
+    if st.filt.is_empty() || st.sel >= st.filt.len() { return }
+    let .Some((ry, rh)) = st.row_slot_y(st.sel) else { return }
+    let tp = if !st.days.is_empty() { PP_DH + PP_FADE } else { PP_FADE }
+    let mx = st.max_rail_scroll()
+    let ty = st.rail_scroll
+    if ry < ty + tp { ty = hex_dsp.f32_max(0.0, ry - tp) }
+    else if ry + rh > ty + PP_BH - PP_FADE { ty = min_f32(mx, ry + rh - PP_BH + PP_FADE) }
+    st.rail_scroll = hex_dsp.f32_clamp(ty, 0.0, mx)
+}
+
+pub fn PastePickerView.refilter(mut st: PastePickerView, keep_orig: Option<u64>, to_top: bool) {
+    let prev_orig: Option<u64> = if st.cur_item_idx() is .Some(ii) { .Some(st.items[ii].orig_idx) } else { .None }
+    let terms = ppv_tokens(std.text.lower(st.field.value))
+    let sc = st.scope.code()
+    st.filt.clear()
+    for i in 0..st.items.len() {
+        let it = st.items[i]
+        if sc != 0 && it.kind + 1 != sc { continue }
+        let ok = for t in terms {
+            if !it.haystack.contains(t) { break false }
+        } else { true }
+        if ok { st.filt.push(i) }
+    }
+    st.days.clear()
+    st.slots.clear()
+    let last_day = ""
+    let y: f32 = 0.0
+    for fi in 0..st.filt.len() {
+        let dl = st.items[st.filt[fi]].day_label
+        if !dl.is_empty() && dl != last_day {
+            st.slots.push(PastePickerSlot { is_day: true, idx: st.days.len(), y, h: PP_DH })
+            st.days.push(dl.clone())
+            last_day = dl.clone()
+            y += PP_DH
+        }
+        st.slots.push(PastePickerSlot { is_day: false, idx: fi, y, h: PP_RH })
+        y += PP_RH + PP_RGAP
+    }
+    st.rail_h = if st.filt.is_empty() { 0.0 } else { y + PP_FADE }
+    st.sel = 0
+    if keep_orig is .Some(ko) {
+        for fi in 0..st.filt.len() {
+            if st.items[st.filt[fi]].orig_idx == ko {
+                st.sel = fi
+                break
+            }
+        }
+    }
+    let next_orig: Option<u64> = if st.cur_item_idx() is .Some(ii) { .Some(st.items[ii].orig_idx) } else { .None }
+    if next_orig != prev_orig {
+        st.insp_scroll = 0.0
+        st.copied_until_ns = 0
+    }
+    st.hov_row = -1
+    if to_top && st.sel < 5 { st.rail_scroll = 0.0 } else { st.reveal_sel() }
+    st.dirty = true
+}
+
+pub fn PastePickerView.populate(mut st: PastePickerView, rows: [PastePickerRow], sel: u64) {
+    st.filt.clear()
+    st.sel = 0
+    st.items = ppv_build_items(rows)
+    st.thumbs = Vec.filled(st.items.len(), PastePickerThumb {})
+    st.scope = .All
+    st.field.set("")
+    st.field.blur()
+    st.search_focused = false
+    st.show_raw = false
+    st.copied_until_ns = 0
+    st.insp_scroll = 0.0
+    st.rail_scroll = 0.0
+    st.hov_hit = .None
+    st.press_hit = .None
+    st.last_click_row = -1
+    st.last_click_ns = 0
+    st.rebuild_scopes()
+    let keep: Option<u64> = if st.items.is_empty() {
+        .None
+    } else {
+        .Some(st.items[if sel < st.items.len() { sel } else { st.items.len() - 1 }].orig_idx)
+    }
+    st.refilter(keep, true)
+}
+
+pub fn PastePickerView.select(mut st: PastePickerView, idx: u64) {
+    if st.filt.is_empty() { return }
+    let clamped = if idx >= st.filt.len() { st.filt.len() - 1 } else { idx }
+    if clamped == st.sel { return }
+    st.sel = clamped
+    st.insp_scroll = 0.0
+    st.copied_until_ns = 0
+    st.reveal_sel()
+    st.dirty = true
+}
+
+pub fn PastePickerView.move_by(mut st: PastePickerView, delta: i64) {
+    if st.filt.is_empty() { return }
+    st.select(std.num.clamp(st.sel.to_i64() + delta, 0i64, (st.filt.len() - 1).to_i64()).to_u64())
+}
+
+pub fn PastePickerView.step_scope(mut st: PastePickerView, delta: i64) {
+    if st.scopes.len() <= 1 { return }
+    let cur: i64 = 0
+    for i in 0..st.scopes.len() {
+        if st.scopes[i] == st.scope {
+            cur = i.to_i64()
+            break
+        }
+    }
+    let nxt = std.num.clamp(cur + delta, 0i64, (st.scopes.len() - 1).to_i64()).to_u64()
+    if st.scopes[nxt] != st.scope {
+        st.scope = st.scopes[nxt]
+        st.refilter(.None, true)
+    }
+}
+
+pub fn PastePickerView.clear_search(mut st: PastePickerView) {
+    st.field.set("")
+    st.field.blur()
+    st.search_focused = false
+    st.refilter(.None, true)
+}
+
+pub fn PastePickerView.tick(mut st: PastePickerView, now_ns: u64) {
+    if st.copied_until_ns > 0 && now_ns >= st.copied_until_ns {
+        st.copied_until_ns = 0
+        st.dirty = true
+    }
+}
+
+/// Returns `(day_idx, push_y)` for the pinned day header at rail scroll offset `sy`.
+@budget(max_heap_allocs: 0)
+priv fn ppv_sticky_at(st: PastePickerView, sy: f32) -> (i64, f32) {
+    let cur: i64 = -1
+    let nxt: i64 = -1
+    for i in 0..st.slots.len() {
+        let sl = st.slots[i]
+        if !sl.is_day { continue }
+        if sl.y <= sy + 0.5 { cur = i.to_i64() }
+        else {
+            nxt = i.to_i64()
+            break
+        }
+    }
+    if cur < 0 { return (-1i64, 0.0) }
+    let push = if nxt >= 0 { min_f32(0.0, st.slots[nxt.to_u64()].y - sy - PP_DH) } else { 0.0 }
+    (st.slots[cur.to_u64()].idx.to_i64(), push)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ppv_btn_w(title: str, hint: str, fs: f32, px: f32) -> f32 {
+    let tw = std.f32.ceil(ppv_text_w(title, fs))
+    if hint.is_empty() { tw + px * 2.0 } else { tw + 5.0 + std.f32.ceil(ppv_text_w(hint, fs - 1.0)) + px * 2.0 }
+}
+
+priv fn paste_picker_layout(st: PastePickerView, card: ui.Rect, plat: KeycapPlatform) -> PastePickerLayout {
+    let zero = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    let field_r = ui.Rect.new(card.x + PP_IN, card.y + PP_IN, card.w - PP_IN * 2.0, PP_SH - PP_IN * 2.0)
+    let rx = field_r.x + field_r.w - PP_CHIN
+    let rev: Vec<PastePickerChip> = []
+    let k = st.scopes.len()
+    while k > 0 {
+        k -= 1
+        let sc = st.scopes[k]
+        let bw = ppv_btn_w(sc.label(), "", 11.5, 9.0)
+        rev.push(PastePickerChip { scope: sc, rect: ui.Rect.new(rx - bw, field_r.y + PP_CHIN, bw, PP_CH) })
+        rx -= bw + 2.0
+    }
+    let chips: Vec<PastePickerChip> = Vec.with_capacity(rev.len())
+    let m = rev.len()
+    while m > 0 {
+        m -= 1
+        chips.push(rev[m])
+    }
+    let count_text = st.count_text()
+    let cw = if count_text.is_empty() { 0.0 } else { std.f32.ceil(ppv_text_w(count_text, 11.0)) + 2.0 }
+    rx -= if cw > 0.0 { 10.0 + cw } else { 4.0 }
+    let count_r = ui.Rect.new(rx, field_r.y, cw, field_r.h)
+    let has_clear = !st.field.value.is_empty()
+    let qr = rx - 8.0
+    let clear_r = if has_clear {
+        let cr = ui.Rect.new(qr - 20.0, field_r.y + (field_r.h - 20.0) * 0.5, 20.0, 20.0)
+        qr -= 24.0
+        cr
+    } else { zero }
+    let qx = card.x + PP_TX
+    let qh: f32 = 18.0
+    let query_r = ui.Rect.new(qx, std.f32.round(field_r.y + (field_r.h - qh) * 0.5), hex_dsp.f32_max(60.0, qr - qx), qh)
+    let search_hit_r = ui.Rect.new(field_r.x, field_r.y, hex_dsp.f32_max(0.0, qr - field_r.x), field_r.h)
+    let rail_r = ui.Rect.new(card.x, card.y + PP_SH, PP_RW, PP_BH)
+    let insp_r = ui.Rect.new(card.x + PP_RW, card.y + PP_SH, card.w - PP_RW - PP_IN, card.h - PP_SH - PP_IN)
+    let insp_body_r = ui.Rect.new(insp_r.x + PP_PAD, insp_r.y + PP_INSP_TOP, insp_r.w - PP_PAD * 2.0, PastePickerView.insp_body_h())
+    let ay = insp_r.y + insp_r.h - PP_BIN - PP_AH
+    let pic_y = insp_r.y + PP_INSP_TOP + 12.0
+    let pic_w = insp_r.w - PP_BIN * 2.0
+    let cur = st.cur_item_idx()
+    let pic_r = if cur is .Some(ii) && st.items[ii].kind != 0 {
+        let it = st.items[ii]
+        let thumb = ppv_thumb_at(st, ii)
+        let has_img = ppv_thumb_ready(thumb)
+        let base = if !it.preview_path.is_empty() { path_basename(it.preview_path) } else { it.disp_title.clone() }
+        let cap_res: f32 = if !it.full_text.is_empty() { 12.0 + ppv_wrap_clamped(it.full_text, insp_body_r.w, 13.0, 4u64).len().to_f32() * 20.0 } else if has_img || (!it.title.is_empty() && it.title != base) { 32.0 } else { 0.0 }
+        let pmax = hex_dsp.f32_max(48.0, ay - 12.0 - pic_y - cap_res)
+        let pic_max = ui.Rect.new(insp_r.x + PP_BIN, pic_y, pic_w, pmax)
+        if has_img {
+            let fit = ppv_aspect_fit(pic_max, thumb.tex_w, thumb.tex_h)
+            ui.Rect.new(pic_max.x, pic_max.y, pic_max.w, hex_dsp.f32_clamp(fit.h, 48.0, pmax))
+        } else { pic_max }
+    } else { ui.Rect.new(insp_r.x + PP_BIN, pic_y, pic_w, hex_dsp.f32_max(48.0, ay - 12.0 - pic_y)) }
+    let has_item = cur is .Some
+    let has_seg = if cur is .Some(ii) { st.items[ii].has_raw } else { false }
+    let has_open = if cur is .Some(ii) { st.items[ii].kind != 0 } else { false }
+    let (seg_r, clean_r, raw_r) = if has_seg {
+        let w0 = ppv_btn_w("Cleaned", "", 11.5, 9.0)
+        let w1 = ppv_btn_w("Raw", "", 11.5, 9.0)
+        let sr = ui.Rect.new(insp_r.x + PP_BIN, ay, w0 + w1 + PP_SEGIN * 3.0, PP_AH)
+        let c0 = ui.Rect.new(sr.x + PP_SEGIN, ay + PP_SEGIN, w0, PP_AH - PP_SEGIN * 2.0)
+        let c1 = ui.Rect.new(c0.x + w0 + PP_SEGIN, ay + PP_SEGIN, w1, PP_AH - PP_SEGIN * 2.0)
+        (sr, c0, c1)
+    } else { (zero, zero, zero) }
+    let bx = insp_r.x + insp_r.w - PP_BIN
+    let paste_w = ppv_btn_w("Paste", plat.enter(), 12.0, 10.0)
+    let paste_r = if has_item { ui.Rect.new(bx - paste_w, ay, paste_w, PP_AH) } else { zero }
+    bx -= paste_w + 6.0
+    let copied = st.is_copied()
+    let copy_w = ppv_btn_w(if copied { "Copied" } else { "Copy" }, if copied { "" } else { plat.primary_chord("C") }, 12.0, 10.0)
+    let copy_r = if has_item { ui.Rect.new(bx - copy_w, ay, copy_w, PP_AH) } else { zero }
+    bx -= copy_w + 6.0
+    let open_w = ppv_btn_w("Open", "", 12.0, 10.0)
+    let open_r = if has_open { ui.Rect.new(bx - open_w, ay, open_w, PP_AH) } else { zero }
+    PastePickerLayout {
+        field_r, query_r, search_hit_r, clear_r, count_r, count_text, chips,
+        rail_r, insp_r, insp_body_r, pic_r, seg_r, clean_r, raw_r,
+        paste_r, copy_r, open_r, has_clear, has_item, has_seg, has_open, has_pic: has_open,
+    }
+}
+
+priv fn ppv_draw_btn(
+    mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, r: ui.Rect, clip: ui.Rect, rad: f32,
+    kind: PastePickerBtnKind, title: str, hint: str, fs: f32, hov: bool, dn: bool, ok_fg: bool, pal: Palette,
+) {
+    let light = pal_is_light(pal)
+    let fill = ui.Color.clear()
+    let rim = ui.Color.clear()
+    let bw: f32 = 0.0
+    let fg = if ok_fg { pal.status_ok } else { pal.label_primary }
+    match kind {
+        .Primary => {
+            fill = color_with_alpha(pal.label_primary, if dn { 0.76 } else if hov { 0.88 } else { 1.0 })
+            fg = pal.page_bg
+        }
+        .Normal => {
+            fill = if dn { pal.button_press } else if hov { pal.button_hover } else { pal.button_card_fill }
+            rim = pal.group_border
+            bw = 0.75
+        }
+        .Segment => {
+            fill = pal.control_thumb
+            if light {
+                rim = pal.group_border
+                bw = 0.75
+            }
+        }
+        .ChipActive => {
+            fill = if light { pal.control_well } else { pal.control_thumb }
+            rim = pal.group_border
+            bw = if light { 0.75 } else { 0.5 }
+        }
+        .Ghost => {
+            if dn { fill = pal.button_press } else if hov { fill = pal.row_hover }
+            if !ok_fg { fg = if hov { pal.label_primary } else { pal.label_secondary } }
+        }
+    }
+    if fill.a > 0.004 || bw > 0.0 {
+        fb.quads.push(ui.engine.quad(r, clip, ui.engine.QUAD_RECT, 0u32, rad, bw, fill, rim, 0.0, 0.0, 0.0, 1.0))
+    }
+    let lh = fs * DS_LINE + 1.0
+    let ty = text_top(r.y, r.h, fs)
+    if hint.is_empty() {
+        push_text(mut fb, mut tb, ui.Rect.new(r.x, ty, r.w, lh), clip, title, fs, ui.FACE_MEDIUM, TEXT_ALIGN_CENTER, fg)
+        return
+    }
+    let hfs = fs - 1.0
+    let tw = std.f32.ceil(ppv_text_w(title, fs))
+    let hw = std.f32.ceil(ppv_text_w(hint, hfs))
+    let x = std.f32.round(r.x + (r.w - (tw + 5.0 + hw)) * 0.5)
+    let hcol = color_with_alpha(fg, if kind is .Primary { 0.62 } else { 0.56 })
+    push_text(mut fb, mut tb, ui.Rect.new(x, ty, tw + 4.0, lh), clip, title, fs, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, fg)
+    push_text(mut fb, mut tb, ui.Rect.new(x + tw + 5.0, text_top(r.y, r.h, hfs), hw + 4.0, hfs * DS_LINE + 1.0), clip, hint, hfs, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, hcol)
+}
+
+priv fn ppv_draw_scrollbar(mut fb: ui.engine.FrameBuffers, vp: ui.Rect, content_h: f32, scroll: f32, pal: Palette) {
+    if content_h <= vp.h + 1.0 || vp.h <= 16.0 { return }
+    let track = hex_dsp.f32_max(16.0, vp.h - 20.0)
+    let th = hex_dsp.f32_max(24.0, track * (vp.h / content_h))
+    let ty = vp.y + 10.0 + hex_dsp.f32_clamp(scroll / (content_h - vp.h), 0.0, 1.0) * (track - th)
+    fill_rect(mut fb, ui.Rect.new(vp.x + vp.w - 5.5, ty, 2.5, th), vp, 1.25, color_with_alpha(pal.label_tertiary, 0.26))
+}
+
+priv fn ppv_draw_rail(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: PastePickerView, card: ui.Rect, lay: PastePickerLayout, pal: Palette) {
+    let light = pal_is_light(pal)
+    let sy = st.rail_scroll
+    let (pin_day, push) = ppv_sticky_at(st, sy)
+    let pin_h = if pin_day >= 0 && sy > 0.5 { hex_dsp.f32_max(0.0, PP_DH + push) } else { 0.0 }
+    let list_clip = ui.Rect.new(lay.rail_r.x, lay.rail_r.y + pin_h, lay.rail_r.w, hex_dsp.f32_max(0.0, lay.rail_r.h - pin_h))
+    let show_dig = st.show_digits()
+    for sl in st.slots {
+        let ry = lay.rail_r.y + sl.y - sy
+        if ry + sl.h < list_clip.y - 2.0 || ry > lay.rail_r.y + lay.rail_r.h + 2.0 { continue }
+        if sl.is_day {
+            if pin_day >= 0 && sy > 0.5 && sl.idx.to_i64() == pin_day { continue }
+            push_text(mut fb, mut tb, ui.Rect.new(card.x + PP_PAD, text_top(ry, sl.h, 11.0), PP_RW - PP_PAD * 2.0, 15.0), list_clip, st.days[sl.idx], 11.0, ui.FACE_SEMIBOLD, TEXT_ALIGN_LEFT, pal.label_tertiary)
+            continue
+        }
+        let fi = sl.idx
+        let it = st.items[st.filt[fi]]
+        let sel = fi == st.sel
+        let hov = !sel && st.hov_row == fi.to_i64()
+        let has_thumb = it.kind != 0
+        let sb_pad: f32 = if st.rail_h > PP_BH + 1.0 { 3.0 } else { 0.0 }
+        let rr = ui.Rect.new(card.x + PP_IN, ry, PP_RW - PP_IN * 2.0 - sb_pad, sl.h)
+        if sel { fill_rect(mut fb, rr, list_clip, PP_R1, pal.list_sel) }
+        else if hov { fill_rect(mut fb, rr, list_clip, PP_R1, if light { color_lerp(pal.row_hover, pal.group_border, 0.45) } else { pal.row_hover }) }
+        let tx = card.x + PP_TX
+        let tw = hex_dsp.f32_max(40.0, rr.x + rr.w - (if has_thumb { PP_BIN + PP_TW + 10.0 } else { PP_RPX + 2.0 }) - tx)
+        let lines: Vec<str> = if (it.kind == 1 || it.kind == 2) && !it.disp_title.contains(" ") {
+            [ppv_fit_line(it.disp_title, tw, 12.5)]
+        } else {
+            ppv_wrap_clamped(it.disp_title, tw, 12.5, 2u64)
+        }
+        let one = lines.len() <= 1
+        let th = if one { PP_LH } else { PP_LH * 2.0 }
+        let ty = if one { std.f32.round(rr.y + (PP_RH - PP_LH - 17.0) * 0.5) } else { rr.y + 9.0 }
+        let lead_col = if sel { pal.accent_ink } else { pal.label_tertiary }
+        if show_dig && fi < 9 {
+            let kr = ui.Rect.new(rr.x + PP_RPX, ty, PP_DIG, PP_DIG)
+            if sel { fill_rect(mut fb, kr, list_clip, PP_RKEY, color_with_alpha(pal.label_primary, 0.10)) }
+            push_text(mut fb, mut tb, ui.Rect.new(kr.x, text_top(kr.y, kr.h, 11.0), kr.w, 15.0), list_clip, "${fi + 1}", 11.0, ui.FACE_MEDIUM, TEXT_ALIGN_CENTER, lead_col)
+        } else {
+            let sym = if it.kind == 0 { "text.quote" } else { ppv_kind_symbol(it.kind, it.is_audio) }
+            push_symbol(mut fb, mut tb, ui.Rect.new(rr.x + PP_RPX + 2.0, ty + 2.0, 14.0, 14.0), list_clip, sym, 11.5, ICON_WEIGHT_REGULAR, lead_col)
+        }
+        if has_thumb {
+            let tr = ui.Rect.new(rr.x + rr.w - PP_BIN - PP_TW, std.f32.round(rr.y + (rr.h - PP_TH) * 0.5), PP_TW, PP_TH)
+            let thumb = ppv_thumb_at(st, st.filt[fi])
+            if ppv_thumb_ready(thumb) {
+                fill_rect(mut fb, tr, list_clip, PP_R2, if light { pal.page_bg } else { pal.control_well })
+                let rim = color_with_alpha(pal.label_primary, if light { 0.12 } else { 0.14 })
+                ppv_push_clipped_image(mut fb, tr, tr, list_clip, PP_R2, thumb.tex, ppv_aspect_fill_uv(tr, thumb.tex_w, thumb.tex_h), rim)
+            } else {
+                let tint = ppv_kind_tint(it.kind, it.is_audio, pal)
+                let tbg = color_lerp(if light { pal.page_bg } else { pal.control_well }, tint, if light { 0.10 } else { 0.05 })
+                let trim = color_lerp(pal.group_border, tint, if light { 0.22 } else { 0.14 })
+                fb.quads.push(ui.engine.quad(tr, list_clip, ui.engine.QUAD_RECT, 0u32, PP_R2, 0.75, tbg, trim, 0.0, 0.0, 0.0, 1.0))
+                let sym = if it.kind == 2 { "play.fill" } else { ppv_kind_symbol(it.kind, it.is_audio) }
+                push_symbol(mut fb, mut tb, ui.Rect.new(tr.x + (tr.w - 15.0) * 0.5, tr.y + (tr.h - 15.0) * 0.5, 15.0, 15.0), list_clip, sym, 12.0, ICON_WEIGHT_MEDIUM, tint)
+            }
+        }
+        let tface = if sel { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }
+        for li in 0..lines.len() {
+            push_text(mut fb, mut tb, ui.Rect.new(tx, ty + li.to_f32() * PP_LH, tw, PP_LH), list_clip, lines[li], 12.5, tface, TEXT_ALIGN_LEFT, pal.label_primary)
+        }
+        let kname = ppv_kind_name(it.kind, it.is_audio)
+        let lead = if !it.app_name.is_empty() { it.app_name.clone() } else if it.kind != 0 { kname.clone() } else { "" }
+        let raw_meta = if !lead.is_empty() && !it.subtitle.is_empty() { "${lead} · ${it.subtitle}" } else if !lead.is_empty() { lead } else if !it.subtitle.is_empty() { it.subtitle.clone() } else { kname }
+        push_text(mut fb, mut tb, ui.Rect.new(tx, ty + th + 2.0, tw, 15.0), list_clip, ppv_fit_line(raw_meta, tw, 11.0), 11.0, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, if sel { pal.label_secondary } else { pal.label_tertiary })
+    }
+    if pin_day >= 0 && sy > 0.5 && pin_h > 0.0 {
+        let pclip = ui.Rect.new(lay.rail_r.x, lay.rail_r.y, lay.rail_r.w, pin_h)
+        push_text(mut fb, mut tb, ui.Rect.new(card.x + PP_PAD, text_top(lay.rail_r.y + push, PP_DH, 11.0), PP_RW - PP_PAD * 2.0, 15.0), pclip, st.days[pin_day.to_u64()], 11.0, ui.FACE_SEMIBOLD, TEXT_ALIGN_LEFT, pal.label_tertiary)
+        if pin_h >= PP_DH - 0.5 {
+            draw_hairline(mut fb, card.x + PP_PAD, lay.rail_r.y + pin_h, PP_RW - PP_PAD * 2.0, lay.rail_r, pal.row_sep)
+        }
+    }
+    ppv_draw_scrollbar(mut fb, lay.rail_r, st.rail_h, sy, pal)
+}
+
+priv fn ppv_draw_inspector(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: PastePickerView, lay: PastePickerLayout, pal: Palette, plat: KeycapPlatform) {
+    let light = pal_is_light(pal)
+    let ir = lay.insp_r
+    let pane_bg = if light { pal.page_bg } else { pal.group_bg }
+    fb.quads.push(ui.engine.quad(ir, ir, ui.engine.QUAD_RECT, 0u32, PP_R1, 0.75, pane_bg, pal.group_border, 0.0, 0.0, 0.0, 1.0))
+    let .Some(ii) = st.cur_item_idx() else { return }
+    let it = st.items[ii]
+    let tag = ppv_kind_name(it.kind, it.is_audio)
+    let tag_w = std.f32.ceil(ppv_text_w(tag, 11.0)) + 16.0
+    let tag_r = ui.Rect.new(ir.x + ir.w - PP_BIN - tag_w, ir.y + PP_BIN, tag_w, 22.0)
+    let (badge_bg, badge_fg, badge_rim) = if it.kind == 0 {
+        (pal.control_well, pal.label_secondary, pal.group_border)
+    } else if it.kind == 2 {
+        (pal.warning_surface, pal.warning, pal.warning_border)
+    } else {
+        let tint = ppv_kind_tint(it.kind, it.is_audio, pal)
+        (color_lerp(pane_bg, tint, if light { 0.12 } else { 0.08 }), if light { tint } else { color_lerp(tint, pal.label_primary, 0.42) }, color_lerp(pal.group_border, tint, if light { 0.22 } else { 0.18 }))
+    }
+    fb.quads.push(ui.engine.quad(tag_r, ir, ui.engine.QUAD_RECT, 0u32, PP_R2, 0.75, badge_bg, badge_rim, 0.0, 0.0, 0.0, 1.0))
+    push_text(mut fb, mut tb, ui.Rect.new(tag_r.x, text_top(tag_r.y, tag_r.h, 11.0), tag_r.w, 15.0), ir, tag, 11.0, ui.FACE_MEDIUM, TEXT_ALIGN_CENTER, badge_fg)
+
+    let head_w = hex_dsp.f32_max(40.0, tag_r.x - 10.0 - (ir.x + PP_PAD))
+    let head = ppv_fit_line(if !it.app_name.is_empty() { it.app_name } else { tag }, head_w, 14.0)
+    push_text(mut fb, mut tb, ui.Rect.new(ir.x + PP_PAD, text_top(tag_r.y, tag_r.h, 14.0), head_w, 19.0), ir, head, 14.0, ui.FACE_SEMIBOLD, TEXT_ALIGN_LEFT, pal.label_primary)
+
+    let thumb = ppv_thumb_at(st, ii)
+    let when = ppv_when_text(it)
+    let stats = ppv_insp_stats(st.show_raw, it, thumb)
+    let meta_raw = if !when.is_empty() && !stats.is_empty() { "${when} · ${stats}" } else if !when.is_empty() { when } else { stats }
+    let meta_w = ir.w - PP_PAD * 2.0
+    push_text(mut fb, mut tb, ui.Rect.new(ir.x + PP_PAD, ir.y + 33.0, meta_w, 16.0), ir, ppv_fit_line(meta_raw, meta_w, 11.0), 11.0, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_tertiary)
+    draw_hairline(mut fb, ir.x + PP_BIN, ir.y + PP_INSP_TOP, ir.w - PP_BIN * 2.0, ir, pal.row_sep)
+
+    if it.kind == 0 {
+        let br = lay.insp_body_r
+        let lines = ppv_wrap_body(ppv_shown_text(st.show_raw, it), br.w, PP_INSP_FONT)
+        let content_h = lines.len().to_f32() * PP_INSP_LH + PP_INSP_PAD_Y * 2.0
+        for li in 0..lines.len() {
+            let ly = br.y + PP_INSP_PAD_Y + li.to_f32() * PP_INSP_LH - st.insp_scroll
+            if ly + PP_INSP_LH < br.y - 2.0 || ly > br.y + br.h + 2.0 { continue }
+            push_text(mut fb, mut tb, ui.Rect.new(br.x, ly, br.w, PP_INSP_LH), br, lines[li], PP_INSP_FONT, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_primary)
+        }
+        ppv_draw_scrollbar(mut fb, ui.Rect.new(ir.x, br.y, ir.w - 2.0, br.h), content_h, st.insp_scroll, pal)
+    } else {
+        let pr = lay.pic_r
+        let tint = ppv_kind_tint(it.kind, it.is_audio, pal)
+        let hov_pic = st.hov_hit is .Preview
+        let base = if !it.preview_path.is_empty() { path_basename(it.preview_path) } else { it.disp_title.clone() }
+        let has_img = ppv_thumb_ready(thumb)
+        if has_img {
+            let dst = ppv_aspect_fit(pr, thumb.tex_w, thumb.tex_h)
+            fill_rect(mut fb, dst, ir, PP_R2, pal.control_well)
+            let rim = if hov_pic { color_lerp(pal.group_border, tint, if light { 0.38 } else { 0.32 }) } else { color_with_alpha(pal.label_primary, 0.12) }
+            ppv_push_clipped_image(mut fb, dst, dst, ir, PP_R2, thumb.tex, [0.0, 0.0, 1.0, 1.0], rim)
+        } else {
+            let p_mix: f32 = if light { if hov_pic { 0.11 } else { 0.06 } } else if hov_pic { 0.06 } else { 0.025 }
+            let r_mix: f32 = if light { if hov_pic { 0.30 } else { 0.16 } } else if hov_pic { 0.24 } else { 0.12 }
+            fb.quads.push(ui.engine.quad(pr, ir, ui.engine.QUAD_RECT, 0u32, PP_R2, 0.75, color_lerp(pal.control_well, tint, p_mix), color_lerp(pal.group_border, tint, r_mix), 0.0, 0.0, 0.0, 1.0))
+            let cy = pr.y + pr.h * 0.5
+            let orb = ui.Rect.new(pr.x + (pr.w - 48.0) * 0.5, cy - 46.0, 48.0, 48.0)
+            fill_rect(mut fb, orb, ir, 14.0, color_lerp(pane_bg, tint, if light { 0.14 } else { 0.09 }))
+            push_symbol(mut fb, mut tb, ui.Rect.new(orb.x + 12.0, orb.y + 12.0, 24.0, 24.0), ir, ppv_kind_symbol(it.kind, it.is_audio), 20.0, ICON_WEIGHT_MEDIUM, tint)
+            push_text(mut fb, mut tb, ui.Rect.new(pr.x + 16.0, cy + 10.0, pr.w - 32.0, 18.0), ir, ppv_fit_line(base, pr.w - 32.0, 12.5), 12.5, ui.FACE_MEDIUM, TEXT_ALIGN_CENTER, pal.label_primary)
+            push_text(mut fb, mut tb, ui.Rect.new(pr.x + 16.0, cy + 30.0, pr.w - 32.0, 16.0), ir, "Click or press ${plat.primary_chord("O")} to reveal", 11.0, ui.FACE_REGULAR, TEXT_ALIGN_CENTER, pal.label_tertiary)
+        }
+        let cap_y = pr.y + pr.h + 12.0
+        let max_h = lay.paste_r.y - 10.0 - cap_y
+        let cap_src = if !it.full_text.is_empty() { it.full_text.clone() } else if !it.title.is_empty() && (has_img || it.title != base) { it.title.clone() } else if has_img { base } else { "" }
+        if !cap_src.is_empty() && max_h >= 18.0 {
+            let max_l = std.f32.floor(max_h / 20.0).to_u64()
+            let cfs = if !it.full_text.is_empty() { 13.0 } else { 12.0 }
+            let ccol = if !it.full_text.is_empty() { pal.label_primary } else { pal.label_secondary }
+            let clines = ppv_wrap_clamped(cap_src, meta_w, cfs, if max_l > 4 { 4u64 } else { max_l })
+            for li in 0..clines.len() {
+                push_text(mut fb, mut tb, ui.Rect.new(ir.x + PP_PAD, cap_y + li.to_f32() * 20.0, meta_w, 20.0), ir, clines[li], cfs, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, ccol)
+            }
+        }
+    }
+
+    if lay.has_seg {
+        fill_rect(mut fb, lay.seg_r, ir, PP_R2, pal.control_well)
+        ppv_draw_btn(mut fb, mut tb, lay.clean_r, ir, PP_RSEG, if st.show_raw { .Ghost } else { .Segment }, "Cleaned", "", 11.5, st.hov_hit is .Clean, st.press_hit is .Clean, false, pal)
+        ppv_draw_btn(mut fb, mut tb, lay.raw_r, ir, PP_RSEG, if st.show_raw { .Segment } else { .Ghost }, "Raw", "", 11.5, st.hov_hit is .Raw, st.press_hit is .Raw, false, pal)
+    }
+    if lay.has_open {
+        ppv_draw_btn(mut fb, mut tb, lay.open_r, ir, PP_R2, .Normal, "Open", "", 12.0, st.hov_hit is .Open, st.press_hit is .Open, false, pal)
+    }
+    let copied = st.is_copied()
+    ppv_draw_btn(mut fb, mut tb, lay.copy_r, ir, PP_R2, .Normal, if copied { "Copied" } else { "Copy" }, if copied { "" } else { plat.primary_chord("C") }, 12.0, st.hov_hit is .Copy, st.press_hit is .Copy, copied, pal)
+    ppv_draw_btn(mut fb, mut tb, lay.paste_r, ir, PP_R2, .Primary, "Paste", plat.enter(), 12.0, st.hov_hit is .Paste, st.press_hit is .Paste, false, pal)
+}
+
+priv fn ppv_draw_footer_hint(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, hx: f32, max_x: f32, fy: f32, clip: ui.Rect, key: str, label: str, pal: Palette) -> f32 {
+    let fs: f32 = 10.5
+    let kw = std.f32.ceil(ppv_text_w(key, fs))
+    let lw = std.f32.ceil(ppv_text_w(label, fs))
+    if hx + kw + 4.0 + lw > max_x { return hx }
+    let ty = text_top(fy, PP_AH, fs)
+    push_text(mut fb, mut tb, ui.Rect.new(hx, ty, kw + 3.0, 15.0), clip, key, fs, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, pal.label_secondary)
+    push_text(mut fb, mut tb, ui.Rect.new(hx + kw + 4.0, ty, lw + 3.0, 15.0), clip, label, fs, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_tertiary)
+    hx + kw + 4.0 + lw + 12.0
+}
+
+/// Appends the Paste Last picker card into `fb` / `tb` without clearing existing backdrop quads.
+priv fn draw_paste_picker_card(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: PastePickerView, card: ui.Rect, full: ui.Rect, pal: Palette, plat: KeycapPlatform) {
+    let light = pal_is_light(pal)
+    let card_bg = if light { pal.window_bg } else { pal.page_bg }
+    let has_margin = full.w > card.w + 4.0 || full.h > card.h + 4.0
+    let (sblur, sdy, sa): (f32, f32, f32) = if has_margin { (28.0, 12.0, pal.modal_shadow.a) } else { (0.0, 0.0, 0.0) }
+    fb.quads.push(ui.engine.quad(card, full, ui.engine.QUAD_RECT, 0u32, PP_RAD, 1.0, card_bg, pal.modal_rim, sblur, sdy, sa, 1.0))
+
+    let lay = paste_picker_layout(st, card, plat)
+    let f = lay.field_r
+    let fbg = if light { pal.page_bg } else { pal.group_bg }
+    let frim = if st.search_focused { color_lerp(pal.group_border, pal.accent_ink, if light { 0.35 } else { 0.20 }) } else { pal.group_border }
+    fb.quads.push(ui.engine.quad(f, card, ui.engine.QUAD_RECT, 0u32, PP_R1, if st.search_focused { 1.0 } else { 0.75 }, fbg, frim, 0.0, 0.0, 0.0, 1.0))
+    push_symbol(mut fb, mut tb, ui.Rect.new(card.x + PP_IN + PP_RPX + 1.0, f.y + (f.h - 16.0) * 0.5, 16.0, 16.0), card, "magnifyingglass", 13.5, ICON_WEIGHT_MEDIUM, pal.label_secondary)
+
+    let focus: ui.FieldFocus = if st.search_focused { .Visible } else { .Inactive }
+    st.field.paint(mut fb, mut tb, rect_intersect(lay.query_r, f), "Type to filter", field_ink(pal), focus)
+    if lay.has_clear {
+        let cr = lay.clear_r
+        push_symbol(mut fb, mut tb, ui.Rect.new(cr.x + 3.0, cr.y + 3.0, 14.0, 14.0), f, "xmark.circle.fill", 13.0, ICON_WEIGHT_REGULAR, if st.hov_hit is .Clear { pal.label_primary } else { pal.label_tertiary })
+    }
+    if !lay.count_text.is_empty() {
+        push_text(mut fb, mut tb, ui.Rect.new(lay.count_r.x, text_top(lay.count_r.y, lay.count_r.h, 11.0), lay.count_r.w, 15.0), f, lay.count_text, 11.0, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_tertiary)
+    }
+    for c in lay.chips {
+        let kind: PastePickerBtnKind = if c.scope == st.scope { .ChipActive } else { .Ghost }
+        ppv_draw_btn(mut fb, mut tb, c.rect, f, PP_RCHIP, kind, c.scope.label(), "", 11.5, st.hov_hit == .Chip { scope: c.scope }, st.press_hit == .Chip { scope: c.scope }, false, pal)
+    }
+
+    let has_q = !st.field.value.is_empty()
+    if st.filt.is_empty() {
+        let cy = std.f32.round(card.y + PP_SH + PP_BH * 0.5)
+        push_symbol(mut fb, mut tb, ui.Rect.new(card.x + (card.w - 28.0) * 0.5, cy - 44.0, 28.0, 28.0), card, "magnifyingglass", 24.0, ICON_WEIGHT_REGULAR, pal.label_tertiary)
+        push_text(mut fb, mut tb, ui.Rect.new(card.x, cy - 4.0, card.w, 22.0), card, if st.items.is_empty() { "Nothing here yet" } else { "No matches" }, 15.0, ui.FACE_MEDIUM, TEXT_ALIGN_CENTER, pal.label_primary)
+        if !st.items.is_empty() {
+            push_text(mut fb, mut tb, ui.Rect.new(card.x, cy + 20.0, card.w, 17.0), card, if has_q { "Press Esc to clear filter" } else { "Switch filter to see all items" }, 12.0, ui.FACE_REGULAR, TEXT_ALIGN_CENTER, pal.label_tertiary)
+        }
+    } else {
+        ppv_draw_rail(mut fb, mut tb, st, card, lay, pal)
+        ppv_draw_inspector(mut fb, mut tb, st, lay, pal, plat)
+    }
+
+    // Footer hints stay inside the left rail; the inspector runs to the card's bottom corner.
+    let fy = card.y + card.h - PP_IN - PP_BIN - PP_AH
+    let max_x = card.x + PP_RW - 6.0
+    let fclip = ui.Rect.new(card.x, card.y + card.h - PP_FH, PP_RW, PP_FH)
+    let hx = card.x + PP_PAD
+    if st.show_digits() && !st.filt.is_empty() {
+        let last = if st.filt.len() < 9 { st.filt.len() } else { 9u64 }
+        hx = ppv_draw_footer_hint(mut fb, mut tb, hx, max_x, fy, fclip, if last == 1 { "1" } else { "1–${last}" }, "Paste", pal)
+    }
+    if lay.has_seg {
+        hx = ppv_draw_footer_hint(mut fb, mut tb, hx, max_x, fy, fclip, if plat is .Mac { "⇥" } else { "Tab" }, if st.show_raw { "Cleaned" } else { "Raw" }, pal)
+    }
+    if st.scopes.len() > 1 && !st.search_focused {
+        hx = ppv_draw_footer_hint(mut fb, mut tb, hx, max_x, fy, fclip, "←→", "Filter", pal)
+    }
+    let _ = ppv_draw_footer_hint(mut fb, mut tb, hx, max_x, fy, fclip, "Esc", if has_q { "Clear" } else { "Close" }, pal)
+}
+
+/// Clears `fb` / `tb` and builds a complete Paste Last picker frame at `card` inside `full`.
+priv fn build_paste_picker_frame(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: PastePickerView, card: ui.Rect, full: ui.Rect, pal: Palette, plat: KeycapPlatform) {
+    fb.clear()
+    tb.clear()
+    draw_paste_picker_card(mut fb, mut tb, st, card, full, pal, plat)
+}

@@ -1,0 +1,428 @@
+/// Hotkey stage keycaps (only the chord's keys, centered, sized to their legends) and the sidebar
+/// credit footer's equidistant hover pill. Zero hex_host imports.
+namespace hex
+
+test "hotkey stage shows only each chord's keys as centered keycaps" {
+    let cs = hotkey_keycaps_for(HotkeyBinding.cmd_shift(), .Mac)
+    assert cs.len() == 2 && cs[0].label == "⌘" && cs[1].label == "⇧"
+    let ro = hotkey_keycaps_for(HotkeyBinding.right_option(), .Mac)
+    assert ro.len() == 1 && ro[0].label == "⌥" && ro[0].side is .Right && ro[0].symbol.len() == 0
+    // Both sides of one modifier: two separate caps.
+    let bo = hotkey_keycaps_for(HotkeyBinding.both_options(), .Mac)
+    assert bo.len() == 2 && bo[0].label == "⌥" && bo[1].label == "⌥"
+    // The Globe key: [globe fn].
+    let fk = hotkey_keycaps_for(HotkeyBinding.fn_hold(), .Mac)
+    assert fk.len() == 1 && fk[0].label == "fn" && fk[0].symbol == "globe"
+    // Modifier + key in Apple order: [⌃] [⌥] [K]; tap mode keeps the same caps.
+    let ck = hotkey_keycaps_for(HotkeyBinding.from_preset("custom:ctrl+opt+K") ?? HotkeyBinding.cmd_shift(), .Mac)
+    assert ck.len() == 3 && ck[0].label == "⌃" && ck[1].label == "⌥" && ck[2].label == "K"
+    assert hotkey_keycaps_for(HotkeyBinding.from_preset("custom:tap:ctrl+opt+K") ?? HotkeyBinding.cmd_shift(), .Mac).len() == 3
+    let full = hotkey_keycaps_for(HotkeyBinding.from_preset("custom:ctrl+opt+shift+cmd+fn+Space") ?? HotkeyBinding.cmd_shift(), .Mac)
+    assert full.len() == 6 && full[0].label == "fn" && full[3].label == "⇧" && full[4].label == "⌘" && full[5].label == "Space"
+    // Lone glyphs are square-ish caps with a large legend; names grow by their legend.
+    assert keycap_w(ck[0]) == DS_KEY_MIN_W && keycap_w(ck[2]) == DS_KEY_MIN_W && keycap_font(ck[0]) == DS_FONT_KEY
+    assert keycap_w(ro[0]) > DS_KEY_MIN_W && keycap_font(ro[0]) < DS_FONT_KEY && keycap_w(fk[0]) > DS_KEY_MIN_W
+    // Centered both ways with DS_KEY_ROW_GAP between caps, on the 2x pixel grid.
+    let stage = ui.Rect.new(216.0, 262.0, 428.0, DS_STAGE_H)
+    let a = stage_keycap_rect(stage, ck, 0)
+    let b = stage_keycap_rect(stage, ck, 1)
+    let c = stage_keycap_rect(stage, ck, 2)
+    assert b.x > a.x + a.w && c.x > b.x + b.w && c.x + c.w <= stage.x + stage.w - DS_ROW_PX + 0.5
+    assert a.x >= stage.x + stage.w * 0.45
+    assert a.y - stage.y == stage.y + stage.h - a.y - a.h && a.y == b.y && b.y == c.y
+    assert std.f32.floor(a.x * 2.0) == a.x * 2.0
+}
+
+test "credit footer: one ink, equidistant hover pill, opens opencode.ai" {
+    let st = HistoryUiState.new()
+    let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.cmd_shift())
+    let cr = sidebar_credit_rect(st.height)
+    // Pill sits left == bottom == 12 pt from the window corner (DS_NAV_INSET=8 + DS_NAV_TILE_X=8 - DS_SPACE_1=4).
+    assert cr.x == 12.0 && st.height - (cr.y + cr.h) == 12.0
+    assert cr.w == CREDIT_LEAD_W + CREDIT_NAME_W + DS_SPACE_1 * 2.0
+    // "OpenCode" starts one natural word space after "with" (CoreText advance, not the estimate).
+    assert CREDIT_LEAD_W > approx_text_w(CREDIT_LEAD, DS_FONT_MICRO)
+    let mid = ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0u32, a: ((cr.x + cr.w * 0.5) * 16.0).to_i32(), b: ((cr.y + cr.h * 0.5) * 16.0).to_i32(), t_ns: 0u64 }
+    provide { ui.WindowHost } {
+        assert companion_handle_event(mut st, snap, mid) == .OpenOpenCode
+    }
+}
+
+test "speech-aware release tail extends cleanly while user finishes last word" {
+    let cfg = DictationConfig.default()
+    cfg.streaming_enabled = false
+    let m = DictationMachine.new(cfg)
+    let _ = m.step(Event.StartRequested { is_tap_mode: false, app_bundle: "com.test", t_ns: 0 })
+    let _ = m.step(Event.AudioLevel { peak: 0.2, rms: 0.1, speech: true, quiet: false, sample_count: 1600, t_ns: 300 * NS_PER_MS })
+    let _ = m.step(Event.StopRequested { t_ns: 400 * NS_PER_MS })
+    assert m.phase is .ReleaseTail
+    // 3 consecutive voiced frames at +100/+120/+140 ms extend past base 160 ms to 540 + 100 = 640 ms.
+    let _ = m.step(Event.AudioLevel { peak: 0.2, rms: 0.1, speech: true, quiet: false, sample_count: 320, t_ns: 500 * NS_PER_MS })
+    let _ = m.step(Event.AudioLevel { peak: 0.2, rms: 0.1, speech: true, quiet: false, sample_count: 320, t_ns: 520 * NS_PER_MS })
+    let _ = m.step(Event.AudioLevel { peak: 0.2, rms: 0.1, speech: true, quiet: false, sample_count: 320, t_ns: 540 * NS_PER_MS })
+    let _ = m.step(Event.Tick { t_ns: 620 * NS_PER_MS })
+    assert m.phase is .ReleaseTail
+    let fin = m.step(Event.Tick { t_ns: 650 * NS_PER_MS })
+    assert m.phase is .Finalizing && fin.len() >= 2
+}
+
+test "hud pill uses single-surface window alpha on OverlayHud and scales MattePreview glass rim to zero" {
+    let sc = seed_demo_scope(.Listening, true)
+    sc.opacity = 0.05
+    // Live OverlayHud draws at full internal opacity (no shadow bleed-through) while NSWindow.alphaValue fades cleanly.
+    assert std.f32.abs(hud_window_alpha(sc.motion_pose()) - 0.05) < 0.002
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+    build_single_pill_frame(mut fb, mut tb, sc, .HexPearl, 380.0, 104.0, 2.0, .MattePreview, "")
+    let found_glass = false
+    for q in fb.quads {
+        if q.kind == ui.engine.QUAD_GLASS_PILL {
+            found_glass = true
+            let b = std.simd.f16x4.to_array(q.border)
+            let s = std.simd.f16x4.to_array(q.shadow)
+            assert b[2].to_f32() < 0.005 && b[3].to_f32() < 0.005 && s[2].to_f32() < 0.005
+        }
+    }
+    assert found_glass
+}
+
+test "hud scope holds tint steady during Hidden fade-out and lands whole on fresh trigger" {
+    let sc = seed_demo_scope(.Processing, false)
+    sc.motion_preset = HudMotionPreset.Quiet
+    let cool_before = sc.cool
+    assert cool_before > 0.5 && sc.width_pt < 90.0
+    // Mid fade-out: cool tint stays frozen (no blue->white flash while dissolving).
+    let _ = sc.step(0.05, .Hidden, 0.0)
+    assert sc.opacity > 0.05 && std.f32.abs(sc.cool - cool_before) < 0.001
+    // Finish full dismiss.
+    for _ in 0..20u64 { let _ = sc.step(0.04, .Hidden, 0.0) }
+    assert sc.opacity == 0.0
+    // Fresh Listening trigger snaps immediately to recording width with cool cleared.
+    let _ = sc.step(1.0 / 120.0, .Listening, 0.0)
+    assert std.f32.abs(sc.width_pt - sc.tuning.recording_width_pt) < 0.5 && sc.cool < 0.01
+}
+
+test "adaptive release tail trims wait to 50ms stale floor when quiet and restores full base tail on non-quiet frame" {
+    let cfg = DictationConfig.default()
+    cfg.streaming_enabled = false
+    let m = DictationMachine.new(cfg)
+    let _ = m.step(Event.StartRequested { is_tap_mode: false, app_bundle: "com.test", t_ns: 0 })
+    // User speaks until 300 ms, then pauses 320 ms of confirmed quiet before releasing hotkey at 620 ms.
+    let _ = m.step(Event.AudioLevel { peak: 0.25, rms: 0.12, speech: true, quiet: false, sample_count: 1600, t_ns: 300 * NS_PER_MS })
+    let _ = m.step(.AudioLevel { peak: 0.004, rms: 0.002, speech: false, quiet: true, sample_count: 320 * 16, t_ns: 620 * NS_PER_MS })
+    let _ = m.step(Event.StopRequested { t_ns: 620 * NS_PER_MS })
+    assert m.phase is .ReleaseTail && m.tail_due_ns == 670 * NS_PER_MS
+    // Quiet audio stays at the 50 ms stale floor (670 ms).
+    let _ = m.step(Event.AudioLevel { peak: 0.004, rms: 0.002, speech: false, quiet: true, sample_count: 320, t_ns: 645 * NS_PER_MS })
+    let _ = m.step(Event.Tick { t_ns: 665 * NS_PER_MS })
+    assert m.phase is .ReleaseTail
+    let fin = m.step(Event.Tick { t_ns: 675 * NS_PER_MS })
+    assert m.phase is .Finalizing && fin.len() > 0
+
+    // Ambiguous trailing consonant after a shortened tail restores full 160 ms base tail so last word is never cut off!
+    let m2 = DictationMachine.new(cfg)
+    let _ = m2.step(Event.StartRequested { is_tap_mode: false, app_bundle: "com.test", t_ns: 1_000 * NS_PER_MS })
+    let _ = m2.step(Event.AudioLevel { peak: 0.25, rms: 0.12, speech: true, quiet: false, sample_count: 1600, t_ns: 1_300 * NS_PER_MS })
+    let _ = m2.step(.AudioLevel { peak: 0.004, rms: 0.002, speech: false, quiet: true, sample_count: 320 * 16, t_ns: 1_620 * NS_PER_MS })
+    let _ = m2.step(Event.StopRequested { t_ns: 1_620 * NS_PER_MS })
+    assert m2.tail_due_ns == 1_670 * NS_PER_MS
+    let _ = m2.step(.AudioLevel { peak: 0.03, rms: 0.019, speech: false, quiet: false, sample_count: 320, t_ns: 1_640 * NS_PER_MS })
+    assert m2.tail_due_ns == 1_780 * NS_PER_MS
+}
+
+test "key-up and release tail overlap encoder work without submitting a duplicate finish" {
+    let cfg = DictationConfig.default()
+    cfg.streaming_enabled = true
+    let m = DictationMachine.new(cfg)
+    let _ = m.step(Event.StartRequested { is_tap_mode: false, app_bundle: "com.test", t_ns: 0 })
+    let _ = m.step(Event.AudioLevel { peak: 0.20, rms: 0.08, speech: true, quiet: false, sample_count: 1600, t_ns: 200 * NS_PER_MS })
+    let stop = m.step(Event.StopRequested { t_ns: 350 * NS_PER_MS })
+    assert m.phase is .ReleaseTail
+    let feeds: u64 = 0
+    for c in stop {
+        if c is Command.FeedStream { gen } {
+            assert gen == m.gen
+            feeds += 1
+        }
+        assert !(c is Command.FinishStream)
+    }
+    assert feeds == 1
+    for i in 1..5 {
+        let t_ns = (350 + i * 20) * NS_PER_MS
+        let tail_cmds = m.step(.AudioLevel { peak: 0.05, rms: 0.005, speech: false, quiet: true, sample_count: 320, t_ns })
+        let feed = false
+        for c in tail_cmds {
+            assert !(c is Command.FinishStream)
+            if c is Command.FeedStream { feed = true }
+        }
+        assert feed == (i % 2 == 0)
+    }
+}
+test "validate_gguf_model_file rejects missing and invalid GGUF files before C++ load" {
+    provide { std.sys.Host } {
+        let missing = validate_gguf_model_file("/nonexistent/blood-hex-does-not-exist.gguf")
+        assert missing is .Err
+        let tmp = std.r#test.TempDir.with_prefix("bh-bad-gguf-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let bad_path = tmp.join("bad-test-model.gguf")?
+        std.sys.Fs.write(bad_path, [0x4Eu8, 0x4Fu8, 0x50u8, 0x45u8, 3u8, 0u8, 0u8, 0u8,
+            0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8])?
+        assert validate_gguf_model_file(bad_path) is .Err
+    }
+}
+
+test "truncate_utf8_ellipsis trims trailing spaces and never splits multi-byte code points" {
+    assert flatten_single_line("  hello\n\tworld  ") == "hello world"
+    assert truncate_utf8_ellipsis("hello world", 6) == "hello…"
+    assert truncate_utf8_ellipsis("café latte", 4) == "caf…"
+    assert truncate_utf8_ellipsis("short", 20) == "short"
+}
+
+test "auto_submit enables OpenCode Rune by default, encodes/decodes cleanly, and honors Escape & app switch" {
+    let empty: Vec<str> = []
+    assert auto_submit_matches(AUTO_SUBMIT_DEFAULT_MASK, empty.view_of(), "anomaly.opencode-rune")
+    assert auto_submit_matches(AUTO_SUBMIT_DEFAULT_MASK, empty.view_of(), "com.kitlangton.opencode-rune")
+    assert !auto_submit_matches(AUTO_SUBMIT_DEFAULT_MASK, empty.view_of(), "com.apple.Safari")
+    assert auto_submit_matches(AUTO_SUBMIT_DEFAULT_MASK, empty.view_of(), "opencode.exe")
+    assert auto_submit_matches(AUTO_SUBMIT_DEFAULT_MASK, empty.view_of(), "OpenCode-Desktop.EXE")
+    assert auto_submit_matches(AUTO_SUBMIT_DEFAULT_MASK, empty.view_of(), "opencode-rune.exe")
+    assert auto_submit_matches(AUTO_APP_CLAUDE, empty.view_of(), "Claude.exe")
+    assert auto_submit_matches(AUTO_APP_SLACK, empty.view_of(), "slack.exe")
+    assert auto_submit_matches(AUTO_APP_TERMINAL, empty.view_of(), "WindowsTerminal.exe")
+    assert auto_submit_matches(AUTO_APP_TERMINAL, empty.view_of(), "pwsh.exe")
+    assert auto_submit_matches(AUTO_APP_TERMINAL, empty.view_of(), "cmd.exe")
+    assert !auto_submit_matches(AUTO_SUBMIT_DEFAULT_MASK, empty.view_of(), "msedge.exe")
+    let win_extra: Vec<str> = ["Discord.exe"]
+    assert auto_submit_matches(0u32, win_extra.view_of(), "discord.exe")
+    assert auto_submit_summary(AUTO_SUBMIT_DEFAULT_MASK, 0) == "OpenCode Rune"
+    assert auto_submit_summary(0u32, 0) == "Off"
+    let custom: Vec<str> = ["com.custom.chat"]
+    let enc = auto_submit_encode(AUTO_APP_OPENCODE_RUNE | AUTO_APP_SLACK, custom.view_of())
+    let (dm, de) = auto_submit_decode(enc)
+    assert dm == (AUTO_APP_OPENCODE_RUNE | AUTO_APP_SLACK) && de.len() == 1 && de[0] == "com.custom.chat"
+    let (off_m, off_e) = auto_submit_decode("")
+    assert off_m == 0u32 && off_e.len() == 0
+
+    // Gate timing: waits max(submitted + 380ms, pasted + 100ms), sends when app matches.
+    let g = AutoSubmitGate.new()
+    assert g.schedule("anomaly.opencode-rune", 1_000_000_000, 1_120_000_000, g.escape_count)
+    assert g.poll(1_370_000_000, "anomaly.opencode-rune") is .Wait
+    assert g.poll(1_380_000_000, "anomaly.opencode-rune") is .Send
+    assert !g.is_pending()
+
+    // Escape during window cancels Return.
+    assert g.schedule("anomaly.opencode-rune", 2_000_000_000, 2_050_000_000, g.escape_count)
+    g.note_escape()
+    assert !g.is_pending()
+
+    // Switching away before due_ns aborts Return.
+    assert g.schedule("anomaly.opencode-rune", 3_000_000_000, 3_050_000_000, g.escape_count)
+    assert g.poll(3_500_000_000, "com.apple.Safari") is .Cancelled
+}
+
+test "small HAL drains sharing a VAD frame cannot count as three frames of sustained speech" {
+    let cfg = DictationConfig.default()
+    let m = DictationMachine.new(cfg)
+    let _ = m.step(.StartRequested { is_tap_mode: false, app_bundle: "test", t_ns: 0 })
+    let _ = m.step(.AudioLevel { peak: 0.2, rms: 0.1, speech: true, quiet: false, sample_count: 320, t_ns: 300 * NS_PER_MS })
+    let _ = m.step(.AudioLevel { peak: 0.024, rms: 0.012, speech: false, quiet: true, sample_count: 160 * 16, t_ns: 460 * NS_PER_MS })
+    let _ = m.step(.StopRequested { t_ns: 600 * NS_PER_MS })
+    for i in 1..5u64 {
+        let _ = m.step(.AudioLevel { peak: 0.1, rms: 0.02, speech: true, quiet: false, sample_count: 80, t_ns: (600 + 5 * i) * NS_PER_MS })
+    }
+    // Non-quiet frames during ReleaseTail restore the 160 ms base tail (760 ms), without extending past it.
+    let _ = m.step(.Tick { t_ns: 750 * NS_PER_MS })
+    assert m.phase is .ReleaseTail
+    let cmds = m.step(.Tick { t_ns: 760 * NS_PER_MS })
+    assert m.phase is .Finalizing
+    let submitted = false
+    for cmd in cmds {
+        if cmd is Command.FinishStream { submitted = true }
+        if cmd is Command.PlayCue { kind: .Stop } { assert submitted }
+    }
+    assert submitted
+}
+
+test "speech resuming on the short tail gets a third frame to confirm and cannot exceed the cap" {
+    let m = DictationMachine.new(DictationConfig.default())
+    let _ = m.step(.StartRequested { is_tap_mode: false, app_bundle: "test", t_ns: 0 })
+    let _ = m.step(.AudioLevel { peak: 0.2, rms: 0.1, speech: true, quiet: false, sample_count: 320, t_ns: 300 * NS_PER_MS })
+    let _ = m.step(.AudioLevel { peak: 0.024, rms: 0.012, speech: false, quiet: true, sample_count: 160 * 16, t_ns: 460 * NS_PER_MS })
+    let _ = m.step(.StopRequested { t_ns: 600 * NS_PER_MS })
+    assert m.tail_due_ns == 650 * NS_PER_MS
+    for i in 1..21u64 {
+        let t_ns = (600 + 20 * i) * NS_PER_MS
+        let _ = m.step(.AudioLevel { peak: 0.2, rms: 0.1, speech: true, quiet: false, sample_count: 320, t_ns })
+        let _ = m.step(.Tick { t_ns: t_ns + 10 * NS_PER_MS })
+        assert m.phase is .ReleaseTail
+    }
+    let _ = m.step(.Tick { t_ns: 1020 * NS_PER_MS })
+    assert m.phase is .Finalizing
+}
+
+test "speculative pre-finalize pastes immediately on key-up with zero release tail" {
+    let cfg = DictationConfig.default()
+    cfg.speculative_silence_ms = 320u32
+    let m = DictationMachine.new(cfg)
+    let _ = m.step(.StartRequested { is_tap_mode: false, app_bundle: "com.test", t_ns: 0 })
+    let gen = m.gen
+    let _ = m.step(.AudioLevel { peak: 0.25, rms: 0.08, speech: true, quiet: false, sample_count: 3_200, t_ns: 200 * NS_PER_MS })
+    // 320 ms (16 * 320 samples) of quiet audio (including faint room hum rms=0.004) launches FinishStream in background.
+    let fired = false
+    let gate = LiveVoiceGate { room_rms: 0.001 }
+    for i in 1..17u64 {
+        let rms = if (i % 3) == 0 { 0.004f32 } else { 0.001f32 }
+        let sp = gate.classify(rms, 320, true).speech
+        let cmds = m.step(.AudioLevel { peak: rms * 2.0, rms, speech: sp, quiet: !sp, sample_count: 320, t_ns: (200 + 20 * i) * NS_PER_MS })
+        for c in cmds {
+            if c is Command.FinishStream { gen: g } {
+                assert g == gen
+                fired = true
+            }
+        }
+    }
+    assert fired && m.phase is .Recording && m.speculative_in_flight && !m.speculative_ready
+    // Stream finalizes while the key is still down.
+    let mid = m.step(.StreamFinished { gen, text: "ship it now", ok: true, t_ns: 470 * NS_PER_MS })
+    assert mid.len() == 0 && m.phase is .Recording && !m.speculative_in_flight && m.speculative_ready
+
+    // Lifting the key pastes immediately without entering ReleaseTail or calling FinishStream again.
+    let stop = m.step(.StopRequested { t_ns: 500 * NS_PER_MS })
+    assert m.phase is .Idle
+    let pasted = ""
+    let has_stop_cap = false
+    let has_stop_cue = false
+    let has_hidden = false
+    for c in stop {
+        assert !(c is Command.FinishStream)
+        if c is Command.StopCapture { has_stop_cap = true }
+        if c is Command.Paste { text, .. } { pasted = text.clone() }
+        if c is Command.PlayCue { kind: .Stop } { has_stop_cue = true }
+        if c is Command.SetHud { mode: .Hidden, .. } { has_hidden = true }
+    }
+    assert pasted == "Ship it now" && has_stop_cap && has_stop_cue && has_hidden
+}
+
+test "speculative pre-finalize in-flight skips ReleaseTail and finishes on already-running stream" {
+    let cfg = DictationConfig.default()
+    cfg.speculative_silence_ms = 320u32
+    let m = DictationMachine.new(cfg)
+    let _ = m.step(.StartRequested { is_tap_mode: false, app_bundle: "com.test", t_ns: 0 })
+    let gen = m.gen
+    let _ = m.step(.AudioLevel { peak: 0.25, rms: 0.08, speech: true, quiet: false, sample_count: 3_200, t_ns: 200 * NS_PER_MS })
+    let _ = m.step(.AudioLevel { peak: 0.002, rms: 0.001, speech: false, quiet: true, sample_count: 5_120, t_ns: 520 * NS_PER_MS })
+    assert m.speculative_in_flight && m.phase is .Recording
+    // Key released while GPU finalize is still in flight: skip ReleaseTail and do NOT send a second FinishStream.
+    let stop = m.step(.StopRequested { t_ns: 455 * NS_PER_MS })
+    assert m.phase is .Finalizing && !m.waiting_offline
+    for c in stop { assert !(c is Command.FinishStream) }
+    let fin = m.step(.StreamFinished { gen, text: "almost instant", ok: true, t_ns: 470 * NS_PER_MS })
+    assert m.phase is .Idle
+    let pasted = ""
+    for c in fin { if c is Command.Paste { text, .. } { pasted = text.clone() } }
+    assert pasted == "Almost instant"
+}
+
+test "resuming speech invalidates speculative pre-finalize and falls back cleanly to offline decode" {
+    let cfg = DictationConfig.default()
+    cfg.speculative_silence_ms = 320u32
+    let m = DictationMachine.new(cfg)
+    let _ = m.step(.StartRequested { is_tap_mode: false, app_bundle: "com.test", t_ns: 0 })
+    let gen = m.gen
+    let _ = m.step(.AudioLevel { peak: 0.25, rms: 0.08, speech: true, quiet: false, sample_count: 3_200, t_ns: 200 * NS_PER_MS })
+    let _ = m.step(.AudioLevel { peak: 0.002, rms: 0.001, speech: false, quiet: true, sample_count: 5_120, t_ns: 520 * NS_PER_MS })
+    assert m.speculative_in_flight
+    let _ = m.step(.StreamFinished { gen, text: "first half", ok: true, t_ns: 470 * NS_PER_MS })
+    assert m.speculative_ready
+
+    // User resumes speaking: speculative cache is cleared and streaming disables for the rest of the clip.
+    let _ = m.step(.AudioLevel { peak: 0.25, rms: 0.07, speech: true, quiet: false, sample_count: 1_600, t_ns: 560 * NS_PER_MS })
+    assert !m.speculative_ready && !m.speculative_in_flight && !m.stream_started && m.phase is .Recording
+
+    // Release goes through normal ReleaseTail -> authoritative RunOffline (never pastes stale "first half").
+    let stop = m.step(.StopRequested { t_ns: 600 * NS_PER_MS })
+    assert m.phase is .ReleaseTail
+    for c in stop { assert !(c is Command.Paste) }
+    let fin = m.step(.Tick { t_ns: 760 * NS_PER_MS })
+    assert m.phase is .Finalizing && m.waiting_offline
+    let has_off = false
+    for c in fin { if c is Command.RunOffline { has_off = true } }
+    assert has_off
+    let done = m.step(.OfflineFinished { gen, text: "first half and second half", ok: true, t_ns: 820 * NS_PER_MS })
+    let pasted = ""
+    for c in done { if c is Command.Paste { text, .. } { pasted = text.clone() } }
+    assert pasted == "First half and second half"
+}
+
+test "empty speculative stream result falls back to authoritative offline decode on release" {
+    let cfg = DictationConfig.default()
+    cfg.speculative_silence_ms = 320u32
+    let m = DictationMachine.new(cfg)
+    let _ = m.step(.StartRequested { is_tap_mode: false, app_bundle: "com.test", t_ns: 0 })
+    let gen = m.gen
+    let _ = m.step(.AudioLevel { peak: 0.25, rms: 0.08, speech: true, quiet: false, sample_count: 3_200, t_ns: 200 * NS_PER_MS })
+    let _ = m.step(.AudioLevel { peak: 0.002, rms: 0.001, speech: false, quiet: true, sample_count: 5_120, t_ns: 520 * NS_PER_MS })
+    let empty_res = m.step(.StreamFinished { gen, text: "   ", ok: true, t_ns: 465 * NS_PER_MS })
+    assert !m.speculative_ready && !m.speculative_in_flight && !m.stream_started
+    let aborted = false
+    for c in empty_res { if c is Command.AbortStream { aborted = true } }
+    assert aborted
+}
+
+test "releasing part of a recorded chord lifts just that cap and retains the binding" {
+    let st = HistoryUiState.new()
+    let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.cmd_shift())
+    snap.recording_hotkey = true
+    snap.recorder_mask = MOD_R_OPT
+    let dt = 1.0f32 / 120.0
+    let _ = st.step_anim(dt, snap)
+    snap.recorder_mask = MOD_L_OPT | MOD_R_OPT
+    snap.recorder_peak = snap.recorder_mask
+    assert st.step_anim(dt, snap)
+    let caps = hotkey_keycaps(hotkey_stage_binding(snap))
+    assert caps.len() == 2 && caps[0].side is .Left && caps[1].side is .Right
+    assert st.anim.key_travel(caps[0].mask) < 0.2 && st.anim.key_travel(caps[1].mask) == 1.0
+    for _ in 0..40u64 { let _ = st.step_anim(dt, snap) }
+    snap.recorder_mask = MOD_L_OPT
+    for _ in 0..4u64 { let _ = st.step_anim(dt, snap) }
+    assert hotkey_stage_binding(snap) == HotkeyBinding.both_options()
+    assert st.anim.key_travel(caps[0].mask) == 1.0 && st.anim.key_travel(caps[1].mask) < 0.8
+    // Recording a numbered shortcut must not navigate to a different pane.
+    let cmd5 = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 1, a: 53, b: 0, t_ns: 0 }
+    provide { ui.WindowHost } {
+        assert companion_handle_event(mut st, snap, cmd5) == .None && st.tab is .General
+    }
+    snap.recording_hotkey = false
+    snap.shortcut_down = MOD_R_CMD
+    for _ in 0..60u64 { let _ = st.step_anim(dt, snap) }
+    assert st.anim.key_travel(MOD_L_CMD | MOD_R_CMD) == 1.0 && st.anim.key_travel(MOD_R_SHIFT) == 0.0
+    snap.shortcut_down = MOD_L_CTRL
+    for _ in 0..60u64 { let _ = st.step_anim(dt, snap) }
+    assert !st.step_anim(dt, snap) && st.anim.key_travel(MOD_L_CTRL) == 0.0
+}
+
+test "largest shortcut stays within the minimum-width stage" {
+    let b = HotkeyBinding { ctrl: .Both, opt: .Both, shift: .Both, cmd: .Both, fn_key: true, key_code: .Some(36) }
+    let stage = ui.Rect.new(0.0, 0.0, pane_content_w(620.0), DS_STAGE_H)
+    for p in [KeycapPlatform.Mac, KeycapPlatform.Linux, KeycapPlatform.Windows] {
+        let caps = hotkey_keycaps_for(b, p)
+        assert caps.len() == 10
+        let right: f32 = 0.0
+        for i in 0..caps.len() {
+            let key = stage_keycap_rect(stage, caps, i)
+            assert key.x > right && key.x + key.w < stage.w
+            right = key.x + key.w
+        }
+    }
+}
+
+test "result handoff attributes only UI work after publication" {
+    let t = ResultHandoff { paint_ns: 1_000_000, flush_ns: 3_000_000, flushed_ns: 11_000_000, poll_ns: 12_000_000 }
+    // Published midway through the flush. Other processing is not assigned to the UI poll.
+    t.accept(10_000, 15_000_000, 17_000_000)
+    assert t.draw_us == 0 && t.flush_us == 4000 && t.poll_us == 3000
+    t.accept(3000, 15_000_000, 17_000_000)
+    assert t.draw_us == 0 && t.flush_us == 0 && t.poll_us == 1000
+    t.accept(50, 15_000_000, 17_000_000)
+    assert t.draw_us == 0 && t.flush_us == 0 && t.poll_us == 0
+}

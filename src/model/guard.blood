@@ -1,0 +1,86 @@
+/// Pre-load GGUF model header validation using pure-Blood `hex_dsp.gguf_inspect`
+/// (`caps: []`, 0 `unsafe`, 0 parser heap allocs).
+///
+/// Reads only a tiny leading header prefix (`256 KiB`, growing up to `8 MiB` only when
+/// `GGUF_NEED_MORE_BYTES` indicates a large tokenizer string table like Qwen3-ASR) so
+/// multi-GB weight files are validated in microseconds before C++ `transcribe.cpp`/`ggml`
+/// ever mmaps or parses them.
+namespace hex
+
+priv const GGUF_PROBE_INITIAL: u64 = 262_144
+priv const GGUF_PROBE_MAX: u64 = 8_388_608
+
+priv fn gguf_status_message(status: i32, version: u32) -> str {
+    if status == hex_dsp.GGUF_ERR_BAD_MAGIC {
+        "not a GGUF model (invalid magic bytes)"
+    } else if status == hex_dsp.GGUF_ERR_BAD_VERSION {
+        "unsupported GGUF version v${version} (expected v2 or v3)"
+    } else if status == hex_dsp.GGUF_ERR_LIMIT {
+        "GGUF header exceeds safety limits (possible corruption)"
+    } else if status == hex_dsp.GGUF_ERR_BAD_TYPE {
+        "GGUF metadata contains invalid value type tag"
+    } else if status == hex_dsp.GGUF_ERR_BAD_ALIGN {
+        "GGUF alignment is not a valid power of two"
+    } else if status == hex_dsp.GGUF_ERR_BAD_TENSOR {
+        "GGUF tensor descriptor is invalid or misaligned"
+    } else if status == hex_dsp.GGUF_ERR_TRUNCATED_FILE {
+        "GGUF model file is truncated (re-download required)"
+    } else {
+        "GGUF header validation failed (code ${status})"
+    }
+}
+
+priv fn gguf_arch_text(buf: [u8], info: hex_dsp.GgufInfo) -> str {
+    if info.arch_len == 0 || info.arch_off > buf.len() || buf.len() - info.arch_off < info.arch_len {
+        return "unknown"
+    }
+    let out: Vec<u8> = Vec.with_capacity(info.arch_len)
+    for i in 0..info.arch_len { out.push(buf[info.arch_off + i]) }
+    try {
+        std.text.from_utf8(out)?
+    } catch {
+        Malformed { .. } => "unknown"
+    }
+}
+
+/// Validates a `.gguf` file on disk before handing `path` to C++ `transcribe.cpp`.
+/// Returns `.Ok(summary)` (e.g. `"v3 parakeet (961 tensors)"`) or `.Err(reason)`.
+priv fn validate_gguf_model_file(path: str) -> Result<str, str> needs { std.sys.Fs } {
+    let probe: Result<str, str> = try {
+        let fd: std.os.Fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+        defer std.sys.close_quiet(move fd)
+        let fsz = std.sys.Fs.size(fd)?
+        if fsz < 24 {
+            return .Err("model file is too small (${fsz} bytes)")
+        }
+        let cap = if fsz < GGUF_PROBE_INITIAL { fsz } else { GGUF_PROBE_INITIAL }
+        loop {
+            let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(cap)
+            let got = std.sys.Fs.read_at(fd, 0, cap, mut buf)?
+            let slice = buf.view_of()[0..got]
+            let info = hex_dsp.gguf_inspect(slice, fsz)
+            if info.status == hex_dsp.GGUF_OK {
+                let arch = gguf_arch_text(slice, info)
+                return .Ok("v${info.version} ${arch} (${info.tensor_count} tensors)")
+            }
+            if info.status == hex_dsp.GGUF_NEED_MORE_BYTES && cap < fsz && cap < GGUF_PROBE_MAX {
+                let next_cap = cap * 4
+                cap = if next_cap > GGUF_PROBE_MAX { GGUF_PROBE_MAX } else { next_cap }
+                if cap > fsz { cap = fsz }
+                continue
+            }
+            if info.status == hex_dsp.GGUF_NEED_MORE_BYTES && cap >= fsz {
+                return .Err("GGUF model file is truncated inside header (${fsz} bytes)")
+            }
+            if info.status == hex_dsp.GGUF_NEED_MORE_BYTES {
+                // Header > 8 MiB (valid prefix so far); let ggml proceed.
+                let arch = gguf_arch_text(slice, info)
+                return .Ok("v${info.version} ${arch} (prefix ok, ${info.tensor_count} tensors)")
+            }
+            return .Err(gguf_status_message(info.status, info.version))
+        }
+    } catch {
+        std.sys.IoError { .. } => .Err("cannot open model file: ${path}")
+    }
+    probe
+}

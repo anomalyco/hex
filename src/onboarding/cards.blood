@@ -1,0 +1,458 @@
+/// The guide's chats: people's faces, the conversation card with its bubbles and tapbacks, the
+/// dots of someone typing, and the message field. Every line is placed from the moment it entered
+/// or left, so the same moment always draws the same picture.
+namespace hex
+
+priv const ONB_CHAT_W: f32 = 472.0
+priv const ONB_NEVER: f32 = 1000000.0
+priv const SHEET_RADIUS: f32 = 22.0
+priv const THREAD_H: f32 = 232.0
+priv const THREAD_FADE: f32 = 28.0
+priv const FADE_STEPS: u64 = 7
+priv const LINE_GAP: f32 = 6.0
+priv const NAME_H: f32 = 14.0
+priv const TAP_ROOM: f32 = 14.0
+priv const FACE: f32 = 24.0
+priv const BUBBLE_WORDS_W: f32 = 306.0
+priv const BUBBLE_LINE: f32 = 17.0
+
+@budget(max_heap_allocs: 0)
+priv fn onb_chat_h(lines: u64) -> f32 { 328.0 + ONB_FIELD.line * lines.to_f32() }
+
+/// Where the first letter of the message field goes, from the card's top left.
+priv const ONB_WORDS_X: f32 = 26.0
+priv const ONB_WORDS_Y: f32 = 307.0
+
+/// What a card is made of.
+@budget(max_heap_allocs: 0)
+pub fn OnbColors.sheet(c: OnbColors) -> ui.Color { if c.dark { c.surface_raised } else { c.bg_base } }
+
+/// The raised card a conversation lies on.
+priv fn onb_sheet(mut fb: ui.engine.FrameBuffers, p: OnbPaint, r: ui.Rect, radius: f32) {
+    let soft = p.softly()
+    onb_lift(mut fb, soft, r, radius, .Floating, p.c.bg_deep)
+    onb_box(mut fb, soft, r, radius, p.c.sheet(), 0.5, p.c.border_weak)
+}
+
+/// Fades colors toward what they lie on, the way a see-through group looks.
+@derive(Copy)
+priv struct OnbDim {
+    on: ui.Color
+    a: f32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn OnbDim.of(d: OnbDim, ink: ui.Color) -> ui.Color { if d.a >= 0.999 { ink } else { onb_over(d.on, ink, ui.clamp01(d.a)) } }
+
+// --- Filled shapes ----------------------------------------------------------------------------
+
+/// A filled outline, drawn as a fan from a middle point that sees all of it. Shapes are given on
+/// their own grid: `k` points to a unit, with the grid's origin at (`x`, `y`).
+@derive(Copy)
+priv struct OnbFan {
+    x: f32
+    y: f32
+    k: f32
+    mid_x: f32
+    mid_y: f32
+    ink: ui.Color
+    at_x: f32 = 0.0
+    at_y: f32 = 0.0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn OnbFan.from(mut f: OnbFan, x: f32, y: f32) {
+    f.at_x = x
+    f.at_y = y
+}
+
+priv fn OnbFan.line(mut f: OnbFan, mut fb: ui.engine.FrameBuffers, p: OnbPaint, x: f32, y: f32) {
+    let sharp = ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA
+    fb.tris.push(ui.engine.tri_solid(f.x + f.mid_x * f.k, f.y + f.mid_y * f.k, f.x + f.at_x * f.k, f.y + f.at_y * f.k, f.x + x * f.k, f.y + y * f.k, f.ink, 1.0, p.clip, sharp).with_band(p.band))
+    f.from(x, y)
+}
+
+priv fn OnbFan.cubic(mut f: OnbFan, mut fb: ui.engine.FrameBuffers, p: OnbPaint, ax: f32, ay: f32, bx: f32, by: f32, x: f32, y: f32) {
+    let x0 = f.at_x
+    let y0 = f.at_y
+    for i in 1..=8u64 {
+        let u = i.to_f32() / 8.0
+        let v = 1.0 - u
+        let w0 = v * v * v
+        let w1 = 3.0 * v * v * u
+        let w2 = 3.0 * v * u * u
+        let w3 = u * u * u
+        f.line(mut fb, p, w0 * x0 + w1 * ax + w2 * bx + w3 * x, w0 * y0 + w1 * ay + w2 * by + w3 * y)
+    }
+}
+
+priv fn OnbFan.quad(mut f: OnbFan, mut fb: ui.engine.FrameBuffers, p: OnbPaint, cx: f32, cy: f32, x: f32, y: f32) {
+    let x0 = f.at_x
+    let y0 = f.at_y
+    f.cubic(mut fb, p, onb_mix(x0, cx, 0.6667), onb_mix(y0, cy, 0.6667), onb_mix(x, cx, 0.6667), onb_mix(y, cy, 0.6667), x, y)
+}
+
+// --- Faces ------------------------------------------------------------------------------------
+
+/// `person`'s round face with its top left at (`x`, `y`), nothing of it above `top`: a photo if
+/// there is one, else an initial on their color.
+priv fn onb_face(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPaint, person: OnbPerson, x: f32, y: f32, size: f32, top: f32, on: ui.Color, alpha: f32) {
+    if y + size <= top || alpha <= 0.004 { return }
+    let d = OnbDim { on, a: alpha }
+    let r = ui.Rect.new(x, y, size, size)
+    let half = size * 0.5
+    if person.name == "Jay" && !p.photo.is_none() {
+        let round = onb_clipped(mut fb, p, r, half)
+        let cut = ui.clamp01((top - y) / size)
+        // Linear light makes a half-clear photo look stronger on a dark card than it should.
+        let a = std.f32.pow(ui.clamp01(alpha), if p.c.dark { 1.75 } else { 0.66 })
+        let img = ui.engine.image_inst(ui.Rect.new(x, y + cut * size, size, size * (1.0 - cut)), ui.Rect.zero(), p.photo, p.band << ui.engine.IMAGE_DRAW_BAND_SHIFT, a)
+        img.uv = std.simd.f32x4.from_array([0.0, cut, 1.0, 1.0])
+        fb.images.push(img.with_clip_ix(round.clip))
+        onb_arc(mut fb, p, x + half, y + half, half - 0.25, 0.0, ONB_TAU, 0.5, d.of(p.c.border_weak))
+        return
+    }
+    let hue = person.tint.hue(p.c.dark)
+    onb_box(mut fb, p, r, half, d.of(hue.fill), 0.5, d.of(p.c.border_weak))
+    let line = size * 0.6
+    let initial = person.name[0..1]
+    onb_text_in(mut fb, mut tb, p, ui.Rect.new(x, y + (size - line) * 0.5, size, line), initial, ONB_SENDER, size * 0.46, TEXT_ALIGN_CENTER, d.of(hue.ink))
+}
+
+/// The first three people of a group, huddled into a square of side `2 * face`.
+priv fn onb_huddle(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPaint, people: [OnbPerson], x: f32, y: f32, face: f32, on: ui.Color) {
+    let k = face / 22.0
+    let xs: [f32; 3] = [0.0, 20.0, 9.0]
+    let ys: [f32; 3] = [2.0, 6.0, 22.0]
+    for i in 0..std.num.min(people.len(), 3) {
+        onb_face(mut fb, mut tb, p.up(i.to_u32()), people[i], x + xs[i] * k, y + ys[i] * k, face, -ONB_NEVER, on, 1.0)
+    }
+}
+
+/// The Messages app's icon, 32 points square.
+priv fn draw_messages_icon(mut fb: ui.engine.FrameBuffers, p: OnbPaint, x: f32, y: f32) {
+    onb_shaded(mut fb, p, ui.Rect.new(x, y, 32.0, 32.0), 7.2, p.c.messages_top, p.c.messages_bottom)
+    let oval = OnbFan { x, y, k: 1.0, mid_x: 16.0, mid_y: 15.0, ink: p.c.white }
+    oval.from(26.2, 15.0)
+    oval.cubic(mut fb, p, 26.2, 19.639, 21.633, 23.4, 16.0, 23.4)
+    oval.cubic(mut fb, p, 10.367, 23.4, 5.8, 19.639, 5.8, 15.0)
+    oval.cubic(mut fb, p, 5.8, 10.361, 10.367, 6.6, 16.0, 6.6)
+    oval.cubic(mut fb, p, 21.633, 6.6, 26.2, 10.361, 26.2, 15.0)
+    let tail = OnbFan { x, y, k: 1.0, mid_x: 10.2, mid_y: 22.6, ink: p.c.white }
+    tail.from(9.2, 19.3)
+    tail.quad(mut fb, p, 9.4, 23.4, 6.4, 25.3)
+    tail.quad(mut fb, p, 10.8, 25.1, 13.5, 22.2)
+    tail.line(mut fb, p, 9.2, 19.3)
+}
+
+// --- Tapbacks ---------------------------------------------------------------------------------
+
+/// A tapback's mark in the 16-unit grid centered on (`cx`, `cy`).
+priv fn draw_tap_glyph(mut fb: ui.engine.FrameBuffers, p: OnbPaint, glyph: OnbTap, cx: f32, cy: f32, ink: ui.Color, heart: ui.Color, cut: ui.Color) {
+    let k: f32 = 0.875
+    let x = cx - 8.0 * k
+    let y = cy - 8.0 * k
+    match glyph {
+        .Heart => {
+            let f = OnbFan { x, y, k, mid_x: 8.0, mid_y: 8.0, ink: heart }
+            f.from(8.0, 14.4)
+            f.cubic(mut fb, p, 0.6, 9.7, 1.0, 2.0, 5.0, 2.0)
+            f.cubic(mut fb, p, 6.6, 2.0, 7.5, 3.0, 8.0, 4.3)
+            f.cubic(mut fb, p, 8.5, 3.0, 9.4, 2.0, 11.0, 2.0)
+            f.cubic(mut fb, p, 15.0, 2.0, 15.4, 9.7, 8.0, 14.4)
+        }
+        .ThumbsUp => {
+            onb_fill(mut fb, p, ui.Rect.new(x + 1.4 * k, y + 7.2 * k, 3.0 * k, 7.6 * k), 0.0, ink)
+            let f = OnbFan { x, y, k, mid_x: 9.0, mid_y: 9.0, ink }
+            f.from(5.4, 7.4)
+            f.line(mut fb, p, 7.8, 2.4)
+            f.quad(mut fb, p, 8.5, 0.9, 9.9, 1.5)
+            f.quad(mut fb, p, 11.2, 2.2, 10.7, 4.1)
+            f.line(mut fb, p, 10.2, 6.2)
+            f.line(mut fb, p, 13.4, 6.2)
+            f.quad(mut fb, p, 15.3, 6.3, 14.9, 8.3)
+            f.line(mut fb, p, 14.0, 13.5)
+            f.quad(mut fb, p, 13.6, 15.0, 12.0, 15.0)
+            f.line(mut fb, p, 5.4, 15.0)
+            f.line(mut fb, p, 5.4, 7.4)
+            let knuckles: [f32; 3] = [8.9, 10.9, 12.8]
+            for v in knuckles { onb_line(mut fb, p, x + 12.0 * k, y + v * k, x + 15.6 * k, y + v * k, 0.8, cut) }
+        }
+        .Bang => {
+            let xs: [f32; 2] = [5.6, 10.9]
+            for bx in xs {
+                let f = OnbFan { x, y, k, mid_x: bx - 0.3, mid_y: 5.0, ink }
+                f.from(bx - 0.9, 10.0)
+                f.cubic(mut fb, p, bx - 1.5, 8.2, bx - 1.95, 6.0, bx - 1.95, 3.6)
+                f.cubic(mut fb, p, bx - 1.95, 2.5, bx - 1.1, 1.65, bx, 1.65)
+                f.cubic(mut fb, p, bx + 1.1, 1.65, bx + 1.95, 2.5, bx + 1.95, 3.6)
+                f.cubic(mut fb, p, bx + 1.95, 6.2, bx - 0.2, 8.2, bx - 0.9, 10.0)
+                onb_dot(mut fb, p, x + (bx - 1.3) * k, y + 13.2 * k, 1.55 * k, ink)
+            }
+        }
+        .Question => {
+            onb_bend(mut fb, p, x, y, k, 4.6, 5.4, 4.6, 1.6, 11.6, 1.4, 11.4, 5.2, ink)
+            onb_bend(mut fb, p, x, y, k, 11.4, 5.2, 11.3, 7.5, 8.2, 7.6, 8.1, 10.0, ink)
+            onb_dot(mut fb, p, x + 8.1 * k, y + 13.4 * k, 1.6 * k, ink)
+        }
+    }
+}
+
+/// One bend of the question mark: a cubic drawn as short strokes.
+priv fn onb_bend(mut fb: ui.engine.FrameBuffers, p: OnbPaint, x: f32, y: f32, k: f32, x0: f32, y0: f32, ax: f32, ay: f32, bx: f32, by: f32, x1: f32, y1: f32, ink: ui.Color) {
+    let px = x0
+    let py = y0
+    for i in 1..=10u64 {
+        let u = i.to_f32() / 10.0
+        let v = 1.0 - u
+        let qx = v * v * v * x0 + 3.0 * v * v * u * ax + 3.0 * v * u * u * bx + u * u * u * x1
+        let qy = v * v * v * y0 + 3.0 * v * v * u * ay + 3.0 * v * u * u * by + u * u * u * y1
+        onb_line(mut fb, p, x + px * k, y + py * k, x + qx * k, y + qy * k, 2.3, ink)
+        px = qx
+        py = qy
+    }
+}
+
+/// The tapbacks on a bubble whose near top corner is (`x`, `y`); `out` is the side they hang off,
+/// -1 to the left. The newest sits on the corner and wears the tail, the rest line up behind it.
+priv fn draw_taps(mut fb: ui.engine.FrameBuffers, p: OnbPaint, taps: [OnbTapback], x: f32, y: f32, out: f32, now: f32, still: bool, d: OnbDim) {
+    let c = p.c
+    for i in 0..taps.len() {
+        let since = now - taps[i].at
+        if since < 0.0 { continue }
+        let behind: f32 = 0.0
+        let newest = true
+        for later in taps[i + 1..] {
+            if later.at > now { continue }
+            behind += if still { 1.0 } else { onb_spring(now - later.at, 0.3, 0.0) }
+            newest = false
+        }
+        let pop = if still { 1.0 } else { onb_spring(since, 0.36, 0.42) }
+        let q = p.up(i.to_u32())
+        let m = onb_mark(fb)
+        let cx = x + out * (1.0 + 11.0 * behind)
+        let cy = y - 6.0
+        let fill = d.of(c.layer_04)
+        let dots: [f32; 3] = [12.0, 2.4, 1.44]
+        let away: [f32; 3] = [0.0, 8.04, 12.72]
+        let count: u64 = if newest { 3 } else { 1 }
+        for j in 0..count { onb_dot(mut fb, q, cx + out * away[j], cy + away[j], dots[j] + 2.0, d.on) }
+        for j in 0..count { onb_dot(mut fb, q, cx + out * away[j], cy + away[j], dots[j], fill) }
+        draw_tap_glyph(mut fb, q, taps[i].glyph, cx, cy, d.of(c.muted), d.of(c.danger), fill)
+        onb_settle(mut fb, m, OnbPose { ox: cx + out * 2.0, oy: cy + 2.0, scale: 0.2 + 0.8 * pop, alpha: if still { ui.clamp01(since / 0.15) } else { ui.clamp01(pop) } })
+    }
+}
+
+// --- The thread -------------------------------------------------------------------------------
+
+/// One line of a thread: when it came in, when it left, and how it looks in between.
+priv struct OnbEntry {
+    who: OnbWho
+    text: str
+    at: f32
+    gone: f32 = ONB_NEVER
+    /// Someone is typing: three dots instead of words.
+    dots: bool = false
+    /// The first line of its speaker's run carries the name, the last the face.
+    first: bool = false
+    last: bool = false
+    /// Good news, for a notice.
+    cheer: bool = false
+    alpha: f32 = 1.0
+    /// When "Read" came up under it.
+    read: f32 = ONB_NEVER
+    taps: Vec<OnbTapback>
+}
+
+/// How far a change made `since` seconds ago has come.
+@budget(max_heap_allocs: 0)
+priv fn moved(since: f32, still: bool) -> f32 {
+    if since < 0.0 { return 0.0 }
+    if still { 1.0 } else { onb_spring(since, 0.34, 0.0) }
+}
+
+/// The room line `e` takes while it is in the thread, `rows` lines of words tall.
+@budget(max_heap_allocs: 0)
+priv fn OnbEntry.height(e: OnbEntry, rows: u64, grouped: bool, now: f32, still: bool) -> f32 {
+    if e.dots { return 27.0 }
+    if e.who is .System || e.who is .Status { return 22.0 }
+    let h = 10.0 + BUBBLE_LINE * rows.to_f32() + NAME_H * moved(now - e.read, still)
+    if e.first && grouped { h += NAME_H }
+    if e.taps.len() > 0 { h += TAP_ROOM * moved(now - e.taps[0].at, still) }
+    h
+}
+
+/// `free` draws over the whole card: your own line leaves the message field for its place here.
+priv fn draw_entry(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, cut: OnbPaint, free: OnbPaint, r: ui.Rect, people: [OnbPerson], grouped: bool, e: OnbEntry, rows: [(u64, u64)], bottom: f32, alpha: f32, now: f32, still: bool) {
+    let away = if e.who is .You && !still { 1.0 - onb_spring(now - e.at, 0.4, 0.0) } else { 0.0 }
+    let p = if away > 0.002 { free } else { cut }
+    let c = p.c
+    let d = OnbDim { on: c.sheet(), a: alpha }
+    match e.who {
+        .System | .Status => {
+            let bg = if e.cheer { c.success_bg } else if e.who is .Status { c.info_bg } else { c.danger_bg }
+            let rim = if e.cheer { c.success_border } else if e.who is .Status { c.info_border } else { c.danger_border }
+            let ink = if e.cheer { c.success } else if e.who is .Status { c.info } else { c.danger }
+            let w = onb_text_w(e.text, ONB_SMALL_MEDIUM) + 24.0
+            let pill = ui.Rect.new(r.x + (r.w - w) * 0.5, bottom - 22.0, w, 22.0)
+            onb_box(mut fb, p.softly(), pill, 11.0, d.of(bg), 0.5, d.of(rim))
+            onb_text_mid(mut fb, mut tb, p, r.x + r.w * 0.5, pill.y + 5.0, e.text, ONB_SMALL_MEDIUM, d.of(ink))
+        }
+        _ => {
+            let mine = e.who is .You
+            let faced = grouped && !mine
+            let left = r.x + if faced { FACE + 7.0 } else { 0.0 }
+            let font = OnbFont { line: BUBBLE_LINE, ..ONB_FIELD }
+            let words_w: f32 = 0.0
+            for (a, b) in rows { words_w = hex_dsp.f32_max(words_w, onb_text_w(e.text[a..b], font)) }
+            let w = if e.dots { 50.0 } else { words_w + 22.0 }
+            let h = if e.dots { 27.0 } else { 10.0 + BUBBLE_LINE * rows.len().to_f32() }
+            let foot = bottom - NAME_H * moved(now - e.read, still)
+            let box_x = if mine { r.x + r.w - w } else { left }
+            let box = ui.Rect.new(onb_mix(box_x, r.x + 1.0, away), onb_mix(foot - h, r.y + 244.0, away), w, h)
+            let fill = if mine { c.bubble } else if c.dark { c.layer_02 } else { c.layer_01 }
+            onb_box(mut fb, p.softly(), box, 13.0, d.of(fill), 0.5, d.of(if mine { c.bubble_rim } else { c.border_weak }))
+            if e.dots {
+                for i in 0..3u64 {
+                    let turn = now * 1.7 - i.to_f32() * 0.22
+                    let phase = turn - std.f32.floor(turn)
+                    let lit = ui.clamp01(1.0 - std.f32.abs(phase * 2.0 - 0.5) * 2.0)
+                    let ink = onb_over(fill, c.muted, 0.35 + 0.65 * lit)
+                    onb_dot(mut fb, p, box.x + 15.0 + i.to_f32() * 10.0, box.y + 13.5, 3.0, d.of(ink))
+                }
+            }
+            for i in 0..rows.len() {
+                let (a, b) = rows[i]
+                onb_text(mut fb, mut tb, p, box.x + 11.0, box.y + 5.0 + BUBBLE_LINE * i.to_f32(), e.text[a..b], font, d.of(c.text))
+            }
+            if faced {
+                let who: u64 = match e.who {
+                    .Them { who } => who.to_u64()
+                    _ => 0
+                }
+                if e.first { onb_text(mut fb, mut tb, p, left + 12.0, box.y - NAME_H, people[who].name, ONB_SMALL, d.of(c.faint)) }
+                if e.last { onb_face(mut fb, mut tb, p, people[who], r.x, foot - FACE, FACE, r.y, d.on, alpha) }
+            }
+            if now >= e.read {
+                let tw = onb_text_w("Read", ONB_SMALL_MEDIUM)
+                onb_text(mut fb, mut tb, p, r.x + r.w - tw, bottom - 12.0, "Read", ONB_SMALL_MEDIUM, OnbDim { on: d.on, a: alpha * onb_spring(now - e.read, 0.2, 0.0) }.of(c.muted))
+            }
+            draw_taps(mut fb, p.up(1), e.taps, if mine { box.x } else { box.x + box.w }, box.y, if mine { -1.0 } else { 1.0 }, now, still, d)
+        }
+    }
+}
+
+/// The thread standing on the bottom of `r`, its older lines fading out under the top edge. A new
+/// line pushes the others up; one that leaves lets them down.
+priv fn draw_onb_thread(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPaint, r: ui.Rect, script: OnbScript, entries: [OnbEntry], now: f32, still: bool) {
+    let cut = onb_clipped(mut fb, p, r, 0.0)
+    let grouped = script.group.len() > 0
+    let bottom = r.y + r.h
+    for back in 0..entries.len() {
+        let i = entries.len() - 1 - back
+        let e = entries[i]
+        if e.at > now || bottom < r.y - 40.0 { continue }
+        let rows: Vec<(u64, u64)> = if e.dots { [] } else { onb_wrap(e.text, ONB_FIELD, ONB_FIELD.size, BUBBLE_WORDS_W) }
+        let h = e.height(rows.len(), grouped, now, still)
+        let left = now - e.gone
+        let come = if e.who is .You { 1.0 } else if still { onb_spring(now - e.at, 0.2, 0.0) } else { moved(now - e.at, still) }
+        let off = if left < 0.0 { 0.0 } else { onb_spring(left, 0.09, 0.0) }
+        let seen = come * (1.0 - off)
+        if seen * e.alpha > 0.004 {
+            let m = onb_mark(fb)
+            draw_entry(mut fb, mut tb, cut.up(i.to_u32()), p.up(entries.len().to_u32() + 6), r, script.people, grouped, e, rows, bottom, e.alpha, now, still)
+            // Lines pass over each other while they come and go, so that fade has to be see-through.
+            onb_settle(mut fb, m, OnbPose { ox: r.x + r.w * 0.5, oy: bottom - h * 0.5, scale: if still { 1.0 } else { 1.0 - 0.05 * off }, dy: if still { 0.0 } else { 10.0 * (1.0 - come) - 8.0 * off }, alpha: if seen > 0.999 { 1.0 } else { seen } })
+        }
+        bottom -= (h + LINE_GAP) * (moved(now - e.at, still) - moved(left, still))
+    }
+    if bottom + LINE_GAP > r.y + THREAD_FADE { return }
+    let on = p.c.sheet()
+    let q = p.up(entries.len().to_u32() + 5)
+    let step = THREAD_FADE / FADE_STEPS.to_f32()
+    let above = on
+    for i in 0..FADE_STEPS {
+        let below = onb_veil(p.c.text, on, 1.0 - onb_smooth((i.to_f32() + 1.0) / FADE_STEPS.to_f32()))
+        fb.quads.push(ui.engine.gradient_quad(ui.Rect.new(r.x - 1.0, r.y + step * i.to_f32(), r.w + 2.0, step), ui.Rect.zero(), q.quad_flags(), 0.0, above, below, true, 0.0, 0.0, 1.0).with_clip_ix(q.clip))
+        above = below
+    }
+}
+
+// --- The card ---------------------------------------------------------------------------------
+
+/// What the message field holds.
+priv struct OnbDraft {
+    text: str = ""
+    caret: bool = false
+    placeholder: bool = false
+    focus: bool = false
+    /// The chat is over and nothing can be written: `text` says why.
+    locked: bool = false
+    lines: u64 = 1
+    alpha: f32 = 1.0
+}
+
+/// The red "Jay is presenting" pill, its right edge at `right`.
+priv fn draw_onb_banner(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPaint, right: f32, y: f32, copy: str, now: f32, flare: f32) {
+    let c = p.c
+    let w = 25.0 + onb_text_w(copy, ONB_SMALL_MEDIUM)
+    let r = ui.Rect.new(right - w, y, w, 18.0)
+    let m = onb_mark(fb)
+    if flare > 0.0 { onb_halo(mut fb, p, r, 9.0, 14.0 * flare, c.sheet(), c.danger, 0.45 * flare) }
+    onb_box(mut fb, p, r, 9.0, c.danger_bg, 0.5, c.danger_border)
+    let pulse = 0.5 + 0.5 * std.f32.cos(now * ONB_TAU / 1.6)
+    onb_dot(mut fb, p, r.x + 10.0, y + 9.0, 3.0, onb_over(c.danger_bg, c.danger, 0.45 + 0.55 * pulse))
+    onb_text(mut fb, mut tb, p, r.x + 18.0, y + 3.0, copy, ONB_SMALL_MEDIUM, c.danger)
+    onb_settle(mut fb, m, OnbPose { ox: r.x + w * 0.5, oy: y + 9.0, scale: 1.0 + 0.12 * flare })
+}
+
+/// The caret in a field whose line box starts at (`x`, `y`).
+priv fn onb_caret(mut fb: ui.engine.FrameBuffers, p: OnbPaint, x: f32, y: f32, line: f32) {
+    let inset = std.f32.floor(line * 0.11 + 0.5)
+    onb_fill(mut fb, p, ui.Rect.new(x, y + inset, hex_dsp.f32_max(line / 12.0, 1.5), line - 2.0 * inset), 0.75, p.c.text_accent)
+}
+
+priv fn draw_draft(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPaint, r: ui.Rect, draft: OnbDraft) {
+    let c = p.c
+    let d = OnbDim { on: c.sheet(), a: draft.alpha }
+    if draft.locked {
+        onb_text_mid(mut fb, mut tb, p, r.x + r.w * 0.5, r.y + (r.h - ONB_SMALL.line) * 0.5, draft.text, ONB_SMALL, c.faint)
+        return
+    }
+    let fill = if c.dark { c.bg_deep } else { c.layer_01 }
+    onb_box(mut fb, p, r, 8.0, d.of(fill), 0.5, d.of(if draft.focus { c.focus } else { c.hairline(fill, 0.102) }))
+    let x = r.x + 12.0
+    let y = r.y + 7.0
+    if draft.placeholder { onb_text(mut fb, mut tb, p, x + 2.5, y, onb_chat_label(), ONB_FIELD, d.of(c.faint)) }
+    let rows = onb_wrap(draft.text, ONB_FIELD, ONB_FIELD.size, r.w - 24.0)
+    let end_x: f32 = -1.5
+    for i in 0..rows.len() {
+        let (a, b) = rows[i]
+        onb_text(mut fb, mut tb, p, x, y + ONB_FIELD.line * i.to_f32(), draft.text[a..b], ONB_FIELD, d.of(c.text))
+        if b > a { end_x = onb_text_w(draft.text[a..b], ONB_FIELD) }
+    }
+    if draft.caret { onb_caret(mut fb, p, x + end_x, y + ONB_FIELD.line * (rows.len() - 1).to_f32(), ONB_FIELD.line) }
+}
+
+priv fn onb_chat_label() -> str { if std.os.macos() { "iMessage" } else { "Messages" } }
+
+/// The top of a chat: its name, the live pill beside it and how brightly that just flared up.
+priv struct OnbHead {
+    title: str
+    banner: str = ""
+    flare: f32 = 0.0
+}
+
+/// The whole conversation with its top left at (`x`, `y`).
+priv fn draw_onb_chat(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPaint, x: f32, y: f32, script: OnbScript, head: OnbHead, entries: [OnbEntry], draft: OnbDraft, now: f32, still: bool) {
+    let c = p.c
+    onb_sheet(mut fb, p, ui.Rect.new(x, y, ONB_CHAT_W, onb_chat_h(draft.lines)), SHEET_RADIUS)
+    let q = p.up(1)
+    let title_x = x + if script.faces { 58.0 } else { 56.0 }
+    if script.faces { onb_huddle(mut fb, mut tb, q, script.people, x + 14.0, y + 14.0, 17.0, c.sheet()) } else { draw_messages_icon(mut fb, q, x + 14.0, y + 15.0) }
+    onb_text(mut fb, mut tb, q, title_x, y + 15.0, head.title, c.name_font(), c.text)
+    onb_text(mut fb, mut tb, q, title_x, y + 35.0, if script.group.len() > 0 { script.group } else { onb_chat_label() }, ONB_SMALL, c.faint)
+    if head.banner.len() > 0 { draw_onb_banner(mut fb, mut tb, q, x + ONB_CHAT_W - 14.0, y + 16.0, head.banner, now, head.flare) }
+    draw_onb_thread(mut fb, mut tb, q, ui.Rect.new(x + 14.0, y + 58.0, ONB_CHAT_W - 28.0, THREAD_H), script, entries, now, still)
+    draw_draft(mut fb, mut tb, q, ui.Rect.new(x + 14.0, y + 300.0, ONB_CHAT_W - 28.0, 14.0 + ONB_FIELD.line * draft.lines.to_f32()), draft)
+}

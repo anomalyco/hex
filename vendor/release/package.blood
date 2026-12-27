@@ -1,0 +1,8 @@
+Package {
+    name: "release"
+    src: "src"
+    caps: [.Clock, .Fs, .Process, .Random]
+    test_caps: [.Env]
+    ffi: Ffi { symbols: ["renamex_np"] }
+    deps: []
+}

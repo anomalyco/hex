@@ -1,0 +1,481 @@
+/// Bounded-RAM live chunk spooling, O(1) rolling NDJSON append, chronological line insertion,
+/// and windowed WAV track streaming for multi-hour Blood Hex Meetings.
+/// Zero `hex_host` imports; operates purely over `std.sys.Fs` (`SystemFs` and `MemFs`).
+namespace hex
+
+/// Maximum pending live chunks whose PCM stays resident in RAM; overflow spools to `.spool/`.
+priv const MEETING_HOT_QUEUE_MAX: u64 = 16
+/// Retry count for a single failed or timed-out live chunk before skipping it.
+priv const MEETING_CHUNK_MAX_RETRIES: u64 = 1
+/// Temporary directory inside an active meeting folder holding overflow PCM chunks.
+priv const MEETING_SPOOL_DIR: str = ".spool"
+/// Maximum source frames read per streaming WAV window (~60 s at 16 kHz, ~20 s at 48 kHz).
+priv const MEETING_WAV_STREAM_MAX_FRAMES: u64 = 960_000
+
+// --- Chronological Line Ordering & O(1) Rolling NDJSON Append --------------------------------
+
+@budget(max_heap_allocs: 0)
+priv fn meeting_line_cmp(a: MeetingLine, b: MeetingLine) -> Ordering {
+    if a.start_ms < b.start_ms { .Less }
+    else if a.start_ms > b.start_ms { .Greater }
+    else if a.end_ms < b.end_ms { .Less }
+    else if a.end_ms > b.end_ms { .Greater }
+    else { .Equal }
+}
+
+priv fn sort_meeting_lines_chronological(mut lines: Vec<MeetingLine>) {
+    lines.sort_by { a, b => meeting_line_cmp(a, b) }
+}
+
+/// Inserts `line` keeping `lines` sorted chronologically. O(1) when lines arrive in order.
+priv fn insert_meeting_line_chronological(mut lines: Vec<MeetingLine>, move line: MeetingLine) {
+    let n = lines.len()
+    if n == 0 || !(meeting_line_cmp(lines[n - 1], line) is .Greater) {
+        lines.push(move line)
+        return
+    }
+    let pos = n - 1
+    while pos > 0 && (meeting_line_cmp(lines[pos - 1], line) is .Greater) {
+        pos -= 1
+    }
+    let _ = lines.insert(pos, move line) ?? ()
+}
+
+/// Appends one newly decoded line to `transcript.rolling.ndjson` in O(1) without rewriting history.
+priv fn append_meeting_rolling_line(dir: str, line: MeetingLine) -> Result<bool, str> needs { std.sys.Fs } {
+    let path = "${dir}/${MEETING_ROLLING_FILE}"
+    let row = "${serialize_meeting_line_json(line)}\n"
+    let bytes = std.bytes.of_str(row)
+    let fd: std.os.Fd = try {
+        std.sys.Fs.open(path, std.sys.OpenHow.Append)?
+    } catch {
+        std.sys.IoError { .. } => return .Err("failed to append ${path}")
+    }
+    defer std.sys.close_quiet(move fd)
+    try {
+        std.sys.Fs.write_all(fd, bytes.view_of())?
+        .Ok(true)
+    } catch {
+        std.sys.IoError { .. } => .Err("failed to append ${path}")
+    }
+}
+
+/// Shared hallucination filter, overlap-seam deduplication, and replacement pass for one chunk.
+priv fn meeting_clean_decoded_chunk(
+    source: MeetingSource,
+    samples: [f32],
+    overlapped: bool,
+    raw_text: str,
+    mut prev_sys: str,
+    mut prev_mic: str,
+    rules: [Replacement],
+) -> Option<str> {
+    let filtered = filter_quiet_hallucination(samples, raw_text)
+    let prev = if source is .System { prev_sys.clone() } else { prev_mic.clone() }
+    let deduped = if overlapped {
+        dedupe_overlapped_chunk_text(prev, filtered)
+    } else {
+        filtered.trim().clone()
+    }
+    if filtered.trim().len() > 0 {
+        if source is .System {
+            prev_sys = filtered.trim().clone()
+        } else {
+            prev_mic = filtered.trim().clone()
+        }
+    }
+    let cleaned = process_transcript(deduped, rules, ContinuationState.new(), 0, "meeting")
+    let trimmed = cleaned.trim()
+    if trimmed.len() > 0 { .Some(trimmed.clone()) } else { .None }
+}
+
+// --- Disk-Backed Overflow Spool for Live Chunks ----------------------------------------------
+
+priv fn meeting_skipped_note(skipped: u64, reason: str) -> str {
+    let noun = if skipped == 1 { "segment" } else { "segments" }
+    "${skipped} meeting ${noun} could not be transcribed (${reason}). Audio is saved in the meeting folder."
+}
+
+priv fn meeting_spool_remove(path: str) needs { std.sys.Fs } {
+    if path.len() == 0 { return }
+    let _ = try {
+        std.sys.Fs.remove(path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+priv fn meeting_cleanup_spool(dir: str) needs { std.sys.Fs } {
+    if dir.len() == 0 { return }
+    let spool_dir = "${dir}/${MEETING_SPOOL_DIR}"
+    let _ = try {
+        std.sys.Fs.remove_tree(spool_dir)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+priv fn meeting_spool_write(dir: str, seq: u64, samples: [f32]) -> Result<str, str> needs { std.sys.Fs } {
+    let spool_dir = "${dir}/${MEETING_SPOOL_DIR}"
+    try {
+        std.sys.Fs.make_dir_all(spool_dir)?
+    } catch {
+        std.sys.IoError { .. } => return .Err("could not create meeting spool directory")
+    }
+    let path = "${spool_dir}/chunk-${seq}.pcm"
+    let bytes = Vec.with_capacity<u8>(samples.len() * 4)
+    for i in 0..samples.len() {
+        let bits = std.f32.to_bits(hex_dsp.f32_sanitize(samples[i]))
+        bytes.push((bits & 0xffu32).to_u8())
+        bytes.push(((bits >> 8) & 0xffu32).to_u8())
+        bytes.push(((bits >> 16) & 0xffu32).to_u8())
+        bytes.push(((bits >> 24) & 0xffu32).to_u8())
+    }
+    let fd: std.os.Fd = try {
+        std.sys.Fs.open(path, std.sys.OpenHow.CreateNew)?
+    } catch {
+        std.sys.IoError { .. } => return .Err("could not write spooled meeting chunk")
+    }
+    let ok = try {
+        std.sys.Fs.write_all(fd, bytes.view_of())?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    std.sys.close_quiet(move fd)
+    if !ok {
+        meeting_spool_remove(path)
+        return .Err("could not write spooled meeting chunk")
+    }
+    .Ok(path)
+}
+
+priv fn meeting_spool_read(path: str) -> Result<Vec<f32>, str> needs { std.sys.Fs } {
+    let raw = try {
+        std.sys.Fs.read(path)?
+    } catch {
+        std.sys.IoError { .. } => return .Err("could not read spooled meeting chunk")
+    }
+    let count = raw.len() / 4
+    let out = Vec.with_capacity<f32>(count)
+    for i in 0..count {
+        let off = i * 4
+        let bits = raw[off].to_u32()
+            | (raw[off + 1].to_u32() << 8)
+            | (raw[off + 2].to_u32() << 16)
+            | (raw[off + 3].to_u32() << 24)
+        out.push(hex_dsp.f32_sanitize(std.f32.from_bits(bits)))
+    }
+    .Ok(out)
+}
+
+/// Loads a spooled chunk's PCM back into `chunk.samples` and removes its temporary file.
+priv fn meeting_hydrate_chunk(mut chunk: PendingMeetingChunk) -> bool needs { std.sys.Fs } {
+    if chunk.spool_path.len() == 0 { return true }
+    let path = chunk.spool_path.clone()
+    chunk.spool_path = ""
+    let res = meeting_spool_read(path)
+    meeting_spool_remove(path)
+    match res {
+        .Ok(pcm) => {
+            chunk.samples = move pcm
+            true
+        }
+        .Err(_) => false
+    }
+}
+
+/// Ensures `rt.pending_chunks[0]` has its PCM in RAM, skipping any unreadable spooled chunk.
+priv fn meeting_ensure_front_loaded(mut rt: LiveMeetingRuntime) -> bool needs { std.sys.Fs } {
+    let n = rt.pending_chunks.len()
+    let drop: u64 = 0
+    while drop < n {
+        if rt.pending_chunks[drop].spool_path.len() == 0 { break }
+        if meeting_hydrate_chunk(mut rt.pending_chunks[drop]) { break }
+        drop += 1
+    }
+    if drop > 0 {
+        let old = std.mem.take(mut rt.pending_chunks)
+        let kept = Vec.with_capacity<PendingMeetingChunk>(n - drop)
+        for i in drop..n {
+            let empty = PendingMeetingChunk { source: .System, start_ms: 0, end_ms: 0, overlapped: false, samples: [] }
+            kept.push(std.mem.replace(mut old[i], move empty))
+        }
+        rt.pending_chunks = move kept
+        rt.skipped_chunks += drop
+        rt.capture_warning = .Some(meeting_skipped_note(rt.skipped_chunks, "spooled audio chunk was unreadable"))
+    }
+    rt.pending_chunks.len() > 0
+}
+
+/// Retries the front chunk up to `MEETING_CHUNK_MAX_RETRIES`, then skips only that chunk.
+priv fn meeting_handle_chunk_failure(mut rt: LiveMeetingRuntime, reason: str) needs { std.sys.Fs } {
+    if rt.pending_chunks.len() == 0 { return }
+    if rt.pending_chunks[0].retries < MEETING_CHUNK_MAX_RETRIES {
+        rt.pending_chunks[0].retries += 1
+        return
+    }
+    let dropped = rt.pending_chunks.remove(0) ?? return
+    meeting_spool_remove(dropped.spool_path)
+    rt.skipped_chunks += 1
+    rt.capture_warning = .Some(meeting_skipped_note(rt.skipped_chunks, reason))
+}
+
+/// Drops all queued chunks (counting them as skipped when `count_skipped` is true) and removes `.spool/`.
+priv fn meeting_clear_pending_chunks(mut rt: LiveMeetingRuntime, count_skipped: bool) needs { std.sys.Fs } {
+    if count_skipped && rt.pending_chunks.len() > 0 {
+        rt.skipped_chunks += rt.pending_chunks.len()
+    }
+    rt.pending_chunks.clear()
+    meeting_cleanup_spool(rt.active_dir)
+}
+
+/// Enqueues a sealed live speech chunk, keeping at most `MEETING_HOT_QUEUE_MAX` chunks resident in
+/// RAM and spooling overflow PCM to `${active_dir}/.spool/` instead of dropping the rest of a call.
+priv fn queue_live_chunk(mut rt: LiveMeetingRuntime, src: MeetingSource, ch: MeetingChunk) needs { std.sys.Fs } {
+    let .Some(speech) = meeting_speech_chunk(src, 0, ch) else { return }
+    if rt.pending_chunks.len() >= MEETING_HOT_QUEUE_MAX {
+        if rt.active_dir.len() == 0 {
+            rt.skipped_chunks += 1
+            rt.capture_warning = .Some(meeting_skipped_note(rt.skipped_chunks, "meeting spool directory unavailable"))
+            return
+        }
+        let seq = rt.spool_seq
+        rt.spool_seq += 1
+        match meeting_spool_write(rt.active_dir, seq, speech.samples.view_of()) {
+            .Ok(path) => {
+                speech.samples = []
+                speech.spool_path = path
+                rt.pending_chunks.push(speech)
+            }
+            .Err(err) => {
+                rt.skipped_chunks += 1
+                rt.capture_warning = .Some(meeting_skipped_note(rt.skipped_chunks, err))
+            }
+        }
+        return
+    }
+    rt.pending_chunks.push(speech)
+}
+
+/// Finalizes a live meeting, always publishing `transcript.ndjson` / `transcript.md` whenever at
+/// least one line was transcribed (recording any skipped-segment note in `live_transcription_error`).
+priv fn finalize_live_meeting_publication(mut rt: LiveMeetingRuntime, now_ms: u64) needs { std.sys.Fs } {
+    defer rt.release_writer()
+    let .Some(m) = rt.active_manifest.clone() else {
+        rt.menu_state = .Idle
+        return
+    }
+    if read_meeting_manifest(rt.active_dir) is .Ok(stored) {
+        if (stored.title_source ?? .Default) is .User {
+            m.title = stored.title
+            m.title_source = .Some(.User)
+        }
+    }
+    meeting_clear_pending_chunks(mut rt, true)
+    let partial_note: Option<str> = if rt.skipped_chunks > 0 {
+        let reason = rt.decode_error.clone() ?? "segment decode failed"
+        .Some(meeting_skipped_note(rt.skipped_chunks, reason))
+    } else {
+        rt.decode_error.clone()
+    }
+    if rt.live_lines.len() == 0 && partial_note is .Some(reason) {
+        m.status = .Failed
+        m.error = .Some(reason.clone())
+        let _ = meeting_write_text_atomic("${rt.active_dir}/${MEETING_ERROR_FILE}", reason)
+    } else {
+        sort_meeting_lines_chronological(mut rt.live_lines)
+        let (final_lines, suppressed) = suppress_microphone_echo(rt.live_lines.view_of(), rt.echo_env)
+        m.echo_suppressed_utterances = suppressed
+        meeting_speakers_finalize(mut rt, mut m, mut final_lines)
+        match publish_meeting_transcript_files(rt.active_dir, m, final_lines.view_of()) {
+            .Err(e) => {
+                m.error = .Some(e)
+                m.status = .Failed
+            }
+            .Ok(_) => {
+                m.status = .Complete
+                if partial_note is .Some(note) {
+                    m.live_transcription_error = .Some(note.clone())
+                    let _ = meeting_write_text_atomic("${rt.active_dir}/${MEETING_ERROR_FILE}", note)
+                }
+                if rt.settings.output_folder.trim().len() > 0 {
+                    let eff_off = meeting_effective_tz_offset(m, rt.active_tz_offset_secs)
+                    if export_meeting_markdown(rt.settings.output_folder, mut m, final_lines.view_of(), rt.settings.descriptive_filenames, eff_off) is .Err(e) {
+                        m.export_error = .Some(e)
+                    }
+                }
+            }
+        }
+    }
+    if m.ended_at_ms is .None { m.ended_at_ms = .Some(now_ms) }
+    if m.duration_ms is .None && now_ms >= m.created_at_ms {
+        m.duration_ms = .Some(now_ms - m.created_at_ms)
+    }
+    let _ = write_meeting_manifest(rt.active_dir, m)
+    if m.status is .Complete { rt.last_completed_dir = rt.active_dir.clone() }
+    rt.active_manifest = .None
+    rt.active_dir = ""
+    rt.spool_seq = 0
+    rt.skipped_chunks = 0
+    rt.decode_error = .None
+    rt.paused = false
+    rt.mic_muted = false
+    rt.live_lines.clear()
+    rt.live_lines_rev += 1
+    meeting_reset_call_state(mut rt)
+    rt.menu_state = .Idle
+}
+
+// --- Windowed Offline WAV Track Streaming ----------------------------------------------------
+
+pub struct MeetingWavTrackStream {
+    priv path: str = ""
+    priv hdr: Option<WavHeader> = .None
+    priv source: MeetingSource
+    priv cursor: u64 = 0
+    priv done: bool = true
+    priv arrival_us: u64 = 100_000
+    priv resampler: MeetingResampler16k = MeetingResampler16k.new()
+    priv acc: MeetingTrackAccumulator
+    priv chunker: MeetingChunker = MeetingChunker.new()
+}
+
+pub fn MeetingWavTrackStream.open(source: MeetingSource, file_name: str, wav_path: Option<str>)
+    -> Result<MeetingWavTrackStream, str> needs { std.sys.Fs }
+{
+    let acc = MeetingTrackAccumulator.new(file_name)
+    if wav_path is .Some(p) && p.len() > 0 {
+        let hdr = wav_open_header(p)?
+        return .Ok(MeetingWavTrackStream {
+            path: p.clone(),
+            hdr: .Some(hdr),
+            source,
+            done: false,
+            acc,
+        })
+    }
+    .Ok(MeetingWavTrackStream { source, acc })
+}
+
+/// Reads at most one bounded window from the WAV, checkpoints it to `meeting_dir`, updates `env`,
+/// and returns only the newly sealed speech chunks so the caller can decode and drop their PCM.
+pub fn MeetingWavTrackStream.next_chunks(
+    mut st: MeetingWavTrackStream,
+    meeting_dir: str,
+    mut env: EchoEnvelope,
+    max_frames: u64,
+) -> Result<Vec<PendingMeetingChunk>, str> needs { std.sys.Fs } {
+    if st.done { return .Ok([]) }
+    let .Some(hdr) = st.hdr else {
+        st.done = true
+        return .Ok([])
+    }
+    let out: Vec<PendingMeetingChunk> = []
+    let win = if max_frames == 0 {
+        std.num.clamp<u64>(hdr.sample_rate.to_u64() * 60, 16_000, MEETING_WAV_STREAM_MAX_FRAMES)
+    } else {
+        max_frames
+    }
+    if st.cursor < hdr.frames {
+        let raw = wav_read_mono_frames(st.path, hdr, st.cursor, win)?
+        if raw.len() == 0 {
+            st.cursor = hdr.frames
+        } else {
+            st.cursor += raw.len()
+            let pcm16 = st.resampler.push(raw.view_of(), hdr.sample_rate)
+            if pcm16.len() > 0 {
+                let start_sample = st.acc.manifest.samples
+                let arr = if st.acc.previous_us is .Some(prev) {
+                    prev + (pcm16.len() * 1_000_000) / MEETING_SAMPLE_RATE.to_u64()
+                } else {
+                    st.arrival_us
+                }
+                let _ = st.acc.capture(meeting_dir, arr, pcm16.view_of())
+                env.push(st.source, meeting_samples_to_ms(start_sample), pcm16.view_of(), MEETING_SAMPLE_RATE)
+                let sealed = st.chunker.push(pcm16.view_of())
+                for ch in sealed {
+                    if meeting_speech_chunk(st.source, 0, ch) is .Some(speech) {
+                        out.push(speech)
+                    }
+                }
+            }
+        }
+    }
+    if st.cursor >= hdr.frames {
+        st.done = true
+        if st.chunker.finish() is .Some(tail_ch) {
+            if meeting_speech_chunk(st.source, 0, tail_ch) is .Some(speech) {
+                out.push(speech)
+            }
+        }
+    }
+    .Ok(out)
+}
+
+priv fn meeting_build_initial_manifest(spec: MeetingPipelineSpec, status: MeetingStatus) -> MeetingManifest {
+    let given_title: Option<str> = match spec.title {
+        .Some(t) => if t.trim().len() > 0 { .Some(t.trim().clone()) } else { .None }
+        .None => .None
+    }
+    let (initial_title, title_src) = match given_title {
+        .Some(t) => (t, TitleSource.User)
+        .None => (default_meeting_title_offset(spec.app, spec.created_at_ms, spec.tz_offset_secs), TitleSource.Default)
+    }
+    MeetingManifest {
+        id: spec.id.clone(),
+        title: initial_title,
+        status,
+        created_at_ms: spec.created_at_ms,
+        created_tz_offset_secs: meeting_valid_tz_offset(spec.tz_offset_secs),
+        app: spec.app.clone(),
+        title_source: .Some(title_src),
+        retention_applies: true,
+        imported: spec.imported,
+    }
+}
+
+priv fn meeting_apply_track_totals(mut manifest: MeetingManifest, tracks_res: DualTrackWriteResult, spec: MeetingPipelineSpec) {
+    manifest.system = tracks_res.system.clone()
+    manifest.microphone = tracks_res.microphone.clone()
+    if tracks_res.error is .Some(e) {
+        manifest.live_transcription_error = .Some(e.clone())
+    }
+    let sys_dur_ms = meeting_samples_to_ms(manifest.system.samples)
+    let mic_dur_ms = meeting_samples_to_ms(manifest.microphone.samples)
+    let audio_dur_ms = if sys_dur_ms >= mic_dur_ms { sys_dur_ms } else { mic_dur_ms }
+    let wall_dur_ms = if spec.ended_at_ms > spec.created_at_ms { spec.ended_at_ms - spec.created_at_ms } else { 0 }
+    manifest.ended_at_ms = .Some(spec.ended_at_ms)
+    manifest.duration_ms = .Some(if audio_dur_ms > 0 { audio_dur_ms } else { wall_dur_ms })
+}
+
+priv fn meeting_publish_offline_lines(
+    meeting_dir: str,
+    export_dir: str,
+    imported: bool,
+    descriptive_filenames: bool,
+    tz_offset_secs: i64,
+    mut manifest: MeetingManifest,
+    mut raw_lines: Vec<MeetingLine>,
+    env: EchoEnvelope,
+) -> Result<LoadedMeeting, str> needs { std.sys.Fs } {
+    sort_meeting_lines_chronological(mut raw_lines)
+    let (final_lines, suppressed) = if imported {
+        (raw_lines.clone(), 0u64)
+    } else {
+        suppress_microphone_echo(raw_lines.view_of(), env)
+    }
+    manifest.echo_suppressed_utterances = suppressed
+    let _ = publish_meeting_transcript_files(meeting_dir, manifest, final_lines.view_of())?
+    if export_dir.trim().len() > 0 {
+        if export_meeting_markdown(export_dir, mut manifest, final_lines.view_of(), descriptive_filenames, tz_offset_secs) is .Err(ee) {
+            manifest.export_error = .Some(ee)
+        }
+    }
+    manifest.status = .Complete
+    manifest.error = .None
+    let _ = write_meeting_manifest(meeting_dir, manifest)?
+    meeting_load_dir(meeting_dir, false)
+}

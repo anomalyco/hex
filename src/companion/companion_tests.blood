@@ -1,0 +1,789 @@
+/// Companion UI, hotkey recorder, design system, vocabulary & HUD-invariant tests (split from core_tests.blood).
+namespace hex
+
+priv fn companion_handle_event(mut st: HistoryUiState, snap: SettingsSnap, ev: ui.engine.HostEvent) -> HistoryUiAction needs { ui.WindowHost } {
+    companion_dispatch(mut st, 0, snap, ev)
+}
+
+priv fn ctxt(cp: i32) -> ui.engine.HostEvent { ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: 0u32, a: 0i32, b: cp, t_ns: 0u64 } }
+priv fn ckey(code: i32) -> ui.engine.HostEvent { ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 0u32, a: code, b: 0i32, t_ns: 0u64 } }
+priv fn cax(id: u64, act: u32) -> ui.engine.HostEvent { ui.engine.HostEvent { kind: ui.engine.EV_A11Y_ACTION, mods: act, a: id.to_u32().to_i32(), b: 0i32, t_ns: 0u64 } }
+
+test "companion springs glide every control and settle to zero idle wakeups" {
+    let st = HistoryUiState.new()
+    let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.cmd_shift())
+    let dt: f32 = 1.0 / 120.0
+    // First frame snaps to rest: no jump on open.
+    assert !st.step_anim(dt, snap)
+    // At rest the stage's keycaps sit up on their skirts.
+    assert st.anim.login.x == 0.0 && st.anim.anchor.x == 0.0 && st.anim.scope_lit(0) == 1.0 && st.anim.key_travel(MOD_R_OPT) == 0.0
+    snap.login_enabled = true
+    snap.anchor = .Some(HudAnchor.Notch)
+    snap.hotkey = HotkeyBinding.fn_hold()
+    snap.scope = ScopeStyle.SilkBraid
+    st.tab = WindowTab.History
+    st.dirty = false
+    for _ in 0..6u64 { assert st.step_anim(dt, snap) }
+    assert st.dirty
+    // Switches, segmented thumbs, and scope radios all glide smoothly with quick springs.
+    assert st.anim.login.x > 0.05 && st.anim.login.x < 0.95 && st.anim.login.v > 0.0
+    assert st.anim.anchor.x > 0.1 && st.anim.anchor.x < 2.95
+    assert st.anim.scope_lit(3) > 0.1 && st.anim.scope_lit(3) < 0.95
+    let frames: u64 = 0
+    while st.step_anim(dt, snap) && frames < 240 { frames += 1 }
+    assert frames < 120
+    // Settled exactly on target; one more settled redraw, then quiet.
+    assert st.anim.login.x == 1.0 && st.anim.anchor.x == 3.0
+    assert st.anim.scope_lit(3) == 1.0
+    st.dirty = false
+    assert !st.step_anim(dt, snap)
+    assert !st.dirty
+    // Recording: held keys show live, sunk into their skirts (Right ⌥ here), rising on release.
+    snap.recording_hotkey = true
+    snap.recorder_mask = MOD_R_OPT
+    for _ in 0..60u64 { let _ = st.step_anim(dt, snap) }
+    assert st.anim.key_travel(MOD_R_OPT) == 1.0 && st.anim.pulse() > 0.0
+    let held = hotkey_keycaps_for(hotkey_stage_binding(snap), .Mac)
+    assert held.len() == 1 && held[0].label == "⌥" && held[0].side is .Right && keycap_w(held[0]) > DS_KEY_MIN_W
+    snap.recorder_mask = 0
+    for _ in 0..3u64 { let _ = st.step_anim(dt, snap) }
+    assert st.anim.key_travel(MOD_R_OPT) > 0.05 && st.anim.key_travel(MOD_R_OPT) < 0.95
+    // Content-fit segments hit-test on their drawn edges.
+    let seg = row_segmented_rect(ui.Rect.new(0.0, 0.0, 400.0, 42.0), ["Auto", "Bottom", "Top", "Notch"])
+    assert segment_at(seg, ["Auto", "Bottom", "Top", "Notch"], seg.x + 2.0, seg.y + 4.0) == .Some(0)
+    assert segment_at(seg, ["Auto", "Bottom", "Top", "Notch"], seg.x + seg.w - 2.0, seg.y + 4.0) == .Some(3)
+}
+
+test "general hotkey recorder, custom chord persistence & history retention" {
+    let rec = HotkeyRecorder.new()
+    rec.begin(.Hold)
+    assert rec.step(RawKeyEvent.ModifiersChanged { mask: MOD_L_CTRL | MOD_L_OPT, t_ns: 10 }) is .Changed
+    assert rec.held_mask == MOD_L_CTRL | MOD_L_OPT
+    match rec.step(RawKeyEvent.KeyDown { code: 40u16, mask: MOD_L_CTRL | MOD_L_OPT, is_repeat: false, t_ns: 20 }) {
+        RecorderResult.Committed { binding } => {
+            assert binding.ctrl is .Any && binding.opt is .Any && binding.key_code == .Some(40u16)
+            assert binding.short_keys_for(.Mac) == "⌃ ⌥ K"
+            let slug = binding.slug()
+            assert slug == "custom:ctrl+opt+K"
+            assert HotkeyBinding.from_preset(slug) == .Some(binding)
+        }
+        _ => assert false
+    }
+    assert !rec.active
+
+    rec.begin(.Tap)
+    let _ = rec.step(RawKeyEvent.ModifiersChanged { mask: MOD_R_OPT, t_ns: 30 })
+    match rec.step(RawKeyEvent.ModifiersChanged { mask: 0, t_ns: 40 }) {
+        RecorderResult.Committed { binding } => {
+            assert binding.opt is .Right && binding.mode is .Tap && binding.key_code is .None
+            assert binding.slug() == "right-option-tap"
+        }
+        _ => assert false
+    }
+
+    rec.begin(.Hold)
+    assert rec.step(RawKeyEvent.KeyDown { code: 0u16, mask: 0, is_repeat: false, t_ns: 50 }) is .None
+    assert rec.active
+    assert rec.step(RawKeyEvent.KeyDown { code: KEY_ESCAPE, mask: 0, is_repeat: false, t_ns: 60 }) is .Cancelled
+    assert !rec.active
+    rec.begin(.Hold)
+    assert rec.step(RawKeyEvent.KeyDown { code: KEY_BACKSPACE, mask: 0, is_repeat: false, t_ns: 70 }) is .ResetDefault
+    assert !rec.active
+
+    let rules = parse_replacements_setting("open code=>OpenCode\n~foo=>bar")
+    assert serialize_replacements_setting(rules.view_of()) == "open code=>OpenCode\n~foo=>bar"
+    assert HistoryRetention.from_slug(HistoryRetention.Days7.slug()) is .Days7
+    assert HistoryRetention.from_slug(HistoryRetention.Days30.slug()) is .Days30
+    let ok = provide { std.sys.Host } {
+        (try {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let _ = history_record(mut db, HistoryInsert { created_ms: 1000, raw_text: "old", final_text: "old", app_bundle: "com.test", model_name: "m", duration_ms: 100, asr_ms: 10 })?
+        let _ = history_record(mut db, HistoryInsert { created_ms: 9_000_000_000, raw_text: "new", final_text: "new", app_bundle: "com.test", model_name: "m", duration_ms: 100, asr_ms: 10 })?
+        assert history_prune_before(mut db, 5_000_000_000)? == 1
+        assert history_recent(mut db, 10)?.len() == 1
+        assert history_clear_all(mut db)? == 1
+        assert history_recent(mut db, 10)?.len() == 0
+        history_save_replacements(mut db, rules.view_of())?
+        assert history_load_replacements(mut db).len() == 2
+        true
+    }).ok() ?? false
+    }
+    assert ok
+}
+
+test "design system radii stay concentric and General layout shifts for the banner" {
+    assert DS_R_LIST_SEL == DS_R_CARD - DS_HIST_INSET && DS_R_LIST_SEL == 6.0
+    let st = HistoryUiState.new()
+    let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.cmd_shift())
+    snap.login_available = true
+    // Five preference rows (Pill position moved to Appearance, Processor to the CLI) plus the
+    // hotkey stage extend past DS_WINDOW_H and scroll via page_scroll.
+    assert general_pref_kind_for(snap, 0) == PrefRow.Cleanup && general_pref_kind_for(snap, 1) == PrefRow.Login && general_pref_count(snap) == 6
+    snap.cleanup_available = true
+    let base_lay = general_layout(st.width, snap, general_open_target(st))
+    assert base_lay.banner.h == 0.0 && base_lay.stage.y == DS_HEADER_H && base_lay.model_row.y == DS_HEADER_H + DS_SHORTCUT_CARD_H + DS_SECTION_GAP
+    assert base_lay.bottom + DS_BOTTOM_MARGIN > DS_WINDOW_H
+    assert general_pref_kind_for(snap, 2) == PrefRow.MediaGuard && general_pref_kind_for(snap, 3) == PrefRow.AvoidBluetooth
+    assert general_pref_kind_for(snap, 4) == PrefRow.KeepMicOpen && general_pref_kind_for(snap, 5) == PrefRow.KeepAudio
+    st.height = 860.0
+    let bt_sw = row_switch_rect(general_pref_row(base_lay, 3))
+    assert general_click(mut st, snap, bt_sw.x + 8.0, bt_sw.y + 8.0) == .ToggleAvoidBtHfp
+    let ka_sw = row_switch_rect(general_pref_row(base_lay, 5))
+    assert general_click(mut st, snap, ka_sw.x + 8.0, ka_sw.y + 8.0) == .ToggleSaveAudio
+    st.height = DS_WINDOW_H
+    let rest_a = CompanionAnim.at_rest(snap, .Closed)
+    assert rest_a.avoid_bt_hfp.x == 1.0 && rest_a.keep_mic_open.x == 1.0 && rest_a.save_audio.x == 0.0
+    snap.cleanup_available = false
+    // Missing grants stack in the banner and each row's button opens its own pane.
+    snap.perms = PermissionsSnap { mic_ok: true, ax_ok: false, input_ok: false }
+    assert snap.perms.missing_at(0) == .Some(PrivacyPane.Accessibility) && snap.perms.missing_count() == 2
+    assert snap.perms.missing_at(1) == .Some(PrivacyPane.InputMonitoring) && snap.perms.missing_at(2) is .None
+    let lay = general_layout(st.width, snap, general_open_target(st))
+    assert lay.stage.y == DS_HEADER_H + DS_BANNER_H * 2.0 + DS_SPACE_4
+    let bb0 = general_banner_row_button(lay, 0)
+    let bb1 = general_banner_row_button(lay, 1)
+    assert general_click(mut st, snap, bb0.x + 6.0, bb0.y + 6.0) == .OpenPrivacy { pane: PrivacyPane.Accessibility }
+    assert general_click(mut st, snap, bb1.x + 6.0, bb1.y + 6.0) == (if std.os.linux() { HistoryUiAction.None } else { HistoryUiAction.OpenPrivacy { pane: .InputMonitoring } })
+    // The Speech model row discloses an inline picker (asking for a rescan); a row picks a model.
+    snap.perms = PermissionsSnap {}
+    st.models = [InstalledModel { path: "/m/qwen.gguf", filename: "qwen.gguf", display_name: "Qwen", size_mb: 2048, active: false }]
+    let l0 = general_layout(st.width, snap, general_open_target(st))
+    assert general_click(mut st, snap, l0.model_row.x + 40.0, l0.model_row.y + 10.0) == .RefreshDevices
+    assert st.picker == GeneralPicker.Model
+    let l1 = general_layout(st.width, snap, general_open_target(st))
+    assert l1.model_list.h > 0.0 && l1.mic_row.y > l0.mic_row.y
+    let pr = picker_row_rect(l1.model_list, 0)
+    assert general_click(mut st, snap, pr.x + 60.0, pr.y + 10.0) == .SelectModel { path: "/m/qwen.gguf" }
+    assert st.picker == GeneralPicker.Closed
+    // Mic picker: row 0 is System Default.
+    st.mics = [AudioDevice { uid: "usb", name: "USB", is_default: false }]
+    assert general_click(mut st, snap, l0.mic_row.x + 40.0, l0.mic_row.y + 10.0) == .RefreshDevices
+    let l2 = general_layout(st.width, snap, general_open_target(st))
+    let mr = picker_row_rect(l2.mic_list, 1)
+    assert general_click(mut st, snap, mr.x + 60.0, mr.y + 10.0) == .SelectMic { uid: "usb" }
+    assert mic_bars(0.0) == 0 && mic_bars(0.5) == 3
+    assert format_sidebar_version("0.1.0-blood") == "0.1.0"
+    assert format_sidebar_version("0.1.0-beta.1") == "0.1.0-beta.1"
+    assert format_sidebar_version("") == "0.1.0"
+    assert model_row_status_label(.Failed, "parakeet.gguf", 0) == "Not installed"
+    assert model_row_status_label(.Failed, "parakeet.gguf", 1) == "Unavailable"
+    assert model_row_status_label(.Loading, "parakeet.gguf", 1) == "Loading…"
+    assert should_open_companion_on_launch(LaunchWindowPolicy { open_settings: false, first_launch: true, no_model: false, has_model: true, perms: PermissionsSnap {} })
+    assert should_open_companion_on_launch(LaunchWindowPolicy { open_settings: false, first_launch: false, no_model: false, has_model: false, perms: PermissionsSnap {} })
+    assert should_open_companion_on_launch(LaunchWindowPolicy { open_settings: false, first_launch: false, no_model: true, has_model: false, perms: PermissionsSnap { mic_ok: false, ax_ok: true, input_ok: true } })
+    assert !should_open_companion_on_launch(LaunchWindowPolicy { open_settings: false, first_launch: false, no_model: false, has_model: true, perms: PermissionsSnap {} })
+    assert !should_open_companion_on_launch(LaunchWindowPolicy { open_settings: false, first_launch: false, no_model: true, has_model: false, perms: PermissionsSnap {} })
+    // Custom chords: Tap keeps the chord, the circular reset goes back to ⌥ in the same mode.
+    snap.hotkey = HotkeyBinding.from_preset("custom:ctrl+opt+K") ?? snap.hotkey
+    let kc = hotkey_keycaps_for(hotkey_stage_binding(snap), .Mac)
+    assert kc.len() == 3 && kc[0].label == "⌃" && kc[1].label == "⌥" && kc[2].label == "K"
+    let tseg = hotkey_mode_rect(l0.stage)
+    let tap_x = segment_x(tseg, hotkey_mode_labels(), 1) + 8.0
+    assert general_click(mut st, snap, tap_x, tseg.y + 8.0) == .SetHotkey { preset: "custom:tap:ctrl+opt+K" }
+    let rr = hotkey_reset_rect(l0.stage)
+    assert hotkey_reset_visible(snap) && general_click(mut st, snap, rr.x + 6.0, rr.y + 6.0) == .ResetHotkey
+    snap.hotkey.mode = .Tap
+    assert hotkey_default_like(snap.hotkey).slug() == (if std.os.windows() { "custom:tap:lopt" } else { "option-tap" })
+    snap.recording_hotkey = true
+    // Recording with nothing held: no keycaps (the stage asks "Press keys…"); reset cancels, as
+    // does a second click anywhere on the stage.
+    assert hotkey_keycaps(hotkey_stage_binding(snap)).len() == 0
+    assert general_click(mut st, snap, rr.x + 6.0, rr.y + 6.0) == .CancelRecordHotkey
+    assert general_click(mut st, snap, l0.stage.x + l0.stage.w * 0.5, l0.stage.y + 4.0) == .ToggleRecordHotkey
+    let esc = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 0u32, a: 27i32, b: 0i32, t_ns: 0u64 }
+    provide { ui.WindowHost } {
+        assert companion_handle_event(mut st, snap, esc) == .CancelRecordHotkey
+    }
+}
+
+test "vocabulary add bar, history retention & clear, pointer hover" {
+    let st = HistoryUiState.new()
+    let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.cmd_shift())
+    st.tab = WindowTab.Vocabulary
+    provide { ui.WindowHost } {
+        assert companion_handle_event(mut st, snap, ckey(13i32)) == .None
+        let _ = companion_handle_event(mut st, snap, ctxt(111i32))
+        let _ = companion_handle_event(mut st, snap, ctxt(107i32))
+        assert st.vocab_spoken.value == "ok" && st.vocab_focus == VocabField.Spoken
+        let _ = companion_handle_event(mut st, snap, ckey(9i32))
+        let _ = companion_handle_event(mut st, snap, ctxt(75i32))
+        assert st.vocab_replace.value == "K" && st.vocab_focus == VocabField.Replace
+        assert companion_handle_event(mut st, snap, ckey(13i32)) == .AddReplacement
+        let _ = companion_handle_event(mut st, snap, ckey(127i32))
+        assert st.vocab_replace.value == ""
+        let lay = vocab_layout(st)
+        assert companion_handle_event(mut st, snap, ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0, a: ((lay.spoken.x + 4.0) * 16.0).to_i32(), b: ((lay.spoken.y + 4.0) * 16.0).to_i32(), t_ns: 0 }) == .None && st.vocab_focus == VocabField.Spoken
+        let _ = companion_handle_event(mut st, snap, ui.engine.HostEvent { kind: ui.engine.EV_UP, mods: 0, a: 0, b: 0, t_ns: 1 })
+        assert !st.pointer.mouse_down
+        assert vocab_click(mut st, lay.add_btn.x + 4.0, lay.add_btn.y + 4.0) == .AddReplacement
+        st.rules = parse_replacements_setting("open code=>OpenCode\nkit=>Kit")
+        let lay2 = vocab_layout(st)
+        let tr = vocab_trash_rect(group_row_rect(lay2.list, 1, DS_ROW_H))
+        assert vocab_click(mut st, tr.x + 12.0, tr.y + 12.0) == .DeleteReplacement { index: 1 }
+        assert companion_handle_event(mut st, snap, ckey(27i32)) == .None && st.vocab_spoken.value == ""
+        assert companion_handle_event(mut st, snap, ckey(27i32)) == .Close
+
+        // History action bar: retention capsule and a two-step Clear.
+        st.tab = WindowTab.History
+        let rows: Vec<TranscriptEntry> = [
+            TranscriptEntry { id: 1, created_ms: 0, raw_text: "a", final_text: "a", app_bundle: "app", model_name: "m", duration_ms: 100, asr_ms: 10, word_count: 1 },
+        ]
+        st.set_entries(move rows, 1, 1)
+        let seg = history_retention_rect(st)
+        assert history_click(mut st, seg.x + 6.0, seg.y + 8.0) == .SetRetention { retention: HistoryRetention.Off }
+        assert history_click(mut st, seg.x + seg.w - 6.0, seg.y + 8.0) == .SetRetention { retention: HistoryRetention.Forever }
+        let cl = history_clear_rect(st)
+        assert history_click(mut st, cl.x + 6.0, cl.y + 6.0) == .None && st.clear_confirm
+        let cancel = history_confirm_rect(st, 0)
+        let confirm = history_confirm_rect(st, 1)
+        assert cancel.x + cancel.w < confirm.x
+        assert history_click(mut st, confirm.x + 6.0, confirm.y + 6.0) == .ClearHistory && !st.clear_confirm
+
+        // Pointer tracking: moves set hover (and redraw); negative coordinates mean the pointer left.
+        st.dirty = false
+        assert companion_handle_event(mut st, snap, ui.engine.HostEvent { kind: ui.engine.EV_MOVE, mods: 0u32, a: 1600i32, b: 1280i32, t_ns: 0u64 }) == .None
+        assert st.pointer.pointer_inside && st.pointer.hover_x == 100.0 && st.dirty
+        assert st.pointer.on(ui.Rect.new(90.0, 70.0, 20.0, 20.0)) == Interact.Hover
+        // Stacked rows sharing an edge: only the lower one hovers.
+        assert st.pointer.on(ui.Rect.new(90.0, 60.0, 20.0, 20.0)) == Interact.Idle
+        let _ = companion_handle_event(mut st, snap, ui.engine.HostEvent { kind: ui.engine.EV_MOVE, mods: 0u32, a: -16i32, b: -16i32, t_ns: 0u64 })
+    }
+    assert !st.pointer.pointer_inside && st.pointer.on(ui.Rect.new(90.0, 70.0, 20.0, 20.0)) == Interact.Idle
+    assert CompanionDemo.parse("model,banner") is .Ok
+    assert CompanionDemo.parse("bogus") is .Err
+    assert parse_pointer_arg("420,180") is .Some
+}
+
+test "never-stuck hotkey: a chord that did not start the session stops it" {
+    // Hold ⌘⇧ while a session started elsewhere (menu bar, ctl) is active: press stops, release is silent.
+    let cm = HotkeyMatcher.new(HotkeyBinding.cmd_shift())
+    assert cm.step(.ModifiersChanged { mask: MOD_L_CMD | MOD_L_SHIFT, t_ns: 10 }, true) is HotkeyAction.Stop
+    assert cm.step(.ModifiersChanged { mask: MOD_L_CMD, t_ns: 20 }, false) == .None
+    assert cm.step(.ModifiersChanged { mask: 0, t_ns: 30 }, false) == .None
+    // Next ordinary press starts again.
+    assert cm.step(.ModifiersChanged { mask: MOD_L_CMD | MOD_L_SHIFT, t_ns: 40 }, false) is HotkeyAction.Start
+    // Modifier+key Hold chord: the stop-press's key-up stays silent.
+    let kb = HotkeyBinding.from_preset("custom:ctrl+opt+K") ?? HotkeyBinding.cmd_shift()
+    let km = HotkeyMatcher.new(kb)
+    assert km.step(.KeyDown { code: 40u16, mask: MOD_L_CTRL | MOD_L_OPT, is_repeat: false, t_ns: 50 }, true) is HotkeyAction.Stop
+    assert km.step(.KeyUp { code: 40u16, mask: MOD_L_CTRL | MOD_L_OPT, t_ns: 60 }, false) == .None
+    // Switching to Tap mid-session: the very next tap stops.
+    let tm = HotkeyMatcher.synced(HotkeyBinding { opt: .Right, mode: .Tap }, true)
+    assert tm.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: 70 }, true) == .None
+    assert tm.step(.ModifiersChanged { mask: 0, t_ns: 80 }, true) is HotkeyAction.Stop
+}
+
+test "live words never float above the pill; only errors do" {
+    let sc = DotScope.new(ScopeTuning.default())
+    for _ in 0..12u64 { let _ = sc.step(1.0 / 120.0, .Listening, 0.5) }
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+    build_single_pill_frame(mut fb, mut tb, sc, ScopeStyle.HexPearl, 380.0, 104.0, 2.0, .OverlayCaptionAbove, "hello world")
+    assert fb.runs.len() == 0
+}
+
+test "App icon picker keeps each choice addressable and restores the original" {
+    let st = HistoryUiState.new()
+    let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.cmd_shift())
+    provide { ui.WindowHost } {
+        let _ = companion_handle_event(mut st, snap, ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 1, a: 50, b: 0, t_ns: 0 })
+        assert st.tab is .AppIcon
+        assert app_icon_name(app_icon_index("no-longer-available")) == "Ruby"
+        assert app_icon_name(app_icon_index("systole")) == "Ruby"
+        assert app_icon_name(app_icon_index("vermilion")) == "Ruby"
+        assert app_icon_name(app_icon_index("porcelain")) == "Ruby"
+        let sr = sidebar_search_rect()
+        assert companion_handle_event(mut st, snap, ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0, a: ((sr.x + 12.0) * 16.0).to_i32(), b: ((sr.y + 12.0) * 16.0).to_i32(), t_ns: 0 }) == .FindOpened
+        assert st.find.open && !st.pointer.mouse_down
+        st.find.close()
+        // Sidebar row boundary is half-open, matching Pointer.on hover.
+        assert sidebar_hit(60.0, DS_NAV_TOP + DS_NAV_ROW_H) == .Some(WindowTab.AppIcon)
+        st.page_scroll = appearance_icon_scroll_for(appearance_pill_mode(snap))
+        for width in [620.0f32, DS_WINDOW_W] {
+            st.width = width
+            st.height = if width == DS_WINDOW_W { 840.0 } else { DS_WINDOW_H }
+            for i in 0..APP_ICON_COUNT {
+                let card = icon_cell(st, appearance_pill_mode(snap), i)
+                assert card.x >= pane_content_x(width)
+                assert card.x + card.w <= pane_content_x(width) + pane_content_w(width)
+                assert card.y >= DS_PAGE_CLIP_Y && card.y + card.h < st.height
+                assert app_icon_index(app_icon_slug(i)) == i
+                st.app_icon = (i + 1) % APP_ICON_COUNT
+                let click = ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0, a: ((card.x + card.w * 0.5) * 16.0).to_i32(), b: ((card.y + card.h * 0.5) * 16.0).to_i32(), t_ns: 0 }
+                assert companion_handle_event(mut st, snap, click) == .SetAppIcon { index: i }
+                let up = click
+                up.kind = ui.engine.EV_UP
+                assert companion_handle_event(mut st, snap, up) == .None
+                st.app_icon = i
+                assert companion_handle_event(mut st, snap, click) == .None
+                assert companion_handle_event(mut st, snap, up) == .None
+            }
+        }
+        assert companion_handle_event(mut st, snap, ckey(63235)) == .SetAppIcon { index: 0 }
+        assert companion_handle_event(mut st, snap, ckey(63234)) == .SetAppIcon { index: 3 }
+        let arrow = icon_arrow(st, appearance_pill_mode(snap), true)
+        assert icon_click(st, appearance_pill_mode(snap), arrow.x + 22.0, arrow.y + 22.0) == .SetAppIcon { index: 0 }
+        st.app_icon = 0
+        assert companion_handle_event(mut st, snap, ckey(63234)) == .SetAppIcon { index: 4 }
+        assert companion_handle_event(mut st, snap, ckey(27)) == .Close
+    }
+}
+
+test "Appearance changes the accent independently of the chosen mark and shortcut" {
+    let st = HistoryUiState.new()
+    st.tab = .AppIcon
+    let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.cmd_shift())
+    // Live Words keeps the Window card above the fold on the default window.
+    snap.live_preview = true
+    let seg = row_segmented_rect(theme_row(st, appearance_pill_mode(snap)), theme_labels())
+    let y = seg.y + seg.h * 0.5
+    assert !st.blood_theme && app_icon_name(st.app_icon) == "Ruby"
+    assert icon_click(st, appearance_pill_mode(snap), seg.x + 10.0, y) == .None
+    assert icon_click(st, appearance_pill_mode(snap), seg.x + seg.w - 10.0, y) == .SetBloodTheme { enabled: true }
+    st.blood_theme = true
+    assert icon_click(st, appearance_pill_mode(snap), seg.x + 10.0, y) == .SetBloodTheme { enabled: false }
+    provide { ui.WindowHost } {
+        assert companion_handle_event(mut st, snap, ckey(63235)) == .SetAppIcon { index: 1 }
+    }
+    for glass in [false, true] {
+        st.opaque_sidebar = !glass
+        st.blood_theme = false
+        let normal = companion_palette(st)
+        st.blood_theme = true
+        let blood = companion_palette(st)
+        assert normal.accent.b > normal.accent.r && blood.accent.r > blood.accent.b
+        assert normal.accent_ink.b > normal.accent_ink.r && blood.accent_ink.r > blood.accent_ink.b
+        assert normal.control_thumb.r == blood.control_thumb.r
+    }
+}
+
+test "The gallery keeps the committed icon on hover with no dwell or magnification" {
+    let st = HistoryUiState.new()
+    st.tab = .AppIcon
+    st.app_icon = 2
+    let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.cmd_shift())
+    let dt = 1.0f32 / 120.0
+    let _ = st.step_anim(dt, snap)
+    let cell = icon_cell(st, appearance_pill_mode(snap), 3)
+    let over = ui.engine.HostEvent { kind: ui.engine.EV_MOVE, mods: 0, a: ((cell.x + cell.w * 0.5) * 16.0).to_i32(), b: ((cell.y + cell.h * 0.5) * 16.0).to_i32(), t_ns: 0 }
+    provide { ui.WindowHost } {
+        assert companion_handle_event(mut st, snap, over) == .None
+        for _ in 0..12u64 { let _ = st.step_anim(dt, snap) }
+        assert st.app_icon == 2 && st.app_icon == 2
+        assert st.gallery.shown == 2
+        assert companion_handle_event(mut st, snap, ckey(63235)) == .SetAppIcon { index: 3 }
+    }
+    st.app_icon = 3
+    let _ = st.step_anim(dt, snap)
+    assert st.app_icon == 3 && st.gallery.shown == 3
+}
+
+test "icon shelf selects on mouse-down and the current icon is inert" {
+    let st = HistoryUiState.new()
+    st.tab = .AppIcon
+    let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.cmd_shift())
+    st.page_scroll = appearance_icon_scroll_for(appearance_pill_mode(snap))
+    let cell = icon_cell(st, appearance_pill_mode(snap), 1)
+    let ev = ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0, a: ((cell.x + 20.0) * 16.0).to_i32(), b: ((cell.y + 20.0) * 16.0).to_i32(), t_ns: 0 }
+    provide { ui.WindowHost } {
+        assert companion_handle_event(mut st, snap, ev) == .SetAppIcon { index: 1 }
+        ev.kind = ui.engine.EV_UP
+        assert companion_handle_event(mut st, snap, ev) == .None
+        // Clicking the icon that is already selected does nothing.
+        st.app_icon = 1
+        ev.kind = ui.engine.EV_DOWN
+        assert companion_handle_event(mut st, snap, ev) == .None
+        // Release over another cell never commits it.
+        ev.a = ((icon_cell(st, appearance_pill_mode(snap), 4).x + 20.0) * 16.0).to_i32()
+        ev.kind = ui.engine.EV_UP
+        assert companion_handle_event(mut st, snap, ev) == .None && st.app_icon == 1
+        ev.kind = ui.engine.EV_DOWN
+        assert companion_handle_event(mut st, snap, ev) == .SetAppIcon { index: 4 }
+    }
+}
+
+test "tab switches reuse loaded Meetings and Captures lists and keep the Appearance stage seeded" {
+    let st = HistoryUiState.new()
+    let _ = set_tab(mut st, .Meetings)
+    assert st.meetings.needs_refresh && st.dirty && !companion_needs_tab_scan(st)
+    st.dirty = false
+    assert companion_needs_tab_scan(st)
+    st.meetings.needs_refresh = false
+    st.meetings.loaded_once = true
+    let _ = set_tab(mut st, .Captures)
+    st.captures.needs_refresh = false
+    st.captures.loaded_once = true
+    st.appearance.seeded = true
+    let _ = set_tab(mut st, .AppIcon)
+    let _ = set_tab(mut st, .Meetings)
+    assert !st.meetings.needs_refresh
+    let _ = set_tab(mut st, .Captures)
+    assert !st.captures.needs_refresh && st.appearance.seeded
+    st.dirty = false
+    assert !companion_needs_tab_scan(st)
+}
+
+test "a search caret owns editing commands without stealing row shortcuts from the list" {
+    provide { ui.WindowHost } {
+        let st = HistoryUiState.new()
+        let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.cmd_shift())
+        st.tab = .History
+        st.set_entries(sample_history_entries("demo", 0), 3, 34)
+        let key = ckey('c')
+        key.mods = 1
+        assert companion_handle_event(mut st, snap, key) == .CopySelected
+        key.a = 'f'
+        assert companion_handle_event(mut st, snap, key) == .None && st.search_focus
+        assert companion_handle_event(mut st, snap, ctxt('a')) == .QueryChanged
+        assert companion_handle_event(mut st, snap, ctxt('c')) == .QueryChanged
+        assert companion_handle_event(mut st, snap, ckey(0xf702)) == .None
+        assert companion_handle_event(mut st, snap, ctxt('b')) == .QueryChanged
+        assert st.query.value == "abc"
+        key.a = 'z'
+        assert companion_handle_event(mut st, snap, key) == .QueryChanged && st.query.value == "ac"
+        key.mods = 3
+        assert companion_handle_event(mut st, snap, key) == .QueryChanged && st.query.value == "abc"
+        key.mods = 1
+        key.a = 'a'
+        assert companion_handle_event(mut st, snap, key) == .None && st.query.selected() == "abc"
+        key.a = 'c'
+        assert companion_handle_event(mut st, snap, key) == .None
+        assert companion_handle_event(mut st, snap, ckey(27)) == .QueryChanged && !st.search_focus
+        assert companion_handle_event(mut st, snap, key) == .CopySelected
+    }
+}
+
+test "one field owns the composition and the other keeps its own undo stack" {
+    provide { ui.WindowHost } {
+        let st = HistoryUiState.new()
+        let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.cmd_shift())
+        st.tab = .Vocabulary
+        st.vocab_mode = .Snippets
+        st.vocab_spoken.set("greeting")
+        st.vocab_spoken.select_all()
+        st.vocab_spoken.preedit("こん", 6, 6)
+        assert companion_handle_event(mut st, snap, ckey(9)) == .None
+        assert st.vocab_spoken.marked_line.len() == 0 && st.vocab_spoken.value == "greeting"
+        assert companion_handle_event(mut st, snap, ctxt(0xe9)) == .None
+        assert companion_handle_event(mut st, snap, ckey(13)) == .AddSnippet
+        let z = ckey('z')
+        z.mods = 1
+        assert companion_handle_event(mut st, snap, z) == .None && st.vocab_replace.value.len() == 0
+        assert st.vocab_spoken.value == "greeting"
+        let sh = ui.Window.headless_with(ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {}, ui.Capabilities.from_bits(ui.CAP_A11Y))
+        st.layout_fields(0)
+        st.sync_fields(mut sh)
+        assert sh.a11y_nodes.len() == 2 && sh.a11y_focus == AX_REPLACE
+        let _ = set_tab(mut st, .General)
+        st.sync_fields(mut sh)
+        assert sh.a11y_removed.len() == 2 && sh.a11y_focus == 0
+    }
+}
+
+test "editing an existing replacement keeps its slot, boundary mode, add draft and dictionary in sync" {
+    let ok = provide { std.sys.Host, ui.WindowHost } {
+        (try {
+            let db = history_open_memory()?
+            defer { bsqlite.Database.close(move db) }
+            let st = HistoryUiState.new()
+            st.tab = .Vocabulary
+            let machine = DictationMachine.new(DictationConfig.default())
+            let snap = SettingsSnap.of(.HexPearl, HotkeyBinding.cmd_shift())
+            st.rules = parse_replacements_setting("open code=>OpenCode\n~git=>Git\nweb kit=>WebKit")
+            st.vocab_spoken.set("another draft")
+            let lay = vocab_layout(st)
+            let row = group_row_rect(lay.list, 1, DS_ROW_H)
+            assert vocab_click(mut st, lay.replace.x + 4.0, row.y + 16.0) == .None
+            assert st.vocab_focus == .Replace && st.vocab_replace.selected() == "Git"
+            assert companion_handle_event(mut st, snap, ctxt('X')) == .None
+            assert st.vocab_replace.value == "X"
+            assert companion_handle_event(mut st, snap, ckey(9)) == .None
+            st.vocab_spoken.set("hub")
+            assert companion_handle_event(mut st, snap, ckey(13)) == .AddReplacement
+            commit_replacement(mut st, mut machine, mut db)
+            assert st.vocab_edit is .None && st.vocab_spoken.value == "another draft"
+            assert st.rules.len() == 3 && st.rules[1].find == "hub" && !st.rules[1].whole_word
+            assert apply_replacements("open code github web kit", machine.replacements.view_of()) == "OpenCode gitX WebKit"
+            let saved = history_load_replacements(mut db)
+            assert serialize_replacements_setting(saved.view_of()) == "open code=>OpenCode\n~hub=>X\nweb kit=>WebKit"
+            true
+        }).ok() ?? false
+    }
+    assert ok
+}
+
+test "duplicate and stale renames never replace a different rule and Escape restores the draft" {
+    let st = HistoryUiState.new()
+    st.tab = .Vocabulary
+    st.rules = parse_replacements_setting("open code=>OpenCode\npara keet=>Parakeet")
+    st.vocab_spoken.set("draft")
+    st.edit_vocab_row(1, .Spoken)
+    st.vocab_spoken.set("OPEN CODE")
+    assert !st.validate_vocab() && st.status_note.len() > 0
+    st.switch_vocab(.Snippets)
+    assert st.vocab_mode is .Replacements
+    st.vocab_spoken.set("other")
+    st.rules = parse_replacements_setting("open code=>OpenCode\nremote=>Remote")
+    assert !st.validate_vocab()
+    assert vocab_key(mut st, 27) == .None
+    assert st.vocab_edit is .None && st.vocab_spoken.value == "draft" && st.rules[1].find == "remote"
+    st.switch_vocab(.Snippets)
+    assert st.vocab_spoken.value == ""
+    let imp = vocab_import_rect(st.width)
+    assert vocab_click(mut st, imp.x + 6.0, imp.y + 10.0) == .None
+    st.vocab_spoken.set("my email")
+    st.switch_vocab(.Replacements)
+    assert st.vocab_spoken.value == "draft"
+}
+
+test "a scrolled inline edit keeps focus on the row and a failed write leaves it editable" {
+    let ok = provide { std.sys.Host } {
+        (try {
+            let db = history_open_memory()?
+            defer { bsqlite.Database.close(move db) }
+            let st = HistoryUiState.new()
+            st.tab = .Vocabulary
+            let machine = DictationMachine.new(DictationConfig.default())
+            for i in 0..50u64 { st.rules.push(Replacement { find: "word ${i}", replace: "old" }) }
+            st.edit_vocab_row(48, .Replace)
+            let row = active_vocab_layout(st)
+            assert row.replace.y + row.replace.h <= st.height && st.page_scroll > 0.0
+            assert vocab_key(mut st, 9) == .None && active_vocab_layout(st).spoken.y == row.spoken.y
+            st.vocab_replace.set("new")
+            let _ = db.exec("DROP TABLE settings")?
+            commit_replacement(mut st, mut machine, mut db)
+            assert st.vocab_edit is .Some && st.vocab_replace.value == "new" && st.status_note.len() > 0
+            assert machine.replacements.len() == 0 && st.rules[48].replace == "old"
+            true
+        }).ok() ?? false
+    }
+    assert ok
+}
+
+test "editing a snippet updates the active expansion and preserves escaped delimiters" {
+    let ok = provide { std.sys.Host } {
+        (try {
+            let db = history_open_memory()?
+            defer { bsqlite.Database.close(move db) }
+            let st = HistoryUiState.new()
+            st.tab = .Vocabulary
+            st.vocab_mode = .Snippets
+            st.snippets = parse_snippets_setting("greet=>Hello\nbye=>Goodbye")
+            let active: Vec<VoiceSnippet> = []
+            st.edit_vocab_row(0, .Replace)
+            st.vocab_replace.set("")
+            commit_snippets(mut st, mut active, mut db, .None)
+            assert st.vocab_edit is .Some && active.len() == 0
+            st.vocab_replace.set("Hello; welcome")
+            commit_snippets(mut st, mut active, mut db, .None)
+            assert active.len() == 2 && active[0].expansion == "Hello; welcome"
+            let stored = history_get_setting(mut db, "snippets")? ?? ""
+            assert parse_snippets_setting(stored)[0].expansion == "Hello; welcome"
+            assert st.snippets[1].trigger == "bye" && st.vocab_edit is .None
+            true
+        }).ok() ?? false
+    }
+    assert ok
+}
+
+test "modal scrim softens in Light mode and pane titles clamp clear of header accessories" {
+    assert Palette.light().modal_scrim.a < Palette.dark().modal_scrim.a
+    assert pane_header_title_w(300.0, 900.0) == 210.0
+    assert pane_header_title_w(300.0, 400.0) == 100.0 - DS_SPACE_2
+    // Narrow windows: the accessory starts left of the title, so the width bottoms out at zero.
+    assert pane_header_title_w(300.0, 250.0) == 0.0
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+    let full = ui.Rect.new(0.0, 0.0, 420.0, 320.0)
+    draw_pane_header_bounded(mut fb, mut tb, 420.0, 300.0, 250.0, full, WindowTab.History, Palette.light())
+    assert fb.runs.len() == 1
+}
+
+test "shared add bar keeps fields, arrow slot and Add button disjoint" {
+    let widths: Vec<f32> = [520.0, DS_WINDOW_W, 1400.0]
+    for w in widths {
+        for k in 0..2u64 {
+            let has_arrow = k == 1
+            let gap = if has_arrow { DS_ADD_ARROW_W + DS_SPACE_2 * 2.0 } else { DS_SPACE_2 }
+            let b = add_bar_layout(w, gap, has_arrow)
+            assert b.left.w > 0.0 && b.left.w == b.right.w
+            assert b.left.x >= b.bar.x && b.left.x + b.left.w <= b.arrow_x
+            let arrow_end = if has_arrow { b.arrow_x + DS_ADD_ARROW_W } else { b.arrow_x }
+            assert arrow_end <= b.right.x && b.right.x + b.right.w + DS_SPACE_3 <= b.add_btn.x + 0.001
+            assert b.add_btn.x + b.add_btn.w <= b.bar.x + b.bar.w
+            assert b.left.y >= b.bar.y && b.left.y + b.left.h <= b.bar.y + b.bar.h
+        }
+        // Vocabulary and Modes keep their exact pre-refactor geometry.
+        let st = HistoryUiState.new()
+        st.width = w
+        let v = vocab_layout(st)
+        assert v.arrow_x == v.spoken.x + v.spoken.w + DS_SPACE_2 && v.replace.x == v.arrow_x + DS_ADD_ARROW_W + DS_SPACE_2
+        let m = modes_add_layout(w)
+        assert m.right.x == m.left.x + m.left.w + DS_SPACE_2 && m.add.x == v.add.x && m.add.w == v.add.w && m.add_btn.x == v.add_btn.x
+    }
+}
+
+test "a Labs field Pass never reaches blurred vocab fields and AX focus reaches every described field" {
+    provide { ui.WindowHost } {
+        let st = HistoryUiState.new()
+        let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.cmd_shift())
+        st.vocab_spoken.set("secret phrase")
+        st.vocab_spoken.select_all()
+        st.tab = .Labs
+        st.focus_labs_field(1u8)
+        assert st.labs_ui.focus_slot == 1u8 && st.editing()
+        st.dirty = false
+        st.fields_dirty = false
+        // The empty Labs selection passes Cmd+C; it must not copy the selected vocab text.
+        let copy = ckey('c')
+        copy.mods = 1
+        assert companion_handle_event(mut st, snap, copy) == .None
+        assert !st.fields_dirty && !st.dirty
+        assert st.vocab_spoken.selected() == "secret phrase" && st.labs_ui.focus_slot == 1u8
+        // VoiceOver focus and press reach the Labs, Modes and rename fields sync_fields describes.
+        assert companion_handle_event(mut st, snap, cax(AX_LABS_CLIP, ui.engine.A11Y_ACT_FOCUS)) == .None
+        assert st.labs_ui.focus_slot == 2u8
+        assert companion_handle_event(mut st, snap, cax(AX_LABS_SIG, ui.engine.A11Y_ACT_PRESS)) == .None
+        assert st.labs_ui.focus_slot == 1u8
+        st.tab = .Modes
+        assert companion_handle_event(mut st, snap, cax(AX_MODE_RIGHT, ui.engine.A11Y_ACT_FOCUS)) == .None
+        assert st.modes.focus_right
+        assert companion_handle_event(mut st, snap, cax(AX_MODE_LEFT, ui.engine.A11Y_ACT_FOCUS)) == .None
+        assert !st.modes.focus_right
+        st.tab = .Meetings
+        st.width = 400.0
+        st.meetings.subview = .Recordings
+        st.meetings.detail_open = true
+        st.meetings.renaming = true
+        st.dirty = false
+        st.fields_dirty = false
+        assert companion_handle_event(mut st, snap, cax(AX_MEETING_TITLE, ui.engine.A11Y_ACT_FOCUS)) == .None
+        assert st.dirty && st.fields_dirty
+    }
+}
+
+test "History arrows, Home/End and Page keys move the selection through shared nav" {
+    provide { ui.WindowHost } {
+        let st = HistoryUiState.new()
+        let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.cmd_shift())
+        st.tab = .History
+        st.set_entries(sample_history_entries("demo", 0), 3, 34)
+        let n = st.entries.len()
+        assert n >= 3 && st.selected_idx == 0
+        assert companion_handle_event(mut st, snap, ckey(63233)) == .None && st.selected_idx == 1
+        assert companion_handle_event(mut st, snap, ckey(63232)) == .None && st.selected_idx == 0
+        assert companion_handle_event(mut st, snap, ckey(63275)) == .None && st.selected_idx == n - 1
+        assert companion_handle_event(mut st, snap, ckey(63276)) == .None && st.selected_idx < n - 1
+        assert companion_handle_event(mut st, snap, ckey(63273)) == .None && st.selected_idx == 0
+        // history_key no longer owns a second copy of the arrow arms.
+        assert history_key(mut st, 63233i32, false) == .None && st.selected_idx == 0
+    }
+}
+
+test "nearest_beam_rows matches squared distance, tie order, slope choice and empty range" {
+    let flat_y: Vec<f32> = [2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0]
+    let flat_b: Vec<f32> = [0.2, 0.3, 0.4, 0.9, 0.5, 0.6, 0.7]
+    let (d0, b0) = nearest_beam_rows(flat_y.view_of(), flat_b.view_of(), 0, 0, 0, 6)
+    assert std.f32.abs(d0[0] - 4.0) < 1.0e-5 && std.f32.abs(d0[1] - 1.0) < 1.0e-5
+    assert std.f32.abs(d0[2]) < 1.0e-5 && std.f32.abs(d0[3] - 1.0) < 1.0e-5
+    assert b0[0] == 0.2f32 && b0[1] == 0.2f32 && b0[2] == 0.2f32 && b0[3] == 0.2f32
+
+    // At col 1, segments 2 and 3 meet at x = 1; non-zero row distances tie in f32 so the first segment wins.
+    let (d1, b1) = nearest_beam_rows(flat_y.view_of(), flat_b.view_of(), 1, 1, 0, 6)
+    assert std.f32.abs(d1[0] - 1.0) < 1.0e-5 && std.f32.abs(d1[1]) < 1.0e-5
+    assert std.f32.abs(d1[2] - 1.0) < 1.0e-5 && std.f32.abs(d1[3] - 4.0) < 1.0e-5
+    assert b1[0] == 0.4f32 && b1[2] == 0.4f32 && b1[3] == 0.4f32
+
+    // Steep segment 3 rises from y = 0 to y = 3 starting at x = 1, winning upper lanes over flat segment 2.
+    let step_y: Vec<f32> = [0.0, 0.0, 0.0, 0.0, 3.0, 3.0, 3.0]
+    let step_b: Vec<f32> = [0.1, 0.2, 0.25, 0.75, 0.5, 0.6, 0.7]
+    let (ds, bs) = nearest_beam_rows(step_y.view_of(), step_b.view_of(), 1, 0, 2, 4)
+    assert std.f32.abs(ds[0]) < 1.0e-5
+    assert std.f32.abs(ds[1] - (1.0f32 / 82.0)) < 1.0e-4 && bs[1] == 0.75f32
+    assert std.f32.abs(ds[2] - (4.0f32 / 82.0)) < 1.0e-4 && bs[2] == 0.75f32
+    assert std.f32.abs(ds[3] - (9.0f32 / 82.0)) < 1.0e-4 && bs[3] == 0.75f32
+
+    // Empty range leaves sentinel 1e9 distance and seeds brightness from bright[col * SCOPE_SUB].
+    let (de, be) = nearest_beam_rows(flat_y.view_of(), flat_b.view_of(), 1, 0, 2, 2)
+    assert de[0] == 1.0e9f32 && de[3] == 1.0e9f32
+    assert be[0] == flat_b[SCOPE_SUB] && be[3] == flat_b[SCOPE_SUB]
+}
+
+test "draw_modal_header paints TextField caret, selection, and clips long queries before Esc" {
+    provide { ui.WindowHost } {
+        let pal = Palette.dark()
+        let card = ui.Rect.new(40.0, 24.0, 320.0, 260.0)
+        let q_rect = modal_header_field_rect(card)
+        let esc_x = card.x + card.w - 44.0
+        assert q_rect.x + q_rect.w < esc_x
+        let font = ui.FieldFont { size: MODAL_FIELD_FONT_PT, face: ui.FACE_REGULAR }
+
+        let field = ui.TextField {}
+        field.set("alpha beta")
+        field.layout(0, font, q_rect.w)
+        let fb_off = ui.engine.FrameBuffers.new()
+        let tb_off: Vec<u8> = []
+        draw_modal_header(mut fb_off, mut tb_off, card, "magnifyingglass", field, .Inactive, "Search", pal.label_tertiary, pal)
+        let fb_on = ui.engine.FrameBuffers.new()
+        let tb_on: Vec<u8> = []
+        draw_modal_header(mut fb_on, mut tb_on, card, "magnifyingglass", field, .Visible, "Search", pal.label_tertiary, pal)
+        assert fb_on.quads.len() == fb_off.quads.len() + 1
+
+        field.select(0, 5)
+        field.layout(0, font, q_rect.w)
+        let fb_sel = ui.engine.FrameBuffers.new()
+        let tb_sel: Vec<u8> = []
+        draw_modal_header(mut fb_sel, mut tb_sel, card, "magnifyingglass", field, .Visible, "Search", pal.label_tertiary, pal)
+        assert fb_sel.quads.len() == fb_off.quads.len() + 1
+
+        let long_q = "search query long enough to scroll horizontally well past the trailing escape keycap chip"
+        field.set(long_q)
+        field.select(long_q.len(), long_q.len())
+        field.layout(0, font, q_rect.w)
+        assert field.caret_x() <= q_rect.w
+        let fb_long = ui.engine.FrameBuffers.new()
+        let tb_long: Vec<u8> = []
+        draw_modal_header(mut fb_long, mut tb_long, card, "magnifyingglass", field, .Visible, "Search", pal.label_tertiary, pal)
+        let saw_query_run = false
+        for r in fb_long.runs {
+            if r.byte_len.to_u64() == long_q.len() {
+                let c = std.simd.f32x4.to_array(r.clip)
+                assert c[0] == q_rect.x && c[1] == q_rect.y && c[2] == q_rect.w && c[3] == q_rect.h
+                assert c[0] + c[2] < esc_x
+                saw_query_run = true
+            }
+        }
+        assert saw_query_run
+
+        // layout_fields shapes open Find and Shortcuts modal fields at MODAL_FIELD_FONT_PT.
+        let st = HistoryUiState.new()
+        st.find.open_reset()
+        st.find.field.set(long_q)
+        st.find.field.select(long_q.len(), long_q.len())
+        st.shortcuts.open_reset()
+        st.shortcuts.field.set(long_q)
+        st.shortcuts.field.select(long_q.len(), long_q.len())
+        st.layout_fields(0)
+        assert st.find.field.caret_x() <= modal_header_field_rect(find_popover_card(st.width, st.height)).w
+        assert st.shortcuts.field.caret_x() <= modal_header_field_rect(shortcuts_sheet_card(st.width, st.height)).w
+    }
+}
+
+test "Find and Shortcuts modals clear window_active and stop caret blink on blur" {
+    provide { ui.WindowHost } {
+        let st = HistoryUiState.new()
+        let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.cmd_shift())
+        let blur = ui.engine.HostEvent { kind: ui.engine.EV_BLUR, mods: 0, a: 0, b: 0, t_ns: 0 }
+        st.find.open_reset()
+        assert !st.tick_blink(1_000_000_000) && st.tick_blink(1_600_000_000)
+        st.dirty = false
+        assert companion_handle_event(mut st, snap, blur) == .None && !st.window_active && st.dirty && st.find.open
+        st.dirty = false
+        assert !st.tick_blink(2_200_000_000) && !st.tick_blink(2_800_000_000) && !st.dirty && st.blink.focus(st.window_active) is .Inactive
+        let focus = ui.engine.HostEvent { kind: ui.engine.EV_FOCUS, mods: 0, a: 0, b: 0, t_ns: 0 }
+        assert companion_handle_event(mut st, snap, focus) == .None && st.window_active && st.dirty && st.blink.focus(st.window_active) is .Visible && !st.tick_blink(3_000_000_000) && st.tick_blink(3_600_000_000)
+        assert companion_handle_event(mut st, snap, ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 1, a: 47, b: 0, t_ns: 0 }) == .None && st.shortcuts.open && !st.find.open
+        assert companion_handle_event(mut st, snap, blur) == .None && !st.window_active && !st.tick_blink(4_200_000_000) && !st.tick_blink(4_800_000_000)
+    }
+}

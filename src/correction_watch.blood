@@ -1,0 +1,185 @@
+/// Passive post-paste correction detector ("Learn from your corrections").
+/// ~4.5 seconds after a dictation lands, an off-thread AX snapshot compares the user's text against
+/// what Blood Hex pasted. If the user fixed 1–2 contiguous words (e.g. `"blood hacks"` -> `"Blood Hex"`),
+/// surfaces a quiet one-click "Add to Vocabulary" suggestion in History. Zero OS imports.
+namespace hex
+
+priv const CORRECTION_CHECK_DELAY_NS: u64 = 4_500_000_000
+
+priv struct VocabSuggestion {
+    wrong: str
+    right: str
+    entry_id: i64
+}
+
+pub struct CorrectionWatch {
+    priv pending: bool = false
+    priv inflight: bool = false
+    priv entry_id: i64 = 0
+    priv pasted_text: str = ""
+    priv app_bundle: str = ""
+    priv check_at_ns: u64 = 0
+}
+
+pub fn CorrectionWatch.new() -> CorrectionWatch {
+    CorrectionWatch {}
+}
+
+pub fn CorrectionWatch.arm(mut cw: CorrectionWatch, entry_id: i64, pasted: str, app_bundle: str, now_ns: u64) {
+    let trimmed = pasted.trim()
+    if trimmed.len() < 3 || trimmed.len() > 240 {
+        cw.clear()
+        return
+    }
+    cw.pending = true
+    cw.inflight = false
+    cw.entry_id = entry_id
+    cw.pasted_text = trimmed.clone()
+    cw.app_bundle = app_bundle.clone()
+    cw.check_at_ns = now_ns + CORRECTION_CHECK_DELAY_NS
+}
+
+pub fn CorrectionWatch.clear(mut cw: CorrectionWatch) {
+    cw.pending = false
+    cw.inflight = false
+    cw.entry_id = 0
+    cw.pasted_text = ""
+    cw.app_bundle = ""
+    cw.check_at_ns = 0
+}
+
+priv fn cw_clean_edge_punct(s: str) -> str {
+    let a: u64 = 0
+    let b: u64 = s.len()
+    while a < b && (s.byte(a) == '.' || s.byte(a) == ',' || s.byte(a) == '?' || s.byte(a) == '!' || s.byte(a) == ':' || s.byte(a) == ';' || s.byte(a) == '"' || s.byte(a) == '\'' || s.byte(a) == '(' || s.byte(a) == ')') {
+        a += 1
+    }
+    while b > a && (s.byte(b - 1) == '.' || s.byte(b - 1) == ',' || s.byte(b - 1) == '?' || s.byte(b - 1) == '!' || s.byte(b - 1) == ':' || s.byte(b - 1) == ';' || s.byte(b - 1) == '"' || s.byte(b - 1) == '\'' || s.byte(b - 1) == '(' || s.byte(b - 1) == ')') {
+        b -= 1
+    }
+    s[a..b].clone()
+}
+
+priv fn cw_split_words(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < s.len() {
+        while i < s.len() && (s.byte(i) == ' ' || s.byte(i) == '\t' || s.byte(i) == '\n' || s.byte(i) == '\r') { i += 1 }
+        let st = i
+        while i < s.len() && s.byte(i) != ' ' && s.byte(i) != '\t' && s.byte(i) != '\n' && s.byte(i) != '\r' { i += 1 }
+        if i > st {
+            let w = cw_clean_edge_punct(s[st..i])
+            if w.len() > 0 { out.push(w) }
+        }
+    }
+    out
+}
+
+priv fn cw_join_range(ws: [str], from: u64, to: u64) -> str {
+    let out = ""
+    for i in from..to {
+        if i > from { out.push(" ") }
+        out.push(ws[i])
+    }
+    out
+}
+
+priv fn cw_already_in_rules(wrong: str, rules: [Replacement]) -> bool {
+    for r in rules {
+        if std.text.eq_fold(r.find, wrong) { return true }
+    }
+    false
+}
+
+/// Compares `pasted` against editor text only (never the AX window title) and returns
+/// `.Some((wrong, right))` when the user made a clean 1–2 word spelling/term correction.
+priv fn detect_single_correction(pasted: str, current_text: str, existing: [Replacement]) -> Option<(str, str)> {
+    if pasted.len() == 0 || current_text.len() == 0 { return .None }
+    let pw = cw_split_words(pasted)
+    let cw = cw_split_words(current_text)
+    if pw.len() < 2 || cw.len() < 2 { return .None }
+    // One shared word is too weak to locate a short utterance in surrounding text.
+    if pw.len() == 2 && cw.len() != 2 { return .None }
+
+    // Find the best alignment window of `pw` inside `cw` by matching prefix & suffix anchor words.
+    let pn = pw.len()
+    let cn = cw.len()
+    let best_pref: u64 = 0
+    let best_suff: u64 = 0
+    let best_start: u64 = 0
+    let best_end: u64 = 0
+    let found = false
+
+    for start in 0..cn {
+        // Count exact-case prefix matches from `start` so casing fixes ("dotscope" -> "DotScope",
+        // "blood hacks" -> "Blood Hex") naturally stay inside the changed span.
+        let pref: u64 = 0
+        while pref < pn && start + pref < cn && pw[pref] == cw[start + pref] {
+            pref += 1
+        }
+        // The paste is still intact. Ignore weaker matches elsewhere in the editor.
+        if pref == pn { return .None }
+        // Try plausible window lengths around `pn` (differing by at most 2 words).
+        let min_len: u64 = if pn > 2 { pn - 2 } else { 1 }
+        let max_len: u64 = pn + 2
+        for wlen in min_len..(max_len + 1) {
+            if start + wlen > cn { break }
+            if wlen < pref { continue }
+            let suff: u64 = 0
+            while suff < pn - pref && suff < wlen - pref {
+                let pi = pn - 1 - suff
+                let ci = start + wlen - 1 - suff
+                if pw[pi] == cw[ci] {
+                    suff += 1
+                } else {
+                    break
+                }
+            }
+            let anchors = pref + suff
+            // Need at least 1 anchor word (and >= 2 when utterance has >= 3 words) so we never match random text.
+            let min_anchors: u64 = if pn >= 3 { 2 } else { 1 }
+            if anchors < min_anchors { continue }
+            let p_mid = pn - pref - suff
+            let c_mid = wlen - pref - suff
+            if p_mid >= 1 && p_mid <= 2 && c_mid >= 1 && c_mid <= 2 {
+                if !found || anchors > best_pref + best_suff {
+                    found = true
+                    best_pref = pref
+                    best_suff = suff
+                    best_start = start
+                    best_end = start + wlen
+                }
+            }
+        }
+    }
+
+    if !found { return .None }
+    // Pull in an immediately adjacent word whose capitalization was also corrected (e.g. "blood hacks" -> "Blood Hex").
+    let span_p0 = best_pref
+    let span_p1 = pn - best_suff
+    let span_c0 = best_start + best_pref
+    let span_c1 = best_end - best_suff
+    if span_p0 > 0 && span_c0 > best_start && (span_p1 - span_p0) < 2 && pw[span_p0 - 1] != cw[span_c0 - 1] {
+        span_p0 -= 1
+        span_c0 -= 1
+    }
+    if span_p1 < pn && span_c1 < best_end && (span_p1 - span_p0) < 2 && pw[span_p1] != cw[span_c1] {
+        span_p1 += 1
+        span_c1 += 1
+    }
+    let wrong = cw_join_range(pw.view_of(), span_p0, span_p1)
+    let right = cw_join_range(cw.view_of(), span_c0, span_c1)
+    if wrong.len() < 2 || right.len() < 2 || wrong.len() > 40 || right.len() > 40 { return .None }
+    if wrong == right { return .None }
+    if cw_already_in_rules(wrong, existing) { return .None }
+    // Ensure `wrong` and `right` are plausible ASR vs intended corrections (share at least 1 character or close length),
+    // never recommending a completely unrelated word replacement the user edited for meaning.
+    let wl = std.text.lower(wrong)
+    let rl = std.text.lower(right)
+    if wl != rl {
+        let max_d = (if wl.len() > rl.len() { wl.len() } else { rl.len() }) / 2 + 1
+        let d = bounded_edit_dist(wl, rl, max_d)
+        if d > max_d { return .None }
+    }
+    .Some((wrong, right))
+}

@@ -1,0 +1,352 @@
+/// What lightning does to a message of the practice: the bolts that strike it, the fire that eats
+/// it, and the ash and sparks that fly off. All of it follows from the strike's seed and age.
+namespace hex
+
+/// How long a message burns.
+priv const ONB_BURN: f32 = 0.95
+/// How much larger a message stands once its answer is in.
+priv const ONB_SWELL: f32 = 1.035
+/// The fire's quad kind, from `resources/icons/onboarding/guide.metal`.
+priv const QUAD_BURN: u32 = 12
+/// Room around a card for the fire's glow; the shader takes it off again.
+priv const BLEED: f32 = 40.0
+
+priv const STROKES: u32 = 3
+priv const LEADER_STEP: f32 = 0.0166667
+priv const STROKE_HOLD: f32 = 0.014
+priv const AFTERGLOW: f32 = 0.6
+priv const ASH: u32 = 150
+priv const SPARKS: u32 = 26
+/// How rough each halving of a bolt makes it, and how much of that changes from stroke to stroke.
+priv const ROUGHNESS: [f32; 6] = [0.55, 0.8, 1.0, 1.1, 1.2, 1.25]
+priv const SWAY: [f32; 6] = [0.25, 0.4, 0.6, 1.0, 1.0, 1.0]
+
+// --- Chance -----------------------------------------------------------------------------------
+
+@budget(max_heap_allocs: 0)
+priv fn onb_scramble(seed: u32, salt: u32) -> u32 {
+    let h = seed.wrapping_mul(0x9E3779B1u32) ^ salt.wrapping_mul(0x85EBCA77u32)
+    h = h ^ (h >> 15)
+    h = h.wrapping_mul(0x2C1B3C6Du32)
+    h = h ^ (h >> 12)
+    h = h.wrapping_mul(0x297A2D39u32)
+    h ^ (h >> 15)
+}
+
+/// A repeatable value in 0..1; the fire's shader works out the same ones.
+@budget(max_heap_allocs: 0)
+priv fn onb_hash(seed: u32, salt: u32) -> f32 { (onb_scramble(seed, salt) >> 8).to_f32() / 16777216.0 }
+
+@budget(max_heap_allocs: 0)
+priv fn chance(seed: u32, salt: u32, a: f32, b: f32) -> f32 { onb_mix(a, b, onb_hash(seed, salt)) }
+
+/// Seeds everything about the `n`th message's end.
+@budget(max_heap_allocs: 0)
+priv fn onb_strike_seed(n: u64) -> u32 { (n * 7919 + 13).to_u32() }
+
+// --- When things flash ------------------------------------------------------------------------
+
+/// When stroke `k` of a bolt follows the first.
+@budget(max_heap_allocs: 0)
+priv fn stroke_at(seed: u32, k: u32) -> f32 {
+    let t: f32 = 0.0
+    for i in 0..k { t += 0.045 + 0.065 * onb_hash(seed, 101 + i) }
+    t
+}
+
+/// How bright a stroke's core and its glow are `since` it struck.
+@budget(max_heap_allocs: 0)
+priv fn stroke_light(seed: u32, k: u32, since: f32) -> (f32, f32) {
+    if since < 0.0 || since >= AFTERGLOW { return (0.0, 0.0) }
+    let whole: f32 = if k == 0 { 1.0 } else { 0.55 + 0.4 * onb_hash(seed, 211 + k) }
+    let s = whole * (1.0 - onb_smooth((since - AFTERGLOW * 0.5) / (AFTERGLOW * 0.5)))
+    let core = if since < STROKE_HOLD { 1.0 } else { std.f32.exp(-(since - STROKE_HOLD) / 0.03) }
+    (s * core, 0.45 * s * std.f32.exp(-since / 0.065))
+}
+
+/// How far the bolt's leader has felt its way down `te` after it set off, before the stroke.
+@budget(max_heap_allocs: 0)
+priv fn leader(te: f32) -> Option<f32> {
+    if te < 0.0 || te >= ONB_HITSTOP { return .None }
+    let steps = std.f32.ceil(ONB_HITSTOP / LEADER_STEP)
+    .Some(min_f32((std.f32.floor(te / LEADER_STEP) + 1.0) / (steps + 1.0), 0.95))
+}
+
+/// How brightly the bolt lights up message `n`, `te` after it set off.
+@budget(max_heap_allocs: 0)
+priv fn onb_strike_light(n: u64, te: f32) -> f32 {
+    if leader(te) is .Some(along) { return 0.25 + 0.2 * along }
+    let seed = onb_strike_seed(n)
+    let most: f32 = 0.0
+    for k in 0..STROKES {
+        let (core, glow) = stroke_light(seed, k, te - ONB_HITSTOP - stroke_at(seed, k))
+        most = hex_dsp.f32_max(most, core + 0.6 * glow)
+    }
+    most
+}
+
+// --- Bolts ------------------------------------------------------------------------------------
+
+/// A crooked line of `n` stretches.
+priv struct OnbJag {
+    n: u64
+    /// How long it would be if it were straight.
+    span: f32
+    x: [f32; 65]
+    y: [f32; 65]
+}
+
+@budget(max_heap_allocs: 0)
+priv fn stray(level: u32, ix: u32, salt: u32, shape: u32, strike: u32) -> f32 {
+    let key = ix.wrapping_mul(0x9E3779B1u32) ^ level.wrapping_mul(0x85EBCA77u32) ^ salt
+    let fine = onb_hash(strike ^ key, 0x51EDu32) * 2.0 - 1.0
+    let bent = std.f32.pow(std.f32.abs(fine), 0.7)
+    onb_mix(onb_hash(shape ^ key, 0x2C1Bu32) * 2.0 - 1.0, if fine < 0.0 { -bent } else { bent }, SWAY[level.to_u64()])
+}
+
+/// A line from (`x0`, `y0`) to (`x1`, `y1`) broken `levels` times over: `shape` settles its rough
+/// course and `strike` the details.
+@budget(max_heap_allocs: 0)
+priv fn OnbJag.between(x0: f32, y0: f32, x1: f32, y1: f32, levels: u32, shape: u32, strike: u32, amplitude: f32) -> OnbJag {
+    let n = 1u64 << levels.to_u64()
+    let span = hex_dsp.f32_max(std.f32.hypot(x1 - x0, y1 - y0), 0.001)
+    let across: [f32; 65] = [0.0; 65]
+    let along: [f32; 65] = [0.0; 65]
+    for level in 0..levels {
+        let stride = n >> level.to_u64()
+        let reach = amplitude * span * stride.to_f32() / n.to_f32() * ROUGHNESS[level.to_u64()]
+        for ix in 0..(n / stride) {
+            let a = ix * stride
+            let mid = a + stride / 2
+            across[mid] = (across[a] + across[a + stride]) * 0.5 + stray(level, ix.to_u32(), 1, shape, strike) * reach
+            along[mid] = (along[a] + along[a + stride]) * 0.5 + stray(level, ix.to_u32(), 2, shape, strike) * reach * 0.22
+        }
+    }
+    let tx = (x1 - x0) / span
+    let ty = (y1 - y0) / span
+    let j = OnbJag { n, span, x: [0.0; 65], y: [0.0; 65] }
+    for i in 0..=n {
+        let u = i.to_f32() / n.to_f32()
+        j.x[i] = onb_mix(x0, x1, u) - ty * across[i] + tx * along[i]
+        j.y[i] = onb_mix(y0, y1, u) + tx * across[i] + ty * along[i]
+    }
+    j
+}
+
+/// The point `at` stretches along it.
+@budget(max_heap_allocs: 0)
+priv fn OnbJag.point(j: OnbJag, at: f32) -> (f32, f32) {
+    let i = std.num.min(hex_dsp.f32_max(at, 0.0).to_u64(), j.n - 1)
+    let u = ui.clamp01(at - i.to_f32())
+    (onb_mix(j.x[i], j.x[i + 1], u), onb_mix(j.y[i], j.y[i + 1], u))
+}
+
+/// Light along the line's first `upto` (0..1), as if the line were blurred by `sigma`.
+priv fn draw_jag_glow(mut fb: ui.engine.FrameBuffers, p: OnbPaint, j: OnbJag, upto: f32, sigma: f32, light: OnbLight, k: f32) {
+    if k < 0.004 { return }
+    let gap = j.span / j.n.to_f32()
+    let step = sigma * 1.15 / gap
+    // Round lights this far apart add up to one even line.
+    let ink = light.glare(k * 1.15 / 2.5066, p.c.dark)
+    let at: f32 = 0.0
+    while at <= j.n.to_f32() * upto {
+        let (x, y) = j.point(at)
+        fb.quads.push(onb_light(p, x, y, sigma, ink))
+        at += step
+    }
+}
+
+/// The line's first `upto` itself, `half` wide to either side and thinning along the way.
+priv fn draw_jag_core(mut fb: ui.engine.FrameBuffers, p: OnbPaint, j: OnbJag, upto: f32, half: f32, ink: simd<f16, 4>) {
+    let last = std.num.max((j.n.to_f32() * upto + 0.5).to_u64(), 1)
+    let was_a: (f32, f32) = (0.0, 0.0)
+    let was_b: (f32, f32) = (0.0, 0.0)
+    for i in 0..=last {
+        let from = if i == 0 { 0 } else { i - 1 }
+        let to = std.num.min(i + 1, j.n)
+        let dx = j.x[to] - j.x[from]
+        let dy = j.y[to] - j.y[from]
+        let l = hex_dsp.f32_max(std.f32.hypot(dx, dy), 0.0001)
+        let w = half * (1.0 - 0.45 * i.to_f32() / last.to_f32())
+        let a = (j.x[i] - dy / l * w, j.y[i] + dx / l * w)
+        let b = (j.x[i] + dy / l * w, j.y[i] - dx / l * w)
+        if i > 0 {
+            let ends = (if i > 1 { ONB_PATCH_AB } else { 0 }) | (if i < last { ONB_PATCH_CD } else { 0 })
+            onb_patch(mut fb, p, was_a, was_b, b, a, [ink, ink, ink, ink], ends)
+        }
+        was_a = a
+        was_b = b
+    }
+}
+
+/// One line of a bolt with a hot core and light all around it.
+priv fn draw_jag(mut fb: ui.engine.FrameBuffers, p: OnbPaint, j: OnbJag, tones: OnbTones, half: f32, core: f32, glow: f32, upto: f32) {
+    let sum = core + glow
+    if sum < 0.01 { return }
+    draw_jag_glow(mut fb, p, j, upto, 12.0, tones.corona, sum * 0.45 * 0.38)
+    draw_jag_glow(mut fb, p, j, upto, 5.2, tones.corona, sum * 0.45 * 0.62)
+    draw_jag_glow(mut fb, p, j, upto, 2.1, tones.core.mix(tones.corona, 0.75), sum * 0.2)
+    draw_jag_core(mut fb, p.up(1), j, upto, half, tones.core.scaled(core).plus(tones.corona.scaled(glow)).glare(1.0, p.c.dark))
+}
+
+/// One stroke from (`x0`, `y0`) down to (`x1`, `y1`), and the branches off it.
+priv fn draw_bolt(mut fb: ui.engine.FrameBuffers, p: OnbPaint, x0: f32, y0: f32, x1: f32, y1: f32, seed: u32, strike: u32, tones: OnbTones, core: f32, glow: f32, upto: f32) {
+    if core + glow < 0.01 { return }
+    let main = OnbJag.between(x0, y0, x1, y1, 6, seed, strike, 0.3)
+    draw_jag(mut fb, p, main, tones, 1.3, core, glow, upto)
+    let ux = (x1 - x0) / main.span
+    let uy = (y1 - y0) / main.span
+    let branches = 3 + (onb_hash(strike, 301) * 3.0).to_u32()
+    for b in 0..branches {
+        let salt = 310 + b * 13
+        let fork = 0.1 + 0.7 * std.f32.pow(onb_hash(strike, salt), 1.3)
+        if upto <= fork { continue }
+        let side: f32 = if onb_hash(strike, salt + 1) < 0.5 { -1.0 } else { 1.0 }
+        let turn = side * chance(strike, salt + 2, 0.35, 0.85)
+        let cos = std.f32.cos(turn)
+        let sin = std.f32.sin(turn)
+        let reach = main.span * chance(strike, salt + 3, 0.12, 0.34) * (1.0 - 0.5 * fork)
+        let (sx, sy) = main.point(fork * main.n.to_f32())
+        let twig = OnbJag.between(sx, sy, sx + (cos * ux - sin * uy) * reach, sy + (sin * ux + cos * uy) * reach, 4, seed ^ salt, strike ^ salt, 0.34)
+        let energy = chance(strike, salt + 5, 0.4, 0.65)
+        draw_jag(mut fb, p, twig, tones, 0.75, core * energy, glow * energy, ui.clamp01((upto - fork) * main.span / reach))
+    }
+}
+
+/// The lightning from the pill to message `n` at (`x`, `y`), `te` after it set off.
+priv fn onb_lightning(mut fb: ui.engine.FrameBuffers, p: OnbPaint, n: u64, x: f32, y: f32, te: f32, clear: f32) {
+    if te < 0.0 || te >= ONB_HITSTOP + 1.0 || clear <= 0.0 { return }
+    let tones = OnbTones.of(p.c)
+    let seed = onb_strike_seed(n)
+    let from_y = ONB_GAME_PILL_Y - 15.0
+    if leader(te) is .Some(along) {
+        draw_bolt(mut fb, p, ONB_GAME_PILL_X, from_y, x, y, seed, onb_scramble(seed, 400), tones, 0.0, (0.3 + 0.25 * along) * clear, along)
+        return
+    }
+    for k in 0..STROKES {
+        let (core, glow) = stroke_light(seed, k, te - ONB_HITSTOP - stroke_at(seed, k))
+        draw_bolt(mut fb, p, ONB_GAME_PILL_X, from_y, x, y, seed, onb_scramble(seed, 401 + k), tones, core * clear, glow * clear, 1.0)
+    }
+}
+
+// --- Fire -------------------------------------------------------------------------------------
+
+/// What a strike looks like in each appearance.
+@derive(Copy)
+priv struct OnbTones {
+    core: OnbLight
+    corona: OnbLight
+    ash: ui.Color
+    ash_a: f32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn OnbTones.of(c: OnbColors) -> OnbTones {
+    if c.dark { return OnbTones { core: OnbLight.of(c.text_strong), corona: OnbLight.of(c.ember_tone(0.55)), ash: c.faint, ash_a: 0.85 } }
+    OnbTones { core: OnbLight.of(c.ember_tone(1.0)), corona: OnbLight.of(c.ember_tone(0.6)), ash: c.muted, ash_a: 0.8 }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn lattice_at(x: u32, y: u32, salt: u32) -> f32 { onb_hash(x.wrapping_add(y.wrapping_mul(0x27D4EB2Fu32)), salt) }
+
+/// Smooth noise at a point right of and below the origin.
+@budget(max_heap_allocs: 0)
+priv fn lattice(x: f32, y: f32, salt: u32) -> f32 {
+    let cx = std.f32.floor(x)
+    let cy = std.f32.floor(y)
+    let ix = cx.to_u32()
+    let iy = cy.to_u32()
+    let u = onb_smooth(x - cx)
+    let above = onb_mix(lattice_at(ix, iy, salt), lattice_at(ix + 1, iy, salt), u)
+    let below = onb_mix(lattice_at(ix, iy + 1, salt), lattice_at(ix + 1, iy + 1, salt), u)
+    onb_mix(above, below, onb_smooth(y - cy))
+}
+
+/// When, in 0..1 of the burn, the fire reaches (`x`, `y`) of a card `w` by `h` struck at
+/// (`hit_x`, `hit_y`).
+@budget(max_heap_allocs: 0)
+priv fn burn_field(x: f32, y: f32, w: f32, h: f32, hit_x: f32, hit_y: f32, seed: u32) -> f32 {
+    let far_x = hex_dsp.f32_max(hit_x, w - hit_x)
+    let far_y = hex_dsp.f32_max(hit_y, h - hit_y)
+    let radial = std.f32.hypot(x - hit_x, y - hit_y) / hex_dsp.f32_max(std.f32.hypot(far_x, far_y), 1.0)
+    let qx = x * 0.035
+    let qy = y * 0.035
+    let sum: f32 = 0.0
+    let part: f32 = 0.5
+    for octave in 0..4u32 {
+        sum += lattice(qx, qy, seed.wrapping_add(octave)) * part
+        qx = qx * 2.03 + 17.0
+        qy = qy * 2.03 + 5.0
+        part *= 0.5
+    }
+    ui.clamp01(0.75 * radial + 0.25 * ui.clamp01((sum / 0.9375 - 0.2) / 0.6))
+}
+
+/// Seconds until the fire has passed a place that `burn_field` puts at `f`.
+@budget(max_heap_allocs: 0)
+priv fn burn_passes(f: f32) -> f32 { ONB_BURN * (1.0 - std.f32.pow(1.0 - ui.clamp01((f + 0.04) / 1.08), 1.0 / 1.35)) }
+
+/// The fire eating the card at `r`, `age` seconds in, from where the lightning hit it. It paints
+/// the page back over what has burned.
+priv fn onb_burn(mut fb: ui.engine.FrameBuffers, p: OnbPaint, r: ui.Rect, n: u64, hit_x: f32, hit_y: f32, age: f32) {
+    let c = p.c
+    let seed = onb_strike_seed(n)
+    let tones = OnbTones.of(c)
+    let box = ui.Rect.new(r.x - BLEED, r.y - BLEED, r.w + BLEED * 2.0, r.h + BLEED * 2.0)
+    let base = ui.engine.quad(box, ui.Rect.zero(), QUAD_BURN, p.quad_flags(), 0.0, 0.0, c.bg_deep, c.bg_deep, 0.0, 0.0, 0.0, 1.0).with_clip_ix(p.clip)
+    fb.quads.push(ui.engine.QuadInst {
+        radii: onb_ink4(hit_x, hit_y, 16.0, 1.0)
+        border: onb_ink4(0.0, age, (seed & 1023).to_f32(), (seed >> 10).to_f32())
+        second_ink: onb_ink4(tones.core.r, tones.core.g, tones.core.b, if c.dark { 1.0 } else { 0.0 })
+        shadow: onb_ink4(tones.corona.r, tones.corona.g, tones.corona.b, if c.dark { 0.03 } else { 0.3 })
+        ..base
+    })
+}
+
+/// A speck of ash or a spark: `heat` glows, what is cold is only ash.
+priv fn draw_mote(mut fb: ui.engine.FrameBuffers, p: OnbPaint, tones: OnbTones, x: f32, y: f32, radius: f32, heat: f32, alpha: f32) {
+    if alpha <= 0.01 { return }
+    let r = hex_dsp.f32_max(radius, 0.3)
+    let hot = tones.corona.mix(tones.core, heat * heat)
+    let ash = onb_veil(p.c.bg_deep, tones.ash, tones.ash_a * (1.0 - heat) * alpha)
+    if ash.a > 0.01 { onb_dot(mut fb, p, x, y, r, ash) }
+    if heat <= 0.02 { return }
+    let dot = ui.engine.quad(ui.Rect.new(x - r, y - r, r * 2.0, r * 2.0), ui.Rect.zero(), ui.engine.QUAD_RECT, p.quad_flags(), r, 0.0, p.c.white, p.c.white, 0.0, 0.0, 0.0, 1.0).with_clip_ix(p.clip)
+    fb.quads.push(ui.engine.QuadInst { fill: hot.glare(heat * 1.2 * alpha, p.c.dark), ..dot })
+    fb.quads.push(onb_light(p, x, y, r * 0.866, hot.glare(heat * 0.5 * alpha, p.c.dark)))
+}
+
+/// Ash off the card at `r` as the fire passes, and sparks from where the lightning hit, `age`
+/// seconds after the strike.
+priv fn onb_ashes(mut fb: ui.engine.FrameBuffers, p: OnbPaint, r: ui.Rect, n: u64, hit_x: f32, hit_y: f32, age: f32, clear: f32) {
+    if age < 0.0 || age >= ONB_BURN + 1.6 || clear <= 0.0 { return }
+    let tones = OnbTones.of(p.c)
+    let seed = onb_strike_seed(n)
+    let mid_x = r.x + r.w * 0.5
+    let mid_y = r.y + r.h * 0.5
+    for i in 0..ASH {
+        let x = onb_hash(seed ^ 0xA5u32, i * 3) * r.w
+        let y = onb_hash(seed ^ 0xA5u32, i * 3 + 1) * r.h
+        let life = chance(seed, i * 7 + 2, 0.6, 1.3)
+        let t = age - burn_passes(burn_field(x, y, r.w, r.h, hit_x, hit_y, seed))
+        if t < 0.0 || t >= life { continue }
+        let l = hex_dsp.f32_max(std.f32.hypot(x - hit_x, y - hit_y), 1.0)
+        let push = chance(seed, i * 7 + 3, 15.0, 60.0)
+        let vx = (x - hit_x) / l * push + chance(seed, i * 7 + 4, -25.0, 25.0)
+        let vy = (y - hit_y) / l * push - chance(seed, i * 7 + 5, 30.0, 110.0)
+        let (ax, ay) = onb_thrown(mid_x + (x - r.w * 0.5) * ONB_SWELL, mid_y + (y - r.h * 0.5) * ONB_SWELL, vx, vy, t, 1.4, -50.0)
+        let size = onb_hash(seed, i * 7 + 6)
+        draw_mote(mut fb, p, tones, ax, ay, onb_mix(0.8, 2.2, size * size) * (1.0 - 0.3 * t / life), std.f32.exp(-t / 0.16), (1.0 - onb_smooth((t / life - 0.45) / 0.55)) * clear)
+    }
+    let at_x = mid_x + (hit_x - r.w * 0.5) * ONB_SWELL
+    let at_y = mid_y + (hit_y - r.h * 0.5) * ONB_SWELL
+    let away = std.f32.atan2(at_y - (ONB_GAME_PILL_Y - 15.0), at_x - ONB_GAME_PILL_X)
+    for i in 0..SPARKS {
+        let life = chance(seed ^ 0x5Au32, i * 5, 0.2, 0.55)
+        if age >= life { continue }
+        let angle = away + chance(seed ^ 0x5Au32, i * 5 + 1, -1.7, 1.7)
+        let speed = chance(seed ^ 0x5Au32, i * 5 + 2, 260.0, 900.0)
+        let (x, y) = onb_thrown(at_x, at_y, std.f32.cos(angle) * speed, std.f32.sin(angle) * speed, age, 4.2, 380.0)
+        draw_mote(mut fb, p, tones, x, y, chance(seed ^ 0x5Au32, i * 5 + 3, 0.8, 1.5), 1.0 - onb_smooth((age / life - 0.4) / 0.6), (1.0 - onb_smooth((age / life - 0.6) / 0.4)) * clear)
+    }
+}

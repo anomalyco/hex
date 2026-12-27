@@ -1,0 +1,461 @@
+/// Cleanup v3 ITN lexical tables, 128-bit unsigned arithmetic, token normalization,
+/// and spoken/written integer parsing helpers used by `cleanup_itn.blood`.
+namespace hex
+
+/// Zero-allocation exact set lookup over `"|a|b|c|"` pipe-delimited tables.
+priv fn itn_in_pipes(table: str, w: str) -> bool {
+    if w.len() == 0 || w.len() + 2 > table.len() { return false }
+    for k in 0..w.len() { if w.byte(k) == '|' { return false } }
+    let limit = table.len() - w.len() - 2
+    let i: u64 = 0
+    while i <= limit {
+        if table.byte(i) == '|' && table.byte(i + 1 + w.len()) == '|' && std.text.matches_at(table, i + 1, w) { return true }
+        i += 1
+    }
+    false
+}
+
+@derive(Copy)
+priv struct ItnU128 { hi: u64, lo: u64 }
+priv fn itn_u128_from(v: u64) -> ItnU128 { ItnU128 { hi: 0, lo: v } }
+priv fn itn_u128_is_zero(a: ItnU128) -> bool { a.hi == 0 && a.lo == 0 }
+priv fn itn_u128_eq_u64(a: ItnU128, v: u64) -> bool { a.hi == 0 && a.lo == v }
+priv fn itn_u128_ge_u64(a: ItnU128, v: u64) -> bool { a.hi > 0 || a.lo >= v }
+priv fn itn_u128_le_u64(a: ItnU128, v: u64) -> bool { a.hi == 0 && a.lo <= v }
+
+priv fn itn_u128_add(a: ItnU128, b: ItnU128) -> Option<ItnU128> {
+    let max64: u64 = 0xffff_ffff_ffff_ffffu64
+    let lo: u64 = 0
+    let carry: u64 = 0
+    if a.lo > max64 - b.lo {
+        lo = (a.lo - (max64 - b.lo)) - 1
+        carry = 1
+    } else { lo = a.lo + b.lo }
+    if a.hi > max64 - b.hi { return .None }
+    let hi1 = a.hi + b.hi
+    if carry > 0 && hi1 == max64 { .None } else { .Some(ItnU128 { hi: hi1 + carry, lo }) }
+}
+
+priv fn itn_u128_mul_small(a: ItnU128, k: u64) -> Option<ItnU128> {
+    let m32: u64 = 0xffff_ffffu64
+    let p0 = (a.lo & m32) * k
+    let p1 = (a.lo >> 32) * k + (p0 >> 32)
+    let p2 = (a.hi & m32) * k + (p1 >> 32)
+    let p3 = (a.hi >> 32) * k + (p2 >> 32)
+    if (p3 >> 32) != 0 { return .None }
+    .Some(ItnU128 { hi: ((p3 & m32) << 32) | (p2 & m32), lo: ((p1 & m32) << 32) | (p0 & m32) })
+}
+
+priv fn itn_u128_to_str(a: ItnU128) -> str {
+    if a.hi == 0 {
+        let s = std.text.with_capacity(20)
+        std.text.push_u64(mut s, a.lo)
+        return s
+    }
+    let m32: u64 = 0xffff_ffffu64
+    let cur = a
+    let rev: Vec<u8> = Vec.with_capacity(40)
+    while !itn_u128_is_zero(cur) {
+        let w3 = cur.hi >> 32
+        let t2 = ((w3 % 10) << 32) | (cur.hi & m32)
+        let t1 = ((t2 % 10) << 32) | (cur.lo >> 32)
+        let t0 = ((t1 % 10) << 32) | (cur.lo & m32)
+        rev.push('0' + (t0 % 10).to_u8())
+        cur = ItnU128 { hi: ((w3 / 10) << 32) | (t2 / 10), lo: ((t1 / 10) << 32) | (t0 / 10) }
+    }
+    let n = rev.len()
+    let out: Vec<u8> = Vec.with_capacity(n)
+    let i = n
+    while i > 0 {
+        i -= 1
+        out.push(rev[i])
+    }
+    try { std.text.from_utf8(out)? } catch { std.Malformed => "0" }
+}
+
+priv fn itn_u128_grouped(a: ItnU128) -> str {
+    let digits = itn_u128_to_str(a)
+    let out = std.text.with_capacity(digits.len() + digits.len() / 3)
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(",") }
+        out.push(digits[i..(i + 1)])
+    }
+    out
+}
+
+priv fn itn_ones(w: str) -> Option<u64> {
+    if w == "zero" || w == "oh" { return .Some(0) }
+    if w == "nineteen" { return .Some(19) }
+    if w == "one" { return .Some(1) }
+    if w == "two" { return .Some(2) }
+    if w == "three" { return .Some(3) }
+    if w == "four" { return .Some(4) }
+    if w == "five" { return .Some(5) }
+    if w == "six" { return .Some(6) }
+    if w == "seven" { return .Some(7) }
+    if w == "eight" { return .Some(8) }
+    if w == "nine" { return .Some(9) }
+    if w == "ten" { return .Some(10) }
+    if w == "eleven" { return .Some(11) }
+    if w == "twelve" { return .Some(12) }
+    if w == "thirteen" { return .Some(13) }
+    if w == "fourteen" { return .Some(14) }
+    if w == "fifteen" { return .Some(15) }
+    if w == "sixteen" { return .Some(16) }
+    if w == "seventeen" { return .Some(17) }
+    if w == "eighteen" { return .Some(18) }
+    .None
+}
+priv fn itn_digit_word(w: str) -> Option<u64> {
+    match itn_ones(w) { .Some(v) => if v < 10 { .Some(v) } else { .None }, .None => .None }
+}
+priv fn itn_is_digit_word(w: str) -> bool { itn_digit_word(w) is .Some }
+
+priv fn itn_tens(w: str) -> Option<u64> {
+    if w == "twenty" { return .Some(20) }
+    if w == "thirty" { return .Some(30) }
+    if w == "forty" { return .Some(40) }
+    if w == "fifty" { return .Some(50) }
+    if w == "sixty" { return .Some(60) }
+    if w == "seventy" { return .Some(70) }
+    if w == "eighty" { return .Some(80) }
+    if w == "ninety" { return .Some(90) }
+    .None
+}
+priv fn itn_scales(w: str) -> Option<u64> {
+    if w == "thousand" { return .Some(1_000) }
+    if w == "million" { return .Some(1_000_000) }
+    if w == "billion" { return .Some(1_000_000_000) }
+    .None
+}
+priv fn itn_ordinal(w: str) -> Option<(u64, str)> {
+    if w == "first" { return .Some((1, "st")) }
+    if w == "second" { return .Some((2, "nd")) }
+    if w == "third" { return .Some((3, "rd")) }
+    if w == "fourth" { return .Some((4, "th")) }
+    if w == "fifth" { return .Some((5, "th")) }
+    if w == "sixth" { return .Some((6, "th")) }
+    if w == "seventh" { return .Some((7, "th")) }
+    if w == "eighth" { return .Some((8, "th")) }
+    if w == "ninth" { return .Some((9, "th")) }
+    if w == "tenth" { return .Some((10, "th")) }
+    if w == "eleventh" { return .Some((11, "th")) }
+    if w == "twelfth" { return .Some((12, "th")) }
+    if w == "thirteenth" { return .Some((13, "th")) }
+    if w == "fourteenth" { return .Some((14, "th")) }
+    if w == "fifteenth" { return .Some((15, "th")) }
+    if w == "sixteenth" { return .Some((16, "th")) }
+    if w == "seventeenth" { return .Some((17, "th")) }
+    if w == "eighteenth" { return .Some((18, "th")) }
+    if w == "nineteenth" { return .Some((19, "th")) }
+    if w == "twentieth" { return .Some((20, "th")) }
+    if w == "thirtieth" { return .Some((30, "th")) }
+    if w == "fortieth" { return .Some((40, "th")) }
+    if w == "fiftieth" { return .Some((50, "th")) }
+    if w == "sixtieth" { return .Some((60, "th")) }
+    if w == "seventieth" { return .Some((70, "th")) }
+    if w == "eightieth" { return .Some((80, "th")) }
+    if w == "ninetieth" { return .Some((90, "th")) }
+    .None
+}
+priv fn itn_currency_lookup(w: str) -> Option<str> {
+    if w == "dollar" || w == "dollars" || w == "buck" || w == "bucks" { return .Some("$") }
+    if w == "euro" || w == "euros" { return .Some("\u{20ac}") }
+    if w == "pound" || w == "pounds" { return .Some("\u{a3}") }
+    .None
+}
+priv fn itn_unit_lookup(w: str) -> Option<str> {
+    if itn_in_pipes("|millisecond|milliseconds|ms|second|seconds|minute|minutes|min|hour|hours|hr|hrs|milligram|milligrams|mph|", w) {
+        return .Some(w.clone())
+    }
+    if w == "sec" || w == "secs" { return .Some("s") }
+    if w == "mins" { return .Some("min") }
+    if w == "kilogram" || w == "kilograms" || w == "kilo" || w == "kilos" { return .Some("kg") }
+    if w == "gram" || w == "grams" { return .Some("g") }
+    if w == "pound" || w == "pounds" { return .Some("lb") }
+    if w == "ounce" || w == "ounces" { return .Some("oz") }
+    if w == "mile" || w == "miles" { return .Some("mi") }
+    if w == "kilometer" || w == "kilometers" || w == "kilometre" || w == "kilometres" { return .Some("km") }
+    if w == "meter" || w == "meters" || w == "metre" || w == "metres" { return .Some("m") }
+    if w == "centimeter" || w == "centimeters" { return .Some("cm") }
+    if w == "millimeter" || w == "millimeters" { return .Some("mm") }
+    if w == "foot" || w == "feet" { return .Some("ft") }
+    if w == "inch" || w == "inches" { return .Some("in") }
+    if w == "byte" || w == "bytes" { return .Some("B") }
+    if w == "kilobyte" || w == "kilobytes" { return .Some("KB") }
+    if w == "megabyte" || w == "megabytes" || w == "meg" || w == "megs" { return .Some("MB") }
+    if w == "gigabyte" || w == "gigabytes" || w == "gig" || w == "gigs" { return .Some("GB") }
+    if w == "terabyte" || w == "terabytes" { return .Some("TB") }
+    if w == "pixel" || w == "pixels" { return .Some("px") }
+    if w == "hertz" { return .Some("Hz") }
+    if w == "kilohertz" { return .Some("kHz") }
+    if w == "megahertz" { return .Some("MHz") }
+    if w == "gigahertz" { return .Some("GHz") }
+    if w == "watt" || w == "watts" { return .Some("W") }
+    if w == "kilowatt" || w == "kilowatts" { return .Some("kW") }
+    if w == "volt" || w == "volts" { return .Some("V") }
+    if w == "amp" || w == "amps" { return .Some("A") }
+    .None
+}
+priv fn itn_is_amount_word(w: str) -> bool { itn_unit_lookup(w) is .Some || itn_currency_lookup(w) is .Some }
+priv fn itn_symbol_lookup(w: str) -> Option<str> {
+    if w == "at" { return .Some("@") }
+    if w == "dot" || w == "period" || w == "point" { return .Some(".") }
+    if w == "slash" { return .Some("/") }
+    if w == "backslash" { return .Some("\\") }
+    if w == "colon" { return .Some(":") }
+    if w == "dash" || w == "hyphen" || w == "minus" { return .Some("-") }
+    if w == "underscore" { return .Some("_") }
+    if w == "plus" { return .Some("+") }
+    if w == "hash" || w == "pound" { return .Some("#") }
+    if w == "question" { return .Some("?") }
+    if w == "equals" { return .Some("=") }
+    if w == "ampersand" { return .Some("&") }
+    if w == "tilde" { return .Some("~") }
+    .None
+}
+priv fn itn_is_web_tld(w: str) -> bool {
+    itn_in_pipes("|com|org|net|io|dev|ai|co|app|edu|gov|ly|gg|xyz|me|uk|ca|de|fr|jp|sh|so|to|", w)
+}
+
+priv fn itn_is_open_qb_cp(cp: u32) -> bool {
+    cp == 0x28u32 || cp == 0x5bu32 || cp == 0x7bu32 || cp == 0x22u32 || cp == 0x27u32 || cp == 0x201cu32 || cp == 0x2018u32
+}
+priv fn itn_is_close_punct_cp(cp: u32) -> bool {
+    cp == 0x2cu32 || cp == 0x2eu32 || cp == 0x3fu32 || cp == 0x21u32 || cp == 0x3bu32 || cp == 0x3au32
+        || cp == 0x29u32 || cp == 0x5du32 || cp == 0x7du32 || cp == 0x22u32 || cp == 0x27u32 || cp == 0x201du32 || cp == 0x2019u32
+}
+priv fn itn_is_norm_quote_cp(cp: u32) -> bool {
+    itn_is_open_qb_cp(cp) || cp == 0x29u32 || cp == 0x5du32 || cp == 0x7du32 || cp == 0x201du32 || cp == 0x2019u32 || cp == 0x60u32
+}
+priv fn itn_is_end_punct_cp(cp: u32) -> bool {
+    cp == 0x2cu32 || cp == 0x2eu32 || cp == 0x3fu32 || cp == 0x21u32 || cp == 0x3bu32 || cp == 0x3au32
+}
+
+/// Normalizes one token for ITN grammars (`itn::norm`).
+priv fn itn_norm(token: str) -> str {
+    let start: u64 = 0
+    while start < token.len() {
+        let d = std.text.decode_char(token, start)
+        if !itn_is_norm_quote_cp(std.text.scalar_at(token, start)) { break }
+        start += d.len
+    }
+    let end = token.len()
+    while end > start {
+        let prev = std.text.char_start_before(token, end)
+        if !itn_is_norm_quote_cp(std.text.scalar_at(token, prev)) { break }
+        end = prev
+    }
+    while end > start {
+        let prev = std.text.char_start_before(token, end)
+        if !itn_is_end_punct_cp(std.text.scalar_at(token, prev)) { break }
+        end = prev
+    }
+    std.text.lower(token[start..end])
+}
+
+priv fn itn_norms(tokens: [str]) -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity(tokens.len())
+    for i in 0..tokens.len() {
+        let n = itn_norm(tokens[i])
+        if n.len() > 0 { out.push(n) }
+    }
+    out
+}
+
+priv fn itn_is_hyphen_num_part(w: str) -> bool {
+    w != "oh" && (w == "hundred" || itn_ones(w) is .Some || itn_tens(w) is .Some
+        || itn_scales(w) is .Some || itn_ordinal(w) is .Some)
+}
+
+priv fn itn_num_norms(tokens: [str]) -> Vec<str> {
+    let raw = itn_norms(tokens)
+    let out: Vec<str> = Vec.with_capacity(raw.len() + 2)
+    for i in 0..raw.len() {
+        let w = raw[i]
+        if !w.contains("-") {
+            out.push(w.clone())
+            continue
+        }
+        let parts = w.split("-")
+        let all_num = parts.len() >= 2
+        for pi in 0..parts.len() {
+            if parts[pi].len() == 0 || !itn_is_hyphen_num_part(parts[pi]) {
+                all_num = false
+                break
+            }
+        }
+        if all_num { for pi in 0..parts.len() { out.push(parts[pi].clone()) } } else { out.push(w.clone()) }
+    }
+    out
+}
+
+priv fn itn_is_digits(s: str) -> bool {
+    if s.len() == 0 { return false }
+    for i in 0..s.len() { if s.byte(i) < '0' || s.byte(i) > '9' { return false } }
+    true
+}
+priv fn itn_is_single_digit(s: str) -> bool { s.len() == 1 && s.byte(0) >= '0' && s.byte(0) <= '9' }
+priv fn itn_parse_u64_small(s: str) -> Option<u64> {
+    if s.len() == 0 || s.len() > 4 || !itn_is_digits(s) { return .None }
+    let acc: u64 = 0
+    for i in 0..s.len() { acc = acc * 10 + (s.byte(i) - '0').to_u64() }
+    .Some(acc)
+}
+priv fn itn_spoken_ones_nz(w: str) -> Option<u64> {
+    match itn_ones(std.text.lower(w)) { .Some(v) => if v >= 1 && v <= 9 { .Some(v) } else { .None }, .None => .None }
+}
+priv fn itn_spoken_cardinal_99(w: str) -> Option<(u64, bool)> {
+    let low = std.text.lower(w)
+    if low == "oh" { return .None }
+    if low.contains("-") {
+        let pos = try { low.find("-")? } catch { NotFound => return .None }
+        let .Some(tv) = itn_tens(low[0..pos]) else { return .None }
+        let .Some(ov) = itn_spoken_ones_nz(low[(pos + 1)..low.len()]) else { return .None }
+        return .Some((tv + ov, false))
+    }
+    if itn_ones(low) is .Some(v) { return .Some((v, false)) }
+    if itn_tens(low) is .Some(tv) { return .Some((tv, true)) }
+    .None
+}
+
+priv fn itn_is_integer(s: str) -> bool {
+    if itn_is_digits(s) { return true }
+    if s.len() < 5 { return false }
+    let comma: u64 = 0
+    while comma < s.len() && s.byte(comma) != ',' {
+        if s.byte(comma) < '0' || s.byte(comma) > '9' { return false }
+        comma += 1
+    }
+    if comma == 0 || comma > 3 || comma >= s.len() { return false }
+    let p = comma
+    while p < s.len() {
+        if p + 4 > s.len() || s.byte(p) != ',' { return false }
+        for k in 1..4 { if s.byte(p + k) < '0' || s.byte(p + k) > '9' { return false } }
+        p += 4
+    }
+    true
+}
+
+priv fn itn_is_decimal(s: str) -> bool {
+    let dot: u64 = s.len()
+    for i in 0..s.len() {
+        if s.byte(i) == '.' {
+            if dot < s.len() { return false }
+            dot = i
+        }
+    }
+    dot > 0 && dot + 1 < s.len() && itn_is_integer(s[0..dot]) && itn_is_digits(s[(dot + 1)..s.len()])
+}
+
+priv fn itn_strip_commas(s: str) -> str {
+    s.replace(",", "")
+}
+
+priv fn itn_parse_u128_digits(s: str) -> Option<ItnU128> {
+    let acc = itn_u128_from(0)
+    let any = false
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == ',' { continue }
+        if b < '0' || b > '9' { return .None }
+        let .Some(m) = itn_u128_mul_small(acc, 10) else { return .None }
+        acc = match itn_u128_add(m, itn_u128_from((b - '0').to_u64())) { .Some(v) => v, .None => return .None }
+        any = true
+    }
+    if any { .Some(acc) } else { .None }
+}
+
+priv fn itn_is_written(s: str) -> bool {
+    if s.len() == 0 { return false }
+    let colon: u64 = s.len()
+    for i in 0..s.len() {
+        if s.byte(i) == ':' {
+            colon = i
+            break
+        }
+    }
+    if colon >= 1 && colon <= 2 && colon + 3 <= s.len() {
+        if itn_is_digits(s[0..colon]) && itn_is_digits(s[(colon + 1)..(colon + 3)]) {
+            let tail = s[(colon + 3)..s.len()]
+            if tail.len() == 0 || tail == "am" || tail == "pm" { return true }
+        }
+    }
+    let pos: u64 = 0
+    let d0 = std.text.decode_char(s, 0)
+    let cp0 = std.text.scalar_at(s, 0)
+    if cp0 == 0x24u32 || cp0 == 0x20acu32 || cp0 == 0xa3u32 { pos = d0.len }
+    if pos >= s.len() || s.byte(pos) < '0' || s.byte(pos) > '9' { return false }
+    pos += 1
+    while pos < s.len() && ((s.byte(pos) >= '0' && s.byte(pos) <= '9') || s.byte(pos) == ',') { pos += 1 }
+    if pos < s.len() && s.byte(pos) == '.' {
+        pos += 1
+        if pos >= s.len() || s.byte(pos) < '0' || s.byte(pos) > '9' { return false }
+        while pos < s.len() && s.byte(pos) >= '0' && s.byte(pos) <= '9' { pos += 1 }
+    }
+    let suf = s[pos..s.len()]
+    suf.len() == 0 || suf == "%" || suf == "k" || suf == "st" || suf == "nd" || suf == "rd" || suf == "th"
+}
+
+priv fn itn_is_digit_string(words: [str], from: u64, to: u64) -> bool {
+    if to <= from || to - from < 2 { return false }
+    for i in from..to { if !itn_is_digit_word(words[i]) && !itn_is_single_digit(words[i]) { return false } }
+    true
+}
+priv fn itn_digit_string(words: [str], from: u64, to: u64) -> str {
+    let out = std.text.with_capacity(to - from)
+    for i in from..to {
+        match itn_digit_word(words[i]) { .Some(d) => std.text.push_u64(mut out, d), .None => out.push(words[i]) }
+    }
+    out
+}
+
+@derive(Copy)
+priv enum ItnLast { None, One, Teen, Ten, Hundred, Scale, Num }
+
+priv fn itn_int_words(words: [str], from: u64, to: u64) -> Option<ItnU128> {
+    if from >= to { return .None }
+    if to - from == 1 && itn_is_integer(words[from]) { return itn_parse_u128_digits(words[from]) }
+    if itn_is_digit_string(words, from, to) { return .None }
+    let total = itn_u128_from(0)
+    let current = itn_u128_from(0)
+    let last = ItnLast.None
+    let any = false
+    for i in from..to {
+        let w = words[i]
+        if w == "and" {
+            if !any || !(last is ItnLast.Hundred || last is ItnLast.Scale) { return .None }
+            continue
+        }
+        if itn_is_digits(w) {
+            if !(last is ItnLast.None) { return .None }
+            current = match itn_parse_u128_digits(w) { .Some(v) => v, .None => return .None }
+            last = ItnLast.Num
+        } else if itn_ones(w) is .Some(val) {
+            if w == "oh" || (last is ItnLast.One || last is ItnLast.Teen || last is ItnLast.Num) { return .None }
+            if (last is ItnLast.Ten) && val >= 10 { return .None }
+            current = match itn_u128_add(current, itn_u128_from(val)) { .Some(v) => v, .None => return .None }
+            last = if val >= 10 { ItnLast.Teen } else { ItnLast.One }
+        } else if itn_tens(w) is .Some(val) {
+            if last is ItnLast.One || last is ItnLast.Teen || last is ItnLast.Ten || last is ItnLast.Num { return .None }
+            current = match itn_u128_add(current, itn_u128_from(val)) { .Some(v) => v, .None => return .None }
+            last = ItnLast.Ten
+        } else if w == "hundred" {
+            if last is ItnLast.Hundred { return .None }
+            if itn_u128_is_zero(current) { current = itn_u128_from(100) }
+            else if itn_u128_le_u64(current, 99) { current = itn_u128_from(current.lo * 100) }
+            else { return .None }
+            last = ItnLast.Hundred
+        } else {
+            let .Some(sc) = itn_scales(w) else { return .None }
+            if last is ItnLast.Scale { return .None }
+            let factor = if itn_u128_is_zero(current) { itn_u128_from(1) } else { current }
+            let .Some(scaled) = itn_u128_mul_small(factor, sc) else { return .None }
+            total = match itn_u128_add(total, scaled) { .Some(v) => v, .None => return .None }
+            current = itn_u128_from(0)
+            last = ItnLast.Scale
+        }
+        any = true
+    }
+    if any { itn_u128_add(total, current) } else { .None }
+}

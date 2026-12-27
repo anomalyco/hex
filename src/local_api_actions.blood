@@ -1,0 +1,241 @@
+/// Loopback authenticated Local HTTP API v6 runtime, offline transcript CLI JSON v1,
+/// and offline-first Release v1 manifest checker (zero ambient `.Net` capability).
+namespace hex
+
+priv const laa_max_manifest_bytes: u64 = 65_536
+
+priv struct LiveLocalApiRuntime {
+    port: u64 = 0
+    discovery_path: str = ""
+}
+
+priv fn laa_manifest_path_for_db(db_path: str) -> str {
+    path_join(path_dirname(db_path), "updater/release.json")
+}
+
+priv fn init_live_local_api(db_path: str) -> LiveLocalApiRuntime needs { hex_net.LocalApi, std.sys.Fs } {
+    let dir = capture_strip_trailing_slashes(path_dirname(db_path))
+    if dir.len() == 0 { return LiveLocalApiRuntime {} }
+    let _ = try {
+        std.sys.Fs.make_dir_all(dir)?
+        true
+    } catch { std.sys.IoError { .. } => return LiveLocalApiRuntime {} }
+    let dpath = path_join(dir, "local-api.json")
+    let port = host_local_api_start(dpath)
+    LiveLocalApiRuntime { port, discovery_path: if port > 0 { dpath } else { "" } }
+}
+
+priv fn close_live_local_api(mut rt: LiveLocalApiRuntime) needs { hex_net.LocalApi } {
+    if rt.port > 0 {
+        host_local_api_stop()
+        rt.port = 0
+        rt.discovery_path = ""
+    }
+}
+
+priv fn laa_check_staged_release(manifest_path: str, current_ver: str) -> (bool, u64, str) needs { std.sys.Fs } {
+    let raw = match host_read_file_small_utf8(manifest_path, laa_max_manifest_bytes) {
+        .Ok(.Some(text)) => text
+        .Ok(.None) => return (true, 200u64, "{\"ok\":true,\"status\":\"offline\",\"current_version\":\"${json_escape_str(current_ver)}\"}")
+        .Err(msg) => return (false, 500u64, "{\"ok\":false,\"error\":\"${json_escape_str(msg)}\"}")
+    }
+    let root = try { std.json.decode<std.json.Value>(raw)? } catch {
+        std.json.Bad => return (false, 422u64, "{\"ok\":false,\"error\":\"malformed release manifest\"}")
+    }
+    if !(root is std.json.Value.Object) {
+        return (false, 422u64, "{\"ok\":false,\"error\":\"release manifest must be an object\"}")
+    }
+    let latest_val: Option<std.json.Value> = try { .Some(root.get("version")?) } catch { NotFound => .None }
+    let latest = match latest_val {
+        .Some(std.json.Value.Str { value }) => value.trim().clone()
+        _ => return (false, 422u64, "{\"ok\":false,\"error\":\"manifest missing string version\"}")
+    }
+    if latest.len() == 0 {
+        return (false, 422u64, "{\"ok\":false,\"error\":\"manifest version is empty\"}")
+    }
+    let chan_val: Option<std.json.Value> = try { .Some(root.get("channel")?) } catch { NotFound => .None }
+    let channel = match chan_val {
+        .None => "stable"
+        .Some(std.json.Value.Str { value }) => {
+            let t = value.trim()
+            if t.len() == 0 { "stable" } else { t.clone() }
+        }
+        _ => return (false, 422u64, "{\"ok\":false,\"error\":\"manifest channel must be a string\"}")
+    }
+    let cmp = match local_api_compare_semver(latest, short_version(current_ver)) {
+        .Some(c) => c
+        .None => return (false, 422u64, "{\"ok\":false,\"error\":\"invalid version in manifest or current\"}")
+    }
+    let status = if cmp > 0i64 { "available" } else { "up_to_date" }
+    (true, 200u64, "{\"ok\":true,\"status\":\"${status}\",\"current_version\":\"${json_escape_str(current_ver)}\",\"latest_version\":\"${json_escape_str(latest)}\",\"channel\":\"${json_escape_str(channel)}\"}")
+}
+
+/// Returns true while the local API batch loop may poll another request on this tick.
+priv fn local_api_should_continue(port: u64, running: bool, processed: u64) -> bool {
+    port != 0 && running && processed < 4
+}
+
+priv fn step_live_local_api(mut app: LiveRuntime, now_ns: u64, mut db: bsqlite.Database, mut events: Vec<Event>)
+    needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_net.LocalApi, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs, std.sys.Stdio, hex_host.StatusHost }
+{
+    let processed: u64 = 0
+    while local_api_should_continue(app.local_api.port, app.running, processed) {
+        processed += 1
+        let .Some((req_id, mp, body, utf8_ok)) = host_local_api_poll() else { break }
+        if !utf8_ok {
+            let _ = host_local_api_respond(req_id, 400, "application/json", "{\"ok\":false,\"error\":\"invalid utf-8\"}")
+            continue
+        }
+        let action = local_api_route(mp, body, local_api_capabilities_json())
+        match action {
+            LocalApiAction.Respond { status, content_type, body: rbody } => {
+                let _ = host_local_api_respond(req_id, status, content_type, rbody)
+            }
+            LocalApiAction.Ctl { line, raw_json } => {
+                match eval_live_ctl_outcome(mut app, line, 0u64, now_ns, mut db, mut events) {
+                    .Some((is_err, reply)) => {
+                        let (st, jbody) = local_api_wrap_ctl_status(is_err, reply, raw_json)
+                        let _ = host_local_api_respond(req_id, st, "application/json", jbody)
+                    }
+                    .None => {
+                        let _ = host_local_api_respond(req_id, 501, "application/json", "{\"ok\":false,\"error\":\"deferred command requires ctl socket\"}")
+                    }
+                }
+            }
+            LocalApiAction.ListDictations { query, limit } => {
+                let lim = if limit > 500u64 { 500i64 } else { limit.to_i64() }
+                let rows_opt: Option<Vec<TranscriptEntry>> = (try {
+                    if query.len() > 0 { history_search(mut db, query, lim)? } else { history_recent(mut db, lim)? }
+                }).ok()
+                let stats_opt: Option<(i64, i64)> = (try history_stats(mut db)).ok()
+                match (rows_opt, stats_opt) {
+                    (.Some(rows), .Some((tc, tw))) => {
+                        let _ = host_local_api_respond(req_id, 200, "application/json", format_history_v1_json(rows.view_of(), tc, tw))
+                    }
+                    _ => {
+                        let _ = host_local_api_respond(req_id, 500, "application/json", "{\"ok\":false,\"error\":\"database_error\"}")
+                    }
+                }
+            }
+            LocalApiAction.ListMeetings { limit } => {
+                let active_id = app.meetings.menu_state.meeting_id()
+                let items = meeting_list_all(app.meetings.meetings_root, active_id)
+                if items.len() > limit { items.truncate(limit) }
+                let _ = host_local_api_respond(req_id, 200, "application/json", format_meetings_v1_json(items.view_of()))
+            }
+            LocalApiAction.TriggerCapture { mode_slug } => {
+                if !app.running || app.quit_requested {
+                    let _ = host_local_api_respond(req_id, 400, "application/json", "{\"ok\":false,\"error\":\"shutting down\"}")
+                    continue
+                }
+                let t = std.text.lower(mode_slug.trim())
+                if t == "annotate" {
+                    let ok = trigger_live_annotate(mut app, host_epoch_ms().to_u64())
+                    let body = if ok { "{\"ok\":true,\"mode\":\"annotate\"}" } else { "{\"ok\":false,\"error\":\"capture unavailable\"}" }
+                    let _ = host_local_api_respond(req_id, if ok { 200 } else { 400 }, "application/json", body)
+                } else {
+                    match CaptureMode.try_from_slug(mode_slug) {
+                        .None => { let _ = host_local_api_respond(req_id, 400, "application/json", "{\"ok\":false,\"error\":\"unknown capture mode\"}") }
+                        .Some(cm) => {
+                            let ok = trigger_live_capture(mut app, cm)
+                            let body = if ok { "{\"ok\":true,\"mode\":\"${cm.slug()}\"}" } else { "{\"ok\":false,\"error\":\"capture unavailable\"}" }
+                            let _ = host_local_api_respond(req_id, if ok { 200 } else { 400 }, "application/json", body)
+                        }
+                    }
+                }
+            }
+            LocalApiAction.CheckUpdates => {
+                let (_, st, jbody) = laa_check_staged_release(laa_manifest_path_for_db(app.settings.db_path), host_app_version())
+                let _ = host_local_api_respond(req_id, st, "application/json", jbody)
+            }
+            LocalApiAction.Restart => {
+                let _ = host_local_api_respond(req_id, 501, "application/json", "{\"ok\":false,\"error\":\"restart requires external launch manager\"}")
+            }
+        }
+    }
+}
+
+priv fn cmd_api_cli(args: [str], db_path: str) -> u8
+    needs { std.sys.Fs, std.sys.Stdio, hex_host.PasteHost }
+{
+    let sub = if args.len() > 0 { args[0] } else { "capabilities" }
+    let query = ""
+    let limit: u64 = 50
+    let dir = default_meetings_root_for_db(db_path)
+    let manifest = laa_manifest_path_for_db(db_path)
+    let current = host_app_version()
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i]
+        if a == "--q" || a == "--limit" || a == "--dir" || a == "--manifest" || a == "--current" {
+            if i + 1 >= args.len() {
+                std.sys.Stdio.eprintln("error: option '${a}' requires a value")
+                return 2u8
+            }
+            let val = args[i + 1]
+            i += 2
+            if a == "--q" { query = val.clone() }
+            else if a == "--limit" {
+                limit = try { std.num.parse_u64(val)? } catch {
+                    std.Malformed { .. } => {
+                        std.sys.Stdio.eprintln("error: invalid --limit '${val}'")
+                        return 2u8
+                    }
+                    std.Overflow {} => {
+                        std.sys.Stdio.eprintln("error: --limit overflow '${val}'")
+                        return 2u8
+                    }
+                }
+                if limit > 500u64 { limit = 500u64 }
+            }
+            else if a == "--dir" { dir = val.clone() }
+            else if a == "--manifest" { manifest = val.clone() }
+            else { current = val.clone() }
+        } else {
+            std.sys.Stdio.eprintln("error: unexpected argument '${a}'")
+            return 2u8
+        }
+    }
+    if sub == "capabilities" {
+        println(local_api_capabilities_json())
+        return 0u8
+    }
+    if sub == "history-json" {
+        let db = try { history_open(db_path)? } catch {
+            e => {
+                std.sys.Stdio.eprintln("error: cannot open db (${bsqlite.error_text(e)})")
+                return 1u8
+            }
+        }
+        defer { bsqlite.Database.close(move db) }
+        let rows: Vec<TranscriptEntry> = try {
+            if query.len() > 0 { history_search(mut db, query, limit.to_i64())? } else { history_recent(mut db, limit.to_i64())? }
+        } catch {
+            e => {
+                std.sys.Stdio.eprintln("error: database query failed (${bsqlite.error_text(e)})")
+                return 1u8
+            }
+        }
+        let (tc, tw) = try { history_stats(mut db)? } catch {
+            e => {
+                std.sys.Stdio.eprintln("error: database stats failed (${bsqlite.error_text(e)})")
+                return 1u8
+            }
+        }
+        println(format_history_v1_json(rows.view_of(), tc, tw))
+        return 0u8
+    }
+    if sub == "meetings-json" {
+        let items = meeting_list_all(dir, .None)
+        if items.len() > limit { items.truncate(limit) }
+        println(format_meetings_v1_json(items.view_of()))
+        return 0u8
+    }
+    if sub == "update-check" {
+        let (ok, _, jbody) = laa_check_staged_release(manifest, current)
+        println(jbody)
+        return if ok { 0u8 } else { 1u8 }
+    }
+    std.sys.Stdio.eprintln("usage: blood-hex api <capabilities|history-json|meetings-json|update-check>")
+    2u8
+}

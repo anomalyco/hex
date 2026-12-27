@@ -1,0 +1,438 @@
+/// Runtime actions for the Modes & Personal Commands companion tab and Vocabulary v2 Terms
+/// (including native NSOpenPanel/NSSavePanel CSV and `.hexwords` import/export).
+namespace hex
+
+priv const ma_max_import_bytes: u64 = 4_194_304
+
+priv fn ma_eq_ascii_ci(a: str, b: str) -> bool {
+    if a.len() != b.len() { return false }
+    for j in 0..a.len() {
+        if std.text.ascii_lower(a.byte(j)) != std.text.ascii_lower(b.byte(j)) { return false }
+    }
+    true
+}
+
+priv fn ma_has_cmd_trigger(cmds: [PersonalTextCommand], trig: str) -> bool {
+    for i in 0..cmds.len() {
+        if ma_eq_ascii_ci(cmds[i].trigger.trim(), trig) { return true }
+    }
+    false
+}
+
+priv fn ma_has_other_term(terms: [VocabTerm], skip: u64, term: str) -> bool {
+    for i in 0..terms.len() {
+        if i == skip { continue }
+        let cur = terms[i].term
+        if cur.len() != term.len() { continue }
+        let same = for j in 0..cur.len() {
+            if std.text.ascii_lower(cur.byte(j)) != std.text.ascii_lower(term.byte(j)) { break false }
+        } else {
+            true
+        }
+        if same { return true }
+    }
+    false
+}
+
+/// Syncs persisted Vocabulary v2 terms and live Modes/Commands into companion UI state.
+priv fn sync_modes_and_vocab_ui(mut app: LiveRuntime, mut db: bsqlite.Database) needs { std.sys.Fs } {
+    match ppa_load_vocab_terms(mut db) {
+        .Ok(v) => { app.history.vocab_terms = v }
+        .Err(e) => { app.history.status_note = "Could not load vocabulary: ${e}" }
+    }
+    app.history.modes.modes = []
+    for i in 0..app.paste_picker.modes.len() {
+        app.history.modes.modes.push(app.paste_picker.modes[i].clone())
+    }
+    app.history.modes.commands = []
+    for i in 0..app.paste_picker.commands.len() {
+        app.history.modes.commands.push(app.paste_picker.commands[i].clone())
+    }
+}
+
+priv fn ma_persist_vocab_terms(mut app: LiveRuntime, terms: [VocabTerm], mut db: bsqlite.Database) -> bool needs { std.sys.Fs } {
+    if !ppa_save_vocab_terms(mut db, terms) {
+        app.history.status_note = "Could not save vocabulary terms."
+        app.history.dirty = true
+        return false
+    }
+    let fresh_rules = history_load_replacements(mut db)
+    app.history.rules = fresh_rules.clone()
+    app.machine.set_replacements(move fresh_rules)
+    app.history.vocab_terms = match ppa_load_vocab_terms(mut db) {
+        .Ok(v) => v
+        .Err(_) => {
+            let copy_v: Vec<VocabTerm> = []
+            for i in 0..terms.len() { copy_v.push(terms[i].clone()) }
+            copy_v
+        }
+    }
+    app.history.dirty = true
+    true
+}
+
+priv fn apply_vocab_v2_action(mut app: LiveRuntime, act: VocabV2Action, mut db: bsqlite.Database)
+    needs { ui.WindowHost, hex_host.StatusHost, std.sys.Fs }
+{
+    let tick = app.hud.haptics_enabled
+    match act {
+        VocabV2Action.AddTerm => {
+            if !(app.history.vocab_mode is .Terms) { return }
+            let term = vocab_normalize_term(app.history.vocab_spoken.value)
+            if term.len() == 0 {
+                app.history.focus_vocab(.Spoken)
+                app.history.vocab_warning("Enter a term to add.")
+                return
+            }
+            let sounds = vocab_parse_sounds_like(term, app.history.vocab_replace.value)
+            let cur = match ppa_load_vocab_terms(mut db) {
+                .Ok(v) => v
+                .Err(e) => {
+                    app.history.vocab_warning("Could not read vocabulary: ${e}")
+                    return
+                }
+            }
+            let skip: Option<u64> = .None
+            if app.history.vocab_edit is .Some(e) {
+                let still_same = e.index < cur.len() && cur[e.index].term == e.spoken && vocab_join_sounds_like(cur[e.index].sounds_like.view_of()) == e.output
+                if !still_same {
+                    app.history.vocab_terms = move cur
+                    app.history.vocab_warning("This term changed elsewhere. Cancel and reopen it.")
+                    return
+                }
+                skip = .Some(e.index)
+            }
+            if skip is .Some(sk) && ma_has_other_term(cur.view_of(), sk, term) {
+                app.history.vocab_warning("That term already exists.")
+                return
+            }
+            let entry = VocabTerm { term: term.clone(), sounds_like: sounds }
+            let merged = if skip is .Some(idx) && idx < cur.len() {
+                let updated = cur
+                updated[idx] = move entry
+                updated
+            } else {
+                let inc: Vec<VocabTerm> = [entry]
+                vocab_merge_terms(cur.view_of(), inc.view_of())
+            }
+            if ma_persist_vocab_terms(mut app, merged.view_of(), mut db) {
+                app.history.finish_vocab_edit()
+                app.history.status_note = "Saved term: ${term}"
+                if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
+            }
+        }
+        VocabV2Action.DeleteTerm { index } => {
+            if !(app.history.vocab_mode is .Terms) || index >= app.history.vocab_terms.len() { return }
+            if !app.history.leave_vocab_row() { return }
+            let target_term = app.history.vocab_terms[index].term.clone()
+            let target_sounds = vocab_join_sounds_like(app.history.vocab_terms[index].sounds_like.view_of())
+            let cur = match ppa_load_vocab_terms(mut db) {
+                .Ok(v) => v
+                .Err(e) => {
+                    app.history.vocab_warning("Could not read vocabulary: ${e}")
+                    return
+                }
+            }
+            let next: Vec<VocabTerm> = []
+            let removed = false
+            for i in 0..cur.len() {
+                if !removed && cur[i].term == target_term && vocab_join_sounds_like(cur[i].sounds_like.view_of()) == target_sounds {
+                    removed = true
+                    continue
+                }
+                next.push(cur[i].clone())
+            }
+            if !removed {
+                app.history.vocab_terms = move cur
+                app.history.vocab_warning("That term was already modified elsewhere.")
+                return
+            }
+            if ma_persist_vocab_terms(mut app, next.view_of(), mut db) {
+                clamp_vocab_scroll(mut app.history)
+                app.history.status_note = ""
+                if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
+            }
+        }
+        VocabV2Action.ImportFile => {
+            if !app.history.leave_vocab_row() { return }
+            let picked = host_pick_open_file("Import Vocabulary", "csv,hexwords,json")
+            let .Some(path) = picked else { return }
+            let raw = match host_read_file_small_utf8(path, ma_max_import_bytes) {
+                .Ok(.Some(s)) => s
+                .Ok(.None) => {
+                    app.history.status_note = "Selected file was not found."
+                    app.history.dirty = true
+                    return
+                }
+                .Err(e) => {
+                    app.history.status_note = "Could not read file: ${e}"
+                    app.history.dirty = true
+                    return
+                }
+            }
+            let low = std.text.lower(path)
+            let trimmed_raw = raw.trim()
+            let looks_json = low.ends_with(".hexwords") || low.ends_with(".json") || (trimmed_raw.len() > 0 && trimmed_raw.byte(0) == '{')
+            let incoming: Vec<VocabTerm> = if looks_json {
+                match hexwords_v1_parse(raw) {
+                    .Ok(v) => v
+                    .Err(e) => {
+                        app.history.status_note = e
+                        app.history.dirty = true
+                        return
+                    }
+                }
+            } else {
+                vocab_import_csv(raw)
+            }
+            if incoming.len() == 0 {
+                app.history.status_note = "No vocabulary terms found in file."
+                app.history.dirty = true
+                return
+            }
+            let cur = match ppa_load_vocab_terms(mut db) {
+                .Ok(v) => v
+                .Err(e) => {
+                    app.history.vocab_warning("Could not read existing vocabulary: ${e}")
+                    return
+                }
+            }
+            let cur_n = cur.len()
+            let merged = vocab_merge_terms(cur.view_of(), incoming.view_of())
+            let added = if merged.len() > cur_n { merged.len() - cur_n } else { 0u64 }
+            if ma_persist_vocab_terms(mut app, merged.view_of(), mut db) {
+                app.history.status_note = "Processed ${incoming.len()} term(s) (${added} new, ${merged.len()} total)"
+                if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
+            }
+        }
+        VocabV2Action.ExportCsv => {
+            let picked = host_pick_save_file("Export Vocabulary CSV", "vocabulary.csv", "csv")
+            let .Some(path) = picked else { return }
+            let csv = vocab_export_csv(app.history.vocab_terms.view_of())
+            if csv.len() > ma_max_import_bytes {
+                app.history.status_note = "Vocabulary export exceeds 4 MiB limit."
+                app.history.dirty = true
+                return
+            }
+            if host_write_file_atomic(path, csv, true) {
+                app.history.status_note = "Exported ${app.history.vocab_terms.len()} term(s) to CSV"
+                if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
+            } else {
+                app.history.status_note = "Could not export CSV file."
+            }
+            app.history.dirty = true
+        }
+        VocabV2Action.ExportHexwords => {
+            let picked = host_pick_save_file("Export Vocabulary (.hexwords)", "vocabulary.hexwords", "hexwords")
+            let .Some(path) = picked else { return }
+            let data = hexwords_v1_serialize(app.history.vocab_terms.view_of())
+            if data.len() > ma_max_import_bytes {
+                app.history.status_note = "Vocabulary export exceeds 4 MiB limit."
+                app.history.dirty = true
+                return
+            }
+            if host_write_file_atomic(path, data, true) {
+                app.history.status_note = "Exported ${app.history.vocab_terms.len()} term(s) to .hexwords"
+                if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
+            } else {
+                app.history.status_note = "Could not export .hexwords file."
+            }
+            app.history.dirty = true
+        }
+    }
+}
+
+priv fn ma_persist_modes(mut app: LiveRuntime, next: Vec<DictationMode>, mut db: bsqlite.Database) -> bool needs { std.sys.Fs } {
+    if !ppa_save_modes(mut db, next.view_of()) {
+        app.history.status_note = "Could not save dictation modes."
+        app.history.dirty = true
+        return false
+    }
+    app.paste_picker.modes = []
+    app.history.modes.modes = []
+    for i in 0..next.len() {
+        app.paste_picker.modes.push(next[i].clone())
+        app.history.modes.modes.push(next[i].clone())
+    }
+    app.paste_picker.custom_modes = true
+    app.history.dirty = true
+    true
+}
+
+priv fn ma_persist_commands(mut app: LiveRuntime, next: Vec<PersonalTextCommand>, mut db: bsqlite.Database) -> bool needs { std.sys.Fs } {
+    if !ppa_save_commands(mut db, next.view_of()) {
+        app.history.status_note = "Could not save personal commands."
+        app.history.dirty = true
+        return false
+    }
+    app.paste_picker.commands = []
+    app.history.modes.commands = []
+    for i in 0..next.len() {
+        app.paste_picker.commands.push(next[i].clone())
+        app.history.modes.commands.push(next[i].clone())
+    }
+    app.history.dirty = true
+    true
+}
+
+priv fn ma_clone_modes(src: [DictationMode]) -> Vec<DictationMode> {
+    let out: Vec<DictationMode> = []
+    for i in 0..src.len() { out.push(src[i].clone()) }
+    out
+}
+
+priv fn ma_clone_cmds(src: [PersonalTextCommand]) -> Vec<PersonalTextCommand> {
+    let out: Vec<PersonalTextCommand> = []
+    for i in 0..src.len() { out.push(src[i].clone()) }
+    out
+}
+
+priv fn apply_modes_ui_action(mut app: LiveRuntime, act: ModesUiAction, now_ms: u64, mut db: bsqlite.Database)
+    needs { ui.WindowHost, std.sys.Fs }
+{
+    let tick = app.hud.haptics_enabled
+    let ok_haptic = false
+    match act {
+        ModesUiAction.SetSubTab { sub } => {
+            if app.history.modes.subtab != sub {
+                app.history.blur_fields()
+                app.history.modes.subtab = sub
+                app.history.modes.left.set("")
+                app.history.modes.right.set("")
+                app.history.modes.focus_right = false
+                app.history.page_scroll = 0.0
+                app.history.status_note = ""
+                ok_haptic = true
+            }
+        }
+        ModesUiAction.AddEntry => {
+            if app.history.modes.subtab is .Modes {
+                let name = format_single_line(app.history.modes.left.value.trim(), 48)
+                if name.len() == 0 {
+                    app.history.modes.focus_right = false
+                    app.history.status_note = "Enter a mode name."
+                    app.history.dirty = true
+                    return
+                }
+                let next = ma_clone_modes(app.paste_picker.modes.view_of())
+                if next.len() >= dmd_max_modes {
+                    app.history.status_note = "Maximum number of modes reached."
+                    app.history.dirty = true
+                    return
+                }
+                let (apps, hosts) = modes_parse_scopes(app.history.modes.right.value)
+                if apps.len() == 0 && hosts.len() == 0 {
+                    app.history.modes.focus_right = true
+                    app.history.status_note = "Enter at least one app name, bundle ID, or host."
+                    app.history.dirty = true
+                    return
+                }
+                next.push(DictationMode {
+                    id: "mode-${now_ms}-${next.len()}",
+                    name: name.clone(),
+                    is_global: false,
+                    apps,
+                    hosts,
+                })
+                if ma_persist_modes(mut app, next, mut db) {
+                    app.history.modes.left.set("")
+                    app.history.modes.right.set("")
+                    app.history.modes.focus_right = false
+                    app.history.status_note = "Added mode: ${name}"
+                    ok_haptic = true
+                }
+            } else {
+                let trig = format_single_line(app.history.modes.left.value.trim(), 64)
+                let repl = app.history.modes.right.value.trim().clone()
+                if trig.len() == 0 || repl.len() == 0 {
+                    app.history.modes.focus_right = trig.len() > 0
+                    app.history.status_note = if trig.len() == 0 { "Enter a trigger phrase." } else { "Enter text to insert." }
+                    app.history.dirty = true
+                    return
+                }
+                let next = ma_clone_cmds(app.paste_picker.commands.view_of())
+                if ma_has_cmd_trigger(next.view_of(), trig) {
+                    app.history.status_note = "A command with that trigger already exists."
+                    app.history.dirty = true
+                    return
+                }
+                if next.len() >= 256 {
+                    app.history.status_note = "Maximum number of commands reached."
+                    app.history.dirty = true
+                    return
+                }
+                next.push(PersonalTextCommand { id: "cmd-${now_ms}-${next.len()}", trigger: trig.clone(), replacement: repl, enabled: true })
+                if ma_persist_commands(mut app, next, mut db) {
+                    app.history.modes.left.set("")
+                    app.history.modes.right.set("")
+                    app.history.modes.focus_right = false
+                    app.history.status_note = "Added command: ${trig}"
+                    ok_haptic = true
+                }
+            }
+        }
+        ModesUiAction.DeleteMode { index } => {
+            if index >= app.paste_picker.modes.len() || app.paste_picker.modes[index].is_global { return }
+            let next: Vec<DictationMode> = []
+            for i in 0..app.paste_picker.modes.len() {
+                if i != index { next.push(app.paste_picker.modes[i].clone()) }
+            }
+            if ma_persist_modes(mut app, next, mut db) {
+                app.history.status_note = ""
+                ok_haptic = true
+            }
+        }
+        ModesUiAction.SetModeStyle { index, style } => {
+            if index >= app.paste_picker.modes.len() { return }
+            let next = ma_clone_modes(app.paste_picker.modes.view_of())
+            next[index].style = style
+            app.history.status_note = ""
+            ok_haptic = ma_persist_modes(mut app, next, mut db)
+        }
+        ModesUiAction.ToggleModeCleanup { index } => {
+            if index >= app.paste_picker.modes.len() { return }
+            if app.paste_picker.modes[index].style is .Verbatim {
+                app.history.status_note = "Verbatim skips cleanup. Pick Polished, Casual, or Notes to use it."
+                app.history.dirty = true
+                return
+            }
+            let next = ma_clone_modes(app.paste_picker.modes.view_of())
+            next[index].cleanup_enabled = !next[index].cleanup_enabled
+            app.history.status_note = ""
+            ok_haptic = ma_persist_modes(mut app, next, mut db)
+        }
+        ModesUiAction.ToggleModeAutoSubmit { index } => {
+            if index >= app.paste_picker.modes.len() { return }
+            let next = ma_clone_modes(app.paste_picker.modes.view_of())
+            next[index].auto_submit = !next[index].auto_submit
+            ok_haptic = ma_persist_modes(mut app, next, mut db)
+        }
+        ModesUiAction.ToggleModeCjk { index } => {
+            if index >= app.paste_picker.modes.len() { return }
+            let next = ma_clone_modes(app.paste_picker.modes.view_of())
+            next[index].cjk_spacing = !next[index].cjk_spacing
+            ok_haptic = ma_persist_modes(mut app, next, mut db)
+        }
+        ModesUiAction.ToggleCommand { index } => {
+            if index >= app.paste_picker.commands.len() { return }
+            let next = ma_clone_cmds(app.paste_picker.commands.view_of())
+            next[index].enabled = !next[index].enabled
+            ok_haptic = ma_persist_commands(mut app, next, mut db)
+        }
+        ModesUiAction.DeleteCommand { index } => {
+            if index >= app.paste_picker.commands.len() { return }
+            let next: Vec<PersonalTextCommand> = []
+            for i in 0..app.paste_picker.commands.len() {
+                if i != index { next.push(app.paste_picker.commands[i].clone()) }
+            }
+            if ma_persist_commands(mut app, next, mut db) {
+                app.history.status_note = ""
+                ok_haptic = true
+            }
+        }
+    }
+    clamp_scroll_bottom(mut app.history, modes_content_bottom_for(app.history.modes, app.history.width))
+    app.history.fields_dirty = true
+    app.history.dirty = true
+    if ok_haptic && tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
+}

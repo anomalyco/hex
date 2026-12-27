@@ -1,0 +1,423 @@
+/// Pure-Blood dynamic macOS menu bar (`NSStatusItem`) model, TSV serializer, and action tag router.
+/// Zero AppKit calls here; `status_mac.m` is a stateless renderer of the serialized menu spec.
+namespace hex
+
+priv const MENU_TAG_TOGGLE_DICTATE: u64 = 1
+priv const MENU_TAG_HISTORY: u64 = 2
+priv const MENU_TAG_SETTINGS: u64 = 3
+priv const MENU_TAG_QUIT: u64 = 4
+priv const MENU_TAG_PASTE_LAST: u64 = 5
+priv const MENU_TAG_COPY_LAST: u64 = 6
+priv const MENU_TAG_VOCAB: u64 = 7
+priv const MENU_TAG_SCOPE: u64 = 8
+priv const MENU_TAG_TOGGLE_CLEANUP: u64 = 9
+priv const MENU_TAG_TOGGLE_SFX: u64 = 10
+priv const MENU_TAG_TOGGLE_LOGIN: u64 = 11
+priv const MENU_TAG_MEETINGS: u64 = 12
+priv const MENU_TAG_MEETING_STOP: u64 = 13
+priv const MENU_TAG_CAP_AREA: u64 = 14
+priv const MENU_TAG_CAP_WINDOW: u64 = 15
+priv const MENU_TAG_CAP_SCREEN: u64 = 16
+priv const MENU_TAG_CAP_OCR: u64 = 17
+priv const MENU_TAG_CAP_RECORD: u64 = 18
+priv const MENU_TAG_CAP_ANNOTATE: u64 = 19
+priv const MENU_TAG_PASTE_PICKER: u64 = 20
+priv const MENU_TAG_CAPTURES: u64 = 21
+priv const MENU_TAG_TOGGLE_PAUSE: u64 = 22
+priv const MENU_TAG_TRANSCRIBE_FILE: u64 = 23
+priv const MENU_TAG_UPDATE: u64 = 24
+priv const MENU_TAG_TAKE_SCREENSHOT: u64 = 25
+priv const MENU_TAG_STOP_SCREEN_REC: u64 = 26
+priv const MENU_TAG_RESTORE_CAPTURE: u64 = 27
+priv const MENU_TAG_OPEN_SHOTS_DIR: u64 = 28
+priv const MENU_TAG_OPEN_RECS_DIR: u64 = 29
+priv const MENU_TAG_RECENT_BASE: u64 = 1_000
+priv const MENU_TAG_MODEL_BASE: u64 = 2_000
+priv const MENU_TAG_MIC_DEFAULT: u64 = 2_999
+priv const MENU_TAG_MIC_BASE: u64 = 3_000
+priv const MENU_TAG_UPCOMING_BASE: u64 = 4_000
+priv const MENU_TAG_CAP_RECENT_COPY_BASE: u64 = 5_000
+priv const MENU_TAG_CAP_RECENT_PIN_BASE: u64 = 5_100
+priv const MENU_TAG_CAP_RECENT_OPEN_BASE: u64 = 5_200
+priv const MAX_RECENT_CAPTURES: u64 = 3
+priv const RECENT_CAPTURE_TAG_SLOTS: u64 = 16
+
+@derive(Copy, Eq, Show)
+priv enum MenuBarAction {
+    None
+    ToggleDictate
+    TranscribeFile
+    PasteLast
+    OpenPastePicker
+    CopyLast
+    TogglePause
+    OpenHistory
+    OpenCaptures
+    OpenMeetings
+    StopMeeting
+    TakeScreenshot
+    StopScreenRecording
+    CaptureArea
+    CaptureWindow
+    CaptureScreen
+    CaptureOcr
+    CaptureRecord
+    CaptureAnnotate
+    RestoreLastCapture
+    OpenScreenshotsFolder
+    OpenRecordingsFolder
+    CopyRecentCapture { index: u64 }
+    PinRecentCapture { index: u64 }
+    OpenRecentCapture { index: u64 }
+    OpenVocab
+    OpenScope
+    OpenSettings
+    ToggleCleanup
+    ToggleSfx
+    ToggleLogin
+    UpdateAction
+    CopyRecent { index: u64 }
+    SelectModel { index: u64 }
+    SelectMicDefault
+    SelectMic { index: u64 }
+    OpenUpcoming { index: u64 }
+    Quit
+}
+
+/// Decodes a raw `NSStatusItem` tag from `hex_mac_status_poll` into a typed `MenuBarAction`.
+@budget(max_heap_allocs: 0)
+priv fn decode_menu_bar_tag(tag: u64) -> MenuBarAction {
+    if tag == 0 { return .None }
+    if tag == MENU_TAG_TOGGLE_DICTATE { return .ToggleDictate }
+    if tag == MENU_TAG_TRANSCRIBE_FILE { return .TranscribeFile }
+    if tag == MENU_TAG_MEETINGS { return .OpenMeetings }
+    if tag == MENU_TAG_MEETING_STOP { return .StopMeeting }
+    if tag == MENU_TAG_TAKE_SCREENSHOT { return .TakeScreenshot }
+    if tag == MENU_TAG_STOP_SCREEN_REC { return .StopScreenRecording }
+    if tag == MENU_TAG_CAP_AREA { return .CaptureArea }
+    if tag == MENU_TAG_CAP_WINDOW { return .CaptureWindow }
+    if tag == MENU_TAG_CAP_SCREEN { return .CaptureScreen }
+    if tag == MENU_TAG_CAP_OCR { return .CaptureOcr }
+    if tag == MENU_TAG_CAP_RECORD { return .CaptureRecord }
+    if tag == MENU_TAG_CAP_ANNOTATE { return .CaptureAnnotate }
+    if tag == MENU_TAG_RESTORE_CAPTURE { return .RestoreLastCapture }
+    if tag == MENU_TAG_OPEN_SHOTS_DIR { return .OpenScreenshotsFolder }
+    if tag == MENU_TAG_OPEN_RECS_DIR { return .OpenRecordingsFolder }
+    if tag == MENU_TAG_HISTORY { return .OpenHistory }
+    if tag == MENU_TAG_SETTINGS { return .OpenSettings }
+    if tag == MENU_TAG_QUIT { return .Quit }
+    if tag == MENU_TAG_PASTE_LAST { return .PasteLast }
+    if tag == MENU_TAG_PASTE_PICKER { return .OpenPastePicker }
+    if tag == MENU_TAG_COPY_LAST { return .CopyLast }
+    if tag == MENU_TAG_CAPTURES { return .OpenCaptures }
+    if tag == MENU_TAG_TOGGLE_PAUSE { return .TogglePause }
+    if tag == MENU_TAG_VOCAB { return .OpenVocab }
+    if tag == MENU_TAG_SCOPE { return .OpenScope }
+    if tag == MENU_TAG_TOGGLE_CLEANUP { return .ToggleCleanup }
+    if tag == MENU_TAG_TOGGLE_SFX { return .ToggleSfx }
+    if tag == MENU_TAG_TOGGLE_LOGIN { return .ToggleLogin }
+    if tag == MENU_TAG_UPDATE { return .UpdateAction }
+    if tag == MENU_TAG_MIC_DEFAULT { return .SelectMicDefault }
+    if tag >= MENU_TAG_RECENT_BASE && tag < MENU_TAG_MODEL_BASE {
+        return .CopyRecent { index: tag - MENU_TAG_RECENT_BASE }
+    }
+    if tag >= MENU_TAG_MODEL_BASE && tag < MENU_TAG_MIC_DEFAULT {
+        return .SelectModel { index: tag - MENU_TAG_MODEL_BASE }
+    }
+    if tag >= MENU_TAG_MIC_BASE && tag < MENU_TAG_MIC_BASE + 256 {
+        return .SelectMic { index: tag - MENU_TAG_MIC_BASE }
+    }
+    if tag >= MENU_TAG_UPCOMING_BASE && tag < MENU_TAG_UPCOMING_BASE + 16 {
+        return .OpenUpcoming { index: tag - MENU_TAG_UPCOMING_BASE }
+    }
+    if tag >= MENU_TAG_CAP_RECENT_COPY_BASE && tag < MENU_TAG_CAP_RECENT_COPY_BASE + RECENT_CAPTURE_TAG_SLOTS {
+        return .CopyRecentCapture { index: tag - MENU_TAG_CAP_RECENT_COPY_BASE }
+    }
+    if tag >= MENU_TAG_CAP_RECENT_PIN_BASE && tag < MENU_TAG_CAP_RECENT_PIN_BASE + RECENT_CAPTURE_TAG_SLOTS {
+        return .PinRecentCapture { index: tag - MENU_TAG_CAP_RECENT_PIN_BASE }
+    }
+    if tag >= MENU_TAG_CAP_RECENT_OPEN_BASE && tag < MENU_TAG_CAP_RECENT_OPEN_BASE + RECENT_CAPTURE_TAG_SLOTS {
+        return .OpenRecentCapture { index: tag - MENU_TAG_CAP_RECENT_OPEN_BASE }
+    }
+    .None
+}
+
+@derive(Eq, Show)
+priv struct RecentCaptureMenuEntry {
+    is_recording: bool = false
+    path: str
+    title: str
+    meta: str
+    tag_slot: Option<u64> = Option<u64>.None
+}
+
+priv struct StatusMenuSnapshot {
+    status_line: str
+    is_dictating: bool
+    recording_meeting: bool = false
+    call_offer: bool = false
+    has_last_transcript: bool
+    hotkey_label: str
+    cleanup_enabled: bool
+    sfx_enabled: bool
+    launch_at_login: bool
+    recents: Vec<str>
+    model_names: Vec<str>
+    active_model_idx: Option<u64>
+    mic_names: Vec<str>
+    active_mic_idx: Option<u64>
+    upcoming_meetings: Vec<str> = []
+    recording_screen: bool = false
+    recording_screen_elapsed: str = ""
+    capture_enabled: bool = true
+    can_restore_capture: bool = false
+    recent_captures: Vec<RecentCaptureMenuEntry> = []
+    shortcuts_paused: bool = false
+    update_item_label: str = ""
+    update_item_enabled: bool = false
+    app_name: str = "Blood Hex"
+}
+
+priv fn sanitize_menu_field(s: str) -> str {
+    let flat = format_single_line(s, 52)
+    let out = Vec.with_capacity<u8>(flat.len())
+    for i in 0..flat.len() {
+        let b = flat.byte(i)
+        out.push(if b == '\t' || b == '\n' || b == '\r' || b == 0u8 { ' ' } else { b })
+    }
+    try { std.text.from_utf8(out)? } catch { Malformed { .. } => "Transcript" }
+}
+
+priv fn sanitize_menu_path(s: str) -> str {
+    let out = ""
+    let start: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '\t' || b == '\n' || b == '\r' || b == 0u8 {
+            if i > start { out.push(s[start..i]) }
+            start = i + 1
+        }
+    }
+    if start == 0 { return s.clone() }
+    if start < s.len() { out.push(s[start..s.len()]) }
+    out
+}
+
+priv fn strip_capture_prefix(s: str) -> str {
+    let p0 = "Blood Hex Screenshot "
+    if s.starts_with(p0) { return s[p0.len()..s.len()].clone() }
+    let p1 = "Blood Hex Recording "
+    if s.starts_with(p1) { return s[p1.len()..s.len()].clone() }
+    let p2 = "Hex Screenshot "
+    if s.starts_with(p2) { return s[p2.len()..s.len()].clone() }
+    let p3 = "Hex Recording "
+    if s.starts_with(p3) { return s[p3.len()..s.len()].clone() }
+    let p4 = "Blood Hex "
+    if s.starts_with(p4) { return s[p4.len()..s.len()].clone() }
+    s.clone()
+}
+
+/// Formats a recent capture row title, stripping standard Hex filename prefixes.
+priv fn format_recent_capture_title(name: str, kind: CaptureKind) -> str {
+    let trimmed = name.trim()
+    let stripped = strip_capture_prefix(trimmed)
+    let clean = stripped.trim()
+    if clean.len() > 0 { return clean.clone() }
+    if trimmed.len() > 0 { return trimmed.clone() }
+    match kind {
+        CaptureKind.Recording => "Recording"
+        _ => "Screenshot"
+    }
+}
+
+/// Formats secondary metadata for a recent capture row (for example `"248 KB · PNG"`).
+priv fn format_recent_capture_meta(name: str, kind: CaptureKind, size_bytes: u64) -> str {
+    let low = std.text.lower(name.trim())
+    let fmt = if low.ends_with(".jpeg") || low.ends_with(".jpg") {
+        "JPG"
+    } else if low.ends_with(".png") {
+        "PNG"
+    } else if low.ends_with(".mov") {
+        "MOV"
+    } else if low.ends_with(".mp4") {
+        "MP4"
+    } else if kind is .Recording {
+        "MP4"
+    } else {
+        "PNG"
+    }
+    "${capture_format_bytes(size_bytes)} · ${fmt}"
+}
+
+priv fn menu_flag(b: bool) -> str {
+    if b { "1" } else { "0" }
+}
+
+/// Builds a concise single-line menu status header from live app state.
+priv fn build_status_header_line(
+    mode: HudMode,
+    model_name: str,
+    warming_name: str,
+    secure_input: bool,
+) -> str {
+    if secure_input {
+        if std.os.macos() { return "Secure Input active · Hotkeys paused by macOS" }
+        if std.os.windows() { return "Protected input active · Hotkeys paused" }
+        return "Secure input active · Hotkeys paused"
+    }
+    if warming_name.len() > 0 {
+        return "Warming ${warming_name}…"
+    }
+    if model_name.len() == 0 {
+        return "No speech model installed"
+    }
+    match mode {
+        HudMode.Listening => "Listening… · ${model_name}"
+        HudMode.Processing => "Transcribing… · ${model_name}"
+        HudMode.Error => "Error · ${model_name}"
+        HudMode.Hidden => "Ready · ${model_name}"
+    }
+}
+
+/// Serializes `StatusMenuSnapshot` into the declarative TSV spec consumed by `hex_mac_status_set_menu`.
+priv fn build_status_menu_spec(snap: StatusMenuSnapshot) -> str {
+    let out = ""
+    if snap.recording_screen {
+        let elapsed = if snap.recording_screen_elapsed.len() > 0 {
+            sanitize_menu_field(snap.recording_screen_elapsed)
+        } else {
+            "00:00"
+        }
+        out.push("H\tRecording screen · ${elapsed}\n")
+        out.push("I\t${MENU_TAG_STOP_SCREEN_REC}\t0\t1\t\t\tStop Screen Recording\tstop.circle.fill\tred\n")
+        out.push("S\n")
+    }
+    out.push("H\t${sanitize_menu_field(snap.status_line)}\n")
+    if snap.recording_meeting {
+        out.push("I\t${MENU_TAG_MEETING_STOP}\t0\t1\t\t\tStop Meeting Recording\tstop.circle\n")
+    }
+    let dict_title = if snap.is_dictating {
+        "Stop Dictation"
+    } else if snap.hotkey_label.len() > 0 {
+        "Start Dictation (${snap.hotkey_label})"
+    } else {
+        "Start Dictation"
+    }
+    out.push("I\t${MENU_TAG_TOGGLE_DICTATE}\t0\t1\t\t\t${sanitize_menu_field(dict_title)}\twaveform\n")
+    out.push("I\t${MENU_TAG_TRANSCRIBE_FILE}\t0\t1\t\t\tTranscribe Audio File…\twaveform.circle\n")
+    if snap.capture_enabled {
+        out.push("I\t${MENU_TAG_CAP_ANNOTATE}\t0\t1\t\t\tAnnotate Screen…\tpencil.tip.crop.circle\n")
+    }
+    out.push("S\n")
+
+    let has_last = menu_flag(snap.has_last_transcript)
+    out.push("I\t${MENU_TAG_PASTE_LAST}\t0\t${has_last}\tV\tos\tPaste Last Transcript\tdoc.on.clipboard\n")
+    out.push("I\t${MENU_TAG_PASTE_PICKER}\t0\t1\t\t\tPaste Last Picker…\tlist.bullet\n")
+    out.push("I\t${MENU_TAG_COPY_LAST}\t0\t${has_last}\t\t\tCopy Last Transcript\ttext.alignleft\n")
+
+    if snap.recents.len() > 0 {
+        out.push("B\tRecent Transcripts\tclock.arrow.circlepath\n")
+        let limit = if snap.recents.len() > 5 { 5 } else { snap.recents.len() }
+        for i in 0..limit {
+            let tag = MENU_TAG_RECENT_BASE + i
+            out.push("I\t${tag}\t0\t1\t\t\t${sanitize_menu_field(snap.recents[i])}\n")
+        }
+        out.push("E\n")
+    }
+    out.push("S\n")
+
+    if snap.model_names.len() > 0 {
+        out.push("B\tSpeech Model\twaveform.badge.mic\n")
+        for i in 0..snap.model_names.len() {
+            let is_act = snap.active_model_idx == .Some(i)
+            let tag = MENU_TAG_MODEL_BASE + i
+            out.push("I\t${tag}\t${menu_flag(is_act)}\t1\t\t\t${sanitize_menu_field(snap.model_names[i])}\n")
+        }
+        out.push("E\n")
+    }
+
+    out.push("B\tMicrophone\tmic\n")
+    let def_act = snap.active_mic_idx is .None
+    out.push("I\t${MENU_TAG_MIC_DEFAULT}\t${menu_flag(def_act)}\t1\t\t\tSystem Default\n")
+    for i in 0..snap.mic_names.len() {
+        let is_act = snap.active_mic_idx == .Some(i)
+        let tag = MENU_TAG_MIC_BASE + i
+        out.push("I\t${tag}\t${menu_flag(is_act)}\t1\t\t\t${sanitize_menu_field(snap.mic_names[i])}\n")
+    }
+    out.push("E\n")
+
+    out.push("I\t${MENU_TAG_TOGGLE_CLEANUP}\t${menu_flag(snap.cleanup_enabled)}\t1\t\t\tSmart Cleanup\n")
+    out.push("I\t${MENU_TAG_TOGGLE_SFX}\t${menu_flag(snap.sfx_enabled)}\t1\t\t\tSound Effects\n")
+    let pause_lbl = if snap.shortcuts_paused { "Resume Shortcuts" } else { "Pause Shortcuts" }
+    let pause_sym = if snap.shortcuts_paused { "play.circle" } else { "pause.circle" }
+    out.push("I\t${MENU_TAG_TOGGLE_PAUSE}\t${menu_flag(snap.shortcuts_paused)}\t1\t\t\t${pause_lbl}\t${pause_sym}\n")
+    out.push("S\n")
+
+    if snap.upcoming_meetings.len() > 0 {
+        out.push("H\tUpcoming\n")
+        let ulim = if snap.upcoming_meetings.len() > 3 { 3 } else { snap.upcoming_meetings.len() }
+        for i in 0..ulim {
+            let tag = MENU_TAG_UPCOMING_BASE + i
+            out.push("I\t${tag}\t0\t1\t\t\t${sanitize_menu_field(snap.upcoming_meetings[i])}\n")
+        }
+        out.push("S\n")
+    }
+    let meetings = if snap.call_offer { "Call Detected · Meetings…" } else { "Meetings…" }
+    out.push("I\t${MENU_TAG_MEETINGS}\t0\t1\t\t\t${meetings}\tmic\n")
+    out.push("I\t${MENU_TAG_HISTORY}\t0\t1\t\t\tHistory\tclock.arrow.circlepath\n")
+    out.push("I\t${MENU_TAG_VOCAB}\t0\t1\t\t\tVocabulary\ttext.book.closed\n")
+
+    if snap.capture_enabled {
+        out.push("S\n")
+        out.push("I\t${MENU_TAG_TAKE_SCREENSHOT}\t0\t1\t\t\tTake Screenshot\tviewfinder\n")
+        out.push("I\t${MENU_TAG_CAP_OCR}\t0\t1\t\t\tCopy Text (OCR)\ttext.viewfinder\n")
+        if !snap.recording_screen {
+            out.push("I\t${MENU_TAG_CAP_RECORD}\t0\t1\t\t\tRecord Screen\tvideo\n")
+        }
+        out.push("B\tMore Capture\n")
+        out.push("I\t${MENU_TAG_CAP_AREA}\t0\t1\t\t\tCapture Area\trectangle.dashed\n")
+        out.push("I\t${MENU_TAG_CAP_WINDOW}\t0\t1\t\t\tCapture Window\tmacwindow\n")
+        out.push("I\t${MENU_TAG_CAP_SCREEN}\t0\t1\t\t\tCapture Full Screen\tdisplay\n")
+        out.push("S\n")
+        out.push("I\t${MENU_TAG_RESTORE_CAPTURE}\t0\t${menu_flag(snap.can_restore_capture)}\t\t\tRestore Last Capture\tarrow.uturn.backward.square\n")
+        out.push("I\t${MENU_TAG_CAPTURES}\t0\t1\t\t\tScreenshot History…\tclock.arrow.circlepath\n")
+        out.push("I\t${MENU_TAG_OPEN_SHOTS_DIR}\t0\t1\t\t\tOpen Screenshots Folder\tfolder\n")
+        out.push("I\t${MENU_TAG_OPEN_RECS_DIR}\t0\t1\t\t\tOpen Recordings Folder\tfolder\n")
+        out.push("E\n")
+
+        if snap.recent_captures.len() > 0 {
+            out.push("S\n")
+            let cap_lim = if snap.recent_captures.len() > MAX_RECENT_CAPTURES {
+                MAX_RECENT_CAPTURES
+            } else {
+                snap.recent_captures.len()
+            }
+            for i in 0..cap_lim {
+                let is_rec = snap.recent_captures[i].is_recording
+                let kind = if is_rec { CaptureKind.Recording } else { CaptureKind.Screenshot }
+                let slot = (snap.recent_captures[i].tag_slot ?? i) % RECENT_CAPTURE_TAG_SLOTS
+                let c_tag = MENU_TAG_CAP_RECENT_COPY_BASE + slot
+                let p_tag: u64 = if is_rec { 0 } else { MENU_TAG_CAP_RECENT_PIN_BASE + slot }
+                let r_tag = MENU_TAG_CAP_RECENT_OPEN_BASE + slot
+                let rec_flag = menu_flag(is_rec)
+                let p = sanitize_menu_path(snap.recent_captures[i].path)
+                let t = sanitize_menu_field(format_recent_capture_title(snap.recent_captures[i].title, kind))
+                let m = sanitize_menu_field(snap.recent_captures[i].meta)
+                out.push("R\t${c_tag}\t${p_tag}\t${r_tag}\t${rec_flag}\t${p}\t${t}\t${m}\n")
+            }
+            out.push("I\t${MENU_TAG_CAPTURES}\t0\t1\t\t\tView History\n")
+        }
+    }
+
+    out.push("S\n")
+    out.push("I\t${MENU_TAG_SCOPE}\t0\t1\t\t\tAppearance\n")
+    out.push("I\t${MENU_TAG_SETTINGS}\t0\t1\t,\tc\tSettings…\n")
+    out.push("I\t${MENU_TAG_TOGGLE_LOGIN}\t${menu_flag(snap.launch_at_login)}\t1\t\t\tLaunch at Login\n")
+    if snap.update_item_label.len() > 0 {
+        out.push("I\t${MENU_TAG_UPDATE}\t0\t${menu_flag(snap.update_item_enabled)}\t\t\t${sanitize_menu_field(snap.update_item_label)}\n")
+    }
+    out.push("S\n")
+    let app_lbl = if snap.app_name.len() > 0 { sanitize_menu_field(snap.app_name) } else { "Blood Hex" }
+    out.push("I\t${MENU_TAG_QUIT}\t0\t1\tq\tc\tQuit ${app_lbl}\n")
+    out
+}

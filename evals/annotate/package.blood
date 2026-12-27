@@ -1,0 +1,12 @@
+/// Persistent, private-data-free 3-track evaluation suite for Blood Hex Annotate.
+/// Pure Blood (no `.Net` capability; optional live HTTP calls shell out to `curl`).
+Package {
+    name: "annotate_evals"
+    entry: "annotate_evals.main"
+    toolchain: "0.0.23"
+    caps: [.Fs, .Stdio, .Clock, .Env, .Process]
+    test_caps: [.Fs, .Stdio, .Clock, .Env, .Process]
+    deps: [
+        Dep { name: "image", source: .Blood }
+    ]
+}

@@ -1,0 +1,92 @@
+namespace release
+
+/// Verbatim Release v1 protocol test vectors.
+/// Matches the full-archive client contract, excluding optional `target.patches`.
+priv fn load_vector(name: str) -> std.json.Value needs { std.sys.Fs } fails { Fault } {
+    let raw = std.sys.Fs.read_text("testdata/$name.json") ?? std.sys.Fs.read_text("vendor/release/testdata/$name.json") ?? fail .Io
+    std.json.decode<std.json.Value>(raw) ?? fail .Malformed
+}
+
+priv fn json_text(v: std.json.Value, key: str) -> str {
+    if json_field(v, key) is .Str(s) { return s.clone() }
+    ""
+}
+
+priv fn json_without(v: std.json.Value, exclude: str) -> std.json.ObjectBuilder {
+    let out = std.json.object()
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let k = keys.get(i)
+            if k != exclude { out.push(k, values.get(i)) }
+        }
+    }
+    out
+}
+
+priv fn accepts_manifest(doc: str) -> bool {
+    let _ = parse_manifest(doc) ?? return false
+    true
+}
+
+priv fn full_archive_view(expected: std.json.Value) -> std.json.Value {
+    let target = json_field(expected, "target")
+    if !json_has(target, "patches") { return expected.clone() }
+    let out = json_without(expected, "target")
+    let file = json_without(target, "patches")
+    out.push("target", file.finish())
+    out.finish()
+}
+
+test "Release v1: all 17 frozen SemVer vectors" {
+    provide { std.sys.SystemFs } {
+        let data = load_vector("semver") ?? { assert false; return }
+        for group in ["valid", "invalid"] {
+            let .List(items) = json_field(data, group) else { assert false; return }
+            assert items.len() == (if group == "valid" { 6u64 } else { 11u64 })
+            for i in 0..items.len() {
+                let .Str(s) = items.get(i) else { assert false; return }
+                assert is_version(s) == (group == "valid")
+            }
+        }
+    }
+}
+
+test "Release v1: all 11 frozen manifests, including future fields and malformed deltas" {
+    provide { std.sys.SystemFs } {
+        let raw = load_vector("manifests") ?? { assert false; return }
+        let .Object { keys, values } = json_field(raw, "manifests") else { assert false; return }
+        assert keys.len() == 11u64
+        for i in 0..keys.len() {
+            let id = keys.get(i)
+            assert accepts_manifest(json_text(values.get(i), "manifest")) ==
+                (id != "malformed" && id != "not-required")
+        }
+    }
+}
+
+test "Release v1: all 34 frozen decisions match in full" {
+    provide { std.sys.SystemFs } {
+        let raw_docs = load_vector("manifests") ?? { assert false; return }
+        let docs = json_field(raw_docs, "manifests")
+        let data = load_vector("decisions") ?? { assert false; return }
+        let .List(cases) = json_field(data, "cases") else { assert false; return }
+        assert cases.len() == 34u64
+        for i in 0..cases.len() {
+            let row = cases.get(i)
+            let input = json_field(row, "input")
+            let entry = docs.get(json_text(input, "manifest")) ?? { assert false; return }
+            let install = std.json.decode<Install>(std.json.encode(json_field(input, "install"))) ?? {
+                assert false
+                return
+            }
+            let decision = decide(
+                json_text(input, "app"),
+                json_text(input, "artifact"),
+                json_text(input, "channel"),
+                json_text(entry, "manifest"),
+                install,
+            )
+            assert decision.value() == full_archive_view(json_field(row, "expect"))
+        }
+    }
+}

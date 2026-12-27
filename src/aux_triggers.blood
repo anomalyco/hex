@@ -1,0 +1,139 @@
+/// Pure caps-lock edge and middle-mouse long-press trigger decoding for dictation handoff.
+/// Zero hex_host imports; callers translate OS edge events into AuxTakeState.
+namespace hex
+
+priv const MIDDLE_LONG_PRESS_NS: u64 = 500_000_000
+priv const CAPS_DEBOUNCE_NS: u64 = 120_000_000
+
+@derive(Copy, Eq, Show)
+priv enum AuxTriggerEvent {
+    CapsLock { on: bool, t_ns: u64 }
+    MiddleDown { t_ns: u64 }
+    MiddleDrag { t_ns: u64 }
+    MiddleUp { t_ns: u64 }
+    Reset
+}
+
+@derive(Copy, Eq, Show)
+priv enum PolledHotkeyEvent {
+    Key { ev: RawKeyEvent }
+    Aux { ev: AuxTriggerEvent }
+}
+
+@derive(Copy, Eq, Show)
+priv enum CapsEdge { Off, On }
+
+@derive(Copy, Eq, Show)
+priv enum AuxTriggerAction {
+    None
+    StartHandsFree
+    StopHandsFree
+}
+
+@derive(Copy, Eq, Show)
+priv enum AuxTakeState {
+    Idle
+    HandsFreeRecording
+    HeldRecording
+    Processing
+}
+
+@derive(Copy, Eq, Show)
+pub struct CapsLockTrigger {
+    priv last_toggle_ns: u64 = 0
+    priv has_toggled: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub struct MiddleMouseTrigger {
+    priv down_at_ns: u64 = 0
+    priv down: bool = false
+    priv fired: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub struct AuxTriggerState {
+    priv caps: CapsLockTrigger = CapsLockTrigger {}
+    priv middle: MiddleMouseTrigger = MiddleMouseTrigger {}
+    priv synced_mask: u8 = 0xFF
+}
+
+/// Maps the current dictation phase to a hands-free toggle action.
+@budget(max_heap_allocs: 0)
+priv fn aux_toggle_decision(take: AuxTakeState) -> AuxTriggerAction {
+    match take {
+        .Idle => .StartHandsFree
+        .HandsFreeRecording => .StopHandsFree
+        .HeldRecording => .None
+        .Processing => .None
+    }
+}
+
+/// Decodes a Caps Lock LED edge. The returned bool asks the host to force the LED back off
+/// when it turned on, so Caps Lock never latches as a typing modifier.
+@budget(max_heap_allocs: 0)
+pub fn CapsLockTrigger.on_edge(mut s: CapsLockTrigger, enabled: bool, edge: CapsEdge, t_ns: u64, take: AuxTakeState) -> (AuxTriggerAction, bool) {
+    if !enabled { return (.None, false) }
+    let reset_off = edge is .On
+    if s.has_toggled && (t_ns < s.last_toggle_ns || (t_ns - s.last_toggle_ns) < CAPS_DEBOUNCE_NS) {
+        return (.None, reset_off)
+    }
+    let act = aux_toggle_decision(take)
+    if !(act is .None) {
+        s.last_toggle_ns = t_ns
+        s.has_toggled = true
+    }
+    (act, reset_off)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn MiddleMouseTrigger.reset(mut s: MiddleMouseTrigger) {
+    s.down = false
+    s.down_at_ns = 0
+    s.fired = false
+}
+
+@budget(max_heap_allocs: 0)
+pub fn MiddleMouseTrigger.on_down(mut s: MiddleMouseTrigger, enabled: bool, t_ns: u64) {
+    if !enabled {
+        s.reset()
+        return
+    }
+    s.down = true
+    s.down_at_ns = t_ns
+    s.fired = false
+}
+
+/// Fires once when a held middle button reaches MIDDLE_LONG_PRESS_NS without a drag/release.
+@budget(max_heap_allocs: 0)
+pub fn MiddleMouseTrigger.poll(mut s: MiddleMouseTrigger, enabled: bool, now_ns: u64, take: AuxTakeState) -> AuxTriggerAction {
+    if !enabled {
+        s.reset()
+        return .None
+    }
+    if !s.down || s.fired { return .None }
+    if now_ns < s.down_at_ns || (now_ns - s.down_at_ns) < MIDDLE_LONG_PRESS_NS { return .None }
+    s.fired = true
+    aux_toggle_decision(take)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn MiddleMouseTrigger.next_deadline_ns(s: MiddleMouseTrigger, enabled: bool) -> Option<u64> {
+    if !enabled || !s.down || s.fired { return .None }
+    let max_u: u64 = 0xFFFF_FFFF_FFFF_FFFFu64
+    if max_u - s.down_at_ns < MIDDLE_LONG_PRESS_NS {
+        .Some(max_u)
+    } else {
+        .Some(s.down_at_ns + MIDDLE_LONG_PRESS_NS)
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn AuxTriggerState.reset_transient(mut s: AuxTriggerState) {
+    s.middle.reset()
+}
+
+@budget(max_heap_allocs: 0)
+pub fn AuxTriggerState.next_deadline_ns(s: AuxTriggerState, middle_enabled: bool) -> Option<u64> {
+    s.middle.next_deadline_ns(middle_enabled)
+}

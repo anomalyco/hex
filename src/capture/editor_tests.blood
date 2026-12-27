@@ -1,0 +1,504 @@
+/// Unit tests for the pure-Blood Shot Editor: env gating, model/undo/redo, hit-testing,
+/// 8-handle resize & crop, zoom/pan, responsive layout, destructive 4-mode redaction,
+/// `pkg/image` PNG/JPEG round-trips, file-safety guards, and headless `ShotEditorWin` dispatch.
+namespace hex
+
+priv fn set_make_checker(w: u32, h: u32, c0: u32, c1: u32, cell: u32) -> ShotImage {
+    let n = w.to_u64() * h.to_u64() * 4
+    let px: Vec<u8> = Vec.filled(n, 255u8)
+    for y in 0..h.to_u64() {
+        for x in 0..w.to_u64() {
+            let odd = ((x / cell.to_u64()) + (y / cell.to_u64())) & 1
+            let c = if odd == 0 { c0 } else { c1 }
+            let o = (y * w.to_u64() + x) * 4
+            px[o] = ((c >> 16) & 255).to_u8()
+            px[o + 1] = ((c >> 8) & 255).to_u8()
+            px[o + 2] = (c & 255).to_u8()
+        }
+    }
+    ShotImage { w, h, has_alpha: false, pixels: move px }
+}
+
+priv fn set_px_rgb(img: ShotImage, x: u64, y: u64) -> u32 {
+    let o = (y * img.w.to_u64() + x) * 4
+    (img.pixels[o].to_u32() << 16) | (img.pixels[o + 1].to_u32() << 8) | img.pixels[o + 2].to_u32()
+}
+
+priv fn set_px_a(img: ShotImage, x: u64, y: u64) -> u8 {
+    img.pixels[(y * img.w.to_u64() + x) * 4 + 3]
+}
+
+priv fn set_ch(b: u8) -> i32 { b.to_i32() }
+
+priv fn set_ev_key(code: i32, mods: u32) -> ui.engine.HostEvent {
+    ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods, a: code, b: 0, t_ns: 0 }
+}
+
+priv fn set_ev_text(cp: i32) -> ui.engine.HostEvent {
+    ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: 0, a: 0, b: cp, t_ns: 0 }
+}
+
+priv fn set_ev_pt(kind: u32, x: f32, y: f32, mods: u32) -> ui.engine.HostEvent {
+    ui.engine.HostEvent { kind, mods, a: std.f32.round(x * 16.0).to_i32(), b: std.f32.round(y * 16.0).to_i32(), t_ns: 0 }
+}
+
+priv fn set_rects_disjoint(a: ui.Rect, b: ui.Rect) -> bool {
+    if a.w <= 0.0 || a.h <= 0.0 || b.w <= 0.0 || b.h <= 0.0 { return true }
+    a.x + a.w <= b.x + 0.01 || b.x + b.w <= a.x + 0.01 || a.y + a.h <= b.y + 0.01 || b.y + b.h <= a.y + 0.01
+}
+
+test "shot editor: env gating, tool shortcuts, and per-tool style memory" {
+    assert se_should_use_blood("", true)
+    assert !se_should_use_blood("", false)
+    assert se_should_use_blood("1", false)
+    assert se_should_use_blood(" true ", false)
+    assert !se_should_use_blood("0", true)
+    assert !se_should_use_blood("off", true)
+
+    assert is_blood_editable_image_path("shot.PNG")
+    assert is_blood_editable_image_path("photo.jpeg")
+    assert is_blood_editable_image_path("pic.webp")
+    assert !is_blood_editable_image_path("raw.heic")
+    assert !is_blood_editable_image_path("scan.tiff")
+
+    assert se_tool_from_key(set_ch('v')) == .Some(.Select)
+    assert se_tool_from_key(set_ch('A')) == .Some(.Arrow)
+    assert se_tool_from_key(set_ch('l')) == .Some(.Line)
+    assert se_tool_from_key(set_ch('r')) == .Some(.Rect)
+    assert se_tool_from_key(set_ch('o')) == .Some(.Ellipse)
+    assert se_tool_from_key(set_ch('p')) == .Some(.Pen)
+    assert se_tool_from_key(set_ch('h')) == .Some(.Highlight)
+    assert se_tool_from_key(set_ch('s')) == .Some(.Spotlight)
+    assert se_tool_from_key(set_ch('b')) == .Some(.Redact)
+    assert se_tool_from_key(set_ch('t')) == .Some(.Text)
+    assert se_tool_from_key(set_ch('n')) == .Some(.Step)
+    assert se_tool_from_key(set_ch('c')) == .Some(.Crop)
+    assert se_tool_from_key(set_ch('x')) is .None
+
+    assert se_hex_label(0xed3838) == "#ED3838"
+    assert se_hex_label(0x000000) == "#000000"
+    assert se_hex_label(0xffffff) == "#FFFFFF"
+    assert se_contrast_ink(0xffffff) == 0x171717
+    assert se_contrast_ink(0xffdc00) == 0x171717
+    assert se_contrast_ink(0x171717) == 0xffffff
+    assert se_contrast_ink(0x2477ed) == 0xffffff
+
+    let st = se_state_new(set_make_checker(200, 120, 0x222222, 0xeeeeee, 8), "demo.png", false, false)
+    assert st.tool is .Arrow
+    assert se_active_style(st).color == SE_SWATCH_PALETTE[1]
+    let as_blue = se_active_style(st)
+    as_blue.color = SE_SWATCH_PALETTE[6]
+    as_blue.size = 8
+    se_apply_style(mut st, as_blue, true)
+    se_pick_tool(mut st, .Highlight)
+    assert se_active_style(st).color == SE_SWATCH_HIGHLIGHTERS[0]
+    assert se_active_style(st).opacity == 40
+    se_pick_tool(mut st, .Arrow)
+    assert se_active_style(st).color == SE_SWATCH_PALETTE[6]
+    assert se_active_style(st).size == 8
+}
+
+test "shot editor: undo/redo stack cap, selection, delete, clear, and step numbering" {
+    let st = se_state_new(set_make_checker(200, 120, 0x111111, 0xffffff, 10), "u.png", false, false)
+    assert !se_undo(mut st)
+    assert !se_redo(mut st)
+    for i in 0..70u64 {
+        se_push_undo(mut st)
+        let n = se_next_step_num(st)
+        assert n == (i + 1).to_u32()
+        st.marks.push(ShotMark { tool: .Step, style: ShotStyle {}, pts: [ShotPt { x: 10.0 + i.to_f32(), y: 20.0 }], step_num: n })
+    }
+    assert st.undo.len() == SE_MAX_UNDO
+    assert st.marks.len() == 70
+    assert se_undo(mut st)
+    assert st.marks.len() == 69
+    assert st.redo.len() == 1
+    assert se_redo(mut st)
+    assert st.marks.len() == 70
+    assert st.redo.is_empty()
+
+    // New mutation clears redo stack.
+    assert se_undo(mut st)
+    assert st.redo.len() == 1
+    st.sel = 0
+    assert se_delete_selected(mut st)
+    assert st.redo.is_empty()
+    assert st.marks.len() == 68
+    assert st.sel == -1
+
+    // Clear all resets marks, crop, and frame, and is undoable.
+    st.has_crop = true
+    st.crop = ShotRect { x: 10.0, y: 10.0, w: 80.0, h: 60.0 }
+    st.frame_on = true
+    st.frame_preset = 2
+    se_clear_all(mut st)
+    assert st.marks.is_empty() && !st.has_crop && !st.frame_on
+    assert se_undo(mut st)
+    assert st.marks.len() == 68 && st.has_crop && st.frame_on && st.frame_preset == 2
+}
+
+test "shot editor: hit-testing, 8 handles, resize, nudge, crop aspect, and cancel vs commit" {
+    let st = se_state_new(set_make_checker(400, 300, 0x333333, 0xcccccc, 16), "g.png", false, false)
+    st.marks.push(ShotMark { tool: .Rect, style: ShotStyle {}, pts: [ShotPt { x: 40.0, y: 50.0 }, ShotPt { x: 140.0, y: 150.0 }] })
+    st.marks.push(ShotMark { tool: .Arrow, style: ShotStyle {}, pts: [ShotPt { x: 200.0, y: 60.0 }, ShotPt { x: 300.0, y: 160.0 }] })
+    st.marks.push(ShotMark { tool: .Step, style: ShotStyle {}, pts: [ShotPt { x: 320.0, y: 220.0 }], step_num: 1 })
+    st.marks.push(ShotMark { tool: .Pen, style: ShotStyle {}, pts: [ShotPt { x: 20.0, y: 240.0 }, ShotPt { x: 80.0, y: 260.0 }, ShotPt { x: 120.0, y: 230.0 }] })
+
+    assert se_hit_test_marks(st.marks.view_of(), ShotPt { x: 90.0, y: 100.0 }, 1.0) == 0
+    assert se_hit_test_marks(st.marks.view_of(), ShotPt { x: 250.0, y: 110.0 }, 1.0) == 1
+    assert se_hit_test_marks(st.marks.view_of(), ShotPt { x: 320.0, y: 220.0 }, 1.0) == 2
+    assert se_hit_test_marks(st.marks.view_of(), ShotPt { x: 80.0, y: 260.0 }, 1.0) == 3
+    assert se_hit_test_marks(st.marks.view_of(), ShotPt { x: 380.0, y: 20.0 }, 1.0) == -1
+
+    // All 8 box handles + 2 arrow endpoint handles.
+    let hs = se_box_handles(ShotRect { x: 40.0, y: 50.0, w: 100.0, h: 100.0 })
+    for i in 0..8u64 {
+        assert se_hit_mark_handle(st.marks[0], hs[i], 1.0, 1.0) == i.to_i64()
+    }
+    assert se_hit_mark_handle(st.marks[1], ShotPt { x: 200.0, y: 60.0 }, 1.0, 1.0) == 0
+    assert se_hit_mark_handle(st.marks[1], ShotPt { x: 300.0, y: 160.0 }, 1.0, 1.0) == 1
+
+    // Resize, clamp, and nudge.
+    let rs = se_drag_box_rect(ShotRect { x: 40.0, y: 50.0, w: 100.0, h: 100.0 }, ShotPt { x: 180.0, y: 100.0 }, 3, 400.0, 300.0, 4.0)
+    assert rs.x == 40.0 && rs.w == 140.0 && rs.h == 100.0
+    let tiny = se_drag_crop_rect(ShotRect { x: 50.0, y: 50.0, w: 100.0, h: 100.0 }, ShotPt { x: 150.0, y: 150.0 }, ShotPt { x: 51.0, y: 51.0 }, 4, 400.0, 300.0)
+    assert tiny.w >= 4.0 && tiny.h >= 4.0
+    let moved = se_drag_crop_rect(ShotRect { x: 50.0, y: 50.0, w: 100.0, h: 80.0 }, ShotPt { x: 60.0, y: 60.0 }, ShotPt { x: 500.0, y: 500.0 }, 8, 400.0, 300.0)
+    assert moved.x == 300.0 && moved.y == 220.0 && moved.w == 100.0 && moved.h == 80.0
+    assert se_hit_crop_handle(moved, ShotPt { x: 350.0, y: 260.0 }, 1.0) == 8
+    assert se_hit_crop_handle(moved, ShotPt { x: 10.0, y: 10.0 }, 1.0) == -1
+
+    let sq = se_fit_aspect(ShotRect { x: 0.0, y: 0.0, w: 400.0, h: 300.0 }, 1.0, 400.0, 300.0)
+    assert std.f32.abs(sq.w - 300.0) < 0.1 && std.f32.abs(sq.h - 300.0) < 0.1 && std.f32.abs(sq.x - 50.0) < 0.1
+
+    let cp = se_constrain_pt(.Rect, ShotPt { x: 10.0, y: 10.0 }, ShotPt { x: 50.0, y: 30.0 })
+    assert cp.x == 50.0 && cp.y == 50.0
+
+    st.sel = 0
+    assert se_nudge_selected(mut st, 10.0, -5.0)
+    assert st.marks[0].pts[0].x == 50.0 && st.marks[0].pts[0].y == 45.0
+
+    // Crop cancel restores previous crop; Enter commits.
+    se_pick_tool(mut st, .Crop)
+    st.has_crop = true
+    st.crop = ShotRect { x: 20.0, y: 20.0, w: 100.0, h: 100.0 }
+    assert se_handle_key(mut st, ui.engine.HOST_KEY_ESCAPE, 0) is .None
+    assert st.tool is .Select && !st.has_crop
+    se_pick_tool(mut st, .Crop)
+    st.has_crop = true
+    st.crop = ShotRect { x: 20.0, y: 20.0, w: 120.0, h: 90.0 }
+    assert se_handle_key(mut st, ui.engine.HOST_KEY_ENTER, 0) is .None
+    assert st.tool is .Select && st.has_crop
+    assert se_active_viewport(st).w == 120.0
+}
+
+test "shot editor: responsive toolbar layout never overlaps and zoom/pan clamps" {
+    let st = se_state_new(set_make_checker(1600, 1000, 0x202020, 0xd0d0d0, 20), "r.png", false, false)
+    for w in [620.0f32, 760.0f32, 920.0f32, 1040.0f32, 1280.0f32] {
+        st.win_w = w
+        for t in SE_ALL_TOOLS {
+            st.tool = t
+            let lay = se_compute_layout(st)
+            let plates: [ui.Rect; 6] = [lay.tools_r, lay.options_r, lay.history_r, lay.actions_r, lay.done_r, lay.copy_r]
+            for i in 0..6u64 {
+                if plates[i].w > 0.0 {
+                    assert plates[i].x >= 0.0 && plates[i].x + plates[i].w <= w + 0.5
+                }
+                for j in (i + 1)..6u64 {
+                    assert set_rects_disjoint(plates[i], plates[j])
+                }
+            }
+            assert lay.image.w > 0.0 && lay.image.h > 0.0
+        }
+    }
+    st.win_w = 1040.0
+    st.tool = .Arrow
+    for _ in 0..20u64 { se_zoom_by(mut st, 1.5) }
+    assert st.zoom <= SE_ZOOM_MAX + 0.001
+    st.pan_x = 99999.0
+    se_clamp_pan(mut st)
+    assert st.pan_x < 5000.0 && st.pan_x > 0.0
+    for _ in 0..30u64 { se_zoom_by(mut st, 0.5) }
+    assert st.zoom >= SE_ZOOM_MIN - 0.001
+    assert st.pan_x == 0.0 && st.pan_y == 0.0
+    se_zoom_100(mut st)
+    assert st.zoom_is_100
+    se_zoom_fit(mut st)
+    assert !st.zoom_is_100 && st.zoom == 1.0
+}
+
+test "shot editor: PNG round-trip, destructive 4-mode redaction, cumulative z-order, crop, and frame" {
+    // High-frequency 2x2 red/cyan checkerboard so any pixelation/blur is unmistakably measurable.
+    let orig = set_make_checker(160, 120, 0xff2020, 0x10e0ff, 2)
+    let .Ok(png_in) = se_encode_png(orig) else {
+        assert false
+        return
+    }
+    let .Ok(decoded) = se_load_image_bytes(png_in.view_of()) else {
+        assert false
+        return
+    }
+    assert decoded.w == 160 && decoded.h == 120 && !decoded.has_alpha
+
+    let st = se_state_new(move decoded, "rt.png", false, false)
+    // 1. Pixelate box [16..48, 16..48] with strength=50 -> block = round(2 + 12) = 14 px.
+    let ps = ShotStyle { redaction: .Pixelate, strength: 50 }
+    st.marks.push(ShotMark { tool: .Redact, style: ps, pts: [ShotPt { x: 16.0, y: 16.0 }, ShotPt { x: 48.0, y: 48.0 }] })
+    // 2. Arrow BEFORE black-out (must be destroyed inside black-out).
+    st.marks.push(ShotMark { tool: .Arrow, style: ShotStyle { color: 0x26b653, size: 4 }, pts: [ShotPt { x: 60.0, y: 30.0 }, ShotPt { x: 100.0, y: 30.0 }] })
+    // 3. Black-out box [64..96, 16..48].
+    st.marks.push(ShotMark { tool: .Redact, style: ShotStyle { redaction: .Black }, pts: [ShotPt { x: 64.0, y: 16.0 }, ShotPt { x: 96.0, y: 48.0 }] })
+    // 4. Smooth blur box [16..56, 64..104].
+    st.marks.push(ShotMark { tool: .Redact, style: ShotStyle { redaction: .Smooth, strength: 60 }, pts: [ShotPt { x: 16.0, y: 64.0 }, ShotPt { x: 56.0, y: 104.0 }] })
+    // 5. All remaining mark kinds (line, rect, rounded rect, ellipse, pen, highlight, step, 5 text styles).
+    st.marks.push(ShotMark { tool: .Line, style: ShotStyle { color: 0xffffff, size: 3 }, pts: [ShotPt { x: 70.0, y: 40.0 }, ShotPt { x: 90.0, y: 40.0 }] })
+    st.marks.push(ShotMark { tool: .Rect, style: ShotStyle { color: 0x2477ed, size: 3, rounded: true }, pts: [ShotPt { x: 104.0, y: 16.0 }, ShotPt { x: 144.0, y: 48.0 }] })
+    st.marks.push(ShotMark { tool: .Ellipse, style: ShotStyle { color: 0xff812d, size: 2, filled: true }, pts: [ShotPt { x: 108.0, y: 60.0 }, ShotPt { x: 140.0, y: 92.0 }] })
+    st.marks.push(ShotMark { tool: .Pen, style: ShotStyle { color: 0x9551ed, size: 2 }, pts: [ShotPt { x: 64.0, y: 70.0 }, ShotPt { x: 78.0, y: 80.0 }, ShotPt { x: 92.0, y: 72.0 }] })
+    st.marks.push(ShotMark { tool: .Highlight, style: ShotStyle { color: 0xffdc00, opacity: 40 }, pts: [ShotPt { x: 64.0, y: 88.0 }, ShotPt { x: 100.0, y: 104.0 }] })
+    st.marks.push(ShotMark { tool: .Step, style: ShotStyle { color: 0xed3838, size: 2 }, pts: [ShotPt { x: 124.0, y: 32.0 }], step_num: 1 })
+    for ts in SE_TEXT_STYLES {
+        st.marks.push(ShotMark { tool: .Text, style: ShotStyle { color: 0x2477ed, size: 12, text: ts }, pts: [ShotPt { x: 66.0, y: 56.0 }], text: "OK" })
+    }
+    // Crop to [8..152, 8..112] -> 144x104.
+    st.has_crop = true
+    st.crop = ShotRect { x: 8.0, y: 8.0, w: 144.0, h: 104.0 }
+
+    let .Ok(flat) = se_render_flattened(st) else {
+        assert false
+        return
+    }
+    assert flat.w == 144 && flat.h == 104
+    let .Ok(png_out) = se_encode_png(flat) else {
+        assert false
+        return
+    }
+    let .Ok(re) = se_load_image_bytes(png_out.view_of()) else {
+        assert false
+        return
+    }
+    assert re.w == 144 && re.h == 104
+
+    // Pixelate block [16..30, 16..30] maps to [8..22, 8..22] after crop (8, 8): strictly uniform & changed!
+    let blk_c = set_px_rgb(re, 8, 8)
+    assert blk_c != 0xff2020 && blk_c != 0x10e0ff
+    for y in 8..22u64 {
+        for x in 8..22u64 {
+            assert set_px_rgb(re, x, y) == blk_c
+            assert set_px_a(re, x, y) == 255
+        }
+    }
+    // Black-out destroyed the earlier green arrow at orig (80, 30) -> cropped (72, 22).
+    assert set_px_rgb(re, 72, 22) == 0x000000 && set_px_a(re, 72, 22) == 255
+    // Later white line at orig (80, 40) -> cropped (72, 32) survived on top of the black-out.
+    assert set_px_rgb(re, 72, 32) == 0xffffff
+    // Smooth blur at orig (36, 84) -> cropped (28, 76) changed & collapsed the 2x2 checker contrast.
+    let bc0 = set_px_rgb(re, 28, 76)
+    let bc1 = set_px_rgb(re, 30, 76)
+    let dr = ((bc0 >> 16) & 255).to_i64() - ((bc1 >> 16) & 255).to_i64()
+    assert bc0 != 0xff2020 && bc0 != 0x10e0ff
+    assert dr > -20 && dr < 20
+
+    // Secure blur is mathematically independent of source pixels (byte-identical on two distinct images).
+    let sa = se_state_new(set_make_checker(80, 40, 0x000000, 0xffffff, 1), "a.png", false, false)
+    let sb = se_state_new(set_make_checker(80, 40, 0xff0000, 0x00ff00, 7), "b.png", false, false)
+    let sec = ShotMark { tool: .Redact, style: ShotStyle { redaction: .Secure, strength: 40 }, pts: [ShotPt { x: 10.0, y: 8.0 }, ShotPt { x: 70.0, y: 32.0 }] }
+    sa.marks.push(se_mark_clone(sec))
+    sb.marks.push(move sec)
+    let .Ok(fa) = se_render_flattened(sa) else {
+        assert false
+        return
+    }
+    let .Ok(fb_img) = se_render_flattened(sb) else {
+        assert false
+        return
+    }
+    for y in 8..32u64 {
+        for x in 10..70u64 {
+            assert set_px_rgb(fa, x, y) == set_px_rgb(fb_img, x, y)
+            assert set_px_a(fa, x, y) == 255
+        }
+    }
+
+    // Optional gradient frame expands dimensions by 2 * pad.
+    st.frame_on = true
+    st.frame_preset = 1
+    let .Ok(framed) = se_render_flattened(st) else {
+        assert false
+        return
+    }
+    let pad = se_frame_pad_px(144.0, 104.0).to_u32()
+    assert framed.w == 144 + pad * 2 && framed.h == 104 + pad * 2
+
+    // Spotlight dims pixels outside hole and preserves interior.
+    let sp_st = se_state_new(set_make_checker(60, 60, 0xffffff, 0xffffff, 8), "s.png", false, false)
+    sp_st.dim = 50
+    sp_st.marks.push(ShotMark { tool: .Spotlight, style: ShotStyle {}, pts: [ShotPt { x: 20.0, y: 20.0 }, ShotPt { x: 40.0, y: 40.0 }] })
+    let .Ok(sp_img) = se_render_flattened(sp_st) else {
+        assert false
+        return
+    }
+    assert set_px_rgb(sp_img, 30, 30) == 0xffffff
+    assert ((set_px_rgb(sp_img, 4, 4) >> 16) & 255) < 160
+}
+
+test "shot editor: JPEG round-trip and atomic file save/load guards" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-se-io-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let img = set_make_checker(64, 48, 0x224488, 0xeeaa33, 8)
+        let png_p = "${tmp.path()}/out.png"
+        let jpg_p = "${tmp.path()}/out.jpg"
+        assert se_save_image_file(png_p, img, 101) is .Ok(())
+        assert se_save_image_file(jpg_p, img, 102) is .Ok(())
+        let .Ok(lp) = se_load_image_file(png_p) else {
+        assert false
+        return
+    }
+        let .Ok(lj) = se_load_image_file(jpg_p) else {
+        assert false
+        return
+    }
+        assert lp.w == 64 && lp.h == 48 && lj.w == 64 && lj.h == 48
+        assert se_load_image_file("") is .Err
+        assert se_load_image_file("${tmp.path()}/missing.png") is .Err
+        assert se_load_image_file(tmp.path()) is .Err
+        let bad_p = "${tmp.path()}/bad.png"
+        std.sys.write_text(bad_p, "not an image")?
+        assert se_load_image_file(bad_p) is .Err
+        let empty_p = "${tmp.path()}/empty.png"
+        std.sys.write_text(empty_p, "")?
+        assert se_load_image_file(empty_p) is .Err
+        assert se_load_image_bytes([]) is .Err
+    }
+}
+
+test "shot editor: headless window dispatch, inline text, popups, and dark/light frame build" {
+    provide { ui.WindowHost, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost } {
+        let win = se_open_headless_win(set_make_checker(640, 400, 0x2b303a, 0x3b4252, 16), "shot.png", false)
+        let pal_d = se_palette_for(false, false)
+        se_build_frame(mut win.sh.core.fb, mut win.tb, mut win.st, ui.ImageId.none(), pal_d, false, 1000)
+        assert win.sh.core.fb.quads.len() > 10 && win.st.hits.len() > 15
+
+        // Draw an arrow by pointer drag in the center of the canvas.
+        let lay = se_compute_layout(win.st)
+        let p0 = se_shot_to_view(lay, ShotPt { x: 100.0, y: 100.0 })
+        let p1 = se_shot_to_view(lay, ShotPt { x: 260.0, y: 200.0 })
+        assert se_handle_event(mut win.st, 0, set_ev_pt(ui.engine.EV_DOWN, p0.x, p0.y, 0), 1000) is .None
+        assert se_handle_event(mut win.st, 0, set_ev_pt(ui.engine.EV_MOVE, p1.x, p1.y, 0), 1010) is .None
+        assert se_handle_event(mut win.st, 0, set_ev_pt(ui.engine.EV_UP, p1.x, p1.y, 0), 1020) is .None
+        assert win.st.marks.len() == 1 && win.st.marks[0].tool is .Arrow
+
+        // Open color picker and pick swatch 4 (green).
+        assert se_dispatch_hit(mut win.st, .Picker { kind: .Color }, 0.0) is .None
+        assert win.st.popup is .Picker && win.st.open_picker is .Color
+        let pal_l = se_palette_for(true, false)
+        win.st.light = true
+        se_build_frame(mut win.sh.core.fb, mut win.tb, mut win.st, ui.ImageId.none(), pal_l, true, 1050)
+        assert se_dispatch_hit(mut win.st, .Choice { idx: 4 }, 0.0) is .None
+        assert win.st.popup is .None && se_active_style(win.st).color == SE_SWATCH_PALETTE[4]
+
+        // Inline text: empty commit ignored, non-empty commit adds mark, Esc cancels.
+        se_pick_tool(mut win.st, .Text)
+        let pt = se_shot_to_view(lay, ShotPt { x: 120.0, y: 120.0 })
+        let _ = se_handle_event(mut win.st, 0, set_ev_pt(ui.engine.EV_DOWN, pt.x, pt.y, 0), 1100)
+        assert win.st.is_typing
+        let _ = se_handle_event(mut win.st, 0, set_ev_key(ui.engine.HOST_KEY_ENTER, 0), 1110)
+        assert !win.st.is_typing && win.st.marks.len() == 1
+        se_begin_text(mut win.st, ShotPt { x: 120.0, y: 120.0 }, -1, 1120)
+        let _ = se_handle_event(mut win.st, 0, set_ev_text(set_ch('H')), 1130)
+        let _ = se_handle_event(mut win.st, 0, set_ev_text(set_ch('i')), 1140)
+        let _ = se_handle_event(mut win.st, 0, set_ev_key(ui.engine.HOST_KEY_ENTER, 0), 1150)
+        assert !win.st.is_typing && win.st.marks.len() == 2 && win.st.marks[1].text == "Hi"
+
+        // Shortcuts: Cmd/Ctrl+S, Cmd/Ctrl+Shift+S, Cmd/Ctrl+C, Cmd/Ctrl+Z, Cmd/Ctrl+Shift+Z, EV_QUIT.
+        assert se_handle_event(mut win.st, 0, set_ev_key(set_ch('s'), 1), 1200) is .Save
+        assert se_handle_event(mut win.st, 0, set_ev_key(set_ch('s'), 3), 1200) is .SaveAs
+        assert se_handle_event(mut win.st, 0, set_ev_key(set_ch('c'), 1), 1200) is .Copy
+        assert se_handle_event(mut win.st, 0, set_ev_key(set_ch('z'), 1), 1200) is .None
+        assert win.st.marks.len() == 1
+        assert se_handle_event(mut win.st, 0, set_ev_key(set_ch('z'), 3), 1200) is .None
+        assert win.st.marks.len() == 2
+        assert se_handle_event(mut win.st, 0, ui.engine.HostEvent { kind: ui.engine.EV_QUIT, mods: 0, a: 0, b: 0, t_ns: 0 }, 1200) is .Close
+
+        // Render every popup kind without NaN quads.
+        for pk in [ShotPickerKind.Color, .Width, .Font, .TextStyle, .Mask, .Opacity, .Aspect] {
+            win.st.popup = .Picker
+            win.st.open_picker = pk
+            se_build_frame(mut win.sh.core.fb, mut win.tb, mut win.st, ui.ImageId.none(), pal_d, true, 1300)
+        }
+        for pop in [ShotPopupKind.More, .Marks, .Frame] {
+            win.st.popup = pop
+            se_build_frame(mut win.sh.core.fb, mut win.tb, mut win.st, ui.ImageId.none(), pal_l, true, 1300)
+        }
+        for q in win.sh.core.fb.quads {
+            let r = std.simd.f32x4.to_array(q.rect)
+            assert std.f32.is_finite(r[0]) && std.f32.is_finite(r[1]) && std.f32.is_finite(r[2]) && std.f32.is_finite(r[3])
+        }
+        se_close_win(mut win)
+
+        // Headless LiveRuntime guard: open_blood_shot_editor refuses to open a real OS window.
+        let tmp = std.r#test.TempDir.with_prefix("bh-se-guard-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        assert !app.capture.shot_editor_allow_window
+        let p = "${tmp.path()}/s.png"
+        assert se_save_image_file(p, set_make_checker(32, 32, 0x112233, 0x445566, 4), 7) is .Ok(())
+        assert !open_blood_shot_editor(mut app, p)
+        assert app.capture.shot_editor is .None
+        close_blood_shot_editor(mut app.capture)
+    }
+}
+
+test "shot editor: >8192 px preview downscale preserves aspect/source and save cleans temp files" {
+    assert se_fit_max_dim(0, 100, SE_MAX_PREVIEW_DIM) == (0u32, 0u32)
+    assert se_fit_max_dim(8192, 4096, SE_MAX_PREVIEW_DIM) == (8192u32, 4096u32)
+    assert se_fit_max_dim(16384, 8192, SE_MAX_PREVIEW_DIM) == (8192u32, 4096u32)
+    assert se_fit_max_dim(16384, 1, SE_MAX_PREVIEW_DIM) == (8192u32, 1u32)
+    assert se_fit_max_dim(1, 16384, SE_MAX_PREVIEW_DIM) == (1u32, 8192u32)
+    assert se_fit_max_dim(10000, 6000, SE_MAX_PREVIEW_DIM) == (8192u32, 4915u32)
+    assert se_fit_max_dim(6000, 10000, SE_MAX_PREVIEW_DIM) == (4915u32, 8192u32)
+
+    // Already within 8192 px -> no preview copy allocated.
+    let fits = ShotImage { w: 8192, h: 2, has_alpha: false, pixels: Vec.filled(8192 * 2 * 4, 200u8) }
+    assert se_downscale_preview(fits, SE_MAX_PREVIEW_DIM) is .None
+
+    // Wide and tall >8192 px sources downscale strictly for the preview copy; source stays full-res.
+    let wide = ShotImage { w: 16384, h: 2, has_alpha: false, pixels: Vec.filled(16384 * 2 * 4, 120u8) }
+    let .Some(wide_p) = se_downscale_preview(wide, SE_MAX_PREVIEW_DIM) else { assert false }
+    assert wide_p.w == 8192 && wide_p.h == 1 && wide_p.pixels.len() == 8192 * 4
+    assert wide.w == 16384 && wide.h == 2 && wide.pixels.len() == 16384 * 2 * 4
+
+    let tall = ShotImage { w: 4, h: 12000, has_alpha: false, pixels: Vec.filled(4 * 12000 * 4, 90u8) }
+    let .Some(tall_p) = se_downscale_preview(tall, SE_MAX_PREVIEW_DIM) else { assert false }
+    assert tall_p.w == 3 && tall_p.h == 8192 && tall_p.pixels.len() == 3 * 8192 * 4
+    assert tall.w == 4 && tall.h == 12000
+
+    // Alpha-weighted box averaging avoids dark/green fringe from transparent pixels.
+    let px: Vec<u8> = [
+        255u8, 0u8, 0u8, 255u8,   0u8, 255u8, 0u8, 0u8,
+        100u8, 40u8, 20u8, 255u8, 200u8, 80u8, 60u8, 255u8,
+    ]
+    let tiny = ShotImage { w: 4, h: 1, has_alpha: true, pixels: move px }
+    let .Some(tiny_p) = se_downscale_preview(tiny, 2) else { assert false }
+    assert tiny_p.w == 2 && tiny_p.h == 1 && tiny_p.has_alpha
+    assert tiny_p.pixels[0] == 255u8 && tiny_p.pixels[1] == 0u8 && tiny_p.pixels[2] == 0u8 && tiny_p.pixels[3] == 128u8
+    assert tiny_p.pixels[4] == 150u8 && tiny_p.pixels[5] == 60u8 && tiny_p.pixels[6] == 40u8 && tiny_p.pixels[7] == 255u8
+
+    // Failed save removes its sibling .bh-tmp-* file.
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-se-tmp-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let img = set_make_checker(8, 8, 0x223344, 0x556677, 2)
+        let dir_target = "${tmp.path()}/is-dir.png"
+        std.sys.Fs.make_dir_all(dir_target)?
+        assert se_save_image_file(dir_target, img, 42) is .Err
+        assert !std.sys.Fs.exists("${dir_target}.bh-tmp-42")?
+
+        let blocker = "${tmp.path()}/blocker"
+        std.sys.write_text(blocker, "x")?
+        assert se_save_image_file("${blocker}/out.png", img, 43) is .Err
+    }
+}

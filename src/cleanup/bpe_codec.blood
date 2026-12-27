@@ -1,0 +1,440 @@
+/// Hugging Face `tokenizer.json` parser and compact `.btok` v1 binary cache codec for `CleanupBpe`.
+/// Zero `unsafe`, zero external crates.
+namespace hex
+
+priv const BTOK_MAGIC_STR: str = "BHEXBTOK"
+priv const BTOK_VERSION: u32 = 1u32
+priv const BTOK_HEADER_BYTES: u64 = 48
+priv const BTOK_BYTE_TABLE_BYTES: u64 = 1024
+priv const BTOK_TRAILER_BYTES: u64 = 8
+priv const BTOK_SAMPLE_BYTES: u64 = 16384
+priv const BTOK_MAX_ADDED: u64 = 16384
+priv const BTOK_MAX_TOK_BYTES: u64 = 4096
+priv const BTOK_MAX_MERGES: u64 = 2_000_000
+priv const FNV1A_OFFSET: u64 = 0xcbf2_9ce4_8422_2325u64
+priv const FNV1A_PRIME: u64 = 0x0000_0100_0000_01b3u64
+
+@inline
+@overflow(wrap)
+priv fn bpe_btok_checksum(data: [u8]) -> u64 {
+    let h: u64 = FNV1A_OFFSET ^ data.len()
+    let words = data.len() >> 3
+    for w in 0..words {
+        let v = std.bytes.load_u64_le(data, w << 3)
+        h = (h ^ v) * 0xff51afd7ed558ccdu64
+        h = h ^ (h >> 33)
+    }
+    let tail = words << 3
+    while tail < data.len() {
+        h = (h ^ data[tail].to_u64()) * FNV1A_PRIME
+        tail += 1
+    }
+    h
+}
+
+/// Encodes one Unicode scalar `cp` into UTF-8 bytes and returns it as `str`.
+priv fn bpe_scalar_to_str(cp: u32) -> str {
+    let b: Vec<u8> = Vec.with_capacity(4)
+    if cp < 0x80u32 {
+        b.push(cp.to_u8())
+    } else if cp < 0x800u32 {
+        b.push((0xc0u32 | (cp >> 6u32)).to_u8())
+        b.push((0x80u32 | (cp & 0x3fu32)).to_u8())
+    } else if cp < 0x10000u32 {
+        b.push((0xe0u32 | (cp >> 12u32)).to_u8())
+        b.push((0x80u32 | ((cp >> 6u32) & 0x3fu32)).to_u8())
+        b.push((0x80u32 | (cp & 0x3fu32)).to_u8())
+    } else {
+        b.push((0xf0u32 | (cp >> 18u32)).to_u8())
+        b.push((0x80u32 | ((cp >> 12u32) & 0x3fu32)).to_u8())
+        b.push((0x80u32 | ((cp >> 6u32) & 0x3fu32)).to_u8())
+        b.push((0x80u32 | (cp & 0x3fu32)).to_u8())
+    }
+    try { std.text.from_utf8(b)? } catch { std.Malformed => "?" }
+}
+
+/// GPT-2 byte-to-printable-Unicode map (exact match to Hugging Face ByteLevel).
+priv fn bpe_byte_char_code(byte: u32) -> u32 {
+    if (byte >= 33u32 && byte <= 126u32) || (byte >= 0xa1u32 && byte <= 0xacu32) || (byte >= 0xaeu32 && byte <= 0xffu32) {
+        return byte
+    }
+    let next: u32 = 256u32
+    let b: u32 = 0u32
+    while b < byte {
+        let printable = (b >= 33u32 && b <= 126u32) || (b >= 0xa1u32 && b <= 0xacu32) || (b >= 0xaeu32 && b <= 0xffu32)
+        if !printable { next += 1u32 }
+        b += 1u32
+    }
+    next
+}
+
+priv fn json_read_u32(bytes: [u8], mut at: u64) -> Option<u32> {
+    let i = std.json.skip_ws(bytes, at)
+    let acc: u64 = 0
+    let any = false
+    while i < bytes.len() && bytes[i] >= '0' && bytes[i] <= '9' {
+        acc = acc * 10 + (bytes[i] - '0').to_u64()
+        any = true
+        i += 1
+    }
+    if !any { return .None }
+    at = i
+    .Some(acc.to_u32())
+}
+
+priv fn json_read_str_opt(bytes: [u8], mut at: u64) -> Option<str> {
+    try { .Some(std.json.get_str(bytes, mut at)?) } catch { std.json.Bad => .None }
+}
+
+priv fn json_skip_opt(bytes: [u8], mut at: u64) -> bool {
+    try {
+        std.json.skip_value_at(bytes, mut at, 0)?
+        true
+    } catch { std.json.Bad => false }
+}
+
+priv fn bpe_has_non_ws(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b != ' ' && b != '\t' && b != '\n' && b != '\r' { return true }
+    }
+    false
+}
+
+/// Parses `added_tokens: [{ "id": ..., "content": ... }, ...]` from `tokenizer.json`.
+priv fn parse_added_tokens(bytes: [u8], mut at: u64, mut added: Vec<BpeAddedToken>) -> bool {
+    if !(std.json.lex(bytes, mut at) is .OpenList) { return false }
+    loop {
+        let peek = std.json.skip_ws(bytes, at)
+        if peek < bytes.len() && bytes[peek] == ']' {
+            at = peek + 1
+            return true
+        }
+        if !(std.json.lex(bytes, mut at) is .Open) { return false }
+        let id: u32 = BPE_MISSING_ID
+        let content: str = ""
+        let has_content = false
+        loop {
+            let p2 = std.json.skip_ws(bytes, at)
+            if p2 < bytes.len() && bytes[p2] == '}' {
+                at = p2 + 1
+                break
+            }
+            let .Some(key) = json_read_str_opt(bytes, mut at) else { return false }
+            if !(std.json.lex(bytes, mut at) is .Colon) { return false }
+            if key == "id" {
+                id = match json_read_u32(bytes, mut at) { .Some(v) => v, .None => return false }
+            } else if key == "content" {
+                content = match json_read_str_opt(bytes, mut at) { .Some(s) => s, .None => return false }
+                has_content = true
+            } else if !json_skip_opt(bytes, mut at) {
+                return false
+            }
+            let sep = std.json.skip_ws(bytes, at)
+            if sep < bytes.len() && bytes[sep] == ',' { at = sep + 1 }
+        }
+        if id != BPE_MISSING_ID && has_content {
+            added.push(BpeAddedToken { content, id })
+        }
+        let sep2 = std.json.skip_ws(bytes, at)
+        if sep2 < bytes.len() && bytes[sep2] == ',' { at = sep2 + 1 }
+    }
+}
+
+/// Parses `model.vocab` object (`{ "<tok>": <u32>, ... }`) into `vocab`.
+priv fn parse_vocab_obj(bytes: [u8], mut at: u64, mut vocab: Map<str, u32>) -> bool {
+    if !(std.json.lex(bytes, mut at) is .Open) { return false }
+    loop {
+        let peek = std.json.skip_ws(bytes, at)
+        if peek < bytes.len() && bytes[peek] == '}' {
+            at = peek + 1
+            return true
+        }
+        let .Some(key) = json_read_str_opt(bytes, mut at) else { return false }
+        if !(std.json.lex(bytes, mut at) is .Colon) { return false }
+        let .Some(val) = json_read_u32(bytes, mut at) else { return false }
+        let _ = Map.put(mut vocab, move key, val)
+        let sep = std.json.skip_ws(bytes, at)
+        if sep < bytes.len() && bytes[sep] == ',' { at = sep + 1 }
+    }
+}
+
+/// Parses `model.merges` array (`[["a","b"], ...]` or `["a b", ...]`) into the flat open-addressed table.
+priv fn parse_merges_arr(
+    bytes: [u8],
+    mut at: u64,
+    vocab: Map<str, u32>,
+    mut merge_keys: Vec<u64>,
+    mut merge_vals: Vec<u64>,
+    mut merge_mask: u64,
+    mut merge_count: u64,
+) -> bool {
+    if !(std.json.lex(bytes, mut at) is .OpenList) { return false }
+    let rank: u64 = 0
+    loop {
+        let peek = std.json.skip_ws(bytes, at)
+        if peek >= bytes.len() { return false }
+        if bytes[peek] == ']' {
+            at = peek + 1
+            return true
+        }
+        let left: str = ""
+        let right: str = ""
+        let ok_pair = false
+        if bytes[peek] == '[' {
+            at = peek + 1
+            left = match json_read_str_opt(bytes, mut at) { .Some(l) => l, .None => return false }
+            if !(std.json.lex(bytes, mut at) is .Comma) { return false }
+            right = match json_read_str_opt(bytes, mut at) { .Some(r) => r, .None => return false }
+            if !(std.json.lex(bytes, mut at) is .CloseList) { return false }
+            ok_pair = true
+        } else if bytes[peek] == '"' {
+            let .Some(joined) = json_read_str_opt(bytes, mut at) else { return false }
+            let sp: u64 = 0
+            while sp < joined.len() && joined.byte(sp) != ' ' { sp += 1 }
+            if sp < joined.len() {
+                left = joined[0..sp].clone()
+                right = joined[(sp + 1)..joined.len()].clone()
+                ok_pair = true
+            }
+        } else {
+            return false
+        }
+        if ok_pair {
+            if Map.lookup_str(vocab, left) is .Some(lid) {
+                if Map.lookup_str(vocab, right) is .Some(rid) {
+                    let merged_s = std.text.concat(left, right)
+                    if Map.lookup_str(vocab, merged_s) is .Some(mid) {
+                        let pair_k = (lid.to_u64() << 32) | rid.to_u64()
+                        let val_packed = (rank << 32) | mid.to_u64()
+                        bpe_merge_put_if_absent(mut merge_keys, mut merge_vals, mut merge_mask, mut merge_count, pair_k, val_packed)
+                    }
+                }
+            }
+        }
+        rank += 1
+        let sep = std.json.skip_ws(bytes, at)
+        if sep < bytes.len() && bytes[sep] == ',' { at = sep + 1 }
+    }
+}
+
+/// Parses Hugging Face `tokenizer.json` text into a ready-to-encode `CleanupBpe`.
+pub fn CleanupBpe.from_json(json_text: str) -> Result<CleanupBpe, str> {
+    let bvec = std.bytes.of_str(json_text)
+    let bytes = bvec.view_of()
+    let at: u64 = 0
+    if !(std.json.lex(bytes, mut at) is .Open) { return .Err("cleanup tokenizer.json must be a JSON object") }
+    let raw_added: Vec<BpeAddedToken> = Vec.with_capacity(128)
+    let vocab: Map<str, u32> = Map.with_capacity(65536)
+    let merge_keys: Vec<u64> = []
+    let merge_vals: Vec<u64> = []
+    let merge_mask: u64 = 0
+    let merge_count: u64 = 0
+    let merges_at: u64 = 0
+    let have_merges_later = false
+    let have_vocab = false
+    let model_ok = false
+
+    loop {
+        let peek = std.json.skip_ws(bytes, at)
+        if peek >= bytes.len() { return .Err("unexpected EOF in tokenizer.json") }
+        if bytes[peek] == '}' {
+            at = peek + 1
+            break
+        }
+        let .Some(key) = json_read_str_opt(bytes, mut at) else { return .Err("bad key in tokenizer.json") }
+        if !(std.json.lex(bytes, mut at) is .Colon) { return .Err("missing colon in tokenizer.json") }
+        if key == "added_tokens" {
+            if !parse_added_tokens(bytes, mut at, mut raw_added) { return .Err("invalid added_tokens in tokenizer.json") }
+        } else if key == "model" {
+            if !(std.json.lex(bytes, mut at) is .Open) { return .Err("tokenizer model must be object") }
+            loop {
+                let mp = std.json.skip_ws(bytes, at)
+                if mp >= bytes.len() { return .Err("EOF in tokenizer model") }
+                if bytes[mp] == '}' {
+                    at = mp + 1
+                    break
+                }
+                let .Some(mkey) = json_read_str_opt(bytes, mut at) else { return .Err("bad key in tokenizer model") }
+                if !(std.json.lex(bytes, mut at) is .Colon) { return .Err("missing colon in tokenizer model") }
+                if mkey == "type" {
+                    let .Some(mtype) = json_read_str_opt(bytes, mut at) else { return .Err("bad model.type") }
+                    model_ok = mtype == "BPE"
+                } else if mkey == "vocab" {
+                    if !parse_vocab_obj(bytes, mut at, mut vocab) { return .Err("invalid model.vocab") }
+                    have_vocab = true
+                } else if mkey == "merges" {
+                    if have_vocab {
+                        bpe_ensure_merge_table(mut merge_keys, mut merge_vals, mut merge_mask, Map.len(vocab))
+                        if !parse_merges_arr(bytes, mut at, vocab, mut merge_keys, mut merge_vals, mut merge_mask, mut merge_count) {
+                            return .Err("invalid model.merges")
+                        }
+                    } else {
+                        merges_at = at
+                        have_merges_later = true
+                        if !json_skip_opt(bytes, mut at) { return .Err("invalid model.merges") }
+                    }
+                } else if !json_skip_opt(bytes, mut at) {
+                    return .Err("bad field in tokenizer model")
+                }
+                let msep = std.json.skip_ws(bytes, at)
+                if msep < bytes.len() && bytes[msep] == ',' { at = msep + 1 }
+            }
+        } else if !json_skip_opt(bytes, mut at) {
+            return .Err("bad top-level field in tokenizer.json")
+        }
+        let sep = std.json.skip_ws(bytes, at)
+        if sep < bytes.len() && bytes[sep] == ',' { at = sep + 1 }
+    }
+
+    if !model_ok || !have_vocab { return .Err("cleanup tokenizer must be BPE with vocab") }
+    if have_merges_later {
+        bpe_ensure_merge_table(mut merge_keys, mut merge_vals, mut merge_mask, Map.len(vocab))
+        let mat = merges_at
+        if !parse_merges_arr(bytes, mut mat, vocab, mut merge_keys, mut merge_vals, mut merge_mask, mut merge_count) {
+            return .Err("invalid deferred model.merges")
+        }
+    }
+    bpe_ensure_merge_table(mut merge_keys, mut merge_vals, mut merge_mask, 0)
+
+    let byte_ids: Vec<u32> = Vec.filled(256, BPE_MISSING_ID)
+    for b in 0..256 {
+        let ch_s = bpe_scalar_to_str(bpe_byte_char_code(b.to_u32()))
+        if Map.lookup_str(vocab, ch_s) is .Some(tid) { byte_ids[b] = tid }
+    }
+    for b in 0..128 {
+        if byte_ids[b] == BPE_MISSING_ID { return .Err("cleanup tokenizer is missing ASCII byte id") }
+    }
+
+    let cls: u32 = BPE_MISSING_ID
+    let sep_id: u32 = BPE_MISSING_ID
+    let added: Vec<BpeAddedToken> = Vec.with_capacity(raw_added.len())
+    for i in 0..raw_added.len() {
+        let tok = raw_added[i]
+        if tok.content == "[CLS]" { cls = tok.id }
+        if tok.content == "[SEP]" { sep_id = tok.id }
+        if bpe_has_non_ws(tok.content) {
+            added.push(BpeAddedToken { content: tok.content.clone(), id: tok.id })
+        }
+    }
+    if cls == BPE_MISSING_ID || sep_id == BPE_MISSING_ID {
+        return .Err("cleanup tokenizer missing [CLS] or [SEP]")
+    }
+    for i in 1..added.len() {
+        let j = i
+        while j > 0 && added[j].content.len() > added[j - 1].content.len() {
+            let tmp_c = added[j].content.clone()
+            let tmp_id = added[j].id
+            added[j] = BpeAddedToken { content: added[j - 1].content.clone(), id: added[j - 1].id }
+            added[j - 1] = BpeAddedToken { content: tmp_c, id: tmp_id }
+            j -= 1
+        }
+    }
+
+    let added_first_mask = bpe_added_mask(added.view_of())
+    .Ok(CleanupBpe { merge_keys, merge_vals, merge_mask, merge_count, byte_ids, added, added_first_mask, cls, sep: sep_id })
+}
+
+/// Serializes `CleanupBpe` into compact little-endian `.btok` v1 binary format (`"BHEXBTOK"`).
+pub fn CleanupBpe.to_btok_bytes(bpe: CleanupBpe, src_len: u64, src_sig: u64) -> Vec<u8> {
+    let added_bytes: u64 = 0
+    for i in 0..bpe.added.len() { added_bytes += 8 + bpe.added[i].content.len() }
+    let est = BTOK_HEADER_BYTES + BTOK_BYTE_TABLE_BYTES + added_bytes + bpe.merge_count * 16 + BTOK_TRAILER_BYTES
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(est)
+    out.push_str(BTOK_MAGIC_STR)
+    out.push_u32_le(BTOK_VERSION)
+    out.push_u64_le(src_len)
+    out.push_u64_le(src_sig)
+    out.push_u32_le(bpe.cls)
+    out.push_u32_le(bpe.sep)
+    out.push_u32_le(bpe.added.len().to_u32())
+    out.push_u64_le(0)
+    for b in 0..256 {
+        out.push_u32_le(if b < bpe.byte_ids.len() { bpe.byte_ids[b] } else { BPE_MISSING_ID })
+    }
+    for i in 0..bpe.added.len() {
+        out.push_u32_le(bpe.added[i].id)
+        out.push_u32_le(bpe.added[i].content.len().to_u32())
+        out.push_str(bpe.added[i].content)
+    }
+    let written_merges: u64 = 0
+    for s in 0..bpe.merge_keys.len() {
+        let k = bpe.merge_keys[s]
+        if k != BPE_EMPTY_KEY {
+            out.push_u64_le(k)
+            out.push_u64_le(bpe.merge_vals[s])
+            written_merges += 1
+        }
+    }
+    out.put_u64_le(40, written_merges)
+    let sum: u64 = { bpe_btok_checksum(out.view_of()) }
+    out.push_u64_le(sum)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Loads `CleanupBpe` from `.btok` v1 bytes when magic, version, `src_len`, `src_sig`, and checksum match.
+pub fn CleanupBpe.from_btok_bytes(bytes: [u8], expected_src_len: u64, expected_src_sig: u64) -> Result<CleanupBpe, str> {
+    if bytes.len() < BTOK_HEADER_BYTES + BTOK_BYTE_TABLE_BYTES + BTOK_TRAILER_BYTES { return .Err("btok truncated header") }
+    for i in 0..BTOK_MAGIC_STR.len() {
+        if bytes[i] != BTOK_MAGIC_STR.byte(i) { return .Err("btok bad magic") }
+    }
+    if std.bytes.load_u32_le(bytes, 8) != BTOK_VERSION { return .Err("btok unsupported version") }
+    if std.bytes.load_u64_le(bytes, 12) != expected_src_len { return .Err("btok source length mismatch") }
+    if std.bytes.load_u64_le(bytes, 20) != expected_src_sig { return .Err("btok source signature mismatch") }
+    let payload_end = bytes.len() - BTOK_TRAILER_BYTES
+    if bpe_btok_checksum(bytes[0..payload_end]) != std.bytes.load_u64_le(bytes, payload_end) {
+        return .Err("btok checksum mismatch")
+    }
+    let cls = std.bytes.load_u32_le(bytes, 28)
+    let sep_id = std.bytes.load_u32_le(bytes, 32)
+    if cls == BPE_MISSING_ID || sep_id == BPE_MISSING_ID { return .Err("btok missing [CLS] or [SEP]") }
+    let added_count = std.bytes.load_u32_le(bytes, 36).to_u64()
+    let merge_count = std.bytes.load_u64_le(bytes, 40)
+    if added_count > BTOK_MAX_ADDED || merge_count > BTOK_MAX_MERGES { return .Err("btok section count exceeds limit") }
+    let byte_ids: Vec<u32> = Vec.with_capacity(256)
+    for b in 0..256 { byte_ids.push(std.bytes.load_u32_le(bytes, BTOK_HEADER_BYTES + b * 4)) }
+    for b in 0..128 {
+        if byte_ids[b] == BPE_MISSING_ID { return .Err("btok missing ASCII byte id") }
+    }
+    let at = BTOK_HEADER_BYTES + BTOK_BYTE_TABLE_BYTES
+    let added: Vec<BpeAddedToken> = Vec.with_capacity(added_count)
+    for _ in 0..added_count {
+        if at + 8 > payload_end { return .Err("btok truncated added token") }
+        let id = std.bytes.load_u32_le(bytes, at)
+        let slen = std.bytes.load_u32_le(bytes, at + 4).to_u64()
+        at += 8
+        if id == BPE_MISSING_ID || slen == 0 || slen > BTOK_MAX_TOK_BYTES || at + slen > payload_end {
+            return .Err("btok invalid added token entry")
+        }
+        let content = try { std.bytes.to_str(bytes[at..(at + slen)])? } catch {
+            std.Malformed => return .Err("btok invalid utf-8 in added token")
+        }
+        if !bpe_has_non_ws(content) { return .Err("btok whitespace-only added token") }
+        added.push(BpeAddedToken { content, id })
+        at += slen
+    }
+    if payload_end - at != merge_count * 16 { return .Err("btok merge payload size mismatch") }
+    let cap = bpe_table_cap(merge_count)
+    let mask = cap - 1
+    let merge_keys: Vec<u64> = Vec.filled(cap, BPE_EMPTY_KEY)
+    let merge_vals: Vec<u64> = Vec.filled(cap, 0)
+    for m in 0..merge_count {
+        let off = at + m * 16
+        let pair_k = std.bytes.load_u64_le(bytes, off)
+        let packed = std.bytes.load_u64_le(bytes, off + 8)
+        if pair_k == BPE_EMPTY_KEY { return .Err("btok reserved empty merge key") }
+        let slot = bpe_hash_slot(pair_k, mask)
+        loop {
+            let cur = merge_keys[slot]
+            if cur == pair_k { return .Err("btok duplicate merge key") }
+            if cur == BPE_EMPTY_KEY {
+                merge_keys[slot] = pair_k
+                merge_vals[slot] = packed
+                break
+            }
+            slot = (slot + 1) & mask
+        }
+    }
+    let added_first_mask = bpe_added_mask(added.view_of())
+    .Ok(CleanupBpe { merge_keys, merge_vals, merge_mask: mask, merge_count, byte_ids, added, added_first_mask, cls, sep: sep_id })
+}

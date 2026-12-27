@@ -1,0 +1,485 @@
+/// Pure-Blood `Cmd+K` quick-jump & search popover for the companion window.
+/// Searches panes, quick actions, recent transcripts, captures, and meetings.
+/// Zero `hex_host` imports; semantic `Palette` tokens only.
+namespace hex
+
+priv const fp_card_w: f32 = 468.0
+priv const fp_card_h: f32 = 356.0
+priv const fp_row_h: f32 = 38.0
+priv const fp_visible_rows: u64 = 7
+priv const fp_max_entries: u64 = 40
+
+@derive(Eq, Show)
+priv enum FindAction {
+    SwitchTab { tab: WindowTab }
+    OpenAppIcon
+    TriggerCapture { mode: CaptureMode }
+    TriggerAnnotate
+    OpenPastePicker
+    CycleAppearance
+    OpenShortcuts
+    ImportFromHex
+    SelectHistory { id: i64 }
+    SelectCapture { path: str, is_screenshot: bool }
+    SelectMeeting { id: str }
+}
+
+priv struct FindEntry {
+    icon: str
+    title: str
+    subtitle: str
+    /// Search-only synonyms (`hotkey`, `mic`, `dark`, …); matched like the subtitle, never drawn.
+    keywords: str = ""
+    score: u64
+    action: FindAction
+}
+
+pub struct FindPopoverState {
+    priv open: bool = false
+    priv field: ui.TextField = ui.TextField {}
+    priv selected_idx: u64 = 0
+    priv scroll_idx: u64 = 0
+    priv hover_idx: i64 = -1
+    /// Filtered, scored rows for `entries_query` over the sources `entries_src` fingerprints.
+    /// Pointer motion and redraws reuse them; only a query or source change rebuilds.
+    priv entries: Vec<FindEntry> = []
+    priv entries_query: str = ""
+    priv entries_src: u64 = 0
+    priv entries_fresh: bool = false
+}
+
+pub fn FindPopoverState.open_reset(mut f: FindPopoverState) {
+    f.open = true
+    f.field.set("")
+    f.selected_idx = 0
+    f.scroll_idx = 0
+    f.hover_idx = -1
+    f.entries_fresh = false
+}
+
+pub fn FindPopoverState.close(mut f: FindPopoverState) {
+    f.open = false
+    f.hover_idx = -1
+    f.entries.clear()
+    f.entries_fresh = false
+}
+
+@budget(max_heap_allocs: 0)
+priv fn find_popover_card_for(w: f32, h: f32, entry_count: u64) -> ui.Rect {
+    let cw = min_f32(fp_card_w, if w - 48.0 > 280.0 { w - 48.0 } else { 280.0 })
+    let min_y: f32 = if std.os.windows() { DS_WIN_TITLEBAR_H + 8.0 } else { 28.0 }
+    let pad_y: f32 = if std.os.windows() { min_y + 24.0 } else { 64.0 }
+    let max_ch = min_f32(fp_card_h, if h - pad_y > 220.0 { h - pad_y } else { 220.0 })
+    let rows = if entry_count == 0 { 2u64 } else if entry_count > fp_visible_rows { fp_visible_rows } else { entry_count }
+    let ch = min_f32(DS_MODAL_HEADER_H + DS_MODAL_FOOTER_H + 12.0 + rows.to_f32() * fp_row_h, max_ch)
+    let x = std.f32.floor((w - cw) * 0.5)
+    // Anchor y against max_ch so the search input stays put while the result count changes.
+    let y = std.f32.floor(if (h - max_ch) * 0.34 > min_y { (h - max_ch) * 0.34 } else { min_y })
+    ui.Rect.new(x, y, cw, ch)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn find_popover_card(w: f32, h: f32) -> ui.Rect {
+    find_popover_card_for(w, h, fp_visible_rows)
+}
+
+priv fn fp_match_score(q_low: str, title: str, subtitle: str) -> u64 {
+    if q_low.len() == 0 { return 10u64 }
+    let t = std.text.lower(title)
+    if t == q_low { return 100u64 }
+    if t.starts_with(q_low) { return 80u64 }
+    let s = std.text.lower(subtitle)
+    if t.contains(q_low) { return 55u64 }
+    if s.contains(q_low) { return 30u64 }
+    let words = q_low.split(" ")
+    let matched_any = false
+    for w in words {
+        if w.len() == 0 { continue }
+        if !t.contains(w) && !s.contains(w) { return 0u64 }
+        matched_any = true
+    }
+    if matched_any { 25u64 } else { 0u64 }
+}
+
+priv fn fp_push(mut out: Vec<FindEntry>, q_low: str, base_bonus: u64, icon: str, title: str, subtitle: str, action: FindAction) {
+    fp_push_kw(mut out, q_low, base_bonus, icon, title, subtitle, action, "")
+}
+
+/// Like `fp_push`, but also matches hidden `keywords` so the visible subtitle stays crisp.
+priv fn fp_push_kw(mut out: Vec<FindEntry>, q_low: str, base_bonus: u64, icon: str, title: str, subtitle: str, action: FindAction, keywords: str) {
+    let hay = if keywords.len() > 0 { "${subtitle} ${keywords}" } else { subtitle.clone() }
+    let sc = fp_match_score(q_low, title, hay)
+    if sc == 0u64 { return }
+    out.push(FindEntry { icon: icon.clone(), title: title.clone(), subtitle: subtitle.clone(), keywords: keywords.clone(), score: sc + base_bonus, action: action.clone() })
+}
+
+
+priv fn fp_one_line(s: str, max_bytes: u64) -> str {
+    let t = s.trim()
+    let out = std.text.with_capacity(if t.len() < max_bytes { t.len() } else { max_bytes })
+    let i: u64 = 0
+    let prev_sp = false
+    while i < t.len() && out.len() < max_bytes {
+        let b = t.byte(i)
+        if b == '\n' || b == '\r' || b == '\t' || b == ' ' {
+            if !prev_sp {
+                out.push(" ")
+                prev_sp = true
+            }
+            i += 1
+        } else {
+            let adv: u64 = 1
+            if b >= 0xF0u8 { adv = 4 } else if b >= 0xE0u8 { adv = 3 } else if b >= 0xC0u8 { adv = 2 }
+            if i + adv > t.len() || out.len() + adv > max_bytes { break }
+            out.push(t[i..(i + adv)])
+            prev_sp = false
+            i += adv
+        }
+    }
+    out
+}
+
+priv fn find_build_entries(st: HistoryUiState) -> Vec<FindEntry> {
+    find_build_entries_for(st, KeycapPlatform.current())
+}
+
+priv fn find_build_entries_for(st: HistoryUiState, p: KeycapPlatform) -> Vec<FindEntry> {
+    let q_low = std.text.lower(st.find.field.value.trim())
+    let out: Vec<FindEntry> = []
+
+    fp_push_kw(mut out, q_low, 4u64, "gearshape", "General", "Pane  ${p.primary_chord("1")}", .SwitchTab { tab: .General }, "settings preferences")
+    fp_push_kw(mut out, q_low, 4u64, "circle.lefthalf.filled", "Appearance", "Pane  ${p.primary_chord("2")}", .SwitchTab { tab: .AppIcon }, "theme dark light waveform icon")
+    fp_push_kw(mut out, q_low, 4u64, "book.closed", "Vocabulary", "Pane  ${p.primary_chord("3")}", .SwitchTab { tab: .Vocabulary }, "words dictionary spelling replacements")
+    fp_push_kw(mut out, q_low, 4u64, "clock.arrow.circlepath", "History", "Pane  ${p.primary_chord("4")}", .SwitchTab { tab: .History }, "transcripts dictations")
+    fp_push_kw(mut out, q_low, 4u64, "person.2.wave.2", "Meetings", "Pane  ${p.primary_chord("5")}", .SwitchTab { tab: .Meetings }, "calls huddles")
+    fp_push_kw(mut out, q_low, 4u64, "camera.viewfinder", "Captures", "Pane  ${p.primary_chord("6")}", .SwitchTab { tab: .Captures }, "screenshots")
+    fp_push(mut out, q_low, 4u64, "slider.horizontal.3", "Modes", "Pane  ${p.primary_chord("7")}", .SwitchTab { tab: .Modes })
+    fp_push_kw(mut out, q_low, 4u64, "flask", "Labs", "Pane  ${p.primary_chord("8")}", .SwitchTab { tab: .Labs }, "experimental")
+    fp_push_kw(mut out, q_low, 4u64, "keyboard", "Dictation Shortcut", "General", .SwitchTab { tab: .General }, "hotkey keybind trigger key chord push-to-talk")
+    fp_push_kw(mut out, q_low, 3u64, "hand.tap", "Shortcut Mode", "General", .SwitchTab { tab: .General }, "hold tap double-tap hotkey keybind trigger")
+    fp_push_kw(mut out, q_low, 3u64, "waveform", "Speech Model", "General", .SwitchTab { tab: .General }, "parakeet whisper asr transcription language download")
+    fp_push_kw(mut out, q_low, 3u64, "mic", "Microphone", "General", .SwitchTab { tab: .General }, "mic input device audio bluetooth")
+    fp_push_kw(mut out, q_low, 3u64, "mic", "Keep mic ready", "General", .SwitchTab { tab: .General }, "microphone idle indicator orange dot pre-roll release")
+    fp_push_kw(mut out, q_low, 3u64, "waveform", "Waveform & Oscilloscope", "Appearance", .SwitchTab { tab: .AppIcon }, "pill style motion scope off hide indicator")
+    fp_push_kw(mut out, q_low, 3u64, "app.dashed", "App Icon", "Appearance", .OpenAppIcon, if p is .Mac { "dock menu bar" } else { "taskbar system tray" })
+    fp_push_kw(mut out, q_low, 3u64, "number", "Spoken Symbols", "Labs", .SwitchTab { tab: .Labs }, "speech text punctuation")
+    fp_push_kw(mut out, q_low, 3u64, "hand.raised", "Hands-free Stop Phrase", "Labs", .SwitchTab { tab: .Labs }, "speech text")
+    fp_push_kw(mut out, q_low, 3u64, "captions.bubble", "Live Words", "Appearance", .SwitchTab { tab: .AppIcon }, "preview caption")
+    fp_push_kw(mut out, q_low, 3u64, "rectangle.bottomthird.inset.filled", "Pill position", "Appearance", .SwitchTab { tab: .AppIcon }, if p is .Mac { "auto bottom top notch" } else { "auto bottom top" })
+    fp_push_kw(mut out, q_low, 3u64, "sun.max", "Rim", "Appearance", .SwitchTab { tab: .AppIcon }, "sanguine garnet flare pearl prism split crimson blood red glow")
+
+    if !(p is .Linux) {
+        fp_push_kw(mut out, q_low, 3u64, "camera", "Capture Area Screenshot", "Action", .TriggerCapture { mode: .Area }, "screenshot")
+        fp_push_kw(mut out, q_low, 3u64, "macwindow", "Capture Window Screenshot", "Action", .TriggerCapture { mode: .Window }, "screenshot")
+        fp_push_kw(mut out, q_low, 3u64, "record.circle", "Record Screen", "Action", .TriggerCapture { mode: .Record }, "video")
+        fp_push_kw(mut out, q_low, 3u64, "text.viewfinder", "Copy Text from Screen (OCR)", "Action", .TriggerCapture { mode: .OcrText }, "ocr")
+        fp_push_kw(mut out, q_low, 3u64, "pencil.tip.crop.circle", "Annotate Screen", "Action", .TriggerAnnotate, "sketch voice")
+    }
+    if paste_picker_supported() {
+        fp_push_kw(mut out, q_low, 3u64, "doc.on.clipboard", "Open Paste Last Picker", "Action", .OpenPastePicker, "paste")
+    }
+    fp_push_kw(mut out, q_low, 3u64, "sun.max", "Switch Light / Dark Appearance", "Action", .CycleAppearance, "theme dark light")
+    fp_push_kw(mut out, q_low, 3u64, "keyboard", "Keyboard Shortcuts", "Action  ${p.primary_chord("/")}", .OpenShortcuts, "hotkey hotkeys keybinds cheatsheet")
+    if st.hex_import_available {
+        fp_push_kw(mut out, q_low, 3u64, "square.and.arrow.down", "Import from Hex 3", "Action", .ImportFromHex, "migrate history settings vocabulary routing")
+    }
+
+    let h_added: u64 = 0
+    for i in 0..st.entries.len() {
+        if q_low.len() == 0 && h_added >= 4u64 { break }
+        let full_txt = st.entries[i].final_text
+        if full_txt.trim().len() == 0 { continue }
+        let sc = fp_match_score(q_low, full_txt, "History")
+        if sc == 0u64 { continue }
+        h_added += 1
+        out.push(FindEntry { icon: "text.quote", title: fp_one_line(full_txt, 64u64), subtitle: "History", score: sc + 2u64, action: .SelectHistory { id: st.entries[i].id } })
+    }
+
+    let c_added: u64 = 0
+    for i in 0..st.captures.rows.len() {
+        if q_low.len() == 0 && c_added >= 4u64 { break }
+        let row = st.captures.rows[i]
+        let is_shot = row.kind is .Screenshot
+        let icon = if row.kind is .Annotation { "pencil.and.outline" } else if row.kind is .Recording { "video" } else { "photo" }
+        let before = out.len()
+        fp_push(mut out, q_low, 2u64, icon, row.name, "Capture  ${row.detail}", .SelectCapture { path: row.path.clone(), is_screenshot: is_shot })
+        if out.len() > before { c_added += 1 }
+    }
+
+    let m_added: u64 = 0
+    for i in 0..st.meetings.items.len() {
+        if q_low.len() == 0 && m_added >= 3u64 { break }
+        let m = st.meetings.items[i]
+        let title = meeting_display_title(m.manifest)
+        let before = out.len()
+        fp_push(mut out, q_low, 2u64, "person.2.wave.2", title, "Meeting", .SelectMeeting { id: m.manifest.id.clone() })
+        if out.len() > before { m_added += 1 }
+    }
+
+    if q_low.len() > 0 {
+        for i in 1..out.len() {
+            let j = i
+            while j > 0 && out[j].score > out[j - 1].score {
+                let tmp = out[j].clone()
+                out[j] = out[j - 1].clone()
+                out[j - 1] = tmp
+                j -= 1
+            }
+        }
+    }
+    if out.len() > fp_max_entries { out.truncate(fp_max_entries) }
+    out
+}
+
+/// O(1) revision stamp of the searchable sources (transcripts, captures, meetings) behind the
+/// cache. Callers that mutate `entries`, `captures.rows`, or `meetings.items` bump the matching
+/// monotonic revision so same-length edits invalidate without scanning rows on `EV_MOVE`.
+@budget(max_heap_allocs: 0)
+priv fn fp_source_key(st: HistoryUiState) -> u64 {
+    let h = fnv1a_update_u64(FNV1A_OFFSET, st.entries_rev)
+    h = fnv1a_update_u64(h, st.entries.len())
+    h = fnv1a_update_u64(h, st.captures.rows_rev)
+    h = fnv1a_update_u64(h, st.captures.rows.len())
+    h = fnv1a_update_u64(h, st.meetings.items_rev)
+    h = fnv1a_update_u64(h, st.meetings.items.len())
+    fnv1a_update_u64(h, if st.hex_import_available { 1u64 } else { 0u64 })
+}
+
+priv fn fp_cache_fresh(st: HistoryUiState) -> bool {
+    st.find.entries_fresh && st.find.entries_query == st.find.field.value && st.find.entries_src == fp_source_key(st)
+}
+
+/// Rebuilds the cached rows only when the query or a source changed (never on pointer motion).
+priv fn fp_refresh_entries(mut st: HistoryUiState) {
+    let key = fp_source_key(st)
+    if st.find.entries_fresh && st.find.entries_query == st.find.field.value && st.find.entries_src == key {
+        return
+    }
+    st.find.entries = find_build_entries(st)
+    st.find.entries_query = st.find.field.value.clone()
+    st.find.entries_src = key
+    st.find.entries_fresh = true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn fp_visible_count(card: ui.Rect) -> u64 {
+    let avail = card.h - DS_MODAL_HEADER_H - DS_MODAL_FOOTER_H - 12.0
+    if avail <= fp_row_h { return 1u64 }
+    let c = std.f32.floor(avail / fp_row_h).to_u64()
+    if c > fp_visible_rows { fp_visible_rows } else if c == 0u64 { 1u64 } else { c }
+}
+
+priv fn fp_clamp_scroll(scroll: u64, count: u64, vis: u64) -> u64 {
+    let max_scroll = if count > vis { count - vis } else { 0u64 }
+    if scroll > max_scroll { max_scroll } else { scroll }
+}
+
+priv fn fp_clamp_bounds(mut f: FindPopoverState, count: u64, vis: u64) {
+    if count == 0 {
+        f.selected_idx = 0
+        f.scroll_idx = 0
+        return
+    }
+    if f.selected_idx >= count { f.selected_idx = count - 1 }
+    f.scroll_idx = fp_clamp_scroll(f.scroll_idx, count, vis)
+}
+
+priv fn fp_reveal_sel(mut f: FindPopoverState, count: u64, vis: u64) {
+    fp_clamp_bounds(mut f, count, vis)
+    if count == 0 { return }
+    if f.selected_idx < f.scroll_idx { f.scroll_idx = f.selected_idx }
+    if f.selected_idx >= f.scroll_idx + vis { f.scroll_idx = f.selected_idx - vis + 1 }
+    f.scroll_idx = fp_clamp_scroll(f.scroll_idx, count, vis)
+}
+
+priv fn fp_row_at(card: ui.Rect, vis: u64, x: f32, y: f32) -> i64 {
+    let list_y = card.y + DS_MODAL_HEADER_H + 6.0
+    let drawn_h = vis.to_f32() * fp_row_h
+    if x < card.x + 8.0 || x > card.x + card.w - 8.0 || y < list_y || y >= list_y + drawn_h { return -1i64 }
+    let slot = ((y - list_y) / fp_row_h).to_i64()
+    if slot < 0i64 || slot.to_u64() >= vis { -1i64 } else { slot }
+}
+
+priv fn find_popover_dispatch(mut st: HistoryUiState, host: u64, ev: ui.engine.HostEvent) -> HistoryUiAction needs { ui.WindowHost } {
+    if ev.kind == ui.engine.EV_QUIT { return .Close }
+    fp_refresh_entries(mut st)
+    let count = st.find.entries.len()
+    let card = find_popover_card_for(st.width, st.height, count)
+    let vis = fp_visible_count(card)
+    fp_clamp_bounds(mut st.find, count, vis)
+
+    if ev.kind == ui.engine.EV_MOVE {
+        let x = ev.a.to_f32() / 16.0
+        let y = ev.b.to_f32() / 16.0
+        let slot = fp_row_at(card, vis, x, y)
+        let next = if slot >= 0 && st.find.scroll_idx + slot.to_u64() < count {
+            (st.find.scroll_idx + slot.to_u64()).to_i64()
+        } else { -1i64 }
+        if next != st.find.hover_idx {
+            st.find.hover_idx = next
+            st.dirty = true
+        }
+        return .None
+    }
+    if ev.kind == ui.engine.EV_SCROLL {
+        let dy = ev.b.to_f32() / 16.0
+        let before = st.find.scroll_idx
+        if dy < 0.0 && st.find.scroll_idx + vis < count {
+            st.find.scroll_idx += 1
+        } else if dy > 0.0 && st.find.scroll_idx > 0 {
+            st.find.scroll_idx -= 1
+        }
+        if st.find.scroll_idx != before {
+            st.find.hover_idx = -1
+            st.dirty = true
+        }
+        return .None
+    }
+    if modal_backdrop_hit(card, ev) || modal_is_esc(ev) {
+        st.find.close()
+        st.dirty = true
+        return .None
+    }
+    if ev.kind == ui.engine.EV_DOWN {
+        let slot = fp_row_at(card, vis, ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0)
+        if slot >= 0 {
+            let idx = st.find.scroll_idx + slot.to_u64()
+            if idx < count { return fp_activate(mut st, idx) }
+        }
+        return .None
+    }
+    if ev.kind == ui.engine.EV_KEY {
+        let code = ev.a
+        if code == 63232i32 {
+            if st.find.selected_idx > 0 { st.find.selected_idx -= 1 }
+            fp_reveal_sel(mut st.find, count, vis)
+            st.dirty = true
+            return .None
+        }
+        if code == 63233i32 || code == 9i32 {
+            if count > 0 && st.find.selected_idx + 1 < count { st.find.selected_idx += 1 }
+            fp_reveal_sel(mut st.find, count, vis)
+            st.dirty = true
+            return .None
+        }
+        if code == 13i32 {
+            let sel = st.find.selected_idx
+            if sel < count { return fp_activate(mut st, sel) }
+            return .None
+        }
+    }
+    let fact = modal_field_handle(mut st.find.field, host, ev)
+    if fact is .Changed {
+        st.find.selected_idx = 0
+        st.find.scroll_idx = 0
+        st.find.hover_idx = -1
+        fp_refresh_entries(mut st)
+        st.blink.wake()
+        st.dirty = true
+    } else if !(fact is .Pass) {
+        st.blink.wake()
+        st.dirty = true
+    }
+    .None
+}
+
+/// Closes the popover and runs row `idx`'s action.
+priv fn fp_activate(mut st: HistoryUiState, idx: u64) -> HistoryUiAction {
+    let act = st.find.entries[idx].action.clone()
+    st.find.close()
+    st.dirty = true
+    .Find { act }
+}
+
+priv fn fp_draw_rows(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, entries: Vec<FindEntry>, card: ui.Rect, pal: Palette) {
+    let vis = fp_visible_count(card)
+    let scroll = fp_clamp_scroll(st.find.scroll_idx, entries.len(), vis)
+    let list_clip = ui.Rect.new(card.x, card.y + DS_MODAL_HEADER_H, card.w, card.h - DS_MODAL_HEADER_H - DS_MODAL_FOOTER_H)
+    let list_y = card.y + DS_MODAL_HEADER_H + 6.0
+    if entries.len() == 0 {
+        push_text(mut fb, mut tb, ui.Rect.new(card.x, list_clip.y + (list_clip.h - 20.0) * 0.5, card.w, 20.0), list_clip, "No matches", 13.0, ui.FACE_REGULAR, TEXT_ALIGN_CENTER, pal.label_tertiary)
+        return
+    }
+    let shown: u64 = 0
+    while shown < vis && scroll + shown < entries.len() {
+        let idx = scroll + shown
+        let e = entries[idx]
+        let ry = list_y + shown.to_f32() * fp_row_h
+        let rr = ui.Rect.new(card.x + 8.0, ry, card.w - 16.0, fp_row_h - 2.0)
+        let is_sel = idx == st.find.selected_idx
+        let is_hov = st.find.hover_idx >= 0 && idx == st.find.hover_idx.to_u64()
+        if is_sel { fill_rect(mut fb, rr, list_clip, 8.0, pal.list_sel) }
+        else if is_hov { fill_rect(mut fb, rr, list_clip, 8.0, pal.row_hover) }
+        let ic_col = if is_sel { pal.accent_ink } else { pal.label_secondary }
+        push_symbol(mut fb, mut tb, ui.Rect.new(rr.x + 10.0, ry + 10.0, 16.0, 16.0), list_clip, e.icon, 13.0, ICON_WEIGHT_MEDIUM, ic_col)
+        let (title_w, sub_w) = fp_row_split(rr.w, e.title, e.subtitle)
+        let sub = fp_fit_subtitle(e.subtitle, sub_w)
+        push_text(mut fb, mut tb, ui.Rect.new(rr.x + 34.0, ry + 10.0, title_w, 17.0), list_clip, e.title, 13.0, if is_sel { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, TEXT_ALIGN_LEFT, pal.label_primary)
+        let sub_col = if is_sel { pal.label_secondary } else { pal.label_tertiary }
+        push_text(mut fb, mut tb, ui.Rect.new(rr.x + rr.w - sub_w - 10.0, ry + 11.0, sub_w, 15.0), list_clip, sub, fp_sub_font, ui.FACE_REGULAR, TEXT_ALIGN_RIGHT, sub_col)
+        shown += 1
+    }
+}
+
+priv const fp_sub_font: f32 = 11.0
+priv const fp_sub_scale: f32 = 1.08
+priv const fp_sub_pad: f32 = 2.0
+
+/// Fits a Quick Find subtitle into `max_w` using the same advance estimate as `fp_row_split`,
+/// stripping trailing whitespace and `·` / `-` / `|` separators before appending `…` so a clipped
+/// subtitle never reads `Capture  Screenshot ·…`. Preserves internal spacing when it fits.
+priv fn fp_fit_subtitle(subtitle: str, max_w: f32) -> str {
+    if subtitle.len() == 0 || max_w <= 0.0 { return "" }
+    if approx_text_w(subtitle, fp_sub_font) * fp_sub_scale + fp_sub_pad <= max_w + 0.01 {
+        return subtitle.clone()
+    }
+    let budget = hex_dsp.f32_max(max_w - fp_sub_pad, 0.0)
+    let limit = hex_dsp.f32_max(budget - approx_text_w("…", fp_sub_font) * fp_sub_scale, 0.0)
+    let acc: f32 = 0.0
+    let best: u64 = 0
+    let pos: u64 = 0
+    while pos < subtitle.len() {
+        let d = std.text.decode_char(subtitle, pos)
+        let step = if d.len > 0 { d.len } else { 1u64 }
+        let next = pos + step
+        let b = subtitle.byte(pos)
+        acc += approx_text_w(subtitle[pos..next], fp_sub_font) * fp_sub_scale
+        if acc > limit { break }
+        let is_dot = step == 2 && b == 0xC2u8 && subtitle.byte(pos + 1) == 0xB7u8
+        let is_sep = is_dot || b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '-' || b == '|'
+        if !is_sep { best = next }
+        pos = next
+    }
+    if best == 0 { return "…" }
+    "${subtitle[0..best]}…"
+}
+
+/// Splits a row's text width between the title and the right-aligned subtitle from their
+/// estimated advances: the subtitle keeps its full width whenever the row has room, and only
+/// yields (down to a 132 pt floor) when a long title needs the space.
+@budget(max_heap_allocs: 0)
+priv fn fp_row_split(row_w: f32, title: str, subtitle: str) -> (f32, f32) {
+    let inner = hex_dsp.f32_max(row_w - 34.0 - 10.0, 0.0)
+    let gap: f32 = 16.0
+    let title_need = approx_text_w(title, 13.0) * fp_sub_scale
+    let sub_need = approx_text_w(subtitle, fp_sub_font) * fp_sub_scale + fp_sub_pad
+    let room = hex_dsp.f32_max(inner - title_need - gap, min_f32(sub_need, 132.0))
+    let sub_w = hex_dsp.f32_clamp(min_f32(sub_need, room), 0.0, hex_dsp.f32_max(inner - 80.0 - gap, 0.0))
+    (hex_dsp.f32_max(inner - sub_w - gap, 80.0), sub_w)
+}
+
+priv fn draw_find_popover(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, full: ui.Rect, pal: Palette) {
+    if !st.find.open { return }
+    let fresh = fp_cache_fresh(st)
+    let built: Vec<FindEntry> = if fresh { [] } else { find_build_entries(st) }
+    let count = if fresh { st.find.entries.len() } else { built.len() }
+    let card = find_popover_card_for(st.width, st.height, count)
+    draw_modal_chrome(mut fb, full, card, pal)
+    draw_modal_header(mut fb, mut tb, card, "magnifyingglass", st.find.field, st.blink.focus(st.window_active), "Search panes, actions, history, captures, meetings…", pal.label_secondary, pal)
+    if fresh {
+        fp_draw_rows(mut fb, mut tb, st, st.find.entries, card, pal)
+    } else {
+        fp_draw_rows(mut fb, mut tb, st, built, card, pal)
+    }
+    draw_modal_footer(mut fb, mut tb, card, "↑/↓ Navigate   ${KeycapPlatform.current().return_word()} Open   Esc Close", pal.label_secondary, pal)
+}

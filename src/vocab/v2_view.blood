@@ -1,0 +1,88 @@
+/// Vocabulary v2 view helpers: sounds-like field parsing, the Terms header toggle,
+/// and the Import / CSV / .hexwords toolbar above the terms card. Pure geometry plus
+/// ui.FrameBuffers and Palette tokens; zero raw colors and zero hex_host calls.
+namespace hex
+
+@derive(Copy, Eq, Show)
+priv enum VocabV2Action {
+    AddTerm
+    DeleteTerm { index: u64 }
+    ImportFile
+    ExportCsv
+    ExportHexwords
+}
+
+priv fn vvv_eq_ci(a: str, b: str) -> bool {
+    std.text.eq_fold(a, b)
+}
+
+priv fn vvv_contains_ci(sounds: [str], needle: str) -> bool {
+    for i in 0..sounds.len() {
+        if vvv_eq_ci(sounds[i], needle) { return true }
+    }
+    false
+}
+
+/// Splits comma-separated sounds-like spellings, normalizes each entry, drops empties,
+/// case-insensitive duplicates and the term itself, and caps at VOCAB_MAX_SOUNDS_LIKE.
+priv fn vocab_parse_sounds_like(term: str, raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let target = vocab_normalize_term(term)
+    if raw.len() == 0 { return out }
+    let start: u64 = 0
+    let i: u64 = 0
+    while i <= raw.len() {
+        if i == raw.len() || raw.byte(i) == ',' {
+            let candidate = vocab_normalize_term(raw[start..i])
+            if candidate.len() > 0 && !vvv_eq_ci(candidate, target)
+                && !vvv_contains_ci(out.view_of(), candidate) {
+                out.push(candidate)
+                if out.len() >= VOCAB_MAX_SOUNDS_LIKE { break }
+            }
+            start = i + 1
+        }
+        i += 1
+    }
+    out
+}
+
+priv fn vocab_join_sounds_like(sounds: [str]) -> str {
+    let out = ""
+    for i in 0..sounds.len() {
+        if i > 0 { out.push(", ") }
+        out.push(sounds[i])
+    }
+    out
+}
+
+/// Right-aligned toolbar on the section-heading line above the terms card.
+priv fn vocab_v2_toolbar_rects(list: ui.Rect, page_scroll: f32) -> (ui.Rect, ui.Rect, ui.Rect) {
+    let y = list.y + page_scroll - DS_SEG_H - DS_SPACE_2
+    let right = list.x + list.w
+    let import_w = push_button_w("square.and.arrow.down", "Import")
+    let csv_w = push_button_w("square.and.arrow.up", "CSV")
+    let hw_w = push_button_w("square.and.arrow.up", ".hexwords")
+    let hw_r = ui.Rect.new(right - hw_w, y, hw_w, DS_SEG_H)
+    let csv_r = ui.Rect.new(hw_r.x - DS_SPACE_1 - csv_w, y, csv_w, DS_SEG_H)
+    let import_r = ui.Rect.new(csv_r.x - DS_SPACE_1 - import_w, y, import_w, DS_SEG_H)
+    (import_r, csv_r, hw_r)
+}
+
+priv fn draw_vocab_v2_toolbar(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, list: ui.Rect,
+    page_scroll: f32, ptr: Pointer, clip: ui.Rect, pal: Palette) {
+    let (import_r, csv_r, hw_r) = vocab_v2_toolbar_rects(list, page_scroll)
+    draw_push_button(mut fb, mut tb, import_r, clip, "square.and.arrow.down", "Import",
+        ButtonTone.Plain, ptr.on(import_r), pal)
+    draw_push_button(mut fb, mut tb, csv_r, clip, "square.and.arrow.up", "CSV",
+        ButtonTone.Plain, ptr.on(csv_r), pal)
+    draw_push_button(mut fb, mut tb, hw_r, clip, "square.and.arrow.up", ".hexwords",
+        ButtonTone.Plain, ptr.on(hw_r), pal)
+}
+
+priv fn vocab_v2_toolbar_click(list: ui.Rect, page_scroll: f32, x: f32, y: f32) -> Option<VocabV2Action> {
+    let (import_r, csv_r, hw_r) = vocab_v2_toolbar_rects(list, page_scroll)
+    if rect_contains(import_r, x, y) { return .Some(.ImportFile) }
+    if rect_contains(csv_r, x, y) { return .Some(.ExportCsv) }
+    if rect_contains(hw_r, x, y) { return .Some(.ExportHexwords) }
+    .None
+}

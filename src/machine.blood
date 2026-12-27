@@ -1,0 +1,674 @@
+/// Pure, deterministic dictation state machine driven solely by virtual timestamps and `Event`s.
+/// Zero OS dependencies — tested directly under synthetic and randomized timing traces.
+namespace hex
+
+priv const NS_PER_MS: u64 = 1_000_000
+/// Live Words' Parakeet encoder consumes 80 ms frames of 16 kHz PCM.
+priv const DRAFT_FRAME_SAMPLES: u64 = 80 * 16
+/// Trailing quiet (160 ms at 16 kHz: 1 chunk + 1 right-context frame) flushed before suppressing draft feeds.
+priv const DRAFT_QUIET_FLUSH_SAMPLES: u64 = 2560
+/// Keep encoder work overlapped with live capture while waiting for the last syllable.
+priv const TAIL_FEED_NS: u64 = 40 * NS_PER_MS
+
+@derive(Copy, Eq, Show)
+priv enum HudMode {
+    Hidden
+    Listening
+    Processing
+    Error
+}
+
+@derive(Copy, Eq, Show)
+priv enum DictationPhase {
+    Idle
+    Recording
+    /// Capturing trailing audio for `release_tail_ms` after key-up so the last syllable isn't clipped.
+    ReleaseTail
+    /// Waiting for streaming finish (up to `stream_deadline_ms`) or authoritative offline decode.
+    Finalizing
+}
+
+@derive(Copy, Eq, Show)
+priv struct DictationConfig {
+    /// Holds shorter than this (in Hold mode) are ignored as accidental taps.
+    min_hold_ms: u32 = 180
+    /// Always-warm pre-roll window prepended on start so the first syllable isn't clipped.
+    pre_roll_ms: u32 = 240
+    /// Tighter capture floor after release when the user has already paused >= 120 ms of confirmed quiet before key-up.
+    stale_release_tail_ms: u32 = 50
+    /// Minimum extra capture after release when the user paused >= 60 ms of confirmed quiet before key-up.
+    min_release_tail_ms: u32 = 80
+    /// Base extra capture after release so trailing syllables & consonants are never clipped on fast key-up.
+    release_tail_ms: u32 = 160
+    /// Maximum tail capture when sustained speech continues past key-up.
+    max_release_tail_ms: u32 = 420
+    /// Grace window added past confirmed sustained speech during `ReleaseTail`, capped by `max_release_tail_ms`.
+    speech_tail_grace_ms: u32 = 100
+    /// Interval between incremental streaming feeds while recording.
+    stream_chunk_ms: u32 = 200
+    /// Hard deadline for streaming finish before aborting to authoritative offline full-clip decode.
+    stream_deadline_ms: u32 = 1_500
+    /// Bounded watchdog deadline for offline decode so a failed/stalled worker never wedges the HUD.
+    offline_deadline_ms: u32 = 30_000
+    /// Duration `HudMode.Error` remains visible before auto-dismissing to `Hidden`.
+    error_hold_ms: u32 = 1_400
+    /// Continuous quiet audio after speech while still recording before pre-finalizing in the
+    /// background (`0` disables speculative pre-finalize so mid-sentence pauses never close the stream).
+    speculative_silence_ms: u32 = 0
+    /// Whether the active model streams while held (either authoritative or live-preview draft).
+    streaming_enabled: bool = true
+    /// When true, streaming emits live draft words while held, then release aborts the draft and
+    /// runs authoritative whole-clip offline decode (0 streaming cutoffs + full sentence context).
+    draft_stream_only: bool = false
+    /// Minimum peak linear level required to bother running ASR (unless speech frames triggered).
+    min_peak_level: f32 = 0.002
+    toggle_stop_immediately: bool = false
+}
+
+pub fn DictationConfig.default() -> DictationConfig {
+    DictationConfig {}
+}
+
+/// Every external input entering `DictationMachine.step`.
+priv enum Event {
+    StartRequested { is_tap_mode: bool, app_bundle: str, t_ns: u64 }
+    StopRequested { t_ns: u64 }
+    CancelRequested { t_ns: u64 }
+    AudioLevel { peak: f32, rms: f32, speech: bool, quiet: bool, sample_count: u64, t_ns: u64 }
+    PartialTranscript { gen: u64, text: str }
+    StreamFinished { gen: u64, text: str, ok: bool, t_ns: u64 }
+    OfflineFinished { gen: u64, text: str, ok: bool, t_ns: u64 }
+    UserInputActivity { t_ns: u64 }
+    TargetAppChanged { app_bundle: str }
+    PasteLastRequested { app_bundle: str, t_ns: u64 }
+    /// Surface a transient host error (e.g. mic denied, AX missing, model load error) cleanly.
+    ErrorOccurred { message: str, t_ns: u64 }
+    Tick { t_ns: u64 }
+}
+
+/// Side-effect commands emitted by `DictationMachine.step` for the thin OS host to execute.
+@derive(Eq, Show)
+priv enum Command {
+    StartCapture { gen: u64, pre_roll_ms: u32 }
+    StopCapture { gen: u64 }
+    BeginStream { gen: u64 }
+    FeedStream { gen: u64 }
+    FinishStream { gen: u64 }
+    /// Cancels only streaming jobs for `gen` (never cancels a fallback `RunOffline { gen }`).
+    AbortStream { gen: u64 }
+    /// Cancels all in-flight ASR jobs (`<= gen`), both streaming and offline.
+    CancelAsr { gen: u64 }
+    RunOffline { gen: u64 }
+    Paste { gen: u64, text: str, app_bundle: str, remember_last: bool }
+    /// Paste Last with nothing in memory (fresh launch): the host pastes the newest saved transcript.
+    PasteSaved { gen: u64, app_bundle: str }
+    SaveHistory { gen: u64, raw: str, final_text: str, app_bundle: str, duration_ms: u32 }
+    SetHud { mode: HudMode, live_text: str }
+    PlayCue { kind: CueKind }
+}
+
+@derive(Copy, Eq, Show)
+priv enum CueKind {
+    Start
+    Stop
+    Done
+    Cancel
+    Error
+}
+
+pub struct DictationMachine {
+    priv cfg: DictationConfig
+    priv phase: DictationPhase = DictationPhase.Idle
+    priv gen: u64 = 0
+    priv is_tap_mode: bool = false
+    priv started_ns: u64 = 0
+    priv released_ns: u64 = 0
+    priv tail_due_ns: u64 = 0
+    priv tail_speech_samples: u64 = 0
+    priv next_stream_ns: u64 = 0
+    priv finalize_deadline_ns: u64 = 0
+    priv error_until_ns: u64 = 0
+    priv waiting_offline: bool = false
+    priv stream_started: bool = false
+    /// True once a `DraftOnly` flush frame has been emitted after crossing `DRAFT_QUIET_FLUSH_SAMPLES`.
+    priv draft_quiet_flushed: bool = false
+    /// Contiguous quiet 16 kHz samples after voice, shared by tail credit and speculation.
+    priv quiet_samples: u64 = 0
+    priv speculative_in_flight: bool = false
+    priv speculative_ready: bool = false
+    priv speculative_text: str = ""
+    /// Confirmed voiced samples while a speculative finalize is ready (rejects single 20 ms clicks).
+    priv spec_resume_samples: u64 = 0
+    priv heard_signal: bool = false
+    priv max_peak: f32 = 0.0
+    priv total_samples: u64 = 0
+    priv live_text: str = ""
+    priv target_app: str = ""
+    priv activity_rev: u64 = 1
+    priv continuation: ContinuationState = ContinuationState {}
+    priv last_pasted: str = ""
+    priv replacements: Vec<Replacement> = []
+}
+
+pub fn DictationMachine.new(cfg: DictationConfig) -> DictationMachine {
+    DictationMachine { cfg }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn DictationMachine.is_active(m: DictationMachine) -> bool {
+    !(m.phase is .Idle)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn DictationMachine.is_showing_error(m: DictationMachine) -> bool {
+    m.error_until_ns > 0
+}
+
+/// Next `Event.Tick`-driven deadline (`ReleaseTail`, `Finalizing` watchdog, or `Error` auto-dismiss).
+@budget(max_heap_allocs: 0)
+pub fn DictationMachine.next_deadline_ns(m: DictationMachine) -> Option<u64> {
+    let dl = match m.phase {
+        DictationPhase.ReleaseTail => m.tail_due_ns
+        DictationPhase.Finalizing => m.finalize_deadline_ns
+        DictationPhase.Idle => m.error_until_ns
+        DictationPhase.Recording => 0
+    }
+    if dl > 0 { .Some(dl) } else { .None }
+}
+
+/// Clamps a poll timeout (ms) down to the ceiling of `deadline_ns - now_ns` without overflowing `u64`.
+@budget(max_heap_allocs: 0)
+priv fn clamp_wait_deadline_ms(wait_ms: u64, now_ns: u64, deadline_ns: Option<u64>) -> u64 {
+    let .Some(dl) = deadline_ns else { return wait_ms }
+    let rem = if dl <= now_ns { 0u64 } else { (dl - now_ns - 1) / NS_PER_MS + 1 }
+    if rem < wait_ms { rem } else { wait_ms }
+}
+
+@derive(Copy, Eq, Show)
+priv struct LiveWaitFlags {
+    fast: bool = false
+    reveal_now: bool = false
+    tight_handoff: bool = false
+    ctl_busy: bool = false
+}
+
+/// Base event-loop poll timeout (ms): `0` on HUD reveal, `1` only during active ASR/cleanup handoff,
+/// `4` for active UI/capture/control, and `64` when idle.
+@budget(max_heap_allocs: 0)
+priv fn live_base_wait_ms(f: LiveWaitFlags) -> u64 {
+    if f.fast {
+        if f.reveal_now { 0 } else if f.tight_handoff { 1 } else { 4 }
+    } else if f.ctl_busy {
+        4
+    } else {
+        64
+    }
+}
+
+/// Earliest timestamp a queued paste can fire, honoring `PasteGate`'s settle window without overflow.
+@budget(max_heap_allocs: 0)
+priv fn pending_paste_deadline_ns(due_ns: u64, gate_wait_ns: u64, now_ns: u64) -> u64 {
+    let gate_due = if now_ns > std.u64.MAX - gate_wait_ns { std.u64.MAX } else { now_ns + gate_wait_ns }
+    if due_ns > gate_due { due_ns } else { gate_due }
+}
+
+pub fn DictationMachine.set_replacements(mut m: DictationMachine, move rules: Vec<Replacement>) {
+    m.replacements = move rules
+}
+
+@derive(Copy, Eq, Show)
+priv enum StreamMode {
+    Off
+    DraftOnly
+    Authoritative
+}
+
+pub fn DictationMachine.set_stream_mode(mut m: DictationMachine, mode: StreamMode) {
+    match mode {
+        .Off => {
+            m.cfg.streaming_enabled = false
+            m.cfg.draft_stream_only = false
+        }
+        .DraftOnly => {
+            m.cfg.streaming_enabled = true
+            m.cfg.draft_stream_only = true
+        }
+        .Authoritative => {
+            m.cfg.streaming_enabled = true
+            m.cfg.draft_stream_only = false
+        }
+    }
+}
+
+priv fn clear_session_fields(mut m: DictationMachine) {
+    m.phase = .Idle
+    m.waiting_offline = false
+    m.stream_started = false
+    m.draft_quiet_flushed = false
+    m.quiet_samples = 0
+    m.speculative_in_flight = false
+    m.speculative_ready = false
+    m.speculative_text = ""
+    m.spec_resume_samples = 0
+    m.heard_signal = false
+    m.finalize_deadline_ns = 0
+    m.released_ns = 0
+    m.tail_due_ns = 0
+    m.tail_speech_samples = 0
+    m.max_peak = 0.0
+    m.total_samples = 0
+    m.live_text = ""
+}
+
+priv fn reset_to_idle(mut m: DictationMachine, mut cmds: Vec<Command>, cue: Option<CueKind>) {
+    clear_session_fields(mut m)
+    m.error_until_ns = 0
+    cmds.push(.SetHud { mode: .Hidden, live_text: "" })
+    if cue is .Some(c) {
+        cmds.push(.PlayCue { kind: c })
+    }
+}
+
+/// Resets to `Idle` while keeping `HudMode.Error` visible for `cfg.error_hold_ms` so the user
+/// actually sees the error state instead of overwriting it with `Hidden` in the same tick.
+priv fn reset_to_error(mut m: DictationMachine, msg: str, now_ns: u64, mut cmds: Vec<Command>) {
+    clear_session_fields(mut m)
+    m.error_until_ns = now_ns + m.cfg.error_hold_ms.to_u64() * NS_PER_MS
+    cmds.push(.SetHud { mode: .Error, live_text: msg.clone() })
+    cmds.push(.PlayCue { kind: .Error })
+}
+
+/// Each completed offline window buys one more bounded wait for the next result.
+pub fn DictationMachine.renew_offline_deadline(mut m: DictationMachine, t_ns: u64) {
+    if m.waiting_offline { m.finalize_deadline_ns = t_ns + m.cfg.offline_deadline_ms.to_u64() * NS_PER_MS }
+}
+
+priv fn start_offline_decode(mut m: DictationMachine, t_ns: u64, mut cmds: Vec<Command>) {
+    m.waiting_offline = true
+    m.renew_offline_deadline(t_ns)
+    cmds.push(.RunOffline { gen: m.gen })
+}
+
+/// Live formatting may turn a final transcript into a voice action instead of text.
+priv struct PendingTranscript {
+    raw: str
+    text: str
+    duration_ms: u32
+    emit_stop_cue: bool
+}
+
+priv fn prepare_transcript(m: DictationMachine, raw: str, now_ns: u64, emit_stop_cue: bool) -> PendingTranscript {
+    let end_ns = if m.released_ns > m.started_ns { m.released_ns } else { now_ns }
+    let dur_ms = if end_ns > m.started_ns { ((end_ns - m.started_ns) / NS_PER_MS).to_u32() } else { 0 }
+    let text = process_transcript(raw, m.replacements.view_of(), m.continuation, m.activity_rev, m.target_app)
+    PendingTranscript { raw: raw.clone(), text, duration_ms: dur_ms, emit_stop_cue }
+}
+
+/// History, paste-last and continuation all consume the same fully formatted text.
+pub fn DictationMachine.commit_transcript(mut m: DictationMachine, pending: PendingTranscript, action: VoiceAction, mut cmds: Vec<Command>) {
+    let gen = m.gen
+    let VoiceAction.Dictate { text } = action else {
+        // Discard captured audio and shadow mics without saving an undo command as speech.
+        cmds.push(.CancelAsr { gen })
+        reset_to_idle(mut m, mut cmds, .Some(.Done))
+        return
+    }
+    if text.len() == 0 {
+        reset_to_idle(mut m, mut cmds, .Some(.Cancel))
+        return
+    }
+    m.continuation.record(text, m.activity_rev, m.target_app)
+    m.last_pasted = text.clone()
+    cmds.push(.Paste { gen, text: text.clone(), app_bundle: m.target_app.clone(), remember_last: true })
+    if pending.emit_stop_cue { cmds.push(.PlayCue { kind: .Stop }) }
+    cmds.push(.SaveHistory { gen, raw: pending.raw.clone(), final_text: text.clone(), app_bundle: m.target_app.clone(), duration_ms: pending.duration_ms })
+    reset_to_idle(mut m, mut cmds, .Some(.Done))
+}
+
+priv fn enter_finalizing(mut m: DictationMachine, t_ns: u64, mut cmds: Vec<Command>) {
+    cmds.push(.StopCapture { gen: m.gen })
+    if !m.heard_signal && m.max_peak < m.cfg.min_peak_level {
+        if m.stream_started {
+            cmds.push(.AbortStream { gen: m.gen })
+        }
+        reset_to_idle(mut m, mut cmds, .Some(.Cancel))
+        return
+    }
+    m.phase = .Finalizing
+    cmds.push(.SetHud { mode: .Processing, live_text: m.live_text.clone() })
+    if m.stream_started && !m.cfg.draft_stream_only {
+        m.waiting_offline = false
+        m.finalize_deadline_ns = t_ns + m.cfg.stream_deadline_ms.to_u64() * NS_PER_MS
+        cmds.push(.FinishStream { gen: m.gen })
+    } else {
+        if m.stream_started {
+            cmds.push(.AbortStream { gen: m.gen })
+        }
+        start_offline_decode(mut m, t_ns, mut cmds)
+    }
+    // Let the ASR worker run while the host prepares the release cue.
+    cmds.push(.PlayCue { kind: .Stop })
+}
+
+/// A pending result must be committed before the next event is stepped.
+pub fn DictationMachine.step_until_transcript(mut m: DictationMachine, ev: Event, mut pending: Option<PendingTranscript>) -> Vec<Command> {
+    let cmds: Vec<Command> = []
+    match ev {
+        Event.UserInputActivity => {
+            m.activity_rev += 1
+        }
+        Event.TargetAppChanged { app_bundle } => {
+            if (m.phase is .Recording || m.phase is .ReleaseTail) && app_bundle.len() > 0 {
+                m.target_app = app_bundle.clone()
+            }
+        }
+        Event.PasteLastRequested { app_bundle, .. } => {
+            if m.phase is .Idle {
+                if m.last_pasted.len() > 0 {
+                    cmds.push(.Paste {
+                        gen: m.gen,
+                        text: m.last_pasted.clone(),
+                        app_bundle: app_bundle.clone(),
+                        remember_last: false,
+                    })
+                } else {
+                    cmds.push(.PasteSaved { gen: m.gen, app_bundle: app_bundle.clone() })
+                }
+            }
+        }
+        Event.ErrorOccurred { message, t_ns } => {
+            if m.phase is .Recording || m.phase is .ReleaseTail {
+                cmds.push(.StopCapture { gen: m.gen })
+            }
+            if !(m.phase is .Idle) {
+                cmds.push(.CancelAsr { gen: m.gen })
+                m.gen += 1
+            }
+            reset_to_error(mut m, message, t_ns, mut cmds)
+        }
+        Event.StartRequested { is_tap_mode, app_bundle, t_ns } => {
+            // Re-pressing during the short release tail seamlessly resumes the current capture.
+            if m.phase is .ReleaseTail {
+                m.phase = .Recording
+                m.released_ns = 0
+                m.tail_speech_samples = 0
+                m.tail_due_ns = 0
+                m.quiet_samples = 0
+                m.draft_quiet_flushed = false
+                cmds.push(.SetHud { mode: .Listening, live_text: m.live_text.clone() })
+                return cmds
+            }
+            if !(m.phase is .Idle) {
+                return cmds
+            }
+            m.gen += 1
+            m.phase = .Recording
+            m.is_tap_mode = is_tap_mode
+            m.started_ns = t_ns
+            m.tail_due_ns = 0
+            m.error_until_ns = 0
+            m.finalize_deadline_ns = 0
+            m.next_stream_ns = t_ns + m.cfg.stream_chunk_ms.to_u64() * NS_PER_MS
+            m.waiting_offline = false
+            m.stream_started = m.cfg.streaming_enabled
+            m.draft_quiet_flushed = false
+            m.quiet_samples = 0
+            m.speculative_in_flight = false
+            m.speculative_ready = false
+            m.speculative_text = ""
+            m.heard_signal = false
+            m.max_peak = 0.0
+            m.total_samples = 0
+            m.live_text = ""
+            m.target_app = app_bundle.clone()
+            cmds.push(.StartCapture { gen: m.gen, pre_roll_ms: m.cfg.pre_roll_ms })
+            if m.stream_started {
+                cmds.push(.BeginStream { gen: m.gen })
+                if m.cfg.draft_stream_only && m.cfg.pre_roll_ms > 0 {
+                    cmds.push(.FeedStream { gen: m.gen })
+                }
+            }
+            cmds.push(.SetHud { mode: .Listening, live_text: "" })
+            cmds.push(.PlayCue { kind: .Start })
+        }
+        Event.StopRequested { t_ns } => {
+            if !(m.phase is .Recording) { return cmds }
+            let held_ms = if t_ns > m.started_ns { (t_ns - m.started_ns) / NS_PER_MS } else { 0 }
+            if !m.is_tap_mode && held_ms < m.cfg.min_hold_ms.to_u64() {
+                cmds.push(.StopCapture { gen: m.gen })
+                if m.stream_started || m.speculative_in_flight { cmds.push(.AbortStream { gen: m.gen }) }
+                reset_to_idle(mut m, mut cmds, .Some(.Cancel))
+                return cmds
+            }
+            // Zero-wait speculative hit: pre-finalized ASR + cleanup already finished during pre-release silence.
+            if m.speculative_ready {
+                m.released_ns = t_ns
+                cmds.push(.StopCapture { gen: m.gen })
+                pending = .Some(prepare_transcript(m, m.speculative_text, t_ns, true))
+                return cmds
+            }
+            // Speculative stream_finalize is already running on the GPU: skip ReleaseTail and wait for it.
+            if m.speculative_in_flight {
+                m.released_ns = t_ns
+                m.phase = .Finalizing
+                m.waiting_offline = false
+                m.finalize_deadline_ns = t_ns + m.cfg.stream_deadline_ms.to_u64() * NS_PER_MS
+                cmds.push(.StopCapture { gen: m.gen })
+                cmds.push(.SetHud { mode: .Processing, live_text: m.live_text.clone() })
+                cmds.push(.PlayCue { kind: .Stop })
+                return cmds
+            }
+            if m.cfg.release_tail_ms == 0 || (m.is_tap_mode && m.cfg.toggle_stop_immediately) {
+                enter_finalizing(mut m, t_ns, mut cmds)
+            } else {
+                m.phase = .ReleaseTail
+                m.released_ns = t_ns
+                m.tail_speech_samples = 0
+                let base_ms = m.cfg.release_tail_ms.to_u64()
+                let min_floor_ms = if m.cfg.min_release_tail_ms < m.cfg.release_tail_ms {
+                    m.cfg.min_release_tail_ms.to_u64()
+                } else {
+                    base_ms
+                }
+                let stale_floor_ms = if m.cfg.stale_release_tail_ms < m.cfg.release_tail_ms {
+                    m.cfg.stale_release_tail_ms.to_u64()
+                } else {
+                    base_ms
+                }
+                // Credit captured quiet, not a wall-clock gap (a stalled mic isn't a pause).
+                // Three full quiet frames rule out brief stop closures. Keep fresh audio
+                // even after a pause, with extra room to confirm renewed speech below.
+                let quiet_ms = m.quiet_samples / 16
+                let wait_ms = if quiet_ms >= 60 {
+                    let floor_ms = if quiet_ms >= 120 { stale_floor_ms } else { min_floor_ms }
+                    if base_ms > floor_ms + quiet_ms { base_ms - quiet_ms } else { floor_ms }
+                } else { base_ms }
+                if m.stream_started {
+                    if m.cfg.draft_stream_only {
+                        cmds.push(.AbortStream { gen: m.gen })
+                        m.stream_started = false
+                    } else {
+                        cmds.push(.FeedStream { gen: m.gen })
+                        m.next_stream_ns = t_ns + TAIL_FEED_NS
+                    }
+                }
+                m.tail_due_ns = t_ns + wait_ms * NS_PER_MS
+                // Transition the HUD immediately on release while the speech-aware tail finishes in the background.
+                cmds.push(.SetHud { mode: .Processing, live_text: m.live_text.clone() })
+            }
+        }
+        Event.CancelRequested => {
+            if m.phase is .Idle {
+                if m.error_until_ns > 0 {
+                    reset_to_idle(mut m, mut cmds, .None)
+                }
+                return cmds
+            }
+            if m.phase is .Recording || m.phase is .ReleaseTail {
+                cmds.push(.StopCapture { gen: m.gen })
+            }
+            // Pause-sealed offline jobs can already be running while capture is still live.
+            cmds.push(.CancelAsr { gen: m.gen })
+            // Bump generation so any in-flight worker completion is dropped cleanly.
+            m.gen += 1
+            reset_to_idle(mut m, mut cmds, .Some(.Cancel))
+        }
+        Event.AudioLevel { peak, speech, quiet, sample_count, t_ns, .. } => {
+            if !(m.phase is .Recording || m.phase is .ReleaseTail) { return cmds }
+            let previous_samples = m.total_samples
+            m.total_samples += sample_count
+            if peak > m.max_peak { m.max_peak = peak }
+            if speech { m.heard_signal = true }
+            if m.phase is .Recording {
+                if speech {
+                    if m.speculative_in_flight || m.speculative_ready {
+                        // Require 2 frames (40 ms) of real speech to invalidate an already-finished
+                        // speculative transcript so a single 20 ms breath/key-lift click never drops
+                        // an instant paste; an in-flight pass invalidates on 2 frames too.
+                        m.spec_resume_samples += sample_count
+                        if m.spec_resume_samples >= 2 * hex_dsp.FRAME_SAMPLES {
+                            m.quiet_samples = 0
+                            if m.speculative_in_flight {
+                                cmds.push(.AbortStream { gen: m.gen })
+                            }
+                            m.speculative_in_flight = false
+                            m.speculative_ready = false
+                            m.speculative_text = ""
+                            m.spec_resume_samples = 0
+                            m.stream_started = false
+                        }
+                    } else {
+                        m.quiet_samples = 0
+                    }
+                } else if quiet && m.heard_signal {
+                    m.spec_resume_samples = 0
+                    m.quiet_samples += sample_count
+                    let held_ok = m.is_tap_mode || (t_ns >= m.started_ns + m.cfg.min_hold_ms.to_u64() * NS_PER_MS)
+                    if m.cfg.speculative_silence_ms > 0 && held_ok && m.stream_started &&
+                       !m.speculative_in_flight && !m.speculative_ready &&
+                       m.quiet_samples >= hex_dsp.ms_to_samples(m.cfg.speculative_silence_ms) {
+                        m.speculative_in_flight = true
+                        cmds.push(.FinishStream { gen: m.gen })
+                    }
+                } else {
+                    // Ambiguous (trailing consonant / soft syllable): never count as quiet silence!
+                    m.spec_resume_samples = 0
+                    m.quiet_samples = 0
+                }
+            }
+            // Count samples, not callbacks: three small HAL buffers can be one key clack.
+            if m.phase is .ReleaseTail {
+                // Hex rule: if we shortened the tail below base release_tail_ms based on pre-release
+                // quiet, any non-quiet (ambiguous or voiced) frame after key-up restores the full base tail
+                // so a trailing consonant or soft last syllable is never clipped!
+                if !quiet {
+                    let base_due = m.released_ns + m.cfg.release_tail_ms.to_u64() * NS_PER_MS
+                    if base_due > m.tail_due_ns { m.tail_due_ns = base_due }
+                }
+                if speech {
+                    m.tail_speech_samples += sample_count
+                    if m.tail_speech_samples >= 2 * hex_dsp.FRAME_SAMPLES && m.cfg.max_release_tail_ms > m.cfg.release_tail_ms {
+                        // Two frames buy time to confirm the third even on the 50 ms stale floor.
+                        let grace_ms = m.cfg.speech_tail_grace_ms.to_u64()
+                        let wait_ms = if m.tail_speech_samples < 3 * hex_dsp.FRAME_SAMPLES && grace_ms > 30 { 30 } else { grace_ms }
+                        let cap_ns = m.released_ns + m.cfg.max_release_tail_ms.to_u64() * NS_PER_MS
+                        let want_ns = t_ns + wait_ms * NS_PER_MS
+                        let next_due = if want_ns < cap_ns { want_ns } else { cap_ns }
+                        if next_due > m.tail_due_ns { m.tail_due_ns = next_due }
+                    }
+                } else {
+                    m.tail_speech_samples = 0
+                }
+            }
+            if m.stream_started && !m.speculative_in_flight && !m.speculative_ready &&
+               (m.phase is .Recording || t_ns < m.tail_due_ns) {
+                if m.cfg.draft_stream_only {
+                    if m.quiet_samples < DRAFT_QUIET_FLUSH_SAMPLES {
+                        m.draft_quiet_flushed = false
+                    }
+                    // Feed as soon as a frame is complete. HAL bursts share a
+                    // timestamp; the dispatcher sends all unsent PCM in one slice.
+                    if previous_samples / DRAFT_FRAME_SAMPLES != m.total_samples / DRAFT_FRAME_SAMPLES {
+                        if m.quiet_samples < DRAFT_QUIET_FLUSH_SAMPLES {
+                            cmds.push(.FeedStream { gen: m.gen })
+                        } else if !m.draft_quiet_flushed {
+                            m.draft_quiet_flushed = true
+                            cmds.push(.FeedStream { gen: m.gen })
+                        }
+                    }
+                } else if t_ns >= m.next_stream_ns {
+                    let interval = if m.phase is .ReleaseTail { TAIL_FEED_NS } else { m.cfg.stream_chunk_ms.to_u64() * NS_PER_MS }
+                    m.next_stream_ns = t_ns + interval
+                    cmds.push(.FeedStream { gen: m.gen })
+                }
+            }
+        }
+        Event.PartialTranscript { gen, text } => {
+            if gen != m.gen || !m.stream_started || m.speculative_ready { return cmds }
+            if m.phase is .Recording || m.phase is .ReleaseTail {
+                m.live_text = text.clone()
+                let hm = if m.phase is .ReleaseTail { HudMode.Processing } else { HudMode.Listening }
+                cmds.push(.SetHud { mode: hm, live_text: m.live_text.clone() })
+            }
+        }
+        Event.StreamFinished { gen, text, ok, t_ns } => {
+            if gen != m.gen || !m.stream_started || m.waiting_offline { return cmds }
+            // Speculative pre-finalize completed while the user is still holding the key.
+            if m.phase is .Recording && m.speculative_in_flight {
+                m.speculative_in_flight = false
+                let trimmed = text.trim()
+                if ok && trimmed.len() > 0 {
+                    m.speculative_ready = true
+                    m.speculative_text = text.clone()
+                } else {
+                    m.stream_started = false
+                    cmds.push(.AbortStream { gen: m.gen })
+                }
+                return cmds
+            }
+            // A stream error during active recording disables further streaming feeds for this utterance
+            // and cleanly falls back to offline decode once the user stops speaking.
+            if !ok && (m.phase is .Recording || m.phase is .ReleaseTail) {
+                m.stream_started = false
+                cmds.push(.AbortStream { gen: m.gen })
+                return cmds
+            }
+            if !(m.phase is .Finalizing) { return cmds }
+            m.speculative_in_flight = false
+            let trimmed = text.trim()
+            if ok && trimmed.len() > 0 {
+                pending = .Some(prepare_transcript(m, text, t_ns, false))
+            } else {
+                // Empty or failed stream immediately falls back to authoritative offline decode (0 ms wait).
+                cmds.push(.AbortStream { gen: m.gen })
+                start_offline_decode(mut m, t_ns, mut cmds)
+            }
+        }
+        Event.OfflineFinished { gen, text, ok, t_ns } => {
+            if gen != m.gen || !(m.phase is .Finalizing) || !m.waiting_offline { return cmds }
+            if !ok {
+                reset_to_error(mut m, "Transcription failed", t_ns, mut cmds)
+                return cmds
+            }
+            pending = .Some(prepare_transcript(m, text, t_ns, false))
+        }
+        Event.Tick { t_ns } => {
+            if m.phase is .Idle && m.error_until_ns > 0 && t_ns >= m.error_until_ns {
+                m.error_until_ns = 0
+                cmds.push(.SetHud { mode: .Hidden, live_text: "" })
+            } else if m.phase is .ReleaseTail && t_ns >= m.tail_due_ns {
+                enter_finalizing(mut m, t_ns, mut cmds)
+            } else if m.phase is .Finalizing && !m.waiting_offline && m.finalize_deadline_ns > 0 && t_ns >= m.finalize_deadline_ns {
+                // Stream finish missed its 1.5 s deadline -> abort stream only and decode full clip offline.
+                cmds.push(.AbortStream { gen: m.gen })
+                start_offline_decode(mut m, t_ns, mut cmds)
+            } else if m.phase is .Finalizing && m.waiting_offline && m.finalize_deadline_ns > 0 && t_ns >= m.finalize_deadline_ns {
+                // Offline decode exceeded watchdog deadline -> cancel worker and surface visible error.
+                cmds.push(.CancelAsr { gen: m.gen })
+                m.gen += 1
+                reset_to_error(mut m, "Transcription timed out", t_ns, mut cmds)
+            }
+        }
+    }
+    cmds
+}

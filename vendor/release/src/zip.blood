@@ -1,0 +1,241 @@
+namespace release
+
+/// Release archives are single-disk ZIP32 (e.g. produced by `ditto`). Check the
+/// central index *and* the names the streaming extractor will actually see.
+/// Never interpret a line-oriented listing as a list of filenames.
+priv const CENTRAL: u64 = 0x02014b50
+priv const LOCAL: u64 = 0x04034b50
+priv const END_RECORD: u64 = 0x06054b50
+priv const DESCRIPTOR: u64 = 0x08074b50
+pub const MAX_EXPANDED_BYTES: u64 = 1073741824
+
+priv fn word(data: [u8], at: u64) -> u64 {
+    data[at].to_u64() | (data[at + 1].to_u64() << 8)
+}
+
+priv fn long(data: [u8], at: u64) -> u64 {
+    std.bytes.load_u32_le(data, at).to_u64()
+}
+
+@derive(Copy)
+priv struct Directory { offset: u64, end: u64, count: u64 }
+
+priv fn directory(data: [u8], max_archive_bytes: u64) -> Directory fails { Fault } {
+    if data.len() < 22 || data.len() > max_archive_bytes { fail .Archive }
+    let end = data.len() - 22
+    while long(data, end) != END_RECORD || end + 22 + word(data, end + 20) != data.len() {
+        if end == 0 || data.len() - end >= 65557 { fail .Archive }
+        end -= 1
+    }
+    let count = word(data, end + 10)
+    let offset = long(data, end + 16)
+    let size = long(data, end + 12)
+    if long(data, end + 4) != 0 || count == 0 || count > 32768 || word(data, end + 8) != count ||
+        size > 16777216 || offset + size != end { fail .Archive }
+    Directory { offset, end, count }
+}
+
+/// Allow timestamp/UID metadata, never alternate names, arbitrary file types,
+/// encryption, or extra length/offset fields that could change interpretation.
+priv fn metadata(bytes: [u8]) fails { Fault } {
+    let pos: u64 = 0
+    while pos < bytes.len() {
+        if pos + 4 > bytes.len() { fail .Archive }
+        let kind = word(bytes, pos)
+        if kind != 0x5855 && kind != 0x5455 && kind != 0x7875 && kind != 0x7855 { fail .Archive }
+        pos += 4 + word(bytes, pos + 2)
+        if pos > bytes.len() { fail .Archive }
+    }
+}
+
+priv fn entry_name(path: str, bundle_prefix: str, aux_dot: str, aux_prefix: str) -> str fails { Fault } {
+    let primary = path.starts_with(bundle_prefix)
+    let auxiliary = path == "__MACOSX/" || path == aux_dot || path.starts_with(aux_prefix)
+    if path.len() > 1024 || (!primary && !auxiliary) ||
+        path.contains("\\") || path.contains(":") || has_control(path, false, true) {
+        fail .Path
+    }
+    let end = if path.ends_with("/") { path.len() - 1 } else { path.len() }
+    let name = path[0..end].clone()
+    let parts = name.split("/")
+    if parts.len() > 64 { fail .Path }
+    for part in parts {
+        if part.len() == 0 || part == "." || part == ".." || part.len() > 255 { fail .Path }
+    }
+    name.lower()
+}
+
+/// `ditto --sequesterRsrc --keepParent` may emit AppleDouble metadata.
+/// An auxiliary file must be `._name` for a real entry, never another tree.
+priv fn companion(path: str, folder: bool, bundle_lower: str, aux_dot_lower: str) -> str fails { Fault } {
+    let prefix = "__macosx/"
+    if !path.starts_with(prefix) { fail .Path }
+    let relative = path[prefix.len()..path.len()].clone()
+    if folder { return relative }
+    if relative == aux_dot_lower { return bundle_lower.clone() }
+    let slash = relative.rfind("/") ?? fail .Path
+    let at = slash + 1
+    if !relative[at..relative.len()].starts_with("._") || relative.len() <= at + 2 { fail .Path }
+    relative[0..at].concat(relative[at + 2..relative.len()])
+}
+
+/// Depth is relative to the bundle root, not to its temporary parent.
+priv fn link_inside(target: str, parent_depth: u64) -> bool {
+    if target.len() == 0 || target.len() > 1024 || target.starts_with("/") ||
+        target.contains("\\") || target.contains(":") || has_control(target, false, true) {
+        return false
+    }
+    let depth = parent_depth
+    let descended = false
+    for part in target.split("/") {
+        if part == ".." {
+            // Once inside a child (itself possibly a link), a lexical ".."
+            // no longer proves which directory the OS would reach.
+            if depth == 0 || descended { return false }
+            depth -= 1
+        } else if part.len() > 0 && part != "." {
+            descended = true
+        }
+    }
+    true
+}
+
+priv struct Member {
+    path: str,
+    directory: bool,
+    link: bool,
+    flags: u64,
+    method: u64,
+    crc: u64,
+    compressed: u64,
+    expanded: u64,
+    next: u64,
+}
+
+priv fn member(data: [u8], pos: u64, end: u64, offset: u64) -> Member fails { Fault } {
+    if pos + 46 > end || long(data, pos) != CENTRAL || word(data, pos + 34) != 0 ||
+        long(data, pos + 42) != offset { fail .Archive }
+    let flags = word(data, pos + 8)
+    let method = word(data, pos + 10)
+    if flags & 0xf7f1 != 0 || (method != 0 && method != 8) { fail .Archive }
+    let start = pos + 46
+    let extra = start + word(data, pos + 28)
+    let comment = extra + word(data, pos + 30)
+    let next = comment + word(data, pos + 32)
+    if next > end { fail .Archive }
+    metadata(data[extra..comment])?
+    let path = std.bytes.to_str(data[start..extra]) ?? fail .Path
+    let mode = word(data, pos + 40)
+    let kind = mode & 0xf000
+    let dir = path.ends_with("/")
+    let link = kind == 0xa000
+    let compressed = long(data, pos + 20)
+    let expanded = long(data, pos + 24)
+    if mode & 0x0e00 != 0 || (kind != 0 && kind != 0x8000 && kind != 0x4000 && !link) ||
+        (kind != 0 && (kind == 0x4000) != dir) || (dir && expanded != 0) ||
+        (method == 0 && compressed != expanded) || (link && (method != 0 || expanded > 1024)) {
+        fail .Archive
+    }
+    Member {
+        path,
+        directory: dir,
+        link,
+        flags,
+        method,
+        crc: long(data, pos + 16),
+        compressed,
+        expanded,
+        next,
+    }
+}
+
+priv fn sizes_match(data: [u8], p: u64, m: Member) -> bool {
+    long(data, p) == m.crc && long(data, p + 4) == m.compressed && long(data, p + 8) == m.expanded
+}
+
+priv fn local_end(data: [u8], p: u64, end: u64, m: Member) -> u64 fails { Fault } {
+    if p + 30 > end || long(data, p) != LOCAL || word(data, p + 6) != m.flags ||
+        word(data, p + 8) != m.method { fail .Archive }
+    let start = p + 30
+    let extra = start + word(data, p + 26)
+    let body = extra + word(data, p + 28)
+    let next = body + m.compressed
+    if next > end { fail .Archive }
+    let name = std.bytes.to_str(data[start..extra]) ?? fail .Path
+    if name != m.path { fail .Path }
+    metadata(data[extra..body])?
+    if m.link {
+        let to = std.bytes.to_str(data[body..next]) ?? fail .Link
+        let parts = m.path.split("/")
+        if parts.len() < 2 || !link_inside(to, parts.len() - 2) { fail .Link }
+    }
+    if m.flags & 8 == 0 {
+        if !sizes_match(data, p + 14, m) { fail .Archive }
+        return next
+    }
+    // Streaming writers put the sizes in a data descriptor after the payload.
+    // A nonzero length in either header must describe the same bytes.
+    if (long(data, p + 14) != 0 && long(data, p + 14) != m.crc) ||
+        (long(data, p + 18) != 0 && long(data, p + 18) != m.compressed) ||
+        (long(data, p + 22) != 0 && long(data, p + 22) != m.expanded) { fail .Archive }
+    if next + 4 <= end && long(data, next) == DESCRIPTOR { next += 4 }
+    if next + 12 > end || !sizes_match(data, next, m) { fail .Archive }
+    next + 12
+}
+
+/// Audit a single-disk ZIP32 archive for `bundle_name` (e.g. `"MyApp.app"`), bounded by
+/// `max_archive_bytes` compressed and `MAX_EXPANDED_BYTES` uncompressed.
+/// Rejects path traversal, absolute paths, local/central header drift, duplicate names,
+/// escaping symlinks, unknown extra fields, and orphan AppleDouble companions.
+pub fn audit_zip_with(data: [u8], bundle_name: str, max_archive_bytes: u64) fails { Fault } {
+    if !is_bundle_name(bundle_name) { fail .Path }
+    let dir = directory(data, max_archive_bytes)?
+    let bundle_prefix = "$bundle_name/"
+    let aux_dot = "__MACOSX/._$bundle_name"
+    let aux_prefix = "__MACOSX/$bundle_name/"
+    let bundle_lower = bundle_name.lower()
+    let aux_dot_lower = "._$bundle_lower"
+    let cursor = dir.offset
+    let offset: u64 = 0
+    let total: u64 = 0
+    let seen = Set.new<str>()
+    let leaves = Set.new<str>()
+    let names = Vec.with_capacity<str>(dir.count)
+    let resources: Vec<str> = []
+    let primary = false
+    for _ in 0..dir.count {
+        let entry = member(data, cursor, dir.end, offset)?
+        let name = entry_name(entry.path, bundle_prefix, aux_dot, aux_prefix)?
+        if seen.contains(name) { fail .Path }
+        if entry.path.starts_with("__MACOSX/") && entry.path != "__MACOSX/" {
+            if entry.link { fail .Link }
+            resources.push(companion(name, entry.directory, bundle_lower, aux_dot_lower)?)
+        }
+        if entry.path.starts_with(bundle_prefix) && !entry.directory { primary = true }
+        let _ = seen.insert(name.clone())
+        if !entry.directory { let _ = leaves.insert(name.clone()) }
+        names.push(name)
+        if entry.expanded > MAX_EXPANDED_BYTES || total > MAX_EXPANDED_BYTES - entry.expanded {
+            fail .Size
+        }
+        total += entry.expanded
+        offset = local_end(data, offset, dir.offset, entry)?
+        cursor = entry.next
+    }
+    if offset != dir.offset || cursor != dir.end { fail .Archive }
+    if !primary { fail .Archive }
+    for path in resources {
+        if !seen.contains(path) { fail .Path }
+    }
+    // No file can be extracted through a link or non-directory, regardless of member order.
+    for name in names {
+        for i in 0..name.len() {
+            if name.byte(i) == '/' && leaves.contains(name[0..i]) { fail .Link }
+        }
+    }
+}
+
+/// Audit a ZIP32 archive for `bundle_name` using `MAX_ARCHIVE_BYTES`.
+pub fn audit_zip(data: [u8], bundle_name: str) fails { Fault } {
+    audit_zip_with(data, bundle_name, MAX_ARCHIVE_BYTES)?
+}

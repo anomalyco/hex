@@ -1,0 +1,321 @@
+/// Pure-Blood unit tests for Wave 5: History 2.0 schema v2, 5-tier retention, WAV archive
+/// safe-prefix cap eviction, re-transcribe + 1-click Undo, WPM/time-saved analytics & word diff.
+namespace hex
+
+test "history v2: schema migration, audio metadata, re-transcribe + undo & WPM analytics" {
+    provide { std.sys.Host } {
+    let db = history_open_memory()?
+    defer { bsqlite.Database.close(move db) }
+
+    let id = history_record(mut db, HistoryInsert { created_ms: 1_700_000_000_000, raw_text: "um ship it now", final_text: "Ship it now.", app_bundle: "com.apple.TextEdit", model_name: "parakeet", duration_ms: 3_000, asr_ms: 42 })?
+    history_set_audio(mut db, id, "/tmp/rec-1.wav", 96_044, 6)?
+
+    let row = history_get(mut db, id)?
+    assert row is .Some
+    if row is .Some(r) {
+        assert r.audio_path == "/tmp/rec-1.wav" && r.audio_bytes == 96_044 && r.cleanup_ms == 6
+        assert r.prev_final_text == ""
+    }
+
+    assert history_update_retranscribed(mut db, id, "ship it right now", "Ship it right now.", "cohere", 110)?
+    let row2 = history_get(mut db, id)?
+    if row2 is .Some(r2) {
+        assert r2.final_text == "Ship it right now." && r2.prev_final_text == "Ship it now." && r2.model_name == "cohere"
+    }
+
+    assert history_undo_retranscribe(mut db, id)?
+    assert !history_undo_retranscribe(mut db, id)?
+    let row3 = history_get(mut db, id)?
+    assert row3 is .Some
+    if row3 is .Some(r3) {
+        assert r3.final_text == "Ship it now." && r3.prev_final_text == ""
+        assert r3.raw_text == "um ship it now"
+        assert r3.model_name == "parakeet"
+        assert r3.asr_ms == 42
+        assert r3.word_count == 3
+    }
+
+    let a = history_analytics(mut db, 30)?
+    assert a.total_dictations == 1 && a.total_words == 3 && a.speaking_wpm == 60 && a.time_saved_sec == 3 && a.total_audio_bytes == 96_044
+    }
+}
+
+test "5-tier HistoryRetention slugs, cutoffs & Off gate" {
+    assert HistoryRetention.from_slug("off") == .Off && HistoryRetention.Off.is_disabled()
+    assert HistoryRetention.from_slug("24h") == .Hours24 && !HistoryRetention.Hours24.is_disabled()
+    assert HistoryRetention.from_slug("7d") == .Days7
+    assert HistoryRetention.from_slug("30d") == .Days30
+    assert HistoryRetention.from_slug("forever") == .Forever
+    let now: i64 = 100 * 86_400_000
+    assert HistoryRetention.Hours24.cutoff_ms(now) == 99 * 86_400_000
+    assert HistoryRetention.Days7.cutoff_ms(now) == 93 * 86_400_000
+    assert HistoryRetention.Off.cutoff_ms(now) == 0
+}
+
+test "word diff highlights removed fillers and inserted edits cleanly" {
+    let spans = compute_word_diff("um we should like ship it", "We should ship it.")
+    let txt = format_word_diff_compact(spans.view_of())
+    assert txt.contains("[-um]") && txt.contains("[-like]") && txt.contains("[+We]") && txt.contains("[+it.]")
+}
+
+test "recording archive safe-prefix guard blocks path traversal and external files" {
+    let dir = path_join("/Users/example/.blood-hex-dev", "recordings")
+    assert recordings_dir_for_db("/Users/example/.blood-hex-dev/history.db") == dir
+    assert recordings_dir_for_db("/history.db") == ""
+    assert recordings_dir_for_db(":memory:") == ""
+    assert is_safe_recording_path(dir, "${dir}/rec-42.wav")
+    assert !is_safe_recording_path(dir, "${dir}/../history.db")
+    assert !is_safe_recording_path(dir, "/Users/example/Library/Application Support/hex/rec-1.wav")
+    assert !is_safe_recording_path(dir, "${dir}/sub/rec-1.wav")
+    assert !is_safe_recording_path(dir, "${dir}/sub\\rec-1.wav")
+    assert !is_safe_recording_path(dir, "${dir}/rec-1:ads.wav")
+    assert !is_safe_recording_path(dir, "${dir}/rec-1.wav:ads")
+    if std.os.windows() {
+        let wdir = "C:\\home\\example\\.blood-hex-dev\\recordings"
+        assert recordings_dir_for_db("C:\\home\\example\\.blood-hex-dev\\history.sqlite") == wdir
+        assert recordings_dir_for_db("C:\\history.sqlite") == ""
+        assert recordings_dir_for_db("C:history.sqlite") == ""
+        assert is_safe_recording_path(wdir, "C:\\home\\example\\.blood-hex-dev\\recordings\\rec-42.wav")
+        assert is_safe_recording_path(wdir, "c:/home/example/.blood-hex-dev/recordings/rec-42.wav")
+        assert !is_safe_recording_path(wdir, "C:\\home\\example\\.blood-hex-dev\\recordings\\..\\history.sqlite")
+        assert !is_safe_recording_path(wdir, "C:\\home\\example\\.blood-hex-dev\\recordings\\sub\\rec-1.wav")
+        assert !is_safe_recording_path(wdir, "C:\\home\\example\\.blood-hex-dev\\recordings\\rec-1:stream.wav")
+    }
+}
+
+test "schema v2 migration stamps PRAGMA user_version and stays idempotent" {
+    provide { std.sys.Host } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let rows = db.returning_params("PRAGMA user_version", [])?
+        assert rows.len() == 1
+        let .Some(cell) = rows.cell(0, 0) else { fail bsqlite.Error.Mismatch }
+        assert cell.as_i64() == .Some(HISTORY_SCHEMA_VERSION)
+    }
+}
+
+test "schema v2 to v3 migration preserves legacy undo rows and restores full v3 undo metadata" {
+    provide { std.sys.Host } {
+        let db = bsqlite.Database.open_memory_rw()?
+        defer { bsqlite.Database.close(move db) }
+        let _ = db.exec("CREATE TABLE transcripts (id INTEGER PRIMARY KEY AUTOINCREMENT, created_ms INTEGER NOT NULL, raw_text TEXT NOT NULL, final_text TEXT NOT NULL, app_bundle TEXT NOT NULL, model_name TEXT NOT NULL, duration_ms INTEGER NOT NULL, asr_ms INTEGER NOT NULL, word_count INTEGER NOT NULL, audio_path TEXT NOT NULL DEFAULT '', audio_bytes INTEGER NOT NULL DEFAULT 0, prev_final_text TEXT NOT NULL DEFAULT '', cleanup_ms INTEGER NOT NULL DEFAULT 0)")?
+        let _ = db.exec("CREATE VIRTUAL TABLE transcripts_fts USING fts5(final_text, app_bundle, content='transcripts', content_rowid='id')")?
+        let _ = db.exec("CREATE TRIGGER transcripts_ai AFTER INSERT ON transcripts BEGIN INSERT INTO transcripts_fts(rowid, final_text, app_bundle) VALUES (new.id, new.final_text, new.app_bundle); END")?
+        let _ = db.exec("CREATE TRIGGER transcripts_ad AFTER DELETE ON transcripts BEGIN INSERT INTO transcripts_fts(transcripts_fts, rowid, final_text, app_bundle) VALUES('delete', old.id, old.final_text, old.app_bundle); END")?
+        let _ = db.exec("CREATE TRIGGER transcripts_au AFTER UPDATE ON transcripts BEGIN INSERT INTO transcripts_fts(transcripts_fts, rowid, final_text, app_bundle) VALUES('delete', old.id, old.final_text, old.app_bundle); INSERT INTO transcripts_fts(rowid, final_text, app_bundle) VALUES (new.id, new.final_text, new.app_bundle); END")?
+        let _ = db.exec("INSERT INTO transcripts (created_ms, raw_text, final_text, app_bundle, model_name, duration_ms, asr_ms, word_count, prev_final_text) VALUES (1000, 'new raw', 'New final.', 'app', 'cohere', 500, 99, 2, 'Old final.')")?
+        let _ = db.exec("PRAGMA user_version = 2")?
+
+        init_schema(mut db)?
+        assert schema_user_version(mut db)? == HISTORY_SCHEMA_VERSION
+        // Idempotent second run.
+        init_schema(mut db)?
+
+        // Legacy v2 row restores final_text without wiping raw_text/model_name/asr_ms.
+        assert history_undo_retranscribe(mut db, 1)?
+        let .Some(legacy) = history_get(mut db, 1)? else { fail bsqlite.Error.Mismatch }
+        assert legacy.final_text == "Old final." && legacy.prev_final_text == ""
+        assert legacy.raw_text == "new raw" && legacy.model_name == "cohere" && legacy.asr_ms == 99
+
+        // Fresh v3 row with empty raw_text and asr_ms = 0 still restores exact values.
+        let id2 = history_record(mut db, HistoryInsert { created_ms: 2000, raw_text: "", final_text: "Hello.", app_bundle: "app", model_name: "parakeet", duration_ms: 400, asr_ms: 0 })?
+        assert history_update_retranscribed(mut db, id2, "hello there", "Hello there.", "whisper", 77)?
+        assert history_undo_retranscribe(mut db, id2)?
+        let .Some(r2) = history_get(mut db, id2)? else { fail bsqlite.Error.Mismatch }
+        assert r2.final_text == "Hello." && r2.raw_text == "" && r2.model_name == "parakeet" && r2.asr_ms == 0 && r2.word_count == 1
+        assert !history_undo_retranscribe(mut db, id2)?
+    }
+}
+
+test "delete & Clear History unlink archived rec wav files" {
+    provide { std.sys.Host } {
+        let root = ".blood/w6-history-unlink"
+        let dir = "${root}/recordings"
+        let _ = try {
+            std.sys.Fs.remove_tree(root)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        let _ = try {
+            std.sys.Fs.make_dir_all(dir)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let p1 = "${dir}/rec-101.wav"
+        let p2 = "${dir}/rec-102.wav"
+        let wrote1: bool = try {
+            std.sys.Fs.write(p1, [1u8, 2u8, 3u8, 4u8])?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        let wrote2: bool = try {
+            std.sys.Fs.write(p2, [5u8, 6u8, 7u8, 8u8])?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        assert wrote1 && wrote2
+        let id1 = history_record(mut db, HistoryInsert { created_ms: 1_700_000_100_000, raw_text: "one", final_text: "one", app_bundle: "app", model_name: "m", duration_ms: 1_000, asr_ms: 10 })?
+        history_set_audio(mut db, id1, p1, 4, 0)?
+        let id2 = history_record(mut db, HistoryInsert { created_ms: 1_700_000_200_000, raw_text: "two", final_text: "two", app_bundle: "app", model_name: "m", duration_ms: 1_000, asr_ms: 10 })?
+        history_set_audio(mut db, id2, p2, 4, 0)?
+
+        assert history_remove_audio(mut db, id1, dir)?
+        let exists1: bool = try { std.sys.Fs.exists(p1)? } catch { std.sys.IoError { .. } => true }
+        assert !exists1
+
+        assert history_clear_all_audio(mut db, dir)? == 1
+        let exists2: bool = try { std.sys.Fs.exists(p2)? } catch { std.sys.IoError { .. } => true }
+        assert !exists2
+        let _ = try {
+            std.sys.Fs.remove_tree(root)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+    }
+}
+
+test "recording cap evicts oldest rec wavs and returns the evicted paths" {
+    provide { std.sys.Host } {
+        let root = ".blood/w6-history-evict"
+        let dir = "${root}/recordings"
+        let _ = try {
+            std.sys.Fs.remove_tree(root)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        let _ = try {
+            std.sys.Fs.make_dir_all(dir)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        let p1 = "${dir}/rec-1.wav"
+        let p2 = "${dir}/rec-2.wav"
+        let p3 = "${dir}/rec-3.wav"
+        let w1: bool = try {
+            std.sys.Fs.write(p1, [1u8, 1u8, 1u8, 1u8])?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        let w2: bool = try {
+            std.sys.Fs.write(p2, [2u8, 2u8, 2u8, 2u8])?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        let w3: bool = try {
+            std.sys.Fs.write(p3, [3u8, 3u8, 3u8, 3u8])?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        assert w1 && w2 && w3
+        let evicted = prune_recordings_cap(dir, 8u64)
+        assert evicted.len() == 1 && evicted[0].ends_with("/rec-1.wav")
+        let exists1: bool = try { std.sys.Fs.exists(p1)? } catch { std.sys.IoError { .. } => true }
+        let exists2: bool = try { std.sys.Fs.exists(p2)? } catch { std.sys.IoError { .. } => true }
+        assert !exists1 && exists2
+        let _ = try {
+            std.sys.Fs.remove_tree(root)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+    }
+}
+
+test "evicted wav paths clear transcript audio metadata" {
+    provide { std.sys.Host } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let id = history_record(mut db, HistoryInsert { created_ms: 1_700_000_300_000, raw_text: "keep", final_text: "keep", app_bundle: "app", model_name: "m", duration_ms: 1_000, asr_ms: 10 })?
+        history_set_audio(mut db, id, "/tmp/recordings/rec-9.wav", 32, 0)?
+        let gone: Vec<str> = ["/tmp/recordings/rec-9.wav"]
+        history_clear_audio_metadata(mut db, gone.view_of())?
+        let row = history_get(mut db, id)?
+        if row is .Some(r) {
+            assert r.audio_path == "" && r.audio_bytes == 0
+        }
+    }
+}
+
+test "hud motion numeric ordinals match HudMotionPreset.index" {
+    for i in 0..HUD_MOTION_COUNT {
+        let expected = hud_motion_at(i)
+        assert expected.index() == i
+        assert HudMotionPreset.from_slug("${i}") == .Some(expected)
+    }
+}
+
+test "retention prune unlinks wavs for expired transcripts" {
+    provide { std.sys.Host } {
+        let root = ".blood/w6-history-prune"
+        let dir = "${root}/recordings"
+        let _ = try {
+            std.sys.Fs.remove_tree(root)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        let _ = try {
+            std.sys.Fs.make_dir_all(dir)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let p = "${dir}/rec-201.wav"
+        let wrote: bool = try {
+            std.sys.Fs.write(p, [9u8, 9u8, 9u8, 9u8])?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        assert wrote
+        let id = history_record(mut db, HistoryInsert { created_ms: 1_000, raw_text: "old", final_text: "old", app_bundle: "app", model_name: "m", duration_ms: 1_000, asr_ms: 10 })?
+        history_set_audio(mut db, id, p, 4, 0)?
+        assert history_prune_before_audio(mut db, 2_000, dir)? == 1
+        let exists: bool = try { std.sys.Fs.exists(p)? } catch { std.sys.IoError { .. } => true }
+        assert !exists
+        let _ = try {
+            std.sys.Fs.remove_tree(root)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+    }
+}
+test "file-backed bsqlite history uses WAL, opens readonly, and refuses symlinks" {
+    provide { std.sys.Host } {
+        let root = ".blood/w13-history-wal"
+        let db_path = "${root}/history.sqlite"
+        let link_path = "${root}/history-link.sqlite"
+        let _ = try {
+            std.sys.Fs.remove_tree(root)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        let _ = try {
+            std.sys.Fs.make_dir_all(root)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        defer {
+            let _ = try {
+                std.sys.Fs.remove_tree(root)?
+                true
+            } catch { std.sys.IoError { .. } => false }
+        }
+        {
+            let db = history_open(db_path)?
+            defer { bsqlite.Database.close(move db) }
+            let jm = db.returning_params("PRAGMA journal_mode", [])?
+            assert jm.len() == 1
+            let .Some(cell) = jm.cell(0, 0) else { fail bsqlite.Error.Mismatch }
+            assert cell.as_str() == .Some("wal")
+            let _ = history_record(mut db, HistoryInsert { created_ms: 1_700_000_000_000, raw_text: "pure blood wal", final_text: "pure blood wal", app_bundle: "app", model_name: "m", duration_ms: 500, asr_ms: 12, cleanup_ms: 3 })?
+            history_set_setting(mut db, "capture_folder", "/tmp/caps")?
+        }
+        {
+            let ro = history_open_readonly(db_path)?
+            defer { bsqlite.Database.close(move ro) }
+            assert history_get_setting(mut ro, "capture_folder")? == .Some("/tmp/caps")
+            let hits = history_search(mut ro, "pure", 10)?
+            assert hits.len() == 1 && hits[0].final_text == "pure blood wal" && hits[0].cleanup_ms == 3
+        }
+
+        if !std.os.windows() {
+            std.sys.Fs.symlink(db_path, link_path)?
+            let rw_ok: bool = (try {
+                let bad = history_open(link_path)?
+                bsqlite.Database.close(move bad)
+                true
+            }).ok() ?? false
+            assert !rw_ok
+            let ro_ok: bool = (try {
+                let bad = history_open_readonly(link_path)?
+                bsqlite.Database.close(move bad)
+                true
+            }).ok() ?? false
+            assert !ro_ok
+        }
+    }
+}

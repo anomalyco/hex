@@ -1,0 +1,521 @@
+/// Durable Blood Hex Meetings storage: atomic file writes, directory locking, crash recovery,
+/// and schema-v1 `manifest.json` + `transcript.ndjson` codec + publication.
+/// Zero `hex_host` imports; operates purely over `std.sys.Fs` (`SystemFs` and `MemFs`).
+namespace hex
+
+priv const MEETING_FINAL_PENDING_FILE: str = "final.pending"
+priv const MEETING_ROLLING_FILE: str = "transcript.rolling.ndjson"
+priv const MEETING_FINAL_NDJSON_FILE: str = "transcript.ndjson"
+priv const MEETING_FINAL_MD_FILE: str = "transcript.md"
+priv const MEETING_MANIFEST_FILE: str = "manifest.json"
+priv const MEETING_ERROR_FILE: str = "transcript.error"
+
+priv fn meeting_write_text_atomic(path: str, content: str) -> Result<bool, str> needs { std.sys.Fs } {
+    // SystemFs writes through a unique temporary file and renames it.
+    try {
+        std.sys.write_text(path, content)?
+        .Ok(true)
+    } catch {
+        std.sys.IoError { .. } => .Err("failed to write ${path}")
+    }
+}
+
+priv fn meeting_file_exists(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) ?? false
+}
+
+priv fn meeting_read_text(path: str) -> str needs { std.sys.Fs } {
+    std.sys.Fs.read_text(path) ?? ""
+}
+
+/// Hold this file locked across capture and transcription. A second process
+/// can read the growing transcript; a crash releases the lock automatically.
+/// The live runtime spans ticks, so it owns the raw fd until publication/quit.
+priv fn reserve_meeting_dir(dir: str) -> Result<i32, str> needs { std.sys.Fs } {
+    if meeting_file_exists(dir) { return .Err("Meeting already exists") }
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        let writer = std.sys.Fs.open("${dir}/.writer", .CreateNew)?
+        let locked = try {
+            std.sys.Fs.lock(writer, .ExclusiveNonBlocking)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        if !locked {
+            std.sys.close_quiet(move writer)
+            return .Err("Could not lock the meeting folder")
+        }
+        .Ok(std.os.into_raw(move writer))
+    } catch {
+        std.sys.IoError { .. } => .Err("Could not create the meeting folder")
+    }
+}
+
+priv fn release_meeting_dir(fd: i32) needs { std.sys.Fs } {
+    std.sys.close_quiet(std.os.from_raw(fd))
+}
+
+/// Only probe a manifest left in a transient state. Don't infer ownership
+/// from stale timestamps: even a suspended recorder still owns its file.
+priv fn meeting_writer_active(dir: str) -> bool needs { std.sys.Fs } {
+    try {
+        let file = std.sys.Fs.open("${dir}/.writer", .ReadWrite)?
+        defer std.sys.close_quiet(move file)
+        std.sys.Fs.lock(file, .ExclusiveNonBlocking)?
+        false
+    } catch {
+        std.sys.IoError { kind, .. } => !(kind is .NotFound)
+    }
+}
+
+@derive(Copy)
+priv struct MeetingRecoveryProbe {
+    process_active: bool
+    has_final_transcript: bool
+}
+
+/// Crash-recovery transition (`Hex/src/meeting.rs` `recovered_status`).
+@budget(max_heap_allocs: 0)
+priv fn recover_meeting_status(status: MeetingStatus, probe: MeetingRecoveryProbe) -> MeetingStatus {
+    if probe.process_active { return status }
+    if probe.has_final_transcript {
+        return match status {
+            MeetingStatus.Transcribing | MeetingStatus.Interrupted | MeetingStatus.Failed => .Complete
+            _ => status
+        }
+    }
+    match status {
+        MeetingStatus.Complete | MeetingStatus.Starting | MeetingStatus.Recording | MeetingStatus.Transcribing => .Interrupted
+        _ => status
+    }
+}
+
+priv fn meeting_json_get(obj: std.json.Value, key: str) -> std.json.Value {
+    obj.get(key) ?? std.json.Value.Null
+}
+
+priv fn meeting_json_str(obj: std.json.Value, key: str) -> Option<str> {
+    match meeting_json_get(obj, key) {
+        std.json.Value.Str { value } => .Some(value)
+        _ => .None
+    }
+}
+
+priv fn meeting_json_bool(obj: std.json.Value, key: str) -> Option<bool> {
+    match meeting_json_get(obj, key) {
+        std.json.Value.Bool { value } => .Some(value)
+        _ => .None
+    }
+}
+
+priv fn meeting_json_u64(obj: std.json.Value, key: str) -> Option<u64> {
+    match meeting_json_get(obj, key) {
+        std.json.Value.Number { value } => {
+            let i = parse_i64_checked(value.text)?
+            if i >= 0 { .Some(i.to_u64()) } else { .None }
+        }
+        _ => .None
+    }
+}
+
+priv fn meeting_json_i64(obj: std.json.Value, key: str) -> Option<i64> {
+    match meeting_json_get(obj, key) {
+        std.json.Value.Number { value } => parse_i64_checked(value.text)
+        _ => .None
+    }
+}
+
+priv fn decode_track_manifest_json(v: std.json.Value, default_file: str) -> TrackManifest {
+    let tm = TrackManifest {
+        file: meeting_json_str(v, "file") ?? default_file.clone(),
+        sample_rate: match meeting_json_u64(v, "sample_rate") {
+            .Some(r) => if r <= 0xffff_ffffu64 { .Some(r.to_u32()) } else { .None }
+            .None => .None
+        },
+        first_pts_us: meeting_json_i64(v, "first_pts_us"),
+        last_pts_us: meeting_json_i64(v, "last_pts_us"),
+        first_arrival_us: meeting_json_u64(v, "first_arrival_us"),
+        samples: meeting_json_u64(v, "samples") ?? 0,
+        dropped_packets: meeting_json_u64(v, "dropped_packets") ?? 0,
+        warning: match meeting_json_str(v, "warning") {
+            .Some(w) => TrackWarning.from_slug(w)
+            .None => .None
+        },
+    }
+    let gaps_v = meeting_json_get(v, "gaps")
+    if gaps_v is std.json.Value.List { items } {
+        for idx in 0..items.len() {
+            let item = items.get(idx)
+            if meeting_json_u64(item, "start_ms") is .Some(sm) && meeting_json_u64(item, "duration_ms") is .Some(dm) {
+                tm.gaps.push(TrackGap { start_ms: sm, duration_ms: dm })
+            }
+        }
+    }
+    tm
+}
+
+priv fn serialize_track_manifest_json(tm: TrackManifest) -> str {
+    let s = "{\"file\":\"${json_escape_str(tm.file)}\""
+    match tm.sample_rate {
+        .Some(sr) => s.push(",\"sample_rate\":${sr}")
+        .None => s.push(",\"sample_rate\":null")
+    }
+    match tm.first_pts_us {
+        .Some(p) => s.push(",\"first_pts_us\":${p}")
+        .None => s.push(",\"first_pts_us\":null")
+    }
+    match tm.last_pts_us {
+        .Some(p) => s.push(",\"last_pts_us\":${p}")
+        .None => s.push(",\"last_pts_us\":null")
+    }
+    match tm.first_arrival_us {
+        .Some(a) => s.push(",\"first_arrival_us\":${a}")
+        .None => s.push(",\"first_arrival_us\":null")
+    }
+    s.push(",\"samples\":${tm.samples},\"dropped_packets\":${tm.dropped_packets}")
+    if tm.gaps.len() > 0 {
+        s.push(",\"gaps\":[")
+        for i in 0..tm.gaps.len() {
+            if i > 0 { s.push(",") }
+            let g = tm.gaps[i]
+            s.push("{\"start_ms\":${g.start_ms},\"duration_ms\":${g.duration_ms}}")
+        }
+        s.push("]")
+    }
+    if tm.warning is .Some(w) {
+        s.push(",\"warning\":\"${w.slug()}\"")
+    }
+    s.push("}")
+    s
+}
+
+priv fn serialize_meeting_manifest_json(m: MeetingManifest) -> str {
+    let s = "{\"schema_version\":${m.schema_version}"
+    s.push(",\"id\":\"${json_escape_str(m.id)}\"")
+    s.push(",\"title\":\"${json_escape_str(m.title)}\"")
+    s.push(",\"status\":\"${m.status.slug()}\"")
+    s.push(",\"created_at_ms\":${m.created_at_ms}")
+    if m.created_tz_offset_secs is .Some(off) { s.push(",\"created_tz_offset_secs\":${off}") }
+    match m.ended_at_ms {
+        .Some(v) => s.push(",\"ended_at_ms\":${v}")
+        .None => s.push(",\"ended_at_ms\":null")
+    }
+    match m.duration_ms {
+        .Some(v) => s.push(",\"duration_ms\":${v}")
+        .None => s.push(",\"duration_ms\":null")
+    }
+    s.push(",\"system\":${serialize_track_manifest_json(m.system)}")
+    s.push(",\"microphone\":${serialize_track_manifest_json(m.microphone)}")
+    match m.live_transcription_error {
+        .Some(e) => s.push(",\"live_transcription_error\":\"${json_escape_str(e)}\"")
+        .None => s.push(",\"live_transcription_error\":null")
+    }
+    match m.error {
+        .Some(e) => s.push(",\"error\":\"${json_escape_str(e)}\"")
+        .None => s.push(",\"error\":null")
+    }
+    if m.app is .Some(a) { s.push(",\"app\":\"${json_escape_str(a)}\"") }
+    if m.export_path is .Some(ep) { s.push(",\"export_path\":\"${json_escape_str(ep)}\"") }
+    if m.export_error is .Some(ee) { s.push(",\"export_error\":\"${json_escape_str(ee)}\"") }
+    s.push(",\"echo_suppressed_utterances\":${m.echo_suppressed_utterances}")
+    if m.provisional_title is .Some(pt) { s.push(",\"provisional_title\":\"${json_escape_str(pt)}\"") }
+    if m.notes is .Some(n) {
+        s.push(",\"notes\":{\"title\":\"${json_escape_str(n.title)}\",\"summary\":\"${json_escape_str(n.summary)}\"}")
+    }
+    if m.notes_error is .Some(ne) { s.push(",\"notes_error\":\"${json_escape_str(ne)}\"") }
+    if m.calendar is .Some(cal) {
+        s.push(",\"calendar\":{\"title\":\"${json_escape_str(cal.title)}\",\"attendees\":[")
+        for i in 0..cal.attendees.len() {
+            if i > 0 { s.push(",") }
+            s.push("\"${json_escape_str(cal.attendees[i])}\"")
+        }
+        s.push("]}")
+    }
+    if m.title_source is .Some(ts) { s.push(",\"title_source\":\"${ts.slug()}\"") }
+    if m.chapters.len() > 0 {
+        s.push(",\"chapters\":[")
+        for i in 0..m.chapters.len() {
+            if i > 0 { s.push(",") }
+            let ch = m.chapters[i]
+            s.push("{\"title\":\"${json_escape_str(ch.title)}\",\"summary\":\"${json_escape_str(ch.summary)}\",\"start_ms\":${ch.start_ms}}")
+        }
+        s.push("]")
+    }
+    if m.retention_applies { s.push(",\"retention_applies\":true") }
+    if m.audio_removed_at_ms is .Some(ar) { s.push(",\"audio_removed_at_ms\":${ar}") }
+    if m.imported { s.push(",\"imported\":true") }
+    if !m.speakers.is_empty() {
+        s.push(",\"speakers\":[")
+        for i in 0..m.speakers.items.len() {
+            if i > 0 { s.push(",") }
+            let sp = m.speakers.items[i]
+            s.push("{\"id\":\"${sp.id.format()}\",\"name\":\"${json_escape_str(sp.name.text)}\",\"from\":\"${sp.from.slug()}\"}")
+        }
+        s.push("]")
+    }
+    s.push("}\n")
+    s
+}
+
+priv fn parse_meeting_manifest_json(text: str) -> Result<MeetingManifest, str> {
+    let bytes = std.bytes.of_str(text)
+    let at: u64 = 0
+    let root: std.json.Value = try {
+        std.json.Value.from_json(bytes.view_of(), mut at)?
+    } catch {
+        std.json.Bad { .. } => return .Err("invalid manifest JSON")
+    }
+    let .Some(id) = meeting_json_str(root, "id") else { return .Err("manifest missing id") }
+    let .Some(title) = meeting_json_str(root, "title") else { return .Err("manifest missing title") }
+    let .Some(status_raw) = meeting_json_str(root, "status") else { return .Err("manifest missing status") }
+    let .Some(status) = MeetingStatus.from_slug(status_raw) else { return .Err("manifest invalid status") }
+    let .Some(created_at_ms) = meeting_json_u64(root, "created_at_ms") else { return .Err("manifest missing created_at_ms") }
+    let created_tz_offset_secs: Option<i64> = match meeting_json_i64(root, "created_tz_offset_secs") {
+        .Some(off) => meeting_valid_tz_offset(off)
+        .None => .None
+    }
+
+    let sys_v = meeting_json_get(root, "system")
+    let mic_v = meeting_json_get(root, "microphone")
+    let sv_u64 = meeting_json_u64(root, "schema_version") ?? 1
+    let app = meeting_json_str(root, "app")
+    let ts_parsed: Option<TitleSource> = match meeting_json_str(root, "title_source") {
+        .Some(raw) => TitleSource.from_slug(raw)
+        .None => {
+            if title == default_meeting_title_offset(app, created_at_ms, created_tz_offset_secs ?? 0i64) {
+                .Some(.Default)
+            } else {
+                .Some(.User)
+            }
+        }
+    }
+
+    let nv = meeting_json_get(root, "notes")
+    let notes: Option<MeetingNotes> = match nv {
+        std.json.Value.Object => .Some(MeetingNotes {
+            title: meeting_json_str(nv, "title") ?? "",
+            summary: meeting_json_str(nv, "summary") ?? "",
+        })
+        _ => .None
+    }
+
+    let chapters: Vec<MeetingChapter> = []
+    let ch_v = meeting_json_get(root, "chapters")
+    if ch_v is std.json.Value.List { items } {
+        for i in 0..items.len() {
+            let cv = items.get(i)
+            if meeting_json_str(cv, "title") is .Some(ct) && meeting_json_u64(cv, "start_ms") is .Some(cs) {
+                chapters.push(MeetingChapter {
+                    title: ct,
+                    summary: meeting_json_str(cv, "summary") ?? "",
+                    start_ms: cs,
+                })
+            }
+        }
+    }
+
+    let speakers = MeetingSpeakers {}
+    let sp_v = meeting_json_get(root, "speakers")
+    if sp_v is std.json.Value.List { items } {
+        for i in 0..items.len() {
+            let sv = items.get(i)
+            if meeting_json_str(sv, "id") is .Some(id_s)
+                && SpeakerId.parse(id_s) is .Some(sid)
+                && meeting_json_str(sv, "name") is .Some(nm_s)
+                && SpeakerName.parse(nm_s) is .Some(sname)
+                && meeting_json_str(sv, "from") is .Some(fr_s)
+                && NameSource.from_slug(fr_s) is .Some(nsrc)
+            {
+                let _ = speakers.insert_saved(sid, sname, nsrc)
+            }
+        }
+    }
+
+    let cal_v = meeting_json_get(root, "calendar")
+    let cal: Option<MeetingCalendar> = match cal_v {
+        std.json.Value.Object => {
+            if meeting_json_str(cal_v, "title") is .Some(ct) {
+                let att: Vec<str> = []
+                let att_v = meeting_json_get(cal_v, "attendees")
+                if att_v is std.json.Value.List { items } {
+                    for i in 0..items.len() {
+                        if items.get(i) is std.json.Value.Str { value } { att.push(value.clone()) }
+                    }
+                }
+                .Some(MeetingCalendar { title: ct, attendees: move att })
+            } else {
+                .None
+            }
+        }
+        _ => .None
+    }
+
+    .Ok(MeetingManifest {
+        schema_version: if sv_u64 <= 255 { sv_u64.to_u8() } else { 1u8 },
+        id,
+        title,
+        status,
+        created_at_ms,
+        created_tz_offset_secs,
+        ended_at_ms: meeting_json_u64(root, "ended_at_ms"),
+        duration_ms: meeting_json_u64(root, "duration_ms"),
+        system: decode_track_manifest_json(sys_v, "system.wav"),
+        microphone: decode_track_manifest_json(mic_v, "microphone.wav"),
+        live_transcription_error: meeting_json_str(root, "live_transcription_error"),
+        error: meeting_json_str(root, "error"),
+        app,
+        export_path: meeting_json_str(root, "export_path"),
+        export_error: meeting_json_str(root, "export_error"),
+        echo_suppressed_utterances: meeting_json_u64(root, "echo_suppressed_utterances") ?? 0,
+        provisional_title: meeting_json_str(root, "provisional_title"),
+        notes,
+        notes_error: meeting_json_str(root, "notes_error"),
+        calendar: cal,
+        title_source: ts_parsed,
+        chapters,
+        retention_applies: meeting_json_bool(root, "retention_applies") ?? false,
+        audio_removed_at_ms: meeting_json_u64(root, "audio_removed_at_ms"),
+        imported: meeting_json_bool(root, "imported") ?? false,
+        speakers,
+    })
+}
+
+priv fn serialize_meeting_line_json(line: MeetingLine) -> str {
+    let s = "{\"source\":\"${line.source.slug()}\",\"start_ms\":${line.start_ms},\"end_ms\":${line.end_ms},\"text\":\"${json_escape_str(line.text)}\""
+    if line.speaker is .Some(sid) {
+        s.push(",\"speaker\":\"${sid.format()}\"")
+    }
+    s.push("}")
+    s
+}
+
+priv fn parse_meeting_line_json(raw_line: str) -> Option<MeetingLine> {
+    let trimmed = raw_line.trim()
+    if trimmed.len() == 0 { return .None }
+    let bytes = std.bytes.of_str(trimmed)
+    let at: u64 = 0
+    let obj: std.json.Value = try {
+        std.json.Value.from_json(bytes.view_of(), mut at)?
+    } catch {
+        std.json.Bad { .. } => return .None
+    }
+    let src_s = meeting_json_str(obj, "source")?
+    let source = MeetingSource.from_slug(src_s)?
+    let start_ms = meeting_json_u64(obj, "start_ms")?
+    let end_ms = meeting_json_u64(obj, "end_ms")?
+    let text = meeting_json_str(obj, "text")?
+    let speaker: Option<SpeakerId> = match meeting_json_str(obj, "speaker") {
+        .Some(sp) => SpeakerId.parse(sp)
+        .None => .None
+    }
+    .Some(MeetingLine { source, start_ms, end_ms, text, speaker })
+}
+
+priv fn parse_meeting_ndjson(content: str) -> Vec<MeetingLine> {
+    let out: Vec<MeetingLine> = []
+    let start: u64 = 0
+    for i in 0..(content.len() + 1) {
+        if i == content.len() || content.byte(i) == '\n' {
+            let line = content[start..i].trim()
+            if line.len() > 0 && parse_meeting_line_json(line) is .Some(entry) {
+                out.push(entry)
+            }
+            start = i + 1
+        }
+    }
+    out
+}
+
+priv fn write_meeting_manifest(dir: str, manifest: MeetingManifest) -> Result<bool, str> needs { std.sys.Fs } {
+    meeting_write_text_atomic("${dir}/${MEETING_MANIFEST_FILE}", serialize_meeting_manifest_json(manifest))
+}
+
+priv fn read_meeting_manifest(dir: str) -> Result<MeetingManifest, str> needs { std.sys.Fs } {
+    let raw = try {
+        std.sys.Fs.read_text("${dir}/${MEETING_MANIFEST_FILE}")?
+    } catch {
+        std.sys.IoError { .. } => return .Err("could not read ${dir}/${MEETING_MANIFEST_FILE}")
+        std.Malformed { .. } => return .Err("malformed UTF-8 in ${dir}/${MEETING_MANIFEST_FILE}")
+    }
+    parse_meeting_manifest_json(raw)
+}
+
+/// Atomically publishes `transcript.ndjson` and `transcript.md` inside `dir` and clears `final.pending`.
+priv fn publish_meeting_transcript_files(
+    dir: str,
+    manifest: MeetingManifest,
+    lines: [MeetingLine],
+) -> Result<bool, str> needs { std.sys.Fs } {
+    let ndjson = ""
+    let md = "# ${meeting_display_title(manifest)}\n\n"
+    for i in 0..lines.len() {
+        let entry = lines[i]
+        ndjson.push("${serialize_meeting_line_json(entry)}\n")
+        md.push("${render_meeting_folder_line(manifest, entry)}\n")
+    }
+    let _ = meeting_write_text_atomic("${dir}/${MEETING_FINAL_MD_FILE}", md)?
+    let _ = meeting_write_text_atomic("${dir}/${MEETING_FINAL_NDJSON_FILE}", ndjson)?
+    let _ = try {
+        std.sys.Fs.remove("${dir}/${MEETING_FINAL_PENDING_FILE}")?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    .Ok(true)
+}
+
+priv fn sanitize_export_filename(title: str) -> str {
+    let out = ""
+    let prev_dash = false
+    let i: u64 = 0
+    while i < title.len() {
+        let b = title.byte(i)
+        let w: u64 = if (b & 0xe0u8) == 0xc0u8 { 2 } else if (b & 0xf0u8) == 0xe0u8 { 3 } else if (b & 0xf8u8) == 0xf0u8 { 4 } else { 1 }
+        if out.len() + w > 64 { break }
+        if w > 1 && i + w <= title.len() {
+            out.push(title[i..(i + w)])
+            prev_dash = false
+            i += w
+        } else {
+            let bad = b < 0x20u8 || b == '/' || b == '\\' || b == ':' || b == '*' || b == '?' || b == '"' || b == '<' || b == '>' || b == '|'
+            if bad {
+                if !prev_dash && out.len() > 0 {
+                    out.push("-")
+                    prev_dash = true
+                }
+            } else if b < 128 {
+                out.push_byte(b)
+                prev_dash = false
+            }
+            i += 1
+        }
+    }
+    let s = out.trim().clone()
+    if s.len() == 0 { "Meeting" } else { s }
+}
+
+/// Exports the full speaker-turn Markdown file into `export_dir`, updating `manifest.export_path`.
+priv fn export_meeting_markdown(
+    export_dir: str,
+    mut manifest: MeetingManifest,
+    lines: [MeetingLine],
+    descriptive_filenames: bool,
+    offset_secs: i64,
+) -> Result<str, str> needs { std.sys.Fs } {
+    if export_dir.trim().len() == 0 { return .Err("empty export directory") }
+    try {
+        std.sys.Fs.make_dir_all(export_dir)?
+    } catch {
+        std.sys.IoError { .. } => return .Err("could not create export folder ${export_dir}")
+    }
+    let eff_off = meeting_effective_tz_offset(manifest, offset_secs)
+    let date_s = format_meeting_date_iso_offset(manifest.created_at_ms, eff_off)
+    let stem = if descriptive_filenames {
+        "${date_s} - ${sanitize_export_filename(meeting_display_title(manifest))} (${manifest.id})"
+    } else {
+        "${date_s}-${manifest.id}"
+    }
+    let out_path = "${export_dir}/${stem}.md"
+    let doc = render_meeting_document_offset(manifest, lines, eff_off)
+    let _ = meeting_write_text_atomic(out_path, doc)?
+    manifest.export_path = .Some(out_path.clone())
+    manifest.export_error = .None
+    .Ok(out_path)
+}

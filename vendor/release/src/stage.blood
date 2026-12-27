@@ -1,0 +1,131 @@
+namespace release
+
+@derive(Copy, std.Eq)
+priv struct Identity { device: u64, inode: u64 }
+
+priv fn directory_id(path: str) -> Identity needs { std.sys.FsSys } fails { Fault } {
+    let st = std.sys.zero_stat()
+    let _ = std.sys.FsSys.lstat(path, mut st) ?? fail .Stale
+    if std.sys.stat_mode(st) & 0xf000 != 0x4000 { fail .Stale }
+    Identity { device: std.sys.stat_dev(st), inode: std.sys.stat_ino(st) }
+}
+
+priv fn private_dir(prefix: str) -> str needs { std.sys.FsSys, std.sys.Random } fails { Fault } {
+    let suffix = std.text.to_hex(std.sys.Random.bytes(12) ?? fail .Io)
+    let path = "$prefix$suffix"
+    let _ = std.sys.FsSys.mkdir(path, 448) ?? fail .Io
+    path
+}
+
+priv fn write_private(path: str, payload: [u8]) needs { std.os.Libc } fails { Fault } {
+    let flags = std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL | std.os.o_nofollow()
+    let fd = std.os.open(path, flags, 384) ?? fail .Io
+    defer std.os.close_quiet(move fd)
+    std.os.write_all(fd, payload) ?? fail .Io
+}
+
+@derive(Copy, std.Eq)
+priv enum Position { Ready, Installed, Reverted, Recovery }
+
+/// Only a verified sibling can reach the swap gate. The linear owner retains
+/// both directory identities and the signing policy until explicitly disposed.
+pub linear struct StagedBundle {
+    priv root: str,
+    priv installed: str,
+    priv staged: str,
+    priv bundle_name: str,
+    priv container: Identity,
+    priv original: Identity,
+    priv replacement: Identity,
+    priv version: str,
+    priv sha256: str,
+    priv signing: SigningPolicy,
+    priv position: Position,
+}
+
+pub fn StagedBundle.stage_dir(s: StagedBundle) -> str { s.root.clone() }
+pub fn StagedBundle.version(s: StagedBundle) -> str { s.version.clone() }
+pub fn StagedBundle.sha256(s: StagedBundle) -> str { s.sha256.clone() }
+pub fn StagedBundle.bundle_name(s: StagedBundle) -> str { s.bundle_name.clone() }
+
+/// Dispose of a staged or swapped directory. Leaves both paths for recovery if
+/// rollback could not be confirmed (`Fault.Rollback`). Never deletes a path whose
+/// container or bundle inode changed unexpectedly (`Fault.Stale`).
+pub fn discard(move s: StagedBundle) needs { std.sys.FsSys, std.os.Libc } fails { Fault } {
+    let StagedBundle { root, staged, installed, container, position, original, replacement, .. } = move s
+    if position is .Recovery { fail .Rollback }
+    let expected = if position is .Installed { original } else { replacement }
+    if directory_id(root)? != container || directory_id(staged)? != expected { fail .Stale }
+    if position is .Installed && directory_id(installed)? != replacement { fail .Stale }
+    std.os.remove_all(root) ?? fail .Io
+}
+
+priv fn unpack(bytes: std.bytes.Bytes, root: str, bundle_name: str)
+    needs { std.sys.Process, std.os.Libc, std.sys.Fs } fails { Fault } {
+    let zip = "$root/archive.zip"
+    write_private(zip, bytes.view_of())?
+    let _ = run(tool("/usr/bin/ditto", ["-x", "-k", "--", zip.clone(), root.clone()], 120), .Archive)?
+    std.os.unlink(zip) ?? fail .Io
+    let contents = std.sys.Fs.list(root) ?? fail .Io
+    if contents.len() != 1 || contents[0].name != bundle_name { fail .Path }
+}
+
+priv fn matches_config(d: Download, config: Config, base_path: str) -> bool {
+    d.app == config.app && d.artifact == config.artifact && d.platform == config.target &&
+        is_version(d.version) && target_url_at(d.file.url, base_path, d.app, d.file.sha256)
+}
+
+priv fn prepare(config: Config, d: Download, archive: str, installed_bundle: str) -> StagedBundle
+    needs { std.sys.Fs, std.sys.FsSys, std.os.Libc, std.sys.Random, std.sys.Process, Signature }
+    fails { Fault } {
+    let base = config.validate()?
+    let app_name = config.bundle_name
+    if !is_bundle_name(app_name) { fail .Path }
+    if !matches_config(d, config, base.path) { fail .WrongTarget }
+    let suffix = "/$app_name"
+    if !installed_bundle.starts_with("/") || !installed_bundle.ends_with(suffix) ||
+        installed_bundle.contains("\0") { fail .Path }
+    let original = directory_id(installed_bundle)?
+    let installed = std.sys.Fs.resolve(installed_bundle) ?? fail .Path
+    if directory_id(installed)? != original { fail .Stale }
+    let _ = bundle_plist(installed, config.signing.bundle_id())?
+    let bytes = verify_archive_with(archive, d.file, config.max_archive_bytes)?
+    audit_zip_with(bytes.view_of(), app_name, config.max_archive_bytes)?
+
+    let slash = installed.rfind("/") ?? fail .Path
+    let parent = installed[0..slash].clone()
+    let version = d.version
+    let app = config.app
+    let root = private_dir("$parent/.$app-update-$version-")?
+    let container = directory_id(root)?
+    let ready = false
+    defer { if !ready { remove_owned(root, container) } }
+    unpack(bytes, root, app_name)?
+    let staged = "$root/$app_name"
+    let replacement = directory_id(staged)?
+    if original.device != replacement.device || original == replacement { fail .Stale }
+    verify_bundle(staged, version, config.signing)?
+    if directory_id(staged)? != replacement || directory_id(installed)? != original { fail .Stale }
+    ready = true
+    StagedBundle {
+        root: root.clone(),
+        installed,
+        staged,
+        bundle_name: app_name.clone(),
+        container,
+        original,
+        replacement,
+        version: version.clone(),
+        sha256: d.file.sha256.clone(),
+        signing: config.signing.clone(),
+        position: .Ready,
+    }
+}
+
+/// Verify an already-downloaded archive against `d` and `config`, unpack it into a private
+/// sibling directory on the same volume as `installed_bundle`, check plist & pinned signature,
+/// and return a `StagedBundle`.
+pub fn stage_archive(config: Config, d: Download, archive: str, installed_bundle: str) -> StagedBundle
+    needs { std.sys.Fs, std.sys.FsSys, std.os.Libc, std.sys.Random, std.sys.Process } fails { Fault } {
+    provide { Designated } { prepare(config, d, archive, installed_bundle)? }
+}

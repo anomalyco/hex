@@ -1,0 +1,235 @@
+/// The practice's score card: how many messages burned, what was said, and the certificate's name.
+/// "Keep playing" folds it back into the count in the corner.
+namespace hex
+
+/// How long the card takes to fold away.
+priv const ONB_FOLD: f32 = 0.45
+priv const CARD_W: f32 = 432.0
+priv const PAD: f32 = 24.0
+priv const GAP: f32 = 16.0
+priv const INNER_W: f32 = 384.0
+/// The most the replies take up before they scroll.
+priv const SAID_MAX: f32 = 150.0
+priv const SAID_GAP: f32 = 10.0
+priv const SAID_FADE: f32 = 18.0
+
+/// Where everything on the card is, from its top left; the card itself on the stage.
+priv struct OnbScoreCard {
+    r: ui.Rect
+    said_y: f32
+    said_h: f32
+    /// How tall the replies are all together.
+    said_all: f32
+    signed_y: f32
+    actions_y: f32
+    signature: str
+}
+
+/// One message and the answer it got, wrapped to the card.
+priv struct OnbSaid {
+    them: str
+    you: str
+    them_rows: Vec<(u64, u64)>
+    you_rows: Vec<(u64, u64)>
+}
+
+priv fn OnbSaid.height(s: OnbSaid) -> f32 { ONB_SMALL.line * s.them_rows.len().to_f32() + 2.0 + ONB_UI.line * s.you_rows.len().to_f32() }
+
+priv fn OnbGame.transcript(g: OnbGame) -> Vec<OnbSaid> {
+    let out: Vec<OnbSaid> = []
+    for (ix, reply) in g.said {
+        let them = "${ONB_LETTERS[ix].from}: ${ONB_LETTERS[ix].body}"
+        let you = "You: ${reply}"
+        out.push(OnbSaid { them_rows: onb_wrap(them, ONB_SMALL, ONB_SMALL.size, INNER_W), you_rows: onb_wrap(you, ONB_UI, ONB_UI.size, INNER_W), them, you })
+    }
+    out
+}
+
+priv fn onb_score_card(g: OnbGame, said: [OnbSaid]) -> OnbScoreCard {
+    let all: f32 = 0.0
+    for i in 0..said.len() { all += said[i].height() + if i > 0 { SAID_GAP } else { 0.0 } }
+    let said_h = min_f32(all, SAID_MAX)
+    let signature = g.signature()
+    let y: f32 = 246.0
+    let said_y = y
+    if said_h > 0.0 { y += said_h + GAP }
+    let signed_y = y
+    if signature.len() > 0 { y += 32.0 + GAP }
+    let h = y + ONB_BUTTON_H + PAD
+    let top = hex_dsp.f32_max((ONB_GAME_H - h) * 0.5, 16.0)
+    OnbScoreCard { r: ui.Rect.new((ONB_GAME_W - CARD_W) * 0.5, top, CARD_W, h), said_y, said_h, said_all: all, signed_y, actions_y: y, signature }
+}
+
+/// How far the replies can scroll.
+pub fn OnbGame.scroll_room(g: OnbGame) -> f32 {
+    let lay = onb_score_card(g, g.transcript())
+    if lay.said_all > SAID_MAX { lay.said_all + SAID_FADE - SAID_MAX } else { 0.0 }
+}
+
+priv fn OnbScoreCard.spots(lay: OnbScoreCard, x: f32, y: f32) -> Vec<OnbSpot> {
+    let on = OnbButtonSpec { kind: .Contrast }
+    let keep = OnbButtonSpec { kind: .Plain }
+    let on_x = x + CARD_W - PAD - on.width("Continue")
+    [
+        onb_button_spot(.KeepPlaying, on_x - 8.0 - keep.width("Keep playing"), y + lay.actions_y, "Keep playing", keep),
+        onb_button_spot(.Continue, on_x, y + lay.actions_y, "Continue", on),
+    ]
+}
+
+/// The score's buttons, on the stage.
+priv fn onb_score_spots(g: OnbGame) -> Vec<OnbSpot> {
+    let lay = onb_score_card(g, g.transcript())
+    lay.spots(lay.r.x, lay.r.y)
+}
+
+pub fn OnbScore.verdict(s: OnbScore) -> str {
+    if s.burnt > s.best && s.best > 0 { return "New high score · best was ${s.best}" }
+    if s.burnt > s.best { return "New high score" }
+    if s.burnt == s.best { "Ties your best" } else { "Your best is ${s.best}" }
+}
+
+/// The big count at (`x`, `y`), kicked larger as each message is added and glowing while it is new.
+priv fn draw_count(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPaint, x: f32, y: f32, count: u64, tone: f32, kick: f32, warm: f32) {
+    let c = p.c
+    let copy = "${count}"
+    let w = onb_text_w(copy, ONB_SCORE)
+    let m = onb_mark(fb)
+    onb_word_glow(mut fb, p, copy, ONB_SCORE, ONB_SCORE.size, x + w * 0.5, y + 41.0, 0.0, 12.0, onb_veil(c.sheet(), c.ember_tone(0.7), ui.clamp01((0.45 + 0.35 * kick) * warm)))
+    onb_text(mut fb, mut tb, p, x, y, copy, ONB_SCORE, c.ember_tone(tone))
+    onb_settle(mut fb, m, OnbPose { ox: x + w * 0.5, oy: y + ONB_SCORE.line * 0.8, scale: 1.0 + 0.1 * kick })
+}
+
+priv fn draw_said(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPaint, lay: OnbScoreCard, said: [OnbSaid], scroll: f32) {
+    let c = p.c
+    let scrolls = lay.said_all > SAID_MAX
+    let cut = if scrolls { onb_clipped(mut fb, p, ui.Rect.new(PAD, lay.said_y, INNER_W, lay.said_h), 0.0) } else { p }
+    let y = lay.said_y - if scrolls { scroll } else { 0.0 }
+    let end = lay.said_y + lay.said_h
+    for s in said {
+        y = draw_said_rows(mut fb, mut tb, cut, y, s.them, s.them_rows, ONB_SMALL, c.muted, lay.said_y, if scrolls { end } else { 100000.0 })
+        y = draw_said_rows(mut fb, mut tb, cut, y + 2.0, s.you, s.you_rows, ONB_UI, c.text, lay.said_y, if scrolls { end } else { 100000.0 })
+        y += SAID_GAP
+    }
+}
+
+/// The lines of `text` from `y` down, as far as they show between `top` and `end`; they fade out toward
+/// `end`. Returns where the last one ends.
+priv fn draw_said_rows(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPaint, y: f32, text: str, rows: [(u64, u64)], font: OnbFont, ink: ui.Color, top: f32, end: f32) -> f32 {
+    let at = y
+    for (a, b) in rows {
+        let left = ui.clamp01((end - at - font.line * 0.5) / SAID_FADE)
+        if at + font.line > top && left > 0.0 { onb_text(mut fb, mut tb, p, PAD, at, text[a..b], font, onb_over(p.c.sheet(), ink, left)) }
+        at += font.line
+    }
+    at
+}
+
+/// What is on the card, everything but its surface.
+priv fn draw_content(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, v: OnbPaint, g: OnbGame, s: OnbScore, lay: OnbScoreCard, said: [OnbSaid], brand: str, ptr: Pointer, count: u64, kick: f32, warm: f32, folding: bool) {
+    let c = v.c
+    let right = CARD_W - PAD
+    onb_text(mut fb, mut tb, v, PAD, 24.0, brand, ONB_UI_MEDIUM, c.text)
+    let when = "Onboarding complete"
+    onb_text(mut fb, mut tb, v, right - onb_text_w(when, ONB_SMALL), 28.0, when, ONB_SMALL, c.muted)
+    if !folding { draw_count(mut fb, mut tb, v, PAD, 60.0, count, 0.85 + 0.15 * kick, kick, warm) }
+    let what = PAD + onb_text_w("${count}", ONB_SCORE) + 16.0
+    onb_text(mut fb, mut tb, v, what, 83.0, "messages destroyed", ONB_LEAD, c.text)
+    let high = s.burnt > s.best
+    onb_text(mut fb, mut tb, v, what, 107.0, s.verdict(), if high { ONB_SMALL_MEDIUM } else { ONB_SMALL }, if high { c.ember_tone(0.7) } else { c.muted })
+    onb_fill(mut fb, v, ui.Rect.new(PAD, 154.0, INNER_W, 1.0), 0.0, c.border_weak)
+    let tenths = (hex_dsp.f32_max(s.at - g.began, 0.0) * 10.0 + 0.5).to_u64()
+    let stats: [(str, str); 3] = [("${g.words}", "words said"), ("${g.keys}", "keys typed"), ("${tenths / 10}.${tenths % 10} s", "start to finish")]
+    for i in 0..3u64 {
+        let (value, label) = stats[i]
+        let x = PAD + 132.0 * i.to_f32()
+        onb_text(mut fb, mut tb, v, x, 171.0, value, ONB_TILE, c.text)
+        onb_text(mut fb, mut tb, v, x, 194.0, label, ONB_SMALL, c.muted)
+    }
+    onb_fill(mut fb, v, ui.Rect.new(PAD, 229.0, INNER_W, 1.0), 0.0, c.border_weak)
+    draw_said(mut fb, mut tb, v, lay, said, g.scroll)
+    if lay.signature.len() > 0 {
+        let x = PAD + onb_text_w("Signed", ONB_SMALL) + 10.0
+        onb_text(mut fb, mut tb, v, PAD, lay.signed_y + 14.0, "Signed", ONB_SMALL, c.muted)
+        onb_text(mut fb, mut tb, v, x, lay.signed_y, lay.signature, ONB_SIGN, c.text)
+        onb_fill(mut fb, v, ui.Rect.new(x, lay.signed_y + 31.0, 200.0, 1.0), 0.0, c.hairline(c.sheet(), 0.102))
+    }
+    for spot in lay.spots(0.0, 0.0) {
+        let over = ptr.on(ui.Rect.new(spot.rect.x + lay.r.x, spot.rect.y + lay.r.y, spot.rect.w, spot.rect.h))
+        if spot.look is .Some(look) { onb_button(mut fb, mut tb, v, spot.rect, spot.label, look, over, c.sheet()) }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ease_in_out(x: f32) -> f32 {
+    if x < 0.5 { return 4.0 * x * x * x }
+    let k = 2.0 - 2.0 * x
+    1.0 - k * k * k * 0.5
+}
+
+/// The score card at `now`: it grows out of the signed certificate, counts up, and folds into the
+/// corner once playing goes on.
+priv fn draw_onb_score(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPaint, g: OnbGame, brand: str, ptr: Pointer, now: f32, still: bool) {
+    let .Some(s) = g.score else { return }
+    let age = now - s.at
+    let fold = g.fold(now)
+    if age < 0.0 || fold >= 1.0 { return }
+    let c = p.c
+    let said = g.transcript()
+    let lay = onb_score_card(g, said)
+    let r = lay.r
+    let x = ui.clamp01(age / 0.6)
+    let back = x - 1.0
+    let away = if still { 0.0 } else { back * back * back * back }
+    let settle = if still { 1.0 } else { 1.0 + 2.4 * back * back * back + 1.4 * back * back }
+    let folding = fold > 0.0 && !still
+    let morph = if folding { ease_in_out(fold) } else { 0.0 }
+    let tally = if fold > 0.0 { onb_tally_in(fold, still) } else { 0.0 }
+    let warm = std.f32.exp(-age / 0.45)
+    let total = s.burnt.to_f32()
+    let counted = if still { total } else { onb_smooth((age - 0.15) / 0.6) * total }
+    let count = std.f32.ceil(counted).to_u64()
+    // Each message counted gives the number a kick.
+    let kick: f32 = 0.0
+    if !still && count > 0 {
+        let y = (count.to_f32() - 1.0) / total
+        let turn = 0.5 - std.f32.sin(std.f32.asin(1.0 - 2.0 * y) / 3.0)
+        kick = std.f32.exp(-hex_dsp.f32_max(age - 0.15 - 0.6 * turn, 0.0) * 9.0)
+    }
+    let all = onb_mark(fb)
+    let to = onb_tally_rect(s.burnt)
+    let box = ui.Rect.new(onb_mix(0.0, to.x - r.x, morph), onb_mix(0.0, to.y - r.y, morph), onb_mix(r.w, to.w, morph), onb_mix(r.h, to.h, morph))
+    let radius = onb_mix(20.0, to.h * 0.5, morph)
+    let ember = c.ember_tone(0.7)
+    if warm > 0.02 { onb_halo(mut fb, p, box, radius, 96.0, c.bg_deep, ember, 0.16 * warm) }
+    onb_sheet(mut fb, p, box, radius)
+    if warm > 0.02 {
+        let cut = onb_clipped(mut fb, p, box, radius)
+        onb_glow(mut fb, cut, box.x + box.w * 0.14, box.y + box.h * 0.28, 240.0, 160.0, onb_veil(c.sheet(), ember, 0.12 * warm), 0.0)
+    }
+    onb_settle(mut fb, all, OnbPose { alpha: onb_smooth(age / 0.11) * (1.0 - tally) })
+    let rest = if still { 1.0 - tally } else { 1.0 - onb_smooth(fold * ONB_FOLD / 0.1) }
+    let shown = onb_smooth((age - 0.11) / 0.12) * rest
+    if shown > 0.003 {
+        let content = onb_mark(fb)
+        draw_content(mut fb, mut tb, p.up(1), g, s, lay, said, brand, ptr, count, kick, warm, folding)
+        onb_settle(mut fb, content, OnbPose { alpha: shown })
+    }
+    if folding {
+        let tiny = ONB_TALLY.size / ONB_SCORE.size
+        let number = onb_mark(fb)
+        draw_count(mut fb, mut tb, p.up(1), 0.0, 0.0, count, onb_mix(0.85, 0.7, morph), 0.0, 0.0)
+        onb_settle(mut fb, number, OnbPose {
+            scale: onb_mix(1.0, tiny, morph)
+            dx: onb_mix(PAD, to.x + 12.0 - r.x, morph)
+            dy: onb_mix(60.0, to.y + (to.h - ONB_SCORE.line * tiny) * 0.5 - r.y, morph)
+            alpha: 1.0 - tally
+        })
+    }
+    onb_settle(mut fb, all, OnbPose {
+        ox: r.w * 0.5
+        oy: r.h * 0.5
+        scale: onb_mix(0.86, 1.0, settle)
+        dx: r.x + (s.x - r.x - r.w * 0.5) * away
+        dy: r.y + (s.y - r.y - r.h * 0.5) * away
+    })
+}

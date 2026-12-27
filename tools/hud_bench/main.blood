@@ -1,0 +1,588 @@
+/// Run from the repo root:
+///   blood --db .blood/store build hud_bench.main -o .build/hud-bench
+///   .build/hud-bench HEAD~1
+///
+/// Requires a warm Blood store and a macOS 26+ Metal worker. Both builds use the
+/// checkout's toolchain, vendor libraries and pkg/ui. No .app, hardware capture,
+/// model, real clipboard, settings DB, displayed window or live socket is used.
+namespace hud_bench
+
+@derive(Eq, Show)
+priv struct BenchError {
+    priv message: str,
+}
+
+priv fn fail_msg(message: str) -> BenchError {
+    BenchError { message: message.clone() }
+}
+
+priv fn out_line(s: str) needs { std.sys.Stdio } {
+    let line = "${s}\n"
+    let ok = try {
+        std.sys.Stdio.write_out(line)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !ok {
+        std.sys.Stdio.eprintln("hud_bench: stdout write failed")
+    }
+}
+
+priv fn print_help() needs { std.sys.Stdio } {
+    out_line("usage: hud-bench [REVISION]")
+    out_line("       hud-bench --measure")
+    out_line("")
+    out_line("Builds instrumented before/after HUD binaries and runs an ABBA offscreen")
+    out_line("Metal benchmark locally (macOS 26+).")
+    out_line("  REVISION      Baseline git revision (default: HEAD)")
+    out_line("  --measure     Execute the ABBA measurement inside a staged bundle directory")
+    out_line("  -h, --help    Show this help and exit")
+}
+
+priv fn exit_code(status: std.sys.Exit) -> i32 {
+    match status {
+        .Code { code } => code.to_i32(),
+        .Signal { number } => 128 + number.to_i32(),
+        .Unknown => -1,
+    }
+}
+
+priv fn run_checked(cwd: str, program: str, args: [str], inherit: bool) -> str needs { std.sys.Process } fails { BenchError } {
+    let cmd = std.sys.command(program)
+    for a in args {
+        std.sys.arg(mut cmd, a)
+    }
+    if !cwd.is_empty() {
+        std.sys.in_dir(mut cmd, cwd)
+    }
+    if inherit {
+        cmd.stdout = .Inherit
+        cmd.stderr = .Inherit
+    }
+    let out = try {
+        std.sys.Process.run_status(cmd)?
+    } catch {
+        std.sys.IoError { path, kind } => fail fail_msg("failed to run ${program} (${path}): ${kind.message()}")
+    }
+    let rc = exit_code(out.status)
+    if rc != 0 {
+        let err = out.stderr.trim()
+        if err.is_empty() {
+            fail fail_msg("${program} exited with status ${rc}")
+        }
+        fail fail_msg("${program} exited with status ${rc}: ${err}")
+    }
+    out.stdout
+}
+
+priv fn run_with_env_var(cwd: str, program: str, args: [str], key: str, val: str) -> str needs { std.sys.Process, std.sys.Env } fails { BenchError } {
+    let cmd = std.sys.command(program)
+    for a in args {
+        std.sys.arg(mut cmd, a)
+    }
+    std.sys.in_dir(mut cmd, cwd)
+    let env_entries: Vec<str> = []
+    let seen = false
+    for (k, v) in std.sys.Env.vars() {
+        if k == key {
+            env_entries.push("${key}=${val}")
+            seen = true
+        } else {
+            env_entries.push("${k}=${v}")
+        }
+    }
+    if !seen {
+        env_entries.push("${key}=${val}")
+    }
+    cmd.env = .Some(move env_entries)
+    let out = try {
+        std.sys.Process.run_status(cmd)?
+    } catch {
+        std.sys.IoError { path, kind } => fail fail_msg("failed to run ${program} (${path}): ${kind.message()}")
+    }
+    let rc = exit_code(out.status)
+    if rc != 0 {
+        fail fail_msg("${program} exited with status ${rc}: ${out.stderr.trim()}")
+    }
+    out.stdout
+}
+
+priv fn read_text(path: str) -> str needs { std.sys.Fs } fails { BenchError } {
+    try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail fail_msg("read ${path}: ${kind.message()}")
+        std.Malformed { .. } => fail fail_msg("read ${path}: invalid UTF-8")
+    }
+}
+
+priv fn write_text(path: str, text: str) needs { std.sys.Fs } fails { BenchError } {
+    try {
+        std.sys.Fs.write(path, std.bytes.of_str(text))?
+    } catch {
+        std.sys.IoError { kind, .. } => fail fail_msg("write ${path}: ${kind.message()}")
+    }
+}
+
+priv fn copy_file(src: str, dst: str) needs { std.sys.Fs } fails { BenchError } {
+    try {
+        let bytes = std.sys.Fs.read(src)?
+        std.sys.Fs.write(dst, bytes)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail fail_msg("copy ${src} -> ${dst}: ${kind.message()}")
+    }
+}
+
+priv fn make_dir_all(path: str) needs { std.sys.Fs } fails { BenchError } {
+    try {
+        std.sys.Fs.make_dir_all(path)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail fail_msg("mkdir ${path}: ${kind.message()}")
+    }
+}
+
+priv fn make_temp_dir(base: str, prefix: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Process } fails { BenchError } {
+    make_dir_all(base)?
+    let pid = std.sys.Process.pid()
+    for attempt in 0..64u64 {
+        let stamp = std.sys.Clock.now()
+        let cand = std.path.join(base, "${prefix}${pid}-${stamp}-${attempt}")
+        let created = try {
+            std.sys.Fs.create_dir_mode(cand, 0o700)?
+            true
+        } catch {
+            std.sys.IoError { kind, .. } => {
+                if kind is .Exists {
+                    false
+                } else {
+                    fail fail_msg("mkdtemp ${cand}: ${kind.message()}")
+                }
+            }
+        }
+        if created {
+            return cand
+        }
+    }
+    fail fail_msg("could not allocate unique temporary directory in ${base}")
+}
+
+priv fn remove_tree_quiet(path: str) needs { std.sys.Fs } {
+    let _ = try {
+        std.sys.Fs.remove_tree(path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+/// Inserts a scoped cleanup timer probe right after the opening `{` of the first
+/// `uint64_t hex_mac_hud_<method>([^{}]+?{` match (mirrors `re.sub(..., count=1)`).
+priv fn inject_probe(source: str, method: str, timer: str) -> str {
+    let needle = "uint64_t hex_mac_hud_${method}("
+    let from: u64 = 0
+    while from < source.len() {
+        let pos = try {
+            source.find_from(needle, from)?
+        } catch {
+            NotFound { .. } => return source.clone()
+        }
+        let scan_start = pos + needle.len()
+        let i = scan_start
+        let matched = false
+        while i < source.len() {
+            let b = source.byte(i)
+            if b == '}' {
+                break
+            }
+            if b == '{' {
+                if i > scan_start {
+                    matched = true
+                }
+                break
+            }
+            i += 1
+        }
+        if matched {
+            let split = i + 1
+            let out = source[0..split].clone()
+            out.push("\n    uint64_t probe __attribute__((cleanup(end_${timer}))) = hex_mac_now_ns();")
+            out.push(source[split..source.len()])
+            return out
+        }
+        from = scan_start
+    }
+    source.clone()
+}
+
+priv struct BuildPaths {
+    priv root: str,
+    priv tmp: str,
+    priv bundle: str,
+}
+
+priv fn build_variant(paths: BuildPaths, name: str, revision: Option<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { BenchError } {
+    let root = paths.root
+    let tmp = paths.tmp
+    let bundle = paths.bundle
+    let here = std.path.join(root, "libs/hex_host/mac/tests")
+    let work = std.path.join(tmp, name)
+    let work_blood = std.path.join(work, ".blood")
+    make_dir_all(work_blood)?
+    let _ = run_checked(root, "cp", ["-cR", ".blood/store", work_blood], true)?
+    let _ = run_checked(root, "cp", ["-cR", "pkg", "vendor", "tools", "workspace.blood", work.clone()], true)?
+    if revision is .Some(rev) {
+        let tar_path = std.path.join(tmp, "${name}.tar")
+        let _ = run_checked(root, "git", ["archive", "-o", tar_path.clone(), rev.clone(), "cmd", "src", "libs", "shaders"], true)?
+        let _ = run_checked(work, "tar", ["xf", tar_path], true)?
+        let _ = run_checked(root, "cp", ["-cR", "libs/hex_host/vendor", std.path.join(work, "libs/hex_host")], true)?
+    } else {
+        let _ = run_checked(root, "cp", ["-cR", "cmd", "src", "libs", "shaders", work.clone()], true)?
+    }
+
+    // Only instrument scratch copies. Keep the production render/host path intact.
+    let main_path = std.path.join(work, "src/main.blood")
+    let main_src = read_text(main_path)?
+    let main_head = try {
+        let idx = main_src.find("pub fn run_main() -> u8")?
+        main_src[0..idx].clone()
+    } catch {
+        NotFound { .. } => main_src.clone()
+    }
+    let main_inc = read_text(std.path.join(here, "hud_bench.blood.inc"))?
+    main_head.push(main_inc)
+    write_text(main_path, main_head)?
+
+    let host_path = std.path.join(work, "libs/hex_host/host.blood")
+    let host_src = read_text(host_path)?
+    let bench_decl = "    fn bench(op: u64, i: u64, a: u64, b: u64, c: u64) -> u64 = \"hex_mac_bench\"\n    fn now_ns()"
+    write_text(host_path, host_src.replace("    fn now_ns()", bench_decl))?
+
+    let paste_path = std.path.join(work, "libs/hex_host/mac/paste_mac.m")
+    let source = read_text(paste_path)?
+    source = inject_probe(source, "set_glass_slot", "glass")
+    source = inject_probe(source, "set_glass_pills", "glass")
+    source = inject_probe(source, "poll_hover", "hover")
+    let hook = read_text(std.path.join(here, "hud_bench.m.inc"))?
+    let patched = source.replace("@interface HexPbSnapshot", "${hook}\n@interface HexPbSnapshot")
+    patched.push("\nstatic bool glass_attached(void) { return hud_glass[0].view != nil; }\n")
+    write_text(paste_path, patched)?
+
+    let ver = std.sys.Env.var_non_empty("BLOOD_VER") ?? "0.0.23"
+    let default_blood = std.path.join(root, ".toolchain/blood-${ver}")
+    let blood = std.sys.Env.var_non_empty("BLOOD_HEX_BLOOD") ?? default_blood
+    let out_bin = std.path.join(bundle, name)
+    let _ = run_checked(work, blood, ["--db", ".blood/store", "build", "hex_cmd.main", "-o", out_bin], true)?
+    copy_file(std.path.join(work, "shaders/hex_hud.metal"), std.path.join(bundle, "${name}.msl"))?
+}
+
+priv fn cmp_f64(a: f64, b: f64) -> Ordering {
+    if a < b { .Less } else if a > b { .Greater } else { .Equal }
+}
+
+priv fn fmt_1(x: f64) -> str {
+    std.text.fmt_f64_fixed(x, 1)
+}
+
+priv fn format_stats(col: [f64]) -> str {
+    if col.len() == 0 {
+        return "0.0"
+    }
+    let x: Vec<f64> = [v for v in col]
+    x.sort_by { a, b => cmp_f64(a, b) }
+    if x.len() < 10 {
+        return "${fmt_1(x[0])}..${fmt_1(x[x.len() - 1])}"
+    }
+    let n = x.len().to_f64()
+    let parts: Vec<str> = []
+    for p in [0.5f64, 0.95, 0.99] {
+        let idx = std.f64.ceil(n * p).to_u64()
+        let clamped = if idx == 0 { 0 } else if idx > x.len() { x.len() - 1 } else { idx - 1 }
+        parts.push(fmt_1(x[clamped]))
+    }
+    std.text.join(parts, "/")
+}
+
+priv fn format_report(tag: str, rows: [Vec<f64>], keys: str) -> str {
+    let parts: Vec<str> = [tag.clone()]
+    let names = std.text.split_whitespace(keys)
+    if rows.len() == 0 {
+        return tag.clone()
+    }
+    let min_cols = rows[0].len()
+    for r in rows {
+        if r.len() < min_cols {
+            min_cols = r.len()
+        }
+    }
+    let count = std.num.min(names.len(), min_cols)
+    for c in 0..count {
+        let col: Vec<f64> = [r[c] for r in rows]
+        parts.push("${names[c]}=${format_stats(col.view_of())}")
+    }
+    std.text.join(parts, " ")
+}
+
+priv fn push_row(mut map: Map<str, Vec<Vec<f64>>>, key: str, move row: Vec<f64>) {
+    let existing = map.lookup(key)
+    match move existing {
+        .Some(list) => {
+            list.push(move row)
+            map.insert(key.clone(), move list)
+        }
+        .None => {
+            let list: Vec<Vec<f64>> = [move row]
+            map.insert(key.clone(), move list)
+        }
+    }
+}
+
+priv fn parse_sample_line(
+    line: str,
+    name: str,
+    mut samples: Map<str, Vec<Vec<f64>>>,
+    mut medians: Map<str, Vec<Vec<f64>>>,
+) fails { BenchError } {
+    let toks = std.text.split_whitespace(line)
+    if toks.is_empty() {
+        return
+    }
+    let tag = toks[0]
+    let vals: Vec<f64> = Vec.with_capacity(toks.len() - 1)
+    for i in 1..toks.len() {
+        let v = try {
+            std.num.parse_f64(toks[i])?
+        } catch {
+            std.Malformed { .. } => fail fail_msg("invalid float in bench output: ${toks[i]}")
+        }
+        vals.push(v)
+    }
+    if tag == "F" && vals.len() >= 2 {
+        let mode = vals[0].to_i64()
+        let raw_f = vals[1].to_i64()
+        let f = ((raw_f % 216) + 216) % 216
+        if f == 0 {
+            return
+        }
+        let mode_s = if mode == 0 { "single" } else { "grid" }
+        let bucket = f / 72
+        let scene_s = if bucket == 0 { "orb" } else if bucket == 1 { "wrap" } else { "talk" }
+        let key = "${mode_s}/${scene_s}"
+        let rest: Vec<f64> = [vals[i] for i in 2..vals.len()]
+        let med_end = std.num.min(5u64, vals.len())
+        let med: Vec<f64> = [vals[i] for i in 2..med_end]
+        push_row(mut samples, "${name}\t${key}", move rest)
+        push_row(mut medians, key, move med)
+    } else if tag == "R" && vals.len() >= 1 {
+        let code = vals[0].to_i64()
+        let mode = code / 100
+        let rep = code % 100
+        let mode_s = if mode == 0 { "single" } else { "grid" }
+        let kind_s = if rep != 0 { "/warm" } else { "/cold" }
+        let key = "${mode_s}${kind_s}"
+        let rest: Vec<f64> = [vals[i] for i in 1..vals.len()]
+        push_row(mut samples, "${name}\t${key}", move rest)
+    } else if tag == "W" {
+        push_row(mut samples, "${name}\twake", move vals)
+    }
+}
+
+priv fn hash_sample_pngs(dir: str) -> Vec<(str, str)> needs { std.sys.Fs } fails { BenchError } {
+    let entries = try {
+        std.sys.Fs.list(dir)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail fail_msg("list ${dir}: ${kind.message()}")
+    }
+    let names: Vec<str> = []
+    for e in entries {
+        if e.name.starts_with("sample_") && e.name.ends_with(".png") {
+            names.push(e.name.clone())
+        }
+    }
+    names.sort()
+    let out: Vec<(str, str)> = Vec.with_capacity(names.len())
+    for n in names {
+        let bytes = try {
+            std.sys.Fs.read(std.path.join(dir, n))?
+        } catch {
+            std.sys.IoError { kind, .. } => fail fail_msg("read ${n}: ${kind.message()}")
+        }
+        let digest = std.crypto.sha256(bytes.view_of())
+        out.push((n.clone(), std.enc.hex_32(digest)))
+    }
+    out
+}
+
+priv fn digests_equal(a: [(str, str)], b: [(str, str)]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i].0 != b[i].0 || a[i].1 != b[i].1 {
+            return false
+        }
+    }
+    true
+}
+
+priv fn measure() needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { BenchError } {
+    let brand = run_checked("", "sysctl", ["-n", "machdep.cpu.brand_string"], false)?
+    out_line(brand.trim())
+    out_line("All timings in us, p50/p95/p99 (cold=min..max). CPU through commit; wall through offscreen GPU completion.")
+    let samples: Map<str, Vec<Vec<f64>>> = Map.new()
+    out_line("Per-run medians: cpu/gpu/wall per scene, in execution order")
+    let cwd = try {
+        std.sys.Fs.resolve(".")?
+    } catch {
+        std.sys.IoError { kind, .. } => fail fail_msg("resolve cwd: ${kind.message()}")
+    }
+    let tmp_base = std.sys.temp_dir()
+    let reference: Option<Vec<(str, str)>> = .None
+    for name in ["before", "after", "after", "before"] {
+        let tmp = make_temp_dir(tmp_base, "hud-bench-run-")?
+        defer remove_tree_quiet(tmp)
+        for f in ["ui_types.metal.inc", "shaders.metal.inc"] {
+            copy_file(std.path.join(cwd, f), std.path.join(tmp, f))?
+        }
+        copy_file(std.path.join(cwd, "${name}.msl"), std.path.join(tmp, "hex_hud.metal"))?
+        let exe = std.path.join(cwd, name)
+        let medians: Map<str, Vec<Vec<f64>>> = Map.new()
+        for reveal in [false, true] {
+            let out = if reveal {
+                run_with_env_var(tmp, exe, [], "BENCH_REVEAL", "1")?
+            } else {
+                run_with_env_var(tmp, exe, ["--headless-daemon"], "BENCH_REVEAL", "0")?
+            }
+            for line in out.lines() {
+                parse_sample_line(line, name, mut samples, mut medians)?
+            }
+        }
+        for scene in medians.keys_view() {
+            if medians.get_view(scene) is .Some(run) {
+                if !run.is_empty() {
+                    let parts: Vec<str> = [name.clone(), scene.clone()]
+                    let ncols = run[0].len()
+                    for c in 0..ncols {
+                        let col: Vec<f64> = [r[c] for r in run.view_of() if c < r.len()]
+                        col.sort_by { a, b => cmp_f64(a, b) }
+                        let mid = col[col.len() / 2]
+                        let rounded = std.f64.round(mid * 10.0) / 10.0
+                        parts.push(fmt_1(rounded))
+                    }
+                    out_line(std.text.join(parts, " "))
+                }
+            }
+        }
+        let images = hash_sample_pngs(tmp)?
+        if images.len() != 16 {
+            fail fail_msg("Missing or different HUD frames (got ${images.len()}, expected 16)")
+        }
+        if reference is .Some(ref_imgs) {
+            if !digests_equal(images.view_of(), ref_imgs.view_of()) {
+                fail fail_msg("Missing or different HUD frames")
+            }
+        }
+        reference = .Some(move images)
+    }
+    out_line("16/16 identical Metal PNGs across both ABBA pairs")
+    let keys: Vec<str> = [k.clone() for k in samples.keys_view()]
+    keys.sort()
+    for sk in keys {
+        let tab = try { sk.find("\t")? } catch { NotFound { .. } => continue }
+        let name = sk[0..tab]
+        let key = sk[(tab + 1)..sk.len()]
+        let fields = if key == "wake" {
+            "publish_to_poll secure_input ctl route_gen"
+        } else if key.ends_with("/warm") || key.ends_with("/cold") {
+            "position draw step paint glass encode_to_commit drawable scheduled post_schedule ca_flush"
+        } else {
+            "cpu gpu wall glass ca_flush step paint encode_to_commit hover"
+        }
+        if samples.get_view(sk) is .Some(rows) {
+            out_line(format_report("${name} ${key} n=${rows.len()}", rows.view_of(), fields))
+        }
+    }
+}
+
+priv fn run_driver(args: [str]) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { BenchError } {
+    if args.len() > 1 {
+        fail fail_msg("unexpected extra arguments (expected at most REVISION)")
+    }
+    let root = try {
+        std.sys.Fs.resolve(".")?
+    } catch {
+        std.sys.IoError { kind, .. } => fail fail_msg("resolve repo root: ${kind.message()}")
+    }
+    let self_exe = try {
+        std.sys.Process.self_path()?
+    } catch {
+        std.sys.IoError { kind, .. } => fail fail_msg("resolve self executable: ${kind.message()}")
+    }
+    let base = std.sys.temp_dir()
+    let tmp = make_temp_dir(base, "hud-bench-")?
+    defer remove_tree_quiet(tmp)
+    let bundle = std.path.join(tmp, "hud-timing")
+    make_dir_all(bundle)?
+
+    let rev = if args.len() > 0 { args[0].clone() } else { "HEAD" }
+    let paths = BuildPaths { root: root.clone(), tmp: tmp.clone(), bundle: bundle.clone() }
+    build_variant(paths, "before", .Some(rev))?
+    build_variant(paths, "after", .None)?
+    for f in ["ui_types.metal.inc", "shaders.metal.inc"] {
+        copy_file(std.path.join(root, "pkg/ui/mac/${f}"), std.path.join(bundle, f))?
+    }
+    let _ = run_checked(root, "cp", ["-p", self_exe, std.path.join(bundle, "hud_bench")], true)?
+    let _ = run_checked(bundle, "./hud_bench", ["--measure"], true)?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemProcess } {
+        let args = std.os.args()
+        if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
+            print_help()
+            return 0
+        }
+        try {
+            if args.len() == 1 && args[0] == "--measure" {
+                measure()?
+            } else {
+                run_driver(args.view_of())?
+            }
+            0
+        } catch {
+            BenchError { message } => {
+                std.sys.Stdio.eprintln("hud_bench: ${message}")
+                1
+            }
+        }
+    }
+}
+
+test "inject_probe patches only the first matching definition" {
+    let src = "uint64_t hex_mac_hud_poll_hover(void) {\n    return 0;\n}\nuint64_t hex_mac_hud_poll_hover(void) {\n    return 1;\n}\n"
+    let out = inject_probe(src, "poll_hover", "hover")
+    assert out.count("cleanup(end_hover)") == 1
+    assert out.contains("poll_hover(void) {\n    uint64_t probe __attribute__((cleanup(end_hover))) = hex_mac_now_ns();\n    return 0;")
+    let decl = "uint64_t hex_mac_hud_poll_hover(void); }\n"
+    assert inject_probe(decl, "poll_hover", "hover") == decl
+}
+
+test "format_stats and parse_sample_line match ABBA bucketing" {
+    assert format_stats([3.0, 1.0, 2.0]) == "1.0..3.0"
+    let ten = [10.0f64, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]
+    assert format_stats(ten) == "5.0/10.0/10.0"
+
+    let samples: Map<str, Vec<Vec<f64>>> = Map.new()
+    let medians: Map<str, Vec<Vec<f64>>> = Map.new()
+    parse_sample_line("F 0 0 10 20 30", "before", mut samples, mut medians)?
+    assert samples.is_empty()
+    parse_sample_line("F 1 75 11 22 33 44", "before", mut samples, mut medians)?
+    parse_sample_line("R 100 5 6", "before", mut samples, mut medians)?
+    parse_sample_line("R 101 7 8", "before", mut samples, mut medians)?
+    parse_sample_line("W 1.5 2.5", "after", mut samples, mut medians)?
+    assert samples.contains("before\tgrid/wrap")
+    assert samples.contains("before\tgrid/cold")
+    assert samples.contains("before\tgrid/warm")
+    assert samples.contains("after\twake")
+    assert medians.contains("grid/wrap")
+}

@@ -1,0 +1,587 @@
+/// Responsive History master-detail inspector (pure layout, rendering, word wrapping, and click
+/// hit-testing). Splits cleanly into a master transcript list and scrollable detail inspector
+/// at `HIST_SPLIT_MIN_W` (780 pt), collapsing back to a single-column list below that width.
+/// Zero hex_host imports.
+namespace hex
+
+priv const HIST_SPLIT_MIN_W: f32 = 780.0
+priv const HIST_MAX_W: f32 = 1120.0
+priv const HD_BODY_FONT: f32 = 13.5
+priv const HD_BODY_LH: f32 = 20.0
+priv const HD_RAW_FONT: f32 = 12.5
+priv const HD_RAW_LH: f32 = 18.0
+priv const HD_META_ROW_H: f32 = 34.0
+priv const HD_HEADER_H: f32 = 54.0
+
+@budget(max_heap_allocs: 0)
+priv fn hist_is_split(w_pt: f32) -> bool {
+    w_pt >= HIST_SPLIT_MIN_W
+}
+
+/// Full horizontal span used by the History header, content area, and footer bar.
+/// Matches `pane_content_w` up to `DS_MAX_COL_W`, then expands to `HIST_MAX_W` on wide windows.
+@budget(max_heap_allocs: 0)
+priv fn hist_pane_w(w_pt: f32) -> f32 {
+    let cap = if hist_is_split(w_pt) { HIST_MAX_W } else { DS_MAX_COL_W }
+    hex_dsp.f32_clamp(w_pt - DS_SIDEBAR_W - DS_BODY_INSET - DS_PAGE_PAD * 2.0, 200.0, cap)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hist_pane_x(w_pt: f32) -> f32 {
+    let spare = w_pt - DS_SIDEBAR_W - DS_BODY_INSET - DS_PAGE_PAD * 2.0 - hist_pane_w(w_pt)
+    DS_SIDEBAR_W + DS_PAGE_PAD + hex_dsp.f32_max(spare * 0.5, 0.0)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hist_master_x(w_pt: f32) -> f32 {
+    hist_pane_x(w_pt)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hist_master_w(w_pt: f32) -> f32 {
+    let pw = hist_pane_w(w_pt)
+    if !hist_is_split(w_pt) { return pw }
+    hex_dsp.f32_clamp(pw * 0.44, 250.0, 360.0)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hist_row_inset(w_pt: f32) -> f32 { if hist_is_split(w_pt) { 0.0 } else { DS_HIST_INSET } }
+
+/// Shared row-title text width used by both cached host measurement and row drawing.
+@budget(max_heap_allocs: 0)
+priv fn hist_row_title_w(w_pt: f32) -> f32 {
+    let rail = DS_ROW_PX - DS_HIST_INSET
+    hist_master_w(w_pt) - hist_row_inset(w_pt) * 2.0 - rail * 2.0 - DS_HISTORY_AGE_W - 8.0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hist_divider_x(w_pt: f32) -> f32 {
+    hist_master_x(w_pt) + hist_master_w(w_pt) + DS_SPACE_4
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hist_detail_rect(st: HistoryUiState) -> ui.Rect {
+    let dx = hist_divider_x(st.width) + DS_SPACE_4
+    let right = hist_pane_x(st.width) + hist_pane_w(st.width)
+    let top = DS_HEADER_H + history_sug_offset(st)
+    let bot = history_card_bottom(st)
+    ui.Rect.new(dx, top, hex_dsp.f32_max(right - dx, 0.0), hex_dsp.f32_max(bot - top, 0.0))
+}
+
+/// Conservative UTF-8 advance estimator for wrapped inspector text (treats 3–4 byte scalars such
+/// as CJK, Hangul, Kana, full-width forms, and emoji as >= 1.10 em, and adds 6% for Medium weight).
+@budget(max_heap_allocs: 0)
+priv fn hd_text_w(s: str, font_pt: f32) -> f32 {
+    let em: f32 = 0.0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if (b & 0xC0u8) == 0x80u8 { continue }
+        if b >= 0xE0u8 {
+            em += 1.12
+        } else if b >= 0xC0u8 {
+            em += 0.80
+        } else {
+            em += char_em(b) * 1.06
+        }
+    }
+    em * font_pt
+}
+
+/// Hard-wraps a single whitespace-free token into `out`, returning the trailing remainder and width.
+priv fn hd_wrap_token(para: str, ws: u64, pos: u64, limit: f32, font_pt: f32, mut out: Vec<str>) -> (str, f32) {
+    let p2: u64 = ws
+    let cs: u64 = ws
+    let cw: f32 = 0.0
+    while p2 < pos {
+        let d = std.text.decode_char(para, p2)
+        let step = if d.len > 0 { d.len } else { 1u64 }
+        let gw = hd_text_w(para[p2..(p2 + step)], font_pt)
+        if cw > 0.0 && cw + gw > limit {
+            out.push(para[cs..p2].clone())
+            cs = p2
+            cw = 0.0
+        }
+        p2 += step
+        cw += gw
+    }
+    (para[cs..pos].clone(), cw)
+}
+
+/// UTF-8-safe word wrapper using `hd_text_w`. Preserves explicit newlines and hard-wraps any single
+/// token wider than `max_w` (including unspaced CJK) without splitting inside a multibyte scalar.
+priv fn hist_wrap_lines(text: str, max_w: f32, font_pt: f32) -> Vec<str> {
+    let out: Vec<str> = []
+    if text.len() == 0 { return out }
+    let limit = hex_dsp.f32_max(max_w * 0.94, font_pt * 2.0)
+    let sp_w = hd_text_w(" ", font_pt)
+    let line_start: u64 = 0
+    for i in 0..(text.len() + 1) {
+        if i != text.len() && text.byte(i) != '\n' { continue }
+        let raw = text[line_start..i]
+        line_start = i + 1
+        if raw.len() > 0 && raw.byte(raw.len() - 1) == '\r' { raw = raw[0..(raw.len() - 1)] }
+        let para = raw.trim()
+        if para.len() == 0 { continue }
+        let cur = ""
+        let cur_w: f32 = 0.0
+        let pos: u64 = 0
+        while pos < para.len() {
+            while pos < para.len() && (para.byte(pos) == ' ' || para.byte(pos) == '\t') { pos += 1 }
+            let ws = pos
+            while pos < para.len() && para.byte(pos) != ' ' && para.byte(pos) != '\t' { pos += 1 }
+            if ws >= pos { break }
+            let word = para[ws..pos]
+            let ww = hd_text_w(word, font_pt)
+            if cur.len() == 0 {
+                if ww <= limit {
+                    cur = word.clone()
+                    cur_w = ww
+                } else {
+                    let (rem, rw) = hd_wrap_token(para, ws, pos, limit, font_pt, mut out)
+                    cur = rem
+                    cur_w = rw
+                }
+            } else if cur_w + sp_w + ww <= limit {
+                cur.push(" ")
+                cur.push(word)
+                cur_w = cur_w + sp_w + ww
+            } else {
+                out.push(cur)
+                if ww <= limit {
+                    cur = word.clone()
+                    cur_w = ww
+                } else {
+                    let (rem, rw) = hd_wrap_token(para, ws, pos, limit, font_pt, mut out)
+                    cur = rem
+                    cur_w = rw
+                }
+            }
+        }
+        if cur.len() > 0 { out.push(cur) }
+    }
+    out
+}
+
+priv fn hist_is_cancelled(entry: TranscriptEntry) -> bool {
+    entry.final_text.trim().len() == 0 && entry.raw_text.trim().len() > 0
+}
+
+priv fn hd_is_cancelled(entry: TranscriptEntry) -> bool { hist_is_cancelled(entry) }
+
+/// List row title: Diff mode keeps the clean final text (the inspector shows the styled diff and
+/// the row meta gains a quiet `Edited` badge) instead of noisy `[-um] [+We]` brackets.
+priv fn hist_row_source_text(mode: HistoryViewMode, entry: TranscriptEntry) -> str {
+    if hist_is_cancelled(entry) { return entry.raw_text.clone() }
+    if !entry.detail_loaded { return entry.final_text.clone() }
+    match mode {
+        HistoryViewMode.Raw => if entry.raw_text.len() > 0 { entry.raw_text.clone() } else { entry.final_text.clone() }
+        HistoryViewMode.Final | HistoryViewMode.Diff => entry.final_text.clone()
+    }
+}
+
+/// ` · Edited` row-meta suffix in Diff mode when cleanup changed the words.
+priv fn hist_diff_badge(mode: HistoryViewMode, entry: TranscriptEntry) -> str {
+    if (mode is .Diff) && hd_has_raw_diff(entry) { " · Edited" } else { "" }
+}
+
+priv fn hd_format_diff(raw: str, final_text: str) -> str {
+    let sp = compute_word_diff(raw, final_text)
+    let s = format_word_diff_compact(sp.view_of())
+    if count_words(raw) > 128 || count_words(final_text) > 128 {
+        s.push("  … (first 128 words)")
+    }
+    s
+}
+
+priv fn hist_copy_text(mode: HistoryViewMode, entry: TranscriptEntry) -> str {
+    if (mode is .Raw) || hist_is_cancelled(entry) {
+        if entry.raw_text.len() > 0 { entry.raw_text.clone() } else { entry.final_text.clone() }
+    } else {
+        entry.final_text.clone()
+    }
+}
+
+priv fn hist_clamp_both(mut st: HistoryUiState) {
+    clamp_history_scroll(mut st)
+    clamp_history_detail_scroll(mut st)
+}
+
+priv fn hist_sync_diff_cache(mut st: HistoryUiState) {
+    if !(st.hist_view_mode is .Diff) || st.entries.len() == 0 || st.selected_idx >= st.entries.len() { return }
+    let sel_e = st.entries[st.selected_idx]
+    if !sel_e.detail_loaded || st.cached_diff_id == sel_e.id { return }
+    st.cached_diff_id = sel_e.id
+    st.cached_diff_text = hd_format_diff(sel_e.raw_text, sel_e.final_text)
+    st.cached_diff_spans = compute_word_diff(sel_e.raw_text, sel_e.final_text)
+}
+
+priv fn hist_cycle_view_mode(mut st: HistoryUiState) {
+    st.hist_view_mode = st.hist_view_mode.next()
+    st.row_titles = []
+    st.row_titles_w = 0.0
+    st.cached_diff_id = -1
+    st.cached_diff_text = ""
+    st.detail_scroll_y = 0.0
+    clamp_history_detail_scroll(mut st)
+    st.dirty = true
+}
+
+priv fn hd_primary_text(st: HistoryUiState, entry: TranscriptEntry) -> str {
+    if hd_is_cancelled(entry) { return entry.raw_text.clone() }
+    if !entry.detail_loaded { return entry.final_text.clone() }
+    match st.hist_view_mode {
+        HistoryViewMode.Final => entry.final_text.clone()
+        HistoryViewMode.Raw => if entry.raw_text.len() > 0 { entry.raw_text.clone() } else { entry.final_text.clone() }
+        HistoryViewMode.Diff => {
+            if st.cached_diff_id == entry.id && st.cached_diff_text.len() > 0 {
+                st.cached_diff_text.clone()
+            } else {
+                hd_format_diff(entry.raw_text, entry.final_text)
+            }
+        }
+    }
+}
+
+/// One word of the inline Diff layout at its estimated offset `x` on wrapped line `line`.
+priv struct HdDiffTok {
+    kind: DiffKind
+    word: str
+    x: f32
+    w: f32
+    line: u64
+}
+
+/// Horizontal inset of a changed word inside its tinted pill.
+priv const HD_DIFF_PAD: f32 = 3.0
+
+/// Whether the inspector draws the styled inline diff (Diff mode on a loaded, uncancelled entry).
+priv fn hd_diff_active(st: HistoryUiState, entry: TranscriptEntry) -> bool {
+    (st.hist_view_mode is .Diff) && entry.detail_loaded && !hd_is_cancelled(entry)
+}
+
+priv fn hd_diff_spans(st: HistoryUiState, entry: TranscriptEntry) -> Vec<DiffSpan> {
+    if st.cached_diff_id == entry.id && st.cached_diff_spans.len() > 0 { return st.cached_diff_spans.clone() }
+    compute_word_diff(entry.raw_text, entry.final_text)
+}
+
+/// Wraps word-diff spans into positioned tokens. Changed words carry `HD_DIFF_PAD` on each side
+/// for their pill, and each token is drawn centered in its estimated box so any estimate error
+/// splits evenly into the neighbouring gaps instead of piling up at line ends.
+priv fn hd_diff_layout(spans: Vec<DiffSpan>, max_w: f32, font_pt: f32) -> Vec<HdDiffTok> {
+    let out: Vec<HdDiffTok> = []
+    let limit = hex_dsp.f32_max(max_w * 0.97, font_pt * 2.0)
+    let sp_w = approx_text_w(" ", font_pt) * 1.1
+    let x: f32 = 0.0
+    let line: u64 = 0
+    for sp in spans {
+        let pad = if sp.kind is .Equal { 0.0 } else { HD_DIFF_PAD }
+        let w = approx_text_w(sp.word, font_pt) * 1.06 + pad * 2.0
+        if x > 0.0 && x + w > limit {
+            line += 1
+            x = 0.0
+        }
+        out.push(HdDiffTok { kind: sp.kind, word: sp.word.clone(), x, w, line })
+        x += w + sp_w
+    }
+    out
+}
+
+priv fn hd_diff_line_count(toks: Vec<HdDiffTok>) -> u64 {
+    if toks.len() == 0 { 0u64 } else { toks[toks.len() - 1].line + 1 }
+}
+
+/// Inline diff: unchanged words in primary ink, removed words muted red with a thin strike on a
+/// soft red pill, added words crisp green on a soft green pill.
+priv fn draw_hd_diff(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, toks: Vec<HdDiffTok>, x0: f32, y0: f32, clip: ui.Rect, pal: Palette) {
+    for t in toks {
+        let ly = y0 + t.line.to_f32() * HD_BODY_LH
+        if ly + HD_BODY_LH < clip.y || ly > clip.y + clip.h { continue }
+        let cy = ly + HD_BODY_LH * 0.5
+        let bx = ui.Rect.new(x0 + t.x, cy - HD_BODY_FONT * 0.5 - 2.5, t.w, HD_BODY_FONT + 5.0)
+        let removed = t.kind is .Removed
+        let ink = match t.kind {
+            DiffKind.Equal => pal.label_primary
+            DiffKind.Removed => pal.diff_removed_ink
+            DiffKind.Added => pal.diff_added_ink
+        }
+        if removed { fill_rect(mut fb, bx, clip, 4.0, pal.diff_removed_fill) }
+        if t.kind is .Added { fill_rect(mut fb, bx, clip, 4.0, pal.diff_added_fill) }
+        // Centered in a wider run so a tight estimate never makes the host ellipsize the word.
+        push_text(mut fb, mut tb, text_line(bx.x - 8.0, cy, bx.w + 16.0, HD_BODY_FONT), clip, t.word, HD_BODY_FONT, if removed { ui.FACE_REGULAR } else { ui.FACE_MEDIUM }, TEXT_ALIGN_CENTER, ink)
+        if removed {
+            let inset = HD_DIFF_PAD + 0.5
+            fill_rect(mut fb, ui.Rect.new(bx.x + inset, cy + 0.5, hex_dsp.f32_max(bx.w - inset * 2.0, 1.0), 1.0), clip, 0.0, color_with_alpha(ink, 0.8))
+        }
+    }
+}
+
+priv fn hd_has_raw_diff(entry: TranscriptEntry) -> bool {
+    entry.detail_loaded && !hd_is_cancelled(entry) && entry.raw_text.trim().len() > 0 && entry.raw_text.trim() != entry.final_text.trim()
+}
+
+priv fn hd_format_bytes(bytes: i64) -> str {
+    if bytes <= 0 { return "Saved" }
+    if bytes < 1024 { return "${bytes} B" }
+    let kb = (bytes + 512) / 1024
+    if kb < 1024 { return "${kb} KB" }
+    let tenths_mb = (bytes + 52_428) / 104_857
+    "${tenths_mb / 10}.${tenths_mb % 10} MB"
+}
+
+priv fn hd_meta_rows(entry: TranscriptEntry) -> Vec<(str, str)> {
+    let rows: Vec<(str, str)> = []
+    rows.push(("Application", app_display_name(entry.app_bundle)))
+    let proc = if entry.cleanup_ms > 0 {
+        "Cleanup v3 · ${entry.cleanup_ms} ms"
+    } else if hd_has_raw_diff(entry) {
+        "Cleaned"
+    } else {
+        "Direct"
+    }
+    rows.push(("Processing", proc))
+    if entry.model_name.len() > 0 {
+        rows.push(("Speech model", model_display_name(entry.model_name)))
+    }
+    if entry.asr_ms > 0 {
+        rows.push(("Latency", "${entry.asr_ms} ms"))
+    }
+    let dur = if entry.duration_ms > 0 {
+        "${format_duration_s(entry.duration_ms)} · ${plural(entry.word_count, "word", "words")}"
+    } else {
+        plural(entry.word_count, "word", "words")
+    }
+    rows.push(("Duration", dur))
+    if entry.audio_path.len() > 0 {
+        rows.push(("Recording", hd_format_bytes(entry.audio_bytes)))
+    }
+    rows
+}
+
+/// Top-right action button `slot` in the detail inspector header:
+/// 0 = delete, 1 = copy, 2 = play/stop, 3 = re-transcribe/undo (packed right-to-left).
+priv fn hist_detail_action_rect(dr: ui.Rect, entry: TranscriptEntry, kind: u64) -> Option<ui.Rect> {
+    let has_wav = entry.audio_path.len() > 0
+    let has_undo = entry.has_undo()
+    let has_re = has_wav || has_undo
+    let idx: i64 = -1
+    let pos: i64 = 0
+    // Rightmost is delete (0), then copy (1), then play (2), then retranscribe/undo (3).
+    if kind == 0 { idx = pos }
+    pos += 1
+    if kind == 1 { idx = pos }
+    pos += 1
+    if has_wav {
+        if kind == 2 { idx = pos }
+        pos += 1
+    }
+    if has_re {
+        if kind == 3 { idx = pos }
+    }
+    if idx < 0 { return .None }
+    let stride = DS_ICON_HIT + DS_SPACE_1
+    let x = dr.x + dr.w - (DS_ICON_HIT - 5.0) - idx.to_f32() * stride
+    .Some(ui.Rect.new(x, dr.y + (23.0 - DS_ICON_HIT) * 0.5, DS_ICON_HIT, DS_ICON_HIT))
+}
+
+priv fn hd_content_height(st: HistoryUiState, entry: TranscriptEntry, dw: f32) -> f32 {
+    let h: f32 = DS_SPACE_1
+    let pn = if hd_diff_active(st, entry) {
+        hd_diff_line_count(hd_diff_layout(hd_diff_spans(st, entry), dw, HD_BODY_FONT))
+    } else {
+        hist_wrap_lines(hd_primary_text(st, entry), dw, HD_BODY_FONT).len()
+    }
+    let pc = if pn > 0 { pn } else { 1u64 }
+    h += pc.to_f32() * HD_BODY_LH
+    if hd_has_raw_diff(entry) && !(st.hist_view_mode is .Raw) {
+        h += DS_SPACE_5 + 16.0 + DS_SPACE_1
+        let rlines = hist_wrap_lines(entry.raw_text, dw, HD_RAW_FONT)
+        h += rlines.len().to_f32() * HD_RAW_LH
+    }
+    let meta = hd_meta_rows(entry)
+    h += DS_SPACE_5 + meta.len().to_f32() * HD_META_ROW_H + DS_SPACE_3
+    h
+}
+
+priv fn clamp_history_detail_scroll(mut st: HistoryUiState) {
+    if !hist_is_split(st.width) || st.entries.len() == 0 || st.selected_idx >= st.entries.len() {
+        st.detail_scroll_y = 0.0
+        return
+    }
+    let dr = hist_detail_rect(st)
+    let body_h = hex_dsp.f32_max(dr.h - HD_HEADER_H, 40.0)
+    let total = hd_content_height(st, st.entries[st.selected_idx], dr.w)
+    let max_s = hex_dsp.f32_max(total - body_h, 0.0)
+    st.detail_scroll_y = hex_dsp.f32_clamp(st.detail_scroll_y, 0.0, max_s)
+}
+
+priv fn history_detail_click(mut st: HistoryUiState, x: f32, y: f32) -> Option<HistoryUiAction> {
+    if !hist_is_split(st.width) || st.entries.len() == 0 || st.selected_idx >= st.entries.len() {
+        return .None
+    }
+    let dr = hist_detail_rect(st)
+    let hit_dr = ui.Rect.new(dr.x, dr.y - 0.5, dr.w + 5.0, dr.h + 0.5)
+    let clip = rect_intersect(hit_dr, page_clip(st.width, st.height))
+    if !rect_contains(clip, x, y) || clip.h < HD_HEADER_H + 0.5 { return .None }
+    let entry = st.entries[st.selected_idx]
+    if hist_detail_action_rect(dr, entry, 0) is .Some(r) && rect_contains(slop(r, 2.0), x, y) {
+        return .Some(.DeleteSelected)
+    }
+    if hist_detail_action_rect(dr, entry, 1) is .Some(r) && rect_contains(slop(r, 2.0), x, y) {
+        return .Some(.CopySelected)
+    }
+    if hist_detail_action_rect(dr, entry, 2) is .Some(r) && rect_contains(slop(r, 2.0), x, y) {
+        return .Some(.PlayAudioRow { index: st.selected_idx })
+    }
+    if hist_detail_action_rect(dr, entry, 3) is .Some(r) && rect_contains(slop(r, 2.0), x, y) {
+        return .Some(.RetranscribeOrUndoRow { index: st.selected_idx })
+    }
+    .None
+}
+
+priv fn draw_history_detail_pane(
+    mut fb: ui.engine.FrameBuffers,
+    mut tb: Vec<u8>,
+    st: HistoryUiState,
+    now_ms: i64,
+    full: ui.Rect,
+    pal: Palette,
+) {
+    if !hist_is_split(st.width) || st.entries.len() == 0 { return }
+    let div_x = hist_divider_x(st.width)
+    let div_top = DS_PAGE_CLIP_Y
+    let div_bot = history_card_bottom(st) + DS_SPACE_2
+    fill_rect(mut fb, ui.Rect.new(div_x, div_top, 0.5, hex_dsp.f32_max(div_bot - div_top, 0.0)), full, 0.0, pal.split_divider)
+
+    let dr = hist_detail_rect(st)
+    if dr.w < 120.0 || dr.h < 80.0 { return }
+    if st.entries.len() == 0 || st.selected_idx >= st.entries.len() {
+        let cy = dr.y + dr.h * 0.42
+        push_text(mut fb, mut tb, text_line(dr.x, cy, dr.w, DS_FONT_SUB), full, "Select a dictation to inspect.", DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_CENTER, pal.label_tertiary)
+        return
+    }
+    let entry = st.entries[st.selected_idx]
+    let cancelled = hd_is_cancelled(entry)
+    let heading = if cancelled { "Cancelled" } else { "Dictation" }
+    let head_col = if cancelled { pal.warning } else { pal.label_primary }
+    push_text(mut fb, mut tb, ui.Rect.new(dr.x, dr.y, dr.w - 116.0, 23.0), full, heading, DS_FONT_TITLE, ui.FACE_SEMIBOLD, TEXT_ALIGN_LEFT, head_col)
+    let age = history_format_age(entry.created_ms, now_ms)
+    let sub = if age.len() > 0 { age } else { app_display_name(entry.app_bundle) }
+    push_text(mut fb, mut tb, ui.Rect.new(dr.x, dr.y + 24.0, dr.w - 116.0, 16.0), full, sub, DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_secondary)
+
+    let hdr_clip = rect_intersect(ui.Rect.new(dr.x, dr.y - 0.5, dr.w + 5.0, HD_HEADER_H + 0.5), page_clip(st.width, st.height))
+    let hptr = if st.pointer.pointer_inside && rect_contains(hdr_clip, st.pointer.hover_x, st.pointer.hover_y) { st.pointer } else { Pointer {} }
+    let just_copied = st.copied_id == entry.id && now_ms < st.copied_until_ms
+    if hist_detail_action_rect(dr, entry, 0) is .Some(r) {
+        draw_icon_action(mut fb, mut tb, r, hdr_clip, "trash", hptr.on(r), pal.label_secondary, pal)
+    }
+    if hist_detail_action_rect(dr, entry, 1) is .Some(r) {
+        draw_icon_action(mut fb, mut tb, r, hdr_clip, if just_copied { "checkmark" } else { "doc.on.doc" }, hptr.on(r), if just_copied { pal.status_ok } else { pal.label_secondary }, pal)
+    }
+    if hist_detail_action_rect(dr, entry, 2) is .Some(r) {
+        let playing = st.playing_id == entry.id
+        draw_icon_action(mut fb, mut tb, r, hdr_clip, if playing { "stop.fill" } else { "play.fill" }, hptr.on(r), if playing { pal.accent } else { pal.label_secondary }, pal)
+    }
+    if hist_detail_action_rect(dr, entry, 3) is .Some(r) {
+        let has_undo = entry.has_undo()
+        draw_icon_action(mut fb, mut tb, r, hdr_clip, if has_undo { "arrow.uturn.backward" } else { "arrow.clockwise" }, hptr.on(r), pal.label_secondary, pal)
+    }
+
+    let body_clip = rect_intersect(ui.Rect.new(dr.x, dr.y + HD_HEADER_H, dr.w, hex_dsp.f32_max(dr.h - HD_HEADER_H, 0.0)), page_clip(st.width, st.height))
+    let y = dr.y + HD_HEADER_H + DS_SPACE_1 - st.detail_scroll_y
+    let dtoks: Vec<HdDiffTok> = if hd_diff_active(st, entry) { hd_diff_layout(hd_diff_spans(st, entry), dr.w, HD_BODY_FONT) } else { [] }
+    let plines = if dtoks.len() > 0 { [] } else { hist_wrap_lines(hd_primary_text(st, entry), dr.w, HD_BODY_FONT) }
+    if dtoks.len() > 0 {
+        draw_hd_diff(mut fb, mut tb, dtoks, dr.x, y, body_clip, pal)
+        y += hd_diff_line_count(dtoks).to_f32() * HD_BODY_LH
+    } else if plines.len() == 0 {
+        push_text(mut fb, mut tb, ui.Rect.new(dr.x, y, dr.w, HD_BODY_LH), body_clip, "(Empty transcript)", HD_BODY_FONT, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_tertiary)
+        y += HD_BODY_LH
+    } else {
+        for line in plines {
+            if y + HD_BODY_LH >= body_clip.y && y <= body_clip.y + body_clip.h {
+                push_text(mut fb, mut tb, ui.Rect.new(dr.x, y, dr.w, HD_BODY_LH), body_clip, line, HD_BODY_FONT, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, pal.label_primary)
+            }
+            y += HD_BODY_LH
+        }
+    }
+
+    if hd_has_raw_diff(entry) && !(st.hist_view_mode is .Raw) {
+        y += DS_SPACE_5
+        push_text(mut fb, mut tb, ui.Rect.new(dr.x, y, dr.w, 16.0), body_clip, "Raw transcript", DS_FONT_CAPTION, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, pal.label_secondary)
+        y += 16.0 + DS_SPACE_1
+        let rlines = hist_wrap_lines(entry.raw_text, dr.w, HD_RAW_FONT)
+        for line in rlines {
+            if y + HD_RAW_LH >= body_clip.y && y <= body_clip.y + body_clip.h {
+                push_text(mut fb, mut tb, ui.Rect.new(dr.x, y, dr.w, HD_RAW_LH), body_clip, line, HD_RAW_FONT, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_secondary)
+            }
+            y += HD_RAW_LH
+        }
+    }
+
+    let meta = hd_meta_rows(entry)
+    y += DS_SPACE_5
+    let key_w: f32 = 118.0
+    for i in 0..meta.len() {
+        let ry = y + i.to_f32() * HD_META_ROW_H
+        if ry + HD_META_ROW_H >= body_clip.y && ry <= body_clip.y + body_clip.h {
+            let (k, v) = meta[i]
+            let cy = ry + HD_META_ROW_H * 0.5
+            push_text(mut fb, mut tb, text_line(dr.x, cy, key_w - DS_SPACE_2, DS_FONT_SUB), body_clip, k, DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_secondary)
+            push_text(mut fb, mut tb, text_line(dr.x + key_w, cy, hex_dsp.f32_max(dr.w - key_w, 40.0), DS_FONT_SUB), body_clip, v, DS_FONT_SUB, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, pal.label_primary)
+            if i + 1 < meta.len() {
+                draw_hairline(mut fb, dr.x, ry + HD_META_ROW_H, dr.w, body_clip, pal.row_sep)
+            }
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn history_empty_clip(st: HistoryUiState, split: bool, show_controls: bool) -> ui.Rect {
+    let card_bot = hist_card_bottom(st)
+    let empty_top = if split && show_controls { hist_list_top(st) } else { DS_PAGE_CLIP_Y }
+    let empty_bot = if split { card_bot + DS_SPACE_2 } else { card_bot }
+    ui.Rect.new(
+        DS_SIDEBAR_W + 1.0,
+        empty_top,
+        hex_dsp.f32_max(st.width - DS_SIDEBAR_W - DS_BODY_INSET - 2.0, 0.0),
+        hex_dsp.f32_max(empty_bot - empty_top, 0.0),
+    )
+}
+
+@budget(max_heap_allocs: 0)
+priv fn history_empty_cy(clip: ui.Rect, show_import: bool) -> f32 {
+    let shift = if show_import { (DS_SPACE_4 + DS_BUTTON_H) * 0.5 } else { 0.0 }
+    clip.y + clip.h * 0.5 + 12.0 - shift
+}
+
+/// Centered "Import from Hex 3" button rect in the empty History state (only when classic Hex data
+/// is cached as present and no search query is active).
+@budget(max_heap_allocs: 0)
+priv fn history_empty_import_rect(st: HistoryUiState) -> Option<ui.Rect> {
+    if st.entries.len() > 0 || st.query.value.len() > 0 || !st.hex_import_available { return .None }
+    let clip = history_empty_clip(st, hist_is_split(st.width), history_show_controls(st))
+    let cy = history_empty_cy(clip, true)
+    let bw = push_button_w("", "Import from Hex 3") + DS_SPACE_3
+    .Some(ui.Rect.new(clip.x + (clip.w - bw) * 0.5, cy + DS_SPACE_6 + 16.0 + DS_SPACE_4, bw, DS_BUTTON_H))
+}
+
+priv fn draw_history_empty_state(
+    mut fb: ui.engine.FrameBuffers,
+    mut tb: Vec<u8>,
+    st: HistoryUiState,
+    snap: SettingsSnap,
+    split: bool,
+    show_controls: bool,
+    has_q: bool,
+    pal: Palette,
+) {
+    let clip = history_empty_clip(st, split, show_controls)
+    let imp = history_empty_import_rect(st)
+    let cy = history_empty_cy(clip, imp is .Some)
+    let headline = if has_q { "No matches" } else { "No transcripts yet" }
+    let sub = if has_q { "Check the spelling or try a different search." } else { "${snap.hotkey.label()} in any app." }
+    draw_empty_state(mut fb, mut tb, clip, cy, clip, if has_q { "magnifyingglass" } else { "waveform" }, headline, sub, pal)
+    if imp is .Some(btn) {
+        draw_push_button(mut fb, mut tb, btn, clip, "", "Import from Hex 3", ButtonTone.Plain, st.pointer.on(btn), pal)
+    }
+}

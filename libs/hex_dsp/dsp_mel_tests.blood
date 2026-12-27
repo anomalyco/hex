@@ -1,0 +1,460 @@
+/// Unit and parity tests for `hex_dsp` FFT, Mel frontend (1T and parallel, mixed-radix),
+/// `MelScratch` bounds, and `KaldiFbank`.
+namespace hex_dsp
+
+test "odd half-FFT preserves both central bins against analytic DFT power" {
+    // With an all-ones window, [1, 0.5, 0, ...] has power 1.25 + cos(2*pi*k/N).
+    // Two one-hot filter rows expose the distinct k=2 and k=3 bins for N=10.
+    let cfg = MelConfig.whisper(2)
+    cfg.n_fft = 10
+    cfg.win_length = 10
+    cfg.hop_length = 10
+    cfg.pad_mode = 2
+    cfg.normalize = 2
+    let window = make_vec_f32(10, 1.0)
+    let bank = make_vec_f32(12, 0.0)
+    bank[2] = 1.0
+    bank[6 + 3] = 1.0
+    let .Some(fe) = MelFrontend.new_with_options(
+        cfg, 1.5, 0.0, 0.0, window.view_of(), bank.view_of(),
+    ) else {
+        assert false
+        return
+    }
+    let pcm = make_vec_f32(10, 0.0)
+    pcm[0] = 1.0
+    pcm[1] = 0.5
+    let sc = MelScratch.new(10, 10)
+    provide { Arena } {
+        let out: [f32] = std.slice.new<f32>(2, 0.0)
+        let shape = fe.compute_into(pcm.view_of(), mut sc, mut out)
+        assert shape == .Some(MelShape { n_mels: 2, n_frames: 1 })
+        for i in 0..2u64 {
+            let power = 1.25 + std.f64.cos(MEL_TWO_PI * (i + 2).to_f64() / 10.0)
+            assert approx(out[i], std.f64.ln(power + MEL_LOG_EPS).to_f32(), 1.0e-5)
+        }
+    }
+}
+
+test "mel frontend builds sparse Slaney bank and matches Parakeet 0.6B oracle values" {
+    let cfg = MelConfig.parakeet()
+    let .Some(fe) = MelFrontend.new(cfg) else {
+        assert false
+        return
+    }
+    assert fe.stft_frames_for(16_000) == 101
+    assert fe.out_frames_for(16_000) == 101
+    // Sparse filterbank skips >97% of the 128 x 257 = 32,896 dense matrix entries.
+    assert fe.sparse_weight_count() > 200 && fe.sparse_weight_count() < 1_000
+
+    // Deterministic 1 s chirp + sine + LCG noise matching oracle.cpp exact generator.
+    let n: u64 = 16_000
+    let pcm: Vec<f32> = Vec.with_capacity(n)
+    let seed: u32 = 123_456_789
+    for i in 0..n {
+        let next = ((seed.to_u64() * 1_664_525) + 1_013_904_223) & 0xffff_ffff
+        seed = next.to_u32()
+        let noise = ((seed >> 8).to_f32() / 16_777_216.0 * 2.0 - 1.0) * 0.05
+        let t = i.to_f64() / 16_000.0
+        let f = 220.0 + 1_800.0 * t
+        let tone = (0.4 * std.f64.sin(MEL_TWO_PI * f * t) + 0.25 * std.f64.sin(MEL_TWO_PI * 440.0 * t)).to_f32()
+        pcm.push(tone + noise)
+    }
+
+    let sc = MelScratch.new(n, 512)
+    let total: u64 = 128 * 101
+    let shape = provide { Arena } {
+        let out: [f32] = std.slice.new<f32>(total, 0.0)
+        let sh = fe.compute_into(pcm.view_of(), mut sc, mut out)
+        // Oracle values dumped by anomalyco/transcribe.cpp (Accelerate vDSP + cblas_sgemm):
+        //   m[0,0]=4.21824598  m[0,1]=1.84057951  m[64,5]=0.21054290  m[127,100]=-0.07538959
+        assert approx(out[0], 4.21824598, 0.0002)
+        assert approx(out[1], 1.84057951, 0.0002)
+        assert approx(out[64 * 101 + 5], 0.21054290, 0.0002)
+        assert approx(out[127 * 101 + 100], -0.07538959, 0.0002)
+        sh
+    }
+    assert shape == .Some(MelShape { n_mels: 128, n_frames: 101 })
+}
+
+test "mel frontend supports Constant trailing mask and Whisper PerUtterance mode" {
+    let cfg = MelConfig.parakeet()
+    cfg.pad_mode = 1
+    let .Some(fe_c) = MelFrontend.new(cfg) else {
+        assert false
+        return
+    }
+    let pcm: Vec<f32> = Vec.with_capacity(1_600)
+    for i in 0..1_600 {
+        pcm.push(std.f32.sin(0.1 * i.to_f32()) * 0.3)
+    }
+    let sc = MelScratch.new(1_600, 512)
+    provide { Arena } {
+        let out: [f32] = std.slice.new<f32>(128 * 11, 9.0)
+        let sh = fe_c.compute_into(pcm.view_of(), mut sc, mut out)
+        assert sh == .Some(MelShape { n_mels: 128, n_frames: 11 })
+        // Last frame (index 10) must be masked to exact 0.0 for pad_mode = Constant.
+        assert out[10] == 0.0
+        assert out[64 * 11 + 10] == 0.0
+        assert out[127 * 11 + 10] == 0.0
+    }
+
+    let wcfg = MelConfig.parakeet()
+    wcfg.normalize = 1
+    wcfg.window_type = 1
+    wcfg.pre_emphasis = 0.0
+    let .Some(fe_w) = MelFrontend.new(wcfg) else {
+        assert false
+        return
+    }
+    assert fe_w.out_frames_for(1_600) == 10
+    provide { Arena } {
+        let out: [f32] = std.slice.new<f32>(128 * 10, 0.0)
+        let sh = fe_w.compute_into(pcm.view_of(), mut sc, mut out)
+        assert sh == .Some(MelShape { n_mels: 128, n_frames: 10 })
+    }
+}
+
+test "mel frontend: rejects invalid configs, scrubs NaN & avoids silent-bin f32 cancellation" {
+    let bad = MelConfig.parakeet()
+    bad.f_max = bad.f_min
+    assert MelFrontend.new(bad) is .None
+    bad.f_max = std.f32.from_bits(0x7fc0_0000)
+    assert MelFrontend.new(bad) is .None
+    let bad2 = MelConfig.parakeet()
+    bad2.pad_mode = 9
+    assert MelFrontend.new(bad2) is .None
+
+    let .Some(fe) = MelFrontend.new(MelConfig.parakeet()) else {
+        assert false
+        return
+    }
+    // Near-silent constant buffer where x*inv + (-mean*inv) in f32 suffered +-0.125 error!
+    let quiet = make_vec_f32(1_600, 0.0)
+    quiet[10] = std.f32.from_bits(0x7fc0_0000) // inject NaN to prove sanitization
+    let sc = MelScratch.new(1_600, 512)
+    provide { Arena } {
+        let out: [f32] = std.slice.new<f32>(128 * 11, 9.0)
+        let sh = fe.compute_into(quiet.view_of(), mut sc, mut out)
+        assert sh == .Some(MelShape { n_mels: 128, n_frames: 11 })
+        let total_q: u64 = 128 * 11
+        for i in 0..total_q {
+            assert f32_is_finite(out[i])
+            assert std.f32.abs(out[i]) < 0.0001
+        }
+    }
+}
+
+test "mel 1T and parallel parity with custom hop, >256 bins, partial tile, and MelScratch.for_frontend" {
+    let cfg = MelConfig {
+        sample_rate: 16_000u32,
+        num_mels: 260u32,
+        n_fft: 1_024u32,
+        win_length: 800u32,
+        hop_length: 128u32,
+        pad_mode: 0u32,
+        window_type: 0u32,
+        normalize: 0u32,
+        pre_emphasis: 0.97f32,
+        f_min: 0.0f32,
+        f_max: 8_000.0f32,
+        nemo_seq_len_ceil: 0u32,
+    }
+    let .Some(fe) = MelFrontend.new(cfg) else {
+        assert false
+        return
+    }
+    // 20_800 / 128 + 1 = 163 frames (>= 160 parallel threshold, prime so final tile and 4x lane are partial).
+    let n: u64 = 20_800
+    let nf = fe.out_frames_for(n)
+    assert nf == 163
+    let pcm: Vec<f32> = Vec.with_capacity(n)
+    let seed: u32 = 98_765_431u32
+    for i in 0..n {
+        let next = ((seed.to_u64() * 1_664_525) + 1_013_904_223) & 0xffff_ffff
+        seed = next.to_u32()
+        let noise = ((seed >> 8).to_f32() / 16_777_216.0f32 * 2.0f32 - 1.0f32) * 0.06f32
+        let t = i.to_f64() / 16_000.0
+        let tone = (0.4 * std.f64.sin(MEL_TWO_PI * 440.0 * t) + 0.2 * std.f64.sin(MEL_TWO_PI * 1_760.0 * t)).to_f32()
+        pcm.push(tone + noise)
+    }
+    let sc1 = MelScratch.for_frontend(fe, n)
+    let sc2 = MelScratch.for_frontend(fe, n)
+    let pad0 = sc1.padded.len()
+    let tile0 = sc1.tile_vals.len()
+    let row0 = sc1.row_ref.len()
+    let total = 260 * nf
+    assert tile0 == total && row0 == 260
+    assert sc1.row_sum.len() == row0 && sc1.row_sq.len() == row0
+    assert sc2.padded.len() == pad0 && sc2.tile_vals.len() == tile0 && sc2.row_ref.len() == row0
+    let ok = provide { Arena, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let o1: [f32] = std.slice.new<f32>(total, 0.0f32)
+        let o2: [f32] = std.slice.new<f32>(total, 0.0f32)
+        let s1 = fe.compute_into(pcm.view_of(), mut sc1, mut o1)
+        let s2 = fe.compute_into_parallel(pcm.view_of(), mut sc2, mut o2)
+        let max_d: f32 = 0.0f32
+        for i in 0..total {
+            let d = o1[i] - o2[i]
+            let ad = if d < 0.0f32 { -d } else { d }
+            if ad > max_d { max_d = ad }
+        }
+        let expect: Option<MelShape> = .Some(MelShape { n_mels: 260u32, n_frames: nf.to_u32() })
+        s1 == expect && s2 == expect && max_d < 1.0e-5f32
+    }
+    assert ok
+    assert sc1.padded.len() == pad0 && sc1.tile_vals.len() == tile0 && sc1.row_ref.len() == row0
+    assert sc2.padded.len() == pad0 && sc2.tile_vals.len() == tile0 && sc2.row_ref.len() == row0
+    assert sc1.row_sum.len() == row0 && sc1.row_sq.len() == row0
+    assert sc2.row_sum.len() == row0 && sc2.row_sq.len() == row0
+}
+
+test "MelScratch.for_frontend_capped bounds adversarial tile_vals allocation" {
+    let cfg = MelConfig {
+        sample_rate: 16_000u32, num_mels: 4_096u32, n_fft: 4u32, win_length: 4u32, hop_length: 1u32,
+        pad_mode: 0u32, window_type: 0u32, normalize: 0u32, pre_emphasis: 0.0f32,
+        f_min: 0.0f32, f_max: 8_000.0f32, nemo_seq_len_ceil: 0u32,
+    }
+    let .Some(fe) = MelFrontend.new(cfg) else {
+        assert false
+        return
+    }
+    let sc = MelScratch.for_frontend_capped(fe, 480_000, MEL_SCRATCH_INIT_MAX_TILE_ELEMS)
+    assert sc.tile_vals.len() <= 4_194_304 && sc.tile_vals.len() == MEL_SCRATCH_INIT_MAX_TILE_ELEMS
+    assert sc.padded.len() == 480_008 && sc.row_ref.len() == 4_096
+    let sc_below = MelScratch.for_frontend_capped(fe, 1, 10_000)
+    assert sc_below.tile_vals.len() == 8_192
+    let sc_zero = MelScratch.for_frontend_capped(fe, 10, 0)
+    assert sc_zero.tile_vals.len() == 0
+}
+
+test "MelFrontend.compute_into_parallel matches 1T compute_into on 3s Parakeet & Whisper" {
+    let n: u64 = 48_000 // 3.0s -> 301 Parakeet frames (> 192 parallel threshold)
+    let pcm: Vec<f32> = Vec.with_capacity(n)
+    let seed: u64 = 0x1234_5678
+    for i in 0..n {
+        seed = lcg_next(seed)
+        let noise = (((seed >> 40) & 255).to_f32() / 128.0 - 1.0) * 0.08
+        let tone = 0.4 * std.f64.sin(MEL_TWO_PI * 330.0 * i.to_f64() / 16_000.0).to_f32()
+        pcm.push(tone + noise)
+    }
+    let .Some(fe) = MelFrontend.new(MelConfig.parakeet()) else {
+        assert false
+        return
+    }
+    let sc1 = MelScratch.new(n, 512)
+    let sc2 = MelScratch.new(n, 512)
+    let nf = fe.out_frames_for(n)
+    assert sc2.tile_vals.len() >= 128 * nf
+    let ok_p = provide { Arena, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let o1: [f32] = std.slice.new<f32>(128 * nf, 0.0)
+        let o2: [f32] = std.slice.new<f32>(128 * nf, 0.0)
+        let s1 = fe.compute_into(pcm.view_of(), mut sc1, mut o1)
+        let s2 = fe.compute_into_parallel(pcm.view_of(), mut sc2, mut o2)
+        let max_d: f32 = 0.0
+        for i in 0..(128 * nf) {
+            let d = o1[i] - o2[i]
+            let ad = if d < 0.0 { -d } else { d }
+            if ad > max_d { max_d = ad }
+        }
+        (s1 is .Some) && (s2 is .Some) && max_d < 1.0e-5
+    }
+    assert ok_p
+
+    let wcfg = MelConfig {
+        sample_rate: 16_000u32, num_mels: 80u32, n_fft: 512u32, win_length: 400u32, hop_length: 160u32,
+        pad_mode: 0u32, window_type: 1u32, normalize: 1u32, pre_emphasis: 0.0, f_min: 0.0, f_max: 8_000.0,
+        nemo_seq_len_ceil: 0u32,
+    }
+    let .Some(wfe) = MelFrontend.new(wcfg) else {
+        assert false
+        return
+    }
+    let wnf = wfe.out_frames_for(n)
+    let ok_w = provide { Arena, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let o1: [f32] = std.slice.new<f32>(80 * wnf, 0.0)
+        let o2: [f32] = std.slice.new<f32>(80 * wnf, 0.0)
+        let s1 = wfe.compute_into(pcm.view_of(), mut sc1, mut o1)
+        let s2 = wfe.compute_into_parallel(pcm.view_of(), mut sc2, mut o2)
+        let max_d: f32 = 0.0
+        for i in 0..(80 * wnf) {
+            let d = o1[i] - o2[i]
+            let ad = if d < 0.0 { -d } else { d }
+            if ad > max_d { max_d = ad }
+        }
+        (s1 is .Some) && (s2 is .Some) && max_d < 1.0e-6
+    }
+    assert ok_w
+}
+
+test "mixed-radix n_fft=400 Whisper, Voxtral Global, SpeechBrain SentenceMean & GGUF KV/vocab loader" {
+    let n: u64 = 48_000
+    let pcm: Vec<f32> = Vec.with_capacity(n)
+    for i in 0..n {
+        let t = i.to_f64() / 16_000.0
+        pcm.push((0.35 * std.f64.sin(MEL_TWO_PI * 440.0 * t) + 0.15 * std.f64.sin(MEL_TWO_PI * 1320.0 * t)).to_f32())
+    }
+    // 1. Exact native Whisper n_fft=400: 1T == MT parallel parity
+    let .Some(wfe) = MelFrontend.new(MelConfig.whisper(80u32)) else {
+        assert false
+        return
+    }
+    assert wfe.use_mixed && wfe.out_frames_for(n) == 300
+    let sc = MelScratch.new(n, 400)
+    let ok_mix = provide { Arena, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let o1: [f32] = std.slice.new<f32>(80 * 300, 0.0)
+        let o2: [f32] = std.slice.new<f32>(80 * 300, 0.0)
+        let s1 = wfe.compute_into(pcm.view_of(), mut sc, mut o1)
+        let s2 = wfe.compute_into_parallel(pcm.view_of(), mut sc, mut o2)
+        let max_d: f32 = 0.0
+        for i in 0..(80u64 * 300) {
+            let d = o1[i] - o2[i]
+            let ad = if d < 0.0 { -d } else { d }
+            if ad > max_d { max_d = ad }
+        }
+        (s1 is .Some) && (s2 is .Some) && max_d < 1.0e-6
+    }
+    assert ok_mix
+
+    // 2. Voxtral Global (normalize=3) & SpeechBrain SentenceMean (normalize=4) 1T == MT parity
+    let .Some(vfe) = MelFrontend.new(MelConfig.voxtral(80u32)) else {
+        assert false
+        return
+    }
+    let sb_cfg = MelConfig {
+        sample_rate: 16_000u32, num_mels: 80u32, n_fft: 400u32, win_length: 400u32, hop_length: 160u32,
+        pad_mode: 0u32, window_type: 2u32, normalize: 4u32, pre_emphasis: 0.0, f_min: 0.0, f_max: 8_000.0,
+        nemo_seq_len_ceil: 0u32,
+    }
+    let empty: Vec<f32> = []
+    let .Some(sb) = MelFrontend.new_with_options(sb_cfg, 1.5, 1.0e-10, 80.0, empty.view_of(), empty.view_of()) else {
+        assert false
+        return
+    }
+    let ok_modes = provide { Arena, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let a1: [f32] = std.slice.new<f32>(80 * 300, 0.0)
+        let a2: [f32] = std.slice.new<f32>(80 * 300, 0.0)
+        let _ = vfe.compute_into(pcm.view_of(), mut sc, mut a1)
+        let _ = vfe.compute_into_parallel(pcm.view_of(), mut sc, mut a2)
+        let md1: f32 = 0.0
+        for i in 0..(80u64 * 300) {
+            let d = a1[i] - a2[i]
+            let ad = if d < 0.0 { -d } else { d }
+            if ad > md1 { md1 = ad }
+        }
+        let b1: [f32] = std.slice.new<f32>(80 * 301, 0.0)
+        let b2: [f32] = std.slice.new<f32>(80 * 301, 0.0)
+        let _ = sb.compute_into(pcm.view_of(), mut sc, mut b1)
+        let _ = sb.compute_into_parallel(pcm.view_of(), mut sc, mut b2)
+        let md2: f32 = 0.0
+        for i in 0..(80u64 * 301) {
+            let d = b1[i] - b2[i]
+            let ad = if d < 0.0 { -d } else { d }
+            if ad > md2 { md2 = ad }
+        }
+        md1 < 1.0e-6 && md2 < 1.0e-5
+    }
+    assert ok_modes
+
+    // 3. Synthetic GGUF with stt.frontend.* + tokenizer.ggml.tokens -> auto-build MelConfig & TokenVocab
+    let g: Vec<u8> = []
+    push_u32(mut g, GGUF_MAGIC_LE)
+    push_u32(mut g, 3u32)
+    push_u64(mut g, 0)
+    push_u64(mut g, 5)
+    push_gguf_str(mut g, "stt.frontend.num_mels")
+    push_u32(mut g, GGUF_TYPE_UINT32)
+    push_u32(mut g, 128u32)
+    push_gguf_str(mut g, "stt.frontend.n_fft")
+    push_u32(mut g, GGUF_TYPE_UINT32)
+    push_u32(mut g, 400u32)
+    push_gguf_str(mut g, "stt.frontend.window")
+    push_u32(mut g, GGUF_TYPE_STRING)
+    push_gguf_str(mut g, "hann_periodic")
+    push_gguf_str(mut g, "stt.frontend.normalize")
+    push_u32(mut g, GGUF_TYPE_STRING)
+    push_gguf_str(mut g, "per_utterance")
+    push_gguf_str(mut g, "tokenizer.ggml.tokens")
+    push_u32(mut g, GGUF_TYPE_ARRAY)
+    push_u32(mut g, GGUF_TYPE_STRING)
+    push_u64(mut g, 2)
+    push_gguf_str(mut g, "<unk>")
+    push_gguf_str(mut g, "hello")
+    let .Some(mc) = gguf_read_mel_config(g.view_of()) else {
+        assert false
+        return
+    }
+    assert mc.num_mels == 128u32 && mc.n_fft == 400u32 && mc.window_type == 1u32 && mc.normalize == 1u32
+    let .Some(voc) = gguf_load_vocab(g.view_of()) else {
+        assert false
+        return
+    }
+    assert voc.len() == 2
+    let toks: Vec<u32> = [0u32, 1u32]
+    let ok_v = provide { Arena } {
+        let out: [u8] = std.slice.new<u8>(16, 0u8)
+        let nw = voc.decode(toks.view_of(), false, mut out)
+        bytes_eq_str(out, nw, "hello")
+    }
+    assert ok_v
+}
+
+test "KaldiFbank SenseVoice output shape, finite values & CMVN affine scaling" {
+    let empty: Vec<f32> = []
+    let .Some(kf) = KaldiFbank.new(KaldiConfig.sensevoice(), empty.view_of(), empty.view_of()) else {
+        assert false
+        return
+    }
+    // 1.0s (16,000 samples): T_frames = 1 + (16000 - 400)/160 = 98, T_lfr = ceil(98/6) = 17, d_input = 560
+    assert kf.out_frames_for(16_000) == 17 && kf.d_input == 560
+    let pcm: Vec<f32> = Vec.with_capacity(16_000)
+    for i in 0..16_000u64 {
+        pcm.push((0.25 * std.f64.sin(MEL_TWO_PI * 440.0 * i.to_f64() / 16_000.0)).to_f32())
+    }
+    let shift: Vec<f32> = Vec.with_capacity(560)
+    let scale: Vec<f32> = Vec.with_capacity(560)
+    for _ in 0..560u64 {
+        shift.push(2.0)
+        scale.push(0.5)
+    }
+    let cfg_c = KaldiConfig.sensevoice()
+    cfg_c.apply_cmvn = 1u32
+    let .Some(kfc) = KaldiFbank.new(cfg_c, shift.view_of(), scale.view_of()) else {
+        assert false
+        return
+    }
+    let ok = provide { Arena, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let o1: [f32] = std.slice.new<f32>(17 * 560, 0.0)
+        let o2: [f32] = std.slice.new<f32>(17 * 560, 0.0)
+        let n1 = kf.compute_into(pcm.view_of(), mut o1)
+        let n2 = kfc.compute_into(pcm.view_of(), mut o2)
+        let d = (o1[0] + 2.0) * 0.5 - o2[0]
+        let ad = if d < 0.0 { -d } else { d }
+        n1 == 17 && n2 == 17 && std.f32.is_finite(o1[0]) && ad < 1.0e-5
+    }
+    assert ok
+}
+
+test "MelFrontend.compute_into_parallel matches 1T on NaN/Inf with pre-emphasis" {
+    let n: u64 = 32_000
+    let pcm: Vec<f32> = Vec.with_capacity(n)
+    for i in 0..n { pcm.push(0.25f32 + ((i & 7).to_f32() - 3.5f32) * 0.05f32) }
+    pcm[8000] = 0.0f32 / 0.0f32
+    pcm[8005] = 1.0f32 / 0.0f32
+    pcm[12000] = 0.0f32 / 0.0f32
+    pcm[12001] = -1.0f32 / 0.0f32
+    let sc = MelScratch.new(n, 512)
+    let ok = match MelFrontend.new(MelConfig.parakeet()) {
+        .None => false
+        .Some(fe) => provide { Arena, std.tasks.Tasks = std.tasks.PoolTasks } {
+            let total = 128 * fe.out_frames_for(n)
+            let o1: [f32] = std.slice.new<f32>(total, 0.0)
+            let o2: [f32] = std.slice.new<f32>(total, 0.0)
+            let s1 = fe.compute_into(pcm.view_of(), mut sc, mut o1)
+            let s2 = fe.compute_into_parallel(pcm.view_of(), mut sc, mut o2)
+            let good = (s1 is .Some) && (s2 is .Some)
+            for i in 0..total { if !std.f32.is_finite(o2[i]) || !(std.f32.abs(o1[i] - o2[i]) <= 1.0e-5f32) { good = false } }
+            good
+        }
+    }
+    assert ok
+}

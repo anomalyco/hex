@@ -1,0 +1,598 @@
+/// Live menu bar synchronization (dirty-diffed) and action dispatcher for `NSStatusItem`.
+namespace hex
+
+@derive(Eq, Show)
+priv struct RecentCaptureTagSlot {
+    is_recording: bool = false
+    path: str = ""
+}
+
+priv struct LiveStatusState {
+    last_spec: str = ""
+    last_title: str = ""
+    recording: bool = false
+    recording_screen: bool = false
+    offer: bool = false
+    paused: bool = false
+    last_timer_sec: Option<u64> = .None
+    last_refresh_ns: u64 = 0
+    recents_dirty: bool = false
+    captures_dirty: bool = false
+    cap_enabled: bool = true
+    cap_root: str = ""
+    cap_shots_mtime_ns: u64 = 0
+    cap_recs_mtime_ns: u64 = 0
+    cap_cache_valid: bool = false
+    cap_last_scan_ns: u64 = 0
+    cap_rows_rev: u64 = 0
+    cap_saw_needs_refresh: bool = false
+    recent_captures: Vec<RecentCaptureMenuEntry> = []
+    recent_tag_slots: Vec<RecentCaptureTagSlot> = []
+    recent_tag_next: u64 = 0
+    recent_texts: Vec<str> = []
+    model_names: Vec<str> = []
+    model_paths: Vec<str> = []
+    active_model_idx: Option<u64> = .None
+    mic_names: Vec<str> = []
+    mic_uids: Vec<str> = []
+    active_mic_idx: Option<u64> = .None
+    upcoming_urls: Vec<str> = []
+}
+
+pub fn LiveStatusState.new() -> LiveStatusState {
+    LiveStatusState {}
+}
+
+priv fn status_dir_mtime_ns(dir: str) -> u64 needs { std.sys.Fs } {
+    if dir.len() == 0 { return 0u64 }
+    try {
+        let st = std.sys.Fs.stat(dir)?
+        if (st.kind is std.sys.FileKind.Dir) && st.modified.ns > 0 { st.modified.ns.to_u64() } else { 0u64 }
+    } catch {
+        std.sys.IoError { .. } => 0u64
+    }
+}
+
+priv fn clone_recent_captures(xs: [RecentCaptureMenuEntry]) -> Vec<RecentCaptureMenuEntry> {
+    let out: Vec<RecentCaptureMenuEntry> = Vec.with_capacity(xs.len())
+    for i in 0..xs.len() {
+        out.push(RecentCaptureMenuEntry {
+            is_recording: xs[i].is_recording,
+            path: xs[i].path.clone(),
+            title: xs[i].title.clone(),
+            meta: xs[i].meta.clone(),
+            tag_slot: xs[i].tag_slot,
+        })
+    }
+    out
+}
+
+priv fn recent_captures_eq(a: [RecentCaptureMenuEntry], b: [RecentCaptureMenuEntry]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i].is_recording != b[i].is_recording
+            || a[i].path != b[i].path
+            || a[i].title != b[i].title
+            || a[i].meta != b[i].meta
+        {
+            return false
+        }
+    }
+    true
+}
+
+priv fn status_alloc_recent_slot(mut st: LiveStatusState, path: str, kind: CaptureKind) -> u64 {
+    if st.recent_tag_slots.len() < RECENT_CAPTURE_TAG_SLOTS {
+        st.recent_tag_slots.reserve(RECENT_CAPTURE_TAG_SLOTS - st.recent_tag_slots.len())
+        while st.recent_tag_slots.len() < RECENT_CAPTURE_TAG_SLOTS {
+            st.recent_tag_slots.push(RecentCaptureTagSlot {})
+        }
+    }
+    let slot = st.recent_tag_next % RECENT_CAPTURE_TAG_SLOTS
+    st.recent_tag_next += 1
+    st.recent_tag_slots[slot] = RecentCaptureTagSlot {
+        is_recording: kind is .Recording,
+        path: path.clone(),
+    }
+    slot
+}
+
+/// Assigns fresh monotonic ring-buffer tag slots so clicks on an open menu stay bound to its rows.
+priv fn status_assign_recent_captures(mut st: LiveStatusState, move next_in: Vec<RecentCaptureMenuEntry>) {
+    let next = move next_in
+    let lim = if next.len() > MAX_RECENT_CAPTURES { MAX_RECENT_CAPTURES } else { next.len() }
+    for i in 0..lim {
+        let kind = if next[i].is_recording { CaptureKind.Recording } else { CaptureKind.Screenshot }
+        let slot = status_alloc_recent_slot(mut st, next[i].path, kind)
+        next[i].tag_slot = .Some(slot)
+    }
+    st.recent_captures = move next
+}
+
+/// Resolves a recent-capture menu tag slot from the ring buffer, or returns `.None` when empty.
+priv fn status_lookup_recent_capture(st: LiveStatusState, slot: u64) -> Option<RecentCaptureTagSlot> {
+    if slot >= st.recent_tag_slots.len() { return .None }
+    if st.recent_tag_slots[slot].path.len() == 0 { return .None }
+    .Some(RecentCaptureTagSlot {
+        is_recording: st.recent_tag_slots[slot].is_recording,
+        path: st.recent_tag_slots[slot].path.clone(),
+    })
+}
+
+/// Refreshes the cached top-3 recent captures using directory mtime and revision checks.
+/// Never scans disk during active dictation or transcription frames.
+priv fn refresh_menu_recent_captures(mut app: LiveRuntime, now_ns: u64) needs { std.sys.Fs } {
+    if app.status == 0 { return }
+    if !(app.hud.mode is .Hidden) || app.machine.is_active() { return }
+    let enabled = app.capture.settings.enabled
+    if !enabled {
+        if app.menu.cap_enabled || app.menu.recent_captures.len() > 0 {
+            app.menu.recent_captures = []
+            app.menu.cap_enabled = false
+            app.menu.cap_cache_valid = false
+            app.menu.captures_dirty = true
+        }
+        return
+    }
+    let root = capture_root_dir(app.capture)
+    let needs_ref = app.history.captures.needs_refresh
+    let newly_dirty = needs_ref && !app.menu.cap_saw_needs_refresh
+    app.menu.cap_saw_needs_refresh = needs_ref
+    let rows_rev = app.history.captures.rows_rev
+    let force = !app.menu.cap_cache_valid
+        || !app.menu.cap_enabled
+        || newly_dirty
+        || app.menu.cap_root != root
+        || app.menu.cap_rows_rev != rows_rev
+        || app.menu.last_refresh_ns == 0
+        || app.menu.cap_last_scan_ns == 0
+        || now_ns < app.menu.cap_last_scan_ns
+        || (now_ns - app.menu.cap_last_scan_ns) >= 1_000_000_000
+    if !force { return }
+    app.menu.cap_last_scan_ns = now_ns
+    if !app.menu.cap_enabled {
+        app.menu.cap_enabled = true
+        app.menu.captures_dirty = true
+    }
+    let shots_dir = capture_default_dir(root, .Screenshot)
+    let recs_dir = capture_default_dir(root, .Recording)
+    let shots_m = status_dir_mtime_ns(shots_dir)
+    let recs_m = status_dir_mtime_ns(recs_dir)
+    if app.menu.cap_cache_valid
+        && app.menu.cap_root == root
+        && app.menu.cap_rows_rev == rows_rev
+        && app.menu.cap_shots_mtime_ns == shots_m
+        && app.menu.cap_recs_mtime_ns == recs_m
+    {
+        return
+    }
+    let items = capture_list_files(shots_dir, recs_dir, MAX_RECENT_CAPTURES)
+    let next: Vec<RecentCaptureMenuEntry> = Vec.with_capacity(items.len())
+    for i in 0..items.len() {
+        let kind = items[i].kind
+        next.push(RecentCaptureMenuEntry {
+            is_recording: kind is .Recording,
+            path: items[i].path.clone(),
+            title: format_recent_capture_title(items[i].name, kind),
+            meta: format_recent_capture_meta(items[i].name, kind, items[i].size_bytes),
+        })
+    }
+    let changed = !recent_captures_eq(app.menu.recent_captures.view_of(), next.view_of())
+    app.menu.cap_root = root
+    app.menu.cap_shots_mtime_ns = shots_m
+    app.menu.cap_recs_mtime_ns = recs_m
+    app.menu.cap_rows_rev = rows_rev
+    app.menu.cap_cache_valid = true
+    if changed {
+        status_assign_recent_captures(mut app.menu, move next)
+        app.menu.captures_dirty = true
+    }
+}
+
+priv fn status_open_capture_path(mut app: LiveRuntime, path: str, kind: CaptureKind)
+    needs { ui.WindowHost, hex_host.StatusHost, hex_host.PasteHost, std.sys.Fs }
+{
+    if kind is .Screenshot || kind is .Recording {
+        open_live_capture_or_editor(mut app, path)
+    } else {
+        let _ = host_reveal_path(path, true)
+    }
+}
+
+priv fn status_open_capture_folder(cap: LiveCaptureRuntime, kind: CaptureKind) needs { std.sys.Fs, hex_host.PasteHost } {
+    let dir = capture_default_dir(capture_root_dir(cap), kind)
+    let _ = try {
+        std.sys.Fs.make_dir_all(dir)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    let _ = host_reveal_path(dir, false)
+}
+
+/// Initializes Launch at Login at startup, reconciles async toggles once the worker finishes
+/// (even while the companion window is closed), and checks external System Settings changes every 30 s.
+priv fn reconcile_login_item(mut ls: LiveSettings, mut menu: LiveStatusState, mut hist: HistoryUiState, now_ns: u64) needs { hex_host.PasteHost } {
+    if !ls.login_init_done {
+        ls.login_init_done = true
+        ls.login_checked_ns = now_ns
+        let raw = host_login_item_raw()
+        ls.login_available = raw != 3u64
+        let cur = raw == 1u64 || raw == 5u64
+        if cur != ls.login_enabled {
+            ls.login_enabled = cur
+            menu.last_refresh_ns = 0
+            hist.dirty = true
+        }
+        return
+    }
+    if ls.login_sync_pending {
+        let raw = host_login_item_raw()
+        if raw >= 4u64 { return }
+        ls.login_sync_pending = false
+        ls.login_checked_ns = now_ns
+        let actual = raw == 1u64
+        if actual != ls.login_enabled {
+            ls.login_enabled = actual
+            menu.last_refresh_ns = 0
+            hist.dirty = true
+        }
+        return
+    }
+    if now_ns >= ls.login_checked_ns + 30_000_000_000 {
+        ls.login_checked_ns = now_ns
+        let raw = host_login_item_raw()
+        if raw < 4u64 {
+            let actual = raw == 1u64
+            if actual != ls.login_enabled {
+                ls.login_enabled = actual
+                menu.last_refresh_ns = 0
+                hist.dirty = true
+            }
+        }
+    }
+}
+
+/// Rebuilds the native macOS menu bar dropdown only when its declarative spec actually changes.
+priv fn sync_live_status_menu(
+    status: u64,
+    now_ns: u64,
+    mode: HudMode,
+    ls: LiveSettings,
+    swap: WarmModelPool,
+    audio: AudioPipeline,
+    meetings: LiveMeetingRuntime,
+    recording_screen: bool,
+    mut st: LiveStatusState,
+    mut db: bsqlite.Database,
+) needs { hex_host.AsrHost, hex_host.StatusHost, hex_host.AudioHost, hex_host.PasteHost, std.sys.Fs } {
+    if status == 0 { return }
+    // Never scan devices/FS/DB during active dictation or transcription frames.
+    if mode is .Listening || mode is .Processing { return }
+    let recording = meetings.menu_state is .Recording
+    let offer = meetings.active_offer is .Some && meetings.menu_state is .Idle
+    let paused = ls.pause.is_suspended()
+    let screen_elapsed_ms: u64 = if recording_screen { host_screen_rec_elapsed_ms() } else { 0u64 }
+    let meeting_elapsed_ms: u64 = match meetings.menu_state {
+        MeetingMenuState.Recording { started_at_ms, .. } => {
+            let now_ms = host_epoch_ms().to_u64()
+            if now_ms > started_at_ms { now_ms - started_at_ms } else { 0u64 }
+        }
+        _ => 0u64
+    }
+    let active_timer_sec: Option<u64> = if recording_screen {
+        .Some(screen_elapsed_ms / 1_000u64)
+    } else if recording {
+        .Some(meeting_elapsed_ms / 1_000u64)
+    } else {
+        .None
+    }
+    let timer_ticked = st.last_timer_sec != active_timer_sec
+    st.last_timer_sec = active_timer_sec
+
+    let show_meeting_ind = recording && meetings.settings.show_recording_indicator && !ls.labs.hide_meeting_menu_bar_timer
+    let changed = st.recording != recording
+        || st.recording_screen != recording_screen
+        || st.offer != offer
+        || st.paused != paused
+    if mode is .Hidden && (recording_screen || recording || offer || changed) {
+        let indicator = if recording_screen {
+            MeetingIndicator.ScreenRecording
+        } else if show_meeting_ind {
+            MeetingIndicator.Recording
+        } else if offer {
+            MeetingIndicator.CallDetected
+        } else {
+            MeetingIndicator.Hidden
+        }
+        host_status_meeting(status, indicator)
+    }
+    let screen_elapsed_str = if recording_screen { format_meeting_duration(screen_elapsed_ms) } else { "" }
+    let meeting_elapsed_str = if recording { format_meeting_duration(meeting_elapsed_ms) } else { "" }
+    let desired_title = if recording_screen {
+        " ${screen_elapsed_str}"
+    } else if show_meeting_ind {
+        " ${meeting_elapsed_str}"
+    } else {
+        ""
+    }
+    if desired_title != st.last_title {
+        host_status_set_title(status, desired_title)
+        st.last_title = move desired_title
+    }
+    st.recording = recording
+    st.recording_screen = recording_screen
+    st.offer = offer
+    st.paused = paused
+    // Throttle filesystem/device scans to at most once per 30 s when idle; dictation saves only reload recents.
+    let full_refresh = changed || st.last_refresh_ns == 0 || now_ns < st.last_refresh_ns || (now_ns - st.last_refresh_ns) >= 30_000_000_000
+    let need_rebuild = full_refresh || st.recents_dirty || st.captures_dirty || (timer_ticked && (recording_screen || recording))
+    if !need_rebuild {
+        return
+    }
+    let reload_db_recents = full_refresh || st.recents_dirty
+    st.recents_dirty = false
+    st.captures_dirty = false
+
+    let rec_texts: Vec<str> = if reload_db_recents {
+        let rec_rows: Vec<TranscriptEntry> = (try history_recent_list(mut db, 5)).ok() ?? []
+        let loaded: Vec<str> = []
+        for r in rec_rows {
+            if r.final_text.len() > 0 { loaded.push(r.final_text.clone()) }
+        }
+        loaded
+    } else {
+        st.recent_texts.clone()
+    }
+
+    if full_refresh {
+        st.last_refresh_ns = now_ns
+        let models = discover_models_in(ls.model_path, live_hex_models_dir(ls), ls.blood_hex_home)
+        let model_names: Vec<str> = []
+        let model_paths: Vec<str> = []
+        let active_m: Option<u64> = .None
+        for i in 0..models.len() {
+            model_names.push(models[i].display_name.clone())
+            model_paths.push(models[i].path.clone())
+            if models[i].active { active_m = .Some(i) }
+        }
+        st.model_names = move model_names
+        st.model_paths = move model_paths
+        st.active_model_idx = active_m
+
+        let mics = host_audio_list_inputs()
+        let mic_names: Vec<str> = []
+        let mic_uids: Vec<str> = []
+        let active_mic: Option<u64> = .None
+        for i in 0..mics.len() {
+            mic_names.push(mics[i].name.clone())
+            mic_uids.push(mics[i].uid.clone())
+            if audio.device_uid.len() > 0 && mics[i].uid == audio.device_uid {
+                active_mic = .Some(i)
+            }
+        }
+        st.mic_names = move mic_names
+        st.mic_uids = move mic_uids
+        st.active_mic_idx = active_mic
+    }
+
+    let up_labels: Vec<str> = []
+    let up_urls: Vec<str> = []
+    if meetings.settings.enabled && meetings.calendar_events.len() > 0 {
+        let now_ms = host_epoch_ms().to_u64()
+        let up = upcoming_menu_events(meetings.calendar_events.view_of(), now_ms, 3)
+        for ev in up {
+            let rel = format_relative_start(ev.start_ms, now_ms)
+            up_labels.push("${ev.title} · ${rel}")
+            up_urls.push(extract_call_url(ev) ?? "")
+        }
+    }
+    let asr_state = if swap.active_handle != 0 {
+        host_asr_ready_state(swap.active_handle)
+    } else if swap.unloaded_idle {
+        AsrReadyState.Ready
+    } else {
+        AsrReadyState.Failed
+    }
+    let m_name = if ls.model_label.len() > 0 { model_display_name(ls.model_label) } else { "" }
+    let warming = if swap.is_warming() {
+        model_display_name(swap.staging_path)
+    } else if asr_state is .Loading && m_name.len() > 0 {
+        m_name.clone()
+    } else {
+        ""
+    }
+    let hdr = if ls.secure_input_active || warming.len() > 0 {
+        build_status_header_line(mode, m_name, warming, ls.secure_input_active)
+    } else if asr_state is .Failed {
+        if st.model_names.len() == 0 {
+            "No speech model installed"
+        } else if m_name.len() == 0 {
+            "No speech model selected"
+        } else {
+            "Model unavailable"
+        }
+    } else {
+        build_status_header_line(mode, m_name, warming, ls.secure_input_active)
+    }
+    let paused_line = if asr_state is .Failed || m_name.len() == 0 {
+        "Shortcuts paused · No speech model"
+    } else {
+        "Shortcuts paused · ${m_name}"
+    }
+    let meeting_line = "Recording meeting · ${meeting_elapsed_str}"
+    let (upd_lbl, upd_en) = updater_menu_item(ls.updater)
+    let snap = StatusMenuSnapshot {
+        status_line: if recording { meeting_line } else if paused { paused_line } else { hdr },
+        recording_meeting: recording,
+        call_offer: offer,
+        is_dictating: mode is .Listening,
+        has_last_transcript: rec_texts.len() > 0,
+        hotkey_label: ls.binding.label(),
+        cleanup_enabled: ls.cleanup_enabled,
+        sfx_enabled: !(ls.sfx.preset is .Off),
+        launch_at_login: ls.login_enabled,
+        recents: rec_texts.clone(),
+        model_names: st.model_names.clone(),
+        active_model_idx: st.active_model_idx,
+        mic_names: st.mic_names.clone(),
+        active_mic_idx: st.active_mic_idx,
+        upcoming_meetings: up_labels,
+        recording_screen,
+        recording_screen_elapsed: screen_elapsed_str,
+        capture_enabled: st.cap_enabled,
+        can_restore_capture: st.recent_captures.len() > 0,
+        recent_captures: clone_recent_captures(st.recent_captures.view_of()),
+        shortcuts_paused: paused,
+        update_item_label: upd_lbl,
+        update_item_enabled: upd_en,
+        app_name: ls.app_name.clone(),
+    }
+    let spec = build_status_menu_spec(snap)
+    if reload_db_recents { st.recent_texts = move rec_texts }
+    st.upcoming_urls = move up_urls
+    if spec != st.last_spec {
+        if host_status_set_menu(status, spec) {
+            st.last_spec = move spec
+        }
+    }
+}
+
+/// Drains all queued `NSStatusItem` menu clicks cleanly.
+priv fn drain_status_menu_events(mut app: LiveRuntime, now_ns: u64, mut db: bsqlite.Database, mut events: Vec<Event>) needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs, std.sys.Stdio } {
+    loop {
+        if !app.running { break }
+        let tag = host_status_poll_raw(app.status)
+        let act = decode_menu_bar_tag(tag)
+        match act {
+            MenuBarAction.None => break
+            MenuBarAction.Quit => { let _ = request_live_quit(mut app, events.view_of()) }
+            MenuBarAction.UpdateAction => request_updater_action(mut app)
+            MenuBarAction.ToggleDictate => {
+                let active = app.machine.is_active()
+                let can_start = app.running && !app.quit_requested
+                let bundle = if can_start && !dictation_busy_or_queued(active, events.view_of()) {
+                    host_frontmost_bundle()
+                } else {
+                    ""
+                }
+                let shut = ShutdownState { running: app.running, quit_requested: app.quit_requested }
+                let _ = ctl_step_dictation_guarded(CtlCommand.ToggleDictate, active, bundle, now_ns, shut, mut events)
+            }
+            MenuBarAction.TranscribeFile => trigger_pick_audio_file(mut app)
+            MenuBarAction.PasteLast => events.push(Event.PasteLastRequested { app_bundle: host_frontmost_bundle(), t_ns: now_ns })
+            MenuBarAction.OpenPastePicker => { let _ = open_live_paste_picker(mut app, mut db, host_epoch_ms()) }
+            MenuBarAction.TogglePause => toggle_live_shortcuts_pause(mut app, now_ns, mut events)
+            MenuBarAction.CopyLast => {
+                if app.machine.last_pasted.len() > 0 {
+                    let _ = host_paste_copy_user(app.machine.last_pasted)
+                } else {
+                    let saved: Option<str> = (try history_latest_text(mut db)).ok() ?? .None
+                    if saved is .Some(text) { let _ = host_paste_copy_user(text) }
+                }
+            }
+            MenuBarAction.OpenMeetings => open_companion_window(mut app, .Meetings, mut db)
+            MenuBarAction.StopMeeting => {
+                if app.meetings.menu_state is .Recording {
+                    apply_meeting_ui_action(mut app, .StopRecording, now_ns, mut db)
+                }
+            }
+            MenuBarAction.TakeScreenshot => { let _ = trigger_live_capture(mut app, .Area) }
+            MenuBarAction.StopScreenRecording => {
+                if app.annot.phase is .Recording {
+                    let _ = finish_live_annotate(mut app, false, host_epoch_ms().to_u64())
+                } else {
+                    let _ = stop_live_screen_recording(mut app, false)
+                }
+            }
+            MenuBarAction.CaptureArea => { let _ = trigger_live_capture(mut app, .Area) }
+            MenuBarAction.CaptureWindow => { let _ = trigger_live_capture(mut app, .Window) }
+            MenuBarAction.CaptureScreen => { let _ = trigger_live_capture(mut app, .Screen) }
+            MenuBarAction.CaptureOcr => { let _ = trigger_live_capture(mut app, .OcrText) }
+            MenuBarAction.CaptureRecord => {
+                if app.annot.phase is .Recording {
+                    let _ = finish_live_annotate(mut app, false, host_epoch_ms().to_u64())
+                } else {
+                    let _ = trigger_live_capture(mut app, .Record)
+                }
+            }
+            MenuBarAction.CaptureAnnotate => { let _ = trigger_live_annotate(mut app, host_epoch_ms().to_u64()) }
+            MenuBarAction.RestoreLastCapture => {
+                if app.menu.recent_captures.len() > 0 {
+                    let path = app.menu.recent_captures[0].path.clone()
+                    let kind = if app.menu.recent_captures[0].is_recording { CaptureKind.Recording } else { CaptureKind.Screenshot }
+                    if host_thumb_push(path, kind.code(), app.capture.settings.stack_corner.code()) == 0 {
+                        status_open_capture_path(mut app, path, kind)
+                    }
+                }
+            }
+            MenuBarAction.OpenScreenshotsFolder => status_open_capture_folder(app.capture, .Screenshot)
+            MenuBarAction.OpenRecordingsFolder => status_open_capture_folder(app.capture, .Recording)
+            MenuBarAction.CopyRecentCapture { index } => {
+                if status_lookup_recent_capture(app.menu, index) is .Some(slot) {
+                    let ok = host_pb_write_file(slot.path)
+                    app.history.status_note = if ok { "Copied capture to clipboard" } else { "Could not copy capture to clipboard" }
+                    app.history.dirty = true
+                }
+            }
+            MenuBarAction.PinRecentCapture { index } => {
+                if status_lookup_recent_capture(app.menu, index) is .Some(slot) {
+                    if !slot.is_recording {
+                        let _ = host_pin_open(slot.path)
+                    } else {
+                        status_open_capture_path(mut app, slot.path, CaptureKind.Recording)
+                    }
+                }
+            }
+            MenuBarAction.OpenRecentCapture { index } => {
+                if status_lookup_recent_capture(app.menu, index) is .Some(slot) {
+                    let kind = if slot.is_recording { CaptureKind.Recording } else { CaptureKind.Screenshot }
+                    status_open_capture_path(mut app, slot.path, kind)
+                }
+            }
+            MenuBarAction.OpenHistory => open_companion_window(mut app, .History, mut db)
+            MenuBarAction.OpenCaptures => open_companion_window(mut app, .Captures, mut db)
+            MenuBarAction.OpenVocab => open_companion_window(mut app, .Vocabulary, mut db)
+            MenuBarAction.OpenScope => open_companion_window(mut app, .AppIcon, mut db)
+            MenuBarAction.OpenSettings => open_companion_window(mut app, .General, mut db)
+            MenuBarAction.ToggleCleanup => {
+                let next = !app.settings.cleanup_enabled
+                set_live_bool_setting(mut app, "cleanup_enabled", next, mut db)
+            }
+            MenuBarAction.ToggleSfx => {
+                let preset = if app.settings.sfx.preset is .Off { SfxPreset.Thock } else { SfxPreset.Off }
+                apply_live_sfx_preset(mut app, preset, SfxApplyOptions { persist: true, preview_cue: false }, mut db)
+            }
+            MenuBarAction.ToggleLogin => toggle_live_login_item(mut app)
+            MenuBarAction.CopyRecent { index } => {
+                if index < app.menu.recent_texts.len() {
+                    let _ = host_paste_copy_user(app.menu.recent_texts[index])
+                }
+            }
+            MenuBarAction.SelectModel { index } => {
+                if index < app.menu.model_paths.len() {
+                    let _ = stage_model_swap(app.menu.model_paths[index], mut app.models, mut app.settings, mut app.history)
+                    app.menu.last_refresh_ns = 0
+                }
+            }
+            MenuBarAction.SelectMicDefault => select_live_mic(mut app, "", mut db)
+            MenuBarAction.OpenUpcoming { index } => {
+                if index < app.menu.upcoming_urls.len() {
+                    let u = app.menu.upcoming_urls[index]
+                    if u.len() > 0 && is_safe_http_url(u) {
+                        let _ = host_open_url(u)
+                    } else {
+                        open_companion_window(mut app, .Meetings, mut db)
+                    }
+                }
+            }
+            MenuBarAction.SelectMic { index } => {
+                if index < app.menu.mic_uids.len() {
+                    let uid = app.menu.mic_uids[index].clone()
+                    select_live_mic(mut app, uid, mut db)
+                }
+            }
+        }
+    }
+    refresh_menu_recent_captures(mut app, now_ns)
+}

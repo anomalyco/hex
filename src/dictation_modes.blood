@@ -1,0 +1,349 @@
+/// Per-app and per-site dictation modes: URL host canonicalization, best-effort matching,
+/// lossless TSV persistence, and the default Global mode.
+namespace hex
+
+priv const dmd_max_modes: u64 = 64
+
+/// One dictation preset scoped to apps and/or website hosts, or global fallback.
+priv struct DictationMode {
+    id: str,
+    name: str,
+    is_global: bool = false,
+    apps: Vec<str> = [],
+    hosts: Vec<str> = [],
+    style: DictationStyle = DictationStyle.Polished,
+    cjk_spacing: bool = true,
+    cleanup_enabled: bool = true,
+    auto_submit: bool = false,
+    model_override: str = "",
+    lang_override: str = "",
+    replacements: Vec<Replacement> = [],
+    transform: str = "",
+}
+
+
+priv fn dmd_has_scheme_marker(s: str) -> bool {
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '/' || b == '?' || b == '#' { return false }
+        if b == ':' && i + 2 < s.len() && s.byte(i + 1) == '/' && s.byte(i + 2) == '/' {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+/// Extracts a canonical website host from an http(s) URL or bare host:
+/// ASCII lowercase, no userinfo/port/path/query/fragment/trailing dots/leading www.
+/// Rejects empty input and any whitespace or control characters.
+priv fn canonicalize_url_host(raw: str) -> str {
+    if raw.len() == 0 { return "" }
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b <= 0x20u8 || b == 0x7fu8 { return "" }
+    }
+    let start: u64 = 0
+    if starts_with_ci(raw, "https://") {
+        start = 8
+    } else if starts_with_ci(raw, "http://") {
+        start = 7
+    } else if dmd_has_scheme_marker(raw) {
+        return ""
+    }
+    if start >= raw.len() { return "" }
+    let end = raw.len()
+    for i in start..raw.len() {
+        let b = raw.byte(i)
+        if b == '/' || b == '?' || b == '#' || b == '\\' {
+            end = i
+            break
+        }
+    }
+    if end <= start { return "" }
+    let host_start = start
+    for i in start..end {
+        if raw.byte(i) == '@' { host_start = i + 1 }
+    }
+    if host_start >= end { return "" }
+    let host_end = end
+    if raw.byte(host_start) == '[' {
+        let close_idx: i64 = -1
+        for i in (host_start + 1)..end {
+            if raw.byte(i) == ']' {
+                close_idx = i.to_i64()
+                break
+            }
+        }
+        if close_idx < 0 { return "" }
+        host_end = close_idx.to_u64() + 1
+        if host_end < end && raw.byte(host_end) != ':' { return "" }
+    } else {
+        for i in host_start..end {
+            if raw.byte(i) == ':' {
+                host_end = i
+                break
+            }
+        }
+    }
+    if host_end <= host_start { return "" }
+    while host_end > host_start && raw.byte(host_end - 1) == '.' {
+        host_end -= 1
+    }
+    if host_end <= host_start { return "" }
+    let low = std.text.lower(raw[host_start..host_end])
+    if low.len() > 4 && low.starts_with("www.") {
+        return low[4..low.len()].clone()
+    }
+    low
+}
+
+/// Chooses the best mode index: exact canonical host match, then parent-domain suffix
+/// match (hosts starting with '.'), then case-insensitive app substring match, then
+/// the first global mode. Host matches always outrank app matches.
+priv fn match_dictation_mode(modes: [DictationMode], app_name_or_bundle: str, page_url: str) -> Option<u64> {
+    let page_host = canonicalize_url_host(page_url)
+    if page_host.len() > 0 {
+        for mi in 0..modes.len() {
+            for hi in 0..modes[mi].hosts.len() {
+                let h = canonicalize_url_host(modes[mi].hosts[hi])
+                if h.len() > 0 && h.byte(0) != '.' && h == page_host {
+                    return .Some(mi)
+                }
+            }
+        }
+        let best_mi: Option<u64> = .None
+        let best_len: u64 = 0
+        for mi in 0..modes.len() {
+            for hi in 0..modes[mi].hosts.len() {
+                let h = canonicalize_url_host(modes[mi].hosts[hi])
+                if h.len() > 1 && h.byte(0) == '.' && page_host.ends_with(h) && h.len() > best_len {
+                    best_mi = .Some(mi)
+                    best_len = h.len()
+                }
+            }
+        }
+        if best_mi is .Some(mi) { return .Some(mi) }
+    }
+    let app_hay = std.text.lower(app_name_or_bundle)
+    if app_hay.len() > 0 {
+        for mi in 0..modes.len() {
+            for ai in 0..modes[mi].apps.len() {
+                let raw_app = modes[mi].apps[ai].trim()
+                if raw_app.len() == 0 { continue }
+                let needle = std.text.lower(raw_app)
+                if needle.len() <= app_hay.len() && std.text.find_sub_in(app_hay, 0, app_hay.len(), needle) is .Some {
+                    return .Some(mi)
+                }
+            }
+        }
+    }
+    for mi in 0..modes.len() {
+        if modes[mi].is_global { return .Some(mi) }
+    }
+    .None
+}
+
+priv fn dmd_escape_field(s: str) -> str {
+    if s.len() == 0 { return "\\e" }
+    let out = ""
+    let start: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b != '\\' && b != '\t' && b != '\n' && b != '\r' && b != '|' { continue }
+        if i > start { out.push(s[start..i]) }
+        if b == '\\' { out.push("\\\\") }
+        else if b == '\t' { out.push("\\t") }
+        else if b == '\n' { out.push("\\n") }
+        else if b == '\r' { out.push("\\r") }
+        else { out.push("\\|") }
+        start = i + 1
+    }
+    if start < s.len() { out.push(s[start..s.len()]) }
+    out
+}
+
+priv fn dmd_unescape_field(s: str) -> str {
+    if s.len() == 0 { return "" }
+    if !s.contains("\\") { return s.clone() }
+    let out = ""
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) != '\\' || i + 1 >= s.len() {
+            i += 1
+            continue
+        }
+        if i > start { out.push(s[start..i]) }
+        let code = s.byte(i + 1)
+        if code == 't' { out.push("\t") }
+        else if code == 'n' { out.push("\n") }
+        else if code == 'r' { out.push("\r") }
+        else if code == '|' { out.push("|") }
+        else if code == '\\' { out.push("\\") }
+        else if code == 'e' { out.push("") }
+        else {
+            out.push(s[i..(i + 1)])
+            out.push(s[(i + 1)..(i + 2)])
+        }
+        i += 2
+        start = i
+    }
+    if start < s.len() { out.push(s[start..s.len()]) }
+    out
+}
+
+priv fn dmd_serialize_list(items: [str]) -> str {
+    let out = ""
+    for i in 0..items.len() {
+        if i > 0 { out.push("|") }
+        let enc = dmd_escape_field(items[i])
+        out.push(enc)
+    }
+    out
+}
+
+priv fn dmd_split_list(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if raw.len() == 0 { return out }
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < raw.len() {
+        let b = raw.byte(i)
+        if b == '\\' && i + 1 < raw.len() {
+            i += 2
+            continue
+        }
+        if b == '|' {
+            let chunk: str = raw[start..i].clone()
+            out.push(dmd_unescape_field(chunk))
+            start = i + 1
+        }
+        i += 1
+    }
+    let tchunk: str = raw[start..raw.len()].clone()
+    out.push(dmd_unescape_field(tchunk))
+    out
+}
+
+priv fn dmd_parse_bool(raw: str) -> Option<bool> {
+    if raw == "1" || raw == "true" { return .Some(true) }
+    if raw == "0" || raw == "false" { return .Some(false) }
+    .None
+}
+
+/// Serializes modes as compact escaped TSV lines:
+/// id, name, is_global, apps, hosts, style, cjk_spacing, cleanup_enabled,
+/// auto_submit, model_override, lang_override, replacements.
+priv fn serialize_dictation_modes(modes: [DictationMode]) -> str {
+    let out = ""
+    for mi in 0..modes.len() {
+        if mi > 0 { out.push("\n") }
+        out.push(dmd_escape_field(modes[mi].id))
+        out.push("\t")
+        out.push(dmd_escape_field(modes[mi].name))
+        out.push("\t")
+        out.push(if modes[mi].is_global { "1" } else { "0" })
+        out.push("\t")
+        let apps_enc = dmd_serialize_list(modes[mi].apps.view_of())
+        out.push(apps_enc)
+        out.push("\t")
+        let hosts_enc = dmd_serialize_list(modes[mi].hosts.view_of())
+        out.push(hosts_enc)
+        out.push("\t")
+        let style_slug = modes[mi].style.slug()
+        out.push(dmd_escape_field(style_slug))
+        out.push("\t")
+        out.push(if modes[mi].cjk_spacing { "1" } else { "0" })
+        out.push("\t")
+        out.push(if modes[mi].cleanup_enabled { "1" } else { "0" })
+        out.push("\t")
+        out.push(if modes[mi].auto_submit { "1" } else { "0" })
+        out.push("\t")
+        out.push(dmd_escape_field(modes[mi].model_override))
+        out.push("\t")
+        out.push(dmd_escape_field(modes[mi].lang_override))
+        out.push("\t")
+        let reps_raw = serialize_replacements_setting(modes[mi].replacements.view_of())
+        let reps_enc = dmd_escape_field(reps_raw)
+        out.push(reps_enc)
+        // Only emit the 13th column when a transform is set so existing 12-column rows stay byte-identical.
+        if modes[mi].transform.len() > 0 {
+            out.push("\t")
+            out.push(dmd_escape_field(modes[mi].transform))
+        }
+    }
+    out
+}
+
+/// Parses the escaped TSV format, dropping malformed lines and capping at 64 modes.
+priv fn parse_dictation_modes(raw: str) -> Vec<DictationMode> {
+    let out: Vec<DictationMode> = []
+    let start: u64 = 0
+    for i in 0..(raw.len() + 1) {
+        if i != raw.len() && raw.byte(i) != '\n' { continue }
+        let raw_line = raw[start..i]
+        start = i + 1
+        let line = if raw_line.len() > 0 && raw_line.byte(raw_line.len() - 1) == '\r' {
+            raw_line[0..(raw_line.len() - 1)]
+        } else {
+            raw_line
+        }
+        if line.len() == 0 { continue }
+        if out.len() >= dmd_max_modes { break }
+        let fields: Vec<str> = []
+        let field_start: u64 = 0
+        for k in 0..(line.len() + 1) {
+            if k == line.len() || line.byte(k) == '\t' {
+                fields.push(line[field_start..k].clone())
+                field_start = k + 1
+            }
+        }
+        if fields.len() != 12 && fields.len() != 13 { continue }
+        let style_raw = dmd_unescape_field(fields[5])
+        let style_opt: Option<DictationStyle> = DictationStyle.from_slug(style_raw)
+        let global_opt: Option<bool> = dmd_parse_bool(fields[2])
+        let cjk_opt: Option<bool> = dmd_parse_bool(fields[6])
+        let cleanup_opt: Option<bool> = dmd_parse_bool(fields[7])
+        let auto_opt: Option<bool> = dmd_parse_bool(fields[8])
+        if global_opt is .Some(is_global) &&
+           cjk_opt is .Some(cjk_spacing) &&
+           cleanup_opt is .Some(cleanup_enabled) &&
+           auto_opt is .Some(auto_submit) &&
+           style_opt is .Some(style) {
+            let apps = dmd_split_list(fields[3])
+            let hosts = dmd_split_list(fields[4])
+            let reps_raw = dmd_unescape_field(fields[11])
+            let replacements = parse_replacements_setting(reps_raw)
+            out.push(DictationMode {
+                id: dmd_unescape_field(fields[0]),
+                name: dmd_unescape_field(fields[1]),
+                is_global,
+                apps,
+                hosts,
+                style,
+                cjk_spacing,
+                cleanup_enabled,
+                auto_submit,
+                model_override: dmd_unescape_field(fields[9]),
+                lang_override: dmd_unescape_field(fields[10]),
+                replacements,
+                transform: if fields.len() == 13 { dmd_unescape_field(fields[12]) } else { "" },
+            })
+        }
+    }
+    out
+}
+
+/// Default configuration: a single Global mode using the Polished style.
+priv fn default_dictation_modes() -> Vec<DictationMode> {
+    let out: Vec<DictationMode> = []
+    out.push(DictationMode {
+        id: "global",
+        name: "Global",
+        is_global: true,
+        style: DictationStyle.Polished,
+    })
+    out
+}

@@ -1,0 +1,357 @@
+/// Pure, zero-I/O loopback HTTP/1.1 client constants, request validation, header builder,
+/// response-header parser, and streaming chunked transfer-encoding decoder.
+namespace hex_net
+
+/// Maximum synchronous loopback HTTP response body: 4 MiB.
+pub const LOOPBACK_MAX_RESP: u64 = 4 * 1024 * 1024
+
+/// Maximum loopback HTTP request body: 16 MiB.
+pub const LOOPBACK_MAX_BODY: u64 = 16 * 1024 * 1024
+
+/// Maximum loopback HTTP response header block (and extra chunk-framing headroom): 16 KiB.
+pub const LOOPBACK_HDR_HEADROOM: u64 = 16_384
+
+/// Maximum loopback HTTP `Authorization` header value: 8 KiB.
+pub const LOOPBACK_MAX_AUTH: u64 = 8192
+
+/// Maximum loopback HTTP request path length: 4 KiB.
+pub const LOOPBACK_MAX_PATH: u64 = 4096
+
+/// Number of slots in the async loopback HTTP ring buffer.
+pub const LOOPBACK_ASYNC_SLOTS: u64 = 4
+
+/// Maximum response body stored by an async loopback HTTP request: 1 MiB.
+pub const LOOPBACK_ASYNC_RESP_CAP: u64 = 1024 * 1024
+
+/// Maximum consecutive `1xx` (non-`101`) informational responses skipped by `LoopbackHttp`.
+priv const LOOPBACK_MAX_INFO_RESPONSES: u64 = 8
+
+/// Validates a loopback HTTP request (shared by sync `request` and async `submit`).
+/// Returns `.Some(true)` for IPv6 (`::1`), `.Some(false)` for IPv4 (`127.0.0.1` / `localhost`),
+/// or `.None` on any invalid argument. Never performs DNS resolution.
+priv fn validate_loopback_req(
+    method: str,
+    host: str,
+    port: u64,
+    path: str,
+    auth_header: [u8],
+    body_len: u64,
+) -> Option<bool> {
+    if method.is_empty() || method.len() > 16 {
+        return .None
+    }
+    if host.is_empty() || host.len() > 64 {
+        return .None
+    }
+    if path.is_empty() || path.len() > LOOPBACK_MAX_PATH || path.byte(0) != '/' {
+        return .None
+    }
+    if port < 1 || port > 65_535 {
+        return .None
+    }
+    if auth_header.len() > LOOPBACK_MAX_AUTH || body_len > LOOPBACK_MAX_BODY {
+        return .None
+    }
+    let method_ok = method == "GET"
+        || method == "POST"
+        || method == "PUT"
+        || method == "PATCH"
+        || method == "DELETE"
+    if !method_ok {
+        return .None
+    }
+    let is_v6 = if host == "::1" {
+        true
+    } else if host == "127.0.0.1" || host == "localhost" {
+        false
+    } else {
+        return .None
+    }
+    for i in 0..path.len() {
+        let c = path.byte(i)
+        if c <= 0x20 || c == 0x7f {
+            return .None
+        }
+    }
+    for i in 0..auth_header.len() {
+        let c = auth_header[i]
+        if c < 0x20 || c == 0x7f {
+            return .None
+        }
+    }
+    .Some(is_v6)
+}
+
+/// Builds the HTTP/1.1 request header block for `LoopbackHttp`.
+/// Callers must call `.zeroize()` on the returned buffer after sending so `Authorization`
+/// bytes do not linger in heap memory.
+priv fn build_loopback_request_header(
+    method: str,
+    host: str,
+    is_v6: bool,
+    port: u64,
+    path: str,
+    auth_header: [u8],
+    body_len: u64,
+) -> std.bytes.Bytes {
+    let cap = 256 + method.len() + path.len() + host.len() + auth_header.len()
+    let hdr = std.bytes.Bytes.with_capacity(cap)
+    hdr.push_str(method)
+    hdr.push_byte(' ')
+    hdr.push_str(path)
+    hdr.push_str(" HTTP/1.1\r\nHost: ")
+    if is_v6 {
+        hdr.push_byte('[')
+    }
+    hdr.push_str(host)
+    if is_v6 {
+        hdr.push_byte(']')
+    }
+    hdr.push_byte(':')
+    hdr.push_u64(port)
+    hdr.push_str("\r\n")
+    if auth_header.len() > 0 {
+        hdr.push_str("Authorization: ")
+        hdr.push_bytes(auth_header)
+        hdr.push_str("\r\n")
+    }
+    if body_len > 0 {
+        hdr.push_str("Content-Type: application/json\r\n")
+    }
+    hdr.push_str("Content-Length: ")
+    hdr.push_u64(body_len)
+    hdr.push_str("\r\nConnection: close\r\n\r\n")
+    hdr
+}
+
+@derive(Copy, Eq)
+priv struct RespMeta {
+    priv status: u64
+    priv chunked: bool
+    priv has_cl: bool
+    priv cl: u64
+}
+
+/// Parses an HTTP/1.x response header block `raw[0..he]`, where `he` includes the trailing
+/// `\r\n\r\n`. Rejects NUL bytes, malformed status lines, bare CR/LF, conflicting duplicate
+/// `Content-Length`, and any `Transfer-Encoding` other than `chunked`.
+priv fn parse_loopback_resp_headers(raw: [u8], he: u64) -> Option<RespMeta> {
+    if he < 16 || he > raw.len() {
+        return .None
+    }
+    if has_nul_bytes(raw[0..he]) {
+        return .None
+    }
+    let .Some(crlf) = find_crlf(raw, 0, he) else {
+        return .None
+    }
+    if crlf < 12 || !bytes_eq_str(raw[0..7], "HTTP/1.") {
+        return .None
+    }
+    if raw[7] < '0' || raw[7] > '9' || raw[8] != ' ' {
+        return .None
+    }
+    if crlf > 12 && raw[12] != ' ' {
+        return .None
+    }
+    if has_bare_crlf_or_nul(raw[0..crlf]) {
+        return .None
+    }
+    let status: u64 = 0
+    for i in 9..12u64 {
+        let c = raw[i]
+        if c < '0' || c > '9' {
+            return .None
+        }
+        status = status * 10 + (c - '0').to_u64()
+    }
+    if status < 100 || status > 599 {
+        return .None
+    }
+    let chunked = false
+    let has_cl = false
+    let cl: u64 = 0
+    let pos = crlf + 2
+    let lim = he - 2
+    while pos < lim {
+        let .Some(nl) = find_crlf(raw, pos, lim) else {
+            return .None
+        }
+        let colon = std.bytes.find_byte(raw, pos, nl, ':')
+        if colon >= nl || colon == pos {
+            return .None
+        }
+        let name = raw[pos..colon]
+        if has_bare_crlf_or_nul(name) {
+            return .None
+        }
+        let (vlo, vhi) = trim_ows(raw, colon + 1, nl)
+        let val = raw[vlo..vhi]
+        if has_bare_crlf_or_nul(val) {
+            return .None
+        }
+        if bytes_ci_eq_str(name, "content-length") {
+            if val.len() == 0 {
+                return .None
+            }
+            let v: u64 = 0
+            for i in 0..val.len() {
+                let c = val[i]
+                if c < '0' || c > '9' {
+                    return .None
+                }
+                let d = (c - '0').to_u64()
+                if v > (std.u64.MAX - d) / 10 {
+                    return .None
+                }
+                v = v * 10 + d
+            }
+            if has_cl && cl != v {
+                return .None
+            }
+            has_cl = true
+            cl = v
+        } else if bytes_ci_eq_str(name, "transfer-encoding") {
+            if !bytes_ci_eq_str(val, "chunked") {
+                return .None
+            }
+            chunked = true
+        }
+        pos = nl + 2
+    }
+    .Some(RespMeta { status, chunked, has_cl, cl })
+}
+
+@derive(Copy, Eq)
+priv enum ChunkState {
+    Size
+    Data
+    DataCrlf
+    Trailer
+    Done
+}
+
+@derive(Copy, Eq)
+priv enum ChunkStatus {
+    NeedMore
+    Done
+    Invalid
+}
+
+@derive(Copy)
+priv struct ChunkDecoder {
+    priv state: ChunkState = .Size
+    priv pos: u64 = 0
+    priv remain: u64 = 0
+}
+
+priv fn parse_chunk_size(line: [u8]) -> Option<u64> {
+    if line.len() == 0 || has_bare_crlf_or_nul(line) {
+        return .None
+    }
+    let v: u64 = 0
+    let any = false
+    for i in 0..line.len() {
+        let c = line[i]
+        if c == ';' {
+            break
+        }
+        let d: u64 = if c >= '0' && c <= '9' {
+            (c - '0').to_u64()
+        } else {
+            let lc = ascii_lower(c)
+            if lc >= 'a' && lc <= 'f' {
+                (lc - 'a' + 10).to_u64()
+            } else {
+                return .None
+            }
+        }
+        if v > (std.u64.MAX - d) / 16 {
+            return .None
+        }
+        v = v * 16 + d
+        any = true
+    }
+    if any { .Some(v) } else { .None }
+}
+
+/// Advances the streaming HTTP/1.1 chunked decoder over `src[d.pos..]`, appending decoded payload
+/// bytes onto `dst` up to `dcap`.
+priv fn chunk_step(
+    mut d: ChunkDecoder,
+    src: [u8],
+    mut dst: std.bytes.Bytes,
+    dcap: u64,
+) -> ChunkStatus {
+    let slen = src.len()
+    loop {
+        match d.state {
+            .Size => {
+                let .Some(crlf) = find_crlf(src, d.pos, slen) else {
+                    return .NeedMore
+                }
+                let .Some(sz) = parse_chunk_size(src[d.pos..crlf]) else {
+                    return .Invalid
+                }
+                d.pos = crlf + 2
+                if sz == 0 {
+                    d.state = .Trailer
+                    continue
+                }
+                if dst.len() > dcap || sz > dcap - dst.len() {
+                    return .Invalid
+                }
+                d.remain = sz
+                d.state = .Data
+            }
+            .Data => {
+                if d.remain == 0 {
+                    d.state = .DataCrlf
+                    continue
+                }
+                let avail = slen - d.pos
+                if avail == 0 {
+                    return .NeedMore
+                }
+                let take = if d.remain < avail { d.remain } else { avail }
+                if take > dcap - dst.len() {
+                    return .Invalid
+                }
+                dst.push_bytes(src[d.pos..(d.pos + take)])
+                d.pos += take
+                d.remain -= take
+                if d.remain == 0 {
+                    d.state = .DataCrlf
+                }
+            }
+            .DataCrlf => {
+                if d.pos < slen && src[d.pos] != '\r' {
+                    return .Invalid
+                }
+                if slen - d.pos < 2 {
+                    return .NeedMore
+                }
+                if src[d.pos] != '\r' || src[d.pos + 1] != '\n' {
+                    return .Invalid
+                }
+                d.pos += 2
+                d.state = .Size
+            }
+            .Trailer => {
+                let .Some(crlf) = find_crlf(src, d.pos, slen) else {
+                    return .NeedMore
+                }
+                if has_bare_crlf_or_nul(src[d.pos..crlf]) {
+                    return .Invalid
+                }
+                let llen = crlf - d.pos
+                d.pos = crlf + 2
+                if llen == 0 {
+                    d.state = .Done
+                    return .Done
+                }
+            }
+            .Done => return .Done
+        }
+    }
+}

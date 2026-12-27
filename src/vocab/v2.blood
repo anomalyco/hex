@@ -1,0 +1,353 @@
+/// Pure-Blood Vocabulary v2: bounded terms with sounds-like spellings, RFC-4180 CSV,
+/// `.hexwords` v1 JSON, replacement expansion, and safe personal text commands.
+namespace hex
+priv const VOCAB_MAX_TERMS: u64 = 500
+priv const VOCAB_MAX_SOUNDS_LIKE: u64 = 16
+priv const VOCAB_MAX_TERM_LEN: u64 = 64
+priv struct VocabTerm {
+    term: str
+    sounds_like: Vec<str> = []
+}
+priv fn vv2_is_ws(b: u8) -> bool { b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == 0x0bu8 || b == 0x0cu8 }
+priv fn vv2_collapse_ws(t: str) -> str {
+    let out: Vec<u8> = Vec.with_capacity(t.len())
+    let i: u64 = 0
+    let pending = false
+    let started = false
+    while i < t.len() {
+        let b = t.byte(i)
+        if vv2_is_ws(b) {
+            if started { pending = true }
+            i += 1
+            continue
+        }
+        if pending {
+            out.push(' ')
+            pending = false
+        }
+        out.push(b)
+        started = true
+        i += 1
+    }
+    std.text.from_utf8(out) ?? ""
+}
+priv fn vocab_normalize_term(t: str) -> str {
+    let normalized = vv2_collapse_ws(t)
+    if normalized.len() <= VOCAB_MAX_TERM_LEN { return normalized }
+    let end = VOCAB_MAX_TERM_LEN
+    while end > 0 && normalized.byte(end) >= 0x80u8 && normalized.byte(end) <= 0xBFu8 { end -= 1 }
+    while end > 0 && vv2_is_ws(normalized.byte(end - 1)) { end -= 1 }
+    normalized[0..end].clone()
+}
+priv fn vv2_push_sound(mut sounds: Vec<str>, term: str, raw: str) {
+    if sounds.len() >= VOCAB_MAX_SOUNDS_LIKE { return }
+    let s = vocab_normalize_term(raw)
+    if s.len() == 0 || std.text.eq_fold(s, term) { return }
+    for i in 0..sounds.len() { if std.text.eq_fold(sounds[i], s) { return } }
+    sounds.push(s)
+}
+priv fn vv2_push_replacement(mut out: Vec<Replacement>, find: str, replace: str) {
+    if find.len() == 0 || replace.len() == 0 { return }
+    for i in 0..out.len() { if std.text.eq_fold(out[i].find, find) { return } }
+    out.push(Replacement { find: find.clone(), replace: replace.clone(), whole_word: true })
+}
+priv fn vocab_to_replacements(terms: [VocabTerm]) -> Vec<Replacement> {
+    let out: Vec<Replacement> = []
+    for i in 0..terms.len() {
+        let term = vocab_normalize_term(terms[i].term)
+        if term.len() == 0 { continue }
+        vv2_push_replacement(mut out, std.text.lower(term), term)
+    }
+    for i in 0..terms.len() {
+        let term = vocab_normalize_term(terms[i].term)
+        if term.len() == 0 { continue }
+        for j in 0..terms[i].sounds_like.len() {
+            let sound = vocab_normalize_term(terms[i].sounds_like[j])
+            if sound.len() > 0 { vv2_push_replacement(mut out, sound, term) }
+        }
+    }
+    out
+}
+priv fn vv2_csv_field(s: str) -> str {
+    let needs_quote = for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == ',' || b == '"' || b == '\r' || b == '\n' { break true }
+    } else {
+        false
+    }
+    if !needs_quote { return s.clone() }
+    let out: Vec<u8> = Vec.with_capacity(s.len() + 8)
+    out.push('"')
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '"' {
+            out.push('"')
+            out.push('"')
+        } else {
+            out.push(b)
+        }
+    }
+    out.push('"')
+    std.text.from_utf8(out) ?? s.clone()
+}
+priv fn vocab_export_csv(terms: [VocabTerm]) -> str {
+    let out = std.text.with_capacity(64)
+    out.push("term,sounds_like\n")
+    for i in 0..terms.len() {
+        out.push(vv2_csv_field(terms[i].term))
+        out.push(",")
+        let joined = std.text.with_capacity(32)
+        for j in 0..terms[i].sounds_like.len() {
+            if j > 0 { joined.push("|") }
+            joined.push(terms[i].sounds_like[j])
+        }
+        out.push(vv2_csv_field(joined))
+        out.push("\n")
+    }
+    out
+}
+priv fn vv2_csv_records(csv: str) -> Vec<Vec<str>> {
+    let records: Vec<Vec<str>> = []
+    let record: Vec<str> = []
+    let field: Vec<u8> = Vec.with_capacity(32)
+    let quoted = false
+    let i: u64 = 0
+    while i < csv.len() {
+        let b = csv.byte(i)
+        if quoted {
+            if b == '"' {
+                if i + 1 < csv.len() && csv.byte(i + 1) == '"' {
+                    field.push('"')
+                    i += 2
+                }
+                else {
+                    quoted = false
+                    i += 1
+                }
+            } else {
+                field.push(b)
+                i += 1
+            }
+            continue
+        }
+        if b == '"' && field.len() == 0 {
+            quoted = true
+            i += 1
+            continue
+        }
+        if b == ',' {
+            record.push(std.text.from_utf8(field) ?? "")
+            field = Vec.with_capacity(32)
+            i += 1
+            continue
+        }
+        if b == '\r' || b == '\n' {
+            if b == '\r' && i + 1 < csv.len() && csv.byte(i + 1) == '\n' { i += 2 } else { i += 1 }
+            record.push(std.text.from_utf8(field) ?? "")
+            field = Vec.with_capacity(32)
+            records.push(record)
+            record = []
+            continue
+        }
+        field.push(b)
+        i += 1
+    }
+    if field.len() > 0 || record.len() > 0 {
+        record.push(std.text.from_utf8(field) ?? "")
+        records.push(record)
+    }
+    records
+}
+priv fn vocab_import_csv(csv: str) -> Vec<VocabTerm> {
+    let start: u64 = 0
+    if csv.len() >= 3 && csv.byte(0) == 0xEFu8 && csv.byte(1) == 0xBBu8 && csv.byte(2) == 0xBFu8 { start = 3 }
+    let records = vv2_csv_records(csv[start..csv.len()])
+    let out: Vec<VocabTerm> = []
+    let header = true
+    for row in records {
+        if out.len() >= VOCAB_MAX_TERMS { break }
+        let blank = for k in 0..row.len() {
+            if row[k].trim().len() > 0 { break false }
+        } else {
+            true
+        }
+        if blank { continue }
+        let first = row[0].trim()
+        if header {
+            header = false
+            let second_hdr = if row.len() <= 1 { true } else {
+                let s2 = row[1].trim()
+                s2.len() == 0 || std.text.eq_fold(s2, "sounds_like") || std.text.eq_fold(s2, "sounds like") || std.text.eq_fold(s2, "aliases")
+            }
+            if second_hdr && (std.text.eq_fold(first, "term") || std.text.eq_fold(first, "term (required)")) { continue }
+        }
+        let term = vocab_normalize_term(row[0])
+        if term.len() == 0 { continue }
+        let sounds: Vec<str> = []
+        if row.len() > 1 {
+            let field = row[1]
+            let seg_start: u64 = 0
+            let k: u64 = 0
+            while k <= field.len() {
+                if k == field.len() || field.byte(k) == '|' {
+                    vv2_push_sound(mut sounds, term, field[seg_start..k])
+                    seg_start = k + 1
+                }
+                k += 1
+            }
+        }
+        out.push(VocabTerm { term, sounds_like: sounds })
+    }
+    out
+}
+priv fn vv2_merge_terms_into(mut out: Vec<VocabTerm>, src: [VocabTerm]) {
+    for i in 0..src.len() {
+        let term = vocab_normalize_term(src[i].term)
+        if term.len() == 0 { continue }
+        let found: i64 = -1
+        for j in 0..out.len() {
+            if std.text.eq_fold(out[j].term, term) {
+                found = j.to_i64()
+                break
+            }
+        }
+        if found < 0 {
+            if out.len() >= VOCAB_MAX_TERMS { continue }
+            let empty: Vec<str> = []
+            out.push(VocabTerm { term, sounds_like: empty })
+            found = (out.len() - 1).to_i64()
+        }
+        let idx = found.to_u64()
+        let sounds = out[idx].sounds_like.clone()
+        for k in 0..src[i].sounds_like.len() { vv2_push_sound(mut sounds, out[idx].term, src[i].sounds_like[k]) }
+        out[idx].sounds_like = sounds
+    }
+}
+priv fn vocab_merge_terms(base: [VocabTerm], incoming: [VocabTerm]) -> Vec<VocabTerm> {
+    let out: Vec<VocabTerm> = []
+    vv2_merge_terms_into(mut out, base)
+    vv2_merge_terms_into(mut out, incoming)
+    out
+}
+priv fn hexwords_v1_serialize(terms: [VocabTerm]) -> str {
+    let out = std.text.with_capacity(64)
+    out.push("{\"version\":1,\"terms\":[")
+    for i in 0..terms.len() {
+        if i > 0 { out.push(",") }
+        out.push("{\"term\":\"")
+        out.push(json_escape_str(terms[i].term))
+        out.push("\",\"soundsLike\":[")
+        for j in 0..terms[i].sounds_like.len() {
+            if j > 0 { out.push(",") }
+            out.push("\"")
+            out.push(json_escape_str(terms[i].sounds_like[j]))
+            out.push("\"")
+        }
+        out.push("]}")
+    }
+    out.push("]}")
+    out
+}
+priv fn vv2_parse_sounds_array(val: std.json.Cursor) -> Vec<str> fails { std.json.Bad } {
+    let cur: std.json.Cursor = val
+    let out: Vec<str> = []
+    loop {
+        match cur.next_elem()? {
+            .Some(elem) => out.push(elem.as_str()?)
+            .None => break
+        }
+    }
+    out
+}
+priv fn vv2_parse_term_object(val: std.json.Cursor) -> Option<VocabTerm> fails { std.json.Bad } {
+    let cur: std.json.Cursor = val
+    let has_term = false
+    let term: str = ""
+    let sounds: Vec<str> = []
+    loop {
+        match cur.next_field()? {
+            .Some(f) => {
+                if f.key_eq("term") {
+                    term = f.value.as_str()?
+                    has_term = true
+                } else if f.key_eq("soundsLike") || f.key_eq("sounds_like") {
+                    sounds = vv2_parse_sounds_array(f.value)?
+                }
+            }
+            .None => break
+        }
+    }
+    if !has_term { return .None }
+    .Some(VocabTerm { term, sounds_like: sounds })
+}
+priv fn vv2_parse_terms_array(val: std.json.Cursor) -> Option<Vec<VocabTerm>> fails { std.json.Bad } {
+    let cur: std.json.Cursor = val
+    let out: Vec<VocabTerm> = []
+    loop {
+        match cur.next_elem()? {
+            .Some(elem) => {
+                let parsed = vv2_parse_term_object(elem)?
+                match parsed {
+                    .Some(item) => out.push(item)
+                    .None => return .None
+                }
+            }
+            .None => break
+        }
+    }
+    .Some(out)
+}
+priv fn vv2_parse_hexwords_cursor(src: str) -> Option<Vec<VocabTerm>> fails { std.json.Bad } {
+    let bytes: [u8] = src
+    let cur: std.json.Cursor = std.json.Cursor.new(bytes)
+    let version_ok = false
+    let saw_terms = false
+    let terms: Vec<VocabTerm> = []
+    loop {
+        match cur.next_field()? {
+            .Some(f) => {
+                if f.key_eq("version") {
+                    let version: u64 = f.value.as_u64()?
+                    version_ok = version == 1
+                } else if f.key_eq("terms") {
+                    let parsed = vv2_parse_terms_array(f.value)?
+                    match parsed {
+                        .Some(list) => {
+                            terms = list
+                            saw_terms = true
+                        }
+                        .None => return .None
+                    }
+                }
+            }
+            .None => break
+        }
+    }
+    if !cur.at_end() || !version_ok || !saw_terms { return .None }
+    .Some(terms)
+}
+priv fn vv2_parse_hexwords(src: str) -> Option<Vec<VocabTerm>> {
+    try { vv2_parse_hexwords_cursor(src)? } catch { std.json.Bad { .. } => .None }
+}
+priv fn hexwords_v1_parse(src: str) -> Result<Vec<VocabTerm>, str> {
+    if vv2_parse_hexwords(src) is .Some(terms) {
+        let empty: Vec<VocabTerm> = []
+        return .Ok(vocab_merge_terms(empty.view_of(), terms.view_of()))
+    }
+    .Err("invalid or unsupported .hexwords v1 JSON")
+}
+priv struct PersonalTextCommand {
+    id: str
+    trigger: str
+    replacement: str
+    enabled: bool = true
+}
+priv fn personal_commands_apply(text: str, cmds: [PersonalTextCommand]) -> str {
+    let trimmed = text.trim()
+    for i in 0..cmds.len() {
+        let cmd = cmds[i]
+        let trigger = cmd.trigger.trim()
+        if cmd.enabled && trigger.len() > 0 && std.text.eq_fold(trimmed, trigger) { return cmd.replacement.clone() }
+    }
+    text.clone()
+}

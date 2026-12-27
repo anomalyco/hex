@@ -1,0 +1,424 @@
+/// Speech model discovery (`~/Library/Application Support/hex/models/*.gguf`) and CoreAudio input
+/// device metadata parsing. Pure Blood over `std.sys.Fs`; zero `hex_host` imports.
+namespace hex
+
+/// Discovered local GGUF speech recognition model.
+priv struct InstalledModel {
+    path: str
+    filename: str
+    display_name: str
+    size_mb: u64
+    active: bool
+}
+
+/// CoreAudio input device discovered from the host.
+priv struct AudioDevice {
+    uid: str
+    name: str
+    is_default: bool
+    is_bluetooth: bool = false
+    is_builtin: bool = false
+}
+
+/// True when `path` is a filesystem root (excluding `"."`) for the host OS.
+priv fn path_is_root(path: str) -> bool {
+    path.len() > 0 && path != "." && std.path.is_root_in(std.path.host_flavor(), path)
+}
+
+/// True when `s` has an ASCII Windows drive prefix (`A:`..`Z:`) starting at byte `i`.
+priv fn path_is_win_drive_at(s: str, i: u64) -> bool {
+    if i + 1 >= s.len() || s.byte(i + 1) != ':' { return false }
+    let c = s.byte(i)
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+/// True for POSIX-rooted (`/...`) or fully qualified Windows (`C:\...`, `C:/...`, UNC) paths.
+priv fn path_is_any_abs(path: str) -> bool {
+    path.starts_with("/") || std.path.is_fully_qualified_win(path)
+}
+
+/// Returns the parent directory of `path` using the host path flavor (empty if none).
+priv fn path_dirname(path: str) -> str {
+    let flavor = std.path.host_flavor()
+    try {
+        std.path.parent_in(flavor, path)?
+    } catch {
+        NotFound => if path_is_root(path) { std.path.trim_dir_in(flavor, path) } else { "" }
+    }
+}
+
+priv fn path_join(dir: str, leaf: str) -> str {
+    std.path.join_in(std.path.host_flavor(), dir, leaf)
+}
+
+/// Compares two paths after lexical normalization under `flavor` (ASCII case-insensitive on Windows).
+priv fn path_eq_in(flavor: std.path.PathFlavor, a: str, b: str) -> bool {
+    if a.len() == 0 || b.len() == 0 { return a.len() == b.len() }
+    let na = std.path.normalize_in(flavor, a)
+    let nb = std.path.normalize_in(flavor, b)
+    match flavor {
+        .Windows => std.text.eq_ignore_ascii_case(na, nb),
+        .Posix => na == nb,
+    }
+}
+
+/// Compares two paths after lexical normalization for the host OS.
+priv fn path_eq(a: str, b: str) -> bool {
+    path_eq_in(std.path.host_flavor(), a, b)
+}
+
+/// Strips trailing host separators and `<sep>.` segments while preserving filesystem roots.
+priv fn path_strip_trailing_dots(path: str) -> str {
+    let flavor = std.path.host_flavor()
+    let cur = std.path.trim_dir_in(flavor, path)
+    loop {
+        let n = cur.len()
+        if n < 2 || cur.byte(n - 1) != '.' { break }
+        let prev = cur.byte(n - 2)
+        let is_sep = if flavor is .Windows && std.path.win_is_verbatim_path(cur) {
+            prev == '\\'
+        } else {
+            std.path.is_sep_in(flavor, prev)
+        }
+        if !is_sep { break }
+        let next = std.path.trim_dir_in(flavor, cur[0..(n - 1)].clone())
+        if next.len() >= n { break }
+        cur = move next
+    }
+    cur
+}
+
+priv fn parse_u64_opt(s: str) -> Option<u64> {
+    try { .Some(std.num.parse_u64(s)?) } catch { std.Malformed { .. } => .None, std.Overflow {} => .None }
+}
+
+priv fn starts_with_ci(s: str, prefix: str) -> bool {
+    if s.len() < prefix.len() { return false }
+    std.text.eq_ignore_ascii_case(s[0..prefix.len()], prefix)
+}
+
+priv fn ends_with_ci(s: str, suffix: str) -> bool {
+    if s.len() < suffix.len() { return false }
+    std.text.eq_ignore_ascii_case(s[(s.len() - suffix.len())..s.len()], suffix)
+}
+
+priv fn ascii_cap_first(s: str) -> str {
+    let out: Vec<u8> = Vec.with_capacity(s.len())
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        out.push(if i == 0 && c >= 'a' && c <= 'z' { c - 32 } else { c })
+    }
+    try { std.text.from_utf8(out)? } catch { Malformed { .. } => s.clone() }
+}
+
+priv fn ascii_upper_all(s: str) -> str {
+    let out: Vec<u8> = Vec.with_capacity(s.len())
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        out.push(if c >= 'a' && c <= 'z' { c - 32 } else { c })
+    }
+    try { std.text.from_utf8(out)? } catch { Malformed { .. } => s.clone() }
+}
+
+/// True for auxiliary non-ASR GGUF weights (e.g. `silero-vad-v6.2-F32.gguf`).
+priv fn is_auxiliary_gguf(filename: str) -> bool {
+    starts_with_ci(filename, "silero") || starts_with_ci(filename, "vad-") || starts_with_ci(filename, "smart-turn")
+}
+
+/// Formats model filenames into clean human labels:
+/// `parakeet-unified-en-0.6b-Q8_0.gguf` -> `Parakeet 0.6B`
+/// `Qwen3-ASR-1.7B-Q8_0.gguf` -> `Qwen3 ASR 1.7B`
+/// `cohere-transcribe-2.0-Q8_0.gguf` -> `Cohere Transcribe 2.0`
+priv fn model_display_name(file: str) -> str {
+    let leaf = path_basename(file)
+    let stem: str = if ends_with_ci(leaf, ".gguf") {
+        leaf[0..(leaf.len() - 5)].clone()
+    } else {
+        leaf.clone()
+    }
+    let parts: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..(stem.len() + 1) {
+        if i == stem.len() || stem.byte(i) == '-' || stem.byte(i) == '_' {
+            if i > start {
+                let tok: str = stem[start..i].clone()
+                // Skip quantization / language / packaging noise tokens.
+                let is_quant = (tok.len() >= 2 && (tok.byte(0) == 'q' || tok.byte(0) == 'Q' || tok.byte(0) == 'f' || tok.byte(0) == 'F')
+                    && tok.byte(1) >= '0' && tok.byte(1) <= '9')
+                let is_noise = is_quant || tok == "0" || tok == "1" || std.text.eq_ignore_ascii_case(tok, "unified")
+                    || std.text.eq_ignore_ascii_case(tok, "en") || std.text.eq_ignore_ascii_case(tok, "tdt") || std.text.eq_ignore_ascii_case(tok, "ggml")
+                if !is_noise {
+                    let is_param = tok.len() >= 2 && tok.byte(0) >= '0' && tok.byte(0) <= '9'
+                        && (tok.byte(tok.len() - 1) == 'b' || tok.byte(tok.len() - 1) == 'B'
+                            || tok.byte(tok.len() - 1) == 'm' || tok.byte(tok.len() - 1) == 'M')
+                    let fmt = if is_param {
+                        ascii_upper_all(tok)
+                    } else if std.text.eq_ignore_ascii_case(tok, "asr") {
+                        "ASR"
+                    } else {
+                        ascii_cap_first(tok)
+                    }
+                    parts.push(fmt)
+                }
+            }
+            start = i + 1
+        }
+    }
+    if parts.len() == 0 { return stem }
+    let out = ""
+    let lim = if parts.len() > 3 { 3 } else { parts.len() }
+    for i in 0..lim {
+        if i > 0 { out.push(" ") }
+        out.push(parts[i])
+    }
+    out
+}
+
+/// Formats model size (`697` -> `"697 MB"`, `2048` -> `"2.0 GB"`).
+priv fn format_model_size(size_mb: u64) -> str {
+    if size_mb == 0 { return "" }
+    if size_mb >= 1000 {
+        let gb_tenths = (size_mb + 50) / 100
+        let whole = gb_tenths / 10
+        let frac = gb_tenths % 10
+        "${whole}.${frac} GB"
+    } else {
+        "${size_mb} MB"
+    }
+}
+
+/// Minimum GGUF file size (1,000,000 bytes) accepted by unified model scanners.
+priv const MODEL_MIN_BYTES: u64 = 1_000_000
+
+/// Rounds a byte count to the nearest MiB (half up), returning `0` for empty files.
+priv fn model_size_mb(sz_bytes: u64) -> u64 {
+    if sz_bytes == 0 { return 0 }
+    if sz_bytes > std.u64.MAX - 524_288 {
+        std.u64.MAX / 1_048_576
+    } else {
+        (sz_bytes + 524_288) / 1_048_576
+    }
+}
+
+priv struct ModelDirSpec {
+    dir: str
+    source: CatalogSource
+}
+
+priv struct ScannedModel {
+    path: str
+    filename: str
+    display_name: str
+    size_mb: u64
+}
+
+priv fn push_unique_model_dir(mut dirs: Vec<ModelDirSpec>, dir: str, source: CatalogSource) {
+    if dir.len() == 0 { return }
+    for prev in dirs {
+        if path_eq(prev.dir, dir) { return }
+    }
+    dirs.push(ModelDirSpec { dir: dir.clone(), source })
+}
+
+/// Builds the deduplicated ordered list of model directories (shared Hex models, Blood Hex home, active parent).
+priv fn collect_model_search_dirs_in(hex_models_dir: str, blood_hex_home: str, active_path: str) -> Vec<ModelDirSpec> {
+    let dirs: Vec<ModelDirSpec> = []
+    if hex_models_dir.len() > 0 {
+        push_unique_model_dir(mut dirs, hex_models_dir, .Hex)
+    }
+    if blood_hex_home.len() > 0 {
+        push_unique_model_dir(mut dirs, path_join(blood_hex_home, "models"), .BloodHex)
+    }
+    if active_path.len() > 0 {
+        let parent = path_dirname(active_path)
+        if parent.len() > 0 {
+            push_unique_model_dir(mut dirs, parent, .Custom)
+        }
+    }
+    dirs
+}
+
+/// Builds the deduplicated ordered list of model directories (Hex, Blood Hex home, active parent).
+priv fn collect_model_search_dirs(home_dir: str, blood_hex_home: str, active_path: str) -> Vec<ModelDirSpec> {
+    let hex_models = if home_dir.len() > 0 { shared_models_dir(home_dir) } else { "" }
+    collect_model_search_dirs_in(hex_models, blood_hex_home, active_path)
+}
+
+/// Shared low-level scanner for non-auxiliary `.gguf` files meeting `MODEL_MIN_BYTES`.
+priv fn scan_gguf_models_in_dir(dir: str, mut out: Vec<ScannedModel>) needs { std.sys.Fs } {
+    if dir.len() == 0 { return }
+    let entries: Vec<std.sys.DirEntry> = try {
+        std.sys.Fs.list(dir)?
+    } catch {
+        std.sys.IoError { .. } => []
+    }
+    for e in entries {
+        if e.name.len() < 6 || !ends_with_ci(e.name, ".gguf") || is_auxiliary_gguf(e.name) { continue }
+        let full = path_join(dir, e.name)
+        let already = for prev in out {
+            if path_eq(prev.path, full) {
+                break true
+            }
+        } else {
+            false
+        }
+        if already { continue }
+        let sz_bytes: u64 = try {
+            std.sys.Fs.stat(full)?.len
+        } catch {
+            std.sys.IoError { .. } => 0
+        }
+        if sz_bytes < MODEL_MIN_BYTES { continue }
+        out.push(ScannedModel {
+            path: full,
+            filename: e.name.clone(),
+            display_name: model_display_name(e.name),
+            size_mb: model_size_mb(sz_bytes),
+        })
+    }
+}
+
+/// Discovers installed GGUF speech models across an already-resolved `hex_models_dir`, optional
+/// `blood_hex_home/models`, and `active_path`'s directory, placing the active model first.
+priv fn discover_models_in(active_path: str, hex_models_dir: str, blood_hex_home: str) -> Vec<InstalledModel> needs { std.sys.Fs } {
+    let scanned: Vec<ScannedModel> = []
+    for spec in collect_model_search_dirs_in(hex_models_dir, blood_hex_home, active_path) {
+        scan_gguf_models_in_dir(spec.dir, mut scanned)
+    }
+    let found: Vec<InstalledModel> = []
+    for s in scanned {
+        let is_active = path_eq(s.path, active_path)
+        found.push(InstalledModel {
+            path: s.path.clone(),
+            filename: s.filename.clone(),
+            display_name: s.display_name.clone(),
+            size_mb: s.size_mb,
+            active: is_active,
+        })
+    }
+    // Ensure an existing active model still appears even if its parent directory isn't listable.
+    // Never synthesize a phantom 0 MB row for a missing default path.
+    if active_path.len() > 0 {
+        let has_active = for m in found {
+            if path_eq(m.path, active_path) {
+                break true
+            }
+        } else {
+            false
+        }
+        if !has_active {
+            let st_bytes: Option<u64> = try { .Some(std.sys.Fs.stat(active_path)?.len) } catch { std.sys.IoError { .. } => .None }
+            if st_bytes is .Some(sz_bytes) && sz_bytes >= MODEL_MIN_BYTES {
+                let leaf = path_basename(active_path)
+                found.push(InstalledModel {
+                    path: active_path.clone(),
+                    filename: leaf.clone(),
+                    display_name: model_display_name(leaf),
+                    size_mb: model_size_mb(sz_bytes),
+                    active: true,
+                })
+            }
+        }
+    }
+    // Active model first, then ascending by size (smallest / fastest first).
+    found.sort_by { x, y =>
+        if x.active != y.active {
+            if x.active { .Less } else { .Greater }
+        } else if x.size_mb < y.size_mb {
+            .Less
+        } else if x.size_mb > y.size_mb {
+            .Greater
+        } else {
+            .Equal
+        }
+    }
+    found
+}
+
+/// Discovers installed GGUF speech models across Hex's standard dir for `home_dir`, optional
+/// `blood_hex_home/models`, and `active_path`'s directory.
+priv fn discover_models_with_home(active_path: str, home_dir: str, blood_hex_home: str) -> Vec<InstalledModel> needs { std.sys.Fs } {
+    let hex_models = if home_dir.len() > 0 { shared_models_dir(home_dir) } else { "" }
+    discover_models_in(active_path, hex_models, blood_hex_home)
+}
+
+/// Parses `uid\tname\tdefault[\tbt\tbuiltin]\n` lines returned by `host_audio_list_inputs()`.
+priv fn parse_audio_devices(raw: str) -> Vec<AudioDevice> {
+    let out: Vec<AudioDevice> = []
+    let start: u64 = 0
+    for i in 0..(raw.len() + 1) {
+        if i == raw.len() || raw.byte(i) == '\n' {
+            if i > start {
+                let line = raw[start..i]
+                let t1: Option<u64> = .None
+                let t2: Option<u64> = .None
+                let t3: Option<u64> = .None
+                let t4: Option<u64> = .None
+                for k in 0..line.len() {
+                    if line.byte(k) == '\t' {
+                        if t1 is .None { t1 = .Some(k) }
+                        else if t2 is .None { t2 = .Some(k) }
+                        else if t3 is .None { t3 = .Some(k) }
+                        else if t4 is .None { t4 = .Some(k) }
+                    }
+                }
+                if t1 is .Some(a) && t2 is .Some(b) && a > 0 && b > a + 1 {
+                    let uid: str = line[0..a].clone()
+                    let name: str = line[(a + 1)..b].clone()
+                    let is_def = b + 1 < line.len() && line.byte(b + 1) == '1'
+                    let is_bt = match t3 {
+                        .Some(c) => c + 1 < line.len() && line.byte(c + 1) == '1'
+                        .None => false
+                    }
+                    let is_bi = match t4 {
+                        .Some(d) => d + 1 < line.len() && line.byte(d + 1) == '1'
+                        .None => false
+                    }
+                    if is_def || !is_virtual_loopback_mic(name) {
+                        out.push(AudioDevice { uid, name, is_default: is_def, is_bluetooth: is_bt, is_builtin: is_bi })
+                    }
+                }
+            }
+            start = i + 1
+        }
+    }
+    out
+}
+
+/// Resolves the input device UID when the user selected System Default (`""`).
+/// When `avoid_bt_hfp` is enabled and the system default input is a Bluetooth headset/AirPods,
+/// returns the best non-Bluetooth, non-virtual mic (preferring external/Studio mic, then Built-in)
+/// so macOS never drops music playback to 8 kHz HFP phone-call audio.
+priv fn pick_hfp_safe_mic_uid(devices: [AudioDevice], avoid_bt_hfp: bool) -> str {
+    if !avoid_bt_hfp || devices.len() == 0 { return "" }
+    let def_is_bt = false
+    for d in devices {
+        if d.is_default {
+            def_is_bt = d.is_bluetooth
+            break
+        }
+    }
+    if !def_is_bt { return "" }
+    // Prefer wired/USB/Studio microphones first, then Built-in Microphone, skipping virtual loopbacks.
+    let builtin_uid = ""
+    for d in devices {
+        if d.is_bluetooth || is_virtual_loopback_mic(d.name) { continue }
+        if !d.is_builtin { return d.uid.clone() }
+        if builtin_uid.len() == 0 { builtin_uid = d.uid.clone() }
+    }
+    builtin_uid
+}
+
+/// Friendly label for the selected microphone (`""` -> `"System Default"` or the default's name).
+priv fn selected_mic_label(selected_uid: str, devices: [AudioDevice]) -> str {
+    if selected_uid.len() == 0 {
+        for d in devices {
+            if d.is_default { return "Default (${d.name})" }
+        }
+        return "System Default"
+    }
+    for d in devices {
+        if d.uid == selected_uid { return d.name.clone() }
+    }
+    "System Default"
+}

@@ -1,0 +1,84 @@
+/// Pure-Blood unit tests for updater eligibility gating, Release v1 config & signing policy,
+/// helper line codec, menu bar labeling, and General → Updates row visibility/routing.
+namespace hex
+
+test "updater_is_eligible strictly gates to replaceable non-translocated anomaly.hex Hex.app" {
+    assert updater_is_eligible("anomaly.hex", "/Applications/Hex.app", "4.0.0-beta.1", true)
+    assert updater_is_eligible("anomaly.hex", "/Users/tester/Applications/Hex.app", "4.0.0", true)
+    assert !updater_is_eligible("anomaly.hex", "/Applications/Hex.app", "4.0.0-beta.1", false)
+    assert !updater_is_eligible("com.kitlangton.blood-hex", "/Applications/Hex.app", "4.0.0-beta.1", true)
+    assert !updater_is_eligible("com.kitlangton.blood-hex.dev", "/Applications/Hex.app", "4.0.0-beta.1", true)
+    assert !updater_is_eligible("", "/Applications/Hex.app", "4.0.0-beta.1", true)
+    assert !updater_is_eligible("anomaly.hex", "/Applications/Blood Hex.app", "4.0.0-beta.1", true)
+    assert !updater_is_eligible("anomaly.hex", "/private/var/folders/x/AppTranslocation/ABC/d/Hex.app", "4.0.0-beta.1", true)
+    assert !updater_is_eligible("anomaly.hex", "/System/Applications/Hex.app", "4.0.0-beta.1", true)
+    assert !updater_is_eligible("anomaly.hex", "Hex.app", "4.0.0-beta.1", true)
+    assert !updater_is_eligible("anomaly.hex", "/Applications/Hex.app", "0.0.0-dev+local", true)
+    assert !updater_is_eligible("anomaly.hex", "/Applications/Hex.app", "not-a-version", true)
+}
+
+test "updater_config pins hex/desktop beta URL and exact notarized signing requirement" {
+    let cfg = updater_config("4.0.0-beta.1")
+    assert cfg.base_url == "https://anoma.ly/release"
+    assert cfg.app == "hex" && cfg.artifact == "desktop" && cfg.channel == "beta"
+    assert cfg.bundle_name == "Hex.app" && !cfg.allow_insecure_loopback
+    let url = try { release.manifest_url(cfg)? } catch { e => e.message() }
+    assert url == "https://anoma.ly/release/hex/desktop/beta.json"
+    assert cfg.signing.requirement() == "anchor apple generic and identifier \"anomaly.hex\" and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"5NZ4Q7NXJ4\" and notarized"
+}
+
+test "updater_parse_event validates protocol lines and rejects malformed records" {
+    assert updater_parse_event("UP_TO_DATE") == .Some(.UpToDate)
+    assert updater_parse_event("AVAILABLE\t4.0.0-beta.2") == .Some(.Available { version: "4.0.0-beta.2" })
+    assert updater_parse_event("STAGED\t4.0.0-beta.2") == .Some(.Staged { version: "4.0.0-beta.2" })
+    assert updater_parse_event("APPLIED\t4.0.0-beta.2") == .Some(.Applied { version: "4.0.0-beta.2" })
+    assert updater_parse_event("SWITCH\tstable") == .Some(.SwitchChannel { channel: "stable" })
+    assert updater_parse_event("ERROR\tdownload failed") == .Some(.Error { message: "download failed" })
+    assert updater_parse_event("ROLLBACK\t/Applications/.hex-update-x") == .Some(.Rollback { stage_dir: "/Applications/.hex-update-x" })
+    assert updater_parse_event("") is .None
+    assert updater_parse_event("AVAILABLE\tbad-ver") is .None
+    assert updater_parse_event("AVAILABLE\t") is .None
+    assert updater_parse_event("UNKNOWN\t1.0.0") is .None
+    assert updater_parse_event("SWITCH\tBad_Channel") is .None
+}
+
+test "updater menu item, Settings Updates row, and status menu TSV stay hidden when disabled" {
+    assert updater_menu_item(UpdaterSnap {}) == ("", false)
+    assert updater_next_cmd(UpdaterSnap {}) == .None
+    let u = UpdaterSnap { enabled: true, phase: .Idle, current_version: "4.0.0-beta.1" }
+    assert updater_menu_item(u) == ("Check for Updates…", true)
+    assert updater_next_cmd(u) == .Check
+    u.phase = .Available
+    u.available_version = "4.0.0-beta.2"
+    assert updater_menu_item(u) == ("Update to 4.0.0-beta.2…", true)
+    assert updater_next_cmd(u) == .Install
+    u.phase = .ReadyToRestart
+    assert updater_menu_item(u) == ("Restart to Update…", true)
+    assert updater_next_cmd(u) == .Restart
+    u.pending_restart = true
+    assert updater_menu_item(u) == ("Restarting to Update…", false)
+    assert updater_next_cmd(u) == .None
+
+    let st = HistoryUiState.new()
+    st.height = 1200.0
+    let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.cmd_shift())
+    assert general_pref_count(snap) == 5
+    snap.updater = UpdaterSnap { enabled: true, phase: .Available, current_version: "4.0.0-beta.1", available_version: "4.0.0-beta.2" }
+    assert general_pref_count(snap) == 6
+    assert general_pref_kind_for(snap, 5) == PrefRow.Updates
+    let lay = general_layout(st.width, snap, general_open_target(st))
+    let row = general_pref_row(lay, 5)
+    let btn = updater_button_rect(row, snap.updater)
+    assert general_click(mut st, snap, btn.x + btn.w * 0.5, btn.y + btn.h * 0.5) == .UpdaterAction
+
+    let msnap = StatusMenuSnapshot {
+        status_line: "Ready", is_dictating: false, has_last_transcript: false,
+        hotkey_label: "Hold ⌥", cleanup_enabled: false, sfx_enabled: false, launch_at_login: false,
+        recents: [], model_names: [], active_model_idx: .None, mic_names: [], active_mic_idx: .None,
+    }
+    assert !build_status_menu_spec(msnap).contains("I\t24\t")
+    msnap.update_item_label = "Check for Updates…"
+    msnap.update_item_enabled = true
+    assert build_status_menu_spec(msnap).contains("I\t24\t0\t1\t\t\tCheck for Updates…\n")
+    assert decode_menu_bar_tag(MENU_TAG_UPDATE) == .UpdateAction
+}

@@ -1,0 +1,363 @@
+/// Pure shortcut-pause state machine and held-key tracker
+/// (port of Hex's shortcut_pause.rs, with monotonic nanosecond time,
+/// plus a zero-alloc held-key bitset for neutral-keyboard detection).
+namespace hex
+
+priv const SHORTCUT_PAUSE_NEUTRAL_NS: u64 = 100_000_000
+priv const SHORTCUT_PAUSE_SLOW_NS: u64 = 5_000_000_000
+
+@derive(Copy, Eq, Show)
+pub enum ShortcutPauseState {
+    Running
+    Paused
+    Resuming
+}
+
+@budget(max_heap_allocs: 0)
+pub fn ShortcutPauseState.is_suspended(s: ShortcutPauseState) -> bool {
+    match s {
+        ShortcutPauseState.Running => false
+        ShortcutPauseState.Paused => true
+        ShortcutPauseState.Resuming => true
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn ShortcutPauseState.slug(s: ShortcutPauseState) -> str {
+    match s {
+        ShortcutPauseState.Running => "running"
+        ShortcutPauseState.Paused => "paused"
+        ShortcutPauseState.Resuming => "resuming"
+    }
+}
+
+@derive(Copy, Eq, Show)
+priv enum ShortcutPauseChange {
+    Paused
+    Resuming
+    Unchanged
+}
+
+@derive(Copy, Eq, Show)
+pub struct ShortcutPauseMachine {
+    priv state: ShortcutPauseState = ShortcutPauseState.Running
+    priv neutral_since_ns: Option<u64> = .None
+    priv resuming_since_ns: Option<u64> = .None
+    priv slow_warned: bool = false
+}
+
+@budget(max_heap_allocs: 0)
+pub fn ShortcutPauseMachine.new() -> ShortcutPauseMachine {
+    ShortcutPauseMachine {}
+}
+
+@budget(max_heap_allocs: 0)
+pub fn ShortcutPauseMachine.is_suspended(m: ShortcutPauseMachine) -> bool {
+    m.state.is_suspended()
+}
+
+/// Pauses shortcuts and clears any pending neutral window.
+@budget(max_heap_allocs: 0)
+pub fn ShortcutPauseMachine.pause(mut m: ShortcutPauseMachine) -> ShortcutPauseChange {
+    let was_paused = m.state is .Paused
+    m.state = .Paused
+    m.neutral_since_ns = .None
+    m.resuming_since_ns = .None
+    m.slow_warned = false
+    if was_paused { .Unchanged } else { .Paused }
+}
+
+/// Starts a resume from Paused. Shortcuts stay suspended until the keyboard
+/// has been neutral for SHORTCUT_PAUSE_NEUTRAL_NS. A resume while already
+/// Resuming leaves the pending wait (and its start time) untouched.
+@budget(max_heap_allocs: 0)
+pub fn ShortcutPauseMachine.resume(mut m: ShortcutPauseMachine, now_ns: u64, keyboard_neutral: bool) -> ShortcutPauseChange {
+    if !(m.state is .Paused) { return .Unchanged }
+    m.state = .Resuming
+    m.resuming_since_ns = .Some(now_ns)
+    if keyboard_neutral {
+        m.neutral_since_ns = .Some(now_ns)
+    } else {
+        m.neutral_since_ns = .None
+    }
+    m.slow_warned = false
+    .Resuming
+}
+
+/// Menu row action: pause when running, start a resume when paused, or leave
+/// an already-pending resume unchanged.
+@budget(max_heap_allocs: 0)
+pub fn ShortcutPauseMachine.toggle(mut m: ShortcutPauseMachine, now_ns: u64, keyboard_neutral: bool) -> ShortcutPauseChange {
+    if m.is_suspended() {
+        m.resume(now_ns, keyboard_neutral)
+    } else {
+        m.pause()
+    }
+}
+
+/// Advances a pending resume with the keyboard state at now_ns. A held key
+/// restarts the neutral window; a full neutral window takes shortcuts live.
+/// Returns true only on the tick that transitions Resuming -> Running.
+@budget(max_heap_allocs: 0)
+pub fn ShortcutPauseMachine.poll(mut m: ShortcutPauseMachine, now_ns: u64, keyboard_neutral: bool) -> bool {
+    if !(m.state is .Resuming) { return false }
+    if !keyboard_neutral {
+        m.neutral_since_ns = .None
+        return false
+    }
+    let since = match m.neutral_since_ns {
+        .Some(s) => s
+        .None => {
+            m.neutral_since_ns = .Some(now_ns)
+            return false
+        }
+    }
+    if now_ns >= since && now_ns - since >= SHORTCUT_PAUSE_NEUTRAL_NS {
+        m.state = .Running
+        m.neutral_since_ns = .None
+        m.resuming_since_ns = .None
+        m.slow_warned = false
+        return true
+    }
+    false
+}
+
+/// Returns true once when a pending resume has waited at least
+/// SHORTCUT_PAUSE_SLOW_NS since resume was requested.
+@budget(max_heap_allocs: 0)
+pub fn ShortcutPauseMachine.take_slow_resume_warning(mut m: ShortcutPauseMachine, now_ns: u64) -> bool {
+    if !(m.state is .Resuming) || m.slow_warned { return false }
+    let since = match m.resuming_since_ns {
+        .Some(s) => s
+        .None => return false
+    }
+    if now_ns >= since && now_ns - since >= SHORTCUT_PAUSE_SLOW_NS {
+        m.slow_warned = true
+        return true
+    }
+    false
+}
+
+/// Deadline of the current neutral window, when one is being measured.
+@budget(max_heap_allocs: 0)
+pub fn ShortcutPauseMachine.next_deadline_ns(m: ShortcutPauseMachine) -> Option<u64> {
+    if m.state is .Resuming {
+        match m.neutral_since_ns {
+            .Some(since) => .Some(if since > 0xffff_ffff_ffff_ffffu64 - SHORTCUT_PAUSE_NEUTRAL_NS { 0xffff_ffff_ffff_ffffu64 } else { since + SHORTCUT_PAUSE_NEUTRAL_NS })
+            .None => .None
+        }
+    } else {
+        .None
+    }
+}
+
+/// Tracks up to 256 low keycodes in a bitset, up to 20 exact keycodes >= 256 (4 `extra` slots
+/// and 16 packed `u16` lanes in `spill0..spill3`, where 0 marks empty), and a fail-safe
+/// `overflow_latched` flag past 20 distinct high keycodes, with zero heap allocation.
+/// Once latched, `key_up` never clears `overflow_latched` so duplicate or unrelated releases
+/// cannot prematurely end suspension; only `clear()` (called on trusted keyboard resets when
+/// the hotkey tap starts, upgrades to active, or stops in `src/live/hotkeys.blood`) clears it.
+@derive(Eq, Show)
+pub struct HeldKeyTracker {
+    priv bits0: u64 = 0
+    priv bits1: u64 = 0
+    priv bits2: u64 = 0
+    priv bits3: u64 = 0
+    priv extra0: u16 = 0
+    priv extra1: u16 = 0
+    priv extra2: u16 = 0
+    priv extra3: u16 = 0
+    priv extra_mask: u8 = 0
+    priv spill0: u64 = 0
+    priv spill1: u64 = 0
+    priv spill2: u64 = 0
+    priv spill3: u64 = 0
+    priv spill: u32 = 0
+    priv overflow_latched: bool = false
+}
+
+@budget(max_heap_allocs: 0)
+priv fn spill_word_has(w: u64, code: u64) -> bool {
+    (w & 0xffffu64) == code
+        || ((w >> 16) & 0xffffu64) == code
+        || ((w >> 32) & 0xffffu64) == code
+        || ((w >> 48) & 0xffffu64) == code
+}
+
+@budget(max_heap_allocs: 0)
+priv fn spill_word_insert(w: u64, code: u64) -> (u64, bool) {
+    if (w & 0xffffu64) == 0 { return (w | code, true) }
+    if ((w >> 16) & 0xffffu64) == 0 { return (w | (code << 16), true) }
+    if ((w >> 32) & 0xffffu64) == 0 { return (w | (code << 32), true) }
+    if ((w >> 48) & 0xffffu64) == 0 { return (w | (code << 48), true) }
+    (w, false)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn spill_word_remove(w: u64, code: u64) -> (u64, bool) {
+    if (w & 0xffffu64) == code { return (w & 0xffff_ffff_ffff_0000u64, true) }
+    if ((w >> 16) & 0xffffu64) == code { return (w & 0xffff_ffff_0000_ffffu64, true) }
+    if ((w >> 32) & 0xffffu64) == code { return (w & 0xffff_0000_ffff_ffffu64, true) }
+    if ((w >> 48) & 0xffffu64) == code { return (w & 0x0000_ffff_ffff_ffffu64, true) }
+    (w, false)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn HeldKeyTracker.new() -> HeldKeyTracker {
+    HeldKeyTracker {}
+}
+
+@budget(max_heap_allocs: 0)
+pub fn HeldKeyTracker.key_down(mut t: HeldKeyTracker, code: u16) {
+    if code >= 256 {
+        if ((t.extra_mask & 1u8) != 0 && t.extra0 == code)
+            || ((t.extra_mask & 2u8) != 0 && t.extra1 == code)
+            || ((t.extra_mask & 4u8) != 0 && t.extra2 == code)
+            || ((t.extra_mask & 8u8) != 0 && t.extra3 == code) {
+            return
+        }
+        let c = code.to_u64()
+        if t.spill > 0
+            && (spill_word_has(t.spill0, c)
+                || spill_word_has(t.spill1, c)
+                || spill_word_has(t.spill2, c)
+                || spill_word_has(t.spill3, c)) {
+            return
+        }
+        if (t.extra_mask & 1u8) == 0 {
+            t.extra0 = code
+            t.extra_mask = t.extra_mask | 1u8
+        } else if (t.extra_mask & 2u8) == 0 {
+            t.extra1 = code
+            t.extra_mask = t.extra_mask | 2u8
+        } else if (t.extra_mask & 4u8) == 0 {
+            t.extra2 = code
+            t.extra_mask = t.extra_mask | 4u8
+        } else if (t.extra_mask & 8u8) == 0 {
+            t.extra3 = code
+            t.extra_mask = t.extra_mask | 8u8
+        } else {
+            let (w0, ok0) = spill_word_insert(t.spill0, c)
+            if ok0 {
+                t.spill0 = w0
+                t.spill += 1
+                return
+            }
+            let (w1, ok1) = spill_word_insert(t.spill1, c)
+            if ok1 {
+                t.spill1 = w1
+                t.spill += 1
+                return
+            }
+            let (w2, ok2) = spill_word_insert(t.spill2, c)
+            if ok2 {
+                t.spill2 = w2
+                t.spill += 1
+                return
+            }
+            let (w3, ok3) = spill_word_insert(t.spill3, c)
+            if ok3 {
+                t.spill3 = w3
+                t.spill += 1
+                return
+            }
+            t.overflow_latched = true
+        }
+        return
+    }
+    let c = code.to_u64()
+    let word = c >> 6
+    let mask = 1u64 << (c & 63u64)
+    if word == 0 { t.bits0 = t.bits0 | mask }
+    else if word == 1 { t.bits1 = t.bits1 | mask }
+    else if word == 2 { t.bits2 = t.bits2 | mask }
+    else { t.bits3 = t.bits3 | mask }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn HeldKeyTracker.key_up(mut t: HeldKeyTracker, code: u16) {
+    if code >= 256 {
+        if (t.extra_mask & 1u8) != 0 && t.extra0 == code {
+            t.extra_mask = t.extra_mask & 0xfeu8
+            t.extra0 = 0
+            return
+        }
+        if (t.extra_mask & 2u8) != 0 && t.extra1 == code {
+            t.extra_mask = t.extra_mask & 0xfdu8
+            t.extra1 = 0
+            return
+        }
+        if (t.extra_mask & 4u8) != 0 && t.extra2 == code {
+            t.extra_mask = t.extra_mask & 0xfbu8
+            t.extra2 = 0
+            return
+        }
+        if (t.extra_mask & 8u8) != 0 && t.extra3 == code {
+            t.extra_mask = t.extra_mask & 0xf7u8
+            t.extra3 = 0
+            return
+        }
+        if t.spill > 0 {
+            let c = code.to_u64()
+            let (w0, ok0) = spill_word_remove(t.spill0, c)
+            if ok0 {
+                t.spill0 = w0
+                t.spill -= 1
+                return
+            }
+            let (w1, ok1) = spill_word_remove(t.spill1, c)
+            if ok1 {
+                t.spill1 = w1
+                t.spill -= 1
+                return
+            }
+            let (w2, ok2) = spill_word_remove(t.spill2, c)
+            if ok2 {
+                t.spill2 = w2
+                t.spill -= 1
+                return
+            }
+            let (w3, ok3) = spill_word_remove(t.spill3, c)
+            if ok3 {
+                t.spill3 = w3
+                t.spill -= 1
+                return
+            }
+        }
+        // Untracked key_up never clears overflow_latched; only clear() resets it.
+        return
+    }
+    let c = code.to_u64()
+    let word = c >> 6
+    let clear_mask = (1u64 << (c & 63u64)) ^ 0xffff_ffff_ffff_ffffu64
+    if word == 0 { t.bits0 = t.bits0 & clear_mask }
+    else if word == 1 { t.bits1 = t.bits1 & clear_mask }
+    else if word == 2 { t.bits2 = t.bits2 & clear_mask }
+    else { t.bits3 = t.bits3 & clear_mask }
+}
+
+/// Trusted keyboard reset clearing all tracked keys and `overflow_latched`
+/// (invoked on hotkey tap start, active-tap upgrade, and teardown in `src/live/hotkeys.blood`).
+@budget(max_heap_allocs: 0)
+pub fn HeldKeyTracker.clear(mut t: HeldKeyTracker) {
+    t.bits0 = 0
+    t.bits1 = 0
+    t.bits2 = 0
+    t.bits3 = 0
+    t.extra0 = 0
+    t.extra1 = 0
+    t.extra2 = 0
+    t.extra3 = 0
+    t.extra_mask = 0u8
+    t.spill0 = 0
+    t.spill1 = 0
+    t.spill2 = 0
+    t.spill3 = 0
+    t.spill = 0
+    t.overflow_latched = false
+}
+
+@budget(max_heap_allocs: 0)
+pub fn HeldKeyTracker.is_neutral(t: HeldKeyTracker, mod_mask: u32) -> bool {
+    t.bits0 == 0 && t.bits1 == 0 && t.bits2 == 0 && t.bits3 == 0 && t.extra_mask == 0u8 && t.spill == 0 && !t.overflow_latched && mod_mask == 0
+}

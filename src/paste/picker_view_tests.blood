@@ -1,0 +1,567 @@
+/// Unit tests for the pure-Blood Paste Last picker: model, filtering, layout,
+/// hit-testing, keyboard/mouse/scroll/blur dispatch, positioning, and headless lifecycle.
+namespace hex
+
+priv fn ppvt_key(code: i32, mods: u32) -> ui.engine.HostEvent {
+    ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods, a: code, b: 0, t_ns: 0 }
+}
+
+priv fn ppvt_text(cp: i32, mods: u32) -> ui.engine.HostEvent {
+    ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods, a: 0, b: cp, t_ns: 0 }
+}
+
+priv fn ppvt_pt(kind: u32, x: f32, y: f32, t_ns: u64) -> ui.engine.HostEvent {
+    ui.engine.HostEvent { kind, mods: 0, a: std.f32.round(x * 16.0).to_i32(), b: std.f32.round(y * 16.0).to_i32(), t_ns }
+}
+
+priv fn ppvt_scroll(dx: f32, dy: f32, mods: u32) -> ui.engine.HostEvent {
+    ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods, a: std.f32.round(dx * 16.0).to_i32(), b: std.f32.round(dy * 16.0).to_i32(), t_ns: 0 }
+}
+
+priv fn ppvt_runs(fb: ui.engine.FrameBuffers, tb: Vec<u8>) -> Vec<str> {
+    let out: Vec<str> = []
+    let bytes = tb.view_of()
+    for run in fb.runs {
+        let from = run.byte_off.to_u64()
+        let to = from + run.byte_len.to_u64()
+        out.push(std.text.from_utf8_slice(bytes[from..to]) ?? "")
+    }
+    out
+}
+
+priv fn ppvt_has_run(runs: [str], needle: str) -> bool {
+    for r in runs {
+        if r.contains(needle) { return true }
+    }
+    false
+}
+
+priv fn ppvt_sample_rows() -> Vec<PastePickerRow> {
+    [
+        PastePickerRow {
+            kind: 0, id: "1",
+            title: "Ship the pure Blood paste picker on Linux with instant keyboard selection and clean layout.",
+            subtitle: "just now", preview_path: "",
+            full_text: "Ship the pure Blood paste picker on Linux with instant keyboard selection and clean layout.",
+            day_label: "Today",
+            raw_text: "um ship the pure blood paste picker on linux with instant keyboard selection and clean layout",
+            app_name: "Ghostty", stats: "4.2 s audio · Latency 68 ms", at_ms: 10_000,
+        },
+        PastePickerRow {
+            kind: 1, id: "/tmp/shot-1.png",
+            title: "shot-1.png", subtitle: "3m ago", preview_path: "/tmp/shot-1.png",
+            full_text: "", day_label: "Today", stats: "412 KB", at_ms: 9_000,
+        },
+        PastePickerRow {
+            kind: 1, id: "/tmp/demo.mp4",
+            title: "demo.mp4", subtitle: "18m ago", preview_path: "/tmp/demo.mp4",
+            full_text: "", day_label: "Today", stats: "3.4 MB", at_ms: 8_000,
+        },
+        PastePickerRow {
+            kind: 2, id: "ann-7",
+            title: "Tighten the spacing above the inspector action bar.",
+            subtitle: "1d ago", preview_path: "/tmp/ann-7/contact-sheet.png",
+            full_text: "Tighten the spacing above the inspector action bar.",
+            day_label: "Yesterday", app_name: "Design Review", stats: "6.0 s", at_ms: 5_000,
+        },
+        PastePickerRow {
+            kind: 0, id: "2",
+            title: "Plain note without raw diff",
+            subtitle: "4d ago", preview_path: "",
+            full_text: "Plain note without raw diff",
+            day_label: "", raw_text: "  Plain note without raw diff  ",
+            app_name: "Slack", stats: "1.5 s audio", at_ms: 2_000,
+        },
+        PastePickerRow {
+            kind: 1, id: "/tmp/clip.wav",
+            title: "clip.wav", subtitle: "2w ago", preview_path: "/tmp/clip.wav",
+            full_text: "", day_label: "", stats: "128 KB", at_ms: 1_000,
+        },
+    ]
+}
+
+priv fn ppvt_assert_valid_frame(fb: ui.engine.FrameBuffers) {
+    for q in fb.quads {
+        let r = std.simd.f32x4.to_array(q.rect)
+        assert !std.f32.is_nan(r[0]) && !std.f32.is_nan(r[1]) && r[2] >= 0.0 && r[3] >= 0.0
+    }
+    for run in fb.runs {
+        let r = std.simd.f32x4.to_array(run.rect)
+        assert !std.f32.is_nan(r[0]) && !std.f32.is_nan(r[1]) && r[2] >= 0.0 && r[3] >= 0.0
+    }
+}
+
+test "paste picker view: empty, no-match, and scope-empty states render cleanly" {
+    assert paste_picker_supported()
+    let card = paste_picker_card_rect()
+    let st = PastePickerView {}
+    let empty: Vec<PastePickerRow> = []
+    st.populate(empty.view_of(), 0)
+    assert st.items.is_empty() && st.filt.is_empty() && st.count_text() == "0 items"
+    assert st.scopes.len() == 2 && st.scopes[0] == .All && st.scopes[1] == .Dictations
+
+    let sh = ui.Window.headless(.Dark)
+    let tb: Vec<u8> = []
+    build_paste_picker_frame(mut sh.core.fb, mut tb, st, card, card, Palette.dark(), .Linux)
+    let runs0 = ppvt_runs(sh.core.fb, tb)
+    assert ppvt_has_run(runs0.view_of(), "Nothing here yet")
+    assert !ppvt_has_run(runs0.view_of(), "Press Esc to clear filter")
+    ppvt_assert_valid_frame(sh.core.fb)
+
+    // Populated with only a screenshot: switching to Dictations shows honest scope-empty copy.
+    let shot_only: Vec<PastePickerRow> = [
+        PastePickerRow { kind: 1, id: "/tmp/a.png", title: "a.png", subtitle: "now", preview_path: "/tmp/a.png", full_text: "" },
+    ]
+    st.populate(shot_only.view_of(), 0)
+    assert st.count_text() == "1 item"
+    assert st.scopes.len() == 3 && st.scopes[2] == .Shots
+    st.scope = .Dictations
+    st.refilter(.None, true)
+    assert st.filt.is_empty() && st.count_text() == "0 of 1"
+    build_paste_picker_frame(mut sh.core.fb, mut tb, st, card, card, Palette.light(), .Linux)
+    let runs1 = ppvt_runs(sh.core.fb, tb)
+    assert ppvt_has_run(runs1.view_of(), "No matches")
+    assert ppvt_has_run(runs1.view_of(), "Switch filter to see all items")
+
+    // Query with zero matches offers Esc to clear filter.
+    st.scope = .All
+    st.field.set("zzzz-nope")
+    st.refilter(.None, true)
+    build_paste_picker_frame(mut sh.core.fb, mut tb, st, card, card, Palette.dark(), .Linux)
+    let runs2 = ppvt_runs(sh.core.fb, tb)
+    assert ppvt_has_run(runs2.view_of(), "No matches")
+    assert ppvt_has_run(runs2.view_of(), "Press Esc to clear filter")
+    assert ppvt_has_run(runs2.view_of(), "Clear")
+}
+
+test "paste picker view: multi-row layout, badges, truncation, cap, and non-overlapping chrome" {
+    let rows = ppvt_sample_rows()
+    let st = PastePickerView {}
+    st.populate(rows.view_of(), 0)
+    assert st.items.len() == 6 && st.filt.len() == 6
+    assert st.scopes.len() == 5
+    assert st.items[0].has_raw && !st.items[4].has_raw
+    assert st.items[4].day_label == "Earlier" && st.items[5].day_label == "Earlier"
+    assert st.items[5].is_audio && ppv_kind_name(st.items[5].kind, st.items[5].is_audio) == "Audio"
+    assert st.days.len() == 3 && st.days[0] == "Today" && st.days[1] == "Yesterday" && st.days[2] == "Earlier"
+    assert ppv_stats_text(false, st.items[0]).starts_with("15 words · 4.2 s audio")
+    assert ppv_stats_text(true, st.items[0]).starts_with("16 words · 4.2 s audio")
+
+    // Long text wraps to at most 2 lines with trailing ellipsis and stays UTF-8 safe.
+    let wrapped = ppv_wrap_clamped("alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma", 140.0, 12.5, 2)
+    assert wrapped.len() == 2 && wrapped[1].ends_with("…")
+    let cjk = ppv_fit_line("日本語のとても長いタイトルを安全に切り詰めます", 90.0, 12.0)
+    assert cjk.ends_with("…") && cjk.len() > 3
+    let dot_fit = ppv_fit_line("picker-layout-2026-12-26.png", 170.0, 12.5)
+    assert !dot_fit.ends_with(".…") && !dot_fit.ends_with(" …")
+    let body = ppv_wrap_body("\nFirst paragraph.\n\n\nSecond paragraph.\n", 300.0, 13.5)
+    assert body.len() == 3 && body[0] == "First paragraph." && body[1] == "" && body[2] == "Second paragraph."
+
+    // Search bar regions and action bar buttons never overlap across all platforms.
+    let card = paste_picker_card_rect()
+    for plat in [KeycapPlatform.Linux, KeycapPlatform.Mac, KeycapPlatform.Windows] {
+        st.field.set("blood")
+        st.refilter(.None, true)
+        let lay = paste_picker_layout(st, card, plat)
+        assert lay.has_clear && lay.has_seg && !lay.has_open
+        assert lay.query_r.x + lay.query_r.w <= lay.clear_r.x + 0.5
+        assert lay.clear_r.x + lay.clear_r.w <= lay.count_r.x + 0.5
+        assert lay.count_r.x + lay.count_r.w <= lay.chips[0].rect.x + 0.5
+        for i in 1..lay.chips.len() {
+            assert lay.chips[i - 1].rect.x + lay.chips[i - 1].rect.w <= lay.chips[i].rect.x + 0.5
+        }
+        assert lay.seg_r.x + lay.seg_r.w <= lay.copy_r.x
+        assert lay.copy_r.x + lay.copy_r.w <= lay.paste_r.x
+        st.clear_search()
+    }
+
+    // Both dark and light frames render cleanly with all media kinds and footer stays in rail.
+    let sh = ui.Window.headless(.Dark)
+    let tb: Vec<u8> = []
+    for idx in 0..rows.len() {
+        st.select(idx)
+        let pal = if idx % 2 == 0 { Palette.dark() } else { Palette.light() }
+        build_paste_picker_frame(mut sh.core.fb, mut tb, st, card, card, pal, .Linux)
+        ppvt_assert_valid_frame(sh.core.fb)
+        let runs = ppvt_runs(sh.core.fb, tb)
+        assert ppvt_has_run(runs.view_of(), ppv_kind_name(st.items[idx].kind, st.items[idx].is_audio))
+        for run in sh.core.fb.runs {
+            let r = std.simd.f32x4.to_array(run.rect)
+            if r[1] >= PP_H - PP_FH && r[0] < PP_RW {
+                assert r[0] + r[2] <= PP_RW + 0.5
+            }
+        }
+    }
+
+    // Re-populating with fewer rows while selection is at the end never traps.
+    st.select(5)
+    let one: Vec<PastePickerRow> = [rows[0].clone()]
+    st.populate(one.view_of(), 99)
+    assert st.items.len() == 1 && st.sel == 0
+
+    // Hard cap at PP_MAX_ROWS (128).
+    let many: Vec<PastePickerRow> = []
+    for i in 0..140u64 {
+        many.push(PastePickerRow { kind: 0, id: "${i}", title: "Row ${i}", subtitle: "now", preview_path: "", full_text: "Row ${i}" })
+    }
+    st.populate(many.view_of(), 0)
+    assert st.items.len() == PP_MAX_ROWS && st.filt.len() == PP_MAX_ROWS
+}
+
+test "paste picker keyboard: navigation, quick digits, filter, raw toggle, copy/open/paste, esc, blur" {
+    provide { ui.WindowHost } {
+        let rows = ppvt_sample_rows()
+        let st = PastePickerView {}
+        st.populate(rows.view_of(), 0)
+        let card = paste_picker_card_rect()
+        let t0: u64 = 1_000_000_000
+
+        // Up/Down clamp (never wrap); j/k move when unfocused; Home/End/PageUp/PageDown clamp.
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key(PP_KEY_UP, 0), t0) == .None && st.sel == 0
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key(PP_KEY_DOWN, 0), t0) == .None && st.sel == 1
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_text('j', 0), t0) == .None && st.sel == 2
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_text('k', 0), t0) == .None && st.sel == 1
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key(PP_KEY_PAGE_DOWN, 0), t0) == .None && st.sel == 5
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key(PP_KEY_DOWN, 0), t0) == .None && st.sel == 5
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key(PP_KEY_PAGE_UP, 0), t0) == .None && st.sel == 0
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key(PP_KEY_END, 0), t0) == .None && st.sel == 5
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key(PP_KEY_HOME, 0), t0) == .None && st.sel == 0
+
+        // Tab toggles Cleaned/Raw on row 0 (has_raw), Enter/Ctrl+Enter/Ctrl+C emit raw codes 5/6.
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key(PP_KEY_RETURN, 0), t0).to_code() == (1u64, 0u64)
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key(PP_KEY_TAB, 0), t0) == .None && st.show_raw
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key(PP_KEY_RETURN, 1), t0).to_code() == (5u64, 0u64)
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key('c', 1), t0).to_code() == (6u64, 0u64)
+        assert st.is_copied()
+        st.tick(t0 + PP_COPY_FLASH_NS - 1)
+        assert st.is_copied()
+        st.tick(t0 + PP_COPY_FLASH_NS)
+        assert !st.is_copied()
+        // Tab back to Cleaned; Ctrl+O is ignored on dictation, emits 3 on screenshot.
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key(PP_KEY_TAB, 0), t0) == .None && !st.show_raw
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key('o', 1), t0) == .None
+        st.select(1)
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key('o', 1), t0).to_code() == (3u64, 1u64)
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key('c', 1), t0).to_code() == (2u64, 1u64)
+        // Tab is a no-op when row lacks raw_text.
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key(PP_KEY_TAB, 0), t0) == .None && !st.show_raw
+
+        // 1-9 quick-paste when unfocused and query empty; out-of-range digit swallowed.
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_text('4', 0), t0).to_code() == (1u64, 3u64)
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_text('9', 0), t0) == .None && st.field.value.is_empty()
+
+        // Left/Right step scope (clamped) when unfocused; preserves unfiltered orig_idx.
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key(PP_KEY_LEFT, 0), t0) == .None && st.scope == .All
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key(PP_KEY_RIGHT, 0), t0) == .None && st.scope == .Dictations
+        assert st.filt.len() == 2 && st.items[st.filt[1]].orig_idx == 4
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key(PP_KEY_LEFT, 0), t0) == .None && st.scope == .All
+
+        // '/' focuses search without inserting '/'; then 'j' and '1' type instead of triggering shortcuts.
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_text('/', 0), t0) == .None
+        assert st.search_focused && st.field.value.is_empty() && !st.show_digits()
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_text('1', 0), t0) == .None
+        assert st.field.value == "1"
+        // Left arrow while focused does NOT change scope.
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key(PP_KEY_LEFT, 0), t0) == .None && st.scope == .All
+        // First Esc clears query & unfocuses; second Esc dismisses.
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key(PP_KEY_ESC, 0), t0) == .None
+        assert st.field.value.is_empty() && !st.search_focused && st.filt.len() == 6
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key(PP_KEY_ESC, 0), t0).to_code() == (4u64, std.u64.MAX)
+
+        // Typing auto-focuses, multi-token AND-filters (including app_name and raw_text), and keeps orig_idx.
+        for ch in "slack".chars() {
+            let _ = paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_text(ch.to_i32(), 0), t0)
+        }
+        let _ = paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key(PP_KEY_SPACE, 0), t0)
+        for ch in "plain".chars() {
+            let _ = paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_text(ch.to_i32(), 0), t0)
+        }
+        assert st.filt.len() == 1 && st.items[st.filt[0]].orig_idx == 4
+        // Ctrl+C with selected search text does NOT emit row Copy.
+        st.field.select_all()
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key('c', 1), t0) == .None
+        // Backspace clears selection and restores all rows.
+        let _ = paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key(PP_KEY_BACKSPACE, 0), t0)
+        assert st.field.value.is_empty() && st.filt.len() == 6
+
+        // Raw-text-only token matches dictation 0.
+        st.field.set("um")
+        st.refilter(.None, true)
+        assert st.filt.len() == 1 && st.items[st.filt[0]].orig_idx == 0
+
+        // EV_BLUR and EV_QUIT dismiss immediately.
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ui.engine.HostEvent { kind: ui.engine.EV_BLUR, mods: 0, a: 0, b: 0, t_ns: 0 }, t0) == .Dismiss
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ui.engine.HostEvent { kind: ui.engine.EV_QUIT, mods: 0, a: 0, b: 0, t_ns: 0 }, t0) == .Dismiss
+    }
+}
+
+test "paste picker mouse: hover, single/double click, sticky header block, chips, buttons, and scroll" {
+    provide { ui.WindowHost } {
+        let rows = ppvt_sample_rows()
+        // Make row 0 long enough to scroll inside the inspector.
+        let long_body = ""
+        for i in 0..32u64 {
+            long_body.push("Paragraph ${i} keeps the inspector body tall enough to verify vertical wheel scrolling.\n")
+        }
+        rows[0].full_text = long_body
+        // Add extra rows so the left rail scrolls past the Today sticky header.
+        for i in 0..6u64 {
+            rows.push(PastePickerRow { kind: 0, id: "x${i}", title: "Extra ${i}", subtitle: "3w ago", preview_path: "", full_text: "Extra ${i}", day_label: "Earlier" })
+        }
+        let st = PastePickerView {}
+        st.populate(rows.view_of(), 0)
+        let card = paste_picker_card_rect()
+        let lay = paste_picker_layout(st, card, .Linux)
+
+        // Hover over row 1 and over Paste button updates hover & cursor.
+        let .Some((r1y, r1h)) = st.row_slot_y(1) else { assert false }
+        let r1_cy = PP_SH + r1y + r1h * 0.5
+        let _ = paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_pt(ui.engine.EV_MOVE, 120.0, r1_cy, 1), 1)
+        assert st.hov_row == 1 && paste_picker_cursor(st, card, .Linux) == .Default
+        let _ = paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_pt(ui.engine.EV_MOVE, lay.paste_r.x + 10.0, lay.paste_r.y + 10.0, 2), 2)
+        assert st.hov_hit == .Paste && paste_picker_cursor(st, card, .Linux) == .Pointer
+        let _ = paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_pt(ui.engine.EV_MOVE, lay.query_r.x + 10.0, lay.query_r.y + 6.0, 3), 3)
+        assert paste_picker_cursor(st, card, .Linux) == .Text
+
+        // Scroll in inspector scrolls insp_scroll (not rail_scroll); scroll in rail scrolls rail_scroll.
+        let _ = paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_pt(ui.engine.EV_MOVE, lay.insp_r.x + 40.0, lay.insp_r.y + 120.0, 4), 4)
+        let _ = paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_scroll(0.0, -60.0, 0), 4)
+        assert st.insp_scroll == 60.0 && st.rail_scroll == 0.0
+        let _ = paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_scroll(0.0, 9999.0, 0), 4)
+        assert st.insp_scroll == 0.0
+
+        let _ = paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_pt(ui.engine.EV_MOVE, 120.0, PP_SH + 120.0, 5), 5)
+        let _ = paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_scroll(0.0, -80.0, 0), 5)
+        assert st.rail_scroll == 80.0
+        // Shift + horizontal scroll also scrolls vertically.
+        let _ = paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_scroll(-20.0, 0.0, 2), 5)
+        assert st.rail_scroll == 100.0
+        // Pinned sticky day header blocks click-through to the scrolled row underneath.
+        let (pday, _) = ppv_sticky_at(st, st.rail_scroll)
+        assert pday == 0
+        assert paste_picker_row_at(st, card, 120.0, PP_SH + 10.0) == -1
+        // Scroll back to top (clamped at 0).
+        let _ = paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_scroll(0.0, 9999.0, 0), 5)
+        assert st.rail_scroll == 0.0
+
+        // Click search focuses; single click on row 1 selects & unfocuses; slow click doesn't paste; double-click pastes.
+        let _ = paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_pt(ui.engine.EV_DOWN, lay.query_r.x + 10.0, lay.query_r.y + 6.0, 100), 100)
+        assert st.search_focused
+        let t1: u64 = 1_000_000_000
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_pt(ui.engine.EV_DOWN, 120.0, r1_cy, t1), t1) == .None
+        assert st.sel == 1 && !st.search_focused
+        let t2 = t1 + PP_DBLCLICK_NS + 10_000_000
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_pt(ui.engine.EV_DOWN, 120.0, r1_cy, t2), t2) == .None
+        let t3 = t2 + 120_000_000
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_pt(ui.engine.EV_DOWN, 120.0, r1_cy, t3), t3).to_code() == (1u64, 1u64)
+
+        // Clicking media preview well and Open button both emit Open (3).
+        let lay1 = paste_picker_layout(st, card, .Linux)
+        assert lay1.has_open && lay1.has_pic
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_pt(ui.engine.EV_DOWN, lay1.pic_r.x + 30.0, lay1.pic_r.y + 30.0, t3), t3).to_code() == (3u64, 1u64)
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_pt(ui.engine.EV_DOWN, lay1.open_r.x + 10.0, lay1.open_r.y + 10.0, t3), t3).to_code() == (3u64, 1u64)
+
+        // Clicking Annotations chip filters to orig_idx 3; clicking Paste emits (1, 3).
+        let ann_chip = lay1.chips[4]
+        assert ann_chip.scope == .Annotations
+        let _ = paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_pt(ui.engine.EV_DOWN, ann_chip.rect.x + 10.0, ann_chip.rect.y + 10.0, t3), t3)
+        assert st.scope == .Annotations && st.filt.len() == 1
+        let lay_a = paste_picker_layout(st, card, .Linux)
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_pt(ui.engine.EV_DOWN, lay_a.paste_r.x + 10.0, lay_a.paste_r.y + 10.0, t3), t3).to_code() == (1u64, 3u64)
+
+        // Clicking outside a padded card dismisses.
+        let padded = ui.Rect.new(24.0, 24.0, PP_W, PP_H)
+        assert paste_picker_dispatch_for(mut st, 0, padded, .Linux, ppvt_pt(ui.engine.EV_DOWN, 5.0, 5.0, t3), t3) == .Dismiss
+    }
+}
+
+test "paste picker window: centering, pre-focus blur guard, and headless live open/reopen/close" {
+    // Top-left origin (Linux/Windows) with a 32 pt top bar.
+    let tl = ui.DisplayMetrics.zero()
+    tl.frame = std.simd.f32x4.from_array([0.0, 0.0, 1920.0, 1080.0])
+    tl.visible = std.simd.f32x4.from_array([0.0, 32.0, 1920.0, 1048.0])
+    tl.flags = ui.DISPLAY_TOP_LEFT_ORIGIN | ui.DISPLAY_IS_PRIMARY
+    let (tx, ty) = paste_picker_center_origin(tl, PP_W, PP_H)
+    assert tx == 610.0 && ty == 299.0
+
+    // Bottom-left origin (macOS) on a negative-X secondary display with 24 pt menu bar & 60 pt Dock.
+    let bl = ui.DisplayMetrics.zero()
+    bl.frame = std.simd.f32x4.from_array([-1440.0, 0.0, 1440.0, 900.0])
+    bl.visible = std.simd.f32x4.from_array([-1440.0, 60.0, 1440.0, 816.0])
+    let (bx, by) = paste_picker_center_origin(bl, PP_W, PP_H)
+    assert bx == -1070.0 && by == 211.0
+
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost } {
+        let rows = ppvt_sample_rows()
+        let parent = ui.Window.headless(.Dark)
+        let .Some(w) = ppw_open(rows.view_of(), 0, parent, .Dark, Palette.dark(), true) else { assert false }
+        assert ppw_is_alive(w) && !w.sh.core.fb.quads.is_empty()
+        // Simulate a freshly mapped live window before its first EV_FOCUS: stray EV_BLUR is ignored.
+        w.saw_focus = false
+        let blur = ui.engine.HostEvent { kind: ui.engine.EV_BLUR, mods: 0, a: 0, b: 0, t_ns: 0 }
+        let focus = ui.engine.HostEvent { kind: ui.engine.EV_FOCUS, mods: 0, a: 0, b: 0, t_ns: 0 }
+        assert ppw_step_event(mut w, blur, 10) == .None
+        assert ppw_step_event(mut w, focus, 20) == .None && w.saw_focus
+        assert ppw_step_event(mut w, blur, 30) == .Dismiss
+        // Theme switch triggers repaint cleanly on poll.
+        assert ppw_poll(mut w, 40, .Light, Palette.light()) == (0u64, 0u64)
+        assert w.theme is .Light && !w.st.dirty
+        ppw_close(move w)
+
+        // End-to-end LiveRuntime open/step/reopen/close with use_blood_ui = true on any OS.
+        let tmp = std.r#test.TempDir.with_prefix("bh-ppw-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        app.paste_picker.use_blood_ui = true
+        assert !open_live_paste_picker(mut app, mut db, 1_000)
+        let _ = history_record(mut db, HistoryInsert { created_ms: 500, raw_text: "um hi", final_text: "Hi.", app_bundle: "com.example.app", model_name: "m", duration_ms: 400, asr_ms: 15 })?
+        assert open_live_paste_picker(mut app, mut db, 1_000)
+        assert app.paste_picker.open && app.paste_picker.win is .Some && app.paste_picker.rows.len() == 1
+        step_live_paste_picker(mut app, mut db, 1_000_000, 1_000)
+        assert app.paste_picker.open && app.paste_picker.win is .Some
+        // Re-opening replaces cleanly without leaking or failing.
+        assert open_live_paste_picker(mut app, mut db, 2_000)
+        assert app.paste_picker.open && app.paste_picker.win is .Some
+        close_live_paste_picker(mut app.paste_picker)
+        assert !app.paste_picker.open && app.paste_picker.win is .None && app.paste_picker.rows.is_empty()
+    }
+}
+
+test "paste picker thumbnails: aspect math, bounded decode, rendering, and LRU cache release" {
+    // Aspect-fit and aspect-fill UV helpers.
+    let box = ui.Rect.new(10.0, 20.0, 362.0, 212.0)
+    let fit_wide = ppv_aspect_fit(box, 640, 360)
+    assert fit_wide.w == 362.0 && fit_wide.h == 204.0 && fit_wide.x == 10.0 && fit_wide.y == 24.0
+    let fit_tall = ppv_aspect_fit(box, 360, 640)
+    assert fit_tall.h == 212.0 && fit_tall.w == 119.0 && fit_tall.x > 10.0
+    assert ppv_aspect_fit(box, 0, 100).w == 0.0
+    let tile = ui.Rect.new(0.0, 0.0, 44.0, 32.0)
+    let uv_w = ppv_aspect_fill_uv(tile, 640, 200)
+    assert uv_w[0] > 0.0 && uv_w[2] < 1.0 && uv_w[1] == 0.0 && uv_w[3] == 1.0
+    let uv_t = ppv_aspect_fill_uv(tile, 200, 640)
+    assert uv_t[0] == 0.0 && uv_t[2] == 1.0 && uv_t[1] > 0.0 && uv_t[3] < 1.0
+
+    // Eligibility and candidate ordering: selected row first, then visible image/annotation rows.
+    let rows = ppvt_sample_rows()
+    let st = PastePickerView {}
+    st.populate(rows.view_of(), 3)
+    assert !ppv_item_wants_thumb(st.items[0])
+    assert ppv_item_wants_thumb(st.items[1])
+    assert !ppv_item_wants_thumb(st.items[2])
+    assert ppv_item_wants_thumb(st.items[3])
+    assert !ppv_item_wants_thumb(st.items[5])
+    let cands = ppw_thumb_candidates(st)
+    let want_cands: Vec<u64> = [3u64, 1u64]
+    assert cands == want_cands
+
+    // Rendering with a decoded thumbnail emits rounded-clipped rail + inspector images, band-1 hairlines, and WxH stat.
+    st.select(1)
+    st.thumbs[1] = PastePickerThumb { tex: ui.ImageId { raw: 7u32 }, orig_w: 1280, orig_h: 720, tex_w: 640, tex_h: 360 }
+    let card = paste_picker_card_rect()
+    let lay = paste_picker_layout(st, card, .Linux)
+    assert lay.pic_r.w == 378.0 && lay.pic_r.h == 213.0
+    let sh = ui.Window.headless(.Dark)
+    let tb: Vec<u8> = []
+    build_paste_picker_frame(mut sh.core.fb, mut tb, st, card, card, Palette.dark(), .Linux)
+    ppvt_assert_valid_frame(sh.core.fb)
+    assert sh.core.fb.images.len() == 2
+    for im in sh.core.fb.images {
+        assert im.image == 7u32 && (im.flags & ui.engine.IMAGE_CLIP_INDEX) != 0u32
+    }
+    let b1_quads: u64 = 0
+    for q in sh.core.fb.quads {
+        if ((q.flags & ui.engine.QUAD_DRAW_BAND_MASK) >> ui.engine.QUAD_DRAW_BAND_SHIFT) == 1u32 { b1_quads += 1 }
+    }
+    assert b1_quads == 2
+    let runs = ppvt_runs(sh.core.fb, tb)
+    assert ppvt_has_run(runs.view_of(), "1280×720 · 412 KB")
+    assert ppvt_has_run(runs.view_of(), "shot-1.png")
+    assert !ppvt_has_run(runs.view_of(), "to reveal")
+
+    // Video row keeps fallback icon well while the visible screenshot row still draws its rail thumbnail.
+    st.select(2)
+    build_paste_picker_frame(mut sh.core.fb, mut tb, st, card, card, Palette.light(), .Linux)
+    assert sh.core.fb.images.len() == 1
+    assert ppvt_has_run(ppvt_runs(sh.core.fb, tb).view_of(), "to reveal")
+
+    // Partially clipped rail thumbnail never extends its rounded clip outside list_clip.
+    let .Some((r1y, _)) = st.row_slot_y(1) else { assert false }
+    st.rail_scroll = r1y + 6.0
+    build_paste_picker_frame(mut sh.core.fb, mut tb, st, card, card, Palette.dark(), .Linux)
+    assert sh.core.fb.images.len() == 1
+    let cix = (sh.core.fb.images[0].flags >> 16u32).to_u64()
+    let cr = std.simd.f32x4.to_array(sh.core.fb.clips[cix].rect)
+    let crad = std.simd.f32x4.to_array(sh.core.fb.clips[cix].radii)
+    assert cr[1] >= PP_SH + PP_DH - 0.5 && crad[0] == 0.0 && crad[1] == 0.0 && crad[2] > 0.0
+
+    // Re-populate resets thumbnail handles.
+    st.populate(rows.view_of(), 0)
+    assert st.thumbs.len() == rows.len() && !ppv_thumb_ready(st.thumbs[1])
+
+    // Over-limit pixel header is rejected without decoding.
+    let huge_ppm = std.bytes.of_str("P6\n8000 5000\n255\n")
+    assert ppw_decode_thumb_bytes(huge_ppm.view_of()) is .None
+
+    provide { std.sys.SystemFs, std.sys.SystemEnv, ui.WindowHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-pp-th-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+
+        // 1280x720 PNG downscales to 640x360 while keeping original dimensions.
+        let png_p = "${dir}/wide.png"
+        assert se_save_image_file(png_p, set_make_checker(1280, 720, 0x204060, 0x60a0d0, 32), 1) is .Ok(())
+        let .Some(dec_png) = ppw_decode_thumb_file(png_p) else { assert false }
+        assert dec_png.orig_w == 1280 && dec_png.orig_h == 720
+        assert dec_png.img.w == 640 && dec_png.img.h == 360
+        assert ppw_decode_thumb_file_bounded(png_p, 16) is .None
+
+        // Small JPEG stays at natural size (no upscaling).
+        let jpg_p = "${dir}/tiny.jpg"
+        assert se_save_image_file(jpg_p, set_make_checker(32, 24, 0x883322, 0xddaa66, 8), 2) is .Ok(())
+        let .Some(dec_jpg) = ppw_decode_thumb_file(jpg_p) else { assert false }
+        assert dec_jpg.orig_w == 32 && dec_jpg.orig_h == 24 && dec_jpg.img.w == 32 && dec_jpg.img.h == 24
+
+        // Empty, missing, corrupt, directory, non-image, and symlink paths are refused.
+        let empty_p = "${dir}/empty.png"
+        std.sys.write_text(empty_p, "")?
+        assert ppw_decode_thumb_file(empty_p) is .None
+        let bad_p = "${dir}/bad.png"
+        std.sys.write_text(bad_p, "not an image")?
+        assert ppw_decode_thumb_file(bad_p) is .None
+        let dir_p = "${dir}/folder.png"
+        std.sys.Fs.make_dir_all(dir_p)?
+        assert ppw_decode_thumb_file(dir_p) is .None
+        assert ppw_decode_thumb_file("${dir}/missing.png") is .None
+        assert ppw_decode_thumb_file("${dir}/clip.mp4") is .None
+        if !std.os.windows() {
+            let link_p = "${dir}/link.png"
+            std.sys.Fs.symlink(png_p, link_p)?
+            assert ppw_decode_thumb_file(link_p) is .None
+        }
+
+        // Bounded 16-slot LRU eviction and full release on close.
+        let many: Vec<PastePickerRow> = []
+        for i in 0..20u64 {
+            many.push(PastePickerRow { kind: 1, id: "${i}", title: "s${i}.png", subtitle: "now", preview_path: png_p.clone(), full_text: "" })
+        }
+        let parent = ui.Window.headless(.Dark)
+        let .Some(w) = ppw_open(many.view_of(), 0, parent, .Dark, Palette.dark(), true) else { assert false }
+        for i in 0..PP_THUMB_CACHE_MAX {
+            let th = PastePickerThumb { tex: ui.ImageId { raw: (i + 1).to_u32() }, orig_w: 1280, orig_h: 720, tex_w: 640, tex_h: 360 }
+            assert ppw_thumb_record(mut w, i, th, PP_THUMB_CACHE_MAX) is .None
+        }
+        // Touch item 0 so item 1 becomes least-recently-used.
+        w.thumb_clock += 1
+        w.thumb_cache[0].last_use = w.thumb_clock
+        let th16 = PastePickerThumb { tex: ui.ImageId { raw: 99u32 }, orig_w: 800, orig_h: 600, tex_w: 640, tex_h: 480 }
+        assert ppw_thumb_record(mut w, 16, th16, PP_THUMB_CACHE_MAX) == .Some(ui.ImageId { raw: 2u32 })
+        assert w.thumb_cache.len() == PP_THUMB_CACHE_MAX
+        assert !ppv_thumb_ready(w.st.thumbs[1]) && w.st.thumbs[1].orig_w == 1280 && w.st.thumbs[1].orig_h == 720
+        assert ppv_thumb_ready(w.st.thumbs[0]) && ppv_thumb_ready(w.st.thumbs[16])
+        assert ppw_release_thumbs(mut w) == PP_THUMB_CACHE_MAX
+        assert w.thumb_cache.is_empty() && !ppv_thumb_ready(w.st.thumbs[0]) && !ppv_thumb_ready(w.st.thumbs[16])
+        ppw_close(move w)
+    }
+}

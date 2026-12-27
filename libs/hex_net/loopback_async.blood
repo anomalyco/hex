@@ -1,0 +1,387 @@
+/// 4-slot serial async ring buffer and dedicated worker thread for `LoopbackHttp`.
+///
+/// Evicting an unstarted slot immediately volatile-zeroes its `auth` bytes and decrements
+/// `async_owned_bytes` before the stalled worker finishes its current request.
+namespace hex_net
+
+priv struct AsyncReq {
+    priv method: str
+    priv host: str
+    priv port: u64
+    priv path: str
+    priv auth: Vec<u8>
+    priv body: Vec<u8>
+    priv timeout_ms: u64
+    priv owned_bytes: u64
+}
+
+priv fn async_free_req(move req: AsyncReq, owned: std.sync.Shared<std.sync.Atomic<u64>>) {
+    let AsyncReq { auth, owned_bytes, .. } = move req
+    let a = move auth
+    wipe_vec(mut a)
+    let _ = std.sync.Shared.with(owned, { c => c.fetch_sub(owned_bytes, .AcqRel) })
+}
+
+priv struct AsyncSlot {
+    priv token: u64
+    priv order: u64
+    priv ready: bool
+    priv req: Option<AsyncReq>
+    priv outcome: Option<Result<HttpResponse, HttpError>>
+}
+
+priv fn async_empty_slot() -> AsyncSlot {
+    AsyncSlot { token: 0, order: 0, ready: false, req: .None, outcome: .None }
+}
+
+priv fn async_clear_slot(mut slot: AsyncSlot, owned: std.sync.Shared<std.sync.Atomic<u64>>) {
+    let old_req = std.mem.replace(mut slot.req, .None)
+    match move old_req {
+        .Some(r) => async_free_req(move r, owned)
+        .None => {}
+    }
+    slot.token = 0
+    slot.order = 0
+    slot.ready = false
+    slot.outcome = .None
+}
+
+priv linear struct AsyncState {
+    priv shutdown: bool
+    priv worker_alive: bool
+    priv seq: u64
+    priv order_seq: u64
+    priv slots: Vec<AsyncSlot>
+    priv waker: Option<std.sys.Waker>
+}
+
+priv linear struct AsyncWorkerArg {
+    priv poller: std.sys.Poller
+    priv state: std.sync.Shared<std.sync.Mutex<AsyncState>>
+    priv stop_flag: std.sync.Shared<std.sync.Atomic<bool>>
+    priv owned: std.sync.Shared<std.sync.Atomic<u64>>
+    priv wakes: std.sync.Shared<std.sync.Atomic<u64>>
+}
+
+priv fn async_new_state() -> std.sync.Shared<std.sync.Mutex<AsyncState>> {
+    let slots: Vec<AsyncSlot> = Vec.with_capacity(LOOPBACK_ASYNC_SLOTS)
+    for _i in 0..LOOPBACK_ASYNC_SLOTS {
+        slots.push(async_empty_slot())
+    }
+    std.sync.Shared.new_mutex(AsyncState {
+        shutdown: false,
+        worker_alive: false,
+        seq: 0,
+        order_seq: 0,
+        slots,
+        waker: .None,
+    })
+}
+
+priv fn async_release_state(move st: std.sync.Shared<std.sync.Mutex<AsyncState>>) {
+    std.sync.Shared.release_mutex_with(move st, { move s =>
+        let AsyncState { slots, waker, .. } = move s
+        let sl = move slots
+        for slot in mut sl {
+            let old = std.mem.replace(mut slot, async_empty_slot())
+            match move old.req {
+                .Some(r) => {
+                    let AsyncReq { auth, .. } = move r
+                    let a = move auth
+                    wipe_vec(mut a)
+                }
+                .None => {}
+            }
+        }
+        release_opt_waker(move waker)
+    })
+}
+
+/// Pops the oldest unstarted request from the 4-slot ring (O(1), exact FIFO order, wrap-safe).
+priv fn async_pop_oldest(mut s: AsyncState) -> Option<(u64, AsyncReq)> {
+    let best_idx: Option<u64> = .None
+    let best_age: u64 = 0
+    for i in 0..s.slots.len() {
+        if s.slots[i].token != 0 && !s.slots[i].ready && (s.slots[i].req is .Some) {
+            let age = std.u64.wrapping_sub(s.order_seq, s.slots[i].order)
+            if best_idx is .None || age > best_age {
+                best_idx = .Some(i)
+                best_age = age
+            }
+        }
+    }
+    let .Some(idx) = best_idx else {
+        return .None
+    }
+    let tok = s.slots[idx].token
+    let req_opt = std.mem.replace(mut s.slots[idx].req, .None)
+    match move req_opt {
+        .Some(r) => .Some((tok, move r))
+        .None => .None
+    }
+}
+
+priv fn async_worker_main(move arg: AsyncWorkerArg) -> u64
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, Wake }
+{
+    let AsyncWorkerArg { poller, state, stop_flag, owned, wakes } = move arg
+    let p = move poller
+    let evs: Vec<std.sys.PollEvent> = Vec.with_capacity(2)
+    loop {
+        let (quit, job) = std.sync.Shared.with_mutex(state, { mut s =>
+            if s.shutdown {
+                s.worker_alive = false
+                let none_job: Option<(u64, AsyncReq)> = .None
+                (true, none_job)
+            } else {
+                (false, async_pop_oldest(mut s))
+            }
+        })
+        if quit {
+            break
+        }
+        match move job {
+            .None => {
+                let wr = try std.sys.Poll.wait(mut p, mut evs, .None)
+                if wr is .Err(e) && !is_interrupted(e) {
+                    std.sync.Shared.with_mutex(state, { mut s => s.worker_alive = false })
+                    break
+                }
+            }
+            .Some((tok, run)) => {
+                let res = lb_exec_with_poller(
+                    mut p,
+                    mut evs,
+                    run.method,
+                    run.host,
+                    run.port,
+                    run.path,
+                    run.auth.view_of(),
+                    run.body.view_of(),
+                    run.timeout_ms,
+                    LOOPBACK_ASYNC_RESP_CAP,
+                    true,
+                    stop_flag,
+                )
+                async_free_req(move run, owned)
+                let idx = tok & (LOOPBACK_ASYNC_SLOTS - 1)
+                let should_wake = std.sync.Shared.with_mutex(state, { mut s =>
+                    if !s.shutdown && s.slots[idx].token == tok && !s.slots[idx].ready {
+                        s.slots[idx].outcome = .Some(move res)
+                        s.slots[idx].ready = true
+                        true
+                    } else {
+                        false
+                    }
+                })
+                if should_wake {
+                    emit_wake(wakes)
+                }
+            }
+        }
+    }
+    close_poller_quiet(mut p)
+    async_release_state(move state)
+    std.sync.Shared.release_atomic(move stop_flag)
+    std.sync.Shared.release_atomic(move owned)
+    std.sync.Shared.release_atomic(move wakes)
+    0
+}
+
+priv fn async_spawn_worker(
+    state: std.sync.Shared<std.sync.Mutex<AsyncState>>,
+    stop_flag: std.sync.Shared<std.sync.Atomic<bool>>,
+    owned: std.sync.Shared<std.sync.Atomic<u64>>,
+    wakes: std.sync.Shared<std.sync.Atomic<u64>>,
+) -> std.sync.Shared<std.sync.Mutex<Option<std.sys.Thread<u64>>>>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Threads, Wake }
+{
+    let p_res = try std.sys.Poll.open()
+    let p = match move p_res {
+        .Ok(poller) => poller
+        .Err(_) => return std.sync.Shared.new_mutex(.None)
+    }
+    let w_res = try std.sys.Poller.waker(mut p, std.sys.Token { raw: WAKE_TOKEN_RAW })
+    let waker = match move w_res {
+        .Ok(w) => w
+        .Err(_) => {
+            close_poller_quiet(mut p)
+            return std.sync.Shared.new_mutex(.None)
+        }
+    }
+    let prev = std.sync.Shared.with_mutex(state, { mut s =>
+        s.worker_alive = true
+        std.mem.replace(mut s.waker, .Some(waker.share()))
+    })
+    release_opt_waker(move prev)
+    let arg = AsyncWorkerArg {
+        poller: move p,
+        state: state.share(),
+        stop_flag: stop_flag.share(),
+        owned: owned.share(),
+        wakes: wakes.share(),
+    }
+    let opts = std.sys.Thread.Options { name: .Some("hex-loopback") }
+    let th: Option<std.sys.Thread<u64>> = match std.sys.Thread.spawn(move arg, opts, { move a => async_worker_main(move a) }) {
+        .Ok(t) => {
+            std.sys.Waker.release(move waker)
+            .Some(move t)
+        }
+        .Err(err) => {
+            let AsyncWorkerArg { poller: p2, state: s2, stop_flag: sf2, owned: o2, wakes: wk2 } = move err.arg
+            let pm = move p2
+            close_poller_quiet(mut pm)
+            async_release_state(move s2)
+            std.sync.Shared.release_atomic(move sf2)
+            std.sync.Shared.release_atomic(move o2)
+            std.sync.Shared.release_atomic(move wk2)
+            std.sys.Waker.release(move waker)
+            let cleared = std.sync.Shared.with_mutex(state, { mut s =>
+                s.worker_alive = false
+                std.mem.replace(mut s.waker, .None)
+            })
+            release_opt_waker(move cleared)
+            .None
+        }
+    }
+    std.sync.Shared.new_mutex(move th)
+}
+
+priv fn async_shutdown_worker(
+    state: std.sync.Shared<std.sync.Mutex<AsyncState>>,
+    stop_flag: std.sync.Shared<std.sync.Atomic<bool>>,
+    owned: std.sync.Shared<std.sync.Atomic<u64>>,
+    move th_box: std.sync.Shared<std.sync.Mutex<Option<std.sys.Thread<u64>>>>,
+) {
+    store_bool(stop_flag, true)
+    let wopt = std.sync.Shared.with_mutex(state, { mut s =>
+        s.shutdown = true
+        std.mem.replace(mut s.waker, .None)
+    })
+    wake_and_release(move wopt)
+    let topt = std.sync.Shared.with_mutex(th_box, { mut slot => std.mem.replace(mut slot, .None) })
+    join_opt_thread(move topt)
+    std.sync.Shared.release_mutex_with(move th_box, { move slot => join_opt_thread(move slot) })
+    std.sync.Shared.with_mutex(state, { mut s =>
+        for slot in mut s.slots {
+            async_clear_slot(mut slot, owned)
+        }
+    })
+}
+
+priv fn async_do_submit(
+    state: std.sync.Shared<std.sync.Mutex<AsyncState>>,
+    owned: std.sync.Shared<std.sync.Atomic<u64>>,
+    method: str,
+    host: str,
+    port: u64,
+    path: str,
+    auth_header: [u8],
+    body: [u8],
+    timeout_ms: u64,
+) -> u64 {
+    if validate_loopback_req(method, host, port, path, auth_header, body.len()) is .None {
+        return 0
+    }
+    let req_bytes = ASYNC_REQ_OVERHEAD + method.len() + host.len() + path.len() + auth_header.len() + body.len()
+    let req = AsyncReq {
+        method: method.clone(),
+        host: host.clone(),
+        port,
+        path: path.clone(),
+        auth: slice_to_vec(auth_header, 0, auth_header.len()),
+        body: slice_to_vec(body, 0, body.len()),
+        timeout_ms,
+        owned_bytes: req_bytes,
+    }
+    let _ = std.sync.Shared.with(owned, { c => c.fetch_add(req_bytes, .AcqRel) })
+    let (tok, wopt) = std.sync.Shared.with_mutex(state, { mut s =>
+        if s.shutdown || !s.worker_alive {
+            async_free_req(move req, owned)
+            let no_w: Option<std.sys.Waker> = .None
+            (0u64, move no_w)
+        } else {
+            let t = next_nonzero_id(mut s.seq)
+            s.order_seq = std.u64.wrapping_add(s.order_seq, 1)
+            let idx = t & (LOOPBACK_ASYNC_SLOTS - 1)
+            async_clear_slot(mut s.slots[idx], owned)
+            s.slots[idx].token = t
+            s.slots[idx].order = s.order_seq
+            s.slots[idx].req = .Some(move req)
+            let w: Option<std.sys.Waker> = match s.waker {
+                .Some(wk) => .Some(wk.share())
+                .None => .None
+            }
+            (t, move w)
+        }
+    })
+    wake_and_release(move wopt)
+    tok
+}
+
+priv fn async_do_peek(
+    state: std.sync.Shared<std.sync.Mutex<AsyncState>>,
+    owned: std.sync.Shared<std.sync.Atomic<u64>>,
+    token: u64,
+) -> AsyncHttpPeek {
+    if token == 0 {
+        return .Failed { error: .Invalid }
+    }
+    let idx = token & (LOOPBACK_ASYNC_SLOTS - 1)
+    std.sync.Shared.with_mutex(state, { mut s =>
+        if s.slots[idx].token != token {
+            AsyncHttpPeek.Failed { error: .Invalid }
+        } else if !s.slots[idx].ready {
+            AsyncHttpPeek.Pending
+        } else {
+            let out = match s.slots[idx].outcome {
+                .Some(.Ok(resp)) => AsyncHttpPeek.Ready { status: resp.status, body_len: resp.body.len() }
+                .Some(.Err(e)) => AsyncHttpPeek.Failed { error: e }
+                .None => AsyncHttpPeek.Failed { error: .Invalid }
+            }
+            let consume = match out {
+                .Ready { body_len, .. } => body_len == 0
+                .Failed { .. } => true
+                .Pending => false
+            }
+            if consume {
+                async_clear_slot(mut s.slots[idx], owned)
+            }
+            out
+        }
+    })
+}
+
+priv fn async_do_poll(
+    state: std.sync.Shared<std.sync.Mutex<AsyncState>>,
+    owned: std.sync.Shared<std.sync.Atomic<u64>>,
+    token: u64,
+    max_bytes: u64,
+) -> AsyncHttpResult {
+    if token == 0 {
+        return .Failed { error: .Invalid }
+    }
+    let idx = token & (LOOPBACK_ASYNC_SLOTS - 1)
+    std.sync.Shared.with_mutex(state, { mut s =>
+        if s.slots[idx].token != token {
+            AsyncHttpResult.Failed { error: .Invalid }
+        } else if !s.slots[idx].ready {
+            AsyncHttpResult.Pending
+        } else {
+            let taken = std.mem.replace(mut s.slots[idx].outcome, .None)
+            async_clear_slot(mut s.slots[idx], owned)
+            match move taken {
+                .Some(.Ok(resp)) => {
+                    if resp.body.len() > max_bytes {
+                        AsyncHttpResult.Failed { error: .Protocol }
+                    } else {
+                        AsyncHttpResult.Done { status: resp.status, body: resp.body }
+                    }
+                }
+                .Some(.Err(e)) => AsyncHttpResult.Failed { error: e }
+                .None => AsyncHttpResult.Failed { error: .Invalid }
+            }
+        }
+    })
+}
+

@@ -1,0 +1,685 @@
+namespace hex
+/// Strict pure-Blood codec for .hexannotation v1 manifests (and legacy scrawl.json).
+/// Unknown keys on the package, annotation and target round-trip verbatim.
+priv fn acod_raw_str(c: std.json.Cursor) -> Option<str> {
+    try { .Some(std.text.from_utf8_slice(c.raw()?)?) } catch { std.json.Bad { .. } => .None, std.Malformed { .. } => .None }
+}
+priv fn acod_read_u32(c: std.json.Cursor) -> Option<u32> {
+    let v_opt: Option<u64> = try { .Some(c.as_u64()?) } catch { std.json.Bad { .. } => .None }
+    let .Some(v) = v_opt else { return .None }
+    if v > std.u32.MAX.to_u64() { return .None }
+    .Some(v.to_u32())
+}
+priv fn acod_read_loose_i64(c: std.json.Cursor) -> Option<i64> {
+    let ival: Option<i64> = try { .Some(c.as_i64()?) } catch { std.json.Bad { .. } => .None }
+    if ival is .Some(x) { return .Some(x) }
+    let fval: Option<f64> = try { .Some(c.as_f64()?) } catch { std.json.Bad { .. } => .None }
+    if fval is .Some(x) { return if std.f64.is_finite(x) && x > -9.0e18 && x < 9.0e18 { .Some(std.f64.round(x).to_i64()) } else { .None } }
+    .None
+}
+priv fn acod_read_opt_string(c: std.json.Cursor) -> str fails { std.json.Bad } {
+    if c.kind()? is .Null { "" } else { c.as_str()? }
+}
+priv fn acod_parse_u64_array(c: std.json.Cursor) -> Option<Vec<u64>> {
+    let out: Vec<u64> = []
+    let it = c
+    let ok = try {
+        while it.next_elem()? is .Some(el) { out.push(el.as_u64()?) }
+        true
+    } catch { std.json.Bad { .. } => false }
+    if ok { .Some(out) } else { .None }
+}
+priv fn acod_parse_i64_array(c: std.json.Cursor) -> Option<Vec<i64>> {
+    let out: Vec<i64> = []
+    let it = c
+    let ok = try {
+        while it.next_elem()? is .Some(el) { out.push(el.as_i64()?) }
+        true
+    } catch { std.json.Bad { .. } => false }
+    if ok { .Some(out) } else { .None }
+}
+priv fn acod_parse_str_array(c: std.json.Cursor) -> Option<Vec<str>> {
+    let out: Vec<str> = []
+    let it = c
+    let ok = try {
+        while it.next_elem()? is .Some(el) { out.push(el.as_str()?) }
+        true
+    } catch { std.json.Bad { .. } => false }
+    if ok { .Some(out) } else { .None }
+}
+priv fn acod_parse_normbox(c: std.json.Cursor) -> Option<NormBox> {
+    let kind_opt: Option<std.json.Kind> = try { .Some(c.kind()?) } catch { std.json.Bad { .. } => .None }
+    let .Some(kind) = kind_opt else { return .None }
+    let it = c
+    match kind {
+        .Array => {
+            let vals: Vec<f64> = []
+            let ok = try {
+                let valid = true
+                while it.next_elem()? is .Some(el) {
+                    if vals.len() >= 4 {
+                        valid = false
+                        break
+                    }
+                    vals.push(el.as_f64()?)
+                }
+                valid
+            } catch { std.json.Bad { .. } => false }
+            if !ok || vals.len() != 4 { return .None }
+            .Some(NormBox { x0: vals[0], y0: vals[1], x1: vals[2], y1: vals[3] })
+        }
+        .Object => {
+            let out = NormBox {}
+            let ok = try {
+                while it.next_field()? is .Some(f) {
+                    if f.key_eq("x0") { out.x0 = f.value.as_f64()? }
+                    else if f.key_eq("y0") { out.y0 = f.value.as_f64()? }
+                    else if f.key_eq("x1") { out.x1 = f.value.as_f64()? }
+                    else if f.key_eq("y1") { out.y1 = f.value.as_f64()? }
+                }
+                true
+            } catch { std.json.Bad { .. } => false }
+            if ok { .Some(out) } else { .None }
+        }
+        .Null | .Bool | .Number | .Str => .None
+    }
+}
+priv fn acod_parse_frame(c: std.json.Cursor) -> Option<TargetFrame> {
+    let out = TargetFrame {}
+    let it = c
+    let ok = try {
+        while it.next_field()? is .Some(f) {
+            if f.key_eq("x") { out.x = f.value.as_f64()? }
+            else if f.key_eq("y") { out.y = f.value.as_f64()? }
+            else if f.key_eq("width") { out.width = f.value.as_f64()? }
+            else if f.key_eq("height") { out.height = f.value.as_f64()? }
+            else if f.key_eq("scale") { out.scale = f.value.as_f64()? }
+        }
+        true
+    } catch { std.json.Bad { .. } => false }
+    if ok { .Some(out) } else { .None }
+}
+priv fn acod_parse_target(c: std.json.Cursor) -> Option<AnnotationTarget> {
+    let out = AnnotationTarget {}
+    let it = c
+    let ok = try {
+        let valid = true
+        while it.next_field()? is .Some(f) {
+            if f.key_eq("mode") { out.mode = f.value.as_str()? }
+            else if f.key_eq("app") { out.app = acod_read_opt_string(f.value)? }
+            else if f.key_eq("title") || f.key_eq("windowTitle") { out.title = acod_read_opt_string(f.value)? }
+            else if f.key_eq("displayId") || f.key_eq("display_id") { out.display_id = f.value.as_u64()? }
+            else if f.key_eq("frame") {
+                let .Some(v) = acod_parse_frame(f.value) else {
+                    valid = false
+                    break
+                }
+                out.frame = v
+            }
+            else if f.key_eq("url") { out.url = acod_read_opt_string(f.value)? }
+            else if f.key_eq("bundleId") || f.key_eq("bundle_id") { out.bundle_id = acod_read_opt_string(f.value)? }
+            else {
+                let .Some(raw) = acod_raw_str(f.value) else {
+                    valid = false
+                    break
+                }
+                out.extra.push(JsonRawField { key: f.key_str()?, raw_json: raw })
+            }
+        }
+        valid
+    } catch { std.json.Bad { .. } => false }
+    if ok { .Some(out) } else { .None }
+}
+priv fn acod_parse_timed_text(c: std.json.Cursor) -> Option<(u64, u64, str)> {
+    let t0: u64 = 0
+    let t1: u64 = 0
+    let text = ""
+    let it = c
+    let ok = try {
+        while it.next_field()? is .Some(f) {
+            if f.key_eq("t0") { t0 = f.value.as_u64()? }
+            else if f.key_eq("t1") { t1 = f.value.as_u64()? }
+            else if f.key_eq("text") { text = f.value.as_str()? }
+        }
+        true
+    } catch { std.json.Bad { .. } => false }
+    if ok { .Some((t0, t1, text)) } else { .None }
+}
+priv fn acod_parse_transcript(c: std.json.Cursor) -> Option<AnnotationTranscript> {
+    let out = AnnotationTranscript {}
+    let it = c
+    let ok = try {
+        let valid = true
+        while it.next_field()? is .Some(f) {
+            if f.key_eq("source") { out.source = f.value.as_str()? }
+            else if f.key_eq("text") { out.text = f.value.as_str()? }
+            else if f.key_eq("estimated") { out.estimated = f.value.as_bool()? }
+            else if f.key_eq("segments") {
+                out.segments = []
+                let sit = f.value
+                while sit.next_elem()? is .Some(el) {
+                    let .Some((t0, t1, text)) = acod_parse_timed_text(el) else {
+                        valid = false
+                        break
+                    }
+                    out.segments.push(TranscriptSegment { t0, t1, text })
+                }
+                if !valid { break }
+            }
+            else if f.key_eq("words") {
+                out.words = []
+                let wit = f.value
+                while wit.next_elem()? is .Some(el) {
+                    let .Some((t0, t1, text)) = acod_parse_timed_text(el) else {
+                        valid = false
+                        break
+                    }
+                    out.words.push(TranscriptWord { t0, t1, text })
+                }
+                if !valid { break }
+            }
+        }
+        valid
+    } catch { std.json.Bad { .. } => false }
+    if ok { .Some(out) } else { .None }
+}
+priv fn acod_parse_stroke(c: std.json.Cursor) -> Option<AnnotationStroke> {
+    let out = AnnotationStroke {}
+    let it = c
+    let ok = try {
+        let valid = true
+        while it.next_field()? is .Some(f) {
+            if f.key_eq("t0") { out.t0 = f.value.as_u64()? }
+            else if f.key_eq("t1") { out.t1 = f.value.as_u64()? }
+            else if f.key_eq("fw") { out.fw = f.value.as_i64()? }
+            else if f.key_eq("fh") { out.fh = f.value.as_i64()? }
+            else if f.key_eq("color") { out.color = acod_read_opt_string(f.value)? }
+            else if f.key_eq("width") { out.width = f.value.as_f64()? }
+            else if f.key_eq("tool") { out.tool = acod_read_opt_string(f.value)? }
+            else if f.key_eq("pts") {
+                let .Some(v) = acod_parse_i64_array(f.value) else {
+                    valid = false
+                    break
+                }
+                out.pts = v
+            }
+        }
+        valid
+    } catch { std.json.Bad { .. } => false }
+    if !ok || out.pts.len() % 3 != 0 { return .None }
+    let k: u64 = 0
+    while k < out.pts.len() {
+        if out.pts[k] < 0 || out.pts[k] > ANNOT_COORD_SCALE || out.pts[k + 1] < 0 || out.pts[k + 1] > ANNOT_COORD_SCALE { return .None }
+        k += 3
+    }
+    .Some(out)
+}
+priv fn acod_parse_strokes(c: std.json.Cursor) -> Option<Vec<AnnotationStroke>> {
+    let out: Vec<AnnotationStroke> = []
+    let it = c
+    let ok = try {
+        let valid = true
+        while it.next_elem()? is .Some(el) {
+            let .Some(v) = acod_parse_stroke(el) else {
+                valid = false
+                break
+            }
+            out.push(v)
+        }
+        valid
+    } catch { std.json.Bad { .. } => false }
+    if ok { .Some(out) } else { .None }
+}
+priv fn acod_parse_mark(c: std.json.Cursor) -> Option<AnnotationMark> {
+    let out = AnnotationMark {}
+    let it = c
+    let ok = try {
+        let valid = true
+        while it.next_field()? is .Some(f) {
+            if f.key_eq("id") { out.id = f.value.as_str()? }
+            else if f.key_eq("strokes") {
+                let .Some(v) = acod_parse_u64_array(f.value) else {
+                    valid = false
+                    break
+                }
+                out.strokes = v
+            }
+            else if f.key_eq("t0") { out.t0 = f.value.as_u64()? }
+            else if f.key_eq("t1") { out.t1 = f.value.as_u64()? }
+            else if f.key_eq("boxNorm") || f.key_eq("box_norm") {
+                let .Some(v) = acod_parse_normbox(f.value) else {
+                    valid = false
+                    break
+                }
+                out.box_norm = v
+            }
+            else if f.key_eq("shape") { out.shape = f.value.as_str()? }
+            else if f.key_eq("description") { out.description = acod_read_opt_string(f.value)? }
+            else if f.key_eq("frame") { out.frame = acod_read_opt_string(f.value)? }
+            else if f.key_eq("label") { out.label = acod_read_opt_string(f.value)? }
+        }
+        valid
+    } catch { std.json.Bad { .. } => false }
+    if ok { .Some(out) } else { .None }
+}
+priv fn acod_parse_marks(c: std.json.Cursor) -> Option<Vec<AnnotationMark>> {
+    let out: Vec<AnnotationMark> = []
+    let it = c
+    let ok = try {
+        let valid = true
+        while it.next_elem()? is .Some(el) {
+            let .Some(v) = acod_parse_mark(el) else {
+                valid = false
+                break
+            }
+            out.push(v)
+        }
+        valid
+    } catch { std.json.Bad { .. } => false }
+    if ok { .Some(out) } else { .None }
+}
+priv fn acod_parse_event(c: std.json.Cursor) -> Option<AnnotationEvent> {
+    let out = AnnotationEvent {}
+    let it = c
+    let ok = try {
+        let valid = true
+        while it.next_field()? is .Some(f) {
+            if f.key_eq("t") { out.t = f.value.as_u64()? }
+            else if f.key_eq("kind") { out.kind = f.value.as_str()? }
+            else if f.key_eq("x") {
+                let .Some(v) = acod_read_loose_i64(f.value) else {
+                    valid = false
+                    break
+                }
+                out.x = v
+            }
+            else if f.key_eq("y") {
+                let .Some(v) = acod_read_loose_i64(f.value) else {
+                    valid = false
+                    break
+                }
+                out.y = v
+            }
+            else if f.key_eq("detail") { out.detail = acod_read_opt_string(f.value)? }
+            else if f.key_eq("label") || f.key_eq("shortcut") || f.key_eq("app") {
+                let v = acod_read_opt_string(f.value)?
+                if out.detail.len() == 0 { out.detail = v }
+            }
+            else if f.key_eq("rawJson") || f.key_eq("raw_json") { out.raw_json = acod_read_opt_string(f.value)? }
+            else if f.key_eq("raw") {
+                let .Some(raw) = acod_raw_str(f.value) else {
+                    valid = false
+                    break
+                }
+                out.raw_json = raw
+            }
+        }
+        valid
+    } catch { std.json.Bad { .. } => false }
+    if ok { .Some(out) } else { .None }
+}
+priv fn acod_parse_events(c: std.json.Cursor) -> Option<Vec<AnnotationEvent>> {
+    let out: Vec<AnnotationEvent> = []
+    let it = c
+    let ok = try {
+        let valid = true
+        while it.next_elem()? is .Some(el) {
+            let .Some(v) = acod_parse_event(el) else {
+                valid = false
+                break
+            }
+            out.push(v)
+        }
+        valid
+    } catch { std.json.Bad { .. } => false }
+    if ok { .Some(out) } else { .None }
+}
+priv fn acod_parse_keyframe(c: std.json.Cursor) -> Option<AnnotationKeyframe> {
+    let out = AnnotationKeyframe {}
+    let it = c
+    let ok = try {
+        while it.next_field()? is .Some(f) {
+            if f.key_eq("index") { out.index = f.value.as_u64()? }
+            else if f.key_eq("t") { out.t = f.value.as_u64()? }
+            else if f.key_eq("reason") { out.reason = acod_read_opt_string(f.value)? }
+            else if f.key_eq("file") { out.file = acod_read_opt_string(f.value)? }
+            else if f.key_eq("cleanFile") || f.key_eq("clean_file") { out.clean_file = acod_read_opt_string(f.value)? }
+            else if f.key_eq("event") { out.event = acod_read_opt_string(f.value)? }
+            else if f.key_eq("said") { out.said = acod_read_opt_string(f.value)? }
+            else if f.key_eq("markId") || f.key_eq("mark_id") { out.mark_id = acod_read_opt_string(f.value)? }
+        }
+        true
+    } catch { std.json.Bad { .. } => false }
+    if ok { .Some(out) } else { .None }
+}
+priv fn acod_parse_keyframes(c: std.json.Cursor) -> Option<Vec<AnnotationKeyframe>> {
+    let out: Vec<AnnotationKeyframe> = []
+    let it = c
+    let ok = try {
+        let valid = true
+        while it.next_elem()? is .Some(el) {
+            let .Some(v) = acod_parse_keyframe(el) else {
+                valid = false
+                break
+            }
+            out.push(v)
+        }
+        valid
+    } catch { std.json.Bad { .. } => false }
+    if ok { .Some(out) } else { .None }
+}
+priv fn acod_parse_destination(c: std.json.Cursor) -> Option<AnnotationDestination> {
+    let out = AnnotationDestination {}
+    let it = c
+    let ok = try {
+        while it.next_field()? is .Some(f) {
+            if f.key_eq("session") { out.session = acod_read_opt_string(f.value)? }
+            else if f.key_eq("title") { out.title = acod_read_opt_string(f.value)? }
+            else if f.key_eq("via") { out.via = acod_read_opt_string(f.value)? }
+            else if f.key_eq("sentAtMs") || f.key_eq("sent_at_ms") { out.sent_at_ms = f.value.as_u64()? }
+            else if f.key_eq("server") { out.server = acod_read_opt_string(f.value)? }
+        }
+        true
+    } catch { std.json.Bad { .. } => false }
+    if ok { .Some(out) } else { .None }
+}
+priv fn acod_parse_annotation(c: std.json.Cursor) -> Option<Annotation> {
+    let out = Annotation {}
+    let it = c
+    let ok = try {
+        let valid = true
+        while it.next_field()? is .Some(f) {
+            if f.key_eq("version") {
+                let .Some(v) = acod_read_u32(f.value) else {
+                    valid = false
+                    break
+                }
+                if v > ANNOT_FORMAT_VERSION {
+                    valid = false
+                    break
+                }
+                out.version = v
+            }
+            else if f.key_eq("id") { out.id = f.value.as_str()? }
+            else if f.key_eq("createdAtMs") || f.key_eq("created_at_ms") { out.created_at_ms = f.value.as_u64()? }
+            else if f.key_eq("durationMs") || f.key_eq("duration_ms") { out.duration_ms = f.value.as_u64()? }
+            else if f.key_eq("target") {
+                let .Some(v) = acod_parse_target(f.value) else {
+                    valid = false
+                    break
+                }
+                out.target = v
+            }
+            else if f.key_eq("transcript") {
+                if f.value.kind()? is .Null { out.transcript = .None }
+                else if acod_parse_transcript(f.value) is .Some(v) { out.transcript = .Some(v) }
+                else {
+                    valid = false
+                    break
+                }
+            }
+            else if f.key_eq("strokes") {
+                let .Some(v) = acod_parse_strokes(f.value) else {
+                    valid = false
+                    break
+                }
+                out.strokes = v
+            }
+            else if f.key_eq("marks") {
+                let .Some(v) = acod_parse_marks(f.value) else {
+                    valid = false
+                    break
+                }
+                out.marks = v
+            }
+            else if f.key_eq("events") {
+                let .Some(v) = acod_parse_events(f.value) else {
+                    valid = false
+                    break
+                }
+                out.events = v
+            }
+            else if f.key_eq("keyframes") {
+                let .Some(v) = acod_parse_keyframes(f.value) else {
+                    valid = false
+                    break
+                }
+                out.keyframes = v
+            }
+            else if f.key_eq("contactSheet") || f.key_eq("contact_sheet") { out.contact_sheet = acod_read_opt_string(f.value)? }
+            else if f.key_eq("video") { out.video = acod_read_opt_string(f.value)? }
+            else if f.key_eq("videoOffsetMs") || f.key_eq("video_offset_ms") { out.video_offset_ms = f.value.as_i64()? }
+            else if f.key_eq("audio") { out.audio = acod_read_opt_string(f.value)? }
+            else if f.key_eq("audioStoppedAtMs") || f.key_eq("audio_stopped_at_ms") {
+                out.audio_stopped_at_ms = if f.value.kind()? is .Null { 0 } else { f.value.as_u64()? }
+            }
+            else if f.key_eq("autocrop") {
+                if f.value.kind()? is .Null { out.autocrop = .None }
+                else if acod_parse_normbox(f.value) is .Some(v) { out.autocrop = .Some(v) }
+                else {
+                    valid = false
+                    break
+                }
+            }
+            else if f.key_eq("cleanFrames") || f.key_eq("clean_frames") {
+                match f.value.kind()? {
+                    .Null => { out.clean_frames = [] }
+                    .Str => {
+                        let v = f.value.as_str()?
+                        out.clean_frames = []
+                        if v.len() > 0 { out.clean_frames.push(v) }
+                    }
+                    .Array => {
+                        let .Some(v) = acod_parse_str_array(f.value) else {
+                            valid = false
+                            break
+                        }
+                        out.clean_frames = v
+                    }
+                    .Bool | .Number | .Object => {
+                        valid = false
+                        break
+                    }
+                }
+            }
+            else if f.key_eq("destination") {
+                if f.value.kind()? is .Null { out.destination = .None }
+                else if acod_parse_destination(f.value) is .Some(v) { out.destination = .Some(v) }
+                else {
+                    valid = false
+                    break
+                }
+            }
+            else if f.key_eq("pinned") { out.pinned = f.value.as_bool()? }
+            else {
+                let .Some(raw) = acod_raw_str(f.value) else {
+                    valid = false
+                    break
+                }
+                out.extra.push(JsonRawField { key: f.key_str()?, raw_json: raw })
+            }
+        }
+        valid
+    } catch { std.json.Bad { .. } => false }
+    if ok { .Some(out) } else { .None }
+}
+priv fn acod_object_has_key(c: std.json.Cursor, want: str) -> bool {
+    try { c.get_field(want)? is .Some } catch { std.json.Bad { .. } => false }
+}
+priv fn annot_parse_package_json(src: str) -> Result<AnnotationPackage, str> {
+    if src.len() > ANNOT_MAX_MANIFEST_BYTES { return .Err("annotation manifest exceeds 64 MiB limit") }
+    let bytes: [u8] = src
+    let root = std.json.Cursor.new(bytes)
+    let is_obj = try { root.kind()? is .Object } catch { std.json.Bad { .. } => false }
+    if !is_obj { return .Err("annotation manifest must be a JSON object") }
+    let wrapped = acod_object_has_key(root, "formatVersion") || acod_object_has_key(root, "annotation")
+    if !wrapped {
+        let scan = root
+        let doc_opt: Option<std.json.Cursor> = try { scan.next_doc()? } catch { std.json.Bad { .. } => .None }
+        let .Some(doc) = doc_opt else { return .Err("invalid annotation JSON") }
+        let .Some(ann) = acod_parse_annotation(doc) else { return .Err("invalid annotation JSON") }
+        if !scan.at_end() { return .Err("unexpected trailing JSON data") }
+        return .Ok(AnnotationPackage { format_version: ANNOT_FORMAT_VERSION, wrapped: false, annotation: ann, extra: [] })
+    }
+    let pkg = AnnotationPackage {}
+    pkg.wrapped = true
+    let seen_version = false
+    let seen_annotation = false
+    let it = root
+    loop {
+        let next: Option<std.json.Field> = try { it.next_field()? } catch {
+            std.json.Bad { found, .. } => {
+                if found is .End { return .Err("unterminated package JSON") }
+                return .Err("malformed package JSON")
+            }
+        }
+        let .Some(f) = next else { break }
+        if f.key_eq("formatVersion") {
+            let .Some(v) = acod_read_u32(f.value) else { return .Err("invalid formatVersion") }
+            if v != ANNOT_FORMAT_VERSION { return .Err("unsupported annotation formatVersion") }
+            pkg.format_version = v
+            seen_version = true
+        } else if f.key_eq("annotation") {
+            let .Some(ann) = acod_parse_annotation(f.value) else { return .Err("invalid annotation payload") }
+            pkg.annotation = ann
+            seen_annotation = true
+        } else {
+            let key_opt: Option<str> = try { .Some(f.key_str()?) } catch { std.json.Bad { .. } => .None }
+            let .Some(key) = key_opt else { return .Err("malformed package JSON") }
+            let .Some(raw) = acod_raw_str(f.value) else { return .Err("malformed package JSON") }
+            pkg.extra.push(JsonRawField { key, raw_json: raw })
+        }
+    }
+    if !it.at_end() { return .Err("unexpected trailing JSON data") }
+    if !seen_version { return .Err("missing formatVersion") }
+    if !seen_annotation { return .Err("missing annotation") }
+    .Ok(pkg)
+}
+priv fn acod_raw_suffix(mut s: str, fields: Vec<JsonRawField>) {
+    let i: u64 = 0
+    while i < fields.len() {
+        s.push(",\"${json_escape_str(fields[i].key)}\":${fields[i].raw_json}")
+        i += 1
+    }
+}
+priv fn acod_json_box(b: NormBox) -> str { "[${b.x0},${b.y0},${b.x1},${b.y1}]" }
+priv fn acod_json_frame(f: TargetFrame) -> str { "{\"x\":${f.x},\"y\":${f.y},\"width\":${f.width},\"height\":${f.height},\"scale\":${f.scale}}" }
+priv fn acod_json_target(t: AnnotationTarget) -> str {
+    let s = "{\"mode\":\"${json_escape_str(t.mode)}\",\"app\":\"${json_escape_str(t.app)}\",\"title\":\"${json_escape_str(t.title)}\",\"displayId\":${t.display_id},\"frame\":${acod_json_frame(t.frame)},\"url\":\"${json_escape_str(t.url)}\",\"bundleId\":\"${json_escape_str(t.bundle_id)}\""
+    acod_raw_suffix(mut s, t.extra)
+    s.push("}")
+    s
+}
+priv fn acod_json_transcript(t: AnnotationTranscript) -> str {
+    let s = "{\"source\":\"${json_escape_str(t.source)}\",\"text\":\"${json_escape_str(t.text)}\",\"segments\":["
+    let i: u64 = 0
+    while i < t.segments.len() {
+        if i > 0 { s.push(",") }
+        s.push("{\"t0\":${t.segments[i].t0},\"t1\":${t.segments[i].t1},\"text\":\"${json_escape_str(t.segments[i].text)}\"}")
+        i += 1
+    }
+    s.push("],\"words\":[")
+    i = 0
+    while i < t.words.len() {
+        if i > 0 { s.push(",") }
+        s.push("{\"t0\":${t.words[i].t0},\"t1\":${t.words[i].t1},\"text\":\"${json_escape_str(t.words[i].text)}\"}")
+        i += 1
+    }
+    s.push("]")
+    if t.estimated { s.push(",\"estimated\":true") }
+    s.push("}")
+    s
+}
+priv fn acod_json_destination(d: AnnotationDestination) -> str { "{\"session\":\"${json_escape_str(d.session)}\",\"title\":\"${json_escape_str(d.title)}\",\"via\":\"${json_escape_str(d.via)}\",\"sentAtMs\":${d.sent_at_ms},\"server\":\"${json_escape_str(d.server)}\"}" }
+priv fn acod_json_annotation(a: Annotation) -> str {
+    let s = "{\"version\":${a.version},\"id\":\"${json_escape_str(a.id)}\",\"createdAtMs\":${a.created_at_ms},\"durationMs\":${a.duration_ms},\"target\":${acod_json_target(a.target)}"
+    if a.transcript is .Some(t) { s.push(",\"transcript\":${acod_json_transcript(t)}") }
+    s.push(",\"strokes\":[")
+    let i: u64 = 0
+    while i < a.strokes.len() {
+        if i > 0 { s.push(",") }
+        s.push("{\"t0\":${a.strokes[i].t0},\"t1\":${a.strokes[i].t1},\"fw\":${a.strokes[i].fw},\"fh\":${a.strokes[i].fh},\"color\":\"${json_escape_str(a.strokes[i].color)}\",\"width\":${a.strokes[i].width},\"tool\":\"${json_escape_str(a.strokes[i].tool)}\",\"pts\":[")
+        let k: u64 = 0
+        while k < a.strokes[i].pts.len() {
+            if k > 0 { s.push(",") }
+            s.push("${a.strokes[i].pts[k]}")
+            k += 1
+        }
+        s.push("]}")
+        i += 1
+    }
+    s.push("],\"marks\":[")
+    i = 0
+    while i < a.marks.len() {
+        if i > 0 { s.push(",") }
+        s.push("{\"id\":\"${json_escape_str(a.marks[i].id)}\",\"strokes\":[")
+        let k: u64 = 0
+        while k < a.marks[i].strokes.len() {
+            if k > 0 { s.push(",") }
+            s.push("${a.marks[i].strokes[k]}")
+            k += 1
+        }
+        s.push("],\"t0\":${a.marks[i].t0},\"t1\":${a.marks[i].t1},\"boxNorm\":${acod_json_box(a.marks[i].box_norm)},\"shape\":\"${json_escape_str(a.marks[i].shape)}\",\"description\":\"${json_escape_str(a.marks[i].description)}\",\"frame\":\"${json_escape_str(a.marks[i].frame)}\",\"label\":\"${json_escape_str(a.marks[i].label)}\"}")
+        i += 1
+    }
+    s.push("],\"events\":[")
+    i = 0
+    while i < a.events.len() {
+        if i > 0 { s.push(",") }
+        s.push("{\"t\":${a.events[i].t},\"kind\":\"${json_escape_str(a.events[i].kind)}\",\"x\":${a.events[i].x},\"y\":${a.events[i].y},\"detail\":\"${json_escape_str(a.events[i].detail)}\"")
+        if a.events[i].raw_json.len() > 0 { s.push(",\"rawJson\":\"${json_escape_str(a.events[i].raw_json)}\"") }
+        s.push("}")
+        i += 1
+    }
+    s.push("],\"keyframes\":[")
+    i = 0
+    while i < a.keyframes.len() {
+        if i > 0 { s.push(",") }
+        s.push("{\"index\":${a.keyframes[i].index},\"t\":${a.keyframes[i].t},\"reason\":\"${json_escape_str(a.keyframes[i].reason)}\",\"file\":\"${json_escape_str(a.keyframes[i].file)}\"")
+        if a.keyframes[i].clean_file.len() > 0 {
+            s.push(",\"cleanFile\":\"${json_escape_str(a.keyframes[i].clean_file)}\"")
+        }
+        s.push(",\"event\":\"${json_escape_str(a.keyframes[i].event)}\"")
+        if a.keyframes[i].said.len() > 0 {
+            s.push(",\"said\":\"${json_escape_str(a.keyframes[i].said)}\"")
+        }
+        s.push(",\"markId\":\"${json_escape_str(a.keyframes[i].mark_id)}\"}")
+        i += 1
+    }
+    s.push("]")
+    s.push(",\"contactSheet\":\"${json_escape_str(a.contact_sheet)}\",\"video\":\"${json_escape_str(a.video)}\",\"videoOffsetMs\":${a.video_offset_ms},\"audio\":\"${json_escape_str(a.audio)}\",\"audioStoppedAtMs\":${a.audio_stopped_at_ms}")
+    if a.autocrop is .Some(b) { s.push(",\"autocrop\":${acod_json_box(b)}") }
+    s.push(",\"cleanFrames\":[")
+    i = 0
+    while i < a.clean_frames.len() {
+        if i > 0 { s.push(",") }
+        s.push("\"${json_escape_str(a.clean_frames[i])}\"")
+        i += 1
+    }
+    s.push("]")
+    if a.destination is .Some(d) { s.push(",\"destination\":${acod_json_destination(d)}") }
+    s.push(",\"pinned\":${a.pinned}")
+    acod_raw_suffix(mut s, a.extra)
+    s.push("}")
+    s
+}
+priv fn annot_serialize_annotation_json(a: Annotation) -> str { acod_json_annotation(a) }
+priv fn annot_serialize_package_json(pkg: AnnotationPackage) -> str {
+    let wrapped = pkg.wrapped
+    let fv = pkg.format_version
+    let extra = pkg.extra
+    let ann = pkg.annotation
+    if !wrapped { return acod_json_annotation(ann) }
+    let s = "{\"formatVersion\":${fv},\"annotation\":${acod_json_annotation(ann)}"
+    acod_raw_suffix(mut s, extra)
+    s.push("}")
+    s
+}
+priv fn annot_update_destination_json(src: str, dest: Option<AnnotationDestination>) -> Result<str, str> {
+    let pkg: AnnotationPackage = match annot_parse_package_json(src) {
+        .Ok(p) => p,
+        .Err(e) => return .Err(e),
+    }
+    pkg.annotation.destination = dest.clone()
+    .Ok(annot_serialize_package_json(pkg))
+}

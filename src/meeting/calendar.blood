@@ -1,0 +1,361 @@
+/// Calendar meeting helpers, capsule action decoding, and relative start formatting.
+namespace hex
+
+priv const mcal_active_grace_ms: u64 = 300_000
+priv const mcal_max_events: u64 = 256
+priv const mcal_max_attendees: u64 = 32
+priv const mcal_menu_lookahead_ms: u64 = 43_200_000
+
+@derive(Copy, Eq, Show)
+priv enum CalendarAuth {
+    NotDetermined
+    Restricted
+    Denied
+    FullAccess
+    WriteOnly
+}
+
+pub fn CalendarAuth.from_code(code: u64) -> CalendarAuth {
+    if code == 0 { CalendarAuth.NotDetermined }
+    else if code == 1 { CalendarAuth.Restricted }
+    else if code == 3 { CalendarAuth.FullAccess }
+    else if code == 4 { CalendarAuth.WriteOnly }
+    else { CalendarAuth.Denied }
+}
+
+@derive(Copy, Eq, Show)
+pub enum CapsuleCorner {
+    TopLeft
+    TopRight
+    BottomLeft
+    BottomRight
+}
+
+pub fn CapsuleCorner.from_code(code: u64) -> CapsuleCorner {
+    if code == 1 { CapsuleCorner.TopRight }
+    else if code == 2 { CapsuleCorner.BottomLeft }
+    else if code == 3 { CapsuleCorner.BottomRight }
+    else { CapsuleCorner.TopLeft }
+}
+
+pub fn CapsuleCorner.code(c: CapsuleCorner) -> u64 {
+    match c {
+        CapsuleCorner.TopLeft => 0
+        CapsuleCorner.TopRight => 1
+        CapsuleCorner.BottomLeft => 2
+        CapsuleCorner.BottomRight => 3
+    }
+}
+
+pub fn CapsuleCorner.slug(c: CapsuleCorner) -> str {
+    match c {
+        CapsuleCorner.TopLeft => "top_left"
+        CapsuleCorner.TopRight => "top_right"
+        CapsuleCorner.BottomLeft => "bottom_left"
+        CapsuleCorner.BottomRight => "bottom_right"
+    }
+}
+
+pub fn CapsuleCorner.from_slug(s: str) -> CapsuleCorner {
+    let t = std.text.lower(s.trim())
+    if t == "top_right" || t == "top-right" { CapsuleCorner.TopRight }
+    else if t == "bottom_left" || t == "bottom-left" { CapsuleCorner.BottomLeft }
+    else if t == "bottom_right" || t == "bottom-right" { CapsuleCorner.BottomRight }
+    else { CapsuleCorner.TopLeft }
+}
+
+@derive(Copy, Eq, Show)
+priv enum MeetingCapsuleAction {
+    None
+    Record
+    Stop
+    Dismiss
+    Always
+    Never
+    KeepRecording
+    Open
+    Copy
+    JoinUrl
+    TogglePause
+    ToggleMicMute
+    CopyAgentPrompt
+    OfferMoreOpen
+    OfferMoreClose
+    CornerChanged { corner: CapsuleCorner }
+}
+
+priv fn decode_meeting_capsule_tag(tag: u64) -> MeetingCapsuleAction {
+    if tag == 1 { MeetingCapsuleAction.Record }
+    else if tag == 2 { MeetingCapsuleAction.Stop }
+    else if tag == 3 { MeetingCapsuleAction.Dismiss }
+    else if tag == 4 { MeetingCapsuleAction.Always }
+    else if tag == 5 { MeetingCapsuleAction.Never }
+    else if tag == 6 { MeetingCapsuleAction.KeepRecording }
+    else if tag == 7 { MeetingCapsuleAction.Open }
+    else if tag == 8 { MeetingCapsuleAction.Copy }
+    else if tag == 9 { MeetingCapsuleAction.JoinUrl }
+    else if tag == 10 { MeetingCapsuleAction.TogglePause }
+    else if tag == 11 { MeetingCapsuleAction.ToggleMicMute }
+    else if tag == 13 { MeetingCapsuleAction.CopyAgentPrompt }
+    else if tag == 14 { MeetingCapsuleAction.OfferMoreOpen }
+    else if tag == 15 { MeetingCapsuleAction.OfferMoreClose }
+    else if tag >= 100 && tag <= 103 {
+        MeetingCapsuleAction.CornerChanged { corner: CapsuleCorner.from_code(tag - 100) }
+    } else {
+        MeetingCapsuleAction.None
+    }
+}
+
+@derive(Eq, Show)
+priv struct CalendarEvent {
+    id: str
+    title: str
+    start_ms: u64
+    end_ms: u64
+    all_day: bool = false
+    free: bool = false
+    cancelled: bool = false
+    declined: bool = false
+    url: str = ""
+    location: str = ""
+    attendees: Vec<str> = []
+}
+
+priv fn mcal_parse_u64(raw: str) -> Option<u64> {
+    let t = raw.trim()
+    if t.len() == 0 { return .None }
+    let acc: u64 = 0
+    for i in 0..t.len() {
+        let b = t.byte(i)
+        if b < '0' || b > '9' { return .None }
+        let d = (b - '0').to_u64()
+        if acc > (18_446_744_073_709_551_615u64 - d) / 10u64 { return .None }
+        acc = acc * 10u64 + d
+    }
+    .Some(acc)
+}
+
+priv fn mcal_parse_bool(raw: str) -> bool {
+    let t = raw.trim()
+    t == "1" || std.text.eq_ignore_ascii_case(t, "true")
+}
+
+priv fn mcal_parse_attendees(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if raw.len() == 0 { return out }
+    let parts = raw.split(",")
+    let i: u64 = 0
+    while i < parts.len() && out.len() < mcal_max_attendees {
+        let name = parts[i].trim()
+        if name.len() > 0 { out.push(name.clone()) }
+        i += 1
+    }
+    out
+}
+
+priv fn parse_calendar_events_tsv(raw: str) -> Vec<CalendarEvent> {
+    let out: Vec<CalendarEvent> = []
+    let rows = raw.lines()
+    for r in 0..rows.len() {
+        if out.len() >= mcal_max_events { break }
+        let line = rows[r]
+        if line.trim().len() == 0 { continue }
+        let cols = line.split("\t")
+        if cols.len() != 11 { continue }
+        let start_ms: Option<u64> = mcal_parse_u64(cols[2])
+        let end_ms: Option<u64> = mcal_parse_u64(cols[3])
+        if start_ms is .Some(start) && end_ms is .Some(end) {
+            out.push(CalendarEvent {
+                id: cols[0].clone(),
+                title: cols[1].clone(),
+                start_ms: start,
+                end_ms: end,
+                all_day: mcal_parse_bool(cols[4]),
+                free: mcal_parse_bool(cols[5]),
+                cancelled: mcal_parse_bool(cols[6]),
+                declined: mcal_parse_bool(cols[7]),
+                url: cols[8].clone(),
+                location: cols[9].clone(),
+                attendees: mcal_parse_attendees(cols[10]),
+            })
+        }
+    }
+    out
+}
+
+priv fn mcal_ascii_prefix_at(s: str, pos: u64, lower_lit: str) -> bool {
+    if pos + lower_lit.len() > s.len() { return false }
+    for k in 0..lower_lit.len() {
+        let a = s.byte(pos + k)
+        let la = if a >= 'A' && a <= 'Z' { a + 32u8 } else { a }
+        if la != lower_lit.byte(k) { return false }
+    }
+    true
+}
+
+priv fn is_safe_http_url(u: str) -> bool {
+    let t = u.trim()
+    for i in 0..t.len() {
+        let b = t.byte(i)
+        if b <= 0x20u8 || b == 0x7fu8 { return false }
+    }
+    let plen: u64 = if mcal_ascii_prefix_at(t, 0, "https://") {
+        8
+    } else if mcal_ascii_prefix_at(t, 0, "http://") {
+        7
+    } else {
+        return false
+    }
+    if t.len() <= plen { return false }
+    let host = t.byte(plen)
+    if host == '/' || host == '\\' || host == '?' || host == '#' { return false }
+    true
+}
+
+priv fn mcal_find_https(s: str, from: u64) -> Option<u64> {
+    if s.len() < 8 { return .None }
+    let last = s.len() - 8
+    let i = from
+    while i <= last {
+        if mcal_ascii_prefix_at(s, i, "https://") { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+priv fn mcal_is_url_trailing_punct(b: u8) -> bool {
+    b == ')' || b == '>' || b == '.' || b == ',' || b == ';' || b == '"' || b == '\''
+}
+
+priv fn extract_call_url(ev: CalendarEvent) -> Option<str> {
+    if is_safe_http_url(ev.url) {
+        return .Some(ev.url.trim().clone())
+    }
+    let loc = ev.location.clone()
+    let at: u64 = 0
+    while at < loc.len() {
+        let found: Option<u64> = mcal_find_https(loc, at)
+        if found is .Some(start) {
+            let end: u64 = start
+            while end < loc.len() {
+                if loc.byte(end) <= 0x20u8 { break }
+                end += 1
+            }
+            while end > start && mcal_is_url_trailing_punct(loc.byte(end - 1)) {
+                end -= 1
+            }
+            let candidate = loc[start..end]
+            if is_safe_http_url(candidate) {
+                return .Some(candidate.clone())
+            }
+            at = if end > start { end } else { start + 8 }
+        } else {
+            return .None
+        }
+    }
+    .None
+}
+
+priv fn match_active_calendar_event(events: [CalendarEvent], now_ms: u64) -> Option<CalendarEvent> {
+    let found = false
+    let best_idx: u64 = 0
+    let best_overlap = false
+    let best_dist: u64 = 0
+    for i in 0..events.len() {
+        let ev = events[i]
+        if ev.all_day || ev.free || ev.cancelled || ev.declined || ev.title.trim().len() == 0 {
+            continue
+        }
+        let start = ev.start_ms
+        let end = ev.end_ms
+        let overlap = now_ms >= start && now_ms < end
+        let grace_before = now_ms < start && start - now_ms <= mcal_active_grace_ms
+        let grace_after = now_ms >= end && now_ms - end <= mcal_active_grace_ms
+        if !overlap && !grace_before && !grace_after { continue }
+        let dist = if now_ms >= start { now_ms - start } else { start - now_ms }
+        let better = !found
+            || (overlap && !best_overlap)
+            || (overlap == best_overlap && dist < best_dist)
+        if better {
+            found = true
+            best_idx = i
+            best_overlap = overlap
+            best_dist = dist
+        }
+    }
+    if found { .Some(events[best_idx].clone()) } else { .None }
+}
+
+priv fn next_reminder_event(
+    events: [CalendarEvent],
+    now_ms: u64,
+    lead_ms: u64,
+    dismissed_ids: [str],
+) -> Option<CalendarEvent> {
+    let found = false
+    let best_idx: u64 = 0
+    let best_start: u64 = 0
+    for i in 0..events.len() {
+        let ev = events[i]
+        if ev.all_day || ev.free || ev.cancelled || ev.declined || ev.title.trim().len() == 0 {
+            continue
+        }
+        let dismissed = for d in 0..dismissed_ids.len() {
+            if ev.id == dismissed_ids[d] {
+                break true
+            }
+        } else {
+            false
+        }
+        if dismissed { continue }
+        let start = ev.start_ms
+        if now_ms >= ev.end_ms { continue }
+        let lead_due = now_ms >= start || lead_ms >= start - now_ms
+        let not_late = now_ms < start || now_ms - start <= mcal_active_grace_ms
+        if !lead_due || !not_late { continue }
+        if !found || start < best_start {
+            found = true
+            best_idx = i
+            best_start = start
+        }
+    }
+    if found { .Some(events[best_idx].clone()) } else { .None }
+}
+
+priv fn upcoming_menu_events(events: [CalendarEvent], now_ms: u64, max_items: u64) -> Vec<CalendarEvent> {
+    let out: Vec<CalendarEvent> = []
+    if max_items == 0 { return out }
+    for i in 0..events.len() {
+        let ev = events[i]
+        if ev.all_day || ev.cancelled || ev.declined { continue }
+        if ev.end_ms <= now_ms { continue }
+        let start = ev.start_ms
+        if start > now_ms && start - now_ms > mcal_menu_lookahead_ms { continue }
+        out.push(events[i].clone())
+    }
+    let a: u64 = 1
+    while a < out.len() {
+        let b = a
+        while b > 0 && out[b - 1].start_ms > out[b].start_ms {
+            out.swap(b - 1, b)
+            b -= 1
+        }
+        a += 1
+    }
+    if out.len() > max_items { out.truncate(max_items) }
+    out
+}
+
+priv fn format_relative_start(start_ms: u64, now_ms: u64) -> str {
+    if start_ms <= now_ms { return "now" }
+    let diff = start_ms - now_ms
+    if diff < 60_000 { return "in <1m" }
+    let total_min = diff / 60_000
+    let hours = total_min / 60
+    let mins = total_min % 60
+    if hours > 0 {
+        if mins > 0 { "in ${hours}h ${mins}m" } else { "in ${hours}h" }
+    } else {
+        "in ${mins}m"
+    }
+}

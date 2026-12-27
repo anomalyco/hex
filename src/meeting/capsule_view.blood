@@ -1,0 +1,763 @@
+/// Pure-Blood Meeting Capsule layout, hit-testing, vector glyphs, countdown ring,
+/// `DotScope` waveform painter, and frame builder on `pkg/ui`.
+/// Zero `hex_host` calls and zero `ui.WindowHost` requirements; colors come strictly from `Palette`.
+namespace hex
+
+@derive(Copy, Eq, Show)
+priv enum CapIconKind {
+    Stop
+    Terminal
+    Copy
+    OpenSquare
+    ArrowUR
+    Close
+    Check
+    Pause
+    Play
+    MicOff
+    Mic
+}
+
+@derive(Copy, Eq, Show)
+priv enum CapBtnVariant {
+    Neutral
+    Contrast
+    Submit
+}
+
+@derive(Copy)
+priv struct CapHit {
+    rect: ui.Rect
+    tag: u64
+}
+
+@derive(Copy)
+priv struct CapRowSpec {
+    rect: ui.Rect
+    tag: u64
+    icon: CapIconKind
+    lead: bool = false
+    highlighted: bool = false
+    success: bool = false
+    warning: bool = false
+}
+
+// --- Shared layout & hit-testing (single source of truth for paint & pointer) -------------------
+
+priv fn mcap_rec_row_label(tag: u64, flags: u64) -> str {
+    if tag == MCAP_TAG_STOP { return "Stop" }
+    if tag == MCAP_TAG_PAUSE { return if (flags & CAPSULE_FLAG_PAUSED) != 0 { "Resume" } else { "Pause" } }
+    if tag == MCAP_TAG_MUTE { return if (flags & CAPSULE_FLAG_MIC_MUTED) != 0 { "Unmute mic" } else { "Mute mic" } }
+    if tag == MCAP_TAG_COPY_PROMPT { return if (flags & CAPSULE_FLAG_COPIED_PROMPT) != 0 { "Copied agent prompt" } else { "Copy agent prompt" } }
+    if tag == MCAP_TAG_COPY { return if (flags & CAPSULE_FLAG_COPIED_MD) != 0 { "Copied transcript" } else { "Copy transcript" } }
+    "Open in Hex"
+}
+
+priv fn mcap_rec_rows(pr: ui.Rect, corner: CapsuleCorner, flags: u64) -> Vec<CapRowSpec> {
+    let paused = (flags & CAPSULE_FLAG_PAUSED) != 0
+    let muted = (flags & CAPSULE_FLAG_MIC_MUTED) != 0
+    let c_md = (flags & CAPSULE_FLAG_COPIED_MD) != 0
+    let c_pr = (flags & CAPSULE_FLAG_COPIED_PROMPT) != 0
+    let sw = paused || muted || (flags & CAPSULE_FLAG_SHOW_SWITCHES) != 0
+    let n: u64 = if sw { 6 } else { 4 }
+    let full_h = MCAP_HEADER_H + n.to_f32() * MCAP_ROW_H + (n - 1).to_f32() * MCAP_ROW_GAP + MCAP_PAD
+    let rx0 = if mcap_corner_is_right(corner) { pr.x + pr.w - MCAP_PANEL_W + MCAP_PAD } else { pr.x + MCAP_PAD }
+    let rw = MCAP_PANEL_W - 2.0 * MCAP_PAD
+    let y = if mcap_corner_is_bottom(corner) { pr.y + pr.h - full_h + MCAP_PAD } else { pr.y + MCAP_HEADER_H }
+    let step = MCAP_ROW_H + MCAP_ROW_GAP
+    let out: Vec<CapRowSpec> = Vec.with_capacity(n)
+    out.push(CapRowSpec { rect: ui.Rect.new(rx0, y, rw, MCAP_ROW_H), tag: MCAP_TAG_STOP, icon: .Stop, lead: true })
+    y += step
+    if sw {
+        out.push(CapRowSpec { rect: ui.Rect.new(rx0, y, rw, MCAP_ROW_H), tag: MCAP_TAG_PAUSE, icon: if paused { .Play } else { .Pause }, lead: true, warning: paused })
+        y += step
+        out.push(CapRowSpec { rect: ui.Rect.new(rx0, y, rw, MCAP_ROW_H), tag: MCAP_TAG_MUTE, icon: if muted { .Mic } else { .MicOff }, lead: true, warning: muted })
+        y += step
+    }
+    out.push(CapRowSpec { rect: ui.Rect.new(rx0, y, rw, MCAP_ROW_H), tag: MCAP_TAG_COPY_PROMPT, icon: if c_pr { .Check } else { .Terminal }, success: c_pr })
+    y += step
+    out.push(CapRowSpec { rect: ui.Rect.new(rx0, y, rw, MCAP_ROW_H), tag: MCAP_TAG_COPY, icon: if c_md { .Check } else { .Copy }, success: c_md })
+    y += step
+    out.push(CapRowSpec { rect: ui.Rect.new(rx0, y, rw, MCAP_ROW_H), tag: MCAP_TAG_OPEN, icon: .OpenSquare })
+    out
+}
+
+priv fn mcap_take_right(mut rx: f32, y: f32, w: f32, h: f32, gap: f32) -> ui.Rect {
+    rx -= w
+    let r = ui.Rect.new(rx, y, w, h)
+    rx -= gap
+    r
+}
+
+/// Computes every interactive hit rectangle for `st` inside `(bw, bh)`.
+priv fn mcap_collect_hits(st: MeetingCapsuleState, bw: f32, bh: f32, centered: bool) -> Vec<CapHit> {
+    let hits: Vec<CapHit> = []
+    if st.kind == MCAP_KIND_HIDDEN || st.exiting { return hits }
+    let pr = mcap_pill_in_bounds(bw, bh, st.anim_w(), st.anim_h(), st.corner, centered)
+    let right = mcap_corner_is_right(st.corner)
+    let bottom = mcap_corner_is_bottom(st.corner)
+    let m = st.metrics
+    let sc = if m.scale_hint > 0.5 { m.scale_hint } else { 1.12 }
+    if st.kind == MCAP_KIND_RECORDING {
+        if pr.h <= MCAP_HEADER_H + 1.0 { return hits }
+        let rows = mcap_rec_rows(pr, st.corner, st.flags)
+        let n = rows.len()
+        let step = MCAP_ROW_H + MCAP_ROW_GAP
+        for i in 0..n {
+            let ord = if bottom { n - 1 - i } else { i }
+            let ra = mcap_stage_row_alpha(st.stage, ord, MCAP_PANEL_W, MCAP_HEADER_H + ord.to_f32() * step, MCAP_ROW_H)
+            if ra > 0.25 { hits.push(CapHit { rect: rows[i].rect, tag: rows[i].tag }) }
+        }
+    } else if st.kind == MCAP_KIND_SAVED {
+        let cx0 = if right { pr.x + pr.w - st.target_w } else { pr.x }
+        let cy0 = if bottom { pr.y + pr.h - st.target_h } else { pr.y }
+        let hdr_y = if bottom { cy0 + st.target_h - MCAP_PAD - MCAP_SAVED_HDR_H } else { cy0 + MCAP_PAD }
+        let rows_y = if bottom { cy0 + MCAP_PAD } else { cy0 + MCAP_PAD + MCAP_SAVED_HDR_H + MCAP_ROW_GAP }
+        let rw = st.target_w - 2.0 * MCAP_PAD
+        hits.push(CapHit { rect: ui.Rect.new(cx0 + MCAP_PAD, hdr_y, rw - MCAP_CLOSE_BOX - MCAP_ROW_GAP, MCAP_SAVED_HDR_H), tag: MCAP_TAG_OPEN })
+        hits.push(CapHit { rect: ui.Rect.new(cx0 + st.target_w - MCAP_PAD - MCAP_CLOSE_BOX, hdr_y, MCAP_CLOSE_BOX, MCAP_CLOSE_BOX), tag: MCAP_TAG_DISMISS })
+        hits.push(CapHit { rect: ui.Rect.new(cx0 + MCAP_PAD, rows_y, rw, MCAP_ROW_H), tag: MCAP_TAG_COPY_PROMPT })
+        hits.push(CapHit { rect: ui.Rect.new(cx0 + MCAP_PAD, rows_y + MCAP_ROW_H + MCAP_ROW_GAP, rw, MCAP_ROW_H), tag: MCAP_TAG_COPY })
+    } else if st.kind == MCAP_KIND_OFFER {
+        let (rules, oa) = mcap_stage_offer_page(st.stage)
+        if oa <= 0.35 { return hits }
+        let (page_w, _) = mcap_compute_size(MCAP_KIND_OFFER, rules, st.flags, 0, st.title, st.subtitle, m)
+        let cx0 = if right { pr.x + pr.w - page_w } else { pr.x }
+        let rx = cx0 + page_w - MCAP_OFFER_PR
+        let by = pr.y + (MCAP_BANNER_H - MCAP_OFFER_BTN_H) * 0.5
+        if !rules {
+            hits.push(CapHit { rect: mcap_take_right(mut rx, by, mcap_btn_w("Record", m.btn_record_w, 22.0, sc), MCAP_OFFER_BTN_H, MCAP_OFFER_GAP), tag: MCAP_TAG_RECORD })
+            hits.push(CapHit { rect: mcap_take_right(mut rx, by, mcap_btn_w("Not now", m.btn_not_now_w, 22.0, sc), MCAP_OFFER_BTN_H, MCAP_OFFER_GAP), tag: MCAP_TAG_DISMISS })
+            if !st.subtitle.is_empty() {
+                hits.push(CapHit { rect: mcap_take_right(mut rx, by, MCAP_OFFER_MORE_W, MCAP_OFFER_BTN_H, MCAP_OFFER_GAP), tag: MCAP_TAG_OFFER_MORE })
+            }
+        } else {
+            if (st.flags & CAP_FLAG_OFFER_CAN_ALWAYS) != 0 {
+                hits.push(CapHit { rect: mcap_take_right(mut rx, by, mcap_btn_w("Always record", m.btn_always_w, 22.0, sc), MCAP_OFFER_BTN_H, MCAP_OFFER_GAP), tag: MCAP_TAG_ALWAYS })
+            }
+            hits.push(CapHit { rect: mcap_take_right(mut rx, by, mcap_btn_w("Don't offer", m.btn_never_w, 22.0, sc), MCAP_OFFER_BTN_H, MCAP_OFFER_GAP), tag: MCAP_TAG_NEVER })
+            hits.push(CapHit { rect: mcap_take_right(mut rx, by, mcap_btn_w("Cancel", m.btn_cancel_w, 22.0, sc), MCAP_OFFER_BTN_H, MCAP_OFFER_GAP), tag: MCAP_TAG_OFFER_CANCEL })
+        }
+    } else if st.kind == MCAP_KIND_CALL_ENDED {
+        let cx0 = if right { pr.x + pr.w - st.target_w } else { pr.x }
+        let rx = cx0 + st.target_w - MCAP_PAD
+        let has_cd = st.countdown_rem > 0.0
+        let sw = if has_cd { mcap_btn_w("Stop now", m.btn_stop_now_w, 24.0, sc) } else { mcap_btn_w("Stop & transcribe", m.btn_stop_tx_w, 24.0, sc) }
+        hits.push(CapHit { rect: mcap_take_right(mut rx, pr.y + MCAP_PAD, sw, MCAP_ROW_H, MCAP_PAD), tag: MCAP_TAG_STOP })
+        hits.push(CapHit { rect: mcap_take_right(mut rx, pr.y + MCAP_PAD, mcap_btn_w("Keep recording", m.btn_keep_w, 24.0, sc), MCAP_ROW_H, MCAP_PAD), tag: MCAP_TAG_KEEP })
+    } else if st.kind == MCAP_KIND_REMINDER {
+        let cx0 = if right { pr.x + pr.w - st.target_w } else { pr.x }
+        let rx = cx0 + st.target_w - MCAP_PAD
+        hits.push(CapHit { rect: mcap_take_right(mut rx, pr.y + MCAP_PAD, MCAP_ROW_H, MCAP_ROW_H, MCAP_PAD), tag: MCAP_TAG_DISMISS })
+        hits.push(CapHit { rect: mcap_take_right(mut rx, pr.y + MCAP_PAD, mcap_btn_w("Record", m.btn_rec_banner_w, 24.0, sc), MCAP_ROW_H, MCAP_PAD), tag: MCAP_TAG_RECORD })
+        if !st.url.is_empty() {
+            hits.push(CapHit { rect: mcap_take_right(mut rx, pr.y + MCAP_PAD, mcap_btn_w("Join", m.btn_join_w, 24.0, sc), MCAP_ROW_H, MCAP_PAD), tag: MCAP_TAG_JOIN })
+        }
+    } else if st.kind == MCAP_KIND_AUTO_REC {
+        let cx0 = if right { pr.x + pr.w - st.target_w } else { pr.x }
+        let rx = cx0 + st.target_w - MCAP_PAD
+        hits.push(CapHit { rect: mcap_take_right(mut rx, pr.y + MCAP_PAD, MCAP_ROW_H, MCAP_ROW_H, MCAP_PAD), tag: MCAP_TAG_DISMISS })
+        hits.push(CapHit { rect: mcap_take_right(mut rx, pr.y + MCAP_PAD, mcap_btn_w("Stop", m.btn_stop_w, 24.0, sc), MCAP_ROW_H, MCAP_PAD), tag: MCAP_TAG_STOP })
+    }
+    hits
+}
+
+priv fn mcap_hit_tag_at(st: MeetingCapsuleState, bw: f32, bh: f32, x: f32, y: f32, centered: bool) -> u64 {
+    if st.kind == MCAP_KIND_HIDDEN || st.exiting { return 0 }
+    let pr = mcap_pill_in_bounds(bw, bh, st.anim_w(), st.anim_h(), st.corner, centered)
+    if !rect_contains(pr, x, y) { return 0 }
+    let hits = mcap_collect_hits(st, bw, bh, centered)
+    let i = hits.len()
+    while i > 0 {
+        i -= 1
+        if rect_contains(hits[i].rect, x, y) { return hits[i].tag }
+    }
+    0
+}
+
+// --- Vector glyphs, provider marks, countdown ring & waveform -----------------------------------
+
+priv fn mcap_pen(mut fb: ui.engine.FrameBuffers, box: ui.Rect, clip: ui.Rect, sw_16: f32, ink: ui.Color) -> IconPen {
+    let u = box.w / 16.0
+    IconPen { ox: box.x, oy: box.y, u, sw: sw_16 * u, clip, clip_ix: ic_clip_slot(mut fb, clip), ink }
+}
+
+priv fn mcap_draw_icon(mut fb: ui.engine.FrameBuffers, kind: CapIconKind, box: ui.Rect, clip: ui.Rect, col: ui.Color, alpha: f32, bold: bool) {
+    let a = col.a * ui.clamp01(alpha)
+    if a <= 0.008 { return }
+    let ink = color_with_alpha(col, a)
+    let sw: f32 = if kind is .Check { 1.55 } else if bold { 1.45 } else { 1.3 }
+    let p = mcap_pen(mut fb, box, clip, sw, ink)
+    if p.clip_ix == ui.engine.MAX_CLIPS.to_u32() { return }
+    match kind {
+        .Stop => ic_fill(mut fb, p, 3.2, 3.2, 9.6, 9.6, 1.8)
+        .Terminal => {
+            ic_box(mut fb, p, 1.8, 2.8, 12.4, 10.4, 2.0)
+            ic_line(mut fb, p, 4.4, 6.0, 6.8, 8.0)
+            ic_line(mut fb, p, 6.8, 8.0, 4.4, 10.0)
+            ic_line(mut fb, p, 8.4, 10.0, 11.4, 10.0)
+        }
+        .Copy => {
+            ic_box(mut fb, p, 5.4, 5.2, 8.6, 8.6, 1.6)
+            ic_poly(mut fb, p, [(3.6, 10.6), (2.0, 10.6), (2.0, 2.2), (10.4, 2.2), (10.4, 3.6)], false)
+        }
+        .OpenSquare => {
+            ic_poly(mut fb, p, [(7.2, 2.4), (2.2, 2.4), (2.2, 13.6), (13.4, 13.6), (13.4, 8.4)], false)
+            ic_poly(mut fb, p, [(9.6, 2.4), (13.4, 2.4), (13.4, 6.2)], false)
+            ic_line(mut fb, p, 13.2, 2.6, 7.6, 8.2)
+        }
+        .ArrowUR => {
+            ic_poly(mut fb, p, [(4.8, 3.6), (12.2, 3.6), (12.2, 11.0)], false)
+            ic_line(mut fb, p, 12.0, 3.8, 3.8, 12.0)
+        }
+        .Close => ic_xmark(mut fb, p, 3.7)
+        .Check => ic_check(mut fb, p, 3.2, 8.4, 6.5, 11.7, 12.8, 4.6)
+        .Pause => {
+            ic_fill(mut fb, p, 4.1, 3.0, 2.8, 10.0, 1.0)
+            ic_fill(mut fb, p, 9.1, 3.0, 2.8, 10.0, 1.0)
+        }
+        .Play => {
+            ic_tri(mut fb, p, 4.6, 3.4, 12.4, 8.0, 4.6, 12.6, 1.0)
+            let pe = mcap_pen(mut fb, box, clip, 0.9, ink)
+            ic_poly(mut fb, pe, [(4.6, 3.4), (12.4, 8.0), (4.6, 12.6)], true)
+        }
+        .Mic => {
+            ic_box(mut fb, p, 5.5, 1.9, 5.0, 7.4, 2.5)
+            ic_arc(mut fb, p, 8.0, 7.4, 4.1, 0.0, SCOPE_PI)
+            ic_line(mut fb, p, 8.0, 11.5, 8.0, 14.0)
+            ic_line(mut fb, p, 5.5, 14.0, 10.5, 14.0)
+        }
+        .MicOff => {
+            ic_box(mut fb, p, 5.5, 1.9, 5.0, 7.4, 2.5)
+            ic_arc(mut fb, p, 8.0, 7.4, 4.1, 0.0, SCOPE_PI)
+            ic_line(mut fb, p, 8.0, 11.5, 8.0, 14.0)
+            ic_line(mut fb, p, 5.5, 14.0, 10.5, 14.0)
+            ic_line(mut fb, p, 2.6, 2.6, 13.4, 13.4)
+        }
+    }
+}
+
+priv fn mcap_is_known_provider(lo: str) -> bool {
+    lo.contains("slack") || lo.contains("teams") || lo.contains("zoom") || lo.contains("meet") || lo.contains("webex")
+}
+
+priv fn mcap_draw_provider_glyph(mut fb: ui.engine.FrameBuffers, hint: str, box: ui.Rect, clip: ui.Rect, ink: ui.Color, cut: ui.Color, on_web: bool) {
+    if ink.a <= 0.008 { return }
+    let lo = std.text.lower(hint)
+    let p = mcap_pen(mut fb, box, clip, 1.25, ink)
+    if p.clip_ix == ui.engine.MAX_CLIPS.to_u32() { return }
+    if on_web && !mcap_is_known_provider(lo) {
+        ic_ring(mut fb, p, 8.0, 8.0, 6.2)
+        ic_curve(mut fb, p, 8.0, 1.8, 3.8, 8.0, 8.0, 14.2)
+        ic_curve(mut fb, p, 8.0, 1.8, 12.2, 8.0, 8.0, 14.2)
+        ic_line(mut fb, p, 1.8, 8.0, 14.2, 8.0)
+    } else if lo.contains("slack") {
+        // 4-pill + 4-dot octothorpe (reads cleanly as Slack at 15 pt without crossing bars).
+        ic_fill(mut fb, p, 4.8, 1.2, 2.4, 6.0, 1.2)
+        ic_fill(mut fb, p, 1.2, 4.8, 2.4, 2.4, 1.2)
+        ic_fill(mut fb, p, 8.8, 4.8, 6.0, 2.4, 1.2)
+        ic_fill(mut fb, p, 8.8, 1.2, 2.4, 2.4, 1.2)
+        ic_fill(mut fb, p, 8.8, 8.8, 2.4, 6.0, 1.2)
+        ic_fill(mut fb, p, 12.4, 8.8, 2.4, 2.4, 1.2)
+        ic_fill(mut fb, p, 1.2, 8.8, 6.0, 2.4, 1.2)
+        ic_fill(mut fb, p, 4.8, 12.4, 2.4, 2.4, 1.2)
+    } else if lo.contains("teams") {
+        ic_fill(mut fb, p, 1.2, 3.6, 9.6, 9.6, 1.8)
+        let pc = mcap_pen(mut fb, box, clip, 1.2, cut)
+        ic_fill(mut fb, pc, 3.5, 5.9, 5.0, 1.5, 0.4)
+        ic_fill(mut fb, pc, 5.25, 7.0, 1.5, 4.0, 0.4)
+        ic_disc(mut fb, p, 13.1, 4.4, 1.7)
+        ic_fill(mut fb, p, 11.8, 7.0, 2.9, 4.9, 1.4)
+    } else if lo.contains("zoom") {
+        ic_fill(mut fb, p, 1.2, 1.2, 13.6, 13.6, 3.8)
+        let pc = mcap_pen(mut fb, box, clip, 0.7, cut)
+        ic_fill(mut fb, pc, 3.2, 5.5, 6.6, 5.0, 1.1)
+        ic_tri(mut fb, pc, 10.6, 7.1, 12.9, 5.6, 12.9, 10.4, 1.0)
+        ic_tri(mut fb, pc, 10.6, 7.1, 12.9, 10.4, 10.6, 8.9, 1.0)
+        ic_poly(mut fb, pc, [(10.6, 7.1), (12.9, 5.6), (12.9, 10.4), (10.6, 8.9)], true)
+    } else if lo.contains("webex") {
+        ic_disc(mut fb, p, 8.0, 8.0, 6.6)
+        let pc = mcap_pen(mut fb, box, clip, 1.35, cut)
+        ic_poly(mut fb, pc, [(4.6, 6.0), (6.3, 10.6), (8.0, 7.2), (9.7, 10.6), (11.4, 6.0)], false)
+    } else {
+        ic_fill(mut fb, p, 1.2, 3.6, 9.4, 8.8, 1.9)
+        ic_tri(mut fb, p, 11.4, 6.8, 14.6, 4.8, 14.6, 11.2, 1.0)
+        ic_tri(mut fb, p, 11.4, 6.8, 14.6, 11.2, 11.4, 9.2, 1.0)
+        let pe = mcap_pen(mut fb, box, clip, 0.85, ink)
+        ic_poly(mut fb, pe, [(11.4, 6.8), (14.6, 4.8), (14.6, 11.2), (11.4, 9.2)], true)
+    }
+}
+
+priv fn mcap_ring_line(mut fb: ui.engine.FrameBuffers, x0: f32, y0: f32, x1: f32, y1: f32, mut cur: f32, start_d: f32, hw: f32, col: ui.Color, clip_ix: u32) {
+    let seg = std.f32.hypot(x1 - x0, y1 - y0)
+    if seg <= 1.0e-4 { return }
+    let end_d = cur + seg
+    if end_d > start_d + 1.0e-3 {
+        let t0 = ui.clamp01((start_d - cur) / seg)
+        let ax = x0 + (x1 - x0) * t0
+        let ay = y0 + (y1 - y0) * t0
+        fb.strokes.push(ui.engine.stroke_inst(ax, ay, (ax + x1) * 0.5, (ay + y1) * 0.5, x1, y1, hw, seg * (1.0 - t0), 0.0, 1.0, 0.0, 0.0, 0u32, ui.engine.STROKE_LINE, ui.CAP_ROUND, col, 1.0, clip_ix))
+    }
+    cur = end_d
+}
+
+priv fn mcap_ring_arc(mut fb: ui.engine.FrameBuffers, cx: f32, cy: f32, r: f32, a0: f32, mut cur: f32, start_d: f32, hw: f32, col: ui.Color, clip_ix: u32) {
+    let seg = MCAP_HALF_PI * r
+    let end_d = cur + seg
+    if end_d > start_d + 1.0e-3 {
+        let t0 = ui.clamp01((start_d - cur) / seg)
+        let sa = a0 + MCAP_HALF_PI * t0
+        fb.strokes.push(ui.engine.stroke_inst(cx, cy, sa, a0 + MCAP_HALF_PI, r, 0.0, hw, seg * (1.0 - t0), 0.0, 1.0, 0.0, 0.0, 0u32, ui.engine.STROKE_ARC, ui.CAP_ROUND, col, 1.0, clip_ix))
+    }
+    cur = end_d
+}
+
+/// Crisp analytic rounded-rect draining countdown ring (clockwise from top-center).
+priv fn mcap_draw_countdown_ring(mut fb: ui.engine.FrameBuffers, box: ui.Rect, clip: ui.Rect, stroke: f32, radius: f32, past: f32, track: ui.Color, drain: ui.Color, op: f32) {
+    if op <= 0.008 { return }
+    let hw = stroke * 0.5
+    let x0 = box.x + hw
+    let y0 = box.y + hw
+    let x1 = box.x + box.w - hw
+    let y1 = box.y + box.h - hw
+    let r = hex_dsp.f32_clamp(radius, 0.5, min_f32(x1 - x0, y1 - y0) * 0.5)
+    fb.quads.push(ui.engine.quad(box, clip, ui.engine.QUAD_RECT, 0u32, r + hw, stroke, ui.Color.clear(), track, 0.0, 0.0, 0.0, op))
+    let p = ui.clamp01(past)
+    if p >= 0.999 { return }
+    let clip_ix = ic_clip_slot(mut fb, clip)
+    if clip_ix == ui.engine.MAX_CLIPS.to_u32() { return }
+    let sx = hex_dsp.f32_max(0.0, (x1 - x0) - 2.0 * r)
+    let sy = hex_dsp.f32_max(0.0, (y1 - y0) - 2.0 * r)
+    let perim = 2.0 * (sx + sy) + SCOPE_TWO_PI * r
+    let start_d = p * perim
+    let mx = (x0 + x1) * 0.5
+    let dc = color_with_alpha(drain, drain.a * op)
+    let cur: f32 = 0.0
+    mcap_ring_line(mut fb, mx, y0, x1 - r, y0, mut cur, start_d, hw, dc, clip_ix)
+    mcap_ring_arc(mut fb, x1 - r, y0 + r, r, 0.0 - MCAP_HALF_PI, mut cur, start_d, hw, dc, clip_ix)
+    mcap_ring_line(mut fb, x1, y0 + r, x1, y1 - r, mut cur, start_d, hw, dc, clip_ix)
+    mcap_ring_arc(mut fb, x1 - r, y1 - r, r, 0.0, mut cur, start_d, hw, dc, clip_ix)
+    mcap_ring_line(mut fb, x1 - r, y1, x0 + r, y1, mut cur, start_d, hw, dc, clip_ix)
+    mcap_ring_arc(mut fb, x0 + r, y1 - r, r, MCAP_HALF_PI, mut cur, start_d, hw, dc, clip_ix)
+    mcap_ring_line(mut fb, x0, y1 - r, x0, y0 + r, mut cur, start_d, hw, dc, clip_ix)
+    mcap_ring_arc(mut fb, x0 + r, y0 + r, r, SCOPE_PI, mut cur, start_d, hw, dc, clip_ix)
+    mcap_ring_line(mut fb, x0 + r, y0, mx, y0, mut cur, start_d, hw, dc, clip_ix)
+}
+
+/// Paints the 9-row warm-pearl `DotScope` matrix inside `rect` (or calm amber-tinted rest line when paused).
+priv fn mcap_draw_wave(mut fb: ui.engine.FrameBuffers, st: MeetingCapsuleState, rect: ui.Rect, clip: ui.Rect, pal: Palette, op: f32) {
+    let paused = (st.flags & CAPSULE_FLAG_PAUSED) != 0
+    let wclip = rect_intersect(rect, clip)
+    if wclip.w <= 1.0 || wclip.h <= 1.0 || op <= 0.008 { return }
+    let cols_u = std.f32.floor(rect.w / MCAP_WAVE_PITCH + 1.0e-3).to_u64() + 1
+    let cols = if cols_u > MCAP_WAVE_COLS.to_u64() { MCAP_WAVE_COLS.to_u64() } else { cols_u }
+    let rows = MCAP_WAVE_ROWS.to_u64()
+    let mid_row = rows / 2
+    let hw = rect.w * 0.5
+    let hh = rect.h * 0.5
+    let mx = rect.x + hw
+    let my = rect.y + hh
+    let cx_off = (cols - 1).to_f32() * 0.5
+    let cy_off = (rows - 1).to_f32() * 0.5
+    let sc_cols = MCAP_WAVE_COLS.to_u64()
+    let col_base = (sc_cols - cols) / 2
+    let pres = if paused { 0.0 } else { ui.clamp01(st.wave_presence) }
+    let rest_col = if paused { color_lerp(pal.pearl_base, pal.warning, 0.55) } else { pal.pearl_base }
+    let rest_a: f32 = if paused { 0.34 } else { 0.28 }
+    for j in 0..rows {
+        if pres <= 0.001 && j != mid_row { continue }
+        for i in 0..cols {
+            let lx = (i.to_f32() - cx_off) * MCAP_WAVE_PITCH
+            let ly = (j.to_f32() - cy_off) * MCAP_WAVE_PITCH
+            let d = rounded_box_sdf(lx, ly, hw, hh, hh)
+            let mask = smoothstep_f32(1.4, 4.6, 0.0 - d)
+            if mask <= 0.002 { continue }
+            let power: f32 = 0.0
+            let fresh: f32 = 1.0
+            if pres > 0.001 {
+                if st.wave is .Some(sc) {
+                    let si = col_base + i
+                    let sy = mid_row.to_f32() + (j.to_f32() - mid_row.to_f32()) / pres
+                    let lo_f = std.f32.floor(sy)
+                    let frac = sy - lo_f
+                    let lo_i = lo_f.to_i64()
+                    let hi_i = lo_i + 1
+                    let r_max = rows.to_i64()
+                    let (p0, f0) = if lo_i >= 0 && lo_i < r_max {
+                        let k = (lo_i.to_u64() * sc_cols + si) * 2
+                        (sc.dots[k], sc.dots[k + 1])
+                    } else { (0.0f32, 0.0f32) }
+                    let (p1, f1) = if hi_i >= 0 && hi_i < r_max {
+                        let k = (hi_i.to_u64() * sc_cols + si) * 2
+                        (sc.dots[k], sc.dots[k + 1])
+                    } else { (0.0f32, 0.0f32) }
+                    power = ui.clamp01((p0 + (p1 - p0) * frac) * pres)
+                    fresh = ui.clamp01(f0 + (f1 - f0) * frac)
+                }
+            }
+            if power <= 1.0e-4 {
+                if j != mid_row { continue }
+                let a = rest_a * mask * op
+                if a <= 0.006 { continue }
+                let dr = 0.25 * MCAP_WAVE_PITCH
+                fb.quads.push(ui.engine.quad(ui.Rect.new(mx + lx - dr, my + ly - dr, dr * 2.0, dr * 2.0), wclip, ui.engine.QUAD_RECT, 0u32, dr, 0.0, rest_col, ui.Color.clear(), 0.0, 0.0, 0.0, a))
+            } else {
+                let floor_a = if j == mid_row { rest_a } else { 0.0 }
+                let a = (floor_a + (0.96 - floor_a) * std.f32.pow(power, 0.9 * (1.4 - 0.4 * fresh))) * mask * op
+                if a <= 0.006 { continue }
+                let rs = 1.0 + ((0.82 + 0.18 * fresh) - 1.0) * smoothstep_f32(0.03, 0.20, power)
+                let dr = (0.25 + 0.17 * std.f32.pow(power, 0.6)) * rs * MCAP_WAVE_PITCH
+                let ct = hex_dsp.f32_clamp(power * power * 1.15, 0.0, 0.92) * (0.30 + 0.70 * fresh)
+                let col = color_lerp(pal.pearl_base, pal.pearl_core, ct)
+                let dx = mx + lx
+                let dy = my + ly
+                if power > 0.38 {
+                    let ha = 0.10 * power * power * mask * op
+                    if ha > 0.012 {
+                        let hr = dr * 2.3
+                        fb.quads.push(ui.engine.glow_quad(dx, dy, hr, hr, wclip, 0u32, col, 0.45, ha))
+                    }
+                }
+                fb.quads.push(ui.engine.quad(ui.Rect.new(dx - dr, dy - dr, dr * 2.0, dr * 2.0), wclip, ui.engine.QUAD_RECT, 0u32, dr, 0.0, col, ui.Color.clear(), 0.0, 0.0, 0.0, a))
+            }
+        }
+    }
+}
+
+// --- Shell, buttons, rows & full capsule frame --------------------------------------------------
+
+@budget(max_heap_allocs: 0)
+priv fn mcap_shell_body(pal: Palette, dark: bool) -> ui.Color {
+    if dark { color_lerp(color_with_alpha(pal.pill_fill, 1.0), pal.group_bg, 0.58) } else { pal.page_bg }
+}
+
+priv fn mcap_draw_btn_bg(mut fb: ui.engine.FrameBuffers, r: ui.Rect, clip: ui.Rect, rad: f32, v: CapBtnVariant, dark: bool, hov: bool, prs: bool, pal: Palette, op: f32) {
+    match v {
+        .Submit => {
+            let (top, bot, rim) = if dark {
+                let t0 = if prs { color_lerp(pal.knob_off, pal.label_secondary, 0.25) } else if hov { pal.knob_off } else { pal.knob }
+                let b0 = if prs { color_lerp(pal.knob_off, pal.label_secondary, 0.48) } else if hov { color_lerp(pal.knob_off, pal.label_secondary, 0.34) } else { color_lerp(pal.knob_off, pal.label_secondary, 0.22) }
+                (t0, b0, color_with_alpha(pal.knob, 0.72))
+            } else {
+                let t0 = if prs { pal.label_primary } else if hov { color_lerp(pal.label_primary, pal.label_secondary, 0.45) } else { color_lerp(pal.label_primary, pal.label_secondary, 0.32) }
+                let b0 = if prs { pal.label_primary } else { color_lerp(pal.label_primary, pal.label_secondary, 0.10) }
+                (t0, b0, pal.label_primary)
+            }
+            fb.quads.push(ui.engine.gradient_quad(r, clip, 0u32, rad, top, bot, true, 0.0, 0.0, op))
+            fb.quads.push(ui.engine.quad(r, clip, ui.engine.QUAD_RECT, 0u32, rad, 0.75, ui.Color.clear(), rim, 0.0, 0.0, 0.0, op))
+        }
+        .Contrast => {
+            let (top, bot, rim) = if dark {
+                let k = if prs { 0.22 } else if hov { 0.48 } else { 0.36 }
+                let t0 = color_lerp(pal.control_thumb, pal.label_secondary, k)
+                let b0 = color_lerp(pal.control_thumb, pal.label_secondary, hex_dsp.f32_max(0.0, k - 0.20))
+                (t0, b0, color_with_alpha(pal.pill_rim_active, 0.14))
+            } else {
+                let k = if prs { 0.12 } else if hov { 0.42 } else { 0.28 }
+                (color_lerp(pal.label_primary, pal.label_secondary, k), pal.label_primary, pal.label_primary)
+            }
+            fb.quads.push(ui.engine.gradient_quad(r, clip, 0u32, rad, top, bot, true, 0.0, 0.0, op))
+            fb.quads.push(ui.engine.quad(r, clip, ui.engine.QUAD_RECT, 0u32, rad, 0.75, ui.Color.clear(), rim, 0.0, 0.0, 0.0, op))
+        }
+        .Neutral => {
+            let fill = if dark {
+                if prs { pal.control_thumb } else if hov { pal.button_hover } else { pal.row_hover }
+            } else {
+                if prs { pal.button_press } else if hov { pal.button_hover } else { pal.button_fill }
+            }
+            let rim = pal.modal_rim
+            fb.quads.push(ui.engine.quad(r, clip, ui.engine.QUAD_RECT, 0u32, rad, 0.75, fill, rim, 0.0, 0.0, 0.0, op))
+        }
+    }
+}
+
+priv fn mcap_draw_btn(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, r: ui.Rect, clip: ui.Rect, label: str, rad: f32, v: CapBtnVariant, dark: bool, tag: u64, st: MeetingCapsuleState, pal: Palette, op: f32) {
+    mcap_draw_btn_bg(mut fb, r, clip, rad, v, dark, st.hovered_tag == tag, st.pressed_tag == tag, pal, op)
+    let base_ink = match v {
+        .Submit => if dark { pal.page_bg } else { pal.knob }
+        .Contrast => pal.knob
+        .Neutral => pal.label_primary
+    }
+    let ink = color_with_alpha(base_ink, base_ink.a * op)
+    push_text(mut fb, mut tb, text_line(r.x + 3.0, r.y + r.h * 0.5, hex_dsp.f32_max(r.w - 6.0, 0.0), DS_FONT_CONTROL), clip, label, DS_FONT_CONTROL, ui.FACE_MEDIUM, TEXT_ALIGN_CENTER, ink)
+}
+
+priv fn mcap_draw_dismiss(mut fb: ui.engine.FrameBuffers, r: ui.Rect, clip: ui.Rect, dark: bool, fill_rest: bool, st: MeetingCapsuleState, pal: Palette, op: f32) {
+    let hov = st.hovered_tag == MCAP_TAG_DISMISS
+    let prs = st.pressed_tag == MCAP_TAG_DISMISS
+    if prs || hov || fill_rest {
+        let fill = if dark {
+            if prs || hov { pal.control_thumb } else { pal.row_hover }
+        } else {
+            if prs { pal.button_press } else { pal.row_hover }
+        }
+        fb.quads.push(ui.engine.quad(r, clip, ui.engine.QUAD_RECT, 0u32, MCAP_ROW_RADIUS, 0.0, fill, ui.Color.clear(), 0.0, 0.0, 0.0, op))
+    }
+    mcap_draw_icon(mut fb, .Close, ui.Rect.new(r.x + r.w * 0.5 - 7.5, r.y + r.h * 0.5 - 7.5, 15.0, 15.0), clip, pal.label_secondary, op, false)
+}
+
+priv fn mcap_draw_row(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, row: CapRowSpec, label: str, clip: ui.Rect, st: MeetingCapsuleState, pal: Palette, alpha: f32) {
+    if alpha <= 0.01 { return }
+    let hov = st.hovered_tag == row.tag
+    let prs = st.pressed_tag == row.tag
+    if prs || hov || row.highlighted {
+        let fill = if prs || (hov && row.highlighted) { pal.control_thumb } else { pal.row_hover }
+        fb.quads.push(ui.engine.quad(row.rect, clip, ui.engine.QUAD_RECT, 0u32, MCAP_ROW_RADIUS, 0.0, fill, ui.Color.clear(), 0.0, 0.0, 0.0, alpha))
+    }
+    let base_ink = if row.success { pal.diff_added_ink } else if row.warning { pal.warning } else if row.lead { pal.label_primary } else { pal.label_secondary }
+    let bold = row.lead || row.highlighted
+    let ir = ui.Rect.new(row.rect.x + MCAP_ROW_PX, row.rect.y + (row.rect.h - 15.0) * 0.5, 15.0, 15.0)
+    mcap_draw_icon(mut fb, row.icon, ir, clip, base_ink, alpha, bold)
+    let tx = ir.x + ir.w + 9.0
+    let tw = hex_dsp.f32_max(row.rect.x + row.rect.w - MCAP_ROW_PX - tx, 10.0)
+    let face = if bold { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }
+    push_text(mut fb, mut tb, text_line(tx, row.rect.y + row.rect.h * 0.5, tw, DS_FONT_BODY), clip, label, DS_FONT_BODY, face, TEXT_ALIGN_LEFT, color_with_alpha(base_ink, base_ink.a * alpha))
+}
+
+priv fn mcap_draw_app_tile(mut fb: ui.engine.FrameBuffers, r: ui.Rect, clip: ui.Rect, rad: f32, hint: str, dark: bool, pal: Palette, op: f32) {
+    let bg = if dark { pal.button_hover } else { pal.button_card_fill }
+    let rim = if dark { pal.group_border } else { pal.modal_rim }
+    fb.quads.push(ui.engine.quad(r, clip, ui.engine.QUAD_RECT, 0u32, rad, 0.75, bg, rim, 0.0, 0.0, 0.0, op))
+    let gr = ui.Rect.new(r.x + (r.w - 15.0) * 0.5, r.y + (r.h - 15.0) * 0.5, 15.0, 15.0)
+    mcap_draw_provider_glyph(mut fb, hint, gr, clip, color_with_alpha(pal.label_secondary, op), color_with_alpha(bg, op), false)
+}
+
+/// Paints `st` into `fb`/`tb` for a tight-fit live surface (`demo_backdrop = false`) or a
+/// centered matte inspection canvas (`demo_backdrop = true`).
+priv fn build_meeting_capsule_frame(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: MeetingCapsuleState, bw: f32, bh: f32, demo_backdrop: bool) {
+    fb.clear()
+    tb.clear()
+    let full = ui.Rect.new(0.0, 0.0, bw, bh)
+    let dark = st.resolved_dark()
+    let pal = if dark { Palette.dark() } else { Palette.light() }
+    if demo_backdrop {
+        let bg = if st.prefer_dark { Palette.dark().window_bg } else { Palette.light().window_bg }
+        fb.quads.push(ui.engine.quad(full, full, ui.engine.QUAD_RECT, 0u32, 0.0, 0.0, bg, ui.Color.clear(), 0.0, 0.0, 0.0, 1.0))
+    }
+    if st.kind == MCAP_KIND_HIDDEN || bw < 1.0 || bh < 1.0 { return }
+    let op = ui.clamp01(st.stage.presence.x)
+    if op <= 0.004 { return }
+    let pr = mcap_pill_in_bounds(bw, bh, st.anim_w(), st.anim_h(), st.corner, demo_backdrop)
+    if pr.w < 2.0 || pr.h < 2.0 { return }
+    let rad = hex_dsp.f32_clamp(st.stage.radius.x, 0.0, min_f32(pr.w, pr.h) * 0.5)
+    let body = mcap_shell_body(pal, dark)
+    if demo_backdrop {
+        let sh_a: f32 = if dark { 0.48 } else { 0.16 }
+        fb.quads.push(ui.engine.quad(pr, full, ui.engine.QUAD_RECT, ui.engine.QUAD_SQUIRCLE, rad, 0.0, ui.Color.clear(), ui.Color.clear(), 14.0, 5.0, sh_a, op))
+    }
+    if dark {
+        // Seamless vertical-gradient specular squircle rim (outer gradient + inset opaque body).
+        let rim_w: f32 = 0.75
+        let rim_ink = color_with_alpha(pal.pill_rim, 1.0)
+        let rim_top = color_lerp(body, rim_ink, 0.16)
+        let rim_bot = color_lerp(body, rim_ink, 0.025)
+        let bi = ui.Rect.new(pr.x + rim_w, pr.y + rim_w, hex_dsp.f32_max(0.0, pr.w - rim_w * 2.0), hex_dsp.f32_max(0.0, pr.h - rim_w * 2.0))
+        fb.quads.push(ui.engine.gradient_quad(pr, full, ui.engine.QUAD_SQUIRCLE, rad, rim_top, rim_bot, true, 0.0, 0.0, op))
+        fb.quads.push(ui.engine.quad(bi, full, ui.engine.QUAD_RECT, ui.engine.QUAD_SQUIRCLE, hex_dsp.f32_max(0.0, rad - rim_w), 0.0, body, ui.Color.clear(), 0.0, 0.0, 0.0, op))
+    } else {
+        fb.quads.push(ui.engine.quad(pr, full, ui.engine.QUAD_RECT, ui.engine.QUAD_SQUIRCLE, rad, 0.0, body, ui.Color.clear(), 0.0, 0.0, 0.0, op))
+    }
+    let inner = ui.Rect.new(pr.x + 1.0, pr.y + 1.0, hex_dsp.f32_max(0.0, pr.w - 2.0), hex_dsp.f32_max(0.0, pr.h - 2.0))
+    mcap_paint_body(mut fb, mut tb, st, pr, inner, dark, body, pal, op)
+    // Subtle moving-edge veil (rounded to stay strictly inside the squircle on transparent surfaces).
+    let right = mcap_corner_is_right(st.corner)
+    let bottom = mcap_corner_is_bottom(st.corner)
+    let clear_body = color_with_alpha(body, 0.0)
+    let irad = hex_dsp.f32_max(0.0, rad - 1.0)
+    if st.stage.veil_x > 0.25 && inner.w > 1.0 {
+        let vx = st.stage.veil_x
+        let vw = min_f32(inner.w, hex_dsp.f32_max(vx, irad * 2.0))
+        let vr = ui.Rect.new(if right { inner.x } else { inner.x + inner.w - vw }, inner.y, vw, inner.h)
+        let (c0, c1) = if right { (body, clear_body) } else { (clear_body, body) }
+        fb.quads.push(ui.engine.gradient_quad(vr, inner, ui.engine.QUAD_SQUIRCLE | ui.engine.QUAD_OVERLAY, irad, c0, c1, false, 0.0, 0.0, op * ui.clamp01(vx / 12.0)))
+    }
+    if st.stage.veil_y > 0.25 && inner.h > 1.0 {
+        let vy = st.stage.veil_y
+        let vh = min_f32(inner.h, hex_dsp.f32_max(vy, irad * 2.0))
+        let vr = ui.Rect.new(inner.x, if bottom { inner.y } else { inner.y + inner.h - vh }, inner.w, vh)
+        let (c0, c1) = if bottom { (body, clear_body) } else { (clear_body, body) }
+        fb.quads.push(ui.engine.gradient_quad(vr, inner, ui.engine.QUAD_SQUIRCLE | ui.engine.QUAD_OVERLAY, irad, c0, c1, true, 0.0, 0.0, op * ui.clamp01(vy / 12.0)))
+    }
+    if !dark {
+        fb.quads.push(ui.engine.quad(pr, full, ui.engine.QUAD_RECT, ui.engine.QUAD_SQUIRCLE | ui.engine.QUAD_OVERLAY, rad, 0.75, ui.Color.clear(), pal.modal_rim, 0.0, 0.0, 0.0, op))
+    }
+}
+
+priv fn mcap_paint_body(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: MeetingCapsuleState, pr: ui.Rect, clip: ui.Rect, dark: bool, body: ui.Color, pal: Palette, op: f32) {
+    let right = mcap_corner_is_right(st.corner)
+    let bottom = mcap_corner_is_bottom(st.corner)
+    let m = st.metrics
+    let sc = if m.scale_hint > 0.5 { m.scale_hint } else { 1.12 }
+    let c_text = color_with_alpha(pal.label_primary, op)
+    let c_muted = color_with_alpha(pal.label_secondary, op)
+    if st.kind == MCAP_KIND_RECORDING {
+        let paused = (st.flags & CAPSULE_FLAG_PAUSED) != 0
+        let hdr_y = if bottom { pr.y + pr.h - MCAP_HEADER_H } else { pr.y }
+        let tw = mcap_timer_width(st.elapsed_sec, m.timer_w)
+        let max_fw = hex_dsp.f32_max(40.0, pr.w - MCAP_REST_PL - MCAP_REST_PX - MCAP_METER_GAP - tw)
+        let fw = hex_dsp.f32_clamp(st.stage.field_w.x, 40.0, max_fw)
+        let wave_x = pr.x + MCAP_REST_PL
+        let wave_w = if paused {
+            let py = hdr_y + (MCAP_HEADER_H - 8.0) * 0.5
+            fb.quads.push(ui.engine.quad(ui.Rect.new(wave_x + 4.0, py, 2.2, 8.0), clip, ui.engine.QUAD_RECT, 0u32, 0.9, 0.0, pal.warning, ui.Color.clear(), 0.0, 0.0, 0.0, op))
+            fb.quads.push(ui.engine.quad(ui.Rect.new(wave_x + 8.0, py, 2.2, 8.0), clip, ui.engine.QUAD_RECT, 0u32, 0.9, 0.0, pal.warning, ui.Color.clear(), 0.0, 0.0, 0.0, op))
+            hex_dsp.f32_max(24.0, fw - 19.5)
+        } else { fw }
+        let wx = if paused { wave_x + 19.5 } else { wave_x }
+        mcap_draw_wave(mut fb, st, ui.Rect.new(wx, hdr_y + (MCAP_HEADER_H - MCAP_WAVE_PLATE_H) * 0.5, wave_w, MCAP_WAVE_PLATE_H), clip, pal, op)
+        let t_col = if paused { color_with_alpha(color_lerp(pal.label_secondary, pal.warning, 0.72), op) } else { c_muted }
+        push_text(mut fb, mut tb, text_line(pr.x + pr.w - MCAP_REST_PX - tw, hdr_y + MCAP_HEADER_H * 0.5, tw, DS_FONT_CONTROL), clip, mcap_elapsed_string(st.elapsed_sec), DS_FONT_CONTROL, ui.FACE_TABULAR_MONO, TEXT_ALIGN_RIGHT, t_col)
+        if pr.h > MCAP_HEADER_H + 1.0 {
+            let rows = mcap_rec_rows(pr, st.corner, st.flags)
+            let n = rows.len()
+            let step = MCAP_ROW_H + MCAP_ROW_GAP
+            for i in 0..n {
+                let ord = if bottom { n - 1 - i } else { i }
+                let ra = mcap_stage_row_alpha(st.stage, ord, MCAP_PANEL_W, MCAP_HEADER_H + ord.to_f32() * step, MCAP_ROW_H) * op
+                mcap_draw_row(mut fb, mut tb, rows[i], mcap_rec_row_label(rows[i].tag, st.flags), clip, st, pal, ra)
+            }
+        }
+    } else if st.kind == MCAP_KIND_SAVED {
+        let cx0 = if right { pr.x + pr.w - st.target_w } else { pr.x }
+        let cy0 = if bottom { pr.y + pr.h - st.target_h } else { pr.y }
+        let hdr_y = if bottom { cy0 + st.target_h - MCAP_PAD - MCAP_SAVED_HDR_H } else { cy0 + MCAP_PAD }
+        let rows_y = if bottom { cy0 + MCAP_PAD } else { cy0 + MCAP_PAD + MCAP_SAVED_HDR_H + MCAP_ROW_GAP }
+        let rw = st.target_w - 2.0 * MCAP_PAD
+        let link_r = ui.Rect.new(cx0 + MCAP_PAD, hdr_y, rw - MCAP_CLOSE_BOX - MCAP_ROW_GAP, MCAP_SAVED_HDR_H)
+        if st.hovered_tag == MCAP_TAG_OPEN || st.pressed_tag == MCAP_TAG_OPEN {
+            let lf = if st.pressed_tag == MCAP_TAG_OPEN { pal.control_thumb } else { pal.row_hover }
+            fb.quads.push(ui.engine.quad(link_r, clip, ui.engine.QUAD_RECT, 0u32, MCAP_ROW_RADIUS, 0.0, lf, ui.Color.clear(), 0.0, 0.0, 0.0, op))
+        }
+        let raw_t = if !st.title.is_empty() { st.title.clone() } else { "Meeting" }
+        let max_tw = link_r.w - 2.0 * MCAP_ROW_PX - 18.0
+        let shown_t = if !st.fit_title.is_empty() { st.fit_title.clone() } else { meeting_truncate_w(raw_t, max_tw, DS_FONT_BODY, sc) }
+        let meas_tw = min_f32(mcap_est_w(shown_t, DS_FONT_BODY, if !st.fit_title.is_empty() || shown_t == raw_t { m.title_w } else { 0.0 }, sc), max_tw)
+        let tx = link_r.x + MCAP_ROW_PX
+        push_text(mut fb, mut tb, text_line(tx, hdr_y + 13.5, max_tw, DS_FONT_BODY), clip, shown_t, DS_FONT_BODY, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, c_text)
+        let arr_a = (if st.hovered_tag == MCAP_TAG_OPEN { 1.0 } else { 0.62 }) * op
+        mcap_draw_icon(mut fb, .ArrowUR, ui.Rect.new(tx + meas_tw + 5.0, hdr_y + 7.0, 13.0, 13.0), clip, pal.label_secondary, arr_a, false)
+        push_text(mut fb, mut tb, text_line(tx, hdr_y + 30.5, link_r.w - 2.0 * MCAP_ROW_PX, DS_FONT_MICRO), clip, mcap_elapsed_string(st.elapsed_sec), DS_FONT_MICRO, ui.FACE_TABULAR_MONO, TEXT_ALIGN_LEFT, c_muted)
+        let close_r = ui.Rect.new(cx0 + st.target_w - MCAP_PAD - MCAP_CLOSE_BOX, hdr_y, MCAP_CLOSE_BOX, MCAP_CLOSE_BOX)
+        mcap_draw_dismiss(mut fb, close_r, clip, true, true, st, pal, op)
+        mcap_draw_countdown_ring(mut fb, close_r, clip, 1.5, MCAP_ROW_RADIUS - 0.75, st.stay_past, pal.group_border, pal.label_secondary, op)
+        let c_pr = (st.flags & CAPSULE_FLAG_COPIED_PROMPT) != 0
+        let c_md = (st.flags & CAPSULE_FLAG_COPIED_MD) != 0
+        mcap_draw_row(mut fb, mut tb, CapRowSpec { rect: ui.Rect.new(cx0 + MCAP_PAD, rows_y, rw, MCAP_ROW_H), tag: MCAP_TAG_COPY_PROMPT, icon: if c_pr { .Check } else { .Terminal }, lead: true, highlighted: true, success: c_pr }, if c_pr { "Copied" } else { "Copy agent prompt" }, clip, st, pal, op)
+        mcap_draw_row(mut fb, mut tb, CapRowSpec { rect: ui.Rect.new(cx0 + MCAP_PAD, rows_y + MCAP_ROW_H + MCAP_ROW_GAP, rw, MCAP_ROW_H), tag: MCAP_TAG_COPY, icon: if c_md { .Check } else { .Copy }, success: c_md }, if c_md { "Copied" } else { "Copy transcript" }, clip, st, pal, op)
+    } else if st.kind == MCAP_KIND_OFFER {
+        let on_web = (st.flags & CAP_FLAG_OFFER_ON_WEB) != 0
+        let can_always = (st.flags & CAP_FLAG_OFFER_CAN_ALWAYS) != 0
+        let (rules, oa_raw) = mcap_stage_offer_page(st.stage)
+        let oa = oa_raw * op
+        let (page_w, _) = mcap_compute_size(MCAP_KIND_OFFER, rules, st.flags, 0, st.title, st.subtitle, m)
+        let cx0 = if right { pr.x + pr.w - page_w } else { pr.x }
+        let slot = ui.Rect.new(pr.x + MCAP_OFFER_MARK_X, pr.y + (MCAP_BANNER_H - MCAP_OFFER_MARK_SZ) * 0.5, MCAP_OFFER_MARK_SZ, MCAP_OFFER_MARK_SZ)
+        if st.countdown_rem > 0.0 && st.countdown_base_sec > 0 {
+            let past = 1.0 - min_f32(st.countdown_rem, st.countdown_base_sec.to_f32()) / st.countdown_base_sec.to_f32()
+            mcap_draw_countdown_ring(mut fb, ui.Rect.new(slot.x - 4.0, slot.y - 4.0, slot.w + 8.0, slot.h + 8.0), clip, 1.75, 8.0, past, pal.group_border, pal.label_secondary, op)
+        }
+        let hint = "${st.url} ${if !st.subtitle.is_empty() { st.subtitle } else { st.title }}"
+        let gr = ui.Rect.new(slot.x + 3.0, slot.y + 3.0, 18.0, 18.0)
+        mcap_draw_provider_glyph(mut fb, hint, gr, clip, c_muted, color_with_alpha(body, op), on_web)
+        if oa > 0.01 {
+            let pclip = rect_intersect(clip, ui.Rect.new(pr.x + 38.0, pr.y, hex_dsp.f32_max(0.0, pr.w - 38.0), pr.h))
+            let lx = cx0 + MCAP_OFFER_MARK_X + MCAP_OFFER_MARK_SZ + MCAP_OFFER_MARK_GAP
+            let rx = cx0 + page_w - MCAP_OFFER_PR
+            let by = pr.y + (MCAP_BANNER_H - MCAP_OFFER_BTN_H) * 0.5
+            if !rules {
+                let rr = mcap_take_right(mut rx, by, mcap_btn_w("Record", m.btn_record_w, 22.0, sc), MCAP_OFFER_BTN_H, MCAP_OFFER_GAP)
+                mcap_draw_btn(mut fb, mut tb, rr, pclip, "Record", 6.0, .Submit, dark, MCAP_TAG_RECORD, st, pal, oa)
+                let nr = mcap_take_right(mut rx, by, mcap_btn_w("Not now", m.btn_not_now_w, 22.0, sc), MCAP_OFFER_BTN_H, MCAP_OFFER_GAP)
+                mcap_draw_btn(mut fb, mut tb, nr, pclip, "Not now", 6.0, .Neutral, dark, MCAP_TAG_DISMISS, st, pal, oa)
+                if !st.subtitle.is_empty() {
+                    let mr = mcap_take_right(mut rx, by, MCAP_OFFER_MORE_W, MCAP_OFFER_BTN_H, MCAP_OFFER_GAP)
+                    mcap_draw_btn_bg(mut fb, mr, pclip, 6.0, .Neutral, dark, st.hovered_tag == MCAP_TAG_OFFER_MORE, st.pressed_tag == MCAP_TAG_OFFER_MORE, pal, oa)
+                    let dcx = mr.x + mr.w * 0.5
+                    let dcy = mr.y + mr.h * 0.5
+                    for k in 0..3u64 {
+                        let dx = dcx + (k.to_f32() - 1.0) * 4.4 - 1.15
+                        fb.quads.push(ui.engine.quad(ui.Rect.new(dx, dcy - 1.15, 2.3, 2.3), pclip, ui.engine.QUAD_RECT, 0u32, 1.15, 0.0, pal.label_primary, ui.Color.clear(), 0.0, 0.0, 0.0, oa * 0.9))
+                    }
+                }
+                let lw = hex_dsp.f32_max(20.0, rx + MCAP_OFFER_GAP - MCAP_OFFER_GROUP_GAP - lx)
+                let lbl = if !st.fit_title.is_empty() && (m.title_w <= lw + 2.0 || lw >= 278.0) { st.fit_title.clone() } else { meeting_truncate_w(st.title, lw, DS_FONT_BODY, sc) }
+                push_text(mut fb, mut tb, text_line(lx, pr.y + MCAP_BANNER_H * 0.5, lw, DS_FONT_BODY), pclip, lbl, DS_FONT_BODY, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, color_with_alpha(pal.label_primary, oa))
+            } else {
+                if can_always {
+                    let ar = mcap_take_right(mut rx, by, mcap_btn_w("Always record", m.btn_always_w, 22.0, sc), MCAP_OFFER_BTN_H, MCAP_OFFER_GAP)
+                    mcap_draw_btn(mut fb, mut tb, ar, pclip, "Always record", 6.0, .Contrast, dark, MCAP_TAG_ALWAYS, st, pal, oa)
+                }
+                let dr = mcap_take_right(mut rx, by, mcap_btn_w("Don't offer", m.btn_never_w, 22.0, sc), MCAP_OFFER_BTN_H, MCAP_OFFER_GAP)
+                mcap_draw_btn(mut fb, mut tb, dr, pclip, "Don't offer", 6.0, .Neutral, dark, MCAP_TAG_NEVER, st, pal, oa)
+                let cr = mcap_take_right(mut rx, by, mcap_btn_w("Cancel", m.btn_cancel_w, 22.0, sc), MCAP_OFFER_BTN_H, MCAP_OFFER_GAP)
+                mcap_draw_btn(mut fb, mut tb, cr, pclip, "Cancel", 6.0, .Neutral, dark, MCAP_TAG_OFFER_CANCEL, st, pal, oa)
+                let lw = hex_dsp.f32_max(20.0, rx + MCAP_OFFER_GAP - MCAP_OFFER_GROUP_GAP - lx)
+                let prov = if !st.subtitle.is_empty() { st.subtitle.clone() } else { st.title.clone() }
+                push_text(mut fb, mut tb, text_line(lx, pr.y + 15.0, lw, DS_FONT_BODY), pclip, meeting_truncate_w(prov, lw, DS_FONT_BODY, sc), DS_FONT_BODY, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, color_with_alpha(pal.label_primary, oa))
+                push_text(mut fb, mut tb, text_line(lx, pr.y + 30.5, lw, DS_FONT_MICRO), pclip, "Change anytime in Settings", DS_FONT_MICRO, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, color_with_alpha(pal.label_secondary, oa))
+            }
+        }
+    } else if st.kind == MCAP_KIND_CALL_ENDED {
+        let cx0 = if right { pr.x + pr.w - st.target_w } else { pr.x }
+        let has_cd = st.countdown_rem > 0.0
+        let lx = cx0 + MCAP_ICON_INSET + MCAP_ICON_TILE + MCAP_BODY_GAP
+        if has_cd {
+            let pl = (MCAP_BANNER_H - MCAP_RING_SIZE) * 0.5
+            let past = 1.0 - min_f32(st.countdown_rem, MCAP_AUTO_STOP_GRACE_S) / MCAP_AUTO_STOP_GRACE_S
+            mcap_draw_countdown_ring(mut fb, ui.Rect.new(cx0 + pl, pr.y + pl, MCAP_RING_SIZE, MCAP_RING_SIZE), clip, 1.5, MCAP_ROW_RADIUS - 0.75, past, pal.group_border, pal.label_secondary, op)
+            lx = cx0 + pl + MCAP_RING_SIZE + MCAP_BODY_GAP
+        }
+        let (ti, ts, tr): (f32, f32, f32) = if has_cd { (10.0, 24.0, MCAP_RADIUS - 10.0) } else { (MCAP_ICON_INSET, MCAP_ICON_TILE, 6.0) }
+        mcap_draw_app_tile(mut fb, ui.Rect.new(cx0 + ti, pr.y + ti, ts, ts), clip, tr, st.title, dark, pal, op)
+        let rx = cx0 + st.target_w - MCAP_PAD
+        let s_lbl = if has_cd { "Stop now" } else { "Stop & transcribe" }
+        let s_w = if has_cd { mcap_btn_w(s_lbl, m.btn_stop_now_w, 24.0, sc) } else { mcap_btn_w(s_lbl, m.btn_stop_tx_w, 24.0, sc) }
+        let sr = mcap_take_right(mut rx, pr.y + MCAP_PAD, s_w, MCAP_ROW_H, MCAP_PAD)
+        mcap_draw_btn(mut fb, mut tb, sr, clip, s_lbl, MCAP_ROW_RADIUS, .Contrast, dark, MCAP_TAG_STOP, st, pal, op)
+        let kr = mcap_take_right(mut rx, pr.y + MCAP_PAD, mcap_btn_w("Keep recording", m.btn_keep_w, 24.0, sc), MCAP_ROW_H, MCAP_PAD)
+        mcap_draw_btn(mut fb, mut tb, kr, clip, "Keep recording", MCAP_ROW_RADIUS, .Neutral, dark, MCAP_TAG_KEEP, st, pal, op)
+        let lw = hex_dsp.f32_max(20.0, rx + MCAP_PAD - MCAP_BODY_GAP - lx)
+        push_text(mut fb, mut tb, text_line(lx, pr.y + 15.0, lw, DS_FONT_BODY), clip, meeting_truncate_w(mcap_call_ended_title(st.title), lw, DS_FONT_BODY, sc), DS_FONT_BODY, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, c_text)
+        let secs = hex_dsp.f32_max(1.0, std.f32.ceil(st.countdown_rem)).to_u64()
+        let sub = if has_cd { "Recording stops in ${secs} s" } else { "Hex is still recording." }
+        push_text(mut fb, mut tb, text_line(lx, pr.y + 30.5, lw, DS_FONT_MICRO), clip, sub, DS_FONT_MICRO, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, c_muted)
+    } else if st.kind == MCAP_KIND_REMINDER {
+        let cx0 = if right { pr.x + pr.w - st.target_w } else { pr.x }
+        let dot_c = if dark { color_lerp(pal.accent, pal.knob, 0.35) } else { pal.accent }
+        fb.quads.push(ui.engine.quad(ui.Rect.new(cx0 + 16.0, pr.y + (MCAP_BANNER_H - 6.0) * 0.5, 6.0, 6.0), clip, ui.engine.QUAD_RECT, 0u32, 3.0, 0.0, dot_c, ui.Color.clear(), 0.0, 0.0, 0.0, op))
+        let lx = cx0 + 16.0 + 6.0 + MCAP_BODY_GAP
+        let rx = cx0 + st.target_w - MCAP_PAD
+        let dr = mcap_take_right(mut rx, pr.y + MCAP_PAD, MCAP_ROW_H, MCAP_ROW_H, MCAP_PAD)
+        mcap_draw_dismiss(mut fb, dr, clip, dark, false, st, pal, op)
+        let rr = mcap_take_right(mut rx, pr.y + MCAP_PAD, mcap_btn_w("Record", m.btn_rec_banner_w, 24.0, sc), MCAP_ROW_H, MCAP_PAD)
+        mcap_draw_btn(mut fb, mut tb, rr, clip, "Record", MCAP_ROW_RADIUS, .Contrast, dark, MCAP_TAG_RECORD, st, pal, op)
+        if !st.url.is_empty() {
+            let jr = mcap_take_right(mut rx, pr.y + MCAP_PAD, mcap_btn_w("Join", m.btn_join_w, 24.0, sc), MCAP_ROW_H, MCAP_PAD)
+            mcap_draw_btn(mut fb, mut tb, jr, clip, "Join", MCAP_ROW_RADIUS, .Neutral, dark, MCAP_TAG_JOIN, st, pal, op)
+        }
+        let lw = hex_dsp.f32_max(20.0, rx + MCAP_PAD - MCAP_BODY_GAP - lx)
+        let has_sub = !st.subtitle.is_empty()
+        push_text(mut fb, mut tb, text_line(lx, pr.y + (if has_sub { 15.0 } else { MCAP_BANNER_H * 0.5 }), lw, DS_FONT_BODY), clip, meeting_truncate_w(st.title, lw, DS_FONT_BODY, sc), DS_FONT_BODY, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, c_text)
+        if has_sub {
+            push_text(mut fb, mut tb, text_line(lx, pr.y + 30.5, lw, DS_FONT_MICRO), clip, meeting_truncate_w(st.subtitle, lw, DS_FONT_MICRO, sc), DS_FONT_MICRO, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, c_muted)
+        }
+    } else if st.kind == MCAP_KIND_AUTO_REC {
+        let cx0 = if right { pr.x + pr.w - st.target_w } else { pr.x }
+        mcap_draw_app_tile(mut fb, ui.Rect.new(cx0 + MCAP_ICON_INSET, pr.y + MCAP_ICON_INSET, MCAP_ICON_TILE, MCAP_ICON_TILE), clip, 6.0, "${st.title} ${st.subtitle}", dark, pal, op)
+        let rx = cx0 + st.target_w - MCAP_PAD
+        let dr = mcap_take_right(mut rx, pr.y + MCAP_PAD, MCAP_ROW_H, MCAP_ROW_H, MCAP_PAD)
+        mcap_draw_dismiss(mut fb, dr, clip, dark, false, st, pal, op)
+        let sr = mcap_take_right(mut rx, pr.y + MCAP_PAD, mcap_btn_w("Stop", m.btn_stop_w, 24.0, sc), MCAP_ROW_H, MCAP_PAD)
+        mcap_draw_btn(mut fb, mut tb, sr, clip, "Stop", MCAP_ROW_RADIUS, .Neutral, dark, MCAP_TAG_STOP, st, pal, op)
+        let lx = cx0 + MCAP_ICON_INSET + MCAP_ICON_TILE + MCAP_BODY_GAP
+        let lw = hex_dsp.f32_max(20.0, rx + MCAP_PAD - MCAP_BODY_GAP - lx)
+        let sub = mcap_auto_subtitle(if !st.subtitle.is_empty() { st.subtitle } else { st.title })
+        let has_sub = !sub.is_empty()
+        let cy = pr.y + (if has_sub { 15.0 } else { MCAP_BANNER_H * 0.5 })
+        fb.quads.push(ui.engine.quad(ui.Rect.new(lx, cy - 3.0, 6.0, 6.0), clip, ui.engine.QUAD_RECT, 0u32, 3.0, 0.0, pal.danger, ui.Color.clear(), 0.0, 0.0, 0.0, op))
+        push_text(mut fb, mut tb, text_line(lx + 12.0, cy, hex_dsp.f32_max(10.0, lw - 12.0), DS_FONT_BODY), clip, "Recording", DS_FONT_BODY, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, c_text)
+        if has_sub {
+            push_text(mut fb, mut tb, text_line(lx, pr.y + 30.5, lw, DS_FONT_MICRO), clip, meeting_truncate_w(sub, lw, DS_FONT_MICRO, sc), DS_FONT_MICRO, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, c_muted)
+        }
+    }
+}

@@ -1,0 +1,262 @@
+/// 120 Hz companion-window motion: exact critically damped springs for switch knobs, segmented
+/// thumbs, inline picker disclosure and the Hotkey stage's keycap press travel (held keys sink
+/// into their skirts while recording and rise back out), short exponential crossfades for scope
+/// radios, and a soft breathing pulse on the stage rim while recording.
+/// Pure, allocation-free stepping (tuning in `design_system.blood`); `step_anim` reports when
+/// everything has settled so the host drops the display link back to zero idle wakeups.
+namespace hex
+
+/// Position + velocity of one critically damped spring.
+@derive(Copy)
+pub struct Spring {
+    priv x: f32 = 0.0
+    priv v: f32 = 0.0
+}
+
+/// Advances `s` toward `target` with the exact closed-form critically damped solution (stable at
+/// any `dt`). Returns `true` while still moving; snaps to rest once within a hair of the target.
+@budget(max_heap_allocs: 0)
+pub fn Spring.step(mut s: Spring, target: f32, omega: f32, dt: f32) -> bool {
+    let c1 = s.x - target
+    let c2 = s.v + omega * c1
+    let e = std.f32.exp(0.0 - omega * dt)
+    s.x = target + (c1 + c2 * dt) * e
+    s.v = (c2 - omega * (c1 + c2 * dt)) * e
+    if std.f32.abs(s.x - target) < 0.002 && std.f32.abs(s.v) < 0.05 {
+        s.x = target
+        s.v = 0.0
+        return false
+    }
+    true
+}
+
+/// Exponential approach of a 0..1 blend. Returns `true` while still moving.
+@budget(max_heap_allocs: 0)
+priv fn blend_step(mut x: f32, target: f32, dt: f32) -> bool {
+    x = x + (target - x) * (1.0 - std.f32.exp(0.0 - dt / DS_ANIM_BLEND_TC))
+    if std.f32.abs(target - x) < 0.004 {
+        x = target
+        return false
+    }
+    true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn on_f(b: bool) -> f32 {
+    if b { 1.0 } else { 0.0 }
+}
+
+/// Visual state of every animated companion control.
+pub struct CompanionAnim {
+    /// False until the first frame snaps everything to its target (no jump on open).
+    priv seeded: bool = false
+    /// Whether anything moved last frame (guarantees one final settled redraw).
+    priv moving: bool = false
+    priv cleanup: Spring = Spring {}
+    priv login: Spring = Spring {}
+    priv hud_style: Spring = Spring {}
+    priv avoid_bt_hfp: Spring = Spring {}
+    priv keep_mic_open: Spring = Spring {}
+    priv save_audio: Spring = Spring {}
+    priv commands: Spring = Spring {}
+    priv continuation: Spring = Spring {}
+    priv screen_vocab: Spring = Spring {}
+    priv app_modes: Spring = Spring {}
+    priv shortcuts_paused: Spring = Spring {}
+    priv caps_lock: Spring = Spring {}
+    priv middle_mouse: Spring = Spring {}
+    /// Fractional segment indices: Pill position, Hotkey mode, Media Guard, Pill height, Motion, Rim.
+    priv anchor: Spring = Spring {}
+    priv mode: Spring = Spring {}
+    priv media: Spring = Spring {}
+    priv pill_height: Spring = Spring {}
+    priv motion: Spring = Spring {}
+    priv rim: Spring = Spring {}
+    /// Appearance stage state switcher (Waveform: Listening / Processing).
+    priv preview_state: Spring = Spring {}
+    /// Inline picker disclosure (0 = closed, 1 = open).
+    priv model_open: Spring = Spring {}
+    priv mic_open: Spring = Spring {}
+    priv auto_submit_open: Spring = Spring {}
+    priv sfx_open: Spring = Spring {}
+    /// Independent travel for the nine physical modifier bits and the main key.
+    priv keys: [Spring; 10] = [Spring {}; 10]
+    priv sc0: f32 = 0.0
+    priv sc1: f32 = 0.0
+    priv sc2: f32 = 0.0
+    priv sc3: f32 = 0.0
+    priv sc4: f32 = 0.0
+    /// Recording pulse: fade-in amount and phase (cycles).
+    priv rec: f32 = 0.0
+    priv rec_phase: f32 = 0.0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn scope_on(snap: SettingsSnap, i: u64) -> f32 {
+    on_f(scope_style_index(snap.scope) == i)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn shown_sides(side: ModSide, left: u32, right: u32) -> u32 {
+    match side {
+        ModSide.Off => 0
+        ModSide.Left => left
+        ModSide.Right => right
+        ModSide.Any | ModSide.Both => left | right
+    }
+}
+
+/// Ignore unrelated keys so typing elsewhere doesn't start a display link.
+@budget(max_heap_allocs: 0)
+priv fn key_targets(snap: SettingsSnap) -> [Spring; 10] {
+    let mask = snap.recorder_mask
+    if !snap.recording_hotkey {
+        let b = snap.hotkey
+        let shown = shown_sides(b.cmd, MOD_L_CMD, MOD_R_CMD)
+            | shown_sides(b.shift, MOD_L_SHIFT, MOD_R_SHIFT)
+            | shown_sides(b.opt, MOD_L_OPT, MOD_R_OPT)
+            | shown_sides(b.ctrl, MOD_L_CTRL, MOD_R_CTRL)
+            | (if b.fn_key { MOD_FN } else { 0u32 })
+            | (if b.key_code is .Some { KEYCAP_MAIN } else { 0u32 })
+        mask = snap.shortcut_down & shown
+    }
+    let keys: [Spring; 10] = [Spring {}; 10]
+    for i in 0..10u64 {
+        keys[i].x = on_f((mask & (1u32 << i.to_u32())) != 0)
+    }
+    keys
+}
+
+/// An either-side key stays down until both physical keys have risen.
+@budget(max_heap_allocs: 0)
+pub fn CompanionAnim.key_travel(a: CompanionAnim, mask: u32) -> f32 {
+    let p: f32 = 0.0
+    for i in 0..10u64 {
+        if (mask & (1u32 << i.to_u32())) != 0 { p = hex_dsp.f32_max(p, a.keys[i].x) }
+    }
+    p
+}
+
+/// Every control exactly at rest on `snap` / `picker` (first frame, offscreen renders).
+@budget(max_heap_allocs: 0)
+pub fn CompanionAnim.at_rest(snap: SettingsSnap, picker: GeneralPicker) -> CompanionAnim {
+    CompanionAnim {
+        seeded: true,
+        moving: false,
+        cleanup: Spring { x: on_f(snap.cleanup_enabled), v: 0.0 },
+        login: Spring { x: on_f(snap.login_enabled), v: 0.0 },
+        hud_style: Spring { x: hud_style_index(snap.hud_visible, snap.live_preview).to_f32(), v: 0.0 },
+        avoid_bt_hfp: Spring { x: on_f(snap.avoid_bt_hfp), v: 0.0 },
+        keep_mic_open: Spring { x: on_f(snap.keep_mic_open), v: 0.0 },
+        save_audio: Spring { x: on_f(snap.save_audio_enabled), v: 0.0 },
+        commands: Spring { x: on_f(snap.commands_enabled), v: 0.0 },
+        continuation: Spring { x: on_f(snap.ax_continuation_enabled), v: 0.0 },
+        screen_vocab: Spring { x: on_f(snap.screen_vocab_enabled), v: 0.0 },
+        app_modes: Spring { x: on_f(snap.app_modes_enabled), v: 0.0 },
+        shortcuts_paused: Spring { x: on_f(snap.shortcuts_paused), v: 0.0 },
+        caps_lock: Spring { x: on_f(snap.caps_lock_dictation), v: 0.0 },
+        middle_mouse: Spring { x: on_f(snap.middle_mouse_dictation), v: 0.0 },
+        anchor: Spring { x: anchor_index(snap.anchor).to_f32(), v: 0.0 },
+        mode: Spring { x: hotkey_mode_index(snap.hotkey.mode).to_f32(), v: 0.0 },
+        media: Spring { x: media_policy_index(snap.media_policy).to_f32(), v: 0.0 },
+        pill_height: Spring { x: scope_height_idx(snap.hud_height_pt).to_f32(), v: 0.0 },
+        motion: Spring { x: motion_preset_idx(snap.motion_preset).to_f32(), v: 0.0 },
+        rim: Spring { x: live_words_rim_idx(snap.live_words_rim).to_f32(), v: 0.0 },
+        model_open: Spring { x: on_f(picker is .Model), v: 0.0 },
+        mic_open: Spring { x: on_f(picker is .Mic), v: 0.0 },
+        auto_submit_open: Spring { x: on_f(picker is .AutoSubmit), v: 0.0 },
+        sfx_open: Spring { x: on_f(picker is .Sfx), v: 0.0 },
+        keys: key_targets(snap),
+        sc0: scope_on(snap, 0),
+        sc1: scope_on(snap, 1),
+        sc2: scope_on(snap, 2),
+        sc3: scope_on(snap, 3),
+        sc4: scope_on(snap, 4),
+        rec: on_f(snap.recording_hotkey),
+        rec_phase: 0.0,
+    }
+}
+
+/// Scope style row `i` radio blend.
+@budget(max_heap_allocs: 0)
+pub fn CompanionAnim.scope_lit(a: CompanionAnim, i: u64) -> f32 {
+    match i {
+        0 => a.sc0
+        1 => a.sc1
+        2 => a.sc2
+        3 => a.sc3
+        _ => a.sc4
+    }
+}
+
+/// Accent pulse on the Hotkey stage rim: a soft 35..100% breath while recording, faded by `rec`.
+@budget(max_heap_allocs: 0)
+pub fn CompanionAnim.pulse(a: CompanionAnim) -> f32 {
+    let wave = 0.5 - 0.5 * std.f32.cos(a.rec_phase * 6.283_185)
+    a.rec * (0.35 + 0.65 * wave)
+}
+
+/// Steps every companion animation toward `snap` / `st.tab` / `st.picker`. Marks the window
+/// dirty while anything moves (plus one settled frame) and returns `true` while motion continues.
+@budget(max_heap_allocs: 0)
+pub fn HistoryUiState.step_anim(mut st: HistoryUiState, dt_s: f32, snap: SettingsSnap) -> bool {
+    let guide = st.onboarding.step_stage(dt_s, snap.download, snap.mic_level)
+    let goal = CompanionAnim.at_rest(snap, st.picker)
+    goal.preview_state = Spring { x: st.appearance.state.to_f32(), v: 0.0 }
+    let pm = appearance_pill_mode(snap)
+    if !st.anim.seeded {
+        st.anim = goal
+        st.dirty = true
+        let _ = step_gallery(mut st, pm, 1.0)
+        return guide
+    }
+    let dt = hex_dsp.f32_clamp(dt_s, 0.0, 0.05)
+    let live = step_gallery(mut st, pm, dt) || guide
+    let a = st.anim
+    if a.cleanup.step(goal.cleanup.x, DS_ANIM_SWITCH_OMEGA, dt) { live = true }
+    if a.login.step(goal.login.x, DS_ANIM_SWITCH_OMEGA, dt) { live = true }
+    if a.hud_style.step(goal.hud_style.x, DS_ANIM_THUMB_OMEGA, dt) { live = true }
+    if a.avoid_bt_hfp.step(goal.avoid_bt_hfp.x, DS_ANIM_SWITCH_OMEGA, dt) { live = true }
+    if a.keep_mic_open.step(goal.keep_mic_open.x, DS_ANIM_SWITCH_OMEGA, dt) { live = true }
+    if a.save_audio.step(goal.save_audio.x, DS_ANIM_SWITCH_OMEGA, dt) { live = true }
+    if a.commands.step(goal.commands.x, DS_ANIM_SWITCH_OMEGA, dt) { live = true }
+    if a.continuation.step(goal.continuation.x, DS_ANIM_SWITCH_OMEGA, dt) { live = true }
+    if a.screen_vocab.step(goal.screen_vocab.x, DS_ANIM_SWITCH_OMEGA, dt) { live = true }
+    if a.app_modes.step(goal.app_modes.x, DS_ANIM_SWITCH_OMEGA, dt) { live = true }
+    if a.shortcuts_paused.step(goal.shortcuts_paused.x, DS_ANIM_SWITCH_OMEGA, dt) { live = true }
+    if a.caps_lock.step(goal.caps_lock.x, DS_ANIM_SWITCH_OMEGA, dt) { live = true }
+    if a.middle_mouse.step(goal.middle_mouse.x, DS_ANIM_SWITCH_OMEGA, dt) { live = true }
+    if a.anchor.step(goal.anchor.x, DS_ANIM_THUMB_OMEGA, dt) { live = true }
+    if a.mode.step(goal.mode.x, DS_ANIM_THUMB_OMEGA, dt) { live = true }
+    if a.media.step(goal.media.x, DS_ANIM_THUMB_OMEGA, dt) { live = true }
+    if a.pill_height.step(goal.pill_height.x, DS_ANIM_THUMB_OMEGA, dt) { live = true }
+    if a.motion.step(goal.motion.x, DS_ANIM_THUMB_OMEGA, dt) { live = true }
+    if a.rim.step(goal.rim.x, DS_ANIM_THUMB_OMEGA, dt) { live = true }
+    if a.preview_state.step(goal.preview_state.x, DS_ANIM_THUMB_OMEGA, dt) { live = true }
+    if a.model_open.step(goal.model_open.x, DS_ANIM_DISCLOSE_OMEGA, dt) { live = true }
+    if a.mic_open.step(goal.mic_open.x, DS_ANIM_DISCLOSE_OMEGA, dt) { live = true }
+    if a.auto_submit_open.step(goal.auto_submit_open.x, DS_ANIM_DISCLOSE_OMEGA, dt) { live = true }
+    if a.sfx_open.step(goal.sfx_open.x, DS_ANIM_DISCLOSE_OMEGA, dt) { live = true }
+    for i in 0..10u64 {
+        if a.keys[i].x == goal.keys[i].x && a.keys[i].v == 0.0 { continue }
+        if a.keys[i].step(goal.keys[i].x, DS_ANIM_KEY_OMEGA, dt) { live = true }
+    }
+    if blend_step(mut a.sc0, goal.sc0, dt) { live = true }
+    if blend_step(mut a.sc1, goal.sc1, dt) { live = true }
+    if blend_step(mut a.sc2, goal.sc2, dt) { live = true }
+    if blend_step(mut a.sc3, goal.sc3, dt) { live = true }
+    if blend_step(mut a.sc4, goal.sc4, dt) { live = true }
+    if blend_step(mut a.rec, goal.rec, dt) { live = true }
+    if a.rec > 0.0 {
+        // The pulse breathes for as long as the recorder listens (the only open-ended motion).
+        a.rec_phase = a.rec_phase + dt * DS_ANIM_PULSE_HZ
+        if a.rec_phase > 1.0 { a.rec_phase = a.rec_phase - 1.0 }
+        live = true
+    } else {
+        a.rec_phase = 0.0
+    }
+    if live || a.moving { st.dirty = true }
+    a.moving = live
+    st.anim = a
+    live
+}

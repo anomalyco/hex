@@ -1,0 +1,556 @@
+name: CI
+
+# Credential-free PR CI gate (lint, Linux x86_64, and Windows x86_64). No secrets, no id-token, and no Actions caches.
+on:
+  push:
+    branches: [blood]
+  pull_request:
+    branches: [blood]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check budgets, privacy, and icons
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          import re
+          import subprocess
+          import sys
+
+          SKIP_EXT = (
+              ".lock", ".png", ".jpg", ".jpeg", ".wav", ".gif", ".zip", ".a",
+              ".dylib", ".gguf", ".ico", ".icns", ".mp4", ".pdf", ".ttf", ".otf",
+              ".woff", ".woff2", ".hxt", ".bin", ".o",
+              ".dll", ".exe", ".com", ".lib", ".obj", ".res", ".pdb", ".so",
+          )
+
+          PRIV_EXCLUDED = {
+              ".github/workflows/ci.yml",
+          }
+
+          PRIV_UNIX = re.compile(r"/Users/(?!example\b|Shared\b|<)[A-Za-z][\w.-]*/")
+          PRIV_WIN = re.compile(r"C:\\Users\\(?!example\b|Public\b|<)[^\\\s\"']+\\")
+
+          SPARKLES = ("\u2726", "\u2728")
+          SPARKLE_EXCLUDED = {
+              "src/core_tests.blood",
+          }
+
+          tracked = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
+          errors: list[str] = []
+
+          blood_count = 0
+          native_count = 0
+          for path in tracked:
+              if not os.path.isfile(path) or path.endswith(SKIP_EXT):
+                  continue
+              try:
+                  with open(path, "r", encoding="utf-8") as f:
+                      text = f.read()
+              except UnicodeDecodeError:
+                  continue
+
+              lines = text.count("\n")
+
+              if path.endswith(".blood") and "/vendor/" not in f"/{path}":
+                  blood_count += 1
+                  if lines > 800:
+                      errors.append(f"budget: {path} is {lines} lines (max 800)")
+
+              if (path.endswith(".m") or path.endswith(".c")) and "/vendor/" not in f"/{path}":
+                  native_count += 1
+                  if lines > 800:
+                      errors.append(f"budget: {path} is {lines} lines (max 800)")
+
+              is_doc_or_test = (
+                  path.startswith("docs/")
+                  or "/tests/" in f"/{path}"
+                  or path.endswith(("_test.m", "_test.c", "_test.ts", "_test.py", "_tests.blood", "_test.blood"))
+              )
+              if path not in PRIV_EXCLUDED and not is_doc_or_test:
+                  for lineno, line in enumerate(text.splitlines(), 1):
+                      if PRIV_UNIX.search(line) or PRIV_WIN.search(line):
+                          errors.append(f"privacy: hardcoded local home path at {path}:{lineno}")
+
+              if path.startswith("src/") and path not in SPARKLE_EXCLUDED:
+                  for lineno, line in enumerate(text.splitlines(), 1):
+                      if any(ch in line for ch in SPARKLES):
+                          errors.append(f"icon: disallowed sparkle icon at {path}:{lineno}")
+
+          if errors:
+              for err in errors:
+                  print(f"FAIL: {err}", file=sys.stderr)
+              print(f"lint failed: {len(errors)} issue(s)", file=sys.stderr)
+              sys.exit(1)
+
+          print(f"lint passed: {blood_count} .blood files, {native_count} native .m/.c files, privacy, icons")
+          PY
+
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      BLOOD_TOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Linux build dependencies
+        run: |
+          set -euo pipefail
+          sudo DEBIAN_FRONTEND=noninteractive apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential clang clang-19 cmake ninja-build pkg-config \
+            curl unzip jq dpkg-dev \
+            libwayland-dev libxcb1-dev libxcb-randr0-dev libxkbcommon-dev \
+            libfreetype-dev libharfbuzz-dev libfontconfig-dev \
+            libvulkan-dev mesa-vulkan-drivers
+          clang-19 --version
+          cache_dir="$RUNNER_TEMP/blood-cache"
+          mkdir -p "$cache_dir"
+          chmod 0700 "$cache_dir"
+          printf 'BLOOD_CACHE_DIR=%s\n' "$cache_dir" >> "$GITHUB_ENV"
+
+      - name: Install pinned Blood toolchain
+        run: |
+          set -euo pipefail
+          bash scripts/install-toolchain.sh
+          bash scripts/bootstrap.sh
+
+      - name: Build pinned transcribe.cpp (linux-x86_64)
+        run: |
+          set -euo pipefail
+          CMAKE_GENERATOR=Ninja bash scripts/build-transcribe.sh linux-x86_64 --install
+
+      - name: Run workspace tests, lint, and Linux host suite
+        run: |
+          set -euo pipefail
+          bash scripts/test.sh
+
+      - name: Build release binary and stage resources
+        run: |
+          set -euo pipefail
+          bash scripts/build.sh --release --fast
+
+      - name: Package and smoke test tar.gz and deb
+        run: |
+          set -euo pipefail
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          export SOURCE_DATE_EPOCH
+          ver="0.0.0-dev-${GITHUB_RUN_NUMBER}"
+          deb_ver="${ver//-/\~}"
+          pkg_dir="Hex-linux-x64"
+          tar_name="${pkg_dir}.tar.gz"
+          deb_name="${pkg_dir}.deb"
+          work="$RUNNER_TEMP/linux-pkg"
+          stage="$work/stage"
+          deb_root="$work/deb-root"
+          out_dir="$work/out"
+          rm -rf "$work"
+          mkdir -p "$stage" "$out_dir"
+
+          PREFIX="$stage/$pkg_dir" bash scripts/install.sh
+          tar --sort=name --mtime="@${SOURCE_DATE_EPOCH}" --owner=0 --group=0 --numeric-owner \
+            -cf - -C "$stage" "$pkg_dir" | gzip -n -9 > "$out_dir/$tar_name"
+
+          PREFIX="$deb_root/opt/blood-hex" bash scripts/install.sh
+          install -d -m 0755 \
+            "$deb_root/usr/bin" \
+            "$deb_root/usr/share/applications" \
+            "$deb_root/usr/share/icons/hicolor/512x512/apps" \
+            "$deb_root/usr/share/doc/blood-hex" \
+            "$deb_root/DEBIAN"
+          ln -s /opt/blood-hex/bin/blood-hex "$deb_root/usr/bin/blood-hex"
+          install -m 0644 resources/icons/ruby.png "$deb_root/usr/share/icons/hicolor/512x512/apps/blood-hex.png"
+          install -m 0644 LICENSE "$deb_root/usr/share/doc/blood-hex/copyright"
+          cat > "$deb_root/usr/share/applications/blood-hex.desktop" <<'DESKTOP'
+          [Desktop Entry]
+          Type=Application
+          Version=1.0
+          Name=Blood Hex
+          Comment=Local voice dictation and transcription
+          Exec=/usr/bin/blood-hex
+          Icon=blood-hex
+          Terminal=false
+          Categories=Utility;Accessibility;
+          StartupNotify=true
+          StartupWMClass=blood-hex
+          DESKTOP
+          chmod 0644 "$deb_root/usr/share/applications/blood-hex.desktop"
+
+          installed_kb="$(/usr/bin/du -sk "$deb_root/opt" "$deb_root/usr" | awk '{ s += $1 } END { print s }')"
+          cat > "$deb_root/DEBIAN/control" <<CONTROL
+          Package: blood-hex
+          Version: ${deb_ver}
+          Section: utils
+          Priority: optional
+          Architecture: amd64
+          Installed-Size: ${installed_kb}
+          Maintainer: Anomaly <hex@anoma.ly>
+          Homepage: https://anoma.ly/hex/blood/
+          Depends: libc6 (>= 2.38), libgcc-s1, libstdc++6, libwayland-client0, libxkbcommon0, libxcb1, libxcb-randr0, libharfbuzz0b, libfontconfig1, libfreetype6, libvulkan1, curl
+          Recommends: mesa-vulkan-drivers, libasound2t64 | libasound2, libpulse0, libdbus-1-3, wl-clipboard, wtype, xdg-utils
+          Description: Hex voice dictation (Blood beta)
+           Local voice dictation and transcription written in Blood.
+           Installs under /opt/blood-hex with a /usr/bin/blood-hex symlink so it can
+           coexist alongside the stable hex package.
+          CONTROL
+          chmod 0644 "$deb_root/DEBIAN/control"
+          dpkg-deb --root-owner-group --build "$deb_root" "$out_dir/$deb_name"
+          (cd "$out_dir" && sha256sum "$tar_name" "$deb_name")
+
+          unpack="$work/unpack"
+          mkdir -p "$unpack"
+          tar -xzf "$out_dir/$tar_name" -C "$unpack"
+          tar_bin="$unpack/$pkg_dir/bin/blood-hex"
+          tar_dsp="$unpack/$pkg_dir/lib/libhex_dsp.so"
+          test -x "$tar_bin"
+          test -f "$tar_dsp"
+          test -f "$unpack/$pkg_dir/lib/libwgpu_native.so"
+          test -f "$unpack/$pkg_dir/share/blood-hex/icons/ruby.png"
+          test -f "$unpack/$pkg_dir/share/blood-hex/shaders/hex_hud.wgsl"
+
+          tar_dyn="$(readelf -d "$tar_bin")"
+          grep -Fq '[libwgpu_native.so]' <<< "$tar_dyn"
+          for elf in "$tar_bin" "$tar_dsp"; do
+            rpath_lines="$(readelf -d "$elf" | grep -E 'RPATH|RUNPATH' || true)"
+            if grep -Fq '.toolchain' <<< "$rpath_lines"; then
+              echo "::error::$elf RUNPATH references .toolchain"
+              exit 1
+            fi
+            ldd_out="$(ldd "$elf")"
+            if grep -Fq 'not found' <<< "$ldd_out" || grep -Fq '.toolchain' <<< "$ldd_out"; then
+              echo "::error::Unexpected ldd output for $elf"
+              printf '%s\n' "$ldd_out"
+              exit 1
+            fi
+          done
+          tar_ldd="$(ldd "$tar_bin")"
+          grep -Fq "${unpack}/${pkg_dir}/bin/../lib/libwgpu_native.so" <<< "$tar_ldd" || grep -Fq "${unpack}/${pkg_dir}/lib/libwgpu_native.so" <<< "$tar_ldd"
+          "$tar_bin" --version
+          "$tar_bin" --help >/dev/null
+
+          dpkg-deb --info "$out_dir/$deb_name"
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$out_dir/$deb_name"
+          test "$(readlink /usr/bin/blood-hex)" = "/opt/blood-hex/bin/blood-hex"
+          test -f /usr/share/applications/blood-hex.desktop
+          test -f /usr/share/icons/hicolor/512x512/apps/blood-hex.png
+          test -f /opt/blood-hex/share/blood-hex/icons/ruby.png
+          test -f /opt/blood-hex/share/blood-hex/shaders/hex_hud.wgsl
+          # ldd invokes ld.so directly (which does not follow symlinks for $ORIGIN);
+          # check both the resolved binary with ldd and real execve via LD_TRACE_LOADED_OBJECTS.
+          real_bin="$(readlink -f /usr/bin/blood-hex)"
+          real_ldd="$(ldd "$real_bin")"
+          if grep -Fq 'not found' <<< "$real_ldd" || grep -Fq '.toolchain' <<< "$real_ldd"; then
+            echo "::error::Unexpected ldd output for $real_bin"
+            printf '%s\n' "$real_ldd"
+            exit 1
+          fi
+          sym_ldd="$(LD_TRACE_LOADED_OBJECTS=1 /usr/bin/blood-hex)"
+          if grep -Fq 'not found' <<< "$sym_ldd" || grep -Fq '.toolchain' <<< "$sym_ldd"; then
+            echo "::error::Unexpected LD_TRACE_LOADED_OBJECTS output for /usr/bin/blood-hex"
+            printf '%s\n' "$sym_ldd"
+            exit 1
+          fi
+          grep -Fq '/opt/blood-hex/bin/../lib/libwgpu_native.so' <<< "$sym_ldd" || grep -Fq '/opt/blood-hex/lib/libwgpu_native.so' <<< "$sym_ldd"
+          /usr/bin/blood-hex --version
+
+          smoke="$work/smoke"
+          mkdir -p "$smoke/home" "$smoke/hex"
+          sock="$smoke/home/ctl.sock"
+          BLOOD_HEX_HOME="$smoke/home" HEX_APPLICATION_SUPPORT_DIR="$smoke/hex" \
+            /usr/bin/blood-hex --headless-daemon --no-model --socket "$sock" --db "$smoke/home/history.sqlite" >"$smoke/daemon.log" 2>&1 &
+          dpid=$!
+          trap 'kill "$dpid" 2>/dev/null || true; wait "$dpid" 2>/dev/null || true' EXIT
+          ready=0
+          for _ in $(seq 1 150); do
+            if [[ -S "$sock" ]]; then
+              ready=1
+              break
+            fi
+            if ! kill -0 "$dpid" 2>/dev/null; then
+              echo "::error::Headless daemon exited before creating $sock"
+              cat "$smoke/daemon.log"
+              exit 1
+            fi
+            sleep 0.1
+          done
+          if [[ "$ready" -ne 1 ]]; then
+            echo "::error::Timed out waiting for headless daemon socket $sock"
+            cat "$smoke/daemon.log"
+            exit 1
+          fi
+          test "$(readlink "/proc/$dpid/exe")" = "/opt/blood-hex/bin/blood-hex"
+          state_out="$(bash scripts/ctl.sh --socket "$sock" state)"
+          printf '%s\n' "$state_out"
+          [[ "$state_out" == *"display=headless"* && "$state_out" == *"model_loaded=false"* ]] || {
+            echo "::error::Unexpected ctl state output: $state_out"
+            exit 1
+          }
+          bash scripts/ctl.sh --socket "$sock" quit
+          wait "$dpid"
+          trap - EXIT
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      BLOOD_TOOLCHAIN: local
+      SOURCE_DATE_EPOCH: "1700000000"
+    steps:
+      - name: Configure Git line endings
+        run: |
+          set -euo pipefail
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Locate LLVM Clang
+        run: |
+          set -euo pipefail
+          pf="$(cygpath -u "${ProgramFiles:-C:/Program Files}")"
+          pf86="$(cygpath -u "$(printenv 'ProgramFiles(x86)' 2>/dev/null || printf 'C:/Program Files (x86)')")"
+          candidates=("$pf/LLVM/bin")
+          vswhere="$pf86/Microsoft Visual Studio/Installer/vswhere.exe"
+          if [[ -x "$vswhere" ]]; then
+            vs_dir="$("$vswhere" -latest -products '*' -property installationPath 2>/dev/null | tr -d '\r' || true)"
+            if [[ -n "$vs_dir" ]]; then
+              candidates+=("$(cygpath -u "$vs_dir")/VC/Tools/Llvm/x64/bin")
+            fi
+          fi
+          for base in "$pf" "$pf86"; do
+            for cand in "$base"/Microsoft\ Visual\ Studio/*/*/VC/Tools/Llvm/x64/bin; do
+              [[ -d "$cand" ]] && candidates+=("$cand")
+            done
+          done
+          found="$(command -v clang.exe 2>/dev/null || true)"
+          if [[ -n "$found" ]]; then
+            candidates+=("$(cd "$(dirname "$found")" && pwd)")
+          fi
+
+          llvm_bin=""
+          for dir in "${candidates[@]}"; do
+            if [[ -x "$dir/clang.exe" && -x "$dir/lld-link.exe" ]]; then
+              llvm_bin="$dir"
+              break
+            fi
+          done
+          if [[ -z "$llvm_bin" ]]; then
+            echo "::error::Could not find LLVM clang.exe and lld-link.exe on this runner."
+            exit 1
+          fi
+
+          llvm_bin_win="$(cygpath -w "$llvm_bin")"
+          clang_win="$(cygpath -w "$llvm_bin/clang.exe")"
+          cache_dir="$(cygpath -u "$RUNNER_TEMP")/blood-cache"
+          mkdir -p "$cache_dir"
+          cache_dir_win="$(cygpath -w "$cache_dir")"
+          printf '%s\n' "$llvm_bin_win" >> "$GITHUB_PATH"
+          printf 'BLOOD_CC=%s\n' "$clang_win" >> "$GITHUB_ENV"
+          printf 'BLOOD_CACHE_DIR=%s\n' "$cache_dir_win" >> "$GITHUB_ENV"
+          echo "Using BLOOD_CC=$clang_win"
+          echo "Using BLOOD_CACHE_DIR=$cache_dir_win"
+          "$llvm_bin/clang.exe" --version
+          "$llvm_bin/lld-link.exe" --version
+
+      - name: Install pinned Blood toolchain and transcribe.cpp
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BLOOD_HEX_TOOLCHAIN_URL: ${{ vars.BLOOD_HEX_TOOLCHAIN_URL }}
+          BLOOD_HEX_TOOLCHAIN_REPO: ${{ vars.BLOOD_HEX_TOOLCHAIN_REPO }}
+          BLOOD_HEX_TOOLCHAIN_TAG: ${{ vars.BLOOD_HEX_TOOLCHAIN_TAG }}
+        run: |
+          set -euo pipefail
+          bash scripts/install-toolchain.sh
+          bash scripts/bootstrap.sh
+
+      - name: Run workspace tests, lint, and Windows host suites
+        run: |
+          set -euo pipefail
+          mkdir -p "$(cygpath -u "$BLOOD_CACHE_DIR")"
+          bash scripts/test.sh
+
+      - name: Run annotate eval tests
+        run: |
+          set -euo pipefail
+          ROOT="$PWD"
+          source scripts/lib.sh
+          eval_db="$(cygpath -u "$RUNNER_TEMP")/annotate-evals-store"
+          (
+            cd evals/annotate
+            "$BLOOD" pkg fetch
+            git diff --exit-code package.lock
+            "$BLOOD" --db "$eval_db" test
+          )
+
+      - name: Build unsigned release bundle
+        run: |
+          set -euo pipefail
+          zip_out="$(cygpath -u "$RUNNER_TEMP")/blood-hex-windows-x86_64.zip"
+          bash scripts/build.sh --release --unsigned --fast --zip "$zip_out"
+          test -s "$zip_out"
+          sha256sum "$zip_out"
+
+      - name: Verify PE hygiene and stamped resources
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Join-Path $env:RUNNER_TEMP 'blood-hex-windows-x86_64.zip'
+          $unpack = Join-Path $env:RUNNER_TEMP 'verify-pkg'
+          if (Test-Path -LiteralPath $unpack) { Remove-Item -Recurse -Force -LiteralPath $unpack }
+          New-Item -ItemType Directory -Force -Path $unpack | Out-Null
+          & "$env:SystemRoot\System32\tar.exe" -xf $zip -C $unpack
+          if ($LASTEXITCODE -ne 0) { throw "Failed to extract $zip" }
+
+          $top = @(Get-ChildItem -LiteralPath $unpack)
+          if ($top.Count -ne 1 -or $top[0].Name -ne 'blood-hex-windows-x86_64' -or -not $top[0].PSIsContainer) {
+            throw "Expected single top-level directory blood-hex-windows-x86_64, got: $($top.Name -join ', ')"
+          }
+          $pkg = $top[0].FullName
+          $exe = Join-Path $pkg 'blood-hex.exe'
+          $com = Join-Path $pkg 'blood-hex.com'
+          $dsp = Join-Path $pkg 'hex_dsp.dll'
+          foreach ($f in @($exe, $com, $dsp)) {
+            if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { throw "Missing packaged file: $f" }
+          }
+
+          $vsRoots = @("${env:ProgramFiles}\Microsoft Visual Studio", "${env:ProgramFiles(x86)}\Microsoft Visual Studio") |
+            Where-Object { Test-Path -LiteralPath $_ }
+          $dumpbin = Get-ChildItem -Path $vsRoots -Recurse -Filter dumpbin.exe -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match 'Hostx64\\x64' } |
+            Select-Object -First 1
+          if (-not $dumpbin) { throw 'dumpbin.exe (Hostx64\x64) not found' }
+
+          $exeHdr = (& $dumpbin.FullName /headers $exe) -join "`n"
+          if ($LASTEXITCODE -ne 0) { throw 'dumpbin /headers blood-hex.exe failed' }
+          if ($exeHdr -notmatch '8664 machine \(x64\)') { throw 'blood-hex.exe is not x64' }
+          if ($exeHdr -notmatch 'subsystem \(Windows GUI\)') { throw 'blood-hex.exe is not Windows GUI subsystem' }
+
+          $exeDeps = (& $dumpbin.FullName /dependents $exe) -join "`n"
+          if ($LASTEXITCODE -ne 0) { throw 'dumpbin /dependents blood-hex.exe failed' }
+          $parts = $exeDeps -split 'delay load dependencies', 2
+          $eager = $parts[0]
+          $delayed = if ($parts.Count -gt 1) { $parts[1] } else { '' }
+          if ($eager -match '(?i)vulkan-1\.dll') { throw 'blood-hex.exe eagerly imports vulkan-1.dll' }
+          if ($delayed -notmatch '(?i)vulkan-1\.dll') { throw 'blood-hex.exe does not delay-import vulkan-1.dll' }
+          if ($eager -match '(?i)sqlite') { throw 'blood-hex.exe imports an unexpected sqlite DLL' }
+
+          & '.\.build\stamp_res.exe' --verify $exe
+          if ($LASTEXITCODE -ne 0) { throw "stamp_res.exe --verify failed (exit $LASTEXITCODE)" }
+
+          $comHdr = (& $dumpbin.FullName /headers $com) -join "`n"
+          if ($LASTEXITCODE -ne 0) { throw 'dumpbin /headers blood-hex.com failed' }
+          if ($comHdr -notmatch '8664 machine \(x64\)') { throw 'blood-hex.com is not x64' }
+          if ($comHdr -notmatch 'subsystem \(Windows CUI\)') { throw 'blood-hex.com is not Windows CUI subsystem' }
+
+          $comDeps = (& $dumpbin.FullName /dependents $com) -join "`n"
+          if ($LASTEXITCODE -ne 0) { throw 'dumpbin /dependents blood-hex.com failed' }
+          if ($comDeps -match '(?i)VCRUNTIME|MSVCP|vulkan-1\.dll') { throw 'blood-hex.com has unexpected runtime or Vulkan imports' }
+
+          $dspHdr = (& $dumpbin.FullName /headers $dsp) -join "`n"
+          if ($LASTEXITCODE -ne 0) { throw 'dumpbin /headers hex_dsp.dll failed' }
+          if ($dspHdr -notmatch '8664 machine \(x64\)') { throw 'hex_dsp.dll is not x64' }
+
+          $vi = (Get-Item -LiteralPath $exe).VersionInfo
+          Write-Output "PE hygiene OK: blood-hex.exe (x64 GUI, vulkan-1.dll delay-loaded, ProductName='$($vi.ProductName)', FileVersion='$($vi.FileVersion)'), blood-hex.com (x64 CUI), hex_dsp.dll (x64)"
+
+      - name: Smoke test CLI and headless daemon
+        run: |
+          set -euo pipefail
+          tmp_base="$(cygpath -u "$RUNNER_TEMP")"
+          pkg="$tmp_base/verify-pkg/blood-hex-windows-x86_64"
+          smoke="$tmp_base/smoke"
+          rm -rf "$smoke"
+          mkdir -p "$smoke/home" "$smoke/hex"
+
+          BLOOD_HEX_HOME="$(cygpath -w "$smoke/home")"
+          HEX_APPLICATION_SUPPORT_DIR="$(cygpath -w "$smoke/hex")"
+          export BLOOD_HEX_HOME HEX_APPLICATION_SUPPORT_DIR
+          export GGML_DISABLE_VULKAN=1
+
+          "$pkg/blood-hex.com" --version
+          "$pkg/blood-hex.com" --help >/dev/null
+
+          sock="$smoke/home/ctl.sock"
+          sock_w="$(cygpath -w "$sock")"
+          db_w="$(cygpath -w "$smoke/home/history.sqlite")"
+          "$pkg/blood-hex.exe" --headless-daemon --no-model --socket "$sock_w" --db "$db_w" >"$smoke/daemon.log" 2>&1 &
+          dpid=$!
+          trap 'kill "$dpid" 2>/dev/null || true; wait "$dpid" 2>/dev/null || true' EXIT
+
+          ready=0
+          for _ in $(seq 1 150); do
+            if [[ -s "$sock" ]]; then
+              ready=1
+              break
+            fi
+            if ! kill -0 "$dpid" 2>/dev/null; then
+              echo "::error::Headless daemon exited before creating $sock"
+              cat "$smoke/daemon.log"
+              exit 1
+            fi
+            sleep 0.1
+          done
+          if [[ "$ready" -ne 1 ]]; then
+            echo "::error::Timed out waiting for headless daemon endpoint $sock"
+            cat "$smoke/daemon.log"
+            exit 1
+          fi
+
+          state_out="$(bash scripts/ctl.sh --socket "$sock" state)"
+          printf '%s\n' "$state_out"
+          [[ "$state_out" == *"display=headless"* && "$state_out" == *"model_loaded=false"* ]] || {
+            echo "::error::Unexpected ctl state output: $state_out"
+            exit 1
+          }
+
+          bash scripts/ctl.sh --socket "$sock" quit
+
+          stopped=0
+          for _ in $(seq 1 100); do
+            if ! kill -0 "$dpid" 2>/dev/null; then
+              stopped=1
+              break
+            fi
+            sleep 0.1
+          done
+          if [[ "$stopped" -ne 1 ]]; then
+            echo "::error::Headless daemon did not exit after ctl quit"
+            cat "$smoke/daemon.log"
+            exit 1
+          fi
+          wait "$dpid"
+          trap - EXIT
+          cat "$smoke/daemon.log"

@@ -1,0 +1,99 @@
+namespace release
+
+priv fn tool(program: str, move args: Vec<str>, seconds: u64) -> std.sys.Command {
+    let cmd = std.sys.command(program)
+    cmd.args = move args
+    cmd.env = .Some(["PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL=C"])
+    cmd.timeout_ns = seconds * 1000000000
+    cmd
+}
+
+priv fn run(cmd: std.sys.Command, error: Fault) -> str needs { std.sys.Process } fails { Fault } {
+    let result = std.sys.Process.run_status(cmd) ?? fail error
+    if result.timed_out || !(result.status is .Code { code: 0 }) { fail error }
+    result.stdout
+}
+
+priv fn codesign_command(bundle: str, policy: SigningPolicy) -> std.sys.Command {
+    let req = policy.requirement()
+    tool("/usr/bin/codesign", [
+        "--verify", "--deep", "--strict", "--all-architectures", "-R",
+        "=$req", bundle.clone(),
+    ], 60)
+}
+
+priv service Signature {
+    fn verify(bundle: str, policy: SigningPolicy) fails { Fault }
+}
+
+priv layer Designated: Signature needs { std.sys.Process } {
+    fn verify(bundle: str, policy: SigningPolicy) fails { Fault } {
+        let _ = run(codesign_command(bundle, policy), .Signature)?
+    }
+}
+
+priv fn plist_string(path: str, key: str, error: Fault) -> str needs { std.sys.Process } fails { Fault } {
+    let cmd = tool("/usr/bin/plutil", [
+        "-extract", key.clone(), "raw", "-expect", "string", "-n", "-o", "-", "--", path.clone(),
+    ], 5)
+    run(cmd, error)?
+}
+
+priv fn bundle_plist(bundle: str, expected_bundle_id: str) -> str
+    needs { std.sys.Fs, std.sys.Process } fails { Fault } {
+    let dir = "$bundle/Contents"
+    let plist = "$dir/Info.plist"
+    let contents = std.sys.Fs.stat(dir) ?? fail .BundleId
+    let info = std.sys.Fs.stat(plist) ?? fail .BundleId
+    if !(contents.kind is .Dir) || !(info.kind is .File) || info.len > 1048576 { fail .BundleId }
+    if plist_string(plist, "CFBundleIdentifier", .BundleId)? != expected_bundle_id { fail .BundleId }
+    plist
+}
+
+/// Use lstat for every step. Check the lexical link first, then resolve the
+/// whole chain so nested aliases cannot redirect a seemingly internal link.
+priv fn walk(root: str, dir: str, depth: u64, mut remaining: u64) needs { std.sys.Fs } fails { Fault } {
+    if depth > 64 { fail .Path }
+    let entries = std.sys.Fs.list(dir) ?? fail .Io
+    let root_prefix = "$root/"
+    for entry in entries {
+        let name = entry.name
+        let path = "$dir/$name"
+        let st = std.sys.Fs.stat(path) ?? fail .Io
+        match st.kind {
+            .Dir => walk(root, path, depth + 1, mut remaining)?
+            .File => {
+                if st.len > remaining { fail .Size }
+                remaining -= st.len
+            }
+            .Symlink => {
+                let target = std.sys.Fs.read_link(path) ?? fail .Link
+                if !link_inside(target, depth) { fail .Link }
+                let resolved = std.sys.Fs.resolve(path) ?? fail .Link
+                if !resolved.starts_with(root_prefix) { fail .Link }
+                let _ = std.sys.Fs.stat(resolved) ?? fail .Link
+            }
+            .Other => fail .Path
+        }
+    }
+}
+
+/// Walk an unpacked bundle directory with `lstat` and verify that every symlink stays inside it,
+/// no special files exist, depth is at most 64, and total bytes do not exceed `MAX_EXPANDED_BYTES`.
+pub fn audit_unpacked_symlinks(bundle: str) needs { std.sys.Fs } fails { Fault } {
+    let meta = std.sys.Fs.stat(bundle) ?? fail .Path
+    if !(meta.kind is .Dir) { fail .Path }
+    let root = std.sys.Fs.resolve(bundle) ?? fail .Path
+    let remaining = MAX_EXPANDED_BYTES
+    walk(root, root, 0, mut remaining)?
+}
+
+priv fn verify_bundle(bundle: str, expected_version: str, policy: SigningPolicy)
+    needs { std.sys.Fs, std.sys.Process, Signature } fails { Fault } {
+    policy.validate()?
+    audit_unpacked_symlinks(bundle)?
+    let plist = bundle_plist(bundle, policy.bundle_id())?
+    let version = plist_string(plist, "CFBundleShortVersionString", .Version)?
+    if version != expected_version || !is_version(version) { fail .Version }
+    Signature.verify(bundle, policy)?
+}

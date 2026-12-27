@@ -1,0 +1,440 @@
+/// Pure-Blood unit tests for capture settings, naming, formatting, file listing and settings persistence.
+namespace hex
+
+test "capture enums: mode, format, codec and kind slugs and codes round-trip" {
+    let modes = [CaptureMode.Area, CaptureMode.Window, CaptureMode.Screen, CaptureMode.Record, CaptureMode.OcrText]
+    let mode_codes = [0u64, 1u64, 2u64, 3u64, 4u64]
+    let mode_slugs = ["area", "window", "screen", "record", "ocr_text"]
+    for i in 0..modes.len() {
+        let m = modes[i]
+        assert m.code() == mode_codes[i]
+        assert CaptureMode.from_code(mode_codes[i]) == m
+        assert m.slug() == mode_slugs[i]
+        assert CaptureMode.from_slug(mode_slugs[i]) == m
+    }
+    assert CaptureMode.from_code(99) == CaptureMode.Area
+    assert CaptureMode.from_slug("") == CaptureMode.Area
+    assert CaptureMode.try_from_slug("screenshot") == .Some(CaptureMode.Area)
+    assert CaptureMode.try_from_slug("  AREA ") == .Some(CaptureMode.Area)
+    assert CaptureMode.try_from_slug("  WIN  ") == .Some(CaptureMode.Window)
+    assert CaptureMode.try_from_slug("") is .None
+    assert CaptureMode.try_from_slug("bogus") is .None
+    assert CaptureMode.from_slug("  WIN  ") == CaptureMode.Window
+    assert CaptureMode.from_slug("full-screen") == CaptureMode.Screen
+    assert CaptureMode.from_slug("FULLSCREEN") == CaptureMode.Screen
+    assert CaptureMode.from_slug("video") == CaptureMode.Record
+    assert CaptureMode.from_slug("ocr") == CaptureMode.OcrText
+    assert CaptureMode.from_slug("text") == CaptureMode.OcrText
+
+    assert CaptureFormat.Png.slug() == "png" && CaptureFormat.Jpeg.slug() == "jpeg"
+    assert CaptureFormat.from_slug("png") == CaptureFormat.Png
+    assert CaptureFormat.from_slug("PNG") == CaptureFormat.Png
+    assert CaptureFormat.from_slug("jpg") == CaptureFormat.Jpeg
+    assert CaptureFormat.from_slug("jpeg") == CaptureFormat.Jpeg
+    assert CaptureFormat.from_slug("") == CaptureFormat.Png
+    assert CaptureFormat.Png.ext() == "png" && CaptureFormat.Jpeg.ext() == "jpg"
+    for f in [CaptureFormat.Png, CaptureFormat.Jpeg] {
+        assert CaptureFormat.from_slug(f.slug()) == f
+    }
+
+    assert RecordCodec.H264.slug() == "h264" && RecordCodec.Hevc.slug() == "hevc"
+    assert RecordCodec.from_slug("h264") == RecordCodec.H264
+    assert RecordCodec.from_slug("hevc") == RecordCodec.Hevc
+    assert RecordCodec.from_slug("H265") == RecordCodec.Hevc
+    assert RecordCodec.from_slug("h.265") == RecordCodec.Hevc
+    assert RecordCodec.from_slug("x265") == RecordCodec.Hevc
+    assert RecordCodec.from_slug("") == RecordCodec.H264
+    for c in [RecordCodec.H264, RecordCodec.Hevc] {
+        assert RecordCodec.from_slug(c.slug()) == c
+    }
+
+    let kinds = [CaptureKind.Screenshot, CaptureKind.Recording, CaptureKind.Annotation]
+    let kind_codes = [0u64, 1u64, 2u64]
+    let kind_slugs = ["screenshot", "recording", "annotation"]
+    for i in 0..kinds.len() {
+        let k = kinds[i]
+        assert k.code() == kind_codes[i]
+        assert k.slug() == kind_slugs[i]
+    }
+}
+
+test "capture filename, default dirs, bytes and elapsed formatting" {
+    let epoch: u64 = 1_700_000_000_000
+    assert capture_filename(CaptureKind.Screenshot, CaptureFormat.Png, epoch) == "Hex Screenshot 2023-11-14 at 22.13.20.png"
+    assert capture_filename(CaptureKind.Screenshot, CaptureFormat.Jpeg, epoch) == "Hex Screenshot 2023-11-14 at 22.13.20.jpg"
+    assert capture_filename(CaptureKind.Recording, CaptureFormat.Png, epoch) == "Hex Recording 2023-11-14 at 22.13.20.mp4"
+    assert capture_filename(CaptureKind.Recording, CaptureFormat.Jpeg, epoch) == "Hex Recording 2023-11-14 at 22.13.20.mp4"
+    assert capture_filename(CaptureKind.Annotation, CaptureFormat.Png, epoch) == "Hex Annotation 2023-11-14 at 22.13.20.png"
+    assert capture_filename(CaptureKind.Annotation, CaptureFormat.Jpeg, 0u64) == "Hex Annotation 1970-01-01 at 00.00.00.jpg"
+
+    assert capture_default_dir("/tmp/hex-base", CaptureKind.Screenshot) == "/tmp/hex-base/screenshots"
+    assert capture_default_dir("/tmp/hex-base", CaptureKind.Recording) == "/tmp/hex-base/screen-recordings"
+    assert capture_default_dir("/tmp/hex-base", CaptureKind.Annotation) == "/tmp/hex-base/annotations"
+
+    assert capture_format_bytes(0u64) == "0 B"
+    assert capture_format_bytes(1u64) == "1 B"
+    assert capture_format_bytes(1_023u64) == "1023 B"
+    assert capture_format_bytes(1_024u64) == "1 KB"
+    assert capture_format_bytes(1_500u64) == "1 KB"
+    assert capture_format_bytes(1_536u64) == "2 KB"
+    assert capture_format_bytes(1_048_575u64) == "1024 KB"
+    assert capture_format_bytes(1_048_576u64) == "1.0 MB"
+    assert capture_format_bytes(1_572_864u64) == "1.5 MB"
+    assert capture_format_bytes(1_101_005u64) == "1.1 MB"
+    assert capture_format_bytes(1_073_741_824u64) == "1.0 GB"
+    assert capture_format_bytes(2_684_354_560u64) == "2.5 GB"
+
+    assert capture_format_elapsed(0u64) == "0:00"
+    assert capture_format_elapsed(59_999u64) == "0:59"
+    assert capture_format_elapsed(60_000u64) == "1:00"
+    assert capture_format_elapsed(3_599_000u64) == "59:59"
+    assert capture_format_elapsed(3_600_000u64) == "1:00:00"
+    assert capture_format_elapsed(3_661_000u64) == "1:01:01"
+    assert capture_format_elapsed(3_725_000u64) == "1:02:05"
+    assert capture_format_elapsed(90_000_000u64) == "25:00:00"
+}
+
+test "capture settings load defaults and save/load round-trip in sqlite" {
+    provide { std.sys.Host } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+
+        let defaults = load_capture_settings(mut db)
+        assert defaults.enabled
+        assert defaults.format == CaptureFormat.Png
+        assert defaults.jpeg_quality == 90
+        assert defaults.scale_1x == false
+        assert defaults.copy_file && defaults.save_file && defaults.quick_access
+        assert defaults.freeze_screen
+        assert defaults.timer_seconds == 0 && defaults.frame_rate == 60 && defaults.max_resolution == 0
+        assert defaults.record_codec == RecordCodec.H264
+        assert defaults.record_mic && !defaults.record_sys_audio
+        assert !defaults.record_copy_file && defaults.record_save_file
+        assert defaults.area_hotkey is .None
+        assert defaults.window_hotkey is .None
+        assert defaults.folder == ""
+
+        let s = CaptureSettings {
+            enabled: false,
+            format: CaptureFormat.Jpeg,
+            jpeg_quality: 77,
+            scale_1x: true,
+            copy_file: false,
+            quick_access: false,
+            freeze_screen: false,
+            timer_seconds: 5,
+            frame_rate: 30,
+            max_resolution: 1920,
+            record_codec: RecordCodec.Hevc,
+            record_mic: false,
+            record_sys_audio: true,
+            record_copy_file: true,
+            record_save_file: false,
+            area_hotkey: .Some(HotkeyBinding.paste_last_default()),
+            folder: "/tmp/capt-fold",
+        }
+        save_capture_settings(mut db, s)?
+
+        let loaded = load_capture_settings(mut db)
+        assert !loaded.enabled
+        assert loaded.format == CaptureFormat.Jpeg
+        assert loaded.jpeg_quality == 77
+        assert loaded.scale_1x
+        assert !loaded.copy_file
+        assert loaded.save_file
+        assert !loaded.quick_access
+        assert !loaded.freeze_screen
+        assert loaded.timer_seconds == 5 && loaded.frame_rate == 30 && loaded.max_resolution == 1920
+        assert loaded.record_codec == RecordCodec.Hevc
+        assert !loaded.record_mic && loaded.record_sys_audio
+        assert loaded.record_copy_file && !loaded.record_save_file
+        assert loaded.area_hotkey == .Some(HotkeyBinding.paste_last_default())
+        assert loaded.window_hotkey is .None && loaded.screen_hotkey is .None
+        assert loaded.text_hotkey is .None && loaded.record_hotkey is .None && loaded.annotate_hotkey is .None
+        assert loaded.folder == "/tmp/capt-fold"
+    }
+}
+
+test "capture_list_files lists png/mp4, skips .tmp and enforces max_items" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-capt-files-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let shots = "${root}/screenshots"
+        let recs = "${root}/screen-recordings"
+        let made_shots: bool = try {
+            std.sys.Fs.make_dir_all(shots)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        let made_recs: bool = try {
+            std.sys.Fs.make_dir_all(recs)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        assert made_shots && made_recs
+
+        let p_png = "${shots}/a.png"
+        let p_tmp = "${shots}/b.tmp"
+        let p_tmp_png = "${shots}/c.tmp.png"
+        let p_txt = "${shots}/d.txt"
+        let p_mp4 = "${recs}/v.mp4"
+        let p_rec_tmp = "${recs}/w.tmp"
+        let p_mov = "${recs}/x.mov"
+        let w_png: bool = try {
+            std.sys.Fs.write(p_png, [1u8, 2u8, 3u8, 4u8])?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        let w_tmp: bool = try {
+            std.sys.Fs.write(p_tmp, [9u8, 9u8, 9u8])?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        let w_tmp_png: bool = try {
+            std.sys.Fs.write(p_tmp_png, [8u8, 8u8])?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        let w_txt: bool = try {
+            std.sys.Fs.write(p_txt, [7u8])?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        let w_mp4: bool = try {
+            std.sys.Fs.write(p_mp4, [5u8, 5u8, 5u8, 5u8, 5u8, 5u8])?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        let w_rec_tmp: bool = try {
+            std.sys.Fs.write(p_rec_tmp, [4u8, 4u8])?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        let w_mov: bool = try {
+            std.sys.Fs.write(p_mov, [3u8, 3u8, 3u8, 3u8, 3u8])?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        assert w_png && w_tmp && w_tmp_png && w_txt && w_mp4 && w_rec_tmp && w_mov
+
+        let items = capture_list_files(shots, recs, 20u64)
+        assert items.len() == 3
+        let saw_png = false
+        let saw_mp4 = false
+        let saw_mov = false
+        for it in items {
+            assert !it.name.contains(".tmp")
+            if it.name == "a.png" {
+                saw_png = true
+                assert it.kind == CaptureKind.Screenshot
+                assert it.path == "${shots}/a.png"
+                assert it.size_bytes == 4
+            } else if it.name == "v.mp4" {
+                saw_mp4 = true
+                assert it.kind == CaptureKind.Recording
+                assert it.path == "${recs}/v.mp4"
+                assert it.size_bytes == 6
+            } else if it.name == "x.mov" {
+                saw_mov = true
+                assert it.kind == CaptureKind.Recording
+                assert it.path == "${recs}/x.mov"
+                assert it.size_bytes == 5
+            } else {
+                assert false
+            }
+        }
+        assert saw_png && saw_mp4 && saw_mov
+
+        let capped = capture_list_files(shots, recs, 2u64)
+        assert capped.len() == 2
+        let none = capture_list_files(shots, recs, 0u64)
+        assert none.len() == 0
+        // unique path collision suffixing
+        let ep: u64 = 1_700_000_000_000
+        let u1 = capture_unique_path("${shots}/", CaptureKind.Screenshot, CaptureFormat.Png, ep)
+        assert u1 == "${shots}/Hex Screenshot 2023-11-14 at 22.13.20.png"
+        let _ = try {
+            std.sys.Fs.write(u1, [1u8])?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        let u2 = capture_unique_path(shots, CaptureKind.Screenshot, CaptureFormat.Png, ep)
+        assert u2 == "${shots}/Hex Screenshot 2023-11-14 at 22.13.20 (2).png"
+        let _ = try {
+            std.sys.Fs.write(u2, [1u8])?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        let u3 = capture_unique_path(shots, CaptureKind.Screenshot, CaptureFormat.Png, ep)
+        assert u3 == "${shots}/Hex Screenshot 2023-11-14 at 22.13.20 (3).png"
+        // canonical trash containment checks
+        let db_file = "${root}/history.sqlite"
+        let _ = try {
+            std.sys.Fs.write(db_file, [7u8])?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        assert capture_strip_trailing_slashes("${root}///") == root
+        assert capture_strip_trailing_slashes("/") == "/"
+        assert capture_can_trash_path("${root}/", root, p_png)
+        assert capture_can_trash_path(root, root, p_mp4)
+        assert !capture_can_trash_path(root, root, db_file)
+        assert !capture_can_trash_path(root, root, shots)
+        assert !capture_can_trash_path(root, root, "${shots}/")
+        assert !capture_can_trash_path(root, root, "${shots}/.")
+        assert !capture_can_trash_path(root, root, "${shots}/..")
+        assert !capture_can_trash_path(root, root, "${shots}/missing.png")
+        assert !capture_can_trash_path(root, root, "${shots}/\0a.png")
+        assert !capture_can_trash_path("/", "/", p_png)
+        if std.os.windows() {
+            assert capture_can_trash_path(root, root, p_png.replace("/", "\\"))
+            assert !capture_can_trash_path("C:\\", "C:\\", p_png)
+            assert capture_strip_trailing_slashes("C:\\\\") == "C:\\"
+            assert capture_strip_trailing_slashes("C:\\caps\\") == "C:\\caps"
+        }
+    }
+}
+
+test "capture countdown: picker opens immediately, timer counts down post-selection on live screen" {
+    assert capture_countdown_phase(0, .Area, 7, 1_000) is .None
+    assert capture_countdown_phase(3, .Record, 7, 1_000) is .None
+    assert capture_countdown_phase(3, .OcrText, 7, 1_000) is .None
+    assert capture_countdown_phase(std.u64.MAX, .Area, 7, 500) == .Some(.Countdown { due_ms: std.u64.MAX, mode: .Area, target_id: 7 })
+    assert capture_countdown_remaining_secs(13_000, 10_000) == 3
+    assert capture_countdown_remaining_secs(13_000, 10_001) == 3
+    assert capture_countdown_remaining_secs(13_000, 11_000) == 2
+    assert capture_countdown_remaining_secs(13_000, 12_999) == 1
+    assert capture_countdown_remaining_secs(13_000, 13_000) == 0
+    assert capture_countdown_remaining_secs(std.u64.MAX, 0) > 0
+
+    let frz_off_timer = CaptureSettings { freeze_screen: true, timer_seconds: 0 }
+    let frz_on_timer = CaptureSettings { freeze_screen: true, timer_seconds: 2 }
+    assert capture_should_freeze_picker(frz_off_timer, .Area)
+    assert !capture_should_freeze_picker(frz_on_timer, .Area)
+    assert !capture_should_freeze_picker(frz_on_timer, .Window)
+    assert !capture_should_freeze_picker(frz_on_timer, .Screen)
+    assert capture_should_freeze_picker(frz_on_timer, .OcrText)
+
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-cap-cd-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        app.capture.settings.enabled = true
+        app.capture.settings.freeze_screen = true
+        let picker = CapturePicker { in_memory: true }
+
+        // Zero timer opens the picker immediately (frozen) and shoots immediately on commit.
+        app.capture.settings.timer_seconds = 0
+        assert trigger_live_capture_with(mut app, .Area, mut picker)
+        assert app.capture.phase == .Picking && picker.opened.len() == 1 && picker.opened[0] == .Area
+        assert picker.opened_freeze[0]
+        assert trigger_live_capture_with(mut app, .Area, mut picker)
+        assert app.capture.phase == .Idle && picker.closes == 1
+        let area_shot = CaptureShotTarget { mode: .Area, target_id: 42, x: 10.0, y: 20.0, w: 300.0, h: 200.0 }
+        assert cap_commit_still_with(mut app, area_shot, 2_000, mut picker)
+        assert app.capture.phase == .Idle && picker.shots.len() == 1 && picker.shots[0].target_id == 42
+
+        // Nonzero timer STILL opens the picker immediately (0 ms) for every interactive mode,
+        // keeping still modes live so a delayed shot never previews a stale frozen frame.
+        app.capture.settings.timer_seconds = 3
+        for m in [CaptureMode.Area, CaptureMode.Window, CaptureMode.Screen, CaptureMode.OcrText, CaptureMode.Record] {
+            assert trigger_live_capture_with(mut app, m, mut picker)
+            assert app.capture.phase == .Picking
+            let last_idx = picker.opened.len() - 1
+            assert picker.opened[last_idx] == m
+            assert picker.opened_freeze[last_idx] == !capture_mode_is_still(m)
+            assert trigger_live_capture_with(mut app, m, mut picker)
+            assert app.capture.phase == .Idle
+        }
+
+        // Committing a still target with timer_seconds = 3 discards any staged frozen frame,
+        // shows the live countdown pill per whole second, and fires the saved target at due_ms.
+        let closes_before = picker.closes
+        let scr_shot = CaptureShotTarget { mode: .Screen, target_id: 9, x: 0.0, y: 0.0, w: 1440.0, h: 900.0 }
+        assert cap_commit_still_with(mut app, scr_shot, 10_000, mut picker)
+        assert picker.closes == closes_before + 1
+        assert app.capture.phase == .Countdown { due_ms: 13_000, mode: .Screen, target_id: 9 }
+        assert capture_phase_slug(app.capture.phase) == "countdown"
+        assert picker.pill_titles.len() == 1 && picker.pill_titles[0] == "Capturing in 3s"
+        assert !step_live_capture_countdown_with(mut app, 10_500, mut picker)
+        assert picker.pill_titles.len() == 1
+        assert !step_live_capture_countdown_with(mut app, 11_000, mut picker)
+        assert picker.pill_titles.len() == 2 && picker.pill_titles[1] == "Capturing in 2s"
+        assert !step_live_capture_countdown_with(mut app, 12_999, mut picker)
+        assert picker.pill_titles.len() == 3 && picker.pill_titles[2] == "Capturing in 1s"
+        assert picker.shots.len() == 1 && picker.pill_hides == 0
+        assert step_live_capture_countdown_with(mut app, 13_000, mut picker)
+        assert app.capture.phase == .Idle && app.capture.pending_shot is .None
+        assert picker.pill_hides == 1 && picker.shots.len() == 2
+        assert picker.shots[1].mode == .Screen && picker.shots[1].target_id == 9 && picker.shots[1].w == 1440.0
+
+        // Neither save nor copy enabled fails immediately without starting a countdown.
+        app.capture.settings.save_file = false
+        app.capture.settings.copy_file = false
+        assert !cap_commit_still_with(mut app, area_shot, 15_000, mut picker)
+        assert app.capture.phase == .Idle && app.capture.last_error.len() > 0
+        app.capture.settings.save_file = true
+        app.capture.settings.copy_file = true
+
+        // Explicit cancel and re-trigger both abort Countdown, hide the pill, and never shoot.
+        let win_shot = CaptureShotTarget { mode: .Window, target_id: 77, x: 5.0, y: 6.0, w: 400.0, h: 300.0 }
+        assert cap_commit_still_with(mut app, win_shot, 20_000, mut picker)
+        assert app.capture.phase is .Countdown
+        assert cancel_live_capture(mut app) && app.capture.phase == .Idle
+        assert app.capture.pending_shot is .None && app.capture.countdown_shown_sec == 0
+        assert !step_live_capture_countdown_with(mut app, 25_000, mut picker) && picker.shots.len() == 2
+
+        let hides_before = picker.pill_hides
+        assert cap_commit_still_with(mut app, win_shot, 30_000, mut picker)
+        let closes_cd = picker.closes
+        assert trigger_live_capture_with(mut app, .Window, mut picker)
+        assert app.capture.phase == .Idle && app.capture.pending_shot is .None
+        assert picker.closes == closes_cd && picker.pill_hides == hides_before + 1
+        assert !step_live_capture_countdown_with(mut app, 35_000, mut picker) && picker.shots.len() == 2
+
+        // Deferred quit suppresses shooting when a countdown expires; step_live_capture also advances it.
+        assert cap_commit_still_with(mut app, area_shot, 40_000, mut picker)
+        app.quit_requested = true
+        assert !step_live_capture_countdown_with(mut app, 43_000, mut picker)
+        assert app.capture.phase == .Idle && app.capture.pending_shot is .None && picker.shots.len() == 2
+        // Keep quit_requested set on the due tick so step_live_capture never captures or opens UI in tests.
+        app.capture.phase = .Countdown { due_ms: 53_000, mode: .Area, target_id: 42 }
+        app.capture.pending_shot = .Some(area_shot)
+        step_live_capture(mut app, 52_999)
+        assert app.capture.phase is .Countdown && app.capture.last_now_ms == 52_999
+        step_live_capture(mut app, 53_000)
+        assert app.capture.phase == .Idle && app.capture.pending_shot is .None && app.capture.last_now_ms == 53_000
+    }
+}
+
+test "capture trigger reports honest errors when picker fails, auth lacks, or overlays are unsupported" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-cap-err-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        app.capture.settings.enabled = true
+
+        let fail_open = CapturePicker { in_memory: true, auth_ok: true, open_ok: false }
+        assert !trigger_live_capture_with(mut app, .Area, mut fail_open)
+        assert app.capture.phase == .Idle
+        assert app.capture.last_error == "Could not open screen picker."
+        assert app.history.status_note == "Could not open screen picker."
+
+        let no_auth = CapturePicker { in_memory: true, auth_ok: false, open_ok: true }
+        assert !trigger_live_capture_with(mut app, .Area, mut no_auth)
+        assert app.history.captures.screen_rec_missing
+        if std.os.linux() {
+            assert !app.capture.last_error.contains("permission")
+            assert app.capture.last_error.contains("grim")
+        }
+
+        if !host_overlays_supported() {
+            app.history.captures.screen_rec_missing = false
+            for m in [CaptureMode.Area, CaptureMode.Window, CaptureMode.Screen, CaptureMode.OcrText, CaptureMode.Record] {
+                app.capture.last_error = ""
+                app.history.status_note = ""
+                assert !trigger_live_capture(mut app, m)
+                assert app.capture.phase == .Idle
+                assert app.capture.last_error == "Interactive screen capture is not yet supported on Linux."
+                assert app.history.status_note == "Interactive screen capture is not yet supported on Linux."
+                assert !app.history.captures.screen_rec_missing
+            }
+            app.history.status_note = ""
+            assert !open_live_paste_picker(mut app, mut db, 1_000)
+            assert app.history.status_note == ""
+        }
+    }
+}

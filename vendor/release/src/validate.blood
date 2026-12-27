@@ -1,0 +1,204 @@
+namespace release
+
+pub const MAX_SAFE_INTEGER: u64 = 9007199254740991
+pub const MAX_ARTIFACT_SIZE: u64 = 8589934592
+pub const MAX_ARCHIVE_BYTES: u64 = 209715200
+pub const MAX_MANIFEST_BYTES: u64 = 262144
+pub const DEFAULT_BASE_PATH: str = "/release"
+
+@derive(Copy, std.Eq)
+pub enum Fault {
+    Malformed,
+    WrongTarget,
+    Download,
+    Size,
+    Digest,
+    Archive,
+    Path,
+    Link,
+    BundleId,
+    Version,
+    Signature,
+    Io,
+    Stale,
+    IdleGate,
+    Swap,
+    Rollback,
+}
+
+pub fn Fault.message(f: Fault) -> str {
+    match f {
+        .Malformed => "malformed configuration or manifest",
+        .WrongTarget => "update does not match configured app, artifact, or target",
+        .Download => "failed to download update",
+        .Size => "update size did not match expected bounds",
+        .Digest => "update SHA-256 digest mismatch",
+        .Archive => "invalid or unsupported update archive",
+        .Path => "invalid or unsafe file path",
+        .Link => "unsafe symbolic link inside update bundle",
+        .BundleId => "bundle identifier missing or mismatched",
+        .Version => "bundle version missing or mismatched",
+        .Signature => "bundle signature verification failed",
+        .Io => "filesystem I/O error",
+        .Stale => "staged or installed bundle changed unexpectedly",
+        .IdleGate => "idle gate probe failed",
+        .Swap => "atomic bundle swap failed",
+        .Rollback => "atomic rollback could not be confirmed; retain stage directory",
+    }
+}
+
+priv fn letter_or_digit(b: u8) -> bool {
+    std.text.is_ascii_lower(b) || std.text.is_ascii_digit(b)
+}
+
+/// Release v1 identifier (`app`, `artifact`, `channel`, distribution `kind`):
+/// matches `^[a-z][a-z0-9-]{0,31}$`.
+pub fn is_name(s: str) -> bool {
+    if s.len() == 0 || s.len() > 32 || !std.text.is_ascii_lower(s.byte(0)) { return false }
+    for i in 1..s.len() {
+        let b = s.byte(i)
+        if !letter_or_digit(b) && b != '-' { return false }
+    }
+    true
+}
+
+/// Release v1 target identifier: matches `^[a-z0-9]+(-[a-z0-9_]+){0,3}$`.
+pub fn is_target_name(s: str) -> bool {
+    let parts = s.split("-")
+    if s.len() == 0 || parts.len() > 4 { return false }
+    for i in 0..parts.len() {
+        let part = parts[i]
+        if part.len() == 0 { return false }
+        for j in 0..part.len() {
+            let b = part.byte(j)
+            if !letter_or_digit(b) && !(i > 0 && b == '_') { return false }
+        }
+    }
+    true
+}
+
+/// Lowercase 64-character hexadecimal SHA-256 digest.
+pub fn is_sha256(s: str) -> bool {
+    if s.len() != 64 { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !std.text.is_ascii_digit(b) && (b < 'a' || b > 'f') { return false }
+    }
+    true
+}
+
+priv fn semver_number(s: str) -> bool {
+    if s.len() == 0 || s.len() > 16 || (s.len() > 1 && s.starts_with("0")) { return false }
+    for i in 0..s.len() {
+        if !std.text.is_ascii_digit(s.byte(i)) { return false }
+    }
+    let n = std.num.parse_u64(s) ?? return false
+    n <= MAX_SAFE_INTEGER
+}
+
+/// Release v1 accepts strict SemVer 2.0.0 without build metadata. It never orders versions.
+pub fn is_version(s: str) -> bool {
+    if s.len() == 0 || s.len() > 128 { return false }
+    let dash = s.find("-") ?? s.len()
+    let parts = s[0..dash].clone().split(".")
+    if parts.len() != 3 { return false }
+    for p in parts {
+        if !semver_number(p) { return false }
+    }
+    if dash == s.len() { return true }
+    if dash + 1 == s.len() { return false }
+    for p in s[dash + 1..s.len()].clone().split(".") {
+        if p.len() == 0 { return false }
+        let digits = true
+        for i in 0..p.len() {
+            let b = p.byte(i)
+            if !std.text.is_ascii_alnum(b) && b != '-' { return false }
+            if !std.text.is_ascii_digit(b) { digits = false }
+        }
+        if digits && !semver_number(p) { return false }
+    }
+    true
+}
+
+/// Validate and normalize a Release v1 mount path (`""` or `"/"` -> `""`, `"/release/"` -> `"/release"`).
+/// Rejects empty internal segments, `.`, `..`, percent escapes, and unsafe characters.
+pub fn normalize_base_path(raw: str) -> str fails { Fault } {
+    if raw.len() == 0 || raw == "/" { return "" }
+    if !raw.starts_with("/") || raw.len() > 512 || has_control(raw, true, true) {
+        fail .Malformed
+    }
+    let end = if raw.ends_with("/") { raw.len() - 1 } else { raw.len() }
+    let trimmed = raw[0..end].clone()
+    let rest = trimmed[1..trimmed.len()].clone()
+    if rest.len() == 0 { fail .Malformed }
+    for seg in rest.split("/") {
+        if seg.len() == 0 || seg == "." || seg == ".." || seg.len() > 128 { fail .Malformed }
+        for i in 0..seg.len() {
+            let b = seg.byte(i)
+            if !std.text.is_ascii_alnum(b) && b != '.' && b != '_' && b != '-' { fail .Malformed }
+        }
+    }
+    trimmed
+}
+
+/// Validate a Release v1 content-addressed target path under `base_path`:
+/// `<base_path>/<app>/files/<sha256>/<filename>`.
+pub fn target_url_at(s: str, base_path: str, app: str, sha: str) -> bool {
+    let prefix = "$base_path/$app/files/$sha/"
+    if !s.starts_with(prefix) || s.len() == prefix.len() || s.len() > prefix.len() + 200 {
+        return false
+    }
+    if !std.text.is_ascii_alnum(s.byte(prefix.len())) { return false }
+    for i in prefix.len()..s.len() {
+        let b = s.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '.' && b != '_' && b != '+' && b != '-' {
+            return false
+        }
+    }
+    true
+}
+
+/// Validate a single macOS `.app` bundle directory name (e.g. `"MyApp.app"`).
+pub fn is_bundle_name(s: str) -> bool {
+    if s.len() <= 4 || s.len() > 255 || !s.ends_with(".app") || s.starts_with(".") { return false }
+    if s.contains("/") || s.contains("\\") || s.contains(":") || s.contains("..") { return false }
+    if has_control(s, false, true) { return false }
+    true
+}
+
+priv fn has_control(s: str, whitespace: bool, c1: bool) -> bool {
+    for c in s.chars() {
+        if c < 32 || c == 127 || (c1 && c > 127 && c <= 159) { return true }
+        if whitespace && std.text.is_whitespace(std.text.Char(c)) { return true }
+    }
+    false
+}
+
+priv fn is_https_url(s: str) -> bool {
+    if !s.starts_with("https://") || s.len() == 8 || has_control(s, true, true) { return false }
+    let first = s.byte(8)
+    first != '/' && first != '?' && first != '#'
+}
+
+priv fn is_bundle_id(s: str) -> bool {
+    if s.len() == 0 || s.len() > 255 || s.starts_with(".") || s.ends_with(".") { return false }
+    if s.contains("..") || has_control(s, true, true) { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '.' && b != '-' { return false }
+    }
+    true
+}
+
+priv fn is_team_id(s: str) -> bool {
+    if s.len() != 10 { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !std.text.is_ascii_upper(b) && !std.text.is_ascii_digit(b) { return false }
+    }
+    true
+}
+
+priv fn is_designated_requirement(s: str) -> bool {
+    s.len() > 0 && s.len() <= 2048 && !has_control(s, false, true)
+}

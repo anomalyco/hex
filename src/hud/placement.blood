@@ -1,0 +1,240 @@
+/// Pure, cross-platform HUD overlay placement matching `Hex/src/rune_hud/macos.rs`
+/// pointer-screen half-open edge rules and notch/safe-area geometry.
+/// Top-left y-down global points (backends convert to AppKit y-up at the thin seam).
+namespace hex
+
+@repr(C, nopad)
+@derive(Copy, abi.C)
+pub struct DisplayMetrics {
+    priv frame_x: f32
+    priv frame_y: f32
+    priv frame_w: f32
+    priv frame_h: f32
+    priv vis_x: f32
+    priv vis_y: f32
+    priv vis_w: f32
+    priv vis_h: f32
+    priv safe_top: f32
+    priv safe_bottom: f32
+    priv aux_top_left_w: f32
+    priv aux_top_right_w: f32
+    priv scale: f32
+    priv display_id: u32
+}
+
+@derive(Copy, Eq, Show)
+pub enum HudAnchor {
+    TopCenter
+    BottomCenter
+    Notch
+}
+
+/// Parses a persisted `anchor` setting (`"bottom_center"`, `"top_center"`, `"notch"`).
+pub fn HudAnchor.from_setting(raw: str) -> Option<HudAnchor> {
+    let t = raw.trim()
+    if t == "bottom_center" || t == "bottom" {
+        .Some(HudAnchor.BottomCenter)
+    } else if t == "top_center" || t == "top" {
+        .Some(HudAnchor.TopCenter)
+    } else if t == "notch" {
+        .Some(HudAnchor.Notch)
+    } else {
+        .None
+    }
+}
+
+pub fn HudAnchor.slug(a: HudAnchor) -> str {
+    match a {
+        HudAnchor.BottomCenter => "bottom_center"
+        HudAnchor.TopCenter => "top_center"
+        HudAnchor.Notch => "notch"
+    }
+}
+
+@repr(C, nopad)
+@derive(Copy, abi.C)
+priv struct HudOrigin {
+    x: f32
+    y: f32
+    display_id: u32
+    has_notch: u32
+}
+
+/// Returns `true` when display carries a camera notch (macOS auxiliary top areas present).
+@budget(max_heap_allocs: 0)
+pub fn DisplayMetrics.has_notch(d: DisplayMetrics) -> bool {
+    d.safe_top > 0.0 && d.aux_top_left_w > 0.0 && d.aux_top_right_w > 0.0
+}
+
+/// Computes the HUD pill's top-left origin in global y-down points, clamped inside visible bounds
+/// (never overlapping the macOS menu bar on un-notched displays).
+@budget(max_heap_allocs: 0)
+priv fn place_hud(d: DisplayMetrics, anchor: HudAnchor, pill_w: f32, pill_h: f32, margin_pt: f32) -> HudOrigin {
+    let notch = d.has_notch()
+    // Center on full display frame mid_x (matches Hex's screen.frame.mid_x()), then clamp inside visible bounds.
+    let raw_x = d.frame_x + (d.frame_w - pill_w) * 0.5
+    let raw_y = match anchor {
+        HudAnchor.TopCenter => d.vis_y + margin_pt
+        HudAnchor.BottomCenter => d.vis_y + d.vis_h - pill_h - margin_pt
+        HudAnchor.Notch => {
+            if notch {
+                // Sit directly beneath the hardware camera housing.
+                d.frame_y + d.safe_top + 4.0
+            } else {
+                d.vis_y + margin_pt
+            }
+        }
+    }
+    let min_y = if anchor is .Notch && notch { d.frame_y } else { d.vis_y }
+    let max_x = d.vis_x + d.vis_w - pill_w
+    let max_y = d.vis_y + d.vis_h - pill_h
+    let x = std.f32.round(hex_dsp.f32_clamp(raw_x, d.vis_x, if max_x > d.vis_x { max_x } else { d.vis_x }))
+    let y = std.f32.round(hex_dsp.f32_clamp(raw_y, min_y, if max_y > min_y { max_y } else { min_y }))
+    HudOrigin { x, y, display_id: d.display_id, has_notch: if notch { 1 } else { 0 } }
+}
+
+/// Poll interval for pointer-display tracking while the HUD is visible (at most 10 Hz).
+priv const HUD_FOLLOW_POLL_NS: u64 = 100_000_000
+/// Dwell required on a new display before moving the visible HUD, avoiding seam ping-pong.
+priv const HUD_FOLLOW_DWELL_NS: u64 = 120_000_000
+/// Shorter first recheck once the cursor crosses displays so dwell completes near 120 ms.
+priv const HUD_FOLLOW_RECHECK_NS: u64 = 60_000_000
+priv const HUD_FOLLOW_POS_EPS_PT: f32 = 0.5
+priv const HUD_FOLLOW_SCALE_EPS: f32 = 0.01
+
+@derive(Copy)
+priv struct HudPlacement {
+    anchor: HudAnchor
+    caption_above: bool
+    origin: HudOrigin
+    scale: f32
+}
+
+/// Outcome of syncing the HUD panel to the pointer's display for the next paint.
+@derive(Copy, Eq, Show)
+priv enum HudMove {
+    None
+    /// Moved on the same display with unchanged scale and caption side (sync flush, no alpha mask).
+    SameLayout
+    /// Display, backing scale, or caption side changed (mask alpha for one sync frame).
+    Masked
+}
+
+/// Resolves the effective anchor, caption side, and clamped y-down origin for display `d`.
+/// `.Notch` falls back to `.TopCenter` on displays without a hardware camera housing.
+@budget(max_heap_allocs: 0)
+priv fn resolve_hud_placement(
+    d: DisplayMetrics, anchor_pref: Option<HudAnchor>, pill_w: f32, pill_h: f32, dock_tile: f32,
+) -> HudPlacement {
+    let notch = d.has_notch()
+    let default_anchor = if notch { HudAnchor.Notch } else { HudAnchor.BottomCenter }
+    let raw_anchor = anchor_pref ?? default_anchor
+    let anchor = if raw_anchor is .Notch && !notch { HudAnchor.TopCenter } else { raw_anchor }
+    let caption_above = anchor is .BottomCenter
+    // The Dock may be auto-hidden. Its revealed height isn't reflected
+    // in visibleFrame. Don't charge a visible Dock for that space twice.
+    let reserved = d.frame_y + d.frame_h - d.vis_y - d.vis_h
+    let margin = 12.0 + hex_dsp.f32_max(0.0, dock_tile - reserved)
+    let origin = place_hud(d, anchor, pill_w, pill_h, margin)
+    HudPlacement { anchor, caption_above, origin, scale: d.scale }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hud_follow_add_ns(base: u64, delta: u64) -> u64 {
+    if base > std.u64.MAX - delta { std.u64.MAX } else { base + delta }
+}
+
+/// Pure, zero-alloc state machine that follows the active pointer across monitors while the HUD is
+/// visible, with a short dwell to ignore seam brushes and zero redundant `set_panel_origin` calls.
+/// `(last_x, last_y)` live in native panel-origin coordinates.
+@derive(Copy)
+pub struct HudScreenFollow {
+    priv display_id: u32 = 0
+    priv last_x: f32 = 0.0
+    priv last_y: f32 = 0.0
+    priv last_scale: f32 = 0.0
+    priv pending_id: u32 = 0
+    priv pending_since_ns: u64 = 0
+    priv next_poll_ns: u64 = 0
+}
+
+/// Records a completed placement, clears any pending cross-display dwell, and arms the next poll.
+@budget(max_heap_allocs: 0)
+pub fn HudScreenFollow.note_placed(mut f: HudScreenFollow, display_id: u32, x: f32, y: f32, scale: f32, now_ns: u64) {
+    f.display_id = display_id
+    f.last_x = x
+    f.last_y = y
+    f.last_scale = scale
+    f.pending_id = 0
+    f.pending_since_ns = 0
+    f.next_poll_ns = hud_follow_add_ns(now_ns, HUD_FOLLOW_POLL_NS)
+}
+
+/// Clears tracked display and pending dwell when the HUD hides.
+@budget(max_heap_allocs: 0)
+pub fn HudScreenFollow.reset(mut f: HudScreenFollow) {
+    f = HudScreenFollow {}
+}
+
+/// Arms an immediate pointer-display check on the next tick (e.g. after an `anchor_pref` change).
+@budget(max_heap_allocs: 0)
+pub fn HudScreenFollow.request_poll(mut f: HudScreenFollow) {
+    f.next_poll_ns = 0
+}
+
+/// Defers the next poll by `HUD_FOLLOW_POLL_NS` after an unavailable or rejected display query.
+@budget(max_heap_allocs: 0)
+pub fn HudScreenFollow.defer_poll(mut f: HudScreenFollow, now_ns: u64) {
+    f.next_poll_ns = hud_follow_add_ns(now_ns, HUD_FOLLOW_POLL_NS)
+}
+
+/// Returns `true` when `now_ns` has reached the next scheduled pointer-display check.
+@budget(max_heap_allocs: 0)
+pub fn HudScreenFollow.due(f: HudScreenFollow, now_ns: u64) -> bool {
+    now_ns >= f.next_poll_ns
+}
+
+/// Returns `true` when `(display_id, x, y, scale)` differs from the last placed panel state.
+@budget(max_heap_allocs: 0)
+pub fn HudScreenFollow.differs(f: HudScreenFollow, display_id: u32, x: f32, y: f32, scale: f32) -> bool {
+    if f.display_id == 0 || display_id != f.display_id { return true }
+    std.f32.abs(x - f.last_x) >= HUD_FOLLOW_POS_EPS_PT
+        || std.f32.abs(y - f.last_y) >= HUD_FOLLOW_POS_EPS_PT
+        || std.f32.abs(scale - f.last_scale) >= HUD_FOLLOW_SCALE_EPS
+}
+
+/// Observes the pointer's display and desired native origin; returns `true` only when the panel
+/// should move now (immediately on initial placement or same-screen geometry/scale change, or after
+/// `HUD_FOLLOW_DWELL_NS` on a different display).
+@budget(max_heap_allocs: 0)
+pub fn HudScreenFollow.observe(mut f: HudScreenFollow, display_id: u32, x: f32, y: f32, scale: f32, now_ns: u64) -> bool {
+    if display_id == 0 {
+        f.defer_poll(now_ns)
+        return false
+    }
+    if f.display_id == 0 {
+        f.pending_id = 0
+        f.pending_since_ns = 0
+        f.defer_poll(now_ns)
+        return true
+    }
+    if display_id == f.display_id {
+        f.pending_id = 0
+        f.pending_since_ns = 0
+        f.defer_poll(now_ns)
+        return f.differs(display_id, x, y, scale)
+    }
+    if f.pending_id != display_id {
+        f.pending_id = display_id
+        f.pending_since_ns = now_ns
+        f.next_poll_ns = hud_follow_add_ns(now_ns, HUD_FOLLOW_RECHECK_NS)
+        return false
+    }
+    let ready_ns = hud_follow_add_ns(f.pending_since_ns, HUD_FOLLOW_DWELL_NS)
+    if now_ns >= ready_ns {
+        f.defer_poll(now_ns)
+        return true
+    }
+    f.next_poll_ns = ready_ns
+    false
+}

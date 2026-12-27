@@ -1,0 +1,524 @@
+/// Pure-Blood macOS EventKit calendar & `http`/`https` URL opener bridge built on `pkg/objc`
+/// (replaces `libs/hex_host/mac/calendar_mac.m`).
+///
+/// Uses a `ClassBuilder`-registered `HexCalendarObserver` target for
+/// `EKEventStoreChangedNotification` (avoiding capturing atomics in a block) and a repeatable
+/// `@objc_block` capturing only the plain `u64` singleton address for
+/// `requestFullAccessToEventsWithCompletion:`. Every field of the singleton is accessed through
+/// disjoint 8-byte word slots under its owning `NSLock`; `CAL_COUNT_LOCK` is a strict leaf lock so
+/// synchronous notifications posted while `CAL_STORE_LOCK` is held cannot deadlock.
+namespace hex_host
+
+priv const EK_ENTITY_TYPE_EVENT: u64 = 0
+priv const EK_AUTH_NOT_DETERMINED: i64 = 0
+priv const EK_PARTICIPANT_STATUS_DECLINED: i64 = 3
+priv const EK_PARTICIPANT_TYPE_ROOM: i64 = 2
+priv const EK_PARTICIPANT_TYPE_RESOURCE: i64 = 3
+priv const EK_AVAILABILITY_FREE: i64 = 1
+priv const EK_STATUS_CANCELED: i64 = 3
+
+// Disjoint 8-byte word offsets inside the process-lifetime `calloc`'d calendar state block.
+priv const CAL_GRANTED_LOCK: u64 = 0
+priv const CAL_STORE_LOCK: u64 = 1
+priv const CAL_COUNT_LOCK: u64 = 2
+priv const CAL_QUEUE: u64 = 3
+priv const CAL_STORE: u64 = 4
+priv const CAL_OBSERVER: u64 = 5
+priv const CAL_GRANTED_HERE: u64 = 6
+priv const CAL_CHANGE_COUNT: u64 = 7
+priv const CAL_WORDS: u64 = 8
+
+@target(os: "macos")
+priv shareable extern service MacCal {
+    @objc_class("NSObject") fn cls_object() -> objc.ObjcClass
+    @objc_class("EKEventStore") fn cls_event_store() -> objc.ObjcClass
+    @objc_class("NSNotificationCenter") fn cls_notif_center() -> objc.ObjcClass
+    @objc_class("NSDate") fn cls_date() -> objc.ObjcClass
+    @objc_class("NSURL") fn cls_url() -> objc.ObjcClass
+
+    // EKEventStore
+    @objc("authorizationStatusForEntityType:") fn auth_status(cls: objc.ObjcClass, entity_type: u64) -> i64
+    @objc("reset") fn store_reset(store: objc.Id<objc.AnyObj>)
+    @objc("requestFullAccessToEventsWithCompletion:") fn request_full_access(
+        store: objc.Id<objc.AnyObj>,
+        handler: objc.ObjcBlock<fn(u8, Option<std.ffi.Ptr<u8>>) -> ()>,
+    )
+    @objc("predicateForEventsWithStartDate:endDate:calendars:") fn predicate_for_events(
+        store: objc.Id<objc.AnyObj>,
+        start: objc.Id<objc.AnyObj>,
+        end: objc.Id<objc.AnyObj>,
+        calendars: Option<std.ffi.Ptr<u8>>,
+    ) -> Option<objc.Id<objc.AnyObj>>
+    @objc("eventsMatchingPredicate:") fn events_matching(
+        store: objc.Id<objc.AnyObj>,
+        pred: objc.Id<objc.AnyObj>,
+    ) -> Option<objc.Id<objc.AnyObj>>
+
+    // NSNotificationCenter
+    @objc("defaultCenter") fn default_center(cls: objc.ObjcClass) -> Option<objc.Id<objc.AnyObj>>
+    @objc("addObserver:selector:name:object:") fn add_observer(
+        center: objc.Id<objc.AnyObj>,
+        observer: objc.Id<objc.AnyObj>,
+        sel: objc.ObjcSel,
+        name: objc.Id<objc.AnyObj>,
+        object: objc.Id<objc.AnyObj>,
+    )
+
+    // NSDate
+    @objc("dateWithTimeIntervalSince1970:") fn date_from_epoch(cls: objc.ObjcClass, secs: f64) -> Option<objc.Id<objc.AnyObj>>
+    @objc("timeIntervalSince1970") fn time_interval_1970(d: objc.Id<objc.AnyObj>) -> f64
+
+    // EKEvent / EKCalendarItem / EKParticipant
+    @objc("attendees") fn attendees(ev: objc.Id<objc.AnyObj>) -> Option<objc.Id<objc.AnyObj>>
+    @objc("organizer") fn organizer(ev: objc.Id<objc.AnyObj>) -> Option<objc.Id<objc.AnyObj>>
+    @objc("isCurrentUser") fn is_current_user(p: objc.Id<objc.AnyObj>) -> u8
+    @objc("participantStatus") fn participant_status(p: objc.Id<objc.AnyObj>) -> i64
+    @objc("participantType") fn participant_type(p: objc.Id<objc.AnyObj>) -> i64
+    @objc("name") fn participant_name(p: objc.Id<objc.AnyObj>) -> Option<objc.Id<objc.AnyObj>>
+    @objc("eventIdentifier") fn event_id(ev: objc.Id<objc.AnyObj>) -> Option<objc.Id<objc.AnyObj>>
+    @objc("calendarItemIdentifier") fn item_id(ev: objc.Id<objc.AnyObj>) -> Option<objc.Id<objc.AnyObj>>
+    @objc("title") fn title(ev: objc.Id<objc.AnyObj>) -> Option<objc.Id<objc.AnyObj>>
+    @objc("notes") fn notes(ev: objc.Id<objc.AnyObj>) -> Option<objc.Id<objc.AnyObj>>
+    @objc("location") fn location(ev: objc.Id<objc.AnyObj>) -> Option<objc.Id<objc.AnyObj>>
+    @objc("startDate") fn start_date(ev: objc.Id<objc.AnyObj>) -> Option<objc.Id<objc.AnyObj>>
+    @objc("endDate") fn end_date(ev: objc.Id<objc.AnyObj>) -> Option<objc.Id<objc.AnyObj>>
+    @objc("isAllDay") fn is_all_day(ev: objc.Id<objc.AnyObj>) -> u8
+    @objc("availability") fn availability(ev: objc.Id<objc.AnyObj>) -> i64
+
+    // NSURL
+    @objc("URLWithString:") fn url_with_string(cls: objc.ObjcClass, s: objc.Id<objc.AnyObj>) -> Option<objc.Id<objc.AnyObj>>
+    @objc("absoluteString") fn absolute_string(u: objc.Id<objc.AnyObj>) -> Option<objc.Id<objc.AnyObj>>
+    @objc("host") fn url_host(u: objc.Id<objc.AnyObj>) -> Option<objc.Id<objc.AnyObj>>
+    @objc("scheme") fn url_scheme(u: objc.Id<objc.AnyObj>) -> Option<objc.Id<objc.AnyObj>>
+
+    // Completion block builder & stateless callback entry (runs on EventKit's completion thread).
+    @objc_block("repeatable") fn mk_access_block(
+        f: (u8, Option<std.ffi.Ptr<u8>>) -> (),
+    ) -> objc.ObjcBlock<fn(u8, Option<std.ffi.Ptr<u8>>) -> ()>
+    fn on_access_done(state_addr: u64, granted: u8) = "hex_mac_cal_access_done"
+
+    // Globals & callback symbols
+    @c_symbol("EKEventStoreChangedNotification") fn store_changed_notif_slot() -> std.ffi.Ptr<u64>
+    @c_symbol("hex_mac_calendar_slot") fn calendar_slot() -> std.ffi.MutPtr<u64>
+    @c_symbol("hex_mac_cal_init") fn cal_init_cb() -> std.ffi.CFn<fn(Option<std.ffi.Ptr<u8>>) -> ()>
+    @c_symbol("hex_mac_cal_request_worker") fn cal_request_worker_cb() -> std.ffi.CFn<fn(Option<std.ffi.Ptr<u8>>) -> ()>
+    @c_symbol("hex_mac_cal_observer_changed") fn cal_observer_changed_cb() -> std.ffi.CFn<fn(std.ffi.Ptr<u8>, objc.ObjcSel, Option<std.ffi.Ptr<u8>>) -> ()>
+    @c_symbol("hex_mac_open_url_main") fn open_url_main_cb() -> std.ffi.CFn<fn(Option<std.ffi.Ptr<u8>>) -> ()>
+}
+
+priv fn cal_bump_change_count(st: std.ffi.MutPtr<u64>) needs { std.Unsafe, MacObjc } {
+    let clk = st.read_at(CAL_COUNT_LOCK)
+    mac_nslock_lock(clk)
+    st.write_at(CAL_CHANGE_COUNT, st.read_at(CAL_CHANGE_COUNT).wrapping_add(1))
+    mac_nslock_unlock(clk)
+}
+
+priv fn cal_read_change_count(st: std.ffi.MutPtr<u64>) -> u64 needs { std.Unsafe, MacObjc } {
+    let clk = st.read_at(CAL_COUNT_LOCK)
+    mac_nslock_lock(clk)
+    let v = st.read_at(CAL_CHANGE_COUNT)
+    mac_nslock_unlock(clk)
+    v
+}
+
+@target(os: "macos")
+@c_fn("hex_mac_cal_observer_changed")
+pub fn mac_cal_observer_changed(this: std.ffi.Ptr<u8>, _cmd: objc.ObjcSel, _note: Option<std.ffi.Ptr<u8>>) {
+    provide { std.Unsafe, MacObjc, objc.ClassRuntime } {
+        let state_raw = objc.with_receiver<u64>(this) { obj =>
+            let .Some(cls) = objc.object_class<objc.AnyObj>(obj) else { return 0 }
+            let .Some(iv) = objc.class_ivar(cls, "_state") else { return 0 }
+            objc.ivar_get<u64, objc.AnyObj>(obj, iv)
+        }
+        if state_raw != 0 {
+            cal_bump_change_count(std.ffi.MutPtr.from_raw<u64>(state_raw))
+        }
+    }
+}
+
+priv fn cal_observer_class() -> Option<objc.ObjcClass> needs { std.Unsafe, MacCal, objc.Runtime, objc.ClassRuntime } {
+    if objc.Runtime.get_class(std.ffi.cstr_static("HexCalendarObserver")) is .Some(existing) {
+        return .Some(existing)
+    }
+    let b_res = objc.allocate_class(MacCal.cls_object(), "HexCalendarObserver")
+    let b = match b_res {
+        .Ok(builder) => builder
+        .Err(_) => return objc.Runtime.get_class(std.ffi.cstr_static("HexCalendarObserver"))
+    }
+    if objc.add_ivar(mut b, "_state", 8, 8, objc.ENC_U64) is .Err(_) {
+        objc.dispose_class(move b)
+        return .None
+    }
+    let .Some(imp) = objc.Imp.from_c_fn(MacCal.cal_observer_changed_cb()) else {
+        objc.dispose_class(move b)
+        return .None
+    }
+    let sel = objc.Runtime.sel_register(std.ffi.cstr_static("storeChanged:"))
+    if objc.add_method(mut b, sel, imp, "v@:@") is .Err(_) {
+        objc.dispose_class(move b)
+        return .None
+    }
+    .Some(objc.register_class(move b))
+}
+
+@target(os: "macos")
+@c_fn("hex_mac_cal_init")
+pub fn mac_cal_init(_ctx: Option<std.ffi.Ptr<u8>>) {
+    provide { std.Unsafe, MacObjc, MacCal, objc.Runtime, objc.TryRuntime, objc.ArcRuntime, objc.DarwinArc } {
+        let .Some(mem) = MacObjc.calloc_words(CAL_WORDS, 8) else { return }
+        let lock_cls = MacObjc.cls_lock()
+        mem.write_at(CAL_GRANTED_LOCK, mac_new_retained_raw(lock_cls))
+        mem.write_at(CAL_STORE_LOCK, mac_new_retained_raw(lock_cls))
+        mem.write_at(CAL_COUNT_LOCK, mac_new_retained_raw(lock_cls))
+        let q_raw = match MacObjc.dispatch_queue_create(std.ffi.cstr_static("hex.calendar.queue"), .None) {
+            .Some(q) => q.raw()
+            .None => 0
+        }
+        mem.write_at(CAL_QUEUE, q_raw)
+        MacCal.calendar_slot().write_at(1, mem.raw())
+    }
+}
+
+priv fn cal_state() -> Option<std.ffi.MutPtr<u64>> needs { std.Unsafe, MacObjc, MacCal } {
+    let slot = MacCal.calendar_slot()
+    MacObjc.dispatch_once_f(slot, .None, MacCal.cal_init_cb())
+    let raw = slot.read_at(1)
+    if raw == 0 { .None } else { .Some(std.ffi.MutPtr.from_raw<u64>(raw)) }
+}
+
+/// Caller must hold `CAL_STORE_LOCK`.
+priv fn cal_ensure_store_locked(st: std.ffi.MutPtr<u64>) -> u64 needs { std.Unsafe, MacObjc, MacCal, objc.ObjcArc } {
+    let cur = st.read_at(CAL_STORE)
+    if cur != 0 { return cur }
+    let created = mac_new_retained_raw(MacCal.cls_event_store())
+    st.write_at(CAL_STORE, created)
+    created
+}
+
+priv fn cal_register_observer_locked(st: std.ffi.MutPtr<u64>, store_raw: u64) needs { std.Unsafe, MacObjc, MacCal, objc.Runtime, objc.ClassRuntime, objc.AutoreleasePool, objc.ObjcArc } {
+    let .Some(cls) = cal_observer_class() else { return }
+    let .Some(iv) = objc.class_ivar(cls, "_state") else { return }
+    let obs_raw = mac_new_retained_raw(cls)
+    if obs_raw == 0 { return }
+    let notif_raw = MacCal.store_changed_notif_slot().read()
+    let .Some(center) = MacCal.default_center(MacCal.cls_notif_center()) else {
+        MacObjc.release_ptr(std.ffi.Ptr.from_raw<u8>(obs_raw))
+        return
+    }
+    defer objc.end_autoreleased(move center)
+    if notif_raw == 0 {
+        MacObjc.release_ptr(std.ffi.Ptr.from_raw<u8>(obs_raw))
+        return
+    }
+    let sel = objc.Runtime.sel_register(std.ffi.cstr_static("storeChanged:"))
+    objc.with_receiver<()>(std.ffi.Ptr.from_raw<u8>(obs_raw)) { obs =>
+        objc.ivar_set<u64, objc.AnyObj>(obs, iv, st.raw())
+        objc.with_receiver<()>(std.ffi.Ptr.from_raw<u8>(notif_raw)) { name =>
+            objc.with_receiver<()>(std.ffi.Ptr.from_raw<u8>(store_raw)) { store =>
+                MacCal.add_observer(center, obs, sel, name, store)
+            }
+        }
+    }
+    st.write_at(CAL_OBSERVER, obs_raw)
+}
+
+priv fn cal_start_observing(st: std.ffi.MutPtr<u64>, resetting: bool) needs { std.Unsafe, MacObjc, MacCal, objc.Runtime, objc.ClassRuntime, objc.AutoreleasePool, objc.ObjcArc } {
+    let slk = st.read_at(CAL_STORE_LOCK)
+    mac_nslock_lock(slk)
+    defer mac_nslock_unlock(slk)
+    let store_raw = cal_ensure_store_locked(st)
+    if store_raw == 0 { return }
+    let had_obs = st.read_at(CAL_OBSERVER) != 0
+    let did_reset = false
+    if !had_obs || resetting {
+        objc.with_receiver<()>(std.ffi.Ptr.from_raw<u8>(store_raw)) { store =>
+            MacCal.store_reset(store)
+        }
+        did_reset = true
+    }
+    if !had_obs {
+        cal_register_observer_locked(st, store_raw)
+    }
+    if did_reset {
+        cal_bump_change_count(st)
+    }
+}
+
+priv fn cal_auth_impl(st: std.ffi.MutPtr<u64>) -> u64 needs { std.Unsafe, MacObjc, MacCal } {
+    let status = MacCal.auth_status(MacCal.cls_event_store(), EK_ENTITY_TYPE_EVENT)
+    let glk = st.read_at(CAL_GRANTED_LOCK)
+    if status != EK_AUTH_NOT_DETERMINED {
+        mac_nslock_lock(glk)
+        st.write_at(CAL_GRANTED_HERE, 0)
+        mac_nslock_unlock(glk)
+        return calendar_status_code(status)
+    }
+    mac_nslock_lock(glk)
+    let granted = st.read_at(CAL_GRANTED_HERE) != 0
+    mac_nslock_unlock(glk)
+    if granted { 3 } else { 0 }
+}
+
+@target(os: "macos")
+@c_fn("hex_mac_cal_access_done")
+pub fn mac_cal_access_done(state_addr: u64, granted: u8) {
+    if state_addr == 0 { return }
+    provide { std.Unsafe, MacObjc, MacCal, objc.Runtime, objc.ClassRuntime, objc.TryRuntime, objc.ArcRuntime, objc.DarwinArc, objc.DarwinAutoreleasePool } {
+        let st = std.ffi.MutPtr.from_raw<u64>(state_addr)
+        let ok = granted != 0u8
+        if ok {
+            objc.with_autorelease_pool<()>() {
+                cal_start_observing(st, true)
+            }
+        }
+        let glk = st.read_at(CAL_GRANTED_LOCK)
+        mac_nslock_lock(glk)
+        st.write_at(CAL_GRANTED_HERE, if ok { 1 } else { 0 })
+        mac_nslock_unlock(glk)
+    }
+}
+
+@target(os: "macos")
+@c_fn("hex_mac_cal_request_worker")
+pub fn mac_cal_request_worker(ctx: Option<std.ffi.Ptr<u8>>) {
+    let .Some(p) = ctx else { return }
+    let state_addr = p.raw()
+    provide { std.Unsafe, MacObjc, MacCal, objc.Runtime, objc.TryRuntime, objc.ArcRuntime, objc.DarwinArc, objc.DarwinAutoreleasePool, objc.BlockSys, objc.DarwinBlockRuntime } {
+        objc.with_autorelease_pool<()>() {
+            let st = std.ffi.MutPtr.from_raw<u64>(state_addr)
+            let slk = st.read_at(CAL_STORE_LOCK)
+            mac_nslock_lock(slk)
+            let store_raw = cal_ensure_store_locked(st)
+            mac_nslock_unlock(slk)
+            if store_raw == 0 { return () }
+            let blk = MacCal.mk_access_block() { granted, _err =>
+                MacCal.on_access_done(state_addr, granted)
+            }
+            defer objc.block_release(move blk)
+            objc.with_receiver<()>(std.ffi.Ptr.from_raw<u8>(store_raw)) { store =>
+                MacCal.request_full_access(store, blk)
+            }
+        }
+    }
+}
+
+priv fn cal_opt_str(move opt: Option<objc.Id<objc.AnyObj>>) -> str needs { MacObjc, objc.AutoreleasePool, objc.ObjcArc } {
+    let .Some(s) = opt else { return "" }
+    defer objc.end_autoreleased(move s)
+    mac_nsstring_to_str_lossy(s)
+}
+
+priv fn cal_visit_participant(p: objc.Id<objc.AnyObj>, mut declined: bool, mut names: Vec<str>) needs { MacObjc, MacCal, objc.AutoreleasePool, objc.ObjcArc } {
+    if MacCal.is_current_user(p) != 0u8 {
+        if MacCal.participant_status(p) == EK_PARTICIPANT_STATUS_DECLINED {
+            declined = true
+        }
+        return
+    }
+    let ptype = MacCal.participant_type(p)
+    if ptype == EK_PARTICIPANT_TYPE_ROOM || ptype == EK_PARTICIPANT_TYPE_RESOURCE { return }
+    let label = match MacCal.participant_name(p) {
+        .Some(nm) => {
+            defer objc.end_autoreleased(move nm)
+            mac_nsstring_to_str_lossy(nm)
+        }
+        .None => match MacObjc.url(p) {
+            .Some(u) => {
+                defer objc.end_autoreleased(move u)
+                calendar_strip_mailto(cal_opt_str(move MacCal.absolute_string(u)))
+            }
+            .None => ""
+        }
+    }
+    names.push(label)
+}
+
+priv fn cal_date_secs(move opt: Option<objc.Id<objc.AnyObj>>) -> f64 needs { MacCal, objc.AutoreleasePool } {
+    let .Some(d) = opt else { return 0.0 }
+    defer objc.end_autoreleased(move d)
+    MacCal.time_interval_1970(d)
+}
+
+priv fn cal_event_row(ev: objc.Id<objc.AnyObj>, order: u64) -> CalendarTsvRow needs { MacObjc, MacCal, objc.AutoreleasePool, objc.ObjcArc } {
+    let declined = false
+    let names: Vec<str> = []
+    if MacCal.attendees(ev) is .Some(atts) {
+        defer objc.end_autoreleased(move atts)
+        let n = MacObjc.array_count(atts)
+        for i in 0..n {
+            let .Some(p) = MacObjc.array_at(atts, i) else { continue }
+            defer objc.end_autoreleased(move p)
+            cal_visit_participant(p, mut declined, mut names)
+        }
+    }
+    if MacCal.organizer(ev) is .Some(org) {
+        defer objc.end_autoreleased(move org)
+        cal_visit_participant(org, mut declined, mut names)
+    }
+    let eid = match MacCal.event_id(ev) {
+        .Some(s) => {
+            defer objc.end_autoreleased(move s)
+            mac_nsstring_to_str_lossy(s)
+        }
+        .None => cal_opt_str(move MacCal.item_id(ev))
+    }
+    let url = match MacObjc.url(ev) {
+        .Some(u) => {
+            defer objc.end_autoreleased(move u)
+            cal_opt_str(move MacCal.absolute_string(u))
+        }
+        .None => calendar_url_from_notes(cal_opt_str(move MacCal.notes(ev)))
+    }
+    let start_secs = cal_date_secs(move MacCal.start_date(ev))
+    let end_secs = cal_date_secs(move MacCal.end_date(ev))
+    let title = cal_opt_str(move MacCal.title(ev))
+    let location = cal_opt_str(move MacCal.location(ev))
+    let line = calendar_format_line(
+        eid,
+        title,
+        calendar_round_ms(start_secs),
+        calendar_round_ms(end_secs),
+        CalendarEventFlags {
+            all_day: MacCal.is_all_day(ev) != 0u8,
+            is_free: MacCal.availability(ev) == EK_AVAILABILITY_FREE,
+            is_canceled: MacObjc.status(ev) == EK_STATUS_CANCELED,
+            declined,
+        },
+        url,
+        location,
+        names.view_of(),
+    )
+    CalendarTsvRow { start_secs, order, line }
+}
+
+priv fn cal_collect_events(st: std.ffi.MutPtr<u64>, from_ms: i64, to_ms: i64) -> Vec<CalendarTsvRow> needs { std.Unsafe, MacObjc, MacCal, objc.AutoreleasePool, objc.ObjcArc } {
+    let slk = st.read_at(CAL_STORE_LOCK)
+    mac_nslock_lock(slk)
+    defer mac_nslock_unlock(slk)
+    let store_raw = cal_ensure_store_locked(st)
+    if store_raw == 0 { return [] }
+    let date_cls = MacCal.cls_date()
+    let .Some(start) = MacCal.date_from_epoch(date_cls, from_ms.to_f64() / 1000.0) else { return [] }
+    defer objc.end_autoreleased(move start)
+    let .Some(end) = MacCal.date_from_epoch(date_cls, to_ms.to_f64() / 1000.0) else { return [] }
+    defer objc.end_autoreleased(move end)
+    let events_opt = objc.with_receiver<Option<objc.Id<objc.AnyObj>>>(std.ffi.Ptr.from_raw<u8>(store_raw)) { store =>
+        let .Some(pred) = MacCal.predicate_for_events(store, start, end, .None) else { return .None }
+        defer objc.end_autoreleased(move pred)
+        MacCal.events_matching(store, pred)
+    }
+    let .Some(events) = events_opt else { return [] }
+    defer objc.end_autoreleased(move events)
+    let count = MacObjc.array_count(events)
+    let rows: Vec<CalendarTsvRow> = Vec.with_capacity(count)
+    for i in 0..count {
+        let .Some(ev) = MacObjc.array_at(events, i) else { continue }
+        defer objc.end_autoreleased(move ev)
+        rows.push(cal_event_row(ev, i))
+    }
+    rows
+}
+
+@target(os: "macos")
+@export("hex_mac_calendar_auth")
+pub fn mac_calendar_auth() -> u64 {
+    provide { std.Unsafe, MacObjc, MacCal } {
+        let .Some(st) = cal_state() else { return 2 }
+        cal_auth_impl(st)
+    }
+}
+
+@target(os: "macos")
+@export("hex_mac_calendar_request_access")
+pub fn mac_calendar_request_access() -> u64 {
+    provide { std.Unsafe, MacObjc, MacCal, objc.MainQueueSys } {
+        let .Some(st) = cal_state() else { return 0 }
+        if cal_auth_impl(st) == 3 { return 1 }
+        let q_raw = st.read_at(CAL_QUEUE)
+        if q_raw == 0 { return 0 }
+        let q = std.ffi.Ptr.from_raw<objc.DispatchQueueRaw>(q_raw)
+        let ctx = std.ffi.Ptr.from_raw<u8>(st.raw())
+        if objc.dispatch_async_f(q, .Some(ctx), MacCal.cal_request_worker_cb()) { 1 } else { 0 }
+    }
+}
+
+@target(os: "macos")
+@export("hex_mac_calendar_change_count")
+pub fn mac_calendar_change_count() -> u64 {
+    provide { std.Unsafe, MacObjc, MacCal, objc.Runtime, objc.ClassRuntime, objc.TryRuntime, objc.ArcRuntime, objc.DarwinArc, objc.DarwinAutoreleasePool } {
+        let .Some(st) = cal_state() else { return 0 }
+        if cal_auth_impl(st) != 3 { return 0 }
+        objc.with_autorelease_pool<()>() { cal_start_observing(st, false) }
+        cal_read_change_count(st)
+    }
+}
+
+@target(os: "macos")
+@export("hex_mac_calendar_events")
+pub fn mac_calendar_events(from_ms: i64, to_ms: i64, mut out: [u8]) -> u64 {
+    if out.is_empty() || from_ms < 0 || to_ms < 0 || from_ms >= to_ms { return 0 }
+    provide { std.Unsafe, MacObjc, MacCal, objc.Runtime, objc.ClassRuntime, objc.TryRuntime, objc.ArcRuntime, objc.DarwinArc, objc.DarwinAutoreleasePool } {
+        let .Some(st) = cal_state() else { return 0 }
+        if cal_auth_impl(st) != 3 { return 0 }
+        let rows = objc.with_autorelease_pool<Vec<CalendarTsvRow>>() {
+            cal_start_observing(st, false)
+            cal_collect_events(st, from_ms, to_ms)
+        }
+        calendar_pack_lines(mut rows, mut out)
+    }
+}
+
+// ---- Safe http/https URL opener (`hex_mac_open_url`) ----
+
+priv fn open_url_with_workspace(u: objc.Id<objc.AnyObj>) needs { MacObjc, objc.AutoreleasePool } {
+    let .Some(ws) = MacObjc.shared_workspace(MacObjc.cls_workspace()) else { return }
+    defer objc.end_autoreleased(move ws)
+    let _ = MacObjc.open_url(ws, u)
+}
+
+@target(os: "macos")
+@c_fn("hex_mac_open_url_main")
+pub fn mac_open_url_main(ctx: Option<std.ffi.Ptr<u8>>) {
+    let .Some(p) = ctx else { return }
+    provide { std.Unsafe, MacObjc, objc.Runtime, objc.DarwinAutoreleasePool } {
+        defer MacObjc.release_ptr(p)
+        objc.with_autorelease_pool<()>() {
+            objc.with_receiver<()>(p) { u => open_url_with_workspace(u) }
+        }
+    }
+}
+
+priv fn open_url_impl(raw: str) -> u64 needs { MacObjc, MacCal, objc.AutoreleasePool, objc.MainThreadSys, objc.MainQueueSys } {
+    let .Some(ns) = mac_nsstring(raw) else { return 0 }
+    defer objc.end_autoreleased(move ns)
+    let .Some(u) = MacCal.url_with_string(MacCal.cls_url(), ns) else { return 0 }
+    defer objc.end_autoreleased(move u)
+    let .Some(host) = MacCal.url_host(u) else { return 0 }
+    defer objc.end_autoreleased(move host)
+    if MacObjc.length(host) == 0 { return 0 }
+    let .Some(scheme_ns) = MacCal.url_scheme(u) else { return 0 }
+    defer objc.end_autoreleased(move scheme_ns)
+    let .Some(scheme_raw) = MacObjc.utf8_str(scheme_ns) else { return 0 }
+    let scheme = mac_ascii_lower(scheme_raw)
+    if scheme != "https" && scheme != "http" { return 0 }
+    if objc.MainThreadSys.pthread_main_np() != 0i32 {
+        open_url_with_workspace(u)
+        return 1
+    }
+    let .Some(kept) = MacObjc.retain_to_ptr(u) else { return 0 }
+    if !objc.dispatch_async_main_f(.Some(kept), MacCal.open_url_main_cb()) {
+        MacObjc.release_ptr(kept)
+        return 0
+    }
+    1
+}
+
+@target(os: "macos")
+@export("hex_mac_open_url")
+pub fn mac_open_url(url: [u8]) -> u64 {
+    if url.is_empty() || has_nul_byte(url) { return 0 }
+    let .Some(s) = slice_to_str_exact(url, url.len()) else { return 0 }
+    provide { MacObjc, MacCal, objc.Runtime, objc.DarwinAutoreleasePool, objc.MainThreadSys, objc.MainQueueSys } {
+        objc.with_autorelease_pool<u64>() { open_url_impl(s) }
+    }
+}

@@ -1,0 +1,495 @@
+/// Persistent settings loaded at launch and edited by the companion.
+namespace hex
+
+priv const DEFAULT_TYPING_WPM: u32 = 45
+priv const MAX_TYPING_WPM: u64 = 10_000
+
+/// Mutable live settings the companion window edits (persisted in SQLite).
+priv struct LiveSettings {
+    binding: HotkeyBinding
+    matcher: HotkeyMatcher
+    pending_click: Option<PendingClick> = .None
+    recorder: HotkeyRecorder
+    recording_slot: ShortcutSlot = ShortcutSlot.Primary
+    mod_mask: u32 = 0
+    shortcut_key_down: bool = false
+    user_streaming: bool
+    live_preview: bool = false
+    hud_visible: bool = true
+    live_words_available: bool = true
+    live_words_rim: LiveWordsRim = LiveWordsRim.Sanguine
+    hud_hovering_pill: bool = false
+    model_path: str
+    model_label: str
+    home_dir: str
+    hex_data_dir: str = ""
+    hex_models_dir: str = ""
+    temp_dir: str = ""
+    blood_hex_home: str = ""
+    db_path: str = ""
+    app_name: str = "Blood Hex"
+    retention: HistoryRetention = HistoryRetention.Forever
+    cleanup_available: bool = false
+    download: ModelDownloadSnap = ModelDownloadSnap {}
+    updater: UpdaterSnap = UpdaterSnap {}
+    cleanup_enabled: bool = true
+    login_available: bool = false
+    login_enabled: bool = false
+    login_sync_pending: bool = false
+    login_init_done: bool = false
+    login_checked_ns: u64 = 0
+    perms: PermissionsSnap = PermissionsSnap {}
+    perms_checked_ns: u64 = 0
+    next_hotkey_retry_ns: u64 = 0
+    /// Smoothed input peak for the Microphone row meter, and the bar count last drawn.
+    mic_level: f32 = 0.0
+    mic_bars_drawn: u64 = 0
+    last_model_state: AsrReadyState = AsrReadyState.Loading
+    auto_submit_mask: u32 = AUTO_SUBMIT_DEFAULT_MASK
+    auto_submit_extra: Vec<str> = []
+    paste_last_binding: Option<HotkeyBinding> = .Some(HotkeyBinding.paste_last_default())
+    cancel_binding: Option<HotkeyBinding> = .None
+    sfx: SfxSet = SfxSet { preset: SfxPreset.Off }
+    sfx_volume: f32 = 0.65f32
+    sounds_dir: str = ""
+    media_policy: MediaPolicy = MediaPolicy.DoNothing
+    silent_gate: bool = false
+    secure_input_active: bool = false
+    model_lang: str = "auto"
+    compute_device: ComputeDevice = ComputeDevice.Auto
+    asr_max_audio_ms: u64 = 0
+    commands_enabled: bool = true
+    spoken_symbols_enabled: bool = false
+    stop_phrase_enabled: bool = false
+    stop_phrase_text: str = DEFAULT_STOP_PHRASE
+    dictation_transform: str = ""
+    stop_detector: StopPhraseDetector = StopPhraseDetector.new()
+    stop_phrase_armed_gen: Option<u64> = .None
+    stop_phrase_armed_text: str = ""
+    pause: ShortcutPauseMachine = ShortcutPauseMachine.new()
+    held_keys: HeldKeyTracker = HeldKeyTracker.new()
+    caps_lock_dictation: bool = false
+    middle_mouse_dictation: bool = false
+    aux: AuxTriggerState = AuxTriggerState {}
+    hk_wake: HotkeyWakeFilter = HotkeyWakeFilter {}
+    hk_swallow: HotkeySwallowChords = HotkeySwallowChords {}
+    ax_continuation_enabled: bool = true
+    snippets: Vec<VoiceSnippet> = []
+    recordings_dir: str = ""
+    save_audio_enabled: bool = false
+    avoid_bt_hfp: bool = true
+    keep_mic_open: bool = true
+    hex_import_available: bool = false
+    screen_vocab_enabled: bool = true
+    app_modes_enabled: bool = true
+    typing_wpm: u32 = DEFAULT_TYPING_WPM
+    labs: LabsSettings = LabsSettings {}
+    labs_texts: LabsTexts = LabsTexts {}
+    last_activity_ns: u64 = 0
+    start_app_bundle: str = ""
+    return_deadline_ns: u64 = 0
+    hud_hidden_since_ns: u64 = 0
+}
+
+priv fn load_bool_setting(mut db: bsqlite.Database, key: str, default_val: bool) -> bool needs { std.sys.Fs } {
+    match load_text_setting(mut db, key) {
+        .Some(v) => {
+            let t = v.trim()
+            if t == "1" || t == "true" || t == "yes" || t == "on" { true }
+            else if t == "0" || t == "false" || t == "no" || t == "off" { false }
+            else { default_val }
+        }
+        .None => default_val
+    }
+}
+
+priv fn load_hotkey_binding(mut db: bsqlite.Database, cli_hotkey: Option<HotkeyBinding>) -> HotkeyBinding needs { std.sys.Fs } {
+    if cli_hotkey is .Some(b) { return b }
+    match load_text_setting(mut db, "hotkey") {
+        .Some(name) => HotkeyBinding.from_preset(name) ?? HotkeyBinding.default()
+        .None => HotkeyBinding.default()
+    }
+}
+
+priv fn load_scope_style(mut db: bsqlite.Database, cli: Option<ScopeStyle>) -> ScopeStyle needs { std.sys.Fs } {
+    if cli is .Some(s) { return s }
+    match load_text_setting(mut db, "scope") {
+        .Some(v) => ScopeStyle.from_str(v) ?? ScopeStyle.HexPearl
+        .None => ScopeStyle.HexPearl
+    }
+}
+
+priv fn load_anchor_pref(mut db: bsqlite.Database) -> Option<HudAnchor> needs { std.sys.Fs } {
+    match load_text_setting(mut db, "anchor") {
+        .Some(v) => normalize_anchor_for_os(HudAnchor.from_setting(v))
+        .None => .None
+    }
+}
+
+/// Persists one string setting, returning `false` on database failure.
+priv fn try_set_setting(mut db: bsqlite.Database, key: str, val: str) -> bool needs { std.sys.Fs } {
+    match (try history_set_setting(mut db, key, val)) { .Ok(_) => true, .Err(_) => false }
+}
+
+priv fn save_setting_quiet(mut db: bsqlite.Database, key: str, val: str) needs { std.sys.Fs } {
+    let _ = try_set_setting(mut db, key, val)
+}
+
+/// A persisted string setting (`.None` when unset or unreadable).
+priv fn load_text_setting(mut db: bsqlite.Database, key: str) -> Option<str> needs { std.sys.Fs } {
+    (try history_get_setting(mut db, key)).ok() ?? .None
+}
+
+/// Loads persisted auto-submit apps (defaults to OpenCode Rune ON when unset).
+priv fn load_hud_motion(mut db: bsqlite.Database) -> HudMotionPreset needs { std.sys.Fs } {
+    match load_text_setting(mut db, "hud_motion") {
+        .Some(s) => HudMotionPreset.from_slug(s) ?? HudMotionPreset.GlassSonar
+        .None => HudMotionPreset.GlassSonar
+    }
+}
+
+priv fn load_live_words_rim(mut db: bsqlite.Database) -> LiveWordsRim needs { std.sys.Fs } {
+    match load_text_setting(mut db, "live_words_rim") {
+        .Some(s) => LiveWordsRim.from_slug(s) ?? LiveWordsRim.default()
+        .None => LiveWordsRim.default()
+    }
+}
+
+/// Default `live_preview` when unset in SQLite: on for a fresh install (before a model is
+/// downloaded) and for streaming-capable models; off for `--no-model` or offline-only models.
+priv fn default_live_preview(no_model: bool, model_path: str) -> bool {
+    !no_model && (model_path.len() == 0 || model_family_streams(model_family_from_name(model_path)))
+}
+
+priv fn load_hud_height(mut db: bsqlite.Database) -> f32 needs { std.sys.Fs } {
+    match load_text_setting(mut db, "hud_height") {
+        .Some(s) => clamp_pill_height(parse_f32_checked(s) ?? 28.0)
+        .None => 28.0
+    }
+}
+
+priv fn load_typing_wpm(mut db: bsqlite.Database) -> u32 needs { std.sys.Fs } {
+    let .Some(raw) = load_text_setting(mut db, "typing_wpm") else { return DEFAULT_TYPING_WPM }
+    match parse_u64_opt(raw.trim()) {
+        .Some(v) if v <= MAX_TYPING_WPM => v.to_u32()
+        _ => DEFAULT_TYPING_WPM
+    }
+}
+
+priv fn load_auto_submit_apps(mut db: bsqlite.Database) -> (u32, Vec<str>) needs { std.sys.Fs } {
+    match load_text_setting(mut db, "auto_submit_apps") {
+        .Some(raw) => auto_submit_decode(raw)
+        .None => (AUTO_SUBMIT_DEFAULT_MASK, [])
+    }
+}
+
+/// Applies the saved retention window at startup.
+priv fn load_retention(mut db: bsqlite.Database, recordings_dir: str) -> HistoryRetention needs { hex_host.AsrHost, std.sys.Fs, std.sys.Stdio } {
+    let r = HistoryRetention.from_slug(load_text_setting(mut db, "history_retention") ?? "forever")
+    prune_history(mut db, r, recordings_dir)
+    r
+}
+
+/// Returns the resolved shared Hex data directory (honoring env overrides captured at launch).
+priv fn live_hex_data_dir(ls: LiveSettings) -> str {
+    if ls.hex_data_dir.len() > 0 { ls.hex_data_dir.clone() } else { shared_hex_data_dir(ls.home_dir) }
+}
+
+/// Returns the resolved shared Hex models directory (honoring env overrides captured at launch).
+priv fn live_hex_models_dir(ls: LiveSettings) -> str {
+    if ls.hex_models_dir.len() > 0 { ls.hex_models_dir.clone() } else { shared_models_dir(ls.home_dir) }
+}
+
+@derive(Copy)
+priv struct LiveStartupFlags {
+    model_pinned: bool
+    no_model: bool
+    shader_pending: bool
+    cleanup_available: bool
+    /// When true, resolve shared Hex data/models dirs from process env (APPDATA, LOCALAPPDATA,
+    /// XDG_DATA_HOME, HEX_APPLICATION_SUPPORT_DIR). Tests leave this false to stay inside `home_dir`.
+    use_env_hex_dirs: bool = false
+}
+
+/// Resolves the effective Blood Hex state directory: explicit `BLOOD_HEX_HOME` when set,
+/// otherwise `db_path`'s parent directory (e.g. `--db <home>/history.sqlite`).
+/// Preserves a non-empty `BLOOD_HEX_HOME` verbatim (matching `resolve_db_path` and `scripts/run.sh`).
+priv fn resolve_blood_hex_home(env_home: str, db_path: str) -> str {
+    if env_home.len() > 0 { return env_home.clone() }
+    if db_path.len() > 0 { return path_dirname(db_path) }
+    ""
+}
+
+/// Resolves the model pick, loads persisted startup settings, and builds the initial HUD state.
+priv fn load_live_startup_settings(
+    mut db: bsqlite.Database,
+    cli_model_path: str,
+    home_dir: str,
+    db_path: str,
+    cli_hotkey: Option<HotkeyBinding>,
+    cli_scope: Option<ScopeStyle>,
+    resources: str,
+    flags: LiveStartupFlags,
+) -> (str, LiveSettings, LiveHudState) needs { hex_host.AsrHost, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let model_pinned = flags.model_pinned
+    let no_model = flags.no_model
+    let shader_pending = flags.shader_pending
+    let cleanup_available = flags.cleanup_available
+    let blood_hex_home = resolve_blood_hex_home(env_or("BLOOD_HEX_HOME", ""), db_path)
+    let hex_data_dir = if flags.use_env_hex_dirs { shared_hex_data_dir_env() } else { shared_hex_data_dir(home_dir) }
+    let hex_models_dir = if flags.use_env_hex_dirs { shared_models_dir_env() } else { shared_models_dir(home_dir) }
+    let temp_dir = std.sys.temp_dir()
+    // The companion's saved model pick wins unless the CLI / env pinned one (and it still exists).
+    let model_path: str = cli_model_path.clone()
+    if !model_pinned && load_text_setting(mut db, "model_path") is .Some(saved) {
+        let exists: bool = try {
+            let _ = std.sys.Fs.stat(saved)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        if exists { model_path = saved }
+    }
+    // A fresh installation may only have Cohere in Hex's model folder, or no model yet.
+    // Never override an explicit model or an existing file.
+    if !no_model && !model_pinned {
+        let present = try {
+            let _ = std.sys.Fs.stat(model_path)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        if !present {
+            let catalog = discover_catalog_models_in(hex_models_dir, blood_hex_home, model_path)
+            for m in catalog {
+                if m.family is .Parakeet || m.family is .Cohere {
+                    model_path = m.path.clone()
+                    present = true
+                    if m.family is .Parakeet { break }
+                }
+            }
+            if !present { model_path = "" }
+        }
+    }
+    let binding = load_hotkey_binding(mut db, cli_hotkey)
+    let recordings_dir = recordings_dir_for_db(db_path)
+    let (as_mask, as_extra) = load_auto_submit_apps(mut db)
+    let ls = LiveSettings {
+        binding,
+        matcher: HotkeyMatcher.new(binding),
+        recorder: HotkeyRecorder.new(),
+        user_streaming: load_bool_setting(mut db, "streaming", false),
+        live_preview: load_bool_setting(mut db, "live_preview", default_live_preview(no_model, model_path)),
+        hud_visible: load_bool_setting(mut db, "hud_visible", true),
+        live_words_rim: load_live_words_rim(mut db),
+        model_path: model_path.clone(),
+        model_label: path_basename(model_path),
+        home_dir: home_dir.clone(),
+        hex_data_dir,
+        hex_models_dir,
+        temp_dir,
+        blood_hex_home,
+        db_path: db_path.clone(),
+        retention: load_retention(mut db, recordings_dir),
+        cleanup_available,
+        cleanup_enabled: load_bool_setting(mut db, "cleanup_enabled", true),
+        auto_submit_mask: as_mask,
+        auto_submit_extra: as_extra,
+        paste_last_binding: match load_text_setting(mut db, "paste_last_hotkey") { .Some(v) => parse_paste_last_setting(v), .None => .Some(HotkeyBinding.paste_last_default()) },
+        cancel_binding: match load_text_setting(mut db, "cancel_hotkey") { .Some(v) => parse_optional_hotkey_setting(v), .None => .None },
+        sfx_volume: 0.65f32,
+        sounds_dir: sfx_resolve_sounds_dir(resources),
+        media_policy: match load_text_setting(mut db, "while_dictating_media") {
+            .Some(v) => MediaPolicy.from_slug(v) ?? MediaPolicy.DoNothing
+            .None => MediaPolicy.DoNothing
+        },
+        silent_gate: env_or("BLOOD_HEX_SILENT", "") == "1",
+        model_lang: load_text_setting(mut db, "model_lang") ?? "auto",
+        compute_device: match load_text_setting(mut db, "compute_device") {
+            .Some(v) => ComputeDevice.from_slug(v) ?? ComputeDevice.Auto
+            .None => ComputeDevice.Auto
+        },
+        commands_enabled: load_bool_setting(mut db, "commands_enabled", true),
+        spoken_symbols_enabled: load_bool_setting(mut db, "spoken_symbols_enabled", false),
+        stop_phrase_enabled: load_bool_setting(mut db, "stop_phrase_enabled", false),
+        caps_lock_dictation: load_bool_setting(mut db, "caps_lock_dictation", false),
+        middle_mouse_dictation: load_bool_setting(mut db, "middle_mouse_dictation", false),
+        stop_phrase_text: match load_text_setting(mut db, "stop_phrase_text") { .Some(v) => stop_phrase_accepted(v), .None => DEFAULT_STOP_PHRASE.clone() },
+        dictation_transform: load_text_setting(mut db, "dictation_transform") ?? "",
+        ax_continuation_enabled: load_bool_setting(mut db, "ax_continuation_enabled", true),
+        snippets: match load_text_setting(mut db, "snippets") {
+            .Some(raw) => parse_snippets_setting(raw)
+            .None => []
+        },
+        recordings_dir: recordings_dir.clone(),
+        save_audio_enabled: load_bool_setting(mut db, "save_audio", false),
+        avoid_bt_hfp: load_bool_setting(mut db, "avoid_bt_hfp", true),
+        keep_mic_open: load_bool_setting(mut db, "keep_mic_open", true),
+        screen_vocab_enabled: load_bool_setting(mut db, "screen_vocab_enabled", true),
+        app_modes_enabled: load_bool_setting(mut db, "app_modes_enabled", true),
+        typing_wpm: load_typing_wpm(mut db),
+    }
+    ls.hex_import_available = hex_import_source_exists(live_hex_data_dir(ls))
+    let (labs, labs_texts) = load_labs_settings(mut db)
+    ls.labs = labs
+    ls.labs_texts = labs_texts
+    ls.matcher.cancel_any_mode = ls.labs.cancel_any_mode
+    let preset = SfxPreset.from_slug(load_text_setting(mut db, "sfx_preset") ?? "off") ?? SfxPreset.Off
+    ls.sfx = SfxSet.load(ls.sounds_dir, preset, ls.sfx_volume, ls.silent_gate)
+    let hs = LiveHudState {
+        shader_pending,
+        scope_style: load_scope_style(mut db, cli_scope),
+        motion_preset: load_hud_motion(mut db),
+        pill_height_pt: load_hud_height(mut db),
+        live_words_max_width: parse_live_words_width(load_text_setting(mut db, "live_words_max_width") ?? "") ?? LIVE_WORDS_DEFAULT_WIDTH,
+        live_words_rim: ls.live_words_rim,
+        anchor_pref: load_anchor_pref(mut db),
+        haptics_enabled: load_bool_setting(mut db, "haptics", true),
+    }
+    (model_path.clone(), ls, hs)
+}
+
+@derive(Copy, Eq, Show)
+priv struct LaunchWindowPolicy {
+    open_settings: bool
+    first_launch: bool
+    no_model: bool
+    has_model: bool
+    perms: PermissionsSnap
+}
+
+/// Opens Settings automatically on first launch or whenever required setup is incomplete.
+priv fn should_open_companion_on_launch(p: LaunchWindowPolicy) -> bool {
+    if p.open_settings || p.first_launch { return true }
+    if p.perms.missing_count() > 0 { return true }
+    !p.no_model && !p.has_model
+}
+
+priv fn is_first_launch(mut db: bsqlite.Database) -> bool needs { std.sys.Fs } {
+    load_text_setting(mut db, "first_launch_done") is .None
+        && load_text_setting(mut db, "hotkey") is .None
+        && load_text_setting(mut db, "model_path") is .None
+}
+
+/// Encodes a boolean setting as `"1"` or `"0"`.
+priv fn bool_setting_val(val: bool) -> str {
+    if val { "1" } else { "0" }
+}
+
+/// Persists a boolean setting as `"1"` or `"0"`, ignoring database errors.
+priv fn save_bool_setting(mut db: bsqlite.Database, key: str, val: bool) needs { std.sys.Fs } {
+    save_setting_quiet(mut db, key, bool_setting_val(val))
+}
+
+/// Reads a core boolean `LiveSettings` flag by its persisted setting key.
+priv fn get_live_bool_setting(ls: LiveSettings, key: str) -> Option<bool> {
+    if key == "live_preview" { .Some(ls.live_preview) }
+    else if key == "hud_visible" { .Some(ls.hud_visible) }
+    else if key == "cleanup_enabled" { .Some(ls.cleanup_enabled) }
+    else if key == "commands_enabled" { .Some(ls.commands_enabled) }
+    else if key == "spoken_symbols_enabled" { .Some(ls.spoken_symbols_enabled) }
+    else if key == "stop_phrase_enabled" { .Some(ls.stop_phrase_enabled) }
+    else if key == "caps_lock_dictation" { .Some(ls.caps_lock_dictation) }
+    else if key == "middle_mouse_dictation" { .Some(ls.middle_mouse_dictation) }
+    else if key == "ax_continuation_enabled" { .Some(ls.ax_continuation_enabled) }
+    else if key == "save_audio" { .Some(ls.save_audio_enabled) }
+    else if key == "avoid_bt_hfp" { .Some(ls.avoid_bt_hfp) }
+    else if key == "keep_mic_open" { .Some(ls.keep_mic_open) }
+    else if key == "screen_vocab_enabled" { .Some(ls.screen_vocab_enabled) }
+    else if key == "app_modes_enabled" { .Some(ls.app_modes_enabled) }
+    else { .None }
+}
+
+/// Applies an in-memory core boolean `LiveSettings` flag (and resets paired transient state).
+/// Returns `true` when `key` matched a pure flag; `live_preview` and `avoid_bt_hfp` have host effects.
+priv fn apply_live_bool_setting(mut ls: LiveSettings, key: str, enabled: bool) -> bool {
+    if key == "cleanup_enabled" { ls.cleanup_enabled = enabled }
+    else if key == "commands_enabled" { ls.commands_enabled = enabled }
+    else if key == "spoken_symbols_enabled" { ls.spoken_symbols_enabled = enabled }
+    else if key == "stop_phrase_enabled" {
+        ls.stop_phrase_enabled = enabled
+        ls.stop_detector.reset()
+    } else if key == "caps_lock_dictation" { ls.caps_lock_dictation = enabled }
+    else if key == "middle_mouse_dictation" {
+        ls.middle_mouse_dictation = enabled
+        if !enabled { ls.aux.reset_transient() }
+    } else if key == "ax_continuation_enabled" { ls.ax_continuation_enabled = enabled }
+    else if key == "save_audio" { ls.save_audio_enabled = enabled }
+    else if key == "screen_vocab_enabled" { ls.screen_vocab_enabled = enabled }
+    else if key == "app_modes_enabled" { ls.app_modes_enabled = enabled }
+    else { return false }
+    true
+}
+
+/// Applies a pure boolean setting, persists it quietly, and marks affected UI surfaces dirty.
+priv fn set_live_bool_setting(mut app: LiveRuntime, key: str, enabled: bool, mut db: bsqlite.Database) needs { std.sys.Fs } {
+    if !apply_live_bool_setting(mut app.settings, key, enabled) { return }
+    save_bool_setting(mut db, key, enabled)
+    if key == "cleanup_enabled" { app.menu.last_refresh_ns = 0 }
+    app.history.dirty = true
+}
+
+/// True while any feature actively needs the microphone input stream open.
+@budget(max_heap_allocs: 0)
+priv fn live_mic_active(app: LiveRuntime) -> bool {
+    let is_rec = app.machine.phase is .Recording || app.machine.phase is .ReleaseTail
+    let mtg_rec = app.meetings.menu_state is .Recording
+    let annot_rec = app.annot.phase is .Recording
+    let cap_mic_rec = cap_phase_rec_active(app.capture.phase) && app.capture.rec_hud_mic_on
+    audio_wants_mic(false, is_rec, mtg_rec, annot_rec, cap_mic_rec)
+}
+
+/// Updates `avoid_bt_hfp` in settings and audio pipeline, rebinding the default mic when idle.
+priv fn apply_live_avoid_bt_hfp(mut app: LiveRuntime, enabled: bool) needs { hex_host.AudioHost, hex_host.AsrHost } {
+    app.settings.avoid_bt_hfp = enabled
+    app.audio.avoid_bt_hfp = enabled
+    audio_on_avoid_bt_changed(mut app.audio, app.machine.is_active() || live_mic_active(app))
+}
+
+/// Updates `keep_mic_open` in settings and audio pipeline, releasing an idle mic immediately
+/// when disabled (re-opening when enabled is handled by the live tick or next `StartRequested`).
+priv fn apply_live_keep_mic_open(mut app: LiveRuntime, enabled: bool) needs { hex_host.AudioHost } {
+    app.settings.keep_mic_open = enabled
+    app.audio.keep_mic_open = enabled
+    if !enabled && !live_mic_active(app) && app.audio.handle != 0 {
+        audio_close_idle(mut app.audio)
+    }
+}
+
+/// Toggles Launch at Login, queueing the OS update and marking menu + companion dirty.
+priv fn toggle_live_login_item(mut app: LiveRuntime) needs { hex_host.PasteHost } {
+    let next = !app.settings.login_enabled
+    let _ = host_login_item_set(next)
+    app.settings.login_enabled = next
+    app.settings.login_sync_pending = true
+    app.menu.last_refresh_ns = 0
+    app.history.dirty = true
+}
+
+@derive(Copy)
+priv struct SfxApplyOptions {
+    persist: bool = true
+    preview_cue: bool = false
+}
+
+/// Loads `preset` into `app.settings.sfx`, optionally persists it and previews `.Start`.
+priv fn apply_live_sfx_preset(
+    mut app: LiveRuntime,
+    preset: SfxPreset,
+    options: SfxApplyOptions,
+    mut db: bsqlite.Database,
+) needs { hex_host.AudioHost, std.sys.Fs } {
+    let persist = options.persist
+    let preview_cue = options.preview_cue
+    app.settings.sfx = SfxSet.load(app.settings.sounds_dir, preset, app.settings.sfx_volume, app.settings.silent_gate)
+    if persist { save_setting_quiet(mut db, "sfx_preset", preset.slug()) }
+    if preview_cue && !(preset is .Off) { let _ = app.settings.sfx.play(.Start) }
+    app.menu.last_refresh_ns = 0
+    app.history.dirty = true
+}
+
+/// Selects input device `uid` (`""` for System Default) while idle and marks menu + companion dirty.
+priv fn select_live_mic(mut app: LiveRuntime, uid: str, mut db: bsqlite.Database) needs { hex_host.AudioHost, hex_host.AsrHost, std.sys.Fs } {
+    if app.machine.is_active() || live_mic_active(app) { return }
+    save_setting_quiet(mut db, "mic_uid", uid)
+    let _ = audio_select_device(mut app.audio, uid)
+    app.history.mic_uid = app.audio.device_uid.clone()
+    app.menu.last_refresh_ns = 0
+    app.history.dirty = true
+}

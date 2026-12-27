@@ -1,0 +1,564 @@
+/// Blood Hex CLI & daemon entry point:
+///   blood-hex [--hotkey option-auto|option|right-option|both-options|cmd-shift|fn]  Live menu-bar app + HUD
+///   blood-hex --transcribe-wav FILE [--stream] [--cpu]   Transcribe WAV via Parakeet Metal + DSP stats
+///   blood-hex --headless-render PNG [--showcase|--scope-options|--settings-view|--oscilloscope-view|--vocabulary-view|--icon-view|--history-view|--demo S --pointer X,Y|--scope S|--mode M --level L]
+///   blood-hex --headless-daemon --socket PATH            Zero-CUA offscreen Metal daemon
+///   blood-hex --history [QUERY] [--delete ID] [--db P]   Query/manage SQLite FTS5 dictation history
+///   blood-hex --setting KEY [VALUE] [--db P]             Read or update persisted setting
+///   blood-hex --version | --help
+namespace hex
+
+priv const HEX_VERSION: str = "0.1.0-blood"
+
+priv fn env_or(key: str, fallback: str) -> str needs { std.sys.Env } {
+    match std.sys.Env.var(key) {
+        .Some(v) => if v.len() > 0 { v } else { fallback.clone() }
+        .None => fallback.clone()
+    }
+}
+
+priv fn default_model_path() -> str needs { std.sys.Env } {
+    let models = shared_models_dir_env()
+    let fallback = if models.len() > 0 {
+        path_join(models, "parakeet-unified-en-0.6b-Q8_0.gguf")
+    } else {
+        "parakeet-unified-en-0.6b-Q8_0.gguf"
+    }
+    env_or("BLOOD_HEX_MODEL", fallback)
+}
+
+/// State directory for a run whose own executable is `exe_path`: an installed Release bundle
+/// (`/Applications/Blood Hex.app/Contents/MacOS/blood-hex`) keeps its SQLite history, recordings
+/// and `ctl.sock` in `~/.blood-hex`, while `Blood Hex Dev.app` and every CLI or test invocation
+/// stay isolated in `~/.blood-hex-dev`, so a Release install never collides with Dev. The rule
+/// matches the bundle directory rather than `/Applications`, so a Gatekeeper-translocated copy of
+/// the same Release build still lands there. Pure — no environment lookup and no filesystem, so
+/// the rule is testable with plain strings.
+///
+/// On Windows, installed release binaries under `versions\<ver>\`, `Program Files`, or
+/// `AppData\Local\Programs\{Blood Hex,BloodHex,Hex}` map to `.blood-hex`; `.build` and dev-named
+/// paths stay in `.blood-hex-dev`. `BLOOD_HEX_CHANNEL=release|dev` overrides path detection.
+priv fn is_windows_release_exe_path(exe_path: str) -> bool {
+    let low = std.text.lower(exe_path.replace("\\", "/"))
+    if !low.ends_with("/blood-hex.exe") && !low.ends_with("/hex.exe") { return false }
+    if low.contains("/.build/") || low.contains("/blood-hex-dev") || low.contains("/blood hex dev")
+        || low.contains("/bloodhexdev") || low.contains("/hex-dev") || low.contains("/hex dev") {
+        return false
+    }
+    low.contains("/versions/")
+        || low.contains("/program files/blood hex/")
+        || low.contains("/program files/bloodhex/")
+        || low.contains("/program files/hex/")
+        || low.contains("/program files (x86)/blood hex/")
+        || low.contains("/program files (x86)/bloodhex/")
+        || low.contains("/program files (x86)/hex/")
+        || low.contains("/appdata/local/programs/blood hex/")
+        || low.contains("/appdata/local/programs/bloodhex/")
+        || low.contains("/appdata/local/programs/hex/")
+}
+
+priv fn default_home_dir_for_exe_channel(home: str, exe_path: str, channel: str) -> str {
+    let ch = std.text.lower(channel.trim())
+    let is_release = if ch == "release" {
+        true
+    } else if ch == "dev" {
+        false
+    } else {
+        let is_mac_release = (exe_path.contains("/Blood Hex.app/Contents/MacOS/")
+            || exe_path.contains("/Hex.app/Contents/MacOS/"))
+            && !exe_path.contains("Dev.app")
+        is_mac_release || is_windows_release_exe_path(exe_path)
+    }
+    let leaf = if is_release { ".blood-hex" } else { ".blood-hex-dev" }
+    let flavor: std.path.PathFlavor = if home.contains("\\") {
+        .Windows
+    } else if home.starts_with("/") {
+        .Posix
+    } else {
+        std.path.host_flavor()
+    }
+    std.path.join_in(flavor, home, leaf)
+}
+
+priv fn default_home_dir_for_exe(home: str, exe_path: str) -> str {
+    default_home_dir_for_exe_channel(home, exe_path, "")
+}
+
+/// User-facing app name for the running bundle (`"Hex"` for `anomaly.hex`, else `"Blood Hex"`).
+priv fn hex_bundle_display_name(bundle_id: str) -> str {
+    if bundle_id == UPDATER_BUNDLE_ID { "Hex" } else { "Blood Hex" }
+}
+
+/// The running program's own path as the OS states it (`_NSGetExecutablePath` canonicalized on
+/// macOS), which is how a Release bundle launched through LaunchServices is told apart from
+/// `Blood Hex Dev.app` and from a bare CLI binary. An unreadable path answers `""`, keeping the
+/// Dev default rather than splitting state over a transient failure.
+priv fn exe_path() -> str needs { std.os.Libc } {
+    std.os.self_path() ?? ""
+}
+
+/// Resolves and creates the default DB directory lazily (never runs for `--help` / `--version`).
+priv fn resolve_db_path(explicit: Option<str>) -> Result<str, str> needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
+    if explicit is .Some(p) {
+        return .Ok(p.clone())
+    }
+    let env_home = env_or("BLOOD_HEX_HOME", "")
+    let dir = if env_home.len() > 0 {
+        env_home
+    } else {
+        let home = std.sys.home_dir() ?? ""
+        if home.len() == 0 {
+            return .Err("home directory (HOME/USERPROFILE) and BLOOD_HEX_HOME are unset; pass --db PATH explicitly")
+        }
+        default_home_dir_for_exe_channel(home, exe_path(), env_or("BLOOD_HEX_CHANNEL", ""))
+    }
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+    } catch {
+        std.sys.IoError { .. } => return .Err("failed to create state directory: ${dir}")
+    }
+    .Ok(path_join(dir, "history.sqlite"))
+}
+
+priv fn path_basename(path: str) -> str {
+    try { std.path.file_name_in(std.path.host_flavor(), path)? } catch { NotFound => path.clone() }
+}
+
+priv struct CliOptions {
+    listen: Option<ListenSource> = Option<ListenSource>.None
+    show_help: bool = false
+    show_version: bool = false
+    verbose: bool = false
+    use_stream: bool = false
+    use_gpu: bool = true
+    no_model: bool = false
+    preload: bool = false
+    showcase: bool = false
+    scope_options: bool = false
+    companion_pane: Option<WindowTab> = Option<WindowTab>.None
+    demo: CompanionDemo = CompanionDemo {}
+    open_settings: bool = false
+    cli_scope: Option<ScopeStyle> = Option<ScopeStyle>.None
+    daemon: bool = false
+    show_history: bool = false
+    model_path: Option<str> = Option<str>.None
+    explicit_db: Option<str> = Option<str>.None
+    wav_path: Option<str> = Option<str>.None
+    render_png: Option<str> = Option<str>.None
+    record_dir: Option<str> = Option<str>.None
+    record_scene: str = ""
+    record_frames: u64 = 0
+    record_fps: u64 = 60
+    sock_path: Option<str> = Option<str>.None
+    hist_query: str = ""
+    delete_id: Option<i64> = Option<i64>.None
+    setting_key: Option<str> = Option<str>.None
+    setting_val: Option<str> = Option<str>.None
+    mode: HudMode = HudMode.Listening
+    level: f32 = 0.68
+    live_text: str = ""
+    cli_hotkey: Option<HotkeyBinding> = Option<HotkeyBinding>.None
+    roundtrip_wav: Option<str> = Option<str>.None
+    meetings_args: Vec<str> = []
+    run_meetings_cli: bool = false
+    run_commands_cli: bool = false
+    commands_args: Vec<str> = []
+    import_hex: bool = false
+    import_hex_dir: Option<str> = Option<str>.None
+    run_mcp: bool = false
+    mcp_meetings_dir: Option<str> = Option<str>.None
+    run_annotate_cli: bool = false
+    annotate_args: Vec<str> = []
+    run_router_cli: bool = false
+    router_args: Vec<str> = []
+    run_vocab_cli: u8 = 0
+    vocab_args: Vec<str> = []
+    run_updater_cli: u8 = 0
+    updater_args: Vec<str> = []
+}
+
+priv fn need_arg(args: Vec<str>, mut i: u64, flag: str) -> Result<str, str> {
+    if i + 1 >= args.len() {
+        return .Err("flag ${flag} requires an argument")
+    }
+    i += 1
+    .Ok(args[i].clone())
+}
+
+/// Strictly parses CLI arguments; fails fast with a clear message on unknown flags or bad values.
+priv fn parse_cli_args(args: Vec<str>) -> Result<CliOptions, str> {
+    let o = CliOptions {}
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        if a == "--help" || a == "-h" {
+            o.show_help = true
+            return .Ok(o)
+        } else if a == "--version" || a == "-V" {
+            o.show_version = true
+            return .Ok(o)
+        } else if a == "--verbose" || a == "-v" {
+            o.verbose = true
+        } else if a == "--voice-pcm" {
+            let name = need_arg(args, mut i, a)?
+            if o.listen is .Some { return .Err("--voice-pcm specified twice") }
+            if name == "focus" {
+                o.listen = .Some(.Focus)
+            } else {
+                let .Some(mode) = listen_mode(name) else {
+                    return .Err("--voice-pcm expects standby, board, dictation, opencode or focus")
+                }
+                o.listen = .Some(.Fixed(mode))
+            }
+        } else if a == "--stream" {
+            o.use_stream = true
+        } else if a == "--cpu" {
+            o.use_gpu = false
+        } else if a == "--no-model" {
+            o.no_model = true
+        } else if a == "--preload" {
+            o.preload = true
+        } else if a == "--showcase" {
+            o.showcase = true
+        } else if a == "--scope-options" {
+            o.scope_options = true
+        } else if a == "--scope" {
+            let v = need_arg(args, mut i, a)?
+            match ScopeStyle.from_str(v) {
+                .Some(st) => o.cli_scope = .Some(st)
+                .None => return .Err("invalid --scope '${v}' (expected hex-pearl|hex-ember|ghost-matrix|silk-braid|horizon-line)")
+            }
+        } else if a == "--history-view" {
+            o.companion_pane = .Some(WindowTab.History)
+        } else if a == "--settings-view" {
+            o.companion_pane = .Some(WindowTab.General)
+        } else if a == "--oscilloscope-view" {
+            o.companion_pane = .Some(WindowTab.AppIcon)
+        } else if a == "--icon-view" {
+            o.companion_pane = .Some(WindowTab.AppIcon)
+        } else if a == "--vocabulary-view" {
+            o.companion_pane = .Some(WindowTab.Vocabulary)
+        } else if a == "--meetings-view" {
+            o.companion_pane = .Some(WindowTab.Meetings)
+        } else if a == "--captures-view" {
+            o.companion_pane = .Some(WindowTab.Captures)
+        } else if a == "--modes" { o.companion_pane = .Some(WindowTab.Modes)
+        } else if a == "--labs-view" { o.companion_pane = .Some(WindowTab.Labs)
+        } else if a == "mcp" || a == "--mcp" {
+            o.run_mcp = true
+            let k = i + 1
+            while k < args.len() {
+                let ma = args[k]
+                if ma == "--meetings-dir" {
+                    let v = need_arg(args, mut k, ma)?
+                    o.mcp_meetings_dir = .Some(v)
+                } else if ma == "--db" {
+                    let v = need_arg(args, mut k, ma)?
+                    o.explicit_db = .Some(v)
+                } else {
+                    return .Err("unknown mcp argument '${ma}' (expected --meetings-dir PATH | --db PATH)")
+                }
+                k += 1
+            }
+            return .Ok(o)
+        } else if a == "vocab" || a == "modes" || a == "api" {
+            o.run_vocab_cli = if a == "api" { 3u8 } else if a == "modes" { 2u8 } else { 1u8 }
+            let k = i + 1
+            while k < args.len() {
+                if args[k] == "--db" && k + 1 < args.len() {
+                    k += 1
+                    o.explicit_db = .Some(args[k].clone())
+                } else { o.vocab_args.push(args[k].clone()) }
+                k += 1
+            }
+            return .Ok(o)
+        } else if a == "router" || a == "--router" {
+            o.run_router_cli = true
+            let k = i + 1
+            while k < args.len() {
+                if args[k] == "--db" && k + 1 < args.len() {
+                    k += 1
+                    o.explicit_db = .Some(args[k].clone())
+                } else { o.router_args.push(args[k].clone()) }
+                k += 1
+            }
+            return .Ok(o)
+        } else if a == "annotate" || a == "--annotate" {
+            o.run_annotate_cli = true
+            let k = i + 1
+            while k < args.len() {
+                if args[k] == "--db" && k + 1 < args.len() {
+                    k += 1
+                    o.explicit_db = .Some(args[k].clone())
+                } else { o.annotate_args.push(args[k].clone()) }
+                k += 1
+            }
+            return .Ok(o)
+        } else if a == "--commands" {
+            o.run_commands_cli = true
+            let k = i + 1
+            while k < args.len() {
+                if args[k] == "--db" && k + 1 < args.len() {
+                    k += 1
+                    o.explicit_db = .Some(args[k].clone())
+                } else {
+                    o.commands_args.push(args[k].clone())
+                }
+                k += 1
+            }
+            return .Ok(o)
+        } else if a == "--meetings" {
+            o.run_meetings_cli = true
+            let k = i + 1
+            while k < args.len() {
+                let ma = args[k]
+                if ma == "--db" && k + 1 < args.len() {
+                    k += 1
+                    o.explicit_db = .Some(args[k].clone())
+                } else if ma == "--model" && k + 1 < args.len() {
+                    k += 1
+                    o.model_path = .Some(args[k].clone())
+                } else if ma == "--cpu" {
+                    o.use_gpu = false
+                } else if ma == "--no-model" {
+                    o.no_model = true
+                } else {
+                    o.meetings_args.push(ma.clone())
+                }
+                k += 1
+            }
+            return .Ok(o)
+        } else if a == "--demo" {
+            let pointer = o.demo.pointer
+            o.demo = CompanionDemo.parse(need_arg(args, mut i, a)?)?
+            o.demo.pointer = pointer
+        } else if a == "--pointer" {
+            let v = need_arg(args, mut i, a)?
+            match parse_pointer_arg(v) {
+                .Some(p) => o.demo.pointer = p
+                .None => return .Err("invalid --pointer '${v}' (expected X,Y in points)")
+            }
+        } else if a == "--open-settings" {
+            o.open_settings = true
+        } else if a == "--headless-daemon" {
+            o.daemon = true
+        } else if a == "--transcribe-wav" {
+            o.wav_path = .Some(need_arg(args, mut i, a)?)
+        } else if a == "--model" {
+            o.model_path = .Some(need_arg(args, mut i, a)?)
+        } else if a == "--db" {
+            o.explicit_db = .Some(need_arg(args, mut i, a)?)
+        } else if a == "--headless-render" {
+            o.render_png = .Some(need_arg(args, mut i, a)?)
+        } else if a == "--headless-record" {
+            o.record_dir = .Some(need_arg(args, mut i, a)?)
+        } else if a == "--scene" {
+            o.record_scene = need_arg(args, mut i, a)?
+        } else if a == "--frames" {
+            let v = need_arg(args, mut i, a)?
+            match parse_u64_opt(v) {
+                .Some(n) => if n > 0 && n <= 3600 { o.record_frames = n } else { return .Err("invalid --frames '${v}' (expected 1..3600)") }
+                .None => return .Err("invalid --frames '${v}' (expected 1..3600)")
+            }
+        } else if a == "--fps" {
+            let v = need_arg(args, mut i, a)?
+            match parse_u64_opt(v) {
+                .Some(n) => if n > 0 && n <= 240 { o.record_fps = n } else { return .Err("invalid --fps '${v}' (expected 1..240)") }
+                .None => return .Err("invalid --fps '${v}' (expected 1..240)")
+            }
+        } else if a == "--socket" {
+            o.sock_path = .Some(need_arg(args, mut i, a)?)
+        } else if a == "--text" {
+            o.live_text = need_arg(args, mut i, a)?
+        } else if a == "--save-wav" {
+            o.roundtrip_wav = .Some(need_arg(args, mut i, a)?)
+        } else if a == "--mode" {
+            let v = need_arg(args, mut i, a)?
+            match parse_hud_mode(v) {
+                .Some(m) => o.mode = m
+                .None => return .Err("invalid --mode '${v}' (expected hidden|listening|processing|error)")
+            }
+        } else if a == "--level" {
+            let v = need_arg(args, mut i, a)?
+            match parse_f32_checked(v) {
+                .Some(f) => o.level = hex_dsp.f32_clamp(f, 0.0, 1.0)
+                .None => return .Err("invalid --level '${v}' (expected float 0.0..1.0)")
+            }
+        } else if a == "--hotkey" {
+            let v = need_arg(args, mut i, a)?
+            match HotkeyBinding.from_preset(v) {
+                .Some(b) => o.cli_hotkey = .Some(b)
+                .None => return .Err("invalid --hotkey '${v}' (expected option-auto|option|right-option|both-options|cmd-shift|fn or -tap/-auto/-2x)")
+            }
+        } else if a == "--delete" {
+            let v = need_arg(args, mut i, a)?
+            match parse_i64_checked(v) {
+                .Some(id) => if id > 0 {
+                    o.show_history = true
+                    o.delete_id = .Some(id)
+                } else {
+                    return .Err("invalid --delete id '${v}' (expected positive integer)")
+                }
+                .None => return .Err("invalid --delete id '${v}' (expected positive integer)")
+            }
+        } else if a == "--setting" {
+            let k = need_arg(args, mut i, a)?
+            o.setting_key = .Some(k)
+            if i + 1 < args.len() && !args[i + 1].starts_with("--") {
+                i += 1
+                o.setting_val = .Some(args[i].clone())
+            }
+        } else if a == "--import-hex" {
+            o.import_hex = true
+            if i + 1 < args.len() && !args[i + 1].starts_with("--") {
+                i += 1
+                o.import_hex_dir = .Some(args[i].clone())
+            }
+        } else if a == "--history" {
+            o.show_history = true
+            if i + 1 < args.len() && !args[i + 1].starts_with("--") {
+                i += 1
+                o.hist_query = args[i].clone()
+            }
+        } else if a == "--internal-update-check" || a == "--internal-update-stage" {
+            o.run_updater_cli = if a == "--internal-update-stage" { 2u8 } else { 1u8 }
+            let k = i + 1
+            while k < args.len() {
+                o.updater_args.push(args[k].clone())
+                k += 1
+            }
+            return .Ok(o)
+        } else if a.starts_with("-psn_") {
+            // macOS LaunchServices legacy process serial number argument — ignore safely.
+            ()
+        } else {
+            return .Err("unknown argument '${a}' (try --help)")
+        }
+        i += 1
+    }
+    .Ok(o)
+}
+
+pub fn run_main() -> u8
+    needs {
+        std.sys.FsSys, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Random,
+        std.os.Libc, release.Darwin, ui.WindowHost, ui.WaylandHost, CompanionResizeSym,
+        hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.StatusHost, hex_host.CleanupHost,
+        hex_net.Ctl, hex_net.LocalApi, hex_net.LoopbackHttp, hex_net.ServiceDiscovery,
+    }
+{
+    let opts = match parse_cli_args(std.os.args()) {
+        .Ok(o) => o
+        .Err(msg) => {
+            eprintln("error: ${msg}")
+            return 2u8
+        }
+    }
+    if opts.show_help {
+        print_help(host_app_version())
+        return 0u8
+    }
+    if opts.show_version {
+        println("blood-hex ${host_app_version()}")
+        return 0u8
+    }
+    if opts.run_updater_cli > 0 {
+        if std.os.target_os() == 1u8 {
+            return cmd_updater_internal(opts.run_updater_cli == 2u8, opts.updater_args.view_of())
+        }
+        write_upd_line("ERROR\tIn-app updater is only supported on macOS")
+        return 1u8
+    }
+
+    let model_pinned = opts.model_path is .Some || env_or("BLOOD_HEX_MODEL", "").len() > 0
+    let model_path = match opts.model_path {
+        .Some(mp) => mp
+        .None => default_model_path()
+    }
+    host_asr_init_logging(opts.verbose)
+    defer { host_asr_shutdown() }
+
+    if opts.listen is .Some(source) { return cmd_voice_pcm(source, model_path, opts.use_gpu) }
+    if opts.wav_path is .Some(wp) {
+        return cmd_transcribe_wav(wp, model_path, TranscribeFlags { use_stream: opts.use_stream, use_gpu: opts.use_gpu }, opts.explicit_db, opts.roundtrip_wav)
+    }
+    if opts.render_png is .Some(pp) {
+        let hk = opts.cli_hotkey ?? HotkeyBinding.default()
+        let st = match opts.cli_scope {
+            .Some(s) => s
+            .None => ScopeStyle.HexPearl
+        }
+        return cmd_headless_render(pp, opts.showcase, opts.scope_options, opts.companion_pane, st, opts.mode, opts.level, opts.live_text, opts.explicit_db, model_path, hk, opts.demo)
+    }
+    if opts.record_dir is .Some(rd) {
+        if opts.record_scene.len() == 0 {
+            eprintln("error: --headless-record requires --scene NAME (try --scene list)")
+            return 2u8
+        }
+        let hk = opts.cli_hotkey ?? HotkeyBinding.default()
+        let st = opts.cli_scope ?? ScopeStyle.HexPearl
+        return cmd_headless_record(rd, opts.record_scene, opts.record_frames, opts.record_fps, st, model_path, hk, opts.demo)
+    }
+
+    let db_path = match resolve_db_path(opts.explicit_db) {
+        .Ok(p) => p
+        .Err(msg) => {
+            eprintln("error: ${msg}")
+            return 1u8
+        }
+    }
+    if opts.daemon {
+        let sp = match opts.sock_path {
+            .Some(s) => s
+            .None => {
+                eprintln("error: --headless-daemon requires --socket PATH")
+                return 2u8
+            }
+        }
+        cmd_headless_daemon(sp, model_path, db_path, opts.preload, opts.use_gpu)
+    } else if opts.run_annotate_cli {
+        cmd_annotate_cli(opts.annotate_args.view_of(), db_path)
+    } else if opts.run_router_cli {
+        cmd_router_cli(opts.router_args.view_of(), db_path)
+    } else if opts.run_vocab_cli == 3u8 {
+        cmd_api_cli(opts.vocab_args.view_of(), db_path)
+    } else if opts.run_vocab_cli > 0 {
+        cmd_vocab_modes_cli(opts.vocab_args.view_of(), db_path, opts.run_vocab_cli == 2u8)
+    } else if opts.run_mcp {
+        let mroot = opts.mcp_meetings_dir ?? default_meetings_root_for_db(db_path)
+        cmd_meeting_mcp_stdio(mroot)
+    } else if opts.run_commands_cli {
+        cmd_commands_cli(opts.commands_args.view_of(), db_path, std.sys.home_dir() ?? "", env_or("HEX_CONFIG_DIR", ""))
+    } else if opts.run_meetings_cli {
+        cmd_meetings_cli(opts.meetings_args.view_of(), db_path, model_path, MeetingCliFlags { use_gpu: opts.use_gpu, no_model: opts.no_model })
+    } else if opts.setting_key is .Some(sk) {
+        cmd_setting(db_path, sk, opts.setting_val)
+    } else if opts.import_hex {
+        let import_dir: Option<str> = match opts.import_hex_dir {
+            .Some(d) => .Some(d)
+            .None => {
+                let env_dir = shared_hex_data_dir_env()
+                if env_dir.len() > 0 { .Some(env_dir) } else { .None }
+            }
+        }
+        cmd_import_hex(db_path, std.sys.home_dir() ?? "", import_dir)
+    } else if opts.show_history {
+        cmd_history(db_path, opts.hist_query, opts.delete_id)
+    } else {
+        let default_sock: Option<str> = match opts.sock_path {
+            .Some(s) => .Some(s)
+            .None => .Some(path_join(path_dirname(db_path), "ctl.sock"))
+        }
+        run_live_app(LiveLaunchOptions {
+            model_pinned,
+            home_dir: std.sys.home_dir() ?? "",
+            model_path,
+            db_path,
+            sock_path: default_sock,
+            no_model: opts.no_model,
+            cli_hotkey: opts.cli_hotkey,
+            cli_scope: opts.cli_scope,
+            open_settings: opts.open_settings,
+        })
+    }
+}

@@ -1,0 +1,306 @@
+/// Pure-Blood unit tests for Paste Last gesture/picker rows, Vocabulary v2,
+/// personal text commands, dictation styles, and per-app/site dictation modes.
+namespace hex
+
+test "Paste Last gesture distinguishes tap from hold, fires picker once, and resets on cancel" {
+    let g = PasteLastGesture {}
+    assert g.on_tick(10) == .None
+    assert g.on_up() == .None
+    assert g.on_down(1_000_000_000) == .None
+    assert g.on_tick(1_199_999_999) == .None
+    assert g.on_up() == .PasteLatest
+    assert g.on_up() == .None
+
+    assert g.on_down(2_000_000_000) == .None
+    assert g.on_tick(2_200_000_000) == .OpenPicker
+    assert g.on_tick(2_300_000_000) == .None
+    assert g.on_up() == .None
+
+    assert g.on_down(3_000_000_000) == .None
+    assert g.on_tick(3_400_000_000) == .OpenPicker
+    g.cancel()
+    assert g.on_tick(3_500_000_000) == .None
+    assert g.on_up() == .None
+
+    assert g.on_down(4_000_000_000) == .None
+    g.cancel()
+    assert g.on_tick(4_300_000_000) == .None
+    assert g.on_up() == .None
+    assert g.on_down(5_000_000_000) == .None
+    assert g.on_up() == .PasteLatest
+}
+
+test "paste picker rows merge newest first, cap by limit, and serialize escaped TSV" {
+    let now_ms: i64 = 1_000_000_000
+    let transcripts: Vec<TranscriptEntry> = []
+    transcripts.push(TranscriptEntry { id: 1, created_ms: now_ms - 30_000, raw_text: "raw", final_text: "Best\tline\nend", app_bundle: "com.test", model_name: "model", duration_ms: 100, asr_ms: 20, word_count: 3 })
+    let captures: Vec<CaptureFileItem> = []
+    captures.push(CaptureFileItem { name: "shot.png", path: "/captures/shot.png", kind: CaptureKind.Screenshot, size_bytes: 123, modified_ms: (now_ms - 60_000).to_u64() })
+    let annots: Vec<DiscoveredAnnotation> = []
+    annots.push(DiscoveredAnnotation { id: "ann-1", dir: "/annot", manifest_path: "/annot/manifest.json", is_legacy: false, created_at_ms: (now_ms - 180_000).to_u64(), duration_ms: 5_000, summary: "Annot title", contact_sheet: "sheet.png", has_video: false, has_audio: false, pinned: false, destination_title: "Destination" })
+
+    let rows = build_paste_picker_rows(transcripts.view_of(), captures.view_of(), annots.view_of(), now_ms, 10)
+    assert rows.len() == 3
+    assert rows[0].kind == 0 && rows[1].kind == 1 && rows[2].kind == 2
+    assert rows[0].id == "1" && rows[0].title == "Best\tline\nend"
+    assert rows[0].subtitle == "just now" && rows[0].preview_path == ""
+    assert rows[1].id == "/captures/shot.png" && rows[1].title == "shot.png"
+    assert rows[1].subtitle == "1m ago" && rows[1].preview_path == "/captures/shot.png"
+    assert rows[2].id == "ann-1" && rows[2].title == "Annot title"
+    let want_sheet = path_join("/annot", "sheet.png")
+    assert rows[2].subtitle == "3m ago" && rows[2].preview_path == want_sheet
+    assert rows[2].full_text == "Annot title"
+
+    let capped = build_paste_picker_rows(transcripts.view_of(), captures.view_of(), annots.view_of(), now_ms, 2)
+    assert capped.len() == 2 && capped[0].id == "1" && capped[1].id == "/captures/shot.png"
+    let none = build_paste_picker_rows(transcripts.view_of(), captures.view_of(), annots.view_of(), now_ms, 0)
+    assert none.len() == 0
+
+    assert rows[0].day_label == "Today" && rows[0].raw_text == "raw"
+    assert rows[0].app_name == "Test" && rows[0].stats == "0.1 s audio · Latency 20 ms"
+    assert rows[1].day_label == "Today" && rows[1].stats == "123 B"
+    assert rows[2].day_label == "Today" && rows[2].app_name == "Destination" && rows[2].stats == "5.0 s"
+
+    let want_sheet_tsv = ppk_escape_field(want_sheet)
+    let tsv = serialize_paste_picker_rows_tsv(rows.view_of())
+    assert tsv == "0\t1\tBest\\tline\\nend\tjust now\t\tBest\\tline\\nend\tToday\traw\tTest\t0.1 s audio · Latency 20 ms\t999970000\n1\t/captures/shot.png\tshot.png\t1m ago\t/captures/shot.png\t\tToday\t\t\t123 B\t999940000\n2\tann-1\tAnnot title\t3m ago\t${want_sheet_tsv}\tAnnot title\tToday\t\tDestination\t5.0 s\t999820000\n"
+}
+
+test "paste picker day labels, distinct raw text, and 6-column legacy TSV fallback" {
+    let day_ms: i64 = 86_400_000
+    let now_ms: i64 = 10 * day_ms + 3_600_000
+    let transcripts: Vec<TranscriptEntry> = []
+    transcripts.push(TranscriptEntry { id: 1, created_ms: now_ms - 60_000, raw_text: "Same text", final_text: "Same text", app_bundle: "", model_name: "m", duration_ms: 0, asr_ms: 0, word_count: 2 })
+    transcripts.push(TranscriptEntry { id: 2, created_ms: now_ms - day_ms, raw_text: "um\told", final_text: "Old", app_bundle: "", model_name: "m", duration_ms: 0, asr_ms: 0, word_count: 1 })
+    transcripts.push(TranscriptEntry { id: 3, created_ms: now_ms - 3 * day_ms, raw_text: "  ", final_text: "Ancient", app_bundle: "", model_name: "m", duration_ms: 0, asr_ms: 0, word_count: 1 })
+    let caps: Vec<CaptureFileItem> = []
+    let annots: Vec<DiscoveredAnnotation> = []
+    let rows = build_paste_picker_rows(transcripts.view_of(), caps.view_of(), annots.view_of(), now_ms, 10)
+    assert rows.len() == 3
+    assert rows[0].day_label == "Today" && rows[0].raw_text == ""
+    assert rows[1].day_label == "Yesterday" && rows[1].raw_text == "um\told"
+    assert rows[2].day_label == "Earlier" && rows[2].raw_text == ""
+
+    let plain: Vec<PastePickerRow> = []
+    plain.push(PastePickerRow { kind: 0, id: "9", title: "Hi", subtitle: "now", preview_path: "", full_text: "Hi" })
+    assert serialize_paste_picker_rows_tsv(plain.view_of()) == "0\t9\tHi\tnow\t\tHi\n"
+}
+
+test "vocabulary normalization, replacements, CSV and .hexwords roundtrip" {
+    assert vocab_normalize_term("  Blood\t  Hex \n") == "Blood Hex"
+    assert vocab_normalize_term(" \t\n ") == ""
+    let terms: Vec<VocabTerm> = []
+    terms.push(VocabTerm { term: "Open Code", sounds_like: ["open code", "opencode"] })
+    terms.push(VocabTerm { term: "Blood Hex", sounds_like: ["blood hacks"] })
+    let rules = vocab_to_replacements(terms.view_of())
+    assert rules.len() == 4
+    assert rules[0].find == "open code" && rules[0].replace == "Open Code" && rules[0].whole_word
+    assert rules[1].find == "blood hex" && rules[1].replace == "Blood Hex"
+    assert rules[2].find == "opencode" && rules[2].replace == "Open Code"
+    assert rules[3].find == "blood hacks" && rules[3].replace == "Blood Hex"
+
+    let csv_terms: Vec<VocabTerm> = []
+    csv_terms.push(VocabTerm { term: "Hello, world", sounds_like: ["hello world", "hey, there", "say \"hi\""] })
+    let csv = vocab_export_csv(csv_terms.view_of())
+    assert csv.starts_with("term,sounds_like\n")
+    assert csv.contains("\"Hello, world\"")
+    let imported = vocab_import_csv(csv)
+    assert imported.len() == 1 && imported[0].term == "Hello, world"
+    assert imported[0].sounds_like.len() == 3
+    assert imported[0].sounds_like[0] == "hello world"
+    assert imported[0].sounds_like[1] == "hey, there"
+    assert imported[0].sounds_like[2] == "say \"hi\""
+
+    let base: Vec<VocabTerm> = []
+    base.push(VocabTerm { term: "Blood Hex", sounds_like: ["blood hacks"] })
+    let incoming: Vec<VocabTerm> = []
+    incoming.push(VocabTerm { term: "blood   hex", sounds_like: ["blud hex"] })
+    incoming.push(VocabTerm { term: "OpenCode", sounds_like: [] })
+    let merged = vocab_merge_terms(base.view_of(), incoming.view_of())
+    assert merged.len() == 2
+    assert merged[0].term == "Blood Hex" && merged[0].sounds_like.len() == 2
+    assert merged[0].sounds_like[0] == "blood hacks" && merged[0].sounds_like[1] == "blud hex"
+    assert merged[1].term == "OpenCode"
+
+    let hw_terms: Vec<VocabTerm> = []
+    hw_terms.push(VocabTerm { term: "Open \"Code\"", sounds_like: ["open code"] })
+    hw_terms.push(VocabTerm { term: "Back\\slash", sounds_like: [] })
+    let json = hexwords_v1_serialize(hw_terms.view_of())
+    let parsed = match hexwords_v1_parse(json) {
+        .Ok(v) => v
+        .Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert parsed.len() == 2
+    assert parsed[0].term == "Open \"Code\"" && parsed[0].sounds_like[0] == "open code"
+    assert parsed[1].term == "Back\\slash"
+    assert hexwords_v1_parse("{\"version\":2,\"terms\":[]}") is .Err
+    assert hexwords_v1_parse("not json") is .Err
+}
+
+test "personal commands apply trimmed case-insensitive exact match, skip disabled, and never evaluate code" {
+    let cmds: Vec<PersonalTextCommand> = []
+    cmds.push(PersonalTextCommand { id: "sig", trigger: "  Sign Off  ", replacement: "Best,\nMe" })
+    cmds.push(PersonalTextCommand { id: "dup", trigger: "sign off", replacement: "Second" })
+    cmds.push(PersonalTextCommand { id: "off", trigger: "date", replacement: "$(date)", enabled: false })
+    cmds.push(PersonalTextCommand { id: "off-run", trigger: "run", replacement: "WRONG", enabled: false })
+    cmds.push(PersonalTextCommand { id: "code", trigger: "run", replacement: "$(whoami) `id` ~HOME; rm -rf /" })
+    assert personal_commands_apply("  sign off\n", cmds.view_of()) == "Best,\nMe"
+    assert personal_commands_apply("SIGN OFF", cmds.view_of()) == "Best,\nMe"
+    assert personal_commands_apply("sign off please", cmds.view_of()) == "sign off please"
+    assert personal_commands_apply("  DATE ", cmds.view_of()) == "  DATE "
+    assert personal_commands_apply("run", cmds.view_of()) == "$(whoami) `id` ~HOME; rm -rf /"
+}
+
+test "dictation styles roundtrip slugs and labels and apply each style" {
+    let styles = [DictationStyle.Verbatim, DictationStyle.Polished, DictationStyle.Casual, DictationStyle.Notes]
+    let slugs = ["verbatim", "polished", "casual", "notes"]
+    let labels = ["Verbatim", "Polished", "Casual", "Notes"]
+    for i in 0..styles.len() {
+        let st = styles[i]
+        assert st.slug() == slugs[i]
+        assert st.label() == labels[i]
+        assert DictationStyle.from_slug(slugs[i]) == .Some(st)
+    }
+    assert DictationStyle.from_slug("  CASUAL ") == .Some(.Casual)
+    assert DictationStyle.from_slug("unknown") is .None
+
+    assert apply_dictation_style("  keep   me  ", .Verbatim, true) == "keep   me"
+    assert apply_dictation_style("hello中文", .Polished, true) == "hello 中文"
+    assert apply_dictation_style("hello中文", .Polished, false) == "hello中文"
+    assert apply_dictation_style("We should ship it.", .Casual, false) == "we should ship it"
+    assert apply_dictation_style("I am ready.", .Casual, false) == "I am ready"
+    assert apply_dictation_style("first; second\nthird", .Notes, false) == "- first\n- second\n- third"
+    assert apply_dictation_style("  plain notes  ", .Notes, false) == "plain notes"
+    assert apply_dictation_style("  \t ", .Polished, true) == ""
+}
+
+test "dictation modes canonicalize URLs, match host/app/global precedence, and roundtrip TSV" {
+    assert canonicalize_url_host("https://WWW.Example.COM:8443/path?q=1#frag") == "example.com"
+    assert canonicalize_url_host("http://user:pass@WWW.Sub.Example.com./x") == "sub.example.com"
+    assert canonicalize_url_host("Example.COM") == "example.com"
+    assert canonicalize_url_host("www.example.com.") == "example.com"
+    assert canonicalize_url_host("ftp://example.com") == ""
+    assert canonicalize_url_host("https://example.com/a b") == ""
+    assert canonicalize_url_host("  example.com ") == ""
+    assert canonicalize_url_host("") == ""
+
+    let modes: Vec<DictationMode> = []
+    modes.push(DictationMode { id: "global", name: "Global", is_global: true })
+    modes.push(DictationMode { id: "slack", name: "Slack", apps: ["Slack"], style: DictationStyle.Casual })
+    modes.push(DictationMode { id: "docs", name: "Docs", hosts: ["docs.example.com", ".example.org"], style: DictationStyle.Notes })
+    assert match_dictation_mode(modes.view_of(), "Slack", "https://DOCS.example.com:8443/x") == .Some(2)
+    assert match_dictation_mode(modes.view_of(), "Notes", "https://api.example.org/x") == .Some(2)
+    assert match_dictation_mode(modes.view_of(), "com.tinyspeck.slackmacgap", "https://unknown.test/x") == .Some(1)
+    assert match_dictation_mode(modes.view_of(), "Notes", "https://unknown.test/x") == .Some(0)
+    let no_global: Vec<DictationMode> = []
+    no_global.push(DictationMode { id: "slack", name: "Slack", apps: ["Slack"], style: DictationStyle.Casual })
+    assert match_dictation_mode(no_global.view_of(), "ExampleApp", "https://unknown.test/x") is .None
+    let empty: Vec<DictationMode> = []
+    assert match_dictation_mode(empty.view_of(), "ExampleApp", "https://unknown.test/x") is .None
+
+    let rich: Vec<DictationMode> = []
+    let rich_reps: Vec<Replacement> = []
+    rich_reps.push(Replacement { find: "open code", replace: "OpenCode", whole_word: true })
+    rich_reps.push(Replacement { find: "hex", replace: "Hex", whole_word: false })
+    rich.push(DictationMode { id: "m\t1", name: "Line\nName | pipe", is_global: true, apps: ["Slack\tApp", "ExampleApp|Dev"], hosts: ["docs.example.com", ".example.org"], style: DictationStyle.Casual, cjk_spacing: false, cleanup_enabled: false, auto_submit: true, model_override: "parakeet\t0.6B", lang_override: "en-US", replacements: rich_reps })
+    rich.push(DictationMode { id: "notes", name: "Notes", hosts: [".example.org"], style: DictationStyle.Notes, lang_override: "ja-JP" })
+    let serialized = serialize_dictation_modes(rich.view_of())
+    let parsed = parse_dictation_modes(serialized)
+    assert parsed.len() == 2
+    assert parsed[0].id == "m\t1" && parsed[0].name == "Line\nName | pipe"
+    assert parsed[0].is_global && !parsed[0].cjk_spacing && !parsed[0].cleanup_enabled && parsed[0].auto_submit
+    assert parsed[0].apps.len() == 2 && parsed[0].apps[0] == "Slack\tApp" && parsed[0].apps[1] == "ExampleApp|Dev"
+    assert parsed[0].hosts.len() == 2 && parsed[0].hosts[0] == "docs.example.com" && parsed[0].hosts[1] == ".example.org"
+    assert parsed[0].style == DictationStyle.Casual
+    assert parsed[0].model_override == "parakeet\t0.6B" && parsed[0].lang_override == "en-US"
+    assert parsed[0].replacements.len() == 2
+    assert parsed[0].replacements[0].find == "open code" && parsed[0].replacements[0].replace == "OpenCode" && parsed[0].replacements[0].whole_word
+    assert parsed[0].replacements[1].find == "hex" && parsed[0].replacements[1].replace == "Hex" && !parsed[0].replacements[1].whole_word
+    assert parsed[1].id == "notes" && parsed[1].name == "Notes" && !parsed[1].is_global
+    assert parsed[1].hosts.len() == 1 && parsed[1].hosts[0] == ".example.org"
+    assert parsed[1].style == DictationStyle.Notes && parsed[1].cjk_spacing && parsed[1].cleanup_enabled && !parsed[1].auto_submit
+    assert parsed[1].lang_override == "ja-JP" && parsed[1].replacements.len() == 0
+    assert parse_dictation_modes("malformed\n").len() == 0
+
+    let defaults = default_dictation_modes()
+    assert defaults.len() == 1
+    assert defaults[0].id == "global" && defaults[0].name == "Global" && defaults[0].is_global
+    assert defaults[0].style == DictationStyle.Polished && defaults[0].cjk_spacing && defaults[0].cleanup_enabled && !defaults[0].auto_submit
+    assert defaults[0].apps.len() == 0 && defaults[0].hosts.len() == 0 && defaults[0].replacements.len() == 0
+    assert defaults[0].model_override == "" && defaults[0].lang_override == ""
+}
+
+test "pr08 hardening: IPv6 hosts, canonical precedence, headerless CSV term, idempotent on_down" {
+    assert canonicalize_url_host("https://[::1]:8080/a") == "[::1]"
+    assert canonicalize_url_host("https://[::2]/a") == "[::2]"
+    assert canonicalize_url_host("https://[unclosed/") == ""
+    let terms: Vec<VocabTerm> = [
+        VocabTerm { term: "Acme", sounds_like: ["Apple"] },
+        VocabTerm { term: "Apple", sounds_like: [] },
+    ]
+    let reps = vocab_to_replacements(terms.view_of())
+    let apple_to = ""
+    for r in reps { if r.find == "apple" { apple_to = r.replace.clone() } }
+    assert apple_to == "Apple"
+    let csv = vocab_import_csv("term,turm\nBlood,blud\n")
+    assert csv.len() == 2
+    let g = PasteLastGesture {}
+    let _ = g.on_down(100)
+    let _ = g.on_down(500)
+    assert g.press_ns == 100
+}
+
+test "apply_live_dictation_mode_gated applies per-mode replacements and respects gates and flags" {
+    let rt = LivePastePickerRuntime {}
+    rt.custom_modes = true
+    let m = DictationMode { id: "s", name: "Slack", is_global: false, style: DictationStyle.Casual, cleanup_enabled: false, auto_submit: true }
+    m.apps.push("com.example.chat")
+    m.replacements.push(Replacement { find: "foo", replace: "bar", whole_word: true })
+    rt.modes.push(m)
+    rt.commands.push(PersonalTextCommand { id: "c", trigger: "yo", replacement: "hello there", enabled: true })
+    assert live_dictation_mode_flags(rt, "com.example.chat", "", true) == (true, false, true)
+    assert live_dictation_mode_flags(rt, "com.example.chat", "", false) == (false, true, false)
+    assert apply_live_dictation_mode_gated(rt, "Foo.", "com.example.chat", "", DictationModeGate { modes: true, commands: true }) == "bar"
+    assert apply_live_dictation_mode_gated(rt, "Foo.", "com.example.chat", "", DictationModeGate { modes: false, commands: true }) == "Foo."
+    assert apply_live_dictation_mode_gated(rt, "yo", "com.example.chat", "", DictationModeGate { modes: false, commands: true }) == "hello there"
+    assert apply_live_dictation_mode_gated(rt, "yo", "com.example.chat", "", DictationModeGate { modes: false, commands: false }) == "yo"
+}
+
+test "match_dictation_mode picks longest parent-domain suffix" {
+    let m_short = DictationMode { id: "s", name: "Short", is_global: false, style: DictationStyle.Casual }
+    m_short.hosts.push(".com")
+    let m_long = DictationMode { id: "l", name: "Long", is_global: false, style: DictationStyle.Notes }
+    m_long.hosts.push(".example.com")
+    let modes: Vec<DictationMode> = [m_short, m_long]
+    assert match_dictation_mode(modes.view_of(), "", "https://docs.example.com/a") == .Some(1u64)
+}
+
+test "ppa_serialize_commands and ppa_parse_commands round-trip multibyte UTF-8 and empty strings" {
+    let empty: Vec<PersonalTextCommand> = []
+    assert ppa_serialize_commands(empty.view_of()) == ""
+    assert ppa_parse_commands("").len() == 0
+
+    let cmds: Vec<PersonalTextCommand> = [
+        PersonalTextCommand { id: "c1", trigger: "café ☕", replacement: "日本語\ttab\nline\\slash\rcr", enabled: true },
+        PersonalTextCommand { id: "", trigger: "", replacement: "", enabled: false },
+        PersonalTextCommand { id: "c2", trigger: "é\\x", replacement: "end\\", enabled: true },
+    ]
+    let encoded = ppa_serialize_commands(cmds.view_of())
+    let decoded = ppa_parse_commands(encoded)
+    assert decoded.len() == 3
+    assert decoded[0].id == "c1"
+    assert decoded[0].trigger == "café ☕"
+    assert decoded[0].replacement == "日本語\ttab\nline\\slash\rcr"
+    assert decoded[0].enabled
+    assert decoded[1].id == ""
+    assert decoded[1].trigger == ""
+    assert decoded[1].replacement == ""
+    assert !decoded[1].enabled
+    assert decoded[2].id == "c2"
+    assert decoded[2].trigger == "é\\x"
+    assert decoded[2].replacement == "end\\"
+    assert decoded[2].enabled
+}

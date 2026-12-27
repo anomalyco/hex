@@ -1,0 +1,365 @@
+/// Pure-Blood unit tests for the in-app core model download catalog, HF_ENDPOINT validation,
+/// missing-model picker layout, and progress formatting.
+namespace hex
+
+test "core model download catalog pins exact Hex artifact metadata and builds valid URLs" {
+    let .Some(pk) = core_download_model(MODEL_SLOT_PARAKEET) else {
+        assert false
+        return
+    }
+    assert pk.filename == "parakeet-unified-en-0.6b-Q8_0.gguf"
+    assert pk.bytes == 731_357_568u64 && pk.sha256.len() == 64 && pk.kind == DL_KIND_GGUF
+    assert core_model_download_url(pk, "") == "https://huggingface.co/handy-computer/parakeet-unified-en-0.6b-gguf/resolve/7e948f21b7bdbac698d3318db9d350f1096f3b6c/parakeet-unified-en-0.6b-Q8_0.gguf"
+    assert core_model_download_url(pk, " https://hf-mirror.com/ ") == "https://hf-mirror.com/handy-computer/parakeet-unified-en-0.6b-gguf/resolve/7e948f21b7bdbac698d3318db9d350f1096f3b6c/parakeet-unified-en-0.6b-Q8_0.gguf"
+
+    let .Some(ch) = core_download_model(MODEL_SLOT_COHERE) else {
+        assert false
+        return
+    }
+    assert ch.filename == "cohere-transcribe-2.0-Q8_0.gguf"
+    assert ch.bytes == 2_352_361_856u64 && ch.sha256.len() == 64 && ch.kind == DL_KIND_GGUF
+
+    let .Some(cl) = core_download_model(MODEL_SLOT_CLEANUP) else {
+        assert false
+        return
+    }
+    assert cl.filename == "HexCleanupTagger-3-macos.zip"
+    assert cl.bytes == 30_444_561u64 && cl.sha256.len() == 64 && cl.kind == DL_KIND_CLEANUP_ZIP
+    assert core_model_download_url(cl, "https://hf-mirror.com").starts_with("https://github.com/anomalyco/hex/releases/download/model-cleanup-tagger-3/")
+    assert core_download_model(99) is .None
+}
+
+test "resolve_hf_endpoint rejects non-HTTPS, credentials, queries, fragments and trailing colons" {
+    assert resolve_hf_endpoint("") == HF_DEFAULT_ENDPOINT
+    assert resolve_hf_endpoint("   ") == HF_DEFAULT_ENDPOINT
+    assert resolve_hf_endpoint("http://hf-mirror.com") == HF_DEFAULT_ENDPOINT
+    assert resolve_hf_endpoint("file:///tmp/models") == HF_DEFAULT_ENDPOINT
+    assert resolve_hf_endpoint("https://user:pass@hf-mirror.com") == HF_DEFAULT_ENDPOINT
+    assert resolve_hf_endpoint("https://hf-mirror.com/?x=1") == HF_DEFAULT_ENDPOINT
+    assert resolve_hf_endpoint("https://hf-mirror.com/#frag") == HF_DEFAULT_ENDPOINT
+    assert resolve_hf_endpoint("https://hf-mirror.com:") == HF_DEFAULT_ENDPOINT
+    assert resolve_hf_endpoint("https://") == HF_DEFAULT_ENDPOINT
+    assert resolve_hf_endpoint("https://mirror.example:8443/hf/") == "https://mirror.example:8443/hf"
+}
+
+test "missing_core_speech_count filters already installed models case-insensitively and routes clicks" {
+    let empty: Vec<InstalledModel> = []
+    assert missing_core_speech_count(empty.view_of()) == 2
+    assert missing_core_speech_slot_at(empty.view_of(), 0) == .Some(MODEL_SLOT_PARAKEET)
+    assert missing_core_speech_slot_at(empty.view_of(), 1) == .Some(MODEL_SLOT_COHERE)
+
+    let one: Vec<InstalledModel> = [InstalledModel { path: "/m/p.gguf", filename: "Parakeet-Unified-EN-0.6b-Q8_0.GGUF", display_name: "Parakeet 0.6B", size_mb: 697, active: true }]
+    assert missing_core_speech_count(one.view_of()) == 1
+    assert missing_core_speech_slot_at(one.view_of(), 0) == .Some(MODEL_SLOT_COHERE)
+    assert model_picker_row_count(one.view_of()) == 2
+
+    let st = HistoryUiState.new()
+    st.picker = .Model
+    let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.cmd_shift())
+    snap.model_state = .Failed
+    let lay = general_layout(st.width, snap, general_open_target(st))
+    let r0 = picker_row_rect(lay.model_list, 0)
+    assert general_click(mut st, snap, r0.x + 50.0, r0.y + 10.0) == .ModelDownload { act: .Start { slot: MODEL_SLOT_PARAKEET } }
+    snap.download = ModelDownloadSnap { state: DL_STATE_DOWNLOADING, slot: MODEL_SLOT_PARAKEET, bytes_done: 50, bytes_total: 100 }
+    assert model_row_display_label(snap, "", 0) == "Downloading 50%"
+    assert general_click(mut st, snap, r0.x + 50.0, r0.y + 10.0) == .ModelDownload { act: .Cancel }
+    snap.download.state = DL_STATE_VERIFYING
+    assert model_row_display_label(snap, "", 0) == "Verifying…"
+}
+
+priv fn mdt_write_sparse(path: str, size: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .CreateNew)?
+    defer std.sys.close_quiet(move fd)
+    std.sys.Fs.truncate(fd, size)?
+}
+
+test "model_has_verified_receipt matches .gguf stem case-insensitively" {
+    provide { std.sys.Fs = std.sys.MemFs } {
+        let dir = "/mem/models"
+        std.sys.Fs.make_dir_all(dir)?
+        let lower_m = "${dir}/parakeet.gguf"
+        let upper_m = "${dir}/Cohere.GGUF"
+        let mixed_m = "${dir}/Qwen.GgUf"
+        let bare_m = "${dir}/whisper.gguf"
+        assert !model_has_verified_receipt(lower_m)
+        assert !model_has_verified_receipt(upper_m)
+        std.sys.write_text("${lower_m}.verified.json", "{}")?
+        std.sys.write_text("${dir}/Cohere.verified.json", "{}")?
+        std.sys.write_text("${dir}/Qwen.verified.json", "{}")?
+        assert model_has_verified_receipt(lower_m)
+        assert model_has_verified_receipt(upper_m)
+        assert model_has_verified_receipt(mixed_m)
+        assert !model_has_verified_receipt(bare_m)
+    }
+}
+
+test "unified model scanner shares MB rounding, 1M-byte floor, path join and BLOOD_HEX_HOME" {
+    assert model_size_mb(0) == 0
+    assert model_size_mb(1_000_000) == 1
+    assert model_size_mb(1_048_576) == 1
+    assert model_size_mb(1_572_863) == 1
+    assert model_size_mb(1_572_864) == 2
+
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-mscan-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let home = path_join(root, "home")
+        let hex_models = shared_models_dir(home)
+        let bh_home = path_join(root, "bh-home")
+        let bh_models = path_join(bh_home, "models")
+        let custom_dir = path_join(root, "custom")
+        std.sys.Fs.make_dir_all(hex_models)?
+        std.sys.Fs.make_dir_all(bh_models)?
+        std.sys.Fs.make_dir_all(custom_dir)?
+
+        // Files excluded by 1M-byte floor, empty stem, auxiliary prefix, or extension.
+        mdt_write_sparse("${hex_models}/too-small.gguf", 999_999)?
+        mdt_write_sparse("${hex_models}/.gguf", 1_500_000)?
+        mdt_write_sparse("${hex_models}/silero-vad-v6.2.gguf", 1_500_000)?
+        mdt_write_sparse("${hex_models}/readme.txt", 1_500_000)?
+
+        // Accepted models exercising rounding (1_000_000 -> 1 MB, 1_572_864 -> 2 MB) and uppercase stem receipt.
+        let p_hex = path_join(hex_models, "parakeet-1m.gguf")
+        let p_bh = path_join(bh_models, "Cohere-2m.GGUF")
+        let p_custom = path_join(custom_dir, "qwen-2m.gguf")
+        mdt_write_sparse(p_hex, 1_000_000)?
+        mdt_write_sparse(p_bh, 1_572_864)?
+        std.sys.write_text("${bh_models}/Cohere-2m.verified.json", "{}")?
+        mdt_write_sparse(p_custom, 1_572_864)?
+
+        let installed = discover_models_with_home(p_custom, home, bh_home)
+        assert installed.len() == 3
+        assert installed[0].path == p_custom && installed[0].active && installed[0].size_mb == 2
+        assert installed[1].path == p_hex && !installed[1].active && installed[1].size_mb == 1
+        assert installed[2].path == p_bh && !installed[2].active && installed[2].size_mb == 2
+
+        let catalog = discover_catalog_models_with_home(home, bh_home, p_custom)
+        assert catalog.len() == 3
+        assert catalog[0].path == p_hex && catalog[0].size_mb == 1 && catalog[0].source == .Hex && !catalog[0].verified
+        assert catalog[1].path == p_bh && catalog[1].size_mb == 2 && catalog[1].source == .BloodHex && catalog[1].verified
+        assert catalog[2].path == p_custom && catalog[2].size_mb == 2 && catalog[2].source == .Custom && catalog[2].active
+
+        // Trailing slash on dir does not emit duplicate separators and dedupes against prior scan.
+        let scanned: Vec<ScannedModel> = []
+        scan_gguf_models_in_dir("${hex_models}/", mut scanned)
+        scan_gguf_models_in_dir(hex_models, mut scanned)
+        assert scanned.len() == 1 && path_eq(scanned[0].path, p_hex)
+
+        // Mixed-separator active_path still marks the matching model active without duplicating it.
+        let slash_hex = "${hex_models}/parakeet-1m.gguf"
+        let mixed = discover_models_with_home(slash_hex, home, bh_home)
+        assert mixed.len() == 2 && mixed[0].active && path_eq(mixed[0].path, p_hex)
+    }
+}
+
+test "model download guards concurrent Start and finalizes terminal lifecycle cleanly" {
+    let rt = ModelDownloadRuntime {}
+    let snap = ModelDownloadSnap { cleanup_warming: true }
+    assert dl_action_allowed(rt, .Start { slot: MODEL_SLOT_PARAKEET })
+
+    let j1 = dl_reserve_job(mut rt)
+    assert j1 == .Some(1u64) && rt.next_job_id == 2 && rt.active_job_id == 0
+    // If host start failed (no dl_mark_started), a retry can still reserve the next id.
+    let j2 = dl_reserve_job(mut rt)
+    assert j2 == .Some(2u64) && rt.next_job_id == 3
+    dl_mark_started(mut rt, mut snap, 2, MODEL_SLOT_PARAKEET, 1000)
+    assert rt.active_job_id == 2 && snap.state == DL_STATE_DOWNLOADING && snap.cleanup_warming
+
+    // Concurrent Start is rejected while Cancel remains allowed, leaving active download untouched.
+    assert !dl_action_allowed(rt, .Start { slot: MODEL_SLOT_COHERE })
+    assert dl_action_allowed(rt, .Cancel)
+    assert dl_reserve_job(mut rt) is .None
+    assert rt.active_job_id == 2 && rt.next_job_id == 3 && snap.slot == MODEL_SLOT_PARAKEET
+
+    // Progress updates only mark dirty on percent or state change.
+    assert dl_apply_progress(mut rt, mut snap, DL_STATE_DOWNLOADING, MODEL_SLOT_PARAKEET, 250, 1000, true)
+    assert snap.bytes_done == 250 && rt.last_pct == 25
+    assert !dl_apply_progress(mut rt, mut snap, DL_STATE_DOWNLOADING, MODEL_SLOT_PARAKEET, 250, 1000, true)
+    assert dl_apply_progress(mut rt, mut snap, DL_STATE_VERIFYING, MODEL_SLOT_PARAKEET, 1000, 1000, true)
+    assert snap.state == DL_STATE_VERIFYING
+
+    // Mismatched job id and non-terminal state do not finalize the active job.
+    assert !dl_finalize(mut rt, mut snap, DL_STATE_DONE, 99, MODEL_SLOT_PARAKEET, false)
+    assert !dl_finalize(mut rt, mut snap, DL_STATE_DOWNLOADING, 2, MODEL_SLOT_PARAKEET, false)
+    assert rt.active_job_id == 2
+
+    // Failure records failed_slot = slot + 1, clears active_job_id, and blocks duplicate handling.
+    assert dl_finalize(mut rt, mut snap, DL_STATE_FAILED, 2, MODEL_SLOT_PARAKEET, false)
+    assert rt.active_job_id == 0 && rt.handled_job_id == 2
+    assert snap.state == DL_STATE_IDLE && snap.failed_slot == MODEL_SLOT_PARAKEET + 1 && !snap.cleanup_warming
+    assert !dl_finalize(mut rt, mut snap, DL_STATE_FAILED, 2, MODEL_SLOT_PARAKEET, false)
+
+    // Subsequent Done and Cancelled lifecycles clear failed_slot and re-arm Start.
+    assert dl_action_allowed(rt, .Start { slot: MODEL_SLOT_COHERE })
+    let j3 = dl_reserve_job(mut rt)
+    assert j3 == .Some(3u64)
+    dl_mark_started(mut rt, mut snap, 3, MODEL_SLOT_COHERE, 2000)
+    assert snap.failed_slot == 0
+    assert dl_finalize(mut rt, mut snap, DL_STATE_DONE, 3, MODEL_SLOT_COHERE, true)
+    assert rt.active_job_id == 0 && snap.state == DL_STATE_IDLE && snap.failed_slot == 0 && snap.cleanup_warming
+
+    let j4 = dl_reserve_job(mut rt)
+    assert j4 == .Some(4u64)
+    dl_mark_started(mut rt, mut snap, 4, MODEL_SLOT_PARAKEET, 500)
+    assert dl_finalize(mut rt, mut snap, DL_STATE_CANCELLED, 4, MODEL_SLOT_PARAKEET, false)
+    assert rt.active_job_id == 0 && snap.state == DL_STATE_IDLE && snap.failed_slot == 0
+}
+
+test "discover_models_with_home includes inactive model only in blood_hex_home/models" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-mbh-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let home = path_join(root, "empty-home")
+        let active_dir = path_join(root, "active")
+        let bh_home = path_join(root, "bh-home")
+        let bh_models = path_join(bh_home, "models")
+        std.sys.Fs.make_dir_all(home)?
+        std.sys.Fs.make_dir_all(active_dir)?
+        std.sys.Fs.make_dir_all(bh_models)?
+
+        let p_active = path_join(active_dir, "parakeet-active.gguf")
+        let p_inactive = path_join(bh_models, "cohere-inactive.gguf")
+        mdt_write_sparse(p_active, 2_097_152)?
+        mdt_write_sparse(p_inactive, 1_048_576)?
+
+        let with_home = discover_models_with_home(p_active, home, bh_home)
+        assert with_home.len() == 2
+        assert with_home[0].path == p_active && with_home[0].active
+        assert with_home[1].path == p_inactive && !with_home[1].active
+
+        let without_home = discover_models_with_home(p_active, home, "")
+        assert without_home.len() == 1
+        assert without_home[0].path == p_active && without_home[0].active
+    }
+}
+
+test "resolve_blood_hex_home derives state dir from db_path when env is unset" {
+    assert resolve_blood_hex_home("", "/tmp/bh-test-state/history.sqlite") == "/tmp/bh-test-state"
+    assert resolve_blood_hex_home("/tmp/custom-home ", "/tmp/bh-test-state/history.sqlite") == "/tmp/custom-home "
+    assert resolve_blood_hex_home("", "") == ""
+
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-mdh-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let home = path_join(root, "empty-home")
+        let active_dir = path_join(root, "active")
+        let state_dir = path_join(root, "state")
+        let state_models = path_join(state_dir, "models")
+        std.sys.Fs.make_dir_all(home)?
+        std.sys.Fs.make_dir_all(active_dir)?
+        std.sys.Fs.make_dir_all(state_models)?
+
+        let db_path = path_join(state_dir, "history.sqlite")
+        let resolved = resolve_blood_hex_home("", db_path)
+        assert resolved == state_dir
+
+        let p_active = path_join(active_dir, "cohere-active.gguf")
+        let p_inactive = path_join(state_models, "parakeet-inactive.gguf")
+        mdt_write_sparse(p_active, 2_097_152)?
+        mdt_write_sparse(p_inactive, 1_048_576)?
+
+        let found = discover_models_with_home(p_active, home, resolved)
+        assert found.len() == 2
+        assert found[0].path == p_active && found[0].active
+        assert found[1].path == p_inactive && !found[1].active
+
+        let draft_ok = match discover_streaming_draft_path_with_home(home, resolved) {
+            .Some(dp) => dp == p_inactive
+            .None => false
+        }
+        assert draft_ok
+        assert discover_streaming_draft_path_with_home(home, "") is .None
+    }
+}
+
+test "shared_hex_data_dir_for resolves macOS, Linux XDG, and Windows paths" {
+    assert shared_hex_data_dir_for("/Users/alex", "", "", .MacOs) == "/Users/alex/Library/Application Support/hex"
+    assert shared_hex_data_dir_for("", "", "", .MacOs) == ""
+    assert shared_hex_data_dir_for("/home/alex", "", "", .Linux) == "/home/alex/.local/share/hex"
+    assert shared_hex_data_dir_for("/home/alex", "/data/xdg", "", .Linux) == "/data/xdg/hex"
+    assert shared_hex_data_dir_for("/home/alex", "relative/xdg", "", .Linux) == "/home/alex/.local/share/hex"
+    assert shared_hex_data_dir_for("", "/data/xdg", "", .Linux) == "/data/xdg/hex"
+    assert shared_hex_data_dir_for("C:\\home\\example", "", "C:\\home\\example\\AppData\\Roaming", .Windows) == "C:\\home\\example\\AppData\\Roaming\\hex"
+    assert shared_hex_data_dir_for("C:\\home\\example", "", "D:\\Roaming\\", .Windows) == "D:\\Roaming\\hex"
+    assert shared_hex_data_dir_for("C:\\home\\example", "", "", .Windows) == "C:\\home\\example\\AppData\\Roaming\\hex"
+    assert shared_hex_data_dir_for("", "", "", .Windows) == ""
+
+    // Machine-local directory splits Windows models into LOCALAPPDATA while keeping POSIX unified.
+    assert shared_hex_local_dir_for("C:\\home\\example", "", "C:\\home\\example\\AppData\\Local", .Windows) == "C:\\home\\example\\AppData\\Local\\hex"
+    assert shared_hex_local_dir_for("C:\\home\\example", "", "D:\\Local\\", .Windows) == "D:\\Local\\hex"
+    assert shared_hex_local_dir_for("C:\\home\\example", "", "", .Windows) == "C:\\home\\example\\AppData\\Local\\hex"
+    assert shared_hex_local_dir_for("", "", "", .Windows) == ""
+    assert shared_hex_local_dir_for("/home/alex", "/data/xdg", "", .Linux) == "/data/xdg/hex"
+    assert shared_hex_local_dir_for("/Users/alex", "", "", .MacOs) == "/Users/alex/Library/Application Support/hex"
+
+    // Normalized path equality handles mixed separators and ASCII case on Windows only.
+    assert path_eq_in(.Windows, "C:/home/example/models/a.gguf", "c:\\HOME\\example\\models\\a.gguf")
+    assert path_eq_in(.Windows, "C:\\home\\example\\models\\", "C:/home/example/models")
+    assert !path_eq_in(.Windows, "", ".")
+    assert path_eq_in(.Posix, "/tmp/models/", "/tmp/models")
+    assert !path_eq_in(.Posix, "/tmp/Models/a.gguf", "/tmp/models/a.gguf")
+
+    // HEX_APPLICATION_SUPPORT_DIR overrides both data and local/models into one directory.
+    let ov_dir = if std.os.windows() { "D:\\hex-override" } else { "/opt/hex-override" }
+    let ov_map = std.sys.EnvMap.from_in(.Exact, [
+        ("HEX_APPLICATION_SUPPORT_DIR", ov_dir.clone()),
+        ("APPDATA", "C:\\ignored\\Roaming"),
+        ("LOCALAPPDATA", "C:\\ignored\\Local"),
+        ("XDG_DATA_HOME", "/ignored/xdg"),
+    ])?
+    provide { std.sys.Env.Fixed(move ov_map) } {
+        assert shared_hex_data_dir_env() == ov_dir
+        assert shared_hex_local_dir_env() == ov_dir
+        assert shared_models_dir_env() == path_join(ov_dir, "models")
+    }
+    if std.os.windows() {
+        let win_map = std.sys.EnvMap.from_in(.Exact, [
+            ("USERPROFILE", "C:\\home\\example"),
+            ("HOME", "C:\\msys\\ignored"),
+            ("APPDATA", "D:\\roam"),
+            ("LOCALAPPDATA", "E:\\local"),
+        ])?
+        provide { std.sys.Env.Fixed(move win_map) } {
+            assert shared_hex_data_dir_env() == "D:\\roam\\hex"
+            assert shared_hex_local_dir_env() == "E:\\local\\hex"
+            assert shared_models_dir_env() == "E:\\local\\hex\\models"
+        }
+        let fb_map = std.sys.EnvMap.from_in(.Exact, [
+            ("USERPROFILE", "C:\\home\\example"),
+            ("HOME", "C:\\msys\\ignored"),
+        ])?
+        provide { std.sys.Env.Fixed(move fb_map) } {
+            assert shared_hex_data_dir_env() == "C:\\home\\example\\AppData\\Roaming\\hex"
+            assert shared_models_dir_env() == "C:\\home\\example\\AppData\\Local\\hex\\models"
+        }
+    }
+}
+
+test "CoreML cleanup-v3 download is gated to macOS while keeping Clean up speech toggle" {
+    assert cleanup_model_download_supported() == std.os.macos()
+    let rt = ModelDownloadRuntime {}
+    assert dl_action_allowed(rt, .Start { slot: MODEL_SLOT_CLEANUP }) == std.os.macos()
+
+    let snap = SettingsSnap.of(.HexPearl, HotkeyBinding.default())
+    snap.cleanup_available = false
+    let row = ui.Rect.new(0.0, 0.0, 520.0, DS_ROW_H)
+    let sw = row_switch_rect(row)
+    let btn = cleanup_button_rect(row, snap)
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+    let pal = Palette.dark()
+    draw_cleanup_pref_row(mut fb, mut tb, row, snap, Spring { x: 1.0, v: 0.0 }, Pointer {}, row, pal)
+    let drawn = std.text.from_utf8(tb) ?? ""
+    assert drawn.contains("Clean up speech")
+    if std.os.macos() {
+        assert drawn.contains("Download") && drawn.contains("29 MB")
+        assert cleanup_pref_click(row, snap, btn.x + 6.0, btn.y + 6.0) == .ModelDownload { act: .Start { slot: MODEL_SLOT_CLEANUP } }
+    } else {
+        assert !drawn.contains("Download") && !drawn.contains("29 MB")
+        assert cleanup_pref_click(row, snap, sw.x + 6.0, sw.y + 6.0) == .ToggleCleanup
+        assert !(cleanup_pref_click(row, snap, btn.x + 2.0, btn.y + 6.0) is .ModelDownload)
+    }
+}

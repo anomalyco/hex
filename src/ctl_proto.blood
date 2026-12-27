@@ -1,0 +1,392 @@
+/// Shared typed control-socket protocol and overflow-safe CLI/socket parsers.
+/// Used identically by both `cmd_headless_daemon` and `run_live_app` so neither duplicates
+/// string slicing or silently replies `"ok"` to unsupported commands.
+namespace hex
+
+priv const CTL_HELP_ERR: str = "err unknown command (state|mode|level|scope|settings|appearance|window|onboarding|preview|screenshot|transcribe|history|delete|clear-history|start|stop|toggle|cancel|reload-shaders|shader-status|quit)\n"
+
+priv enum CtlCommand {
+    Quit
+    State
+    StateJson
+    SettingsJson
+    GetSetting { key: str }
+    SetSetting { key: str, val: str }
+    StartDictate
+    StopDictate
+    ToggleDictate
+    CaptureTrigger { kind: str }
+    /// Cancels any active dictation session (never-stuck escape hatch).
+    CancelDictate
+    SetMode { mode: HudMode }
+    SetLevel { level: f32 }
+    SetScope { style: ScopeStyle }
+    SetMotion { preset: HudMotionPreset }
+    SetGlass { preset: u64, name: str }
+    SetHeight { height_pt: f32 }
+    OpenSettings
+    OpenAppearance
+    OpenWindow { tab: WindowTab }
+    OpenOnboarding { reset: bool }
+    PreviewHud
+    Screenshot { path: str }
+    Transcribe { path: str }
+    History { query: str }
+    Delete { id: i64 }
+    ClearHistory
+    ReloadShaders { path: str }
+    ListModels
+    SelectModel { query: str }
+    ImportHex { dry_run: bool }
+    SetSnippets { raw: str }
+    Stats
+    PlayAudio { id: i64 }
+    StopAudio
+    DiffEntry { id: i64 }
+    UndoEntry { id: i64 }
+    RetranscribeEntry { id: i64 }
+    ShaderStatus
+    Take48k { arm: bool }
+    OpenMeetings
+    MeetingStatus { json: bool }
+    MeetingStart { title: Option<str> }
+    MeetingStop { expected_id: Option<str> }
+    MeetingList { json: bool }
+    MeetingShow { target: str, json: bool }
+    MeetingSearch { query: str, json: bool }
+    Invalid { message: str }
+}
+
+/// Parses a HUD mode token strictly (returns `.None` on unrecognized strings).
+priv fn parse_hud_mode(name: str) -> Option<HudMode> {
+    let t = name.trim()
+    if t == "hidden" || t == "idle" {
+        .Some(HudMode.Hidden)
+    } else if t == "listening" || t == "recording" {
+        .Some(HudMode.Listening)
+    } else if t == "processing" || t == "finalizing" {
+        .Some(HudMode.Processing)
+    } else if t == "error" {
+        .Some(HudMode.Error)
+    } else {
+        .None
+    }
+}
+
+priv fn hud_mode_name(m: HudMode) -> str {
+    match m {
+        HudMode.Hidden => "hidden"
+        HudMode.Listening => "listening"
+        HudMode.Processing => "processing"
+        HudMode.Error => "error"
+    }
+}
+
+/// Overflow-safe decimal `i64` parser (rejects values outside `[i64::MIN, i64::MAX]`).
+@budget(max_heap_allocs: 0)
+priv fn parse_i64_checked(s: str) -> Option<i64> {
+    let t = s.trim()
+    if t.len() == 0 { return .None }
+    let neg = t.byte(0) == '-'
+    let start: u64 = if neg { 1 } else { 0 }
+    if start >= t.len() { return .None }
+    // Limit magnitude using u64 to safely parse full signed range without trapping overflow.
+    let limit: u64 = if neg { 9_223_372_036_854_775_808u64 } else { 9_223_372_036_854_775_807u64 }
+    let acc: u64 = 0
+    for i in start..t.len() {
+        let b = t.byte(i)
+        if b < '0' || b > '9' { return .None }
+        let d = (b - '0').to_u64()
+        if acc > (limit - d) / 10u64 { return .None }
+        acc = acc * 10u64 + d
+    }
+    if neg {
+        if acc == 9_223_372_036_854_775_808u64 {
+            .Some(-9_223_372_036_854_775_807i64 - 1i64)
+        } else {
+            .Some(-(acc.to_i64()))
+        }
+    } else {
+        .Some(acc.to_i64())
+    }
+}
+
+/// Strict finite decimal `f32` parser.
+@budget(max_heap_allocs: 0)
+priv fn parse_f32_checked(s: str) -> Option<f32> {
+    let t = s.trim()
+    if t.len() == 0 { return .None }
+    let neg = t.byte(0) == '-'
+    let start: u64 = if neg { 1 } else { 0 }
+    if start >= t.len() { return .None }
+    let int_part: f64 = 0.0
+    let frac_part: f64 = 0.0
+    let frac_div: f64 = 1.0
+    let seen_dot = false
+    let digits: u64 = 0
+    for i in start..t.len() {
+        let b = t.byte(i)
+        if b == '.' && !seen_dot {
+            seen_dot = true
+        } else if b >= '0' && b <= '9' {
+            let d = (b - '0').to_f64()
+            if !seen_dot {
+                int_part = int_part * 10.0 + d
+            } else if frac_div < 1.0e15 {
+                frac_part = frac_part * 10.0 + d
+                frac_div = frac_div * 10.0
+            }
+            digits += 1
+        } else {
+            return .None
+        }
+    }
+    if digits == 0 { return .None }
+    let val = (if neg { -(int_part + frac_part / frac_div) } else { int_part + frac_part / frac_div }).to_f32()
+    if hex_dsp.f32_is_finite(val) { .Some(val) } else { .None }
+}
+
+/// Parses a companion window tab slug strictly (returns `.None` on unrecognized strings).
+priv fn parse_window_tab(name: str) -> Option<WindowTab> {
+    let t = std.text.lower(name.trim())
+    if t == "general" || t == "settings" {
+        .Some(WindowTab.General)
+    } else if t == "appearance" || t == "appicon" || t == "app-icon" || t == "icon" {
+        .Some(WindowTab.AppIcon)
+    } else if t == "vocabulary" || t == "vocab" {
+        .Some(WindowTab.Vocabulary)
+    } else if t == "history" {
+        .Some(WindowTab.History)
+    } else if t == "meetings" {
+        .Some(WindowTab.Meetings)
+    } else if t == "captures" {
+        .Some(WindowTab.Captures)
+    } else if t == "modes" || t == "replacements" {
+        .Some(WindowTab.Modes)
+    } else if t == "labs" {
+        .Some(WindowTab.Labs)
+    } else {
+        .None
+    }
+}
+
+@derive(Copy, Eq)
+priv enum CtlFrameMode {
+    Raw
+    Framed
+}
+
+/// Strips an optional `framed ` request prefix used by `scripts/ctl.sh` to distinguish status from free-form text.
+priv fn ctl_unwrap_framed(raw: str) -> (CtlFrameMode, str) {
+    let t = raw.trim()
+    if t.starts_with("framed ") {
+        (.Framed, t[7..t.len()].trim().clone())
+    } else {
+        (.Raw, raw.clone())
+    }
+}
+
+priv fn ctl_reply_looks_err(body: str) -> bool {
+    let t = body.trim_end()
+    t == "err" || t.starts_with("err ")
+}
+
+priv fn ctl_frame_reply(mode: CtlFrameMode, is_err: bool, body: str) -> str {
+    if mode is .Raw { return body.clone() }
+    if is_err { "err\n${body}" } else { "ok\n${body}" }
+}
+
+/// Decodes one newline-terminated control socket line into a typed `CtlCommand`.
+priv fn parse_ctl_command(raw: str) -> CtlCommand {
+    let req = raw.trim()
+    if req == "quit" { return .Quit }
+    if req == "state" || req == "inspect" { return .State }
+    if req == "state --json" || req == "state json" { return .StateJson }
+    if req == "settings --json" || req == "settings json" { return .SettingsJson }
+    if req.starts_with("get ") {
+        let k = req[4..req.len()].trim()
+        return if k.len() > 0 { .GetSetting { key: k.clone() } } else { .Invalid { message: "err missing key\n" } }
+    }
+    if req.starts_with("set ") {
+        let rest = req[4..req.len()].trim()
+        let sp: Option<u64> = .None
+        for i in 0..rest.len() {
+            if rest.byte(i) == ' ' {
+                sp = .Some(i)
+                break
+            }
+        }
+        return match sp {
+            .Some(si) => {
+                let k = rest[0..si].trim()
+                let v = rest[(si + 1)..rest.len()].trim()
+                if k.len() > 0 && v.len() > 0 { .SetSetting { key: k.clone(), val: v.clone() } } else { .Invalid { message: "err usage: set <key> <value>\n" } }
+            }
+            .None => .Invalid { message: "err usage: set <key> <value>\n" }
+        }
+    }
+    if req == "start" { return .StartDictate }
+    if req == "stop" { return .StopDictate }
+    if req == "toggle" { return .ToggleDictate }
+    if req == "cancel" { return .CancelDictate }
+    if req == "clear-history" { return .ClearHistory }
+    if req == "settings" { return .OpenSettings }
+    if req == "appearance" { return .OpenAppearance }
+    if req == "window" { return .OpenWindow { tab: WindowTab.General } }
+    if req.starts_with("window ") {
+        let arg = req[7..req.len()].trim()
+        return match parse_window_tab(arg) {
+            .Some(tab) => .OpenWindow { tab }
+            .None => .Invalid { message: "err invalid window tab (expected general|settings|appearance|vocabulary|history|meetings|captures|modes|labs)\n" }
+        }
+    }
+    if req == "onboarding" { return .OpenOnboarding { reset: false } }
+    if req == "onboarding reset" { return .OpenOnboarding { reset: true } }
+    if req.starts_with("onboarding ") { return .Invalid { message: "err usage: onboarding [reset]\n" } }
+    if req == "meetings" { return .OpenMeetings }
+    if req == "meeting" || req == "meeting status" { return .MeetingStatus { json: false } }
+    if req == "meeting --json" || req == "meeting status --json" { return .MeetingStatus { json: true } }
+    if req == "meeting start" { return .MeetingStart { title: .None } }
+    if req.starts_with("meeting start ") {
+        let t = req[14..req.len()].trim()
+        return .MeetingStart { title: if t.len() > 0 { .Some(t.clone()) } else { .None } }
+    }
+    if req == "meeting stop" { return .MeetingStop { expected_id: .None } }
+    if req.starts_with("meeting stop ") {
+        let id = req[13..req.len()].trim()
+        return .MeetingStop { expected_id: if id.len() > 0 { .Some(id.clone()) } else { .None } }
+    }
+    if req == "meeting list" { return .MeetingList { json: false } }
+    if req == "meeting list --json" { return .MeetingList { json: true } }
+    if req == "meeting show" { return .MeetingShow { target: "latest", json: false } }
+    if req == "meeting show --json" { return .MeetingShow { target: "latest", json: true } }
+    if req.starts_with("meeting show ") {
+        let rest = req[13..req.len()].trim()
+        if rest.ends_with(" --json") {
+            let tgt = rest[0..(rest.len() - 7)].trim()
+            return .MeetingShow { target: if tgt.len() > 0 { tgt.clone() } else { "latest" }, json: true }
+        }
+        return .MeetingShow { target: rest.clone(), json: false }
+    }
+    if req.starts_with("meeting search ") {
+        let rest = req[15..req.len()].trim()
+        if rest.ends_with(" --json") {
+            let q = rest[0..(rest.len() - 7)].trim()
+            return if q.len() > 0 { .MeetingSearch { query: q.clone(), json: true } } else { .Invalid { message: "err missing search query\n" } }
+        }
+        return if rest.len() > 0 { .MeetingSearch { query: rest.clone(), json: false } } else { .Invalid { message: "err missing search query\n" } }
+    }
+    if req == "preview" { return .PreviewHud }
+    if req == "shader-status" { return .ShaderStatus }
+    if req == "models" { return .ListModels }
+    if req == "stats" { return .Stats }
+    if req == "play stop" { return .StopAudio }
+    if req.starts_with("play ") {
+        return match parse_i64_checked(req[5..req.len()]) {
+            .Some(id) => if id > 0 { .PlayAudio { id } } else { .Invalid { message: "err invalid id\n" } }
+            .None => .Invalid { message: "err invalid id\n" }
+        }
+    }
+    if req.starts_with("diff ") {
+        return match parse_i64_checked(req[5..req.len()]) {
+            .Some(id) => if id > 0 { .DiffEntry { id } } else { .Invalid { message: "err invalid id\n" } }
+            .None => .Invalid { message: "err invalid id\n" }
+        }
+    }
+    if req.starts_with("undo ") {
+        return match parse_i64_checked(req[5..req.len()]) {
+            .Some(id) => if id > 0 { .UndoEntry { id } } else { .Invalid { message: "err invalid id\n" } }
+            .None => .Invalid { message: "err invalid id\n" }
+        }
+    }
+    if req.starts_with("retranscribe ") {
+        return match parse_i64_checked(req[13..req.len()]) {
+            .Some(id) => if id > 0 { .RetranscribeEntry { id } } else { .Invalid { message: "err invalid id\n" } }
+            .None => .Invalid { message: "err invalid id\n" }
+        }
+    }
+    if req == "import-hex" { return .ImportHex { dry_run: false } }
+    if req == "import-hex dry" || req == "import-hex --dry-run" { return .ImportHex { dry_run: true } }
+    if req.starts_with("snippets ") {
+        let spec = req[9..req.len()].trim()
+        return .SetSnippets { raw: spec.clone() }
+    }
+    if req.starts_with("model ") {
+        let q = req[6..req.len()].trim()
+        return if q.len() > 0 { .SelectModel { query: q.clone() } } else { .Invalid { message: "err missing model query\n" } }
+    }
+    if req == "history" { return .History { query: "" } }
+    if req.starts_with("history ") {
+        return .History { query: req[8..req.len()].trim().clone() }
+    }
+    if req.starts_with("mode ") {
+        let arg = req[5..req.len()].trim()
+        return match parse_hud_mode(arg) {
+            .Some(m) => .SetMode { mode: m }
+            .None => .Invalid { message: "err invalid mode (expected hidden|listening|processing|error)\n" }
+        }
+    }
+    if req.starts_with("scope ") {
+        let arg = req[6..req.len()].trim()
+        return match ScopeStyle.from_str(arg) {
+            .Some(st) => .SetScope { style: st }
+            .None => .Invalid { message: "err invalid scope (expected hex-pearl|hex-ember|ghost-matrix|silk-braid|horizon-line)\n" }
+        }
+    }
+    if req.starts_with("glass ") {
+        let arg = req[6..req.len()].trim()
+        return if arg == "regular" { .SetGlass { preset: 0u64, name: "regular" } }
+            else if arg == "clear" { .SetGlass { preset: 1u64, name: "clear" } }
+            else if arg == "smoked" { .SetGlass { preset: 2u64, name: "smoked" } }
+            else if arg == "pure" { .SetGlass { preset: 3u64, name: "pure" } }
+            else if arg == "crystal" { .SetGlass { preset: 4u64, name: "crystal" } }
+            else { .Invalid { message: "err invalid glass (expected regular|clear|smoked|pure|crystal)\n" } }
+    }
+    if req.starts_with("motion ") {
+        let arg = req[7..req.len()].trim()
+        return match HudMotionPreset.from_slug(arg) {
+            .Some(p) => .SetMotion { preset: p }
+            .None => .Invalid { message: "err invalid motion (expected comet|heartbeat|cathode|sonar|prism|aperture|pendulum|quiet)\n" }
+        }
+    }
+    if req.starts_with("height ") {
+        return match parse_f32_checked(req[7..req.len()]) {
+            .Some(v) => .SetHeight { height_pt: clamp_pill_height(v) }
+            .None => .Invalid { message: "err invalid height (expected 26|28|30)\n" }
+        }
+    }
+    if req.starts_with("level ") {
+        return match parse_f32_checked(req[6..req.len()]) {
+            .Some(v) => .SetLevel { level: hex_dsp.f32_clamp(v, 0.0, 1.0) }
+            .None => .Invalid { message: "err invalid level (expected float 0.0..1.0)\n" }
+        }
+    }
+    if req.starts_with("screenshot ") {
+        let p = req[11..req.len()].trim()
+        return if p.len() > 0 { .Screenshot { path: p.clone() } } else { .Invalid { message: "err missing screenshot path\n" } }
+    }
+    if req.starts_with("transcribe ") {
+        let p = req[11..req.len()].trim()
+        return if p.len() > 0 { .Transcribe { path: p.clone() } } else { .Invalid { message: "err missing WAV path\n" } }
+    }
+    if req.starts_with("delete ") {
+        return match parse_i64_checked(req[7..req.len()]) {
+            .Some(id) => if id > 0 { .Delete { id } } else { .Invalid { message: "err invalid id\n" } }
+            .None => .Invalid { message: "err invalid id\n" }
+        }
+    }
+    if req.starts_with("capture ") {
+        let arg = req[8..req.len()].trim()
+        if arg == "area" || arg == "window" || arg == "screen" || arg == "text" || arg == "ocr" || arg == "record" || arg == "stop" || arg == "pause" || arg == "resume" || arg == "cancel" || arg == "status" || arg == "list" || arg == "save-settings" || arg == "annotate" || arg == "annotate-stop" || arg == "annotate-cancel" || arg == "annotate-status" || arg == "route-retries" || arg == "route-status" || arg == "paste-picker" {
+            return .CaptureTrigger { kind: arg.clone() }
+        }
+        return .Invalid { message: "err invalid capture mode (expected area|window|screen|text|ocr|record|stop|pause|resume|cancel|status|list|save-settings|annotate|annotate-stop|annotate-cancel|annotate-status|route-retries|route-status|paste-picker)\n" }
+    }
+    if req == "take-48k" { return .Take48k { arm: true } }
+    if req == "take-48k off" { return .Take48k { arm: false } }
+    if req.starts_with("reload-shaders ") {
+        let p = req[15..req.len()].trim()
+        return if p.len() > 0 { .ReloadShaders { path: p.clone() } } else { .Invalid { message: "err missing MSL path\n" } }
+    }
+    .Invalid { message: CTL_HELP_ERR }
+}

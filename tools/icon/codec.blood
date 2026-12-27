@@ -1,0 +1,423 @@
+/// Pure-Blood binary codecs for `win_icons`: 8-bit PNG decode/encode (via `std.compress.deflate`
+/// and `std.hash.crc32`), `.icns` `ic10` extraction, 32-bit BI_RGB DIB + AND mask, and `.ico`.
+namespace win_icons
+
+priv const MAX_PNG_DIM: u64 = 4096
+priv const MAX_IDAT_BYTES: u64 = 32 * 1024 * 1024
+priv const PNG_SIG: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10]
+
+priv fn read_be32(data: [u8], at: u64) -> u32 {
+    (data[at].to_u32() << 24)
+        | (data[at + 1].to_u32() << 16)
+        | (data[at + 2].to_u32() << 8)
+        | data[at + 3].to_u32()
+}
+
+priv fn tag_is(data: [u8], at: u64, a: u8, b: u8, c: u8, d: u8) -> bool {
+    data[at] == a && data[at + 1] == b && data[at + 2] == c && data[at + 3] == d
+}
+
+priv fn has_png_sig(data: [u8]) -> bool {
+    if data.len() < 8 { return false }
+    for i in 0..8 {
+        if data[i] != PNG_SIG[i] { return false }
+    }
+    true
+}
+
+priv fn paeth_pred(a: u8, b: u8, c: u8) -> u32 {
+    let ia = a.to_i32()
+    let ib = b.to_i32()
+    let ic = c.to_i32()
+    let p = ia + ib - ic
+    let pa = if p >= ia { p - ia } else { ia - p }
+    let pb = if p >= ib { p - ib } else { ib - p }
+    let pc = if p >= ic { p - ic } else { ic - p }
+    if pa <= pb && pa <= pc {
+        a.to_u32()
+    } else if pb <= pc {
+        b.to_u32()
+    } else {
+        c.to_u32()
+    }
+}
+
+priv fn unfilter_row(
+    filter: u8,
+    raw: [u8],
+    row_off: u64,
+    prev: [u8],
+    mut cur: Vec<u8>,
+    stride: u64,
+    bpp: u64,
+) -> bool {
+    for i in 0..stride {
+        let x = raw[row_off + i].to_u32()
+        let a: u8 = if i >= bpp { cur[i - bpp] } else { 0 }
+        let b: u8 = prev[i]
+        let c: u8 = if i >= bpp { prev[i - bpp] } else { 0 }
+        let pred: u32 = match filter {
+            0 => 0
+            1 => a.to_u32()
+            2 => b.to_u32()
+            3 => (a.to_u32() + b.to_u32()) >> 1
+            4 => paeth_pred(a, b, c)
+            _ => return false
+        }
+        cur[i] = ((x + pred) & 0xff).to_u8()
+    }
+    true
+}
+
+/// Decodes an 8-bit non-interlaced PNG (color types 0, 2, 4, 6) into straight-alpha RGBA8.
+priv fn decode_png_rgba(data: [u8], label: str) -> RgbaImage fails { IconError } {
+    if data.len() < 33 || !has_png_sig(data) {
+        fail IconError { message: "${label}: invalid PNG signature" }
+    }
+    let pos: u64 = 8
+    let seen_ihdr = false
+    let seen_idat = false
+    let idat_done = false
+    let seen_iend = false
+    let w: u64 = 0
+    let h: u64 = 0
+    let color_type: u8 = 0
+    let bpp: u64 = 0
+    let idat = std.bytes.Bytes.new()
+
+    while pos < data.len() {
+        if data.len() - pos < 12 {
+            fail IconError { message: "${label}: truncated PNG chunk header at ${pos}" }
+        }
+        let clen = read_be32(data, pos).to_u64()
+        if clen > data.len() - pos - 12 {
+            fail IconError { message: "${label}: truncated PNG chunk payload at ${pos}" }
+        }
+        let t_off = pos + 4
+        let d_off = pos + 8
+        let c_off = d_off + clen
+        let want_crc = read_be32(data, c_off)
+        if std.hash.crc32(data[t_off..c_off]) != want_crc {
+            fail IconError { message: "${label}: PNG chunk CRC-32 mismatch at ${pos}" }
+        }
+
+        if tag_is(data, t_off, 'I', 'H', 'D', 'R') {
+            if seen_ihdr || clen != 13 {
+                fail IconError { message: "${label}: invalid IHDR chunk" }
+            }
+            w = read_be32(data, d_off).to_u64()
+            h = read_be32(data, d_off + 4).to_u64()
+            if w == 0 || h == 0 || w > MAX_PNG_DIM || h > MAX_PNG_DIM {
+                fail IconError { message: "${label}: unsupported PNG dimensions ${w}x${h}" }
+            }
+            let bit_depth = data[d_off + 8]
+            color_type = data[d_off + 9]
+            let comp = data[d_off + 10]
+            let filt = data[d_off + 11]
+            let interlace = data[d_off + 12]
+            if bit_depth != 8 || comp != 0 || filt != 0 || interlace != 0 {
+                fail IconError { message: "${label}: expected 8-bit non-interlaced PNG" }
+            }
+            bpp = match color_type {
+                0 => 1
+                2 => 3
+                4 => 2
+                6 => 4
+                _ => fail IconError { message: "${label}: unsupported PNG color type ${color_type}" }
+            }
+            seen_ihdr = true
+        } else if !seen_ihdr {
+            fail IconError { message: "${label}: PNG chunk before IHDR" }
+        } else if tag_is(data, t_off, 'I', 'D', 'A', 'T') {
+            if idat_done {
+                fail IconError { message: "${label}: non-contiguous IDAT chunk" }
+            }
+            if clen > MAX_IDAT_BYTES - idat.len() {
+                fail IconError { message: "${label}: IDAT exceeds size limit" }
+            }
+            idat.push_bytes(data[d_off..c_off])
+            seen_idat = true
+        } else if tag_is(data, t_off, 'I', 'E', 'N', 'D') {
+            if clen != 0 || !seen_idat {
+                fail IconError { message: "${label}: invalid IEND chunk" }
+            }
+            seen_iend = true
+            break
+        } else {
+            if seen_idat { idat_done = true }
+            if (data[t_off] & 0x20) == 0 {
+                fail IconError { message: "${label}: unknown critical PNG chunk at ${pos}" }
+            }
+        }
+        pos = c_off + 4
+    }
+    if !seen_iend || idat.is_empty() {
+        fail IconError { message: "${label}: missing IEND or IDAT chunk" }
+    }
+
+    let stride = w * bpp
+    let raw_len = h * (1 + stride)
+    let opts = std.compress.deflate.Options { max_out: raw_len, size_hint: raw_len }
+    let .Ok(raw) = try std.compress.deflate.inflate_zlib(idat.view_of(), opts) else {
+        fail IconError { message: "${label}: failed to inflate PNG IDAT stream" }
+    }
+    if raw.len() != raw_len {
+        fail IconError { message: "${label}: unexpected inflated PNG length ${raw.len()} (want ${raw_len})" }
+    }
+
+    let prev = Vec.filled<u8>(stride, 0)
+    let cur = Vec.filled<u8>(stride, 0)
+    let rgba = Vec.with_capacity<u8>(w * h * 4)
+    let raw_view = raw.view_of()
+    for y in 0..h {
+        let base = y * (1 + stride)
+        let filter = raw_view[base]
+        if !unfilter_row(filter, raw_view, base + 1, prev.view_of(), mut cur, stride, bpp) {
+            fail IconError { message: "${label}: invalid PNG filter ${filter} on row ${y}" }
+        }
+        for x in 0..w {
+            let p = x * bpp
+            match color_type {
+                6 => {
+                    rgba.push(cur[p])
+                    rgba.push(cur[p + 1])
+                    rgba.push(cur[p + 2])
+                    rgba.push(cur[p + 3])
+                }
+                2 => {
+                    rgba.push(cur[p])
+                    rgba.push(cur[p + 1])
+                    rgba.push(cur[p + 2])
+                    rgba.push(255)
+                }
+                4 => {
+                    let g = cur[p]
+                    rgba.push(g)
+                    rgba.push(g)
+                    rgba.push(g)
+                    rgba.push(cur[p + 1])
+                }
+                _ => {
+                    let g = cur[p]
+                    rgba.push(g)
+                    rgba.push(g)
+                    rgba.push(g)
+                    rgba.push(255)
+                }
+            }
+        }
+        for i in 0..stride { prev[i] = cur[i] }
+    }
+    RgbaImage { width: w, height: h, pixels: rgba }
+}
+
+priv fn push_png_chunk(mut out: std.bytes.Bytes, a: u8, b: u8, c: u8, d: u8, payload: [u8]) {
+    out.push_u32_be(payload.len().to_u32())
+    let crc_start = out.len()
+    out.push_byte(a)
+    out.push_byte(b)
+    out.push_byte(c)
+    out.push_byte(d)
+    out.push_bytes(payload)
+    let crc_end = out.len()
+    let crc = std.hash.crc32(out.view_of()[crc_start..crc_end])
+    out.push_u32_be(crc)
+}
+
+priv fn filter_row_score(
+    filter: u8,
+    src: [u8],
+    row_off: u64,
+    prev: [u8],
+    stride: u64,
+    mut dst: Vec<u8>,
+) -> u64 {
+    let bpp: u64 = 4
+    let score: u64 = 0
+    for i in 0..stride {
+        let x = src[row_off + i].to_u32()
+        let a: u8 = if i >= bpp { src[row_off + i - bpp] } else { 0 }
+        let b: u8 = prev[i]
+        let c: u8 = if i >= bpp { prev[i - bpp] } else { 0 }
+        let pred: u32 = match filter {
+            0 => 0
+            1 => a.to_u32()
+            2 => b.to_u32()
+            3 => (a.to_u32() + b.to_u32()) >> 1
+            _ => paeth_pred(a, b, c)
+        }
+        let v = ((x + 256 - pred) & 0xff).to_u8()
+        dst[i] = v
+        let sv = v.to_u64()
+        score += if sv < 128 { sv } else { 256 - sv }
+    }
+    score
+}
+
+/// Encodes a straight-alpha RGBA8 image as an 8-bit non-interlaced PNG using adaptive per-row
+/// filtering (minimum sum of absolute signed differences) and `std.compress.deflate.deflate_zlib_level` (level 9).
+priv fn encode_png_rgba(img: RgbaImage) -> Vec<u8> {
+    let w = img.width
+    let h = img.height
+    let stride = w * 4
+    let src = img.pixels.view_of()
+    let prev = Vec.filled<u8>(stride, 0)
+    let cand = Vec.filled<u8>(stride, 0)
+    let best = Vec.filled<u8>(stride, 0)
+    let filtered = std.bytes.Bytes.with_capacity(h * (1 + stride))
+
+    for y in 0..h {
+        let row_off = y * stride
+        let best_filter: u8 = 0
+        let best_score: u64 = std.u64.MAX
+        for f in 0..5u64 {
+            let fu = f.to_u8()
+            let sc = filter_row_score(fu, src, row_off, prev.view_of(), stride, mut cand)
+            if sc < best_score {
+                best_score = sc
+                best_filter = fu
+                for i in 0..stride { best[i] = cand[i] }
+            }
+        }
+        filtered.push_byte(best_filter)
+        filtered.push_bytes(best.view_of())
+        for i in 0..stride { prev[i] = src[row_off + i] }
+    }
+
+    let zdata = std.compress.deflate.deflate_zlib_level(filtered.view_of(), 9)
+    let ihdr = std.bytes.Bytes.with_capacity(13)
+    ihdr.push_u32_be(w.to_u32())
+    ihdr.push_u32_be(h.to_u32())
+    ihdr.push_byte(8)
+    ihdr.push_byte(6)
+    ihdr.push_byte(0)
+    ihdr.push_byte(0)
+    ihdr.push_byte(0)
+
+    let out = std.bytes.Bytes.with_capacity(8 + 25 + 12 + zdata.len() + 12)
+    out.push_bytes(PNG_SIG)
+    push_png_chunk(mut out, 'I', 'H', 'D', 'R', ihdr.view_of())
+    push_png_chunk(mut out, 'I', 'D', 'A', 'T', zdata.view_of())
+    let empty: [u8; 0] = []
+    push_png_chunk(mut out, 'I', 'E', 'N', 'D', empty)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Extracts and decodes the PNG-encoded `ic10` chunk from an `.icns` container.
+priv fn extract_icns_png(data: [u8], label: str) -> RgbaImage fails { IconError } {
+    if data.len() < 8 || !tag_is(data, 0, 'i', 'c', 'n', 's') {
+        fail IconError { message: "${label}: not an icns file" }
+    }
+    let offset: u64 = 8
+    while offset + 8 <= data.len() {
+        let length = read_be32(data, offset + 4).to_u64()
+        if length < 8 || length > data.len() - offset {
+            fail IconError { message: "${label}: truncated icns chunk at ${offset}" }
+        }
+        if tag_is(data, offset, 'i', 'c', '1', '0') {
+            let payload = data[offset + 8 .. offset + length]
+            if !has_png_sig(payload) {
+                fail IconError { message: "${label}: chunk ic10 is not PNG-encoded" }
+            }
+            return decode_png_rgba(payload, "${label}:ic10")?
+        }
+        offset += length
+    }
+    fail IconError { message: "${label}: missing ic10 chunk" }
+}
+
+/// Encodes a straight-alpha RGBA8 image as an ICO 32bpp BI_RGB DIB + DWORD-aligned 1-bit AND mask.
+priv fn encode_dib_32(img: RgbaImage) -> Vec<u8> {
+    let w = img.width
+    let h = img.height
+    let px = img.pixels.view_of()
+    let and_stride = ((w + 31) / 32) * 4
+    let xor_len = w * h * 4
+    let and_len = and_stride * h
+    let out = std.bytes.Bytes.with_capacity(40 + xor_len + and_len)
+
+    // BITMAPINFOHEADER: biHeight is doubled to cover both XOR and AND masks.
+    out.push_u32_le(40)
+    out.push_u32_le(w.to_u32())
+    out.push_u32_le((h * 2).to_u32())
+    out.push_u16_le(1)
+    out.push_u16_le(32)
+    out.push_u32_le(0)
+    out.push_u32_le((xor_len + and_len).to_u32())
+    out.push_u32_le(0)
+    out.push_u32_le(0)
+    out.push_u32_le(0)
+    out.push_u32_le(0)
+
+    // Bottom-up 32-bit BGRA XOR mask.
+    for ry in 0..h {
+        let y = h - 1 - ry
+        let row = y * w * 4
+        for x in 0..w {
+            let p = row + x * 4
+            out.push_byte(px[p + 2])
+            out.push_byte(px[p + 1])
+            out.push_byte(px[p])
+            out.push_byte(px[p + 3])
+        }
+    }
+
+    // Bottom-up 1-bit AND mask (1 = transparent, 0 = opaque), MSB-first, padded to 4 bytes/row.
+    for ry in 0..h {
+        let y = h - 1 - ry
+        let row = y * w * 4
+        for bi in 0..and_stride {
+            let byte: u8 = 0
+            for bit in 0..8u64 {
+                let x = bi * 8 + bit
+                if x < w && px[row + x * 4 + 3] < FACE_ALPHA_THRESHOLD {
+                    byte = byte | (1u8 << (7 - bit).to_u8())
+                }
+            }
+            out.push_byte(byte)
+        }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Encodes a list of square RGBA8 images into a multi-size ICO container.
+priv fn encode_ico(images: [RgbaImage], dib_max_size: u64) -> Vec<u8> {
+    let payloads: Vec<Vec<u8>> = Vec.with_capacity(images.len())
+    let total_payload: u64 = 0
+    for img in images {
+        let size = img.width
+        let blob = if size <= dib_max_size && size < 256 {
+            encode_dib_32(img)
+        } else {
+            encode_png_rgba(img)
+        }
+        total_payload += blob.len()
+        payloads.push(move blob)
+    }
+
+    let header_len = 6 + 16 * images.len()
+    let out = std.bytes.Bytes.with_capacity(header_len + total_payload)
+    out.push_u16_le(0)
+    out.push_u16_le(1)
+    out.push_u16_le(images.len().to_u16())
+
+    let offset = header_len
+    for i in 0..images.len() {
+        let size = images[i].width
+        let dim: u8 = if size == 256 { 0 } else { size.to_u8() }
+        let blen = payloads[i].len()
+        out.push_byte(dim)
+        out.push_byte(dim)
+        out.push_byte(0)
+        out.push_byte(0)
+        out.push_u16_le(1)
+        out.push_u16_le(32)
+        out.push_u32_le(blen.to_u32())
+        out.push_u32_le(offset.to_u32())
+        offset += blen
+    }
+    for blob in payloads {
+        out.push_bytes(blob.view_of())
+    }
+    std.bytes.Bytes.into_vec(move out)
+}

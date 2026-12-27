@@ -1,0 +1,788 @@
+namespace hex
+
+/// Snapshot of the idle-wake filter pushed to `hotkey_mac.m` so unrelated typing/clicks stay
+/// queued in the 256-entry ring without waking the main UI loop.
+@derive(Copy, Eq)
+priv struct HotkeyWakeFilter {
+    valid: bool = false
+    wake_all: bool = true
+    mod_keys_lo: u64 = 0
+    mod_keys_hi: u64 = 0
+    plain_keys_lo: u64 = 0
+    plain_keys_hi: u64 = 0
+    bare_mod_spec: u64 = 0
+}
+
+/// Exact secondary key-chord table mirrored into `hotkey_mac.m` so matched shortcuts
+/// (such as `⌥⇧S` or `⌘⇧4`) do not leak characters like `Í` into the frontmost app.
+@derive(Copy, Eq)
+priv struct HotkeySwallowChords {
+    valid: bool = false
+    c0: u64 = 0
+    c1: u64 = 0
+    c2: u64 = 0
+    c3: u64 = 0
+    c4: u64 = 0
+    c5: u64 = 0
+    c6: u64 = 0
+}
+
+priv fn hk_binding_has_mod(b: HotkeyBinding) -> bool {
+    b.fn_key || !(b.cmd is .Off) || !(b.opt is .Off) || !(b.ctrl is .Off) || !(b.shift is .Off)
+}
+
+priv fn hk_add_key_binding(mut f: HotkeyWakeFilter, ob: Option<HotkeyBinding>) {
+    let .Some(b) = ob else { return }
+    let .Some(kc_u16) = b.key_code else { return }
+    let kc = kc_u16.to_u64()
+    if kc >= 128 { return }
+    let bit = 1u64 << (kc & 63u64)
+    if hk_binding_has_mod(b) {
+        if kc < 64 { f.mod_keys_lo = f.mod_keys_lo | bit } else { f.mod_keys_hi = f.mod_keys_hi | bit }
+    } else {
+        if kc < 64 { f.plain_keys_lo = f.plain_keys_lo | bit } else { f.plain_keys_hi = f.plain_keys_hi | bit }
+    }
+}
+
+priv fn hk_encode_side(side: ModSide, l_bit: u32, r_bit: u32, any_shift: u64, mut spec: u64) {
+    let lb = l_bit.to_u64()
+    let rb = r_bit.to_u64()
+    match side {
+        ModSide.Off => ()
+        ModSide.Left => { spec = spec | lb | (lb << 16) }
+        ModSide.Right => { spec = spec | rb | (rb << 16) }
+        ModSide.Both => { spec = spec | lb | rb | ((lb | rb) << 16) }
+        ModSide.Any => { spec = spec | lb | rb | (1u64 << any_shift) }
+    }
+}
+
+priv fn hk_encode_mod_spec(b: HotkeyBinding) -> u64 {
+    let spec: u64 = 0
+    hk_encode_side(b.cmd, MOD_L_CMD, MOD_R_CMD, 25, mut spec)
+    hk_encode_side(b.opt, MOD_L_OPT, MOD_R_OPT, 26, mut spec)
+    hk_encode_side(b.ctrl, MOD_L_CTRL, MOD_R_CTRL, 27, mut spec)
+    hk_encode_side(b.shift, MOD_L_SHIFT, MOD_R_SHIFT, 28, mut spec)
+    if b.fn_key {
+        let fb = MOD_FN.to_u64()
+        spec = spec | fb | (fb << 16)
+    }
+    spec
+}
+
+priv fn hk_encode_bare_mod_spec(b: HotkeyBinding) -> u64 {
+    if b.key_code is .Some { return 0 }
+    hk_encode_mod_spec(b)
+}
+
+priv fn compute_hotkey_wake_filter(
+    ls: LiveSettings,
+    active: bool,
+    auto_submit_pending: bool,
+    paste_held: bool,
+    cap_cfg: CaptureSettings,
+) -> HotkeyWakeFilter {
+    let wake_all = active || ls.recorder.active || auto_submit_pending || paste_held
+        || (ls.pending_click is .Some)
+        || (ls.pause.state is .Resuming)
+        || ls.matcher.chord_held || ls.matcher.toggled_on
+        || ls.matcher.locked_hands_free || ls.matcher.press_ns != 0
+    let f = HotkeyWakeFilter { valid: true, wake_all }
+    if wake_all || ls.pause.is_suspended() { return f }
+    if ls.binding.key_code is .Some {
+        hk_add_key_binding(mut f, .Some(ls.binding))
+    } else {
+        f.bare_mod_spec = hk_encode_bare_mod_spec(ls.binding)
+    }
+    hk_add_key_binding(mut f, ls.paste_last_binding)
+    if cap_cfg.enabled {
+        hk_add_key_binding(mut f, cap_cfg.area_hotkey)
+        hk_add_key_binding(mut f, cap_cfg.window_hotkey)
+        hk_add_key_binding(mut f, cap_cfg.screen_hotkey)
+        hk_add_key_binding(mut f, cap_cfg.text_hotkey)
+        hk_add_key_binding(mut f, cap_cfg.record_hotkey)
+        hk_add_key_binding(mut f, cap_cfg.annotate_hotkey)
+    }
+    f
+}
+
+priv fn hk_encode_swallow_chord(ob: Option<HotkeyBinding>) -> u64 {
+    let .Some(b) = ob else { return 0 }
+    let .Some(kc_u16) = b.key_code else { return 0 }
+    let kc = kc_u16.to_u64()
+    if kc >= 128 { return 0 }
+    let mod_spec = hk_encode_mod_spec(b)
+    // Never arm a swallow slot for an unmodified non-function key (e.g. plain 'S' or '4').
+    if mod_spec == 0 && !is_function_keycode(kc_u16) { return 0 }
+    (kc << 32) | (1u64 << 31) | mod_spec
+}
+
+priv fn compute_hotkey_swallow_chords(
+    ls: LiveSettings,
+    take: HotkeyTakeFlags,
+    paste_held: bool,
+    cap_cfg: CaptureSettings,
+) -> HotkeySwallowChords {
+    let _ = paste_held
+    if ls.recorder.active || ls.pause.is_suspended() {
+        return HotkeySwallowChords { valid: true }
+    }
+    // Keep paste-last armed across holds, ReleaseTail/Finalizing, and hands-free
+    // so ⌥⇧V never leaks characters such as `◊` into the frontmost app.
+    let c0 = hk_encode_swallow_chord(ls.paste_last_binding)
+    if !cap_cfg.enabled {
+        return HotkeySwallowChords { valid: true, c0 }
+    }
+    // Still-capture shortcuts never touch the mic, so keep them armed across
+    // ReleaseTail, Finalizing, and hands-free dictation.
+    let c1 = hk_encode_swallow_chord(cap_cfg.area_hotkey)
+    let c2 = hk_encode_swallow_chord(cap_cfg.window_hotkey)
+    let c3 = hk_encode_swallow_chord(cap_cfg.screen_hotkey)
+    let c4 = hk_encode_swallow_chord(cap_cfg.text_hotkey)
+    if !hk_can_preempt_for_secondary(take, ls.matcher) {
+        return HotkeySwallowChords { valid: true, c0, c1, c2, c3, c4 }
+    }
+    HotkeySwallowChords {
+        valid: true,
+        c0, c1, c2, c3, c4,
+        c5: hk_encode_swallow_chord(cap_cfg.record_hotkey),
+        c6: hk_encode_swallow_chord(cap_cfg.annotate_hotkey),
+    }
+}
+
+@derive(Copy)
+priv struct PendingClick {
+    ticket: u64
+    press_ns: u64
+    click_ns: u64
+}
+
+@derive(Copy)
+priv struct HotkeyTriggers {
+    capture: Option<CaptureMode> = .None
+    capture_cancel: bool = false
+    annotate: bool = false
+    annotate_down: bool = false
+    annotate_up: bool = false
+    paste_open: bool = false
+    paste_close: bool = false
+    pause_changed: bool = false
+    slow_resume: bool = false
+    caps_reset_failed: bool = false
+    url_refresh: bool = false
+}
+
+/// Starts the global hotkey tap once macOS grants Input Monitoring or Accessibility, and
+/// upgrades a listen-only tap to an active tap once Accessibility is granted (for Esc swallowing).
+/// Throttled and only creates a tap after preflight trust succeeds (never spams prompts).
+@derive(Copy)
+priv struct HotkeyTapState {
+    handle: u64
+    swallow_active: bool
+}
+
+priv fn ensure_hotkey_running(
+    state: HotkeyTapState,
+    mut ls: LiveSettings,
+    now_ns: u64,
+    dictation_active: bool,
+) -> HotkeyTapState needs { hex_host.HotkeyHost, hex_host.PasteHost, std.sys.Stdio } {
+    if dictation_active { return state }
+    if ls.next_hotkey_retry_ns != 0 && now_ns < ls.next_hotkey_retry_ns { return state }
+    if state.handle == 0 {
+        ls.next_hotkey_retry_ns = now_ns + 1_500_000_000
+        if !host_hotkey_trusted() { return HotkeyTapState { handle: 0, swallow_active: false } }
+        let next = host_hotkey_start()
+        if next != 0 {
+            ls.held_keys.clear()
+            ls.aux.reset_transient()
+            ls.aux.synced_mask = 0xFFu8
+            ls.hk_wake.valid = false
+            ls.hk_swallow.valid = false
+            ls.perms_checked_ns = 0
+            std.sys.Stdio.eprintln("[blood-hex] global hotkey listener started")
+            return HotkeyTapState { handle: next, swallow_active: false }
+        }
+        return HotkeyTapState { handle: 0, swallow_active: false }
+    }
+    if host_hotkey_is_active(state.handle) {
+        ls.next_hotkey_retry_ns = now_ns + 30_000_000_000
+        return state
+    }
+    if (std.os.linux() || host_paste_ax_trusted()) && host_hotkey_trusted() {
+        ls.next_hotkey_retry_ns = now_ns + 500_000_000
+        let next = host_hotkey_start()
+        if next != 0 && host_hotkey_is_active(next) {
+            host_hotkey_stop(state.handle)
+            ls.held_keys.clear()
+            ls.aux.reset_transient()
+            ls.aux.synced_mask = 0xFFu8
+            ls.hk_wake.valid = false
+            ls.hk_swallow.valid = false
+            ls.perms_checked_ns = 0
+            std.sys.Stdio.eprintln("[blood-hex] global hotkey listener upgraded to active tap")
+            return HotkeyTapState { handle: next, swallow_active: false }
+        }
+        if next != 0 { host_hotkey_stop(next) }
+    } else {
+        ls.next_hotkey_retry_ns = now_ns + (if std.os.linux() { 5_000_000_000 } else { 500_000_000 })
+    }
+    state
+}
+
+priv fn aux_take_state(active: bool, capturing: bool, is_tap_mode: bool, matcher: HotkeyMatcher) -> AuxTakeState {
+    if capturing {
+        if (is_tap_mode || matcher.locked_hands_free) && !matcher.chord_held { AuxTakeState.HandsFreeRecording } else { AuxTakeState.HeldRecording }
+    } else if active { AuxTakeState.Processing } else { AuxTakeState.Idle }
+}
+
+priv fn raw_event_ts(ev: RawKeyEvent) -> u64 {
+    match ev {
+        RawKeyEvent.KeyDown { t_ns, .. } => t_ns
+        RawKeyEvent.KeyUp { t_ns, .. } => t_ns
+        RawKeyEvent.ModifiersChanged { t_ns, .. } => t_ns
+        RawKeyEvent.PointerDown { t_ns } => t_ns
+        RawKeyEvent.PointerDrag { t_ns } => t_ns
+        RawKeyEvent.PointerClick { t_ns, .. } => t_ns
+    }
+}
+
+priv fn apply_aux_action(
+    act: AuxTriggerAction,
+    mut ls: LiveSettings,
+    mut active: bool,
+    mut capturing: bool,
+    mut esc_recording: bool,
+    mut target: str,
+    t_ns: u64,
+    mut events: Vec<Event>,
+) needs { hex_host.PasteHost } {
+    match act {
+        AuxTriggerAction.StartHandsFree => {
+            active = true
+            capturing = true
+            esc_recording = true
+            ls.pending_click = .None
+            ls.matcher.lock_hands_free()
+            target = host_frontmost_bundle()
+            events.push(Event.StartRequested { is_tap_mode: true, app_bundle: target.clone(), t_ns })
+        }
+        AuxTriggerAction.StopHandsFree => {
+            capturing = false
+            esc_recording = false
+            ls.matcher.clear_lock()
+            ls.matcher.chord_held = false
+            events.push(Event.StopRequested { t_ns })
+        }
+        AuxTriggerAction.None => ()
+    }
+}
+
+@derive(Copy, Eq)
+priv struct HotkeyTakeFlags {
+    active: bool = false
+    capturing: bool = false
+    esc_recording: bool = false
+}
+
+/// True when a secondary shortcut (capture, annotate, paste-last) may cancel an in-flight
+/// bare-modifier hold dictation (for example `⌘⇧` starting just before `⌘⇧4` arrives).
+/// Never preempts tap/double-tap/hands-free dictation, key-chord dictation, or post-capture processing.
+priv fn hk_can_preempt_for_secondary(take: HotkeyTakeFlags, matcher: HotkeyMatcher) -> bool {
+    if !take.active { return true }
+    take.capturing
+        && (matcher.binding.key_code is .None)
+        && matcher.chord_held
+        && !matcher.locked_hands_free
+        && (matcher.binding.mode is .Hold || matcher.binding.mode is .HoldOrDoubleTap)
+}
+
+/// True when Paste Last may preempt an in-flight bare-modifier hold, including when
+/// adding Shift after `CHORD_CANCEL_WINDOW_NS` already transitioned it into `ReleaseTail`
+/// (or a silent `Finalizing`) while the required bare modifier remains held.
+priv fn hk_can_preempt_for_paste_last(
+    take: HotkeyTakeFlags,
+    matcher: HotkeyMatcher,
+    ev_mask: u32,
+    heard_signal: bool,
+) -> bool {
+    if hk_can_preempt_for_secondary(take, matcher) { return true }
+    let bare_hold = (matcher.binding.key_code is .None)
+        && (matcher.binding.mode is .Hold || matcher.binding.mode is .HoldOrDoubleTap)
+    if !bare_hold || matcher.locked_hands_free { return false }
+    if !req_mods_still_down(matcher.binding, ev_mask) { return false }
+    if take.capturing && !take.esc_recording { return true }
+    take.active && !take.capturing && !heard_signal
+}
+
+/// Cancels an active bare-modifier hold (or dirties a held modifier chord, even when
+/// Shift preceded Option) when a secondary shortcut matches, so releasing the modifiers
+/// afterward does not fire dictation.
+priv fn hk_consume_secondary_preempt(
+    mut matcher: HotkeyMatcher,
+    mut take: HotkeyTakeFlags,
+    mod_mask: u32,
+    now_ns: u64,
+    mut events: Vec<Event>,
+) {
+    if take.active {
+        matcher.cancel_active(mod_mask)
+        take = HotkeyTakeFlags {}
+        events.push(Event.CancelRequested { t_ns: now_ns })
+    } else if matcher.chord_held || (matcher.binding.key_code is .None && mod_mask != 0) {
+        matcher.cancel_active(mod_mask)
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hk_sides_overlap(a: ModSide, b: ModSide) -> bool {
+    match (a, b) {
+        (ModSide.Off, _) | (_, ModSide.Off) => false
+        (ModSide.Left, ModSide.Right) | (ModSide.Right, ModSide.Left) => false
+        _ => true
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hk_bindings_share_mod(a: HotkeyBinding, b: HotkeyBinding) -> bool {
+    (a.fn_key && b.fn_key)
+        || hk_sides_overlap(a.cmd, b.cmd)
+        || hk_sides_overlap(a.opt, b.opt)
+        || hk_sides_overlap(a.ctrl, b.ctrl)
+        || hk_sides_overlap(a.shift, b.shift)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hk_match_still_capture(cap_cfg: CaptureSettings, ev: RawKeyEvent) -> Option<(CaptureMode, HotkeyBinding)> {
+    if cap_cfg.area_hotkey is .Some(b) && matches_paste_last_binding(.Some(b), ev) { return .Some((.Area, b)) }
+    if cap_cfg.window_hotkey is .Some(b) && matches_paste_last_binding(.Some(b), ev) { return .Some((.Window, b)) }
+    if cap_cfg.screen_hotkey is .Some(b) && matches_paste_last_binding(.Some(b), ev) { return .Some((.Screen, b)) }
+    if cap_cfg.text_hotkey is .Some(b) && matches_paste_last_binding(.Some(b), ev) { return .Some((.OcrText, b)) }
+    .None
+}
+
+/// Applies a matched still-capture shortcut without cancelling unrelated dictation.
+/// Preempts an active bare-modifier hold only when `chord` shares a modifier with the
+/// dictation binding (e.g. `⌘⇧` + `⌘⇧4`, not `⌥` + `⌘⇧4`). Returns true if it cancelled.
+priv fn hk_consume_still_capture(
+    mut matcher: HotkeyMatcher,
+    mut take: HotkeyTakeFlags,
+    chord: HotkeyBinding,
+    mod_mask: u32,
+    now_ns: u64,
+    mut events: Vec<Event>,
+) -> bool {
+    let shares = hk_bindings_share_mod(matcher.binding, chord)
+    if take.active {
+        if shares && hk_can_preempt_for_secondary(take, matcher) {
+            hk_consume_secondary_preempt(mut matcher, mut take, mod_mask, now_ns, mut events)
+            return true
+        }
+        if shares && matcher.chord_held && (matcher.binding.key_code is .None) {
+            matcher.dirtied_by_other_key = true
+        }
+        return false
+    }
+    if matcher.chord_held || (shares && (matcher.binding.key_code is .None) && mod_mask != 0) {
+        matcher.cancel_active(mod_mask)
+    }
+    false
+}
+
+@derive(Copy)
+priv struct HotkeyActiveModes {
+    annotate: bool = false
+    recording: bool = false
+    paste_picker_open: bool = false
+    capture_countdown: bool = false
+    capture_picking: bool = false
+}
+
+/// The recorder owns the entire poll batch, including releases after it commits a key.
+priv fn drain_hotkeys(
+    hk: u64, mut ls: LiveSettings, machine: DictationMachine, now_ns: u64,
+    mut auto_submit: AutoSubmitGate, cap_cfg: CaptureSettings, mut triggers: HotkeyTriggers,
+    mut paste_gesture: PasteLastGesture, mut events: Vec<Event>, modes: HotkeyActiveModes,
+) -> RecorderResult needs { hex_host.HotkeyHost, hex_host.PasteHost } {
+    drain_hotkeys_with(hk, [], mut ls, machine, now_ns, mut auto_submit, cap_cfg, mut triggers, mut paste_gesture, mut events, modes)
+}
+
+priv fn drain_hotkeys_with(
+    hk: u64, move injected: Vec<PolledHotkeyEvent>, mut ls: LiveSettings, machine: DictationMachine,
+    now_ns: u64, mut auto_submit: AutoSubmitGate, cap_cfg: CaptureSettings, mut triggers: HotkeyTriggers,
+    mut paste_gesture: PasteLastGesture, mut events: Vec<Event>, modes: HotkeyActiveModes,
+) -> RecorderResult needs { hex_host.HotkeyHost, hex_host.PasteHost } {
+    let annot_active = modes.annotate
+    let rec_active = modes.recording
+    let rec_out = RecorderResult.None
+    // Commands run after the poll. Reflect transitions now so a drag queued with key-down
+    // cannot dirty the chord without also cancelling the just-started recording.
+    let active = machine.is_active()
+    let capturing = machine.phase is .Recording || machine.phase is .ReleaseTail
+    let esc_recording = machine.phase is .Recording
+    if !active && !ls.matcher.chord_held {
+        ls.matcher.toggled_on = false
+        ls.matcher.locked_hands_free = false
+    }
+    let recording_keys = ls.recorder.active
+    if recording_keys {
+        // A release intercepted by the recorder can no longer end a held take.
+        if machine.phase is .Recording && !machine.is_tap_mode && !ls.matcher.locked_hands_free &&
+           (ls.binding.mode is .Hold || ls.binding.mode is .HoldOrDoubleTap) {
+            events.push(Event.CancelRequested { t_ns: now_ns })
+            active = false
+            capturing = false
+            esc_recording = false
+        }
+        ls.matcher = HotkeyMatcher.synced(ls.binding, active)
+        ls.matcher.cancel_any_mode = ls.labs.cancel_any_mode
+        ls.pending_click = .None
+    }
+    let target: str = ""
+    if ls.pending_click is .Some(p) {
+        if !capturing || ls.matcher.press_ns != p.press_ns || machine.heard_signal || now_ns > p.click_ns + 60 * NS_PER_MS {
+            ls.pending_click = .None
+        } else if host_ax_click_poll(p.ticket) is .Some(is_text) {
+            ls.pending_click = .None
+            let cur = host_frontmost_bundle()
+            if cur.len() > 0 && cur != machine.target_app {
+                events.push(Event.TargetAppChanged { app_bundle: cur })
+                let ax_m = (if ls.ax_continuation_enabled { 1u32 } else { 0u32 }) | (if ls.screen_vocab_enabled { 2u32 } else { 0u32 })
+                if ax_m != 0 { host_ax_caret_prefetch(ax_m) }
+            } else if !is_text {
+                let _ = ls.matcher.step(.PointerClick { t_ns: p.click_ns, preserve_dictation: false }, true)
+                events.push(Event.CancelRequested { t_ns: now_ns })
+                active = false
+                capturing = false
+                esc_recording = false
+            }
+        }
+    }
+    if hk == 0 {
+        ls.held_keys.clear()
+        ls.aux.reset_transient()
+        ls.aux.synced_mask = 0xFFu8
+        ls.hk_wake.valid = false
+        ls.hk_swallow.valid = false
+    } else {
+        let want_mask: u8 = (if ls.caps_lock_dictation { 1u8 } else { 0u8 }) | (if ls.middle_mouse_dictation { 2u8 } else { 0u8 })
+        if want_mask != ls.aux.synced_mask {
+            host_hotkey_set_aux_triggers(hk, AuxTriggerFlags { caps_lock: ls.caps_lock_dictation, middle_mouse: ls.middle_mouse_dictation })
+            ls.aux.synced_mask = want_mask
+            if !ls.middle_mouse_dictation { ls.aux.reset_transient() }
+        }
+    }
+    if ls.pause.is_suspended() || recording_keys {
+        ls.aux.reset_transient()
+    }
+    if ls.pause.is_suspended() {
+        ls.pending_click = .None
+        paste_gesture.cancel()
+    }
+    let is_tap_binding = ls.binding.mode is .Tap
+    let aux_allowed = !recording_keys && !ls.pause.is_suspended()
+    // Drain up to the full 256-entry host ring (8 x 32) so a hotkey that wakes the
+    // idle loop is never stranded behind queued unrelated typing.
+    let polled = if injected.len() > 0 { move injected } else { host_hotkey_poll_ordered(hk) }
+    let ring_saturated = hk != 0 && polled.len() >= 32u64
+    let extra_batches: u64 = 0
+    while ring_saturated && extra_batches < 7u64 {
+        let more = host_hotkey_poll_ordered(hk)
+        ring_saturated = more.len() >= 32u64
+        for ev in more { polled.push(ev) }
+        extra_batches += 1
+    }
+    for pev in polled {
+        if pev is PolledHotkeyEvent.Aux { ev: aev } {
+            if aev is AuxTriggerEvent.Reset {
+                ls.held_keys.clear()
+                ls.shortcut_key_down = false
+            }
+            if !aux_allowed {
+                ls.aux.reset_transient()
+                continue
+            }
+            match aev {
+                AuxTriggerEvent.Reset => {
+                    ls.aux.reset_transient()
+                    paste_gesture.cancel()
+                }
+                AuxTriggerEvent.MiddleDown { t_ns } => ls.aux.middle.on_down(ls.middle_mouse_dictation, t_ns)
+                AuxTriggerEvent.MiddleDrag { t_ns } => {
+                    let tk = aux_take_state(active, capturing, machine.is_tap_mode, ls.matcher)
+                    let fired = ls.aux.middle.poll(ls.middle_mouse_dictation, t_ns, tk)
+                    apply_aux_action(fired, mut ls, mut active, mut capturing, mut esc_recording, mut target, t_ns, mut events)
+                    ls.aux.middle.reset()
+                }
+                AuxTriggerEvent.MiddleUp { t_ns } => {
+                    let tk = aux_take_state(active, capturing, machine.is_tap_mode, ls.matcher)
+                    let fired = ls.aux.middle.poll(ls.middle_mouse_dictation, t_ns, tk)
+                    apply_aux_action(fired, mut ls, mut active, mut capturing, mut esc_recording, mut target, t_ns, mut events)
+                    ls.aux.middle.reset()
+                }
+                AuxTriggerEvent.CapsLock { on, t_ns } => {
+                    let tk0 = aux_take_state(active, capturing, machine.is_tap_mode, ls.matcher)
+                    let fired = ls.aux.middle.poll(ls.middle_mouse_dictation, t_ns, tk0)
+                    apply_aux_action(fired, mut ls, mut active, mut capturing, mut esc_recording, mut target, t_ns, mut events)
+                    let tk = aux_take_state(active, capturing, machine.is_tap_mode, ls.matcher)
+                    let (act, reset_off) = ls.aux.caps.on_edge(ls.caps_lock_dictation, if on { CapsEdge.On } else { CapsEdge.Off }, t_ns, tk)
+                    if reset_off && !host_hotkey_reset_caps_lock(hk) { triggers.caps_reset_failed = true }
+                    apply_aux_action(act, mut ls, mut active, mut capturing, mut esc_recording, mut target, t_ns, mut events)
+                }
+            }
+            continue
+        }
+        let PolledHotkeyEvent.Key { ev: raw_rk } = pev else { continue }
+        if aux_allowed && ls.middle_mouse_dictation {
+            let ev_t = raw_event_ts(raw_rk)
+            let tk = aux_take_state(active, capturing, machine.is_tap_mode, ls.matcher)
+            let fired = ls.aux.middle.poll(true, ev_t, tk)
+            apply_aux_action(fired, mut ls, mut active, mut capturing, mut esc_recording, mut target, ev_t, mut events)
+        }
+        if raw_rk is RawKeyEvent.ModifiersChanged { mask, .. } { ls.mod_mask = mask }
+        if raw_rk is RawKeyEvent.KeyDown { code, is_repeat: false, .. } { ls.held_keys.key_down(code) }
+        if raw_rk is RawKeyEvent.KeyUp { code, .. } { ls.held_keys.key_up(code) }
+        // The key that committed this chord may also be released in this batch.
+        let watched = match rec_out {
+            RecorderResult.Committed { binding } => binding.key_code
+            _ => ls.binding.key_code
+        }
+        if raw_rk is RawKeyEvent.KeyUp { code, .. } && watched == .Some(code) { ls.shortcut_key_down = false }
+        if raw_rk is RawKeyEvent.KeyDown { code, .. } && watched == .Some(code) { ls.shortcut_key_down = true }
+        if raw_rk is RawKeyEvent.KeyDown { code: 53u16, mask: 0u32, is_repeat: false, .. } {
+            auto_submit.note_escape()
+        } else if raw_rk is RawKeyEvent.KeyDown || raw_rk is RawKeyEvent.PointerDown {
+            auto_submit.note_activity()
+        }
+        if ls.hud_hovering_pill && (raw_rk is RawKeyEvent.PointerDown || raw_rk is RawKeyEvent.PointerClick || raw_rk is RawKeyEvent.PointerDrag) {
+            continue
+        }
+        if recording_keys {
+            let r = ls.recorder.step(raw_rk)
+            if r is RecorderResult.Committed { binding } { ls.shortcut_key_down = binding.key_code is .Some }
+            if !(r is .None) { rec_out = r }
+            continue
+        }
+        if modes.capture_countdown && !triggers.capture_cancel && raw_rk is RawKeyEvent.KeyDown { code, mask: 0u32, is_repeat: false, .. } && code == KEY_ESCAPE {
+            triggers.capture_cancel = true
+            continue
+        }
+        if rec_active && matches_paste_last_binding(cap_cfg.record_hotkey, raw_rk) {
+            let stop_take = HotkeyTakeFlags { active, capturing, esc_recording }
+            if hk_can_preempt_for_secondary(stop_take, ls.matcher) {
+                hk_consume_secondary_preempt(mut ls.matcher, mut stop_take, ls.mod_mask, now_ns, mut events)
+                active = stop_take.active
+                capturing = stop_take.capturing
+                esc_recording = stop_take.esc_recording
+            }
+            triggers.capture = .Some(.Record)
+            continue
+        }
+        if annot_active && matches_paste_last_binding(cap_cfg.annotate_hotkey, raw_rk) {
+            let stop_take = HotkeyTakeFlags { active, capturing, esc_recording }
+            if hk_can_preempt_for_secondary(stop_take, ls.matcher) {
+                hk_consume_secondary_preempt(mut ls.matcher, mut stop_take, ls.mod_mask, now_ns, mut events)
+                active = stop_take.active
+                capturing = stop_take.capturing
+                esc_recording = stop_take.esc_recording
+            }
+            triggers.annotate_down = true
+            continue
+        }
+        if annot_active && cap_cfg.annotate_hotkey is .Some(ab) && ab.key_code is .Some(ak) {
+            if raw_rk is RawKeyEvent.KeyUp { code, .. } && code == ak {
+                triggers.annotate_up = true
+            }
+            if raw_rk is RawKeyEvent.ModifiersChanged { mask, .. } && !binding_mods_match(ab, mask) {
+                triggers.annotate_up = true
+            }
+        }
+        if ls.pause.is_suspended() {
+            ls.pending_click = .None
+            paste_gesture.cancel()
+            continue
+        }
+        if active && matches_paste_last_binding(ls.cancel_binding, raw_rk) {
+            ls.matcher.cancel_active(ls.mod_mask)
+            ls.pending_click = .None
+            active = false
+            capturing = false
+            esc_recording = false
+            events.push(Event.CancelRequested { t_ns: now_ns })
+            continue
+        }
+        if paste_gesture.held {
+            if active {
+                paste_gesture.cancel()
+            } else if ls.paste_last_binding is .Some(pb) && pb.key_code is .Some(tk) {
+                let is_own_key = match raw_rk {
+                    RawKeyEvent.KeyUp { code, .. } => code == tk
+                    RawKeyEvent.KeyDown { code, .. } => code == tk
+                    _ => false
+                }
+                match paste_gesture.on_edge(pb, raw_rk) {
+                    PasteGestureAction.OpenPicker => { triggers.paste_open = true }
+                    PasteGestureAction.PasteLatest => {
+                        events.push(Event.PasteLastRequested { app_bundle: host_frontmost_bundle(), t_ns: now_ns })
+                    }
+                    PasteGestureAction.None => ()
+                }
+                if is_own_key { continue }
+            } else {
+                paste_gesture.cancel()
+            }
+        }
+        let ev_mask = match raw_rk {
+            RawKeyEvent.KeyDown { mask, .. } => mask
+            _ => ls.mod_mask
+        }
+        let take = HotkeyTakeFlags { active, capturing, esc_recording }
+        let sec_ok = hk_can_preempt_for_secondary(take, ls.matcher)
+        let sec_consumed = false
+        if matches_paste_last_binding(ls.paste_last_binding, raw_rk) {
+            let paste_ok = hk_can_preempt_for_paste_last(take, ls.matcher, ev_mask, machine.heard_signal)
+            if modes.paste_picker_open {
+                triggers.paste_close = true
+                paste_gesture.cancel()
+                if paste_ok {
+                    sec_consumed = true
+                } else {
+                    continue
+                }
+            } else if paste_ok && !paste_gesture.held {
+                sec_consumed = true
+                let _ = paste_gesture.on_down(raw_event_ts(raw_rk))
+            } else {
+                continue
+            }
+        } else if cap_cfg.enabled && hk_match_still_capture(cap_cfg, raw_rk) is .Some((cm, sb)) {
+            if hk_consume_still_capture(mut ls.matcher, mut take, sb, ev_mask, now_ns, mut events) {
+                ls.pending_click = .None
+                active = take.active
+                capturing = take.capturing
+                esc_recording = take.esc_recording
+            }
+            triggers.capture = .Some(cm)
+            continue
+        } else if sec_ok && cap_cfg.enabled {
+            if matches_paste_last_binding(cap_cfg.record_hotkey, raw_rk) {
+                sec_consumed = true
+                triggers.capture = .Some(.Record)
+            } else if !annot_active && matches_paste_last_binding(cap_cfg.annotate_hotkey, raw_rk) {
+                sec_consumed = true
+                triggers.annotate = true
+            }
+        }
+        if sec_consumed {
+            if active { ls.pending_click = .None }
+            hk_consume_secondary_preempt(mut ls.matcher, mut take, ev_mask, now_ns, mut events)
+            active = take.active
+            capturing = take.capturing
+            esc_recording = take.esc_recording
+            continue
+        }
+        let rk = match raw_rk {
+            RawKeyEvent.PointerClick { t_ns, .. } => {
+                if capturing {
+                    ls.pending_click = .None
+                    let cur = host_frontmost_bundle()
+                    let prior = if target.len() > 0 { target } else { machine.target_app }
+                    let changed = cur.len() > 0 && cur != prior
+                    let probe = ls.matcher
+                    if changed {
+                        target = cur.clone()
+                        events.push(Event.TargetAppChanged { app_bundle: cur })
+                    } else if !machine.heard_signal && probe.step(raw_rk, true) is HotkeyAction.Cancel {
+                        ls.pending_click = .Some(PendingClick { ticket: host_ax_click_begin(), press_ns: ls.matcher.press_ns, click_ns: t_ns })
+                    }
+                    let ax_m = (if ls.ax_continuation_enabled { 1u32 } else { 0u32 }) | (if ls.screen_vocab_enabled { 2u32 } else { 0u32 })
+                    if ax_m != 0 { host_ax_caret_prefetch(ax_m) }
+                    if !changed && ls.app_modes_enabled { triggers.url_refresh = true }
+                    RawKeyEvent.PointerClick { t_ns, preserve_dictation: true }
+                } else {
+                    raw_rk
+                }
+            }
+            _ => raw_rk
+        }
+        let step_active = if rk is RawKeyEvent.KeyDown { code, .. } && code == KEY_ESCAPE { if ls.labs.cancel_any_mode { active } else { esc_recording } } else { active }
+        match ls.matcher.step(rk, step_active) {
+            HotkeyAction.Start { emit_chord_breaker, .. } => {
+                if emit_chord_breaker && hk != 0 { host_hotkey_post_chord_breaker(ls.mod_mask) }
+                if modes.capture_picking && binding_uses_option_only(ls.binding) {
+                    ls.matcher.cancel_active(ls.mod_mask)
+                } else {
+                    active = true
+                    capturing = true
+                    esc_recording = true
+                    ls.pending_click = .None
+                    target = host_frontmost_bundle()
+                    events.push(Event.StartRequested { is_tap_mode: is_tap_binding, app_bundle: target.clone(), t_ns: now_ns })
+                }
+            }
+            HotkeyAction.Stop => {
+                esc_recording = false
+                events.push(Event.StopRequested { t_ns: now_ns })
+            }
+            HotkeyAction.Cancel => {
+                active = false
+                capturing = false
+                esc_recording = false
+                ls.pending_click = .None
+                events.push(Event.CancelRequested { t_ns: now_ns })
+            }
+            HotkeyAction.None => {
+                if rk is RawKeyEvent.KeyDown || rk is RawKeyEvent.PointerDown {
+                    events.push(Event.UserInputActivity { t_ns: now_ns })
+                }
+            }
+        }
+    }
+    if !aux_allowed {
+        ls.aux.reset_transient()
+    } else if ls.middle_mouse_dictation && !ring_saturated {
+        let tk = aux_take_state(active, capturing, machine.is_tap_mode, ls.matcher)
+        let fired = ls.aux.middle.poll(true, now_ns, tk)
+        apply_aux_action(fired, mut ls, mut active, mut capturing, mut esc_recording, mut target, now_ns, mut events)
+    }
+    if ls.pause.poll(now_ns, ls.held_keys.is_neutral(ls.mod_mask)) {
+        triggers.pause_changed = true
+        ls.matcher = HotkeyMatcher.synced(ls.binding, active)
+        ls.matcher.cancel_any_mode = ls.labs.cancel_any_mode
+        ls.aux.reset_transient()
+        paste_gesture.cancel()
+    }
+    if ls.pause.take_slow_resume_warning(now_ns) { triggers.slow_resume = true }
+    if hk != 0 {
+        let want_wake = compute_hotkey_wake_filter(ls, active, auto_submit.is_pending() || (modes.capture_countdown && !triggers.capture_cancel), paste_gesture.held, cap_cfg)
+        if want_wake != ls.hk_wake {
+            host_hotkey_set_wake_filter(hk, want_wake)
+            ls.hk_wake = want_wake
+        }
+        let want_swallow = compute_hotkey_swallow_chords(ls, HotkeyTakeFlags { active, capturing, esc_recording }, paste_gesture.held, cap_cfg)
+        if want_swallow != ls.hk_swallow {
+            host_hotkey_set_swallow_chords(hk, want_swallow)
+            ls.hk_swallow = want_swallow
+        }
+    }
+    rec_out
+}
+
+/// Commit panel actions before draining key-up so hands-free survives the same poll.
+/// Cancel and Done take the ordinary command path (paste snapshot, release tail, final ASR).
+priv fn handle_hud_action(mut app: LiveRuntime, action: HudPillAction, now_ns: u64, mut events: Vec<Event>) needs { ui.WindowHost } {
+    if action is .None || !(app.machine.phase is .Recording) { return }
+    app.settings.pending_click = .None
+    if action is .LockHandsFree {
+        app.settings.matcher.lock_hands_free()
+        app.machine.is_tap_mode = true
+        if app.hud.haptics_enabled { let _ = app.panel.haptic(ui.HAPTIC_GENERIC) }
+        return
+    }
+    app.settings.matcher.clear_lock()
+    app.settings.matcher.chord_held = false
+    if action is .Cancel {
+        events.push(Event.CancelRequested { t_ns: now_ns })
+    } else {
+        events.push(Event.StopRequested { t_ns: now_ns })
+    }
+}

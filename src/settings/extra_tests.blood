@@ -1,0 +1,373 @@
+/// Pure-Blood unit tests for extra General-pane settings layout and clicks.
+namespace hex
+
+priv fn sex_test_binding(snap: SettingsSnap, slot: ShortcutSlot) -> Option<HotkeyBinding> {
+    match slot {
+        ShortcutSlot.PasteLast => snap.paste_last_hotkey
+        ShortcutSlot.Cancel => snap.cancel_hotkey
+        _ => Option<HotkeyBinding>.None
+    }
+}
+
+priv fn sex_test_has_icon(snap: SettingsSnap, slot: ShortcutSlot) -> bool {
+    match slot {
+        ShortcutSlot.PasteLast => true
+        ShortcutSlot.Cancel => snap.cancel_hotkey is .Some
+        _ => false
+    }
+}
+
+priv fn sex_test_label(snap: SettingsSnap, slot: ShortcutSlot) -> str {
+    if snap.recording_hotkey && snap.recording_slot == slot {
+        return "Press shortcut…"
+    }
+    match sex_test_binding(snap, slot) {
+        .Some(b) => hotkey_verb_keys(b)
+        .None => "Not set"
+    }
+}
+
+priv fn sex_test_row(stage: ui.Rect, snap: SettingsSnap, slot: ShortcutSlot) -> ui.Rect {
+    let sc = extra_settings_shortcuts_card(stage)
+    let i: u64 = if slot == ShortcutSlot.PasteLast { 0u64 } else { 1u64 }
+    group_row_rect(sc, i, DS_DESC_ROW_H)
+}
+
+priv fn sex_test_record_center(stage: ui.Rect, snap: SettingsSnap, slot: ShortcutSlot) -> (f32, f32) {
+    let row = sex_test_row(stage, snap, slot)
+    let label = sex_test_label(snap, slot)
+    let bw = push_button_w("", label)
+    let has_icon = sex_test_has_icon(snap, slot)
+    let right = if has_icon {
+        row.x + row.w - DS_ROW_PX - DS_ICON_HIT - DS_SPACE_1
+    } else {
+        row.x + row.w - DS_ROW_PX
+    }
+    let bx = right - bw
+    let by = row.y + (row.h - DS_SEG_H) * 0.5
+    (bx + bw * 0.5, by + DS_SEG_H * 0.5)
+}
+
+priv fn sex_test_icon_center(stage: ui.Rect, snap: SettingsSnap, slot: ShortcutSlot) -> (f32, f32) {
+    let row = sex_test_row(stage, snap, slot)
+    let ix = row.x + row.w - DS_ROW_PX - DS_ICON_HIT
+    let iy = row.y + (row.h - DS_ICON_HIT) * 0.5
+    (ix + DS_ICON_HIT * 0.5, iy + DS_ICON_HIT * 0.5)
+}
+
+priv fn sex_test_click_switch(stage: ui.Rect, out: ui.Rect, snap: SettingsSnap, i: u64) -> Option<ExtraSettingsAction> {
+    let row = group_row_rect(out, i, DS_DESC_ROW_H)
+    let sw = row_switch_rect(row)
+    extra_settings_click(stage, snap, sw.x + sw.w * 0.5, sw.y + sw.h * 0.5)
+}
+
+test "extra settings stop phrase preset cycling and labels" {
+    assert extra_settings_next_stop_phrase("stop dictation") == "end dictation"
+    assert extra_settings_next_stop_phrase("  STOP Dictation  ") == "end dictation"
+    assert extra_settings_next_stop_phrase("end dictation") == "over and out"
+    assert extra_settings_next_stop_phrase("  OVER AND OUT ") == "done dictating"
+    assert extra_settings_next_stop_phrase("Done Dictating") == "stop dictation"
+    assert extra_settings_next_stop_phrase("custom phrase") == "stop dictation"
+    assert extra_settings_next_stop_phrase("") == "stop dictation"
+    assert ShortcutSlot.Primary.label().len() > 0
+    assert ShortcutSlot.PasteLast.label() == "Paste last"
+    assert ShortcutSlot.Cancel.label() == "Cancel dictation"
+    assert ShortcutSlot.CapArea.label().len() > 0
+    assert ShortcutSlot.CapAnnotate.label().len() > 0
+}
+
+test "extra settings cards and bottom geometry" {
+    let anchor = ui.Rect.new(20.0, 54.0, 640.0, 84.0)
+    let out = extra_settings_output_card(anchor)
+    let top = anchor.y + anchor.h + DS_SECTION_GAP
+    let want_rows: f32 = if host_ax_context_supported() { 5.0 } else { 3.0 }
+    assert out.x == anchor.x && out.w == anchor.w && out.y == top && out.h == want_rows * DS_DESC_ROW_H
+    let sc = extra_settings_shortcuts_card(anchor)
+    assert sc.x == anchor.x && sc.w == anchor.w && sc.y == out.y + out.h + DS_SECTION_GAP && sc.h == 4.0 * DS_DESC_ROW_H
+    let setup = extra_settings_setup_card(anchor, false)
+    assert setup.x == anchor.x && setup.w == anchor.w && setup.y == sc.y + sc.h + DS_SECTION_GAP && setup.h == DS_DESC_ROW_H
+    let bot = extra_settings_bottom(anchor, false)
+    assert bot == setup.y + setup.h + DS_SPACE_2 && bot > anchor.y + anchor.h
+    let setup_imp = extra_settings_setup_card(anchor, true)
+    assert setup_imp.h == 2.0 * DS_DESC_ROW_H && extra_settings_bottom(anchor, true) == bot + DS_DESC_ROW_H
+}
+
+test "extra settings output clicks and labels follow host_ax_context_supported" {
+    let anchor = ui.Rect.new(20.0, 54.0, 640.0, 84.0)
+    let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.right_option())
+    let out = extra_settings_output_card(anchor)
+    let has_ax = host_ax_context_supported()
+    assert has_ax == !std.os.linux()
+    assert host_overlays_supported() == !std.os.linux()
+    assert sex_test_click_switch(anchor, out, snap, 0) == .Some(.ToggleCommands)
+    if has_ax {
+        assert sex_test_click_switch(anchor, out, snap, 1) == .Some(.ToggleContinuation)
+        assert sex_test_click_switch(anchor, out, snap, 2) == .Some(.ToggleScreenVocab)
+        assert sex_test_click_switch(anchor, out, snap, 3) == .Some(.ToggleAppModes)
+        assert sex_test_click_switch(anchor, out, snap, 4) == .Some(.ToggleShortcutsPaused)
+    } else {
+        assert sex_test_click_switch(anchor, out, snap, 1) == .Some(.ToggleAppModes)
+        assert sex_test_click_switch(anchor, out, snap, 2) == .Some(.ToggleShortcutsPaused)
+        assert extra_settings_output_row_action(3) is .None
+    }
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+    let anim = CompanionAnim.at_rest(snap, .Closed)
+    draw_extra_settings(mut fb, mut tb, anchor, snap, anim, Pointer {}, "", ui.Rect.new(0.0, 0.0, 700.0, 1200.0), Palette.dark())
+    let drawn = std.text.from_utf8(tb) ?? ""
+    assert drawn.contains("Smart continuation") == has_ax
+    assert drawn.contains("Screen vocabulary") == has_ax
+    assert drawn.contains("Spoken commands") && drawn.contains("App-specific modes") && drawn.contains("Pause shortcuts")
+}
+
+test "extra settings shortcut rows record clear and reset" {
+    let stage = ui.Rect.new(20.0, 54.0, 640.0, 84.0)
+    let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.right_option())
+    snap.paste_last_hotkey = .Some(HotkeyBinding.paste_last_default())
+    snap.cancel_hotkey = .Some(HotkeyBinding.cmd_shift())
+
+    let p = sex_test_record_center(stage, snap, ShortcutSlot.PasteLast)
+    assert extra_settings_click(stage, snap, p.0, p.1) == .Some(.BeginRecordSlot { slot: ShortcutSlot.PasteLast })
+    let pi = sex_test_icon_center(stage, snap, ShortcutSlot.PasteLast)
+    assert extra_settings_click(stage, snap, pi.0, pi.1) == .Some(.ClearSlot { slot: ShortcutSlot.PasteLast })
+
+    let c = sex_test_record_center(stage, snap, ShortcutSlot.Cancel)
+    assert extra_settings_click(stage, snap, c.0, c.1) == .Some(.BeginRecordSlot { slot: ShortcutSlot.Cancel })
+    let ci = sex_test_icon_center(stage, snap, ShortcutSlot.Cancel)
+    assert extra_settings_click(stage, snap, ci.0, ci.1) == .Some(.ClearSlot { slot: ShortcutSlot.Cancel })
+
+    snap.paste_last_hotkey = .None
+    snap.cancel_hotkey = .None
+    let p2 = sex_test_record_center(stage, snap, ShortcutSlot.PasteLast)
+    assert extra_settings_click(stage, snap, p2.0, p2.1) == .Some(.BeginRecordSlot { slot: ShortcutSlot.PasteLast })
+    let p2i = sex_test_icon_center(stage, snap, ShortcutSlot.PasteLast)
+    assert extra_settings_click(stage, snap, p2i.0, p2i.1) == .Some(.ResetPasteLast)
+    let c2 = sex_test_record_center(stage, snap, ShortcutSlot.Cancel)
+    assert extra_settings_click(stage, snap, c2.0, c2.1) == .Some(.BeginRecordSlot { slot: ShortcutSlot.Cancel })
+
+    snap.recording_hotkey = true
+    snap.recording_slot = ShortcutSlot.PasteLast
+    let pr = sex_test_record_center(stage, snap, ShortcutSlot.PasteLast)
+    assert extra_settings_click(stage, snap, pr.0, pr.1) == .Some(.BeginRecordSlot { slot: ShortcutSlot.PasteLast })
+    let cr = sex_test_record_center(stage, snap, ShortcutSlot.Cancel)
+    assert extra_settings_click(stage, snap, cr.0, cr.1) == .Some(.BeginRecordSlot { slot: ShortcutSlot.Cancel })
+}
+
+test "extra settings shortcut card exposes caps lock and middle mouse toggles" {
+    let stage = ui.Rect.new(20.0, 54.0, 640.0, 84.0)
+    let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.right_option())
+    let sc = extra_settings_shortcuts_card(stage)
+    assert sex_test_click_switch(stage, sc, snap, 2) == .Some(.ToggleCapsLockDictation)
+    assert sex_test_click_switch(stage, sc, snap, 3) == .Some(.ToggleMiddleMouseDictation)
+}
+
+test "general cleanup subtitle and labs section 3 gate unsupported platform controls" {
+    let st = HistoryUiState.new()
+    st.width = DS_WINDOW_W
+    st.height = 1800.0
+    let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.right_option())
+    snap.cleanup_available = false
+    let anim = CompanionAnim.at_rest(snap, .Closed)
+    let lay = general_layout(st.width, snap, general_open_anim(st, anim))
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+    let full = ui.Rect.new(0.0, 0.0, st.width, st.height)
+    draw_pref_rows(mut fb, mut tb, lay, snap, anim, Pointer {}, full, Palette.dark())
+    let pref_txt = std.text.from_utf8(tb) ?? ""
+    assert pref_txt.contains("Clean up speech")
+    assert pref_txt.contains("Paired spoken quotes only") == !cleanup_model_download_supported()
+
+    let overlays = host_overlays_supported()
+    let llay = lv_layout(st.width, 0.0, snap)
+    assert lv_c3_row_count() == (if overlays { 5 } else { 2 })
+    assert llay.c3.h == lv_c3_row_count().to_f32() * lv_row_h
+    let r0 = group_row_rect(llay.c3, 0, lv_row_h)
+    let r1 = group_row_rect(llay.c3, 1, lv_row_h)
+    let r2 = group_row_rect(llay.c3, 2, lv_row_h)
+    let r3 = group_row_rect(llay.c3, 3, lv_row_h)
+    let r4 = group_row_rect(llay.c3, 4, lv_row_h)
+    assert labs_pane_click(mut st, snap, r0.x + 40.0, r0.y + 20.0) == .Some(.ToggleHistoryStatsStrip)
+    assert labs_pane_click(mut st, snap, r1.x + 40.0, r1.y + 20.0) == .Some(.ToggleMeetingExcludeDictation)
+    assert labs_pane_click(mut st, snap, r2.x + 40.0, r2.y + 20.0) == (if overlays { .Some(.ToggleHideMeetingMenuBarTimer) } else { .None })
+    assert labs_pane_click(mut st, snap, r3.x + 40.0, r3.y + 20.0) == (if overlays { .Some(.ToggleScreenshotAutoClose) } else { .None })
+    assert labs_pane_click(mut st, snap, r4.x + 40.0, r4.y + 20.0) == (if overlays { .Some(.ToggleConfirmQuickAccessDelete) } else { .None })
+
+    let lfb = ui.engine.FrameBuffers.new()
+    let ltb: Vec<u8> = []
+    draw_labs_pane(mut lfb, mut ltb, st, snap, full, Palette.dark())
+    let labs_txt = std.text.from_utf8(ltb) ?? ""
+    assert labs_txt.contains("Auto-close quick access cards") == overlays
+    assert labs_txt.contains("Confirm quick access delete") == overlays
+}
+
+test "keep_mic_open defaults true, round-trips, gates idle close, and opens on StartRequested" {
+    assert (SettingsSnap {}).keep_mic_open
+    assert AudioPipeline.new().keep_mic_open
+    assert validate_setting_kv("keep_mic_open", "false") == .Ok("0")
+    assert validate_setting_kv("keep_mic_open", "on") == .Ok("1")
+    assert validate_setting_kv("keep_mic_open", "maybe") is .Err
+
+    // Active-guard matrix: any single active capture (including meetings) keeps the mic open.
+    assert audio_wants_mic(true, false, false, false, false)
+    assert !audio_wants_mic(false, false, false, false, false)
+    assert audio_wants_mic(false, true, false, false, false)
+    assert audio_wants_mic(false, false, true, false, false)
+    assert audio_wants_mic(false, false, false, true, false)
+    assert audio_wants_mic(false, false, false, false, true)
+
+    // Idle close clears pre_roll, preserves captured_16k & in-flight 48 kHz take, and guards rebinds.
+    let fst = std.sync.Shared.new_mutex(FakeBtAudioState {})
+    defer release_fake_bt_audio(move fst)
+    provide { FakeBtAudioIo(fst.share()) } {
+        let ap = AudioPipeline.new()
+        assert audio_ensure_open_io(mut ap, false, 1_000_000) is .Authorized
+        assert ap.handle == 1
+        ap.pre_roll.push_overwrite([0.25f32, -0.25f32])
+        assert ap.arm_full_band()
+        audio_begin_capture(mut ap, 0)
+        ap.captured_16k.push(0.5f32)
+        ap.take.pcm.push(0.75f32)
+        ap.last_rms = 0.4
+        ap.reopen_after_ns = 9_000_000
+        ap.keep_mic_open = false
+        audio_close_idle_io(mut ap)
+        assert ap.handle == 0 && ap.opened_uid == "" && ap.pre_roll.len() == 0
+        assert ap.last_rms == 0.0 && ap.reopen_after_ns == 0 && ap.backoff_ns == 0
+        assert ap.captured_16k.len() == 1 && ap.take.pcm.len() == 1
+
+        // Device selection and avoid-BT changes while idle must not reopen when !keep_mic_open.
+        ap.avoid_bt_hfp = false
+        audio_on_avoid_bt_changed_io(mut ap, false, 2_000_000)
+        assert ap.handle == 0
+        assert audio_select_device_io(mut ap, "usb", 2_500_000)
+        assert ap.handle == 0 && ap.device_uid == "usb"
+
+        // StartRequested opens the mic on demand instead of returning "No microphone input".
+        assert audio_start_error_io(mut ap, .Authorized, 3_000_000) is .None
+        assert ap.handle == 2 && ap.opened_uid == "usb"
+    }
+    let (opened, closed) = std.sync.Shared.with_mutex(fst) { mut s => (s.opened.clone(), s.closed.clone()) }
+    assert opened == ["usb", "usb"] && closed == [1u64]
+
+    // General row click + ctl get/set + startup persistence round-trip.
+    let ui_st = HistoryUiState.new()
+    ui_st.height = 900.0
+    let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.cmd_shift())
+    let lay = general_layout(ui_st.width, snap, general_open_target(ui_st))
+    assert general_pref_kind_for(snap, 3) == .KeepMicOpen
+    let km_sw = row_switch_rect(general_pref_row(lay, 3))
+    assert general_click(mut ui_st, snap, km_sw.x + km_sw.w * 0.5, km_sw.y + km_sw.h * 0.5) == .ToggleKeepMicOpen
+
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-kmo-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        assert app.settings.keep_mic_open && ctl_get_setting(app, "keep_mic_open", mut db) == "1\n"
+        let reload = false
+        assert ctl_set_setting(mut app, "keep_mic_open", "off", false, 0, mut db, mut reload) == "ok keep_mic_open=0\n"
+        assert !app.settings.keep_mic_open && !app.audio.keep_mic_open
+        let flags = LiveStartupFlags { model_pinned: false, no_model: true, shader_pending: false, cleanup_available: false }
+        let (_, ls2, _) = load_live_startup_settings(mut db, "", tmp.path(), "${tmp.path()}/h.sqlite", .None, .None, "", flags)
+        assert !ls2.keep_mic_open
+    }
+}
+
+test "hud_visible defaults true, Off collapses Appearance and preserves live_preview, Error stays visible" {
+    assert (SettingsSnap {}).hud_visible
+    assert validate_setting_kv("hud_visible", "off") == .Ok("0")
+    assert validate_setting_kv("hud_visible", "true") == .Ok("1")
+    assert validate_setting_kv("hud_visible", "nope") is .Err
+    assert hud_style_index(true, true) == 0 && hud_style_index(true, false) == 1
+    assert hud_style_index(false, true) == 2 && hud_style_index(false, false) == 2
+
+    assert effective_hud_mode(.Listening, false, false, 0, true) is .Hidden
+    assert effective_hud_mode(.Processing, false, false, 0, false) is .Hidden
+    assert effective_hud_mode(.Error, false, false, 0, true) is .Error
+    assert effective_hud_mode(.Hidden, false, true, 0, true) is .Listening
+    assert effective_hud_mode(.Hidden, false, true, 1, false) is .Processing
+    assert effective_hud_mode(.Listening, true, false, 0, true) is .Listening
+
+    let top = DS_HEADER_H
+    let off = AppearancePillMode { visible: false, live_preview: true }
+    let c = appearance_controls_rect(640.0, top, off)
+    assert c.h == DS_ROW_H && appearance_pill_bottom(640.0, top, off) == c.y + c.h
+    let sl = style_labels()
+    let r0 = group_row_rect(c, 0, DS_ROW_H)
+    let seg = row_segmented_rect(r0, sl)
+    let cy0 = r0.y + r0.h * 0.5
+    assert scope_hit_test_at(640.0, top, off, segment_x(seg, sl, 2) + 8.0, cy0) == .None
+    assert scope_hit_test_at(640.0, top, off, segment_x(seg, sl, 0) + 8.0, cy0) == .SetHudStyle { index: 0 }
+    assert scope_hit_test_at(640.0, top, off, segment_x(seg, sl, 1) + 8.0, cy0) == .SetHudStyle { index: 1 }
+    // Hidden Position row and waveform rows are inert when Off.
+    assert scope_hit_test_at(640.0, top, off, c.x + c.w - 30.0, c.y + DS_ROW_H * 1.5) == .None
+    let st = HistoryUiState.new()
+    st.tab = .AppIcon
+    assert !appearance_scope_visible(st, false, true) && !appearance_scope_visible(st, false, false)
+    assert appearance_scope_visible(st, true, true)
+    assert theme_row(st, off).y == appearance_controls_rect(st.width, appearance_scope_top(st), off).y + DS_ROW_H + DS_SECTION_GAP
+
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-hudvis-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        assert app.settings.hud_visible && ctl_get_setting(app, "hud_visible", mut db) == "1\n"
+        let evs: Vec<Event> = []
+        apply_history_action(mut app, .SetHudStyle { index: 0 }, 0, mut db, mut evs)
+        assert app.settings.hud_visible && app.settings.live_preview
+        apply_history_action(mut app, .SetHudStyle { index: 2 }, 0, mut db, mut evs)
+        assert !app.settings.hud_visible && app.settings.live_preview
+        assert history_get_setting(mut db, "hud_visible")? == .Some("0")
+        assert history_get_setting(mut db, "live_preview")? == .Some("1")
+        let reload = false
+        assert ctl_set_setting(mut app, "hud_visible", "1", false, 0, mut db, mut reload) == "ok hud_visible=1\n"
+        assert app.settings.hud_visible && app.settings.live_preview
+    }
+}
+
+test "Live Words falls back to waveform and reserves Appearance note when streaming is unavailable" {
+    let ok_hud = LiveHudState { mode: .Listening, live_preview: true }
+    assert ok_hud.live_words_available && ok_hud.has_word_glass()
+    let no_stream_hud = LiveHudState { mode: .Listening, live_preview: true, live_words_available: false }
+    assert !no_stream_hud.has_word_glass()
+    let err_hud = LiveHudState { mode: .Error, live_preview: true, live_words_available: true }
+    assert !err_hud.has_word_glass()
+
+    assert resolve_live_words_mode(.DraftOnly, false, false) is .DraftOnly
+    assert resolve_live_words_mode(.DraftOnly, true, true) is .DraftOnly
+    assert resolve_live_words_mode(.DraftOnly, true, false) is .Off
+    assert resolve_live_words_mode(.Off, true, true) is .Off
+
+    let pm_ok = AppearancePillMode { visible: true, live_preview: true, live_words_available: true }
+    let pm_no = AppearancePillMode { visible: true, live_preview: true, live_words_available: false }
+    let pm_off = AppearancePillMode { visible: false, live_preview: true, live_words_available: false }
+    assert !appearance_shows_words_note(pm_ok) && appearance_shows_words_note(pm_no) && !appearance_shows_words_note(pm_off)
+    assert appearance_pill_bottom(DS_WINDOW_W, DS_HEADER_H, pm_no) == appearance_pill_bottom(DS_WINDOW_W, DS_HEADER_H, pm_ok) + APPEARANCE_NOTE_H
+
+    let st = HistoryUiState.new()
+    st.tab = .AppIcon
+    let snap = SettingsSnap { live_preview: true, hud_visible: true, live_words_available: false }
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+    let psc = DotScope.new(ScopeTuning.default())
+    draw_scope_section(mut fb, mut tb, st, snap, CompanionAnim.at_rest(snap, .Closed), psc, DS_HEADER_H, ui.Rect.new(0.0, 0.0, DS_WINDOW_W, DS_WINDOW_H), Palette.dark())
+    let drawn = std.text.from_utf8(tb) ?? ""
+    assert drawn.contains("Live Words requires Parakeet 0.6B (English) installed. Showing the waveform for now.")
+}
+
+test "Setup card shows Import from Hex 3 and status note only when cached source exists" {
+    let anchor = ui.Rect.new(20.0, 54.0, 640.0, 84.0)
+    let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.right_option())
+    let ibtn = extra_settings_import_button(anchor)
+    assert extra_settings_click(anchor, snap, ibtn.x + ibtn.w * 0.5, ibtn.y + ibtn.h * 0.5) is .None
+    snap.hex_import_available = true
+    assert extra_settings_click(anchor, snap, ibtn.x + ibtn.w * 0.5, ibtn.y + ibtn.h * 0.5) == .Some(.ImportFromHex)
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+    draw_extra_settings(mut fb, mut tb, anchor, snap, CompanionAnim.at_rest(snap, .Closed), Pointer {}, "Imported 3 transcripts from Hex.", ui.Rect.new(0.0, 0.0, 700.0, 1200.0), Palette.dark())
+    let drawn = std.text.from_utf8(tb) ?? ""
+    assert drawn.contains("Import from Hex 3") && drawn.contains("Imported 3 transcripts from Hex.")
+}

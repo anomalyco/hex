@@ -1,0 +1,783 @@
+/// Pure `pkg/ui` view for the Blood Shot Editor: matte/checkerboard canvas, live GPU-vector
+/// annotation overlay, 8-handle selection & crop overlays, inline `ui.TextField`, floating
+/// toolbar plates, bottom status/zoom/toast pills, and style/more/marks/frame popups.
+/// Zero `hex_host` references; all chrome uses semantic `Palette` tokens only.
+namespace hex
+
+priv struct SeAnchors {
+    color: ui.Rect = ui.Rect.zero(), width: ui.Rect = ui.Rect.zero(),
+    font: ui.Rect = ui.Rect.zero(), text_style: ui.Rect = ui.Rect.zero(),
+    mask: ui.Rect = ui.Rect.zero(), opacity: ui.Rect = ui.Rect.zero(),
+    aspect: ui.Rect = ui.Rect.zero(), frame: ui.Rect = ui.Rect.zero(),
+    more: ui.Rect = ui.Rect.zero(),
+}
+
+priv fn se_draw_live_mark(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, m: ShotMark, lay: ShotLayout, clip: ui.Rect, cix: u32, scale: f32, dim: u8) {
+    if m.pts.is_empty() { return }
+    let s = m.style
+    let sf = scale * lay.fit
+    let lw = hex_dsp.f32_max(s.size.to_f32() * sf, 1.0)
+    let col = se_swatch_color(s.color, 1.0)
+    match m.tool {
+        .Select | .Crop | .Redact => ()
+        .Pen => {
+            if m.pts.len() == 1 {
+                let p = se_shot_to_view(lay, m.pts[0])
+                se_quad(mut fb, ui.Rect.new(p.x - lw * 0.5, p.y - lw * 0.5, lw, lw), clip, lw * 0.5, 0.0, col, ui.Color.clear())
+            } else {
+                for i in 1..m.pts.len() {
+                    let a = se_shot_to_view(lay, m.pts[i - 1])
+                    let b = se_shot_to_view(lay, m.pts[i])
+                    se_line(mut fb, cix, a.x, a.y, b.x, b.y, lw, col)
+                }
+            }
+        }
+        .Line | .Arrow => {
+            if m.pts.len() < 2 { return }
+            let a = se_shot_to_view(lay, m.pts[0])
+            let b = se_shot_to_view(lay, m.pts[m.pts.len() - 1])
+            se_line(mut fb, cix, a.x, a.y, b.x, b.y, lw, col)
+            if m.tool is .Arrow && se_arrow_head_pts(a, b, s.size, sf) is .Some((hl, hr)) {
+                se_line(mut fb, cix, b.x, b.y, hl.x, hl.y, lw, col)
+                se_line(mut fb, cix, b.x, b.y, hr.x, hr.y, lw, col)
+            }
+        }
+        .Rect => {
+            let vr = se_shot_rect_to_view(lay, se_mark_bounds(m, scale))
+            let rad = if s.rounded { se_round_radius(vr.w, vr.h, sf) } else { 0.0 }
+            if s.filled {
+                se_quad(mut fb, vr, clip, rad, 0.0, col, ui.Color.clear())
+            } else {
+                let hw = lw * 0.5
+                let er = ui.Rect.new(vr.x - hw, vr.y - hw, vr.w + lw, vr.h + lw)
+                se_quad(mut fb, er, clip, if rad > 0.0 { rad + hw } else { 1.0 }, lw, ui.Color.clear(), col)
+            }
+        }
+        .Ellipse => {
+            se_draw_ellipse_gpu(mut fb, se_shot_rect_to_view(lay, se_mark_bounds(m, scale)), cix, lw, s.filled, col)
+        }
+        .Highlight => {
+            let vr = se_shot_rect_to_view(lay, se_mark_bounds(m, scale))
+            let op = hex_dsp.f32_clamp(s.opacity.to_f32() / 100.0, 0.0, 1.0)
+            let rad = min_f32(4.0 * sf, min_f32(vr.w, vr.h) * 0.25)
+            se_quad(mut fb, vr, clip, rad, 0.0, se_swatch_color(s.color, op), ui.Color.clear())
+        }
+        .Spotlight => {
+            let vr = se_shot_rect_to_view(lay, se_mark_bounds(m, scale))
+            let a = hex_dsp.f32_clamp(dim.to_f32() / 100.0, 0.0, 0.95)
+            se_draw_dim_outside(mut fb, lay.image, vr, clip, se_swatch_color(0x000000, a))
+        }
+        .Step => {
+            let p = se_shot_to_view(lay, m.pts[0])
+            let r = hex_dsp.f32_max(se_step_radius(s, sf), 6.0)
+            let br = ui.Rect.new(p.x - r, p.y - r, r * 2.0, r * 2.0)
+            let ring_w = hex_dsp.f32_max(1.8 * sf, 1.25)
+            let ring = se_swatch_color(if s.color == 0xffffff { 0x171717 } else { 0xffffff }, 0.95)
+            se_quad_shadow(mut fb, br, clip, r, ring_w, col, ring, 6.0, 2.0, 0.36)
+            let num = if m.step_num > 0 { m.step_num } else { 1u32 }
+            let fsz = hex_dsp.f32_max(r * (if num >= 10 { 0.88 } else { 1.06 }), 7.0)
+            let ink = se_swatch_color(se_contrast_ink(s.color), 1.0)
+            let tr = ui.Rect.new(br.x, p.y - fsz * 0.62, br.w, fsz * 1.24)
+            push_text(mut fb, mut tb, tr, clip, "${num}", fsz, ui.FACE_BOLD, TEXT_ALIGN_CENTER | ui.engine.RUN_TRIM_CAP, ink)
+        }
+        .Text => {
+            if m.text.is_empty() { return }
+            let p = se_shot_to_view(lay, m.pts[0])
+            let fsz = hex_dsp.f32_max(s.size.to_f32() * sf, 7.0)
+            let lh = fsz * 1.25
+            let tw = se_text_est_w(m.text, fsz, s.text)
+            let (px, py, rad) = se_text_pad(fsz, s.text)
+            let face = if s.text is .Mono { ui.FACE_MONO } else { ui.FACE_BOLD }
+            let ci = se_swatch_color(se_contrast_ink(s.color), 1.0)
+            if se_text_is_backed(s.text) {
+                let br = ui.Rect.new(p.x - px, p.y - py, tw + px * 2.0, lh + py * 2.0)
+                se_quad_shadow(mut fb, br, clip, rad, 0.0, col, ui.Color.clear(), 6.0, 2.0, 0.24)
+                let tr = ui.Rect.new(br.x + 2.0, p.y, br.w - 4.0, lh)
+                push_text(mut fb, mut tb, tr, clip, m.text, fsz, face, TEXT_ALIGN_CENTER | ui.engine.RUN_TRIM_CAP, ci)
+            } else if s.text is .Outlined {
+                let d = hex_dsp.f32_max(1.0, fsz * 0.065)
+                let tr = ui.Rect.new(p.x, p.y, tw + 24.0, lh)
+                for off in [(-d, 0.0f32), (d, 0.0f32), (0.0f32, -d), (0.0f32, d), (-d, -d), (d, -d), (-d, d), (d, d)] {
+                    push_text(mut fb, mut tb, ui.Rect.new(tr.x + off.0, tr.y + off.1, tr.w, tr.h), clip, m.text, fsz, face, TEXT_ALIGN_LEFT, ci)
+                }
+                push_text(mut fb, mut tb, tr, clip, m.text, fsz, face, TEXT_ALIGN_LEFT, col)
+            } else {
+                push_text(mut fb, mut tb, ui.Rect.new(p.x, p.y, tw + 24.0, lh), clip, m.text, fsz, face, TEXT_ALIGN_LEFT, col)
+            }
+        }
+    }
+}
+
+priv fn se_draw_handle(mut fb: ui.engine.FrameBuffers, cx: f32, cy: f32, clip: ui.Rect, pal: Palette) {
+    let h = SE_HANDLE_SZ
+    let r = ui.Rect.new(cx - h * 0.5, cy - h * 0.5, h, h)
+    se_quad_shadow(mut fb, r, clip, h * 0.5, 1.75, pal.knob, pal.accent, 4.0, 1.0, 0.4)
+}
+
+priv fn se_draw_selection(mut fb: ui.engine.FrameBuffers, m: ShotMark, lay: ShotLayout, full: ui.Rect, scale: f32, pal: Palette) {
+    if m.pts.is_empty() { return }
+    if m.tool is .Line || m.tool is .Arrow {
+        if m.pts.len() < 2 { return }
+        let a = se_shot_to_view(lay, m.pts[0])
+        let b = se_shot_to_view(lay, m.pts[m.pts.len() - 1])
+        se_draw_handle(mut fb, a.x, a.y, full, pal)
+        se_draw_handle(mut fb, b.x, b.y, full, pal)
+        return
+    }
+    let b = se_mark_bounds(m, scale)
+    let vr = se_shot_rect_to_view(lay, b)
+    if se_tool_is_box(m.tool) {
+        let pad: f32 = 3.0
+        let out = ui.Rect.new(vr.x - pad, vr.y - pad, vr.w + pad * 2.0, vr.h + pad * 2.0)
+        se_quad(mut fb, out, full, 3.0, 1.5, ui.Color.clear(), pal.accent)
+        let hs = se_box_handles(ShotRect { x: out.x, y: out.y, w: out.w, h: out.h })
+        for i in 0..8u64 { se_draw_handle(mut fb, hs[i].x, hs[i].y, full, pal) }
+    } else {
+        let pad: f32 = 5.0
+        se_quad(mut fb, ui.Rect.new(vr.x - pad, vr.y - pad, vr.w + pad * 2.0, vr.h + pad * 2.0), full, 6.0, 1.5, ui.Color.clear(), pal.accent)
+    }
+}
+
+priv fn se_draw_crop_overlay(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: ShotEditorState, lay: ShotLayout, full: ui.Rect, pal: Palette) {
+    let crop = se_crop_or_full(st)
+    let cr = se_shot_rect_to_view(lay, crop)
+    let scrim = se_swatch_color(0x000000, 0.62)
+    se_draw_dim_outside(mut fb, lay.image, cr, full, scrim)
+    let grid_d = se_swatch_color(0x000000, 0.16)
+    let grid_l = se_swatch_color(0xffffff, 0.50)
+    if cr.w > 24.0 && cr.h > 24.0 {
+        for k in 1..3u64 {
+            let f = k.to_f32() / 3.0
+            let gx = std.f32.round(cr.x + cr.w * f)
+            let gy = std.f32.round(cr.y + cr.h * f)
+            se_quad(mut fb, ui.Rect.new(gx + 0.5, cr.y, 1.0, cr.h), full, 0.0, 0.0, grid_d, ui.Color.clear())
+            se_quad(mut fb, ui.Rect.new(gx, cr.y, 0.75, cr.h), full, 0.0, 0.0, grid_l, ui.Color.clear())
+            se_quad(mut fb, ui.Rect.new(cr.x, gy + 0.5, cr.w, 1.0), full, 0.0, 0.0, grid_d, ui.Color.clear())
+            se_quad(mut fb, ui.Rect.new(cr.x, gy, cr.w, 0.75), full, 0.0, 0.0, grid_l, ui.Color.clear())
+        }
+    }
+    let white = pal.knob
+    // No drop shadow on a clear-fill quad: pkg/ui shadows cover the quad interior.
+    se_quad(mut fb, ui.Rect.new(cr.x - 2.0, cr.y - 2.0, cr.w + 4.0, cr.h + 4.0), full, 0.0, 1.0, ui.Color.clear(), se_swatch_color(0x000000, 0.45))
+    se_quad(mut fb, ui.Rect.new(cr.x - 1.0, cr.y - 1.0, cr.w + 2.0, cr.h + 2.0), full, 0.0, 1.5, ui.Color.clear(), white)
+    let t: f32 = 3.5
+    let arm = min_f32(20.0, min_f32(cr.w, cr.h) * 0.32)
+    let bar = min_f32(24.0, min_f32(cr.w, cr.h) * 0.32)
+    let x0 = cr.x - t * 0.5
+    let y0 = cr.y - t * 0.5
+    let x1 = cr.x + cr.w - t * 0.5
+    let y1 = cr.y + cr.h - t * 0.5
+    let mx = cr.x + cr.w * 0.5 - bar * 0.5
+    let my = cr.y + cr.h * 0.5 - bar * 0.5
+    let bars: [ui.Rect; 12] = [
+        ui.Rect.new(x0, y0, arm, t), ui.Rect.new(x0, y0, t, arm),
+        ui.Rect.new(cr.x + cr.w + t * 0.5 - arm, y0, arm, t), ui.Rect.new(x1, y0, t, arm),
+        ui.Rect.new(x0, y1, arm, t), ui.Rect.new(x0, cr.y + cr.h + t * 0.5 - arm, t, arm),
+        ui.Rect.new(cr.x + cr.w + t * 0.5 - arm, y1, arm, t), ui.Rect.new(x1, cr.y + cr.h + t * 0.5 - arm, t, arm),
+        ui.Rect.new(mx, y0, bar, t), ui.Rect.new(mx, y1, bar, t),
+        ui.Rect.new(x0, my, t, bar), ui.Rect.new(x1, my, t, bar),
+    ]
+    for b in bars { se_quad_shadow(mut fb, b, full, 1.5, 0.0, white, ui.Color.clear(), 3.0, 1.0, 0.55) }
+    let cw = std.f32.round(crop.w).to_u64()
+    let ch = std.f32.round(crop.h).to_u64()
+    let lbl = "${cw} × ${ch}"
+    let bw = approx_text_w(lbl, 11.0) + 20.0
+    let bh: f32 = 22.0
+    let bx = hex_dsp.f32_clamp(cr.x + (cr.w - bw) * 0.5, SE_PAD, st.win_w - bw - SE_PAD)
+    let by = if cr.y + cr.h + 10.0 + bh < lay.zoom_r.y - 4.0 { cr.y + cr.h + 10.0 }
+        else if cr.y - 10.0 - bh > lay.tools_r.y + lay.tools_r.h + 4.0 { cr.y - 10.0 - bh }
+        else { cr.y + cr.h - bh - 10.0 }
+    let br = ui.Rect.new(bx, by, bw, bh)
+    se_quad_shadow(mut fb, br, full, bh * 0.5, 1.0, pal.pill_fill, pal.pill_rim, 8.0, 2.0, 0.4)
+    push_text(mut fb, mut tb, ui.Rect.new(br.x, br.y + 3.0, br.w, 16.0), full, lbl, 11.0, ui.FACE_MEDIUM, TEXT_ALIGN_CENTER | ui.engine.RUN_TRIM_CAP, pal.knob)
+}
+
+priv fn se_draw_icon_btn(mut fb: ui.engine.FrameBuffers, mut st: ShotEditorState, r: ui.Rect, clip: ui.Rect, icon: ShotIcon, hit: ShotHit, active: bool, enabled: bool, flash_ok: bool, pal: Palette) {
+    let hov = enabled && st.hover_hit == hit
+    if active {
+        se_quad(mut fb, r, clip, r.h * 0.5, 1.0, color_with_alpha(pal.accent, if st.light { 0.16 } else { 0.24 }), color_with_alpha(pal.accent, 0.48))
+    } else if hov {
+        se_quad(mut fb, r, clip, r.h * 0.5, 0.0, pal.button_hover, ui.Color.clear())
+    }
+    let ink = if flash_ok { pal.status_ok }
+        else if !enabled { color_with_alpha(pal.label_tertiary, 0.42) }
+        else if active { pal.accent_ink }
+        else if hov { pal.label_primary }
+        else { pal.label_secondary }
+    se_draw_icon(mut fb, r, clip, if flash_ok { .Check } else { icon }, 14.0, ink)
+    se_add_hit(mut st, r, hit, enabled, true)
+}
+
+priv fn se_draw_picker_bg(mut fb: ui.engine.FrameBuffers, mut st: ShotEditorState, r: ui.Rect, clip: ui.Rect, kind: ShotPickerKind, enabled: bool, pal: Palette) {
+    let hit = ShotHit.Picker { kind }
+    let open = st.popup is .Picker && st.open_picker == kind
+    let hov = enabled && st.hover_hit == hit
+    if open {
+        se_quad(mut fb, r, clip, r.h * 0.5, 1.0, color_with_alpha(pal.accent, 0.16), color_with_alpha(pal.accent, 0.45))
+    } else if hov {
+        se_quad(mut fb, r, clip, r.h * 0.5, 0.0, pal.button_hover, ui.Color.clear())
+    }
+    let cink = if enabled { pal.label_tertiary } else { color_with_alpha(pal.label_tertiary, 0.35) }
+    se_draw_icon(mut fb, ui.Rect.new(r.x + r.w - 15.0, r.y + (r.h - 10.0) * 0.5, 10.0, 10.0), clip, .ChevronDown, 9.0, cink)
+    se_add_hit(mut st, r, hit, enabled, true)
+}
+
+priv fn se_draw_color_picker_btn(mut fb: ui.engine.FrameBuffers, mut st: ShotEditorState, r: ui.Rect, clip: ui.Rect, rgb: u32, pal: Palette) {
+    se_draw_picker_bg(mut fb, mut st, r, clip, .Color, true, pal)
+    let sw = ui.Rect.new(r.x + 6.0, r.y + 5.0, 18.0, 18.0)
+    let srim = if st.light && rgb == 0xffffff { pal.label_tertiary } else { color_with_alpha(pal.label_primary, 0.25) }
+    se_quad(mut fb, sw, clip, 9.0, 1.0, se_swatch_color(rgb, 1.0), srim)
+}
+
+priv fn se_draw_width_picker_btn(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, mut st: ShotEditorState, r: ui.Rect, clip: ui.Rect, sz: u16, enabled: bool, pal: Palette) {
+    se_draw_picker_bg(mut fb, mut st, r, clip, .Width, enabled, pal)
+    let ink = if enabled { pal.label_primary } else { color_with_alpha(pal.label_tertiary, 0.4) }
+    let bh = hex_dsp.f32_clamp(sz.to_f32() * 0.55, 1.5, 10.0)
+    se_quad(mut fb, ui.Rect.new(r.x + 8.0, r.y + (r.h - bh) * 0.5, 18.0, bh), clip, bh * 0.5, 0.0, ink, ui.Color.clear())
+    push_text(mut fb, mut tb, ui.Rect.new(r.x + 29.0, r.y + 5.0, 36.0, 18.0), clip, "${sz}px", 11.5, ui.FACE_TABULAR_MONO, TEXT_ALIGN_LEFT | ui.engine.RUN_TRIM_CAP, ink)
+}
+
+priv fn se_draw_slider(mut fb: ui.engine.FrameBuffers, mut st: ShotEditorState, r: ui.Rect, clip: ui.Rect, frac: f32, pal: Palette) {
+    let f = ui.clamp01(frac)
+    let ty = r.y + r.h * 0.5 - 2.0
+    let k = SE_SLIDER_KNOB
+    let usable = hex_dsp.f32_max(r.w - k, 1.0)
+    se_quad(mut fb, ui.Rect.new(r.x + k * 0.5, ty, usable, 4.0), clip, 2.0, 0.0, pal.control_well, ui.Color.clear())
+    se_quad(mut fb, ui.Rect.new(r.x + k * 0.5, ty, usable * f, 4.0), clip, 2.0, 0.0, pal.accent, ui.Color.clear())
+    let kx = r.x + usable * f
+    se_quad_shadow(mut fb, ui.Rect.new(kx, r.y + (r.h - k) * 0.5, k, k), clip, k * 0.5, 1.0, pal.knob, pal.group_border, 4.0, 1.0, 0.35)
+    st.slider_track = r
+    se_add_hit(mut st, r, .Slider, true, true)
+}
+
+priv fn se_draw_options(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, mut st: ShotEditorState, lay: ShotLayout, mut anc: SeAnchors, pal: Palette) {
+    if !lay.show_options { return }
+    let full = ui.Rect.new(0.0, 0.0, st.win_w, st.win_h)
+    se_draw_plate(mut fb, mut st, lay.options_r, full, pal)
+    let clip = ui.Rect.new(lay.options_r.x + 2.0, lay.options_r.y, lay.options_r.w - 4.0, lay.options_r.h)
+    let x = lay.options_r.x + SE_PLATE_IN
+    let y = lay.options_r.y + SE_PLATE_IN
+    let at = se_active_tool(st)
+    let s = se_active_style(st)
+    match at {
+        .Select => ()
+        .Arrow | .Line | .Pen | .Step | .Rect | .Ellipse => {
+            anc.color = ui.Rect.new(x, y, 44.0, SE_BTN)
+            se_draw_color_picker_btn(mut fb, mut st, anc.color, clip, s.color, pal)
+            x += 44.0 + SE_OPT_GAP
+            let w_en = !((at is .Rect || at is .Ellipse) && s.filled)
+            anc.width = ui.Rect.new(x, y, 80.0, SE_BTN)
+            se_draw_width_picker_btn(mut fb, mut tb, mut st, anc.width, clip, s.size, w_en, pal)
+            x += 80.0 + SE_OPT_GAP
+            if at is .Rect || at is .Ellipse {
+                se_draw_icon_btn(mut fb, mut st, ui.Rect.new(x, y, SE_BTN, SE_BTN), clip, .Fill, .ToggleFill, s.filled, true, false, pal)
+                x += SE_BTN + SE_OPT_GAP
+            }
+            if at is .Rect {
+                se_draw_icon_btn(mut fb, mut st, ui.Rect.new(x, y, SE_BTN, SE_BTN), clip, .Round, .ToggleRound, s.rounded, true, false, pal)
+            }
+        }
+        .Highlight => {
+            anc.color = ui.Rect.new(x, y, 44.0, SE_BTN)
+            se_draw_color_picker_btn(mut fb, mut st, anc.color, clip, s.color, pal)
+            x += 44.0 + SE_OPT_GAP
+            anc.opacity = ui.Rect.new(x, y, 76.0, SE_BTN)
+            se_draw_picker_bg(mut fb, mut st, anc.opacity, clip, .Opacity, true, pal)
+            se_quad(mut fb, ui.Rect.new(x + 8.0, y + 7.0, 14.0, 14.0), clip, 4.0, 0.75, se_swatch_color(s.color, s.opacity.to_f32() / 100.0), pal.group_border)
+            push_text(mut fb, mut tb, ui.Rect.new(x + 26.0, y + 5.0, 34.0, 18.0), clip, "${s.opacity}%", 11.5, ui.FACE_TABULAR_MONO, TEXT_ALIGN_LEFT | ui.engine.RUN_TRIM_CAP, pal.label_primary)
+        }
+        .Spotlight => {
+            push_text(mut fb, mut tb, ui.Rect.new(x + 6.0, y + 5.0, 28.0, 18.0), clip, "Dim", 11.5, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT | ui.engine.RUN_TRIM_CAP, pal.label_secondary)
+            se_draw_slider(mut fb, mut st, ui.Rect.new(x + 34.0, y, SE_SLIDER_W, SE_BTN), clip, st.dim.to_f32() / 95.0, pal)
+            push_text(mut fb, mut tb, ui.Rect.new(x + 36.0 + SE_SLIDER_W, y + 5.0, 34.0, 18.0), clip, "${st.dim}%", 11.5, ui.FACE_TABULAR_MONO, TEXT_ALIGN_RIGHT | ui.engine.RUN_TRIM_CAP, pal.label_primary)
+        }
+        .Redact => {
+            anc.mask = ui.Rect.new(x, y, 108.0, SE_BTN)
+            se_draw_picker_bg(mut fb, mut st, anc.mask, clip, .Mask, true, pal)
+            se_draw_icon(mut fb, ui.Rect.new(x + 7.0, y + 6.0, 16.0, 16.0), clip, se_redact_icon(s.redaction), 13.0, pal.label_primary)
+            push_text(mut fb, mut tb, ui.Rect.new(x + 26.0, y + 5.0, 66.0, 18.0), clip, se_redact_short(s.redaction), 12.0, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT | ui.engine.RUN_TRIM_CAP, pal.label_primary)
+            if !(s.redaction is .Black) {
+                let sx = x + 108.0 + SE_OPT_GAP
+                se_draw_slider(mut fb, mut st, ui.Rect.new(sx, y, SE_SLIDER_W, SE_BTN), clip, (s.strength.to_f32() - 1.0) / 99.0, pal)
+                push_text(mut fb, mut tb, ui.Rect.new(sx + SE_SLIDER_W + 2.0, y + 5.0, 26.0, 18.0), clip, "${s.strength}", 11.5, ui.FACE_TABULAR_MONO, TEXT_ALIGN_RIGHT | ui.engine.RUN_TRIM_CAP, pal.label_primary)
+            }
+        }
+        .Text => {
+            anc.color = ui.Rect.new(x, y, 44.0, SE_BTN)
+            se_draw_color_picker_btn(mut fb, mut st, anc.color, clip, s.color, pal)
+            x += 44.0 + SE_OPT_GAP
+            anc.font = ui.Rect.new(x, y, 68.0, SE_BTN)
+            se_draw_picker_bg(mut fb, mut st, anc.font, clip, .Font, true, pal)
+            push_text(mut fb, mut tb, ui.Rect.new(x + 10.0, y + 5.0, 42.0, 18.0), clip, "${s.size}px", 11.5, ui.FACE_TABULAR_MONO, TEXT_ALIGN_LEFT | ui.engine.RUN_TRIM_CAP, pal.label_primary)
+            x += 68.0 + SE_OPT_GAP
+            anc.text_style = ui.Rect.new(x, y, 88.0, SE_BTN)
+            se_draw_picker_bg(mut fb, mut st, anc.text_style, clip, .TextStyle, true, pal)
+            push_text(mut fb, mut tb, ui.Rect.new(x + 10.0, y + 5.0, 62.0, 18.0), clip, se_text_style_name(s.text), 12.0, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT | ui.engine.RUN_TRIM_CAP, pal.label_primary)
+        }
+        .Crop => {
+            anc.aspect = ui.Rect.new(x, y, 68.0, SE_BTN)
+            se_draw_picker_bg(mut fb, mut st, anc.aspect, clip, .Aspect, true, pal)
+            push_text(mut fb, mut tb, ui.Rect.new(x + 10.0, y + 5.0, 42.0, 18.0), clip, se_aspect_name(st.crop_aspect), 12.0, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT | ui.engine.RUN_TRIM_CAP, pal.label_primary)
+            x += 68.0 + SE_OPT_GAP
+            let rr = ui.Rect.new(x, y, 54.0, SE_BTN)
+            if st.has_crop && st.hover_hit is .CropReset { se_quad(mut fb, rr, clip, 14.0, 0.0, pal.button_hover, ui.Color.clear()) }
+            let rink = if st.has_crop { pal.label_primary } else { color_with_alpha(pal.label_tertiary, 0.45) }
+            push_text(mut fb, mut tb, ui.Rect.new(rr.x, rr.y + 5.0, rr.w, 18.0), clip, "Reset", 12.0, ui.FACE_MEDIUM, TEXT_ALIGN_CENTER | ui.engine.RUN_TRIM_CAP, rink)
+            se_add_hit(mut st, rr, .CropReset, st.has_crop, true)
+            x += 54.0 + SE_OPT_GAP
+            let dr = ui.Rect.new(x, y, 56.0, SE_BTN)
+            let dfill = if st.hover_hit is .CropDone { ui.Color.mix_srgb(pal.accent, pal.knob, 0.12) } else { pal.accent }
+            se_quad(mut fb, dr, clip, 14.0, 0.0, dfill, ui.Color.clear())
+            push_text(mut fb, mut tb, ui.Rect.new(dr.x, dr.y + 5.0, dr.w, 18.0), clip, "Apply", 12.0, ui.FACE_SEMIBOLD, TEXT_ALIGN_CENTER | ui.engine.RUN_TRIM_CAP, pal.knob)
+            se_add_hit(mut st, dr, .CropDone, true, true)
+        }
+    }
+}
+
+priv fn se_draw_toolbar(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, mut st: ShotEditorState, lay: ShotLayout, pal: Palette, now_ms: u64) -> SeAnchors {
+    let full = ui.Rect.new(0.0, 0.0, st.win_w, st.win_h)
+    let anc = SeAnchors {}
+    // 1. Tools plate
+    se_draw_plate(mut fb, mut st, lay.tools_r, full, pal)
+    for i in 0..SE_TOOL_COUNT {
+        let t = SE_ALL_TOOLS[i]
+        let r = ui.Rect.new(lay.tools_r.x + SE_PLATE_IN + i.to_f32() * SE_BTN, lay.tools_r.y + SE_PLATE_IN, SE_BTN, SE_BTN)
+        se_draw_icon_btn(mut fb, mut st, r, full, se_tool_icon(t), .Tool { tool: t }, st.tool == t, true, false, pal)
+    }
+    // 2. Contextual options plate
+    se_draw_options(mut fb, mut tb, mut st, lay, mut anc, pal)
+    // 3. History plate (Undo / Redo)
+    if lay.show_history {
+        se_draw_plate(mut fb, mut st, lay.history_r, full, pal)
+        let hx = lay.history_r.x + SE_PLATE_IN
+        let hy = lay.history_r.y + SE_PLATE_IN
+        se_draw_icon_btn(mut fb, mut st, ui.Rect.new(hx, hy, SE_BTN, SE_BTN), full, .Undo, .Undo, false, !st.undo.is_empty(), false, pal)
+        se_draw_icon_btn(mut fb, mut st, ui.Rect.new(hx + SE_BTN, hy, SE_BTN, SE_BTN), full, .Redo, .Redo, false, !st.redo.is_empty(), false, pal)
+    }
+    // 4. Actions plate (Frame, Save, Save As, More)
+    se_draw_plate(mut fb, mut st, lay.actions_r, full, pal)
+    let ax = lay.actions_r.x + SE_PLATE_IN
+    let ay = lay.actions_r.y + SE_PLATE_IN
+    if lay.show_frame_btn {
+        anc.frame = ui.Rect.new(ax, ay, SE_BTN, SE_BTN)
+        se_draw_icon_btn(mut fb, mut st, anc.frame, full, .Frame, .Frame, st.frame_on || st.popup is .Frame, true, false, pal)
+        ax += SE_BTN
+    }
+    let saved_ok = st.saved_until_ms > now_ms
+    se_draw_icon_btn(mut fb, mut st, ui.Rect.new(ax, ay, SE_BTN, SE_BTN), full, .Save, .Save, false, true, saved_ok, pal)
+    ax += SE_BTN
+    if lay.show_save_as {
+        se_draw_icon_btn(mut fb, mut st, ui.Rect.new(ax, ay, SE_BTN, SE_BTN), full, .SaveAs, .SaveAs, false, true, false, pal)
+        ax += SE_BTN
+    }
+    anc.more = ui.Rect.new(ax, ay, SE_BTN, SE_BTN)
+    se_draw_icon_btn(mut fb, mut st, anc.more, full, .More, .More, st.popup is .More || st.popup is .Marks, true, false, pal)
+    // 5. Done pill (saves if dirty, then closes)
+    let sa: f32 = if st.light { 0.11 } else { 0.42 }
+    if lay.show_done {
+        let dfill = if st.hover_hit is .Done { pal.button_hover } else { pal.group_bg }
+        let drim = if st.light { pal.group_border } else { pal.modal_rim }
+        se_quad_shadow(mut fb, lay.done_r, full, SE_TOOLS_H * 0.5, 1.0, dfill, drim, 14.0, 4.0, sa)
+        push_text(mut fb, mut tb, ui.Rect.new(lay.done_r.x, lay.done_r.y + 9.0, lay.done_r.w, 20.0), full, "Done", 12.5, ui.FACE_MEDIUM, TEXT_ALIGN_CENTER | ui.engine.RUN_TRIM_CAP, pal.label_primary)
+        se_add_hit(mut st, lay.done_r, .Done, true, true)
+    }
+    // 6. Primary Copy pill
+    let copied = st.copied_until_ms > now_ms
+    let soft = st.tool is .Crop && !copied
+    let cfill = if copied { pal.status_ok }
+        else if soft { if st.hover_hit is .Copy { pal.button_hover } else { pal.group_bg } }
+        else if st.hover_hit is .Copy { ui.Color.mix_srgb(pal.accent, pal.knob, 0.12) }
+        else { pal.accent }
+    let crim = if soft { pal.group_border } else { ui.Color.clear() }
+    let cink = if soft { pal.label_primary } else { pal.knob }
+    se_quad_shadow(mut fb, lay.copy_r, full, SE_TOOLS_H * 0.5, if soft { 1.0 } else { 0.0 }, cfill, crim, 14.0, 4.0, sa)
+    let cic = if copied { ShotIcon.Check } else { ShotIcon.Copy }
+    if lay.compact_copy {
+        se_draw_icon(mut fb, lay.copy_r, full, cic, 14.0, cink)
+    } else {
+        let lbl = if copied { "Copied" } else { "Copy" }
+        let tw = approx_text_w(lbl, 12.5)
+        let x0 = lay.copy_r.x + (lay.copy_r.w - (18.0 + tw)) * 0.5
+        se_draw_icon(mut fb, ui.Rect.new(x0, lay.copy_r.y + (SE_TOOLS_H - 14.0) * 0.5, 14.0, 14.0), full, cic, 13.0, cink)
+        push_text(mut fb, mut tb, ui.Rect.new(x0 + 18.0, lay.copy_r.y + 9.0, tw + 12.0, 20.0), full, lbl, 12.5, ui.FACE_SEMIBOLD, TEXT_ALIGN_LEFT | ui.engine.RUN_TRIM_CAP, cink)
+    }
+    se_add_hit(mut st, lay.copy_r, .Copy, true, true)
+    anc
+}
+
+priv fn se_draw_bottom_bar(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, mut st: ShotEditorState, lay: ShotLayout, pal: Palette, now_ms: u64) {
+    let full = ui.Rect.new(0.0, 0.0, st.win_w, st.win_h)
+    let sa: f32 = if st.light { 0.09 } else { 0.34 }
+    let rim = if st.light { pal.group_border } else { pal.modal_rim }
+    // Status pill (left)
+    let base = if st.file_path.is_empty() { "Screenshot" } else { path_basename(st.file_path) }
+    let dot = if st.dirty { "• " } else { "" }
+    let vp = if st.tool is .Crop { se_crop_or_full(st) } else { lay.viewport }
+    let dw = std.f32.round(vp.w).to_u64()
+    let dh = std.f32.round(vp.h).to_u64()
+    let info = "${dot}${base}  ·  ${dw} × ${dh}  ·  ${se_tool_name(st.tool)} (${se_tool_key_label(st.tool)})"
+    let want_w = approx_text_w(info, 11.0) + 20.0
+    let sw = min_f32(want_w, lay.status_r.w)
+    let sr = ui.Rect.new(lay.status_r.x, lay.status_r.y, sw, SE_BOTTOM_H)
+    se_quad_shadow(mut fb, sr, full, SE_BOTTOM_H * 0.5, 1.0, pal.group_bg, rim, 10.0, 2.0, sa)
+    let al = if want_w <= lay.status_r.w { TEXT_ALIGN_CENTER } else { TEXT_ALIGN_LEFT }
+    push_text(mut fb, mut tb, ui.Rect.new(sr.x + 12.0, sr.y + 6.0, sw - 24.0, 18.0), sr, info, 11.0, ui.FACE_MEDIUM, al | ui.engine.RUN_TRIM_CAP, pal.label_secondary)
+    se_add_hit(mut st, sr, .PopupShell, true, false)
+    // Zoom pill (right): [-] [100%] [+] [Fit]
+    let zr = lay.zoom_r
+    se_quad_shadow(mut fb, zr, full, SE_BOTTOM_H * 0.5, 1.0, pal.group_bg, rim, 10.0, 2.0, sa)
+    se_add_hit(mut st, zr, .PopupShell, true, false)
+    let by = zr.y + 3.0
+    let bh = SE_BOTTOM_H - 6.0
+    se_draw_icon_btn(mut fb, mut st, ui.Rect.new(zr.x + 4.0, by, 24.0, bh), full, .Minus, .ZoomOut, false, true, false, pal)
+    let pct = std.f32.round(lay.fit * hex_dsp.f32_max(st.shot_scale, 1.0) * 100.0).to_u64()
+    let pr = ui.Rect.new(zr.x + 29.0, by, 52.0, bh)
+    if st.hover_hit is .Zoom100 { se_quad(mut fb, pr, full, bh * 0.5, 0.0, pal.button_hover, ui.Color.clear()) }
+    push_text(mut fb, mut tb, ui.Rect.new(pr.x, pr.y + 3.0, pr.w, 18.0), full, "${pct}%", 11.0, ui.FACE_TABULAR_MONO, TEXT_ALIGN_CENTER | ui.engine.RUN_TRIM_CAP, pal.label_primary)
+    se_add_hit(mut st, pr, .Zoom100, true, true)
+    se_draw_icon_btn(mut fb, mut st, ui.Rect.new(zr.x + 82.0, by, 24.0, bh), full, .Plus, .ZoomIn, false, true, false, pal)
+    se_quad(mut fb, ui.Rect.new(zr.x + 110.0, zr.y + 7.0, 1.0, SE_BOTTOM_H - 14.0), full, 0.0, 0.0, pal.row_sep, ui.Color.clear())
+    let fr = ui.Rect.new(zr.x + 114.0, by, 38.0, bh)
+    let is_fit = !st.zoom_is_100 && std.f32.abs(st.zoom - 1.0) < 0.01
+    if st.hover_hit is .ZoomFit { se_quad(mut fb, fr, full, bh * 0.5, 0.0, pal.button_hover, ui.Color.clear()) }
+    push_text(mut fb, mut tb, ui.Rect.new(fr.x, fr.y + 3.0, fr.w, 18.0), full, "Fit", 11.0, ui.FACE_MEDIUM, TEXT_ALIGN_CENTER | ui.engine.RUN_TRIM_CAP, if is_fit { pal.accent_ink } else { pal.label_secondary })
+    se_add_hit(mut st, fr, .ZoomFit, true, true)
+    // Toast pill (center)
+    if !st.toast.is_empty() && st.toast_until_ms > now_ms {
+        let tw = approx_text_w(st.toast, 12.0) + 28.0
+        let tr = ui.Rect.new((st.win_w - tw) * 0.5, zr.y - 40.0, tw, 30.0)
+        se_quad_shadow(mut fb, tr, full, 15.0, 1.0, pal.pill_fill, pal.pill_rim, 16.0, 5.0, 0.45)
+        push_text(mut fb, mut tb, ui.Rect.new(tr.x, tr.y + 6.0, tr.w, 18.0), full, st.toast, 12.0, ui.FACE_MEDIUM, TEXT_ALIGN_CENTER | ui.engine.RUN_TRIM_CAP, pal.knob)
+    }
+}
+
+priv fn se_popup_rect(anchor: ui.Rect, w: f32, h: f32, win_w: f32, win_h: f32, bar_bot: f32) -> ui.Rect {
+    let x = hex_dsp.f32_clamp(anchor.x - SE_PLATE_IN, 8.0, hex_dsp.f32_max(win_w - w - 8.0, 8.0))
+    let y = hex_dsp.f32_clamp(bar_bot + 7.0, 8.0, hex_dsp.f32_max(win_h - h - 8.0, 8.0))
+    ui.Rect.new(std.f32.round(x), std.f32.round(y), w, min_f32(h, win_h - 16.0))
+}
+
+priv fn se_popup_shell(mut fb: ui.engine.FrameBuffers, mut st: ShotEditorState, r: ui.Rect, full: ui.Rect, pal: Palette) {
+    let sa: f32 = if st.light { 0.18 } else { 0.58 }
+    let rim = if st.light { pal.group_border } else { pal.modal_rim }
+    se_quad_shadow(mut fb, r, full, 14.0, 1.0, pal.group_bg, rim, 24.0, 10.0, sa)
+    se_add_hit(mut st, r, .PopupShell, true, false)
+}
+
+priv fn se_menu_row(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, mut st: ShotEditorState, r: ui.Rect, clip: ui.Rect, icon: Option<ShotIcon>, label: str, hint: str, hit: ShotHit, enabled: bool, checked: bool, danger: bool, pal: Palette) {
+    let hov = enabled && st.hover_hit == hit
+    if hov { se_quad(mut fb, r, clip, 8.0, 0.0, pal.row_hover, ui.Color.clear()) }
+    let ink = if !enabled { color_with_alpha(pal.label_tertiary, 0.45) }
+        else if danger { pal.danger }
+        else { pal.label_primary }
+    let tx = r.x + 10.0
+    if icon is .Some(ic) {
+        se_draw_icon(mut fb, ui.Rect.new(r.x + 8.0, r.y + (r.h - 14.0) * 0.5, 14.0, 14.0), clip, ic, 12.5, if !enabled { ink } else if danger { pal.danger } else { pal.label_secondary })
+        tx = r.x + 28.0
+    }
+    push_text(mut fb, mut tb, ui.Rect.new(tx, r.y + 5.0, r.w - (tx - r.x) - 32.0, 18.0), clip, label, 12.0, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT | ui.engine.RUN_TRIM_CAP, ink)
+    if checked {
+        se_draw_icon(mut fb, ui.Rect.new(r.x + r.w - 22.0, r.y + (r.h - 12.0) * 0.5, 12.0, 12.0), clip, .Check, 11.5, pal.accent_ink)
+    } else if !hint.is_empty() {
+        push_text(mut fb, mut tb, ui.Rect.new(r.x + r.w - 78.0, r.y + 5.0, 68.0, 18.0), clip, hint, 10.5, ui.FACE_TABULAR_MONO, TEXT_ALIGN_RIGHT | ui.engine.RUN_TRIM_CAP, pal.label_tertiary)
+    }
+    se_add_hit(mut st, rect_intersect(r, clip), hit, enabled, true)
+}
+
+priv fn se_draw_popup(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, mut st: ShotEditorState, lay: ShotLayout, anc: SeAnchors, pal: Palette, can_pin: bool) {
+    if st.popup is .None { return }
+    let full = ui.Rect.new(0.0, 0.0, st.win_w, st.win_h)
+    let bar_bot = lay.tools_r.y + lay.tools_r.h
+    let pad: f32 = 6.0
+    let rh: f32 = 28.0
+    let s = se_active_style(st)
+    let at = se_active_tool(st)
+    match st.popup {
+        .None => ()
+        .Picker => match st.open_picker {
+            .Color => {
+                let cell: f32 = 32.0
+                let cp: f32 = 10.0
+                let pr = se_popup_rect(anc.color, cell * 5.0 + cp * 2.0, cell * 2.0 + cp * 2.0 + 24.0, st.win_w, st.win_h, bar_bot)
+                se_popup_shell(mut fb, mut st, pr, full, pal)
+                let shown_rgb = s.color
+                for i in 0..10u64 {
+                    let rgb = if at is .Highlight { SE_SWATCH_HIGHLIGHTERS[i] } else { SE_SWATCH_PALETTE[i] }
+                    let col_i = (i % 5).to_f32()
+                    let row_i = (i / 5).to_f32()
+                    let cr = ui.Rect.new(pr.x + cp + col_i * cell, pr.y + cp + row_i * cell, cell, cell)
+                    let hit = ShotHit.Choice { idx: i }
+                    let hov = st.hover_hit == hit
+                    if hov { shown_rgb = rgb }
+                    let sel = rgb == s.color
+                    if sel {
+                        se_quad(mut fb, ui.Rect.new(cr.x + 2.5, cr.y + 2.5, cell - 5.0, cell - 5.0), pr, (cell - 5.0) * 0.5, 2.0, ui.Color.clear(), pal.accent)
+                    }
+                    let d: f32 = if hov { 23.0 } else { 20.0 }
+                    let sr = ui.Rect.new(cr.x + (cell - d) * 0.5, cr.y + (cell - d) * 0.5, d, d)
+                    let srim = if st.light && rgb == 0xffffff { pal.label_tertiary } else { color_with_alpha(pal.label_primary, 0.22) }
+                    se_quad(mut fb, sr, pr, d * 0.5, 1.0, se_swatch_color(rgb, 1.0), srim)
+                    se_add_hit(mut st, cr, hit, true, true)
+                }
+                let dy = pr.y + cp + cell * 2.0 + 4.0
+                se_quad(mut fb, ui.Rect.new(pr.x + cp, dy, pr.w - cp * 2.0, 1.0), pr, 0.0, 0.0, pal.row_sep, ui.Color.clear())
+                push_text(mut fb, mut tb, ui.Rect.new(pr.x + cp, dy + 4.0, pr.w - cp * 2.0, 18.0), pr, se_hex_label(shown_rgb), 11.0, ui.FACE_TABULAR_MONO, TEXT_ALIGN_CENTER | ui.engine.RUN_TRIM_CAP, pal.label_secondary)
+            }
+            .Width => {
+                let pr = se_popup_rect(anc.width, 168.0, 9.0 * rh + pad * 2.0, st.win_w, st.win_h, bar_bot)
+                se_popup_shell(mut fb, mut st, pr, full, pal)
+                for i in 0..9u64 {
+                    let wv = SE_WIDTHS[i]
+                    let rr = ui.Rect.new(pr.x + pad, pr.y + pad + i.to_f32() * rh, pr.w - pad * 2.0, rh)
+                    let hit = ShotHit.Choice { idx: i }
+                    if st.hover_hit == hit { se_quad(mut fb, rr, pr, 8.0, 0.0, pal.row_hover, ui.Color.clear()) }
+                    let bh = hex_dsp.f32_clamp(wv.to_f32() * 0.65, 1.2, 14.0)
+                    se_quad(mut fb, ui.Rect.new(rr.x + 10.0, rr.y + (rh - bh) * 0.5, 48.0, bh), pr, bh * 0.5, 0.0, pal.label_primary, ui.Color.clear())
+                    push_text(mut fb, mut tb, ui.Rect.new(rr.x + 68.0, rr.y + 5.0, 56.0, 18.0), pr, "${wv} px", 12.0, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT | ui.engine.RUN_TRIM_CAP, pal.label_primary)
+                    if wv == s.size { se_draw_icon(mut fb, ui.Rect.new(rr.x + rr.w - 22.0, rr.y + 8.0, 12.0, 12.0), pr, .Check, 11.5, pal.accent_ink) }
+                    se_add_hit(mut st, rr, hit, true, true)
+                }
+            }
+            .Font => {
+                let total_h = 12.0 * rh
+                let vis_h = min_f32(total_h, 252.0)
+                let pr = se_popup_rect(anc.font, 132.0, vis_h + pad * 2.0, st.win_w, st.win_h, bar_bot)
+                se_popup_shell(mut fb, mut st, pr, full, pal)
+                let sc = ui.Rect.new(pr.x + pad, pr.y + pad, pr.w - pad * 2.0, pr.h - pad * 2.0)
+                st.popup_scroll_r = sc
+                st.popup_max_scroll = hex_dsp.f32_max(total_h - sc.h, 0.0)
+                st.popup_scroll = hex_dsp.f32_clamp(st.popup_scroll, 0.0, st.popup_max_scroll)
+                for i in 0..12u64 {
+                    let fv = SE_FONT_SIZES[i]
+                    let rr = ui.Rect.new(sc.x, sc.y + i.to_f32() * rh - st.popup_scroll, sc.w, rh)
+                    if rr.y + rh < sc.y || rr.y > sc.y + sc.h { continue }
+                    se_menu_row(mut fb, mut tb, mut st, rr, sc, .None, "${fv} px", "", .Choice { idx: i }, true, fv == s.size, false, pal)
+                }
+            }
+            .TextStyle => {
+                let pr = se_popup_rect(anc.text_style, 168.0, 5.0 * rh + pad * 2.0, st.win_w, st.win_h, bar_bot)
+                se_popup_shell(mut fb, mut st, pr, full, pal)
+                for i in 0..5u64 {
+                    let ts = SE_TEXT_STYLES[i]
+                    let rr = ui.Rect.new(pr.x + pad, pr.y + pad + i.to_f32() * rh, pr.w - pad * 2.0, rh)
+                    se_menu_row(mut fb, mut tb, mut st, rr, pr, .None, se_text_style_name(ts), "", .Choice { idx: i }, true, ts == s.text, false, pal)
+                }
+            }
+            .Mask => {
+                let pr = se_popup_rect(anc.mask, 184.0, 4.0 * rh + pad * 2.0, st.win_w, st.win_h, bar_bot)
+                se_popup_shell(mut fb, mut st, pr, full, pal)
+                for i in 0..4u64 {
+                    let rm = SE_REDACT_MODES[i]
+                    let rr = ui.Rect.new(pr.x + pad, pr.y + pad + i.to_f32() * rh, pr.w - pad * 2.0, rh)
+                    se_menu_row(mut fb, mut tb, mut st, rr, pr, .Some(se_redact_icon(rm)), se_redact_name(rm), "", .Choice { idx: i }, true, rm == s.redaction, false, pal)
+                }
+            }
+            .Opacity => {
+                let pr = se_popup_rect(anc.opacity, 168.0, 5.0 * rh + pad * 2.0, st.win_w, st.win_h, bar_bot)
+                se_popup_shell(mut fb, mut st, pr, full, pal)
+                for i in 0..5u64 {
+                    let op = SE_OPACITIES[i]
+                    let rr = ui.Rect.new(pr.x + pad, pr.y + pad + i.to_f32() * rh, pr.w - pad * 2.0, rh)
+                    se_menu_row(mut fb, mut tb, mut st, rr, pr, .None, "${se_opacity_label(op)} (${op}%)", "", .Choice { idx: i }, true, op == s.opacity, false, pal)
+                }
+            }
+            .Aspect => {
+                let pr = se_popup_rect(anc.aspect, 136.0, 5.0 * rh + pad * 2.0, st.win_w, st.win_h, bar_bot)
+                se_popup_shell(mut fb, mut st, pr, full, pal)
+                for i in 0..5u64 {
+                    let a = SE_ASPECTS[i]
+                    let rr = ui.Rect.new(pr.x + pad, pr.y + pad + i.to_f32() * rh, pr.w - pad * 2.0, rh)
+                    se_menu_row(mut fb, mut tb, mut st, rr, pr, .None, se_aspect_name(a), "", .Choice { idx: i }, true, a == st.crop_aspect, false, pal)
+                }
+            }
+        }
+        .Frame => {
+            let a = if anc.frame.w > 0.0 { anc.frame } else { anc.more }
+            let pr = se_popup_rect(a, 180.0, 5.0 * rh + pad * 2.0, st.win_w, st.win_h, bar_bot)
+            se_popup_shell(mut fb, mut st, pr, full, pal)
+            se_menu_row(mut fb, mut tb, mut st, ui.Rect.new(pr.x + pad, pr.y + pad, pr.w - pad * 2.0, rh), pr, .None, "No Backdrop", "", .FrameChoice { idx: 0 }, true, !st.frame_on, false, pal)
+            for i in 0..SE_FRAME_COUNT {
+                let rr = ui.Rect.new(pr.x + pad, pr.y + pad + (i + 1).to_f32() * rh, pr.w - pad * 2.0, rh)
+                let hit = ShotHit.FrameChoice { idx: i + 1 }
+                if st.hover_hit == hit { se_quad(mut fb, rr, pr, 8.0, 0.0, pal.row_hover, ui.Color.clear()) }
+                let (c0, c1) = se_frame_grad(i)
+                fb.quads.push(ui.engine.gradient_quad(ui.Rect.new(rr.x + 8.0, rr.y + 6.0, 22.0, 16.0), pr, 0u32, 4.0, se_swatch_color(c0, 1.0), se_swatch_color(c1, 1.0), false, 0.75, 0.2, 1.0))
+                push_text(mut fb, mut tb, ui.Rect.new(rr.x + 38.0, rr.y + 5.0, 96.0, 18.0), pr, se_frame_name(i), 12.0, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT | ui.engine.RUN_TRIM_CAP, pal.label_primary)
+                if st.frame_on && st.frame_preset == i { se_draw_icon(mut fb, ui.Rect.new(rr.x + rr.w - 22.0, rr.y + 8.0, 12.0, 12.0), pr, .Check, 11.5, pal.accent_ink) }
+                se_add_hit(mut st, rr, hit, true, true)
+            }
+        }
+        .More => {
+            let cmd = if std.os.macos() { "⌘" } else { "Ctrl+" }
+            let sh = if std.os.macos() { "⇧⌘" } else { "Ctrl+⇧" }
+            let n_rows: u64 = 7 + (if !lay.show_history { 2 } else { 0 }) + (if can_pin { 1 } else { 0 }) + (if !lay.show_frame_btn { 1 } else { 0 })
+            let pr = se_popup_rect(anc.more, SE_MORE_W, n_rows.to_f32() * rh + 18.0 + pad * 2.0, st.win_w, st.win_h, bar_bot)
+            se_popup_shell(mut fb, mut st, pr, full, pal)
+            let y = pr.y + pad
+            let rw = pr.w - pad * 2.0
+            if !lay.show_history {
+                se_menu_row(mut fb, mut tb, mut st, ui.Rect.new(pr.x + pad, y, rw, rh), pr, .Some(.Undo), "Undo", "${cmd}Z", .Undo, !st.undo.is_empty(), false, false, pal)
+                y += rh
+                se_menu_row(mut fb, mut tb, mut st, ui.Rect.new(pr.x + pad, y, rw, rh), pr, .Some(.Redo), "Redo", "${sh}Z", .Redo, !st.redo.is_empty(), false, false, pal)
+                y += rh
+            }
+            se_menu_row(mut fb, mut tb, mut st, ui.Rect.new(pr.x + pad, y, rw, rh), pr, .Some(.List), "Marks (${st.marks.len()})", "", .MoreMarks, true, false, false, pal)
+            y += rh
+            if !lay.show_frame_btn {
+                se_menu_row(mut fb, mut tb, mut st, ui.Rect.new(pr.x + pad, y, rw, rh), pr, .Some(.Frame), "Backdrop Frame…", "", .Frame, true, st.frame_on, false, pal)
+                y += rh
+            }
+            se_menu_row(mut fb, mut tb, mut st, ui.Rect.new(pr.x + pad, y, rw, rh), pr, .Some(.Trash), "Delete Selected", "Del", .MoreDelete, st.sel >= 0, false, false, pal)
+            y += rh
+            se_menu_row(mut fb, mut tb, mut st, ui.Rect.new(pr.x + pad, y, rw, rh), pr, .Some(.Reset), "Reset All", "", .MoreClear, !st.marks.is_empty() || st.has_crop || st.frame_on, false, true, pal)
+            y += rh
+            se_quad(mut fb, ui.Rect.new(pr.x + 10.0, y + 4.0, pr.w - 20.0, 1.0), pr, 0.0, 0.0, pal.row_sep, ui.Color.clear())
+            y += 9.0
+            se_menu_row(mut fb, mut tb, mut st, ui.Rect.new(pr.x + pad, y, rw, rh), pr, .Some(.Save), "Save", "${cmd}S", .Save, true, false, false, pal)
+            y += rh
+            se_menu_row(mut fb, mut tb, mut st, ui.Rect.new(pr.x + pad, y, rw, rh), pr, .Some(.SaveAs), "Save As…", "${sh}S", .SaveAs, true, false, false, pal)
+            y += rh
+            if can_pin {
+                se_menu_row(mut fb, mut tb, mut st, ui.Rect.new(pr.x + pad, y, rw, rh), pr, .Some(.Pin), "Pin to Screen", "", .Pin, true, false, false, pal)
+                y += rh
+            }
+            let rev_lbl = if std.os.macos() { "Reveal in Finder" } else { "Show in Folder" }
+            se_menu_row(mut fb, mut tb, mut st, ui.Rect.new(pr.x + pad, y, rw, rh), pr, .Some(.Folder), rev_lbl, "", .MoreReveal, !st.file_path.is_empty(), false, false, pal)
+            y += rh
+            se_quad(mut fb, ui.Rect.new(pr.x + 10.0, y + 4.0, pr.w - 20.0, 1.0), pr, 0.0, 0.0, pal.row_sep, ui.Color.clear())
+            y += 9.0
+            se_menu_row(mut fb, mut tb, mut st, ui.Rect.new(pr.x + pad, y, rw, rh), pr, .Some(.Close), "Close", "${cmd}W", .MoreClose, true, false, false, pal)
+        }
+        .Marks => {
+            let n = st.marks.len()
+            let total_h = if n == 0 { 44.0 } else { n.to_f32() * rh }
+            let pr = se_popup_rect(anc.more, 260.0, min_f32(total_h, 252.0) + pad * 2.0, st.win_w, st.win_h, bar_bot)
+            se_popup_shell(mut fb, mut st, pr, full, pal)
+            if n == 0 {
+                push_text(mut fb, mut tb, ui.Rect.new(pr.x, pr.y + 18.0, pr.w, 18.0), pr, "No marks yet", 12.0, ui.FACE_REGULAR, TEXT_ALIGN_CENTER | ui.engine.RUN_TRIM_CAP, pal.label_tertiary)
+                return
+            }
+            let sc = ui.Rect.new(pr.x + pad, pr.y + pad, pr.w - pad * 2.0, pr.h - pad * 2.0)
+            st.popup_scroll_r = sc
+            st.popup_max_scroll = hex_dsp.f32_max(total_h - sc.h, 0.0)
+            st.popup_scroll = hex_dsp.f32_clamp(st.popup_scroll, 0.0, st.popup_max_scroll)
+            for k in 0..n {
+                let i = n - 1 - k
+                let rr = ui.Rect.new(sc.x, sc.y + k.to_f32() * rh - st.popup_scroll, sc.w, rh)
+                if rr.y + rh < sc.y || rr.y > sc.y + sc.h { continue }
+                let m = st.marks[i]
+                let lbl = if m.tool is .Text && !m.text.is_empty() { "${i + 1}. Text · ${m.text}" }
+                    else if m.tool is .Step { "${i + 1}. Step #${m.step_num}" }
+                    else { "${i + 1}. ${se_tool_name(m.tool)}" }
+                let pick_r = ui.Rect.new(rr.x, rr.y, rr.w - 28.0, rh)
+                se_menu_row(mut fb, mut tb, mut st, pick_r, sc, .Some(se_tool_icon(m.tool)), lbl, "", .MarkPick { idx: i }, true, st.sel == i.to_i64(), false, pal)
+                let del_r = ui.Rect.new(rr.x + rr.w - 26.0, rr.y + 2.0, 24.0, rh - 4.0)
+                let dhit = ShotHit.MarkDel { idx: i }
+                let dink = if st.hover_hit == dhit { pal.danger } else { pal.label_tertiary }
+                se_draw_icon(mut fb, del_r, sc, .Trash, 11.5, dink)
+                se_add_hit(mut st, rect_intersect(del_r, sc), dhit, true, true)
+            }
+        }
+    }
+}
+
+/// Builds a complete `pkg/ui` frame for the Shot Editor and refreshes `st.hits`.
+priv fn se_build_frame(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, mut st: ShotEditorState, tex: ui.ImageId, pal: Palette, can_pin: bool, now_ms: u64) {
+    fb.clear()
+    tb.clear()
+    st.hits.clear()
+    st.slider_track = ui.Rect.zero()
+    st.popup_scroll_r = ui.Rect.zero()
+    st.popup_max_scroll = 0.0
+    let full = ui.Rect.new(0.0, 0.0, st.win_w, st.win_h)
+    let lay = se_compute_layout(st)
+
+    // Band 0: matte backdrop, optional gradient frame, checkerboard, and uploaded screenshot texture.
+    let bg = if st.light { ui.Color.mix_srgb(pal.window_bg, pal.control_well, 0.5) }
+        else { ui.Color.mix_srgb(pal.window_bg, pal.page_bg, 0.65) }
+    se_quad(mut fb, full, full, 0.0, 0.0, bg, ui.Color.clear())
+    let img_rad = if st.tool is .Crop { 0.0 } else { SE_INNER_R }
+    let img_sa: f32 = if st.light { 0.16 } else { 0.56 }
+    if st.frame_on && !(st.tool is .Crop) && lay.frame_pad > 0.5 {
+        let (c0, c1) = se_frame_grad(st.frame_preset)
+        se_quad_shadow(mut fb, lay.frame_r, full, 12.0, 0.0, se_swatch_color(c0, 1.0), ui.Color.clear(), 28.0, 10.0, img_sa)
+        fb.quads.push(ui.engine.gradient_quad(lay.frame_r, full, 0u32, 12.0, se_swatch_color(c0, 1.0), se_swatch_color(c1, 1.0), false, 0.0, 0.0, 1.0))
+    }
+    se_quad_shadow(mut fb, lay.image, full, img_rad, 0.0, pal.control_well, ui.Color.clear(), 24.0, 8.0, img_sa)
+    let img_clip = rect_intersect(lay.image, full)
+    if st.img.has_alpha { se_draw_checker(mut fb, lay.image, img_clip, pal) }
+    if !tex.is_none() && st.img.w > 0 && st.img.h > 0 && img_clip.w > 0.0 && img_clip.h > 0.0 {
+        let iw = st.img.w.to_f32()
+        let ih = st.img.h.to_f32()
+        let im = ui.engine.image_inst(lay.image, img_clip, tex, 0u32, 1.0)
+        let uvd = ui.engine.ImageInst {
+            uv: std.simd.f32x4.from_array([lay.viewport.x / iw, lay.viewport.y / ih, (lay.viewport.x + lay.viewport.w) / iw, (lay.viewport.y + lay.viewport.h) / ih]),
+            ..im
+        }
+        let fits = lay.image.x >= 0.0 && lay.image.y >= 0.0 && lay.image.x + lay.image.w <= full.w && lay.image.y + lay.image.h <= full.h
+        if img_rad > 0.0 && fits {
+            let rc = se_clip_round_slot(mut fb, lay.image, img_rad)
+            fb.images.push(uvd.with_clip_ix(rc))
+        } else {
+            fb.images.push(uvd)
+        }
+    }
+
+    // Bands 1..185: live GPU-vector annotations after the last baked `Redact` mark.
+    if img_clip.w > 0.0 && img_clip.h > 0.0 {
+        let cix = ic_clip_slot(mut fb, img_clip)
+        let draft_r = match st.draft { .Some(d) => d.tool is .Redact, .None => false }
+        let start_i = if draft_r { st.marks.len() } else { (se_last_redact_idx(st) + 1).to_u64() }
+        for i in start_i..st.marks.len() {
+            if st.is_typing && st.edit_text_idx == i.to_i64() { continue }
+            let mk = se_fb_mark(fb)
+            se_draw_live_mark(mut fb, mut tb, st.marks[i], lay, img_clip, cix, st.shot_scale, st.dim)
+            let b = 1 + (if i - start_i < 179 { i - start_i } else { 179 })
+            se_stamp_band(mut fb, mk, b.to_u32())
+        }
+        if !draft_r && st.draft is .Some(d) {
+            let mk = se_fb_mark(fb)
+            se_draw_live_mark(mut fb, mut tb, d, lay, img_clip, cix, st.shot_scale, st.dim)
+            se_stamp_band(mut fb, mk, 185u32)
+        }
+    }
+
+    // Band 200: image hairline rim, draft redact outline, crop overlay, or selection handles.
+    let mk_ov = se_fb_mark(fb)
+    let rim_col = color_with_alpha(pal.label_primary, if st.light { 0.11 } else { 0.15 })
+    se_quad(mut fb, lay.image, full, img_rad, 1.0, ui.Color.clear(), rim_col)
+    if st.draft is .Some(d) && d.tool is .Redact {
+        let vr = se_shot_rect_to_view(lay, se_mark_bounds(d, st.shot_scale))
+        se_quad(mut fb, vr, img_clip, 2.0, 1.5, ui.Color.clear(), pal.accent)
+    }
+    if st.tool is .Crop {
+        se_draw_crop_overlay(mut fb, mut tb, st, lay, full, pal)
+    } else if !st.is_typing && st.sel >= 0 && st.sel.to_u64() < st.marks.len() {
+        se_draw_selection(mut fb, st.marks[st.sel.to_u64()], lay, full, st.shot_scale, pal)
+    }
+    se_stamp_band(mut fb, mk_ov, 200u32)
+
+    // Band 210: inline `ui.TextField` while creating or editing a text label.
+    if st.is_typing {
+        let mk_tf = se_fb_mark(fb)
+        let fr = se_inline_field_rect(st, lay)
+        se_quad_shadow(mut fb, fr, full, 8.0, 1.5, pal.field_bg, pal.accent, 14.0, 4.0, 0.35)
+        let vp = ui.Rect.new(fr.x + 8.0, fr.y + 4.0, hex_dsp.f32_max(fr.w - 16.0, 12.0), hex_dsp.f32_max(fr.h - 8.0, 12.0))
+        let focus = if st.caret_on { ui.FieldFocus.Visible } else { ui.FieldFocus.BlinkingOff }
+        st.text_field.paint(mut fb, mut tb, vp, "Type label…", field_ink(pal), focus)
+        se_stamp_band(mut fb, mk_tf, 210u32)
+    }
+
+    // Band 220: floating toolbar plates and bottom status/zoom/toast pills.
+    let mk_ui = se_fb_mark(fb)
+    let anc = se_draw_toolbar(mut fb, mut tb, mut st, lay, pal, now_ms)
+    se_draw_bottom_bar(mut fb, mut tb, mut st, lay, pal, now_ms)
+    se_stamp_band(mut fb, mk_ui, 220u32)
+
+    // Overlay layer: open popover/menu sits strictly above every base band.
+    if !(st.popup is .None) {
+        let mk_pop = se_fb_mark(fb)
+        se_draw_popup(mut fb, mut tb, mut st, lay, anc, pal, can_pin)
+        promote_frame_overlay(mut fb, mk_pop.q, mk_pop.r, mk_pop.i, mk_pop.m, mk_pop.s, mk_pop.t)
+    }
+}

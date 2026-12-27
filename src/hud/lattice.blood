@@ -1,0 +1,218 @@
+/// Cached SDF dot-matrix lattice and fast `pow(x, 0.60)` LUT for 120 Hz HUD and Appearance
+/// preview rendering. Avoids per-frame `rounded_box_sdf`, edge `smoothstep`, `sqrt`, and
+/// `f64`-promoted `std.f32.pow` calls across static pill dimensions.
+namespace hex
+
+/// 129-entry lookup table for `u^1.2` over `u in [0, 1]`. Indexed by `u = sqrt(x)`, this
+/// yields `x^0.60` with max absolute error < 1.5e-4 across `[0, 1]` (single `fsqrt` + lerp).
+priv const POW12_LUT: [f32; 129] = [
+    0.0000000f32, 0.0029604f32, 0.0068012f32, 0.0110635f32, 0.0156250f32, 0.0204226f32, 0.0254173f32, 0.0305820f32,
+    0.0358968f32, 0.0413465f32, 0.0469189f32, 0.0526041f32, 0.0583936f32, 0.0642806f32, 0.0702590f32, 0.0763234f32,
+    0.0824692f32, 0.0886925f32, 0.0949894f32, 0.1013567f32, 0.1077914f32, 0.1142908f32, 0.1208524f32, 0.1274740f32,
+    0.1341534f32, 0.1408887f32, 0.1476781f32, 0.1545199f32, 0.1614127f32, 0.1683549f32, 0.1753451f32, 0.1823820f32,
+    0.1894646f32, 0.1965915f32, 0.2037618f32, 0.2109744f32, 0.2182283f32, 0.2255226f32, 0.2328565f32, 0.2402291f32,
+    0.2476396f32, 0.2550872f32, 0.2625712f32, 0.2700911f32, 0.2776459f32, 0.2852352f32, 0.2928582f32, 0.3005145f32,
+    0.3082035f32, 0.3159245f32, 0.3236772f32, 0.3314609f32, 0.3392752f32, 0.3471195f32, 0.3549936f32, 0.3628969f32,
+    0.3708290f32, 0.3787895f32, 0.3867779f32, 0.3947939f32, 0.4028372f32, 0.4109073f32, 0.4190039f32, 0.4271267f32,
+    0.4352753f32, 0.4434494f32, 0.4516487f32, 0.4598729f32, 0.4681216f32, 0.4763947f32, 0.4846918f32, 0.4930126f32,
+    0.5013570f32, 0.5097244f32, 0.5181149f32, 0.5265281f32, 0.5349637f32, 0.5434216f32, 0.5519015f32, 0.5604031f32,
+    0.5689263f32, 0.5774708f32, 0.5860365f32, 0.5946231f32, 0.6032304f32, 0.6118581f32, 0.6205063f32, 0.6291745f32,
+    0.6378627f32, 0.6465707f32, 0.6552983f32, 0.6640453f32, 0.6728115f32, 0.6815969f32, 0.6904011f32, 0.6992241f32,
+    0.7080656f32, 0.7169256f32, 0.7258040f32, 0.7347004f32, 0.7436148f32, 0.7525471f32, 0.7614971f32, 0.7704647f32,
+    0.7794496f32, 0.7884519f32, 0.7974713f32, 0.8065078f32, 0.8155612f32, 0.8246313f32, 0.8337182f32, 0.8428215f32,
+    0.8519413f32, 0.8610774f32, 0.8702296f32, 0.8793979f32, 0.8885822f32, 0.8977824f32, 0.9069982f32, 0.9162297f32,
+    0.9254768f32, 0.9347392f32, 0.9440171f32, 0.9533101f32, 0.9626182f32, 0.9719414f32, 0.9812794f32, 0.9906324f32,
+    1.0000000f32,
+]
+
+@inline
+@budget(max_heap_allocs: 0)
+priv fn pow06_approx(power: f32) -> f32 {
+    if power <= 0.0 { return 0.0 }
+    if power >= 1.0 { return 1.0 }
+    let s = std.f32.sqrt(power) * 128.0
+    let idx = s.to_u64()
+    if idx >= 128 { return 1.0 }
+    let frac = s - idx.to_f32()
+    let a = POW12_LUT[idx]
+    a + frac * (POW12_LUT[idx + 1] - a)
+}
+
+@derive(Copy, Eq)
+priv struct DotLatticeKey {
+    style_tag: u8 = 0
+    fill_glass: bool = false
+    cols: u64 = 0
+    source_rows: u64 = 0
+    pitch_bits: u32 = 0
+    hx_bits: u32 = 0
+    hy_bits: u32 = 0
+}
+
+@derive(Copy)
+priv struct CachedDot {
+    local_x: f32
+    local_y: f32
+    nx: f32
+    x_frac: f32
+    mask: f32
+    floor_base: f32
+    dr_ripple: f32
+    dr_clear: f32
+    first: u64
+    last: u64
+    fraction: f32
+}
+
+priv struct DotLatticeEntry {
+    key: DotLatticeKey
+    dots: Vec<CachedDot>
+}
+
+/// Small 4-slot lattice cache (covers the active HUD pill plus all 3 dot-matrix preview styles).
+pub struct DotLatticeCache {
+    priv slots: Vec<DotLatticeEntry> = []
+    priv next_evict: u64 = 0
+}
+
+priv fn dot_style_tag(style: ScopeStyle) -> u8 {
+    match style {
+        ScopeStyle.GhostMatrix => 1u8
+        ScopeStyle.HexEmber => 2u8
+        _ => 0u8
+    }
+}
+
+priv fn dot_lattice_key(style: ScopeStyle, u: HudUniforms, fill_glass: bool) -> DotLatticeKey {
+    DotLatticeKey {
+        style_tag: dot_style_tag(style),
+        fill_glass,
+        cols: u.cols.to_u64(),
+        source_rows: u.rows.to_u64(),
+        pitch_bits: std.f32.to_bits(u.spacing_pt),
+        hx_bits: std.f32.to_bits(u.width_pt * 0.5),
+        hy_bits: std.f32.to_bits(u.height_pt * 0.5),
+    }
+}
+
+pub fn DotLatticeCache.find(c: DotLatticeCache, key: DotLatticeKey) -> Option<u64> {
+    for i in 0..c.slots.len() {
+        if c.slots[i].key == key { return .Some(i) }
+    }
+    .None
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_cached_dot() -> CachedDot {
+    CachedDot {
+        local_x: 0.0, local_y: 0.0, nx: 0.0, x_frac: 0.0, mask: 0.0, floor_base: 0.0,
+        dr_ripple: 0.0, dr_clear: 0.0, first: 0, last: 0, fraction: 0.0,
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn fill_dot_lattice(style: ScopeStyle, u: HudUniforms, fill_glass: bool, mut dst: [CachedDot]) -> u64 {
+    let cols = u.cols.to_u64()
+    let source_rows = u.rows.to_u64()
+    if cols == 0 || source_rows == 0 { return 0 }
+    let rows = if fill_glass { 13u64 } else { source_rows }
+    let pitch = u.spacing_pt
+    let hx = u.width_pt * 0.5
+    let hy = u.height_pt * 0.5
+    let rad = hy
+    let col_mid = (cols - 1).to_f32() * 0.5
+    let row_mid = (rows - 1).to_f32() * 0.5
+    let mid_row = rows / 2
+    let is_ghost = style is .GhostMatrix
+    let is_ember = style is .HexEmber
+    let mask_hi: f32 = if is_ghost { 5.4 } else if is_ember { 4.6 } else { 3.8 }
+    let inv_hx = 1.0 / hex_dsp.f32_max(hx, 1.0)
+    let inv_hy = 1.0 / hex_dsp.f32_max(hy, 1.0)
+    let n: u64 = 0
+
+    for j in 0..rows {
+        let local_y = (j.to_f32() - row_mid) * pitch
+        let row_t = std.f32.abs(local_y) / hy
+        let ny = local_y * inv_hy
+        let ny_rip = ny * 0.42
+        let ny_clr = ny * 0.45
+        let sample = if fill_glass { j.to_f32() * (source_rows - 1).to_f32() / (rows - 1).to_f32() } else { j.to_f32() }
+        let lo = sample.to_u64()
+        let hi = if lo + 1 < source_rows { lo + 1 } else { lo }
+        let fraction = sample - lo.to_f32()
+        let row_floor = if is_ghost || fill_glass { 0.0 } else { 0.068 * (1.0 - 0.76 * smoothstep_f32(0.28, 0.90, row_t)) }
+        for i in 0..cols {
+            let local_x = (i.to_f32() - col_mid) * pitch
+            let cap = 0.0 - rounded_box_sdf(local_x, local_y, hx, hy, rad)
+            let cap_mask = if fill_glass { smoothstep_f32(1.05, 4.25, cap) } else { smoothstep_f32(0.9, mask_hi, cap) }
+            if cap_mask <= 0.005 { continue }
+
+            let x_frac = std.f32.abs(local_x) * inv_hx
+            let horiz_fade = if fill_glass { 1.0 } else if is_ghost {
+                1.0 - smoothstep_f32(0.68, 0.97, x_frac)
+            } else if is_ember {
+                1.0 - smoothstep_f32(0.74, 0.98, x_frac)
+            } else {
+                1.0 - smoothstep_f32(0.80, 0.99, x_frac)
+            }
+            let mask = cap_mask * horiz_fade
+            if mask <= 0.005 || n >= dst.len() { continue }
+
+            let nx = local_x * inv_hx
+            let floor_base = if is_ghost {
+                if j == mid_row { 0.20 * (1.0 - smoothstep_f32(0.22, 0.82, x_frac)) } else { 0.0 }
+            } else {
+                row_floor
+            }
+            dst[n] = CachedDot {
+                local_x, local_y, nx, x_frac, mask, floor_base,
+                dr_ripple: std.f32.sqrt(nx * nx + ny_rip * ny_rip),
+                dr_clear: std.f32.sqrt(nx * nx + ny_clr * ny_clr),
+                first: 2 * (lo * cols + i),
+                last: 2 * (hi * cols + i),
+                fraction,
+            }
+            n += 1
+        }
+    }
+    n
+}
+
+priv fn build_dot_lattice(style: ScopeStyle, u: HudUniforms, fill_glass: bool) -> Vec<CachedDot> {
+    let cols = u.cols.to_u64()
+    let rows = if fill_glass { 13u64 } else { u.rows.to_u64() }
+    if cols == 0 || u.rows == 0 { return [] }
+    provide { Arena } {
+        let tmp: [CachedDot] = std.slice.new<CachedDot>(cols * rows, zero_cached_dot())
+        let n = fill_dot_lattice(style, u, fill_glass, mut tmp)
+        let out: Vec<CachedDot> = Vec.with_capacity(n)
+        for i in 0..n { out.push(tmp[i]) }
+        out
+    }
+}
+
+priv fn DotLatticeCache.warm(mut c: DotLatticeCache, style: ScopeStyle, u: HudUniforms, fill_glass: bool) {
+    let key = dot_lattice_key(style, u, fill_glass)
+    if c.find(key) is .Some { return }
+    let entry = DotLatticeEntry { key, dots: build_dot_lattice(style, u, fill_glass) }
+    if c.slots.len() < 4 {
+        c.slots.push(entry)
+    } else {
+        let idx = c.next_evict % 4
+        c.slots[idx] = entry
+        c.next_evict = (idx + 1) % 4
+    }
+}
+
+priv fn warm_hud_dot_lattice(mut scope: DotScope, style: ScopeStyle, u: HudUniforms) {
+    if style is .HexPearl || style is .HexEmber || style is .GhostMatrix {
+        scope.lattice.warm(style, u, false)
+    }
+}
+
+priv fn warm_preview_dot_lattices(mut scope: DotScope) {
+    let u = scope.uniforms(2.0)
+    scope.lattice.warm(.HexPearl, u, false)
+    scope.lattice.warm(.HexEmber, u, false)
+    scope.lattice.warm(.GhostMatrix, u, false)
+}

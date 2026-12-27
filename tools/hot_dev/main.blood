@@ -1,0 +1,769 @@
+/// Resident Blood Hex hot-reload watcher.
+///
+/// Default (`./scripts/dev.sh --hot`):
+///   - `shaders/{hex_hud,app_icon,keycap}.metal` edits -> instant `hex_reload_shader_and_wait`
+///     (0 ms hitch, GPU model keeps running)
+///   - `.blood` edits -> fast incremental rebuild (`build.sh --dev --fast`) + relaunch
+///   - `.m` / `.c` / `.h` edits -> incremental rebuild + relaunch
+///
+/// Ctrl-C (SIGINT) or SIGTERM stops the watcher cleanly.
+namespace hot_dev
+
+priv const POLL_NS: u64 = 200_000_000
+
+priv struct Snapshot {
+    priv blood: Map<str, i64>,
+    priv native: i64,
+    priv metals: Vec<i64>,
+}
+
+priv struct CliOptions {
+    priv root: Option<str>,
+    priv dylib: bool,
+    priv help: bool,
+}
+
+@derive(Eq, Show)
+priv struct CliError {
+    priv message: str,
+}
+
+priv fn out_line(s: str) needs { std.sys.Stdio } {
+    let line = "${s}\n"
+    let ok = try {
+        std.sys.Stdio.write_out(line)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !ok {
+        std.sys.Stdio.eprintln("[hot] stdout write failed")
+    }
+}
+
+priv fn note(message: str) needs { std.sys.Stdio } {
+    out_line("[hot] ${message}")
+}
+
+priv fn print_help() needs { std.sys.Stdio } {
+    out_line("usage: hot-dev [--root DIR] [--help]")
+    out_line("")
+    out_line("Resident Blood Hex hot-reload watcher (invoked by ./scripts/dev.sh --hot).")
+    out_line("  --root DIR   Repository root (defaults to BLOOD_HEX_ROOT or current directory)")
+    out_line("  --dylib      Unsupported in Blood 0.0.23 (blood watch was removed; exits 2)")
+    out_line("  -h, --help   Show this help and exit")
+}
+
+priv fn parse_cli(args: [str]) -> CliOptions fails { CliError } {
+    let root: Option<str> = .None
+    let dylib = false
+    let help = false
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        if a == "--help" || a == "-h" {
+            help = true
+        } else if a == "--dylib" {
+            dylib = true
+        } else if a == "--root" {
+            if i + 1 >= args.len() {
+                fail CliError { message: "missing value for --root" }
+            }
+            i += 1
+            root = .Some(args[i].clone())
+        } else if a.starts_with("--root=") {
+            root = .Some(a[7..a.len()].clone())
+        } else {
+            fail CliError { message: "unknown argument: ${a}" }
+        }
+        i += 1
+    }
+    CliOptions { root, dylib, help }
+}
+
+priv fn exit_code(status: std.sys.Exit) -> i32 {
+    match status {
+        .Code { code } => code.to_i32(),
+        .Signal { number } => 128 + number.to_i32(),
+        .Unknown => -1,
+    }
+}
+
+priv fn is_native_source(name: str) -> bool {
+    name.ends_with(".m") || name.ends_with(".c") || name.ends_with(".h")
+}
+
+priv fn hd_dir_of(path: str) -> str {
+    let last: Option<u64> = .None
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        if b == '/' || b == '\\' { last = .Some(i) }
+    }
+    match last {
+        .Some(idx) => path[0..idx].clone()
+        .None => ""
+    }
+}
+
+/// Resolves `bash`, preferring `BLOOD_HEX_BASH` and probing Git for Windows on Windows
+/// so callers launched from PowerShell never miss `bash` or hit the WSL `System32\bash.exe` shim.
+priv fn bash_program() -> str needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var_non_empty("BLOOD_HEX_BASH") is .Some(p) { return p }
+    if std.os.windows() {
+        let roots: Vec<str> = []
+        for key in ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"] {
+            if std.sys.Env.var_non_empty(key) is .Some(pf) { roots.push("${pf}\\Git") }
+        }
+        if std.sys.Env.var_non_empty("LOCALAPPDATA") is .Some(la) { roots.push("${la}\\Programs\\Git") }
+        roots.push(r"C:\Program Files\Git")
+        for git_root in roots {
+            for rel in [r"bin\bash.exe", r"usr\bin\bash.exe"] {
+                let cand = "${git_root}\\${rel}"
+                if std.sys.Fs.exists(cand) ?? false { return cand }
+            }
+        }
+    }
+    "bash"
+}
+
+priv fn run_lib_sh(root: str, snippet: str, extra: [str]) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let script = r#"set -euo pipefail; export ROOT="$1"; source "$ROOT/scripts/lib.sh"; shift; "#
+    script.push(snippet)
+    let cmd = std.sys.command(bash_program())
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, script)
+    std.sys.arg(mut cmd, "_")
+    std.sys.arg(mut cmd, root)
+    for a in extra {
+        std.sys.arg(mut cmd, a)
+    }
+    std.sys.in_dir(mut cmd, root)
+    let out = std.sys.Process.run(cmd)?
+    out.stdout
+}
+
+priv fn load_watched_shaders(root: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let raw = run_lib_sh(root, r#"printf "%s\n" "${HEX_WATCHED_SHADERS[@]}""#, [])?
+    let out: Vec<str> = []
+    for line in raw.lines() {
+        let trimmed = line.trim()
+        if !trimmed.is_empty() {
+            out.push(trimmed)
+        }
+    }
+    out
+}
+
+priv fn file_mtime_ns(path: str) -> Option<i64> needs { std.sys.Fs } {
+    try {
+        let st = std.sys.Fs.stat(path)?
+        .Some(st.modified.ns)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+}
+
+priv fn is_dir(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        let st = std.sys.Fs.stat(path)?
+        st.kind is .Dir
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+priv fn walk_sources(base: str, mut blood: Map<str, i64>, mut native: i64) needs { std.sys.Fs } {
+    if !is_dir(base) {
+        return
+    }
+    let stack: Vec<str> = [base.clone()]
+    while !stack.is_empty() {
+        let dir = stack.pop() ?? ""
+        if dir.is_empty() {
+            continue
+        }
+        let entries: Vec<std.sys.DirEntry> = try {
+            std.sys.Fs.list(dir)?
+        } catch {
+            std.sys.IoError { .. } => []
+        }
+        for entry in entries {
+            let full = std.path.join(dir, entry.name)
+            if entry.kind is .Dir {
+                stack.push(full)
+            } else if entry.name.ends_with(".blood") {
+                if file_mtime_ns(full) is .Some(mt) {
+                    blood.insert(full, mt)
+                }
+            } else if is_native_source(entry.name) {
+                if file_mtime_ns(full) is .Some(mt) {
+                    if mt > native {
+                        native = mt
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn watched_roots() -> Vec<str> {
+    ["cmd/hex", "src", "libs/hex_dsp", "libs/hex_asr", "libs/hex_net", "libs/hex_host"]
+}
+
+priv fn take_snapshot(root: str, shaders: [str]) -> Snapshot needs { std.sys.Fs } {
+    let blood: Map<str, i64> = Map.new()
+    let native: i64 = 0
+    for rel in watched_roots() {
+        walk_sources(std.path.join(root, rel), mut blood, mut native)
+    }
+    let metals: Vec<i64> = Vec.with_capacity(shaders.len())
+    for rel in shaders {
+        let mt = file_mtime_ns(std.path.join(root, rel)) ?? 0
+        metals.push(mt)
+    }
+    Snapshot { blood, native, metals }
+}
+
+priv fn diff_shaders(shaders: [str], prev: [i64], cur: [i64]) -> Vec<str> {
+    let changed: Vec<str> = []
+    for i in 0..shaders.len() {
+        let a = if i < prev.len() { prev[i] } else { 0 }
+        let b = if i < cur.len() { cur[i] } else { 0 }
+        if a != b {
+            changed.push(shaders[i].clone())
+        }
+    }
+    changed
+}
+
+priv fn diff_blood_count(prev: Map<str, i64>, cur: Map<str, i64>) -> (bool, u64) {
+    let changed: u64 = 0
+    for k in cur.keys_view() {
+        let cur_mt = cur.get_view(k)
+        let prev_mt = prev.get_view(k)
+        let same = match (prev_mt, cur_mt) {
+            (.Some(a), .Some(b)) => a == b,
+            _ => false,
+        }
+        if !same {
+            changed += 1
+        }
+    }
+    let removed = prev.len() != cur.len()
+    (changed > 0 || removed, changed)
+}
+
+priv fn run_inherit(root: str, program: str, args: [str]) -> bool needs { std.sys.Process, std.sys.Stdio } {
+    let parts: Vec<str> = [program.clone()]
+    let cmd = std.sys.command(program)
+    for a in args {
+        parts.push(a.clone())
+        std.sys.arg(mut cmd, a)
+    }
+    note(std.text.join(parts, " "))
+    std.sys.in_dir(mut cmd, root)
+    cmd.stdout = .Inherit
+    cmd.stderr = .Inherit
+    try {
+        let out = std.sys.Process.run_status(cmd)?
+        exit_code(out.status) == 0
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+priv fn reload_shaders(root: str, sock: str, changed: [str]) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    if changed.len() == 0 {
+        return true
+    }
+    let snippet = r#"hex_route_shader_edits "$@" | while IFS= read -r t; do if [ -n "$t" ]; then printf "%s\t%s\n" "$t" "$(hex_shader_reload_kind "$t")"; fi; done"#
+    let routed = try {
+        run_lib_sh(root, snippet, changed)?
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("[hot] error: failed to route shader edits")
+            return false
+        }
+        std.sys.Nonzero { output } => {
+            std.sys.Stdio.eprintln("[hot] error: shader routing failed: ${output.stderr.trim()}")
+            return false
+        }
+    }
+    let changed_vec: Vec<str> = [s.clone() for s in changed]
+    let label = std.text.join(changed_vec, ", ")
+    let ok = true
+    for line in routed.lines() {
+        if line.is_empty() {
+            continue
+        }
+        let tab: Option<u64> = try { .Some(line.find("\t")?) } catch { NotFound { .. } => .None }
+        let (target, kind) = match tab {
+            .Some(idx) => {
+                let t = line[0..idx].clone()
+                let k = line[(idx + 1)..line.len()].trim()
+                (t, if k.is_empty() { "companion" } else { k })
+            }
+            .None => (line.trim(), "companion"),
+        }
+        if target.is_empty() {
+            continue
+        }
+        let target_abs = std.path.join(root, target)
+        note("${label} changed -> hot-reloading ${kind} shaders")
+        note("hex_reload_shader_and_wait ${sock} ${target_abs}")
+        let cmd = std.sys.command(bash_program())
+        std.sys.arg(mut cmd, "-c")
+        std.sys.arg(mut cmd, r#"set -euo pipefail; export ROOT="$1"; source "$ROOT/scripts/lib.sh"; hex_reload_shader_and_wait "$2" "$3""#)
+        std.sys.arg(mut cmd, "_")
+        std.sys.arg(mut cmd, root)
+        std.sys.arg(mut cmd, sock)
+        std.sys.arg(mut cmd, target_abs)
+        std.sys.in_dir(mut cmd, root)
+        let res: Option<std.sys.Output> = try {
+            .Some(std.sys.Process.run_status(cmd)?)
+        } catch {
+            std.sys.IoError { .. } => .None
+        }
+        let .Some(out) = res else {
+            std.sys.Stdio.eprintln("[hot] error: failed to spawn shader reload for ${target}")
+            ok = false
+            continue
+        }
+        let rc = exit_code(out.status)
+        let so = out.stdout.trim()
+        let se = out.stderr.trim()
+        if rc != 0 {
+            let detail = if !so.is_empty() && !se.is_empty() {
+                "${so} | ${se}"
+            } else if !so.is_empty() {
+                so
+            } else if !se.is_empty() {
+                se
+            } else {
+                "is Blood Hex Dev running?"
+            }
+            std.sys.Stdio.eprintln("[hot] error: shader reload failed for ${target} (exit ${rc}): ${detail}")
+            ok = false
+        } else if !so.is_empty() {
+            out_line(so)
+        }
+    }
+    ok
+}
+
+priv fn build_and_launch(root: str, full: bool) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let bash = bash_program()
+    let build_sh = std.path.join(root, "scripts/build.sh")
+    let built = if full {
+        run_inherit(root, bash, [build_sh, "--dev"])
+    } else {
+        run_inherit(root, bash, [build_sh, "--dev", "--fast"])
+    }
+    if !built {
+        note("build failed; waiting for the next edit")
+        return false
+    }
+    let run_sh = std.path.join(root, "scripts/run.sh")
+    let _ = run_inherit(root, bash, [run_sh])
+    true
+}
+
+priv fn run_watcher(root: str, sock: str, shaders: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Signals } {
+    let sigs: Vec<std.sys.Signal> = [.Int, .Term]
+    let watcher = try {
+        std.sys.Signals.open(sigs)?
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("[hot] error: failed to install signal watcher")
+            return 1
+        }
+    }
+
+    note("building & launching Blood Hex Dev.app...")
+    if !build_and_launch(root, true) {
+        note("initial build failed; still watching for edits")
+    }
+    let snap = take_snapshot(root, shaders.view_of())
+    note("watching cmd/hex, src, libs/{hex_dsp,hex_asr,hex_net,hex_host} and ${std.text.join(shaders, ", ")} (Ctrl-C to stop)")
+
+    while true {
+        let got = try {
+            std.sys.Signals.wait(watcher, .Some(POLL_NS))?
+        } catch {
+            std.sys.IoError { .. } => .Some(std.sys.Signal.Term)
+        }
+        if got.is_some() {
+            break
+        }
+        let cur = take_snapshot(root, shaders.view_of())
+        let changed_shaders = diff_shaders(shaders.view_of(), snap.metals.view_of(), cur.metals.view_of())
+        if !changed_shaders.is_empty() {
+            snap.metals = cur.metals.clone()
+            if !reload_shaders(root, sock, changed_shaders.view_of()) {
+                note("shader reload failed; waiting for the next edit")
+            }
+        }
+        if cur.native != snap.native {
+            let fresh = take_snapshot(root, shaders.view_of())
+            snap.native = cur.native
+            snap.blood = fresh.blood
+            snap.metals = cur.metals
+            note("native host sources changed; rebuilding & relaunching")
+            let _ = build_and_launch(root, false)
+            continue
+        }
+        let (blood_changed, changed_count) = diff_blood_count(snap.blood, cur.blood)
+        if blood_changed {
+            snap.blood = cur.blood
+            note("source changed (${changed_count} file(s)); incremental rebuild & restart")
+            let _ = build_and_launch(root, false)
+        }
+    }
+
+    let closed = try {
+        watcher.close()?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !closed {
+        std.sys.Stdio.eprintln("[hot] warning: failed to close signal watcher")
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Signals.Live } {
+        let args = std.os.args()
+        let opts = try {
+            parse_cli(args.view_of())?
+        } catch {
+            CliError { message } => {
+                std.sys.Stdio.eprintln("[hot] error: ${message}")
+                return 2
+            }
+        }
+        if opts.help {
+            print_help()
+            return 0
+        }
+        if opts.dylib {
+            note("--dylib requires `blood watch`, which is not available in Blood 0.0.23; use `./scripts/dev.sh --hot`")
+            return 2
+        }
+        let raw_root = opts.root ?? (std.sys.Env.var_non_empty("BLOOD_HEX_ROOT") ?? ".")
+        let root = try {
+            std.sys.Fs.resolve(raw_root)?
+        } catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("[hot] error: cannot resolve root directory: ${raw_root}")
+                return 1
+            }
+        }
+        let home = std.sys.home_dir() ?? ""
+        let default_sock = std.path.join(std.path.join(home, ".blood-hex-dev"), "ctl.sock")
+        let sock = std.sys.Env.var_non_empty("BLOOD_HEX_SOCKET") ?? default_sock
+        let shaders = try {
+            load_watched_shaders(root)?
+        } catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("[hot] error: failed to load HEX_WATCHED_SHADERS from scripts/lib.sh")
+                return 1
+            }
+            std.sys.Nonzero { output } => {
+                std.sys.Stdio.eprintln("[hot] error: scripts/lib.sh failed: ${output.stderr.trim()}")
+                return 1
+            }
+        }
+        run_watcher(root, sock, shaders)
+    }
+}
+
+test "parse_cli handles help, dylib, root, and unknown flags" {
+    let h = parse_cli(["--help"])?
+    assert h.help
+    let d = parse_cli(["--dylib"])?
+    assert d.dylib
+    let r = parse_cli(["--root", "/repo"])?
+    assert r.root == .Some("/repo")
+    let r2 = parse_cli(["--root=/other"])?
+    assert r2.root == .Some("/other")
+    let bad = try {
+        let _ = parse_cli(["--nope"])?
+        false
+    } catch {
+        CliError { .. } => true
+    }
+    assert bad
+}
+
+test "diff_shaders and diff_blood_count detect edits, additions, and removals" {
+    let shaders = ["shaders/hex_hud.metal", "shaders/app_icon.metal"]
+    assert diff_shaders(shaders, [10, 20], [10, 20]).is_empty()
+    let ch = diff_shaders(shaders, [10, 20], [10, 25])
+    assert ch.len() == 1 && ch[0] == "shaders/app_icon.metal"
+
+    let a: Map<str, i64> = Map.new()
+    a.insert("src/a.blood", 1)
+    a.insert("src/b.blood", 2)
+    let b: Map<str, i64> = Map.new()
+    b.insert("src/a.blood", 1)
+    b.insert("src/b.blood", 2)
+    assert diff_blood_count(a, b) == (false, 0)
+    b.insert("src/b.blood", 3)
+    assert diff_blood_count(a, b) == (true, 1)
+    let _ = b.remove("src/a.blood")
+    b.insert("src/b.blood", 2)
+    assert diff_blood_count(a, b) == (true, 0)
+}
+
+priv fn hd_write_exec(path: str, body: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    std.sys.write_text(path, body)?
+    if std.os.windows() { return }
+    let cmd = std.sys.command("chmod")
+    std.sys.arg(mut cmd, "+x")
+    std.sys.arg(mut cmd, path)
+    let _ = std.sys.Process.run(cmd)?
+}
+
+priv struct CtlMockEnv {
+    priv ctl_sh: str,
+    priv bin_dir: str,
+    priv state_dir: str,
+}
+
+priv fn hd_run_ctl_mock(env: CtlMockEnv, reply: str, nc_rc: i32, args: [str]) -> (i32, str, str)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed }
+{
+    let sd = env.state_dir
+    std.sys.write_text("${sd}/reply", reply)?
+    std.sys.write_text("${sd}/rc", "${nc_rc}")?
+    std.sys.write_text("${sd}/wire", "")?
+    let bash = bash_program()
+    let cmd = std.sys.command(bash)
+    std.sys.arg(mut cmd, env.ctl_sh)
+    std.sys.arg(mut cmd, "--socket")
+    std.sys.arg(mut cmd, "${sd}/ctl.sock")
+    for a in args {
+        std.sys.arg(mut cmd, a)
+    }
+    if std.os.windows() {
+        let sys_root = std.sys.Env.var_non_empty("SYSTEMROOT") ?? (std.sys.Env.var_non_empty("SystemRoot") ?? r"C:\Windows")
+        let bash_dir = hd_dir_of(bash)
+        let tail = if bash_dir.is_empty() {
+            std.sys.Env.var_non_empty("PATH") ?? ""
+        } else {
+            let git_root = hd_dir_of(bash_dir)
+            "${bash_dir};${git_root}\\usr\\bin;${sys_root}\\System32"
+        }
+        cmd.env = .Some(["PATH=${env.bin_dir};${tail}", "SYSTEMROOT=${sys_root}", "WINDIR=${sys_root}", "HOME=${sd}", "TMPDIR=${sd}", "TEMP=${sd}", "TMP=${sd}", "MOCK_STATE=${sd}", "LC_ALL=C"])
+    } else {
+        cmd.env = .Some(["PATH=${env.bin_dir}:/usr/bin:/bin", "HOME=${sd}", "TMPDIR=${sd}", "MOCK_STATE=${sd}", "LC_ALL=C"])
+    }
+    std.sys.in_dir(mut cmd, sd)
+    let out = std.sys.Process.run_status(cmd)?
+    let wire = std.sys.Fs.read_text("${sd}/wire")?
+    (exit_code(out.status), out.stdout, wire)
+}
+
+test "reload_shaders waits for terminal shader-status and propagates failures" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-hotdev-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        std.sys.Fs.make_dir_all("${root}/scripts")?
+        let lib_src = std.sys.Fs.read_text("scripts/lib.sh")?
+        std.sys.write_text("${root}/scripts/lib.sh", lib_src)?
+
+        let mock_ctl = r#"#!/usr/bin/env bash
+set -euo pipefail
+dir="$(cd "$(dirname "$0")/.." && pwd)"
+shift 2 # --socket SOCK
+printf '%s\n' "$*" >> "$dir/calls.log"
+if [ "$1" = "reload-shaders" ]; then
+  rc="$(cat "$dir/reload.rc")"
+  cat "$dir/reload.out"
+  exit "$rc"
+fi
+if [ "$1" = "shader-status" ]; then
+  n="$(cat "$dir/idx")"
+  next=$((n + 1))
+  printf '%d' "$next" > "$dir/idx"
+  line="$(sed -n "${next}p" "$dir/statuses")"
+  printf '%s\n' "$line"
+  case "$line" in
+    status=error*|*"| companion: status=error"*) exit 1 ;;
+  esac
+  exit 0
+fi
+exit 2
+"#
+        hd_write_exec("${root}/scripts/ctl.sh", mock_ctl)?
+        let sock = "${root}/ctl.sock"
+
+        // 1. Keycap-only edit waits past busy -> companion error, returns false, HUD gen stays 1.
+        std.sys.write_text("${root}/calls.log", "")?
+        std.sys.write_text("${root}/idx", "0")?
+        std.sys.write_text("${root}/reload.rc", "0")?
+        std.sys.write_text("${root}/reload.out", "ok companion shader reload\n")?
+        std.sys.write_text("${root}/statuses", "status=ok gen=1 | companion: status=ok gen=1\nstatus=ok gen=1 | companion: status=busy gen=1\nstatus=ok gen=1 | companion: status=error gen=2 msg=syntax error\n")?
+        assert !reload_shaders(root, sock, ["shaders/keycap.metal"])
+        assert std.sys.Fs.read_text("${root}/idx")? == "3"
+        let log1 = std.sys.Fs.read_text("${root}/calls.log")?
+        assert log1.contains("reload-shaders ${root}/shaders/keycap.metal")
+
+        // 2. Repaired keycap-only edit waits past busy -> ok and returns true.
+        std.sys.write_text("${root}/idx", "0")?
+        std.sys.write_text("${root}/statuses", "status=ok gen=1 | companion: status=error gen=2\nstatus=ok gen=1 | companion: status=busy gen=2\nstatus=ok gen=1 | companion: status=ok gen=3\n")?
+        assert reload_shaders(root, sock, ["shaders/keycap.metal"])
+        assert std.sys.Fs.read_text("${root}/idx")? == "3"
+
+        // 3. HUD + companion reload fails when HUD succeeds but companion fails.
+        std.sys.write_text("${root}/idx", "0")?
+        std.sys.write_text("${root}/reload.out", "ok queued\n")?
+        std.sys.write_text("${root}/statuses", "status=ok gen=1 | companion: status=ok gen=3\nstatus=ok gen=2 | companion: status=busy gen=3\nstatus=ok gen=2 | companion: status=error gen=4 msg=bad\n")?
+        assert !reload_shaders(root, sock, ["shaders/hex_hud.metal", "shaders/keycap.metal"])
+        assert std.sys.Fs.read_text("${root}/idx")? == "3"
+
+        // 4. Enqueue failure propagates immediately without waiting.
+        std.sys.write_text("${root}/idx", "0")?
+        std.sys.write_text("${root}/reload.rc", "1")?
+        std.sys.write_text("${root}/reload.out", "err companion shader reload\n")?
+        std.sys.write_text("${root}/statuses", "status=ok gen=2 | companion: status=ok gen=4\n")?
+        assert !reload_shaders(root, sock, ["shaders/keycap.metal"])
+        assert std.sys.Fs.read_text("${root}/idx")? == "1"
+
+        // 5. Closed companion succeeds without polling.
+        std.sys.write_text("${root}/idx", "0")?
+        std.sys.write_text("${root}/reload.rc", "0")?
+        std.sys.write_text("${root}/reload.out", "ok companion closed\n")?
+        std.sys.write_text("${root}/statuses", "status=ok gen=2 | companion: closed\n")?
+        assert reload_shaders(root, sock, ["shaders/app_icon.metal"])
+        assert std.sys.Fs.read_text("${root}/idx")? == "1"
+    }
+}
+
+test "scripts/ctl.sh separates framed get/diff status from literal err text and flags companion errors" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-ctlsh-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+        let bin_dir = "${dir}/bin"
+        std.sys.Fs.make_dir_all(bin_dir)?
+        let mock_nc = r#"#!/usr/bin/env bash
+cat > "$MOCK_STATE/wire"
+rc="$(cat "$MOCK_STATE/rc")"
+if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+cat "$MOCK_STATE/reply"
+"#
+        hd_write_exec("${bin_dir}/nc", mock_nc)?
+        let env = CtlMockEnv { ctl_sh: std.sys.Fs.resolve("scripts/ctl.sh")?, bin_dir, state_dir: dir }
+
+        // Literal `err` and `err ...` payloads succeed on framed get and diff.
+        let (rc1, out1, w1) = hd_run_ctl_mock(env, "ok\nerr on the side of caution\n", 0, ["get", "stop_phrase_text"])?
+        assert rc1 == 0 && out1 == "err on the side of caution\n" && w1 == "framed get stop_phrase_text\n"
+        let (rc2, out2, _) = hd_run_ctl_mock(env, "ok\nerr\n", 0, ["get", "stop_phrase_text"])?
+        assert rc2 == 0 && out2 == "err\n"
+        let (rc3, out3, w3) = hd_run_ctl_mock(env, "ok\nerr on the side [+of] [+caution]\n", 0, ["diff", "7"])?
+        assert rc3 == 0 && out3 == "err on the side [+of] [+caution]\n" && w3 == "framed diff 7\n"
+
+        // Invalid IDs, missing rows, and malformed/empty framed replies exit nonzero.
+        let (rc4, out4, w4) = hd_run_ctl_mock(env, "err\nerr invalid id\n", 0, ["diff", "bad"])?
+        assert rc4 == 1 && out4 == "err invalid id\n" && w4 == "framed diff bad\n"
+        let (rc5, out5, _) = hd_run_ctl_mock(env, "err\nerr not found\n", 0, ["diff", "999"])?
+        assert rc5 == 1 && out5 == "err not found\n"
+        let (rc6, _, _) = hd_run_ctl_mock(env, "err invalid id\n", 0, ["diff", "bad"])?
+        assert rc6 == 1
+        let (rc7, _, _) = hd_run_ctl_mock(env, "", 0, ["get", "hotkey"])?
+        assert rc7 == 1
+
+        // Companion and HUD shader-status errors exit nonzero (unframed and framed); ok/closed exit 0.
+        let (rc8, _, _) = hd_run_ctl_mock(env, "status=ok gen=1 | companion: status=error gen=2 msg=bad\n", 0, ["shader-status"])?
+        assert rc8 == 1
+        let (rc9, _, _) = hd_run_ctl_mock(env, "ok\nstatus=ok gen=1 | companion: status=error gen=2\n", 0, ["framed", "shader-status"])?
+        assert rc9 == 1
+        let (rc10, _, _) = hd_run_ctl_mock(env, "status=ok gen=1 msg=status=error | companion: closed\n", 0, ["shader-status"])?
+        assert rc10 == 0
+        let (rc11, _, _) = hd_run_ctl_mock(env, "status=ok gen=1 | companion: status=ok gen=2\n", 0, ["shader-status"])?
+        assert rc11 == 0
+
+        // reload-shaders resolves relative paths to absolute and propagates enqueue errors.
+        let (rc12, _, w12) = hd_run_ctl_mock(env, "ok queued\n", 0, ["reload-shaders", "shaders/keycap.metal"])?
+        let w12_abs = w12.starts_with("reload-shaders /")
+            || (std.os.windows() && w12.len() > 18 && w12.starts_with("reload-shaders ") && w12.byte(16) == ':' && w12.byte(17) == '/')
+        assert rc12 == 0 && w12_abs && w12.ends_with("/shaders/keycap.metal\n")
+        let (rc13, _, _) = hd_run_ctl_mock(env, "err companion shader reload\n", 0, ["reload-shaders", "shaders/keycap.metal"])?
+        assert rc13 == 1
+    }
+}
+
+test "scripts/dev.sh WATCH_ROOTS matches hot_dev watched_roots and transcribe scripts share one pin" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let dev_src = std.sys.Fs.read_text("scripts/dev.sh")?
+        let want_line = "WATCH_ROOTS=(${std.text.join(watched_roots(), " ")})"
+        assert dev_src.contains(want_line)
+
+        let bs_src = std.sys.Fs.read_text("scripts/bootstrap.sh")?
+        assert !bs_src.contains(r#"cp -RL "$ROOT/.toolchain/transcribe"#)
+
+        let btc_src = std.sys.Fs.read_text("scripts/build-transcribe.sh")?
+        assert !btc_src.contains(r#"cmake --install "$BUILD_DIR" --config Release --prefix "$OUT_DIR" 2>/dev/null || true"#)
+
+        let cmd = std.sys.command(if std.os.windows() { bash_program() } else { "/bin/bash" })
+        std.sys.arg(mut cmd, "scripts/install-toolchain.sh")
+        std.sys.arg(mut cmd, "--print-transcribe-pin")
+        let out = std.sys.Process.run(cmd)?
+        let parts = out.stdout.trim().split(" ")
+        assert parts.len() == 2 && parts[0].len() >= 7 && parts[1].len() == 64
+    }
+}
+
+test "scripts/test.sh TEST_FILES globs collect every tracked *_tests.blood under cmd, src, and libs" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let test_src = std.sys.Fs.read_text("scripts/test.sh")?
+        let ls_line = ""
+        for line in test_src.lines() {
+            let t = line.trim()
+            if t.starts_with("git ls-files ") && t.contains("*_tests.blood") {
+                ls_line = t
+                break
+            }
+        }
+        assert !ls_line.is_empty()
+
+        let run_collected = std.sys.command(if std.os.windows() { bash_program() } else { "/bin/bash" })
+        std.sys.arg(mut run_collected, "-euo")
+        std.sys.arg(mut run_collected, "pipefail")
+        std.sys.arg(mut run_collected, "-c")
+        std.sys.arg(mut run_collected, ls_line)
+        let collected_out = std.sys.Process.run(run_collected)?
+        let collected: Set<str> = Set.new()
+        for line in collected_out.stdout.lines() {
+            let t = line.trim()
+            if !t.is_empty() {
+                let _ = collected.insert(t)
+            }
+        }
+
+        let run_all = std.sys.command("git")
+        std.sys.arg(mut run_all, "ls-files")
+        std.sys.arg(mut run_all, ":(glob)cmd/**/*_tests.blood")
+        std.sys.arg(mut run_all, ":(glob)src/**/*_tests.blood")
+        std.sys.arg(mut run_all, ":(glob)libs/**/*_tests.blood")
+        let all_out = std.sys.Process.run(run_all)?
+        let count: u64 = 0
+        let missing: Vec<str> = []
+        for line in all_out.stdout.lines() {
+            let t = line.trim()
+            if !t.is_empty() {
+                count += 1
+                if !collected.contains(t) {
+                    missing.push(t)
+                }
+            }
+        }
+        assert count > 0
+        assert collected.contains("libs/hex_host/linux_tests.blood")
+        assert missing.is_empty()
+    }
+}

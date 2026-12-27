@@ -1,0 +1,65 @@
+/// Per-app dictation mode detection and formatting polish (`Code`, `Casual`, `Prose`).
+/// Automatically adapts punctuation and identifier bias to the active app with zero latency.
+namespace hex
+
+@derive(Copy, Eq, Show)
+priv enum AppDictationMode {
+    Code
+    Casual
+    Prose
+}
+
+
+/// Infers the natural dictation mode from the focused app's macOS bundle ID or Windows `.exe` name.
+/// Email, browsers, and note-taking apps fall through to `Prose`.
+priv fn detect_app_mode(bundle: str) -> AppDictationMode {
+    let low = std.text.lower(bundle.trim())
+    match low {
+        "anomaly.opencode-rune" | "com.mitchellh.ghostty" | "com.apple.terminal"
+        | "com.googlecode.iterm2" | "dev.warp.warp-stable" | "dev.zed.zed"
+        | "com.microsoft.vscode" | "com.todesktop.230313mzl4w4u92" | "com.apple.dt.xcode"
+        | "net.kovidgoyal.kitty" | "com.github.wez.wezterm"
+        | "opencode.exe" | "opencode-rune.exe" | "opencode-desktop.exe"
+        | "windowsterminal.exe" | "wt.exe" | "cmd.exe" | "powershell.exe" | "pwsh.exe"
+        | "conhost.exe" | "mintty.exe" | "wezterm-gui.exe" | "alacritty.exe"
+        | "warp.exe" | "ghostty.exe" | "kitty.exe" | "hyper.exe" | "tabby.exe"
+        | "code.exe" | "code - insiders.exe" | "vscodium.exe" | "cursor.exe" | "windsurf.exe"
+        | "zed.exe" | "devenv.exe" | "sublime_text.exe" | "notepad++.exe"
+        | "idea64.exe" | "clion64.exe" | "pycharm64.exe" | "webstorm64.exe" | "goland64.exe"
+        | "rustrover64.exe" | "rider64.exe" | "phpstorm64.exe" | "datagrip64.exe" | "studio64.exe"
+        | "nvim-qt.exe" | "neovide.exe" | "gvim.exe" => AppDictationMode.Code
+        "com.apple.mobilesms" | "com.tinyspeck.slackmacgap" | "com.hnc.discord"
+        | "ru.keepcoder.telegram" | "net.whatsapp.whatsapp"
+        | "slack.exe" | "discord.exe" | "discordcanary.exe" | "discordptb.exe" | "vesktop.exe"
+        | "telegram.exe" | "whatsapp.exe" | "whatsapp.root.exe" | "signal.exe"
+        | "ms-teams.exe" | "teams.exe" => AppDictationMode.Casual
+        _ => AppDictationMode.Prose
+    }
+}
+
+/// Applies subtle app-appropriate surface formatting:
+/// - `Casual` (Messages / Slack / Discord): trims a lone trailing period on short single-sentence
+///   utterances (`<= 12` words, no internal sentence break or newline) so quick chats read naturally.
+/// - `Code` / `Prose`: leaves text intact (Code receives screen-vocabulary priority earlier).
+priv fn apply_app_mode_formatting(text: str, mode: AppDictationMode) -> str {
+    if !(mode is .Casual) || text.len() < 2 { return text.clone() }
+    if text.byte(text.len() - 1) != '.' { return text.clone() }
+    // Keep ellipses (`...`) and abbreviations (`e.g.`) intact.
+    if text.len() >= 2 && text.byte(text.len() - 2) == '.' { return text.clone() }
+    if text.len() >= 3 && text.byte(text.len() - 3) == '.' { return text.clone() }
+    let words: u64 = 0
+    let in_w = false
+    for i in 0..(text.len() - 1) {
+        let b = text.byte(i)
+        if b == '\n' || b == '.' || b == '?' || b == '!' {
+            return text.clone()
+        }
+        let ws = b == ' ' || b == '\t'
+        if !ws && !in_w {
+            words += 1
+            in_w = true
+        } else if ws { in_w = false }
+    }
+    if words > 12 { return text.clone() }
+    text[0..(text.len() - 1)].clone()
+}

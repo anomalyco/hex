@@ -1,0 +1,286 @@
+/// Pure-Blood Silero VAD v6.2.3 probability-to-segment hysteresis state machine (matching
+/// `transcribe-vad.cpp` / `silero_vad.utils_vad.get_speech_timestamps_from_probs` sample-for-sample)
+/// PLUS a zero-allocation `LiveVadEndpoint` streaming detector for real-time dictation release tails
+/// (`caps: []`, 0 `unsafe`).
+namespace hex_dsp
+
+priv const VAD_SAMPLE_RATE: f64 = 16_000.0
+
+@repr(C, nopad)
+@derive(Copy, abi.C)
+pub struct VadParams {
+    pub threshold: f32
+    /// Pass `< 0.0` for Silero default `max(threshold - 0.15, 0.01)`.
+    pub neg_threshold: f32
+    pub min_speech_ms: u32
+    pub min_silence_ms: u32
+    pub speech_pad_ms: u32
+    /// `0` disables maximum-speech splitting.
+    pub max_speech_ms: u32
+    pub min_silence_at_max_speech_ms: u32
+    pub use_max_possible_silence: u32
+}
+
+pub fn VadParams.silero_default() -> VadParams {
+    VadParams {
+        threshold: 0.5,
+        neg_threshold: -1.0,
+        min_speech_ms: 250u32,
+        min_silence_ms: 100u32,
+        speech_pad_ms: 30u32,
+        max_speech_ms: 0u32,
+        min_silence_at_max_speech_ms: 98u32,
+        use_max_possible_silence: 1u32,
+    }
+}
+
+@derive(Copy)
+priv struct PossibleEnd {
+    end: i64
+    dur: i64
+}
+
+@budget(max_heap_allocs: 0)
+priv fn floor_div2(x: i64) -> i64 {
+    if x >= 0 { x / 2 } else { (x - 1) / 2 }
+}
+
+/// Converts per-frame speech probabilities `probs[0..n_probs]` (each covering `frame_samples` at
+/// 16 kHz) into padded `[start_sample, end_sample]` pairs written into `out_starts` / `out_ends`.
+/// Returns number of segments written (`<= min(out_starts.len, out_ends.len)`), or `-3` on bad params.
+pub fn vad_probs_to_segments(
+    probs: [f32],
+    n_samples: i64,
+    frame_samples: i64,
+    p: VadParams,
+    mut out_starts: [i64],
+    mut out_ends: [i64],
+) -> i64 {
+    if frame_samples <= 0 || n_samples < 0 { return -3 }
+    let thr = p.threshold.to_f64()
+    if !std.f64.is_finite(thr) || thr < 0.0 || thr > 1.0 { return -3 }
+    let neg_raw = p.neg_threshold.to_f64()
+    if !std.f64.is_finite(neg_raw) || neg_raw > thr { return -3 }
+    let neg = if neg_raw < 0.0 {
+        let d = thr - 0.15
+        if d < 0.01 { 0.01 } else { d }
+    } else {
+        neg_raw
+    }
+
+    let window = frame_samples
+    let min_speech_samples = VAD_SAMPLE_RATE * p.min_speech_ms.to_f64() / 1_000.0
+    let speech_pad_samples = VAD_SAMPLE_RATE * p.speech_pad_ms.to_f64() / 1_000.0
+    let has_max = p.max_speech_ms > 0u32
+    let max_speech_samples = if has_max {
+        VAD_SAMPLE_RATE * (p.max_speech_ms.to_f64() / 1_000.0) - window.to_f64() - 2.0 * speech_pad_samples
+    } else {
+        1.0e300
+    }
+    let min_silence_samples = VAD_SAMPLE_RATE * p.min_silence_ms.to_f64() / 1_000.0
+    let min_sil_at_max = VAD_SAMPLE_RATE * p.min_silence_at_max_speech_ms.to_f64() / 1_000.0
+    let use_max_sil = p.use_max_possible_silence != 0u32
+
+    let starts: Vec<i64> = Vec.with_capacity(16)
+    let ends: Vec<i64> = Vec.with_capacity(16)
+    let possible: Vec<PossibleEnd> = Vec.with_capacity(8)
+
+    let triggered = false
+    let cur_has = false
+    let cur_start: i64 = 0
+    let temp_end: i64 = 0
+    let prev_end: i64 = 0
+    let next_start: i64 = 0
+
+    for i in 0..probs.len() {
+        let prob = probs[i].to_f64()
+        let cur_sample = window * i.to_i64()
+
+        if prob >= thr && temp_end != 0 {
+            let sil_dur = cur_sample - temp_end
+            if sil_dur.to_f64() > min_sil_at_max {
+                possible.push(PossibleEnd { end: temp_end, dur: sil_dur })
+            }
+            temp_end = 0
+            if next_start < prev_end { next_start = cur_sample }
+        }
+
+        if prob >= thr && !triggered {
+            triggered = true
+            cur_start = cur_sample
+            cur_has = true
+            continue
+        }
+
+        if triggered && has_max && (cur_sample - cur_start).to_f64() > max_speech_samples {
+            if use_max_sil && possible.len() > 0 {
+                let best: u64 = 0
+                for k in 1..possible.len() {
+                    if possible[k].dur > possible[best].dur { best = k }
+                }
+                prev_end = possible[best].end
+                let dur = possible[best].dur
+                starts.push(cur_start)
+                ends.push(prev_end)
+                cur_has = false
+                next_start = prev_end + dur
+                if next_start < cur_sample {
+                    cur_start = next_start
+                    cur_has = true
+                } else {
+                    triggered = false
+                }
+                prev_end = 0
+                next_start = 0
+                temp_end = 0
+                possible.clear()
+            } else if prev_end != 0 {
+                starts.push(cur_start)
+                ends.push(prev_end)
+                cur_has = false
+                if next_start < prev_end {
+                    triggered = false
+                } else {
+                    cur_start = next_start
+                    cur_has = true
+                }
+                prev_end = 0
+                next_start = 0
+                temp_end = 0
+                possible.clear()
+            } else {
+                starts.push(cur_start)
+                ends.push(cur_sample)
+                cur_has = false
+                prev_end = 0
+                next_start = 0
+                temp_end = 0
+                triggered = false
+                possible.clear()
+                continue
+            }
+        }
+
+        if prob < neg && triggered {
+            if temp_end == 0 { temp_end = cur_sample }
+            let sil_now = cur_sample - temp_end
+            if !use_max_sil && sil_now.to_f64() > min_sil_at_max {
+                prev_end = temp_end
+            }
+            if sil_now.to_f64() < min_silence_samples { continue }
+            if (temp_end - cur_start).to_f64() > min_speech_samples {
+                starts.push(cur_start)
+                ends.push(temp_end)
+            }
+            cur_has = false
+            prev_end = 0
+            next_start = 0
+            temp_end = 0
+            triggered = false
+            possible.clear()
+            continue
+        }
+    }
+
+    if cur_has && (n_samples - cur_start).to_f64() > min_speech_samples {
+        starts.push(cur_start)
+        ends.push(n_samples)
+    }
+
+    // Apply Silero speech_pad_ms clamping and midpoint splitting for tight gaps.
+    let pad = speech_pad_samples.to_i64()
+    let n_seg = starts.len()
+    for i in 0..n_seg {
+        if i == 0 {
+            let s0 = starts[0] - pad
+            starts[0] = if s0 < 0 { 0 } else { s0 }
+        }
+        if i + 1 != n_seg {
+            let silence = starts[i + 1] - ends[i]
+            if silence < 2 * pad {
+                let half = floor_div2(silence)
+                ends[i] = ends[i] + half
+                let ns = starts[i + 1] - half
+                starts[i + 1] = if ns < 0 { 0 } else { ns }
+            } else {
+                let ne = ends[i] + pad
+                ends[i] = if ne > n_samples { n_samples } else { ne }
+                let ns = starts[i + 1] - pad
+                starts[i + 1] = if ns < 0 { 0 } else { ns }
+            }
+        } else {
+            let ne = ends[i] + pad
+            ends[i] = if ne > n_samples { n_samples } else { ne }
+        }
+    }
+
+    let cap = if out_starts.len() < out_ends.len() { out_starts.len() } else { out_ends.len() }
+    let write_n = if n_seg < cap { n_seg } else { cap }
+    for i in 0..write_n {
+        out_starts[i] = starts[i]
+        out_ends[i] = ends[i]
+    }
+    write_n.to_i64()
+}
+
+/// Zero-allocation streaming VAD hysteresis tracker for live dictation endpointing
+/// (decides instant release-tail cutoff once trailing silence crosses `grace_ms`).
+@repr(C, nopad)
+@derive(Copy, abi.C)
+pub struct LiveVadEndpoint {
+    priv threshold: f32
+    priv neg_threshold: f32
+    priv frame_ms: u32
+    priv in_speech: u32
+    priv saw_speech: u32
+    priv speech_ms: u32
+    priv silence_ms: u32
+}
+
+@budget(max_heap_allocs: 0)
+pub fn LiveVadEndpoint.new(threshold: f32, neg_threshold: f32, frame_ms: u32) -> LiveVadEndpoint {
+    let neg = if neg_threshold < 0.0 {
+        let d = threshold - 0.15
+        if d < 0.01 { 0.01 } else { d }
+    } else {
+        neg_threshold
+    }
+    LiveVadEndpoint {
+        threshold,
+        neg_threshold: neg,
+        frame_ms: if frame_ms == 0u32 { 32u32 } else { frame_ms },
+        in_speech: 0u32,
+        saw_speech: 0u32,
+        speech_ms: 0u32,
+        silence_ms: 0u32,
+    }
+}
+
+/// Feeds one frame probability `prob` (`[0, 1]`). Returns `1` while speech is active, `0` in silence.
+@budget(max_heap_allocs: 0)
+pub fn LiveVadEndpoint.step(mut ep: LiveVadEndpoint, prob: f32) -> u32 {
+    if !std.f32.is_finite(prob) { return ep.in_speech }
+    if ep.in_speech == 0u32 {
+        if prob >= ep.threshold {
+            ep.in_speech = 1u32
+            ep.saw_speech = 1u32
+            ep.speech_ms = ep.speech_ms + ep.frame_ms
+            ep.silence_ms = 0u32
+        } else {
+            ep.silence_ms = ep.silence_ms + ep.frame_ms
+        }
+    } else if prob < ep.neg_threshold {
+        ep.in_speech = 0u32
+        ep.silence_ms = ep.frame_ms
+    } else {
+        ep.speech_ms = ep.speech_ms + ep.frame_ms
+        ep.silence_ms = 0u32
+    }
+    ep.in_speech
+}
+
+/// Returns `true` when the user has already spoken and finished with at least `grace_ms` of silence.
+@budget(max_heap_allocs: 0)
+pub fn LiveVadEndpoint.tail_settled(ep: LiveVadEndpoint, grace_ms: u32) -> bool {
+    ep.saw_speech != 0u32 && ep.in_speech == 0u32 && ep.silence_ms >= grace_ms
+}

@@ -1,0 +1,346 @@
+/// Control-socket handlers, provider-policy updates, and calendar/capsule stepping for
+/// Blood Hex Meetings. Calls `host_*` wrappers only; zero direct `hex_host.*` calls.
+namespace hex
+
+/// Syncs `app.meetings.settings` when `ctl set meetings_*` mutates a persisted Meetings key.
+priv fn sync_meeting_setting_from_ctl(mut app: LiveRuntime, key: str, mut db: bsqlite.Database, db_path: str)
+    needs { std.sys.Fs }
+{
+    if key.starts_with("meetings_") {
+        app.meetings.settings = load_meeting_settings(mut db, db_path)
+        app.history.meetings.settings = app.meetings.settings.clone()
+        app.history.meetings.needs_refresh = true
+        app.history.dirty = true
+    }
+}
+
+/// Handles `CtlCommand` variants belonging to Meetings (`meeting ...` and `meetings`).
+priv fn handle_live_meeting_ctl(
+    mut app: LiveRuntime,
+    cmd: CtlCommand,
+    now_ns: u64,
+    mut db: bsqlite.Database,
+) -> Option<str> needs { ui.WindowHost, hex_host.StatusHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.AsrHost, std.sys.Fs, std.sys.Stdio } {
+    let now_ms = host_epoch_ms().to_u64()
+    match cmd {
+        CtlCommand.OpenMeetings => {
+            open_companion_window(mut app, .Meetings, mut db)
+            if !app.history.meetings.loaded_once {
+                refresh_meetings_ui_with_tz(mut app, now_ms)
+            } else if !app.history.meetings.tz_synced {
+                sync_meetings_ui_tz(mut app.history.meetings, now_ms)
+            }
+            .Some("ok meetings\n")
+        }
+        CtlCommand.MeetingStatus { json } => {
+            if json {
+                .Some("${format_meeting_status_json(app.meetings.menu_state, now_ms)}\n")
+            } else {
+                let mid = app.meetings.menu_state.meeting_id() ?? "none"
+                .Some("state=${app.meetings.menu_state.state_slug()} id=${mid} enabled=${app.meetings.settings.enabled}\n")
+            }
+        }
+        CtlCommand.MeetingStart { title } => {
+            match plan_meeting_control(app.meetings.menu_state, false, title, .None) {
+                MeetingControlPlan.Start { title: clean_t } => {
+                    match start_live_meeting(mut app.meetings, clean_t, .None, "", now_ms, now_ns) {
+                        .Ok(id) => {
+                            app.history.meetings.needs_refresh = true
+                            .Some("ok recording id=${id}\n")
+                        }
+                        .Err(e) => .Some("err ${e}\n")
+                    }
+                }
+                MeetingControlPlan.Unchanged { message } => .Some("ok ${message}\n")
+                MeetingControlPlan.Busy { message } => .Some("err busy: ${message}\n")
+                _ => .Some("err invalid meeting transition\n")
+            }
+        }
+        CtlCommand.MeetingStop { expected_id } => {
+            match plan_meeting_control(app.meetings.menu_state, true, .None, expected_id) {
+                MeetingControlPlan.Stop | MeetingControlPlan.StopMeeting => {
+                    match stop_live_meeting(mut app.meetings, now_ms) {
+                        .Ok(id) => {
+                            app.history.meetings.needs_refresh = true
+                            .Some("ok stopped id=${id} state=${app.meetings.menu_state.state_slug()}\n")
+                        }
+                        .Err(e) => .Some("err ${e}\n")
+                    }
+                }
+                MeetingControlPlan.Unchanged { message } => .Some("ok ${message}\n")
+                MeetingControlPlan.MeetingMismatch { message } => .Some("err mismatch: ${message}\n")
+                MeetingControlPlan.Busy { message } => .Some("err busy: ${message}\n")
+                _ => .Some("err invalid meeting transition\n")
+            }
+        }
+        CtlCommand.MeetingList { json } => {
+            let list = meeting_list_all(app.meetings.meetings_root, app.meetings.menu_state.meeting_id())
+            if json {
+                .Some("${format_meetings_list_json(list.view_of(), 50, now_ms)}\n")
+            } else {
+                populate_meeting_tz_offsets(mut list)
+                .Some(format_meetings_list_human_offset(list.view_of(), 50, now_ms, host_local_tz_offset_secs(now_ms)))
+            }
+        }
+        CtlCommand.MeetingShow { target, json } => {
+            let list = meeting_list_headers(app.meetings.meetings_root, app.meetings.menu_state.meeting_id())
+            match meeting_resolve_index(list.view_of(), target) {
+                .Ok(idx) => {
+                    meeting_ensure_lines(mut list[idx])
+                    let m = list[idx]
+                    if json {
+                        .Some("${format_meeting_show_json(m, m.lines.view_of())}\n")
+                    } else {
+                        .Some(render_meeting_copy_markdown(m.manifest, m.lines.view_of(), app.meetings.settings.speaker_names, meeting_tz_offset_secs(m.manifest)))
+                    }
+                }
+                .Err(e) => .Some("err ${e}\n")
+            }
+        }
+        CtlCommand.MeetingSearch { query, json } => {
+            let list = meeting_list_all(app.meetings.meetings_root, app.meetings.menu_state.meeting_id())
+            let hits = meeting_search_library(list.view_of(), query, .None, true, 20)
+            if json {
+                .Some("${format_meeting_search_json(hits.view_of())}\n")
+            } else {
+                .Some(format_meeting_search_human(hits.view_of()))
+            }
+        }
+        _ => .None
+    }
+}
+
+priv fn set_meeting_provider_policy(mut app: LiveRuntime, key: str, label: str, policy: MeetingPolicy, mut db: bsqlite.Database) needs { std.sys.Fs } {
+    let ck = canonicalize_provider_site_key(key)
+    if ck.len() == 0 { return }
+    let updated = for choice in mut app.meetings.settings.providers {
+        if canonicalize_provider_site_key(choice.key) == ck {
+            choice.policy = policy
+            break true
+        }
+    } else {
+        false
+    }
+    if !updated {
+        app.meetings.settings.providers.push(MeetingProviderChoice { key: ck, label: label.clone(), policy })
+    }
+    save_meeting_settings(mut db, app.meetings.settings)
+}
+
+priv fn step_meeting_calendar_and_capsule(
+    mut app: LiveRuntime,
+    now_ms: u64,
+    now_ns: u64,
+    mut db: bsqlite.Database,
+) needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.StatusHost } {
+    // 1. Poll EventKit only when Meetings is enabled and access is already authorized (never prompts).
+    if app.meetings.settings.enabled && now_ns >= app.meetings.next_calendar_poll_ns {
+        app.meetings.next_calendar_poll_ns = now_ns + 15_000_000_000
+        if CalendarAuth.from_code(host_calendar_auth()) is .FullAccess {
+            let gen = host_calendar_change_count()
+            let window_stale = app.meetings.calendar_last_fetch_ns == 0 || (now_ns >= app.meetings.calendar_last_fetch_ns && (now_ns - app.meetings.calendar_last_fetch_ns) >= 1_800_000_000_000u64)
+            if gen != app.meetings.calendar_change_gen || window_stale {
+                app.meetings.calendar_change_gen = gen
+                app.meetings.calendar_last_fetch_ns = now_ns
+                let from_ms = if now_ms > 3_600_000 { now_ms - 3_600_000 } else { 0 }
+                let to_ms = now_ms + 86_400_000
+                let raw = host_calendar_events_tsv(from_ms, to_ms)
+                app.meetings.calendar_events = parse_calendar_events_tsv(raw)
+                app.menu.last_refresh_ns = 0
+            }
+        } else if app.meetings.calendar_events.len() > 0 {
+            app.meetings.calendar_events = []
+        }
+    }
+    if app.meetings.menu_state is .Idle && app.meetings.active_offer is .None && app.meetings.settings.enabled {
+        app.meetings.active_reminder = next_reminder_event(app.meetings.calendar_events.view_of(), now_ms, 300_000, app.meetings.dismissed_reminders.view_of())
+    } else {
+        app.meetings.active_reminder = .None
+    }
+
+    // 2. Drain floating capsule button/drag events (still expire saved_toast so loop deadlines clear).
+    let use_blood = app.meetings.use_blood_capsule || std.os.linux()
+    if !use_blood && !host_overlays_supported() {
+        if app.meetings.saved_toast_until_ns > 0 && now_ns >= app.meetings.saved_toast_until_ns {
+            clear_saved_toast(mut app.meetings)
+        }
+        return
+    }
+    loop {
+        let raw_tag = if use_blood { meeting_capsule_poll_tag(mut app.meetings, now_ns) } else { host_meeting_capsule_poll() }
+        let act = decode_meeting_capsule_tag(raw_tag)
+        match act {
+            MeetingCapsuleAction.None => break
+            MeetingCapsuleAction.Record => {
+                if app.meetings.active_offer is .Some {
+                    apply_meeting_ui_action(mut app, .AcceptOffer, now_ns, mut db)
+                } else if app.meetings.active_reminder.clone() is .Some(ev) {
+                    app.meetings.dismissed_reminders.push(ev.id.clone())
+                    app.meetings.active_reminder = .None
+                    let _ = start_live_meeting(mut app.meetings, .Some(ev.title.clone()), .None, "", now_ms, now_ns)
+                    refresh_meetings_ui_with_tz(mut app, now_ms)
+                }
+            }
+            MeetingCapsuleAction.Stop => {
+                if app.meetings.menu_state is .Recording { apply_meeting_ui_action(mut app, .StopRecording, now_ns, mut db) }
+            }
+            MeetingCapsuleAction.TogglePause => if app.meetings.menu_state is .Recording { app.meetings.paused = !app.meetings.paused }
+            MeetingCapsuleAction.ToggleMicMute => if app.meetings.menu_state is .Recording { app.meetings.mic_muted = !app.meetings.mic_muted }
+            MeetingCapsuleAction.Dismiss => {
+                if app.meetings.active_offer is .Some {
+                    apply_meeting_ui_action(mut app, .DismissOffer, now_ns, mut db)
+                } else if app.meetings.active_reminder.clone() is .Some(ev) {
+                    app.meetings.dismissed_reminders.push(ev.id.clone())
+                    app.meetings.active_reminder = .None
+                } else {
+                    clear_saved_toast(mut app.meetings)
+                }
+            }
+            MeetingCapsuleAction.Always => {
+                if app.meetings.active_offer.clone() is .Some(c) && meeting_offer_can_always_record(c) {
+                    set_meeting_provider_policy(mut app, c.provider_key, c.app_label, .AlwaysRecord, mut db)
+                    apply_meeting_ui_action(mut app, .AcceptOffer, now_ns, mut db)
+                }
+            }
+            MeetingCapsuleAction.Never => {
+                if app.meetings.active_offer.clone() is .Some(c) {
+                    set_meeting_provider_policy(mut app, c.provider_key, c.app_label, .NeverOffer, mut db)
+                    apply_meeting_ui_action(mut app, .DismissOffer, now_ns, mut db)
+                }
+            }
+            MeetingCapsuleAction.OfferMoreOpen => meeting_offer_open_more(mut app.meetings)
+            MeetingCapsuleAction.OfferMoreClose => meeting_offer_close_more(mut app.meetings, now_ns)
+            MeetingCapsuleAction.KeepRecording => {
+                app.meetings.detector.keep_recording()
+                meeting_clear_call_ended(mut app.meetings)
+            }
+            MeetingCapsuleAction.Open => {
+                clear_saved_toast(mut app.meetings)
+                open_companion_window(mut app, .Meetings, mut db)
+                if app.history.meetings.loaded_once && !app.history.meetings.tz_synced {
+                    sync_meetings_ui_tz(mut app.history.meetings, now_ms)
+                }
+            }
+            MeetingCapsuleAction.Copy => {
+                let is_rec = app.meetings.menu_state is .Recording
+                if is_rec && app.meetings.active_manifest.clone() is .Some(am) {
+                    let md = render_meeting_copy_markdown(am, app.meetings.live_lines.view_of(), app.meetings.settings.speaker_names, meeting_tz_offset_secs(am))
+                    if host_paste_copy_user(md) {
+                        app.history.meetings.mark_copied(am.id.clone(), .Markdown, now_ns)
+                        app.history.status_note = "Copied Markdown"
+                        app.history.dirty = true
+                    }
+                } else if app.meetings.saved_toast_id.len() > 0 {
+                    let tid = app.meetings.saved_toast_id.clone()
+                    let list = meeting_list_headers(app.meetings.meetings_root, .None)
+                    if meeting_resolve_index(list.view_of(), tid) is .Ok(idx) {
+                        meeting_ensure_lines(mut list[idx])
+                        let md = render_meeting_copy_markdown(list[idx].manifest, list[idx].lines.view_of(), app.meetings.settings.speaker_names, meeting_tz_offset_secs(list[idx].manifest))
+                        if host_paste_copy_user(md) {
+                            app.history.meetings.mark_copied(tid, .Markdown, now_ns)
+                            meeting_extend_saved_toast(mut app.meetings, now_ns)
+                            app.history.status_note = "Copied Markdown"
+                            app.history.dirty = true
+                        }
+                    }
+                }
+            }
+            MeetingCapsuleAction.CopyAgentPrompt => {
+                let is_rec = app.meetings.menu_state is .Recording
+                let (cid, ctitle) = if is_rec && app.meetings.active_manifest.clone() is .Some(am) {
+                    (am.id.clone(), meeting_display_title(am))
+                } else {
+                    (app.meetings.saved_toast_id.clone(), app.meetings.saved_toast_title.clone())
+                }
+                if cid.len() > 0 && host_paste_copy_user(meeting_agent_prompt(cid, ctitle, is_rec)) {
+                    app.history.meetings.mark_copied(cid, .AgentPrompt, now_ns)
+                    if !is_rec { meeting_extend_saved_toast(mut app.meetings, now_ns) }
+                    app.history.status_note = "Copied agent prompt"
+                    app.history.dirty = true
+                }
+            }
+            MeetingCapsuleAction.JoinUrl => {
+                if app.meetings.active_reminder.clone() is .Some(ev) {
+                    if extract_call_url(ev) is .Some(u) && is_safe_http_url(u) { let _ = host_open_url(u) }
+                }
+            }
+            MeetingCapsuleAction.CornerChanged { corner } => {
+                app.meetings.capsule_corner = corner
+                save_setting_quiet(mut db, "meeting_capsule_corner", corner.slug())
+            }
+        }
+    }
+
+    if app.meetings.saved_toast_until_ns > 0 && now_ns >= app.meetings.saved_toast_until_ns {
+        clear_saved_toast(mut app.meetings)
+    }
+
+    // 3. Push declarative capsule update only when state changes (or ~10 Hz level while recording).
+    let kind: u64 = 0
+    let cflags: u64 = 0
+    let elapsed_sec: u64 = 0
+    let countdown_sec: u64 = 0
+    let title = ""
+    let subtitle = ""
+    let url = ""
+    let level: f32 = 0.0f32
+    let rec_mute = MeetingMute { paused: app.meetings.paused, mic_muted: app.meetings.mic_muted }
+    if app.meetings.menu_state is .Recording {
+        let sys_rms = if rec_mute.paused || app.meetings.system_pcm.len() == 0 { 0.0f32 } else { hex_dsp.measure_chunk(app.meetings.system_pcm.view_of()).rms }
+        app.meetings.sys_level = if rec_mute.paused { 0.0f32 } else { hex_dsp.f32_max(sys_rms, app.meetings.sys_level * 0.82f32) }
+    }
+    if app.meetings.menu_state is .Recording { id: rt_id, title: rt_title, started_at_ms, .. } {
+        elapsed_sec = if now_ms >= started_at_ms { (now_ms - started_at_ms) / 1000 } else { 0 }
+        if app.meetings.call_ended_deadline_ns > now_ns || app.meetings.call_ended_active {
+            kind = 3
+            countdown_sec = meeting_countdown_sec(app.meetings.call_ended_deadline_ns, now_ns)
+            let app_name = if app.meetings.call_ended_app.len() > 0 { app.meetings.call_ended_app.clone() } else { rt_title.clone() }
+            title = if app_name.len() > 0 { "${app_name} call ended" } else { "Call ended" }
+        } else if app.meetings.settings.show_recording_indicator {
+            kind = 1
+            title = rt_title.clone()
+            let cmd = if app.history.meetings.is_copied_at(rt_id, .Markdown, now_ns) { 4u64 } else { 0u64 }
+            let cpr = if app.history.meetings.is_copied_at(rt_id, .AgentPrompt, now_ns) { 8u64 } else { 0u64 }
+            cflags = meeting_capsule_flags(rec_mute) | cmd | cpr | 16u64
+            level = meeting_capsule_level(rec_mute, app.settings.mic_level, app.meetings.sys_level)
+        }
+    } else if app.meetings.active_offer.clone() is .Some(c) {
+        kind = 2
+        let (of, ot, os, ou) = meeting_offer_capsule_payload(app.meetings, c)
+        cflags = of
+        title = ot
+        subtitle = os
+        url = ou
+    } else if app.meetings.active_reminder.clone() is .Some(ev) {
+        kind = 4
+        title = ev.title.clone()
+        subtitle = "Starts ${format_relative_start(ev.start_ms, now_ms)}"
+        url = extract_call_url(ev) ?? ""
+    } else if now_ns < app.meetings.saved_toast_until_ns && app.meetings.saved_toast_title.len() > 0 {
+        kind = 5
+        let cmd = if app.history.meetings.is_copied_at(app.meetings.saved_toast_id, .Markdown, now_ns) { 4u64 } else { 0u64 }
+        let cpr = if app.history.meetings.is_copied_at(app.meetings.saved_toast_id, .AgentPrompt, now_ns) { 8u64 } else { 0u64 }
+        cflags = cmd | cpr
+        elapsed_sec = app.meetings.saved_toast_duration_sec
+        title = app.meetings.saved_toast_title.clone()
+    }
+    let shown_sec = if kind == 3 { countdown_sec } else { elapsed_sec }
+    let meter_due = kind == 1 && now_ns >= app.meetings.capsule_last_meter_ns + 33_000_000
+    let changed = kind != app.meetings.capsule_kind_shown || cflags != app.meetings.capsule_flags_shown || shown_sec != app.meetings.capsule_last_sec || title != app.meetings.capsule_last_title || subtitle != app.meetings.capsule_last_subtitle || url != app.meetings.capsule_last_url
+    if changed || meter_due {
+        let pushed = if use_blood {
+            meeting_capsule_push_update(mut app.meetings, kind, app.meetings.capsule_corner, cflags, elapsed_sec, countdown_sec, level, title, subtitle, url, !companion_is_light(app.history), now_ns)
+        } else {
+            host_meeting_capsule_update(kind, app.meetings.capsule_corner.code(), cflags, elapsed_sec, countdown_sec, level, title, subtitle, url)
+        }
+        if pushed {
+            app.meetings.capsule_kind_shown = kind
+            app.meetings.capsule_flags_shown = cflags
+            app.meetings.capsule_last_sec = shown_sec
+            app.meetings.capsule_last_title = title
+            app.meetings.capsule_last_subtitle = subtitle
+            app.meetings.capsule_last_url = url
+            if kind == 1 { app.meetings.capsule_last_meter_ns = now_ns }
+        }
+    }
+}

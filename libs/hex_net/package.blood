@@ -1,0 +1,9 @@
+/// `hex_net`: pure-Blood, cross-platform, loopback-only IPC and HTTP package for Blood Hex.
+/// Declares `caps: []` so core packages (`src/`) depend on its narrow services without holding
+/// `.Net`; the binary root (`cmd/hex`) provides the host `std.sys` layers, a stateless
+/// `hex_net.Wake` layer, and `hex_net.Live`.
+Package {
+    name: "hex_net"
+    caps: []
+    test_caps: [.Net, .Fs, .Clock, .Random, .Scheduler, .Process, .Env]
+}

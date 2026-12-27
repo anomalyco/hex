@@ -1,0 +1,250 @@
+/// Pure cross-platform Auto-Submit ("press Return after paste in chosen apps") state machine and
+/// per-app matching (`Hex/src/dictation/yolo_mode.rs` + `pending_return.rs`).
+///
+/// Safety invariants:
+///   - Waits at least `AUTO_SUBMIT_SETTLE_NS` (100 ms) after `Cmd+V` so async clipboard apps
+///     (OpenCode Rune, Electron, browsers) finish pasting before Return arrives.
+///   - Any physical key or pointer activity during the 380 ms window cancels Return,
+///     including input between release and a delayed paste.
+///   - Verifies the frontmost app bundle still matches at Return fire time (switching apps aborts).
+///   - Any new dictation, cancel, or newer paste cancels an older pending Return.
+///   - Zero `hex_host` imports; allocation-free hot polling.
+namespace hex
+
+priv const AUTO_SUBMIT_SETTLE_NS: u64 = 100_000_000
+priv const AUTO_SUBMIT_ESCAPE_WINDOW_NS: u64 = 380_000_000
+
+priv const AUTO_APP_OPENCODE_RUNE: u32 = 1u32
+priv const AUTO_APP_CLAUDE: u32 = 2u32
+priv const AUTO_APP_SLACK: u32 = 4u32
+priv const AUTO_APP_MESSAGES: u32 = 8u32
+priv const AUTO_APP_GHOSTTY: u32 = 16u32
+priv const AUTO_APP_TERMINAL: u32 = 32u32
+
+priv const AUTO_SUBMIT_APP_COUNT: u64 = 6
+/// OpenCode Rune is enabled out of the box.
+priv const AUTO_SUBMIT_DEFAULT_MASK: u32 = AUTO_APP_OPENCODE_RUNE
+
+@budget(max_heap_allocs: 0)
+priv fn auto_submit_app_bit(i: u64) -> u32 {
+    match i {
+        0 => AUTO_APP_OPENCODE_RUNE
+        1 => AUTO_APP_CLAUDE
+        2 => AUTO_APP_SLACK
+        3 => AUTO_APP_MESSAGES
+        4 => AUTO_APP_GHOSTTY
+        _ => AUTO_APP_TERMINAL
+    }
+}
+
+priv fn auto_submit_app_label(i: u64) -> str {
+    match i {
+        0 => "OpenCode Rune"
+        1 => "Claude"
+        2 => "Slack"
+        3 => "Messages"
+        4 => "Ghostty"
+        _ => "Terminal"
+    }
+}
+
+priv fn auto_submit_app_slug(i: u64) -> str {
+    match i {
+        0 => "anomaly.opencode-rune"
+        1 => "com.anthropic.claudefordesktop"
+        2 => "com.tinyspeck.slackmacgap"
+        3 => "com.apple.MobileSMS"
+        4 => "com.mitchellh.ghostty"
+        _ => "com.apple.Terminal"
+    }
+}
+
+/// Maps any known bundle ID or Windows `.exe` name (including aliases like dev/desktop OpenCode Rune
+/// or iTerm2) to its preset bit, case-insensitively.
+priv fn auto_submit_bundle_bit(bundle_id: str) -> u32 {
+    let b = std.text.lower(bundle_id.trim())
+    match b {
+        "anomaly.opencode-rune" | "com.kitlangton.opencode-rune"
+        | "com.kitlangton.opencode-rune-desktop" | "opencode-rune"
+        | "opencode-rune.exe" | "opencode.exe" | "opencode-desktop.exe" => AUTO_APP_OPENCODE_RUNE
+        "com.anthropic.claudefordesktop" | "claude" | "claude.exe" => AUTO_APP_CLAUDE
+        "com.tinyspeck.slackmacgap" | "slack" | "slack.exe" => AUTO_APP_SLACK
+        "com.apple.mobilesms" | "messages" => AUTO_APP_MESSAGES
+        "com.mitchellh.ghostty" | "ghostty" | "ghostty.exe" => AUTO_APP_GHOSTTY
+        "com.apple.terminal" | "com.googlecode.iterm2" | "terminal"
+        | "windowsterminal.exe" | "wt.exe" | "cmd.exe" | "powershell.exe" | "pwsh.exe"
+        | "conhost.exe" | "mintty.exe" | "wezterm-gui.exe" | "alacritty.exe"
+        | "warp.exe" => AUTO_APP_TERMINAL
+        _ => 0u32
+    }
+}
+
+/// Returns `true` when `bundle_id` should press Return after dictation paste.
+priv fn auto_submit_matches(mask: u32, extra: [str], bundle_id: str) -> bool {
+    let b = bundle_id.trim()
+    if b.len() == 0 { return false }
+    let bit = auto_submit_bundle_bit(b)
+    if bit != 0u32 && (mask & bit) != 0u32 {
+        return true
+    }
+    let low = std.text.lower(b)
+    let is_exe = low.ends_with(".exe")
+    for i in 0..extra.len() {
+        if extra[i] == b || (is_exe && std.text.lower(extra[i].trim()) == low) { return true }
+    }
+    false
+}
+
+/// Compact summary for the General settings row (`"Off"`, `"OpenCode Rune"`, or `"2 apps"`).
+priv fn auto_submit_summary(mask: u32, extra_count: u64) -> str {
+    let count: u64 = extra_count
+    let single_idx: u64 = 0
+    for i in 0..AUTO_SUBMIT_APP_COUNT {
+        if (mask & auto_submit_app_bit(i)) != 0u32 {
+            single_idx = i
+            count += 1
+        }
+    }
+    if count == 0 {
+        "Off"
+    } else if count == 1 && extra_count == 0 {
+        auto_submit_app_label(single_idx)
+    } else {
+        "${count} apps"
+    }
+}
+
+/// Encodes preset bitmask + any custom bundle IDs into a comma-separated SQLite setting string.
+priv fn auto_submit_encode(mask: u32, extra: [str]) -> str {
+    let out: str = ""
+    let first = true
+    for i in 0..AUTO_SUBMIT_APP_COUNT {
+        if (mask & auto_submit_app_bit(i)) != 0u32 {
+            if !first { out.push(",") }
+            out.push(auto_submit_app_slug(i))
+            first = false
+        }
+    }
+    for i in 0..extra.len() {
+        let item = extra[i].trim()
+        if item.len() == 0 { continue }
+        if !first { out.push(",") }
+        out.push(item)
+        first = false
+    }
+    out
+}
+
+/// Decodes a persisted comma-separated setting string into `(preset_mask, custom_bundles)`.
+/// An empty string decodes to `(0, [])` (explicitly Off), distinct from an unset key (which uses default).
+priv fn auto_submit_decode(raw: str) -> (u32, Vec<str>) {
+    let mask: u32 = 0u32
+    let extra: Vec<str> = []
+    let bytes = std.bytes.of_str(raw)
+    let start: u64 = 0
+    let n = bytes.len()
+    for i in 0..(n + 1) {
+        if i == n || bytes[i] == ',' {
+            if i > start {
+                let piece: Vec<u8> = Vec.with_capacity(i - start)
+                for p in start..i { piece.push(bytes[p]) }
+                let seg_raw = std.text.from_utf8(piece) ?? ""
+                let seg = seg_raw.trim()
+                if seg.len() > 0 {
+                    let bit = auto_submit_bundle_bit(seg)
+                    if bit != 0u32 {
+                        mask = mask | bit
+                    } else {
+                        let dup = false
+                        for j in 0..extra.len() {
+                            if extra[j] == seg { dup = true }
+                        }
+                        if !dup { extra.push(seg.clone()) }
+                    }
+                }
+            }
+            start = i + 1
+        }
+    }
+    (mask, extra)
+}
+
+@derive(Copy, Eq, Show)
+priv enum ReturnPoll {
+    Wait
+    Send
+    Cancelled
+}
+
+pub struct AutoSubmitGate {
+    priv escape_count: u64 = 0
+    priv active: bool = false
+    priv target_bundle: str = ""
+    priv due_ns: u64 = 0
+    priv escape_seq: u64 = 0
+}
+
+pub fn AutoSubmitGate.new() -> AutoSubmitGate {
+    AutoSubmitGate {}
+}
+
+@budget(max_heap_allocs: 0)
+pub fn AutoSubmitGate.is_pending(g: AutoSubmitGate) -> bool {
+    g.active
+}
+
+/// The release sequence also guards against input before schedule() runs.
+/// The host tap filters synthetic Cmd+V and chord-breaker events.
+@budget(max_heap_allocs: 0)
+pub fn AutoSubmitGate.note_activity(mut g: AutoSubmitGate) {
+    g.escape_count += 1
+    g.active = false
+}
+
+@budget(max_heap_allocs: 0)
+pub fn AutoSubmitGate.note_escape(mut g: AutoSubmitGate) {
+    g.note_activity()
+}
+
+/// Cancels any waiting Return (new dictation, cancel, or newer paste).
+@budget(max_heap_allocs: 0)
+pub fn AutoSubmitGate.cancel(mut g: AutoSubmitGate) {
+    g.active = false
+}
+
+/// Schedules a delayed Return after a successful `Cmd+V` into `target_bundle`.
+/// Skips scheduling if the user interacted since `submit_escape_seq`.
+pub fn AutoSubmitGate.schedule(
+    mut g: AutoSubmitGate,
+    target_bundle: str,
+    submitted_ns: u64,
+    pasted_ns: u64,
+    submit_escape_seq: u64,
+) -> bool {
+    g.active = false
+    if target_bundle.len() == 0 || g.escape_count != submit_escape_seq {
+        return false
+    }
+    let esc_due = submitted_ns + AUTO_SUBMIT_ESCAPE_WINDOW_NS
+    let settle_due = pasted_ns + AUTO_SUBMIT_SETTLE_NS
+    g.target_bundle = target_bundle.clone()
+    g.due_ns = if esc_due > settle_due { esc_due } else { settle_due }
+    g.escape_seq = submit_escape_seq
+    g.active = true
+    true
+}
+
+/// Cancel on the first observed focus change, even if the user switches back before the deadline.
+@budget(max_heap_allocs: 0)
+pub fn AutoSubmitGate.poll(mut g: AutoSubmitGate, now_ns: u64, current_bundle: str) -> ReturnPoll {
+    if !g.active { return .Wait }
+    if g.escape_count != g.escape_seq || current_bundle != g.target_bundle {
+        g.active = false
+        return .Cancelled
+    }
+    if now_ns < g.due_ns {
+        return .Wait
+    }
+    g.active = false
+    .Send
+}

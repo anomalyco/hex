@@ -1,0 +1,654 @@
+/// Extended macOS host wrappers: CoreAudio route generation, PCM output playback (SFX & History WAV),
+/// output volume/mute/active-audio queries, media play/pause key, and Secure Event Input detection.
+/// Only `src/host/mac.blood` and `src/host/ext_mac.blood` call `hex_host.*` directly.
+namespace hex
+
+/// Native floating overlays (screen picker, annotation canvas, paste picker, quick-access cards,
+/// and meeting capsule) are implemented on macOS and Windows; Linux stubs them for now.
+@budget(max_heap_allocs: 0)
+priv fn host_overlays_supported() -> bool { !std.os.linux() }
+
+/// Focused-caret prefix and visible-screen text context (AX on macOS, UIA on Windows).
+@budget(max_heap_allocs: 0)
+priv fn host_ax_context_supported() -> bool { !std.os.linux() }
+
+priv fn host_audio_route_gen() -> u64 needs { hex_host.AudioHost } {
+    hex_host.AudioHost.route_gen()
+}
+
+priv fn host_audio_dropped(h: u64) -> u64 needs { hex_host.AudioHost } {
+    hex_host.AudioHost.dropped(h)
+}
+
+priv fn host_paste_send_undo() -> bool needs { hex_host.PasteHost } {
+    hex_host.PasteHost.send_undo() == 1
+}
+
+priv fn host_play_pcm_f32(pcm: [f32], sample_rate: u32) -> bool needs { hex_host.AudioHost } {
+    if pcm.len() == 0 { return false }
+    hex_host.AudioHost.play_pcm_f32(pcm, sample_rate.to_u64()) != 0
+}
+
+priv fn host_play_stop() needs { hex_host.AudioHost } {
+    let _ = hex_host.AudioHost.play_stop()
+}
+
+priv fn host_play_is_active() -> bool needs { hex_host.AudioHost } {
+    hex_host.AudioHost.play_is_active() != 0
+}
+
+
+/// Returns default output volume in `[0.0, 1.0]`, or `.None` if unsupported (e.g. digital out).
+priv fn host_output_get_volume() -> Option<f32> needs { hex_host.AudioHost } {
+    let v = hex_host.AudioHost.output_get_volume()
+    if v < 0.0f32 { .None } else { .Some(v) }
+}
+
+
+priv fn host_output_ramp_volume(target: f32, duration_ms: u64) -> bool needs { hex_host.AudioHost } {
+    hex_host.AudioHost.output_ramp_volume(target, duration_ms) != 0
+}
+
+priv fn host_muffle_start() -> bool needs { hex_host.AudioHost } {
+    hex_host.AudioHost.muffle_start() != 0
+}
+
+priv fn host_muffle_stop() needs { hex_host.AudioHost } {
+    let _ = hex_host.AudioHost.muffle_stop()
+}
+
+priv fn host_muffle_teardown() needs { hex_host.AudioHost } {
+    let _ = hex_host.AudioHost.muffle_teardown()
+}
+
+priv fn host_output_get_muted() -> Option<bool> needs { hex_host.AudioHost } {
+    let m = hex_host.AudioHost.output_get_muted()
+    if m < 0 { .None } else { .Some(m != 0) }
+}
+
+priv fn host_output_set_muted(muted: bool) -> bool needs { hex_host.AudioHost } {
+    hex_host.AudioHost.output_set_muted(if muted { 1 } else { 0 }) != 0
+}
+
+priv fn host_output_is_running_somewhere() -> bool needs { hex_host.AudioHost } {
+    hex_host.AudioHost.output_is_running_somewhere() != 0
+}
+
+priv fn host_media_send_play_pause() -> bool needs { hex_host.AudioHost } {
+    hex_host.AudioHost.media_send_play_pause() != 0
+}
+
+priv fn host_hotkey_secure_input_active() -> bool needs { hex_host.HotkeyHost } {
+    hex_host.HotkeyHost.secure_input_active() != 0
+}
+
+priv fn host_status_set_menu(handle: u64, spec: str) -> bool needs { hex_host.StatusHost } {
+    if handle == 0 || spec.len() == 0 { return false }
+    hex_host.StatusHost.set_menu(handle, spec) != 0
+}
+
+priv fn host_status_poll_raw(handle: u64) -> u64 needs { hex_host.StatusHost } {
+    if handle == 0 { return 0 }
+    hex_host.StatusHost.poll(handle)
+}
+
+priv fn host_hud_set_alpha(alpha: f32) needs { hex_host.StatusHost } {
+    let _ = hex_host.StatusHost.set_hud_alpha(alpha)
+}
+
+priv fn host_hud_set_glass_style(preset: u64) -> bool needs { hex_host.StatusHost } {
+    hex_host.StatusHost.set_hud_glass_style(preset) != 0
+}
+
+/// Returns 0 when unavailable, 1 when ok and unchanged, 2 when native glass mutated this frame.
+priv fn host_hud_set_glass_slot_code(
+    slot: u64, x: f32, y: f32, w: f32, h: f32, r: f32, a: f32,
+    style_val: u64, tint_alpha: f32, border_w: f32, border_a: f32, inset_pt: f32, inset_a: f32, border_rgb: u32,
+) -> u64 needs { hex_host.StatusHost } {
+    hex_host.StatusHost.set_hud_glass_slot(slot, x, y, w, h, r, a, style_val, tint_alpha,
+        border_w, border_a, inset_pt, inset_a, border_rgb.to_u64())
+}
+
+/// Returns 0 when unavailable, 1 when ok and unchanged, 2 when native glass mutated this frame.
+priv fn host_hud_set_glass_pills_code(
+    px: f32, py: f32, pw: f32, ph: f32, pr: f32, pa: f32,
+    cx: f32, cy: f32, cw: f32, ch: f32, cr: f32, ca: f32,
+) -> u64 needs { hex_host.StatusHost } {
+    hex_host.StatusHost.set_hud_glass_pills(px, py, pw, ph, pr, pa, cx, cy, cw, ch, cr, ca)
+}
+
+@derive(Copy)
+priv enum HudMouse { Disabled, Hover, Capture }
+
+@derive(Copy)
+priv struct HudHoverSample {
+    inside: bool = false
+    held: bool = false
+    x: f32 = -1.0
+    y: f32 = -1.0
+}
+
+priv fn host_hud_poll_hover(hit: ui.Rect, end_width: f32, interactive: bool) -> HudHoverSample needs { hex_host.StatusHost } {
+    host_hud_pointer(hit, end_width, if interactive { HudMouse.Hover } else { HudMouse.Disabled })
+}
+
+priv fn host_hud_pointer(hit: ui.Rect, end_width: f32, mode: HudMouse) -> HudHoverSample needs { hex_host.StatusHost } {
+    provide { Arena } {
+        let out: [f32] = std.slice.new<f32>(3, 0.0)
+        let inside = hex_host.StatusHost.poll_hud_hover(hit.x, hit.y, hit.w, hit.h, end_width, match mode { .Disabled => 0, .Hover => 1, .Capture => 2 }, mut out)
+        HudHoverSample { inside: inside != 0, x: out[0], y: out[1], held: out[2] > 0.0 }
+    }
+}
+
+priv fn host_ax_caret_prefetch(mask: u32) needs { hex_host.PasteHost } {
+    let _ = hex_host.PasteHost.ax_caret_prefetch(mask)
+}
+
+priv fn host_ax_caret_prefix() -> Option<str> needs { hex_host.PasteHost } {
+    provide { Arena } {
+        let buf: [u8] = std.slice.new<u8>(192, 0u8)
+        let n = hex_host.PasteHost.ax_caret_prefix(mut buf)
+        hex_host.slice_to_str_exact(buf, n)
+    }
+}
+
+priv fn host_ax_screen_context() -> Option<str> needs { hex_host.PasteHost } {
+    provide { Arena } {
+        let buf: [u8] = std.slice.new<u8>(1024, 0u8)
+        let n = hex_host.PasteHost.ax_screen_context(mut buf)
+        hex_host.slice_to_str_exact(buf, n)
+    }
+}
+
+priv fn host_ax_url_prefetch() -> u64 needs { hex_host.PasteHost } {
+    hex_host.PasteHost.ax_url_prefetch()
+}
+
+/// Returns `.None` while the token's async lookup is still running, or `.Some(url)` once settled.
+priv fn host_ax_url_poll(token: u64) -> Option<str> needs { hex_host.PasteHost } {
+    if token == 0 { return .Some("") }
+    provide { Arena } {
+        let buf: [u8] = std.slice.new<u8>(1024, 0u8)
+        let raw_n = hex_host.PasteHost.ax_url_read(token, mut buf)
+        if raw_n == 18446744073709551615u64 { return .None }
+        .Some(hex_host.slice_to_str_exact(buf, raw_n) ?? "")
+    }
+}
+
+priv fn host_ax_title_prefetch() -> u64 needs { hex_host.PasteHost } {
+    hex_host.PasteHost.ax_title_prefetch()
+}
+
+/// Returns `.None` while the token's async window-title lookup is running, or `.Some(title)` once settled.
+priv fn host_ax_title_poll(token: u64) -> Option<str> needs { hex_host.PasteHost } {
+    if token == 0 { return .Some("") }
+    provide { Arena } {
+        let buf: [u8] = std.slice.new<u8>(1024, 0u8)
+        let raw_n = hex_host.PasteHost.ax_title_read(token, mut buf)
+        if raw_n == 18446744073709551615u64 { return .None }
+        .Some(hex_host.slice_to_str_exact(buf, raw_n) ?? "")
+    }
+}
+
+priv fn host_ax_click_begin() -> u64 needs { hex_host.PasteHost } {
+    hex_host.PasteHost.ax_click_begin()
+}
+
+priv fn host_ax_click_poll(ticket: u64) -> Option<bool> needs { hex_host.PasteHost } {
+    let result = hex_host.PasteHost.ax_click_poll(ticket)
+    if result < 0 { .None } else { .Some(result != 0) }
+}
+
+priv fn host_bundle_resources_dir() -> Option<str> needs { hex_host.PasteHost } {
+    provide { Arena } {
+        let buf: [u8] = std.slice.new<u8>(1024, 0u8)
+        let n = hex_host.PasteHost.bundle_resources_dir(mut buf)
+        hex_host.slice_to_str_exact(buf, n)
+    }
+}
+
+/// Returns `CFBundleShortVersionString` when running inside an `.app` bundle, else `HEX_VERSION`.
+priv fn host_app_version() -> str needs { hex_host.PasteHost } {
+    provide { Arena } {
+        let buf: [u8] = std.slice.new<u8>(128, 0u8)
+        let n = hex_host.PasteHost.bundle_short_version(mut buf)
+        if hex_host.slice_to_str_exact(buf, n) is .Some(s) {
+            let t = s.trim()
+            if t.len() == 0 { HEX_VERSION.clone() } else { t.clone() }
+        } else {
+            HEX_VERSION.clone()
+        }
+    }
+}
+
+priv fn host_ax_correction_prefetch() needs { hex_host.PasteHost } {
+    let _ = hex_host.PasteHost.ax_correction_prefetch()
+}
+
+/// Returns `.Some(text)` once the off-thread post-paste AX snapshot completes, or `.None` while pending.
+priv fn host_ax_correction_poll() -> Option<str> needs { hex_host.PasteHost } {
+    provide { Arena } {
+        let buf: [u8] = std.slice.new<u8>(1024, 0u8)
+        let n = hex_host.PasteHost.ax_correction_poll(mut buf)
+        if n < 0 { return .None }
+        .Some(hex_host.slice_to_str_exact(buf, n.to_u64()) ?? "")
+    }
+}
+
+@derive(Copy)
+priv struct AsrCaps {
+    supports_streaming: bool = false
+    supports_lang_detect: bool = false
+    max_audio_ms: u64 = 0
+    n_languages: u64 = 0
+    backend: u64 = 0
+}
+
+priv fn host_asr_get_caps(handle: u64) -> AsrCaps needs { hex_host.AsrHost } {
+    if handle == 0 { return AsrCaps {} }
+    provide { Arena } {
+        let w: [u64] = std.slice.new<u64>(5, 0)
+        if hex_host.AsrHost.get_caps(handle, mut w) == 0 {
+            return AsrCaps {}
+        }
+        AsrCaps {
+            supports_streaming: w[0] != 0,
+            supports_lang_detect: w[1] != 0,
+            max_audio_ms: w[2],
+            n_languages: w[3],
+            backend: w[4],
+        }
+    }
+}
+
+priv fn host_asr_set_language(handle: u64, lang: str) -> bool needs { hex_host.AsrHost } {
+    if handle == 0 { return false }
+    hex_host.AsrHost.set_language(handle, lang) != 0
+}
+
+priv fn host_asr_set_vocabulary(handle: u64, tsv: str) -> bool needs { hex_host.AsrHost } {
+    if handle == 0 { return false }
+    hex_host.AsrHost.set_vocabulary(handle, tsv) != 0
+}
+
+priv fn asr_vocabulary(rules: [Replacement], screen_vocab_enabled: bool) -> str needs { hex_host.PasteHost } {
+    let terms: Vec<str> = if screen_vocab_enabled {
+        if host_ax_screen_context() is .Some(sc) && sc.len() > 0 { extract_screen_terms(sc) } else { [] }
+    } else { [] }
+    build_asr_vocab_tsv(rules, terms.view_of())
+}
+
+priv fn sync_asr_vocabulary(asr: u64, rules: [Replacement], screen_vocab_enabled: bool) needs { hex_host.AsrHost, hex_host.PasteHost } {
+    if asr == 0 { return }
+    let _ = host_asr_set_vocabulary(asr, asr_vocabulary(rules, screen_vocab_enabled))
+}
+
+/// Pre-snapshots the user's clipboard on key-down so `execute_paste_now` avoids NSPasteboard
+/// item-read IPC on the critical key-release -> paste path.
+priv fn capture_keydown_pre_snap(mut hs: LiveHudState, pending_snap: u64, paste_gate: PasteGate)
+    needs { hex_host.PasteHost }
+{
+    let cur_cc = host_paste_change_count()
+    if pending_snap != 0 && paste_gate.should_keep_snapshot(cur_cc) {
+        host_paste_drop(hs.pre_snap)
+        hs.pre_snap = 0
+        return
+    }
+    if hs.pre_snap != 0 && hs.pre_snap_cc != cur_cc {
+        host_paste_drop(hs.pre_snap)
+        hs.pre_snap = 0
+    }
+    if hs.pre_snap == 0 {
+        hs.pre_snap = host_paste_snapshot()
+        hs.pre_snap_cc = host_paste_change_count()
+    }
+}
+
+/// Encodes mono PCM16 WAV in memory and dispatches the atomic disk write off the UI thread
+/// after verifying `is_safe_recording_path`.
+priv fn archive_dictation_wav_async(
+    recordings_dir: str,
+    id: i64,
+    pcm: [f32], sample_rate: u32,
+) -> Option<(str, i64)> needs { hex_host.PasteHost } {
+    if recordings_dir.len() == 0 || id <= 0 || pcm.len() == 0 { return .None }
+    let path = "${recordings_dir}/rec-${id}.wav"
+    if !is_safe_recording_path(recordings_dir, path) { return .None }
+    let wav = wav_encode_pcm16(pcm, sample_rate)
+    let n_bytes = wav.len().to_i64()
+    if host_write_file_async(path, wav.view_of()) { .Some((path, n_bytes)) } else { .None }
+}
+
+priv fn host_sys_audio_auth_bits() -> u64 needs { hex_host.AudioHost } {
+    hex_host.AudioHost.sys_audio_auth()
+}
+
+priv fn host_sys_audio_open() -> u64 needs { hex_host.AudioHost } {
+    hex_host.AudioHost.sys_audio_open()
+}
+
+priv fn host_sys_audio_sample_rate(handle: u64) -> u32 needs { hex_host.AudioHost } {
+    if handle == 0 { return 0u32 }
+    hex_host.AudioHost.sys_audio_sample_rate(handle).to_u32()
+}
+
+priv fn host_sys_audio_drain(handle: u64, mut out: [f32]) -> u64 needs { hex_host.AudioHost } {
+    if handle == 0 || out.len() == 0 { return 0 }
+    hex_host.AudioHost.sys_audio_drain(handle, mut out)
+}
+
+priv fn host_sys_audio_dropped(handle: u64) -> u64 needs { hex_host.AudioHost } {
+    if handle == 0 { return 0 }
+    hex_host.AudioHost.sys_audio_dropped(handle)
+}
+
+priv fn host_sys_audio_close(handle: u64) needs { hex_host.AudioHost } {
+    if handle != 0 { let _ = hex_host.AudioHost.sys_audio_close(handle) }
+}
+
+priv fn host_active_mic_apps_tsv() -> str needs { hex_host.AudioHost } {
+    provide { Arena } {
+        let buf: [u8] = std.slice.new<u8>(4096, 0u8)
+        let n = hex_host.AudioHost.active_mic_apps(mut buf)
+        hex_host.slice_to_str_exact(buf, n) ?? ""
+    }
+}
+
+priv fn host_trash_path(path: str) -> bool needs { hex_host.PasteHost } {
+    if path.len() == 0 { return false }
+    let b = std.bytes.of_str(path)
+    hex_host.PasteHost.trash_path(b.view_of()) != 0
+}
+
+priv fn host_reveal_path(path: str, select_file: bool) -> bool needs { hex_host.PasteHost } {
+    if path.len() == 0 { return false }
+    let b = std.bytes.of_str(path)
+    hex_host.PasteHost.reveal_path(b.view_of(), if select_file { 1u64 } else { 0u64 }) != 0
+}
+
+priv fn host_audio_decode_to_wav16k(in_path: str, out_path: str) -> bool needs { hex_host.AudioHost } {
+    if in_path.len() == 0 || out_path.len() == 0 { return false }
+    let ib = std.bytes.of_str(in_path)
+    let ob = std.bytes.of_str(out_path)
+    hex_host.AudioHost.audio_decode_to_wav16k(ib.view_of(), ob.view_of()) != 0
+}
+
+priv fn host_calendar_auth() -> u64 needs { hex_host.PasteHost } {
+    hex_host.PasteHost.calendar_auth()
+}
+
+priv fn host_calendar_request_access() -> bool needs { hex_host.PasteHost } {
+    hex_host.PasteHost.calendar_request_access() != 0
+}
+
+priv fn host_calendar_change_count() -> u64 needs { hex_host.PasteHost } {
+    hex_host.PasteHost.calendar_change_count()
+}
+
+priv fn host_calendar_events_tsv(from_ms: u64, to_ms: u64) -> str needs { hex_host.PasteHost } {
+    provide { Arena } {
+        let buf: [u8] = std.slice.new<u8>(65536, 0u8)
+        let n = hex_host.PasteHost.calendar_events(from_ms.to_i64(), to_ms.to_i64(), mut buf)
+        hex_host.slice_to_str_exact(buf, n) ?? ""
+    }
+}
+
+priv fn host_open_url(url: str) -> bool needs { hex_host.PasteHost } {
+    if url.len() == 0 { return false }
+    let b = std.bytes.of_str(url)
+    hex_host.PasteHost.open_url(b.view_of()) != 0
+}
+
+priv fn host_meeting_capsule_update(
+    kind: u64,
+    corner: u64,
+    flags: u64,
+    elapsed_sec: u64,
+    countdown_sec: u64,
+    level: f32,
+    title: str,
+    subtitle: str,
+    url: str,
+) -> bool needs { hex_host.StatusHost } {
+    let tb = std.bytes.of_str(title)
+    let sb = std.bytes.of_str(subtitle)
+    let ub = std.bytes.of_str(url)
+    hex_host.StatusHost.meeting_capsule_update(kind, corner, flags, elapsed_sec, countdown_sec, level, tb.view_of(), sb.view_of(), ub.view_of()) != 0
+}
+
+priv fn host_meeting_capsule_poll() -> u64 needs { hex_host.StatusHost } {
+    hex_host.StatusHost.meeting_capsule_poll()
+}
+
+priv fn host_meeting_capsule_close() needs { hex_host.StatusHost } {
+    let _ = hex_host.StatusHost.meeting_capsule_close()
+}
+
+priv fn host_pb_write_file(path: str) -> bool needs { hex_host.PasteHost } {
+    if path.len() == 0 { return false }
+    let b = std.bytes.of_str(path)
+    hex_host.PasteHost.pb_write_file(b.view_of()) != 0
+}
+
+priv fn host_screen_cap_auth() -> bool needs { hex_host.PasteHost } {
+    hex_host.PasteHost.screen_cap_auth() != 0
+}
+
+priv fn host_screen_cap_request_auth() -> bool needs { hex_host.PasteHost } {
+    hex_host.PasteHost.screen_cap_request_auth() != 0
+}
+
+/// Lists visible on-screen windows as 8-column TSV (`wid\tpid\tx\ty\tw\th\towner\ttitle`).
+/// Returns `""` when screen capture is not yet authorized so it never triggers a prompt.
+priv fn host_screen_list_windows() -> str needs { hex_host.PasteHost } {
+    if !host_screen_cap_auth() { return "" }
+    provide { Arena } {
+        let buf: [u8] = std.slice.new<u8>(32768, 0u8)
+        let raw_n = hex_host.PasteHost.screen_list_windows(mut buf)
+        let n = if raw_n > buf.len() { buf.len() } else { raw_n }
+        if n == 0 { return "" }
+        hex_host.slice_to_str_exact(buf, n) ?? ""
+    }
+}
+
+@derive(Copy)
+priv struct HostScreenCaptureOptions {
+    format_jpeg: bool
+    jpeg_quality: u64
+    scale_1x: bool
+    copy_clip: bool
+}
+
+priv fn host_screen_capture_png(
+    mode: u64,
+    display_or_wid: u64,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    opts: HostScreenCaptureOptions,
+    out_path: str,
+) -> bool needs { hex_host.PasteHost } {
+    let pb = std.bytes.of_str(out_path)
+    hex_host.PasteHost.screen_capture_png(
+        mode, display_or_wid, x, y, w, h,
+        if opts.format_jpeg { 1u64 } else { 0u64 },
+        opts.jpeg_quality,
+        if opts.scale_1x { 1u64 } else { 0u64 },
+        if opts.copy_clip { 1u64 } else { 0u64 },
+        pb.view_of(),
+    ) != 0
+}
+
+priv fn host_screen_ocr_area(display_or_wid: u64, x: f64, y: f64, w: f64, h: f64) -> (u64, str) needs { hex_host.PasteHost } {
+    provide { Arena } {
+        let buf: [u8] = std.slice.new<u8>(65536, 0u8)
+        let st: [u64] = std.slice.new<u64>(1, 0u64)
+        let raw_n = hex_host.PasteHost.screen_ocr_area(display_or_wid, x, y, w, h, mut buf, mut st)
+        let n = if raw_n > buf.len() { buf.len() } else { raw_n }
+        if n == 0 { return (st[0], "") }
+        let txt = hex_host.slice_to_str_exact(buf, n) ?? ""
+        (if txt.len() > 0 { st[0] } else { 0u64 }, txt)
+    }
+}
+
+@derive(Copy)
+priv struct HostPickerOptions {
+    rec_mic: bool
+    rec_sys: bool
+    freeze_screen: bool
+}
+
+priv fn host_picker_open(initial_mode: u64, opts: HostPickerOptions) -> bool needs { hex_host.StatusHost } {
+    hex_host.StatusHost.picker_open(
+        initial_mode,
+        if opts.rec_mic { 1u64 } else { 0u64 },
+        if opts.rec_sys { 1u64 } else { 0u64 },
+        if opts.freeze_screen { 1u64 } else { 0u64 },
+    ) != 0
+}
+
+priv fn host_picker_close() needs { hex_host.StatusHost } {
+    let _ = hex_host.StatusHost.picker_close()
+}
+
+/// Polls interactive picker result: returns `(status, mode, target_id, x, y, w, h, flags)`.
+/// `status`: 0 = none, 1 = confirmed, 2 = cancelled.
+priv fn host_picker_poll() -> (u64, u64, u64, f64, f64, f64, f64, u64) needs { hex_host.StatusHost } {
+    provide { Arena } {
+        let words: [u64] = std.slice.new<u64>(4, 0u64)
+        let rect: [f64] = std.slice.new<f64>(4, 0.0f64)
+        let st = hex_host.StatusHost.picker_poll(mut words, mut rect)
+        (st, words[0], words[1], rect[0], rect[1], rect[2], rect[3], words[2])
+    }
+}
+
+@derive(Copy)
+priv struct HostScreenRecOptions {
+    fps: u64
+    codec_hevc: bool
+    max_height: u64
+    scale_1x: bool = false
+    cap_sys: bool
+    cap_mic: bool
+}
+
+priv fn host_screen_rec_start(
+    mode: u64,
+    display_or_wid: u64,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    opts: HostScreenRecOptions,
+    out_path: str,
+) -> bool needs { hex_host.StatusHost } {
+    let pb = std.bytes.of_str(out_path)
+    hex_host.StatusHost.screen_rec_start(
+        mode, display_or_wid, x, y, w, h, opts.fps,
+        if opts.codec_hevc { 1u64 } else { 0u64 },
+        opts.max_height,
+        if opts.scale_1x { 1u64 } else { 0u64 },
+        if opts.cap_sys { 1u64 } else { 0u64 },
+        if opts.cap_mic { 1u64 } else { 0u64 },
+        pb.view_of(),
+    ) != 0
+}
+
+priv fn host_screen_rec_elapsed_ms() -> u64 needs { hex_host.StatusHost } {
+    hex_host.StatusHost.screen_rec_elapsed_ms()
+}
+
+priv fn host_screen_rec_stop(cancel: bool) -> bool needs { hex_host.StatusHost } {
+    hex_host.StatusHost.screen_rec_stop(if cancel { 1u64 } else { 0u64 }) != 0
+}
+
+priv fn host_screen_rec_stop_and_wait() -> bool needs { hex_host.StatusHost } {
+    hex_host.StatusHost.screen_rec_stop(2u64) != 0
+}
+
+priv fn host_screen_rec_status() -> u64 needs { hex_host.StatusHost } {
+    hex_host.StatusHost.screen_rec_status()
+}
+
+priv fn host_screen_rec_pause(paused: bool) -> bool needs { hex_host.StatusHost } {
+    hex_host.StatusHost.screen_rec_pause(if paused { 1u64 } else { 0u64 }) != 0
+}
+
+priv fn host_screen_rec_last_error() -> str needs { hex_host.StatusHost } {
+    provide { Arena } {
+        let buf: [u8] = std.slice.new<u8>(512, 0u8)
+        let raw_n = hex_host.StatusHost.screen_rec_last_error(mut buf)
+        let n = if raw_n > buf.len() { buf.len() } else { raw_n }
+        hex_host.slice_to_str_exact(buf, n) ?? ""
+    }
+}
+
+priv fn host_screen_rec_levels() -> (f32, f32) needs { hex_host.StatusHost } {
+    provide { Arena } {
+        let out: [f32] = std.slice.new<f32>(2, 0.0f32)
+        let n = hex_host.StatusHost.screen_rec_levels(mut out)
+        if n >= 2 { (out[0], out[1]) } else { (0.0f32, 0.0f32) }
+    }
+}
+
+priv fn host_screen_rec_set_mic_uid(uid: str) needs { hex_host.StatusHost } {
+    let ub = std.bytes.of_str(uid)
+    let _ = hex_host.StatusHost.screen_rec_set_mic_uid(ub.view_of())
+}
+
+priv fn host_screen_rec_video_offset_ms() -> u64 needs { hex_host.StatusHost } {
+    hex_host.StatusHost.screen_rec_video_offset_ms()
+}
+
+priv fn host_cursor_display_rect() -> (u64, f64, f64, f64, f64) needs { hex_host.StatusHost } {
+    provide { Arena } {
+        let did: [u64] = std.slice.new<u64>(1, 0u64)
+        let r: [f64] = std.slice.new<f64>(4, 0.0)
+        if hex_host.StatusHost.cursor_display_rect(mut did, mut r) == 0 {
+            return (0u64, 0.0, 0.0, 0.0, 0.0)
+        }
+        (did[0], r[0], r[1], r[2], r[3])
+    }
+}
+
+priv fn host_display_rect(did: u64) -> (bool, f64, f64, f64, f64) needs { hex_host.StatusHost } {
+    provide { Arena } {
+        let r: [f64] = std.slice.new<f64>(4, 0.0)
+        let ok = hex_host.StatusHost.display_rect(did, mut r) != 0
+        (ok, r[0], r[1], r[2], r[3])
+    }
+}
+
+priv fn host_thumb_push(path: str, kind: u64, corner: u64) -> u64 needs { hex_host.StatusHost } {
+    let pb = std.bytes.of_str(path)
+    hex_host.StatusHost.thumb_push(pb.view_of(), kind, corner)
+}
+
+priv fn host_thumb_poll() -> (u64, str) needs { hex_host.StatusHost } {
+    provide { Arena } {
+        let act: [u64] = std.slice.new<u64>(1, 0u64)
+        let buf: [u8] = std.slice.new<u8>(4096, 0u8)
+        let raw_n = hex_host.StatusHost.thumb_poll(mut act, mut buf)
+        let n = if raw_n > buf.len() { buf.len() } else { raw_n }
+        if act[0] == 0 { return (0u64, "") }
+        (act[0], hex_host.slice_to_str_exact(buf, n) ?? "")
+    }
+}
+
+priv fn host_thumb_clear() needs { hex_host.StatusHost } {
+    let _ = hex_host.StatusHost.thumb_clear()
+}
+
+priv fn host_thumb_set_auto_close(enabled: bool) needs { hex_host.StatusHost } {
+    let _ = hex_host.StatusHost.thumb_set_auto_close(if enabled { 1u64 } else { 0u64 })
+}
+
+priv fn host_pin_open(path: str) -> bool needs { hex_host.StatusHost } {
+    let pb = std.bytes.of_str(path)
+    hex_host.StatusHost.pin_open(pb.view_of()) != 0
+}
+
+priv fn host_pin_close_all() needs { hex_host.StatusHost } {
+    let _ = hex_host.StatusHost.pin_close_all()
+}

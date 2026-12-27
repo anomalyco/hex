@@ -1,0 +1,508 @@
+/// Read-only library queries, prefix/`latest` ID resolution, safe rename/line-edit helpers,
+/// retention expiry, and stemmed + 1-edit fuzzy BM25 passage search over Blood Hex Meetings.
+/// Zero `hex_host` imports.
+namespace hex
+
+priv const MEETING_PASSAGE_WORDS: u64 = 60
+
+@derive(Copy, Eq, Show)
+pub enum MeetingTranscriptSource {
+    Final
+    Rolling
+    Missing
+}
+
+pub fn MeetingTranscriptSource.slug(s: MeetingTranscriptSource) -> str {
+    match s {
+        MeetingTranscriptSource.Final => "final"
+        MeetingTranscriptSource.Rolling => "rolling"
+        MeetingTranscriptSource.Missing => "missing"
+    }
+}
+
+priv struct LoadedMeeting {
+    dir: str
+    manifest: MeetingManifest
+    in_progress: bool
+    source: MeetingTranscriptSource
+    lines: Vec<MeetingLine>
+    /// False for header-only rows from `meeting_list_headers`; `meeting_ensure_lines` hydrates them.
+    lines_loaded: bool = true
+    tz_offset_secs: i64 = 0
+}
+
+/// Reads `manifest.json`, live status, and transcript availability without parsing any transcript.
+priv fn meeting_load_header(dir: str, local_writer: bool) -> Result<LoadedMeeting, str> needs { std.sys.Fs } {
+    let manifest = read_meeting_manifest(dir)?
+    let in_progress = local_writer || (manifest.status.is_active() && meeting_writer_active(dir))
+    if !in_progress {
+        let err_txt = meeting_read_text("${dir}/${MEETING_ERROR_FILE}").trim().clone()
+        if err_txt.len() > 0 {
+            manifest.live_transcription_error = .Some(err_txt)
+        }
+    }
+    let has_final = meeting_file_exists("${dir}/${MEETING_FINAL_NDJSON_FILE}")
+    let has_rolling = meeting_file_exists("${dir}/${MEETING_ROLLING_FILE}")
+
+    let recovered = recover_meeting_status(manifest.status, MeetingRecoveryProbe { process_active: in_progress, has_final_transcript: has_final })
+    if recovered != manifest.status {
+        manifest.status = recovered
+        if recovered is .Complete { manifest.error = .None }
+        // This may be a second process listing an active call. Recovery is a read-only view.
+    }
+
+    let source: MeetingTranscriptSource = if !in_progress && has_final {
+        .Final
+    } else if has_rolling {
+        .Rolling
+    } else if has_final {
+        .Final
+    } else {
+        .Missing
+    }
+    .Ok(LoadedMeeting {
+        dir: dir.clone(),
+        manifest,
+        in_progress,
+        source,
+        lines: [],
+        lines_loaded: source is .Missing,
+    })
+}
+
+/// Parses the transcript chosen by `meeting_load_header` once; a no-op when already loaded.
+priv fn meeting_ensure_lines(mut m: LoadedMeeting) needs { std.sys.Fs } {
+    if m.lines_loaded { return }
+    match m.source {
+        MeetingTranscriptSource.Final => {
+            m.lines = parse_meeting_ndjson(meeting_read_text("${m.dir}/${MEETING_FINAL_NDJSON_FILE}"))
+        }
+        MeetingTranscriptSource.Rolling => {
+            m.lines = parse_meeting_ndjson(meeting_read_text("${m.dir}/${MEETING_ROLLING_FILE}"))
+            sort_meeting_lines_chronological(mut m.lines)
+        }
+        MeetingTranscriptSource.Missing => {
+            m.lines = []
+        }
+    }
+    m.lines_loaded = true
+}
+
+priv fn meeting_load_dir(dir: str, local_writer: bool) -> Result<LoadedMeeting, str> needs { std.sys.Fs } {
+    let m = meeting_load_header(dir, local_writer)?
+    meeting_ensure_lines(mut m)
+    .Ok(m)
+}
+
+/// Loads all recorded meetings under `root_dir` with full transcripts, sorted newest-first (`created_at_ms` descending).
+priv fn meeting_list_all(root_dir: str, active_id: Option<str>) -> Vec<LoadedMeeting> needs { std.sys.Fs } {
+    meeting_list_dir(root_dir, active_id, true)
+}
+
+/// Like `meeting_list_all`, but reads only manifests (`lines_loaded == false` until `meeting_ensure_lines`).
+priv fn meeting_list_headers(root_dir: str, active_id: Option<str>) -> Vec<LoadedMeeting> needs { std.sys.Fs } {
+    meeting_list_dir(root_dir, active_id, false)
+}
+
+priv fn meeting_list_dir(root_dir: str, active_id: Option<str>, load_lines: bool) -> Vec<LoadedMeeting> needs { std.sys.Fs } {
+    let entries: Vec<std.sys.DirEntry> = try {
+        std.sys.Fs.list(root_dir)?
+    } catch {
+        std.sys.IoError { .. } => return []
+    }
+    let loaded: Vec<LoadedMeeting> = []
+    for e in entries {
+        if e.kind is .Dir && !e.name.starts_with(".") {
+            let sub = "${root_dir}/${e.name}"
+            let active = match active_id {
+                .Some(aid) => aid == e.name
+                .None => false
+            }
+            let res = if load_lines { meeting_load_dir(sub, active) } else { meeting_load_header(sub, active) }
+            if move res is .Ok(m) {
+                loaded.push(m)
+            }
+        }
+    }
+    let n = loaded.len()
+    for i in 1..n {
+        let j = i
+        while j > 0 {
+            let a = loaded[j - 1].manifest
+            let b = loaded[j].manifest
+            let swap = b.created_at_ms > a.created_at_ms || (b.created_at_ms == a.created_at_ms && b.id > a.id)
+            if !swap { break }
+            loaded.swap(j - 1, j)
+            j -= 1
+        }
+    }
+    loaded
+}
+
+/// Resolves `"latest"`, exact `id`, or unique `id` prefix into an index into `meetings`.
+priv fn meeting_resolve_index(meetings: [LoadedMeeting], spec: str) -> Result<u64, str> {
+    let q = spec.trim()
+    if meetings.len() == 0 { return .Err("no recorded meetings found") }
+    if q == "latest" || q.len() == 0 { return .Ok(0) }
+    for i in 0..meetings.len() {
+        if meetings[i].manifest.id == q { return .Ok(i) }
+    }
+    let found: Option<u64> = .None
+    for i in 0..meetings.len() {
+        if meetings[i].manifest.id.starts_with(q) {
+            if found is .Some {
+                return .Err("ambiguous meeting prefix '${q}'")
+            }
+            found = .Some(i)
+        }
+    }
+    match found {
+        .Some(idx) => .Ok(idx)
+        .None => .Err("meeting '${q}' not found")
+    }
+}
+
+/// Renames a meeting (`TitleSource.User`), updating `manifest.json`, `transcript.md`, and exported Markdown.
+priv fn meeting_rename_in_dir_offset(dir: str, new_title: str, descriptive_filenames: bool, offset_secs: i64) -> Result<MeetingManifest, str>
+    needs { std.sys.Fs }
+{
+    let clean = new_title.trim()
+    if clean.len() == 0 { return .Err("meeting title cannot be empty") }
+    let loaded = meeting_load_dir(dir, false)?
+    if loaded.in_progress { return .Err("Wait until the meeting is finished") }
+    let m = loaded.manifest
+    let old_export = m.export_path.clone()
+    m.title = clean.clone()
+    m.title_source = .Some(.User)
+    if loaded.source is .Final {
+        let _ = publish_meeting_transcript_files(dir, m, loaded.lines.view_of())?
+        if old_export is .Some(ep) && ep.len() > 0 {
+            let exp_dir = path_dirname(ep)
+            let eff_off = meeting_effective_tz_offset(m, offset_secs)
+            if export_meeting_markdown(exp_dir, mut m, loaded.lines.view_of(), descriptive_filenames, eff_off) is .Ok(new_ep) {
+                meeting_remove_replaced_export(ep, new_ep)
+            }
+        }
+    }
+    let _ = write_meeting_manifest(dir, m)?
+    .Ok(m)
+}
+
+/// Removes `old_path` only when it is a distinct file in the same export directory.
+/// Uses `Stat.file_id()` (device + 128-bit file index, blocking case-insensitive or Unicode-normalized
+/// self-unlink across POSIX and NTFS/ReFS) and falls back to ASCII case-insensitive comparison only when
+/// both `stat` calls report no file ID (`MemFs`).
+priv fn meeting_remove_replaced_export(old_path: str, new_path: str) needs { std.sys.Fs } {
+    if path_eq(old_path, new_path) || !path_eq(path_dirname(old_path), path_dirname(new_path)) { return }
+    let old_st: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(old_path)?) } catch { std.sys.IoError { .. } => .None }
+    let new_st: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(new_path)?) } catch { std.sys.IoError { .. } => .None }
+    let (os, ns) = match (old_st, new_st) {
+        (.Some(a), .Some(b)) => (a, b)
+        _ => return
+    }
+    let distinct = match (os.file_id(), ns.file_id()) {
+        (.Some(oid), .Some(nid)) => oid != nid
+        (.None, .None) => !std.text.eq_ignore_ascii_case(old_path, new_path)
+        _ => false
+    }
+    if distinct {
+        let _ = try {
+            std.sys.Fs.remove(old_path)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+    }
+}
+
+/// Deletes selected transcript lines by `MeetingLineKey` and republishes `transcript.ndjson` + `transcript.md`.
+priv fn meeting_delete_lines_in_dir_offset(dir: str, keys: [MeetingLineKey], offset_secs: i64) -> Result<u64, str> needs { std.sys.Fs } {
+    let loaded = meeting_load_dir(dir, false)?
+    if loaded.in_progress { return .Err("Wait until the meeting is finished") }
+    if !(loaded.source is .Final) {
+        return .Err("only finished meeting transcripts can delete lines")
+    }
+    let kept: Vec<MeetingLine> = []
+    let removed: u64 = 0
+    for line in loaded.lines {
+        let hit = for k in keys {
+            if k.matches(line) { break true }
+        } else {
+            false
+        }
+        if hit { removed += 1 } else { kept.push(line.clone()) }
+    }
+    if removed > 0 {
+        let m = loaded.manifest
+        let _ = publish_meeting_transcript_files(dir, m, kept.view_of())?
+        if m.export_path is .Some(ep) && ep.len() > 0 {
+            let eff_off = meeting_effective_tz_offset(m, offset_secs)
+            let _ = meeting_write_text_atomic(ep, render_meeting_document_offset(m, kept.view_of(), eff_off))
+        }
+        let _ = write_meeting_manifest(dir, m)?
+    }
+    .Ok(removed)
+}
+
+/// Returns IDs of finished, `retention_applies` meetings older than `retention.max_age_ms()` at `now_ms`.
+priv fn meeting_expired_ids(meetings: [LoadedMeeting], retention: MeetingRetention, now_ms: u64) -> Vec<str> {
+    let .Some(max_age) = retention.max_age_ms() else { return [] }
+    let out: Vec<str> = []
+    for m in meetings {
+        if !m.in_progress && m.manifest.status is .Complete && m.manifest.retention_applies {
+            let anchor = m.manifest.ended_at_ms ?? m.manifest.created_at_ms
+            if now_ms > anchor && now_ms - anchor >= max_age {
+                out.push(m.manifest.id.clone())
+            }
+        }
+    }
+    out
+}
+
+/// Filters `lines` to `[from_ms, to_ms)` (`from_ms` overlaps `end_ms > from_ms`; `to_ms` requires `start_ms < to_ms`).
+priv fn filter_meeting_lines_range(lines: [MeetingLine], from_ms: Option<u64>, to_ms: Option<u64>) -> Vec<MeetingLine> {
+    let out: Vec<MeetingLine> = []
+    for line in lines {
+        let after_from = match from_ms {
+            .Some(f) => line.end_ms > f || line.start_ms >= f
+            .None => true
+        }
+        let before_to = match to_ms {
+            .Some(t) => line.start_ms < t
+            .None => true
+        }
+        if after_from && before_to {
+            out.push(line.clone())
+        }
+    }
+    out
+}
+
+priv struct MeetingSearchHit {
+    meeting_id: str
+    meeting_title: str
+    speaker_label: str
+    start_ms: u64
+    end_ms: u64
+    score_x1000: i64
+    snippet: str
+}
+
+priv fn stem_search_token(tok: str) -> str {
+    if tok.len() >= 7 && tok.ends_with("ing") { return tok[0..(tok.len() - 3)].clone() }
+    if tok.len() >= 6 && tok.ends_with("tion") { return tok[0..(tok.len() - 4)].clone() }
+    if tok.len() >= 6 && tok.ends_with("ment") { return tok[0..(tok.len() - 4)].clone() }
+    if tok.len() >= 6 && tok.ends_with("ed") { return tok[0..(tok.len() - 2)].clone() }
+    if tok.len() >= 6 && tok.ends_with("es") { return tok[0..(tok.len() - 2)].clone() }
+    if tok.len() >= 5 && tok.ends_with("s") && !tok.ends_with("ss") { return tok[0..(tok.len() - 1)].clone() }
+    tok.clone()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn within_one_insert_ascii(short_s: str, long_s: str) -> bool {
+    let i: u64 = 0
+    let j: u64 = 0
+    let skipped = false
+    while i < short_s.len() && j < long_s.len() {
+        if short_s.byte(i) == long_s.byte(j) {
+            i += 1
+            j += 1
+        } else if !skipped {
+            skipped = true
+            j += 1
+        } else {
+            return false
+        }
+    }
+    true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn within_one_edit_ascii(a: str, b: str) -> bool {
+    if a == b { return true }
+    let la = a.len()
+    let lb = b.len()
+    if la == lb {
+        let diffs: u64 = 0
+        for i in 0..la {
+            if a.byte(i) != b.byte(i) {
+                diffs += 1
+                if diffs > 1 { return false }
+            }
+        }
+        return diffs <= 1
+    }
+    if la + 1 == lb { return within_one_insert_ascii(a, b) }
+    if lb + 1 == la { return within_one_insert_ascii(b, a) }
+    false
+}
+
+priv fn query_token_matches(q_raws: [str], q_stems: [str], qi: u64, doc_raws: [str], doc_stems: [str], ti: u64, fuzzy: bool) -> bool {
+    let q_raw = q_raws[qi]
+    let q_stem = q_stems[qi]
+    let doc_raw = doc_raws[ti]
+    let doc_stem = doc_stems[ti]
+    if doc_raw == q_raw || doc_stem == q_stem { return true }
+    if q_raw.len() >= 3 && doc_raw.starts_with(q_raw) { return true }
+    if fuzzy && q_raw.len() >= 5 && doc_raw.len() >= 5 {
+        if within_one_edit_ascii(q_raw, doc_raw) || (q_stem.len() >= 4 && doc_stem.len() >= 4 && within_one_edit_ascii(q_stem, doc_stem)) {
+            return true
+        }
+    }
+    false
+}
+
+priv struct IndexedPassage {
+    meeting_id: str
+    meeting_title: str
+    speaker_label: str
+    start_ms: u64
+    end_ms: u64
+    snippet: str
+    raw_toks: Vec<str>
+    stem_toks: Vec<str>
+}
+
+/// Ranks 60-word speaker-turn passages (plus title/summary header passages) across `meetings`
+/// using stemmed + 1-edit fuzzy BM25 (`k1 = 1.2`, `b = 0.75`).
+priv fn meeting_search_library(
+    meetings: [LoadedMeeting],
+    query: str,
+    meeting_filter: Option<str>,
+    fuzzy: bool,
+    limit: u64,
+) -> Vec<MeetingSearchHit> {
+    let q_raw = meeting_echo_tokens(query)
+    if q_raw.len() == 0 || limit == 0 { return [] }
+    let q_stems: Vec<str> = []
+    for t in q_raw { q_stems.push(stem_search_token(t)) }
+
+    let passages: Vec<IndexedPassage> = []
+    let total_toks: u64 = 0
+
+    for m in meetings {
+        let include = match meeting_filter {
+            .Some(f) => f.len() == 0 || m.manifest.id == f || m.manifest.id.starts_with(f)
+            .None => true
+        }
+        if include {
+            let title = meeting_display_title(m.manifest)
+            let app_s = m.manifest.app ?? ""
+            let sum_s = match m.manifest.notes { .Some(n) => n.summary.clone(), .None => "" }
+            let hdr_txt = "${title} ${app_s} ${sum_s}".trim().clone()
+            let hdr_toks = meeting_echo_tokens(hdr_txt)
+            if hdr_toks.len() > 0 {
+                let hdr_stems: Vec<str> = []
+                for ht in hdr_toks { hdr_stems.push(stem_search_token(ht)) }
+                total_toks += hdr_toks.len()
+                passages.push(IndexedPassage {
+                    meeting_id: m.manifest.id.clone(),
+                    meeting_title: title.clone(),
+                    speaker_label: "Summary",
+                    start_ms: 0,
+                    end_ms: 0,
+                    snippet: format_single_line(hdr_txt, 140),
+                    raw_toks: move hdr_toks,
+                    stem_toks: move hdr_stems,
+                })
+            }
+
+            let coalesced = coalesce_meeting_turns_with(
+                m.manifest,
+                m.lines.view_of(),
+                MeetingTurnOptions { max_words: .Some(MEETING_PASSAGE_WORDS), max_chars: .None },
+            )
+            for turn in coalesced.turns {
+                let rtoks = meeting_echo_tokens(turn.text)
+                if rtoks.len() > 0 {
+                    let stoks: Vec<str> = []
+                    for rt in rtoks { stoks.push(stem_search_token(rt)) }
+                    total_toks += rtoks.len()
+                    passages.push(IndexedPassage {
+                        meeting_id: m.manifest.id.clone(),
+                        meeting_title: title.clone(),
+                        speaker_label: turn.label.clone(),
+                        start_ms: turn.start_ms,
+                        end_ms: turn.end_ms,
+                        snippet: format_single_line(turn.text, 160),
+                        raw_toks: move rtoks,
+                        stem_toks: move stoks,
+                    })
+                }
+            }
+        }
+    }
+
+    let n_docs = passages.len()
+    if n_docs == 0 { return [] }
+    let avg_dl = if total_toks > 0 { total_toks.to_f32() / n_docs.to_f32() } else { 1.0 }
+
+    let dfs: Vec<u64> = Vec.with_capacity(q_raw.len())
+    for qi in 0..q_raw.len() {
+        let df: u64 = 0
+        for p in passages {
+            let hit = for ti in 0..p.raw_toks.len() {
+                if query_token_matches(q_raw.view_of(), q_stems.view_of(), qi, p.raw_toks.view_of(), p.stem_toks.view_of(), ti, fuzzy) {
+                    break true
+                }
+            } else {
+                false
+            }
+            if hit { df += 1 }
+        }
+        dfs.push(df)
+    }
+
+    let hits: Vec<MeetingSearchHit> = []
+    let k1: f32 = 1.2
+    let b_param: f32 = 0.75
+    for p in passages {
+        let dl = p.raw_toks.len().to_f32()
+        let score: f32 = 0.0
+        for qi in 0..q_raw.len() {
+            let tf: u64 = 0
+            for ti in 0..p.raw_toks.len() {
+                if query_token_matches(q_raw.view_of(), q_stems.view_of(), qi, p.raw_toks.view_of(), p.stem_toks.view_of(), ti, fuzzy) {
+                    tf += 1
+                }
+            }
+            if tf > 0 {
+                let df_f = dfs[qi].to_f32()
+                let idf = std.f64.ln(1.0 + (n_docs.to_f64() - df_f.to_f64() + 0.5) / (df_f.to_f64() + 0.5)).to_f32()
+                let tf_f = tf.to_f32()
+                let numer = tf_f * (k1 + 1.0)
+                let denom = tf_f + k1 * (1.0 - b_param + b_param * (dl / avg_dl))
+                score += idf * (numer / denom)
+            }
+        }
+        if score > 0.0 {
+            hits.push(MeetingSearchHit {
+                meeting_id: p.meeting_id.clone(),
+                meeting_title: p.meeting_title.clone(),
+                speaker_label: p.speaker_label.clone(),
+                start_ms: p.start_ms,
+                end_ms: p.end_ms,
+                score_x1000: std.f32.floor(score * 1_000.0 + 0.5).to_i64(),
+                snippet: p.snippet.clone(),
+            })
+        }
+    }
+
+    let nh = hits.len()
+    for i in 1..nh {
+        let j = i
+        while j > 0 {
+            let left = hits[j - 1]
+            let right = hits[j]
+            let better = right.score_x1000 > left.score_x1000
+                || (right.score_x1000 == left.score_x1000 && right.meeting_id > left.meeting_id)
+            if !better { break }
+            let l_copy = hits[j - 1].clone()
+            hits[j - 1] = hits[j].clone()
+            hits[j] = l_copy
+            j -= 1
+        }
+    }
+    if hits.len() <= limit { return hits }
+    let capped = Vec.with_capacity<MeetingSearchHit>(limit)
+    for i in 0..limit { capped.push(hits[i].clone()) }
+    capped
+}

@@ -1,0 +1,286 @@
+/// The guide's keyboard: a deck of keys that light up while they are used, sink while they are
+/// down, and melt away around the voice pill once talking takes over.
+namespace hex
+
+priv const ONB_DECK_W: f32 = 472.0
+priv const ONB_DECK_H: f32 = 172.0
+priv const KEYS_X: f32 = 10.5
+priv const KEY_GAP: f32 = 3.5
+priv const KEY_PITCH: f32 = 31.344828
+priv const KEY_H: f32 = 27.4
+priv const ROW_UNITS: f32 = 14.5
+
+/// Keys the timeline never names; the rest are listed beside it.
+priv const ONB_KEY_FN: u8 = 3u8
+priv const ONB_KEY_CONTROL: u8 = 4u8
+priv const ONB_KEY_OPTION: u8 = 5u8
+priv const ONB_KEY_COMMAND: u8 = 6u8
+priv const ONB_KEY_SHIFT_RIGHT: u8 = 7u8
+priv const ONB_KEY_COMMAND_RIGHT: u8 = 10u8
+priv const ONB_KEY_OPTION_RIGHT: u8 = 11u8
+priv const KEY_UP: u8 = 14u8
+priv const KEY_DOWN: u8 = 15u8
+
+/// Where a key's legend goes: in the middle, or as a word in a bottom corner.
+@derive(Copy, Eq)
+priv enum OnbLegend { Mid, Left, Right }
+
+priv struct OnbCap {
+    id: u8
+    units: f32
+    legend: str
+    at: OnbLegend = .Mid
+}
+
+priv const ONB_CAPS: [OnbCap; 63] = [
+    OnbCap { id: '`', units: 1.0, legend: "`" }, OnbCap { id: '1', units: 1.0, legend: "1" },
+    OnbCap { id: '2', units: 1.0, legend: "2" }, OnbCap { id: '3', units: 1.0, legend: "3" },
+    OnbCap { id: '4', units: 1.0, legend: "4" }, OnbCap { id: '5', units: 1.0, legend: "5" },
+    OnbCap { id: '6', units: 1.0, legend: "6" }, OnbCap { id: '7', units: 1.0, legend: "7" },
+    OnbCap { id: '8', units: 1.0, legend: "8" }, OnbCap { id: '9', units: 1.0, legend: "9" },
+    OnbCap { id: '0', units: 1.0, legend: "0" }, OnbCap { id: '-', units: 1.0, legend: "-" },
+    OnbCap { id: '=', units: 1.0, legend: "=" }, OnbCap { id: ONB_KEY_DELETE, units: 1.5, legend: "delete", at: .Right },
+    OnbCap { id: ONB_KEY_TAB, units: 1.5, legend: "tab", at: .Left }, OnbCap { id: 'Q', units: 1.0, legend: "Q" },
+    OnbCap { id: 'W', units: 1.0, legend: "W" }, OnbCap { id: 'E', units: 1.0, legend: "E" },
+    OnbCap { id: 'R', units: 1.0, legend: "R" }, OnbCap { id: 'T', units: 1.0, legend: "T" },
+    OnbCap { id: 'Y', units: 1.0, legend: "Y" }, OnbCap { id: 'U', units: 1.0, legend: "U" },
+    OnbCap { id: 'I', units: 1.0, legend: "I" }, OnbCap { id: 'O', units: 1.0, legend: "O" },
+    OnbCap { id: 'P', units: 1.0, legend: "P" }, OnbCap { id: '[', units: 1.0, legend: "[" },
+    OnbCap { id: ']', units: 1.0, legend: "]" }, OnbCap { id: '\\', units: 1.0, legend: "\\" },
+    OnbCap { id: ONB_KEY_CAPS, units: 1.75, legend: "caps", at: .Left }, OnbCap { id: 'A', units: 1.0, legend: "A" },
+    OnbCap { id: 'S', units: 1.0, legend: "S" }, OnbCap { id: 'D', units: 1.0, legend: "D" },
+    OnbCap { id: 'F', units: 1.0, legend: "F" }, OnbCap { id: 'G', units: 1.0, legend: "G" },
+    OnbCap { id: 'H', units: 1.0, legend: "H" }, OnbCap { id: 'J', units: 1.0, legend: "J" },
+    OnbCap { id: 'K', units: 1.0, legend: "K" }, OnbCap { id: 'L', units: 1.0, legend: "L" },
+    OnbCap { id: ';', units: 1.0, legend: ";" }, OnbCap { id: '\'', units: 1.0, legend: "'" },
+    OnbCap { id: ONB_KEY_RETURN, units: 1.75, legend: "return", at: .Right },
+    OnbCap { id: ONB_KEY_SHIFT, units: 2.25, legend: "shift", at: .Left }, OnbCap { id: 'Z', units: 1.0, legend: "Z" },
+    OnbCap { id: 'X', units: 1.0, legend: "X" }, OnbCap { id: 'C', units: 1.0, legend: "C" },
+    OnbCap { id: 'V', units: 1.0, legend: "V" }, OnbCap { id: 'B', units: 1.0, legend: "B" },
+    OnbCap { id: 'N', units: 1.0, legend: "N" }, OnbCap { id: 'M', units: 1.0, legend: "M" },
+    OnbCap { id: ',', units: 1.0, legend: "," }, OnbCap { id: '.', units: 1.0, legend: "." },
+    OnbCap { id: '/', units: 1.0, legend: "/" }, OnbCap { id: ONB_KEY_SHIFT_RIGHT, units: 2.25, legend: "shift", at: .Right },
+    OnbCap { id: ONB_KEY_FN, units: 1.0, legend: "fn", at: .Left }, OnbCap { id: ONB_KEY_CONTROL, units: 1.0, legend: "⌃" },
+    OnbCap { id: ONB_KEY_OPTION, units: 1.0, legend: "⌥" }, OnbCap { id: ONB_KEY_COMMAND, units: 1.25, legend: "⌘" },
+    OnbCap { id: ONB_KEY_SPACE, units: 5.0, legend: "" }, OnbCap { id: ONB_KEY_COMMAND_RIGHT, units: 1.25, legend: "⌘" },
+    OnbCap { id: ONB_KEY_OPTION_RIGHT, units: 1.0, legend: "⌥" }, OnbCap { id: 16u8, units: 1.0, legend: "←" },
+    OnbCap { id: KEY_UP, units: 1.0, legend: "▲" }, OnbCap { id: 17u8, units: 1.0, legend: "→" },
+]
+
+/// Platform-aware bottom-row layout for the drawn onboarding deck: Windows and Linux place
+/// `Ctrl | Fn | Win/Super | Alt | Space | Alt | Win/Super` (14.5 units total, keeping every key ID
+/// 1:1 with `onb_deck_keys` so `Left Alt` sits directly beside Space). macOS stays unchanged.
+priv fn onb_cap_for(cap: OnbCap, p: KeycapPlatform) -> OnbCap {
+    if p is .Mac { return OnbCap { id: cap.id, units: cap.units, legend: cap.legend.clone(), at: cap.at } }
+    let ctrl_u: f32 = if p is .Linux { 1.0 } else { 1.25 }
+    let super_u: f32 = if p is .Linux { 1.25 } else { 1.0 }
+    if cap.id == ONB_KEY_FN { return OnbCap { id: ONB_KEY_CONTROL, units: ctrl_u, legend: p.ctrl() } }
+    if cap.id == ONB_KEY_CONTROL { return OnbCap { id: ONB_KEY_FN, units: 1.0, legend: p.fn_cap() } }
+    if cap.id == ONB_KEY_OPTION { return OnbCap { id: ONB_KEY_COMMAND, units: super_u, legend: p.cmd() } }
+    if cap.id == ONB_KEY_COMMAND { return OnbCap { id: ONB_KEY_OPTION, units: 1.0, legend: p.opt() } }
+    if cap.id == ONB_KEY_COMMAND_RIGHT { return OnbCap { id: ONB_KEY_OPTION_RIGHT, units: 1.0, legend: p.opt() } }
+    if cap.id == ONB_KEY_OPTION_RIGHT { return OnbCap { id: ONB_KEY_COMMAND_RIGHT, units: 1.25, legend: p.cmd() } }
+    OnbCap { id: cap.id, units: cap.units, legend: cap.legend.clone(), at: cap.at }
+}
+
+/// Platform-aware legend for a key on the drawn onboarding deck (macOS stays unchanged).
+priv fn onb_cap_legend(cap: OnbCap, p: KeycapPlatform) -> str {
+    if p is .Mac { return cap.legend.clone() }
+    if cap.id == ONB_KEY_FN { return p.fn_cap() }
+    if cap.id == ONB_KEY_CONTROL { return p.ctrl() }
+    if cap.id == ONB_KEY_OPTION || cap.id == ONB_KEY_OPTION_RIGHT { return p.opt() }
+    if cap.id == ONB_KEY_COMMAND || cap.id == ONB_KEY_COMMAND_RIGHT { return p.cmd() }
+    if cap.id == ONB_KEY_RETURN { return "enter" }
+    cap.legend.clone()
+}
+
+/// The keys on the drawn deck that a shortcut holds down.
+priv fn onb_deck_keys(b: HotkeyBinding) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for cap in hotkey_keycaps(b) {
+        let right = cap.side is .Right
+        let id: u8 = if (cap.mask & (MOD_L_OPT | MOD_R_OPT)) != 0 {
+            if right { ONB_KEY_OPTION_RIGHT } else { ONB_KEY_OPTION }
+        } else if (cap.mask & (MOD_L_CMD | MOD_R_CMD)) != 0 {
+            if right { ONB_KEY_COMMAND_RIGHT } else { ONB_KEY_COMMAND }
+        } else if (cap.mask & (MOD_L_SHIFT | MOD_R_SHIFT)) != 0 {
+            if right { ONB_KEY_SHIFT_RIGHT } else { ONB_KEY_SHIFT }
+        } else if (cap.mask & (MOD_L_CTRL | MOD_R_CTRL)) != 0 {
+            ONB_KEY_CONTROL
+        } else if (cap.mask & MOD_FN) != 0 {
+            ONB_KEY_FN
+        } else if cap.label == "Space" {
+            ONB_KEY_SPACE
+        } else if cap.label.len() == 1 {
+            cap.label.byte(0)
+        } else {
+            0u8
+        }
+        if id != 0u8 { out.push(id) }
+    }
+    out
+}
+
+/// How the deck looks at a moment.
+priv struct OnbDeck {
+    /// How far the deck has risen into place, 0..1.
+    enter: f32 = 1.0
+    /// How brightly the resting keys show, 0..1.
+    level: f32 = 0.52
+    /// How far the keys around the voice pill have melted, 0..1.
+    hollow: f32 = 0.0
+    /// By key id: how far down it is and how warmly it glows.
+    depth: Vec<f32>
+    glow: Vec<f32>
+    /// The red of a return key hit by accident.
+    flash: f32 = 0.0
+}
+
+pub fn OnbDeck.new(level: f32) -> OnbDeck {
+    let depth: Vec<f32> = []
+    let glow: Vec<f32> = []
+    for _i in 0..128u64 {
+        depth.push(0.0)
+        glow.push(0.0)
+    }
+    OnbDeck { level, depth, glow }
+}
+
+/// `ink`, which may be see-through, laid on opaque `on`.
+@budget(max_heap_allocs: 0)
+priv fn baked(on: ui.Color, ink: ui.Color) -> ui.Color {
+    onb_over(on, color_with_alpha(ink, 1.0), ink.a)
+}
+
+/// How much of a key at strength `v` the eye should see.
+@budget(max_heap_allocs: 0)
+priv fn seen(dark: bool, v: f32) -> f32 {
+    let k = ui.clamp01(v)
+    if dark { k * k } else { 1.0 - (1.0 - k) * (1.0 - k) }
+}
+
+/// How much a key at (`x`, `y`) on the deck gives way to the voice pill in its pocket.
+@budget(max_heap_allocs: 0)
+priv fn in_pocket(x: f32, y: f32, w: f32, h: f32) -> f32 {
+    let dx = (x + w * 0.5 - 236.0) / 136.0
+    let dy = (y + h * 0.5 - 48.0) / 58.0
+    1.0 - onb_smooth((std.f32.sqrt(dx * dx + dy * dy) - 1.0) / 0.35)
+}
+
+/// The deck's own colors, before any light falls on them.
+priv struct OnbDeckColors {
+    page: ui.Color
+    deck: ui.Color
+    rim: ui.Color
+    well: ui.Color
+    cap: ui.Color
+    pressed: ui.Color
+    cap_rim: ui.Color
+    strong: ui.Color
+    ink: ui.Color
+}
+
+@budget(max_heap_allocs: 0)
+priv fn OnbDeckColors.of(c: OnbColors) -> OnbDeckColors {
+    let line = if c.dark { c.white } else { c.black }
+    let base = color_with_alpha(line, 0.102)
+    let strong = color_with_alpha(line, 0.2)
+    if c.dark {
+        return OnbDeckColors {
+            page: c.bg_deep
+            deck: color_lerp(c.layer_01, c.layer_02, 0.55)
+            rim: color_lerp(base, c.white, 0.05)
+            well: c.bg_deep
+            cap: color_lerp(c.surface_raised, c.layer_02, 0.32)
+            pressed: color_lerp(c.surface_raised, strong, 0.55)
+            cap_rim: color_lerp(c.border_weak, c.white, 0.05)
+            strong
+            ink: color_lerp(c.text, c.white, 0.18)
+        }
+    }
+    OnbDeckColors {
+        page: c.bg_deep
+        deck: color_lerp(c.layer_02, c.border_weak, 0.35)
+        rim: base
+        well: color_lerp(c.layer_02, base, 0.28)
+        cap: color_lerp(c.white, c.bg_base, 0.06)
+        pressed: color_lerp(c.layer_02, base, 0.6)
+        cap_rim: c.border_weak
+        strong
+        ink: color_lerp(c.text, c.muted, 0.15)
+    }
+}
+
+/// The deck with its top left at (`x`, `y`).
+priv fn draw_onb_deck(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPaint, x: f32, y: f32, deck: OnbDeck) {
+    let c = p.c
+    let k = OnbDeckColors.of(c)
+    let soft = p.softly()
+    let enter = ui.clamp01(deck.enter)
+    let vis = (0.12 + 0.88 * seen(c.dark, deck.level)) * enter
+    let body = ui.Rect.new(x, y, ONB_DECK_W, ONB_DECK_H)
+    onb_shadow(mut fb, soft, ui.Rect.new(x + 2.0, y + 2.0, body.w - 4.0, body.h - 4.0), 13.0, 6.0 * enter, 18.0, if c.dark { 0.42 * vis } else { 0.0 })
+    let deck_fill = color_lerp(k.page, k.deck, vis)
+    onb_box(mut fb, soft, body, 15.0, deck_fill, 0.5, baked(deck_fill, color_lerp(k.page, k.rim, vis)))
+    let well = baked(deck_fill, color_lerp(k.page, k.well, vis))
+    onb_fill(mut fb, soft, ui.Rect.new(x + 7.0, y + 7.0, body.w - 14.0, body.h - 14.0), 8.0, well)
+    let row: u64 = 0
+    let units: f32 = 0.0
+    let kp = KeycapPlatform.current()
+    for raw_cap in ONB_CAPS {
+        let cap = onb_cap_for(raw_cap, kp)
+        let r = ui.Rect.new(KEYS_X + units * KEY_PITCH, KEYS_X + row.to_f32() * (KEY_H + KEY_GAP), cap.units * KEY_PITCH - KEY_GAP, KEY_H)
+        if cap.id == KEY_UP {
+            draw_deck_key(mut fb, mut tb, p, k, x, y, ui.Rect.new(r.x, r.y, r.w, 12.7), cap, deck, well)
+            draw_deck_key(mut fb, mut tb, p, k, x, y, ui.Rect.new(r.x, r.y + 14.7, r.w, 12.7), OnbCap { id: KEY_DOWN, units: 1.0, legend: "▼" }, deck, well)
+        } else {
+            draw_deck_key(mut fb, mut tb, p, k, x, y, r, cap, deck, well)
+        }
+        units += cap.units
+        if units >= ROW_UNITS - 0.01 {
+            units = 0.0
+            row += 1
+        }
+    }
+}
+
+priv fn draw_deck_key(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPaint, k: OnbDeckColors, x: f32, y: f32, r: ui.Rect, cap: OnbCap, deck: OnbDeck, well: ui.Color) {
+    let c = p.c
+    // The deck lights up from its top left corner.
+    let along = ui.clamp01(r.x / ONB_DECK_W * 0.72 + r.y / ONB_DECK_H * 0.28)
+    let rise = if deck.enter >= 0.999 { 1.0 } else { onb_smooth(deck.enter * 1.32 - along * 0.32) }
+    let down = ui.clamp01(deck.depth[cap.id.to_u64()])
+    let lit = ui.clamp01(deck.glow[cap.id.to_u64()])
+    let red = if cap.id == ONB_KEY_RETURN { ui.clamp01(deck.flash) } else { 0.0 }
+    let base = ui.clamp01(deck.level) * (1.0 - deck.hollow * in_pocket(r.x, r.y, r.w, r.h))
+    let vis = seen(c.dark, hex_dsp.f32_max(base + (1.0 - base) * lit, red)) * rise
+    let at = ui.Rect.new(x + r.x, y + r.y + 2.2 * down + (1.0 - rise) * 1.5, r.w, r.h)
+    let warm = color_lerp(c.ember, c.white, if c.dark { 0.3 } else { 0.42 })
+    if red > 0.02 { onb_halo(mut fb, p, at, 5.0, 10.0, well, c.danger, 0.35 * red * rise) }
+    if lit > 0.02 { onb_halo(mut fb, p, ui.Rect.new(at.x - 0.5, at.y + 0.5, at.w + 1.0, at.h + 1.0), 5.5, 12.0, well, warm, (if c.dark { 0.42 } else { 0.28 }) * lit * rise) }
+    if vis <= 0.003 { return }
+    let face = color_lerp(color_lerp(k.cap, k.pressed, down), warm, lit * (if c.dark { 0.72 } else { 0.62 }))
+    let fill = baked(well, color_lerp(k.page, color_lerp(face, color_lerp(c.bg_deep, c.danger, 0.3), red), vis))
+    let edge = color_lerp(color_lerp(color_lerp(k.cap_rim, k.strong, down), warm, lit * 0.82), c.danger, red)
+    let q = p.up(1)
+    let radius: f32 = if r.h < 20.0 { 3.5 } else { 5.0 }
+    onb_box(mut fb, q.softly(), at, radius, fill, 0.5, baked(fill, color_lerp(k.page, edge, vis)))
+    let sheen = (if c.dark { 0.06 } else { 0.55 }) * (1.0 - 0.6 * down) * vis
+    onb_fill(mut fb, q, ui.Rect.new(at.x + radius * 0.7, at.y + 0.5, at.w - radius * 1.4, 0.5), 0.0, onb_over(fill, c.white, sheen))
+    let legend = onb_cap_legend(cap, KeycapPlatform.current())
+    if legend.len() == 0 { return }
+    let ink = color_lerp(color_lerp(color_lerp(k.ink, c.text_strong, down), if c.dark { c.bg_deep } else { c.text_strong }, lit * 0.88), c.danger, red)
+    let shown = color_lerp(k.page, ink, vis)
+    if !(cap.at is .Mid) {
+        let w = onb_text_w(legend, ONB_KEY_WORD)
+        let lx = if cap.at is .Left { at.x + 4.5 } else { at.x + at.w - 4.5 - w }
+        onb_text(mut fb, mut tb, q, lx, at.y + at.h - 13.0, legend, ONB_KEY_WORD, shown)
+        return
+    }
+    let modifier = cap.id == ONB_KEY_FN || cap.id == ONB_KEY_CONTROL || cap.id == ONB_KEY_OPTION || cap.id == ONB_KEY_COMMAND || cap.id == ONB_KEY_COMMAND_RIGHT || cap.id == ONB_KEY_OPTION_RIGHT
+    let word_mod = modifier && glyph_count(legend) > 1
+    let size: f32 = if r.h < 20.0 { 6.8 } else if word_mod { ONB_KEY_WORD.size } else if modifier { 12.0 } else { 11.2 }
+    let font = if word_mod { ONB_KEY_WORD } else if lit > 0.2 { ONB_KEY_LETTER_LIT } else { ONB_KEY_LETTER }
+    let line = size + 2.0
+    onb_text_in(mut fb, mut tb, q, ui.Rect.new(at.x, at.y + (at.h - line) * 0.5, at.w, line), legend, font, size, TEXT_ALIGN_CENTER, shown)
+}

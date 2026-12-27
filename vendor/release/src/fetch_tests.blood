@@ -1,0 +1,164 @@
+namespace release
+
+priv fn write_text(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out = Vec.with_capacity<u8>(text.len())
+    for i in 0..text.len() { out.push(text.byte(i)) }
+    std.sys.Fs.write(path, out)?
+}
+
+priv fn has_arg(args: Vec<str>, flag: str) -> bool {
+    for a in args {
+        if a == flag { return true }
+    }
+    false
+}
+
+priv fn arg_value(args: Vec<str>, flag: str) -> Option<str> {
+    if args.len() < 2 { return .None }
+    for i in 0..args.len() - 1 {
+        if args[i] == flag { return .Some(args[i + 1].clone()) }
+    }
+    .None
+}
+
+/// Substitute `std.sys.Process` so fetch/download tests run with zero network.
+priv layer ReleaseFixture: std.sys.Process needs { std.sys.Fs } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let refused = std.sys.Output { status: .Code { code: 1 }, stdout: "", stderr: "" }
+        let args = cmd.args
+        if cmd.program == "/usr/bin/curl" {
+            if args.len() < 4 || args[0] != "--disable" { return refused }
+            let .Some(dest) = arg_value(args, "--output") else { return refused }
+            let .Some(ua) = arg_value(args, "--user-agent") else { return refused }
+            if ua != "acme/dev/1.0.0" && ua != "acme/stable/1.0.0" { return refused }
+            let url = args[args.len() - 1]
+            if url == "https://anoma.ly/release/acme/desktop/dev.json" {
+                if arg_value(args, "--proto") != .Some("=https") { return refused }
+                if arg_value(args, "--proto-redir") != .Some("=https") { return refused }
+                write_text(dest, fixture_document(3, DIGEST_ABC))?
+            } else if url == "https://updates.example.com/acme/desktop/dev.json" {
+                write_text(dest, fixture_document_at("", "acme", 3, DIGEST_ABC))?
+            } else if url == "http://127.0.0.1:8080/release/acme/desktop/dev.json" {
+                if arg_value(args, "--proto") != .Some("=http") { return refused }
+                if arg_value(args, "--max-redirs") != .Some("0") { return refused }
+                if has_arg(args, "--location") { return refused }
+                write_text(dest, fixture_document(3, DIGEST_ABC))?
+            } else if url == "https://anoma.ly/release/acme/desktop/stable.json" {
+                return std.sys.Output { status: .Code { code: 0 }, stdout: "302", stderr: "" }
+            } else if url.starts_with("https://anoma.ly/release/acme/files/") && url.ends_with("/Acme.zip") {
+                let bytes = build_zip(bundle_zip_specs(TEST_BUNDLE_NAME, TEST_BUNDLE_ID, "2.0.0", false))
+                let vec: Vec<u8> = []
+                for i in 0..bytes.len() { vec.push(bytes.view_of()[i]) }
+                std.sys.Fs.write(dest, vec)?
+            } else {
+                return refused
+            }
+            return std.sys.Output { status: .Code { code: 0 }, stdout: "200", stderr: "" }
+        }
+        // Delegate plutil/ditto/codesign to the local XML/ZIP/signature fixture helpers.
+        if cmd.program == "/usr/bin/plutil" && args.len() >= 10 && args[0] == "-extract" {
+            let xml = std.sys.Fs.read_text(args[args.len() - 1]) ?? return refused
+            let .Some(val) = extract_plist_xml(xml, args[1]) else { return refused }
+            return std.sys.Output { status: .Code { code: 0 }, stdout: val, stderr: "" }
+        }
+        if cmd.program == "/usr/bin/ditto" && args.len() == 5 && args[0] == "-x" && args[1] == "-k" {
+            unpack_stored_zip(args[3], args[4]) ?? return refused
+            return std.sys.Output { status: .Code { code: 0 }, stdout: "", stderr: "" }
+        }
+        if cmd.program == "/usr/bin/codesign" && args.len() >= 1 {
+            let bundle = args[args.len() - 1]
+            let marker = std.sys.Fs.read_text("$bundle/Contents/MacOS/Acme") ?? return refused
+            if marker != "2.0.0" { return refused }
+            return std.sys.Output { status: .Code { code: 0 }, stdout: "", stderr: "" }
+        }
+        refused
+    }
+    fn self_path() -> str fails { std.sys.IoError } { fail std.sys.io(.Invalid, "") }
+    fn pid() -> u32 { 1 }
+    fn kill(_pid: u64, _sig: i32) fails { std.os.Errno } { fail std.os.Errno { code: std.os.EINVAL } }
+    fn ignore_sigpipe() {}
+    fn exit(_code: u8) {}
+}
+
+test "manifest_url and Download.url enforce configured origin, base_path, and identity" {
+    let cfg = test_config()
+    cfg.base_url = "https://anoma.ly/release/"
+    assert (manifest_url(cfg) ?? "") == "https://anoma.ly/release/acme/desktop/dev.json"
+
+    let custom = test_config()
+    custom.base_url = "https://updates.example.com/"
+    assert (manifest_url(custom) ?? "") == "https://updates.example.com/acme/desktop/dev.json"
+
+    let doc = fixture_document(3, DIGEST_ABC)
+    let .Install { download, .. } = decide_with(cfg, doc, running()) else { assert false; return }
+    assert (download.url(cfg) ?? "") == "https://anoma.ly/release/acme/files/$DIGEST_ABC/Acme.zip"
+    assert (try download.url(custom)) is .Err(.WrongTarget)
+
+    let foreign = test_config()
+    foreign.app = "other"
+    assert (try download.url(foreign)) is .Err(.WrongTarget)
+
+    let bad = test_config()
+    bad.channel = "../../other"
+    assert (try manifest_url(bad)) is .Err(.Malformed)
+}
+
+test "fetch_decision pins HTTPS, custom base_url, loopback-only HTTP, and cleans scratch" {
+    provide { std.sys.SystemEnv, std.sys.FsSys, std.os.Libc, std.sys.Random.Live,
+        std.sys.SystemFs, ReleaseFixture } {
+        let dir = scratch() ?? { assert false; return }
+        defer { let _ = try std.os.remove_all(dir) }
+        let cfg = test_config()
+        let result = fetch_decision(cfg, running(), dir) ?? { assert false; return }
+        let .Install { download, .. } = result else { assert false; return }
+        assert (download.url(cfg) ?? "") == "https://anoma.ly/release/acme/files/$DIGEST_ABC/Acme.zip"
+
+        let stable = test_config()
+        stable.channel = "stable"
+        assert (try fetch_decision(stable, running(), dir)) is .Err(.Download)
+
+        let root_cfg = test_config()
+        root_cfg.base_url = "https://updates.example.com"
+        let root_res = fetch_decision(root_cfg, running(), dir) ?? { assert false; return }
+        let .Install { download: root_dl, .. } = root_res else { assert false; return }
+        assert (root_dl.url(root_cfg) ?? "") == "https://updates.example.com/acme/files/$DIGEST_ABC/Acme.zip"
+
+        let loop_cfg = test_config()
+        loop_cfg.base_url = "http://127.0.0.1:8080/release"
+        assert (try fetch_decision(loop_cfg, running(), dir)) is .Err(.Malformed)
+        loop_cfg.allow_insecure_loopback = true
+        assert (try fetch_decision(loop_cfg, running(), dir)) is .Ok(.Install { .. })
+
+        let items = std.sys.Fs.list(dir) ?? { assert false; return }
+        assert items.len() == 0u64
+    }
+}
+
+test "download_and_stage downloads, verifies, stages, and removes transfer scratch" {
+    provide { std.sys.SystemEnv, std.sys.FsSys, std.os.Libc, std.sys.Random.Live,
+        std.sys.SystemFs, ReleaseFixture } {
+        let dir = scratch() ?? { assert false; return }
+        defer { let _ = try std.os.remove_all(dir) }
+        let dl_scratch = "$dir/dl"
+        std.sys.Fs.make_dir_all(dl_scratch) ?? { assert false; return }
+        let installed = fixture_bundle(dir, TEST_BUNDLE_NAME, TEST_BUNDLE_ID, "1.0.0") ?? {
+            assert false
+            return
+        }
+        let zip_bytes = build_zip(bundle_zip_specs(TEST_BUNDLE_NAME, TEST_BUNDLE_ID, "2.0.0", false))
+        let digest = std.enc.hex_32(std.crypto.sha256(zip_bytes.view_of()))
+        let cfg = test_config()
+        let doc = fixture_document(zip_bytes.len(), digest)
+        let .Install { download, .. } = decide_with(cfg, doc, running()) else { assert false; return }
+        let stage = download_and_stage(cfg, download, installed, dl_scratch) ?? {
+            assert false
+            return
+        }
+        assert stage.version() == "2.0.0"
+        assert stage.bundle_name() == TEST_BUNDLE_NAME
+        assert stage.sha256() == digest
+        assert (try discard(move stage)) is .Ok(_)
+        let leftover = std.sys.Fs.list(dl_scratch) ?? { assert false; return }
+        assert leftover.len() == 0u64
+    }
+}

@@ -1,0 +1,11 @@
+/// Pure-Blood Windows multi-size `.ico` generator (replaces `tools/icon/build-win-icons.py`).
+Package {
+    name: "win_icons"
+    entry: "win_icons.main"
+    caps: [.Fs, .Stdio, .Env]
+    test_caps: [.Fs, .Stdio, .Env]
+    ffi: Ffi {}
+    batches: [
+        Batch { name: "win_icons", include: ["tools/icon/*.blood"] }
+    ]
+}

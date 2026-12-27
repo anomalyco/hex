@@ -1,0 +1,151 @@
+/// Metal parameters for shaders/hex_hud.metal. The standard quad constructor
+/// owns radii, clip, premultiplication and continuous-corner flags.
+namespace hex
+
+priv const QUAD_INSET_GLASS: u32 = 7
+
+priv fn hud_params(x: f32, y: f32, z: f32, w: f32) -> simd<f16, 4> {
+    std.simd.f16x4.from_array([x.to_f16(), y.to_f16(), z.to_f16(), w.to_f16()])
+}
+
+priv fn optical_quad(rect: ui.Rect, clip: ui.Rect, kind: u32, pal: Palette) -> ui.engine.QuadInst {
+    let radius = (if rect.w < rect.h { rect.w } else { rect.h }) * 0.5
+    ui.engine.quad(rect, clip, kind, ui.engine.QUAD_SQUIRCLE, radius, 0.0, ui.Color.clear(),
+        color_with_alpha(pal.pill_rim, 1.0), 0.0, 0.0, 0.0, 1.0)
+}
+
+/// Liquid Glass rim materials rendered by QUAD_INSET_GLASS (`shadow.z`).
+priv const GLASS_OBSIDIAN_CLEAN: u32 = 5
+priv const GLASS_ACTIONS: u32 = 60
+
+/// Live Words Liquid Glass rim materials shared by `shaders/hex_hud.metal` and `shaders/hex_hud.hlsl`.
+@derive(Copy, Eq, Show)
+pub enum LiveWordsRim {
+    Sanguine
+    Garnet
+    Flare
+    Pearl
+    Split
+    Prism
+}
+
+@budget(max_heap_allocs: 0)
+pub fn LiveWordsRim.default() -> LiveWordsRim {
+    LiveWordsRim.Sanguine
+}
+
+@budget(max_heap_allocs: 0)
+pub fn LiveWordsRim.material(r: LiveWordsRim) -> u32 {
+    match r {
+        LiveWordsRim.Sanguine => 49
+        LiveWordsRim.Garnet => 48
+        LiveWordsRim.Flare => 50
+        LiveWordsRim.Pearl => 27
+        LiveWordsRim.Split => 46
+        LiveWordsRim.Prism => 47
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn LiveWordsRim.slug(r: LiveWordsRim) -> str {
+    match r {
+        LiveWordsRim.Sanguine => "sanguine"
+        LiveWordsRim.Garnet => "garnet"
+        LiveWordsRim.Flare => "flare"
+        LiveWordsRim.Pearl => "pearl"
+        LiveWordsRim.Split => "split"
+        LiveWordsRim.Prism => "prism"
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn LiveWordsRim.label(r: LiveWordsRim) -> str {
+    match r {
+        LiveWordsRim.Sanguine => "Sanguine"
+        LiveWordsRim.Garnet => "Garnet"
+        LiveWordsRim.Flare => "Flare"
+        LiveWordsRim.Pearl => "Pearl"
+        LiveWordsRim.Split => "Split"
+        LiveWordsRim.Prism => "Prism"
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rim_is_ascii_space(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rim_eq_ascii_ci(s: str, lo: u64, hi: u64, lower_target: str) -> bool {
+    if hi - lo != lower_target.len() { return false }
+    for i in 0..lower_target.len() {
+        let b = s.byte(lo + i)
+        let c = if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+        if c != lower_target.byte(i) { return false }
+    }
+    true
+}
+
+@budget(max_heap_allocs: 0)
+pub fn LiveWordsRim.from_slug(raw: str) -> Option<LiveWordsRim> {
+    let lo: u64 = 0
+    let hi: u64 = raw.len()
+    while lo < hi && rim_is_ascii_space(raw.byte(lo)) { lo += 1 }
+    while hi > lo && rim_is_ascii_space(raw.byte(hi - 1)) { hi -= 1 }
+    if rim_eq_ascii_ci(raw, lo, hi, "sanguine") { .Some(LiveWordsRim.Sanguine) }
+    else if rim_eq_ascii_ci(raw, lo, hi, "garnet") { .Some(LiveWordsRim.Garnet) }
+    else if rim_eq_ascii_ci(raw, lo, hi, "flare") { .Some(LiveWordsRim.Flare) }
+    else if rim_eq_ascii_ci(raw, lo, hi, "pearl") { .Some(LiveWordsRim.Pearl) }
+    else if rim_eq_ascii_ci(raw, lo, hi, "split") { .Some(LiveWordsRim.Split) }
+    else if rim_eq_ascii_ci(raw, lo, hi, "prism") { .Some(LiveWordsRim.Prism) }
+    else { .None }
+}
+
+/// Directional Fresnel catchlights, inner rim glow, meniscus and contact hairline for one
+/// glass `material`. `zoom` scales optical widths with the pill (1.0 = a 30 pt HUD pill).
+priv fn glass_material(
+    rect: ui.Rect,
+    clip: ui.Rect,
+    material: u32,
+    voice: f32,
+    phase: f32,
+    zoom: f32,
+    alpha: f32,
+    pal: Palette,
+) -> ui.engine.QuadInst {
+    glass_material_pulsed(rect, clip, material, voice, 0.0, phase, zoom, alpha, pal)
+}
+
+/// Extended glass material carrying both smooth vocal body `voice` and fast syllable onset `pulse`.
+priv fn glass_material_pulsed(
+    rect: ui.Rect,
+    clip: ui.Rect,
+    material: u32,
+    voice: f32,
+    pulse: f32,
+    phase: f32,
+    zoom: f32,
+    alpha: f32,
+    pal: Palette,
+) -> ui.engine.QuadInst {
+    glass_material_orb(rect, clip, material, voice, pulse, phase, 0.0, zoom, alpha, pal)
+}
+
+/// Momentum-conserving Orb -> Rim Arc glass material (`phase` = continuous orbital angle, `dock_t` = 0..1 landing).
+priv fn glass_material_orb(
+    rect: ui.Rect,
+    clip: ui.Rect,
+    material: u32,
+    voice: f32,
+    pulse: f32,
+    phase: f32,
+    dock_t: f32,
+    zoom: f32,
+    alpha: f32,
+    pal: Palette,
+) -> ui.engine.QuadInst {
+    let q = optical_quad(rect, clip, QUAD_INSET_GLASS, pal)
+    q.border = hud_params(phase, pulse, zoom, dock_t)
+    q.shadow = hud_params(alpha, 1.0, material.to_f32(), voice)
+    q
+}

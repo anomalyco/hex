@@ -1,0 +1,84 @@
+/// What the first-run guide keeps between launches: the step it was left on and whether it was
+/// finished, and from those whether to open it at launch; also the practice's best score.
+namespace hex
+
+priv const ONBOARDING_KEY_STEP: str = "onboarding_step"
+priv const ONBOARDING_KEY_DONE: str = "onboarding_done"
+/// The most messages burned in one go of the practice.
+priv const ONBOARDING_KEY_BEST: str = "onboarding_best"
+
+/// Inputs governing whether onboarding auto-opens at launch.
+@derive(Copy, Eq, Show)
+priv struct OnboardingLaunchInputs {
+    first_launch: bool
+    first_launch_done: bool
+    onboarding_done: bool
+    saved_step: Option<OnboardingStep>
+    no_model: bool = false
+    has_model: bool = false
+    perms: PermissionsSnap = PermissionsSnap {}
+}
+
+/// Decides whether to open onboarding on launch and which step to show.
+/// Never ambushes an existing user (`first_launch_done = true` or prior settings)
+/// unless they are resuming an unfinished saved `onboarding_step`.
+@budget(max_heap_allocs: 0)
+priv fn onboarding_launch_step(inp: OnboardingLaunchInputs) -> Option<OnboardingStep> {
+    if inp.onboarding_done {
+        return .None
+    }
+    if inp.saved_step is .Some(step) {
+        return .Some(step)
+    }
+    if inp.first_launch && !inp.first_launch_done {
+        return .Some(.Welcome)
+    }
+    .None
+}
+
+priv fn onboarding_load_saved_step(mut db: bsqlite.Database) -> Option<OnboardingStep> needs { std.sys.Fs } {
+    match load_text_setting(mut db, ONBOARDING_KEY_STEP) {
+        .Some(raw) => OnboardingStep.from_slug(raw)
+        .None => .None
+    }
+}
+
+priv fn onboarding_load_launch_step(mut db: bsqlite.Database, policy: LaunchWindowPolicy) -> Option<OnboardingStep> needs { std.sys.Fs } {
+    let first_launch_done = load_bool_setting(mut db, "first_launch_done", false)
+    let onboarding_done = load_bool_setting(mut db, ONBOARDING_KEY_DONE, false)
+    let saved_step = onboarding_load_saved_step(mut db)
+    onboarding_launch_step(OnboardingLaunchInputs {
+        first_launch: policy.first_launch,
+        first_launch_done,
+        onboarding_done,
+        saved_step,
+        no_model: policy.no_model,
+        has_model: policy.has_model,
+        perms: policy.perms,
+    })
+}
+
+priv fn onboarding_save_step(mut db: bsqlite.Database, step: OnboardingStep) needs { std.sys.Fs } {
+    save_setting_quiet(mut db, ONBOARDING_KEY_DONE, "0")
+    save_setting_quiet(mut db, ONBOARDING_KEY_STEP, step.slug())
+}
+
+priv fn onboarding_save_done(mut db: bsqlite.Database) needs { std.sys.Fs } {
+    save_setting_quiet(mut db, ONBOARDING_KEY_DONE, "1")
+    save_setting_quiet(mut db, ONBOARDING_KEY_STEP, "")
+    save_setting_quiet(mut db, "first_launch_done", "1")
+}
+
+priv fn onboarding_save_reset(mut db: bsqlite.Database) needs { std.sys.Fs } {
+    save_setting_quiet(mut db, ONBOARDING_KEY_DONE, "0")
+    save_setting_quiet(mut db, ONBOARDING_KEY_STEP, OnboardingStep.Welcome.slug())
+}
+
+priv fn onboarding_load_best(mut db: bsqlite.Database) -> u64 needs { std.sys.Fs } {
+    let .Some(raw) = load_text_setting(mut db, ONBOARDING_KEY_BEST) else { return 0 }
+    (try std.num.parse_u64(raw.trim())).ok() ?? 0
+}
+
+priv fn onboarding_save_best(mut db: bsqlite.Database, best: u64) needs { std.sys.Fs } {
+    save_setting_quiet(mut db, ONBOARDING_KEY_BEST, "${best}")
+}

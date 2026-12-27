@@ -1,0 +1,109 @@
+/// Pure-Blood spoken formatting commands, voice actions (`scratch that`), and user-defined snippets.
+namespace hex
+
+priv struct VoiceSnippet {
+    trigger: str
+    expansion: str
+}
+
+@derive(Eq, Show)
+priv enum VoiceAction {
+    Dictate { text: str }
+    /// User spoke standalone `"scratch that"` / `"undo last"` to retract the last dictation.
+    ScratchLast
+}
+
+/// Uses the same escaped fields as replacements; a leading tilde is literal here.
+priv fn parse_snippets_setting(raw: str) -> Vec<VoiceSnippet> {
+    let out: Vec<VoiceSnippet> = []
+    let start: u64 = 0
+    while next_rule_pair(raw, mut start) is .Some((trigger, expansion)) {
+        if expansion.len() > 0 { out.push(VoiceSnippet { trigger, expansion }) }
+    }
+    out
+}
+
+priv fn serialize_snippets_setting(snippets: [VoiceSnippet]) -> str {
+    let out = ""
+    for s in snippets {
+        let t = escape_rule_field(s.trigger)
+        let e = escape_rule_field(s.expansion)
+        if t.len() == 0 || e.len() == 0 { continue }
+        if out.len() > 0 { out.push("\n") }
+        out.push("${t}=>${e}")
+    }
+    out
+}
+
+priv fn strip_trailing_punct_lower(s: str) -> str {
+    let t = std.text.lower(s.trim())
+    while t.len() > 0 {
+        let b = t.byte(t.len() - 1)
+        if b == '.' || b == '!' || b == '?' || b == ',' {
+            t = t[0..(t.len() - 1)].trim().clone()
+        } else {
+            break
+        }
+    }
+    t
+}
+
+/// Replaces whole-phrase occurrences (case-insensitive ASCII) of `phrase` with `repl`.
+priv fn replace_phrase_ci(input: str, phrase: str, repl: str) -> str {
+    if input.len() < phrase.len() || phrase.len() == 0 { return input.clone() }
+    let src = std.bytes.of_str(input)
+    let find = std.bytes.of_str(phrase)
+    let rep = std.bytes.of_str(repl)
+    let max_hits = src.len() / find.len() + 1
+    let cap = src.len() + max_hits * (rep.len() + 2)
+    provide { Arena } {
+        let out: [u8] = std.slice.new<u8>(cap, 0u8)
+        let n = hex_dsp.text_replace_literal(src.view_of(), find.view_of(), rep.view_of(), true, mut out)
+        if n < 0 { return input.clone() }
+        let v = Vec.with_capacity<u8>(n.to_u64())
+        for i in 0..n.to_u64() { v.push(out[i]) }
+        try { std.text.from_utf8(v)? } catch { Malformed { .. } => input.clone() }
+    }
+}
+
+/// Applies spoken commands (`scratch that`, `new line`, `new paragraph`) and user snippets,
+/// strictly preserving any leading continuation space prepended by `apply_continuation`.
+priv fn apply_voice_commands_and_snippets(
+    input: str,
+    snippets: [VoiceSnippet],
+    commands_enabled: bool,
+) -> VoiceAction {
+    let had_lead_space = input.len() > 0 && input.byte(0) == ' '
+    let trimmed = input.trim()
+    if trimmed.len() == 0 { return .Dictate { text: "" } }
+
+    let norm_cmd = strip_trailing_punct_lower(trimmed)
+    if commands_enabled && (norm_cmd == "scratch that" || norm_cmd == "undo last dictation") {
+        return .ScratchLast
+    }
+
+    // Exact whole-utterance snippet trigger match (e.g. "my email" -> "kit@example.com").
+    for sn in snippets {
+        if norm_cmd == strip_trailing_punct_lower(sn.trigger) {
+            let exp = if had_lead_space { " ${sn.expansion}" } else { sn.expansion.clone() }
+            return .Dictate { text: exp }
+        }
+    }
+
+    // "newline" is also an ordinary noun in prose; reserve it for standalone commands.
+    if commands_enabled && norm_cmd == "newline" { return .Dictate { text: "\n" } }
+
+    let cur: str = trimmed.clone()
+    for sn in snippets {
+        cur = replace_phrase_ci(cur, sn.trigger, sn.expansion)
+    }
+    if commands_enabled {
+        cur = apply_spoken_formatting(cur)
+    }
+    let out = if had_lead_space && cur.len() > 0 && cur.byte(0) != '\n' && cur.byte(0) != ' ' {
+        " ${cur}"
+    } else {
+        cur
+    }
+    .Dictate { text: out }
+}

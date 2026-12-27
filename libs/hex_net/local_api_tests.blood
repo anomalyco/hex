@@ -1,0 +1,494 @@
+/// Live loopback TCP tests for `hex_net.LocalApi` (ported from `parity_host_tests.m` and
+/// `test_linux_host.c`, plus Host-header, auth, framing, limits, timeout, and concurrency cases).
+namespace hex_net
+
+/// Short-timeout (150 ms I/O, 150 ms response) `LocalApi` layer for fast 408/504 tests.
+priv layer LocalApiShortTimeout: LocalApi
+    needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Threads, Wake }
+{
+    let shared: std.sync.Shared<std.sync.Mutex<LaShared>> = la_new_shared()
+    defer la_release_shared(move shared)
+    let stop_flag: std.sync.Shared<std.sync.Atomic<bool>> = std.sync.Shared.new_atomic<bool>(false)
+    defer drop_atomic_bool(move stop_flag)
+    let wakes: std.sync.Shared<std.sync.Atomic<u64>> = std.sync.Shared.new_atomic<u64>(0)
+    defer drop_atomic_u64(move wakes)
+    let th: std.sync.Shared<std.sync.Mutex<Option<std.sys.Thread<u64>>>> = la_spawn_worker(shared, stop_flag, wakes, 150_000_000, 150_000_000)
+    defer la_shutdown_worker(shared, stop_flag, move th)
+
+    fn start(discovery_path: str) -> u64 { la_do_start(shared, stop_flag, discovery_path) }
+    fn peek() -> Option<LocalApiPeek> { la_do_peek(shared) }
+    fn poll() -> Option<LocalApiRequest> { la_do_poll(shared) }
+    fn respond(req_id: u64, status_code: u64, content_type: [u8], body: [u8]) -> bool {
+        la_do_respond(shared, req_id, status_code, content_type, body)
+    }
+    fn stop() -> bool { la_do_stop(shared, stop_flag) }
+    fn wake_count() -> u64 { load_u64(wakes) }
+}
+
+priv fn read_discovery(path: str) -> (u16, str)
+    needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.json.Bad }
+{
+    let st = std.sys.Fs.lstat(path)?
+    assert st.kind is .File
+    if !std.os.windows() {
+        assert (st.mode & 0o777) == 0o600
+    }
+    let raw = std.sys.Fs.read(path)?
+    let cur = std.json.Cursor.new(raw.view_of())
+    assert cur.field("version")?.as_u64()? == LOCAL_API_VERSION
+    let port = cur.field("port")?.as_u64()?
+    let pid = cur.field("pid")?.as_u64()?
+    assert pid == std.sys.Process.pid().to_u64()
+    let tok = cur.field("token")?.as_str()?
+    assert tok.len() == 64
+    for i in 0..64u64 {
+        let c = tok.byte(i)
+        assert (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
+    }
+    (port.to_u16(), tok)
+}
+
+priv fn raw_tcp_exchange(port: u16, req: [u8], close_write: bool, timeout_ms: u64) -> str
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+{
+    let p_res = try std.sys.Poll.open()
+    let p = match move p_res {
+        .Ok(poller) => poller
+        .Err(_) => return ""
+    }
+    defer close_poller_quiet(mut p)
+    let evs: Vec<std.sys.PollEvent> = Vec.with_capacity(2)
+    let no_stop = std.sync.Shared.new_atomic<bool>(false)
+    defer std.sync.Shared.release_atomic(move no_stop)
+    let dl = deadline_after_ns(ms_to_ns_sat(timeout_ms))
+    let fd_opt = lb_connect(mut p, mut evs, false, port, dl, false, no_stop)
+    let fd = match move fd_opt {
+        .Some(f) => f
+        .None => return ""
+    }
+    defer std.sys.Net.close_quiet(move fd)
+    if req.len() > 0 {
+        let _ = send_all_until(mut p, mut evs, fd, IO_TOKEN_RAW, req, dl, 500_000_000, false, no_stop)
+    }
+    if close_write {
+        let _ = try std.sys.Net.shutdown_write(fd)
+    }
+    let out = std.bytes.Bytes.new()
+    loop {
+        let got = recv_some_until(mut p, mut evs, fd, IO_TOKEN_RAW, mut out, 65_536, dl, 500_000_000, false, no_stop)
+        match got {
+            .Bytes { .. } => continue
+            .Eof | .TimedOut | .Failed => break
+        }
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+priv fn raw_tcp_str(port: u16, req: str) -> str
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+{
+    let b = std.bytes.of_str(req)
+    raw_tcp_exchange(port, b.view_of(), false, 3000)
+}
+
+priv fn spawn_raw_cli(port: u16, move req: Vec<u8>) -> std.sys.Thread<str>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Threads } fails { std.sys.IoError }
+{
+    match std.sys.Thread.spawn((port, move req), std.sys.Thread.Options {}, { move pair =>
+        raw_tcp_exchange(pair.0, pair.1.view_of(), false, 4000)
+    }) {
+        .Ok(t) => t
+        .Err(e) => fail e.error
+    }
+}
+
+priv fn poll_la_next() -> Option<LocalApiRequest> needs { LocalApi, std.sys.Clock } {
+    for _i in 0..400u64 {
+        if LocalApi.peek() is .Some(pk) {
+            if LocalApi.poll() is .Some(req) {
+                assert req.id == pk.id
+                assert req.method_path.len() == pk.method_path_len
+                assert req.body.len() == pk.body_len
+                return .Some(req)
+            }
+        }
+        sleep_ms(3)
+    }
+    .None
+}
+
+test "local_api discovery validation, auth, Host header, and malformed request rejections" {
+    provide { std.sys.Host, std.sys.Threads.Live, WakeNoop, LocalApiLive } {
+        let td = std.r#test.TempDir.with_prefix("bh-la-sec-")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let dir = td.path()
+        let sub = td.join("sub")?
+        let subsym = td.join("subsym")?
+        let sym = td.join("sym.json")?
+        let target = td.join("t.json")?
+        std.sys.Fs.create_dir_mode(sub, 0o700)?
+        assert make_dir_link(sub, subsym)?
+        defer remove_dir_link_quiet(subsym)
+        std.sys.write_text(target, "x")?
+        if !std.os.windows() {
+            std.sys.Fs.symlink(target, sym)?
+        }
+
+        assert LocalApi.start("") == 0
+        assert LocalApi.start("${dir}/a\0b") == 0
+        assert LocalApi.start("${dir}/") == 0
+        assert LocalApi.start(sub) == 0
+        assert LocalApi.start(subsym) == 0
+        if !std.os.windows() {
+            assert LocalApi.start(sym) == 0
+        } else {
+            assert LocalApi.start("${dir}\\") == 0
+            assert LocalApi.start("C:rel.json") == 0
+            assert LocalApi.start("${dir}\\api.json:ads") == 0
+            assert LocalApi.start("\\\\.\\pipe\\hex") == 0
+        }
+        assert LocalApi.start(join_dir_leaf(subsym, "api.json")) == 0
+
+        let disc = td.join("local-api.json")?
+        let p1 = LocalApi.start(disc)
+        assert p1 > 0 && p1 <= 65_535
+        assert LocalApi.start(disc) == 0
+        defer { let _ = LocalApi.stop() }
+
+        let (port, tok) = read_discovery(disc)?
+        assert port.to_u64() == p1
+        let auth = "Bearer ${tok}"
+        let wakes0 = LocalApi.wake_count()
+
+        // 401 cases (and token never appears in any error response).
+        let flipped_last = if tok.byte(63) == 'a' { "b" } else { "a" }
+        let wrong_tok = "${tok[0..63]}${flipped_last}"
+        let unauth_cases: Vec<str> = [
+            "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+            "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer ${wrong_tok}\r\n\r\n",
+            "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer short\r\n\r\n",
+            "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Basic ${tok}\r\n\r\n",
+            "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: ${auth}\r\nAuthorization: ${auth}\r\n\r\n",
+        ]
+        for req in unauth_cases {
+            let r = raw_tcp_str(port, req)
+            assert r.starts_with("HTTP/1.1 401 ")
+            assert !r.contains(tok)
+            assert r.contains("Cache-Control: no-store\r\n")
+            assert r.contains("Connection: close\r\n")
+            assert r.contains("X-Content-Type-Options: nosniff\r\n")
+        }
+
+        // Host header DNS-rebinding checks.
+        let wrong_port: u64 = if p1 == 1 { 2 } else { 1 }
+        let forbidden_hosts: Vec<str> = [
+            "evil.com",
+            "127.0.0.1.evil.com",
+            "127.0.0.2",
+            "127.0.0.1:${wrong_port}",
+            "localhost:${wrong_port}",
+            "[::1]:${wrong_port}",
+            "",
+        ]
+        for h in forbidden_hosts {
+            let r = raw_tcp_str(port, "GET /health HTTP/1.1\r\nHost: ${h}\r\nAuthorization: ${auth}\r\n\r\n")
+            assert r.starts_with("HTTP/1.1 403 ")
+            assert !r.contains(tok)
+        }
+        let dup_host = raw_tcp_str(port, "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nHost: 127.0.0.1\r\nAuthorization: ${auth}\r\n\r\n")
+        assert dup_host.starts_with("HTTP/1.1 400 ")
+
+        // 400 malformed / framing cases.
+        let bad_cases: Vec<str> = [
+            "\r\n\r\n",
+            "GET /health HTTP/2.0\r\nHost: 127.0.0.1\r\nAuthorization: ${auth}\r\n\r\n",
+            "GET no-slash HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: ${auth}\r\n\r\n",
+            "GET /health HTTP/1.1 extra\r\nHost: 127.0.0.1\r\nAuthorization: ${auth}\r\n\r\n",
+            "GET /health HTTP/1.1\r\nBadHeader\r\n\r\n",
+            "GET /health HTTP/1.1\r\n: empty\r\n\r\n",
+            "GET /health HTTP/1.1\r\nX-Bad: a\nb\r\nAuthorization: ${auth}\r\n\r\n",
+            "POST /x HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: ${auth}\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+            "POST /x HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: ${auth}\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\na",
+            "POST /x HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: ${auth}\r\nContent-Length: abc\r\n\r\n",
+            "POST /x HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: ${auth}\r\nContent-Length: \r\n\r\n",
+            "POST /x HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: ${auth}\r\nContent-Length: 1\r\n\r\nab",
+        ]
+        for req in bad_cases {
+            let r = raw_tcp_str(port, req)
+            assert r.starts_with("HTTP/1.1 400 ")
+            assert !r.contains(tok)
+        }
+
+        // Premature EOF on headers and on body -> 400.
+        let eof_hdr = raw_tcp_exchange(port, std.bytes.of_str("GET / HTTP/1.1\r\n").view_of(), true, 2000)
+        assert eof_hdr.starts_with("HTTP/1.1 400 ")
+        let eof_body_req = "POST /x HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: ${auth}\r\nContent-Length: 10\r\n\r\nhi"
+        let eof_body = raw_tcp_exchange(port, std.bytes.of_str(eof_body_req).view_of(), true, 2000)
+        assert eof_body.starts_with("HTTP/1.1 400 ")
+
+        // > 64 headers -> 431.
+        let many = std.bytes.Bytes.new()
+        many.push_str("GET / HTTP/1.1\r\n")
+        for i in 0..65u64 {
+            many.push_str("X-H")
+            many.push_u64(i)
+            many.push_str(": 1\r\n")
+        }
+        many.push_str("\r\n")
+        assert raw_tcp_exchange(port, many.view_of(), false, 2000).starts_with("HTTP/1.1 431 ")
+
+        // Oversized Content-Length -> 413; oversized header block without CRLFCRLF -> 413.
+        let big_cl = "POST /x HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: ${auth}\r\nContent-Length: ${LOCAL_API_MAX_REQUEST}\r\n\r\n"
+        assert raw_tcp_str(port, big_cl).starts_with("HTTP/1.1 413 ")
+        let huge_hdr = Vec.filled<u8>(LOCAL_API_MAX_REQUEST, 'A')
+        assert raw_tcp_exchange(port, huge_hdr.view_of(), false, 3000).starts_with("HTTP/1.1 413 ")
+
+        // None of the rejected requests woke the UI thread.
+        assert LocalApi.wake_count() == wakes0
+    }
+}
+
+test "local_api 200, 204, 304, HEAD, CRLF CT strip, invalid UTF-8, valid Hosts, and respond limits" {
+    provide { std.sys.Host, std.sys.Threads.Live, WakeNoop, LocalApiLive } {
+        let td = std.r#test.TempDir.with_prefix("bh-la-ok-")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let disc = td.join("local-api.json")?
+        let p1 = LocalApi.start(disc)
+        assert p1 > 0
+        defer { let _ = LocalApi.stop() }
+        let (port, tok) = read_discovery(disc)?
+        let auth = "Bearer ${tok}"
+
+        // End-to-end 200 via loopback_http_once on a worker thread.
+        let auth_b = std.bytes.of_str(auth)
+        let tl = match std.sys.Thread.spawn((p1, auth_b), std.sys.Thread.Options {}, { move pair =>
+            let empty: [u8; 0] = []
+            loopback_http_once("GET", "127.0.0.1", pair.0, "/health", pair.1.view_of(), empty, 2000, 256)
+        }) {
+            .Ok(t) => t
+            .Err(e) => fail e.error
+        }
+        let .Some(r1) = poll_la_next() else {
+            assert false
+            return
+        }
+        assert r1.id >= 1 && r1.method_path == "GET /health" && r1.body.is_empty()
+        // Reject invalid respond args without consuming active slot.
+        let empty: [u8; 0] = []
+        assert !LocalApi.respond(0, 200, empty, empty)
+        assert !LocalApi.respond(r1.id + 99, 200, empty, empty)
+        let huge_ct = Vec.filled<u8>(LOCAL_API_MAX_RESPONSE_CT + 1, 'a')
+        assert !LocalApi.respond(r1.id, 200, huge_ct.view_of(), empty)
+        let huge_body = Vec.filled<u8>(LOCAL_API_MAX_RESPONSE_BODY + 1, 'a')
+        assert !LocalApi.respond(r1.id, 200, empty, huge_body.view_of())
+        assert local_api_respond_str(r1.id, 200, "application/json", "{\"ok\":true}")
+        assert !local_api_respond_str(r1.id, 200, "", "")
+        match std.sys.Thread.join(move tl) {
+            .Ok(resp) => {
+                assert resp.status == 200
+                assert std.text.from_utf8(resp.body)? == "{\"ok\":true}"
+            }
+            .Err(_) => assert false
+        }
+        assert LocalApi.wake_count() >= 1
+
+        // 204 omits Content-Type, Content-Length, and body.
+        let t2 = spawn_raw_cli(port, std.bytes.of_str("GET /empty HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: ${auth}\r\n\r\n"))?
+        let .Some(r2) = poll_la_next() else {
+            assert false
+            return
+        }
+        assert r2.id > r1.id
+        assert local_api_respond_str(r2.id, 204, "application/json", "nope")
+        let s2 = std.sys.Thread.join(move t2)
+        assert s2.starts_with("HTTP/1.1 204 ") && !s2.contains("Content-Length") && !s2.contains("\r\nContent-Type:") && !s2.contains("nope")
+
+        // 304 omits body (and Content-Length when empty); CRLF in Content-Type is stripped; bad status -> 500.
+        let t3 = spawn_raw_cli(port, std.bytes.of_str("GET /nm HTTP/1.1\r\nHost: localhost:${p1}\r\nAuthorization: ${auth}\r\n\r\n"))?
+        let .Some(r3) = poll_la_next() else {
+            assert false
+            return
+        }
+        assert local_api_respond_str(r3.id, 304, "text/plain\r\nX-Injected: 1", "")
+        let s3 = std.sys.Thread.join(move t3)
+        assert s3.starts_with("HTTP/1.1 304 ") && !s3.contains("Content-Length") && !s3.contains("X-Injected") && !s3.contains("\r\nContent-Type:")
+
+        let t_bad = spawn_raw_cli(port, std.bytes.of_str("GET /s HTTP/1.0\r\nAuthorization: ${auth}\r\n\r\n"))?
+        let .Some(rb) = poll_la_next() else {
+            assert false
+            return
+        }
+        assert local_api_respond_str(rb.id, 999, "text/plain", "x")
+        assert std.sys.Thread.join(move t_bad).starts_with("HTTP/1.1 500 Internal Server Error\r\n")
+
+        // Raw invalid UTF-8 body preserved verbatim by LocalApi.poll().
+        let raw_req = std.bytes.Bytes.new()
+        raw_req.push_str("POST /control HTTP/1.1\r\nHost: [::1]:${p1}\r\nAuthorization: ${auth}\r\nContent-Length: 2\r\n\r\n")
+        raw_req.push_byte(0xff)
+        raw_req.push_byte(0xfe)
+        let raw_vec = std.bytes.Bytes.into_vec(move raw_req)
+        let t4 = spawn_raw_cli(port, raw_vec.clone())?
+        let .Some(r4) = poll_la_next() else {
+            assert false
+            return
+        }
+        assert r4.body.len() == 2 && r4.body[0] == 0xff && r4.body[1] == 0xfe
+        assert local_api_respond_str(r4.id, 400, "application/json", "bad")
+        assert std.sys.Thread.join(move t4).starts_with("HTTP/1.1 400 ")
+
+        // local_api_poll_utf8 flags invalid UTF-8 with utf8_ok == false.
+        let t5 = spawn_raw_cli(port, move raw_vec)?
+        let got_u: Option<(u64, str, str, bool)> = .None
+        for _i in 0..400u64 {
+            if local_api_poll_utf8() is .Some(tup) {
+                got_u = .Some(tup)
+                break
+            }
+            sleep_ms(3)
+        }
+        let .Some((uid, ump, ubody, uok)) = got_u else {
+            assert false
+            return
+        }
+        assert ump == "POST /control" && ubody == "" && !uok
+        assert local_api_respond_str(uid, 400, "application/json", "bad")
+        assert std.sys.Thread.join(move t5).starts_with("HTTP/1.1 400 ")
+    }
+}
+
+test "local_api queued clients, concurrent 4-way stop, restart monotonic id, HEAD, and replaced file" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.tasks.PoolTasks, WakeNoop, LocalApiLive } {
+        let td = std.r#test.TempDir.with_prefix("bh-la-conc-")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let disc = td.join("local-api.json")?
+        let p1 = LocalApi.start(disc)
+        assert p1 > 0
+        let (port, tok1) = read_discovery(disc)?
+        let auth1 = "Bearer ${tok1}"
+
+        // 3 concurrent clients queue in the kernel backlog and are served sequentially.
+        let last_id: u64 = 0
+        scope {
+            let q1 = "GET /q1 HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: ${auth1}\r\n\r\n"
+            let q2 = "GET /q2 HTTP/1.1\r\nHost: localhost\r\nAuthorization: ${auth1}\r\n\r\n"
+            let q3 = "GET /q3 HTTP/1.1\r\nHost: [::1]\r\nAuthorization: ${auth1}\r\n\r\n"
+            let c1 = fork { raw_tcp_str(port, q1) }
+            let c2 = fork { raw_tcp_str(port, q2) }
+            let c3 = fork { raw_tcp_str(port, q3) }
+            for _k in 0..3u64 {
+                if poll_la_next() is .Some(req) {
+                    assert req.id > last_id
+                    last_id = req.id
+                    assert local_api_respond_str(req.id, 200, "text/plain", req.method_path)
+                } else {
+                    assert false
+                }
+            }
+            assert std.tasks.Task.join_ok(move c1).ends_with("GET /q1")
+            assert std.tasks.Task.join_ok(move c2).ends_with("GET /q2")
+            assert std.tasks.Task.join_ok(move c3).ends_with("GET /q3")
+        }
+
+        // Concurrent stop from 4 forked tasks: exactly 1 returns true, discovery unlinked.
+        let wins = scope {
+            let s1 = fork { if LocalApi.stop() { 1u64 } else { 0u64 } }
+            let s2 = fork { if LocalApi.stop() { 1u64 } else { 0u64 } }
+            let s3 = fork { if LocalApi.stop() { 1u64 } else { 0u64 } }
+            let s4 = fork { if LocalApi.stop() { 1u64 } else { 0u64 } }
+            std.tasks.Task.join_ok(move s1)
+                + std.tasks.Task.join_ok(move s2)
+                + std.tasks.Task.join_ok(move s3)
+                + std.tasks.Task.join_ok(move s4)
+        }
+        assert wins == 1
+        assert !std.sys.Fs.exists(disc)?
+
+        // Restart keeps monotonic req_id, mints a fresh token, and HEAD omits body.
+        let p2 = LocalApi.start(disc)
+        assert p2 > 0
+        let (port2, tok2) = read_discovery(disc)?
+        assert tok2 != tok1
+        let th = spawn_raw_cli(port2, std.bytes.of_str("HEAD /health HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer ${tok2}\r\n\r\n"))?
+        let .Some(rh) = poll_la_next() else {
+            assert false
+            return
+        }
+        assert rh.id > last_id
+        assert local_api_respond_str(rh.id, 200, "application/json", "{\"ok\":true}")
+        let sh = std.sys.Thread.join(move th)
+        assert sh.starts_with("HTTP/1.1 200 ") && sh.contains("Content-Length: 11\r\n") && !sh.contains("{\"ok\":true}")
+
+        // Atomically replacing discovery file with a distinct inode prevents stop() from unlinking it.
+        let orig_id = std.sys.Fs.lstat(disc)?.file_id()
+        let other = td.join("other.json")?
+        std.sys.write_text(other, "other-owner")?
+        std.sys.Fs.rename(other, disc)?
+        assert std.sys.Fs.lstat(disc)?.file_id() != orig_id
+        assert LocalApi.stop()
+        assert !LocalApi.stop()
+        assert std.sys.Fs.read_text(disc)? == "other-owner"
+
+        // Replacing discovery file with a symlink (POSIX) or junction (Windows) prevents stop()
+        // from unlinking it.
+        let disc2 = td.join("local-api-2.json")?
+        assert LocalApi.start(disc2) > 0
+        std.sys.Fs.remove(disc2)?
+        if std.os.windows() {
+            let jtarget = td.join("jtarget")?
+            std.sys.Fs.create_dir_mode(jtarget, 0o700)?
+            assert make_dir_link(jtarget, disc2)?
+            defer remove_dir_link_quiet(disc2)
+            assert LocalApi.stop()
+            assert std.sys.Fs.lstat(disc2)?.kind is .Symlink
+            assert std.sys.Fs.lstat(jtarget)?.kind is .Dir
+        } else {
+            std.sys.Fs.symlink(disc, disc2)?
+            assert LocalApi.stop()
+            assert std.sys.Fs.lstat(disc2)?.kind is .Symlink
+            assert std.sys.Fs.read_text(disc)? == "other-owner"
+        }
+    }
+}
+
+test "local_api 408 slowloris, 504 response timeout, 503 stop-in-flight, and Threads.Denied" {
+    provide { std.sys.Host, std.sys.Threads.Live, WakeNoop, LocalApiShortTimeout } {
+        let td = std.r#test.TempDir.with_prefix("bh-la-tmo-")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let disc = td.join("local-api.json")?
+        let p1 = LocalApi.start(disc)
+        assert p1 > 0
+        let (port, tok) = read_discovery(disc)?
+        let auth = "Bearer ${tok}"
+
+        // 408: partial headers without closing write side.
+        let r408 = raw_tcp_exchange(port, std.bytes.of_str("GET /slow HTTP/1.1\r\n").view_of(), false, 2000)
+        assert r408.starts_with("HTTP/1.1 408 ")
+
+        // 504: valid request never answered within response timeout.
+        let r504 = raw_tcp_str(port, "GET /hang HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: ${auth}\r\n\r\n")
+        assert r504.starts_with("HTTP/1.1 504 ")
+        assert LocalApi.stop()
+    }
+    provide { std.sys.Host, std.sys.Threads.Live, WakeNoop, LocalApiLive } {
+        let td = std.r#test.TempDir.with_prefix("bh-la-503-")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let disc = td.join("local-api.json")?
+        assert LocalApi.start(disc) > 0
+        let (port, tok) = read_discovery(disc)?
+        let tc = spawn_raw_cli(port, std.bytes.of_str("GET /wait HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer ${tok}\r\n\r\n"))?
+        let .Some(_req) = poll_la_next() else {
+            assert false
+            return
+        }
+        assert LocalApi.stop()
+        let resp = std.sys.Thread.join(move tc)
+        assert resp.starts_with("HTTP/1.1 503 ")
+    }
+    provide { std.sys.Host, std.sys.Threads.Denied, WakeNoop, LocalApiLive } {
+        let td = std.r#test.TempDir.with_prefix("bh-la-den-")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let disc = td.join("local-api.json")?
+        assert LocalApi.start(disc) == 0
+        assert !std.sys.Fs.exists(disc)?
+    }
+}

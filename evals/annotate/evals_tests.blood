@@ -1,0 +1,766 @@
+/// Synthetic, zero-network unit tests for the 3-track Blood Hex Annotate eval
+/// suite (ports all 17 tests from `evals.test.ts` plus pure-Blood `pkg/image`
+/// and private-storage/routing-loader checks).
+namespace annotate_evals
+
+priv fn png_chunk(kind: [u8], data: [u8]) -> Vec<u8> {
+    let body = std.bytes.Bytes.with_capacity(4 + data.len())
+    body.push_bytes(kind)
+    body.push_bytes(data)
+    let crc = std.hash.crc32(body.view_of())
+    let out = std.bytes.Bytes.with_capacity(12 + data.len())
+    out.push_u32_be(data.len().to_u32())
+    out.push_bytes(body.view_of())
+    out.push_u32_be(crc)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn make_solid_png(width: u32, height: u32, rgba: [u8; 4]) -> Vec<u8> {
+    let ihdr = std.bytes.Bytes.with_capacity(13)
+    ihdr.push_u32_be(width)
+    ihdr.push_u32_be(height)
+    ihdr.push_byte(8)
+    ihdr.push_byte(6)
+    ihdr.push_byte(0)
+    ihdr.push_byte(0)
+    ihdr.push_byte(0)
+    let w = width.to_u64()
+    let h = height.to_u64()
+    let raw = std.bytes.Bytes.with_capacity((1 + w * 4) * h)
+    for _ in 0..h {
+        raw.push_byte(0)
+        for _ in 0..w {
+            raw.push_byte(rgba[0])
+            raw.push_byte(rgba[1])
+            raw.push_byte(rgba[2])
+            raw.push_byte(rgba[3])
+        }
+    }
+    let idat = std.compress.deflate.deflate_zlib(raw.view_of())
+    let out = std.bytes.Bytes.new()
+    out.push_bytes([0x89u8, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    out.push_bytes(png_chunk(b"IHDR", ihdr.view_of()).view_of())
+    out.push_bytes(png_chunk(b"IDAT", idat.view_of()).view_of())
+    out.push_bytes(png_chunk(b"IEND", []).view_of())
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn write_str(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write(path, std.bytes.of_str(text))?
+}
+
+priv fn create_synthetic_corpus(scratch: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let root = std.path.join(scratch, "corpus")
+    std.sys.Fs.make_dir_all(root)?
+
+    // 1. Synthetic Blood Hex bundle (no words, 1 unbound mark, frames-clean)
+    let bh = std.path.join(root, "syn-blood-001.hexannotation")
+    std.sys.Fs.make_dir_all(std.path.join(bh, "frames"))?
+    std.sys.Fs.make_dir_all(std.path.join(bh, "frames-clean"))?
+    std.sys.Fs.write(std.path.join(bh, "contact-sheet.png"), make_solid_png(64, 48, [18, 19, 22, 255]))?
+    std.sys.Fs.write(std.path.join(bh, "frames/frame-01.png"), make_solid_png(64, 48, [40, 50, 60, 255]))?
+    std.sys.Fs.write(std.path.join(bh, "frames/frame-02.png"), make_solid_png(64, 48, [40, 50, 60, 255]))?
+    std.sys.Fs.write(std.path.join(bh, "frames-clean/frame-01.png"), make_solid_png(64, 48, [40, 50, 60, 255]))?
+    std.sys.Fs.write(std.path.join(bh, "frames-clean/frame-02.png"), make_solid_png(64, 48, [40, 50, 60, 255]))?
+    write_str(std.path.join(bh, "audio.wav"), "RIFFfake")?
+    write_str(std.path.join(bh, "recording.mp4"), "ftypfake")?
+    write_str(
+        std.path.join(bh, "summary.md"),
+        "[hex-annotate syn-blood-001]\nOpen contact-sheet.png and frames/ in that folder before changing anything.\n- m1 sketch\n",
+    )?
+    write_str(
+        std.path.join(bh, "annotation.json"),
+        r#"{"formatVersion":1,"annotation":{"id":"syn-blood-001","createdAtMs":1700000000000,"durationMs":25000,"contactSheet":"contact-sheet.png","cleanFrames":[],"target":{"app":"FakeApp","mode":"screen","title":"SECRET_WINDOW_TITLE"},"transcript":{"text":"SECRET_SYNTHETIC_TRANSCRIPT_DO_NOT_PRINT","segments":[{"t0":0,"t1":25000,"text":"SECRET_SYNTHETIC_TRANSCRIPT_DO_NOT_PRINT"}],"words":[]},"marks":[{"id":"m1","t0":1000,"t1":1500,"frame":"frames/frame-01.png","shape":"sketch"},{"id":"m2","t0":9000,"t1":9500,"frame":"","shape":"sketch"}],"keyframes":[{"index":0,"t":1000,"file":"frames/frame-01.png","markId":"m1"},{"index":1,"t":5000,"file":"frames/frame-02.png","markId":null}],"events":[{"kind":"click","t":2000,"x":0.5,"y":0.5}]}}"#,
+    )?
+
+    // 2. Synthetic Rust Hex bundle (with monotonic words, all marks bound, routing.json)
+    let rh = std.path.join(root, "syn-rust-001.hexannotation")
+    std.sys.Fs.make_dir_all(std.path.join(rh, "frames"))?
+    std.sys.Fs.write(std.path.join(rh, "contact-sheet.png"), make_solid_png(64, 48, [20, 20, 20, 255]))?
+    std.sys.Fs.write(std.path.join(rh, "frames/frame-01.png"), make_solid_png(64, 48, [200, 200, 200, 255]))?
+    write_str(std.path.join(rh, "audio.wav"), "RIFFfake")?
+    write_str(std.path.join(rh, "recording.mp4"), "ftypfake")?
+    write_str(std.path.join(rh, "summary.md"), "[hex-annotate syn-rust-001]\nOpen contact-sheet.png and frames/ first.\n")?
+    write_str(
+        std.path.join(rh, "annotation.json"),
+        r#"{"formatVersion":1,"annotation":{"id":"syn-rust-001","createdAtMs":1700000010000,"durationMs":10000,"contactSheet":"contact-sheet.png","target":{"app":"FakeEditor","mode":"display","windowTitle":"Demo"},"transcript":{"text":"look at this button","segments":[{"t0":500,"t1":2000,"text":"look at this button"}],"words":[{"t0":500,"t1":800,"text":"look"},{"t0":850,"t1":1000,"text":"at"},{"t0":1050,"t1":1300,"text":"this"},{"t0":1350,"t1":1800,"text":"button"}]},"marks":[{"id":"m1","t0":1200,"t1":1600,"frame":"frames/frame-01.png","shape":"circle"}],"keyframes":[{"index":0,"t":1200,"file":"frames/frame-01.png","markId":"m1","said":"look at this button"}],"events":[]}}"#,
+    )?
+    write_str(
+        std.path.join(rh, "routing.json"),
+        r#"{"decision":{"kind":"send","to":{"candidate":{"id":"ses_alpha"},"score":0.9,"reasons":[]}},"shown":{"as":"guess","why":"demo"},"evidence":{"nowMs":1700000010000,"clues":[{"source":"opencode-session","pointer":"ses_alpha"}],"candidates":[{"id":"ses_alpha","repo":"demo-app","title":"Fix button","updatedMs":1700000000000},{"id":"ses_beta","repo":"other-app","title":"Docs","updatedMs":1699000000000},{"id":"ses_future","repo":"future","title":"Leak","createdMs":1700000099999}]}}"#,
+    )?
+    root
+}
+
+priv fn mk_entry(id: str, stratum: str, unbound: u64) -> ManifestEntry {
+    ManifestEntry {
+        id: id.clone(),
+        dir: "/fake/${id}",
+        source: if id.contains("b") { "blood" } else { "rust" },
+        created_at_ms: 0.0,
+        duration_ms: 15_000.0,
+        duration_bucket: "short",
+        mark_count: 1,
+        unbound_mark_count: unbound,
+        stroke_count: 1,
+        keyframe_count: 1,
+        event_count: 0,
+        click_count: 0,
+        segment_count: 1,
+        word_count: 0,
+        has_transcript_text: false,
+        has_words: false,
+        has_recording: true,
+        has_audio: true,
+        has_routing: false,
+        has_contact_sheet: true,
+        contact_sheet_ext: .Some(".png"),
+        frame_count: 1,
+        clean_frame_count: 0,
+        clean_frames_bytes: 0,
+        screen_mode: "single_frame",
+        max_frame_diff: .None,
+        stratum: stratum.clone(),
+    }
+}
+
+priv fn sample_routing_case() -> RoutingCase {
+    RoutingCase {
+        id: "r1",
+        now_ms: 1_000_000.0,
+        gold_id: .Some("ses_a"),
+        user_chosen: true,
+        app: .Some("demo"),
+        transcript: .Some("fix the spacing in demo-app"),
+        clues: [RouteClue { source: .Some("opencode-session"), pointer: .Some(.Text("ses_a")) }],
+        candidates: [
+            RouteCandidate { id: "ses_a", repo: .Some("demo-app"), title: .Some("UI polish"), updated_ms: .Some(999_000.0) },
+            RouteCandidate { id: "ses_b", repo: .Some("other"), title: .Some("Backend"), updated_ms: .Some(500_000.0) },
+            RouteCandidate { id: "ses_c", repo: .Some("docs"), title: .Some("README"), updated_ms: .Some(100_000.0) },
+        ],
+    }
+}
+
+priv layer MockVlm: VlmTransport {
+    fn solve_turn(req: SolverTurnRequest) -> SolverTurnResponse {
+        if req.turn == 1 {
+            return SolverTurnResponse {
+                tool_calls: [
+                    ToolCall { name: "read_frame", arg: .Some("2") },
+                    ToolCall { name: "read_manifest", arg: .None },
+                ],
+            }
+        }
+        SolverTurnResponse { text: .Some("Identified button Save.") }
+    }
+    fn judge(_req: JudgeRequest) -> JudgeResponse {
+        JudgeResponse {
+            grade: JudgeGrade { referent: 1.0, intent: 1.0, legibility: 1.0, hallucination: 0.0 },
+        }
+    }
+}
+
+priv layer BiasedDecision: DecisionTransport {
+    fn decide(req: DecisionRequest) -> DecisionResponse {
+        let probs: Map<str, f64> = Map.new()
+        for i in 0..req.candidate_ids.len() {
+            probs.insert(req.candidate_ids[i].clone(), if i == 0 { 0.92 } else { 0.04 })
+        }
+        DecisionResponse { probabilities: probs, any_fits: 0.9, input_tokens: 500, latency_ms: 120.0 }
+    }
+}
+
+// 1
+test "VLM tokenizer math matches PLAN.md 4.4 exact numbers" {
+    let bh = estimate_image_tokens(1728, 1041)
+    assert bh.patch28 == 2356
+    assert bh.patch32 == 2139
+    assert bh.flat == 1120
+
+    let rh = estimate_image_tokens(1457, 1072)
+    assert rh.patch28 == 2067
+    assert rh.patch32 == 1877
+    assert rh.flat == 1120
+
+    let plate = estimate_image_tokens(1344, 896)
+    assert plate.patch28 == 1536
+    assert plate.patch32 == 1412
+    assert plate.flat == 1120
+    assert tokens_for_preset(plate, "patch28") == 1536
+    assert tokens_for_preset(plate, "patch32") == 1412
+    assert tokens_for_preset(plate, "flat") == 1120
+}
+
+// 2
+test "VLM tokenizer math enforces caps and avoids float drift on 1.2x" {
+    assert estimate_patch32_tokens(320, 32, 2500) == 12
+    assert estimate_patch32_tokens(4000, 4000, 2500) == 3000
+    assert estimate_patch28_tokens(4000, 4000, 2576, 4784) == 4784
+    assert estimate_patch28_tokens(2000, 2000, 1568, 1568) == 1568
+    assert estimate_flat_tokens(100, 100, "low") == 280
+    assert estimate_flat_tokens(100, 100, "medium") == 560
+    assert estimate_flat_tokens(100, 100, "ultra_high") == 2240
+}
+
+// 3
+test "photon-normalize 288 KiB raw PNG boundary (384 KiB base64)" {
+    let exact = PHOTON_PNG_PASSTHROUGH_MAX_RAW_BYTES
+    assert base64_length(exact) == 384 * 1024
+    assert base64_length(exact + 1) == 384 * 1024 + 4
+
+    assert decide_photon_normalize(PhotonInput {
+        mime: "image/png", width: 1200, height: 800, raw_bytes: exact,
+    }) == .Unchanged { reason: .SmallPng }
+
+    assert decide_photon_normalize(PhotonInput {
+        mime: "image/png", width: 1200, height: 800, raw_bytes: exact + 1,
+    }) == .ReencodeJpeg80 { width: 1200, height: 800 }
+
+    assert decide_photon_normalize(PhotonInput {
+        mime: "image/png", width: 1200, height: 800, raw_bytes: exact + 100, jpeg80_raw_bytes: .Some(exact + 200),
+    }) == .Unchanged { reason: .JpegNotSmaller }
+}
+
+// 4
+test "photon-normalize small pixel PNG, transparent PNG, and JPEG/WebP passthrough" {
+    assert decide_photon_normalize(PhotonInput {
+        mime: "image/png", width: 256, height: 256, raw_bytes: 500_000,
+    }) == .Unchanged { reason: .SmallPng }
+    assert decide_photon_normalize(PhotonInput {
+        mime: "image/png", width: 1200, height: 800, raw_bytes: 500_000, transparent: true,
+    }) == .Unchanged { reason: .TransparentPng }
+    assert decide_photon_normalize(PhotonInput {
+        mime: "image/jpeg", width: 1600, height: 1200, raw_bytes: 900_000,
+    }) == .Unchanged { reason: .NonPngFits }
+    assert decide_photon_normalize(PhotonInput {
+        mime: "image/webp", width: 1600, height: 1200, raw_bytes: 900_000,
+    }) == .Unchanged { reason: .NonPngFits }
+}
+
+// 5
+test "photon-normalize resizes images exceeding 2000x2000 or 5 MiB base64" {
+    let dec = decide_photon_normalize(PhotonInput {
+        mime: "image/png", width: 4000, height: 2000, raw_bytes: 100_000,
+    })
+    match dec {
+        .ResizeAndEncode { sizes, png_first } => {
+            assert sizes[0] == Size2d { width: 2000, height: 1000 }
+            assert sizes[1] == Size2d { width: 1500, height: 750 }
+            assert !png_first
+        }
+        _ => assert false,
+    }
+    let big = decide_photon_normalize(PhotonInput {
+        mime: "image/jpeg", width: 1600, height: 1200, raw_bytes: 4_500_000,
+    })
+    assert big is .ResizeAndEncode { .. }
+}
+
+// 6
+test "has_transparency_rgba uses >5% threshold on alpha < 250" {
+    let w: u64 = 10
+    let h: u64 = 10
+    let rgba: Vec<u8> = Vec.filled(w * h * 4, 255u8)
+    for i in 0..5u64 {
+        rgba[i * 4 + 3] = 100
+    }
+    assert !has_transparency_rgba(rgba.view_of(), w, h)
+    rgba[5 * 4 + 3] = 100
+    assert has_transparency_rgba(rgba.view_of(), w, h)
+}
+
+// 7
+test "reads PNG header dimensions" {
+    let png = make_solid_png(123, 77, [1, 2, 3, 255])
+    let dims = read_image_dims_from_bytes(png.view_of())
+    assert dims == .Some(ImageDims { width: 123, height: 77, mime: "image/png", bytes: png.len() })
+}
+
+// 8
+test "blank-pixel waste separates border-connected padding from enclosed dark UI box" {
+    let w: u64 = 10
+    let h: u64 = 10
+    let rgba: Vec<u8> = Vec.filled(w * h * 4, 0u8)
+    for y in 0..h {
+        for x in 0..w {
+            let o = (y * w + x) * 4
+            let is_ring = (x == 1 || x == 8 || y == 1 || y == 8) && x >= 1 && x <= 8 && y >= 1 && y <= 8
+            if is_ring {
+                rgba[o] = 240
+                rgba[o + 1] = 240
+                rgba[o + 2] = 240
+            } else {
+                rgba[o] = 18
+                rgba[o + 1] = 19
+                rgba[o + 2] = 22
+            }
+            rgba[o + 3] = 255
+        }
+    }
+    let stats = compute_blank_pixel_stats(rgba.view_of(), w, h, 0)
+    assert stats.bg_rgb == [18u8, 19, 22]
+    assert stats.bg_match_pixels == 72
+    assert stats.border_blank_pixels == 36
+    assert stats.border_blank_pct == 36.0
+}
+
+// 9
+test "classifies strata and respects 32-case quota + unbound pinning" {
+    assert classify_stratum(0, 2, 0) == "click_or_no_ink"
+    assert classify_stratum(1, 2, 6) == "click_or_no_ink"
+    assert classify_stratum(2, 2, 0) == "simple"
+    assert classify_stratum(4, 3, 0) == "medium"
+    assert classify_stratum(6, 2, 0) == "dense"
+    assert classify_stratum(2, 5, 0) == "dense"
+
+    let pool: Vec<ManifestEntry> = []
+    for i in 0..20u64 { pool.push(mk_entry("d-${i}", "dense", if i == 19 { 4 } else { 0 })) }
+    for i in 0..12u64 { pool.push(mk_entry("m-${i}", "medium", 0)) }
+    for i in 0..10u64 { pool.push(mk_entry("s-${i}", "simple", 0)) }
+    for i in 0..10u64 { pool.push(mk_entry("c-${i}", "click_or_no_ink", 0)) }
+
+    let picked = select_stratified_sample(pool.view_of(), SAMPLE_32_QUOTAS, 42)
+    assert picked.len() == 32
+    assert picked.contains("d-19")
+    let dc: u64 = 0
+    let mc: u64 = 0
+    let sc: u64 = 0
+    let cc: u64 = 0
+    for x in picked {
+        if x.starts_with("d-") { dc += 1 }
+        if x.starts_with("m-") { mc += 1 }
+        if x.starts_with("s-") { sc += 1 }
+        if x.starts_with("c-") { cc += 1 }
+    }
+    assert dc == 14
+    assert mc == 8
+    assert sc == 4
+    assert cc == 6
+}
+
+// 10
+test "indexes synthetic corpus without leaking private text and runs Track 1" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemProcess } {
+        let td = std.r#test.TempDir.with_prefix("bhex-evals-t1-")?
+        defer td.close_quiet()
+        let corpus = create_synthetic_corpus(td.path())?
+        let manifest = build_manifest([corpus], 20_261_224, true)?
+        assert manifest.total_bundles == 2
+        let summary = format_aggregate_summary(manifest)
+        assert !summary.contains("SECRET_SYNTHETIC_TRANSCRIPT")
+        assert !summary.contains("SECRET_WINDOW_TITLE")
+        assert !summary.contains("syn-blood-001")
+
+        let report = run_track1(manifest, Track1Options { codecs: default_codecs(), skip_codecs: true })?
+        assert report.aggregates.blood.unbound_marks == 1
+        assert report.aggregates.blood.words_coverage_pct == 0.0
+        assert report.aggregates.rust.unbound_marks == 0
+        assert report.aggregates.rust.words_coverage_pct == 100.0
+        assert report.aggregates.rust.monotonic_bundles_pct == 100.0
+        assert !report.gates.blood_unbound_marks_zero
+        assert report.gates.rust_unbound_marks_zero
+    }
+}
+
+// 11
+test "word monotonicity and WORD_LAGS sweep" {
+    assert check_word_monotonicity([
+        TranscriptWord { t0: 100.0, t1: 200.0, text: "a" },
+        TranscriptWord { t0: 150.0, t1: 300.0, text: "b" },
+    ], .None).monotonic
+    assert !check_word_monotonicity([
+        TranscriptWord { t0: 200.0, t1: 300.0, text: "a" },
+        TranscriptWord { t0: 100.0, t1: 250.0, text: "b" },
+    ], .None).monotonic
+
+    let shifted = apply_word_lags(
+        [
+            TranscriptWord { t0: 1000.0, t1: 1300.0, text: "this" },
+            TranscriptWord { t0: 1350.0, t1: 1600.0, text: "box" },
+        ],
+        WordLagSpec { name: "rh", start_ms: 280.0, start_after_pause_ms: 520.0, pause_ms: 250.0, end_ms: 195.0 },
+    )
+    assert shifted[0].t0 == 480.0
+    assert shifted[1].t0 == 1070.0
+
+    let ref_map: Map<str, Vec<TranscriptWord>> = Map.new()
+    ref_map.insert("c1", [TranscriptWord { t0: 480.0, t1: 1105.0, text: "this" }])
+    let specs = default_word_lags()
+    let rows = sweep_word_lags(
+        [WordLagItem {
+            id: "c1",
+            words: [TranscriptWord { t0: 1000.0, t1: 1300.0, text: "this" }],
+            marks: [AnnotationMark { id: "m1", t0: 1000.0, t1: 1200.0, frame: .None, shape: .None, label: .None, has_on: false }],
+        }],
+        specs.view_of(),
+        .Some(ref_map),
+    )
+    let found = false
+    for r in rows {
+        if r.name == "rh_parakeet" {
+            assert r.ref_dev_median_dt0_ms == .Some(0.0)
+            assert r.deictic_hit_pct == 100.0
+            found = true
+        }
+    }
+    assert found
+}
+
+// 12
+test "blocks free tiers and configured route prefixes" {
+    let blocked = parse_csv_list("blocked-provider/, gateway/restricted- , ")
+    assert blocked == ["blocked-provider/", "gateway/restricted-"]
+
+    assert is_forbidden_model_route("")
+    assert is_forbidden_model_route("example/model-free")
+    assert is_forbidden_model_route("example/model-free#v1")
+    assert !is_forbidden_model_route("allowed-provider/model-b")
+    assert !is_forbidden_model_route("allowed-provider/model-b#v1")
+
+    assert is_forbidden_model_route_with("blocked-provider/model-a", blocked.view_of())
+    assert is_forbidden_model_route_with("gateway/restricted-1#v1", blocked.view_of())
+    assert is_forbidden_model_route_with("example/model-free", blocked.view_of())
+    assert !is_forbidden_model_route_with("allowed-provider/model-b", blocked.view_of())
+    assert !is_forbidden_model_route_with("gateway/open-1", blocked.view_of())
+
+    let threw_free = try {
+        assert_allowed_model_route("example/model-free")?
+        false
+    } catch {
+        EvalError { .. } => true
+    }
+    assert threw_free
+    let threw_prefix = try {
+        assert_allowed_model_route_with("blocked-provider/model-a", blocked.view_of())?
+        false
+    } catch {
+        EvalError { .. } => true
+    }
+    assert threw_prefix
+}
+
+// 13
+test "enforces cross-family blind judge rotation" {
+    let j = pick_cross_family_judge(
+        "provider-a/model-1",
+        ["provider-a/model-2", "provider-b/model-1"],
+        "case-1",
+        false,
+    )?
+    assert j == "provider-b/model-1"
+    let same = pick_cross_family_judge(
+        "provider-a/model-1",
+        ["provider-a/model-2"],
+        "case-1",
+        true,
+    )?
+    assert same == "provider-a/model-2"
+    let threw = try {
+        let _ = pick_cross_family_judge(
+            "provider-a/model-1",
+            ["provider-a/model-2"],
+            "case-1",
+            false,
+        )?
+        false
+    } catch {
+        EvalError { .. } => true
+    }
+    assert threw
+}
+
+// 14
+test "accounts for read_frame(n) tokens in total_input_tokens" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, MockVlm } {
+        let td = std.r#test.TempDir.with_prefix("bhex-evals-t2-")?
+        defer td.close_quiet()
+        let f1 = std.path.join(td.path(), "frame-01.png")
+        let f2 = std.path.join(td.path(), "frame-02.png")
+        std.sys.Fs.write(f1, make_solid_png(280, 280, [10, 20, 30, 255]))?
+        std.sys.Fs.write(f2, make_solid_png(280, 280, [30, 20, 10, 255]))?
+
+        let res = run_tool_enabled_solver(SolverParams {
+            model: "provider-a/model-a",
+            prompt: "Check mark 1",
+            initial_images: [ImageAttachment {
+                name: "sheet.png",
+                mime: "image/png",
+                data_base64: "",
+                width: 280,
+                height: 280,
+                raw_bytes: 500,
+            }],
+            frame_paths: [f1, f2],
+            manifest_json: .Some(r#"{"id":"x"}"#),
+        })?
+        assert res.turns == 2
+        assert res.frames_opened == ["frame-02.png"]
+        assert res.manifest_opened
+        assert res.tool_frame_tokens == 100
+        assert res.total_input_tokens > res.turn1_input_tokens + 99
+        assert res.wire_bytes > 500
+    }
+}
+
+// 15
+test "shapes lazy prompt, computes score with hallucination penalty, pairs Pareto, and dry-runs" {
+    let .Some(a4) = lookup_arm("A4_lazy_prompt") else {
+        assert false
+        return
+    }
+    let shaped = shape_prompt_text(
+        "Header\nOpen contact-sheet.png and frames/ in that folder before changing anything.\nBody",
+        a4,
+        3,
+    )
+    assert !shaped.contains("before changing anything")
+    assert shaped.contains("read_frame(n) (1..3)")
+
+    assert compute_composite_score(JudgeGrade { legibility: 1.0, referent: 1.0, intent: 1.0, hallucination: 0.0 })
+        == CompositeScore { score: 1.0, legacy_score: 1.0 }
+    assert compute_composite_score(JudgeGrade { legibility: 1.0, referent: 1.0, intent: 1.0, hallucination: 0.5 })
+        == CompositeScore { score: 0.9, legacy_score: 1.0 }
+
+    let trials: Vec<TrialRecord> = [
+        TrialRecord {
+            case_id: "c1", stratum: "dense", arm: "A1_rh_parity", solver: "s", judge: "j", ok: true,
+            grade: .Some(JudgeGrade { referent: 0.8, intent: 1.0, legibility: 1.0, hallucination: 0.0 }),
+            score: 0.93, legacy_score: 0.93, turn1_input_tokens: 2000, tool_frame_tokens: 2000,
+            total_input_tokens: 4000, frames_opened: 2, wire_kb: 180.0,
+        },
+        TrialRecord {
+            case_id: "c1", stratum: "dense", arm: "A4_lazy_prompt", solver: "s", judge: "j", ok: true,
+            grade: .Some(JudgeGrade { referent: 1.0, intent: 1.0, legibility: 1.0, hallucination: 0.0 }),
+            score: 1.0, legacy_score: 1.0, turn1_input_tokens: 1500, tool_frame_tokens: 0,
+            total_input_tokens: 1500, frames_opened: 0, wire_kb: 120.0,
+        },
+        TrialRecord {
+            case_id: "c2", stratum: "simple", arm: "A1_rh_parity", solver: "s", judge: "j", ok: true,
+            score: 0.5, legacy_score: 0.5, turn1_input_tokens: 1000, tool_frame_tokens: 0,
+            total_input_tokens: 1000, frames_opened: 0, wire_kb: 90.0,
+        },
+    ]
+    let pareto = build_paired_pareto(trials.view_of(), ["A1_rh_parity", "A4_lazy_prompt"], "A1_rh_parity")
+    assert pareto[0].paired_n == 1
+    match pareto[1].delta_vs_base {
+        .Some(d) => assert d.mean == 0.07,
+        .None => assert false,
+    }
+    assert pareto[1].score_per_ktok > pareto[0].score_per_ktok
+
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let td = std.r#test.TempDir.with_prefix("bhex-evals-dry-")?
+        defer td.close_quiet()
+        let corpus = create_synthetic_corpus(td.path())?
+        let manifest = build_manifest([corpus], 20_261_224, true)?
+        let dry = compute_dry_run(
+            manifest.entries.view_of(),
+            ["A0_bh_current", "A4_lazy_prompt", "A6_plus_ax"],
+            ["provider-a/model-a"],
+            ["provider-b/model-b"],
+            false,
+            "patch28",
+        )?
+        assert dry.solver_trials == 4
+        assert dry.skipped_ax_trials == 2
+        assert dry.judge_calls == 4
+    }
+}
+
+// 16
+test "applies DUMBER Jev thresholds accurately" {
+    let p90: Map<str, f64> = Map.new()
+    p90.insert("a", 0.9)
+    p90.insert("b", 0.1)
+    let p85: Map<str, f64> = Map.new()
+    p85.insert("a", 0.85)
+    p85.insert("b", 0.15)
+    assert apply_jev_thresholds(p90, 0.8, JEV_THRESHOLDS).action == "send"
+    assert apply_jev_thresholds(p90, 0.25, JEV_THRESHOLDS).action == "ask"
+    assert apply_jev_thresholds(p85, 0.9, JEV_THRESHOLDS).action == "ask"
+    assert apply_jev_thresholds(p90, 0.1, JEV_THRESHOLDS).action == "abstain"
+}
+
+// 17
+test "runs deterministic arms, detects order flips, and dry-runs" {
+    let sc = sample_routing_case()
+    assert run_bh_ladder(sc, sc.candidates.view_of()).top_id.is_none()
+    let weigh = run_bh_weigh(sc, sc.candidates.view_of())
+    assert weigh.top_id == .Some("ses_a")
+    assert weigh.action == "send"
+
+    let .Some(jev_arm) = lookup_route_arm("jev-1.13-v1") else {
+        assert false
+        return
+    }
+    let cases: Vec<RoutingCase> = [sc]
+    provide { std.sys.SystemFs, BiasedDecision } {
+        let trials = run_route_arm(jev_arm, cases.view_of(), 2, 5, 20_261_224)?
+        let m = summarize_route_trials("jev-1.13-v1", trials.view_of())
+        assert m.top1_all_pct == 100.0
+        assert m.wrong_auto_send_pct == 0.0
+        assert m.order_flip_pct > 0.0
+        assert m.cost_per_call_usd > 0.0
+    }
+
+    let dry = compute_route_dry_run(cases.view_of(), ["BH_ladder", "BH_weigh", "jev-1.13-v1"], 2, 1)?
+    assert dry.total_trials == 9
+    assert dry.jev_calls == 3
+    assert dry.est_total_cost_usd >= 0.0
+}
+
+// 18 (new: pure-Blood pkg/image screen diff + PNG/JPEG codec analysis)
+test "pure-Blood pkg/image computes screen diff and Track 1 PNG/JPEG codecs" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemProcess } {
+        let td = std.r#test.TempDir.with_prefix("bhex-evals-img-")?
+        defer td.close_quiet()
+        let corpus = create_synthetic_corpus(td.path())?
+        let manifest = build_manifest([corpus], 20_261_224, false)?
+        assert manifest.entries[0].screen_mode == "static"
+        assert manifest.entries[0].max_frame_diff == .Some(0.0)
+        assert manifest.entries[1].screen_mode == "single_frame"
+
+        let fa = std.path.join(td.path(), "dark.png")
+        let fb = std.path.join(td.path(), "bright.png")
+        std.sys.Fs.write(fa, make_solid_png(64, 36, [0, 0, 0, 255]))?
+        std.sys.Fs.write(fb, make_solid_png(64, 36, [255, 255, 255, 255]))?
+        assert compute_screen_diff([fa, fb]) == .Some(1.0)
+
+        let report = run_track1(manifest, Track1Options {
+            codecs: ["png", "png-or-jpeg88", "jpeg90"],
+            skip_codecs: false,
+        })?
+        assert report.env.image_backend == "pkg/image"
+        assert report.aggregates.total.sheets_analyzed == 2
+        assert report.aggregates.total.mean_border_blank_pct == 100.0
+        assert report.aggregates.total.codecs.contains("png")
+        assert report.aggregates.total.codecs.contains("png-or-jpeg88")
+        assert report.aggregates.total.codecs.contains("jpeg90")
+    }
+}
+
+// 19 (new: private 0600/0700 storage, camelCase manifest round-trip, leak-free routing loader)
+test "writes 0600 manifest, round-trips camelCase JSON, and filters future routing candidates" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemProcess } {
+        let td = std.r#test.TempDir.with_prefix("bhex-evals-priv-")?
+        defer td.close_quiet()
+        let corpus = create_synthetic_corpus(td.path())?
+        let manifest = build_manifest([corpus], 20_261_224, true)?
+        let out_dir = path_join(path_join(td.path(), "priv-out"), "nested")
+        let mpath = path_join(out_dir, "manifest.json")
+        write_private_json(mpath, manifest)?
+        let dst = std.sys.Fs.stat(out_dir)?
+        let fst = std.sys.Fs.stat(mpath)?
+        assert dst.kind is .Dir
+        assert fst.kind is .File
+        if !std.os.windows() {
+            if dst.mode != 0 {
+                assert (dst.mode & 0o077) == 0
+            }
+            if fst.mode != 0 {
+                assert (fst.mode & 0o077) == 0
+            }
+        }
+        let reloaded = load_manifest(mpath)?
+        assert reloaded == manifest
+        let cases = load_routing_cases_from_manifest(reloaded)
+        assert cases.len() == 1
+        assert cases[0].gold_id == .Some("ses_alpha")
+        assert cases[0].user_chosen
+        assert cases[0].candidates.len() == 2
+    }
+}
+
+// 20 (Windows and POSIX home-directory redaction in display_path)
+test "redacts Windows USERPROFILE and POSIX HOME paths in display_path" {
+    let win_home = "C:\\Users\\example"
+    assert redact_home_in(.Windows, "C:\\Users\\example", win_home) == "~"
+    assert redact_home_in(.Windows, "C:\\Users\\example\\", win_home) == "~"
+    assert redact_home_in(.Windows, "C:\\Users\\example\\.local\\share\\blood-hex-evals\\manifest.json", win_home)
+        == "~/.local/share/blood-hex-evals/manifest.json"
+    assert redact_home_in(.Windows, "c:/users/EXAMPLE/AppData\\Local/hex/manifest.json", "C:\\Users\\example\\")
+        == "~/AppData/Local/hex/manifest.json"
+    assert redact_home_in(.Windows, "\\\\?\\C:\\Users\\example\\out\\report.json", win_home) == "~/out/report.json"
+    assert redact_home_in(.Windows, "\\\\?\\unc\\SERVER\\share\\Example\\out.json", "\\\\server\\share\\example") == "~/out.json"
+    assert redact_home_in(.Windows, "\\\\SERVER\\share\\Example\\out.json", "\\\\server\\share\\example") == "~/out.json"
+    assert redact_home_in(.Windows, "C:\\Users\\example-2\\manifest.json", win_home) == "C:\\Users\\example-2\\manifest.json"
+    assert redact_home_in(.Windows, "D:\\work\\manifest.json", win_home) == "D:\\work\\manifest.json"
+    assert redact_home_in(.Windows, "C:\\Users\\example\\a.json", "C:\\") == "C:\\Users\\example\\a.json"
+    assert redact_home_in(.Windows, "\\\\server\\share\\a.json", "\\\\server\\share") == "\\\\server\\share\\a.json"
+
+    assert redact_home_in(.Posix, "/Users/example", "/Users/example/") == "~"
+    assert redact_home_in(.Posix, "/Users/example/out/report.json", "/Users/example") == "~/out/report.json"
+    assert redact_home_in(.Posix, "/Users/example-2/out.json", "/Users/example") == "/Users/example-2/out.json"
+    assert redact_home_in(.Posix, "/home/Example/out.json", "/home/example") == "/home/Example/out.json"
+    assert redact_home_in(.Posix, "/etc/hosts", "/") == "/etc/hosts"
+
+    let win_env = std.sys.EnvMap.from([
+        ("OS", "Windows_NT"),
+        ("USERPROFILE", "C:\\Users\\example"),
+        ("HOME", "D:\\msys\\home\\example"),
+    ])?
+    provide { std.sys.Env.Fixed(move win_env) } {
+        assert display_path("C:\\Users\\example\\.local\\share\\blood-hex-evals/manifest.json")
+            == "~/.local/share/blood-hex-evals/manifest.json"
+        assert display_path("c:\\users\\EXAMPLE\\report.json") == "~/report.json"
+        assert display_path("D:\\msys\\home\\example\\report.json") == "~/report.json"
+        assert display_path("E:\\other\\report.json") == "E:\\other\\report.json"
+    }
+}
+
+priv fn hex_dir_in_env(os: std.os.Os, pairs: [(str, str)]) -> str fails { std.Malformed } {
+    let env = std.sys.EnvMap.from(pairs)?
+    provide { std.sys.Env.Fixed(move env) } {
+        hex_annotations_dir_for(os)
+    }
+}
+
+// 21 (cross-platform annotation roots, ~ expansion, basenames, and Windows resolve_path)
+test "resolves cross-platform annotation roots, home expansion, and basenames" {
+    assert hex_dir_in_env(.Windows, [
+        ("USERPROFILE", "C:\\Users\\example"),
+        ("LOCALAPPDATA", "D:\\LocalData"),
+        ("HEX_APPLICATION_SUPPORT_DIR", "D:\\custom-hex"),
+    ])? == "D:\\custom-hex\\annotations"
+    assert hex_dir_in_env(.Windows, [
+        ("USERPROFILE", "C:\\Users\\example"),
+        ("LOCALAPPDATA", "D:\\LocalData"),
+    ])? == "D:\\LocalData\\hex\\annotations"
+    assert hex_dir_in_env(.Windows, [("USERPROFILE", "C:\\Users\\example")])?
+        == "C:\\Users\\example\\AppData\\Local\\hex\\annotations"
+    assert hex_dir_in_env(.Linux, [("HOME", "/home/example"), ("XDG_DATA_HOME", "/data/xdg")])?
+        == "/data/xdg/hex/annotations"
+    assert hex_dir_in_env(.Linux, [("HOME", "/home/example"), ("XDG_DATA_HOME", "relative/xdg")])?
+        == "/home/example/.local/share/hex/annotations"
+    assert hex_dir_in_env(.MacOs, [("HOME", "/Users/example")])?
+        == "/Users/example/Library/Application Support/hex/annotations"
+    assert hex_dir_in_env(.MacOs, [("HOME", "/Users/example"), ("HEX_APPLICATION_SUPPORT_DIR", "~/custom-hex")])?
+        == "/Users/example/custom-hex/annotations"
+
+    assert expand_home_in(.Windows, "~\\evals\\out", "C:\\Users\\example") == "C:\\Users\\example\\evals\\out"
+    assert expand_home_in(.Windows, "~/evals", "C:\\Users\\example") == "C:\\Users\\example\\evals"
+    assert expand_home_in(.Windows, "~", "C:\\Users\\example") == "C:\\Users\\example"
+    assert expand_home_in(.Posix, "~\\literal", "/Users/example") == "~\\literal"
+
+    assert path_basename_in(.Windows, "C:\\Users\\example\\frames\\frame-01.png") == "frame-01.png"
+    assert path_basename_in(.Windows, "C:\\Users\\example/frames/frame-02.png") == "frame-02.png"
+    assert path_basename_in(.Windows, "C:\\dir.v1\\noext") == "noext"
+    assert path_basename_in(.Windows, "C:\\Users\\example\\b.hexannotation\\") == "b.hexannotation"
+
+    if std.os.windows() {
+        assert path_extname_lower("C:\\dir.v1\\noext") == ""
+        assert path_extname_lower("C:\\dir.v1\\shot.PNG") == ".png"
+        let env = std.sys.EnvMap.from([
+            ("USERPROFILE", "C:\\Users\\example"),
+            ("LOCALAPPDATA", "C:\\Users\\example\\AppData\\Local"),
+        ])?
+        provide { std.sys.SystemFs, std.sys.Env.Fixed(move env) } {
+            assert resolve_path("C:\\Users\\example\\a/b/../c") == "C:\\Users\\example\\a\\c"
+            assert resolve_path("\\\\server\\share\\a\\b") == "\\\\server\\share\\a\\b"
+            assert default_annotation_roots() == [
+                "C:\\Users\\example\\.blood-hex\\annotations",
+                "C:\\Users\\example\\AppData\\Local\\hex\\annotations",
+            ]
+        }
+    }
+}

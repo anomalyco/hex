@@ -1,0 +1,47 @@
+{
+  "theme": "dark",
+  "kicker": "Blood Hex   /   Hex     ·     Mac dictation",
+  "title": "Time to paste, matched by speech model",
+  "subtitle": "Median after audio capture ends. Each pair used the same final model and differed by at most 250 ms of audio.",
+  "panels": [
+    [
+      {
+        "type": "hbar",
+        "kicker": "Parakeet Unified English  ·  353 pairs",
+        "unit": "ms",
+        "max": 200,
+        "data": [
+          {
+            "label": "Blood Hex",
+            "value": 96,
+            "tone": "#fa7b87"
+          },
+          {
+            "label": "Hex",
+            "value": 105,
+            "tone": "neutral"
+          }
+        ]
+      },
+      {
+        "type": "hbar",
+        "kicker": "Cohere Transcribe 2.0  ·  302 pairs",
+        "unit": "ms",
+        "max": 200,
+        "data": [
+          {
+            "label": "Blood Hex",
+            "value": 128,
+            "tone": "#fa7b87"
+          },
+          {
+            "label": "Hex",
+            "value": 196,
+            "tone": "neutral"
+          }
+        ]
+      }
+    ]
+  ],
+  "source": "Dec 8–12, 2026   ·   Historical logs, different takes and builds   ·   Excludes release tail and time for the destination app to draw text."
+}

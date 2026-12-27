@@ -1,0 +1,387 @@
+/// The first-run guide's controls: line icons, keycaps and their tray, push buttons, the word chip,
+/// the hexagon meter and logo, and the live voice pill, all drawn from `onboarding_kit`.
+namespace hex
+
+// --- Icons -----------------------------------------------------------------------------------
+
+/// The guide's line icons, drawn on a 16-unit grid with a one-unit pen.
+@derive(Copy, Eq)
+priv enum OnbIcon { ArrowRight, Check, ChevronLeft, ChevronDown, Mic, Cursor, Keyboard, Lock }
+
+/// `icon` in the square of side `size` at (`x`, `y`).
+priv fn onb_icon(mut fb: ui.engine.FrameBuffers, p: OnbPaint, icon: OnbIcon, x: f32, y: f32, size: f32, ink: ui.Color) {
+    let m = onb_mark(fb)
+    match icon {
+        .ArrowRight => {
+            onb_line(mut fb, p, 2.5, 8.0, 13.5, 8.0, 1.0, ink)
+            onb_line(mut fb, p, 9.0, 3.5, 13.5, 8.0, 1.0, ink)
+            onb_line(mut fb, p, 13.5, 8.0, 9.0, 12.5, 1.0, ink)
+        }
+        .Check => {
+            onb_line(mut fb, p, 3.536, 8.179, 6.393, 11.75, 1.0, ink)
+            onb_line(mut fb, p, 6.393, 11.75, 12.464, 4.25, 1.0, ink)
+        }
+        .ChevronLeft => {
+            onb_line(mut fb, p, 9.5, 5.0, 6.5, 8.0, 1.0, ink)
+            onb_line(mut fb, p, 6.5, 8.0, 9.5, 11.0, 1.0, ink)
+        }
+        .ChevronDown => {
+            onb_line(mut fb, p, 5.0, 6.5, 8.0, 9.5, 1.0, ink)
+            onb_line(mut fb, p, 8.0, 9.5, 11.0, 6.5, 1.0, ink)
+        }
+        .Mic => {
+            onb_box(mut fb, p, ui.Rect.new(5.0, 1.0, 6.0, 9.0), 3.0, ui.Color.clear(), 1.0, ink)
+            onb_arc(mut fb, p, 8.0, 7.5, 4.5, 0.0, ONB_TAU * 0.5, 1.0, ink)
+            onb_line(mut fb, p, 3.5, 7.0, 3.5, 7.5, 1.0, ink)
+            onb_line(mut fb, p, 12.5, 7.0, 12.5, 7.5, 1.0, ink)
+            onb_line(mut fb, p, 8.0, 12.0, 8.0, 14.5, 1.0, ink)
+            onb_line(mut fb, p, 5.5, 14.5, 10.5, 14.5, 1.0, ink)
+        }
+        .Cursor => {
+            onb_line(mut fb, p, 5.5, 2.5, 10.5, 2.5, 1.0, ink)
+            onb_line(mut fb, p, 8.0, 2.5, 8.0, 13.5, 1.0, ink)
+            onb_line(mut fb, p, 5.5, 13.5, 10.5, 13.5, 1.0, ink)
+        }
+        .Keyboard => {
+            onb_box(mut fb, p, ui.Rect.new(1.0, 3.0, 14.0, 10.0), 2.0, ui.Color.clear(), 1.0, ink)
+            for i in 0..3u64 {
+                let kx = 4.5 + i.to_f32() * 3.0
+                onb_line(mut fb, p, kx, 6.5, kx + 1.0, 6.5, 1.0, ink)
+            }
+            onb_line(mut fb, p, 5.5, 9.5, 10.5, 9.5, 1.0, ink)
+        }
+        .Lock => {
+            onb_box(mut fb, p, ui.Rect.new(3.0, 6.5, 10.0, 8.0), 1.5, ui.Color.clear(), 1.0, ink)
+            onb_line(mut fb, p, 5.5, 7.0, 5.5, 4.5, 1.0, ink)
+            onb_arc(mut fb, p, 8.0, 4.5, 2.5, ONB_TAU * 0.5, ONB_TAU * 0.5, 1.0, ink)
+            onb_line(mut fb, p, 10.5, 4.5, 10.5, 7.0, 1.0, ink)
+            onb_line(mut fb, p, 8.0, 10.0, 8.0, 11.5, 1.0, ink)
+        }
+    }
+    onb_settle(mut fb, m, OnbPose { scale: size / 16.0, dx: x, dy: y })
+}
+
+// --- Keycaps ---------------------------------------------------------------------------------
+
+/// The two sizes of drawn key: small ones sit in sentences, large ones stand alone.
+@derive(Copy)
+priv struct OnbKeySize {
+    h: f32
+    skirt: f32
+    radius: f32
+    pad: f32
+    font: OnbFont
+}
+
+priv const ONB_KEY_SMALL: OnbKeySize = OnbKeySize { h: 22.0, skirt: 1.5, radius: 4.0, pad: 6.0, font: ONB_CAP_SMALL }
+priv const ONB_KEY_RIM: f32 = 0.5
+priv const ONB_KEY_GAP: f32 = 3.0
+priv const ONB_TRAY_PAD: f32 = 3.0
+
+/// What a key is made of: the lit rim, its shaded skirt, the face, the legend, and how dark the
+/// line under it and the shadow it casts are.
+priv struct OnbKeyMaterial {
+    top: ui.Color
+    bottom: ui.Color
+    face: ui.Color
+    ink: ui.Color
+    contact: f32
+    cast: f32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn OnbKeyMaterial.of(c: OnbColors) -> OnbKeyMaterial {
+    if c.dark {
+        return OnbKeyMaterial {
+            top: color_lerp(c.layer_03, c.layer_04, 0.35)
+            bottom: c.bg_deep
+            face: color_lerp(c.bg_base, c.layer_01, 0.6)
+            ink: color_lerp(c.text, c.faint, 0.15)
+            contact: 0.8
+            cast: 0.5
+        }
+    }
+    OnbKeyMaterial {
+        top: c.white
+        bottom: color_lerp(color_lerp(c.layer_04, c.faint, 0.28), c.warning, 0.05)
+        face: color_lerp(c.layer_02, c.warning_bg, 0.35)
+        ink: color_lerp(c.text, c.muted, 0.15)
+        contact: 0.2
+        cast: 0.12
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn onb_keycap_w(label: str, size: OnbKeySize) -> f32 {
+    hex_dsp.f32_max(onb_text_w(label, size.font) + 2.0 * (size.pad + ONB_KEY_RIM), size.h)
+}
+
+/// One key at (`x`, `y`), pushed down by `press` (0 up, 1 down).
+priv fn onb_keycap(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPaint, x: f32, y: f32, label: str, size: OnbKeySize, press: f32) {
+    let k = OnbKeyMaterial.of(p.c)
+    let w = onb_keycap_w(label, size)
+    let travel = (size.skirt - ONB_KEY_RIM) * press
+    let cap = ui.Rect.new(x, y + travel, w, size.h - travel)
+    let r = size.radius + ONB_KEY_RIM
+    onb_shadow(mut fb, p, cap, r, size.skirt, size.skirt * 2.0, k.cast * (1.0 - press))
+    onb_shadow(mut fb, p, cap, r, ONB_KEY_RIM, 2.0, k.cast * press)
+    onb_shadow(mut fb, p, cap, r, 0.5, 0.5, k.contact)
+    onb_shaded(mut fb, p, cap, r, k.top, k.bottom)
+    let face = ui.Rect.new(cap.x + ONB_KEY_RIM, cap.y + ONB_KEY_RIM, w - 2.0 * ONB_KEY_RIM, size.h - ONB_KEY_RIM - size.skirt)
+    onb_shaded(mut fb, p, face, size.radius, onb_over(k.face, p.c.white, 0.03 * (1.0 - press)), onb_over(k.face, p.c.black, 0.02 + 0.06 * press))
+    onb_text_mid(mut fb, mut tb, p, face.x + face.w * 0.5, face.y + (face.h - size.font.line) * 0.5, label, size.font, k.ink)
+}
+
+priv fn onb_tray_w(labels: [str], size: OnbKeySize) -> f32 {
+    let w = ONB_TRAY_PAD * 2.0
+    for i in 0..labels.len() {
+        w += onb_keycap_w(labels[i], size) + if i > 0 { ONB_KEY_GAP } else { 0.0 }
+    }
+    w
+}
+
+/// The shortcut's keys sunk side by side into one tray, with its top left at (`x`, `y`).
+priv fn onb_tray(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPaint, x: f32, y: f32, labels: [str], size: OnbKeySize, press: f32) {
+    let c = p.c
+    let top = if c.dark { c.bg_deep } else { color_lerp(c.layer_04, c.layer_03, 0.35) }
+    let bottom = if c.dark { color_lerp(c.bg_base, c.layer_01, 0.7) } else { color_lerp(c.layer_03, c.layer_02, 0.6) }
+    let r = ui.Rect.new(x, y, onb_tray_w(labels, size), size.h + ONB_TRAY_PAD * 2.0)
+    let radius = size.radius + ONB_KEY_RIM + ONB_TRAY_PAD
+    onb_fill(mut fb, p, r, radius, c.hairline(bottom, 0.07))
+    let well = ui.Rect.new(r.x + 0.5, r.y + 0.5, r.w - 1.0, r.h - 1.0)
+    onb_well(mut fb, p, well, radius - 0.5, 1.0, 2.5, if c.dark { 0.6 } else { 0.14 }, top, bottom)
+    let kx = x + ONB_TRAY_PAD
+    for i in 0..labels.len() {
+        onb_keycap(mut fb, mut tb, p.up(1), kx, y + ONB_TRAY_PAD, labels[i], size, press)
+        kx += onb_keycap_w(labels[i], size) + ONB_KEY_GAP
+    }
+}
+
+/// The keycap labels of a shortcut for `p`, reading a sided modifier out in full.
+priv fn onb_key_labels_for(b: HotkeyBinding, p: KeycapPlatform) -> Vec<str> {
+    let out: Vec<str> = []
+    for cap in hotkey_keycaps_for(b, p) {
+        out.push(match cap.side {
+            .Left => "Left ${cap.label}"
+            .Right => "Right ${cap.label}"
+            _ => cap.label.clone()
+        })
+    }
+    if out.len() == 0 { out.push(p.opt()) }
+    out
+}
+
+/// The keycap labels of a shortcut for the current platform.
+priv fn onb_key_labels(b: HotkeyBinding) -> Vec<str> {
+    onb_key_labels_for(b, KeycapPlatform.current())
+}
+
+/// Joins onboarding keycap labels for inline prose (`"⌘⇧"` on macOS, `"Super+Shift"` elsewhere).
+priv fn onb_join_keys(labels: Vec<str>, p: KeycapPlatform) -> str {
+    std.text.join(labels, if p is .Mac { "" } else { "+" })
+}
+
+/// `before {keys} after` centered on `cx`, the tray sitting in the middle of the line at `cy`.
+priv fn onb_keys_line(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPaint, cx: f32, cy: f32, before: str, labels: [str], after: str, press: f32) {
+    let gap: f32 = 8.0
+    let bw = onb_text_w(before, ONB_LEAD)
+    let tw = onb_tray_w(labels, ONB_KEY_SMALL)
+    let aw = if after.len() > 0 { onb_text_w(after, ONB_LEAD) + gap } else { 0.0 }
+    let x = cx - (bw + gap + tw + aw) * 0.5
+    onb_text(mut fb, mut tb, p, x, cy - ONB_LEAD.line * 0.5, before, ONB_LEAD, p.c.muted)
+    onb_tray(mut fb, mut tb, p, x + bw + gap, cy - ONB_KEY_SMALL.h * 0.5 - ONB_TRAY_PAD, labels, ONB_KEY_SMALL, press)
+    onb_text(mut fb, mut tb, p, x + bw + gap + tw + gap, cy - ONB_LEAD.line * 0.5, after, ONB_LEAD, p.c.muted)
+}
+
+// --- Buttons ---------------------------------------------------------------------------------
+
+/// `Contrast` is the step's one loud action and `Neutral` the other choice beside it. The rest only
+/// show their shape under the pointer, each a step quieter than the last.
+@derive(Copy, Eq)
+priv enum OnbButton { Contrast, Neutral, Plain, Quiet, Faint }
+
+priv const ONB_BUTTON_H: f32 = 28.0
+priv const ONB_BUTTON_SMALL_H: f32 = 20.0
+
+@derive(Copy)
+pub struct OnbButtonSpec {
+    priv kind: OnbButton
+    priv font: OnbFont = ONB_UI_MEDIUM
+    priv h: f32 = ONB_BUTTON_H
+    priv px: f32 = 11.0
+    priv radius: f32 = 6.0
+    /// A trailing arrow of this size, `gap` after the label.
+    priv arrow: f32 = 0.0
+    priv gap: f32 = 6.0
+}
+
+@budget(max_heap_allocs: 0)
+pub fn OnbButtonSpec.width(b: OnbButtonSpec, label: str) -> f32 {
+    b.px * 2.0 + onb_text_w(label, b.font) + if b.arrow > 0.0 { b.gap + b.arrow } else { 0.0 }
+}
+
+/// A push button filling `r`, standing on `bg`.
+priv fn onb_button(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPaint, r: ui.Rect, label: str, b: OnbButtonSpec, fx: Interact, bg: ui.Color) {
+    let c = p.c
+    let over = if fx is .Press { if c.dark { 0.102 } else { 0.078 } } else if fx is .Hover { if c.dark { 0.059 } else { 0.039 } } else { 0.0 }
+    let ink = match b.kind {
+        .Contrast => {
+            onb_lift(mut fb, p, r, b.radius, .Contrast, bg)
+            let lit = if c.dark { c.black } else { c.white }
+            let veil: f32 = if fx is .Press { if c.dark { 0.4 } else { 0.24 } } else if fx is .Hover { if c.dark { 0.24 } else { 0.122 } } else { 0.0 }
+            let face = onb_over(c.bg_contrast, lit, veil)
+            fb.quads.push(ui.engine.gradient_quad(r, ui.Rect.zero(), p.quad_flags(), b.radius, onb_over(face, c.white, 0.2), face, true, 0.0, 0.0, 1.0).with_clip_ix(p.clip))
+            c.white
+        }
+        .Neutral => {
+            onb_lift(mut fb, p, r, b.radius, .Neutral, bg)
+            let face = if c.dark { onb_over(bg, c.white, 0.059) } else { c.white }
+            onb_fill(mut fb, p, r, b.radius, c.hairline(face, over))
+            c.text
+        }
+        _ => {
+            if over > 0.0 { onb_fill(mut fb, p, r, b.radius, c.hairline(bg, over)) }
+            if b.kind is .Plain { c.text } else if b.kind is .Quiet { c.muted } else { c.faint }
+        }
+    }
+    let tw = onb_text_w(label, b.font)
+    let tail = if b.arrow > 0.0 { b.gap + b.arrow } else { 0.0 }
+    let x = r.x + (r.w - tw - tail) * 0.5
+    onb_text(mut fb, mut tb, p, x, r.y + (r.h - b.font.line) * 0.5, label, b.font, ink)
+    if b.arrow > 0.0 {
+        onb_icon(mut fb, p, .ArrowRight, x + tw + b.gap, r.y + (r.h - b.arrow) * 0.5, b.arrow, ink)
+    }
+}
+
+/// A radio button's circle, 16 points across, with its top left at (`x`, `y`).
+priv fn onb_radio(mut fb: ui.engine.FrameBuffers, p: OnbPaint, x: f32, y: f32, on: bool) {
+    let c = p.c
+    let r = ui.Rect.new(x, y, 16.0, 16.0)
+    if !on {
+        onb_box(mut fb, p, r, 8.0, ui.Color.clear(), 0.5, c.hairline(c.bg_base, 0.2))
+        return
+    }
+    onb_shaded(mut fb, p, r, 8.0, c.hairline(onb_over(c.accent, c.white, 0.2), 0.2), c.hairline(c.accent, 0.2))
+    onb_shaded(mut fb, p, ui.Rect.new(x + 0.5, y + 0.5, 15.0, 15.0), 7.5, onb_over(c.accent, c.white, 0.2), c.accent)
+    let dot = ui.Rect.new(x + 5.0, y + 5.0, 6.0, 6.0)
+    onb_shadow(mut fb, p, dot, 3.0, 0.5, 1.0, 0.3)
+    onb_fill(mut fb, p, dot, 3.0, c.white)
+}
+
+/// A small grey tag, its right edge at `right`.
+priv fn onb_badge(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPaint, right: f32, y: f32, copy: str) {
+    let w = 8.0 + onb_text_w(copy, ONB_SMALL_MEDIUM)
+    onb_box(mut fb, p, ui.Rect.new(right - w, y, w, 16.0), 2.0, p.c.layer_02, 0.5, p.c.hairline(p.c.layer_02, 0.102))
+    onb_text(mut fb, mut tb, p, right - w + 4.0, y + 2.0, copy, ONB_SMALL_MEDIUM, p.c.muted)
+}
+
+// --- Hexagons --------------------------------------------------------------------------------
+
+/// Corner `i` of a hexagon standing on its point, clockwise from the top.
+@budget(max_heap_allocs: 0)
+priv fn onb_hex_corner(i: u64, cx: f32, cy: f32, radius: f32) -> (f32, f32) {
+    let a = ((i % 6).to_f32() / 6.0 - 0.25) * ONB_TAU
+    (cx + radius * std.f32.cos(a), cy + radius * std.f32.sin(a))
+}
+
+/// The download meter: a hexagon outline that `lit` fills clockwise from the top as `progress`
+/// goes from 0 to 1.
+priv fn onb_hex_meter(mut fb: ui.engine.FrameBuffers, p: OnbPaint, x: f32, y: f32, size: f32, progress: f32) {
+    let done = ui.clamp01(progress)
+    let half = size * 0.5
+    let pen = onb_mix(1.2, 2.2, ui.clamp01((size - 16.0) / 120.0))
+    let track = if p.c.dark { color_with_alpha(p.c.text, 0.05) } else { color_with_alpha(p.c.text, 0.265) }
+    for i in 0..6u64 {
+        let (x0, y0) = onb_hex_corner(i, x + half, y + half, half * 0.88)
+        let (x1, y1) = onb_hex_corner(i + 1, x + half, y + half, half * 0.88)
+        if done < 1.0 { onb_line(mut fb, p, x0, y0, x1, y1, pen, track) }
+        let part = ui.clamp01(done * 6.0 - i.to_f32())
+        if part <= 0.0 { continue }
+        let tx = onb_mix(x0, x1, part)
+        let ty = onb_mix(y0, y1, part)
+        onb_line(mut fb, p.up(1), x0, y0, tx, ty, pen, p.c.text)
+        if part < 1.0 && size >= 36.0 { onb_dot(mut fb, p.up(1), tx, ty, pen * 1.15, p.c.text) }
+    }
+}
+
+/// A closed hexagon outline with its corners rounded by `corner`.
+priv fn onb_round_hex(mut fb: ui.engine.FrameBuffers, p: OnbPaint, cx: f32, cy: f32, radius: f32, corner: f32, pen: f32, ink: ui.Color) {
+    let cut = min_f32(corner / hex_dsp.f32_max(radius, 0.01), 0.4)
+    for i in 0..6u64 {
+        let (px, py) = onb_hex_corner(i + 5, cx, cy, radius)
+        let (x, y) = onb_hex_corner(i, cx, cy, radius)
+        let (nx, ny) = onb_hex_corner(i + 1, cx, cy, radius)
+        let ax = onb_mix(x, px, cut)
+        let ay = onb_mix(y, py, cut)
+        let bx = onb_mix(x, nx, cut)
+        let by = onb_mix(y, ny, cut)
+        onb_curve(mut fb, p, ax, ay, x, y, bx, by, pen, ink)
+        onb_line(mut fb, p, bx, by, onb_mix(nx, x, cut), onb_mix(ny, y, cut), pen, ink)
+    }
+}
+
+priv const ONB_LOGO_SECS: f32 = 0.84
+
+/// The Hex mark, centered on (`cx`, `cy`): an outline, a ring and a solid core that drop in one
+/// after another over `age` seconds.
+priv fn onb_hex_logo(mut fb: ui.engine.FrameBuffers, p: OnbPaint, cx: f32, cy: f32, size: f32, age: f32) {
+    let half = size * 0.5
+    let pen = 0.109 * half
+    let reach: [f32; 3] = [0.965, 0.617, 0.305]
+    let travel: [f32; 3] = [0.12, 0.22, 0.45]
+    let corner: [f32; 3] = [0.9, 0.8, 0.75]
+    for i in 0..3u64 {
+        let t = age - i.to_f32() * 0.15
+        let ink = color_with_alpha(p.c.text, ui.clamp01(t / 0.08))
+        let radius = reach[i] * half * (1.0 + travel[i] * (1.0 - onb_spring(t, 0.36, 0.12)))
+        if ink.a <= 0.0 { continue }
+        if i < 2 {
+            onb_round_hex(mut fb, p, cx, cy, radius, pen * corner[i], pen, ink)
+            continue
+        }
+        onb_solid_hex(mut fb, p, cx, cy, radius, pen * corner[i], ink)
+    }
+}
+
+/// A filled hexagon with its corners rounded by `corner`: a fan of triangles from the middle.
+priv fn onb_solid_hex(mut fb: ui.engine.FrameBuffers, p: OnbPaint, cx: f32, cy: f32, radius: f32, corner: f32, ink: ui.Color) {
+    let cut = min_f32(corner / hex_dsp.f32_max(radius, 0.01), 0.4)
+    let steps: u64 = 6
+    let (lx, ly) = onb_hex_corner(5, cx, cy, radius)
+    let (sx, sy) = onb_hex_corner(0, cx, cy, radius)
+    let at_x = onb_mix(lx, sx, cut)
+    let at_y = onb_mix(ly, sy, cut)
+    for i in 0..6u64 {
+        let (px, py) = onb_hex_corner(i + 5, cx, cy, radius)
+        let (x, y) = onb_hex_corner(i, cx, cy, radius)
+        let (nx, ny) = onb_hex_corner(i + 1, cx, cy, radius)
+        for step in 0..=steps {
+            let u = step.to_f32() / steps.to_f32()
+            let to_x = onb_mix(onb_mix(onb_mix(x, px, cut), x, u), onb_mix(x, onb_mix(x, nx, cut), u), u)
+            let to_y = onb_mix(onb_mix(onb_mix(y, py, cut), y, u), onb_mix(y, onb_mix(y, ny, cut), u), u)
+            fb.tris.push(ui.engine.tri_solid(cx, cy, at_x, at_y, to_x, to_y, ink, 1.0, p.clip, ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA).with_band(p.band))
+            at_x = to_x
+            at_y = to_y
+        }
+    }
+}
+
+// --- The voice pill --------------------------------------------------------------------------
+
+/// The app's own voice pill at rest pose `pose`, centered on (`cx`, `cy`).
+priv fn onb_voice_pill(mut fb: ui.engine.FrameBuffers, p: OnbPaint, scope: DotScope, cx: f32, cy: f32, scale: f32, alpha: f32) {
+    let m = onb_mark(fb)
+    let rest = scope.motion_pose()
+    let pose = HudMotionPose { op: rest.op * ui.clamp01(alpha), ..rest }
+    draw_hud_pill_live(mut fb, scope, .HexPearl, Palette.dark(), cx, cy + pose.dy * scale, scale, pose, 2.0, ui.Rect.zero())
+    // The pill's own cut goes into the clip table, where `onb_settle` finds it.
+    let inner: Option<u32> = .None
+    for i in m.quads..fb.quads.len() {
+        let q = fb.quads[i]
+        let cut = std.simd.f32x4.to_array(q.clip)
+        if cut[2] > 0.0 && inner is .None { inner = .Some(onb_clipped(mut fb, p, ui.Rect.new(cut[0], cut[1], cut[2], cut[3]), 0.0).clip) }
+        let slot = if cut[2] > 0.0 { inner ?? p.clip } else { p.clip }
+        fb.quads[i] = ui.engine.QuadInst { flags: q.flags | p.quad_flags(), clip: std.simd.f32x4.splat(0.0), ..q }.with_clip_ix(slot)
+    }
+    for i in m.strokes..fb.strokes.len() { fb.strokes[i] = fb.strokes[i].with_band(p.band) }
+}

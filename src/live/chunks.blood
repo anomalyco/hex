@@ -1,0 +1,273 @@
+/// Multi-chunk offline decode & pause-sealed live pre-decode queue for long utterances.
+namespace hex
+
+/// Live pause-sealing state for long non-streaming takes: 16 kHz capture samples feed a
+/// `LivePausePlanner` so sealed spans are decoded in the background while the user is speaking,
+/// and release submits only the remaining tail instead of re-decoding the whole clip from 0.
+pub struct LivePauseCapture {
+    priv planner: LivePausePlanner
+    priv fed: u64 = 0
+    priv gen: u64 = 0
+    priv recording: bool = false
+    priv draft_prefix: str = ""
+}
+
+pub fn LivePauseCapture.new() -> LivePauseCapture {
+    LivePauseCapture { planner: LivePausePlanner.new() }
+}
+
+pub fn LivePauseCapture.reset(mut lp: LivePauseCapture) {
+    lp.planner = LivePausePlanner.new()
+    lp.fed = 0
+    lp.gen = 0
+    lp.recording = false
+    lp.draft_prefix = ""
+}
+
+/// True when pause-sealed pre-decode may run on `active_handle` during capture.
+priv fn live_pauses_enabled(cfg: DictationConfig, models: WarmModelPool) -> bool {
+    !cfg.streaming_enabled || cfg.draft_stream_only || models.uses_separate_draft()
+}
+
+priv fn live_single_draft(cfg: DictationConfig, models: WarmModelPool) -> bool {
+    cfg.streaming_enabled && cfg.draft_stream_only && !models.uses_separate_draft() &&
+        models.active_handle != 0 && models.stream_handle() == models.active_handle
+}
+
+/// Joins the decoded pause-sealed prefix with a draft partial from the restarted stream.
+priv fn combine_draft_partial(prefix: str, partial: str) -> str {
+    if prefix.len() == 0 { return partial.clone() }
+    if partial.trim().len() == 0 { return prefix.clone() }
+    let parts: Vec<str> = [prefix.clone(), partial.clone()]
+    join_chunk_transcripts(parts.view_of())
+}
+
+/// Starts a fresh planning window for `gen`; `enabled` is false for authoritative streaming.
+priv fn live_reset_capture(mut lp: LivePauseCapture, mut chunks: ChunkDecodeQueue, gen: u64, enabled: bool) {
+    lp.planner = LivePausePlanner.new()
+    lp.fed = 0
+    lp.gen = gen
+    lp.recording = enabled
+    lp.draft_prefix = ""
+    chunks.reset()
+}
+
+/// Feeds capture samples appended since the previous tick and queues every newly sealed span for
+/// background offline decode. Returns true when at least one span was enqueued.
+priv fn live_feed_pauses(
+    mut lp: LivePauseCapture,
+    mut chunks: ChunkDecodeQueue,
+    asr: u64,
+    cap: [f32],
+    rules: [Replacement],
+    screen_vocab_enabled: bool,
+    now_ns: u64,
+    mut followups: Vec<Event>,
+) -> bool needs { hex_host.AsrHost, hex_host.PasteHost } {
+    if !lp.recording || asr == 0 || cap.len() <= lp.fed { return false }
+    let sealed: Vec<AudioChunkSpan> = []
+    provide { Arena } {
+        let out: [AudioChunkSpan] = std.slice.new<AudioChunkSpan>(4, AudioChunkSpan { start: 0, end: 0 })
+        let wrote = lp.planner.feed_into(cap[lp.fed..cap.len()], mut out)
+        lp.fed = cap.len()
+        for i in 0..wrote { sealed.push(out[i]) }
+    }
+    if sealed.len() == 0 { return false }
+    if chunks.gen != lp.gen { chunks.reset() }
+    chunks.gen = lp.gen
+    sync_asr_vocabulary(asr, rules, screen_vocab_enabled)
+    for sp in sealed {
+        chunks.spans.push(sp)
+        if submit_padded_slice(asr, lp.gen, cap[sp.start..sp.end]) {
+            chunks.next_idx = chunks.spans.len()
+        } else {
+            chunks.reset()
+            lp.recording = false
+            followups.push(Event.ErrorOccurred { message: "ASR model unavailable", t_ns: now_ns })
+            return false
+        }
+    }
+    true
+}
+
+/// Feeds pending capture samples to the pause planner and, for single-handle `DraftOnly`,
+/// restarts the draft stream behind the newly sealed offline job(s) on the FIFO worker.
+priv fn live_tick_pauses(mut app: LiveRuntime, asr: u64, now_ns: u64, mut followups: Vec<Event>)
+    needs { hex_host.AsrHost, hex_host.PasteHost }
+{
+    if !app.machine.is_active() || app.pauses.gen != app.machine.gen || !live_pauses_enabled(app.machine.cfg, app.models) {
+        return
+    }
+    let sealed = live_feed_pauses(
+        mut app.pauses,
+        mut app.chunks,
+        asr,
+        app.audio.captured_16k.view_of(),
+        app.machine.replacements.view_of(),
+        app.settings.screen_vocab_enabled,
+        now_ns,
+        mut followups,
+    )
+    if !sealed || !live_single_draft(app.machine.cfg, app.models) || app.models.stream_handle() != asr { return }
+    let n = app.chunks.spans.len()
+    if n == 0 || !app.machine.stream_started { return }
+    app.audio.stream_cursor = app.chunks.spans[n - 1].end
+    if !host_asr_submit_stream_begin(asr, app.pauses.gen) {
+        followups.push(Event.StreamFinished { gen: app.pauses.gen, text: "", ok: false, t_ns: now_ns })
+    }
+}
+
+priv fn asr_unavailable_msg(asr: u64, model_path: str) -> str needs { hex_host.AsrHost } {
+    if asr == 0 && model_path.len() == 0 { return "No speech model installed" }
+    match host_asr_ready_state(asr) {
+        AsrReadyState.Loading => "Model still loading"
+        _ => "ASR model unavailable"
+    }
+}
+
+/// Release-time offline submission for one take. With pre-sealed live chunks already queued and
+/// decoded for `gen`, only `[sealed_until, len)` is submitted (split against the model window),
+/// so a long take never re-decodes its whole clip at release.
+priv fn live_text_has_word(s: str) -> bool {
+    let i: u64 = 0
+    while i < s.len() {
+        let d = std.text.decode_char(s, i)
+        if d.len == 0 { break }
+        let cp = std.text.scalar_at(s, i)
+        if bpe_is_letter(cp) || bpe_is_number(cp) { return true }
+        i += d.len
+    }
+    false
+}
+
+priv fn live_run_offline(mut app: LiveRuntime, gen: u64, now_ns: u64, mut followups: Vec<Event>)
+    needs { hex_host.AsrHost, hex_host.CleanupHost, hex_host.PasteHost, std.sys.Stdio }
+{
+    let asr = app.models.active_handle
+    let cap = app.audio.captured_16k.view_of()
+    if !live_text_has_word(app.machine.live_text) && !audio_has_speech(cap) {
+        app.chunks.reset()
+        app.pauses.reset()
+        followups.push(Event.OfflineFinished { gen, text: "", ok: true, t_ns: now_ns })
+        return
+    }
+    let fam = model_family_from_name(app.settings.model_label)
+    let max_win = model_effective_chunk_samples(fam, app.settings.asr_max_audio_ms)
+    if app.pauses.gen == gen && app.chunks.gen == gen && app.chunks.next_idx > 0 {
+        let _ = live_feed_pauses(mut app.pauses, mut app.chunks, asr, cap, app.machine.replacements.view_of(), app.settings.screen_vocab_enabled, now_ns, mut followups)
+        let start = if app.pauses.planner.pending() > 0 {
+            match app.pauses.planner.take_tail() { .Some(t) => t.start, .None => app.pauses.planner.sealed_until() }
+        } else {
+            app.pauses.planner.sealed_until()
+        }
+        app.pauses.recording = false
+        let good = true
+        if cap.len() > start {
+            for ts in plan_audio_chunks(cap[start..cap.len()], max_win) {
+                let sp = AudioChunkSpan { start: start + ts.start, end: start + ts.end }
+                app.chunks.spans.push(sp)
+                if good && submit_padded_slice(asr, gen, cap[sp.start..sp.end]) {
+                    app.chunks.next_idx = app.chunks.spans.len()
+                } else {
+                    good = false
+                }
+            }
+        }
+        if !good {
+            app.chunks.reset()
+            app.pauses.reset()
+            followups.push(Event.ErrorOccurred { message: asr_unavailable_msg(asr, app.settings.model_path), t_ns: now_ns })
+        } else if cap.len() <= start && app.chunks.parts.len() == app.chunks.spans.len() {
+            // The final sealed span already decoded and no tail opened: finish without a new job.
+            live_finish_chunks(mut app, gen, now_ns, mut followups)
+        }
+        return
+    }
+    // No live seal this take (short clip or continuous speech): plan the whole clip as before.
+    app.pauses.recording = false
+    app.pauses.reset()
+    app.chunks.reset()
+    let spans = plan_audio_chunks(cap, max_win)
+    let ok = if spans.len() > 1 {
+        let first = spans[0]
+        app.chunks.gen = gen
+        app.chunks.spans = move spans
+        app.chunks.next_idx = 1
+        submit_padded_slice(asr, gen, cap[first.start..first.end])
+    } else {
+        submit_padded_slice(asr, gen, cap)
+    }
+    if !ok {
+        app.chunks.reset()
+        followups.push(Event.ErrorOccurred { message: asr_unavailable_msg(asr, app.settings.model_path), t_ns: now_ns })
+    }
+}
+
+/// Joins decoded chunk transcripts, retrying the whole clip once when a seam ends on a question
+/// mark (Hex #3582), then cleans and reports the final offline transcript.
+priv fn live_finish_chunks(mut app: LiveRuntime, job_id: u64, now_ns: u64, mut events: Vec<Event>)
+    needs { hex_host.AsrHost, hex_host.PasteHost, hex_host.CleanupHost, std.sys.Stdio }
+{
+    let asr = app.models.active_handle
+    let cap = app.audio.captured_16k.view_of()
+    let max_win = model_effective_chunk_samples(model_family_from_name(app.settings.model_label), app.settings.asr_max_audio_ms)
+    if cap.len() <= max_win && !app.chunks.retried_whole && chunks_ask_before_seam(app.chunks.parts.view_of()) && submit_padded_slice(asr, job_id, cap) {
+        app.chunks.reset()
+        app.chunks.retried_whole = true
+        app.machine.renew_offline_deadline(now_ns)
+        return
+    }
+    let joined = join_chunk_transcripts(app.chunks.parts.view_of())
+    if app.hud.finish_ns > 0 { app.hud.finish_to_poll_us = (host_now_ns() - app.hud.finish_ns) / 1000 }
+    app.hud.last_asr_ms = app.chunks.total_asr_ms
+    app.hud.last_raw_asr = joined.clone()
+    app.chunks.reset()
+    live_finish_with_cleanup(mut app, joined, job_id, false, now_ns, mut events)
+}
+
+/// Routes one offline result to the live chunk queue: records the decoded piece, chains the next
+/// known span, and joins only once capture has finished and every submitted span has returned.
+priv fn live_offline_final(mut app: LiveRuntime, text: str, job_id: u64, chunk_ms: i64, now_ns: u64, mut events: Vec<Event>)
+    needs { hex_host.AsrHost, hex_host.PasteHost, hex_host.CleanupHost, std.sys.Stdio }
+{
+    let asr = app.models.active_handle
+    let cap = app.audio.captured_16k.view_of()
+    if app.chunks.gen == 0 || app.chunks.gen != job_id || app.chunks.next_idx == 0 {
+        if app.hud.finish_ns > 0 { app.hud.finish_to_poll_us = (host_now_ns() - app.hud.finish_ns) / 1000 }
+        app.hud.last_asr_ms = chunk_ms
+        let raw = filter_quiet_hallucination(cap, text)
+        app.hud.last_raw_asr = raw.clone()
+        live_finish_with_cleanup(mut app, raw, job_id, false, now_ns, mut events)
+        return
+    }
+    app.chunks.total_asr_ms = app.chunks.total_asr_ms + chunk_ms
+    let idx = app.chunks.parts.len()
+    let pick = if idx < app.chunks.spans.len() { idx } else { app.chunks.spans.len() - 1 }
+    let psp = app.chunks.spans[pick]
+    let pend = if psp.end <= cap.len() { psp.end } else { cap.len() }
+    let piece = if psp.start < pend { filter_quiet_hallucination(cap[psp.start..pend], text) } else { text.clone() }
+    app.chunks.parts.push(piece)
+    if app.pauses.recording && app.pauses.gen == job_id && live_single_draft(app.machine.cfg, app.models) {
+        app.pauses.draft_prefix = join_chunk_transcripts(app.chunks.parts.view_of())
+    }
+    if app.chunks.parts.len() < app.chunks.next_idx {
+        app.machine.renew_offline_deadline(now_ns)
+        return
+    }
+    if app.chunks.next_idx < app.chunks.spans.len() {
+        let sp = app.chunks.spans[app.chunks.next_idx]
+        app.chunks.next_idx += 1
+        let end_i = if sp.end <= cap.len() { sp.end } else { cap.len() }
+        if sp.start < end_i && submit_padded_slice(asr, job_id, cap[sp.start..end_i]) {
+            app.machine.renew_offline_deadline(now_ns)
+            return
+        }
+        app.chunks.reset()
+        app.pauses.reset()
+        events.push(Event.OfflineFinished { gen: job_id, text: "", ok: false, t_ns: now_ns })
+        return
+    }
+    if !app.pauses.recording {
+        live_finish_chunks(mut app, job_id, now_ns, mut events)
+    }
+}

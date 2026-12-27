@@ -1,0 +1,398 @@
+/// The practice as it is drawn: its heading and score, the voice pill, the messages to answer and
+/// the words on their way to them.
+namespace hex
+
+/// What the practice says besides the messages.
+priv struct OnbGameLook {
+    brand: str
+    labels: Vec<str>
+    verb: str
+    /// The model still loads.
+    warming: bool
+    /// A quiet line above the pill when something went wrong.
+    hint: str
+    /// Offer to tap the shortcut instead of holding it.
+    offer: bool
+}
+
+priv const TALLY_X: f32 = 24.0
+priv const TALLY_Y: f32 = 7.5
+priv const TALLY_H: f32 = 28.0
+priv const IDLE_H: f32 = 34.0
+priv const INVITE_EVERY: f32 = 2.6
+/// Draw bands above the page's own: the heading, the messages (four each), the words and bolts, the score.
+priv const CARD_BANDS: u32 = 4
+priv const CARDS_AT_ONCE: u32 = 6
+priv const WORDS_BAND: u32 = 31
+priv const BOLTS_BAND: u32 = 34
+priv const SCORE_BAND: u32 = 38
+
+/// The size of the "N destroyed" pill.
+priv fn onb_tally_rect(count: u64) -> ui.Rect {
+    ui.Rect.new(TALLY_X, TALLY_Y, 32.0 + onb_text_w("${count}", ONB_TALLY) + onb_text_w("destroyed", ONB_SMALL), TALLY_H)
+}
+
+/// Where the practice's stage starts on the page.
+@budget(max_heap_allocs: 0)
+priv fn onb_game_corner(v: OnbCanvas) -> (f32, f32) { ((v.w - ONB_GAME_W) * 0.5, (v.h - ONB_GAME_H) * 0.5) }
+
+// --- Pressing ---------------------------------------------------------------------------------
+
+/// "Done", and the way to tapping when holding doesn't work out, on the stage.
+priv fn stage_spots(g: OnbGame, look: OnbGameLook) -> Vec<OnbSpot> {
+    let done = OnbButtonSpec { kind: .Neutral }
+    let out: Vec<OnbSpot> = [onb_button_spot(.FinishPractice, ONB_GAME_W - TALLY_X - done.width("Done"), TALLY_Y, "Done", done)]
+    if look.offer {
+        let tap = OnbButtonSpec { kind: .Plain }
+        let left = ONB_GAME_PILL_X - (onb_text_w(look.hint, ONB_SMALL) + 6.0 + tap.width("Use tap to start")) * 0.5
+        out.push(onb_button_spot(.UseTap, left + onb_text_w(look.hint, ONB_SMALL) + 6.0, ONB_GAME_PILL_Y - 58.0, "Use tap to start", tap))
+    }
+    out
+}
+
+/// True while the finished score card is on show (until "Keep playing" folds it away).
+@budget(max_heap_allocs: 0)
+priv fn onb_game_score_up(g: OnbGame, now: f32) -> bool {
+    g.score is .Some(s) && g.kept >= ONB_NEVER && now >= s.at
+}
+
+/// What can be pressed on the page: the stage's own buttons, or the score's while it is up.
+priv fn onb_game_spots(v: OnbCanvas, g: OnbGame, look: OnbGameLook) -> Vec<OnbSpot> {
+    let (x, y) = onb_game_corner(v)
+    let out: Vec<OnbSpot> = []
+    if onb_game_score_up(g, v.now) {
+        for spot in onb_score_spots(g) { out.push(spot.moved(x, y)) }
+        return out
+    }
+    for spot in stage_spots(g, look) { out.push(spot.moved(x, y)) }
+    out
+}
+
+// --- Around the messages ----------------------------------------------------------------------
+
+/// How much of the heading and the pill shows: they make way for the score.
+@budget(max_heap_allocs: 0)
+priv fn OnbGame.chrome(g: OnbGame, now: f32) -> f32 {
+    let .Some(s) = g.score else { return 1.0 }
+    1.0 - onb_smooth((now - s.at) / 0.18) + onb_smooth((now - g.kept) / 0.18)
+}
+
+/// How far the score has folded back into its pill, 0..1.
+@budget(max_heap_allocs: 0)
+pub fn OnbGame.fold(g: OnbGame, now: f32) -> f32 { ui.clamp01((now - g.kept) / ONB_FOLD) }
+
+/// How much of the "N destroyed" pill is there again while the score folds into it.
+@budget(max_heap_allocs: 0)
+priv fn onb_tally_in(fold: f32, still: bool) -> f32 { if still { onb_smooth(fold * ONB_FOLD / 0.3) } else { onb_smooth((fold - 1.0) * ONB_FOLD / 0.08 + 1.0) } }
+
+/// How far the shortcut is pressed down.
+@budget(max_heap_allocs: 0)
+priv fn OnbGame.pressed(g: OnbGame, now: f32) -> f32 {
+    let t = now - g.turned
+    if g.holding { onb_smooth(t / 0.05) } else { 1.0 - onb_smooth(t / 0.12) }
+}
+
+/// The count of burnt messages, popping as each one goes.
+priv fn draw_tally(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPaint, g: OnbGame, now: f32, still: bool) {
+    let c = p.c
+    let count = g.burnt(now)
+    let shown = if g.score is .Some(s) && now >= s.at {
+        if g.kept < ONB_NEVER { onb_tally_in(g.fold(now), still) } else { 1.0 - onb_smooth((now - s.at) / 0.18) }
+    } else {
+        1.0
+    }
+    if count == 0 || shown <= 0.005 { return }
+    let since: f32 = 100.0
+    for r in g.rounds { if now >= r.burst() { since = min_f32(since, now - r.burst()) } }
+    let pop = if still { 0.0 } else { std.f32.exp(-since * 7.0) * hex_dsp.f32_max(std.f32.cos(since * 22.0), 0.0) }
+    let r = onb_tally_rect(count)
+    let m = onb_mark(fb)
+    onb_box(mut fb, p, r, TALLY_H * 0.5, c.surface_raised, 0.5, c.border_weak)
+    onb_text(mut fb, mut tb, p, r.x + 20.0 + onb_text_w("${count}", ONB_TALLY), r.y + 8.0, "destroyed", ONB_SMALL, c.muted)
+    let number = onb_mark(fb)
+    onb_text(mut fb, mut tb, p, r.x + 12.0, r.y + 5.0, "${count}", ONB_TALLY, c.ember_tone(0.7))
+    let up = onb_spring(since, 0.3, 0.0)
+    onb_settle(mut fb, number, OnbPose { dy: if still { 0.0 } else { -8.0 * (1.0 - up) }, alpha: up })
+    onb_settle(mut fb, m, OnbPose { ox: r.x + r.w * 0.5, oy: r.y + r.h * 0.5, scale: 1.0 + 0.12 * pop, alpha: shown })
+}
+
+priv fn draw_heading(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPaint, g: OnbGame, look: OnbGameLook, ptr: Pointer, now: f32) {
+    let alpha = ui.clamp01(g.chrome(now))
+    if alpha <= 0.005 { return }
+    let c = p.c
+    let m = onb_mark(fb)
+    let cx = ONB_GAME_W * 0.5
+    onb_text_mid(mut fb, mut tb, p, cx, 5.5, "With ${look.brand}", c.title_font(), c.text)
+    if look.warming {
+        onb_text_mid(mut fb, mut tb, p, cx, 44.0, "Getting ${look.brand} ready to listen…", ONB_LEAD, c.muted)
+    } else {
+        onb_keys_line(mut fb, mut tb, p, cx, 58.0, look.verb, look.labels, "and answer the one that's lit.", g.pressed(now))
+    }
+    let q = p.up(1)
+    if look.hint.len() > 0 {
+        let w = onb_text_w(look.hint, ONB_SMALL)
+        if look.offer {
+            let tap = OnbButtonSpec { kind: .Plain }
+            onb_text(mut fb, mut tb, q, cx - (w + 6.0 + tap.width("Use tap to start")) * 0.5, ONB_GAME_PILL_Y - 50.0, look.hint, ONB_SMALL, c.muted)
+        } else {
+            onb_text_mid(mut fb, mut tb, q, cx, ONB_GAME_PILL_Y - 48.0, look.hint, ONB_SMALL, c.muted)
+        }
+    }
+    for s in stage_spots(g, look) {
+        if s.look is .Some(kind) { onb_button(mut fb, mut tb, q, s.rect, s.label, kind, ptr.on(s.rect), c.bg_deep) }
+    }
+    onb_settle(mut fb, m, OnbPose { alpha })
+}
+
+/// The pill while nothing is heard: "Not recording", and now and then the keys go down by
+/// themselves to show how it is done.
+priv fn draw_idle(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPaint, look: OnbGameLook, beckons: f32, now: f32) {
+    let c = p.c
+    let phase = now - std.f32.floor(now / INVITE_EVERY) * INVITE_EVERY
+    let dip = if beckons < 0.5 { 0.0 } else { onb_smooth((phase - 1.2) / 0.05) * (1.0 - onb_smooth((phase - 1.38) / 0.12)) }
+    let glow = beckons * (0.5 - 0.5 * std.f32.cos(ONB_TAU * phase / INVITE_EVERY))
+    let after = if look.verb == "Hold" { "to answer" } else { "to start" }
+    let state = "Not recording"
+    let state_w = onb_text_w(state, ONB_SMALL)
+    let verb_w = onb_text_w(look.verb, ONB_LEAD)
+    let tray_w = onb_tray_w(look.labels, ONB_KEY_SMALL)
+    let w = 75.5 + state_w + verb_w + tray_w + onb_text_w(after, ONB_LEAD)
+    let x = ONB_GAME_PILL_X - w * 0.5
+    let cy = ONB_GAME_PILL_Y
+    onb_box(mut fb, p, ui.Rect.new(x, cy - IDLE_H * 0.5, w, IDLE_H), IDLE_H * 0.5, c.bg_base, 0.5, onb_over(c.bg_base, c.faint, 0.25 + 0.35 * glow))
+    onb_box(mut fb, p, ui.Rect.new(x + 14.0, cy - 3.5, 7.0, 7.0), 3.5, ui.Color.clear(), 1.5, c.faint)
+    onb_text(mut fb, mut tb, p, x + 29.0, cy - 6.0, state, ONB_SMALL, c.faint)
+    let rule = x + 37.0 + state_w
+    onb_fill(mut fb, p, ui.Rect.new(rule, cy - 7.0, 0.5, 14.0), 0.0, c.border_weak)
+    let line = cy - ONB_LEAD.line * 0.5
+    onb_text(mut fb, mut tb, p, rule + 8.5, line, look.verb, ONB_LEAD, c.text)
+    onb_tray(mut fb, mut tb, p, rule + 16.5 + verb_w, cy - ONB_KEY_SMALL.h * 0.5 - ONB_TRAY_PAD, look.labels, ONB_KEY_SMALL, dip)
+    onb_text(mut fb, mut tb, p, rule + 24.5 + verb_w + tray_w, line, after, ONB_LEAD, c.text)
+}
+
+/// The app's voice pill while it hears something, else the idle one that swaps places with it.
+priv fn draw_pill(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPaint, g: OnbGame, look: OnbGameLook, pill: OnbPill, now: f32, still: bool) {
+    let chrome = ui.clamp01(g.chrome(now))
+    if chrome <= 0.01 { return }
+    let since = hex_dsp.f32_max(now - g.pill_turned, 0.0)
+    let shown = if g.pill_up { 1.0 - onb_spring(since, 0.12, 0.0) } else { onb_spring(since, 0.35, 0.0) }
+    let size = if g.pill_up { 1.0 - onb_spring(since, 0.3, 0.0) } else { onb_spring(since, 0.3, 0.0) }
+    if shown * chrome > 0.002 {
+        let m = onb_mark(fb)
+        draw_idle(mut fb, mut tb, p, look, if still { 0.0 } else { g.beckons(now) }, now)
+        onb_settle(mut fb, m, OnbPose { ox: ONB_GAME_PILL_X, oy: ONB_GAME_PILL_Y, scale: if still { 1.0 } else { 0.92 + 0.08 * size }, alpha: shown * chrome })
+    }
+    if chrome > 0.5 { onb_voice_pill(mut fb, p.up(2), pill.scope, ONB_GAME_PILL_X, ONB_GAME_PILL_Y, 1.0, 1.0) }
+}
+
+// --- Messages ---------------------------------------------------------------------------------
+
+/// A message to answer, its reply field `lines` tall: empty until the first word is nearly there,
+/// lit up while it waits, and sent once the last one is in.
+priv fn draw_letter(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPaint, r: OnbRound, letter: OnbLetter, lines: u64, targeted: bool, speaking: bool, done: bool) {
+    let c = p.c
+    let q = p.up(1)
+    onb_sheet(mut fb, p, ui.Rect.new(0.0, 0.0, ONB_LETTER_W, r.height(lines)), 16.0)
+    if letter.slack {
+        onb_fill(mut fb, q.softly(), ui.Rect.new(14.0, 14.0, 32.0, 32.0), 7.2, c.slack)
+        onb_text_mid(mut fb, mut tb, q, 30.0, 19.0, "#", ONB_MARK, c.white)
+    } else {
+        draw_messages_icon(mut fb, q, 14.0, 14.0)
+    }
+    onb_text(mut fb, mut tb, q, 56.0, 14.0, if letter.slack { "Slack" } else { "Messages" }, ONB_SMALL, c.muted)
+    onb_text(mut fb, mut tb, q, 390.0 - onb_text_w("now", ONB_SMALL), 14.0, "now", ONB_SMALL, c.faint)
+    let title = if letter.place.len() > 0 { "${letter.from} in ${letter.place}" } else { letter.from.clone() }
+    onb_text(mut fb, mut tb, q, 56.0, 27.0, title, c.name_font(), c.text)
+    let rows = r.body()
+    for i in 0..rows.len() {
+        let (a, b) = rows[i]
+        onb_text(mut fb, mut tb, q, 56.0, 48.0 + ONB_UI.line * i.to_f32(), letter.body[a..b], ONB_UI, c.text)
+    }
+    let fill = if c.dark { c.bg_deep } else { c.layer_01 }
+    let field = ui.Rect.new(14.0, r.reply_y(), 376.0, 14.0 + ONB_FIELD.line * lines.to_f32())
+    onb_box(mut fb, q, field, 8.0, fill, 0.5, if targeted && !done { c.focus } else { c.hairline(fill, 0.102) })
+    if !speaking { onb_text(mut fb, mut tb, q, field.x + 14.5, field.y + 7.0, if letter.slack { "Reply in thread" } else { onb_chat_label() }, ONB_FIELD, c.faint) }
+    if done {
+        let y = field.y + field.h - 7.0
+        let x = field.x + field.w - 12.0 - 22.0 - onb_text_w("Sent", ONB_NOTE)
+        onb_icon(mut fb, q, .Check, x, y - 16.0, 16.0, c.success)
+        onb_text(mut fb, mut tb, q, x + 22.0, y - 16.0, "Sent", ONB_NOTE, c.success)
+    }
+}
+
+/// The certificate, signed by saying your name.
+priv fn draw_certificate(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPaint, brand: str, targeted: bool, signing: bool) {
+    let c = p.c
+    let q = p.up(1)
+    onb_sheet(mut fb, p, ui.Rect.new(0.0, 0.0, ONB_LETTER_W, ONB_CERT_H), 16.0)
+    onb_text(mut fb, mut tb, q, 16.0, 14.0, brand, ONB_SMALL, c.muted)
+    onb_text(mut fb, mut tb, q, 16.0, 28.0, "Certificate of completion", ONB_UI_MEDIUM, c.text)
+    onb_text(mut fb, mut tb, q, 16.0, 50.0, "I hereby certify that I have completed ${brand} onboarding.", ONB_UI, c.text)
+    onb_fill(mut fb, q, ui.Rect.new(16.0, ONB_SIGN_Y + 32.0, ONB_LETTER_W - 32.0, 1.0), 0.0, if targeted { c.focus } else { c.hairline(c.sheet(), 0.102) })
+    if !signing { onb_text(mut fb, mut tb, q, 16.0, ONB_SIGN_Y + 6.0, "Sign by saying your name", ONB_UI, c.faint) }
+}
+
+/// Round `r` at `now`: its card drifting in, waiting, taking the words, struck and burning.
+priv fn draw_round(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPaint, g: OnbGame, r: OnbRound, brand: str, now: f32, still: bool) {
+    let c = p.c
+    let burst = r.burst()
+    if now < r.arrive || now >= burst + if still { 0.3 } else { ONB_BURN + 0.05 } { return }
+    let clear = g.cleared(r, now)
+    if clear <= 0.0 { return }
+    let slots = r.slots()
+    let lines = onb_slot_lines(slots)
+    let flights = r.flights(slots)
+    let h = r.height(lines)
+    let age = now - r.arrive
+    let left = std.f32.pow(1.0 - ui.clamp01(age / ONB_DRIFT), 4.0)
+    let targeted = now >= r.lit
+    let lit = onb_smooth((now - r.lit) / if still { 0.18 } else { 0.32 })
+    let alpha = clear * onb_mix(0.55, 1.0, lit) * if still { onb_smooth(age / 0.35) } else { onb_smooth(age / ONB_DRIFT / 0.4) }
+
+    let speaking = false
+    let done = r.answered
+    let knock_x: f32 = 0.0
+    let knock_y: f32 = 0.0
+    let charge = if still { 0.0 } else { onb_smooth((now - r.strike + ONB_AFTER_LAND) / ONB_AFTER_LAND) }
+    let flash = charge
+    for f in flights {
+        let there = now >= f.arrives()
+        speaking = speaking || (if still { now >= f.start } else { now >= f.arrives() - 0.2 })
+        done = done && there
+        if still || !there { continue }
+        let (kx, ky) = f.hit(now)
+        knock_x += kx
+        knock_y += ky
+        flash = hex_dsp.f32_max(flash, f.flash(now))
+    }
+    flash *= 1.0 - onb_smooth((now - burst) / 0.12)
+
+    let m = onb_mark(fb)
+    let ember = c.ember_tone(0.6)
+    if targeted {
+        let breathe = if still || done { 1.0 } else { 0.78 + 0.22 * std.f32.sin((now - r.lit) * 3.4) * g.beckons(now) }
+        let ring = ui.Rect.new(-2.0, -2.0, ONB_LETTER_W + 4.0, h + 4.0)
+        onb_halo(mut fb, p, ring, 18.0, 30.0, c.bg_deep, ember, 0.2 * lit * breathe)
+        onb_box(mut fb, p.softly(), ring, 18.0, ui.Color.clear(), 1.0, onb_veil(c.bg_deep, ember, 0.75 * lit * breathe))
+    }
+    let body = onb_mark(fb)
+    match r.letter {
+        .Some(ix) => draw_letter(mut fb, mut tb, p, r, ONB_LETTERS[ix], lines, targeted, speaking, done)
+        .None => draw_certificate(mut fb, mut tb, p, brand, targeted, speaking)
+    }
+    if !still {
+        // It bobs until it is its turn.
+        let sway = (0.5 - 0.5 * std.f32.cos(ONB_TAU * (now / 5.0 + r.n.to_f32() * 0.37))) * g.beckons(now) * (1.0 - onb_smooth((now - r.lit) / 0.16))
+        onb_settle(mut fb, body, OnbPose { dy: -2.5 * sway })
+    }
+    let (words_x, words_y) = r.words_at()
+    let font = r.font()
+    for i in 0..flights.len() {
+        let s = slots[i]
+        if flights[i].landed(now, still) is .Some(seen) {
+            let (fade, heat) = seen
+            onb_landed_word(mut fb, mut tb, p.up(1), r.text[s.from..s.to], font, words_x + s.x, words_y + (s.line.to_f32() + 0.5) * font.line, fade, heat, onb_flicker(now, i))
+        }
+    }
+    let struck = if still { 0.0 } else { onb_strike_light(r.n, now - r.strike) }
+    let dazzle = struck * if c.dark { 1.0 } else { 0.45 }
+    if !still && hex_dsp.f32_max(flash, dazzle) > 0.02 {
+        let a = min_f32(hex_dsp.f32_max(flash * 0.35, dazzle * 0.55), 0.6)
+        onb_fill(mut fb, p.up(2).softly(), ui.Rect.new(0.0, 0.0, ONB_LETTER_W, h), 16.0, onb_veil(c.sheet(), c.ember_tone(onb_mix(0.75, 1.0, min_f32(dazzle, 1.0))), a))
+    }
+    let gone = if now < burst { 1.0 } else if still || !p.lit { 1.0 - ui.clamp01((now - burst) / 0.3) } else { 1.0 }
+    onb_fade(mut fb, m, c.bg_deep, alpha * gone)
+    if !still && p.lit && now >= burst {
+        let (hit_x, hit_y) = r.hit_at(slots)
+        onb_burn(mut fb, p.up(3), ui.Rect.new(0.0, 0.0, ONB_LETTER_W, h), r.n, hit_x, hit_y, now - burst)
+    }
+    let drift = if still { 0.0 } else { left }
+    onb_settle(mut fb, m, OnbPose {
+        ox: ONB_LETTER_W * 0.5
+        oy: h * 0.5
+        scale: if still { 1.0 } else { onb_mix(onb_mix(0.97, 1.0, lit), ONB_SWELL, charge) }
+        dx: r.x + r.from_x * drift + hex_dsp.f32_clamp(knock_x, -10.0, 10.0)
+        dy: r.y + r.from_y * drift + hex_dsp.f32_clamp(knock_y, -10.0, 10.0)
+    })
+}
+
+// --- The stage --------------------------------------------------------------------------------
+
+/// The words in the air, and the sparks where they land.
+priv fn draw_words(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPaint, g: OnbGame, now: f32) {
+    let ix: u64 = 0
+    for r in g.rounds {
+        if r.launch.len() == 0 || now >= r.burst() { continue }
+        let slots = r.slots()
+        let flights = r.flights(slots)
+        let font = if r.heat > 0.7 { ONB_FLY_HEAVY } else { ONB_FLY }
+        for i in 0..flights.len() {
+            if flights[i].pose(now) is .Some(q) { onb_flying_word(mut fb, mut tb, p, r.text[slots[i].from..slots[i].to], font, q) }
+            onb_impact(mut fb, p.up(1), flights[i], ix, now)
+            ix += 1
+        }
+    }
+}
+
+/// The lightning, sparks and ash of every message struck lately.
+priv fn draw_strikes(mut fb: ui.engine.FrameBuffers, p: OnbPaint, g: OnbGame, now: f32) {
+    for r in g.rounds {
+        if !r.answered || now < r.strike || now >= r.burst() + ONB_BURN + 1.6 { continue }
+        let slots = r.slots()
+        let lines = onb_slot_lines(slots)
+        let card = ui.Rect.new(r.x, r.y, ONB_LETTER_W, r.height(lines))
+        let (hit_x, hit_y) = r.hit_at(slots)
+        let clear = g.cleared(r, now)
+        let x = card.x + card.w * 0.5 + (hit_x - card.w * 0.5) * ONB_SWELL
+        let y = card.y + card.h * 0.5 + (hit_y - card.h * 0.5) * ONB_SWELL
+        onb_lightning(mut fb, p, r.n, x, y, now - r.strike, clear)
+        onb_ashes(mut fb, p.up(2), card, r.n, hit_x, hit_y, now - r.burst(), clear)
+    }
+}
+
+/// How far the strikes have knocked the whole stage.
+priv fn OnbGame.shaken(g: OnbGame, now: f32) -> (f32, f32) {
+    let trauma: f32 = 0.0
+    let x: f32 = 0.0
+    let y: f32 = 0.0
+    for r in g.rounds {
+        let te = now - r.burst()
+        if te < 0.0 || te >= 1.6 { continue }
+        trauma += 0.42 * onb_mix(0.6, 1.25, r.heat) * std.f32.exp(-te * 2.6)
+        let flights = r.flights(r.slots())
+        if flights.len() == 0 { continue }
+        let (kx, ky) = flights[flights.len() - 1].jolt(te, 520.0 * r.heat, 6.0, 0.5)
+        x += kx
+        y += ky
+    }
+    let hard = min_f32(trauma, 1.0)
+    let a = 18.0 * hard * hard
+    let nx = std.f32.sin(now * 47.0) * 0.6 + std.f32.sin(now * 83.0 + 1.3) * 0.4
+    let ny = std.f32.sin(now * 53.0 + 2.1) * 0.6 + std.f32.sin(now * 71.0 + 0.4) * 0.4
+    (x + a * nx, y + a * ny)
+}
+
+/// The practice at `v.now`.
+priv fn draw_onb_game(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, v: OnbCanvas, g: OnbGame, look: OnbGameLook, pill: OnbPill) {
+    let p = v.p
+    let now = v.now
+    let (left, top) = onb_game_corner(v)
+    let ptr = Pointer { hover_x: v.ptr.hover_x - left, hover_y: v.ptr.hover_y - top, ..v.ptr }
+    let world = onb_mark(fb)
+    draw_tally(mut fb, mut tb, p, g, now, v.still)
+    draw_heading(mut fb, mut tb, p, g, look, ptr, now)
+    draw_pill(mut fb, mut tb, p.up(1), g, look, pill, now, v.still)
+    let at: u32 = 0
+    for r in g.rounds {
+        let before = fb.quads.len()
+        draw_round(mut fb, mut tb, p.up(5 + CARD_BANDS * at), g, r, look.brand, now, v.still)
+        if fb.quads.len() > before { at = std.num.min(at + 1, CARDS_AT_ONCE - 1) }
+    }
+    if !v.still {
+        draw_words(mut fb, mut tb, p.up(WORDS_BAND), g, now)
+        draw_strikes(mut fb, p.up(BOLTS_BAND), g, now)
+    }
+    draw_onb_score(mut fb, mut tb, p.up(SCORE_BAND), g, look.brand, ptr, now, v.still)
+    let (dx, dy): (f32, f32) = if v.still { (0.0, 0.0) } else { g.shaken(now) }
+    onb_settle(mut fb, world, OnbPose { dx: left + dx, dy: top + dy, alpha: onb_spring(v.now, 0.24, 0.0) })
+}

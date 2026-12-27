@@ -1,0 +1,563 @@
+/// Live hotkey binding, history re-transcription, and companion UI action dispatch.
+namespace hex
+
+/// Rebinds the dictation hotkey, keeping the matcher in step with any active session. The Hotkey
+/// stage itself shows the new chord, so no status note repeats it.
+priv fn set_binding(nb: HotkeyBinding, active: bool, mut ls: LiveSettings, mut hist_st: HistoryUiState, mut db: bsqlite.Database) needs { std.sys.Fs } {
+    ls.recorder.cancel()
+    ls.shortcut_key_down = false
+    ls.binding = nb
+    ls.matcher = HotkeyMatcher.synced(nb, active)
+    ls.matcher.cancel_any_mode = ls.labs.cancel_any_mode
+    save_setting_quiet(mut db, "hotkey", nb.slug())
+    hist_st.status_note = ""
+    hist_st.dirty = true
+}
+
+/// Applies a hotkey recorder outcome from the global key tap.
+priv fn apply_recorder_result(mut app: LiveRuntime, r: RecorderResult, mut db: bsqlite.Database) needs { ui.WindowHost, std.sys.Fs } {
+    if !(app.settings.recording_slot is .Primary) {
+        apply_slot_recorder_result(mut app, r, mut db)
+        return
+    }
+    let active = app.machine.is_active()
+    match r {
+        RecorderResult.None => ()
+        RecorderResult.Changed => app.history.dirty = true
+        RecorderResult.Cancelled => app.history.dirty = true
+        RecorderResult.ResetDefault => set_binding(hotkey_default_like(app.settings.binding), active, mut app.settings, mut app.history, mut db)
+        RecorderResult.Committed { binding } => {
+            let down = app.settings.shortcut_key_down
+            set_binding(binding, active, mut app.settings, mut app.history, mut db)
+            app.settings.shortcut_key_down = down
+            // A non-modifier commits on key-down, including taps shorter than one frame.
+            if binding.key_code is .Some { app.history.anim.keys[9] = Spring { x: 1.0 } }
+            if app.hud.haptics_enabled { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
+        }
+    }
+}
+
+/// Every rule except index `skip` and any whose spoken form equals `find` (case-insensitive).
+priv fn rules_without(rules: Vec<Replacement>, skip: Option<u64>, find: str) -> Vec<Replacement> {
+    let key = find
+    let out: Vec<Replacement> = []
+    for i in 0..rules.len() {
+        let r = rules[i]
+        if skip == .Some(i) || (key.len() > 0 && std.text.eq_fold(r.find, key)) { continue }
+        out.push(Replacement { find: r.find.clone(), replace: r.replace.clone(), whole_word: r.whole_word })
+    }
+    out
+}
+
+/// The active ASR worker serializes history and live jobs. Reserve a generation so a new
+/// dictation can preempt this job without cancelling its own stream.
+@derive(Copy)
+priv struct HistoryDecode {
+    job_id: u64
+    row_id: i64
+    deadline_ns: u64
+    ctl: u64
+}
+
+priv fn queue_history_decode(mut app: LiveRuntime, row_id: i64, path: str, ctl: u64, now_ns: u64) -> bool
+    needs { hex_host.AsrHost, std.sys.Fs }
+{
+    let _ = labs_ensure_model_loaded(mut app, now_ns)
+    let asr = app.models.active_handle
+    if app.machine.is_active() || app.retranscribe is .Some || asr == 0 { return false }
+    let .Some(clip) = history_load_audio_clip(path) else { return false }
+    let pcm = wav_to_16k(move clip)
+    let job_id = app.machine.gen + 1
+    if !host_asr_submit_offline(asr, job_id, pcm.view_of()) { return false }
+    app.machine.gen = job_id
+    let deadline_ns = now_ns + app.machine.cfg.offline_deadline_ms.to_u64() * NS_PER_MS
+    app.retranscribe = .Some(HistoryDecode { job_id, row_id, deadline_ns, ctl })
+    app.history.status_note = "Re-transcribing…"
+    app.history.dirty = true
+    true
+}
+
+priv fn finish_history_decode(mut app: LiveRuntime, job: HistoryDecode, ok: bool, text: str, ms: i64, mut db: bsqlite.Database)
+    needs { hex_net.Ctl, std.sys.Fs, std.sys.Stdio }
+{
+    app.retranscribe = .None
+    let saved = false
+    let response = if ok {
+        let processed = process_transcript(text, app.machine.replacements.view_of(), ContinuationState.new(), 0, "")
+        saved = (try history_update_retranscribed(mut db, job.row_id, text, processed, app.settings.model_label, ms)).ok() ?? false
+        if saved {
+            app.menu.recents_dirty = true
+            if app.history_open { refresh_history_state(mut app.history, mut db, app.settings.typing_wpm) }
+            "ok retranscribed #${job.row_id} (${ms}ms): ${processed}\n"
+        } else {
+            "err could not update transcript\n"
+        }
+    } else {
+        "err asr: ${text}\n"
+    }
+    app.history.status_note = if saved { "Re-transcribed (${ms} ms)" } else { "Re-transcribe failed" }
+    app.history.dirty = true
+    if job.ctl != 0 { host_ctl_reply(job.ctl, response) }
+}
+
+priv fn format_hex_import_note(res: HexLiveImportResult) -> str {
+    let skipped = res.history.skipped_duplicate + res.history.skipped_cancelled + res.history.skipped_empty
+    let parts: Vec<str> = []
+    if res.history.imported > 0 {
+        parts.push(plural(res.history.imported.to_i64(), "transcript", "transcripts"))
+    }
+    if res.replacements_added > 0 {
+        parts.push(plural(res.replacements_added.to_i64(), "replacement", "replacements"))
+    }
+    if res.settings_applied > 0 && (res.replacements_added == 0 || res.history.imported > 0) {
+        parts.push(plural(res.settings_applied.to_i64(), "setting", "settings"))
+    }
+    let skip_tail = if skipped > 0 { " (${skipped} skipped)" } else { "" }
+    let base = if parts.len() > 0 {
+        "Imported ${std.text.join(parts, ", ")} from Hex${skip_tail}."
+    } else if skipped > 0 {
+        "No new items in Hex (${plural(skipped.to_i64(), "transcript", "transcripts")} skipped)."
+    } else if res.saw_history {
+        "No new items in Hex."
+    } else {
+        "No new replacements in Hex."
+    }
+    if res.history_err.len() > 0 {
+        base.push(" History skipped: ${res.history_err}.")
+    }
+    if res.swap_warn {
+        base.push(" Could not switch compute device, so the previous device was kept.")
+    }
+    base
+}
+
+priv fn run_ui_import_from_hex(mut app: LiveRuntime, mut db: bsqlite.Database)
+    needs { hex_host.AsrHost, hex_host.AudioHost, std.sys.Fs, std.sys.Stdio }
+{
+    match import_live_from_hex_dir(mut app, live_hex_data_dir(app.settings), mut db) {
+        .Err(.Read(e)) => {
+            app.history.status_note = e
+            app.history.dirty = true
+        }
+        .Err(.SaveSettings(_)) => {
+            let msg = "Could not save imported settings. Try again."
+            if app.history.tab is .Vocabulary {
+                app.history.vocab_warning(msg)
+            } else {
+                app.history.status_note = msg
+                app.history.dirty = true
+            }
+        }
+        .Ok(res) => {
+            app.history.status_note = format_hex_import_note(res)
+            app.history.dirty = true
+        }
+    }
+}
+
+priv fn apply_history_action(mut app: LiveRuntime, act: HistoryUiAction, now_ns: u64, mut db: bsqlite.Database, mut events: Vec<Event>) needs { ui.WindowHost, hex_host.StatusHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let active = app.machine.is_active()
+    let tick = app.hud.haptics_enabled
+    if app.history.tab is .AppIcon && !app.history.icons_loaded { load_icon_shelf(mut app.history, mut app.companion) }
+    cancel_hidden_hotkey_recording(mut app)
+    match act {
+        HistoryUiAction.Close => {
+            if app.history.playing_id >= 0 {
+                host_play_stop()
+                app.history.playing_id = -1
+            }
+            app.history.find.close()
+            app.history.shortcuts.close()
+            app.history.blur_fields()
+            cancel_hotkey_recording(mut app)
+            host_file_drop_detach()
+            app.history.drop_hovering = false
+            app.companion.close()
+            app.history.window_active = false
+            app.history_open = false
+        }
+        HistoryUiAction.Quit => {
+            let _ = request_live_quit(mut app, events.view_of())
+        }
+        HistoryUiAction.SetBloodTheme { enabled } => {
+            app.history.blood_theme = enabled
+            app.history.dirty = true
+            save_setting_quiet(mut db, "theme", if enabled { "blood" } else { "standard" })
+        }
+        HistoryUiAction.SetAppIcon { index } => {
+            if index >= APP_ICON_COUNT { return }
+            let slug = app_icon_slug(index)
+            if host_apply_app_icon(app.status, slug) {
+                app.history.app_icon = index
+                save_setting_quiet(mut db, "app_icon", slug)
+                app.history.status_note = ""
+            } else {
+                app.history.status_note = "Couldn’t load that icon."
+            }
+            app.history.dirty = true
+        }
+        HistoryUiAction.QueryChanged => refresh_filter(mut app.history, mut db)
+        HistoryUiAction.CopySelected => {
+            ensure_selected_history_detail(mut app.history, mut db)
+            if app.history.selected_idx < app.history.entries.len() {
+                let row = app.history.entries[app.history.selected_idx]
+                let ok = host_paste_copy_user(hist_copy_text(app.history.hist_view_mode, row))
+                app.history.status_note = if ok { "Copied to clipboard" } else { "Copy failed" }
+                if ok {
+                    app.history.copied_id = row.id
+                    app.history.copied_until_ms = host_epoch_ms() + 1_200
+                }
+                if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
+                app.history.dirty = true
+            }
+        }
+        HistoryUiAction.DeleteSelected => {
+            let snap_id = app.history.pending_delete_id
+            app.history.pending_delete_id = -1
+            let del_id = if snap_id >= 0 { snap_id } else if app.history.selected_idx < app.history.entries.len() { app.history.entries[app.history.selected_idx].id } else { -1 }
+            if del_id >= 0 {
+                if app.history.playing_id == del_id {
+                    host_play_stop()
+                    app.history.playing_id = -1
+                }
+                let res: Result<bool, str> = try {
+                    .Ok(history_remove_audio(mut db, del_id, app.settings.recordings_dir)?)
+                } catch {
+                    err => .Err(bsqlite.error_text(err))
+                }
+                match res {
+                    .Ok(ok) => {
+                        if ok {
+                            app.history.status_note = "Deleted 1 transcript"
+                            app.menu.recents_dirty = true
+                            refresh_history_state(mut app.history, mut db, app.settings.typing_wpm)
+                        }
+                    }
+                    .Err(message) => {
+                        app.history.status_note = "Could not delete transcript: ${message}"
+                        app.history.dirty = true
+                    }
+                }
+            }
+        }
+        HistoryUiAction.SetScope { style } => {
+            app.hud.scope_style = style
+            save_setting_quiet(mut db, "scope", style.slug())
+            app.history.dirty = true
+            if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
+        }
+        HistoryUiAction.SetHotkey { preset } => {
+            if HotkeyBinding.from_preset(preset) is .Some(nb) {
+                set_binding(nb, active, mut app.settings, mut app.history, mut db)
+                if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
+            }
+        }
+        HistoryUiAction.ToggleRecordHotkey => {
+            if app.settings.recorder.active && app.settings.recording_slot is .Primary {
+                cancel_hotkey_recording(mut app)
+            } else {
+                app.settings.recording_slot = .Primary
+                app.settings.recorder.begin(app.settings.binding.mode)
+                app.history.status_note = ""
+                sync_captures_panel_mem(mut app)
+                app.history.dirty = true
+            }
+        }
+        HistoryUiAction.CancelRecordHotkey => cancel_hotkey_recording(mut app)
+        HistoryUiAction.ResetHotkey => set_binding(hotkey_default_like(app.settings.binding), active, mut app.settings, mut app.history, mut db)
+        HistoryUiAction.SetMotion { preset } => {
+            app.hud.motion_preset = preset
+            save_setting_quiet(mut db, "hud_motion", preset.slug())
+            // Replay even an already-selected motion so it can be watched again on the stage.
+            app.history.appearance.motion_replay_s = 0.001
+            if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
+            app.history.dirty = true
+        }
+        HistoryUiAction.SetLiveWordsRim { rim } => {
+            app.settings.live_words_rim = rim
+            app.hud.live_words_rim = rim
+            save_setting_quiet(mut db, "live_words_rim", rim.slug())
+            if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
+            app.history.dirty = true
+        }
+        HistoryUiAction.SetHeight { height_pt } => {
+            app.hud.pill_height_pt = clamp_pill_height(height_pt)
+            save_setting_quiet(mut db, "hud_height", "${app.hud.pill_height_pt.to_i64()}")
+            if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
+            app.history.dirty = true
+        }
+        HistoryUiAction.SetSfxPreset { preset } => {
+            apply_live_sfx_preset(mut app, preset, SfxApplyOptions { persist: true, preview_cue: true }, mut db)
+            if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
+        }
+        HistoryUiAction.SetMediaPolicy { policy } => {
+            app.settings.media_policy = policy
+            save_setting_quiet(mut db, "while_dictating_media", policy.slug())
+            if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
+            app.history.dirty = true
+        }
+        HistoryUiAction.SetAnchor { anchor } => {
+            app.hud.anchor_pref = anchor
+            app.hud.screen_follow.request_poll()
+            save_setting_quiet(mut db, "anchor", match anchor { .Some(a) => a.slug(), .None => "auto" })
+            app.history.dirty = true
+        }
+        HistoryUiAction.ToggleAvoidBtHfp => {
+            let next = !app.settings.avoid_bt_hfp
+            apply_live_avoid_bt_hfp(mut app, next)
+            save_bool_setting(mut db, "avoid_bt_hfp", next)
+            app.history.dirty = true
+            if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
+        }
+        HistoryUiAction.ToggleKeepMicOpen => {
+            let next = !app.settings.keep_mic_open
+            apply_live_keep_mic_open(mut app, next)
+            save_bool_setting(mut db, "keep_mic_open", next)
+            app.history.dirty = true
+            if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
+        }
+        HistoryUiAction.ToggleSaveAudio => {
+            let next = !app.settings.save_audio_enabled
+            let val = bool_setting_val(next)
+            let saved = try {
+                history_set_setting(mut db, "save_audio", val)?
+                ""
+            } catch { err => bsqlite.error_text(err) }
+            if saved.len() > 0 {
+                app.history.status_note = "Could not save setting: ${saved}"
+            } else {
+                app.settings.save_audio_enabled = next
+                if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
+            }
+            app.history.dirty = true
+        }
+        HistoryUiAction.AcceptSuggestion => {
+            if app.history.suggestion is .Some(sug) {
+                let wrong = sug.wrong.clone()
+                let right = sug.right.clone()
+                let next = rules_without(app.history.rules, .None, wrong)
+                next.push(Replacement { find: wrong.clone(), replace: right.clone(), whole_word: true })
+                if !persist_rules(next, mut app.history, mut app.machine, mut db) { return }
+                app.history.suggestion = .None
+                hist_clamp_both(mut app.history)
+                app.history.status_note = "Added “${wrong}” → “${right}”"
+                app.history.dirty = true
+                if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
+            }
+        }
+        HistoryUiAction.DismissSuggestion => {
+            app.history.suggestion = .None
+            hist_clamp_both(mut app.history)
+            app.history.dirty = true
+        }
+        HistoryUiAction.ToggleCleanup => {
+            let next = !app.settings.cleanup_enabled
+            set_live_bool_setting(mut app, "cleanup_enabled", next, mut db)
+            if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
+        }
+        HistoryUiAction.SetHudStyle { index } => {
+            if index == 0 || index == 1 {
+                let live = index == 0
+                app.settings.hud_visible = true
+                app.settings.live_preview = live
+                save_bool_setting(mut db, "hud_visible", true)
+                save_bool_setting(mut db, "live_preview", live)
+            } else {
+                // Switching to Off preserves `live_preview` for when the indicator is re-enabled.
+                app.settings.hud_visible = false
+                save_bool_setting(mut db, "hud_visible", false)
+            }
+            sync_live_preview_mode(mut app)
+            clamp_page_scroll(mut app.history, companion_snap(app.hud, app.settings, app.models.active_handle, now_ns))
+            app.history.dirty = true
+            if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
+        }
+        HistoryUiAction.SetPreviewState { index } => {
+            app.history.set_preview_state(index)
+            if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
+        }
+        HistoryUiAction.ToggleLoginItem => {
+            toggle_live_login_item(mut app)
+            if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
+        }
+        HistoryUiAction.OpenPrivacy { pane } => {
+            if pane is .Microphone && host_mic_auth() is .NotDetermined {
+                host_mic_request_auth()
+            } else {
+                let _ = host_open_settings_pane(pane)
+            }
+            app.settings.perms_checked_ns = 0
+        }
+        HistoryUiAction.OpenOpenCode => { let _ = host_open_opencode_site() }
+        HistoryUiAction.RefreshDevices => refresh_devices(mut app.history, app.settings, app.audio)
+        HistoryUiAction.SelectModel { path } => {
+            let _ = stage_model_swap(path, mut app.models, mut app.settings, mut app.history)
+        }
+        HistoryUiAction.ModelDownload { act: da } => apply_model_download_action(mut app, da)
+        HistoryUiAction.UpdaterAction => request_updater_action(mut app)
+        HistoryUiAction.SelectMic { uid } => select_live_mic(mut app, uid, mut db)
+        HistoryUiAction.ToggleAutoSubmitApp { bit } => {
+            app.settings.auto_submit_mask = app.settings.auto_submit_mask ^ bit
+            save_setting_quiet(mut db, "auto_submit_apps", auto_submit_encode(app.settings.auto_submit_mask, app.settings.auto_submit_extra.view_of()))
+            app.history.dirty = true
+            if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
+        }
+        HistoryUiAction.TranscribeAudioFile => trigger_pick_audio_file(mut app)
+        HistoryUiAction.CycleHistoryViewMode => {
+            hist_cycle_view_mode(mut app.history)
+            if !(app.history.hist_view_mode is .Final) && history_has_unloaded(app.history.entries.view_of()) {
+                refresh_filter(mut app.history, mut db)
+            } else {
+                ensure_selected_history_detail(mut app.history, mut db)
+            }
+            if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
+        }
+        HistoryUiAction.PlayAudioRow { index } => {
+            if index < app.history.entries.len() {
+                let row = app.history.entries[index]
+                if app.history.playing_id == row.id {
+                    host_play_stop()
+                    app.history.playing_id = -1
+                } else if !app.settings.silent_gate && history_load_audio_clip(row.audio_path) is .Some(clip) && host_play_pcm_f32(clip.samples.view_of(), clip.sample_rate) {
+                    app.history.playing_id = row.id
+                } else {
+                    app.history.status_note = "Playback unavailable"
+                }
+                app.history.dirty = true
+            }
+        }
+        HistoryUiAction.RetranscribeOrUndoRow { index } => {
+            if !active && index < app.history.entries.len() {
+                let row = app.history.entries[index]
+                if row.has_undo() {
+                    let ok: bool = (try history_undo_retranscribe(mut db, row.id)).ok() ?? false
+                    app.history.status_note = if ok { "Restored previous transcript" } else { "Undo failed" }
+                    refresh_history_state(mut app.history, mut db, app.settings.typing_wpm)
+                } else {
+                    let row_id = row.id
+                    let path = row.audio_path.clone()
+                    if !queue_history_decode(mut app, row_id, path, 0, now_ns) && app.retranscribe is .None {
+                        app.history.status_note = "Re-transcribe failed"
+                    }
+                }
+                app.history.dirty = true
+            }
+        }
+        HistoryUiAction.SetVocabMode { mode } => {
+            app.history.switch_vocab(mode)
+            if tick && app.history.vocab_mode == mode { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
+        }
+        HistoryUiAction.AddSnippet => commit_snippets(mut app.history, mut app.settings.snippets, mut db, .None)
+        HistoryUiAction.DeleteSnippet { index } => {
+            commit_snippets(mut app.history, mut app.settings.snippets, mut db, .Some(index))
+            clamp_vocab_scroll(mut app.history)
+        }
+        HistoryUiAction.ImportFromHex => run_ui_import_from_hex(mut app, mut db)
+        HistoryUiAction.AddReplacement => commit_replacement(mut app.history, mut app.machine, mut db)
+        HistoryUiAction.DeleteReplacement { index } => {
+            let rules = rules_without(app.history.rules, .Some(index), "")
+            if persist_rules(rules, mut app.history, mut app.machine, mut db) { clamp_vocab_scroll(mut app.history) }
+        }
+        HistoryUiAction.SetRetention { retention } => {
+            app.settings.retention = retention
+            save_setting_quiet(mut db, "history_retention", retention.slug())
+            prune_history(mut db, retention, app.settings.recordings_dir)
+            refresh_history_state(mut app.history, mut db, app.settings.typing_wpm)
+        }
+        HistoryUiAction.ClearHistory => {
+            if app.history.playing_id >= 0 {
+                host_play_stop()
+                app.history.playing_id = -1
+            }
+            let res: Result<i64, str> = try {
+                .Ok(history_clear_all_audio(mut db, app.settings.recordings_dir)?)
+            } catch {
+                err => .Err(bsqlite.error_text(err))
+            }
+            match res {
+                .Ok(n) => {
+                    app.history.status_note = "Cleared ${plural(n, "transcript", "transcripts")}"
+                    app.menu.last_refresh_ns = 0
+                    refresh_history_state(mut app.history, mut db, app.settings.typing_wpm)
+                }
+                .Err(message) => {
+                    app.history.status_note = "Could not clear history: ${message}"
+                    app.history.dirty = true
+                }
+            }
+        }
+        HistoryUiAction.Meeting { act: mact } => apply_meeting_ui_action(mut app, mact, now_ns, mut db)
+        HistoryUiAction.SetThemeMode { mode } => set_live_theme_mode(mut app, mode, mut db)
+        HistoryUiAction.FindOpened => apply_find_opened(mut app)
+        HistoryUiAction.Find { act: fact } => {
+            apply_find_action(mut app, fact, mut db)
+            if app.history.tab is .History { ensure_selected_history_detail(mut app.history, mut db) }
+        }
+        HistoryUiAction.Captures { act: cact } => apply_captures_ui_action(mut app, cact, host_epoch_ms().to_u64(), mut db)
+        HistoryUiAction.ExtraSettings { act: eact } => apply_extra_settings_action(mut app, eact, now_ns, mut db, mut events)
+        HistoryUiAction.VocabV2 { act: vact } => apply_vocab_v2_action(mut app, vact, mut db)
+        HistoryUiAction.Modes { act: mact } => apply_modes_ui_action(mut app, mact, host_epoch_ms().to_u64(), mut db)
+        HistoryUiAction.Labs { act: lact } => apply_labs_action(mut app, lact, now_ns, mut db)
+        HistoryUiAction.Onboarding { act: oact } => apply_onboarding_action(mut app, oact, mut db)
+        HistoryUiAction.PreviewHud => {
+            if now_ns < app.hud.preview_until_ns {
+                app.hud.preview_until_ns = 0
+            } else {
+                app.hud.preview_until_ns = now_ns + 6_500_000_000
+                app.hud.preview_start_ns = now_ns
+            }
+            app.history.dirty = true
+            if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
+        }
+        HistoryUiAction.None => ()
+    }
+}
+
+/// Suppresses Live Words streaming when the selected stream handle is loaded/ready on a build
+/// that reports `supports_streaming == false`.
+@budget(max_heap_allocs: 0)
+priv fn resolve_live_words_mode(base: StreamMode, stream_ready: bool, supports_streaming: bool) -> StreamMode {
+    if stream_ready && !supports_streaming { StreamMode.Off } else { base }
+}
+
+/// Use a separate Parakeet handle only when the final model can't stream drafts.
+priv fn sync_live_preview_mode(mut app: LiveRuntime) needs { hex_host.AsrHost, std.sys.Fs } {
+    // All callers, including model-ready callbacks, must preserve the stream of an active take.
+    if app.machine.is_active() {
+        app.hud.preview_sync_pending = true
+        return
+    }
+    app.hud.preview_sync_pending = false
+    if !app.settings.hud_visible || !app.settings.live_preview {
+        let old_draft = app.models.take_draft_handle()
+        if old_draft != 0 { host_asr_free(old_draft) }
+        let caps = host_asr_get_caps(app.models.active_handle)
+        let allow = app.settings.user_streaming && caps.supports_streaming && app.models.active_family.allows_live_stream()
+        app.machine.set_stream_mode(if allow { StreamMode.Authoritative } else { StreamMode.Off })
+        return
+    }
+    if model_family_streams(app.models.active_family) {
+        let old_draft = app.models.take_draft_handle()
+        if old_draft != 0 { host_asr_free(old_draft) }
+    } else if app.models.active_handle != 0 && app.models.draft_handle == 0 {
+        // A separate Parakeet worker leaves the final model free for offline chunks.
+        if discover_streaming_draft_path_in(live_hex_models_dir(app.settings), app.settings.blood_hex_home) is .Some(dp) {
+            let dh = host_asr_load_async(dp, app.settings.compute_device.use_gpu(), 0)
+            if dh != 0 {
+                app.models.draft_handle = dh
+                app.models.draft_path = dp
+                app.models.draft_ready = false
+            }
+        }
+    }
+    let sh = app.models.stream_handle()
+    let sh_ready = sh != 0 && host_asr_ready_state(sh) is .Ready
+    let sh_streams = !sh_ready || host_asr_get_caps(sh).supports_streaming
+    let mode = resolve_live_words_mode(app.models.live_words_mode(), sh_ready, sh_streams)
+    let avail = !(mode is .Off)
+    if avail != app.settings.live_words_available {
+        app.settings.live_words_available = avail
+        app.history.dirty = true
+    }
+    app.machine.set_stream_mode(mode)
+}

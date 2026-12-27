@@ -1,0 +1,750 @@
+/// CLI subcommands (`blood-hex --meetings <list|show|search|transcribe-tracks|import|import-hex|speaker|rename|delete|prompt|mcp>`)
+/// and control-socket `meeting ...` formatters.
+/// Calls `host_*` wrappers only; zero direct `hex_host.*` calls.
+namespace hex
+
+priv fn format_meetings_list_json(meetings: [LoadedMeeting], limit: u64, now_ms: u64) -> str {
+    let take = if meetings.len() < limit { meetings.len() } else { limit }
+    let s = "["
+    for i in 0..take {
+        if i > 0 { s.push(",") }
+        let m = meetings[i]
+        let title = meeting_display_title(m.manifest)
+        let dur = m.manifest.duration_ms ?? (if m.in_progress && now_ms > m.manifest.created_at_ms { now_ms - m.manifest.created_at_ms } else { 0 })
+        s.push("{\"id\":\"${json_escape_str(m.manifest.id)}\"")
+        s.push(",\"title\":\"${json_escape_str(title)}\"")
+        s.push(",\"status\":\"${m.manifest.status.slug()}\"")
+        let prog = if m.in_progress { "true" } else { "false" }
+        s.push(",\"in_progress\":${prog}")
+        s.push(",\"created_at_ms\":${m.manifest.created_at_ms}")
+        s.push(",\"duration_ms\":${dur}")
+        if m.manifest.app is .Some(a) { s.push(",\"app\":\"${json_escape_str(a)}\"") }
+        s.push(",\"transcript_source\":\"${m.source.slug()}\"")
+        s.push(",\"lines\":${m.lines.len()}")
+        s.push("}")
+    }
+    s.push("]")
+    s
+}
+
+priv fn format_meetings_list_human_offset(meetings: [LoadedMeeting], limit: u64, now_ms: u64, now_offset_secs: i64) -> str {
+    if meetings.len() == 0 {
+        return "No recorded meetings.\n"
+    }
+    let take = if meetings.len() < limit { meetings.len() } else { limit }
+    let out = ""
+    for i in 0..take {
+        let m = meetings[i]
+        let title = meeting_display_title(m.manifest)
+        let dur = m.manifest.duration_ms ?? (if m.in_progress && now_ms > m.manifest.created_at_ms { now_ms - m.manifest.created_at_ms } else { 0 })
+        let day = meeting_day_label_offset(m.manifest.created_at_ms, now_ms, m.tz_offset_secs, now_offset_secs)
+        let clk = format_meeting_clock_12h_offset(m.manifest.created_at_ms, m.tz_offset_secs)
+        let app_tag = match m.manifest.app {
+            .Some(a) => " · ${a}"
+            .None => ""
+        }
+        let st_tag = if m.in_progress { " [recording]" } else if !(m.manifest.status is .Complete) { " [${m.manifest.status.slug()}]" } else { "" }
+        out.push("${m.manifest.id}  ${day} ${clk} (${format_meeting_duration(dur)})${app_tag}${st_tag} — ${title}\n")
+    }
+    out
+}
+
+/// Renders CLI `--meetings show` Markdown using the shared creation-time timestamp policy.
+priv fn format_meeting_show_markdown(manifest: MeetingManifest, lines: [MeetingLine], fallback_offset_secs: i64) -> str {
+    render_meeting_document_offset(manifest, lines, meeting_effective_tz_offset(manifest, fallback_offset_secs)).trim_end().clone()
+}
+
+priv fn format_meeting_show_json(m: LoadedMeeting, lines: [MeetingLine]) -> str {
+    let turns = coalesce_meeting_turns(m.manifest, lines)
+    let s = "{\"id\":\"${json_escape_str(m.manifest.id)}\""
+    s.push(",\"title\":\"${json_escape_str(meeting_display_title(m.manifest))}\"")
+    s.push(",\"status\":\"${m.manifest.status.slug()}\"")
+    s.push(",\"source\":\"${m.source.slug()}\"")
+    s.push(",\"created_at_ms\":${m.manifest.created_at_ms}")
+    if m.manifest.duration_ms is .Some(d) { s.push(",\"duration_ms\":${d}") }
+    if m.manifest.app is .Some(a) { s.push(",\"app\":\"${json_escape_str(a)}\"") }
+    if m.manifest.notes is .Some(n) && n.summary.trim().len() > 0 {
+        s.push(",\"summary\":\"${json_escape_str(n.summary.trim())}\"")
+    }
+    s.push(",\"turns\":[")
+    for i in 0..turns.len() {
+        if i > 0 { s.push(",") }
+        let t = turns[i]
+        s.push("{\"speaker\":\"${json_escape_str(t.label)}\",\"source\":\"${t.source.slug()}\",\"start_ms\":${t.start_ms},\"end_ms\":${t.end_ms},\"text\":\"${json_escape_str(t.text)}\"}")
+    }
+    s.push("]}")
+    s
+}
+
+priv fn format_meeting_search_json(hits: [MeetingSearchHit]) -> str {
+    let s = "["
+    for i in 0..hits.len() {
+        if i > 0 { s.push(",") }
+        let h = hits[i]
+        s.push("{\"meeting_id\":\"${json_escape_str(h.meeting_id)}\"")
+        s.push(",\"title\":\"${json_escape_str(h.meeting_title)}\"")
+        s.push(",\"speaker\":\"${json_escape_str(h.speaker_label)}\"")
+        s.push(",\"start_ms\":${h.start_ms},\"end_ms\":${h.end_ms}")
+        s.push(",\"score_x1000\":${h.score_x1000}")
+        s.push(",\"snippet\":\"${json_escape_str(h.snippet)}\"}")
+    }
+    s.push("]")
+    s
+}
+
+priv fn format_meeting_search_human(hits: [MeetingSearchHit]) -> str {
+    if hits.len() == 0 {
+        return "No matching meeting passages.\n"
+    }
+    let out = ""
+    for h in hits {
+        out.push("${h.meeting_id} [${format_meeting_duration(h.start_ms)}] ${h.meeting_title} — ${h.speaker_label}: ${h.snippet}\n")
+    }
+    out
+}
+
+/// Moves a meeting folder (and its exported Markdown copy if present) to the macOS Trash.
+priv fn trash_meeting_by_loaded(m: LoadedMeeting) -> Result<str, str> needs { std.sys.Fs, hex_host.PasteHost } {
+    let disk = read_meeting_manifest(m.dir)?
+    if m.in_progress || m.manifest.status.is_active() || (disk.status.is_active() && meeting_writer_active(m.dir)) {
+        return .Err("stop the active recording before deleting it")
+    }
+    if !host_trash_path(m.dir) {
+        let bin = if std.os.windows() { "Recycle Bin" } else { "Trash" }
+        return .Err("could not move ${m.dir} to the ${bin}")
+    }
+    if m.manifest.export_path is .Some(ep) && ep.len() > 0 && meeting_file_exists(ep) {
+        let _ = host_trash_path(ep)
+    }
+    .Ok(m.manifest.id.clone())
+}
+
+@derive(Copy)
+priv struct MeetingCliFlags {
+    use_gpu: bool
+    no_model: bool
+}
+
+/// Assigns or renames a remote speaker (`s1`..`sN` or `"new"`) on a saved meeting.
+priv fn meeting_set_speaker_in_dir(dir: str, speaker_spec: str, raw_name: str, descriptive_filenames: bool, offset_secs: i64) -> Result<SpeakerId, str>
+    needs { std.sys.Fs }
+{
+    let .Some(clean_name) = SpeakerName.parse(raw_name) else {
+        return .Err("invalid or reserved speaker name")
+    }
+    let loaded = meeting_load_dir(dir, false)?
+    if loaded.in_progress { return .Err("Wait until the meeting is finished") }
+    let m = loaded.manifest
+    let sid = if speaker_spec == "new" {
+        m.speakers.add(clean_name, .User)
+    } else {
+        let .Some(parsed_id) = SpeakerId.parse(speaker_spec) else {
+            return .Err("speaker id must be s1..sN or 'new'")
+        }
+        if !m.speakers.rename(parsed_id, clean_name, .User) {
+            return .Err("could not update speaker ${speaker_spec}")
+        }
+        parsed_id
+    }
+    let old_export = m.export_path.clone()
+    if loaded.source is .Final {
+        let _ = publish_meeting_transcript_files(dir, m, loaded.lines.view_of())?
+        if old_export is .Some(ep) && ep.len() > 0 {
+            let exp_dir = path_dirname(ep)
+            let eff_off = meeting_effective_tz_offset(m, offset_secs)
+            if export_meeting_markdown(exp_dir, mut m, loaded.lines.view_of(), descriptive_filenames, eff_off) is .Ok(new_ep) {
+                meeting_remove_replaced_export(ep, new_ep)
+            }
+        }
+    }
+    let _ = write_meeting_manifest(dir, m)?
+    .Ok(sid)
+}
+
+priv fn mcli_write_mcp_line(text: str) -> bool needs { std.sys.Stdio } {
+    let b = std.bytes.of_str("${text}\n")
+    try {
+        std.sys.Stdio.write_out(b.view_of())?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// Runs the read-only Meetings MCP JSON-RPC 2.0 server over stdio with a live clock per request.
+priv fn cmd_meeting_mcp_stdio(meetings_root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, hex_host.AsrHost } {
+    let input = std.bytes.Bytes.new()
+    let framer = MmcpLineFramer.new(MMCP_MAX_LINE_BYTES)
+    let frames: Vec<MmcpFrame> = []
+    loop {
+        input.clear()
+        let n: u64 = try {
+            std.sys.Stdio.read_in(mut input)?
+        } catch {
+            std.sys.IoError { .. } => return 1u8
+        }
+        if n == 0 { break }
+        frames.clear()
+        framer.feed(input.view_of(), mut frames)
+        for frame in frames {
+            if mmcp_handle_frame_live(frame, meetings_root, host_epoch_ms().to_u64()) is .Some(resp) {
+                if !mcli_write_mcp_line(resp) { return 1u8 }
+            }
+        }
+    }
+    if framer.finish() is .Some(frame) {
+        if frame is MmcpFrame.Line { text } {
+            if meeting_mcp_handle_line_live(text, meetings_root, host_epoch_ms().to_u64()) is .Some(resp) {
+                let _ = mcli_write_mcp_line(resp)
+            }
+        }
+    }
+    0u8
+}
+
+priv fn mcli_is_safe_dir_name(name: str) -> bool {
+    if name.len() == 0 || name == "." || name == ".." || name.byte(0) == '.' { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b == '/' || b == '\\' || b == 0u8 { return false }
+    }
+    true
+}
+
+priv fn mcli_ends_with_wav(path: str) -> bool {
+    if path.len() < 4 { return false }
+    let n = path.len()
+    if path.byte(n - 4) != '.' { return false }
+    let b1 = path.byte(n - 3) | 0x20u8
+    let b2 = path.byte(n - 2) | 0x20u8
+    let b3 = path.byte(n - 1) | 0x20u8
+    b1 == 'w' && b2 == 'a' && b3 == 'v'
+}
+
+priv fn mcli_copy_file_stream(src: str, dst: str) -> bool needs { std.sys.Fs } {
+    let is_link: bool = try {
+        let _ = std.sys.Fs.read_link(src)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if is_link { return false }
+    let pre_ok: bool = try {
+        let pst = std.sys.Fs.stat(src)?
+        (pst.kind is .File) && pst.len <= 2_147_483_648u64
+    } catch { std.sys.IoError { .. } => false }
+    if !pre_ok { return false }
+    try {
+        let in_fd = std.sys.Fs.open(src, .Read)?
+        defer {
+            let _ = try {
+                std.sys.Fs.close(move in_fd)?
+                true
+            } catch { std.sys.IoError { .. } => false }
+        }
+        let st = std.sys.Fs.stat_fd(in_fd)?
+        if !(st.kind is .File) || st.len > 2_147_483_648u64 { return false }
+        let out_fd = std.sys.Fs.open(dst, .CreateNew)?
+        defer {
+            let _ = try {
+                std.sys.Fs.close(move out_fd)?
+                true
+            } catch { std.sys.IoError { .. } => false }
+        }
+        let buf = std.bytes.Bytes.new()
+        let total: u64 = 0
+        loop {
+            buf.clear()
+            let n = std.sys.Fs.read_some(in_fd, mut buf)?
+            if n == 0 { break }
+            total += n
+            if total > 2_147_483_648u64 { return false }
+            std.sys.Fs.write_all(out_fd, buf.view_of())?
+        }
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+priv fn mcli_import_hex_meetings(src_root: str, dst_root: str, copy_audio: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let entries: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(src_root)? } catch {
+        std.sys.IoError { .. } => {
+            eprintln("error: could not read ${src_root}")
+            return 1u8
+        }
+    }
+    try { std.sys.Fs.make_dir_all(dst_root)? } catch {
+        std.sys.IoError { .. } => {
+            eprintln("error: could not create ${dst_root}")
+            return 1u8
+        }
+    }
+    let rsrc: str = try { std.sys.Fs.resolve(src_root)? } catch { std.sys.IoError { .. } => src_root.clone() }
+    let rdst: str = try { std.sys.Fs.resolve(dst_root)? } catch { std.sys.IoError { .. } => dst_root.clone() }
+    if path_eq(rsrc, rdst) {
+        println("imported=0 skipped=0")
+        return 0u8
+    }
+    let imported: u64 = 0
+    let skipped: u64 = 0
+    let files: Vec<str> = if copy_audio {
+        ["manifest.json", "transcript.ndjson", "transcript.md", "notes.md", "chapters.json", "system.wav", "microphone.wav"]
+    } else {
+        ["manifest.json", "transcript.ndjson", "transcript.md", "notes.md", "chapters.json"]
+    }
+    for ent in entries {
+        if !mcli_is_safe_dir_name(ent.name) || !(ent.kind is .Dir) { continue }
+        let sdir = "${src_root}/${ent.name}"
+        let sdir_link: bool = try {
+            let _ = std.sys.Fs.read_link(sdir)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        if sdir_link {
+            skipped += 1
+            continue
+        }
+        let ddir = "${dst_root}/${ent.name}"
+        if meeting_file_exists(ddir) {
+            skipped += 1
+            continue
+        }
+        if !meeting_file_exists("${sdir}/manifest.json") {
+            skipped += 1
+            continue
+        }
+        let (pid, nonce) = std.sys.Fs.temp_seed(ent.name)
+        let tdir = "${dst_root}/.${ent.name}.import-${pid}-${nonce}"
+        let created = try {
+            std.sys.Fs.create_dir(tdir)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        if !created {
+            skipped += 1
+            continue
+        }
+        let ok = mcli_copy_file_stream("${sdir}/manifest.json", "${tdir}/manifest.json")
+        if ok {
+            ok = match read_meeting_manifest(tdir) {
+                .Ok(manifest) => manifest.schema_version == 1
+                .Err(_) => false
+            }
+        }
+        if ok {
+            for fname in files {
+                if fname == "manifest.json" { continue }
+                let sp = "${sdir}/${fname}"
+                if meeting_file_exists(sp) {
+                    if !mcli_copy_file_stream(sp, "${tdir}/${fname}") {
+                        ok = false
+                        break
+                    }
+                }
+            }
+        }
+        if ok {
+            ok = try {
+                std.sys.Fs.rename(tdir, ddir)?
+                true
+            } catch { std.sys.IoError { .. } => false }
+        }
+        if !ok {
+            let _ = try {
+                std.sys.Fs.remove_tree(tdir)?
+                true
+            } catch { std.sys.IoError { .. } => false }
+            skipped += 1
+        } else {
+            imported += 1
+        }
+    }
+    println("imported=${imported} skipped=${skipped}")
+    0u8
+}
+/// Executes `blood-hex --meetings <subcommand> ...`.
+priv fn cmd_meetings_cli(
+    sub_args: [str],
+    db_path: str,
+    model_path: str,
+    flags: MeetingCliFlags,
+) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost } {
+    let use_gpu = flags.use_gpu
+    let no_model = flags.no_model
+    if sub_args.len() == 0 {
+        eprintln("usage: blood-hex --meetings <list|show|search|transcribe-tracks|import|import-hex|speaker|rename|delete|prompt|mcp> [options]")
+        return 2u8
+    }
+    let sub = sub_args[0]
+    let meetings_dir = default_meetings_root_for_db(db_path)
+    let export_dir = ""
+    let json_out = false
+    let srt_out = false
+    let vtt_out = false
+    let fuzzy = true
+    let limit: u64 = 20
+    let from_ms: Option<u64> = .None
+    let to_ms: Option<u64> = .None
+    let meeting_filter: Option<str> = .None
+    let sys_wav: Option<str> = .None
+    let mic_wav: Option<str> = .None
+    let title_opt: Option<str> = .None
+    let app_opt: Option<str> = .None
+    let positionals: Vec<str> = []
+
+    let i: u64 = 1
+    while i < sub_args.len() {
+        let a = sub_args[i]
+        if a == "--json" { json_out = true }
+        else if a == "--md" { json_out = false }
+        else if a == "--srt" { srt_out = true }
+        else if a == "--vtt" { vtt_out = true }
+        else if a == "--no-fuzzy" { fuzzy = false }
+        else if a == "--meetings-dir" {
+            if i + 1 >= sub_args.len() {
+                eprintln("error: --meetings-dir requires PATH")
+                return 2u8
+            }
+            i += 1
+            meetings_dir = sub_args[i].clone()
+        } else if a == "--export-dir" {
+            if i + 1 >= sub_args.len() {
+                eprintln("error: --export-dir requires PATH")
+                return 2u8
+            }
+            i += 1
+            export_dir = sub_args[i].clone()
+        } else if a == "--limit" {
+            if i + 1 >= sub_args.len() {
+                eprintln("error: --limit requires N")
+                return 2u8
+            }
+            i += 1
+            let n = parse_i64_checked(sub_args[i]) ?? 0
+            if n <= 0 || n > 500 {
+                eprintln("error: --limit must be 1..500")
+                return 2u8
+            }
+            limit = n.to_u64()
+        } else if a == "--from" {
+            if i + 1 >= sub_args.len() {
+                eprintln("error: --from requires MM:SS")
+                return 2u8
+            }
+            i += 1
+            match parse_meeting_offset_ms(sub_args[i]) {
+                .Some(ms) => from_ms = .Some(ms)
+                .None => {
+                    eprintln("error: invalid --from offset '${sub_args[i]}'")
+                    return 2u8
+                }
+            }
+        } else if a == "--to" {
+            if i + 1 >= sub_args.len() {
+                eprintln("error: --to requires MM:SS")
+                return 2u8
+            }
+            i += 1
+            match parse_meeting_offset_ms(sub_args[i]) {
+                .Some(ms) => to_ms = .Some(ms)
+                .None => {
+                    eprintln("error: invalid --to offset '${sub_args[i]}'")
+                    return 2u8
+                }
+            }
+        } else if a == "--meeting" {
+            if i + 1 >= sub_args.len() {
+                eprintln("error: --meeting requires ID")
+                return 2u8
+            }
+            i += 1
+            meeting_filter = .Some(sub_args[i].clone())
+        } else if a == "--system" {
+            if i + 1 >= sub_args.len() {
+                eprintln("error: --system requires WAV")
+                return 2u8
+            }
+            i += 1
+            sys_wav = .Some(sub_args[i].clone())
+        } else if a == "--mic" {
+            if i + 1 >= sub_args.len() {
+                eprintln("error: --mic requires WAV")
+                return 2u8
+            }
+            i += 1
+            mic_wav = .Some(sub_args[i].clone())
+        } else if a == "--title" {
+            if i + 1 >= sub_args.len() {
+                eprintln("error: --title requires TEXT")
+                return 2u8
+            }
+            i += 1
+            title_opt = .Some(sub_args[i].clone())
+        } else if a == "--app" {
+            if i + 1 >= sub_args.len() {
+                eprintln("error: --app requires NAME")
+                return 2u8
+            }
+            i += 1
+            app_opt = .Some(sub_args[i].clone())
+        } else if a.starts_with("--") {
+            eprintln("error: unknown --meetings option '${a}'")
+            return 2u8
+        } else {
+            positionals.push(a.clone())
+        }
+        i += 1
+    }
+
+    if sub == "mcp" {
+        return cmd_meeting_mcp_stdio(meetings_dir)
+    }
+    if sub == "import-hex" {
+        let src = if positionals.len() > 0 {
+            positionals[0].clone()
+        } else {
+            let base = shared_hex_data_dir_env()
+            if base.len() == 0 {
+                eprintln("error: could not locate Hex data directory; pass a meetings directory path")
+                return 1u8
+            }
+            path_join(base, "meetings")
+        }
+        return mcli_import_hex_meetings(src, meetings_dir, true)
+    }
+    let now_ms = host_epoch_ms().to_u64()
+    if sub == "list" {
+        let meetings = meeting_list_all(meetings_dir, .None)
+        if json_out {
+            println(format_meetings_list_json(meetings.view_of(), limit, now_ms))
+        } else {
+            populate_meeting_tz_offsets(mut meetings)
+            let txt = format_meetings_list_human_offset(meetings.view_of(), limit, now_ms, host_local_tz_offset_secs(now_ms))
+            println(txt.trim_end())
+        }
+        return 0u8
+    }
+
+    if sub == "show" {
+        let target = if positionals.len() > 0 { positionals[0].clone() } else { "latest" }
+        let meetings = meeting_list_headers(meetings_dir, .None)
+        let idx = match meeting_resolve_index(meetings.view_of(), target) {
+            .Ok(k) => k
+            .Err(e) => {
+                eprintln("error: ${e}")
+                return 1u8
+            }
+        }
+        meeting_ensure_lines(mut meetings[idx])
+        let m = meetings[idx]
+        let lines = filter_meeting_lines_range(m.lines.view_of(), from_ms, to_ms)
+        if json_out {
+            println(format_meeting_show_json(m, lines.view_of()))
+        } else if srt_out {
+            println(render_meeting_srt(m.manifest, lines.view_of()).trim_end())
+        } else if vtt_out {
+            println(render_meeting_vtt(m.manifest, lines.view_of()).trim_end())
+        } else {
+            println(format_meeting_show_markdown(m.manifest, lines.view_of(), meeting_tz_offset_secs(m.manifest)))
+        }
+        return 0u8
+    }
+
+    if sub == "search" {
+        if positionals.len() == 0 {
+            eprintln("error: --meetings search requires a query string")
+            return 2u8
+        }
+        let meetings = meeting_list_all(meetings_dir, .None)
+        let hits = meeting_search_library(meetings.view_of(), positionals[0], meeting_filter, fuzzy, limit)
+        if json_out {
+            println(format_meeting_search_json(hits.view_of()))
+        } else {
+            println(format_meeting_search_human(hits.view_of()).trim_end())
+        }
+        return 0u8
+    }
+
+    if sub == "prompt" {
+        let target = if positionals.len() > 0 { positionals[0].clone() } else { "latest" }
+        let meetings = meeting_list_headers(meetings_dir, .None)
+        let idx = match meeting_resolve_index(meetings.view_of(), target) {
+            .Ok(k) => k
+            .Err(e) => {
+                eprintln("error: ${e}")
+                return 1u8
+            }
+        }
+        let m = meetings[idx]
+        println(meeting_agent_prompt(m.manifest.id, meeting_display_title(m.manifest), m.in_progress))
+        return 0u8
+    }
+
+    if sub == "speaker" {
+        if positionals.len() < 3 {
+            eprintln("error: usage: --meetings speaker <id|latest> <s1|new> <name>")
+            return 2u8
+        }
+        let meetings = meeting_list_headers(meetings_dir, .None)
+        let idx = match meeting_resolve_index(meetings.view_of(), positionals[0]) {
+            .Ok(k) => k
+            .Err(e) => {
+                eprintln("error: ${e}")
+                return 1u8
+            }
+        }
+        match meeting_set_speaker_in_dir(meetings[idx].dir, positionals[1], positionals[2], true, meeting_tz_offset_secs(meetings[idx].manifest)) {
+            .Ok(sid) => {
+                println("speaker ${sid.format()} updated on ${meetings[idx].manifest.id}")
+                return 0u8
+            }
+            .Err(e) => {
+                eprintln("error: ${e}")
+                return 1u8
+            }
+        }
+    }
+
+    if sub == "rename" {
+        if positionals.len() < 2 {
+            eprintln("error: usage: --meetings rename <id|latest> <new-title>")
+            return 2u8
+        }
+        let meetings = meeting_list_headers(meetings_dir, .None)
+        let idx = match meeting_resolve_index(meetings.view_of(), positionals[0]) {
+            .Ok(k) => k
+            .Err(e) => {
+                eprintln("error: ${e}")
+                return 1u8
+            }
+        }
+        match meeting_rename_in_dir_offset(meetings[idx].dir, positionals[1], true, meeting_tz_offset_secs(meetings[idx].manifest)) {
+            .Ok(m) => {
+                println("renamed ${m.id}: ${m.title}")
+                return 0u8
+            }
+            .Err(e) => {
+                eprintln("error: ${e}")
+                return 1u8
+            }
+        }
+    }
+
+    if sub == "delete" {
+        if positionals.len() < 1 {
+            eprintln("error: usage: --meetings delete <id>")
+            return 2u8
+        }
+        let meetings = meeting_list_headers(meetings_dir, .None)
+        let idx = match meeting_resolve_index(meetings.view_of(), positionals[0]) {
+            .Ok(k) => k
+            .Err(e) => {
+                eprintln("error: ${e}")
+                return 1u8
+            }
+        }
+        match trash_meeting_by_loaded(meetings[idx]) {
+            .Ok(id) => {
+                println("trashed ${id}")
+                return 0u8
+            }
+            .Err(e) => {
+                eprintln("error: ${e}")
+                return 1u8
+            }
+        }
+    }
+
+    if sub == "transcribe-tracks" || sub == "import" {
+        let is_import = sub == "import"
+        let temp_decoded_wav = ""
+        defer {
+            if temp_decoded_wav.len() > 0 {
+                let _ = try {
+                    std.sys.Fs.remove(temp_decoded_wav)?
+                    true
+                } catch { std.sys.IoError { .. } => false }
+            }
+        }
+        if is_import {
+            if positionals.len() < 1 {
+                eprintln("error: usage: --meetings import <audio> [--title T]")
+                return 2u8
+            }
+            let src_audio = positionals[0].clone()
+            if mcli_ends_with_wav(src_audio) {
+                sys_wav = .Some(src_audio)
+            } else {
+                let _ = try {
+                    std.sys.Fs.make_dir_all(meetings_dir)?
+                    true
+                } catch { std.sys.IoError { .. } => false }
+                let tmp_w = "${meetings_dir}/.import-${now_ms}.wav"
+                if !host_audio_decode_to_wav16k(src_audio, tmp_w) {
+                    eprintln("error: could not decode audio file '${src_audio}'")
+                    return 1u8
+                }
+                temp_decoded_wav = tmp_w.clone()
+                sys_wav = .Some(tmp_w)
+            }
+            mic_wav = .None
+        } else if sys_wav is .None && mic_wav is .None {
+            eprintln("error: --meetings transcribe-tracks requires --system WAV and/or --mic WAV")
+            return 2u8
+        }
+
+        let rules: Vec<Replacement> = (try {
+            let db = history_open(db_path)?
+            defer { bsqlite.Database.close(move db) }
+            if export_dir.len() == 0 {
+                let s = load_meeting_settings(mut db, db_path)
+                export_dir = s.output_folder
+            }
+            history_load_replacements(mut db)
+        }).ok() ?? []
+
+        let asr: u64 = if no_model {
+            0
+        } else {
+            if validate_gguf_model_file(model_path) is .Err(reason) {
+                eprintln("error: invalid model: ${reason}")
+                return 1u8
+            }
+            let h = host_asr_load(model_path, use_gpu, 0)
+            if h == 0 {
+                eprintln("error: model load failed: ${host_asr_last_error()}")
+                return 1u8
+            }
+            h
+        }
+        defer { if asr != 0 { host_asr_free(asr) } }
+
+        let spec = MeetingPipelineSpec {
+            meetings_root: meetings_dir,
+            export_dir,
+            id: "${now_ms}",
+            created_at_ms: now_ms,
+            ended_at_ms: host_epoch_ms().to_u64(),
+            title: title_opt,
+            app: app_opt,
+            imported: is_import,
+            descriptive_filenames: true,
+            tz_offset_secs: host_local_tz_offset_secs(now_ms),
+        }
+        match transcribe_meeting_wav_files(spec, sys_wav, mic_wav, asr, rules.view_of()) {
+            .Ok(m) => {
+                if json_out {
+                    println(format_meeting_show_json(m, m.lines.view_of()))
+                } else {
+                    println("saved ${m.manifest.id} (${m.lines.len()} lines, echo_suppressed=${m.manifest.echo_suppressed_utterances}): ${m.dir}")
+                }
+                return 0u8
+            }
+            .Err(e) => {
+                eprintln("error: ${e}")
+                return 1u8
+            }
+        }
+    }
+
+    eprintln("error: unknown --meetings subcommand '${sub}' (expected list|show|search|transcribe-tracks|import|import-hex|speaker|rename|delete|prompt|mcp)")
+    2u8
+}

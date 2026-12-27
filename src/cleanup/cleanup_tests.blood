@@ -1,0 +1,645 @@
+/// Tests for pure-Blood Cleanup v3 (atoms lossless roundtrip, CRF Viterbi & posterior span
+/// gating, permanent safety vetoes, flat BPE + `.btok` cache parity, and live CoreML parity).
+namespace hex
+
+test "cleanup atoms lossless roundtrip across CJK, dashes, flags, and URLs" {
+    let cases = [
+        "So—um—the",
+        "嗯，useState很好。",
+        "a--um–b",
+        "--no-verify follow-up",
+        "https://x.test/a--b?q=中 a@b.test",
+        "  “hello,”\tworld!  ",
+    ]
+    for ci in 0..cases.len() {
+        let raw = cases[ci]
+        let atoms = CleanupAtoms.split(raw)
+        let rebuilt = atoms.leading.clone()
+        for i in 0..atoms.items.len() {
+            rebuilt = std.text.concat(rebuilt, atoms.items[i].core)
+            rebuilt = std.text.concat(rebuilt, atoms.items[i].trailing_sep)
+        }
+        assert rebuilt == raw
+    }
+    let dash_atoms = CleanupAtoms.split("So—um—the")
+    assert dash_atoms.items.len() == 3
+    assert dash_atoms.items[0].core == "So"
+    assert dash_atoms.items[1].core == "um"
+    assert dash_atoms.items[2].core == "the"
+}
+
+test "cleanup safety vetoes negations, code tokens, quotative like, and subordinate I mean" {
+    let q_words = ["she", "was", "like", "we", "should", "wait"]
+    let q_act: Vec<CleanupAction> = Vec.filled(6, CleanupAction.Keep)
+    q_act[2] = CleanupAction.DeleteFiller
+    let q_pair: Vec<bool> = Vec.filled(6, false)
+    let _ = cleanup_safety_enforce(q_words, mut q_act, q_pair.view_of())
+    assert(q_act[2] is CleanupAction.Keep)
+
+    let f_words = ["it", "was", "like", "super", "flaky"]
+    let f_act: Vec<CleanupAction> = Vec.filled(5, CleanupAction.Keep)
+    f_act[2] = CleanupAction.DeleteFiller
+    let f_pair: Vec<bool> = Vec.filled(5, false)
+    let _ = cleanup_safety_enforce(f_words, mut f_act, f_pair.view_of())
+    assert(f_act[2] is CleanupAction.DeleteFiller)
+
+    let n_words = ["remove", "not", "this", "please"]
+    let n_act: Vec<CleanupAction> = Vec.filled(4, CleanupAction.DeleteRestart)
+    n_act[3] = CleanupAction.Keep
+    let n_pair: Vec<bool> = Vec.filled(4, false)
+    let _ = cleanup_safety_enforce(n_words, mut n_act, n_pair.view_of())
+    assert(n_act[0] is CleanupAction.Keep && n_act[1] is CleanupAction.Keep && n_act[2] is CleanupAction.Keep)
+
+    let c_words = ["15,", "sorry,", "50"]
+    let c_act: Vec<CleanupAction> = []
+    c_act.push(CleanupAction.DeleteCorrection)
+    c_act.push(CleanupAction.DeleteCorrection)
+    c_act.push(CleanupAction.Keep)
+    let c_pair: Vec<bool> = []
+    c_pair.push(true)
+    c_pair.push(true)
+    c_pair.push(false)
+    let _ = cleanup_safety_enforce(c_words, mut c_act, c_pair.view_of())
+    assert(c_act[0].is_delete())
+
+    let u_pair: Vec<bool> = Vec.filled(3, false)
+    let _ = cleanup_safety_enforce(c_words, mut c_act, u_pair.view_of())
+    assert(c_act[0] is CleanupAction.Keep)
+
+    assert(cleanup_surface_locked("useState"))
+    assert(cleanup_surface_locked("--no-verify"))
+    assert(cleanup_surface_locked("foo/bar.ts"))
+    assert(!cleanup_surface_locked("today."))
+}
+
+test "cleanup keeps punctuated emphasis without restoring false starts or fillers" {
+    let paired: Vec<bool> = Vec.filled(6, false)
+    let edits: Vec<CleanupAction> = Vec.filled(6, CleanupAction.Keep)
+    for i in 0..3 { edits[i] = .DeleteRestart }
+    let refrain = ["One", "last", "round,", "one", "last", "round."]
+    assert cleanup_safety_enforce(refrain, mut edits, paired.view_of()) == 3
+    for i in 1..4 { edits[i] = .DeleteRestart }
+    let chant = ["Go,", "go,", "go,", "go,", "go!", "Next."]
+    assert cleanup_safety_enforce(chant, mut edits, paired.view_of()) == 3
+    edits[0] = .DeleteRestart
+    edits[1] = .DeleteRestart
+    let restart = ["Can", "we,", "can", "we", "go", "now?"]
+    assert cleanup_safety_enforce(restart, mut edits, paired.view_of()) == 0
+    edits[0] = .DeleteFiller
+    edits[1] = .DeleteFiller
+    let ums = ["Um,", "um,", "um.", "Just", "go", "now."]
+    assert cleanup_safety_enforce(ums, mut edits, paired.view_of()) == 0
+}
+
+test "cleanup CRF posterior span gate matches exact path mass" {
+    let zeros15: Vec<f64> = Vec.filled(15, 0.0)
+    let zeros225: Vec<f64> = Vec.filled(225, 0.0)
+    let emit: Vec<f32> = Vec.filled(45, 0.0f32)
+    emit[0 * 15 + 4] = 20.0f32
+    emit[1 * 15 + 5] = 20.0f32
+    emit[2 * 15 + 0] = 10.0f32
+    let path = crf_gated_15(zeros15.view_of(), zeros15.view_of(), zeros225.view_of(), 0.0, true, 0.5, emit.view_of(), 3)
+    assert path[0] == 4
+    assert path[1] == 5
+    assert path[2] == 6
+}
+
+test "cleanup post scans skip UTF-8 inside at/dot probes and still normalize ASCII tokens" {
+    let mixed = "café, Kit’s note—你好 🚀"
+    assert cleanup_post_finish(mixed) == mixed
+    assert cleanup_post_finish("a.b —later, alex.smith a你好") == "a.b —later, alex.smith a你好"
+    assert cleanup_post_finish("alex.smith at example 🚀 now") == "alex.smith at example 🚀 now"
+    assert cleanup_post_finish("alex.smith at example d中文") == "alex.smith at example d中文"
+    assert cleanup_post_finish("café — alex.smith AT example DoT com 你好 main DOT rs") == "café — alex.smith@example.com 你好 main.rs"
+    assert cleanup_post_finish("Elena Morales 🚀 café elena.morals@example.com") == "Elena Morales 🚀 café elena.morales@example.com"
+}
+
+test "cleanup deadline is per utterance and caps at one second" {
+    assert cleanup_budget_ns(1) == 350_000_000
+    assert cleanup_budget_ns(2) == 600_000_000
+    assert cleanup_budget_ns(3) == 850_000_000
+    assert cleanup_budget_ns(4) == 1_000_000_000
+    assert cleanup_budget_ns(1000) == 1_000_000_000
+}
+
+test "cleanup v3 real CoreML bundle end-to-end parity (when installed)" {
+    if !std.os.macos() { return }
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.CleanupHost, hex_host.AsrHost } {
+        let dir = default_cleanup_v3_dir()
+        if dir.len() == 0 { return }
+        let has_rt: bool = try {
+            let _ = std.sys.Fs.stat(path_join(dir, "runtime.json"))?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        if !has_rt { return }
+        let loader = cleanup_start_default(false)
+        assert loader.handle != 0
+        defer { loader.close() }
+        let rt_opt: Option<CleanupRuntime> = .None
+        let deadline = host_now_ns() + 30_000_000_000
+        while host_now_ns() < deadline {
+            if cleanup_poll_loader(mut loader) is .Some(r) {
+                rt_opt = .Some(r)
+                break
+            }
+            if loader.handle == 0 { break }
+            host_sleep_ms(5)
+        }
+        let .Some(rt) = move rt_opt else {
+            assert false
+            return
+        }
+        defer { rt.close() }
+
+        // An expired absolute deadline must reject this window, leaving the runtime usable.
+        provide { Arena } {
+            let a: [f32] = std.slice.new<f32>(15, 0.0f32)
+            let l: [f32] = std.slice.new<f32>(64, 0.0f32)
+            let r: [f32] = std.slice.new<f32>(64, 0.0f32)
+            let c: [f32] = std.slice.new<f32>(4, 0.0f32)
+            let s: [f32] = std.slice.new<f32>(11, 0.0f32)
+            let ok = host_cleanup_run_v3(rt.handle, 1, [1i32], mut a, mut l, mut r, mut c, mut s)
+            assert !ok && host_cleanup_last_error().contains("deadline")
+        }
+
+        let r1 = match rt.clean("We can, uh, ship today.", CleanupAsr.Parakeet, false) {
+            .Ok(s) => s
+            .Err(e) => e
+        }
+        assert r1 == "We can ship today."
+
+        let r2 = match rt.clean("Keep useState and --no-verify unchanged.", CleanupAsr.Parakeet, false) {
+            .Ok(s) => s
+            .Err(e) => e
+        }
+        assert r2 == "Keep useState and --no-verify unchanged."
+
+        let r3 = match rt.clean("Send the report on Tuesday, no wait, Wednesday.", CleanupAsr.Parakeet, false) {
+            .Ok(s) => s
+            .Err(e) => e
+        }
+        assert r3 == "Send the report on Wednesday."
+
+        let r4 = match rt.clean("The trench is six feet below the ground at 2.30 p.m.", CleanupAsr.Parakeet, false) {
+            .Ok(s) => s
+            .Err(e) => e
+        }
+        let r5 = match rt.clean("We need fifty megabytes of cache.", CleanupAsr.Parakeet, false) {
+            .Ok(s) => s
+            .Err(e) => e
+        }
+        let r6 = match rt.clean("The total came to forty two dollars and fifty cents.", CleanupAsr.Parakeet, false) {
+            .Ok(s) => s
+            .Err(e) => e
+        }
+        assert r4 == "The trench is six feet below the ground at 2:30 p.m."
+        assert r5 == "We need 50 MB of cache."
+        assert r6 == "The total came to $42.50."
+    }
+}
+
+priv fn test_bpe_byte_cp(byte: u32) -> u32 {
+    if (byte >= 33u32 && byte <= 126u32) || (byte >= 0xa1u32 && byte <= 0xacu32) || (byte >= 0xaeu32 && byte <= 0xffu32) {
+        return byte
+    }
+    let next: u32 = 256u32
+    let b: u32 = 0u32
+    while b < byte {
+        let printable = (b >= 33u32 && b <= 126u32) || (b >= 0xa1u32 && b <= 0xacu32) || (b >= 0xaeu32 && b <= 0xffu32)
+        if !printable { next += 1u32 }
+        b += 1u32
+    }
+    next
+}
+
+priv fn test_push_json_cp(mut out: std.bytes.Bytes, cp: u32) {
+    if cp == 34u32 {
+        out.push_str("\\\"")
+    } else if cp == 92u32 {
+        out.push_str("\\\\")
+    } else {
+        let _ = out.push_scalar(cp)
+    }
+}
+
+priv fn build_synthetic_bpe_json() -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(8192)
+    b.push_str("{\"added_tokens\":[")
+    b.push_str("{\"id\":300,\"content\":\"[CLS]\"},")
+    b.push_str("{\"id\":301,\"content\":\"[SEP]\"},")
+    b.push_str("{\"id\":302,\"content\":\"<asr:parakeet>\"},")
+    b.push_str("{\"id\":303,\"content\":\"<style:prose>\"},")
+    b.push_str("{\"id\":304,\"content\":\"<style:casual>\"},")
+    b.push_str("{\"id\":305,\"content\":\"    \"},")
+    b.push_str("{\"id\":306,\"content\":\"|||IP_ADDRESS|||\"}")
+    b.push_str("],\"model\":{\"type\":\"BPE\",\"vocab\":{")
+    for i in 0..256u64 {
+        let tid: u64 = if i == 0 { 122 } else if i == 122 { 0 } else { i }
+        b.push_str("\"")
+        test_push_json_cp(mut b, test_bpe_byte_cp(i.to_u32()))
+        b.push_str("\":${tid},")
+    }
+    b.push_str("\"zz\":257,\"th\":258,\"the\":259,\"")
+    let _ = b.push_scalar(288u32)
+    b.push_str("the\":260,\"us\":261,\"use\":262,\"useS\":263,\"useSt\":264,")
+    b.push_str("\"'t\":265,\"'r\":269,\"'re\":266,\"'l\":270,\"'ll\":267,\"--\":268")
+    b.push_str("},\"merges\":[")
+    b.push_str("[\"z\",\"z\"],[\"t\",\"h\"],[\"th\",\"e\"],[\"")
+    let _ = b.push_scalar(288u32)
+    b.push_str("\",\"the\"],")
+    b.push_str("\"u s\",\"us e\",\"use S\",\"useS t\",")
+    b.push_str("[\"'\",\"t\"],[\"'\",\"r\"],[\"'r\",\"e\"],[\"'\",\"l\"],[\"'l\",\"l\"],[\"-\",\"-\"],")
+    b.push_str("[\"z\",\"z\"],[\"t\",\"h\"]")
+    b.push_str("]}}")
+    try { b.to_str()? } catch { std.Malformed => "{}" }
+}
+
+priv fn assert_bpe_parity_suite(a: CleanupBpe, b: CleanupBpe, words: [str]) {
+    assert a.cls == b.cls && a.sep == b.sep
+    assert a.merge_count == b.merge_count
+    assert b.merge_keys.len() == b.merge_mask + 1 && (b.merge_keys.len() & b.merge_mask) == 0
+    assert a.prefix_id("<asr:parakeet>") == b.prefix_id("<asr:parakeet>")
+    assert a.prefix_id("<style:prose>") == b.prefix_id("<style:prose>")
+    assert a.prefix_id("<style:casual>") == b.prefix_id("<style:casual>")
+    for wi in 0..words.len() {
+        let wa = a.encode_word(words[wi])
+        let wb = b.encode_word(words[wi])
+        assert wa.len() == wb.len()
+        for ti in 0..wa.len() {
+            assert wa[ti] == wb[ti]
+        }
+    }
+    let p0 = match a.prefix_id("<asr:parakeet>") { .Some(v) => v, .None => 0i32 }
+    let p1 = match a.prefix_id("<style:prose>") { .Some(v) => v, .None => 0i32 }
+    let prefix = [p0, p1]
+    let wins_a = a.overlapping(words, 16, prefix, 2)
+    let wins_b = b.overlapping(words, 16, prefix, 2)
+    assert wins_a.len() == wins_b.len()
+    for i in 0..wins_a.len() {
+        assert wins_a[i].word_start == wins_b[i].word_start
+        assert wins_a[i].word_end == wins_b[i].word_end
+        assert wins_a[i].input_ids.len() == wins_b[i].input_ids.len()
+        assert wins_a[i].first.len() == wins_b[i].first.len()
+        for j in 0..wins_a[i].input_ids.len() {
+            assert wins_a[i].input_ids[j] == wins_b[i].input_ids[j]
+        }
+        for j in 0..wins_a[i].first.len() {
+            assert wins_a[i].first[j] == wins_b[i].first[j]
+        }
+    }
+}
+
+test "cleanup BPE flat merge table and .btok binary roundtrip are bit-for-bit token-identical" {
+    let synth = build_synthetic_bpe_json()
+    assert synth.len() > 100
+    let bpe_json = match CleanupBpe.from_json(synth) {
+        .Ok(v) => v
+        .Err(e) => {
+            assert e == ""
+            return
+        }
+    }
+    assert bpe_json.merge_keys.len() == bpe_json.merge_mask + 1
+    assert (bpe_json.merge_keys.len() & bpe_json.merge_mask) == 0
+    assert bpe_json.merge_keys.len() * 5 >= bpe_json.merge_count * 11
+
+    let sig = bpe_source_sig_str("/synth/cleanup-v3", synth)
+    let btok = bpe_json.to_btok_bytes(synth.len(), sig)
+    assert btok.len() > BTOK_HEADER_BYTES + BTOK_BYTE_TABLE_BYTES + BTOK_TRAILER_BYTES
+    assert btok[0] == 'B' && btok[1] == 'H' && btok[2] == 'E' && btok[3] == 'X'
+    assert btok[4] == 'B' && btok[5] == 'T' && btok[6] == 'O' && btok[7] == 'K'
+
+    assert CleanupBpe.from_btok_bytes(btok.view_of(), synth.len() + 1, sig) is .Err
+    assert CleanupBpe.from_btok_bytes(btok.view_of(), synth.len(), sig ^ 1u64) is .Err
+    let bad_sum = btok.clone()
+    bad_sum[56] = bad_sum[56] ^ 0xffu8
+    assert CleanupBpe.from_btok_bytes(bad_sum.view_of(), synth.len(), sig) is .Err
+    let bad_magic = btok.clone()
+    bad_magic[0] = 'X'
+    assert CleanupBpe.from_btok_bytes(bad_magic.view_of(), synth.len(), sig) is .Err
+
+    let bpe_btok = match CleanupBpe.from_btok_bytes(btok.view_of(), synth.len(), sig) {
+        .Ok(v) => v
+        .Err(e) => {
+            assert e == ""
+            return
+        }
+    }
+
+    let tricky = [
+        "zz",
+        "zzzz",
+        "|||IP_ADDRESS|||",
+        "|||IP_ADDRESS||||||IP_ADDRESS|||",
+        "the",
+        " the",
+        "  the",
+        "<asr:parakeet>the",
+        "useState",
+        "--no-verify",
+        "don't",
+        "we're",
+        "I'll",
+        "she's",
+        "they've",
+        "I'm",
+        "he'd",
+        "So—um—the",
+        "嗯，useState很好。",
+        "café",
+        "🚀/foo/bar.ts:128",
+    ]
+    assert_bpe_parity_suite(bpe_json, bpe_btok, tricky)
+
+    // Verify pair (0, 0) merged two id-0 ('z') tokens into single merged token 257 ("zz").
+    let pair0 = bpe_btok.encode_word("zz")
+    assert pair0.len() == 1 && pair0[0] == 257u32
+    let gthe = bpe_btok.encode_word(" the")
+    assert gthe.len() == 1 && gthe[0] == 260u32
+
+    // Also verify real 50k-merge CleanupTaggerV3 tokenizer.json roundtrip when installed on disk.
+    provide { std.sys.Host } {
+        let dir = default_cleanup_v3_dir()
+        if dir.len() > 0 {
+            let tok_path = std.text.concat(dir, "/tokenizer.json")
+            let real_opt: Option<str> = try { .Some(std.sys.Fs.read_text(tok_path)?) } catch {
+                std.sys.IoError => .None
+                std.Malformed => .None
+            }
+            if real_opt is .Some(real_json) {
+                let real_a = match CleanupBpe.from_json(real_json) {
+                    .Ok(v) => v
+                    .Err(e) => {
+                        assert e == ""
+                        return
+                    }
+                }
+                assert real_a.merge_keys.len() == 131072
+                let real_sig = bpe_source_sig_str(dir, real_json)
+                let real_btok = real_a.to_btok_bytes(real_json.len(), real_sig)
+                let real_b = match CleanupBpe.from_btok_bytes(real_btok.view_of(), real_json.len(), real_sig) {
+                    .Ok(v) => v
+                    .Err(e) => {
+                        assert e == ""
+                        return
+                    }
+                }
+                assert_bpe_parity_suite(real_a, real_b, tricky)
+            }
+        }
+    }
+}
+
+test "cleanup BPE added_first_mask matches full unmasked scan across plain and trigger words" {
+    let synth = build_synthetic_bpe_json()
+    let bpe_masked = match CleanupBpe.from_json(synth) {
+        .Ok(v) => v
+        .Err(e) => {
+            assert e == ""
+            return
+        }
+    }
+    let bpe_raw = match CleanupBpe.from_json(synth) {
+        .Ok(v) => v
+        .Err(e) => {
+            assert e == ""
+            return
+        }
+    }
+    let m = bpe_masked.added_first_mask
+    assert (m[0] | m[1] | m[2] | m[3]) != 0
+    assert !bpe_may_contain_added("hello", 0, m)
+    assert !bpe_may_contain_added("typescript", 0, m)
+    assert bpe_may_contain_added("[unk]", 0, m)
+    assert bpe_may_contain_added("<pad>", 0, m)
+    assert bpe_may_contain_added("|end|", 0, m)
+
+    let sig = bpe_source_sig_str("/synth/mask", synth)
+    let btok = bpe_masked.to_btok_bytes(synth.len(), sig)
+    let bpe_btok = match CleanupBpe.from_btok_bytes(btok.view_of(), synth.len(), sig) {
+        .Ok(v) => v
+        .Err(e) => {
+            assert e == ""
+            return
+        }
+    }
+    for i in 0..4 {
+        assert bpe_btok.added_first_mask[i] == m[i]
+    }
+
+    let bpe_unmasked = CleanupBpe { added_first_mask: [0u64, 0u64, 0u64, 0u64], ..bpe_raw }
+    let words = [
+        "",
+        "hello",
+        "typescript",
+        "[unk]",
+        "<pad>",
+        "|end|",
+        "[CLS]",
+        "<asr:parakeet>typescript",
+        "|||IP_ADDRESS|||",
+        "pre<pad>mid[unk]post|end|",
+        "the",
+    ]
+    assert_bpe_parity_suite(bpe_masked, bpe_unmasked, words)
+    assert_bpe_parity_suite(bpe_btok, bpe_unmasked, words)
+
+    let extra_added: Vec<BpeAddedToken> = []
+    extra_added.push(BpeAddedToken { content: "[unk]", id: 400u32 })
+    extra_added.push(BpeAddedToken { content: "<pad>", id: 401u32 })
+    extra_added.push(BpeAddedToken { content: "|end|", id: 402u32 })
+    extra_added.push(BpeAddedToken { content: "§", id: 403u32 })
+    let extra_mask = bpe_added_mask(extra_added.view_of())
+    let bpe_extra = CleanupBpe { added: extra_added.clone(), added_first_mask: extra_mask, ..bpe_masked }
+    let bpe_extra_unmasked = CleanupBpe { added: extra_added, added_first_mask: [0u64, 0u64, 0u64, 0u64], ..bpe_btok }
+    let extra_words = ["hello", "typescript", "[unk]", "<pad>", "|end|", "a[unk]b<pad>c|end|§"]
+    assert_bpe_parity_suite(bpe_extra, bpe_extra_unmasked, extra_words)
+    let t_unk = bpe_extra.encode_word("[unk]")
+    let t_pad = bpe_extra.encode_word("<pad>")
+    let t_end = bpe_extra.encode_word("|end|")
+    let t_sec = bpe_extra.encode_word("§")
+    assert t_unk.len() == 1 && t_unk[0] == 400u32
+    assert t_pad.len() == 1 && t_pad[0] == 401u32
+    assert t_end.len() == 1 && t_end[0] == 402u32
+    assert t_sec.len() == 1 && t_sec[0] == 403u32
+
+    let bpe_empty = CleanupBpe { added: [], added_first_mask: [0u64, 0u64, 0u64, 0u64], ..bpe_unmasked }
+    let plain = bpe_empty.encode_word("hello")
+    assert plain.len() > 0
+}
+
+test "cpost_clock_format_text skips digit-free text and formats clock times identically" {
+    assert !cpost_has_ascii_digit("")
+    assert !cpost_has_ascii_digit("hello world")
+    assert cpost_has_ascii_digit("0")
+    assert cpost_has_ascii_digit("meet at 1430")
+
+    let plain_cases = [
+        "",
+        "hello world",
+        "Let's meet tomorrow morning, please.",
+        "  café — ship it!  ",
+        "at noon or around midnight",
+    ]
+    for i in 0..plain_cases.len() {
+        assert cpost_clock_format_text(plain_cases[i]) == plain_cases[i]
+    }
+    assert cpost_clock_format_text("meet at 1430") == "meet at 14:30"
+    assert cpost_clock_format_text("meet at 1430, please.") == "meet at 14:30, please."
+    assert cpost_clock_format_text("meet at 1430 after shipping v2") == "meet at 14:30 after shipping v2"
+    assert cpost_clock_format_text("at 0000") == "at 00:00"
+    assert cpost_clock_format_text("at 2026") == "at 2026"
+    assert cpost_clock_format_text("at 2026 utc") == "at 20:26 utc"
+    assert cpost_clock_format_text("2030 your time") == "20:30 your time"
+    assert cpost_clock_format_text("at 2.30") == "at 2:30"
+    assert cpost_clock_format_text("in 2026 and port 1800") == "in 2026 and port 1800"
+    assert cpost_clock_format_text("from 09 to 10, 30") == "from 09:00 to 10:30"
+}
+
+priv fn test_cleanup_config(prefix_tokens: bool) -> CleanupConfig {
+    let def = CleanupDecodeConfig {}
+    CleanupConfig {
+        max_seq_len: 512,
+        prefix_tokens,
+        crf_start: Vec.filled(15, 0.0),
+        crf_end: Vec.filled(15, 0.0),
+        crf_trans: Vec.filled(225, 0.0),
+        pair_weight: Vec.filled(9 * 131, 0.0f32),
+        pair_bias: Vec.filled(9, 0.0f32),
+        decode_parakeet: def,
+        decode_qwen3: def,
+        decode_apple: def,
+    }
+}
+
+test "cleanup_prepare handles empty input, missing prefix tokens, and valid windows" {
+    provide { hex_host.AsrHost } {
+        let bpe = match CleanupBpe.from_json(build_synthetic_bpe_json()) {
+            .Ok(v) => v
+            .Err(e) => {
+                assert e == ""
+                return
+            }
+        }
+        let rt = CleanupRuntime { handle: 0, bpe, cfg: test_cleanup_config(true), folder: "" }
+        assert cleanup_prepare(rt, "", .Parakeet, false) is .Ok(.None)
+        assert cleanup_prepare(rt, "   \t ", .Parakeet, false) is .Ok(.None)
+        match cleanup_prepare(rt, "hello world", .Parakeet, false) {
+            .Ok(.Some(prep)) => {
+                assert prep.n_words == 2
+                assert prep.windows.len() >= 1
+                assert prep.deadline_ns == prep.started_ns + cleanup_budget_ns(prep.windows.len())
+            }
+            _ => assert false
+        }
+        assert cleanup_prepare(rt, "hello world", .Qwen3, false) is .Err(e) && e == "missing cleanup asr prefix token"
+        rt.bpe.added.clear()
+        rt.bpe.added.push(BpeAddedToken { content: "<asr:parakeet>", id: 302u32 })
+        rt.bpe.added_first_mask = bpe_added_mask(rt.bpe.added.view_of())
+        assert cleanup_prepare(rt, "hello world", .Parakeet, true) is .Err(e) && e == "missing cleanup style prefix token"
+        rt.cfg.prefix_tokens = false
+        assert cleanup_prepare(rt, "hello world", .Qwen3, true) is .Ok(.Some(p)) && p.n_words == 2
+    }
+}
+
+test "cleanup_merge_window keeps strictly larger center margins across all heads" {
+    let margins: Vec<u64> = Vec.filled(3, 0)
+    let act_all: Vec<f32> = Vec.filled(3 * 15, 0.0f32)
+    let left_all: Vec<f32> = Vec.filled(3 * 64, 0.0f32)
+    let right_all: Vec<f32> = Vec.filled(3 * 64, 0.0f32)
+    let case_all: Vec<f32> = Vec.filled(3 * 4, 0.0f32)
+    let span_all: Vec<f32> = Vec.filled(3 * 11, 0.0f32)
+
+    let w1 = BpeWindow { word_start: 0, word_end: 2, input_ids: [10i32, 11i32], first: [0, 1] }
+    let a1: Vec<f32> = Vec.filled(2 * 15, 1.0f32)
+    let l1: Vec<f32> = Vec.filled(2 * 64, 1.0f32)
+    let r1: Vec<f32> = Vec.filled(2 * 64, 1.0f32)
+    let c1: Vec<f32> = Vec.filled(2 * 4, 1.0f32)
+    let s1: Vec<f32> = Vec.filled(2 * 11, 1.0f32)
+    cleanup_merge_window(
+        w1, a1.view_of(), l1.view_of(), r1.view_of(), c1.view_of(), s1.view_of(),
+        mut margins, mut act_all, mut left_all, mut right_all, mut case_all, mut span_all,
+    )
+
+    let w2 = BpeWindow { word_start: 0, word_end: 3, input_ids: [10i32, 11i32, 12i32], first: [0, 1, 2] }
+    let a2: Vec<f32> = Vec.filled(3 * 15, 2.0f32)
+    let l2: Vec<f32> = Vec.filled(3 * 64, 2.0f32)
+    let r2: Vec<f32> = Vec.filled(3 * 64, 2.0f32)
+    let c2: Vec<f32> = Vec.filled(3 * 4, 2.0f32)
+    let s2: Vec<f32> = Vec.filled(3 * 11, 2.0f32)
+    cleanup_merge_window(
+        w2, a2.view_of(), l2.view_of(), r2.view_of(), c2.view_of(), s2.view_of(),
+        mut margins, mut act_all, mut left_all, mut right_all, mut case_all, mut span_all,
+    )
+
+    let w3 = BpeWindow { word_start: 1, word_end: 3, input_ids: [10i32, 11i32, 12i32], first: [1, 2] }
+    let a3: Vec<f32> = Vec.filled(3 * 15, 9.0f32)
+    let l3: Vec<f32> = Vec.filled(3 * 64, 9.0f32)
+    let r3: Vec<f32> = Vec.filled(3 * 64, 9.0f32)
+    let c3: Vec<f32> = Vec.filled(3 * 4, 9.0f32)
+    let s3: Vec<f32> = Vec.filled(3 * 11, 9.0f32)
+    cleanup_merge_window(
+        w3, a3.view_of(), l3.view_of(), r3.view_of(), c3.view_of(), s3.view_of(),
+        mut margins, mut act_all, mut left_all, mut right_all, mut case_all, mut span_all,
+    )
+
+    assert margins[0] == 1 && margins[1] == 2 && margins[2] == 1
+    assert act_all[0] == 1.0f32 && left_all[0] == 1.0f32 && right_all[0] == 1.0f32 && case_all[0] == 1.0f32 && span_all[0] == 1.0f32
+    assert act_all[15] == 2.0f32 && left_all[64] == 2.0f32 && right_all[64] == 2.0f32 && case_all[4] == 2.0f32 && span_all[11] == 2.0f32
+    assert act_all[30] == 2.0f32 && left_all[128] == 2.0f32 && right_all[128] == 2.0f32 && case_all[8] == 2.0f32 && span_all[22] == 2.0f32
+}
+
+test "pending_cleanup_decode moves logits and PendingCleanup.poll handles job == 0 and clean paths" {
+    provide { std.sys.Stdio.Null, hex_host.AsrHost, hex_host.CleanupHost } {
+        let bpe = match CleanupBpe.from_json(build_synthetic_bpe_json()) {
+            .Ok(v) => v
+            .Err(e) => {
+                assert e == ""
+                return
+            }
+        }
+        let rt = CleanupRuntime { handle: 0, bpe, cfg: test_cleanup_config(true), folder: "" }
+        assert rt.clean("", .Parakeet, false) is .Ok(s) && s == ""
+        assert rt.clean("   ", .Parakeet, false) is .Ok(s) && s == "   "
+        assert rt.clean("hello", .Qwen3, false) is .Err(e) && e == "missing cleanup asr prefix token"
+        assert rt.clean("hello world", .Parakeet, false) is .Err
+
+        let pc = PendingCleanup {
+            gen: 0,
+            is_stream: false,
+            raw: "hello world",
+            asr: .Parakeet,
+            atoms: CleanupAtoms.split("hello world"),
+            windows: [],
+            win_idx: 0,
+            n_words: 2,
+            started_ns: 0,
+            deadline_ns: 1,
+            act_all: Vec.filled(2 * 15, 0.0f32),
+            left_all: Vec.filled(2 * 64, 0.0f32),
+            right_all: Vec.filled(2 * 64, 0.0f32),
+            case_all: Vec.filled(2 * 4, 0.0f32),
+            span_all: Vec.filled(2 * 11, 0.0f32),
+            margins: Vec.filled(2, 0),
+            job: 0,
+        }
+        assert pending_cleanup_decode(mut pc, rt.cfg) is .Err(e) && e == "cleanup v3 missing atom scores"
+        assert pc.act_all.len() == 30
+        pc.margins[0] = 1
+        pc.margins[1] = 1
+        assert pending_cleanup_decode(mut pc, rt.cfg) is .Err(e) && e == "cleanup v3 deadline exceeded"
+        assert pc.act_all.len() == 30
+        pc.started_ns = host_now_ns()
+        pc.deadline_ns = pc.started_ns + 10_000_000_000
+        match pending_cleanup_decode(mut pc, rt.cfg) {
+            .Ok((cleaned, ms)) => assert cleaned == "hello world" && ms >= 0
+            .Err(e) => assert e == ""
+        }
+        assert pc.act_all.len() == 0 && pc.left_all.len() == 0 && pc.right_all.len() == 0
+        assert pc.case_all.len() == 0 && pc.span_all.len() == 0
+
+        pc.deadline_ns = 1_000
+        assert pc.poll(rt, 500) is CleanupPoll.Done { text, ms } && text == "hello world" && ms == 0
+        assert pc.poll(rt, 1_000) is CleanupPoll.Done { text, ms } && text == "hello world" && ms == 0
+    }
+}

@@ -1,0 +1,491 @@
+/// Native macOS Tahoe dark-mode controls for the companion window, measured against Klack: r = 12
+/// inset cards with a whisper rim and full-bleed hairlines, 44 x 20 capsule-knob switches,
+/// content-fit capsule segmented controls, capsule push buttons and text fields, compact radios,
+/// inset concentric hover pills, and the recessed shortcut stage.
+/// Selection state is continuous (0..1 blends, fractional thumb positions) so `CompanionAnim`
+/// springs drive every transition; pointer feedback is the per-control `Interact` state. All
+/// geometry comes from `design_system.blood`. Pure geometry + `ui.FrameBuffers`; zero hex_host imports.
+namespace hex
+
+/// Pointer position in window points, whether it is inside the window, and whether the primary
+/// button is held (`ui.EV_MOVE` / `EV_DOWN` / `EV_UP`).
+@derive(Copy)
+pub struct Pointer {
+    priv hover_x: f32 = 0.0
+    priv hover_y: f32 = 0.0
+    priv pointer_inside: bool = false
+    priv mouse_down: bool = false
+}
+
+/// How the pointer relates to one control.
+@derive(Copy, Eq, Show)
+priv enum Interact {
+    Idle
+    Hover
+    Press
+}
+
+/// The pointer's effect on a control occupying `r` (half-open, so a pointer exactly on the edge
+/// shared by two stacked rows hovers only one of them).
+@budget(max_heap_allocs: 0)
+pub fn Pointer.on(p: Pointer, r: ui.Rect) -> Interact {
+    let x = p.hover_x
+    let y = p.hover_y
+    if !p.pointer_inside || x < r.x || x >= r.x + r.w || y < r.y || y >= r.y + r.h { return .Idle }
+    if p.mouse_down { .Press } else { .Hover }
+}
+
+/// Push button tone: a neutral capsule on the window material, a brighter capsule that still
+/// reads on top of an inset card, or a filled destructive confirmation.
+@derive(Copy, Eq, Show)
+priv enum ButtonTone {
+    Plain
+    OnCard
+    Entry
+    Accent
+    Danger
+}
+
+/// Light palettes carry dark ink; their hover / press feedback deepens toward it instead of
+/// brightening toward white (which vanishes on light fills).
+@budget(max_heap_allocs: 0)
+priv fn pal_is_light(pal: Palette) -> bool {
+    pal.label_primary.r < 0.5
+}
+
+@budget(max_heap_allocs: 0)
+priv fn min_f32(a: f32, b: f32) -> f32 {
+    std.f32.min(a, b)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rect_contains(r: ui.Rect, x: f32, y: f32) -> bool {
+    x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h
+}
+
+/// Overlap of two rects (zero-size when disjoint).
+@budget(max_heap_allocs: 0)
+priv fn rect_intersect(a: ui.Rect, b: ui.Rect) -> ui.Rect {
+    let x0 = hex_dsp.f32_max(a.x, b.x)
+    let y0 = hex_dsp.f32_max(a.y, b.y)
+    let x1 = min_f32(a.x + a.w, b.x + b.w)
+    let y1 = min_f32(a.y + a.h, b.y + b.h)
+    ui.Rect.new(x0, y0, hex_dsp.f32_max(x1 - x0, 0.0), hex_dsp.f32_max(y1 - y0, 0.0))
+}
+
+/// Generous click target around a small control (macOS hit slop).
+@budget(max_heap_allocs: 0)
+priv fn slop(r: ui.Rect, d: f32) -> ui.Rect {
+    ui.Rect.new(r.x - d, r.y - d, r.w + d * 2.0, r.h + d * 2.0)
+}
+
+/// Top of a text rect of `size_pt` type vertically centered in a box at `box_y` of height `box_h`.
+@budget(max_heap_allocs: 0)
+priv fn text_top(box_y: f32, box_h: f32, size_pt: f32) -> f32 {
+    box_y + (box_h - size_pt * DS_LINE) * 0.5
+}
+
+/// Text rect of `size_pt` type centered on line `cy`, starting at `x`.
+@budget(max_heap_allocs: 0)
+priv fn text_line(x: f32, cy: f32, w: f32, size_pt: f32) -> ui.Rect {
+    ui.Rect.new(x, cy - size_pt * DS_LINE * 0.5, w, size_pt * DS_LINE + 1.0)
+}
+
+/// Row `i` of an inset card whose rows are `row_h` tall.
+@budget(max_heap_allocs: 0)
+priv fn group_row_rect(group: ui.Rect, i: u64, row_h: f32) -> ui.Rect {
+    ui.Rect.new(group.x, group.y + i.to_f32() * row_h, group.w, row_h)
+}
+
+/// Estimated advance (em) of one SF Pro Text character starting with byte `b` (non-ASCII glyphs
+/// such as `⌘` or `…` count as one wide symbol).
+@budget(max_heap_allocs: 0)
+priv fn char_em(b: u8) -> f32 {
+    if b >= 0x80u8 { return 0.75 }
+    if b == ' ' { return 0.27 }
+    if b == 'i' || b == 'l' || b == 'j' || b == '.' || b == ',' || b == ':' || b == ';' || b == '\'' || b == '|' || b == '!' { return 0.26 }
+    if b == 'f' || b == 't' || b == 'r' || b == 'I' || b == '(' || b == ')' { return 0.36 }
+    if b == 'm' || b == 'w' { return 0.82 }
+    if b == 'M' || b == 'W' { return 0.9 }
+    if b >= 'A' && b <= 'Z' { return 0.66 }
+    if b >= '0' && b <= '9' { return 0.62 }
+    0.555
+}
+
+/// Estimated advance of `label` in SF Pro at `size_pt` (pure views have no text shaper).
+@budget(max_heap_allocs: 0)
+priv fn approx_text_w(label: str, size_pt: f32) -> f32 {
+    let em: f32 = 0.0
+    for i in 0..label.len() {
+        let b = label.byte(i)
+        if (b & 0xC0u8) != 0x80u8 { em += char_em(b) }
+    }
+    em * size_pt
+}
+
+/// Width of one content-fit segment (Medium labels run ~7% wider than the estimate).
+@budget(max_heap_allocs: 0)
+priv fn segment_w(label: str) -> f32 {
+    approx_text_w(label, DS_FONT_SUB) * 1.07 + DS_SEG_PAD * 2.0
+}
+
+priv fn segmented_w(labels: Vec<str>) -> f32 {
+    let w: f32 = 0.0
+    for l in labels { w += segment_w(l) }
+    w
+}
+
+/// Leading x of segment `i` (`i == n` is the trailing edge).
+priv fn segment_x(r: ui.Rect, labels: Vec<str>, i: u64) -> f32 {
+    let x = r.x
+    for k in 0..i {
+        if k < labels.len() { x += segment_w(labels[k]) }
+    }
+    x
+}
+
+/// Trailing segmented control, right-aligned on the exact same rail as switches.
+priv fn row_segmented_rect(row: ui.Rect, labels: Vec<str>) -> ui.Rect {
+    let w = segmented_w(labels)
+    ui.Rect.new(row.x + row.w - DS_ROW_PX - w, row.y + (row.h - DS_SEG_H) * 0.5, w, DS_SEG_H)
+}
+
+/// Trailing switch, right-aligned on the row's text rail.
+@budget(max_heap_allocs: 0)
+priv fn row_switch_rect(row: ui.Rect) -> ui.Rect {
+    ui.Rect.new(row.x + row.w - DS_ROW_PX - DS_SWITCH_W, row.y + (row.h - DS_SWITCH_H) * 0.5, DS_SWITCH_W, DS_SWITCH_H)
+}
+
+/// Index of the segment under `(x, y)` (`r` may carry hit slop around the content-fit segments).
+priv fn segment_at(r: ui.Rect, labels: Vec<str>, x: f32, y: f32) -> Option<u64> {
+    let n = labels.len()
+    if n == 0 || !rect_contains(r, x, y) { return .None }
+    let pad = (r.w - segmented_w(labels)) * 0.5
+    let inner = ui.Rect.new(r.x + pad, r.y, r.w - pad * 2.0, r.h)
+    for i in 1..n {
+        if x < segment_x(inner, labels, i) { return .Some(i - 1) }
+    }
+    .Some(n - 1)
+}
+
+/// Content-fit width of a capsule push button with an optional leading SF Symbol.
+@budget(max_heap_allocs: 0)
+priv fn push_button_w(symbol: str, label: str) -> f32 {
+    let sym_w: f32 = if symbol.len() > 0 { 15.0 } else { 0.0 }
+    sym_w + approx_text_w(label, DS_FONT_CONTROL) * 1.07 + DS_SEG_PAD * 2.0
+}
+
+/// Flat opaque rounded rect using true circular arcs (`0u32` — avoids `QUAD_SQUIRCLE` box-pinching).
+priv fn fill_rect(mut fb: ui.engine.FrameBuffers, r: ui.Rect, clip: ui.Rect, radius: f32, col: ui.Color) {
+    fb.quads.push(ui.engine.quad(r, clip, ui.engine.QUAD_RECT, 0u32, radius, 0.0, col, ui.Color.clear(), 0.0, 0.0, 0.0, 1.0))
+}
+
+/// Device-pixel-exact 0.5 pt hairline ending on the point grid line `y` (one physical pixel at 2x).
+priv fn draw_hairline(mut fb: ui.engine.FrameBuffers, x: f32, y: f32, w: f32, clip: ui.Rect, col: ui.Color) {
+    fill_rect(mut fb, ui.Rect.new(x, y - 0.5, w, 0.5), clip, 0.0, col)
+}
+
+/// Round status dot centered on `(cx, cy)`.
+priv fn draw_status_dot(mut fb: ui.engine.FrameBuffers, cx: f32, cy: f32, clip: ui.Rect, col: ui.Color) {
+    fill_rect(mut fb, ui.Rect.new(cx - DS_DOT * 0.5, cy - DS_DOT * 0.5, DS_DOT, DS_DOT), clip, DS_DOT * 0.5, col)
+}
+
+/// Inset card: soft surface lift over the pane with a whisper rim and smooth circular corners.
+priv fn draw_group(mut fb: ui.engine.FrameBuffers, r: ui.Rect, clip: ui.Rect, pal: Palette) {
+    draw_group_surface(mut fb, r, clip, DS_R_CARD, pal)
+}
+
+priv fn draw_group_surface(mut fb: ui.engine.FrameBuffers, r: ui.Rect, clip: ui.Rect, radius: f32, pal: Palette) {
+    fb.quads.push(ui.engine.quad(r, clip, ui.engine.QUAD_RECT, 0u32, radius, 0.75, pal.group_bg, pal.group_border, 0.0, 0.0, 0.0, 1.0))
+}
+
+/// Full-bleed hairline separators between rows of a grouped card, flush inside its rim.
+priv fn draw_group_separators(mut fb: ui.engine.FrameBuffers, group: ui.Rect, rows: u64, row_h: f32, clip: ui.Rect, pal: Palette) {
+    for i in 1..rows {
+        draw_hairline(mut fb, group.x + 1.0, group.y + i.to_f32() * row_h, group.w - 2.0, clip, pal.row_sep)
+    }
+}
+
+/// Hover pill inset 4 pt inside a row: `DS_R_LIST_SEL` (12 - 4) keeps it concentric with a card;
+/// compact picker rows use the smaller `DS_R_BADGE`.
+priv fn draw_hover_pill(mut fb: ui.engine.FrameBuffers, row: ui.Rect, clip: ui.Rect, radius: f32, fx: Interact, pal: Palette) {
+    if fx is .Idle { return }
+    let r = ui.Rect.new(row.x + DS_HIST_INSET, row.y + DS_HIST_INSET, row.w - DS_HIST_INSET * 2.0, row.h - DS_HIST_INSET * 2.0)
+    let col = if fx is .Press { color_lerp(pal.row_hover, pal.button_press, 0.5) } else { pal.row_hover }
+    fill_rect(mut fb, r, clip, radius, col)
+}
+
+/// Quiet section label on the row text rail, its line centered DS_SECTION_DY above `group`.
+priv fn draw_section_label(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, group: ui.Rect, clip: ui.Rect, title: str, pal: Palette) {
+    push_text(mut fb, mut tb, text_line(group.x + DS_ROW_PX, group.y - DS_SECTION_DY, group.w * 0.5, DS_FONT_BODY), clip, title, DS_FONT_BODY, ui.FACE_SEMIBOLD, TEXT_ALIGN_LEFT, pal.label_secondary)
+}
+
+/// Footnote under a card, on the row text rail (quiet `label_tertiary` unless it is a live prompt).
+priv fn draw_card_note(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, card: ui.Rect, clip: ui.Rect, note: str, ink: ui.Color) {
+    push_text(mut fb, mut tb, ui.Rect.new(card.x + DS_ROW_PX, card.y + card.h + DS_SPACE_2, card.w - DS_ROW_PX * 2.0, 15.0), clip, note, DS_FONT_CAPTION, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, ink)
+}
+
+/// Leading row copy: a title alone, or a title over a quiet description.
+priv fn draw_row_text(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, row: ui.Rect, text_w: f32, clip: ui.Rect, title: str, detail: str, pal: Palette) {
+    draw_row_icon_text(mut fb, mut tb, row, text_w, clip, "", title, detail, pal)
+}
+
+/// Leading row copy with an optional muted monochrome SF Symbol (aligned to the first title line).
+priv fn draw_row_icon_text(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, row: ui.Rect, text_w: f32, clip: ui.Rect, symbol: str, title: str, detail: str, pal: Palette) {
+    let has_ic = symbol.len() > 0
+    let x = row.x + DS_ROW_PX + (if has_ic { DS_ROW_ICON_W } else { 0.0 })
+    let w = hex_dsp.f32_max(text_w - (if has_ic { DS_ROW_ICON_W } else { 0.0 }), 40.0)
+    if detail.len() == 0 {
+        if has_ic {
+            push_symbol(mut fb, mut tb, ui.Rect.new(row.x + DS_ROW_PX, row.y + (row.h - 15.0) * 0.5, 15.0, 15.0), clip, symbol, 13.0, ICON_WEIGHT_REGULAR, pal.label_tertiary)
+        }
+        push_text(mut fb, mut tb, ui.Rect.new(x, text_top(row.y, row.h, DS_FONT_BODY), w, 18.0), clip, title, DS_FONT_BODY, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, pal.label_primary)
+        return
+    }
+    let top = row.y + (row.h - 33.0) * 0.5
+    if has_ic {
+        push_symbol(mut fb, mut tb, ui.Rect.new(row.x + DS_ROW_PX, row.y + (row.h - 15.0) * 0.5, 15.0, 15.0), clip, symbol, 13.0, ICON_WEIGHT_REGULAR, pal.label_tertiary)
+    }
+    push_text(mut fb, mut tb, ui.Rect.new(x, top, w, 18.0), clip, title, DS_FONT_BODY, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, pal.label_primary)
+    push_text(mut fb, mut tb, ui.Rect.new(x, top + 18.0, w, 15.0), clip, detail, DS_FONT_MICRO, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_secondary)
+}
+
+/// macOS 26 switch at position `t` (0 = off, 1 = on) moving at `vel` (t/s): capsule track
+/// crossfading gray to accent, a concentric capsule knob that warms from soft gray to white and
+/// stretches up to 2.5 pt mid-flight (Tahoe), with a soft drop shadow. Hover brightens the track.
+priv fn draw_switch(mut fb: ui.engine.FrameBuffers, r: ui.Rect, clip: ui.Rect, t: f32, vel: f32, fx: Interact, pal: Palette) {
+    let k = hex_dsp.f32_clamp(t, 0.0, 1.0)
+    let track = color_lerp(pal.switch_off, pal.accent, k)
+    let light = pal_is_light(pal)
+    let lift = match fx {
+        Interact.Idle => track
+        Interact.Hover => color_lerp(track, if light { pal.label_primary } else { pal.knob }, 0.06)
+        Interact.Press => if light { color_lerp(track, pal.label_primary, 0.16) } else { color_lerp(track, pal.key_rim, 0.25) }
+    }
+    let rim = color_lerp(color_with_alpha(pal.label_tertiary, 0.45), pal.accent, k)
+    fb.quads.push(ui.engine.quad(r, clip, ui.engine.QUAD_RECT, 0u32, r.h * 0.5, 1.0, lift, rim, 0.0, 0.0, 0.0, 1.0))
+    let kh = r.h - 4.0
+    let kw = DS_KNOB_W + min_f32(std.f32.abs(vel) * 0.4, 2.5) + (if fx is .Press { 2.0 } else { 0.0 })
+    let kx = r.x + 2.0 + k * (r.w - 4.0 - kw)
+    fb.quads.push(ui.engine.quad(ui.Rect.new(kx, r.y + 2.0, kw, kh), clip, ui.engine.QUAD_RECT, 0u32, kh * 0.5, 0.0, color_lerp(pal.knob_off, pal.knob, k), ui.Color.clear(), 2.0, 0.5, 0.24, 1.0))
+}
+
+/// macOS 26 capsule segmented control: a divider-free recessed capsule `well`, content-fit
+/// segments and a concentric floating capsule thumb at fractional segment position `thumb`
+/// (springs glide it; its width morphs between neighbours). Labels crossfade to primary as the
+/// thumb passes under them, the `disabled` label dims (and the thumb mutes while resting on it),
+/// and the label under the pointer (`hover`) brightens unless it is disabled.
+priv fn draw_segmented(
+    mut fb: ui.engine.FrameBuffers,
+    mut tb: Vec<u8>,
+    r: ui.Rect,
+    clip: ui.Rect,
+    labels: Vec<str>,
+    thumb: f32,
+    disabled: Option<u64>,
+    hover: Option<u64>,
+    well: ui.Color,
+    pal: Palette,
+) {
+    let n = labels.len()
+    if n == 0 { return }
+    let rad = DS_R_CONTROL
+    fb.quads.push(ui.engine.quad(r, clip, ui.engine.QUAD_RECT, 0u32, rad, 1.0, well, pal.group_border, 0.0, 0.0, 0.0, 1.0))
+    let t = hex_dsp.f32_clamp(thumb, 0.0, (n - 1).to_f32())
+    let i0 = std.f32.floor(t).to_u64()
+    let i1 = if i0 + 1 < n { i0 + 1 } else { i0 }
+    let f = t - i0.to_f32()
+    let x0 = segment_x(r, labels, i0)
+    let x1 = segment_x(r, labels, i1)
+    let tx = x0 + (x1 - x0) * f
+    let tw = segment_w(labels[i0]) + (segment_w(labels[i1]) - segment_w(labels[i0])) * f
+    let on_disabled = match disabled {
+        .Some(d) => std.f32.abs(t - d.to_f32()) < 0.5
+        .None => false
+    }
+    let thumb_fill = if on_disabled { color_lerp(pal.control_thumb, pal.control_well, 0.5) } else { pal.control_thumb }
+    fb.quads.push(ui.engine.quad(ui.Rect.new(tx + 2.0, r.y + 2.0, tw - 4.0, r.h - 4.0), clip, ui.engine.QUAD_RECT, 0u32, rad - 2.0, 0.5, thumb_fill, color_with_alpha(pal.group_border, 0.9), 1.0, 0.5, 0.16, 1.0))
+    for i in 0..n {
+        let sx = segment_x(r, labels, i)
+        let is_disabled = disabled == .Some(i)
+        let lit = hex_dsp.f32_clamp(1.0 - std.f32.abs(t - i.to_f32()), 0.0, 1.0)
+        let hot = if hover == .Some(i) && !is_disabled { 0.55 } else { 0.0 }
+        let col = if is_disabled { pal.label_tertiary } else { color_lerp(pal.label_secondary, pal.label_primary, hex_dsp.f32_max(lit, hot)) }
+        let face = if lit > 0.5 && !is_disabled { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }
+        push_text(mut fb, mut tb, ui.Rect.new(sx, text_top(r.y, r.h, DS_FONT_SUB), segment_w(labels[i]), 16.0), clip, labels[i], DS_FONT_SUB, face, TEXT_ALIGN_CENTER, col)
+    }
+}
+
+/// Compact macOS radio blended by `on` (0..1): a soft recessed ring that fills with the accent
+/// while its white center pops from 3 pt to 6 pt; hover lifts the ring and press deepens it.
+priv fn draw_radio(mut fb: ui.engine.FrameBuffers, cx: f32, cy: f32, on: f32, fx: Interact, clip: ui.Rect, pal: Palette) {
+    let d = DS_RADIO_D
+    let r = ui.Rect.new(cx - d * 0.5, cy - d * 0.5, d, d)
+    let t = hex_dsp.f32_clamp(on, 0.0, 1.0)
+    let ring_base = match fx {
+        Interact.Idle => pal.switch_off
+        Interact.Hover => color_lerp(pal.switch_off, pal.label_secondary, 0.35)
+        Interact.Press => color_lerp(pal.switch_off, pal.label_primary, 0.45)
+    }
+    let ring = color_lerp(ring_base, pal.accent, t)
+    fb.quads.push(ui.engine.quad(r, clip, ui.engine.QUAD_RECT, 0u32, d * 0.5, 1.0, color_lerp(pal.control_well, pal.accent, t), ring, 0.0, 0.0, 0.0, 1.0))
+    if t > 0.01 {
+        let k = 3.0 + 3.0 * t
+        fb.quads.push(ui.engine.quad(ui.Rect.new(cx - k * 0.5, cy - k * 0.5, k, k), clip, ui.engine.QUAD_RECT, 0u32, k * 0.5, 0.0, color_with_alpha(pal.knob, t), ui.Color.clear(), 0.0, 0.0, 0.0, 1.0))
+    }
+}
+
+/// Tahoe capsule push button with an optional leading SF Symbol; content optically centered.
+/// Hover lifts and press sinks the fill (toward the ink in Light mode); `Danger` is a filled red
+/// confirmation with white ink.
+priv fn draw_push_button(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, r: ui.Rect, clip: ui.Rect, symbol: str, label: str, tone: ButtonTone, fx: Interact, pal: Palette) {
+    let base = match tone {
+        ButtonTone.Plain => pal.button_fill
+        ButtonTone.OnCard => pal.button_card_fill
+        ButtonTone.Entry => pal.button_card_fill
+        ButtonTone.Accent => pal.accent
+        ButtonTone.Danger => pal.danger_fill
+    }
+    let light = pal_is_light(pal)
+    let fill = match fx {
+        Interact.Idle => base
+        Interact.Hover => if tone is .Plain { pal.button_hover } else { color_lerp(base, if light { pal.label_primary } else { pal.knob }, 0.08) }
+        Interact.Press => if tone is .Plain { pal.button_press } else if light { color_lerp(base, pal.label_primary, 0.18) } else { color_lerp(base, pal.key_rim, 0.25) }
+    }
+    let radius = DS_R_CONTROL
+    let rim = if tone is .Accent || tone is .Danger { color_lerp(fill, pal.knob, 0.12) } else { pal.group_border }
+    fb.quads.push(ui.engine.quad(r, clip, ui.engine.QUAD_RECT, 0u32, radius, 1.0, fill, rim, 0.0, 0.0, 0.0, 1.0))
+    let ink = if tone is .Danger || tone is .Accent { pal.knob } else { pal.label_primary }
+    if symbol.len() > 0 && label.len() == 0 {
+        push_symbol(mut fb, mut tb, ui.Rect.new(r.x + (r.w - 11.0) * 0.5, r.y + (r.h - 11.0) * 0.5, 11.0, 11.0), clip, symbol, 9.5, ICON_WEIGHT_MEDIUM, ink)
+        return
+    }
+    let top = text_top(r.y, r.h, DS_FONT_CONTROL)
+    if symbol.len() == 0 {
+        let bounds = ui.Rect.new(r.x + 4.0, top, hex_dsp.f32_max(r.w - 8.0, 0.0), 17.0)
+        push_text(mut fb, mut tb, bounds, clip, label, DS_FONT_CONTROL, ui.FACE_MEDIUM, TEXT_ALIGN_CENTER, ink)
+        return
+    }
+    // Center the symbol and label together, excluding the sizing margin in push_button_w.
+    let sym_w: f32 = 15.0
+    let est_text_w = approx_text_w(label, DS_FONT_CONTROL) * 1.02
+    let content_w = sym_w + est_text_w
+    let x0 = r.x + hex_dsp.f32_max((r.w - content_w) * 0.5, DS_SPACE_2)
+    push_symbol(mut fb, mut tb, ui.Rect.new(x0, r.y + (r.h - 11.0) * 0.5, 11.0, 11.0), clip, symbol, 9.5, ICON_WEIGHT_MEDIUM, ink)
+    let text_w = hex_dsp.f32_max(r.x + r.w - x0 - sym_w - 4.0, 0.0)
+    push_text(mut fb, mut tb, ui.Rect.new(x0 + sym_w, top, text_w, 17.0), clip, label, DS_FONT_CONTROL, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, ink)
+}
+
+/// Rounded text field: recessed well, quiet placeholder, an accent rim while focused and a soft
+/// rim lift under the pointer.
+priv fn draw_text_field(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, r: ui.Rect, clip: ui.Rect, field: ui.TextField, placeholder: str, focus: ui.FieldFocus, fx: Interact, pal: Palette) {
+    let active_f = !(focus is .Inactive)
+    let rim = if active_f { pal.accent_ink } else if fx is .Idle { pal.group_border } else { pal.label_tertiary }
+    let bw: f32 = if active_f { 1.0 } else { 0.5 }
+    fb.quads.push(ui.engine.quad(r, clip, ui.engine.QUAD_RECT, 0u32, DS_R_CONTROL, bw, pal.field_bg, rim, 0.0, 0.0, 0.0, 1.0))
+    let viewport = rect_intersect(vocab_viewport(r), clip)
+    field.paint(mut fb, mut tb, viewport, placeholder, field_ink(pal), focus)
+}
+
+/// Inset surface behind an add bar (concentric with its 24 pt controls).
+priv fn draw_add_bar_surface(mut fb: ui.engine.FrameBuffers, r: ui.Rect, clip: ui.Rect, pal: Palette) {
+    draw_group_surface(mut fb, r, clip, DS_R_BADGE + DS_SPACE_2, pal)
+}
+
+/// Shared add bar: inset surface, two fields (optionally split by an arrow glyph) and the
+/// trailing `+ Add` button.
+priv fn draw_add_bar(
+    mut fb: ui.engine.FrameBuffers,
+    mut tb: Vec<u8>,
+    bar: AddBar,
+    clip: ui.Rect,
+    left: ui.TextField,
+    left_ph: str,
+    left_focus: ui.FieldFocus,
+    right: ui.TextField,
+    right_ph: str,
+    right_focus: ui.FieldFocus,
+    has_arrow: bool,
+    ptr: Pointer,
+    pal: Palette,
+) {
+    draw_add_bar_surface(mut fb, bar.bar, clip, pal)
+    draw_text_field(mut fb, mut tb, bar.left, clip, left, left_ph, left_focus, ptr.on(bar.left), pal)
+    draw_text_field(mut fb, mut tb, bar.right, clip, right, right_ph, right_focus, ptr.on(bar.right), pal)
+    if has_arrow {
+        push_symbol(mut fb, mut tb, ui.Rect.new(bar.arrow_x + 2.0, bar.left.y + (bar.left.h - 12.0) * 0.5, 12.0, 12.0), clip, "arrow.right", DS_FONT_MICRO, ICON_WEIGHT_MEDIUM, pal.label_tertiary)
+    }
+    draw_push_button(mut fb, mut tb, bar.add_btn, clip, "plus", "Add", ButtonTone.Entry, ptr.on(bar.add_btn), pal)
+}
+
+/// Modal sheet chrome: a window-wide scrim that lets the page recede, then the rimmed card
+/// lifted on one soft Gaussian drop shadow (blur 28, dy 12).
+priv fn draw_modal_chrome(mut fb: ui.engine.FrameBuffers, full: ui.Rect, card: ui.Rect, pal: Palette) {
+    fill_rect(mut fb, full, full, 0.0, pal.modal_scrim)
+    fb.quads.push(ui.engine.quad(card, full, ui.engine.QUAD_RECT, 0u32, DS_R_MODAL, 1.0, pal.group_bg, pal.modal_rim, 28.0, 12.0, pal.modal_shadow.a, 1.0))
+}
+
+priv const MODAL_FIELD_FONT_PT: f32 = 14.0
+
+/// Unpadded text viewport inside a modal filter header, stopping clear of the trailing `Esc` chip.
+@budget(max_heap_allocs: 0)
+priv fn modal_header_field_rect(card: ui.Rect) -> ui.Rect {
+    ui.Rect.new(card.x + 40.0, card.y + 14.0, hex_dsp.f32_max(card.w - 92.0, 0.0), 20.0)
+}
+
+/// Modal filter header shared by Quick Find and Keyboard Shortcuts: leading symbol, the live
+/// `TextField` (with caret, selection, IME preedit, and horizontal scrolling clipped to `q_rect`),
+/// the rimmed `Esc` keycap chip and the header hairline. `ink` tints the symbol and chip label.
+priv fn draw_modal_header(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, card: ui.Rect, symbol: str, field: ui.TextField, focus: ui.FieldFocus, placeholder: str, ink: ui.Color, pal: Palette) {
+    push_symbol(mut fb, mut tb, ui.Rect.new(card.x + 14.0, card.y + 15.0, 18.0, 18.0), card, symbol, MODAL_FIELD_FONT_PT, ICON_WEIGHT_MEDIUM, ink)
+    let q_rect = rect_intersect(modal_header_field_rect(card), card)
+    field.paint(mut fb, mut tb, q_rect, placeholder, field_ink(pal), focus)
+    let esc_r = ui.Rect.new(card.x + card.w - 44.0, card.y + 14.0, 30.0, 20.0)
+    fb.quads.push(ui.engine.quad(esc_r, card, ui.engine.QUAD_RECT, 0u32, 5.0, 1.0, pal.control_well, pal.group_border, 0.0, 0.0, 0.0, 1.0))
+    push_text(mut fb, mut tb, ui.Rect.new(esc_r.x, esc_r.y + 3.0, esc_r.w, 14.0), card, "Esc", 10.5, ui.FACE_MEDIUM, TEXT_ALIGN_CENTER, ink)
+    draw_hairline(mut fb, card.x, card.y + DS_MODAL_HEADER_H, card.w, card, pal.row_sep)
+}
+
+/// Modal footer: a hairline over one line of key hints.
+priv fn draw_modal_footer(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, card: ui.Rect, hint: str, ink: ui.Color, pal: Palette) {
+    let fy = card.y + card.h - DS_MODAL_FOOTER_H
+    draw_hairline(mut fb, card.x, fy, card.w, card, pal.row_sep)
+    push_text(mut fb, mut tb, ui.Rect.new(card.x + 16.0, fy + 8.0, card.w - 32.0, 14.0), card, hint, 11.0, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, ink)
+}
+
+/// A press on the scrim outside the modal card (dismisses the sheet).
+@budget(max_heap_allocs: 0)
+priv fn modal_backdrop_hit(card: ui.Rect, ev: ui.engine.HostEvent) -> bool {
+    ev.kind == ui.engine.EV_DOWN && !rect_contains(card, ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn modal_is_esc(ev: ui.engine.HostEvent) -> bool {
+    ev.kind == ui.engine.EV_KEY && ev.a == 27i32
+}
+
+/// Forwards typing, IME and editing keys to a modal's filter field and returns its action.
+priv fn modal_field_handle(mut field: ui.TextField, host: u64, ev: ui.engine.HostEvent) -> ui.FieldAction needs { ui.WindowHost } {
+    let typing = ev.kind == ui.engine.EV_KEY || ev.kind == ui.engine.EV_TEXT || ev.kind == ui.engine.EV_COMMIT || ev.kind == ui.engine.EV_PREEDIT
+    if !typing { return .Pass }
+    field.handle(host, ev)
+}
+
+/// Inline SF Symbol action (copy, trash) on a row: quiet ink that brightens under the pointer.
+priv fn draw_icon_action(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, r: ui.Rect, clip: ui.Rect, symbol: str, fx: Interact, rest: ui.Color, pal: Palette) {
+    let ink = match fx {
+        Interact.Idle => rest
+        Interact.Hover => pal.label_primary
+        Interact.Press => pal.label_secondary
+    }
+    let g: f32 = 14.0
+    push_symbol(mut fb, mut tb, ui.Rect.new(r.x + (r.w - g) * 0.5, r.y + (r.h - g) * 0.5, g, g), clip, symbol, DS_FONT_CAPTION, ICON_WEIGHT_REGULAR, ink)
+}
+
+/// Same material, inset and stroke as the other settings groups.
+priv fn draw_shortcut_stage(mut fb: ui.engine.FrameBuffers, r: ui.Rect, clip: ui.Rect, fx: Interact, pulse: f32, pal: Palette) {
+    let edge = if fx is .Idle { pal.group_border } else { color_lerp(pal.group_border, pal.label_secondary, 0.14) }
+    let rim = color_lerp(edge, pal.accent, pulse * 0.7)
+    let bw: f32 = if pulse > 0.05 { 1.0 } else { 0.75 }
+    fb.quads.push(ui.engine.quad(r, clip, ui.engine.QUAD_RECT, 0, DS_R_CARD, bw, pal.group_bg, rim, 0.0, 0.0, 0.0, 1.0))
+}

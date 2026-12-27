@@ -1,0 +1,318 @@
+/// Extra General-pane settings (output switches, hands-free phrase, and more shortcuts).
+/// Pure cross-platform view + hit-testing; zero hex_host imports.
+namespace hex
+
+@derive(Copy, Eq, Show)
+pub enum ShortcutSlot {
+    Primary
+    PasteLast
+    Cancel
+    CapArea
+    CapWindow
+    CapScreen
+    CapOcr
+    CapRecord
+    CapAnnotate
+}
+
+pub fn ShortcutSlot.label(s: ShortcutSlot) -> str {
+    match s {
+        ShortcutSlot.Primary => "Primary shortcut"
+        ShortcutSlot.PasteLast => "Paste last"
+        ShortcutSlot.Cancel => "Cancel dictation"
+        ShortcutSlot.CapArea => "Capture area"
+        ShortcutSlot.CapWindow => "Capture window"
+        ShortcutSlot.CapScreen => "Capture screen"
+        ShortcutSlot.CapOcr => "Capture OCR"
+        ShortcutSlot.CapRecord => "Capture recording"
+        ShortcutSlot.CapAnnotate => "Annotate capture"
+    }
+}
+
+@derive(Copy, Eq, Show)
+priv enum ExtraSettingsAction {
+    ToggleCommands
+    ToggleContinuation
+    ToggleScreenVocab
+    ToggleAppModes
+    ToggleShortcutsPaused
+    ToggleCapsLockDictation
+    ToggleMiddleMouseDictation
+    BeginRecordSlot { slot: ShortcutSlot }
+    ClearSlot { slot: ShortcutSlot }
+    ResetPasteLast
+    RunOnboarding
+    ImportFromHex
+}
+
+priv const sex_stop_phrases: [str; 4] = [
+    DEFAULT_STOP_PHRASE,
+    "end dictation",
+    "over and out",
+    "done dictating",
+]
+
+priv fn extra_settings_next_stop_phrase(current: str) -> str {
+    let norm = std.text.lower(current.trim())
+    for i in 0..4u64 {
+        if norm == sex_stop_phrases[i] {
+            let next = if i == 3u64 { 0u64 } else { i + 1u64 }
+            return sex_stop_phrases[next]
+        }
+    }
+    DEFAULT_STOP_PHRASE
+}
+
+@budget(max_heap_allocs: 0)
+priv fn extra_settings_output_row_count() -> u64 {
+    if host_ax_context_supported() { 5 } else { 3 }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn extra_settings_output_row_action(i: u64) -> Option<ExtraSettingsAction> {
+    if host_ax_context_supported() {
+        return match i {
+            0 => .Some(.ToggleCommands)
+            1 => .Some(.ToggleContinuation)
+            2 => .Some(.ToggleScreenVocab)
+            3 => .Some(.ToggleAppModes)
+            4 => .Some(.ToggleShortcutsPaused)
+            _ => .None
+        }
+    }
+    match i {
+        0 => .Some(.ToggleCommands)
+        1 => .Some(.ToggleAppModes)
+        2 => .Some(.ToggleShortcutsPaused)
+        _ => .None
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn extra_settings_output_card(anchor: ui.Rect) -> ui.Rect {
+    ui.Rect.new(anchor.x, anchor.y + anchor.h + DS_SECTION_GAP, anchor.w, extra_settings_output_row_count().to_f32() * DS_DESC_ROW_H)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn extra_settings_shortcuts_card(anchor: ui.Rect) -> ui.Rect {
+    let out = extra_settings_output_card(anchor)
+    ui.Rect.new(anchor.x, out.y + out.h + DS_SECTION_GAP, anchor.w, 4.0 * DS_DESC_ROW_H)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn extra_settings_setup_row_count(has_import: bool) -> u64 {
+    if has_import { 2 } else { 1 }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn extra_settings_setup_card(anchor: ui.Rect, has_import: bool) -> ui.Rect {
+    let sc = extra_settings_shortcuts_card(anchor)
+    ui.Rect.new(anchor.x, sc.y + sc.h + DS_SECTION_GAP, anchor.w, extra_settings_setup_row_count(has_import).to_f32() * DS_DESC_ROW_H)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn extra_settings_setup_button(anchor: ui.Rect) -> ui.Rect {
+    let row = group_row_rect(extra_settings_setup_card(anchor, false), 0, DS_DESC_ROW_H)
+    let bw = push_button_w("", "Run setup")
+    ui.Rect.new(row.x + row.w - DS_ROW_PX - bw, row.y + (row.h - DS_SEG_H) * 0.5, bw, DS_SEG_H)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn extra_settings_import_button(anchor: ui.Rect) -> ui.Rect {
+    let row = group_row_rect(extra_settings_setup_card(anchor, true), 1, DS_DESC_ROW_H)
+    let bw = push_button_w("", "Import")
+    ui.Rect.new(row.x + row.w - DS_ROW_PX - bw, row.y + (row.h - DS_SEG_H) * 0.5, bw, DS_SEG_H)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn extra_settings_bottom(anchor: ui.Rect, has_import: bool) -> f32 {
+    let setup = extra_settings_setup_card(anchor, has_import)
+    setup.y + setup.h + DS_SPACE_2
+}
+
+priv fn sex_slot_binding(snap: SettingsSnap, slot: ShortcutSlot) -> Option<HotkeyBinding> {
+    match slot {
+        ShortcutSlot.PasteLast => snap.paste_last_hotkey
+        ShortcutSlot.Cancel => snap.cancel_hotkey
+        _ => Option<HotkeyBinding>.None
+    }
+}
+
+priv fn sex_record_label(snap: SettingsSnap, slot: ShortcutSlot) -> str {
+    if snap.recording_hotkey && snap.recording_slot == slot {
+        return "Press shortcut…"
+    }
+    match sex_slot_binding(snap, slot) {
+        .Some(b) => hotkey_verb_keys(b)
+        .None => "Not set"
+    }
+}
+
+priv fn sex_shortcut_icon_symbol(snap: SettingsSnap, slot: ShortcutSlot) -> str {
+    match slot {
+        ShortcutSlot.PasteLast => if snap.paste_last_hotkey is .Some { "xmark" } else { "arrow.counterclockwise" }
+        ShortcutSlot.Cancel => if snap.cancel_hotkey is .Some { "xmark" } else { "" }
+        _ => ""
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sex_icon_rect(row: ui.Rect) -> ui.Rect {
+    ui.Rect.new(row.x + row.w - DS_ROW_PX - DS_ICON_HIT, row.y + (row.h - DS_ICON_HIT) * 0.5, DS_ICON_HIT, DS_ICON_HIT)
+}
+
+priv fn sex_record_button_rect(row: ui.Rect, label: str, has_icon: bool) -> ui.Rect {
+    let bw = push_button_w("", label)
+    let right = if has_icon { row.x + row.w - DS_ROW_PX - DS_ICON_HIT - DS_SPACE_1 } else { row.x + row.w - DS_ROW_PX }
+    ui.Rect.new(right - bw, row.y + (row.h - DS_SEG_H) * 0.5, bw, DS_SEG_H)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sex_switch_hit(row: ui.Rect, x: f32, y: f32) -> bool {
+    rect_contains(slop(row_switch_rect(row), 6.0), x, y)
+}
+
+priv fn extra_settings_click(
+    anchor: ui.Rect,
+    snap: SettingsSnap,
+    x: f32,
+    y: f32,
+) -> Option<ExtraSettingsAction> {
+    let out = extra_settings_output_card(anchor)
+    for i in 0..extra_settings_output_row_count() {
+        if sex_switch_hit(group_row_rect(out, i, DS_DESC_ROW_H), x, y) {
+            return extra_settings_output_row_action(i)
+        }
+    }
+
+    let sc = extra_settings_shortcuts_card(anchor)
+    for i in 0..2u64 {
+        let slot = if i == 0u64 { ShortcutSlot.PasteLast } else { ShortcutSlot.Cancel }
+        let row = group_row_rect(sc, i, DS_DESC_ROW_H)
+        let sym = sex_shortcut_icon_symbol(snap, slot)
+        if sym.len() > 0 && rect_contains(slop(sex_icon_rect(row), 3.0), x, y) {
+            if slot == ShortcutSlot.PasteLast && snap.paste_last_hotkey is .None {
+                return .Some(.ResetPasteLast)
+            }
+            return .Some(.ClearSlot { slot })
+        }
+        let label = sex_record_label(snap, slot)
+        let btn = sex_record_button_rect(row, label, sym.len() > 0)
+        if rect_contains(slop(btn, 2.0), x, y) {
+            return .Some(.BeginRecordSlot { slot })
+        }
+    }
+    if sex_switch_hit(group_row_rect(sc, 2, DS_DESC_ROW_H), x, y) { return .Some(.ToggleCapsLockDictation) }
+    if sex_switch_hit(group_row_rect(sc, 3, DS_DESC_ROW_H), x, y) { return .Some(.ToggleMiddleMouseDictation) }
+    if rect_contains(slop(extra_settings_setup_button(anchor), 2.0), x, y) { return .Some(.RunOnboarding) }
+    if snap.hex_import_available && rect_contains(slop(extra_settings_import_button(anchor), 2.0), x, y) { return .Some(.ImportFromHex) }
+    .None
+}
+
+priv fn sex_draw_toggle_row(
+    mut fb: ui.engine.FrameBuffers,
+    mut tb: Vec<u8>,
+    row: ui.Rect,
+    clip: ui.Rect,
+    icon: str,
+    title: str,
+    detail: str,
+    sw_anim: Spring,
+    ptr: Pointer,
+    pal: Palette,
+) {
+    let sw = row_switch_rect(row)
+    let text_w = row.w - DS_ROW_PX * 3.0 - DS_SWITCH_W
+    draw_row_icon_text(mut fb, mut tb, row, text_w, clip, icon, title, detail, pal)
+    draw_switch(mut fb, sw, clip, sw_anim.x, sw_anim.v, ptr.on(slop(sw, 6.0)), pal)
+}
+
+priv fn sex_draw_shortcut_row(
+    mut fb: ui.engine.FrameBuffers,
+    mut tb: Vec<u8>,
+    sc: ui.Rect,
+    i: u64,
+    slot: ShortcutSlot,
+    icon: str,
+    title: str,
+    detail: str,
+    snap: SettingsSnap,
+    ptr: Pointer,
+    clip: ui.Rect,
+    pal: Palette,
+) {
+    let row = group_row_rect(sc, i, DS_DESC_ROW_H)
+    let sym = sex_shortcut_icon_symbol(snap, slot)
+    let label = sex_record_label(snap, slot)
+    let btn = sex_record_button_rect(row, label, sym.len() > 0)
+    let text_w = hex_dsp.f32_max(btn.x - DS_SPACE_2 - row.x - DS_ROW_PX, 40.0)
+    draw_row_icon_text(mut fb, mut tb, row, text_w, clip, icon, title, detail, pal)
+    let recording = snap.recording_hotkey && snap.recording_slot == slot
+    let tone = if recording { ButtonTone.OnCard } else { ButtonTone.Plain }
+    draw_push_button(mut fb, mut tb, btn, clip, "", label, tone, ptr.on(btn), pal)
+    if sym.len() > 0 {
+        let ir = sex_icon_rect(row)
+        draw_icon_action(mut fb, mut tb, ir, clip, sym, ptr.on(slop(ir, 3.0)), pal.label_secondary, pal)
+    }
+}
+
+priv fn draw_extra_settings(
+    mut fb: ui.engine.FrameBuffers,
+    mut tb: Vec<u8>,
+    anchor: ui.Rect,
+    snap: SettingsSnap,
+    anim: CompanionAnim,
+    ptr: Pointer,
+    status_note: str,
+    clip: ui.Rect,
+    pal: Palette,
+) {
+    let out = extra_settings_output_card(anchor)
+    let sc = extra_settings_shortcuts_card(anchor)
+
+    draw_section_label(mut fb, mut tb, out, clip, "Output", pal)
+    draw_group(mut fb, out, clip, pal)
+    let out_n = extra_settings_output_row_count()
+    draw_group_separators(mut fb, out, out_n, DS_DESC_ROW_H, clip, pal)
+
+    for i in 0..out_n {
+        let row = group_row_rect(out, i, DS_DESC_ROW_H)
+        match extra_settings_output_row_action(i) {
+            .Some(.ToggleCommands) => sex_draw_toggle_row(mut fb, mut tb, row, clip, "command", "Spoken commands", "Say \"new line\", \"scratch that\", or \"send\"", anim.commands, ptr, pal)
+            .Some(.ToggleContinuation) => sex_draw_toggle_row(mut fb, mut tb, row, clip, "text.append", "Smart continuation", "Match spacing and capitalization at the cursor", anim.continuation, ptr, pal)
+            .Some(.ToggleScreenVocab) => sex_draw_toggle_row(mut fb, mut tb, row, clip, "eye", "Screen vocabulary", "Favor names and terms currently visible on screen", anim.screen_vocab, ptr, pal)
+            .Some(.ToggleAppModes) => sex_draw_toggle_row(mut fb, mut tb, row, clip, "slider.horizontal.3", "App-specific modes", "Switch writing style automatically by active app", anim.app_modes, ptr, pal)
+            .Some(.ToggleShortcutsPaused) => sex_draw_toggle_row(mut fb, mut tb, row, clip, "pause.circle", "Pause shortcuts", "Temporarily ignore all dictation shortcuts", anim.shortcuts_paused, ptr, pal)
+            _ => {}
+        }
+    }
+
+    draw_section_label(mut fb, mut tb, sc, clip, "More Shortcuts", pal)
+    draw_group(mut fb, sc, clip, pal)
+    draw_group_separators(mut fb, sc, 4u64, DS_DESC_ROW_H, clip, pal)
+    sex_draw_shortcut_row(mut fb, mut tb, sc, 0, ShortcutSlot.PasteLast, "doc.on.clipboard", "Paste last", "Paste your most recent transcript again", snap, ptr, clip, pal)
+    sex_draw_shortcut_row(mut fb, mut tb, sc, 1, ShortcutSlot.Cancel, "xmark.circle", "Cancel dictation", "Stop recording and discard what was said", snap, ptr, clip, pal)
+    sex_draw_toggle_row(mut fb, mut tb, group_row_rect(sc, 2, DS_DESC_ROW_H), clip, "capslock", "Caps Lock dictation", "Use Caps Lock as a shortcut to dictate", anim.caps_lock, ptr, pal)
+    sex_draw_toggle_row(mut fb, mut tb, group_row_rect(sc, 3, DS_DESC_ROW_H), clip, "computermouse", "Middle-click dictation", "Hold the middle mouse button to dictate", anim.middle_mouse, ptr, pal)
+
+    let setup = extra_settings_setup_card(anchor, snap.hex_import_available)
+    let setup_n = extra_settings_setup_row_count(snap.hex_import_available)
+    draw_section_label(mut fb, mut tb, setup, clip, "Setup", pal)
+    draw_group(mut fb, setup, clip, pal)
+    draw_group_separators(mut fb, setup, setup_n, DS_DESC_ROW_H, clip, pal)
+    let srow = group_row_rect(setup, 0, DS_DESC_ROW_H)
+    let sbtn = extra_settings_setup_button(anchor)
+    let stw = hex_dsp.f32_max(sbtn.x - DS_SPACE_2 - srow.x - DS_ROW_PX, 40.0)
+    draw_row_icon_text(mut fb, mut tb, srow, stw, clip, "arrow.counterclockwise", "Run setup again", "Replay the first-run guide and permission checks", pal)
+    draw_push_button(mut fb, mut tb, sbtn, clip, "", "Run setup", ButtonTone.Plain, ptr.on(sbtn), pal)
+    if snap.hex_import_available {
+        let irow = group_row_rect(setup, 1, DS_DESC_ROW_H)
+        let ibtn = extra_settings_import_button(anchor)
+        let itw = hex_dsp.f32_max(ibtn.x - DS_SPACE_2 - irow.x - DS_ROW_PX, 40.0)
+        draw_row_icon_text(mut fb, mut tb, irow, itw, clip, "square.and.arrow.down", "Import from Hex 3", "Copy history, settings, vocabulary, and routing (read-only)", pal)
+        draw_push_button(mut fb, mut tb, ibtn, clip, "", "Import", ButtonTone.Plain, ptr.on(ibtn), pal)
+    }
+    if status_note.len() > 0 && !snap.recording_hotkey {
+        draw_card_note(mut fb, mut tb, setup, clip, status_note, pal.label_secondary)
+    }
+}

@@ -1,0 +1,682 @@
+/// Hex Annotation Router: deterministic decision ladder and rule learning.
+namespace hex
+priv fn reng_valid_host(host: str) -> bool {
+    if host.len() == 0 || host.len() > 253 { return false }
+    if host.byte(0) == '[' { return host.len() >= 4 && host.byte(host.len() - 1) == ']' }
+    if host.byte(0) == '.' || host.byte(host.len() - 1) == '.' { return false }
+    let prev_dot: bool = false
+    let i: u64 = 0
+    while i < host.len() {
+        let b: u8 = host.byte(i)
+        if b == '.' {
+            if prev_dot { return false }
+            prev_dot = true
+        }
+        else {
+            if !(std.text.is_ascii_alnum(b) || b == '-' || b == '_' || b >= 128) { return false }
+            prev_dot = false
+        }
+        i += 1
+    }
+    true
+}
+priv fn router_extract_host(url: str) -> str {
+    match router_parse_host_port(url) {
+        .Some(p) => p.host
+        .None => ""
+    }
+}
+priv fn reng_app_key(ctx: RouteInput) -> str {
+    let bid: str = ctx.bundle_id.trim()
+    if bid.len() > 0 { bid } else { ctx.app.trim() }
+}
+priv fn reng_eq_ci(a: str, b: str) -> bool { std.text.eq_fold(a.trim(), b.trim()) }
+priv fn reng_starts_ci(hay: str, prefix: str) -> bool {
+    let p: str = prefix.trim()
+    if p.len() == 0 || hay.len() == 0 { return false }
+    std.text.lower(hay).starts_with(std.text.lower(p))
+}
+priv fn reng_contains_ci(hay: str, needle: str) -> bool {
+    let n: str = needle.trim()
+    if n.len() == 0 || hay.len() == 0 { return false }
+    std.text.lower(hay).contains(std.text.lower(n))
+}
+priv fn reng_is_win_path(p: str) -> bool {
+    p.contains("\\") || std.path.is_fully_qualified_win(p)
+}
+priv fn reng_trim_path(raw: str) -> str {
+    let s = raw.trim()
+    let flavor: std.path.PathFlavor = if std.os.windows() || reng_is_win_path(s) { .Windows } else { .Posix }
+    std.path.trim_dir_in(flavor, s)
+}
+priv fn reng_cwd_eq(a: str, b: str) -> bool {
+    let flavor: std.path.PathFlavor = if std.os.windows() || reng_is_win_path(a) || reng_is_win_path(b) { .Windows } else { .Posix }
+    path_eq_in(flavor, a, b)
+}
+priv fn reng_cwd_prefix(cwd: str, prefix: str) -> bool {
+    let c = reng_trim_path(cwd)
+    let p = reng_trim_path(prefix)
+    if p.len() == 0 || c.len() == 0 { return false }
+    let use_win = std.os.windows() || reng_is_win_path(c) || reng_is_win_path(p)
+    if !use_win {
+        return c == p || std.path.is_under_in(.Posix, c, p)
+    }
+    let nc = std.text.lower(c.replace("\\", "/"))
+    let np = std.text.lower(p.replace("\\", "/"))
+    if nc == np { return true }
+    if nc.len() <= np.len() || !nc.starts_with(np) { return false }
+    np.byte(np.len() - 1) == '/' || nc.byte(np.len()) == '/'
+}
+priv fn reng_live_index(sessions: [OpenCodeSession], id: str) -> Option<u64> {
+    let i: u64 = 0
+    while i < sessions.len() {
+        if sessions[i].id == id { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+priv fn reng_rule_title(rule_title: str, session: str, live_sessions: [OpenCodeSession]) -> str {
+    if rule_title.len() > 0 { return rule_title.clone() }
+    let idx: Option<u64> = reng_live_index(live_sessions, session)
+    if idx is .Some(i) { return live_sessions[i].title.clone() }
+    ""
+}
+priv fn reng_usable(cfg: RouterConfig, ctx: RouteInput, session: str, is_alias: bool, live_sessions: [OpenCodeSession]) -> bool {
+    if session.len() == 0 || router_is_refused(cfg, ctx, session) { return false }
+    if !is_alias && live_sessions.len() > 0 && reng_live_index(live_sessions, session) is .None { return false }
+    true
+}
+priv fn reng_resolve_folder_session(cfg: RouterConfig, ctx: RouteInput, folder: str, live_sessions: [OpenCodeSession]) -> Option<(str, str)> {
+    let target = reng_trim_path(folder)
+    if target.len() <= 1 || std.path.is_root_in(.Windows, target) { return .None }
+    let best: Option<u64> = .None
+    let best_exact = false
+    let best_updated: u64 = 0
+    for i in 0..live_sessions.len() {
+        let dir = reng_trim_path(live_sessions[i].directory)
+        if dir.len() == 0 || !reng_cwd_prefix(dir, target) { continue }
+        if router_is_refused(cfg, ctx, live_sessions[i].id) { continue }
+        let exact = reng_cwd_eq(dir, target)
+        let upd = live_sessions[i].updated_ms
+        let better = match best {
+            .None => true
+            .Some(_) => (exact && !best_exact) || (exact == best_exact && upd > best_updated)
+        }
+        if better {
+            best = .Some(i)
+            best_exact = exact
+            best_updated = upd
+        }
+    }
+    if best is .Some(k) {
+        return .Some((live_sessions[k].id.clone(), live_sessions[k].title.clone()))
+    }
+    .None
+}
+priv fn reng_rule_candidate(cfg: RouterConfig, ctx: RouteInput, rule: RouterRule, is_alias: bool, live_sessions: [OpenCodeSession]) -> Option<(str, str)> {
+    let s: str = rule.session.trim().clone()
+    if path_is_any_abs(s) {
+        return reng_resolve_folder_session(cfg, ctx, s, live_sessions)
+    }
+    if !reng_usable(cfg, ctx, s, is_alias, live_sessions) { return .None }
+    let t: str = reng_rule_title(rule.title, s, live_sessions)
+    .Some((s, t))
+}
+priv fn reng_session_matches(rule_session: str, session: str) -> bool { rule_session == "*" || rule_session == session }
+priv fn reng_refusal_pattern_matches(pattern: str, ctx: RouteInput, host: str) -> bool {
+    let p: str = std.text.lower(pattern.trim())
+    if p.len() == 0 { return false }
+    if p == "*" { return true }
+    if host.len() > 0 {
+        let h: str = std.text.lower(host)
+        if h == p || (p.starts_with(".") && h.ends_with(p)) { return true }
+    }
+    if ctx.app.len() > 0 && (reng_eq_ci(p, ctx.app) || reng_contains_ci(ctx.app, p)) { return true }
+    if ctx.bundle_id.len() > 0 && (reng_eq_ci(p, ctx.bundle_id) || reng_contains_ci(ctx.bundle_id, p)) { return true }
+    if ctx.cwd.len() > 0 {
+        let c: str = std.text.lower(ctx.cwd).replace("\\", "/")
+        let np: str = p.replace("\\", "/")
+        if c == np { return true }
+        if c.len() > np.len() && c.starts_with(np) && (np.byte(np.len() - 1) == '/' || c.byte(np.len()) == '/') { return true }
+    }
+    false
+}
+priv fn router_is_refused(cfg: RouterConfig, ctx: RouteInput, session: str) -> bool {
+    let host: str = router_extract_host(ctx.url)
+    let i: u64 = 0
+    while i < cfg.refused_rules.len() {
+        let rs: str = cfg.refused_rules[i].session.clone()
+        let rp: str = cfg.refused_rules[i].pattern.clone()
+        if reng_session_matches(rs, session) && reng_refusal_pattern_matches(rp, ctx, host) { return true }
+        i += 1
+    }
+    false
+}
+priv fn reng_match_alias(cfg: RouterConfig, ctx: RouteInput, live_sessions: [OpenCodeSession]) -> Option<(str, str)> {
+    let alias: str = ctx.explicit_alias.trim()
+    if alias.len() == 0 { return .None }
+    let i: u64 = 0
+    while i < cfg.aliases.len() {
+        if reng_eq_ci(cfg.aliases[i].pattern, alias) {
+            let got: Option<(str, str)> = reng_rule_candidate(cfg, ctx, cfg.aliases[i], true, live_sessions)
+            if got is .Some((s, t)) { return .Some((s, t)) }
+        }
+        i += 1
+    }
+    let j: u64 = 0
+    while j < live_sessions.len() {
+        if reng_starts_ci(live_sessions[j].title, alias) || reng_starts_ci(live_sessions[j].id, alias) {
+            let s: str = live_sessions[j].id.clone()
+            if reng_usable(cfg, ctx, s, true, live_sessions) { return .Some((s, live_sessions[j].title.clone())) }
+        }
+        j += 1
+    }
+    .None
+}
+priv fn reng_extract_url_path(url: str) -> str {
+    let s = url.trim()
+    if s.len() == 0 { return "" }
+    let start: u64 = 0
+    let scheme_at: Option<u64> = try { .Some(s.find("://")?) } catch { NotFound => .None }
+    if scheme_at is .Some(at) {
+        start = at + 3
+    } else if s.starts_with("//") {
+        start = 2
+    }
+    let slash: u64 = start
+    while slash < s.len() {
+        let b = s.byte(slash)
+        if b == '/' { break }
+        if b == '?' || b == '#' { return "" }
+        slash += 1
+    }
+    if slash >= s.len() { return "" }
+    let end: u64 = slash
+    while end < s.len() {
+        let b = s.byte(end)
+        if b == '?' || b == '#' || b <= ' ' || b == 127 { break }
+        end += 1
+    }
+    let p = std.text.lower(s[slash..end])
+    while p.len() > 0 && p.byte(p.len() - 1) == '/' {
+        p = p[0..(p.len() - 1)].clone()
+    }
+    p
+}
+/// Normalizes a site rule pattern (URL prefix, host[:port], host[:port]/subpath, or `.suffix`).
+/// Non-default ports are preserved; `:80` for `http` and `:443` for `https` are omitted.
+priv fn router_normalize_site_pattern(raw: str) -> str {
+    let t = raw.trim()
+    if t.len() == 0 { return "" }
+    if t.byte(0) == '.' { return std.text.lower(t) }
+    let .Some(p) = router_parse_host_port(t) else { return "" }
+    let hp = rm_format_host_port(p)
+    let path = reng_extract_url_path(t)
+    if path.len() > 0 { "${hp}${path}" } else { hp }
+}
+priv fn reng_port_matches(pat_port: Option<u64>, url_port: Option<u64>) -> bool {
+    match pat_port {
+        .None => true
+        .Some(want) => url_port == .Some(want)
+    }
+}
+priv fn reng_find_site_rule(cfg: RouterConfig, ctx: RouteInput, live_sessions: [OpenCodeSession]) -> Option<(u64, str, str)> {
+    let .Some(up) = router_parse_host_port(ctx.url) else { return .None }
+    let url_port = rm_effective_port(up)
+    let url_path = reng_extract_url_path(ctx.url)
+    let path_best: Option<(u64, str, str)> = .None
+    let path_len: u64 = 0
+    let path_ported = false
+    let host_ported: Option<(u64, str, str)> = .None
+    let host_bare: Option<(u64, str, str)> = .None
+    let suf_best: Option<(u64, str, str)> = .None
+    let suf_len: u64 = 0
+    for i in 0..cfg.sites.len() {
+        let pat = router_normalize_site_pattern(cfg.sites[i].pattern)
+        if pat.len() == 0 { continue }
+        if pat.byte(0) == '.' {
+            if pat.len() > 1 && up.host.ends_with(pat) && pat.len() > suf_len {
+                if reng_rule_candidate(cfg, ctx, cfg.sites[i], false, live_sessions) is .Some((s, t)) {
+                    suf_best = .Some((i, s, t))
+                    suf_len = pat.len()
+                }
+            }
+            continue
+        }
+        let .Some(pp) = router_parse_host_port(pat) else { continue }
+        if pp.host != up.host || !reng_port_matches(pp.port, url_port) { continue }
+        let has_port = pp.port is .Some
+        let pat_path = reng_extract_url_path(pat)
+        if pat_path.len() > 0 {
+            let better = pat_path.len() > path_len || (pat_path.len() == path_len && has_port && !path_ported)
+            let hit = url_path == pat_path || (url_path.len() > pat_path.len() && url_path.starts_with(pat_path) && url_path.byte(pat_path.len()) == '/')
+            if better && hit {
+                if reng_rule_candidate(cfg, ctx, cfg.sites[i], false, live_sessions) is .Some((s, t)) {
+                    path_best = .Some((i, s, t))
+                    path_len = pat_path.len()
+                    path_ported = has_port
+                }
+            }
+        } else if has_port {
+            if host_ported is .None {
+                if reng_rule_candidate(cfg, ctx, cfg.sites[i], false, live_sessions) is .Some((s, t)) {
+                    host_ported = .Some((i, s, t))
+                }
+            }
+        } else if host_bare is .None {
+            if reng_rule_candidate(cfg, ctx, cfg.sites[i], false, live_sessions) is .Some((s, t)) {
+                host_bare = .Some((i, s, t))
+            }
+        }
+    }
+    if path_best is .Some { return path_best }
+    if host_ported is .Some { return host_ported }
+    if host_bare is .Some { return host_bare }
+    suf_best
+}
+priv fn reng_match_site(cfg: RouterConfig, ctx: RouteInput, live_sessions: [OpenCodeSession]) -> Option<(str, str)> {
+    match reng_find_site_rule(cfg, ctx, live_sessions) {
+        .Some((_, s, t)) => .Some((s, t))
+        .None => .None
+    }
+}
+priv fn reng_find_terminal_rule(cfg: RouterConfig, ctx: RouteInput, live_sessions: [OpenCodeSession]) -> Option<(u64, str, str)> {
+    if ctx.cwd.len() == 0 { return .None }
+    let best: Option<(u64, str, str)> = .None
+    let best_len: u64 = 0
+    for i in 0..cfg.terminals.len() {
+        let pat: str = cfg.terminals[i].pattern.trim()
+        if reng_cwd_prefix(ctx.cwd, pat) && pat.len() > best_len {
+            if reng_rule_candidate(cfg, ctx, cfg.terminals[i], false, live_sessions) is .Some((s, t)) {
+                best = .Some((i, s, t))
+                best_len = pat.len()
+            }
+        }
+    }
+    best
+}
+priv fn reng_match_terminal(cfg: RouterConfig, ctx: RouteInput, live_sessions: [OpenCodeSession]) -> Option<(str, str)> {
+    if ctx.cwd.len() == 0 { return .None }
+    if reng_find_terminal_rule(cfg, ctx, live_sessions) is .Some((_, s, t)) { return .Some((s, t)) }
+    if !cfg.smart_routing { return .None }
+    let live_best: Option<u64> = .None
+    let live_len: u64 = 0
+    let j: u64 = 0
+    while j < live_sessions.len() {
+        let dir: str = live_sessions[j].directory.trim()
+        if dir.len() > 0 && reng_cwd_prefix(ctx.cwd, dir) && dir.len() > live_len {
+            if reng_usable(cfg, ctx, live_sessions[j].id, false, live_sessions) {
+                live_best = .Some(j)
+                live_len = dir.len()
+            }
+        }
+        j += 1
+    }
+    if live_best is .Some(k) { return .Some((live_sessions[k].id.clone(), live_sessions[k].title.clone())) }
+    .None
+}
+priv fn reng_find_app_rule(cfg: RouterConfig, ctx: RouteInput, live_sessions: [OpenCodeSession]) -> Option<(u64, str, str)> {
+    for i in 0..cfg.apps.len() {
+        let pat: str = cfg.apps[i].pattern.trim()
+        if pat.len() > 0 && (reng_contains_ci(ctx.bundle_id, pat) || reng_contains_ci(ctx.app, pat)) {
+            if reng_rule_candidate(cfg, ctx, cfg.apps[i], false, live_sessions) is .Some((s, t)) {
+                return .Some((i, s, t))
+            }
+        }
+    }
+    .None
+}
+priv fn reng_match_app(cfg: RouterConfig, ctx: RouteInput, live_sessions: [OpenCodeSession]) -> Option<(str, str)> {
+    match reng_find_app_rule(cfg, ctx, live_sessions) {
+        .Some((_, s, t)) => .Some((s, t))
+        .None => .None
+    }
+}
+priv fn reng_match_last(cfg: RouterConfig, ctx: RouteInput, live_sessions: [OpenCodeSession]) -> Option<(str, str)> {
+    if !cfg.smart_routing || cfg.last_session.len() == 0 { return .None }
+    let host: str = router_extract_host(ctx.url)
+    let matched: bool = false
+    if cfg.last_host.len() > 0 {
+        matched = host.len() > 0 && reng_eq_ci(host, cfg.last_host)
+    } else if cfg.last_app.len() > 0 {
+        if reng_contains_ci(ctx.bundle_id, cfg.last_app) || reng_contains_ci(ctx.app, cfg.last_app) { matched = true }
+    }
+    if !matched { return .None }
+    let s: str = cfg.last_session.clone()
+    if !reng_usable(cfg, ctx, s, false, live_sessions) { return .None }
+    let t: str = reng_rule_title(cfg.last_title, s, live_sessions)
+    .Some((s, t))
+}
+priv fn reng_decide_matched(cfg: RouterConfig, session: str, title: str, reason: RouterMatchReason) -> RouterDecision {
+    if reason is .LastPick {
+        if cfg.auto_send is .Confident { return .Deliver { session: session.clone(), title: title.clone(), reason: reason, via: "last-pick" } }
+        return .Ask { suggested_session: session.clone(), suggested_title: title.clone(), reason: reason }
+    }
+    if !(cfg.auto_send is .Never) {
+        let via: str = "rule:${reason.slug()}"
+        return .Deliver { session: session.clone(), title: title.clone(), reason: reason, via: via }
+    }
+    .Ask { suggested_session: session.clone(), suggested_title: title.clone(), reason: reason }
+}
+priv fn router_decide(cfg: RouterConfig, ctx: RouteInput, live_sessions: [OpenCodeSession]) -> RouterDecision {
+    if !cfg.send_captures { return .Disabled }
+    let m: Option<(str, str)> = reng_match_alias(cfg, ctx, live_sessions)
+    let reason: RouterMatchReason = RouterMatchReason.Alias
+    if m is .None {
+        m = reng_match_site(cfg, ctx, live_sessions)
+        reason = RouterMatchReason.Site
+    }
+    if m is .None {
+        m = reng_match_terminal(cfg, ctx, live_sessions)
+        reason = RouterMatchReason.Terminal
+    }
+    if m is .None {
+        m = reng_match_app(cfg, ctx, live_sessions)
+        reason = RouterMatchReason.App
+    }
+    if m is .None {
+        m = reng_match_last(cfg, ctx, live_sessions)
+        reason = RouterMatchReason.LastPick
+    }
+    if m is .Some((s, t)) { return reng_decide_matched(cfg, s, t, reason) }
+    .Ask { suggested_session: "", suggested_title: "", reason: RouterMatchReason.None }
+}
+priv fn reng_upsert_rule(mut rules: Vec<RouterRule>, pattern: str, session: str, title: str, case_sensitive: bool) {
+    let clean: str = pattern.trim()
+    if clean.len() == 0 { return }
+    let key: str = if case_sensitive { clean.clone() } else { std.text.lower(clean) }
+    let found: bool = false
+    let i: u64 = 0
+    while i < rules.len() {
+        let existing = rules[i].pattern.trim()
+        let ekey = if case_sensitive { existing.clone() } else { std.text.lower(existing) }
+        if ekey == key {
+            rules[i].pattern = clean.clone()
+            rules[i].session = session.clone()
+            rules[i].title = title.clone()
+            found = true
+            break
+        }
+        i += 1
+    }
+    if !found { rules.push(RouterRule { pattern: clean, session: session.clone(), title: title.clone(), server: "" }) }
+}
+priv fn router_learn_choice_with_home(mut cfg: RouterConfig, ctx: RouteInput, session: str, title: str, save_rule: bool, home_dir: str) {
+    let host: str = router_extract_host(ctx.url)
+    let app_key: str = reng_app_key(ctx)
+    cfg.last_session = session.clone()
+    cfg.last_title = title.clone()
+    cfg.last_host = host
+    cfg.last_app = app_key
+    if !save_rule { return }
+    if router_default_scope(ctx, home_dir) is .Some(sc) {
+        let _ = router_save_explicit_rule(mut cfg, sc.kind, sc.key, session, title)
+    }
+}
+priv fn router_learn_choice(mut cfg: RouterConfig, ctx: RouteInput, session: str, title: str, save_rule: bool) {
+    router_learn_choice_with_home(mut cfg, ctx, session, title, save_rule, "")
+}
+priv fn router_record_refusal(mut cfg: RouterConfig, ctx: RouteInput, session: str) {
+    let host: str = router_extract_host(ctx.url)
+    let app_key: str = reng_app_key(ctx)
+    let pattern: str = ""
+    let cwd_trim: str = ctx.cwd.trim()
+    if host.len() > 0 { pattern = host } else if cwd_trim.len() > 0 { pattern = cwd_trim.clone() } else if app_key.len() > 0 { pattern = app_key }
+    if pattern.len() == 0 { return }
+    let i: u64 = 0
+    while i < cfg.refused_rules.len() {
+        if reng_eq_ci(cfg.refused_rules[i].pattern, pattern) && reng_session_matches(cfg.refused_rules[i].session, session) { return }
+        i += 1
+    }
+    cfg.refused_rules.push(RouterRule { pattern: pattern, session: session.clone(), title: "", server: "" })
+}
+
+
+/// Expands a leading `~/` or `~\` against `home_dir` (when non-empty) and strips trailing separators.
+priv fn router_expand_home(raw: str, home_dir: str) -> str {
+    let s = raw.trim().clone()
+    if s.len() == 0 { return "" }
+    let h = reng_trim_path(home_dir)
+    if s == "~" {
+        return if h.len() > 0 { h } else { "~" }
+    }
+    if (s.starts_with("~/") || s.starts_with("~\\")) && h.len() > 0 {
+        let rest = s[2..s.len()].clone()
+        if h.contains("\\") || s.byte(1) == '\\' {
+            s = std.path.join_in(.Windows, h, rest.replace("/", "\\"))
+        } else {
+            s = std.path.join_in(.Posix, h, rest)
+        }
+    }
+    reng_trim_path(s)
+}
+
+/// True when `bundle_id` or `app` identifies a known terminal emulator.
+priv fn router_is_terminal_app(bundle_id: str, app: str) -> bool {
+    let b = std.text.lower(bundle_id.trim())
+    if b == "com.apple.terminal" || b == "com.googlecode.iterm2" || b == "com.mitchellh.ghostty"
+        || b == "net.kovidgoyal.kitty" || b == "org.alacritty" || b == "io.alacritty"
+        || b == "com.github.wez.wezterm" || b == "dev.warp.warp-stable" || b == "co.zeit.hyper"
+        || b == "com.panic.prompt" || b == "windowsterminal.exe" || b == "wt.exe" || b == "cmd.exe"
+        || b == "powershell.exe" || b == "pwsh.exe" || b == "conhost.exe" || b == "mintty.exe"
+        || b == "wezterm-gui.exe" || b == "alacritty.exe" || b == "warp.exe" || b == "hyper.exe"
+        || b == "tabby.exe" || b.contains("ghostty") || b.contains("iterm")
+        || b.contains("wezterm") || b.contains("alacritty") || b.contains("kitty")
+        || b.contains("windowsterminal") {
+        return true
+    }
+    let a = std.text.lower(app.trim())
+    a == "terminal" || a == "iterm" || a == "iterm2" || a == "ghostty" || a == "kitty"
+        || a == "alacritty" || a == "wezterm" || a == "warp" || a == "hyper" || a == "tabby"
+        || a == "windows terminal" || a == "powershell" || a == "windows powershell"
+        || a == "pwsh" || a == "command prompt" || a == "cmd" || a == "git bash" || a == "mintty"
+}
+
+priv fn reng_hex_val(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { return .Some(b - '0') }
+    if b >= 'a' && b <= 'f' { return .Some(b - 'a' + 10u8) }
+    if b >= 'A' && b <= 'F' { return .Some(b - 'A' + 10u8) }
+    .None
+}
+
+priv fn reng_percent_decode(s: str) -> Option<str> {
+    if !s.contains("%") { return .Some(s.clone()) }
+    let out: Vec<u8> = Vec.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '%' && i + 2 < s.len() {
+            if reng_hex_val(s.byte(i + 1)) is .Some(hi) && reng_hex_val(s.byte(i + 2)) is .Some(lo) {
+                out.push((hi << 4) | lo)
+                i += 3
+                continue
+            }
+        }
+        out.push(b)
+        i += 1
+    }
+    (try std.text.from_utf8(out)).ok()
+}
+
+priv fn reng_rfind_title_colon(seg: str) -> Option<u64> {
+    let i = seg.len()
+    while i > 0 {
+        i -= 1
+        if seg.byte(i) != ':' { continue }
+        let is_drive = i >= 1
+            && path_is_win_drive_at(seg, i - 1)
+            && (i == 1 || seg.byte(i - 2) == ' ' || seg.byte(i - 2) == ':' || seg.byte(i - 2) == '(' || seg.byte(i - 2) == '[')
+            && i + 1 < seg.len()
+            && (seg.byte(i + 1) == '\\' || seg.byte(i + 1) == '/')
+        if !is_drive { return .Some(i) }
+    }
+    .None
+}
+
+priv fn reng_clean_cwd_candidate(raw: str, home_dir: str) -> str {
+    let t = raw.trim().clone()
+    if t.len() >= 2 && ((t.byte(0) == '(' && t.byte(t.len() - 1) == ')') || (t.byte(0) == '[' && t.byte(t.len() - 1) == ']')) {
+        t = t[1..(t.len() - 1)].trim().clone()
+    }
+    if t.starts_with("file://") {
+        let after = t[7..t.len()]
+        let slash: Option<u64> = try { .Some(after.find("/")?) } catch { NotFound => .None }
+        if slash is .Some(i) {
+            let .Some(dec) = reng_percent_decode(after[i..after.len()].clone()) else { return "" }
+            if dec.len() >= 4 && dec.byte(0) == '/' && path_is_win_drive_at(dec, 1) && dec.byte(3) == '/' {
+                t = dec[1..dec.len()].clone()
+            } else {
+                t = move dec
+            }
+        } else {
+            return ""
+        }
+    }
+    if t.len() < 2 || t.len() > 512 { return "" }
+    if !(path_is_any_abs(t) || t.starts_with("~/") || t.starts_with("~\\")) { return "" }
+    for i in 0..t.len() {
+        let b = t.byte(i)
+        if b < ' ' || b == 127 { return "" }
+    }
+    let slash_t = t.replace("\\", "/")
+    if slash_t.contains("/../") || slash_t.ends_with("/..") || t.contains("://") { return "" }
+    let expanded = router_expand_home(t, home_dir)
+    if expanded.len() <= 1 || expanded == "~" || expanded.starts_with("~/") || expanded.starts_with("~\\") { return "" }
+    if std.path.is_root_in(.Windows, expanded) { return "" }
+    let h = router_expand_home(home_dir, "")
+    if h.len() > 0 && reng_cwd_eq(expanded, h) { return "" }
+    expanded
+}
+
+/// Inputs for extracting a terminal's working directory from its AX window title.
+priv struct TerminalCwdQuery {
+    bundle_id: str = ""
+    app: str = ""
+    window_title: str = ""
+    home_dir: str = ""
+}
+
+/// Bounded, non-blocking extraction of a terminal's working directory from its AX window title.
+/// Ignores bare `/`, `~`, and `home_dir` (matching Rust Hex's terminal rule contract).
+priv fn router_extract_terminal_cwd(q: TerminalCwdQuery) -> str {
+    if !router_is_terminal_app(q.bundle_id, q.app) { return "" }
+    let title = q.window_title.trim()
+    if title.len() == 0 { return "" }
+    let cap = if title.len() > 512 { title.floor_char_boundary(512) } else { title.len() }
+    let bounded = title[0..cap].clone()
+    let seps: [str; 4] = [" — ", " – ", " - ", " | "]
+    let parts: Vec<str> = [bounded]
+    for sep in seps {
+        let next: Vec<str> = []
+        for seg in parts {
+            let sub = seg.split(sep)
+            for item in sub {
+                if next.len() < 16 { next.push(item.clone()) }
+            }
+        }
+        parts = move next
+    }
+    for seg in parts {
+        let got = reng_clean_cwd_candidate(seg, q.home_dir)
+        if got.len() > 0 { return got }
+        if reng_rfind_title_colon(seg) is .Some(ci) && ci + 1 < seg.len() {
+            let rhs = reng_clean_cwd_candidate(seg[(ci + 1)..seg.len()], q.home_dir)
+            if rhs.len() > 0 { return rhs }
+        }
+        let open_p: Option<u64> = try { .Some(std.text.rfind(seg, "(")?) } catch { NotFound => .None }
+        if open_p is .Some(oi) && seg.ends_with(")") && oi + 1 < seg.len() {
+            let inner = reng_clean_cwd_candidate(seg[(oi + 1)..(seg.len() - 1)], q.home_dir)
+            if inner.len() > 0 { return inner }
+        }
+    }
+    ""
+}
+
+/// Builds a `RouteInput` from an annotation target, expanding terminal `~/` paths via `home_dir`.
+priv fn router_context_from_target_with_home(target: AnnotationTarget, fallback_bundle: str, home_dir: str) -> RouteInput {
+    let ctx = router_context_from_target(target, fallback_bundle)
+    if ctx.cwd.len() == 0 && home_dir.len() > 0 {
+        ctx.cwd = router_extract_terminal_cwd(TerminalCwdQuery {
+            bundle_id: ctx.bundle_id.clone(),
+            app: ctx.app.clone(),
+            window_title: ctx.window_title.clone(),
+            home_dir: home_dir.clone(),
+        })
+    }
+    ctx
+}
+
+/// Human-readable default scope label for "Always send from <scope>".
+priv fn router_scope_label(ctx: RouteInput, home_dir: str) -> str {
+    let .Some(sc) = router_default_scope(ctx, home_dir) else { return "" }
+    if sc.kind is .Terminal {
+        let base = path_basename(sc.key)
+        return if base.len() > 0 { base } else { sc.label }
+    }
+    sc.label
+}
+
+/// Concise UI reason label for a suggested session row.
+priv fn router_reason_label(reason: RouterMatchReason) -> str {
+    match reason {
+        RouterMatchReason.Alias => "Alias"
+        RouterMatchReason.Site => "Site rule"
+        RouterMatchReason.Terminal => "Folder match"
+        RouterMatchReason.App => "App rule"
+        RouterMatchReason.LastPick => "Last pick"
+        RouterMatchReason.None => ""
+    }
+}
+
+priv fn reng_safe_msg_id(raw: str) -> str {
+    let s = raw.trim()
+    if s.len() < 5 || s.len() > 128 || !s.starts_with("msg_") { return "" }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !(std.text.is_ascii_alnum(b) || b == '_' || b == '-') { return "" }
+    }
+    s.clone()
+}
+
+priv fn reng_read_id_field(val: std.json.Cursor) -> str fails { std.json.Bad } {
+    if !(val.kind()? is .Object) { return "" }
+    let cur = val
+    loop {
+        match cur.next_field()? {
+            .Some(f) => {
+                if f.key_eq("id") && (f.value.kind()? is .Str) {
+                    return reng_safe_msg_id(f.value.as_str()?)
+                }
+            }
+            .None => break
+        }
+    }
+    ""
+}
+
+/// Extracts `data.id` or `id` (`msg_...`) from an OpenCode `POST /api/session/{id}/prompt` response.
+priv fn router_parse_posted_message_id(body: str) -> Option<str> {
+    if body.len() == 0 { return .None }
+    let bytes: [u8] = body
+    try {
+        let cur = std.json.Cursor.new(bytes)
+        if !(cur.kind()? is .Object) { return .None }
+        let top_id = ""
+        loop {
+            match cur.next_field()? {
+                .Some(f) => {
+                    if f.key_eq("data") {
+                        let did = reng_read_id_field(f.value)?
+                        if did.len() > 0 { return .Some(did) }
+                    } else if f.key_eq("id") && (f.value.kind()? is .Str) {
+                        top_id = reng_safe_msg_id(f.value.as_str()?)
+                    }
+                }
+                .None => break
+            }
+        }
+        if top_id.len() > 0 { .Some(top_id) } else { .None }
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+}

@@ -1,0 +1,149 @@
+/// The guide's last page: the mark, how to dictate from now on, where the app lives, and whether it
+/// should start with the Mac.
+namespace hex
+
+priv const LOGO_BOX: f32 = 88.0
+priv const LOGO: f32 = 64.0
+priv const NEXT_LOGIN_LINE: f32 = 36.0
+
+/// Whether launching at login is offered here, and on.
+@derive(Copy, Eq, Show)
+priv enum OnbLogin { Hidden, Off, On }
+
+pub fn OnbLogin.of(snap: SettingsSnap) -> OnbLogin {
+    if !snap.login_available { .Hidden } else if snap.login_enabled { .On } else { .Off }
+}
+
+priv fn onb_tray_name() -> str { if std.os.macos() { "menu bar" } else { "system tray" } }
+
+priv fn onb_home_label() -> str { "Lives quietly in your ${onb_tray_name()}" }
+
+priv fn OnbLogin.question(l: OnbLogin, brand: str) -> str {
+    let when = if std.os.macos() { "when your Mac starts" } else { "when you sign in" }
+    if l is .On { "${brand} opens ${when}." } else { "Open ${brand} ${when}?" }
+}
+
+priv fn OnbLogin.button(l: OnbLogin) -> str { if l is .On { "Launches at login" } else { "Launch at login" } }
+
+priv fn OnbLogin.aside(l: OnbLogin, verb: str) -> str {
+    if l is .On { return "It'll be there before your coffee is." }
+    "It's tiny. It naps in your ${onb_tray_name()} until you ${std.text.lower(verb)} the key."
+}
+
+/// The top of each part of the page, and its buttons.
+pub struct OnbReady {
+    priv mark_y: f32
+    priv copy_y: f32
+    priv home: ui.Rect
+    priv ask_y: f32
+    priv ask_x: f32
+    priv login: OnbLogin
+    priv toggle: ui.Rect
+    priv next: Vec<OnbSpot>
+}
+
+priv fn onb_ready(v: OnbCanvas, login: OnbLogin, brand: str) -> OnbReady {
+    let cx = v.w * 0.5
+    let ask: f32 = if login is .Hidden { 0.0 } else { 68.0 }
+    let top = (v.h - (284.0 + ask)) * 0.5
+    let copy_y = top + LOGO_BOX + 24.0
+    let home_w = 58.5 + onb_text_w(onb_home_label(), ONB_SMALL)
+    let home = ui.Rect.new(cx - home_w * 0.5, copy_y + 94.0, home_w, 30.0)
+    let ask_y = home.y + home.h + 20.0
+    let q_w = onb_text_w(login.question(brand), ONB_BODY)
+    let button_w = onb_text_w(login.button(), ONB_UI_MEDIUM) + 22.0 + if login is .On { 22.0 } else { 0.0 }
+    let ask_x = cx - (q_w + 12.0 + button_w) * 0.5
+    let next = onb_button_row(cx, home.y + home.h + 20.0 + ask, 10.0, [
+        (OnboardingAction.TryAgain, "Try again", OnbButtonSpec { kind: .Neutral }),
+        (OnboardingAction.Finish { open_settings: false }, "Start using ${brand}", OnbButtonSpec { kind: .Contrast }),
+    ])
+    OnbReady { mark_y: top, copy_y, home, ask_y, ask_x, login, toggle: ui.Rect.new(ask_x + q_w + 12.0, ask_y, button_w, ONB_BUTTON_H), next }
+}
+
+pub fn OnbReady.spots(lay: OnbReady) -> Vec<OnbSpot> {
+    let out: Vec<OnbSpot> = []
+    for s in lay.next { out.push(s.clone()) }
+    if !(lay.login is .Hidden) { out.push(OnbSpot { act: .ToggleLogin, rect: lay.toggle }) }
+    out
+}
+
+/// Sixteen short rays off the login button as it is switched on, `t` seconds in.
+priv fn draw_burst(mut fb: ui.engine.FrameBuffers, p: OnbPaint, cx: f32, cy: f32, t: f32) {
+    if t < 0.0 || t >= ONB_LOGIN_BURST { return }
+    let left = 1.0 - t / ONB_LOGIN_BURST
+    let reach = 1.0 - std.f32.exp(-7.0 * t)
+    let hues: [ui.Color; 5] = [p.c.ember, OnbTint.Yuzu.hue(p.c.dark).pure, OnbTint.Mint.hue(p.c.dark).pure, OnbTint.Cobalt.hue(p.c.dark).pure, OnbTint.Lilac.hue(p.c.dark).pure]
+    for n in 0..16u64 {
+        let a = n.to_f32() / 16.0 * ONB_TAU + 0.27 * (n % 3).to_f32()
+        let dx = std.f32.cos(a)
+        let dy = std.f32.sin(a)
+        let far = 18.0 + 7.0 * (n % 4).to_f32()
+        let tip = far * reach
+        let tail = hex_dsp.f32_max(tip - hex_dsp.f32_max(far * 0.5 * left, 1.0), 0.0)
+        let x = cx + dx * 82.0
+        let y = cy + dy * 20.0 + 24.0 * t * t
+        onb_line(mut fb, p, x + dx * tail, y + dy * tail, x + dx * tip, y + dy * tip, 2.0, color_with_alpha(hues[n % 5], left))
+    }
+}
+
+priv fn draw_login(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, v: OnbCanvas, lay: OnbReady, brand: str, verb: str, since: f32) {
+    let p = v.p
+    let c = p.c
+    let on = lay.login is .On
+    onb_text(mut fb, mut tb, p, lay.ask_x, lay.ask_y + 3.5, lay.login.question(brand), ONB_BODY, if on { c.muted } else { c.text })
+    let r = lay.toggle
+    let cx = r.x + r.w * 0.5
+    let cy = r.y + r.h * 0.5
+    let popping = on && !v.still
+    if popping { draw_burst(mut fb, p, cx, cy, since) }
+    let m = onb_mark(fb)
+    let label = lay.login.button()
+    let look = OnbButtonSpec { kind: .Neutral }
+    if on {
+        onb_button(mut fb, mut tb, p, r, "", look, v.ptr.on(r), c.bg_deep)
+        onb_icon(mut fb, p, .Check, r.x + 11.0, r.y + 6.0, 16.0, c.text)
+        onb_text(mut fb, mut tb, p, r.x + 33.0, r.y + 4.0, label, ONB_UI_MEDIUM, c.text)
+    } else {
+        onb_button(mut fb, mut tb, p, r, label, look, v.ptr.on(r), c.bg_deep)
+    }
+    let u = ui.clamp01(since / 0.45)
+    onb_settle(mut fb, m, OnbPose { ox: cx, oy: cy, scale: if popping { 1.0 + 0.12 * std.f32.sin(ONB_TAU * 0.5 * u) * (1.0 - u) } else { 1.0 } })
+    onb_text_mid(mut fb, mut tb, p, v.w * 0.5, lay.ask_y + NEXT_LOGIN_LINE, lay.login.aside(verb), ONB_SMALL, c.faint)
+}
+
+/// "Hex is ready". The mark grows out of `from`, the meter it was a moment ago, or else drops in.
+/// `login_on` is how long ago launching at login was switched on.
+priv fn draw_onb_ready(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, v: OnbCanvas, lay: OnbReady, brand: str, labels: [str], verb: str, from: Option<ui.Rect>, login_on: f32) {
+    let p = v.p
+    let c = p.c
+    let cx = v.w * 0.5
+    let mark = onb_mark(fb)
+    let my = lay.mark_y + LOGO_BOX * 0.5
+    onb_hex_logo(mut fb, p, cx, my, LOGO, if v.still { ONB_LOGO_SECS } else { v.now })
+    if from is .Some(r) && !v.still {
+        let u = onb_spring(v.now, 0.42, 0.0)
+        onb_settle(mut fb, mark, OnbPose { ox: cx, oy: my, scale: onb_mix(r.w / LOGO, 1.0, u), dx: (r.x + r.w * 0.5 - cx) * (1.0 - u), dy: (r.y + r.h * 0.5 - my) * (1.0 - u) })
+    } else {
+        onb_settle(mut fb, mark, v.rise(0.0, 8.0))
+    }
+    let copy = onb_mark(fb)
+    onb_title(mut fb, mut tb, v, lay.copy_y, "${brand} is ready")
+    onb_keys_line(mut fb, mut tb, p, cx, lay.copy_y + 56.0, verb, labels, "anywhere, then talk.", 0.0)
+    onb_settle(mut fb, copy, v.rise(1.0, 8.0))
+    let home = onb_mark(fb)
+    let r = lay.home
+    onb_lift(mut fb, p, r, 15.0, .Raised, c.bg_deep)
+    onb_box(mut fb, p, r, 15.0, c.surface_raised, 0.5, c.border_weak)
+    onb_hex_meter(mut fb, p, r.x + 12.0, r.y + 8.0, 14.0, 1.0)
+    onb_fill(mut fb, p, ui.Rect.new(r.x + 36.0, r.y + 9.0, 0.5, 12.0), 0.0, c.hairline(c.surface_raised, 0.063))
+    onb_text(mut fb, mut tb, p, r.x + 46.5, r.y + 9.0, onb_home_label(), ONB_SMALL, c.muted)
+    onb_settle(mut fb, home, v.rise(2.0, 8.0))
+    if !(lay.login is .Hidden) {
+        let ask = onb_mark(fb)
+        draw_login(mut fb, mut tb, v, lay, brand, verb, login_on)
+        onb_settle(mut fb, ask, v.arrive(v.now, cx, lay.ask_y + 24.0))
+    }
+    let next = onb_mark(fb)
+    for s in lay.next { s.draw(mut fb, mut tb, v, c.bg_deep) }
+    onb_settle(mut fb, next, v.arrive(v.now, cx, lay.next[0].rect.y + 14.0))
+}

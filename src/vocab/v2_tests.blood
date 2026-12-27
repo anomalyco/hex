@@ -1,0 +1,82 @@
+/// Pure-Blood unit tests for Vocabulary v2 view helpers and the toolbar hit-test.
+namespace hex
+
+test "vocab v2 sounds-like parsing trims, dedupes, skips self, and caps at 16" {
+    let parsed = vocab_parse_sounds_like("Open Code",
+        " open code , open   code, OPEn CODE, codex, K8s, k8s, ,  kubectl ")
+    assert parsed.len() == 3
+    assert parsed[0] == "codex"
+    assert parsed[1] == "K8s"
+    assert parsed[2] == "kubectl"
+
+    let empty = vocab_parse_sounds_like("Open Code", "  , , ")
+    assert empty.len() == 0
+
+    let many = "a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20"
+    let capped = vocab_parse_sounds_like("term", many)
+    assert capped.len() == VOCAB_MAX_SOUNDS_LIKE
+    assert capped.len() == 16
+    assert capped[0] == "a1" && capped[15] == "a16"
+}
+
+test "vocab v2 sounds-like join uses comma-space separators" {
+    let sounds: Vec<str> = []
+    sounds.push("open code")
+    sounds.push("opencode")
+    sounds.push("open kode")
+    assert vocab_join_sounds_like(sounds.view_of()) == "open code, opencode, open kode"
+    let none: Vec<str> = []
+    assert vocab_join_sounds_like(none.view_of()) == ""
+}
+
+test "vocab v2 modes segmented control unifies Terms, Replacements, and Snippets" {
+    let labels = vocab_mode_labels()
+    assert labels.len() == 3 && labels[0] == "Terms" && labels[1] == "Replacements" && labels[2] == "Snippets"
+    let st = HistoryUiState.new()
+    let mode = vocab_mode_rect(st.width)
+    st.vocab_mode = .Snippets
+    assert vocab_click(mut st, mode.x + 12.0, mode.y + mode.h * 0.5) == .SetVocabMode { mode: .Terms }
+    assert vocab_click(mut st, mode.x + mode.w * 0.5, mode.y + mode.h * 0.5) == .SetVocabMode { mode: .Replacements }
+    assert vocab_click(mut st, mode.x + mode.w - 12.0, mode.y + mode.h * 0.5) == .SetVocabMode { mode: .Snippets }
+}
+
+test "vocab v2 toolbar click maps Import, CSV and .hexwords exactly" {
+    let list = ui.Rect.new(40.0, 120.0, 480.0, 200.0)
+    let scroll: f32 = 12.5
+    let (import_r, csv_r, hw_r) = vocab_v2_toolbar_rects(list, scroll)
+    assert import_r.y == csv_r.y && csv_r.y == hw_r.y
+    assert std.f32.abs(import_r.y - (list.y + scroll - DS_SEG_H - DS_SPACE_2)) < 0.001
+    assert import_r.h == DS_SEG_H && csv_r.h == DS_SEG_H && hw_r.h == DS_SEG_H
+    assert std.f32.abs((import_r.x + import_r.w + DS_SPACE_1) - csv_r.x) < 0.001
+    assert std.f32.abs((csv_r.x + csv_r.w + DS_SPACE_1) - hw_r.x) < 0.001
+    assert std.f32.abs((hw_r.x + hw_r.w) - (list.x + list.w)) < 0.001
+    assert import_r.x < csv_r.x && csv_r.x < hw_r.x
+
+    assert vocab_v2_toolbar_click(list, scroll, import_r.x + import_r.w * 0.5,
+        import_r.y + import_r.h * 0.5) == .Some(.ImportFile)
+    assert vocab_v2_toolbar_click(list, scroll, csv_r.x + csv_r.w * 0.5,
+        csv_r.y + csv_r.h * 0.5) == .Some(.ExportCsv)
+    assert vocab_v2_toolbar_click(list, scroll, hw_r.x + hw_r.w * 0.5,
+        hw_r.y + hw_r.h * 0.5) == .Some(.ExportHexwords)
+    assert vocab_v2_toolbar_click(list, scroll, import_r.x - 2.0,
+        import_r.y + import_r.h * 0.5) is .None
+    assert vocab_v2_toolbar_click(list, scroll, hw_r.x + hw_r.w * 0.5,
+        hw_r.y - 2.0) is .None
+}
+
+test "edit_vocab_row in Terms succeeds when legacy rules list is empty and header rects do not overlap" {
+    let st = HistoryUiState.new()
+    st.tab = WindowTab.Vocabulary
+    st.vocab_mode = VocabMode.Terms
+    let sl: Vec<str> = ["bloodex"]
+    st.vocab_terms.push(VocabTerm { term: "Blood Hex", sounds_like: sl })
+    st.edit_vocab_row(0, VocabField.Spoken)
+    assert st.vocab_spoken.value == "Blood Hex"
+    assert st.vocab_replace.value == "bloodex"
+    let vm = vocab_mode_rect(712.0)
+    let imp = vocab_import_rect(712.0)
+    assert vm.x >= pane_content_x(712.0) && vm.x + vm.w <= imp.x
+    let vm_min = vocab_mode_rect(660.0)
+    let imp_min = vocab_import_rect(660.0)
+    assert vm_min.x >= pane_content_x(660.0) + 92.0 && vm_min.x + vm_min.w <= imp_min.x
+}

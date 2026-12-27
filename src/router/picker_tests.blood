@@ -1,0 +1,532 @@
+/// Pure-Blood unit tests for router picker ranking, card geometry, and clicks.
+namespace hex
+
+priv fn rpv_test_rank_sessions() -> Vec<OpenCodeSession> {
+    [
+        OpenCodeSession { id: "ses_a", title: "Alpha", directory: "/tmp/a", updated_ms: 10 },
+        OpenCodeSession { id: "ses_b", title: "Beta", directory: "/tmp/b", updated_ms: 20 },
+        OpenCodeSession { id: " ses_b ", title: "Beta Duplicate", directory: "/tmp/b2", updated_ms: 99 },
+        OpenCodeSession { id: "  ", title: "Blank", updated_ms: 100 },
+        OpenCodeSession { id: "ses_c", title: "Gamma", updated_ms: 20 },
+    ]
+}
+
+priv fn rpv_test_state(active: bool) -> RouterPickerState {
+    RouterPickerState {
+        active: active,
+        app_name: "Notes",
+        suggested_session: "ses_a",
+        sessions: [
+            OpenCodeSession { id: "ses_a", title: "Alpha", directory: "/tmp/a", updated_ms: 10 },
+            OpenCodeSession { id: "ses_b", title: "Beta", directory: "/tmp/b", updated_ms: 20 },
+        ],
+    }
+}
+
+test "router picker ranks suggested first, dedupes trimmed ids, and caps" {
+    let sessions = rpv_test_rank_sessions()
+    let ranked = router_rank_sessions(sessions.view_of(), " ses_a ", 10u64)
+    assert ranked.len() == 3
+    assert ranked[0].id == "ses_a" && ranked[0].title == "Alpha"
+    assert ranked[1].id == "ses_b" && ranked[1].title == "Beta"
+    assert ranked[2].id == "ses_c" && ranked[2].title == "Gamma"
+
+    let top2 = router_rank_sessions(sessions.view_of(), "missing", 2u64)
+    assert top2.len() == 2 && top2[0].id == "ses_b" && top2[1].id == "ses_c"
+
+    let capped = router_rank_sessions(sessions.view_of(), "ses_c", 1u64)
+    assert capped.len() == 1 && capped[0].id == "ses_c"
+
+    let zero = router_rank_sessions(sessions.view_of(), "ses_a", 0u64)
+    assert zero.len() == 0
+}
+
+test "router picker card height handles inactive, empty, populated and capped rows" {
+    let off = RouterPickerState {}
+    assert router_picker_card_height(off) == 0.0
+    assert router_picker_card_click(712.0, 90.0, off, 30.0, 100.0) == .None
+
+    let empty = RouterPickerState { active: true, app_name: "Notes" }
+    assert router_picker_card_height(empty) == rpv_hdr_h + rpv_row_h
+
+    let st = rpv_test_state(true)
+    assert router_picker_card_height(st) == rpv_hdr_h + 3.0 * rpv_row_h
+    let no_footer = RouterPickerState { active: true, sessions: st.sessions.clone() }
+    assert router_picker_card_height(no_footer) == rpv_hdr_h + 2.0 * rpv_row_h
+
+    let many = rpv_test_state(true)
+    for k in 2..15u64 { many.sessions.push(OpenCodeSession { id: "s${k}", updated_ms: k }) }
+    assert many.sessions.len() == 15
+    assert router_picker_card_height(many) == rpv_hdr_h + (ROUTER_PICKER_MAX_SESSIONS.to_f32() + 1.0) * rpv_row_h
+}
+
+test "router picker card clicks dismiss, skip, rows, refresh and remember" {
+    let width = 712.0
+    let top_y = 90.0
+    let st = rpv_test_state(true)
+
+    let d = router_picker_dismiss_rect(width, top_y)
+    assert router_picker_card_click(width, top_y, st, d.x + d.w * 0.5, d.y + d.h * 0.5) == .Some(RouterPickerAction.Dismiss)
+
+    let sk = router_picker_skip_rect(width, top_y)
+    assert router_picker_card_click(width, top_y, st, sk.x + sk.w * 0.5, sk.y + sk.h * 0.5) == .Some(RouterPickerAction.RefuseSuggestion)
+
+    let r0 = router_picker_row_rect(width, top_y, 0u64)
+    assert router_picker_card_click(width, top_y, st, r0.x + r0.w * 0.5, r0.y + r0.h * 0.5) == .None
+    assert router_picker_card_click(width, top_y, st, r0.x + r0.w - DS_ROW_PX - 8.0, r0.y + r0.h * 0.5) == .Some(RouterPickerAction.Pick { index: 0u64 })
+    let r1 = router_picker_row_rect(width, top_y, 1u64)
+    assert router_picker_card_click(width, top_y, st, r1.x + 24.0, r1.y + r1.h * 0.5) == .None
+    assert router_picker_card_click(width, top_y, st, r1.x + r1.w - DS_ROW_PX - 8.0, r1.y + r1.h * 0.5) == .Some(RouterPickerAction.Pick { index: 1u64 })
+
+    let foot = router_picker_row_rect(width, top_y, 2u64)
+    let sw = row_switch_rect(foot)
+    assert router_picker_card_click(width, top_y, st, sw.x + sw.w * 0.5, sw.y + sw.h * 0.5) == .Some(RouterPickerAction.ToggleRemember)
+    assert router_picker_card_click(width, top_y, st, foot.x + 20.0, foot.y + foot.h * 0.5) == .Some(RouterPickerAction.ToggleRemember)
+
+    let empty = RouterPickerState { active: true }
+    let er = router_picker_row_rect(width, top_y, 0u64)
+    let bx = er.x + er.w - DS_ROW_PX - push_button_w("", "Refresh") * 0.5
+    assert router_picker_card_click(width, top_y, empty, bx, er.y + er.h * 0.5) == .Some(RouterPickerAction.Refresh)
+    assert router_picker_card_click(width, top_y, empty, sk.x + sk.w * 0.5, sk.y + sk.h * 0.5) == .None
+}
+
+test "rpa_apply_picker_sessions_state preserves scroll, status, and dirty off Captures" {
+    let st = HistoryUiState.new()
+    st.tab = .Labs
+    st.height = 600.0
+    st.page_scroll = 420.0
+    st.status_note = "Labs setting saved"
+    st.dirty = false
+    st.captures.router_ask = RouterPickerState {
+        active: true,
+        bundle_dir: "/tmp/cap-1.hexannotation",
+    }
+    let empty: Vec<OpenCodeSession> = []
+    let sessions: Vec<OpenCodeSession> = [
+        OpenCodeSession { id: "ses_1", title: "One", updated_ms: 10 },
+        OpenCodeSession { id: "ses_2", title: "Two", updated_ms: 20 },
+    ]
+    provide { std.sys.Host } {
+        rpa_apply_picker_sessions_state(mut st, "/tmp/bh-missing-router-dir-f2", RouteInput {}, empty.view_of(), "No sessions")
+        assert st.page_scroll == 420.0
+        assert st.status_note == "Labs setting saved"
+        assert !st.dirty
+        assert st.captures.router_ask.sessions.len() == 0
+
+        rpa_apply_picker_sessions_state(mut st, "/tmp/bh-missing-router-dir-f2", RouteInput {}, sessions.view_of(), "No sessions")
+        assert st.page_scroll == 420.0
+        assert st.status_note == "Labs setting saved"
+        assert !st.dirty
+        assert st.captures.router_ask.sessions.len() == 2
+
+        st.tab = .Captures
+        st.page_scroll = 9999.0
+        st.status_note = "Checking..."
+        st.dirty = false
+        rpa_apply_picker_sessions_state(mut st, "/tmp/bh-missing-router-dir-f2", RouteInput {}, empty.view_of(), "No sessions")
+        assert st.status_note == "No sessions"
+        assert st.page_scroll < 9999.0
+        assert st.dirty
+
+        st.dirty = false
+        rpa_apply_picker_sessions_state(mut st, "/tmp/bh-missing-router-dir-f2", RouteInput {}, sessions.view_of(), "No sessions")
+        assert st.status_note == ""
+        assert st.captures.router_ask.sessions.len() == 2
+        assert st.dirty
+    }
+}
+
+test "upa_pending_deliver_matches skips in-flight bundles and status note reports skips" {
+    let rec = RouterDeliveryRecord {
+        capture_id: "cap-1",
+        bundle_dir: "/private/tmp/b1",
+        session: "ses_1",
+        title: "One",
+        via: "picker",
+        sent_at_ms: 10,
+        undo_until_ms: 20,
+        status: "pending",
+    }
+    let none_op: Option<RouterPendingOp> = .None
+    assert !upa_pending_deliver_matches(none_op, "/private/tmp/b1", "/private/tmp/b1")
+
+    let probe: Option<RouterPendingOp> = .Some(RouterPendingOp.PickerProbe {
+        token: 1u64,
+        rdir: "/tmp",
+        ctx: RouteInput {},
+        bundle_dir: "/private/tmp/b1",
+    })
+    assert !upa_pending_deliver_matches(probe, "/private/tmp/b1", "/private/tmp/b1")
+
+    let fetch: Option<RouterPendingOp> = .Some(RouterPendingOp.PickerFetch {
+        token: 2u64,
+        rdir: "/tmp",
+        ctx: RouteInput {},
+        bundle_dir: "/private/tmp/b1",
+    })
+    assert !upa_pending_deliver_matches(fetch, "/private/tmp/b1", "/private/tmp/b1")
+
+    let deliver: Option<RouterPendingOp> = .Some(RouterPendingOp.Deliver {
+        token: 3u64,
+        rdir: "/tmp",
+        real_bundle: "/private/tmp/b1",
+        picker_bundle_dir: "/tmp/b1",
+        rec: rec,
+        created_at_ms: 10u64,
+        ctx: RouteInput {},
+        remember: false,
+    })
+    assert upa_pending_deliver_matches(deliver, "/private/tmp/b1", "")
+    assert upa_pending_deliver_matches(deliver, "/tmp/b1", "")
+    assert upa_pending_deliver_matches(deliver, "/var/alias/b1", "/private/tmp/b1")
+    assert !upa_pending_deliver_matches(deliver, "/private/tmp/b2", "/private/tmp/b2")
+    assert !upa_pending_deliver_matches(deliver, "", "")
+
+    assert upa_retry_status_note(0, 0, 0, 0) == "No failed deliveries queued"
+    assert upa_retry_status_note(0, 1, 1, 0) == "Skipped 1/1 queued (already sending)"
+    assert upa_retry_status_note(1, 2, 1, 0) == "Retried 1/2 queued deliveries (1 skipped, already sending)"
+    assert upa_retry_status_note(1, 2, 1, 1) == "Delivered 1/2 (1 skipped, already sending, 1 retry file(s) stayed on disk)"
+    assert upa_retry_status_note(2, 2, 0, 0) == "Retried 2/2 queued deliveries"
+    assert upa_retry_status_note(1, 2, 0, 1) == "Delivered 1/2 (1 retry file(s) stayed on disk)"
+}
+
+
+test "capsule send decode, TSV formatting, and posted message ID parsing" {
+    assert annot_decode_capsule_send(100u64, 3u64) == .Some((0u64, false))
+    assert annot_decode_capsule_send(102u64, 3u64) == .Some((2u64, false))
+    assert annot_decode_capsule_send(103u64, 3u64) == .None
+    assert annot_decode_capsule_send(200u64, 3u64) == .None
+    assert annot_decode_capsule_send(ANNOT_ACT_SEND_BASE + 0u64, 500u64) == .Some((0u64, false))
+    assert annot_decode_capsule_send(ANNOT_ACT_SEND_BASE + 150u64, 500u64) == .Some((150u64, false))
+    assert annot_decode_capsule_send(ANNOT_ACT_SEND_BASE + 499u64, 500u64) == .Some((499u64, false))
+    assert annot_decode_capsule_send(ANNOT_ACT_SEND_BASE + 500u64, 500u64) == .None
+    assert annot_decode_capsule_send(ANNOT_ACT_SEND_BASE + ANNOT_ACT_SEND_SPAN, 2000u64) == .None
+    assert annot_decode_capsule_send(10000u64, 3u64) == .Some((0u64, true))
+    assert annot_decode_capsule_send(10001u64, 3u64) == .Some((1u64, true))
+    assert annot_decode_capsule_send(10003u64, 3u64) == .None
+    assert annot_decode_capsule_send(ANNOT_ACT_SEND_ALWAYS_BASE + 0u64, 500u64) == .Some((0u64, true))
+    assert annot_decode_capsule_send(ANNOT_ACT_SEND_ALWAYS_BASE + 150u64, 500u64) == .Some((150u64, true))
+    assert annot_decode_capsule_send(ANNOT_ACT_SEND_ALWAYS_BASE + 499u64, 500u64) == .Some((499u64, true))
+    assert annot_decode_capsule_send(ANNOT_ACT_SEND_ALWAYS_BASE + 500u64, 500u64) == .None
+    assert annot_decode_capsule_send(ANNOT_ACT_SEND_ALWAYS_BASE + ANNOT_ACT_SEND_SPAN, 2000u64) == .None
+    assert annot_decode_capsule_send(13u64, 3u64) == .None
+    assert annot_decode_capsule_send(14u64, 3u64) == .None
+
+    let bulk: Vec<OpenCodeSession> = []
+    for i in 0..500u64 {
+        bulk.push(OpenCodeSession { id: "ses_rank_${i}", title: "T${i}", directory: "/tmp/r${i}", updated_ms: 1000u64 + i })
+    }
+    bulk.push(OpenCodeSession { id: " ses_rank_10 ", title: "Dup", directory: "/tmp/dup", updated_ms: 99999u64 })
+    let ranked_bulk = router_rank_sessions(bulk.view_of(), "ses_rank_42", ANNOT_CAPSULE_MAX_SESSIONS)
+    assert ranked_bulk.len() == 500u64
+    assert ranked_bulk[0].id == "ses_rank_42"
+    assert ranked_bulk[1].id == "ses_rank_499"
+    assert ranked_bulk[499].id == "ses_rank_0"
+
+    let sessions: Vec<OpenCodeSession> = [
+        OpenCodeSession { id: "ses_1", title: "Alpha", directory: "/tmp/alpha", updated_ms: 10 },
+        OpenCodeSession { id: "ses_2", title: "Beta", directory: "/tmp/beta", updated_ms: 20 },
+    ]
+    let tsv = annot_format_capsule_sessions_tsv(sessions.view_of(), "ses_1", RouterMatchReason.Site, "github.com")
+    assert tsv == "#meta\tscope=github.com\nses_1\tAlpha\t/tmp/alpha\t1\tSite rule\nses_2\tBeta\t/tmp/beta\t0\t\n"
+    assert annot_format_capsule_sent_meta("Notes", 12000u64, 1u64) == "#meta\tscope=Notes\tundo_ms=12000\talways=1\n"
+
+    assert router_parse_posted_message_id("{\"data\":{\"id\":\"msg_abc123\"}}") == .Some("msg_abc123")
+    assert router_parse_posted_message_id("{\"id\":\"msg_top-9\"}") == .Some("msg_top-9")
+    assert router_parse_posted_message_id("{\"data\":{\"id\":\"ses_not_msg\"}}") == .None
+    assert router_parse_posted_message_id("{\"data\":{\"id\":\"msg_bad/id\"}}") == .None
+    assert router_parse_posted_message_id("not json") == .None
+}
+
+test "capsule Always rule persists config.json and auto-routes subsequent captures" {
+    provide { std.sys.Host, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-cap-always-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let rdir = path_join(tmp.path(), "annotation-router")
+        assert !router_config_exists(rdir)
+        let live: Vec<OpenCodeSession> = [
+            OpenCodeSession { id: "ses_web", title: "Web", directory: "/tmp/web", updated_ms: 10 },
+            OpenCodeSession { id: "ses_app", title: "Notes Agent", directory: "/tmp/notes", updated_ms: 20 },
+            OpenCodeSession { id: "ses_term", title: "Repo", directory: "/tmp/repo", updated_ms: 30 },
+        ]
+        let site_ctx = RouteInput { app: "Safari", bundle_id: "com.apple.Safari", url: "https://www.example.com/docs" }
+        assert annot_persist_always_rule(rdir, site_ctx, "ses_web", "Web", "/Users/example")
+        assert router_config_exists(rdir)
+
+        let app_ctx = RouteInput { app: "Notes", bundle_id: "com.apple.Notes" }
+        assert annot_persist_always_rule(rdir, app_ctx, "ses_app", "Notes Agent", "/Users/example")
+
+        let term_ctx = RouteInput { app: "Ghostty", bundle_id: "com.mitchellh.ghostty", cwd: "/tmp/repo" }
+        assert annot_persist_always_rule(rdir, term_ctx, "ses_term", "Repo", "/Users/example")
+
+        let cfg = router_load_config(rdir)
+        assert cfg.send_captures
+        assert router_decide(cfg, site_ctx, live.view_of()) == RouterDecision.Deliver {
+            session: "ses_web", title: "Web", reason: RouterMatchReason.Site, via: "rule:site",
+        }
+        assert router_decide(cfg, app_ctx, live.view_of()) == RouterDecision.Deliver {
+            session: "ses_app", title: "Notes Agent", reason: RouterMatchReason.App, via: "rule:app",
+        }
+        let sub_term = RouteInput { app: "Ghostty", bundle_id: "com.mitchellh.ghostty", cwd: "/tmp/repo/src" }
+        assert router_decide(cfg, sub_term, live.view_of()) == RouterDecision.Deliver {
+            session: "ses_term", title: "Repo", reason: RouterMatchReason.Terminal, via: "rule:terminal",
+        }
+        assert !annot_persist_always_rule(rdir, RouteInput {}, "ses_web", "Web", "/Users/example")
+    }
+}
+
+test "terminal cwd extraction, site subpath priority, and folder-target resolution" {
+    let home = "/Users/dev"
+    assert router_extract_terminal_cwd(TerminalCwdQuery { bundle_id: "com.mitchellh.ghostty", app: "Ghostty", window_title: "~/code/proj — zsh — 120×40", home_dir: home.clone() }) == "/Users/dev/code/proj"
+    assert router_extract_terminal_cwd(TerminalCwdQuery { bundle_id: "com.apple.Terminal", app: "Terminal", window_title: "dev@host: ~/code/app/", home_dir: home.clone() }) == "/Users/dev/code/app"
+    assert router_extract_terminal_cwd(TerminalCwdQuery { bundle_id: "com.googlecode.iterm2", app: "iTerm2", window_title: "zsh - /opt/work/svc", home_dir: home.clone() }) == "/opt/work/svc"
+    assert router_extract_terminal_cwd(TerminalCwdQuery { bundle_id: "net.kovidgoyal.kitty", app: "kitty", window_title: "proj (~/code/proj)", home_dir: home.clone() }) == "/Users/dev/code/proj"
+    assert router_extract_terminal_cwd(TerminalCwdQuery { bundle_id: "com.apple.Terminal", app: "Terminal", window_title: "file://localhost/opt/work/svc", home_dir: home.clone() }) == "/opt/work/svc"
+    // Ignore bare /, ~, home dir, traversal, and non-terminal apps.
+    assert router_extract_terminal_cwd(TerminalCwdQuery { bundle_id: "com.apple.Terminal", app: "Terminal", window_title: "~", home_dir: home.clone() }) == ""
+    assert router_extract_terminal_cwd(TerminalCwdQuery { bundle_id: "com.apple.Terminal", app: "Terminal", window_title: "/Users/dev", home_dir: home.clone() }) == ""
+    assert router_extract_terminal_cwd(TerminalCwdQuery { bundle_id: "com.apple.Terminal", app: "Terminal", window_title: "/", home_dir: home.clone() }) == ""
+    assert router_extract_terminal_cwd(TerminalCwdQuery { bundle_id: "com.apple.Terminal", app: "Terminal", window_title: "~/code/../secret", home_dir: home.clone() }) == ""
+    assert router_extract_terminal_cwd(TerminalCwdQuery { bundle_id: "com.apple.Safari", app: "Safari", window_title: "~/code/proj", home_dir: home.clone() }) == ""
+
+    let tgt = AnnotationTarget {
+        mode: "window",
+        app: "Ghostty",
+        title: "~/code/proj/pkg — zsh",
+        bundle_id: "com.mitchellh.ghostty",
+        frame: TargetFrame { x: 0.0, y: 0.0, width: 1280.0, height: 720.0, scale: 1.0 },
+        url: "",
+    }
+    let ctx = router_context_from_target_with_home(tgt, "", home)
+    assert ctx.cwd == "/Users/dev/code/proj/pkg"
+    assert router_scope_label(ctx, home) == "pkg"
+
+    let live: Vec<OpenCodeSession> = [
+        OpenCodeSession { id: "ses_old", title: "Old", directory: "/Users/dev/code/proj", updated_ms: 10 },
+        OpenCodeSession { id: "ses_new", title: "New", directory: "/Users/dev/code/proj", updated_ms: 50 },
+        OpenCodeSession { id: "ses_sub", title: "Sub", directory: "/Users/dev/code/proj/sub", updated_ms: 99 },
+        OpenCodeSession { id: "ses_gh", title: "GH Root", directory: "/Users/dev/gh", updated_ms: 5 },
+    ]
+    let cfg = RouterConfig {
+        sites: [
+            RouterRule { pattern: "https://github.com", session: "ses_gh" },
+            RouterRule { pattern: "https://github.com/org/proj", session: "/Users/dev/code/proj" },
+        ],
+    }
+    // Subpath beats host; folder target resolves to newest exact-match live session (ses_new, not ses_old or ses_sub).
+    let gh_sub = RouteInput { url: "https://github.com/org/proj/issues/42" }
+    assert router_decide(cfg, gh_sub, live.view_of()) == RouterDecision.Deliver {
+        session: "ses_new", title: "New", reason: RouterMatchReason.Site, via: "rule:site",
+    }
+    let gh_other = RouteInput { url: "https://github.com/org/other" }
+    assert router_decide(cfg, gh_other, live.view_of()) == RouterDecision.Deliver {
+        session: "ses_gh", title: "GH Root", reason: RouterMatchReason.Site, via: "rule:site",
+    }
+    // Terminal cwd matches live session directory via smart routing.
+    assert router_decide(RouterConfig { smart_routing: true }, ctx, live.view_of()) is .Deliver
+
+    // Windows terminal app IDs, drive letters, file:///C:/ URIs, colon splitting, and folder rules.
+    let whome = "C:\\home\\example"
+    assert router_extract_terminal_cwd(TerminalCwdQuery { bundle_id: "WindowsTerminal.exe", app: "Windows Terminal", window_title: "C:\\code\\proj", home_dir: whome.clone() }) == "C:\\code\\proj"
+    assert router_extract_terminal_cwd(TerminalCwdQuery { bundle_id: "pwsh.exe", app: "PowerShell", window_title: "Administrator: C:\\code\\proj\\", home_dir: whome.clone() }) == "C:\\code\\proj"
+    assert router_extract_terminal_cwd(TerminalCwdQuery { bundle_id: "cmd.exe", app: "Command Prompt", window_title: "proj (C:\\code\\proj)", home_dir: whome.clone() }) == "C:\\code\\proj"
+    assert router_extract_terminal_cwd(TerminalCwdQuery { bundle_id: "WindowsTerminal.exe", app: "", window_title: "file:///C:/code/my%20proj", home_dir: whome.clone() }) == "C:/code/my proj"
+    assert router_extract_terminal_cwd(TerminalCwdQuery { bundle_id: "mintty.exe", app: "Git Bash", window_title: "~\\code\\proj", home_dir: whome.clone() }) == "C:\\home\\example\\code\\proj"
+    assert router_extract_terminal_cwd(TerminalCwdQuery { bundle_id: "pwsh.exe", app: "", window_title: "C:\\", home_dir: whome.clone() }) == ""
+    assert router_extract_terminal_cwd(TerminalCwdQuery { bundle_id: "pwsh.exe", app: "", window_title: "C:\\code\\..\\secret", home_dir: whome.clone() }) == ""
+    assert router_extract_terminal_cwd(TerminalCwdQuery { bundle_id: "pwsh.exe", app: "", window_title: "C:\\home\\example", home_dir: whome.clone() }) == ""
+    assert router_extract_terminal_cwd(TerminalCwdQuery { bundle_id: "pwsh.exe", app: "", window_title: "C:/home/example", home_dir: whome.clone() }) == ""
+    let wlive: Vec<OpenCodeSession> = [
+        OpenCodeSession { id: "ses_win", title: "Win", directory: "C:\\code\\proj", updated_ms: 40 },
+    ]
+    let wcfg = RouterConfig {
+        sites: [RouterRule { pattern: "https://github.com/org/proj", session: "c:/code/proj/" }],
+    }
+    assert router_decide(wcfg, gh_sub, wlive.view_of()) == RouterDecision.Deliver {
+        session: "ses_win", title: "Win", reason: RouterMatchReason.Site, via: "rule:site",
+    }
+}
+test "smart rule scoping: shared hosts, localhost, ports, terminal, apps, and visible windows" {
+    let home = "/Users/example"
+    let none_apps: Vec<RouterAppOption> = []
+
+    // Two-segment shared forge defaults to org/repo, offers whole site + browser app.
+    let gh_ctx = RouteInput {
+        app: "Brave Browser", bundle_id: "com.brave.Browser",
+        url: "https://www.github.com/acme/web-app/pull/42?tab=files",
+    }
+    let gh = router_rule_scopes(gh_ctx, none_apps.view_of(), home)
+    assert gh.len() == 3
+    assert gh[0].kind is .Site && gh[0].key == "github.com/acme/web-app" && gh[0].detail == "This page and pages under it" && gh[0].is_default
+    assert gh[1].kind is .Site && gh[1].key == "github.com" && gh[1].detail == "The whole site" && !gh[1].is_default
+    assert gh[2].kind is .App && gh[2].key == "com.brave.Browser" && gh[2].label == "Brave Browser" && gh[2].detail == "Any window of this app" && !gh[2].is_default
+    assert router_scope_label(gh_ctx, home) == "github.com/acme/web-app"
+    assert router_scope_kind_slug(gh_ctx, home) == "site"
+
+    // One-segment shared host: 2-seg for design|file|board|document|d|channels, else 1-seg with trailing slash.
+    let fig = router_rule_scopes(RouteInput { url: "https://figma.com/design/abc123/App" }, none_apps.view_of(), home)
+    assert fig.len() == 2 && fig[0].key == "figma.com/design/abc123" && fig[0].is_default
+    let lin = router_rule_scopes(RouteInput { url: "https://linear.app/acme/issue/ENG-1" }, none_apps.view_of(), home)
+    assert lin.len() == 2 && lin[0].key == "linear.app/acme/" && lin[0].is_default
+    let disc = router_rule_scopes(RouteInput { url: "https://discord.com/channels/111/222" }, none_apps.view_of(), home)
+    assert disc[0].key == "discord.com/channels/111"
+
+    // Regular site: subpath + whole site; root has whole site only.
+    let docs = router_rule_scopes(RouteInput { url: "https://www.example.com/docs/intro#top" }, none_apps.view_of(), home)
+    assert docs.len() == 2 && docs[0].key == "example.com/docs/" && docs[0].is_default && docs[1].key == "example.com" && !docs[1].is_default
+    let root = router_rule_scopes(RouteInput { url: "https://status.example.com:443/" }, none_apps.view_of(), home)
+    assert root.len() == 1 && root[0].key == "status.example.com" && root[0].is_default
+
+    // *.localhost keeps bare hostname on any port (no subpath).
+    let dev = router_rule_scopes(RouteInput { url: "http://hex.localhost:4321/board/motion#top" }, none_apps.view_of(), home)
+    assert dev.len() == 1 && dev[0].key == "hex.localhost" && dev[0].detail == "This site, on any port" && dev[0].is_default
+
+    // Plain loopback, IPv4, IPv6, and non-default ports preserve :port; default :80/:443 omitted.
+    let lh = router_rule_scopes(RouteInput { url: "http://localhost:4325/hex/annotate/" }, none_apps.view_of(), home)
+    assert lh.len() == 2 && lh[0].key == "localhost:4325/hex/" && lh[1].key == "localhost:4325"
+    let ip4 = router_rule_scopes(RouteInput { url: "http://127.0.0.1:5295/" }, none_apps.view_of(), home)
+    assert ip4.len() == 1 && ip4[0].key == "127.0.0.1:5295"
+    let ip6 = router_rule_scopes(RouteInput { url: "http://[::1]:8080/tasks" }, none_apps.view_of(), home)
+    assert ip6.len() == 2 && ip6[0].key == "[::1]:8080/tasks/" && ip6[1].key == "[::1]:8080"
+    let lh80 = router_rule_scopes(RouteInput { url: "http://localhost:80/" }, none_apps.view_of(), home)
+    assert lh80.len() == 1 && lh80[0].key == "localhost"
+    let p8443 = router_rule_scopes(RouteInput { url: "https://example.com:8443/" }, none_apps.view_of(), home)
+    assert p8443.len() == 1 && p8443[0].key == "example.com:8443"
+
+    // Non-http browser internal URL falls back to browser app.
+    let internal = router_rule_scopes(RouteInput { app: "Safari", bundle_id: "com.apple.Safari", url: "chrome://settings" }, none_apps.view_of(), home)
+    assert internal.len() == 1 && internal[0].kind is .App && internal[0].key == "com.apple.Safari" && internal[0].is_default
+
+    // Terminal folder shortens home and includes terminal app; /, ~, and home fall back to app.
+    let term = router_rule_scopes(RouteInput { app: "Ghostty", bundle_id: "com.mitchellh.ghostty", cwd: "/Users/example/code/web-app" }, none_apps.view_of(), home)
+    assert term.len() == 2
+    assert term[0].kind is .Terminal && term[0].key == "/Users/example/code/web-app" && term[0].label == "~/code/web-app" && term[0].is_default
+    assert term[1].kind is .App && term[1].label == "Ghostty" && !term[1].is_default
+    assert router_scope_kind_slug(RouteInput { cwd: "/Users/example/code/web-app" }, home) == "folder"
+    let home_ctx = RouteInput { app: "Ghostty", bundle_id: "com.mitchellh.ghostty", cwd: "/Users/example" }
+    let term_home = router_rule_scopes(home_ctx, none_apps.view_of(), home)
+    assert term_home.len() == 1 && term_home[0].kind is .App && term_home[0].is_default
+    assert router_scope_label(home_ctx, home) == "Ghostty"
+    assert router_scope_kind_slug(home_ctx, home) == "app"
+    let home_cfg = RouterConfig {}
+    router_learn_choice_with_home(mut home_cfg, home_ctx, "ses_1", "Shell", true, home)
+    assert home_cfg.terminals.len() == 0
+    assert home_cfg.apps.len() == 1 && home_cfg.apps[0].pattern == term_home[0].key && home_cfg.apps[0].session == "ses_1"
+    assert !rm_is_valid_terminal_folder("~", "")
+    assert !rm_is_valid_terminal_folder("/", "")
+    let term_root = router_rule_scopes(RouteInput { app: "Ghostty", bundle_id: "com.mitchellh.ghostty", cwd: "/" }, none_apps.view_of(), home)
+    assert term_root.len() == 1 && term_root[0].kind is .App && term_root[0].is_default
+    assert router_shorten_home("/Users/example", home) == "~"
+    assert router_shorten_home("/Users/example2/x", home) == "/Users/example2/x"
+
+    // Visible window TSV parsing filters small/system/Hex/Finder-desktop windows and dedups.
+    let win_tsv = "1\t10\t0\t0\t800\t600\tBrave Browser\tPR\n2\t11\t0\t0\t80\t600\tTiny\tX\n3\t12\t0\t0\t800\t600\tBlood Hex Dev\tHUD\n4\t13\t0\t0\t800\t600\tWindow Server\t\n5\t14\t0\t0\t1440\t900\tFinder\tDesktop\n6\t15\t0\t0\t600\t400\tFinder\tDownloads\n7\t16\t0\t0\t700\t500\tTerminal\tzsh\n8\t17\t0\t0\t700\t500\tterminal\tzsh2\n9\t18\t0\t0\t700\t500\tNotes\tTodo\n10\t19\t0\t0\t700\t500\tPreview\tDoc\n"
+    let vis = router_parse_visible_apps_tsv(win_tsv, 8u64)
+    assert vis.len() == 5
+    assert vis[0].app == "Brave Browser" && vis[1].app == "Finder" && vis[2].app == "Terminal" && vis[3].app == "Notes" && vis[4].app == "Preview"
+
+    // Other visible apps exclude primary app, cap at 3, and cap total scopes at 6.
+    let with_others = router_rule_scopes(gh_ctx, vis.view_of(), home)
+    assert with_others.len() == 6
+    assert with_others[3].label == "Finder" && with_others[3].detail == "Other visible app · any window" && !with_others[3].is_default
+    assert with_others[4].label == "Terminal" && with_others[5].label == "Notes"
+
+    // Destinations: session + optional valid non-root absolute project folder.
+    let dests = router_rule_dests(RouterDestInput { session_id: "ses_1", session_title: "Fix layout", session_dir: "/Users/example/code/web-app", home_dir: home.clone() })
+    assert dests.len() == 2
+    assert dests[0].kind is .Session && dests[0].target == "ses_1" && dests[0].label == "Fix layout" && dests[0].detail == "This session, always" && dests[0].is_default
+    assert dests[1].kind is .Project && dests[1].target == "/Users/example/code/web-app" && dests[1].label == "web-app" && dests[1].detail == "Newest session in ~/code/web-app" && !dests[1].is_default
+    assert router_rule_dests(RouterDestInput { session_id: "ses_1", session_dir: "/", home_dir: home.clone() }).len() == 1
+    assert router_rule_dests(RouterDestInput { session_id: "ses_1", session_dir: "relative/dir", home_dir: home.clone() }).len() == 1
+}
+
+test "port-qualified site matching, explicit rule save/remove, matched-rule selection, and sent TSV" {
+    let live: Vec<OpenCodeSession> = [
+        OpenCodeSession { id: "ses_a", title: "App A", directory: "/Users/example/code/a", updated_ms: 10 },
+        OpenCodeSession { id: "ses_b", title: "App B", directory: "/Users/example/code/b", updated_ms: 20 },
+        OpenCodeSession { id: "ses_c", title: "Any Port", directory: "/Users/example/code/c", updated_ms: 30 },
+    ]
+    let lv = live.view_of()
+    assert router_normalize_site_pattern("http://localhost:4325/hex/") == "localhost:4325/hex"
+    assert router_normalize_site_pattern("http://localhost:80/hex/") == "localhost/hex"
+    assert router_normalize_site_pattern("https://www.example.com:443/docs") == "example.com/docs"
+    assert router_normalize_site_pattern("https://example.com:8443/docs") == "example.com:8443/docs"
+    assert router_normalize_site_pattern("http://[::1]:8080/tasks/") == "[::1]:8080/tasks"
+
+    let cfg = RouterConfig {}
+    assert router_save_explicit_rule(mut cfg, .Site, "localhost:4325", "ses_a", "App A")
+    assert router_save_explicit_rule(mut cfg, .Site, "127.0.0.1:5295", "ses_b", "App B")
+    assert router_save_explicit_rule(mut cfg, .Site, "[::1]:8080/tasks/", "ses_a", "App A")
+    assert router_save_explicit_rule(mut cfg, .Site, "hex.localhost", "ses_c", "Any Port")
+    assert router_save_explicit_rule(mut cfg, .Site, "example.com", "ses_c", "Any Port")
+    assert router_save_explicit_rule(mut cfg, .Site, "example.com:8443", "ses_b", "App B")
+
+    assert router_decide(cfg, RouteInput { url: "http://localhost:4325/x" }, lv) == .Deliver { session: "ses_a", title: "App A", reason: .Site, via: "rule:site" }
+    assert router_decide(cfg, RouteInput { url: "http://localhost:9999/x" }, lv) is .Ask
+    assert router_decide(cfg, RouteInput { url: "http://localhost/" }, lv) is .Ask
+    assert router_decide(cfg, RouteInput { url: "http://127.0.0.1:5295/" }, lv) == .Deliver { session: "ses_b", title: "App B", reason: .Site, via: "rule:site" }
+    assert router_decide(cfg, RouteInput { url: "http://127.0.0.1:5296/" }, lv) is .Ask
+    assert router_decide(cfg, RouteInput { url: "http://[::1]:8080/tasks/4" }, lv) == .Deliver { session: "ses_a", title: "App A", reason: .Site, via: "rule:site" }
+    assert router_decide(cfg, RouteInput { url: "http://[::1]:9090/tasks/4" }, lv) is .Ask
+    assert router_decide(cfg, RouteInput { url: "http://hex.localhost:1355/board" }, lv) == .Deliver { session: "ses_c", title: "Any Port", reason: .Site, via: "rule:site" }
+    assert router_decide(cfg, RouteInput { url: "https://example.com:8443/" }, lv) == .Deliver { session: "ses_b", title: "App B", reason: .Site, via: "rule:site" }
+    assert router_decide(cfg, RouteInput { url: "https://example.com:7777/" }, lv) == .Deliver { session: "ses_c", title: "Any Port", reason: .Site, via: "rule:site" }
+
+    // Upsert deduplicates normalized site patterns; remove deletes matching rule only.
+    assert router_save_explicit_rule(mut cfg, .Site, "[::1]:8080/tasks", "ses_b", "App B")
+    assert cfg.sites.len() == 6
+    assert router_remove_explicit_rule(mut cfg, .Site, "localhost:4325")
+    assert !router_remove_explicit_rule(mut cfg, .Site, "localhost:4325")
+    assert router_decide(cfg, RouteInput { url: "http://localhost:4325/x" }, lv) is .Ask
+
+    // Matched rule lookup skips smart-routing live-session fallback and scopes strictly to reason.
+    let smart_only = RouterConfig { smart_routing: true }
+    assert router_find_matched_rule(smart_only, RouteInput { cwd: "/Users/example/code/a/sub" }, lv, .Terminal) is .None
+    let smart_with_app = RouterConfig {
+        smart_routing: true,
+        apps: [RouterRule { pattern: "com.mitchellh.ghostty", session: "ses_b", title: "App B" }],
+    }
+    let ghostty_ctx = RouteInput { app: "Ghostty", bundle_id: "com.mitchellh.ghostty", cwd: "/Users/example/code/a/sub" }
+    assert router_decide(smart_with_app, ghostty_ctx, lv) == .Deliver { session: "ses_a", title: "App A", reason: .Terminal, via: "rule:terminal" }
+    assert router_find_matched_rule(smart_with_app, ghostty_ctx, lv, .Terminal) is .None
+    assert router_find_matched_rule(smart_with_app, ghostty_ctx, lv, .App) == .Some(RouterMatchedRule { kind: .App, pattern: "com.mitchellh.ghostty", target: "ses_b" })
+    assert router_find_matched_rule(smart_with_app, ghostty_ctx, lv, .Alias) is .None
+    assert router_find_matched_rule(smart_with_app, ghostty_ctx, lv, .LastPick) is .None
+    assert router_find_matched_rule(smart_with_app, ghostty_ctx, lv, .None) is .None
+    let proj_cfg = RouterConfig {
+        sites: [RouterRule { pattern: "github.com", session: "/Users/example/code/a" }],
+    }
+    let gh_ctx = RouteInput { app: "Safari", bundle_id: "com.apple.Safari", url: "https://github.com/acme/a/issues/1" }
+    let matched = router_find_matched_rule(proj_cfg, gh_ctx, lv, .Site)
+    assert matched == .Some(RouterMatchedRule { kind: .Site, pattern: "github.com", target: "/Users/example/code/a" })
+    let sent = AnnotSentState { active: true, session: "ses_a", session_dir: "/Users/example/code/a", title: "App A", always_saved: true }
+    let no_other: Vec<RouterAppOption> = []
+    aact_init_sent_options(mut sent, gh_ctx, no_other.view_of(), "/Users/example", matched, false)
+    assert sent.saved_scope_idx == 1u64 && sent.saved_dest_idx == 1u64
+    assert sent.saved_kind is .Site && sent.saved_pattern == "github.com"
+
+    // Broader suffix rule gets prepended so Always ✓ reveals which rule fired.
+    let suf_sent = AnnotSentState { active: true, session: "ses_a", session_dir: "/Users/example/code/a", title: "App A", always_saved: true }
+    aact_init_sent_options(mut suf_sent, RouteInput { url: "https://docs.example.com/x" }, no_other.view_of(), "/Users/example",
+                           .Some(RouterMatchedRule { kind: .Site, pattern: ".example.com", target: "ses_a" }), false)
+    assert suf_sent.saved_scope_idx == 0u64 && suf_sent.scopes[0].label == ".example.com"
+
+    // Action decode + TSV formatting (with scope_kind, #scope, #dest, and TSV-safe sanitization).
+    assert annot_decode_always_save(20_000u64, 3u64, 2u64) == .Some((0u64, 0u64))
+    assert annot_decode_always_save(20_009u64, 3u64, 2u64) == .Some((2u64, 1u64))
+    assert annot_decode_always_save(20_002u64, 3u64, 2u64) == .None
+    assert annot_decode_always_save(20_012u64, 3u64, 2u64) == .None
+    assert annot_decode_always_save(20_064u64, 16u64, 4u64) == .None
+    assert annot_decode_always_save(19_999u64, 16u64, 4u64) == .None
+
+    let stsv = annot_format_capsule_sent_tsv(sent, "github.com/acme/a", "site", 9000u64, 2u64)
+    assert stsv.starts_with("#meta\tscope=github.com/acme/a\tscope_kind=site\tundo_ms=9000\talways=2\tsaved_scope=1\tsaved_dest=1\n")
+    assert stsv.contains("#scope\tsite\tgithub.com/acme/a\tThis page and pages under it\t\t1\n")
+    assert stsv.contains("#scope\tsite\tgithub.com\tThe whole site\t\t0\n")
+    assert stsv.contains("#scope\tapp\tSafari\tAny window of this app\tcom.apple.Safari\t0\n")
+    assert stsv.contains("#dest\tsession\tApp A\tThis session, always\t1\n")
+    assert stsv.contains("#dest\tproject\ta\tNewest session in ~/code/a\t0\n")
+
+    let ktsv = annot_format_capsule_sessions_tsv_with_kind(lv, "ses_a", .Site, "github.com/acme/a", "site")
+    assert ktsv.starts_with("#meta\tscope=github.com/acme/a\tscope_kind=site\n")
+}

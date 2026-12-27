@@ -1,0 +1,361 @@
+/// The public names are also the stable preference values and asset basenames.
+namespace hex
+
+priv const APP_ICON_COUNT: u64 = 5
+
+priv fn app_icon_name(index: u64) -> str {
+    match index {
+        1 => "Garnet"
+        2 => "Capillary"
+        3 => "Eclipse"
+        4 => "Classic"
+        _ => "Ruby"
+    }
+}
+
+priv fn app_icon_slug(index: u64) -> str {
+    std.text.lower(app_icon_name(index))
+}
+
+priv fn app_icon_index(slug: str) -> u64 {
+    for i in 0..APP_ICON_COUNT {
+        if app_icon_slug(i) == slug { return i }
+    }
+    0
+}
+
+/// Window-local textures: opening History or General only needs the sidebar mark.
+/// Pay for the other four decodes once, when the shelf is actually shown.
+priv fn prepare_app_icons(mut st: HistoryUiState, mut sh: ui.Window) needs { ui.WindowHost, hex_host.StatusHost } {
+    st.icon_images.clear()
+    st.icons_loaded = false
+    st.gallery = IconGallery {}
+    for i in 0..APP_ICON_COUNT {
+        st.icon_images.push(if i == st.app_icon { host_load_app_icon(mut sh, app_icon_slug(i), ICON_PREVIEW_PX) } else { ui.ImageId.none() })
+    }
+    if st.tab is .AppIcon { load_icon_shelf(mut st, mut sh) }
+}
+
+priv fn load_icon_shelf(mut st: HistoryUiState, mut sh: ui.Window) needs { ui.WindowHost, hex_host.StatusHost } {
+    for i in 0..st.icon_images.len() {
+        if st.icon_images[i].is_none() {
+            st.icon_images[i] = host_load_app_icon(mut sh, app_icon_slug(i), ICON_PREVIEW_PX)
+        }
+    }
+    st.icons_loaded = true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sidebar_icon_rect(h: f32) -> ui.Rect {
+    ui.Rect.new(DS_NAV_INSET + DS_NAV_TILE_X - 4.0, h - DS_FOOTER_CY - DS_FOOTER_LINE - 52.0, 40.0, 40.0)
+}
+
+/// One strip with fixed hit targets. Thumbnails magnify in place.
+/// Companion-only `ImageInst.flags` bits 6 and 7 (`1<<6`, `1<<7`): pkg/ui reserves bit 2
+/// (`QUAD_OVERLAY`), bit 5 (`IMAGE_CLIP_INDEX`), bits 8..15 (`IMAGE_DRAW_BAND_MASK`, `0xFF00`),
+/// and bits 16..31 (the rounded-clip slot). `ImageInst.with_clip_ix` masks with `0xFFDF`, so
+/// bits 6 and 7 stay intact and never alias a draw band or clip slot.
+priv const IMAGE_ICON_PREVIEW: u32 = 64
+priv const IMAGE_ICON_THUMB: u32 = 128
+priv const ICON_PREVIEW_PX: u64 = 512
+priv const ICON_ART_PT: f32 = 240.0
+priv const THEME_ROW_H: f32 = 44.0
+
+/// Top y of the pill section (the hero stage) inside the scrolled Appearance pane.
+@budget(max_heap_allocs: 0)
+priv fn appearance_scope_top(st: HistoryUiState) -> f32 {
+    DS_HEADER_H - st.page_scroll
+}
+
+/// True while a live preview is scrolled into view: the stage with Live Words, the stage or any
+/// style row with the waveform (no idle 120 Hz ticks when Off or scrolled past).
+@budget(max_heap_allocs: 0)
+priv fn appearance_scope_visible(st: HistoryUiState, hud_visible: bool, live_preview: bool) -> bool {
+    if !hud_visible || !(st.tab is .AppIcon) { return false }
+    let top = appearance_scope_top(st)
+    let bottom = if live_preview {
+        top + appearance_stage_h(true)
+    } else {
+        appearance_pill_bottom(st.width, top, AppearancePillMode { visible: true, live_preview: false })
+    }
+    bottom > DS_PAGE_CLIP_Y
+}
+
+/// Scroll offset that brings the App Icon section label to the top of the Appearance pane.
+@budget(max_heap_allocs: 0)
+priv fn appearance_icon_scroll_for(pm: AppearancePillMode) -> f32 {
+    appearance_pill_bottom(DS_WINDOW_W, 0.0, pm) + DS_SECTION_GAP + THEME_ROW_H * 2.0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn icon_section_top(st: HistoryUiState, pm: AppearancePillMode) -> f32 {
+    let ar = appearance_row(st, pm)
+    ar.y + ar.h + DS_SECTION_GAP
+}
+
+/// Unscrolled bottom of the unified Appearance pane (pill section + Window + App Icon).
+@budget(max_heap_allocs: 0)
+priv fn appearance_content_bottom(st: HistoryUiState, pm: AppearancePillMode) -> f32 {
+    icon_tray_y(st, pm) + st.page_scroll + 94.0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn icon_center_y(st: HistoryUiState, pm: AppearancePillMode) -> f32 {
+    icon_section_top(st, pm) + 122.0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn icon_tray_y(st: HistoryUiState, pm: AppearancePillMode) -> f32 {
+    icon_center_y(st, pm) + 198.0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn icon_step(width: f32) -> f32 {
+    (width - 2.0 * DS_SPACE_2) / APP_ICON_COUNT.to_f32()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn icon_tray(st: HistoryUiState, pm: AppearancePillMode) -> ui.Rect {
+    let w = st.width
+    let width = min_f32(pane_content_w(w), 360.0)
+    let height = icon_step(width) + 2.0 * DS_SPACE_2
+    ui.Rect.new(pane_content_x(w) + (pane_content_w(w) - width) * 0.5, icon_tray_y(st, pm) - height * 0.5, width, height)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn icon_cell(st: HistoryUiState, pm: AppearancePillMode, i: u64) -> ui.Rect {
+    let tray = icon_tray(st, pm)
+    let step = icon_step(tray.w)
+    ui.Rect.new(tray.x + DS_SPACE_2 + step * i.to_f32(), tray.y, step, tray.h)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn icon_at(st: HistoryUiState, pm: AppearancePillMode, x: f32, y: f32) -> Option<u64> {
+    for i in 0..APP_ICON_COUNT {
+        let cell = icon_cell(st, pm, i)
+        if x >= cell.x && x < cell.x + cell.w && y >= cell.y && y < cell.y + cell.h { return .Some(i) }
+    }
+    .None
+}
+
+@budget(max_heap_allocs: 0)
+priv fn icon_arrow(st: HistoryUiState, pm: AppearancePillMode, forward: bool) -> ui.Rect {
+    let w = st.width
+    let stage_w = min_f32(pane_content_w(w), 544.0)
+    let stage_x = pane_content_x(w) + (pane_content_w(w) - stage_w) * 0.5
+    let x = if forward { stage_x + stage_w - 60.0 } else { stage_x + 16.0 }
+    ui.Rect.new(x, icon_center_y(st, pm) - 22.0, 44.0, 44.0)
+}
+
+/// The Window card sits one section gap below the pill section.
+@budget(max_heap_allocs: 0)
+priv fn theme_row(st: HistoryUiState, pm: AppearancePillMode) -> ui.Rect {
+    let y = appearance_pill_bottom(st.width, appearance_scope_top(st), pm) + DS_SECTION_GAP
+    ui.Rect.new(pane_content_x(st.width), y, pane_content_w(st.width), THEME_ROW_H)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn appearance_row(st: HistoryUiState, pm: AppearancePillMode) -> ui.Rect {
+    let tr = theme_row(st, pm)
+    ui.Rect.new(tr.x, tr.y + tr.h, tr.w, THEME_ROW_H)
+}
+
+/// Hover belongs only to the gallery. The sidebar, status item and stored
+/// preference always reflect app_icon, even during an interrupted transition.
+@derive(Copy)
+priv struct IconGallery {
+    shown: u64 = APP_ICON_COUNT
+    pitch: Spring = Spring {}
+    yaw: Spring = Spring {}
+    theme: Spring = Spring {}
+    appearance: Spring = Spring {}
+}
+
+@budget(max_heap_allocs: 0)
+priv fn step_gallery(mut st: HistoryUiState, pm: AppearancePillMode, dt: f32) -> bool {
+    if !(st.tab is .AppIcon) {
+        if st.gallery.shown != APP_ICON_COUNT { st.gallery = IconGallery {} }
+        return false
+    }
+    let next = st.app_icon
+    let theme: f32 = if st.blood_theme { 1.0 } else { 0.0 }
+    let app_t: f32 = st.theme_mode.index().to_f32()
+    let seeded = st.anim.seeded
+    let tray = icon_tray(st, pm)
+    let dx = (st.pointer.hover_x - (tray.x + tray.w * 0.5)) / 132.0
+    let dy = (st.pointer.hover_y - icon_center_y(st, pm)) / 132.0
+    let falloff = if st.pointer.pointer_inside { hex_dsp.f32_clamp(1.7 - dx*dx - dy*dy, 0.0, 1.0) } else { 0.0f32 }
+    let g = st.gallery
+    let first = g.shown == APP_ICON_COUNT
+    g.shown = next
+    let moving = false
+    if first || !seeded {
+        g.theme = Spring { x: theme, v: 0.0 }
+        g.appearance = Spring { x: app_t, v: 0.0 }
+    } else {
+        if g.theme.step(theme, DS_ANIM_THUMB_OMEGA, dt) { moving = true }
+        if g.appearance.step(app_t, DS_ANIM_THUMB_OMEGA, dt) { moving = true }
+    }
+    if g.yaw.step(dx * falloff * 0.27, 28.0, dt) { moving = true }
+    if g.pitch.step(dy * falloff * 0.22, 28.0, dt) { moving = true }
+    st.gallery = g
+    moving
+}
+
+priv fn theme_labels() -> Vec<str> {
+    ["Standard", "Blood"]
+}
+
+priv fn appearance_labels() -> Vec<str> {
+    ["Dark", "Light", "System"]
+}
+
+priv fn draw_theme_choice(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, pm: AppearancePillMode, clip: ui.Rect, pal: Palette) {
+    let ptr = page_pointer(st)
+    let row = theme_row(st, pm)
+    let arow = appearance_row(st, pm)
+    let card = ui.Rect.new(row.x, row.y, row.w, row.h + arow.h)
+    draw_section_label(mut fb, mut tb, card, clip, "Window", pal)
+    draw_group(mut fb, card, clip, pal)
+    draw_group_separators(mut fb, card, 2u64, row.h, clip, pal)
+    let labels = theme_labels()
+    let seg = row_segmented_rect(row, labels)
+    let hover: Option<u64> = if ptr.on(seg) is .Idle { .None } else { segment_at(seg, labels, ptr.hover_x, ptr.hover_y) }
+    draw_row_icon_text(mut fb, mut tb, row, seg.x - row.x - DS_ROW_PX * 2.0, clip, "paintpalette", "Theme", "", pal)
+    let seeded = st.anim.seeded && st.gallery.shown != APP_ICON_COUNT
+    let thumb = if seeded { st.gallery.theme.x } else if st.blood_theme { 1.0f32 } else { 0.0f32 }
+    draw_segmented(mut fb, mut tb, seg, clip, labels, thumb, .None, hover, pal.control_well, pal)
+    let alabels = appearance_labels()
+    let aseg = row_segmented_rect(arow, alabels)
+    let ahover: Option<u64> = if ptr.on(aseg) is .Idle { .None } else { segment_at(aseg, alabels, ptr.hover_x, ptr.hover_y) }
+    draw_row_icon_text(mut fb, mut tb, arow, aseg.x - arow.x - DS_ROW_PX * 2.0, clip, "circle.lefthalf.filled", "Color mode", "", pal)
+    let athumb = if seeded { st.gallery.appearance.x } else { st.theme_mode.index().to_f32() }
+    draw_segmented(mut fb, mut tb, aseg, clip, alabels, athumb, .None, ahover, pal.control_well, pal)
+}
+
+priv fn icon_click(st: HistoryUiState, pm: AppearancePillMode, x: f32, y: f32) -> HistoryUiAction {
+    if rect_contains(scope_preview_button_rect(st.width), x, y) { return .PreviewHud }
+    if !rect_contains(page_clip(st.width, st.height), x, y) { return .None }
+    let labels = theme_labels()
+    if segment_at(row_segmented_rect(theme_row(st, pm), labels), labels, x, y) is .Some(i) {
+        if (i == 1) != st.blood_theme { return .SetBloodTheme { enabled: i == 1 } }
+        return .None
+    }
+    let alabels = appearance_labels()
+    if segment_at(row_segmented_rect(appearance_row(st, pm), alabels), alabels, x, y) is .Some(i) {
+        let mode = ThemeMode.from_index(i)
+        if mode != st.theme_mode { return .SetThemeMode { mode } }
+        return .None
+    }
+    let sa = scope_hit_test_at(st.width, appearance_scope_top(st), pm, x, y)
+    if !(sa is .None) { return sa }
+    if rect_contains(icon_arrow(st, pm, false), x, y) { return icon_key(st.app_icon, 63234) }
+    if rect_contains(icon_arrow(st, pm, true), x, y) { return icon_key(st.app_icon, 63235) }
+    .None
+}
+
+priv fn icon_key(i: u64, key: i32) -> HistoryUiAction {
+    if key == 27 { return .Close }
+    if key == 13 || key == 32 { return .PreviewHud }
+    if key == 63234 || key == 63232 { return .SetAppIcon { index: (i + APP_ICON_COUNT - 1) % APP_ICON_COUNT } }
+    if key == 63235 || key == 63233 { return .SetAppIcon { index: (i + 1) % APP_ICON_COUNT } }
+    .None
+}
+
+priv fn draw_app_mark(mut fb: ui.engine.FrameBuffers, st: HistoryUiState, index: u64, r: ui.Rect, clip: ui.Rect) {
+    if index < st.icon_images.len() && !st.icon_images[index].is_none() {
+        fb.images.push(ui.engine.image_inst(r, clip, st.icon_images[index], IMAGE_ICON_THUMB, 1.0))
+    }
+}
+
+/// Use the source texture both for the mark and its reflection. The gallery
+/// shader interprets uv as the plane orientation, natural size and light phase.
+priv fn draw_studio_mark(mut fb: ui.engine.FrameBuffers, st: HistoryUiState, pm: AppearancePillMode, i: u64, alpha: f32, phase: f32, full: ui.Rect) {
+    if i >= st.icon_images.len() || st.icon_images[i].is_none() || alpha <= 0.001 { return }
+    let tray = icon_tray(st, pm)
+    let cy = icon_center_y(st, pm)
+    let cx = tray.x + tray.w * 0.5
+    let side = ICON_ART_PT
+    if !st.companion_shader_ready {
+        draw_app_mark(mut fb, st, i, ui.Rect.new(cx - side * 0.5, cy - side * 0.5, side, side), full)
+        return
+    }
+    let r = ui.Rect.new(cx - side * 0.93, cy - side * 0.6, side * 1.86, side * 1.2)
+    let img = ui.engine.image_inst(r, page_clip(st.width, st.height), st.icon_images[i], IMAGE_ICON_PREVIEW, alpha)
+    img.uv = std.simd.f32x4.from_array([st.gallery.yaw.x, st.gallery.pitch.x, side, phase])
+    fb.images.push(img)
+}
+
+priv fn draw_icon_arrow(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, pm: AppearancePillMode, forward: bool, full: ui.Rect, pal: Palette) {
+    let r = icon_arrow(st, pm, forward)
+    let hot = page_pointer(st).on(r)
+    let circle = ui.Rect.new(r.x + 7.0, r.y + 7.0, 30.0, 30.0)
+    let bg = if hot is .Idle { pal.group_bg } else if hot is .Hover { pal.row_hover } else { pal.control_thumb }
+    fill_rect(mut fb, circle, full, 15.0, bg)
+    let glyph = if forward { "chevron.right" } else { "chevron.left" }
+    let inset = if forward { 0.5f32 } else { -0.5f32 }
+    let ink = if hot is .Idle { pal.label_secondary } else { pal.label_primary }
+    push_symbol(mut fb, mut tb, ui.Rect.new(r.x + 13.0 + inset, r.y + 13.0, 18.0, 18.0), full, glyph, DS_FONT_BODY, ICON_WEIGHT_MEDIUM, ink)
+}
+
+/// All eight 512 px assets have a 412 px face. Offset its continuous corners
+/// by the surrounding gap so the selection and both tray ends share its centre.
+@budget(max_heap_allocs: 0)
+priv fn icon_frame_radius(frame: f32, face: f32) -> f32 {
+    face * 0.30 + (frame - face) * 0.5
+}
+
+priv fn draw_icon_tray(mut fb: ui.engine.FrameBuffers, st: HistoryUiState, pm: AppearancePillMode, full: ui.Rect, pal: Palette) {
+    let tray = icon_tray(st, pm)
+    let side = min_f32(62.0, icon_step(tray.w) * 0.96)
+    let face = side * 412.0 / ICON_PREVIEW_PX.to_f32()
+    let radius = icon_frame_radius(tray.h, face)
+    fb.quads.push(ui.engine.quad(tray, full, ui.engine.QUAD_RECT, ui.engine.QUAD_SQUIRCLE, radius, 0.75,
+        pal.group_bg, pal.group_border, 0.0, 0.0, 0.0, 1.0))
+    let cy = icon_tray_y(st, pm)
+    let hovered: Option<u64> = if st.pointer.pointer_inside { icon_at(st, pm, st.pointer.hover_x, st.pointer.hover_y) } else { .None }
+    for i in 0..APP_ICON_COUNT {
+        let r = icon_cell(st, pm, i)
+        let cx = r.x + r.w * 0.5
+        let is_sel = st.app_icon == i
+        let is_hov = hovered == .Some(i) && !is_sel
+        if is_sel || is_hov {
+            let outer = face + 2.0 * DS_SPACE_1
+            let ring = ui.Rect.new(cx - outer * 0.5, cy - outer * 0.5, outer, outer)
+            let ring_col = if is_sel { pal.label_secondary } else { pal.group_border }
+            fb.quads.push(ui.engine.quad(ring, full, ui.engine.QUAD_RECT, ui.engine.QUAD_SQUIRCLE,
+                icon_frame_radius(outer, face), if is_sel { 1.5 } else { 1.0 }, ui.Color.clear(), ring_col,
+                0.0, 0.0, 0.0, 1.0))
+        }
+        draw_app_mark(mut fb, st, i, ui.Rect.new(cx - side * 0.5, cy - side * 0.5, side, side), full)
+    }
+}
+
+priv fn draw_icon_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, snap: SettingsSnap, anim: CompanionAnim, preview_scope: DotScope, full: ui.Rect, pal: Palette) {
+    draw_pane_header(mut fb, mut tb, st.width, full, .AppIcon, pal)
+    let (btn_sym, btn_label) = if snap.preview_active { ("stop.fill", "Stop") } else { ("play.fill", "Preview") }
+    let pb = scope_preview_button_rect(st.width)
+    draw_push_button(mut fb, mut tb, pb, full, btn_sym, btn_label, ButtonTone.Plain, st.pointer.on(pb), pal)
+    let clip = page_clip(st.width, st.height)
+    let pm = appearance_pill_mode(snap)
+    draw_scope_section(mut fb, mut tb, st, snap, anim, preview_scope, appearance_scope_top(st), clip, pal)
+    draw_theme_choice(mut fb, mut tb, st, pm, clip, pal)
+    let i = st.app_icon
+    let x = pane_content_x(st.width)
+    let w = pane_content_w(st.width)
+    let sec = ui.Rect.new(x, icon_section_top(st, pm), w, 1.0)
+    draw_section_label(mut fb, mut tb, sec, clip, "App Icon", pal)
+    draw_studio_mark(mut fb, st, pm, i, 1.0, 1.0, clip)
+    draw_icon_arrow(mut fb, mut tb, st, pm, false, clip, pal)
+    draw_icon_arrow(mut fb, mut tb, st, pm, true, clip, pal)
+    push_text(mut fb, mut tb, text_line(x, icon_center_y(st, pm) + 138.0, w, DS_FONT_TITLE), clip, app_icon_name(i), DS_FONT_TITLE, ui.FACE_SEMIBOLD, TEXT_ALIGN_CENTER, pal.label_primary)
+    draw_icon_tray(mut fb, st, pm, clip, pal)
+    // The idle menu bar item is a template waveform, so only live status earns a footnote.
+    if st.status_note.len() > 0 {
+        push_text(mut fb, mut tb, text_line(x, icon_tray_y(st, pm) + 50.0, w, DS_FONT_SUB), clip, st.status_note, DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_CENTER, pal.label_tertiary)
+    }
+    if st.page_scroll > 0.0 {
+        let fade = ui.Rect.new(clip.x, clip.y, clip.w, 12.0)
+        fb.quads.push(ui.engine.gradient_quad(fade, clip, 0u32, 0.0, pal.page_bg, color_with_alpha(pal.page_bg, 0.0), true, 0.0, 0.0, 1.0))
+    }
+}

@@ -1,0 +1,401 @@
+/// Pure-Blood Meeting Capsule constants, text-metric cache, critically damped spring stage,
+/// and drag-to-corner throw/glide physics (matching native `meeting_capsule_anim.h`).
+/// Zero `hex_host` calls and zero `ui.WindowHost` requirements.
+namespace hex
+
+// --- Capsule kinds (matches native `hex_mac_meeting_capsule_update`) ----------------------------
+priv const MCAP_KIND_HIDDEN: u64 = 0
+priv const MCAP_KIND_RECORDING: u64 = 1
+priv const MCAP_KIND_OFFER: u64 = 2
+priv const MCAP_KIND_CALL_ENDED: u64 = 3
+priv const MCAP_KIND_REMINDER: u64 = 4
+priv const MCAP_KIND_SAVED: u64 = 5
+priv const MCAP_KIND_AUTO_REC: u64 = 6
+
+// --- Action tags (1:1 parity with `decode_meeting_capsule_tag` in `src/meeting/calendar.blood`) -
+priv const MCAP_TAG_RECORD: u64 = 1
+priv const MCAP_TAG_STOP: u64 = 2
+priv const MCAP_TAG_DISMISS: u64 = 3
+priv const MCAP_TAG_ALWAYS: u64 = 4
+priv const MCAP_TAG_NEVER: u64 = 5
+priv const MCAP_TAG_KEEP: u64 = 6
+priv const MCAP_TAG_OPEN: u64 = 7
+priv const MCAP_TAG_COPY: u64 = 8
+priv const MCAP_TAG_JOIN: u64 = 9
+priv const MCAP_TAG_PAUSE: u64 = 10
+priv const MCAP_TAG_MUTE: u64 = 11
+priv const MCAP_TAG_COPY_PROMPT: u64 = 13
+priv const MCAP_TAG_OFFER_MORE: u64 = 14
+priv const MCAP_TAG_OFFER_CANCEL: u64 = 15
+priv const MCAP_TAG_CORNER_BASE: u64 = 100
+
+// --- Flags (reuses `CAPSULE_FLAG_PAUSED`, `CAPSULE_FLAG_MIC_MUTED`, `CAP_FLAG_OFFER_*`) ---------
+priv const CAPSULE_FLAG_COPIED_MD: u64 = 4
+priv const CAPSULE_FLAG_COPIED_PROMPT: u64 = 8
+priv const CAPSULE_FLAG_SHOW_SWITCHES: u64 = 16
+priv const CAPSULE_FLAG_MASK: u64 = 31
+priv const CAPSULE_FLAG_OFFER_MASK: u64 = 96
+
+// --- Geometry (logical points; tight-fit live window with zero dead shadow margin) --------------
+priv const MCAP_RADIUS: f32 = 14.0
+priv const MCAP_PAD: f32 = 6.0
+priv const MCAP_ROW_PX: f32 = 10.0
+priv const MCAP_ROW_H: f32 = 32.0
+priv const MCAP_ROW_GAP: f32 = 2.0
+priv const MCAP_ROW_RADIUS: f32 = 8.0
+priv const MCAP_HEADER_H: f32 = 36.0
+priv const MCAP_BANNER_H: f32 = 44.0
+priv const MCAP_PANEL_W: f32 = 252.0
+priv const MCAP_REST_PL: f32 = 12.0
+priv const MCAP_REST_PX: f32 = 16.0
+priv const MCAP_METER_GAP: f32 = 6.0
+priv const MCAP_FIELD_REST_W: f32 = 78.0
+priv const MCAP_CLOSE_BOX: f32 = 28.0
+priv const MCAP_ICON_TILE: f32 = 26.0
+priv const MCAP_ICON_INSET: f32 = 9.0
+priv const MCAP_RING_SIZE: f32 = 32.0
+priv const MCAP_BODY_GAP: f32 = 12.0
+priv const MCAP_SCREEN_MARGIN: f32 = 12.0
+priv const MCAP_SAVED_H: f32 = 122.0
+priv const MCAP_SAVED_HDR_H: f32 = 42.0
+priv const MCAP_OFFER_BTN_H: f32 = 28.0
+priv const MCAP_OFFER_MORE_W: f32 = 34.0
+priv const MCAP_OFFER_GAP: f32 = 8.0
+priv const MCAP_OFFER_MARK_X: f32 = 10.0
+priv const MCAP_OFFER_MARK_SZ: f32 = 24.0
+priv const MCAP_OFFER_MARK_GAP: f32 = 8.0
+priv const MCAP_OFFER_GROUP_GAP: f32 = 16.0
+priv const MCAP_OFFER_PR: f32 = 8.0
+priv const MCAP_WAVE_PITCH: f32 = 2.6
+priv const MCAP_WAVE_PLATE_H: f32 = 26.0
+priv const MCAP_WAVE_COLS: u32 = 69
+priv const MCAP_WAVE_ROWS: u32 = 9
+priv const MCAP_WAVE_FLOOR: f32 = 0.001
+priv const MCAP_AUTO_STOP_GRACE_S: f32 = 30.0
+priv const MCAP_READY_STAY_S: f32 = 15.0
+priv const MCAP_DEMO_PAD: f32 = 24.0
+priv const MCAP_MAX_ROWS: u64 = 6
+priv const MCAP_ACTION_CAP: u64 = 32
+priv const MCAP_HALF_PI: f32 = 1.5707963267948966
+priv const MCAP_HOVER_EXIT_NS: u64 = 80_000_000
+priv const MCAP_TICK_FAST_NS: u64 = 8_000_000
+priv const MCAP_TICK_WAVE_NS: u64 = 16_000_000
+priv const MCAP_TICK_RING_NS: u64 = 33_000_000
+
+// --- Motion constants (matching native `meeting_capsule_anim.h`) --------------------------------
+priv const MCAP_OPEN_DUR: f32 = 0.28
+priv const MCAP_CLOSE_DUR: f32 = 0.24
+priv const MCAP_WIDTH_LEAD: f32 = 0.82
+priv const MCAP_ENTER_DUR: f32 = 0.20
+priv const MCAP_EXIT_DUR: f32 = 0.16
+priv const MCAP_REDUCED_DUR: f32 = 0.18
+priv const MCAP_OFFER_DUR: f32 = 0.30
+priv const MCAP_OFFER_REDUCED_DUR: f32 = 0.24
+priv const MCAP_STAGGER: f32 = 0.025
+priv const MCAP_UNCOVER: f32 = 32.0
+priv const MCAP_VEIL_MAX: f32 = 24.0
+priv const MCAP_VEIL_REACH: f32 = 0.035
+priv const MCAP_VEIL_EASE: f32 = 0.05
+priv const MCAP_RETARGET: f32 = 0.03
+priv const MCAP_MOMENTUM: f32 = 0.25
+priv const MCAP_GLIDE_DUR: f32 = 0.32
+priv const MCAP_GLIDE_SETTLED: f32 = 0.5
+priv const MCAP_VEL_WINDOW_NS: u64 = 80_000_000
+priv const MCAP_VEL_MIN_SPAN_NS: u64 = 8_000_000
+priv const MCAP_MAX_SPEED: f32 = 6000.0
+priv const MCAP_DECEL_K: f32 = 0.499
+priv const MCAP_THROW_SAMPLES: u64 = 16
+
+/// Optional shaped text widths (points) populated via `WindowHost.measure_text` by `capsule_win`.
+/// Zero entries fall back to deterministic `approx_text_w` estimates so pure tests need no host.
+@derive(Copy)
+priv struct CapsuleTextMetrics {
+    title_w: f32 = 0.0
+    subtitle_w: f32 = 0.0
+    rules_hint_w: f32 = 0.0
+    timer_w: f32 = 0.0
+    btn_record_w: f32 = 0.0
+    btn_not_now_w: f32 = 0.0
+    btn_cancel_w: f32 = 0.0
+    btn_never_w: f32 = 0.0
+    btn_always_w: f32 = 0.0
+    btn_stop_w: f32 = 0.0
+    btn_stop_now_w: f32 = 0.0
+    btn_stop_tx_w: f32 = 0.0
+    btn_keep_w: f32 = 0.0
+    btn_join_w: f32 = 0.0
+    btn_rec_banner_w: f32 = 0.0
+    scale_hint: f32 = 1.12
+}
+
+// --- Critically damped spring stage -------------------------------------------------------------
+
+@derive(Copy)
+priv struct CapTrack {
+    x: f32 = 0.0
+    v: f32 = 0.0
+    pull: f32 = 0.0
+    to: f32 = 0.0
+    ease: f32 = 0.0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mcap_track_at(x: f32) -> CapTrack {
+    CapTrack { x, v: 0.0, pull: x, to: x, ease: 0.0 }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mcap_spring_crit(x: f32, v: f32, target: f32, duration: f32, dt: f32) -> (f32, f32) {
+    if duration <= 1.0e-4 { return (target, 0.0) }
+    let w = SCOPE_TWO_PI / duration
+    let e = std.f32.exp(0.0 - w * dt)
+    let c1 = x - target
+    let c2 = v + w * c1
+    (target + (c1 + c2 * dt) * e, (c2 - w * (c1 + c2 * dt)) * e)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mcap_track_step(mut t: CapTrack, to: f32, duration: f32, dt: f32, rest: f32) -> bool {
+    if t.x == to && t.v == 0.0 {
+        t = mcap_track_at(to)
+        return false
+    }
+    if to != t.to {
+        let dur = if duration > 0.01 { duration } else { 0.01 }
+        let denom = MCAP_MOMENTUM * (SCOPE_TWO_PI / dur) * std.f32.abs(to - t.x)
+        let carried = if denom > 1.0e-6 { min_f32(std.f32.abs(t.v) / denom, 1.0) } else { 1.0 }
+        t.to = to
+        t.ease = MCAP_RETARGET * carried
+    }
+    let h = dt * 0.25
+    for _ in 0..4u64 {
+        t.pull = if t.ease < 1.0e-4 { to } else { to + (t.pull - to) * std.f32.exp(0.0 - h / t.ease) }
+        let (nx, nv) = mcap_spring_crit(t.x, t.v, t.pull, duration, h)
+        t.x = nx
+        t.v = nv
+    }
+    if std.f32.abs(t.x - to) < rest && std.f32.abs(t.v) < rest * 20.0 && std.f32.abs(t.pull - to) < rest {
+        t = mcap_track_at(to)
+    }
+    true
+}
+
+priv struct CapStage {
+    presence: CapTrack = CapTrack {}
+    w: CapTrack = CapTrack {}
+    h: CapTrack = CapTrack {}
+    radius: CapTrack = CapTrack {}
+    field_w: CapTrack = CapTrack {}
+    offer_t: CapTrack = CapTrack {}
+    rows: [CapTrack; 6] = [CapTrack {}; 6]
+    row_delay: [f32; 6] = [0.0; 6]
+    prev_rows: u64 = 0
+    veil_x: f32 = 0.0
+    veil_y: f32 = 0.0
+    initialized: bool = false
+    reduced: bool = false
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mcap_stage_snap(mut s: CapStage, w: f32, h: f32, r: f32, field_w: f32, presence: f32, vis_rows: u64, offer_rules: bool) {
+    s.presence = mcap_track_at(presence)
+    s.w = mcap_track_at(w)
+    s.h = mcap_track_at(h)
+    s.radius = mcap_track_at(r)
+    s.field_w = mcap_track_at(field_w)
+    s.offer_t = mcap_track_at(if offer_rules { 1.0 } else { 0.0 })
+    let vr = if vis_rows > MCAP_MAX_ROWS { MCAP_MAX_ROWS } else { vis_rows }
+    for i in 0..MCAP_MAX_ROWS {
+        s.rows[i] = mcap_track_at(if i < vr { 1.0 } else { 0.0 })
+        s.row_delay[i] = 0.0
+    }
+    s.prev_rows = vr
+    s.veil_x = 0.0
+    s.veil_y = 0.0
+    s.initialized = true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mcap_stage_step(
+    mut s: CapStage, raw_dt: f32, tw: f32, th: f32, tr: f32, tfield: f32,
+    tpres: f32, raw_rows: u64, offer_rules: bool, reduced: bool,
+) -> bool {
+    let vr = if raw_rows > MCAP_MAX_ROWS { MCAP_MAX_ROWS } else { raw_rows }
+    if !s.initialized { mcap_stage_snap(mut s, tw, th, tr, tfield, 0.0, vr, offer_rules) }
+    s.reduced = reduced
+    let dt = hex_dsp.f32_clamp(raw_dt, 0.0, 0.1)
+    let moving = false
+    let p_dur = if reduced { MCAP_REDUCED_DUR } else if tpres >= s.presence.x { MCAP_ENTER_DUR } else { MCAP_EXIT_DUR }
+    if mcap_track_step(mut s.presence, tpres, p_dur, dt, 0.01) { moving = true }
+    let ot: f32 = if offer_rules { 1.0 } else { 0.0 }
+    if reduced {
+        if s.w.x != tw || s.h.x != th || s.radius.x != tr || s.field_w.x != tfield { moving = true }
+        s.w = mcap_track_at(tw)
+        s.h = mcap_track_at(th)
+        s.radius = mcap_track_at(tr)
+        s.field_w = mcap_track_at(tfield)
+        for i in 0..MCAP_MAX_ROWS {
+            s.row_delay[i] = 0.0
+            let row = s.rows[i]
+            if mcap_track_step(mut row, if i < vr { 1.0 } else { 0.0 }, MCAP_REDUCED_DUR, dt, 0.01) { moving = true }
+            s.rows[i] = row
+        }
+        if mcap_track_step(mut s.offer_t, ot, MCAP_OFFER_REDUCED_DUR, dt, 0.002) { moving = true }
+        s.prev_rows = vr
+        s.veil_x = 0.0
+        s.veil_y = 0.0
+        return moving
+    }
+    let body_dur = if (tw * th) >= (s.w.x * s.h.x) { MCAP_OPEN_DUR } else { MCAP_CLOSE_DUR }
+    let w_dur = body_dur * MCAP_WIDTH_LEAD
+    if mcap_track_step(mut s.w, tw, w_dur, dt, 0.05) { moving = true }
+    if mcap_track_step(mut s.h, th, body_dur, dt, 0.05) { moving = true }
+    if mcap_track_step(mut s.radius, tr, body_dur, dt, 0.02) { moving = true }
+    if mcap_track_step(mut s.field_w, tfield, w_dur, dt, 0.05) { moving = true }
+    if vr != s.prev_rows {
+        if vr > s.prev_rows {
+            for i in s.prev_rows..vr {
+                if s.rows[i].x < 0.05 { s.row_delay[i] = (i - s.prev_rows).to_f32() * MCAP_STAGGER }
+            }
+        } else {
+            for i in vr..MCAP_MAX_ROWS { s.row_delay[i] = 0.0 }
+        }
+        s.prev_rows = vr
+    }
+    for i in 0..MCAP_MAX_ROWS {
+        let rt: f32 = if i < vr { 1.0 } else { 0.0 }
+        if rt > 0.5 && s.row_delay[i] > 0.0 {
+            s.row_delay[i] = hex_dsp.f32_max(0.0, s.row_delay[i] - dt)
+            moving = true
+            continue
+        }
+        let row = s.rows[i]
+        if mcap_track_step(mut row, rt, if rt > 0.5 { MCAP_ENTER_DUR } else { MCAP_EXIT_DUR }, dt, 0.01) { moving = true }
+        s.rows[i] = row
+    }
+    if mcap_track_step(mut s.offer_t, ot, MCAP_OFFER_DUR, dt, 0.002) { moving = true }
+    let rx = min_f32(min_f32(std.f32.abs(s.w.v) * MCAP_VEIL_REACH, MCAP_VEIL_MAX), hex_dsp.f32_max(s.w.x * 0.5, 0.0))
+    let ry = min_f32(min_f32(std.f32.abs(s.h.v) * MCAP_VEIL_REACH, MCAP_VEIL_MAX), hex_dsp.f32_max(s.h.x * 0.5, 0.0))
+    let ve = 1.0 - std.f32.exp(0.0 - dt / MCAP_VEIL_EASE)
+    let nx = s.veil_x + (rx - s.veil_x) * ve
+    let ny = s.veil_y + (ry - s.veil_y) * ve
+    s.veil_x = if rx == 0.0 && nx < 0.05 { 0.0 } else { nx }
+    s.veil_y = if ry == 0.0 && ny < 0.05 { 0.0 } else { ny }
+    if s.veil_x > 0.0 || s.veil_y > 0.0 { moving = true }
+    moving
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mcap_stage_row_alpha(s: CapStage, ord: u64, target_w: f32, near_h: f32, row_h: f32) -> f32 {
+    if ord >= MCAP_MAX_ROWS { return 0.0 }
+    let a = ui.clamp01(s.rows[ord].x)
+    if s.reduced { return a }
+    let ux = smoothstep_f32(0.0, 1.0, (s.w.x - (target_w - MCAP_UNCOVER)) / MCAP_UNCOVER)
+    let uy = smoothstep_f32(0.0, 1.0, (s.h.x - near_h) / hex_dsp.f32_max(row_h, 1.0))
+    a * ux * uy
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mcap_stage_offer_page(s: CapStage) -> (bool, f32) {
+    let split: f32 = if s.reduced { 0.5 } else { 0.69 }
+    let t = ui.clamp01(s.offer_t.x)
+    let rules = t > split
+    let raw = if rules { (t - split) / (1.0 - split) } else { (split - t) / split }
+    (rules, ui.clamp01(raw * 1.45))
+}
+
+// --- Drag velocity history & corner glide physics -----------------------------------------------
+
+@derive(Copy)
+priv struct CapThrowSample {
+    t_ns: u64 = 0
+    x: f32 = 0.0
+    y: f32 = 0.0
+}
+
+pub struct CapThrow {
+    priv ring: [CapThrowSample; 16] = [CapThrowSample {}; 16]
+    priv head: u64 = 0
+    priv count: u64 = 0
+    priv gliding: bool = false
+    priv x: f32 = 0.0
+    priv y: f32 = 0.0
+    priv vx: f32 = 0.0
+    priv vy: f32 = 0.0
+    priv tx: f32 = 0.0
+    priv ty: f32 = 0.0
+    priv target_corner: CapsuleCorner = CapsuleCorner.TopRight
+}
+
+@budget(max_heap_allocs: 0)
+pub fn CapThrow.sample(mut th: CapThrow, t_ns: u64, x: f32, y: f32) {
+    th.ring[th.head] = CapThrowSample { t_ns, x, y }
+    th.head = (th.head + 1) % MCAP_THROW_SAMPLES
+    if th.count < MCAP_THROW_SAMPLES { th.count += 1 }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn CapThrow.press(mut th: CapThrow, t_ns: u64, x: f32, y: f32) {
+    th.gliding = false
+    th.vx = 0.0
+    th.vy = 0.0
+    th.head = 0
+    th.count = 0
+    th.sample(t_ns, x, y)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn CapThrow.velocity(th: CapThrow) -> (f32, f32) {
+    if th.count < 2 { return (0.0, 0.0) }
+    let last_i = (th.head + MCAP_THROW_SAMPLES - 1) % MCAP_THROW_SAMPLES
+    let newest = th.ring[last_i]
+    let oldest = newest
+    for k in 1..th.count {
+        let s = th.ring[(last_i + MCAP_THROW_SAMPLES - k) % MCAP_THROW_SAMPLES]
+        if newest.t_ns < s.t_ns || newest.t_ns - s.t_ns > MCAP_VEL_WINDOW_NS { break }
+        oldest = s
+    }
+    if newest.t_ns <= oldest.t_ns || newest.t_ns - oldest.t_ns < MCAP_VEL_MIN_SPAN_NS { return (0.0, 0.0) }
+    let span = (newest.t_ns - oldest.t_ns).to_f32() / 1_000_000_000.0
+    let vx = (newest.x - oldest.x) / span
+    let vy = (newest.y - oldest.y) / span
+    let spd = std.f32.hypot(vx, vy)
+    if spd > MCAP_MAX_SPEED {
+        let sc = MCAP_MAX_SPEED / spd
+        (vx * sc, vy * sc)
+    } else { (vx, vy) }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn CapThrow.start_glide(mut th: CapThrow, x: f32, y: f32, vx: f32, vy: f32, tx: f32, ty: f32, corner: CapsuleCorner) {
+    th.gliding = true
+    th.x = x
+    th.y = y
+    th.vx = vx
+    th.vy = vy
+    th.tx = tx
+    th.ty = ty
+    th.target_corner = corner
+}
+
+@budget(max_heap_allocs: 0)
+pub fn CapThrow.step_glide(mut th: CapThrow, raw_dt: f32) -> bool {
+    if !th.gliding { return false }
+    let dt = hex_dsp.f32_clamp(raw_dt, 0.0, 0.1)
+    let (nx, nvx) = mcap_spring_crit(th.x, th.vx, th.tx, MCAP_GLIDE_DUR, dt)
+    let (ny, nvy) = mcap_spring_crit(th.y, th.vy, th.ty, MCAP_GLIDE_DUR, dt)
+    th.x = nx
+    th.vx = nvx
+    th.y = ny
+    th.vy = nvy
+    if std.f32.abs(th.x - th.tx) <= MCAP_GLIDE_SETTLED && std.f32.abs(th.y - th.ty) <= MCAP_GLIDE_SETTLED
+        && std.f32.abs(th.vx) <= MCAP_GLIDE_SETTLED * 10.0 && std.f32.abs(th.vy) <= MCAP_GLIDE_SETTLED * 10.0 {
+        th.x = th.tx
+        th.y = th.ty
+        th.vx = 0.0
+        th.vy = 0.0
+        th.gliding = false
+        return false
+    }
+    true
+}

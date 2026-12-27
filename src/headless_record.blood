@@ -1,0 +1,608 @@
+/// Deterministic zero-CUA offscreen Metal frame-sequence recorder (`--headless-record`).
+/// Steps HUD, Live Words, companion, and onboarding scenes at a fixed `dt = 1 / fps` inside one
+/// warm headless `ui.Window` and writes `frame_0000.png`... using 100% synthetic demo data.
+namespace hex
+
+priv const REC_NOW_MS: i64 = 1_765_735_200_000
+priv const REC_SHORT_PHRASE: str = "Ship the new audio pipeline before Friday"
+priv const REC_LONG_PHRASE: str = "Let's ship the new audio pipeline before Friday, schedule a quick design review with the team, and share the release notes after lunch."
+priv const REC_PROC_PHRASE: str = "Schedule design review with the team tomorrow"
+priv const REC_CTRL_PHRASE: str = "Keep recording while I walk through this"
+priv const REC_CTRL_EXTRA: str = "Keep recording while I walk through this change"
+
+priv fn rec_scene_list() -> Vec<str> {
+    [
+        "hud-lifecycle",
+        "hud-error",
+        "hud-scope",
+        "hud-motion:<slug>",
+        "hud-motion-grid",
+        "hud-heights",
+        "hud-words-short",
+        "hud-words-long",
+        "hud-words-processing",
+        "hud-words-controls",
+        "comp-sidebar",
+        "comp-find",
+        "comp-shortcuts",
+        "comp-appearance-preview",
+        "comp-appearance-waveform",
+        "comp-hotkey",
+        "comp-history",
+        "comp-app-icon",
+        "comp-meetings-live",
+        "pane-history-diff",
+        "onb-demo-melt",
+        "onb-sketch",
+        "onb-game-burn",
+        "onb-game-cert",
+        "onb-perm-grant",
+    ]
+}
+
+priv fn rec_default_frames(scene: str, fps: u64) -> u64 {
+    if scene == "pane-history-diff" { return 1 }
+    let secs: f32 = if scene == "hud-lifecycle" || scene.starts_with("hud-motion:") { 4.2 }
+    else if scene == "hud-error" { 3.8 }
+    else if scene == "hud-scope" { 3.8 }
+    else if scene == "hud-motion-grid" { 4.2 }
+    else if scene == "hud-heights" { 3.6 }
+    else if scene == "hud-words-short" { 4.6 }
+    else if scene == "hud-words-long" { 6.2 }
+    else if scene == "hud-words-processing" { 4.6 }
+    else if scene == "hud-words-controls" { 4.6 }
+    else if scene == "comp-sidebar" { 5.6 }
+    else if scene == "comp-find" { 5.2 }
+    else if scene == "comp-shortcuts" { 4.6 }
+    else if scene == "comp-appearance-preview" { 6.2 }
+    else if scene == "comp-appearance-waveform" { 4.8 }
+    else if scene == "comp-hotkey" { 5.4 }
+    else if scene == "comp-history" { 5.4 }
+    else if scene == "comp-app-icon" { 5.6 }
+    else if scene == "comp-meetings-live" { 4.2 }
+    else if scene == "onb-demo-melt" { 7.4 }
+    else if scene == "onb-sketch" { 6.4 }
+    else if scene == "onb-game-burn" { 5.6 }
+    else if scene == "onb-game-cert" { 6.8 }
+    else if scene == "onb-perm-grant" { 3.2 }
+    else { 4.0 }
+    let n = std.f32.floor(secs * fps.to_f32() + 0.5).to_u64()
+    if n == 0 { 1 } else { n }
+}
+
+priv fn rec_scene_size(scene: str) -> Option<(u64, u64)> {
+    if scene == "hud-lifecycle" || scene == "hud-scope" { return .Some((360, 140)) }
+    if scene.starts_with("hud-motion:") {
+        let slug = scene[11..scene.len()]
+        if HudMotionPreset.from_slug(slug) is .Some { return .Some((360, 140)) }
+        return .None
+    }
+    if scene == "hud-error" { return .Some((400, 168)) }
+    if scene == "hud-motion-grid" { return .Some((680, 444)) }
+    if scene == "hud-heights" { return .Some((560, 152)) }
+    if scene == "hud-words-short" || scene == "hud-words-long" || scene == "hud-words-processing" {
+        return .Some((520, 128))
+    }
+    if scene == "hud-words-controls" { return .Some((540, 136)) }
+    if scene == "comp-sidebar" || scene == "comp-find" || scene == "comp-shortcuts"
+        || scene == "comp-appearance-preview" || scene == "comp-appearance-waveform"
+        || scene == "comp-hotkey" || scene == "comp-history" || scene == "comp-app-icon"
+        || scene == "comp-meetings-live" || scene == "pane-history-diff" {
+        return .Some((DS_WINDOW_W.to_u64(), DS_WINDOW_H.to_u64()))
+    }
+    if scene == "onb-demo-melt" || scene == "onb-sketch" || scene == "onb-game-burn"
+        || scene == "onb-game-cert" || scene == "onb-perm-grant" {
+        return .Some((ONB_WINDOW_W.to_u64(), ONB_WINDOW_H.to_u64()))
+    }
+    .None
+}
+
+priv fn rec_frame_path(dir: str, idx: u64) -> str {
+    let name = "frame_"
+    if idx < 1000 { name.push("0") }
+    if idx < 100 { name.push("0") }
+    if idx < 10 { name.push("0") }
+    std.text.push_u64(mut name, idx)
+    name.push(".png")
+    path_join(dir, name)
+}
+
+priv fn rec_save_frame(mut sh: ui.Window, tb: [u8], dir: str, idx: u64) -> bool
+    needs { ui.WindowHost, std.sys.Stdio }
+{
+    let _ = sh.flush_offscreen(tb, ui.engine.FrameKind.Paint, false)
+    let path = rec_frame_path(dir, idx)
+    if !sh.screenshot(path) {
+        eprintln("error: screenshot failed for ${path}")
+        return false
+    }
+    true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rec_lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * ui.clamp01(t)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rec_ease(t: f32, t0: f32, t1: f32) -> f32 {
+    if t1 <= t0 { return 1.0 }
+    smoothstep_f32(t0, t1, t)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rec_speech(t: f32) -> f32 {
+    if t < 0.0 { return 0.03 }
+    hex_dsp.f32_clamp(demo_voice_level(t) * 1.06, 0.0, 1.0)
+}
+
+priv fn rec_words_prefix(phrase: str, t: f32, start_s: f32, word_s: f32) -> str {
+    if t < start_s { return "" }
+    let n = std.f32.floor((t - start_s) / word_s).to_u64() + 1
+    let words: u64 = 0
+    for i in 0..phrase.len() {
+        if phrase.byte(i) == ' ' {
+            words += 1
+            if words == n { return phrase[0..i].clone() }
+        }
+    }
+    phrase.clone()
+}
+
+priv fn rec_type_prefix(text: str, t: f32, start_s: f32, char_s: f32) -> str {
+    if t < start_s { return "" }
+    let n = std.f32.floor((t - start_s) / char_s).to_u64() + 1
+    if n >= text.len() { return text.clone() }
+    let end = text.floor_char_boundary(n)
+    text[0..end].clone()
+}
+
+priv fn rec_set_field(mut field: ui.TextField, mut blink: ui.FieldBlink, next: str) -> bool {
+    if field.value == next { return false }
+    field.set(next)
+    field.select(next.len(), next.len())
+    blink.wake()
+    true
+}
+
+/// Paints a restrained studio desktop backdrop using semantic `Palette` tokens so dark smoked-glass
+/// capsules, rim catchlights, and Gaussian drop shadows separate cleanly in both dark and light mode.
+priv fn rec_hud_backdrop(mut fb: ui.engine.FrameBuffers, w: f32, h: f32, light: bool, accent: ui.Color, accent_a: f32) {
+    let full = ui.Rect.new(0.0, 0.0, w, h)
+    if light {
+        let lp = Palette.light()
+        let top = lp.window_bg
+        let bot = color_lerp(lp.window_bg, lp.split_divider, 0.82)
+        fb.quads.push(ui.engine.gradient_quad(full, full, 0u32, 0.0, top, bot, true, 0.0, 0.0, 1.0))
+        fb.quads.push(ui.engine.glow_quad(w * 0.22, h * 0.05, w * 0.55, h * 0.85, full, 0u32, lp.accent, 0.5, 0.055))
+        fb.quads.push(ui.engine.glow_quad(w * 0.82, h * 0.95, w * 0.55, h * 0.85, full, 0u32, lp.garnet, 0.5, 0.045))
+        return
+    }
+    let pal = Palette.dark()
+    let top = color_lerp(pal.canvas_top, pal.control_thumb, 0.24)
+    let bot = color_lerp(pal.canvas_bottom, pal.control_thumb, 0.10)
+    fb.quads.push(ui.engine.gradient_quad(full, full, 0u32, 0.0, top, bot, true, 0.0, 0.0, 1.0))
+    fb.quads.push(ui.engine.glow_quad(w * 0.18, 0.0, w * 0.52, h * 0.85, full, 0u32, pal.pearl_base, 0.5, 0.065))
+    fb.quads.push(ui.engine.glow_quad(w * 0.84, h, w * 0.52, h * 0.85, full, 0u32, pal.agent_glow, 0.5, 0.065))
+    fb.quads.push(ui.engine.glow_quad(w * 0.5, h * 0.52, w * 0.42, h * 0.52, full, 0u32, accent, 0.46, accent_a))
+}
+
+/// Subtle synthetic pointer dot so hover, tilt, and click targets read clearly in headless loops.
+priv fn rec_draw_cursor(mut fb: ui.engine.FrameBuffers, full: ui.Rect, x: f32, y: f32, down: bool, alpha: f32) {
+    if alpha <= 0.01 { return }
+    let pal = Palette.dark()
+    let r: f32 = if down { 5.2 } else { 6.5 }
+    let box = ui.Rect.new(x - r, y - r, r * 2.0, r * 2.0)
+    let fill = color_with_alpha(if down { pal.pure_pearl } else { pal.pearl_core }, if down { 0.88 } else { 0.56 })
+    let rim = color_with_alpha(pal.pill_fill, 0.78)
+    fb.quads.push(ui.engine.quad(box, full, ui.engine.QUAD_RECT, ui.engine.QUAD_OVERLAY, r, 1.25, fill, rim, 4.0, 1.0, 0.42, alpha))
+}
+
+priv fn rec_step_scope_120(mut sc: DotScope, dt: f32, mode: HudMode, level: f32) {
+    let half = dt * 0.5
+    let _ = sc.step(half, mode, level)
+    let _ = sc.step(half, mode, level)
+}
+
+priv fn rec_lifecycle_sample(t: f32) -> (HudMode, f32) {
+    if t < 0.32 { return (.Hidden, 0.0) }
+    if t < 0.55 { return (.Listening, 0.04) }
+    if t < 2.45 { return (.Listening, rec_speech(t - 0.52)) }
+    if t < 3.50 { return (.Processing, 0.0) }
+    (.Hidden, 0.0)
+}
+
+priv fn rec_run_hud_pill(
+    mut sh: ui.Window, dir: str, scene: str, frames: u64, dt: f32,
+    w: f32, h: f32, style: ScopeStyle, light: bool,
+) -> bool needs { ui.WindowHost, std.sys.Stdio } {
+    let pal = Palette.dark()
+    let full = ui.Rect.new(0.0, 0.0, w, h)
+    let tb: Vec<u8> = []
+    let sc = DotScope.new(ScopeTuning.default())
+    let is_error = scene == "hud-error"
+    let is_scope = scene == "hud-scope"
+    if scene.starts_with("hud-motion:") {
+        let slug = scene[11..scene.len()]
+        if HudMotionPreset.from_slug(slug) is .Some(mp) { sc.motion_preset = mp }
+    }
+    if is_scope {
+        for _ in 0..40u64 { rec_step_scope_120(mut sc, dt, .Listening, 0.04) }
+    } else {
+        for _ in 0..20u64 { rec_step_scope_120(mut sc, dt, .Hidden, 0.0) }
+    }
+    for i in 0..frames {
+        let t = i.to_f32() * dt
+        let (mode, lvl) = if is_error {
+            if t < 0.28 { (HudMode.Hidden, 0.0f32) }
+            else if t < 1.48 { (HudMode.Listening, rec_speech(t - 0.25)) }
+            else if t < 3.08 { (HudMode.Error, 0.0f32) }
+            else { (HudMode.Hidden, 0.0f32) }
+        } else if is_scope {
+            if t < 2.35 { (HudMode.Listening, rec_speech(t + 0.06)) }
+            else if t < 3.35 { (HudMode.Processing, 0.0f32) }
+            else { (HudMode.Listening, 0.04f32) }
+        } else {
+            rec_lifecycle_sample(t)
+        }
+        rec_step_scope_120(mut sc, dt, mode, lvl)
+        let _ = sc.step_caption(dt, is_error && mode is .Error)
+        sh.core.fb.clear()
+        tb.clear()
+        let (glow_c, glow_a) = if mode is .Error {
+            (pal.coral_base, 0.11f32)
+        } else if mode is .Processing {
+            (pal.agent_glow, 0.09f32)
+        } else {
+            (pal.pill_rim, 0.10f32)
+        }
+        rec_hud_backdrop(mut sh.core.fb, w, h, light, glow_c, glow_a)
+        let scale_mul: f32 = if is_error { 1.48 } else { 1.88 }
+        let pose = sc.motion_pose()
+        let base_cy = if is_error { h * 0.64 } else { h * 0.50 }
+        let cy = base_cy + pose.dy * scale_mul
+        draw_hud_pill_ex(mut sh.core.fb, sc, style, pal, w * 0.5, cy, scale_mul, pose, 2.0, full, false, 0.0)
+        if is_error && sc.caption_alpha * pose.op > 0.01 {
+            let cap_a = ui.clamp01(sc.caption_alpha * pose.op)
+            let u = sc.uniforms(2.0)
+            let caption = "Microphone access required"
+            let toast_h: f32 = 28.0
+            let toast_w = hud_toast_width(caption, w)
+            let slide = (1.0 - cap_a) * 5.0
+            let toast_y = cy - sc.tuning.height_pt * scale_mul * 0.5 - 12.0 - toast_h + slide
+            let toast_r = ui.Rect.new((w - toast_w) * 0.5, toast_y, toast_w, toast_h)
+            let bd = color_lerp(pal.split_divider, pal.pill_rim_error, u.fail)
+            let tc = color_lerp(pal.label_primary, pal.coral_core, u.fail)
+            sh.core.fb.quads.push(ui.engine.quad(toast_r, full, ui.engine.QUAD_RECT, 0u32, toast_h * 0.5, 0.75, pal.pill_fill, bd, 10.0, 3.0, 0.36, cap_a))
+            push_text(mut sh.core.fb, mut tb, ui.Rect.new(toast_r.x + 14.0, text_top(toast_r.y, toast_r.h, DS_FONT_SUB), toast_r.w - 28.0, 17.0), toast_r, caption, DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_CENTER, color_with_alpha(tc, cap_a))
+        }
+        if !rec_save_frame(mut sh, tb.view_of(), dir, i) { return false }
+    }
+    true
+}
+
+priv fn rec_run_hud_motion_grid(
+    mut sh: ui.Window, dir: str, frames: u64, dt: f32, w: f32, h: f32, style: ScopeStyle,
+) -> bool needs { ui.WindowHost, std.sys.Stdio } {
+    let pal = Palette.dark()
+    let full = ui.Rect.new(0.0, 0.0, w, h)
+    let tb: Vec<u8> = []
+    let scopes: Vec<DotScope> = []
+    for k in 0..HUD_MOTION_COUNT {
+        let sc = DotScope.new(ScopeTuning.default())
+        sc.motion_preset = hud_motion_at(k)
+        for _ in 0..20u64 { rec_step_scope_120(mut sc, dt, .Hidden, 0.0) }
+        scopes.push(move sc)
+    }
+    let pad: f32 = 18.0
+    let gap: f32 = 10.0
+    let top_y: f32 = 48.0
+    let cw = (w - pad * 2.0 - gap * 2.0) / 3.0
+    let ch = (h - top_y - pad - gap * 3.0) / 4.0
+    for i in 0..frames {
+        let t = i.to_f32() * dt
+        let (mode, lvl) = rec_lifecycle_sample(t)
+        sh.core.fb.clear()
+        tb.clear()
+        rec_hud_backdrop(mut sh.core.fb, w, h, false, pal.pill_rim, 0.07)
+        push_text(mut sh.core.fb, mut tb, ui.Rect.new(pad, 15.0, 420.0, 20.0), full, "HUD Motion Presets · All 12 Synchronized", 13.5, ui.FACE_SEMIBOLD, TEXT_ALIGN_LEFT, pal.ink_primary)
+        let phase_lbl = if mode is .Hidden { if t < 1.0 { "HIDDEN" } else { "EXIT" } } else if mode is .Listening { "LISTENING" } else { "PROCESSING" }
+        push_text(mut sh.core.fb, mut tb, ui.Rect.new(w - pad - 140.0, 18.0, 140.0, 16.0), full, phase_lbl, 9.0, ui.FACE_TABULAR_MONO, TEXT_ALIGN_RIGHT, pal.ink_muted)
+        for k in 0..HUD_MOTION_COUNT {
+            rec_step_scope_120(mut scopes[k], dt, mode, lvl)
+            let col = k % 3
+            let row = k / 3
+            let tx = pad + col.to_f32() * (cw + gap)
+            let ty = top_y + row.to_f32() * (ch + gap)
+            let tile = ui.Rect.new(tx, ty, cw, ch)
+            let preset = hud_motion_at(k)
+            let in_ui = k == 0 || k == 1 || k == 11
+            let bd = if in_ui { pal.card_border_selected } else { pal.card_border }
+            sh.core.fb.quads.push(ui.engine.quad(tile, full, ui.engine.QUAD_RECT, ui.engine.QUAD_SQUIRCLE, 11.0, 0.75, pal.card_bg, bd, 8.0, 2.0, 0.22, 1.0))
+            let pose = scopes[k].motion_pose()
+            let q0 = sh.core.fb.quads.len()
+            let s0 = sh.core.fb.strokes.len()
+            let t0 = sh.core.fb.tris.len()
+            draw_hud_pill_ex(mut sh.core.fb, scopes[k], style, pal, tx + cw * 0.5, ty + ch * 0.43 + pose.dy * 1.18, 1.18, pose, 2.0, tile, false, 0.0)
+            scope_clip_emitted(mut sh.core.fb, q0, s0, t0, tile)
+            let tag = if k == 0 { "glass-sonar · UI: Caustic" }
+            else if k == 1 { "glass-melt · UI: Zip" }
+            else if k == 11 { "quiet · UI: Quiet" }
+            else { preset.slug() }
+            let ink = if in_ui { pal.ink_primary } else { pal.ink_muted }
+            push_text(mut sh.core.fb, mut tb, ui.Rect.new(tx + 8.0, ty + ch - 19.0, cw - 16.0, 13.0), tile, tag, 8.4, ui.FACE_TABULAR_MONO, TEXT_ALIGN_CENTER, ink)
+        }
+        if !rec_save_frame(mut sh, tb.view_of(), dir, i) { return false }
+    }
+    true
+}
+
+priv fn rec_run_hud_heights(
+    mut sh: ui.Window, dir: str, frames: u64, dt: f32, w: f32, h: f32, style: ScopeStyle, light: bool,
+) -> bool needs { ui.WindowHost, std.sys.Stdio } {
+    let pal = Palette.dark()
+    let lbl_pal = if light { Palette.light() } else { pal }
+    let full = ui.Rect.new(0.0, 0.0, w, h)
+    let tb: Vec<u8> = []
+    let heights: [f32; 3] = [26.0, 28.0, 30.0]
+    let labels: [str; 3] = ["26 PT · COMPACT", "28 PT · MEDIUM", "30 PT · TALL"]
+    let scopes: Vec<DotScope> = []
+    for k in 0..3u64 {
+        let tuning = ScopeTuning.default()
+        tuning.height_pt = heights[k]
+        let sc = DotScope.new(tuning)
+        for _ in 0..36u64 { rec_step_scope_120(mut sc, dt, .Listening, 0.04) }
+        scopes.push(move sc)
+    }
+    let col_w = w / 3.0
+    for i in 0..frames {
+        let t = i.to_f32() * dt
+        let (mode, lvl) = if t < 2.25 { (HudMode.Listening, rec_speech(t + 0.08)) }
+        else if t < 3.15 { (HudMode.Processing, 0.0f32) }
+        else { (HudMode.Listening, 0.04f32) }
+        sh.core.fb.clear()
+        tb.clear()
+        rec_hud_backdrop(mut sh.core.fb, w, h, light, pal.pill_rim, 0.09)
+        for k in 0..3u64 {
+            rec_step_scope_120(mut scopes[k], dt, mode, lvl)
+            let cx = col_w * (k.to_f32() + 0.5)
+            let pose = scopes[k].motion_pose()
+            draw_hud_pill_ex(mut sh.core.fb, scopes[k], style, pal, cx, h * 0.45 + pose.dy * 1.38, 1.38, pose, 2.0, full, false, 0.0)
+            push_text(mut sh.core.fb, mut tb, ui.Rect.new(cx - 80.0, h - 30.0, 160.0, 14.0), full, labels[k], 8.8, ui.FACE_TABULAR_MONO, TEXT_ALIGN_CENTER, lbl_pal.ink_muted)
+        }
+        if !rec_save_frame(mut sh, tb.view_of(), dir, i) { return false }
+    }
+    true
+}
+
+priv fn rec_run_hud_words(
+    mut sh: ui.Window, dir: str, scene: str, frames: u64, dt: f32,
+    w: f32, h: f32, light: bool, shader_ready: bool,
+) -> bool needs { ui.WindowHost, std.sys.Stdio } {
+    let pal = Palette.dark()
+    let full = ui.Rect.new(0.0, 0.0, w, h)
+    let tb: Vec<u8> = []
+    let sc = DotScope.new(ScopeTuning.default())
+    let cap = LiveCaptionState.new()
+    let orb = WrapOrbit {}
+    orb.launch()
+    let controls = HudPillControls {}
+    let optic_v: f32 = 0.0
+    let optic_fast: f32 = 0.0
+    let optic_slow: f32 = 0.0
+    let last_text = ""
+    let tucking = false
+    let tuck_from_w: f32 = LIVE_CAP_H
+    let tuck_w = Spring { x: LIVE_CAP_H, v: 0.0 }
+    let is_long = scene == "hud-words-long"
+    let is_proc = scene == "hud-words-processing"
+    let is_ctrl = scene == "hud-words-controls"
+    let max_cap_w: f32 = if is_long { 392.0 } else if is_ctrl { 380.0 } else { 420.0 }
+    let locked_clicked = false
+    for _ in 0..24u64 { rec_step_scope_120(mut sc, dt, .Listening, 0.05) }
+    for i in 0..frames {
+        let t = i.to_f32() * dt
+        let (mode, text, speaking) = if is_long {
+            if t < 0.45 { (HudMode.Listening, "", false) }
+            else if t < 4.95 { (HudMode.Listening, rec_words_prefix(REC_LONG_PHRASE, t, 0.45, 0.165), t < 4.35) }
+            else { (HudMode.Listening, "", false) }
+        } else if is_proc {
+            if t < 0.40 { (HudMode.Listening, "", false) }
+            else if t < 2.35 { (HudMode.Listening, rec_words_prefix(REC_PROC_PHRASE, t, 0.40, 0.21), t < 1.95) }
+            else if t < 3.65 { (HudMode.Processing, REC_PROC_PHRASE.clone(), false) }
+            else { (HudMode.Hidden, REC_PROC_PHRASE.clone(), false) }
+        } else if is_ctrl {
+            if t < 3.25 { (HudMode.Listening, rec_words_prefix(REC_CTRL_PHRASE, t, 0.15, 0.15), t < 1.55) }
+            else if t < 4.00 { (HudMode.Listening, REC_CTRL_EXTRA.clone(), t < 3.65) }
+            else { (HudMode.Hidden, REC_CTRL_EXTRA.clone(), false) }
+        } else {
+            if t < 0.55 { (HudMode.Listening, "", false) }
+            else if t < 3.30 { (HudMode.Listening, rec_words_prefix(REC_SHORT_PHRASE, t, 0.55, 0.23), t < 2.35) }
+            else { (HudMode.Listening, "", false) }
+        }
+        let lvl = if speaking { rec_speech(t) } else if mode is .Listening { 0.05 } else { 0.0 }
+        rec_step_scope_120(mut sc, dt, mode, lvl)
+        let want_cap = text.len() > 0 && !(mode is .Hidden)
+        let _ = sc.step_caption(dt, want_cap)
+        let (lv, _) = live_voice_reactivity(sc.t0.glow_fast, sc.v0.level)
+        optic_v = step_optic_voice(optic_v, lv, dt)
+        let optic_p = step_optic_syllable(mut optic_fast, mut optic_slow, lv, dt)
+        if text != last_text {
+            if last_text.len() == 0 { orb.launch() }
+            if text.len() == 0 {
+                if cap.words.len() > 0 && cap.capsule_w > LIVE_CAP_H + 0.25 {
+                    tucking = true
+                    tuck_from_w = cap.capsule_w
+                    tuck_w = Spring { x: cap.capsule_w, v: 0.0 }
+                } else {
+                    tucking = false
+                    cap.clear()
+                }
+            } else {
+                if tucking {
+                    tucking = false
+                    cap.clear()
+                }
+                cap.set_text_measured(sh.host_handle(), text)
+            }
+            last_text = move text
+        }
+        orb.step_words(dt, sc.input_level, cap.words.len() > 0 && !tucking)
+        if tucking {
+            let moving = tuck_w.step(LIVE_CAP_H, APPEARANCE_TUCK_OMEGA, dt)
+            cap.capsule_w = hex_dsp.f32_clamp(tuck_w.x, LIVE_CAP_H, max_cap_w)
+            if !moving || cap.capsule_w <= LIVE_CAP_H + 0.25 {
+                tucking = false
+                cap.clear()
+            }
+        } else {
+            let _ = cap.step(dt, max_cap_w)
+        }
+        let pose = sc.motion_pose()
+        let cy = h * 0.5 + (if mode is .Hidden { pose.dy } else { 0.0 })
+        let base_full = unified_orb_capsule_rect(cap, w * 0.5, cy, w, HudMotionPose {})
+        let gpose = unified_glass_pose(mode, base_full.w, pose)
+        let base = unified_orb_capsule_rect(cap, w * 0.5, cy, w, gpose)
+        let (px, py, pdown, palpha): (f32, f32, bool, f32) = if is_ctrl {
+            let left_x = base.x - 16.0
+            let right_x = base.x + base.w + 16.0
+            if t < 0.95 { (w * 0.5, h + 20.0, false, 0.0) }
+            else if t < 1.35 {
+                let k = rec_ease(t, 0.95, 1.35)
+                (rec_lerp(w * 0.62, w * 0.5, k), rec_lerp(h - 8.0, cy, k), false, k)
+            } else if t < 2.15 {
+                let k = rec_ease(t, 1.35, 1.75)
+                (rec_lerp(w * 0.5, left_x, k), cy, false, 1.0)
+            } else if t < 3.10 {
+                let k = rec_ease(t, 2.15, 2.60)
+                let down = t >= 2.78 && t < 2.92
+                (rec_lerp(left_x, right_x, k), cy, down, 1.0)
+            } else if t < 3.55 {
+                let k = rec_ease(t, 3.10, 3.55)
+                (rec_lerp(right_x, right_x + 36.0, k), rec_lerp(cy, h - 10.0, k), false, 1.0 - k)
+            } else { (w * 0.5, h + 30.0, false, 0.0) }
+        } else { (-100.0, -100.0, false, 0.0) }
+        if is_ctrl {
+            if t >= 2.80 && !locked_clicked {
+                locked_clicked = true
+                controls.guard_s = HUD_LOCK_GUARD_S
+            }
+            let imode = if mode is .Hidden { HudInteraction.Inactive }
+            else if locked_clicked { HudInteraction.HandsFree }
+            else { HudInteraction.Hold }
+            let _ = controls.step(dt, base, true, imode, px, py)
+        }
+        let main = controls.reveal.x > 0.0
+        let uni = if main { controls.glass } else { base }
+        let lane = if main { controls.lane(base) } else { base }
+        let pill_a = ui.clamp01(gpose.op * gpose.fill_k * (1.0 - 0.55 * gpose.soft_k))
+        sh.core.fb.clear()
+        tb.clear()
+        let (gc, ga) = if mode is .Processing { (pal.agent_glow, 0.09f32) } else { (pal.pill_rim, 0.10f32) }
+        rec_hud_backdrop(mut sh.core.fb, w, h, light, gc, ga)
+        if pill_a > 0.004 {
+            sh.core.fb.quads.push(ui.engine.quad(uni, full, ui.engine.QUAD_RECT, ui.engine.QUAD_SQUIRCLE, uni.h * 0.5, 0.0, color_with_alpha(pal.pill_fill, 0.88), ui.Color.clear(), 12.0, 4.0, 0.42, pill_a))
+            if shader_ready {
+                let (raw_body, onset, ang) = orb.glass_terms(base, optic_v, optic_p)
+                let body = if mode is .Processing {
+                    let ramp = smoothstep_f32(0.0, 0.14, sc.elapsed_s)
+                    let breath = (0.22 + 0.18 * (0.5 + 0.5 * std.f32.sin(sc.elapsed_s * 5.0))) * ramp
+                    hex_dsp.f32_max(raw_body, breath)
+                } else {
+                    raw_body
+                }
+                let rim = glass_material_orb(uni, full, LiveWordsRim.default().material(), body, onset, ang, orb.dock_t, 1.0, pill_a, pal)
+                if main { rim.fill = controls.light() }
+                sh.core.fb.quads.push(rim)
+            } else {
+                sh.core.fb.quads.push(ui.engine.quad(uni, full, ui.engine.QUAD_RECT, ui.engine.QUAD_SQUIRCLE, uni.h * 0.5, 0.75, ui.Color.clear(), pal.pill_rim_active, 0.0, 0.0, 0.0, pill_a))
+            }
+            if cap.words.len() > 0 {
+                let (cap_a, cphase) = if tucking {
+                    let span = hex_dsp.f32_max(tuck_from_w - LIVE_CAP_H, 1.0)
+                    let k = ui.clamp01((uni.w - LIVE_CAP_H) / span)
+                    (k * k * pill_a, CaptionPhase.Finishing)
+                } else if mode is .Processing || mode is .Hidden {
+                    (ui.clamp01(sc.caption_alpha * pill_a), CaptionPhase.Finishing)
+                } else {
+                    (ui.clamp01(sc.caption_alpha * pill_a), CaptionPhase.Active)
+                }
+                if cap_a > 0.01 && (!tucking || uni.w > LIVE_CAP_H + 4.0) {
+                    let wing = if main { controls.wing() } else { 0.0 }
+                    draw_live_words_in_lane(mut sh.core.fb, mut tb, cap, lane, cap_a, cphase, pal, 6u32, LIVE_CAP_PAD_X, wing)
+                }
+            }
+            if controls.reveal.x > 0.005 {
+                draw_hud_pill_controls(mut sh.core.fb, mut tb, controls, full, pal, true, shader_ready)
+            }
+        }
+        if is_ctrl { rec_draw_cursor(mut sh.core.fb, full, px, py, pdown, palpha) }
+        if !rec_save_frame(mut sh, tb.view_of(), dir, i) { return false }
+    }
+    true
+}
+
+priv fn cmd_headless_record(
+    out_dir: str,
+    scene: str,
+    req_frames: u64,
+    req_fps: u64,
+    style: ScopeStyle,
+    model_path: str,
+    hotkey: HotkeyBinding,
+    demo: CompanionDemo,
+) -> u8 needs { ui.WindowHost, hex_host.AsrHost, std.sys.Stdio, std.sys.Fs, hex_host.PasteHost, hex_host.StatusHost } {
+    if scene == "list" {
+        for s in rec_scene_list() { println(s) }
+        return 0u8
+    }
+    let .Some((w, h)) = rec_scene_size(scene) else {
+        eprintln("error: unknown --scene '${scene}' (pass --scene list)")
+        return 2u8
+    }
+    let fps = if req_fps == 0 { 60u64 } else { req_fps }
+    let frames = if req_frames == 0 { rec_default_frames(scene, fps) } else { req_frames }
+    try {
+        std.sys.Fs.make_dir_all(out_dir)?
+    } catch {
+        std.sys.IoError { .. } => {
+            eprintln("error: could not create output directory ${out_dir}")
+            return 1u8
+        }
+    }
+    let theme = if !scene.starts_with("hud-") && demo.light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
+    let sh = ui.Window.open(w.to_f32(), h.to_f32(), "Blood Hex Record", theme, ui.SurfaceMode.Headless {})
+    if !sh.is_open() {
+        let backend = if std.os.windows() { "D3D12" } else if std.os.linux() { "wgpu" } else { "Metal" }
+        eprintln("error: failed to open headless ${backend} surface")
+        return 1u8
+    }
+    defer { sh.close() }
+    let dt: f32 = 1.0 / fps.to_f32()
+    let m_lbl = path_basename(model_path)
+    let t0 = host_now_ns()
+    let ok = if scene.starts_with("hud-") {
+        let shader_ready = if sh.caps.has(ui.CAP_SHADER_RELOAD) {
+            load_hud_shader(mut sh, host_bundle_resources_dir() ?? "") && await_hud_shader(sh)
+        } else {
+            false
+        }
+        if scene == "hud-motion-grid" {
+            rec_run_hud_motion_grid(mut sh, out_dir, frames, dt, w.to_f32(), h.to_f32(), style)
+        } else if scene == "hud-heights" {
+            rec_run_hud_heights(mut sh, out_dir, frames, dt, w.to_f32(), h.to_f32(), style, demo.light)
+        } else if scene.starts_with("hud-words-") {
+            rec_run_hud_words(mut sh, out_dir, scene, frames, dt, w.to_f32(), h.to_f32(), demo.light, shader_ready)
+        } else {
+            rec_run_hud_pill(mut sh, out_dir, scene, frames, dt, w.to_f32(), h.to_f32(), style, demo.light)
+        }
+    } else if scene.starts_with("onb-") {
+        rec_run_onboarding(mut sh, out_dir, scene, frames, dt, w.to_f32(), h.to_f32(), style, hotkey, m_lbl, demo)
+    } else {
+        rec_run_companion(mut sh, out_dir, scene, frames, dt, w.to_f32(), h.to_f32(), style, hotkey, m_lbl, demo)
+    }
+    if !ok { return 1u8 }
+    let ms = (host_now_ns() - t0) / 1_000_000
+    println("recorded: ${scene} -> ${out_dir} (${frames} frames @ ${fps}fps, ${w}x${h}@2x, ${ms}ms)")
+    0u8
+}

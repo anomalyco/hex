@@ -1,0 +1,413 @@
+/// Pure-Blood HTTP API v6 request router, strict JSON control parser, semver comparator,
+/// and offline transcript JSON v1 formatters. Zero `hex_host` imports.
+namespace hex
+
+priv const LOCAL_API_VERSION: u64 = 6
+priv const TRANSCRIPT_CLI_VERSION: u64 = 1
+priv const lapi_default_limit: u64 = 50
+priv const lapi_max_limit: u64 = 500
+
+@derive(Eq, Show)
+priv enum LocalApiAction {
+    Respond { status: u64, content_type: str, body: str },
+    Ctl { line: str, raw_json: bool },
+    ListDictations { query: str, limit: u64 },
+    ListMeetings { limit: u64 },
+    TriggerCapture { mode_slug: str },
+    CheckUpdates,
+    Restart,
+}
+
+priv fn lapi_has_control(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 32u8 || b == 127u8 { return true }
+    }
+    false
+}
+
+priv fn lapi_has_space(s: str) -> bool {
+    for i in 0..s.len() {
+        if s.byte(i) == ' ' { return true }
+    }
+    false
+}
+
+priv fn lapi_obj_get(obj: std.json.Value, key: str) -> Option<std.json.Value> {
+    if obj is std.json.Value.Null { return .None }
+    try { .Some(obj.get(key)?) } catch { NotFound => .None }
+}
+
+priv fn lapi_obj_str(obj: std.json.Value, key: str) -> Option<str> {
+    match lapi_obj_get(obj, key) {
+        .Some(std.json.Value.Str { value }) => .Some(value.clone())
+        _ => .None
+    }
+}
+
+priv fn lapi_obj_scalar_str(obj: std.json.Value, key: str) -> Option<str> {
+    match lapi_obj_get(obj, key) {
+        .Some(std.json.Value.Str { value }) => .Some(value.clone())
+        .Some(std.json.Value.Bool { value }) => .Some(if value { "true" } else { "false" })
+        .Some(std.json.Value.Number { value }) => .Some(value.text.clone())
+        _ => .None
+    }
+}
+
+/// Single-token identifier argument (rejects control chars, whitespace, empty, and leading `-`).
+priv fn lapi_ctl_token(args: std.json.Value, key: str) -> Option<str> {
+    let .Some(raw) = lapi_obj_str(args, key) else { return .None }
+    if lapi_has_control(raw) { return .None }
+    let t = raw.trim()
+    if t.len() == 0 || lapi_has_space(t) || t.byte(0) == '-' { return .None }
+    .Some(t.clone())
+}
+
+/// Free-text single-line argument (allows spaces, rejects all ASCII control chars and empty).
+priv fn lapi_ctl_text(args: std.json.Value, key: str) -> Option<str> {
+    let .Some(raw) = lapi_obj_str(args, key) else { return .None }
+    if lapi_has_control(raw) { return .None }
+    let t = raw.trim()
+    if t.len() == 0 { return .None }
+    .Some(t.clone())
+}
+
+priv fn lapi_hex_digit(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { .Some(b - '0') }
+    else if b >= 'a' && b <= 'f' { .Some((b - 'a') + 10) }
+    else if b >= 'A' && b <= 'F' { .Some((b - 'A') + 10) }
+    else { .None }
+}
+
+priv fn lapi_url_decode(raw: str) -> str {
+    let out = Vec.with_capacity<u8>(raw.len() + 4)
+    let i: u64 = 0
+    while i < raw.len() {
+        let b = raw.byte(i)
+        if b == '+' {
+            out.push(' ')
+            i += 1
+        } else if b == '%' && i + 2 < raw.len() {
+            let hi = lapi_hex_digit(raw.byte(i + 1))
+            let lo = lapi_hex_digit(raw.byte(i + 2))
+            if hi is .Some(hv) && lo is .Some(lv) {
+                out.push(hv * 16u8 + lv)
+                i += 3
+            } else {
+                out.push(b)
+                i += 1
+            }
+        } else {
+            out.push(b)
+            i += 1
+        }
+    }
+    try { std.text.from_utf8(out)? } catch { std.Malformed { .. } => raw.clone() }
+}
+
+priv fn lapi_query_param(query: str, name: str) -> Option<str> {
+    let i: u64 = 0
+    while i <= query.len() {
+        let end: u64 = i
+        while end < query.len() && query.byte(end) != '&' { end += 1 }
+        if end > i {
+            let eq: u64 = i
+            while eq < end && query.byte(eq) != '=' { eq += 1 }
+            if lapi_url_decode(query[i..eq].clone()) == name {
+                if eq < end { return .Some(lapi_url_decode(query[(eq + 1)..end].clone())) }
+                return .Some("")
+            }
+        }
+        if end >= query.len() { break }
+        i = end + 1
+    }
+    .None
+}
+
+priv fn lapi_parse_limit(query: str, fallback: u64) -> u64 {
+    let .Some(raw) = lapi_query_param(query, "limit") else { return fallback }
+    let t = raw.trim()
+    if t.len() == 0 { return fallback }
+    let v: u64 = 0
+    let saturated = false
+    for i in 0..t.len() {
+        let b = t.byte(i)
+        if b < '0' || b > '9' { return fallback }
+        if !saturated {
+            let d = (b - '0').to_u64()
+            if v > (lapi_max_limit - d) / 10u64 {
+                v = lapi_max_limit
+                saturated = true
+            } else {
+                v = v * 10u64 + d
+            }
+        }
+    }
+    if v == 0 { return fallback }
+    if v > lapi_max_limit { lapi_max_limit } else { v }
+}
+
+priv fn lapi_split_request(src: str) -> (str, str) {
+    let s = src.trim()
+    let i: u64 = 0
+    while i < s.len() && s.byte(i) != ' ' && s.byte(i) != '\t' { i += 1 }
+    if i >= s.len() { return (s.clone(), "") }
+    (s[0..i].clone(), s[(i + 1)..s.len()].trim().clone())
+}
+
+priv fn lapi_split_target(target: str) -> (str, str) {
+    let t = target.trim()
+    let i: u64 = 0
+    while i < t.len() && t.byte(i) != '?' { i += 1 }
+    if i >= t.len() { return (t.clone(), "") }
+    (t[0..i].trim().clone(), t[(i + 1)..t.len()].clone())
+}
+
+priv fn lapi_json_error(status: u64, message: str) -> LocalApiAction {
+    .Respond { status, content_type: "application/json", body: "{\"ok\":false,\"error\":\"${json_escape_str(message)}\"}" }
+}
+
+priv fn lapi_bad_argument() -> LocalApiAction { lapi_json_error(400, "invalid_argument") }
+priv fn lapi_not_found() -> LocalApiAction { lapi_json_error(404, "not_found") }
+
+priv fn lapi_has_dup_keys(obj: std.json.Value) -> bool {
+    match obj {
+        std.json.Value.Object { keys, .. } => {
+            for i in 0..keys.len() {
+                for j in (i + 1)..keys.len() {
+                    if keys[i] == keys[j] { return true }
+                }
+            }
+            false
+        }
+        _ => false
+    }
+}
+
+priv fn lapi_route_control(body: str) -> LocalApiAction {
+    let root = try { std.json.decode<std.json.Value>(body)? } catch {
+        std.json.Bad => return lapi_json_error(400, "invalid control body")
+    }
+    if !(root is std.json.Value.Object) || lapi_has_dup_keys(root) {
+        return lapi_json_error(400, "invalid control body")
+    }
+    let command = match lapi_obj_str(root, "command") {
+        .Some(c) => c
+        .None => match lapi_obj_str(root, "cmd") {
+            .Some(c) => c
+            .None => return lapi_json_error(400, "invalid control body")
+        }
+    }
+    if command.len() == 0 || lapi_has_control(command) {
+        return lapi_json_error(400, "invalid control body")
+    }
+    let args = match lapi_obj_get(root, "args") {
+        .Some(v) => {
+            if !(v is std.json.Value.Object) || lapi_has_dup_keys(v) {
+                return lapi_json_error(400, "invalid control body")
+            }
+            v
+        }
+        .None => std.json.Value.Null
+    }
+    if command == "status" { return .Ctl { line: "state --json", raw_json: true } }
+    if command == "start_dictation" { return .Ctl { line: "start", raw_json: false } }
+    if command == "stop_dictation" { return .Ctl { line: "stop", raw_json: false } }
+    if command == "cancel_dictation" { return .Ctl { line: "cancel", raw_json: false } }
+    if command == "quit" { return .Ctl { line: "quit", raw_json: false } }
+    if command == "restart" { return .Restart }
+    if command == "settings.list" { return .Ctl { line: "settings --json", raw_json: true } }
+    if command == "models.list" { return .Ctl { line: "models", raw_json: false } }
+    if command == "history.clear" { return .Ctl { line: "clear-history", raw_json: false } }
+    if command == "meetings.status" { return .Ctl { line: "meeting status", raw_json: false } }
+    if command == "record" { return .TriggerCapture { mode_slug: "record" } }
+    if command == "annotate" { return .TriggerCapture { mode_slug: "annotate" } }
+    if command == "check_for_updates" { return .CheckUpdates }
+    if command == "settings.get" {
+        let .Some(key) = lapi_ctl_token(args, "key") else { return lapi_bad_argument() }
+        return .Ctl { line: "get ${key}", raw_json: false }
+    }
+    if command == "settings.set" {
+        let .Some(key) = lapi_ctl_token(args, "key") else { return lapi_bad_argument() }
+        let .Some(val_raw) = lapi_obj_scalar_str(args, "value") else { return lapi_bad_argument() }
+        if lapi_has_control(val_raw) { return lapi_bad_argument() }
+        let val = val_raw.trim()
+        return match validate_setting_kv(key, val) {
+            .Ok(canon) => {
+                if lapi_has_control(canon) { lapi_bad_argument() }
+                else { .Ctl { line: "set ${key} ${canon}", raw_json: false } }
+            }
+            .Err(msg) => lapi_json_error(400, msg)
+        }
+    }
+    if command == "window.open" {
+        let .Some(tab) = lapi_ctl_token(args, "tab") else { return lapi_bad_argument() }
+        return .Ctl { line: "window ${tab}", raw_json: false }
+    }
+    if command == "meetings.start" {
+        let .Some(title) = lapi_ctl_text(args, "title") else { return lapi_bad_argument() }
+        return .Ctl { line: "meeting start ${title}", raw_json: false }
+    }
+    if command == "meetings.stop" {
+        let .Some(id) = lapi_ctl_token(args, "id") else { return lapi_bad_argument() }
+        return .Ctl { line: "meeting stop ${id}", raw_json: false }
+    }
+    if command == "screenshot" {
+        let mode: str = "screenshot"
+        if lapi_obj_get(args, "mode") is .Some {
+            let .Some(m) = lapi_ctl_token(args, "mode") else { return lapi_bad_argument() }
+            mode = m
+        }
+        return .TriggerCapture { mode_slug: mode }
+    }
+    lapi_not_found()
+}
+
+priv fn local_api_route(method_and_path: str, body: str, capabilities_json: str) -> LocalApiAction {
+    let (method, target) = lapi_split_request(method_and_path)
+    let (path, query) = lapi_split_target(target)
+    if (method == "GET" || method == "HEAD") && path == "/health" {
+        return .Respond { status: 200, content_type: "application/json", body: "{\"ok\":true,\"version\":${LOCAL_API_VERSION}}" }
+    }
+    if (method == "GET" || method == "HEAD") && path == "/capabilities" {
+        return .Respond { status: 200, content_type: "application/json", body: capabilities_json.clone() }
+    }
+    if method == "GET" && path == "/dictations" {
+        let q = lapi_query_param(query, "q") ?? ""
+        return .ListDictations { query: q, limit: lapi_parse_limit(query, lapi_default_limit) }
+    }
+    if method == "GET" && path == "/meetings" {
+        return .ListMeetings { limit: lapi_parse_limit(query, lapi_default_limit) }
+    }
+    if method == "POST" && path == "/control" {
+        return lapi_route_control(body)
+    }
+    lapi_not_found()
+}
+
+priv fn local_api_capabilities_json_for(overlays: bool) -> str {
+    if overlays {
+        "{\"version\":${LOCAL_API_VERSION},\"features\":[\"dictation\",\"meetings\",\"mcp\",\"screenshots\",\"screen_recording\",\"ocr\",\"annotations\",\"router\",\"paste_picker\",\"modes\",\"history_v1\"]}"
+    } else {
+        "{\"version\":${LOCAL_API_VERSION},\"features\":[\"dictation\",\"meetings\",\"mcp\",\"router\",\"paste_picker\",\"modes\",\"history_v1\"]}"
+    }
+}
+
+priv fn local_api_capabilities_json() -> str {
+    local_api_capabilities_json_for(host_overlays_supported())
+}
+
+priv fn lapi_parse_semver(raw: str) -> Option<(u64, u64, u64, str)> {
+    let t0 = raw.trim()
+    let t = if t0.starts_with("v") || t0.starts_with("V") { t0[1..t0.len()].clone() } else { t0.clone() }
+    if t.len() == 0 { return .None }
+    let plus = t.len()
+    for i in 0..t.len() {
+        if t.byte(i) == '+' {
+            plus = i
+            break
+        }
+    }
+    if plus < t.len() && plus + 1 >= t.len() { return .None }
+    let no_build = t[0..plus]
+    let dash = no_build.len()
+    for i in 0..no_build.len() {
+        if no_build.byte(i) == '-' {
+            dash = i
+            break
+        }
+    }
+    if dash < no_build.len() && dash + 1 >= no_build.len() { return .None }
+    let core = no_build[0..dash].clone()
+    let pre = if dash < no_build.len() { no_build[(dash + 1)..no_build.len()].clone() } else { "" }
+    let parts = core.split(".")
+    if parts.len() == 0 || parts.len() > 3 { return .None }
+    let maj = try { std.num.parse_u64(parts[0])? } catch { std.Malformed { .. } => return .None, std.Overflow {} => return .None }
+    let min = if parts.len() >= 2 {
+        try { std.num.parse_u64(parts[1])? } catch { std.Malformed { .. } => return .None, std.Overflow {} => return .None }
+    } else { 0u64 }
+    let pat = if parts.len() == 3 {
+        try { std.num.parse_u64(parts[2])? } catch { std.Malformed { .. } => return .None, std.Overflow {} => return .None }
+    } else { 0u64 }
+    .Some((maj, min, pat, pre))
+}
+
+/// Compare two semver strings; returns -1 (a < b), 0 (a == b), 1 (a > b), or `.None` if malformed.
+priv fn local_api_compare_semver(a: str, b: str) -> Option<i64> {
+    let .Some((amaj, amin, apat, apre)) = lapi_parse_semver(a) else { return .None }
+    let .Some((bmaj, bmin, bpat, bpre)) = lapi_parse_semver(b) else { return .None }
+    if amaj != bmaj { return .Some(if amaj < bmaj { -1i64 } else { 1i64 }) }
+    if amin != bmin { return .Some(if amin < bmin { -1i64 } else { 1i64 }) }
+    if apat != bpat { return .Some(if apat < bpat { -1i64 } else { 1i64 }) }
+    if apre.len() == 0 && bpre.len() == 0 { return .Some(0i64) }
+    if apre.len() == 0 { return .Some(1i64) }
+    if bpre.len() == 0 { return .Some(-1i64) }
+    let ap = apre.split(".")
+    let bp = bpre.split(".")
+    let n = if ap.len() < bp.len() { ap.len() } else { bp.len() }
+    for i in 0..n {
+        let ai = ap[i]
+        let bi = bp[i]
+        if ai == bi { continue }
+        let an: Option<u64> = try { .Some(std.num.parse_u64(ai)?) } catch { std.Malformed { .. } => .None, std.Overflow {} => .None }
+        let bn: Option<u64> = try { .Some(std.num.parse_u64(bi)?) } catch { std.Malformed { .. } => .None, std.Overflow {} => .None }
+        return match (an, bn) {
+            (.Some(x), .Some(y)) => .Some(if x < y { -1i64 } else { 1i64 })
+            (.Some(_), .None) => .Some(-1i64)
+            (.None, .Some(_)) => .Some(1i64)
+            (.None, .None) => .Some(if ai < bi { -1i64 } else { 1i64 })
+        }
+    }
+    if ap.len() == bp.len() { .Some(0i64) } else if ap.len() < bp.len() { .Some(-1i64) } else { .Some(1i64) }
+}
+
+priv fn format_history_v1_json(rows: [TranscriptEntry], total_count: i64, total_words: i64) -> str {
+    let s = std.text.with_capacity(96 + rows.len() * 192)
+    s.push("{\"version\":${TRANSCRIPT_CLI_VERSION},\"total\":${total_count},\"total_words\":${total_words},\"entries\":[")
+    for i in 0..rows.len() {
+        if i > 0 { s.push(",") }
+        let e = rows[i]
+        s.push("{\"id\":${e.id},\"created_ms\":${e.created_ms},\"raw_text\":\"${json_escape_str(e.raw_text)}\",\"final_text\":\"${json_escape_str(e.final_text)}\",\"app_bundle\":\"${json_escape_str(e.app_bundle)}\",\"model_name\":\"${json_escape_str(e.model_name)}\",\"duration_ms\":${e.duration_ms},\"asr_ms\":${e.asr_ms},\"word_count\":${e.word_count},\"audio_path\":\"${json_escape_str(e.audio_path)}\",\"audio_bytes\":${e.audio_bytes},\"prev_final_text\":\"${json_escape_str(e.prev_final_text)}\",\"cleanup_ms\":${e.cleanup_ms}}")
+    }
+    s.push("]}")
+    s
+}
+
+priv fn format_meetings_v1_json(items: [LoadedMeeting]) -> str {
+    let s = std.text.with_capacity(64 + items.len() * 160)
+    s.push("{\"version\":${TRANSCRIPT_CLI_VERSION},\"meetings\":[")
+    for i in 0..items.len() {
+        if i > 0 { s.push(",") }
+        let m = items[i]
+        let title = meeting_display_title(m.manifest)
+        let dur = m.manifest.duration_ms ?? 0
+        s.push("{\"id\":\"${json_escape_str(m.manifest.id)}\",\"title\":\"${json_escape_str(title)}\",\"status\":\"${m.manifest.status.slug()}\",\"in_progress\":${m.in_progress},\"created_at_ms\":${m.manifest.created_at_ms},\"duration_ms\":${dur}")
+        if m.manifest.app is .Some(a) { s.push(",\"app\":\"${json_escape_str(a)}\"") }
+        s.push(",\"transcript_source\":\"${m.source.slug()}\",\"lines\":${m.lines.len()}}")
+    }
+    s.push("]}")
+    s
+}
+
+/// Wraps a control-command `(is_err, reply)` outcome so free-form text starting with `err` stays HTTP 200.
+priv fn local_api_wrap_ctl_status(is_err: bool, reply: str, raw_json: bool) -> (u64, str) {
+    let trimmed = reply.trim()
+    if is_err {
+        let msg = if trimmed.starts_with("err ") {
+            trimmed[4..trimmed.len()].trim()
+        } else if trimmed == "err" || trimmed.len() == 0 {
+            "error"
+        } else {
+            trimmed
+        }
+        return (400, "{\"ok\":false,\"error\":\"${json_escape_str(msg)}\"}")
+    }
+    if raw_json && trimmed.starts_with("{") {
+        let valid: bool = try {
+            let _ = std.json.decode<std.json.Value>(trimmed)?
+            true
+        } catch { std.json.Bad => false }
+        if valid { return (200, trimmed.clone()) }
+    }
+    (200, "{\"ok\":true,\"result\":\"${json_escape_str(trimmed)}\"}")
+}

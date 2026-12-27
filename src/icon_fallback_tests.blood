@@ -1,0 +1,306 @@
+/// Tests for the cross-platform vector SF Symbol fallback (`src/icon_fallback.blood`),
+/// overlay promotion of fallback strokes/triangles, and `KeycapPlatform` display labels.
+namespace hex
+
+priv const KNOWN_UI_SYMBOLS: [str; 97] = [
+    "antenna.radiowaves.left.and.right",
+    "app.dashed",
+    "arrow.clockwise",
+    "arrow.counterclockwise",
+    "arrow.down.circle",
+    "arrow.right",
+    "arrow.triangle.2.circlepath",
+    "arrow.up.and.down",
+    "arrow.up.right.square",
+    "arrow.uturn.backward",
+    "arrow.uturn.backward.square",
+    "book.closed",
+    "camera",
+    "camera.viewfinder",
+    "capslock",
+    "captions.bubble",
+    "chart.bar",
+    "checkmark",
+    "checkmark.circle.fill",
+    "chevron.down",
+    "chevron.left",
+    "chevron.left.forwardslash.chevron.right",
+    "chevron.right",
+    "circle.lefthalf.filled",
+    "clipboard",
+    "clock.arrow.circlepath",
+    "command",
+    "computermouse",
+    "crop",
+    "display",
+    "doc.on.clipboard",
+    "doc.on.doc",
+    "exclamationmark.triangle.fill",
+    "eye",
+    "eye.slash",
+    "flask",
+    "folder",
+    "gearshape",
+    "globe",
+    "hand.raised",
+    "hand.tap",
+    "keyboard",
+    "lock",
+    "lock.fill",
+    "macwindow",
+    "magnifyingglass",
+    "memorychip",
+    "menubar.rectangle",
+    "mic",
+    "number",
+    "paintpalette",
+    "paperplane",
+    "pause.circle",
+    "pencil",
+    "pencil.and.outline",
+    "pencil.tip",
+    "pencil.tip.crop.circle",
+    "person.2.slash",
+    "person.2.wave.2",
+    "photo",
+    "play.fill",
+    "plus",
+    "quote.bubble",
+    "record.circle",
+    "recordingtape",
+    "rectangle.bottomthird.inset.filled",
+    "rectangle.stack.badge.minus",
+    "return",
+    "return.left",
+    "signature",
+    "slider.horizontal.3",
+    "speaker.slash",
+    "speaker.wave.2",
+    "square.and.arrow.down",
+    "square.and.arrow.up",
+    "stop.circle",
+    "stop.fill",
+    "sun.max",
+    "terminal",
+    "text.alignleft",
+    "text.append",
+    "text.badge.checkmark",
+    "text.badge.minus",
+    "text.cursor",
+    "text.quote",
+    "text.viewfinder",
+    "timer",
+    "trash",
+    "tray.and.arrow.down",
+    "video",
+    "video.fill",
+    "waveform",
+    "waveform.badge.plus",
+    "waveform.path.ecg",
+    "xmark",
+    "xmark.circle",
+    "xmark.circle.fill",
+]
+
+test "icon fallback: every SF Symbol rendered in src/ has a dedicated vector glyph" {
+    let pal = Palette.dark()
+    let rect = ui.Rect.new(12.0, 20.0, 18.0, 18.0)
+    let clip = ui.Rect.new(0.0, 0.0, 200.0, 200.0)
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+    for name in KNOWN_UI_SYMBOLS {
+        fb.clear()
+        tb.clear()
+        let known = draw_symbol_fallback(mut fb, rect, clip, name, 13.0, ICON_WEIGHT_MEDIUM, pal.label_primary)
+        assert known
+        let prims = fb.quads.len() + fb.strokes.len() + fb.tris.len()
+        assert prims >= 1
+        assert fb.icons.is_empty() && tb.is_empty()
+        for q in fb.quads {
+            let r = std.simd.f32x4.to_array(q.rect)
+            assert std.f32.is_finite(r[0]) && std.f32.is_finite(r[1]) && r[2] > 0.0 && r[3] > 0.0
+            assert r[0] >= rect.x - 1.0 && r[0] + r[2] <= rect.x + rect.w + 1.0
+            assert r[1] >= rect.y - 1.0 && r[1] + r[3] <= rect.y + rect.h + 1.0
+        }
+        for s in fb.strokes {
+            let m = std.simd.u32x4.to_array(s.meta)
+            assert m[0] == 0u32
+        }
+    }
+    // Every sidebar tab symbol is covered.
+    for i in 0..WINDOW_TAB_COUNT {
+        fb.clear()
+        assert draw_symbol_fallback(mut fb, rect, clip, window_tab_at(i).symbol(), 13.0, ICON_WEIGHT_MEDIUM, pal.accent_ink)
+        assert fb.quads.len() + fb.strokes.len() + fb.tris.len() >= 1
+    }
+    // Unknown symbol returns false yet still draws a non-empty mark (never an empty box).
+    fb.clear()
+    assert !draw_symbol_fallback(mut fb, rect, clip, "nonexistent.symbol.test", 13.0, ICON_WEIGHT_REGULAR, pal.label_secondary)
+    assert fb.quads.len() + fb.strokes.len() + fb.tris.len() >= 1
+}
+
+test "icon fallback: native mode preserves IconRun, clip slots reuse, off-clip culls, overlays promote" {
+    let pal = Palette.dark()
+    let rect = ui.Rect.new(10.0, 10.0, 16.0, 16.0)
+    let clip = ui.Rect.new(0.0, 0.0, 100.0, 100.0)
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+
+    // Native mode (macOS) emits an IconRun and zero vector fallback primitives.
+    push_symbol_for(mut fb, mut tb, rect, clip, "gearshape", 13.0, ICON_WEIGHT_MEDIUM, pal.label_primary, true)
+    assert fb.icons.len() == 1 && tb.len() == 9
+    assert fb.quads.is_empty() && fb.strokes.is_empty() && fb.tris.is_empty()
+
+    // Fallback mode emits vector primitives and reuses the same trailing clip slot.
+    fb.clear()
+    tb.clear()
+    push_symbol_for(mut fb, mut tb, rect, clip, "magnifyingglass", 12.0, ICON_WEIGHT_MEDIUM, pal.label_primary, false)
+    push_symbol_for(mut fb, mut tb, rect, clip, "keyboard", 12.0, ICON_WEIGHT_REGULAR, pal.label_primary, false)
+    assert fb.icons.is_empty() && tb.is_empty() && fb.clips.len() == 1
+
+    // Disjoint clip culls cleanly without adding primitives or clip slots.
+    let q_before = fb.quads.len()
+    let s_before = fb.strokes.len()
+    push_symbol_for(mut fb, mut tb, ui.Rect.new(200.0, 10.0, 16.0, 16.0), clip, "trash", 12.0, ICON_WEIGHT_REGULAR, pal.label_primary, false)
+    assert fb.quads.len() == q_before && fb.strokes.len() == s_before && fb.clips.len() == 1
+
+    // All-zero clip means unclipped (NO_CLIP).
+    fb.clear()
+    push_symbol_for(mut fb, mut tb, rect, ui.Rect.zero(), "circle.lefthalf.filled", 13.0, ICON_WEIGHT_MEDIUM, pal.label_primary, false)
+    assert fb.quads.len() == 2 && fb.clips.is_empty()
+
+    // Overlay promotion marks fallback quads, strokes, and triangles.
+    fb.clear()
+    let q0 = fb.quads.len()
+    let r0 = fb.runs.len()
+    let i0 = fb.icons.len()
+    let m0 = fb.images.len()
+    let s0 = fb.strokes.len()
+    let t0 = fb.tris.len()
+    push_symbol_for(mut fb, mut tb, rect, clip, "play.fill", 13.0, ICON_WEIGHT_MEDIUM, pal.label_primary, false)
+    push_symbol_for(mut fb, mut tb, rect, clip, "magnifyingglass", 13.0, ICON_WEIGHT_MEDIUM, pal.label_primary, false)
+    promote_frame_overlay(mut fb, q0, r0, i0, m0, s0, t0)
+    assert !fb.quads.is_empty() && !fb.strokes.is_empty() && !fb.tris.is_empty()
+    for q in fb.quads { assert (q.flags & ui.engine.QUAD_OVERLAY) != 0u32 }
+    for s in fb.strokes { assert (std.simd.u32x4.to_array(s.meta)[2] & ui.canvas.STROKE_OVERLAY) != 0u32 }
+    for t in fb.tris { assert (std.simd.u32x4.to_array(t.meta)[1] & ui.engine.QUAD_OVERLAY) != 0u32 }
+
+    // macOS (SF Symbols) and Windows (Segoe Fluent Icons) keep native IconRun; Linux uses vectors.
+    assert has_native_symbols_for(.Mac) && has_native_symbols_for(.Windows)
+    assert !has_native_symbols_for(.Linux)
+    assert has_native_symbols() == !std.os.linux()
+}
+
+test "keycap platform: Mac, Linux, and Windows labels, badges, and unchanged slugs" {
+    assert KeycapPlatform.Mac.cmd() == "⌘" && KeycapPlatform.Mac.opt() == "⌥"
+    assert KeycapPlatform.Mac.shift() == "⇧" && KeycapPlatform.Mac.ctrl() == "⌃"
+    assert KeycapPlatform.Mac.fn_cap() == "fn" && KeycapPlatform.Mac.backspace() == "⌫" && KeycapPlatform.Mac.enter() == "↩"
+    assert KeycapPlatform.Mac.primary_chord("K") == "⌘K" && KeycapPlatform.Mac.primary_chord("/") == "⌘/"
+
+    assert KeycapPlatform.Linux.cmd() == "Super" && KeycapPlatform.Linux.opt() == "Alt"
+    assert KeycapPlatform.Linux.shift() == "Shift" && KeycapPlatform.Linux.ctrl() == "Ctrl"
+    assert KeycapPlatform.Linux.fn_cap() == "Fn" && KeycapPlatform.Linux.backspace() == "Bksp" && KeycapPlatform.Linux.enter() == "Enter"
+    assert KeycapPlatform.Linux.primary_chord("K") == "Ctrl+K" && KeycapPlatform.Linux.primary_chord("/") == "Ctrl+/"
+
+    assert KeycapPlatform.Windows.cmd() == "Win" && KeycapPlatform.Windows.opt() == "Alt"
+    assert KeycapPlatform.Windows.shift() == "Shift" && KeycapPlatform.Windows.ctrl() == "Ctrl"
+    assert KeycapPlatform.Windows.fn_cap() == "Fn" && KeycapPlatform.Windows.backspace() == "Bksp" && KeycapPlatform.Windows.enter() == "Enter"
+    assert KeycapPlatform.Windows.primary_chord("K") == "Ctrl+K" && KeycapPlatform.Windows.primary_chord("/") == "Ctrl+/"
+
+    let ck = HotkeyBinding.from_preset("custom:ctrl+opt+K") ?? HotkeyBinding.default()
+    assert ck.short_keys_for(.Mac) == "⌃ ⌥ K"
+    assert ck.short_keys_for(.Linux) == "Ctrl+Alt+K"
+    assert ck.short_keys_for(.Windows) == "Ctrl+Alt+K"
+    assert ck.slug() == "custom:ctrl+opt+K"
+
+    let cs = HotkeyBinding.cmd_shift()
+    assert cs.label_for(.Mac) == "Hold ⌘ + ⇧ to dictate"
+    assert cs.label_for(.Linux) == "Hold Super + Shift to dictate"
+    assert cs.label_for(.Windows) == "Hold Win + Shift to dictate"
+    assert cs.slug() == "cmd-shift"
+
+    let ro = HotkeyBinding.right_option()
+    assert ro.label_for(.Mac) == "Hold Right ⌥ to dictate"
+    assert ro.label_for(.Linux) == "Hold Right Alt to dictate"
+    assert ro.label_for(.Windows) == "Hold Right Alt to dictate"
+    assert HotkeyBinding.default().slug() == (if std.os.windows() { "custom:auto:lopt" } else { "option-auto" })
+    assert (HotkeyBinding { opt: .Any, mode: .HoldOrDoubleTap }).slug() == "option-auto"
+
+    // Return key persists as "Return" in slugs, displays as "Enter" on Linux/Windows.
+    let ret = HotkeyBinding.from_preset("custom:ctrl+Return") ?? HotkeyBinding.default()
+    assert ret.slug() == "custom:ctrl+Return"
+    assert ret.short_keys_for(.Mac) == "⌃ Return"
+    assert ret.short_keys_for(.Linux) == "Ctrl+Enter"
+    assert ret.short_keys_for(.Windows) == "Ctrl+Enter"
+
+    // Short multi-char keycaps stay crisp at 0.6x stage scale; macOS single glyphs & globe-fn stay unchanged.
+    let lalt = hotkey_keycaps_for(HotkeyBinding { opt: .Any }, .Linux)
+    let wwin = hotkey_keycaps_for(HotkeyBinding { cmd: .Any }, .Windows)
+    let lctrl = hotkey_keycaps_for(HotkeyBinding { ctrl: .Any }, .Linux)
+    let lsup = hotkey_keycaps_for(HotkeyBinding { cmd: .Any }, .Linux)
+    assert keycap_font(lalt[0]) == DS_FONT_KEY - 3.0 && keycap_font(wwin[0]) == DS_FONT_KEY - 3.0
+    assert keycap_font(lctrl[0]) == DS_FONT_KEY - 3.0 && keycap_font(lsup[0]) == DS_FONT_KEY - 3.0
+    let mopt = hotkey_keycaps_for(HotkeyBinding { opt: .Any }, .Mac)
+    let mropt = hotkey_keycaps_for(HotkeyBinding { opt: .Right }, .Mac)
+    let mfn = hotkey_keycaps_for(HotkeyBinding.fn_hold(), .Mac)
+    assert keycap_font(mopt[0]) == DS_FONT_KEY && keycap_font(mropt[0]) == DS_FONT_KEY - 3.0 && keycap_font(mfn[0]) == DS_FONT_BODY
+    let mret = hotkey_keycaps_for(ret, .Mac)
+    assert mret.len() == 2 && keycap_font(mret[1]) == DS_FONT_KEY - 6.0
+    let rsup = hotkey_keycaps_for(HotkeyBinding { cmd: .Right }, .Linux)
+    assert rsup.len() == 1 && rsup[0].label == "Super" && rsup[0].side is .Right
+    assert keycap_font(rsup[0]) == DS_FONT_KEY - 6.0 && keycap_w(rsup[0]) > DS_KEY_SIDE_W
+    let lfn = hotkey_keycaps_for(HotkeyBinding.fn_hold(), .Linux)
+    assert lfn.len() == 1 && lfn[0].label == "Fn" && lfn[0].symbol.is_empty()
+
+    // Permission banner copy adapts off macOS and hides the dead Open Settings button on Linux.
+    assert privacy_pane_title_for(.InputMonitoring, .Mac) == "Input Monitoring"
+    assert privacy_pane_title_for(.InputMonitoring, .Linux) == "Input device"
+    assert privacy_pane_title_for(.InputMonitoring, .Windows) == "Global hotkey"
+    assert privacy_pane_reason_for(.InputMonitoring, "Blood Hex", .Linux).contains("input group")
+    assert privacy_pane_has_settings_button_for(.InputMonitoring, .Mac)
+    assert !privacy_pane_has_settings_button_for(.InputMonitoring, .Linux)
+    assert privacy_pane_has_settings_button_for(.InputMonitoring, .Windows)
+    assert privacy_pane_has_settings_button_for(.Microphone, .Linux)
+
+    // Sidebar badge width stays 22 pt on Mac and fits Ctrl+K / Ctrl+/ without clipping elsewhere.
+    assert sidebar_badge_w("⌘K", .Mac) == 22.0
+    assert sidebar_badge_w("Ctrl+K", .Linux) > approx_text_w("Ctrl+K", DS_FONT_MICRO) + 4.0
+    assert sidebar_badge_w("Ctrl+/", .Windows) > approx_text_w("Ctrl+/", DS_FONT_MICRO) + 4.0
+
+    // Shortcuts sheet & Find popover switch badges per platform.
+    let snap = SettingsSnap.of(.HexPearl, cs)
+    let sc_lin = shortcuts_build_entries_for(snap, CaptureSettings {}, "Delete transcript", .Linux)
+    assert sc_lin.len() == 2 && sc_lin[1].keys == "Ctrl+Bksp"
+    let sc_win = shortcuts_build_entries_for(snap, CaptureSettings {}, "Quick Find", .Windows)
+    assert sc_win.len() == 4 && sc_win[1].title == "Quick Find" && sc_win[1].keys == "Ctrl+K"
+    let sc_mac = shortcuts_build_entries_for(snap, CaptureSettings {}, "Delete transcript", .Mac)
+    assert sc_mac.len() == 2 && sc_mac[1].keys == "⌘⌫"
+
+    let st = HistoryUiState.new()
+    let fp_lin = find_build_entries_for(st, .Linux)
+    assert fp_lin[0].subtitle == "Pane  Ctrl+1"
+    let fp_win = find_build_entries_for(st, .Windows)
+    assert fp_win[7].subtitle == "Pane  Ctrl+8"
+
+    // Onboarding deck legends and key highlighting work across all three platforms.
+    let cmd_cap = OnbCap { id: ONB_KEY_COMMAND, units: 1.25, legend: "⌘" }
+    assert onb_cap_legend(cmd_cap, .Mac) == "⌘"
+    assert onb_cap_legend(cmd_cap, .Linux) == "Super"
+    assert onb_cap_legend(cmd_cap, .Windows) == "Win"
+    let opt_cap = OnbCap { id: ONB_KEY_OPTION, units: 1.0, legend: "⌥" }
+    assert onb_cap_legend(opt_cap, .Linux) == "Alt"
+    let ctrl_cap = OnbCap { id: ONB_KEY_CONTROL, units: 1.0, legend: "⌃" }
+    assert onb_cap_legend(ctrl_cap, .Windows) == "Ctrl"
+    let fn_cap = OnbCap { id: ONB_KEY_FN, units: 1.0, legend: "fn", at: .Left }
+    assert onb_cap_legend(fn_cap, .Linux) == "Fn"
+    assert onb_key_labels_for(HotkeyBinding {}, .Mac)[0] == "⌥"
+    assert onb_key_labels_for(HotkeyBinding {}, .Linux)[0] == "Alt"
+    assert onb_join_keys(onb_key_labels_for(cs, .Mac), .Mac) == "⌘⇧"
+    assert onb_join_keys(onb_key_labels_for(cs, .Linux), .Linux) == "Super+Shift"
+    assert onb_join_keys(onb_key_labels_for(cs, .Windows), .Windows) == "Win+Shift"
+    let deck_keys = onb_deck_keys(HotkeyBinding { cmd: .Any, shift: .Right, opt: .Left, ctrl: .Any, fn_key: true })
+    assert deck_keys.len() == 5
+    assert deck_keys.contains(ONB_KEY_FN) && deck_keys.contains(ONB_KEY_CONTROL)
+    assert deck_keys.contains(ONB_KEY_OPTION) && deck_keys.contains(ONB_KEY_SHIFT_RIGHT)
+    assert deck_keys.contains(ONB_KEY_COMMAND)
+}

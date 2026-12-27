@@ -1,0 +1,8 @@
+/// `hex_asr`: pure, cross-platform ASR worker, queue, coalescing, vocabulary,
+/// and timings package for Blood Hex. Zero `.Net`, zero FFI, and `caps: []`;
+/// callers supply `AsrEngine`, `std.sys.Clock`, and `std.sys.Threads`.
+Package {
+    name: "hex_asr"
+    caps: []
+    test_caps: [.Scheduler, .Clock]
+}

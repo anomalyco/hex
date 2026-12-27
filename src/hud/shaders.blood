@@ -1,0 +1,464 @@
+/// Extend the installed pkg/ui shader in memory. Metal's runtime compiler has no
+/// filesystem include path. Keep the exact package ABI and pipelines together.
+namespace hex
+
+priv fn hud_msl_text(path: str) -> Option<str> needs { std.sys.Fs } {
+    try { .Some(std.sys.Fs.read_text(path)?) } catch {
+        std.sys.IoError { .. } => .None
+        Malformed { .. } => .None
+    }
+}
+
+/// Splices `hex_hud.metal` into the pkg/ui base library: the quad optics (`QUAD_SIRI_CAUSTIC` /
+/// `QUAD_INSET_GLASS`) ahead of `quad_fs`, and the optional Rich Loupe glyph pair in place of the
+/// stock `glyph_vs`..`stroke_vs` span (keeping upstream coverage / sRGB helpers). Shared by the
+/// resident HUD and the companion window so both paint the exact same Liquid Glass.
+priv fn splice_hud_msl(base: str, source: str, clip_rect_abi: bool) -> Option<str> {
+    let fragment = "fragment QuadFOut quad_fs("
+    let branch = "if (q.kind == 1u) {"
+    if !base.contains(fragment) || !base.contains(branch) { return .None }
+    let marker = "// === HEX_GLYPH_EXTENSION ==="
+    let (quad_src, glyph_src): (str, str) = try {
+        let ix = source.find(marker)?
+        (source[0..ix].clone(), source[(ix + marker.len())..source.len()].clone())
+    } catch {
+        NotFound => (source.clone(), "")
+    }
+    let dispatch = "if (q.kind == QUAD_SIRI_CAUSTIC || q.kind == QUAD_INSET_GLASS) return hex_hud(q, p, half_sz, d, aa, fill_cov, in.pos.xy);"
+    let body = base.replace(branch, "${dispatch}\n    ${branch}")
+    let with_quad = body.replace(fragment, "${quad_src}\n${fragment}")
+    if glyph_src.len() == 0 { return .Some(with_quad) }
+    // The loupe replaces the stock glyph vertex/fragment pair wholesale, ending on the next real
+    // shader entry point (never a prose comment) so the splice can't silently drop the loupe.
+    let g_start = "vertex GlyphVOut glyph_vs("
+    let g_end = "vertex StrokeVOut stroke_vs("
+    let a: u64 = try { with_quad.find(g_start)? } catch { NotFound => return .None }
+    let b: u64 = try { with_quad.find(g_end)? } catch { NotFound => return .None }
+    if b <= a { return .None }
+    let helpers_opt: Option<str> = try {
+        let m = with_quad.find("static inline float txb_srgb_encode(")?
+        let f = with_quad.find("fragment float4 glyph_fs(")?
+        if m > a && f > m && f < b { .Some("${with_quad[m..f]}\n") } else { .None }
+    } catch { NotFound => .None }
+    let helpers = helpers_opt ?? ""
+    let color_glyph_opt: Option<str> = if glyph_src.contains("fragment float4 color_glyph_fs(") {
+        .None
+    } else {
+        try {
+            let c = with_quad.find("fragment float4 color_glyph_fs(")?
+            let ic = with_quad.find("fragment float4 icon_fs(") ?? b
+            if c > a && ic > c && ic <= b {
+                let raw = with_quad[c..ic]
+                let body_at = raw.find(") {")? + 3
+                // glyph_vs pads clipped quads for the loupe; discard the margin so color glyphs
+                // never sample neighboring cells in the BGRA8 atlas.
+                let guard = "\n    float2 cell_max = in.size + ceil(in.frac);\n    if (in.cell.x < 0.0f || in.cell.y < 0.0f || in.cell.x > cell_max.x || in.cell.y > cell_max.y) discard_fragment();"
+                .Some("${raw[0..body_at]}${guard}${raw[body_at..raw.len()]}\n")
+            } else {
+                .None
+            }
+        } catch { NotFound => .None }
+    }
+    let color_glyph = color_glyph_opt ?? ""
+    let defs = if clip_rect_abi { "#define HEX_UI_CLIP_RECT 1\n" } else { "" }
+    .Some("${with_quad[0..a]}${helpers}${defs}${glyph_src}\n${color_glyph}${with_quad[b..with_quad.len()]}")
+}
+
+priv fn msl_clip_rect_abi(types: str, base: str) -> bool {
+    types.contains("struct ClipRect") && base.contains("clip_coverage(") && base.contains("txb_text_coverage(")
+}
+
+priv fn hs_path_has_name(path: str, name: str) -> bool {
+    path == name || path.ends_with("/${name}") || path.ends_with("\\${name}")
+}
+
+priv fn hs_is_companion_fragment_path(path: str) -> bool {
+    hs_path_has_name(path, "app_icon.metal")
+        || hs_path_has_name(path, "keycap.metal")
+        || hs_path_has_name(path, "app_icon.hlsl")
+        || hs_path_has_name(path, "keycap.hlsl")
+        || hs_path_has_name(path, "app_icon.wgsl")
+        || hs_path_has_name(path, "keycap.wgsl")
+}
+
+priv fn hs_is_complete_hud_msl(source: str) -> bool {
+    if !source.contains("fragment QuadFOut quad_fs(") {
+        return false
+    }
+    source.contains("#define UI_TYPES_METAL") || source.contains("struct QuadInst")
+}
+
+priv fn hs_build_hud_library_msl(path: str, resources: str) -> Option<str> needs { std.sys.Fs } {
+    if hs_is_companion_fragment_path(path) {
+        return .None
+    }
+    let .Some(source) = hud_msl_text(path) else { return .None }
+    if source.len() == 0 {
+        return .None
+    }
+    // Keep accepting complete, pre-spliced MSL via the existing control socket,
+    // while rejecting raw companion or unspliced `.metal.inc` fragments.
+    if hs_is_complete_hud_msl(source) {
+        return .Some(source)
+    }
+    if !source.contains("QuadFOut hex_hud(") {
+        return .None
+    }
+    let dir = if resources.len() > 0 { resources.clone() } else { "pkg/ui/mac" }
+    let .Some(types) = hud_msl_text("${dir}/ui_types.metal.inc") else { return .None }
+    let .Some(base) = hud_msl_text("${dir}/shaders.metal.inc") else { return .None }
+    if types.len() == 0 {
+        return .None
+    }
+    let .Some(library) = splice_hud_msl(base, source, msl_clip_rect_abi(types, base)) else { return .None }
+    .Some("${types}\n${library}")
+}
+
+priv fn hs_build_hud_library(path: str, resources: str) -> Option<str> needs { std.sys.Fs } {
+    if std.os.windows() {
+        return hs_build_hud_library_hlsl(path, resources)
+    }
+    if std.os.linux() {
+        return hs_build_hud_library_wgsl(path, resources)
+    }
+    hs_build_hud_library_msl(path, resources)
+}
+
+priv fn reload_hud_shader(mut sh: ui.Window, path: str, resources: str) -> bool
+    needs { std.sys.Fs, ui.WindowHost }
+{
+    let .Some(src) = hs_build_hud_library(path, resources) else { return false }
+    let bytes = std.bytes.of_str(src)
+    sh.reload_shaders(bytes.view_of())
+}
+
+priv fn load_hud_shader_named(mut sh: ui.Window, resources: str, name: str) -> bool needs { std.sys.Fs, ui.WindowHost } {
+    if resources.len() > 0 {
+        if reload_hud_shader(mut sh, "${resources}/${name}", resources) {
+            return true
+        }
+        if reload_hud_shader(mut sh, "${resources}/shaders/${name}", resources) {
+            return true
+        }
+    }
+    reload_hud_shader(mut sh, "shaders/${name}", "")
+}
+
+priv fn load_hud_shader(mut sh: ui.Window, resources: str) -> bool needs { std.sys.Fs, ui.WindowHost } {
+    if std.os.windows() {
+        return load_hud_shader_named(mut sh, resources, "hex_hud.hlsl")
+    }
+    if std.os.linux() {
+        return load_hud_shader_named(mut sh, resources, "hex_hud.wgsl")
+    }
+    if resources.len() > 0 && reload_hud_shader(mut sh, "${resources}/hex_hud.metal", resources) {
+        return true
+    }
+    reload_hud_shader(mut sh, "shaders/hex_hud.metal", "")
+}
+
+/// Headless proof waits for Metal's shader-ready event. Interactive windows
+/// keep pumping audio and paint with the last good library during a reload.
+priv fn await_hud_shader(sh: ui.Window) -> bool needs { ui.WindowHost, hex_host.AsrHost, std.sys.Stdio } {
+    let deadline = host_now_ns() + 10_000_000_000
+    provide { Arena } {
+        let evs: [ui.engine.HostEvent] = std.slice.new<ui.engine.HostEvent>(4, zero_host_event())
+        let buf: [u8] = std.slice.new<u8>(1, 0)
+        while sh.shader_reload_status(mut buf).state == ui.SHADER_RELOAD_BUSY && host_now_ns() < deadline {
+            let _ = sh.poll(100, mut evs)
+        }
+        std.sys.Stdio.eprintln(host_shader_status_line(sh))
+        sh.shader_reload_status(mut buf).state == ui.SHADER_RELOAD_OK
+    }
+}
+
+/// The companion owns a small shader extension, separate from the resident
+/// dictation HUD. Never synchronously wait for the compiler in the live loop.
+priv const QUAD_KEYCAP: u32 = 11
+
+/// Routes the companion icon flags inside pkg/ui's `image_fs`, after its clip test, so a rounded
+/// clip (`IMAGE_CLIP_INDEX` -> `clip_cov`) still discards outside fragments and feathers the edge
+/// on both early returns. Anchors on the first texture sample past the `image_fs` entry point.
+priv fn splice_icon_image_fs(library: str) -> Option<str> {
+    let entry = "fragment float4 image_fs("
+    let sample = "float4 c = tex.sample(s, in.uv);"
+    let a: u64 = try { library.find(entry)? } catch { NotFound => return .None }
+    let tail = library[a..library.len()]
+    let end: u64 = try { tail.find("\n}")? } catch { NotFound => return .None }
+    let off: u64 = try { tail.find(sample)? } catch { NotFound => return .None }
+    if off >= end { return .None }
+    let b = a + off
+    let cov = if library[a..b].contains("float clip_cov") { " * clip_cov" } else { "" }
+    let hero = "if ((m.flags & ${IMAGE_ICON_PREVIEW}u) != 0u) return hex_mark_glass(tex, in.pt, m.rect, m.uv) * float(m.tint.a)${cov};"
+    let thumb = "if ((m.flags & ${IMAGE_ICON_THUMB}u) != 0u) return hex_mark_small(tex, in.uv) * float(m.tint.a)${cov};"
+    .Some("${library[0..b]}${hero}\n    ${thumb}\n    ${library[b..library.len()]}")
+}
+
+/// Splices the companion keycap and app-icon shaders into `base` (already spliced with
+/// `hex_hud.metal` when present), keeping `image_fs`'s `IMAGE_CLIP_INDEX` / `clip_cov` rounded-clip
+/// check and default sampling body intact for ordinary images.
+priv fn splice_companion_msl(base: str, keys: str, icons: str) -> Option<str> {
+    let fragment = "fragment QuadFOut quad_fs("
+    let branch = "if (q.kind == 1u) {"
+    if !base.contains(fragment) || !base.contains(branch) { return .None }
+    let dispatch = "if (q.kind == ${QUAD_KEYCAP}u) return hex_keycap(q, p, 1.f / max(1.f, u.scale));"
+    let body = base.replace(branch, "${dispatch}\n    ${branch}")
+    let with_keys = body.replace(fragment, "${keys}\n${icons}\n${fragment}")
+    splice_icon_image_fs(with_keys)
+}
+
+/// Adds the first-run guide's own quad kinds, `QUAD_HALO` and `QUAD_BURN`, to a companion library.
+priv fn splice_guide_msl(library: str, guide: str) -> Option<str> {
+    let fragment = "fragment QuadFOut quad_fs("
+    let branch = "if (q.kind == 1u) {"
+    if !library.contains(fragment) || !library.contains(branch) || !guide.contains("QuadFOut hex_halo(") { return .None }
+    let halo = "if (q.kind == ${QUAD_HALO}u) return hex_halo(q, p, half_sz, in.pos.xy, clip_cov);"
+    let burn = "if (q.kind == ${QUAD_BURN}u) return hex_burn(q, p, half_sz, aa, clip_cov);"
+    .Some(library.replace(branch, "${halo}\n    ${burn}\n    ${branch}").replace(fragment, "${guide}\n${fragment}"))
+}
+
+/// The companion also carries `hex_hud.metal` so the Appearance stage paints the real Liquid Glass
+/// orb (material 27) and Rich Loupe Live Words. Ordinary companion text stays bit-exact: the loupe
+/// only engages for clip heights in 26.004..26.26.
+priv const hs_dev_bundle_res_suffix: str = "/.build/Blood Hex Dev.app/Contents/Resources"
+priv const hs_dev_win_res_suffix: str = "/.build/blood-hex-dev-windows-x86_64/resources"
+priv const hs_dev_linux_res_suffix: str = "/.build/resources"
+
+/// Resolves the live checkout `shaders/` directory for an in-tree dev bundle so
+/// hot companion reloads read edited fragments without mutating the staged bundle.
+priv fn hs_dev_shader_dir(resources: str) -> str {
+    if resources.len() == 0 {
+        return "shaders"
+    }
+    if resources.ends_with(hs_dev_bundle_res_suffix) && resources.len() > hs_dev_bundle_res_suffix.len() {
+        let root = resources[0..(resources.len() - hs_dev_bundle_res_suffix.len())]
+        return "${root}/shaders"
+    }
+    if resources.ends_with(hs_dev_linux_res_suffix) && resources.len() > hs_dev_linux_res_suffix.len() {
+        let root = resources[0..(resources.len() - hs_dev_linux_res_suffix.len())]
+        return "${root}/shaders"
+    }
+    let norm = resources.replace("\\", "/")
+    if norm.ends_with(hs_dev_win_res_suffix) && norm.len() > hs_dev_win_res_suffix.len() {
+        let root = norm[0..(norm.len() - hs_dev_win_res_suffix.len())]
+        return "${root}/shaders"
+    }
+    resources.clone()
+}
+
+priv fn hs_read_companion_fragment(shader_dir: str, resources: str, name: str) -> Option<str> needs { std.sys.Fs } {
+    if shader_dir.len() > 0 && hud_msl_text("${shader_dir}/${name}") is .Some(src) {
+        return .Some(src)
+    }
+    if resources.len() > 0 && shader_dir != resources {
+        return hud_msl_text("${resources}/${name}")
+    }
+    .None
+}
+
+priv fn hs_build_companion_library_msl(resources: str) -> Option<str> needs { std.sys.Fs } {
+    let dir = if resources.len() > 0 { resources.clone() } else { "pkg/ui/mac" }
+    let shader_dir = hs_dev_shader_dir(resources)
+    let .Some(keys) = hs_read_companion_fragment(shader_dir, resources, "keycap.metal") else { return .None }
+    let .Some(icons) = hs_read_companion_fragment(shader_dir, resources, "app_icon.metal") else { return .None }
+    let .Some(types) = hud_msl_text("${dir}/ui_types.metal.inc") else { return .None }
+    if types.len() == 0 {
+        return .None
+    }
+    let .Some(raw_base) = hud_msl_text("${dir}/shaders.metal.inc") else { return .None }
+    let hud_src = hs_read_companion_fragment(shader_dir, resources, "hex_hud.metal") ?? ""
+    let base = if hud_src.contains("QuadFOut hex_hud(") {
+        let .Some(spliced) = splice_hud_msl(raw_base, hud_src, msl_clip_rect_abi(types, raw_base)) else { return .None }
+        spliced
+    } else {
+        raw_base
+    }
+    let .Some(library) = splice_companion_msl(base, keys, icons) else { return .None }
+    let art_dir = if resources.len() > 0 { resources.clone() } else { "resources" }
+    let guide = hud_msl_text("${art_dir}/icons/onboarding/guide.metal") ?? ""
+    .Some("${types}\n${splice_guide_msl(library, guide) ?? library}")
+}
+
+/// Splices `hex_hud.hlsl` into `pkg/ui/win/shaders.hlsl`: quad optics ahead of `quad_fs`, and the
+/// optional Rich Loupe glyph pair in place of the stock `glyph_vs`..`struct StrokeVOut` span while
+/// preserving `txb_srgb_encode`..`glyph_fs` coverage helpers.
+priv fn splice_hud_hlsl(base: str, source: str) -> Option<str> {
+    let fragment = "float4 quad_fs("
+    let branch = "if (q.kind == 1u) {"
+    if !base.contains(fragment) || !base.contains(branch) { return .None }
+    let marker = "// === HEX_GLYPH_EXTENSION ==="
+    let (quad_src, glyph_src): (str, str) = try {
+        let ix = source.find(marker)?
+        (source[0..ix].clone(), source[(ix + marker.len())..source.len()].clone())
+    } catch {
+        NotFound => (source.clone(), "")
+    }
+    let dispatch = "if (q.kind == QUAD_SIRI_CAUSTIC || q.kind == QUAD_INSET_GLASS) return hex_hud(q, p, half_sz, d, aa, fill_cov * clip_cov, inp.pos.xy);"
+    let body = base.replace(branch, "${dispatch}\n    ${branch}")
+    let with_quad = body.replace(fragment, "${quad_src}\n${fragment}")
+    if glyph_src.len() == 0 { return .Some(with_quad) }
+    let g_start = "GlyphVOut glyph_vs("
+    let g_end = "struct StrokeVOut"
+    let a: u64 = try { with_quad.find(g_start)? } catch { NotFound => return .None }
+    let b: u64 = try { with_quad.find(g_end)? } catch { NotFound => return .None }
+    if b <= a { return .None }
+    let helpers_opt: Option<str> = try {
+        let m = with_quad.find("float txb_srgb_encode(")?
+        let f = with_quad.find("float4 glyph_fs(")?
+        if m > a && f > m && f < b { .Some("${with_quad[m..f]}\n") } else { .None }
+    } catch { NotFound => .None }
+    let helpers = helpers_opt ?? ""
+    .Some("${with_quad[0..a]}${helpers}${glyph_src}\n${with_quad[b..with_quad.len()]}")
+}
+
+/// Routes the companion icon flags inside `pkg/ui/win`'s `image_fs`. Computes `ddx`/`ddy` of
+/// `inp.uv` right after the opening brace (uniform control flow, before any clip discard), then
+/// inserts the `IMAGE_ICON_PREVIEW` and `IMAGE_ICON_THUMB` returns after the rounded-clip check.
+priv fn splice_icon_image_fs_hlsl(library: str) -> Option<str> {
+    let entry = "float4 image_fs("
+    let sample = "float4 c = image_tex.SampleLevel(image_samp, inp.uv, 0.0);"
+    let a: u64 = try { library.find(entry)? } catch { NotFound => return .None }
+    let tail = library[a..library.len()]
+    let brace: u64 = try { tail.find("{")? } catch { NotFound => return .None }
+    let end: u64 = try { tail.find("\n}")? } catch { NotFound => return .None }
+    let off: u64 = try { tail.find(sample)? } catch { NotFound => return .None }
+    if brace >= off || off >= end { return .None }
+    let open_at = a + brace + 1
+    let b = a + off
+    let cov = if library[a..b].contains("float clip_cov") { " * clip_cov" } else { "" }
+    let derivs = "\n    float2 hex_uv_dx = ddx(inp.uv);\n    float2 hex_uv_dy = ddy(inp.uv);"
+    let hero = "if ((m.flags & ${IMAGE_ICON_PREVIEW}u) != 0u) return hex_mark_glass(image_tex, inp.pt, m.rect, m.uv) * unpack_f16x4(m.tint).a${cov};"
+    let thumb = "if ((m.flags & ${IMAGE_ICON_THUMB}u) != 0u) return hex_mark_small(image_tex, inp.uv, hex_uv_dx, hex_uv_dy) * unpack_f16x4(m.tint).a${cov};"
+    .Some("${library[0..open_at]}${derivs}${library[open_at..b]}${hero}\n    ${thumb}\n    ${library[b..library.len()]}")
+}
+
+/// Splices the companion keycap and app-icon HLSL shaders into `base` (already spliced with
+/// `hex_hud.hlsl` when present), preserving `image_fs`'s rounded-clip gate and default sampling.
+priv fn splice_companion_hlsl(base: str, keys: str, icons: str) -> Option<str> {
+    let fragment = "float4 quad_fs("
+    let branch = "if (q.kind == 1u) {"
+    if !base.contains(fragment) || !base.contains(branch) { return .None }
+    let dispatch = "if (q.kind == ${QUAD_KEYCAP}u) return hex_keycap(q, p, 1.0f / max(1.0f, scale)) * clip_cov;"
+    let body = base.replace(branch, "${dispatch}\n    ${branch}")
+    let with_keys = body.replace(fragment, "${keys}\n${icons}\n${fragment}")
+    splice_icon_image_fs_hlsl(with_keys)
+}
+
+/// Adds the first-run guide's `QUAD_HALO` and `QUAD_BURN` HLSL quad kinds to a companion library.
+priv fn splice_guide_hlsl(library: str, guide: str) -> Option<str> {
+    let fragment = "float4 quad_fs("
+    let branch = "if (q.kind == 1u) {"
+    if !library.contains(fragment) || !library.contains(branch) || !guide.contains("float4 hex_halo(") { return .None }
+    let halo = "if (q.kind == ${QUAD_HALO}u) return hex_halo(q, p, half_sz, inp.pos.xy, clip_cov);"
+    let burn = "if (q.kind == ${QUAD_BURN}u) return hex_burn(q, p, half_sz, aa, clip_cov);"
+    .Some(library.replace(branch, "${halo}\n    ${burn}\n    ${branch}").replace(fragment, "${guide}\n${fragment}"))
+}
+
+/// `pkg/ui/win/shaders.hlsl` embeds `struct QuadInst` directly, so also require `float4 hex_hud(`
+/// to reject the raw unspliced base library while still accepting complete pre-spliced HLSL.
+priv fn hs_is_complete_hud_hlsl(source: str) -> bool {
+    source.contains("float4 quad_fs(") && source.contains("struct QuadInst") && source.contains("float4 hex_hud(")
+}
+
+/// Reads the base D3D12 HLSL library from a bundled Windows resources directory (flat
+/// `shaders.hlsl`, matching macOS, or staged `shaders/{shaders,base}.hlsl`) or in-tree `pkg/ui/win`.
+priv fn hs_read_hlsl_base(resources: str) -> Option<str> needs { std.sys.Fs } {
+    if resources.len() == 0 {
+        return hud_msl_text("pkg/ui/win/shaders.hlsl")
+    }
+    if hud_msl_text("${resources}/shaders.hlsl") is .Some(src) {
+        return .Some(src)
+    }
+    if hud_msl_text("${resources}/shaders/shaders.hlsl") is .Some(src) {
+        return .Some(src)
+    }
+    hud_msl_text("${resources}/shaders/base.hlsl")
+}
+
+priv fn hs_read_staged_fragment(shader_dir: str, resources: str, name: str) -> Option<str> needs { std.sys.Fs } {
+    if hs_read_companion_fragment(shader_dir, resources, name) is .Some(src) {
+        return .Some(src)
+    }
+    if resources.len() > 0 {
+        return hud_msl_text("${resources}/shaders/${name}")
+    }
+    .None
+}
+
+priv fn hs_build_hud_library_hlsl(path: str, resources: str) -> Option<str> needs { std.sys.Fs } {
+    if hs_is_companion_fragment_path(path) {
+        return .None
+    }
+    let .Some(source) = hud_msl_text(path) else { return .None }
+    if source.len() == 0 {
+        return .None
+    }
+    if hs_is_complete_hud_hlsl(source) {
+        return .Some(source)
+    }
+    if !source.contains("float4 hex_hud(") {
+        return .None
+    }
+    let .Some(base) = hs_read_hlsl_base(resources) else { return .None }
+    if base.len() == 0 {
+        return .None
+    }
+    splice_hud_hlsl(base, source)
+}
+
+priv fn hs_build_companion_library_hlsl(resources: str) -> Option<str> needs { std.sys.Fs } {
+    let shader_dir = hs_dev_shader_dir(resources)
+    let .Some(keys) = hs_read_staged_fragment(shader_dir, resources, "keycap.hlsl") else { return .None }
+    let .Some(icons) = hs_read_staged_fragment(shader_dir, resources, "app_icon.hlsl") else { return .None }
+    let .Some(raw_base) = hs_read_hlsl_base(resources) else { return .None }
+    if raw_base.len() == 0 {
+        return .None
+    }
+    let hud_src = hs_read_staged_fragment(shader_dir, resources, "hex_hud.hlsl") ?? ""
+    let base = if hud_src.contains("float4 hex_hud(") {
+        let .Some(spliced) = splice_hud_hlsl(raw_base, hud_src) else { return .None }
+        spliced
+    } else {
+        raw_base
+    }
+    let .Some(library) = splice_companion_hlsl(base, keys, icons) else { return .None }
+    let art_dir = if resources.len() > 0 { resources.clone() } else { "resources" }
+    let guide = hud_msl_text("${art_dir}/icons/onboarding/guide.hlsl") ?? ""
+    .Some(splice_guide_hlsl(library, guide) ?? library)
+}
+
+priv fn hs_build_companion_library(resources: str) -> Option<str> needs { std.sys.Fs } {
+    if std.os.windows() {
+        return hs_build_companion_library_hlsl(resources)
+    }
+    if std.os.linux() {
+        return hs_build_companion_library_wgsl(resources)
+    }
+    hs_build_companion_library_msl(resources)
+}
+
+priv fn load_companion_shader_from(mut sh: ui.Window, resources: str) -> bool needs { std.sys.Fs, ui.WindowHost } {
+    let .Some(msl) = hs_build_companion_library(resources) else { return false }
+    let bytes = std.bytes.of_str(msl)
+    sh.reload_shaders(bytes.view_of())
+}
+
+priv fn load_companion_shader(mut sh: ui.Window, resources: str) -> bool needs { std.sys.Fs, ui.WindowHost } {
+    if resources.len() > 0 && load_companion_shader_from(mut sh, resources) {
+        return true
+    }
+    load_companion_shader_from(mut sh, "")
+}
+
+priv fn apply_companion_shader_status(mut st: HistoryUiState, state: u32) {
+    if !st.companion_shader_pending || state == ui.SHADER_RELOAD_BUSY { return }
+    st.companion_shader_pending = false
+    if state == ui.SHADER_RELOAD_OK { st.companion_shader_ready = true }
+    st.dirty = true
+}
+
+priv fn poll_companion_shader(mut st: HistoryUiState, sh: ui.Window) needs { ui.WindowHost } {
+    if !st.companion_shader_pending { return }
+    let msg: [u8; 1] = [0]
+    apply_companion_shader_status(mut st, sh.shader_reload_status(mut msg).state)
+}

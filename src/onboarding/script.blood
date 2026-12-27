@@ -1,0 +1,725 @@
+/// The first-run guide's short plays: what each chat says, what gets typed and mistyped, and how
+/// it ends. `OnbScene.play` turns a script into timed keystrokes, messages and tapbacks, and every
+/// question about a moment of it is a pure function of the time.
+namespace hex
+
+@derive(Copy, Eq, Show)
+priv enum OnbTap { Heart, ThumbsUp, Bang, Question }
+
+@derive(Copy, Eq, Show)
+priv enum OnbWho {
+    Them { who: u8 }
+    You
+    /// A notice in the thread, such as a promotion.
+    Status
+    /// The line that ends the chat.
+    System
+}
+
+@derive(Copy, Eq, Show)
+priv enum OnbEnding { Removed, Left, Blocked }
+
+priv enum OnbOp {
+    /// Person `who` speaks, then the scene holds; a negative hold is the time it takes to read.
+    Says { who: u8, text: str, hold: f32 }
+    Start
+    /// Keys go down one by one while the panic rises from `from` to `to`; negative keeps it.
+    Type { text: str, from: f32, to: f32 }
+    Delete { count: u64 }
+    Wait { secs: f32 }
+    /// Return is hit, by accident if `slip`. `meant` is what the message should have said.
+    Send { slip: bool, meant: str }
+    Read
+    Dots { secs: f32 }
+    /// An elbow lands on the corner of the keyboard and leaves caps lock on.
+    Elbow
+    Tap { glyph: OnbTap, after: f32 }
+    End { how: OnbEnding, text: str }
+}
+
+priv struct OnbPerson {
+    name: str
+    tint: OnbTint
+}
+
+priv struct OnbScript {
+    title: str
+    group: str = ""
+    people: Vec<OnbPerson>
+    /// Their faces head the chat where the app's icon would.
+    faces: bool = false
+    lead: str
+    /// The live pill in the chat's header.
+    pill: str = ""
+    ops: Vec<OnbOp>
+}
+
+priv const ONB_READ: f32 = -1.0
+priv const ONB_FREEZE: f32 = 1.5
+
+priv fn says(who: u8, text: str, hold: f32) -> OnbOp { .Says { who, text: text.clone(), hold } }
+
+priv fn types(text: str, from: f32, to: f32) -> OnbOp { .Type { text: text.clone(), from, to } }
+
+priv fn sends(slip: bool, meant: str) -> OnbOp { .Send { slip, meant: meant.clone() } }
+
+/// The play every first run opens with: one quick reply by hand, in front of the investors.
+priv fn onb_script_launch() -> OnbScript {
+    OnbScript {
+        title: "Launch Room"
+        group: "Jay, you, and 3 investors"
+        people: [
+            OnbPerson { name: "Jay", tint: .Cobalt }
+            OnbPerson { name: "Priya", tint: .Lilac }
+            OnbPerson { name: "Marcus", tint: .Amber }
+            OnbPerson { name: "Dana", tint: .Mint }
+        ]
+        faces: true
+        lead: "Investors are waiting. One quick reply by hand."
+        pill: "Jay is presenting"
+        ops: [
+            says(0, "The investors are in the room.", 0.0)
+            says(0, "Are we ready to ship?", 0.0)
+            .Start
+            says(0, "they're asking right now", 0.9)
+            types("Yse, we're deady", 0.0, 0.75)
+            .Wait { secs: 0.4 }
+            .Delete { count: 1 }
+            .Wait { secs: 0.23 }
+            sends(true, "Yes, we're ready")
+            .Wait { secs: ONB_FREEZE }
+            .Read
+            .Wait { secs: 0.8 }
+            .Dots { secs: 0.9 }
+            says(0, "what??", ONB_READ)
+            types("oh god *reayd", 0.8, 1.0)
+            sends(false, "oh god *ready")
+            .Dots { secs: 0.8 }
+            says(0, "ready or dead?", ONB_READ)
+            types("yes", 1.0, 1.0)
+            sends(false, "")
+            .Wait { secs: 0.6 }
+            .Dots { secs: 1.0 }
+            says(0, "they can see my screen", 1.25)
+            .Dots { secs: 1.25 }
+            says(0, "Clear your desk.", 1.0)
+            types("wait no i mea", 1.0, 1.0)
+            .Wait { secs: 0.12 }
+            .End { how: .Removed, text: "" }
+        ]
+    }
+}
+
+/// The plays offered while the model downloads, in the order "Watch another one" turns to them.
+priv fn onb_script_extra(n: u64) -> OnbScript {
+    match n % 3 {
+        0 => OnbScript {
+            title: "Sam"
+            people: [OnbPerson { name: "Sam", tint: .Coral }]
+            lead: "Your first date is waiting. One quick reply by hand."
+            ops: [
+                says(0, "I'm here! got us a table by the window", 0.0)
+                .Start
+                says(0, "where are you?", 0.35)
+                types("runnign late, so srry", 0.3, 0.45)
+                sends(false, "running late, so sorry")
+                .Tap { glyph: .ThumbsUp, after: 0.45 }
+                .Wait { secs: 0.3 }
+                says(0, "no worries! how long?", 0.3)
+                types("5 mins, love you", 0.45, 0.55)
+                sends(false, "5 mins")
+                .Wait { secs: ONB_FREEZE }
+                .Read
+                .Wait { secs: 0.6 }
+                says(0, "love you??", 0.3)
+                types("sorry that was for my mom", 0.75, 0.9)
+                sends(false, "sorry, that was meant for my mom")
+                .Tap { glyph: .Question, after: 0.4 }
+                .Wait { secs: 0.3 }
+                says(0, "you say love you to your mom mid text?", 0.5)
+                types("she worries", 0.9, 0.9)
+                .End { how: .Blocked, text: "" }
+            ]
+        }
+        1 => OnbScript {
+            title: "Morgan Lee"
+            people: [OnbPerson { name: "Morgan", tint: .Mint }]
+            lead: "Your dream job is calling. One quick reply by hand."
+            ops: [
+                says(0, "Great news. The team loved you.", 0.0)
+                .Start
+                says(0, "Can you start Monday?", 0.35)
+                types("Yes!! Absolutley", 0.35, 0.5)
+                sends(false, "Yes!! Absolutely")
+                .Tap { glyph: .Heart, after: 0.45 }
+                .Wait { secs: 0.3 }
+                says(0, "Wonderful. The team is thrilled.", 0.35)
+                types("me tooo, cant wiat", 0.4, 0.5)
+                sends(false, "me too, can't wait")
+                .Tap { glyph: .ThumbsUp, after: 0.4 }
+                .Wait { secs: 0.3 }
+                says(0, "Last thing: does 90k work for you?", 0.4)
+                types("Yes, 9", 0.55, 0.65)
+                sends(true, "Yes, 90k works")
+                .Wait { secs: ONB_FREEZE }
+                .Read
+                .Wait { secs: 0.5 }
+                says(0, "9?", 0.25)
+                says(0, "Love the humility. 9 it is.", 0.5)
+                .Tap { glyph: .Bang, after: 0.35 }
+                types("NO WAIT", 0.95, 0.95)
+                .End { how: .Left, text: "Morgan sent your offer: $9 a year" }
+            ]
+        }
+        _ => OnbScript {
+            title: "Family"
+            group: "Mom, Dad, Grandma, and you"
+            people: [
+                OnbPerson { name: "Mom", tint: .Coral }
+                OnbPerson { name: "Dad", tint: .Blue }
+                OnbPerson { name: "Grandma", tint: .Lilac }
+            ]
+            lead: "The family wants an answer. One quick reply by hand."
+            ops: [
+                says(0, "Who's bringing what on Sunday?", 0.0)
+                .Start
+                says(0, "you're still doing the pie?", 0.35)
+                types("yes!! pecan", 0.25, 0.4)
+                sends(false, "")
+                .Tap { glyph: .Heart, after: 0.4 }
+                .Wait { secs: 0.3 }
+                says(1, "and the folding chairs?", 0.35)
+                .Elbow
+                types("ILL BRING EVERYTHING", 0.55, 0.7)
+                sends(false, "i'll bring everything")
+                .Wait { secs: 0.2 }
+                says(2, "WHY ARE WE YELLING", 0.3)
+                says(1, "nobody's yelling mom", 0.3)
+                says(0, "honey, your caps lock", 0.4)
+                types("WHAT", 0.8, 0.8)
+                sends(false, "what?")
+                .Wait { secs: 0.3 }
+                says(2, "DON'T TAKE THAT TONE WITH ME", 0.4)
+                types("SORRY GRANDMA", 0.9, 0.9)
+                sends(false, "sorry grandma")
+                .Tap { glyph: .Bang, after: 0.3 }
+                .Wait { secs: 0.6 }
+                says(2, "THAT'S IT", 0.8)
+                .End { how: .Removed, text: "Grandma removed you from “Family”" }
+            ]
+        }
+    }
+}
+
+// --- The timeline ----------------------------------------------------------------------------
+
+/// Keys are named by their unshifted ASCII character; the rest have codes below the space bar.
+priv const ONB_KEY_SHIFT: u8 = 1u8
+priv const ONB_KEY_CAPS: u8 = 2u8
+priv const ONB_KEY_DELETE: u8 = 8u8
+priv const ONB_KEY_TAB: u8 = 9u8
+priv const ONB_KEY_RETURN: u8 = 13u8
+priv const ONB_KEY_SPACE: u8 = 32u8
+
+/// One key going down at `at`, and the draft it leaves.
+priv struct OnbStroke {
+    at: f32
+    key: u8
+    shift: bool
+    hold: f32
+    draft: str
+    panic: f32
+}
+
+priv struct OnbLine {
+    at: f32
+    who: OnbWho
+    text: str
+}
+
+@derive(Copy)
+priv struct OnbTapback {
+    at: f32
+    line: u64
+    glyph: OnbTap
+}
+
+/// What the scene is about at a moment, which decides where the caret and the eye are.
+@derive(Copy, Eq)
+priv enum OnbFocus {
+    Waiting
+    Line { ix: u64 }
+    Dots
+    Field
+    Read { ix: u64 }
+}
+
+@derive(Copy)
+priv struct OnbHit {
+    at: f32
+    amp: f32
+}
+
+@derive(Copy)
+priv struct OnbLook {
+    at: f32
+    on: OnbFocus
+}
+
+pub struct OnbScene {
+    priv script: OnbScript
+    priv strokes: Vec<OnbStroke>
+    priv lines: Vec<OnbLine>
+    priv taps: Vec<OnbTapback>
+    priv ending: OnbEnding = .Removed
+    priv typos: u64 = 0
+    priv end: f32 = 0.0
+    priv dots: Vec<(f32, f32)>
+    priv reads: Vec<(f32, u64)>
+    priv looks: Vec<OnbLook>
+    priv knocks: Vec<OnbHit>
+    priv shudders: Vec<OnbHit>
+    priv cuts: Vec<f32>
+    priv slip_line: u64 = 0
+    priv slip_at: f32 = -1.0
+    priv caps_at: f32 = -1.0
+}
+
+/// A value in 0..1 that is the same every time for the `n`th key.
+@budget(max_heap_allocs: 0)
+priv fn key_noise(n: u64, salt: f64) -> f32 {
+    let v = std.f64.sin(n.to_f64() * 12.9898 + salt * 78.233) * 43758.545
+    std.f64.abs(v - std.f64.trunc(v)).to_f32()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn key_wobble(n: u64) -> f32 { 0.78 + 0.44 * key_noise(n, 0.0) }
+
+/// The key that types `c`, and whether it needs shift.
+@budget(max_heap_allocs: 0)
+priv fn key_for(c: u8, caps: bool) -> (u8, bool) {
+    let upper = c >= 'A' && c <= 'Z'
+    if c >= 'a' && c <= 'z' { return (c - 32, false) }
+    if upper { return (c, !caps) }
+    if c == '*' { return ('8', true) }
+    if c == '!' { return ('1', true) }
+    if c == '?' { return ('/', true) }
+    (c, false)
+}
+
+/// Letters that hands hesitate over.
+@budget(max_heap_allocs: 0)
+priv fn key_is_hard(c: u8) -> bool {
+    match c {
+        'q' | 'z' | 'x' | 'j' | 'k' | 'y' | 'p' | 'Q' | 'Z' | 'X' | 'J' | 'K' | 'Y' | 'P' | '\'' | ',' | '*' => true
+        _ => false
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn word_count(s: str) -> u64 {
+    let n: u64 = 0
+    let gap = true
+    for i in 0..s.len() {
+        let space = s.byte(i) == ' '
+        if gap && !space { n += 1 }
+        gap = space
+    }
+    n
+}
+
+/// How many words of `sent` came out different from `meant`.
+priv fn typo_count(sent: str, meant: str) -> u64 {
+    let a = sent.split(" ")
+    let b = meant.split(" ")
+    let n: u64 = 0
+    for i in 0..std.num.max(a.len(), b.len()) {
+        if i >= a.len() || i >= b.len() || a[i] != b[i] { n += 1 }
+    }
+    n
+}
+
+priv fn OnbEnding.line(e: OnbEnding, boss: str, title: str) -> str {
+    match e {
+        .Removed => "${boss} removed you from “${title}”"
+        .Left => "${boss} left the conversation"
+        .Blocked => "${boss} blocked you"
+    }
+}
+
+/// What the message field says once the chat is over.
+pub fn OnbScene.locked(s: OnbScene) -> str {
+    match s.ending {
+        .Removed => "You are no longer in this conversation."
+        .Left => "There's no one left to read this."
+        .Blocked => "You can't message ${s.script.people[0].name}."
+    }
+}
+
+priv fn OnbScene.key(mut s: OnbScene, at: f32, gap: f32, key: u8, shift: bool, draft: str, panic: f32) {
+    let hold = min_f32(0.072, hex_dsp.f32_max(gap, 0.05) * 0.8)
+    s.strokes.push(OnbStroke { at, key, shift, hold, draft: draft.clone(), panic })
+}
+
+priv fn OnbScene.write(mut s: OnbScene, at: f32, who: OnbWho, text: str) -> u64 {
+    s.lines.push(OnbLine { at, who, text: text.clone() })
+    s.lines.len() - 1
+}
+
+/// Times `script` so that its first live message lands `0.35` s in, `opening` seconds after the
+/// quiet before it.
+pub fn OnbScene.play(move script: OnbScript, opening: f32) -> OnbScene {
+    let before: u64 = 0
+    for op in script.ops {
+        if op is .Start { break }
+        before += 1
+    }
+    let s = OnbScene { script, strokes: [], lines: [], taps: [], dots: [], reads: [], looks: [OnbLook { at: 0.0, on: .Waiting }], knocks: [], shudders: [], cuts: [] }
+    let at: f32 = -(opening + 0.1 + 0.4 * before.to_f32())
+    let draft = ""
+    let caps = false
+    let live = false
+    let panic: f32 = 0.0
+    let n: u64 = 0
+    for i in 0..s.script.ops.len() {
+        match s.script.ops[i].clone() {
+            .Says { who, text, hold } => {
+                if !live { at += 0.4 }
+                let line = s.write(at, .Them { who }, text)
+                if live {
+                    s.looks.push(OnbLook { at, on: .Line { ix: line } })
+                    at += if hold >= 0.0 { hold } else { 0.75 + 0.2 * word_count(text).to_f32() }
+                }
+            }
+            .Start => {
+                live = true
+                s.dots.push((0.5 - opening, 0.35))
+                at = 0.35
+            }
+            .Type { text, from, to } => {
+                s.looks.push(OnbLook { at, on: .Field })
+                at += 0.3 - 0.18 * from
+                let last = (std.num.max(text.len(), 2) - 1).to_f32()
+                for k in 0..text.len() {
+                    n += 1
+                    let c = text.byte(k)
+                    panic = from + (to - from) * k.to_f32() / last
+                    let calm = 1.0 - panic
+                    let (key, shift) = key_for(c, caps)
+                    draft.push(text[k..k + 1])
+                    let pace = onb_mix(0.25, 0.068, panic)
+                    let burst = key_noise(n, 1.0)
+                    let gap = pace * key_wobble(n)
+                    if burst < 0.3 { gap *= 0.55 } else if burst > 0.82 { gap += 0.2 * calm }
+                    if key_is_hard(c) { gap += 0.14 * calm }
+                    if c == ' ' { gap += 0.05 * calm } else if shift { gap += 0.035 }
+                    if k == 0 { gap = 0.0 }
+                    at += gap
+                    s.key(at, hex_dsp.f32_max(gap, pace), key, shift, draft, panic)
+                }
+            }
+            .Delete { count } => {
+                for _k in 0..count {
+                    n += 1
+                    draft = draft[0..draft.len() - 1].clone()
+                    let gap = onb_mix(0.12, 0.055, panic) * key_wobble(n)
+                    at += gap
+                    s.key(at, gap, ONB_KEY_DELETE, false, draft, panic)
+                    if panic >= 0.6 { s.shudders.push(OnbHit { at, amp: 1.2 }) }
+                }
+            }
+            .Wait { secs } => { at += secs }
+            .Send { slip, meant } => {
+                let gap: f32 = if slip { 0.11 } else { 0.16 }
+                at += gap
+                if meant.len() > 0 { s.typos += typo_count(draft, meant) }
+                s.key(at, gap, ONB_KEY_RETURN, false, "", hex_dsp.f32_max(panic, 0.5))
+                let line = s.write(at, .You, draft)
+                draft = ""
+                s.looks.push(OnbLook { at, on: .Line { ix: line } })
+                s.knocks.push(OnbHit { at, amp: if slip { 6.0 } else { 3.5 } })
+                if slip {
+                    s.slip_line = line
+                    s.slip_at = at
+                    s.shudders.push(OnbHit { at, amp: 3.0 })
+                }
+                at += 0.35
+            }
+            .Read => {
+                let line: u64 = 0
+                for k in 0..s.lines.len() {
+                    if s.lines[k].who is .You { line = k }
+                }
+                s.looks.push(OnbLook { at, on: .Read { ix: line } })
+                s.reads.push((at, line))
+            }
+            .Dots { secs } => {
+                s.looks.push(OnbLook { at, on: .Dots })
+                s.dots.push((at, at + secs))
+                at += secs
+            }
+            .Elbow => {
+                n += 1
+                caps = true
+                s.caps_at = at
+                s.key(at, 0.2, ONB_KEY_CAPS, false, draft, 1.0)
+                s.key(at, 0.2, ONB_KEY_TAB, false, draft, 1.0)
+                s.key(at, 0.2, 'A', false, draft, 1.0)
+                s.key(at, 0.2, ONB_KEY_SHIFT, false, draft, 1.0)
+                s.shudders.push(OnbHit { at, amp: 4.0 })
+            }
+            .Tap { glyph, after } => s.taps.push(OnbTapback { at: at + after, line: s.lines.len() - 1, glyph })
+            .End { how, text } => {
+                s.ending = how
+                let copy = if text.len() > 0 { text } else { how.line(s.script.people[0].name, s.script.title) }
+                let line = s.write(at, .System, copy)
+                s.looks.push(OnbLook { at, on: .Line { ix: line } })
+                s.knocks.push(OnbHit { at, amp: 4.0 })
+                at += 2.0
+            }
+        }
+    }
+    s.end = at
+    s.note_cuts()
+    s
+}
+
+/// How long the scene runs before time zero, so its earlier messages arrive on screen.
+@budget(max_heap_allocs: 0)
+pub fn OnbScene.lead_in(s: OnbScene) -> f32 { 0.3 - s.lines[0].at }
+
+@budget(max_heap_allocs: 0)
+pub fn OnbScene.shown(s: OnbScene, t: f32) -> u64 {
+    let n: u64 = 0
+    while n < s.lines.len() && s.lines[n].at <= t { n += 1 }
+    n
+}
+
+@budget(max_heap_allocs: 0)
+pub fn OnbScene.typing_dots(s: OnbScene, t: f32) -> Option<u64> {
+    for i in 0..s.dots.len() {
+        let (a, b) = s.dots[i]
+        if t >= a && t < b { return .Some(i) }
+    }
+    .None
+}
+
+/// When the dots run `i` came up.
+@budget(max_heap_allocs: 0)
+pub fn OnbScene.dots_from(s: OnbScene, i: u64) -> f32 {
+    let (a, _) = s.dots[i]
+    a
+}
+
+/// When the dots run `i` went away.
+@budget(max_heap_allocs: 0)
+pub fn OnbScene.dots_until(s: OnbScene, i: u64) -> f32 {
+    let (_, b) = s.dots[i]
+    b
+}
+
+@budget(max_heap_allocs: 0)
+pub fn OnbScene.dots_len(s: OnbScene) -> u64 { s.dots.len() }
+
+/// When line `ix` was read, or never.
+@budget(max_heap_allocs: 0)
+pub fn OnbScene.read_at(s: OnbScene, ix: u64) -> f32 {
+    for i in 0..s.reads.len() {
+        let (at, line) = s.reads[i]
+        if line == ix { return at }
+    }
+    ONB_NEVER
+}
+
+@budget(max_heap_allocs: 0)
+pub fn OnbScene.focus(s: OnbScene, t: f32) -> OnbFocus {
+    let on: OnbFocus = .Waiting
+    for look in s.looks {
+        if look.at <= t { on = look.on }
+    }
+    on
+}
+
+/// Whether the scene comes to a point it can end on after `a` and by `b`: one of your replies has
+/// gone out and the next line, or its dots, hasn't come.
+@budget(max_heap_allocs: 0)
+pub fn OnbScene.pauses_between(s: OnbScene, a: f32, b: f32) -> bool {
+    if a < s.end && b >= s.end { return true }
+    for i in 0..s.lines.len() {
+        let sent = s.lines[i].at
+        if !(s.lines[i].who is .You) || sent < 0.0 { continue }
+        let next: f32 = ONB_NEVER
+        for l in s.lines {
+            if l.at > sent && l.at < next { next = l.at }
+        }
+        for k in 0..s.dots.len() {
+            let from = s.dots_from(k)
+            if from > sent && from < next { next = from }
+        }
+        let stop = hex_dsp.f32_max(next - 0.05, sent)
+        if next < ONB_NEVER && a < stop && b >= stop { return true }
+    }
+    false
+}
+
+/// When the line that ends the chat arrives.
+@budget(max_heap_allocs: 0)
+pub fn OnbScene.ended_at(s: OnbScene) -> f32 { s.lines[s.lines.len() - 1].at }
+
+/// What stands in the message field at `t`.
+pub fn OnbScene.draft(s: OnbScene, t: f32) -> str {
+    let n: u64 = 0
+    while n < s.strokes.len() && s.strokes[n].at <= t { n += 1 }
+    if n == 0 || s.ended_at() <= t { return "" }
+    s.strokes[n - 1].draft.clone()
+}
+
+/// Nothing moves: the message went out by accident, or the chat is over.
+@budget(max_heap_allocs: 0)
+priv fn OnbScene.frozen(s: OnbScene, t: f32) -> bool {
+    if s.ended_at() <= t { return true }
+    if s.slip_at < 0.0 { return false }
+    match s.focus(t) {
+        .Line { ix } | .Read { ix } => ix == s.slip_line
+        _ => false
+    }
+}
+
+/// The red flash of a return key nobody meant to hit.
+@budget(max_heap_allocs: 0)
+pub fn OnbScene.flash(s: OnbScene, t: f32) -> f32 {
+    if s.slip_at < 0.0 { return 0.0 }
+    let u = (t - s.slip_at) / 0.28
+    if u >= 0.0 && u < 1.0 { 1.0 - u * u } else { 0.0 }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn OnbScene.caps_on(s: OnbScene, t: f32) -> bool { s.caps_at >= 0.0 && s.caps_at <= t }
+
+@budget(max_heap_allocs: 0)
+priv fn ringing(hits: [OnbHit], t: f32, hz: f32) -> f32 {
+    let sum: f32 = 0.0
+    for h in hits {
+        let u = t - h.at
+        if u >= 0.0 && u < 0.5 { sum += h.amp * std.f32.exp(-u * 9.0) * std.f32.sin(u * ONB_TAU * hz) }
+    }
+    sum
+}
+
+/// How far the card jolts sideways when a message slams into it.
+@budget(max_heap_allocs: 0)
+pub fn OnbScene.knock(s: OnbScene, t: f32) -> f32 { ringing(s.knocks, t, 8.5) }
+
+/// How far the keyboard shakes, across and down.
+@budget(max_heap_allocs: 0)
+pub fn OnbScene.shudder(s: OnbScene, t: f32) -> (f32, f32) {
+    (ringing(s.shudders, t, 11.0), 0.4 * ringing(s.shudders, t + 0.013, 7.0))
+}
+
+/// How far down `key` is at `t`, 0 up to 1 fully pressed.
+@budget(max_heap_allocs: 0)
+pub fn OnbScene.depth(s: OnbScene, t: f32, key: u8) -> f32 {
+    let deepest: f32 = 0.0
+    for k in s.strokes {
+        let own = k.key == key
+        if !own && !(k.shift && key == ONB_KEY_SHIFT) { continue }
+        let down = if own { k.at } else { k.at - 0.052 }
+        let up = k.at + k.hold + if own { 0.0 } else { 0.0312 }
+        if t < down - 0.022 || t > up + 0.11 { continue }
+        let d = if t < down { 1.0 - (down - t) / 0.022 } else if t <= up { 1.0 } else { 1.0 - (t - up) / 0.11 }
+        deepest = hex_dsp.f32_max(deepest, d)
+    }
+    deepest
+}
+
+// --- Emphasis ---------------------------------------------------------------------------------
+
+/// Something in the picture that springs to a new strength when the scene's attention moves.
+@derive(Copy)
+priv enum OnbGoal {
+    Line { ix: u64 }
+    Field
+    Keys
+}
+
+priv const ONB_KEYS_IDLE: f32 = 0.52
+priv const ONB_KEYS_FROZEN: f32 = 0.28
+priv const LINE_FRESH: f32 = 0.8
+
+priv fn OnbScene.note(mut s: OnbScene, at: f32) {
+    for c in s.cuts {
+        if std.f32.abs(c - at) < 0.0005 { return }
+    }
+    s.cuts.push(at)
+}
+
+/// Every moment a goal can change, each once, for `eased` to spring from.
+priv fn OnbScene.note_cuts(mut s: OnbScene) {
+    s.note(0.0)
+    for i in 0..s.looks.len() {
+        let at = s.looks[i].at
+        s.note(at)
+    }
+    for i in 0..s.lines.len() {
+        let at = s.lines[i].at
+        s.note(at)
+        s.note(at + LINE_FRESH)
+    }
+    if s.slip_at >= 0.0 {
+        let at = s.slip_at + 0.28
+        s.note(at)
+    }
+}
+
+/// How strong `goal` should be at `t`, before any easing.
+@budget(max_heap_allocs: 0)
+priv fn OnbScene.goal(s: OnbScene, goal: OnbGoal, t: f32) -> f32 {
+    let on = if t < 0.0 { OnbFocus.Waiting } else { s.focus(t) }
+    let over = s.ended_at() <= t
+    match goal {
+        .Field => if over || on is .Field { 1.0 } else { 0.6 }
+        .Keys => {
+            if t < 0.0 { return ONB_KEYS_IDLE }
+            if on is .Field || s.flash(t) > 0.0 { return 0.92 }
+            if s.frozen(t) { ONB_KEYS_FROZEN } else { ONB_KEYS_IDLE }
+        }
+        .Line { ix } => {
+            match on {
+                .Waiting => { return 1.0 }
+                .Line { ix: j } | .Read { ix: j } => { if j == ix { return 1.0 } }
+                _ => {}
+            }
+            let shown = s.shown(t)
+            if over && ix + 2 == shown { return 0.82 }
+            if over && ix + 3 == shown { return 0.55 }
+            if s.frozen(t) { return 0.28 }
+            if on is .Field {
+                if t - s.lines[ix].at < LINE_FRESH { return 1.0 }
+                if s.answering(shown) == ix { return 0.9 }
+            }
+            if shown <= ix + 5 { 0.8 } else { 0.65 }
+        }
+    }
+}
+
+/// The last line someone else said among the first `shown`.
+@budget(max_heap_allocs: 0)
+priv fn OnbScene.answering(s: OnbScene, shown: u64) -> u64 {
+    let last: u64 = 0
+    for i in 0..shown {
+        if s.lines[i].who is .Them { last = i }
+    }
+    last
+}
+
+/// `goal` at `t`, each of its recent changes still settling with the spring `response`.
+@budget(max_heap_allocs: 0)
+pub fn OnbScene.eased(s: OnbScene, goal: OnbGoal, t: f32, response: f32) -> f32 {
+    let v = s.goal(goal, t)
+    for at in s.cuts {
+        if at > t || t - at > response * 2.5 { continue }
+        let step = s.goal(goal, at + 0.0002) - s.goal(goal, at - 0.0002)
+        if step != 0.0 { v -= step * (1.0 - onb_spring(t - at, response, 0.0)) }
+    }
+    v
+}

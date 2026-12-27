@@ -1,0 +1,382 @@
+/// Unit tests for the pure shortcut-pause state machine and held-key tracker.
+namespace hex
+
+priv fn sps_ms(ms: u64) -> u64 {
+    ms * 1_000_000
+}
+
+test "shortcut pause: state helpers and machine defaults" {
+    assert ShortcutPauseState.Running.slug() == "running"
+    assert ShortcutPauseState.Paused.slug() == "paused"
+    assert ShortcutPauseState.Resuming.slug() == "resuming"
+    assert !ShortcutPauseState.Running.is_suspended()
+    assert ShortcutPauseState.Paused.is_suspended()
+    assert ShortcutPauseState.Resuming.is_suspended()
+
+    let m = ShortcutPauseMachine.new()
+    assert m.state == ShortcutPauseState.Running
+    assert m.neutral_since_ns == .None
+    assert m.resuming_since_ns == .None
+    assert !m.slow_warned
+    assert !m.is_suspended()
+    assert m.next_deadline_ns() == .None
+}
+
+test "shortcut pause: pause is idempotent and clears a pending resume" {
+    let m = ShortcutPauseMachine.new()
+    assert m.pause() == .Paused
+    assert m.state == ShortcutPauseState.Paused
+    assert m.is_suspended()
+    assert m.pause() == .Unchanged
+    assert m.state == ShortcutPauseState.Paused
+
+    assert m.resume(sps_ms(100), false) == .Resuming
+    assert m.neutral_since_ns == .None
+    assert m.resuming_since_ns == .Some(sps_ms(100))
+    assert m.pause() == .Paused
+    assert m.state == ShortcutPauseState.Paused
+    assert m.neutral_since_ns == .None
+    assert m.resuming_since_ns == .None
+    assert !m.slow_warned
+    assert m.next_deadline_ns() == .None
+}
+
+test "shortcut pause: resume is ignored while running" {
+    let m = ShortcutPauseMachine.new()
+    assert m.resume(sps_ms(50), true) == .Unchanged
+    assert m.state == ShortcutPauseState.Running
+    assert m.resuming_since_ns == .None
+    assert m.neutral_since_ns == .None
+    assert !m.is_suspended()
+    assert !m.poll(sps_ms(500), true)
+    assert m.state == ShortcutPauseState.Running
+}
+
+test "shortcut pause: held key blocks the neutral window and a full window goes live once" {
+    let base = sps_ms(1_000)
+    let m = ShortcutPauseMachine.new()
+    assert m.pause() == .Paused
+    assert m.resume(base, false) == .Resuming
+    assert m.is_suspended()
+    assert m.state == ShortcutPauseState.Resuming
+    assert m.resuming_since_ns == .Some(base)
+    assert m.neutral_since_ns == .None
+    assert m.next_deadline_ns() == .None
+
+    // Held key keeps the window closed however long Hex waits.
+    assert !m.poll(base, false)
+    assert !m.poll(base + sps_ms(5_000), false)
+    assert m.state == ShortcutPauseState.Resuming
+    assert m.is_suspended()
+
+    // First neutral poll starts the window.
+    assert !m.poll(base + sps_ms(5_001), true)
+    assert m.neutral_since_ns == .Some(base + sps_ms(5_001))
+    assert m.next_deadline_ns() == .Some(base + sps_ms(5_101))
+    assert !m.poll(base + sps_ms(5_100), true)
+    assert m.state == ShortcutPauseState.Resuming
+
+    // Held again mid-window restarts it.
+    assert !m.poll(base + sps_ms(5_060), false)
+    assert m.neutral_since_ns == .None
+    assert m.next_deadline_ns() == .None
+    assert !m.poll(base + sps_ms(5_100), true)
+    assert !m.poll(base + sps_ms(5_150), true)
+    assert m.state == ShortcutPauseState.Resuming
+    assert m.next_deadline_ns() == .Some(base + sps_ms(5_200))
+    assert !m.poll(base + sps_ms(5_199), true)
+
+    // Full neutral window transitions exactly once at the boundary.
+    assert m.poll(base + sps_ms(5_200), true)
+    assert m.state == ShortcutPauseState.Running
+    assert !m.is_suspended()
+    assert m.neutral_since_ns == .None
+    assert m.resuming_since_ns == .None
+    assert m.next_deadline_ns() == .None
+    assert !m.poll(base + sps_ms(5_300), true)
+    assert m.state == ShortcutPauseState.Running
+}
+
+test "shortcut pause: resume with a neutral keyboard starts the window immediately" {
+    let base = sps_ms(2_000)
+    let m = ShortcutPauseMachine.new()
+    assert m.pause() == .Paused
+    assert m.resume(base, true) == .Resuming
+    assert m.state == ShortcutPauseState.Resuming
+    assert m.neutral_since_ns == .Some(base)
+    assert m.resuming_since_ns == .Some(base)
+    assert m.next_deadline_ns() == .Some(base + SHORTCUT_PAUSE_NEUTRAL_NS)
+
+    assert !m.poll(base, true)
+    assert !m.poll(base + SHORTCUT_PAUSE_NEUTRAL_NS - 1, true)
+    assert m.poll(base + SHORTCUT_PAUSE_NEUTRAL_NS, true)
+    assert m.state == ShortcutPauseState.Running
+}
+
+test "shortcut pause: poll safe against a non-advancing clock" {
+    let base = sps_ms(5_000)
+    let m = ShortcutPauseMachine.new()
+    assert m.pause() == .Paused
+    assert m.resume(base, true) == .Resuming
+    assert !m.poll(base - sps_ms(100), true)
+    assert m.state == ShortcutPauseState.Resuming
+    assert m.neutral_since_ns == .Some(base)
+    assert m.next_deadline_ns() == .Some(base + SHORTCUT_PAUSE_NEUTRAL_NS)
+    assert m.poll(base + SHORTCUT_PAUSE_NEUTRAL_NS, true)
+    assert m.state == ShortcutPauseState.Running
+}
+
+test "shortcut pause: toggle pauses, resumes, and leaves a pending resume unchanged" {
+    let base = sps_ms(100)
+    let m = ShortcutPauseMachine.new()
+    assert m.toggle(base, true) == .Paused
+    assert m.state == ShortcutPauseState.Paused
+    assert m.is_suspended()
+
+    assert m.toggle(base + sps_ms(100), true) == .Resuming
+    assert m.state == ShortcutPauseState.Resuming
+    assert m.neutral_since_ns == .Some(base + sps_ms(100))
+    assert m.resuming_since_ns == .Some(base + sps_ms(100))
+
+    // Choosing Resume while it waits neither re-pauses nor restarts the wait.
+    assert m.toggle(base + sps_ms(200), true) == .Unchanged
+    assert m.state == ShortcutPauseState.Resuming
+    assert m.neutral_since_ns == .Some(base + sps_ms(100))
+    assert m.resuming_since_ns == .Some(base + sps_ms(100))
+    assert m.next_deadline_ns() == .Some(base + sps_ms(200))
+    assert m.poll(base + sps_ms(200), true)
+    assert m.state == ShortcutPauseState.Running
+    assert m.toggle(base + sps_ms(300), true) == .Paused
+    assert m.state == ShortcutPauseState.Paused
+}
+
+test "shortcut pause: slow resume warning fires once per pending resume" {
+    let base = sps_ms(10_000)
+    let m = ShortcutPauseMachine.new()
+    assert m.pause() == .Paused
+    assert m.resume(base, false) == .Resuming
+    assert !m.take_slow_resume_warning(base + SHORTCUT_PAUSE_SLOW_NS - 1)
+    assert !m.slow_warned
+    assert m.take_slow_resume_warning(base + SHORTCUT_PAUSE_SLOW_NS)
+    assert m.slow_warned
+    assert !m.take_slow_resume_warning(base + SHORTCUT_PAUSE_SLOW_NS + 1)
+    assert !m.take_slow_resume_warning(base + sps_ms(20_000))
+
+    // Going live clears the warning state; running/paused states never warn.
+    assert !m.poll(base + sps_ms(21_000), true)
+    assert m.poll(base + sps_ms(21_000) + SHORTCUT_PAUSE_NEUTRAL_NS, true)
+    assert !m.slow_warned
+    assert !m.take_slow_resume_warning(base + sps_ms(60_000))
+
+    // A fresh pause+resume gets its own single warning.
+    assert m.pause() == .Paused
+    assert m.resume(base + sps_ms(70_000), false) == .Resuming
+    assert m.take_slow_resume_warning(base + sps_ms(70_000) + SHORTCUT_PAUSE_SLOW_NS)
+    assert !m.take_slow_resume_warning(base + sps_ms(80_000))
+
+    // Pausing before the threshold cancels the warning for that resume.
+    assert m.pause() == .Paused
+    assert m.resume(base + sps_ms(90_000), false) == .Resuming
+    assert !m.take_slow_resume_warning(base + sps_ms(94_999))
+    assert m.pause() == .Paused
+    assert !m.slow_warned
+    assert m.resume(base + sps_ms(95_000), false) == .Resuming
+    assert !m.take_slow_resume_warning(base + sps_ms(99_999))
+    assert m.take_slow_resume_warning(base + sps_ms(100_000))
+}
+
+test "shortcut pause: slow warning uses safe subtraction" {
+    let base = sps_ms(20_000)
+    let m = ShortcutPauseMachine.new()
+    assert m.pause() == .Paused
+    assert m.resume(base, false) == .Resuming
+    assert !m.take_slow_resume_warning(base - sps_ms(1))
+    assert !m.take_slow_resume_warning(base - sps_ms(5_000))
+    assert m.take_slow_resume_warning(base + SHORTCUT_PAUSE_SLOW_NS)
+}
+
+test "shortcut pause: next deadline reflects only an active neutral window" {
+    let base = sps_ms(30_000)
+    let m = ShortcutPauseMachine.new()
+    assert m.next_deadline_ns() == .None
+    assert m.pause() == .Paused
+    assert m.next_deadline_ns() == .None
+    assert m.resume(base, false) == .Resuming
+    assert m.next_deadline_ns() == .None
+    assert m.resume(base, true) == .Unchanged
+    assert m.next_deadline_ns() == .None
+    assert m.pause() == .Paused
+    assert m.resume(base + sps_ms(10), true) == .Resuming
+    assert m.next_deadline_ns() == .Some(base + sps_ms(10) + SHORTCUT_PAUSE_NEUTRAL_NS)
+    assert !m.poll(base + sps_ms(10), false)
+    assert m.next_deadline_ns() == .None
+}
+
+test "shortcut pause: held key tracker bitset boundaries and neutrality" {
+    let t = HeldKeyTracker.new()
+    assert t.is_neutral(0u32)
+    assert !t.is_neutral(1u32)
+    assert !t.is_neutral(0x100u32)
+    assert t.bits0 == 0u64 && t.bits1 == 0u64 && t.bits2 == 0u64 && t.bits3 == 0u64
+    assert t.extra_mask == 0u8
+
+    t.key_down(0)
+    assert t.bits0 == 1u64 && t.bits1 == 0u64 && t.bits2 == 0u64 && t.bits3 == 0u64
+    assert !t.is_neutral(0u32)
+    // Repeated key-down for a held key is idempotent.
+    t.key_down(0)
+    assert t.bits0 == 1u64
+    t.key_down(63)
+    assert t.bits0 == 0x8000_0000_0000_0001u64
+    t.key_down(64)
+    assert t.bits1 == 1u64
+    t.key_down(127)
+    assert t.bits1 == 0x8000_0000_0000_0001u64
+    t.key_down(128)
+    assert t.bits2 == 1u64
+    t.key_down(191)
+    assert t.bits2 == 0x8000_0000_0000_0001u64
+    t.key_down(192)
+    assert t.bits3 == 1u64
+    t.key_down(255)
+    assert t.bits3 == 0x8000_0000_0000_0001u64
+
+    // key-up of a key not marked held is harmless.
+    t.key_up(1)
+    assert t.bits0 == 0x8000_0000_0000_0001u64
+    t.key_up(0)
+    assert t.bits0 == 0x8000_0000_0000_0000u64
+    assert !t.is_neutral(0u32)
+    t.key_up(63)
+    t.key_up(64)
+    t.key_up(127)
+    t.key_up(128)
+    t.key_up(191)
+    t.key_up(192)
+    t.key_up(255)
+    assert t.bits0 == 0u64 && t.bits1 == 0u64 && t.bits2 == 0u64 && t.bits3 == 0u64
+    assert t.is_neutral(0u32)
+    assert !t.is_neutral(2u32)
+
+    t.key_down(7)
+    t.key_down(130)
+    t.key_down(200)
+    assert !t.is_neutral(0u32)
+    t.clear()
+    assert t.bits0 == 0u64 && t.bits1 == 0u64 && t.bits2 == 0u64 && t.bits3 == 0u64
+    assert t.extra_mask == 0u8
+    assert t.is_neutral(0u32)
+}
+
+test "shortcut pause: held key tracker extra slots are idempotent for codes >= 256" {
+    let t = HeldKeyTracker.new()
+    t.key_down(256)
+    t.key_down(256)
+    assert !t.is_neutral(0u32)
+    t.key_up(257)
+    assert !t.is_neutral(0u32)
+    t.key_up(256)
+    assert t.is_neutral(0u32)
+    t.key_down(300)
+    t.key_down(301)
+    t.key_down(302)
+    t.key_down(303)
+    assert t.extra_mask == 0x0fu8
+    t.key_up(301)
+    assert !t.is_neutral(0u32)
+    t.clear()
+    assert t.is_neutral(0u32)
+}
+
+test "shortcut pause: next_deadline_ns saturates near u64 max" {
+    let m = ShortcutPauseMachine.new()
+    let _ = m.pause()
+    let _ = m.resume(0xffff_ffff_ffff_ffffu64 - 10, true)
+    assert m.next_deadline_ns() == .Some(0xffff_ffff_ffff_ffffu64)
+}
+
+test "shortcut pause: held key tracker ignores untracked and duplicate spill releases" {
+    let t = HeldKeyTracker.new()
+    t.key_down(300)
+    t.key_down(301)
+    t.key_down(302)
+    t.key_down(303)
+    assert t.extra_mask == 0x0fu8 && t.spill == 0
+    t.key_down(304)
+    t.key_down(305)
+    assert t.spill == 2 && !t.is_neutral(0u32)
+    // Repeated key-down of a spilled key does not inflate spill.
+    t.key_down(304)
+    assert t.spill == 2
+    // Releasing untracked keys >= 256 must never decrement spill.
+    t.key_up(999)
+    t.key_up(256)
+    assert t.spill == 2
+    // Freeing an extra slot and repeating a spilled key must not duplicate it into extra.
+    t.key_up(300)
+    assert t.extra_mask == 0x0eu8 && t.spill == 2
+    t.key_down(304)
+    assert t.extra_mask == 0x0eu8 && t.spill == 2
+    t.key_up(301)
+    t.key_up(302)
+    t.key_up(303)
+    assert t.extra_mask == 0u8 && t.spill == 2 && !t.is_neutral(0u32)
+    t.key_up(888)
+    assert t.spill == 2
+    t.key_up(304)
+    assert t.spill == 1 && !t.is_neutral(0u32)
+    t.key_up(304)
+    assert t.spill == 1
+    t.key_up(305)
+    assert t.spill == 0 && t.is_neutral(0u32)
+    // Clear drops tracked spill lanes cleanly.
+    t.key_down(400)
+    t.key_down(401)
+    t.key_down(402)
+    t.key_down(403)
+    t.key_down(404)
+    assert t.spill == 1
+    t.clear()
+    assert t.spill == 0 && t.is_neutral(0u32)
+    t.key_down(404)
+    assert t.extra_mask == 1u8 && t.spill == 0
+}
+
+test "shortcut pause: held key tracker latches overflow past 20 high keycodes" {
+    let t = HeldKeyTracker.new()
+    // 20 exact high keycodes tolerate duplicate downs/ups and unrelated releases without latching.
+    for code in 256..276u16 {
+        t.key_down(code)
+    }
+    assert t.extra_mask == 0x0fu8 && t.spill == 16 && !t.overflow_latched && !t.is_neutral(0u32)
+    t.key_down(256)
+    t.key_down(275)
+    t.key_up(999)
+    t.key_up(276)
+    assert t.extra_mask == 0x0fu8 && t.spill == 16 && !t.overflow_latched
+    t.key_up(256)
+    t.key_up(256)
+    for code in 257..276u16 {
+        t.key_up(code)
+    }
+    t.key_up(275)
+    assert t.extra_mask == 0u8 && t.spill == 0 && !t.overflow_latched && t.is_neutral(0u32)
+
+    // 21st distinct key latches overflow_latched until a trusted clear().
+    for code in 256..277u16 {
+        t.key_down(code)
+    }
+    assert t.extra_mask == 0x0fu8 && t.spill == 16 && t.overflow_latched && !t.is_neutral(0u32)
+    t.key_down(276)
+    assert t.overflow_latched && !t.is_neutral(0u32)
+    for code in 256..276u16 {
+        t.key_up(code)
+    }
+    assert t.extra_mask == 0u8 && t.spill == 0 && t.overflow_latched && !t.is_neutral(0u32)
+    t.key_up(256)
+    t.key_up(999)
+    t.key_up(276)
+    assert t.overflow_latched && !t.is_neutral(0u32)
+    t.clear()
+    assert !t.overflow_latched && t.is_neutral(0u32)
+}

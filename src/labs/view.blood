@@ -1,0 +1,391 @@
+/// Pure cross-platform `Labs` tab (`WindowTab.Labs`, `Cmd+9`): grouped experimental & power-user
+/// preferences with inline editable text fields for signature and clipboard trigger phrase.
+/// Shared layout geometry for rendering and hit-testing; strictly clipped to `page_clip`.
+/// Zero hex_host imports.
+namespace hex
+
+priv const lv_row_h: f32 = DS_DESC_ROW_H
+priv const lv_field_w: f32 = 224.0
+priv const lv_sec_gap: f32 = DS_SECTION_GAP
+
+priv struct LabsLayout {
+    col_x: f32
+    col_w: f32
+    c1: ui.Rect
+    c2: ui.Rect
+    c3: ui.Rect
+    bottom: f32
+    // Row indices inside c1
+    r_unload_min: i64
+    // Row indices inside c2
+    r_stop_phrase: i64
+    r_sig_text: i64
+    r_sig_same: i64
+    r_clip_text: i64
+    r_filler: u64
+    r_tech: u64
+    r_period: u64
+    r_sig: u64
+    r_clip: u64
+}
+
+@budget(max_heap_allocs: 0)
+priv fn lv_layout(w_pt: f32, scroll_y: f32, snap: SettingsSnap) -> LabsLayout {
+    let l = snap.labs
+    let col_x = pane_content_x(w_pt)
+    let col_w = pane_content_w(w_pt)
+    let y = DS_HEADER_H + DS_SPACE_5 - scroll_y
+
+    let n1: u64 = 7
+    let r_unload_min: i64 = -1
+    if l.unload_idle {
+        r_unload_min = n1.to_i64()
+        n1 += 1
+    }
+    let c1 = ui.Rect.new(col_x, y, col_w, n1.to_f32() * lv_row_h)
+    y = c1.y + c1.h + lv_sec_gap
+
+    let n2: u64 = 3 // spoken_formatting, spoken_symbols, stop_phrase
+    let r_stop_phrase: i64 = -1
+    if snap.stop_phrase_enabled {
+        r_stop_phrase = n2.to_i64()
+        n2 += 1
+    }
+    let r_filler = n2
+    n2 += 1
+    let r_tech = n2
+    n2 += 1
+    let r_period = n2
+    n2 += 1
+    let r_sig = n2
+    n2 += 1
+    let r_sig_text: i64 = -1
+    let r_sig_same: i64 = -1
+    if l.signature_enabled {
+        r_sig_text = n2.to_i64()
+        n2 += 1
+        r_sig_same = n2.to_i64()
+        n2 += 1
+    }
+    let r_clip = n2
+    n2 += 1
+    let r_clip_text: i64 = -1
+    if l.clipboard_phrase_enabled {
+        r_clip_text = n2.to_i64()
+        n2 += 1
+    }
+    let c2 = ui.Rect.new(col_x, y, col_w, n2.to_f32() * lv_row_h)
+    y = c2.y + c2.h + lv_sec_gap
+
+    let c3 = ui.Rect.new(col_x, y, col_w, lv_c3_row_count().to_f32() * lv_row_h)
+    let bottom = (c3.y + scroll_y) + c3.h + DS_SPACE_4
+    LabsLayout {
+        col_x, col_w, c1, c2, c3, bottom,
+        r_unload_min, r_stop_phrase, r_sig_text, r_sig_same, r_clip_text,
+        r_filler, r_tech, r_period, r_sig, r_clip,
+    }
+}
+
+/// Section 3 omits the meeting tray indicator and quick-access card rows on Linux, where the
+/// StatusNotifierItem mode and floating thumbnail stack are not rendered yet.
+@budget(max_heap_allocs: 0)
+priv fn lv_c3_row_count() -> u64 {
+    if host_overlays_supported() { 5 } else { 2 }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn labs_content_bottom(w_pt: f32, snap: SettingsSnap) -> f32 {
+    lv_layout(w_pt, 0.0, snap).bottom
+}
+
+priv fn labs_reset_rect(w_pt: f32) -> ui.Rect {
+    pane_header_accessory_rect(w_pt, push_button_w("", "Reset"), DS_BUTTON_H)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn labs_field_w_for(w_pt: f32) -> f32 {
+    hex_dsp.f32_clamp(pane_content_w(w_pt) * 0.44, 150.0, lv_field_w)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn lv_field_rect(row: ui.Rect) -> ui.Rect {
+    let fw = hex_dsp.f32_clamp(row.w * 0.44, 150.0, lv_field_w)
+    ui.Rect.new(row.x + row.w - DS_ROW_PX - fw, row.y + (row.h - DS_FIELD_H) * 0.5, fw, DS_FIELD_H)
+}
+
+/// Keeps cached screen-space rects for the two inline Labs fields in sync with layout & scroll.
+priv fn labs_sync_field_rects(mut st: HistoryUiState, snap: SettingsSnap) {
+    let lay = lv_layout(st.width, st.page_scroll, snap)
+    st.labs_ui.sig_rect = if lay.r_sig_text >= 0 { lv_field_rect(group_row_rect(lay.c2, lay.r_sig_text.to_u64(), lv_row_h)) } else { ui.Rect.zero() }
+    st.labs_ui.clip_rect = if lay.r_clip_text >= 0 { lv_field_rect(group_row_rect(lay.c2, lay.r_clip_text.to_u64(), lv_row_h)) } else { ui.Rect.zero() }
+}
+
+priv fn lv_stop_btn_rect(row: ui.Rect, phrase: str) -> ui.Rect {
+    let lbl = if phrase.trim().len() > 0 { phrase.clone() } else { DEFAULT_STOP_PHRASE.clone() }
+    let bw = hex_dsp.f32_clamp(push_button_w("", lbl), 84.0, 220.0)
+    ui.Rect.new(row.x + row.w - DS_ROW_PX - bw, row.y + (row.h - DS_BUTTON_H) * 0.5, bw, DS_BUTTON_H)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn lv_row_hit_toggle(row: ui.Rect, x: f32, y: f32) -> bool {
+    rect_contains(slop(row_switch_rect(row), 8.0), x, y) || rect_contains(row, x, y)
+}
+
+priv fn labs_pane_click(mut st: HistoryUiState, snap: SettingsSnap, x: f32, y: f32) -> Option<LabsAction> {
+    if rect_contains(labs_reset_rect(st.width), x, y) {
+        st.labs_ui.focus_slot = 0u8
+        st.labs_ui.sig_field.blur()
+        st.labs_ui.clip_field.blur()
+        return .Some(.ResetDefaults)
+    }
+    if !rect_contains(page_clip(st.width, st.height), x, y) { return .None }
+    let lay = lv_layout(st.width, st.page_scroll, snap)
+
+    // Unfocus inline text fields unless the click lands inside one of them below.
+    let had_focus = st.labs_ui.focus_slot != 0u8
+    if lay.r_sig_text >= 0 {
+        let fr = lv_field_rect(group_row_rect(lay.c2, lay.r_sig_text.to_u64(), lv_row_h))
+        if rect_contains(fr, x, y) {
+            st.labs_ui.focus_slot = 1u8
+            let sl = st.labs_ui.sig_field.value.len()
+            st.labs_ui.sig_field.select(sl, sl)
+            st.labs_ui.clip_field.blur()
+            st.blink.wake()
+            st.fields_dirty = true
+            st.dirty = true
+            return .None
+        }
+    }
+    if lay.r_clip_text >= 0 {
+        let fr = lv_field_rect(group_row_rect(lay.c2, lay.r_clip_text.to_u64(), lv_row_h))
+        if rect_contains(fr, x, y) {
+            st.labs_ui.focus_slot = 2u8
+            let cl = st.labs_ui.clip_field.value.len()
+            st.labs_ui.clip_field.select(cl, cl)
+            st.labs_ui.sig_field.blur()
+            st.blink.wake()
+            st.fields_dirty = true
+            st.dirty = true
+            return .None
+        }
+    }
+    if had_focus {
+        st.labs_ui.focus_slot = 0u8
+        st.labs_ui.sig_field.blur()
+        st.labs_ui.clip_field.blur()
+        st.fields_dirty = true
+        st.dirty = true
+    }
+
+    // Section 1: Dictation & Clipboard
+    if lv_row_hit_toggle(group_row_rect(lay.c1, 0, lv_row_h), x, y) { return .Some(.ToggleKeepOnClipboard) }
+    if lv_row_hit_toggle(group_row_rect(lay.c1, 1, lv_row_h), x, y) { return .Some(.ToggleCopyOnly) }
+    if lv_row_hit_toggle(group_row_rect(lay.c1, 2, lv_row_h), x, y) { return .Some(.ToggleReturnToApp) }
+    if lv_row_hit_toggle(group_row_rect(lay.c1, 3, lv_row_h), x, y) { return .Some(.ToggleStopImmediately) }
+    if lv_row_hit_toggle(group_row_rect(lay.c1, 4, lv_row_h), x, y) { return .Some(.ToggleCancelAnyMode) }
+    if lv_row_hit_toggle(group_row_rect(lay.c1, 5, lv_row_h), x, y) { return .Some(.ToggleKeepCancelledWords) }
+    if lv_row_hit_toggle(group_row_rect(lay.c1, 6, lv_row_h), x, y) { return .Some(.ToggleUnloadIdle) }
+    if lay.r_unload_min >= 0 {
+        let row = group_row_rect(lay.c1, lay.r_unload_min.to_u64(), lv_row_h)
+        let labels = labs_unload_labels()
+        let seg = row_segmented_rect(row, labels)
+        if segment_at(seg, labels, x, y) is .Some(idx) {
+            return .Some(.SetUnloadMinutes { minutes: labs_unload_at(idx) })
+        }
+    }
+
+    // Section 2: Speech & Text
+    if lv_row_hit_toggle(group_row_rect(lay.c2, 0, lv_row_h), x, y) { return .Some(.ToggleSpokenFormatting) }
+    if lv_row_hit_toggle(group_row_rect(lay.c2, 1, lv_row_h), x, y) { return .Some(.ToggleSpokenSymbols) }
+    if lv_row_hit_toggle(group_row_rect(lay.c2, 2, lv_row_h), x, y) { return .Some(.ToggleStopPhrase) }
+    if lay.r_stop_phrase >= 0 {
+        let row = group_row_rect(lay.c2, lay.r_stop_phrase.to_u64(), lv_row_h)
+        if rect_contains(lv_stop_btn_rect(row, st.stop_phrase_text), x, y) { return .Some(.CycleStopPhrase) }
+    }
+    if lv_row_hit_toggle(group_row_rect(lay.c2, lay.r_filler, lv_row_h), x, y) { return .Some(.ToggleFillerWords) }
+    if lv_row_hit_toggle(group_row_rect(lay.c2, lay.r_tech, lv_row_h), x, y) { return .Some(.ToggleTechWords) }
+    if lv_row_hit_toggle(group_row_rect(lay.c2, lay.r_period, lv_row_h), x, y) { return .Some(.ToggleStripTrailingPeriod) }
+    if lv_row_hit_toggle(group_row_rect(lay.c2, lay.r_sig, lv_row_h), x, y) { return .Some(.ToggleSignature) }
+    if lay.r_sig_same >= 0 && lv_row_hit_toggle(group_row_rect(lay.c2, lay.r_sig_same.to_u64(), lv_row_h), x, y) {
+        return .Some(.ToggleSignatureSameLine)
+    }
+    if lv_row_hit_toggle(group_row_rect(lay.c2, lay.r_clip, lv_row_h), x, y) { return .Some(.ToggleClipboardPhrase) }
+
+    // Section 3: History, Meetings & Captures
+    if lv_row_hit_toggle(group_row_rect(lay.c3, 0, lv_row_h), x, y) { return .Some(.ToggleHistoryStatsStrip) }
+    if lv_row_hit_toggle(group_row_rect(lay.c3, 1, lv_row_h), x, y) { return .Some(.ToggleMeetingExcludeDictation) }
+    if host_overlays_supported() {
+        if lv_row_hit_toggle(group_row_rect(lay.c3, 2, lv_row_h), x, y) { return .Some(.ToggleHideMeetingMenuBarTimer) }
+        if lv_row_hit_toggle(group_row_rect(lay.c3, 3, lv_row_h), x, y) { return .Some(.ToggleScreenshotAutoClose) }
+        if lv_row_hit_toggle(group_row_rect(lay.c3, 4, lv_row_h), x, y) { return .Some(.ToggleConfirmQuickAccessDelete) }
+    }
+    if had_focus { return .Some(.SaveTexts) }
+    .None
+}
+
+/// Routes keyboard/text events when a Labs inline text field is focused.
+priv fn labs_pane_field_event(mut st: HistoryUiState, host: u64, ev: ui.engine.HostEvent) -> Option<HistoryUiAction> needs { ui.WindowHost } {
+    if !(st.tab is .Labs) || st.labs_ui.focus_slot == 0u8 { return .None }
+    if !(ev.kind == ui.engine.EV_KEY || ev.kind == ui.engine.EV_TEXT || ev.kind == ui.engine.EV_COMMIT || ev.kind == ui.engine.EV_PREEDIT) { return .None }
+    if ev.kind == ui.engine.EV_KEY && (ev.a == 27i32 || ev.a == 13i32 || ev.a == 9i32) {
+        st.labs_ui.focus_slot = 0u8
+        st.labs_ui.sig_field.blur()
+        st.labs_ui.clip_field.blur()
+        st.dirty = true
+        return .Some(.Labs { act: .SaveTexts })
+    }
+    st.layout_fields(host)
+    let res = if st.labs_ui.focus_slot == 1u8 {
+        st.labs_ui.sig_field.handle(host, ev)
+    } else {
+        st.labs_ui.clip_field.handle(host, ev)
+    }
+    match res {
+        .Pass => .None
+        .Changed => {
+            st.blink.wake()
+            st.fields_dirty = true
+            st.dirty = true
+            .Some(.Labs { act: .SaveTexts })
+        }
+        _ => {
+            st.blink.wake()
+            st.fields_dirty = true
+            st.dirty = true
+            .Some(.None)
+        }
+    }
+}
+
+priv fn lv_draw_toggle(
+    mut fb: ui.engine.FrameBuffers,
+    mut tb: Vec<u8>,
+    card: ui.Rect,
+    idx: u64,
+    clip: ui.Rect,
+    symbol: str,
+    title: str,
+    detail: str,
+    on: bool,
+    ptr: Pointer,
+    pal: Palette,
+) {
+    let row = group_row_rect(card, idx, lv_row_h)
+    if row.y + row.h < clip.y || row.y > clip.y + clip.h { return }
+    let sw = row_switch_rect(row)
+    let text_w = hex_dsp.f32_max(row.w - DS_ROW_PX * 3.0 - DS_SWITCH_W, 80.0)
+    draw_row_icon_text(mut fb, mut tb, row, text_w, clip, symbol, title, detail, pal)
+    draw_switch(mut fb, sw, clip, if on { 1.0f32 } else { 0.0f32 }, 0.0f32, ptr.on(slop(sw, 6.0)), pal)
+}
+
+priv fn lv_draw_field_row(
+    mut fb: ui.engine.FrameBuffers,
+    mut tb: Vec<u8>,
+    card: ui.Rect,
+    idx: u64,
+    clip: ui.Rect,
+    symbol: str,
+    title: str,
+    detail: str,
+    field: ui.TextField,
+    placeholder: str,
+    focused: bool,
+    st: HistoryUiState,
+    ptr: Pointer,
+    pal: Palette,
+) {
+    let row = group_row_rect(card, idx, lv_row_h)
+    if row.y + row.h < clip.y || row.y > clip.y + clip.h { return }
+    let fr = lv_field_rect(row)
+    let text_w = hex_dsp.f32_max(fr.x - row.x - DS_ROW_PX - DS_SPACE_2, 80.0)
+    draw_row_icon_text(mut fb, mut tb, row, text_w, clip, symbol, title, detail, pal)
+    draw_text_field(mut fb, mut tb, fr, clip, field, placeholder, st.blink.focus(st.window_active && focused), ptr.on(fr), pal)
+}
+
+priv fn draw_labs_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, snap: SettingsSnap, full: ui.Rect, pal: Palette) {
+    draw_pane_header(mut fb, mut tb, st.width, full, WindowTab.Labs, pal)
+    let rr = labs_reset_rect(st.width)
+    draw_push_button(mut fb, mut tb, rr, full, "", "Reset", ButtonTone.Plain, st.pointer.on(rr), pal)
+
+    let clip = page_clip(st.width, st.height)
+    let ptr = if st.pointer.pointer_inside && rect_contains(clip, st.pointer.hover_x, st.pointer.hover_y) { st.pointer } else { Pointer {} }
+    let lay = lv_layout(st.width, st.page_scroll, snap)
+    let l = snap.labs
+
+    // Section 1: Dictation & Clipboard
+    let n1: u64 = if l.unload_idle { 8 } else { 7 }
+    draw_section_label(mut fb, mut tb, lay.c1, clip, "Dictation & Clipboard", pal)
+    draw_group(mut fb, lay.c1, clip, pal)
+    draw_group_separators(mut fb, lay.c1, n1, lv_row_h, clip, pal)
+    lv_draw_toggle(mut fb, mut tb, lay.c1, 0, clip, "doc.on.clipboard", "Keep on clipboard", "Leave pasted dictation on the clipboard instead of restoring it", l.keep_on_clipboard, ptr, pal)
+    lv_draw_toggle(mut fb, mut tb, lay.c1, 1, clip, "doc.on.doc", "Copy only", "Copy transcriptions to the clipboard without pasting", l.copy_only, ptr, pal)
+    lv_draw_toggle(mut fb, mut tb, lay.c1, 2, clip, "arrow.uturn.backward.square", "Return to starting app", "Bring back the app where dictation started before pasting", l.return_to_app, ptr, pal)
+    lv_draw_toggle(mut fb, mut tb, lay.c1, 3, clip, "stop.circle", "Stop tap immediately", "Skip the trailing release buffer when ending tap dictation", l.toggle_stop_immediately, ptr, pal)
+    lv_draw_toggle(mut fb, mut tb, lay.c1, 4, clip, "xmark.circle", "Cancel in any phase", "Let Escape cancel immediately without waiting 300 ms", l.cancel_any_mode, ptr, pal)
+    lv_draw_toggle(mut fb, mut tb, lay.c1, 5, clip, "tray.and.arrow.down", "Keep cancelled words", "Save partial text from cancelled dictations to History", l.keep_cancelled_words, ptr, pal)
+    lv_draw_toggle(mut fb, mut tb, lay.c1, 6, clip, "memorychip", "Unload model when idle", "Free the speech model from memory until the next dictation", l.unload_idle, ptr, pal)
+    if lay.r_unload_min >= 0 {
+        let row = group_row_rect(lay.c1, lay.r_unload_min.to_u64(), lv_row_h)
+        if row.y + row.h >= clip.y && row.y <= clip.y + clip.h {
+            let labels = labs_unload_labels()
+            let seg = row_segmented_rect(row, labels)
+            let tw = hex_dsp.f32_max(seg.x - row.x - DS_ROW_PX - DS_SPACE_2, 80.0)
+            draw_row_icon_text(mut fb, mut tb, row, tw, clip, "timer", "Idle timeout", "Unload after this long without dictation", pal)
+            let hov: Option<u64> = if ptr.on(seg) is .Idle { .None } else { segment_at(seg, labels, ptr.hover_x, ptr.hover_y) }
+            draw_segmented(mut fb, mut tb, seg, clip, labels, labs_unload_index(l.unload_idle_minutes).to_f32(), Option<u64>.None, hov, pal.control_well, pal)
+        }
+    }
+
+    // Section 2: Speech & Text
+    let n2 = (lay.c2.h / lv_row_h).to_u64()
+    draw_section_label(mut fb, mut tb, lay.c2, clip, "Speech & Text", pal)
+    draw_group(mut fb, lay.c2, clip, pal)
+    draw_group_separators(mut fb, lay.c2, n2, lv_row_h, clip, pal)
+    lv_draw_toggle(mut fb, mut tb, lay.c2, 0, clip, "text.alignleft", "Spoken formatting", "Apply spoken line breaks & quotes even when Voice Commands are off", l.spoken_formatting_enabled, ptr, pal)
+    lv_draw_toggle(mut fb, mut tb, lay.c2, 1, clip, "number", "Spoken symbols", "Convert spoken slash, colon, at-sign, and similar symbols", snap.spoken_symbols_enabled, ptr, pal)
+    lv_draw_toggle(mut fb, mut tb, lay.c2, 2, clip, "hand.raised", "Hands-free stop phrase", "Finish tap dictation when you say the stop phrase", snap.stop_phrase_enabled, ptr, pal)
+    if lay.r_stop_phrase >= 0 {
+        let row = group_row_rect(lay.c2, lay.r_stop_phrase.to_u64(), lv_row_h)
+        if row.y + row.h >= clip.y && row.y <= clip.y + clip.h {
+            let lbl = if st.stop_phrase_text.trim().len() > 0 { st.stop_phrase_text.clone() } else { DEFAULT_STOP_PHRASE.clone() }
+            let btn = lv_stop_btn_rect(row, lbl)
+            let tw = hex_dsp.f32_max(btn.x - row.x - DS_ROW_PX - DS_SPACE_2, 80.0)
+            draw_row_icon_text(mut fb, mut tb, row, tw, clip, "quote.bubble", "Stop phrase", "Click to cycle preset phrases", pal)
+            draw_push_button(mut fb, mut tb, btn, clip, "", lbl, ButtonTone.Plain, ptr.on(btn), pal)
+        }
+    }
+    lv_draw_toggle(mut fb, mut tb, lay.c2, lay.r_filler, clip, "text.badge.minus", "Remove filler words", "Strip standalone um, uh, er, ah, and hmm", l.filler_words_enabled, ptr, pal)
+    lv_draw_toggle(mut fb, mut tb, lay.c2, lay.r_tech, clip, "chevron.left.forwardslash.chevron.right", "Tech word casing", "Normalize GitHub, macOS, TypeScript, SQLite, JSON, and more", l.tech_words_enabled, ptr, pal)
+    lv_draw_toggle(mut fb, mut tb, lay.c2, lay.r_period, clip, "text.cursor", "Strip trailing period", "Drop a lone period on single-sentence dictations", l.strip_trailing_period, ptr, pal)
+    lv_draw_toggle(mut fb, mut tb, lay.c2, lay.r_sig, clip, "signature", "Append signature", "Add a short closing line to the end of each dictation", l.signature_enabled, ptr, pal)
+    if lay.r_sig_text >= 0 {
+        lv_draw_field_row(mut fb, mut tb, lay.c2, lay.r_sig_text.to_u64(), clip, "pencil", "Signature text", "Single line, up to 200 bytes", st.labs_ui.sig_field, "e.g. Thanks!", st.labs_ui.focus_slot == 1u8, st, ptr, pal)
+    }
+    if lay.r_sig_same >= 0 {
+        lv_draw_toggle(mut fb, mut tb, lay.c2, lay.r_sig_same.to_u64(), clip, "return.left", "Keep signature on same line", "Separate with a space instead of a line break", l.signature_same_line, ptr, pal)
+    }
+    lv_draw_toggle(mut fb, mut tb, lay.c2, lay.r_clip, clip, "clipboard", "Clipboard phrase", "Replace a spoken phrase with the clipboard text in quotes", l.clipboard_phrase_enabled, ptr, pal)
+    if lay.r_clip_text >= 0 {
+        lv_draw_field_row(mut fb, mut tb, lay.c2, lay.r_clip_text.to_u64(), clip, "text.quote", "Trigger phrase", "At least two words (e.g. paste clipboard)", st.labs_ui.clip_field, LABS_DEFAULT_CLIP_PHRASE, st.labs_ui.focus_slot == 2u8, st, ptr, pal)
+    }
+
+    // Section 3: History, Meetings & Captures
+    let c3_title = if host_overlays_supported() { "History, Meetings & Captures" } else { "History & Meetings" }
+    draw_section_label(mut fb, mut tb, lay.c3, clip, c3_title, pal)
+    draw_group(mut fb, lay.c3, clip, pal)
+    draw_group_separators(mut fb, lay.c3, lv_c3_row_count(), lv_row_h, clip, pal)
+    lv_draw_toggle(mut fb, mut tb, lay.c3, 0, clip, "chart.bar", "History stats strip", "Show transcript count, word total, and WPM in History", l.history_stats_strip, ptr, pal)
+    lv_draw_toggle(mut fb, mut tb, lay.c3, 1, clip, "person.2.slash", "Exclude dictation from meetings", "Skip sending mic audio to an active meeting while dictating", l.meeting_exclude_dictation, ptr, pal)
+    if host_overlays_supported() {
+        let tray_title = if std.os.macos() { "Hide meeting menu bar indicator" } else { "Hide meeting tray indicator" }
+        let tray_sub = if std.os.macos() { "Suppress the red recording icon in the menu bar" } else { "Suppress the red recording icon in the system tray" }
+        let del_sub = if std.os.windows() { "Require a second click within 4 s before deleting a card" } else { "Require a second click within 4 s before trashing a card" }
+        lv_draw_toggle(mut fb, mut tb, lay.c3, 2, clip, "menubar.rectangle", tray_title, tray_sub, l.hide_meeting_menu_bar_timer, ptr, pal)
+        lv_draw_toggle(mut fb, mut tb, lay.c3, 3, clip, "rectangle.stack.badge.minus", "Auto-close quick access cards", "Dismiss floating capture cards after opening or copying", l.screenshot_auto_close, ptr, pal)
+        lv_draw_toggle(mut fb, mut tb, lay.c3, 4, clip, "trash", "Confirm quick access delete", del_sub, l.confirm_quick_access_delete, ptr, pal)
+    }
+
+    if st.status_note.len() > 0 {
+        draw_card_note(mut fb, mut tb, lay.c3, clip, st.status_note, pal.label_secondary)
+    }
+}

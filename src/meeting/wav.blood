@@ -1,0 +1,307 @@
+/// Mono IEEE-float RIFF WAV writer, gap-filling track accumulator, and incremental
+/// dual-track checkpointing for Blood Hex Meetings. Operates purely over `std.sys.Fs`.
+namespace hex
+
+priv const MEETING_WAV_HEADER_BYTES: u64 = 44
+priv const MEETING_WAV_MAX_SAMPLES: u64 = (0xffff_ffffu64 - 36u64) / 4u64
+
+priv fn put_u16_le_vec(mut out: Vec<u8>, off: u64, v: u16) {
+    out[off] = (v & 0xffu16).to_u8()
+    out[off + 1] = ((v >> 8) & 0xffu16).to_u8()
+}
+
+priv fn put_u32_le_vec(mut out: Vec<u8>, off: u64, v: u32) {
+    out[off] = (v & 0xffu32).to_u8()
+    out[off + 1] = ((v >> 8) & 0xffu32).to_u8()
+    out[off + 2] = ((v >> 16) & 0xffu32).to_u8()
+    out[off + 3] = ((v >> 24) & 0xffu32).to_u8()
+}
+
+/// Plain mono 32-bit IEEE-float (`fmt ` tag 3) 44-byte RIFF header.
+/// Never `WAVE_FORMAT_EXTENSIBLE` (`0xFFFE`), which pins mono to front-left speaker.
+priv fn meeting_wav_float_header(rate: u32, samples: u64) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(44)
+    for _ in 0..44 { out.push(0u8) }
+    let data_bytes = (samples.to_u32()) * 4u32
+    let riff_bytes = 36u32 + data_bytes
+    out[0] = 'R'
+    out[1] = 'I'
+    out[2] = 'F'
+    out[3] = 'F'
+    put_u32_le_vec(mut out, 4, riff_bytes)
+    out[8] = 'W'
+    out[9] = 'A'
+    out[10] = 'V'
+    out[11] = 'E'
+    out[12] = 'f'
+    out[13] = 'm'
+    out[14] = 't'
+    out[15] = ' '
+    put_u32_le_vec(mut out, 16, 16u32)
+    put_u16_le_vec(mut out, 20, 3u16)
+    put_u16_le_vec(mut out, 22, 1u16)
+    put_u32_le_vec(mut out, 24, rate)
+    put_u32_le_vec(mut out, 28, rate * 4u32)
+    put_u16_le_vec(mut out, 32, 4u16)
+    put_u16_le_vec(mut out, 34, 32u16)
+    out[36] = 'd'
+    out[37] = 'a'
+    out[38] = 't'
+    out[39] = 'a'
+    put_u32_le_vec(mut out, 40, data_bytes)
+    out
+}
+
+/// Encodes mono `f32` PCM into a complete IEEE-float WAV byte buffer, scrubbed of NaN/Inf.
+priv fn meeting_wav_encode_float(samples: [f32], rate: u32) -> Result<Vec<u8>, str> {
+    if rate == 0u32 || rate > 1_073_741_823u32 { return .Err("invalid audio sample rate") }
+    if samples.len() > MEETING_WAV_MAX_SAMPLES {
+        return .Err("recording reached the RIFF size limit")
+    }
+    let out = Vec.with_capacity<u8>(MEETING_WAV_HEADER_BYTES + samples.len() * 4)
+    let hdr = meeting_wav_float_header(rate, samples.len())
+    for b in hdr { out.push(b) }
+    for i in 0..samples.len() {
+        let bits = std.f32.to_bits(hex_dsp.f32_sanitize(samples[i]))
+        out.push((bits & 0xffu32).to_u8())
+        out.push(((bits >> 8) & 0xffu32).to_u8())
+        out.push(((bits >> 16) & 0xffu32).to_u8())
+        out.push(((bits >> 24) & 0xffu32).to_u8())
+    }
+    .Ok(out)
+}
+
+/// Compares adjacent packet clocks (`arrival_us`) rather than accumulated crystal drift.
+/// Returns missing silence samples only when the gap is at least 1 full second (`>= rate`).
+@budget(max_heap_allocs: 0)
+priv fn meeting_missing_samples(previous_us: Option<u64>, arrival_us: u64, rate: u32, packet_samples: u64) -> u64 {
+    let .Some(prev) = previous_us else { return 0 }
+    if arrival_us <= prev || rate == 0u32 { return 0 }
+    let elapsed_us = arrival_us - prev
+    let r = rate.to_u64()
+    let expected = (elapsed_us / 1_000_000) * r + ((elapsed_us % 1_000_000) * r) / 1_000_000
+    if expected <= packet_samples { return 0 }
+    let missing = expected - packet_samples
+    if missing >= r { missing } else { 0 }
+}
+
+priv struct MeetingAudioPacket {
+    source: MeetingSource
+    pts_us: Option<i64> = Option<i64>.None
+    arrival_us: u64
+    sample_rate: u32
+    samples: Vec<f32>
+}
+
+pub struct MeetingTrackAccumulator {
+    priv file_name: str
+    priv pcm: Vec<f32> = []
+    priv committed: u64 = 0
+    priv previous_us: Option<u64> = Option<u64>.None
+    priv digital_zero_run: u64 = 0
+    priv saw_digital_silence: bool = false
+    priv failed_error: Option<str> = Option<str>.None
+    priv manifest: TrackManifest
+}
+
+pub fn MeetingTrackAccumulator.new(file_name: str) -> MeetingTrackAccumulator {
+    MeetingTrackAccumulator {
+        file_name: file_name.clone(),
+        manifest: TrackManifest { file: file_name.clone() },
+    }
+}
+
+/// Appends one packet into the track buffer, inserting zero-filled `TrackGap`s for `>= 1 s`
+/// dropouts and enforcing `MEETING_WAV_MAX_SAMPLES` + sample-rate invariance.
+priv fn meeting_track_push(mut tr: MeetingTrackAccumulator, pkt: MeetingAudioPacket) -> Result<u64, str> {
+    tr.append(pkt.arrival_us, pkt.pts_us, pkt.sample_rate, pkt.samples.view_of(), true)
+}
+
+priv fn MeetingTrackAccumulator.append(mut tr: MeetingTrackAccumulator, arrival_us: u64, pts_us: Option<i64>,
+    sample_rate: u32, pcm: [f32], fill_silence: bool) -> Result<u64, str> {
+    if tr.failed_error is .Some(e) { return .Err(e.clone()) }
+    if pcm.len() == 0 { return .Ok(tr.manifest.samples) }
+    if sample_rate == 0u32 {
+        tr.failed_error = .Some("zero audio sample rate")
+        return .Err("zero audio sample rate")
+    }
+    if tr.manifest.sample_rate is .Some(sr) {
+        if sr != sample_rate {
+            tr.failed_error = .Some("audio sample rate changed")
+            return .Err("audio sample rate changed")
+        }
+    }
+    tr.manifest.sample_rate = .Some(sample_rate)
+    if tr.manifest.first_arrival_us is .None {
+        tr.manifest.first_arrival_us = .Some(arrival_us)
+    }
+
+    let missing = meeting_missing_samples(tr.previous_us, arrival_us, sample_rate, pcm.len())
+    tr.previous_us = .Some(arrival_us)
+
+    let r64 = sample_rate.to_u64()
+    if missing > MEETING_WAV_MAX_SAMPLES
+        || pcm.len() > MEETING_WAV_MAX_SAMPLES - missing
+        || tr.manifest.samples > MEETING_WAV_MAX_SAMPLES - missing - pcm.len()
+    {
+        tr.failed_error = .Some("recording reached the RIFF size limit")
+        return .Err("recording reached the RIFF size limit")
+    }
+
+    if missing > 0 {
+        tr.manifest.gaps.push(TrackGap {
+            start_ms: (tr.manifest.samples * 1_000) / r64,
+            duration_ms: (missing * 1_000) / r64,
+        })
+        if fill_silence { for _ in 0..missing { tr.pcm.push(0.0) } }
+        tr.manifest.samples += missing
+    }
+
+    let pos = tr.manifest.samples
+    for i in 0..pcm.len() {
+        let s = hex_dsp.f32_sanitize(pcm[i])
+        tr.pcm.push(s)
+        if s == 0.0 {
+            tr.digital_zero_run += 1
+            if tr.digital_zero_run >= r64 * 5 {
+                tr.saw_digital_silence = true
+            }
+        } else {
+            tr.digital_zero_run = 0
+        }
+    }
+    tr.manifest.samples += pcm.len()
+    if pts_us is .Some(pts) {
+        if tr.manifest.first_pts_us is .None { tr.manifest.first_pts_us = .Some(pts) }
+        tr.manifest.last_pts_us = .Some(pts)
+    }
+    .Ok(pos)
+}
+
+priv struct DualTrackWriteResult {
+    system: TrackManifest
+    microphone: TrackManifest
+    error: Option<str> = Option<str>.None
+}
+
+/// The on-disk header describes only samples already appended. A crash
+/// between the data and header writes leaves the previous prefix playable.
+/// Open separately for append and the header rewrite: O_APPEND ignores seek.
+priv fn checkpoint_wav(path: str, sr: u32, previous: u64, total: u64, pcm: [f32]) -> bool
+    needs { std.sys.Fs } fails { std.sys.IoError }
+{
+    let .Ok(bytes) = meeting_wav_encode_float(pcm, sr) else { return false }
+    if previous == 0 {
+        let file = std.sys.Fs.open(path, .CreateNew)?
+        defer std.sys.close_quiet(move file)
+        let empty = meeting_wav_float_header(sr, 0)
+        std.sys.Fs.write_all(file, empty.view_of())?
+    }
+    {
+        let file = std.sys.Fs.open(path, .Append)?
+        defer std.sys.close_quiet(move file)
+        let size = MEETING_WAV_HEADER_BYTES + 4 * previous
+        if std.sys.Fs.size(file)? != size || total < previous + pcm.len() { return false }
+        // A long sleep can account for hours of missing samples. Make
+        // a sparse hole rather than materializing that silence in RAM.
+        let at = MEETING_WAV_HEADER_BYTES + 4 * (total - pcm.len())
+        if at != size {
+            let sparse = try {
+                std.sys.Fs.truncate(file, at)?
+                true
+            } catch {
+                std.sys.IoError { kind, .. } => {
+                    if !(kind is .Invalid) { return false }
+                    false
+                }
+            }
+            if !sparse {
+                // Some filesystems reject sparse extension. Keep the
+                // fallback bounded regardless of how long the gap was.
+                let block: [u8; 8192] = [0; 8192]
+                let left = at - size
+                while left > 0 {
+                    let n = std.num.min<u64>(left, block.len())
+                    std.sys.Fs.write_all(file, block[0..n])?
+                    left -= n
+                }
+            }
+        }
+        std.sys.Fs.write_all(file, bytes.view_of()[MEETING_WAV_HEADER_BYTES..bytes.len()])?
+    }
+    let header = meeting_wav_float_header(sr, total)
+    let file = std.sys.Fs.open(path, .ReadWrite)?
+    defer std.sys.close_quiet(move file)
+    if std.sys.Fs.size(file)? != MEETING_WAV_HEADER_BYTES + 4 * total { return false }
+    std.sys.Fs.write_all(file, header.view_of())?
+    true
+}
+
+priv fn MeetingTrackAccumulator.checkpoint(mut tr: MeetingTrackAccumulator, dir: str) -> bool needs { std.sys.Fs } {
+    if tr.committed != 0 && tr.pcm.len() == 0 { return tr.failed_error is .None }
+    let path = "${dir}/${tr.file_name}"
+    let sr = tr.manifest.sample_rate ?? MEETING_SAMPLE_RATE
+    let ok = checkpoint_wav(path, sr, tr.committed, tr.manifest.samples, tr.pcm.view_of()) ?? false
+    tr.pcm.clear()
+    if !ok {
+        tr.manifest.samples = tr.committed
+        tr.failed_error = .Some("Could not save ${tr.file_name}")
+        return false
+    }
+    if tr.committed == 0 && tr.manifest.first_arrival_us is .Some(arr) {
+        let stem = if tr.file_name.ends_with(".wav") { tr.file_name[0..tr.file_name.len() - 4].clone() }
+            else { tr.file_name.clone() }
+        if meeting_write_text_atomic("${dir}/${stem}.origin", "$arr") is .Err(e) {
+            tr.failed_error = .Some(e)
+        }
+    }
+    tr.committed = tr.manifest.samples
+    tr.failed_error is .None
+}
+
+/// Live capture owns at most one second plus the incoming packet. Commit
+/// the first packet straight away, then once a second and at every gap.
+pub fn MeetingTrackAccumulator.capture(mut tr: MeetingTrackAccumulator, dir: str, arrival_us: u64, pcm: [f32])
+    -> Option<u64> needs { std.sys.Fs }
+{
+    if pcm.len() == 0 || tr.failed_error is .Some { return .None }
+    let missing = meeting_missing_samples(tr.previous_us, arrival_us, MEETING_SAMPLE_RATE, pcm.len())
+    if missing > 0 && !tr.checkpoint(dir) { return .None }
+    let .Ok(pos) = tr.append(arrival_us, .None, MEETING_SAMPLE_RATE, pcm, false) else { return .None }
+    if tr.committed == 0 || tr.pcm.len() >= MEETING_SAMPLE_RATE.to_u64() {
+        if !tr.checkpoint(dir) { return .None }
+    }
+    .Some(pos)
+}
+
+priv fn write_single_track_files(dir: str, mut tr: MeetingTrackAccumulator, is_mic: bool, sys_samples: u64) -> Option<str>
+    needs { std.sys.Fs }
+{
+    if is_mic && tr.saw_digital_silence && sys_samples > 0 {
+        tr.manifest.warning = .Some(.DigitalSilence)
+    }
+    let _ = tr.checkpoint(dir)
+    tr.failed_error.clone()
+}
+
+/// Flushes both `system.wav` and `microphone.wav` independently so one track's failure never
+/// abandons its sibling (`Hex/src/meeting/audio_writer.rs` isolation invariant).
+priv fn flush_dual_meeting_tracks(
+    dir: str,
+    mut system: MeetingTrackAccumulator,
+    mut microphone: MeetingTrackAccumulator,
+) -> DualTrackWriteResult needs { std.sys.Fs } {
+    let sys_n = system.manifest.samples
+    let e_sys = write_single_track_files(dir, mut system, false, sys_n)
+    let e_mic = write_single_track_files(dir, mut microphone, true, sys_n)
+    let err: Option<str> = match (e_sys, e_mic) {
+        (.Some(a), _) => .Some(a)
+        (.None, .Some(b)) => .Some(b)
+        (.None, .None) => .None
+    }
+    DualTrackWriteResult {
+        system: system.manifest.clone(),
+        microphone: microphone.manifest.clone(),
+        error: err,
+    }
+}

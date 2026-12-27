@@ -1,0 +1,325 @@
+/// Unit tests for Slack huddle speaker-name attribution: tile parsing, poll-state
+/// deduplication, `FloorTransitionTracker`, `speakers.ndjson` round-trip, timeline
+/// resolution, and `NameSource.User` rename preservation.
+namespace hex
+
+priv fn pk(n: u32) -> ParticipantKey {
+    ParticipantKey { num: n }
+}
+
+priv fn sname(s: str) -> SpeakerName {
+    SpeakerName.parse(s) ?? SpeakerName { text: "Fallback" }
+}
+
+priv fn ev_part(n: u32, name: Option<str>, is_local: bool, at_ms: u64) -> SpeakerEvidence {
+    let nm: Option<SpeakerName> = match name {
+        .Some(s) => SpeakerName.parse(s)
+        .None => .None
+    }
+    .Participant { participant: SpeakerParticipant { key: pk(n), name: nm, is_local, at_ms } }
+}
+
+priv fn ev_floor(at_ms: u64, holder: Option<u32>, local_speaking: bool, took_ms: u64) -> SpeakerEvidence {
+    let h: Option<ParticipantKey> = match holder {
+        .Some(n) => .Some(pk(n))
+        .None => .None
+    }
+    .Floor { at_ms, holder: h, local_speaking, took_ms }
+}
+
+test "speakers: slack_person and slack_profile_name match Slack DOM conventions" {
+    assert slack_person("huddle-grid-gridcell-conn42_U01ABC") == .Some(("U01ABC", false))
+    assert slack_person("huddle-grid-gridcell-self_U00ME") == .Some(("U00ME", true))
+    assert slack_person("huddle-grid-gridcell-a_b_U99") == .Some(("U99", false))
+    assert slack_person("huddle-grid-gridcell-conn_") == .Some(("huddle-grid-gridcell-conn_", false))
+    assert slack_person("custom-tile-id") == .Some(("custom-tile-id", false))
+    assert slack_person("   ") is .None
+
+    assert slack_profile_name("View Mira Okonkwo's profile") == .Some("Mira Okonkwo")
+    assert slack_profile_name("  View Ada’s profile  ") == .Some("Ada")
+    assert slack_profile_name("Mute Mira") is .None
+    assert slack_profile_name("View Mira") is .None
+}
+
+test "speakers: Slack snapshot parsing handles self, remote, overlay fallback, dedup, and ambiguity" {
+    let us = ""
+    us.push_byte(0x1fu8)
+    let raw = "S\t5000000000\t14\tok\n"
+    raw.push("T\t0\t1\thuddle-grid-gridcell-self_U1\t\tView Kit's profile\t\n")
+    raw.push("T\t0\t1\thuddle-grid-gridcell-c1_U2\t***${us}Mira Okonkwo\tView Wrong's profile\t\n")
+    raw.push("T\t0\t0\thuddle-grid-gridcell-c2_U2\tIgnored Dup\t\t\n")
+    raw.push("T\t0\t0\thuddle-grid-gridcell-c3_U3\t\t\tView Sam’s profile\n")
+
+    let .Some(snap) = parse_slack_snapshot(raw) else {
+        assert false
+        return
+    }
+    assert snap.sample_ns == 5_000_000_000 && snap.took_ms == 14
+    assert snap.tiles.len() == 4
+
+    let obs = observe_slack_snapshot(snap)
+    let SpeakerObservation.Active { roster, floor, local_speaking } = obs else {
+        assert false
+        return
+    }
+    // Local + single remote speaking -> sole remote holds floor, local_speaking stays true.
+    assert roster.len() == 3
+    assert roster[0].id == "U1" && roster[0].is_local && roster[0].name == .Some(sname("Kit"))
+    assert roster[1].id == "U2" && !roster[1].is_local && roster[1].name == .Some(sname("Mira Okonkwo"))
+    assert roster[2].id == "U3" && !roster[2].is_local && roster[2].name == .Some(sname("Sam"))
+    assert floor == .Some("U2")
+    assert local_speaking
+
+    // Two remote speakers at once -> floor is nobody's.
+    let both_raw = "S\t10\t2\tok\nT\t0\t1\thuddle-grid-gridcell-c1_U2\tMira\t\t\nT\t0\t1\thuddle-grid-gridcell-c3_U3\tSam\t\t\n"
+    let .Some(both_snap) = parse_slack_snapshot(both_raw) else {
+        assert false
+        return
+    }
+    let SpeakerObservation.Active { floor: both_floor, local_speaking: both_loc, .. } = observe_slack_snapshot(both_snap) else {
+        assert false
+        return
+    }
+    assert both_floor is .None && !both_loc
+
+    // Only local speaking -> local holds floor.
+    let loc_raw = "S\t10\t2\tok\nT\t0\t1\thuddle-grid-gridcell-self_U1\t\tView Kit's profile\t\nT\t0\t0\thuddle-grid-gridcell-c1_U2\tMira\t\t\n"
+    let .Some(loc_snap) = parse_slack_snapshot(loc_raw) else {
+        assert false
+        return
+    }
+    let SpeakerObservation.Active { floor: loc_floor, local_speaking: loc_flag, .. } = observe_slack_snapshot(loc_snap) else {
+        assert false
+        return
+    }
+    assert loc_floor == .Some("U1") && loc_flag
+
+    // Speaking tile with blank DOM id makes the floor unknown.
+    let unk_raw = "S\t10\t2\tok\nT\t0\t1\t\t\t\t\nT\t0\t1\thuddle-grid-gridcell-c1_U2\tMira\t\t\n"
+    let .Some(unk_snap) = parse_slack_snapshot(unk_raw) else {
+        assert false
+        return
+    }
+    let SpeakerObservation.Active { floor: unk_floor, .. } = observe_slack_snapshot(unk_snap) else {
+        assert false
+        return
+    }
+    assert unk_floor is .None
+
+    // Duplicate tile merging `is_local` after a non-self tile.
+    let dup_raw = "S\t10\t2\tok\nT\t0\t1\thuddle-grid-gridcell-c9_U1\t\t\t\nT\t0\t0\thuddle-grid-gridcell-self_U1\t\tView Kit's profile\t\nT\t0\t1\thuddle-grid-gridcell-c1_U2\tMira\t\t\n"
+    let .Some(dup_snap) = parse_slack_snapshot(dup_raw) else {
+        assert false
+        return
+    }
+    let SpeakerObservation.Active { roster: dup_r, floor: dup_f, local_speaking: dup_l } = observe_slack_snapshot(dup_snap) else {
+        assert false
+        return
+    }
+    assert dup_r[0].is_local && dup_r[0].name == .Some(sname("Kit"))
+    assert dup_f == .Some("U2") && dup_l
+
+    // Two windows with tiles -> Untrusted(TwoWindows); cut_short -> Untrusted(CutShort); empty -> NoCallWindow.
+    let two_raw = "S\t10\t2\tok\nT\t0\t0\thuddle-grid-gridcell-c1_U2\tMira\t\t\nT\t1\t0\thuddle-grid-gridcell-c3_U3\tSam\t\t\n"
+    let .Some(two_snap) = parse_slack_snapshot(two_raw) else {
+        assert false
+        return
+    }
+    assert observe_slack_snapshot(two_snap) == .Untrusted { reason: .TwoWindows }
+
+    let .Some(cut_snap) = parse_slack_snapshot("S\t10\t405\tcut_short\n") else {
+        assert false
+        return
+    }
+    assert observe_slack_snapshot(cut_snap) == .Untrusted { reason: .CutShort }
+
+    let .Some(empty_snap) = parse_slack_snapshot("S\t10\t1\tok\n") else {
+        assert false
+        return
+    }
+    assert observe_slack_snapshot(empty_snap) == .NoCallWindow
+}
+
+test "speakers: PollState assigns opaque keys, never leaks Slack IDs, and heartbeats at 375 ms" {
+    let st = SpeakerPollState.new()
+    let obs = SpeakerObservation.Active {
+        roster: [ObservedParticipant { id: "U_SECRET_999", name: .Some(sname("Mira")), is_local: false }],
+        floor: .Some("U_SECRET_999"),
+        local_speaking: false,
+    }
+    let e0 = st.observe_timed(100, 5, obs)
+    assert e0.len() == 2
+    let j0 = serialize_speaker_evidence_json(e0[0])
+    assert !j0.contains("U_SECRET_999") && j0.contains("\"p1\"")
+
+    // Second identical look confirms hold (streak 1 -> 2).
+    let e1 = st.observe_timed(200, 5, obs)
+    assert e1.len() == 1
+    // Third identical look within 375 ms is suppressed.
+    let e2 = st.observe_timed(400, 5, obs)
+    assert e2.len() == 0
+    // Heartbeat emitted once >= 375 ms has elapsed since 200 ms.
+    let e3 = st.observe_timed(575, 5, obs)
+    assert e3.len() == 1
+    // Slow look (> 400 ms) is always emitted.
+    let e4 = st.observe_timed(600, 450, obs)
+    assert e4.len() == 1
+}
+
+test "speakers: FloorTransitionTracker enforces 800 ms hold, 2 s gap, and ignores local/blips/untrusted" {
+    let tr = FloorTransitionTracker.new()
+    let seed: Vec<SpeakerEvidence> = [
+        ev_part(1, .Some("Me"), true, 0),
+        ev_part(2, .Some("Alice"), false, 0),
+        ev_part(3, .Some("Bob"), false, 0),
+        // Initial hold for Alice (no transition emitted because no prior committed holder).
+        ev_floor(0, .Some(2), false, 5),
+        ev_floor(400, .Some(2), false, 5),
+        ev_floor(800, .Some(2), false, 5),
+        // Brief 500 ms blip by Bob (< 800 ms) is ignored.
+        ev_floor(1_000, .Some(3), false, 5),
+        ev_floor(1_500, .Some(3), false, 5),
+        ev_floor(1_600, .Some(2), false, 5),
+        // Gap > 2,000 ms restarts Bob's confirmation.
+        ev_floor(2_000, .Some(3), false, 5),
+        ev_floor(4_100, .Some(3), false, 5),
+        ev_floor(4_500, .Some(3), false, 5),
+        // Untrusted interrupts Bob's confirmation before 800 ms.
+        .Untrusted { at_ms: 4_600, reason: .CutShort },
+        // Local speaker never commits a remote transition.
+        ev_floor(5_000, .Some(1), true, 5),
+        ev_floor(6_000, .Some(1), true, 5),
+        // Confirmed switch to Bob starting at 7_000 ms.
+        ev_floor(7_000, .Some(3), false, 5),
+        ev_floor(7_400, .Some(3), false, 5),
+        ev_floor(7_800, .Some(3), false, 5),
+        // Slow look (> 600 ms) resets Alice's candidate.
+        ev_floor(8_000, .Some(2), false, 5),
+        ev_floor(8_500, .Some(2), false, 650),
+        ev_floor(8_900, .Some(2), false, 5),
+        ev_floor(9_700, .Some(2), false, 5),
+    ]
+    let switches = tr.observe(seed.view_of())
+    assert switches.len() == 2
+    assert switches[0] == 7_000
+    assert switches[1] == 8_900
+}
+
+test "speakers: speakers.ndjson round-trips all variants and survives truncated trailing lines" {
+    provide { std.sys.Fs = std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/m/1")?
+        let batch1: Vec<SpeakerEvidence> = [
+            ev_part(1, .Some("Mira"), false, 100),
+            ev_part(2, .None, true, 100),
+            ev_floor(100, .Some(1), true, 12),
+            ev_floor(500, .None, false, 0),
+            .Untrusted { at_ms: 900, reason: .TwoWindows },
+            .Correction { correction: .Said { during: SpeakerInterval.new(500, 100), by: .Some(pk(1)) } },
+            .Correction { correction: .Named { key: pk(1), name: sname("Mira O.") } },
+        ]
+        assert append_speaker_evidence("/m/1", batch1.view_of()) is .Ok
+        let loaded = read_speaker_evidence("/m/1")
+        assert loaded == batch1
+
+        // Simulate a crash leaving a half-written line and an unknown future kind.
+        let existing = std.sys.Fs.read_text("/m/1/speakers.ndjson")?
+        std.sys.write_text("/m/1/speakers.ndjson", "${existing}{\"kind\":\"future_v9\"}\n{\"kind\":\"floor\",\"at_ms\":12")?
+        assert read_speaker_evidence("/m/1") == batch1
+
+        // Next append closes the partial line so the new line stays readable.
+        let batch2: Vec<SpeakerEvidence> = [ev_floor(1_300, .Some(1), false, 0)]
+        assert append_speaker_evidence("/m/1", batch2.view_of()) is .Ok
+        let after = read_speaker_evidence("/m/1")
+        assert after.len() == batch1.len() + 1
+        assert after[after.len() - 1] == batch2[0]
+    }
+}
+
+test "speakers: resolver attributes steady remote lines, leaves overlap/gaps/mic unnamed, and preserves User renames" {
+    let ev: Vec<SpeakerEvidence> = [
+        ev_part(1, .Some("Me"), true, 0),
+        ev_part(2, .Some("Alice"), false, 0),
+        ev_part(3, .Some("Bob"), false, 0),
+        // Alice holds 0..2000 with a brief 500 ms breath at 1000.
+        ev_floor(0, .Some(2), false, 5),
+        ev_floor(500, .Some(2), false, 5),
+        ev_floor(1_000, .None, false, 5),
+        ev_floor(1_500, .Some(2), false, 5),
+        ev_floor(2_000, .Some(2), false, 5),
+        // Handover to Bob at 2500..4000.
+        ev_floor(2_500, .Some(3), false, 5),
+        ev_floor(3_000, .Some(3), false, 5),
+        ev_floor(3_500, .Some(3), false, 5),
+        ev_floor(4_000, .Some(3), false, 5),
+        // Untrusted at 4500.
+        .Untrusted { at_ms: 4_500, reason: .CutShort },
+        ev_floor(5_000, .Some(3), false, 5),
+        // Gap 5000..8000 (unobserved).
+    ]
+    let lines: Vec<MeetingLine> = [
+        MeetingLine.new(.System, 200, 1_800, "Hello from Alice"),
+        MeetingLine.new(.Microphone, 300, 1_200, "My own mic"),
+        MeetingLine.new(.System, 1_800, 2_800, "Overlapping handover"),
+        MeetingLine.new(.System, 2_600, 3_900, "Hello from Bob"),
+        MeetingLine.new(.System, 4_100, 4_900, "During untrusted"),
+        MeetingLine.new(.System, 6_000, 7_000, "During gap"),
+    ]
+    let speakers = MeetingSpeakers {}
+    let key_map: Vec<SpeakerKeyBinding> = []
+    assert resolve_meeting_speakers(ev.view_of(), mut speakers, mut lines, mut key_map)
+
+    let .Some(alice_id) = lines[0].speaker else {
+        assert false
+        return
+    }
+    let .Some(bob_id) = lines[3].speaker else {
+        assert false
+        return
+    }
+    assert alice_id != bob_id
+    assert speakers.name_of(alice_id) == .Some("Alice")
+    assert speakers.name_of(bob_id) == .Some("Bob")
+    assert lines[1].speaker is .None
+    assert lines[2].speaker is .None
+    assert lines[4].speaker is .None
+    assert lines[5].speaker is .None
+
+    // User manually renames Alice -> "Alicia"; re-resolving with a new CallApp name must keep "Alicia",
+    // both with the live key_map and on a fresh key_map (offline reload).
+    assert speakers.rename(alice_id, sname("Alicia"), .User)
+    ev.push(ev_part(2, .Some("Alice (Slack)"), false, 9_000))
+    let _ = resolve_meeting_speakers(ev.view_of(), mut speakers, mut lines, mut key_map)
+    assert speakers.name_of(alice_id) == .Some("Alicia")
+
+    let fresh_map: Vec<SpeakerKeyBinding> = []
+    let _ = resolve_meeting_speakers(ev.view_of(), mut speakers, mut lines, mut fresh_map)
+    assert speakers.name_of(alice_id) == .Some("Alicia")
+    assert lines[0].speaker == .Some(alice_id)
+
+    // Export gating: speaker_names=true renders name, false falls back to Them.
+    let m = MeetingManifest { id: "1", title: "Sync", created_at_ms: 1_000, speakers }
+    let md_on = render_meeting_turns_markdown(meeting_manifest_for_export(m, true), lines.view_of())
+    let md_off = render_meeting_turns_markdown(meeting_manifest_for_export(m, false), lines.view_of())
+    assert md_on.contains("**Alicia**") && md_on.contains("**Bob**")
+    assert !md_off.contains("**Alicia**") && !md_off.contains("**Bob**") && md_off.contains("**Them**")
+}
+
+test "speakers: single remote participant attributes remote lines in a 1:1 huddle" {
+    let ev: Vec<SpeakerEvidence> = [
+        ev_part(1, .Some("Me"), true, 0),
+        ev_part(2, .Some("Dana"), false, 0),
+    ]
+    let lines: Vec<MeetingLine> = [
+        MeetingLine.new(.System, 500, 2_000, "Just us two"),
+        MeetingLine.new(.Microphone, 2_100, 3_000, "Yep"),
+    ]
+    let speakers = MeetingSpeakers {}
+    let key_map: Vec<SpeakerKeyBinding> = []
+    assert resolve_meeting_speakers(ev.view_of(), mut speakers, mut lines, mut key_map)
+    let .Some(dana_id) = lines[0].speaker else {
+        assert false
+        return
+    }
+    assert speakers.name_of(dana_id) == .Some("Dana")
+    assert lines[1].speaker is .None
+}

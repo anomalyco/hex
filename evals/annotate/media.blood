@@ -1,0 +1,568 @@
+/// Image header probing, OpenCode `photon-normalize` decision contract,
+/// blank-pixel waste flood fill, VLM image/text token estimators, and
+/// model-route policy + pricing.
+namespace annotate_evals
+
+@derive(Eq, Show)
+priv struct ImageDims {
+    priv width: u64,
+    priv height: u64,
+    priv mime: str,
+    priv bytes: u64,
+}
+
+priv fn mime_from_ext(file_path: str) -> str {
+    let ext = path_extname_lower(file_path)
+    if ext == ".jpg" || ext == ".jpeg" {
+        return "image/jpeg"
+    }
+    if ext == ".webp" {
+        return "image/webp"
+    }
+    "image/png"
+}
+
+priv fn read_image_dims_from_bytes(buf: [u8]) -> Option<ImageDims> {
+    if buf.len() < 12 {
+        return .None
+    }
+    // PNG: 89 50 4E 47 ... IHDR width/height at 16..24
+    if buf.len() >= 24 && buf[0] == 0x89 && buf[1] == 0x50 && buf[2] == 0x4e && buf[3] == 0x47 {
+        let w = std.bytes.load_u32_be(buf, 16).to_u64()
+        let h = std.bytes.load_u32_be(buf, 20).to_u64()
+        return .Some(ImageDims { width: w, height: h, mime: "image/png", bytes: buf.len() })
+    }
+    // WebP: RIFF....WEBP
+    if buf.len() >= 30 && buf[0..4].eq(b"RIFF") && buf[8..12].eq(b"WEBP") {
+        if buf[12..16].eq(b"VP8X") {
+            let w = 1 + (buf[24].to_u64() | (buf[25].to_u64() << 8) | (buf[26].to_u64() << 16))
+            let h = 1 + (buf[27].to_u64() | (buf[28].to_u64() << 8) | (buf[29].to_u64() << 16))
+            return .Some(ImageDims { width: w, height: h, mime: "image/webp", bytes: buf.len() })
+        }
+        if buf[12..16].eq(b"VP8 ") && buf[23] == 0x9d && buf[24] == 0x01 && buf[25] == 0x2a {
+            let w = (std.bytes.load_u16_le(buf, 26) & 0x3fff).to_u64()
+            let h = (std.bytes.load_u16_le(buf, 28) & 0x3fff).to_u64()
+            return .Some(ImageDims { width: w, height: h, mime: "image/webp", bytes: buf.len() })
+        }
+        if buf[12..16].eq(b"VP8L") && buf[20] == 0x2f {
+            let bits = std.bytes.load_u32_le(buf, 21).to_u64()
+            let w = (bits & 0x3fff) + 1
+            let h = ((bits >> 14) & 0x3fff) + 1
+            return .Some(ImageDims { width: w, height: h, mime: "image/webp", bytes: buf.len() })
+        }
+    }
+    // JPEG: FF D8 ... SOF0..SOF3 / SOF5..SOF7 / SOF9..SOF11 / SOF13..SOF15
+    if buf[0] == 0xff && buf[1] == 0xd8 {
+        let off: u64 = 2
+        while off + 8 < buf.len() {
+            if buf[off] != 0xff {
+                off += 1
+                continue
+            }
+            let marker = buf[off + 1]
+            if marker == 0xd8 || marker == 0xd9 || marker == 0x01 || (marker >= 0xd0 && marker <= 0xd7) {
+                off += 2
+                continue
+            }
+            if marker == 0xff {
+                off += 1
+                continue
+            }
+            let seg_len = std.bytes.load_u16_be(buf, off + 2).to_u64()
+            if seg_len < 2 || off + 2 + seg_len > buf.len() {
+                break
+            }
+            let is_sof = (marker >= 0xc0 && marker <= 0xc3)
+                || (marker >= 0xc5 && marker <= 0xc7)
+                || (marker >= 0xc9 && marker <= 0xcb)
+                || (marker >= 0xcd && marker <= 0xcf)
+            if is_sof && off + 9 <= buf.len() {
+                let h = std.bytes.load_u16_be(buf, off + 5).to_u64()
+                let w = std.bytes.load_u16_be(buf, off + 7).to_u64()
+                return .Some(ImageDims { width: w, height: h, mime: "image/jpeg", bytes: buf.len() })
+            }
+            off += 2 + seg_len
+        }
+    }
+    .None
+}
+
+priv fn read_image_dims(file_path: str) -> Option<ImageDims> needs { std.sys.Fs } {
+    let bytes = try {
+        std.sys.Fs.read(file_path)?
+    } catch {
+        std.sys.IoError { .. } => return .None
+    }
+    read_image_dims_from_bytes(bytes.view_of())
+}
+
+// ---------------------------------------------------------------------------
+// OpenCode photon-normalize exact contract
+// ---------------------------------------------------------------------------
+
+priv const PHOTON_MAX_WIDTH: u64 = 2_000
+priv const PHOTON_MAX_HEIGHT: u64 = 2_000
+priv const PHOTON_MAX_BASE64_BYTES: u64 = 5 * 1024 * 1024
+priv const PHOTON_PNG_PASSTHROUGH_MAX_BASE64_BYTES: u64 = 384 * 1024
+priv const PHOTON_PNG_PASSTHROUGH_MAX_RAW_BYTES: u64 = 288 * 1024
+priv const PHOTON_SMALL_PNG_MAX_PIXELS: u64 = 256 * 256
+
+priv fn base64_length(raw_bytes: u64) -> u64 {
+    std.enc.base64_encoded_len(raw_bytes, .Standard)
+}
+
+/// Matches photon-normalize 64x64 evenly spaced alpha < 250 (>5%) check.
+priv fn has_transparency_rgba(rgba: [u8], width: u64, height: u64) -> bool {
+    if width == 0 || height == 0 {
+        return false
+    }
+    let columns = std.num.min(64u64, width)
+    let rows = std.num.min(64u64, height)
+    let transparent: u64 = 0
+    for row in 0..rows {
+        let y = std.f64.floor(((row.to_f64() + 0.5) * height.to_f64()) / rows.to_f64()).to_u64()
+        for col in 0..columns {
+            let x = std.f64.floor(((col.to_f64() + 0.5) * width.to_f64()) / columns.to_f64()).to_u64()
+            let idx = (y * width + x) * 4 + 3
+            if idx < rgba.len() && rgba[idx] < 250 {
+                transparent += 1
+            }
+        }
+    }
+    transparent * 100 > columns * rows * 5
+}
+
+@derive(Copy, Eq, Show)
+priv struct Size2d {
+    priv width: u64,
+    priv height: u64,
+}
+
+@derive(Copy, Eq, Show)
+priv enum UnchangedReason {
+    NonPngFits,
+    SmallPng,
+    TransparentPng,
+    JpegNotSmaller,
+}
+
+@derive(Eq, Show)
+priv enum PhotonDecision {
+    Unchanged { reason: UnchangedReason },
+    ReencodeJpeg80 { width: u64, height: u64 },
+    ResizeAndEncode { sizes: Vec<Size2d>, png_first: bool },
+}
+
+priv struct PhotonInput {
+    priv mime: str,
+    priv width: u64,
+    priv height: u64,
+    priv raw_bytes: u64,
+    priv transparent: bool = false,
+    priv jpeg80_raw_bytes: Option<u64> = .None,
+    priv max_width: u64 = PHOTON_MAX_WIDTH,
+    priv max_height: u64 = PHOTON_MAX_HEIGHT,
+    priv max_base64_bytes: u64 = PHOTON_MAX_BASE64_BYTES,
+}
+
+priv fn photon_candidate_sizes(width: u64, height: u64, max_width: u64, max_height: u64) -> Vec<Size2d> {
+    let sw = max_width.to_f64() / std.num.max(1u64, width).to_f64()
+    let sh = max_height.to_f64() / std.num.max(1u64, height).to_f64()
+    let scale = std.f64.min(1.0, std.f64.min(sw, sh))
+    let sizes: Vec<Size2d> = []
+    for _ in 0..32u64 {
+        let next = if sizes.is_empty() {
+            Size2d {
+                width: std.num.max(1u64, std.f64.round(width.to_f64() * scale).to_u64()),
+                height: std.num.max(1u64, std.f64.round(height.to_f64() * scale).to_u64()),
+            }
+        } else {
+            let prev = sizes[sizes.len() - 1]
+            Size2d {
+                width: if prev.width == 1 { 1 } else { std.num.max(1u64, (prev.width * 3) / 4) },
+                height: if prev.height == 1 { 1 } else { std.num.max(1u64, (prev.height * 3) / 4) },
+            }
+        }
+        if !sizes.contains(next) {
+            sizes.push(next)
+        }
+    }
+    sizes
+}
+
+priv fn decide_photon_normalize(input: PhotonInput) -> PhotonDecision {
+    let b64_bytes = base64_length(input.raw_bytes)
+    let fits = input.width <= input.max_width && input.height <= input.max_height && b64_bytes <= input.max_base64_bytes
+    let small_png = b64_bytes <= PHOTON_PNG_PASSTHROUGH_MAX_BASE64_BYTES
+        || input.width * input.height <= PHOTON_SMALL_PNG_MAX_PIXELS
+
+    if fits && input.mime != "image/png" {
+        return .Unchanged { reason: .NonPngFits }
+    }
+    if fits && small_png {
+        return .Unchanged { reason: .SmallPng }
+    }
+
+    let transparent = input.mime != "image/jpeg" && input.transparent
+    if fits {
+        if transparent {
+            return .Unchanged { reason: .TransparentPng }
+        }
+        if input.jpeg80_raw_bytes is .Some(jbytes) {
+            if base64_length(jbytes) >= b64_bytes {
+                return .Unchanged { reason: .JpegNotSmaller }
+            }
+        }
+        return .ReencodeJpeg80 { width: input.width, height: input.height }
+    }
+
+    let sizes = photon_candidate_sizes(input.width, input.height, input.max_width, input.max_height)
+    let first = sizes[0]
+    let png_first = transparent || (first.width * first.height <= PHOTON_SMALL_PNG_MAX_PIXELS)
+    .ResizeAndEncode { sizes, png_first }
+}
+
+// ---------------------------------------------------------------------------
+// Blank-pixel waste (pure Blood RGBA 4-connected border flood fill)
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq, Show)
+priv struct BlankPixelStats {
+    priv bg_rgb: [u8; 3],
+    priv total_pixels: u64,
+    priv bg_match_pixels: u64,
+    priv bg_match_pct: f64,
+    priv border_blank_pixels: u64,
+    priv border_blank_pct: f64,
+}
+
+priv fn abs_diff_u8(a: u8, b: u8) -> u8 {
+    if a >= b { a - b } else { b - a }
+}
+
+priv fn modal_corner_rgb(rgba: [u8], width: u64, height: u64) -> [u8; 3] {
+    let corners = [
+        0u64,
+        (width - 1) * 4,
+        (height - 1) * width * 4,
+        (height * width - 1) * 4,
+    ]
+    let best_rgb: [u8; 3] = [rgba[0], rgba[1], rgba[2]]
+    let best_count: u64 = 0
+    for i in 0..4u64 {
+        let oi = corners[i]
+        let r = rgba[oi]
+        let g = rgba[oi + 1]
+        let b = rgba[oi + 2]
+        let cnt: u64 = 0
+        for j in 0..4u64 {
+            let oj = corners[j]
+            if rgba[oj] == r && rgba[oj + 1] == g && rgba[oj + 2] == b {
+                cnt += 1
+            }
+        }
+        if cnt > best_count {
+            best_count = cnt
+            best_rgb = [r, g, b]
+        }
+    }
+    best_rgb
+}
+
+priv fn border_flood_count(mut mask: Vec<u8>, width: u64, height: u64) -> u64 {
+    let total = width * height
+    if total == 0 {
+        return 0
+    }
+    let queue: Vec<u32> = Vec.with_capacity(total)
+    for x in 0..width {
+        if mask[x] == 1 {
+            mask[x] = 2
+            queue.push(x.to_u32())
+        }
+        let bot = (height - 1) * width + x
+        if mask[bot] == 1 {
+            mask[bot] = 2
+            queue.push(bot.to_u32())
+        }
+    }
+    for y in 0..height {
+        let left = y * width
+        if mask[left] == 1 {
+            mask[left] = 2
+            queue.push(left.to_u32())
+        }
+        let right = left + width - 1
+        if mask[right] == 1 {
+            mask[right] = 2
+            queue.push(right.to_u32())
+        }
+    }
+    let head: u64 = 0
+    while head < queue.len() {
+        let idx = queue[head].to_u64()
+        head += 1
+        let x = idx % width
+        if x > 0 && mask[idx - 1] == 1 {
+            mask[idx - 1] = 2
+            queue.push((idx - 1).to_u32())
+        }
+        if x + 1 < width && mask[idx + 1] == 1 {
+            mask[idx + 1] = 2
+            queue.push((idx + 1).to_u32())
+        }
+        if idx >= width && mask[idx - width] == 1 {
+            mask[idx - width] = 2
+            queue.push((idx - width).to_u32())
+        }
+        if idx + width < total && mask[idx + width] == 1 {
+            mask[idx + width] = 2
+            queue.push((idx + width).to_u32())
+        }
+    }
+    queue.len()
+}
+
+priv fn compute_blank_pixel_stats(rgba: [u8], width: u64, height: u64, tolerance: u8) -> BlankPixelStats {
+    let total = width * height
+    if total == 0 {
+        return BlankPixelStats {
+            bg_rgb: [0, 0, 0],
+            total_pixels: 0,
+            bg_match_pixels: 0,
+            bg_match_pct: 0.0,
+            border_blank_pixels: 0,
+            border_blank_pct: 0.0,
+        }
+    }
+    let bg = modal_corner_rgb(rgba, width, height)
+    let mask: Vec<u8> = Vec.filled(total, 0u8)
+    let bg_match: u64 = 0
+    for i in 0..total {
+        let o = i * 4
+        if abs_diff_u8(rgba[o], bg[0]) <= tolerance
+            && abs_diff_u8(rgba[o + 1], bg[1]) <= tolerance
+            && abs_diff_u8(rgba[o + 2], bg[2]) <= tolerance {
+            mask[i] = 1
+            bg_match += 1
+        }
+    }
+    let border = border_flood_count(mut mask, width, height)
+    BlankPixelStats {
+        bg_rgb: bg,
+        total_pixels: total,
+        bg_match_pixels: bg_match,
+        bg_match_pct: (bg_match.to_f64() / total.to_f64()) * 100.0,
+        border_blank_pixels: border,
+        border_blank_pct: (border.to_f64() / total.to_f64()) * 100.0,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// VLM image token estimators (patch-grid and flat-tier presets)
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct ImageTokenEstimate {
+    priv patch28: u64,
+    priv patch28_standard: u64,
+    priv patch32: u64,
+    priv flat: u64,
+}
+
+priv fn fit_edge(w: u64, h: u64, max_edge: u64) -> (u64, u64) {
+    let longest = std.num.max(w, h)
+    if longest <= max_edge {
+        return (w, h)
+    }
+    let s = max_edge.to_f64() / longest.to_f64()
+    (
+        std.num.max(1u64, std.f64.round(w.to_f64() * s).to_u64()),
+        std.num.max(1u64, std.f64.round(h.to_f64() * s).to_u64()),
+    )
+}
+
+priv fn estimate_patch28_tokens(width: u64, height: u64, max_edge: u64, max_tokens: u64) -> u64 {
+    if width == 0 || height == 0 {
+        return 0
+    }
+    let (w, h) = fit_edge(width, height, max_edge)
+    let raw = ((w + 27) / 28) * ((h + 27) / 28)
+    std.num.min(raw, max_tokens)
+}
+
+priv fn estimate_patch32_tokens(width: u64, height: u64, max_patches: u64) -> u64 {
+    if width == 0 || height == 0 {
+        return 0
+    }
+    let patches = std.num.min(((width + 31) / 32) * ((height + 31) / 32), max_patches)
+    // Exact integer ceil(patches * 1.2) = ceil(patches * 6 / 5) to avoid FP drift.
+    (patches * 6 + 4) / 5
+}
+
+priv fn estimate_flat_tokens(width: u64, height: u64, resolution: str) -> u64 {
+    if width == 0 || height == 0 {
+        return 0
+    }
+    match resolution {
+        "low" => 280,
+        "medium" => 560,
+        "ultra_high" => 2240,
+        _ => 1120,
+    }
+}
+
+priv fn estimate_image_tokens(width: u64, height: u64) -> ImageTokenEstimate {
+    ImageTokenEstimate {
+        patch28: estimate_patch28_tokens(width, height, 2576, 4784),
+        patch28_standard: estimate_patch28_tokens(width, height, 1568, 1568),
+        patch32: estimate_patch32_tokens(width, height, 2500),
+        flat: estimate_flat_tokens(width, height, "high"),
+    }
+}
+
+priv fn add_tokens(a: ImageTokenEstimate, b: ImageTokenEstimate) -> ImageTokenEstimate {
+    ImageTokenEstimate {
+        patch28: a.patch28 + b.patch28,
+        patch28_standard: a.patch28_standard + b.patch28_standard,
+        patch32: a.patch32 + b.patch32,
+        flat: a.flat + b.flat,
+    }
+}
+
+priv fn zero_tokens() -> ImageTokenEstimate {
+    ImageTokenEstimate { patch28: 0, patch28_standard: 0, patch32: 0, flat: 0 }
+}
+
+priv fn estimate_text_tokens(text: str) -> u64 {
+    if text.is_empty() {
+        return 0
+    }
+    (text.len() + 3) / 4
+}
+
+// ---------------------------------------------------------------------------
+// Model routes, family classification & pricing (allowed routes only)
+// ---------------------------------------------------------------------------
+
+priv fn model_base(model: str) -> str {
+    try {
+        let idx = model.find("#")?
+        model[0..idx].clone()
+    } catch {
+        NotFound { .. } => model.clone()
+    }
+}
+
+priv fn parse_csv_list(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in raw.split(",") {
+        let s = part.trim()
+        if !s.is_empty() {
+            out.push(s)
+        }
+    }
+    out
+}
+
+priv fn blocked_model_prefixes_from_env() -> Vec<str> needs { std.sys.Env } {
+    match std.sys.Env.var_non_empty("ANNOT_EVAL_BLOCKED_PREFIXES") {
+        .Some(raw) => parse_csv_list(raw),
+        .None => [],
+    }
+}
+
+priv fn is_forbidden_model_route_with(model: str, blocked_prefixes: [str]) -> bool {
+    let m = model.trim()
+    if m.is_empty() {
+        return true
+    }
+    let base = model_base(m)
+    if base.ends_with("-free") {
+        return true
+    }
+    for prefix in blocked_prefixes {
+        let p = prefix.trim()
+        if !p.is_empty() && (m.starts_with(p) || base == p) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn is_forbidden_model_route(model: str) -> bool {
+    is_forbidden_model_route_with(model, [])
+}
+
+priv fn assert_allowed_model_route_with(model: str, blocked_prefixes: [str]) fails { EvalError } {
+    if is_forbidden_model_route_with(model, blocked_prefixes) {
+        fail eval_err("Forbidden model route for private annotate evals: ${model}")
+    }
+}
+
+priv fn assert_allowed_model_route(model: str) fails { EvalError } {
+    assert_allowed_model_route_with(model, [])?
+}
+
+/// Groups a route by its provider prefix (before `/`), or its base ID when unprefixed.
+priv fn model_family(model: str) -> str {
+    let base = std.text.ascii_lower_str(model_base(model.trim()))
+    if base.is_empty() {
+        return "other"
+    }
+    try {
+        let idx = base.find("/")?
+        if idx == 0 { "other" } else { base[0..idx].clone() }
+    } catch {
+        NotFound { .. } => base
+    }
+}
+
+priv fn tokens_for_preset(est: ImageTokenEstimate, preset: str) -> u64 {
+    match preset.trim() {
+        "patch28_standard" | "patch28-standard" => est.patch28_standard,
+        "patch32" => est.patch32,
+        "flat" => est.flat,
+        _ => est.patch28,
+    }
+}
+
+@derive(Eq, Show)
+priv struct ModelPricing {
+    priv list_input_per_mtok: f64,
+    priv list_output_per_mtok: f64,
+    priv marginal_input_per_mtok: f64,
+    priv marginal_output_per_mtok: f64,
+    priv billing_note: str,
+}
+
+/// USD per 1M tokens (list API vs marginal estimate).
+priv fn pricing_for_model(model: str) -> ModelPricing {
+    let base = model_base(model)
+    if base == "opencode/jev-1.13" || base == "opencode/jev-1.14" {
+        return ModelPricing {
+            list_input_per_mtok: 0.042,
+            list_output_per_mtok: 0.0,
+            marginal_input_per_mtok: 0.042,
+            marginal_output_per_mtok: 0.0,
+            billing_note: "OpenCode API (paid Jev)",
+        }
+    }
+    if base == "opencode/jev-1.16" {
+        return ModelPricing {
+            list_input_per_mtok: 0.021,
+            list_output_per_mtok: 0.0,
+            marginal_input_per_mtok: 0.021,
+            marginal_output_per_mtok: 0.0,
+            billing_note: "OpenCode API (paid Jev)",
+        }
+    }
+    ModelPricing {
+        list_input_per_mtok: 5.0,
+        list_output_per_mtok: 25.0,
+        marginal_input_per_mtok: 5.0,
+        marginal_output_per_mtok: 25.0,
+        billing_note: "Estimated fallback rate",
+    }
+}

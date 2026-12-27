@@ -1,0 +1,276 @@
+/// JSON-RPC cursor, argument, timestamp, and offset parsing helpers for the meetings MCP server.
+namespace hex
+
+priv fn mmcp_kind(c: std.json.Cursor) -> Option<std.json.Kind> {
+    try { .Some(c.kind()?) } catch { std.json.Bad { .. } => .None }
+}
+priv fn mmcp_as_str(c: std.json.Cursor) -> Option<str> {
+    try { .Some(c.as_str()?) } catch { std.json.Bad { .. } => .None }
+}
+priv fn mmcp_raw_str(c: std.json.Cursor) -> Option<str> {
+    try { .Some(std.text.from_utf8_slice(c.raw()?)?) } catch { std.json.Bad { .. } => .None, std.Malformed { .. } => .None }
+}
+priv fn mmcp_obj_string_field(obj: std.json.Cursor, key: str) -> Option<str> {
+    try { obj.opt_str(key)? } catch { std.json.Bad { .. } => .None }
+}
+priv fn mmcp_param_string(root: std.json.Cursor, key: str) -> Option<str> {
+    let p_opt: Option<std.json.Cursor> = try { root.get_field("params")? } catch { std.json.Bad { .. } => .None }
+    let .Some(p) = p_opt else { return .None }
+    mmcp_obj_string_field(p, key)
+}
+priv fn mmcp_arg_string(args: Option<std.json.Cursor>, key: str) -> Option<str> {
+    let .Some(c) = args else { return .None }
+    mmcp_obj_string_field(c, key)
+}
+priv fn mmcp_parse_u64_digits(s: str) -> Option<u64> {
+    if s.len() == 0 { return .None }
+    let acc: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < '0' || b > '9' { return .None }
+        if acc > 1_000_000_000_000_000_000 { return .None }
+        acc = acc * 10 + (b - '0').to_u64()
+    }
+    .Some(acc)
+}
+priv fn mmcp_arg_u64(args: Option<std.json.Cursor>, key: str) -> Option<u64> {
+    let .Some(c) = args else { return .None }
+    let val_opt: Option<std.json.Cursor> = try { c.opt_field(key)? } catch { std.json.Bad { .. } => .None }
+    let .Some(v) = val_opt else { return .None }
+    let .Some(vk) = mmcp_kind(v) else { return .None }
+    match vk {
+        .Str => {
+            let .Some(s) = mmcp_as_str(v) else { return .None }
+            mmcp_parse_u64_digits(s.trim())
+        }
+        .Number => {
+            let .Some(raw) = mmcp_raw_str(v) else { return .None }
+            mmcp_parse_u64_digits(raw)
+        }
+        .Null | .Bool | .Array | .Object => .None
+    }
+}
+priv fn mmcp_arg_bool(args: Option<std.json.Cursor>, key: str) -> Option<bool> {
+    let .Some(c) = args else { return .None }
+    try { c.opt_bool(key)? } catch { std.json.Bad { .. } => .None }
+}
+priv fn mmcp_parse_seconds_ms(t: str) -> Option<u64> {
+    let s = t.trim()
+    if s.len() == 0 { return .None }
+    let dot: Option<u64> = .None
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '.' {
+            if dot is .Some { return .None }
+            dot = .Some(i)
+        } else if b < '0' || b > '9' {
+            return .None
+        }
+        i += 1
+    }
+    let whole_end = match dot { .Some(d) => d, .None => s.len() }
+    if whole_end == 0 { return .None }
+    let .Some(whole) = mmcp_parse_u64_digits(s[0..whole_end]) else { return .None }
+    if whole > 1_000_000_000 { return .None }
+    let frac_ms: u64 = 0
+    if dot is .Some(d) {
+        let j = d + 1
+        let scale: u64 = 100
+        let k: u64 = 0
+        while j < s.len() && k < 3 {
+            let b = s.byte(j)
+            if b < '0' || b > '9' { return .None }
+            frac_ms += (b - '0').to_u64() * scale
+            scale /= 10
+            k += 1
+            j += 1
+        }
+        while j < s.len() {
+            let b = s.byte(j)
+            if b < '0' || b > '9' { return .None }
+            j += 1
+        }
+    }
+    .Some(whole * 1_000 + frac_ms)
+}
+priv fn mmcp_parse_offset_ms(raw: str) -> Option<u64> {
+    let t = raw.trim()
+    if t.len() == 0 { return .None }
+    if t.contains(":") { return parse_meeting_offset_ms(t) }
+    let low = std.text.lower(t)
+    let last = low.byte(low.len() - 1)
+    if last == 's' || last == 'm' || last == 'h' {
+        let .Some(ms) = mmcp_parse_seconds_ms(t[0..(t.len() - 1)]) else { return .None }
+        if last == 's' { return .Some(ms) }
+        let mult: u64 = if last == 'm' { 60 } else { 3600 }
+        if ms > 1_000_000_000_000 { return .None }
+        return .Some(ms * mult)
+    }
+    mmcp_parse_seconds_ms(t)
+}
+priv fn mmcp_parse_n_digits(s: str, pos: u64, n: u64) -> Option<u64> {
+    if n == 0 || pos + n > s.len() { return .None }
+    let acc: u64 = 0
+    for k in 0..n {
+        let b = s.byte(pos + k)
+        if b < '0' || b > '9' { return .None }
+        acc = acc * 10u64 + (b - '0').to_u64()
+    }
+    .Some(acc)
+}
+priv fn mmcp_days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let yr = if m <= 2 { y - 1 } else { y }
+    let era = if yr >= 0 { yr / 400 } else { (yr - 399) / 400 }
+    let yoe = yr - era * 400
+    let mp = if m > 2 { m - 3 } else { m + 9 }
+    let doy = (153 * mp + 2) / 5 + d - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146_097 + doe - 719_468
+}
+priv fn mmcp_days_in_month(y: u64, m: u64) -> u64 {
+    if m == 2 {
+        let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)
+        if leap { 29 } else { 28 }
+    }
+    else if m == 4 || m == 6 || m == 9 || m == 11 { 30 } else if m >= 1 && m <= 12 { 31 } else { 0 }
+}
+priv fn mmcp_parse_time_ms(raw: str, now_ms: u64, end_of_day: bool) -> Option<u64> {
+    let t = raw.trim()
+    if t.len() == 0 { return .None }
+    let low = std.text.lower(t)
+    let day_ms: u64 = 86_400_000
+    if low == "now" { return .Some(now_ms) }
+    if low == "today" || low == "yesterday" {
+        let day = now_ms / day_ms
+        if low == "yesterday" {
+            if day == 0 { return .None }
+            day -= 1
+        }
+        let base = day * day_ms
+        if end_of_day { return .Some(base + day_ms) }
+        return .Some(base)
+    }
+    let all_digits = t.len() > 0
+    let di: u64 = 0
+    while di < t.len() {
+        let b = t.byte(di)
+        if b < '0' || b > '9' {
+            all_digits = false
+            break
+        }
+        di += 1
+    }
+    if all_digits && t.len() >= 10 {
+        let .Some(v) = mmcp_parse_u64_digits(t) else { return .None }
+        if t.len() <= 10 {
+            if v > 10_000_000_000 { return .None }
+            return .Some(v * 1_000)
+        }
+        return .Some(v)
+    }
+    let last = low.byte(low.len() - 1)
+    if last == 'd' || last == 'h' || last == 'm' || last == 'w' {
+        let .Some(amount) = mmcp_parse_u64_digits(low[0..(low.len() - 1)].trim()) else { return .None }
+        let unit: u64 = if last == 'd' { day_ms } else if last == 'h' { 3_600_000 } else if last == 'm' { 60_000 } else { day_ms * 7 }
+        if amount > 1_000_000 { return .None }
+        let delta = amount * unit
+        if now_ms >= delta { return .Some(now_ms - delta) }
+        return .Some(0)
+    }
+    if t.len() < 10 || t.byte(4) != '-' || t.byte(7) != '-' { return .None }
+    let .Some(y) = mmcp_parse_n_digits(t, 0, 4) else { return .None }
+    let .Some(mo) = mmcp_parse_n_digits(t, 5, 2) else { return .None }
+    let .Some(d) = mmcp_parse_n_digits(t, 8, 2) else { return .None }
+    let p: u64 = 10
+    let has_time = false
+    let hour: u64 = 0
+    let minute: u64 = 0
+    let second: u64 = 0
+    if p < t.len() && (t.byte(p) == 't' || t.byte(p) == 'T' || t.byte(p) == ' ') {
+        has_time = true
+        p += 1
+        if p + 5 > t.len() || t.byte(p + 2) != ':' { return .None }
+        let .Some(h) = mmcp_parse_n_digits(t, p, 2) else { return .None }
+        let .Some(mn) = mmcp_parse_n_digits(t, p + 3, 2) else { return .None }
+        hour = h
+        minute = mn
+        p += 5
+        if p < t.len() && t.byte(p) == ':' {
+            let .Some(sc) = mmcp_parse_n_digits(t, p + 1, 2) else { return .None }
+            second = sc
+            p += 3
+        }
+        if p < t.len() && t.byte(p) == '.' {
+            p += 1
+            while p < t.len() {
+                let b = t.byte(p)
+                if b >= '0' && b <= '9' { p += 1 } else { break }
+            }
+        }
+    }
+    let offset_sec: i64 = 0
+    if p < t.len() {
+        let z = t.byte(p)
+        if z == 'z' || z == 'Z' { p += 1 }
+        else if z == '+' || z == '-' {
+            let sign: i64 = if z == '-' { -1 } else { 1 }
+            p += 1
+            let .Some(oh) = mmcp_parse_n_digits(t, p, 2) else { return .None }
+            p += 2
+            if p < t.len() && t.byte(p) == ':' { p += 1 }
+            let .Some(om) = mmcp_parse_n_digits(t, p, 2) else { return .None }
+            p += 2
+            if oh > 23 || om > 59 { return .None }
+            offset_sec = sign * (oh.to_i64() * 3_600 + om.to_i64() * 60)
+        }
+    }
+    if p != t.len() { return .None }
+    if mo < 1 || mo > 12 || d < 1 || d > mmcp_days_in_month(y, mo) || hour > 23 || minute > 59 || second > 59 { return .None }
+    let days = mmcp_days_from_civil(y.to_i64(), mo.to_i64(), d.to_i64())
+    if !has_time && end_of_day { days += 1 }
+    let secs: i64 = days * 86_400 + hour.to_i64() * 3_600 + minute.to_i64() * 60 + second.to_i64() - offset_sec
+    if secs < 0 { return .None }
+    .Some(secs.to_u64() * 1_000)
+}
+priv fn mmcp_arg_time(args: Option<std.json.Cursor>, key: str, now_ms: u64, end_of_day: bool) -> Result<Option<u64>, str> {
+    let none: Option<u64> = .None
+    let .Some(c) = args else { return .Ok(none) }
+    let val_opt: Option<std.json.Cursor> = try { c.opt_field(key)? } catch { std.json.Bad { .. } => .None }
+    let .Some(v) = val_opt else { return .Ok(none) }
+    let .Some(raw) = mmcp_as_str(v) else { return .Err("Expected a string for \"${key}\".") }
+    let t = raw.trim()
+    if t.len() == 0 { return .Ok(none) }
+    match mmcp_parse_time_ms(t, now_ms, end_of_day) {
+        .Some(ts) => {
+            let out: Option<u64> = .Some(ts)
+            .Ok(out)
+        }
+        .None => .Err("Could not read the time \"${t}\".")
+    }
+}
+priv fn mmcp_arg_offset(args: Option<std.json.Cursor>, key: str) -> Result<Option<u64>, str> {
+    let none: Option<u64> = .None
+    let .Some(c) = args else { return .Ok(none) }
+    let val_opt: Option<std.json.Cursor> = try { c.opt_field(key)? } catch { std.json.Bad { .. } => .None }
+    let .Some(v) = val_opt else { return .Ok(none) }
+    let .Some(vk) = mmcp_kind(v) else { return .Err("Could not read the offset.") }
+    let raw: str = match vk {
+        .Str => {
+            let .Some(s) = mmcp_as_str(v) else { return .Err("Could not read the offset.") }
+            s
+        }
+        .Number | .Bool => {
+            let .Some(r) = mmcp_raw_str(v) else { return .Err("Could not read the offset.") }
+            r
+        }
+        .Null | .Array | .Object => return .Err("Could not read the offset.")
+    }
+    match mmcp_parse_offset_ms(raw) {
+        .Some(ms) => {
+            let out: Option<u64> = .Some(ms)
+            .Ok(out)
+        }
+        .None => .Err("Could not read the offset \"${raw.trim()}\"; use mm:ss, h:mm:ss, or seconds.")
+    }
+}

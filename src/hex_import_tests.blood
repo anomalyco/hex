@@ -1,0 +1,781 @@
+/// Pure-Blood unit tests for Hex history.json parsing and SQLite import.
+namespace hex
+
+test "hex history: parses nested processing, optional/null fields and JSON escapes" {
+    let json = "{\"version\":1,\"next_id\":2,\"entries\":[{\"id\":1,\"timestamp_ms\":1700000000000,\"kind\":\"dictation\",\"cancelled\":false,\"raw_text\":\"hello\",\"final_text\":\"Hello.\",\"application\":\"com.example.App\",\"processing\":{\"profile\":\"polished\",\"latency_ms\":6},\"audio_ms\":1200,\"inference_ms\":83,\"total_ms\":1289,\"recording_bytes\":0,\"model\":\"parakeet\"}]}"
+    let .Ok((recs, empty_n, cancel_n)) = parse_hex_history_json(json, false) else {
+        assert false
+        return
+    }
+    assert recs.len() == 1 && empty_n == 0 && cancel_n == 0
+    let r = recs[0u64]
+    assert r.created_ms == 1_700_000_000_000
+    assert r.raw_text == "hello" && r.final_text == "Hello."
+    assert r.app_bundle == "com.example.App" && r.model_name == "parakeet"
+    assert r.duration_ms == 1200 && r.asr_ms == 83 && !r.cancelled
+
+    let esc_json = "{\"entries\":[{\"timestamp_ms\":7,\"raw_text\":\"caf\\u00E9 \\uD83D\\uDE00\",\"final_text\":\"line1\\nline2 \\\"q\\\" \\\\ \\/\\t\"}]}"
+    let .Ok((esc_recs, e2, c2)) = parse_hex_history_json(esc_json, false) else {
+        assert false
+        return
+    }
+    assert esc_recs.len() == 1 && e2 == 0 && c2 == 0
+    let er = esc_recs[0u64]
+    assert er.raw_text.len() == 10
+    assert er.raw_text.byte(3u64) == 0xC3u8 && er.raw_text.byte(4u64) == 0xA9u8
+    assert er.raw_text.byte(5u64) == ' ' && er.raw_text.byte(6u64) == 0xF0u8
+    assert er.raw_text.byte(9u64) == 0x80u8
+    assert er.final_text.contains("line1\nline2 \"q\" \\")
+
+    let null_json = "{\"entries\":[{\"timestamp_ms\":9,\"raw_text\":\"raw only\",\"final_text\":null,\"application\":null,\"processing\":null,\"model\":null}]}"
+    let .Ok((null_recs, e3, c3)) = parse_hex_history_json(null_json, false) else {
+        assert false
+        return
+    }
+    assert null_recs.len() == 1 && e3 == 0 && c3 == 0
+    let nr = null_recs[0u64]
+    assert nr.raw_text == "raw only" && nr.final_text == "raw only"
+    assert nr.app_bundle == "" && nr.model_name == "" && nr.duration_ms == 0 && nr.asr_ms == 0
+}
+
+test "hex history: decoy entries text inside string, empty and cancelled skipping" {
+    let decoy = "{\"note\":\"\\\"entries\\\":[fake]\",\"entries\":[{\"timestamp_ms\":5,\"raw_text\":\"hi\",\"final_text\":\"Hi\"},{\"timestamp_ms\":6,\"raw_text\":\"  \",\"final_text\":\"\"},{\"timestamp_ms\":7,\"cancelled\":true,\"raw_text\":\"bye\",\"final_text\":\"Bye\"},{\"timestamp_ms\":8,\"raw_text\":\"only raw\",\"final_text\":\"  \"}]}"
+    let .Ok((recs, empty_n, cancel_n)) = parse_hex_history_json(decoy, false) else {
+        assert false
+        return
+    }
+    assert recs.len() == 2 && empty_n == 1 && cancel_n == 1
+    assert recs[0u64].final_text == "Hi"
+    assert recs[1u64].final_text == "only raw"
+
+    let .Ok((with_cancel, e2, c2)) = parse_hex_history_json(decoy, true) else {
+        assert false
+        return
+    }
+    assert with_cancel.len() == 3 && e2 == 1 && c2 == 0
+    assert with_cancel[1u64].cancelled && with_cancel[1u64].final_text == "Bye"
+
+    assert parse_hex_history_json("not json at all", false) is .Err
+    assert parse_hex_history_json("{\"entries\":[{\"timestamp_ms\":1,\"raw_text\":\"unterminated", false) is .Err
+}
+
+test "hex history: rejects malformed, truncated and overflowing entries" {
+    assert parse_hex_history_json("{\"version\":1}", false) is .Err
+    assert parse_hex_history_json("{\"entries\":[{\"timestamp_ms\":99999999999999999999999,\"raw_text\":\"x\"}]}", false) is .Err
+    assert parse_hex_history_json("{\"entries\":[{\"raw_text\":\"x\"}]}", false) is .Err
+    assert parse_hex_history_json("{\"entries\":[{\"timestamp_ms\":0,\"raw_text\":\"x\"}]}", false) is .Err
+    assert parse_hex_history_json("{\"entries\":[{\"timestamp_ms\":-5,\"raw_text\":\"x\"}]}", false) is .Err
+    assert parse_hex_history_json("{\"entries\":[{\"timestamp_ms\":1,\"raw_text\":\"x\",\"cancelled\":truefoo}]}", false) is .Err
+    assert parse_hex_history_json("{\"entries\":[{\"timestamp_ms\":1,\"raw_text\":\"hi\",\"cancelled\":", false) is .Err
+    assert parse_hex_history_json("{\"entries\":[{\"timestamp_ms\":1,\"raw_text\":\"hi\",\"cancelled\":true", false) is .Err
+    assert parse_hex_history_json("{\"entries\":[{\"timestamp_ms\":1,\"audio_ms\":-1,\"raw_text\":\"x\"}]}", false) is .Err
+    assert parse_hex_history_json("{\"entries\":[{\"timestamp_ms\":1,\"raw_text\":\"bad\\q\"}]}", false) is .Err
+    assert parse_hex_history_json("{\"entries\":[{\"timestamp_ms\":1,\"raw_text\":\"x\"}]}", false) is .Ok
+}
+
+test "hex history: sqlite import dedupes within batch and re-import" {
+    provide { std.sys.Host } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let batch: Vec<HexHistoryRecord> = [
+            HexHistoryRecord {
+                created_ms: 1_700_000_000_000,
+                raw_text: "hello",
+                final_text: "Hello.",
+                app_bundle: "com.example.App",
+                model_name: "parakeet",
+                duration_ms: 1200,
+                asr_ms: 83,
+            },
+            HexHistoryRecord {
+                created_ms: 1_700_000_000_000,
+                raw_text: "hello",
+                final_text: "Hello.",
+                app_bundle: "com.example.App",
+                model_name: "parakeet",
+                duration_ms: 1200,
+                asr_ms: 83,
+            },
+            HexHistoryRecord {
+                created_ms: 1_700_000_001_000,
+                raw_text: "second",
+                final_text: "Second one.",
+                app_bundle: "com.example.App",
+                model_name: "parakeet",
+                duration_ms: 900,
+                asr_ms: 40,
+            },
+        ]
+        let st1 = import_hex_history_into_db(mut db, batch.view_of())?
+        assert st1.parsed == 3 && st1.imported == 2 && st1.skipped_duplicate == 1
+        let (cnt, words) = history_stats(mut db)?
+        assert cnt == 2 && words == 3
+        let st2 = import_hex_history_into_db(mut db, batch.view_of())?
+        assert st2.imported == 0 && st2.skipped_duplicate == 3
+        let empty: Vec<HexHistoryRecord> = []
+        let st3 = import_hex_history_into_db(mut db, empty.view_of())?
+        assert st3.parsed == 0 && st3.imported == 0 && st3.skipped_duplicate == 0
+        let recent = history_recent(mut db, 10)?
+        assert recent.len() == 2
+    }
+}
+
+test "hex history: backfilled older record keeps newer local first" {
+    provide { std.sys.Host } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let _local = history_record(mut db, HistoryInsert { created_ms: 9000, raw_text: "local raw", final_text: "Local newest", app_bundle: "", model_name: "local", duration_ms: 100, asr_ms: 10 })?
+        let older: Vec<HexHistoryRecord> = [HexHistoryRecord {
+            created_ms: 1000,
+            raw_text: "old raw",
+            final_text: "Imported older",
+            app_bundle: "",
+            model_name: "hex",
+            duration_ms: 50,
+            asr_ms: 5,
+        }]
+        let st = import_hex_history_into_db(mut db, older.view_of())?
+        assert st.imported == 1 && st.skipped_duplicate == 0
+        let recent = history_recent(mut db, 10)?
+        assert recent.len() == 2
+        assert recent[0u64].created_ms == 9000 && recent[0u64].final_text == "Local newest"
+        let latest = match history_latest_text(mut db)? {
+            .Some(t) => t
+            .None => ""
+        }
+        assert latest == "Local newest"
+    }
+}
+
+test "hex history: failed import preserves caller outer transaction" {
+    provide { std.sys.Host } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let _ = db.exec("BEGIN")?
+        let _outer = history_record(mut db, HistoryInsert { created_ms: 1234, raw_text: "outer raw", final_text: "Outer row", app_bundle: "", model_name: "local", duration_ms: 10, asr_ms: 1 })?
+        let recs: Vec<HexHistoryRecord> = [HexHistoryRecord {
+            created_ms: 5678,
+            raw_text: "import raw",
+            final_text: "Imported row",
+            app_bundle: "",
+            model_name: "hex",
+            duration_ms: 10,
+            asr_ms: 1,
+        }]
+        let outcome: bool = match (try import_hex_history_into_db(mut db, recs.view_of())) {
+            .Ok(_) => false
+            .Err(_) => true
+        }
+        assert outcome
+        let before = history_recent(mut db, 10)?
+        assert before.len() == 1 && before[0u64].final_text == "Outer row"
+        let _ = db.exec("COMMIT")?
+        let after = history_recent(mut db, 10)?
+        assert after.len() == 1 && after[0u64].final_text == "Outer row"
+    }
+}
+
+test "hex settings import: camelCase soundsLike and boolean flags" {
+    let json = "{\"avoid_bluetooth_microphone\":true,\"keep_recordings\":true,\"screen_vocabulary\":true,\"vocabulary\":[{\"term\":\"OpenCode\",\"soundsLike\":[\"open coat\"]}]}"
+    let pv = parse_hex_settings_json(json)
+    assert pv.avoid_bt_hfp is .Some(true)
+    assert pv.save_audio is .Some(true)
+    assert pv.screen_vocabulary is .Some(true)
+    let camel_hits: u64 = 0
+    let canonical_hits: u64 = 0
+    for r in pv.replacements {
+        if r.find == "open coat" && r.replace == "OpenCode" { camel_hits += 1 }
+        if r.find == "opencode" && r.replace == "OpenCode" { canonical_hits += 1 }
+    }
+    assert camel_hits == 1 && canonical_hits == 1
+}
+
+test "hex settings import: unicode escapes, long/reordered outputs and null sounds_like" {
+    let uni = "{\"replacements\":[{\"matched_phrase\":\"cafe\",\"output\":\"caf\\u00e9 \\uD83D\\uDE00\"}]}"
+    let up = parse_hex_settings_json(uni)
+    assert up.replacements.len() == 1
+    let ur = up.replacements[0u64]
+    assert ur.find == "cafe" && ur.replace.len() == 10
+    assert ur.replace.byte(3u64) == 0xC3u8 && ur.replace.byte(4u64) == 0xA9u8
+    assert ur.replace.byte(6u64) == 0xF0u8 && ur.replace.byte(9u64) == 0x80u8
+
+    let reordered = "{\"replacements\":[{\"output\":\"OpenCode\",\"matched_phrase\":\"open code\"}]}"
+    let rp = parse_hex_settings_json(reordered)
+    assert rp.replacements.len() == 1
+    assert rp.replacements[0u64].find == "open code" && rp.replacements[0u64].replace == "OpenCode"
+
+    let long_out = ""
+    for _ in 0..560 { long_out.push("x") }
+    let long_json = "{\"replacements\":[{\"matched_phrase\":\"long\",\"output\":\""
+    long_json.push(long_out)
+    long_json.push("\"}]}")
+    let lp = parse_hex_settings_json(long_json)
+    assert lp.replacements.len() == 1 && lp.replacements[0u64].replace.len() == 560
+
+    let nulls = "{\"vocabulary\":[{\"term\":\"Alpha\",\"sounds_like\":null},{\"term\":\"Beta\",\"sounds_like\":[\"beta sound\"]}]}"
+    let np = parse_hex_settings_json(nulls)
+    let wrong: u64 = 0
+    let beta_ok: u64 = 0
+    for r in np.replacements {
+        if r.find == "beta sound" && r.replace == "Alpha" { wrong += 1 }
+        if r.find == "beta sound" && r.replace == "Beta" { beta_ok += 1 }
+    }
+    assert wrong == 0 && beta_ok == 1
+
+    let wpm = parse_hex_settings_json("{\"typing_wpm\":9999999999999999999999999}")
+    assert wpm.typing_wpm is .None
+}
+
+test "hhi_json_is_complete_object rejects truncated, mismatched, and trailing payloads" {
+    assert json_is_complete_object("{}")
+    assert json_is_complete_object(" { \"a\": [1, -2.5e+1, true, false, null, {\"b\": \"c\"}] } ")
+    assert !json_is_complete_object("")
+    assert !json_is_complete_object("   ")
+    assert !json_is_complete_object("[]")
+    assert !json_is_complete_object("{]")
+    assert !json_is_complete_object("{\"a\": [1}")
+    assert !json_is_complete_object("{\"screen_vocabulary\":true")
+    assert !json_is_complete_object("{\"a\":1,}")
+    assert !json_is_complete_object("{\"a\":1} trailing")
+    assert !json_is_complete_object("{\"a\": \"unterminated}")
+    assert !json_is_complete_object("{\"a\": truefoo}")
+    assert parse_hex_history_json("{\"entries\":[{\"timestamp_ms\":1,\"raw_text\":\"x\"}]", false) is .Err
+    assert parse_hex_history_json("{\"entries\":[{\"timestamp_ms\":1,\"raw_text\":\"x\"}]} garbage", false) is .Err
+    assert parse_hex_history_json("{\"entries\":[{\"timestamp_ms\":1,\"raw_text\":\"x\"}],\"tail\":1", false) is .Err
+}
+
+test "hex settings import: malformed or truncated JSON returns empty preview without partial leak" {
+    let truncated = "{\"clean_up_what_i_say\":true,\"commands_enabled\":false,\"recording_audio_behavior\":\"duck\",\"sound_effects\":true,\"history_retention\":\"30_days\",\"transcription_device\":\"metal\",\"typing_wpm\":72,\"avoid_bluetooth_microphone\":true,\"keep_recordings\":true,\"screen_vocabulary\":true,\"replacements\":[{\"matched_phrase\":\"hi\",\"output\":\"Hi\"}],\"vocabulary\":[\"OpenCode\"]"
+    let p = parse_hex_settings_json(truncated)
+    assert p.replacements.len() == 0
+    assert p.media_policy is .None
+    assert p.sfx_preset is .None
+    assert p.cleanup_enabled is .None
+    assert p.commands_enabled is .None
+    assert p.retention is .None
+    assert p.compute_device is .None
+    assert p.typing_wpm is .None
+    assert p.avoid_bt_hfp is .None
+    assert p.save_audio is .None
+    assert p.screen_vocabulary is .None
+
+    let bad_tail = "{\"clean_up_what_i_say\":true, \"broken\": }"
+    let p2 = parse_hex_settings_json(bad_tail)
+    assert p2.cleanup_enabled is .None
+    assert p2.replacements.len() == 0
+}
+
+test "hex import: rejects oversize settings/history files and invalid UTF-8 history" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-himp-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+
+        let hex_dir = shared_hex_data_dir(root)
+        std.sys.Fs.make_dir_all(hex_dir)?
+        let big_settings = "${hex_dir}/settings.json"
+        {
+            let fd = std.sys.Fs.open(big_settings, .CreateNew)?
+            defer std.sys.close_quiet(move fd)
+            std.sys.Fs.truncate(fd, MAX_HEX_SETTINGS_BYTES + 1)?
+        }
+        let big_s_ok = match read_hex_settings_readonly(root) {
+            .Err(msg) => msg.contains("1 MiB")
+            .Ok(_) => false
+        }
+        assert big_s_ok
+
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+
+        let bad_utf8 = "${root}/bad-utf8.json"
+        std.sys.Fs.write(bad_utf8, [0xFFu8, 0xFEu8, 0x80u8])?
+        let utf8_ok = match import_hex_history_from_path(bad_utf8, mut db, false) {
+            .Err(msg) => msg.contains("UTF-8")
+            .Ok(_) => false
+        }
+        assert utf8_ok
+
+        let big_hist = "${root}/big-history.json"
+        {
+            let fd = std.sys.Fs.open(big_hist, .CreateNew)?
+            defer std.sys.close_quiet(move fd)
+            std.sys.Fs.truncate(fd, MAX_HEX_HISTORY_BYTES + 1)?
+        }
+        let big_h_ok = match import_hex_history_from_path(big_hist, mut db, false) {
+            .Err(msg) => msg.contains("64 MiB")
+            .Ok(_) => false
+        }
+        assert big_h_ok
+    }
+}
+
+test "read_settings_json_bounded rejects trailing garbage, non-object root, and enforces exact size boundary" {
+    assert parse_hex_settings_json("{} extra").replacements.len() == 0
+    assert parse_hex_settings_json("{\"clean_up_what_i_say\":true} extra").cleanup_enabled is .None
+    assert parse_hex_settings_json("[1,2]").replacements.len() == 0
+    assert parse_hex_settings_json("[{\"clean_up_what_i_say\":true}]").cleanup_enabled is .None
+
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-hset-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+
+        assert read_settings_json_bounded("${root}/missing.json") is .Ok(.None)
+        let missing_ro = match read_hex_settings_readonly(root) {
+            .Err(msg) => msg.contains("not found")
+            .Ok(_) => false
+        }
+        assert missing_ro
+
+        let trail_path = "${root}/trailing.json"
+        std.sys.Fs.write(trail_path, std.bytes.of_str("{} extra"))?
+        let trail_ok = match read_settings_json_bounded(trail_path) {
+            .Err(msg) => msg.contains("JSON object") && !msg.contains("1 MiB") && !msg.contains("UTF-8")
+            .Ok(_) => false
+        }
+        assert trail_ok
+
+        let arr_path = "${root}/array.json"
+        std.sys.Fs.write(arr_path, std.bytes.of_str("[1,2]"))?
+        let arr_ok = match read_settings_json_bounded(arr_path) {
+            .Err(msg) => msg.contains("JSON object")
+            .Ok(_) => false
+        }
+        assert arr_ok
+
+        let bad_utf8 = "${root}/bad-utf8.json"
+        std.sys.Fs.write(bad_utf8, [0xFFu8, 0xFEu8])?
+        let utf8_ok = match read_settings_json_bounded(bad_utf8) {
+            .Err(msg) => msg.contains("UTF-8")
+            .Ok(_) => false
+        }
+        assert utf8_ok
+
+        let base = "{\"typing_wpm\":72}"
+        let pad = std.text.repeat(" ", MAX_HEX_SETTINGS_BYTES - base.len())
+        let exact = "${base}${pad}"
+        assert exact.len() == MAX_HEX_SETTINGS_BYTES
+        let exact_path = "${root}/exact.json"
+        std.sys.Fs.write(exact_path, std.bytes.of_str(exact))?
+        let exact_ok = match read_settings_json_bounded(exact_path) {
+            .Ok(.Some(got)) => got.len() == MAX_HEX_SETTINGS_BYTES && parse_hex_settings_json(got).typing_wpm == .Some(72u32)
+            _ => false
+        }
+        assert exact_ok
+
+        let over_path = "${root}/over.json"
+        std.sys.Fs.write(over_path, std.bytes.of_str("${exact} "))?
+        let over_ok = match read_settings_json_bounded(over_path) {
+            .Err(msg) => msg.contains("1 MiB")
+            .Ok(_) => false
+        }
+        assert over_ok
+    }
+}
+
+priv fn himp_assert_db_settings(
+    db_path: str,
+    want_bt: str,
+    want_vocab: str,
+    want_rep_has: str,
+    want_rep_absent: str,
+) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let (bt_ok, vocab_ok, reps) = {
+        let db = history_open(db_path)?
+        defer { bsqlite.Database.close(move db) }
+        let b = match history_get_setting(mut db, "avoid_bt_hfp")? {
+            .Some(v) => v == want_bt
+            .None => false
+        }
+        let v = match history_get_setting(mut db, "screen_vocab_enabled")? {
+            .Some(val) => val == want_vocab
+            .None => false
+        }
+        let r = history_get_setting(mut db, "replacements")? ?? ""
+        (b, v, r)
+    }
+    assert bt_ok
+    assert vocab_ok
+    assert reps.contains(want_rep_has)
+    assert !reps.contains(want_rep_absent)
+}
+
+test "cmd_import_hex accepts exact size and preserves DB settings on rejected inputs" {
+    provide { std.sys.Fs = std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/mem/hex")?
+        assert read_settings_json_bounded("/mem/hex/missing.json") is .Ok(.None)
+        std.sys.Fs.write("/mem/hex/ok.json", std.bytes.of_str("{\"typing_wpm\":64}"))?
+        let mem_ok = match read_settings_json_bounded("/mem/hex/ok.json") {
+            .Ok(.Some(got)) => parse_hex_settings_json(got).typing_wpm == .Some(64u32)
+            .Ok(.None) => false
+            .Err(_) => false
+        }
+        assert mem_ok
+        std.sys.Fs.write("/mem/hex/trail.json", std.bytes.of_str("{} extra"))?
+        assert read_settings_json_bounded("/mem/hex/trail.json") is .Err
+        assert read_settings_json_bounded("/mem/hex") is .Err
+    }
+
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-cimp-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+
+        let db_path = "${root}/history.sqlite"
+        {
+            let db = history_open(db_path)?
+            defer { bsqlite.Database.close(move db) }
+            history_set_setting(mut db, "avoid_bt_hfp", "0")?
+            history_set_setting(mut db, "screen_vocab_enabled", "0")?
+        }
+
+        let exact_dir = "${root}/exact"
+        std.sys.Fs.make_dir_all(exact_dir)?
+        let exact_base = "{\"avoid_bluetooth_microphone\":true,\"screen_vocabulary\":true,\"vocabulary\":[\"OpenCode\"]}"
+        let exact_pad = std.text.repeat(" ", MAX_HEX_SETTINGS_BYTES - exact_base.len())
+        let exact_payload = "${exact_base}${exact_pad}"
+        assert exact_payload.len() == MAX_HEX_SETTINGS_BYTES
+        std.sys.Fs.write("${exact_dir}/settings.json", std.bytes.of_str(exact_payload))?
+        assert cmd_import_hex(db_path, "", .Some(exact_dir)) == 0u8
+        himp_assert_db_settings(db_path, "1", "1", "OpenCode", "RejectToken")?
+
+        let bad_base = "{\"avoid_bluetooth_microphone\":false,\"screen_vocabulary\":false,\"vocabulary\":[\"RejectToken\"]}"
+        let bad_pad = std.text.repeat(" ", MAX_HEX_SETTINGS_BYTES - bad_base.len())
+
+        let over_dir = "${root}/over"
+        std.sys.Fs.make_dir_all(over_dir)?
+        std.sys.Fs.write("${over_dir}/settings.json", std.bytes.of_str("${bad_base}${bad_pad} "))?
+        assert cmd_import_hex(db_path, "", .Some(over_dir)) == 1u8
+        himp_assert_db_settings(db_path, "1", "1", "OpenCode", "RejectToken")?
+
+        let trail_dir = "${root}/trailing"
+        std.sys.Fs.make_dir_all(trail_dir)?
+        std.sys.Fs.write("${trail_dir}/settings.json", std.bytes.of_str("${bad_base} trailing"))?
+        assert cmd_import_hex(db_path, "", .Some(trail_dir)) == 1u8
+        himp_assert_db_settings(db_path, "1", "1", "OpenCode", "RejectToken")?
+
+        let arr_dir = "${root}/array"
+        std.sys.Fs.make_dir_all(arr_dir)?
+        std.sys.Fs.write("${arr_dir}/settings.json", std.bytes.of_str("[${bad_base}]"))?
+        assert cmd_import_hex(db_path, "", .Some(arr_dir)) == 1u8
+        himp_assert_db_settings(db_path, "1", "1", "OpenCode", "RejectToken")?
+    }
+}
+
+
+test "cmd_import_hex imports capture.routing read-only and never copies jevApiKey or secrets" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-himp-rt-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let src_dir = "${root}/rust-hex"
+        let dst_dir = "${root}/blood-hex"
+        let db_path = "${dst_dir}/history.db"
+        std.sys.Fs.make_dir_all(src_dir)?
+        std.sys.Fs.make_dir_all(dst_dir)?
+        let payload = "{\"capture\":{\"routing\":{\"autoSend\":\"confident\",\"smartRouting\":false,\"jevApiKey\":\"sk-secret-do-not-copy\",\"jev_api_key\":\"sk-secret-2\",\"jevRouting\":true,\"sites\":{\"https://www.Example.com/org/repo\":\"~/code/repo\",\"https://docs.example.com\":\"ses_docs\"},\"apps\":{\"com.apple.Notes\":\"ses_notes\",\"com.figma.Desktop\":\"~/code/design\"},\"terminals\":{\"~/code/repo\":\"ses_term\",\"/\":\"ses_bad\",\"~\":\"ses_home\"}}}}"
+        std.sys.Fs.write("${src_dir}/settings.json", std.bytes.of_str(payload))?
+
+        let rc = cmd_import_hex(db_path, "/Users/tester", .Some(src_dir.clone()))
+        assert rc == 0u8
+
+        let cfg_path = "${dst_dir}/annotation-router/config.json"
+        let raw_cfg = std.sys.Fs.read_text(cfg_path)?
+        assert !raw_cfg.contains("sk-secret-do-not-copy")
+        assert !raw_cfg.contains("sk-secret-2")
+        assert !raw_cfg.contains("jevApiKey")
+        assert !raw_cfg.contains("jev_api_key")
+        assert !raw_cfg.contains("jevRouting")
+
+        let cfg = router_config_parse(raw_cfg)
+        assert cfg.auto_send is .Confident
+        assert !cfg.smart_routing
+        assert cfg.sites.len() == 2
+        assert cfg.sites[0].pattern == "example.com/org/repo"
+        assert cfg.sites[0].session == "/Users/tester/code/repo"
+        assert cfg.sites[1].pattern == "docs.example.com"
+        assert cfg.sites[1].session == "ses_docs"
+        assert cfg.apps.len() == 2
+        assert cfg.apps[0].pattern == "com.apple.Notes" && cfg.apps[0].session == "ses_notes"
+        assert cfg.apps[1].pattern == "com.figma.Desktop" && cfg.apps[1].session == "/Users/tester/code/design"
+        // Bare "/" and "~" terminal rules are ignored.
+        assert cfg.terminals.len() == 1
+        assert cfg.terminals[0].pattern == "/Users/tester/code/repo" && cfg.terminals[0].session == "ses_term"
+
+        // Source Rust Hex directory stayed strictly untouched (only settings.json, identical bytes).
+        let entries = std.sys.Fs.list(src_dir)?
+        assert entries.len() == 1
+        assert std.sys.Fs.read_text("${src_dir}/settings.json")? == payload
+    }
+}
+
+test "apply_hex_import_preview persists every parsed HexImportPreview field and dedups replacements" {
+    provide { std.sys.Host } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+
+        history_set_setting(mut db, "replacements", serialize_replacements_setting([
+            Replacement { find: "open code", replace: "ExistingOC", whole_word: true },
+        ]))?
+        history_set_setting(mut db, "history_retention", "7d")?
+        let sample = r#"{"clean_up_what_i_say":false,"commands_enabled":false,"recording_audio_behavior":"duck","sound_effects":true,"sound_theme":"thock","history_retention":"30_days","transcription_device":"cpu","typing_wpm":88,"avoid_bluetooth_microphone":false,"keep_recordings":true,"screen_vocabulary":false,"replacements":[{"matched_phrase":"OPEN CODE","output":"OpenCode"},{"matched_phrase":"blood hacks","output":"Blood Hex"}]}"#
+        let prev = parse_hex_settings_json(sample)
+        let applied = apply_hex_import_preview(prev, mut db)?
+        assert applied.replacements_added == 1
+        assert applied.settings_applied == 10
+
+        assert history_get_setting(mut db, "while_dictating_media")? == .Some("duck")
+        assert history_get_setting(mut db, "sfx_preset")? == .Some("thock")
+        assert history_get_setting(mut db, "cleanup_enabled")? == .Some("0")
+        assert history_get_setting(mut db, "commands_enabled")? == .Some("0")
+        assert history_get_setting(mut db, "history_retention")? == .Some("30d")
+        assert history_get_setting(mut db, "compute_device")? == .Some("cpu")
+        assert history_get_setting(mut db, "typing_wpm")? == .Some("88")
+        assert history_get_setting(mut db, "avoid_bt_hfp")? == .Some("0")
+        assert history_get_setting(mut db, "save_audio")? == .Some("1")
+        assert history_get_setting(mut db, "screen_vocab_enabled")? == .Some("0")
+
+        let rules = history_load_replacements(mut db)
+        assert rules.len() == 2
+        assert rules[0].find == "open code" && rules[0].replace == "ExistingOC"
+        assert rules[1].find == "blood hacks" && rules[1].replace == "Blood Hex"
+
+        // Empty preview leaves every previously persisted setting untouched.
+        let empty_applied = apply_hex_import_preview(HexImportPreview {}, mut db)?
+        assert empty_applied.replacements_added == 0 && empty_applied.settings_applied == 0
+        assert history_get_setting(mut db, "typing_wpm")? == .Some("88")
+        assert history_get_setting(mut db, "history_retention")? == .Some("30d")
+        assert history_get_setting(mut db, "save_audio")? == .Some("1")
+    }
+}
+
+test "import_hex_history_from_path uses bounded fd read for missing, dir, valid, and cap boundary" {
+    provide { std.sys.Fs = std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/mem/hist")?
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+
+        assert import_hex_history_from_path("/mem/hist/missing.json", mut db, false) is .Err(em) && em == "Hex history.json not found"
+        assert import_hex_history_from_path("/mem/hist", mut db, false) is .Err(ed) && ed == "could not read Hex history.json"
+
+        std.sys.Fs.write("/mem/hist/cap.bin", std.bytes.of_str("12345678"))?
+        assert read_file_bounded_bytes("/mem/hist/cap.bin", 8) is .Ok
+        assert read_file_bounded_bytes("/mem/hist/cap.bin", 7) is .TooLarge
+
+        let body = r#"{"entries":[{"timestamp_ms":1700000001000,"raw_text":"hi","final_text":"Hi.","application":"com.example","model":"parakeet","audio_ms":500,"inference_ms":20}]}"#
+        std.sys.Fs.write("/mem/hist/history.json", std.bytes.of_str(body))?
+        let res = import_hex_history_from_path("/mem/hist/history.json", mut db, false)
+        assert res is .Ok
+        if res is .Ok(st) {
+            assert st.imported == 1 && st.parsed == 1
+        }
+    }
+}
+
+test "load_live_startup_settings reloads imported typing_wpm and falls back to 45 when missing or invalid" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-himp-wpm-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        let db_path = "${home}/history.sqlite"
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let flags = LiveStartupFlags { model_pinned: false, no_model: true, shader_pending: false, cleanup_available: false }
+
+        let (_, ls_missing, _) = load_live_startup_settings(mut db, "", home, db_path, .None, .None, "", flags)
+        assert ls_missing.typing_wpm == 45u32
+
+        let prev = parse_hex_settings_json(r#"{"typing_wpm":88}"#)
+        let applied = apply_hex_import_preview(prev, mut db)?
+        assert applied.settings_applied == 1
+        let (_, ls_imported, _) = load_live_startup_settings(mut db, "", home, db_path, .None, .None, "", flags)
+        assert ls_imported.typing_wpm == 88u32
+
+        history_set_setting(mut db, "typing_wpm", " 10000 ")?
+        let (_, ls_max, _) = load_live_startup_settings(mut db, "", home, db_path, .None, .None, "", flags)
+        assert ls_max.typing_wpm == 10_000u32
+
+        let invalid = ["", "abc", "-5", "10001", "9999999999999999999999999"]
+        for bad in invalid {
+            history_set_setting(mut db, "typing_wpm", bad)?
+            let (_, ls_bad, _) = load_live_startup_settings(mut db, "", home, db_path, .None, .None, "", flags)
+            assert ls_bad.typing_wpm == 45u32
+        }
+    }
+}
+
+test "ImportFromHex surfaces compute_device swap warning when staging fails" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-himp-swap-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        let hex_dir = shared_hex_data_dir(home)
+        std.sys.Fs.make_dir_all(hex_dir)?
+        std.sys.write_text("${hex_dir}/settings.json", r#"{"transcription_device":"cpu","typing_wpm":76}"#)?
+
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let flags = LiveStartupFlags { model_pinned: false, no_model: true, shader_pending: false, cleanup_available: false }
+        let (_, ls, hs) = load_live_startup_settings(mut db, "", home, "${home}/history.sqlite", .None, .None, "", flags)
+        let app = LiveRuntime {
+            machine: DictationMachine.new(DictationConfig.default()),
+            settings: move ls,
+            models: WarmModelPool.new(0, "", .Auto, "auto"),
+            cleanup: .None,
+            audio: AudioPipeline.new(),
+            chunks: ChunkDecodeQueue.new(),
+            pauses: LivePauseCapture.new(),
+            media: MediaGuard.new(),
+            paste_gate: PasteGate.new(),
+            auto_submit: AutoSubmitGate.new(),
+            panel: ui.Window.headless(.Dark),
+            hud: move hs,
+            companion: ui.Window.headless(.Dark),
+            history: HistoryUiState.new(),
+            history_open: false,
+            status: 0,
+            menu: LiveStatusState.new(),
+        }
+        app.settings.model_path = "${home}/missing.gguf"
+        app.settings.compute_device = .Auto
+        let events: Vec<Event> = []
+        apply_history_action(mut app, .ImportFromHex, 0, mut db, mut events)
+        assert app.settings.typing_wpm == 76u32
+        assert app.settings.compute_device is .Auto
+        assert history_get_setting(mut db, "compute_device")? == .Some("auto")
+        assert app.history.status_note == "Imported 2 settings from Hex. Could not switch compute device, so the previous device was kept."
+        assert format_hex_import_note(HexLiveImportResult { replacements_added: 2, settings_applied: 1 }) == "Imported 2 replacements from Hex."
+        assert format_hex_import_note(HexLiveImportResult {}) == "No new replacements in Hex."
+        let hres = HexLiveImportResult { saw_history: true, history: HexHistoryImportStats { imported: 2, skipped_duplicate: 1 } }
+        assert format_hex_import_note(hres) == "Imported 2 transcripts from Hex (1 skipped)."
+    }
+}
+
+test "refresh_history_state uses typing_wpm and reflects imported value" {
+    provide { std.sys.SystemFs, std.sys.Stdio.Null } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+
+        // 90 words spoken in 10 s: at 45 WPM typing takes 120 s (saved 110 s);
+        // at 90 WPM typing halves to 60 s (saved 50 s).
+        let ninety_words = std.text.repeat("alpha ", 90).trim()
+        let _ = history_record(mut db, HistoryInsert {
+            created_ms: 1_700_000_000_000,
+            raw_text: ninety_words.clone(),
+            final_text: ninety_words.clone(),
+            app_bundle: "com.example.App",
+            model_name: "parakeet",
+            duration_ms: 10_000,
+            asr_ms: 50,
+        })?
+
+        let st = HistoryUiState.new()
+        refresh_history_state(mut st, mut db, DEFAULT_TYPING_WPM)
+        assert st.total_words == 90
+        assert st.time_saved_sec == 110
+
+        // Values below 10 fall back to DEFAULT_TYPING_WPM.
+        refresh_history_state(mut st, mut db, 5u32)
+        assert st.time_saved_sec == 110
+
+        let prev = parse_hex_settings_json(r#"{"typing_wpm":90}"#)
+        let applied = apply_hex_import_preview(prev, mut db)?
+        assert applied.settings_applied == 1
+        let wpm = load_typing_wpm(mut db)
+        assert wpm == 90u32
+
+        refresh_history_state(mut st, mut db, wpm)
+        assert st.time_saved_sec == 50
+    }
+}
+
+test "hex import maps release_microphone_while_idle and indicator_position" {
+    let p_hide = parse_hex_settings_json(r#"{"release_microphone_while_idle":true,"indicator_position":"hidden"}"#)
+    assert p_hide.keep_mic_open == .Some(false) && p_hide.hud_visible == .Some(false) && p_hide.anchor is .None
+    let p_top = parse_hex_settings_json(r#"{"release_microphone_while_idle":false,"indicator_position":"top"}"#)
+    assert p_top.keep_mic_open == .Some(true) && p_top.hud_visible == .Some(true) && p_top.anchor == .Some(.TopCenter)
+    let p_bot = parse_hex_settings_json(r#"{"indicator_position":"bottom"}"#)
+    assert p_bot.keep_mic_open is .None && p_bot.hud_visible == .Some(true) && p_bot.anchor == .Some(.BottomCenter)
+    let p_bad = parse_hex_settings_json(r#"{"indicator_position":"sideways"}"#)
+    assert p_bad.hud_visible is .None && p_bad.anchor is .None
+
+    provide { std.sys.Host } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let a1 = apply_hex_import_preview(p_top, mut db)?
+        assert a1.settings_applied == 3
+        assert history_get_setting(mut db, "keep_mic_open")? == .Some("1")
+        assert history_get_setting(mut db, "hud_visible")? == .Some("1")
+        assert history_get_setting(mut db, "anchor")? == .Some("top_center")
+        let a2 = apply_hex_import_preview(p_hide, mut db)?
+        assert a2.settings_applied == 2
+        assert history_get_setting(mut db, "keep_mic_open")? == .Some("0")
+        assert history_get_setting(mut db, "hud_visible")? == .Some("0")
+        assert history_get_setting(mut db, "anchor")? == .Some("top_center")
+    }
+}
+
+test "live hex import handles history-only, combined without pruning, and idempotent re-import" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-himp-live-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        let hex_dir = shared_hex_data_dir(home)
+        std.sys.Fs.make_dir_all(hex_dir)?
+        assert !hex_import_source_exists(hex_dir)
+
+        let hbody = r#"{"entries":[{"timestamp_ms":1700000001000,"raw_text":"one","final_text":"One.","application":"com.example","model":"parakeet","audio_ms":500,"inference_ms":20},{"timestamp_ms":1700000002000,"raw_text":"two","final_text":"Two.","application":"com.example","model":"parakeet","audio_ms":600,"inference_ms":25}]}"#
+        std.sys.write_text("${hex_dir}/history.json", hbody)?
+        assert hex_import_source_exists(hex_dir)
+
+        // 1. history.json-only import succeeds and refreshes history state.
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, home)
+        assert app.settings.hex_import_available
+        let evs: Vec<Event> = []
+        apply_history_action(mut app, .ImportFromHex, 0, mut db, mut evs)
+        assert app.history.total_count == 2 && app.history.entries.len() == 2
+        assert app.history.status_note == "Imported 2 transcripts from Hex."
+
+        // 2. Idempotent re-import adds 0 duplicates and reports skipped count.
+        let reload = false
+        let rep = ctl_import_hex(mut app, false, mut db, mut reload)
+        assert rep == "ok imported replacements=0 transcripts=0 skipped=2\n"
+        assert app.history.total_count == 2
+        assert app.history.status_note == "No new items in Hex (2 transcripts skipped)."
+
+        // 3. Combined settings.json + history.json never tightens retention (including on next launch).
+        let sbody = r#"{"release_microphone_while_idle":true,"indicator_position":"hidden","history_retention":"week","replacements":[{"matched_phrase":"hex three","output":"Hex 3"}]}"#
+        std.sys.write_text("${hex_dir}/settings.json", sbody)?
+        let db2 = history_open_memory()?
+        defer { bsqlite.Database.close(move db2) }
+        let old_ms = host_epoch_ms() - 30 * 86_400_000
+        let _ = history_record(mut db2, HistoryInsert { created_ms: old_ms, raw_text: "old", final_text: "Old.", app_bundle: "com.example", model_name: "parakeet", duration_ms: 400, asr_ms: 10 })?
+        let app2 = lapi_new_live_app(mut db2, home)
+        apply_history_action(mut app2, .ImportFromHex, 0, mut db2, mut evs)
+        assert !app2.settings.keep_mic_open && !app2.audio.keep_mic_open && !app2.settings.hud_visible
+        assert app2.settings.retention is .Forever && history_get_setting(mut db2, "history_retention")? is .None
+        assert load_retention(mut db2, app2.settings.recordings_dir) is .Forever
+        let (cnt, _) = history_stats(mut db2)?
+        assert cnt == 3 && app2.history.total_count == 3
+        assert app2.history.rules.len() == 1 && app2.history.rules[0].replace == "Hex 3"
+        assert app2.history.status_note == "Imported 2 transcripts, 1 replacement, 2 settings from Hex."
+        // Explicit Forever also resists "week"; Days7 widens to "forever".
+        history_set_setting(mut db2, "history_retention", "forever")?
+        let tight = apply_hex_import_preview(parse_hex_settings_json(r#"{"history_retention":"week"}"#), mut db2)?
+        assert tight.settings_applied == 0 && history_get_setting(mut db2, "history_retention")? == .Some("forever")
+        history_set_setting(mut db2, "history_retention", "7d")?
+        app2.settings.retention = .Days7
+        let wide_prev = parse_hex_settings_json(r#"{"history_retention":"forever"}"#)
+        let wide = apply_hex_import_preview(wide_prev, mut db2)?
+        let _ = sync_live_hex_import_preview(mut app2, wide_prev, wide, mut db2)
+        assert wide.settings_applied == 1 && history_get_setting(mut db2, "history_retention")? == .Some("forever")
+        assert app2.settings.retention is .Forever
+        // Source directory remains strictly read-only.
+        assert std.sys.Fs.list(hex_dir)?.len() == 2
+        assert std.sys.Fs.read_text("${hex_dir}/history.json")? == hbody
+        assert std.sys.Fs.read_text("${hex_dir}/settings.json")? == sbody
+    }
+}

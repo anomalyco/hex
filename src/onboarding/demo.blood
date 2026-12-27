@@ -1,0 +1,377 @@
+/// The guide's demo: one reply typed by hand, badly, and then the same reply said out loud. The
+/// whole act runs off one clock, so any moment of it can be drawn on its own.
+namespace hex
+
+priv const ONB_STAGE_W: f32 = 500.0
+priv const ONB_STAGE_H: f32 = 540.0
+priv const CARD_X: f32 = 14.0
+priv const DECK_Y: f32 = 368.0
+priv const PILL_X: f32 = 250.0
+priv const PILL_Y: f32 = 416.0
+/// Seconds the shortcut is held while the reply is said.
+priv const RELEASE: f32 = 1.5
+/// Seconds the rewind takes to clear the disaster away.
+priv const REWIND: f32 = 0.48
+priv const REPLY: str = "Yes, we're ready. Everything's tested, go ahead."
+/// When each word of the reply was heard, from the moment the shortcut went down.
+priv const HEARD: [f32; 7] = [0.16, 0.34, 0.54, 0.80, 1.04, 1.24, 1.42]
+
+/// The timetable of the act, in seconds since the page opened.
+priv struct OnbPlay {
+    scene: OnbScene
+    /// When typing starts, once the room's first messages are in.
+    typing: f32
+    /// When the keyboard starts to give way to the voice pill.
+    voice: f32
+    /// When the shortcut goes down.
+    take: f32
+    /// When the spoken reply is sent.
+    send: f32
+    /// When there is nothing left to see.
+    ends: f32
+    flights: Vec<OnbFlight>
+    /// Each spoken word's bytes in the reply and where it ends in the field.
+    words: Vec<(u64, u64, f32)>
+}
+
+pub fn OnbPlay.new() -> OnbPlay {
+    let scene = OnbScene.play(onb_script_launch(), 0.8)
+    let typing = scene.lead_in()
+    let voice = typing + scene.end + 0.8
+    let take = voice + 1.5
+    let flights: Vec<OnbFlight> = []
+    let words: Vec<(u64, u64, f32)> = []
+    let landed: f32 = RELEASE
+    let at: u64 = 0
+    for i in 0..HEARD.len() {
+        let end = at
+        while end < REPLY.len() && REPLY.byte(end) != ' ' { end += 1 }
+        let left = onb_text_w(REPLY[0..at], ONB_FIELD)
+        let right = left + onb_text_w(REPLY[at..end], ONB_FIELD)
+        let f = OnbFlight.new(PILL_X, PILL_Y, CARD_X + ONB_WORDS_X + (left + right) * 0.5, ONB_WORDS_Y + ONB_FIELD.line * 0.5, take + HEARD[i], 0.2, ONB_FIELD.size, i)
+        landed = hex_dsp.f32_max(landed, f.arrives() - take)
+        flights.push(f)
+        words.push((at, end, right))
+        at = end + 1
+    }
+    let send = take + landed + 0.7
+    OnbPlay { scene, typing, voice, take, send, ends: send + 3.4 + 2.15 + 1.5, flights, words }
+}
+
+/// How far the keyboard has melted around the voice pill at `now`.
+@budget(max_heap_allocs: 0)
+priv fn OnbPlay.melt(s: OnbPlay, now: f32, still: bool) -> f32 {
+    if now < s.voice { return 0.0 }
+    if still { 1.0 } else { onb_smooth((now - s.voice - 0.1) / 0.9) }
+}
+
+/// What the voice pill is doing at `now`.
+@budget(max_heap_allocs: 0)
+priv fn OnbPlay.hearing(s: OnbPlay, now: f32) -> (HudMode, f32) {
+    let t = now - s.take
+    if now < s.voice || t >= RELEASE + 0.14 { return (HudMode.Hidden, 0.0) }
+    if t < 0.0 { return (HudMode.Listening, 0.05) }
+    if t >= RELEASE { return (HudMode.Processing, 0.0) }
+    let syllables = std.f32.abs(std.f32.sin(t * 9.2) * std.f32.sin(t * 3.7 + 0.7))
+    let breath = 0.65 + 0.35 * std.f32.abs(std.f32.sin(t * 2.1))
+    let peak = min_f32((0.1 + 0.58 * syllables * breath) * 1.45, 1.0)
+    (HudMode.Listening, 0.5 * demo_voice_level(t) + 0.5 * peak)
+}
+
+/// The voice pill of the act, stepped along with its clock.
+pub struct OnbPill {
+    priv scope: DotScope
+    priv at: f32 = 0.0
+}
+
+pub fn OnbPill.new() -> OnbPill { OnbPill { scope: DotScope.new(ScopeTuning.default()) } }
+
+/// Brings the pill to `now`.
+@budget(max_heap_allocs: 0)
+pub fn OnbPill.follow(mut pill: OnbPill, play: OnbPlay, now: f32) {
+    while pill.at < now {
+        let dt = min_f32(now - pill.at, 0.016667)
+        let (mode, level) = play.hearing(pill.at)
+        let _ = pill.scope.step(dt, mode, level)
+        pill.at += hex_dsp.f32_max(dt, 0.0001)
+    }
+}
+
+// --- The conversation -------------------------------------------------------------------------
+
+/// The scene's thread as it stands at `t`, each line as strong as the moment wants it.
+priv fn OnbScene.entries(s: OnbScene, t: f32) -> Vec<OnbEntry> {
+    let out: Vec<OnbEntry> = []
+    let shown = s.shown(t)
+    let waiting = s.typing_dots(t) is .Some
+    let run: u64 = 0
+    for i in 0..=shown {
+        // Whoever was typing before this line came in.
+        while run < s.dots_len() && (i == shown || s.dots_from(run) < s.lines[i].at) {
+            let from = s.dots_from(run)
+            let until = s.dots_until(run)
+            if from <= t && t < until + 0.3 {
+                out.push(OnbEntry { who: .Them { who: 0u8 }, text: "", at: from, gone: if t >= until { until } else { ONB_NEVER }, dots: true, last: true, taps: [] })
+            }
+            run += 1
+        }
+        if i == shown { break }
+        let line = s.lines[i]
+        let taps: Vec<OnbTapback> = []
+        for tap in s.taps {
+            if tap.line == i && tap.at <= t { taps.push(tap) }
+        }
+        out.push(OnbEntry {
+            who: line.who
+            text: line.text.clone()
+            at: line.at
+            first: i == 0 || !(s.lines[i - 1].who == line.who)
+            last: if i + 1 < shown { !(s.lines[i + 1].who == line.who) } else { !waiting || !(line.who == OnbWho.Them { who: 0u8 }) }
+            alpha: s.eased(.Line { ix: i }, t, 0.32)
+            read: s.read_at(i)
+            taps
+        })
+    }
+    out
+}
+
+/// What stands in the message field while the scene is typed.
+priv fn OnbScene.field(s: OnbScene, t: f32) -> OnbDraft {
+    if s.ended_at() <= t { return OnbDraft { text: s.locked(), locked: true } }
+    let text = s.draft(t)
+    let typing = t >= 0.0 && s.focus(t) is .Field
+    let sent = false
+    for i in 0..s.shown(t) {
+        if s.lines[i].who is .You && t - s.lines[i].at < 0.22 { sent = true }
+    }
+    let empty = text.len() == 0 && !sent
+    OnbDraft { text, caret: typing, placeholder: empty, focus: typing, alpha: s.eased(.Field, t, 0.32) }
+}
+
+priv fn praise(who: u8, text: str, at: f32) -> OnbEntry {
+    OnbEntry { who: .Them { who }, text: text.clone(), at, first: true, last: true, taps: [] }
+}
+
+priv fn news(text: str, at: f32) -> OnbEntry {
+    OnbEntry { who: .System, text: text.clone(), at, cheer: true, taps: [] }
+}
+
+/// The thread once talking takes over: the disaster peels away line by line, the reply lands and
+/// the room cheers.
+priv fn OnbPlay.answered(s: OnbPlay, now: f32, still: bool) -> Vec<OnbEntry> {
+    let out: Vec<OnbEntry> = []
+    let since = now - s.voice
+    let turned = onb_spring(since, 0.32, 0.0)
+    let sent = onb_spring(now - s.send, 0.32, 0.0)
+    let asked: u64 = 0
+    while asked < s.scene.lines.len() && s.scene.lines[asked].at < 0.0 { asked += 1 }
+    let entries = s.scene.entries(s.scene.end)
+    let total = entries.len()
+    for i in 0..total {
+        let e = entries[i].clone()
+        e.at = -10.0
+        if i < asked {
+            e.alpha = onb_mix(onb_mix(e.alpha, 1.0, turned), 0.65, sent)
+            // The dots of the question still open wear the face.
+            if since >= REWIND && now < s.send { e.last = false }
+            if since >= REWIND && i + 1 == asked && now >= s.send { e.last = true }
+            out.push(e)
+            continue
+        }
+        let gone = s.voice + (total - 1 - i).to_f32() * 0.045
+        if still || now - gone > 0.5 { continue }
+        e.gone = gone
+        e.alpha = onb_mix(e.alpha, 0.5, turned)
+        out.push(e)
+    }
+    if since >= REWIND && now < s.send + 0.3 {
+        out.push(OnbEntry { who: .Them { who: 0u8 }, text: "", at: s.voice + REWIND, gone: if now >= s.send { s.send } else { ONB_NEVER }, dots: true, last: true, taps: [] })
+    }
+    if now < s.send { return out }
+    let glyphs: [OnbTap; 4] = [.Heart, .Heart, .Bang, .ThumbsUp]
+    let taps: Vec<OnbTapback> = []
+    for i in 0..4u64 {
+        let at = s.send + 0.3 + i.to_f32() * 0.2
+        if at <= now { taps.push(OnbTapback { at, line: 0, glyph: glyphs[i] }) }
+    }
+    out.push(OnbEntry { who: .You, text: REPLY.clone(), at: s.send, alpha: 1.0 - 0.2 * onb_spring(now - s.send - 1.3, 0.32, 0.0), taps })
+    if now >= s.send + 0.4 && now < s.send + 1.6 {
+        out.push(OnbEntry { who: .Them { who: 0u8 }, text: "", at: s.send + 0.4, gone: if now >= s.send + 1.3 { s.send + 1.3 } else { ONB_NEVER }, dots: true, last: true, taps: [] })
+    }
+    out.push(praise(0u8, "they're clapping. actual clapping", s.send + 1.3))
+    out.push(praise(1u8, "ready, not dead. wiring $40M now", s.send + 1.65))
+    out.push(praise(2u8, "they can see your screen and they love it", s.send + 2.0))
+    out.push(praise(3u8, "put that sentence on the deck", s.send + 2.35))
+    out.push(news("Jay made you CEO", s.send + 2.7))
+    out.push(praise(0u8, "clearing MY desk. it's yours", s.send + 3.05))
+    out.push(news("Jay named the conversation “Ready, Not Dead”", s.send + 3.4))
+    out
+}
+
+/// A scene's card at `t` with its top left at (`x`, `y`).
+priv fn draw_onb_scene(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPaint, x: f32, y: f32, scene: OnbScene, t: f32, still: bool) {
+    let head = OnbHead { title: scene.script.title.clone(), banner: scene.script.pill.clone() }
+    draw_onb_chat(mut fb, mut tb, p, x, y, scene.script, head, scene.entries(t), scene.field(t), t, still)
+}
+
+// --- The page ---------------------------------------------------------------------------------
+
+/// The chip that says which way of writing is on show.
+priv fn draw_mode_chip(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPaint, x: f32, y: f32, voice: bool) {
+    let c = p.c
+    let copy = if voice { "Voice-first mode" } else { "Keyboard mode" }
+    let r = ui.Rect.new(x, y, onb_mode_chip_w(voice), 24.0)
+    let ink = if voice { c.white } else { c.muted }
+    onb_box(mut fb, p, r, 12.0, if voice { c.accent } else { c.surface_raised }, 0.5, c.border_weak)
+    onb_icon(mut fb, p, if voice { OnbIcon.Mic } else { OnbIcon.Keyboard }, x + 10.0, y + 5.0, 14.0, ink)
+    onb_text(mut fb, mut tb, p, x + 30.0, y + 4.0, copy, ONB_STAMP, ink)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn onb_mode_chip_w(voice: bool) -> f32 { 40.0 + onb_text_w(if voice { "Voice-first mode" } else { "Keyboard mode" }, ONB_STAMP) }
+
+/// The title of an act over its lead line, 64 points tall and centered on `cx`.
+priv fn draw_act_heading(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPaint, cx: f32, y: f32, voice: bool, labels: [str], verb: str, brand: str, press: f32, pose: OnbPose) {
+    if pose.alpha <= 0.003 { return }
+    let m = onb_mark(fb)
+    let title = if voice { "With ${brand}" } else { "Without ${brand}" }
+    let font = p.c.title_font()
+    let tw = onb_text_w(title, font)
+    let x = cx - (tw + 12.0 + onb_mode_chip_w(voice)) * 0.5
+    onb_text(mut fb, mut tb, p, x, y, title, font, p.c.text)
+    draw_mode_chip(mut fb, mut tb, p, x + tw + 12.0, y + 4.0, voice)
+    if voice { onb_keys_line(mut fb, mut tb, p, cx, y + 52.0, verb, labels, "and say it.", press) }
+    onb_settle(mut fb, m, OnbPose { ox: cx, oy: y + 32.0, ..pose })
+}
+
+/// "VOICE-FIRST MODE", called out over the keys and swallowed by the pill that takes its place.
+priv fn draw_mode_call(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPaint, cx: f32, cy: f32, since: f32, still: bool) {
+    if since < 0.0 || since >= 0.75 { return }
+    let c = p.c
+    let come = onb_smooth(since / 0.14)
+    let gone = onb_smooth((since - 0.51) / 0.24)
+    let bloom = if since < 0.14 { 0.6 + 0.48 * come } else { 1.0 + 0.08 * std.f32.exp(-(since - 0.14) / 0.12) }
+    let copy = "VOICE-FIRST MODE"
+    let w = 82.0 + onb_text_w(copy, ONB_CALL_SMALL)
+    let r = ui.Rect.new(cx - w * 0.5, cy - 27.0, w, 54.0)
+    let m = onb_mark(fb)
+    onb_halo(mut fb, p, ui.Rect.new(r.x, r.y + 6.0, w, 54.0), 14.0, 26.0, c.bg_deep, c.accent, 0.6)
+    onb_box(mut fb, p.up(1).softly(), r, 14.0, c.accent, 0.5, c.hairline(c.accent, 0.102))
+    onb_icon(mut fb, p.up(1), .Mic, r.x + 22.0, cy - 13.0, 26.0, c.bg_base)
+    onb_text(mut fb, mut tb, p.up(1), r.x + 60.0, cy - 17.0, copy, ONB_CALL_SMALL, c.bg_base)
+    onb_settle(mut fb, m, OnbPose { ox: cx, oy: cy, scale: if still { 1.0 } else { bloom * (1.0 - 0.8 * gone) }, dy: if still { 0.0 } else { gone * 24.0 }, alpha: come * (1.0 - gone) })
+}
+
+/// How the keys look at `now`, `shortcut` naming the ones that make up the hotkey.
+priv fn OnbPlay.deck(s: OnbPlay, now: f32, shortcut: [u8], still: bool) -> OnbDeck {
+    let t = now - s.typing
+    let melt = s.melt(now, still)
+    let voice = now >= s.voice
+    let deck = OnbDeck.new(if voice { onb_mix(ONB_KEYS_FROZEN, 0.14, melt) } else { s.scene.eased(.Keys, t, 0.36) })
+    deck.enter = if still { 1.0 } else { onb_spring(now, 0.65, 0.0) }
+    deck.hollow = melt * (1.0 - onb_smooth((now - s.take - RELEASE - 0.74) / 0.3))
+    if !voice {
+        for id in 1u64..128 { deck.depth[id] = s.scene.depth(t, id.to_u8()) }
+        deck.flash = s.scene.flash(t)
+        if s.scene.caps_on(t) { deck.glow[ONB_KEY_CAPS.to_u64()] = 0.9 }
+        return deck
+    }
+    let held = now - s.take
+    let glow = if held < 0.0 { 0.85 * melt } else if held < RELEASE + 0.1 { 1.0 } else { 0.22 + 0.48 * (1.0 - onb_smooth((held - RELEASE) / 0.45)) }
+    let down = if held < 0.0 { 0.0 } else { onb_ramp(held, 0.0, 0.022) * (1.0 - onb_ramp(held, RELEASE, RELEASE + 0.11)) }
+    for id in shortcut {
+        deck.glow[id.to_u64()] = glow
+        deck.depth[id.to_u64()] = down
+    }
+    deck
+}
+
+/// The words between the pill and the field, and the caret behind the last one that landed.
+priv fn draw_spoken(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPaint, s: OnbPlay, x: f32, y: f32, dx: f32, dy: f32, now: f32, still: bool) {
+    if now < s.take || now >= s.send { return }
+    let caret: f32 = -1.5
+    let settling = false
+    for i in 0..s.flights.len() {
+        let f = s.flights[i]
+        let (a, b, right) = s.words[i]
+        let word = REPLY[a..b]
+        if f.landed(now, still) is .Some(seen) {
+            let (fade, heat) = seen
+            onb_landed_word(mut fb, mut tb, p, word, ONB_FIELD, x + f.to_x + dx, y + f.to_y + dy, fade, heat, onb_flicker(now, i))
+        }
+        if now >= f.arrives() || (still && now >= f.start) { caret = right + 1.5 }
+        if !still && now >= f.start && now < f.arrives() + 0.15 { settling = true }
+        if !still && f.pose(now) is .Some(q) {
+            onb_flying_word(mut fb, mut tb, p.up(1), word, ONB_UI_MEDIUM, OnbFlying { x: x + q.x, y: y + q.y, ..q })
+        }
+    }
+    if now < s.take + RELEASE + 0.1 && !settling {
+        onb_caret(mut fb, p, x + CARD_X + ONB_WORDS_X + caret, y + ONB_WORDS_Y, ONB_FIELD.line)
+    }
+}
+
+/// The whole act at `now`: its heading centered on `cx` from `y` down and the stage under it.
+/// `sky` is what the fireworks may light up.
+priv fn draw_onb_demo(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPaint, s: OnbPlay, pill: OnbPill, cx: f32, y: f32, labels: [str], shortcut: [u8], verb: str, brand: str, now: f32, still: bool) {
+    let voice = now >= s.voice
+    let since = now - s.voice
+    let held = voice && now >= s.take && now < s.take + RELEASE + 0.1
+    // The act's title turns over with the act.
+    let opened = if still { onb_spring(now, 0.2, 0.0) } else { onb_spring(now - 0.09, 0.28, 0.0) }
+    if !voice || since < 0.4 {
+        let off = onb_spring(since, 0.14, 0.0)
+        draw_act_heading(mut fb, mut tb, p, cx, y, false, labels, verb, brand, 0.0, OnbPose { scale: if still { 1.0 } else { 0.98 + 0.02 * opened + 0.02 * off }, alpha: opened * (1.0 - off) })
+    }
+    if voice {
+        let on = onb_spring(since - 0.09, 0.28, 0.0)
+        draw_act_heading(mut fb, mut tb, p, cx, y, true, labels, verb, brand, if held { onb_ramp(now, s.take, s.take + 0.06) } else { 0.0 }, OnbPose { scale: if still { 1.0 } else { 0.98 + 0.02 * on }, alpha: on })
+    }
+    let x = cx - ONB_STAGE_W * 0.5
+    let top = y + 80.0
+    // The keys, and the pill that rises out of them.
+    let enter = if still { 1.0 } else { onb_spring(now, 0.65, 0.0) }
+    let shake: (f32, f32) = if still || voice { (0.0, 0.0) } else { s.scene.shudder(now - s.typing) }
+    let (shake_x, shake_y) = shake
+    draw_onb_deck(mut fb, mut tb, p.up(1), x + CARD_X + shake_x, top + DECK_Y + (1.0 - enter) * 14.0 + s.melt(now, still) * 6.0 + shake_y, s.deck(now, shortcut, still))
+    if voice {
+        let risen = if still { 1.0 } else { onb_spring(since - 0.64, 0.34, 0.0) }
+        if risen > 0.003 { onb_voice_pill(mut fb, p.up(4), pill.scope, x + PILL_X, top + PILL_Y + 10.0 * (1.0 - risen), 1.05, risen) }
+    }
+    // The card, knocked about by what lands on it.
+    let dx: f32 = 0.0
+    let dy: f32 = 0.0
+    if !still {
+        for f in s.flights {
+            let (kx, ky) = f.kick(now, 14.0, 7.0, 0.55)
+            dx += kx
+            dy += ky
+        }
+    }
+    let knock = if still || voice { 0.0 } else { s.scene.knock(now - s.typing) }
+    let come = if still { onb_spring(now, 0.2, 0.0) } else { onb_spring(now, 0.3, 0.0) }
+    let m = onb_mark(fb)
+    let card = p.up(6)
+    if !voice {
+        draw_onb_scene(mut fb, mut tb, card, x + CARD_X, top, s.scene, now - s.typing, still)
+    } else {
+        let after = now - s.send
+        let turned = after >= 3.05
+        let head = OnbHead {
+            title: if after >= 3.4 { "Ready, Not Dead" } else { s.scene.script.title.clone() }
+            banner: if turned { "You're presenting" } else { s.scene.script.pill.clone() }
+            flare: if turned && !still { std.f32.pow(ui.clamp01(1.0 - (after - 3.05) / 0.6), 2.0) } else { 0.0 }
+        }
+        let started = now >= s.flights[0].start
+        let draft = if since < 0.1 && !still { OnbDraft { text: s.scene.locked(), locked: true } } else {
+            OnbDraft { placeholder: !started || after >= 0.22, focus: now >= s.take && after < 0.0, alpha: 1.0 - 0.4 * onb_spring(after, 0.32, 0.0) }
+        }
+        draw_onb_chat(mut fb, mut tb, card, x + CARD_X, top, s.scene.script, head, s.answered(now, still), draft, now, still)
+    }
+    onb_settle(mut fb, m, OnbPose { ox: cx, oy: top + 173.0, scale: if still { 1.0 } else { 0.98 + 0.02 * come }, dx: dx + knock, dy: dy + if still { 0.0 } else { 14.0 * (1.0 - come) }, alpha: come })
+    if voice {
+        draw_spoken(mut fb, mut tb, p.up(34), s, x, top, dx, dy, now, still)
+        draw_mode_call(mut fb, mut tb, p.up(37), x + PILL_X, top + PILL_Y, since - 0.36, still)
+        onb_confetti(mut fb, p.up(42), x, top, ONB_STAGE_W, ONB_STAGE_H, now - s.send - 3.4, still)
+        onb_fireworks(mut fb, p, p.up(40), p.up(44), x, top, ui.Rect.new(x + CARD_X, top, ONB_CHAT_W, onb_chat_h(1)), now - s.send - 3.7, still)
+    }
+}

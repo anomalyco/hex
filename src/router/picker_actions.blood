@@ -1,0 +1,196 @@
+/// Runtime actions for the ambiguous-session annotation router picker in Captures.
+/// All host calls go through `host_*` wrappers and `router_actions.blood`.
+namespace hex
+
+priv fn rpa_suggest_for(rdir: str, ctx: RouteInput, sessions: [OpenCodeSession]) -> (str, str, RouterMatchReason) needs { std.sys.Fs } {
+    let cfg = router_load_config(rdir)
+    cfg.send_captures = true
+    cfg.auto_send = RouterAutoSend.Never
+    match router_decide(cfg, ctx, sessions) {
+        .Ask { suggested_session, suggested_title, reason } => (suggested_session, suggested_title, reason)
+        .Deliver { session, title, reason, .. } => (session, title, reason)
+        .Disabled => ("", "", RouterMatchReason.None)
+    }
+}
+
+priv fn rpa_context(rp: RouterPickerState) -> RouteInput {
+    RouteInput {
+        app: rp.app_name.trim().clone(),
+        bundle_id: rp.bundle_id.trim().clone(),
+        window_title: rp.window_title.trim().clone(),
+        url: rp.url.trim().clone(),
+        cwd: rp.cwd.trim().clone(),
+    }
+}
+
+priv fn rpa_set_picker(mut app: LiveRuntime, move rp: RouterPickerState) {
+    app.history.captures.router_ask = move rp
+    if app.history.captures.router_ask.active {
+        app.history.captures.settings_open = false
+        if app.history.tab is .Captures { app.history.page_scroll = 0.0 }
+    }
+    if app.history.tab is .Captures {
+        clamp_scroll_bottom(mut app.history, captures_page_content_bottom(app.history.captures))
+    }
+    app.history.dirty = true
+}
+
+priv fn present_router_ask(
+    mut app: LiveRuntime,
+    bundle_dir: str,
+    ctx: RouteInput,
+    suggested_session: str,
+    suggested_title: str,
+    reason: RouterMatchReason,
+    sessions: [OpenCodeSession],
+) {
+    let ranked = router_rank_sessions(sessions, suggested_session, ROUTER_PICKER_MAX_SESSIONS)
+    let rp = RouterPickerState {
+        active: true,
+        bundle_dir: bundle_dir.clone(),
+        app_name: ctx.app.trim().clone(),
+        bundle_id: ctx.bundle_id.trim().clone(),
+        window_title: ctx.window_title.trim().clone(),
+        url: ctx.url.trim().clone(),
+        cwd: ctx.cwd.trim().clone(),
+        suggested_session: suggested_session.trim().clone(),
+        suggested_title: suggested_title.trim().clone(),
+        reason,
+        sessions: ranked,
+        remember: false,
+    }
+    rpa_set_picker(mut app, move rp)
+}
+
+priv fn rpa_close_picker(mut app: LiveRuntime) {
+    rpa_set_picker(mut app, move RouterPickerState {})
+}
+
+/// Updates the Captures router picker results without disturbing another tab's shared scroll
+/// position, status note, or dirty flag (`router_ask` is only drawn and hit-tested on `.Captures`).
+priv fn rpa_apply_picker_sessions_state(mut st: HistoryUiState, rdir: str, ctx: RouteInput, sessions: [OpenCodeSession], empty_note: str)
+    needs { std.sys.Fs }
+{
+    let (sug_id, sug_title, reason) = rpa_suggest_for(rdir, ctx, sessions)
+    st.captures.router_ask.suggested_session = sug_id.clone()
+    st.captures.router_ask.suggested_title = sug_title
+    st.captures.router_ask.reason = reason
+    st.captures.router_ask.sessions = router_rank_sessions(sessions, sug_id, ROUTER_PICKER_MAX_SESSIONS)
+    if st.tab is .Captures {
+        st.status_note = if st.captures.router_ask.sessions.len() == 0 {
+            empty_note.clone()
+        } else {
+            ""
+        }
+        clamp_scroll_bottom(mut st, captures_page_content_bottom(st.captures))
+        st.dirty = true
+    }
+}
+
+priv fn rpa_apply_picker_sessions(mut app: LiveRuntime, rdir: str, ctx: RouteInput, sessions: [OpenCodeSession], empty_note: str)
+    needs { std.sys.Fs }
+{
+    rpa_apply_picker_sessions_state(mut app.history, rdir, ctx, sessions, empty_note)
+}
+
+priv fn open_router_picker_for_bundle(mut app: LiveRuntime, bundle_dir: str)
+    needs { hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs }
+{
+    let ctx = if annot_read_dir(bundle_dir) is .Ok((pkg, _)) {
+        router_context_from_target_with_home(pkg.annotation.target, "", app.settings.home_dir)
+    } else {
+        RouteInput {}
+    }
+    let empty: Vec<OpenCodeSession> = []
+    present_router_ask(mut app, bundle_dir, ctx, "", "", RouterMatchReason.None, empty.view_of())
+    let rdir = router_dir_for_root(capture_root_dir(app.capture))
+    match router_start_picker_refresh(mut app, rdir, bundle_dir, ctx) {
+        .Ok(_) => app.history.status_note = "Checking OpenCode sessions…"
+        .Err(msg) => app.history.status_note = msg
+    }
+    app.history.dirty = true
+}
+
+priv fn apply_router_picker_action(mut app: LiveRuntime, act: RouterPickerAction, now_ms: u64)
+    needs { ui.WindowHost, hex_host.StatusHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs }
+{
+    let tick = app.hud.haptics_enabled
+    match act {
+        RouterPickerAction.ToggleRemember => {
+            if !app.history.captures.router_ask.active { return }
+            app.history.captures.router_ask.remember = !app.history.captures.router_ask.remember
+            app.history.dirty = true
+            if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
+        }
+        RouterPickerAction.Dismiss => {
+            router_cancel_picker_pending(mut app.router)
+            rpa_close_picker(mut app)
+            app.history.status_note = ""
+        }
+        RouterPickerAction.Refresh => {
+            if !app.history.captures.router_ask.active { return }
+            let bdir = app.history.captures.router_ask.bundle_dir.clone()
+            let rdir = router_dir_for_root(capture_root_dir(app.capture))
+            let ctx = rpa_context(app.history.captures.router_ask)
+            match router_start_picker_refresh(mut app, rdir, bdir, ctx) {
+                .Ok(_) => app.history.status_note = "Refreshing OpenCode sessions…"
+                .Err(msg) => app.history.status_note = msg
+            }
+            app.history.dirty = true
+        }
+        RouterPickerAction.RefuseSuggestion => {
+            if !app.history.captures.router_ask.active { return }
+            let sug = app.history.captures.router_ask.suggested_session.trim().clone()
+            let ctx = rpa_context(app.history.captures.router_ask)
+            let label = rpv_scope_label(app.history.captures.router_ask)
+            if sug.len() > 0 && label.len() > 0 {
+                let rdir = router_dir_for_root(capture_root_dir(app.capture))
+                let cfg = router_load_config(rdir)
+                router_record_refusal(mut cfg, ctx, sug)
+                if router_save_config(rdir, cfg) {
+                    app.history.status_note = "Won't suggest that session for ${format_single_line(label, 36)}"
+                } else {
+                    app.history.status_note = "Could not save routing preference"
+                }
+            }
+            app.history.captures.router_ask.suggested_session = ""
+            app.history.captures.router_ask.suggested_title = ""
+            app.history.captures.router_ask.reason = RouterMatchReason.None
+            app.history.dirty = true
+            if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
+        }
+        RouterPickerAction.Pick { index } => {
+            if !app.history.captures.router_ask.active || index >= app.history.captures.router_ask.sessions.len() { return }
+            let bdir = app.history.captures.router_ask.bundle_dir.clone()
+            let ctx = rpa_context(app.history.captures.router_ask)
+            let remember = app.history.captures.router_ask.remember
+            let sess_id = app.history.captures.router_ask.sessions[index].id.trim().clone()
+            let raw_title = app.history.captures.router_ask.sessions[index].title.trim().clone()
+            let sess_title = if raw_title.len() > 0 { raw_title } else { sess_id.clone() }
+            let rdir = router_dir_for_root(capture_root_dir(app.capture))
+            let cfg = router_load_config(rdir)
+            let ep = router_discover_endpoint()
+            let rec = RouterDeliveryRecord {
+                capture_id: "",
+                bundle_dir: bdir.clone(),
+                session: sess_id,
+                title: sess_title.clone(),
+                via: "picker",
+                sent_at_ms: now_ms,
+                undo_until_ms: 0u64,
+                status: "pending",
+            }
+            match router_deliver_async(mut app, rdir, bdir, rec, ep, cfg.delivery, now_ms, cfg.undo_window_sec, ctx, remember) {
+                .Ok(_) => {
+                    app.history.status_note = "Sending to ${sess_title}…"
+                    app.history.dirty = true
+                }
+                .Err(e) => {
+                    app.history.status_note = e
+                    sync_captures_panel_data(mut app)
+                    app.history.dirty = true
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,742 @@
+/// Durable annotation-router state and pure-Blood OpenCode loopback payload helpers.
+namespace hex
+
+priv const ROUTER_MAX_SESSIONS: u64 = 500
+priv const ROUTER_SESSIONS_QUERY_PATH: str = "/api/session?parentID=null&limit=500&archived=false"
+priv const ROUTER_SESSIONS_TIMEOUT_MS: u64 = 4000
+
+priv fn rst_key_name(raw: str) -> str {
+    let a: u64 = 0
+    let e: u64 = raw.len()
+    while a < raw.len() {
+        let b: u8 = raw.byte(a)
+        if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-' { break }
+        a += 1
+    }
+    while e > a {
+        let b: u8 = raw.byte(e - 1)
+        if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-' { break }
+        e -= 1
+    }
+    std.text.lower(raw[a..e])
+}
+
+priv fn rst_sensitive_key(raw: str) -> bool {
+    let k: str = rst_key_name(raw)
+    if k.len() == 0 { return false }
+    if k == "authorization" || k == "token" || k == "secret" || k == "password" || k == "passwd" || k == "cookie" || k == "api_key" || k == "api-key" || k == "apikey" || k == "access_key" || k == "private_key" || k == "client_secret" { return true }
+    k.ends_with("token") || k.ends_with("secret") || k.ends_with("password") || k.ends_with("passwd") || k.ends_with("api_key") || k.ends_with("api-key") || k.ends_with("apikey") || k.ends_with("cookie")
+}
+
+priv fn rst_secret_like(raw: str) -> bool {
+    let low: str = std.text.lower(raw.trim())
+    if low.len() == 0 { return false }
+    if low.starts_with("sk-") || low.starts_with("sk_") || low.starts_with("rk_") || low.starts_with("pk_") || low.starts_with("ghp_") || low.starts_with("gho_") || low.starts_with("ghu_") || low.starts_with("ghs_") || low.starts_with("github_pat_") || low.starts_with("xoxb-") || low.starts_with("xoxp-") || low.starts_with("xoxa-") || low.starts_with("xoxr-") || low.starts_with("xoxs-") || low.starts_with("akia") || low.starts_with("asia") || low.starts_with("aiza") || low.starts_with("eyj") || low.starts_with("whsec_") { return true }
+    low.contains("sk-") || low.contains("ghp_") || low.contains("github_pat_") || low.contains("xoxb-") || low.contains("eyj")
+}
+
+priv fn rst_redact_detail(detail: str) -> str {
+    let toks: Vec<str> = std.text.split_whitespace(detail)
+    let out: str = ""
+    let redact_next: bool = false
+    for ti in 0..toks.len() {
+        let tok: str = toks[ti].clone()
+        let low: str = std.text.lower(tok)
+        let replaced: str = ""
+        if redact_next {
+            if low == "bearer" || low == "bearer:" || low == "basic" || low == "basic:" || low == "token" { replaced = tok.clone() } else {
+                replaced = "[redacted]"
+                redact_next = false
+            }
+        } else {
+            let sep_opt: Option<u64> = try { .Some(tok.find("=")?) } catch { NotFound => try { .Some(tok.find(":")?) } catch { NotFound => .None } }
+            let handled: bool = false
+            if sep_opt is .Some(pos) {
+                let key: str = tok[0..pos].trim()
+                if rst_sensitive_key(key) {
+                    let vs: u64 = pos + 1
+                    replaced = "${tok[0..vs]}[redacted]"
+                    handled = true
+                    if vs >= tok.len() { redact_next = true }
+                }
+            }
+            if !handled {
+                if low == "bearer" || low == "authorization" || low == "authorization:" || low == "token" || low == "token:" || low == "token=" || low == "secret" || low == "secret:" || low == "secret=" || low == "password" || low == "password:" || low == "password=" || low == "passwd" || low == "api_key" || low == "apikey" || low == "cookie" {
+                    replaced = tok.clone()
+                    redact_next = true
+                } else if rst_secret_like(tok) { replaced = "[redacted]" } else { replaced = tok.clone() }
+            }
+        }
+        if ti > 0 { out.push(" ") }
+        out.push(replaced)
+    }
+    out
+}
+
+
+priv fn rst_is_symlink(path: str) -> bool needs { std.sys.Fs } {
+    let p: str = path_strip_trailing_dots(path)
+    try {
+        let _ = std.sys.Fs.read_link(p)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+priv fn rst_valid_root(router_dir: str) -> bool needs { std.sys.Fs } {
+    router_dir.len() > 0 && !rst_is_symlink(router_dir)
+}
+priv fn rst_ensure_dir(dir: str) -> bool needs { std.sys.Fs } {
+    if dir.len() == 0 || rst_is_symlink(dir) { return false }
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn rst_write_atomic(path: str, content: str) -> bool needs { std.sys.Fs } {
+    if path.len() == 0 || rst_is_symlink(path) { return false }
+    let (tpid, tnonce) = std.sys.Fs.temp_seed("router.json")
+    let tmp: str = "${path}.${tpid}.${tnonce}.tmp"
+    let wrote: bool = try {
+        std.sys.write_text(tmp, content)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if !wrote {
+        let _ = try {
+            std.sys.Fs.remove(tmp)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        return false
+    }
+    let moved: bool = try {
+        std.sys.Fs.rename(tmp, path)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if !moved {
+        let _ = try {
+            std.sys.Fs.remove(tmp)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        return false
+    }
+    true
+}
+
+priv fn rst_safe_capture_id(id: str) -> bool {
+    if id.len() == 0 || id.contains("/") || id.contains("\\") || id.contains("..") { return false }
+    annot_is_safe_rel_path(id)
+}
+
+priv fn rst_record_json(rec: RouterDeliveryRecord) -> str {
+    "{\"capture_id\":\"${json_escape_str(rec.capture_id)}\",\"bundle_dir\":\"${json_escape_str(rec.bundle_dir)}\",\"session\":\"${json_escape_str(rec.session)}\",\"title\":\"${json_escape_str(rec.title)}\",\"via\":\"${json_escape_str(rec.via)}\",\"sent_at_ms\":${rec.sent_at_ms},\"undo_until_ms\":${rec.undo_until_ms},\"status\":\"${json_escape_str(rec.status)}\"}"
+}
+
+priv fn rst_parse_record_cursor(raw: str) -> Option<RouterDeliveryRecord> fails { std.json.Bad } {
+    let bytes: [u8] = raw
+    let cur: std.json.Cursor = std.json.Cursor.new(bytes)
+    let cid: str = ""
+    let bdir: str = ""
+    let sess: str = ""
+    let title: str = ""
+    let via: str = ""
+    let sent: u64 = 0
+    let until: u64 = 0
+    let status: str = ""
+    loop {
+        match cur.next_field()? {
+            .Some(f) => {
+                if f.key_eq("capture_id") || f.key_eq("captureId") { cid = f.value.as_str()? }
+                else if f.key_eq("bundle_dir") || f.key_eq("bundleDir") { bdir = f.value.as_str()? }
+                else if f.key_eq("session") { sess = f.value.as_str()? }
+                else if f.key_eq("title") { title = f.value.as_str()? }
+                else if f.key_eq("via") { via = f.value.as_str()? }
+                else if f.key_eq("sent_at_ms") || f.key_eq("sentAtMs") { sent = f.value.as_u64()? }
+                else if f.key_eq("undo_until_ms") || f.key_eq("undoUntilMs") { until = f.value.as_u64()? }
+                else if f.key_eq("status") { status = f.value.as_str()? }
+            }
+            .None => break
+        }
+    }
+    if cid.len() == 0 || !rst_safe_capture_id(cid) || !cur.at_end() { return .None }
+    .Some(RouterDeliveryRecord { capture_id: cid, bundle_dir: bdir, session: sess, title: title, via: via, sent_at_ms: sent, undo_until_ms: until, status: status })
+}
+
+priv fn rst_parse_record(raw: str) -> Option<RouterDeliveryRecord> {
+    try { rst_parse_record_cursor(raw)? } catch { std.json.Bad { .. } => .None }
+}
+
+/// Returns the validated JSON record path under `router_dir/folder`, or `.None` if unsafe.
+priv fn router_record_path(router_dir: str, folder: str, capture_id: str) -> Option<str> {
+    if router_dir.len() == 0 || !rst_safe_capture_id(folder) || !rst_safe_capture_id(capture_id) {
+        return .None
+    }
+    .Some(path_join(path_join(router_dir, folder), "${capture_id}.json"))
+}
+
+/// Returns the router delivery log path under `router_dir`, or `.None` if `router_dir` is empty.
+priv fn router_log_path(router_dir: str) -> Option<str> {
+    if router_dir.len() == 0 {
+        return .None
+    }
+    .Some(path_join(router_dir, "log.jsonl"))
+}
+
+priv fn rst_save_record(router_dir: str, folder: str, rec: RouterDeliveryRecord) -> bool needs { std.sys.Fs } {
+    if !rst_valid_root(router_dir) { return false }
+    let .Some(path) = router_record_path(router_dir, folder, rec.capture_id) else {
+        return false
+    }
+    let dir: str = path_join(router_dir, folder)
+    if !rst_ensure_dir(dir) { return false }
+    rst_write_atomic(path, rst_record_json(rec))
+}
+
+priv fn router_save_retry(router_dir: str, rec: RouterDeliveryRecord) -> bool needs { std.sys.Fs } { rst_save_record(router_dir, "retries", rec) }
+priv fn router_save_undo(router_dir: str, rec: RouterDeliveryRecord) -> bool needs { std.sys.Fs } { rst_save_record(router_dir, "undo", rec) }
+
+priv fn router_remove_retry(router_dir: str, capture_id: str) -> bool needs { std.sys.Fs } {
+    if !rst_valid_root(router_dir) || !rst_safe_capture_id(capture_id) { return false }
+    let dir: str = path_join(router_dir, "retries")
+    if rst_is_symlink(dir) { return false }
+    let path: str = path_join(dir, "${capture_id}.json")
+    if rst_is_symlink(path) { return false }
+    try {
+        std.sys.Fs.remove(path)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn router_list_retries(router_dir: str) -> Vec<RouterDeliveryRecord> needs { std.sys.Fs } {
+    let out: Vec<RouterDeliveryRecord> = []
+    if !rst_valid_root(router_dir) { return out }
+    let dir: str = path_join(router_dir, "retries")
+    if rst_is_symlink(dir) { return out }
+    let entries: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => [] }
+    for e in entries {
+        if !(e.kind is std.sys.FileKind.File) || !std.text.lower(e.name).ends_with(".json") { continue }
+        let path: str = path_join(dir, e.name)
+        if rst_is_symlink(path) { continue }
+        let raw_opt: Option<str> = try { .Some(std.sys.Fs.read_text(path)?) } catch { std.sys.IoError { .. } => .None, std.Malformed { .. } => .None }
+        match raw_opt {
+            .Some(raw) => { if rst_parse_record(raw) is .Some(rec) { out.push(rec) } },
+            .None => (),
+        }
+    }
+    out.sort_by { a, b =>
+        if a.sent_at_ms < b.sent_at_ms { return .Less }
+        if a.sent_at_ms > b.sent_at_ms { return .Greater }
+        a.capture_id.cmp(b.capture_id)
+    }
+    out
+}
+
+priv fn router_take_undo(router_dir: str, capture_id: str, now_ms: u64) -> Result<RouterDeliveryRecord, str> needs { std.sys.Fs } {
+    if !rst_valid_root(router_dir) || !rst_safe_capture_id(capture_id) { return .Err("gone") }
+    let udir: str = path_join(router_dir, "undo")
+    if rst_is_symlink(udir) { return .Err("gone") }
+    let path: str = path_join(udir, "${capture_id}.json")
+    if rst_is_symlink(path) { return .Err("gone") }
+    let raw_opt: Option<str> = try { .Some(std.sys.Fs.read_text(path)?) } catch { std.sys.IoError { .. } => .None, std.Malformed { .. } => .None }
+    let .Some(raw) = raw_opt else { return .Err("gone") }
+    let .Some(rec) = rst_parse_record(raw) else { return .Err("gone") }
+    if now_ms > rec.undo_until_ms {
+        let _ = try {
+            std.sys.Fs.remove(path)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        return .Err("too-old")
+    }
+    let removed: bool = try {
+        std.sys.Fs.remove(path)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if !removed { return .Err("gone") }
+    .Ok(rec)
+}
+
+priv struct RouterLogEntry {
+    now_ms: u64
+    capture_id: str
+    action: str
+    session: str
+    detail: str
+}
+
+priv fn router_append_log(router_dir: str, entry: RouterLogEntry) -> bool needs { std.sys.Fs } {
+    let now_ms = entry.now_ms
+    let capture_id = entry.capture_id
+    let action = entry.action
+    let session = entry.session
+    let detail = entry.detail
+    if !rst_ensure_dir(router_dir) { return false }
+    let redacted: str = rst_redact_detail(detail)
+    let capped: str = redacted.clone()
+    if redacted.len() > 200u64 {
+        let cut: u64 = std.text.floor_char_boundary(redacted, 200u64)
+        capped = redacted[0..cut].clone()
+    }
+    let cid: str = json_escape_str(rst_redact_detail(capture_id))
+    let act: str = json_escape_str(rst_redact_detail(action))
+    let sess: str = json_escape_str(rst_redact_detail(session))
+    let det: str = json_escape_str(capped)
+    let line: str = "{\"now_ms\":${now_ms},\"capture_id\":\"${cid}\",\"action\":\"${act}\",\"session\":\"${sess}\",\"detail\":\"${det}\"}\n"
+    let .Some(path) = router_log_path(router_dir) else {
+        return false
+    }
+    if rst_is_symlink(path) { return false }
+    let fd: std.os.Fd = try { std.sys.Fs.open(path, std.sys.OpenHow.Append)? } catch { std.sys.IoError { .. } => return false }
+    let bytes = std.bytes.of_str(line)
+    let wrote: bool = try {
+        std.sys.Fs.write_all(fd, bytes.view_of())?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    std.sys.close_quiet(move fd)
+    wrote
+}
+
+priv struct RouterPromptInput {
+    summary_md: str
+    bundle_dir: str
+    contact_sheet_name: str = ""
+    contact_sheet_b64: str = ""
+    contact_sheet_mime: str = ""
+    duration_ms: u64 = 0
+    queue: bool = false
+}
+
+priv fn router_sheet_mime_for_name(name: str) -> str {
+    let lower = std.text.lower(name.trim())
+    if lower.ends_with(".png") { "image/png" }
+    else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") { "image/jpeg" }
+    else if lower.ends_with(".webp") { "image/webp" }
+    else if lower.ends_with(".gif") { "image/gif" }
+    else { "application/octet-stream" }
+}
+
+priv fn router_sniff_image_mime(bytes: [u8], name: str) -> str {
+    if bytes.len() >= 8 && bytes[0] == 0x89u8 && bytes[1] == 'P' && bytes[2] == 'N' && bytes[3] == 'G' &&
+        bytes[4] == 0x0du8 && bytes[5] == 0x0au8 && bytes[6] == 0x1au8 && bytes[7] == 0x0au8 {
+        return "image/png"
+    }
+    if bytes.len() >= 3 && bytes[0] == 0xffu8 && bytes[1] == 0xd8u8 && bytes[2] == 0xffu8 {
+        return "image/jpeg"
+    }
+    if bytes.len() >= 12 && bytes[0] == 'R' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == 'F' &&
+        bytes[8] == 'W' && bytes[9] == 'E' && bytes[10] == 'B' && bytes[11] == 'P' {
+        return "image/webp"
+    }
+    if bytes.len() >= 6 && bytes[0] == 'G' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == '8' &&
+        (bytes[4] == '7' || bytes[4] == '9') && bytes[5] == 'a' {
+        return "image/gif"
+    }
+    router_sheet_mime_for_name(name)
+}
+
+priv fn router_format_opencode_prompt_body(inp: RouterPromptInput) -> str {
+    let has_sheet = inp.contact_sheet_b64.len() > 0 && inp.contact_sheet_name.len() > 0 && inp.contact_sheet_b64.len() <= 12_582_912u64
+    let body_md = if has_sheet {
+        annot_strip_look_at_images_for_inline(inp.summary_md.trim())
+    } else {
+        inp.summary_md.trim().clone()
+    }
+    let attached = if has_sheet {
+        "Attached: ${inp.contact_sheet_name} (every keyframe in order). Keyframes are in frames/ in that folder if you need a closer look."
+    } else {
+        "No images."
+    }
+    let text = "${body_md}\n\n${attached}\nRecorded at ${inp.bundle_dir}.\nThis capture is ${inp.duration_ms} ms long."
+    let out: str = "{\"text\":\"${json_escape_str(text)}\",\"files\":["
+    if has_sheet {
+        let raw_mime = inp.contact_sheet_mime.trim()
+        let mime = if raw_mime.len() > 0 { raw_mime.clone() } else { router_sheet_mime_for_name(inp.contact_sheet_name) }
+        let mime_esc = json_escape_str(mime)
+        out.push("{\"uri\":\"data:${mime_esc};base64,${inp.contact_sheet_b64}\",\"name\":\"${json_escape_str(inp.contact_sheet_name)}\",\"mime\":\"${mime_esc}\",\"description\":\"Hex contact sheet: the capture's keyframes in order\"}")
+    }
+    let delivery: str = if inp.queue { "queue" } else { "steer" }
+    out.push("],\"delivery\":\"${delivery}\"}")
+    out
+}
+
+priv fn rst_opt_str_cursor(val: std.json.Cursor) -> Option<str> {
+    try {
+        .Some(val.as_str()?)
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+}
+
+priv fn router_read_inline_sheet(sheet_path: str) -> (str, str) needs { std.sys.Fs } {
+    if sheet_path.len() == 0 {
+        return ("", "")
+    }
+    let size: u64 = try {
+        std.sys.Fs.stat(sheet_path)?.len
+    } catch {
+        std.sys.IoError { .. } => return ("", "")
+    }
+    if size == 0u64 || size > 9_000_000u64 {
+        return ("", "")
+    }
+    let bytes: Vec<u8> = try {
+        std.sys.Fs.read(sheet_path)?
+    } catch {
+        std.sys.IoError { .. } => return ("", "")
+    }
+    if bytes.len() == 0u64 || bytes.len() > 9_000_000u64 {
+        return ("", "")
+    }
+    let mime = router_sniff_image_mime(bytes.view_of(), sheet_path)
+    (std.enc.base64_str(bytes.view_of(), std.enc.Base64.Standard), mime)
+}
+
+priv fn rst_opt_u64_cursor(val: std.json.Cursor) -> u64 {
+    try {
+        val.as_u64()?
+    } catch {
+        std.json.Bad { .. } => 0u64
+    }
+}
+
+priv fn rst_read_location_dir(val: std.json.Cursor) -> str fails { std.json.Bad } {
+    if !(val.kind()? is .Object) { return "" }
+    let cur: std.json.Cursor = val
+    let dir: str = ""
+    loop {
+        match cur.next_field()? {
+            .Some(f) => {
+                if f.key_eq("directory") {
+                    dir = rst_opt_str_cursor(f.value) ?? ""
+                }
+            }
+            .None => break
+        }
+    }
+    dir
+}
+
+priv fn rst_read_time_updated(val: std.json.Cursor) -> (u64, bool, bool) fails { std.json.Bad } {
+    if !(val.kind()? is .Object) { return (0u64, false, false) }
+    let cur: std.json.Cursor = val
+    let updated: u64 = 0
+    let busy_ts: u64 = 0
+    let idle_ts: u64 = 0
+    let archived: bool = false
+    loop {
+        match cur.next_field()? {
+            .Some(f) => {
+                if f.key_eq("updated") {
+                    updated = rst_opt_u64_cursor(f.value)
+                } else if f.key_eq("busy") {
+                    busy_ts = rst_opt_u64_cursor(f.value)
+                } else if f.key_eq("idle") {
+                    idle_ts = rst_opt_u64_cursor(f.value)
+                } else if f.key_eq("archived") {
+                    if rst_opt_u64_cursor(f.value) > 0u64 {
+                        archived = true
+                    }
+                }
+            }
+            .None => break
+        }
+    }
+    (updated, archived, busy_ts > 0u64 && busy_ts > idle_ts)
+}
+
+priv fn rst_parse_session_cursor(bytes: [u8], pos: u64) -> (Option<OpenCodeSession>, u64) fails { std.json.Bad } {
+    if pos >= bytes.len() {
+        return (Option<OpenCodeSession>.None, pos)
+    }
+    let cur: std.json.Cursor = std.json.Cursor.new(bytes[pos..bytes.len()])
+    let id: str = ""
+    let title: str = ""
+    let directory: str = ""
+    let loc_dir: str = ""
+    let updated: u64 = 0
+    let busy: bool = false
+    let skip: bool = false
+    loop {
+        match cur.next_field()? {
+            .Some(f) => {
+                if f.key_eq("id") {
+                    id = f.value.as_str()?
+                } else if f.key_eq("title") {
+                    title = rst_opt_str_cursor(f.value) ?? ""
+                } else if f.key_eq("directory") {
+                    directory = rst_opt_str_cursor(f.value) ?? ""
+                } else if f.key_eq("location") {
+                    loc_dir = rst_read_location_dir(f.value)?
+                } else if f.key_eq("parentID") {
+                    if rst_opt_str_cursor(f.value) is .Some(pid) && pid.len() > 0 {
+                        skip = true
+                    }
+                } else if f.key_eq("time") {
+                    let (upd, arch, is_busy) = rst_read_time_updated(f.value)?
+                    updated = upd
+                    busy = is_busy
+                    if arch {
+                        skip = true
+                    }
+                }
+            }
+            .None => break
+        }
+    }
+    let next_pos = pos + cur.offset()
+    if id.len() == 0 || skip {
+        return (Option<OpenCodeSession>.None, next_pos)
+    }
+    let final_dir = if loc_dir.len() > 0 { loc_dir } else { directory }
+    (.Some(OpenCodeSession { id: id, title: title, directory: final_dir, updated_ms: updated, busy: busy }), next_pos)
+}
+
+priv fn rst_parse_session_at(bytes: [u8], pos: u64) -> Option<(Option<OpenCodeSession>, u64)> {
+    try {
+        .Some(rst_parse_session_cursor(bytes, pos)?)
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+}
+
+priv fn rst_recover_entry(src: str, pos: u64) -> Option<u64> {
+    let i: u64 = pos
+    let depth: i64 = 0
+    while i < src.len() {
+        let b: u8 = src.byte(i)
+        if b == '"' {
+            let .Some((_, nxt)) = json_decode_string_at(src, i) else { return .None }
+            i = nxt
+            continue
+        }
+        if b == '{' || b == '[' { depth += 1 }
+        else if b == '}' || b == ']' {
+            if depth == 0 { return .Some(i) }
+            depth -= 1
+            if depth == 0 && b == '}' { return .Some(i + 1) }
+        } else if b == ',' && depth == 0 { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+priv fn rst_skip_or_recover(src: str, pos: u64) -> Option<u64> {
+    let bytes: [u8] = src
+    if pos < bytes.len() && (bytes[pos] == '{' || bytes[pos] == '[' || bytes[pos] == '"') {
+        let skipped: Option<u64> = try {
+            let cur: std.json.Cursor = std.json.Cursor.new(bytes[pos..bytes.len()])
+            cur.skip_value()?
+            .Some(pos + cur.offset())
+        } catch {
+            std.json.Bad { .. } => .None
+        }
+        if skipped is .Some(nxt) { return .Some(nxt) }
+    }
+    rst_recover_entry(src, pos)
+}
+
+priv fn rst_find_data_array_pos(src: str, bytes: [u8], obj_pos: u64) -> Option<u64> {
+    let i = std.json.skip_ws(bytes, obj_pos + 1)
+    while i < bytes.len() && bytes[i] != '}' {
+        if bytes[i] != '"' {
+            return .None
+        }
+        let .Some((key, after_key)) = json_decode_string_at(src, i) else {
+            return .None
+        }
+        let colon = std.json.skip_ws(bytes, after_key)
+        if colon >= bytes.len() || bytes[colon] != ':' {
+            return .None
+        }
+        let val_pos = std.json.skip_ws(bytes, colon + 1)
+        if key == "data" {
+            if val_pos < bytes.len() && bytes[val_pos] == '[' {
+                return .Some(val_pos)
+            }
+            return .None
+        }
+        let .Some(after_val) = rst_skip_or_recover(src, val_pos) else {
+            return .None
+        }
+        if after_val <= val_pos {
+            return .None
+        }
+        let sep = std.json.skip_ws(bytes, after_val)
+        if sep >= bytes.len() || bytes[sep] != ',' {
+            return .None
+        }
+        i = std.json.skip_ws(bytes, sep + 1)
+    }
+    .None
+}
+
+priv fn router_parse_opencode_sessions_json(body: str) -> Vec<OpenCodeSession> {
+    let out: Vec<OpenCodeSession> = []
+    let bytes: [u8] = body
+    let i: u64 = std.json.skip_ws(bytes, 0)
+    if i < bytes.len() && bytes[i] == '{' {
+        match rst_find_data_array_pos(body, bytes, i) {
+            .Some(arr_pos) => i = arr_pos
+            .None => return out
+        }
+    }
+    if i >= bytes.len() || bytes[i] != '[' { return out }
+    i = std.json.skip_ws(bytes, i + 1)
+    if i < bytes.len() && bytes[i] == ']' { return out }
+    while i < bytes.len() && out.len() < ROUTER_MAX_SESSIONS {
+        let next_pos: Option<u64> = if bytes[i] == '{' {
+            match rst_parse_session_at(bytes, i) {
+                .Some((info_opt, nxt)) => {
+                    if info_opt is .Some(info) {
+                        out.push(info)
+                    }
+                    .Some(nxt)
+                }
+                .None => rst_skip_or_recover(body, i)
+            }
+        } else {
+            rst_skip_or_recover(body, i)
+        }
+        match next_pos {
+            .Some(nxt) => i = std.json.skip_ws(bytes, nxt)
+            .None => return out
+        }
+        if i >= bytes.len() { return out }
+        if bytes[i] == ',' {
+            i = std.json.skip_ws(bytes, i + 1)
+            continue
+        }
+        return out
+    }
+    out
+}
+
+priv fn rst_parse_info_ok_cursor(body: str) -> bool fails { std.json.Bad } {
+    let bytes: [u8] = body
+    let cur: std.json.Cursor = std.json.Cursor.new(bytes)
+    let has_version: bool = false
+    let pid_positive: bool = false
+    let ok_true: bool = false
+    loop {
+        match cur.next_field()? {
+            .Some(f) => {
+                if f.key_eq("version") {
+                    let v: str = f.value.as_str()?
+                    if v.len() > 0 { has_version = true }
+                } else if f.key_eq("pid") {
+                    let v: u64 = f.value.as_u64()?
+                    if v > 0u64 { pid_positive = true }
+                } else if f.key_eq("ok") {
+                    let v: bool = f.value.as_bool()?
+                    if v { ok_true = true }
+                }
+            }
+            .None => break
+        }
+    }
+    cur.at_end() && ((has_version && pid_positive) || ok_true)
+}
+
+priv fn router_parse_opencode_info_ok(body: str) -> bool {
+    try { rst_parse_info_ok_cursor(body)? } catch { std.json.Bad { .. } => false }
+}
+
+priv fn router_is_loopback_host(host: str) -> bool {
+    let i: u64 = 0
+    while i < host.len() {
+        let b = host.byte(i)
+        if b == '\r' || b == '\n' || b == 0u8 { return false }
+        i += 1
+    }
+    let h: str = std.text.lower(host.trim())
+    h == "127.0.0.1" || h == "::1" || h == "localhost"
+}
+
+priv fn rst_parse_loopback_url(url: str) -> Option<(str, u64)> {
+    let low = std.text.lower(url.trim())
+    if !low.starts_with("http://") {
+        return .None
+    }
+    let rest = low[7..low.len()]
+    let trimmed = if rest.ends_with("/") {
+        rest[0..(rest.len() - 1)]
+    } else {
+        rest
+    }
+    let (host, port_s): (str, str) = if trimmed.starts_with("127.0.0.1:") {
+        ("127.0.0.1", trimmed[10..trimmed.len()].clone())
+    } else if trimmed.starts_with("localhost:") {
+        ("localhost", trimmed[10..trimmed.len()].clone())
+    } else if trimmed.starts_with("[::1]:") {
+        ("::1", trimmed[6..trimmed.len()].clone())
+    } else {
+        return .None
+    }
+    if port_s.len() == 0 {
+        return .None
+    }
+    let i: u64 = 0
+    while i < port_s.len() {
+        let b = port_s.byte(i)
+        if b < '0' || b > '9' {
+            return .None
+        }
+        i += 1
+    }
+    let port = match parse_u64_opt(port_s) {
+        .Some(p) => p
+        .None => return .None
+    }
+    if port < 1 || port > 65535 {
+        return .None
+    }
+    .Some((host, port))
+}
+
+priv fn rst_parse_service_endpoint_cursor(raw: str) -> Option<RouterEndpoint> fails { std.json.Bad } {
+    let bytes: [u8] = raw
+    let cur: std.json.Cursor = std.json.Cursor.new(bytes)
+    let url: str = ""
+    let password: str = ""
+    loop {
+        match cur.next_field()? {
+            .Some(f) => {
+                if f.key_eq("url") {
+                    url = f.value.as_str()?
+                } else if f.key_eq("password") {
+                    if rst_opt_str_cursor(f.value) is .Some(pw) {
+                        password = pw
+                    }
+                }
+            }
+            .None => break
+        }
+    }
+    if !cur.at_end() {
+        return .None
+    }
+    let .Some((host, port)) = rst_parse_loopback_url(url) else {
+        return .None
+    }
+    let auth: str = if password.len() > 0 {
+        let cred = std.bytes.of_str("opencode:${password}")
+        "Basic ${std.enc.base64_str(cred.view_of(), std.enc.Base64.Standard)}"
+    } else {
+        ""
+    }
+    .Some(RouterEndpoint { host, port, auth })
+}
+
+priv fn router_endpoint_from_service_json(raw: str) -> Option<RouterEndpoint> {
+    try {
+        rst_parse_service_endpoint_cursor(raw)?
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+}
+
+priv fn router_discover_endpoint() -> RouterEndpoint needs { hex_net.ServiceDiscovery } {
+    let raw = host_opencode_service_json()
+    if raw.len() > 0 {
+        router_endpoint_from_service_json(raw) ?? router_default_endpoint()
+    } else {
+        router_default_endpoint()
+    }
+}

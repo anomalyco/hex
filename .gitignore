@@ -1,0 +1,8 @@
+.blood/
+.build/
+.toolchain
+std
+pkg/
+libs/hex_host/vendor/
+.DS_Store
+artifacts/

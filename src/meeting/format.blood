@@ -1,0 +1,487 @@
+/// Speaker-turn coalescing (3 s turn gap + < 500 ms seam repair + pagination budgets),
+/// canonical Markdown, SRT/WebVTT subtitles, and coding-agent prompt generation.
+/// Zero `hex_host` imports.
+namespace hex
+
+// --- Turn Coalescing & Tight-Seam Punctuation/Casing Repair ----------------------------------
+
+@derive(Copy)
+priv struct MeetingTurnOptions {
+    max_words: Option<u64> = Option<u64>.None
+    max_chars: Option<u64> = Option<u64>.None
+}
+
+priv struct MeetingTurn {
+    source: MeetingSource
+    speaker: Option<SpeakerId>
+    label: str
+    start_ms: u64
+    end_ms: u64
+    text: str
+    pause_before_ms: Option<u64> = Option<u64>.None
+    keys: Vec<MeetingLineKey> = []
+}
+
+priv struct CoalescedMeetingTurns {
+    turns: Vec<MeetingTurn> = []
+    stopped_at: Option<u64> = Option<u64>.None
+}
+
+@budget(max_heap_allocs: 0)
+priv fn is_open_punct(b: u8) -> bool {
+    b == '(' || b == '[' || b == '{'
+}
+
+@budget(max_heap_allocs: 0)
+priv fn is_close_punct(b: u8) -> bool {
+    b == ',' || b == '.' || b == '?' || b == '!' || b == ';' || b == ':' || b == ')' || b == ']' || b == '}'
+}
+
+@budget(max_heap_allocs: 0)
+priv fn count_ws_words(s: str) -> u64 {
+    let n: u64 = 0
+    let in_w = false
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let ws = b == ' ' || b == '\t' || b == '\n' || b == '\r'
+        if !ws && !in_w {
+            n += 1
+            in_w = true
+        } else if ws { in_w = false }
+    }
+    n
+}
+
+priv fn is_dangling_connector(word_lower: str) -> bool {
+    match word_lower {
+        "the" | "a" | "an" | "this" | "these" | "those" | "my" | "your" | "our" | "their" | "its" |
+        "because" | "and" | "but" | "or" | "if" | "when" | "while" | "that" | "which" |
+        "to" | "for" | "with" | "in" | "into" | "onto" | "from" | "by" | "about" | "over" |
+        "under" | "between" | "through" | "during" | "before" | "after" | "on" | "at" | "of" |
+        "so" | "as" | "than" | "whether" | "although" | "though" | "since" | "until" | "unless" | "where" => true
+        _ => false
+    }
+}
+
+priv fn keep_initial_capital(word: str) -> bool {
+    if word.len() == 0 { return true }
+    if word == "I" || word.starts_with("I'") || word.starts_with("I’") { return true }
+    // Any internal uppercase letter indicates an acronym or identifier (`GitHub`, `API`, `OpenCode`).
+    let end_alpha = word.len()
+    while end_alpha > 0 {
+        let b = word.byte(end_alpha - 1)
+        if is_close_punct(b) { end_alpha -= 1 } else { break }
+    }
+    let stem = word[0..end_alpha]
+    for i in 1..stem.len() {
+        let b = stem.byte(i)
+        if b >= 'A' && b <= 'Z' { return true }
+    }
+    match stem {
+        "Monday" | "Tuesday" | "Wednesday" | "Thursday" | "Friday" | "Saturday" | "Sunday" |
+        "January" | "February" | "March" | "April" | "May" | "June" | "July" | "August" |
+        "September" | "October" | "November" | "December" | "Hex" | "Blood" | "Parakeet" |
+        "Mac" | "Linux" | "Windows" | "Slack" | "Zoom" => true
+        _ => false
+    }
+}
+
+/// Repairs fake trailing periods on dangling connectors (`"... because."` + `"The client..."`)
+/// and mid-sentence initial capitals across tight `< 500 ms` same-speaker seams, appending
+/// directly into `prev` to avoid O(L^2) whole-turn cloning on long monologues.
+priv fn append_meeting_turn_text(mut prev: str, addition: str, gap_ms: u64) {
+    let right = addition.trim()
+    if right.len() == 0 { return }
+    if prev.len() == 0 {
+        prev.push(right)
+        return
+    }
+    let last_b = prev.byte(prev.len() - 1)
+    let tight = gap_ms < MEETING_SEAM_CASING_MS && last_b != ')' && last_b != ']' && last_b != '}'
+    let lower_first = false
+
+    if tight {
+        let stripped_period = false
+        if last_b == '.' && prev.len() >= 2 {
+            let without_dot_len = prev.len() - 1
+            let ws_i = without_dot_len
+            while ws_i > 0 && prev.byte(ws_i - 1) != ' ' { ws_i -= 1 }
+            let tail_word = std.text.lower(prev[ws_i..without_dot_len])
+            if is_dangling_connector(tail_word) {
+                prev = prev[0..without_dot_len].clone()
+                stripped_period = true
+            }
+        }
+        let prev_continues = stripped_period || (last_b != '.' && last_b != '?' && last_b != '!')
+        if prev_continues && right.byte(0) >= 'A' && right.byte(0) <= 'Z' {
+            let w_end: u64 = 0
+            while w_end < right.len() && right.byte(w_end) != ' ' && right.byte(w_end) != '\t' { w_end += 1 }
+            if !keep_initial_capital(right[0..w_end]) {
+                lower_first = true
+            }
+        }
+    }
+
+    let lb = prev.byte(prev.len() - 1)
+    let rb = if lower_first { right.byte(0) + 32u8 } else { right.byte(0) }
+    if lb != ' ' && !is_open_punct(lb) && rb != ' ' && !is_close_punct(rb) {
+        prev.push(" ")
+    }
+    if lower_first && rb < 128 {
+        prev.push_byte(rb)
+        if right.len() > 1 { prev.push(right[1..right.len()]) }
+    } else {
+        prev.push(right)
+    }
+}
+/// Coalesces adjacent same-source, same-speaker lines within `MEETING_TURN_GAP_MS` (3 s).
+priv fn coalesce_meeting_turns_with(
+    manifest: MeetingManifest,
+    lines: [MeetingLine],
+    opts: MeetingTurnOptions,
+) -> CoalescedMeetingTurns {
+    let turns: Vec<MeetingTurn> = []
+    let current_words: u64 = 0
+    let used_chars: u64 = 0
+    let stopped_at: Option<u64> = .None
+
+    for idx in 0..lines.len() {
+        let entry = lines[idx]
+        let trimmed = entry.text.trim()
+        let entry_words = count_ws_words(trimmed)
+        let cost = trimmed.len() + 1
+        if opts.max_chars is .Some(max_c) && turns.len() > 0 && used_chars + cost > max_c {
+            stopped_at = .Some(idx)
+            break
+        }
+        let n_turns = turns.len()
+        let can_merge = if n_turns == 0 {
+            false
+        } else {
+            let last = turns[n_turns - 1]
+            let gap = if entry.start_ms > last.end_ms { entry.start_ms - last.end_ms } else { 0 }
+            let word_ok = match opts.max_words {
+                .Some(lim) => current_words + entry_words <= lim
+                .None => true
+            }
+            last.source == entry.source && last.speaker == entry.speaker && gap <= MEETING_TURN_GAP_MS && word_ok
+        }
+
+        if can_merge {
+            let last_i = n_turns - 1
+            let gap = if entry.start_ms > turns[last_i].end_ms { entry.start_ms - turns[last_i].end_ms } else { 0 }
+            if trimmed.len() > 0 {
+                append_meeting_turn_text(mut turns[last_i].text, trimmed, gap)
+            }
+            if entry.end_ms > turns[last_i].end_ms {
+                turns[last_i].end_ms = entry.end_ms
+            }
+            turns[last_i].keys.push(MeetingLineKey.of(entry))
+            current_words += entry_words
+            used_chars += cost
+        } else if trimmed.len() > 0 {
+            let pause: Option<u64> = if n_turns > 0 && entry.start_ms >= turns[n_turns - 1].end_ms + MEETING_LONG_PAUSE_MS {
+                .Some(entry.start_ms - turns[n_turns - 1].end_ms)
+            } else {
+                .None
+            }
+            turns.push(MeetingTurn {
+                source: entry.source,
+                speaker: entry.speaker,
+                label: meeting_label_for(manifest, entry),
+                start_ms: entry.start_ms,
+                end_ms: if entry.end_ms >= entry.start_ms { entry.end_ms } else { entry.start_ms },
+                text: trimmed.clone(),
+                pause_before_ms: pause,
+                keys: [MeetingLineKey.of(entry)],
+            })
+            current_words = entry_words
+            used_chars += cost + 26
+        }
+    }
+    CoalescedMeetingTurns { turns, stopped_at }
+}
+
+priv fn coalesce_meeting_turns(manifest: MeetingManifest, lines: [MeetingLine]) -> Vec<MeetingTurn> {
+    coalesce_meeting_turns_with(manifest, lines, MeetingTurnOptions {}).turns
+}
+
+// --- Duration, Timestamps, Canonical Markdown, Subtitles & Agent Prompt ----------------------
+
+priv fn pad2_u64(v: u64) -> str {
+    if v < 10 { "0${v}" } else { "${v}" }
+}
+
+priv fn pad3_u64(v: u64) -> str {
+    if v < 10 { "00${v}" } else if v < 100 { "0${v}" } else { "${v}" }
+}
+
+/// Formats milliseconds as `mm:ss` (under 1 hour) or `h:mm:ss` (1 hour+).
+priv fn format_meeting_duration(ms: u64) -> str {
+    let total_sec = ms / 1_000
+    let h = total_sec / 3_600
+    let m = (total_sec % 3_600) / 60
+    let s = total_sec % 60
+    if h > 0 {
+        "${h}:${pad2_u64(m)}:${pad2_u64(s)}"
+    } else {
+        "${pad2_u64(m)}:${pad2_u64(s)}"
+    }
+}
+
+/// Parses an offset string (`"90"`, `"01:30"`, or `"1:02:03"`) into milliseconds.
+priv fn parse_meeting_offset_ms(spec: str) -> Option<u64> {
+    let t = spec.trim()
+    if t.len() == 0 { return .None }
+    let parts: Vec<u64> = []
+    let start: u64 = 0
+    for i in 0..(t.len() + 1) {
+        if i == t.len() || t.byte(i) == ':' {
+            let seg = t[start..i]
+            if seg.len() == 0 { return .None }
+            let acc: u64 = 0
+            for k in 0..seg.len() {
+                let b = seg.byte(k)
+                if b < '0' || b > '9' { return .None }
+                acc = acc * 10 + (b - '0').to_u64()
+                if acc > 1_000_000 { return .None }
+            }
+            parts.push(acc)
+            start = i + 1
+        }
+    }
+    if parts.len() == 1 {
+        .Some(parts[0] * 1_000)
+    } else if parts.len() == 2 {
+        if parts[1] >= 60 { return .None }
+        .Some((parts[0] * 60 + parts[1]) * 1_000)
+    } else if parts.len() == 3 {
+        if parts[1] >= 60 || parts[2] >= 60 { return .None }
+        .Some((parts[0] * 3_600 + parts[1] * 60 + parts[2]) * 1_000)
+    } else {
+        .None
+    }
+}
+
+/// Howard Hinnant civil-from-days conversion (`epoch_ms` -> `(year, month, day)` in UTC).
+@budget(max_heap_allocs: 0)
+priv fn civil_date_from_epoch_ms(epoch_ms: u64) -> (i64, u64, u64) {
+    let days = (epoch_ms / 86_400_000).to_i64()
+    let z = days + 719_468
+    let era = if z >= 0 { z / 146_097 } else { (z - 146_096) / 146_097 }
+    let doe = (z - era * 146_097).to_u64()
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365
+    let y = yoe.to_i64() + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    let year = if m <= 2 { y + 1 } else { y }
+    (year, m, d)
+}
+
+priv fn format_meeting_date_iso(epoch_ms: u64) -> str {
+    let (y, m, d) = civil_date_from_epoch_ms(epoch_ms)
+    "${y}-${pad2_u64(m)}-${pad2_u64(d)}"
+}
+
+priv fn shift_epoch_ms_by_offset(epoch_ms: u64, offset_secs: i64) -> u64 {
+    let mag: u64 = std.i64.unsigned_abs(offset_secs)
+    if offset_secs >= 0 {
+        let max_add_secs: u64 = (std.u64.MAX - epoch_ms) / 1_000
+        if mag > max_add_secs {
+            std.u64.MAX
+        } else {
+            epoch_ms + mag * 1_000
+        }
+    } else {
+        let max_sub_secs: u64 = epoch_ms / 1_000
+        if mag > max_sub_secs {
+            0
+        } else {
+            epoch_ms - mag * 1_000
+        }
+    }
+}
+
+priv fn local_day_index(epoch_ms: u64, offset_secs: i64) -> i64 {
+    // `epoch_ms / 1_000` is in `0..=1.84e16`, so it fits cleanly in non-negative `i64`.
+    let base_secs: i64 = (epoch_ms / 1_000).to_i64()
+    let local_secs: i64 = if offset_secs > 0 && base_secs > std.i64.MAX - offset_secs {
+        std.i64.MAX
+    } else {
+        base_secs + offset_secs
+    }
+    if local_secs >= 0 {
+        local_secs / 86_400
+    } else {
+        (local_secs + 1) / 86_400 - 1
+    }
+}
+
+priv fn format_meeting_clock_12h_offset(epoch_ms: u64, offset_secs: i64) -> str {
+    let shifted = shift_epoch_ms_by_offset(epoch_ms, offset_secs)
+    let sec_of_day = (shifted / 1_000) % 86_400
+    let h24 = sec_of_day / 3_600
+    let min = (sec_of_day % 3_600) / 60
+    let ampm = if h24 >= 12 { "PM" } else { "AM" }
+    let h12 = if h24 == 0 { 12 } else if h24 > 12 { h24 - 12 } else { h24 }
+    "${h12}:${pad2_u64(min)} ${ampm}"
+}
+
+priv fn meeting_day_label_offset(epoch_ms: u64, now_ms: u64, epoch_offset_secs: i64, now_offset_secs: i64) -> str {
+    let d_now = local_day_index(now_ms, now_offset_secs)
+    let d_then = local_day_index(epoch_ms, epoch_offset_secs)
+    if d_then == d_now {
+        "Today"
+    } else if d_now > std.i64.MIN && d_then == d_now - 1 {
+        "Yesterday"
+    } else {
+        format_meeting_date_iso_offset(epoch_ms, epoch_offset_secs)
+    }
+}
+
+priv fn format_meeting_date_iso_offset(epoch_ms: u64, offset_secs: i64) -> str {
+    format_meeting_date_iso(shift_epoch_ms_by_offset(epoch_ms, offset_secs))
+}
+
+priv fn default_meeting_title_offset(app: Option<str>, created_at_ms: u64, offset_secs: i64) -> str {
+    let clk = format_meeting_clock_12h_offset(created_at_ms, offset_secs)
+    match app {
+        .Some(a) => if a.trim().len() > 0 { "${a.trim()} call — ${clk}" } else { "Meeting — ${clk}" }
+        .None => "Meeting — ${clk}"
+    }
+}
+
+/// Validates a persisted UTC offset in seconds east of UTC (`[-86_400, 86_400]`).
+priv fn meeting_valid_tz_offset(offset_secs: i64) -> Option<i64> {
+    if offset_secs >= -86_400 && offset_secs <= 86_400 { .Some(offset_secs) } else { .None }
+}
+
+/// Single meeting timestamp policy: prefers the manifest's recorded creation-time UTC offset,
+/// falling back to `fallback_offset_secs` for legacy manifests written before it was saved.
+priv fn meeting_effective_tz_offset(manifest: MeetingManifest, fallback_offset_secs: i64) -> i64 {
+    manifest.created_tz_offset_secs ?? fallback_offset_secs
+}
+
+/// Same as `meeting_effective_tz_offset`, computing the fallback offset lazily from `created_at_ms`.
+priv fn meeting_effective_tz_offset_with(manifest: MeetingManifest, tz_at: u64 -> i64) -> i64 {
+    match manifest.created_tz_offset_secs {
+        .Some(off) => off
+        .None => tz_at(manifest.created_at_ms)
+    }
+}
+
+/// Renders the full Markdown document used by live Copy and live `meeting show` under the shared
+/// creation-time timestamp policy.
+priv fn render_meeting_copy_markdown(
+    manifest: MeetingManifest,
+    lines: [MeetingLine],
+    speaker_names: bool,
+    fallback_offset_secs: i64,
+) -> str {
+    let off = meeting_effective_tz_offset(manifest, fallback_offset_secs)
+    render_meeting_document_offset(meeting_manifest_for_export(manifest, speaker_names), lines, off)
+}
+
+/// One line in the meeting folder's `transcript.md` (`**00:12 You**  text`).
+priv fn render_meeting_folder_line(manifest: MeetingManifest, line: MeetingLine) -> str {
+    "**${format_meeting_duration(line.start_ms)} ${meeting_label_for(manifest, line)}**  ${line.text.trim()}"
+}
+
+/// Speaker-turn Markdown (`**You** · 00:12\ntext`) separated by blank lines.
+priv fn render_meeting_turns_markdown(manifest: MeetingManifest, lines: [MeetingLine]) -> str {
+    let turns = coalesce_meeting_turns(manifest, lines)
+    let out = ""
+    for i in 0..turns.len() {
+        if i > 0 { out.push("\n\n") }
+        let t = turns[i]
+        if t.pause_before_ms is .Some(p) && p >= MEETING_LONG_PAUSE_MS {
+            out.push("[pause ${p / 1_000}s]\n\n")
+        }
+        out.push("**${t.label}** · ${format_meeting_duration(t.start_ms)}\n${t.text}")
+    }
+    out
+}
+
+/// Full exported Markdown document for a meeting (`# Title`, metadata bullets, optional `## Summary`, `## Transcript`),
+/// formatting the `Date` bullet at `offset_secs` seconds east of UTC.
+priv fn render_meeting_document_offset(manifest: MeetingManifest, lines: [MeetingLine], offset_secs: i64) -> str {
+    let title = meeting_display_title(manifest)
+    let md = "# ${title}\n\n"
+    md.push("- **Date:** ${format_meeting_date_iso_offset(manifest.created_at_ms, offset_secs)}, ${format_meeting_clock_12h_offset(manifest.created_at_ms, offset_secs)}\n")
+    if manifest.duration_ms is .Some(dur) {
+        md.push("- **Duration:** ${format_meeting_duration(dur)}\n")
+    }
+    if manifest.app is .Some(app) && app.trim().len() > 0 {
+        md.push("- **App:** ${app.trim()}\n")
+    }
+    if manifest.calendar is .Some(cal) {
+        if cal.title.trim().len() > 0 && cal.title.trim() != title {
+            md.push("- **Calendar:** ${cal.title.trim()}\n")
+        }
+        let names = ""
+        for a in cal.attendees {
+            let at = a.trim()
+            if at.len() > 0 {
+                if names.len() > 0 { names.push(", ") }
+                names.push(at)
+            }
+        }
+        if names.len() > 0 {
+            md.push("- **Attendees:** ${names}\n")
+        }
+    }
+    if manifest.notes is .Some(n) && n.summary.trim().len() > 0 {
+        md.push("\n## Summary\n\n${n.summary.trim()}\n")
+    }
+    md.push("\n## Transcript\n\n")
+    let body = render_meeting_turns_markdown(manifest, lines)
+    if body.len() == 0 {
+        md.push("_No speech was transcribed._\n")
+    } else {
+        md.push("${body}\n\n")
+    }
+    md
+}
+
+priv fn format_subtitle_ts(ms: u64, comma: bool) -> str {
+    let total_sec = ms / 1_000
+    let rem_ms = ms % 1_000
+    let h = total_sec / 3_600
+    let m = (total_sec % 3_600) / 60
+    let s = total_sec % 60
+    let sep = if comma { "," } else { "." }
+    "${pad2_u64(h)}:${pad2_u64(m)}:${pad2_u64(s)}${sep}${pad3_u64(rem_ms)}"
+}
+
+/// SubRip (`.srt`) cues, one cue per coalesced speaker turn.
+priv fn render_meeting_srt(manifest: MeetingManifest, lines: [MeetingLine]) -> str {
+    let turns = coalesce_meeting_turns(manifest, lines)
+    let out = ""
+    for i in 0..turns.len() {
+        if i > 0 { out.push("\n") }
+        let t = turns[i]
+        let end = if t.end_ms > t.start_ms { t.end_ms } else { t.start_ms + 1_000 }
+        out.push("${i + 1}\n${format_subtitle_ts(t.start_ms, true)} --> ${format_subtitle_ts(end, true)}\n${t.label}: ${t.text}\n")
+    }
+    out
+}
+
+/// WebVTT (`.vtt`) cues with `<v Label>` voice tags.
+priv fn render_meeting_vtt(manifest: MeetingManifest, lines: [MeetingLine]) -> str {
+    let turns = coalesce_meeting_turns(manifest, lines)
+    let out = "WEBVTT\n"
+    for i in 0..turns.len() {
+        let t = turns[i]
+        let end = if t.end_ms > t.start_ms { t.end_ms } else { t.start_ms + 1_000 }
+        out.push("\n${format_subtitle_ts(t.start_ms, false)} --> ${format_subtitle_ts(end, false)}\n<v ${t.label}>${t.text}\n")
+    }
+    out
+}
+
+/// Prompt snippet for pasting into a coding agent (`Copy agent prompt`).
+priv fn meeting_agent_prompt(id: str, title: str, in_progress: bool) -> str {
+    let state_note = if in_progress { " (recording in progress — re-run to read new lines)" } else { "" }
+    "Read local meeting \"${title}\"${state_note} with `blood-hex --meetings show ${id}` or search it with `blood-hex --meetings search \"<topic>\" --meeting ${id}`."
+}

@@ -1,0 +1,104 @@
+/// One independent timeline per input. A dropout splits a recognition
+/// segment, but the WAV and its following words advance by the whole gap.
+namespace hex
+
+pub struct MeetingRecorderTrack {
+    priv wav: MeetingTrackAccumulator
+    priv chunker: MeetingChunker = MeetingChunker.new()
+    priv offset: u64 = 0
+    priv origin: u64 = 0
+}
+
+pub fn MeetingRecorderTrack.new(name: str) -> MeetingRecorderTrack {
+    MeetingRecorderTrack { wav: MeetingTrackAccumulator.new(name) }
+}
+
+pub fn MeetingRecorderTrack.finish(mut track: MeetingRecorderTrack) -> Option<MeetingChunk> {
+    let .Some(chunk) = track.chunker.finish() else { return .None }
+    chunk.start_sample += track.offset + track.origin
+    .Some(chunk)
+}
+
+priv fn MeetingRecorderTrack.feed(mut track: MeetingRecorderTrack, dir: str, source: MeetingSource, us: u64,
+    samples: [f32], mut env: EchoEnvelope) -> Vec<MeetingChunk> needs { std.sys.Fs }
+{
+    let previous = track.wav.manifest.samples
+    let .Some(at) = track.wav.capture(dir, us, samples) else { return [] }
+    if previous == 0 {
+        let elapsed = (us / 1_000) * 16
+        track.origin = if elapsed > samples.len() { elapsed - samples.len() } else { 0 }
+    }
+    let tail: Option<MeetingChunk> = .None
+    if at > previous {
+        tail = track.finish()
+        track.chunker = MeetingChunker.new()
+        track.offset = at
+    }
+    let start_ms = meeting_samples_to_ms(track.origin + at)
+    env.push(source, start_ms, samples, MEETING_SAMPLE_RATE)
+    let chunks = track.chunker.push(samples)
+    for chunk in mut chunks { chunk.start_sample += track.offset + track.origin }
+    if tail is .Some(last) { let _ = chunks.insert(0, last) ?? () }
+    chunks
+}
+
+priv fn save_progress(mut rt: LiveMeetingRuntime, us: u64) needs { std.sys.Fs } {
+    if rt.last_save_us > 0 && us < rt.last_save_us + 2_000_000 { return }
+    rt.last_save_us = us
+    let .Ok(m) = read_meeting_manifest(rt.active_dir) else { return }
+    m.system = rt.system.wav.manifest.clone()
+    m.microphone = rt.microphone.wav.manifest.clone()
+    m.system.samples = rt.system.wav.committed
+    m.microphone.samples = rt.microphone.wav.committed
+    m.duration_ms = .Some(us / 1_000)
+    if rt.capture_warning is .Some(note) { m.live_transcription_error = .Some(note.clone()) }
+    let _ = write_meeting_manifest(rt.active_dir, m)
+}
+
+/// Drain before control/stop processing, including while the dictation
+/// machine is idle. The two taps have one clock and independent lifetimes.
+priv fn capture_live_tracks(mut rt: LiveMeetingRuntime, mic: [f32], now_ns: u64)
+    needs { std.sys.Fs, hex_host.AudioHost }
+{
+    if !(rt.menu_state is .Recording) { return }
+    let us = if now_ns > rt.started_ns { (now_ns - rt.started_ns) / 1_000 } else { 0 }
+    let before = rt.system.wav.committed + rt.microphone.wav.committed
+    if rt.sys_tap_handle != 0 {
+        let rate = host_sys_audio_sample_rate(rt.sys_tap_handle)
+        if host_sys_audio_dropped(rt.sys_tap_handle) > 0 {
+            rt.capture_warning = .Some("System audio dropped frames")
+        }
+        // A delayed tick can hold several full packets. Their common
+        // arrival time applies to the whole backlog, not just packet one.
+        rt.system_pcm.clear()
+        provide { Arena } {
+            let tmp: [f32] = std.slice.new<f32>(4096, 0.0)
+            for _ in 0..128u64 {
+                let n = host_sys_audio_drain(rt.sys_tap_handle, mut tmp)
+                if n == 0 { break }
+                let pcm = rt.sys_resampler.push(tmp[0..n], rate)
+                for sample in pcm { rt.system_pcm.push(sample) }
+                if n < tmp.len() { break }
+            }
+        }
+        if rt.system_pcm.len() > 0 {
+            if meeting_track_silences(.System, MeetingMute { paused: rt.paused, mic_muted: rt.mic_muted }) {
+                for sample in mut rt.system_pcm { sample = 0.0f32 }
+            }
+            let chunks = rt.system.feed(rt.active_dir, .System, us, rt.system_pcm.view_of(), mut rt.echo_env)
+            for ch in chunks { queue_live_chunk(mut rt, .System, ch) }
+        }
+    }
+    if mic.len() > 0 {
+        let chunks = if meeting_track_silences(.Microphone, MeetingMute { paused: rt.paused, mic_muted: rt.mic_muted }) {
+            let silence: Vec<f32> = Vec.filled(mic.len(), 0.0f32)
+            rt.microphone.feed(rt.active_dir, .Microphone, us, silence.view_of(), mut rt.echo_env)
+        } else {
+            rt.microphone.feed(rt.active_dir, .Microphone, us, mic, mut rt.echo_env)
+        }
+        for ch in chunks { queue_live_chunk(mut rt, .Microphone, ch) }
+    }
+    if rt.system.wav.failed_error is .Some(err) { rt.capture_warning = .Some(err.clone()) }
+    if rt.microphone.wav.failed_error is .Some(err) { rt.capture_warning = .Some(err.clone()) }
+    if before != rt.system.wav.committed + rt.microphone.wav.committed { save_progress(mut rt, us) }
+}

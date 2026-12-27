@@ -1,0 +1,575 @@
+/// Track 3 — Leak-free `routing.json` loader, arm runner, dry-run estimator,
+/// live System One (Jev) transport via `curl`, and CLI entry point.
+namespace annotate_evals
+
+priv fn parse_candidate(v: std.json.Value) -> Option<RouteCandidate> {
+    let .Some(id) = j_str(v, "id") else { return .None }
+    .Some(RouteCandidate {
+        id,
+        title: j_str(v, "title"),
+        repo: j_str(v, "repo"),
+        directory: j_str(v, "directory"),
+        updated_ms: j_f64(v, "updatedMs"),
+        viewed_ms: j_f64(v, "viewedMs"),
+        created_ms: j_f64(v, "createdMs"),
+    })
+}
+
+priv fn parse_clue(v: std.json.Value) -> RouteClue {
+    let pointer: Option<RouteCluePointer> = match j_get(v, "pointer") {
+        .Some(pv) => match pv {
+            .Str { value } => .Some(.Text(value.clone())),
+            .Object { .. } => {
+                let has_words = match j_get(pv, "words") {
+                    .Some(wv) => wv is .List { .. },
+                    .None => false,
+                }
+                let words: Vec<str> = []
+                for wv in j_list(pv, "words") {
+                    if wv is .Str { value } {
+                        words.push(value.clone())
+                    }
+                }
+                .Some(.Obj(RouteClueObject {
+                    kind: j_str(pv, "kind"),
+                    id: j_str(pv, "id"),
+                    path: j_str(pv, "path"),
+                    repo: j_str(pv, "repo"),
+                    root: j_str(pv, "root"),
+                    tree: j_str(pv, "tree"),
+                    words,
+                    has_words,
+                }))
+            }
+            _ => .None,
+        },
+        .None => .None,
+    }
+    RouteClue {
+        source: j_str(v, "source"),
+        pointer,
+        note: j_str(v, "note"),
+    }
+}
+
+priv fn parse_routing_cases_json(text: str) -> Vec<RoutingCase> fails { EvalError } {
+    let root = j_parse(text)?
+    let items: Vec<std.json.Value> = match root {
+        .List { items } => [items.get(i).clone() for i in 0..items.len()],
+        _ => fail eval_err("expected JSON array of routing cases"),
+    }
+    let out: Vec<RoutingCase> = []
+    for cv in items {
+        let clues: Vec<RouteClue> = [parse_clue(x) for x in j_list(cv, "clues")]
+        let cands: Vec<RouteCandidate> = []
+        for x in j_list(cv, "candidates") {
+            if parse_candidate(x) is .Some(c) {
+                cands.push(c)
+            }
+        }
+        let user_chosen = match j_get(cv, "userChosen") {
+            .Some(b) => j_truthy(b),
+            .None => false,
+        }
+        out.push(RoutingCase {
+            id: j_str(cv, "id") ?? "",
+            now_ms: j_f64(cv, "nowMs") ?? 0.0,
+            gold_id: j_str(cv, "goldId"),
+            user_chosen,
+            app: j_str(cv, "app"),
+            window_title: j_str(cv, "windowTitle"),
+            url: j_str(cv, "url"),
+            transcript: j_str(cv, "transcript"),
+            alias_target_id: j_str(cv, "aliasTargetId"),
+            last_pick_id: j_str(cv, "lastPickId"),
+            clues,
+            candidates: cands,
+            contact_sheet_path: j_str(cv, "contactSheetPath"),
+        })
+    }
+    out
+}
+
+priv fn load_one_routing_case(entry: ManifestEntry) -> Option<RoutingCase> needs { std.sys.Fs } {
+    let rp = std.path.join(entry.dir, "routing.json")
+    if !path_exists(rp) {
+        return .None
+    }
+    let text = try { read_text_file(rp)? } catch { EvalError { .. } => return .None }
+    let r = try { j_parse(text)? } catch { EvalError { .. } => return .None }
+    let ev = j_get(r, "evidence") ?? .Null
+    let now_ms = j_f64(ev, "nowMs") ?? entry.created_at_ms
+    let candidates: Vec<RouteCandidate> = []
+    for raw_c in j_list(ev, "candidates") {
+        if candidates.len() >= JEV_THRESHOLDS.max_targets {
+            break
+        }
+        if parse_candidate(raw_c) is .Some(c) {
+            let ok = match c.created_ms {
+                .Some(cm) => now_ms == 0.0 || cm <= now_ms,
+                .None => true,
+            }
+            if ok {
+                candidates.push(c)
+            }
+        }
+    }
+    if candidates.is_empty() {
+        return .None
+    }
+    let gold_id: Option<str> = match j_get(r, "decision") {
+        .Some(dec) => match j_get(dec, "to") {
+            .Some(to) => match to {
+                .Str { value } => .Some(value.clone()),
+                .Object { .. } => match j_get(to, "candidate") {
+                    .Some(cand) => match cand {
+                        .Str { value } => .Some(value.clone()),
+                        .Object { .. } => j_str(cand, "id"),
+                        _ => .None,
+                    },
+                    .None => .None,
+                },
+                _ => .None,
+            },
+            .None => .None,
+        },
+        .None => .None,
+    }
+    let shown_guess = match j_get(r, "shown") {
+        .Some(sh) => j_str(sh, "as") == .Some("guess"),
+        .None => false,
+    }
+    let learned_target = match j_get(r, "learned") {
+        .Some(ln) => match j_get(ln, "target") {
+            .Some(tv) => j_truthy(tv),
+            .None => false,
+        },
+        .None => false,
+    }
+    let bundle = try { load_bundle(entry.dir)? } catch { EvalError { .. } => return .None }
+    let target_meta: (Option<str>, Option<str>, Option<str>) = match bundle.annotation.target {
+        .Some(t) => {
+            let wt: Option<str> = match t.window_title {
+                .Some(w) => .Some(w.clone()),
+                .None => t.title.clone(),
+            }
+            (t.app.clone(), wt, t.url.clone())
+        }
+        .None => (.None, .None, .None),
+    }
+    let (app, win_title, target_url) = target_meta
+    let url: Option<str> = match j_str(ev, "url") {
+        .Some(u) => .Some(u),
+        .None => target_url,
+    }
+    let transcript: Option<str> = match bundle.annotation.transcript {
+        .Some(tr) => tr.text.clone(),
+        .None => .None,
+    }
+    let clues: Vec<RouteClue> = [parse_clue(x) for x in j_list(ev, "clues")]
+    .Some(RoutingCase {
+        id: entry.id.clone(),
+        now_ms,
+        gold_id,
+        user_chosen: shown_guess || learned_target,
+        app,
+        window_title: win_title,
+        url,
+        transcript,
+        clues,
+        candidates,
+        contact_sheet_path: bundle.contact_sheet_path,
+    })
+}
+
+/// Load leak-free routing cases from indexed bundles' `routing.json`.
+priv fn load_routing_cases_from_manifest(manifest: CorpusManifest) -> Vec<RoutingCase> needs { std.sys.Fs } {
+    let cases: Vec<RoutingCase> = []
+    for entry in manifest.entries {
+        if !entry.has_routing || !path_exists(entry.dir) {
+            continue
+        }
+        if load_one_routing_case(entry) is .Some(rc) {
+            cases.push(rc)
+        }
+    }
+    cases
+}
+
+priv fn slice_candidates(cands: [RouteCandidate], max_n: u64) -> Vec<RouteCandidate> {
+    let n = std.num.min(max_n, cands.len())
+    [cands[i].clone() for i in 0..n]
+}
+
+priv fn shuffle_candidates(cands: [RouteCandidate], seed: u32) -> Vec<RouteCandidate> {
+    let order = seeded_shuffle_indices(cands.len(), seed)
+    [cands[idx].clone() for idx in order]
+}
+
+priv fn run_route_arm(
+    arm: RouteArmSpec,
+    cases: [RoutingCase],
+    normal_reps: u64,
+    shuffled_reps: u64,
+    seed: u32,
+) -> Vec<RouteTrial> needs { DecisionTransport, std.sys.Fs } fails { EvalError } {
+    if arm.model is .Some(m) {
+        assert_allowed_model_route(m)?
+    }
+    let trials: Vec<RouteTrial> = []
+    let total_reps = normal_reps + shuffled_reps
+    for c in cases {
+        let base_cands = slice_candidates(c.candidates.view_of(), JEV_THRESHOLDS.max_targets)
+        for rep in 0..total_reps {
+            let shuffled = rep >= normal_reps
+            let shuf_cands: Vec<RouteCandidate> = if shuffled {
+                shuffle_candidates(base_cands.view_of(), seed ^ hash_string("${c.id}:${rep}"))
+            } else {
+                []
+            }
+            let cands = if shuffled { shuf_cands.view_of() } else { base_cands.view_of() }
+            let pred = if arm.id == "BH_ladder" {
+                run_bh_ladder(c, cands)
+            } else if arm.id == "BH_weigh" {
+                run_bh_weigh(c, cands)
+            } else {
+                let .Some(model) = arm.model else {
+                    fail eval_err("Jev arm ${arm.id} requires a model")
+                }
+                let state = build_jev_v1_state(c, cands)
+                let image_base64: Option<str> = if arm.include_image {
+                    match c.contact_sheet_path {
+                        .Some(sp) => if path_exists(sp) {
+                            let bytes = read_bytes_file(sp)?
+                            .Some(std.enc.base64_str(bytes.view_of(), .Standard))
+                        } else {
+                            .None
+                        },
+                        .None => .None,
+                    }
+                } else {
+                    .None
+                }
+                let candidate_ids: Vec<str> = [x.id.clone() for x in cands]
+                let res = DecisionTransport.decide(DecisionRequest {
+                    model: model.clone(),
+                    state,
+                    candidate_ids,
+                    image_base64,
+                })?
+                let dec = apply_jev_thresholds(res.probabilities, res.any_fits, JEV_THRESHOLDS)
+                let price = pricing_for_model(model)
+                RoutePrediction {
+                    top_id: dec.top_id,
+                    top_prob: dec.top_prob,
+                    second_prob: dec.second_prob,
+                    any_fits: res.any_fits,
+                    action: dec.action,
+                    offered_ids: dec.offered_ids,
+                    probabilities: res.probabilities,
+                    latency_ms: res.latency_ms,
+                    input_tokens: res.input_tokens,
+                    cost_usd: (res.input_tokens.to_f64() * price.list_input_per_mtok) / 1_000_000.0,
+                }
+            }
+            trials.push(RouteTrial {
+                case_id: c.id.clone(),
+                arm: arm.id.clone(),
+                rep,
+                shuffled,
+                gold_id: c.gold_id.clone(),
+                user_chosen: c.user_chosen,
+                pred,
+            })
+        }
+    }
+    trials
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct RouteDryRunArmRow {
+    priv arm: str,
+    priv kind: str,
+    priv trials: u64,
+    priv est_input_tokens: u64,
+    priv est_cost_usd: f64,
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct RouteDryRunSummary {
+    priv cases: u64,
+    priv user_chosen_cases: u64,
+    priv normal_reps: u64,
+    priv shuffled_reps: u64,
+    priv total_trials: u64,
+    priv jev_calls: u64,
+    priv est_total_cost_usd: f64,
+    priv by_arm: Vec<RouteDryRunArmRow>,
+}
+
+priv fn compute_route_dry_run(
+    cases: [RoutingCase],
+    arms: [str],
+    normal_reps: u64,
+    shuffled_reps: u64,
+) -> RouteDryRunSummary fails { EvalError } {
+    let reps = normal_reps + shuffled_reps
+    let rows: Vec<RouteDryRunArmRow> = Vec.with_capacity(arms.len())
+    let total_trials: u64 = 0
+    let jev_calls: u64 = 0
+    let total_cost = 0.0
+
+    for id in arms {
+        let .Some(spec) = lookup_route_arm(id) else {
+            let known: Vec<str> = [a.id.clone() for a in route_arm_catalog()]
+            fail eval_err("Unknown route arm: ${id}. Known: ${std.text.join(known, ", ")}")
+        }
+        if spec.model is .Some(m) {
+            assert_allowed_model_route(m)?
+        }
+        let trials = cases.len() * reps
+        total_trials += trials
+        if spec.kind == "deterministic" {
+            rows.push(RouteDryRunArmRow {
+                arm: id.clone(),
+                kind: spec.kind.clone(),
+                trials,
+                est_input_tokens: 0,
+                est_cost_usd: 0.0,
+            })
+            continue
+        }
+        jev_calls += trials
+        let per_case_tok: u64 = 0
+        for c in cases {
+            let cands = slice_candidates(c.candidates.view_of(), JEV_THRESHOLDS.max_targets)
+            let txt_tok = estimate_text_tokens(build_jev_v1_state(c, cands.view_of())) + 120
+            let img_tok: u64 = if spec.include_image { 2000 } else { 0 }
+            per_case_tok += txt_tok + img_tok
+        }
+        let est_input_tokens = per_case_tok * reps
+        let model = spec.model.clone() ?? ""
+        let price = pricing_for_model(model)
+        let est_cost_usd = round_to((est_input_tokens.to_f64() * price.list_input_per_mtok) / 1_000_000.0, 4)
+        total_cost += est_cost_usd
+        rows.push(RouteDryRunArmRow {
+            arm: id.clone(),
+            kind: spec.kind.clone(),
+            trials,
+            est_input_tokens,
+            est_cost_usd,
+        })
+    }
+    let user_chosen_cases: u64 = 0
+    for c in cases {
+        if c.user_chosen { user_chosen_cases += 1 }
+    }
+    RouteDryRunSummary {
+        cases: cases.len(),
+        user_chosen_cases,
+        normal_reps,
+        shuffled_reps,
+        total_trials,
+        jev_calls,
+        est_total_cost_usd: round_to(total_cost, 4),
+        by_arm: rows,
+    }
+}
+
+priv fn system_one_decide(
+    endpoint: str,
+    api_key: str,
+    req: DecisionRequest,
+) -> DecisionResponse needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { EvalError } {
+    let model_id = if req.model.starts_with("opencode/") {
+        req.model[9..req.model.len()].clone()
+    } else {
+        req.model.clone()
+    }
+    let q_target = std.json.object()
+    q_target.push("type", j_str_val("choice"))
+    q_target.push("prompt", j_str_val("Which candidate session id does this annotation belong to?"))
+    let opts: Vec<std.json.Value> = [j_str_val(id) for id in req.candidate_ids]
+    q_target.push("options", j_list_val(move opts))
+
+    let q_fits = std.json.object()
+    q_fits.push("type", j_str_val("noul"))
+    q_fits.push("prompt", j_str_val("Does at least one listed candidate session genuinely match this annotation?"))
+
+    let questions = std.json.object()
+    questions.push("target", q_target.finish())
+    questions.push("any_fits", q_fits.finish())
+
+    let body = std.json.object()
+    body.push("model", j_str_val(model_id))
+    let extra_headers: Vec<(str, str)> = []
+    if req.image_base64 is .Some(b64) {
+        body.push("state", j_list_val([j_str_val(req.state), j_str_val("\n<sheet>")]))
+        let sheet = std.json.object()
+        sheet.push("type", j_str_val("image"))
+        sheet.push("format", j_str_val("jpeg"))
+        sheet.push("data_base64", j_str_val(b64))
+        let assets = std.json.object()
+        assets.push("sheet", sheet.finish())
+        body.push("assets", assets.finish())
+        extra_headers.push(("TypeSafe-Danger-Zone-Images", "true"))
+    } else {
+        body.push("state", j_str_val(req.state))
+    }
+    body.push("questions", questions.finish())
+
+    let res = curl_post_json(endpoint, api_key, extra_headers.view_of(), std.json.encode(body.finish()), JEV_THRESHOLDS.timeout_ms)?
+    if res.status < 200 || res.status >= 300 {
+        fail eval_err("Jev HTTP ${res.status}: ${slice_utf8_prefix(res.body, 200)}")
+    }
+    let data = j_parse(res.body)?
+    let probs: Map<str, f64> = Map.new()
+    let any_fits = 0.5
+    if j_get(data, "answers") is .Some(ans) {
+        if j_get(ans, "target") is .Some(tgt) {
+            if j_get(tgt, "probabilities") is .Some(pv) {
+                if pv is .Object { keys, values } {
+                    let n = std.num.min(keys.len(), values.len())
+                    for i in 0..n {
+                        if values.get(i) is .Number { value } {
+                            let parsed_p: Option<f64> = try { .Some(std.num.parse_f64(value.text)?) } catch { std.Malformed { .. } => .None }
+                            if parsed_p is .Some(p) {
+                                probs.insert(keys.get(i).clone(), p)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if j_get(ans, "any_fits") is .Some(af) {
+            any_fits = j_f64(af, "probability") ?? (j_f64(af, "value") ?? 0.5)
+        }
+    }
+    let input_tokens = match j_get(data, "usage") {
+        .Some(uv) => j_u64(uv, "input_tokens") ?? estimate_text_tokens(req.state),
+        .None => estimate_text_tokens(req.state),
+    }
+    DecisionResponse { probabilities: probs, any_fits, input_tokens, latency_ms: res.latency_ms }
+}
+
+priv layer NoDecisionTransport: DecisionTransport {
+    fn decide(req: DecisionRequest) -> DecisionResponse fails { EvalError } {
+        fail eval_err("Jev model ${req.model} requires OPENCODE_API_KEY")
+    }
+}
+
+priv layer SystemOneTransport(endpoint: str, api_key: str): DecisionTransport needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } {
+    fn decide(req: DecisionRequest) -> DecisionResponse fails { EvalError } {
+        system_one_decide(endpoint, api_key, req)?
+    }
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Track3Report {
+    priv generated_at: str,
+    priv metrics: Vec<RouteArmMetrics>,
+    priv trials: Vec<RouteTrial>,
+}
+
+priv fn execute_route_arms(
+    arms: [str],
+    cases: [RoutingCase],
+    normal_reps: u64,
+    shuffled_reps: u64,
+) -> (Vec<RouteArmMetrics>, Vec<RouteTrial>) needs { DecisionTransport, std.sys.Fs } fails { EvalError } {
+    let metrics: Vec<RouteArmMetrics> = []
+    let all_trials: Vec<RouteTrial> = []
+    for id in arms {
+        let .Some(spec) = lookup_route_arm(id) else {
+            fail eval_err("Unknown route arm: ${id}")
+        }
+        let ts = run_route_arm(spec, cases, normal_reps, shuffled_reps, 20_261_224)?
+        metrics.push(summarize_route_trials(id, ts.view_of()))
+        for t in move ts {
+            all_trials.push(move t)
+        }
+    }
+    (metrics, all_trials)
+}
+
+priv fn run_track3_cli(argv: [str]) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { EvalError } {
+    if wants_help(argv) {
+        out_line("usage: annotate-evals track3 [--dry-run] [--arms LIST] [--cases JSON] [--manifest PATH]")
+        out_line("                             [--limit N] [--normal-reps N] [--shuffled-reps N] [--out DIR]")
+        out_line("")
+        out_line("Runs deterministic (BH_ladder, BH_weigh) and optional live Jev routing evaluation.")
+        return
+    }
+    let args = parse_args(argv)
+    let out_dir = resolve_path(expand_home(get_flag(args, "out") ?? default_evals_dir()))
+    let cases = match get_flag(args, "cases") {
+        .Some(cf) => parse_routing_cases_json(read_text_file(resolve_path(expand_home(cf)))?)?,
+        .None => {
+            let m_raw = get_flag(args, "manifest") ?? (get_flag(args, "corpus") ?? std.path.join(out_dir, "manifest.json"))
+            let manifest_path = resolve_path(expand_home(m_raw))
+            if !path_exists(manifest_path) {
+                fail eval_err("Manifest not found at ${display_path(manifest_path)}. Run: blood run -- index")
+            }
+            load_routing_cases_from_manifest(load_manifest(manifest_path)?)
+        }
+    }
+    if get_flag(args, "limit").is_some() {
+        let lim = std.num.max(0i64, get_int_flag(args, "limit", 0)?).to_u64()
+        if lim < cases.len() {
+            cases = [cases[i].clone() for i in 0..lim]
+        }
+    }
+    let arms = get_list_flag(args, "arms") ?? default_route_arms()
+    let normal_reps = std.num.max(0i64, get_int_flag(args, "normal-reps", 2)?).to_u64()
+    let shuffled_reps = std.num.max(0i64, get_int_flag(args, "shuffled-reps", 1)?).to_u64()
+
+    if has_flag(args, "dry-run") {
+        let summary = compute_route_dry_run(cases.view_of(), arms.view_of(), normal_reps, shuffled_reps)?
+        out_line("Track 3 — DRY RUN (zero API calls)")
+        out_line("cases=${summary.cases} (user_chosen=${summary.user_chosen_cases}) | reps=${summary.normal_reps}n+${summary.shuffled_reps}s | total_trials=${summary.total_trials} | jev_calls=${summary.jev_calls} | est_cost=${fmt_usd(summary.est_total_cost_usd, 4)}")
+        out_line("")
+        out_line(r#"| Arm | Kind | Trials | Est input tok | Est cost $ |"#)
+        out_line("|---|---|---:|---:|---:|")
+        for r in summary.by_arm {
+            out_line("| ${r.arm} | ${r.kind} | ${r.trials} | ${fmt_u64_commas(r.est_input_tokens)} | ${fmt_usd(r.est_cost_usd, 4)} |")
+        }
+        let out_path = std.path.join(out_dir, "track3-dry-run.json")
+        write_private_json(out_path, summary)?
+        out_line("\nWrote dry-run plan -> ${display_path(out_path)} (mode 0600)")
+        return
+    }
+
+    let needs_jev = false
+    for id in arms {
+        if lookup_route_arm(id) is .Some(s) {
+            if s.kind == "jev" { needs_jev = true }
+        }
+    }
+    let (metrics, all_trials) = if needs_jev {
+        let api_key = (std.sys.Env.var_non_empty("OPENCODE_API_KEY") ?? "").trim()
+        if api_key.is_empty() {
+            fail eval_err("Set OPENCODE_API_KEY for live Jev arms, or pass --dry-run / --arms BH_ladder,BH_weigh.")
+        }
+        let ep_raw = (std.sys.Env.var_non_empty("JEV_ENDPOINT") ?? "").trim()
+        let endpoint = if ep_raw.is_empty() { "https://opencode.ai/inference/systemone/v1/systemone" } else { ep_raw }
+        provide { SystemOneTransport(endpoint, api_key) } {
+            execute_route_arms(arms.view_of(), cases.view_of(), normal_reps, shuffled_reps)?
+        }
+    } else {
+        provide { NoDecisionTransport } {
+            execute_route_arms(arms.view_of(), cases.view_of(), normal_reps, shuffled_reps)?
+        }
+    }
+
+    out_line(r#"| Arm | Top-1 (all/chosen) | Wrong send | Send prec/cov | Abstain | Offer hit | Order flip | Brier / ECE | p50/p95 ms | $/call |"#)
+    out_line("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+    for m in metrics {
+        out_line("| ${m.arm} | ${fmt_num(m.top1_all_pct)}% / ${fmt_num(m.top1_chosen_pct)}% | ${fmt_num(m.wrong_auto_send_pct)}% | ${fmt_num(m.auto_send_precision_pct)}% / ${fmt_num(m.auto_send_coverage_pct)}% | ${fmt_num(m.abstain_pct)}% | ${fmt_num(m.offer_hit_pct)}% | ${fmt_num(m.order_flip_pct)}% | ${fmt_num(m.brier)} / ${fmt_num(m.ece15)} | ${fmt_num(m.p50_ms)}/${fmt_num(m.p95_ms)} | ${fmt_usd_compact(m.cost_per_call_usd)} |")
+    }
+    let out_path = std.path.join(out_dir, "track3-${now_ms()}.json")
+    write_private_json(out_path, Track3Report { generated_at: now_iso(), metrics, trials: all_trials })?
+    out_line("Wrote private report -> ${display_path(out_path)} (mode 0600)")
+}

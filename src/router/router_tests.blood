@@ -1,0 +1,524 @@
+/// Hex Annotation Router unit tests: config codec, decision ladder, learning, state and payloads.
+namespace hex
+
+priv fn rtst_rule(pattern: str, session: str, title: str) -> RouterRule {
+    RouterRule { pattern: pattern.clone(), session: session.clone(), title: title.clone(), server: "" }
+}
+
+priv fn rtst_live() -> Vec<OpenCodeSession> {
+    [
+        OpenCodeSession { id: "ses_site", title: "Site Live", directory: "/tmp/rtst/site", updated_ms: 2 },
+        OpenCodeSession { id: "ses_exact", title: "Exact Live", directory: "/tmp/rtst/exact", updated_ms: 3 },
+        OpenCodeSession { id: "ses_suffix", title: "Suffix Live", directory: "/tmp/rtst/suffix", updated_ms: 4 },
+        OpenCodeSession { id: "ses_short", title: "Short Dir", directory: "/tmp/rtst/proj", updated_ms: 5 },
+        OpenCodeSession { id: "ses_long", title: "Long Dir", directory: "/tmp/rtst/proj/app/web", updated_ms: 6 },
+        OpenCodeSession { id: "ses_app", title: "App Target", directory: "/tmp/rtst/app", updated_ms: 7 },
+        OpenCodeSession { id: "ses_last", title: "Last Target", directory: "/tmp/rtst/last", updated_ms: 8 },
+    ]
+}
+
+priv fn rtst_deliver(d: RouterDecision) -> Option<(str, str, str, RouterMatchReason)> {
+    match d {
+        .Deliver { session, title, reason, via } => .Some((session.clone(), title.clone(), via.clone(), reason)),
+        _ => .None,
+    }
+}
+
+priv fn rtst_ask(d: RouterDecision) -> Option<(str, str, RouterMatchReason)> {
+    match d {
+        .Ask { suggested_session, suggested_title, reason } => .Some((suggested_session.clone(), suggested_title.clone(), reason)),
+        _ => .None,
+    }
+}
+
+priv fn rtst_want_deliver(cfg: RouterConfig, ctx: RouteInput, live: [OpenCodeSession], session: str, title: str, via: str, reason: RouterMatchReason) {
+    match rtst_deliver(router_decide(cfg, ctx, live)) {
+        .Some((s, t, v, r)) => {
+            assert s == session && t == title && v == via && r == reason
+        }
+        .None => { assert false }
+    }
+}
+
+priv fn rtst_want_ask(cfg: RouterConfig, ctx: RouteInput, live: [OpenCodeSession], session: str, title: str, reason: RouterMatchReason) {
+    match rtst_ask(router_decide(cfg, ctx, live)) {
+        .Some((s, t, r)) => {
+            assert s == session && t == title && r == reason
+        }
+        .None => { assert false }
+    }
+}
+
+priv fn rtst_rec(id: str, sent: u64, until: u64) -> RouterDeliveryRecord {
+    RouterDeliveryRecord {
+        capture_id: id.clone(), bundle_dir: "/tmp/rtst/bundle", session: "ses_site", title: "Site Target",
+        via: "rule:site", sent_at_ms: sent, undo_until_ms: until, status: "sent",
+    }
+}
+
+test "router config serialize/parse roundtrip preserves rules and settings" {
+    let cfg = RouterConfig {
+        send_captures: false, auto_send: RouterAutoSend.Confident,
+        delivery: RouterDeliveryMode.Queue, undo_window_sec: 42, smart_routing: false,
+        aliases: [RouterRule { pattern: "notes", session: "ses_a", title: "Notes", server: "local" }],
+        sites: [RouterRule { pattern: "github.com", session: "ses_b", title: "PR", server: "" }],
+        terminals: [RouterRule { pattern: "/tmp/proj", session: "ses_c", title: "", server: "" }],
+        apps: [RouterRule { pattern: "Terminal", session: "ses_d", title: "Shell", server: "" }],
+        refused_rules: [RouterRule { pattern: "mail.example.com", session: "ses_e", title: "", server: "" }],
+        last_session: "ses_a", last_title: "Notes", last_host: "github.com", last_app: "com.apple.Terminal",
+    }
+    let raw: str = router_config_serialize(cfg)
+    assert raw.contains("\"undo_window_sec\":42") && raw.contains("\"auto_send\":\"confident\"") && raw.contains("\"delivery\":\"queue\"")
+    let back: RouterConfig = router_config_parse(raw)
+    assert !back.send_captures && !back.smart_routing
+    assert back.auto_send == RouterAutoSend.Confident && back.delivery == RouterDeliveryMode.Queue
+    assert back.undo_window_sec == 42
+    assert back.aliases.len() == 1 && back.aliases[0].pattern == "notes" && back.aliases[0].session == "ses_a" && back.aliases[0].server == "local"
+    assert back.sites.len() == 1 && back.sites[0].pattern == "github.com" && back.sites[0].title == "PR"
+    assert back.terminals.len() == 1 && back.terminals[0].session == "ses_c"
+    assert back.apps.len() == 1 && back.apps[0].pattern == "Terminal" && back.apps[0].title == "Shell"
+    assert back.refused_rules.len() == 1 && back.refused_rules[0].pattern == "mail.example.com"
+    assert back.last_session == "ses_a" && back.last_title == "Notes" && back.last_host == "github.com" && back.last_app == "com.apple.Terminal"
+    let dflt: RouterConfig = router_config_parse("{}")
+    assert dflt.send_captures && dflt.smart_routing && dflt.auto_send == RouterAutoSend.Rules && dflt.delivery == RouterDeliveryMode.Steer && dflt.undo_window_sec == 12
+}
+
+test "router_extract_host strips scheme, www, port, path and userinfo" {
+    assert router_extract_host("https://www.Example.com:8443/a/b?q=1") == "example.com"
+    assert router_extract_host("http://user:pw@sub.example.com:80/x") == "sub.example.com"
+    assert router_extract_host("//www.github.com/org/repo") == "github.com"
+    assert router_extract_host("https://[::1]:3000/x") == "[::1]" && router_extract_host("plain.example.org/path") == "plain.example.org"
+    assert router_extract_host("example.com.") == "example.com"
+    assert router_extract_host("https://exa mple.com") == "" && router_extract_host("https://www.ex\tample.com") == ""
+    assert router_extract_host("https://") == "" && router_extract_host("  ") == ""
+}
+
+test "router_decide full ladder" {
+    let live = rtst_live()
+    let lv = live.view_of()
+    let base_ctx = RouteInput { url: "https://api.example.com/x", explicit_alias: "" }
+    let off = RouterConfig { send_captures: false, sites: [rtst_rule("api.example.com", "ses_exact", "")] }
+    assert router_decide(off, base_ctx, lv) is .Disabled
+    let alias_cfg = RouterConfig { aliases: [rtst_rule("notes", "ses_alias", "Alias Rule")], sites: [rtst_rule("api.example.com", "ses_site", "")] }
+    let alias_ctx = RouteInput { url: "https://api.example.com/x", explicit_alias: "NOTES" }
+    rtst_want_deliver(alias_cfg, alias_ctx, lv, "ses_alias", "Alias Rule", "rule:alias", RouterMatchReason.Alias)
+    let site_cfg = RouterConfig { sites: [rtst_rule(".example.com", "ses_suffix", "Suffix"), rtst_rule("api.example.com", "ses_exact", "Exact")] }
+    rtst_want_deliver(site_cfg, base_ctx, lv, "ses_exact", "Exact", "rule:site", RouterMatchReason.Site)
+    let suffix_ctx = RouteInput { url: "https://docs.example.com/a", explicit_alias: "" }
+    rtst_want_deliver(site_cfg, suffix_ctx, lv, "ses_suffix", "Suffix", "rule:site", RouterMatchReason.Site)
+    let term_cfg = RouterConfig { smart_routing: true }
+    let term_ctx = RouteInput { cwd: "/tmp/rtst/proj/app/web/pkg" }
+    rtst_want_deliver(term_cfg, term_ctx, lv, "ses_long", "Long Dir", "rule:terminal", RouterMatchReason.Terminal)
+    let app_cfg = RouterConfig { apps: [rtst_rule("term", "ses_app", "")] }
+    let app_ctx = RouteInput { app: "Terminal", bundle_id: "com.apple.Terminal" }
+    rtst_want_deliver(app_cfg, app_ctx, lv, "ses_app", "App Target", "rule:app", RouterMatchReason.App)
+    let last_ctx = RouteInput { url: "https://www.github.com/org/repo" }
+    let last_conf = RouterConfig { auto_send: RouterAutoSend.Confident, last_session: "ses_last", last_title: "Last Target", last_host: "github.com" }
+    rtst_want_deliver(last_conf, last_ctx, lv, "ses_last", "Last Target", "last-pick", RouterMatchReason.LastPick)
+    let last_rules = RouterConfig { auto_send: RouterAutoSend.Rules, last_session: "ses_last", last_title: "Last Target", last_host: "github.com" }
+    rtst_want_ask(last_rules, last_ctx, lv, "ses_last", "Last Target", RouterMatchReason.LastPick)
+    let refused_cfg = RouterConfig { sites: [rtst_rule("github.com", "ses_site", "")], refused_rules: [rtst_rule("github.com", "ses_site", "")] }
+    rtst_want_ask(refused_cfg, last_ctx, lv, "", "", RouterMatchReason.None)
+    let never_cfg = RouterConfig { auto_send: RouterAutoSend.Never, sites: [rtst_rule("github.com", "ses_site", "Site Target")] }
+    rtst_want_ask(never_cfg, last_ctx, lv, "ses_site", "Site Target", RouterMatchReason.Site)
+}
+
+test "router_learn_choice learns rules and clears matching refusals" {
+    let ctx = RouteInput { app: "Terminal", bundle_id: "com.apple.Terminal", url: "https://www.Example.com/page", cwd: "/tmp/rtst/x" }
+    let cfg = RouterConfig { auto_send: RouterAutoSend.Rules }
+    router_record_refusal(mut cfg, ctx, "ses_site")
+    assert cfg.refused_rules.len() == 1 && cfg.refused_rules[0].pattern == "example.com" && cfg.refused_rules[0].session == "ses_site"
+    router_record_refusal(mut cfg, ctx, "ses_site")
+    assert cfg.refused_rules.len() == 1
+    assert router_is_refused(cfg, ctx, "ses_site") && !router_is_refused(cfg, ctx, "ses_other")
+    router_learn_choice(mut cfg, ctx, "ses_site", "Site Target", true)
+    assert cfg.last_session == "ses_site" && cfg.last_title == "Site Target" && cfg.last_host == "example.com" && cfg.last_app == "com.apple.Terminal"
+    assert cfg.sites.len() == 1 && cfg.sites[0].pattern == "example.com/page/" && cfg.sites[0].session == "ses_site"
+    assert cfg.refused_rules.len() == 0
+    let live = rtst_live()
+    let lv = live.view_of()
+    rtst_want_deliver(cfg, ctx, lv, "ses_site", "Site Target", "rule:site", RouterMatchReason.Site)
+    let other_page = RouteInput { url: "https://www.example.com/other" }
+    assert router_decide(cfg, other_page, lv) is .Ask
+    let term_ctx = RouteInput { cwd: "/tmp/rtst/proj/app" }
+    let tcfg = RouterConfig { smart_routing: true }
+    router_learn_choice(mut tcfg, term_ctx, "ses_short", "Short Dir", true)
+    assert tcfg.terminals.len() == 1 && tcfg.terminals[0].pattern == "/tmp/rtst/proj/app" && tcfg.last_host == ""
+    let app_ctx = RouteInput { app: "Notes", bundle_id: "com.apple.Notes" }
+    let acfg = RouterConfig { smart_routing: true }
+    router_record_refusal(mut acfg, app_ctx, "ses_app")
+    assert acfg.refused_rules.len() == 1 && acfg.refused_rules[0].pattern == "com.apple.Notes"
+    router_learn_choice(mut acfg, app_ctx, "ses_app", "App Target", true)
+    assert acfg.apps.len() == 1 && acfg.apps[0].pattern == "com.apple.Notes" && acfg.refused_rules.len() == 0
+    let ncfg = RouterConfig { smart_routing: true }
+    let save_ctx = RouteInput { url: "https://github.com/x" }
+    router_learn_choice(mut ncfg, save_ctx, "ses_last", "Last Target", false)
+    assert ncfg.sites.len() == 0 && ncfg.last_session == "ses_last" && ncfg.last_host == "github.com" && ncfg.last_title == "Last Target"
+}
+
+test "router state: log, retry list/remove and undo deadlines" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-rtst-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+        let logged: bool = router_append_log(dir, RouterLogEntry { now_ms: 1000, capture_id: "cap-1", action: "sent", session: "ses_site", detail: "hunter2 password=topsecret" })
+        assert logged
+        let log_txt = std.sys.Fs.read_text("${dir}/log.jsonl")?
+        assert log_txt.contains("\"capture_id\":\"cap-1\"") && log_txt.contains("\"action\":\"sent\"")
+        assert log_txt.contains("password=[redacted]") && !log_txt.contains("topsecret")
+        let rec_a = rtst_rec("cap-a", 200, 5000)
+        let rec_b = rtst_rec("cap-b", 100, 6000)
+        assert router_save_retry(dir, rec_a)
+        assert router_save_retry(dir, rec_b)
+        let listed = router_list_retries(dir)
+        assert listed.len() == 2 && listed[0].capture_id == "cap-b" && listed[1].capture_id == "cap-a"
+        assert !router_save_retry(dir, rtst_rec("../evil", 1, 2)) && !router_remove_retry(dir, "../evil")
+        assert router_remove_retry(dir, "cap-a")
+        assert !router_remove_retry(dir, "cap-a")
+        let after = router_list_retries(dir)
+        assert after.len() == 1 && after[0].capture_id == "cap-b"
+        assert router_save_undo(dir, rtst_rec("cap-u", 1000, 9000))
+        match router_take_undo(dir, "cap-u", 8999) {
+            .Ok(r) => { assert r.capture_id == "cap-u" && r.session == "ses_site" && r.status == "sent" }
+            .Err(_) => { assert false }
+        }
+        match router_take_undo(dir, "cap-u", 8999) {
+            .Err(m) => { assert m == "gone" }
+            .Ok(_) => { assert false }
+        }
+        assert router_save_undo(dir, rtst_rec("cap-old", 1000, 4000))
+        match router_take_undo(dir, "cap-old", 4001) {
+            .Err(m) => { assert m == "too-old" }
+            .Ok(_) => { assert false }
+        }
+        match router_take_undo(dir, "../evil", 0) {
+            .Err(m) => { assert m == "gone" }
+            .Ok(_) => { assert false }
+        }
+    }
+}
+
+test "router OpenCode payload helpers parse sessions, info, prompt body and loopback" {
+    let body = "[{\"id\":\"ses_1\",\"title\":\"Fix bug\",\"directory\":\"/tmp/rtst/a\",\"time\":{\"updated\":1700}},{\"id\":\"ses_2\",\"title\":\"Second\",\"directory\":\"/tmp/rtst/b\",\"time\":{\"updated\":1800}}]"
+    let sessions = router_parse_opencode_sessions_json(body)
+    assert sessions.len() == 2
+    assert sessions[0].id == "ses_1" && sessions[0].title == "Fix bug" && sessions[0].directory == "/tmp/rtst/a" && sessions[0].updated_ms == 1700 && !sessions[0].busy
+    assert sessions[1].id == "ses_2" && sessions[1].updated_ms == 1800
+    assert router_parse_opencode_sessions_json("not json").len() == 0 && router_parse_opencode_sessions_json("[]").len() == 0
+    assert router_parse_opencode_info_ok("{\"ok\":true}") && router_parse_opencode_info_ok("{\"version\":\"1.2.3\",\"pid\":42}")
+    assert !router_parse_opencode_info_ok("{\"version\":\"1.2.3\",\"pid\":0}") && !router_parse_opencode_info_ok("{\"ok\":false}")
+    assert !router_parse_opencode_info_ok("{\"ok\":true} junk") && !router_parse_opencode_info_ok("{}") && !router_parse_opencode_info_ok("[]")
+    let quoted = router_format_opencode_prompt_body(RouterPromptInput { summary_md: "say \"hi\"", bundle_dir: "/tmp/b" })
+    assert quoted.contains("say \\\"hi\\\"")
+    assert quoted.ends_with("\"delivery\":\"steer\"}")
+    assert router_is_loopback_host("127.0.0.1") && router_is_loopback_host("localhost") && router_is_loopback_host(" LOCALHOST ") && router_is_loopback_host("::1")
+    assert !router_is_loopback_host("localhost:3000") && !router_is_loopback_host("127.0.0.2") && !router_is_loopback_host("example.com") && !router_is_loopback_host("")
+}
+
+test "router hardening: percent-encoded file URIs, exact refusal removal, and cross-host last-pick isolation" {
+    let body = router_format_opencode_prompt_body(RouterPromptInput { summary_md: "hi", bundle_dir: "/tmp/my dir#1", contact_sheet_name: "sheet \"1\".png", contact_sheet_b64: "AA==" })
+    assert body.contains("/tmp/my dir#1")
+    assert body.contains("sheet \\\"1\\\".png")
+    assert !router_is_loopback_host("127.0.0.1\r\n")
+    let cfg = RouterConfig { refused_rules: [rtst_rule(".example.com", "*", ""), rtst_rule("docs.example.com", "ses_site", "")] }
+    router_learn_choice(mut cfg, RouteInput { url: "https://docs.example.com/a" }, "ses_site", "Docs", true)
+    assert cfg.refused_rules.len() == 1 && cfg.refused_rules[0].pattern == ".example.com"
+    let lcfg = RouterConfig { auto_send: .Confident, smart_routing: true }
+    router_learn_choice(mut lcfg, RouteInput { app: "Browser", url: "https://one.example.com" }, "ses_last", "Last", false)
+    let lv = rtst_live()
+    assert router_decide(lcfg, RouteInput { app: "Browser", url: "https://two.example.org" }, lv.view_of()) is .Ask
+    let tcfg = RouterConfig {}
+    router_learn_choice(mut tcfg, RouteInput { cwd: "/work/Proj" }, "ses_short", "A", true)
+    router_learn_choice(mut tcfg, RouteInput { cwd: "/work/proj" }, "ses_long", "B", true)
+    assert tcfg.terminals.len() == 2
+}
+
+test "router_record_refusal uses cwd priority before app key" {
+    let cfg = RouterConfig {}
+    let ctx = RouteInput { app: "Terminal", bundle_id: "com.apple.Terminal", cwd: "/work/repo" }
+    router_record_refusal(mut cfg, ctx, "ses_1")
+    assert cfg.refused_rules.len() == 1 && cfg.refused_rules[0].pattern == "/work/repo"
+    assert router_is_refused(cfg, ctx, "ses_1")
+    let other_cwd = RouteInput { app: "Terminal", bundle_id: "com.apple.Terminal", cwd: "/work/other" }
+    assert !router_is_refused(cfg, other_cwd, "ses_1")
+}
+
+test "ract_default_router_dir honors custom capture_folder without creating missing db" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-rdir-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let dbp = path_join(root, "history.db")
+        assert ract_default_router_dir(dbp) == router_dir_for_root(root)
+        let missing_exists = try { std.sys.Fs.exists(dbp)? } catch { std.sys.IoError { .. } => true }
+        assert !missing_exists
+        // Close the writer before opening read-only: pinned pkg/bsqlite returns Error.Busy
+        // for concurrent non-exclusive WAL readers on Windows (snapshot_guard.blood:544).
+        {
+            let db = history_open(dbp)?
+            defer { bsqlite.Database.close(move db) }
+            history_set_setting(mut db, "capture_folder", "   ")?
+        }
+        assert ract_default_router_dir(dbp) == router_dir_for_root(root)
+        {
+            let db = history_open(dbp)?
+            defer { bsqlite.Database.close(move db) }
+            history_set_setting(mut db, "capture_folder", "/tmp/custom-caps///")?
+        }
+        assert ract_default_router_dir(dbp) == router_dir_for_root("/tmp/custom-caps")
+    }
+}
+
+test "classify_auto_submit requires live URL verification only for URL-derived auto-submit" {
+    assert classify_auto_submit(AutoSubmitInputs { has_url: true }) == AutoSubmitKind.Off
+    assert classify_auto_submit(AutoSubmitInputs { bundle_auto: true, has_url: true }) == AutoSubmitKind.Bundle
+    assert classify_auto_submit(AutoSubmitInputs { bundle_mode_sub: true, resolved_mode_sub: true, has_url: true }) == AutoSubmitKind.Bundle
+    assert classify_auto_submit(AutoSubmitInputs { bundle_mode_sub: true, resolved_mode_sub: false, has_url: true }) == AutoSubmitKind.Off
+    assert classify_auto_submit(AutoSubmitInputs { resolved_mode_sub: true, has_url: true }) == AutoSubmitKind.VerifyUrl
+    assert classify_auto_submit(AutoSubmitInputs { resolved_mode_sub: true, has_url: false }) == AutoSubmitKind.Bundle
+}
+
+test "router_record_path and router_log_path validate safe paths" {
+    assert router_record_path("/tmp/rt", "retries", "cap-1") == .Some(path_join(path_join("/tmp/rt", "retries"), "cap-1.json"))
+    assert router_record_path("/tmp/rt", "undo", "cap-2") == .Some(path_join(path_join("/tmp/rt", "undo"), "cap-2.json"))
+    assert router_record_path("", "retries", "cap-1") == .None
+    assert router_record_path("/tmp/rt", "", "cap-1") == .None
+    assert router_record_path("/tmp/rt", "../bad", "cap-1") == .None
+    assert router_record_path("/tmp/rt", "retries", "") == .None
+    assert router_record_path("/tmp/rt", "retries", "../evil") == .None
+    assert router_record_path("/tmp/rt", "retries", "a/b") == .None
+    assert router_record_path("/tmp/rt", "retries", "a\\b") == .None
+    assert router_log_path("/tmp/rt") == .Some(path_join("/tmp/rt", "log.jsonl"))
+    assert router_log_path("") == .None
+}
+
+test "router private writers enforce 0700 dirs and 0600 files for retries, undo, and log" {
+    provide { std.sys.Host, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-rpriv-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = path_join(tmp.path(), "router")
+        assert !ract_save_retry_private(dir, rtst_rec("../evil", 1, 2))
+        assert ract_save_retry_private(dir, rtst_rec("cap-r", 10, 20))
+        assert ract_save_undo_private(dir, rtst_rec("cap-u", 10, 20))
+        assert ract_append_log_private(dir, RouterLogEntry { now_ms: 10, capture_id: "cap-r", action: "deliver", session: "ses_1", detail: "ok" })
+        let retry_p = path_join(path_join(dir, "retries"), "cap-r.json")
+        let undo_p = path_join(path_join(dir, "undo"), "cap-u.json")
+        let log_p = path_join(dir, "log.jsonl")
+        assert router_record_path(dir, "retries", "cap-r") == .Some(retry_p.clone())
+        assert router_record_path(dir, "undo", "cap-u") == .Some(undo_p.clone())
+        assert router_log_path(dir) == .Some(log_p.clone())
+        let rdir_st = std.sys.Fs.stat(dir)?
+        if !std.os.windows() && rdir_st.mode != 0u16 {
+            assert (rdir_st.mode & 511u16) == 448u16
+            assert (std.sys.Fs.stat(path_join(dir, "retries"))?.mode & 511u16) == 448u16
+            assert (std.sys.Fs.stat(path_join(dir, "undo"))?.mode & 511u16) == 448u16
+            assert (std.sys.Fs.stat(retry_p)?.mode & 511u16) == 384u16
+            assert (std.sys.Fs.stat(undo_p)?.mode & 511u16) == 384u16
+            assert (std.sys.Fs.stat(log_p)?.mode & 511u16) == 384u16
+        }
+    }
+}
+test "router_default_endpoint and router_cancel_picker_pending preserve in-flight deliveries" {
+    let ep = router_default_endpoint()
+    assert ep.host == "127.0.0.1"
+    assert ep.port == 4096
+    assert ep.auth == ""
+
+    let rt = RouterRuntime {}
+    assert rt.pending is .None
+    rt.pending = .Some(RouterPendingOp.PickerProbe {
+        token: 7u64,
+        rdir: "/tmp",
+        ctx: RouteInput {},
+        bundle_dir: "/tmp/b",
+    })
+    router_cancel_picker_pending(mut rt)
+    assert rt.pending is .None
+
+    rt.pending = .Some(RouterPendingOp.PickerFetch {
+        token: 8u64,
+        rdir: "/tmp",
+        ctx: RouteInput {},
+        bundle_dir: "/tmp/b",
+    })
+    router_cancel_picker_pending(mut rt)
+    assert rt.pending is .None
+
+    rt.pending = .Some(RouterPendingOp.Deliver {
+        token: 9u64,
+        rdir: "/tmp",
+        real_bundle: "/tmp/b",
+        picker_bundle_dir: "/tmp/b",
+        rec: rtst_rec("cap-1", 10, 20),
+        created_at_ms: 10u64,
+        ctx: RouteInput {},
+        remember: false,
+    })
+    router_cancel_picker_pending(mut rt)
+    assert rt.pending is .Some
+}
+
+test "ract_finish_delivery owns retry removal and picker status stays scoped to Captures" {
+    assert ract_should_write_picker_status(.Captures)
+    assert !ract_should_write_picker_status(.Labs)
+    assert !ract_should_write_picker_status(.History)
+
+    let st = HistoryUiState.new()
+    st.tab = .Labs
+    st.page_scroll = 320.0
+    st.status_note = "Labs saved"
+    st.dirty = false
+    ract_apply_picker_deliver_note(mut st, "delivered cap-1 -> ses_site")
+    assert st.status_note == "Labs saved"
+    assert st.page_scroll == 320.0
+    assert !st.dirty
+
+    st.tab = .Captures
+    ract_apply_picker_deliver_note(mut st, "delivered cap-1 -> ses_site")
+    assert st.status_note == "delivered cap-1 -> ses_site"
+    assert st.dirty
+
+    provide { std.sys.Host, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-rfin-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+        let bundle = path_join(dir, "bundle-1")
+        std.sys.Fs.make_dir_all(bundle)?
+        assert ract_save_retry_private(dir, rtst_rec("cap-done", 10, 20))
+        assert router_list_retries(dir).len() == 1
+
+        match ract_finish_delivery(dir, bundle, rtst_rec("cap-done", 10, 20), 5u64, .Some(200u64)) {
+            .Ok(done) => {
+                assert done.removed_retry
+                assert done.msg.starts_with("delivered cap-done -> ses_site")
+            }
+            .Err(_) => {
+                assert false
+            }
+        }
+        assert router_list_retries(dir).len() == 0
+        // A second removal would return false, which callers must not perform or treat as rm_err.
+        assert !router_remove_retry(dir, "cap-done")
+
+        match ract_finish_delivery(dir, bundle, rtst_rec("cap-fresh", 10, 20), 5u64, .Some(200u64)) {
+            .Ok(done2) => {
+                assert !done2.removed_retry
+            }
+            .Err(_) => {
+                assert false
+            }
+        }
+
+        match ract_finish_delivery(dir, bundle, rtst_rec("cap-fail", 10, 20), 5u64, .Some(500u64)) {
+            .Ok(_) => {
+                assert false
+            }
+            .Err(_) => ()
+        }
+        assert router_list_retries(dir).len() == 1
+    }
+}
+
+test "router_endpoint_from_service_json parses loopback URLs and Basic auth" {
+    match router_endpoint_from_service_json("{\"url\":\"http://127.0.0.1:4096\",\"password\":\"secret\"}") {
+        .Some(ep) => {
+            assert ep.host == "127.0.0.1"
+            assert ep.port == 4096
+            assert ep.auth == "Basic b3BlbmNvZGU6c2VjcmV0"
+        }
+        .None => { assert false }
+    }
+    match router_endpoint_from_service_json("{\"url\":\"http://localhost:8123/\",\"password\":\"\"}") {
+        .Some(ep) => {
+            assert ep.host == "localhost"
+            assert ep.port == 8123
+            assert ep.auth == ""
+        }
+        .None => { assert false }
+    }
+    match router_endpoint_from_service_json("{\"url\":\"http://[::1]:65535/\",\"password\":null}") {
+        .Some(ep) => {
+            assert ep.host == "::1"
+            assert ep.port == 65535
+            assert ep.auth == ""
+        }
+        .None => { assert false }
+    }
+    match router_endpoint_from_service_json("{\"url\":\"http://127.0.0.1:1\"}") {
+        .Some(ep) => {
+            assert ep.host == "127.0.0.1"
+            assert ep.port == 1
+            assert ep.auth == ""
+        }
+        .None => { assert false }
+    }
+    assert router_endpoint_from_service_json("{\"url\":\"https://127.0.0.1:4096\"}") is .None
+    assert router_endpoint_from_service_json("{\"url\":\"http://example.com:4096\"}") is .None
+    assert router_endpoint_from_service_json("{\"url\":\"http://127.0.0.1:0\"}") is .None
+    assert router_endpoint_from_service_json("{\"url\":\"http://127.0.0.1:65536\"}") is .None
+    assert router_endpoint_from_service_json("{\"url\":\"http://127.0.0.1\"}") is .None
+    assert router_endpoint_from_service_json("{\"url\":\"http://127.0.0.1:4096/api\"}") is .None
+    assert router_endpoint_from_service_json("{\"password\":\"secret\"}") is .None
+    assert router_endpoint_from_service_json("[]") is .None
+    assert router_endpoint_from_service_json("not json") is .None
+}
+
+test "router_parse_opencode_sessions_json handles V2 envelope and filters child or archived sessions" {
+    let body = "{\"data\":[{\"id\":\"ses_keep1\",\"title\":\"Keep Null\",\"directory\":\"/tmp/a\",\"parentID\":null,\"time\":{\"updated\":100,\"archived\":null}},{\"id\":\"ses_child\",\"title\":\"Child\",\"directory\":\"/tmp/b\",\"parentID\":\"ses_keep1\",\"time\":{\"updated\":200}},{\"id\":\"ses_arch\",\"title\":\"Archived\",\"directory\":\"/tmp/c\",\"parentID\":null,\"time\":{\"updated\":300,\"archived\":1700000}},{\"id\":\"ses_keep2\",\"title\":\"Keep Absent\",\"directory\":\"/tmp/d\",\"time\":{\"updated\":400}},{\"id\":\"ses_keep3\",\"title\":\"Zero Arch\",\"directory\":\"/tmp/e\",\"parentID\":\"\",\"time\":{\"updated\":500,\"archived\":0}}],\"cursor\":{\"next\":\"x\"}}"
+    let sessions = router_parse_opencode_sessions_json(body)
+    assert sessions.len() == 3
+    assert sessions[0].id == "ses_keep1" && sessions[0].updated_ms == 100
+    assert sessions[1].id == "ses_keep2" && sessions[1].updated_ms == 400
+    assert sessions[2].id == "ses_keep3" && sessions[2].updated_ms == 500
+    let reordered = "{\"cursor\":{\"next\":null},\"count\":1,\"data\":[{\"id\":\"ses_after\",\"title\":\"After\",\"directory\":\"/tmp/f\",\"time\":{\"updated\":600}}]}"
+    let sessions2 = router_parse_opencode_sessions_json(reordered)
+    assert sessions2.len() == 1 && sessions2[0].id == "ses_after"
+    assert router_parse_opencode_sessions_json("{\"data\":null}").len() == 0
+    assert router_parse_opencode_sessions_json("{\"other\":[]}").len() == 0
+}
+
+test "router_parse_opencode_sessions_json handles V2 location, nullable fields, busy state, and 500 cap" {
+    let body = "{\"data\":["
+    body.push("{\"id\":\"ses_v2_loc\",\"title\":\"Refactor\",\"location\":{\"directory\":\"/tmp/v2-proj\",\"worktree\":\"/tmp/wt\",\"branch\":\"main\"},\"directory\":\"/tmp/v1-old\",\"cost\":0.0125,\"tokens\":{\"input\":120,\"output\":45,\"cache\":{\"read\":10,\"write\":0}},\"permissions\":[{\"rule\":\"allow\"}],\"metadata\":{\"tag\":\"x\"},\"outcome\":\"ok\",\"model\":{\"providerID\":\"p\",\"modelID\":\"m\"},\"time\":{\"created\":1000,\"updated\":1500,\"busy\":1400,\"idle\":1200,\"viewed\":1300,\"archived\":null}},")
+    body.push("{\"id\":\"ses_v2_idle\",\"title\":null,\"location\":{\"directory\":null,\"branch\":\"dev\"},\"directory\":\"/tmp/v1-fallback\",\"cost\":1.5e-5,\"time\":{\"created\":1000,\"updated\":1600,\"busy\":1200,\"idle\":1500}},")
+    body.push("{\"id\":\"ses_v2_nulls\",\"title\":null,\"directory\":null,\"location\":null,\"time\":{\"updated\":1700,\"busy\":1700,\"idle\":null}},")
+    body.push("{\"id\":\"ses_v2_absent\",\"location\":{\"directory\":\"/tmp/no-title\"},\"time\":null},")
+    body.push("{\"id\":\"ses_v2_arch\",\"title\":\"Old\",\"location\":{\"directory\":\"/tmp/old\"},\"time\":{\"updated\":1800,\"busy\":1800,\"idle\":1000,\"archived\":1900}},")
+    body.push("{\"id\":\"ses_v2_eq\",\"title\":\"Equal\",\"directory\":\"/tmp/eq\",\"location\":{\"directory\":\"\"},\"time\":{\"updated\":1900,\"busy\":1500,\"idle\":1500}}")
+    body.push("],\"cursor\":{\"previous\":null,\"next\":\"cur_2\"}}")
+    let parsed = router_parse_opencode_sessions_json(body)
+    assert parsed.len() == 5
+    assert parsed[0].id == "ses_v2_loc" && parsed[0].title == "Refactor" && parsed[0].directory == "/tmp/v2-proj" && parsed[0].updated_ms == 1500 && parsed[0].busy
+    assert parsed[1].id == "ses_v2_idle" && parsed[1].title == "" && parsed[1].directory == "/tmp/v1-fallback" && parsed[1].updated_ms == 1600 && !parsed[1].busy
+    assert parsed[2].id == "ses_v2_nulls" && parsed[2].title == "" && parsed[2].directory == "" && parsed[2].updated_ms == 1700 && parsed[2].busy
+    assert parsed[3].id == "ses_v2_absent" && parsed[3].title == "" && parsed[3].directory == "/tmp/no-title" && parsed[3].updated_ms == 0 && !parsed[3].busy
+    assert parsed[4].id == "ses_v2_eq" && parsed[4].directory == "/tmp/eq" && !parsed[4].busy
+
+    let big = std.text.with_capacity(520 * 96)
+    big.push("{\"data\":[")
+    for i in 0..520u64 {
+        if i > 0 { big.push(",") }
+        big.push("{\"id\":\"ses_bulk_${i}\",\"title\":\"Session ${i}\",\"location\":{\"directory\":\"/tmp/repo-${i}\"},\"time\":{\"updated\":${1000u64 + i}}}")
+    }
+    big.push("],\"cursor\":{\"previous\":null,\"next\":\"more\"}}")
+    let many = router_parse_opencode_sessions_json(big)
+    assert many.len() == ROUTER_MAX_SESSIONS && many.len() == 500u64
+    assert many[0].id == "ses_bulk_0" && many[150].id == "ses_bulk_150" && many[499].id == "ses_bulk_499"
+    assert many[499].directory == "/tmp/repo-499" && many[499].updated_ms == 1499
+    assert ROUTER_SESSIONS_QUERY_PATH == "/api/session?parentID=null&limit=500&archived=false"
+    assert ROUTER_SESSIONS_TIMEOUT_MS == 4000u64
+}
+
+test "router_format_opencode_prompt_body embeds contact sheet or marks no images" {
+    let with_img = router_format_opencode_prompt_body(RouterPromptInput { summary_md: "  Fix header  ", bundle_dir: "/tmp/b.hexannotation", contact_sheet_name: "contact-sheet.png", contact_sheet_b64: "iVBORw==", duration_ms: 2450u64, queue: true })
+    assert with_img.contains("\"text\":\"Fix header\\n\\nAttached: contact-sheet.png (every keyframe in order). Keyframes are in frames/ in that folder if you need a closer look.\\nRecorded at /tmp/b.hexannotation.\\nThis capture is 2450 ms long.\"")
+    assert with_img.contains("\"uri\":\"data:image/png;base64,iVBORw==\"")
+    assert with_img.contains("\"name\":\"contact-sheet.png\"")
+    assert with_img.contains("\"mime\":\"image/png\"")
+    assert with_img.contains("\"description\":\"Hex contact sheet: the capture's keyframes in order\"")
+    assert with_img.ends_with("\"delivery\":\"queue\"}")
+    let no_img = router_format_opencode_prompt_body(RouterPromptInput { summary_md: "Note", bundle_dir: "/tmp/b2", contact_sheet_name: "contact-sheet.png", duration_ms: 900u64 })
+    assert no_img.contains("\"text\":\"Note\\n\\nNo images.\\nRecorded at /tmp/b2.\\nThis capture is 900 ms long.\"")
+    assert no_img.contains("\"files\":[]")
+    assert no_img.ends_with("\"delivery\":\"steer\"}")
+}

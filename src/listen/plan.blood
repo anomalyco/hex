@@ -1,0 +1,178 @@
+/// Compose only the reversible commands the current surface understands.
+/// Each clause is checked against the surface produced by the previous one.
+/// A draft is a boundary, never a source of follow-up keys.
+namespace hex
+
+priv const VOICE_PLAN_LIMIT: u64 = 12
+
+priv fn spoken_count(word: str) -> u64 {
+    match word {
+        "one" | "1" => 1
+        "two" | "2" => 2
+        "three" | "3" => 3
+        "four" | "4" => 4
+        "five" | "5" => 5
+        "six" | "6" => 6
+        "seven" | "7" => 7
+        "eight" | "8" => 8
+        _ => 0
+    }
+}
+
+priv fn repeat_word(word: str) -> u64 {
+    match word {
+        "once" => 1
+        "twice" | "2x" => 2
+        "thrice" | "3x" => 3
+        _ => 0
+    }
+}
+
+priv fn repeatable(intent: ListenIntent) -> bool {
+    match intent {
+        .Left | .Right | .Up | .Down | .Next | .Previous | .Motion(_) => true
+        _ => false
+    }
+}
+
+priv fn lead_in_word(word: str) -> bool {
+    match word {
+        "oh" | "okay" | "ok" | "uh" | "um" | "hey" | "please" | "sorry" | "now" | "so" | "well" | "wait" | "let's" | "lets" => true
+        _ => false
+    }
+}
+
+priv fn unit_word(word: str) -> bool {
+    match word {
+        "times" | "time" | "spaces" | "space" | "steps" | "step" | "pads" | "pad" => true
+        _ => false
+    }
+}
+priv fn command_words(text: str) -> Vec<str> {
+    let clean = std.text.lower(text)
+    for punctuation in [",", ".", "!", "?", ":", ";", "–", "—"] {
+        if clean.contains(punctuation) { clean = clean.replace(punctuation, " ") }
+    }
+    std.text.split_whitespace(clean)
+}
+
+/// Prefer "next session" over "next". No free-form payload is composable.
+priv fn Lexicon.command_at(v: Lexicon, mode: ListenMode, words: [str], start: u64) -> (ListenIntent, u64) {
+    let chosen = ListenIntent.Ignore
+    let end = start
+    let term = ""
+    for i in start..words.len() {
+        if i >= start + 6 { break }
+        if i != start { term.push(" ") }
+        term.push(words[i])
+        let action = v.match_motion(mode, term)
+        if action != .Ignore {
+            chosen = action
+            end = i + 1
+        }
+    }
+    (chosen, end)
+}
+
+/// Never partially execute a sentence. A bare connector can begin a new
+/// audio segment only immediately after a committed navigation command.
+pub fn Lexicon.plan(v: Lexicon, mode: ListenMode, text: str, continuation: bool) -> Vec<ListenIntent> {
+    let single = listen_intent(mode, text)
+    if single != .Ignore { return [single] }
+    if (mode != .Board && mode != .OpenCode) || text.len() > 256 { return [] }
+    let words = command_words(text)
+    let steps: Vec<ListenIntent> = []
+    let target = mode
+    let i: u64 = 0
+    let lead: u64 = 0
+    while i < words.len() && lead < 4 {
+        if lead_in_word(words[i]) {
+            i += 1
+            lead += 1
+        } else if i + 1 < words.len() && words[i] == "i" && (words[i+1] == "go" || words[i+1] == "move" || words[i+1] == "walk" || words[i+1] == "step") {
+            i += 1
+            lead += 1
+        } else if i + 1 < words.len() && ((words[i] == "can" && words[i+1] == "you") || (words[i] == "could" && words[i+1] == "you")) {
+            i += 2
+            lead += 2
+        } else if i + 2 < words.len() && words[i] == "go" && words[i+1] == "ahead" && words[i+2] == "and" {
+            i += 3
+            lead += 3
+        } else {
+            break
+        }
+    }
+    if i == words.len() { return [] }
+    while i < words.len() {
+        if target == .Dictation { return [] }
+        if steps.len() > 0 || continuation {
+            if words[i] == "and" { i += 1 }
+            if i < words.len() && words[i] == "then" { i += 1 }
+        }
+        if i == words.len() { return [] }
+        if words[i] == "go" || words[i] == "move" || words[i] == "walk" || words[i] == "step" {
+            i += 1
+            if i + 1 < words.len() && words[i] == "to" && words[i+1] == "the" { i += 2 }
+        } else if words[i] == "do" {
+            i += 1
+            if i < words.len() && words[i] == "a" { i += 1 }
+        }
+        if i == words.len() { return [] }
+        let prefix = spoken_count(words[i])
+        if words[i] == "double" { prefix = 2 }
+        if words[i] == "triple" { prefix = 3 }
+        if words[i] == "a" && steps.len() > 0 { prefix = 1 }
+        // "Two rights" is sometimes transcribed as "to rights".
+        if words[i] == "to" && i + 1 < words.len() && words[i+1] == "rights" { prefix = 2 }
+        if prefix > 0 { i += 1 }
+        let (action, end) = v.command_at(target, words.view_of(), i)
+        if action == .Ignore { return [] }
+        if prefix == 0 && (words[i] == "rights" || words[i] == "lefts") { return [] }
+        i = end
+        let suffix: u64 = 0
+        if i < words.len() {
+            suffix = repeat_word(words[i])
+            if suffix > 0 {
+                i += 1
+            } else if i + 1 < words.len() && unit_word(words[i+1]) {
+                suffix = spoken_count(words[i])
+                if suffix == 0 { return [] }
+                i += 2
+            }
+        }
+        if prefix > 0 && suffix > 0 { return [] }
+        if (prefix + suffix > 0) && !repeatable(action) { return [] }
+        let count = if prefix + suffix == 0 { 1 } else { prefix + suffix }
+        if steps.len() + count > VOICE_PLAN_LIMIT { return [] }
+        for _ in 0..count { steps.push(action) }
+        if action is .Mode(next) { target = next }
+    }
+    steps
+}
+
+pub fn ListenIntent.step_name(action: ListenIntent, v: Lexicon) -> str {
+    if action is .Motion(i) { return v.motions[i].id.clone() }
+    if action is .Mode(mode) { return mode.name() }
+    action.name()
+}
+
+priv fn navigation_step(action: ListenIntent) -> bool {
+    repeatable(action) || action is .Mode(.Board) || action is .Mode(.OpenCode)
+}
+
+/// Stop listening sooner for an explicit gesture. An isolated "right" is
+/// also conversational ("Right, let's ..."). The first pass can light the
+/// key immediately, but wait through a short comma before moving a tile.
+priv fn navigation_release(plan: [ListenIntent], text: str) -> u64 {
+    if plan.len() == 0 {
+        // Keep "in <title>, ask ..." together across a natural pause.
+        let key = phrase_key(text)
+        if key.starts_with("in ") || key.starts_with("ask ") { return 8_000 }
+        return 5_440
+    }
+    if !repeatable(plan[0]) { return 2_880 }
+    if plan.len() > 1 { return 1_920 }
+    if plan[0] == .Right && !text.trim().contains(" ") { return 3_840 }
+    if plan[0] == .Left || plan[0] == .Up { return 2_400 }
+    2_080
+}

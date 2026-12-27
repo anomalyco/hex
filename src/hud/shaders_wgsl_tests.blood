@@ -1,0 +1,109 @@
+/// Unit tests for Linux WGSL shader splicing and staged resource resolution.
+namespace hex
+
+test "WGSL shader splice keeps uniform dpdx/dpdy, attributes, rounded clips, and rejects bad anchors" {
+    assert hs_is_companion_fragment_path("app_icon.wgsl")
+    assert hs_is_companion_fragment_path("keycap.wgsl")
+    assert hs_is_companion_fragment_path("/repo/shaders/app_icon.wgsl")
+    assert hs_is_companion_fragment_path("/repo/shaders/keycap.wgsl")
+    assert !hs_is_companion_fragment_path("/repo/shaders/hex_hud.wgsl")
+    assert !hs_is_companion_fragment_path("/repo/shaders/custom_app_icon.wgsl")
+    assert hs_dev_shader_dir("/repo/.build/resources") == "/repo/shaders"
+    assert hs_dev_shader_dir("/usr/share/blood-hex") == "/usr/share/blood-hex"
+
+    assert !hs_is_complete_hud_wgsl("struct QuadInst {}\n@fragment\nfn quad_fs() {}\n")
+    assert hs_is_complete_hud_wgsl("struct QuadInst {}\nfn hex_hud() {}\n@fragment\nfn quad_fs() {}\n")
+
+    let base_stub = "struct QuadInst {}\n@fragment\nfn quad_fs(in: QuadVOut) -> @location(0) vec4<f32> {\n    if (q.kind == 1u) {}\n}\n@vertex\nfn glyph_vs() {}\nfn txb_srgb_encode(l: f32) -> f32 { return l; }\n@fragment\nfn glyph_fs() {}\nstruct StrokeVOut {}\n@fragment\nfn image_fs(in: ImageVOut) -> @location(0) vec4<f32> {\n    var clip_cov = 1.0;\n    if ((m.flags & 32u) != 0u) { discard; }\n    let c = textureSampleLevel(image_tex, image_samp, in.uv, 0.0);\n    return c;\n}\n"
+    let hud_stub = "fn hex_hud() {}\n// === HEX_GLYPH_EXTENSION ===\n@vertex\nfn glyph_vs() { // loupe\n}\n@fragment\nfn glyph_fs() { // loupe\n}\n"
+    let hud_out = splice_hud_wgsl(base_stub, hud_stub) ?? ""
+    assert hs_is_complete_hud_wgsl(hud_out)
+    assert hud_out.contains("fn txb_srgb_encode(") && hud_out.contains("// loupe") && hud_out.contains("struct StrokeVOut")
+    assert hud_out.contains("fn hex_hud() {}\n\n@fragment\nfn quad_fs(")
+    assert hud_out.contains("if (q.kind == QUAD_SIRI_CAUSTIC || q.kind == QUAD_INSET_GLASS) { return hex_hud(q, p, half_sz, d, aa, fill_cov * clip_cov, in.pos.xy); }")
+    assert splice_hud_wgsl("@fragment\nfn quad_fs() { if (q.kind == 1u) {} }\n", hud_stub) is .None
+    assert splice_hud_wgsl("fn quad_fs() { if (q.kind == 1u) {} }\n", "fn hex_hud() {}\n") is .None
+
+    let comp_out = splice_companion_wgsl(hud_out, "// keys\n", "// icons\n") ?? ""
+    let at: u64 = try { comp_out.find("@fragment\nfn image_fs(")? } catch { NotFound => 0 }
+    assert at > 0
+    let img = comp_out[at..comp_out.len()]
+    let dx_at: u64 = try { img.find("let hex_uv_dx = dpdx(in.uv);")? } catch { NotFound => 0 }
+    let dy_at: u64 = try { img.find("let hex_uv_dy = dpdy(in.uv);")? } catch { NotFound => 0 }
+    let gate: u64 = try { img.find("if ((m.flags & 32u) != 0u)")? } catch { NotFound => 0 }
+    let hero_stmt = "if ((m.flags & ${IMAGE_ICON_PREVIEW}u) != 0u) { return hex_mark_glass(in.pt, m.rect, m.uv) * f16x4(m.tint).a * clip_cov; }"
+    let thumb_stmt = "if ((m.flags & ${IMAGE_ICON_THUMB}u) != 0u) { return hex_mark_small(in.uv, hex_uv_dx, hex_uv_dy) * f16x4(m.tint).a * clip_cov; }"
+    let hero: u64 = try { img.find(hero_stmt)? } catch { NotFound => 0 }
+    let thumb: u64 = try { img.find(thumb_stmt)? } catch { NotFound => 0 }
+    let samp: u64 = try { img.find("let c = textureSampleLevel(image_tex, image_samp, in.uv, 0.0);")? } catch { NotFound => 0 }
+    assert dx_at > 0 && dy_at > dx_at && gate > dy_at && hero > gate && thumb > hero && samp > thumb
+    assert comp_out.contains("if (q.kind == 11u) { return hex_keycap(q, p, 1.0 / max(1.0, u.scale)) * clip_cov; }")
+
+    let guide_out = splice_guide_wgsl(comp_out, "fn hex_halo() {}\nfn hex_burn() {}\n") ?? ""
+    assert guide_out.contains("if (q.kind == 13u) { return hex_halo(q, p, half_sz, in.pos.xy, clip_cov); }")
+    assert guide_out.contains("if (q.kind == 12u) { return hex_burn(q, p, half_sz, aa, clip_cov); }")
+    assert splice_guide_wgsl(comp_out, "") is .None
+    assert splice_icon_image_fs_wgsl("@fragment\nfn image_fs() {}") is .None
+    assert splice_icon_image_fs_wgsl("@fragment\nfn image_fs() {\n}\nfn f() { let c = textureSampleLevel(image_tex, image_samp, in.uv, 0.0); }") is .None
+    assert splice_companion_wgsl("@fragment\nfn image_fs() {}", "// k", "// i") is .None
+}
+
+test "WGSL shader builders splice real pkg/ui/linux shaders and support staged resources" {
+    provide { std.sys.Host } {
+        assert hs_build_hud_library_wgsl("shaders/app_icon.wgsl", "") is .None
+        assert hs_build_hud_library_wgsl("shaders/keycap.wgsl", "") is .None
+        assert hs_build_hud_library_wgsl("pkg/ui/linux/shaders.wgsl.inc", "") is .None
+
+        let .Some(hud_lib) = hs_build_hud_library_wgsl("shaders/hex_hud.wgsl", "") else {
+            assert false
+            return
+        }
+        assert hs_is_complete_hud_wgsl(hud_lib)
+        assert hud_lib.contains("c_rect.w > 26.004 && c_rect.w < 26.26")
+        assert hud_lib.contains("34.0 * wing") && hud_lib.contains("textureLoad(atlas,")
+        assert hud_lib.contains("let cell_max = in.size + ceil(in.frac);")
+        assert hud_lib.contains("if (mat == 49)")
+        // Zero implicit-derivative textureSample or fwidth calls in spliced WGSL.
+        assert !hud_lib.contains("textureSample(") && !hud_lib.contains("fwidth(")
+
+        let .Some(comp_lib) = hs_build_companion_library_wgsl("") else {
+            assert false
+            return
+        }
+        assert comp_lib.contains("fn hex_hud(") && comp_lib.contains("fn hex_keycap(")
+        assert comp_lib.contains("fn hex_mark_glass(") && comp_lib.contains("fn hex_mark_small(")
+        assert comp_lib.contains("fn hex_halo(") && comp_lib.contains("fn hex_burn(")
+        assert !comp_lib.contains("textureSample(") && !comp_lib.contains("fwidth(")
+        for ep in ["fn quad_vs(", "fn quad_fs(", "fn vibrancy_fs(", "fn tri_vs(", "fn tri_fs(", "fn glyph_vs(", "fn glyph_fs(", "fn stroke_vs(", "fn stroke_fs(", "fn image_vs(", "fn image_fs("] {
+            assert hud_lib.contains(ep) && comp_lib.contains(ep)
+        }
+
+        let tmp = std.r#test.TempDir.with_prefix("bh-test-wgsl-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let res = tmp.path()
+        let sh = "${res}/shaders"
+        let onb = "${res}/icons/onboarding"
+        std.sys.Fs.make_dir_all(sh)?
+        std.sys.Fs.make_dir_all(onb)?
+        let base_no_glyph = "struct QuadInst {}\n@fragment\nfn quad_fs() {\n    if (q.kind == 1u) {}\n}\n@fragment\nfn image_fs() {\n    let c = textureSampleLevel(image_tex, image_samp, in.uv, 0.0);\n}\n"
+        let hud_with_glyph = "fn hex_hud() {}\n// === HEX_GLYPH_EXTENSION ===\n@vertex\nfn glyph_vs() {}\n"
+        std.sys.write_text("${sh}/shaders.wgsl.inc", base_no_glyph)?
+        std.sys.write_text("${sh}/hex_hud.wgsl", hud_with_glyph)?
+        std.sys.write_text("${sh}/keycap.wgsl", "// keys\n")?
+        std.sys.write_text("${sh}/app_icon.wgsl", "// icons\n")?
+        std.sys.write_text("${onb}/guide.wgsl", "fn hex_halo() {}\nfn hex_burn() {}\n")?
+        // Rejects broken HUD splice instead of silently returning raw_base.
+        assert hs_build_companion_library_wgsl(res) is .None
+        let base_ok = "${base_no_glyph}@vertex\nfn glyph_vs() {}\nstruct StrokeVOut {}\n"
+        std.sys.write_text("${sh}/shaders.wgsl.inc", base_ok)?
+        let .Some(staged) = hs_build_companion_library_wgsl(res) else {
+            assert false
+            return
+        }
+        assert staged.contains("fn hex_hud(") && staged.contains("hex_keycap(")
+        assert staged.contains("hex_mark_glass(") && staged.contains("fn hex_halo(")
+        let pre = "${res}/prespliced.wgsl"
+        std.sys.write_text(pre, hud_lib)?
+        assert hs_build_hud_library_wgsl(pre, "") == .Some(hud_lib)
+    }
+}
