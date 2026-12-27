@@ -4,12 +4,13 @@
 /// 1.5 s zero-frame stall recovery. Never calls `hex_host.*` directly.
 namespace hex
 
-/// Keep at least the 48 kHz catch-up window (~680 ms), bounded by one HAL ring.
+/// Keep at least a ~1.36 s catch-up window at <= 192 kHz (covering coalesced 500 ms idle sleeps),
+/// bounded by one 262,144-sample HAL ring (64 x 4096).
 @budget(max_heap_allocs: 0)
 priv fn audio_drain_passes(sr: u32) -> u64 {
-    if sr <= 48_000u32 { return 8 }
-    if sr >= 384_000u32 { return 64 }
-    (sr.to_u64() * 8 + 47_999) / 48_000
+    if sr <= 48_000u32 { return 16 }
+    if sr >= 192_000u32 { return 64 }
+    (sr.to_u64() * 16 + 47_999) / 48_000
 }
 
 priv const AUDIO_STALL_WATCHDOG_NS: u64 = 1_500_000_000
@@ -600,6 +601,14 @@ priv fn audio_drain_tick(
     let latest_rms: f32 = 0.0
     provide { Arena } {
         let raw_in: [f32] = std.slice.new<f32>(4096, 0.0)
+        let tmp: [f32] = std.slice.new<f32>(0, 0.0)
+        let tmp_cap: u64 = if ap.sample_rate == 16_000u32 {
+            0
+        } else if ap.sample_rate == 48_000u32 {
+            4096 / 3 + 8
+        } else {
+            (4096 * 16_000) / ap.sample_rate.to_u64() + 32
+        }
         for _pass in 0..audio_drain_passes(ap.sample_rate) {
             let got = host_audio_drain(ap.handle, mut raw_in)
             if got == 0 { break }
@@ -610,25 +619,21 @@ priv fn audio_drain_tick(
                     ap.take.reset()
                 }
             }
-            let est = (got * 16_000) / ap.sample_rate.to_u64() + 32
             ap.scratch_16k.clear()
             if ap.sample_rate == 16_000u32 {
                 for i in 0..got { ap.scratch_16k.push(raw_in[i]) }
-            } else if ap.sample_rate == 48_000u32 {
-                let tmp: [f32] = std.slice.new<f32>(got / 3 + 8, 0.0)
-                let off: u64 = 0
-                while off < got {
-                    let (cin, nw) = ap.dec48.process(raw_in[off..got], mut tmp)
-                    for i in 0..nw { ap.scratch_16k.push(tmp[i]) }
-                    if cin == 0 { break }
-                    off += cin
-                }
             } else {
-                ap.lpf.process_in_place(mut raw_in[0..got])
-                let tmp: [f32] = std.slice.new<f32>(est, 0.0)
+                if tmp.len() == 0 { tmp = std.slice.new<f32>(tmp_cap, 0.0) }
+                if ap.sample_rate != 48_000u32 {
+                    ap.lpf.process_in_place(mut raw_in[0..got])
+                }
                 let off: u64 = 0
                 while off < got {
-                    let (cin, nw) = ap.resamp.process(raw_in[off..got], mut tmp)
+                    let (cin, nw) = if ap.sample_rate == 48_000u32 {
+                        ap.dec48.process(raw_in[off..got], mut tmp)
+                    } else {
+                        ap.resamp.process(raw_in[off..got], mut tmp)
+                    }
                     for i in 0..nw { ap.scratch_16k.push(tmp[i]) }
                     if cin == 0 { break }
                     off += cin

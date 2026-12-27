@@ -338,8 +338,11 @@ test "zero-frame watchdog starts a fresh deadline and drop count after each mic 
     assert audio_watchdog_step(inp) is .Keep
     inp.now_ns += 1
     assert audio_watchdog_step(inp) is .Reopen
+    assert audio_drain_passes(48_000u32) * 4096 >= 48_000
     assert audio_drain_passes(96_000u32) == 2 * audio_drain_passes(48_000u32)
     assert audio_drain_passes(192_000u32) == 4 * audio_drain_passes(48_000u32)
+    assert audio_drain_passes(192_000u32) == 64
+    assert audio_drain_passes(384_000u32) == 64
 }
 
 test "missing or unavailable pinned mic falls back around HFP and never retries the failed UID" {

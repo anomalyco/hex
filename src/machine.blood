@@ -190,18 +190,27 @@ priv struct LiveWaitFlags {
     reveal_now: bool = false
     tight_handoff: bool = false
     ctl_busy: bool = false
+    bg_poll: bool = false
+    mic_open: bool = false
+    has_ui_wake: bool = true
 }
 
 /// Base event-loop poll timeout (ms): `0` on HUD reveal, `1` only during active ASR/cleanup handoff,
-/// `4` for active UI/capture/control, and `64` when idle.
+/// `4` for active UI/capture/control, `64` while an unwoken background poll is active or the host
+/// shell lacks cross-thread UI wake, `500` when idle with a warm mic open (inside the 262,144-sample
+/// HAL ring and 1.5 s stall watchdog), and `1000` when idle with the mic closed.
 @budget(max_heap_allocs: 0)
 priv fn live_base_wait_ms(f: LiveWaitFlags) -> u64 {
     if f.fast {
         if f.reveal_now { 0 } else if f.tight_handoff { 1 } else { 4 }
     } else if f.ctl_busy {
         4
-    } else {
+    } else if f.bg_poll || !f.has_ui_wake {
         64
+    } else if f.mic_open {
+        500
+    } else {
+        1000
     }
 }
 

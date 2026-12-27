@@ -231,7 +231,11 @@ priv fn step_live_drop_transcribe(mut app: LiveRuntime, now_ns: u64)
         app.history.drop_hovering = false
     }
 
-    let (dec_st, dec_job) = host_audio_decode_poll()
+    let (dec_st, dec_job) = if app.drop.phase is .Decoding || app.drop.queue.len() > 0 {
+        host_audio_decode_poll()
+    } else {
+        (0u64, 0u64)
+    }
     if app.drop.phase is .Decoding && dec_job == app.drop.decode_job_id && (dec_st == 2 || dec_st == 3 || dec_st == 4) {
         let name = format_single_line(app.drop.active_name, 36)
         if dec_st != 2 {

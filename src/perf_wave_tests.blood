@@ -715,9 +715,14 @@ test "dictation machine: next_deadline_ns tracks ReleaseTail, Finalizing, and Er
 }
 
 test "event-loop wait: base timeout, deadline ceiling clamp, and paste settle guard" {
-    assert live_base_wait_ms(LiveWaitFlags {}) == 64
-    assert live_base_wait_ms(LiveWaitFlags { ctl_busy: true }) == 4
-    assert live_base_wait_ms(LiveWaitFlags { fast: true }) == 4
+    assert live_base_wait_ms(LiveWaitFlags {}) == 1000
+    assert live_base_wait_ms(LiveWaitFlags { mic_open: true }) == 500
+    assert live_base_wait_ms(LiveWaitFlags { bg_poll: true }) == 64
+    assert live_base_wait_ms(LiveWaitFlags { bg_poll: true, mic_open: true }) == 64
+    assert live_base_wait_ms(LiveWaitFlags { has_ui_wake: false }) == 64
+    assert live_base_wait_ms(LiveWaitFlags { has_ui_wake: false, mic_open: true }) == 64
+    assert live_base_wait_ms(LiveWaitFlags { ctl_busy: true, bg_poll: true, mic_open: true, has_ui_wake: false }) == 4
+    assert live_base_wait_ms(LiveWaitFlags { fast: true, mic_open: true }) == 4
     assert live_base_wait_ms(LiveWaitFlags { fast: true, tight_handoff: true }) == 1
     assert live_base_wait_ms(LiveWaitFlags { fast: true, reveal_now: true, tight_handoff: true }) == 0
 
