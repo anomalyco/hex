@@ -99,10 +99,42 @@ priv fn canonicalize_url_host(raw: str) -> str {
     low
 }
 
+/// Removes a trailing `.app` (ASCII case-insensitive, UTF-8 safe) when a non-empty stem remains.
+priv fn strip_app_bundle_ext(name: str) -> str {
+    let t = name.trim()
+    if t.len() > 4 {
+        let split = t.len() - 4
+        if t.byte(split) == '.'
+            && std.text.ascii_lower(t.byte(split + 1)) == 'a'
+            && std.text.ascii_lower(t.byte(split + 2)) == 'p'
+            && std.text.ascii_lower(t.byte(split + 3)) == 'p'
+        {
+            return t[0..split].clone()
+        }
+    }
+    t.clone()
+}
+
+priv fn dmd_app_matches(raw_entry: str, bundle_hay: str, name_hay: str) -> bool {
+    let trimmed = raw_entry.trim()
+    if trimmed.len() == 0 { return false }
+    let entry_name = std.text.lower(strip_app_bundle_ext(trimmed))
+    if name_hay.len() > 0 && entry_name == name_hay { return true }
+    if bundle_hay.len() == 0 { return false }
+    let needle = std.text.lower(trimmed)
+    if needle == bundle_hay || entry_name == bundle_hay { return true }
+    // When a display name is present, only bundle-ID-shaped entries (containing '.') use
+    // substring matching against bundle_id so short names like "Mail" never match unrelated
+    // bundles such as "ch.protonmail.desktop".
+    if name_hay.len() > 0 && !needle.contains(".") { return false }
+    needle.len() <= bundle_hay.len() && std.text.find_sub_in(bundle_hay, 0, bundle_hay.len(), needle) is .Some
+}
+
 /// Chooses the best mode index: exact canonical host match, then parent-domain suffix
-/// match (hosts starting with '.'), then case-insensitive app substring match, then
-/// the first global mode. Host matches always outrank app matches.
-priv fn match_dictation_mode(modes: [DictationMode], app_name_or_bundle: str, page_url: str) -> Option<u64> {
+/// match (hosts starting with '.'), then app match against `app_bundle` (bundle ID) or
+/// `app_name` (case-insensitive exact match after stripping trailing `.app`), then the
+/// first global mode. Host matches always outrank app matches.
+priv fn match_dictation_mode_with_name(modes: [DictationMode], app_bundle: str, app_name: str, page_url: str) -> Option<u64> {
     let page_host = canonicalize_url_host(page_url)
     if page_host.len() > 0 {
         for mi in 0..modes.len() {
@@ -126,14 +158,12 @@ priv fn match_dictation_mode(modes: [DictationMode], app_name_or_bundle: str, pa
         }
         if best_mi is .Some(mi) { return .Some(mi) }
     }
-    let app_hay = std.text.lower(app_name_or_bundle)
-    if app_hay.len() > 0 {
+    let bundle_hay = std.text.lower(app_bundle.trim())
+    let name_hay = std.text.lower(strip_app_bundle_ext(app_name))
+    if bundle_hay.len() > 0 || name_hay.len() > 0 {
         for mi in 0..modes.len() {
             for ai in 0..modes[mi].apps.len() {
-                let raw_app = modes[mi].apps[ai].trim()
-                if raw_app.len() == 0 { continue }
-                let needle = std.text.lower(raw_app)
-                if needle.len() <= app_hay.len() && std.text.find_sub_in(app_hay, 0, app_hay.len(), needle) is .Some {
+                if dmd_app_matches(modes[mi].apps[ai], bundle_hay, name_hay) {
                     return .Some(mi)
                 }
             }
@@ -143,6 +173,11 @@ priv fn match_dictation_mode(modes: [DictationMode], app_name_or_bundle: str, pa
         if modes[mi].is_global { return .Some(mi) }
     }
     .None
+}
+
+/// Chooses the best mode index when only a single app name or bundle ID is available.
+priv fn match_dictation_mode(modes: [DictationMode], app_name_or_bundle: str, page_url: str) -> Option<u64> {
+    match_dictation_mode_with_name(modes, app_name_or_bundle, "", page_url)
 }
 
 priv fn dmd_escape_field(s: str) -> str {

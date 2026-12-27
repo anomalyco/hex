@@ -139,29 +139,44 @@ priv struct LiveModeEntry {
     style: DictationStyle = DictationStyle.Polished
 }
 
+/// Reads the frontmost app's display name for mode matching when it still matches `target_bundle`.
+priv fn live_target_app_name(app: LiveRuntime, target_bundle: str) -> str needs { hex_host.PasteHost } {
+    if !app.settings.app_modes_enabled || !app.paste_picker.custom_modes { return "" }
+    if target_bundle.len() == 0 || host_frontmost_bundle() == target_bundle {
+        return host_frontmost_app_name()
+    }
+    ""
+}
+
 /// Resolves the active app/URL mode once, including its `DictationStyle`.
-priv fn live_dictation_mode_info(rt: LivePastePickerRuntime, app_bundle: str, page_url: str, app_modes_enabled: bool) -> LiveModeEntry {
+priv fn live_dictation_mode_info(rt: LivePastePickerRuntime, app_bundle: str, app_name: str, page_url: str, app_modes_enabled: bool) -> LiveModeEntry {
     if !app_modes_enabled || !rt.custom_modes { return LiveModeEntry {} }
-    if match_dictation_mode(rt.modes.view_of(), app_bundle, page_url) is .Some(idx) && idx < rt.modes.len() {
+    if match_dictation_mode_with_name(rt.modes.view_of(), app_bundle, app_name, page_url) is .Some(idx) && idx < rt.modes.len() {
         let m = rt.modes[idx]
         return LiveModeEntry { matched: true, cleanup_enabled: m.cleanup_enabled, auto_submit: m.auto_submit, style: m.style }
     }
     LiveModeEntry {}
 }
 
-/// Returns the active app/URL mode's optional transform spec (empty when unset).
-priv fn live_dictation_mode_transform(rt: LivePastePickerRuntime, app_bundle: str, page_url: str, app_modes_enabled: bool) -> str {
+/// Returns the active app/URL mode's optional transform spec (empty when unset, `"none"` when cleared).
+priv fn live_dictation_mode_transform(rt: LivePastePickerRuntime, app_bundle: str, app_name: str, page_url: str, app_modes_enabled: bool) -> str {
     if !app_modes_enabled || !rt.custom_modes { return "" }
-    if match_dictation_mode(rt.modes.view_of(), app_bundle, page_url) is .Some(idx) && idx < rt.modes.len() {
+    if match_dictation_mode_with_name(rt.modes.view_of(), app_bundle, app_name, page_url) is .Some(idx) && idx < rt.modes.len() {
         return rt.modes[idx].transform.clone()
     }
     ""
 }
 
 /// Returns `(matched, cleanup_enabled, auto_submit)` for the active app/URL mode.
-priv fn live_dictation_mode_flags(rt: LivePastePickerRuntime, app_bundle: str, page_url: str, app_modes_enabled: bool) -> (bool, bool, bool) {
-    let mi = live_dictation_mode_info(rt, app_bundle, page_url, app_modes_enabled)
+priv fn live_dictation_mode_flags(rt: LivePastePickerRuntime, app_bundle: str, app_name: str, page_url: str, app_modes_enabled: bool) -> (bool, bool, bool) {
+    let mi = live_dictation_mode_info(rt, app_bundle, app_name, page_url, app_modes_enabled)
     (mi.matched, mi.cleanup_enabled, mi.auto_submit)
+}
+
+priv struct DictationModeTarget {
+    bundle: str = ""
+    name: str = ""
+    url: str = ""
 }
 
 @derive(Copy)
@@ -170,7 +185,7 @@ priv struct DictationModeGate {
     commands: bool = true
 }
 
-priv fn apply_live_dictation_mode_gated(rt: LivePastePickerRuntime, text: str, app_bundle: str, page_url: str, gate: DictationModeGate) -> str {
+priv fn apply_live_dictation_mode_gated(rt: LivePastePickerRuntime, text: str, target: DictationModeTarget, gate: DictationModeGate) -> str {
     let use_modes = gate.modes && rt.custom_modes
     let use_cmds = gate.commands && rt.commands.len() > 0
     if !use_modes && !use_cmds { return text.clone() }
@@ -178,7 +193,7 @@ priv fn apply_live_dictation_mode_gated(rt: LivePastePickerRuntime, text: str, a
     let core = if has_lead_space { text[1..text.len()].clone() } else { text.clone() }
     let styled = core.clone()
     if use_modes {
-        if match_dictation_mode(rt.modes.view_of(), app_bundle, page_url) is .Some(idx) && idx < rt.modes.len() {
+        if match_dictation_mode_with_name(rt.modes.view_of(), target.bundle, target.name, target.url) is .Some(idx) && idx < rt.modes.len() {
             let m = rt.modes[idx]
             if m.replacements.len() > 0 {
                 let replaced = apply_replacements(styled, m.replacements.view_of())

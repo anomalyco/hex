@@ -261,12 +261,13 @@ test "apply_live_dictation_mode_gated applies per-mode replacements and respects
     m.replacements.push(Replacement { find: "foo", replace: "bar", whole_word: true })
     rt.modes.push(m)
     rt.commands.push(PersonalTextCommand { id: "c", trigger: "yo", replacement: "hello there", enabled: true })
-    assert live_dictation_mode_flags(rt, "com.example.chat", "", true) == (true, false, true)
-    assert live_dictation_mode_flags(rt, "com.example.chat", "", false) == (false, true, false)
-    assert apply_live_dictation_mode_gated(rt, "Foo.", "com.example.chat", "", DictationModeGate { modes: true, commands: true }) == "bar"
-    assert apply_live_dictation_mode_gated(rt, "Foo.", "com.example.chat", "", DictationModeGate { modes: false, commands: true }) == "Foo."
-    assert apply_live_dictation_mode_gated(rt, "yo", "com.example.chat", "", DictationModeGate { modes: false, commands: true }) == "hello there"
-    assert apply_live_dictation_mode_gated(rt, "yo", "com.example.chat", "", DictationModeGate { modes: false, commands: false }) == "yo"
+    assert live_dictation_mode_flags(rt, "com.example.chat", "", "", true) == (true, false, true)
+    assert live_dictation_mode_flags(rt, "com.example.chat", "", "", false) == (false, true, false)
+    let chat_tgt = DictationModeTarget { bundle: "com.example.chat" }
+    assert apply_live_dictation_mode_gated(rt, "Foo.", chat_tgt, DictationModeGate { modes: true, commands: true }) == "bar"
+    assert apply_live_dictation_mode_gated(rt, "Foo.", chat_tgt, DictationModeGate { modes: false, commands: true }) == "Foo."
+    assert apply_live_dictation_mode_gated(rt, "yo", chat_tgt, DictationModeGate { modes: false, commands: true }) == "hello there"
+    assert apply_live_dictation_mode_gated(rt, "yo", chat_tgt, DictationModeGate { modes: false, commands: false }) == "yo"
 }
 
 test "match_dictation_mode picks longest parent-domain suffix" {

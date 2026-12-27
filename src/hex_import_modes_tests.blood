@@ -1,0 +1,468 @@
+/// Unit and live-apply tests for importing Hex 3 dictation modes, mode-scoped replacements,
+/// built-in transformations, `dictation_hotkey`, `shortcut_mode`, and `paste_last_hotkey` (#4525).
+namespace hex
+
+test "hex import parses modes without leaking mode replacements or vocabulary globally" {
+    let raw = r#"{
+        "release_microphone_while_idle": true,
+        "vocabulary": ["OpenCode"],
+        "dictation_processing": {
+            "default_mode": {
+                "name": "Global",
+                "replacements": [{"matched_phrase": "hex three", "output": "Hex 3"}],
+                "vocabulary": [{"term": "BloodHex", "sounds_like": ["blood hacks"]}],
+                "transformations": ["no-trailing-punctuation"],
+                "post_processing": {"enabled": false, "prompt": "unused"},
+                "speech": null,
+                "neutral_voice": false,
+                "prompt_rewrite": false
+            },
+            "modes": [
+                {
+                    "name": "Chat",
+                    "applications": ["Slack", "com.tinyspeck.slackmacgap", "slack", "  "],
+                    "browser_hosts": ["https://www.Discord.com/channels", "discord.com", "*.slack.com", ""],
+                    "replacements": [{"matched_phrase": "okay", "output": "ok"}, {"output": "brb", "matched_phrase": "be right back"}],
+                    "vocabulary": [{"term": "ChatOnly", "sounds_like": ["chat only"]}],
+                    "transformations": ["lowercase", "no-trailing-punctuation", "lowercase"],
+                    "post_processing": {"enabled": false}
+                }
+            ]
+        }
+    }"#
+    let p = parse_hex_settings_json(raw)
+    assert p.keep_mic_open == .Some(false)
+    assert p.default_transform == .Some("no-trailing-punctuation")
+    assert p.skipped.len() == 0
+
+    // Global replacements contain default_mode + top-level vocab, never Chat's scoped rules.
+    let saw_global_rep = false
+    let saw_global_vocab = false
+    let saw_top_vocab = false
+    for r in p.replacements {
+        assert r.find != "okay"
+        assert r.find != "be right back"
+        assert r.find != "chatonly"
+        assert r.find != "chat only"
+        if r.find == "hex three" && r.replace == "Hex 3" { saw_global_rep = true }
+        if r.find == "blood hacks" && r.replace == "BloodHex" { saw_global_vocab = true }
+        if r.find == "opencode" && r.replace == "OpenCode" { saw_top_vocab = true }
+    }
+    assert saw_global_rep && saw_global_vocab && saw_top_vocab
+
+    assert p.modes.len() == 1
+    let m = p.modes[0]
+    assert m.name == "Chat" && !m.is_global && m.id.starts_with("hex3-")
+    assert m.apps.len() == 2 && m.apps[0] == "Slack" && m.apps[1] == "com.tinyspeck.slackmacgap"
+    assert m.hosts.len() == 2 && m.hosts[0] == "discord.com" && m.hosts[1] == ".slack.com"
+    assert m.transform == "lowercase,no-trailing-punctuation"
+    let saw_ok = false
+    let saw_brb = false
+    let saw_chat_vocab = false
+    for r in m.replacements {
+        if r.find == "okay" && r.replace == "ok" { saw_ok = true }
+        if r.find == "be right back" && r.replace == "brb" { saw_brb = true }
+        if r.find == "chat only" && r.replace == "ChatOnly" { saw_chat_vocab = true }
+    }
+    assert saw_ok && saw_brb && saw_chat_vocab
+}
+
+test "hex import handles non-ASCII mode names/domains, malformed fields, and reports skipped items" {
+    let long_name = std.text.repeat("日", 60)
+    let raw = "{\"dictation_processing\":{\"modes\":["
+    raw.push("{\"post_processing\":{\"enabled\":true},\"speech\":{\"model\":\"parakeet\",\"language\":\"ja\"},\"neutral_voice\":true,\"prompt_rewrite\":true,\"transformations\":[\"spongebob-case\",\"custom-ts\",123],\"browser_hosts\":[\"münchen.example\",\"bad host with space\",\"ftp://nope.example\"],\"unknown_field\":{\"matched_phrase\":\"leak\",\"output\":\"no\"},\"name\":\"チャット\"},")
+    raw.push("{\"name\":\"聊天\",\"applications\":[\"WeChat\"]},")
+    raw.push("{\"name\":\"${long_name}\",\"applications\":[\"Notes\"]},")
+    raw.push("{\"name\":\"   \",\"applications\":[\"Ignored\"]},")
+    raw.push("\"not-an-object\",")
+    raw.push("{\"name\":\"チャット\",\"applications\":[\"Dup\"]}")
+    raw.push("]}}")
+
+    let p = parse_hex_settings_json(raw)
+    assert p.replacements.len() == 0
+    assert p.modes.len() == 3
+    assert p.modes[0].name == "チャット"
+    assert p.modes[1].name == "聊天"
+    assert p.modes[0].id != p.modes[1].id
+    assert p.modes[0].transform == "spongebob-case"
+    assert p.modes[0].hosts.len() == 1 && p.modes[0].hosts[0] == "münchen.example"
+    assert p.modes[2].name.len() <= HIMP_MAX_MODE_NAME_BYTES
+    assert p.modes[2].name.is_char_boundary(p.modes[2].name.len())
+
+    // Deterministic ASCII IDs and lossless TSV round-trip.
+    for m in p.modes {
+        for i in 0..m.id.len() { assert m.id.byte(i) < 0x80u8 }
+    }
+    let rt = parse_dictation_modes(serialize_dictation_modes(p.modes.view_of()))
+    assert rt.len() == 3 && rt[0].name == "チャット" && rt[0].hosts[0] == "münchen.example" && rt[0].transform == "spongebob-case"
+
+    assert p.skipped.contains("mode 'チャット': post_processing")
+    assert p.skipped.contains("mode 'チャット': speech")
+    assert p.skipped.contains("mode 'チャット': neutral_voice")
+    assert p.skipped.contains("mode 'チャット': prompt_rewrite")
+    assert p.skipped.contains("mode 'チャット': transformation 'custom-ts'")
+    assert p.skipped.contains("mode 'チャット': site 'bad host with space'")
+    assert p.skipped.contains("mode 'チャット': site 'ftp://nope.example'")
+    assert p.skipped.contains("unnamed mode")
+    assert p.skipped.contains("malformed mode entry")
+
+    let note = himp_format_skipped(p.skipped.view_of(), 2)
+    assert note.ends_with(", and 7 more")
+
+    // Non-object dictation_processing and non-array modes are skipped cleanly.
+    let bad_dp = parse_hex_settings_json(r#"{"dictation_processing":"oops"}"#)
+    assert bad_dp.modes.len() == 0 && bad_dp.skipped.contains("dictation_processing")
+    let bad_ms = parse_hex_settings_json(r#"{"dictation_processing":{"modes":{}}}"#)
+    assert bad_ms.modes.len() == 0 && bad_ms.skipped.contains("dictation_processing.modes")
+}
+
+test "hex import maps dictation_hotkey, shortcut_mode variants, legacy shape, and paste_last_hotkey" {
+    // Left Control with Hex 3 defaults (hold + double_tap_lock=true => HoldOrDoubleTap).
+    let lc_def = parse_hex_settings_json(r#"{"dictation_hotkey":{"keys":[{"modifier":"control","side":"left"}]}}"#)
+    assert lc_def.hotkey == HotkeyBinding.from_preset("custom:auto:lctrl")
+    assert lc_def.skipped.len() == 0
+
+    // Hold-only (double_tap_lock: false), including when double_tap_only is true.
+    let lc_hold = parse_hex_settings_json(r#"{"dictation_hotkey":{"keys":[{"modifier":"control","side":"left"}]},"shortcut_mode":"hold","double_tap_lock":false,"double_tap_only":true}"#)
+    assert lc_hold.hotkey == HotkeyBinding.from_preset("custom:lctrl")
+
+    // Toggle => Tap (ignores double_tap_lock/only).
+    let lc_tap = parse_hex_settings_json(r#"{"dictation_hotkey":{"keys":[{"modifier":"control","side":"left"}]},"shortcut_mode":"toggle","double_tap_lock":false}"#)
+    assert lc_tap.hotkey == HotkeyBinding.from_preset("custom:tap:lctrl")
+
+    // Double-tap only => DoubleTap.
+    let lc_2x = parse_hex_settings_json(r#"{"dictation_hotkey":{"keys":[{"modifier":"control","side":"left"}]},"shortcut_mode":"hold","double_tap_lock":true,"double_tap_only":true}"#)
+    assert lc_2x.hotkey == HotkeyBinding.from_preset("custom:2x:lctrl")
+
+    // Right Option and Both Options (left + right in either order).
+    let ropt = parse_hex_settings_json(r#"{"dictation_hotkey":{"keys":[{"modifier":"option","side":"right"}]},"double_tap_lock":false}"#)
+    assert ropt.hotkey == HotkeyBinding.from_preset("right-option")
+    let bopt = parse_hex_settings_json(r#"{"dictation_hotkey":{"keys":[{"modifier":"option","side":"right"},{"modifier":"option","side":"left"}]},"double_tap_lock":false}"#)
+    assert bopt.hotkey == HotkeyBinding.from_preset("both-options")
+
+    // Bare Fn clamps to Hold even when Hex 3 had toggle.
+    let fn_hk = parse_hex_settings_json(r#"{"dictation_hotkey":{"keys":[{"modifier":"fn"}]},"shortcut_mode":"toggle"}"#)
+    assert fn_hk.hotkey == .Some(HotkeyBinding.fn_hold())
+
+    // F13, F19, Mic (by macOS keycode and by label), and chords (including code 0 'A' and Linux/Windows label-only).
+    let f13 = parse_hex_settings_json(r#"{"dictation_hotkey":{"keys":[{"code":105,"label":"F13"}]},"double_tap_lock":false}"#)
+    assert f13.hotkey == HotkeyBinding.from_preset("custom:F13")
+    let f19 = parse_hex_settings_json(r#"{"dictation_hotkey":{"keys":[{"code":80,"label":"F19"}]},"shortcut_mode":"toggle"}"#)
+    assert f19.hotkey == HotkeyBinding.from_preset("custom:tap:Key80")
+    let mic = parse_hex_settings_json(r#"{"dictation_hotkey":{"keys":[{"code":176,"label":"Mic"}]},"shortcut_mode":"toggle"}"#)
+    assert mic.hotkey == HotkeyBinding.from_preset("custom:tap:Key176")
+    let mic_lbl = parse_hex_settings_json(r#"{"dictation_hotkey":{"keys":[{"code":0,"label":"Mic"}]},"double_tap_lock":false}"#)
+    assert mic_lbl.hotkey == HotkeyBinding.from_preset("custom:Key176")
+    let chord = parse_hex_settings_json(r#"{"dictation_hotkey":{"keys":[{"modifier":"control","side":"any"},{"modifier":"option"},{"code":49,"label":"Space"}]},"double_tap_lock":false}"#)
+    assert chord.hotkey == HotkeyBinding.from_preset("custom:ctrl+opt+Space")
+    let cmd_a = parse_hex_settings_json(r#"{"dictation_hotkey":{"keys":[{"modifier":"command","side":"any"},{"code":0,"label":"A"}]},"double_tap_lock":false}"#)
+    assert cmd_a.hotkey == HotkeyBinding.from_preset("custom:cmd+A")
+    let lbl_space = parse_hex_settings_json(r#"{"dictation_hotkey":{"keys":[{"modifier":"option","side":"any"},{"code":0,"label":"Space"}]},"double_tap_lock":false}"#)
+    assert lbl_space.hotkey == HotkeyBinding.from_preset("custom:opt+Space")
+
+    // Legacy `{ modifiers, key }` shape (with string, bool, and null sides).
+    let leg = parse_hex_settings_json(r#"{"dictation_hotkey":{"modifiers":{"option":"right","control":false,"shift":null,"command":null,"function":false},"key":null},"double_tap_lock":false}"#)
+    assert leg.hotkey == HotkeyBinding.from_preset("right-option")
+    let leg_chord = parse_hex_settings_json(r#"{"dictation_hotkey":{"modifiers":{"command":true,"shift":"either"},"key":{"code":49,"label":"Space"}},"double_tap_lock":false}"#)
+    assert leg_chord.hotkey == HotkeyBinding.from_preset("custom:shift+cmd+Space")
+
+    // paste_last_hotkey: bound, null (disabled), modifier-only (skipped), absent.
+    let pl_on = parse_hex_settings_json(r#"{"paste_last_hotkey":{"keys":[{"modifier":"control","side":"any"},{"modifier":"shift","side":"any"},{"code":9,"label":"V"}]}}"#)
+    assert pl_on.paste_last_hotkey == .Bound(HotkeyBinding.from_preset("custom:tap:ctrl+shift+V") ?? HotkeyBinding {})
+    let pl_off = parse_hex_settings_json(r#"{"paste_last_hotkey":null}"#)
+    assert pl_off.paste_last_hotkey is .Disabled && pl_off.skipped.len() == 0
+    let pl_mod = parse_hex_settings_json(r#"{"paste_last_hotkey":{"keys":[{"modifier":"option","side":"right"}]}}"#)
+    assert pl_mod.paste_last_hotkey is .Absent && pl_mod.skipped.contains("paste_last_hotkey")
+    assert lc_def.paste_last_hotkey is .Absent
+
+    // shortcut_mode alone sets hotkey_mode_only.
+    let mode_only = parse_hex_settings_json(r#"{"shortcut_mode":"toggle"}"#)
+    assert mode_only.hotkey is .None && mode_only.hotkey_mode_only == .Some(.Tap)
+}
+
+test "hex import skips invalid or unsupported dictation_hotkey bindings cleanly" {
+    let cases: Vec<str> = [
+        r#"{"dictation_hotkey":{"keys":[]}}"#,
+        r#"{"dictation_hotkey":{"keys":[{"code":32770,"label":"Mouse 3"}]}}"#,
+        r#"{"dictation_hotkey":{"keys":[{"code":0,"label":"A"}]}}"#,
+        r#"{"dictation_hotkey":{"keys":[{"code":10,"label":"§"}]}}"#,
+        r#"{"dictation_hotkey":{"keys":[{"code":53,"label":"Escape"}]}}"#,
+        r#"{"dictation_hotkey":{"keys":[{"code":68,"label":""}]}}"#,
+        r#"{"dictation_hotkey":{"keys":[{"code":0,"label":"Caps Lock"}]}}"#,
+        r#"{"dictation_hotkey":{"keys":[{"code":0,"label":""}]}}"#,
+        r#"{"dictation_hotkey":{"keys":[{"code":-1,"label":"F13"}]}}"#,
+        r#"{"dictation_hotkey":{"keys":[{"modifier":"control","side":"left"},{"modifier":"control","side":"left"}]}}"#,
+        r#"{"dictation_hotkey":{"keys":[{"modifier":"control","side":"any"},{"modifier":"control","side":"left"}]}}"#,
+        r#"{"dictation_hotkey":{"keys":[{"modifier":"fn","side":"left"}]}}"#,
+        r#"{"dictation_hotkey":{"keys":[{"modifier":"hyper"}]}}"#,
+        r#"{"dictation_hotkey":{"keys":[{"code":105,"label":"F13"},{"code":107,"label":"F14"}]}}"#,
+        r#"{"dictation_hotkey":{}}"#,
+        r#"{"dictation_hotkey":null}"#,
+        r#"{"dictation_hotkey":"control+space"}"#,
+    ]
+    for raw in cases {
+        let p = parse_hex_settings_json(raw)
+        assert p.hotkey is .None
+        assert p.hotkey_mode_only is .None
+        assert p.skipped.contains("dictation_hotkey")
+    }
+
+    // Invalid dictation_hotkey + valid shortcut_mode must not silently mutate the existing hotkey.
+    let bad_with_mode = parse_hex_settings_json(r#"{"dictation_hotkey":{"keys":[{"code":32770,"label":"Mouse 3"}]},"shortcut_mode":"toggle"}"#)
+    assert bad_with_mode.hotkey is .None && bad_with_mode.hotkey_mode_only is .None
+
+    // Invalid shortcut_mode is reported; nested dictation_hotkey is ignored.
+    let bad_sm = parse_hex_settings_json(r#"{"shortcut_mode":"sideways"}"#)
+    assert bad_sm.hotkey is .None && bad_sm.hotkey_mode_only is .None && bad_sm.skipped.contains("shortcut_mode")
+    let nested = parse_hex_settings_json(r#"{"other":{"dictation_hotkey":{"keys":[{"modifier":"control","side":"left"}]},"shortcut_mode":"toggle"}}"#)
+    assert nested.hotkey is .None && nested.hotkey_mode_only is .None && nested.skipped.len() == 0
+}
+
+test "hex import persists and applies modes and hotkeys live, idempotently, and read-only" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-himp-modes-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        let hex_dir = shared_hex_data_dir(home)
+        std.sys.Fs.make_dir_all(hex_dir)?
+
+        let sbody = r#"{
+            "release_microphone_while_idle": true,
+            "history_retention": "week",
+            "dictation_hotkey": {"keys": [{"modifier": "control", "side": "left"}]},
+            "shortcut_mode": "hold",
+            "double_tap_lock": false,
+            "paste_last_hotkey": null,
+            "vocabulary": ["OpenCode"],
+            "dictation_processing": {
+                "default_mode": {"name": "Global", "replacements": []},
+                "modes": [
+                    {
+                        "name": "Chat",
+                        "applications": ["com.tinyspeck.slackmacgap"],
+                        "browser_hosts": ["discord.com"],
+                        "replacements": [{"matched_phrase": "okay", "output": "ok"}],
+                        "transformations": ["lowercase", "no-trailing-punctuation", "my-script"]
+                    },
+                    {
+                        "name": "Existing",
+                        "applications": ["ShouldNotClobber"],
+                        "transformations": ["lowercase"]
+                    }
+                ]
+            }
+        }"#
+        std.sys.write_text("${hex_dir}/settings.json", sbody)?
+
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        // Seed a user-created mode named "existing" (different case) to confirm no clobbering.
+        let seeded: Vec<DictationMode> = [
+            DictationMode { id: "global", name: "Global", is_global: true },
+            DictationMode { id: "user-1", name: "existing", apps: ["KeepMe"], style: .Notes },
+        ]
+        history_set_setting(mut db, "dictation_modes", serialize_dictation_modes(seeded.view_of()))?
+
+        let app = lapi_new_live_app(mut db, home)
+        let evs: Vec<Event> = []
+        apply_history_action(mut app, .ImportFromHex, 0, mut db, mut evs)
+
+        // Modes persisted + synced live without clobbering Global or user-created "existing".
+        assert app.paste_picker.custom_modes
+        assert app.paste_picker.modes.len() == 3 && app.history.modes.modes.len() == 3
+        assert app.paste_picker.modes[0].is_global
+        assert app.paste_picker.modes[1].id == "user-1" && app.paste_picker.modes[1].apps[0] == "KeepMe"
+        assert app.paste_picker.modes[2].name == "Chat"
+        assert live_dictation_mode_transform(app.paste_picker, "com.tinyspeck.slackmacgap", "Slack", "", true) == "lowercase,no-trailing-punctuation"
+        assert live_dictation_mode_transform(app.paste_picker, "com.apple.Safari", "Safari", "https://discord.com/app", true) == "lowercase,no-trailing-punctuation"
+        assert live_dictation_mode_transform(app.paste_picker, "com.apple.TextEdit", "TextEdit", "", true) == ""
+
+        // Mode-scoped replacement applies in Slack, not in TextEdit or global rules.
+        let gate = DictationModeGate { modes: true, commands: false }
+        assert apply_live_dictation_mode_gated(app.paste_picker, "okay sure", DictationModeTarget { bundle: "com.tinyspeck.slackmacgap", name: "Slack" }, gate) == "ok sure"
+        assert apply_live_dictation_mode_gated(app.paste_picker, "okay sure", DictationModeTarget { bundle: "com.apple.TextEdit", name: "TextEdit" }, gate) == "okay sure"
+        for r in app.history.rules { assert r.find != "okay" }
+
+        // Left Control hotkey and disabled paste_last_hotkey applied live + persisted.
+        assert history_get_setting(mut db, "hotkey")? == .Some("custom:lctrl")
+        assert app.settings.binding == (HotkeyBinding.from_preset("custom:lctrl") ?? HotkeyBinding {})
+        assert app.settings.matcher.step(.ModifiersChanged { mask: MOD_R_CTRL, t_ns: 10 }, false) is .None
+        assert app.settings.matcher.step(.ModifiersChanged { mask: MOD_L_CTRL, t_ns: 20 }, false) is .Start { .. }
+        assert history_get_setting(mut db, "paste_last_hotkey")? == .Some("none")
+        assert app.settings.paste_last_binding is .None
+
+        // Retention never-tighten invariant remains intact; note includes mode + skipped item.
+        assert app.settings.retention is .Forever && history_get_setting(mut db, "history_retention")? is .None
+        assert app.history.status_note.contains("1 mode")
+        assert app.history.status_note.contains("Skipped unsupported: mode 'Chat': transformation 'my-script'.")
+
+        // Idempotent re-import adds 0 modes and 0 replacements.
+        let reload = false
+        let rep = ctl_import_hex(mut app, false, mut db, mut reload)
+        assert rep == "ok imported replacements=2 transcripts=0 skipped=0\n"
+        assert app.paste_picker.modes.len() == 3
+
+        // Invalid hotkey import leaves existing Left Control binding intact; mode-only updates mode.
+        let bad_prev = parse_hex_settings_json(r#"{"dictation_hotkey":{"keys":[{"code":32770,"label":"Mouse 3"}]}}"#)
+        let bad_app = apply_hex_import_preview(bad_prev, mut db)?
+        assert bad_app.hotkey is .None && bad_app.settings_applied == 0
+        let _ = sync_live_hex_import_preview(mut app, bad_prev, bad_app, mut db)
+        assert history_get_setting(mut db, "hotkey")? == .Some("custom:lctrl")
+        assert app.settings.binding.slug() == "custom:lctrl"
+
+        let mo_prev = parse_hex_settings_json(r#"{"shortcut_mode":"toggle"}"#)
+        let mo_app = apply_hex_import_preview(mo_prev, mut db)?
+        let _ = sync_live_hex_import_preview(mut app, mo_prev, mo_app, mut db)
+        assert history_get_setting(mut db, "hotkey")? == .Some("custom:tap:lctrl")
+        assert app.settings.binding.slug() == "custom:tap:lctrl"
+
+        // CLI --import-hex also imports modes + hotkey into a fresh DB (preserving Global).
+        let cli_db_path = "${home}/cli.sqlite"
+        assert cmd_import_hex(cli_db_path, home, .Some(hex_dir.clone())) == 0u8
+        let cli_db = history_open(cli_db_path)?
+        defer { bsqlite.Database.close(move cli_db) }
+        assert history_get_setting(mut cli_db, "hotkey")? == .Some("custom:lctrl")
+        let cli_modes = parse_dictation_modes(history_get_setting(mut cli_db, "dictation_modes")? ?? "")
+        assert cli_modes.len() == 3 && cli_modes[0].is_global && cli_modes[1].name == "Chat" && cli_modes[2].name == "Existing"
+
+        // Source Hex 3 directory remains strictly read-only.
+        assert std.sys.Fs.list(hex_dir)?.len() == 1
+        assert std.sys.Fs.read_text("${hex_dir}/settings.json")? == sbody
+    }
+}
+
+test "hex import strips .app and matches app display names without substring false positives" {
+    assert strip_app_bundle_ext("Visual Studio Code.app") == "Visual Studio Code"
+    assert strip_app_bundle_ext("  Foo.APP  ") == "Foo"
+    assert strip_app_bundle_ext("日本語.App") == "日本語"
+    assert strip_app_bundle_ext("日本語") == "日本語"
+    assert strip_app_bundle_ext(".app") == ".app"
+
+    let raw = r#"{
+        "dictation_processing": {
+            "modes": [
+                {"name": "Messages", "applications": ["Messages"]},
+                {"name": "Code", "applications": ["Visual Studio Code.app", "visual studio code"]},
+                {"name": "Mail", "applications": ["Mail"]}
+            ]
+        }
+    }"#
+    let p = parse_hex_settings_json(raw)
+    assert p.modes.len() == 3
+    assert p.modes[1].apps.len() == 1 && p.modes[1].apps[0] == "Visual Studio Code"
+
+    let modes: Vec<DictationMode> = [DictationMode { id: "global", name: "Global", is_global: true }]
+    for m in p.modes { modes.push(m.clone()) }
+    // Also verify unstripped ".app" entries already stored in TSV still match.
+    modes[2].apps = ["Visual Studio Code.app"]
+
+    assert match_dictation_mode_with_name(modes.view_of(), "com.apple.MobileSMS", "Messages", "") == .Some(1u64)
+    assert match_dictation_mode_with_name(modes.view_of(), "com.microsoft.VSCode", "Visual Studio Code", "") == .Some(2u64)
+    assert match_dictation_mode_with_name(modes.view_of(), "com.apple.mail", "Mail", "") == .Some(3u64)
+    // "Mail" must not falsely match "Proton Mail" or its "ch.protonmail.desktop" bundle ID.
+    assert match_dictation_mode_with_name(modes.view_of(), "ch.protonmail.desktop", "Proton Mail", "") == .Some(0u64)
+    // Bundle-ID entries containing '.' still match bundle_id when a display name is present.
+    let bid_modes: Vec<DictationMode> = [
+        DictationMode { id: "global", name: "Global", is_global: true },
+        DictationMode { id: "pm", name: "Proton", apps: ["ch.protonmail.desktop"] },
+        DictationMode { id: "ex", name: "Example", apps: ["com.example.app"] },
+    ]
+    assert match_dictation_mode_with_name(bid_modes.view_of(), "ch.protonmail.desktop", "Proton Mail", "") == .Some(1u64)
+    assert match_dictation_mode_with_name(bid_modes.view_of(), "com.example.other", "Other", "") == .Some(0u64)
+    assert match_dictation_mode_with_name(bid_modes.view_of(), "com.example.app", "Example", "") == .Some(2u64)
+}
+
+test "hex import empty or skipped-only mode transformations do not inherit global transform" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-himp-tx-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let raw = r#"{
+            "dictation_processing": {
+                "default_mode": {
+                    "name": "Global",
+                    "transformations": ["lowercase"],
+                    "replacements": [{"matched_phrase": "um", "output": ""}]
+                },
+                "modes": [
+                    {
+                        "name": "Mail",
+                        "applications": ["Mail"],
+                        "transformations": [],
+                        "replacements": [{"matched_phrase": "uh", "output": ""}]
+                    },
+                    {
+                        "name": "Notes",
+                        "applications": ["Notes"],
+                        "transformations": ["custom-only-script"]
+                    }
+                ]
+            }
+        }"#
+        let prev = parse_hex_settings_json(raw)
+        assert prev.default_transform == .Some("lowercase")
+        assert prev.modes.len() == 2
+        assert prev.modes[0].transform == "none"
+        assert prev.modes[1].transform == "none"
+        assert prev.skipped.contains("mode 'Notes': transformation 'custom-only-script'")
+        assert parse_transform_chain("none").len() == 0
+
+        // Empty-output deletion rules are preserved in both default_mode and scoped modes.
+        assert prev.replacements.len() == 1 && prev.replacements[0].find == "um" && prev.replacements[0].replace == ""
+        assert prev.modes[0].replacements.len() == 1 && prev.modes[0].replacements[0].find == "uh" && prev.modes[0].replacements[0].replace == ""
+
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        app.settings.app_modes_enabled = true
+        let applied = apply_hex_import_preview(prev, mut db)?
+        let _ = sync_live_hex_import_preview(mut app, prev, applied, mut db)
+
+        // TSV round-trip retains "none" and empty-output deletion rules.
+        let rt_modes = parse_dictation_modes(history_get_setting(mut db, "dictation_modes")? ?? "")
+        assert rt_modes.len() == 3 && rt_modes[1].transform == "none" && rt_modes[2].transform == "none"
+        assert rt_modes[1].replacements.len() == 1 && rt_modes[1].replacements[0].replace == ""
+        let rt_reps = parse_replacements_setting(history_get_setting(mut db, "replacements")? ?? "")
+        assert rt_reps.len() == 1 && rt_reps[0].find == "um" && rt_reps[0].replace == ""
+        assert normalize_whitespace(apply_replacements("hello um world", rt_reps.view_of())) == "hello world"
+        let gate = DictationModeGate { modes: true, commands: false }
+        let mail_tgt = DictationModeTarget { bundle: "com.apple.mail", name: "Mail" }
+        assert apply_live_dictation_mode_gated(app.paste_picker, "hello uh world", mail_tgt, gate) == "hello world"
+
+        // Mail and Notes leave "Hello World." untouched; unmatched apps (including Proton Mail) lowercase it.
+        assert apply_live_script_transform(app, "Hello World.", mail_tgt) == "Hello World."
+        assert apply_live_script_transform(app, "Hello World.", DictationModeTarget { bundle: "com.apple.Notes", name: "Notes" }) == "Hello World."
+        assert apply_live_script_transform(app, "Hello World.", DictationModeTarget { bundle: "ch.protonmail.desktop", name: "Proton Mail" }) == "hello world."
+        assert apply_live_script_transform(app, "Hello World.", DictationModeTarget { bundle: "com.apple.TextEdit", name: "TextEdit" }) == "hello world."
+    }
+}
+
+test "hex import maps delete/backspace and preserves macOS physical keycode 0" {
+    assert himp_key_code_from_label("Backspace") == .Some(51u16)
+    assert himp_key_code_from_label("Delete") == .Some(117u16)
+    assert himp_key_code_from_label("Forward Delete") == .Some(117u16)
+    assert himp_key_code_from_label("forwarddelete") == .Some(117u16)
+
+    // macOS keeps physical kVK_ANSI_A (0) for single-char keycaps (e.g. AZERTY Q, Cyrillic Ф),
+    // while still resolving multi-char named sentinels and rejecting empty/unknown labels.
+    assert himp_resolve_hotkey_key_for(0u16, "A", true) == .Some(0u16)
+    assert himp_resolve_hotkey_key_for(0u16, "Q", true) == .Some(0u16)
+    assert himp_resolve_hotkey_key_for(0u16, "Ф", true) == .Some(0u16)
+    assert himp_resolve_hotkey_key_for(0u16, "Delete", true) == .Some(117u16)
+    assert himp_resolve_hotkey_key_for(0u16, "Backspace", true) == .Some(51u16)
+    assert himp_resolve_hotkey_key_for(0u16, "Space", true) == .Some(49u16)
+    assert himp_resolve_hotkey_key_for(0u16, "Caps Lock", true) is .None
+    assert himp_resolve_hotkey_key_for(0u16, "", true) is .None
+
+    // Windows/Linux resolve code 0 by label.
+    assert himp_resolve_hotkey_key_for(0u16, "A", false) == .Some(0u16)
+    assert himp_resolve_hotkey_key_for(0u16, "Q", false) == .Some(12u16)
+    assert himp_resolve_hotkey_key_for(0u16, "Ф", false) is .None
+    assert himp_resolve_hotkey_key_for(0u16, "Delete", false) == .Some(117u16)
+    assert himp_resolve_hotkey_key_for(0u16, "Backspace", false) == .Some(51u16)
+
+    // Full JSON chord import for Opt+Delete (117) and Opt+Backspace (51).
+    let opt_del = parse_hex_settings_json(r#"{"dictation_hotkey":{"keys":[{"modifier":"option","side":"any"},{"code":0,"label":"Delete"}]},"double_tap_lock":false}"#)
+    assert opt_del.hotkey == HotkeyBinding.from_preset("custom:opt+Key117")
+    let opt_bs = parse_hex_settings_json(r#"{"dictation_hotkey":{"keys":[{"modifier":"option","side":"any"},{"code":0,"label":"Backspace"}]},"double_tap_lock":false}"#)
+    assert opt_bs.hotkey == HotkeyBinding.from_preset("custom:opt+Key51")
+}

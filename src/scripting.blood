@@ -697,17 +697,17 @@ priv fn scripting_match_command(rt: ScriptingRuntime, phrase: str, ctx: ScriptCo
 
 /// Live dictation pipeline hook: selects the active mode's `transform`, falling back to
 /// `app.settings.dictation_transform`, and applies it after replacements/cleanup.
-priv fn apply_live_script_transform(app: LiveRuntime, text: str, target_bundle: str, page_url: str) -> str
+priv fn apply_live_script_transform(app: LiveRuntime, text: str, target: DictationModeTarget) -> str
     needs { hex_host.StatusHost, std.sys.Stdio }
 {
-    let mode_tx = live_dictation_mode_transform(app.paste_picker, target_bundle, page_url, app.settings.app_modes_enabled)
+    let mode_tx = live_dictation_mode_transform(app.paste_picker, target.bundle, target.name, target.url, app.settings.app_modes_enabled)
     let spec = if mode_tx.len() > 0 { mode_tx } else { app.settings.dictation_transform.clone() }
-    if spec.len() == 0 { return text.clone() }
+    if spec.len() == 0 || spec == "none" || spec == "off" { return text.clone() }
     let ctx = ScriptContext {
         source: "dictation",
-        application: target_bundle.clone(),
-        browser_host: canonicalize_url_host(page_url),
-        browser_url: page_url.clone(),
+        application: target.bundle.clone(),
+        browser_host: canonicalize_url_host(target.url),
+        browser_url: target.url.clone(),
     }
     let has_lead = text.len() > 0 && text.byte(0) == ' '
     let core = if has_lead { text[1..text.len()].clone() } else { text.clone() }

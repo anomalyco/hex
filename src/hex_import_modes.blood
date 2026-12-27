@@ -1,0 +1,710 @@
+/// Read-only Hex 3 `settings.json` conversion helpers for `dictation_processing` (modes,
+/// mode-scoped replacements/vocabulary, built-in transformations), `dictation_hotkey`
+/// (+ `shortcut_mode` / `double_tap_lock` / `double_tap_only`), and `paste_last_hotkey`.
+namespace hex
+
+priv const HIMP_BIT_DICTATION_PROCESSING: u32 = 65536u32
+priv const HIMP_BIT_DICTATION_HOTKEY: u32 = 131072u32
+priv const HIMP_BIT_SHORTCUT_MODE: u32 = 262144u32
+priv const HIMP_BIT_DOUBLE_TAP_LOCK: u32 = 524288u32
+priv const HIMP_BIT_DOUBLE_TAP_ONLY: u32 = 1048576u32
+priv const HIMP_BIT_PASTE_LAST_HOTKEY: u32 = 2097152u32
+
+priv const HIMP_MAX_MODE_NAME_BYTES: u64 = 128
+priv const HIMP_MAX_SKIPPED_ITEMS: u64 = 32
+priv const HIMP_MAX_SKIPPED_NOTE: u64 = 6
+priv const HIMP_FNV1A_OFFSET: u64 = 0xcbf29ce484222325u64
+
+@derive(Copy, Eq, Show)
+priv enum HexImportedOptionalHotkey {
+    Absent
+    Disabled
+    Bound(HotkeyBinding)
+}
+
+priv fn himp_push_skipped(mut out: Vec<str>, item: str) {
+    if item.len() == 0 || out.len() >= HIMP_MAX_SKIPPED_ITEMS { return }
+    for ex in out { if ex == item { return } }
+    out.push(item.clone())
+}
+
+/// Formats skipped-item labels for compact UI/CLI reporting, truncating past `max_show`.
+priv fn himp_format_skipped(items: [str], max_show: u64) -> str {
+    if items.len() == 0 { return "" }
+    let shown = std.num.min<u64>(items.len(), max_show)
+    let parts: Vec<str> = []
+    for i in 0..shown { parts.push(items[i].clone()) }
+    let out = std.text.join(parts, ", ")
+    if items.len() > shown { out.push(", and ${items.len() - shown} more") }
+    out
+}
+
+priv fn himp_collect_str_array(val: std.json.Cursor, mut out: Vec<str>) fails { std.json.Bad } {
+    if !(val.kind()? is .Array) { return }
+    let cur = val
+    loop {
+        let .Some(elem) = cur.next_elem()? else { break }
+        if himp_as_str(elem) is .Some(s) { out.push(s) }
+    }
+}
+
+priv fn himp_parse_vocab_entry(val: std.json.Cursor, mut out: Vec<Replacement>) fails { std.json.Bad } {
+    let cur = val
+    let saw_term = false
+    let term: Option<str> = .None
+    let saw_snake = false
+    let snake_sounds: Vec<str> = []
+    let saw_camel = false
+    let camel_sounds: Vec<str> = []
+    loop {
+        let .Some(f) = cur.next_field()? else { break }
+        if !saw_term && f.key_eq("term") {
+            saw_term = true
+            term = himp_as_str(f.value)
+        } else if !saw_snake && f.key_eq("sounds_like") {
+            saw_snake = true
+            himp_collect_str_array(f.value, mut snake_sounds)?
+        } else if !saw_camel && f.key_eq("soundsLike") {
+            saw_camel = true
+            himp_collect_str_array(f.value, mut camel_sounds)?
+        }
+    }
+    let .Some(t) = term else { return }
+    push_hex_vocab_term(mut out, t)
+    if saw_snake {
+        for sl in snake_sounds { push_unique_replacement(mut out, sl, t) }
+    } else if saw_camel {
+        for sl in camel_sounds { push_unique_replacement(mut out, sl, t) }
+    }
+}
+
+/// Parses modern Hex `"vocabulary": [ "OpenCode", "Dax", { "term": "...", "sounds_like": [...] } ]`.
+priv fn himp_parse_vocab_array(val: std.json.Cursor, mut out: Vec<Replacement>) fails { std.json.Bad } {
+    if !(val.kind()? is .Array) { return }
+    let cur = val
+    loop {
+        let .Some(elem) = cur.next_elem()? else { break }
+        match elem.kind()? {
+            .Str => push_hex_vocab_term(mut out, elem.as_str()?)
+            .Object => himp_parse_vocab_entry(elem, mut out)?
+            .Array | .Number | .Bool | .Null => ()
+        }
+    }
+}
+
+// ---- dictation_processing (default_mode + modes) ----
+
+/// Deterministic, ASCII-only mode ID derived from the lowercased UTF-8 name.
+priv fn himp_mode_id(name: str) -> str {
+    let low = std.text.lower(name)
+    let bytes: [u8] = low
+    let h = fnv1a_update_bytes(HIMP_FNV1A_OFFSET, bytes)
+    let digits = "0123456789abcdef"
+    let out = "hex3-"
+    for i in 0..16u64 {
+        let nib = (h >> ((15u64 - i) * 4u64)) & 0xfu64
+        let b = digits.byte(nib)
+        if b < 128u8 { out.push_byte(b) }
+    }
+    out
+}
+
+/// Appends a unique replacement rule while preserving empty-output deletion rules (e.g. `"um" -> ""`).
+priv fn himp_push_replacement_rule(mut out: Vec<Replacement>, find: str, repl: str) {
+    let f = find.trim()
+    let r = repl.trim()
+    if f.len() == 0 { return }
+    for ex in out {
+        if std.text.eq_fold(ex.find, f) { return }
+    }
+    out.push(Replacement { find: f.clone(), replace: r.clone(), whole_word: true })
+}
+
+priv fn himp_parse_replacements_array(val: std.json.Cursor, mut out: Vec<Replacement>) fails { std.json.Bad } {
+    if !(val.kind()? is .Array) { return }
+    let cur = val
+    loop {
+        let .Some(elem) = cur.next_elem()? else { break }
+        if !(elem.kind()? is .Object) { continue }
+        let ec = elem
+        let saw_mp = false
+        let mp: Option<str> = .None
+        let saw_op = false
+        let op: Option<str> = .None
+        loop {
+            let .Some(f) = ec.next_field()? else { break }
+            if !saw_mp && f.key_eq("matched_phrase") {
+                saw_mp = true
+                mp = himp_as_str(f.value)
+            } else if !saw_op && f.key_eq("output") {
+                saw_op = true
+                op = himp_as_str(f.value)
+            }
+        }
+        if mp is .Some(find) && op is .Some(repl) {
+            himp_push_replacement_rule(mut out, find, repl)
+        }
+    }
+}
+
+priv fn himp_parse_apps_array(val: std.json.Cursor, mut out: Vec<str>) fails { std.json.Bad } {
+    if !(val.kind()? is .Array) { return }
+    let cur = val
+    loop {
+        let .Some(elem) = cur.next_elem()? else { break }
+        if out.len() >= MAX_HEX_IMPORT_RULES { continue }
+        let .Some(raw) = himp_as_str(elem) else { continue }
+        let app = strip_app_bundle_ext(raw)
+        if app.len() == 0 { continue }
+        let seen = for ex in out {
+            if std.text.eq_fold(ex, app) { break true }
+        } else { false }
+        if !seen { out.push(app) }
+    }
+}
+
+priv fn himp_parse_hosts_array(val: std.json.Cursor, mut out: Vec<str>, mut reasons: Vec<str>) fails { std.json.Bad } {
+    if !(val.kind()? is .Array) { return }
+    let cur = val
+    loop {
+        let .Some(elem) = cur.next_elem()? else { break }
+        if out.len() >= MAX_HEX_IMPORT_RULES { continue }
+        let .Some(raw) = himp_as_str(elem) else { continue }
+        let t = raw.trim()
+        if t.len() == 0 { continue }
+        // Convert `*.example.com` to Blood Hex's leading-dot suffix matcher `.example.com`.
+        let cand = if t.starts_with("*.") { t.strip_prefix("*") ?? "" } else { t }
+        let host = canonicalize_url_host(cand)
+        if host.len() == 0 || host == "." {
+            himp_push_skipped(mut reasons, "site '${format_single_line(t, 48)}'")
+            continue
+        }
+        if !out.contains(host) { out.push(host) }
+    }
+}
+
+/// Imports built-in Hex 3 transformations (`lowercase`, `spongebob-case`,
+/// `no-trailing-punctuation`). Custom script IDs are skipped and reported because
+/// `hex.config.ts` is not copied during import.
+priv fn himp_parse_transformations(val: std.json.Cursor, mut reasons: Vec<str>) -> str fails { std.json.Bad } {
+    if !(val.kind()? is .Array) { return "" }
+    let kept: Vec<str> = []
+    let cur = val
+    loop {
+        let .Some(elem) = cur.next_elem()? else { break }
+        let .Some(raw) = himp_as_str(elem) else { continue }
+        let id = raw.trim()
+        if id.len() == 0 { continue }
+        if is_builtin_transformation(id) {
+            if !kept.contains(id) && kept.len() < SCRIPT_MAX_CHAIN { kept.push(id.clone()) }
+        } else {
+            himp_push_skipped(mut reasons, "transformation '${format_single_line(id, 48)}'")
+        }
+    }
+    if kept.len() == 0 { return "" }
+    match validate_dictation_transform_setting(std.text.join(kept, ",")) {
+        .Ok(canon) => canon
+        .Err(_) => ""
+    }
+}
+
+priv fn himp_post_processing_enabled(val: std.json.Cursor) -> bool fails { std.json.Bad } {
+    if !(val.kind()? is .Object) { return false }
+    let cur = val
+    loop {
+        let .Some(f) = cur.next_field()? else { break }
+        if f.key_eq("enabled") { return himp_as_bool(f.value) ?? false }
+    }
+    false
+}
+
+priv fn himp_note_unsupported_mode_field(key: str, val: std.json.Cursor, mut reasons: Vec<str>) fails { std.json.Bad } {
+    if key == "post_processing" && himp_post_processing_enabled(val)? {
+        himp_push_skipped(mut reasons, "post_processing")
+    } else if key == "speech" && !(val.kind()? is .Null) {
+        himp_push_skipped(mut reasons, "speech")
+    } else if (key == "neutral_voice" || key == "prompt_rewrite") && (himp_as_bool(val) ?? false) {
+        himp_push_skipped(mut reasons, key)
+    }
+}
+
+priv fn himp_parse_default_mode(val: std.json.Cursor, mut p: HexImportPreview, mut st: HexImportScan) fails { std.json.Bad } {
+    if !(val.kind()? is .Object) { return }
+    let reasons: Vec<str> = []
+    let cur = val
+    loop {
+        let .Some(f) = cur.next_field()? else { break }
+        if f.key_eq("replacements") {
+            himp_parse_replacements_array(f.value, mut p.replacements)?
+        } else if f.key_eq("vocabulary") {
+            himp_parse_vocab_array(f.value, mut st.vocab_reps)?
+        } else if f.key_eq("transformations") {
+            let tx = himp_parse_transformations(f.value, mut reasons)?
+            if tx.len() > 0 { p.default_transform = .Some(tx) }
+        } else if f.key_eq("post_processing") || f.key_eq("speech") || f.key_eq("neutral_voice") || f.key_eq("prompt_rewrite") {
+            himp_note_unsupported_mode_field(f.key_str()?, f.value, mut reasons)?
+        }
+    }
+    for r in reasons { himp_push_skipped(mut p.skipped, "Global: ${r}") }
+}
+
+priv fn himp_parse_mode_obj(val: std.json.Cursor, mut p: HexImportPreview) fails { std.json.Bad } {
+    if !(val.kind()? is .Object) {
+        himp_push_skipped(mut p.skipped, "malformed mode entry")
+        return
+    }
+    let name = ""
+    let apps: Vec<str> = []
+    let hosts: Vec<str> = []
+    let reps: Vec<Replacement> = []
+    let vocab_reps: Vec<Replacement> = []
+    let transform = ""
+    let reasons: Vec<str> = []
+    let cur = val
+    loop {
+        let .Some(f) = cur.next_field()? else { break }
+        if f.key_eq("name") {
+            if himp_as_str(f.value) is .Some(s) { name = format_single_line(s.trim(), HIMP_MAX_MODE_NAME_BYTES) }
+        } else if f.key_eq("applications") {
+            himp_parse_apps_array(f.value, mut apps)?
+        } else if f.key_eq("browser_hosts") {
+            himp_parse_hosts_array(f.value, mut hosts, mut reasons)?
+        } else if f.key_eq("replacements") {
+            himp_parse_replacements_array(f.value, mut reps)?
+        } else if f.key_eq("vocabulary") {
+            himp_parse_vocab_array(f.value, mut vocab_reps)?
+        } else if f.key_eq("transformations") {
+            transform = himp_parse_transformations(f.value, mut reasons)?
+        } else if f.key_eq("post_processing") || f.key_eq("speech") || f.key_eq("neutral_voice") || f.key_eq("prompt_rewrite") {
+            himp_note_unsupported_mode_field(f.key_str()?, f.value, mut reasons)?
+        }
+    }
+    if name.len() == 0 {
+        himp_push_skipped(mut p.skipped, "unnamed mode")
+        return
+    }
+    for ex in p.modes { if std.text.eq_fold(ex.name, name) { return } }
+    if p.modes.len() >= dmd_max_modes {
+        himp_push_skipped(mut p.skipped, "mode '${name}' (limit ${dmd_max_modes})")
+        return
+    }
+    for vr in vocab_reps { push_unique_replacement(mut reps, vr.find, vr.replace) }
+    for r in reasons { himp_push_skipped(mut p.skipped, "mode '${name}': ${r}") }
+    // In Hex 3 a matched mode's transformations replace default_mode's even when empty
+    // (or when only unsupported custom scripts were skipped); "none" blocks global fallback.
+    let mode_tx = if transform.len() > 0 { transform } else { "none" }
+    p.modes.push(DictationMode { id: himp_mode_id(name), name, is_global: false, apps, hosts, replacements: reps, transform: mode_tx })
+}
+
+priv fn himp_parse_dictation_processing(val: std.json.Cursor, mut p: HexImportPreview, mut st: HexImportScan) fails { std.json.Bad } {
+    let k = val.kind()?
+    if k is .Null { return }
+    if !(k is .Object) {
+        himp_push_skipped(mut p.skipped, "dictation_processing")
+        return
+    }
+    let cur = val
+    loop {
+        let .Some(f) = cur.next_field()? else { break }
+        if f.key_eq("default_mode") {
+            himp_parse_default_mode(f.value, mut p, mut st)?
+        } else if f.key_eq("modes") {
+            let mk = f.value.kind()?
+            if mk is .Array {
+                let mc = f.value
+                loop {
+                    let .Some(elem) = mc.next_elem()? else { break }
+                    himp_parse_mode_obj(elem, mut p)?
+                }
+            } else if !(mk is .Null) {
+                himp_push_skipped(mut p.skipped, "dictation_processing.modes")
+            }
+        }
+    }
+}
+
+// ---- dictation_hotkey / paste_last_hotkey / shortcut_mode ----
+
+priv fn himp_as_u16(val: std.json.Cursor) -> Option<u16> {
+    try {
+        let v: u64 = val.as_u64()?
+        if v <= 65535u64 { .Some(v.to_u16()) } else { .None }
+    } catch { std.json.Bad { .. } => .None }
+}
+
+/// Resolves a Windows/Linux label-identified Hex 3 key (`code == 0`) or macOS `A` (`code == 0`).
+priv fn himp_key_code_from_label(label: str) -> Option<u16> {
+    let t = label.trim()
+    if t.len() == 0 { return .None }
+    let low = std.text.lower(t)
+    let special: Option<u16> = match low {
+        "mic" | "microphone" => .Some(KEY_MICROPHONE)
+        "enter" | "return" => .Some(36u16)
+        "backspace" => .Some(KEY_BACKSPACE)
+        "delete" | "forwarddelete" | "forward delete" => .Some(117u16)
+        "f16" => .Some(106u16)
+        "f17" => .Some(64u16)
+        "f18" => .Some(79u16)
+        "f19" => .Some(80u16)
+        "f20" => .Some(90u16)
+        "help" => .Some(114u16)
+        "home" => .Some(115u16)
+        "pageup" | "page up" => .Some(116u16)
+        "end" => .Some(119u16)
+        "pagedown" | "page down" => .Some(121u16)
+        _ => .None
+    }
+    if special is .Some { return special }
+    for kc in 0..127u16 {
+        let nm = key_code_name(kc)
+        if !nm.starts_with("Key") && std.text.eq_fold(nm, t) { return .Some(kc) }
+    }
+    .None
+}
+
+priv fn himp_resolve_hotkey_key_for(code: u16, label: str, is_macos: bool) -> Option<u16> {
+    let kc = if code == 0u16 {
+        let t = label.trim()
+        // On macOS, code 0 is physical kVK_ANSI_A (e.g. "Q" on AZERTY, "Ф" on Cyrillic);
+        // empty or multi-character labels are Windows/Linux HotkeyKey::named sentinels.
+        if is_macos && t.len() > 0 && std.text.scalar_len(t.byte(0)) == t.len() {
+            0u16
+        } else {
+            let .Some(resolved) = himp_key_code_from_label(t) else { return .None }
+            resolved
+        }
+    } else {
+        // Rejects Hex 3 mouse-button codes (0x8000..0x8020) and codes outside Blood Hex's Key0..255.
+        if code >= 256u16 { return .None }
+        code
+    }
+    if kc == KEY_ESCAPE || kc == CHORD_BREAKER_KEY_CODE { return .None }
+    .Some(kc)
+}
+
+priv fn himp_resolve_hotkey_key(code: u16, label: str) -> Option<u16> {
+    himp_resolve_hotkey_key_for(code, label, std.os.macos())
+}
+
+priv fn himp_merge_mod_side(cur: ModSide, add: ModSide) -> Option<ModSide> {
+    if cur is .Off { return .Some(add) }
+    if (cur is .Left && add is .Right) || (cur is .Right && add is .Left) { return .Some(.Both) }
+    .None
+}
+
+priv fn himp_apply_chord_modifier(mut b: HotkeyBinding, name: str, side: ModSide) -> bool {
+    if name == "fn" {
+        if b.fn_key || !(side is .Any) { return false }
+        b.fn_key = true
+        return true
+    }
+    let cur = match name {
+        "control" => b.ctrl
+        "option" => b.opt
+        "shift" => b.shift
+        "command" => b.cmd
+        _ => return false
+    }
+    let .Some(ns) = himp_merge_mod_side(cur, side) else { return false }
+    if name == "control" { b.ctrl = ns }
+    else if name == "option" { b.opt = ns }
+    else if name == "shift" { b.shift = ns }
+    else { b.cmd = ns }
+    true
+}
+
+priv fn himp_parse_chord_side(val: std.json.Cursor) -> Option<ModSide> fails { std.json.Bad } {
+    if val.kind()? is .Null { return .Some(.Any) }
+    let .Some(s) = himp_as_str(val) else { return .None }
+    match s {
+        "left" => .Some(.Left)
+        "right" => .Some(.Right)
+        "any" => .Some(.Any)
+        _ => .None
+    }
+}
+
+priv fn himp_parse_legacy_side(val: std.json.Cursor) -> Option<ModSide> fails { std.json.Bad } {
+    match val.kind()? {
+        .Null => .Some(.Off)
+        .Bool => if val.as_bool()? { .Some(.Any) } else { .Some(.Off) }
+        .Str => match val.as_str()? {
+            "left" => .Some(.Left)
+            "right" => .Some(.Right)
+            "either" | "any" => .Some(.Any)
+            "both" => .Some(.Both)
+            _ => .None
+        }
+        .Object | .Array | .Number => .None
+    }
+}
+
+priv fn himp_parse_hotkey_key_obj(val: std.json.Cursor) -> Option<u16> fails { std.json.Bad } {
+    if !(val.kind()? is .Object) { return .None }
+    let code: Option<u16> = .None
+    let label = ""
+    let cur = val
+    loop {
+        let .Some(f) = cur.next_field()? else { break }
+        if f.key_eq("code") {
+            let .Some(c) = himp_as_u16(f.value) else { return .None }
+            code = .Some(c)
+        } else if f.key_eq("label") {
+            let .Some(s) = himp_as_str(f.value) else { return .None }
+            label = s
+        }
+    }
+    let .Some(c) = code else { return .None }
+    himp_resolve_hotkey_key(c, label)
+}
+
+priv fn himp_parse_chord_keys(val: std.json.Cursor) -> Option<HotkeyBinding> fails { std.json.Bad } {
+    if !(val.kind()? is .Array) { return .None }
+    let b = HotkeyBinding {}
+    let cur = val
+    loop {
+        let .Some(elem) = cur.next_elem()? else { break }
+        if !(elem.kind()? is .Object) { return .None }
+        let mod_name: Option<str> = .None
+        let side = ModSide.Any
+        let code: Option<u16> = .None
+        let label = ""
+        let ec = elem
+        loop {
+            let .Some(f) = ec.next_field()? else { break }
+            if f.key_eq("modifier") {
+                let .Some(s) = himp_as_str(f.value) else { return .None }
+                mod_name = .Some(s)
+            } else if f.key_eq("side") {
+                let .Some(sd) = himp_parse_chord_side(f.value)? else { return .None }
+                side = sd
+            } else if f.key_eq("code") {
+                let .Some(c) = himp_as_u16(f.value) else { return .None }
+                code = .Some(c)
+            } else if f.key_eq("label") {
+                let .Some(s) = himp_as_str(f.value) else { return .None }
+                label = s
+            }
+        }
+        if mod_name is .Some(mn) && code is .None {
+            if !himp_apply_chord_modifier(mut b, mn, side) { return .None }
+        } else if code is .Some(c) && mod_name is .None {
+            if b.key_code is .Some { return .None }
+            let .Some(kc) = himp_resolve_hotkey_key(c, label) else { return .None }
+            b.key_code = .Some(kc)
+        } else {
+            return .None
+        }
+    }
+    .Some(b)
+}
+
+priv fn himp_parse_legacy_modifiers(val: std.json.Cursor, mut b: HotkeyBinding) -> bool fails { std.json.Bad } {
+    if !(val.kind()? is .Object) { return false }
+    let cur = val
+    loop {
+        let .Some(f) = cur.next_field()? else { break }
+        if f.key_eq("function") {
+            let .Some(v) = himp_as_bool(f.value) else { return false }
+            b.fn_key = v
+        } else if f.key_eq("control") || f.key_eq("option") || f.key_eq("shift") || f.key_eq("command") {
+            let .Some(s) = himp_parse_legacy_side(f.value)? else { return false }
+            if f.key_eq("control") { b.ctrl = s }
+            else if f.key_eq("option") { b.opt = s }
+            else if f.key_eq("shift") { b.shift = s }
+            else { b.cmd = s }
+        }
+    }
+    true
+}
+
+/// Parses either Hex 3's stored chord `{ "keys": [...] }` or legacy `{ "modifiers": ..., "key": ... }`.
+/// Returns an unvalidated binding with `mode: .Hold`; callers validate via `HotkeyBinding.from_preset`.
+priv fn himp_parse_hotkey_binding(val: std.json.Cursor) -> Option<HotkeyBinding> fails { std.json.Bad } {
+    if !(val.kind()? is .Object) { return .None }
+    let keys_cur: Option<std.json.Cursor> = .None
+    let mods_cur: Option<std.json.Cursor> = .None
+    let key_cur: Option<std.json.Cursor> = .None
+    let cur = val
+    loop {
+        let .Some(f) = cur.next_field()? else { break }
+        if f.key_eq("keys") { keys_cur = .Some(f.value) }
+        else if f.key_eq("modifiers") { mods_cur = .Some(f.value) }
+        else if f.key_eq("key") { key_cur = .Some(f.value) }
+    }
+    if keys_cur is .Some(kc) { return himp_parse_chord_keys(kc)? }
+    if mods_cur is .None && key_cur is .None { return .None }
+    let b = HotkeyBinding {}
+    if mods_cur is .Some(mc) && !himp_parse_legacy_modifiers(mc, mut b)? { return .None }
+    if key_cur is .Some(kc) && !(kc.kind()? is .Null) {
+        let .Some(code) = himp_parse_hotkey_key_obj(kc)? else { return .None }
+        b.key_code = .Some(code)
+    }
+    .Some(b)
+}
+
+/// Handles root-level `dictation_processing`, `dictation_hotkey`, `paste_last_hotkey`, and
+/// shortcut-mode fields without letting `himp_walk_object` leak mode-scoped entries globally.
+priv fn himp_handle_modes_hotkey_field(key: str, val: std.json.Cursor, mut p: HexImportPreview, mut st: HexImportScan) fails { std.json.Bad } {
+    if key == "dictation_processing" {
+        if himp_take_bit(mut st, HIMP_BIT_DICTATION_PROCESSING) { himp_parse_dictation_processing(val, mut p, mut st)? }
+    } else if key == "dictation_hotkey" {
+        if himp_take_bit(mut st, HIMP_BIT_DICTATION_HOTKEY) {
+            st.saw_dictation_hotkey = true
+            match himp_parse_hotkey_binding(val)? {
+                .Some(b) => { st.raw_hotkey = .Some(b) }
+                .None => himp_push_skipped(mut p.skipped, "dictation_hotkey")
+            }
+        }
+    } else if key == "paste_last_hotkey" {
+        if himp_take_bit(mut st, HIMP_BIT_PASTE_LAST_HOTKEY) {
+            if val.kind()? is .Null {
+                p.paste_last_hotkey = .Disabled
+            } else if himp_parse_hotkey_binding(val)? is .Some(raw_b) {
+                let cand = raw_b
+                cand.mode = .Tap
+                match parse_optional_hotkey_setting(cand.slug()) {
+                    .Some(valid) => { p.paste_last_hotkey = .Bound(valid) }
+                    .None => himp_push_skipped(mut p.skipped, "paste_last_hotkey")
+                }
+            } else {
+                himp_push_skipped(mut p.skipped, "paste_last_hotkey")
+            }
+        }
+    } else if key == "shortcut_mode" {
+        if himp_take_bit(mut st, HIMP_BIT_SHORTCUT_MODE) {
+            if himp_as_str(val) is .Some(s) {
+                let low = std.text.lower(s.trim())
+                if low == "hold" || low == "toggle" { st.shortcut_mode = .Some(low) }
+                else { himp_push_skipped(mut p.skipped, "shortcut_mode") }
+            } else if !(val.kind()? is .Null) {
+                himp_push_skipped(mut p.skipped, "shortcut_mode")
+            }
+        }
+    } else if key == "double_tap_lock" {
+        if himp_take_bit(mut st, HIMP_BIT_DOUBLE_TAP_LOCK) { st.double_tap_lock = himp_as_bool(val) }
+    } else if key == "double_tap_only" {
+        if himp_take_bit(mut st, HIMP_BIT_DOUBLE_TAP_ONLY) { st.double_tap_only = himp_as_bool(val) }
+    }
+}
+
+/// Resolves Hex 3's `(shortcut_mode, double_tap_lock, double_tap_only)` triple into Blood Hex's
+/// `HotkeyMode` (Hex 3 defaults: `hold`, `double_tap_lock = true`, `double_tap_only = false`),
+/// and validates any imported `dictation_hotkey` through `HotkeyBinding.from_preset`.
+priv fn himp_finalize_hotkey(mut p: HexImportPreview, st: HexImportScan) {
+    let is_toggle = match st.shortcut_mode { .Some(sm) => sm == "toggle", .None => false }
+    let lock = st.double_tap_lock ?? true
+    let only = st.double_tap_only ?? false
+    let mode = if is_toggle { HotkeyMode.Tap }
+        else if !lock { HotkeyMode.Hold }
+        else if only { HotkeyMode.DoubleTap }
+        else { HotkeyMode.HoldOrDoubleTap }
+    if st.raw_hotkey is .Some(raw_b) {
+        let cand = raw_b
+        cand.mode = mode
+        match HotkeyBinding.from_preset(cand.slug()) {
+            .Some(valid) => { p.hotkey = .Some(valid) }
+            .None => himp_push_skipped(mut p.skipped, "dictation_hotkey")
+        }
+    } else if !st.saw_dictation_hotkey && (st.shortcut_mode is .Some || st.double_tap_lock is .Some || st.double_tap_only is .Some) {
+        p.hotkey_mode_only = .Some(mode)
+    }
+}
+
+// ---- SQLite persistence & live sync ----
+
+priv fn himp_apply_modes_and_hotkeys(preview: HexImportPreview, mut db: bsqlite.Database, mut res: HexImportApplied)
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    if preview.modes.len() > 0 {
+        let cur = match history_get_setting(mut db, "dictation_modes")? {
+            .Some(raw) => {
+                let parsed = parse_dictation_modes(raw)
+                if parsed.len() > 0 { parsed } else { default_dictation_modes() }
+            }
+            .None => default_dictation_modes()
+        }
+        for nm in preview.modes {
+            let seen = for ex in cur {
+                if ex.id == nm.id || std.text.eq_fold(ex.name, nm.name) { break true }
+            } else { false }
+            if seen { continue }
+            if cur.len() >= dmd_max_modes {
+                himp_push_skipped(mut res.skipped, "mode '${nm.name}' (limit ${dmd_max_modes})")
+                continue
+            }
+            cur.push(nm.clone())
+            res.modes_added += 1
+        }
+        if res.modes_added > 0 {
+            let enc = serialize_dictation_modes(cur.view_of())
+            history_set_setting(mut db, "dictation_modes", enc)?
+            res.merged_modes = parse_dictation_modes(enc)
+        }
+    }
+    if preview.default_transform is .Some(tx) {
+        history_set_setting(mut db, "dictation_transform", tx)?
+        res.settings_applied += 1
+    }
+    if preview.hotkey is .Some(b) {
+        if HotkeyBinding.from_preset(b.slug()) is .Some(valid) {
+            history_set_setting(mut db, "hotkey", valid.slug())?
+            res.hotkey = .Some(valid)
+            res.settings_applied += 1
+        }
+    } else if preview.hotkey_mode_only is .Some(mode) {
+        let base = match history_get_setting(mut db, "hotkey")? {
+            .Some(raw) => HotkeyBinding.from_preset(raw) ?? HotkeyBinding.default()
+            .None => HotkeyBinding.default()
+        }
+        base.mode = mode
+        if HotkeyBinding.from_preset(base.slug()) is .Some(valid) {
+            history_set_setting(mut db, "hotkey", valid.slug())?
+            res.hotkey = .Some(valid)
+            res.settings_applied += 1
+        }
+    }
+    match preview.paste_last_hotkey {
+        .Absent => ()
+        .Disabled => {
+            history_set_setting(mut db, "paste_last_hotkey", "none")?
+            res.settings_applied += 1
+        }
+        .Bound(b) => {
+            if parse_optional_hotkey_setting(b.slug()) is .Some(valid) {
+                history_set_setting(mut db, "paste_last_hotkey", valid.slug())?
+                res.settings_applied += 1
+            }
+        }
+    }
+}
+
+priv fn himp_sync_live_modes_and_hotkeys(mut app: LiveRuntime, preview: HexImportPreview, applied: HexImportApplied) {
+    if applied.modes_added > 0 {
+        app.paste_picker.modes = []
+        app.history.modes.modes = []
+        for i in 0..applied.merged_modes.len() {
+            app.paste_picker.modes.push(applied.merged_modes[i].clone())
+            app.history.modes.modes.push(applied.merged_modes[i].clone())
+        }
+        app.paste_picker.custom_modes = true
+    }
+    if preview.default_transform is .Some(tx) { app.settings.dictation_transform = tx.clone() }
+    if applied.hotkey is .Some(b) {
+        let active = app.machine.is_active()
+        app.settings.recorder.cancel()
+        app.settings.shortcut_key_down = false
+        app.settings.binding = b
+        app.settings.matcher = HotkeyMatcher.synced(b, active)
+        app.settings.matcher.cancel_any_mode = app.settings.labs.cancel_any_mode
+    }
+    match preview.paste_last_hotkey {
+        .Absent => ()
+        .Disabled => { app.settings.paste_last_binding = .None }
+        .Bound(b) => {
+            if parse_optional_hotkey_setting(b.slug()) is .Some(valid) {
+                app.settings.paste_last_binding = .Some(valid)
+            }
+        }
+    }
+}

@@ -247,6 +247,9 @@ priv fn cmd_import_hex(db_path: str, home_dir: str, from_dir: Option<str>) -> u8
         let db = history_open(db_path)?
         defer { bsqlite.Database.close(move db) }
         let rep_added: u64 = 0
+        let modes_added: u64 = 0
+        let hotkey_applied = false
+        let skipped_items: Vec<str> = []
         let rules_added: u64 = 0
         let saw_routing = false
         let saw_any = false
@@ -264,6 +267,9 @@ priv fn cmd_import_hex(db_path: str, home_dir: str, from_dir: Option<str>) -> u8
                 let prev = parse_hex_settings_json(raw_s)
                 let applied = apply_hex_import_preview(prev, mut db)?
                 rep_added = applied.replacements_added
+                modes_added = applied.modes_added
+                hotkey_applied = applied.hotkey is .Some
+                for s in applied.skipped { skipped_items.push(s.clone()) }
                 if prev.routing.present && db_path.len() > 0 && db_path != ":memory:" {
                     saw_routing = true
                     match import_hex_routing_for_db(mut db, path_dirname(db_path), prev.routing, home_dir)? {
@@ -285,8 +291,10 @@ priv fn cmd_import_hex(db_path: str, home_dir: str, from_dir: Option<str>) -> u8
             saw_any = true
             match import_hex_history_from_path(hist_path, mut db, false) {
                 .Ok(st) => {
+                    let mnote = if modes_added > 0 { ", ${modes_added} modes" } else { "" }
+                    let hnote = if hotkey_applied { ", dictation shortcut" } else { "" }
                     let rnote = if saw_routing { ", ${rules_added} routing rules" } else { "" }
-                    println("imported: ${rep_added} replacements${rnote}, ${st.imported} transcripts (skipped ${st.skipped_duplicate} duplicates, ${st.skipped_cancelled} cancelled, ${st.skipped_empty} empty)")
+                    println("imported: ${rep_added} replacements${mnote}${hnote}${rnote}, ${st.imported} transcripts (skipped ${st.skipped_duplicate} duplicates, ${st.skipped_cancelled} cancelled, ${st.skipped_empty} empty)")
                 }
                 .Err(e) => {
                     eprintln("error: ${e}")
@@ -295,12 +303,17 @@ priv fn cmd_import_hex(db_path: str, home_dir: str, from_dir: Option<str>) -> u8
             }
         } else if saw_any {
             if !failed {
+                let mnote = if modes_added > 0 { ", ${modes_added} modes" } else { "" }
+                let hnote = if hotkey_applied { ", dictation shortcut" } else { "" }
                 let rnote = if saw_routing { ", ${rules_added} routing rules" } else { "" }
-                println("imported: ${rep_added} replacements${rnote} (no history.json found)")
+                println("imported: ${rep_added} replacements${mnote}${hnote}${rnote} (no history.json found)")
             }
         } else {
             eprintln("error: neither settings.json nor history.json found in ${base}")
             return 1u8
+        }
+        if skipped_items.len() > 0 {
+            println("skipped (unsupported): ${himp_format_skipped(skipped_items.view_of(), HIMP_MAX_SKIPPED_ITEMS)}")
         }
         if failed { 1u8 } else { 0u8 }
     } catch {

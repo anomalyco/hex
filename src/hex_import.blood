@@ -18,6 +18,12 @@ priv struct HexImportPreview {
     anchor: Option<HudAnchor> = Option<HudAnchor>.None
     save_audio: Option<bool> = Option<bool>.None
     screen_vocabulary: Option<bool> = Option<bool>.None
+    modes: Vec<DictationMode> = []
+    default_transform: Option<str> = Option<str>.None
+    hotkey: Option<HotkeyBinding> = Option<HotkeyBinding>.None
+    hotkey_mode_only: Option<HotkeyMode> = Option<HotkeyMode>.None
+    paste_last_hotkey: HexImportedOptionalHotkey = HexImportedOptionalHotkey.Absent
+    skipped: Vec<str> = []
     routing: HexImportedRouting = HexImportedRouting {}
 }
 
@@ -40,6 +46,11 @@ priv struct HexImportScan {
     history_retention: Option<str> = Option<str>.None
     transcription_device: Option<str> = Option<str>.None
     indicator_position: Option<str> = Option<str>.None
+    saw_dictation_hotkey: bool = false
+    raw_hotkey: Option<HotkeyBinding> = Option<HotkeyBinding>.None
+    shortcut_mode: Option<str> = Option<str>.None
+    double_tap_lock: Option<bool> = Option<bool>.None
+    double_tap_only: Option<bool> = Option<bool>.None
     vocab_reps: Vec<Replacement> = []
 }
 
@@ -107,83 +118,7 @@ priv fn push_hex_vocab_term(mut out: Vec<Replacement>, term: str) {
     }
 }
 
-priv fn himp_collect_str_array(val: std.json.Cursor, mut out: Vec<str>) fails { std.json.Bad } {
-    let k: std.json.Kind = val.kind()?
-    if !(k is .Array) { return }
-    let cur: std.json.Cursor = val
-    loop {
-        match cur.next_elem()? {
-            .Some(elem) => {
-                if himp_as_str(elem) is .Some(s) { out.push(s) }
-            }
-            .None => break
-        }
-    }
-}
-
-priv fn himp_parse_vocab_entry(val: std.json.Cursor, mut out: Vec<Replacement>) fails { std.json.Bad } {
-    let cur: std.json.Cursor = val
-    let saw_term = false
-    let has_term = false
-    let term: str = ""
-    let saw_snake = false
-    let snake_sounds: Vec<str> = []
-    let saw_camel = false
-    let camel_sounds: Vec<str> = []
-    loop {
-        match cur.next_field()? {
-            .Some(f) => {
-                if !saw_term && f.key_eq("term") {
-                    saw_term = true
-                    if himp_as_str(f.value) is .Some(s) {
-                        term = s
-                        has_term = true
-                    }
-                } else if !saw_snake && f.key_eq("sounds_like") {
-                    saw_snake = true
-                    himp_collect_str_array(f.value, mut snake_sounds)?
-                } else if !saw_camel && f.key_eq("soundsLike") {
-                    saw_camel = true
-                    himp_collect_str_array(f.value, mut camel_sounds)?
-                }
-            }
-            .None => break
-        }
-    }
-    if has_term {
-        push_hex_vocab_term(mut out, term)
-        if saw_snake {
-            for sl in snake_sounds { push_unique_replacement(mut out, sl, term) }
-        } else if saw_camel {
-            for sl in camel_sounds { push_unique_replacement(mut out, sl, term) }
-        }
-    }
-}
-
-/// Parses modern Hex `"vocabulary": [ "OpenCode", "Dax", { "term": "...", "sounds_like": [...] } ]`.
-priv fn himp_parse_vocab_array(val: std.json.Cursor, mut out: Vec<Replacement>) fails { std.json.Bad } {
-    let k: std.json.Kind = val.kind()?
-    if !(k is .Array) { return }
-    let cur: std.json.Cursor = val
-    loop {
-        match cur.next_elem()? {
-            .Some(elem) => {
-                let ek: std.json.Kind = elem.kind()?
-                match ek {
-                    .Str => {
-                        let term: str = elem.as_str()?
-                        push_hex_vocab_term(mut out, term)
-                    }
-                    .Object => himp_parse_vocab_entry(elem, mut out)?
-                    .Array | .Number | .Bool | .Null => ()
-                }
-            }
-            .None => break
-        }
-    }
-}
-
-priv fn himp_walk_object(val: std.json.Cursor, mut p: HexImportPreview, mut st: HexImportScan) fails { std.json.Bad } {
+priv fn himp_walk_object(val: std.json.Cursor, mut p: HexImportPreview, mut st: HexImportScan, is_root: bool) fails { std.json.Bad } {
     let cur: std.json.Cursor = val
     let saw_mp = false
     let has_mp = false
@@ -194,6 +129,10 @@ priv fn himp_walk_object(val: std.json.Cursor, mut p: HexImportPreview, mut st: 
     loop {
         match cur.next_field()? {
             .Some(f) => {
+                if is_root && (f.key_eq("dictation_processing") || f.key_eq("dictation_hotkey") || f.key_eq("paste_last_hotkey") || f.key_eq("shortcut_mode") || f.key_eq("double_tap_lock") || f.key_eq("double_tap_only")) {
+                    himp_handle_modes_hotkey_field(f.key_str()?, f.value, mut p, mut st)?
+                    continue
+                }
                 if f.key_eq("clean_up_what_i_say") {
                     if himp_take_bit(mut st, 1u32) { p.cleanup_enabled = himp_as_bool(f.value) }
                 } else if f.key_eq("commands_enabled") {
@@ -243,22 +182,22 @@ priv fn himp_walk_object(val: std.json.Cursor, mut p: HexImportPreview, mut st: 
                         if has_mp { push_unique_replacement(mut p.replacements, mp, op) }
                     }
                 }
-                himp_walk_value(f.value, mut p, mut st)?
+                himp_walk_value(f.value, mut p, mut st, false)?
             }
             .None => break
         }
     }
 }
 
-priv fn himp_walk_value(val: std.json.Cursor, mut p: HexImportPreview, mut st: HexImportScan) fails { std.json.Bad } {
+priv fn himp_walk_value(val: std.json.Cursor, mut p: HexImportPreview, mut st: HexImportScan, is_root: bool) fails { std.json.Bad } {
     let k: std.json.Kind = val.kind()?
     match k {
-        .Object => himp_walk_object(val, mut p, mut st)?
+        .Object => himp_walk_object(val, mut p, mut st, is_root)?
         .Array => {
             let cur: std.json.Cursor = val
             loop {
                 match cur.next_elem()? {
-                    .Some(elem) => himp_walk_value(elem, mut p, mut st)?
+                    .Some(elem) => himp_walk_value(elem, mut p, mut st, false)?
                     .None => break
                 }
             }
@@ -274,7 +213,7 @@ priv fn parse_hex_settings_json(src: str) -> HexImportPreview {
     let st = HexImportScan {}
     let bytes: [u8] = src
     let parsed: bool = try {
-        himp_walk_value(std.json.Cursor.new(bytes), mut p, mut st)?
+        himp_walk_value(std.json.Cursor.new(bytes), mut p, mut st, true)?
         true
     } catch {
         std.json.Bad { .. } => false
@@ -328,6 +267,7 @@ priv fn parse_hex_settings_json(src: str) -> HexImportPreview {
         }
     }
 
+    himp_finalize_hotkey(mut p, st)
     for r in st.vocab_reps {
         push_unique_replacement(mut p.replacements, r.find, r.replace)
     }
@@ -576,8 +516,12 @@ priv fn import_hex_routing_for_db(
 
 priv struct HexImportApplied {
     replacements_added: u64 = 0
+    modes_added: u64 = 0
     settings_applied: u64 = 0
+    hotkey: Option<HotkeyBinding> = Option<HotkeyBinding>.None
     merged_replacements: Vec<Replacement> = []
+    merged_modes: Vec<DictationMode> = []
+    skipped: Vec<str> = []
 }
 
 @budget(max_heap_allocs: 0)
@@ -680,6 +624,8 @@ priv fn himp_apply_tx(preview: HexImportPreview, mut db: bsqlite.Database) -> He
         history_set_setting(mut db, "screen_vocab_enabled", bool_setting_val(v))?
         res.settings_applied += 1
     }
+    for s in preview.skipped { himp_push_skipped(mut res.skipped, s) }
+    himp_apply_modes_and_hotkeys(preview, mut db, mut res)?
     let _ = db.exec("COMMIT")?
     res
 }
@@ -719,6 +665,7 @@ priv fn sync_live_hex_import_preview(
         app.machine.set_replacements(parse_replacements_setting(enc))
         app.history.rules = parse_replacements_setting(enc)
     }
+    himp_sync_live_modes_and_hotkeys(mut app, preview, applied)
     if preview.cleanup_enabled is .Some(v) {
         let _ = apply_live_bool_setting(mut app.settings, "cleanup_enabled", v)
         app.menu.last_refresh_ns = 0

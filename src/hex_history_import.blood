@@ -294,7 +294,10 @@ priv struct HexLiveImportResult {
     saw_history: bool = false
     replacements_seen: u64 = 0
     replacements_added: u64 = 0
+    modes_added: u64 = 0
+    hotkey_applied: bool = false
     settings_applied: u64 = 0
+    skipped_items: Vec<str> = []
     history: HexHistoryImportStats = HexHistoryImportStats {}
     swap_warn: bool = false
     history_err: str = ""
@@ -352,7 +355,10 @@ priv fn import_live_from_hex_dir(
                 .Err(msg) => return .Err(.SaveSettings(msg))
             }
             out.replacements_added = applied.replacements_added
+            out.modes_added = applied.modes_added
+            out.hotkey_applied = applied.hotkey is .Some
             out.settings_applied = applied.settings_applied
+            for s in applied.skipped { out.skipped_items.push(s.clone()) }
             out.swap_warn = sync_live_hex_import_preview(mut app, prev, applied, mut db)
         }
     }

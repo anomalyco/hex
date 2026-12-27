@@ -287,7 +287,8 @@ priv fn live_finish_with_cleanup(mut app: LiveRuntime, raw: str, job_id: u64, is
 {
     let cancelled = events_has_cancel(events.view_of())
     let page_url = latch_dictation_target_url(mut app)
-    let mi = live_dictation_mode_info(app.paste_picker, app.machine.target_app, page_url, app.settings.app_modes_enabled)
+    let app_name = live_target_app_name(app, app.machine.target_app)
+    let mi = live_dictation_mode_info(app.paste_picker, app.machine.target_app, app_name, page_url, app.settings.app_modes_enabled)
     let mode_allows = !mi.matched || mi.cleanup_enabled
     let gate = CleanupGateInput {
         enabled: app.settings.cleanup_enabled,
@@ -427,9 +428,10 @@ priv fn execute_paste_now(
         app.pending_snap = pb_snapshot(mut pb)
     }
     let page_url = if release_ns > 0 && app.settings.app_modes_enabled { target_url } else { "" }
-    let out_text = if release_ns > 0 { apply_live_dictation_mode_gated(app.paste_picker, text, target_bundle, page_url, DictationModeGate { modes: app.settings.app_modes_enabled, commands: app.settings.commands_enabled }) } else { text.clone() }
+    let mode_target = if release_ns > 0 { DictationModeTarget { bundle: target_bundle.clone(), name: live_target_app_name(app, target_bundle), url: page_url.clone() } } else { DictationModeTarget {} }
+    let out_text = if release_ns > 0 { apply_live_dictation_mode_gated(app.paste_picker, text, mode_target, DictationModeGate { modes: app.settings.app_modes_enabled, commands: app.settings.commands_enabled }) } else { text.clone() }
     if release_ns > 0 && out_text.len() > 0 {
-        out_text = apply_live_script_transform(app, out_text, target_bundle, page_url)
+        out_text = apply_live_script_transform(app, out_text, mode_target)
     }
     if release_ns > 0 && app.settings.labs.clipboard_phrase_enabled && out_text.len() > 0 {
         let clip_t = labs_read_clipboard_if_needed(out_text, app.settings)
@@ -684,8 +686,9 @@ priv fn step_live_commands(mut app: LiveRuntime, event: Event, now_ns: u64, mut 
                 if out_text.len() > 0 {
                     let rel_ns = app.hud.release_ns
                     let page_url_s = if remember_last || rel_ns > 0 { latch_dictation_target_url(mut app) } else { "" }
-                    let (mb, _, mb_sub) = live_dictation_mode_flags(app.paste_picker, app_bundle, "", app.settings.app_modes_enabled)
-                    let (mm_s, _, m_sub) = live_dictation_mode_flags(app.paste_picker, app_bundle, page_url_s, app.settings.app_modes_enabled)
+                    let app_name_s = live_target_app_name(app, app_bundle)
+                    let (mb, _, mb_sub) = live_dictation_mode_flags(app.paste_picker, app_bundle, app_name_s, "", app.settings.app_modes_enabled)
+                    let (mm_s, _, m_sub) = live_dictation_mode_flags(app.paste_picker, app_bundle, app_name_s, page_url_s, app.settings.app_modes_enabled)
                     let b_auto = auto_submit_matches(app.settings.auto_submit_mask, app.settings.auto_submit_extra.view_of(), app_bundle)
                     let sub_kind = if remember_last { classify_auto_submit(AutoSubmitInputs { bundle_auto: b_auto, bundle_mode_sub: mb && mb_sub, resolved_mode_sub: mm_s && m_sub, has_url: page_url_s.len() > 0 }) } else { AutoSubmitKind.Off }
                     if remember_last && (sub_kind is .Off) && !(rel_ns > 0 && app.settings.labs.copy_only) {
