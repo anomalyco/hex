@@ -500,9 +500,17 @@ test "paste picker thumbnails: aspect math, bounded decode, rendering, and LRU c
     st.populate(rows.view_of(), 0)
     assert st.thumbs.len() == rows.len() && !ppv_thumb_ready(st.thumbs[1])
 
-    // Over-limit pixel header is rejected without decoding.
+    // Unsupported formats and over-limit PNG pixel headers are rejected without decoding.
     let huge_ppm = std.bytes.of_str("P6\n8000 5000\n255\n")
     assert ppw_decode_thumb_bytes(huge_ppm.view_of()) is .None
+    // 8000x5000 (40M px > 32M cap) PNG signature + IHDR chunk.
+    let huge_png: [u8; 33] = [
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+        0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+        0x00, 0x00, 0x1f, 0x40, 0x00, 0x00, 0x13, 0x88,
+        0x08, 0x06, 0x00, 0x00, 0x00, 0x3c, 0xea, 0x5b, 0x59,
+    ]
+    assert ppw_decode_thumb_bytes(huge_png) is .None
 
     provide { std.sys.SystemFs, std.sys.SystemEnv, ui.WindowHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-pp-th-")?

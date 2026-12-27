@@ -491,12 +491,12 @@ priv fn ppw_center(mut sh: ui.Window, parent: ui.Window) needs { ui.WindowHost }
     }
 }
 
-/// Decodes PNG/JPEG/WebP/GIF/BMP bytes (bounded to 32 MiB and 32M pixels) and downscales via
+/// Decodes PNG/JPEG bytes (bounded to 32 MiB and 32M pixels) and downscales via
 /// `pkg/image` so the long edge is at most `PP_THUMB_MAX_EDGE`, preserving original dimensions.
 priv fn ppw_decode_thumb_bytes(bytes: [u8]) -> Option<PastePickerDecodedThumb> {
     if bytes.is_empty() || bytes.len() > PP_THUMB_MAX_BYTES { return .None }
     let caps = image.Caps { max_pixels: PP_THUMB_MAX_PIXELS, max_chunks: image.DEFAULT_MAX_CHUNKS }
-    let .Ok(dec) = try image.decode(bytes, caps) else { return .None }
+    let .Ok(dec) = try se_decode_png_or_jpeg(bytes, caps) else { return .None }
     if dec.w == 0 || dec.h == 0 { return .None }
     let px = dec.w.to_u64() * dec.h.to_u64()
     if px > PP_THUMB_MAX_PIXELS || dec.pixels.len() < px * 4 { return .None }
