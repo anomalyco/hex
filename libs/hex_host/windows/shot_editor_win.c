@@ -453,17 +453,26 @@ static bool se_handle_key(SeState *st, UINT vk, bool ctrl, bool shift, bool alt)
 static void se_handle_char(SeState *st, wchar_t ch) { if (se_text_insert_char(st, ch)) se_invalidate(); }
 
 // ---- DWM Mica, app icon, WndProc, and exact 3 C ABI exports ----
-static void se_apply_dwm(HWND hwnd, bool dark) {
-    if (!hwnd) return;
+static bool se_apply_dwm(HWND hwnd, bool dark) {
+    if (!hwnd) return false;
     BOOL dm = dark ? TRUE : FALSE;
-    int sbt = 2, wcp = 2; // DWMSBT_MAINWINDOW (Mica), DWMWCP_ROUND
+    int wcp = 2; // DWMWCP_ROUND
     COLORREF bc = dark ? RGB(0x36, 0x38, 0x40) : RGB(0xC8, 0xCB, 0xD4);
     (void)DwmSetWindowAttribute(hwnd, HG_DWMWA_DARK, &dm, sizeof(dm));
-    (void)DwmSetWindowAttribute(hwnd, HG_DWMWA_BACKDROP, &sbt, sizeof(sbt));
+    bool mica = false;
+    if (hex_mac_system_has_backdrop() != 0u) {
+        int sbt = 2; // DWMSBT_MAINWINDOW (Mica)
+        mica = SUCCEEDED(DwmSetWindowAttribute(hwnd, HG_DWMWA_BACKDROP, &sbt, sizeof(sbt)));
+    } else {
+        int sbt = 1; // DWMSBT_NONE
+        (void)DwmSetWindowAttribute(hwnd, HG_DWMWA_BACKDROP, &sbt, sizeof(sbt));
+    }
     (void)DwmSetWindowAttribute(hwnd, HG_DWMWA_CORNER, &wcp, sizeof(wcp));
     (void)DwmSetWindowAttribute(hwnd, HG_DWMWA_BORDER, &bc, sizeof(bc));
-    HgMargins m = { -1, -1, -1, -1 };
+    HgMargins m = { 0, 0, 0, 0 };
+    if (mica) m = (HgMargins){ -1, -1, -1, -1 };
     (void)DwmExtendFrameIntoClientArea(hwnd, &m);
+    return mica;
 }
 static void se_apply_icons(HWND hwnd, float dpi) {
     UINT ud = dpi >= 48.0f ? (UINT)lroundf(dpi) : 96u;
@@ -569,8 +578,8 @@ static LRESULT CALLBACK se_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         se_apply_icons(hwnd, g_se.dpi); se_invalidate(); return 0;
     }
     case WM_SETTINGCHANGE:
-        if (lp && !wcscmp((const wchar_t *)lp, L"ImmersiveColorSet")) {
-            g_se.dark = hx_win_apps_use_dark_theme(); se_apply_dwm(hwnd, g_se.dark); se_invalidate();
+        if (wp == (WPARAM)SPI_SETHIGHCONTRAST || (lp && !wcscmp((const wchar_t *)lp, L"ImmersiveColorSet"))) {
+            g_se.dark = hx_win_apps_use_dark_theme(); g_se.has_backdrop = se_apply_dwm(hwnd, g_se.dark); se_invalidate();
         }
         return 0;
     case SE_WM_OPEN: {
@@ -629,7 +638,7 @@ static uint64_t se_open_on_ui(SeImage img, wchar_t *fw, char *fu, uint64_t seq, 
     g_se.dark = hx_win_apps_use_dark_theme();
     g_se.active_gen = gen; g_se.ui_open = true;
     SetWindowTextW(g_se_hwnd, se_basename_w(fw));
-    se_apply_dwm(g_se_hwnd, g_se.dark);
+    g_se.has_backdrop = se_apply_dwm(g_se_hwnd, g_se.dark);
     if (created) {
         se_apply_icons(g_se_hwnd, g_se.dpi);
         float ds = g_se.dpi / 96.0f;

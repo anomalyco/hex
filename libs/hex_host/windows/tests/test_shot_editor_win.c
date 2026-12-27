@@ -12,7 +12,9 @@ static wchar_t g_stub_ico_path[MAX_PATH];
 
 void hx_win_init_once(void) {}
 void hex_mac_wake_ui(void) { g_stub_wakes++; }
+static uint64_t g_stub_backdrop = 0;
 bool hx_win_apps_use_dark_theme(void) { return g_stub_dark; }
+uint64_t hex_mac_system_has_backdrop(void) { return g_stub_backdrop; }
 bool hx_win_find_resource(const wchar_t *rel, wchar_t *dst, size_t cap) {
     (void)rel; return (g_stub_ico_path[0] && dst && cap) ? wcscpy_s(dst, cap, g_stub_ico_path) == 0 : false;
 }
@@ -477,7 +479,9 @@ static void test_regressions(const char *png_u8) {
     se_mouse_up(&g_se, NULL, 60, 20);
     g_se.tool = SE_TOOL_TEXT; g_se.popup = SE_POPUP_PICKER; g_se.open_picker = SE_PK_FONT; g_se.popup_scroll = 9999.0f;
     CHECK(hg_surf_ensure(&g_se_surf, 960, 600) && hg_gfx_begin(&g_se_gfx, &g_se_surf, 96.0f));
+    g_se.has_backdrop = false;
     se_draw(&g_se, &g_se_gfx, 960, 600, 96.0f, false); CHECK(hg_gfx_end(&g_se_gfx));
+    CHECK(g_se_surf.bits && g_se_surf.bits[3] == 255u);
     CHECK(g_se.popup_scroll < 500.0f && hg_rh(g_se.scroll_r) > 1.0f);
     for (int i = 0; i < g_se.hits.n; i++)
         if (g_se.hits.items[i].tag >= SE_HIT_CHOICE_BASE && g_se.hits.items[i].tag < SE_HIT_FRAME_BASE)
@@ -533,7 +537,7 @@ static void populate_demo_marks(SeState *st) {
     st->dirty = true;
 }
 static void render_scene(const wchar_t *out, SeState *st, float w, float h, float dpi, bool dark) {
-    st->dark = dark; st->dpi = dpi;
+    st->dark = dark; st->has_backdrop = true; st->dpi = dpi;
     float sc = dpi / 96.0f; int pad = (int)lroundf(20.0f * sc);
     int cw = (int)lroundf(w * sc), ch = (int)lroundf(h * sc), bw = cw + pad * 2, bh = ch + pad * 2;
     uint8_t *bg = (uint8_t *)malloc((size_t)bw * bh * 4u); CHECK(bg != NULL);

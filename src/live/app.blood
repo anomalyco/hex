@@ -53,6 +53,7 @@ pub struct LiveHudState {
     priv layer_top: bool = false
     priv layer_output: Option<u32> = Option<u32>.None
     priv layer_conn: str = ""
+    priv layer_retry_after_ns: u64 = 0
     priv haptics_enabled: bool = true
     priv preview_until_ns: u64 = 0
     priv preview_start_ns: u64 = 0
@@ -591,7 +592,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
             let wl_reveal = !(wl_eff is .Hidden) && !app.hud.visible
             let wl_anchor_flip = !(wl_eff is .Hidden) && app.hud.visible && app.hud.layer_top != hud_wayland_is_top(app.hud.anchor_pref)
             if wl_reveal || wl_anchor_flip {
-                sync_hud_wayland_layer(mut app, mut loop_st, resources, wl_reveal)
+                sync_hud_wayland_layer(mut app, mut loop_st, resources, wl_reveal, now_ns)
             }
         }
         live_step_hud_paint(mut app, mut loop_st, hud_action, hud_vsync, hud_tick_ns, live_peak, now_ns)

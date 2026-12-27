@@ -5,6 +5,9 @@ namespace hex
 /// Matches `resolve_hud_placement`'s 12 pt edge margin and `mcap_wayland_options`.
 priv const HUD_WAYLAND_MARGIN_PT: i32 = 12i32
 
+/// Minimum delay before retrying a failed Wayland HUD layer-surface reopen (1 s).
+priv const HUD_WAYLAND_RETRY_BACKOFF_NS: u64 = 1_000_000_000
+
 /// Returns `true` when the HUD should anchor to the top edge on a non-notched Wayland output.
 @budget(max_heap_allocs: 0)
 priv fn hud_wayland_is_top(anchor_pref: Option<HudAnchor>) -> bool {
@@ -28,6 +31,37 @@ priv fn hud_wayland_options(anchor_pref: Option<HudAnchor>, output: Option<u32>)
         exclusive_zone: 0,
         keyboard: .None,
         output,
+    }
+}
+
+/// Resolves the target `(connector, output)` from a focused-output probe.
+/// Keeps the currently pinned output and connector when the probe transiently returns `("", .None)`
+/// (for example a compositor IPC timeout) so the HUD does not spuriously reopen with `output: .None`.
+priv fn hud_wayland_resolve_target(
+    cur_conn: str,
+    cur_output: Option<u32>,
+    probed_conn: str,
+    probed_output: Option<u32>,
+) -> (str, Option<u32>) {
+    if probed_conn.is_empty() && probed_output is .None && cur_output is .Some(_) {
+        return (cur_conn.clone(), cur_output)
+    }
+    (probed_conn.clone(), probed_output)
+}
+
+/// Returns `true` when the Wayland HUD reopen backoff window has elapsed.
+@budget(max_heap_allocs: 0)
+priv fn hud_wayland_can_retry(now_ns: u64, retry_after_ns: u64) -> bool {
+    now_ns >= retry_after_ns
+}
+
+/// Computes the next overflow-safe reopen deadline after a failed `open_hud_surface`.
+@budget(max_heap_allocs: 0)
+priv fn hud_wayland_next_retry_ns(now_ns: u64) -> u64 {
+    if now_ns > std.u64.MAX - HUD_WAYLAND_RETRY_BACKOFF_NS {
+        std.u64.MAX
+    } else {
+        now_ns + HUD_WAYLAND_RETRY_BACKOFF_NS
     }
 }
 
@@ -69,13 +103,15 @@ priv fn open_hud_surface(w: u32, h: u32, anchor_pref: Option<HudAnchor>, output:
 
 /// Recreates the HUD's Wayland layer surface when its vertical anchor or focused output changed.
 /// Called only on reveal or on an active anchor flip; never per frame.
-priv fn sync_hud_wayland_layer(mut app: LiveRuntime, mut st: LiveLoopState, resources: str, probe_output: bool)
+priv fn sync_hud_wayland_layer(mut app: LiveRuntime, mut st: LiveLoopState, resources: str, probe_output: bool, now_ns: u64)
     needs { ui.WindowHost, ui.WaylandHost, hex_host.StatusHost, std.sys.Fs, std.sys.Stdio }
 {
     if !std.os.linux() || !app.hud.layer_shell { return }
+    if !hud_wayland_can_retry(now_ns, app.hud.layer_retry_after_ns) { return }
     let want_top = hud_wayland_is_top(app.hud.anchor_pref)
     let (want_conn, want_output) = if probe_output {
-        host_wayland_focused_output()
+        let (probed_conn, probed_output) = host_wayland_focused_output()
+        hud_wayland_resolve_target(app.hud.layer_conn, app.hud.layer_output, probed_conn, probed_output)
     } else {
         (app.hud.layer_conn.clone(), app.hud.layer_output)
     }
@@ -86,9 +122,11 @@ priv fn sync_hud_wayland_layer(mut app: LiveRuntime, mut st: LiveLoopState, reso
     // (pkg/ui supports UI_MAX_WINDOWS = 16 simultaneous handles).
     let (new_hud, is_layer) = open_hud_surface(app.hud.w, app.hud.h, app.hud.anchor_pref, want_output)
     if !new_hud.is_open() {
+        app.hud.layer_retry_after_ns = hud_wayland_next_retry_ns(now_ns)
         std.sys.Stdio.eprintln("[blood-hex] warning: failed to reopen Wayland HUD layer surface")
         return
     }
+    app.hud.layer_retry_after_ns = 0
     reserve_hud_buffers(mut new_hud.core.fb, mut st.hud_tb)
     app.panel.close()
     app.panel = move new_hud

@@ -97,7 +97,7 @@ typedef struct {
     SeUndo undo[SE_MAX_UNDO], redo[SE_MAX_UNDO]; int undo_n, redo_n;
     SeMark draft; bool has_draft;
     SeTool tool; SeStyle styles[SE_TOOL_COUNT], typing_style;
-    bool has_crop, crop_prev_has, frame_on, dark, ui_open, dirty, tracking, caret_on, space_down;
+    bool has_crop, crop_prev_has, frame_on, dark, has_backdrop, ui_open, dirty, tracking, caret_on, space_down;
     bool is_typing, copied_flash, saved_flash, pinned_flash, zoom_is_100;
     int frame_preset, sel, edit_text_idx, hov_tag, press_tag, drag_handle, caret_pos;
     SeAspect crop_aspect; HgRect crop, crop_prev;
