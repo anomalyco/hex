@@ -137,6 +137,18 @@ describe("Promise client", () => {
     await expect(result).rejects.toMatchObject({ code: "invalid-handshake" } satisfies Partial<HexError>)
   })
 
+  it("limits only the handshake line, not later stdout in the same chunk", async () => {
+    const ready = 'JSON.stringify({ type: "ready", url: "http://127.0.0.1:1", token: "t", apiVersion: "2", pid: process.pid })'
+    const host = await create({
+      command: [process.execPath, "-e",
+        `process.stdout.write(${ready} + "\\n" + "x".repeat(20 * 1024)); process.stdin.resume().on("end", () => process.exit(0))`],
+    })
+    await host.close()
+    await expect(create({
+      command: [process.execPath, "-e", `process.stdout.write("x".repeat(20 * 1024) + "\\n")`],
+    })).rejects.toMatchObject({ code: "invalid-handshake", message: "HEX startup handshake exceeded its byte limit" })
+  })
+
   it("reports an early helper exit", async () => {
     const result = create({
       command: [process.execPath, helper],
