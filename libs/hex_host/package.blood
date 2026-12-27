@@ -214,6 +214,7 @@ Package {
                 "linux/runtime_linux.c",
                 "linux/audio_linux.c",
                 "linux/hotkey_linux.c",
+                "linux/wayland_linux.c",
                 "asr_shim.c"
             ]
             include_dirs: ["linux", "mac", "vendor/transcribe/include"]

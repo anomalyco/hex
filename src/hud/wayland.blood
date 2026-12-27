@@ -1,0 +1,108 @@
+/// Wayland layer-shell placement and reopen helpers for the dictation HUD overlay.
+/// macOS, Windows, and non-layer-shell Linux sessions (X11, GNOME) keep `ui.Window.open`.
+namespace hex
+
+/// Matches `resolve_hud_placement`'s 12 pt edge margin and `mcap_wayland_options`.
+priv const HUD_WAYLAND_MARGIN_PT: i32 = 12i32
+
+/// Returns `true` when the HUD should anchor to the top edge on a non-notched Wayland output.
+@budget(max_heap_allocs: 0)
+priv fn hud_wayland_is_top(anchor_pref: Option<HudAnchor>) -> bool {
+    match anchor_pref {
+        .Some(.TopCenter) | .Some(.Notch) => true
+        .Some(.BottomCenter) | .None => false
+    }
+}
+
+/// Builds `ui.WaylandOptions` anchoring the HUD horizontally centered along the top or bottom edge,
+/// respecting compositor bars (`exclusive_zone: 0`) and never stealing keyboard focus.
+@budget(max_heap_allocs: 0)
+priv fn hud_wayland_options(anchor_pref: Option<HudAnchor>, output: Option<u32>) -> ui.WaylandOptions {
+    let top = hud_wayland_is_top(anchor_pref)
+    ui.WaylandOptions {
+        layer: .Some(.Overlay),
+        top: if top { .Some(HUD_WAYLAND_MARGIN_PT) } else { .None },
+        right: .None,
+        bottom: if top { .None } else { .Some(HUD_WAYLAND_MARGIN_PT) },
+        left: .None,
+        exclusive_zone: 0,
+        keyboard: .None,
+        output,
+    }
+}
+
+/// Returns `true` when the live Wayland layer surface must be recreated to match the desired edge
+/// anchor or focused output (including a connector change when `wl_output` v4 indexing is absent).
+@budget(max_heap_allocs: 0)
+priv fn hud_wayland_needs_reopen(
+    cur_top: bool,
+    cur_output: Option<u32>,
+    cur_conn: str,
+    want_top: bool,
+    want_output: Option<u32>,
+    want_conn: str,
+) -> bool {
+    cur_top != want_top
+        || cur_output != want_output
+        || (want_conn.len() > 0 && cur_conn != want_conn)
+}
+
+/// Opens the hidden, click-through HUD overlay surface, using `Window.open_layer` on Linux.
+priv fn open_hud_surface(w: u32, h: u32, anchor_pref: Option<HudAnchor>, output: Option<u32>) -> (ui.Window, bool)
+    needs { ui.WindowHost, ui.WaylandHost }
+{
+    let mode = ui.SurfaceMode.OverlayHud { start_hidden: true, ignores_mouse: true }
+    if std.os.linux() {
+        let w0 = ui.Window.open_layer(
+            w.to_f32(),
+            h.to_f32(),
+            "Blood Hex HUD",
+            ui.tokens.Theme.Dark,
+            mode,
+            hud_wayland_options(anchor_pref, output),
+        )
+        let is_layer = w0.is_open() && w0.uses_layer_shell()
+        return (move w0, is_layer)
+    }
+    (ui.Window.open(w.to_f32(), h.to_f32(), "Blood Hex HUD", ui.tokens.Theme.Dark, mode), false)
+}
+
+/// Recreates the HUD's Wayland layer surface when its vertical anchor or focused output changed.
+/// Called only on reveal or on an active anchor flip; never per frame.
+priv fn sync_hud_wayland_layer(mut app: LiveRuntime, mut st: LiveLoopState, resources: str, probe_output: bool)
+    needs { ui.WindowHost, ui.WaylandHost, hex_host.StatusHost, std.sys.Fs, std.sys.Stdio }
+{
+    if !std.os.linux() || !app.hud.layer_shell { return }
+    let want_top = hud_wayland_is_top(app.hud.anchor_pref)
+    let (want_conn, want_output) = if probe_output {
+        host_wayland_focused_output()
+    } else {
+        (app.hud.layer_conn.clone(), app.hud.layer_output)
+    }
+    if !hud_wayland_needs_reopen(app.hud.layer_top, app.hud.layer_output, app.hud.layer_conn, want_top, want_output, want_conn) {
+        return
+    }
+    // Open the replacement before closing the current panel so a failed open keeps the HUD alive
+    // (pkg/ui supports UI_MAX_WINDOWS = 16 simultaneous handles).
+    let (new_hud, is_layer) = open_hud_surface(app.hud.w, app.hud.h, app.hud.anchor_pref, want_output)
+    if !new_hud.is_open() {
+        std.sys.Stdio.eprintln("[blood-hex] warning: failed to reopen Wayland HUD layer surface")
+        return
+    }
+    reserve_hud_buffers(mut new_hud.core.fb, mut st.hud_tb)
+    app.panel.close()
+    app.panel = move new_hud
+    app.hud.layer_shell = is_layer
+    app.hud.layer_top = want_top
+    app.hud.layer_output = want_output
+    app.hud.layer_conn = move want_conn
+    app.hud.visible = false
+    app.hud.shader_ready = false
+    app.hud.shader_pending = load_hud_shader(mut app.panel, resources)
+    app.hud.caption_above = !want_top
+    app.hud.positioned_for_show = false
+    app.hud.screen_follow.reset()
+    app.hud.pending_move = .None
+    st.pill_ctrls.reset()
+    app.settings.hud_hovering_pill = false
+}

@@ -1,0 +1,51 @@
+/// Unit tests for Wayland layer-shell HUD anchor options and reopen decisions.
+namespace hex
+
+priv fn assert_hud_wayland_opts(pref: Option<HudAnchor>, output: Option<u32>, want_top: bool) {
+    assert hud_wayland_is_top(pref) == want_top
+    let opts = hud_wayland_options(pref, output)
+    assert opts.layer == .Some(.Overlay)
+    assert opts.left is .None
+    assert opts.right is .None
+    assert opts.exclusive_zone == 0
+    assert opts.keyboard == .None
+    assert opts.output == output
+    if want_top {
+        assert opts.top == .Some(12i32)
+        assert opts.bottom is .None
+    } else {
+        assert opts.top is .None
+        assert opts.bottom == .Some(12i32)
+    }
+}
+
+test "hud wayland: options anchor top or bottom with 12 pt margin and preserve output" {
+    assert_hud_wayland_opts(.None, .None, false)
+    assert_hud_wayland_opts(.None, .Some(1u32), false)
+    assert_hud_wayland_opts(.Some(.BottomCenter), .None, false)
+    assert_hud_wayland_opts(.Some(.BottomCenter), .Some(1u32), false)
+    assert_hud_wayland_opts(.Some(.TopCenter), .None, true)
+    assert_hud_wayland_opts(.Some(.TopCenter), .Some(1u32), true)
+    assert_hud_wayland_opts(.Some(.Notch), .None, true)
+    assert_hud_wayland_opts(.Some(.Notch), .Some(1u32), true)
+}
+
+test "hud wayland: needs_reopen tracks anchor, output index, and fallback connector changes" {
+    // Unchanged
+    assert !hud_wayland_needs_reopen(false, .Some(0u32), "DP-1", false, .Some(0u32), "DP-1")
+    assert !hud_wayland_needs_reopen(true, .None, "", true, .None, "")
+    // Anchor flip
+    assert hud_wayland_needs_reopen(false, .Some(0u32), "DP-1", true, .Some(0u32), "DP-1")
+    assert hud_wayland_needs_reopen(true, .None, "DP-1", false, .None, "DP-1")
+    // Output index change
+    assert hud_wayland_needs_reopen(false, .Some(0u32), "DP-1", false, .Some(1u32), "DP-2")
+    assert hud_wayland_needs_reopen(false, .Some(0u32), "DP-1", false, .Some(1u32), "DP-1")
+    assert hud_wayland_needs_reopen(false, .Some(0u32), "DP-1", false, .None, "")
+    assert hud_wayland_needs_reopen(false, .None, "", false, .Some(0u32), "DP-1")
+    // Connector change when wl_output v4 index is unavailable (.None)
+    assert hud_wayland_needs_reopen(false, .None, "DP-1", false, .None, "DP-2")
+    assert hud_wayland_needs_reopen(false, .None, "", false, .None, "DP-1")
+    // Empty want_conn with same output does not force a reopen
+    assert !hud_wayland_needs_reopen(false, .None, "DP-1", false, .None, "")
+    assert !hud_wayland_needs_reopen(false, .Some(1u32), "DP-2", false, .Some(1u32), "")
+}

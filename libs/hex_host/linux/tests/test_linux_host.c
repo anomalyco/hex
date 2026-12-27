@@ -764,8 +764,26 @@ static void test_sni_mode_mapping_and_dbus(void) {
     printf("ok: SNI live D-Bus signals verified (NewIcon=%d, NewTitle=%d)\n", new_icon, new_title);
 }
 
+static void test_wayland_output_index_headless(void) {
+    const uint8_t *dp1 = (const uint8_t *)"DP-1";
+    assert(unsetenv("WAYLAND_DISPLAY") == 0);
+    assert(hex_mac_linux_wayland_output_index(dp1, 4) == UINT32_MAX);
+    const char *raw_xdg = getenv("XDG_RUNTIME_DIR");
+    char *saved_xdg = raw_xdg ? strdup(raw_xdg) : NULL;
+    assert(setenv("XDG_RUNTIME_DIR", "/tmp", 1) == 0);
+    assert(setenv("WAYLAND_DISPLAY", "blood-hex-missing-wayland-99999", 1) == 0);
+    assert(hex_mac_linux_wayland_output_index(dp1, 4) == UINT32_MAX);
+    assert(hex_mac_linux_wayland_output_index(NULL, 4) == UINT32_MAX);
+    assert(hex_mac_linux_wayland_output_index(dp1, 0) == UINT32_MAX);
+    assert(hex_mac_linux_wayland_output_index((const uint8_t *)"DP\0-1", 5) == UINT32_MAX);
+    assert(unsetenv("WAYLAND_DISPLAY") == 0);
+    if (saved_xdg) { assert(setenv("XDG_RUNTIME_DIR", saved_xdg, 1) == 0); free(saved_xdg); }
+    else { assert(unsetenv("XDG_RUNTIME_DIR") == 0); }
+}
+
 int main(void) {
     test_clocks_and_anchor();
+    test_wayland_output_index_headless();
     test_keycodes();
     test_middle_mouse_drag();
     test_x11_middle_mouse_drag();

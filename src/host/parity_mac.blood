@@ -180,6 +180,18 @@ priv fn host_system_has_backdrop() -> bool needs { hex_host.StatusHost } {
     hex_host.StatusHost.system_has_backdrop() != 0
 }
 
+priv fn host_wayland_focused_output() -> (str, Option<u32>) needs { hex_host.StatusHost } {
+    provide { Arena } {
+        let name_buf: [u8] = std.slice.new<u8>(128u64, 0u8)
+        let idx_buf: [u64] = std.slice.new<u64>(1u64, std.u32.MAX.to_u64())
+        let n = hex_host.StatusHost.wayland_focused_output(mut name_buf, mut idx_buf)
+        let conn = hex_host.slice_to_str_exact(name_buf, n) ?? ""
+        let raw_idx = idx_buf[0]
+        let out: Option<u32> = if raw_idx < std.u32.MAX.to_u64() { .Some(raw_idx.to_u32()) } else { .None }
+        (conn, out)
+    }
+}
+
 priv fn host_write_file_atomic(path: str, content: str, follow_parent: bool) -> bool needs { hex_host.StatusHost } {
     let pb = std.bytes.of_str(path)
     let cb = std.bytes.of_str(content)
