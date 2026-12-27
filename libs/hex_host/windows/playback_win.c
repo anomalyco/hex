@@ -717,6 +717,15 @@ uint64_t hex_mac_media_send_play_pause(void) {
     return SendInput(2u, in, (int)sizeof(INPUT)) == 2u ? 1u : 0u;
 }
 
+uint64_t hex_mac_media_pause(void) {
+    return hex_mac_media_send_play_pause();
+}
+
+uint64_t hex_mac_media_resume(void) {
+    if (hex_mac_output_is_running_somewhere()) return 0u;
+    return hex_mac_media_send_play_pause();
+}
+
 // macOS-only CoreAudio Process Tap muffle; returning 0 triggers .DuckOutput fallback in src/media_guard.blood.
 uint64_t hex_mac_muffle_start(void)    { return 0u; }
 uint64_t hex_mac_muffle_stop(void)     { return 0u; }

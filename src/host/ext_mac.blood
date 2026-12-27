@@ -74,8 +74,12 @@ priv fn host_output_is_running_somewhere() -> bool needs { hex_host.AudioHost } 
     hex_host.AudioHost.output_is_running_somewhere() != 0
 }
 
-priv fn host_media_send_play_pause() -> bool needs { hex_host.AudioHost } {
-    hex_host.AudioHost.media_send_play_pause() != 0
+priv fn host_media_pause() -> bool needs { hex_host.AudioHost } {
+    hex_host.AudioHost.media_pause() != 0
+}
+
+priv fn host_media_resume() -> bool needs { hex_host.AudioHost } {
+    hex_host.AudioHost.media_resume() != 0
 }
 
 priv fn host_hotkey_secure_input_active() -> bool needs { hex_host.HotkeyHost } {
