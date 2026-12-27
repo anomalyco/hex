@@ -216,6 +216,8 @@ Package {
                 "linux/hotkey_linux.c",
                 "linux/wayland_linux.c",
                 "linux/kde_linux.c",
+                "linux/portal_util_linux.c",
+                "linux/portal_linux.c",
                 "asr_shim.c"
             ]
             include_dirs: ["linux", "mac", "vendor/transcribe/include"]
