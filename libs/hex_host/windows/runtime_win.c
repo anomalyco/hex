@@ -10,6 +10,7 @@
 // Shell, foreground-app, ACL, file-dialog, lock, replace, and relaunch leaf shims live in
 // runtime_shell_win.c so both files stay well under the 800-line CI budget.
 #include "win_util.h"
+#include <dwmapi.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -431,6 +432,43 @@ bool hx_win_apps_use_dark_theme(void) {
     DWORD val = 0;
     if (!read_personalize_dword(L"AppsUseLightTheme", &val)) return true;
     return val == 0;
+}
+
+bool hx_win_supports_mica(uint32_t major, uint32_t build, bool dwm_enabled,
+                          bool transparency_enabled, bool high_contrast) {
+    bool os_ok = (major > 10u) || (major == 10u && build >= 22621u);
+    return os_ok && dwm_enabled && transparency_enabled && !high_contrast;
+}
+
+uint64_t hex_mac_system_has_backdrop(void) {
+    typedef LONG (WINAPI *HxRtlGetVersionFn)(OSVERSIONINFOW *);
+    HMODULE nt = GetModuleHandleW(L"ntdll.dll");
+    if (!nt) return 0u;
+    FARPROC proc = GetProcAddress(nt, "RtlGetVersion");
+    if (!proc) return 0u;
+    HxRtlGetVersionFn rtl_get_version = NULL;
+    memcpy(&rtl_get_version, &proc, sizeof(rtl_get_version));
+    OSVERSIONINFOW vi;
+    memset(&vi, 0, sizeof(vi));
+    vi.dwOSVersionInfoSize = (DWORD)sizeof(vi);
+    if (rtl_get_version(&vi) != 0) return 0u;
+
+    BOOL dwm_on = FALSE;
+    bool dwm_enabled = SUCCEEDED(DwmIsCompositionEnabled(&dwm_on)) && dwm_on != FALSE;
+
+    DWORD trans_val = 1;
+    bool transparency_enabled =
+        !read_personalize_dword(L"EnableTransparency", &trans_val) || trans_val != 0;
+
+    HIGHCONTRASTW hc;
+    memset(&hc, 0, sizeof(hc));
+    hc.cbSize = (UINT)sizeof(hc);
+    bool high_contrast =
+        !SystemParametersInfoW(SPI_GETHIGHCONTRAST, (UINT)sizeof(hc), &hc, 0) ||
+        (hc.dwFlags & HCF_HIGHCONTRASTON) != 0u;
+
+    return hx_win_supports_mica((uint32_t)vi.dwMajorVersion, (uint32_t)vi.dwBuildNumber,
+                                dwm_enabled, transparency_enabled, high_contrast) ? 1u : 0u;
 }
 
 // ---- 1-based monitor enumeration & display rects ----

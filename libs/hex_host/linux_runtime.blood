@@ -468,6 +468,10 @@ pub fn linux_system_is_dark() -> u64 {
     }
 }
 
+@target(os: "linux")
+@export("hex_mac_system_has_backdrop")
+pub fn linux_system_has_backdrop() -> u64 { 0 }
+
 // ---- Active window / app probe (Hyprland / Sway JSON + X11 dlopen fallback) ----
 
 priv struct LinuxWinInfo {

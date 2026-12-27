@@ -682,6 +682,7 @@ uint64_t hex_mac_system_is_dark(void) {
         return 0;
     }
 }
+uint64_t hex_mac_system_has_backdrop(void) { return 0; }
 
 #ifdef HEX_PARITY_SNAPSHOT
 NSView *hex_snap_shot_editor(NSString *scene, BOOL dark) {

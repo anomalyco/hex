@@ -72,6 +72,10 @@ bool hx_win_is_elevated_hwnd(HWND hwnd);
 bool hx_win_system_uses_light_theme(void);
 // Returns true when Windows apps use dark theme (AppsUseLightTheme == 0).
 bool hx_win_apps_use_dark_theme(void);
+// Pure predicate: true iff DWM Mica (DWMWA_SYSTEMBACKDROP_TYPE, Windows 11 22H2 / build 22621+)
+// is supported and active (composition on, transparency effects on, high contrast off).
+bool hx_win_supports_mica(uint32_t major, uint32_t build, bool dwm_enabled,
+                          bool transparency_enabled, bool high_contrast);
 // Returns 1-based monitor handle matching hex_mac_display_rect / hex_mac_cursor_display_rect.
 HMONITOR hx_win_monitor_by_id(uint64_t did, RECT *out_rc);
 uint64_t hx_win_monitor_id(HMONITOR mon, RECT *out_rc);
