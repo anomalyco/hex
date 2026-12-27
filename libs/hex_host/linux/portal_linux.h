@@ -22,6 +22,10 @@
 #define HX_PORTAL_KEY_RELEASED          0u
 #define HX_PORTAL_KEY_PRESSED           1u
 
+#define HX_PORTAL_CHORD_NOT_SENT  0u
+#define HX_PORTAL_CHORD_SENT      1u
+#define HX_PORTAL_CHORD_AMBIGUOUS 2u
+
 #define HX_PORTAL_EVDEV_LEFTCTRL  29
 #define HX_PORTAL_EVDEV_LEFTSHIFT 42
 #define HX_PORTAL_EVDEV_V         47
@@ -43,6 +47,7 @@
 #define HX_PORTAL_CLOSE_TIMEOUT_MS  500
 
 #define HX_PORTAL_PROBE_TTL_NS        (60uLL * 1000000000uLL)
+#define HX_PORTAL_PROBE_RETRY_NS      (3uLL * 1000000000uLL)
 #define HX_PORTAL_DENY_COOLDOWN_NS    (60uLL * 1000000000uLL)
 #define HX_PORTAL_ERR_COOLDOWN_NS     (5uLL * 1000000000uLL)
 #define HX_PORTAL_IDLE_NS             (15uLL * 1000000000uLL)
@@ -124,6 +129,7 @@ typedef struct {
 typedef struct {
     int32_t  key;
     uint32_t state;
+    bool     is_main;
 } HxPortalKeyEvent;
 
 typedef bool (*HxPortalNotifyFn)(void *ud, int32_t key, uint32_t state, bool is_recovery);
@@ -280,7 +286,9 @@ static inline void *hx_portal_open_bus(const HxPortalDbus *db) {
 }
 
 static inline bool hx_portal_get_u32_prop(const HxPortalDbus *db, void *conn,
-                                   const char *prop, int timeout_ms, uint32_t *out) {
+                                          const char *prop, int timeout_ms, uint32_t *out,
+                                          char *err_out, size_t err_cap) {
+    if (err_out && err_cap > 0) err_out[0] = '\0';
     void *msg = db->msg_new_call(HX_PORTAL_BUS_NAME, HX_PORTAL_OBJ_PATH,
                                  HX_PORTAL_PROPS_IFACE, "Get");
     if (!msg) return false;
@@ -296,6 +304,12 @@ static inline bool hx_portal_get_u32_prop(const HxPortalDbus *db, void *conn,
     db->err_init(&err);
     void *reply = db->conn_send_block(conn, msg, timeout_ms, &err);
     db->msg_unref(msg);
+    if (!reply && err_out && err_cap > 0 && db->err_is_set(&err) && err.name) {
+        size_t n = strlen(err.name);
+        if (n >= err_cap) n = err_cap - 1u;
+        memcpy(err_out, err.name, n);
+        err_out[n] = '\0';
+    }
     db->err_free(&err);
     if (!reply) return false;
     bool ok = hx_portal_parse_variant_u32(db, reply, out);
@@ -352,12 +366,13 @@ bool   hx_portal_token_save(const char *path, const char *token);
 bool   hx_portal_token_load(const char *path, char *out, size_t out_cap);
 bool   hx_portal_token_clear(const char *path);
 bool   hx_portal_keep_session_open(const char *xdg_desktop, const char *kde_full);
-bool   hx_portal_use_keycode(bool is_kde, uint64_t evdev_code, uint64_t keysym);
-size_t hx_portal_build_chord(bool ctrl, bool shift, bool use_keycode,
-                             uint32_t evdev_code, uint32_t keysym,
-                             HxPortalKeyEvent out[HX_PORTAL_MAX_KEY_EVENTS]);
-bool   hx_portal_run_keys(const HxPortalKeyEvent *events, size_t count,
-                          HxPortalNotifyFn notify, void *ud);
+bool     hx_portal_use_keycode(bool is_kde, uint64_t evdev_code, uint64_t keysym);
+uint64_t hx_portal_probe_ttl_ns(bool got_prop, const char *dbus_err_name);
+size_t   hx_portal_build_chord(bool ctrl, bool shift, bool use_keycode,
+                               uint32_t evdev_code, uint32_t keysym,
+                               HxPortalKeyEvent out[HX_PORTAL_MAX_KEY_EVENTS]);
+uint64_t hx_portal_run_keys(const HxPortalKeyEvent *events, size_t count,
+                            HxPortalNotifyFn notify, void *ud);
 
 // Stops the lazy worker thread (if started) and clears cached probe/cooldown state (for tests).
 void   hx_portal_test_shutdown(void);

@@ -35,7 +35,6 @@ static struct timespec hx_portal_ns_to_ts(uint64_t ns) {
 // ---- Lazy libdbus-1.so.3 loader (kept resident via RTLD_NODELETE) ----
 
 static pthread_once_t g_dbus_once = PTHREAD_ONCE_INIT;
-static void          *g_dbus_lib = NULL;
 static HxPortalDbus   g_dbus;
 static bool           g_dbus_ok = false;
 
@@ -43,7 +42,6 @@ static void hx_portal_dbus_init_once(void) {
     void *lib = dlopen("libdbus-1.so.3", RTLD_LAZY | RTLD_LOCAL | RTLD_NODELETE);
     if (!lib) return;
     if (hx_portal_dbus_bind(lib, &g_dbus)) {
-        g_dbus_lib = lib;
         g_dbus_ok = true;
     } else {
         dlclose(lib);
@@ -370,7 +368,7 @@ static bool hx_portal_session_open(HxPortalSession *s) {
     db->err_free(&err);
 
     uint32_t version = 0;
-    if (!hx_portal_get_u32_prop(db, s->conn, "version", 1000, &version) || version == 0) {
+    if (!hx_portal_get_u32_prop(db, s->conn, "version", 1000, &version, NULL, 0) || version == 0) {
         hx_portal_session_teardown(s, false);
         hx_portal_set_cooldown(HX_PORTAL_ERR_COOLDOWN_NS);
         return false;
@@ -440,7 +438,7 @@ typedef struct {
     bool     is_paste;
     bool     in_flight;
     bool     done;
-    bool     ok;
+    uint64_t result;
     uint64_t deadline_ns;
 } HxPortalReq;
 
@@ -460,9 +458,9 @@ static void hx_portal_sync_init_once(void) {
     (void)pthread_condattr_destroy(&attr);
 }
 
-static void hx_portal_finish_req_locked(uint64_t id, bool ok) {
+static void hx_portal_finish_req_locked(uint64_t id, uint64_t result) {
     if (g_req.id == id && !g_req.done) {
-        g_req.ok = ok;
+        g_req.result = result;
         g_req.in_flight = false;
         g_req.done = true;
         (void)pthread_cond_broadcast(&g_cond);
@@ -504,7 +502,7 @@ static void *hx_portal_worker(void *arg) {
             uint64_t began_ns = hx_portal_mono_ns();
             if (!hx_portal_session_open(&sess)) {
                 pthread_mutex_lock(&g_mu);
-                hx_portal_finish_req_locked(req.id, false);
+                hx_portal_finish_req_locked(req.id, HX_PORTAL_CHORD_NOT_SENT);
                 continue;
             }
             uint64_t elapsed = hx_portal_mono_ns() - began_ns;
@@ -542,7 +540,7 @@ static void *hx_portal_worker(void *arg) {
             (void)pthread_cond_timedwait(&g_cond, &g_mu, &ts);
         }
         if (cancelled) {
-            hx_portal_finish_req_locked(req.id, false);
+            hx_portal_finish_req_locked(req.id, HX_PORTAL_CHORD_NOT_SENT);
             continue;
         }
         g_req.in_flight = true;
@@ -558,12 +556,13 @@ static void *hx_portal_worker(void *arg) {
             .s = &sess,
             .method = use_kc ? "NotifyKeyboardKeycode" : "NotifyKeyboardKeysym",
         };
-        bool ok = nev > 0 && hx_portal_run_keys(evs, nev, hx_portal_notify_cb, &ctx);
+        uint64_t res = nev > 0 ? hx_portal_run_keys(evs, nev, hx_portal_notify_cb, &ctx)
+                               : HX_PORTAL_CHORD_NOT_SENT;
         sess.last_used_ns = hx_portal_mono_ns();
-        if (!ok) hx_portal_session_teardown(&sess, true);
+        if (res != HX_PORTAL_CHORD_SENT) hx_portal_session_teardown(&sess, true);
 
         pthread_mutex_lock(&g_mu);
-        hx_portal_finish_req_locked(req.id, ok);
+        hx_portal_finish_req_locked(req.id, res);
     }
     pthread_mutex_unlock(&g_mu);
     hx_portal_session_teardown(&sess, true);
@@ -584,21 +583,25 @@ uint64_t hex_mac_linux_portal_paste_available(void) {
         return cached ? 1u : 0u;
     }
     bool ok = false;
+    uint64_t ttl_ns = HX_PORTAL_PROBE_TTL_NS;
     const HxPortalDbus *db = hx_portal_dbus();
     if (db) {
+        ttl_ns = HX_PORTAL_PROBE_RETRY_NS;
         void *conn = hx_portal_open_bus(db);
         if (conn) {
             uint32_t devs = 0;
-            if (hx_portal_get_u32_prop(db, conn, "AvailableDeviceTypes",
-                                       HX_PORTAL_PROBE_TIMEOUT_MS, &devs)) {
-                ok = (devs & HX_PORTAL_DEV_KEYBOARD) != 0u;
-            }
+            char err_name[128] = { 0 };
+            bool got = hx_portal_get_u32_prop(db, conn, "AvailableDeviceTypes",
+                                              HX_PORTAL_PROBE_TIMEOUT_MS, &devs,
+                                              err_name, sizeof(err_name));
+            if (got) ok = (devs & HX_PORTAL_DEV_KEYBOARD) != 0u;
+            ttl_ns = hx_portal_probe_ttl_ns(got, err_name);
             db->conn_close(conn);
             db->conn_unref(conn);
         }
     }
     g_probe_ok = ok;
-    g_probe_expires_ns = hx_portal_mono_ns() + HX_PORTAL_PROBE_TTL_NS;
+    g_probe_expires_ns = hx_portal_mono_ns() + ttl_ns;
     pthread_mutex_unlock(&g_probe_mu);
     return ok ? 1u : 0u;
 }
@@ -660,17 +663,21 @@ uint64_t hex_mac_linux_portal_chord(uint64_t ctrl, uint64_t shift,
             }
             // Cancel the pending chord; the worker still finishes an in-progress Start
             // to persist the restore token and keep the session ready for next time.
+            // If NotifyKeyboard* is already in flight, return ambiguous so callers do
+            // not fall back to ydotool and risk a duplicate chord.
+            uint64_t timed_out_res = g_req.in_flight ? HX_PORTAL_CHORD_AMBIGUOUS
+                                                     : HX_PORTAL_CHORD_NOT_SENT;
             g_req.id = 0;
             (void)pthread_cond_broadcast(&g_cond);
             pthread_mutex_unlock(&g_mu);
-            return 0;
+            return timed_out_res;
         }
     }
-    bool ok = (g_req.id == my_id) && g_req.ok;
+    uint64_t res = (g_req.id == my_id) ? g_req.result : HX_PORTAL_CHORD_NOT_SENT;
     if (g_req.id == my_id) g_req.id = 0;
     (void)pthread_cond_broadcast(&g_cond);
     pthread_mutex_unlock(&g_mu);
-    return ok ? 1u : 0u;
+    return res;
 }
 
 void hx_portal_test_shutdown(void) {

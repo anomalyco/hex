@@ -99,6 +99,18 @@ bool hx_portal_use_keycode(bool is_kde, uint64_t evdev_code, uint64_t keysym) {
     return evdev_code != 0;
 }
 
+uint64_t hx_portal_probe_ttl_ns(bool got_prop, const char *dbus_err_name) {
+    if (got_prop) return HX_PORTAL_PROBE_TTL_NS;
+    if (dbus_err_name &&
+        (strcmp(dbus_err_name, "org.freedesktop.DBus.Error.ServiceUnknown") == 0 ||
+         strcmp(dbus_err_name, "org.freedesktop.DBus.Error.UnknownInterface") == 0 ||
+         strcmp(dbus_err_name, "org.freedesktop.DBus.Error.UnknownProperty") == 0 ||
+         strcmp(dbus_err_name, "org.freedesktop.DBus.Error.UnknownObject") == 0)) {
+        return HX_PORTAL_PROBE_TTL_NS;
+    }
+    return HX_PORTAL_PROBE_RETRY_NS;
+}
+
 size_t hx_portal_build_chord(bool ctrl, bool shift, bool use_keycode,
                              uint32_t evdev_code, uint32_t keysym,
                              HxPortalKeyEvent out[HX_PORTAL_MAX_KEY_EVENTS]) {
@@ -108,20 +120,21 @@ size_t hx_portal_build_chord(bool ctrl, bool shift, bool use_keycode,
     int32_t sk = use_keycode ? HX_PORTAL_EVDEV_LEFTSHIFT : HX_PORTAL_XK_SHIFT_L;
     int32_t mk = (int32_t)raw;
     size_t n = 0;
-    if (ctrl)  out[n++] = (HxPortalKeyEvent){ ck, HX_PORTAL_KEY_PRESSED };
-    if (shift) out[n++] = (HxPortalKeyEvent){ sk, HX_PORTAL_KEY_PRESSED };
-    out[n++] = (HxPortalKeyEvent){ mk, HX_PORTAL_KEY_PRESSED };
-    out[n++] = (HxPortalKeyEvent){ mk, HX_PORTAL_KEY_RELEASED };
-    if (shift) out[n++] = (HxPortalKeyEvent){ sk, HX_PORTAL_KEY_RELEASED };
-    if (ctrl)  out[n++] = (HxPortalKeyEvent){ ck, HX_PORTAL_KEY_RELEASED };
+    if (ctrl)  out[n++] = (HxPortalKeyEvent){ ck, HX_PORTAL_KEY_PRESSED, false };
+    if (shift) out[n++] = (HxPortalKeyEvent){ sk, HX_PORTAL_KEY_PRESSED, false };
+    out[n++] = (HxPortalKeyEvent){ mk, HX_PORTAL_KEY_PRESSED, true };
+    out[n++] = (HxPortalKeyEvent){ mk, HX_PORTAL_KEY_RELEASED, true };
+    if (shift) out[n++] = (HxPortalKeyEvent){ sk, HX_PORTAL_KEY_RELEASED, false };
+    if (ctrl)  out[n++] = (HxPortalKeyEvent){ ck, HX_PORTAL_KEY_RELEASED, false };
     return n;
 }
 
-bool hx_portal_run_keys(const HxPortalKeyEvent *events, size_t count,
-                        HxPortalNotifyFn notify, void *ud) {
-    if (!events || count == 0 || !notify) return false;
+uint64_t hx_portal_run_keys(const HxPortalKeyEvent *events, size_t count,
+                            HxPortalNotifyFn notify, void *ud) {
+    if (!events || count == 0 || !notify) return HX_PORTAL_CHORD_NOT_SENT;
     int32_t pressed[HX_PORTAL_MAX_KEY_EVENTS];
     size_t npressed = 0;
+    bool main_accepted = false;
     for (size_t i = 0; i < count; i++) {
         int32_t key = events[i].key;
         uint32_t st = events[i].state;
@@ -133,7 +146,10 @@ bool hx_portal_run_keys(const HxPortalKeyEvent *events, size_t count,
             for (size_t j = npressed; j > 0; j--) {
                 (void)notify(ud, pressed[j - 1u], HX_PORTAL_KEY_RELEASED, true);
             }
-            return false;
+            return main_accepted ? HX_PORTAL_CHORD_AMBIGUOUS : HX_PORTAL_CHORD_NOT_SENT;
+        }
+        if (events[i].is_main && st == HX_PORTAL_KEY_PRESSED) {
+            main_accepted = true;
         }
         if (st == HX_PORTAL_KEY_RELEASED) {
             for (size_t j = npressed; j > 0; j--) {
@@ -145,7 +161,7 @@ bool hx_portal_run_keys(const HxPortalKeyEvent *events, size_t count,
             }
         }
     }
-    return true;
+    return HX_PORTAL_CHORD_SENT;
 }
 
 // ---- Restore token path & atomic 0600 storage ----
