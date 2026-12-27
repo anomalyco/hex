@@ -34,9 +34,11 @@ that chord too (Paste Last's V, say), which brings the mask back. Rebind it in
 Settings if you rely on a bare Alt elsewhere. To let another app use the same
 key, such as a Discord push-to-talk key, turn on **Share dictation shortcut
 with other apps** in General: Hex still reacts to it but passes its
-key-down and key-up on, which can also trigger that binding in other apps. A
-key Hex swallows while Alt or Windows is held (Paste Last, Annotate, the model
-switch, or another dictation shortcut) still masks that release when shared.
+key-down and key-up on, which can also trigger that binding in other apps.
+It covers every dictation shortcut: the main one, Dictate without processing,
+Second dictation, and Terminal paste. A key Hex swallows while Alt or Windows
+is held (Paste Last, Annotate, or the model switch) still masks that release
+when shared.
 In Hold mode, tap the shortcut twice within
 300 ms to lock recording, then press it again to finish. Paste Last defaults to
 `Ctrl+Alt+V`. After **Transcribe again › Replace** or **Use this version** on
