@@ -1,5 +1,5 @@
-/// Schema (`hex.bench.v1`), JSONL codec, 3-baseline comparison, hard-gate checks,
-/// and Markdown reporting for `bench_ledger`.
+/// Schema (`hex.bench.v1`), data types, and JSONL codec for `bench_ledger`.
+/// Comparison, budget checks, and Markdown reporting live in `report.blood`.
 namespace bench_ledger
 
 priv const SCHEMA_V1: str = "hex.bench.v1"

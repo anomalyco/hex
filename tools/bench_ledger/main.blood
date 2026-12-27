@@ -236,9 +236,10 @@ priv fn read_text_checked(path: str) -> str needs { std.sys.Fs } fails { LedgerE
 }
 
 priv fn append_jsonl_row(path: str, row_json: str) needs { std.sys.Fs } fails { LedgerError } {
-    let exists = match (try std.sys.Fs.exists(path)) {
-        .Ok(v) => v
-        .Err(_) => false
+    let exists = try {
+        std.sys.Fs.exists(path)?
+    } catch {
+        std.sys.IoError { .. } => fail LedgerError { message: "cannot stat '${path}'" }
     }
     let existing = if exists {
         read_text_checked(path)?
