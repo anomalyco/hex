@@ -18,12 +18,14 @@ use super::{DictationSink, FinishResult};
 
 /// Finishes a recording capture the microphone cut short. A kept clip becomes
 /// a copy-only dictation, or answers a print-only one; anything else keeps
-/// the previous failure, with its error tone and Failed HUD, and tells a
-/// printing command it failed.
+/// the previous failure (`failure`), with its error tone and Failed HUD, and
+/// tells a printing command it failed.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn interrupted_dictation(
     salvaged: Option<(DictationClip, ContextSnapshot)>,
     mut print: Option<crate::control::PrintReply>,
     raw: bool,
+    failure: String,
     worker: &DictationWorker,
     device: &str,
     events: &mut EventLog,
@@ -69,13 +71,7 @@ pub(super) fn interrupted_dictation(
             crate::control::PrintedTranscript::Failed("the microphone was interrupted".into())
         });
     }
-    super::fail_capture(
-        "Microphone capture was interrupted; reconnecting.".into(),
-        worker,
-        device,
-        events,
-        indicator,
-    )
+    super::fail_capture(failure, worker, device, events, indicator)
 }
 
 /// A shortcut dictation or `hex dictation start` control capture whose
