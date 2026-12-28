@@ -470,9 +470,6 @@ pub fn listen(
                         partials,
                         reply,
                     }) => {
-                        // A programmatic capture doesn't stream here, so it
-                        // has no live text: a client's partials end at once.
-                        drop(partials);
                         if programmatic.is_some() || input.is_recording() || hotkeys.any_recording()
                         {
                             let _ = reply.send(Err("dictation-busy".into()));
@@ -487,7 +484,10 @@ pub fn listen(
                             crate::transcription::remote::CaptureOrigin::Programmatic,
                         );
                         let boundary = capture_boundary(&input, release.press);
-                        match input.start_programmatic(boundary) {
+                        // A remote-pinned capture is whole-clip: it never
+                        // streams locally, so its client's partials end at once.
+                        let partials = partials.filter(|_| remote.is_none());
+                        match input.start_programmatic(boundary, partials) {
                             Ok(()) => {
                                 hotkeys.disarm_pending_gestures();
                                 crate::translate::interrupt();

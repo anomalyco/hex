@@ -253,9 +253,8 @@ Start with `partials: true` to also read the text so far from
 `recording.partials` (`{ stable, tentative }`; `stable` won't be revised,
 `tentative` may still change, and each one replaces the previous). The host
 supports it when `capabilities().dictationPartials` is `true`; otherwise, and
-without `partials: true`, the iterable ends without a value (macOS never
-provides client partials, so it ends at once). Where the host does stream
-partials, a capture pinned to a remote backend still publishes none: the start is
+without `partials: true`, the iterable ends without a value. Where the host
+does stream partials, a capture pinned to a remote backend still publishes none: the start is
 accepted and the recording proceeds, but the iterable ends when the dictation
 finishes.
 

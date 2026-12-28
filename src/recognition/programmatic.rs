@@ -45,8 +45,11 @@ pub(super) fn programmatic_microphone_lost(
         log_programmatic_ended(Some(active), outcome);
         return;
     };
-    // A held clip must not defer background work until the owner finishes.
+    // A held clip must not defer background work until the owner finishes,
+    // nor keep its live stream open on the engine until then: the finish
+    // transcribes the whole clip.
     drop(clip.take_capture_marker());
+    drop(clip.take_stream());
     tracing::warn!(
         dictation_id = active.id,
         source = active.source,
