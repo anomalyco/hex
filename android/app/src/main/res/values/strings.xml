@@ -187,6 +187,8 @@
          the dictation. -->
     <string name="learn_fixes">Learn from my fixes</string>
     <string name="learn_fixes_detail">Learns from words you correct right after dictating. Stays on this phone; only word pairs, counts and when you last made each fix are kept.</string>
+    <string name="field_words">Words in the field</string>
+    <string name="field_words_detail">Names and terms already in the text field, like Ghidra or Y700, help Hex spell them in that dictation. Read as you start, then forgotten; never in password fields.</string>
     <string name="learn_fixes_count">Corrected %1$d times</string>
     <string name="learn_fixes_empty">Nothing learned yet. Fix the same word twice and Hex remembers it.</string>
     <string name="learn_fixes_delete">Delete what Hex learned</string>

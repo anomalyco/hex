@@ -162,6 +162,8 @@
     <string name="listen_for_language_detail">在键盘和手机的语言中，用你说的那种语言听写。</string>
     <string name="learn_fixes">从我的修改中学习</string>
     <string name="learn_fixes_detail">学习你听写后随即改正的词。内容只留在这台手机上，且仅记录词对、次数和每条修正最近一次的时间。</string>
+    <string name="field_words">输入框里的词</string>
+    <string name="field_words_detail">输入框中已有的名称和术语（如 Ghidra 或 Y700）会帮助 Hex 在这次听写中正确写出它们。开始时读取，随后即忘；从不读取密码框。</string>
     <string name="learn_fixes_count">已改正 %1$d 次</string>
     <string name="learn_fixes_empty">还没有学到内容。同一处改正两次后，Hex 就会记住。</string>
     <string name="learn_fixes_delete">删除 Hex 学到的内容</string>

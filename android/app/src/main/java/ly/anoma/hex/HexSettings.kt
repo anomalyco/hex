@@ -193,6 +193,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     // Labs › Pick the English model for this phone chose faster English dictation, and nobody turned it off since.
     val chosenForPhone = remember(revision) { pickModel && !speech.fastEnglishOffByHand && ModelChoiceStore(context).state.decided }
     val learnFixes = remember(revision) { speech.learnFixes }
+    val fieldWords = remember(revision) { speech.fieldWords }
     val fixStore = remember(context) { DictationFixStore(context) }
     val learnedFixes = remember(revision, learnFixes) { if (learnFixes) fixStore.learned() else emptyList() }
     val disabledFixes = remember(revision, learnFixes) { if (learnFixes) fixStore.disabled() else emptySet() }
@@ -601,6 +602,10 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                         Entry(stringResource(R.string.learn_fixes_delete), action = { forgetting = true })
                                     }
                                 }
+                                Rule()
+                                // Labs › Words in the field: off, the keyboard reads nothing from the field for hints.
+                                Toggle(stringResource(R.string.field_words), stringResource(R.string.field_words_detail),
+                                    fieldWords, noteLines = Int.MAX_VALUE) { speech.fieldWords = it }
                                 Rule()
                                 Toggle(stringResource(R.string.quick_dictation), stringResource(R.string.quick_dictation_detail),
                                     quickDictation, noteLines = Int.MAX_VALUE) {

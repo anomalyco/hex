@@ -163,6 +163,8 @@
     <string name="listen_for_language_detail">Klavyenizin ve telefonunuzun dilleri arasından konuştuğunuz dilde dikte eder.</string>
     <string name="learn_fixes">Düzeltmelerimden öğren</string>
     <string name="learn_fixes_detail">Dikte ettikten hemen sonra düzelttiğiniz kelimelerden öğrenir. Bu telefonda kalır; yalnızca kelime çiftleri, sayımlar ve her düzeltmeyi en son ne zaman yaptığınız saklanır.</string>
+    <string name="field_words">Alandaki kelimeler</string>
+    <string name="field_words_detail">Metin alanında zaten bulunan Ghidra veya Y700 gibi adlar ve terimler, Hex\'in bunları o diktede doğru yazmasına yardım eder. Başlarken okunur, sonra unutulur; parola alanlarında asla.</string>
     <string name="learn_fixes_count">%1$d kez düzeltildi</string>
     <string name="learn_fixes_empty">Henüz bir şey öğrenilmedi. Aynı kelimeyi iki kez düzeltin, Hex hatırlasın.</string>
     <string name="learn_fixes_delete">Hex\'in öğrendiklerini sil</string>

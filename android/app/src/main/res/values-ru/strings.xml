@@ -167,6 +167,8 @@
     <string name="listen_for_language_detail">Диктует на том языке, на котором вы говорите, из языков вашей клавиатуры и телефона.</string>
     <string name="learn_fixes">Учиться на моих исправлениях</string>
     <string name="learn_fixes_detail">Учится на словах, которые вы исправляете сразу после диктовки. Остаётся на этом телефоне; хранятся только пары слов, счётчики и время последнего исправления.</string>
+    <string name="field_words">Слова в поле</string>
+    <string name="field_words_detail">Имена и термины, которые уже есть в текстовом поле, например Ghidra или Y700, помогают Hex написать их в этой диктовке. Читаются при старте и сразу забываются; никогда в полях паролей.</string>
     <string name="learn_fixes_count">Исправлено раз: %1$d</string>
     <string name="learn_fixes_empty">Пока ничему не научился. Исправьте одно и то же слово дважды, и Hex его запомнит.</string>
     <string name="learn_fixes_delete">Удалить то, чему научился Hex</string>
