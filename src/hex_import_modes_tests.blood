@@ -633,3 +633,81 @@ test "hex import adopts beta.12 flattened replacements idempotently and skips co
         assert corrupt_applied.skipped.len() == 1 && corrupt_applied.skipped[0].starts_with("vocabulary (")
     }
 }
+
+test "HIMP_ALL_BITS are distinct non-zero contiguous single bits and HIMP_ALL_SCALARS are unique" {
+    assert HIMP_ALL_BITS.len() == HIMP_BIT_COUNT
+    let union: u64 = 0
+    for bit in HIMP_ALL_BITS {
+        assert bit != 0
+        assert (bit & (bit - 1)) == 0
+        assert (union & bit) == 0
+        union = union | bit
+    }
+    assert union == (1u64 << HIMP_BIT_COUNT) - 1
+
+    assert HIMP_ALL_SCALARS.len() == HIMP_SCALAR_COUNT
+    let seen_keys: Vec<str> = []
+    for i in 0..HIMP_ALL_SCALARS.len() {
+        let f = HIMP_ALL_SCALARS[i]
+        let k = himp_scalar_key(f)
+        assert k.len() > 0
+        assert !seen_keys.contains(k)
+        seen_keys.push(k)
+        for j in (i + 1)..HIMP_ALL_SCALARS.len() {
+            assert f != HIMP_ALL_SCALARS[j]
+        }
+    }
+}
+
+test "hex import reads labs hud_height, hud_bottom_gap, more_dictation_shortcuts, and extra_dictation_hotkeys together" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("hex-imp-bits")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let raw_on = r#"{
+            "labs": {
+                "hud_height": true,
+                "hud_bottom_gap": 96,
+                "more_dictation_shortcuts": true
+            },
+            "extra_dictation_hotkeys": [
+                {"binding": {"keys": [{"code": 105, "label": "F13"}]}, "mode": "tap"}
+            ]
+        }"#
+        let prev = parse_hex_settings_json(raw_on)
+        assert prev.labs_hud_height == .Some(true)
+        assert prev.labs_hud_bottom_gap == .Some(96u32)
+        assert prev.saw_extra_hotkeys && prev.extra_hotkeys.len() == 1
+
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        let applied = apply_hex_import_preview(prev, mut db)?
+        assert applied.settings_applied == 3
+        assert history_get_setting(mut db, "labs_hud_height")? == .Some("1")
+        assert history_get_setting(mut db, "labs_hud_bottom_gap")? == .Some("96")
+        assert history_get_setting(mut db, "extra_dictation_hotkeys")? == .Some("custom:tap:F13")
+
+        let _ = sync_live_hex_import_preview(mut app, prev, applied, mut db)
+        assert app.settings.labs.hud_height
+        assert app.settings.labs.hud_bottom_gap == 96u32
+        assert app.hud.bottom_gap_pt == 96u32
+        assert format_extra_hotkeys_setting(app.settings.extra_hotkeys.bindings().view_of()) == "custom:tap:F13"
+
+        // Reversed key order with more_dictation_shortcuts=false still suppresses extra_hotkeys
+        // without masking labs.hud_height or labs.hud_bottom_gap.
+        let raw_off = r#"{
+            "extra_dictation_hotkeys": [
+                {"binding": {"keys": [{"code": 105, "label": "F13"}]}, "mode": "tap"}
+            ],
+            "labs": {
+                "hud_height": true,
+                "hud_bottom_gap": 120,
+                "more_dictation_shortcuts": false
+            }
+        }"#
+        let prev_off = parse_hex_settings_json(raw_off)
+        assert prev_off.labs_hud_height == .Some(true)
+        assert prev_off.labs_hud_bottom_gap == .Some(120u32)
+        assert !prev_off.saw_extra_hotkeys && prev_off.extra_hotkeys.len() == 0
+    }
+}

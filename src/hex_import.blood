@@ -46,7 +46,7 @@ priv struct HexImportedRouting {
 
 
 priv struct HexImportScan {
-    seen_mask: u32 = 0u32
+    seen_mask: u64 = 0
     sound_effects: Option<bool> = Option<bool>.None
     sound_theme: Option<str> = Option<str>.None
     recording_audio_behavior: Option<str> = Option<str>.None
@@ -60,12 +60,6 @@ priv struct HexImportScan {
     double_tap_only: Option<bool> = Option<bool>.None
     more_dictation_shortcuts: Option<bool> = Option<bool>.None
     vocab_terms: Vec<VocabTerm> = []
-}
-
-priv fn himp_take_bit(mut st: HexImportScan, bit: u32) -> bool {
-    if (st.seen_mask & bit) != 0u32 { return false }
-    st.seen_mask = st.seen_mask | bit
-    true
 }
 
 priv fn himp_as_str(val: std.json.Cursor) -> Option<str> {
@@ -96,13 +90,8 @@ priv fn himp_as_u32(val: std.json.Cursor) -> Option<u32> {
 }
 
 priv fn push_unique_replacement(mut out: Vec<Replacement>, find: str, repl: str) {
-    let f = find.trim()
-    let r = repl.trim()
-    if f.len() == 0 || r.len() == 0 { return }
-    for ex in out {
-        if std.text.eq_fold(ex.find, f) { return }
-    }
-    out.push(Replacement { find: f.clone(), replace: r.clone(), whole_word: true })
+    if repl.trim().len() == 0 { return }
+    himp_push_replacement_rule(mut out, find, repl)
 }
 
 /// Adds canonical casing rule (`"opencode" => "OpenCode"`) plus split spoken form (`"open code" => "OpenCode"`).
@@ -143,45 +132,45 @@ priv fn himp_walk_object(val: std.json.Cursor, mut p: HexImportPreview, mut st: 
                 }
                 if is_root && f.key_eq("labs") { himp_scan_labs_more_dictation_shortcuts(f.value, mut st)? }
                 if f.key_eq("clean_up_what_i_say") {
-                    if himp_take_bit(mut st, 1u32) { p.cleanup_enabled = himp_as_bool(f.value) }
+                    if himp_take_bit(mut st, HIMP_BIT_CLEANUP_ENABLED) { p.cleanup_enabled = himp_as_bool(f.value) }
                 } else if f.key_eq("commands_enabled") {
-                    if himp_take_bit(mut st, 2u32) { p.commands_enabled = himp_as_bool(f.value) }
+                    if himp_take_bit(mut st, HIMP_BIT_COMMANDS_ENABLED) { p.commands_enabled = himp_as_bool(f.value) }
                 } else if f.key_eq("typing_wpm") {
-                    if himp_take_bit(mut st, 4u32) { p.typing_wpm = himp_as_u32(f.value) }
+                    if himp_take_bit(mut st, HIMP_BIT_TYPING_WPM) { p.typing_wpm = himp_as_u32(f.value) }
                 } else if f.key_eq("avoid_bluetooth_microphone") {
-                    if himp_take_bit(mut st, 8u32) { p.avoid_bt_hfp = himp_as_bool(f.value) }
+                    if himp_take_bit(mut st, HIMP_BIT_AVOID_BT_HFP) { p.avoid_bt_hfp = himp_as_bool(f.value) }
                 } else if f.key_eq("keep_recordings") {
-                    if himp_take_bit(mut st, 16u32) { p.save_audio = himp_as_bool(f.value) }
+                    if himp_take_bit(mut st, HIMP_BIT_SAVE_AUDIO) { p.save_audio = himp_as_bool(f.value) }
                 } else if f.key_eq("screen_vocabulary") {
-                    if himp_take_bit(mut st, 32u32) { p.screen_vocabulary = himp_as_bool(f.value) }
+                    if himp_take_bit(mut st, HIMP_BIT_SCREEN_VOCABULARY) { p.screen_vocabulary = himp_as_bool(f.value) }
                 } else if f.key_eq("recording_audio_behavior") {
-                    if himp_take_bit(mut st, 64u32) { st.recording_audio_behavior = himp_as_str(f.value) }
+                    if himp_take_bit(mut st, HIMP_BIT_RECORDING_AUDIO_BEHAVIOR) { st.recording_audio_behavior = himp_as_str(f.value) }
                 } else if f.key_eq("sound_effects") {
-                    if himp_take_bit(mut st, 128u32) { st.sound_effects = himp_as_bool(f.value) }
+                    if himp_take_bit(mut st, HIMP_BIT_SOUND_EFFECTS) { st.sound_effects = himp_as_bool(f.value) }
                 } else if f.key_eq("sound_theme") {
-                    if himp_take_bit(mut st, 256u32) { st.sound_theme = himp_as_str(f.value) }
+                    if himp_take_bit(mut st, HIMP_BIT_SOUND_THEME) { st.sound_theme = himp_as_str(f.value) }
                 } else if f.key_eq("history_retention") {
-                    if himp_take_bit(mut st, 512u32) { st.history_retention = himp_as_str(f.value) }
+                    if himp_take_bit(mut st, HIMP_BIT_HISTORY_RETENTION) { st.history_retention = himp_as_str(f.value) }
                 } else if f.key_eq("transcription_device") {
-                    if himp_take_bit(mut st, 1024u32) { st.transcription_device = himp_as_str(f.value) }
+                    if himp_take_bit(mut st, HIMP_BIT_TRANSCRIPTION_DEVICE) { st.transcription_device = himp_as_str(f.value) }
                 } else if f.key_eq("vocabulary") {
-                    if himp_take_bit(mut st, 2048u32) { himp_parse_vocab_terms(f.value, mut st.vocab_terms)? }
+                    if himp_take_bit(mut st, HIMP_BIT_VOCABULARY) { himp_parse_vocab_terms(f.value, mut st.vocab_terms)? }
                 } else if f.key_eq("capture") {
-                    if himp_take_bit(mut st, 4096u32) { himp_parse_capture_routing(f.value, mut p.routing)? }
+                    if himp_take_bit(mut st, HIMP_BIT_CAPTURE) { himp_parse_capture_routing(f.value, mut p.routing)? }
                 } else if f.key_eq("release_microphone_while_idle") {
-                    if himp_take_bit(mut st, 8192u32) {
+                    if himp_take_bit(mut st, HIMP_BIT_RELEASE_MIC_IDLE) {
                         if himp_as_bool(f.value) is .Some(v) { p.keep_mic_open = .Some(!v) }
                     }
                 } else if f.key_eq("indicator_position") {
-                    if himp_take_bit(mut st, 16384u32) { st.indicator_position = himp_as_str(f.value) }
+                    if himp_take_bit(mut st, HIMP_BIT_INDICATOR_POSITION) { st.indicator_position = himp_as_str(f.value) }
                 } else if f.key_eq("show_dock_icon") {
-                    if himp_take_bit(mut st, 32768u32) { p.show_dock_icon = himp_as_bool(f.value) }
+                    if himp_take_bit(mut st, HIMP_BIT_SHOW_DOCK_ICON) { p.show_dock_icon = himp_as_bool(f.value) }
                 } else if f.key_eq("hide_menu_bar_icon") {
-                    if himp_take_bit(mut st, 4194304u32) { p.hide_menu_bar_icon = himp_as_bool(f.value) }
+                    if himp_take_bit(mut st, HIMP_BIT_HIDE_MENU_BAR_ICON) { p.hide_menu_bar_icon = himp_as_bool(f.value) }
                 } else if !is_root && f.key_eq("hud_height") {
-                    if himp_take_bit(mut st, 16777216u32) { p.labs_hud_height = himp_as_bool(f.value) }
+                    if himp_take_bit(mut st, HIMP_BIT_LABS_HUD_HEIGHT) { p.labs_hud_height = himp_as_bool(f.value) }
                 } else if !is_root && f.key_eq("hud_bottom_gap") {
-                    if himp_take_bit(mut st, 33554432u32) {
+                    if himp_take_bit(mut st, HIMP_BIT_LABS_HUD_BOTTOM_GAP) {
                         if himp_as_u16(f.value) is .Some(v) { p.labs_hud_bottom_gap = .Some(clamp_hud_bottom_gap(v.to_u32())) }
                     }
                 } else if is_root && f.key_eq("meetings") {
@@ -530,261 +519,4 @@ priv fn import_hex_routing_for_db(
         .None => fallback_root.clone()
     }
     import_hex_routing_to_dir(router_dir_for_root(cap_root), imp, home_dir)
-}
-
-priv struct HexImportApplied {
-    replacements_added: u64 = 0
-    vocab_added: u64 = 0
-    vocab_changed: bool = false
-    modes_added: u64 = 0
-    settings_applied: u64 = 0
-    hotkey: Option<HotkeyBinding> = Option<HotkeyBinding>.None
-    extra_hotkeys: Vec<HotkeyBinding> = []
-    extra_hotkeys_changed: bool = false
-    merged_replacements: Vec<Replacement> = []
-    merged_vocab_terms: Vec<VocabTerm> = []
-    merged_modes: Vec<DictationMode> = []
-    skipped: Vec<str> = []
-}
-
-@budget(max_heap_allocs: 0)
-priv fn retention_rank(r: HistoryRetention) -> u8 {
-    match r {
-        .Off => 0
-        .Hours24 => 1
-        .Days7 => 2
-        .Days30 => 3
-        .Forever => 4
-    }
-}
-
-priv fn himp_apply_tx(preview: HexImportPreview, mut db: bsqlite.Database) -> HexImportApplied
-    needs { std.sys.Fs } fails { bsqlite.Error }
-{
-    let res = HexImportApplied {}
-    if preview.replacements.len() > 0 {
-        let cur = match history_get_setting(mut db, "replacements")? {
-            .Some(v) => parse_replacements_setting(v)
-            .None => []
-        }
-        for nr in preview.replacements {
-            let seen = for ex in cur {
-                if std.text.eq_fold(ex.find, nr.find) { break true }
-            } else {
-                false
-            }
-            if !seen {
-                cur.push(Replacement { find: nr.find.clone(), replace: nr.replace.clone(), whole_word: nr.whole_word })
-                res.replacements_added += 1
-            }
-        }
-        if res.replacements_added > 0 {
-            let enc = serialize_replacements_setting(cur.view_of())
-            history_set_setting(mut db, "replacements", enc)?
-            res.merged_replacements = parse_replacements_setting(enc)
-        } else {
-            res.merged_replacements = move cur
-        }
-    }
-    himp_apply_vocab_terms(preview, mut db, mut res)?
-    if preview.media_policy is .Some(mp) {
-        history_set_setting(mut db, "while_dictating_media", mp.slug())?
-        res.settings_applied += 1
-    }
-    if preview.sfx_preset is .Some(sp) {
-        history_set_setting(mut db, "sfx_preset", sp.slug())?
-        res.settings_applied += 1
-    }
-    if preview.cleanup_enabled is .Some(v) {
-        history_set_setting(mut db, "cleanup_enabled", bool_setting_val(v))?
-        res.settings_applied += 1
-    }
-    if preview.commands_enabled is .Some(v) {
-        history_set_setting(mut db, "commands_enabled", bool_setting_val(v))?
-        res.settings_applied += 1
-    }
-    if preview.retention is .Some(r) {
-        // Never tighten retention on import: Hex 3 defaults to 7d and next startup's
-        // load_retention would prune older (including just-imported) transcripts and WAVs.
-        let cur = HistoryRetention.from_slug(history_get_setting(mut db, "history_retention")? ?? "forever")
-        if retention_rank(r) > retention_rank(cur) {
-            history_set_setting(mut db, "history_retention", r.slug())?
-            res.settings_applied += 1
-        }
-    }
-    himp_apply_meetings_retention(preview, mut db, mut res)?
-    if preview.compute_device is .Some(cd) {
-        history_set_setting(mut db, "compute_device", cd.slug())?
-        res.settings_applied += 1
-    }
-    if preview.typing_wpm is .Some(wpm) {
-        history_set_setting(mut db, "typing_wpm", "${wpm}")?
-        res.settings_applied += 1
-    }
-    if preview.avoid_bt_hfp is .Some(v) {
-        history_set_setting(mut db, "avoid_bt_hfp", bool_setting_val(v))?
-        res.settings_applied += 1
-    }
-    if preview.keep_mic_open is .Some(v) {
-        history_set_setting(mut db, "keep_mic_open", bool_setting_val(v))?
-        res.settings_applied += 1
-    }
-    if preview.show_dock_icon is .Some(v) {
-        history_set_setting(mut db, "show_dock_icon", bool_setting_val(v))?
-        res.settings_applied += 1
-    }
-    if preview.hide_menu_bar_icon is .Some(v) {
-        history_set_setting(mut db, "hide_menu_bar_icon", bool_setting_val(v))?
-        res.settings_applied += 1
-    }
-    if preview.labs_hud_height is .Some(v) {
-        history_set_setting(mut db, "labs_hud_height", bool_setting_val(v))?
-        res.settings_applied += 1
-    }
-    if preview.labs_hud_bottom_gap is .Some(v) {
-        history_set_setting(mut db, "labs_hud_bottom_gap", "${clamp_hud_bottom_gap(v)}")?
-        res.settings_applied += 1
-    }
-    if preview.hud_visible is .Some(v) {
-        history_set_setting(mut db, "hud_visible", bool_setting_val(v))?
-        res.settings_applied += 1
-    }
-    if preview.anchor is .Some(a) {
-        history_set_setting(mut db, "anchor", a.slug())?
-        res.settings_applied += 1
-    }
-    if preview.save_audio is .Some(v) {
-        history_set_setting(mut db, "save_audio", bool_setting_val(v))?
-        res.settings_applied += 1
-    }
-    if preview.screen_vocabulary is .Some(v) {
-        history_set_setting(mut db, "screen_vocab_enabled", bool_setting_val(v))?
-        res.settings_applied += 1
-    }
-    for s in preview.skipped { himp_push_skipped(mut res.skipped, s) }
-    himp_apply_modes_and_hotkeys(preview, mut db, mut res)?
-    let _ = db.exec("COMMIT")?
-    res
-}
-
-/// Persists every parsed SQLite-backed `HexImportPreview` field into `db` in one transaction.
-/// Call only on explicit user invocation (`--import-hex`, `ctl import-hex`, or `ImportFromHex`).
-/// File-backed `preview.routing` is written separately via `import_hex_routing_for_db`.
-priv fn apply_hex_import_preview(preview: HexImportPreview, mut db: bsqlite.Database) -> HexImportApplied
-    needs { std.sys.Fs } fails { bsqlite.Error }
-{
-    let _ = db.exec("BEGIN IMMEDIATE")?
-    let run: Result<HexImportApplied, bsqlite.Error> = try {
-        .Ok(himp_apply_tx(preview, mut db)?)
-    } catch {
-        e => .Err(e)
-    }
-    match run {
-        .Ok(applied) => applied
-        .Err(e) => {
-            let _ = history_try_exec(mut db, "ROLLBACK")
-            fail e
-        }
-    }
-}
-
-/// Applies an already-persisted `HexImportPreview` to live in-memory state (and writes
-/// `preview.routing` if present). Returns `true` when a requested `compute_device` model swap
-/// could not be staged (in which case `compute_device` is reverted to its prior value).
-priv fn sync_live_hex_import_preview(
-    mut app: LiveRuntime,
-    preview: HexImportPreview,
-    applied: HexImportApplied,
-    mut db: bsqlite.Database,
-) -> bool needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.StatusHost, std.sys.Fs, std.sys.Stdio } {
-    if applied.replacements_added > 0 || applied.vocab_changed {
-        let enc = serialize_replacements_setting(applied.merged_replacements.view_of())
-        app.machine.set_replacements(parse_replacements_setting(enc))
-        app.history.rules = parse_replacements_setting(enc)
-    }
-    if applied.vocab_changed {
-        app.history.vocab_terms = applied.merged_vocab_terms.clone()
-        app.history.dirty = true
-    }
-    himp_sync_live_modes_and_hotkeys(mut app, preview, applied)
-    if preview.cleanup_enabled is .Some(v) {
-        let _ = apply_live_bool_setting(mut app.settings, "cleanup_enabled", v)
-        app.menu.last_refresh_ns = 0
-    }
-    if preview.commands_enabled is .Some(v) {
-        let _ = apply_live_bool_setting(mut app.settings, "commands_enabled", v)
-    }
-    if preview.save_audio is .Some(v) {
-        let _ = apply_live_bool_setting(mut app.settings, "save_audio", v)
-    }
-    if preview.screen_vocabulary is .Some(v) {
-        let _ = apply_live_bool_setting(mut app.settings, "screen_vocab_enabled", v)
-    }
-    // Apply keep_mic_open before avoid_bt_hfp so importing both never briefly reopens an idle mic.
-    if preview.keep_mic_open is .Some(v) {
-        apply_live_keep_mic_open(mut app, v)
-    }
-    if preview.show_dock_icon is .Some(v) { apply_live_show_dock_icon(mut app, v) }
-    if preview.hide_menu_bar_icon is .Some(v) {
-        app.settings.labs.hide_menu_bar_icon = v
-        sync_live_status_visibility(mut app)
-    }
-    if preview.labs_hud_height is .Some(v) { app.settings.labs.hud_height = v }
-    if preview.labs_hud_bottom_gap is .Some(v) { app.settings.labs.hud_bottom_gap = clamp_hud_bottom_gap(v) }
-    if preview.labs_hud_height is .Some || preview.labs_hud_bottom_gap is .Some {
-        labs_sync_hud_bottom_gap(mut app)
-    }
-    if preview.avoid_bt_hfp is .Some(v) {
-        apply_live_avoid_bt_hfp(mut app, v)
-    }
-    if preview.anchor is .Some(a) {
-        app.hud.anchor_pref = normalize_anchor_for_os(.Some(a))
-        app.hud.screen_follow.request_poll()
-    }
-    if preview.hud_visible is .Some(v) {
-        app.settings.hud_visible = v
-        sync_live_preview_mode(mut app)
-    }
-    if preview.media_policy is .Some(mp) {
-        app.settings.media_policy = mp
-    }
-    if preview.sfx_preset is .Some(sp) {
-        apply_live_sfx_preset(mut app, sp, SfxApplyOptions { persist: false, preview_cue: false }, mut db)
-    }
-    if preview.typing_wpm is .Some(wpm) {
-        app.settings.typing_wpm = wpm
-    }
-    if preview.retention is .Some(r) && retention_rank(r) > retention_rank(app.settings.retention) {
-        // Only widen retention to match himp_apply_tx; never tighten on import.
-        app.settings.retention = r
-        refresh_history_state(mut app.history, mut db, app.settings.typing_wpm)
-    } else if preview.typing_wpm is .Some && app.history_open {
-        refresh_history_state(mut app.history, mut db, app.settings.typing_wpm)
-    }
-    himp_sync_live_meetings_retention(mut app, preview)
-    let swap_warn = false
-    if preview.compute_device is .Some(cd) {
-        let prev_cd = app.settings.compute_device
-        let mp = app.settings.model_path.clone()
-        let warming_target = app.models.is_warming() && app.models.staging_path == mp && app.models.staging_device == cd
-        let needs_swap = mp.len() > 0 && !warming_target && (prev_cd != cd || (app.models.active_handle != 0 && app.models.active_device != cd))
-        app.settings.compute_device = cd
-        if needs_swap && !stage_model_swap(mp, mut app.models, mut app.settings, mut app.history) {
-            app.settings.compute_device = prev_cd
-            save_setting_quiet(mut db, "compute_device", prev_cd.slug())
-            swap_warn = true
-        }
-    }
-    if preview.routing.present && app.settings.blood_hex_home.len() > 0 {
-        let rres: Result<u64, str> = try {
-            import_hex_routing_for_db(mut db, app.settings.blood_hex_home, preview.routing, app.settings.home_dir)?
-        } catch {
-            e => .Err(bsqlite.error_text(e))
-        }
-        if rres is .Err(msg) {
-            std.sys.Stdio.eprintln("warning: failed to import Hex routing rules: ${msg}")
-        }
-    }
-    app.history.dirty = true
-    swap_warn
 }

@@ -1,0 +1,402 @@
+/// Transactional SQLite persistence and live-runtime sync for `HexImportPreview`.
+/// Every imported scalar setting is routed through `HexImportScalar` so SQLite writes
+/// and live in-memory updates stay exhaustive and cannot drift.
+namespace hex
+
+priv struct HexImportApplied {
+    replacements_added: u64 = 0
+    vocab_added: u64 = 0
+    vocab_changed: bool = false
+    modes_added: u64 = 0
+    settings_applied: u64 = 0
+    hotkey: Option<HotkeyBinding> = Option<HotkeyBinding>.None
+    extra_hotkeys: Vec<HotkeyBinding> = []
+    extra_hotkeys_changed: bool = false
+    merged_replacements: Vec<Replacement> = []
+    merged_vocab_terms: Vec<VocabTerm> = []
+    merged_modes: Vec<DictationMode> = []
+    skipped: Vec<str> = []
+}
+
+@derive(Copy, Eq, Show)
+priv enum HexImportScalar {
+    CleanupEnabled
+    CommandsEnabled
+    SaveAudio
+    ScreenVocabulary
+    KeepMicOpen
+    ShowDockIcon
+    HideMenuBarIcon
+    LabsHudHeight
+    LabsHudBottomGap
+    AvoidBtHfp
+    Anchor
+    HudVisible
+    MediaPolicy
+    SfxPreset
+    TypingWpm
+    Retention
+    MeetingsRetention
+    ComputeDevice
+}
+
+priv const HIMP_SCALAR_COUNT: u64 = 18
+
+/// Ordered for live sync:
+/// - `KeepMicOpen` precedes `AvoidBtHfp` so importing both never briefly reopens an idle mic.
+/// - `LabsHudHeight` immediately precedes `LabsHudBottomGap` so HUD gap sync runs once.
+/// - `TypingWpm` immediately precedes `Retention` so history refresh sees the new WPM.
+priv const HIMP_ALL_SCALARS: [HexImportScalar; 18] = [
+    .CleanupEnabled,
+    .CommandsEnabled,
+    .SaveAudio,
+    .ScreenVocabulary,
+    .KeepMicOpen,
+    .ShowDockIcon,
+    .HideMenuBarIcon,
+    .LabsHudHeight,
+    .LabsHudBottomGap,
+    .AvoidBtHfp,
+    .Anchor,
+    .HudVisible,
+    .MediaPolicy,
+    .SfxPreset,
+    .TypingWpm,
+    .Retention,
+    .MeetingsRetention,
+    .ComputeDevice,
+]
+
+@budget(max_heap_allocs: 0)
+priv fn himp_scalar_key(field: HexImportScalar) -> str {
+    match field {
+        .CleanupEnabled => "cleanup_enabled"
+        .CommandsEnabled => "commands_enabled"
+        .SaveAudio => "save_audio"
+        .ScreenVocabulary => "screen_vocab_enabled"
+        .KeepMicOpen => "keep_mic_open"
+        .ShowDockIcon => "show_dock_icon"
+        .HideMenuBarIcon => "hide_menu_bar_icon"
+        .LabsHudHeight => "labs_hud_height"
+        .LabsHudBottomGap => "labs_hud_bottom_gap"
+        .AvoidBtHfp => "avoid_bt_hfp"
+        .Anchor => "anchor"
+        .HudVisible => "hud_visible"
+        .MediaPolicy => "while_dictating_media"
+        .SfxPreset => "sfx_preset"
+        .TypingWpm => "typing_wpm"
+        .Retention => "history_retention"
+        .MeetingsRetention => "meetings_retention"
+        .ComputeDevice => "compute_device"
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn retention_rank(r: HistoryRetention) -> u8 {
+    match r {
+        .Off => 0
+        .Hours24 => 1
+        .Days7 => 2
+        .Days30 => 3
+        .Forever => 4
+    }
+}
+
+priv fn himp_set_setting(
+    mut db: bsqlite.Database,
+    mut res: HexImportApplied,
+    key: str,
+    val: str,
+) needs { std.sys.Fs } fails { bsqlite.Error } {
+    history_set_setting(mut db, key, val)?
+    res.settings_applied += 1
+}
+
+priv fn himp_apply_scalar(
+    field: HexImportScalar,
+    preview: HexImportPreview,
+    mut db: bsqlite.Database,
+    mut res: HexImportApplied,
+) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let key = himp_scalar_key(field)
+    match field {
+        .CleanupEnabled => {
+            if preview.cleanup_enabled is .Some(v) { himp_set_setting(mut db, mut res, key, bool_setting_val(v))? }
+        }
+        .CommandsEnabled => {
+            if preview.commands_enabled is .Some(v) { himp_set_setting(mut db, mut res, key, bool_setting_val(v))? }
+        }
+        .SaveAudio => {
+            if preview.save_audio is .Some(v) { himp_set_setting(mut db, mut res, key, bool_setting_val(v))? }
+        }
+        .ScreenVocabulary => {
+            if preview.screen_vocabulary is .Some(v) { himp_set_setting(mut db, mut res, key, bool_setting_val(v))? }
+        }
+        .KeepMicOpen => {
+            if preview.keep_mic_open is .Some(v) { himp_set_setting(mut db, mut res, key, bool_setting_val(v))? }
+        }
+        .ShowDockIcon => {
+            if preview.show_dock_icon is .Some(v) { himp_set_setting(mut db, mut res, key, bool_setting_val(v))? }
+        }
+        .HideMenuBarIcon => {
+            if preview.hide_menu_bar_icon is .Some(v) { himp_set_setting(mut db, mut res, key, bool_setting_val(v))? }
+        }
+        .LabsHudHeight => {
+            if preview.labs_hud_height is .Some(v) { himp_set_setting(mut db, mut res, key, bool_setting_val(v))? }
+        }
+        .LabsHudBottomGap => {
+            if preview.labs_hud_bottom_gap is .Some(v) {
+                himp_set_setting(mut db, mut res, key, "${clamp_hud_bottom_gap(v)}")?
+            }
+        }
+        .AvoidBtHfp => {
+            if preview.avoid_bt_hfp is .Some(v) { himp_set_setting(mut db, mut res, key, bool_setting_val(v))? }
+        }
+        .Anchor => {
+            if preview.anchor is .Some(a) { himp_set_setting(mut db, mut res, key, a.slug())? }
+        }
+        .HudVisible => {
+            if preview.hud_visible is .Some(v) { himp_set_setting(mut db, mut res, key, bool_setting_val(v))? }
+        }
+        .MediaPolicy => {
+            if preview.media_policy is .Some(mp) { himp_set_setting(mut db, mut res, key, mp.slug())? }
+        }
+        .SfxPreset => {
+            if preview.sfx_preset is .Some(sp) { himp_set_setting(mut db, mut res, key, sp.slug())? }
+        }
+        .TypingWpm => {
+            if preview.typing_wpm is .Some(wpm) { himp_set_setting(mut db, mut res, key, "${wpm}")? }
+        }
+        .Retention => {
+            if preview.retention is .Some(r) {
+                // Never tighten retention on import: Hex 3 defaults to 7d and next startup's
+                // load_retention would prune older (including just-imported) transcripts and WAVs.
+                let cur = HistoryRetention.from_slug(history_get_setting(mut db, key)? ?? "forever")
+                if retention_rank(r) > retention_rank(cur) {
+                    himp_set_setting(mut db, mut res, key, r.slug())?
+                }
+            }
+        }
+        .MeetingsRetention => himp_apply_meetings_retention(preview, mut db, mut res)?
+        .ComputeDevice => {
+            if preview.compute_device is .Some(cd) { himp_set_setting(mut db, mut res, key, cd.slug())? }
+        }
+    }
+}
+
+priv fn himp_apply_tx(preview: HexImportPreview, mut db: bsqlite.Database) -> HexImportApplied
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    let res = HexImportApplied {}
+    if preview.replacements.len() > 0 {
+        let cur = match history_get_setting(mut db, "replacements")? {
+            .Some(v) => parse_replacements_setting(v)
+            .None => []
+        }
+        for nr in preview.replacements {
+            let seen = for ex in cur {
+                if std.text.eq_fold(ex.find, nr.find) { break true }
+            } else {
+                false
+            }
+            if !seen {
+                cur.push(Replacement { find: nr.find.clone(), replace: nr.replace.clone(), whole_word: nr.whole_word })
+                res.replacements_added += 1
+            }
+        }
+        if res.replacements_added > 0 {
+            let enc = serialize_replacements_setting(cur.view_of())
+            history_set_setting(mut db, "replacements", enc)?
+            res.merged_replacements = parse_replacements_setting(enc)
+        } else {
+            res.merged_replacements = move cur
+        }
+    }
+    himp_apply_vocab_terms(preview, mut db, mut res)?
+    for field in HIMP_ALL_SCALARS {
+        himp_apply_scalar(field, preview, mut db, mut res)?
+    }
+    for s in preview.skipped { himp_push_skipped(mut res.skipped, s) }
+    himp_apply_modes_and_hotkeys(preview, mut db, mut res)?
+    let _ = db.exec("COMMIT")?
+    res
+}
+
+/// Persists every parsed SQLite-backed `HexImportPreview` field into `db` in one transaction.
+/// Call only on explicit user invocation (`--import-hex`, `ctl import-hex`, or `ImportFromHex`).
+/// File-backed `preview.routing` is written separately via `import_hex_routing_for_db`.
+priv fn apply_hex_import_preview(preview: HexImportPreview, mut db: bsqlite.Database) -> HexImportApplied
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    let _ = db.exec("BEGIN IMMEDIATE")?
+    let run: Result<HexImportApplied, bsqlite.Error> = try {
+        .Ok(himp_apply_tx(preview, mut db)?)
+    } catch {
+        e => .Err(e)
+    }
+    match run {
+        .Ok(applied) => applied
+        .Err(e) => {
+            let _ = history_try_exec(mut db, "ROLLBACK")
+            fail e
+        }
+    }
+}
+
+@derive(Copy)
+priv struct HexImportSyncFx {
+    hud_gap_dirty: bool = false
+    wpm_changed: bool = false
+    swap_warn: bool = false
+}
+
+priv fn himp_sync_live_scalar(
+    field: HexImportScalar,
+    mut app: LiveRuntime,
+    preview: HexImportPreview,
+    mut db: bsqlite.Database,
+    mut fx: HexImportSyncFx,
+) needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.StatusHost, std.sys.Fs, std.sys.Stdio } {
+    let key = himp_scalar_key(field)
+    match field {
+        .CleanupEnabled => {
+            if preview.cleanup_enabled is .Some(v) {
+                let _ = apply_live_bool_setting(mut app.settings, key, v)
+                app.menu.last_refresh_ns = 0
+            }
+        }
+        .CommandsEnabled => {
+            if preview.commands_enabled is .Some(v) {
+                let _ = apply_live_bool_setting(mut app.settings, key, v)
+            }
+        }
+        .SaveAudio => {
+            if preview.save_audio is .Some(v) {
+                let _ = apply_live_bool_setting(mut app.settings, key, v)
+            }
+        }
+        .ScreenVocabulary => {
+            if preview.screen_vocabulary is .Some(v) {
+                let _ = apply_live_bool_setting(mut app.settings, key, v)
+            }
+        }
+        .KeepMicOpen => {
+            if preview.keep_mic_open is .Some(v) { apply_live_keep_mic_open(mut app, v) }
+        }
+        .ShowDockIcon => {
+            if preview.show_dock_icon is .Some(v) { apply_live_show_dock_icon(mut app, v) }
+        }
+        .HideMenuBarIcon => {
+            if preview.hide_menu_bar_icon is .Some(v) {
+                app.settings.labs.hide_menu_bar_icon = v
+                sync_live_status_visibility(mut app)
+            }
+        }
+        .LabsHudHeight => {
+            if preview.labs_hud_height is .Some(v) {
+                app.settings.labs.hud_height = v
+                fx.hud_gap_dirty = true
+            }
+        }
+        .LabsHudBottomGap => {
+            if preview.labs_hud_bottom_gap is .Some(v) {
+                app.settings.labs.hud_bottom_gap = clamp_hud_bottom_gap(v)
+                fx.hud_gap_dirty = true
+            }
+            if fx.hud_gap_dirty {
+                labs_sync_hud_bottom_gap(mut app)
+                fx.hud_gap_dirty = false
+            }
+        }
+        .AvoidBtHfp => {
+            if preview.avoid_bt_hfp is .Some(v) { apply_live_avoid_bt_hfp(mut app, v) }
+        }
+        .Anchor => {
+            if preview.anchor is .Some(a) {
+                app.hud.anchor_pref = normalize_anchor_for_os(.Some(a))
+                app.hud.screen_follow.request_poll()
+            }
+        }
+        .HudVisible => {
+            if preview.hud_visible is .Some(v) {
+                app.settings.hud_visible = v
+                sync_live_preview_mode(mut app)
+            }
+        }
+        .MediaPolicy => {
+            if preview.media_policy is .Some(mp) { app.settings.media_policy = mp }
+        }
+        .SfxPreset => {
+            if preview.sfx_preset is .Some(sp) {
+                apply_live_sfx_preset(mut app, sp, SfxApplyOptions { persist: false, preview_cue: false }, mut db)
+            }
+        }
+        .TypingWpm => {
+            if preview.typing_wpm is .Some(wpm) {
+                app.settings.typing_wpm = wpm
+                fx.wpm_changed = true
+            }
+        }
+        .Retention => {
+            if preview.retention is .Some(r) && retention_rank(r) > retention_rank(app.settings.retention) {
+                // Only widen retention to match himp_apply_tx; never tighten on import.
+                app.settings.retention = r
+                refresh_history_state(mut app.history, mut db, app.settings.typing_wpm)
+            } else if fx.wpm_changed && app.history_open {
+                refresh_history_state(mut app.history, mut db, app.settings.typing_wpm)
+            }
+        }
+        .MeetingsRetention => himp_sync_live_meetings_retention(mut app, preview)
+        .ComputeDevice => {
+            if preview.compute_device is .Some(cd) {
+                let prev_cd = app.settings.compute_device
+                let mp = app.settings.model_path.clone()
+                let warming_target = app.models.is_warming() && app.models.staging_path == mp && app.models.staging_device == cd
+                let needs_swap = mp.len() > 0 && !warming_target && (prev_cd != cd || (app.models.active_handle != 0 && app.models.active_device != cd))
+                app.settings.compute_device = cd
+                if needs_swap && !stage_model_swap(mp, mut app.models, mut app.settings, mut app.history) {
+                    app.settings.compute_device = prev_cd
+                    save_setting_quiet(mut db, key, prev_cd.slug())
+                    fx.swap_warn = true
+                }
+            }
+        }
+    }
+}
+
+/// Applies an already-persisted `HexImportPreview` to live in-memory state (and writes
+/// `preview.routing` if present). Returns `true` when a requested `compute_device` model swap
+/// could not be staged (in which case `compute_device` is reverted to its prior value).
+priv fn sync_live_hex_import_preview(
+    mut app: LiveRuntime,
+    preview: HexImportPreview,
+    applied: HexImportApplied,
+    mut db: bsqlite.Database,
+) -> bool needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.StatusHost, std.sys.Fs, std.sys.Stdio } {
+    if applied.replacements_added > 0 || applied.vocab_changed {
+        let enc = serialize_replacements_setting(applied.merged_replacements.view_of())
+        app.machine.set_replacements(parse_replacements_setting(enc))
+        app.history.rules = parse_replacements_setting(enc)
+    }
+    if applied.vocab_changed {
+        app.history.vocab_terms = applied.merged_vocab_terms.clone()
+        app.history.dirty = true
+    }
+    himp_sync_live_modes_and_hotkeys(mut app, preview, applied)
+    let fx = HexImportSyncFx {}
+    for field in HIMP_ALL_SCALARS {
+        himp_sync_live_scalar(field, mut app, preview, mut db, mut fx)
+    }
+    if preview.routing.present && app.settings.blood_hex_home.len() > 0 {
+        let rres: Result<u64, str> = try {
+            import_hex_routing_for_db(mut db, app.settings.blood_hex_home, preview.routing, app.settings.home_dir)?
+        } catch {
+            e => .Err(bsqlite.error_text(e))
+        }
+        if rres is .Err(msg) {
+            std.sys.Stdio.eprintln("warning: failed to import Hex routing rules: ${msg}")
+        }
+    }
+    app.history.dirty = true
+    fx.swap_warn
+}

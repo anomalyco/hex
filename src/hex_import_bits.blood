@@ -1,0 +1,73 @@
+/// Single source of truth for `HexImportScan.seen_mask` first-seen field bits.
+/// Keep every bit contiguous (`0..HIMP_BIT_COUNT`) and listed in `HIMP_ALL_BITS`
+/// so duplicate or colliding bits are caught by the collision test.
+namespace hex
+
+priv const HIMP_BIT_CLEANUP_ENABLED: u64 = 1u64 << 0
+priv const HIMP_BIT_COMMANDS_ENABLED: u64 = 1u64 << 1
+priv const HIMP_BIT_TYPING_WPM: u64 = 1u64 << 2
+priv const HIMP_BIT_AVOID_BT_HFP: u64 = 1u64 << 3
+priv const HIMP_BIT_SAVE_AUDIO: u64 = 1u64 << 4
+priv const HIMP_BIT_SCREEN_VOCABULARY: u64 = 1u64 << 5
+priv const HIMP_BIT_RECORDING_AUDIO_BEHAVIOR: u64 = 1u64 << 6
+priv const HIMP_BIT_SOUND_EFFECTS: u64 = 1u64 << 7
+priv const HIMP_BIT_SOUND_THEME: u64 = 1u64 << 8
+priv const HIMP_BIT_HISTORY_RETENTION: u64 = 1u64 << 9
+priv const HIMP_BIT_TRANSCRIPTION_DEVICE: u64 = 1u64 << 10
+priv const HIMP_BIT_VOCABULARY: u64 = 1u64 << 11
+priv const HIMP_BIT_CAPTURE: u64 = 1u64 << 12
+priv const HIMP_BIT_RELEASE_MIC_IDLE: u64 = 1u64 << 13
+priv const HIMP_BIT_INDICATOR_POSITION: u64 = 1u64 << 14
+priv const HIMP_BIT_SHOW_DOCK_ICON: u64 = 1u64 << 15
+priv const HIMP_BIT_DICTATION_PROCESSING: u64 = 1u64 << 16
+priv const HIMP_BIT_DICTATION_HOTKEY: u64 = 1u64 << 17
+priv const HIMP_BIT_SHORTCUT_MODE: u64 = 1u64 << 18
+priv const HIMP_BIT_DOUBLE_TAP_LOCK: u64 = 1u64 << 19
+priv const HIMP_BIT_DOUBLE_TAP_ONLY: u64 = 1u64 << 20
+priv const HIMP_BIT_PASTE_LAST_HOTKEY: u64 = 1u64 << 21
+priv const HIMP_BIT_HIDE_MENU_BAR_ICON: u64 = 1u64 << 22
+priv const HIMP_BIT_MEETINGS: u64 = 1u64 << 23
+priv const HIMP_BIT_LABS_HUD_HEIGHT: u64 = 1u64 << 24
+priv const HIMP_BIT_LABS_HUD_BOTTOM_GAP: u64 = 1u64 << 25
+priv const HIMP_BIT_EXTRA_DICTATION_HOTKEYS: u64 = 1u64 << 26
+priv const HIMP_BIT_MORE_DICTATION_SHORTCUTS: u64 = 1u64 << 27
+
+priv const HIMP_BIT_COUNT: u64 = 28
+
+priv const HIMP_ALL_BITS: [u64; 28] = [
+    HIMP_BIT_CLEANUP_ENABLED,
+    HIMP_BIT_COMMANDS_ENABLED,
+    HIMP_BIT_TYPING_WPM,
+    HIMP_BIT_AVOID_BT_HFP,
+    HIMP_BIT_SAVE_AUDIO,
+    HIMP_BIT_SCREEN_VOCABULARY,
+    HIMP_BIT_RECORDING_AUDIO_BEHAVIOR,
+    HIMP_BIT_SOUND_EFFECTS,
+    HIMP_BIT_SOUND_THEME,
+    HIMP_BIT_HISTORY_RETENTION,
+    HIMP_BIT_TRANSCRIPTION_DEVICE,
+    HIMP_BIT_VOCABULARY,
+    HIMP_BIT_CAPTURE,
+    HIMP_BIT_RELEASE_MIC_IDLE,
+    HIMP_BIT_INDICATOR_POSITION,
+    HIMP_BIT_SHOW_DOCK_ICON,
+    HIMP_BIT_DICTATION_PROCESSING,
+    HIMP_BIT_DICTATION_HOTKEY,
+    HIMP_BIT_SHORTCUT_MODE,
+    HIMP_BIT_DOUBLE_TAP_LOCK,
+    HIMP_BIT_DOUBLE_TAP_ONLY,
+    HIMP_BIT_PASTE_LAST_HOTKEY,
+    HIMP_BIT_HIDE_MENU_BAR_ICON,
+    HIMP_BIT_MEETINGS,
+    HIMP_BIT_LABS_HUD_HEIGHT,
+    HIMP_BIT_LABS_HUD_BOTTOM_GAP,
+    HIMP_BIT_EXTRA_DICTATION_HOTKEYS,
+    HIMP_BIT_MORE_DICTATION_SHORTCUTS,
+]
+
+@budget(max_heap_allocs: 0)
+priv fn himp_take_bit(mut st: HexImportScan, bit: u64) -> bool {
+    if (st.seen_mask & bit) != 0 { return false }
+    st.seen_mask = st.seen_mask | bit
+    true
+}

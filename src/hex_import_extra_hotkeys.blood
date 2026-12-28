@@ -4,9 +4,6 @@
 /// stays idempotent across repeated imports.
 namespace hex
 
-priv const HIMP_BIT_EXTRA_DICTATION_HOTKEYS: u32 = 67108864u32
-priv const HIMP_BIT_MORE_DICTATION_SHORTCUTS: u32 = 134217728u32
-
 priv fn himp_scan_labs_more_dictation_shortcuts(val: std.json.Cursor, mut st: HexImportScan) fails { std.json.Bad } {
     if !(val.kind()? is .Object) { return }
     let cur = val

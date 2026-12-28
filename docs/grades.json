@@ -178,6 +178,8 @@
         "src/history.blood",
         "src/history/",
         "src/hex_import.blood",
+        "src/hex_import_apply.blood",
+        "src/hex_import_bits.blood",
         "src/hex_history_import.blood",
         "src/hex_import_extra_hotkeys.blood",
         "src/hex_import_modes.blood",
