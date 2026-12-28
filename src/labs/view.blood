@@ -7,6 +7,18 @@ namespace hex
 priv const lv_row_h: f32 = DS_DESC_ROW_H
 priv const lv_field_w: f32 = 224.0
 priv const lv_sec_gap: f32 = DS_SECTION_GAP
+priv const LV_SLIDER_W: f32 = 150.0
+priv const LV_SLIDER_KNOB: f32 = 14.0
+priv const LV_STEP_BTN_W: f32 = 28.0
+priv const LV_GAP_READOUT_W: f32 = 46.0
+
+@derive(Copy)
+priv struct LabsHudGapRects {
+    slider: ui.Rect
+    readout: ui.Rect
+    minus: ui.Rect
+    plus: ui.Rect
+}
 
 priv struct LabsLayout {
     col_x: f32
@@ -18,6 +30,8 @@ priv struct LabsLayout {
     // Row indices inside c1
     r_unload_min: i64
     r_hide_menu_bar: i64
+    r_hud_height: i64
+    r_hud_gap: i64
     // Row indices inside c2
     r_stop_phrase: i64
     r_sig_text: i64
@@ -32,11 +46,11 @@ priv struct LabsLayout {
 
 @budget(max_heap_allocs: 0)
 priv fn lv_layout(w_pt: f32, scroll_y: f32, snap: SettingsSnap) -> LabsLayout {
-    lv_layout_for(w_pt, scroll_y, snap, hide_menu_bar_icon_supported())
+    lv_layout_for(w_pt, scroll_y, snap, hide_menu_bar_icon_supported(), hud_height_lab_supported())
 }
 
 @budget(max_heap_allocs: 0)
-priv fn lv_layout_for(w_pt: f32, scroll_y: f32, snap: SettingsSnap, show_hide_menu_bar: bool) -> LabsLayout {
+priv fn lv_layout_for(w_pt: f32, scroll_y: f32, snap: SettingsSnap, show_hide_menu_bar: bool, show_hud_height: bool) -> LabsLayout {
     let l = snap.labs
     let col_x = pane_content_x(w_pt)
     let col_w = pane_content_w(w_pt)
@@ -52,6 +66,16 @@ priv fn lv_layout_for(w_pt: f32, scroll_y: f32, snap: SettingsSnap, show_hide_me
     if show_hide_menu_bar {
         r_hide_menu_bar = n1.to_i64()
         n1 += 1
+    }
+    let r_hud_height: i64 = -1
+    let r_hud_gap: i64 = -1
+    if show_hud_height {
+        r_hud_height = n1.to_i64()
+        n1 += 1
+        if l.hud_height {
+            r_hud_gap = n1.to_i64()
+            n1 += 1
+        }
     }
     let c1 = ui.Rect.new(col_x, y, col_w, n1.to_f32() * lv_row_h)
     y = c1.y + c1.h + lv_sec_gap
@@ -92,7 +116,7 @@ priv fn lv_layout_for(w_pt: f32, scroll_y: f32, snap: SettingsSnap, show_hide_me
     let bottom = (c3.y + scroll_y) + c3.h + DS_SPACE_4
     LabsLayout {
         col_x, col_w, c1, c2, c3, bottom,
-        r_unload_min, r_hide_menu_bar, r_stop_phrase, r_sig_text, r_sig_same, r_clip_text,
+        r_unload_min, r_hide_menu_bar, r_hud_height, r_hud_gap, r_stop_phrase, r_sig_text, r_sig_same, r_clip_text,
         r_filler, r_tech, r_period, r_sig, r_clip,
     }
 }
@@ -142,7 +166,49 @@ priv fn lv_row_hit_toggle(row: ui.Rect, x: f32, y: f32) -> bool {
     rect_contains(slop(row_switch_rect(row), 8.0), x, y) || rect_contains(row, x, y)
 }
 
+@budget(max_heap_allocs: 0)
+priv fn lv_hud_gap_rects(row: ui.Rect) -> LabsHudGapRects {
+    let by = row.y + (row.h - DS_BUTTON_H) * 0.5
+    let right = row.x + row.w - DS_ROW_PX
+    let plus = ui.Rect.new(right - LV_STEP_BTN_W, by, LV_STEP_BTN_W, DS_BUTTON_H)
+    let minus = ui.Rect.new(plus.x - 6.0 - LV_STEP_BTN_W, by, LV_STEP_BTN_W, DS_BUTTON_H)
+    let readout = ui.Rect.new(minus.x - 8.0 - LV_GAP_READOUT_W, by, LV_GAP_READOUT_W, DS_BUTTON_H)
+    let sw = hex_dsp.f32_clamp(row.w - 310.0, 96.0, LV_SLIDER_W)
+    let slider = ui.Rect.new(readout.x - 8.0 - sw, by, sw, DS_BUTTON_H)
+    LabsHudGapRects { slider, readout, minus, plus }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn lv_hud_gap_at_x(slider: ui.Rect, x: f32) -> u32 {
+    let k = LV_SLIDER_KNOB
+    let usable = hex_dsp.f32_max(slider.w - k, 1.0)
+    let frac = ui.clamp01((x - (slider.x + k * 0.5)) / usable)
+    clamp_hud_bottom_gap(std.f32.round(frac * HUD_BOTTOM_GAP_MAX.to_f32()).to_u32())
+}
+
+priv fn labs_pane_drag(mut st: HistoryUiState, snap: SettingsSnap, x: f32) -> Option<LabsAction> {
+    labs_pane_drag_for(mut st, snap, x, hide_menu_bar_icon_supported(), hud_height_lab_supported())
+}
+
+priv fn labs_pane_drag_for(mut st: HistoryUiState, snap: SettingsSnap, x: f32, show_hide_menu_bar: bool, show_hud_height: bool) -> Option<LabsAction> {
+    if !st.labs_ui.dragging_hud_gap { return .None }
+    let lay = lv_layout_for(st.width, st.page_scroll, snap, show_hide_menu_bar, show_hud_height)
+    if lay.r_hud_gap < 0 {
+        st.labs_ui.dragging_hud_gap = false
+        return .None
+    }
+    let gr = lv_hud_gap_rects(group_row_rect(lay.c1, lay.r_hud_gap.to_u64(), lv_row_h))
+    let gap = lv_hud_gap_at_x(gr.slider, x)
+    if gap == clamp_hud_bottom_gap(snap.labs.hud_bottom_gap) { return .None }
+    .Some(.SetHudBottomGap { gap })
+}
+
 priv fn labs_pane_click(mut st: HistoryUiState, snap: SettingsSnap, x: f32, y: f32) -> Option<LabsAction> {
+    labs_pane_click_for(mut st, snap, x, y, hide_menu_bar_icon_supported(), hud_height_lab_supported())
+}
+
+priv fn labs_pane_click_for(mut st: HistoryUiState, snap: SettingsSnap, x: f32, y: f32, show_hide_menu_bar: bool, show_hud_height: bool) -> Option<LabsAction> {
+    st.labs_ui.dragging_hud_gap = false
     if rect_contains(labs_reset_rect(st.width), x, y) {
         st.labs_ui.focus_slot = 0u8
         st.labs_ui.sig_field.blur()
@@ -150,7 +216,7 @@ priv fn labs_pane_click(mut st: HistoryUiState, snap: SettingsSnap, x: f32, y: f
         return .Some(.ResetDefaults)
     }
     if !rect_contains(page_clip(st.width, st.height), x, y) { return .None }
-    let lay = lv_layout(st.width, st.page_scroll, snap)
+    let lay = lv_layout_for(st.width, st.page_scroll, snap, show_hide_menu_bar, show_hud_height)
 
     // Unfocus inline text fields unless the click lands inside one of them below.
     let had_focus = st.labs_ui.focus_slot != 0u8
@@ -206,6 +272,18 @@ priv fn labs_pane_click(mut st: HistoryUiState, snap: SettingsSnap, x: f32, y: f
     }
     if lay.r_hide_menu_bar >= 0 && lv_row_hit_toggle(group_row_rect(lay.c1, lay.r_hide_menu_bar.to_u64(), lv_row_h), x, y) {
         return .Some(.ToggleHideMenuBarIcon)
+    }
+    if lay.r_hud_height >= 0 && lv_row_hit_toggle(group_row_rect(lay.c1, lay.r_hud_height.to_u64(), lv_row_h), x, y) {
+        return .Some(.ToggleHudHeight)
+    }
+    if lay.r_hud_gap >= 0 {
+        let gr = lv_hud_gap_rects(group_row_rect(lay.c1, lay.r_hud_gap.to_u64(), lv_row_h))
+        if rect_contains(gr.minus, x, y) { return .Some(.NudgeHudBottomGap { up: false }) }
+        if rect_contains(gr.plus, x, y) { return .Some(.NudgeHudBottomGap { up: true }) }
+        if rect_contains(slop(gr.slider, 4.0), x, y) {
+            st.labs_ui.dragging_hud_gap = true
+            return .Some(.SetHudBottomGap { gap: lv_hud_gap_at_x(gr.slider, x) })
+        }
     }
 
     // Section 2: Speech & Text
@@ -316,6 +394,48 @@ priv fn lv_draw_field_row(
     draw_text_field(mut fb, mut tb, fr, clip, field, placeholder, st.blink.focus(st.window_active && focused), ptr.on(fr), pal)
 }
 
+priv fn lv_draw_hud_gap_row(
+    mut fb: ui.engine.FrameBuffers,
+    mut tb: Vec<u8>,
+    row: ui.Rect,
+    clip: ui.Rect,
+    gap: u32,
+    ptr: Pointer,
+    pal: Palette,
+) {
+    if row.y + row.h < clip.y || row.y > clip.y + clip.h { return }
+    let clamped = clamp_hud_bottom_gap(gap)
+    let gr = lv_hud_gap_rects(row)
+    let tw = hex_dsp.f32_max(gr.slider.x - row.x - DS_ROW_PX - DS_SPACE_2, 80.0)
+    draw_row_icon_text(mut fb, mut tb, row, tw, clip, "dock.rectangle", "Height", "Gap above the Dock in points", pal)
+    let frac = ui.clamp01(clamped.to_f32() / HUD_BOTTOM_GAP_MAX.to_f32())
+    let k = LV_SLIDER_KNOB
+    let usable = hex_dsp.f32_max(gr.slider.w - k, 1.0)
+    let ty = gr.slider.y + gr.slider.h * 0.5 - 2.0
+    fb.quads.push(ui.engine.quad(
+        ui.Rect.new(gr.slider.x + k * 0.5, ty, usable, 4.0), clip, ui.engine.QUAD_RECT, 0u32,
+        2.0, 0.0, pal.control_well, ui.Color.clear(), 0.0, 0.0, 0.0, 1.0,
+    ))
+    if frac > 0.0 {
+        fb.quads.push(ui.engine.quad(
+            ui.Rect.new(gr.slider.x + k * 0.5, ty, usable * frac, 4.0), clip, ui.engine.QUAD_RECT, 0u32,
+            2.0, 0.0, pal.accent, ui.Color.clear(), 0.0, 0.0, 0.0, 1.0,
+        ))
+    }
+    let kx = gr.slider.x + usable * frac
+    fb.quads.push(ui.engine.quad(
+        ui.Rect.new(kx, gr.slider.y + (gr.slider.h - k) * 0.5, k, k), clip, ui.engine.QUAD_RECT, 0u32,
+        k * 0.5, 1.0, pal.knob, pal.group_border, 4.0, 1.0, 0.35, 1.0,
+    ))
+    push_text(
+        mut fb, mut tb,
+        text_line(gr.readout.x, gr.readout.y + gr.readout.h * 0.5, gr.readout.w, DS_FONT_SUB),
+        clip, "${clamped} pt", DS_FONT_SUB, ui.FACE_TABULAR_MONO, TEXT_ALIGN_RIGHT, pal.label_secondary,
+    )
+    draw_push_button(mut fb, mut tb, gr.minus, clip, "", "-", ButtonTone.Plain, ptr.on(gr.minus), pal)
+    draw_push_button(mut fb, mut tb, gr.plus, clip, "", "+", ButtonTone.Plain, ptr.on(gr.plus), pal)
+}
+
 priv fn draw_labs_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, snap: SettingsSnap, full: ui.Rect, pal: Palette) {
     draw_pane_header(mut fb, mut tb, st.width, full, WindowTab.Labs, pal)
     let rr = labs_reset_rect(st.width)
@@ -351,6 +471,12 @@ priv fn draw_labs_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Hist
     }
     if lay.r_hide_menu_bar >= 0 {
         lv_draw_toggle(mut fb, mut tb, lay.c1, lay.r_hide_menu_bar.to_u64(), clip, "menubar.rectangle", "Hide menu bar icon", "Shortcuts keep working; open Hex again for Settings", l.hide_menu_bar_icon, ptr, pal)
+    }
+    if lay.r_hud_height >= 0 {
+        lv_draw_toggle(mut fb, mut tb, lay.c1, lay.r_hud_height.to_u64(), clip, "arrow.up.and.down", "HUD height", "Choose how high the dictation HUD sits above the Dock when at the bottom", l.hud_height, ptr, pal)
+    }
+    if lay.r_hud_gap >= 0 {
+        lv_draw_hud_gap_row(mut fb, mut tb, group_row_rect(lay.c1, lay.r_hud_gap.to_u64(), lv_row_h), clip, l.hud_bottom_gap, ptr, pal)
     }
 
     // Section 2: Speech & Text

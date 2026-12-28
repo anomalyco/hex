@@ -175,34 +175,124 @@ test "HudScreenFollow: same-screen geometry/scale changes move immediately and r
     assert f.next_poll_ns == std.u64.MAX
 }
 
+priv fn test_pill_bottom_y(pl: HudPlacement, win_h: f32, pill_h: f32) -> f32 {
+    let base_cy = win_h - pl.pill_bottom_inset_pt - pill_h * 0.5
+    pl.origin.y + base_cy + pill_h * 0.5
+}
+
 test "resolve_hud_placement: notched <-> non-notched transitions for auto and explicit Notch" {
     let notched = test_notched_display()
     let ext = test_external_display()
     let w = HUD_WIN_W.to_f32()
     let h = HUD_WIN_H.to_f32()
+    let def_gap = HUD_BOTTOM_GAP_DEFAULT.to_f32()
 
     // anchor_pref = .None flips Notch (caption below) <-> BottomCenter (caption above).
-    let auto_n = resolve_hud_placement(notched, .None, w, h, 0.0)
+    let auto_n = resolve_hud_placement(notched, .None, w, h, 0.0, def_gap, 28.0)
     assert auto_n.anchor is .Notch && !auto_n.caption_above
     assert auto_n.origin.y == 36.0 && auto_n.origin.has_notch == 1u32 && auto_n.scale == 2.0
 
-    let auto_e = resolve_hud_placement(ext, .None, w, h, 0.0)
+    let auto_e = resolve_hud_placement(ext, .None, w, h, 0.0, def_gap, 28.0)
     assert auto_e.anchor is .BottomCenter && auto_e.caption_above
-    assert auto_e.origin.y == 1440.0 - h - 12.0 && auto_e.origin.has_notch == 0u32 && auto_e.scale == 1.0
+    assert auto_e.origin.y == 1440.0 - h && auto_e.pill_bottom_inset_pt == 24.0
+    assert 1440.0 - test_pill_bottom_y(auto_e, h, 28.0) == 24.0
+    assert auto_e.origin.has_notch == 0u32 && auto_e.scale == 1.0
 
     // anchor_pref = .Some(.Notch) sits beneath the notch, and falls back to TopCenter off-notch.
-    let pin_n = resolve_hud_placement(notched, .Some(.Notch), w, h, 0.0)
+    let pin_n = resolve_hud_placement(notched, .Some(.Notch), w, h, 0.0, def_gap, 28.0)
     assert pin_n.anchor is .Notch && !pin_n.caption_above && pin_n.origin.y == 36.0
 
-    let pin_e = resolve_hud_placement(ext, .Some(.Notch), w, h, 0.0)
-    let top_e = resolve_hud_placement(ext, .Some(.TopCenter), w, h, 0.0)
+    let pin_e = resolve_hud_placement(ext, .Some(.Notch), w, h, 0.0, def_gap, 28.0)
+    let top_e = resolve_hud_placement(ext, .Some(.TopCenter), w, h, 0.0, def_gap, 28.0)
     assert pin_e.anchor is .TopCenter && !pin_e.caption_above
     assert pin_e.origin.x == top_e.origin.x && pin_e.origin.y == top_e.origin.y
     assert pin_e.origin.y == ext.vis_y + 12.0
 
-    // Auto-hidden Dock clearance does not double-charge an already-visible Dock inset (44 pt).
-    let bot_n = resolve_hud_placement(notched, .Some(.BottomCenter), w, h, 64.0)
-    assert bot_n.caption_above && bot_n.origin.y == (notched.vis_y + notched.vis_h) - h - 32.0
+    // Auto-hidden Dock clearance does not double-charge an already-visible Dock inset (44 pt):
+    // 64 - 44 = 20 pt extra, so the pill sits 24 + 20 = 44 pt above vis_bottom (window +20 pt).
+    let vis_bot_n = notched.vis_y + notched.vis_h
+    let bot_n = resolve_hud_placement(notched, .Some(.BottomCenter), w, h, 64.0, def_gap, 28.0)
+    assert bot_n.caption_above && bot_n.origin.y == vis_bot_n - h - 20.0
+    assert bot_n.pill_bottom_inset_pt == 24.0
+    assert vis_bot_n - test_pill_bottom_y(bot_n, h, 28.0) == 44.0
+}
+
+test "resolve_hud_placement: bottom gap default 24 pt, custom 0..400, clamping, and Dock/notch bounds" {
+    assert HUD_BOTTOM_GAP_DEFAULT == 24u32 && HUD_BOTTOM_GAP_MAX == 400u32
+    assert clamp_hud_bottom_gap(0u32) == 0u32
+    assert clamp_hud_bottom_gap(400u32) == 400u32
+    assert clamp_hud_bottom_gap(999u32) == 400u32
+    assert effective_hud_bottom_gap(false, 180u32) == 24u32
+    assert effective_hud_bottom_gap(true, 180u32) == 180u32
+    assert effective_hud_bottom_gap(true, 999u32) == 400u32
+
+    let notched = test_notched_display()
+    let ext = test_external_display()
+    let w = HUD_WIN_W.to_f32()
+    let h = HUD_WIN_H.to_f32()
+    let vis_bot_n = notched.vis_y + notched.vis_h
+    let vis_bot_e = ext.vis_y + ext.vis_h
+
+    // Default 24 pt gap holds for pill heights 26, 28, and 30 (previously 12 + 24 = 36 pt).
+    let heights: [f32; 3] = [26.0, 28.0, 30.0]
+    for i in 0..3u64 {
+        let ph = heights[i]
+        let pn = resolve_hud_placement(notched, .Some(.BottomCenter), w, h, 0.0, 24.0, ph)
+        assert pn.origin.y + h == vis_bot_n && pn.pill_bottom_inset_pt == 24.0
+        assert vis_bot_n - test_pill_bottom_y(pn, h, ph) == 24.0
+        let pe = resolve_hud_placement(ext, .Some(.BottomCenter), w, h, 0.0, 24.0, ph)
+        assert pe.origin.y + h == vis_bot_e && pe.pill_bottom_inset_pt == 24.0
+        assert vis_bot_e - test_pill_bottom_y(pe, h, ph) == 24.0
+    }
+
+    // Custom gaps 0..=400 stay exact while keeping the window inside visible bounds.
+    let gaps: [f32; 5] = [0.0, 12.0, 24.0, 120.0, 400.0]
+    for i in 0..5u64 {
+        let g = gaps[i]
+        let p = resolve_hud_placement(notched, .Some(.BottomCenter), w, h, 0.0, g, 26.0)
+        assert p.origin.y >= notched.vis_y && p.origin.y + h <= vis_bot_n
+        assert vis_bot_n - test_pill_bottom_y(p, h, 26.0) == g
+        if g <= HUD_PILL_EDGE_INSET_PT {
+            assert p.origin.y + h == vis_bot_n && p.pill_bottom_inset_pt == g
+        } else {
+            assert p.pill_bottom_inset_pt == HUD_PILL_EDGE_INSET_PT
+            assert vis_bot_n - (p.origin.y + h) == g - HUD_PILL_EDGE_INSET_PT
+        }
+    }
+
+    // Values outside 0..=400 clamp cleanly.
+    let p_hi = resolve_hud_placement(ext, .Some(.BottomCenter), w, h, 0.0, 999.0, 26.0)
+    assert vis_bot_e - test_pill_bottom_y(p_hi, h, 26.0) == 400.0
+    let p_lo = resolve_hud_placement(ext, .Some(.BottomCenter), w, h, 0.0, -15.0, 26.0)
+    assert p_lo.origin.y + h == vis_bot_e && p_lo.pill_bottom_inset_pt == 0.0
+    assert vis_bot_e - test_pill_bottom_y(p_lo, h, 26.0) == 0.0
+
+    // Auto-hidden Dock smaller than visible inset adds nothing; gap 0 + 20 pt extra shifts inset.
+    let p_dock_small = resolve_hud_placement(notched, .Some(.BottomCenter), w, h, 30.0, 24.0, 26.0)
+    assert vis_bot_n - test_pill_bottom_y(p_dock_small, h, 26.0) == 24.0
+    let p_dock_zero = resolve_hud_placement(notched, .Some(.BottomCenter), w, h, 64.0, 0.0, 26.0)
+    assert p_dock_zero.origin.y + h == vis_bot_n && p_dock_zero.pill_bottom_inset_pt == 20.0
+    assert vis_bot_n - test_pill_bottom_y(p_dock_zero, h, 26.0) == 20.0
+
+    // Short visible frame clamps the pill below the menu bar (vis_y) without dropping the window.
+    let short_d = DisplayMetrics { vis_y: 38.0, vis_h: 300.0, ..notched }
+    let p_short = resolve_hud_placement(short_d, .Some(.BottomCenter), w, h, 0.0, 400.0, 26.0)
+    assert p_short.origin.y == 38.0
+    assert test_pill_bottom_y(p_short, h, 26.0) - 26.0 == 38.0
+
+    // Fullscreen notched display (vis_y == 0) keeps the pill below safe_top (32 pt).
+    let fs_d = DisplayMetrics { vis_y: 0.0, vis_h: 300.0, ..notched }
+    let p_fs = resolve_hud_placement(fs_d, .Some(.BottomCenter), w, h, 0.0, 400.0, 26.0)
+    assert p_fs.origin.y == 0.0
+    assert test_pill_bottom_y(p_fs, h, 26.0) - 26.0 == 32.0
+
+    // TopCenter and Notch remain completely unchanged regardless of bottom_gap_pt or dock_tile.
+    let top_custom = resolve_hud_placement(ext, .Some(.TopCenter), w, h, 64.0, 250.0, 26.0)
+    assert top_custom.origin.y == ext.vis_y + 12.0 && top_custom.pill_bottom_inset_pt == 24.0
+    let notch_custom = resolve_hud_placement(notched, .Some(.Notch), w, h, 64.0, 250.0, 26.0)
+    assert notch_custom.origin.y == 36.0 && notch_custom.pill_bottom_inset_pt == 24.0
+    let notch_fb = resolve_hud_placement(ext, .Some(.Notch), w, h, 64.0, 250.0, 26.0)
+    assert notch_fb.anchor is .TopCenter && notch_fb.origin.y == ext.vis_y + 12.0
 }
 
 test "derive_display_id: distinct non-primary IDs for left, right, stacked above, and stacked below" {

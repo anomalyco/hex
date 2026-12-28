@@ -20,6 +20,8 @@ priv struct LabsSettings {
     unload_idle: bool = false
     unload_idle_minutes: u32 = LABS_DEFAULT_UNLOAD_MIN
     hide_menu_bar_icon: bool = false
+    hud_height: bool = false
+    hud_bottom_gap: u32 = HUD_BOTTOM_GAP_DEFAULT
 
     spoken_formatting_enabled: bool = false
     filler_words_enabled: bool = false
@@ -51,6 +53,7 @@ pub struct LabsUiState {
     priv sig_rect: ui.Rect = ui.Rect.zero()
     priv clip_rect: ui.Rect = ui.Rect.zero()
     priv ax_active: bool = false
+    priv dragging_hud_gap: bool = false
 }
 
 pub fn LabsUiState.sync_from(mut u: LabsUiState, texts: LabsTexts) {
@@ -69,6 +72,9 @@ priv enum LabsAction {
     ToggleUnloadIdle
     SetUnloadMinutes { minutes: u32 }
     ToggleHideMenuBarIcon
+    ToggleHudHeight
+    SetHudBottomGap { gap: u32 }
+    NudgeHudBottomGap { up: bool }
     ToggleSpokenFormatting
     ToggleSpokenSymbols
     ToggleStopPhrase
@@ -174,11 +180,34 @@ priv fn hide_menu_bar_icon_supported() -> bool {
     std.os.macos()
 }
 
-/// Canonical spec table for all 23 persisted keys owned by `LabsSettings` and `LabsTexts`.
+/// True when the host exposes Labs › HUD height (macOS, matching Hex 3; Wayland layer-shell uses
+/// its own fixed edge margin).
+@budget(max_heap_allocs: 0)
+priv fn hud_height_lab_supported() -> bool {
+    std.os.macos()
+}
+
+/// Nudges the HUD bottom gap by 1 pt up or down within `0..=HUD_BOTTOM_GAP_MAX`.
+@budget(max_heap_allocs: 0)
+priv fn labs_nudge_hud_bottom_gap(cur: u32, up: bool) -> u32 {
+    let c = clamp_hud_bottom_gap(cur)
+    if up {
+        if c >= HUD_BOTTOM_GAP_MAX { HUD_BOTTOM_GAP_MAX } else { c + 1u32 }
+    } else {
+        if c == 0u32 { 0u32 } else { c - 1u32 }
+    }
+}
+
+priv fn labs_parse_hud_bottom_gap(raw: str) -> Option<u32> {
+    let .Some(v) = parse_u64_opt(raw.trim()) else { return .None }
+    if v <= HUD_BOTTOM_GAP_MAX.to_u64() { .Some(v.to_u32()) } else { .None }
+}
+
+/// Canonical spec table for all 25 persisted keys owned by `LabsSettings` and `LabsTexts`.
 /// The order matches the legacy `labs_format_json_fragment` wire order.
 /// Three additional toggles rendered in the Labs tab (`spoken_symbols_enabled`,
 /// `stop_phrase_enabled`, `stop_phrase_text`) live on `LiveSettings` and are reset alongside
-/// these 23 keys in `labs_actions.blood`.
+/// these 25 keys in `labs_actions.blood`.
 priv fn labs_key_specs() -> Vec<LabsKeySpec> {
     [
         LabsKeySpec { key: "keep_on_clipboard", kind: LabsKeyKind.Bool, default_val: "0" },
@@ -204,6 +233,9 @@ priv fn labs_key_specs() -> Vec<LabsKeySpec> {
         LabsKeySpec { key: "screenshot_auto_close", kind: LabsKeyKind.Bool, default_val: "0" },
         LabsKeySpec { key: "confirm_quick_access_delete", kind: LabsKeyKind.Bool, default_val: "0" },
         LabsKeySpec { key: "hide_menu_bar_icon", kind: LabsKeyKind.Bool, default_val: "0" },
+        // Distinct from `hud_height` (pill thickness: 26|28|30 pt).
+        LabsKeySpec { key: "labs_hud_height", kind: LabsKeyKind.Bool, default_val: "0" },
+        LabsKeySpec { key: "labs_hud_bottom_gap", kind: LabsKeyKind.U32, default_val: "24" },
     ]
 }
 
@@ -242,6 +274,8 @@ priv fn labs_get_setting(l: LabsSettings, t: LabsTexts, key: str) -> Option<str>
     if key == "screenshot_auto_close" { return .Some(labs_bool_str(l.screenshot_auto_close)) }
     if key == "confirm_quick_access_delete" { return .Some(labs_bool_str(l.confirm_quick_access_delete)) }
     if key == "hide_menu_bar_icon" { return .Some(labs_bool_str(l.hide_menu_bar_icon)) }
+    if key == "labs_hud_height" { return .Some(labs_bool_str(l.hud_height)) }
+    if key == "labs_hud_bottom_gap" { return .Some("${clamp_hud_bottom_gap(l.hud_bottom_gap)}") }
     .None
 }
 
@@ -343,6 +377,16 @@ priv fn labs_set_setting(mut l: LabsSettings, mut t: LabsTexts, key: str, canon:
         l.hide_menu_bar_icon = b
         return true
     }
+    if key == "labs_hud_height" {
+        l.hud_height = b
+        return true
+    }
+    if key == "labs_hud_bottom_gap" {
+        if labs_parse_hud_bottom_gap(canon) is .Some(g) {
+            l.hud_bottom_gap = g
+        }
+        return true
+    }
     false
 }
 
@@ -372,6 +416,12 @@ priv fn labs_validate_extra_kv(k: str, v: str) -> Option<Result<str, str>> {
         return .Some(match labs_parse_unload_minutes(v) {
             .Some(m) => .Ok("${m}")
             .None => .Err("expected 5|15|30|60")
+        })
+    }
+    if k == "labs_hud_bottom_gap" {
+        return .Some(match labs_parse_hud_bottom_gap(v) {
+            .Some(g) => .Ok("${g}")
+            .None => .Err("expected 0..400")
         })
     }
     if k == "signature_text" {

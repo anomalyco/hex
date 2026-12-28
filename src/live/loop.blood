@@ -356,15 +356,16 @@ priv fn sync_hud_to_pointer(mut hud: ui.Window, mut hs: LiveHudState, now_ns: u6
     }
     let f = std.simd.f32x4.to_array(dm.frame)
     let hd = ui_display_to_hex(dm, f[1] + f[3])
-    let pl = resolve_hud_placement(hd, hs.anchor_pref, hs.w.to_f32(), hs.h.to_f32(), 0.0)
+    let pl = resolve_hud_placement(hd, hs.anchor_pref, hs.w.to_f32(), hs.h.to_f32(), 0.0, hs.bottom_gap_pt.to_f32(), hs.pill_height_pt)
     let panel_y = hex_origin_to_panel_y(dm, hd, pl.origin.y, hs.h.to_f32())
     let same_id = hs.screen_follow.display_id != 0 && hd.display_id == hs.screen_follow.display_id
     let flip_cap = pl.caption_above != hs.caption_above
+    let inset_changed = std.f32.abs(pl.pill_bottom_inset_pt - hs.pill_bottom_inset_pt) >= HUD_FOLLOW_POS_EPS_PT
     let scale_changed = std.f32.abs(pl.scale - hs.scale) >= HUD_FOLLOW_SCALE_EPS
     let should_move = if immediate {
-        !hs.visible || hs.screen_follow.differs(hd.display_id, pl.origin.x, panel_y, pl.scale) || flip_cap
+        !hs.visible || hs.screen_follow.differs(hd.display_id, pl.origin.x, panel_y, pl.scale) || flip_cap || inset_changed
     } else {
-        hs.screen_follow.observe(hd.display_id, pl.origin.x, panel_y, pl.scale, now_ns) || (same_id && flip_cap)
+        hs.screen_follow.observe(hd.display_id, pl.origin.x, panel_y, pl.scale, now_ns) || (same_id && (flip_cap || inset_changed))
     }
     if !should_move {
         if immediate { hs.screen_follow.note_placed(hd.display_id, pl.origin.x, panel_y, pl.scale, now_ns) }
@@ -380,9 +381,10 @@ priv fn sync_hud_to_pointer(mut hud: ui.Window, mut hs: LiveHudState, now_ns: u6
         return .None
     }
     hs.caption_above = pl.caption_above
+    hs.pill_bottom_inset_pt = pl.pill_bottom_inset_pt
     hs.scale = pl.scale
     hs.screen_follow.note_placed(hd.display_id, pl.origin.x, panel_y, pl.scale, now_ns)
-    if mask { .Masked } else if placed || scale_changed || flip_cap { .SameLayout } else { .None }
+    if mask { .Masked } else if placed || scale_changed || flip_cap || inset_changed { .SameLayout } else { .None }
 }
 
 /// Steps HUD animations, live caption ribbon, hover controls, and paints/reveals/hides the overlay pill.
@@ -496,7 +498,7 @@ priv fn live_step_hud_paint(mut app: LiveRuntime, mut st: LiveLoopState, hud_act
     let w_pt_h = app.hud.w.to_f32()
     let h_pt_h = app.hud.h.to_f32()
     let ph_h = st.scope.tuning.height_pt * 0.5
-    let base_cy_h: f32 = if app.hud.caption_above { h_pt_h - 24.0 - ph_h } else { 24.0 + ph_h }
+    let base_cy_h: f32 = if app.hud.caption_above { h_pt_h - app.hud.pill_bottom_inset_pt - ph_h } else { HUD_PILL_EDGE_INSET_PT + ph_h }
     let cy_h = base_cy_h + (if app.hud.caption_above { pose_h.dy } else { 0.0 - pose_h.dy })
     let u_h = st.scope.uniforms(app.hud.scale)
     let interactive_pill = !preview_now && (app.hud.mode is .Listening) && (app.machine.phase is .Recording)

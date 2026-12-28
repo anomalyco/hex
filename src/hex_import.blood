@@ -17,6 +17,8 @@ priv struct HexImportPreview {
     keep_mic_open: Option<bool> = Option<bool>.None
     show_dock_icon: Option<bool> = Option<bool>.None
     hide_menu_bar_icon: Option<bool> = Option<bool>.None
+    labs_hud_height: Option<bool> = Option<bool>.None
+    labs_hud_bottom_gap: Option<u32> = Option<u32>.None
     hud_visible: Option<bool> = Option<bool>.None
     anchor: Option<HudAnchor> = Option<HudAnchor>.None
     save_audio: Option<bool> = Option<bool>.None
@@ -172,6 +174,12 @@ priv fn himp_walk_object(val: std.json.Cursor, mut p: HexImportPreview, mut st: 
                     if himp_take_bit(mut st, 32768u32) { p.show_dock_icon = himp_as_bool(f.value) }
                 } else if f.key_eq("hide_menu_bar_icon") {
                     if himp_take_bit(mut st, 4194304u32) { p.hide_menu_bar_icon = himp_as_bool(f.value) }
+                } else if !is_root && f.key_eq("hud_height") {
+                    if himp_take_bit(mut st, 16777216u32) { p.labs_hud_height = himp_as_bool(f.value) }
+                } else if !is_root && f.key_eq("hud_bottom_gap") {
+                    if himp_take_bit(mut st, 33554432u32) {
+                        if himp_as_u16(f.value) is .Some(v) { p.labs_hud_bottom_gap = .Some(clamp_hud_bottom_gap(v.to_u32())) }
+                    }
                 } else if is_root && f.key_eq("meetings") {
                     if himp_take_bit(mut st, HIMP_BIT_MEETINGS) { p.meetings_retention = himp_parse_meetings_retention(f.value)? }
                 } else if !saw_mp && f.key_eq("matched_phrase") {
@@ -622,6 +630,14 @@ priv fn himp_apply_tx(preview: HexImportPreview, mut db: bsqlite.Database) -> He
         history_set_setting(mut db, "hide_menu_bar_icon", bool_setting_val(v))?
         res.settings_applied += 1
     }
+    if preview.labs_hud_height is .Some(v) {
+        history_set_setting(mut db, "labs_hud_height", bool_setting_val(v))?
+        res.settings_applied += 1
+    }
+    if preview.labs_hud_bottom_gap is .Some(v) {
+        history_set_setting(mut db, "labs_hud_bottom_gap", "${clamp_hud_bottom_gap(v)}")?
+        res.settings_applied += 1
+    }
     if preview.hud_visible is .Some(v) {
         history_set_setting(mut db, "hud_visible", bool_setting_val(v))?
         res.settings_applied += 1
@@ -705,6 +721,11 @@ priv fn sync_live_hex_import_preview(
     if preview.hide_menu_bar_icon is .Some(v) {
         app.settings.labs.hide_menu_bar_icon = v
         sync_live_status_visibility(mut app)
+    }
+    if preview.labs_hud_height is .Some(v) { app.settings.labs.hud_height = v }
+    if preview.labs_hud_bottom_gap is .Some(v) { app.settings.labs.hud_bottom_gap = clamp_hud_bottom_gap(v) }
+    if preview.labs_hud_height is .Some || preview.labs_hud_bottom_gap is .Some {
+        labs_sync_hud_bottom_gap(mut app)
     }
     if preview.avoid_bt_hfp is .Some(v) {
         apply_live_avoid_bt_hfp(mut app, v)

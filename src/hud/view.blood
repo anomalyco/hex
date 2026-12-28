@@ -520,7 +520,7 @@ priv fn build_single_pill_frame(
     surface: PillSurface,
     live_text: str,
 ) {
-    build_single_pill_frame_ex(mut fb, mut tb, scope, style, w_pt, h_pt, backing_scale, surface, live_text, false, 0.0)
+    build_single_pill_frame_ex(mut fb, mut tb, scope, style, w_pt, h_pt, backing_scale, surface, live_text, false, 0.0, HUD_PILL_EDGE_INSET_PT)
 }
 
 priv fn build_single_pill_frame_ex(
@@ -535,6 +535,7 @@ priv fn build_single_pill_frame_ex(
     live_text: str,
     native_glass: bool,
     extra_w: f32,
+    bottom_inset_pt: f32,
 ) {
     fb.clear()
     tb.clear()
@@ -552,9 +553,9 @@ priv fn build_single_pill_frame_ex(
     let base_cy: f32 = if opaque_backdrop && live_text.len() == 0 {
         h_pt * 0.50
     } else if caption_above {
-        h_pt - 24.0 - pill_half_h
+        h_pt - bottom_inset_pt - pill_half_h
     } else {
-        24.0 + pill_half_h
+        HUD_PILL_EDGE_INSET_PT + pill_half_h
     }
     let pose = if opaque_backdrop {
         HudMotionPose { op: hex_dsp.f32_clamp(scope.opacity, 0.0, 1.0) }

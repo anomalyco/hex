@@ -46,6 +46,8 @@ pub struct LiveHudState {
     priv scope_style: ScopeStyle = ScopeStyle.HexPearl
     priv motion_preset: HudMotionPreset = HudMotionPreset.GlassSonar
     priv pill_height_pt: f32 = 28.0
+    priv bottom_gap_pt: u32 = HUD_BOTTOM_GAP_DEFAULT
+    priv pill_bottom_inset_pt: f32 = HUD_PILL_EDGE_INSET_PT
     priv live_words_max_width: u32 = LIVE_WORDS_DEFAULT_WIDTH
     priv live_words_rim: LiveWordsRim = LiveWordsRim.Sanguine
     priv anchor_pref: Option<HudAnchor> = Option<HudAnchor>.None

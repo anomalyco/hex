@@ -135,7 +135,7 @@ test "shortcuts sheet generated from single table, opens on Cmd+/, filters, and 
 }
 test "labs key spec table is complete, unique, and round-trips through get/set and JSON" {
     let specs = labs_key_specs()
-    assert specs.len() == 23
+    assert specs.len() == 25
     for i in 0..specs.len() {
         for j in (i + 1)..specs.len() {
             assert specs[i].key != specs[j].key
@@ -266,12 +266,12 @@ test "hide_menu_bar_icon defaults false, validates, gates to macOS, wires ctl, a
 
     // Layout places the row at the end of Section 1 on macOS only (after optional idle timeout).
     let snap = SettingsSnap.of(.HexPearl, HotkeyBinding.cmd_shift())
-    let lay_mac = lv_layout_for(DS_WINDOW_W, 0.0, snap, true)
-    let lay_other = lv_layout_for(DS_WINDOW_W, 0.0, snap, false)
+    let lay_mac = lv_layout_for(DS_WINDOW_W, 0.0, snap, true, false)
+    let lay_other = lv_layout_for(DS_WINDOW_W, 0.0, snap, false, false)
     assert lay_mac.r_hide_menu_bar == 7 && lay_mac.c1.h == 8.0 * lv_row_h
     assert lay_other.r_hide_menu_bar == -1 && lay_other.c1.h == 7.0 * lv_row_h
     snap.labs.unload_idle = true
-    let lay_mac_u = lv_layout_for(DS_WINDOW_W, 0.0, snap, true)
+    let lay_mac_u = lv_layout_for(DS_WINDOW_W, 0.0, snap, true, false)
     assert lay_mac_u.r_unload_min == 7 && lay_mac_u.r_hide_menu_bar == 8 && lay_mac_u.c1.h == 9.0 * lv_row_h
     snap.labs.unload_idle = false
 
@@ -340,5 +340,143 @@ test "hide_menu_bar_icon defaults false, validates, gates to macOS, wires ctl, a
         apply_history_action(mut app, .Labs { act: .ResetDefaults }, 0, mut db, mut evs)
         assert !app.settings.labs.hide_menu_bar_icon
         assert history_get_setting(mut db, "hide_menu_bar_icon")? == .Some("0")
+    }
+}
+
+test "labs HUD height: toggle, nudge, slider clamp, DB/ctl round-trip, Hex 3 import, and no hud_height collision" {
+    assert !(LabsSettings {}).hud_height
+    assert (LabsSettings {}).hud_bottom_gap == HUD_BOTTOM_GAP_DEFAULT
+    assert hud_height_lab_supported() == std.os.macos()
+    assert labs_is_bool_key("labs_hud_height")
+    assert !labs_is_bool_key("labs_hud_bottom_gap")
+    assert !labs_is_bool_key("hud_height")
+    assert labs_default_value("labs_hud_height") == .Some("0")
+    assert labs_default_value("labs_hud_bottom_gap") == .Some("24")
+
+    assert validate_setting_kv("labs_hud_height", "true") == .Ok("1")
+    assert validate_setting_kv("labs_hud_height", "false") == .Ok("0")
+    assert validate_setting_kv("labs_hud_height", "maybe") is .Err
+    assert validate_setting_kv("labs_hud_bottom_gap", "0") == .Ok("0")
+    assert validate_setting_kv("labs_hud_bottom_gap", " 24 ") == .Ok("24")
+    assert validate_setting_kv("labs_hud_bottom_gap", "400") == .Ok("400")
+    assert validate_setting_kv("labs_hud_bottom_gap", "401") == .Err("expected 0..400")
+    assert validate_setting_kv("labs_hud_bottom_gap", "-1") is .Err
+    assert validate_setting_kv("labs_hud_bottom_gap", "abc") is .Err
+    // Existing `hud_height` (pill thickness) stays untouched.
+    assert validate_setting_kv("hud_height", "26") == .Ok("26")
+    assert validate_setting_kv("hud_height", "24") == .Err("expected 26|28|30")
+
+    assert labs_nudge_hud_bottom_gap(0u32, false) == 0u32
+    assert labs_nudge_hud_bottom_gap(0u32, true) == 1u32
+    assert labs_nudge_hud_bottom_gap(24u32, false) == 23u32
+    assert labs_nudge_hud_bottom_gap(24u32, true) == 25u32
+    assert labs_nudge_hud_bottom_gap(400u32, true) == 400u32
+    assert labs_nudge_hud_bottom_gap(999u32, false) == 399u32
+
+    // Layout, hit-testing, and slider drag (tested via `*_for` so Linux and macOS both cover it).
+    let snap = SettingsSnap.of(.HexPearl, HotkeyBinding.cmd_shift())
+    let lay_off = lv_layout_for(DS_WINDOW_W, 0.0, snap, true, true)
+    let lay_other = lv_layout_for(DS_WINDOW_W, 0.0, snap, false, false)
+    assert lay_off.r_hide_menu_bar == 7 && lay_off.r_hud_height == 8 && lay_off.r_hud_gap == -1
+    assert lay_off.c1.h == 9.0 * lv_row_h
+    assert lay_other.r_hud_height == -1 && lay_other.r_hud_gap == -1
+
+    let ui_st = HistoryUiState.new()
+    ui_st.width = DS_WINDOW_W
+    ui_st.height = 1400.0
+    let tr = group_row_rect(lay_off.c1, lay_off.r_hud_height.to_u64(), lv_row_h)
+    assert labs_pane_click_for(mut ui_st, snap, tr.x + 40.0, tr.y + 20.0, true, true) == .Some(.ToggleHudHeight)
+
+    snap.labs.hud_height = true
+    snap.labs.hud_bottom_gap = 24u32
+    let lay_on = lv_layout_for(DS_WINDOW_W, 0.0, snap, true, true)
+    assert lay_on.r_hud_gap == 9 && lay_on.c1.h == 10.0 * lv_row_h
+    let gap_row = group_row_rect(lay_on.c1, lay_on.r_hud_gap.to_u64(), lv_row_h)
+    let gr = lv_hud_gap_rects(gap_row)
+    assert labs_pane_click_for(mut ui_st, snap, gr.minus.x + 10.0, gr.minus.y + 10.0, true, true) == .Some(.NudgeHudBottomGap { up: false })
+    assert labs_pane_click_for(mut ui_st, snap, gr.plus.x + 10.0, gr.plus.y + 10.0, true, true) == .Some(.NudgeHudBottomGap { up: true })
+    assert labs_pane_click_for(mut ui_st, snap, gr.slider.x, gr.slider.y + gr.slider.h * 0.5, true, true) == .Some(.SetHudBottomGap { gap: 0u32 })
+    assert ui_st.labs_ui.dragging_hud_gap
+    assert labs_pane_drag_for(mut ui_st, snap, gr.slider.x + gr.slider.w * 0.5, true, true) == .Some(.SetHudBottomGap { gap: 200u32 })
+    assert labs_pane_drag_for(mut ui_st, snap, gr.slider.x + gr.slider.w + 80.0, true, true) == .Some(.SetHudBottomGap { gap: 400u32 })
+    snap.labs.hud_bottom_gap = 400u32
+    assert labs_pane_drag_for(mut ui_st, snap, gr.slider.x + gr.slider.w + 80.0, true, true) is .None
+    assert labs_pane_drag_for(mut ui_st, snap, gr.slider.x - 80.0, true, true) == .Some(.SetHudBottomGap { gap: 0u32 })
+
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+    lv_draw_hud_gap_row(mut fb, mut tb, gap_row, ui.Rect.new(0.0, 0.0, ui_st.width, ui_st.height), 24u32, Pointer {}, Palette.dark())
+    let drawn = std.text.from_utf8(tb) ?? ""
+    assert drawn.contains("Height") && drawn.contains("24 pt") && drawn.contains("-") && drawn.contains("+")
+
+    // Find popover exposes HUD height only on macOS.
+    ui_st.find.field.set("hud height")
+    let fp_mac = find_build_entries_for(ui_st, .Mac)
+    assert fp_mac.len() >= 1 && fp_mac[0].title == "HUD height"
+    assert find_build_entries_for(ui_st, .Linux).is_empty()
+    assert find_build_entries_for(ui_st, .Windows).is_empty()
+
+    // Hex 3 settings.json import reads nested labs.hud_height / labs.hud_bottom_gap, clamps > 400,
+    // and ignores root-level or wrongly-typed values.
+    let p_imp = parse_hex_settings_json(r#"{"labs":{"hud_height":true,"hud_bottom_gap":120}}"#)
+    assert p_imp.labs_hud_height == .Some(true) && p_imp.labs_hud_bottom_gap == .Some(120u32)
+    let p_hi = parse_hex_settings_json(r#"{"labs":{"hud_height":false,"hud_bottom_gap":999}}"#)
+    assert p_hi.labs_hud_height == .Some(false) && p_hi.labs_hud_bottom_gap == .Some(400u32)
+    let p_root = parse_hex_settings_json(r#"{"hud_height":true,"hud_bottom_gap":50}"#)
+    assert p_root.labs_hud_height is .None && p_root.labs_hud_bottom_gap is .None
+    let p_bad = parse_hex_settings_json(r#"{"labs":{"hud_height":26,"hud_bottom_gap":"low"}}"#)
+    assert p_bad.labs_hud_height is .None && p_bad.labs_hud_bottom_gap is .None
+
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-hudgap-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        assert app.hud.bottom_gap_pt == 24u32
+
+        let reload = false
+        assert ctl_set_setting(mut app, "hud_height", "26", false, 0, mut db, mut reload) == "ok hud_height=26\n"
+        assert ctl_set_setting(mut app, "labs_hud_bottom_gap", "120", false, 0, mut db, mut reload) == "ok labs_hud_bottom_gap=120\n"
+        // Still 24 pt while Labs › HUD height is off.
+        assert app.hud.bottom_gap_pt == 24u32
+        app.hud.screen_follow.note_placed(1u32, 100.0, 100.0, 2.0, 1_000_000_000)
+        assert !app.hud.screen_follow.due(1_000_000_000)
+
+        assert ctl_set_setting(mut app, "labs_hud_height", "1", false, 0, mut db, mut reload) == "ok labs_hud_height=1\n"
+        assert app.hud.bottom_gap_pt == 120u32
+        assert app.hud.screen_follow.due(1_000_000_000)
+        assert app.hud.pill_height_pt == 26.0
+        assert ctl_get_setting(app, "hud_height", mut db) == "26\n"
+        assert ctl_get_setting(app, "labs_hud_height", mut db) == "1\n"
+        assert ctl_get_setting(app, "labs_hud_bottom_gap", mut db) == "120\n"
+        let js = ctl_format_state_or_settings_json(app, 0, 0, false)
+        assert js.contains("\"hud_height\":26") && js.contains("\"labs_hud_height\":true") && js.contains("\"labs_hud_bottom_gap\":120")
+
+        let flags = LiveStartupFlags { model_pinned: false, no_model: true, shader_pending: false, cleanup_available: false }
+        let (_, ls2, hs2) = load_live_startup_settings(mut db, "", tmp.path(), "${tmp.path()}/h.sqlite", .None, .None, "", flags)
+        assert ls2.labs.hud_height && ls2.labs.hud_bottom_gap == 120u32
+        assert hs2.bottom_gap_pt == 120u32 && hs2.pill_height_pt == 26.0
+
+        let evs: Vec<Event> = []
+        apply_history_action(mut app, .Labs { act: .NudgeHudBottomGap { up: true } }, 0, mut db, mut evs)
+        assert app.settings.labs.hud_bottom_gap == 121u32 && app.hud.bottom_gap_pt == 121u32
+        assert history_get_setting(mut db, "labs_hud_bottom_gap")? == .Some("121")
+        apply_history_action(mut app, .Labs { act: .SetHudBottomGap { gap: 999u32 } }, 0, mut db, mut evs)
+        assert app.settings.labs.hud_bottom_gap == 400u32 && app.hud.bottom_gap_pt == 400u32
+        assert history_get_setting(mut db, "labs_hud_bottom_gap")? == .Some("400")
+        apply_history_action(mut app, .Labs { act: .ToggleHudHeight }, 0, mut db, mut evs)
+        assert !app.settings.labs.hud_height && app.hud.bottom_gap_pt == 24u32
+
+        let applied = apply_hex_import_preview(p_imp, mut db)?
+        assert applied.settings_applied == 2
+        let _ = sync_live_hex_import_preview(mut app, p_imp, applied, mut db)
+        assert app.settings.labs.hud_height && app.settings.labs.hud_bottom_gap == 120u32 && app.hud.bottom_gap_pt == 120u32
+
+        apply_history_action(mut app, .Labs { act: .ResetDefaults }, 0, mut db, mut evs)
+        assert !app.settings.labs.hud_height && app.settings.labs.hud_bottom_gap == 24u32 && app.hud.bottom_gap_pt == 24u32
+        assert history_get_setting(mut db, "labs_hud_height")? == .Some("0")
+        assert history_get_setting(mut db, "labs_hud_bottom_gap")? == .Some("24")
+        assert history_get_setting(mut db, "hud_height")? == .Some("26")
     }
 }

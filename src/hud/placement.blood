@@ -102,12 +102,38 @@ priv const HUD_FOLLOW_RECHECK_NS: u64 = 60_000_000
 priv const HUD_FOLLOW_POS_EPS_PT: f32 = 0.5
 priv const HUD_FOLLOW_SCALE_EPS: f32 = 0.01
 
+/// Default vertical clearance between the pill's outer edge and the HUD overlay window edge,
+/// leaving room for the 10 pt Gaussian shadow without clipping.
+priv const HUD_PILL_EDGE_INSET_PT: f32 = 24.0
+/// Default gap between the pill's bottom edge and the Dock (or visible bottom) while
+/// Labs › HUD height is off, matching Hex 3.
+priv const HUD_BOTTOM_GAP_DEFAULT: u32 = 24u32
+/// Maximum gap offered by Labs › HUD height, in whole points (matching Hex 3).
+priv const HUD_BOTTOM_GAP_MAX: u32 = 400u32
+/// Fixed window margin for `TopCenter` (and off-notch `Notch` fallback).
+priv const HUD_TOP_MARGIN_PT: f32 = 12.0
+
+@budget(max_heap_allocs: 0)
+priv fn clamp_hud_bottom_gap(gap: u32) -> u32 {
+    if gap > HUD_BOTTOM_GAP_MAX { HUD_BOTTOM_GAP_MAX } else { gap }
+}
+
+/// Effective bottom gap in points: `HUD_BOTTOM_GAP_DEFAULT` while Labs › HUD height is off,
+/// or the clamped saved value while on.
+@budget(max_heap_allocs: 0)
+priv fn effective_hud_bottom_gap(enabled: bool, gap: u32) -> u32 {
+    if enabled { clamp_hud_bottom_gap(gap) } else { HUD_BOTTOM_GAP_DEFAULT }
+}
+
 @derive(Copy)
 priv struct HudPlacement {
     anchor: HudAnchor
     caption_above: bool
     origin: HudOrigin
     scale: f32
+    /// Distance in points from the HUD window's bottom edge to the pill's bottom edge when
+    /// `caption_above` is true (normally `HUD_PILL_EDGE_INSET_PT`).
+    pill_bottom_inset_pt: f32 = HUD_PILL_EDGE_INSET_PT
 }
 
 /// Outcome of syncing the HUD panel to the pointer's display for the next paint.
@@ -120,23 +146,45 @@ priv enum HudMove {
     Masked
 }
 
-/// Resolves the effective anchor, caption side, and clamped y-down origin for display `d`.
-/// `.Notch` falls back to `.TopCenter` on displays without a hardware camera housing.
+/// Resolves the effective anchor, caption side, clamped y-down window origin, and bottom pill inset
+/// for display `d`. `.Notch` falls back to `.TopCenter` on displays without a hardware camera housing.
+/// For `.BottomCenter`, `bottom_gap_pt` measures from the pill's bottom edge to `vis_y + vis_h`
+/// (top of the Dock), keeping the window itself inside visible bounds so shadow padding never
+/// spills onto a display stacked below.
 @budget(max_heap_allocs: 0)
 priv fn resolve_hud_placement(
-    d: DisplayMetrics, anchor_pref: Option<HudAnchor>, pill_w: f32, pill_h: f32, dock_tile: f32,
+    d: DisplayMetrics,
+    anchor_pref: Option<HudAnchor>,
+    win_w: f32,
+    win_h: f32,
+    dock_tile: f32,
+    bottom_gap_pt: f32,
+    pill_h_pt: f32,
 ) -> HudPlacement {
     let notch = d.has_notch()
     let default_anchor = if notch { HudAnchor.Notch } else { HudAnchor.BottomCenter }
     let raw_anchor = anchor_pref ?? default_anchor
     let anchor = if raw_anchor is .Notch && !notch { HudAnchor.TopCenter } else { raw_anchor }
     let caption_above = anchor is .BottomCenter
+    if !caption_above {
+        let origin = place_hud(d, anchor, win_w, win_h, HUD_TOP_MARGIN_PT)
+        return HudPlacement { anchor, caption_above, origin, scale: d.scale, pill_bottom_inset_pt: HUD_PILL_EDGE_INSET_PT }
+    }
     // The Dock may be auto-hidden. Its revealed height isn't reflected
     // in visibleFrame. Don't charge a visible Dock for that space twice.
-    let reserved = d.frame_y + d.frame_h - d.vis_y - d.vis_h
-    let margin = 12.0 + hex_dsp.f32_max(0.0, dock_tile - reserved)
-    let origin = place_hud(d, anchor, pill_w, pill_h, margin)
-    HudPlacement { anchor, caption_above, origin, scale: d.scale }
+    let vis_bottom = d.vis_y + d.vis_h
+    let reserved = d.frame_y + d.frame_h - vis_bottom
+    let dock_extra = hex_dsp.f32_max(0.0, dock_tile - reserved)
+    let clamped_gap = hex_dsp.f32_clamp(bottom_gap_pt, 0.0, HUD_BOTTOM_GAP_MAX.to_f32())
+    let top_limit = if notch { hex_dsp.f32_max(d.vis_y, d.frame_y + d.safe_top) } else { d.vis_y }
+    let max_gap = hex_dsp.f32_max(0.0, vis_bottom - top_limit - pill_h_pt)
+    let eff_gap = hex_dsp.f32_clamp(clamped_gap + dock_extra, 0.0, max_gap)
+    let win_margin = eff_gap - HUD_PILL_EDGE_INSET_PT
+    let origin = place_hud(d, anchor, win_w, win_h, win_margin)
+    let win_bottom_gap = vis_bottom - (origin.y + win_h)
+    let max_inset = hex_dsp.f32_max(0.0, win_h - pill_h_pt)
+    let pill_bottom_inset_pt = hex_dsp.f32_clamp(eff_gap - win_bottom_gap, 0.0, max_inset)
+    HudPlacement { anchor, caption_above, origin, scale: d.scale, pill_bottom_inset_pt }
 }
 
 @budget(max_heap_allocs: 0)
