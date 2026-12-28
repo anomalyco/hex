@@ -1,9 +1,10 @@
-// Compiled into a disposable copy of paste_mac.m. Observe actual GPU timestamps;
-// pkg/ui returns encode/submit time and waits for completion on headless surfaces.
+// Compiled into a disposable copy of hud_glass_mac.m (or paste_mac.m on older revisions).
+// Observe actual GPU timestamps; pkg/ui returns encode/submit time and waits for completion on headless surfaces.
 #import <Metal/Metal.h>
 
 #import <objc/runtime.h>
 #include <stdatomic.h>
+#include <stdio.h>
 static NSWindow *hud_window(void);
 static bool glass_attached(void);
 static uint64_t glass_ns, hover_ns;

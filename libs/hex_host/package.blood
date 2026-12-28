@@ -154,6 +154,7 @@ Package {
                 "mac/audio_mac.m",
                 "mac/hotkey_mac.m",
                 "mac/paste_mac.m",
+                "mac/hud_glass_mac.m",
                 "mac/status_mac.m",
                 "mac/cleanup_mac.m",
                 "mac/playback_mac.m",
