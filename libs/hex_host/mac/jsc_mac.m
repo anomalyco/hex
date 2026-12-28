@@ -8,6 +8,7 @@
 #import <Foundation/Foundation.h>
 #import <JavaScriptCore/JavaScriptCore.h>
 #include <dirent.h>
+#include <math.h>
 #include <os/lock.h>
 #include <stdatomic.h>
 #include <string.h>
@@ -20,6 +21,8 @@ static const uint64_t kMaxFetchBytes = 4u * 1024u * 1024u;
 static const uint64_t kMaxWatchEntries = 4096u;
 static const int kMaxWatchDepth = 8;
 static const int kMaxPoisonedWorkers = 2;
+static const NSUInteger kMaxTimersPerWorker = 64;
+static const double kMaxTimerDelayMs = 60000.0;
 
 static NSString *jsc_str_from_bytes(const uint8_t *p, uint64_t n) {
     if (!p || n == 0) return @"";
@@ -121,7 +124,23 @@ static NSString *jsc_format_exception(JSValue *exc, NSString *fallbackFile) {
 }
 @end
 
-@interface HexJscWorker : NSObject
+@interface HexJscFetchEntry : NSObject
+@property (nonatomic, strong) NSURLSession *session;
+@property (nonatomic, strong) NSURLSessionDataTask *task;
+@property (nonatomic, strong) JSValue *callback;
+@end
+
+@implementation HexJscFetchEntry
+@end
+
+@interface HexJscWorker : NSObject {
+    os_unfair_lock _asyncLock;
+    uint64_t _nextAsyncId;
+    uint64_t _cancelEpoch;
+    NSMutableDictionary<NSNumber *, dispatch_source_t> *_timers;
+    NSMutableDictionary<NSNumber *, JSValue *> *_timerCallbacks;
+    NSMutableDictionary<NSNumber *, HexJscFetchEntry *> *_fetches;
+}
 @property (nonatomic, strong) dispatch_queue_t queue;
 @property (nonatomic, strong) JSVirtualMachine *vm;
 @property (nonatomic, strong) JSContext *ctx;
@@ -131,9 +150,207 @@ static NSString *jsc_format_exception(JSValue *exc, NSString *fallbackFile) {
 @property (nonatomic, copy) NSString *entryName;
 @property (nonatomic, assign) uint64_t generation;
 @property (atomic, assign) BOOL poisoned;
+@property (atomic, assign) BOOL closed;
+- (uint64_t)scheduleTimer:(JSValue *)cb delayMs:(double)delayMs;
+- (void)cancelTimer:(uint64_t)timerId;
+- (uint64_t)startFetchApproved:(BOOL)approved hash:(NSString *)hash
+                           url:(NSString *)url method:(NSString *)method
+                       headers:(NSString *)headers body:(NSString *)body
+                       hasBody:(int)hasBody callback:(JSValue *)cb;
+- (void)cancelFetch:(uint64_t)fetchId;
+- (void)cancelPendingAsyncAndClose:(BOOL)closeWorker;
 @end
 
 @implementation HexJscWorker
+- (instancetype)init {
+    if ((self = [super init])) {
+        _asyncLock = OS_UNFAIR_LOCK_INIT;
+        _nextAsyncId = 1;
+        _timers = [NSMutableDictionary dictionary];
+        _timerCallbacks = [NSMutableDictionary dictionary];
+        _fetches = [NSMutableDictionary dictionary];
+    }
+    return self;
+}
+
+- (uint64_t)scheduleTimer:(JSValue *)cb delayMs:(double)delayMs {
+    if (!cb || !cb.isObject || !_queue) return 0;
+    if (!isfinite(delayMs) || delayMs < 0.0) delayMs = 0.0;
+    if (delayMs > kMaxTimerDelayMs) delayMs = kMaxTimerDelayMs;
+    int64_t delayNs = (int64_t)(delayMs * (double)NSEC_PER_MSEC);
+
+    os_unfair_lock_lock(&_asyncLock);
+    if (self.closed || self.poisoned) {
+        os_unfair_lock_unlock(&_asyncLock);
+        return 0;
+    }
+    if (_timers.count >= kMaxTimersPerWorker) {
+        os_unfair_lock_unlock(&_asyncLock);
+        JSContext *cur = [JSContext currentContext];
+        if (cur) cur.exception = [JSValue valueWithNewErrorFromMessage:@"Too many active timers (max 64)" inContext:cur];
+        return 0;
+    }
+    uint64_t tid = _nextAsyncId++;
+    dispatch_source_t src = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, _queue);
+    if (!src) {
+        os_unfair_lock_unlock(&_asyncLock);
+        return 0;
+    }
+    dispatch_source_set_timer(src, dispatch_time(DISPATCH_TIME_NOW, delayNs), DISPATCH_TIME_FOREVER, 0);
+    __weak HexJscWorker *weakSelf = self;
+    dispatch_source_set_event_handler(src, ^{
+        @autoreleasepool {
+            HexJscWorker *sw = weakSelf;
+            if (!sw) return;
+            os_unfair_lock_lock(&sw->_asyncLock);
+            dispatch_source_t active = sw->_timers[@(tid)];
+            JSValue *fn = sw->_timerCallbacks[@(tid)];
+            [sw->_timers removeObjectForKey:@(tid)];
+            [sw->_timerCallbacks removeObjectForKey:@(tid)];
+            os_unfair_lock_unlock(&sw->_asyncLock);
+            if (active) dispatch_source_cancel(active);
+            if (!fn || sw.closed || sw.poisoned) return;
+            [fn callWithArguments:@[]];
+            if (sw.ctx.exception) {
+                NSString *err = jsc_format_exception(sw.ctx.exception, sw.entryName);
+                sw.ctx.exception = nil;
+                fprintf(stderr, "[hex:script] timer error: %s\n", err.UTF8String ?: "");
+            }
+        }
+    });
+    _timers[@(tid)] = src;
+    _timerCallbacks[@(tid)] = cb;
+    dispatch_resume(src);
+    os_unfair_lock_unlock(&_asyncLock);
+    return tid;
+}
+
+- (void)cancelTimer:(uint64_t)timerId {
+    if (timerId == 0) return;
+    os_unfair_lock_lock(&_asyncLock);
+    dispatch_source_t src = _timers[@(timerId)];
+    JSValue *fn = _timerCallbacks[@(timerId)];
+    [_timers removeObjectForKey:@(timerId)];
+    [_timerCallbacks removeObjectForKey:@(timerId)];
+    os_unfair_lock_unlock(&_asyncLock);
+    (void)fn;
+    if (src) dispatch_source_cancel(src);
+}
+
+- (uint64_t)startFetchApproved:(BOOL)approved hash:(NSString *)hash
+                           url:(NSString *)url method:(NSString *)method
+                       headers:(NSString *)headers body:(NSString *)body
+                       hasBody:(int)hasBody callback:(JSValue *)cb {
+    if (!cb || !cb.isObject || !_queue) return 0;
+    os_unfair_lock_lock(&_asyncLock);
+    if (self.closed || self.poisoned) {
+        os_unfair_lock_unlock(&_asyncLock);
+        return 0;
+    }
+    uint64_t fid = _nextAsyncId++;
+    uint64_t epoch = _cancelEpoch;
+    os_unfair_lock_unlock(&_asyncLock);
+
+    __weak HexJscWorker *weakSelf = self;
+    NSURLSession *sess = nil;
+    NSURLSessionDataTask *dt = nil;
+    NSString *errJson = nil;
+    BOOL started = jsc_native_fetch_async(approved, hash, url, method, headers, body, hasBody,
+                                          &sess, &dt, &errJson, ^(NSString *resultJson) {
+        HexJscWorker *sw = weakSelf;
+        if (!sw) return;
+        os_unfair_lock_lock(&sw->_asyncLock);
+        HexJscFetchEntry *entry = sw->_fetches[@(fid)];
+        [sw->_fetches removeObjectForKey:@(fid)];
+        os_unfair_lock_unlock(&sw->_asyncLock);
+        if (!entry) return;
+        JSValue *fn = entry.callback;
+        entry.callback = nil;
+        dispatch_queue_t q = sw.queue;
+        if (!fn || !q) return;
+        dispatch_async(q, ^{
+            @autoreleasepool {
+                os_unfair_lock_lock(&sw->_asyncLock);
+                BOOL stale = sw.closed || sw.poisoned || sw->_cancelEpoch != epoch;
+                os_unfair_lock_unlock(&sw->_asyncLock);
+                if (stale) return;
+                [fn callWithArguments:@[ resultJson ?: @"{}" ]];
+                if (sw.ctx.exception) {
+                    NSString *err = jsc_format_exception(sw.ctx.exception, sw.entryName);
+                    sw.ctx.exception = nil;
+                    fprintf(stderr, "[hex:script] fetch callback error: %s\n", err.UTF8String ?: "");
+                }
+            }
+        });
+    });
+    if (!started) {
+        [cb callWithArguments:@[ errJson ?: @"{}" ]];
+        return 0;
+    }
+
+    HexJscFetchEntry *entry = [[HexJscFetchEntry alloc] init];
+    entry.session = sess;
+    entry.task = dt;
+    entry.callback = cb;
+    os_unfair_lock_lock(&_asyncLock);
+    BOOL abortNow = self.closed || self.poisoned || _cancelEpoch != epoch;
+    if (!abortNow) _fetches[@(fid)] = entry;
+    os_unfair_lock_unlock(&_asyncLock);
+    if (abortNow) {
+        entry.callback = nil;
+        [dt cancel];
+        [sess invalidateAndCancel];
+        return 0;
+    }
+    [dt resume];
+    return fid;
+}
+
+- (void)cancelFetch:(uint64_t)fetchId {
+    if (fetchId == 0) return;
+    os_unfair_lock_lock(&_asyncLock);
+    HexJscFetchEntry *entry = _fetches[@(fetchId)];
+    [_fetches removeObjectForKey:@(fetchId)];
+    os_unfair_lock_unlock(&_asyncLock);
+    if (!entry) return;
+    entry.callback = nil;
+    [entry.task cancel];
+    [entry.session invalidateAndCancel];
+}
+
+- (void)cancelPendingAsyncAndClose:(BOOL)closeWorker {
+    os_unfair_lock_lock(&_asyncLock);
+    if (closeWorker) self.closed = YES;
+    _cancelEpoch++;
+    NSArray<dispatch_source_t> *timers = _timers.allValues;
+    NSArray<JSValue *> *timerCbs = _timerCallbacks.allValues;
+    NSArray<HexJscFetchEntry *> *fetches = _fetches.allValues;
+    [_timers removeAllObjects];
+    [_timerCallbacks removeAllObjects];
+    [_fetches removeAllObjects];
+    os_unfair_lock_unlock(&_asyncLock);
+
+    for (dispatch_source_t src in timers) dispatch_source_cancel(src);
+    NSMutableArray<JSValue *> *dropped = [NSMutableArray arrayWithCapacity:timerCbs.count + fetches.count];
+    [dropped addObjectsFromArray:timerCbs];
+    for (HexJscFetchEntry *e in fetches) {
+        if (e.callback) { [dropped addObject:e.callback]; e.callback = nil; }
+        [e.task cancel];
+        [e.session invalidateAndCancel];
+    }
+    // Release JSValue handles on the worker queue so a busy/poisoned VM cannot block the caller.
+    if (dropped.count > 0 && _queue) {
+        dispatch_async(_queue, ^{ (void)dropped; });
+    }
+}
+
+- (void)dealloc {
+    for (dispatch_source_t src in _timers.allValues) dispatch_source_cancel(src);
+    for (HexJscFetchEntry *e in _fetches.allValues) {
+        [e.task cancel];
+        [e.session invalidateAndCancel];
+    }
+}
 @end
 
 static os_unfair_lock g_jsc_lock = OS_UNFAIR_LOCK_INIT;
@@ -256,10 +473,23 @@ uint64_t hex_mac_jsc_load_bundle(const uint8_t *bundle_json, uint64_t bundle_len
                     ^NSString *(int isShell, NSString *file, NSString *argsJ, NSString *optsJ) {
                         return jsc_native_exec(approved, hash, dirStr, isShell, file, argsJ, optsJ);
                     };
-                NSString *(^nativeFetch)(NSString *, NSString *, NSString *, NSString *, int) =
-                    ^NSString *(NSString *u, NSString *m, NSString *h, NSString *b, int hb) {
-                        return jsc_native_fetch(approved, hash, u, m, h, b, hb);
+                __weak HexJscWorker *weakCand = cand;
+                uint64_t (^nativeFetch)(NSString *, NSString *, NSString *, NSString *, int, JSValue *) =
+                    ^uint64_t(NSString *u, NSString *m, NSString *h, NSString *b, int hb, JSValue *cb) {
+                        HexJscWorker *sw = weakCand;
+                        if (!sw) return 0;
+                        return [sw startFetchApproved:approved hash:hash url:u method:m headers:h body:b hasBody:hb callback:cb];
                     };
+                void (^nativeFetchCancel)(uint64_t) = ^(uint64_t fid) {
+                    [weakCand cancelFetch:fid];
+                };
+                uint64_t (^nativeSetTimeout)(JSValue *, double) = ^uint64_t(JSValue *cb, double delayMs) {
+                    HexJscWorker *sw = weakCand;
+                    return sw ? [sw scheduleTimer:cb delayMs:delayMs] : 0;
+                };
+                void (^nativeClearTimeout)(uint64_t) = ^(uint64_t tid) {
+                    [weakCand cancelTimer:tid];
+                };
                 __weak JSContext *weakCtx = ctx;
                 JSValue *(^nativeCompile)(NSString *, NSString *) = ^JSValue *(NSString *modName, NSString *code) {
                     JSContext *sc = weakCtx;
@@ -276,7 +506,10 @@ uint64_t hex_mac_jsc_load_bundle(const uint8_t *bundle_json, uint64_t bundle_len
                     if (!lastExc) lastExc = jsc_format_exception(exc, entryStr);
                     c.exception = exc;
                 };
-                JSValue *host = [initFn callWithArguments:@[ nativeExec, nativeFetch, nativeCompile, bundleStr, entryStr ]];
+                JSValue *host = [initFn callWithArguments:@[
+                    nativeExec, nativeFetch, nativeFetchCancel, nativeSetTimeout, nativeClearTimeout,
+                    nativeCompile, bundleStr, entryStr
+                ]];
                 if (ctx.exception || lastExc) {
                     NSString *err = lastExc ?: jsc_format_exception(ctx.exception, entryStr);
                     ctx.exception = nil;
@@ -303,6 +536,7 @@ uint64_t hex_mac_jsc_load_bundle(const uint8_t *bundle_json, uint64_t bundle_len
         long waited = dispatch_semaphore_wait(box->sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeout_ms * NSEC_PER_MSEC)));
         if (waited != 0) {
             jsc_box_mark_timeout(box, cand);
+            [cand cancelPendingAsyncAndClose:YES];
             NSString *msg = [NSString stringWithFormat:@"Error: config load timed out after %llu ms", timeout_ms];
             [box finishOk:NO value:msg];
             return jsc_fail_load(msg, status_out, status_cap, out_len, out_len_cap);
@@ -313,9 +547,11 @@ uint64_t hex_mac_jsc_load_bundle(const uint8_t *bundle_json, uint64_t bundle_len
         NSString *val = box->value;
         os_unfair_lock_unlock(&box->lock);
 
+        HexJscWorker *old = nil;
         os_unfair_lock_lock(&g_jsc_lock);
         if (ok) {
             cand.generation = g_next_gen++;
+            old = g_active;
             g_active = cand;
             g_last_error = nil;
         } else {
@@ -323,6 +559,8 @@ uint64_t hex_mac_jsc_load_bundle(const uint8_t *bundle_json, uint64_t bundle_len
         }
         NSString *st = jsc_build_status_locked();
         os_unfair_lock_unlock(&g_jsc_lock);
+        if (old) [old cancelPendingAsyncAndClose:YES];
+        if (!ok) [cand cancelPendingAsyncAndClose:YES];
         (void)jsc_copy_out(st, status_out, status_cap, out_len, out_len_cap, NULL);
         return ok ? 1 : 0;
     }
@@ -331,9 +569,11 @@ uint64_t hex_mac_jsc_load_bundle(const uint8_t *bundle_json, uint64_t bundle_len
 void hex_mac_jsc_unload(void) {
     @autoreleasepool {
         os_unfair_lock_lock(&g_jsc_lock);
+        HexJscWorker *old = g_active;
         g_active = nil;
         g_last_error = nil;
         os_unfair_lock_unlock(&g_jsc_lock);
+        if (old) [old cancelPendingAsyncAndClose:YES];
     }
 }
 
@@ -387,7 +627,7 @@ static uint64_t jsc_invoke(NSString *method, NSArray *args, uint64_t timeout_ms,
     os_unfair_lock_lock(&g_jsc_lock);
     HexJscWorker *w = g_active;
     os_unfair_lock_unlock(&g_jsc_lock);
-    if (!w) {
+    if (!w || w.closed) {
         (void)jsc_copy_out(@"Error: no script config loaded", out, out_cap, out_len, out_len_cap, NULL);
         return 0;
     }
@@ -401,21 +641,21 @@ static uint64_t jsc_invoke(NSString *method, NSArray *args, uint64_t timeout_ms,
     HexJscCallBox *box = [[HexJscCallBox alloc] init];
     dispatch_async(w.queue, ^{
         @autoreleasepool {
-            if (w.poisoned) {
-                [box finishOk:NO value:@"Error: script worker poisoned"];
-                return;
-            }
-            void (^done)(BOOL, NSString *) = ^(BOOL ok, NSString *val) {
-                [box finishOk:ok value:val];
-            };
-            NSMutableArray *fullArgs = [args mutableCopy];
-            [fullArgs addObject:done];
-            w.ctx.exception = nil;
-            [w.host invokeMethod:method withArguments:fullArgs];
-            if (w.ctx.exception) {
-                NSString *err = jsc_format_exception(w.ctx.exception, w.entryName);
+            if (w.poisoned || w.closed) {
+                [box finishOk:NO value:w.closed ? @"Error: script worker unloaded" : @"Error: script worker poisoned"];
+            } else {
+                void (^done)(BOOL, NSString *) = ^(BOOL ok, NSString *val) {
+                    [box finishOk:ok value:val];
+                };
+                NSMutableArray *fullArgs = [args mutableCopy];
+                [fullArgs addObject:done];
                 w.ctx.exception = nil;
-                [box finishOk:NO value:err];
+                [w.host invokeMethod:method withArguments:fullArgs];
+                if (w.ctx.exception) {
+                    NSString *err = jsc_format_exception(w.ctx.exception, w.entryName);
+                    w.ctx.exception = nil;
+                    [box finishOk:NO value:err];
+                }
             }
         }
         jsc_box_block_exit(box);
@@ -424,6 +664,7 @@ static uint64_t jsc_invoke(NSString *method, NSArray *args, uint64_t timeout_ms,
     long waited = dispatch_semaphore_wait(box->sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeout_ms * NSEC_PER_MSEC)));
     if (waited != 0) {
         jsc_box_mark_timeout(box, w);
+        [w cancelPendingAsyncAndClose:w.poisoned];
         NSString *msg = [NSString stringWithFormat:@"Error: timed out after %llu ms", timeout_ms];
         [box finishOk:NO value:msg];
         os_unfair_lock_lock(&g_jsc_lock);

@@ -1,10 +1,86 @@
 #import "hex_host.h"
 #import <Foundation/Foundation.h>
+#include <arpa/inet.h>
 #include <assert.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <unistd.h>
+
+typedef struct {
+    int listen_fd;
+    uint16_t port;
+    atomic_bool stop;
+    pthread_t thread;
+} LoopbackServer;
+
+static void *loopback_server_main(void *arg) {
+    LoopbackServer *srv = (LoopbackServer *)arg;
+    while (!atomic_load(&srv->stop)) {
+        struct pollfd pfd = { .fd = srv->listen_fd, .events = POLLIN, .revents = 0 };
+        int pr = poll(&pfd, 1, 20);
+        if (pr <= 0 || !(pfd.revents & POLLIN)) continue;
+        int cfd = accept(srv->listen_fd, NULL, NULL);
+        if (cfd < 0) continue;
+        int one = 1;
+        (void)setsockopt(cfd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+
+        char req[2048];
+        size_t used = 0;
+        while (used + 1 < sizeof(req) && !atomic_load(&srv->stop)) {
+            struct pollfd rpfd = { .fd = cfd, .events = POLLIN, .revents = 0 };
+            if (poll(&rpfd, 1, 50) <= 0) break;
+            ssize_t nr = recv(cfd, req + used, sizeof(req) - 1 - used, 0);
+            if (nr <= 0) break;
+            used += (size_t)nr;
+            req[used] = '\0';
+            if (strstr(req, "\r\n\r\n") != NULL) break;
+        }
+        req[used] = '\0';
+
+        if (strstr(req, " /slow ") != NULL) {
+            for (int i = 0; i < 60 && !atomic_load(&srv->stop); i++) usleep(20 * 1000);
+            const char *resp = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 4\r\nConnection: close\r\n\r\nslow";
+            (void)send(cfd, resp, strlen(resp), 0);
+        } else {
+            const char *resp = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 11\r\nConnection: close\r\n\r\nhello-fetch";
+            (void)send(cfd, resp, strlen(resp), 0);
+        }
+        close(cfd);
+    }
+    return NULL;
+}
+
+static void loopback_server_start(LoopbackServer *srv) {
+    memset(srv, 0, sizeof(*srv));
+    atomic_init(&srv->stop, false);
+    srv->listen_fd = socket(AF_INET, SOCK_STREAM, 0);
+    assert(srv->listen_fd >= 0);
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    assert(bind(srv->listen_fd, (struct sockaddr *)&addr, sizeof(addr)) == 0);
+    socklen_t len = sizeof(addr);
+    assert(getsockname(srv->listen_fd, (struct sockaddr *)&addr, &len) == 0);
+    srv->port = ntohs(addr.sin_port);
+    assert(srv->port > 0);
+    assert(listen(srv->listen_fd, 8) == 0);
+    assert(pthread_create(&srv->thread, NULL, loopback_server_main, srv) == 0);
+}
+
+static void loopback_server_stop(LoopbackServer *srv) {
+    atomic_store(&srv->stop, true);
+    pthread_join(srv->thread, NULL);
+    close(srv->listen_fd);
+    srv->listen_fd = -1;
+}
 
 static NSString *make_bundle(NSArray<NSDictionary *> *mods) {
     NSData *d = [NSJSONSerialization dataWithJSONObject:mods options:0 error:nil];
@@ -361,7 +437,161 @@ int main(void) {
         uint64_t fp2 = hex_mac_jsc_dir_fingerprint(wd.bytes, wd.length);
         assert(fp2 != fp1);
 
+        // 9. AbortController, AbortSignal, and setTimeout/clearTimeout (no false-positive permissions).
+        NSString *abortCode = @""
+            "__hex_exports.default = { transformations: {\n"
+            "  abortBasics: { name: 'AbortBasics', transform: () => {\n"
+            "    const c = new AbortController();\n"
+            "    const s = c.signal;\n"
+            "    if (s.aborted !== false || s.reason !== undefined || s.onabort !== null) return 'bad-init';\n"
+            "    s.throwIfAborted();\n"
+            "    const seen = [];\n"
+            "    const removed = () => seen.push('removed');\n"
+            "    const kept = (e) => seen.push('kept:' + e.type + ':' + (e.target === s));\n"
+            "    const onceFn = () => seen.push('once');\n"
+            "    const objFn = { handleEvent(e) { seen.push('obj:' + e.type); } };\n"
+            "    s.onabort = (e) => seen.push('onabort:' + e.type);\n"
+            "    s.addEventListener('abort', removed);\n"
+            "    s.removeEventListener('abort', removed);\n"
+            "    s.addEventListener('abort', kept);\n"
+            "    s.addEventListener('abort', kept);\n"
+            "    s.addEventListener('abort', onceFn, { once: true });\n"
+            "    s.addEventListener('abort', objFn);\n"
+            "    c.abort();\n"
+            "    const firstReason = s.reason;\n"
+            "    c.abort('second');\n"
+            "    s.addEventListener('abort', () => seen.push('late'));\n"
+            "    if (!s.aborted || firstReason.name !== 'AbortError' || s.reason !== firstReason) return 'bad-abort';\n"
+            "    let threwSame = false;\n"
+            "    try { s.throwIfAborted(); } catch (e) { threwSame = (e === firstReason); }\n"
+            "    if (!threwSame) return 'bad-throw';\n"
+            "    const c2 = new AbortController();\n"
+            "    c2.abort('custom-why');\n"
+            "    if (c2.signal.reason !== 'custom-why') return 'bad-custom';\n"
+            "    const sa1 = AbortSignal.abort();\n"
+            "    const sa2 = AbortSignal.abort('pre');\n"
+            "    if (!sa1.aborted || sa1.reason.name !== 'AbortError' || !sa2.aborted || sa2.reason !== 'pre') return 'bad-static';\n"
+            "    let badCtor = false;\n"
+            "    try { new AbortSignal(); } catch (e) { badCtor = e instanceof TypeError; }\n"
+            "    let badTimeoutArg = false;\n"
+            "    try { AbortSignal.timeout(-1); } catch (e) { badTimeoutArg = e instanceof TypeError; }\n"
+            "    if (!badCtor || !badTimeoutArg) return 'bad-guards';\n"
+            "    return seen.join(',');\n"
+            "  } },\n"
+            "  abortTimeout: { name: 'AbortTimeout', transform: () => new Promise((resolve) => {\n"
+            "    const s = AbortSignal.timeout(30);\n"
+            "    s.addEventListener('abort', () => resolve(s.aborted + ':' + s.reason.name), { once: true });\n"
+            "  }) },\n"
+            "  timers: { name: 'Timers', transform: () => new Promise((resolve) => {\n"
+            "    let badStr = false;\n"
+            "    try { setTimeout('1 + 1', 1); } catch (e) { badStr = e instanceof TypeError; }\n"
+            "    let cancelled = false;\n"
+            "    const t1 = setTimeout(() => { cancelled = true; }, 10);\n"
+            "    clearTimeout(t1);\n"
+            "    clearTimeout(undefined);\n"
+            "    setTimeout((a, b) => resolve(`${badStr}:${cancelled}:${a}:${b}`), 35, 'hi', 42);\n"
+            "  }) },\n"
+            "  leavePending: { name: 'LeavePending', transform: () => {\n"
+            "    setTimeout(() => { globalThis.__afterUnload = true; }, 40);\n"
+            "    setTimeout(() => { globalThis.__afterUnload2 = true; }, 5000);\n"
+            "    return 'scheduled';\n"
+            "  } }\n"
+            "} };\n";
+        NSDictionary *abortSt = nil;
+        assert(load_one(@"hex.config.ts", abortCode, abortCode, tmpDir, trustPath, &abortSt) == 1);
+        assert(abortSt[@"permissions"] == nil);
+
+        assert(run_tx(@"abortBasics", @"", @"{}", 1000, &out) == 1);
+        assert([out isEqualToString:@"onabort:abort,kept:abort:true,once,obj:abort"]);
+
+        assert(run_tx(@"abortTimeout", @"", @"{}", 1000, &out) == 1);
+        assert([out isEqualToString:@"true:TimeoutError"]);
+
+        assert(run_tx(@"timers", @"", @"{}", 1000, &out) == 1);
+        assert([out isEqualToString:@"true:false:hi:42"]);
+
+        // 10. Async cancellable fetch against a local loopback HTTP server (no external network).
+        LoopbackServer srv;
+        loopback_server_start(&srv);
+        NSString *fetchCode = [NSString stringWithFormat:@""
+            "const BASE = 'http://127.0.0.1:%u';\n"
+            "__hex_exports.default = { transformations: {\n"
+            "  preAbort: { name: 'PreAbort', transform: async () => {\n"
+            "    const c = new AbortController();\n"
+            "    c.abort();\n"
+            "    let r1 = 'none';\n"
+            "    try { await fetch(BASE + '/ok', { signal: c.signal }); } catch (e) { r1 = e.name; }\n"
+            "    let r2 = 'none';\n"
+            "    try { await fetch(BASE + '/ok', { signal: AbortSignal.abort('stop-now') }); } catch (e) { r2 = String(e); }\n"
+            "    let r3 = 'none';\n"
+            "    try { await fetch(BASE + '/ok', { signal: 'invalid' }); } catch (e) { r3 = e.name; }\n"
+            "    return `${r1}:${r2}:${r3}`;\n"
+            "  } },\n"
+            "  okFetch: { name: 'OkFetch', transform: async (text) => {\n"
+            "    const controller = new AbortController();\n"
+            "    const timer = setTimeout(() => controller.abort(), 5000);\n"
+            "    try {\n"
+            "      const res = await fetch(BASE + '/ok', {\n"
+            "        method: 'POST',\n"
+            "        headers: { 'Content-Type': 'application/json' },\n"
+            "        body: JSON.stringify({ text }),\n"
+            "        signal: controller.signal,\n"
+            "      });\n"
+            "      return res.ok ? await res.text() : text;\n"
+            "    } finally {\n"
+            "      clearTimeout(timer);\n"
+            "    }\n"
+            "  } },\n"
+            "  slowAbort: { name: 'SlowAbort', transform: async () => {\n"
+            "    const controller = new AbortController();\n"
+            "    const timer = setTimeout(() => controller.abort(), 60);\n"
+            "    try {\n"
+            "      await fetch(BASE + '/slow', { signal: controller.signal });\n"
+            "      return 'unexpected-ok';\n"
+            "    } catch (e) {\n"
+            "      return e && e.name ? e.name : String(e);\n"
+            "    } finally {\n"
+            "      clearTimeout(timer);\n"
+            "    }\n"
+            "  } }\n"
+            "} };\n", (unsigned)srv.port];
+        NSDictionary *fetchSt = nil;
+        assert(load_one(@"hex.config.ts", fetchCode, fetchCode, tmpDir, trustPath, &fetchSt) == 1);
+        assert([fetchSt[@"permissions"][@"fetch"] boolValue] == YES);
+        assert([fetchSt[@"permissions"][@"approved"] boolValue] == NO);
+
+        // Pre-aborted fetch rejects immediately before reaching the native trust/network layer.
+        assert(run_tx(@"preAbort", @"", @"{}", 1000, &out) == 1);
+        assert([out isEqualToString:@"AbortError:stop-now:TypeError"]);
+
+        // Unapproved fetch is still denied.
+        assert(run_tx(@"okFetch", @"hi", @"{}", 1000, &out) == 0);
+        assert([out containsString:@"needs approval"]);
+
+        // Approve and run both normal (#4652 pattern) and mid-flight aborted fetches.
+        NSString *fetchTrust = [NSString stringWithFormat:@"{\"approved\":\"%@\"}", fetchSt[@"permissions"][@"hash"]];
+        assert([fetchTrust writeToFile:trustPath atomically:YES encoding:NSUTF8StringEncoding error:nil]);
+        assert(load_one(@"hex.config.ts", fetchCode, fetchCode, tmpDir, trustPath, &fetchSt) == 1);
+        assert([fetchSt[@"permissions"][@"approved"] boolValue] == YES);
+
+        assert(run_tx(@"okFetch", @"hi", @"{}", 3000, &out) == 1);
+        assert([out isEqualToString:@"hello-fetch"]);
+
+        CFAbsoluteTime tf0 = CFAbsoluteTimeGetCurrent();
+        assert(run_tx(@"slowAbort", @"", @"{}", 3000, &out) == 1);
+        CFAbsoluteTime tfElapsed = CFAbsoluteTimeGetCurrent() - tf0;
+        assert([out isEqualToString:@"AbortError"]);
+        assert(tfElapsed < 0.5);
+
+        loopback_server_stop(&srv);
+
+        // 11. Unloading while timers are pending cancels cleanly without crashing under ASan/UBSan.
+        assert(load_one(@"hex.config.ts", abortCode, abortCode, tmpDir, trustPath, &abortSt) == 1);
+        assert(run_tx(@"leavePending", @"", @"{}", 1000, &out) == 1);
+        assert([out isEqualToString:@"scheduled"]);
         hex_mac_jsc_unload();
+        usleep(80 * 1000);
+
         [[NSFileManager defaultManager] removeItemAtPath:tmpDir error:nil];
         printf("ok: jsc_mac host checks (ASan + UBSan)\n");
     }
