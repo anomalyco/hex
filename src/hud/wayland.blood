@@ -152,7 +152,7 @@ priv fn sync_hud_wayland_layer(mut app: LiveRuntime, mut st: LiveLoopState, reso
     }
     let reopen = hud_wayland_needs_reopen(app.hud.layer_top, app.hud.layer_output, app.hud.layer_conn, want_top, want_output, want_conn)
         || hud_wayland_needs_reshow_reopen(probe_output, app.hud.layer_was_hidden, app.hud.layer_is_kde)
-    if !reopen && probe_output && app.hud.layer_was_hidden {
+    if !reopen && probe_output && app.hud.layer_was_hidden && can_retry {
         // Probe `set_visible` directly (`ui.Window.set_visible` discards the return code) so
         // compositors that re-configure reused layer surfaces keep zero reopen cost, while any
         // strict compositor returning 0 falls back to reopening.
