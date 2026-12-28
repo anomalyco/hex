@@ -375,9 +375,9 @@ test "Shortcuts sheet scrolls, clamps with Home/End, and closes on a backdrop pr
         assert st.shortcuts.scroll_y == bottom
         let _ = companion_dispatch(mut st, 0, snap, fp_key(63273, 0))
         assert st.shortcuts.scroll_y == 0.0
-        // A press inside the card keeps the sheet; a press on the scrim closes it.
+        // A press on a non-interactive section header inside the card keeps the sheet; a press on the scrim closes it.
         let card = shortcuts_sheet_card(st.width, st.height)
-        let inside = ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0, a: ((card.x + 20.0) * 16.0).to_i32(), b: ((card.y + 80.0) * 16.0).to_i32(), t_ns: 0 }
+        let inside = ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0, a: ((card.x + 20.0) * 16.0).to_i32(), b: ((card.y + 64.0) * 16.0).to_i32(), t_ns: 0 }
         assert companion_dispatch(mut st, 0, snap, inside) == .None && st.shortcuts.open
         let outside = ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0, a: 16, b: 16, t_ns: 0 }
         assert companion_dispatch(mut st, 0, snap, outside) == .None && !st.shortcuts.open
@@ -396,6 +396,154 @@ test "Shortcuts sheet scrolls, clamps with Home/End, and closes on a backdrop pr
             }
         }
         assert saw_unset && saw_set
+    }
+}
+
+priv fn sc_test_down(x: f32, y: f32) -> ui.engine.HostEvent {
+    ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0u32, a: (x * 16.0).to_i32(), b: (y * 16.0).to_i32(), t_ns: 0u64 }
+}
+
+priv fn sc_test_find_row(entries: [ShortcutEntry], prefix: str) -> u64 {
+    for i in 0..entries.len() {
+        if !entries[i].is_header && entries[i].title.starts_with(prefix) { return i }
+    }
+    entries.len()
+}
+
+test "Shortcuts sheet marks only the 9 configurable Global rows with a slot" {
+    let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.cmd_shift())
+    let rows = shortcuts_build_entries_for(snap, CaptureSettings {}, "", .Mac)
+    let slots: Vec<ShortcutSlot> = []
+    let section = ""
+    for e in rows {
+        if e.is_header {
+            section = e.title.clone()
+            assert e.slot is .None
+            continue
+        }
+        if e.slot is .Some(slot) {
+            assert section == "Global"
+            assert !e.title.starts_with("Quit ")
+            slots.push(slot)
+        }
+    }
+    let expected: Vec<ShortcutSlot> = [
+        .Primary,
+        .PasteLast,
+        .Cancel,
+        .CapArea,
+        .CapWindow,
+        .CapScreen,
+        .CapOcr,
+        .CapRecord,
+        .CapAnnotate,
+    ]
+    assert slots == expected
+}
+
+test "Shortcuts sheet clicks configurable rows (set, unset, scrolled, filtered) and clips to viewport" {
+    let st = HistoryUiState.new()
+    st.tab = .History
+    let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.cmd_shift())
+    provide { ui.WindowHost } {
+        st.shortcuts.open_reset()
+        let card = shortcuts_sheet_card(st.width, st.height)
+        let clip = sc_list_clip(card)
+        let rows = shortcuts_build_entries(snap, st.captures.settings_data.cfg, "")
+
+        // Clicking a set row (Primary dictation) preserves its mode via ToggleRecordHotkey.
+        let p_idx = sc_test_find_row(rows.view_of(), "Dictate (")
+        let p_rect = sc_entry_rect(card, rows.view_of(), 0.0, p_idx) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        assert companion_dispatch(mut st, 0, snap, sc_test_down(p_rect.x + 20.0, p_rect.y + p_rect.h * 0.5)) == .ToggleRecordHotkey
+        assert st.shortcuts.open
+
+        // Clicking an unset row (Capture area) starts recording that slot in place.
+        let a_idx = sc_test_find_row(rows.view_of(), "Capture area screenshot")
+        assert !rows[a_idx].is_set
+        let a_rect = sc_entry_rect(card, rows.view_of(), 0.0, a_idx) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        assert companion_dispatch(mut st, 0, snap, sc_test_down(a_rect.x + a_rect.w - 20.0, a_rect.y + a_rect.h * 0.5)) == .ExtraSettings { act: .BeginRecordSlot { slot: .CapArea } }
+        assert st.shortcuts.open
+
+        // Clicking a non-configurable Global row (Quit) does nothing.
+        let q_idx = sc_test_find_row(rows.view_of(), "Quit ")
+        let q_rect = sc_entry_rect(card, rows.view_of(), 0.0, q_idx) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        assert q_rect.y + q_rect.h * 0.5 < clip.y + clip.h
+        assert companion_dispatch(mut st, 0, snap, sc_test_down(q_rect.x + 20.0, q_rect.y + q_rect.h * 0.5)) == .None
+        assert st.shortcuts.open
+
+        // Scrolling moves hit targets and clips rows scrolled behind the header/footer.
+        st.shortcuts.scroll_y = 68.0
+        let p_scrolled = sc_entry_rect(card, rows.view_of(), st.shortcuts.scroll_y, p_idx) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        assert p_scrolled.y + p_scrolled.h * 0.5 < clip.y
+        assert companion_dispatch(mut st, 0, snap, sc_test_down(p_scrolled.x + 20.0, card.y + 24.0)) == .None
+        assert companion_dispatch(mut st, 0, snap, sc_test_down(card.x + 40.0, card.y + card.h - 10.0)) == .None
+        let o_idx = sc_test_find_row(rows.view_of(), "Copy text from screen")
+        let o_rect = sc_entry_rect(card, rows.view_of(), st.shortcuts.scroll_y, o_idx) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        assert companion_dispatch(mut st, 0, snap, sc_test_down(o_rect.x + 20.0, o_rect.y + o_rect.h * 0.5)) == .ExtraSettings { act: .BeginRecordSlot { slot: .CapOcr } }
+
+        // Hover only highlights configurable rows.
+        let mv_cfg = ui.engine.HostEvent { kind: ui.engine.EV_MOVE, mods: 0u32, a: ((o_rect.x + 20.0) * 16.0).to_i32(), b: ((o_rect.y + o_rect.h * 0.5) * 16.0).to_i32(), t_ns: 0u64 }
+        let _ = companion_dispatch(mut st, 0, snap, mv_cfg)
+        assert st.shortcuts.hover_idx == o_idx.to_i64()
+        let q_scrolled = sc_entry_rect(card, rows.view_of(), st.shortcuts.scroll_y, q_idx) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        let mv_quit = ui.engine.HostEvent { kind: ui.engine.EV_MOVE, mods: 0u32, a: ((q_scrolled.x + 20.0) * 16.0).to_i32(), b: ((q_scrolled.y + q_scrolled.h * 0.5) * 16.0).to_i32(), t_ns: 0u64 }
+        let _ = companion_dispatch(mut st, 0, snap, mv_quit)
+        assert st.shortcuts.hover_idx == -1i64
+
+        // Filtering updates hit-testing to the filtered row order.
+        st.shortcuts.scroll_y = 0.0
+        st.shortcuts.field.set("annotate")
+        let filt = shortcuts_build_entries(snap, st.captures.settings_data.cfg, "annotate")
+        let an_idx = sc_test_find_row(filt.view_of(), "Annotate screen")
+        let an_rect = sc_entry_rect(card, filt.view_of(), 0.0, an_idx) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        assert companion_dispatch(mut st, 0, snap, sc_test_down(an_rect.x + 20.0, an_rect.y + an_rect.h * 0.5)) == .ExtraSettings { act: .BeginRecordSlot { slot: .CapAnnotate } }
+    }
+}
+
+test "Shortcuts sheet protects filter and cancels recording on Esc or backdrop close" {
+    let st = HistoryUiState.new()
+    st.tab = .History
+    let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.cmd_shift())
+    assert !upa_slot_visible(st, .CapArea)
+    assert !upa_slot_visible(st, .Primary)
+    provide { ui.WindowHost } {
+        st.shortcuts.open_reset()
+        assert upa_slot_visible(st, .CapArea)
+        assert upa_slot_visible(st, .Primary)
+        st.shortcuts.field.set("capture")
+        snap.recording_hotkey = true
+        snap.recording_slot = .CapArea
+
+        // Typing and navigation keys do not leak into the filter or scroll while recording.
+        assert companion_dispatch(mut st, 0, snap, fp_txt(120i32)) == .None
+        assert companion_dispatch(mut st, 0, snap, fp_key(120i32, 0u32)) == .None
+        assert companion_dispatch(mut st, 0, snap, fp_key(63233i32, 0u32)) == .None
+        assert companion_dispatch(mut st, 0, snap, fp_key(47i32, 1u32)) == .None
+        assert st.shortcuts.field.value == "capture"
+        assert st.shortcuts.scroll_y == 0.0
+        assert st.shortcuts.open
+
+        // Active row renders the recording pill and footer hint.
+        let fb = ui.engine.FrameBuffers.new()
+        let tb: Vec<u8> = []
+        draw_shortcuts_sheet(mut fb, mut tb, st, snap, ui.Rect.new(0.0, 0.0, st.width, st.height), Palette.dark())
+        let saw_prompt = false
+        for run in fb.runs {
+            let from = run.byte_off.to_u64()
+            let txt = std.text.from_utf8_slice(tb[from..(from + run.byte_len.to_u64())]) ?? ""
+            if txt == "Press shortcut…" { saw_prompt = true }
+        }
+        assert saw_prompt
+
+        // Esc cancels recording without clearing the filter or closing the sheet.
+        assert companion_dispatch(mut st, 0, snap, fp_key(27i32, 0u32)) == .CancelRecordHotkey
+        assert st.shortcuts.open
+        assert st.shortcuts.field.value == "capture"
+
+        // Clicking the backdrop closes the sheet and cancels recording.
+        assert companion_dispatch(mut st, 0, snap, sc_test_down(1.0, 1.0)) == .CancelRecordHotkey
+        assert !st.shortcuts.open
+        assert !upa_slot_visible(st, .CapArea)
     }
 }
 

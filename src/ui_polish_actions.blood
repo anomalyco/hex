@@ -152,6 +152,7 @@ priv fn toggle_live_shortcuts_pause(mut app: LiveRuntime, now_ns: u64, mut event
 }
 
 priv fn upa_slot_visible(st: HistoryUiState, slot: ShortcutSlot) -> bool {
+    if st.shortcuts.open { return true }
     match slot {
         ShortcutSlot.Primary | ShortcutSlot.PasteLast | ShortcutSlot.Cancel => st.tab is .General
         _ => st.tab is .Captures && st.captures.settings_open
