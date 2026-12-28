@@ -358,7 +358,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
             sync_live_preview_mode(mut app)
         }
         let hk_swallow_esc = (app.capture.phase is .Countdown && !app.settings.recorder.active)
-            || escape_should_swallow(app.settings.matcher, EscapeEnv { phase: app.machine.phase, paused: app.settings.pause.is_suspended(), recording_hotkey: app.settings.recorder.active, auto_submit_pending: app.auto_submit.is_pending(), now_ns: pre_ns, cancel_any_mode: app.settings.labs.cancel_any_mode, escape_cancels: app.settings.cancel_uses_escape })
+            || escape_should_swallow(hk_active_matcher(app.settings), EscapeEnv { phase: app.machine.phase, paused: app.settings.pause.is_suspended(), recording_hotkey: app.settings.recorder.active, auto_submit_pending: app.auto_submit.is_pending(), now_ns: pre_ns, cancel_any_mode: app.settings.labs.cancel_any_mode, escape_cancels: app.settings.cancel_uses_escape })
         if hk_swallow_esc != last_hk_active {
             host_hotkey_set_active(hk, hk_swallow_esc)
             last_hk_active = hk_swallow_esc
@@ -379,7 +379,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
             let pre_eff_mode = effective_hud_mode(app.hud.mode, app.settings.hud_visible, preview_hud, app.history.appearance.state, app.settings.live_preview)
             let reveal_now = !(pre_eff_mode is .Hidden) && !app.hud.visible && (!app.hud.layer_shell || hud_wayland_can_retry(pre_ns, app.hud.layer_retry_after_ns))
             let settings_live = app.history_open && (appearance_scope_visible(app.history, app.settings.hud_visible, app.settings.live_preview) || loop_st.anim_live || app.settings.recorder.active)
-            let fast = app.hud.visible || preview_hud || settings_live || is_act || app.machine.is_showing_error() || app.pending_paste is .Some || app.paste_gate.has_pending_restore() || app.auto_submit.is_pending() || app.pending_cleanup is .Some || app.router.pending is .Some || !(app.annot.phase is .Idle) || !(app.capture.phase is .Idle) || app.annot.result_open || app.paste_picker.gesture.held || app.paste_picker.pending_item is .Some || app.settings.matcher.chord_held
+            let fast = app.hud.visible || preview_hud || settings_live || is_act || app.machine.is_showing_error() || app.pending_paste is .Some || app.paste_gate.has_pending_restore() || app.auto_submit.is_pending() || app.pending_cleanup is .Some || app.router.pending is .Some || !(app.annot.phase is .Idle) || !(app.capture.phase is .Idle) || app.annot.result_open || app.paste_picker.gesture.held || app.paste_picker.pending_item is .Some || hk_any_chord_held(app.settings)
             let tight_handoff = app.machine.phase is .Finalizing || app.pending_cleanup is .Some
             let comp_poll = comp_open && (
                 app.history.onboarding.active

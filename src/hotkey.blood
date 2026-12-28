@@ -98,7 +98,7 @@ priv fn key_code_name(code: u16) -> str {
         44 => "/", 45 => "N", 46 => "M", 47 => ".", 48 => "Tab", 49 => "Space", 50 => "`",
         96 => "F5", 97 => "F6", 98 => "F7", 99 => "F3", 100 => "F8", 101 => "F9",
         103 => "F11", 105 => "F13", 107 => "F14", 109 => "F10", 111 => "F12", 113 => "F15",
-        118 => "F4", 120 => "F2", 122 => "F1",
+        115 => "Home", 116 => "PageUp", 118 => "F4", 119 => "End", 120 => "F2", 121 => "PageDown", 122 => "F1",
         123 => "Left", 124 => "Right", 125 => "Down", 126 => "Up",
         _ => "Key${code}"
     }
@@ -146,17 +146,23 @@ priv fn is_function_keycode(kc: u16) -> bool {
     kc == 122 || kc == 120 || kc == 99 || kc == 118 || kc == 96 || kc == 97 || kc == 98 || kc == 100 || kc == 101 || kc == 109 || kc == 103 || kc == 111 || kc == 105 || kc == 107 || kc == 113 || kc == 106 || kc == 64 || kc == 79 || kc == 80 || kc == 90
 }
 
-/// Keys permitted as a bare unmodified shortcut (F1..F20 and the macOS microphone/dictation key).
+/// Non-typing navigation keys permitted as a bare unmodified shortcut (Home, PageUp, End, PageDown).
+@budget(max_heap_allocs: 0)
+priv fn is_nav_hotkey_keycode(kc: u16) -> bool {
+    kc == 115 || kc == 116 || kc == 119 || kc == 121
+}
+
+/// Keys permitted as a bare unmodified shortcut (F1..F20, Mic, and Home/PageUp/End/PageDown).
 @budget(max_heap_allocs: 0)
 priv fn is_bare_hotkey_keycode(kc: u16) -> bool {
-    is_function_keycode(kc) || kc == KEY_MICROPHONE
+    is_function_keycode(kc) || kc == KEY_MICROPHONE || is_nav_hotkey_keycode(kc)
 }
 
 /// macOS virtual key codes whose events always carry SecondaryFn (0x800000) whether or not Fn is
 /// held: F1..F20, arrows, Home, End, Page Up, Page Down, Forward Delete, Help, and Mic (176).
 @budget(max_heap_allocs: 0)
 priv fn key_reports_function_flag(kc: u16) -> bool {
-    is_bare_hotkey_keycode(kc) || (kc >= 123 && kc <= 126) || kc == 114 || kc == 115 || kc == 116 || kc == 117 || kc == 119 || kc == 121
+    is_bare_hotkey_keycode(kc) || (kc >= 123 && kc <= 126) || kc == 114 || kc == 117
 }
 
 /// Clears the implied MOD_FN bit on key_reports_function_flag keys unless require_fn is true.

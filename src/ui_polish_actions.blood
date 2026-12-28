@@ -138,11 +138,10 @@ priv fn toggle_live_shortcuts_pause(mut app: LiveRuntime, now_ns: u64, mut event
     let neutral = app.settings.held_keys.is_neutral(app.settings.mod_mask)
     if app.settings.pause.toggle(now_ns, neutral) is .Paused {
         if app.machine.is_active() {
-            app.settings.matcher.cancel_active(app.settings.mod_mask)
+            hk_cancel_all_active(mut app.settings, app.settings.mod_mask)
             events.push(Event.CancelRequested { t_ns: now_ns })
         }
-        app.settings.matcher.clear_lock()
-        app.settings.matcher.chord_held = false
+        hk_clear_all_locks(mut app.settings)
         app.auto_submit.cancel()
         app.settings.pending_click = .None
         app.paste_picker.gesture.cancel()
@@ -154,7 +153,7 @@ priv fn toggle_live_shortcuts_pause(mut app: LiveRuntime, now_ns: u64, mut event
 priv fn upa_slot_visible(st: HistoryUiState, slot: ShortcutSlot) -> bool {
     if st.shortcuts.open { return true }
     match slot {
-        ShortcutSlot.Primary | ShortcutSlot.PasteLast | ShortcutSlot.Cancel => st.tab is .General
+        ShortcutSlot.Primary | ShortcutSlot.Extra { .. } | ShortcutSlot.PasteLast | ShortcutSlot.Cancel => st.tab is .General
         _ => st.tab is .Captures && st.captures.settings_open
     }
 }
@@ -198,8 +197,15 @@ priv fn upa_begin_slot_record(mut app: LiveRuntime, slot: ShortcutSlot) {
         cancel_hotkey_recording(mut app)
         return
     }
+    let mode = match slot {
+        ShortcutSlot.Extra { index } => match app.settings.extra_hotkeys.binding_at(index.to_u64()) {
+            .Some(b) => b.mode
+            .None => HotkeyMode.HoldOrDoubleTap
+        }
+        _ => HotkeyMode.Tap
+    }
     app.settings.recording_slot = slot
-    app.settings.recorder.begin(HotkeyMode.Tap)
+    app.settings.recorder.begin(mode)
     app.history.status_note = "Press a key shortcut for ${slot.label()} (Esc to cancel)"
     sync_captures_panel_mem(mut app)
     app.history.dirty = true
@@ -212,7 +218,7 @@ priv fn upa_save_text_ok(mut db: bsqlite.Database, key: str, val: str) -> bool n
 priv fn upa_store_slot_binding(mut app: LiveRuntime, slot: ShortcutSlot, b: Option<HotkeyBinding>, mut db: bsqlite.Database) -> bool needs { std.sys.Fs } {
     let enc = format_paste_last_setting(b)
     let saved = match slot {
-        ShortcutSlot.Primary => true
+        ShortcutSlot.Primary | ShortcutSlot.Extra { .. } => true
         ShortcutSlot.PasteLast => {
             app.settings.paste_last_binding = b
             upa_save_text_ok(mut db, "paste_last_hotkey", enc)
@@ -275,9 +281,91 @@ priv fn upa_reset_cancel_hotkey(mut app: LiveRuntime, mut db: bsqlite.Database) 
     saved
 }
 
-/// Applies a recorded shortcut to a secondary (Paste Last / Cancel / Capture) slot.
+priv fn upa_store_extra_hotkey(mut app: LiveRuntime, index: u8, b: HotkeyBinding, mut db: bsqlite.Database) -> bool needs { std.sys.Fs } {
+    let idx = index.to_u64()
+    if extra_hotkey_conflict(b, app.settings, app.capture.settings, .Some(idx)) is .Some(who) {
+        app.history.status_note = "Already used by ${who}"
+        sync_captures_panel_mem(mut app)
+        app.history.dirty = true
+        return false
+    }
+    let list = app.settings.extra_hotkeys.bindings()
+    if idx < list.len() {
+        list[idx] = b
+    } else if list.len() < EXTRA_DICTATION_HOTKEYS_MAX {
+        list.push(b)
+    } else {
+        app.history.status_note = "At most ${EXTRA_DICTATION_HOTKEYS_MAX} extra dictation shortcuts"
+        sync_captures_panel_mem(mut app)
+        app.history.dirty = true
+        return false
+    }
+    let saved = set_live_extra_hotkeys(mut app, list.view_of(), mut db)
+    let lbl = ShortcutSlot.Extra { index }.label()
+    app.history.status_note = if saved { "${lbl}: ${hotkey_verb_keys(b)}" } else { "Could not save ${lbl} (active until restart)" }
+    sync_captures_panel_mem(mut app)
+    app.history.dirty = true
+    saved
+}
+
+priv fn upa_remove_extra_hotkey(mut app: LiveRuntime, index: u8, mut db: bsqlite.Database) -> bool needs { std.sys.Fs } {
+    let idx = index.to_u64()
+    let cur = app.settings.extra_hotkeys.bindings()
+    if idx >= cur.len() { return false }
+    let next: Vec<HotkeyBinding> = []
+    for i in 0..cur.len() {
+        if i != idx { next.push(cur[i]) }
+    }
+    let saved = set_live_extra_hotkeys(mut app, next.view_of(), mut db)
+    let lbl = ShortcutSlot.Extra { index }.label()
+    app.history.status_note = if saved { "Removed ${lbl}" } else { "Could not save ${lbl} removal (active until restart)" }
+    sync_captures_panel_mem(mut app)
+    app.history.dirty = true
+    saved
+}
+
+priv fn upa_set_extra_hotkey_mode(mut app: LiveRuntime, index: u8, mode: HotkeyMode, mut db: bsqlite.Database) needs { std.sys.Fs } {
+    let idx = index.to_u64()
+    let list = app.settings.extra_hotkeys.bindings()
+    if idx >= list.len() { return }
+    let b = list[idx]
+    if b.mode == mode { return }
+    b.mode = mode
+    list[idx] = b
+    let saved = set_live_extra_hotkeys(mut app, list.view_of(), mut db)
+    if !saved {
+        app.history.status_note = "Could not save ${ShortcutSlot.Extra { index }.label()} mode (active until restart)"
+    }
+    app.history.dirty = true
+}
+
+/// Applies a recorded shortcut to a secondary (Extra / Paste Last / Cancel / Capture) slot.
 priv fn apply_slot_recorder_result(mut app: LiveRuntime, r: RecorderResult, mut db: bsqlite.Database) needs { ui.WindowHost, std.sys.Fs } {
     let slot = app.settings.recording_slot
+    if slot is ShortcutSlot.Extra { index } {
+        match r {
+            RecorderResult.None => ()
+            RecorderResult.Changed => app.history.dirty = true
+            RecorderResult.Cancelled => cancel_hotkey_recording(mut app)
+            RecorderResult.ResetDefault => {
+                app.settings.recorder.cancel()
+                app.settings.recording_slot = .Primary
+                if !upa_remove_extra_hotkey(mut app, index, mut db) {
+                    app.history.status_note = ""
+                    sync_captures_panel_mem(mut app)
+                    app.history.dirty = true
+                }
+            }
+            RecorderResult.Committed { binding } => {
+                app.settings.recorder.cancel()
+                app.settings.recording_slot = .Primary
+                if upa_store_extra_hotkey(mut app, index, binding, mut db) && app.hud.haptics_enabled {
+                    let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT)
+                }
+            }
+        }
+        return
+    }
     match r {
         RecorderResult.None => ()
         RecorderResult.Changed => app.history.dirty = true
@@ -342,6 +430,11 @@ priv fn apply_extra_settings_action(mut app: LiveRuntime, act: ExtraSettingsActi
         ExtraSettingsAction.ClearSlot { slot } => {
             cancel_hotkey_recording(mut app)
             let _ = upa_store_slot_binding(mut app, slot, .None, mut db)
+        }
+        ExtraSettingsAction.SetExtraHotkeyMode { index, mode } => upa_set_extra_hotkey_mode(mut app, index, mode, mut db)
+        ExtraSettingsAction.RemoveExtraHotkey { index } => {
+            cancel_hotkey_recording(mut app)
+            let _ = upa_remove_extra_hotkey(mut app, index, mut db)
         }
         ExtraSettingsAction.ResetPasteLast => {
             cancel_hotkey_recording(mut app)

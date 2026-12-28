@@ -1,0 +1,367 @@
+/// Tests for multiple simultaneous dictation shortcuts (`extra_dictation_hotkeys`, #4673):
+/// nav-key bindings, serialization/validation, conflict checks, single-owner matching,
+/// wake/swallow filters, Settings/Shortcuts UI, ctl persistence, and Hex 3 import.
+namespace hex
+
+priv fn ehk_test_ls(primary: HotkeyBinding, extras: Vec<HotkeyBinding>) -> LiveSettings {
+    let ls = LiveSettings {
+        binding: primary,
+        matcher: HotkeyMatcher.new(primary),
+        extra_hotkeys: ExtraHotkeyBank.from_bindings(extras.view_of()),
+        recorder: HotkeyRecorder.new(),
+        user_streaming: false,
+        model_path: "",
+        model_label: "",
+        home_dir: "",
+    }
+    sync_matcher_flags(mut ls)
+    ls
+}
+
+test "nav keys Home, PageUp, End, PageDown parse, format, and record bare with implied MOD_FN" {
+    let cases: Vec<(u16, str)> = [
+        (115u16, "Home"),
+        (116u16, "PageUp"),
+        (119u16, "End"),
+        (121u16, "PageDown"),
+    ]
+    for (kc, name) in cases {
+        assert key_code_name(kc) == name
+        assert key_code_from_name(name) == .Some(kc)
+        assert is_bare_hotkey_keycode(kc)
+        let b = HotkeyBinding { key_code: .Some(kc), mode: .HoldOrDoubleTap }
+        assert b.slug() == "custom:auto:${name}"
+        assert HotkeyBinding.from_preset(b.slug()) == .Some(b)
+        // Legacy Key<N> slugs continue to parse cleanly.
+        assert HotkeyBinding.from_preset("custom:auto:Key${kc}") == .Some(b)
+        let rec = HotkeyRecorder.new()
+        rec.begin(.HoldOrDoubleTap)
+        assert rec.step(.KeyDown { code: kc, mask: MOD_FN, is_repeat: false, t_ns: 10 }) == .Committed { binding: b }
+    }
+    // Forward Delete (117) and Help (114) remain disallowed as bare unmodified shortcuts.
+    assert HotkeyBinding.from_preset("custom:Key117") is .None
+    assert HotkeyBinding.from_preset("custom:Key114") is .None
+}
+
+test "extra_dictation_hotkeys serialize, parse, validate, cap at 4, and detect conflicts" {
+    let end_b = HotkeyBinding.from_preset("custom:auto:End") ?? HotkeyBinding {}
+    let f13_b = HotkeyBinding.from_preset("custom:tap:F13") ?? HotkeyBinding {}
+    let comma_b = HotkeyBinding.from_preset("custom:ctrl+,") ?? HotkeyBinding {}
+    let semi_b = HotkeyBinding.from_preset("custom:2x:ctrl+;") ?? HotkeyBinding {}
+    let list: Vec<HotkeyBinding> = [end_b, f13_b, comma_b, semi_b]
+    let enc = format_extra_hotkeys_setting(list.view_of())
+    assert enc == "custom:auto:End custom:tap:F13 custom:ctrl+, custom:2x:ctrl+;"
+    assert parse_extra_hotkeys_setting(enc) == list
+    // Newline-separated input also parses cleanly and normalizes to single-line.
+    assert parse_extra_hotkeys_setting("custom:auto:End\ncustom:tap:F13\n") == [end_b, f13_b]
+    assert validate_setting_kv("extra_dictation_hotkeys", enc) == .Ok(enc.clone())
+    for cleared in ["", "   ", "none", "off", "disabled"] {
+        assert parse_extra_hotkeys_setting(cleared).len() == 0
+        assert validate_setting_kv("extra_dictation_hotkeys", cleared) == .Ok("")
+    }
+
+    // Lenient parse skips invalid & duplicate-chord (different mode) entries and caps at 4.
+    let raw_many = "bogus custom:auto:End custom:tap:End custom:F13 custom:F14 custom:F15 custom:Home"
+    let parsed_many = parse_extra_hotkeys_setting(raw_many)
+    assert parsed_many.len() == EXTRA_DICTATION_HOTKEYS_MAX
+    assert parsed_many[0] == end_b
+    assert parsed_many[3].slug() == "custom:F15"
+
+    // Strict validator rejects invalid, duplicate-chord, and >4 entries.
+    assert validate_setting_kv("extra_dictation_hotkeys", "custom:auto:End bogus") is .Err
+    assert validate_setting_kv("extra_dictation_hotkeys", "custom:auto:End custom:tap:End") is .Err
+    assert validate_setting_kv("extra_dictation_hotkeys", "custom:F13 custom:F14 custom:F15 custom:Home custom:End") is .Err
+
+    // Side-aware conflict rules: Left vs Right do not conflict; Left vs Any and mode diffs do.
+    let lopt = HotkeyBinding { opt: .Left, mode: .Hold }
+    let ropt = HotkeyBinding { opt: .Right, mode: .Tap }
+    let any_opt = HotkeyBinding { opt: .Any, mode: .HoldOrDoubleTap }
+    assert !hotkey_chords_conflict(lopt, ropt)
+    assert hotkey_chords_conflict(lopt, any_opt)
+    assert hotkey_chords_conflict(end_b, HotkeyBinding { key_code: .Some(119u16), mode: .Hold })
+
+    // Conflict helper checks primary, other extras (respecting skip_extra), paste_last, cancel, and capture.
+    let cap = CaptureSettings { enabled: true, area_hotkey: HotkeyBinding.from_preset("custom:tap:cmd+shift+4") }
+    let cancel = HotkeyBinding.from_preset("custom:tap:ctrl+shift+X")
+    let paste = HotkeyBinding.paste_last_default()
+    let extras: Vec<HotkeyBinding> = [end_b, f13_b]
+    assert extra_hotkey_conflict_in(HotkeyBinding.fn_hold(), HotkeyBinding.fn_hold(), extras.view_of(), .None, .Some(paste), cancel, cap) == .Some("Primary shortcut")
+    assert extra_hotkey_conflict_in(end_b, HotkeyBinding.fn_hold(), extras.view_of(), .None, .Some(paste), cancel, cap) == .Some("Extra shortcut 1")
+    assert extra_hotkey_conflict_in(end_b, HotkeyBinding.fn_hold(), extras.view_of(), .Some(0u64), .Some(paste), cancel, cap) is .None
+    assert extra_hotkey_conflict_in(paste, HotkeyBinding.fn_hold(), extras.view_of(), .None, .Some(paste), cancel, cap) == .Some("Paste last")
+    assert extra_hotkey_conflict_in(cancel ?? HotkeyBinding {}, HotkeyBinding.fn_hold(), extras.view_of(), .None, .Some(paste), cancel, cap) == .Some("Cancel dictation")
+    assert extra_hotkey_conflict_in(cap.area_hotkey ?? HotkeyBinding {}, HotkeyBinding.fn_hold(), extras.view_of(), .None, .Some(paste), cancel, cap) == .Some("Capture area")
+    assert filter_extra_hotkeys_for_primary([HotkeyBinding.fn_hold(), end_b, end_b, f13_b], HotkeyBinding.fn_hold()) == [end_b, f13_b]
+}
+
+test "Fn primary + End extra (hold_or_double_tap) ownership, double-tap, Esc, idle reset, and chord suppression" {
+    let ms = NS_PER_MS
+    let fn_b = HotkeyBinding.fn_hold()
+    let end_b = HotkeyBinding { key_code: .Some(119u16), mode: .HoldOrDoubleTap }
+    let ropt_b = HotkeyBinding { opt: .Right, mode: .Hold }
+    let ls = ehk_test_ls(fn_b, [end_b, ropt_b])
+
+    // 1. Fn starts and owns capture (owner == 1); pressing/releasing End does NOT stop/cancel Fn.
+    let (a1, b1) = hk_step_bank(mut ls, .ModifiersChanged { mask: MOD_FN, t_ns: 100 * ms }, false, false)
+    assert a1 is .Start && b1 == fn_b && ls.extra_hotkeys.owner == HK_OWNER_PRIMARY
+    assert CaptureCues.start(hk_active_matcher(ls), false, 100 * ms).modifier_hold
+    let (a2, _) = hk_step_bank(mut ls, .KeyDown { code: 119u16, mask: MOD_FN, is_repeat: false, t_ns: 200 * ms }, true, true)
+    assert a2 is .None && ls.extra_hotkeys.owner == HK_OWNER_PRIMARY
+    let (a3, _) = hk_step_bank(mut ls, .KeyUp { code: 119u16, mask: MOD_FN, t_ns: 260 * ms }, true, true)
+    assert a3 is .None && ls.extra_hotkeys.owner == HK_OWNER_PRIMARY
+    let (a4, _) = hk_step_bank(mut ls, .ModifiersChanged { mask: 0, t_ns: 500 * ms }, true, true)
+    assert a4 is .Stop && ls.extra_hotkeys.owner == HK_OWNER_NONE
+    hk_reset_idle(mut ls)
+
+    // 2. End holds and owns capture (owner == 2); pressing/releasing Fn or Right Option does NOT stop End.
+    let (e1, eb1) = hk_step_bank(mut ls, .KeyDown { code: 119u16, mask: MOD_FN, is_repeat: false, t_ns: 1000 * ms }, false, false)
+    assert e1 is .Start && eb1 == end_b && ls.extra_hotkeys.owner == 2u8
+    assert !CaptureCues.start(hk_active_matcher(ls), false, 1000 * ms).modifier_hold
+    assert hk_step_bank(mut ls, .ModifiersChanged { mask: MOD_FN, t_ns: 1100 * ms }, true, true).0 is .None
+    assert hk_step_bank(mut ls, .ModifiersChanged { mask: 0, t_ns: 1150 * ms }, true, true).0 is .None
+    assert hk_step_bank(mut ls, .ModifiersChanged { mask: MOD_R_OPT, t_ns: 1200 * ms }, true, true).0 is .None
+    assert hk_step_bank(mut ls, .ModifiersChanged { mask: 0, t_ns: 1250 * ms }, true, true).0 is .None
+    assert ls.extra_hotkeys.owner == 2u8
+    assert !ls.matcher.chord_held && !ls.extra_hotkeys.matchers[1].chord_held
+    assert hk_step_bank(mut ls, .KeyUp { code: 119u16, mask: MOD_FN, t_ns: 1400 * ms }, true, true).0 is .Stop
+    assert ls.extra_hotkeys.owner == HK_OWNER_NONE
+    hk_reset_idle(mut ls)
+
+    // 3. End double-tap locks hands-free; Fn tap while locked does not stop; End tap stops.
+    assert hk_step_bank(mut ls, .KeyDown { code: 119u16, mask: MOD_FN, is_repeat: false, t_ns: 2000 * ms }, false, false).0 is .Start
+    assert hk_step_bank(mut ls, .KeyUp { code: 119u16, mask: MOD_FN, t_ns: 2060 * ms }, true, true).0 is .Cancel
+    assert ls.extra_hotkeys.owner == HK_OWNER_NONE
+    hk_reset_idle(mut ls)
+    assert hk_step_bank(mut ls, .KeyDown { code: 119u16, mask: MOD_FN, is_repeat: false, t_ns: 2150 * ms }, false, false).0 is .Start
+    assert ls.extra_hotkeys.owner == 2u8 && hk_active_matcher(ls).locked_hands_free
+    assert hk_step_bank(mut ls, .KeyUp { code: 119u16, mask: MOD_FN, t_ns: 2200 * ms }, true, true).0 is .None
+    assert hk_step_bank(mut ls, .ModifiersChanged { mask: MOD_FN, t_ns: 2400 * ms }, true, true).0 is .None
+    assert hk_step_bank(mut ls, .ModifiersChanged { mask: 0, t_ns: 2450 * ms }, true, true).0 is .None
+    assert hk_step_bank(mut ls, .KeyDown { code: 119u16, mask: MOD_FN, is_repeat: false, t_ns: 3000 * ms }, true, true).0 is .Stop
+    assert ls.extra_hotkeys.owner == HK_OWNER_NONE
+    hk_reset_idle(mut ls)
+
+    // 4. Esc cancels an extra-owned mature hold and clears owner = 0.
+    assert hk_step_bank(mut ls, .KeyDown { code: 119u16, mask: MOD_FN, is_repeat: false, t_ns: 4000 * ms }, false, false).0 is .Start
+    assert ls.extra_hotkeys.owner == 2u8
+    assert hk_step_bank(mut ls, .KeyDown { code: KEY_ESCAPE, mask: 0, is_repeat: false, t_ns: 4400 * ms }, true, true).0 is .Cancel
+    assert ls.extra_hotkeys.owner == HK_OWNER_NONE
+    let _ = hk_step_bank(mut ls, .KeyUp { code: 119u16, mask: MOD_FN, t_ns: 4450 * ms }, false, false)
+
+    // 5. Machine returning to idle (e.g. ctl stop / timeout / error) clears owner = 0.
+    assert hk_step_bank(mut ls, .KeyDown { code: 119u16, mask: MOD_FN, is_repeat: false, t_ns: 5000 * ms }, false, false).0 is .Start
+    assert ls.extra_hotkeys.owner == 2u8
+    hk_reset_idle(mut ls)
+    assert ls.extra_hotkeys.owner == HK_OWNER_NONE
+    let _ = hk_step_bank(mut ls, .KeyUp { code: 119u16, mask: MOD_FN, t_ns: 5050 * ms }, false, false)
+
+    // 6. Claiming ownership on Fn clears End's pending double-tap timestamp.
+    assert ls.extra_hotkeys.matchers[0].last_tap_ns > 0
+    assert hk_step_bank(mut ls, .ModifiersChanged { mask: MOD_FN, t_ns: 5100 * ms }, false, false).0 is .Start
+    assert ls.extra_hotkeys.matchers[0].last_tap_ns == 0
+
+    // 7. Chord suppression: unrelated key 'C' (8) cancels Fn hold and extra Right Option hold.
+    assert hk_step_bank(mut ls, .KeyDown { code: 8u16, mask: MOD_FN, is_repeat: false, t_ns: 5200 * ms }, true, true).0 is .Cancel
+    assert ls.extra_hotkeys.owner == HK_OWNER_NONE
+    let _ = hk_step_bank(mut ls, .ModifiersChanged { mask: 0, t_ns: 5250 * ms }, false, false)
+
+    assert hk_step_bank(mut ls, .ModifiersChanged { mask: MOD_R_OPT, t_ns: 6000 * ms }, false, false).0 is .Start
+    assert ls.extra_hotkeys.owner == 3u8
+    assert hk_step_bank(mut ls, .KeyDown { code: 8u16, mask: MOD_R_OPT, is_repeat: false, t_ns: 6100 * ms }, true, true).0 is .Cancel
+    assert ls.extra_hotkeys.owner == HK_OWNER_NONE
+}
+
+test "wake filter and swallow chords include all extra dictation bindings" {
+    let fn_b = HotkeyBinding.fn_hold()
+    let end_b = HotkeyBinding { key_code: .Some(119u16), mode: .HoldOrDoubleTap }
+    let chord_b = HotkeyBinding { ctrl: .Any, shift: .Any, key_code: .Some(40u16), mode: .Tap }
+    let ls = ehk_test_ls(fn_b, [end_b, chord_b])
+    let cap = CaptureSettings { enabled: false }
+
+    let wf = compute_hotkey_wake_filter(ls, false, false, false, cap)
+    assert wf.valid && !wf.wake_all
+    assert wf.bare_mod_spec == hk_encode_bare_mod_spec(fn_b)
+    assert (wf.plain_keys_hi & (1u64 << (119u64 - 64u64))) != 0u64
+    assert (wf.mod_keys_lo & (1u64 << 40u64)) != 0u64
+
+    let sw = compute_hotkey_swallow_chords(ls, HotkeyTakeFlags {}, false, cap)
+    assert sw.valid && sw.c7 == 0u64
+    assert sw.c8 == ((119u64 << 32) | (1u64 << 31))
+    assert sw.c9 == hk_encode_swallow_chord(.Some(chord_b))
+    assert sw.c10 == 0u64 && sw.c11 == 0u64
+
+    // Active extra hold forces wake_all; recorder clears extra swallow slots.
+    let _ = hk_step_bank(mut ls, .KeyDown { code: 119u16, mask: MOD_FN, is_repeat: false, t_ns: 100 }, false, false)
+    assert compute_hotkey_wake_filter(ls, false, false, false, cap).wake_all
+    ls.recorder.active = true
+    let sw_rec = compute_hotkey_swallow_chords(ls, HotkeyTakeFlags {}, false, cap)
+    assert sw_rec.c8 == 0u64 && sw_rec.c9 == 0u64
+
+    // Two bare-modifier bindings (Fn + Right Option) widen wake filter cleanly.
+    let ropt_b = HotkeyBinding { opt: .Right, mode: .Hold }
+    let ls_two = ehk_test_ls(fn_b, [ropt_b])
+    let wf_two = compute_hotkey_wake_filter(ls_two, false, false, false, cap)
+    if std.os.windows() {
+        assert wf_two.wake_all
+    } else {
+        assert !wf_two.wake_all
+        assert wf_two.bare_mod_spec == (MOD_FN | MOD_R_OPT).to_u64()
+    }
+}
+
+test "extra dictation shortcuts UI, Shortcuts sheet, recorder, ctl, and drain_hotkeys_with" {
+    let anchor = ui.Rect.new(20.0, 54.0, 560.0, 84.0)
+    let end_b = HotkeyBinding { key_code: .Some(119u16), mode: .HoldOrDoubleTap }
+    let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.fn_hold())
+
+    // Empty state shows Add row; clicking Add begins recording Extra { index: 0 }.
+    let c0 = extra_hotkeys_card(anchor, 0)
+    let ab0 = ehk_add_button_rect(ehk_add_row(c0, 0), false)
+    assert extra_settings_click(anchor, snap, ab0.x + ab0.w * 0.5, ab0.y + ab0.h * 0.5) == .Some(.BeginRecordSlot { slot: .Extra { index: 0u8 } })
+
+    // With 1 extra shortcut: record, mode segment, remove, and Add (index 1) all hit-test cleanly.
+    snap.extra_hotkeys = [end_b]
+    let c1 = extra_hotkeys_card(anchor, 1)
+    let kr = ehk_key_row(c1, 0)
+    let rb = sex_record_button_rect(kr, ehk_record_label(snap, 0, end_b), true)
+    assert extra_settings_click(anchor, snap, rb.x + rb.w * 0.5, rb.y + rb.h * 0.5) == .Some(.BeginRecordSlot { slot: .Extra { index: 0u8 } })
+    let ir = sex_icon_rect(kr)
+    assert extra_settings_click(anchor, snap, ir.x + ir.w * 0.5, ir.y + ir.h * 0.5) == .Some(.RemoveExtraHotkey { index: 0u8 })
+    let mr = ehk_mode_rect(ehk_mode_row(c1, 0))
+    let labels = hotkey_mode_labels()
+    assert extra_settings_click(anchor, snap, segment_x(mr, labels, 1) + 6.0, mr.y + mr.h * 0.5) == .Some(.SetExtraHotkeyMode { index: 0u8, mode: .Tap })
+    assert extra_settings_click(anchor, snap, segment_x(mr, labels, 3) + 6.0, mr.y + mr.h * 0.5) == .Some(.SetExtraHotkeyMode { index: 0u8, mode: .DoubleTap })
+
+    // Setup card shifts down beneath the extra shortcuts card.
+    let sbtn = extra_settings_setup_button_for(anchor, 1)
+    assert extra_settings_click(anchor, snap, sbtn.x + sbtn.w * 0.5, sbtn.y + sbtn.h * 0.5) == .Some(.RunOnboarding)
+
+    // Drawing emits quads and expected labels; 4 entries hide the Add row.
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+    draw_extra_hotkeys_card(mut fb, mut tb, anchor, snap, Pointer {}, ui.Rect.new(0.0, 0.0, 700.0, 1400.0), Palette.dark())
+    let drawn = std.text.from_utf8(tb) ?? ""
+    assert fb.quads.len() > 0 && drawn.contains("Extra Dictation Shortcuts") && drawn.contains("Extra shortcut 1") && drawn.contains("End")
+    assert extra_hotkeys_card_h(4) == 4.0 * EHK_ENTRY_H
+    assert extra_hotkeys_card_h(5) == 4.0 * EHK_ENTRY_H
+
+    // Shortcuts sheet lists the configured extra shortcut with its slot.
+    let sc_rows = shortcuts_build_entries_for(snap, CaptureSettings {}, "Dictate extra", .Mac)
+    assert sc_rows.len() == 2 && sc_rows[1].title == "Dictate extra 1 (auto)" && sc_rows[1].keys == "End"
+    assert sc_rows[1].slot == .Some(.Extra { index: 0u8 })
+
+    // Live actions, recorder, ctl get/set, reload, and drain_hotkeys_with (is_tap_mode + custom cancel).
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-extra-hk-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        set_binding(HotkeyBinding.fn_hold(), false, mut app.settings, mut app.history, mut db)
+        let evs: Vec<Event> = []
+
+        // Recording a conflict with primary is rejected; recording End and bare Right Option succeed.
+        apply_extra_settings_action(mut app, .BeginRecordSlot { slot: .Extra { index: 0u8 } }, 0, mut db, mut evs)
+        assert app.settings.recorder.active && app.settings.recorder.mode is .HoldOrDoubleTap
+        apply_recorder_result(mut app, .Committed { binding: HotkeyBinding.fn_hold() }, mut db)
+        assert app.settings.extra_hotkeys.len() == 0 && app.history.status_note.contains("Primary shortcut")
+
+        apply_extra_settings_action(mut app, .BeginRecordSlot { slot: .Extra { index: 0u8 } }, 0, mut db, mut evs)
+        apply_recorder_result(mut app, .Committed { binding: end_b }, mut db)
+        assert app.settings.extra_hotkeys.bindings() == [end_b]
+        assert ctl_get_setting(app, "extra_dictation_hotkeys", mut db) == "custom:auto:End\n"
+        assert ctl_format_state_or_settings_json(app, 0, 0, false).contains("\"extra_dictation_hotkeys\":\"custom:auto:End\"")
+
+        // Change mode to Tap and verify drain_hotkeys_with emits is_tap_mode: true (primary is Hold).
+        apply_extra_settings_action(mut app, .SetExtraHotkeyMode { index: 0u8, mode: .Tap }, 0, mut db, mut evs)
+        assert app.settings.extra_hotkeys.binding_at(0) == .Some(HotkeyBinding { key_code: .Some(119u16), mode: .Tap })
+
+        let m = DictationMachine.new(DictationConfig.default())
+        let auto_sub = AutoSubmitGate.new()
+        let pg = PasteLastGesture {}
+        let tr = HotkeyTriggers {}
+        let out_evs: Vec<Event> = []
+        let inj: Vec<PolledHotkeyEvent> = [.Key { ev: .KeyDown { code: 119u16, mask: MOD_FN, is_repeat: false, t_ns: 100 * NS_PER_MS } }]
+        let _ = drain_hotkeys_with(0, move inj, mut app.settings, m, 100 * NS_PER_MS, mut auto_sub, CaptureSettings {}, mut tr, mut pg, mut out_evs, HotkeyActiveModes {})
+        assert out_evs.len() == 1 && out_evs[0] is Event.StartRequested { is_tap_mode: true, .. }
+        assert app.settings.extra_hotkeys.owner == 2u8
+
+        // Custom cancel binding cancels extra-owned capture and clears owner = 0.
+        let _ = m.step(out_evs[0])
+        app.settings.cancel_binding = HotkeyBinding.from_preset("custom:tap:ctrl+shift+X")
+        app.settings.cancel_uses_escape = false
+        sync_matcher_flags(mut app.settings)
+        let cancel_evs: Vec<Event> = []
+        let inj_c: Vec<PolledHotkeyEvent> = [.Key { ev: .KeyDown { code: 7u16, mask: MOD_L_CTRL | MOD_L_SHIFT, is_repeat: false, t_ns: 200 * NS_PER_MS } }]
+        let _ = drain_hotkeys_with(0, move inj_c, mut app.settings, m, 200 * NS_PER_MS, mut auto_sub, CaptureSettings {}, mut tr, mut pg, mut cancel_evs, HotkeyActiveModes {})
+        assert cancel_evs.len() == 1 && cancel_evs[0] is Event.CancelRequested
+        assert app.settings.extra_hotkeys.owner == HK_OWNER_NONE
+
+        // ctl set rejects conflict with primary, accepts valid list, and survives reload.
+        let reload = false
+        assert ctl_set_setting(mut app, "extra_dictation_hotkeys", "fn", false, 0, mut db, mut reload).starts_with("err ")
+        assert ctl_set_setting(mut app, "extra_dictation_hotkeys", "custom:auto:End right-option", false, 0, mut db, mut reload) == "ok extra_dictation_hotkeys=custom:auto:End right-option\n"
+        let flags = LiveStartupFlags { model_pinned: false, no_model: true, shader_pending: false, cleanup_available: false }
+        let (_, ls_re, _) = load_live_startup_settings(mut db, "", tmp.path(), "${tmp.path()}/h.sqlite", .None, .None, "", flags)
+        assert ls_re.extra_hotkeys.len() == 2 && ls_re.extra_hotkeys.binding_at(0) == .Some(end_b)
+        assert ls_re.extra_hotkeys.binding_at(1) == .Some(HotkeyBinding.right_option())
+
+        // Remove slot 0 leaves right-option.
+        apply_extra_settings_action(mut app, .RemoveExtraHotkey { index: 0u8 }, 0, mut db, mut evs)
+        assert app.settings.extra_hotkeys.bindings() == [HotkeyBinding.right_option()]
+    }
+}
+
+test "hex import carries extra_dictation_hotkeys with modes, dedup, cap at 4, and idempotency" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-himp-ehk-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let sbody = r#"{
+            "dictation_hotkey": {"keys": [{"modifier": "fn"}]},
+            "shortcut_mode": "hold",
+            "double_tap_lock": false,
+            "extra_dictation_hotkeys": [
+                {"binding": {"keys": [{"modifier": "fn"}]}, "mode": "tap"},
+                {"binding": null, "mode": "hold"},
+                {"binding": {"keys": [{"code": 119, "label": "End"}]}, "mode": "hold_or_double_tap"},
+                {"binding": {"keys": [{"code": 119, "label": "End"}]}, "mode": "hold"},
+                {"binding": {"keys": [{"code": 0, "label": "A"}]}, "mode": "hold"},
+                {"binding": {"keys": [{"code": 105, "label": "F13"}]}, "mode": "bogus_mode"},
+                {"binding": {"keys": [{"code": 105, "label": "F13"}]}, "mode": "tap"},
+                {"binding": {"modifiers": {}, "key": {"code": 115, "label": "Home"}}, "mode": "double_tap"},
+                {"binding": {"keys": [{"modifier": "option", "side": "right"}]}, "mode": "hold"},
+                {"binding": {"keys": [{"code": 107, "label": "F14"}]}, "mode": "hold"}
+            ]
+        }"#
+        let prev = parse_hex_settings_json(sbody)
+        assert prev.hotkey == .Some(HotkeyBinding.fn_hold())
+        assert prev.saw_extra_hotkeys
+        // Only the invalid bare 'A' (index 4) and bogus_mode (index 5) are recorded in skipped;
+        // unbound null (index 1) is skipped silently.
+        assert prev.skipped.contains("extra_dictation_hotkeys[4]")
+        assert prev.skipped.contains("extra_dictation_hotkeys[5]")
+        assert !prev.skipped.contains("extra_dictation_hotkeys[1]")
+
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        app.settings.hk_wake.valid = true
+        app.settings.hk_swallow.valid = true
+
+        let applied1 = apply_hex_import_preview(prev, mut db)?
+        assert applied1.extra_hotkeys_changed
+        assert applied1.extra_hotkeys.len() == EXTRA_DICTATION_HOTKEYS_MAX
+        let want = "custom:auto:End custom:tap:F13 custom:2x:Home right-option"
+        assert history_get_setting(mut db, "extra_dictation_hotkeys")? == .Some(want.clone())
+
+        sync_live_hex_import_preview(mut app, prev, applied1, mut db)
+        assert app.settings.binding == HotkeyBinding.fn_hold()
+        assert format_extra_hotkeys_setting(app.settings.extra_hotkeys.bindings().view_of()) == want
+        assert !app.settings.hk_wake.valid && !app.settings.hk_swallow.valid
+
+        // Re-import is strictly idempotent.
+        let applied2 = apply_hex_import_preview(prev, mut db)?
+        assert !applied2.extra_hotkeys_changed
+        assert history_get_setting(mut db, "extra_dictation_hotkeys")? == .Some(want.clone())
+    }
+}

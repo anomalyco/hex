@@ -375,7 +375,7 @@ priv fn host_hotkey_set_wake_filter(h: u64, f: HotkeyWakeFilter) needs { hex_hos
 
 priv fn host_hotkey_set_swallow_chords(h: u64, s: HotkeySwallowChords) needs { hex_host.HotkeyHost } {
     if h != 0 {
-        let _ = hex_host.HotkeyHost.set_swallow_chords(h, s.c0, s.c1, s.c2, s.c3, s.c4, s.c5, s.c6, s.c7)
+        let _ = hex_host.HotkeyHost.set_swallow_chords(h, s.c0, s.c1, s.c2, s.c3, s.c4, s.c5, s.c6, s.c7, s.c8, s.c9, s.c10, s.c11)
     }
 }
 

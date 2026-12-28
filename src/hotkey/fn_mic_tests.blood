@@ -21,11 +21,14 @@ test "key_reports_function_flag matches exact 31 macOS SecondaryFn keycodes" {
         if want { count += 1 }
     }
     assert count == 31u64
-    // Bare unmodified allowlist: F1..F20 + Mic (176) only (excludes nav keys and JIS 102/104).
+    // Bare unmodified allowlist: F1..F20, Mic (176), and Home/PageUp/End/PageDown (excludes Help, FwdDel, arrows, JIS 102/104).
     assert is_bare_hotkey_keycode(105u16)
     assert is_bare_hotkey_keycode(90u16)
     assert is_bare_hotkey_keycode(KEY_MICROPHONE)
-    for denied in [0u16, 36u16, 48u16, 49u16, 51u16, 53u16, 102u16, 104u16, 114u16, 115u16, 117u16, 123u16] {
+    for allowed_nav in [115u16, 116u16, 119u16, 121u16] {
+        assert is_bare_hotkey_keycode(allowed_nav)
+    }
+    for denied in [0u16, 36u16, 48u16, 49u16, 51u16, 53u16, 102u16, 104u16, 114u16, 117u16, 123u16] {
         assert !is_bare_hotkey_keycode(denied)
     }
 }

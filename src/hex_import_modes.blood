@@ -566,6 +566,8 @@ priv fn himp_handle_modes_hotkey_field(key: str, val: std.json.Cursor, mut p: He
                 .None => himp_push_skipped(mut p.skipped, "dictation_hotkey")
             }
         }
+    } else if key == "extra_dictation_hotkeys" {
+        if himp_take_bit(mut st, HIMP_BIT_EXTRA_DICTATION_HOTKEYS) { himp_parse_extra_dictation_hotkeys(val, mut p)? }
     } else if key == "paste_last_hotkey" {
         if himp_take_bit(mut st, HIMP_BIT_PASTE_LAST_HOTKEY) {
             if val.kind()? is .Null {
@@ -699,6 +701,7 @@ priv fn himp_apply_modes_and_hotkeys(preview: HexImportPreview, mut db: bsqlite.
             }
         }
     }
+    himp_apply_extra_hotkeys(preview, mut db, mut res)?
 }
 
 priv fn himp_sync_live_modes_and_hotkeys(mut app: LiveRuntime, preview: HexImportPreview, applied: HexImportApplied) {
@@ -729,4 +732,5 @@ priv fn himp_sync_live_modes_and_hotkeys(mut app: LiveRuntime, preview: HexImpor
             }
         }
     }
+    himp_sync_live_extra_hotkeys(mut app, applied)
 }

@@ -48,7 +48,8 @@ priv fn feed_unsent_audio(asr: u64, gen: u64, mut audio: AudioPipeline) -> bool 
 }
 
 priv fn is_hands_free_recording(app: LiveRuntime) -> bool {
-    app.machine.phase is .Recording && (app.machine.is_tap_mode || app.settings.matcher.locked_hands_free) && !app.settings.matcher.chord_held
+    let am = hk_active_matcher(app.settings)
+    app.machine.phase is .Recording && (app.machine.is_tap_mode || am.locked_hands_free) && !am.chord_held
 }
 
 priv fn arm_stop_phrase_finish(mut app: LiveRuntime, now_ns: u64, mut followups: Vec<Event>) {
@@ -58,8 +59,7 @@ priv fn arm_stop_phrase_finish(mut app: LiveRuntime, now_ns: u64, mut followups:
         app.hud.release_ns = if now_ns > 0 { now_ns } else { 1u64 }
         app.hud.submit_escape_seq = app.auto_submit.escape_count
     }
-    app.settings.matcher.clear_lock()
-    app.settings.matcher.chord_held = false
+    hk_clear_all_locks(mut app.settings)
     followups.push(Event.StopRequested { t_ns: now_ns })
 }
 
@@ -757,7 +757,7 @@ priv fn step_live_commands(mut app: LiveRuntime, event: Event, now_ns: u64, mut 
             Command.SetHud { mode, live_text } => apply_hud_update(mut app.hud, app.status, app.panel, mode, live_text)
             Command.PlayCue { kind } => {
                 if kind is .Start {
-                    app.cues = CaptureCues.start(app.settings.matcher, app.machine.is_tap_mode, now_ns)
+                    app.cues = CaptureCues.start(hk_active_matcher(app.settings), app.machine.is_tap_mode, now_ns)
                     continue
                 }
                 if !app.cues.allows(kind) { continue }

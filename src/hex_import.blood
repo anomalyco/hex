@@ -28,6 +28,8 @@ priv struct HexImportPreview {
     hotkey: Option<HotkeyBinding> = Option<HotkeyBinding>.None
     hotkey_mode_only: Option<HotkeyMode> = Option<HotkeyMode>.None
     paste_last_hotkey: HexImportedOptionalHotkey = HexImportedOptionalHotkey.Absent
+    extra_hotkeys: Vec<HotkeyBinding> = []
+    saw_extra_hotkeys: bool = false
     skipped: Vec<str> = []
     routing: HexImportedRouting = HexImportedRouting {}
 }
@@ -134,7 +136,7 @@ priv fn himp_walk_object(val: std.json.Cursor, mut p: HexImportPreview, mut st: 
     loop {
         match cur.next_field()? {
             .Some(f) => {
-                if is_root && (f.key_eq("dictation_processing") || f.key_eq("dictation_hotkey") || f.key_eq("paste_last_hotkey") || f.key_eq("shortcut_mode") || f.key_eq("double_tap_lock") || f.key_eq("double_tap_only")) {
+                if is_root && (f.key_eq("dictation_processing") || f.key_eq("dictation_hotkey") || f.key_eq("extra_dictation_hotkeys") || f.key_eq("paste_last_hotkey") || f.key_eq("shortcut_mode") || f.key_eq("double_tap_lock") || f.key_eq("double_tap_only")) {
                     himp_handle_modes_hotkey_field(f.key_str()?, f.value, mut p, mut st)?
                     continue
                 }
@@ -283,6 +285,7 @@ priv fn parse_hex_settings_json(src: str) -> HexImportPreview {
     }
 
     himp_finalize_hotkey(mut p, st)
+    himp_finalize_extra_hotkeys(mut p)
     p.vocab_terms = std.mem.take(mut st.vocab_terms)
     p
 }
@@ -534,6 +537,8 @@ priv struct HexImportApplied {
     modes_added: u64 = 0
     settings_applied: u64 = 0
     hotkey: Option<HotkeyBinding> = Option<HotkeyBinding>.None
+    extra_hotkeys: Vec<HotkeyBinding> = []
+    extra_hotkeys_changed: bool = false
     merged_replacements: Vec<Replacement> = []
     merged_vocab_terms: Vec<VocabTerm> = []
     merged_modes: Vec<DictationMode> = []

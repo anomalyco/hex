@@ -97,6 +97,7 @@ priv fn PrivacyPane.has_settings_button(p: PrivacyPane) -> bool {
 priv struct SettingsSnap {
     scope: ScopeStyle = ScopeStyle.HexPearl
     hotkey: HotkeyBinding = HotkeyBinding.default()
+    extra_hotkeys: Vec<HotkeyBinding> = []
     anchor: Option<HudAnchor> = Option<HudAnchor>.None
     preview_active: bool = false
     perms: PermissionsSnap = PermissionsSnap {}
@@ -281,7 +282,7 @@ priv fn general_layout(w_pt: f32, snap: SettingsSnap, o: GeneralOpen) -> General
     let sfx_list = ui.Rect.new(x, sfx_row.y + DS_ROW_H, w, picker_list_h(o.sfx, SFX_PRESET_COUNT))
     let rows_top = sfx_list.y + sfx_list.h + DS_SECTION_GAP
     let prefs = ui.Rect.new(x, inputs_top, w, rows_top + general_pref_count(snap).to_f32() * DS_ROW_H - inputs_top)
-    GeneralLayout { banner, prefs, model_row, model_list, lang_row, lang_list, mic_row, mic_list, auto_row, auto_list, sfx_row, sfx_list, rows_top, stage, bottom: extra_settings_bottom(prefs, snap.hex_import_available) }
+    GeneralLayout { banner, prefs, model_row, model_list, lang_row, lang_list, mic_row, mic_list, auto_row, auto_list, sfx_row, sfx_list, rows_top, stage, bottom: extra_settings_bottom_for(prefs, snap.hex_import_available, snap.extra_hotkeys.len()) }
 }
 
 /// Unscrolled bottom of the General page at rest (scroll range).

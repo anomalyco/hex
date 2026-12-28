@@ -1,0 +1,628 @@
+/// Multiple simultaneous dictation shortcuts (`extra_dictation_hotkeys`, up to 4).
+/// Owns bounded serialization, conflict checks, owner-indexed matching, and wake/swallow helpers.
+/// Zero hex_host imports.
+namespace hex
+
+priv const EXTRA_DICTATION_HOTKEYS_MAX: u64 = 4
+priv const HK_OWNER_NONE: u8 = 0
+priv const HK_OWNER_PRIMARY: u8 = 1
+priv const HK_OWNER_EXTRA_BASE: u8 = 2
+
+@budget(max_heap_allocs: 0)
+priv fn hotkey_side_conflicts(a: ModSide, b: ModSide) -> bool {
+    match (a, b) {
+        (ModSide.Off, ModSide.Off) => true
+        (ModSide.Off, _) | (_, ModSide.Off) => false
+        (ModSide.Left, ModSide.Right) | (ModSide.Right, ModSide.Left) => false
+        _ => true
+    }
+}
+
+/// True when `a` and `b` can be triggered by the same physical key/modifier press (ignoring mode).
+@budget(max_heap_allocs: 0)
+priv fn hotkey_chords_conflict(a: HotkeyBinding, b: HotkeyBinding) -> bool {
+    a.key_code == b.key_code
+        && a.fn_key == b.fn_key
+        && hotkey_side_conflicts(a.cmd, b.cmd)
+        && hotkey_side_conflicts(a.opt, b.opt)
+        && hotkey_side_conflicts(a.ctrl, b.ctrl)
+        && hotkey_side_conflicts(a.shift, b.shift)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hotkey_conflicts_any(cand: HotkeyBinding, list: [HotkeyBinding]) -> bool {
+    for b in list {
+        if hotkey_chords_conflict(cand, b) { return true }
+    }
+    false
+}
+
+/// Returns the human-readable label of an existing shortcut that conflicts with `cand`, or `.None`.
+/// `skip_extra` ignores that extra slot index when re-recording an existing extra shortcut.
+priv fn extra_hotkey_conflict_in(
+    cand: HotkeyBinding,
+    primary: HotkeyBinding,
+    extras: [HotkeyBinding],
+    skip_extra: Option<u64>,
+    paste_last: Option<HotkeyBinding>,
+    cancel: Option<HotkeyBinding>,
+    cap_cfg: CaptureSettings,
+) -> Option<str> {
+    if hotkey_chords_conflict(cand, primary) { return .Some(ShortcutSlot.Primary.label()) }
+    for i in 0..extras.len() {
+        if skip_extra == .Some(i) { continue }
+        if hotkey_chords_conflict(cand, extras[i]) {
+            return .Some(ShortcutSlot.Extra { index: i.to_u8() }.label())
+        }
+    }
+    if paste_last is .Some(b) && hotkey_chords_conflict(cand, b) { return .Some(ShortcutSlot.PasteLast.label()) }
+    if cancel is .Some(b) && hotkey_chords_conflict(cand, b) { return .Some(ShortcutSlot.Cancel.label()) }
+    if cap_cfg.area_hotkey is .Some(b) && hotkey_chords_conflict(cand, b) { return .Some(ShortcutSlot.CapArea.label()) }
+    if cap_cfg.window_hotkey is .Some(b) && hotkey_chords_conflict(cand, b) { return .Some(ShortcutSlot.CapWindow.label()) }
+    if cap_cfg.screen_hotkey is .Some(b) && hotkey_chords_conflict(cand, b) { return .Some(ShortcutSlot.CapScreen.label()) }
+    if cap_cfg.text_hotkey is .Some(b) && hotkey_chords_conflict(cand, b) { return .Some(ShortcutSlot.CapOcr.label()) }
+    if cap_cfg.record_hotkey is .Some(b) && hotkey_chords_conflict(cand, b) { return .Some(ShortcutSlot.CapRecord.label()) }
+    if cap_cfg.annotate_hotkey is .Some(b) && hotkey_chords_conflict(cand, b) { return .Some(ShortcutSlot.CapAnnotate.label()) }
+    .None
+}
+
+priv fn extra_hotkey_conflict(cand: HotkeyBinding, ls: LiveSettings, cap_cfg: CaptureSettings, skip_extra: Option<u64>) -> Option<str> {
+    let extras = ls.extra_hotkeys.bindings()
+    extra_hotkey_conflict_in(cand, ls.binding, extras.view_of(), skip_extra, ls.paste_last_binding, ls.cancel_binding, cap_cfg)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ehk_is_ws(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\r' || b == '\n'
+}
+
+/// Splits `raw` on ASCII whitespace. `HotkeyBinding.slug()` never contains whitespace,
+/// unlike `,` and `;` which are valid ANSI key names (`custom:ctrl+,`, `custom:ctrl+;`).
+priv fn ehk_split_tokens(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let n = raw.len()
+    let i: u64 = 0
+    while i < n {
+        while i < n && ehk_is_ws(raw.byte(i)) { i += 1 }
+        if i >= n { break }
+        let start = i
+        while i < n && !ehk_is_ws(raw.byte(i)) { i += 1 }
+        out.push(raw[start..i].clone())
+    }
+    out
+}
+
+/// Serializes up to `EXTRA_DICTATION_HOTKEYS_MAX` bindings as single-line space-separated slugs.
+priv fn format_extra_hotkeys_setting(bindings: [HotkeyBinding]) -> str {
+    let out = ""
+    let n = std.num.min(bindings.len(), EXTRA_DICTATION_HOTKEYS_MAX)
+    for i in 0..n {
+        if i > 0 { out.push(" ") }
+        out.push(bindings[i].slug())
+    }
+    out
+}
+
+/// Lenient loader for persisted `extra_dictation_hotkeys` (skips invalid/duplicate entries, caps at 4).
+priv fn parse_extra_hotkeys_setting(raw: str) -> Vec<HotkeyBinding> {
+    let t = raw.trim()
+    let low = std.text.lower(t)
+    if t.len() == 0 || low == "none" || low == "off" || low == "disabled" { return [] }
+    let out: Vec<HotkeyBinding> = []
+    for tok in ehk_split_tokens(t) {
+        if out.len() >= EXTRA_DICTATION_HOTKEYS_MAX { break }
+        if HotkeyBinding.from_preset(tok) is .Some(b) {
+            if !hotkey_conflicts_any(b, out.view_of()) {
+                out.push(b)
+            }
+        }
+    }
+    out
+}
+
+/// Strict validator for `ctl set extra_dictation_hotkeys` and `validate_setting_kv`.
+priv fn validate_extra_hotkeys_setting(raw: str) -> Result<str, str> {
+    let t = raw.trim()
+    let low = std.text.lower(t)
+    if t.len() == 0 || low == "none" || low == "off" || low == "disabled" { return .Ok("") }
+    let out: Vec<HotkeyBinding> = []
+    for tok in ehk_split_tokens(t) {
+        let .Some(b) = HotkeyBinding.from_preset(tok) else {
+            return .Err("invalid extra_dictation_hotkeys binding: ${tok}")
+        }
+        if hotkey_conflicts_any(b, out.view_of()) {
+            return .Err("duplicate extra_dictation_hotkeys binding: ${tok}")
+        }
+        if out.len() >= EXTRA_DICTATION_HOTKEYS_MAX {
+            return .Err("at most ${EXTRA_DICTATION_HOTKEYS_MAX} extra dictation shortcuts allowed")
+        }
+        out.push(b)
+    }
+    .Ok(format_extra_hotkeys_setting(out.view_of()))
+}
+
+/// Filters `bindings` against `primary` (and deduplicates, capped at 4) when loading from SQLite.
+priv fn filter_extra_hotkeys_for_primary(bindings: [HotkeyBinding], primary: HotkeyBinding) -> Vec<HotkeyBinding> {
+    let out: Vec<HotkeyBinding> = []
+    for b in bindings {
+        if out.len() >= EXTRA_DICTATION_HOTKEYS_MAX { break }
+        if hotkey_chords_conflict(b, primary) { continue }
+        if hotkey_conflicts_any(b, out.view_of()) { continue }
+        out.push(b)
+    }
+    out
+}
+
+/// Owner-indexed bank of up to 4 extra dictation matchers alongside the primary `ls.matcher`.
+pub struct ExtraHotkeyBank {
+    priv matchers: Vec<HotkeyMatcher> = []
+    /// 0 = none/idle, 1 = primary, 2..=5 = extra slot `owner - 2`.
+    priv owner: u8 = 0
+}
+
+pub fn ExtraHotkeyBank.from_bindings(bindings: [HotkeyBinding]) -> ExtraHotkeyBank {
+    let matchers: Vec<HotkeyMatcher> = []
+    let n = std.num.min(bindings.len(), EXTRA_DICTATION_HOTKEYS_MAX)
+    for i in 0..n {
+        matchers.push(HotkeyMatcher.new(bindings[i]))
+    }
+    ExtraHotkeyBank { matchers, owner: HK_OWNER_NONE }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn ExtraHotkeyBank.len(bank: ExtraHotkeyBank) -> u64 {
+    bank.matchers.len()
+}
+
+@budget(max_heap_allocs: 0)
+pub fn ExtraHotkeyBank.is_empty(bank: ExtraHotkeyBank) -> bool {
+    bank.matchers.is_empty()
+}
+
+pub fn ExtraHotkeyBank.bindings(bank: ExtraHotkeyBank) -> Vec<HotkeyBinding> {
+    let out: Vec<HotkeyBinding> = []
+    for m in bank.matchers {
+        out.push(m.binding)
+    }
+    out
+}
+
+@budget(max_heap_allocs: 0)
+pub fn ExtraHotkeyBank.binding_at(bank: ExtraHotkeyBank, idx: u64) -> Option<HotkeyBinding> {
+    if idx < bank.matchers.len() { .Some(bank.matchers[idx].binding) } else { .None }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn ExtraHotkeyBank.owner_extra_index(bank: ExtraHotkeyBank) -> Option<u64> {
+    if bank.owner < HK_OWNER_EXTRA_BASE { return .None }
+    let idx = (bank.owner - HK_OWNER_EXTRA_BASE).to_u64()
+    if idx < bank.matchers.len() { .Some(idx) } else { .None }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ehk_sync_flags(mut bank: ExtraHotkeyBank, cancel_any_mode: bool, escape_cancels: bool) {
+    for i in 0..bank.matchers.len() {
+        let m = bank.matchers[i]
+        m.cancel_any_mode = cancel_any_mode
+        m.escape_cancels = escape_cancels
+        bank.matchers[i] = m
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn ExtraHotkeyBank.any_busy(bank: ExtraHotkeyBank) -> bool {
+    for m in bank.matchers {
+        if m.chord_held || m.toggled_on || m.locked_hands_free || m.press_ns != 0 { return true }
+    }
+    false
+}
+
+@budget(max_heap_allocs: 0)
+pub fn ExtraHotkeyBank.any_chord_held(bank: ExtraHotkeyBank) -> bool {
+    for m in bank.matchers {
+        if m.chord_held { return true }
+    }
+    false
+}
+
+/// Replaces the configured extra bindings while keeping an active owning slot synced if retained.
+priv fn ehk_set_bindings(
+    mut bank: ExtraHotkeyBank,
+    bindings: [HotkeyBinding],
+    active: bool,
+    cancel_any_mode: bool,
+    escape_cancels: bool,
+) {
+    let prev_owner_binding: Option<HotkeyBinding> = if active {
+        match bank.owner_extra_index() {
+            .Some(idx) => .Some(bank.matchers[idx].binding)
+            .None => .None
+        }
+    } else {
+        .None
+    }
+    let next_owner: u8 = if active && bank.owner == HK_OWNER_PRIMARY { HK_OWNER_PRIMARY } else { HK_OWNER_NONE }
+    let next: Vec<HotkeyMatcher> = []
+    let n = std.num.min(bindings.len(), EXTRA_DICTATION_HOTKEYS_MAX)
+    for i in 0..n {
+        let b = bindings[i]
+        let is_owner = next_owner == HK_OWNER_NONE && prev_owner_binding is .Some(pb) && hotkey_chords_conflict(b, pb)
+        if is_owner { next_owner = (i + HK_OWNER_EXTRA_BASE.to_u64()).to_u8() }
+        let m = HotkeyMatcher.synced(b, is_owner)
+        m.cancel_any_mode = cancel_any_mode
+        m.escape_cancels = escape_cancels
+        next.push(m)
+    }
+    bank.matchers = move next
+    bank.owner = next_owner
+}
+
+/// Returns a copy of the currently owning matcher (or primary when idle / primary-owned).
+@budget(max_heap_allocs: 0)
+priv fn hk_active_matcher(ls: LiveSettings) -> HotkeyMatcher {
+    match ls.extra_hotkeys.owner_extra_index() {
+        .Some(idx) => ls.extra_hotkeys.matchers[idx]
+        .None => ls.matcher
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hk_any_chord_held(ls: LiveSettings) -> bool {
+    ls.matcher.chord_held || ls.extra_hotkeys.any_chord_held()
+}
+
+/// Clears latched toggle/hands-free flags and resets `owner = 0` once the machine is idle.
+/// Preserves `last_tap_ns` so a short first tap in `HoldOrDoubleTap` / `DoubleTap` still pairs.
+@budget(max_heap_allocs: 0)
+priv fn hk_reset_idle(mut ls: LiveSettings) {
+    if !ls.matcher.chord_held {
+        ls.matcher.toggled_on = false
+        ls.matcher.locked_hands_free = false
+    }
+    for i in 0..ls.extra_hotkeys.matchers.len() {
+        let m = ls.extra_hotkeys.matchers[i]
+        if !m.chord_held {
+            m.toggled_on = false
+            m.locked_hands_free = false
+            ls.extra_hotkeys.matchers[i] = m
+        }
+    }
+    ls.extra_hotkeys.owner = HK_OWNER_NONE
+}
+
+/// Resyncs primary and all extra matchers against `active` (recorder start, pause resume).
+@budget(max_heap_allocs: 0)
+priv fn hk_sync_all_matchers(mut ls: LiveSettings, active: bool) {
+    let owner = if active { ls.extra_hotkeys.owner } else { HK_OWNER_NONE }
+    let p_active = active && (owner == HK_OWNER_NONE || owner == HK_OWNER_PRIMARY)
+    ls.matcher = HotkeyMatcher.synced(ls.binding, p_active)
+    for i in 0..ls.extra_hotkeys.matchers.len() {
+        let e_active = active && owner == (i + HK_OWNER_EXTRA_BASE.to_u64()).to_u8()
+        let b = ls.extra_hotkeys.matchers[i].binding
+        ls.extra_hotkeys.matchers[i] = HotkeyMatcher.synced(b, e_active)
+    }
+    ls.extra_hotkeys.owner = owner
+    sync_matcher_flags(mut ls)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hk_lock_owner_hands_free(mut ls: LiveSettings) {
+    match ls.extra_hotkeys.owner_extra_index() {
+        .Some(idx) => {
+            let m = ls.extra_hotkeys.matchers[idx]
+            m.lock_hands_free()
+            ls.extra_hotkeys.matchers[idx] = m
+        }
+        .None => {
+            ls.matcher.lock_hands_free()
+            ls.extra_hotkeys.owner = HK_OWNER_PRIMARY
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hk_clear_all_locks(mut ls: LiveSettings) {
+    ls.matcher.clear_lock()
+    ls.matcher.chord_held = false
+    for i in 0..ls.extra_hotkeys.matchers.len() {
+        let m = ls.extra_hotkeys.matchers[i]
+        m.clear_lock()
+        m.chord_held = false
+        ls.extra_hotkeys.matchers[i] = m
+    }
+    ls.extra_hotkeys.owner = HK_OWNER_NONE
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hk_cancel_all_active(mut ls: LiveSettings, mod_mask: u32) {
+    ls.matcher.cancel_active(mod_mask)
+    for i in 0..ls.extra_hotkeys.matchers.len() {
+        let m = ls.extra_hotkeys.matchers[i]
+        m.cancel_active(mod_mask)
+        ls.extra_hotkeys.matchers[i] = m
+    }
+    ls.extra_hotkeys.owner = HK_OWNER_NONE
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hk_cancel_owner_active(mut ls: LiveSettings, mod_mask: u32) {
+    match ls.extra_hotkeys.owner_extra_index() {
+        .Some(idx) => {
+            let m = ls.extra_hotkeys.matchers[idx]
+            m.cancel_active(mod_mask)
+            ls.extra_hotkeys.matchers[idx] = m
+        }
+        .None => ls.matcher.cancel_active(mod_mask)
+    }
+    ls.extra_hotkeys.owner = HK_OWNER_NONE
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hk_reset_pending_tap(mut m: HotkeyMatcher) {
+    m.last_tap_ns = 0
+    m.press_ns = 0
+    m.toggled_on = false
+    m.locked_hands_free = false
+    if m.chord_held && m.binding.key_code is .None {
+        m.dirtied_by_other_key = true
+    } else {
+        m.chord_held = false
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hk_sync_non_owner(mut m: HotkeyMatcher, ev: RawKeyEvent) {
+    m.last_tap_ns = 0
+    m.press_ns = 0
+    m.toggled_on = false
+    m.locked_hands_free = false
+    match ev {
+        RawKeyEvent.ModifiersChanged { mask, .. } => {
+            if m.binding.key_code is .None {
+                if mask == 0 {
+                    m.chord_held = false
+                    m.dirtied_by_other_key = false
+                } else if binding_mods_match(m.binding, mask) {
+                    m.chord_held = true
+                    m.dirtied_by_other_key = true
+                }
+            } else if m.chord_held && !binding_mods_match(m.binding, mask) {
+                m.chord_held = false
+            }
+        }
+        RawKeyEvent.KeyUp { code, .. } => {
+            if m.binding.key_code == .Some(code) { m.chord_held = false }
+        }
+        _ => ()
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hk_event_is_other_binding(other: HotkeyBinding, owner_b: HotkeyBinding, ev: RawKeyEvent) -> bool {
+    match ev {
+        RawKeyEvent.KeyDown { code, mask, .. } => {
+            if code == KEY_ESCAPE { return false }
+            other.key_code == .Some(code) && binding_mods_match(other, mask)
+        }
+        RawKeyEvent.KeyUp { code, .. } => {
+            other.key_code == .Some(code) && owner_b.key_code != .Some(code)
+        }
+        RawKeyEvent.ModifiersChanged { mask, .. } => {
+            other.key_code is .None && binding_mods_match(other, mask) && req_mods_still_down(owner_b, mask)
+        }
+        _ => false
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hk_matches_non_owner_binding(primary: HotkeyBinding, bank: ExtraHotkeyBank, owner: u8, owner_b: HotkeyBinding, ev: RawKeyEvent) -> bool {
+    if owner != HK_OWNER_PRIMARY && hk_event_is_other_binding(primary, owner_b, ev) { return true }
+    for i in 0..bank.matchers.len() {
+        let slot_owner = (i + HK_OWNER_EXTRA_BASE.to_u64()).to_u8()
+        if slot_owner == owner { continue }
+        if hk_event_is_other_binding(bank.matchers[i].binding, owner_b, ev) { return true }
+    }
+    false
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hk_reset_others_on_claim(mut primary: HotkeyMatcher, mut bank: ExtraHotkeyBank, owner: u8) {
+    if owner != HK_OWNER_PRIMARY { hk_reset_pending_tap(mut primary) }
+    for i in 0..bank.matchers.len() {
+        let slot_owner = (i + HK_OWNER_EXTRA_BASE.to_u64()).to_u8()
+        if slot_owner == owner { continue }
+        let m = bank.matchers[i]
+        hk_reset_pending_tap(mut m)
+        bank.matchers[i] = m
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hk_sync_all_non_owners(mut primary: HotkeyMatcher, mut bank: ExtraHotkeyBank, owner: u8, ev: RawKeyEvent) {
+    if owner != HK_OWNER_PRIMARY { hk_sync_non_owner(mut primary, ev) }
+    for i in 0..bank.matchers.len() {
+        let slot_owner = (i + HK_OWNER_EXTRA_BASE.to_u64()).to_u8()
+        if slot_owner == owner { continue }
+        let m = bank.matchers[i]
+        hk_sync_non_owner(mut m, ev)
+        bank.matchers[i] = m
+    }
+}
+
+/// Routes `ev` across `primary` and `bank` with single-owner capture semantics.
+/// `step_active` is passed to `HotkeyMatcher.step` (e.g. Escape gating); `session_active`
+/// reflects whether the dictation machine is currently non-idle.
+/// Returns `(action, owning_or_triggering_binding)`.
+@budget(max_heap_allocs: 0)
+priv fn hk_step_matchers(
+    mut primary: HotkeyMatcher,
+    mut bank: ExtraHotkeyBank,
+    ev: RawKeyEvent,
+    step_active: bool,
+    session_active: bool,
+) -> (HotkeyAction, HotkeyBinding) {
+    if bank.is_empty() {
+        let act = primary.step(ev, step_active)
+        if act is .Start { bank.owner = HK_OWNER_PRIMARY }
+        else if act is .Stop || act is .Cancel { bank.owner = HK_OWNER_NONE }
+        return (act, primary.binding)
+    }
+    if !session_active && bank.owner != HK_OWNER_NONE {
+        bank.owner = HK_OWNER_NONE
+    }
+    if bank.owner == HK_OWNER_NONE && !session_active {
+        let p_act = primary.step(ev, false)
+        if p_act is .Start {
+            bank.owner = HK_OWNER_PRIMARY
+            hk_reset_others_on_claim(mut primary, mut bank, HK_OWNER_PRIMARY)
+            return (p_act, primary.binding)
+        }
+        for i in 0..bank.matchers.len() {
+            let m = bank.matchers[i]
+            if hotkey_chords_conflict(m.binding, primary.binding) { continue }
+            let e_act = m.step(ev, false)
+            bank.matchers[i] = m
+            if e_act is .Start {
+                let owner = (i + HK_OWNER_EXTRA_BASE.to_u64()).to_u8()
+                bank.owner = owner
+                hk_reset_others_on_claim(mut primary, mut bank, owner)
+                return (e_act, m.binding)
+            }
+        }
+        return (.None, primary.binding)
+    }
+    // Active capture: only the owning matcher drives stop/release/toggle/double-tap.
+    // Sessions started externally (e.g. ctl/aux with owner == 0) fall back to primary.
+    let eff_owner = if bank.owner_extra_index() is .Some { bank.owner } else { HK_OWNER_PRIMARY }
+    hk_sync_all_non_owners(mut primary, mut bank, eff_owner, ev)
+    if bank.owner_extra_index() is .Some(idx) {
+        let m = bank.matchers[idx]
+        if hk_matches_non_owner_binding(primary.binding, bank, eff_owner, m.binding, ev) {
+            return (.None, m.binding)
+        }
+        let act = m.step(ev, step_active)
+        bank.matchers[idx] = m
+        if act is .Stop || act is .Cancel { bank.owner = HK_OWNER_NONE }
+        return (act, m.binding)
+    }
+    if hk_matches_non_owner_binding(primary.binding, bank, HK_OWNER_PRIMARY, primary.binding, ev) {
+        return (.None, primary.binding)
+    }
+    let act = primary.step(ev, step_active)
+    if act is .Stop || act is .Cancel { bank.owner = HK_OWNER_NONE }
+    (act, primary.binding)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hk_step_bank(mut ls: LiveSettings, ev: RawKeyEvent, step_active: bool, session_active: bool) -> (HotkeyAction, HotkeyBinding) {
+    hk_step_matchers(mut ls.matcher, mut ls.extra_hotkeys, ev, step_active, session_active)
+}
+
+priv fn hk_dirty_idle_bare_extras(mut ls: LiveSettings, mod_mask: u32) {
+    if ls.matcher.chord_held || (ls.matcher.binding.key_code is .None && mod_mask != 0) {
+        ls.matcher.cancel_active(mod_mask)
+    }
+    for i in 0..ls.extra_hotkeys.matchers.len() {
+        let m = ls.extra_hotkeys.matchers[i]
+        if m.chord_held || (m.binding.key_code is .None && mod_mask != 0) {
+            m.cancel_active(mod_mask)
+            ls.extra_hotkeys.matchers[i] = m
+        }
+    }
+}
+
+priv fn hk_consume_secondary_preempt_ls(
+    mut ls: LiveSettings,
+    mut take: HotkeyTakeFlags,
+    mod_mask: u32,
+    now_ns: u64,
+    mut events: Vec<Event>,
+) {
+    if ls.extra_hotkeys.owner_extra_index() is .Some(idx) {
+        let m = ls.extra_hotkeys.matchers[idx]
+        hk_consume_secondary_preempt(mut m, mut take, mod_mask, now_ns, mut events)
+        ls.extra_hotkeys.matchers[idx] = m
+    } else {
+        hk_consume_secondary_preempt(mut ls.matcher, mut take, mod_mask, now_ns, mut events)
+    }
+    if !take.active {
+        ls.extra_hotkeys.owner = HK_OWNER_NONE
+        if !ls.extra_hotkeys.is_empty() { hk_dirty_idle_bare_extras(mut ls, mod_mask) }
+    }
+}
+
+priv fn hk_consume_still_capture_ls(
+    mut ls: LiveSettings,
+    mut take: HotkeyTakeFlags,
+    chord: HotkeyBinding,
+    mod_mask: u32,
+    now_ns: u64,
+    mut events: Vec<Event>,
+) -> bool {
+    let cancelled = if ls.extra_hotkeys.owner_extra_index() is .Some(idx) {
+        let m = ls.extra_hotkeys.matchers[idx]
+        let c = hk_consume_still_capture(mut m, mut take, chord, mod_mask, now_ns, mut events)
+        ls.extra_hotkeys.matchers[idx] = m
+        c
+    } else {
+        hk_consume_still_capture(mut ls.matcher, mut take, chord, mod_mask, now_ns, mut events)
+    }
+    if cancelled { ls.extra_hotkeys.owner = HK_OWNER_NONE }
+    if !take.active && !ls.extra_hotkeys.is_empty() {
+        for i in 0..ls.extra_hotkeys.matchers.len() {
+            let m = ls.extra_hotkeys.matchers[i]
+            if m.chord_held || (hk_bindings_share_mod(m.binding, chord) && m.binding.key_code is .None && mod_mask != 0) {
+                m.cancel_active(mod_mask)
+                ls.extra_hotkeys.matchers[i] = m
+            }
+        }
+    }
+    cancelled
+}
+
+/// Adds all extra dictation bindings to `f`. When two or more bare-modifier bindings are active,
+/// macOS/Linux widen `bare_mod_spec` to the union of watched modifier bits (waking on modifier
+/// changes only, never on regular typing); Windows sets `wake_all` so `last_bare_mods` keeps the
+/// exact primary Alt/Win release-masking spec.
+priv fn hk_apply_extra_wake_filter(mut f: HotkeyWakeFilter, ls: LiveSettings) {
+    for m in ls.extra_hotkeys.matchers {
+        let b = m.binding
+        if hotkey_chords_conflict(b, ls.binding) { continue }
+        if b.key_code is .Some {
+            hk_add_key_binding(mut f, .Some(b))
+        } else {
+            let spec = hk_encode_bare_mod_spec(b)
+            if spec == 0 { continue }
+            if f.bare_mod_spec == 0 {
+                f.bare_mod_spec = spec
+            } else if std.os.windows() {
+                f.wake_all = true
+            } else {
+                f.bare_mod_spec = (f.bare_mod_spec | spec) & 0x1FFu64
+            }
+        }
+    }
+}
+
+/// Encodes up to 4 extra dictation key-chord swallow slots (`c8..c11`).
+priv fn hk_encode_extra_swallow_chords(bank: ExtraHotkeyBank, primary: HotkeyBinding) -> (u64, u64, u64, u64) {
+    let slots: [u64; 4] = [0u64, 0u64, 0u64, 0u64]
+    let n = std.num.min(bank.matchers.len(), EXTRA_DICTATION_HOTKEYS_MAX)
+    for i in 0..n {
+        let b = bank.matchers[i].binding
+        if !hotkey_chords_conflict(b, primary) {
+            slots[i] = hk_encode_swallow_chord(.Some(b))
+        }
+    }
+    (slots[0], slots[1], slots[2], slots[3])
+}
+
+/// Applies and persists a new `extra_dictation_hotkeys` list on `app`.
+priv fn set_live_extra_hotkeys(mut app: LiveRuntime, bindings: [HotkeyBinding], mut db: bsqlite.Database) -> bool needs { std.sys.Fs } {
+    let active = app.machine.is_active()
+    ehk_set_bindings(mut app.settings.extra_hotkeys, bindings, active, app.settings.labs.cancel_any_mode, app.settings.cancel_uses_escape)
+    app.settings.hk_wake.valid = false
+    app.settings.hk_swallow.valid = false
+    let enc = format_extra_hotkeys_setting(app.settings.extra_hotkeys.bindings().view_of())
+    try_set_setting(mut db, "extra_dictation_hotkeys", enc)
+}

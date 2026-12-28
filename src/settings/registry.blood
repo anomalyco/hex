@@ -25,6 +25,9 @@ priv fn validate_setting_kv(key: str, val: str) -> Result<str, str> {
             .None => .Err("invalid hotkey preset")
         }
     }
+    if k == "extra_dictation_hotkeys" {
+        return validate_extra_hotkeys_setting(v)
+    }
     if k == "paste_last_hotkey" {
         if v == "none" || v == "off" || v == "disabled" { return .Ok("none") }
         return match parse_paste_last_setting(v) {
@@ -167,6 +170,7 @@ priv struct RuntimeStateJsonInput {
     audio_sr: u32
     secure_input: bool
     hotkey: str
+    extra_hotkeys: str = ""
     paste_last: str
     cancel_hotkey: str = "esc"
     sfx: str
@@ -200,5 +204,5 @@ priv fn format_state_json(s: RuntimeStateJsonInput) -> str {
 }
 
 priv fn format_settings_json(s: RuntimeStateJsonInput) -> str {
-    "{\"hotkey\":\"${json_escape_str(s.hotkey)}\",\"paste_last_hotkey\":\"${json_escape_str(s.paste_last)}\",\"cancel_hotkey\":\"${json_escape_str(s.cancel_hotkey)}\",\"model\":\"${json_escape_str(s.model)}\",\"model_lang\":\"${json_escape_str(s.model_lang)}\",\"compute_device\":\"${json_escape_str(s.compute_device)}\",\"cleanup_enabled\":${s.cleanup_enabled},\"commands_enabled\":${s.commands_enabled},\"spoken_symbols_enabled\":${s.spoken_symbols_enabled},\"stop_phrase_enabled\":${s.stop_phrase_enabled},\"stop_phrase_text\":\"${json_escape_str(s.stop_phrase_text)}\",\"ax_continuation_enabled\":${s.ax_continuation_enabled},\"sfx_preset\":\"${json_escape_str(s.sfx)}\",\"while_dictating_media\":\"${json_escape_str(s.media)}\",\"scope_style\":\"${json_escape_str(s.scope)}\",\"hud_motion\":\"${json_escape_str(s.motion)}\",\"hud_height\":${s.height_pt},\"live_words_max_width\":${s.live_words_max_width},\"live_words_rim\":\"${json_escape_str(s.live_words_rim)}\",\"history_retention\":\"${json_escape_str(s.retention)}\",\"save_audio\":${s.save_audio},\"avoid_bt_hfp\":${s.avoid_bt_hfp},\"keep_mic_open\":${s.keep_mic_open},\"show_dock_icon\":${s.show_dock_icon},\"hud_visible\":${s.hud_visible},\"screen_vocab_enabled\":${s.screen_vocab_enabled},\"app_modes_enabled\":${s.app_modes_enabled},\"capture_timer_seconds\":${s.capture_timer_seconds}${labs_format_json_fragment(s.labs, s.signature_text, s.clipboard_phrase_text)}}\n"
+    "{\"hotkey\":\"${json_escape_str(s.hotkey)}\",\"extra_dictation_hotkeys\":\"${json_escape_str(s.extra_hotkeys)}\",\"paste_last_hotkey\":\"${json_escape_str(s.paste_last)}\",\"cancel_hotkey\":\"${json_escape_str(s.cancel_hotkey)}\",\"model\":\"${json_escape_str(s.model)}\",\"model_lang\":\"${json_escape_str(s.model_lang)}\",\"compute_device\":\"${json_escape_str(s.compute_device)}\",\"cleanup_enabled\":${s.cleanup_enabled},\"commands_enabled\":${s.commands_enabled},\"spoken_symbols_enabled\":${s.spoken_symbols_enabled},\"stop_phrase_enabled\":${s.stop_phrase_enabled},\"stop_phrase_text\":\"${json_escape_str(s.stop_phrase_text)}\",\"ax_continuation_enabled\":${s.ax_continuation_enabled},\"sfx_preset\":\"${json_escape_str(s.sfx)}\",\"while_dictating_media\":\"${json_escape_str(s.media)}\",\"scope_style\":\"${json_escape_str(s.scope)}\",\"hud_motion\":\"${json_escape_str(s.motion)}\",\"hud_height\":${s.height_pt},\"live_words_max_width\":${s.live_words_max_width},\"live_words_rim\":\"${json_escape_str(s.live_words_rim)}\",\"history_retention\":\"${json_escape_str(s.retention)}\",\"save_audio\":${s.save_audio},\"avoid_bt_hfp\":${s.avoid_bt_hfp},\"keep_mic_open\":${s.keep_mic_open},\"show_dock_icon\":${s.show_dock_icon},\"hud_visible\":${s.hud_visible},\"screen_vocab_enabled\":${s.screen_vocab_enabled},\"app_modes_enabled\":${s.app_modes_enabled},\"capture_timer_seconds\":${s.capture_timer_seconds}${labs_format_json_fragment(s.labs, s.signature_text, s.clipboard_phrase_text)}}\n"
 }

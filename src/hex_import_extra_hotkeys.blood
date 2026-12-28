@@ -1,0 +1,146 @@
+/// Read-only Hex 3 `settings.json` importer for `extra_dictation_hotkeys`.
+/// Preserves each entry's key/chord and activation mode, skips unbound rows silently and
+/// invalid rows into `skipped`, avoids primary/global/duplicate conflicts, caps at 4, and
+/// stays idempotent across repeated imports.
+namespace hex
+
+priv const HIMP_BIT_EXTRA_DICTATION_HOTKEYS: u32 = 16777216u32
+
+priv fn himp_parse_extra_mode(val: std.json.Cursor) -> Option<HotkeyMode> fails { std.json.Bad } {
+    if val.kind()? is .Null { return .Some(.HoldOrDoubleTap) }
+    let .Some(s) = himp_as_str(val) else { return .None }
+    match std.text.lower(s.trim()) {
+        "hold_or_double_tap" => .Some(.HoldOrDoubleTap)
+        "hold" => .Some(.Hold)
+        "tap" => .Some(.Tap)
+        "double_tap" => .Some(.DoubleTap)
+        _ => .None
+    }
+}
+
+priv fn himp_parse_extra_dictation_hotkeys(val: std.json.Cursor, mut p: HexImportPreview) fails { std.json.Bad } {
+    let k = val.kind()?
+    if k is .Null { return }
+    if !(k is .Array) {
+        himp_push_skipped(mut p.skipped, "extra_dictation_hotkeys")
+        return
+    }
+    p.saw_extra_hotkeys = true
+    let cur = val
+    let idx: u64 = 0
+    loop {
+        let .Some(elem) = cur.next_elem()? else { break }
+        let tag = "extra_dictation_hotkeys[${idx}]"
+        idx += 1
+        if !(elem.kind()? is .Object) {
+            himp_push_skipped(mut p.skipped, tag)
+            continue
+        }
+        let binding_cur: Option<std.json.Cursor> = .None
+        let mode = HotkeyMode.HoldOrDoubleTap
+        let bad_mode = false
+        let ec = elem
+        loop {
+            let .Some(f) = ec.next_field()? else { break }
+            if f.key_eq("binding") {
+                binding_cur = .Some(f.value)
+            } else if f.key_eq("mode") {
+                match himp_parse_extra_mode(f.value)? {
+                    .Some(m) => { mode = m }
+                    .None => { bad_mode = true }
+                }
+            }
+        }
+        // Unbound rows (`binding: null` or omitted) are normal empty placeholders in Hex 3.
+        let .Some(bc) = binding_cur else {
+            if bad_mode { himp_push_skipped(mut p.skipped, tag) }
+            continue
+        }
+        if bc.kind()? is .Null {
+            if bad_mode { himp_push_skipped(mut p.skipped, tag) }
+            continue
+        }
+        if bad_mode {
+            himp_push_skipped(mut p.skipped, tag)
+            continue
+        }
+        let .Some(raw_b) = himp_parse_hotkey_binding(bc)? else {
+            himp_push_skipped(mut p.skipped, tag)
+            continue
+        }
+        let cand = raw_b
+        cand.mode = mode
+        match HotkeyBinding.from_preset(cand.slug()) {
+            .Some(valid) => p.extra_hotkeys.push(valid)
+            .None => himp_push_skipped(mut p.skipped, tag)
+        }
+    }
+}
+
+/// Deduplicates parsed `extra_dictation_hotkeys` and drops entries matching the imported
+/// primary or paste-last shortcut (before capping at `EXTRA_DICTATION_HOTKEYS_MAX` on apply).
+priv fn himp_finalize_extra_hotkeys(mut p: HexImportPreview) {
+    if p.extra_hotkeys.len() == 0 { return }
+    let out: Vec<HotkeyBinding> = []
+    for b in p.extra_hotkeys {
+        if p.hotkey is .Some(pk) && hotkey_chords_conflict(b, pk) { continue }
+        if p.paste_last_hotkey is .Bound(pl) && hotkey_chords_conflict(b, pl) { continue }
+        if hotkey_conflicts_any(b, out.view_of()) { continue }
+        out.push(b)
+    }
+    p.extra_hotkeys = move out
+}
+
+/// Merges imported `extra_dictation_hotkeys` into SQLite (idempotent, conflict-free, max 4).
+priv fn himp_apply_extra_hotkeys(preview: HexImportPreview, mut db: bsqlite.Database, mut res: HexImportApplied)
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    if !preview.saw_extra_hotkeys || preview.extra_hotkeys.len() == 0 { return }
+    let primary = match res.hotkey {
+        .Some(b) => b
+        .None => match history_get_setting(mut db, "hotkey")? {
+            .Some(raw) => HotkeyBinding.from_preset(raw) ?? HotkeyBinding.default()
+            .None => HotkeyBinding.default()
+        }
+    }
+    let paste_last: Option<HotkeyBinding> = match history_get_setting(mut db, "paste_last_hotkey")? {
+        .Some(raw) => parse_paste_last_setting(raw)
+        .None => .Some(HotkeyBinding.paste_last_default())
+    }
+    let (cancel, _) = parse_cancel_hotkey_setting(history_get_setting(mut db, "cancel_hotkey")?)
+    let existing = match history_get_setting(mut db, "extra_dictation_hotkeys")? {
+        .Some(raw) => parse_extra_hotkeys_setting(raw)
+        .None => []
+    }
+    let cur = filter_extra_hotkeys_for_primary(existing.view_of(), primary)
+    let changed = cur.len() != existing.len()
+    for cand in preview.extra_hotkeys {
+        if cur.len() >= EXTRA_DICTATION_HOTKEYS_MAX { break }
+        if hotkey_chords_conflict(cand, primary) { continue }
+        if paste_last is .Some(pl) && hotkey_chords_conflict(cand, pl) { continue }
+        if cancel is .Some(cb) && hotkey_chords_conflict(cand, cb) { continue }
+        if hotkey_conflicts_any(cand, cur.view_of()) { continue }
+        cur.push(cand)
+        changed = true
+    }
+    if changed {
+        history_set_setting(mut db, "extra_dictation_hotkeys", format_extra_hotkeys_setting(cur.view_of()))?
+        res.extra_hotkeys = move cur
+        res.extra_hotkeys_changed = true
+        res.settings_applied += 1
+    }
+}
+
+priv fn himp_sync_live_extra_hotkeys(mut app: LiveRuntime, applied: HexImportApplied) {
+    if !applied.extra_hotkeys_changed { return }
+    let active = app.machine.is_active()
+    ehk_set_bindings(
+        mut app.settings.extra_hotkeys,
+        applied.extra_hotkeys.view_of(),
+        active,
+        app.settings.labs.cancel_any_mode,
+        app.settings.cancel_uses_escape,
+    )
+    app.settings.hk_wake.valid = false
+    app.settings.hk_swallow.valid = false
+}
