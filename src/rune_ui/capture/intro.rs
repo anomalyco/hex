@@ -9,7 +9,7 @@ use rune_theme_opencode::icons::LOCK;
 use super::super::controls::{ButtonKind, METRICS, Paint, button, folder_label, status_dot};
 #[cfg(target_os = "macos")]
 use super::super::controls::{
-    KEY_GAP, KeySize, TRAY_PADDING, key_paint, key_tray, keycap, quiet_button,
+    FLAT_KEYCAP_GAP, KeySize, TRAY_PADDING, flat_keycap, key_tray, keycap, quiet_button,
 };
 use super::super::general::keys_button;
 use super::super::icons::CAMERA;
@@ -441,19 +441,23 @@ fn binding_pair(p: Paint, key: &str, binding: Option<&HotkeyBinding>, name: &str
             .radius(p.k.radius.sm);
         pill.border(p.hair.max(0.5), p.k.c.border_muted).child(off)
     } else {
-        let cap_paint = if p.rows_v2 { key_paint(p) } else { p };
-        let caps = caps
-            .iter()
-            .enumerate()
-            .map(|(i, c)| keycap(cap_paint, i, c, KeySize::Small, false));
+        // Labs › New settings window draws compact flat keycaps, as the
+        // General pane's shortcut buttons do.
         if p.rows_v2 {
             row()
                 .key(keys_key)
-                .padding(TRAY_PADDING)
-                .gap(KEY_GAP)
+                .gap(FLAT_KEYCAP_GAP)
                 .center_y()
-                .children(caps)
+                .children(
+                    caps.iter()
+                        .enumerate()
+                        .map(|(i, c)| flat_keycap(p, i, c, false)),
+                )
         } else {
+            let caps = caps
+                .iter()
+                .enumerate()
+                .map(|(i, c)| keycap(p, i, c, KeySize::Small, false));
             key_tray(p, &keys_key, KeySize::Small, caps)
         }
     };
