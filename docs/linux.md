@@ -570,7 +570,9 @@ dictation rules:
   Open** shows the desktop's own dialog for Hex's shortcuts, and Settings
   follows what you choose there. KDE asks once in a "Global Shortcuts
   Requested" dialog; Hex waits for your answer, and if you cancel it KDE asks
-  again the next time Hex binds. Hex's shortcuts are listed under **Hex** in
+  again the next time Hex binds. `xdg-desktop-portal-gnome` 48.0 (Debian 13)
+  reports a granted bind as failed (response code 2) while still listing the
+  shortcuts; Hex keeps any shortcuts such a reply lists (#4675). Hex's shortcuts are listed under **Hex** in
   System Settings › Keyboard › Shortcuts. The portal identifies Hex by its app id
   `anomaly.hex`, its installed `anomaly.hex.desktop` entry, and by inspecting
   the Hex process. A downloaded executable has no entry, so Hex writes a minimal
