@@ -547,6 +547,7 @@ priv fn live_step_hud_paint(mut app: LiveRuntime, mut st: LiveLoopState, hud_act
             let _ = app.panel.flush(st.hud_tb.view_of(), ui.engine.FrameKind.Paint, false)
         }
         app.panel.set_visible(false)
+        if app.hud.layer_shell { app.hud.layer_was_hidden = true }
         app.hud.visible = false
         app.hud.screen_follow.reset()
         app.hud.pending_move = .None
@@ -575,9 +576,9 @@ priv fn live_step_hud_paint(mut app: LiveRuntime, mut st: LiveLoopState, hud_act
         if mask_alpha { host_hud_set_alpha(win_alpha) }
         if reveal_now {
             let show_start = host_now_ns()
-            app.panel.set_visible(true)
-            app.hud.visible = true
-            if app.hud.trigger_ns > 0 {
+            if !(std.os.linux() && app.hud.layer_shell) { app.panel.set_visible(true) }
+            app.hud.visible = !(std.os.linux() && app.hud.layer_shell) || app.hud.layer_shown
+            if app.hud.visible && app.hud.trigger_ns > 0 {
                 let t_after = host_now_ns()
                 let paint_us = if t_after > app.hud.trigger_ns { (t_after - app.hud.trigger_ns) / 1_000 } else { 0 }
                 std.sys.Stdio.eprintln("[blood-hex] hud_show paint_us=${paint_us} setup_us=${(paint_start - app.hud.trigger_ns) / 1000} draw_us=${(show_start - paint_start) / 1000} show_us=${(t_after - show_start) / 1000} step_us=${(build_start - paint_start) / 1000} build_us=${(flush_start - build_start) / 1000} flush_us=${(flush_end - flush_start) / 1000} submit_us=${submit_us} alpha_us=${(show_start - flush_end) / 1000} rms_x1000=${(live_peak * 1000.0).to_i64()}")
