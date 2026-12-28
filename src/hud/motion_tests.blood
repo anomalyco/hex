@@ -1,0 +1,63 @@
+/// Pure-Blood unit tests for `HudMotionPreset` exit durations and the shared Cathode braid boost.
+namespace hex
+
+@budget(max_heap_allocs: 0)
+priv fn mt_braid_boost_zero_alloc(p: HudMotionPreset, is_proc: bool, t: f32) -> f32 {
+    hud_motion_braid_boost(p, is_proc, t)
+}
+
+test "hud_motion_braid_boost boosts only Cathode during Processing with exact decay" {
+    assert std.f32.abs(mt_braid_boost_zero_alloc(.Cathode, true, 0.0) - 3.4) < 0.000_01
+    let want_tau = 1.0 + 2.4 * std.f32.exp(0.0 - 1.0)
+    assert std.f32.abs(mt_braid_boost_zero_alloc(.Cathode, true, 0.26) - want_tau) < 0.000_01
+    assert mt_braid_boost_zero_alloc(.Cathode, false, 0.0) == 1.0
+    assert mt_braid_boost_zero_alloc(.Cathode, false, 0.26) == 1.0
+
+    for i in 0..HUD_MOTION_COUNT {
+        let p = hud_motion_at(i)
+        if p is .Cathode { continue }
+        assert mt_braid_boost_zero_alloc(p, true, 0.0) == 1.0
+        assert mt_braid_boost_zero_alloc(p, false, 0.0) == 1.0
+    }
+}
+
+test "DotScope.motion_pose Hidden exit matches hud_motion_exit_dur across all presets" {
+    for i in 0..HUD_MOTION_COUNT {
+        let p = hud_motion_at(i)
+        for from_proc in [false, true] {
+            let dur = hud_motion_exit_dur(p, from_proc)
+            let sc = DotScope.new(ScopeTuning.default())
+            sc.motion_preset = p
+            sc.mode = HudMode.Hidden
+            sc.ever_shown = true
+            sc.exited_from_proc = from_proc
+            sc.opacity = 1.0
+
+            sc.elapsed_s = dur * 0.5
+            let mid = sc.motion_pose()
+            assert mid.op > 0.0 && mid.op <= 1.0
+
+            sc.elapsed_s = dur
+            let end = sc.motion_pose()
+            if hud_motion_is_timed_exit(p) {
+                assert end.op == 0.0
+                assert end.afterglow == 0.0
+            } else if (p is .Prism) || (p is .Pendulum) {
+                assert end.op == 0.0
+                assert end.rim_flash == 0.0
+            }
+        }
+    }
+
+    // Cathode afterglow decays cleanly right up to hud_motion_exit_dur(.Cathode, _).
+    let crt = DotScope.new(ScopeTuning.default())
+    crt.motion_preset = .Cathode
+    crt.mode = HudMode.Hidden
+    crt.ever_shown = true
+    crt.opacity = 1.0
+    crt.elapsed_s = 0.140
+    assert crt.motion_pose().afterglow > 0.99
+    crt.elapsed_s = 0.165
+    let half_ag = crt.motion_pose().afterglow
+    assert std.f32.abs(half_ag - 0.5) < 0.000_1
+}
