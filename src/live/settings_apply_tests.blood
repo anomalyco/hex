@@ -38,6 +38,9 @@ test "scope, motion, and height share canonical DB keys, state, and dirty flag a
         assert history_get_setting(mut db_set, "scope")? == .Some("ghost-matrix")
         assert history_get_setting(mut db_ui, "scope")? == .Some("ghost-matrix")
         assert history_get_setting(mut db_set, "scope_style")? is .None
+        assert setting_db_key("scope_style") == SETTING_KEY_SCOPE
+        assert setting_db_key("  scope_style ") == SETTING_KEY_SCOPE
+        assert setting_db_key("appearance") == "appearance"
 
         // Motion: all three persist under `hud_motion`; UI also triggers the stage replay.
         a_cmd.history.dirty = false
@@ -103,15 +106,23 @@ test "ctl_set_setting and apply_history_action agree on shared typed, boolean, a
         assert history_get_setting(mut db_ctl, "while_dictating_media")? == .Some("duck")
         assert history_get_setting(mut db_ui, "while_dictating_media")? == .Some("duck")
 
-        // Appearance / theme mode.
+        // Appearance / theme mode (ctl_get_setting reads live state before first save; ctl_set_setting trims keys).
         a_ctl.history.dirty = false
         a_ui.history.dirty = false
+        assert history_get_setting(mut db_ctl, "appearance")? is .None
+        assert ctl_get_setting(a_ctl, "appearance", mut db_ctl) == "${a_ctl.history.theme_mode.slug()}\n"
         assert ctl_set_setting(mut a_ctl, "appearance", "light", false, 0, mut db_ctl, mut reload) == "ok appearance=light\n"
         apply_history_action(mut a_ui, .SetThemeMode { mode: .Light }, 3, mut db_ui, mut evs)
         assert a_ctl.history.theme_mode == .Light && a_ui.history.theme_mode == .Light
+        assert ctl_get_setting(a_ctl, "appearance", mut db_ctl) == "light\n"
+        assert ctl_get_setting(a_ui, "appearance", mut db_ui) == "light\n"
         assert a_ctl.history.dirty && a_ui.history.dirty
         assert history_get_setting(mut db_ctl, "appearance")? == .Some("light")
         assert history_get_setting(mut db_ui, "appearance")? == .Some("light")
+        assert ctl_set_setting(mut a_ctl, "  appearance ", "dark", false, 0, mut db_ctl, mut reload) == "ok appearance=dark\n"
+        assert a_ctl.history.theme_mode == .Dark
+        assert ctl_get_setting(a_ctl, "appearance", mut db_ctl) == "dark\n"
+        assert history_get_setting(mut db_ctl, "  appearance ")? is .None
 
         // HUD visibility and live_preview both trigger sync_live_preview_mode (deferred while active).
         a_ctl.history.dirty = false
@@ -246,6 +257,19 @@ test "ctl_set_setting and apply_history_action agree on shared typed, boolean, a
         assert a_ctl.history.dirty && a_ui.history.dirty
         assert history_get_setting(mut db_ctl, "history_retention")? == .Some("7d")
         assert history_get_setting(mut db_ui, "history_retention")? == .Some("7d")
+
+        // SetAnchor normalizes macOS-only Notch on non-macOS before updating state and persisting.
+        a_ui.history.dirty = false
+        let want_anchor = if std.os.macos() { HudAnchor.Notch } else { HudAnchor.TopCenter }
+        apply_history_action(mut a_ui, .SetAnchor { anchor: .Some(HudAnchor.Notch) }, 20, mut db_ui, mut evs)
+        assert a_ui.hud.anchor_pref == .Some(want_anchor)
+        assert a_ui.history.dirty
+        assert history_get_setting(mut db_ui, "anchor")? == .Some(want_anchor.slug())
+        a_ui.history.dirty = false
+        apply_history_action(mut a_ui, .SetAnchor { anchor: .None }, 21, mut db_ui, mut evs)
+        assert a_ui.hud.anchor_pref is .None
+        assert a_ui.history.dirty
+        assert history_get_setting(mut db_ui, "anchor")? == .Some("auto")
     }
 }
 

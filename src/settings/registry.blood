@@ -191,10 +191,13 @@ priv fn validate_model_lang(val: str) -> Result<str, str> {
     .Ok(low)
 }
 
+/// Canonical SQLite key for the HUD oscilloscope style (exposed to `ctl get`/`set` as `scope_style`).
+priv const SETTING_KEY_SCOPE: str = "scope"
+
 /// Maps a CLI/registry setting key to its canonical SQLite `settings` table key.
 priv fn setting_db_key(key: str) -> str {
     let k = key.trim()
-    if k == "scope_style" { "scope" } else { k }
+    if k == "scope_style" { SETTING_KEY_SCOPE.clone() } else { k }
 }
 
 /// Validates a `--setting KEY VALUE` CLI update and returns `(db_key, canonical_value)`.
@@ -204,7 +207,7 @@ priv fn validate_cli_setting_kv(key: str, val: str) -> Result<(str, str), str> {
     let k = key.trim()
     if k == "scope" || k == "scope_style" {
         return match validate_setting_kv("scope_style", val) {
-            .Ok(canon) => .Ok(("scope", canon))
+            .Ok(canon) => .Ok((SETTING_KEY_SCOPE.clone(), canon))
             .Err(e) => .Err(e)
         }
     }

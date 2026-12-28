@@ -699,13 +699,13 @@ priv fn himp_apply_modes_and_hotkeys(preview: HexImportPreview, mut db: bsqlite.
 
 priv fn himp_sync_live_modes_and_hotkeys(mut app: LiveRuntime, preview: HexImportPreview, applied: HexImportApplied) {
     if applied.merged_modes.len() > 0 {
-        app.paste_picker.modes = []
+        app.modes.modes = []
         app.history.modes.modes = []
         for i in 0..applied.merged_modes.len() {
-            app.paste_picker.modes.push(applied.merged_modes[i].clone())
+            app.modes.modes.push(applied.merged_modes[i].clone())
             app.history.modes.modes.push(applied.merged_modes[i].clone())
         }
-        app.paste_picker.custom_modes = true
+        app.modes.custom_modes = true
     }
     if preview.default_transform is .Some(tx) { app.settings.dictation_transform = tx.clone() }
     if applied.hotkey is .Some(b) {

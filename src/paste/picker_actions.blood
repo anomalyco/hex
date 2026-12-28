@@ -38,19 +38,11 @@ priv struct LivePastePickerRuntime {
     target_bundle: str = ""
     last_dictation_ms: i64 = 0
     pending_item: Option<PendingPickerPaste> = .None
-    modes: Vec<DictationMode> = []
-    custom_modes: bool = false
-    commands: Vec<PersonalTextCommand> = []
 }
 
-priv fn init_live_paste_picker(mut db: bsqlite.Database) -> LivePastePickerRuntime needs { std.sys.Fs, std.sys.Env } {
-    let (modes, custom) = ppa_load_modes(mut db)
-    let commands = match load_text_setting(mut db, "personal_commands") {
-        .Some(raw) => ppa_parse_commands(raw)
-        .None => []
-    }
+priv fn init_live_paste_picker() -> LivePastePickerRuntime needs { std.sys.Env } {
     let use_blood_ui = std.os.linux() || env_or("BLOOD_HEX_BLOOD_PASTE_PICKER", "") == "1"
-    LivePastePickerRuntime { use_blood_ui, modes, custom_modes: custom, commands }
+    LivePastePickerRuntime { use_blood_ui }
 }
 
 priv fn close_live_paste_picker(mut rt: LivePastePickerRuntime) needs { ui.WindowHost, hex_host.StatusHost } {

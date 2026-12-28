@@ -41,12 +41,12 @@ priv fn sync_modes_and_vocab_ui(mut app: LiveRuntime, mut db: bsqlite.Database) 
         .Err(e) => { app.history.status_note = "Could not load vocabulary: ${e}" }
     }
     app.history.modes.modes = []
-    for i in 0..app.paste_picker.modes.len() {
-        app.history.modes.modes.push(app.paste_picker.modes[i].clone())
+    for i in 0..app.modes.modes.len() {
+        app.history.modes.modes.push(app.modes.modes[i].clone())
     }
     app.history.modes.commands = []
-    for i in 0..app.paste_picker.commands.len() {
-        app.history.modes.commands.push(app.paste_picker.commands[i].clone())
+    for i in 0..app.modes.commands.len() {
+        app.history.modes.commands.push(app.modes.commands[i].clone())
     }
 }
 
@@ -248,13 +248,13 @@ priv fn ma_persist_modes(mut app: LiveRuntime, next: Vec<DictationMode>, mut db:
         app.history.dirty = true
         return false
     }
-    app.paste_picker.modes = []
+    app.modes.modes = []
     app.history.modes.modes = []
     for i in 0..next.len() {
-        app.paste_picker.modes.push(next[i].clone())
+        app.modes.modes.push(next[i].clone())
         app.history.modes.modes.push(next[i].clone())
     }
-    app.paste_picker.custom_modes = true
+    app.modes.custom_modes = true
     app.history.dirty = true
     true
 }
@@ -265,10 +265,10 @@ priv fn ma_persist_commands(mut app: LiveRuntime, next: Vec<PersonalTextCommand>
         app.history.dirty = true
         return false
     }
-    app.paste_picker.commands = []
+    app.modes.commands = []
     app.history.modes.commands = []
     for i in 0..next.len() {
-        app.paste_picker.commands.push(next[i].clone())
+        app.modes.commands.push(next[i].clone())
         app.history.modes.commands.push(next[i].clone())
     }
     app.history.dirty = true
@@ -314,7 +314,7 @@ priv fn apply_modes_ui_action(mut app: LiveRuntime, act: ModesUiAction, now_ms: 
                     app.history.dirty = true
                     return
                 }
-                let next = ma_clone_modes(app.paste_picker.modes.view_of())
+                let next = ma_clone_modes(app.modes.modes.view_of())
                 if next.len() >= dmd_max_modes {
                     app.history.status_note = "Maximum number of modes reached."
                     app.history.dirty = true
@@ -350,7 +350,7 @@ priv fn apply_modes_ui_action(mut app: LiveRuntime, act: ModesUiAction, now_ms: 
                     app.history.dirty = true
                     return
                 }
-                let next = ma_clone_cmds(app.paste_picker.commands.view_of())
+                let next = ma_clone_cmds(app.modes.commands.view_of())
                 if ma_has_cmd_trigger(next.view_of(), trig) {
                     app.history.status_note = "A command with that trigger already exists."
                     app.history.dirty = true
@@ -372,10 +372,10 @@ priv fn apply_modes_ui_action(mut app: LiveRuntime, act: ModesUiAction, now_ms: 
             }
         }
         ModesUiAction.DeleteMode { index } => {
-            if index >= app.paste_picker.modes.len() || app.paste_picker.modes[index].is_global { return }
+            if index >= app.modes.modes.len() || app.modes.modes[index].is_global { return }
             let next: Vec<DictationMode> = []
-            for i in 0..app.paste_picker.modes.len() {
-                if i != index { next.push(app.paste_picker.modes[i].clone()) }
+            for i in 0..app.modes.modes.len() {
+                if i != index { next.push(app.modes.modes[i].clone()) }
             }
             if ma_persist_modes(mut app, next, mut db) {
                 app.history.status_note = ""
@@ -383,47 +383,47 @@ priv fn apply_modes_ui_action(mut app: LiveRuntime, act: ModesUiAction, now_ms: 
             }
         }
         ModesUiAction.SetModeStyle { index, style } => {
-            if index >= app.paste_picker.modes.len() { return }
-            let next = ma_clone_modes(app.paste_picker.modes.view_of())
+            if index >= app.modes.modes.len() { return }
+            let next = ma_clone_modes(app.modes.modes.view_of())
             next[index].style = style
             app.history.status_note = ""
             ok_haptic = ma_persist_modes(mut app, next, mut db)
         }
         ModesUiAction.ToggleModeCleanup { index } => {
-            if index >= app.paste_picker.modes.len() { return }
-            if app.paste_picker.modes[index].style is .Verbatim {
+            if index >= app.modes.modes.len() { return }
+            if app.modes.modes[index].style is .Verbatim {
                 app.history.status_note = "Verbatim skips cleanup. Pick Polished, Casual, or Notes to use it."
                 app.history.dirty = true
                 return
             }
-            let next = ma_clone_modes(app.paste_picker.modes.view_of())
+            let next = ma_clone_modes(app.modes.modes.view_of())
             next[index].cleanup_enabled = !next[index].cleanup_enabled
             app.history.status_note = ""
             ok_haptic = ma_persist_modes(mut app, next, mut db)
         }
         ModesUiAction.ToggleModeAutoSubmit { index } => {
-            if index >= app.paste_picker.modes.len() { return }
-            let next = ma_clone_modes(app.paste_picker.modes.view_of())
+            if index >= app.modes.modes.len() { return }
+            let next = ma_clone_modes(app.modes.modes.view_of())
             next[index].auto_submit = !next[index].auto_submit
             ok_haptic = ma_persist_modes(mut app, next, mut db)
         }
         ModesUiAction.ToggleModeCjk { index } => {
-            if index >= app.paste_picker.modes.len() { return }
-            let next = ma_clone_modes(app.paste_picker.modes.view_of())
+            if index >= app.modes.modes.len() { return }
+            let next = ma_clone_modes(app.modes.modes.view_of())
             next[index].cjk_spacing = !next[index].cjk_spacing
             ok_haptic = ma_persist_modes(mut app, next, mut db)
         }
         ModesUiAction.ToggleCommand { index } => {
-            if index >= app.paste_picker.commands.len() { return }
-            let next = ma_clone_cmds(app.paste_picker.commands.view_of())
+            if index >= app.modes.commands.len() { return }
+            let next = ma_clone_cmds(app.modes.commands.view_of())
             next[index].enabled = !next[index].enabled
             ok_haptic = ma_persist_commands(mut app, next, mut db)
         }
         ModesUiAction.DeleteCommand { index } => {
-            if index >= app.paste_picker.commands.len() { return }
+            if index >= app.modes.commands.len() { return }
             let next: Vec<PersonalTextCommand> = []
-            for i in 0..app.paste_picker.commands.len() {
-                if i != index { next.push(app.paste_picker.commands[i].clone()) }
+            for i in 0..app.modes.commands.len() {
+                if i != index { next.push(app.modes.commands[i].clone()) }
             }
             if ma_persist_commands(mut app, next, mut db) {
                 app.history.status_note = ""

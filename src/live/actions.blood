@@ -295,9 +295,10 @@ priv fn apply_history_action(mut app: LiveRuntime, act: HistoryUiAction, now_ns:
             if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
         }
         HistoryUiAction.SetAnchor { anchor } => {
-            app.hud.anchor_pref = anchor
+            let norm = normalize_anchor_for_os(anchor)
+            app.hud.anchor_pref = norm
             app.hud.screen_follow.request_poll()
-            save_setting_quiet(mut db, "anchor", match anchor { .Some(a) => a.slug(), .None => "auto" })
+            save_setting_quiet(mut db, "anchor", match norm { .Some(a) => a.slug(), .None => "auto" })
             app.history.dirty = true
         }
         HistoryUiAction.ToggleAvoidBtHfp => {

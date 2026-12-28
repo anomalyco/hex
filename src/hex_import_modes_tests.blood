@@ -267,19 +267,19 @@ test "hex import persists and applies modes and hotkeys live, idempotently, and 
         apply_history_action(mut app, .ImportFromHex, 0, mut db, mut evs)
 
         // Modes persisted + synced live without clobbering Global or user-created "existing".
-        assert app.paste_picker.custom_modes
-        assert app.paste_picker.modes.len() == 3 && app.history.modes.modes.len() == 3
-        assert app.paste_picker.modes[0].is_global
-        assert app.paste_picker.modes[1].id == "user-1" && app.paste_picker.modes[1].apps[0] == "KeepMe"
-        assert app.paste_picker.modes[2].name == "Chat"
-        assert live_dictation_mode_transform(app.paste_picker, "com.tinyspeck.slackmacgap", "Slack", "", true) == "lowercase,no-trailing-punctuation,my-script"
-        assert live_dictation_mode_transform(app.paste_picker, "com.apple.Safari", "Safari", "https://discord.com/app", true) == "lowercase,no-trailing-punctuation,my-script"
-        assert live_dictation_mode_transform(app.paste_picker, "com.apple.TextEdit", "TextEdit", "", true) == ""
+        assert app.modes.custom_modes
+        assert app.modes.modes.len() == 3 && app.history.modes.modes.len() == 3
+        assert app.modes.modes[0].is_global
+        assert app.modes.modes[1].id == "user-1" && app.modes.modes[1].apps[0] == "KeepMe"
+        assert app.modes.modes[2].name == "Chat"
+        assert live_dictation_mode_transform(app.modes, "com.tinyspeck.slackmacgap", "Slack", "", true) == "lowercase,no-trailing-punctuation,my-script"
+        assert live_dictation_mode_transform(app.modes, "com.apple.Safari", "Safari", "https://discord.com/app", true) == "lowercase,no-trailing-punctuation,my-script"
+        assert live_dictation_mode_transform(app.modes, "com.apple.TextEdit", "TextEdit", "", true) == ""
 
         // Mode-scoped replacement applies in Slack, not in TextEdit or global rules.
         let gate = DictationModeGate { modes: true, commands: false }
-        assert apply_live_dictation_mode_gated(app.paste_picker, "okay sure", DictationModeTarget { bundle: "com.tinyspeck.slackmacgap", name: "Slack" }, gate) == "ok sure"
-        assert apply_live_dictation_mode_gated(app.paste_picker, "okay sure", DictationModeTarget { bundle: "com.apple.TextEdit", name: "TextEdit" }, gate) == "okay sure"
+        assert apply_live_dictation_mode_gated(app.modes, "okay sure", DictationModeTarget { bundle: "com.tinyspeck.slackmacgap", name: "Slack" }, gate) == "ok sure"
+        assert apply_live_dictation_mode_gated(app.modes, "okay sure", DictationModeTarget { bundle: "com.apple.TextEdit", name: "TextEdit" }, gate) == "okay sure"
         for r in app.history.rules { assert r.find != "okay" }
 
         // Left Control hotkey and disabled paste_last_hotkey applied live + persisted.
@@ -302,7 +302,7 @@ test "hex import persists and applies modes and hotkeys live, idempotently, and 
         let rep = ctl_import_hex(mut app, false, mut db, mut reload)
         assert rep == "ok imported replacements=0 transcripts=0 skipped=0\n"
         assert !reload
-        assert app.paste_picker.modes.len() == 3
+        assert app.modes.modes.len() == 3
 
         // Invalid hotkey import leaves existing Left Control binding intact; mode-only updates mode.
         let bad_prev = parse_hex_settings_json(r#"{"dictation_hotkey":{"keys":[{"code":32770,"label":"Mouse 3"}]}}"#)
@@ -434,7 +434,7 @@ test "hex import empty or skipped-only mode transformations do not inherit globa
         assert normalize_whitespace(apply_replacements("hello um world", rt_reps.view_of())) == "hello world"
         let gate = DictationModeGate { modes: true, commands: false }
         let mail_tgt = DictationModeTarget { bundle: "com.apple.mail", name: "Mail" }
-        assert apply_live_dictation_mode_gated(app.paste_picker, "hello uh world", mail_tgt, gate) == "hello world"
+        assert apply_live_dictation_mode_gated(app.modes, "hello uh world", mail_tgt, gate) == "hello world"
 
         // Mail and Notes leave "Hello World." untouched; unmatched apps (including Proton Mail) lowercase it.
         assert apply_live_script_transform(app, "Hello World.", mail_tgt) == "Hello World."
@@ -450,7 +450,7 @@ test "hex import empty or skipped-only mode transformations do not inherit globa
         assert app2.modes_added == 0 && app2.merged_modes.len() == 4
         let _ = sync_live_hex_import_preview(mut app, prev_custom, app2, mut db)
         assert app.settings.dictation_transform == "custom-cleanup"
-        assert live_dictation_mode_transform(app.paste_picker, "com.apple.mail", "Mail", "", true) == "custom-cleanup-mail"
+        assert live_dictation_mode_transform(app.modes, "com.apple.mail", "Mail", "", true) == "custom-cleanup-mail"
     }
 }
 
@@ -561,8 +561,8 @@ test "hex import stores global vocabulary in Vocabulary v2, syncs live, and isol
         assert app.machine.replacements.len() == app.history.rules.len()
 
         // Mode-scoped vocabulary stays on the Chat mode only.
-        assert app.paste_picker.modes.len() == 2
-        let saw_chat = for r in app.paste_picker.modes[1].replacements {
+        assert app.modes.modes.len() == 2
+        let saw_chat = for r in app.modes.modes[1].replacements {
             if r.find == "chat only" && r.replace == "ChatOnly" { break true }
         } else {
             false
