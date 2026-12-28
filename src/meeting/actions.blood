@@ -333,7 +333,7 @@ priv fn apply_meeting_ui_action(
         }
         MeetingUiAction.AcceptOffer => {
             let offer = app.meetings.active_offer.clone()
-            let (t_opt, t_src): (Option<str>, TitleSource) = match meeting_resolve_inferred_title(app.meetings, offer.clone(), now_ms) {
+            let (t_opt, t_src): (Option<str>, TitleSource) = match meeting_resolve_inferred_title(app.meetings, offer, now_ms) {
                 .Some((t, src)) => (.Some(t), src)
                 .None => (.None, TitleSource.Call)
             }
