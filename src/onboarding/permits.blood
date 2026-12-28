@@ -21,7 +21,7 @@ priv fn OnboardingState.mic_grant(s: OnboardingState, perms: PermissionsSnap) ->
 }
 
 @budget(max_heap_allocs: 0)
-priv fn OnboardingState.ax_grant(s: OnboardingState, perms: PermissionsSnap) -> OnbGrant {
+pub fn OnboardingState.ax_grant(s: OnboardingState, perms: PermissionsSnap) -> OnbGrant {
     // Resetting a stale TCC entry only exists on macOS.
     if perms.ax_ok { .Ready } else if !s.ax_asked { .Todo } else if s.ax_stale && std.os.macos() { .Stale } else { .Waiting }
 }
@@ -41,6 +41,7 @@ pub struct OnbPermits {
     priv lead: str
     priv card: ui.Rect
     priv rows: Vec<OnbPermit>
+    priv skip: Option<OnbSpot> = Option<OnbSpot>.None
 }
 
 priv const ALLOWED: str = "Allowed"
@@ -49,7 +50,18 @@ priv fn onb_settings_name() -> str {
     if std.os.macos() { "System Settings" } else if std.os.windows() { "Windows Settings" } else { "Settings" }
 }
 
-priv fn permit_copy(pane: PrivacyPane, grant: OnbGrant, brand: str) -> str {
+priv fn linux_ax_copy(perms: PermissionsSnap) -> str {
+    if !perms.input_ok && !perms.ax_ok {
+        "Add your user to the input group and log back in for Wayland shortcuts. Auto-paste uses the RemoteDesktop portal, wtype, or ydotool."
+    } else if !perms.input_ok {
+        "Add your user to the input group and log back in for global shortcuts on Wayland."
+    } else {
+        "Auto-paste uses the RemoteDesktop portal, wtype, or ydotool. Without one, text is copied to the clipboard."
+    }
+}
+
+priv fn permit_copy(pane: PrivacyPane, grant: OnbGrant, perms: PermissionsSnap, brand: str) -> str {
+    if std.os.linux() && pane is .Accessibility { return linux_ax_copy(perms) }
     if grant is .Denied || grant is .Waiting { return "Switch on ${brand} in ${onb_settings_name()}" }
     if grant is .Stale { return "An older ${brand} entry can keep this off" }
     if pane is .Microphone {
@@ -74,17 +86,21 @@ priv fn onb_permits(v: OnbCanvas, onb: OnboardingState, perms: PermissionsSnap, 
     let y: f32 = 0.0
     for i in 0..asks.len() {
         let (pane, grant) = asks[i]
-        let label = match grant {
-            .Todo => "Allow"
-            .Denied => "Open ${onb_settings_name()}"
-            .Waiting => "Open"
-            .Stale => "Still grey? Fix it"
-            .Ready => ALLOWED
+        let label = if std.os.linux() && pane is .Accessibility && !(grant is .Ready) {
+            "Re-check"
+        } else {
+            match grant {
+                .Todo => "Allow"
+                .Denied => "Open ${onb_settings_name()}"
+                .Waiting => "Open"
+                .Stale => "Still grey? Fix it"
+                .Ready => ALLOWED
+            }
         }
         // The first thing to do is the loud one.
         let look = OnbButtonSpec { kind: if (grant is .Todo || grant is .Denied) && i == 0 { .Contrast } else { .Neutral } }
         let w = if grant is .Ready { 33.0 + onb_text_w(ALLOWED, ONB_UI_MEDIUM) } else { look.width(label) }
-        let desc = permit_copy(pane, grant, brand)
+        let desc = permit_copy(pane, grant, perms, brand)
         let lines = onb_wrap(desc, ONB_SMALL, ONB_SMALL.size, ONB_CARD_W - 72.0 - w)
         let h = hex_dsp.f32_max(38.0 + lines.len().to_f32() * ONB_SMALL.line, 58.0)
         if i > 0 { y += 0.5 }
@@ -104,12 +120,20 @@ priv fn onb_permits(v: OnbCanvas, onb: OnboardingState, perms: PermissionsSnap, 
         row.rect.y += card.y
         if row.ask is .Some(ask) { row.ask = .Some(ask.moved(0.0, card.y)) }
     }
+    let skip = if std.os.linux() && access && !perms.ax_ok {
+        let quiet = OnbButtonSpec { kind: .Quiet }
+        let label = "Skip for now"
+        Option<OnbSpot>.Some(onb_button_spot(.Skip, (v.w - quiet.width(label)) * 0.5, card.y + card.h + ONB_GAP, label, quiet))
+    } else {
+        Option<OnbSpot>.None
+    }
     OnbPermits {
         head_y: top
         title: if access { "Make it work everywhere" } else { "Let ${brand} hear you" }
         lead: if access { "Let ${brand} notice your shortcut and type your words in any app." } else { "${brand} listens only while you hold your shortcut." }
         card
         rows
+        skip
     }
 }
 
@@ -118,6 +142,7 @@ pub fn OnbPermits.spots(lay: OnbPermits) -> Vec<OnbSpot> {
     for row in lay.rows {
         if row.ask is .Some(ask) { out.push(ask.clone()) }
     }
+    if lay.skip is .Some(skip) { out.push(skip.clone()) }
     out
 }
 
@@ -154,7 +179,8 @@ priv fn draw_onb_permits(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, v: Onb
         if i > 0 { onb_fill(mut fb, p, ui.Rect.new(r.x + 16.0, r.y - 0.5, r.w - 32.0, 0.5), 0.0, c.hairline(c.bg_base, 0.078)) }
         onb_icon(mut fb, p, if row.pane is .Microphone { OnbIcon.Mic } else { OnbIcon.Cursor }, r.x + 16.0, mid - 8.0, 16.0, c.icon_base)
         let y = mid - (22.0 + row.lines.len().to_f32() * ONB_SMALL.line) * 0.5
-        onb_text(mut fb, mut tb, p, r.x + 44.0, y, if row.pane is .Microphone { "Microphone" } else { "Accessibility" }, ONB_UI_MEDIUM, c.text)
+        let row_title = if row.pane is .Microphone { "Microphone" } else if std.os.linux() { "Shortcuts & paste" } else { "Accessibility" }
+        onb_text(mut fb, mut tb, p, r.x + 44.0, y, row_title, ONB_UI_MEDIUM, c.text)
         for j in 0..row.lines.len() {
             let (a, b) = row.lines[j]
             onb_text(mut fb, mut tb, p, r.x + 44.0, y + 22.0 + j.to_f32() * ONB_SMALL.line, row.desc[a..b], ONB_SMALL, c.muted)
@@ -171,4 +197,9 @@ priv fn draw_onb_permits(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, v: Onb
     }
     let pose = floated(granted, v.still, lay.card)
     onb_settle(mut fb, m, if pose.alpha < 1.0 || pose.dy != 0.0 { pose } else { v.rise(1.0, 8.0) })
+    if lay.skip is .Some(skip) {
+        let sm = onb_mark(fb)
+        skip.draw(mut fb, mut tb, v, c.bg_deep)
+        onb_settle(mut fb, sm, if pose.alpha < 1.0 { OnbPose { alpha: pose.alpha } } else { v.rise(2.0, 8.0) })
+    }
 }

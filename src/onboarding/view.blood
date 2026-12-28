@@ -40,7 +40,7 @@ priv fn OnbFacts.of(st: HistoryUiState, snap: SettingsSnap) -> OnbFacts {
         verb: onb_verb(snap.hotkey)
         model
         why: onb_failure(model, st.status_note)
-        granted: snap.perms.mic_ok && snap.perms.ax_ok
+        granted: onb.perms_satisfied(OnboardingEnv { perms: snap.perms })
         login: OnbLogin.of(snap)
         options
     }

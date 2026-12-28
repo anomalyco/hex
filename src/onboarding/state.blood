@@ -153,6 +153,8 @@ pub struct OnboardingState {
     priv mic_asked: bool = false
     priv mic_denied: bool = false
     priv ax_asked: bool = false
+    /// On Linux, the user skipped the shortcuts-and-paste step for now.
+    priv ax_skipped: bool = false
     /// Accessibility is still off long after it should have come on.
     priv ax_stale: bool = false
     /// Its older entry has to be cleared.

@@ -73,11 +73,23 @@ pub fn OnboardingState.captures_practice(s: OnboardingState) -> bool {
     s.active && s.step is .TryIt
 }
 
+/// Whether Accessibility (or Linux shortcuts and paste) is granted, or skipped on Linux.
+@budget(max_heap_allocs: 0)
+pub fn OnboardingState.ax_satisfied(s: OnboardingState, env: OnboardingEnv) -> bool {
+    env.perms.ax_ok || (std.os.linux() && s.ax_skipped)
+}
+
+/// Whether every required permission is granted, or skipped on Linux.
+@budget(max_heap_allocs: 0)
+pub fn OnboardingState.perms_satisfied(s: OnboardingState, env: OnboardingEnv) -> bool {
+    env.perms.mic_ok && s.ax_satisfied(env)
+}
+
 /// The first thing setup still needs, or the practice once it needs nothing.
 @budget(max_heap_allocs: 0)
 priv fn OnboardingState.needs(s: OnboardingState, env: OnboardingEnv) -> OnboardingStep {
     if !env.perms.mic_ok { .Microphone }
-    else if !env.perms.ax_ok { .Accessibility }
+    else if !s.ax_satisfied(env) { .Accessibility }
     else if !env.model_here() { .ModelWait }
     else { .TryIt }
 }
@@ -165,6 +177,9 @@ priv fn OnboardingState.press(mut s: OnboardingState, act: OnboardingAction, env
             if s.step is .Demo || s.step is .TryIt {
                 let next = s.needs(env)
                 s.enter(if next is .TryIt { .Ready } else { next })
+            } else if std.os.linux() && s.step is .Accessibility {
+                s.ax_skipped = true
+                s.enter(if s.practised && env.perms.mic_ok { .Ready } else { s.needs(env) })
             }
             .None
         }
@@ -179,7 +194,7 @@ priv fn OnboardingState.press(mut s: OnboardingState, act: OnboardingAction, env
                     s.enter(.Demo)
                 }
                 .Demo => s.enter(s.needs(env))
-                .TryIt => s.enter(if env.granted() { .Ready } else { s.needs(env) })
+                .TryIt => s.enter(if s.perms_satisfied(env) { .Ready } else { s.needs(env) })
                 .Ready => { return s.press(.Finish { open_settings: false }, env, models) }
                 .Microphone | .Accessibility | .ModelWait => ()
             }
@@ -240,7 +255,7 @@ pub fn OnboardingState.poll(mut s: OnboardingState, env: OnboardingEnv, now_ns: 
         .Demo => { if s.stage.page is .Demo && s.stage.played() { s.enter(s.needs(env)) } }
         .Microphone => { if s.stage.floated_off(env.perms.mic_ok) { s.enter(s.needs(env)) } }
         .Accessibility => {
-            if s.stage.floated_off(env.granted()) { s.enter(if s.practised { .Ready } else { s.needs(env) }) }
+            if s.stage.floated_off(s.perms_satisfied(env)) { s.enter(if s.practised { .Ready } else { s.needs(env) }) }
         }
         .ModelWait => {
             if here && s.stage.sketch is .None && s.stage.clock - s.stage.here_at >= LANDED_HOLD { s.enter(s.needs(env)) }

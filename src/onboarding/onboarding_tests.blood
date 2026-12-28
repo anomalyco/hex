@@ -332,6 +332,68 @@ test "onboarding: Accessibility that stays off is suspected and cleared" {
     assert s.step == .TryIt
 }
 
+test "onboarding: skipping Accessibility is Linux-only and does not bounce back" {
+    let none: Vec<InstalledModel> = []
+    let models = onb_test_parakeet()
+    let env = OnboardingEnv { perms: PermissionsSnap { mic_ok: true, ax_ok: false, input_ok: false } }
+    let now: u64 = 1_000_000_000
+    let s = OnboardingState {}
+    s.begin(.Accessibility, env, none, "", false)
+    assert s.step == .Accessibility && !s.ax_skipped
+    assert s.apply(.Skip, env, none) == .None
+
+    if std.os.linux() {
+        assert s.ax_skipped && s.ax_satisfied(env) && s.perms_satisfied(env)
+        assert s.step == .ModelWait
+        s.wait(env, 1.0, mut now)
+        assert s.step == .ModelWait
+
+        // Once the model lands, onboarding moves to TryIt and then Ready without returning to Accessibility.
+        env.model_installed = true
+        env.model_state = .Ready
+        s.wait(env, 2.0, mut now)
+        assert s.step == .TryIt
+        assert s.apply(.Continue, env, none) == .None
+        assert s.step == .Ready
+
+        // With a model already installed, skipping goes straight to TryIt, then Skip reaches Ready.
+        let ready_env = OnboardingEnv { model_installed: true, model_state: .Ready, ..env }
+        s.begin(.Accessibility, ready_env, models, models[0].path, false)
+        assert s.step == .Accessibility && !s.ax_skipped
+        assert s.apply(.Skip, ready_env, models) == .None
+        assert s.ax_skipped && s.step == .TryIt
+        assert s.apply(.Skip, ready_env, models) == .None
+        assert s.step == .Ready
+
+        // After practising, skipping Accessibility goes straight to Ready.
+        let ok_env = OnboardingEnv { perms: PermissionsSnap { mic_ok: true, ax_ok: true, input_ok: true }, ..ready_env }
+        s.begin(.TryIt, ok_env, models, models[0].path, false)
+        assert s.apply(.Continue, ready_env, models) == .None
+        assert s.step == .Accessibility && s.practised
+        assert s.apply(.Skip, ready_env, models) == .None
+        assert s.step == .Ready
+
+        // Linux never treats Accessibility as a stale TCC entry, and poll honors ax_skipped.
+        s.begin(.Accessibility, ready_env, models, models[0].path, false)
+        s.ax_asked = true
+        s.ax_stale = true
+        assert !(s.ax_grant(ready_env.perms) is .Stale)
+        s.ax_skipped = true
+        s.wait(ready_env, 2.0, mut now)
+        assert s.step == .TryIt
+
+        // When auto-paste is ready, missing input_ok alone does not gate onboarding.
+        let no_input = OnboardingEnv { perms: PermissionsSnap { mic_ok: true, ax_ok: true, input_ok: false }, ..ready_env }
+        s.begin(.Accessibility, no_input, models, models[0].path, false)
+        assert s.step == .TryIt
+    } else {
+        assert !s.ax_skipped && !s.ax_satisfied(env) && !s.perms_satisfied(env)
+        assert s.step == .Accessibility
+        s.ax_skipped = true
+        assert !s.ax_satisfied(env) && !s.perms_satisfied(env)
+    }
+}
+
 test "onboarding: a scene plays while the model finishes and stops at its next pause" {
     let none: Vec<InstalledModel> = []
     let env = OnboardingEnv { download: onb_test_fetching(100_000_000), ..onb_test_env(true, true) }
