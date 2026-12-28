@@ -363,5 +363,232 @@ test "hex import carries extra_dictation_hotkeys with modes, dedup, cap at 4, an
         let applied2 = apply_hex_import_preview(prev, mut db)?
         assert !applied2.extra_hotkeys_changed
         assert history_get_setting(mut db, "extra_dictation_hotkeys")? == .Some(want.clone())
+
+        // Importing a new primary hotkey without extra_dictation_hotkeys prunes conflicting stored extras.
+        let p_rebind = parse_hex_settings_json(r#"{
+            "dictation_hotkey": {"keys": [{"modifier": "option"}]},
+            "shortcut_mode": "hold",
+            "double_tap_lock": true
+        }"#)
+        app.settings.hk_wake.valid = true
+        app.settings.hk_swallow.valid = true
+        app.history.dirty = false
+        let applied3 = apply_hex_import_preview(p_rebind, mut db)?
+        assert applied3.extra_hotkeys_changed
+        let want_pruned = "custom:auto:End custom:tap:F13 custom:2x:Home"
+        assert history_get_setting(mut db, "extra_dictation_hotkeys")? == .Some(want_pruned.clone())
+        let _ = sync_live_hex_import_preview(mut app, p_rebind, applied3, mut db)
+        assert format_extra_hotkeys_setting(app.settings.extra_hotkeys.bindings().view_of()) == want_pruned
+        assert !app.settings.hk_wake.valid && !app.settings.hk_swallow.valid && app.history.dirty
+
+        // Non-empty dictation_mode is recorded in skipped while the shortcut itself still imports.
+        let p_dm = parse_hex_settings_json(r#"{
+            "labs": {"more_dictation_shortcuts": true},
+            "extra_dictation_hotkeys": [
+                {"binding": {"keys": [{"code": 107, "label": "F14"}]}, "mode": "tap", "dictation_mode": "Email"},
+                {"binding": {"keys": [{"code": 113, "label": "F15"}]}, "mode": "hold", "dictation_mode": "   "}
+            ]
+        }"#)
+        assert p_dm.saw_extra_hotkeys && p_dm.extra_hotkeys.len() == 2
+        assert p_dm.skipped.contains("extra_dictation_hotkeys.dictation_mode")
+
+        // Explicit labs.more_dictation_shortcuts: false skips importing saved rows (regardless of key order).
+        let p_off = parse_hex_settings_json(r#"{
+            "extra_dictation_hotkeys": [
+                {"binding": {"keys": [{"code": 107, "label": "F14"}]}, "mode": "tap"}
+            ],
+            "labs": {"more_dictation_shortcuts": false}
+        }"#)
+        assert !p_off.saw_extra_hotkeys && p_off.extra_hotkeys.len() == 0
+        let applied_off = apply_hex_import_preview(p_off, mut db)?
+        assert !applied_off.extra_hotkeys_changed
+        assert history_get_setting(mut db, "extra_dictation_hotkeys")? == .Some(want_pruned)
     }
+}
+
+test "primary hotkey conflicting with an extra never blocks stop and prunes on rebind" {
+    let ms = NS_PER_MS
+    let end_auto = HotkeyBinding { key_code: .Some(119u16), mode: .HoldOrDoubleTap }
+    let end_tap = HotkeyBinding { key_code: .Some(119u16), mode: .Tap }
+    let ropt = HotkeyBinding.right_option()
+    let any_opt = HotkeyBinding { opt: .Any, mode: .HoldOrDoubleTap }
+
+    // 1. Stale conflicting extra End: primary changed from Fn to End (Tap) -> second End stops.
+    let ls_end = ehk_test_ls(HotkeyBinding.fn_hold(), [end_auto])
+    ls_end.binding = end_tap
+    ls_end.matcher = HotkeyMatcher.synced(end_tap, false)
+    sync_matcher_flags(mut ls_end)
+    let (s1, sb1) = hk_step_bank(mut ls_end, .KeyDown { code: 119u16, mask: MOD_FN, is_repeat: false, t_ns: 100 * ms }, false, false)
+    assert s1 is .Start && sb1 == end_tap && ls_end.extra_hotkeys.owner == HK_OWNER_PRIMARY
+    assert hk_step_bank(mut ls_end, .KeyUp { code: 119u16, mask: MOD_FN, t_ns: 150 * ms }, true, true).0 is .None
+    let (s2, _) = hk_step_bank(mut ls_end, .KeyDown { code: 119u16, mask: MOD_FN, is_repeat: false, t_ns: 400 * ms }, true, true)
+    assert s2 is .Stop && ls_end.extra_hotkeys.owner == HK_OWNER_NONE
+
+    // 2. Stale conflicting extra Right Option: primary reset to Any Option -> hands-free lock -> Right Option stops.
+    let ls_opt = ehk_test_ls(HotkeyBinding.fn_hold(), [ropt])
+    ls_opt.binding = any_opt
+    ls_opt.matcher = HotkeyMatcher.synced(any_opt, false)
+    sync_matcher_flags(mut ls_opt)
+    assert hk_step_bank(mut ls_opt, .ModifiersChanged { mask: MOD_L_OPT, t_ns: 100 * ms }, false, false).0 is .Start
+    assert hk_step_bank(mut ls_opt, .ModifiersChanged { mask: 0, t_ns: 150 * ms }, true, true).0 is .Cancel
+    hk_reset_idle(mut ls_opt)
+    assert hk_step_bank(mut ls_opt, .ModifiersChanged { mask: MOD_L_OPT, t_ns: 220 * ms }, false, false).0 is .Start
+    assert ls_opt.matcher.locked_hands_free && ls_opt.extra_hotkeys.owner == HK_OWNER_PRIMARY
+    assert hk_step_bank(mut ls_opt, .ModifiersChanged { mask: 0, t_ns: 270 * ms }, true, true).0 is .None
+    assert hk_step_bank(mut ls_opt, .ModifiersChanged { mask: MOD_R_OPT, t_ns: 600 * ms }, true, true).0 is .Stop
+    assert ls_opt.extra_hotkeys.owner == HK_OWNER_NONE
+
+    // 3. set_binding and ctl set hotkey prune conflicting extras, persist, invalidate filters, and dirty UI.
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-ehk-prune-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        set_binding(HotkeyBinding.fn_hold(), false, mut app.settings, mut app.history, mut db)
+        let f13 = HotkeyBinding { key_code: .Some(105u16), mode: .Tap }
+        assert set_live_extra_hotkeys(mut app, [end_auto, ropt, f13], mut db)
+
+        app.settings.hk_wake.valid = true
+        app.settings.hk_swallow.valid = true
+        app.history.dirty = false
+        set_binding(end_tap, false, mut app.settings, mut app.history, mut db)
+        assert app.settings.extra_hotkeys.bindings() == [ropt, f13]
+        assert history_get_setting(mut db, "extra_dictation_hotkeys")? == .Some("right-option custom:tap:F13")
+        assert !app.settings.hk_wake.valid && !app.settings.hk_swallow.valid && app.history.dirty
+
+        // Resetting primary via set_binding to Any Option prunes Right Option.
+        app.settings.hk_wake.valid = true
+        app.settings.hk_swallow.valid = true
+        set_binding(any_opt, false, mut app.settings, mut app.history, mut db)
+        assert app.settings.extra_hotkeys.bindings() == [f13]
+        assert history_get_setting(mut db, "extra_dictation_hotkeys")? == .Some("custom:tap:F13")
+        assert !app.settings.hk_wake.valid && !app.settings.hk_swallow.valid
+
+        // ctl set hotkey prunes remaining conflicting F13.
+        app.settings.hk_wake.valid = true
+        app.settings.hk_swallow.valid = true
+        app.history.dirty = false
+        let reload = false
+        assert ctl_set_setting(mut app, "hotkey", "custom:F13", false, 0, mut db, mut reload) == "ok hotkey=custom:F13\n"
+        assert app.settings.extra_hotkeys.is_empty()
+        assert history_get_setting(mut db, "extra_dictation_hotkeys")? == .Some("")
+        assert !app.settings.hk_wake.valid && !app.settings.hk_swallow.valid && app.history.dirty
+    }
+}
+
+test "unlocked bare-modifier hold hands off to a more specific dictation chord" {
+    let ms = NS_PER_MS
+    let any_opt = HotkeyBinding { opt: .Any, mode: .HoldOrDoubleTap }
+    let opt_space_tap = HotkeyBinding { opt: .Any, key_code: .Some(49u16), mode: .Tap }
+    let opt_space_hold = HotkeyBinding { opt: .Any, key_code: .Some(49u16), mode: .Hold }
+    let opt_space_2x = HotkeyBinding { opt: .Any, key_code: .Some(49u16), mode: .DoubleTap }
+
+    // 1. Any Option (HoldOrDoubleTap) + Option+Space (Tap): seamless handoff to toggle + machine.is_tap_mode.
+    provide { hex_host.HotkeyHost, hex_host.PasteHost } {
+        let ls = ehk_test_ls(any_opt, [opt_space_tap])
+        let m = DictationMachine.new(DictationConfig.default())
+        let auto_sub = AutoSubmitGate.new()
+        let pg = PasteLastGesture {}
+        let tr = HotkeyTriggers {}
+        let evs1: Vec<Event> = []
+        let _ = drain_hotkeys_with(0, [.Key { ev: .ModifiersChanged { mask: MOD_L_OPT, t_ns: 100 * ms } }], mut ls, m, 100 * ms, mut auto_sub, CaptureSettings {}, mut tr, mut pg, mut evs1, HotkeyActiveModes {})
+        assert evs1.len() == 1 && evs1[0] is Event.StartRequested { is_tap_mode: false, .. }
+        let _ = m.step(evs1[0])
+        let gen1 = m.gen
+        assert m.phase is .Recording && !m.is_tap_mode && ls.extra_hotkeys.owner == HK_OWNER_PRIMARY
+
+        let evs2: Vec<Event> = []
+        let _ = drain_hotkeys_with(0, [.Key { ev: .KeyDown { code: 49u16, mask: MOD_L_OPT, is_repeat: false, t_ns: 150 * ms } }], mut ls, m, 150 * ms, mut auto_sub, CaptureSettings {}, mut tr, mut pg, mut evs2, HotkeyActiveModes {})
+        assert evs2.len() == 1 && evs2[0] is Event.StartRequested { is_tap_mode: true, .. }
+        let cmds2 = m.step(evs2[0])
+        assert cmds2.is_empty() && m.gen == gen1 && m.phase is .Recording && m.is_tap_mode
+        assert ls.extra_hotkeys.owner == 2u8 && hk_active_matcher(ls).toggled_on
+
+        // Releasing Space and Option keeps recording; pressing Option+Space again stops.
+        assert hk_step_bank(mut ls, .KeyUp { code: 49u16, mask: MOD_L_OPT, t_ns: 190 * ms }, true, true).0 is .None
+        assert hk_step_bank(mut ls, .ModifiersChanged { mask: 0, t_ns: 210 * ms }, true, true).0 is .None
+        assert ls.extra_hotkeys.owner == 2u8 && !ls.matcher.chord_held
+        assert hk_step_bank(mut ls, .ModifiersChanged { mask: MOD_L_OPT, t_ns: 600 * ms }, true, true).0 is .None
+        assert hk_step_bank(mut ls, .KeyDown { code: 49u16, mask: MOD_L_OPT, is_repeat: false, t_ns: 640 * ms }, true, true).0 is .Stop
+        assert ls.extra_hotkeys.owner == HK_OWNER_NONE
+        assert hk_step_bank(mut ls, .KeyUp { code: 49u16, mask: MOD_L_OPT, t_ns: 680 * ms }, false, false).0 is .None
+        assert hk_step_bank(mut ls, .ModifiersChanged { mask: 0, t_ns: 700 * ms }, false, false).0 is .None
+    }
+
+    // 2. Any Option (HoldOrDoubleTap) + Option+Space (Hold): Space key-up stops; Option release is inert.
+    let ls_h = ehk_test_ls(any_opt, [opt_space_hold])
+    assert hk_step_bank(mut ls_h, .ModifiersChanged { mask: MOD_L_OPT, t_ns: 100 * ms }, false, false).0 is .Start
+    let (ha, hb) = hk_step_bank(mut ls_h, .KeyDown { code: 49u16, mask: MOD_L_OPT, is_repeat: false, t_ns: 150 * ms }, true, true)
+    assert ha is .Start && hb == opt_space_hold && ls_h.extra_hotkeys.owner == 2u8
+    assert hk_step_bank(mut ls_h, .KeyUp { code: 49u16, mask: MOD_L_OPT, t_ns: 500 * ms }, true, true).0 is .Stop
+    assert ls_h.extra_hotkeys.owner == HK_OWNER_NONE
+    assert hk_step_bank(mut ls_h, .ModifiersChanged { mask: 0, t_ns: 550 * ms }, false, false).0 is .None
+
+    // 3. Any Option (HoldOrDoubleTap) + Option+Space (DoubleTap): first tap cancels bare hold and keeps last_tap_ns.
+    let ls_d = ehk_test_ls(any_opt, [opt_space_2x])
+    assert hk_step_bank(mut ls_d, .ModifiersChanged { mask: MOD_L_OPT, t_ns: 100 * ms }, false, false).0 is .Start
+    assert hk_step_bank(mut ls_d, .KeyDown { code: 49u16, mask: MOD_L_OPT, is_repeat: false, t_ns: 140 * ms }, true, true).0 is .Cancel
+    assert ls_d.extra_hotkeys.owner == HK_OWNER_NONE && ls_d.extra_hotkeys.matchers[0].last_tap_ns == 140 * ms
+    hk_reset_idle(mut ls_d)
+    assert hk_step_bank(mut ls_d, .KeyUp { code: 49u16, mask: MOD_L_OPT, t_ns: 180 * ms }, false, false).0 is .None
+    // Second tap while Option stays held starts locked hands-free.
+    let (da, db_b) = hk_step_bank(mut ls_d, .KeyDown { code: 49u16, mask: MOD_L_OPT, is_repeat: false, t_ns: 250 * ms }, false, false)
+    assert da is .Start && db_b == opt_space_2x && ls_d.extra_hotkeys.owner == 2u8 && hk_active_matcher(ls_d).locked_hands_free
+    assert hk_step_bank(mut ls_d, .KeyUp { code: 49u16, mask: MOD_L_OPT, t_ns: 290 * ms }, true, true).0 is .None
+    assert hk_step_bank(mut ls_d, .ModifiersChanged { mask: 0, t_ns: 310 * ms }, true, true).0 is .None
+    assert ls_d.extra_hotkeys.owner == 2u8
+
+    // 3b. DoubleTap when Option is released and re-pressed between the two Option+Space taps.
+    let ls_d2 = ehk_test_ls(any_opt, [opt_space_2x])
+    assert hk_step_bank(mut ls_d2, .ModifiersChanged { mask: MOD_L_OPT, t_ns: 100 * ms }, false, false).0 is .Start
+    assert hk_step_bank(mut ls_d2, .KeyDown { code: 49u16, mask: MOD_L_OPT, is_repeat: false, t_ns: 140 * ms }, true, true).0 is .Cancel
+    hk_reset_idle(mut ls_d2)
+    assert hk_step_bank(mut ls_d2, .KeyUp { code: 49u16, mask: MOD_L_OPT, t_ns: 170 * ms }, false, false).0 is .None
+    assert hk_step_bank(mut ls_d2, .ModifiersChanged { mask: 0, t_ns: 190 * ms }, false, false).0 is .None
+    assert hk_step_bank(mut ls_d2, .ModifiersChanged { mask: MOD_L_OPT, t_ns: 220 * ms }, false, false).0 is .Start
+    assert ls_d2.extra_hotkeys.matchers[0].last_tap_ns == 140 * ms
+    let (d2a, d2b) = hk_step_bank(mut ls_d2, .KeyDown { code: 49u16, mask: MOD_L_OPT, is_repeat: false, t_ns: 260 * ms }, true, true)
+    assert d2a is .Start && d2b == opt_space_2x && ls_d2.extra_hotkeys.owner == 2u8 && hk_active_matcher(ls_d2).locked_hands_free
+
+    // 4. Cmd+Shift (Hold) + Cmd+Shift+D (Tap), plus bare Option + bare Option+Cmd (Hold).
+    let cs = HotkeyBinding.cmd_shift()
+    let csd = HotkeyBinding { cmd: .Any, shift: .Any, key_code: .Some(2u16), mode: .Tap }
+    let cs_mask = MOD_L_CMD | MOD_L_SHIFT
+    let ls_cs = ehk_test_ls(cs, [csd])
+    assert hk_step_bank(mut ls_cs, .ModifiersChanged { mask: cs_mask, t_ns: 100 * ms }, false, false).0 is .Start
+    let (csa, csb) = hk_step_bank(mut ls_cs, .KeyDown { code: 2u16, mask: cs_mask, is_repeat: false, t_ns: 150 * ms }, true, true)
+    assert csa is .Start && csb == csd && ls_cs.extra_hotkeys.owner == 2u8 && hk_active_matcher(ls_cs).toggled_on
+    assert hk_step_bank(mut ls_cs, .KeyUp { code: 2u16, mask: cs_mask, t_ns: 190 * ms }, true, true).0 is .None
+    assert hk_step_bank(mut ls_cs, .ModifiersChanged { mask: 0, t_ns: 220 * ms }, true, true).0 is .None
+    assert ls_cs.extra_hotkeys.owner == 2u8
+
+    let opt_cmd = HotkeyBinding { opt: .Any, cmd: .Any, mode: .Hold }
+    let ls_oc = ehk_test_ls(any_opt, [opt_cmd])
+    assert hk_step_bank(mut ls_oc, .ModifiersChanged { mask: MOD_L_OPT, t_ns: 100 * ms }, false, false).0 is .Start
+    let (oca, ocb) = hk_step_bank(mut ls_oc, .ModifiersChanged { mask: MOD_L_OPT | MOD_L_CMD, t_ns: 150 * ms }, true, true)
+    assert oca is .Start && ocb == opt_cmd && ls_oc.extra_hotkeys.owner == 2u8
+    assert hk_step_bank(mut ls_oc, .ModifiersChanged { mask: MOD_L_OPT, t_ns: 500 * ms }, true, true).0 is .Stop
+    assert ls_oc.extra_hotkeys.owner == HK_OWNER_NONE
+    assert hk_step_bank(mut ls_oc, .ModifiersChanged { mask: 0, t_ns: 550 * ms }, false, false).0 is .None
+
+    // 5. Symmetric: primary Option+Space (Tap) + extra bare Any Option (HoldOrDoubleTap).
+    let ls_sym = ehk_test_ls(opt_space_tap, [any_opt])
+    assert hk_step_bank(mut ls_sym, .ModifiersChanged { mask: MOD_L_OPT, t_ns: 100 * ms }, false, false).0 is .Start
+    assert ls_sym.extra_hotkeys.owner == 2u8
+    let (sa, sb) = hk_step_bank(mut ls_sym, .KeyDown { code: 49u16, mask: MOD_L_OPT, is_repeat: false, t_ns: 150 * ms }, true, true)
+    assert sa is .Start && sb == opt_space_tap && ls_sym.extra_hotkeys.owner == HK_OWNER_PRIMARY && ls_sym.matcher.toggled_on
+    assert hk_step_bank(mut ls_sym, .KeyUp { code: 49u16, mask: MOD_L_OPT, t_ns: 190 * ms }, true, true).0 is .None
+    assert hk_step_bank(mut ls_sym, .ModifiersChanged { mask: 0, t_ns: 220 * ms }, true, true).0 is .None
+    assert ls_sym.extra_hotkeys.owner == HK_OWNER_PRIMARY
+
+    // 6. Locked hands-free Option does NOT hand off on Option+Space.
+    let ls_lk = ehk_test_ls(any_opt, [opt_space_tap])
+    assert hk_step_bank(mut ls_lk, .ModifiersChanged { mask: MOD_L_OPT, t_ns: 100 * ms }, false, false).0 is .Start
+    assert hk_step_bank(mut ls_lk, .ModifiersChanged { mask: 0, t_ns: 150 * ms }, true, true).0 is .Cancel
+    hk_reset_idle(mut ls_lk)
+    assert hk_step_bank(mut ls_lk, .ModifiersChanged { mask: MOD_L_OPT, t_ns: 220 * ms }, false, false).0 is .Start
+    assert ls_lk.matcher.locked_hands_free && ls_lk.extra_hotkeys.owner == HK_OWNER_PRIMARY
+    assert hk_step_bank(mut ls_lk, .KeyDown { code: 49u16, mask: MOD_L_OPT, is_repeat: false, t_ns: 260 * ms }, true, true).0 is .None
+    assert ls_lk.extra_hotkeys.owner == HK_OWNER_PRIMARY && ls_lk.matcher.locked_hands_free && !ls_lk.extra_hotkeys.matchers[0].toggled_on
 }

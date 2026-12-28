@@ -10,6 +10,7 @@ priv fn set_binding(nb: HotkeyBinding, active: bool, mut ls: LiveSettings, mut h
     ls.matcher = HotkeyMatcher.synced(nb, active)
     sync_matcher_flags(mut ls)
     save_setting_quiet(mut db, "hotkey", nb.slug())
+    let _ = prune_extra_hotkeys_for_primary(mut ls, active, mut db)
     hist_st.status_note = ""
     hist_st.dirty = true
 }

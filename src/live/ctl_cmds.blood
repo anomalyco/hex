@@ -119,6 +119,7 @@ priv fn ctl_set_setting(
             app.settings.binding = b
             app.settings.matcher = HotkeyMatcher.synced(b, active)
             sync_matcher_flags(mut app.settings)
+            let _ = prune_extra_hotkeys_for_primary(mut app.settings, active, mut db)
         }
     } else if key == "extra_dictation_hotkeys" {
         let parsed = parse_extra_hotkeys_setting(canon)

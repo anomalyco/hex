@@ -4,7 +4,21 @@
 /// stays idempotent across repeated imports.
 namespace hex
 
-priv const HIMP_BIT_EXTRA_DICTATION_HOTKEYS: u32 = 16777216u32
+priv const HIMP_BIT_EXTRA_DICTATION_HOTKEYS: u32 = 67108864u32
+priv const HIMP_BIT_MORE_DICTATION_SHORTCUTS: u32 = 134217728u32
+
+priv fn himp_scan_labs_more_dictation_shortcuts(val: std.json.Cursor, mut st: HexImportScan) fails { std.json.Bad } {
+    if !(val.kind()? is .Object) { return }
+    let cur = val
+    loop {
+        let .Some(f) = cur.next_field()? else { break }
+        if f.key_eq("more_dictation_shortcuts") {
+            if himp_take_bit(mut st, HIMP_BIT_MORE_DICTATION_SHORTCUTS) {
+                st.more_dictation_shortcuts = himp_as_bool(f.value)
+            }
+        }
+    }
+}
 
 priv fn himp_parse_extra_mode(val: std.json.Cursor) -> Option<HotkeyMode> fails { std.json.Bad } {
     if val.kind()? is .Null { return .Some(.HoldOrDoubleTap) }
@@ -49,6 +63,10 @@ priv fn himp_parse_extra_dictation_hotkeys(val: std.json.Cursor, mut p: HexImpor
                     .Some(m) => { mode = m }
                     .None => { bad_mode = true }
                 }
+            } else if f.key_eq("dictation_mode") {
+                if himp_as_str(f.value) is .Some(dm) && dm.trim().len() > 0 {
+                    himp_push_skipped(mut p.skipped, "extra_dictation_hotkeys.dictation_mode")
+                }
             }
         }
         // Unbound rows (`binding: null` or omitted) are normal empty placeholders in Hex 3.
@@ -79,7 +97,12 @@ priv fn himp_parse_extra_dictation_hotkeys(val: std.json.Cursor, mut p: HexImpor
 
 /// Deduplicates parsed `extra_dictation_hotkeys` and drops entries matching the imported
 /// primary or paste-last shortcut (before capping at `EXTRA_DICTATION_HOTKEYS_MAX` on apply).
-priv fn himp_finalize_extra_hotkeys(mut p: HexImportPreview) {
+priv fn himp_finalize_extra_hotkeys(mut p: HexImportPreview, st: HexImportScan) {
+    if st.more_dictation_shortcuts == .Some(false) {
+        p.extra_hotkeys.clear()
+        p.saw_extra_hotkeys = false
+        return
+    }
     if p.extra_hotkeys.len() == 0 { return }
     let out: Vec<HotkeyBinding> = []
     for b in p.extra_hotkeys {
@@ -95,7 +118,8 @@ priv fn himp_finalize_extra_hotkeys(mut p: HexImportPreview) {
 priv fn himp_apply_extra_hotkeys(preview: HexImportPreview, mut db: bsqlite.Database, mut res: HexImportApplied)
     needs { std.sys.Fs } fails { bsqlite.Error }
 {
-    if !preview.saw_extra_hotkeys || preview.extra_hotkeys.len() == 0 { return }
+    let has_new = preview.saw_extra_hotkeys && preview.extra_hotkeys.len() > 0
+    if !has_new && res.hotkey is .None { return }
     let primary = match res.hotkey {
         .Some(b) => b
         .None => match history_get_setting(mut db, "hotkey")? {
@@ -114,14 +138,16 @@ priv fn himp_apply_extra_hotkeys(preview: HexImportPreview, mut db: bsqlite.Data
     }
     let cur = filter_extra_hotkeys_for_primary(existing.view_of(), primary)
     let changed = cur.len() != existing.len()
-    for cand in preview.extra_hotkeys {
-        if cur.len() >= EXTRA_DICTATION_HOTKEYS_MAX { break }
-        if hotkey_chords_conflict(cand, primary) { continue }
-        if paste_last is .Some(pl) && hotkey_chords_conflict(cand, pl) { continue }
-        if cancel is .Some(cb) && hotkey_chords_conflict(cand, cb) { continue }
-        if hotkey_conflicts_any(cand, cur.view_of()) { continue }
-        cur.push(cand)
-        changed = true
+    if has_new {
+        for cand in preview.extra_hotkeys {
+            if cur.len() >= EXTRA_DICTATION_HOTKEYS_MAX { break }
+            if hotkey_chords_conflict(cand, primary) { continue }
+            if paste_last is .Some(pl) && hotkey_chords_conflict(cand, pl) { continue }
+            if cancel is .Some(cb) && hotkey_chords_conflict(cand, cb) { continue }
+            if hotkey_conflicts_any(cand, cur.view_of()) { continue }
+            cur.push(cand)
+            changed = true
+        }
     }
     if changed {
         history_set_setting(mut db, "extra_dictation_hotkeys", format_extra_hotkeys_setting(cur.view_of()))?
@@ -143,4 +169,5 @@ priv fn himp_sync_live_extra_hotkeys(mut app: LiveRuntime, applied: HexImportApp
     )
     app.settings.hk_wake.valid = false
     app.settings.hk_swallow.valid = false
+    app.history.dirty = true
 }

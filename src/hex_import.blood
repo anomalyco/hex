@@ -58,6 +58,7 @@ priv struct HexImportScan {
     shortcut_mode: Option<str> = Option<str>.None
     double_tap_lock: Option<bool> = Option<bool>.None
     double_tap_only: Option<bool> = Option<bool>.None
+    more_dictation_shortcuts: Option<bool> = Option<bool>.None
     vocab_terms: Vec<VocabTerm> = []
 }
 
@@ -140,6 +141,7 @@ priv fn himp_walk_object(val: std.json.Cursor, mut p: HexImportPreview, mut st: 
                     himp_handle_modes_hotkey_field(f.key_str()?, f.value, mut p, mut st)?
                     continue
                 }
+                if is_root && f.key_eq("labs") { himp_scan_labs_more_dictation_shortcuts(f.value, mut st)? }
                 if f.key_eq("clean_up_what_i_say") {
                     if himp_take_bit(mut st, 1u32) { p.cleanup_enabled = himp_as_bool(f.value) }
                 } else if f.key_eq("commands_enabled") {
@@ -285,7 +287,7 @@ priv fn parse_hex_settings_json(src: str) -> HexImportPreview {
     }
 
     himp_finalize_hotkey(mut p, st)
-    himp_finalize_extra_hotkeys(mut p)
+    himp_finalize_extra_hotkeys(mut p, st)
     p.vocab_terms = std.mem.take(mut st.vocab_terms)
     p
 }
