@@ -292,7 +292,7 @@ priv fn cmd_headless_daemon(
                                 .Err(e) => "err ${e}\n"
                                 .Ok(tuple) => {
                                     let t0 = host_now_ns()
-                                    let res = host_asr_offline(asr, tuple.0.view_of())
+                                    let res = transcribe_offline_pcm(asr, tuple.0.view_of())
                                     let ms = (host_now_ns() - t0) / 1_000_000
                                     match res {
                                         .Err(e) => "err ${e}\n"
