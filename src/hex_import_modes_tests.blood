@@ -70,7 +70,7 @@ test "hex import parses modes without leaking mode replacements or vocabulary gl
 test "hex import handles non-ASCII mode names/domains, malformed fields, and reports skipped items" {
     let long_name = std.text.repeat("日", 60)
     let raw = "{\"dictation_processing\":{\"modes\":["
-    raw.push("{\"post_processing\":{\"enabled\":true},\"speech\":{\"model\":\"parakeet\",\"language\":\"ja\"},\"neutral_voice\":true,\"prompt_rewrite\":true,\"transformations\":[\"spongebob-case\",\"custom-ts\",123],\"browser_hosts\":[\"münchen.example\",\"bad host with space\",\"ftp://nope.example\"],\"unknown_field\":{\"matched_phrase\":\"leak\",\"output\":\"no\"},\"name\":\"チャット\"},")
+    raw.push("{\"post_processing\":{\"enabled\":true},\"speech\":{\"model\":\"parakeet\",\"language\":\"ja\"},\"neutral_voice\":true,\"prompt_rewrite\":true,\"transformations\":[\"spongebob-case\",\"custom-ts\",\"bad id!\",123],\"browser_hosts\":[\"münchen.example\",\"bad host with space\",\"ftp://nope.example\"],\"unknown_field\":{\"matched_phrase\":\"leak\",\"output\":\"no\"},\"name\":\"チャット\"},")
     raw.push("{\"name\":\"聊天\",\"applications\":[\"WeChat\"]},")
     raw.push("{\"name\":\"${long_name}\",\"applications\":[\"Notes\"]},")
     raw.push("{\"name\":\"   \",\"applications\":[\"Ignored\"]},")
@@ -84,7 +84,7 @@ test "hex import handles non-ASCII mode names/domains, malformed fields, and rep
     assert p.modes[0].name == "チャット"
     assert p.modes[1].name == "聊天"
     assert p.modes[0].id != p.modes[1].id
-    assert p.modes[0].transform == "spongebob-case"
+    assert p.modes[0].transform == "spongebob-case,custom-ts"
     assert p.modes[0].hosts.len() == 1 && p.modes[0].hosts[0] == "münchen.example"
     assert p.modes[2].name.len() <= HIMP_MAX_MODE_NAME_BYTES
     assert p.modes[2].name.is_char_boundary(p.modes[2].name.len())
@@ -94,13 +94,13 @@ test "hex import handles non-ASCII mode names/domains, malformed fields, and rep
         for i in 0..m.id.len() { assert m.id.byte(i) < 0x80u8 }
     }
     let rt = parse_dictation_modes(serialize_dictation_modes(p.modes.view_of()))
-    assert rt.len() == 3 && rt[0].name == "チャット" && rt[0].hosts[0] == "münchen.example" && rt[0].transform == "spongebob-case"
+    assert rt.len() == 3 && rt[0].name == "チャット" && rt[0].hosts[0] == "münchen.example" && rt[0].transform == "spongebob-case,custom-ts"
 
     assert p.skipped.contains("mode 'チャット': post_processing")
     assert p.skipped.contains("mode 'チャット': speech")
     assert p.skipped.contains("mode 'チャット': neutral_voice")
     assert p.skipped.contains("mode 'チャット': prompt_rewrite")
-    assert p.skipped.contains("mode 'チャット': transformation 'custom-ts'")
+    assert p.skipped.contains("mode 'チャット': transformation 'bad id!'")
     assert p.skipped.contains("mode 'チャット': site 'bad host with space'")
     assert p.skipped.contains("mode 'チャット': site 'ftp://nope.example'")
     assert p.skipped.contains("unnamed mode")
@@ -248,7 +248,7 @@ test "hex import persists and applies modes and hotkeys live, idempotently, and 
                         "applications": ["com.tinyspeck.slackmacgap"],
                         "browser_hosts": ["discord.com"],
                         "replacements": [{"matched_phrase": "okay", "output": "ok"}],
-                        "transformations": ["lowercase", "no-trailing-punctuation", "my-script"]
+                        "transformations": ["lowercase", "no-trailing-punctuation", "my-script", "bad/script"]
                     },
                     {
                         "name": "Existing",
@@ -279,8 +279,8 @@ test "hex import persists and applies modes and hotkeys live, idempotently, and 
         assert app.paste_picker.modes[0].is_global
         assert app.paste_picker.modes[1].id == "user-1" && app.paste_picker.modes[1].apps[0] == "KeepMe"
         assert app.paste_picker.modes[2].name == "Chat"
-        assert live_dictation_mode_transform(app.paste_picker, "com.tinyspeck.slackmacgap", "Slack", "", true) == "lowercase,no-trailing-punctuation"
-        assert live_dictation_mode_transform(app.paste_picker, "com.apple.Safari", "Safari", "https://discord.com/app", true) == "lowercase,no-trailing-punctuation"
+        assert live_dictation_mode_transform(app.paste_picker, "com.tinyspeck.slackmacgap", "Slack", "", true) == "lowercase,no-trailing-punctuation,my-script"
+        assert live_dictation_mode_transform(app.paste_picker, "com.apple.Safari", "Safari", "https://discord.com/app", true) == "lowercase,no-trailing-punctuation,my-script"
         assert live_dictation_mode_transform(app.paste_picker, "com.apple.TextEdit", "TextEdit", "", true) == ""
 
         // Mode-scoped replacement applies in Slack, not in TextEdit or global rules.
@@ -300,7 +300,7 @@ test "hex import persists and applies modes and hotkeys live, idempotently, and 
         // Retention never-tighten invariant remains intact; note includes mode + skipped item.
         assert app.settings.retention is .Forever && history_get_setting(mut db, "history_retention")? is .None
         assert app.history.status_note.contains("1 mode")
-        assert app.history.status_note.contains("Skipped unsupported: mode 'Chat': transformation 'my-script'.")
+        assert app.history.status_note.contains("Skipped unsupported: mode 'Chat': transformation 'bad/script'.")
 
         // Idempotent re-import adds 0 modes and 0 replacements.
         let reload = false
@@ -399,17 +399,23 @@ test "hex import empty or skipped-only mode transformations do not inherit globa
                     {
                         "name": "Notes",
                         "applications": ["Notes"],
-                        "transformations": ["custom-only-script"]
+                        "transformations": ["bad script", "none", "off"]
+                    },
+                    {
+                        "name": "Email",
+                        "applications": ["com.readdle.smartemail"],
+                        "transformations": ["custom-cleanup-email", "casual-final-period"]
                     }
                 ]
             }
         }"#
         let prev = parse_hex_settings_json(raw)
         assert prev.default_transform == .Some("lowercase")
-        assert prev.modes.len() == 2
+        assert prev.modes.len() == 3
         assert prev.modes[0].transform == "none"
         assert prev.modes[1].transform == "none"
-        assert prev.skipped.contains("mode 'Notes': transformation 'custom-only-script'")
+        assert prev.modes[2].transform == "custom-cleanup-email,casual-final-period"
+        assert prev.skipped.contains("mode 'Notes': transformation 'bad script'")
         assert parse_transform_chain("none").len() == 0
 
         // Empty-output deletion rules are preserved in both default_mode and scoped modes.
@@ -425,7 +431,7 @@ test "hex import empty or skipped-only mode transformations do not inherit globa
 
         // TSV round-trip retains "none" and empty-output deletion rules.
         let rt_modes = parse_dictation_modes(history_get_setting(mut db, "dictation_modes")? ?? "")
-        assert rt_modes.len() == 3 && rt_modes[1].transform == "none" && rt_modes[2].transform == "none"
+        assert rt_modes.len() == 4 && rt_modes[1].transform == "none" && rt_modes[2].transform == "none" && rt_modes[3].transform == "custom-cleanup-email,casual-final-period"
         assert rt_modes[1].replacements.len() == 1 && rt_modes[1].replacements[0].replace == ""
         let rt_reps = parse_replacements_setting(history_get_setting(mut db, "replacements")? ?? "")
         assert rt_reps.len() == 1 && rt_reps[0].find == "um" && rt_reps[0].replace == ""
@@ -438,7 +444,17 @@ test "hex import empty or skipped-only mode transformations do not inherit globa
         assert apply_live_script_transform(app, "Hello World.", mail_tgt) == "Hello World."
         assert apply_live_script_transform(app, "Hello World.", DictationModeTarget { bundle: "com.apple.Notes", name: "Notes" }) == "Hello World."
         assert apply_live_script_transform(app, "Hello World.", DictationModeTarget { bundle: "ch.protonmail.desktop", name: "Proton Mail" }) == "hello world."
+        assert apply_live_script_transform(app, "Hello World.", DictationModeTarget { bundle: "com.readdle.smartemail", name: "Spark" }) == "Hello World."
         assert apply_live_script_transform(app, "Hello World.", DictationModeTarget { bundle: "com.apple.TextEdit", name: "TextEdit" }) == "hello world."
+
+        // Re-import backfills a previously imported hex3-* mode stuck at "none" without touching user-created modes.
+        let prev_custom = parse_hex_settings_json(r#"{"dictation_processing":{"default_mode":{"name":"Global","transformations":["custom-cleanup"]},"modes":[{"name":"Mail","applications":["Mail"],"transformations":["custom-cleanup-mail"]}]}}"#)
+        assert prev_custom.default_transform == .Some("custom-cleanup")
+        let app2 = apply_hex_import_preview(prev_custom, mut db)?
+        assert app2.modes_added == 0 && app2.merged_modes.len() == 4
+        let _ = sync_live_hex_import_preview(mut app, prev_custom, app2, mut db)
+        assert app.settings.dictation_transform == "custom-cleanup"
+        assert live_dictation_mode_transform(app.paste_picker, "com.apple.mail", "Mail", "", true) == "custom-cleanup-mail"
     }
 }
 
