@@ -38,6 +38,35 @@ priv fn ts_skip_interface(src: str, start: u64) -> u64 {
     n
 }
 
+/// Skips `export type { ... } [from "..."]` or `export type * [as ns] from "..."` starting at `{` or `*`.
+priv fn ts_skip_export_type(file: str, src: str, after: u64) -> Result<u64, str> {
+    let n = src.len()
+    let is_star = src.byte(after) == '*'
+    let p = if is_star { after + 1 } else { ts_skip_balanced(src, after, '{', '}') }
+    let af = ts_skip_ws_comments(src, p)
+    let afe = ts_read_ident_end(src, af)
+    if is_star && af < n && src[af..afe] == "as" {
+        let ns = ts_skip_ws_comments(src, afe)
+        let nse = if ns < n && (src.byte(ns) == TS_SQUOTE || src.byte(ns) == TS_DQUOTE) {
+            ts_skip_string(src, ns)
+        } else {
+            ts_read_ident_end(src, ns)
+        }
+        af = ts_skip_ws_comments(src, nse)
+        afe = ts_read_ident_end(src, af)
+    }
+    if af < n && src[af..afe] == "from" {
+        let qs = ts_skip_ws_comments(src, afe)
+        if qs >= n || (src.byte(qs) != TS_SQUOTE && src.byte(qs) != TS_DQUOTE) {
+            return .Err(ts_err(file, src, qs, "expected module specifier string"))
+        }
+        p = ts_skip_string(src, qs)
+    } else if is_star {
+        return .Err(ts_err(file, src, af, "expected 'from' in export type *"))
+    }
+    .Ok(ts_skip_stmt_end(src, p))
+}
+
 /// Strips `declare ...` ambient statement starting at `start`.
 priv fn ts_skip_declare(src: str, start: u64) -> u64 {
     let n = src.len()
@@ -408,6 +437,16 @@ priv fn ts_strip_module(file: str, src: str, is_ts: bool) -> Result<StrippedModu
                     prev_word = "default"
                     prev_is_ident = false
                     continue
+                }
+                if is_ts && nw == "type" {
+                    let after = ts_skip_ws_comments(src, ne)
+                    if after < n && (src.byte(after) == '{' || src.byte(after) == '*') {
+                        let end = ts_skip_export_type(file, src, after)?
+                        ts_emit_newlines(mut out, src, i, end)
+                        i = end
+                        stmt_start = true
+                        continue
+                    }
                 }
                 if is_ts && (nw == "type" || nw == "interface" || nw == "declare") {
                     ts_emit_newlines(mut out, src, i, nxt)

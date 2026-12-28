@@ -294,3 +294,13 @@ test "audio_has_speech matches speech_sample_span on short, weak-peak DC-shifted
     assert audio_has_speech(clip.view_of())
     assert speech_sample_span(clip.view_of()) is .Some
 }
+
+test "asr_idle_for_swap blocks while any ASR consumer is active" {
+    assert asr_idle_for_swap(false, false, false, 0, 0)
+    assert !asr_idle_for_swap(true, false, false, 0, 0)
+    assert !asr_idle_for_swap(false, true, false, 0, 0)
+    assert !asr_idle_for_swap(false, false, true, 0, 0)
+    assert !asr_idle_for_swap(false, false, false, 7, 0)
+    assert !asr_idle_for_swap(false, false, false, 0, 9)
+    assert !asr_idle_for_swap(false, false, false, 7, 9)
+}

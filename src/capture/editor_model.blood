@@ -522,6 +522,9 @@ priv fn se_begin_text(mut st: ShotEditorState, at: ShotPt, edit_idx: i64, now_ms
         st.edit_text_idx = -1
     }
     st.is_typing = true
+    if st.edit_text_idx >= 0 {
+        se_bump_raster_if_needed(mut st, .Text, st.edit_text_idx)
+    }
     st.popup = .None
     st.caret_on = true
     st.caret_next_ms = now_ms + SE_CARET_MS
@@ -557,6 +560,8 @@ priv fn se_commit_text(mut st: ShotEditorState, keep: bool) {
             st.marks.push(ShotMark { tool: .Text, style: ts, pts: [at], text: raw, step_num: 0 })
             st.sel = (st.marks.len() - 1).to_i64()
         }
+    } else if ei >= 0 && ei.to_u64() < st.marks.len() {
+        se_bump_raster_if_needed(mut st, .Text, ei)
     }
     st.ui_dirty = true
 }

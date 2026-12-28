@@ -282,11 +282,13 @@ priv fn eval_live_ctl_outcome(
         CtlCommand.SetMotion { preset } => {
             app.hud.motion_preset = preset
             save_setting_quiet(mut db, "hud_motion", preset.slug())
+            app.history.dirty = true
             "ok motion=${preset.slug()}\n"
         }
         CtlCommand.SetHeight { height_pt } => {
             app.hud.pill_height_pt = clamp_pill_height(height_pt)
             save_setting_quiet(mut db, "hud_height", "${app.hud.pill_height_pt.to_u64()}")
+            app.history.dirty = true
             "ok height=${app.hud.pill_height_pt.to_u64()}\n"
         }
         CtlCommand.OpenSettings => {

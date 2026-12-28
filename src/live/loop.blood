@@ -590,7 +590,7 @@ priv fn live_step_hud_paint(mut app: LiveRuntime, mut st: LiveLoopState, hud_act
 
 /// Refreshes companion-window animations, live meters/grants/theme, and flushes when dirty or due.
 priv fn live_step_companion(mut app: LiveRuntime, mut st: LiveLoopState, idle: bool, live_peak: f32, dt_s: f32, now_ns: u64)
-    needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.StatusHost }
+    needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.StatusHost, std.sys.Stdio }
 {
     poll_companion_shader(mut app.history, app.companion)
     let live_scope = appearance_scope_visible(app.history, app.settings.hud_visible, app.settings.live_preview)

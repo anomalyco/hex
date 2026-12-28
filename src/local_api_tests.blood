@@ -769,6 +769,13 @@ test "eval_live_ctl_raw frames free-form get, diff, and shader-status separately
         let want_glass = if std.os.macos() { "ok\nok glass=smoked\n" } else { "err\nerr glass style unsupported on this platform\n" }
         assert eval_live_ctl_raw(mut app, "framed glass smoked\n", 0, 8, mut db, mut events) == .Some(want_glass)
 
+        app.history.dirty = false
+        assert eval_live_ctl_raw(mut app, "motion quiet\n", 0, 9, mut db, mut events) == .Some("ok motion=quiet\n")
+        assert app.history.dirty
+        app.history.dirty = false
+        assert eval_live_ctl_raw(mut app, "height 30\n", 0, 10, mut db, mut events) == .Some("ok height=30\n")
+        assert app.history.dirty
+
         assert ctl_format_shader_status("status=ok gen=1", .Some("status=error gen=2 msg=bad")) == (true, "status=ok gen=1 | companion: status=error gen=2 msg=bad\n")
         assert ctl_format_shader_status("status=error gen=1", .Some("status=ok gen=2")) == (true, "status=error gen=1 | companion: status=ok gen=2\n")
         assert ctl_format_shader_status("status=ok gen=1 msg=status=error", .None) == (false, "status=ok gen=1 msg=status=error | companion: closed\n")

@@ -519,3 +519,30 @@ test "draft_matches_language gates English-only drafts on explicit non-English l
         assert discover_streaming_draft_path_for_lang(dir, "", "de") == .Some(p_multi.clone())
     }
 }
+
+test "pending_draft_runtime_language syncs multilingual draft once per language change" {
+    let pool = WarmModelPool.new(10, "/m/cohere-transcribe-2.0-Q8_0.gguf", .Auto, "auto")
+    assert pending_draft_runtime_language(pool, "tr") is .None
+
+    pool.draft_handle = 55
+    assert pending_draft_runtime_language(pool, "tr") is .None
+
+    pool.draft_path = "/m/nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf"
+    assert pending_draft_runtime_language(pool, "tr") == .Some("tr-TR")
+    pool.draft_lang = "tr-TR"
+    assert pending_draft_runtime_language(pool, "tr") is .None
+    assert pending_draft_runtime_language(pool, "tr-tr") is .None
+
+    assert pending_draft_runtime_language(pool, "auto") == .Some("auto")
+    pool.draft_lang = "auto"
+    assert pending_draft_runtime_language(pool, "he") is .None
+
+    // Single-language non-English final model overrides saved model_lang for the draft.
+    assert resolve_draft_language("/m/ivrit-whisper-large-v3-turbo-Q8_0.gguf", "auto") == "he"
+    assert resolve_draft_language("/m/cohere-transcribe-2.0-Q8_0.gguf", "de") == "de"
+
+    // Resetting the draft handle clears the cached synced language for the next draft load.
+    assert pool.take_draft_handle() == 55
+    assert pool.draft_lang == ""
+    assert pending_draft_runtime_language(pool, "tr") is .None
+}
