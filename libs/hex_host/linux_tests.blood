@@ -153,6 +153,10 @@ test "linux host: xclip write argv and clipboard MIME selection preserve non-tex
     assert (linux_pb_select_snapshot_mime(text_html) ?? "") == "text/plain;charset=utf-8"
     assert (linux_pb_select_snapshot_mime("TARGETS\nUTF8_STRING\nSTRING\n") ?? "") == "UTF8_STRING"
     assert (linux_pb_select_snapshot_mime("text/html\ntext/plain\n") ?? "") == "text/plain"
+    assert linux_xclip_write_args("text/plain; charset=utf-8") == want_txt
+    assert (linux_pb_select_text_mime("TARGETS\ntext/plain; charset=utf-8\n") ?? "") == "text/plain; charset=utf-8"
+    assert (linux_pb_select_snapshot_mime("text/html\ntext/plain; charset=UTF-8\n") ?? "") == "text/plain; charset=UTF-8"
+    assert (linux_pb_select_text_mime("text/plain; charset=utf-8\ntext/plain;charset=utf-8\n") ?? "") == "text/plain;charset=utf-8"
 
     // Empty, unknown, and password-manager secret clipboards return .None.
     assert linux_pb_select_text_mime("") is .None
