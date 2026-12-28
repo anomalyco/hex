@@ -1,0 +1,462 @@
+/// Cross-backend shader parity tests (`QUAD_*` kinds, active glass material IDs,
+/// line budgets, CRLF resilience, and real spliced Metal compilation on macOS).
+namespace hex
+
+priv const SP_MAX_SHADER_LINES: u64 = 800
+
+priv fn sp_is_ident_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+priv fn sp_strip_line_comment(line: str) -> str {
+    try {
+        let ix = line.find("//")?
+        line[0..ix].clone()
+    } catch {
+        NotFound => line.clone()
+    }
+}
+
+priv fn sp_strip_prefix(line: str, prefix: str) -> Option<str> {
+    if !line.starts_with(prefix) {
+        return .None
+    }
+    .Some(line[prefix.len()..line.len()].trim())
+}
+
+/// Parses an unsigned decimal integer literal with an optional trailing `u` or `u32` suffix.
+priv fn sp_parse_uint_lit(raw: str) -> Option<u64> {
+    let s = raw.trim()
+    let no_semi = if s.ends_with(";") { s[0..(s.len() - 1)].trim() } else { s }
+    let digits = if no_semi.ends_with("u32") {
+        no_semi[0..(no_semi.len() - 3)].trim()
+    } else if no_semi.ends_with("u") || no_semi.ends_with("U") {
+        no_semi[0..(no_semi.len() - 1)].trim()
+    } else {
+        no_semi
+    }
+    if digits.is_empty() {
+        return .None
+    }
+    try {
+        .Some(std.num.parse_u64(digits)?)
+    } catch {
+        Malformed { .. } => .None
+        std.Overflow { .. } => .None
+    }
+}
+
+/// Parses one `QUAD_*` constant declaration line from Metal, WGSL, HLSL, or Blood source.
+/// Returns `.None` for non-declaration lines. Sets `bad = true` if a `QUAD_*` declaration
+/// has a missing or non-integer initializer so drift cannot hide behind a parse skip.
+priv fn sp_parse_quad_decl(raw_line: str, mut bad: bool) -> Option<(str, u64)> {
+    let code = sp_strip_line_comment(raw_line).trim()
+    if code.is_empty() {
+        return .None
+    }
+    let rest_opt: Option<str> = if sp_strip_prefix(code, "static const uint ") is .Some(r) {
+        .Some(r)
+    } else if sp_strip_prefix(code, "constant uint ") is .Some(r) {
+        .Some(r)
+    } else if sp_strip_prefix(code, "priv const ") is .Some(r) {
+        .Some(r)
+    } else if sp_strip_prefix(code, "pub const ") is .Some(r) {
+        .Some(r)
+    } else if sp_strip_prefix(code, "const ") is .Some(r) {
+        .Some(r)
+    } else {
+        .None
+    }
+    let .Some(rest) = rest_opt else { return .None }
+    if !rest.starts_with("QUAD_") {
+        return .None
+    }
+    let n = rest.len()
+    let end: u64 = 0
+    while end < n && sp_is_ident_byte(rest.byte(end)) {
+        end += 1
+    }
+    let name = rest[0..end].clone()
+    let tail = rest[end..n].trim()
+    let eq_ix: u64 = try {
+        tail.find("=")?
+    } catch {
+        NotFound => {
+            bad = true
+            return .None
+        }
+    }
+    let ty_part = tail[0..eq_ix].trim()
+    if !ty_part.is_empty() && !ty_part.starts_with(":") {
+        bad = true
+        return .None
+    }
+    let rhs = tail[(eq_ix + 1)..tail.len()].trim()
+    let .Some(val) = sp_parse_uint_lit(rhs) else {
+        bad = true
+        return .None
+    }
+    .Some((name, val))
+}
+
+/// Collects all `QUAD_*` constant declarations from `src` into `out`, returning any
+/// malformed or duplicate declaration error message (empty string on success).
+priv fn sp_collect_quad_consts(label: str, src: str, mut out: Map<str, u64>) -> str {
+    let lines = src.lines()
+    for line in lines {
+        let bad = false
+        let parsed = sp_parse_quad_decl(line, mut bad)
+        if bad {
+            return "${label}: malformed QUAD_* declaration: ${line.trim()}"
+        }
+        if parsed is .Some((name, val)) {
+            if out.contains(name) {
+                return "${label}: duplicate QUAD_* declaration: ${name}"
+            }
+            out.insert(move name, val)
+        }
+    }
+    ""
+}
+
+/// Counts lines identically for LF and CRLF inputs (matching `wc -l`, plus 1 for an
+/// unterminated trailing line).
+priv fn sp_count_lines(src: str) -> u64 {
+    let n = src.len()
+    if n == 0 {
+        return 0
+    }
+    let count: u64 = 0
+    for i in 0..n {
+        if src.byte(i) == '\n' {
+            count += 1
+        }
+    }
+    if src.byte(n - 1) != '\n' {
+        count += 1
+    }
+    count
+}
+
+priv fn sp_assert_same_map(a_label: str, a: Map<str, u64>, b_label: str, b: Map<str, u64>) -> str {
+    if a.len() != b.len() {
+        return "${a_label} has ${a.len()} QUAD_* constants, ${b_label} has ${b.len()}"
+    }
+    for k in a.keys_view() {
+        let .Some(av) = a.lookup(k) else {
+            return "${a_label} missing ${k}"
+        }
+        let .Some(bv) = b.lookup(k) else {
+            return "${b_label} missing ${k}"
+        }
+        if av != bv {
+            return "${k} mismatch: ${a_label}=${av}, ${b_label}=${bv}"
+        }
+    }
+    ""
+}
+
+priv fn sp_run_xcrun(move args: Vec<str>, timeout_ns: u64) -> Result<std.sys.Output, str>
+    needs { std.sys.Process }
+{
+    let cmd = std.sys.command("xcrun")
+    cmd.args = move args
+    cmd.timeout_ns = timeout_ns
+    try {
+        .Ok(std.sys.Process.run(cmd)?)
+    } catch {
+        std.sys.IoError { .. } => .Err("failed to spawn xcrun")
+        std.sys.Nonzero { output } => {
+            let msg = if !output.stderr.trim().is_empty() {
+                output.stderr.clone()
+            } else {
+                output.stdout.clone()
+            }
+            .Err(msg)
+        }
+    }
+}
+
+priv fn sp_compile_metal_source(dir: str, stem: str, source: str) -> str
+    needs { std.sys.Fs, std.sys.Process }
+    fails { std.sys.IoError }
+{
+    let msl_path = "${dir}/${stem}.metal"
+    let air_path = "${dir}/${stem}.air"
+    std.sys.write_text(msl_path, source)?
+    let args: Vec<str> = [
+        "-sdk", "macosx", "metal", "-c",
+        "-Wall", "-Wextra", "-Werror",
+        msl_path, "-o", air_path.clone(),
+    ]
+    let res = sp_run_xcrun(move args, 60_000_000_000)
+    if res is .Err(diag) {
+        return "${stem}.metal failed to compile:\n${diag}"
+    }
+    let bytes = std.sys.Fs.read(air_path)?
+    if bytes.is_empty() {
+        return "${stem}.air is empty"
+    }
+    ""
+}
+
+test "shader parity: QUAD_* parser handles MSL/WGSL/HLSL/Blood, CRLF, and rejects bad decls" {
+    let sample = "// constant uint QUAD_IGNORED = 99u;\r\nconstant uint QUAD_A = 6u; // trailing\r\nconst QUAD_B: u32 = 7u;\r\nstatic const uint QUAD_C = 8u;\r\npriv const QUAD_D: u32 = 11\r\npub const QUAD_E: u32 = 12u32\r\nconstant float kOther = 1.0f;\r\n"
+    let m: Map<str, u64> = Map.new()
+    assert sp_collect_quad_consts("sample", sample, mut m) == ""
+    assert m.len() == 5
+    assert m.lookup("QUAD_A") == .Some(6)
+    assert m.lookup("QUAD_B") == .Some(7)
+    assert m.lookup("QUAD_C") == .Some(8)
+    assert m.lookup("QUAD_D") == .Some(11)
+    assert m.lookup("QUAD_E") == .Some(12)
+
+    let dup: Map<str, u64> = Map.new()
+    assert sp_collect_quad_consts("dup", "const QUAD_A: u32 = 6u;\nconst QUAD_A: u32 = 6u;\n", mut dup) != ""
+
+    let bad: Map<str, u64> = Map.new()
+    assert sp_collect_quad_consts("bad", "constant uint QUAD_A = FOO;\n", mut bad) != ""
+
+    assert sp_count_lines("") == 0
+    assert sp_count_lines("a\nb\n") == 2
+    assert sp_count_lines("a\r\nb\r\n") == 2
+    assert sp_count_lines("a\r\nb") == 2
+}
+
+test "shader parity: QUAD_* constants and active material IDs match across Metal, WGSL, HLSL, and Blood" {
+    provide { std.sys.Host } {
+        let msl_map: Map<str, u64> = Map.new()
+        let wgsl_map: Map<str, u64> = Map.new()
+        let hlsl_map: Map<str, u64> = Map.new()
+        for stem in ["shaders/hex_hud", "shaders/keycap", "shaders/app_icon", "resources/icons/onboarding/guide"] {
+            let msl_txt = std.sys.Fs.read_text("${stem}.metal")?
+            let wgsl_txt = std.sys.Fs.read_text("${stem}.wgsl")?
+            let hlsl_txt = std.sys.Fs.read_text("${stem}.hlsl")?
+            assert sp_collect_quad_consts("${stem}.metal", msl_txt, mut msl_map) == ""
+            assert sp_collect_quad_consts("${stem}.wgsl", wgsl_txt, mut wgsl_map) == ""
+            assert sp_collect_quad_consts("${stem}.hlsl", hlsl_txt, mut hlsl_map) == ""
+        }
+        assert msl_map.len() >= 2
+        assert sp_assert_same_map("metal", msl_map, "wgsl", wgsl_map) == ""
+        assert sp_assert_same_map("metal", msl_map, "hlsl", hlsl_map) == ""
+
+        // Scan every non-test Blood file in src/ so newly added QUAD_* constants join the gate.
+        let blood_map: Map<str, u64> = Map.new()
+        let stack: Vec<str> = ["src"]
+        while !stack.is_empty() {
+            let dir = stack.pop() ?? ""
+            if dir.is_empty() { continue }
+            let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir)?
+            for e in entries {
+                let path = "${dir}/${e.name}"
+                if e.kind is std.sys.FileKind.Dir {
+                    stack.push(path)
+                    continue
+                }
+                if !(e.kind is std.sys.FileKind.File) || !e.name.ends_with(".blood") { continue }
+                if e.name.ends_with("_tests.blood") { continue }
+                let txt = std.sys.Fs.read_text(path)?
+                assert sp_collect_quad_consts(path, txt, mut blood_map) == ""
+            }
+        }
+        assert blood_map.len() >= 4
+        assert blood_map.lookup("QUAD_INSET_GLASS") == .Some(QUAD_INSET_GLASS.to_u64())
+        assert blood_map.lookup("QUAD_KEYCAP") == .Some(QUAD_KEYCAP.to_u64())
+        assert blood_map.lookup("QUAD_BURN") == .Some(QUAD_BURN.to_u64())
+        assert blood_map.lookup("QUAD_HALO") == .Some(QUAD_HALO.to_u64())
+
+        // Every QUAD_* constant declared in both Blood and shaders must agree identically.
+        let shared: u64 = 0
+        for k in msl_map.keys_view() {
+            if blood_map.lookup(k) is .Some(bv) {
+                assert msl_map.lookup(k) == .Some(bv)
+                shared += 1
+            }
+        }
+        assert shared >= 1
+        assert msl_map.lookup("QUAD_INSET_GLASS") == .Some(QUAD_INSET_GLASS.to_u64())
+        assert msl_map.lookup("QUAD_SIRI_CAUSTIC") is .Some(_)
+
+        // Every custom QUAD_* kind (union of shaders and Blood) must be unique and sit strictly
+        // between pkg/ui's built-in quad kinds (0..=QUAD_GRADIENT) and QUAD_MATERIAL_BASE.
+        let seen_ids: Map<u64, str> = Map.new()
+        let lo = ui.engine.QUAD_GRADIENT.to_u64()
+        let hi = ui.engine.QUAD_MATERIAL_BASE.to_u64()
+        for k in msl_map.keys_view() {
+            let v = msl_map.lookup(k) ?? 0
+            assert v > lo && v < hi
+            assert !seen_ids.contains(v)
+            seen_ids.insert(v, k.clone())
+        }
+        for k in blood_map.keys_view() {
+            let v = blood_map.lookup(k) ?? 0
+            assert v > lo && v < hi
+            if seen_ids.lookup(v) is .Some(prev) {
+                assert prev == k
+            } else {
+                seen_ids.insert(v, k.clone())
+            }
+        }
+        assert seen_ids.len() >= 5
+
+        // Active Liquid Glass material IDs and Rich Loupe clip-height bounds stay aligned.
+        let hud_msl = std.sys.Fs.read_text("shaders/hex_hud.metal")?
+        let hud_wgsl = std.sys.Fs.read_text("shaders/hex_hud.wgsl")?
+        let hud_hlsl = std.sys.Fs.read_text("shaders/hex_hud.hlsl")?
+        assert GLASS_OBSIDIAN_CLEAN == 5
+        assert GLASS_ACTIONS == 60
+        assert LiveWordsRim.Pearl.material() == 27
+        assert LiveWordsRim.Split.material() == 46
+        assert LiveWordsRim.Prism.material() == 47
+        assert LiveWordsRim.Garnet.material() == 48
+        assert LiveWordsRim.Sanguine.material() == 49
+        assert LiveWordsRim.Flare.material() == 50
+        for src in [hud_msl.clone(), hud_wgsl.clone(), hud_hlsl.clone()] {
+            assert src.contains("(mat >= 26 && mat <= 31) || (mat >= 46 && mat <= 50)")
+            assert src.contains("m == ${GLASS_OBSIDIAN_CLEAN}")
+            for id in [46u32, 47u32, 48u32, 49u32, 50u32] {
+                assert src.contains("mat == ${id}")
+            }
+            assert src.contains("26.004") && src.contains("26.26")
+        }
+        assert hud_msl.contains("params.z == ${GLASS_ACTIONS}.f")
+        assert hud_wgsl.contains("mat == ${GLASS_ACTIONS}")
+        assert hud_hlsl.contains("mat == ${GLASS_ACTIONS}")
+    }
+}
+
+test "shader parity: shader line budgets, CRLF-safe splicing, and real spliced libraries" {
+    provide { std.sys.Host } {
+        let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list("shaders")?
+        let checked: u64 = 0
+        for e in entries {
+            if !(e.kind is std.sys.FileKind.File) { continue }
+            if !e.name.ends_with(".metal") && !e.name.ends_with(".wgsl") && !e.name.ends_with(".hlsl") {
+                continue
+            }
+            let path = "shaders/${e.name}"
+            let txt = std.sys.Fs.read_text(path)?
+            assert sp_count_lines(txt) <= SP_MAX_SHADER_LINES
+            // Reject stray CR bytes on POSIX; Windows checkouts may enable core.autocrlf,
+            // so CRLF-normalized parsing and splicing are checked explicitly below.
+            if !std.os.windows() {
+                assert !txt.contains("\r")
+            }
+            checked += 1
+        }
+        assert checked == 9
+
+        // Real MSL HUD & companion splices against bootstrapped pkg/ui/mac/*.metal.inc.
+        let .Some(hud_msl) = hs_build_hud_library_msl("shaders/hex_hud.metal", "") else {
+            assert false
+            return
+        }
+        let .Some(comp_msl) = hs_build_companion_library_msl("") else {
+            assert false
+            return
+        }
+        assert hs_is_complete_hud_msl(hud_msl)
+        assert hs_is_complete_hud_msl(comp_msl)
+        for ep in [
+            "quad_vs(", "quad_fs(", "tri_vs(", "tri_fs(",
+            "glyph_vs(", "glyph_fs(", "color_glyph_fs(", "icon_fs(",
+            "stroke_vs(", "stroke_fs(", "image_vs(", "image_fs(",
+            "vs_fullscreen(", "fs_blur(", "vs_frosted(", "fs_frosted(",
+        ] {
+            assert hud_msl.contains(ep) && comp_msl.contains(ep)
+        }
+        for sym in ["hex_hud(", "hex_keycap(", "hex_mark_glass(", "hex_mark_small(", "hex_halo(", "hex_burn("] {
+            assert comp_msl.contains(sym)
+        }
+
+        // CRLF-converted hex_hud.metal must still splice and stay within the same line count.
+        let types = std.sys.Fs.read_text("pkg/ui/mac/ui_types.metal.inc")?
+        let base = std.sys.Fs.read_text("pkg/ui/mac/shaders.metal.inc")?
+        let raw_hud = std.sys.Fs.read_text("shaders/hex_hud.metal")?
+        let lf_hud = raw_hud.replace("\r\n", "\n")
+        let crlf_hud = lf_hud.replace("\n", "\r\n")
+        assert sp_count_lines(crlf_hud) == sp_count_lines(lf_hud)
+        let .Some(crlf_spliced) = splice_hud_msl(base, crlf_hud, msl_clip_rect_abi(types, base)) else {
+            assert false
+            return
+        }
+        assert crlf_spliced.replace("\r\n", "\n") == (splice_hud_msl(base, lf_hud, msl_clip_rect_abi(types, base)) ?? "")
+
+        // Companion libraries across all 3 backends dispatch the exact same Blood-owned IDs.
+        let .Some(comp_wgsl) = hs_build_companion_library_wgsl("") else {
+            assert false
+            return
+        }
+        let .Some(comp_hlsl) = hs_build_companion_library_hlsl("") else {
+            assert false
+            return
+        }
+        for lib in [comp_msl.clone(), comp_wgsl.clone(), comp_hlsl.clone()] {
+            assert lib.contains("q.kind == ${QUAD_KEYCAP}u")
+            assert lib.contains("q.kind == ${QUAD_BURN}u")
+            assert lib.contains("q.kind == ${QUAD_HALO}u")
+            assert lib.contains("m.flags & ${IMAGE_ICON_PREVIEW}u")
+            assert lib.contains("m.flags & ${IMAGE_ICON_THUMB}u")
+        }
+
+        // Active-OS dispatchers resolve to the matching backend library.
+        let os_hud_path = if std.os.windows() {
+            "shaders/hex_hud.hlsl"
+        } else if std.os.linux() {
+            "shaders/hex_hud.wgsl"
+        } else {
+            "shaders/hex_hud.metal"
+        }
+        assert hs_build_hud_library(os_hud_path, "") is .Some(_)
+        let .Some(os_comp) = hs_build_companion_library("") else {
+            assert false
+            return
+        }
+        if std.os.windows() {
+            assert os_comp == comp_hlsl
+        } else if std.os.linux() {
+            assert os_comp == comp_wgsl
+        } else {
+            assert os_comp == comp_msl
+        }
+    }
+}
+
+test "shader parity: spliced HUD and companion Metal libraries compile cleanly with xcrun metal" {
+    if std.os.target_os() != 1u8 {
+        return
+    }
+    provide { std.sys.Host } {
+        let probe = sp_run_xcrun(["-sdk", "macosx", "-f", "metal"], 10_000_000_000)
+        let ver = if probe is .Ok(_) {
+            sp_run_xcrun(["-sdk", "macosx", "metal", "--version"], 10_000_000_000)
+        } else {
+            probe
+        }
+        if ver is .Err(_) {
+            std.sys.Stdio.eprintln("note: xcrun metal toolchain unavailable; skipping spliced Metal compile gate")
+            return
+        }
+        let .Some(hud_msl) = hs_build_hud_library("shaders/hex_hud.metal", "") else {
+            assert false
+            return
+        }
+        let .Some(comp_msl) = hs_build_companion_library("") else {
+            assert false
+            return
+        }
+        let tmp = std.r#test.TempDir.with_prefix("bh-metal-gate-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+        let hud_err = sp_compile_metal_source(dir, "hud", hud_msl)?
+        if !hud_err.is_empty() {
+            std.sys.Stdio.eprintln(hud_err)
+        }
+        assert hud_err == ""
+        let comp_err = sp_compile_metal_source(dir, "companion", comp_msl)?
+        if !comp_err.is_empty() {
+            std.sys.Stdio.eprintln(comp_err)
+        }
+        assert comp_err == ""
+    }
+}

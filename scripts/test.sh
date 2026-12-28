@@ -49,6 +49,10 @@ else
   echo "test.sh: warning — color-lint not installed; skipping raw-color check" >&2
 fi
 
+if [ "$(uname -s)" = Darwin ] && ! xcrun -sdk macosx metal --version >/dev/null 2>&1; then
+  echo "test.sh: note — xcrun metal toolchain not installed; skipping spliced Metal shader compile gate" >&2
+fi
+
 # 3. Warm unit tests + lint gate (Blood 0.0.23 auto-syncs disk edits on check/test/build)
 if [ ! -d "$DB" ]; then
   "$BLOOD" --db "$DB" --store-branch "$BRANCH" load "$ROOT"
