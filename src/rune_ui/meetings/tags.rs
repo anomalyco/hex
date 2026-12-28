@@ -244,7 +244,11 @@ fn editor(ui: &Ui, p: Paint, meeting: &Meeting) -> El {
             .key("meeting-tag-field")
     });
     let done = small(tr("Done"), ButtonVariant::Neutral)
-        .on_press(|ui: &mut Ui| ui.meetings.tagging = None)
+        .on_press(|ui: &mut Ui| {
+            // Done keeps what is typed, as Return does, then closes.
+            submit(ui);
+            ui.meetings.tagging = None;
+        })
         .build(p.k)
         .key("meeting-tags-done");
     let typed = pane.tag_draft.text.trim();
