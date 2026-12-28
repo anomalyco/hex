@@ -183,9 +183,19 @@ priv fn himp_parse_hosts_array(val: std.json.Cursor, mut out: Vec<str>, mut reas
     }
 }
 
-/// Imports built-in Hex 3 transformations (`lowercase`, `spongebob-case`,
-/// `no-trailing-punctuation`). Custom script IDs are skipped and reported because
-/// `hex.config.ts` is not copied during import.
+/// True for a valid built-in or custom `hex.config.ts` transformation ID (`[a-zA-Z0-9._-]`,
+/// 1..=64 bytes, excluding the `none`/`off` sentinel values).
+priv fn himp_is_valid_transform_id(id: str) -> bool {
+    if id.len() == 0 || id.len() > 64 || id == "none" || id == "off" { return false }
+    for i in 0..id.len() {
+        if !scr_valid_id_char(id.byte(i)) { return false }
+    }
+    true
+}
+
+/// Imports built-in and valid custom `hex.config.ts` transformation IDs (Blood Hex reads the
+/// shared `~/.config/hex/hex.config.ts` directly and only executes custom transforms when the
+/// config is active, with its SHA-256 trust gate enforced). Invalid IDs are skipped and reported.
 priv fn himp_parse_transformations(val: std.json.Cursor, mut reasons: Vec<str>) -> str fails { std.json.Bad } {
     if !(val.kind()? is .Array) { return "" }
     let kept: Vec<str> = []
@@ -195,7 +205,7 @@ priv fn himp_parse_transformations(val: std.json.Cursor, mut reasons: Vec<str>) 
         let .Some(raw) = himp_as_str(elem) else { continue }
         let id = raw.trim()
         if id.len() == 0 { continue }
-        if is_builtin_transformation(id) {
+        if himp_is_valid_transform_id(id) {
             if !kept.contains(id) && kept.len() < SCRIPT_MAX_CHAIN { kept.push(id.clone()) }
         } else {
             himp_push_skipped(mut reasons, "transformation '${format_single_line(id, 48)}'")
@@ -624,10 +634,23 @@ priv fn himp_apply_modes_and_hotkeys(preview: HexImportPreview, mut db: bsqlite.
             }
             .None => default_dictation_modes()
         }
+        let modes_changed = false
         for nm in preview.modes {
-            let seen = for ex in cur {
-                if ex.id == nm.id || std.text.eq_fold(ex.name, nm.name) { break true }
-            } else { false }
+            let seen = false
+            for i in 0..cur.len() {
+                if cur[i].id == nm.id || std.text.eq_fold(cur[i].name, nm.name) {
+                    // Backfill a previously imported Hex 3 mode whose custom transforms were
+                    // skipped on an earlier beta (never touches user-created mode IDs).
+                    if cur[i].id == nm.id && (cur[i].transform.len() == 0 || cur[i].transform == "none")
+                        && nm.transform.len() > 0 && nm.transform != "none"
+                    {
+                        cur[i].transform = nm.transform.clone()
+                        modes_changed = true
+                    }
+                    seen = true
+                    break
+                }
+            }
             if seen { continue }
             if cur.len() >= dmd_max_modes {
                 himp_push_skipped(mut res.skipped, "mode '${nm.name}' (limit ${dmd_max_modes})")
@@ -635,8 +658,9 @@ priv fn himp_apply_modes_and_hotkeys(preview: HexImportPreview, mut db: bsqlite.
             }
             cur.push(nm.clone())
             res.modes_added += 1
+            modes_changed = true
         }
-        if res.modes_added > 0 {
+        if modes_changed {
             let enc = serialize_dictation_modes(cur.view_of())
             history_set_setting(mut db, "dictation_modes", enc)?
             res.merged_modes = parse_dictation_modes(enc)
@@ -680,7 +704,7 @@ priv fn himp_apply_modes_and_hotkeys(preview: HexImportPreview, mut db: bsqlite.
 }
 
 priv fn himp_sync_live_modes_and_hotkeys(mut app: LiveRuntime, preview: HexImportPreview, applied: HexImportApplied) {
-    if applied.modes_added > 0 {
+    if applied.merged_modes.len() > 0 {
         app.paste_picker.modes = []
         app.history.modes.modes = []
         for i in 0..applied.merged_modes.len() {
