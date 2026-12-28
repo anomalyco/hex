@@ -16,7 +16,31 @@ priv struct VocabEdit {
 }
 
 priv fn vocab_count(st: HistoryUiState) -> u64 {
-    if st.vocab_mode is .Snippets { st.snippets.len() } else if st.vocab_mode is .Terms { st.vocab_terms.len() } else { st.rules.len() }
+    if st.vocab_mode is .Snippets {
+        st.snippets.len()
+    } else if st.vocab_mode is .Terms {
+        st.vocab_terms.len()
+    } else {
+        st.rules.len() - vocab_managed_rule_count(st.rules.view_of(), st.vocab_terms.view_of())
+    }
+}
+
+/// Maps a stored `VocabEdit.index` (raw `st.rules` index in Replacements mode)
+/// back to its visible row index, or `.None` when out of range or managed by Terms.
+priv fn vocab_visible_row_of(st: HistoryUiState, raw_i: u64) -> Option<u64> {
+    if st.vocab_mode is .Snippets {
+        return if raw_i < st.snippets.len() { .Some(raw_i) } else { .None }
+    }
+    if st.vocab_mode is .Terms {
+        return if raw_i < st.vocab_terms.len() { .Some(raw_i) } else { .None }
+    }
+    if raw_i >= st.rules.len() { return .None }
+    if st.vocab_terms.is_empty() { return .Some(raw_i) }
+    let visible = vocab_visible_rule_indices(st.rules.view_of(), st.vocab_terms.view_of())
+    for vi in 0..visible.len() {
+        if visible[vi] == raw_i { return .Some(vi) }
+    }
+    .None
 }
 
 priv fn vocab_draft(st: HistoryUiState) -> VocabDraft {
@@ -66,12 +90,22 @@ pub fn HistoryUiState.leave_vocab_row(mut st: HistoryUiState) -> bool {
     true
 }
 
+/// Opens visible row `i` for inline editing. In Replacements mode, `VocabEdit.index`
+/// stores the mapped raw index in `st.rules` so edits stay exact around managed rules.
 pub fn HistoryUiState.edit_vocab_row(mut st: HistoryUiState, i: u64, field: VocabField) {
-    if i >= vocab_count(st) || !st.leave_vocab_row() { return }
     let snip = st.vocab_mode is .Snippets
     let terms = st.vocab_mode is .Terms
-    let spoken = if terms { st.vocab_terms[i].term.clone() } else if snip { st.snippets[i].trigger.clone() } else { st.rules[i].find.clone() }
-    let output = if terms { vocab_join_sounds_like(st.vocab_terms[i].sounds_like.view_of()) } else if snip { st.snippets[i].expansion.clone() } else { st.rules[i].replace.clone() }
+    let raw_i = if terms || snip {
+        if i >= vocab_count(st) { return }
+        i
+    } else {
+        let visible = vocab_visible_rule_indices(st.rules.view_of(), st.vocab_terms.view_of())
+        if i >= visible.len() { return }
+        visible[i]
+    }
+    if !st.leave_vocab_row() { return }
+    let spoken = if terms { st.vocab_terms[raw_i].term.clone() } else if snip { st.snippets[raw_i].trigger.clone() } else { st.rules[raw_i].find.clone() }
+    let output = if terms { vocab_join_sounds_like(st.vocab_terms[raw_i].sounds_like.view_of()) } else if snip { st.snippets[raw_i].expansion.clone() } else { st.rules[raw_i].replace.clone() }
     // Do not flatten a multiline expansion in a single-line editor.
     if spoken.contains("\n") || output.contains("\n") || spoken.contains("\r") || output.contains("\r") {
         st.vocab_warning("This entry has multiple lines. Edit it with the command line.")
@@ -81,7 +115,7 @@ pub fn HistoryUiState.edit_vocab_row(mut st: HistoryUiState, i: u64, field: Voca
     st.blur_fields()
     st.vocab_spoken.set(spoken)
     st.vocab_replace.set(output)
-    st.vocab_edit = .Some(VocabEdit { index: i, spoken, output, whole_word: terms || snip || st.rules[i].whole_word, draft })
+    st.vocab_edit = .Some(VocabEdit { index: raw_i, spoken, output, whole_word: terms || snip || st.rules[raw_i].whole_word, draft })
     st.status_note = ""
     st.focus_vocab(field)
     if field is .Spoken { st.vocab_spoken.select_all() } else { st.vocab_replace.select_all() }
@@ -90,13 +124,12 @@ pub fn HistoryUiState.edit_vocab_row(mut st: HistoryUiState, i: u64, field: Voca
 
 priv fn vocab_row_matches(st: HistoryUiState, edit: VocabEdit) -> bool {
     let i = edit.index
-    if i >= vocab_count(st) { return false }
     if st.vocab_mode is .Terms {
-        st.vocab_terms[i].term == edit.spoken && vocab_join_sounds_like(st.vocab_terms[i].sounds_like.view_of()) == edit.output
+        i < st.vocab_terms.len() && st.vocab_terms[i].term == edit.spoken && vocab_join_sounds_like(st.vocab_terms[i].sounds_like.view_of()) == edit.output
     } else if st.vocab_mode is .Snippets {
-        st.snippets[i].trigger == edit.spoken && st.snippets[i].expansion == edit.output
+        i < st.snippets.len() && st.snippets[i].trigger == edit.spoken && st.snippets[i].expansion == edit.output
     } else {
-        st.rules[i].find == edit.spoken && st.rules[i].replace == edit.output && st.rules[i].whole_word == edit.whole_word
+        i < st.rules.len() && st.rules[i].find == edit.spoken && st.rules[i].replace == edit.output && st.rules[i].whole_word == edit.whole_word
     }
 }
 
@@ -104,7 +137,8 @@ priv fn vocab_row_matches(st: HistoryUiState, edit: VocabEdit) -> bool {
 pub fn HistoryUiState.validate_vocab(mut st: HistoryUiState) -> bool {
     let key = st.vocab_spoken.value.trim().clone()
     let snip = st.vocab_mode is .Snippets
-    let skip = vocab_count(st)
+    let total = if snip { st.snippets.len() } else { st.rules.len() }
+    let skip = total
     if st.vocab_edit is .Some(edit) {
         if !vocab_row_matches(st, edit) {
             st.vocab_warning("This entry changed elsewhere. Cancel and reopen it.")
@@ -128,13 +162,24 @@ pub fn HistoryUiState.validate_vocab(mut st: HistoryUiState) -> bool {
         st.focus_vocab(.Spoken)
         return false
     }
-    for i in 0..vocab_count(st) {
+    for i in 0..total {
         if i == skip { continue }
         let used = if snip { strip_trailing_punct_lower(st.snippets[i].trigger) } else { std.text.lower(st.rules[i].find) }
         if used == norm {
             st.focus_vocab(.Spoken)
             st.vocab_spoken.select_all()
-            st.vocab_warning("That phrase is already in use. Edit the existing row or use another phrase.")
+            let managed = if !snip && !st.vocab_terms.is_empty() {
+                let reps = vocab_to_replacements(st.vocab_terms.view_of())
+                vocab_is_managed_replacement(st.rules[i], reps.view_of())
+            } else {
+                false
+            }
+            let msg = if managed {
+                "That phrase is already managed in Terms. Edit it there or use another phrase."
+            } else {
+                "That phrase is already in use. Edit the existing row or use another phrase."
+            }
+            st.vocab_warning(msg)
             return false
         }
     }
