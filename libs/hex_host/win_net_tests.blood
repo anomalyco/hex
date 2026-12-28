@@ -209,6 +209,11 @@ test "win_net: 64-lowercase-hex, GGUF magic, and constant-time SHA-256 digest ch
     assert !win_dl_has_gguf_magic("")
     assert !win_dl_has_gguf_magic("gguf\x03\x00\x00\x00")
     assert !win_dl_has_gguf_magic("GGML\x00\x00\x00\x00")
+    assert win_dl_has_model_magic("lmgg\x00\x00\x00\x00", "ggml-model-q5_0.bin")
+    assert win_dl_has_model_magic("lmgg", "KB-WHISPER.BIN")
+    assert !win_dl_has_model_magic("GGUF\x03\x00\x00\x00", "ggml-model-q5_0.bin")
+    assert !win_dl_has_model_magic("lmgg\x00\x00\x00\x00", "model.gguf")
+    assert win_dl_has_model_magic("GGUF\x03\x00\x00\x00", "model.gguf")
 }
 
 test "win_net: Content-Range, Range header, status parsing, and response classification" {

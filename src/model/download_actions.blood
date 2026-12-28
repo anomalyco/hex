@@ -16,7 +16,7 @@ priv fn stage_model_swap(path: str, mut swap: WarmModelPool, mut ls: LiveSetting
         hist_st.dirty = true
         return false
     }
-    let _ = host_asr_set_language(next, ls.model_lang)
+    let _ = host_asr_set_language(next, runtime_language_for_model(path, ls.model_lang))
     let meta = read_gguf_model_meta(path)
     let superseded = swap.begin_stage(next, path, ls.compute_device)
     swap.staging_family = model_family_from_meta(meta, path)
@@ -45,13 +45,16 @@ priv fn poll_model_swap(mut app: LiveRuntime, mut db: bsqlite.Database) needs { 
             let caps = host_asr_get_caps(asr)
             app.models.active_streams = caps.supports_streaming
             app.settings.asr_max_audio_ms = caps.max_audio_ms
-            let _ = host_asr_set_language(asr, app.settings.model_lang)
+            let _ = host_asr_set_language(asr, runtime_language_for_model(app.settings.model_path, app.settings.model_lang))
             if first_model && load_text_setting(mut db, "live_preview") is .None {
                 app.settings.live_preview = caps.supports_streaming
             }
             sync_live_preview_mode(mut app)
             save_setting_quiet(mut db, "model_path", app.settings.model_path)
             app.history.models = discover_models_in(app.settings.model_path, live_hex_models_dir(app.settings), app.settings.blood_hex_home)
+            if app.history.picker is .Language && !model_shows_language_picker(app.settings.model_path) {
+                app.history.picker = .Closed
+            }
             app.history.status_note = ""
             app.menu.last_refresh_ns = 0
             app.history.dirty = true
@@ -64,7 +67,7 @@ priv fn poll_model_swap(mut app: LiveRuntime, mut db: bsqlite.Database) needs { 
             let failed_gpu = app.models.begin_cpu_retry(cpu_h)
             if failed_gpu != 0 { host_asr_free(failed_gpu) }
             if cpu_h != 0 {
-                let _ = host_asr_set_language(cpu_h, app.settings.model_lang)
+                let _ = host_asr_set_language(cpu_h, runtime_language_for_model(app.models.staging_path, app.settings.model_lang))
                 app.history.status_note = "Retrying ${model_display_name(app.models.staging_path)} on CPU…"
             } else {
                 let _ = app.models.clear_staging()

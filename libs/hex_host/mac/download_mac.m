@@ -122,8 +122,17 @@ static void fsync_dir_path(const char *dir) {
     if (dfd >= 0) { (void)fsync(dfd); close(dfd); }
 }
 
+static bool name_is_legacy_bin(const char *name) {
+    if (!name) return false;
+    size_t n = strlen(name);
+    if (n < 4) return false;
+    const char *s = name + n - 4;
+    return s[0] == '.' && (s[1] == 'b' || s[1] == 'B') &&
+           (s[2] == 'i' || s[2] == 'I') && (s[3] == 'n' || s[3] == 'N');
+}
+
 static bool sha256_file_matches(const char *path, uint64_t expected_bytes, const char *expected_hex,
-                                uint64_t gen, bool check_gguf, char *err_buf, size_t err_cap) {
+                                uint64_t gen, const char *expected_magic, char *err_buf, size_t err_cap) {
     int fd = open(path, O_RDONLY | O_NOFOLLOW);
     if (fd < 0) { snprintf(err_buf, err_cap, "Could not open downloaded file"); return false; }
     struct stat st;
@@ -148,8 +157,12 @@ static bool sha256_file_matches(const char *path, uint64_t expected_bytes, const
         ssize_t n = read(fd, buf, chunk);
         if (n < 0) { if (errno == EINTR) continue; ok = false; snprintf(err_buf, err_cap, "Read error while verifying"); break; }
         if (n == 0) break;
-        if (seen == 0 && check_gguf && (n < 4 || memcmp(buf, "GGUF", 4) != 0)) {
-            ok = false; snprintf(err_buf, err_cap, "Downloaded file is not a valid GGUF model"); break;
+        if (seen == 0 && expected_magic && (n < 4 || memcmp(buf, expected_magic, 4) != 0)) {
+            ok = false;
+            snprintf(err_buf, err_cap, strcmp(expected_magic, "lmgg") == 0
+                     ? "Downloaded file is not a valid GGML model"
+                     : "Downloaded file is not a valid GGUF model");
+            break;
         }
         CC_SHA256_Update(&ctx, buf, (CC_LONG)n);
         seen += (uint64_t)n;
@@ -456,7 +469,8 @@ static bool already_installed(uint64_t kind, uint64_t gen, const char *dirCs, co
     struct stat dst;
     if (stat(destCs, &dst) == 0 && S_ISREG(dst.st_mode) && (uint64_t)dst.st_size == expectedBytes) {
         char vErr[256] = {0};
-        if (sha256_file_matches(destCs, expectedBytes, shaCs, gen, true, vErr, sizeof(vErr))) {
+        const char *magic = name_is_legacy_bin(destCs) ? "lmgg" : "GGUF";
+        if (sha256_file_matches(destCs, expectedBytes, shaCs, gen, magic, vErr, sizeof(vErr))) {
             (void)write_gguf_receipt(destCs, expectedBytes, shaCs);
             return true;
         }
@@ -520,7 +534,10 @@ static void run_download_job(uint64_t gen, uint64_t kind, NSString *urlStr, NSSt
         }
 
         dl_set_state(gen, HEX_DL_VERIFYING, 0, expectedBytes, NULL, true);
-        if (!sha256_file_matches(partialCs, expectedBytes, shaCs, gen, kind == HEX_DL_KIND_GGUF, err, sizeof(err))) {
+        const char *magic = (kind == HEX_DL_KIND_GGUF)
+            ? (name_is_legacy_bin(nameStr.UTF8String) ? "lmgg" : "GGUF")
+            : NULL;
+        if (!sha256_file_matches(partialCs, expectedBytes, shaCs, gen, magic, err, sizeof(err))) {
             bool c = dl_is_cancelled(gen);
             if (!c) unlink(partialCs);
             close(lockFd);

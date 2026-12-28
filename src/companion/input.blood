@@ -9,6 +9,7 @@ namespace hex
 priv enum GeneralPicker {
     Closed
     Model
+    Language
     Mic
     AutoSubmit
     Sfx
@@ -111,6 +112,7 @@ pub struct HistoryUiState {
     /// General: expanded inline picker, discovered models and inputs, the chosen input.
     priv picker: GeneralPicker = GeneralPicker.Closed
     priv models: Vec<InstalledModel> = []
+    priv model_lang: str = "auto"
     priv mics: Vec<AudioDevice> = []
     priv mic_uid: str = ""
     /// Vocabulary: active rules, snippets, mode, and add bar.
@@ -193,6 +195,7 @@ priv enum HistoryUiAction {
     /// A picker opened: rescan models and input devices.
     RefreshDevices
     SelectModel { path: str }
+    SetModelLang { lang: str }
     ModelDownload { act: ModelDownloadAction }
     UpdaterAction
     SelectMic { uid: str }

@@ -235,7 +235,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
             .Ok(_) => {
                 let ah = host_asr_load_async(model_path, ls.compute_device.use_gpu(), 0)
                 if ah == 0 { std.sys.Stdio.eprintln("error: failed to start ASR loader for ${model_path}: ${host_asr_last_error()}") }
-                else { let _ = host_asr_set_language(ah, ls.model_lang) }
+                else { let _ = host_asr_set_language(ah, runtime_language_for_model(model_path, ls.model_lang)) }
                 ah
             }
         }
@@ -293,6 +293,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
     app.capture.last_now_ms = host_epoch_ms().to_u64()
     drop_sweep_temp_files(dta_scratch_dir(app), app.capture.last_now_ms)
     init_blood_shot_editor(mut app.capture, env_or("BLOOD_HEX_BLOOD_SHOT_EDITOR", ""))
+    app.history.model_lang = app.settings.model_lang.clone()
     load_appearance(mut app.history, status, mut db)
     labs_sync_runtime(mut app)
     init_updater(mut app, mut db, db_path, host_now_ns())

@@ -148,7 +148,18 @@ priv fn win_dl_is_safe_leaf(name: str) -> bool {
 }
 
 priv fn win_dl_is_hex64(s: str) -> bool { s.len() == 64 && std.enc.is_lower_hex(s) }
+priv fn win_dl_ends_with_bin_ci(name: str) -> bool {
+    if name.len() < 4 || !name.is_char_boundary(name.len() - 4) { return false }
+    std.text.eq_ignore_ascii_case(name[(name.len() - 4)..name.len()], ".bin")
+}
 priv fn win_dl_has_gguf_magic(b: [u8]) -> bool { b.len() >= 4 && b[0] == 'G' && b[1] == 'G' && b[2] == 'U' && b[3] == 'F' }
+priv fn win_dl_has_model_magic(b: [u8], name: str) -> bool {
+    if win_dl_ends_with_bin_ci(name) {
+        b.len() >= 4 && b[0] == 'l' && b[1] == 'm' && b[2] == 'g' && b[3] == 'g'
+    } else {
+        win_dl_has_gguf_magic(b)
+    }
+}
 priv fn win_dl_is_retryable_status(c: u32) -> bool { c == 408u32 || c == 429u32 || (c >= 500u32 && c <= 599u32) }
 priv fn win_dl_digest_matches(digest: [u8], expected_hex: str) -> bool {
     digest.len() == 32 && win_dl_is_hex64(expected_hex) && std.crypto.ct_eq(std.enc.hex_str(digest), expected_hex)
@@ -451,7 +462,7 @@ priv fn win_dl_fetch_chunk(
     }
 }
 
-priv fn win_dl_verify_fd(fd: std.os.Fd, expected: u64, sha_hex: str, gen: u64) -> WinDlVerify needs { std.sys.Fs, std.sys.Clock, WinDlShim } {
+priv fn win_dl_verify_fd(fd: std.os.Fd, expected: u64, sha_hex: str, gen: u64, name: str) -> WinDlVerify needs { std.sys.Fs, std.sys.Clock, WinDlShim } {
     let .Ok(st) = try std.sys.Fs.stat_fd(fd) else { return .Fail { reason: "Downloaded path is not a regular file" } }
     if !(st.kind is .File) { return .Fail { reason: "Downloaded path is not a regular file" } }
     if expected > 0 && st.len != expected { return .Fail { reason: "Size mismatch (got ${st.len}, expected ${expected})" } }
@@ -464,7 +475,10 @@ priv fn win_dl_verify_fd(fd: std.os.Fd, expected: u64, sha_hex: str, gen: u64) -
         buf.clear()
         let .Ok(n) = try std.sys.Fs.read_at(fd, seen, WIN_DL_SHA_CHUNK, mut buf) else { return .Fail { reason: "Read error while verifying" } }
         if n == 0 { break }
-        if seen == 0 && !win_dl_has_gguf_magic(buf.view_of()) { return .Fail { reason: "Downloaded file is not a valid GGUF model" } }
+        if seen == 0 && !win_dl_has_model_magic(buf.view_of(), name) {
+            let reason = if win_dl_ends_with_bin_ci(name) { "Downloaded file is not a valid GGML model" } else { "Downloaded file is not a valid GGUF model" }
+            return .Fail { reason }
+        }
         hasher.update(buf.view_of())
         seen += n
         win_dl_set_state(gen, WIN_DL_VERIFYING, seen, total, "", false)
@@ -524,7 +538,7 @@ priv fn win_dl_fetch_and_verify(j: WinDlJob, part_p: str) -> (WinDlVerify, bool)
         if (try std.sys.Fs.sync(fd, .Stable)) is .Err { return (.Fail { reason: "Could not flush downloaded file" }, false) }
     }
     win_dl_set_state(j.gen, WIN_DL_VERIFYING, 0, total, "", true)
-    let vr = win_dl_verify_fd(fd, j.expected, j.sha, j.gen)
+    let vr = win_dl_verify_fd(fd, j.expected, j.sha, j.gen, j.name)
     let drop_part = vr is .Fail
     (vr, drop_part)
 }
@@ -547,7 +561,7 @@ priv fn win_dl_already_installed(j: WinDlJob, dest_p: str) -> Option<WinDlVerify
     if !(st.kind is .File) || st.len != j.expected { return .None }
     let .Ok(fd) = try std.sys.Fs.open(dest_p, .ReadNonBlockNoFollow) else { return .None }
     defer std.sys.Fs.close_quiet(move fd)
-    let vr = win_dl_verify_fd(fd, j.expected, j.sha, j.gen)
+    let vr = win_dl_verify_fd(fd, j.expected, j.sha, j.gen, j.name)
     if vr is .Ok || vr is .Cancelled { .Some(vr) } else { .None }
 }
 

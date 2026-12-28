@@ -1,0 +1,268 @@
+/// Unit tests for the 22-model pinned speech catalog, legacy GGML `.bin` validation and discovery,
+/// runtime language hint translation, and the General Settings inline Language picker.
+namespace hex
+
+priv fn at_is_lower_hex(s: str, want_len: u64) -> bool {
+    if s.len() != want_len { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        let ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn at_choices_has(choices: [(str, str)], code: str) -> bool {
+    for pair in choices {
+        if pair.0 == code { return true }
+    }
+    false
+}
+
+priv fn at_write_bytes_padded(path: str, head: [u8], total_len: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .CreateNew)?
+    defer std.sys.close_quiet(move fd)
+    let _ = std.sys.Fs.write_at(fd, 0, head)?
+    if total_len > head.len() {
+        std.sys.Fs.truncate(fd, total_len)?
+    }
+}
+
+test "speech catalog pins all 22 unique models plus Smart Cleanup at slot 22" {
+    assert MODEL_ONBOARDING_CATALOG_COUNT == 2
+    assert MODEL_SPEECH_CATALOG_COUNT == 22
+    assert MODEL_SLOT_CLEANUP == 22
+
+    let seen: Vec<str> = []
+    for slot in 0..MODEL_SPEECH_CATALOG_COUNT {
+        let .Some(m) = core_download_model(slot) else {
+            assert false
+            return
+        }
+        assert m.slot == slot
+        assert m.kind == DL_KIND_GGUF
+        assert m.display_name.len() > 0
+        assert m.size_label == format_model_size(model_size_mb(m.bytes))
+        assert m.filename.len() > 0
+        assert m.hf_repo.len() > 0
+        assert at_is_lower_hex(m.hf_rev, 40)
+        assert at_is_lower_hex(m.sha256, 64)
+        assert m.bytes > 0
+        assert m.lang_badge.len() > 0
+        let low = std.text.lower(m.filename)
+        assert !seen.contains(low)
+        seen.push(low)
+        assert catalog_model_by_filename("/models/${m.filename}") is .Some
+    }
+
+    let .Some(cl) = core_download_model(MODEL_SLOT_CLEANUP) else {
+        assert false
+        return
+    }
+    assert cl.kind == DL_KIND_CLEANUP_ZIP
+    assert cl.filename == "HexCleanupTagger-3-macos.zip"
+    assert core_download_model(23) is .None
+
+    // KB-Whisper Medium downloads ggml-model-q5_0.bin and stores it as kb-whisper-medium-q5_0.bin.
+    let .Some(kb) = core_download_model(21) else {
+        assert false
+        return
+    }
+    assert kb.display_name == "KB-Whisper Medium"
+    assert kb.filename == "kb-whisper-medium-q5_0.bin"
+    assert kb.remote_filename == "ggml-model-q5_0.bin"
+    assert core_model_download_url(kb, "").ends_with("/resolve/0abe10b9d7f75d0902656e5c06c5c4d549604dc5/ggml-model-q5_0.bin")
+
+    assert is_catalog_legacy_bin("ggml-model-q5_0.bin")
+    assert is_catalog_legacy_bin("KB-WHISPER-MEDIUM-Q5_0.BIN")
+    assert !is_catalog_legacy_bin("tokenizer.bin")
+    assert !is_catalog_legacy_bin("foo.gguf")
+    assert model_is_english_only("underdog-bark-3.0-pro-Q8_0.gguf")
+    assert model_is_english_only("underdog_bark_3_clean.gguf")
+}
+
+test "legacy GGML .bin validation, discovery, display names, and family classification" {
+    assert model_family_from_name("ggml-model-q5_0.bin") == .Whisper
+    assert model_family_from_name("kb-whisper-medium-q5_0.bin") == .Whisper
+    assert model_file_stem("kb-whisper-medium-q5_0.bin") == "kb-whisper-medium-q5_0"
+    assert model_display_name_from_meta(GgufModelMeta {}, "ggml-model-q5_0.bin") == "NB-Whisper Medium"
+    assert model_display_name_from_meta(GgufModelMeta {}, "kb-whisper-medium-q5_0.bin") == "KB-Whisper Medium"
+    assert model_display_name_from_meta(GgufModelMeta {}, "whisper-large-v3-turbo-Q8_0.gguf") == "Whisper large-v3-turbo"
+
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-ggml-bin-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+
+        let ok_bin = path_join(dir, "ggml-model-q5_0.bin")
+        let gguf_in_bin = path_join(dir, "wrong-gguf.bin")
+        let nope_bin = path_join(dir, "nope.bin")
+        let short_bin = path_join(dir, "short.bin")
+        let lmgg_in_gguf = path_join(dir, "wrong.gguf")
+
+        at_write_bytes_padded(ok_bin, "lmgg", 32)?
+        at_write_bytes_padded(gguf_in_bin, "GGUF", 32)?
+        at_write_bytes_padded(nope_bin, "NOPE", 32)?
+        at_write_bytes_padded(short_bin, "lmgg", 12)?
+        at_write_bytes_padded(lmgg_in_gguf, "lmgg", 32)?
+
+        assert validate_gguf_model_file(ok_bin) == .Ok("ggml whisper (legacy .bin)")
+        assert validate_gguf_model_file(gguf_in_bin) == .Err("not a legacy GGML Whisper model (invalid magic bytes)")
+        assert validate_gguf_model_file(nope_bin) == .Err("not a legacy GGML Whisper model (invalid magic bytes)")
+        assert validate_gguf_model_file(short_bin) is .Err
+        assert validate_gguf_model_file(lmgg_in_gguf) is .Err
+
+        // Scanner picks up pinned legacy .bin files meeting MODEL_MIN_BYTES and skips tokenizer.bin.
+        let sdir = path_join(dir, "scan")
+        std.sys.Fs.make_dir_all(sdir)?
+        at_write_bytes_padded(path_join(sdir, "ggml-model-q5_0.bin"), "lmgg", 1_048_576)?
+        at_write_bytes_padded(path_join(sdir, "kb-whisper-medium-q5_0.bin"), "lmgg", 1_048_576)?
+        at_write_bytes_padded(path_join(sdir, "tokenizer.bin"), "lmgg", 1_048_576)?
+        let scanned: Vec<ScannedModel> = []
+        scan_gguf_models_in_dir(sdir, mut scanned)
+        assert scanned.len() == 2
+        let saw_nb = false
+        let saw_kb = false
+        for s in scanned {
+            assert s.family == .Whisper
+            if s.filename == "ggml-model-q5_0.bin" {
+                assert s.display_name == "NB-Whisper Medium"
+                saw_nb = true
+            } else if s.filename == "kb-whisper-medium-q5_0.bin" {
+                assert s.display_name == "KB-Whisper Medium"
+                saw_kb = true
+            }
+        }
+        assert saw_nb && saw_kb
+    }
+}
+
+test "runtime_language_for_model translates locales, fixed hints, code-switching, and unsupported codes" {
+    assert hex_languages().len() == 46
+    assert language_display_name("") == "Auto"
+    assert language_display_name("auto") == "Auto"
+    assert language_display_name("tr") == "Turkish"
+    assert language_display_name("zz") == "zz"
+
+    // Turkish across multilingual models.
+    assert runtime_language_for_model("whisper-large-v3-turbo-Q8_0.gguf", "tr") == "tr"
+    assert runtime_language_for_model("Qwen3-ASR-1.7B-Q8_0.gguf", "tr") == "tr"
+    assert runtime_language_for_model("nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf", "tr") == "tr-TR"
+    assert runtime_language_for_model("nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf", "tr-tr") == "tr-TR"
+    assert runtime_language_for_model("nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf", "he") == "auto"
+    assert runtime_language_for_model("cohere-transcribe-2.0-Q8_0.gguf", "tr") == "auto"
+    assert runtime_language_for_model("parakeet-tdt-0.6b-v3-Q8_0.gguf", "tr") == "auto"
+
+    // Whisper aliases and Qwen3-ASR Mandarin-English code-switching.
+    assert runtime_language_for_model("whisper-large-v3-turbo-Q8_0.gguf", "fil") == "tl"
+    assert runtime_language_for_model("whisper-large-v3-turbo-Q8_0.gguf", "nb") == "no"
+    assert runtime_language_for_model("Qwen3-ASR-1.7B-Q8_0.gguf", "zh") == "auto"
+    assert runtime_language_for_model("Qwen3-ASR-0.6B-Q8_0.gguf", "zh") == "auto"
+    assert runtime_language_for_model("Qwen3-ASR-1.7B-Q8_0.gguf", "yue") == "yue"
+
+    // Fixed single-language models override auto and other selections.
+    assert runtime_language_for_model("ivrit-whisper-large-v3-turbo-Q8_0.gguf", "auto") == "he"
+    assert runtime_language_for_model("QwenCleo-ASR-1.7B-Q8_0.gguf", "auto") == "ar"
+    assert runtime_language_for_model("ggml-model-q5_0.bin", "auto") == "no"
+    assert runtime_language_for_model("kb-whisper-medium-q5_0.bin", "auto") == "sv"
+
+    // Cohere Transcribe v1 requires an explicit hint (defaults to English).
+    assert runtime_language_for_model("cohere-transcribe-03-2026-Q8_0.gguf", "auto") == "en"
+    assert runtime_language_for_model("cohere-transcribe-03-2026-Q8_0.gguf", "tr") == "en"
+    assert runtime_language_for_model("cohere-transcribe-03-2026-Q8_0.gguf", "fr") == "fr"
+
+    // Custom/imported model passes through normalized code.
+    assert runtime_language_for_model("my-custom-whisper.gguf", "") == "auto"
+    assert runtime_language_for_model("my-custom-whisper.gguf", " TR ") == "tr"
+}
+
+test "model_language_choices, onboarding cap, and General Settings Language picker" {
+    assert !model_shows_language_picker("")
+    assert !model_shows_language_picker("parakeet-unified-en-0.6b-Q8_0.gguf")
+    assert !model_shows_language_picker("parakeet-tdt-0.6b-v3-Q8_0.gguf")
+    assert !model_shows_language_picker("gigaam-v3-e2e-rnnt-Q8_0.gguf")
+    assert !model_shows_language_picker("ivrit-whisper-large-v3-turbo-Q8_0.gguf")
+    assert !model_shows_language_picker("ggml-model-q5_0.bin")
+    assert !model_shows_language_picker("kb-whisper-medium-q5_0.bin")
+    assert !model_shows_language_picker("granite-speech-5.0-470m-turboctc-multilingual-Q8_0.gguf")
+    assert !model_shows_language_picker("underdog-bark-3.0-pro-Q8_0.gguf")
+
+    assert model_shows_language_picker("whisper-large-v3-turbo-Q8_0.gguf")
+    assert model_shows_language_picker("Qwen3-ASR-0.6B-Q8_0.gguf")
+    assert model_shows_language_picker("Qwen3-ASR-1.7B-Q8_0.gguf")
+    assert model_shows_language_picker("nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf")
+    assert model_shows_language_picker("cohere-transcribe-2.0-Q8_0.gguf")
+    assert model_shows_language_picker("cohere-transcribe-03-2026-Q8_0.gguf")
+    assert model_shows_language_picker("koasr-nano-450m-v5.1.3-Q8_0.gguf")
+
+    let wh_c = model_language_choices("whisper-large-v3-turbo-Q8_0.gguf")
+    assert wh_c.len() == 46 && wh_c[0].0 == "auto" && wh_c[1].0 == "ar"
+    assert at_choices_has(wh_c.view_of(), "tr")
+    assert at_choices_has(model_language_choices("Qwen3-ASR-0.6B-Q8_0.gguf").view_of(), "tr")
+    assert at_choices_has(model_language_choices("Qwen3-ASR-1.7B-Q8_0.gguf").view_of(), "tr")
+    assert at_choices_has(model_language_choices("nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf").view_of(), "tr")
+    assert !at_choices_has(model_language_choices("cohere-transcribe-2.0-Q8_0.gguf").view_of(), "tr")
+    assert !at_choices_has(model_language_choices("cohere-transcribe-03-2026-Q8_0.gguf").view_of(), "auto")
+
+    // Onboarding keeps 2 cards when empty, plus 1 extra already-installed model.
+    let empty: Vec<InstalledModel> = []
+    assert onboarding_model_options(empty.view_of()).len() == 2
+    let wh_m = InstalledModel {
+        path: "/m/whisper-large-v3-turbo-Q8_0.gguf",
+        filename: "whisper-large-v3-turbo-Q8_0.gguf",
+        display_name: "Whisper large-v3-turbo",
+        size_mb: 845,
+        active: true,
+    }
+    let with_wh: Vec<InstalledModel> = [wh_m.clone()]
+    assert onboarding_model_options(with_wh.view_of()).len() == 3
+
+    // Hidden with zero layout shift when Parakeet 0.6B is active.
+    let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.cmd_shift())
+    let st = HistoryUiState.new()
+    st.models = [InstalledModel {
+        path: "/m/parakeet-unified-en-0.6b-Q8_0.gguf",
+        filename: "parakeet-unified-en-0.6b-Q8_0.gguf",
+        display_name: "Parakeet 0.6B",
+        size_mb: 697,
+        active: true,
+    }]
+    let lp = general_layout(st.width, snap, general_open_target(st))
+    assert lp.lang_row.h == 0.0 && lp.lang_list.h == 0.0
+    assert lp.mic_row.y == lp.model_list.y + lp.model_list.h
+
+    // Visible and clickable when Whisper is active; clicking Turkish emits SetModelLang { lang: "tr" }.
+    st.models = [wh_m]
+    st.height = 2400.0
+    let lw0 = general_layout(st.width, snap, general_open_target(st))
+    assert lw0.lang_row.h == DS_ROW_H
+    assert general_click(mut st, snap, lw0.lang_row.x + 40.0, lw0.lang_row.y + 10.0) == .RefreshDevices
+    assert st.picker == GeneralPicker.Language
+    let lw1 = general_layout(st.width, snap, general_open_target(st))
+    assert lw1.lang_list.h > 0.0 && lw1.mic_row.y > lw0.mic_row.y
+    let tr_idx: Option<u64> = .None
+    for i in 0..wh_c.len() {
+        if wh_c[i].0 == "tr" { tr_idx = .Some(i) }
+    }
+    let .Some(ti) = tr_idx else {
+        assert false
+        return
+    }
+    let tr_r = picker_row_rect(lw1.lang_list, ti)
+    assert language_picker_click(mut st, lw1.lang_list, lw1.lang_list.x - 10.0, tr_r.y + 10.0) is .None
+    assert general_click(mut st, snap, tr_r.x + 40.0, tr_r.y + 10.0) == .SetModelLang { lang: "tr" }
+    assert st.picker == GeneralPicker.Closed
+
+    // Smoke-render the Language row + expanded list and verify download row columns never overlap.
+    st.model_lang = "tr"
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+    draw_language_row(mut fb, mut tb, st, lw1.lang_row, 1.0, ui.Rect.new(0.0, 0.0, st.width, st.height), Palette.dark())
+    draw_language_picker_list(mut fb, mut tb, lw1.lang_list, ui.Rect.new(0.0, 0.0, st.width, 600.0), st, Pointer {}, Palette.dark())
+    assert (std.text.from_utf8(tb) ?? "").contains("Turkish")
+
+    let dr = ui.Rect.new(0.0, 0.0, 480.0, DS_PICKER_ROW_H)
+    let (nx, nw, bx, bw, dx, dw) = model_picker_download_cols(dr, "Hebrew", "Download · 845 MB")
+    assert bw > 0.0 && nx + nw + DS_SPACE_2 <= bx + 0.01 && bx + bw + DS_SPACE_2 <= dx + 0.01
+    assert dx + dw <= dr.x + dr.w - DS_ROW_PX + 0.01
+}

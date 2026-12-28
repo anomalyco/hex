@@ -1,0 +1,406 @@
+/// Speech language catalog, per-model language-set filtering, runtime hint translation
+/// (including Nemotron 3.5 locales, Qwen3-ASR Mandarin code-switching, Whisper aliases, and
+/// fixed-language fine-tunes), and the General Settings inline Language picker UI.
+/// Zero `hex_host` imports.
+namespace hex
+
+/// All 46 languages Hex lists in catalog order (`auto` first).
+priv fn hex_languages() -> [(str, str); 46] {
+    [
+        ("auto", "Auto"),
+        ("en", "English"),
+        ("zh", "Mandarin Chinese"),
+        ("yue", "Cantonese"),
+        ("ja", "Japanese"),
+        ("ko", "Korean"),
+        ("es", "Spanish"),
+        ("fr", "French"),
+        ("de", "German"),
+        ("pt", "Portuguese"),
+        ("it", "Italian"),
+        ("ar", "Arabic"),
+        ("hi", "Hindi"),
+        ("bn", "Bangla"),
+        ("vi", "Vietnamese"),
+        ("ru", "Russian"),
+        ("uk", "Ukrainian"),
+        ("nl", "Dutch"),
+        ("pl", "Polish"),
+        ("tr", "Turkish"),
+        ("sv", "Swedish"),
+        ("da", "Danish"),
+        ("no", "Norwegian"),
+        ("fi", "Finnish"),
+        ("cs", "Czech"),
+        ("el", "Greek"),
+        ("ro", "Romanian"),
+        ("hu", "Hungarian"),
+        ("id", "Indonesian"),
+        ("ms", "Malay"),
+        ("th", "Thai"),
+        ("fa", "Persian"),
+        ("he", "Hebrew"),
+        ("bg", "Bulgarian"),
+        ("hr", "Croatian"),
+        ("et", "Estonian"),
+        ("lv", "Latvian"),
+        ("lt", "Lithuanian"),
+        ("mt", "Maltese"),
+        ("sk", "Slovak"),
+        ("sl", "Slovenian"),
+        ("mk", "Macedonian"),
+        ("fil", "Filipino"),
+        ("km", "Khmer"),
+        ("az", "Azerbaijani"),
+        ("ca", "Catalan"),
+    ]
+}
+
+/// The 45 non-`auto` languages pre-sorted alphabetically by English display name
+/// (matching Hex 3's menu order).
+priv fn hex_languages_sorted() -> [(str, str); 45] {
+    [
+        ("ar", "Arabic"),
+        ("az", "Azerbaijani"),
+        ("bn", "Bangla"),
+        ("bg", "Bulgarian"),
+        ("yue", "Cantonese"),
+        ("ca", "Catalan"),
+        ("hr", "Croatian"),
+        ("cs", "Czech"),
+        ("da", "Danish"),
+        ("nl", "Dutch"),
+        ("en", "English"),
+        ("et", "Estonian"),
+        ("fil", "Filipino"),
+        ("fi", "Finnish"),
+        ("fr", "French"),
+        ("de", "German"),
+        ("el", "Greek"),
+        ("he", "Hebrew"),
+        ("hi", "Hindi"),
+        ("hu", "Hungarian"),
+        ("id", "Indonesian"),
+        ("it", "Italian"),
+        ("ja", "Japanese"),
+        ("km", "Khmer"),
+        ("ko", "Korean"),
+        ("lv", "Latvian"),
+        ("lt", "Lithuanian"),
+        ("mk", "Macedonian"),
+        ("ms", "Malay"),
+        ("mt", "Maltese"),
+        ("zh", "Mandarin Chinese"),
+        ("no", "Norwegian"),
+        ("fa", "Persian"),
+        ("pl", "Polish"),
+        ("pt", "Portuguese"),
+        ("ro", "Romanian"),
+        ("ru", "Russian"),
+        ("sk", "Slovak"),
+        ("sl", "Slovenian"),
+        ("es", "Spanish"),
+        ("sv", "Swedish"),
+        ("th", "Thai"),
+        ("tr", "Turkish"),
+        ("uk", "Ukrainian"),
+        ("vi", "Vietnamese"),
+    ]
+}
+
+/// Returns the English display name for an ISO language code (`"Auto"` for `""`/`"auto"`),
+/// falling back to `code` when unlisted.
+priv fn language_display_name(code: str) -> str {
+    let trimmed = code.trim()
+    if trimmed.len() == 0 { return "Auto" }
+    let low = std.text.lower(trimmed)
+    if low == "auto" { return "Auto" }
+    for pair in hex_languages() {
+        if pair.0 == low { return pair.1.clone() }
+    }
+    trimmed.clone()
+}
+
+/// Maps a lowercase ISO code to Nemotron 3.5 ASR's prompt locale (27 supported languages).
+priv fn nemotron_3_5_locale(low_code: str) -> Option<str> {
+    match low_code {
+        "en" => .Some("en-US")
+        "es" => .Some("es-ES")
+        "fr" => .Some("fr-FR")
+        "de" => .Some("de-DE")
+        "it" => .Some("it-IT")
+        "pt" => .Some("pt-BR")
+        "nl" => .Some("nl-NL")
+        "tr" => .Some("tr-TR")
+        "ru" => .Some("ru-RU")
+        "uk" => .Some("uk-UA")
+        "pl" => .Some("pl-PL")
+        "cs" => .Some("cs-CZ")
+        "sk" => .Some("sk-SK")
+        "bg" => .Some("bg-BG")
+        "hr" => .Some("hr-HR")
+        "ro" => .Some("ro-RO")
+        "hu" => .Some("hu-HU")
+        "sv" => .Some("sv-SE")
+        "da" => .Some("da-DK")
+        "fi" => .Some("fi-FI")
+        "et" => .Some("et-EE")
+        "ar" => .Some("ar-AR")
+        "hi" => .Some("hi-IN")
+        "ja" => .Some("ja-JP")
+        "ko" => .Some("ko-KR")
+        "zh" => .Some("zh-CN")
+        "vi" => .Some("vi-VN")
+        _ => .None
+    }
+}
+
+/// Canonicalizes an already-locale-shaped lowercase Nemotron 3.5 tag (e.g. `"tr-tr"` -> `"tr-TR"`).
+priv fn nemotron_3_5_canonical_locale(low_locale: str) -> Option<str> {
+    match low_locale {
+        "en-us" => .Some("en-US")
+        "es-es" => .Some("es-ES")
+        "fr-fr" => .Some("fr-FR")
+        "de-de" => .Some("de-DE")
+        "it-it" => .Some("it-IT")
+        "pt-br" => .Some("pt-BR")
+        "nl-nl" => .Some("nl-NL")
+        "tr-tr" => .Some("tr-TR")
+        "ru-ru" => .Some("ru-RU")
+        "uk-ua" => .Some("uk-UA")
+        "pl-pl" => .Some("pl-PL")
+        "cs-cz" => .Some("cs-CZ")
+        "sk-sk" => .Some("sk-SK")
+        "bg-bg" => .Some("bg-BG")
+        "hr-hr" => .Some("hr-HR")
+        "ro-ro" => .Some("ro-RO")
+        "hu-hu" => .Some("hu-HU")
+        "sv-se" => .Some("sv-SE")
+        "da-dk" => .Some("da-DK")
+        "fi-fi" => .Some("fi-FI")
+        "et-ee" => .Some("et-EE")
+        "ar-ar" => .Some("ar-AR")
+        "hi-in" => .Some("hi-IN")
+        "ja-jp" => .Some("ja-JP")
+        "ko-kr" => .Some("ko-KR")
+        "zh-cn" => .Some("zh-CN")
+        "vi-vn" => .Some("vi-VN")
+        _ => .None
+    }
+}
+
+/// True when `set` covers lowercase ISO language `code` (excluding `"auto"`).
+priv fn model_lang_set_contains(set: ModelLangSet, code: str) -> bool {
+    match set {
+        .All => code.len() > 0 && code != "auto"
+        .English => code == "en"
+        .Russian => code == "ru"
+        .Hebrew => code == "he"
+        .Arabic => code == "ar"
+        .Norwegian => code == "no"
+        .Swedish => code == "sv"
+        .Granite5 => match code {
+            "en" | "fr" | "de" | "es" | "pt" | "it" | "ja" => true
+            _ => false
+        }
+        .KoAsrNano => match code {
+            "ko" | "en" | "ja" | "zh" | "de" | "fr" => true
+            _ => false
+        }
+        .Cohere => match code {
+            "en" | "fr" | "de" | "es" | "it" | "pt" | "nl" | "pl" | "el" | "ar" | "ja" | "zh" | "vi" | "ko" => true
+            _ => false
+        }
+        .ParakeetV3 => match code {
+            "bg" | "hr" | "cs" | "da" | "nl" | "en" | "et" | "fi" | "fr" | "de" | "el" | "hu" | "it"
+            | "lv" | "lt" | "mt" | "pl" | "pt" | "ro" | "ru" | "sk" | "sl" | "es" | "sv" | "uk" => true
+            _ => false
+        }
+        .Qwen => match code {
+            "zh" | "en" | "yue" | "ar" | "de" | "fr" | "es" | "pt" | "id" | "it" | "ko" | "ru" | "th"
+            | "vi" | "ja" | "tr" | "hi" | "ms" | "nl" | "sv" | "da" | "fi" | "pl" | "cs" | "fil" | "fa"
+            | "el" | "ro" | "hu" | "mk" => true
+            _ => false
+        }
+        .Nemotron35 => nemotron_3_5_locale(code) is .Some
+    }
+}
+
+/// Returns the single non-English language code for monolingual non-English catalog models
+/// (e.g. GigaAM v3 -> `"ru"`, ivrit.ai -> `"he"`), or `""` otherwise.
+priv fn model_single_non_english_lang(model_path_or_name: str) -> str {
+    if catalog_model_by_filename(model_path_or_name) is .Some(m) {
+        if m.fixed_lang.len() > 0 { return m.fixed_lang.clone() }
+        if m.lang_set is .Russian { return "ru" }
+    }
+    ""
+}
+
+/// Returns the selectable `(code, display_name)` options for `model_path_or_name`,
+/// with `("auto", "Auto")` first when language detection is supported, then sorted by name.
+priv fn model_language_choices(model_path_or_name: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    if catalog_model_by_filename(model_path_or_name) is .Some(m) {
+        if !m.accepts_language_hint { return out }
+        if m.supports_language_detection {
+            out.push(("auto", "Auto"))
+        }
+        for pair in hex_languages_sorted() {
+            if model_lang_set_contains(m.lang_set, pair.0) {
+                out.push((pair.0.clone(), pair.1.clone()))
+            }
+        }
+        return out
+    }
+    if model_is_english_only(model_path_or_name) {
+        out.push(("en", "English"))
+        return out
+    }
+    out.push(("auto", "Auto"))
+    for pair in hex_languages_sorted() {
+        out.push((pair.0.clone(), pair.1.clone()))
+    }
+    out
+}
+
+/// True when the General Settings Language picker should be shown for `model_path_or_name`.
+priv fn model_shows_language_picker(model_path_or_name: str) -> bool {
+    model_path_or_name.len() > 0 && model_language_choices(model_path_or_name).len() > 1
+}
+
+/// Returns the filename of the currently active installed model, or `""` if none.
+priv fn active_model_filename(models: [InstalledModel]) -> str {
+    for m in models {
+        if m.active { return m.filename.clone() }
+    }
+    ""
+}
+
+/// Returns `(show_lang, n_langs)` for the General pane layout from the active installed model.
+priv fn general_lang_open_info(models: [InstalledModel]) -> (bool, u64) {
+    let file = active_model_filename(models)
+    if file.len() == 0 { return (false, 0) }
+    let n = model_language_choices(file).len()
+    if n > 1 { (true, n) } else { (false, 0) }
+}
+
+/// Resolves the ISO code displayed as selected in the Language picker for `model_path_or_name`
+/// (without applying runtime-only locale/code-switching rewrites).
+priv fn effective_picker_language(model_path_or_name: str, model_lang: str) -> str {
+    let is_auto = lang_is_auto_or_empty(model_lang)
+    let low = if is_auto { "auto" } else { std.text.lower(model_lang.trim()) }
+    if catalog_model_by_filename(model_path_or_name) is .Some(m) {
+        if m.fixed_lang.len() > 0 { return m.fixed_lang.clone() }
+        if is_auto {
+            return if m.supports_language_detection { "auto" } else { "en" }
+        }
+        if !model_lang_set_contains(m.lang_set, low) {
+            return if m.supports_language_detection { "auto" } else { "en" }
+        }
+    }
+    low
+}
+
+/// Translates the user's saved `model_lang` into the runtime hint sent to `host_asr_set_language`
+/// (`"auto"` clears the hint inside `hex_asr.normalize_language`).
+priv fn runtime_language_for_model(model_path_or_name: str, model_lang: str) -> str {
+    if catalog_model_by_filename(model_path_or_name) is .Some(m) {
+        if !m.accepts_language_hint { return "auto" }
+        if m.fixed_lang.len() > 0 { return m.fixed_lang.clone() }
+        if lang_is_auto_or_empty(model_lang) {
+            return if m.supports_language_detection { "auto" } else { "en" }
+        }
+        let low = std.text.lower(model_lang.trim())
+        // Omit forced Chinese hint on Qwen3-ASR to preserve Mandarin-English code-switching.
+        if low == "zh" && model_family_from_name(m.filename) is .Qwen3 {
+            return "auto"
+        }
+        if m.lang_set is .Nemotron35 {
+            if nemotron_3_5_locale(low) is .Some(loc) { return loc }
+            if nemotron_3_5_canonical_locale(low) is .Some(loc) { return loc }
+            if low.contains("-") { return low }
+        }
+        if !model_lang_set_contains(m.lang_set, low) {
+            return if m.supports_language_detection { "auto" } else { "en" }
+        }
+        if m.lang_set is .All && model_family_from_name(m.filename) is .Whisper {
+            if low == "fil" { return "tl" }
+            if low == "nb" { return "no" }
+        }
+        return low
+    }
+    if lang_is_auto_or_empty(model_lang) { "auto" } else { std.text.lower(model_lang.trim()) }
+}
+
+/// Draws the General Settings `Language` disclosure row below `Speech model`.
+priv fn draw_language_row(
+    mut fb: ui.engine.FrameBuffers,
+    mut tb: Vec<u8>,
+    st: HistoryUiState,
+    row: ui.Rect,
+    open: f32,
+    clip: ui.Rect,
+    pal: Palette,
+) {
+    if row.h < 0.5 { return }
+    draw_row_icon_text(mut fb, mut tb, row, 160.0, clip, "globe", "Language", "", pal)
+    let end = draw_disclosure(mut fb, mut tb, row, open, clip, pal)
+    let act_file = active_model_filename(st.models.view_of())
+    let label = language_display_name(effective_picker_language(act_file, st.model_lang))
+    let cy = row.y + row.h * 0.5
+    push_text(mut fb, mut tb, text_line(row.x + 160.0, cy, end - row.x - 160.0, DS_FONT_BODY), clip, label, DS_FONT_BODY, ui.FACE_MEDIUM, TEXT_ALIGN_RIGHT, pal.label_primary)
+}
+
+/// Draws the expanded inline Language picker list, skipping rows outside `clip`.
+priv fn draw_language_picker_list(
+    mut fb: ui.engine.FrameBuffers,
+    mut tb: Vec<u8>,
+    list: ui.Rect,
+    page: ui.Rect,
+    st: HistoryUiState,
+    ptr: Pointer,
+    pal: Palette,
+) {
+    if list.h < 0.5 { return }
+    let act_file = active_model_filename(st.models.view_of())
+    let choices = model_language_choices(act_file)
+    if choices.len() <= 1 { return }
+    let selected = effective_picker_language(act_file, st.model_lang)
+    let clip = rect_intersect(ui.Rect.new(list.x + 1.0, list.y, list.w - 2.0, list.h), page)
+    fill_rect(mut fb, clip, clip, 0.0, pal.picker_well)
+    for i in 0..choices.len() {
+        let r = picker_row_rect(list, i)
+        if r.y + r.h < clip.y || r.y > clip.y + clip.h { continue }
+        let fx = if rect_contains(clip, ptr.hover_x, ptr.hover_y) { ptr.on(r) } else { Interact.Idle }
+        draw_hover_pill(mut fb, r, clip, DS_R_BADGE, fx, pal)
+        let cy = r.y + r.h * 0.5
+        let x = r.x + DS_ROW_PX
+        let code = choices[i].0
+        let name = choices[i].1
+        let is_act = code == selected
+        if is_act {
+            push_symbol(mut fb, mut tb, ui.Rect.new(x + 1.0, cy - 6.5, 13.0, 13.0), clip, "checkmark", DS_FONT_SUB, ICON_WEIGHT_MEDIUM, pal.accent)
+        }
+        let face = if is_act { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }
+        push_text(mut fb, mut tb, text_line(x + DS_ROW_ICON_W, cy, r.w * 0.68, DS_FONT_BODY), clip, name, DS_FONT_BODY, face, TEXT_ALIGN_LEFT, pal.label_primary)
+        if code != "auto" {
+            push_text(mut fb, mut tb, text_line(r.x + r.w * 0.7, cy, r.w * 0.3 - DS_ROW_PX, DS_FONT_CAPTION), clip, code, DS_FONT_CAPTION, ui.FACE_REGULAR, TEXT_ALIGN_RIGHT, pal.label_tertiary)
+        }
+    }
+}
+
+/// Click hit-test for the expanded inline Language picker.
+priv fn language_picker_click(mut st: HistoryUiState, list: ui.Rect, x: f32, y: f32) -> Option<HistoryUiAction> {
+    if list.h <= 0.0 || !rect_contains(list, x, y) { return .None }
+    let act_file = active_model_filename(st.models.view_of())
+    let choices = model_language_choices(act_file)
+    if choices.len() <= 1 { return .None }
+    for i in 0..choices.len() {
+        if rect_contains(picker_row_rect(list, i), x, y) {
+            st.picker = .Closed
+            st.dirty = true
+            return .Some(.SetModelLang { lang: choices[i].0.clone() })
+        }
+    }
+    .None
+}

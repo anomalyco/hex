@@ -185,6 +185,37 @@ int main(void) {
         close(srv.lfd);
         pthread_join(th, NULL);
 
+        // Legacy GGML Whisper .bin requires "lmgg" magic and rejects "GGUF" (and vice versa).
+        uint8_t ggml[128];
+        memset(ggml, 0x3c, sizeof(ggml));
+        memcpy(ggml, "lmgg", 4);
+        char bsha[65];
+        sha256_hex(ggml, sizeof(ggml), bsha);
+        TinyHttp bsrv; pthread_t bth;
+        start_http(&bsrv, ggml, sizeof(ggml), 2, &bth);
+        char burl[128];
+        snprintf(burl, sizeof(burl), "http://127.0.0.1:%u/ggml-model-q5_0.bin", bsrv.port);
+        assert(hex_mac_download_start(20, 0, 0, (const uint8_t *)burl, strlen(burl),
+                                      (const uint8_t *)tmpl, strlen(tmpl), (const uint8_t *)"kb-whisper-medium-q5_0.bin", 26,
+                                      sizeof(ggml), (const uint8_t *)bsha, 64, NULL, 0) == 1);
+        assert(wait_done(20, NULL, 0) == 5);
+        assert(hex_mac_download_start(21, 0, 0, (const uint8_t *)burl, strlen(burl),
+                                      (const uint8_t *)tmpl, strlen(tmpl), (const uint8_t *)"wrong.gguf", 10,
+                                      sizeof(ggml), (const uint8_t *)bsha, 64, NULL, 0) == 1);
+        char berr[256] = {0};
+        assert(wait_done(21, berr, sizeof(berr)) == 7);
+        assert(strstr(berr, "GGUF") != NULL);
+        close(bsrv.lfd);
+        pthread_join(bth, NULL);
+
+        // Already-installed .bin without a receipt re-verifies against "lmgg".
+        NSString *binDest = [dir stringByAppendingPathComponent:@"kb-whisper-medium-q5_0.bin"];
+        [[NSFileManager defaultManager] removeItemAtPath:[binDest stringByAppendingString:@".verified.json"] error:nil];
+        assert(hex_mac_download_start(22, 0, 0, (const uint8_t *)burl, strlen(burl),
+                                      (const uint8_t *)tmpl, strlen(tmpl), (const uint8_t *)"kb-whisper-medium-q5_0.bin", 26,
+                                      sizeof(ggml), (const uint8_t *)bsha, 64, NULL, 0) == 1);
+        assert(wait_done(22, NULL, 0) == 5);
+
         int lfd = open([dir stringByAppendingPathComponent:@".download.lock"].fileSystemRepresentation, O_CREAT | O_RDWR, 0644);
         assert(lfd >= 0 && flock(lfd, LOCK_EX | LOCK_NB) == 0);
         assert(hex_mac_download_start(5, 0, 0, (const uint8_t *)url, strlen(url),

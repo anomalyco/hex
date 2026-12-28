@@ -284,7 +284,7 @@ priv fn labs_ensure_model_loaded(mut app: LiveRuntime, now_ns: u64) -> bool need
     if validate_gguf_model_file(app.settings.model_path) is .Err { return false }
     let ah = host_asr_load_async(app.settings.model_path, app.settings.compute_device.use_gpu(), 0)
     if ah == 0 { return false }
-    let _ = host_asr_set_language(ah, app.settings.model_lang)
+    let _ = host_asr_set_language(ah, runtime_language_for_model(app.settings.model_path, app.settings.model_lang))
     app.models.finish_idle_reload(ah)
     app.settings.last_model_state = AsrReadyState.Loading
     if app.settings.live_preview { app.hud.preview_sync_pending = true }

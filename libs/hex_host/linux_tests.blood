@@ -256,6 +256,9 @@ test "linux host: streaming SHA-256, GGUF magic, and symlink refusal" {
         std.sys.write_text(gguf, "GGUF\x03\x00\x00\x00")?
         assert linux_has_gguf_magic(gguf)
         assert !linux_has_gguf_magic(abc)
+        let ggml = "${dir}/m.bin"
+        std.sys.write_text(ggml, "lmgg\x00\x00\x00\x00")?
+        assert linux_has_model_magic(ggml, "m.BIN") && !linux_has_model_magic(gguf, "m.bin") && !linux_has_model_magic(ggml, "m.gguf")
     }
 }
 
