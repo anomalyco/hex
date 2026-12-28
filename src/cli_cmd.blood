@@ -43,6 +43,114 @@ priv struct TranscribeFlags {
     use_gpu: bool
 }
 
+/// Maximum 16 kHz mono clip decoded in one `host_asr_offline` call (60 s).
+/// Longer clips stream through `MeetingChunker` (<= 14 s windows, 2 s overlap on hard cuts)
+/// so peak GPU memory stays bounded, matching `--meetings transcribe-tracks` (#4711).
+priv const OFFLINE_SINGLE_SHOT_MAX_SAMPLES: u64 = 60 * 16_000
+priv const OFFLINE_CHUNK_FEED_SAMPLES: u64 = 16_000
+priv const OFFLINE_EMPTY_AUDIO_ERR: str = "the file contains no audio"
+
+/// Narrow offline-ASR seam so `transcribe_offline_pcm_io` can be unit-tested without loading a
+/// real GGUF model (`AsrHost` is an `extern service`).
+priv service OfflineAsrIo {
+    fn decode_single(asr: u64, pcm: [f32]) -> Result<str, str>
+    fn decode_chunk(asr: u64, ch: PendingMeetingChunk) -> Result<str, str>
+}
+
+priv layer LiveOfflineAsrIo: OfflineAsrIo needs { hex_host.AsrHost } {
+    fn decode_single(asr: u64, pcm: [f32]) -> Result<str, str> {
+        host_asr_offline(asr, pcm)
+    }
+    fn decode_chunk(asr: u64, ch: PendingMeetingChunk) -> Result<str, str> {
+        decode_offline_meeting_chunk(asr, ch)
+    }
+}
+
+priv fn normalize_transcribe_err(err: str, fallback: str) -> str {
+    if err.trim().len() == 0 { fallback.clone() } else { err.clone() }
+}
+
+priv fn append_offline_chunk_text(
+    mut out: str,
+    mut prev_raw: str,
+    samples: [f32],
+    overlapped: bool,
+    raw_text: str,
+) {
+    let filtered = filter_quiet_hallucination(samples, raw_text)
+    let filtered_trim = filtered.trim()
+    let piece = if overlapped {
+        dedupe_overlapped_chunk_text(prev_raw, filtered_trim)
+    } else {
+        filtered_trim.clone()
+    }
+    if filtered_trim.len() > 0 {
+        prev_raw = filtered_trim.clone()
+    }
+    let piece_trim = piece.trim()
+    if piece_trim.len() > 0 {
+        if out.len() > 0 { out.push(" ") }
+        out.push(piece_trim)
+    }
+}
+
+priv fn decode_and_append_offline_chunk(
+    asr: u64,
+    ch: MeetingChunk,
+    mut out: str,
+    mut prev_raw: str,
+) -> Result<bool, str> needs { OfflineAsrIo } {
+    let .Some(speech) = meeting_speech_chunk(.Microphone, 0, ch) else { return .Ok(false) }
+    let raw = match OfflineAsrIo.decode_chunk(asr, speech) {
+        .Ok(t) => t
+        .Err(e) => return .Err(normalize_transcribe_err(e, "offline transcription failed"))
+    }
+    append_offline_chunk_text(mut out, mut prev_raw, speech.samples.view_of(), speech.overlapped, raw)
+    .Ok(true)
+}
+
+priv fn transcribe_offline_pcm_io(asr: u64, pcm: [f32]) -> Result<str, str> needs { OfflineAsrIo } {
+    if pcm.len() == 0 { return .Err(OFFLINE_EMPTY_AUDIO_ERR) }
+    if asr == 0 { return .Err("ASR model not loaded") }
+    if pcm.len() <= OFFLINE_SINGLE_SHOT_MAX_SAMPLES {
+        return match OfflineAsrIo.decode_single(asr, pcm) {
+            .Ok(t) => .Ok(t)
+            .Err(e) => .Err(normalize_transcribe_err(e, "offline transcription failed"))
+        }
+    }
+    let chunker = MeetingChunker.new()
+    let out = ""
+    let prev_raw = ""
+    let pos: u64 = 0
+    while pos < pcm.len() {
+        let rem = pcm.len() - pos
+        let step = if rem < OFFLINE_CHUNK_FEED_SAMPLES { rem } else { OFFLINE_CHUNK_FEED_SAMPLES }
+        let emitted = chunker.push(pcm[pos..(pos + step)])
+        for ch in emitted {
+            let _ = decode_and_append_offline_chunk(asr, ch, mut out, mut prev_raw)?
+        }
+        pos += step
+    }
+    if chunker.finish() is .Some(tail) {
+        let _ = decode_and_append_offline_chunk(asr, tail, mut out, mut prev_raw)?
+    }
+    .Ok(out)
+}
+
+/// Transcribes 16 kHz mono PCM offline, keeping clips `<= 60 s` single-shot and streaming
+/// longer clips through `MeetingChunker` one decoded chunk at a time.
+priv fn transcribe_offline_pcm(asr: u64, pcm: [f32]) -> Result<str, str> needs { hex_host.AsrHost } {
+    provide { LiveOfflineAsrIo } { transcribe_offline_pcm_io(asr, pcm) }
+}
+
+priv fn transcribe_stream_pcm(asr: u64, pcm: [f32]) -> Result<str, str> needs { hex_host.AsrHost } {
+    if pcm.len() == 0 { return .Err(OFFLINE_EMPTY_AUDIO_ERR) }
+    match host_asr_stream_wav(asr, pcm, 3200) {
+        .Ok(pair) => .Ok(pair.0)
+        .Err(e) => .Err(normalize_transcribe_err(e, "streaming transcription failed"))
+    }
+}
+
 priv fn cmd_transcribe_wav(
     wav_path: str,
     model_path: str,
@@ -71,6 +179,11 @@ priv fn cmd_transcribe_wav(
             true
         } catch { std.sys.IoError { .. } => false }
         if !wrote { eprintln("warning: failed to write roundtrip WAV ${out_wav}") }
+    }
+
+    if pcm.len() == 0 {
+        eprintln("error: transcribe failed: ${OFFLINE_EMPTY_AUDIO_ERR}")
+        return 1u8
     }
 
     let t_dsp0 = host_now_ns()
@@ -109,12 +222,9 @@ priv fn cmd_transcribe_wav(
 
     let t_asr0 = host_now_ns()
     let raw_text_res: Result<str, str> = if use_stream {
-        match host_asr_stream_wav(asr, pcm.view_of(), 3200) {
-            .Ok(pair) => .Ok(pair.0)
-            .Err(e) => .Err(e)
-        }
+        transcribe_stream_pcm(asr, pcm.view_of())
     } else {
-        host_asr_offline(asr, pcm.view_of())
+        transcribe_offline_pcm(asr, pcm.view_of())
     }
     let asr_ms = (host_now_ns() - t_asr0) / 1_000_000
 
