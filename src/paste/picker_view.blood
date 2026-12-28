@@ -167,10 +167,13 @@ priv fn ppv_push_clipped_image(
     let bot_ok = vis.y + vis.h >= clip_box.y + clip_box.h - 0.01
     let left_ok = vis.x <= clip_box.x + 0.01
     let right_ok = vis.x + vis.w >= clip_box.x + clip_box.w - 0.01
-    let nr = ui.normalize_clip_radii([
-        if top_ok && left_ok { r } else { 0.0 }, if top_ok && right_ok { r } else { 0.0 },
-        if bot_ok && right_ok { r } else { 0.0 }, if bot_ok && left_ok { r } else { 0.0 },
-    ], vis.w, vis.h)
+    let rw = if left_ok && right_ok { vis.w * 0.5 } else { vis.w }
+    let rh = if top_ok && bot_ok { vis.h * 0.5 } else { vis.h }
+    let cr = if std.f32.is_finite(vis.w) && std.f32.is_finite(vis.h) { min_f32(ui.nonneg_f32(r), min_f32(rw, rh)) } else { 0.0 }
+    let nr = [
+        if top_ok && left_ok { cr } else { 0.0 }, if top_ok && right_ok { cr } else { 0.0 },
+        if bot_ok && right_ok { cr } else { 0.0 }, if bot_ok && left_ok { cr } else { 0.0 },
+    ]
     let base = ui.engine.image_inst(dst, im_vis, tex, 0u32, 1.0)
     let im = ui.engine.ImageInst { uv: std.simd.f32x4.from_array(uv), ..base }
     if ui.has_clip_radii(nr) && fb.clips.len() < ui.engine.MAX_CLIPS {

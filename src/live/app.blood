@@ -54,8 +54,6 @@ pub struct LiveHudState {
     priv layer_output: Option<u32> = Option<u32>.None
     priv layer_conn: str = ""
     priv layer_retry_after_ns: u64 = 0
-    priv layer_was_hidden: bool = false
-    priv layer_is_kde: bool = false
     priv layer_shown: bool = false
     priv haptics_enabled: bool = true
     priv preview_until_ns: u64 = 0
@@ -205,10 +203,6 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
     hs.layer_top = hud_wayland_is_top(init_anchor)
     hs.layer_output = init_wl_out
     hs.layer_conn = move init_wl_conn
-    hs.layer_is_kde = std.os.linux() && hud_wayland_is_kde(
-        std.sys.Env.var("XDG_CURRENT_DESKTOP") ?? "",
-        std.sys.Env.var("KDE_FULL_SESSION") ?? "",
-    )
     if init_layer_shell { hs.caption_above = !hs.layer_top }
 
     let hk = host_hotkey_start()

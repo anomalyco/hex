@@ -547,7 +547,6 @@ priv fn live_step_hud_paint(mut app: LiveRuntime, mut st: LiveLoopState, hud_act
             let _ = app.panel.flush(st.hud_tb.view_of(), ui.engine.FrameKind.Paint, false)
         }
         app.panel.set_visible(false)
-        if app.hud.layer_shell { app.hud.layer_was_hidden = true }
         app.hud.visible = false
         app.hud.screen_follow.reset()
         app.hud.pending_move = .None
