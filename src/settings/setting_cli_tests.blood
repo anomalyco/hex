@@ -1,0 +1,161 @@
+/// Unit tests for `--setting KEY [VALUE]` validation, canonical DB key mapping,
+/// and strict `model_lang` tag checks (#4712).
+namespace hex
+
+test "validate_setting_kv enforces strict model_lang tags" {
+    assert validate_setting_kv("model_lang", "auto") == .Ok("auto")
+    assert validate_setting_kv("model_lang", "AUTO") == .Ok("auto")
+    assert validate_setting_kv("model_lang", "en") == .Ok("en")
+    assert validate_setting_kv("model_lang", "DE") == .Ok("de")
+    assert validate_setting_kv("model_lang", "yue") == .Ok("yue")
+    assert validate_setting_kv("model_lang", "zh-Hans") == .Ok("zh-hans")
+    assert validate_setting_kv("model_lang", "pt-BR") == .Ok("pt-br")
+    assert validate_setting_kv("model_lang", "es-419") == .Ok("es-419")
+    assert validate_setting_kv("model_lang", "zh-Hans-CN") == .Ok("zh-hans-cn")
+
+    let bad = [
+        "",
+        "   ",
+        "../..",
+        "en/us",
+        "en\\us",
+        "en us",
+        "en_US",
+        "123",
+        "a",
+        "abcd",
+        "en-",
+        "-en",
+        "en--us",
+        "en-x",
+        "en-123456789",
+        "en-hans-cn-extra",
+        "en.us",
+        "é",
+    ]
+    for v in bad {
+        assert validate_setting_kv("model_lang", v) == .Err("expected auto or ISO language code")
+    }
+}
+
+test "cmd_setting rejects invalid values without touching SQLite" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-cli-set-bad-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db_path = "${tmp.path()}/history.sqlite"
+
+        // Rejecting before opening the DB avoids even creating a file on bad input.
+        assert cmd_setting(db_path, "hotkey", .Some("ctrl+shfit")) == 1u8
+        assert !std.sys.Fs.exists(db_path)?
+
+        // Seed existing valid values and confirm rejected writes leave them untouched.
+        {
+            let db = history_open(db_path)?
+            defer { bsqlite.Database.close(move db) }
+            history_set_setting(mut db, "hotkey", "right-option-auto")?
+            history_set_setting(mut db, "paste_last_hotkey", "none")?
+            history_set_setting(mut db, "hud_height", "28")?
+            history_set_setting(mut db, "model_lang", "en")?
+            history_set_setting(mut db, "onboarding_done", "0")?
+        }
+
+        let cases = [
+            ("hotkey", "ctrl+shfit"),
+            ("paste_last_hotkey", "zzz"),
+            ("hud_height", "-5"),
+            ("model_lang", "../.."),
+            ("model_lang", "en/us"),
+            ("model_lang", "en us"),
+            ("model_lang", "123"),
+            ("model_lang", "a"),
+            ("model_lang", "en-"),
+            ("model_lang", "en-hans-cn-extra"),
+            ("nokey", "1"),
+            ("scope", "not-a-scope"),
+            ("scope_style", "not-a-scope"),
+            ("onboarding_done", "maybe"),
+            ("copy_only", "maybe"),
+        ]
+        for pair in cases {
+            assert cmd_setting(db_path, pair.0, .Some(pair.1.clone())) == 1u8
+        }
+
+        let db = history_open(db_path)?
+        defer { bsqlite.Database.close(move db) }
+        assert history_get_setting(mut db, "hotkey")? == .Some("right-option-auto")
+        assert history_get_setting(mut db, "paste_last_hotkey")? == .Some("none")
+        assert history_get_setting(mut db, "hud_height")? == .Some("28")
+        assert history_get_setting(mut db, "model_lang")? == .Some("en")
+        assert history_get_setting(mut db, "onboarding_done")? == .Some("0")
+        assert history_get_setting(mut db, "nokey")? is .None
+        assert history_get_setting(mut db, "scope")? is .None
+        assert history_get_setting(mut db, "scope_style")? is .None
+        assert history_get_setting(mut db, "copy_only")? is .None
+    }
+}
+
+test "cmd_setting persists normalized valid values and maps scope alias" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-cli-set-ok-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db_path = "${tmp.path()}/history.sqlite"
+
+        assert cmd_setting(db_path, "hotkey", .Some("right-option-auto")) == 0u8
+        assert cmd_setting(db_path, "hud_height", .Some("30")) == 0u8
+        assert cmd_setting(db_path, "scope", .Some("silk-braid")) == 0u8
+        assert cmd_setting(db_path, "copy_only", .Some("true")) == 0u8
+
+        {
+            let db = history_open(db_path)?
+            defer { bsqlite.Database.close(move db) }
+            assert history_get_setting(mut db, "hotkey")? == .Some("right-option-auto")
+            assert history_get_setting(mut db, "hud_height")? == .Some("30")
+            assert history_get_setting(mut db, "scope")? == .Some("silk-braid")
+            assert history_get_setting(mut db, "scope_style")? is .None
+            assert history_get_setting(mut db, "copy_only")? == .Some("1")
+        }
+
+        // `scope_style` also persists under canonical SQLite key `scope`.
+        assert cmd_setting(db_path, "scope_style", .Some("horizon-line")) == 0u8
+        {
+            let db = history_open(db_path)?
+            defer { bsqlite.Database.close(move db) }
+            assert history_get_setting(mut db, "scope")? == .Some("horizon-line")
+            assert history_get_setting(mut db, "scope_style")? is .None
+        }
+
+        // Valid `model_lang` values normalize to lowercase.
+        let langs = [
+            ("auto", "auto"),
+            ("en", "en"),
+            ("de", "de"),
+            ("zh-Hans", "zh-hans"),
+            ("pt-BR", "pt-br"),
+        ]
+        for pair in langs {
+            assert cmd_setting(db_path, "model_lang", .Some(pair.0.clone())) == 0u8
+            let db = history_open(db_path)?
+            defer { bsqlite.Database.close(move db) }
+            assert history_get_setting(mut db, "model_lang")? == .Some(pair.1.clone())
+        }
+
+        // `onboarding_done` stays writable via CLI as a normalized bool.
+        let flags = [
+            ("1", "1"),
+            ("0", "0"),
+            ("true", "1"),
+            ("false", "0"),
+        ]
+        for pair in flags {
+            assert cmd_setting(db_path, "onboarding_done", .Some(pair.0.clone())) == 0u8
+            let db = history_open(db_path)?
+            defer { bsqlite.Database.close(move db) }
+            assert history_get_setting(mut db, "onboarding_done")? == .Some(pair.1.clone())
+        }
+
+        // Read-only calls keep succeeding, including `scope_style` and unset keys.
+        assert cmd_setting(db_path, "scope", .None) == 0u8
+        assert cmd_setting(db_path, "scope_style", .None) == 0u8
+        assert cmd_setting(db_path, "nokey", .None) == 0u8
+    }
+}
