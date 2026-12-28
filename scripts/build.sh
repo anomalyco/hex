@@ -224,13 +224,28 @@ find_windows_sdk_include() {
   return 1
 }
 
+# Pick the newest binary-compatible v14x CRT redist folder (e.g. VC143 for VS 2022,
+# VC145 for VS 2026) containing vcruntime140.dll under a single MSVC redist version dir.
+pick_windows_vc_crt_dir() {
+  local ver_dir="${1%/}" crt latest=""
+  [ -d "$ver_dir/x64" ] || return 1
+  while IFS= read -r crt; do
+    if [ -f "$crt/vcruntime140.dll" ]; then
+      latest="$crt"
+    fi
+  done < <(find "$ver_dir/x64" -mindepth 1 -maxdepth 1 -type d -name 'Microsoft.VC14[3-9].CRT' | sort -V)
+  if [ -n "$latest" ]; then
+    printf '%s\n' "$latest"
+    return 0
+  fi
+  return 1
+}
+
 find_windows_vc_redist_dir() {
-  local pf86 pf vswhere vs_dir redist_root cand latest=""
+  local pf86 pf vswhere vs_dir redist_root cand crt latest=""
   if [ -n "${VCToolsRedistDir:-}" ]; then
-    cand="$(cygpath -u "$VCToolsRedistDir")"
-    cand="${cand%/}/x64/Microsoft.VC143.CRT"
-    if [ -f "$cand/vcruntime140.dll" ]; then
-      printf '%s\n' "$cand"
+    if crt="$(pick_windows_vc_crt_dir "$(cygpath -u "$VCToolsRedistDir")")"; then
+      printf '%s\n' "$crt"
       return 0
     fi
   fi
@@ -254,8 +269,8 @@ find_windows_vc_redist_dir() {
     [ -d "$redist_root" ] || continue
     latest=""
     while IFS= read -r cand; do
-      if [ -f "$cand/x64/Microsoft.VC143.CRT/vcruntime140.dll" ]; then
-        latest="$cand/x64/Microsoft.VC143.CRT"
+      if crt="$(pick_windows_vc_crt_dir "$cand")"; then
+        latest="$crt"
       fi
     done < <(find "$redist_root" -mindepth 1 -maxdepth 1 -type d | sort -V)
     if [ -n "$latest" ]; then
@@ -441,18 +456,7 @@ if hex_is_windows; then
   T1_DSP="$(hex_now_ms)"
   echo "build.sh: compiled $DSP_OUT in $((T1_DSP - T0_DSP)) ms ($(du -h "$DSP_OUT" | awk '{print $1}'))"
 
-  CC="${BLOOD_CC:-clang}"
-  case "$CC" in
-    [A-Za-z]:*|*\\*) CC="$(cygpath -u "$CC")" ;;
-  esac
-  CC_RESOLVED="$(command -v "$CC" 2>/dev/null || true)"
-  if [ -z "$CC_RESOLVED" ] && [ -x "$CC" ]; then
-    CC_RESOLVED="$CC"
-  fi
-  if [ -z "$CC_RESOLVED" ]; then
-    echo "build.sh: clang not found ($CC); put LLVM clang on PATH or set BLOOD_CC." >&2
-    exit 1
-  fi
+  CC_RESOLVED="$(pick_windows_clang)"
   CC_DIR="$(cd "$(dirname "$CC_RESOLVED")" && pwd)"
 
   WIN_TOOL_CFLAGS=(
@@ -561,7 +565,7 @@ if hex_is_windows; then
       done
       echo "build.sh: bundled app-local MSVC CRT (${COPIED_CRT[*]}) from $REDIST_DIR"
     else
-      echo "build.sh: note: MSVC VC143 CRT redist not found; target PCs need the Microsoft Visual C++ 2015-2022 x64 Redistributable." >&2
+      echo "build.sh: note: MSVC VC14x CRT redist not found; target PCs need the latest Microsoft Visual C++ v14 x64 Redistributable." >&2
     fi
   fi
 
