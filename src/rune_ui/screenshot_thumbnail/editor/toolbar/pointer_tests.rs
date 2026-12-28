@@ -673,3 +673,115 @@ fn highlight_color_picker_offers_a_2x5_grid_and_keyboard_navigation() {
     assert_eq!(rt.state.active_style().color, HIGHLIGHTERS[6].1);
     assert!(rt.find("annotation-popup").is_none());
 }
+
+#[test]
+fn arrow_picker_stays_open_updates_defaults_and_selected_arrow_and_navigates() {
+    use super::super::style::{ArrowCap, ArrowKind};
+    let mut rt = runtime(Editor::still(shot([640, 400], 2.0), [1200.0, 800.0]));
+    assert_eq!(rt.state.active_tool(), Tool::Arrow);
+    let trigger = rect(&rt, Picker::Arrow.key());
+    assert_eq!(trigger[2], 44.0);
+    assert!(rt.find("annotation-arrow-name").is_none());
+
+    // Open and verify 3 labeled radiogroups and all 11 choices fit.
+    click(&mut rt, Picker::Arrow.key());
+    rt.settle_all();
+    rt.frame(0.0);
+    assert_eq!(rt.state.format.open, Some(Picker::Arrow));
+    let groups: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| e.role == "radiogroup")
+        .filter_map(|e| e.label)
+        .collect();
+    assert_eq!(
+        groups,
+        vec![
+            tr("Style").to_owned(),
+            tr("Start cap").to_owned(),
+            tr("End cap").to_owned(),
+        ]
+    );
+    let popup = rect(&rt, "annotation-popup");
+    let last = rect(&rt, &item_key(10));
+    assert!(
+        last[1] + last[3] <= popup[1] + popup[3] + 0.5,
+        "last group fits without clipping: {last:?} in {popup:?}"
+    );
+
+    // Clicking kind (Curved=1), start cap (Dot=6), end cap (Triangle=9) keeps popup open.
+    click(&mut rt, &item_key(1));
+    assert_eq!(rt.state.format.open, Some(Picker::Arrow));
+    assert_eq!(rt.state.active_style().arrow_kind, ArrowKind::Curved);
+    click(&mut rt, &item_key(6));
+    assert_eq!(rt.state.format.open, Some(Picker::Arrow));
+    assert_eq!(rt.state.active_style().arrow_start, ArrowCap::Dot);
+    click(&mut rt, &item_key(9));
+    assert_eq!(rt.state.format.open, Some(Picker::Arrow));
+    assert_eq!(rt.state.active_style().arrow_end, ArrowCap::Triangle);
+
+    // Escape closes the popover.
+    rt.key(rune::KeyEvent {
+        key: rune::Key::Escape,
+        mods: rune::Mods::NONE,
+    });
+    rt.frame(0.0);
+    assert!(rt.find("annotation-popup").is_none());
+
+    // Selecting an existing arrow updates it with 1 undo step per click and
+    // leaves the Arrow tool's default unchanged when in Select.
+    let mut mark = Ink::new(Tool::Arrow, [40.0, 50.0], Style::default());
+    mark.points = vec![[40.0, 50.0], [180.0, 120.0]];
+    rt.update(|s: &mut Editor, tx| {
+        s.commit_mark(Mark::Ink(mark));
+        s.pick(Tool::Select);
+        s.select_mark(Some(0));
+        tx.animated();
+    });
+    rt.settle_all();
+    rt.frame(0.0);
+    let history = rt.state.undo_stack.len();
+
+    click(&mut rt, Picker::Arrow.key());
+    rt.settle_all();
+    rt.frame(0.0);
+    // Keyboard: Right -> Curved (1), Down -> Start Chevron (4), Enter applies & stays open.
+    rt.key(rune::KeyEvent {
+        key: rune::Key::Right,
+        mods: rune::Mods::NONE,
+    });
+    rt.frame(0.0);
+    assert_eq!(rt.presented_focus_key(), Some(item_key(1).as_str()));
+    rt.key(rune::KeyEvent {
+        key: rune::Key::Down,
+        mods: rune::Mods::NONE,
+    });
+    rt.frame(0.0);
+    assert_eq!(rt.presented_focus_key(), Some(item_key(4).as_str()));
+    rt.key(rune::KeyEvent {
+        key: rune::Key::Enter,
+        mods: rune::Mods::NONE,
+    });
+    rt.frame(0.0);
+    assert_eq!(rt.state.format.open, Some(Picker::Arrow));
+    assert_eq!(rt.state.active_style().arrow_start, ArrowCap::Chevron);
+    assert_eq!(rt.state.undo_stack.len(), history + 1);
+
+    // Command key (Cmd+Z) closes the popup and is not swallowed by format_key.
+    let cmd_z = rune::KeyEvent {
+        key: rune::Key::Command('z'),
+        mods: rune::Mods::CMD,
+    };
+    let mut tx = Tx::default();
+    assert!(!rt.state.format_key(&cmd_z, &mut tx));
+    assert!(rt.state.format.open.is_none());
+    rt.state.undo();
+    let Mark::Ink(restored) = &rt.state.marks[0] else {
+        panic!("expected arrow");
+    };
+    assert_eq!(restored.style.arrow_start, ArrowCap::None);
+
+    // Line tool does not show Picker::Arrow.
+    set_tool(&mut rt, Tool::Line);
+    assert!(rt.find(Picker::Arrow.key()).is_none());
+}

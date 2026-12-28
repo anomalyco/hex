@@ -13,6 +13,7 @@ const TEXT_WIDTH: f32 = 52.0;
 pub(super) enum Picker {
     Color,
     Width,
+    Arrow,
     Shape,
     Spotlight,
     Mask,
@@ -26,7 +27,8 @@ pub(super) fn controls(tool: Tool, style: Style) -> &'static [Picker] {
     use Picker::*;
     match tool {
         Tool::Select | Tool::Crop => &[],
-        Tool::Pen | Tool::Line | Tool::Arrow => &[Color, Width],
+        Tool::Pen | Tool::Line => &[Color, Width],
+        Tool::Arrow => &[Color, Width, Arrow],
         Tool::Box => &[Color, Width, Shape],
         Tool::Highlight => &[Color, Opacity],
         Tool::Spotlight => &[Spotlight],
@@ -59,6 +61,7 @@ impl Picker {
         match self {
             Self::Color => "annotation-color",
             Self::Width => "annotation-width",
+            Self::Arrow => "annotation-arrow",
             Self::Shape => "annotation-shape",
             Self::Spotlight => "annotation-spotlight",
             Self::Mask => "annotation-mask",
@@ -73,6 +76,7 @@ impl Picker {
         match self {
             Self::Color => tr("Color"),
             Self::Width => tr("Stroke width"),
+            Self::Arrow => tr("Arrow style"),
             Self::Shape => tr("Shape"),
             Self::Spotlight => tr("Spotlight shape"),
             Self::Mask => tr("Redaction style"),
@@ -90,7 +94,7 @@ impl Picker {
     pub(super) fn width(self, _style: Style, p: Paint) -> f32 {
         match self {
             Self::Color => COLOR_WIDTH,
-            Self::Shape | Self::Spotlight | Self::Mask => ICON_TRIGGER_WIDTH,
+            Self::Arrow | Self::Shape | Self::Spotlight | Self::Mask => ICON_TRIGGER_WIDTH,
             Self::Opacity | Self::Background => OPACITY_WIDTH,
             Self::Text => TEXT_WIDTH,
             Self::Width | Self::Font => size_slot_width(p),
@@ -108,6 +112,12 @@ impl Picker {
                 .find(|(_, color)| *color == style.color)
                 .map_or_else(|| hex(style.color), |(name, _)| tr(name).to_owned()),
             Self::Width | Self::Font => tr_fill("{} px", &style.size.to_string()),
+            Self::Arrow => format!(
+                "{}, {} → {}",
+                tr(style.arrow_kind.name()),
+                tr(style.arrow_start.name()),
+                tr(style.arrow_end.name()),
+            ),
             Self::Shape | Self::Spotlight => tr(style.shape.name()).to_owned(),
             Self::Mask => tr(style.redaction.name()).to_owned(),
             Self::Text => tr(style.text.name()).to_owned(),
@@ -143,6 +153,7 @@ impl Picker {
         match self {
             Self::Color => PALETTE.map(|(_, color)| Style { color, ..s }).to_vec(),
             Self::Width => WIDTHS.map(|size| Style { size, ..s }).to_vec(),
+            Self::Arrow => super::arrow::choices(s),
             Self::Font => FONT_SIZES.map(|size| Style { size, ..s }).to_vec(),
             Self::Shape | Self::Spotlight => Shape::ALL.map(|shape| Style { shape, ..s }).to_vec(),
             Self::Mask => Redaction::ALL
@@ -242,7 +253,12 @@ mod tests {
         let p = Paint::new(false, 1.0);
         let style = Style::default();
         assert_eq!(Picker::Color.width(style, p), 44.0);
-        for picker in [Picker::Shape, Picker::Spotlight, Picker::Mask] {
+        for picker in [
+            Picker::Arrow,
+            Picker::Shape,
+            Picker::Spotlight,
+            Picker::Mask,
+        ] {
             assert_eq!(picker.width(style, p), 44.0, "{picker:?}");
             assert!(!picker.has_label(), "{picker:?}");
         }

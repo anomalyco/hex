@@ -49,28 +49,6 @@ impl Editor {
         })
     }
 
-    /// Marks and image layers share unified creation-order stacking via `stack::hit`.
-    /// Selected ink resize handles remain UI chrome checked ahead of stack bodies.
-    fn hits_selected_ink_handle(&self, at: [f32; 2], scale: f32) -> bool {
-        if !self.v11() {
-            return false;
-        }
-        let Some(index) = self.selected_index() else {
-            return false;
-        };
-        let Some(Mark::Ink(ink)) = self.marks.get(index) else {
-            return false;
-        };
-        if !matches!(ink.tool, Tool::Box | Tool::Redact | Tool::Spotlight) {
-            return false;
-        }
-        let [left, top, right, bottom] = ink.bounds(scale);
-        let reach = marks::CROP_HANDLE_REACH_PT * scale;
-        [[left, top], [right, top], [right, bottom], [left, bottom]]
-            .into_iter()
-            .any(|[x, y]| (x - at[0]).hypot(y - at[1]) <= reach)
-    }
-
     /// Abandon an image-layer move or resize without recording history,
     /// restoring the pre-drag mark order, geometry and image selection.
     /// A pending click-to-select image is cleared even when no drag began.

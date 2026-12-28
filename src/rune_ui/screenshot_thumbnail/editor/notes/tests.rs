@@ -311,3 +311,29 @@ fn outside_press_commits_once_and_more_dismisses_each_panel() {
     assert!(rt.state.notes.popup == Popup::Closed);
     assert_eq!(rt.presented_focus_key(), Some(MORE));
 }
+
+#[test]
+fn dragging_selected_arrow_comment_pin_moves_whole_arrow_not_start_handle() {
+    let mut s = editor();
+    s.screen = [720.0, 300.0];
+    key(&mut s, Key::Text("Pin".into()));
+    key(&mut s, Key::Enter);
+    s.pick(Tool::Select);
+    s.select_mark(Some(0));
+    let mut rt = runtime(s);
+    let (x, y) = rt.find("comment-pin-0").expect("missing comment pin");
+    rt.pointer_down(x, y);
+    rt.frame(0.0);
+    rt.pointer_move(x + 20.0, y + 10.0);
+    rt.frame(0.0);
+    rt.pointer_up(x + 20.0, y + 10.0);
+    rt.frame(0.0);
+    let pts = &arrow(&rt.state.marks[0]).unwrap().points;
+    let dx = pts[0][0] - 20.0;
+    let dy = pts[0][1] - 30.0;
+    assert!(dx > 5.0 && dy > 2.0, "pin drag moved start: {pts:?}");
+    assert!(
+        (pts[1][0] - (160.0 + dx)).abs() < 0.01 && (pts[1][1] - (70.0 + dy)).abs() < 0.01,
+        "end moved by the same delta as start: {pts:?}"
+    );
+}

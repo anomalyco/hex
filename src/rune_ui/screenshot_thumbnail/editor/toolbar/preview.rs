@@ -149,6 +149,9 @@ pub(super) fn sample(p: Paint, picker: Picker, style: Style) -> El {
             let w = (f32::from(style.size) * 0.75).max(1.0);
             el().size(WIDTH_SAMPLE_W, w).radius(w / 2.0).fill(p.text())
         }
+        Picker::Arrow => {
+            rune::icon(super::arrow::kind_icon(style.arrow_kind), 16.0).color(p.text())
+        }
         Picker::Shape => rune::icon(shape_icon(style.shape, style.filled), 16.0).color(p.text()),
         Picker::Spotlight => rune::icon(shape_icon(style.shape, false), 16.0).color(p.text()),
         Picker::Mask => rune::icon(mask(style.redaction), 16.0).color(p.text()),

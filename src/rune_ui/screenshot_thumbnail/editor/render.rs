@@ -42,6 +42,9 @@ pub(super) fn ink_el(ink: &Ink, fit: f32, scale: f32) -> El {
     match ink.tool {
         Tool::Text => super::text::label(ink, fit, scale),
         Tool::Box if ink.style.filled => filled_shape_el(ink, fit, scale),
+        Tool::Arrow if !super::arrow::is_default_straight(ink.style) => {
+            super::arrow::render(ink, fit, scale, color)
+        }
         Tool::Pen | Tool::Line | Tool::Arrow | Tool::Box => {
             let segments = ink.segments(scale);
             if segments.is_empty() {
@@ -383,25 +386,21 @@ fn ink_selection(ink: &Ink, fit: f32, scale: f32, selecting: bool) -> Vec<El> {
         }
         Tool::Line | Tool::Arrow if selecting => {
             let mut group = el().key("mark-selection").absolute(0.0, 0.0);
-            let mut ends = Vec::new();
-            if let Some(first) = ink.points.first() {
-                ends.push(*first);
-            }
-            if ink.points.len() > 1
-                && let Some(last) = ink.points.last()
-            {
-                ends.push(*last);
-            }
-            for (i, point) in ends.into_iter().enumerate() {
+            let half = HANDLE_SIZE * 0.5;
+            for (i, (kind, point)) in super::arrow::handles(ink).into_iter().enumerate() {
                 let (cx, cy) = (point[0] * fit, point[1] * fit);
-                let half = HANDLE_SIZE * 0.5;
+                let (fill, border) = if kind == super::arrow::LineHandle::Bend {
+                    (selection_ink, Color::WHITE)
+                } else {
+                    (Color::WHITE, selection_ink)
+                };
                 group = group.child(
                     el().key(format!("mark-handle-{i}"))
                         .absolute(cx - half, cy - half)
                         .size(HANDLE_SIZE, HANDLE_SIZE)
-                        .radius(HANDLE_SIZE * 0.5)
-                        .fill(Color::WHITE)
-                        .border(STROKE_WIDTH, selection_ink),
+                        .radius(half)
+                        .fill(fill)
+                        .border(STROKE_WIDTH, border),
                 );
             }
             vec![group]
@@ -474,6 +473,7 @@ fn shape_outline(ink: &Ink, scale: f32) -> Vec<[f32; 2]> {
         Ink {
             tool: Tool::Box,
             points: ink.points.clone(),
+            bend: None,
             style: ink.style,
             text: String::new(),
             comment: String::new(),

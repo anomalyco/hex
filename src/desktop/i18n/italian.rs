@@ -18,6 +18,7 @@ const PARTS: &[&[(&str, &str)]] = &[
     part3::TRANSLATIONS,
     part4::TRANSLATIONS,
     super::navigation::ITALIAN,
+    super::screenshot_arrows::ITALIAN,
     super::screenshot_copy_closes::ITALIAN,
     super::recording_shift_ink::ITALIAN,
     super::remote_transcription::ITALIAN,

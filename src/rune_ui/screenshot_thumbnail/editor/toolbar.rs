@@ -1,5 +1,6 @@
 //! Contextual controls for the current annotation or drawing defaults.
 
+mod arrow;
 mod picker;
 mod preview;
 mod slider;
@@ -143,6 +144,11 @@ impl Editor {
             self.dismiss_picker(picker, tx);
             return true;
         }
+        let is_arrow = picker == Picker::Arrow;
+        if is_arrow && (key.mods.cmd || key.mods.ctrl || matches!(key.key, Key::Command(_))) {
+            self.close_format();
+            return false;
+        }
         let hex = tx.focus_within(HEX);
         let apply = tx.focus_within(APPLY);
         if hex && !matches!(key.key, Key::Tab | Key::Enter) {
@@ -169,7 +175,9 @@ impl Editor {
         if key.key == Key::Enter || matches!(&key.key, Key::Text(t) if t == " ") {
             if let Some(&value) = items.get(i) {
                 self.set_style(value);
-                self.dismiss_picker(picker, tx);
+                if !is_arrow {
+                    self.dismiss_picker(picker, tx);
+                }
             } else {
                 self.apply_hex(tx);
             }
@@ -183,8 +191,10 @@ impl Editor {
         let next = match &key.key {
             Key::Tab if key.mods.shift => (i + total - 1) % total,
             Key::Tab => (i + 1) % total,
-            Key::Left if highlight => (i + count - 1) % count,
-            Key::Right if highlight => (i + 1) % count,
+            Key::Left if highlight || is_arrow => (i + count - 1) % count,
+            Key::Right if highlight || is_arrow => (i + 1) % count,
+            Key::Up if is_arrow => arrow::step_row(i, false),
+            Key::Down if is_arrow => arrow::step_row(i, true),
             Key::Up => (i + count - step) % count,
             Key::Down => (i + step) % count,
             Key::Home => 0,
@@ -632,6 +642,9 @@ pub(super) fn popup(s: &Editor, l: &Layout) -> Option<El> {
     let p = s.format.paint();
     let style = s.active_style();
     let tool = s.active_tool();
+    if !picker::controls(tool, style).contains(&picker) {
+        return None;
+    }
     let [x, y, width, height] = l.options;
     let (_, offset, _) = triggers(tool, style, width, p).find(|&(kind, _, _)| kind == picker)?;
     if height <= 0.0 {
@@ -644,9 +657,12 @@ pub(super) fn popup(s: &Editor, l: &Layout) -> Option<El> {
         .get(&picker)
         .map_or(x + offset, |rect| rect[0] - panel_x);
     let highlight = tool == Tool::Highlight && picker == Picker::Color;
+    let is_arrow = picker == Picker::Arrow;
     // A menu can extend past either end of its group, including a lone mask trigger.
     let wanted_width = if highlight {
         HIGHLIGHT_MENU_WIDTH
+    } else if is_arrow {
+        arrow::MENU_WIDTH
     } else {
         MENU_WIDTH
     };
@@ -662,6 +678,8 @@ pub(super) fn popup(s: &Editor, l: &Layout) -> Option<El> {
     let total_h: f32 = if highlight {
         let rows = items.len().div_ceil(HIGHLIGHT_COLS).max(1) as f32;
         rows * ITEM_HEIGHT + (rows - 1.0) * GAP
+    } else if is_arrow {
+        arrow::total_height()
     } else {
         items.iter().map(|&value| row_height(picker, value)).sum()
     };
@@ -670,13 +688,15 @@ pub(super) fn popup(s: &Editor, l: &Layout) -> Option<El> {
     let mut list = col()
         .key("annotation-choices")
         .size(inner, h)
-        .role("radiogroup")
+        .role(if is_arrow { "group" } else { "radiogroup" })
         .label(picker.title());
     if h < total_h {
         list = list.scroll(ScrollSpec::default());
     }
     if highlight {
         list = list.child(highlight_grid(p, tool, picker, style, &items));
+    } else if is_arrow {
+        list = list.child(arrow::grid(p, style, inner));
     } else {
         let label_font = if matches!(picker, Picker::Font | Picker::Width) {
             p.tabular(p.meta())
@@ -795,7 +815,11 @@ mod tests {
             (Tool::Redact, Picker::Mask.width(default, p)),
             (Tool::Box, boxed),
             (Tool::Pen, pen),
-            (Tool::Arrow, pen + GAP + PILL_HEIGHT),
+            (Tool::Line, pen),
+            (
+                Tool::Arrow,
+                pen + GAP + Picker::Arrow.width(default, p) + GAP + PILL_HEIGHT,
+            ),
             (Tool::Text, text_standard),
         ] {
             s.pick(tool);
@@ -938,18 +962,26 @@ mod tests {
             }
         }
         let default = Style::default();
+        let width_w = Picker::Width.width(default, p);
         let arrow: Vec<_> = triggers(Tool::Arrow, default, 400.0, p).collect();
         assert_eq!(
             arrow,
             [
                 (Picker::Color, 0.0, 44.0),
-                (Picker::Width, 48.0, Picker::Width.width(default, p))
+                (Picker::Width, 48.0, width_w),
+                (Picker::Arrow, 48.0 + width_w + GAP, 44.0),
             ]
         );
         assert_eq!(
             trigger_extent(Tool::Arrow, default, p),
-            44.0 + GAP + Picker::Width.width(default, p) + GAP + PILL_HEIGHT
+            44.0 + GAP + width_w + GAP + 44.0 + GAP + PILL_HEIGHT
         );
+        assert_eq!(
+            trigger_extent(Tool::Arrow, default, p),
+            trigger_extent(Tool::Box, default, p),
+            "Arrow matches Box width and stays below backed Text"
+        );
+        assert!(content_width(Tool::Arrow, default, p) < content_width(Tool::Text, label, p));
     }
 
     #[test]

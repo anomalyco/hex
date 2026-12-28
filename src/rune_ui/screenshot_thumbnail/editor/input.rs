@@ -4,13 +4,15 @@
 //! Shift press or release can recompute the result from the original geometry
 //! while the pointer stays still.
 
-use std::f32::consts::PI;
+mod arrow_drag;
+
 use std::sync::OnceLock;
 use std::time::Instant;
 
 use rune::{Mods, Phase};
 
 use super::Editor;
+use super::arrow::{self, LineHandle};
 use super::image_layer::Snapshot;
 use super::marks::{self, CropHandle, Ink, Mark, Rect, Tool};
 use super::stack::{self, Hit};
@@ -55,6 +57,17 @@ pub(crate) enum Gesture {
     },
     /// Resizing a selected or active-draft text mark's wrap width by a side handle.
     TextWidth(TextWidthDrag),
+    /// Dragging a selected line or arrow's start, end, or curve-bend handle.
+    ArrowHandle {
+        index: usize,
+        handle: LineHandle,
+        start: [f32; 2],
+        pointer: [f32; 2],
+        original: Vec<[f32; 2]>,
+        original_bend: Option<[f32; 2]>,
+        before: Snapshot,
+        shift: bool,
+    },
     /// Dragging out a new crop rectangle.
     Crop { start: [f32; 2], pointer: [f32; 2] },
     /// Dragging one of the v11 crop frame's eight handles or its interior.
@@ -162,6 +175,7 @@ impl Editor {
         let changed = match &mut gesture {
             Gesture::Draw { shift, .. }
             | Gesture::Resize { shift, .. }
+            | Gesture::ArrowHandle { shift, .. }
             | Gesture::CropFrame { shift, .. } => {
                 let changed = *shift != mods.shift;
                 *shift = mods.shift;
@@ -192,6 +206,17 @@ impl Editor {
                     }
                 }
                 Gesture::TextWidth(drag) => self.cancel_text_width(drag),
+                Gesture::ArrowHandle {
+                    index,
+                    original,
+                    original_bend,
+                    ..
+                } => {
+                    if let Some(Mark::Ink(ink)) = self.marks.get_mut(index) {
+                        ink.points = original;
+                        ink.bend = original_bend;
+                    }
+                }
                 Gesture::CropFrame { original, .. } => {
                     self.crop = original;
                 }
@@ -223,6 +248,10 @@ impl Editor {
         }
         if v11 && let Some(handle) = self.resize_handle(at, scale) {
             self.begin_resize(handle, at);
+            return;
+        }
+        if v11 && let Some((index, handle)) = self.arrow_handle(at, scale) {
+            self.begin_arrow_handle(index, handle, at);
             return;
         }
         if v11 && self.tool == Tool::Select {
@@ -313,6 +342,7 @@ impl Editor {
             Gesture::Draw { pointer, .. }
             | Gesture::Move { pointer, .. }
             | Gesture::Resize { pointer, .. }
+            | Gesture::ArrowHandle { pointer, .. }
             | Gesture::Crop { pointer, .. }
             | Gesture::CropFrame { pointer, .. } => *pointer = at,
             Gesture::TextWidth(drag) => drag.pointer = at,
@@ -409,6 +439,26 @@ impl Editor {
                 }
             }
             Gesture::TextWidth(drag) => self.finish_text_width(drag, at),
+            Gesture::ArrowHandle {
+                index,
+                handle,
+                start,
+                original,
+                original_bend,
+                before,
+                shift,
+                ..
+            } => {
+                self.sync_arrow_handle(index, handle, start, &original, original_bend, at, shift);
+                let changed = matches!(
+                    self.marks.get(index),
+                    Some(Mark::Ink(ink))
+                        if ink.points != original || ink.bend != original_bend
+                );
+                if changed {
+                    self.push_undo(before);
+                }
+            }
         }
     }
 
@@ -495,6 +545,14 @@ impl Editor {
         double
     }
 
+    /// Whether `at` hits any visible resize or endpoint/bend handle on the
+    /// currently selected ink mark. Shared with `layers` so handles win over
+    /// overlapping image bodies.
+    pub(super) fn hits_selected_ink_handle(&self, at: [f32; 2], scale: f32) -> bool {
+        self.v11()
+            && (self.resize_handle(at, scale).is_some() || self.arrow_handle(at, scale).is_some())
+    }
+
     fn resize_handle(&self, at: [f32; 2], scale: f32) -> Option<ResizeHandle> {
         let index = self.selected_index()?;
 
@@ -564,6 +622,24 @@ impl Editor {
                 ..
             } => self.sync_resize(*index, *fixed, original, *pointer, *shift),
             Gesture::TextWidth(drag) => self.sync_text_width(drag, drag.pointer[0] - drag.start[0]),
+            Gesture::ArrowHandle {
+                index,
+                handle,
+                start,
+                pointer,
+                original,
+                original_bend,
+                shift,
+                ..
+            } => self.sync_arrow_handle(
+                *index,
+                *handle,
+                *start,
+                original,
+                *original_bend,
+                *pointer,
+                *shift,
+            ),
             Gesture::Crop { start, pointer } => {
                 self.cropping = Some((*start, *pointer));
             }
@@ -601,13 +677,7 @@ impl Editor {
             let dy = pointer[1] - start[1];
             match tool {
                 Tool::Line | Tool::Arrow => {
-                    let angle = (dy.atan2(dx) * 4.0 / PI).round() * PI / 4.0;
-
-                    let length = dx.hypot(dy);
-                    end = [
-                        start[0] + length * angle.cos(),
-                        start[1] + length * angle.sin(),
-                    ];
+                    end = arrow::snap_angle_45(start, pointer);
                 }
                 Tool::Box | Tool::Spotlight => {
                     let size = dx.abs().max(dy.abs());
