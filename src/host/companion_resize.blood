@@ -39,8 +39,11 @@ priv fn companion_live_resize(target_host: u64, ev: ui.engine.HostEvent, raw: u6
     1u64
 }
 
-/// Polls the HUD shell (blocking up to `wait_ms`) and companion shell (non-blocking) with the
-/// live-resize callback active across both AppKit pumps, using distinct event buffers.
+/// Polls the HUD and companion shells with the live-resize callback active and distinct event
+/// buffers. On Linux each window owns a separate Wayland/XCB connection, so when idle it drains
+/// the HUD non-blocking and waits up to `wait_ms` on the companion shell (which also polls the
+/// process-global `blood_linux_wake_ui` eventfd); macOS/Windows share one thread queue and wait
+/// on the HUD shell.
 priv fn poll_hud_and_companion_live(
     hud_handle: u64,
     wait_ms: u64,
@@ -72,8 +75,16 @@ priv fn poll_hud_and_companion_live(
         resized: false,
     })
     let cb = CompanionResizeSym.cb()
-    let n_hud = ui.poll_live(hud_handle, wait_ms, mut hud_evs, cb, box_id)
-    let n_comp = ui.poll_live(comp_handle, 0u64, mut comp_evs, cb, box_id)
+    let (n_hud, n_comp) = if std.os.linux() {
+        let nh = ui.poll_live(hud_handle, 0u64, mut hud_evs, cb, box_id)
+        let comp_wait = if nh == 0u64 { wait_ms } else { 0u64 }
+        let nc = ui.poll_live(comp_handle, comp_wait, mut comp_evs, cb, box_id)
+        (nh, nc)
+    } else {
+        let nh = ui.poll_live(hud_handle, wait_ms, mut hud_evs, cb, box_id)
+        let nc = ui.poll_live(comp_handle, 0u64, mut comp_evs, cb, box_id)
+        (nh, nc)
+    }
     let CompanionResizeState {
         sh: out_sh,
         st: out_st,
