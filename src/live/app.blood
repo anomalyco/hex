@@ -169,6 +169,8 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
     } catch {
         err => {
             std.sys.Stdio.eprintln("error: failed to open history database ${db_path}: ${bsqlite.error_text(err)}")
+            let (dlg_title, dlg_body) = format_history_open_error_dialog(db_path, err)
+            let _ = host_show_error_dialog(dlg_title, dlg_body)
             return 1u8
         }
     }

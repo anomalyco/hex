@@ -319,3 +319,98 @@ test "file-backed bsqlite history uses WAL, opens readonly, and refuses symlinks
         }
     }
 }
+
+test "history open error dialog: formats damage and busy guidance without em dashes" {
+    let path = "/example/data/history.sqlite"
+    let (t_hdr, b_hdr) = format_history_open_error_dialog(path, bsqlite.Error.InvalidHeader)
+    assert t_hdr == "Hex Could Not Open History Database"
+    assert b_hdr.contains(path)
+    assert b_hdr.contains(bsqlite.error_text(bsqlite.Error.InvalidHeader))
+    assert b_hdr.contains("Your file was left untouched.")
+    assert b_hdr.contains("-wal") && b_hdr.contains("-shm")
+    assert !t_hdr.contains("—") && !b_hdr.contains("—")
+
+    let (t_cor, b_cor) = format_history_open_error_dialog(path, bsqlite.Error.Corrupt)
+    assert t_cor == "Hex Could Not Open History Database"
+    assert b_cor.contains(path)
+    assert b_cor.contains(bsqlite.error_text(bsqlite.Error.Corrupt))
+    assert b_cor.contains("left untouched")
+    assert !b_cor.contains("—")
+
+    let (t_busy, b_busy) = format_history_open_error_dialog(path, bsqlite.Error.Busy)
+    assert t_busy == "Hex Could Not Open History Database"
+    assert b_busy.contains(path)
+    assert b_busy.contains(bsqlite.error_text(bsqlite.Error.Busy))
+    assert b_busy.contains("Another copy of Hex may still be using it. Quit it and try again.")
+    assert !b_busy.contains("left untouched")
+    assert !t_busy.contains("—") && !b_busy.contains("—")
+}
+
+test "history open: damaged files return Err and leave file bytes untouched" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("bh-hist-corrupt")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let dir = td.path()
+        let valid_path = "${dir}/valid.sqlite"
+        {
+            let db = history_open(valid_path)?
+            defer { bsqlite.Database.close(move db) }
+            let _ = history_record(mut db, HistoryInsert {
+                created_ms: 1_700_000_000_000,
+                raw_text: "keep intact",
+                final_text: "keep intact",
+                app_bundle: "app",
+                model_name: "m",
+                duration_ms: 400,
+                asr_ms: 10,
+            })?
+        }
+        let valid = std.sys.Fs.read(valid_path)?
+        assert valid.len() >= 200
+
+        // 1. First 100 bytes zeroed.
+        let zeroed = valid.clone()
+        for i in 0..100 {
+            zeroed[i] = 0u8
+        }
+        let zeroed_path = "${dir}/zeroed.sqlite"
+        std.sys.Fs.write(zeroed_path, zeroed)?
+        let zeroed_res: Result<bool, bsqlite.Error> = try {
+            let bad = history_open(zeroed_path)?
+            bsqlite.Database.close(move bad)
+            true
+        }
+        assert zeroed_res is .Err
+        assert std.sys.Fs.read(zeroed_path)? == zeroed
+
+        // 2. Truncated to half length.
+        let half = valid.len() / 2
+        let trunc = valid.slice(0, half)
+        let trunc_path = "${dir}/truncated.sqlite"
+        std.sys.Fs.write(trunc_path, trunc)?
+        let trunc_res: Result<bool, bsqlite.Error> = try {
+            let bad = history_open(trunc_path)?
+            bsqlite.Database.close(move bad)
+            true
+        }
+        assert trunc_res is .Err
+        assert std.sys.Fs.read(trunc_path)? == trunc
+
+        // 3. Deterministic pseudo-random bytes.
+        let rand = Vec.with_capacity<u8>(4096)
+        let state: u64 = 0x9E37_79B9
+        for _ in 0..4096 {
+            state = (state * 1_103_515_245 + 12_345) % 0x8000_0000
+            rand.push(((state >> 16) & 0xFF).to_u8())
+        }
+        let rand_path = "${dir}/random.sqlite"
+        std.sys.Fs.write(rand_path, rand)?
+        let rand_res: Result<bool, bsqlite.Error> = try {
+            let bad = history_open(rand_path)?
+            bsqlite.Database.close(move bad)
+            true
+        }
+        assert rand_res is .Err
+        assert std.sys.Fs.read(rand_path)? == rand
+    }
+}

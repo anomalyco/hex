@@ -225,3 +225,38 @@ uint64_t hex_mac_write_file_atomic(const uint8_t *path, uint64_t path_len, const
 uint64_t hex_mac_write_file_private(const uint8_t *path, uint64_t path_len, const uint8_t *data, uint64_t data_len) {
     return hex_mac_write_file_atomic(path, path_len, data, data_len, 16u * 1024u * 1024u, 0);
 }
+
+uint64_t hex_mac_show_error_dialog(const uint8_t *title, uint64_t title_len,
+                                   const uint8_t *body, uint64_t body_len) {
+    if (!title || !body || title_len == 0 || body_len == 0) return 0;
+    if (title_len > 4096u || body_len > 4096u) return 0;
+    if (memchr(title, 0, (size_t)title_len) || memchr(body, 0, (size_t)body_len)) return 0;
+    const char *no_dlg = getenv("BLOOD_HEX_NO_DIALOG");
+    if (no_dlg && strcmp(no_dlg, "1") == 0) return 0;
+    CFStringRef cf_title = CFStringCreateWithBytes(kCFAllocatorDefault, title, (CFIndex)title_len,
+                                                   kCFStringEncodingUTF8, false);
+    if (!cf_title) return 0;
+    CFStringRef cf_body = CFStringCreateWithBytes(kCFAllocatorDefault, body, (CFIndex)body_len,
+                                                  kCFStringEncodingUTF8, false);
+    if (!cf_body) {
+        CFRelease(cf_title);
+        return 0;
+    }
+    CFOptionFlags flags = 0;
+    SInt32 err = CFUserNotificationDisplayAlert(
+        0,
+        kCFUserNotificationStopAlertLevel,
+        NULL,
+        NULL,
+        NULL,
+        cf_title,
+        cf_body,
+        CFSTR("OK"),
+        NULL,
+        NULL,
+        &flags
+    );
+    CFRelease(cf_body);
+    CFRelease(cf_title);
+    return err == 0 ? 1u : 0u;
+}

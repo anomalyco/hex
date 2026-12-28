@@ -585,6 +585,38 @@ pub fn linux_pick_save_file(title: [u8], default_name: [u8], exts_csv: [u8], mut
     }
 }
 
+priv fn linux_show_error_dialog_impl(title: [u8], body: [u8]) -> u64
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process }
+{
+    let .Some(t) = linux_decode_cstr(title, 4096) else { return 0 }
+    let .Some(b) = linux_decode_cstr(body, 4096) else { return 0 }
+    if std.sys.Env.var("BLOOD_HEX_NO_DIALOG") == .Some("1") { return 0 }
+    let has_display = std.sys.Env.var_non_empty("DISPLAY") is .Some
+        || std.sys.Env.var_non_empty("WAYLAND_DISPLAY") is .Some
+    if !has_display { return 0 }
+    if linux_has_cmd("zenity") {
+        let args: Vec<str> = ["--error", "--title=${t}", "--text=${b}", "--no-markup"]
+        if linux_spawn_wait("zenity", args.view_of(), 120_000) { return 1 }
+    }
+    if linux_has_cmd("kdialog") {
+        let args: Vec<str> = ["--title", t.clone(), "--error", b.clone()]
+        if linux_spawn_wait("kdialog", args.view_of(), 120_000) { return 1 }
+    }
+    if linux_has_cmd("notify-send") {
+        let args: Vec<str> = ["-u", "critical", "--", t, b]
+        if linux_spawn_wait("notify-send", args.view_of(), 10_000) { return 1 }
+    }
+    0
+}
+
+@target(os: "linux")
+@export("hex_mac_show_error_dialog")
+pub fn linux_show_error_dialog(title: [u8], body: [u8]) -> u64 {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        linux_show_error_dialog_impl(title, body)
+    }
+}
+
 priv fn linux_format_seek_ms(seek_ms: u64) -> str {
     let secs = seek_ms / 1000
     let rem = seek_ms % 1000
