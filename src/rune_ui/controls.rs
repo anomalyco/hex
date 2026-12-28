@@ -20,7 +20,7 @@ pub(in crate::rune_ui) use paint::page_or_hang;
 use rows_v2::described_copy;
 pub(in crate::rune_ui) use rows_v2::{
     ROW_PAD, VIEW_TITLE, label_gap, page, page_edge, panel_surface, row_description, row_px,
-    row_title, section_stack, settings_paint, style_primary_button, title_gap,
+    row_title, section_stack, settings_paint, style_primary_button,
 };
 
 use rune::{

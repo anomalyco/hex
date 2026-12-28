@@ -30,15 +30,6 @@ pub(in crate::rune_ui) fn row_px(p: Paint) -> f32 {
     tune!(p, row_px, if p.rows_v2 { ROW_PAD } else { METRICS.row_px })
 }
 
-/// Gap below a view title: 16 pt under the lab, 10 pt in Classic.
-pub(in crate::rune_ui) fn title_gap(p: Paint) -> f32 {
-    if p.rows_v2 {
-        16.0
-    } else {
-        super::super::list_detail::TITLE_GAP
-    }
-}
-
 /// A row's description line. The row reads it to assistive technology as
 /// its description ([`described`]), so the line itself stays out of the
 /// tree.
