@@ -639,6 +639,8 @@ cat > "$APP_DIR/Contents/Info.plist" <<PLIST
   <key>CFBundleIdentifier</key><string>${BUNDLE_ID}</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleName</key><string>${APP_NAME}</string>
+  <key>CFBundleAlternateNames</key><array><string>Blood Hex</string><string>Hex</string></array>
+  <key>MDItemKeywords</key><string>Blood Hex,Hex,voice dictation,transcription</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>${SHORT_VER}</string>
   <key>CFBundleVersion</key><string>${BUILD_NUMBER}</string>
