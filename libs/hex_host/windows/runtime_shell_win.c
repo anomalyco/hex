@@ -477,6 +477,34 @@ uint64_t hex_mac_win_file_dialog(uint64_t mode,
     return req.written;
 }
 
+uint64_t hex_mac_win_show_error_dialog(const uint8_t *title, uint64_t title_len,
+                                       const uint8_t *body, uint64_t body_len) {
+    if (!title || !body || title_len == 0 || body_len == 0) return 0;
+    if (title_len > 4096u || body_len > 4096u) return 0;
+    if (memchr(title, 0, (size_t)title_len) || memchr(body, 0, (size_t)body_len)) return 0;
+    wchar_t no_dlg[8];
+    DWORD env_len = GetEnvironmentVariableW(L"BLOOD_HEX_NO_DIALOG", no_dlg, 8u);
+    if (env_len == 1u && no_dlg[0] == L'1') return 0;
+    HWINSTA winsta = GetProcessWindowStation();
+    USEROBJECTFLAGS uoi;
+    memset(&uoi, 0, sizeof(uoi));
+    if (!winsta || !GetUserObjectInformationW(winsta, UOI_FLAGS, &uoi, (DWORD)sizeof(uoi), NULL)) {
+        return 0;
+    }
+    if ((uoi.dwFlags & WSF_VISIBLE) == 0) return 0;
+    wchar_t *wtitle = hx_utf8_to_wide(title, title_len);
+    wchar_t *wbody = hx_utf8_to_wide(body, body_len);
+    if (!wtitle || !wbody) {
+        free(wtitle);
+        free(wbody);
+        return 0;
+    }
+    int rc = MessageBoxW(NULL, wbody, wtitle, MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST);
+    free(wtitle);
+    free(wbody);
+    return rc != 0 ? 1u : 0u;
+}
+
 // ---- Detached relaunch, byte-0 LockFileEx, atomic replace, reparse ----
 
 static wchar_t *build_relaunch_cmdline(const wchar_t *wexe, const wchar_t *wargs) {

@@ -256,6 +256,7 @@ pub extern service StatusHost {
     fn write_file_atomic(path: [u8], data: [u8], max_bytes: u64, follow_parent: u64) -> u64 = "hex_mac_write_file_atomic"
     fn pick_open_file(title: [u8], exts_csv: [u8], mut out: [u8]) -> u64 = "hex_mac_pick_open_file"
     fn pick_save_file(title: [u8], default_name: [u8], exts_csv: [u8], mut out: [u8]) -> u64 = "hex_mac_pick_save_file"
+    fn show_error_dialog(title: [u8], body: [u8]) -> u64 = "hex_mac_show_error_dialog"
     fn file_drop_attach(title: [u8]) -> u64 = "hex_mac_file_drop_attach"
     fn file_drop_detach() = "hex_mac_file_drop_detach"
     fn file_drop_is_hovering() -> u64 = "hex_mac_file_drop_is_hovering"

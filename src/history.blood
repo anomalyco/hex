@@ -162,6 +162,19 @@ priv fn history_open(path: str) -> bsqlite.Database needs { std.sys.Fs } fails {
     finish_open(move db, true)?
 }
 
+/// Formats the title and body for the native error dialog shown when `history_open` fails on GUI launch.
+priv fn format_history_open_error_dialog(db_path: str, err: bsqlite.Error) -> (str, str) {
+    let title = "Hex Could Not Open History Database"
+    let reason = bsqlite.error_text(err)
+    let guidance = if err is .Busy {
+        "Another copy of Hex may still be using it. Quit it and try again."
+    } else {
+        "Your file was left untouched. If it is damaged, move or rename it (along with any -wal or -shm files) to start fresh, or restore a backup."
+    }
+    let body = "Hex could not open its history database.\n\nPath: ${db_path}\nReason: ${reason}\n\n${guidance}"
+    (title, body)
+}
+
 priv fn history_open_readonly(path: str) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.Error } {
     reject_symlink(path)?
     let db = bsqlite.Database.open(path)?

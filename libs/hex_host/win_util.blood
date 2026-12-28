@@ -38,6 +38,7 @@ priv shareable extern service WinShim {
     fn reveal_path(path: [u8]) -> u64 = "hex_mac_win_reveal_path"
     fn chmod_private(path: [u8]) -> u64 = "hex_mac_win_chmod_private"
     fn file_dialog(mode: u64, title: [u8], def_name: [u8], exts_csv: [u8], mut out: [u8]) -> u64 = "hex_mac_win_file_dialog"
+    fn show_error_dialog(title: [u8], body: [u8]) -> u64 = "hex_mac_win_show_error_dialog"
     fn relaunch(exe_path: [u8], args: [u8]) -> u64 = "hex_mac_win_relaunch"
     fn lock_try(path: [u8]) -> u64 = "hex_mac_win_lock_try"
     fn lock_release(handle: u64) = "hex_mac_win_lock_release"
