@@ -309,6 +309,8 @@
     <string name="hardware_shortcut_hold_detail">Konuşurken kısayolu basılı tutun, metni eklemek için bırakın. Kısa bir basış yine eller serbest dikteyi başlatır</string>
     <string name="hex_key_left">Hex tuşu solda</string>
     <string name="hex_key_left_detail">Konuşmak için basılı tuttuğunuz Hex tuşunu öneri şeridinin sol ucuna taşır</string>
+    <string name="split_unfolded">Açıkken bölünmüş klavye</string>
+    <string name="split_unfolded_detail">Açılmış katlanabilir telefonda veya tablette tuşları iki başparmakla yazmak için kenarlarda iki yarıya böler. Katlıyken klavye bütündür</string>
     <string name="volume_in_menu">Hex menüsünde ses düzeyi</string>
     <string name="volume_in_menu_detail">Hex menüsüne, telefonun ses düzeyi denetimlerini açan “Ses düzeyi” öğesini ekler</string>
     <string name="recent_languages_first">Önce son kullanılan diller</string>

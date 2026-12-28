@@ -321,6 +321,8 @@
     <string name="hardware_shortcut_hold_detail">Удерживайте сочетание, пока говорите, и отпустите, чтобы вставить текст. Короткое нажатие по-прежнему начинает диктовку без рук</string>
     <string name="hex_key_left">Клавиша Hex слева</string>
     <string name="hex_key_left_detail">Переносит клавишу Hex, которую вы удерживаете, чтобы говорить, на левый край панели подсказок</string>
+    <string name="split_unfolded">Разделённая клавиатура в разложенном виде</string>
+    <string name="split_unfolded_detail">На разложенном складном телефоне или планшете делит клавиши на две половины по краям, чтобы печатать двумя большими пальцами. В сложенном виде клавиатура цельная</string>
     <string name="volume_in_menu">Громкость в меню Hex</string>
     <string name="volume_in_menu_detail">Добавляет в меню Hex пункт «Громкость», который открывает регуляторы громкости телефона</string>
     <string name="recent_languages_first">Недавние языки первыми</string>

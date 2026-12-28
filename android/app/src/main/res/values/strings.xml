@@ -335,6 +335,8 @@
     <string name="hardware_shortcut_hold_detail">Hold the shortcut while you speak and let go to put the text in. A quick press still starts hands-free dictation</string>
     <string name="hex_key_left">Hex key on the left</string>
     <string name="hex_key_left_detail">Moves the Hex key you hold to talk to the left end of the suggestion strip</string>
+    <string name="split_unfolded">Split keyboard when unfolded</string>
+    <string name="split_unfolded_detail">On an unfolded foldable or a tablet, splits the keys into two halves at the sides for typing with two thumbs. Folded, the keyboard is joined</string>
     <string name="volume_in_menu">Volume in the Hex menu</string>
     <string name="volume_in_menu_detail">Adds Volume to the Hex menu, which opens the phone’s volume controls</string>
     <string name="recent_languages_first">Recent languages first</string>

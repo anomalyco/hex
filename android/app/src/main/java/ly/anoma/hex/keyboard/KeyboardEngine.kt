@@ -332,6 +332,8 @@ internal class KeyboardEngine(
     /** Labs › Keyboard › Compact German layout changed: German's keys redraw with or without their umlaut keys. */
     fun compactGermanChanged() { showPlane() }
     fun hungarianQwertyChanged() { showPlane() }
+    /** Labs › Keyboard › Split keyboard when unfolded changed: the keys redraw split or joined at once. */
+    fun splitChanged() { showPlane() }
 
     /** The local currency changed (Labs › Keyboard › Local currency): the ?123 page and d's held symbol
      * redraw with the phone's own. */
