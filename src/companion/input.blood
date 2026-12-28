@@ -264,6 +264,7 @@ priv fn set_tab(mut st: HistoryUiState, tab: WindowTab) -> HistoryUiAction {
         st.gallery = IconGallery {}
         st.page_scroll = 0.0
         st.clear_confirm = false
+        st.labs_ui.dragging_hud_gap = false
     }
     st.tab = tab
     if tab is .Vocabulary { st.reveal_vocab_row() }
@@ -387,11 +388,17 @@ priv fn companion_dispatch(mut st: HistoryUiState, host: u64, snap: SettingsSnap
     }
     if ev.kind == ui.engine.EV_MOVE {
         track_pointer(mut st, ev.a, ev.b, st.pointer.mouse_down)
-        if st.pointer.mouse_down { let _ = st.field_pointer(ev) }
+        if st.pointer.mouse_down {
+            if st.tab is .Labs && st.labs_ui.dragging_hud_gap {
+                if labs_pane_drag(mut st, snap, st.pointer.hover_x) is .Some(act) { return .Labs { act } }
+            }
+            let _ = st.field_pointer(ev)
+        }
         return .None
     }
     if ev.kind == ui.engine.EV_UP {
         track_pointer(mut st, ev.a, ev.b, false)
+        st.labs_ui.dragging_hud_gap = false
         let _ = st.field_pointer(ev)
         return .None
     }
