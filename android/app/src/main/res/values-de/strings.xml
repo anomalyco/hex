@@ -170,6 +170,8 @@
     <string name="listen_for_language_detail">Diktiert in der Sprache, die du sprichst, aus den Sprachen deiner Tastatur und deines Telefons.</string>
     <string name="learn_fixes">Aus meinen Korrekturen lernen</string>
     <string name="learn_fixes_detail">Lernt aus Wörtern, die du direkt nach dem Diktieren korrigierst. Bleibt auf diesem Telefon; gespeichert werden nur Wortpaare, Zählwerte und wann du jede Korrektur zuletzt gemacht hast.</string>
+    <string name="field_words">Wörter im Textfeld</string>
+    <string name="field_words_detail">Namen und Begriffe, die schon im Textfeld stehen, etwa Ghidra oder Y700, helfen Hex, sie in diesem Diktat richtig zu schreiben. Beim Start gelesen, danach vergessen; nie in Passwortfeldern.</string>
     <string name="learn_fixes_count">%1$d-mal korrigiert</string>
     <string name="learn_fixes_empty">Noch nichts gelernt. Korrigiere dasselbe Wort zweimal, dann merkt Hex es sich.</string>
     <string name="learn_fixes_delete">Löschen, was Hex gelernt hat</string>

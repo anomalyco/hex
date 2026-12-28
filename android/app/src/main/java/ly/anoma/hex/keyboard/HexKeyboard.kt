@@ -49,7 +49,9 @@ import ly.anoma.hex.speech.LOW_MEMORY_NOTE
 import ly.anoma.hex.speech.MIC_MUTED_NOTE
 import ly.anoma.hex.speech.LocalSpeech
 import ly.anoma.hex.speech.DictationFixStore
+import ly.anoma.hex.speech.DictationLanguage
 import ly.anoma.hex.speech.DictationPlace
+import ly.anoma.hex.speech.FieldWords
 import ly.anoma.hex.speech.MicCapture
 import ly.anoma.hex.speech.Signature
 import ly.anoma.hex.speech.SpeechPhase
@@ -610,6 +612,27 @@ class HexKeyboard : InputMethodService() {
         view?.notice(StripNotice(getString(R.string.keyboard_note_swipe, language), getString(R.string.keyboard_note_dismiss),
             tap = {}, dismiss = {}))
     }
+    /** The next dictation's options. With Labs › Dictation › Words in the field on, the names and terms around the
+     * cursor and in the selection join its hints, read once now and dropped with the dictation: never in a password,
+     * email or number field, a terminal's, or one that asks not to be learned from. Nothing read is kept or logged. */
+    private fun dictationOptions(): SpeechOptions {
+        val options = preferences.options(nextEnglish)
+        if (!preferences.fieldWords) return options
+        val editor = currentInputEditorInfo ?: return options
+        val kind = FieldTyping.of(editor.inputType, editor.imeOptions)
+        if (!FieldWords.allowed(kind.secure, kind.words, kind.keyEvents, kind.learns)) return options
+        val ic = currentInputConnection ?: return options
+        // Each read waits on the app's main thread (up to 2 s) before the microphone opens, so the selection is asked
+        // for only while the one the field last reported is unknown or not empty, as KeyboardEngine does.
+        val start = engine.selectionStart
+        val end = engine.selectionEnd
+        val selected = if (start >= 0 && end >= 0 && start == end) null else ic.getSelectedText(0)?.toString()
+        val text = FieldWords.around(ic.getTextBeforeCursor(FieldWords.BEFORE, 0)?.toString(), selected,
+            ic.getTextAfterCursor(FieldWords.AFTER, 0)?.toString())
+        // German capitalizes every noun, so a capital alone says nothing about a name there.
+        val capitals = DictationLanguage.German !in options.languages
+        return options.withFieldHints(FieldWords.extract(text, options.recognitionHints, capitals))
+    }
     internal fun beginSpeech(): Boolean {
         if (engine.secure || currentInputConnection == null || !capture.canStart ||
             checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -617,7 +640,7 @@ class HexKeyboard : InputMethodService() {
             return false
         }
         engine.clearForDictation()
-        capture.start(preferences.options(nextEnglish), field.current)
+        capture.start(dictationOptions(), field.current)
         nextEnglish = null
         return true
     }
@@ -647,7 +670,7 @@ class HexKeyboard : InputMethodService() {
         }
         if (blocked != null) { voice.status(SpeechPhase.Idle, blocked); return }
         engine.clearForDictation()
-        capture.start(preferences.options(nextEnglish), field.current)
+        capture.start(dictationOptions(), field.current)
         nextEnglish = null
     }
     /** The bar's ✓: finish the dictation, or start one again after a blocked or failed start. */
