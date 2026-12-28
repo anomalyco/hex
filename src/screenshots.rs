@@ -53,6 +53,17 @@ use crate::rune_ui::capture_capsule::picker::{
 use crate::rune_ui::screenshot_thumbnail::{CardKey, Thumbnail};
 pub(crate) use history::append_words;
 
+/// Marks the Capture intro as seen after a capture, saving it on the toolbar's
+/// saver thread once.
+pub(super) fn mark_intro_seen() {
+    #[cfg(not(test))]
+    if crate::app_settings::try_claim_capture_intro_seen() {
+        crate::rune_ui::capture_capsule::toolbar::remember("capture intro", |settings| {
+            settings.intro_seen = true;
+        });
+    }
+}
+
 struct Overlays {
     picker: PickerOverlay,
     thumbnail: Thumbnail,

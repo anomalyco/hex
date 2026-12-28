@@ -317,6 +317,7 @@ mod tests {
         ui.host = PlatformHost::Fixture(Vec::new());
         ui.settings.capture.enabled = false;
         ui.settings.labs.capture = true;
+        ui.settings.screenshots.intro_seen = true;
         ui.settings.screenshots.record_hotkey = None;
         ui.settings.screenshots.folder = Some(
             if caps.os == Os::Windows {

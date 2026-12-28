@@ -230,6 +230,19 @@ fn capture_shortcuts_focus_their_own_recorders_without_editing() {
     }
 }
 
+#[cfg(all(target_os = "macos", hex_capture))]
+#[test]
+fn searching_capture_setting_dismisses_intro() {
+    let mut rt = runtime("mac-capture-intro");
+    assert!(crate::rune_ui::capture::intro_shown(&rt.state));
+    let link = Link::Setting(Pane::Capture, "screenshot-shortcut");
+    rt.update(|ui, tx| assert!(reveal(ui, tx, link)));
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(rt.state.settings.screenshots.intro_seen);
+    assert!(rt.find("screenshot-shortcut").is_some());
+}
+
 #[test]
 fn old_names_and_other_words_find_their_rows() {
     let rt = runtime("mac-settings");

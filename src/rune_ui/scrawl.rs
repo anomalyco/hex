@@ -1158,6 +1158,7 @@ mod tests {
         let mut state = mac_fixture();
         state.platform.scrawl = Some(ScrawlView::preview());
         state.settings.labs.capture = true;
+        state.settings.screenshots.intro_seen = true;
         state.pane = Pane::Capture;
         render(state, (980.0, 1200.0))
     }

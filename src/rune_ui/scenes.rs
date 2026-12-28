@@ -147,6 +147,7 @@ pub(super) const SCENES: &[Scene] = &[
     ("captures", |ui| {
         *ui = portal_fixture();
         ui.settings.labs.capture = true;
+        ui.settings.screenshots.intro_seen = true;
         ui.settings.capture.enabled = true;
         ui.platform.scrawl = Some(platform::ScrawlView::preview());
         ui.captures = captures::CapturesPane::fixture();
@@ -156,6 +157,7 @@ pub(super) const SCENES: &[Scene] = &[
     ("captures-empty", |ui| {
         *ui = portal_fixture();
         ui.settings.labs.capture = true;
+        ui.settings.screenshots.intro_seen = true;
         ui.settings.capture.enabled = true;
         ui.platform.scrawl = Some(platform::ScrawlView::preview());
         ui.captures = captures::CapturesPane::fixture_empty();
@@ -175,8 +177,7 @@ pub(super) const SCENES: &[Scene] = &[
         ui.history = history::HistoryPane::fixture_empty();
         ui.pane = Pane::History;
     }),
-    // Dictations, annotations, screenshots and recordings in one History,
-    // with its type filter, its search, and its empty states.
+    // Dictations, annotations, screenshots and recordings in one History.
     #[cfg(hex_capture)]
     ("mac-history", |ui| {
         unified_history(ui);
@@ -1151,6 +1152,14 @@ pub(super) const SCENES: &[Scene] = &[
     ("mac-capture", |ui| capture_fixture(ui, false)),
     #[cfg(all(target_os = "macos", hex_capture))]
     ("mac-capture-expanded", |ui| capture_fixture(ui, true)),
+    #[cfg(all(target_os = "macos", hex_capture))]
+    ("mac-capture-intro", |ui| capture::intro::scene(ui, false)),
+    #[cfg(all(target_os = "macos", hex_capture))]
+    ("mac-capture-intro-v2", |ui| capture::intro::scene(ui, true)),
+    #[cfg(hex_capture)]
+    ("linux-capture-intro", |ui| {
+        capture::intro::scene_portable(ui, platform::Os::Linux)
+    }),
     ("mac-picker-console", |ui| {
         *ui = mac_fixture();
         picker::remote::fixture(ui);
@@ -1377,6 +1386,7 @@ fn capture_fixture(ui: &mut Ui, expanded: bool) {
     *ui = mac_fixture();
     ui.platform.scrawl = Some(platform::ScrawlView::preview());
     ui.settings.labs.capture = true;
+    ui.settings.screenshots.intro_seen = true;
     ui.settings.capture.enabled = true;
     ui.pane = Pane::Capture;
     if expanded {
@@ -1436,8 +1446,7 @@ pub(super) fn staged_update(hold: Option<sidebar_update::MeetingHold>) -> Ui {
     ui
 }
 
-/// Meetings › Settings with Summaries set to OpenCode, a model saved, and
-/// `models` as the OpenCode catalog.
+/// Meetings › Settings with Summaries set to OpenCode, a model saved, and the catalog.
 fn summary_model_scene(ui: &mut Ui, models: models::Models) {
     *ui = mac_fixture();
     ui.settings.meetings.summaries = crate::app_settings::MeetingSummaries::OpenCode;
