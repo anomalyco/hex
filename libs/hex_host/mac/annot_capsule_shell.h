@@ -97,9 +97,17 @@ static inline CGImageRef ac_shadow_image(CGFloat dpp) {
     [host addSubview:glass.view];
 }
 - (void)moveTo:(NSRect)r scale:(CGFloat)k alpha:(CGFloat)a dpp:(CGFloat)scale {
-    CGFloat w = r.size.width, h = r.size.height, rad = fmin(AC_R * k, h * 0.5);
-    BOOL off = a <= 0.004 || w < 2.0 || h < 2.0;
+    k = fmax(k, 0.01);
+    CGFloat w = r.size.width, h = r.size.height, rad = fmin(AC_R * k, fmin(w, h) * 0.5);
     NSView *v = glass.view;
+    // Glass that is faded, or hidden and shown, loses what is behind it until it is whole again. So its window
+    // fades instead, and the glass in it is always at full strength.
+    NSWindow *win = v.window;
+    if (win) {
+        if (win.alphaValue != a) win.alphaValue = a;
+        a = 1.0;
+    }
+    BOOL off = a <= 0.004 || w < 2.0 || h < 2.0;
     if (scale != dpp) {
         dpp = scale;
         line.borderWidth = fmax(1.0, round(0.5 * dpp)) / dpp; // whole pixels, or it is thicker round the corners
@@ -108,9 +116,10 @@ static inline CGImageRef ac_shadow_image(CGFloat dpp) {
     }
     radius = rad;
     if (v) {
-        if (v.hidden != off) v.hidden = off;
         hg_glass_place(&glass, r, rad);
+        if (glass.liquid) [v layoutSubtreeIfNeeded]; // its own layers move now, with what is on it
         if (v.alphaValue != a) v.alphaValue = a;
+        if (v.hidden != off) v.hidden = off;
     }
     ink.frame = v ? CGRectMake(0.0, 0.0, w, h) : r;
     rim.frame = r;

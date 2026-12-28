@@ -564,7 +564,7 @@ static BOOL annot_holds(BOOL inside, BOOL held, NSPoint rest, NSPoint at) {
     uint64_t openSeq, capStart, openedAt;
     BOOL recActive, canvasOnly, passthrough, hideFromRec, penToggle, holdDraw, waitShiftUp, stopRequested;
     BOOL ptrArmed, ptrLaser, ptrIn, ptrHasAnchor, activeFromPtr, haveElapsed;
-    BOOL held, localProcessing, dismissing, dropRoom;
+    BOOL held, localProcessing, dismissing, dropRoom, thumbGone;
     NSPoint ptrAnchor, ptrPos, restAt;
     NSScreen *screen;
     NSRect screenFrame, targetRect;
@@ -622,6 +622,7 @@ static BOOL annot_holds(BOOL inside, BOOL held, NSPoint rest, NSPoint at) {
 - (void)armDeadline;
 - (void)runDeadlines:(uint64_t)now;
 - (void)buildCapsule;
+- (NSScreen *)home;
 - (void)adoptCapsuleFrom:(HexAnnotController *)o;
 - (void)relayoutCapsule:(BOOL)animate;
 - (void)placePanel:(BOOL)animate;

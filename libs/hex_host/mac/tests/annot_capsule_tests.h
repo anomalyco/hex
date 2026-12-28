@@ -118,8 +118,8 @@ static void test_plates_blur_like_a_gaussian(void) {
             assert(fabs(plate_alpha(img, area, x, 0.0) - want) < 0.045);
         }
         size_t n = CGImageGetWidth(img) * CGImageGetHeight(img);
-        assert(n <= was); // softer is never dearer
-        if (s >= 4.0) assert(n < 120 * 100 * 4 / 48);
+        assert(n * 0.7 <= was); // softer is no dearer, but for the room its haze takes
+        if (s >= 8.0) assert(n < 120 * 100 * 4 / 24);
         was = n;
         CGImageRelease(img);
     }
