@@ -3,13 +3,6 @@
 /// (+ `shortcut_mode` / `double_tap_lock` / `double_tap_only`), and `paste_last_hotkey`.
 namespace hex
 
-priv const HIMP_BIT_DICTATION_PROCESSING: u32 = 65536u32
-priv const HIMP_BIT_DICTATION_HOTKEY: u32 = 131072u32
-priv const HIMP_BIT_SHORTCUT_MODE: u32 = 262144u32
-priv const HIMP_BIT_DOUBLE_TAP_LOCK: u32 = 524288u32
-priv const HIMP_BIT_DOUBLE_TAP_ONLY: u32 = 1048576u32
-priv const HIMP_BIT_PASTE_LAST_HOTKEY: u32 = 2097152u32
-
 priv const HIMP_MAX_MODE_NAME_BYTES: u64 = 128
 priv const HIMP_MAX_SKIPPED_ITEMS: u64 = 32
 priv const HIMP_MAX_SKIPPED_NOTE: u64 = 6

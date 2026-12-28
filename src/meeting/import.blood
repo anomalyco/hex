@@ -3,8 +3,6 @@
 /// Zero `hex_host` imports; operates purely over `std.sys.Fs` and `std.sys.Stdio`.
 namespace hex
 
-priv const HIMP_BIT_MEETINGS: u32 = 8388608u32
-
 priv fn mcli_is_symlink(path: str) -> bool needs { std.sys.Fs } {
     try {
         let _ = std.sys.Fs.read_link(path)?
