@@ -98,7 +98,19 @@ test "guide: every page says what it is for" {
     let opt_key = if std.os.windows() { "Left ${kp.opt()}" } else { kp.opt() }
     let settings_name = if std.os.macos() { "System Settings" } else if std.os.windows() { "Windows Settings" } else { "Settings" }
     let mic_denied_copy = if std.os.macos() || std.os.windows() { "Switch on Blood Hex in|${settings_name}|Open ${settings_name}" } else { "Switch on Blood Hex in ${settings_name}|Open ${settings_name}" }
-    let stale_copy = if std.os.macos() { "An older Blood Hex entry can keep this off|Still grey? Fix it" } else { "Switch on Blood Hex in ${settings_name}|Open" }
+    let ax_copy = if std.os.linux() {
+        "Make it work everywhere|Let Blood Hex notice your shortcut and type your words in any app.|Shortcuts & paste|Re-check|Skip for now"
+    } else {
+        "Make it work everywhere|Let Blood Hex notice your shortcut and type your words in any app.|Accessibility|Notices the shortcut and pastes your words|Allow"
+    }
+    let ax_asked_copy = if std.os.linux() { "Shortcuts & paste|Re-check|Skip for now" } else { "Switch on Blood Hex in ${settings_name}|Open" }
+    let stale_copy = if std.os.macos() {
+        "An older Blood Hex entry can keep this off|Still grey? Fix it"
+    } else if std.os.linux() {
+        "Shortcuts & paste|Re-check|Skip for now"
+    } else {
+        "Switch on Blood Hex in ${settings_name}|Open"
+    }
     let chat_label = if std.os.macos() { "iMessage" } else { "Messages" }
     let tray = if std.os.macos() { "menu bar" } else { "system tray" }
     let start_when = if std.os.macos() { "when your Mac starts" } else { "when you sign in" }
@@ -111,8 +123,8 @@ test "guide: every page says what it is for" {
         ("onboarding-mic", SETTLED, "Let Blood Hex hear you|Blood Hex listens only while you hold your shortcut.|Microphone|Allow|English|31%"),
         ("onboarding-mic-denied", SETTLED, mic_denied_copy),
         ("onboarding-mic-granted", 0.4, "Allowed"),
-        ("onboarding-ax", SETTLED, "Make it work everywhere|Let Blood Hex notice your shortcut and type your words in any app.|Accessibility|Notices the shortcut and pastes your words|Allow"),
-        ("onboarding-ax-asked", SETTLED, "Switch on Blood Hex in ${settings_name}|Open"),
+        ("onboarding-ax", SETTLED, ax_copy),
+        ("onboarding-ax-asked", SETTLED, ax_asked_copy),
         ("onboarding-ax-stale", SETTLED, stale_copy),
         ("onboarding-download", SETTLED, "Almost ready|Finishing the speech model so Blood Hex can hear you.|227 of 731 MB|Watch another one"),
         ("onboarding-sketch", SETTLED, "Without Blood Hex"),
@@ -220,9 +232,9 @@ test "guide: every button does what it says" {
         ("onboarding-demo", "Skip", .Skip),
         ("onboarding-mic", "Allow", .Grant { pane: .Microphone }),
         ("onboarding-mic-denied", if std.os.macos() { "Open System Settings" } else if std.os.windows() { "Open Windows Settings" } else { "Open Settings" }, .Grant { pane: .Microphone }),
-        ("onboarding-ax", "Allow", .Grant { pane: .Accessibility }),
-        ("onboarding-ax-asked", "Open", .Grant { pane: .Accessibility }),
-        ("onboarding-ax-stale", if std.os.macos() { "Still grey? Fix it" } else { "Open" }, if std.os.macos() { OnboardingAction.FixGrant } else { OnboardingAction.Grant { pane: .Accessibility } }),
+        ("onboarding-ax", if std.os.linux() { "Re-check" } else { "Allow" }, .Grant { pane: .Accessibility }),
+        ("onboarding-ax-asked", if std.os.linux() { "Re-check" } else { "Open" }, .Grant { pane: .Accessibility }),
+        ("onboarding-ax-stale", if std.os.macos() { "Still grey? Fix it" } else if std.os.linux() { "Re-check" } else { "Open" }, if std.os.macos() { OnboardingAction.FixGrant } else { OnboardingAction.Grant { pane: .Accessibility } }),
         ("onboarding-download", "Watch another one", .WatchAnother),
         ("onboarding-try", "Done", .FinishPractice),
         ("onboarding-try", "Skip", .Skip),
@@ -231,6 +243,10 @@ test "guide: every button does what it says" {
         ("onboarding-ready", "Start using Blood Hex", .Finish { open_settings: false }),
         ("onboarding-ready", "Launch at login", .ToggleLogin),
     ]
+    if std.os.linux() {
+        cases.push(("onboarding-ax", "Skip for now", .Skip))
+        cases.push(("onboarding-ax-asked", "Skip for now", .Skip))
+    }
     let wrong = ""
     for (moment, label, act) in cases {
         let (st, snap) = onb_test_window(moment, SETTLED)
@@ -242,6 +258,29 @@ test "guide: every button does what it says" {
         }
     }
     assert wrong == ""
+
+    // Linux shows tailored shortcuts/paste guidance and hides Skip once auto-paste is ready;
+    // macOS and Windows never offer Skip on Accessibility.
+    let (ax_st, ax_snap) = onb_test_window("onboarding-ax-asked", SETTLED)
+    if std.os.linux() {
+        let joined = ""
+        for seen in onb_test_draw(mut fb, ax_st, ax_snap) { joined.push("${seen.text} ") }
+        assert !joined.contains("Switch on Blood Hex in Settings")
+        assert joined.contains("Auto-paste uses the RemoteDesktop portal, wtype, or ydotool. Without one, text is copied to the clipboard.")
+        ax_snap.perms.input_ok = false
+        let both = ""
+        for seen in onb_test_draw(mut fb, ax_st, ax_snap) { both.push("${seen.text} ") }
+        assert both.contains("Add your user to the input group and log back in for Wayland shortcuts. Auto-paste uses the RemoteDesktop portal, wtype, or ydotool.")
+        ax_snap.perms.ax_ok = true
+        let input_only = ""
+        for seen in onb_test_draw(mut fb, ax_st, ax_snap) { input_only.push("${seen.text} ") }
+        assert input_only.contains("Add your user to the input group and log back in for global shortcuts on Wayland.")
+        assert ax_st.lacks(ax_snap, mut fb, "Skip for now") != ""
+        assert ax_st.press(ax_snap, mut fb, "Skip for now", false) == .None
+    } else {
+        assert ax_st.lacks(ax_snap, mut fb, "Skip for now") != ""
+        assert ax_st.press(ax_snap, mut fb, "Skip for now", false) == .None
+    }
 
     // The other model is one press away, and back.
     let (st, snap) = onb_test_window("onboarding", SETTLED)

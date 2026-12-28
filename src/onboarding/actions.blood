@@ -150,12 +150,17 @@ priv fn apply_onboarding_action(mut app: LiveRuntime, act: OnboardingAction, mut
             }
         }
         OnboardingEffect.OpenPrivacy { pane } => {
-            if pane is .Microphone && host_mic_auth() is .NotDetermined {
-                host_mic_request_auth()
+            if std.os.linux() && pane is .Accessibility {
+                app.settings.perms_checked_ns = 0
+                let _ = refresh_perms(mut app.settings, host_now_ns())
             } else {
-                let _ = host_open_settings_pane(pane)
+                if pane is .Microphone && host_mic_auth() is .NotDetermined {
+                    host_mic_request_auth()
+                } else {
+                    let _ = host_open_settings_pane(pane)
+                }
+                app.settings.perms_checked_ns = 0
             }
-            app.settings.perms_checked_ns = 0
         }
         OnboardingEffect.ToggleLogin => {
             toggle_live_login_item(mut app)
