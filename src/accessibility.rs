@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use crate::dictation::caret_text::{Keep, bounded_units};
 
+pub(crate) mod insertion;
 mod live;
 #[cfg(hex_capture)]
 pub(crate) mod paste_target;

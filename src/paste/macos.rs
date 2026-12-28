@@ -305,14 +305,8 @@ impl Paster {
         let text = self
             .continuation
             .join(revision, joinable, text)
-            .unwrap_or_else(|| {
-                // Read as the paste commits, so the toggle applies at once.
-                if crate::labs::smart_spacing() {
-                    with_smart_spacing(text)
-                } else {
-                    text.to_string()
-                }
-            });
+            // Each lab reads as the paste commits, so its toggle applies at once.
+            .unwrap_or_else(|| with_smart_spacing(super::fit::at_cursor(text)));
         // Paste Last rechecks the app and field it captured, so a new focus
         // never receives an older dictation or capture.
         let focused = || target.is_none_or(|check| check());
@@ -908,14 +902,17 @@ fn cf_data(value: CfDataRef) -> Result<Vec<u8>> {
 }
 
 /// Labs › Smart spacing: one leading space when the character before the
-/// focused app's cursor asks for it. A selection, or a cursor the app
-/// doesn't expose through Accessibility, leaves the text unchanged.
-fn with_smart_spacing(text: &str) -> String {
+/// focused app's cursor asks for it. The lab off, a selection, or a cursor
+/// the app doesn't expose through Accessibility leaves the text unchanged.
+fn with_smart_spacing(text: String) -> String {
+    if !crate::labs::smart_spacing() {
+        return text;
+    }
     let previous = crate::dictation::context::frontmost_pid()
         .and_then(crate::accessibility::char_before_caret);
     match previous {
-        Some(previous) if needs_leading_space(previous, text) => format!(" {text}"),
-        _ => text.to_string(),
+        Some(previous) if needs_leading_space(previous, &text) => format!(" {text}"),
+        _ => text,
     }
 }
 

@@ -342,6 +342,14 @@ pub fn smart_spacing() -> bool {
     feature_on(Feature::SmartSpacing)
 }
 
+/// A pasted dictation's first capital and final period fit the text around
+/// the cursor, and a single word loses its automatic period (macOS; read as
+/// each paste commits).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn fit_to_cursor() -> bool {
+    feature_on(Feature::FitToCursor)
+}
+
 /// The shortcut recorder keeps each modifier's side in a modifier-only
 /// chord of two or more keys (macOS; read as each recording starts).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]

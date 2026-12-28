@@ -33,6 +33,7 @@ mod dictation_menu;
 mod dictation_mic;
 mod dutch;
 mod failures;
+mod fit_to_cursor;
 mod french;
 mod hide_unanswered_invites;
 mod history;
@@ -451,6 +452,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         toggle_stop_immediately::TRANSLATIONS,
         hide_unanswered_invites::TRANSLATIONS,
         meet_calendar_account::TRANSLATIONS,
+        fit_to_cursor::TRANSLATIONS,
         translate_lab::TRANSLATIONS,
         local_ocr::TRANSLATIONS,
         recording_hud::TRANSLATIONS,

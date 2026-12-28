@@ -302,6 +302,17 @@
       "title": "Smart spacing"
     },
     {
+      "added": "2026-12-28",
+      "group": "output",
+      "groupTitle": "Output",
+      "id": "fit-to-cursor",
+      "oses": [
+        "macos"
+      ],
+      "summary": "Match capitals and the final period to the text around the cursor, and leave the period off a single word",
+      "title": "Fit dictation to the cursor"
+    },
+    {
       "added": "2026-10-31",
       "group": "output",
       "groupTitle": "Output",

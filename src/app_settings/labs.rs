@@ -241,6 +241,8 @@ pub struct LabsSettings {
     pub terminal_paste_shortcut: bool,
     /// A paste gets a leading space when the character before the cursor wants one (macOS, issue 632).
     pub smart_spacing: bool,
+    /// A paste's first capital and final period fit the text around the cursor, and a single word skips its automatic period (macOS, issue 4688).
+    pub fit_to_cursor: bool,
     /// Spoken symbol words ("comma", "hashtag", "underscore") become characters joined to their words (issue 678).
     pub spoken_symbols: bool,
     /// The Local transcription picker offers a sort and a "Supports the saved language" toggle (issue 645).
@@ -824,6 +826,7 @@ impl Default for LabsSettings {
             shortcut_picks_mode: false,
             terminal_paste_shortcut: false,
             smart_spacing: false,
+            fit_to_cursor: false,
             spoken_symbols: false,
             picker_sort_filter: false,
             sided_modifier_chords: false,

@@ -828,6 +828,8 @@ fn rows(ui: &Ui) -> Vec<Row> {
             rows.push(row(Feature::MiddleMouseDictation, Some(&MOUSE)));
             // Reads the text before the cursor through macOS Accessibility.
             rows.push(row(Feature::SmartSpacing, None));
+            // Reads the text around the cursor through macOS Accessibility.
+            rows.push(row(Feature::FitToCursor, None));
             // macOS's recorder reads each modifier key's side.
             rows.push(row(Feature::SidedChords, Some(&KEYBOARD)));
             // macOS's shortcut machine reads it at each Toggle release.
