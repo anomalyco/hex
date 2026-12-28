@@ -651,11 +651,7 @@ pub fn DotScope.step(mut sc: DotScope, dt_s: f32, mode: HudMode, input_level: f3
 
         let rest_hz = SCOPE_CARRIER_REST + 0.22 * sc.energy
         let flow_hz = flow_speed * sc.tuning.helix_cycles / hex_dsp.f32_max(sc.width_pt, 1.0)
-        let braid_boost: f32 = if is_proc && sc.motion_preset is .Cathode {
-            1.0 + 2.4 * std.f32.exp(0.0 - sc.elapsed_s / 0.26)
-        } else {
-            1.0
-        }
+        let braid_boost = hud_motion_braid_boost(sc.motion_preset, is_proc, sc.elapsed_s)
         let turn_hz = (rest_hz + (flow_hz - rest_hz) * sc.flow_turn) * braid_boost
         sc.carrier = rem_euclid_f32(sc.carrier + h * SCOPE_TWO_PI * turn_hz * sc.tuning.braid_speed, SCOPE_TWO_PI)
         sc.phase = sc.carrier

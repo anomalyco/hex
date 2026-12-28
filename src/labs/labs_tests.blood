@@ -182,9 +182,13 @@ test "labs load_labs_settings and la_persist_all_tx round-trip and fall back on 
         defer { bsqlite.Database.close(move db) }
 
         let (empty_l, empty_t) = load_labs_settings(mut db)
+        let def_t = LabsTexts {}
         assert empty_l == LabsSettings {}
-        assert empty_t.signature_text == ""
-        assert empty_t.clipboard_phrase_text == LABS_DEFAULT_CLIP_PHRASE
+        assert empty_t.signature_text == def_t.signature_text
+        assert empty_t.clipboard_phrase_text == def_t.clipboard_phrase_text
+        for spec in labs_key_specs() {
+            assert labs_get_setting(empty_l, empty_t, spec.key) == .Some(spec.default_val.clone())
+        }
 
         let custom_l = LabsSettings {
             copy_only: true,
@@ -204,11 +208,14 @@ test "labs load_labs_settings and la_persist_all_tx round-trip and fall back on 
         assert load_text_setting(mut db, "stop_phrase_text") == .Some("over and out")
 
         history_set_setting(mut db, "unload_idle_minutes", "999")?
+        history_set_setting(mut db, "labs_hud_bottom_gap", "999")?
         history_set_setting(mut db, "clipboard_phrase_text", "oneword")?
         history_set_setting(mut db, "signature_text", "  Hi\nThere  ")?
         history_set_setting(mut db, "copy_only", "no")?
         let (fb_l, fb_t) = load_labs_settings(mut db)
         assert fb_l.unload_idle_minutes == LABS_DEFAULT_UNLOAD_MIN
+        assert fb_l.hud_bottom_gap == HUD_BOTTOM_GAP_DEFAULT
+        assert !fb_l.hud_height
         assert !fb_l.copy_only
         assert fb_t.clipboard_phrase_text == LABS_DEFAULT_CLIP_PHRASE
         assert fb_t.signature_text == "Hi There"
@@ -478,5 +485,90 @@ test "labs HUD height: toggle, nudge, slider clamp, DB/ctl round-trip, Hex 3 imp
         assert history_get_setting(mut db, "labs_hud_height")? == .Some("0")
         assert history_get_setting(mut db, "labs_hud_bottom_gap")? == .Some("24")
         assert history_get_setting(mut db, "hud_height")? == .Some("26")
+    }
+}
+test "apply_labs_action flips and persists every boolean toggle and keeps side effects" {
+    let cases: Vec<(LabsAction, str)> = [
+        (.ToggleKeepOnClipboard, "keep_on_clipboard"),
+        (.ToggleCopyOnly, "copy_only"),
+        (.ToggleReturnToApp, "return_to_app"),
+        (.ToggleStopImmediately, "toggle_stop_immediately"),
+        (.ToggleCancelAnyMode, "cancel_any_mode"),
+        (.ToggleKeepCancelledWords, "keep_cancelled_words"),
+        (.ToggleUnloadIdle, "unload_idle"),
+        (.ToggleSpokenFormatting, "spoken_formatting_enabled"),
+        (.ToggleFillerWords, "filler_words_enabled"),
+        (.ToggleTechWords, "tech_words_enabled"),
+        (.ToggleStripTrailingPeriod, "strip_trailing_period"),
+        (.ToggleSignature, "signature_enabled"),
+        (.ToggleSignatureSameLine, "signature_same_line"),
+        (.ToggleClipboardPhrase, "clipboard_phrase_enabled"),
+        (.ToggleHistoryStatsStrip, "history_stats_strip"),
+        (.ToggleMeetingExcludeDictation, "meeting_exclude_dictation"),
+        (.ToggleHideMenuBarIcon, "hide_menu_bar_icon"),
+        (.ToggleHudHeight, "labs_hud_height"),
+        (.ToggleHideMeetingMenuBarTimer, "hide_meeting_menu_bar_timer"),
+        (.ToggleScreenshotAutoClose, "screenshot_auto_close"),
+        (.ToggleConfirmQuickAccessDelete, "confirm_quick_access_delete"),
+    ]
+    let bool_specs: u64 = 0
+    for spec in labs_key_specs() {
+        if spec.kind is LabsKeyKind.Bool { bool_specs += 1 }
+    }
+    assert cases.len() == bool_specs
+
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-labs-toggles-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+
+        let step_ns: u64 = 1_000_000_000
+        for (act, key) in cases {
+            let before = labs_get_setting(app.settings.labs, app.settings.labs_texts, key) ?? ""
+            assert before == "0" || before == "1"
+            let flipped = if before == "1" { "0" } else { "1" }
+
+            apply_labs_action(mut app, act, step_ns, mut db)
+            assert labs_get_setting(app.settings.labs, app.settings.labs_texts, key) == .Some(flipped.clone())
+            assert history_get_setting(mut db, key)? == .Some(flipped)
+            if act is .ToggleUnloadIdle {
+                assert app.settings.last_activity_ns == step_ns
+            }
+            if act is .ToggleHudHeight {
+                app.history.labs_ui.dragging_hud_gap = true
+            }
+
+            step_ns += 1_000_000
+            apply_labs_action(mut app, act, step_ns, mut db)
+            assert labs_get_setting(app.settings.labs, app.settings.labs_texts, key) == .Some(before.clone())
+            assert history_get_setting(mut db, key)? == .Some(before)
+            if act is .ToggleHudHeight {
+                assert !app.history.labs_ui.dragging_hud_gap
+            }
+            step_ns += 1_000_000
+        }
+
+        // The two LiveSettings-owned boolean toggles rendered in the Labs tab also flip + persist.
+        assert !app.settings.spoken_symbols_enabled
+        apply_labs_action(mut app, .ToggleSpokenSymbols, step_ns, mut db)
+        assert app.settings.spoken_symbols_enabled
+        assert history_get_setting(mut db, "spoken_symbols_enabled")? == .Some("1")
+        apply_labs_action(mut app, .ToggleSpokenSymbols, step_ns, mut db)
+        assert !app.settings.spoken_symbols_enabled
+        assert history_get_setting(mut db, "spoken_symbols_enabled")? == .Some("0")
+
+        assert !app.settings.stop_phrase_enabled
+        apply_labs_action(mut app, .ToggleStopPhrase, step_ns, mut db)
+        assert app.settings.stop_phrase_enabled
+        assert history_get_setting(mut db, "stop_phrase_enabled")? == .Some("1")
+        apply_labs_action(mut app, .ToggleStopPhrase, step_ns, mut db)
+        assert !app.settings.stop_phrase_enabled
+        assert history_get_setting(mut db, "stop_phrase_enabled")? == .Some("0")
+
+        // Unknown key is a safe no-op.
+        assert !la_toggle_bool(mut app.settings.labs, mut app.settings.labs_texts, mut db, "not_a_labs_key")
+        assert history_get_setting(mut db, "not_a_labs_key")? is .None
     }
 }

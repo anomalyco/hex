@@ -123,8 +123,6 @@ priv struct HudMotionPose {
     filament: f32 = 0.0
     /// Dead-center phosphor afterglow dot (`0..1`) after CRT TV-off / Aperture pinch-off.
     afterglow: f32 = 0.0
-    /// Braid angular speed multiplier during Processing (`1.0` = normal, up to `3.4` on Cathode).
-    braid_mul: f32 = 1.0
     /// Center-out dot clear wave radius (`0` = off, `0.01..1.4` clears dots cleanly outward).
     clear_r: f32 = 0.0
     /// Contact shadow multiplier (`1` = full shadow, `0` = dropped ahead of glass un-tint).
@@ -226,15 +224,25 @@ priv fn hud_motion_width_spring(p: HudMotionPreset, is_proc: bool) -> (f32, f32)
     }
 }
 
+/// Braid angular speed multiplier during Processing (`1.0` = normal, up to `3.4` on Cathode).
 @budget(max_heap_allocs: 0)
-priv fn eval_crt_exit(t: f32, sc_op: f32) -> HudMotionPose {
+priv fn hud_motion_braid_boost(p: HudMotionPreset, is_proc: bool, elapsed_s: f32) -> f32 {
+    if is_proc && p is .Cathode {
+        1.0 + 2.4 * std.f32.exp(0.0 - elapsed_s / 0.26)
+    } else {
+        1.0
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn eval_crt_exit(t: f32, sc_op: f32, dur: f32) -> HudMotionPose {
     let ka = hex_dsp.f32_clamp(t / 0.075, 0.0, 1.0)
     let kb = hex_dsp.f32_clamp((t - 0.075) / 0.070, 0.0, 1.0)
     let ka2 = ka * ka
     let kb2 = kb * kb
     let curve_op = 1.0 - smoothstep_f32(0.120, 0.150, t)
     let op = if sc_op < curve_op { hex_dsp.f32_clamp(sc_op, 0.0, 1.0) } else { curve_op }
-    let after = smoothstep_f32(0.100, 0.140, t) * (1.0 - smoothstep_f32(0.140, 0.190, t))
+    let after = smoothstep_f32(0.100, 0.140, t) * (1.0 - smoothstep_f32(0.140, dur, t))
     HudMotionPose {
         sx: hex_dsp.f32_max(1.0 - 0.96 * kb2, 0.03),
         sy: hex_dsp.f32_max(1.0 - 0.94 * ka2, 0.06),
@@ -264,7 +272,6 @@ pub fn DotScope.motion_pose(sc: DotScope) -> HudMotionPose {
                     // Clean solid inward pop with ZERO second flash/sweep on exit:
                     // gently tapers off any residual prism glint from Processing while pulling
                     // 1.0 -> 0.56 inward and fading cleanly over 165 ms.
-                    let dur: f32 = if sc.exited_from_proc { 0.165 } else { 0.140 }
                     let k = hex_dsp.f32_clamp(t / dur, 0.0, 1.0)
                     let e = k * k * (2.5 - 1.5 * k)
                     if sc.exited_from_proc {
@@ -302,7 +309,7 @@ pub fn DotScope.motion_pose(sc: DotScope) -> HudMotionPose {
                 HudMotionPreset.GlassTuck => {
                     // 3. Edge Fade: whole solid pill glides 8 pt toward screen edge while tightening
                     // slightly (1.0 -> 0.80) and fading all together as one surface over 165 ms.
-                    let k = hex_dsp.f32_clamp(t / 0.165, 0.0, 1.0)
+                    let k = hex_dsp.f32_clamp(t / dur, 0.0, 1.0)
                     let e = k * k * (3.0 - 2.0 * k)
                     let op = 1.0 - smoothstep_f32(0.015, 0.162, t)
                     HudMotionPose {
@@ -331,7 +338,7 @@ pub fn DotScope.motion_pose(sc: DotScope) -> HudMotionPose {
                         }
                     } else {
                         // Clean cancel tuck (Esc / Cmd+Shift+Click).
-                        let k = hex_dsp.f32_clamp(t / 0.145, 0.0, 1.0)
+                        let k = hex_dsp.f32_clamp(t / dur, 0.0, 1.0)
                         let e = k * k
                         let op = 1.0 - smoothstep_f32(0.015, 0.140, t)
                         HudMotionPose {
@@ -342,10 +349,10 @@ pub fn DotScope.motion_pose(sc: DotScope) -> HudMotionPose {
                         }
                     }
                 }
-                HudMotionPreset.Cathode => eval_crt_exit(t, sc_op)
+                HudMotionPreset.Cathode => eval_crt_exit(t, sc_op, dur)
                 HudMotionPreset.Heartbeat => {
                     // Smooth inward shrink-out as it dissolves (1.0 -> 0.50 sx, 0.56 sy; zero outward puff).
-                    let k = hex_dsp.f32_clamp(t / 0.185, 0.0, 1.0)
+                    let k = hex_dsp.f32_clamp(t / dur, 0.0, 1.0)
                     let e = k * k * (2.2 - 1.2 * k)
                     let op = 1.0 - smoothstep_f32(0.03, 0.180, t)
                     HudMotionPose {
@@ -365,7 +372,7 @@ pub fn DotScope.motion_pose(sc: DotScope) -> HudMotionPose {
                 }
                 HudMotionPreset.Aperture => {
                     // Pinch cleanly to a luminous jewel point, then vanish.
-                    let k = hex_dsp.f32_clamp(t / 0.165, 0.0, 1.0)
+                    let k = hex_dsp.f32_clamp(t / dur, 0.0, 1.0)
                     let e = k * k
                     let op = 1.0 - smoothstep_f32(0.55, 1.0, k)
                     let after = smoothstep_f32(0.55, 0.78, k) * (1.0 - smoothstep_f32(0.78, 1.0, k))
@@ -378,7 +385,7 @@ pub fn DotScope.motion_pose(sc: DotScope) -> HudMotionPose {
                     }
                 }
                 HudMotionPreset.Prism => {
-                    let k = hex_dsp.f32_clamp(t / 0.155, 0.0, 1.0)
+                    let k = hex_dsp.f32_clamp(t / dur, 0.0, 1.0)
                     let e = k * k
                     let op = 1.0 - smoothstep_f32(0.25, 1.0, k)
                     HudMotionPose {
@@ -392,7 +399,7 @@ pub fn DotScope.motion_pose(sc: DotScope) -> HudMotionPose {
                     }
                 }
                 HudMotionPreset.Pendulum => {
-                    let k = hex_dsp.f32_clamp(t / 0.175, 0.0, 1.0)
+                    let k = hex_dsp.f32_clamp(t / dur, 0.0, 1.0)
                     let e = k * k
                     let op = 1.0 - smoothstep_f32(0.20, 1.0, k)
                     HudMotionPose {
@@ -494,7 +501,6 @@ pub fn DotScope.motion_pose(sc: DotScope) -> HudMotionPose {
                         rim_flash: 0.40 * std.f32.exp(0.0 - t / 0.10),
                         scan_x: (0.0 - 1.0) + 2.0 * cyc,
                         scan_alpha: 0.78 * smoothstep_f32(0.0, 0.04, t),
-                        braid_mul: 1.0 + 2.4 * std.f32.exp(0.0 - t / 0.26),
                     }
                 }
                 HudMotionPreset.Sonar => {

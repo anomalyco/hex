@@ -9,18 +9,17 @@ priv fn load_labs_settings(mut db: bsqlite.Database) -> (LabsSettings, LabsTexts
     let l = LabsSettings {}
     let t = LabsTexts {}
     for spec in labs_key_specs() {
-        let def_val = labs_default_value(spec.key) ?? ""
         let raw = match spec.kind {
-            LabsKeyKind.Bool => labs_bool_str(load_bool_setting(mut db, spec.key, def_val == "1"))
+            LabsKeyKind.Bool => labs_bool_str(load_bool_setting(mut db, spec.key, spec.default_val == "1"))
             LabsKeyKind.U32 | LabsKeyKind.Str => match load_text_setting(mut db, spec.key) {
                 .Some(v) => match labs_validate_extra_kv(spec.key, v) {
                     .Some(res) => match res {
                         .Ok(c) => c
-                        .Err(_) => def_val
+                        .Err(_) => spec.default_val.clone()
                     }
                     .None => v
                 }
-                .None => def_val
+                .None => spec.default_val.clone()
             }
         }
         let _ = labs_set_setting(mut l, mut t, spec.key, raw)
@@ -69,6 +68,17 @@ priv fn la_save_bool(mut db: bsqlite.Database, key: str, val: bool) needs { std.
     save_setting_quiet(mut db, key, labs_bool_str(val))
 }
 
+/// Flips a boolean `LabsSettings` entry by canonical key and persists the new wire value.
+/// Returns the new value, or `false` if `key` is not in `labs_key_specs()`.
+priv fn la_toggle_bool(mut l: LabsSettings, mut t: LabsTexts, mut db: bsqlite.Database, key: str) -> bool needs { std.sys.Fs } {
+    let .Some(cur) = labs_get_setting(l, t, key) else { return false }
+    let next = cur != "1"
+    if labs_set_setting(mut l, mut t, key, labs_bool_str(next)) {
+        la_save_bool(mut db, key, next)
+    }
+    next
+}
+
 /// Persists all 25 `labs_key_specs()` entries plus the 3 `LiveSettings` keys rendered in the
 /// Labs tab (`spoken_symbols_enabled`, `stop_phrase_enabled`, `stop_phrase_text`) atomically so
 /// clicking Reset in the Labs UI restores every control shown on that page.
@@ -98,45 +108,24 @@ priv fn apply_labs_action(mut app: LiveRuntime, act: LabsAction, now_ns: u64, mu
     needs { ui.WindowHost, hex_host.AsrHost, hex_host.StatusHost, std.sys.Fs }
 {
     let haptic = true
+    let toggle_key = ""
     app.history.status_note = ""
     match act {
-        LabsAction.ToggleKeepOnClipboard => {
-            app.settings.labs.keep_on_clipboard = !app.settings.labs.keep_on_clipboard
-            la_save_bool(mut db, "keep_on_clipboard", app.settings.labs.keep_on_clipboard)
-        }
-        LabsAction.ToggleCopyOnly => {
-            app.settings.labs.copy_only = !app.settings.labs.copy_only
-            la_save_bool(mut db, "copy_only", app.settings.labs.copy_only)
-        }
-        LabsAction.ToggleReturnToApp => {
-            app.settings.labs.return_to_app = !app.settings.labs.return_to_app
-            la_save_bool(mut db, "return_to_app", app.settings.labs.return_to_app)
-        }
-        LabsAction.ToggleStopImmediately => {
-            app.settings.labs.toggle_stop_immediately = !app.settings.labs.toggle_stop_immediately
-            la_save_bool(mut db, "toggle_stop_immediately", app.settings.labs.toggle_stop_immediately)
-        }
-        LabsAction.ToggleCancelAnyMode => {
-            app.settings.labs.cancel_any_mode = !app.settings.labs.cancel_any_mode
-            la_save_bool(mut db, "cancel_any_mode", app.settings.labs.cancel_any_mode)
-        }
-        LabsAction.ToggleKeepCancelledWords => {
-            app.settings.labs.keep_cancelled_words = !app.settings.labs.keep_cancelled_words
-            la_save_bool(mut db, "keep_cancelled_words", app.settings.labs.keep_cancelled_words)
-        }
+        LabsAction.ToggleKeepOnClipboard => { toggle_key = "keep_on_clipboard" }
+        LabsAction.ToggleCopyOnly => { toggle_key = "copy_only" }
+        LabsAction.ToggleReturnToApp => { toggle_key = "return_to_app" }
+        LabsAction.ToggleStopImmediately => { toggle_key = "toggle_stop_immediately" }
+        LabsAction.ToggleCancelAnyMode => { toggle_key = "cancel_any_mode" }
+        LabsAction.ToggleKeepCancelledWords => { toggle_key = "keep_cancelled_words" }
         LabsAction.ToggleUnloadIdle => {
-            app.settings.labs.unload_idle = !app.settings.labs.unload_idle
+            let _ = la_toggle_bool(mut app.settings.labs, mut app.settings.labs_texts, mut db, "unload_idle")
             app.settings.last_activity_ns = now_ns
-            la_save_bool(mut db, "unload_idle", app.settings.labs.unload_idle)
         }
         LabsAction.SetUnloadMinutes { minutes } => {
             app.settings.labs.unload_idle_minutes = minutes
             save_setting_quiet(mut db, "unload_idle_minutes", "${minutes}")
         }
-        LabsAction.ToggleSpokenFormatting => {
-            app.settings.labs.spoken_formatting_enabled = !app.settings.labs.spoken_formatting_enabled
-            la_save_bool(mut db, "spoken_formatting_enabled", app.settings.labs.spoken_formatting_enabled)
-        }
+        LabsAction.ToggleSpokenFormatting => { toggle_key = "spoken_formatting_enabled" }
         LabsAction.ToggleSpokenSymbols => {
             app.settings.spoken_symbols_enabled = !app.settings.spoken_symbols_enabled
             la_save_bool(mut db, "spoken_symbols_enabled", app.settings.spoken_symbols_enabled)
@@ -153,31 +142,17 @@ priv fn apply_labs_action(mut app: LiveRuntime, act: LabsAction, now_ns: u64, mu
             app.settings.stop_detector.reset()
             save_setting_quiet(mut db, "stop_phrase_text", next)
         }
-        LabsAction.ToggleFillerWords => {
-            app.settings.labs.filler_words_enabled = !app.settings.labs.filler_words_enabled
-            la_save_bool(mut db, "filler_words_enabled", app.settings.labs.filler_words_enabled)
-        }
-        LabsAction.ToggleTechWords => {
-            app.settings.labs.tech_words_enabled = !app.settings.labs.tech_words_enabled
-            la_save_bool(mut db, "tech_words_enabled", app.settings.labs.tech_words_enabled)
-        }
-        LabsAction.ToggleStripTrailingPeriod => {
-            app.settings.labs.strip_trailing_period = !app.settings.labs.strip_trailing_period
-            la_save_bool(mut db, "strip_trailing_period", app.settings.labs.strip_trailing_period)
-        }
+        LabsAction.ToggleFillerWords => { toggle_key = "filler_words_enabled" }
+        LabsAction.ToggleTechWords => { toggle_key = "tech_words_enabled" }
+        LabsAction.ToggleStripTrailingPeriod => { toggle_key = "strip_trailing_period" }
         LabsAction.ToggleSignature => {
-            app.settings.labs.signature_enabled = !app.settings.labs.signature_enabled
+            let _ = la_toggle_bool(mut app.settings.labs, mut app.settings.labs_texts, mut db, "signature_enabled")
             app.history.labs_ui.sync_from(app.settings.labs_texts)
-            la_save_bool(mut db, "signature_enabled", app.settings.labs.signature_enabled)
         }
-        LabsAction.ToggleSignatureSameLine => {
-            app.settings.labs.signature_same_line = !app.settings.labs.signature_same_line
-            la_save_bool(mut db, "signature_same_line", app.settings.labs.signature_same_line)
-        }
+        LabsAction.ToggleSignatureSameLine => { toggle_key = "signature_same_line" }
         LabsAction.ToggleClipboardPhrase => {
-            app.settings.labs.clipboard_phrase_enabled = !app.settings.labs.clipboard_phrase_enabled
+            let _ = la_toggle_bool(mut app.settings.labs, mut app.settings.labs_texts, mut db, "clipboard_phrase_enabled")
             app.history.labs_ui.sync_from(app.settings.labs_texts)
-            la_save_bool(mut db, "clipboard_phrase_enabled", app.settings.labs.clipboard_phrase_enabled)
         }
         LabsAction.SaveTexts => {
             haptic = false
@@ -200,22 +175,13 @@ priv fn apply_labs_action(mut app: LiveRuntime, act: LabsAction, now_ns: u64, mu
                 }
             }
         }
-        LabsAction.ToggleHistoryStatsStrip => {
-            app.settings.labs.history_stats_strip = !app.settings.labs.history_stats_strip
-            la_save_bool(mut db, "history_stats_strip", app.settings.labs.history_stats_strip)
-        }
-        LabsAction.ToggleMeetingExcludeDictation => {
-            app.settings.labs.meeting_exclude_dictation = !app.settings.labs.meeting_exclude_dictation
-            la_save_bool(mut db, "meeting_exclude_dictation", app.settings.labs.meeting_exclude_dictation)
-        }
-        LabsAction.ToggleHideMenuBarIcon => {
-            app.settings.labs.hide_menu_bar_icon = !app.settings.labs.hide_menu_bar_icon
-            la_save_bool(mut db, "hide_menu_bar_icon", app.settings.labs.hide_menu_bar_icon)
-        }
+        LabsAction.ToggleHistoryStatsStrip => { toggle_key = "history_stats_strip" }
+        LabsAction.ToggleMeetingExcludeDictation => { toggle_key = "meeting_exclude_dictation" }
+        LabsAction.ToggleHideMenuBarIcon => { toggle_key = "hide_menu_bar_icon" }
         LabsAction.ToggleHudHeight => {
-            app.settings.labs.hud_height = !app.settings.labs.hud_height
-            if !app.settings.labs.hud_height { app.history.labs_ui.dragging_hud_gap = false }
-            la_save_bool(mut db, "labs_hud_height", app.settings.labs.hud_height)
+            if !la_toggle_bool(mut app.settings.labs, mut app.settings.labs_texts, mut db, "labs_hud_height") {
+                app.history.labs_ui.dragging_hud_gap = false
+            }
         }
         LabsAction.SetHudBottomGap { gap } => {
             haptic = !app.history.labs_ui.dragging_hud_gap
@@ -234,18 +200,9 @@ priv fn apply_labs_action(mut app: LiveRuntime, act: LabsAction, now_ns: u64, mu
                 haptic = false
             }
         }
-        LabsAction.ToggleHideMeetingMenuBarTimer => {
-            app.settings.labs.hide_meeting_menu_bar_timer = !app.settings.labs.hide_meeting_menu_bar_timer
-            la_save_bool(mut db, "hide_meeting_menu_bar_timer", app.settings.labs.hide_meeting_menu_bar_timer)
-        }
-        LabsAction.ToggleScreenshotAutoClose => {
-            app.settings.labs.screenshot_auto_close = !app.settings.labs.screenshot_auto_close
-            la_save_bool(mut db, "screenshot_auto_close", app.settings.labs.screenshot_auto_close)
-        }
-        LabsAction.ToggleConfirmQuickAccessDelete => {
-            app.settings.labs.confirm_quick_access_delete = !app.settings.labs.confirm_quick_access_delete
-            la_save_bool(mut db, "confirm_quick_access_delete", app.settings.labs.confirm_quick_access_delete)
-        }
+        LabsAction.ToggleHideMeetingMenuBarTimer => { toggle_key = "hide_meeting_menu_bar_timer" }
+        LabsAction.ToggleScreenshotAutoClose => { toggle_key = "screenshot_auto_close" }
+        LabsAction.ToggleConfirmQuickAccessDelete => { toggle_key = "confirm_quick_access_delete" }
         LabsAction.ResetDefaults => {
             let (def_l, def_t) = labs_default_state()
             if la_persist_all_tx(mut db, def_l, def_t, false, false, DEFAULT_STOP_PHRASE) {
@@ -264,6 +221,9 @@ priv fn apply_labs_action(mut app: LiveRuntime, act: LabsAction, now_ns: u64, mu
                 app.history.status_note = "Could not save default Labs settings."
             }
         }
+    }
+    if toggle_key.len() > 0 {
+        let _ = la_toggle_bool(mut app.settings.labs, mut app.settings.labs_texts, mut db, toggle_key)
     }
     labs_sync_runtime(mut app)
     let snap = companion_snap(app.hud, app.settings, app.models.active_handle, now_ns)
