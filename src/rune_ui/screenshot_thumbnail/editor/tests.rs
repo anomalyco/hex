@@ -1514,11 +1514,19 @@ fn ink_lands_under_the_pointer_in_the_frame_it_is_drawn() {
 }
 
 #[test]
-fn text_is_typed_where_it_was_clicked_and_enter_commits_escape_cancels() {
+fn text_is_typed_where_it_was_clicked_and_enter_or_escape_commits_nonempty() {
     let mut editor = Editor::still(shot([800, 600], 2.0), [1470.0, 956.0]);
     let mut tx = Tx::default();
     editor.pick(Tool::Text);
     let at = [100.0, 200.0];
+    editor.draw(Phase::Down, at);
+    editor.draw(Phase::Up, at);
+    on_key(&mut editor, &key(Key::Escape), &mut tx);
+    assert!(editor.on, "Escape ends an empty draft without closing");
+    assert!(editor.typing.is_none(), "Escape discards the empty draft");
+    assert!(editor.marks.is_empty(), "an empty draft leaves no mark");
+    assert_eq!(editor.tool, Tool::Text, "Text tool stays selected");
+
     editor.draw(Phase::Down, at);
     editor.draw(Phase::Up, at);
     for typed in ["H", "i", "!"] {
@@ -1527,26 +1535,29 @@ fn text_is_typed_where_it_was_clicked_and_enter_commits_escape_cancels() {
     on_key(&mut editor, &key(Key::Backspace), &mut tx);
     assert_eq!(editor.typing.as_ref().map(|(_, t)| t.as_str()), Some("Hi"));
     on_key(&mut editor, &key(Key::Escape), &mut tx);
-    assert!(editor.on, "the first Escape ends the text");
-    assert!(editor.typing.is_none(), "Escape cancels the draft");
-    assert!(editor.marks.is_empty(), "a cancelled draft leaves no mark");
-
-    editor.draw(Phase::Down, at);
-    editor.draw(Phase::Up, at);
-    for typed in ["H", "i"] {
-        assert!(on_key(&mut editor, &key(Key::Text(typed.into())), &mut tx));
-    }
-    on_key(&mut editor, &key(Key::Enter), &mut tx);
+    assert!(editor.on, "Escape commits the text without closing");
+    assert!(editor.typing.is_none());
+    assert_eq!(editor.tool, Tool::Text, "Text tool stays selected");
     assert!(matches!(
         editor.marks.as_slice(),
         [Mark::Ink(mark)] if mark.tool == Tool::Text && mark.text == "Hi"
     ));
-    let [Mark::Ink(mark)] = editor.marks.as_slice() else {
-        panic!("expected a text mark");
+
+    let second = [100.0, 300.0];
+    editor.draw(Phase::Down, second);
+    editor.draw(Phase::Up, second);
+    for typed in ["O", "k"] {
+        assert!(on_key(&mut editor, &key(Key::Text(typed.into())), &mut tx));
+    }
+    on_key(&mut editor, &key(Key::Enter), &mut tx);
+    let [Mark::Ink(first), Mark::Ink(mark)] = editor.marks.as_slice() else {
+        panic!("expected two text marks");
     };
-    assert_eq!(mark.points[0][0], at[0], "typed where it was clicked");
+    assert_eq!(first.points[0][0], at[0], "typed where it was clicked");
+    assert_eq!(mark.text, "Ok");
+    assert_eq!(mark.points[0][0], second[0], "typed where it was clicked");
     assert!(
-        (mark.points[0][1] - at[1]).abs() <= 40.0,
+        (mark.points[0][1] - second[1]).abs() <= 40.0,
         "anchored near the clicked line: {:?}",
         mark.points[0]
     );

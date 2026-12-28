@@ -209,6 +209,10 @@ impl Editor {
                     self.close_note(true);
                 }
                 self.close_format();
+                if let Some(side) = self.draft_text_width_handle(clamped, scale, fit) {
+                    self.begin_draft_text_width(side, clamped);
+                    return;
+                }
                 self.finish_typing();
 
                 // The drawing/selection behavior follows the chosen tool, not
@@ -234,6 +238,10 @@ impl Editor {
                         });
                         return;
                     }
+                }
+                if let Some((index, side)) = self.text_width_handle(clamped, scale, fit) {
+                    self.begin_text_width(index, side, clamped, scale);
+                    return;
                 }
                 if self.hits_selected_ink_handle(clamped, scale) {
                     self.draw_tool(phase, clamped);

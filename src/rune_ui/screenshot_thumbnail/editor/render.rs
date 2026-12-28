@@ -27,12 +27,12 @@ use raster::{Patch, SlotArt, is_gpu_ink};
 /// Selection outlines and handles sit on the picture, not in the chrome, so
 /// they read the same in either appearance and over any screenshot.
 const OVERLAY_INK: [u8; 3] = [0x17, 0x17, 0x17];
-const HANDLE_SIZE: f32 = 8.0;
-const HANDLE_RADIUS: f32 = 2.0;
-const SELECT_PAD: f32 = 5.0;
-const STROKE_WIDTH: f32 = 1.5;
+pub(super) const HANDLE_SIZE: f32 = 8.0;
+pub(super) const HANDLE_RADIUS: f32 = 2.0;
+pub(super) const SELECT_PAD: f32 = 5.0;
+pub(super) const STROKE_WIDTH: f32 = 1.5;
 
-fn overlay_ink() -> Color {
+pub(super) fn overlay_ink() -> Color {
     Color::srgb_u8(OVERLAY_INK[0], OVERLAY_INK[1], OVERLAY_INK[2])
 }
 
@@ -406,6 +406,30 @@ fn ink_selection(ink: &Ink, fit: f32, scale: f32, selecting: bool) -> Vec<El> {
             }
             vec![group]
         }
+        Tool::Text => {
+            let [left, top, right, bottom] = super::text::selection_bounds(ink, scale);
+            let (x0, y0, x1, y1) = (left * fit, top * fit, right * fit, bottom * fit);
+            let mut group = el().key("mark-selection").absolute(0.0, 0.0).child(
+                el().key("mark-outline")
+                    .absolute(x0 - SELECT_PAD, y0 - SELECT_PAD)
+                    .size((x1 - x0) + 2.0 * SELECT_PAD, (y1 - y0) + 2.0 * SELECT_PAD)
+                    .border(STROKE_WIDTH, selection_ink),
+            );
+            let half = HANDLE_SIZE * 0.5;
+            let my = (y0 + y1) * 0.5;
+            for (i, cx) in [x0 - SELECT_PAD, x1 + SELECT_PAD].into_iter().enumerate() {
+                group = group.child(
+                    el().key(format!("mark-handle-{i}"))
+                        .absolute(cx - half, my - half)
+                        .size(HANDLE_SIZE, HANDLE_SIZE)
+                        .radius(HANDLE_RADIUS)
+                        .fill(Color::WHITE)
+                        .border(STROKE_WIDTH, selection_ink)
+                        .cursor(rune::Cursor::ResizeEw),
+                );
+            }
+            vec![group]
+        }
         _ if selecting => vec![
             el().key("mark-selection").absolute(0.0, 0.0).child(
                 el().key("mark-outline")
@@ -453,6 +477,7 @@ fn shape_outline(ink: &Ink, scale: f32) -> Vec<[f32; 2]> {
             style: ink.style,
             text: String::new(),
             comment: String::new(),
+            max_width: None,
         }
         .segments(scale)
     };

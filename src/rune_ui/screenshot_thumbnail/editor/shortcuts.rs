@@ -236,6 +236,10 @@ impl Editor {
         if self.format_key(key, tx) {
             return true;
         }
+        if key.key == Key::Escape && (self.gesture.is_some() || self.cropping.is_some()) {
+            self.cancel_gesture();
+            return true;
+        }
         if self.note_key(key, tx) {
             return true;
         }
