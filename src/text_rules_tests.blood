@@ -133,3 +133,51 @@ test "standalone newline formats but prose about a newline stays literal" {
     assert apply_voice_commands_and_snippets("Use a newline here.", [], true) == .Dictate { text: "Use a newline here." }
     assert apply_voice_commands_and_snippets("newline", [], false) == .Dictate { text: "newline" }
 }
+
+test "replacements match non-ASCII letters case-insensitively (#4623)" {
+    let st = ContinuationState.new()
+    let hi = parse_replacements_setting("привет=>hello")
+    assert apply_replacements("Привет, как дела? Скажи привет.", hi.view_of()) == "hello, как дела? Скажи hello."
+    assert process_transcript("Привет, как дела? Скажи привет.", hi.view_of(), st, 0, "") == "Hello, как дела? Скажи hello."
+    assert apply_continuation(st, apply_replacements("Привет, как дела? Скажи привет.", hi.view_of()), 0, "") == "Hello, как дела? Скажи hello."
+
+    // Cyrillic pairs crossing the 0xD0/0xD1 UTF-8 lead-byte boundary, uppercase rules, and Ukrainian.
+    let cyr = parse_replacements_setting("работа=>work;ёлка=>tree;ПРИВЕТ=>hi;їжак=>hedgehog;є=>is;і=>and;ґанок=>porch")
+    assert apply_replacements("Работа и работа, Ёлка и ёлка, привет!", cyr.view_of()) == "work и work, tree и tree, hi!"
+    assert apply_replacements("Їжак Є І Ґанок / їжак є і ґанок", cyr.view_of()) == "hedgehog is and porch / hedgehog is and porch"
+
+    // Latin-1 and Latin Extended.
+    let lat = parse_replacements_setting("café=>coffee;über=>over;naïve=>simple;łódź=>lodz;șarpe=>snake;țară=>country")
+    assert apply_replacements("CAFÉ and Café and café", lat.view_of()) == "coffee and coffee and coffee"
+    assert apply_replacements("Über, NAÏVE, Łódź, Șarpe, Țară", lat.view_of()) == "over, simple, lodz, snake, country"
+
+    // Greek including final sigma (ς / σ / Σ).
+    let grk = parse_replacements_setting("αλφα=>alpha;λόγος=>word")
+    assert apply_replacements("ΑΛΦΑ και αλφα; ΛΌΓΟΣ, λόγος, λόγοσ", grk.view_of()) == "alpha και alpha; word, word, word"
+}
+
+test "replacements respect Unicode word boundaries, punctuation, and variable-length folds" {
+    let whole = parse_replacements_setting("привет=>hello")
+    assert apply_replacements("Приветствие и допривет и привет_1 и привет2", whole.view_of()) == "Приветствие и допривет и привет_1 и привет2"
+    assert apply_replacements("«Привет» “Привет” „Привет“ ‘Привет’ Привет—мир Привет… Привет\u{00A0}мир", whole.view_of()) == "«hello» “hello” „hello“ ‘hello’ hello—мир hello… hello\u{00A0}мир"
+    assert apply_replacements("【Привет】Привет。", whole.view_of()) == "【hello】hello。"
+
+    let sub = parse_replacements_setting("~привет=>hello")
+    assert apply_replacements("Приветствие", sub.view_of()) == "helloствие"
+
+    // CJK letters remain word characters for whole-word rules (use ~ for substring matching).
+    let cjk = parse_replacements_setting("中文=>ZH")
+    assert apply_replacements("中文测试", cjk.view_of()) == "中文测试"
+    assert apply_replacements("「中文」", cjk.view_of()) == "「ZH」"
+
+    // Variable UTF-8 byte-length simple case folds: U+212A (3B) <-> k (1B), U+017F (2B) <-> s (1B),
+    // U+212B (3B) <-> å (2B), U+1E9E (3B) <-> ß (2B).
+    let varlen = parse_replacements_setting("kilo=>K;sum=>S;\u{212A}ey=>KEY;ång=>ANG;straße=>street")
+    assert apply_replacements("\u{212A}ilo and \u{017F}um and key and \u{212B}ng and STRA\u{1E9E}E!", varlen.view_of()) == "K and S and KEY and ANG and street!"
+
+    // Leftmost-longest compares matched input byte length (not r.find.len()), and ties pick the first rule.
+    let longest = parse_replacements_setting("~\u{212A}=>short;~ka=>long;~KA=>loser")
+    assert apply_replacements("\u{212A}a!", longest.view_of()) == "long!"
+    let tie = parse_replacements_setting("привет=>first;ПРИВЕТ=>second;привет мир=>both")
+    assert apply_replacements("Привет мир и Привет", tie.view_of()) == "both и first"
+}
