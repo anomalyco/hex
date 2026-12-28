@@ -267,9 +267,7 @@ priv fn eval_live_ctl_outcome(
         }
         CtlCommand.SetSetting { key, val } => ctl_set_setting(mut app, key, val, active, asr, mut db, mut reload_rules)
         CtlCommand.SetScope { style } => {
-            app.hud.scope_style = style
-            save_setting_quiet(mut db, "scope", style.slug())
-            app.history.dirty = true
+            apply_live_scope(mut app, style, true, mut db)
             "ok scope=${style.slug()}\n"
         }
         CtlCommand.SetGlass { preset, name } => {
@@ -280,16 +278,12 @@ priv fn eval_live_ctl_outcome(
             }
         }
         CtlCommand.SetMotion { preset } => {
-            app.hud.motion_preset = preset
-            save_setting_quiet(mut db, "hud_motion", preset.slug())
-            app.history.dirty = true
+            apply_live_hud_motion(mut app, preset, true, mut db)
             "ok motion=${preset.slug()}\n"
         }
         CtlCommand.SetHeight { height_pt } => {
-            app.hud.pill_height_pt = clamp_pill_height(height_pt)
-            save_setting_quiet(mut db, "hud_height", "${app.hud.pill_height_pt.to_u64()}")
-            app.history.dirty = true
-            "ok height=${app.hud.pill_height_pt.to_u64()}\n"
+            let pt = apply_live_hud_height(mut app, height_pt, true, mut db)
+            "ok height=${pt}\n"
         }
         CtlCommand.OpenSettings => {
             open_companion_window(mut app, .General, mut db)

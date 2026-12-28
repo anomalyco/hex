@@ -59,14 +59,6 @@ priv fn companion_ui_theme(st: HistoryUiState) -> ui.tokens.Theme {
     if companion_is_light(st) { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
 }
 
-priv fn set_live_theme_mode(mut app: LiveRuntime, mode: ThemeMode, mut db: bsqlite.Database) needs { ui.WindowHost, hex_host.StatusHost, std.sys.Fs } {
-    app.history.theme_mode = mode
-    app.history.system_dark = host_system_is_dark()
-    let _ = app.companion.set_theme(companion_ui_theme(app.history))
-    app.history.dirty = true
-    save_setting_quiet(mut db, "appearance", mode.slug())
-}
-
 priv fn apply_find_opened(mut app: LiveRuntime) needs { std.sys.Fs, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost, hex_host.HotkeyHost, hex_host.AsrHost } {
     if app.history.captures.needs_refresh || !app.history.captures.loaded_once { refresh_captures_ui_at(mut app, host_epoch_ms().to_u64()) }
     if app.history.meetings.needs_refresh || !app.history.meetings.loaded_once { refresh_meetings_ui_with_tz(mut app, host_epoch_ms().to_u64()) }
@@ -92,7 +84,7 @@ priv fn apply_find_action(mut app: LiveRuntime, act: FindAction, mut db: bsqlite
         FindAction.OpenPastePicker => { let _ = open_live_paste_picker(mut app, mut db, host_epoch_ms()) }
         FindAction.CycleAppearance => {
             let next = if companion_is_light(app.history) { ThemeMode.Dark } else { ThemeMode.Light }
-            set_live_theme_mode(mut app, next, mut db)
+            apply_live_theme_mode(mut app, next, true, mut db)
         }
         FindAction.OpenShortcuts => {
             app.history.shortcuts.open_reset()
@@ -224,9 +216,7 @@ priv fn upa_store_slot_binding(mut app: LiveRuntime, slot: ShortcutSlot, b: Opti
             upa_save_text_ok(mut db, "paste_last_hotkey", enc)
         }
         ShortcutSlot.Cancel => {
-            app.settings.cancel_binding = b
-            app.settings.cancel_uses_escape = false
-            sync_matcher_flags(mut app.settings)
+            apply_live_cancel_hotkey(mut app, b, false)
             upa_save_text_ok(mut db, "cancel_hotkey", enc)
         }
         ShortcutSlot.CapArea => {
@@ -267,9 +257,7 @@ priv fn upa_store_slot_binding(mut app: LiveRuntime, slot: ShortcutSlot, b: Opti
 }
 
 priv fn upa_reset_cancel_hotkey(mut app: LiveRuntime, mut db: bsqlite.Database) -> bool needs { std.sys.Fs } {
-    app.settings.cancel_binding = .None
-    app.settings.cancel_uses_escape = true
-    sync_matcher_flags(mut app.settings)
+    apply_live_cancel_hotkey(mut app, .None, true)
     let saved = upa_save_text_ok(mut db, "cancel_hotkey", "esc")
     app.history.status_note = if saved {
         "${ShortcutSlot.Cancel.label()}: Esc"
@@ -401,30 +389,29 @@ priv fn apply_extra_settings_action(mut app: LiveRuntime, act: ExtraSettingsActi
 {
     match act {
         ExtraSettingsAction.ToggleCommands => {
-            app.settings.commands_enabled = !app.settings.commands_enabled
-            save_setting_quiet(mut db, "commands_enabled", if app.settings.commands_enabled { "1" } else { "0" })
+            let next = !app.settings.commands_enabled
+            set_live_bool_setting(mut app, "commands_enabled", next, mut db)
         }
         ExtraSettingsAction.ToggleContinuation => {
-            app.settings.ax_continuation_enabled = !app.settings.ax_continuation_enabled
-            save_setting_quiet(mut db, "ax_continuation_enabled", if app.settings.ax_continuation_enabled { "1" } else { "0" })
+            let next = !app.settings.ax_continuation_enabled
+            set_live_bool_setting(mut app, "ax_continuation_enabled", next, mut db)
         }
         ExtraSettingsAction.ToggleScreenVocab => {
-            app.settings.screen_vocab_enabled = !app.settings.screen_vocab_enabled
-            save_setting_quiet(mut db, "screen_vocab_enabled", if app.settings.screen_vocab_enabled { "1" } else { "0" })
+            let next = !app.settings.screen_vocab_enabled
+            set_live_bool_setting(mut app, "screen_vocab_enabled", next, mut db)
         }
         ExtraSettingsAction.ToggleAppModes => {
-            app.settings.app_modes_enabled = !app.settings.app_modes_enabled
-            save_setting_quiet(mut db, "app_modes_enabled", if app.settings.app_modes_enabled { "1" } else { "0" })
+            let next = !app.settings.app_modes_enabled
+            set_live_bool_setting(mut app, "app_modes_enabled", next, mut db)
         }
         ExtraSettingsAction.ToggleShortcutsPaused => toggle_live_shortcuts_pause(mut app, now_ns, mut events)
         ExtraSettingsAction.ToggleCapsLockDictation => {
-            app.settings.caps_lock_dictation = !app.settings.caps_lock_dictation
-            save_setting_quiet(mut db, "caps_lock_dictation", if app.settings.caps_lock_dictation { "1" } else { "0" })
+            let next = !app.settings.caps_lock_dictation
+            set_live_bool_setting(mut app, "caps_lock_dictation", next, mut db)
         }
         ExtraSettingsAction.ToggleMiddleMouseDictation => {
-            app.settings.middle_mouse_dictation = !app.settings.middle_mouse_dictation
-            if !app.settings.middle_mouse_dictation { app.settings.aux.reset_transient() }
-            save_setting_quiet(mut db, "middle_mouse_dictation", if app.settings.middle_mouse_dictation { "1" } else { "0" })
+            let next = !app.settings.middle_mouse_dictation
+            set_live_bool_setting(mut app, "middle_mouse_dictation", next, mut db)
         }
         ExtraSettingsAction.BeginRecordSlot { slot } => upa_begin_slot_record(mut app, slot)
         ExtraSettingsAction.ClearSlot { slot } => {
