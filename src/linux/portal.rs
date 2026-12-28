@@ -161,6 +161,19 @@ impl std::fmt::Display for BackendFailure {
 
 impl std::error::Error for BackendFailure {}
 
+/// Whether a BindShortcuts reply with Response code 2 still granted
+/// shortcuts. xdg-desktop-portal-gnome 48.0 (Debian 13) leaves the response
+/// code unset after a successful grab and lists the bound shortcuts anyway;
+/// treating that as a failure closes the session and releases them (#4675).
+fn granted_despite_failure(method: &str, results: &Results) -> bool {
+    method == "BindShortcuts"
+        && results
+            .get("shortcuts")
+            .and_then(|shortcuts| shortcuts.try_clone().ok())
+            .and_then(|shortcuts| Vec::<(String, Results)>::try_from(shortcuts).ok())
+            .is_some_and(|shortcuts| !shortcuts.is_empty())
+}
+
 /// Whether `error` is the portal's backend failing, not a refusal.
 pub(crate) fn is_backend_failure(error: &color_eyre::eyre::Report) -> bool {
     error.downcast_ref::<BackendFailure>().is_some()
@@ -404,6 +417,12 @@ impl PortalBus {
                     return match code {
                         0 => Ok(results),
                         1 => Err(eyre!("the {interface} request {method} was dismissed")),
+                        2 if granted_despite_failure(method, &results) => {
+                            tracing::warn!(
+                                "the {interface} portal answered {method} with code 2 but granted shortcuts; keeping them"
+                            );
+                            Ok(results)
+                        }
                         _ => Err(color_eyre::eyre::Report::new(BackendFailure(format!(
                             "the {interface} portal could not complete {method}"
                         )))),
@@ -1691,6 +1710,24 @@ mod tests {
         assert_eq!(triggers["dictation"], None);
         assert_eq!(triggers["paste-last"].as_deref(), Some("Ctrl+Alt+V"));
         assert_eq!(triggers["capture"], None);
+    }
+
+    /// xdg-desktop-portal-gnome 48.0 answers a granted bind with code 2 and
+    /// the bound shortcuts; Hex keeps them. A code 2 without shortcuts, or
+    /// for another request, stays a backend failure (#4675, #1014).
+    #[test]
+    fn a_failed_bind_that_lists_shortcuts_counts_as_granted() {
+        let listing = |shortcuts: Vec<(String, Results)>| {
+            HashMap::from([(
+                "shortcuts".to_string(),
+                OwnedVariant::try_from(Variant::from(shortcuts)).unwrap(),
+            )])
+        };
+        let bound = listing(vec![("dictation".into(), Results::new())]);
+        assert!(granted_despite_failure("BindShortcuts", &bound));
+        assert!(!granted_despite_failure("CreateSession", &bound));
+        assert!(!granted_despite_failure("BindShortcuts", &listing(vec![])));
+        assert!(!granted_despite_failure("BindShortcuts", &Results::new()));
     }
 
     #[test]
