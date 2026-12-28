@@ -571,7 +571,17 @@ dictation rules:
   follows what you choose there. KDE asks once in a "Global Shortcuts
   Requested" dialog; Hex waits for your answer, and if you cancel it KDE asks
   again the next time Hex binds. Hex's shortcuts are listed under **Hex** in
-  System Settings › Keyboard › Shortcuts. The portal identifies Hex by its app id
+  System Settings › Keyboard › Shortcuts. GNOME (and niri with `xdg-desktop-portal-gnome`)
+  asks in an "Add Keyboard Shortcuts" window; niri opens it on the focused
+  workspace without a notification, so look for it there. If any such dialog
+  is still open after a few seconds, Hex starts listening while it waits for
+  your approval: General says to approve Hex's shortcuts in the desktop's
+  dialog, `hex status` adds the same note to the listener, shortcuts can
+  still be recorded, and `hex dictation` commands drive dictation. Once you
+  approve, the granted shortcuts work; dismissing the dialog stops the
+  listener, and Enable asks again. When Hex stops waiting (it stops, or a
+  shortcut changes), it asks the desktop to close that dialog; whether the
+  dialog closes is up to the desktop (#4568). The portal identifies Hex by its app id
   `anomaly.hex`, its installed `anomaly.hex.desktop` entry, and by inspecting
   the Hex process. A downloaded executable has no entry, so Hex writes a minimal
   `~/.local/share/applications/anomaly.hex.desktop` that runs it (a managed

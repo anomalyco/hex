@@ -120,6 +120,14 @@ pub(super) fn readiness_message(
              commands: run `hex start` and bind `hex dictation toggle` in your desktop's \
              keybindings; Ctrl-C stops."
         ),
+        DesktopShortcuts::AwaitingApproval if commands => format!(
+            "{ready} Approve Hex's shortcuts in your desktop's dialog, then hold {hotkey} to \
+             dictate; until then `hex dictation toggle` works. Ctrl-C stops."
+        ),
+        DesktopShortcuts::AwaitingApproval => format!(
+            "{ready} Approve Hex's shortcuts in your desktop's dialog, then hold {hotkey} to \
+             dictate; Ctrl-C stops."
+        ),
     }
 }
 

@@ -18,7 +18,7 @@ use x11rb::protocol::xproto::{ButtonIndex, ConnectionExt, EventMask, GrabMode, M
 use x11rb::rust_connection::RustConnection;
 
 use crate::app_settings::{HotkeyBinding, HotkeyKey, HotkeyModifiers, ModifierSide};
-use crate::desktop::host::{DesktopGrantedShortcut, DesktopShortcut, DesktopShortcuts};
+use crate::desktop::host::{DesktopShortcut, DesktopShortcuts};
 use crate::dictation::DictationFlavour;
 use crate::linux::session::LinuxSession;
 
@@ -29,6 +29,11 @@ mod shortcut;
 use self::shortcut::Shortcut;
 #[path = "input/compositor_hotkeys.rs"]
 mod compositor_hotkeys;
+#[path = "input/grants.rs"]
+mod grants;
+use self::grants::{
+    granted_trigger, hyprland_legacy_id, portal_shortcut_id, project_grants, trigger_has_modifiers,
+};
 #[path = "input/keys.rs"]
 mod keys;
 #[path = "input/route.rs"]
@@ -242,8 +247,16 @@ const PORTAL_WAIT: Duration = Duration::from_millis(50);
 /// How long a monitor without a portal sleeps: a `hex` command wakes it, and
 /// its next portal check is due much later than this.
 const COMMAND_WAIT: Duration = Duration::from_millis(250);
-/// Binding through the portal can wait for the user to approve a dialog.
+/// How long the portal may take to connect and open Hex's session before
+/// the listener starts: an approval dialog left open longer starts it
+/// awaiting approval after [`APPROVAL_GRACE`] instead (#4568).
 const PORTAL_READY_TIMEOUT: Duration = Duration::from_secs(65);
+/// How long the listener waits for the desktop to answer BindShortcuts
+/// before starting awaiting approval while its dialog stays open: niri
+/// places GNOME's approval dialog without notice, so it can go unseen
+/// (#4568). An approved set answers well within this, so the listener then
+/// starts with its shortcuts.
+const APPROVAL_GRACE: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum HotkeyEvent {
@@ -512,81 +525,6 @@ impl ShortcutKeys {
             thread::sleep(wait.min(Duration::from_millis(20)));
         }
     }
-}
-
-/// Whether a portal trigger holds modifiers: the one the desktop granted,
-/// else the one Hex asked for.
-fn trigger_has_modifiers(granted: Option<&str>, requested: &LinuxHotkey) -> bool {
-    match granted.map(str::trim).filter(|trigger| !trigger.is_empty()) {
-        Some(trigger) => crate::linux::portal::readable_trigger(trigger).contains('+'),
-        None => requested.control || requested.alt || requested.shift || requested.super_key,
-    }
-}
-
-/// The portal id of a shortcut asking for `trigger`. A desktop keeps the
-/// trigger it stored for an id and ignores a later `preferred_trigger`
-/// (GNOME, KDE), so a shortcut changed in Hex gets a new id, which the
-/// desktop binds to the new trigger (#575). An unchanged shortcut keeps its
-/// id, and with it any trigger the user assigned in the desktop.
-///
-/// With `desktop_assigns` (Hyprland), the desktop ignores the trigger and
-/// the user binds the id by name in its config, so the id is the bare
-/// `base`: recording another key in Hex must not leave that bind pointing
-/// at a name Hex no longer listens to (#1376).
-fn portal_shortcut_id(base: &str, trigger: &str, desktop_assigns: bool) -> String {
-    if desktop_assigns {
-        return base.to_string();
-    }
-    format!("{base}-{}", trigger.replace('+', "-"))
-}
-
-/// The name Hex 3.3 and earlier gave `shortcut` on Hyprland, the trigger in
-/// the id (`dictation-ALT-space`), which configs written then still bind.
-/// Hex binds it beside the bare id so those binds keep working while the
-/// recorded key is the one they were written for. Only the shortcuts 3.3
-/// had get one.
-fn hyprland_legacy_id(shortcut: Shortcut, trigger: &str) -> Option<String> {
-    matches!(
-        shortcut,
-        Shortcut::Dictation | Shortcut::PasteLast | Shortcut::Capture | Shortcut::RawDictation
-    )
-    .then(|| portal_shortcut_id(shortcut.portal_id().0, trigger, false))
-}
-
-/// The trigger the desktop granted a shortcut, by the id Hex bound it under.
-fn granted_trigger<'a>(
-    granted: &'a std::collections::HashMap<String, Option<String>>,
-    ids: &[Option<String>; Shortcut::ALL.len()],
-    shortcut: Shortcut,
-) -> Option<&'a str> {
-    ids[shortcut.index()]
-        .as_deref()
-        .and_then(|id| granted.get(id))
-        .and_then(Option::as_deref)
-}
-
-/// What the desktop granted, as Settings shows it: each shortcut Hex asked
-/// for. With `desktop_assigns` (Hyprland), a shortcut without a trigger is
-/// unconfirmed rather than refused.
-fn project_grants(
-    granted: &std::collections::HashMap<String, Option<String>>,
-    requested: &[Option<(Shortcut, &LinuxHotkey)>],
-    ids: &[Option<String>; Shortcut::ALL.len()],
-    desktop_assigns: bool,
-) -> Vec<DesktopGrantedShortcut> {
-    requested
-        .iter()
-        .flatten()
-        .map(|(shortcut, _)| {
-            let trigger = granted_trigger(granted, ids, *shortcut)
-                .map(crate::linux::portal::readable_trigger);
-            DesktopGrantedShortcut {
-                name: shortcut.portal_id().1.into(),
-                unconfirmed: desktop_assigns && trigger.is_none(),
-                trigger,
-            }
-        })
-        .collect()
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1354,7 +1292,46 @@ impl Backend {
         // GNOME asks for approval whenever Hex binds shortcuts it hasn't
         // approved, as after a shortcut change; dismissing that dialog fails
         // the bind (#723), and Enable binds again, so the dialog returns.
-        let granted = match portal.bind(&shortcuts, &self.stop) {
+        // While the dialog waits, the listener starts awaiting approval:
+        // `hex` commands drive dictation, and from then on Hex waits for the
+        // dialog as long as it stays open rather than give up and stop the
+        // listener (#4568).
+        use crate::linux::portal::Wait;
+        let asked = Instant::now();
+        let mut failed = None;
+        let mut finished = false;
+        let mut waiting = || {
+            if !self.started.load(Ordering::Acquire) {
+                if asked.elapsed() < APPROVAL_GRACE {
+                    return Wait::Bounded;
+                }
+                tracing::info!(
+                    "the desktop has not answered Hex's shortcuts yet (its approval dialog may be open); hex commands drive dictation meanwhile"
+                );
+                self.mark_ready(DesktopShortcuts::AwaitingApproval);
+            }
+            dispatcher.commands();
+            match dispatcher.flush() {
+                Ok(true) => Wait::Unbounded,
+                // Dictation stopped listening.
+                Ok(false) => {
+                    finished = true;
+                    Wait::Stop
+                }
+                Err(error) => {
+                    failed = Some(error);
+                    Wait::Stop
+                }
+            }
+        };
+        let bound = portal.bind(&shortcuts, &self.stop, &mut waiting);
+        if let Some(error) = failed {
+            return Err(error);
+        }
+        if finished {
+            return Ok(());
+        }
+        let granted = match bound {
             Ok(granted) => granted,
             Err(error) if self.stopping() => return Err(error),
             // The backend failed the bind rather than the person refusing it

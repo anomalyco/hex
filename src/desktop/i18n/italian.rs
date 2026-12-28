@@ -22,6 +22,7 @@ const PARTS: &[&[(&str, &str)]] = &[
     super::recording_shift_ink::ITALIAN,
     super::remote_transcription::ITALIAN,
     super::models_dev::ITALIAN,
+    super::shortcut_approval::ITALIAN,
 ];
 
 /// The Italian strings by their English source.

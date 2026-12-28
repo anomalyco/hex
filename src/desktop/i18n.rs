@@ -81,6 +81,7 @@ mod screenshots;
 mod settings;
 mod settings_rows;
 mod settings_search;
+mod shortcut_approval;
 mod shortcut_paste;
 mod shortcut_picks_mode;
 mod shortcut_screens;
@@ -436,6 +437,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         recording_shift_ink::TRANSLATIONS,
         shortcuts::TRANSLATIONS,
         compositor_shortcuts::TRANSLATIONS,
+        shortcut_approval::TRANSLATIONS,
         history_actions::TRANSLATIONS,
         start_in_menu_bar::TRANSLATIONS,
         speaker_diarization::TRANSLATIONS,

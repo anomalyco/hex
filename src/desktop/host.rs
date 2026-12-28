@@ -145,7 +145,16 @@ pub(crate) enum DesktopShortcuts {
     Portal(Vec<DesktopGrantedShortcut>),
     /// Nothing registers shortcuts: the desktop's keybindings run `hex` commands.
     Commands,
+    /// The desktop's shortcuts portal is still waiting for the person to
+    /// approve Hex's shortcuts in its dialog (#4568). `hex` commands drive
+    /// dictation meanwhile, and Settings keeps recording shortcuts.
+    AwaitingApproval,
 }
+
+/// What `hex status` adds to the listener while the desktop's shortcut
+/// dialog waits for approval.
+pub(crate) const AWAITING_APPROVAL: &str =
+    "approve Hex's shortcuts in your desktop's dialog; hex dictation commands work meanwhile";
 
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct DesktopGrantedShortcut {

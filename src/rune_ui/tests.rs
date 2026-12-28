@@ -363,6 +363,28 @@ fn desktops_without_a_portal_list_commands_instead_of_recording_rows() {
     assert!(rt.find("paste-last-hotkey").is_none());
 }
 
+/// #4568: while the desktop's dialog waits for approval, Settings keeps
+/// recording shortcuts and asks for that approval instead of listing
+/// commands.
+#[test]
+fn a_pending_shortcut_approval_keeps_the_recorders_and_asks_for_it() {
+    let mut rt = runtime("portal", true, GOLDEN_SIZE);
+    if let Some(view) = &mut rt.state.view {
+        view.listener.running = true;
+        view.listener.shortcuts = DesktopShortcuts::AwaitingApproval;
+    }
+    assert!(rt.state.records_shortcuts());
+    rt.invalidate();
+    rt.frame(0.0);
+    assert!(
+        texts(&rt)
+            .iter()
+            .any(|text| text.contains("Approve Hex's shortcuts in your desktop's dialog"))
+    );
+    assert!(!texts(&rt).iter().any(|text| text == "hex dictation toggle"));
+    assert!(rt.find("dictation-hotkey").is_some());
+}
+
 #[test]
 fn toggles_save_through_the_host() {
     let mut rt = runtime("portal", true, TALL_SIZE);

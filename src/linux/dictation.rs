@@ -1484,6 +1484,21 @@ mod tests {
         assert!(foreground.contains("run `hex start`"));
         assert!(foreground.contains("`hex dictation toggle`"));
         assert!(!foreground.contains("Hold"));
+
+        // #4568: a dialog still waiting for approval asks for it instead of
+        // telling the person to bind keys in the desktop.
+        for commands in [true, false] {
+            let waiting = readiness_message(
+                "Yeti",
+                "Alt+Space",
+                &DesktopShortcuts::AwaitingApproval,
+                commands,
+            );
+            assert!(waiting.contains("Approve Hex's shortcuts"));
+            assert!(waiting.contains("Alt+Space"));
+            assert!(!waiting.contains("keybindings"));
+            assert_eq!(waiting.contains("`hex dictation toggle`"), commands);
+        }
     }
 
     /// Records `seconds` of speech-level audio in 100 ms chunks, streaming

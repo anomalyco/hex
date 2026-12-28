@@ -39,13 +39,15 @@ struct Entry {
 /// hasn't said how it gets its shortcuts. They stand in for a missing
 /// shortcuts portal only: once the portal (or X11) binds the shortcuts, an
 /// entry on the same key would also run `hex dictation toggle` on every press
-/// and repeat, stopping the hold the portal just started (#931).
+/// and repeat, stopping the hold the portal just started (#931). While the
+/// portal's approval dialog waits, the portal is about to bind them, so the
+/// entries are left as they are rather than written and removed (#4568).
 pub(crate) fn wanted(requested: bool, shortcuts: Option<DesktopShortcuts>) -> Option<bool> {
     match shortcuts {
         _ if !requested => Some(false),
         Some(DesktopShortcuts::Commands) => Some(true),
         Some(DesktopShortcuts::Portal(_) | DesktopShortcuts::Registered) => Some(false),
-        Some(DesktopShortcuts::Unregistered) | None => None,
+        Some(DesktopShortcuts::Unregistered | DesktopShortcuts::AwaitingApproval) | None => None,
     }
 }
 
@@ -284,6 +286,11 @@ mod tests {
             Some(false)
         );
         assert_eq!(wanted(true, Some(DesktopShortcuts::Unregistered)), None);
+        assert_eq!(
+            wanted(true, Some(DesktopShortcuts::AwaitingApproval)),
+            None,
+            "a pending approval dialog leaves GNOME's entries alone (#4568)"
+        );
         assert_eq!(wanted(true, None), None);
         assert_eq!(wanted(false, Some(DesktopShortcuts::Commands)), Some(false));
         assert_eq!(wanted(false, None), Some(false));

@@ -679,6 +679,15 @@ fn status(host: &dyn Host) -> Result<ControlReply, ControlError> {
             {
                 _ if microphone_unavailable => "No microphone".into(),
                 Some(warning) => format!("{} ({warning})", state.listener.status),
+                None if state.listener.shortcuts
+                    == crate::desktop::host::DesktopShortcuts::AwaitingApproval =>
+                {
+                    format!(
+                        "{} ({})",
+                        state.listener.status,
+                        crate::desktop::host::AWAITING_APPROVAL
+                    )
+                }
                 None => state.listener.status.to_string(),
             },
             shortcuts: match &state.listener.shortcuts {
