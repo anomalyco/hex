@@ -362,22 +362,31 @@ static NSString *jsc_native_exec(BOOL approved, NSString *hash, NSString *config
     return jsc_json_encode(@{ @"ok": @YES, @"stdout": outStr, @"stderr": errStr });
 }
 
-static NSString *jsc_native_fetch(BOOL approved, NSString *hash, NSString *urlStr, NSString *method,
-                                  NSString *headersJson, NSString *body, int hasBody) {
+// Prepares an asynchronous HTTP(S) fetch without blocking the caller's queue.
+// Returns YES when a task was created in *outSession / *outTask; the caller must
+// register it for cancellation before calling [task resume]. Returns NO on
+// synchronous trust or URL rejection and writes the JSON payload to *outErrorJson.
+static BOOL jsc_native_fetch_async(BOOL approved, NSString *hash, NSString *urlStr, NSString *method,
+                                   NSString *headersJson, NSString *body, int hasBody,
+                                   NSURLSession **outSession, NSURLSessionDataTask **outTask,
+                                   NSString **outErrorJson, void (^completion)(NSString *resultJson)) {
     if (!approved) {
         NSString *msg = [NSString stringWithFormat:@"fetch needs approval for this config (hash %@)", hash];
-        return jsc_json_encode(@{ @"ok_transport": @NO, @"error": msg });
+        if (outErrorJson) *outErrorJson = jsc_json_encode(@{ @"ok_transport": @NO, @"error": msg });
+        return NO;
     }
-    NSURL *url = [NSURL URLWithString:urlStr];
+    NSURL *url = urlStr.length > 0 ? [NSURL URLWithString:urlStr] : nil;
     NSString *scheme = url.scheme.lowercaseString;
     if (!url || (![scheme isEqualToString:@"http"] && ![scheme isEqualToString:@"https"])) {
-        return jsc_json_encode(@{ @"ok_transport": @NO, @"error": @"fetch only supports http and https URLs" });
+        if (outErrorJson) *outErrorJson = jsc_json_encode(@{ @"ok_transport": @NO, @"error": @"fetch only supports http and https URLs" });
+        return NO;
     }
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url
                                                        cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
                                                    timeoutInterval:15.0];
     req.HTTPMethod = method.length > 0 ? method : @"GET";
-    NSDictionary *hdrs = [NSJSONSerialization JSONObjectWithData:[headersJson dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+    NSData *hdrData = headersJson.length > 0 ? [headersJson dataUsingEncoding:NSUTF8StringEncoding] : nil;
+    NSDictionary *hdrs = hdrData ? [NSJSONSerialization JSONObjectWithData:hdrData options:0 error:nil] : nil;
     if ([hdrs isKindOfClass:[NSDictionary class]]) {
         for (id k in hdrs) {
             if ([k isKindOfClass:[NSString class]] && [hdrs[k] isKindOfClass:[NSString class]]) {
@@ -385,50 +394,45 @@ static NSString *jsc_native_fetch(BOOL approved, NSString *hash, NSString *urlSt
             }
         }
     }
-    if (hasBody) req.HTTPBody = [body dataUsingEncoding:NSUTF8StringEncoding];
+    if (hasBody) req.HTTPBody = [(body ?: @"") dataUsingEncoding:NSUTF8StringEncoding];
 
     NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
     cfg.timeoutIntervalForRequest = 15.0;
     cfg.timeoutIntervalForResource = 30.0;
     NSURLSession *sess = [NSURLSession sessionWithConfiguration:cfg];
-    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
-    __block NSData *respData = nil;
-    __block NSURLResponse *resp = nil;
-    __block NSError *respErr = nil;
-    NSURLSessionDataTask *dt = [sess dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
-        respData = d;
-        resp = r;
-        respErr = e;
-        dispatch_semaphore_signal(sem);
+    NSString *fallbackUrl = [urlStr copy] ?: @"";
+    NSURLSessionDataTask *dt = [sess dataTaskWithRequest:req completionHandler:^(NSData *respData, NSURLResponse *resp, NSError *respErr) {
+        @autoreleasepool {
+            [sess finishTasksAndInvalidate];
+            NSString *json = nil;
+            if (respErr && [respErr.domain isEqualToString:NSURLErrorDomain] && respErr.code == NSURLErrorCancelled) {
+                json = jsc_json_encode(@{ @"ok_transport": @NO, @"aborted": @YES, @"error": @"This operation was aborted" });
+            } else if (respErr || ![resp isKindOfClass:[NSHTTPURLResponse class]]) {
+                json = jsc_json_encode(@{ @"ok_transport": @NO, @"error": respErr.localizedDescription ?: @"network error" });
+            } else if (respData.length > kMaxFetchBytes) {
+                json = jsc_json_encode(@{ @"ok_transport": @NO, @"error": @"fetch response exceeded 4 MiB limit" });
+            } else {
+                NSHTTPURLResponse *http = (NSHTTPURLResponse *)resp;
+                NSString *bodyStr = respData ? ([[NSString alloc] initWithData:respData encoding:NSUTF8StringEncoding] ?: @"") : @"";
+                NSMutableDictionary *outHdrs = [NSMutableDictionary dictionary];
+                for (id k in http.allHeaderFields) {
+                    outHdrs[[k description]] = [http.allHeaderFields[k] description];
+                }
+                json = jsc_json_encode(@{
+                    @"ok_transport": @YES,
+                    @"status": @(http.statusCode),
+                    @"statusText": [NSHTTPURLResponse localizedStringForStatusCode:http.statusCode] ?: @"",
+                    @"url": http.URL.absoluteString ?: fallbackUrl,
+                    @"headers": outHdrs,
+                    @"body": bodyStr,
+                });
+            }
+            if (completion) completion(json);
+        }
     }];
-    [dt resume];
-    long waited = dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(30 * NSEC_PER_SEC)));
-    if (waited != 0) {
-        [dt cancel];
-        [sess invalidateAndCancel];
-        return jsc_json_encode(@{ @"ok_transport": @NO, @"error": @"fetch timed out" });
-    }
-    [sess finishTasksAndInvalidate];
-    if (respErr || ![resp isKindOfClass:[NSHTTPURLResponse class]]) {
-        return jsc_json_encode(@{ @"ok_transport": @NO, @"error": respErr.localizedDescription ?: @"network error" });
-    }
-    if (respData.length > kMaxFetchBytes) {
-        return jsc_json_encode(@{ @"ok_transport": @NO, @"error": @"fetch response exceeded 4 MiB limit" });
-    }
-    NSHTTPURLResponse *http = (NSHTTPURLResponse *)resp;
-    NSString *bodyStr = respData ? ([[NSString alloc] initWithData:respData encoding:NSUTF8StringEncoding] ?: @"") : @"";
-    NSMutableDictionary *outHdrs = [NSMutableDictionary dictionary];
-    for (id k in http.allHeaderFields) {
-        outHdrs[[k description]] = [http.allHeaderFields[k] description];
-    }
-    return jsc_json_encode(@{
-        @"ok_transport": @YES,
-        @"status": @(http.statusCode),
-        @"statusText": [NSHTTPURLResponse localizedStringForStatusCode:http.statusCode] ?: @"",
-        @"url": http.URL.absoluteString ?: urlStr,
-        @"headers": outHdrs,
-        @"body": bodyStr,
-    });
+    if (outSession) *outSession = sess;
+    if (outTask) *outTask = dt;
+    return YES;
 }
 
 #endif
