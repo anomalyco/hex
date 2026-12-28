@@ -1,0 +1,1041 @@
+{
+  "schema": 4,
+  "config": {
+    "sections": [
+      "core",
+      "features",
+      "ui",
+      "libs",
+      "host",
+      "tooling"
+    ],
+    "include": [
+      "^(cmd|src|libs|tools|shaders|scripts)/.*\\.(blood|c|h|m|metal|hlsl|wgsl|sh|ps1|py)$"
+    ],
+    "exclude": [
+      "^libs/hex_host/vendor/"
+    ],
+    "min_lines": 200,
+    "sha_min": 7,
+    "sha_max": 40
+  },
+  "entries": [
+    {
+      "key": "core",
+      "section": "core",
+      "paths": [],
+      "grade": "C",
+      "graded_sha": "7b439b381",
+      "graded_at": "2026-12-27",
+      "evidence": "cmd/hex/package.blood keeps .Net out of src/package.blood; DictationMachine, src/cleanup/runtime.blood, src/history.blood, and router_decide are sound. Yet core/live (run_live_app, src/live/app.blood), core/paste (LivePastePickerRuntime holding modes, vocab, commands), and core/updater-scripting (ts_strip_module) are C; 8 of 12 children hit C SSOT. Settings split across src/live/settings.blood, ctl_set_setting, src/live/ctl.blood, apply_history_action, and cmd_setting; poll_model_swap omits app.annot.asr_job_id == 0.",
+      "next": "Route ctl_set_setting (src/live/ctl_cmds.blood), SetScope/SetMotion/SetHeight (src/live/ctl.blood), and matching apply_history_action arms (src/live/actions.blood) through one shared apply helper in src/live/settings.blood with consistent DB keys, errors, and history.dirty flags, with tests per arm.",
+      "audit": {
+        "by": "independent-reviewer",
+        "pass": "bootstrap-2026-12-27",
+        "verdict": "confirmed"
+      },
+      "lenses": {
+        "ergonomics": "C",
+        "inside": "B",
+        "reality": "B",
+        "ssot": "C"
+      },
+      "children_digest": "57f1600fecf1ae99"
+    },
+    {
+      "key": "core/cleanup",
+      "section": "core",
+      "parent": "core",
+      "paths": [
+        "src/cleanup/"
+      ],
+      "grade": "B",
+      "graded_sha": "7b439b381",
+      "graded_at": "2026-12-27",
+      "evidence": "Clean split in src/cleanup/; runtime.blood enforces deadlines, cancels jobs via PendingCleanup.cancel, caches .btok atomically, and closes handles on loader errors. cleanup_tests.blood and itn_tests.blood cover atoms, vetoes, CRF, BPE parity, and ITN; policy.blood gates are tested in src/wave1_tests.blood, while CleanupConfig.from_json lacks direct tests and the CoreML test skips without a local bundle. v3.blood is 789 LOC; number, TLD, and punctuation predicates overlap across policy, itn_num, itn, post, and v3.",
+      "next": "Extract CleanupConfig.from_json and its JSON helpers from src/cleanup/v3.blood into src/cleanup/config.blood and add direct unit tests for malformed and out-of-range runtime.json inputs in src/cleanup/cleanup_tests.blood.",
+      "audit": {
+        "by": "independent-reviewer",
+        "pass": "bootstrap-2026-12-27",
+        "verdict": "confirmed"
+      },
+      "lenses": {
+        "ergonomics": "B",
+        "inside": "A",
+        "reality": "B",
+        "ssot": "B"
+      }
+    },
+    {
+      "key": "core/dictation",
+      "section": "core",
+      "parent": "core",
+      "paths": [
+        "src/package.blood",
+        "src/machine.blood",
+        "src/audio_pipe.blood",
+        "src/long_chunker.blood",
+        "src/wav.blood",
+        "src/wav_stream_tests.blood",
+        "src/media_guard.blood",
+        "src/pause_state.blood",
+        "src/pause_state_tests.blood",
+        "src/pause_plan_tests.blood",
+        "src/cradle_wake.blood",
+        "src/sfx.blood",
+        "src/core_tests.blood",
+        "src/core_purity_tests.blood",
+        "src/perf_wave_tests.blood",
+        "src/utf8_boundary_tests.blood",
+        "src/wave1_tests.blood",
+        "src/wave4_helpers.blood",
+        "src/wave4_tests.blood"
+      ],
+      "grade": "B",
+      "graded_sha": "7b439b381",
+      "graded_at": "2026-12-27",
+      "evidence": "DictationMachine (src/machine.blood), LivePausePlanner (src/long_chunker.blood), and src/wav.blood are deterministic with zero-alloc budgets; MediaGuard and SfxSet are tested in sibling suites. Debt: StartRequested repeats clear_session_fields without spec_resume_samples, released_ns, or tail_speech_samples; reset_to_error and renew_offline_deadline use plain addition; wav_open_header, wav_inspect_header, and wav_parse repeat RIFF walks with differing truncation rules; src/cradle_wake.blood holds only hide_glass_from.",
+      "next": "Unify the RIFF chunk-walk and truncation rule across wav_open_header, wav_inspect_header, and wav_parse in src/wav.blood with the shared 1,024-chunk cap, and add a test for oversized chunk lengths.",
+      "audit": {
+        "by": "independent-reviewer",
+        "pass": "bootstrap-2026-12-27",
+        "verdict": "confirmed"
+      },
+      "lenses": {
+        "ergonomics": "B",
+        "inside": "B",
+        "reality": "B",
+        "ssot": "B"
+      }
+    },
+    {
+      "key": "core/drop-listen",
+      "section": "core",
+      "parent": "core",
+      "paths": [
+        "src/drop_transcribe.blood",
+        "src/drop_transcribe_actions.blood",
+        "src/drop_transcribe_tests.blood",
+        "src/listen.blood",
+        "src/listen/"
+      ],
+      "grade": "B",
+      "graded_sha": "7b439b381",
+      "graded_at": "2026-12-27",
+      "evidence": "ListenGate, Lexicon.valid, and Lexicon.plan are pure and tested in src/listen/listen_tests.blood. src/drop_transcribe.blood splits state from src/drop_transcribe_actions.blood (save two UI helpers), with 22 tests including symlink-safe drop_sweep_temp_files. Debt: DROP_AUDIO_EXTS_CSV duplicates drop_is_supported_audio_path, DropPrefetch.state and decode codes are raw u64 values, and ListenWorker.feed in src/listen/pcm.blood is a long loop with inline sample literals; neither it nor step_live_drop_transcribe is tested.",
+      "next": "Extract pure packet framing and named sample-count constants from ListenWorker.feed in src/listen/pcm.blood and add unit tests in src/listen/listen_tests.blood covering focus tags, catalog overflow, and truncated input.",
+      "audit": {
+        "by": "independent-reviewer",
+        "pass": "bootstrap-2026-12-27",
+        "verdict": "confirmed"
+      },
+      "lenses": {
+        "ergonomics": "B",
+        "inside": "B",
+        "reality": "B",
+        "ssot": "B"
+      }
+    },
+    {
+      "key": "core/entry-ctl",
+      "section": "core",
+      "parent": "core",
+      "paths": [
+        "cmd/hex/",
+        "src/main.blood",
+        "src/cli_cmd.blood",
+        "src/ctl_proto.blood",
+        "src/headless.blood",
+        "src/headless_record.blood",
+        "src/headless_record_ui.blood",
+        "src/local_api.blood",
+        "src/local_api_actions.blood",
+        "src/local_api_tests.blood",
+        "src/demo_data.blood"
+      ],
+      "grade": "B",
+      "graded_sha": "7b439b381",
+      "graded_at": "2026-12-27",
+      "evidence": "cmd/hex/package.blood keeps .Net out of src/ production caps; src/ctl_proto.blood gives typed CtlCommand with parse_i64_checked and parse_f32_checked. src/local_api_tests.blood (778 LOC) runs real loopback HTTP and in-memory clipboard-restore tests plus live shutdown tests. Debt: lapi_route_control (src/local_api.blood) emits line strings re-parsed in eval_live_ctl_outcome, src/local_api_actions.blood hand-builds JSON, cmd_setting (src/cli_cmd.blood) skips validate_setting_kv, and src/headless_record.blood repeats scene tables.",
+      "next": "Change LocalApiAction.Ctl in src/local_api.blood to carry a typed CtlCommand and dispatch it directly from step_live_local_api in src/local_api_actions.blood without re-parsing line strings via parse_ctl_command.",
+      "audit": {
+        "by": "independent-reviewer",
+        "pass": "bootstrap-2026-12-27",
+        "verdict": "confirmed"
+      },
+      "lenses": {
+        "ergonomics": "B",
+        "inside": "B",
+        "reality": "B",
+        "ssot": "C"
+      }
+    },
+    {
+      "key": "core/history-import",
+      "section": "core",
+      "parent": "core",
+      "paths": [
+        "src/history.blood",
+        "src/history/",
+        "src/hex_import.blood",
+        "src/hex_history_import.blood",
+        "src/hex_import_modes.blood",
+        "src/hex_import_modes_tests.blood",
+        "src/hex_import_tests.blood",
+        "src/hex_import_vocab.blood"
+      ],
+      "grade": "B",
+      "graded_sha": "7b439b381",
+      "graded_at": "2026-12-27",
+      "evidence": "src/history.blood and importers are sound with 52 tests covering WAL, reject_symlink, migrations, bounded reads, rollback, and is_safe_recording_path. Debt: himp_apply_tx and sync_live_hex_import_preview repeat 15 scalar fields, seen_mask bits split between literals in src/hex_import.blood (749 LOC) and HIMP_BIT constants in src/hex_import_modes.blood, push_unique_replacement and himp_push_replacement_rule diverge on empty output, and src/history/view.blood (784 LOC) mixes UI with app_display_name.",
+      "next": "Represent imported scalar settings in src/hex_import.blood with one exhaustive enum matched by both himp_apply_tx and sync_live_hex_import_preview, using named bit constants so SQLite writes and live sync cannot drift.",
+      "audit": {
+        "by": "independent-reviewer",
+        "pass": "bootstrap-2026-12-27",
+        "verdict": "confirmed"
+      },
+      "lenses": {
+        "ergonomics": "B",
+        "inside": "B",
+        "reality": "B",
+        "ssot": "C"
+      }
+    },
+    {
+      "key": "core/hotkey",
+      "section": "core",
+      "parent": "core",
+      "paths": [
+        "src/hotkey.blood",
+        "src/hotkey/",
+        "src/aux_triggers.blood",
+        "src/aux_triggers_tests.blood",
+        "src/audio_hotkey_tests.blood"
+      ],
+      "grade": "B",
+      "graded_sha": "7b439b381",
+      "graded_at": "2026-12-27",
+      "evidence": "Production files are pure, compact, and zero-alloc budgeted; HotkeyRecorder Esc and Backspace reset are tested in src/companion/companion_tests.blood. Debt: src/hotkey/matcher.blood repeats mode transitions in step_bare_modifier and step_key_chord, whose ModifiersChanged arm emits Stop without cancel-window or hold-threshold checks; preset checks recur in slug, label_for, and hotkey_keycaps_for; src/audio_hotkey_tests.blood (784 LOC, hosting DictationMachine.step) and src/hotkey/stage_tests.blood are catch-all suites.",
+      "next": "Extract shared mode-transition helpers in src/hotkey/matcher.blood for step_bare_modifier and step_key_chord, and add a key-chord ModifiersChanged test covering extra-modifier and early-release behavior.",
+      "audit": {
+        "by": "independent-reviewer",
+        "pass": "bootstrap-2026-12-27",
+        "verdict": "changed"
+      },
+      "lenses": {
+        "ergonomics": "B",
+        "inside": "B",
+        "reality": "B",
+        "ssot": "C"
+      }
+    },
+    {
+      "key": "core/live",
+      "section": "core",
+      "parent": "core",
+      "paths": [
+        "src/live/"
+      ],
+      "grade": "C",
+      "graded_sha": "7b439b381",
+      "graded_at": "2026-12-27",
+      "evidence": "src/live/hotkeys.blood (792 LOC), src/live/loop.blood (785 LOC), and src/live/dispatch.blood (780 LOC) crowd 800 LOC. run_live_app (src/live/app.blood) loops over LiveRuntime in one huge function; loop.blood mixes HUD paint, meeting timers, and MemClipboard/AsrPoller adapters. Settings split across src/live/settings.blood, ctl_get_setting/ctl_set_setting (src/live/ctl_cmds.blood), src/live/ctl.blood (SetMotion/SetHeight omit history.dirty), and apply_history_action (src/live/actions.blood). Seam tests sit outside src/live/.",
+      "next": "Route ctl_set_setting, the SetScope/SetMotion/SetHeight arms in src/live/ctl.blood, and matching apply_history_action arms in src/live/actions.blood through one shared settings apply helper in src/live/settings.blood with consistent DB keys, errors, and dirty flags.",
+      "audit": {
+        "by": "independent-reviewer",
+        "pass": "bootstrap-2026-12-27",
+        "verdict": "confirmed"
+      },
+      "lenses": {
+        "ergonomics": "C",
+        "inside": "C",
+        "reality": "B",
+        "ssot": "C"
+      }
+    },
+    {
+      "key": "core/model",
+      "section": "core",
+      "parent": "core",
+      "paths": [
+        "src/models.blood",
+        "src/model/"
+      ],
+      "grade": "B",
+      "graded_sha": "7b439b381",
+      "graded_at": "2026-12-27",
+      "evidence": "src/model/guard.blood bounds GGUF probes with UTF-8-safe sanitization; WarmModelPool in src/model/swap.blood returns superseded handles to free. Yet poll_model_swap in src/model/download_actions.blood omits app.annot.asr_job_id == 0 before freeing old_handle. discover_models_in and discover_catalog_models_in share scan_gguf_models_in_dir, yet return InstalledModel vs CatalogModel with reordered str args. download.blood hardcodes size_label and embeds picker drawing; src/models.blood mixes path and audio helpers.",
+      "next": "Include app.annot.asr_job_id == 0 in poll_model_swap's idle check in src/model/download_actions.blood via a shared ASR-idle helper, with a test confirming promotion defers while an annotation job runs.",
+      "audit": {
+        "by": "independent-reviewer",
+        "pass": "bootstrap-2026-12-27",
+        "verdict": "confirmed"
+      },
+      "lenses": {
+        "ergonomics": "B",
+        "inside": "B",
+        "reality": "B",
+        "ssot": "B"
+      }
+    },
+    {
+      "key": "core/paste",
+      "section": "core",
+      "parent": "core",
+      "paths": [
+        "src/paste/"
+      ],
+      "grade": "C",
+      "graded_sha": "7b439b381",
+      "graded_at": "2026-12-27",
+      "evidence": "Four files sit at 725 to 786 LOC, led by src/paste/picker_view.blood. src/paste/picker_actions.blood mixes picker flow with modes, commands, vocab persistence, and cmd_vocab_modes_cli on LivePastePickerRuntime, and repeats snapshot logic from src/live/dispatch.blood. Kind 2 flips from annotation in PastePickerRow to video in ppa_native_kind, refilter checks it.kind + 1 against PastePickerScope.code, and step_live_paste_picker branches on raw codes. PasteGate is tested in src/core_tests.blood; ppa_paste_file skips wait_ns.",
+      "next": "Move vocabulary, personal-command, and dictation-mode state, SQLite persistence, and cmd_vocab_modes_cli out of src/paste/picker_actions.blood and LivePastePickerRuntime into src/modes/ or src/settings/.",
+      "audit": {
+        "by": "independent-reviewer",
+        "pass": "bootstrap-2026-12-27",
+        "verdict": "confirmed"
+      },
+      "lenses": {
+        "ergonomics": "C",
+        "inside": "B",
+        "reality": "B",
+        "ssot": "C"
+      }
+    },
+    {
+      "key": "core/router",
+      "section": "core",
+      "parent": "core",
+      "paths": [
+        "src/router/"
+      ],
+      "grade": "B",
+      "graded_sha": "7b439b381",
+      "graded_at": "2026-12-27",
+      "evidence": "router_decide in src/router/engine.blood is deterministic; src/router/state.blood and src/router/actions.blood add symlink refusal, realpath containment, 0700/0600 writes, and log redaction. engine.blood and src/router/rule_match.blood call each other cyclically, reng_extract_url_path duplicates rm_url_path_segments, and rst_safe_capture_id omits ract_is_safe_cid's 128-byte cap. actions.blood (783 LOC) mixes IO, delivery, polling, and cmd_router_cli. 28 tests omit ract_prepare_delivery and ract_on_picker_deliver.",
+      "next": "Move ract_prepare_delivery, router_deliver_async, ract_on_picker_probe, ract_on_picker_fetch, and ract_on_picker_deliver out of src/router/actions.blood into a delivery file, and add unit tests for those async transitions.",
+      "audit": {
+        "by": "independent-reviewer",
+        "pass": "bootstrap-2026-12-27",
+        "verdict": "confirmed"
+      },
+      "lenses": {
+        "ergonomics": "B",
+        "inside": "B",
+        "reality": "B",
+        "ssot": "C"
+      }
+    },
+    {
+      "key": "core/text",
+      "section": "core",
+      "parent": "core",
+      "paths": [
+        "src/text_pipeline.blood",
+        "src/text_rules_tests.blood",
+        "src/spoken_format.blood",
+        "src/spoken_format_tests.blood",
+        "src/stop_phrase.blood",
+        "src/stop_phrase_tests.blood",
+        "src/voice_commands.blood",
+        "src/continuation.blood",
+        "src/correction_watch.blood",
+        "src/auto_submit.blood",
+        "src/dictation_modes.blood",
+        "src/dictation_style.blood",
+        "src/app_mode.blood",
+        "src/screen_vocab.blood",
+        "src/smart_features_tests.blood",
+        "src/vocab/"
+      ],
+      "grade": "B",
+      "graded_sha": "7b439b381",
+      "graded_at": "2026-12-27",
+      "evidence": "All 20 files are compact and well tested via local and sibling suites: src/paste/vocab_tests.blood covers vocab_import_csv, malformed hexwords_v1_parse, and mode round-trips; src/hotkey/stage_tests.blood covers AutoSubmitGate. Debt is SSOT: spf_decode (src/spoken_format.blood) and stp_decode_utf8_at (src/stop_phrase.blood) hand-roll UTF-8 despite std.text.scalar_at; should_preserve_initial_cap duplicates dst_preserve_initial_upper; detect_app_mode and auto_submit_bundle_bit drift; dst_casual_strips_period checks output length.",
+      "next": "Replace spf_decode/spf_encode in src/spoken_format.blood and stp_decode_utf8_at/stp_push_utf8 in src/stop_phrase.blood with std.text.scalar_at, std.text.scalar_len, and one shared UTF-8 encode helper, keeping existing tests passing.",
+      "audit": {
+        "by": "independent-reviewer",
+        "pass": "bootstrap-2026-12-27",
+        "verdict": "changed"
+      },
+      "lenses": {
+        "ergonomics": "B",
+        "inside": "B",
+        "reality": "B",
+        "ssot": "C"
+      }
+    },
+    {
+      "key": "core/updater-scripting",
+      "section": "core",
+      "parent": "core",
+      "paths": [
+        "src/updater.blood",
+        "src/updater_actions.blood",
+        "src/updater_tests.blood",
+        "src/scripting.blood",
+        "src/scripting_cli.blood",
+        "src/scripting_tests.blood",
+        "src/ts_lex.blood",
+        "src/ts_strip.blood"
+      ],
+      "grade": "C",
+      "graded_sha": "7b439b381",
+      "graded_at": "2026-12-27",
+      "evidence": "ts_strip_module in src/ts_strip.blood (751 LOC) is a 511-line scanner; ts_skip_balanced in src/ts_lex.blood ignores regex literals, wildcard exports pass through raw, and export type re-exports leave from clauses via ts_skip_stmt_end. src/scripting.blood repeats three builtin IDs in builtin_transformations, is_builtin_transformation, and apply_builtin_transformation, plus a hardcoded 3 in src/scripting_cli.blood. step_updater in src/updater_actions.blood drops stderr and lacks tests; 14 tests cover policy, stripping, and JSC.",
+      "next": "Extract export rewriting from ts_strip_module in src/ts_strip.blood into a helper that strips export type from-clauses and handles or explicitly rejects wildcard exports, with regression tests in src/scripting_tests.blood.",
+      "audit": {
+        "by": "independent-reviewer",
+        "pass": "bootstrap-2026-12-27",
+        "verdict": "confirmed"
+      },
+      "lenses": {
+        "ergonomics": "B",
+        "inside": "C",
+        "reality": "B",
+        "ssot": "C"
+      }
+    },
+    {
+      "key": "features",
+      "section": "features",
+      "paths": [],
+      "grade": "B",
+      "graded_sha": "7b439b381",
+      "graded_at": "2026-12-27",
+      "evidence": "Three largely independent slices: LiveMeetingRuntime (src/meeting/runtime.blood, 49 tests, locking, recover_meeting_status, spool retry) and src/annotate/ (20 tests, atomic manifests, symlink guards) are sound B peers, though aact_reset clears 36 of 53 fields and undo_stage ignores stage-4 DELETE status. src/capture/ is a contained C weak link: se_begin_text omits raster_rev bumps before redactions, se_draw_live_mark diverges from se_raster_mark, and 7 of 9 non-test files sit at 753-795 LOC; meeting has 5 files at 755-793 LOC.",
+      "next": "Call se_bump_raster_if_needed in se_begin_text and cancelled se_commit_text in src/capture/editor_model.blood, and add a test in src/capture/editor_tests.blood verifying that editing text before a redaction refreshes raster_rev.",
+      "audit": {
+        "by": "independent-reviewer",
+        "pass": "bootstrap-2026-12-27",
+        "verdict": "confirmed"
+      },
+      "lenses": {
+        "ergonomics": "B",
+        "inside": "B",
+        "reality": "B",
+        "ssot": "C"
+      },
+      "children_digest": "f485cd7ce8765b0a"
+    },
+    {
+      "key": "features/annotate",
+      "section": "features",
+      "parent": "features",
+      "paths": [
+        "src/annotate/"
+      ],
+      "grade": "B",
+      "graded_sha": "7b439b381",
+      "graded_at": "2026-12-27",
+      "evidence": "src/annotate/actions.blood (781 LOC) and pipeline.blood run a defensive publish flow with atomic manifest renames and symlink/traversal guards in src/annotate/store.blood, plus unkeyed SHA-256 receipts in src/annotate/handoff.blood. aact_reset clears 36 of 53 LiveAnnotRuntime fields by hand. src/annotate/capsule.blood (754 LOC) mixes dispatch, routing, Always rules, and a 4-stage Undo HTTP machine using raw u64 undo_stage that ignores stage-4 DELETE status. 20 local tests omit step_live_annotate and aact_step_capsule_undo.",
+      "next": "Extract aact_begin_capsule_undo and aact_step_capsule_undo from src/annotate/capsule.blood into a dedicated file with an enum for undo_stage, and add unit tests covering all four HTTP stages including unstage failure.",
+      "audit": {
+        "by": "independent-reviewer",
+        "pass": "bootstrap-2026-12-27",
+        "verdict": "confirmed"
+      },
+      "lenses": {
+        "ergonomics": "B",
+        "inside": "B",
+        "reality": "B",
+        "ssot": "B"
+      }
+    },
+    {
+      "key": "features/capture",
+      "section": "features",
+      "parent": "features",
+      "paths": [
+        "src/capture/"
+      ],
+      "grade": "C",
+      "graded_sha": "7b439b381",
+      "graded_at": "2026-12-27",
+      "evidence": "7 of 9 non-test files in src/capture sit at 753-795 LOC; editor_glyphs.blood and editor_render.blood mix unrelated roles. se_draw_live_mark in src/capture/editor_view.blood and se_raster_mark in editor_render.blood diverge in styling and metrics; se_raster_stroke_text maps non-ASCII to question marks. se_begin_text in editor_model.blood omits raster_rev bumps, leaving stale baked text before redactions. se_stage_temp_png files sweep only on unsaved recording starts. 25 tests omit step_live_capture picker, OCR, and record paths.",
+      "next": "Call se_bump_raster_if_needed in se_begin_text and cancelled se_commit_text in src/capture/editor_model.blood, and add a test in src/capture/editor_tests.blood verifying editing text before a redaction refreshes raster_rev.",
+      "audit": {
+        "by": "independent-reviewer",
+        "pass": "bootstrap-2026-12-27",
+        "verdict": "confirmed"
+      },
+      "lenses": {
+        "ergonomics": "B",
+        "inside": "C",
+        "reality": "B",
+        "ssot": "C"
+      }
+    },
+    {
+      "key": "features/meeting",
+      "section": "features",
+      "parent": "features",
+      "paths": [
+        "src/meeting/"
+      ],
+      "grade": "B",
+      "graded_sha": "7b439b381",
+      "graded_at": "2026-12-27",
+      "evidence": "LiveMeetingRuntime in src/meeting/runtime.blood coordinates capture, ASR preemption, echo, and speakers, backed by file locking and recover_meeting_status in src/meeting/store.blood and spool retry in src/meeting/spool.blood. Five files sit at 755-793 LOC. src/meeting/capsule_view.blood repeats button rects across mcap_collect_hits and mcap_paint_body for five states; browser lists repeat across detect.blood and offer.blood; store.blood and speakers.blood repeat JSON helpers. 49 tests cover core and edge flows.",
+      "next": "Unify capsule layout in src/meeting/capsule_view.blood so mcap_collect_hits and mcap_paint_body read one shared rect table across all states, and add a test in src/meeting/capsule_tests.blood asserting painted and hit rects match.",
+      "audit": {
+        "by": "independent-reviewer",
+        "pass": "bootstrap-2026-12-27",
+        "verdict": "confirmed"
+      },
+      "lenses": {
+        "ergonomics": "B",
+        "inside": "B",
+        "reality": "A",
+        "ssot": "C"
+      }
+    },
+    {
+      "key": "ui",
+      "section": "ui",
+      "paths": [],
+      "grade": "C",
+      "graded_sha": "7b439b381",
+      "graded_at": "2026-12-27",
+      "evidence": "src/onboarding/ is an A outlier (OnbCanvas, OnbSpot, 30 tests) and src/design_system.blood plus src/theme.blood centralize tokens, yet 3 of 6 children are C and shaders hit D SSOT. shaders/hex_hud.metal (1316 LOC, outside the 800-LOC gate) keeps dead optics and diverges from hex_hud.wgsl and hex_hud.hlsl; app_icon.metal and keycap.metal lack clamps, and CI never compiles shaders. src/hud/shaders.blood splices by string anchor, DotScope.motion_pose repeats exit durations, and src/labs/actions.blood mirrors labs_key_specs.",
+      "next": "Delete the unused orb_capsule_optics, orb_directions_optics, classic_glow_bar_optics, and QUAD_SIRI_CAUSTIC wave paths from shaders/hex_hud.metal so it matches the active material set of shaders/hex_hud.wgsl and shaders/hex_hud.hlsl and stays under 800 LOC.",
+      "audit": {
+        "by": "independent-reviewer",
+        "pass": "bootstrap-2026-12-27",
+        "verdict": "confirmed"
+      },
+      "lenses": {
+        "ergonomics": "B",
+        "inside": "B",
+        "reality": "B",
+        "ssot": "C"
+      },
+      "children_digest": "6e6acf4d50c62be2"
+    },
+    {
+      "key": "ui/companion",
+      "section": "ui",
+      "parent": "ui",
+      "paths": [
+        "src/companion/",
+        "src/find_popover.blood",
+        "src/find_popover_tests.blood",
+        "src/shortcuts_view.blood",
+        "src/status_menu.blood",
+        "src/status_menu_tests.blood",
+        "src/ui_polish_actions.blood"
+      ],
+      "grade": "B",
+      "graded_sha": "7b439b381",
+      "graded_at": "2026-12-27",
+      "evidence": "companion_dispatch (src/companion/input.blood) and CompanionAnim (src/companion/anim.blood) are clean across five test files, though HistoryUiState has 81 fields and companion_tests.blood (789 LOC) mixes unrelated suites. src/find_popover.blood and src/shortcuts_view.blood share draw_modal_chrome, yet hardcode nav keys instead of decode_nav_key in src/companion/nav.blood. src/status_menu.blood maps tags by hand; src/ui_polish_actions.blood spans 10 capabilities (8 on apply_find_action) and leaves apply_find_action untested.",
+      "next": "Route vertical navigation in find_popover_dispatch and shortcuts_sheet_dispatch through decode_nav_key in src/companion/nav.blood, removing the hardcoded key-code literals in src/find_popover.blood and src/shortcuts_view.blood.",
+      "audit": {
+        "by": "independent-reviewer",
+        "pass": "bootstrap-2026-12-27",
+        "verdict": "confirmed"
+      },
+      "lenses": {
+        "ergonomics": "B",
+        "inside": "B",
+        "reality": "B",
+        "ssot": "C"
+      }
+    },
+    {
+      "key": "ui/design-system",
+      "section": "ui",
+      "parent": "ui",
+      "paths": [
+        "src/theme.blood",
+        "src/design_system.blood",
+        "src/mac_controls.blood",
+        "src/icon_fallback.blood",
+        "src/icon_fallback_tests.blood",
+        "src/app_icon.blood",
+        "src/beam_rows.blood",
+        "src/dot_scope.blood",
+        "src/scope_view.blood",
+        "src/appearance_preview.blood"
+      ],
+      "grade": "B",
+      "graded_sha": "7b439b381",
+      "graded_at": "2026-12-27",
+      "evidence": "src/design_system.blood and src/theme.blood centralize tokens and zero-alloc Palette builders; theme.blood also holds OnbColors, push_text, and push_symbol, and src/app_icon.blood needs StatusHost. ScopeStyle metadata splits across src/dot_scope.blood (786 LOC) and src/scope_view.blood; DotScope.step embeds preset exit-fade and Cathode boost math. src/icon_fallback.blood (768 LOC) matches all 99 manual KNOWN_UI_SYMBOLS in src/icon_fallback_tests.blood. DotScope, nearest_beam_rows, and add_bar_layout have sibling-suite tests.",
+      "next": "Extract ScopeStyle with its slug, title, and subtitle plus scope_style_name, scope_style_blurb, scope_style_at, and scope_style_index from src/dot_scope.blood and src/scope_view.blood into one shared src/scope_style.blood file, pulling src/dot_scope.blood off the 800-LOC cap.",
+      "audit": {
+        "by": "independent-reviewer",
+        "pass": "bootstrap-2026-12-27",
+        "verdict": "confirmed"
+      },
+      "lenses": {
+        "ergonomics": "B",
+        "inside": "B",
+        "reality": "B",
+        "ssot": "B"
+      }
+    },
+    {
+      "key": "ui/hud",
+      "section": "ui",
+      "parent": "ui",
+      "paths": [
+        "src/hud/"
+      ],
+      "grade": "C",
+      "graded_sha": "7b439b381",
+      "graded_at": "2026-12-27",
+      "evidence": "In src/hud/motion.blood (737 LOC, 12 presets, stale eight-preset doc), DotScope.motion_pose repeats hud_motion_exit_dur literals, writes unread braid_mul, and never sets clear_r or shadow_k. src/hud/view.blood (764 LOC) mixes live drawing with build_hud_showcase_frame and build_scope_options_frame and repeats the afterglow rule with src/hud/compare.blood. src/hud/shaders.blood and shaders_wgsl.blood mirror brittle string-anchor splicers for MSL, HLSL, and WGSL; all three and HudPillControls are tested, mostly in sibling suites.",
+      "next": "Reuse hud_motion_exit_dur inside DotScope.motion_pose in src/hud/motion.blood instead of repeating exit-duration literals, and replace unread braid_mul with one shared Cathode braid-boost helper also called by src/dot_scope.blood.",
+      "audit": {
+        "by": "independent-reviewer",
+        "pass": "bootstrap-2026-12-27",
+        "verdict": "confirmed"
+      },
+      "lenses": {
+        "ergonomics": "B",
+        "inside": "B",
+        "reality": "B",
+        "ssot": "C"
+      }
+    },
+    {
+      "key": "ui/onboarding",
+      "section": "ui",
+      "parent": "ui",
+      "paths": [
+        "src/onboarding/"
+      ],
+      "grade": "A",
+      "graded_sha": "7b439b381",
+      "graded_at": "2026-12-27",
+      "evidence": "Deterministic core in src/onboarding/state.blood, flow.blood, and store.blood; host calls stay in actions.blood and art.blood (OnbArt.load), with no file over 731 LOC. OnbCanvas and OnbSpot unify drawing and hit-testing, backed by 30 tests across four files (persistence, multi-scale buttons, reduced motion, settled frames, live practice capture). Minor debt: OnboardingEnv.model_here, OnboardingState.failed, and onb_model recompute status with slight selected_path drift; OnboardingLaunchInputs has three unused fields.",
+      "next": "Unify model availability and failure checks across OnboardingEnv.model_here, OnboardingState.failed, and onb_model in src/onboarding/pages.blood into one shared helper, adding a test for a missing custom selected_path.",
+      "audit": {
+        "by": "independent-reviewer",
+        "pass": "bootstrap-2026-12-27",
+        "verdict": "confirmed"
+      },
+      "lenses": {
+        "ergonomics": "A",
+        "inside": "A",
+        "reality": "A",
+        "ssot": "B"
+      }
+    },
+    {
+      "key": "ui/settings-modes-labs",
+      "section": "ui",
+      "parent": "ui",
+      "paths": [
+        "src/settings/",
+        "src/modes/",
+        "src/labs/"
+      ],
+      "grade": "C",
+      "graded_sha": "7b439b381",
+      "graded_at": "2026-12-27",
+      "evidence": "labs_key_specs (src/labs/state.blood) is mirrored in labs_get_setting, labs_set_setting, and apply_labs_action (src/labs/actions.blood); load_labs_settings re-queries labs_default_value per key. src/labs/view.blood shares conditional indices via LabsLayout but repeats fixed ordinals and inline focus logic. src/settings/registry.blood splits validate_setting_kv from hand-built format_settings_json. src/settings/view.blood (754 LOC) and cli_tests.blood (753 LOC) crowd the cap; apply_modes_ui_action and apply_vocab_v2_action lack tests.",
+      "next": "Collapse the repeated boolean toggle arms in apply_labs_action in src/labs/actions.blood onto one key-driven helper backed by labs_get_setting and labs_set_setting, and read spec.default_val directly in load_labs_settings.",
+      "audit": {
+        "by": "independent-reviewer",
+        "pass": "bootstrap-2026-12-27",
+        "verdict": "confirmed"
+      },
+      "lenses": {
+        "ergonomics": "C",
+        "inside": "B",
+        "reality": "B",
+        "ssot": "C"
+      }
+    },
+    {
+      "key": "ui/shaders",
+      "section": "ui",
+      "parent": "ui",
+      "paths": [
+        "shaders/"
+      ],
+      "grade": "C",
+      "graded_sha": "7b439b381",
+      "graded_at": "2026-12-27",
+      "evidence": "shaders/hex_hud.metal (1316 LOC; CI's 800-line gate skips shaders) retains unused orb_capsule_optics, orb_directions_optics, classic_glow_bar_optics, QUAD_SIRI_CAUSTIC waves, and a dual HEX_UI_CLIP_RECT branch omitted by hex_hud.wgsl and hex_hud.hlsl. All three shader sets are hand-ported with magic material IDs and float-packed ClipRect.rect.w loupe modes. shaders/app_icon.metal and shaders/keycap.metal lack the divisor and size clamps in WGSL and HLSL. Tests only check string splicing; CI never compiles shaders.",
+      "next": "Delete the unused orb_capsule_optics, orb_directions_optics, classic_glow_bar_optics, and QUAD_SIRI_CAUSTIC wave paths from shaders/hex_hud.metal so it matches the active material set of shaders/hex_hud.wgsl and shaders/hex_hud.hlsl and stays under 800 LOC.",
+      "audit": {
+        "by": "independent-reviewer",
+        "pass": "bootstrap-2026-12-27",
+        "verdict": "confirmed"
+      },
+      "lenses": {
+        "ergonomics": "C",
+        "inside": "C",
+        "reality": "C",
+        "ssot": "D"
+      }
+    },
+    {
+      "key": "libs",
+      "section": "libs",
+      "paths": [],
+      "grade": "A",
+      "graded_sha": "7b439b381",
+      "graded_at": "2026-12-27",
+      "evidence": "Three decoupled, pure-Blood, zero-unsafe packages with minimal caps (empty in libs/hex_asr and libs/hex_net; Scheduler only in libs/hex_dsp) and 106 tests spanning oracle, seeded sim, abort-race, and live loopback suites. All three earn A on inside and reality. Debt is localized: KaldiFbank duplicates MelFrontend bitrev and twiddle setup, hex_dsp.h is hand-mirrored (c_test.c runs outside CI), libs/hex_net repeats poller setup, and libs/hex_asr/worker_ops.blood repeats run_active_job without begin_active_job in stream_begin_on.",
+      "next": "Route run_offline_clean, stream_begin_on, stream_feed_clean, and stream_finalize_on in libs/hex_asr/worker_ops.blood through shared session helpers with run_active_job in libs/hex_asr/worker.blood, including begin_active_job on stream_begin_on.",
+      "audit": {
+        "by": "independent-reviewer",
+        "pass": "bootstrap-2026-12-27",
+        "verdict": "confirmed"
+      },
+      "lenses": {
+        "ergonomics": "A",
+        "inside": "A",
+        "reality": "A",
+        "ssot": "B"
+      },
+      "children_digest": "049d54913f4fd9d1"
+    },
+    {
+      "key": "libs/hex_asr",
+      "section": "libs",
+      "parent": "libs",
+      "paths": [
+        "libs/hex_asr/"
+      ],
+      "grade": "B",
+      "graded_sha": "7b439b381",
+      "graded_at": "2026-12-27",
+      "evidence": "Zero-cap, zero-unsafe package splitting AsrEngine, AsrQueue, PackedVocab, linear AsrWorker, and serial AsrRetirer, with 31 tests covering caps, abort races, spawn-failure cleanup, and stress (libs/hex_asr/worker_lifecycle_tests.blood is 751 LOC). SharedState and WorkerSignals mirror cancel watermarks (apply_cancel, request_stop) and vocab_gen (set_packed_vocabulary, set_vocabulary_tsv_bytes). Sync helpers in worker_ops.blood repeat run_active_job in worker.blood, and stream_begin_on omits begin_active_job.",
+      "next": "Route run_offline_clean, stream_begin_on, stream_feed_clean, and stream_finalize_on in libs/hex_asr/worker_ops.blood through shared session helpers with run_active_job in libs/hex_asr/worker.blood, including begin_active_job on stream_begin_on.",
+      "audit": {
+        "by": "independent-reviewer",
+        "pass": "bootstrap-2026-12-27",
+        "verdict": "confirmed"
+      },
+      "lenses": {
+        "ergonomics": "B",
+        "inside": "A",
+        "reality": "A",
+        "ssot": "B"
+      }
+    },
+    {
+      "key": "libs/hex_dsp",
+      "section": "libs",
+      "parent": "libs",
+      "paths": [
+        "libs/hex_dsp/"
+      ],
+      "grade": "A",
+      "graded_sha": "7b439b381",
+      "graded_at": "2026-12-27",
+      "evidence": "Pure Blood with caps limited to Scheduler, zero unsafe, 141 @budget annotations, reusable MelScratch and RnntScratch, and 53 tests including oracle checks in libs/hex_dsp/dsp_mel_tests.blood and seeded sim tests in dsp_core_tests.blood. All 56 exports in c_abi.blood match hand-mirrored hex_dsp.h; 9 rely on caller-serialized handle_valid then box_take, and examples/c_test.c runs only via scripts/verify-dsp.sh outside CI. KaldiFbank in kaldi_fbank.blood duplicates MelFrontend bitrev and twiddle setup and lacks scratch.",
+      "next": "Extract the duplicated radix-4 bitrev and twiddle table builder from MelFrontend.new_with_options in libs/hex_dsp/mel.blood and KaldiFbank.new in libs/hex_dsp/kaldi_fbank.blood into one shared helper.",
+      "audit": {
+        "by": "independent-reviewer",
+        "pass": "bootstrap-2026-12-27",
+        "verdict": "confirmed"
+      },
+      "lenses": {
+        "ergonomics": "A",
+        "inside": "A",
+        "reality": "A",
+        "ssot": "B"
+      }
+    },
+    {
+      "key": "libs/hex_net",
+      "section": "libs",
+      "parent": "libs",
+      "paths": [
+        "libs/hex_net/"
+      ],
+      "grade": "A",
+      "graded_sha": "7b439b381",
+      "graded_at": "2026-12-27",
+      "evidence": "Zero-cap, zero-unsafe loopback IPC and HTTP package. libs/hex_net/io.blood centralizes Poll deadlines and send/recv loops for Ctl, LocalApi, and LoopbackHttp. ct_eq auth, Secret.wipe and zeroize, and 0o600 CreateNew symlink-refusing writes in files.blood have 22 live tests across ctl_tests, ctl_win_tests, files_tests, local_api_tests, and loopback_http_tests. ctl_watch.blood, loopback_async.blood, and local_api.blood repeat poller, waker, and spawn setup; ctl.blood (747 LOC) bundles server, path, and client code.",
+      "next": "Extract a shared poller-and-waker open and worker-shutdown helper into libs/hex_net/io.blood and reuse it across ctl_watch.blood, loopback_async.blood, and local_api.blood.",
+      "audit": {
+        "by": "independent-reviewer",
+        "pass": "bootstrap-2026-12-27",
+        "verdict": "confirmed"
+      },
+      "lenses": {
+        "ergonomics": "A",
+        "inside": "A",
+        "reality": "A",
+        "ssot": "B"
+      }
+    },
+    {
+      "key": "host",
+      "section": "host",
+      "paths": [],
+      "grade": "C",
+      "graded_sha": "7b439b381",
+      "graded_at": "2026-12-27",
+      "evidence": "All four children are B inside and C on SSOT, with at least 24 files at 755-800 LOC. The shared contract and primary backend are C: libs/hex_host/host.blood packs 98 bindings in StatusHost and 49 in PasteHost, and Linux/Windows Blood exports keep the hex_mac_ prefix. libs/hex_host/mac/paste_mac.m (800 LOC) mixes pasteboard, async writes, and HUD glass duplicating hex_glass_kit.h. Linux repeats libdbus and Wayland tables; Windows repeats atomic writes and clipboard code. 12 macOS ASan/UBSan suites pass, yet CI has no macOS job.",
+      "next": "Split StatusHost and PasteHost in libs/hex_host/host.blood into focused extern services for capture/editors, files/downloads, calendar, and JSC so callers stop taking catch-all effects, keeping all host and Blood suites passing.",
+      "audit": {
+        "by": "independent-reviewer",
+        "pass": "bootstrap-2026-12-27",
+        "verdict": "confirmed"
+      },
+      "lenses": {
+        "ergonomics": "C",
+        "inside": "B",
+        "reality": "B",
+        "ssot": "C"
+      },
+      "children_digest": "ca46e11ae10af5ce"
+    },
+    {
+      "key": "host/bridge",
+      "section": "host",
+      "parent": "host",
+      "paths": [
+        "src/host/",
+        "libs/hex_host/*.blood",
+        "libs/hex_host/*.c"
+      ],
+      "grade": "C",
+      "graded_sha": "7b439b381",
+      "graded_at": "2026-12-27",
+      "evidence": "libs/hex_host/host.blood exposes 240 extern bindings across 7 services, led by catch-all StatusHost (98: HUD, capture, editors, files, JSC) and PasteHost (49: paste, AX, bundle, calendar, OCR). All 151 Linux and 70 Windows Blood exports use the hex_mac_ prefix. Four files sit at 755-791 LOC; src/host/parity_mac.blood embeds cmd_updater_internal. linux_util.blood and win_util.blood repeat FNV-1a, hex, and path helpers, win_net.blood repeats safe-leaf checks, and mac_objc.blood and mac_calendar.blood use raw calloc word slots.",
+      "next": "Split StatusHost and PasteHost in libs/hex_host/host.blood into focused extern services for capture/editors, files/downloads, calendar, and JSC so callers stop taking catch-all effects.",
+      "audit": {
+        "by": "independent-reviewer",
+        "pass": "bootstrap-2026-12-27",
+        "verdict": "confirmed"
+      },
+      "lenses": {
+        "ergonomics": "C",
+        "inside": "B",
+        "reality": "A",
+        "ssot": "C"
+      }
+    },
+    {
+      "key": "host/linux",
+      "section": "host",
+      "parent": "host",
+      "paths": [
+        "libs/hex_host/linux/"
+      ],
+      "grade": "B",
+      "graded_sha": "7b439b381",
+      "graded_at": "2026-12-27",
+      "evidence": "libs/hex_host/linux is careful: hotkey_linux.c tracks per-device modifiers (hx_evdev_mods_or), and audio_linux.c pairs lock-free HxFloatRing with refcounted threads (hx_audio_spawn_owned) alongside volume, media, and ffmpeg decode. CI runs test_linux_host and test_portal_linux under ASan/UBSan; test_portal_mock_live_dbus is opt-in via BLOOD_HEX_TEST_PORTAL_DBUS. libdbus ABI mirrors repeat in portal_linux.h and runtime_linux.c, Wayland dlopen tables repeat in kde_linux.c and wayland_linux.c, and four files sit at 798-800 LOC.",
+      "next": "Extract the duplicated libdbus ABI structs and dlopen bindings from libs/hex_host/linux/portal_linux.h and runtime_linux.c into one shared header used by both, verified by test_linux_host and test_portal_linux.",
+      "audit": {
+        "by": "independent-reviewer",
+        "pass": "bootstrap-2026-12-27",
+        "verdict": "confirmed"
+      },
+      "lenses": {
+        "ergonomics": "B",
+        "inside": "B",
+        "reality": "B",
+        "ssot": "C"
+      }
+    },
+    {
+      "key": "host/mac",
+      "section": "host",
+      "parent": "host",
+      "paths": [
+        "libs/hex_host/mac/"
+      ],
+      "grade": "C",
+      "graded_sha": "7b439b381",
+      "graded_at": "2026-12-27",
+      "evidence": "libs/hex_host/mac/paste_mac.m (800 LOC) mixes pasteboard code with HUD glass (hex_make_hud_glass, update_glass, hex_set_glass_kvc duplicating hg_glass_make and hg_set in hex_glass_kit.h), HUD alpha/hover, and hex_mac_write_file_async. Eleven files sit at 777-800 LOC. Aggregate UID prefixes stay manually synced across audio_mac.m, tap_mac.m, and meeting_mac.m; hotkey_mac.m mirrors src/hotkey.blood. All 12 ASan/UBSan suites pass, yet CI runs no macOS test job and tests/Makefile omits screen_rec_mac.m from perf_host_tests deps.",
+      "next": "Move HUD glass slot management out of libs/hex_host/mac/paste_mac.m into a dedicated module backed by hg_glass_make and hg_set in hex_glass_kit.h, leaving one NSGlassEffectView KVC owner covered by glass_kit_tests.",
+      "audit": {
+        "by": "independent-reviewer",
+        "pass": "bootstrap-2026-12-27",
+        "verdict": "confirmed"
+      },
+      "lenses": {
+        "ergonomics": "C",
+        "inside": "B",
+        "reality": "B",
+        "ssot": "C"
+      }
+    },
+    {
+      "key": "host/windows",
+      "section": "host",
+      "parent": "host",
+      "paths": [
+        "libs/hex_host/windows/"
+      ],
+      "grade": "B",
+      "graded_sha": "7b439b381",
+      "graded_at": "2026-12-27",
+      "evidence": "libs/hex_host/windows shares helpers in win_util.h, WASAPI in audio_win_common.h, and D2D plus UpdateLayeredWindow in glass_win.h. CI runs 12 C11 suites (plus header test_annot_render_win.h) for handle leaks and MP4 encode, without ASan/UBSan. Atomic writes repeat in capture_win.c (hx_write_atomic, missing FILE_ATTRIBUTE_DEVICE), shot_editor_io_win.h (se_write_atomic), and annot_wic_win.h (aw_write_atomic). Clipboard PNG/CF_DIBV5 repeats in capture_win.c, shot_editor_io_win.h, and paste_win.c; five files sit at 767-799 LOC.",
+      "next": "Unify hx_write_atomic, se_write_atomic, and aw_write_atomic into one shared reparse- and device-rejecting helper under libs/hex_host/windows, verified by test_capture_win, test_shot_editor_win, and test_annot_win.",
+      "audit": {
+        "by": "independent-reviewer",
+        "pass": "bootstrap-2026-12-27",
+        "verdict": "confirmed"
+      },
+      "lenses": {
+        "ergonomics": "B",
+        "inside": "B",
+        "reality": "B",
+        "ssot": "C"
+      }
+    },
+    {
+      "key": "tooling",
+      "section": "tooling",
+      "paths": [],
+      "grade": "B",
+      "graded_sha": "7b439b381",
+      "graded_at": "2026-12-27",
+      "evidence": "Six strict-caps Blood tools plus Win32 stamp_res.c and cli_shim.c pair with scripts/lib.sh and 22 tests across bench_ledger, icon, hud_bench, and hot_dev. Debt is SSOT and gate drift: scripts/bootstrap.sh repeats BLOOD_PKG_REF and the 8-package list from install-toolchain.sh; transcribe stamps are hash-checked in build.sh but prefix-matched in install_transcribe_pkg; three .ps1 scripts repeat Git Bash lookup; scripts/test.sh omits tools/dsp_bench and tools/declick from test and lint lists and skips native 800-LOC checks.",
+      "next": "Add unit tests for valid_header in tools/declick and make_signal in tools/dsp_bench, and include both in the test-discovery and blood lint lists in scripts/test.sh via one shared tool-package array.",
+      "audit": {
+        "by": "independent-reviewer",
+        "pass": "bootstrap-2026-12-27",
+        "verdict": "confirmed"
+      },
+      "lenses": {
+        "ergonomics": "B",
+        "inside": "B",
+        "reality": "B",
+        "ssot": "C"
+      },
+      "children_digest": "65c6b8a4d00057a8"
+    },
+    {
+      "key": "tooling/scripts",
+      "section": "tooling",
+      "parent": "tooling",
+      "paths": [
+        "scripts/"
+      ],
+      "grade": "B",
+      "graded_sha": "7b439b381",
+      "graded_at": "2026-12-27",
+      "evidence": "scripts/lib.sh shares BLOOD_VER, verify_entitlements, shader reload polling, and setup_linux_wgpu_cc; full pins live in install-toolchain.sh while bootstrap.sh repeats BLOOD_PKG_REF and the 8-package list. The local transcribe stamp is written in build-transcribe.sh, hash-checked in build.sh check_transcribe_stamp, and only prefix-matched in install_transcribe_pkg. build.ps1, ctl.ps1, and install-toolchain.ps1 duplicate Git Bash lookup, test.sh omits native 800-LOC checks, and macOS run.sh pkill -9 -f can hit sibling worktrees.",
+      "next": "Expose one local transcribe stamp SHA-256 verifier from scripts/install-toolchain.sh (preserving its standalone sparse checkout) for both install_transcribe_pkg and build.sh check_transcribe_stamp, with a mismatch test in tools/hot_dev.",
+      "audit": {
+        "by": "independent-reviewer",
+        "pass": "bootstrap-2026-12-27",
+        "verdict": "confirmed"
+      },
+      "lenses": {
+        "ergonomics": "B",
+        "inside": "B",
+        "reality": "B",
+        "ssot": "C"
+      }
+    },
+    {
+      "key": "tooling/tools",
+      "section": "tooling",
+      "parent": "tooling",
+      "paths": [
+        "tools/"
+      ],
+      "grade": "B",
+      "graded_sha": "7b439b381",
+      "graded_at": "2026-12-27",
+      "evidence": "Six strict-caps Blood packages plus Win32 stamp_res.c and cli_shim.c are cohesive. tools/bench_ledger/main_tests.blood (8 tests) covers JSONL and budgets; tools/icon/main_tests.blood (6 tests, win_icons) covers PNG/ICNS/DIB/ICO codecs; hud_bench has 2 tests. tools/hot_dev/main.blood (769 LOC) holds 6 inline tests (including diff_shaders and diff_blood_count) and calls scripts/lib.sh via bash for shader routing. out_line repeats in five tools; dsp_bench and declick lack tests and are skipped by blood lint in scripts/test.sh.",
+      "next": "Add unit tests for valid_header in tools/declick and make_signal in tools/dsp_bench, and include both packages in the test discovery and blood lint lists in scripts/test.sh.",
+      "audit": {
+        "by": "independent-reviewer",
+        "pass": "bootstrap-2026-12-27",
+        "verdict": "confirmed"
+      },
+      "lenses": {
+        "ergonomics": "B",
+        "inside": "B",
+        "reality": "B",
+        "ssot": "B"
+      }
+    }
+  ],
+  "seams": [
+    {
+      "key": "seam/dictation-pipeline",
+      "members": [
+        "core/hotkey",
+        "core/dictation",
+        "core/live",
+        "core/text",
+        "core/paste"
+      ],
+      "grade": "C",
+      "graded_sha": "7b439b381",
+      "graded_at": "2026-12-27",
+      "evidence": "Text shaping splits across prepare_transcript (src/machine.blood), live_voice_action, and execute_paste_now (src/live/dispatch.blood). After commit_transcript records history, last_pasted, and continuation, execute_paste_now still runs apply_live_dictation_mode_gated and apply_live_script_transform when release_ns > 0. step_live_commands drops SaveHistory.raw for last_raw_asr, intercepts PasteLastRequested (stranding PasteSaved), and mutates machine.total_samples; src/paste/picker_actions.blood repeats snapshot logic.",
+      "next": "Move apply_live_dictation_mode_gated and apply_live_script_transform before DictationMachine.commit_transcript in src/live/dispatch.blood, verified by a live_step_events_with and MemClipboard test asserting pasted text equals saved final_text and last_pasted.",
+      "audit": {
+        "by": "independent-reviewer",
+        "pass": "bootstrap-2026-12-27",
+        "verdict": "confirmed"
+      },
+      "lenses": {
+        "ergonomics": "C",
+        "inside": "C",
+        "reality": "B",
+        "ssot": "C"
+      },
+      "children_digest": "bf18bbce633beff3"
+    },
+    {
+      "key": "seam/host-abi",
+      "members": [
+        "host/bridge",
+        "host/mac",
+        "host/linux",
+        "host/windows"
+      ],
+      "grade": "C",
+      "graded_sha": "7b439b381",
+      "graded_at": "2026-12-27",
+      "evidence": "libs/hex_host/host.blood (240 bindings) and libs/hex_host/mac/hex_host.h (243 decls, shared by all 3 OSes) sync by hand; hex_mac_write_file_async takes a const char pointer and 3 decls are header-only. HK_EV constants are absent from hex_host.h, repeated in hotkey_win.c, and raw ints in hotkey_mac.m and hotkey_linux.c. The hex_mac_ prefix spans 77 linux_stubs.blood and 21 win_stubs.blood exports plus hex_mac_wayland_focused_output. StatusHost and PasteHost reach 42 non-test files outside src/host/; CI lacks a macOS job.",
+      "next": "Add a Blood parity test in libs/hex_host/ parsing host.blood, mac/hex_host.h, and all @export functions to assert exact symbol, parameter-type, and HK_EV constant parity, immediately catching hex_mac_write_file_async and header-only hex_mac_cleanup_run_v3.",
+      "audit": {
+        "by": "independent-reviewer",
+        "pass": "bootstrap-2026-12-27",
+        "verdict": "confirmed"
+      },
+      "lenses": {
+        "ergonomics": "C",
+        "inside": "B",
+        "reality": "B",
+        "ssot": "C"
+      },
+      "children_digest": "ca46e11ae10af5ce"
+    },
+    {
+      "key": "seam/hud-shaders",
+      "members": [
+        "ui/hud",
+        "ui/shaders",
+        "ui/design-system"
+      ],
+      "grade": "C",
+      "graded_sha": "7b439b381",
+      "graded_at": "2026-12-27",
+      "evidence": "src/hud/shaders.blood and src/hud/shaders_wgsl.blood splice pkg/ui shaders via brittle string anchors across MSL, HLSL, and WGSL; splice_hud_msl omits clip_cov passed by HLSL and WGSL, and poll_companion_shader drops errors in a 1-byte buffer. Custom quad and icon IDs span 5 src/ files, optical params pack into QuadInst fill/border/shadow, and live_caption_lens_tag (src/live/caption.blood) packs loupe modes into ClipRect.rect.w (26.004 to 26.26). Tests check substrings only; scripts/test.sh and CI never compile shaders.",
+      "next": "Add a shader compile gate in scripts/test.sh and .github/workflows/ci.yml that compiles the real spliced outputs of hs_build_hud_library and hs_build_companion_library using xcrun metal on macOS, naga or wgpu-native on Linux, and dxc or fxc on Windows.",
+      "audit": {
+        "by": "independent-reviewer",
+        "pass": "bootstrap-2026-12-27",
+        "verdict": "confirmed"
+      },
+      "lenses": {
+        "ergonomics": "C",
+        "inside": "C",
+        "reality": "C",
+        "ssot": "D"
+      },
+      "children_digest": "9b1a42b045d8c79e"
+    }
+  ]
+}
