@@ -581,8 +581,28 @@ static void test_always_popover_parses_hits_keys_and_pauses(void) {
     [c removeEscMonitors];
 }
 
+static void test_panel_levels_stay_above_popups_and_ordered(void) {
+    NSRect r = NSMakeRect(0, 0, 100, 100);
+    HexAnnotPanel *canvas = annot_make_panel(r, 8, @"HexAnnotCanvas");
+    HexAnnotPanel *keys = annot_make_panel(r, 11, @"HexAnnotKeys");
+    HexAnnotPanel *capsule = annot_make_panel(r, 12, @"HexAnnotCapsule");
+    NSWindowLevel recHud = hg_capture_overlay_level(10);
+    NSWindowLevel assistive = CGWindowLevelForKey(kCGAssistiveTechHighWindowLevelKey);
+    assert(canvas.level > NSFloatingWindowLevel);
+    assert(canvas.level > NSStatusWindowLevel);
+    assert(canvas.level > NSPopUpMenuWindowLevel);
+    assert(canvas.level > CGWindowLevelForKey(kCGHelpWindowLevelKey));
+    assert(canvas.level > NSScreenSaverWindowLevel);
+    assert(canvas.level < recHud && recHud < keys.level && keys.level < capsule.level);
+    assert(capsule.level < assistive);
+    [canvas close];
+    [keys close];
+    [capsule close];
+}
+
 int main(void) {
     @autoreleasepool {
+        test_panel_levels_stay_above_popups_and_ordered();
         test_constants_match_rust_hex();
         test_smooth_ink_and_laser();
         test_laser_is_whole_and_nests();
@@ -624,7 +644,7 @@ int main(void) {
         test_the_panel_holds_still();
         test_a_state_without_a_picture_keeps_the_last();
         test_icons_are_ready_before_the_list_opens();
-        printf("ok: annot_overlay_tests (41 suites)\n");
+        printf("ok: annot_overlay_tests (42 suites)\n");
     }
     return 0;
 }

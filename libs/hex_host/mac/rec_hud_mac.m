@@ -506,7 +506,7 @@ static HexRecHudCtrl *g_rh_ctrl = nil;
                     backing:NSBackingStoreBuffered defer:NO];
     p.opaque = NO; p.backgroundColor = NSColor.clearColor; p.hasShadow = NO;
     p.sharingType = NSWindowSharingNone;
-    p.level = NSStatusWindowLevel + 10;
+    p.level = hg_capture_overlay_level(10);
     p.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary |
                            NSWindowCollectionBehaviorTransient | NSWindowCollectionBehaviorIgnoresCycle;
     p.hidesOnDeactivate = NO; p.movable = NO; p.releasedWhenClosed = NO;

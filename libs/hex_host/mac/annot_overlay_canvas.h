@@ -52,15 +52,15 @@ static HexAnnotPanel *annot_make_panel(NSRect frame, NSInteger levelOffset, NSSt
                                                            backing:NSBackingStoreBuffered defer:NO];
     p.releasedWhenClosed = NO;
     p.allowKey = NO;
-    p.level = NSStatusWindowLevel + levelOffset;
     p.title = title;
     p.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorStationary |
                            NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorIgnoresCycle;
     p.opaque = NO;
     p.backgroundColor = [NSColor clearColor];
     p.hidesOnDeactivate = NO;
-    p.floatingPanel = YES;
     p.becomesKeyOnlyIfNeeded = YES;
+    // Do not set floatingPanel = YES: NSPanel resets level back to NSFloatingWindowLevel (3).
+    p.level = hg_capture_overlay_level(levelOffset);
     return p;
 }
 static void annot_drop_key(HexAnnotPanel *p, HexAnnotPanel *above) {
