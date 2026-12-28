@@ -300,12 +300,63 @@ priv fn model_picker_row_cols(name_x: f32, trail_x: f32, trail_w: f32, badge: st
     (name_x, name_w, badge_x, badge_w, trail_x, trail_w)
 }
 
-/// Returns `(name_x, name_w, badge_x, badge_w, size_x, size_w)` for an installed model picker row,
-/// sizing the trailing size caption to its text and keeping `badge` visible when space allows.
+/// Destination file path for an active GGUF download inside `models_dir`, or `""` when idle.
+priv fn active_download_target_path(d: ModelDownloadSnap, models_dir: str) -> str {
+    if !d.is_active() || models_dir.len() == 0 { return "" }
+    let .Some(m) = core_download_model(d.slot) else { return "" }
+    if m.kind != DL_KIND_GGUF { return "" }
+    path_join(models_dir, m.filename)
+}
+
+priv fn model_download_targets_filename(d: ModelDownloadSnap, filename: str) -> bool {
+    if !d.is_active() || filename.len() == 0 { return false }
+    let .Some(m) = core_download_model(d.slot) else { return false }
+    m.kind == DL_KIND_GGUF && std.text.eq_ignore_ascii_case(m.filename, filename)
+}
+
+priv fn model_picker_row_deletable(m: InstalledModel, snap: SettingsSnap) -> bool {
+    m.deletable && !m.active && !model_download_targets_filename(snap.download, m.filename)
+}
+
+priv fn model_delete_confirm_label(size_label: str) -> str {
+    if size_label.len() > 0 { "Delete ${size_label}?" } else { "Delete?" }
+}
+
 @budget(max_heap_allocs: 0)
-priv fn model_picker_installed_cols(r: ui.Rect, badge: str, size_label: str) -> (f32, f32, f32, f32, f32, f32) {
-    let name_x = r.x + DS_ROW_PX + DS_ROW_ICON_W
+priv fn model_picker_trash_rect(r: ui.Rect) -> ui.Rect {
     let right = r.x + r.w - DS_ROW_PX
+    ui.Rect.new(right - DS_ICON_HIT, r.y + (r.h - DS_ICON_HIT) * 0.5, DS_ICON_HIT, DS_ICON_HIT)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn model_picker_confirm_rect(r: ui.Rect, label: str) -> ui.Rect {
+    let right = r.x + r.w - DS_ROW_PX
+    let want = std.f32.ceil(approx_text_w(label, DS_FONT_CAPTION) * 1.2) + DS_SPACE_3
+    let max_w = hex_dsp.f32_max(r.w * 0.5, 64.0)
+    let w = hex_dsp.f32_clamp(want, 56.0, max_w)
+    ui.Rect.new(right - w, r.y + (r.h - DS_SEG_COMPACT_H) * 0.5, w, DS_SEG_COMPACT_H)
+}
+
+/// Returns `(name_x, name_w, badge_x, badge_w, size_x, size_w)` for an installed model picker row,
+/// reserving space on the right for the trailing trash button or inline delete confirmation label.
+@budget(max_heap_allocs: 0)
+priv fn model_picker_installed_cols_for(
+    r: ui.Rect,
+    badge: str,
+    size_label: str,
+    deletable: bool,
+    confirm_label: str,
+) -> (f32, f32, f32, f32, f32, f32) {
+    let name_x = r.x + DS_ROW_PX + DS_ROW_ICON_W
+    if deletable && confirm_label.len() > 0 {
+        let cr = model_picker_confirm_rect(r, confirm_label)
+        return model_picker_row_cols(name_x, cr.x - DS_SPACE_2, 0.0, badge)
+    }
+    let right = if deletable {
+        model_picker_trash_rect(r).x - DS_SPACE_2
+    } else {
+        r.x + r.w - DS_ROW_PX
+    }
     if size_label.len() == 0 {
         return model_picker_row_cols(name_x, right, 0.0, badge)
     }
@@ -314,6 +365,13 @@ priv fn model_picker_installed_cols(r: ui.Rect, badge: str, size_label: str) -> 
     let size_w = hex_dsp.f32_clamp(want, 44.0, max_sz)
     let size_x = right - size_w
     model_picker_row_cols(name_x, size_x, size_w, badge)
+}
+
+/// Returns `(name_x, name_w, badge_x, badge_w, size_x, size_w)` for an installed model picker row,
+/// sizing the trailing size caption to its text and keeping `badge` visible when space allows.
+@budget(max_heap_allocs: 0)
+priv fn model_picker_installed_cols(r: ui.Rect, badge: str, size_label: str) -> (f32, f32, f32, f32, f32, f32) {
+    model_picker_installed_cols_for(r, badge, size_label, false, "")
 }
 
 /// Returns `(name_x, name_w, badge_x, badge_w, detail_x, detail_w)` for a downloadable model row,
@@ -333,15 +391,38 @@ priv fn model_picker_download_cols(r: ui.Rect, badge: str, detail: str) -> (f32,
 priv fn model_picker_click(mut st: HistoryUiState, snap: SettingsSnap, list: ui.Rect, x: f32, y: f32) -> Option<HistoryUiAction> {
     if list.h <= 0.0 || !rect_contains(list, x, y) { return .None }
     for i in 0..st.models.len() {
-        if rect_contains(picker_row_rect(list, i), x, y) {
+        let r = picker_row_rect(list, i)
+        if rect_contains(r, x, y) {
+            let m_path = st.models[i].path.clone()
+            let can_del = model_picker_row_deletable(st.models[i], snap)
+            let confirming = can_del && st.confirm_delete_model_path.len() > 0 && path_eq(st.confirm_delete_model_path, m_path)
+            if confirming {
+                let lbl = model_delete_confirm_label(format_model_size(st.models[i].size_mb))
+                st.confirm_delete_model_path = ""
+                st.dirty = true
+                if rect_contains(model_picker_confirm_rect(r, lbl), x, y) {
+                    return .Some(.DeleteModel { path: m_path })
+                }
+                return .Some(.None)
+            }
+            if can_del && rect_contains(model_picker_trash_rect(r), x, y) {
+                st.confirm_delete_model_path = m_path
+                st.dirty = true
+                return .Some(.None)
+            }
+            st.confirm_delete_model_path = ""
             st.picker = .Closed
             st.dirty = true
-            return .Some(.SelectModel { path: st.models[i].path.clone() })
+            return .Some(.SelectModel { path: m_path })
         }
     }
     let miss_n = missing_core_speech_count(st.models.view_of())
     for j in 0..miss_n {
         if rect_contains(picker_row_rect(list, st.models.len() + j), x, y) {
+            if st.confirm_delete_model_path.len() > 0 {
+                st.confirm_delete_model_path = ""
+                st.dirty = true
+            }
             if missing_core_speech_slot_at(st.models.view_of(), j) is .Some(slot) {
                 if snap.download.is_active_slot(slot) {
                     return .Some(.ModelDownload { act: .Cancel })
@@ -349,6 +430,10 @@ priv fn model_picker_click(mut st: HistoryUiState, snap: SettingsSnap, list: ui.
                 return .Some(.ModelDownload { act: .Start { slot } })
             }
         }
+    }
+    if st.confirm_delete_model_path.len() > 0 {
+        st.confirm_delete_model_path = ""
+        st.dirty = true
     }
     .None
 }
@@ -370,8 +455,17 @@ priv fn draw_model_picker_list(
     for i in 0..st.models.len() {
         let r = picker_row_rect(list, i)
         if r.y + r.h < clip.y || r.y > clip.y + clip.h { continue }
-        let fx = if rect_contains(clip, ptr.hover_x, ptr.hover_y) { ptr.on(r) } else { Interact.Idle }
-        draw_hover_pill(mut fb, r, clip, DS_R_BADGE, fx, pal)
+        let in_clip = rect_contains(clip, ptr.hover_x, ptr.hover_y)
+        let fx = if in_clip { ptr.on(r) } else { Interact.Idle }
+        let sz_lbl = format_model_size(st.models[i].size_mb)
+        let can_del = model_picker_row_deletable(st.models[i], snap)
+        let confirming = can_del && st.confirm_delete_model_path.len() > 0 && path_eq(st.confirm_delete_model_path, st.models[i].path)
+        let confirm_lbl = if confirming { model_delete_confirm_label(sz_lbl) } else { "" }
+        let tr = model_picker_trash_rect(r)
+        let cr = if confirming { model_picker_confirm_rect(r, confirm_lbl) } else { tr }
+        let afx = if can_del && in_clip { ptr.on(if confirming { cr } else { tr }) } else { Interact.Idle }
+        let row_fx = if afx is .Idle { fx } else { Interact.Idle }
+        draw_hover_pill(mut fb, r, clip, DS_R_BADGE, row_fx, pal)
         let cy = r.y + r.h * 0.5
         let x = r.x + DS_ROW_PX
         let is_act = st.models[i].active
@@ -379,15 +473,26 @@ priv fn draw_model_picker_list(
             push_symbol(mut fb, mut tb, ui.Rect.new(x + 1.0, cy - 6.5, 13.0, 13.0), clip, "checkmark", DS_FONT_SUB, ICON_WEIGHT_MEDIUM, pal.accent)
         }
         let face = if is_act { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }
-        let sz_lbl = format_model_size(st.models[i].size_mb)
         let badge = installed_model_picker_badge(st.models[i])
-        let (name_x, name_w, badge_x, badge_w, size_x, size_w) = model_picker_installed_cols(r, badge, sz_lbl)
+        let (name_x, name_w, badge_x, badge_w, size_x, size_w) = model_picker_installed_cols_for(r, badge, sz_lbl, can_del, confirm_lbl)
         push_text(mut fb, mut tb, text_line(name_x, cy, name_w, DS_FONT_BODY), clip, st.models[i].display_name, DS_FONT_BODY, face, TEXT_ALIGN_LEFT, pal.label_primary)
         if badge_w > 0.0 {
             push_text(mut fb, mut tb, text_line(badge_x, cy, badge_w, DS_FONT_CAPTION), clip, badge, DS_FONT_CAPTION, ui.FACE_REGULAR, TEXT_ALIGN_RIGHT, pal.label_tertiary)
         }
         if size_w > 0.0 {
             push_text(mut fb, mut tb, text_line(size_x, cy, size_w, DS_FONT_CAPTION), clip, sz_lbl, DS_FONT_CAPTION, ui.FACE_REGULAR, TEXT_ALIGN_RIGHT, pal.label_tertiary)
+        }
+        if confirming {
+            let bg_a: f32 = match afx {
+                Interact.Idle => 0.14
+                Interact.Hover => 0.24
+                Interact.Press => 0.32
+            }
+            fill_rect(mut fb, cr, clip, DS_R_BADGE, color_with_alpha(pal.danger_fill, bg_a))
+            push_text(mut fb, mut tb, text_line(cr.x, cy, cr.w, DS_FONT_CAPTION), clip, confirm_lbl, DS_FONT_CAPTION, ui.FACE_MEDIUM, TEXT_ALIGN_CENTER, pal.danger)
+        } else if can_del {
+            let rest = if fx is .Idle { pal.label_tertiary } else { pal.label_secondary }
+            draw_icon_action(mut fb, mut tb, tr, clip, "trash", afx, rest, pal)
         }
     }
     let miss_n = missing_core_speech_count(st.models.view_of())

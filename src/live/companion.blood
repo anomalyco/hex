@@ -191,8 +191,9 @@ priv fn refresh_companion_perms(mut app: LiveRuntime, now_ns: u64) -> bool needs
 }
 
 /// Rescans local models and CoreAudio inputs for the inline pickers.
-priv fn refresh_devices(mut hist_st: HistoryUiState, ls: LiveSettings, audio: AudioPipeline) needs { hex_host.AudioHost, std.sys.Fs } {
+priv fn refresh_devices(mut hist_st: HistoryUiState, ls: LiveSettings, audio: AudioPipeline, pool: WarmModelPool) needs { hex_host.AudioHost, std.sys.Fs } {
     hist_st.models = discover_models_in(ls.model_path, live_hex_models_dir(ls), ls.blood_hex_home)
+    sync_installed_model_deletable(mut hist_st, ls, pool)
     hist_st.mics = host_audio_list_inputs()
     hist_st.mic_uid = audio.device_uid.clone()
     hist_st.model_lang = ls.model_lang.clone()
@@ -365,7 +366,7 @@ priv fn open_companion_window(mut app: LiveRuntime, tab: WindowTab, mut db: bsql
         app.history.gallery = IconGallery {}
         app.history.dirty = true
         refresh_history_state(mut app.history, mut db, app.settings.typing_wpm)
-        refresh_devices(mut app.history, app.settings, app.audio)
+        refresh_devices(mut app.history, app.settings, app.audio, app.models)
         app.settings.hex_import_available = hex_import_source_exists(live_hex_data_dir(app.settings))
         app.history.hex_import_available = app.settings.hex_import_available
         if tab is .General && app.history.models.len() == 0 { app.history.picker = .Model }

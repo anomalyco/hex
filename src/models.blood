@@ -10,6 +10,7 @@ priv struct InstalledModel {
     size_mb: u64
     active: bool
     supports_streaming: bool = false
+    deletable: bool = false
 }
 
 /// CoreAudio input device discovered from the host.
@@ -407,6 +408,89 @@ priv fn discover_models_in(active_path: str, hex_models_dir: str, blood_hex_home
 priv fn discover_models_with_home(active_path: str, home_dir: str, blood_hex_home: str) -> Vec<InstalledModel> needs { std.sys.Fs } {
     let hex_models = if home_dir.len() > 0 { shared_models_dir(home_dir) } else { "" }
     discover_models_in(active_path, hex_models, blood_hex_home)
+}
+
+/// Live model-ownership and in-use paths checked before allowing a model file to be trashed.
+priv struct ModelDeleteCtx {
+    active_path: str = ""
+    staging_path: str = ""
+    draft_path: str = ""
+    downloading_path: str = ""
+    blood_hex_home: str = ""
+    hex_models_dir: str = ""
+}
+
+priv fn model_path_has_dot_segment(path: str, flavor: std.path.PathFlavor) -> bool {
+    let start: u64 = 0
+    for i in 0..(path.len() + 1) {
+        if i == path.len() || std.path.is_sep_in(flavor, path.byte(i)) {
+            let seg_len = i - start
+            if seg_len == 1 && path.byte(start) == '.' { return true }
+            if seg_len == 2 && path.byte(start) == '.' && path.byte(start + 1) == '.' { return true }
+            start = i + 1
+        }
+    }
+    false
+}
+
+/// Pure lexical check that `path` is a direct `.gguf` or `.bin` child of `blood_hex_home/models`,
+/// distinct from the shared `hex_models_dir`, with no NUL bytes, trailing separator, or `.`/`..`.
+priv fn model_path_in_owned_dir(path: str, blood_hex_home: str, hex_models_dir: str) -> bool {
+    if path.len() == 0 || path.len() > 4096 || cap_has_nul(path) { return false }
+    if blood_hex_home.len() == 0 || cap_has_nul(blood_hex_home) { return false }
+    let home_clean = path_strip_trailing_dots(blood_hex_home)
+    if home_clean.len() == 0 || path_is_root(home_clean) { return false }
+    let flavor = std.path.host_flavor()
+    if std.path.is_sep_in(flavor, path.byte(path.len() - 1)) { return false }
+    if model_path_has_dot_segment(path, flavor) { return false }
+    let owned_dir = path_join(home_clean, "models")
+    if !path_is_any_abs(path) || !path_is_any_abs(owned_dir) { return false }
+    if hex_models_dir.len() > 0 && path_eq(owned_dir, hex_models_dir) { return false }
+    let parent = path_dirname(path)
+    if parent.len() == 0 || !path_eq(parent, owned_dir) { return false }
+    let leaf = path_basename(path)
+    if leaf.len() == 0 || leaf == "." || leaf == ".." { return false }
+    if flavor is .Windows && leaf.contains(":") { return false }
+    (ends_with_ci(leaf, ".gguf") && leaf.len() > 5) || (ends_with_ci(leaf, ".bin") && leaf.len() > 4)
+}
+
+/// Pure eligibility check (no filesystem I/O) before verifying symlink/regular-file status on disk.
+priv fn can_delete_installed_model_pure(m: InstalledModel, ctx: ModelDeleteCtx) -> bool {
+    if m.active || m.path.len() == 0 { return false }
+    if ctx.active_path.len() > 0 && path_eq(m.path, ctx.active_path) { return false }
+    if ctx.staging_path.len() > 0 && path_eq(m.path, ctx.staging_path) { return false }
+    if ctx.draft_path.len() > 0 && path_eq(m.path, ctx.draft_path) { return false }
+    if ctx.downloading_path.len() > 0 && path_eq(m.path, ctx.downloading_path) { return false }
+    model_path_in_owned_dir(m.path, ctx.blood_hex_home, ctx.hex_models_dir)
+}
+
+/// Verifies on disk that `path` is a non-symlink regular file directly inside a non-symlink
+/// `blood_hex_home/models` directory that does not resolve to the shared `hex_models_dir`.
+priv fn model_file_is_regular_owned(path: str, blood_hex_home: str, hex_models_dir: str) -> bool needs { std.sys.Fs } {
+    if !model_path_in_owned_dir(path, blood_hex_home, hex_models_dir) { return false }
+    let owned_dir = path_join(path_strip_trailing_dots(blood_hex_home), "models")
+    if (try reject_symlink(owned_dir)) is .Err { return false }
+    if (try reject_symlink(path)) is .Err { return false }
+    let lst = try { std.sys.Fs.lstat(path)? } catch { std.sys.IoError { .. } => return false }
+    if !(lst.kind is std.sys.FileKind.File) { return false }
+    let st = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => return false }
+    if !(st.kind is std.sys.FileKind.File) { return false }
+    let resolved_owned = try { std.sys.Fs.resolve(owned_dir)? } catch { std.sys.IoError { .. } => return false }
+    let resolved_parent = try { std.sys.Fs.resolve(path_dirname(path))? } catch { std.sys.IoError { .. } => return false }
+    if !path_eq(resolved_parent, resolved_owned) { return false }
+    if hex_models_dir.len() > 0 {
+        if (try std.sys.Fs.resolve(hex_models_dir)) is .Ok(resolved_hex) && path_eq(resolved_owned, resolved_hex) {
+            return false
+        }
+    }
+    true
+}
+
+/// True when `m` is unused (not active, staging, loaded draft, or actively downloading) and lives
+/// as a non-symlink regular `.gguf`/`.bin` file directly inside `blood_hex_home/models`.
+priv fn can_delete_installed_model(m: InstalledModel, ctx: ModelDeleteCtx) -> bool needs { std.sys.Fs } {
+    can_delete_installed_model_pure(m, ctx)
+        && model_file_is_regular_owned(m.path, ctx.blood_hex_home, ctx.hex_models_dir)
 }
 
 /// Parses `uid\tname\tdefault[\tbt\tbuiltin]\n` lines returned by `host_audio_list_inputs()`.

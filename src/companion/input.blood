@@ -112,6 +112,7 @@ pub struct HistoryUiState {
     /// General: expanded inline picker, discovered models and inputs, the chosen input.
     priv picker: GeneralPicker = GeneralPicker.Closed
     priv models: Vec<InstalledModel> = []
+    priv confirm_delete_model_path: str = ""
     priv model_lang: str = "auto"
     priv mics: Vec<AudioDevice> = []
     priv mic_uid: str = ""
@@ -195,6 +196,7 @@ priv enum HistoryUiAction {
     /// A picker opened: rescan models and input devices.
     RefreshDevices
     SelectModel { path: str }
+    DeleteModel { path: str }
     SetModelLang { lang: str }
     ModelDownload { act: ModelDownloadAction }
     UpdaterAction
@@ -264,6 +266,7 @@ priv fn set_tab(mut st: HistoryUiState, tab: WindowTab) -> HistoryUiAction {
         st.gallery = IconGallery {}
         st.page_scroll = 0.0
         st.clear_confirm = false
+        st.confirm_delete_model_path = ""
         st.labs_ui.dragging_hud_gap = false
     }
     st.tab = tab
@@ -303,6 +306,7 @@ priv fn general_key(mut st: HistoryUiState, snap: SettingsSnap, code: i32) -> Hi
     if snap.recording_hotkey { return .CancelRecordHotkey }
     if !(st.picker is .Closed) {
         st.picker = .Closed
+        st.confirm_delete_model_path = ""
         st.dirty = true
         return .None
     }

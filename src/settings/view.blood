@@ -410,6 +410,7 @@ priv fn anchor_at(i: u64) -> Option<HudAnchor> {
 priv fn toggle_picker(mut st: HistoryUiState, p: GeneralPicker) -> HistoryUiAction {
     let opening = st.picker != p
     st.picker = if opening { p } else { .Closed }
+    st.confirm_delete_model_path = ""
     st.dirty = true
     if opening { .RefreshDevices } else { .None }
 }
@@ -478,6 +479,10 @@ priv fn general_click(mut st: HistoryUiState, snap: SettingsSnap, x: f32, y: f32
         }
     }
     if picker_click(mut st, snap, lay, x, y) is .Some(act) { return act }
+    if st.confirm_delete_model_path.len() > 0 {
+        st.confirm_delete_model_path = ""
+        st.dirty = true
+    }
     if rect_contains(lay.model_row, x, y) { return toggle_picker(mut st, .Model) }
     if lay.lang_row.h > 0.0 && rect_contains(lay.lang_row, x, y) { return toggle_picker(mut st, .Language) }
     if rect_contains(lay.mic_row, x, y) { return toggle_picker(mut st, .Mic) }
