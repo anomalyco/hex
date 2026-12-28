@@ -36,7 +36,7 @@ const DIGITS: usize = 16;
 const MAX_NAME_CHARS: usize = 64;
 
 /// The model families Hex's runtime handles, with the names people know.
-const ARCHITECTURES: [(&str, &str); 8] = [
+const ARCHITECTURES: [(&str, &str); 9] = [
     ("parakeet", "Parakeet"),
     ("whisper", "Whisper"),
     ("qwen3_asr", "Qwen3-ASR"),
@@ -45,6 +45,10 @@ const ARCHITECTURES: [(&str, &str); 8] = [
     ("sensevoice", "SenseVoice"),
     ("gigaam", "GigaAM"),
     ("granite_speech5_ctc", "Granite Speech"),
+    // Mistral's offline Voxtral 2507 (#4642). It reads no prompt and doesn't
+    // report the language it heard, so it gets no vocabulary and Auto keeps
+    // every language, as any family the shared matches don't name.
+    ("voxtral", "Voxtral"),
 ];
 
 /// The header key a Parakeet with a language prompt (`target_lang`) carries:
@@ -660,8 +664,8 @@ fn profile(header: &GgufHeader, file_name: &str, types: TensorTypes) -> Result<P
         bail!(
             "its architecture is {architecture}, so it was made for another program. Hex runs \
              only GGUF files converted with transcribe.cpp (Parakeet, Whisper, Qwen3-ASR, \
-             Cohere Transcribe, SenseVoice, GigaAM, or Granite Speech); for a model in \
-             Hex's list, download it from the list instead"
+             Cohere Transcribe, SenseVoice, GigaAM, Granite Speech, or Voxtral); for a \
+             model in Hex's list, download it from the list instead"
         );
     }
     let Some(variant) = header.string("stt.variant") else {
@@ -1748,6 +1752,51 @@ mod tests {
             definition.supports_language(super::super::models::AUTO_LANGUAGE),
             "an imported Granite offers Auto as its catalog entry does"
         );
+    }
+
+    #[test]
+    fn a_voxtral_file_imports_with_its_languages_a_hint_and_auto_but_no_prompt() {
+        // transcribe.cpp's Voxtral converter writes these keys (#4642).
+        let header = gguf_header::tests::read_header(gguf(
+            &[
+                ("general.architecture", "voxtral"),
+                ("general.name", "Voxtral Mini 3B"),
+                ("stt.variant", "voxtral-mini-3b-2507"),
+            ],
+            &[("general.languages", &["en", "fr", "de", "nl", "hi"])],
+            &[("stt.capability.lang_detect", true)],
+            &[("a", 8, 64)],
+        ));
+        let voxtral = profile(&header, "file", TensorTypes::STANDARD).unwrap();
+        assert_eq!(family(&voxtral.architecture), "Voxtral");
+        assert_eq!(voxtral.languages, ["en", "fr", "de", "nl", "hi"]);
+        let manifest = Manifest {
+            name: voxtral.name.clone(),
+            metadata_name: voxtral.name,
+            architecture: voxtral.architecture,
+            variant: voxtral.variant,
+            languages: voxtral.languages,
+            detects_language: voxtral.detects_language,
+            bytes: 1,
+            sha256: "5e".repeat(32),
+            source: "file".into(),
+            license: None,
+            repository: None,
+            imported_at: 0,
+            path: None,
+            origin: None,
+            k_quants: false,
+            language_prompt: false,
+        };
+        let definition = build(CustomModelId::from_sha256(&manifest.sha256), &manifest);
+        assert_eq!(definition.architecture(), Some("voxtral"));
+        assert!(definition.accepts_language_hint);
+        assert!(definition.supports_language(super::super::models::AUTO_LANGUAGE));
+        assert_eq!(
+            definition.vocabulary_use(),
+            super::super::models::VocabularyUse::None
+        );
+        assert!(!definition.reports_language());
     }
 
     #[test]
