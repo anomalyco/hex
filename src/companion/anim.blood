@@ -78,6 +78,7 @@ pub struct CompanionAnim {
     priv preview_state: Spring = Spring {}
     /// Inline picker disclosure (0 = closed, 1 = open).
     priv model_open: Spring = Spring {}
+    priv lang_open: Spring = Spring {}
     priv mic_open: Spring = Spring {}
     priv auto_submit_open: Spring = Spring {}
     priv sfx_open: Spring = Spring {}
@@ -167,6 +168,7 @@ pub fn CompanionAnim.at_rest(snap: SettingsSnap, picker: GeneralPicker) -> Compa
         motion: Spring { x: motion_preset_idx(snap.motion_preset).to_f32(), v: 0.0 },
         rim: Spring { x: live_words_rim_idx(snap.live_words_rim).to_f32(), v: 0.0 },
         model_open: Spring { x: on_f(picker is .Model), v: 0.0 },
+        lang_open: Spring { x: on_f(picker is .Language), v: 0.0 },
         mic_open: Spring { x: on_f(picker is .Mic), v: 0.0 },
         auto_submit_open: Spring { x: on_f(picker is .AutoSubmit), v: 0.0 },
         sfx_open: Spring { x: on_f(picker is .Sfx), v: 0.0 },
@@ -240,6 +242,7 @@ pub fn HistoryUiState.step_anim(mut st: HistoryUiState, dt_s: f32, snap: Setting
     if a.rim.step(goal.rim.x, DS_ANIM_THUMB_OMEGA, dt) { live = true }
     if a.preview_state.step(goal.preview_state.x, DS_ANIM_THUMB_OMEGA, dt) { live = true }
     if a.model_open.step(goal.model_open.x, DS_ANIM_DISCLOSE_OMEGA, dt) { live = true }
+    if a.lang_open.step(goal.lang_open.x, DS_ANIM_DISCLOSE_OMEGA, dt) { live = true }
     if a.mic_open.step(goal.mic_open.x, DS_ANIM_DISCLOSE_OMEGA, dt) { live = true }
     if a.auto_submit_open.step(goal.auto_submit_open.x, DS_ANIM_DISCLOSE_OMEGA, dt) { live = true }
     if a.sfx_open.step(goal.sfx_open.x, DS_ANIM_DISCLOSE_OMEGA, dt) { live = true }

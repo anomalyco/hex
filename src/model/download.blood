@@ -5,11 +5,6 @@
 /// Zero `hex_host` imports.
 namespace hex
 
-priv const MODEL_SLOT_PARAKEET: u64 = 0
-priv const MODEL_SLOT_COHERE: u64 = 1
-priv const MODEL_SLOT_CLEANUP: u64 = 2
-priv const MODEL_SPEECH_CATALOG_COUNT: u64 = 2
-
 priv const DL_STATE_IDLE: u64 = 0
 priv const DL_STATE_WAITING_LOCK: u64 = 1
 priv const DL_STATE_DOWNLOADING: u64 = 2
@@ -23,64 +18,6 @@ priv const DL_KIND_GGUF: u64 = 0
 priv const DL_KIND_CLEANUP_ZIP: u64 = 1
 
 priv const HF_DEFAULT_ENDPOINT: str = "https://huggingface.co"
-
-priv struct DownloadableModel {
-    slot: u64
-    kind: u64
-    display_name: str
-    size_label: str
-    filename: str
-    bytes: u64
-    sha256: str
-    hf_repo: str
-    hf_rev: str
-    direct_url: str
-}
-
-priv fn core_download_model(slot: u64) -> Option<DownloadableModel> {
-    if slot == MODEL_SLOT_PARAKEET {
-        .Some(DownloadableModel {
-            slot: MODEL_SLOT_PARAKEET,
-            kind: DL_KIND_GGUF,
-            display_name: "Parakeet 0.6B",
-            size_label: "697 MB",
-            filename: "parakeet-unified-en-0.6b-Q8_0.gguf",
-            bytes: 731_357_568u64,
-            sha256: "4b50b6dd862bf6e346929aaf4f5eaacec003bfa3f56462d6c874b41ef2f38795",
-            hf_repo: "handy-computer/parakeet-unified-en-0.6b-gguf",
-            hf_rev: "7e948f21b7bdbac698d3318db9d350f1096f3b6c",
-            direct_url: "",
-        })
-    } else if slot == MODEL_SLOT_COHERE {
-        .Some(DownloadableModel {
-            slot: MODEL_SLOT_COHERE,
-            kind: DL_KIND_GGUF,
-            display_name: "Cohere Transcribe 2.0",
-            size_label: "2.2 GB",
-            filename: "cohere-transcribe-2.0-Q8_0.gguf",
-            bytes: 2_352_361_856u64,
-            sha256: "5541edf296d1c2eac72aa299d653ad750dc1161c8986e1a3df560c3f1507d9ca",
-            hf_repo: "handy-computer/cohere-transcribe-2.0-gguf",
-            hf_rev: "c5ee570b152bafdede71a08da15a10526d889209",
-            direct_url: "",
-        })
-    } else if slot == MODEL_SLOT_CLEANUP {
-        .Some(DownloadableModel {
-            slot: MODEL_SLOT_CLEANUP,
-            kind: DL_KIND_CLEANUP_ZIP,
-            display_name: "Smart Cleanup",
-            size_label: "29 MB",
-            filename: "HexCleanupTagger-3-macos.zip",
-            bytes: 30_444_561u64,
-            sha256: "7fe0c6d2d0330ad0ed7ceaf82c518cef4c04b12b28dfd12490a7dca9cdc1f603",
-            hf_repo: "",
-            hf_rev: "",
-            direct_url: "https://github.com/anomalyco/hex/releases/download/model-cleanup-tagger-3/HexCleanupTagger-3-macos.zip",
-        })
-    } else {
-        .None
-    }
-}
 
 /// Validates an optional `HF_ENDPOINT` override (matching regular Hex: plain `https://` URL,
 /// non-empty host, no credentials/query/fragment/backslash/control chars, trailing `/` stripped).
@@ -104,7 +41,8 @@ priv fn resolve_hf_endpoint(raw: str) -> str {
 priv fn core_model_download_url(m: DownloadableModel, hf_endpoint_env: str) -> str {
     if m.direct_url.len() > 0 { return m.direct_url.clone() }
     let base = resolve_hf_endpoint(hf_endpoint_env)
-    "${base}/${m.hf_repo}/resolve/${m.hf_rev}/${m.filename}"
+    let remote = if m.remote_filename.len() > 0 { m.remote_filename } else { m.filename }
+    "${base}/${m.hf_repo}/resolve/${m.hf_rev}/${remote}"
 }
 
 @derive(Copy, Eq, Show)
@@ -332,8 +270,31 @@ priv fn model_picker_installed_cols(r: ui.Rect, size_label: str) -> (f32, f32, f
     (name_x, name_w, size_x, size_w)
 }
 
+/// Returns `(name_x, name_w, badge_x, badge_w, detail_x, detail_w)` for a downloadable model row,
+/// sizing the trailing action column dynamically and keeping `lang_badge` visible when space allows.
+@budget(max_heap_allocs: 0)
+priv fn model_picker_download_cols(r: ui.Rect, badge: str, detail: str) -> (f32, f32, f32, f32, f32, f32) {
+    let name_x = r.x + DS_ROW_PX + DS_ROW_ICON_W
+    let right = r.x + r.w - DS_ROW_PX
+    let det_want = std.f32.ceil(approx_text_w(detail, DS_FONT_CAPTION) * 1.18) + 4.0
+    let det_max = hex_dsp.f32_max(r.w * 0.44, 80.0)
+    let det_w = hex_dsp.f32_clamp(det_want, 60.0, det_max)
+    let det_x = right - det_w
+    let badge_w: f32 = if badge.len() > 0 {
+        let bw = std.f32.ceil(approx_text_w(badge, DS_FONT_CAPTION) * 1.18) + 4.0
+        if det_x - DS_SPACE_2 - bw - DS_SPACE_2 - name_x >= 150.0 { bw } else { 0.0 }
+    } else {
+        0.0
+    }
+    let badge_x = if badge_w > 0.0 { det_x - DS_SPACE_2 - badge_w } else { det_x }
+    let name_end = if badge_w > 0.0 { badge_x - DS_SPACE_2 } else { det_x - DS_SPACE_2 }
+    let name_w = hex_dsp.f32_max(name_end - name_x, 0.0)
+    (name_x, name_w, badge_x, badge_w, det_x, det_w)
+}
+
 /// Click hit-test for the expanded Speech model picker (installed rows + downloadable rows).
 priv fn model_picker_click(mut st: HistoryUiState, snap: SettingsSnap, list: ui.Rect, x: f32, y: f32) -> Option<HistoryUiAction> {
+    if list.h <= 0.0 || !rect_contains(list, x, y) { return .None }
     for i in 0..st.models.len() {
         if rect_contains(picker_row_rect(list, i), x, y) {
             st.picker = .Closed
@@ -371,6 +332,7 @@ priv fn draw_model_picker_list(
     fill_rect(mut fb, clip, clip, 0.0, pal.picker_well)
     for i in 0..st.models.len() {
         let r = picker_row_rect(list, i)
+        if r.y + r.h < clip.y || r.y > clip.y + clip.h { continue }
         let fx = if rect_contains(clip, ptr.hover_x, ptr.hover_y) { ptr.on(r) } else { Interact.Idle }
         draw_hover_pill(mut fb, r, clip, DS_R_BADGE, fx, pal)
         let cy = r.y + r.h * 0.5
@@ -392,6 +354,7 @@ priv fn draw_model_picker_list(
         let .Some(slot) = missing_core_speech_slot_at(st.models.view_of(), j) else { continue }
         let .Some(m) = core_download_model(slot) else { continue }
         let r = picker_row_rect(list, st.models.len() + j)
+        if r.y + r.h < clip.y || r.y > clip.y + clip.h { continue }
         let fx = if rect_contains(clip, ptr.hover_x, ptr.hover_y) { ptr.on(r) } else { Interact.Idle }
         draw_hover_pill(mut fb, r, clip, DS_R_BADGE, fx, pal)
         let cy = r.y + r.h * 0.5
@@ -400,7 +363,6 @@ priv fn draw_model_picker_list(
         let sym = if active_dl { "xmark.circle" } else { "arrow.down.circle" }
         let sym_col = if active_dl { pal.warning } else { pal.accent }
         push_symbol(mut fb, mut tb, ui.Rect.new(x + 1.0, cy - 6.5, 13.0, 13.0), clip, sym, DS_FONT_SUB, ICON_WEIGHT_MEDIUM, sym_col)
-        push_text(mut fb, mut tb, text_line(x + DS_ROW_ICON_W, cy, r.w * 0.56, DS_FONT_BODY), clip, m.display_name, DS_FONT_BODY, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_primary)
         let (detail, dcol) = if active_dl {
             ("${dl_progress_label(snap.download)} · Cancel", pal.label_secondary)
         } else if snap.download.failed_slot == slot + 1 {
@@ -408,7 +370,12 @@ priv fn draw_model_picker_list(
         } else {
             ("Download · ${m.size_label}", pal.accent)
         }
-        push_text(mut fb, mut tb, text_line(r.x + r.w * 0.52, cy, r.w * 0.48 - DS_ROW_PX, DS_FONT_CAPTION), clip, detail, DS_FONT_CAPTION, ui.FACE_MEDIUM, TEXT_ALIGN_RIGHT, dcol)
+        let (name_x, name_w, badge_x, badge_w, det_x, det_w) = model_picker_download_cols(r, m.lang_badge, detail)
+        push_text(mut fb, mut tb, text_line(name_x, cy, name_w, DS_FONT_BODY), clip, m.display_name, DS_FONT_BODY, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_primary)
+        if badge_w > 0.0 {
+            push_text(mut fb, mut tb, text_line(badge_x, cy, badge_w, DS_FONT_CAPTION), clip, m.lang_badge, DS_FONT_CAPTION, ui.FACE_REGULAR, TEXT_ALIGN_RIGHT, pal.label_tertiary)
+        }
+        push_text(mut fb, mut tb, text_line(det_x, cy, det_w, DS_FONT_CAPTION), clip, detail, DS_FONT_CAPTION, ui.FACE_MEDIUM, TEXT_ALIGN_RIGHT, dcol)
         if active_dl && snap.download.state == DL_STATE_DOWNLOADING {
             let bw = (r.w - DS_ROW_PX * 2.0) * snap.download.fraction()
             if bw > 1.0 {

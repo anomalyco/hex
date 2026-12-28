@@ -194,6 +194,7 @@ priv fn refresh_devices(mut hist_st: HistoryUiState, ls: LiveSettings, audio: Au
     hist_st.models = discover_models_in(ls.model_path, live_hex_models_dir(ls), ls.blood_hex_home)
     hist_st.mics = host_audio_list_inputs()
     hist_st.mic_uid = audio.device_uid.clone()
+    hist_st.model_lang = ls.model_lang.clone()
     hist_st.dirty = true
 }
 

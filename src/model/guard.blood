@@ -143,6 +143,15 @@ priv fn validate_gguf_model_file(path: str) -> Result<str, str> needs { std.sys.
         if fsz < 24 {
             return .Err("model file is too small (${fsz} bytes)")
         }
+        if ends_with_ci(path, ".bin") {
+            let hdr: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4)
+            let got = std.sys.Fs.read_at(fd, 0, 4, mut hdr)?
+            let v = hdr.view_of()
+            if got == 4 && v[0] == 0x6cu8 && v[1] == 0x6du8 && v[2] == 0x67u8 && v[3] == 0x67u8 {
+                return .Ok("ggml whisper (legacy .bin)")
+            }
+            return .Err("not a legacy GGML Whisper model (invalid magic bytes)")
+        }
         let cap = if fsz < GGUF_PROBE_INITIAL { fsz } else { GGUF_PROBE_INITIAL }
         loop {
             let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(cap)

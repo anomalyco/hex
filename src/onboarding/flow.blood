@@ -120,7 +120,7 @@ pub fn OnboardingState.apply(mut s: OnboardingState, act: OnboardingAction, env:
 priv fn OnboardingState.press(mut s: OnboardingState, act: OnboardingAction, env: OnboardingEnv, models: [InstalledModel]) -> OnboardingEffect {
     match act {
         .PickSlot { slot } => {
-            if slot >= MODEL_SPEECH_CATALOG_COUNT { return .None }
+            if slot >= MODEL_ONBOARDING_CATALOG_COUNT { return .None }
             s.selected_slot = slot
             s.pick("", env)
         }

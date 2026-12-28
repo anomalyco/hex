@@ -84,7 +84,7 @@ priv fn model_family_from_name(name_or_path: str) -> ModelFamily {
         .Cohere
     } else if low.contains("qwen") {
         .Qwen3
-    } else if low.contains("whisper") || low.contains("distil-large") || low.contains("large-v") || low.contains("ggml-medium") || low.contains("ggml-small") || low.contains("ggml-tiny") || low.contains("ggml-base") {
+    } else if low.contains("whisper") || low.contains("distil-large") || low.contains("large-v") || low.contains("ggml-medium") || low.contains("ggml-small") || low.contains("ggml-tiny") || low.contains("ggml-base") || low == "ggml-model-q5_0.bin" {
         .Whisper
     } else if low.contains("sensevoice") || low.contains("funasr") {
         .SenseVoice

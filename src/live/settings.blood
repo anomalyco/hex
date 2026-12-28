@@ -548,6 +548,26 @@ priv fn apply_live_sfx_preset(
     app.history.dirty = true
 }
 
+/// Applies a `model_lang` setting to runtime state, companion UI, active/staging ASR handles
+/// (translated via `runtime_language_for_model`), and Live Words (deferred while a take is active).
+priv fn apply_live_model_lang(mut app: LiveRuntime, lang: str, asr: u64, persist: bool, mut db: bsqlite.Database) needs { hex_host.AsrHost, std.sys.Fs } {
+    let trimmed = std.text.lower(lang.trim())
+    let canon = if trimmed.len() == 0 { "auto" } else { trimmed }
+    if persist { save_setting_quiet(mut db, "model_lang", canon) }
+    app.settings.model_lang = canon.clone()
+    app.history.model_lang = canon.clone()
+    let active_h = if asr != 0 { asr } else { app.models.active_handle }
+    if active_h != 0 {
+        let active_p = if app.models.active_path.len() > 0 { app.models.active_path } else { app.settings.model_path }
+        let _ = host_asr_set_language(active_h, runtime_language_for_model(active_p, canon))
+    }
+    if app.models.staging_handle != 0 {
+        let _ = host_asr_set_language(app.models.staging_handle, runtime_language_for_model(app.models.staging_path, canon))
+    }
+    sync_live_preview_mode(mut app)
+    app.history.dirty = true
+}
+
 /// Selects input device `uid` (`""` for System Default) while idle and marks menu + companion dirty.
 priv fn select_live_mic(mut app: LiveRuntime, uid: str, mut db: bsqlite.Database) needs { hex_host.AudioHost, hex_host.AsrHost, std.sys.Fs } {
     if app.machine.is_active() || live_mic_active(app) { return }

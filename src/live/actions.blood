@@ -407,6 +407,10 @@ priv fn apply_history_action(mut app: LiveRuntime, act: HistoryUiAction, now_ns:
         HistoryUiAction.SelectModel { path } => {
             let _ = stage_model_swap(path, mut app.models, mut app.settings, mut app.history)
         }
+        HistoryUiAction.SetModelLang { lang } => {
+            apply_live_model_lang(mut app, lang, app.models.active_handle, true, mut db)
+            if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
+        }
         HistoryUiAction.ModelDownload { act: da } => apply_model_download_action(mut app, da)
         HistoryUiAction.UpdaterAction => request_updater_action(mut app)
         HistoryUiAction.SelectMic { uid } => select_live_mic(mut app, uid, mut db)
@@ -571,18 +575,20 @@ priv fn sync_live_preview_mode(mut app: LiveRuntime) needs { hex_host.AsrHost, s
         app.machine.set_stream_mode(if allow { StreamMode.Authoritative } else { StreamMode.Off })
         return
     }
+    let single_lang = model_single_non_english_lang(app.models.active_path)
+    let draft_lang = if single_lang.len() > 0 { single_lang } else { app.settings.model_lang.clone() }
     if app.models.active_streams {
         let old_draft = app.models.take_draft_handle()
         if old_draft != 0 { host_asr_free(old_draft) }
     } else {
-        if app.models.draft_handle != 0 && !draft_matches_language(app.models.draft_path, app.settings.model_lang) {
+        if app.models.draft_handle != 0 && !draft_matches_language(app.models.draft_path, draft_lang) {
             let old_draft = app.models.take_draft_handle()
             if old_draft != 0 { host_asr_free(old_draft) }
         }
         if app.models.active_handle != 0 && app.models.draft_handle == 0 && !app.models.draft_failed {
             // A separate streaming-capable Parakeet worker leaves the final model free for offline chunks.
-            if discover_streaming_draft_path_for_lang(live_hex_models_dir(app.settings), app.settings.blood_hex_home, app.settings.model_lang) is .Some(dp) {
-                if !path_eq(dp, app.models.active_path) && draft_matches_language(dp, app.settings.model_lang) {
+            if discover_streaming_draft_path_for_lang(live_hex_models_dir(app.settings), app.settings.blood_hex_home, draft_lang) is .Some(dp) {
+                if !path_eq(dp, app.models.active_path) && draft_matches_language(dp, draft_lang) {
                     let dh = host_asr_load_async(dp, app.settings.compute_device.use_gpu(), 0)
                     if dh != 0 {
                         app.models.draft_handle = dh
@@ -598,7 +604,7 @@ priv fn sync_live_preview_mode(mut app: LiveRuntime) needs { hex_host.AsrHost, s
     let sh_streams = !sh_ready || host_asr_get_caps(sh).supports_streaming
     let mode = resolve_live_words_mode(app.models.live_words_mode(), sh_ready, sh_streams)
     let avail = !(mode is .Off)
-    let note = resolve_live_words_note(avail, app.models, app.settings.model_lang)
+    let note = resolve_live_words_note(avail, app.models, draft_lang)
     if avail != app.settings.live_words_available || note != app.settings.live_words_note {
         app.settings.live_words_available = avail
         app.settings.live_words_note = note

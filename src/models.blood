@@ -131,6 +131,8 @@ priv fn model_file_stem(file: str) -> str {
     let leaf = path_basename(file)
     if ends_with_ci(leaf, ".gguf") {
         leaf[0..(leaf.len() - 5)].clone()
+    } else if ends_with_ci(leaf, ".bin") {
+        leaf[0..(leaf.len() - 4)].clone()
     } else {
         leaf.clone()
     }
@@ -187,9 +189,15 @@ priv fn model_display_name(file: str) -> str {
     std.text.join(parts, " ")
 }
 
-/// Prefers a sanitized GGUF `general.name` when present, falling back to `model_display_name`.
+/// Prefers the pinned catalog name for legacy `.bin` files, then a sanitized GGUF
+/// `general.name`, then the pinned catalog name for known filenames, else `model_display_name`.
 priv fn model_display_name_from_meta(meta: GgufModelMeta, file: str) -> str {
-    if meta.name.len() > 0 { meta.name.clone() } else { model_display_name(file) }
+    if is_catalog_legacy_bin(file) {
+        if catalog_model_by_filename(file) is .Some(cm) { return cm.display_name.clone() }
+    }
+    if meta.name.len() > 0 { return meta.name.clone() }
+    if catalog_model_by_filename(file) is .Some(cm) { return cm.display_name.clone() }
+    model_display_name(file)
 }
 
 /// Formats model size (`697` -> `"697 MB"`, `2048` -> `"2.0 GB"`).
@@ -304,7 +312,7 @@ priv fn scan_gguf_models_in_dir(dir: str, mut out: Vec<ScannedModel>) needs { st
         std.sys.IoError { .. } => []
     }
     for e in entries {
-        if e.name.len() < 6 || !ends_with_ci(e.name, ".gguf") || is_auxiliary_gguf(e.name) { continue }
+        if e.name.len() < 6 || (!ends_with_ci(e.name, ".gguf") && !is_catalog_legacy_bin(e.name)) || is_auxiliary_gguf(e.name) { continue }
         let full = path_join(dir, e.name)
         let already = for prev in out {
             if path_eq(prev.path, full) {
