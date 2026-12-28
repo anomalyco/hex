@@ -875,6 +875,16 @@ fn capture(ui: &Ui, c: &mut Catalog) {
                 .about("JPEG")
                 .keywords("jpeg compression quality slider");
         }
+        c.add(
+            pane,
+            "screenshot-copy-closes",
+            section,
+            tr_both("Close editor after copy"),
+        )
+        .about(tr(
+            "Copying an edited screenshot closes the editor and dismisses its card in the corner",
+        ))
+        .keywords("copy close hide dismiss editor markup annotate screenshot card");
         c.add(pane, "screenshot-timer", section, tr_both("Timer delay"))
             .about(tr("Optional in the capture picker; Off hides the button"))
             .keywords("timer countdown delay seconds capture picker");
@@ -1088,6 +1098,7 @@ fn capture_search_tracks_visible_controls_on_each_pane() {
     // recording-visibility row belongs to Annotate again.
     ui.settings.labs.capture = false;
     assert!(!has(&ui, Pane::Capture, "screenshot-window-shortcut"));
+    assert!(!has(&ui, Pane::Capture, "screenshot-copy-closes"));
     assert!(!has(&ui, Pane::Capture, "screenshot-history-enabled"));
     assert!(!has(&ui, Pane::Capture, "matrix-copy"));
     assert!(has(&ui, Pane::Annotate, "capture-turn-on"));
@@ -1107,6 +1118,7 @@ fn capture_search_tracks_visible_controls_on_each_pane() {
     assert!(!has(&ui, Pane::Annotate, "capture-show-in-recordings"));
     assert!(has(&ui, Pane::Capture, "capture-show-in-recordings"));
     assert!(has(&ui, Pane::Capture, "screenshot-window-shortcut"));
+    assert!(has(&ui, Pane::Capture, "screenshot-copy-closes"));
     assert!(has(&ui, Pane::Capture, "screenshot-confirm-delete"));
     assert!(has(&ui, Pane::Capture, "matrix-copy"));
     assert!(has(&ui, Pane::Capture, "screenshot-history-enabled"));
@@ -1125,6 +1137,8 @@ fn capture_search_tracks_visible_controls_on_each_pane() {
     ui.settings.screenshots.record_quick_access = false;
     assert!(!has(&ui, Pane::Capture, "screenshot-confirm-delete"));
     assert!(!has(&ui, Pane::Capture, "screenshot-corner"));
+    ui.settings.screenshots.quick_access = false;
+    assert!(has(&ui, Pane::Capture, "screenshot-copy-closes"));
     let _stable = crate::dev_build::pretend_stable();
     assert!(has(&ui, Pane::Capture, "screenshot-area-shortcut"));
     assert!(has(&ui, Pane::Capture, "screenshot-text-shortcut"));

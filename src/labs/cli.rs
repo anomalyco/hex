@@ -137,7 +137,7 @@ fn live_typing_note() -> Option<&'static str> {
 
 /// The feature `name` names, if this OS has it and `reaches` admits it.
 /// Features that left Labs: `hex labs` still knows their names.
-const GRADUATED: [(&str, &str); 46] = [
+const GRADUATED: [(&str, &str); 47] = [
     (
         "meetings",
         "meetings graduated: turn on Meetings in the Meetings pane, or hex settings set meetings.enabled true",
@@ -317,6 +317,10 @@ const GRADUATED: [(&str, &str); 46] = [
     (
         "screenshot-auto-close",
         "screenshot-auto-close moved into capture: turn on Capture and toggle screenshots.auto_close, or hex labs on capture",
+    ),
+    (
+        "screenshot-copy-closes",
+        "screenshot-copy-closes moved into capture: turn on Capture and toggle screenshots.copy_closes, or hex labs on capture",
     ),
     (
         "unified-capture",

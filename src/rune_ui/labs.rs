@@ -860,9 +860,6 @@ fn rows(ui: &Ui) -> Vec<Row> {
             // macOS's AppKit URL opener and CoreGraphics pixel scroll wheel
             // drive silent navigation with a companion HUD echo.
             rows.push(row(Feature::VoiceRemote, Some(&WAVE)));
-            // The screenshot editor's still Copy closes it and its card.
-            #[cfg(hex_capture)]
-            rows.push(row(Feature::ScreenshotCopyCloses, Some(&CAMERA)));
             // The recording overlay takes pointer moves over the selection
             // while Shift alone is held.
             #[cfg(hex_capture)]

@@ -1,9 +1,9 @@
-//! Labs › Close editor after copy: once a still's Copy has put the edited
-//! picture on the clipboard, the editor closes and the card it was opened
-//! from is dismissed, as its ✕ would dismiss it (a saved file stays; an
-//! unsaved shot's claim is released). A failed copy never gets here, so the
-//! editor stays open with its failure and the edits. Recordings keep their
-//! own close rule, and off, a copy only shows "Copied".
+//! Capture › Screenshots › Close editor after copy: once a still's Copy has
+//! put the edited picture on the clipboard, the editor closes and the card it
+//! was opened from is dismissed, as its ✕ would dismiss it (a saved file
+//! stays; an unsaved shot's claim is released). A failed copy never gets
+//! here, so the editor stays open with its failure and the edits. Recordings
+//! keep their own close rule, and off, a copy only shows "Copied".
 
 use rune::Tx;
 
@@ -20,7 +20,10 @@ impl Editor {
     /// A still's copy for the shot open as `generation` succeeded.
     pub(super) fn copied_if(&mut self, generation: u64, tx: &mut Tx) {
         if self.generation == generation {
-            self.copied(crate::labs::screenshot_copy_closes(), tx);
+            self.copied(
+                crate::labs::capture() && crate::app_settings::screenshot_settings().copy_closes,
+                tx,
+            );
         }
     }
 

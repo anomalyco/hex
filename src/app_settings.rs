@@ -2252,6 +2252,7 @@ mod tests {
         value["labs"]["screenshots"] = serde_json::json!(true);
         value["labs"]["screen_recording"] = serde_json::json!(true);
         value["labs"]["screenshot_auto_close"] = serde_json::json!(true);
+        value["labs"]["screenshot_copy_closes"] = serde_json::json!(false);
         value["labs"]["unified_capture"] = serde_json::json!(true);
         value["migrations"]
             .as_array_mut()
@@ -2270,6 +2271,10 @@ mod tests {
         assert!(no_backup, "retired labs need no backup");
         assert!(loaded.labs.capture, "the retired labs merge into Capture");
         assert!(loaded.has_migration(labs::CAPTURE_LAB_MERGE_MIGRATION));
+        assert!(
+            loaded.screenshots.copy_closes,
+            "a retired lab value leaves the new default on"
+        );
         if cfg!(hex_capture) {
             assert!(loaded.screen_recording_on());
         }
@@ -2277,6 +2282,7 @@ mod tests {
         let output = serde_json::to_value(&loaded).unwrap();
         assert!(output["labs"].get("screenshots").is_none());
         assert!(output["labs"].get("screen_recording").is_none());
+        assert!(output["labs"].get("screenshot_copy_closes").is_none());
     }
 
     #[test]

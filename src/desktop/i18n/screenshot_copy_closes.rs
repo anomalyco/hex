@@ -1,4 +1,4 @@
-//! Labs › Close editor after copy: its Labs card.
+//! Capture › Screenshots › Close editor after copy.
 //!
 //! Not yet reviewed by native speakers, like their neighbouring tables.
 

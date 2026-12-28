@@ -303,9 +303,6 @@ impl Feature {
             Self::MiddleMouseDictation => {
                 "Hold the middle mouse button for half a second to start a hands-free dictation and long-press again to finish; the dictation shortcut can finish it too, and a long press finishes a hands-free dictation the shortcut started. Clicks still reach the app, and Escape cancels a hands-free dictation and stays out of the app (macOS)"
             }
-            Self::ScreenshotCopyCloses => {
-                "With Screenshots on, pressing Copy or Command-C in the screenshot editor puts the edited picture on the clipboard, then closes the editor and dismisses the card in the corner it was opened from. A screenshot saved to a file stays saved; one that wasn't saved is let go. If the copy fails, the editor stays open with your edits. Recordings are unchanged. Off, the editor stays open after Copy (macOS)"
-            }
             Self::RecordingShiftInk => {
                 "With Screenshots on, holding Shift by itself during a screen recording draws short-lived ink wherever the pointer moves over the recorded area, as Annotate does, with no click needed. Releasing Shift ends the line, which fades shortly after. Shift with a click and drag and the Draw button work as before. Off, Shift ink needs a click and drag (macOS)"
             }
