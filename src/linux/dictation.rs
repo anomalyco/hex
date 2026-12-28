@@ -2094,7 +2094,10 @@ mod tests {
     fn queued_shortcuts_and_capture_controls_end_the_released_wait() {
         WAKE.clear();
         let (sender, events) = mpsc::sync_channel(1);
-        assert!(crate::linux::input::send_event(&sender, HotkeyEvent::Cancel).unwrap());
+        assert!(crate::linux::input::send_event(
+            &sender,
+            HotkeyEvent::Cancel
+        ));
         assert!(WAKE.wait(Duration::ZERO));
         assert!(matches!(events.try_recv(), Ok(HotkeyEvent::Cancel)));
 
