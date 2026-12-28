@@ -398,8 +398,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
                 ctl_busy: !fast && host_ctl_busy(ctl),
                 bg_poll,
                 mic_open: app.audio.handle != 0,
-                // pkg/ui/linux does not export blood_linux_wake_ui yet; keep Linux capped at 64 ms.
-                has_ui_wake: !std.os.linux(),
+                has_ui_wake: true,
             })
             if app.audio.handle != 0 && app.audio.sample_rate > 192_000u32 && wait_ms > 250 { wait_ms = 250 }
             if app.audio.handle == 0 && app.settings.keep_mic_open && app.audio.reopen_after_ns > pre_ns {

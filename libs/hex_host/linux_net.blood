@@ -92,7 +92,11 @@ priv fn linux_dl_step_child(mut child: std.sys.IoChild, done_opt: Option<u64>) -
     needs { LinuxShim }
 {
     let .Some((box_id, st)) = linux_state_take() else { return (true, .None, false) }
-    if done_opt is .Some(sz) { st.dl.done = sz }
+    let progressed = false
+    if done_opt is .Some(sz) && sz != st.dl.done {
+        st.dl.done = sz
+        progressed = true
+    }
     if st.dl.cancel {
         st.dl.pid = 0
         linux_state_put(box_id, move st)
@@ -111,6 +115,7 @@ priv fn linux_dl_step_child(mut child: std.sys.IoChild, done_opt: Option<u64>) -
         }
     }
     linux_state_put(box_id, move st)
+    if progressed { LinuxShim.wake_ui() }
     out
 }
 

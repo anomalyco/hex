@@ -45,20 +45,16 @@ void hex_mac_sleep_ms(uint64_t ms) {
     while (nanosleep(&req, &rem) != 0 && errno == EINTR) req = rem;
 }
 
+// Exported by pkg/ui/linux/shell_linux.c (process-global eventfd). Weak so standalone
+// C unit tests that do not link pkg/ui resolve it to NULL, while the app binary binds
+// it directly at link time without needing -rdynamic.
+extern void blood_linux_wake_ui(void) __attribute__((weak));
+
 void hex_mac_wake_ui(void) {
-    // pkg/ui's Linux shell polls its own internal wake pipe on a short cadence;
-    // record a monotonic wake counter and invoke an optional exported hook if linked.
     (void)atomic_fetch_add_explicit(&g_wake_seq, 1u, memory_order_release);
-    typedef void (*wake_fn_t)(void);
-    static atomic_uintptr_t cached = 0;
-    static atomic_bool probed = false;
-    if (!atomic_load_explicit(&probed, memory_order_acquire)) {
-        void *sym = dlsym(RTLD_DEFAULT, "blood_linux_wake_ui");
-        atomic_store_explicit(&cached, (uintptr_t)sym, memory_order_release);
-        atomic_store_explicit(&probed, true, memory_order_release);
+    if (blood_linux_wake_ui != NULL) {
+        blood_linux_wake_ui();
     }
-    uintptr_t fn = atomic_load_explicit(&cached, memory_order_acquire);
-    if (fn) ((wake_fn_t)fn)();
 }
 
 // ---- Process-lifetime anchor for libs/hex_host/linux_*.blood (matches asr_shim.c) ----
