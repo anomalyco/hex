@@ -956,11 +956,6 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: a finished capture with sessions to offer opens its top five, most likely first; Up and Down move the highlight, Return sends to it (Shift-Return also saves a rule), and Escape or a click away folds the list and gives the keys back to the app in front (macOS)",
     ),
     key(
-        "labs.screenshot_copy_closes",
-        Kind::Bool,
-        "Labs: Copy (Cmd-C) in the screenshot editor closes the editor once the edited picture is on the clipboard and dismisses the card it was opened from; a failed copy keeps the editor open, and off, the editor stays open after Copy (macOS)",
-    ),
-    key(
         "labs.recording_shift_ink",
         Kind::Bool,
         "Labs: holding Shift alone during a screen recording draws short-lived ink as the pointer moves over the recorded area, without clicking; the ink ends when Shift is released, and off, Shift ink needs a click and drag (macOS)",

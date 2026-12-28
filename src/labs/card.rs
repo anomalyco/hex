@@ -106,7 +106,6 @@ impl Feature {
             Self::MeetingMicrophoneMute => "Mute the microphone while recording",
             Self::MeetingAudioSource => "Choose meeting audio",
             Self::MiddleMouseDictation => "Middle mouse dictation",
-            Self::ScreenshotCopyCloses => "Close editor after copy",
             Self::RecordingShiftInk => "Draw with Shift alone",
             Self::HideMeetingMenuBarTimer => "Hide meeting timer in menu bar",
             Self::DictationMenu => "Dictate from menu bar",
@@ -444,9 +443,6 @@ impl Feature {
             }
             Self::MiddleMouseDictation => {
                 "Hold the middle mouse button for half a second to start dictating hands-free, and again to finish. Escape cancels"
-            }
-            Self::ScreenshotCopyCloses => {
-                "Copying an edited screenshot closes the editor and dismisses its card in the corner"
             }
             Self::RecordingShiftInk => {
                 "While recording the screen, hold Shift and move the pointer to draw quick ink, without clicking"

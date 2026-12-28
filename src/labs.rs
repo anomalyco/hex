@@ -526,6 +526,7 @@ mod tests {
             "screenshots",
             "screen-recording",
             "screenshot-auto-close",
+            "screenshot-copy-closes",
             "unified-capture",
         ] {
             let error = resolve(name, |_| true).unwrap_err().to_string();
@@ -1320,6 +1321,7 @@ mod tests {
             "screenshots",
             "screen-recording",
             "screenshot-auto-close",
+            "screenshot-copy-closes",
             "unified-capture",
         ] {
             assert_eq!(Feature::from_name(name), None, "{name}");
@@ -1331,6 +1333,7 @@ mod tests {
             "labs.screenshots",
             "labs.screen_recording",
             "labs.screenshot_auto_close",
+            "labs.screenshot_copy_closes",
             "labs.unified_capture",
         ] {
             assert_eq!(Feature::for_settings_key(key), None, "{key}");
@@ -1340,6 +1343,7 @@ mod tests {
             "screenshots.stack_order",
             "screenshots.dismiss_hint_shown",
             "screenshots.auto_close",
+            "screenshots.copy_closes",
             "screenshots.record_hotkey",
             "screenshots.record_open_editor",
         ] {
@@ -1365,7 +1369,7 @@ mod tests {
         assert!(!feature.on(&AppSettings::default()));
         assert_eq!(Feature::from_name("capture"), Some(feature));
         assert_eq!(Feature::for_settings_key("labs.capture"), Some(feature));
-        assert_eq!(feature.extra_settings_keys().len(), 49);
+        assert_eq!(feature.extra_settings_keys().len(), 50);
         for key in feature.extra_settings_keys() {
             assert_eq!(Feature::for_settings_key(key), Some(feature), "{key}");
         }
@@ -1384,18 +1388,15 @@ mod tests {
     #[cfg(target_os = "macos")]
     fn screenshot_companion_gates_need_capture() {
         let base = LabsSettings {
-            screenshot_copy_closes: true,
             recording_shift_ink: true,
             ..LabsSettings::default()
         };
         apply(&base);
-        assert!(!screenshot_copy_closes());
         assert!(!recording_shift_ink());
         apply(&LabsSettings {
             capture: true,
             ..base
         });
-        assert_eq!(screenshot_copy_closes(), cfg!(hex_capture));
         assert_eq!(recording_shift_ink(), cfg!(hex_capture));
         apply(&LabsSettings::default());
     }

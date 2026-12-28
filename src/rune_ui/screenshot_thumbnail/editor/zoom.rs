@@ -140,7 +140,7 @@ impl Editor {
     }
 
     /// The card the editor holds is dismissed instead of flying back, if it
-    /// holds one (Labs › Close editor after copy).
+    /// holds one (Capture › Screenshots › Close editor after copy).
     pub(super) fn dismiss_card(&mut self) {
         if let Some(zoom) = self.zoom.take() {
             super::super::dismiss_lent(zoom.card);

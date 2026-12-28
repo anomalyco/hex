@@ -210,6 +210,7 @@ mod tests {
                 "screenshots.copy_file",
                 "screenshots.quick_access",
                 "screenshots.confirm_delete",
+                "screenshots.copy_closes",
                 "screenshots.dismiss_hint_shown",
                 "screenshots.destination",
                 "screenshots.record_save_file",
@@ -290,6 +291,7 @@ mod tests {
                     "labs.screenshots",
                     "labs.screen_recording",
                     "labs.screenshot_auto_close",
+                    "labs.screenshot_copy_closes",
                     "labs.unified_capture",
                 ] {
                     assert!(keys().all(|key| key.key != name), "{name}");
@@ -503,6 +505,7 @@ mod tests {
                     "screenshots.copy_file",
                     "screenshots.quick_access",
                     "screenshots.confirm_delete",
+                    "screenshots.copy_closes",
                     "screenshots.destination",
                     "screenshots.history_enabled",
                 ] {

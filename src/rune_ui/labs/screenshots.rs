@@ -183,6 +183,10 @@ pub(in crate::rune_ui) fn auto_close_row(ui: &Ui, p: Paint) -> El {
     auto_close(ui, p)
 }
 
+pub(in crate::rune_ui) fn copy_closes_row(ui: &Ui, p: Paint) -> El {
+    copy_closes(ui, p)
+}
+
 pub(in crate::rune_ui) fn confirm_delete_row(ui: &Ui, p: Paint) -> El {
     confirm_delete(ui, p)
 }
@@ -341,6 +345,24 @@ fn auto_close(ui: &Ui, p: Paint) -> El {
     )
 }
 
+/// Close editor after copy, under Screenshots: copying an edited still closes
+/// the editor and dismisses its corner card, on by default. It writes
+/// `screenshots.copy_closes`.
+fn copy_closes(ui: &Ui, p: Paint) -> El {
+    toggle_row(
+        p,
+        "screenshot-copy-closes",
+        tr("Close editor after copy"),
+        Some(tr(
+            "Copying an edited screenshot closes the editor and dismisses its card in the corner",
+        )),
+        ui.settings.screenshots.copy_closes,
+        |ui| {
+            ui.update(|settings| settings.screenshots.copy_closes ^= true);
+        },
+    )
+}
+
 /// Screenshot card deletion, under Quick access: ask before moving a card's
 /// file to Trash (off by default).
 fn confirm_delete(ui: &Ui, p: Paint) -> El {
@@ -483,6 +505,7 @@ fn still_settings_are_on_the_capture_pane_and_write_their_choices() {
         "screenshot-shortcut",
         "screenshot-text-shortcut",
         "screenshot-format",
+        "screenshot-copy-closes",
         "capture-picker-window-fold",
         "matrix-still-save",
         "matrix-still-copy",
@@ -639,6 +662,37 @@ fn auto_close_lives_on_the_capture_pane() {
     let _stable = crate::dev_build::pretend_stable();
     let stable = screenshots_pane_runtime();
     assert!(stable.find("screenshot-auto-close").is_some());
+}
+
+/// The close-after-copy switch lives on the Capture pane, on by default,
+/// writes `screenshots.copy_closes` in every build, and stays visible when
+/// quick access is off (the editor can still open from Open Markup or History).
+#[test]
+fn copy_closes_lives_on_the_capture_pane() {
+    let mut rt = screenshots_pane_runtime();
+    assert!(rt.find("screenshot-copy-closes").is_some());
+    assert!(rt.state.settings.screenshots.copy_closes, "on by default");
+    tap(&mut rt, "screenshot-copy-closes/copy/label");
+    assert!(
+        !rt.state.settings.screenshots.copy_closes,
+        "the switch writes screenshots.copy_closes"
+    );
+
+    rt.update(|ui, _| {
+        ui.settings.screenshots.quick_access = false;
+        ui.settings.screenshots.record_quick_access = false;
+    });
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(
+        rt.find("screenshot-copy-closes").is_some(),
+        "stays visible when quick access is off"
+    );
+
+    let _stable = crate::dev_build::pretend_stable();
+    let stable = screenshots_pane_runtime();
+    assert!(stable.find("screenshot-copy-closes").is_some());
 }
 
 #[cfg(test)]

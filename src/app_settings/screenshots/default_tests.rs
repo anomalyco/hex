@@ -11,6 +11,7 @@ fn missing_fields_take_build_defaults_and_saved_customs_and_nulls_stay() {
     assert_eq!(missing.window_hotkey, fresh.window_hotkey);
     assert_eq!(missing.screen_hotkey, fresh.screen_hotkey);
     assert_eq!(missing.history_hotkey, fresh.history_hotkey);
+    assert!(missing.copy_closes);
     assert!(!missing.confirm_delete);
     if cfg!(target_os = "macos") {
         assert!(missing.area_hotkey.is_some());
@@ -51,6 +52,7 @@ fn missing_fields_take_build_defaults_and_saved_customs_and_nulls_stay() {
     assert_eq!(saved.window_hotkey, fresh.window_hotkey);
     assert_eq!(saved.screen_hotkey, fresh.screen_hotkey);
     assert_eq!(saved.history_hotkey, fresh.history_hotkey);
+    assert!(saved.copy_closes);
     assert!(!saved.confirm_delete);
 
     // Explicit null Off wins over fresh defaults on every build.
