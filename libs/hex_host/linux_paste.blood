@@ -56,13 +56,24 @@ priv fn linux_should_paste_with_shift() -> bool
 
 // ---- Clipboard read/write/snapshot/restore ----
 
+/// Ordered plain-text MIME types and X11 atoms shared by classification and selection.
+priv fn linux_pb_text_mimes() -> [str; 6] {
+    [
+        "text/plain;charset=utf-8",
+        "text/plain; charset=utf-8",
+        "UTF8_STRING",
+        "text/plain",
+        "TEXT",
+        "STRING",
+    ]
+}
+
 priv fn linux_pb_is_plain_text_mime(mime: str) -> bool {
-    mime == "UTF8_STRING"
-        || mime == "STRING"
-        || mime == "TEXT"
-        || linux_eq_ascii_ci(mime, "text/plain")
-        || linux_eq_ascii_ci(mime, "text/plain;charset=utf-8")
-        || linux_eq_ascii_ci(mime, "text/plain; charset=utf-8")
+    for want in linux_pb_text_mimes() {
+        let matched = if want.contains("/") { linux_eq_ascii_ci(mime, want) } else { mime == want }
+        if matched { return true }
+    }
+    false
 }
 
 priv fn linux_pb_types_are_secret(types: str) -> bool {
@@ -84,14 +95,7 @@ priv fn linux_pb_find_type(types: str, want: str) -> Option<str> {
 /// Returns `.None` for secret, empty, or non-text-only clipboards (never falls back to untyped reads).
 priv fn linux_pb_select_text_mime(types: str) -> Option<str> {
     if linux_pb_types_are_secret(types) { return .None }
-    let prefs: [str; 5] = [
-        "text/plain;charset=utf-8",
-        "UTF8_STRING",
-        "text/plain",
-        "TEXT",
-        "STRING",
-    ]
-    for want in prefs {
+    for want in linux_pb_text_mimes() {
         if linux_pb_find_type(types, want) is .Some(found) {
             return .Some(found)
         }
