@@ -145,14 +145,7 @@ elif [ "$(uname -s)" = Linux ]; then
 elif hex_is_windows; then
   # Prevent a caller-exported _LINK_ (e.g. /DELAYLOAD:vulkan-1.dll) from leaking into C11 test links.
   unset _LINK_ || true
-  CC="${BLOOD_CC:-clang}"
-  case "$CC" in
-    [A-Za-z]:*|*\\*) CC="$(cygpath -u "$CC")" ;;
-  esac
-  if ! command -v "$CC" >/dev/null 2>&1 && [ ! -x "$CC" ]; then
-    echo "test.sh: clang not found ($CC); put LLVM clang on PATH or set BLOOD_CC." >&2
-    exit 1
-  fi
+  CC="$(pick_windows_clang)"
   WIN_TEST_DIR="$ROOT/.build/win-host-tests"
   rm -rf "$WIN_TEST_DIR"
   mkdir -p "$WIN_TEST_DIR/cap-scratch" "$WIN_TEST_DIR/uia-scratch"

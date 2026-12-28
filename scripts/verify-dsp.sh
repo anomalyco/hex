@@ -70,14 +70,7 @@ if hex_is_windows; then
   LINK_LIB="$ROOT/.build/hex_dsp.lib"
   TEST_BIN="$ROOT/.build/hex_dsp_c_test_asan.exe"
 
-  CC="${BLOOD_CC:-clang}"
-  case "$CC" in
-    [A-Za-z]:*|*\\*) CC="$(cygpath -u "$CC")" ;;
-  esac
-  if ! command -v "$CC" >/dev/null 2>&1 && [ ! -x "$CC" ]; then
-    echo "verify-dsp.sh: clang not found ($CC); put LLVM clang on PATH or set BLOOD_CC." >&2
-    exit 1
-  fi
+  CC="$(pick_windows_clang)"
 
   # Link the import library with lld-link and default CRT: passing -fms-runtime-lib=dll with
   # -fsanitize=address,undefined collides on calloc/free/malloc (asan_static_runtime_thunk vs ucrt),

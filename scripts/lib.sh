@@ -273,6 +273,40 @@ pick_linux_clang() {
   return 1
 }
 
+# Resolve LLVM clang on Windows: honor BLOOD_CC if set, otherwise check PATH and
+# fall back to the default %ProgramFiles%\LLVM\bin install (matching Blood itself).
+pick_windows_clang() {
+  local caller="${0##*/}" cc resolved="" pf cand
+  if [ -n "${BLOOD_CC:-}" ]; then
+    cc="$BLOOD_CC"
+    case "$cc" in
+      [A-Za-z]:*|*\\*) cc="$(cygpath -u "$cc")" ;;
+    esac
+    resolved="$(command -v "$cc" 2>/dev/null || true)"
+    if [ -z "$resolved" ] && [ -x "$cc" ]; then
+      resolved="$cc"
+    fi
+    if [ -n "$resolved" ]; then
+      printf '%s\n' "$resolved"
+      return 0
+    fi
+    echo "$caller: clang not found ($cc); put LLVM clang on PATH or set BLOOD_CC." >&2
+    return 1
+  fi
+  if resolved="$(command -v clang 2>/dev/null)" && [ -n "$resolved" ]; then
+    printf '%s\n' "$resolved"
+    return 0
+  fi
+  pf="$(printenv 'ProgramFiles' 2>/dev/null || printf 'C:/Program Files')"
+  cand="$(cygpath -u "$pf")/LLVM/bin/clang.exe"
+  if [ -x "$cand" ]; then
+    printf '%s\n' "$cand"
+    return 0
+  fi
+  echo "$caller: clang not found (clang); put LLVM clang on PATH or set BLOOD_CC." >&2
+  return 1
+}
+
 # shellcheck disable=SC2034 # consumed by scripts/build.sh after sourcing lib.sh
 WGPU_CC_INJECTED=0
 # shellcheck disable=SC2034
