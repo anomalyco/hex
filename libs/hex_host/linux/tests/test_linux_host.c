@@ -786,6 +786,7 @@ int main(void) {
     test_clocks_and_anchor();
     test_wayland_output_index_headless();
     test_kde_active_window_headless();
+    test_audio_join_or_detach();
     test_keycodes();
     test_middle_mouse_drag();
     test_x11_middle_mouse_drag();

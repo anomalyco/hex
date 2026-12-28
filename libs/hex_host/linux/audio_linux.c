@@ -1,6 +1,7 @@
 // Linux audio capture (PipeWire/PulseAudio via dlopen, ALSA via dlopen, pw-record/parec fallback),
 // system-audio .monitor capture for meetings, PCM playback, volume/mute/media, and ffmpeg decode.
 #include "linux_util.h"
+#include "audio_close_linux.h"
 #include <ctype.h>
 #include <dlfcn.h>
 #include <errno.h>
@@ -181,13 +182,22 @@ typedef struct {
     uint32_t    sample_rate;
     uint32_t    channels;
     HxFloatRing ring;
-    atomic_bool stop;
-    atomic_bool route_dirty;
+    atomic_bool stop, exited, route_dirty;
+    atomic_uint refs;
     pthread_t   thread;
     bool        started;
 } HexLinuxAudio;
 
 static atomic_uint_fast64_t g_route_gen = 1u;
+
+static void audio_release(HexLinuxAudio *a) {
+    if (atomic_fetch_sub_explicit(&a->refs, 1u, memory_order_acq_rel) != 1u) return;
+    if (a->kind == CAP_PA && a->pa) g_pa.pa_free(a->pa);
+    if (a->kind == CAP_ALSA && a->alsa) g_alsa.close(a->alsa);
+    hx_audio_close_pipe(a->pipe_fd, a->child_pid);
+    hx_ring_free(&a->ring);
+    free(a);
+}
 
 static void *capture_thread(void *arg) {
     HexLinuxAudio *a = (HexLinuxAudio *)arg;
@@ -228,6 +238,8 @@ static void *capture_thread(void *arg) {
             }
         }
     }
+    atomic_store_explicit(&a->exited, true, memory_order_release);
+    audio_release(a);
     return NULL;
 }
 
@@ -282,8 +294,8 @@ static uint64_t open_capture(const char *dev, const char *stream_name, bool is_m
     a->child_pid = -1;
     a->sample_rate = 48000u;
     a->channels = 1u;
-    atomic_init(&a->stop, false);
-    atomic_init(&a->route_dirty, false);
+    atomic_init(&a->stop, false); atomic_init(&a->exited, false);
+    atomic_init(&a->route_dirty, false); atomic_init(&a->refs, 1u);
     if (!hx_ring_init(&a->ring, HX_AUDIO_RING_CAP)) { free(a); return 0; }
 
     bool opened = false;
@@ -334,7 +346,7 @@ static uint64_t open_capture(const char *dev, const char *stream_name, bool is_m
     }
     if (!opened) { hx_ring_free(&a->ring); free(a); return 0; }
 
-    if (pthread_create(&a->thread, NULL, capture_thread, a) != 0) {
+    if (!hx_audio_spawn_owned(&a->thread, &a->refs, capture_thread, a)) {
         hex_mac_audio_close((uint64_t)(uintptr_t)a);
         return 0;
     }
@@ -362,21 +374,8 @@ uint64_t hex_mac_audio_close(uint64_t handle) {
     if (!a) return 0;
     atomic_store_explicit(&a->stop, true, memory_order_release);
     if (a->kind == CAP_PIPE && a->child_pid > 0) (void)kill(a->child_pid, SIGTERM);
-    if (a->started) pthread_join(a->thread, NULL);
-    if (a->kind == CAP_PA && a->pa) g_pa.pa_free(a->pa);
-    if (a->kind == CAP_ALSA && a->alsa) g_alsa.close(a->alsa);
-    if (a->pipe_fd >= 0) close(a->pipe_fd);
-    if (a->child_pid > 0) {
-        int st = 0;
-        pid_t wr;
-        while ((wr = waitpid(a->child_pid, &st, WNOHANG)) < 0 && errno == EINTR) {}
-        if (wr == 0) {
-            (void)kill(a->child_pid, SIGKILL);
-            while (waitpid(a->child_pid, &st, 0) < 0 && errno == EINTR) {}
-        }
-    }
-    hx_ring_free(&a->ring);
-    free(a);
+    if (a->started) hx_audio_stop_thread(a->thread, &a->exited);
+    audio_release(a);
     return 1u;
 }
 

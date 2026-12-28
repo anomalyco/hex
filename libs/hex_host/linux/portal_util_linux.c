@@ -181,6 +181,14 @@ static bool hx_portal_join_token_path(const char *dir, const char *suffix,
     return true;
 }
 
+bool hx_portal_has_session_bus(const char *addr, const char *xdg_runtime_dir) {
+    if (addr && addr[0] != '\0') return true;
+    char path[PATH_MAX];
+    if (!hx_portal_join_token_path(xdg_runtime_dir, "bus", path, sizeof(path))) return false;
+    struct stat st;
+    return stat(path, &st) == 0 && S_ISSOCK(st.st_mode);
+}
+
 bool hx_portal_token_path_from_env(const char *bh_home, const char *xdg_state,
                                    const char *home, char *out, size_t out_cap) {
     if (out && out_cap > 0) out[0] = '\0';
@@ -226,7 +234,11 @@ static bool hx_portal_mkdir_p(const char *dir) {
         if (tmp[i] == '/' || tmp[i] == '\0') {
             char saved = tmp[i];
             tmp[i] = '\0';
-            if (mkdir(tmp, 0700) != 0 && errno != EEXIST) return false;
+            if (mkdir(tmp, 0700) != 0 && errno != EEXIST) {
+                int e = errno;
+                struct stat st;
+                if (stat(tmp, &st) != 0 || !S_ISDIR(st.st_mode)) { errno = e; return false; }
+            }
             tmp[i] = saved;
         }
     }
@@ -236,12 +248,12 @@ static bool hx_portal_mkdir_p(const char *dir) {
 static atomic_uint g_tmp_seq = 0;
 
 bool hx_portal_token_save(const char *path, const char *token) {
-    if (!token) return false;
+    if (!token) { errno = EINVAL; return false; }
     size_t tlen = strlen(token);
-    if (!hx_portal_token_valid(token, tlen)) return false;
+    if (!hx_portal_token_valid(token, tlen)) { errno = EINVAL; return false; }
     char dir[PATH_MAX];
     const char *base = NULL;
-    if (!hx_portal_split_path(path, dir, sizeof(dir), &base)) return false;
+    if (!hx_portal_split_path(path, dir, sizeof(dir), &base)) { errno = EINVAL; return false; }
     if (!hx_portal_mkdir_p(dir)) return false;
 
     int dirfd = open(dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
@@ -250,39 +262,49 @@ bool hx_portal_token_save(const char *path, const char *token) {
     struct stat st;
     if (fstatat(dirfd, base, &st, AT_SYMLINK_NOFOLLOW) == 0 && !S_ISREG(st.st_mode)) {
         close(dirfd);
+        errno = EEXIST;
         return false;
     }
 
     char tmp_name[256];
     int fd = -1;
+    int saved_err = EEXIST;
     for (unsigned attempt = 0; attempt < 8u && fd < 0; attempt++) {
         unsigned seq = atomic_fetch_add_explicit(&g_tmp_seq, 1u, memory_order_relaxed) + 1u;
         int n = snprintf(tmp_name, sizeof(tmp_name), ".%s.tmp.%ld.%u", base, (long)getpid(), seq);
-        if (n < 0 || (size_t)n >= sizeof(tmp_name)) break;
+        if (n < 0 || (size_t)n >= sizeof(tmp_name)) { saved_err = ENAMETOOLONG; break; }
         fd = openat(dirfd, tmp_name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
-        if (fd < 0 && errno != EEXIST) break;
+        if (fd < 0) {
+            saved_err = errno;
+            if (errno != EEXIST) break;
+        }
     }
-    if (fd < 0) { close(dirfd); return false; }
+    if (fd < 0) { close(dirfd); errno = saved_err; return false; }
 
+    saved_err = 0;
     bool ok = (fchmod(fd, 0600) == 0);
+    if (!ok) saved_err = errno;
     size_t off = 0;
     while (ok && off < tlen) {
         ssize_t w = write(fd, token + off, tlen - off);
         if (w < 0) {
             if (errno == EINTR) continue;
+            saved_err = errno;
             ok = false;
         } else {
             off += (size_t)w;
         }
     }
-    if (ok && fsync(fd) != 0) ok = false;
-    if (close(fd) != 0) ok = false;
+    if (ok && fsync(fd) != 0) { saved_err = errno; ok = false; }
+    if (close(fd) != 0 && ok) { saved_err = errno; ok = false; }
     if (ok && fstatat(dirfd, base, &st, AT_SYMLINK_NOFOLLOW) == 0 && !S_ISREG(st.st_mode)) {
+        saved_err = EEXIST;
         ok = false;
     }
-    if (ok && renameat(dirfd, tmp_name, dirfd, base) != 0) ok = false;
+    if (ok && renameat(dirfd, tmp_name, dirfd, base) != 0) { saved_err = errno; ok = false; }
     if (!ok) (void)unlinkat(dirfd, tmp_name, 0);
     close(dirfd);
+    if (!ok) errno = saved_err;
     return ok;
 }
 

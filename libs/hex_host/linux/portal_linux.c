@@ -57,14 +57,22 @@ static bool hx_portal_env_ready(void) {
     if (!hx_is_wayland()) return false;
     const char *wd = getenv("WAYLAND_DISPLAY");
     if (!wd || !wd[0]) return false;
-    const char *addr = getenv("DBUS_SESSION_BUS_ADDRESS");
-    return addr && addr[0] != '\0';
+    return hx_portal_has_session_bus(getenv("DBUS_SESSION_BUS_ADDRESS"),
+                                     getenv("XDG_RUNTIME_DIR"));
+}
+
+static void hx_portal_copy_err(const HxPortalDbus *db, const HxPortalDbusErr *err,
+                               const char *fallback, char *out, size_t cap) {
+    const char *name = (db->err_is_set(err) && err->name && err->name[0]) ? err->name : fallback;
+    hx_strlcpy(out, name, cap);
 }
 
 // ---- Shared probe / cooldown / stop state ----
 
 static pthread_mutex_t      g_probe_mu = PTHREAD_MUTEX_INITIALIZER;
 static bool                 g_probe_ok = false;
+static bool                 g_probe_logged_fail = false;
+static char                 g_probe_last_diag[160] = { 0 };
 static uint64_t             g_probe_expires_ns = 0;
 static atomic_uint_fast64_t g_cooldown_until_ns = 0;
 static atomic_bool          g_session_open_flag = false;
@@ -166,17 +174,22 @@ static bool hx_portal_match_rule(const char *path, char *out, size_t cap) {
 }
 
 // Sends `msg` (taking ownership) and waits for its Request::Response signal.
-static bool hx_portal_request(HxPortalSession *s, void *msg, const char *handle_tok,
-                              int timeout_ms, HxPortalResponse *resp) {
-    if (!msg) return false;
+static bool hx_portal_request(HxPortalSession *s, const char *method, void *msg,
+                              const char *handle_tok, int timeout_ms, HxPortalResponse *resp) {
+    if (!msg) {
+        fprintf(stderr, "blood-hex: portal: step=%s err=build_failed\n", method);
+        return false;
+    }
     const HxPortalDbus *db = s->db;
     char predicted[HX_PORTAL_OBJPATH_CAP];
     char rule1[HX_PORTAL_OBJPATH_CAP + 160u];
     char rule2[HX_PORTAL_OBJPATH_CAP + 160u];
+    char fail_err[128] = { 0 };
     bool has_rule2 = false;
     if (!hx_portal_request_path(s->sender, handle_tok, predicted, sizeof(predicted)) ||
         !hx_portal_match_rule(predicted, rule1, sizeof(rule1))) {
         db->msg_unref(msg);
+        fprintf(stderr, "blood-hex: portal: step=%s err=bad_path\n", method);
         return false;
     }
     // Subscribe synchronously before sending so a fast Response cannot be missed.
@@ -184,14 +197,20 @@ static bool hx_portal_request(HxPortalSession *s, void *msg, const char *handle_
     db->err_init(&err);
     db->bus_add_match(s->conn, rule1, &err);
     bool sub_ok = !db->err_is_set(&err);
+    if (!sub_ok) hx_portal_copy_err(db, &err, "add_match", fail_err, sizeof(fail_err));
     db->err_free(&err);
-    if (!sub_ok) { db->msg_unref(msg); return false; }
+    if (!sub_ok) {
+        db->msg_unref(msg);
+        fprintf(stderr, "blood-hex: portal: step=%s err=%s\n", method, fail_err);
+        return false;
+    }
 
     uint64_t deadline_ns = hx_portal_mono_ns() + (uint64_t)timeout_ms * 1000000uLL;
     int call_ms = timeout_ms < HX_PORTAL_CALL_TIMEOUT_MS ? timeout_ms : HX_PORTAL_CALL_TIMEOUT_MS;
     db->err_init(&err);
     void *reply = db->conn_send_block(s->conn, msg, call_ms, &err);
     db->msg_unref(msg);
+    if (!reply) hx_portal_copy_err(db, &err, "no_reply", fail_err, sizeof(fail_err));
     db->err_free(&err);
 
     char expected[HX_PORTAL_OBJPATH_CAP];
@@ -205,6 +224,8 @@ static bool hx_portal_request(HxPortalSession *s, void *msg, const char *handle_
         if (ret_path && hx_portal_objpath_valid(ret_path)) {
             hx_strlcpy(expected, ret_path, sizeof(expected));
             ok = true;
+        } else {
+            hx_strlcpy(fail_err, "bad_reply", sizeof(fail_err));
         }
         db->msg_unref(reply);
     }
@@ -213,9 +234,11 @@ static bool hx_portal_request(HxPortalSession *s, void *msg, const char *handle_
             db->err_init(&err);
             db->bus_add_match(s->conn, rule2, &err);
             has_rule2 = !db->err_is_set(&err);
+            if (!has_rule2) hx_portal_copy_err(db, &err, "add_match", fail_err, sizeof(fail_err));
             db->err_free(&err);
             ok = has_rule2;
         } else {
+            hx_strlcpy(fail_err, "bad_reply", sizeof(fail_err));
             ok = false;
         }
     }
@@ -230,7 +253,7 @@ static bool hx_portal_request(HxPortalSession *s, void *msg, const char *handle_
                 if (p && strcmp(p, expected) == 0) {
                     got = hx_portal_parse_response(db, m, resp);
                     db->msg_unref(m);
-                    if (!got) ok = false;
+                    if (!got) { hx_strlcpy(fail_err, "bad_response", sizeof(fail_err)); ok = false; }
                     break;
                 }
             } else {
@@ -240,16 +263,23 @@ static bool hx_portal_request(HxPortalSession *s, void *msg, const char *handle_
         }
         if (got || !ok) break;
         uint64_t now = hx_portal_mono_ns();
-        if (now >= deadline_ns) break;
+        if (now >= deadline_ns) { hx_strlcpy(fail_err, "timeout", sizeof(fail_err)); break; }
         uint64_t rem_ms = (deadline_ns - now + 999999uLL) / 1000000uLL;
         int slice_ms = rem_ms > 100uLL ? 100 : (int)rem_ms;
-        if (!db->conn_rw(s->conn, slice_ms)) break;
+        if (!db->conn_rw(s->conn, slice_ms)) {
+            hx_strlcpy(fail_err, "disconnected", sizeof(fail_err));
+            break;
+        }
     }
 
     if (db->conn_is_connected(s->conn)) {
         db->bus_remove_match(s->conn, rule1, NULL);
         if (has_rule2) db->bus_remove_match(s->conn, rule2, NULL);
         db->conn_flush(s->conn);
+    }
+    if (!got && !atomic_load_explicit(&g_stop_flag, memory_order_acquire)) {
+        fprintf(stderr, "blood-hex: portal: step=%s err=%s\n", method,
+                fail_err[0] ? fail_err : "failed");
     }
     return got;
 }
@@ -276,9 +306,13 @@ static HxOpenStatus hx_portal_open_attempt(HxPortalSession *s, uint32_t version,
         { "session_handle_token", stok, 0, false },
     };
     void *msg = hx_portal_build_rd_call(db, "CreateSession", NULL, NULL, create_opts, 2u);
-    if (!hx_portal_request(s, msg, htok, HX_PORTAL_CALL_TIMEOUT_MS, &resp)) return HX_OPEN_ERR;
+    if (!hx_portal_request(s, "CreateSession", msg, htok, HX_PORTAL_CALL_TIMEOUT_MS, &resp)) {
+        return HX_OPEN_ERR;
+    }
     if (resp.code != 0 || !resp.has_session_handle ||
         !hx_portal_objpath_valid(resp.session_handle)) {
+        fprintf(stderr, "blood-hex: portal: step=CreateSession code=%u has_session=%d version=%u\n",
+                resp.code, resp.has_session_handle ? 1 : 0, version);
         return resp.code == 1u ? HX_OPEN_DENIED : HX_OPEN_ERR;
     }
     hx_strlcpy(sess, resp.session_handle, sizeof(sess));
@@ -297,11 +331,13 @@ static HxOpenStatus hx_portal_open_attempt(HxPortalSession *s, uint32_t version,
         }
     }
     msg = hx_portal_build_rd_call(db, "SelectDevices", sess, NULL, sel_opts, nsel);
-    if (!hx_portal_request(s, msg, htok, HX_PORTAL_CALL_TIMEOUT_MS, &resp)) {
+    if (!hx_portal_request(s, "SelectDevices", msg, htok, HX_PORTAL_CALL_TIMEOUT_MS, &resp)) {
         hx_portal_close_handle(db, s->conn, sess);
         return HX_OPEN_ERR;
     }
     if (resp.code != 0) {
+        fprintf(stderr, "blood-hex: portal: step=SelectDevices code=%u has_restore_tok=%d version=%u\n",
+                resp.code, restore_tok ? 1 : 0, version);
         hx_portal_close_handle(db, s->conn, sess);
         if (resp.code == 1u) return HX_OPEN_DENIED;
         return (resp.code == 2u && restore_tok) ? HX_OPEN_RETRY_NO_TOKEN : HX_OPEN_ERR;
@@ -311,11 +347,14 @@ static HxOpenStatus hx_portal_open_attempt(HxPortalSession *s, uint32_t version,
     hx_portal_next_token(s, htok, sizeof(htok));
     HxPortalOpt start_opts[1] = { { "handle_token", htok, 0, false } };
     msg = hx_portal_build_rd_call(db, "Start", sess, "", start_opts, 1u);
-    if (!hx_portal_request(s, msg, htok, HX_PORTAL_START_TIMEOUT_MS, &resp)) {
+    if (!hx_portal_request(s, "Start", msg, htok, HX_PORTAL_START_TIMEOUT_MS, &resp)) {
         hx_portal_close_handle(db, s->conn, sess);
         return HX_OPEN_ERR;
     }
     if (resp.code != 0 || (resp.has_devices && (resp.devices & HX_PORTAL_DEV_KEYBOARD) == 0u)) {
+        fprintf(stderr,
+                "blood-hex: portal: step=Start code=%u has_devices=%d devices=0x%x version=%u\n",
+                resp.code, resp.has_devices ? 1 : 0, resp.devices, version);
         uint32_t code = resp.code;
         explicit_bzero(resp.restore_token, sizeof(resp.restore_token));
         hx_portal_close_handle(db, s->conn, sess);
@@ -325,10 +364,13 @@ static HxOpenStatus hx_portal_open_attempt(HxPortalSession *s, uint32_t version,
 
     // Restore tokens are single-use: persist the fresh token, or clear a spent one.
     bool restorable = false;
-    if (version >= 2u && resp.has_restore_token && tok_path[0] &&
-        hx_portal_token_valid(resp.restore_token, strlen(resp.restore_token))) {
+    int save_errno = 0;
+    if (version >= 2u && resp.has_restore_token && tok_path[0]) {
+        errno = 0;
         restorable = hx_portal_token_save(tok_path, resp.restore_token);
-    } else if (restore_tok && tok_path[0]) {
+        if (!restorable) save_errno = errno;
+    }
+    if (!restorable && restore_tok && tok_path[0]) {
         (void)hx_portal_token_clear(tok_path);
     }
     explicit_bzero(resp.restore_token, sizeof(resp.restore_token));
@@ -340,6 +382,24 @@ static HxOpenStatus hx_portal_open_attempt(HxPortalSession *s, uint32_t version,
     s->keep_open = !restorable ||
                    hx_portal_keep_session_open(getenv("XDG_CURRENT_DESKTOP"),
                                                getenv("KDE_FULL_SESSION"));
+    char extra[96] = { 0 };
+    size_t ep = 0;
+    if (resp.has_restore_token && !restorable) {
+        int n = snprintf(extra + ep, sizeof(extra) - ep, " save_errno=%d", save_errno);
+        if (n > 0) ep += (size_t)n;
+    }
+    if (!tok_path[0] && ep < sizeof(extra)) {
+        int n = snprintf(extra + ep, sizeof(extra) - ep, " has_path=0");
+        if (n > 0) ep += (size_t)n;
+    }
+    if (resp.restore_token_len > HX_PORTAL_TOKEN_MAX && ep < sizeof(extra)) {
+        (void)snprintf(extra + ep, sizeof(extra) - ep, " token_len=%zu", resp.restore_token_len);
+    }
+    fprintf(stderr,
+            "blood-hex: portal: session started version=%u has_devices=%d devices=0x%x "
+            "has_token=%d token_saved=%d keep_open=%d%s\n",
+            version, resp.has_devices ? 1 : 0, resp.devices,
+            resp.has_restore_token ? 1 : 0, restorable ? 1 : 0, s->keep_open ? 1 : 0, extra);
     s->prompted = (restore_tok == NULL) || (now - began_ns >= HX_PORTAL_DIALOG_THRESHOLD_NS);
     s->last_used_ns = now;
     s->focus_ready_ns = s->prompted ? (now + HX_PORTAL_FOCUS_SETTLE_NS) : 0;
@@ -353,7 +413,11 @@ static bool hx_portal_session_open(HxPortalSession *s) {
     if (!db) { hx_portal_set_cooldown(HX_PORTAL_ERR_COOLDOWN_NS); return false; }
     s->db = db;
     s->conn = hx_portal_open_bus(db);
-    if (!s->conn) { hx_portal_set_cooldown(HX_PORTAL_ERR_COOLDOWN_NS); return false; }
+    if (!s->conn) {
+        fprintf(stderr, "blood-hex: portal: step=open_bus err=no_bus\n");
+        hx_portal_set_cooldown(HX_PORTAL_ERR_COOLDOWN_NS);
+        return false;
+    }
     if (!hx_portal_sanitize_sender(db->bus_unique_name(s->conn), s->sender, sizeof(s->sender))) {
         hx_portal_session_teardown(s, false);
         hx_portal_set_cooldown(HX_PORTAL_ERR_COOLDOWN_NS);
@@ -368,7 +432,11 @@ static bool hx_portal_session_open(HxPortalSession *s) {
     db->err_free(&err);
 
     uint32_t version = 0;
-    if (!hx_portal_get_u32_prop(db, s->conn, "version", 1000, &version, NULL, 0) || version == 0) {
+    char ver_err[128] = { 0 };
+    if (!hx_portal_get_u32_prop(db, s->conn, "version", 1000, &version,
+                                ver_err, sizeof(ver_err)) || version == 0) {
+        fprintf(stderr, "blood-hex: portal: step=Get.version err=%s version=%u\n",
+                ver_err[0] ? ver_err : "bad_reply", version);
         hx_portal_session_teardown(s, false);
         hx_portal_set_cooldown(HX_PORTAL_ERR_COOLDOWN_NS);
         return false;
@@ -421,6 +489,11 @@ static bool hx_portal_notify_cb(void *ud, int32_t key, uint32_t state, bool is_r
     int tmo = is_recovery ? HX_PORTAL_REL_TIMEOUT_MS : HX_PORTAL_KEY_TIMEOUT_MS;
     void *reply = db->conn_send_block(ctx->s->conn, msg, tmo, &err);
     db->msg_unref(msg);
+    if (!reply && !is_recovery) {
+        char ename[128];
+        hx_portal_copy_err(db, &err, "no_reply", ename, sizeof(ename));
+        fprintf(stderr, "blood-hex: portal: %s failed err=%s\n", ctx->method, ename);
+    }
     db->err_free(&err);
     if (!reply) return false;
     db->msg_unref(reply);
@@ -584,9 +657,11 @@ uint64_t hex_mac_linux_portal_paste_available(void) {
     }
     bool ok = false;
     uint64_t ttl_ns = HX_PORTAL_PROBE_TTL_NS;
+    char diag[160] = "available=0 reason=no_libdbus";
     const HxPortalDbus *db = hx_portal_dbus();
     if (db) {
         ttl_ns = HX_PORTAL_PROBE_RETRY_NS;
+        hx_strlcpy(diag, "available=0 reason=no_bus", sizeof(diag));
         void *conn = hx_portal_open_bus(db);
         if (conn) {
             uint32_t devs = 0;
@@ -594,12 +669,23 @@ uint64_t hex_mac_linux_portal_paste_available(void) {
             bool got = hx_portal_get_u32_prop(db, conn, "AvailableDeviceTypes",
                                               HX_PORTAL_PROBE_TIMEOUT_MS, &devs,
                                               err_name, sizeof(err_name));
-            if (got) ok = (devs & HX_PORTAL_DEV_KEYBOARD) != 0u;
+            if (got) {
+                ok = (devs & HX_PORTAL_DEV_KEYBOARD) != 0u;
+                (void)snprintf(diag, sizeof(diag), "available=%d devices=0x%x", ok ? 1 : 0, devs);
+            } else {
+                (void)snprintf(diag, sizeof(diag), "available=0 err=%s",
+                               err_name[0] ? err_name : "bad_reply");
+            }
             ttl_ns = hx_portal_probe_ttl_ns(got, err_name);
             db->conn_close(conn);
             db->conn_unref(conn);
         }
     }
+    if ((!ok && strcmp(diag, g_probe_last_diag) != 0) || (ok && g_probe_logged_fail)) {
+        fprintf(stderr, "blood-hex: portal: %s\n", diag);
+        g_probe_logged_fail = !ok;
+    }
+    hx_strlcpy(g_probe_last_diag, diag, sizeof(g_probe_last_diag));
     g_probe_ok = ok;
     g_probe_expires_ns = hx_portal_mono_ns() + ttl_ns;
     pthread_mutex_unlock(&g_probe_mu);
@@ -703,6 +789,8 @@ void hx_portal_test_shutdown(void) {
 
     pthread_mutex_lock(&g_probe_mu);
     g_probe_ok = false;
+    g_probe_logged_fail = false;
+    g_probe_last_diag[0] = '\0';
     g_probe_expires_ns = 0;
     pthread_mutex_unlock(&g_probe_mu);
     atomic_store_explicit(&g_cooldown_until_ns, 0, memory_order_release);

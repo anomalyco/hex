@@ -13,7 +13,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -438,6 +440,7 @@ static void test_dbus_asv_roundtrip(void) {
     assert(hx_portal_parse_response(&db, sig, &resp));
     assert(resp.has_session_handle && strcmp(resp.session_handle, op) == 0);
     assert(!resp.has_restore_token);
+    assert(resp.restore_token_len == sizeof(huge) - 1u);
     db.msg_unref(sig);
 
     // 3. Empty a{sv} succeeds; non-dict `as` is rejected.
@@ -513,10 +516,55 @@ static void assert_invalid_addr_child(const char *addr) {
     assert(WIFEXITED(st) && WEXITSTATUS(st) == 0);
 }
 
+static void test_has_session_bus(void) {
+    assert(hx_portal_has_session_bus("unix:path=/run/user/1000/bus", NULL));
+    assert(hx_portal_has_session_bus("unix:abstract=/tmp/x", ""));
+    assert(hx_portal_has_session_bus("unix:path=/x", "relative"));
+    assert(!hx_portal_has_session_bus(NULL, NULL));
+    assert(!hx_portal_has_session_bus("", ""));
+    assert(!hx_portal_has_session_bus(NULL, "relative/dir"));
+    assert(!hx_portal_has_session_bus("", "/nonexistent/bh-xdg-99999"));
+
+    char dir[] = "/tmp/bh-bus-XXXXXX";
+    assert(mkdtemp(dir) != NULL);
+    assert(!hx_portal_has_session_bus(NULL, dir));
+    assert(!hx_portal_has_session_bus("", dir));
+
+    char bus_path[sizeof(((struct sockaddr_un *)0)->sun_path)];
+    int n = snprintf(bus_path, sizeof(bus_path), "%s/bus", dir);
+    assert(n > 0 && (size_t)n < sizeof(bus_path));
+
+    // Regular file named "bus" is rejected.
+    write_raw_file(bus_path, "not-a-socket", 12, 0600);
+    assert(!hx_portal_has_session_bus(NULL, dir));
+    assert(!hx_portal_has_session_bus("", dir));
+    assert(unlink(bus_path) == 0);
+
+    // AF_UNIX socket named "bus" is accepted (including trailing slash on dir).
+    int sfd = socket(AF_UNIX, SOCK_STREAM, 0);
+    assert(sfd >= 0);
+    struct sockaddr_un sun;
+    memset(&sun, 0, sizeof(sun));
+    sun.sun_family = AF_UNIX;
+    memcpy(sun.sun_path, bus_path, (size_t)n + 1u);
+    assert(bind(sfd, (struct sockaddr *)&sun, sizeof(sun)) == 0);
+    assert(hx_portal_has_session_bus(NULL, dir));
+    assert(hx_portal_has_session_bus("", dir));
+    char dir_slash[128];
+    snprintf(dir_slash, sizeof(dir_slash), "%s/", dir);
+    assert(hx_portal_has_session_bus(NULL, dir_slash));
+
+    assert(close(sfd) == 0);
+    assert(unlink(bus_path) == 0);
+    assert(rmdir(dir) == 0);
+}
+
 static void test_fail_closed_env(bool test_invalid_in_parent) {
     char *saved_wd = save_env("WAYLAND_DISPLAY");
     char *saved_st = save_env("XDG_SESSION_TYPE");
     char *saved_db = save_env("DBUS_SESSION_BUS_ADDRESS");
+    char *saved_rt = save_env("XDG_RUNTIME_DIR");
+    assert(unsetenv("XDG_RUNTIME_DIR") == 0);
 
     // Unset WAYLAND_DISPLAY (even when XDG_SESSION_TYPE=wayland).
     assert(unsetenv("WAYLAND_DISPLAY") == 0);
@@ -561,6 +609,7 @@ static void test_fail_closed_env(bool test_invalid_in_parent) {
     restore_env("WAYLAND_DISPLAY", saved_wd);
     restore_env("XDG_SESSION_TYPE", saved_st);
     restore_env("DBUS_SESSION_BUS_ADDRESS", saved_db);
+    restore_env("XDG_RUNTIME_DIR", saved_rt);
 }
 
 #include "test_portal_mock_dbus.h"
@@ -574,6 +623,7 @@ int main(void) {
     test_token_save_load_clear();
     test_policy_and_chords();
     test_dbus_asv_roundtrip();
+    test_has_session_bus();
     test_fail_closed_env(!live);
     if (live) test_portal_mock_live_dbus();
 

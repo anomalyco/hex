@@ -123,6 +123,7 @@ typedef struct {
     bool     has_devices;
     uint32_t devices;
     bool     has_restore_token;
+    size_t   restore_token_len;
     char     restore_token[HX_PORTAL_TOKEN_MAX + 1u];
 } HxPortalResponse;
 
@@ -263,6 +264,7 @@ static inline bool hx_portal_parse_response(const HxPortalDbus *db, void *msg,
                     const char *s = NULL;
                     db->iter_get_basic(&var, &s);
                     size_t n = s ? strlen(s) : 0;
+                    out->restore_token_len = n;
                     if (s && n > 0 && n <= HX_PORTAL_TOKEN_MAX) {
                         memcpy(out->restore_token, s, n + 1u);
                         out->has_restore_token = true;
@@ -356,6 +358,7 @@ static inline void *hx_portal_build_rd_call(const HxPortalDbus *db, const char *
 }
 
 // Pure and file-I/O helpers exposed for unit tests.
+bool   hx_portal_has_session_bus(const char *addr, const char *xdg_runtime_dir);
 bool   hx_portal_objpath_valid(const char *path);
 bool   hx_portal_sanitize_sender(const char *unique_name, char *out, size_t out_cap);
 bool   hx_portal_request_path(const char *sender, const char *token, char *out, size_t out_cap);
