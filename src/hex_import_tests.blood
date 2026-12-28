@@ -181,13 +181,10 @@ test "hex settings import: camelCase soundsLike and boolean flags" {
     assert pv.avoid_bt_hfp is .Some(true)
     assert pv.save_audio is .Some(true)
     assert pv.screen_vocabulary is .Some(true)
-    let camel_hits: u64 = 0
-    let canonical_hits: u64 = 0
-    for r in pv.replacements {
-        if r.find == "open coat" && r.replace == "OpenCode" { camel_hits += 1 }
-        if r.find == "opencode" && r.replace == "OpenCode" { canonical_hits += 1 }
-    }
-    assert camel_hits == 1 && canonical_hits == 1
+    assert pv.replacements.len() == 0
+    assert pv.vocab_terms.len() == 1
+    assert pv.vocab_terms[0u64].term == "OpenCode"
+    assert pv.vocab_terms[0u64].sounds_like.len() == 1 && pv.vocab_terms[0u64].sounds_like[0u64] == "open coat"
 }
 
 test "hex settings import: unicode escapes, long/reordered outputs and null sounds_like" {
@@ -214,13 +211,11 @@ test "hex settings import: unicode escapes, long/reordered outputs and null soun
 
     let nulls = "{\"vocabulary\":[{\"term\":\"Alpha\",\"sounds_like\":null},{\"term\":\"Beta\",\"sounds_like\":[\"beta sound\"]}]}"
     let np = parse_hex_settings_json(nulls)
-    let wrong: u64 = 0
-    let beta_ok: u64 = 0
-    for r in np.replacements {
-        if r.find == "beta sound" && r.replace == "Alpha" { wrong += 1 }
-        if r.find == "beta sound" && r.replace == "Beta" { beta_ok += 1 }
-    }
-    assert wrong == 0 && beta_ok == 1
+    assert np.replacements.len() == 0
+    assert np.vocab_terms.len() == 2
+    assert np.vocab_terms[0u64].term == "Alpha" && np.vocab_terms[0u64].sounds_like.len() == 0
+    assert np.vocab_terms[1u64].term == "Beta" && np.vocab_terms[1u64].sounds_like.len() == 1
+    assert np.vocab_terms[1u64].sounds_like[0u64] == "beta sound"
 
     let wpm = parse_hex_settings_json("{\"typing_wpm\":9999999999999999999999999}")
     assert wpm.typing_wpm is .None
@@ -248,6 +243,7 @@ test "hex settings import: malformed or truncated JSON returns empty preview wit
     let truncated = "{\"clean_up_what_i_say\":true,\"commands_enabled\":false,\"recording_audio_behavior\":\"duck\",\"sound_effects\":true,\"history_retention\":\"30_days\",\"transcription_device\":\"metal\",\"typing_wpm\":72,\"avoid_bluetooth_microphone\":true,\"keep_recordings\":true,\"screen_vocabulary\":true,\"replacements\":[{\"matched_phrase\":\"hi\",\"output\":\"Hi\"}],\"vocabulary\":[\"OpenCode\"]"
     let p = parse_hex_settings_json(truncated)
     assert p.replacements.len() == 0
+    assert p.vocab_terms.len() == 0
     assert p.media_policy is .None
     assert p.sfx_preset is .None
     assert p.cleanup_enabled is .None

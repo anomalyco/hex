@@ -294,6 +294,8 @@ priv struct HexLiveImportResult {
     saw_history: bool = false
     replacements_seen: u64 = 0
     replacements_added: u64 = 0
+    vocab_added: u64 = 0
+    vocab_changed: bool = false
     modes_added: u64 = 0
     hotkey_applied: bool = false
     settings_applied: u64 = 0
@@ -355,6 +357,8 @@ priv fn import_live_from_hex_dir(
                 .Err(msg) => return .Err(.SaveSettings(msg))
             }
             out.replacements_added = applied.replacements_added
+            out.vocab_added = applied.vocab_added
+            out.vocab_changed = applied.vocab_changed
             out.modes_added = applied.modes_added
             out.hotkey_applied = applied.hotkey is .Some
             out.settings_applied = applied.settings_applied

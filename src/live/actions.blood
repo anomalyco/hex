@@ -109,15 +109,20 @@ priv fn format_hex_import_note(res: HexLiveImportResult) -> str {
     if res.replacements_added > 0 {
         parts.push(plural(res.replacements_added.to_i64(), "replacement", "replacements"))
     }
+    if res.vocab_added > 0 {
+        parts.push(plural(res.vocab_added.to_i64(), "vocabulary term", "vocabulary terms"))
+    }
     if res.modes_added > 0 {
         parts.push(plural(res.modes_added.to_i64(), "mode", "modes"))
     }
-    if res.settings_applied > 0 && (res.replacements_added == 0 || res.history.imported > 0 || res.modes_added > 0 || res.hotkey_applied) {
+    if res.settings_applied > 0 && ((res.replacements_added == 0 && res.vocab_added == 0) || res.history.imported > 0 || res.modes_added > 0 || res.hotkey_applied) {
         parts.push(plural(res.settings_applied.to_i64(), "setting", "settings"))
     }
     let skip_tail = if skipped > 0 { " (${skipped} skipped)" } else { "" }
     let base = if parts.len() > 0 {
         "Imported ${std.text.join(parts, ", ")} from Hex${skip_tail}."
+    } else if res.vocab_changed {
+        "Updated vocabulary from Hex${skip_tail}."
     } else if skipped > 0 {
         "No new items in Hex (${plural(skipped.to_i64(), "transcript", "transcripts")} skipped)."
     } else if res.saw_history {
