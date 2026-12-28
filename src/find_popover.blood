@@ -165,6 +165,9 @@ priv fn find_build_entries_for(st: HistoryUiState, p: KeycapPlatform) -> Vec<Fin
         fp_push_kw(mut out, q_low, 3u64, "menubar.rectangle", "Hide menu bar icon", "Labs", .SwitchTab { tab: .Labs }, "menu bar status item hide icon background")
         fp_push_kw(mut out, q_low, 3u64, "arrow.up.and.down", "HUD height", "Labs", .SwitchTab { tab: .Labs }, "dock bottom gap pill position offset lower raise")
     }
+    if p is .Windows {
+        fp_push_kw(mut out, q_low, 3u64, "keyboard", "Share dictation shortcut with other apps", "Labs", .SwitchTab { tab: .Labs }, "hotkey pass through discord push to mute swallow")
+    }
     fp_push_kw(mut out, q_low, 3u64, "waveform", "Waveform & Oscilloscope", "Appearance", .SwitchTab { tab: .AppIcon }, "pill style motion scope off hide indicator")
     fp_push_kw(mut out, q_low, 3u64, "app.dashed", "App Icon", "Appearance", .OpenAppIcon, if p is .Mac { "dock menu bar" } else { "taskbar system tray" })
     fp_push_kw(mut out, q_low, 3u64, "number", "Spoken Symbols", "Labs", .SwitchTab { tab: .Labs }, "speech text punctuation")

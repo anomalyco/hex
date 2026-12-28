@@ -32,6 +32,7 @@ priv struct LabsLayout {
     r_hide_menu_bar: i64
     r_hud_height: i64
     r_hud_gap: i64
+    r_share_shortcut: i64
     // Row indices inside c2
     r_stop_phrase: i64
     r_sig_text: i64
@@ -44,13 +45,29 @@ priv struct LabsLayout {
     r_clip: u64
 }
 
-@budget(max_heap_allocs: 0)
-priv fn lv_layout(w_pt: f32, scroll_y: f32, snap: SettingsSnap) -> LabsLayout {
-    lv_layout_for(w_pt, scroll_y, snap, hide_menu_bar_icon_supported(), hud_height_lab_supported())
+@derive(Copy)
+priv struct LabsPlatformFlags {
+    hide_menu_bar: bool = false
+    hud_height: bool = false
+    share_shortcut: bool = false
 }
 
 @budget(max_heap_allocs: 0)
-priv fn lv_layout_for(w_pt: f32, scroll_y: f32, snap: SettingsSnap, show_hide_menu_bar: bool, show_hud_height: bool) -> LabsLayout {
+priv fn lv_platform_flags() -> LabsPlatformFlags {
+    LabsPlatformFlags {
+        hide_menu_bar: hide_menu_bar_icon_supported(),
+        hud_height: hud_height_lab_supported(),
+        share_shortcut: share_shortcut_lab_supported(),
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn lv_layout(w_pt: f32, scroll_y: f32, snap: SettingsSnap) -> LabsLayout {
+    lv_layout_for(w_pt, scroll_y, snap, lv_platform_flags())
+}
+
+@budget(max_heap_allocs: 0)
+priv fn lv_layout_for(w_pt: f32, scroll_y: f32, snap: SettingsSnap, flags: LabsPlatformFlags) -> LabsLayout {
     let l = snap.labs
     let col_x = pane_content_x(w_pt)
     let col_w = pane_content_w(w_pt)
@@ -63,19 +80,24 @@ priv fn lv_layout_for(w_pt: f32, scroll_y: f32, snap: SettingsSnap, show_hide_me
         n1 += 1
     }
     let r_hide_menu_bar: i64 = -1
-    if show_hide_menu_bar {
+    if flags.hide_menu_bar {
         r_hide_menu_bar = n1.to_i64()
         n1 += 1
     }
     let r_hud_height: i64 = -1
     let r_hud_gap: i64 = -1
-    if show_hud_height {
+    if flags.hud_height {
         r_hud_height = n1.to_i64()
         n1 += 1
         if l.hud_height {
             r_hud_gap = n1.to_i64()
             n1 += 1
         }
+    }
+    let r_share_shortcut: i64 = -1
+    if flags.share_shortcut {
+        r_share_shortcut = n1.to_i64()
+        n1 += 1
     }
     let c1 = ui.Rect.new(col_x, y, col_w, n1.to_f32() * lv_row_h)
     y = c1.y + c1.h + lv_sec_gap
@@ -116,7 +138,7 @@ priv fn lv_layout_for(w_pt: f32, scroll_y: f32, snap: SettingsSnap, show_hide_me
     let bottom = (c3.y + scroll_y) + c3.h + DS_SPACE_4
     LabsLayout {
         col_x, col_w, c1, c2, c3, bottom,
-        r_unload_min, r_hide_menu_bar, r_hud_height, r_hud_gap, r_stop_phrase, r_sig_text, r_sig_same, r_clip_text,
+        r_unload_min, r_hide_menu_bar, r_hud_height, r_hud_gap, r_share_shortcut, r_stop_phrase, r_sig_text, r_sig_same, r_clip_text,
         r_filler, r_tech, r_period, r_sig, r_clip,
     }
 }
@@ -187,12 +209,12 @@ priv fn lv_hud_gap_at_x(slider: ui.Rect, x: f32) -> u32 {
 }
 
 priv fn labs_pane_drag(mut st: HistoryUiState, snap: SettingsSnap, x: f32) -> Option<LabsAction> {
-    labs_pane_drag_for(mut st, snap, x, hide_menu_bar_icon_supported(), hud_height_lab_supported())
+    labs_pane_drag_for(mut st, snap, x, lv_platform_flags())
 }
 
-priv fn labs_pane_drag_for(mut st: HistoryUiState, snap: SettingsSnap, x: f32, show_hide_menu_bar: bool, show_hud_height: bool) -> Option<LabsAction> {
+priv fn labs_pane_drag_for(mut st: HistoryUiState, snap: SettingsSnap, x: f32, flags: LabsPlatformFlags) -> Option<LabsAction> {
     if !st.labs_ui.dragging_hud_gap { return .None }
-    let lay = lv_layout_for(st.width, st.page_scroll, snap, show_hide_menu_bar, show_hud_height)
+    let lay = lv_layout_for(st.width, st.page_scroll, snap, flags)
     if lay.r_hud_gap < 0 {
         st.labs_ui.dragging_hud_gap = false
         return .None
@@ -204,10 +226,10 @@ priv fn labs_pane_drag_for(mut st: HistoryUiState, snap: SettingsSnap, x: f32, s
 }
 
 priv fn labs_pane_click(mut st: HistoryUiState, snap: SettingsSnap, x: f32, y: f32) -> Option<LabsAction> {
-    labs_pane_click_for(mut st, snap, x, y, hide_menu_bar_icon_supported(), hud_height_lab_supported())
+    labs_pane_click_for(mut st, snap, x, y, lv_platform_flags())
 }
 
-priv fn labs_pane_click_for(mut st: HistoryUiState, snap: SettingsSnap, x: f32, y: f32, show_hide_menu_bar: bool, show_hud_height: bool) -> Option<LabsAction> {
+priv fn labs_pane_click_for(mut st: HistoryUiState, snap: SettingsSnap, x: f32, y: f32, flags: LabsPlatformFlags) -> Option<LabsAction> {
     st.labs_ui.dragging_hud_gap = false
     if rect_contains(labs_reset_rect(st.width), x, y) {
         st.labs_ui.focus_slot = 0u8
@@ -216,7 +238,7 @@ priv fn labs_pane_click_for(mut st: HistoryUiState, snap: SettingsSnap, x: f32, 
         return .Some(.ResetDefaults)
     }
     if !rect_contains(page_clip(st.width, st.height), x, y) { return .None }
-    let lay = lv_layout_for(st.width, st.page_scroll, snap, show_hide_menu_bar, show_hud_height)
+    let lay = lv_layout_for(st.width, st.page_scroll, snap, flags)
 
     // Unfocus inline text fields unless the click lands inside one of them below.
     let had_focus = st.labs_ui.focus_slot != 0u8
@@ -284,6 +306,9 @@ priv fn labs_pane_click_for(mut st: HistoryUiState, snap: SettingsSnap, x: f32, 
             st.labs_ui.dragging_hud_gap = true
             return .Some(.SetHudBottomGap { gap: lv_hud_gap_at_x(gr.slider, x) })
         }
+    }
+    if lay.r_share_shortcut >= 0 && lv_row_hit_toggle(group_row_rect(lay.c1, lay.r_share_shortcut.to_u64(), lv_row_h), x, y) {
+        return .Some(.ToggleShareDictationShortcut)
     }
 
     // Section 2: Speech & Text
@@ -477,6 +502,9 @@ priv fn draw_labs_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Hist
     }
     if lay.r_hud_gap >= 0 {
         lv_draw_hud_gap_row(mut fb, mut tb, group_row_rect(lay.c1, lay.r_hud_gap.to_u64(), lv_row_h), clip, l.hud_bottom_gap, ptr, pal)
+    }
+    if lay.r_share_shortcut >= 0 {
+        lv_draw_toggle(mut fb, mut tb, lay.c1, lay.r_share_shortcut.to_u64(), clip, "keyboard", "Share dictation shortcut with other apps", "Lets apps like Discord see your dictation shortcuts too.", l.share_dictation_shortcut, ptr, pal)
     }
 
     // Section 2: Speech & Text

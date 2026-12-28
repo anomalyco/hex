@@ -135,7 +135,7 @@ test "shortcuts sheet generated from single table, opens on Cmd+/, filters, and 
 }
 test "labs key spec table is complete, unique, and round-trips through get/set and JSON" {
     let specs = labs_key_specs()
-    assert specs.len() == 25
+    assert specs.len() == 26
     for i in 0..specs.len() {
         for j in (i + 1)..specs.len() {
             assert specs[i].key != specs[j].key
@@ -273,12 +273,12 @@ test "hide_menu_bar_icon defaults false, validates, gates to macOS, wires ctl, a
 
     // Layout places the row at the end of Section 1 on macOS only (after optional idle timeout).
     let snap = SettingsSnap.of(.HexPearl, HotkeyBinding.cmd_shift())
-    let lay_mac = lv_layout_for(DS_WINDOW_W, 0.0, snap, true, false)
-    let lay_other = lv_layout_for(DS_WINDOW_W, 0.0, snap, false, false)
+    let lay_mac = lv_layout_for(DS_WINDOW_W, 0.0, snap, LabsPlatformFlags { hide_menu_bar: true })
+    let lay_other = lv_layout_for(DS_WINDOW_W, 0.0, snap, LabsPlatformFlags {})
     assert lay_mac.r_hide_menu_bar == 7 && lay_mac.c1.h == 8.0 * lv_row_h
     assert lay_other.r_hide_menu_bar == -1 && lay_other.c1.h == 7.0 * lv_row_h
     snap.labs.unload_idle = true
-    let lay_mac_u = lv_layout_for(DS_WINDOW_W, 0.0, snap, true, false)
+    let lay_mac_u = lv_layout_for(DS_WINDOW_W, 0.0, snap, LabsPlatformFlags { hide_menu_bar: true })
     assert lay_mac_u.r_unload_min == 7 && lay_mac_u.r_hide_menu_bar == 8 && lay_mac_u.c1.h == 9.0 * lv_row_h
     snap.labs.unload_idle = false
 
@@ -382,8 +382,9 @@ test "labs HUD height: toggle, nudge, slider clamp, DB/ctl round-trip, Hex 3 imp
 
     // Layout, hit-testing, and slider drag (tested via `*_for` so Linux and macOS both cover it).
     let snap = SettingsSnap.of(.HexPearl, HotkeyBinding.cmd_shift())
-    let lay_off = lv_layout_for(DS_WINDOW_W, 0.0, snap, true, true)
-    let lay_other = lv_layout_for(DS_WINDOW_W, 0.0, snap, false, false)
+    let mac_flags = LabsPlatformFlags { hide_menu_bar: true, hud_height: true }
+    let lay_off = lv_layout_for(DS_WINDOW_W, 0.0, snap, mac_flags)
+    let lay_other = lv_layout_for(DS_WINDOW_W, 0.0, snap, LabsPlatformFlags {})
     assert lay_off.r_hide_menu_bar == 7 && lay_off.r_hud_height == 8 && lay_off.r_hud_gap == -1
     assert lay_off.c1.h == 9.0 * lv_row_h
     assert lay_other.r_hud_height == -1 && lay_other.r_hud_gap == -1
@@ -392,23 +393,23 @@ test "labs HUD height: toggle, nudge, slider clamp, DB/ctl round-trip, Hex 3 imp
     ui_st.width = DS_WINDOW_W
     ui_st.height = 1400.0
     let tr = group_row_rect(lay_off.c1, lay_off.r_hud_height.to_u64(), lv_row_h)
-    assert labs_pane_click_for(mut ui_st, snap, tr.x + 40.0, tr.y + 20.0, true, true) == .Some(.ToggleHudHeight)
+    assert labs_pane_click_for(mut ui_st, snap, tr.x + 40.0, tr.y + 20.0, mac_flags) == .Some(.ToggleHudHeight)
 
     snap.labs.hud_height = true
     snap.labs.hud_bottom_gap = 24u32
-    let lay_on = lv_layout_for(DS_WINDOW_W, 0.0, snap, true, true)
+    let lay_on = lv_layout_for(DS_WINDOW_W, 0.0, snap, mac_flags)
     assert lay_on.r_hud_gap == 9 && lay_on.c1.h == 10.0 * lv_row_h
     let gap_row = group_row_rect(lay_on.c1, lay_on.r_hud_gap.to_u64(), lv_row_h)
     let gr = lv_hud_gap_rects(gap_row)
-    assert labs_pane_click_for(mut ui_st, snap, gr.minus.x + 10.0, gr.minus.y + 10.0, true, true) == .Some(.NudgeHudBottomGap { up: false })
-    assert labs_pane_click_for(mut ui_st, snap, gr.plus.x + 10.0, gr.plus.y + 10.0, true, true) == .Some(.NudgeHudBottomGap { up: true })
-    assert labs_pane_click_for(mut ui_st, snap, gr.slider.x, gr.slider.y + gr.slider.h * 0.5, true, true) == .Some(.SetHudBottomGap { gap: 0u32 })
+    assert labs_pane_click_for(mut ui_st, snap, gr.minus.x + 10.0, gr.minus.y + 10.0, mac_flags) == .Some(.NudgeHudBottomGap { up: false })
+    assert labs_pane_click_for(mut ui_st, snap, gr.plus.x + 10.0, gr.plus.y + 10.0, mac_flags) == .Some(.NudgeHudBottomGap { up: true })
+    assert labs_pane_click_for(mut ui_st, snap, gr.slider.x, gr.slider.y + gr.slider.h * 0.5, mac_flags) == .Some(.SetHudBottomGap { gap: 0u32 })
     assert ui_st.labs_ui.dragging_hud_gap
-    assert labs_pane_drag_for(mut ui_st, snap, gr.slider.x + gr.slider.w * 0.5, true, true) == .Some(.SetHudBottomGap { gap: 200u32 })
-    assert labs_pane_drag_for(mut ui_st, snap, gr.slider.x + gr.slider.w + 80.0, true, true) == .Some(.SetHudBottomGap { gap: 400u32 })
+    assert labs_pane_drag_for(mut ui_st, snap, gr.slider.x + gr.slider.w * 0.5, mac_flags) == .Some(.SetHudBottomGap { gap: 200u32 })
+    assert labs_pane_drag_for(mut ui_st, snap, gr.slider.x + gr.slider.w + 80.0, mac_flags) == .Some(.SetHudBottomGap { gap: 400u32 })
     snap.labs.hud_bottom_gap = 400u32
-    assert labs_pane_drag_for(mut ui_st, snap, gr.slider.x + gr.slider.w + 80.0, true, true) is .None
-    assert labs_pane_drag_for(mut ui_st, snap, gr.slider.x - 80.0, true, true) == .Some(.SetHudBottomGap { gap: 0u32 })
+    assert labs_pane_drag_for(mut ui_st, snap, gr.slider.x + gr.slider.w + 80.0, mac_flags) is .None
+    assert labs_pane_drag_for(mut ui_st, snap, gr.slider.x - 80.0, mac_flags) == .Some(.SetHudBottomGap { gap: 0u32 })
 
     let fb = ui.engine.FrameBuffers.new()
     let tb: Vec<u8> = []
@@ -507,6 +508,7 @@ test "apply_labs_action flips and persists every boolean toggle and keeps side e
         (.ToggleMeetingExcludeDictation, "meeting_exclude_dictation"),
         (.ToggleHideMenuBarIcon, "hide_menu_bar_icon"),
         (.ToggleHudHeight, "labs_hud_height"),
+        (.ToggleShareDictationShortcut, "share_dictation_shortcut"),
         (.ToggleHideMeetingMenuBarTimer, "hide_meeting_menu_bar_timer"),
         (.ToggleScreenshotAutoClose, "screenshot_auto_close"),
         (.ToggleConfirmQuickAccessDelete, "confirm_quick_access_delete"),
@@ -570,5 +572,70 @@ test "apply_labs_action flips and persists every boolean toggle and keeps side e
         // Unknown key is a safe no-op.
         assert !la_toggle_bool(mut app.settings.labs, mut app.settings.labs_texts, mut db, "not_a_labs_key")
         assert history_get_setting(mut db, "not_a_labs_key")? is .None
+    }
+}
+test "share_dictation_shortcut defaults false, gates to Windows, persists, and invalidates swallow chords" {
+    assert !(LabsSettings {}).share_dictation_shortcut
+    assert !(SettingsSnap {}).labs.share_dictation_shortcut
+    assert share_shortcut_lab_supported() == std.os.windows()
+    assert labs_is_bool_key("share_dictation_shortcut")
+    assert labs_default_value("share_dictation_shortcut") == .Some("0")
+    assert validate_setting_kv("share_dictation_shortcut", "true") == .Ok("1")
+    assert validate_setting_kv("share_dictation_shortcut", "false") == .Ok("0")
+    assert validate_setting_kv("share_dictation_shortcut", "maybe") is .Err
+
+    let f_off = labs_format_json_fragment(LabsSettings {}, "", LABS_DEFAULT_CLIP_PHRASE)
+    let f_on = labs_format_json_fragment(LabsSettings { share_dictation_shortcut: true }, "", LABS_DEFAULT_CLIP_PHRASE)
+    assert f_off.contains("\"share_dictation_shortcut\":false")
+    assert f_on.contains("\"share_dictation_shortcut\":true")
+
+    let snap = SettingsSnap.of(.HexPearl, HotkeyBinding.cmd_shift())
+    let win_flags = LabsPlatformFlags { share_shortcut: true }
+    let lay_win = lv_layout_for(DS_WINDOW_W, 0.0, snap, win_flags)
+    let lay_other = lv_layout_for(DS_WINDOW_W, 0.0, snap, LabsPlatformFlags {})
+    assert lay_win.r_share_shortcut == 7 && lay_win.c1.h == 8.0 * lv_row_h
+    assert lay_other.r_share_shortcut == -1 && lay_other.c1.h == 7.0 * lv_row_h
+
+    let ui_st = HistoryUiState.new()
+    ui_st.width = DS_WINDOW_W
+    ui_st.height = 1200.0
+    let rr = group_row_rect(lay_win.c1, lay_win.r_share_shortcut.to_u64(), lv_row_h)
+    assert labs_pane_click_for(mut ui_st, snap, rr.x + 40.0, rr.y + 20.0, win_flags) == .Some(.ToggleShareDictationShortcut)
+
+    let lay_cur = lv_layout(ui_st.width, 0.0, snap)
+    assert (lay_cur.r_share_shortcut >= 0) == std.os.windows()
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+    draw_labs_pane(mut fb, mut tb, ui_st, snap, ui.Rect.new(0.0, 0.0, ui_st.width, ui_st.height), Palette.dark())
+    let drawn = std.text.from_utf8(tb) ?? ""
+    assert drawn.contains("Share dictation shortcut with other apps") == std.os.windows()
+
+    // Find popover exposes the entry only on Windows.
+    ui_st.find.field.set("share dictation shortcut")
+    let fp_win = find_build_entries_for(ui_st, .Windows)
+    assert fp_win.len() >= 1 && fp_win[0].title == "Share dictation shortcut with other apps"
+    assert find_build_entries_for(ui_st, .Mac).is_empty()
+    assert find_build_entries_for(ui_st, .Linux).is_empty()
+
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-labs-share-hk-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        let reload = false
+
+        app.settings.hk_swallow.valid = true
+        assert ctl_set_setting(mut app, "share_dictation_shortcut", "1", false, 0, mut db, mut reload) == "ok share_dictation_shortcut=1\n"
+        assert app.settings.labs.share_dictation_shortcut
+        assert !app.settings.hk_swallow.valid
+        assert ctl_get_setting(app, "share_dictation_shortcut", mut db) == "1\n"
+        assert history_get_setting(mut db, "share_dictation_shortcut")? == .Some("1")
+
+        app.settings.hk_swallow.valid = true
+        apply_labs_action(mut app, .ToggleShareDictationShortcut, 0, mut db)
+        assert !app.settings.labs.share_dictation_shortcut
+        assert !app.settings.hk_swallow.valid
+        assert history_get_setting(mut db, "share_dictation_shortcut")? == .Some("0")
     }
 }

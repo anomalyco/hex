@@ -42,6 +42,7 @@ priv fn labs_sync_runtime(mut app: LiveRuntime) needs { hex_host.StatusHost } {
     host_thumb_set_auto_close(app.settings.labs.screenshot_auto_close)
     sync_live_status_visibility(mut app)
     labs_sync_hud_bottom_gap(mut app)
+    app.settings.hk_swallow.valid = false
     app.menu.last_refresh_ns = 0
 }
 
@@ -55,6 +56,7 @@ priv fn labs_set_setting_runtime(mut app: LiveRuntime, key: str, canon: str) -> 
         || key == "hide_menu_bar_icon"
         || key == "labs_hud_height"
         || key == "labs_hud_bottom_gap"
+        || key == "share_dictation_shortcut"
         || key == "screenshot_auto_close"
     {
         labs_sync_runtime(mut app)
@@ -79,7 +81,7 @@ priv fn la_toggle_bool(mut l: LabsSettings, mut t: LabsTexts, mut db: bsqlite.Da
     next
 }
 
-/// Persists all 25 `labs_key_specs()` entries plus the 3 `LiveSettings` keys rendered in the
+/// Persists all 26 `labs_key_specs()` entries plus the 3 `LiveSettings` keys rendered in the
 /// Labs tab (`spoken_symbols_enabled`, `stop_phrase_enabled`, `stop_phrase_text`) atomically so
 /// clicking Reset in the Labs UI restores every control shown on that page.
 priv fn la_persist_all_tx(mut db: bsqlite.Database, l: LabsSettings, t: LabsTexts, spoken_sym: bool, stop_en: bool, stop_txt: str) -> bool needs { std.sys.Fs } {
@@ -200,6 +202,7 @@ priv fn apply_labs_action(mut app: LiveRuntime, act: LabsAction, now_ns: u64, mu
                 haptic = false
             }
         }
+        LabsAction.ToggleShareDictationShortcut => { toggle_key = "share_dictation_shortcut" }
         LabsAction.ToggleHideMeetingMenuBarTimer => { toggle_key = "hide_meeting_menu_bar_timer" }
         LabsAction.ToggleScreenshotAutoClose => { toggle_key = "screenshot_auto_close" }
         LabsAction.ToggleConfirmQuickAccessDelete => { toggle_key = "confirm_quick_access_delete" }
