@@ -208,6 +208,55 @@ test "wake filter and swallow chords include all extra dictation bindings" {
         assert wf_two.bare_mod_spec == (MOD_FN | MOD_R_OPT).to_u64()
     }
 }
+test "compute_hotkey_swallow_chords_for clears dictation slots when shared and keeps c0..c6" {
+    let primary = HotkeyBinding { ctrl: .Any, key_code: .Some(49u16), mode: .Hold }
+    let e0 = HotkeyBinding { ctrl: .Any, shift: .Any, key_code: .Some(40u16), mode: .Tap }
+    let e1 = HotkeyBinding { ctrl: .Any, shift: .Any, key_code: .Some(37u16), mode: .Hold }
+    let e2 = HotkeyBinding { ctrl: .Any, opt: .Any, key_code: .Some(38u16), mode: .Tap }
+    let e3 = HotkeyBinding { key_code: .Some(119u16), mode: .HoldOrDoubleTap }
+    let ls = ehk_test_ls(primary, [e0, e1, e2, e3])
+    ls.paste_last_binding = .Some(HotkeyBinding { opt: .Any, shift: .Any, key_code: .Some(9u16) })
+    let cap = CaptureSettings {
+        enabled: true,
+        area_hotkey: .Some(HotkeyBinding { cmd: .Any, shift: .Any, key_code: .Some(21u16) }),
+        window_hotkey: .Some(HotkeyBinding { cmd: .Any, shift: .Any, key_code: .Some(23u16) }),
+        screen_hotkey: .Some(HotkeyBinding { cmd: .Any, shift: .Any, key_code: .Some(20u16) }),
+        text_hotkey: .Some(HotkeyBinding { cmd: .Any, shift: .Any, key_code: .Some(22u16) }),
+        record_hotkey: .Some(HotkeyBinding { cmd: .Any, shift: .Any, key_code: .Some(26u16) }),
+        annotate_hotkey: .Some(HotkeyBinding { cmd: .Any, shift: .Any, key_code: .Some(28u16) }),
+    }
+
+    let sw_off = compute_hotkey_swallow_chords_for(ls, HotkeyTakeFlags {}, false, cap, false)
+    assert sw_off.valid
+    assert sw_off.c0 != 0u64 && sw_off.c1 != 0u64 && sw_off.c2 != 0u64 && sw_off.c3 != 0u64
+    assert sw_off.c4 != 0u64 && sw_off.c5 != 0u64 && sw_off.c6 != 0u64
+    assert sw_off.c7 == hk_encode_swallow_chord(.Some(primary)) && sw_off.c7 != 0u64
+    assert sw_off.c8 == hk_encode_swallow_chord(.Some(e0)) && sw_off.c8 != 0u64
+    assert sw_off.c9 == hk_encode_swallow_chord(.Some(e1)) && sw_off.c9 != 0u64
+    assert sw_off.c10 == hk_encode_swallow_chord(.Some(e2)) && sw_off.c10 != 0u64
+    assert sw_off.c11 == hk_encode_swallow_chord(.Some(e3)) && sw_off.c11 != 0u64
+
+    let sw_on = compute_hotkey_swallow_chords_for(ls, HotkeyTakeFlags {}, false, cap, true)
+    assert sw_on.valid
+    assert sw_on.c0 == sw_off.c0 && sw_on.c1 == sw_off.c1 && sw_on.c2 == sw_off.c2 && sw_on.c3 == sw_off.c3
+    assert sw_on.c4 == sw_off.c4 && sw_on.c5 == sw_off.c5 && sw_on.c6 == sw_off.c6
+    assert sw_on.c7 == 0u64 && sw_on.c8 == 0u64 && sw_on.c9 == 0u64 && sw_on.c10 == 0u64 && sw_on.c11 == 0u64
+
+    let sw_nocap = compute_hotkey_swallow_chords_for(ls, HotkeyTakeFlags {}, false, CaptureSettings { enabled: false }, true)
+    assert sw_nocap.c0 == sw_off.c0
+    assert sw_nocap.c7 == 0u64 && sw_nocap.c8 == 0u64 && sw_nocap.c9 == 0u64 && sw_nocap.c10 == 0u64 && sw_nocap.c11 == 0u64
+
+    // Wrapper applies the setting only where the Windows-only lab is supported.
+    ls.labs.share_dictation_shortcut = true
+    let sw_os = compute_hotkey_swallow_chords(ls, HotkeyTakeFlags {}, false, cap)
+    assert sw_os.c7 == (if std.os.windows() { 0u64 } else { sw_off.c7 })
+
+    // Recording a new shortcut still swallows KEY_MICROPHONE.
+    ls.recorder.active = true
+    let sw_rec = compute_hotkey_swallow_chords_for(ls, HotkeyTakeFlags {}, false, cap, true)
+    assert sw_rec.c7 == hk_encode_swallow_chord(.Some(HotkeyBinding { key_code: .Some(KEY_MICROPHONE) }))
+    assert sw_rec.c8 == 0u64 && sw_rec.c9 == 0u64 && sw_rec.c10 == 0u64 && sw_rec.c11 == 0u64
+}
 
 test "extra dictation shortcuts UI, Shortcuts sheet, recorder, ctl, and drain_hotkeys_with" {
     let anchor = ui.Rect.new(20.0, 54.0, 560.0, 84.0)

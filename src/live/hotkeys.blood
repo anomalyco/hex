@@ -119,11 +119,16 @@ priv fn hk_encode_swallow_chord(ob: Option<HotkeyBinding>) -> u64 {
     (kc << 32) | (1u64 << 31) | mod_spec
 }
 
-priv fn compute_hotkey_swallow_chords(
+priv fn compute_hotkey_swallow_chords(ls: LiveSettings, take: HotkeyTakeFlags, paste_held: bool, cap_cfg: CaptureSettings) -> HotkeySwallowChords {
+    compute_hotkey_swallow_chords_for(ls, take, paste_held, cap_cfg, share_shortcut_lab_supported() && ls.labs.share_dictation_shortcut)
+}
+
+priv fn compute_hotkey_swallow_chords_for(
     ls: LiveSettings,
     take: HotkeyTakeFlags,
     paste_held: bool,
     cap_cfg: CaptureSettings,
+    share_dictation: bool,
 ) -> HotkeySwallowChords {
     let _ = paste_held
     if ls.pause.is_suspended() { return HotkeySwallowChords { valid: true } }
@@ -133,8 +138,8 @@ priv fn compute_hotkey_swallow_chords(
     // Keep paste-last and the primary dictation key chord armed across holds, ReleaseTail,
     // Finalizing, and hands-free so ⌥⇧V never leaks and toggle-stop/Mic (176) stays swallowed.
     let c0 = hk_encode_swallow_chord(ls.paste_last_binding)
-    let c7 = hk_encode_swallow_chord(.Some(ls.binding))
-    let (c8, c9, c10, c11) = hk_encode_extra_swallow_chords(ls.extra_hotkeys, ls.binding)
+    let c7 = if share_dictation { 0u64 } else { hk_encode_swallow_chord(.Some(ls.binding)) }
+    let (c8, c9, c10, c11) = if share_dictation { (0u64, 0u64, 0u64, 0u64) } else { hk_encode_extra_swallow_chords(ls.extra_hotkeys, ls.binding) }
     if !cap_cfg.enabled { return HotkeySwallowChords { valid: true, c0, c7, c8, c9, c10, c11 } }
     // Still-capture shortcuts never touch the mic, so keep them armed across
     // ReleaseTail, Finalizing, and hands-free dictation.
