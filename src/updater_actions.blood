@@ -69,16 +69,50 @@ priv fn request_updater_action(mut app: LiveRuntime) {
     app.updater.manual_check = true
 }
 
+/// Snapshot of the runtime conditions that must all be quiet before applying an update.
+@derive(Copy)
+priv struct UpdaterIdleGates {
+    asr_idle: bool = true
+    pending_paste: bool = false
+    pending_paste_queued: bool = false
+    pending_cleanup: bool = false
+    auto_submit: bool = false
+    paste_restore: bool = false
+    drop_busy: bool = false
+    annot_phase: AnnotPhase = AnnotPhase.Idle
+    capture_phase: CapturePhase = CapturePhase.Idle
+}
+
+/// True only when no ASR job, paste, cleanup, meeting, drop, annotation, or capture is active.
+@budget(max_heap_allocs: 0)
+priv fn updater_idle_for_apply(gates: UpdaterIdleGates, meeting_state: MeetingMenuState) -> bool {
+    gates.asr_idle
+        && !gates.pending_paste
+        && !gates.pending_paste_queued
+        && !gates.pending_cleanup
+        && !gates.auto_submit
+        && !gates.paste_restore
+        && meeting_state is .Idle
+        && !gates.drop_busy
+        && gates.annot_phase is .Idle
+        && gates.capture_phase is .Idle
+}
+
 priv fn updater_is_idle_for_apply(app: LiveRuntime) -> bool {
-    !app.machine.is_active()
-        && app.pending_paste is .None
-        && app.retranscribe is .None
-        && !app.auto_submit.is_pending()
-        && !app.paste_gate.has_pending_restore()
-        && app.meetings.in_flight is .None
-        && !(app.meetings.menu_state is .Recording)
-        && !drop_has_work(app.drop)
-        && !(app.annot.phase is .Recording)
+    updater_idle_for_apply(
+        UpdaterIdleGates {
+            asr_idle: live_asr_idle_for_swap(app),
+            pending_paste: app.pending_paste is .Some,
+            pending_paste_queued: !app.pending_paste_queue.is_empty(),
+            pending_cleanup: app.pending_cleanup is .Some,
+            auto_submit: app.auto_submit.is_pending(),
+            paste_restore: app.paste_gate.has_pending_restore(),
+            drop_busy: drop_has_work(app.drop),
+            annot_phase: app.annot.phase,
+            capture_phase: app.capture.phase,
+        },
+        app.meetings.menu_state,
+    )
 }
 
 priv fn updater_ensure_scratch(dir: str) -> bool needs { std.sys.Fs } {

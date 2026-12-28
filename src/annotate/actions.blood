@@ -741,7 +741,7 @@ priv fn step_live_annotate(mut app: LiveRuntime, now_ms: u64, now_ns: u64, mic_l
             }
             return
         }
-        let busy = asr == 0 || app.machine.is_active() || app.retranscribe is .Some || app.meetings.in_flight is .Some || app.drop.asr_job_id != 0
+        let busy = asr == 0 || !live_asr_idle_for_swap(app)
         if busy {
             if app.annot.asr_wait_ns == 0 {
                 app.annot.asr_wait_ns = now_ns + 12_000_000_000u64

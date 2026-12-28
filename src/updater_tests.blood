@@ -82,3 +82,57 @@ test "updater menu item, Settings Updates row, and status menu TSV stay hidden w
     assert build_status_menu_spec(msnap).contains("I\t24\t0\t1\t\t\tCheck for Updates…\n")
     assert decode_menu_bar_tag(MENU_TAG_UPDATE) == .UpdateAction
 }
+
+test "updater_idle_for_apply blocks on every active runtime state and allows idle" {
+    let idle = UpdaterIdleGates {}
+    assert updater_idle_for_apply(idle, .Idle)
+    assert updater_idle_for_apply(UpdaterIdleGates { asr_idle: asr_idle_for_swap(false, false, false, 0, 0) }, .Idle)
+
+    // ASR consumers (dictation, retranscribe, meeting chunk, file drop, annotation).
+    assert !updater_idle_for_apply(UpdaterIdleGates { asr_idle: false }, .Idle)
+    assert !updater_idle_for_apply(UpdaterIdleGates { asr_idle: asr_idle_for_swap(true, false, false, 0, 0) }, .Idle)
+    assert !updater_idle_for_apply(UpdaterIdleGates { asr_idle: asr_idle_for_swap(false, true, false, 0, 0) }, .Idle)
+    assert !updater_idle_for_apply(UpdaterIdleGates { asr_idle: asr_idle_for_swap(false, false, true, 0, 0) }, .Idle)
+    assert !updater_idle_for_apply(UpdaterIdleGates { asr_idle: asr_idle_for_swap(false, false, false, 7, 0) }, .Idle)
+    assert !updater_idle_for_apply(UpdaterIdleGates { asr_idle: asr_idle_for_swap(false, false, false, 0, 9) }, .Idle)
+
+    // Paste, cleanup, auto-submit, clipboard restore, and file-drop queue.
+    assert !updater_idle_for_apply(UpdaterIdleGates { pending_paste: true }, .Idle)
+    assert !updater_idle_for_apply(UpdaterIdleGates { pending_paste_queued: true }, .Idle)
+    assert !updater_idle_for_apply(UpdaterIdleGates { pending_cleanup: true }, .Idle)
+    assert !updater_idle_for_apply(UpdaterIdleGates { auto_submit: true }, .Idle)
+    assert !updater_idle_for_apply(UpdaterIdleGates { paste_restore: true }, .Idle)
+    assert !updater_idle_for_apply(UpdaterIdleGates { drop_busy: true }, .Idle)
+
+    // Every non-idle MeetingMenuState variant.
+    assert !updater_idle_for_apply(idle, .Starting { stopping: false })
+    assert !updater_idle_for_apply(idle, .Starting { stopping: true })
+    assert !updater_idle_for_apply(idle, .Recording { id: "m1", title: "Sync", started_at_ms: 0, app: .None, warning: .None, stopping: false })
+    assert !updater_idle_for_apply(idle, .Recording { id: "m1", title: "Sync", started_at_ms: 0, app: .None, warning: .None, stopping: true })
+    assert !updater_idle_for_apply(idle, .Transcribing { id: .None })
+    assert !updater_idle_for_apply(idle, .Transcribing { id: .Some("m1") })
+
+    // Every non-idle AnnotPhase variant.
+    assert !updater_idle_for_apply(UpdaterIdleGates { annot_phase: .Recording }, .Idle)
+    assert !updater_idle_for_apply(UpdaterIdleGates { annot_phase: .Finalizing }, .Idle)
+    assert !updater_idle_for_apply(UpdaterIdleGates { annot_phase: .Transcribing }, .Idle)
+    assert !updater_idle_for_apply(UpdaterIdleGates { annot_phase: .Saving }, .Idle)
+    assert !updater_idle_for_apply(UpdaterIdleGates { annot_phase: .Cancelling }, .Idle)
+
+    // Every non-idle CapturePhase variant (including picking and countdown).
+    assert !updater_idle_for_apply(UpdaterIdleGates { capture_phase: .Picking }, .Idle)
+    assert !updater_idle_for_apply(UpdaterIdleGates { capture_phase: .Countdown { due_ms: 1_000, mode: .Area, target_id: 0 } }, .Idle)
+    assert !updater_idle_for_apply(UpdaterIdleGates { capture_phase: .Starting }, .Idle)
+    assert !updater_idle_for_apply(UpdaterIdleGates { capture_phase: .Recording }, .Idle)
+    assert !updater_idle_for_apply(UpdaterIdleGates { capture_phase: .Paused }, .Idle)
+    assert !updater_idle_for_apply(UpdaterIdleGates { capture_phase: .Stopping }, .Idle)
+}
+
+test "meeting_other_asr_busy defers on dictation, retranscribe, drop, and annotation" {
+    assert !meeting_other_asr_busy(false, false, 0, 0)
+    assert meeting_other_asr_busy(true, false, 0, 0)
+    assert meeting_other_asr_busy(false, true, 0, 0)
+    assert meeting_other_asr_busy(false, false, 7, 0)
+    assert meeting_other_asr_busy(false, false, 0, 9)
+    assert meeting_other_asr_busy(false, false, 7, 9)
+}
