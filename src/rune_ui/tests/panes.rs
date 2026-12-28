@@ -2099,6 +2099,38 @@ fn meetings_tags_back_to_back_edits_build_on_each_other() {
     assert_eq!(asked(&rt).len(), 4);
 }
 
+/// Done keeps a typed tag, completed as Return completes it, and closes;
+/// with nothing new typed it only closes.
+#[test]
+fn meetings_tags_done_keeps_the_typed_tag() {
+    let tags = |list: &[&str]| list.iter().map(|tag| tag.to_string()).collect::<Vec<_>>();
+    for (draft, saved) in [
+        ("daily", Some("daily")),
+        ("Des", Some("Design")),
+        ("  ", None),
+        ("kickoff", None),
+    ] {
+        let mut rt = runtime("meetings", true, PANE_SIZE);
+        rt.state.settings.labs.meeting_tags = true;
+        refresh(&mut rt);
+        tap(&mut rt, "meeting-edit-tags");
+        rt.state.meetings.tag_draft = TextEdit::new(draft);
+        refresh(&mut rt);
+        tap(&mut rt, "meeting-tags-done");
+        assert!(rt.state.meetings.tagging.is_none(), "{draft:?}");
+        let expected: Vec<PlatformRequest> = saved
+            .map(|tag| {
+                PlatformRequest::Meeting(MeetingRequest::SetTags {
+                    id: "preview-notes".into(),
+                    tags: tags(&["Anomaly Arcade", "Kickoff", tag]),
+                })
+            })
+            .into_iter()
+            .collect();
+        assert_eq!(asked(&rt), expected, "{draft:?}");
+    }
+}
+
 /// Off, the pane draws no tags and ignores a saved filter.
 #[test]
 fn meetings_tags_stay_hidden_while_the_lab_is_off() {
