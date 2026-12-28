@@ -5,7 +5,7 @@ use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use scrawl_capture::sketch::smooth_ink_points;
 
-use super::style::{Shape, Style, TextStyle};
+use super::style::{Shape, Style};
 
 pub(crate) use super::image_layer::ImageMark;
 
@@ -86,6 +86,8 @@ pub(crate) struct Ink {
     pub(crate) style: Style,
     pub(crate) text: String,
     pub(crate) comment: String,
+    /// Optional soft-wrap column width for `Tool::Text`, in shot pixels.
+    pub(crate) max_width: Option<f32>,
 }
 
 /// Default line widths in points: a shot's pixels per point scales them, so
@@ -127,6 +129,7 @@ impl Ink {
             style,
             text: String::new(),
             comment: String::new(),
+            max_width: None,
         }
     }
 
@@ -142,24 +145,13 @@ impl Ink {
             return [0.0; 4];
         }
         if self.tool == Tool::Text {
-            let [x, y] = self.points[0];
-            let face = super::text::font(self.style, scale);
-            let (width, _) = rune::text::measure(&self.text, &[], face, None);
-            let mut bounds = [x, y, x + width, y + face.line_height];
-            if self.style.text.backed() && !self.text.is_empty() {
-                let px = face.size
-                    * if self.style.text == TextStyle::Pill {
-                        0.56
-                    } else {
-                        0.32
-                    };
-                let py = face.size * 0.15;
-                bounds[0] -= px;
-                bounds[2] += px;
-                bounds[1] -= py;
-                bounds[3] += py;
-            }
-            return bounds;
+            return super::text::bounds(
+                self.points[0],
+                &self.text,
+                self.style,
+                self.max_width,
+                scale,
+            );
         }
         if self.tool == Tool::Pen {
             let mut x0 = f32::INFINITY;
@@ -719,6 +711,7 @@ pub(crate) fn crop(rgba: &[u8], width: u32, rect: [u32; 4]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::style::TextStyle;
     use super::*;
 
     fn ink(tool: Tool, points: &[[f32; 2]], style: Style) -> Ink {

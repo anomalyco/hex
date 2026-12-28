@@ -243,7 +243,12 @@ impl Editor {
     /// active drawing tool, matching the reference editor.
     pub(super) fn set_style(&mut self, style: Style) {
         if self.typing.is_some() {
+            let reflow =
+                self.writing.style.size != style.size || self.writing.style.text != style.text;
             self.writing.style = style;
+            if reflow {
+                self.clamp_typing();
+            }
             return;
         }
         if let Some(index) = self.selected_index() {
@@ -255,9 +260,14 @@ impl Editor {
                 return;
             }
             let ink_tool = ink.tool;
+            let reflow = ink_tool == Tool::Text
+                && (ink.style.size != style.size || ink.style.text != style.text);
             let before = self.snapshot();
             if let Some(Mark::Ink(ink)) = self.marks.get_mut(index) {
                 ink.style = style;
+            }
+            if reflow {
+                self.clamp_text_mark(index);
             }
             if ink_tool == self.tool {
                 self.model.set_default(ink_tool, style);

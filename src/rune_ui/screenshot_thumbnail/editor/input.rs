@@ -14,6 +14,7 @@ use super::Editor;
 use super::image_layer::Snapshot;
 use super::marks::{self, CropHandle, Ink, Mark, Rect, Tool};
 use super::stack::{self, Hit};
+use super::text::{self, TextWidthDrag};
 
 /// How near a selected shape's corner, in points, a press grabs its handle.
 const HANDLE_REACH_PT: f32 = 10.0;
@@ -52,6 +53,8 @@ pub(crate) enum Gesture {
         before: Snapshot,
         shift: bool,
     },
+    /// Resizing a selected or active-draft text mark's wrap width by a side handle.
+    TextWidth(TextWidthDrag),
     /// Dragging out a new crop rectangle.
     Crop { start: [f32; 2], pointer: [f32; 2] },
     /// Dragging one of the v11 crop frame's eight handles or its interior.
@@ -164,7 +167,9 @@ impl Editor {
                 *shift = mods.shift;
                 changed
             }
-            Gesture::Pen | Gesture::Move { .. } | Gesture::Crop { .. } => false,
+            Gesture::Pen | Gesture::Move { .. } | Gesture::TextWidth(_) | Gesture::Crop { .. } => {
+                false
+            }
         };
         if changed {
             self.apply_gesture(&gesture);
@@ -186,6 +191,7 @@ impl Editor {
                         ink.points = original;
                     }
                 }
+                Gesture::TextWidth(drag) => self.cancel_text_width(drag),
                 Gesture::CropFrame { original, .. } => {
                     self.crop = original;
                 }
@@ -209,6 +215,10 @@ impl Editor {
         }
         if v11 && self.tool == Tool::Crop {
             self.crop_press(at, scale);
+            return;
+        }
+        if v11 && let Some((index, side)) = self.text_width_handle(at, scale, self.layout().fit) {
+            self.begin_text_width(index, side, at, scale);
             return;
         }
         if v11 && let Some(handle) = self.resize_handle(at, scale) {
@@ -305,6 +315,7 @@ impl Editor {
             | Gesture::Resize { pointer, .. }
             | Gesture::Crop { pointer, .. }
             | Gesture::CropFrame { pointer, .. } => *pointer = at,
+            Gesture::TextWidth(drag) => drag.pointer = at,
             Gesture::Pen => {}
         }
         if !matches!(gesture, Gesture::Pen) {
@@ -397,6 +408,7 @@ impl Editor {
                     self.push_undo(before);
                 }
             }
+            Gesture::TextWidth(drag) => self.finish_text_width(drag, at),
         }
     }
 
@@ -551,6 +563,7 @@ impl Editor {
                 shift,
                 ..
             } => self.sync_resize(*index, *fixed, original, *pointer, *shift),
+            Gesture::TextWidth(drag) => self.sync_text_width(drag, drag.pointer[0] - drag.start[0]),
             Gesture::Crop { start, pointer } => {
                 self.cropping = Some((*start, *pointer));
             }
@@ -626,15 +639,33 @@ impl Editor {
         original: &[[f32; 2]],
     ) {
         let dx = pointer[0] - start[0];
-
         let dy = pointer[1] - start[1];
+        let scale = self.shot.as_ref().map_or(1.0, |shot| shot.scale);
+        let (mut mx, mut my) = (dx, dy);
+        if self.v11()
+            && self.shot.is_some()
+            && (dx != 0.0 || dy != 0.0)
+            && let Some(&first) = original.first()
+            && let Some(Mark::Ink(ink)) = self.marks.get(index)
+            && ink.tool == Tool::Text
+        {
+            let clamped = text::clamp_move(
+                [first[0] + dx, first[1] + dy],
+                &ink.text,
+                ink.style,
+                ink.max_width,
+                self.viewport(),
+                scale,
+            );
+            mx = clamped[0] - first[0];
+            my = clamped[1] - first[1];
+        }
         if let Some(Mark::Ink(ink)) = self.marks.get_mut(index) {
             ink.points = original
                 .iter()
-                .map(|point| [point[0] + dx, point[1] + dy])
+                .map(|point| [point[0] + mx, point[1] + my])
                 .collect();
         }
-        let scale = self.shot.as_ref().map_or(1.0, |shot| shot.scale);
         if dx.hypot(dy) > DOUBLE_CLICK_SLOP_PT * scale.max(0.01) {
             self.select_click = None;
         }
