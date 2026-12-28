@@ -57,6 +57,48 @@ impl Shape {
     }
 }
 
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ArrowKind {
+    #[default]
+    Straight,
+    Curved,
+    Elbow,
+}
+
+impl ArrowKind {
+    pub(crate) const ALL: [Self; 3] = [Self::Straight, Self::Curved, Self::Elbow];
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Straight => "Straight",
+            Self::Curved => "Curved",
+            Self::Elbow => "Elbow",
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ArrowCap {
+    #[default]
+    None,
+    Chevron,
+    Triangle,
+    Dot,
+}
+
+impl ArrowCap {
+    pub(crate) const ALL: [Self; 4] = [Self::None, Self::Chevron, Self::Triangle, Self::Dot];
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::None => "None",
+            Self::Chevron => "Chevron",
+            Self::Triangle => "Triangle",
+            Self::Dot => "Dot",
+        }
+    }
+}
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum TextStyle {
     Standard,
@@ -128,6 +170,9 @@ pub(crate) struct Style {
     pub(crate) redaction: Redaction,
     pub(crate) strength: u8,
     pub(crate) filled: bool,
+    pub(crate) arrow_kind: ArrowKind,
+    pub(crate) arrow_start: ArrowCap,
+    pub(crate) arrow_end: ArrowCap,
 }
 
 impl Default for Style {
@@ -142,6 +187,9 @@ impl Default for Style {
             redaction: Redaction::Black,
             strength: 40,
             filled: false,
+            arrow_kind: ArrowKind::Straight,
+            arrow_start: ArrowCap::None,
+            arrow_end: ArrowCap::Chevron,
         }
     }
 }
@@ -198,6 +246,9 @@ mod tests {
         assert_eq!(ink.redaction, Redaction::Black);
         assert_eq!(ink.strength, 40);
         assert!(!ink.filled);
+        assert_eq!(ink.arrow_kind, ArrowKind::Straight);
+        assert_eq!(ink.arrow_start, ArrowCap::None);
+        assert_eq!(ink.arrow_end, ArrowCap::Chevron);
         assert!(!Style::legacy(super::super::marks::Tool::Box).filled);
         assert_eq!(Some(Style::highlight().color), parse_hex("#ffdc00"));
         assert_eq!(Style::highlight().opacity, 40);

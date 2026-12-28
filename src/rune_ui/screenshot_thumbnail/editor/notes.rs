@@ -429,7 +429,12 @@ fn pin(p: Paint, l: &Layout, i: usize, ink: &Ink, [x, y]: [f32; 2]) -> El {
                     return;
                 }
                 d.data = 1.0;
-                s.draw_tool(Phase::Down, origin);
+                if s.tool == Tool::Select {
+                    // Move the whole arrow instead of grabbing its start handle.
+                    s.begin_mark_move(i, origin);
+                } else {
+                    s.draw_tool(Phase::Down, origin);
+                }
             }
             s.update_modifiers(tx.mods());
             let [left, top, width, height] = s.viewport();
