@@ -1,102 +1,20 @@
 // Blood Hex custom Metal optics:
-//   - QUAD_SIRI_CAUSTIC (6): voice optics. vtype 0..2 = crossing prism waves (legacy lab),
-//     3 = Whisper Optical Horizon (slender dispersed ribbon), 4 = Liquid Mercury (monochrome thread),
-//     5..7 = clear lab ribbon, harmonic pair and focal iris.
-//   - QUAD_INSET_GLASS  (7): Liquid Glass rim. shadow.z = material (0 legacy single sheen,
-//     1 Tahoe Fresnel, 2 Thick Crystal Bevel, 3 Whisper Obsidian, 4 Iridescent Prism Rim,
-//     5..7 obsidian variants, 8/9/11/12 Unified Orb -> Capsule optics),
-//     shadow.w = voice, border.x = phase, border.z = optical zoom (widths scale with the pill).
+//   - QUAD_SIRI_CAUSTIC (6): unused legacy lab kind; discarded so it never falls through to a rect.
+//   - QUAD_INSET_GLASS  (7): Liquid Glass rim and orb optics.
+//       shadow = (alpha, strength, material, voice)
+//       border = (phase, pulse, zoom, dock_t)
+//       fill   = (reveal, cancel_hover, lock_hover + flash^2, tilt) hover control light
+//       second_ink.rgb = rim ink (linear RGB)
+//     Active materials in src/: 5 (GLASS_OBSIDIAN_CLEAN), 27 (Pearl), 46..50 (Split, Prism,
+//     Garnet, Sanguine, Flare), and 60 (GLASS_ACTIONS). Also keeps 0 (single sheen),
+//     glass_look 1..7/10/13/14, and orb_wrap_optics 26..31, matching shaders/hex_hud.wgsl and
+//     shaders/hex_hud.hlsl.
 //   - glyph_vs / glyph_fs  : continuous-field convex loupe for Live Words. One displacement field in
 //     capsule space bends whole words like one sheet of glass (no per-glyph scaling, no doubling).
 constant uint QUAD_SIRI_CAUSTIC = 6u;
 constant uint QUAD_INSET_GLASS  = 7u;
 
 static inline float bell(float x) { return exp(-x * x); }
-
-// 9-slice spectral quadrature (deep crimson -> amber -> gold -> emerald -> cyan -> cobalt -> violet).
-// Balanced integrated weights sum to pure neutral white where all wavelengths converge at the crossing.
-constant float3 spectral[9] = {
-    float3(.54, .005, .001), float3(.72, .085, .002), float3(.64, .32, .005),
-    float3(.42, .52, .025),  float3(.14, .58, .20),   float3(.01, .56, .52),
-    float3(.00, .28, .76),   float3(.02, .08, .68),   float3(.12, .01, .46)
-};
-
-static inline float3 prism_crossing_waves(float2 uv, float4 wave, float dispersion, float pixel) {
-    // STRICT INTEGER phase harmonics (1*p, 2*p) so wrapping phase mod 2*pi is 100% seamless (ZERO jumps!).
-    float p = wave.x;
-    float voice = saturate(wave.y);
-    float pulse = saturate(wave.z);
-    float vtype = wave.w; // 0=Siri Weaving Prism Pill, 1=Siri Droplet Orb, 2=Silk Horizon Filament
-
-    float x = uv.x;
-    bool is_orb = (vtype > 0.5 && vtype < 1.5);
-    bool is_fil = (vtype > 1.5);
-
-    // Gentle optical droplet curvature across the lens equator (matches real iOS 27 Siri curvature).
-    float bowl = (is_orb ? 0.12 : 0.065) * x * x;
-    float y_mid = (is_orb ? 0.04 : 0.01) + bowl;
-
-    // Smooth focal drift across the middle (exact integer multiples of p!).
-    float xc = (0.15 + 0.10 * voice) * sin(p) + 0.045 * cos(2.0 * p);
-    float dx = x - xc;
-
-    // Two silky, shallow-angled organic waves weaving gently over & under each other in the middle.
-    float env_x = bell((is_orb ? 1.48 : 1.56) * x);
-    float tilt = (0.055 + 0.095 * voice) * cos(p);
-    float amp_a = (is_fil ? 0.022 : 0.030) + (is_fil ? 0.065 : 0.095) * voice + 0.025 * pulse;
-    float amp_b = (is_fil ? 0.020 : 0.028) + (is_fil ? 0.060 : 0.088) * voice + 0.022 * pulse;
-
-    float ya = y_mid + env_x * (
-        tilt * dx
-        + amp_a * sin(3.0 * x - 2.0 * p)
-        + (0.010 + 0.028 * voice) * sin(5.2 * x + p)
-    );
-    float yb = y_mid + env_x * (
-        -tilt * dx * 0.85
-        + amp_b * sin(2.7 * x + p + 1.05)
-        + (0.010 + 0.024 * voice) * cos(4.8 * x - 2.0 * p)
-    );
-
-    float sep = abs(ya - yb);
-    float cross_w = 0.095 + 0.105 * voice;
-    float cross = bell(sep / cross_w) * bell(1.65 * dx) * env_x;
-
-    float disp_base = is_fil ? 0.042 : 0.068;
-    float disp_gain = is_fil ? 0.095 : 0.135;
-    float spread = (disp_base + disp_gain * voice + 0.032 * pulse) * dispersion * (0.45 + 0.85 * cross) * env_x;
-
-    float sigma_base = is_fil ? 0.028 : (is_orb ? 0.056 : 0.044);
-    float sigma = max(sigma_base + (is_fil ? 0.018 : 0.030) * voice, 1.05 * pixel);
-
-    float3 light = 0.0;
-    for (int i = 0; i < 9; ++i) {
-        float lam = float(i - 4) * 0.25;
-        float x_shift = lam * (0.055 + 0.070 * voice) * (0.40 + 0.60 * cross);
-        float w_env = bell(1.65 * (dx + x_shift));
-
-        float da = (uv.y - ya - lam * spread) / sigma;
-        float db = (uv.y - yb - lam * spread * 0.55) / (sigma * 1.15);
-
-        float ra = w_env * (bell(da) + 0.26 * bell(da * 0.42));
-        float rb = w_env * (bell(db) + 0.22 * bell(db * 0.45));
-
-        float overlap = sqrt(max(0.0, ra * rb)) * (0.45 + 0.90 * voice + 0.25 * pulse);
-        light += spectral[i] * (0.58 * ra + 0.42 * rb + overlap);
-    }
-
-    float gain = 0.58 + 0.82 * voice + 0.22 * pulse;
-    light *= gain * env_x;
-
-    float y_avg = 0.5 * (ya + yb);
-    float focal_sig = (is_fil ? 0.032 : 0.046) + 0.048 * voice;
-    float focal = cross * bell((uv.y - y_avg) / focal_sig);
-    light += float3(1.0, 0.988, 1.0) * focal * (0.36 + 0.72 * voice + 0.24 * pulse);
-
-    float lower_glow = bell(1.75 * dx) * bell((uv.y - (y_avg + 0.14)) / (0.20 + 0.10 * voice));
-    light += float3(0.65, 0.78, 1.0) * lower_glow * (0.035 + 0.095 * voice) * env_x;
-
-    return light;
-}
 
 // ---------------------------------------------------------------------------------------------
 // Liquid Glass rim materials
@@ -127,7 +45,7 @@ static inline GlassLook glass_look(int m) {
     if (m == 6) return { 0.24, 0.58, 0.085, 3.4, 0.00, 0.0, 0.00, 0.00, 0.00, 0.52, 0.160, 0.00 };
     // 7 = Bottom-Weighted Specular (zero meniscus, whisper top so NSGlassEffectView's top rim shines alone + lower bounce)
     if (m == 7) return { 0.30, 0.60, 0.060, 3.4, 0.00, 0.0, 0.00, 0.00, 0.00, 0.54, 0.006, 0.045 };
-    // 10, 13, 14 = plain Smoked Whisper Obsidian rim (8, 9, 11, 12 use orb_capsule_optics below)
+    // 10, 13, 14 = plain Smoked Whisper Obsidian rim
     if (m >= 8 && m <= 14) return { 0.24, 0.56, 0.048, 3.0, 0.00, 0.0, 0.00, 0.00, 0.00, 0.54, 0.006, 0.00 };
     return             { 0.76, 0.85, 0.28, 6.0, 0.00, 0.0, 0.08, 0.32, 0.00, 0.48, 0.008, 0.035 };
 }
@@ -147,14 +65,8 @@ static inline float rim_profile(float depth, float c, float w) {
     return bell((depth - c) / max(w, 1e-3));
 }
 
-static inline float4 orb_capsule_optics(float2 p, float2 half_sz, float depth, float aa, int mat,
-                                        float voice, float pulse, float phase, float dock_t, float zoom);
-static inline float4 orb_directions_optics(float2 p, float2 half_sz, float depth, float aa, int mat,
-                                           float voice, float pulse, float phase, float dock_t, float zoom);
 static inline float4 orb_wrap_optics(float2 p, float2 half_sz, float depth, float aa, int mat,
                                      float voice, float pulse, float phase, float dock_t, float zoom, float4 action);
-static inline float4 classic_glow_bar_optics(float2 p, float2 half_sz, float depth, float aa, int mat,
-                                             float voice, float pulse, float zoom);
 // Both shoulders reflect one light. Evaluate each in its own cap coordinates,
 // so there is no seam at the center of a short pill. The caller supplies its
 // actual rim profile; the highlight cannot draw a second rim or a button face.
@@ -186,17 +98,8 @@ static inline float3 control_light(float2 q, float h, float depth, float band, f
 // shoulder dispersion and a dark outer contact hairline so the edge stays sculpted on light windows.
 static inline float4 liquid_glass_rim(float2 p, float2 half_sz, float signed_depth, float aa, int mat,
                                       float voice, float pulse, float phase, float dock_t, float zoom, float4 action) {
-    if (mat == 8 || mat == 9 || mat == 11 || mat == 12) {
-        return orb_capsule_optics(p, half_sz, signed_depth, aa, mat, voice, pulse, phase, dock_t, zoom);
-    }
-    if (mat >= 20 && mat <= 25) {
-        return orb_directions_optics(p, half_sz, signed_depth, aa, mat, voice, pulse, phase, dock_t, zoom);
-    }
     if ((mat >= 26 && mat <= 31) || (mat >= 46 && mat <= 50)) {
         return orb_wrap_optics(p, half_sz, signed_depth, aa, mat, voice, pulse, phase, dock_t, zoom, action);
-    }
-    if (mat == 44 || mat == 45) {
-        return classic_glow_bar_optics(p, half_sz, signed_depth, aa, mat, voice, pulse, zoom);
     }
     float depth = max(0.0, signed_depth);
     GlassLook g = glass_look(mat);
@@ -287,131 +190,6 @@ static inline float4 liquid_glass_rim(float2 p, float2 half_sz, float signed_dep
     return float4(rgb, alpha);
 }
 
-// ---------------------------------------------------------------------------------------------
-// Tasteful voice optics (integer phase harmonics only: seamless when phase wraps mod 2*pi)
-// ---------------------------------------------------------------------------------------------
-static inline float whisper_y(float x, float p, float voice, float pulse) {
-    float env = bell(1.30 * x);
-    float amp = 0.040 + 0.240 * voice + 0.045 * pulse;
-    return 0.07 + 0.05 * x * x + env * (
-        amp * sin(2.4 * x - p)
-        + 0.38 * amp * sin(4.6 * x + 2.0 * p + 0.7)
-        + 0.012 * sin(1.3 * x + p));
-}
-
-static inline float3 whisper_horizon(float2 uv, float p, float voice, float pulse, float px) {
-    float x = uv.x;
-    float env = bell(1.30 * x);
-    float yr = whisper_y(x, p, voice, pulse);
-    float slope = (whisper_y(x + 0.01, p, voice, pulse) - whisper_y(x - 0.01, p, voice, pulse)) * 50.0;
-    float focus = 1.0 / (1.0 + 1.6 * abs(slope)); // refracted light concentrates on flat stretches
-    float sig = max(0.030 + 0.016 * voice, 0.85 * px);
-    float spread = 0.050 + 0.060 * voice + 0.015 * pulse;
-    float dy = uv.y - yr;
-
-    float3 gold = float3(1.00, 0.72, 0.36);
-    float3 pearl = float3(1.00, 0.97, 0.93);
-    float3 ice = float3(0.74, 0.87, 1.00);
-    float3 sapph = float3(0.30, 0.50, 1.00);
-    float3 light = gold * 0.55 * bell((dy + spread) / sig)
-                 + pearl * 0.90 * bell(dy / (0.85 * sig))
-                 + ice * 0.55 * bell((dy - 0.55 * spread) / sig)
-                 + sapph * 0.45 * bell((dy - spread) / (1.15 * sig));
-    light += pearl * 0.10 * bell(dy / (5.0 * sig));
-
-    float breathe = 0.46 + 0.06 * sin(p) + 0.62 * voice + 0.12 * pulse;
-    light *= breathe * (0.55 + 0.45 * focus) * pow(env, 1.4);
-
-    // Faint counter-ribbon and a cool caustic pool in the crystal belly.
-    float y2 = 0.07 + 0.05 * x * x + env * (0.55 * (0.026 + 0.12 * voice) * sin(2.0 * x + p + 2.1));
-    light += ice * 0.16 * breathe * bell((uv.y - y2) / (1.6 * sig)) * pow(env, 2.0);
-    light += ice * (0.020 + 0.050 * voice) * bell(1.5 * x) * bell((uv.y - 0.58) / 0.24);
-    return light;
-}
-
-static inline float mercury_y(float x, float p, float voice, float pulse) {
-    float env = bell(1.25 * x);
-    float amp = 0.035 + 0.220 * voice + 0.040 * pulse;
-    return 0.04 + env * (amp * sin(3.0 * x - p)
-        + 0.45 * amp * sin(5.6 * x + 2.0 * p + 1.3)
-        + 0.010 * sin(1.7 * x - p));
-}
-
-static inline float3 liquid_mercury(float2 uv, float p, float voice, float pulse, float px) {
-    float x = uv.x;
-    float env = bell(1.25 * x);
-    float yr = mercury_y(x, p, voice, pulse);
-    float slope = (mercury_y(x + 0.01, p, voice, pulse) - mercury_y(x - 0.01, p, voice, pulse)) * 50.0;
-    float th = (0.125 + 0.055 * voice) * (0.30 + 0.70 * env) + px;
-    float s = (uv.y - yr) / th;
-    float cov = 1.0 - smoothstep(0.80, 1.0 + px / th, abs(s));
-    // Cylindrical liquid thread: specular streak tilts with the local slope, soft bottom rim bounce.
-    float sh = clamp(-0.42 - 0.55 * slope, -0.85, 0.25);
-    float spec = bell((s - sh) / 0.36) * (0.55 + 0.45 * voice + 0.10 * pulse);
-    float rim = bell((s - 0.74) / 0.18) * (0.18 + 0.14 * voice);
-    float body = 0.20 * sqrt(saturate(1.0 - s * s));
-    float3 silver = float3(0.90, 0.92, 0.96);
-    float3 graphite = float3(0.40, 0.42, 0.46);
-    float3 light = (silver * spec + silver * rim + graphite * body) * cov;
-    light += silver * 0.07 * bell((uv.y - yr) / (3.2 * th)) * (0.4 + 0.6 * voice);
-    // Dim, blurred meniscus reflection of the thread in the lower glass.
-    float yref = 0.50 - 0.35 * (yr - 0.04);
-    light += silver * 0.05 * bell((uv.y - yref) / (1.8 * th)) * (0.3 + 0.7 * voice);
-    float breathe = 0.55 + 0.06 * sin(p) + 0.45 * voice;
-    return light * breathe * pow(env, 1.2);
-}
-
-// ---------------------------------------------------------------------------------------------
-// Unified Liquid Glass Orb -> Expanding Live Words Capsule (materials 8, 9, 11, 12)
-// ---------------------------------------------------------------------------------------------
-// Periodic von Mises lobe on a hue angle (seamless where the angle wraps).
-static inline float hue_lobe(float th, float c, float k) { return exp(k * (cos(th - c) - 1.0)); }
-
-// Velvety 9-slice spectral ribbon in orb radii (y down). One calm bowed filament whose
-// dispersion opens with the voice; the caller fades it inside the glass thickness.
-static inline float3 spectral_ribbon(float2 q, float p, float vs, float syl, float px) {
-    float x = q.x;
-    float env = bell(1.22 * x);
-    float amp = 0.040 + 0.150 * vs + 0.060 * syl;
-    float y0 = -0.02 + 0.11 * x * x
-             + env * (amp * sin(2.2 * x - p) + 0.32 * amp * sin(4.0 * x + 2.0 * p + 0.7));
-    float sg = max(0.068 + 0.022 * vs, 1.1 * px);
-    float spread = 0.045 + 0.075 * vs + 0.050 * syl;
-    float3 light = 0.0;
-    for (int i = 0; i < 9; ++i) {
-        float lam = float(i - 4) * 0.25;
-        light += spectral[i] * bell((q.y - y0 - lam * spread) / sg);
-    }
-    light *= 0.36;
-    light += float3(1.0, 0.985, 0.97) * 0.42 * bell((q.y - y0) / (0.42 * sg));
-    light += float3(0.70, 0.80, 1.0) * 0.05 * bell((q.y - y0) / (3.4 * sg));
-    return light * env * (0.40 + 0.05 * sin(p) + 0.58 * vs + 0.30 * syl);
-}
-
-// Siri edge palette on a hue angle: pearl apex, amber -> rose over the top, cyan -> violet below.
-static inline float3 siri_rim_color(float th) {
-    float3 c = float3(1.00, 0.98, 0.96) * hue_lobe(th, 0.0, 2.6)
-             + float3(1.00, 0.66, 0.30) * hue_lobe(th, -1.05, 3.0)
-             + float3(1.00, 0.40, 0.56) * hue_lobe(th, -2.10, 2.4)
-             + float3(0.30, 0.84, 1.00) * hue_lobe(th, 1.05, 3.0)
-             + float3(0.52, 0.42, 1.00) * hue_lobe(th, 2.10, 2.4);
-    return c / max(1e-3, 0.35 + 0.65 * max(c.r, max(c.g, c.b)));
-}
-
-// Crisp horizon filament for the orb (whisper_y path, no halo / counter-ribbon / belly haze):
-// warm gold above, pearl core, ice and sapphire below, splitting wider as the voice lifts it.
-static inline float3 horizon_filament(float2 q, float p, float vs, float syl, float px) {
-    float env = bell(1.30 * q.x);
-    float dy = q.y - whisper_y(q.x, p, vs, syl);
-    float sg = max(0.034 + 0.012 * vs, 0.9 * px);
-    float split = 0.040 + 0.065 * vs + 0.030 * syl;
-    float3 light = float3(1.00, 0.72, 0.36) * 0.55 * bell((dy + split) / sg)
-                 + float3(1.00, 0.97, 0.93) * 0.95 * bell(dy / (0.80 * sg))
-                 + float3(0.74, 0.87, 1.00) * 0.45 * bell((dy - 0.55 * split) / sg)
-                 + float3(0.30, 0.50, 1.00) * 0.50 * bell((dy - split) / (1.1 * sg));
-    return light * pow(env, 1.4) * (0.42 + 0.05 * sin(p) + 0.62 * vs + 0.22 * syl);
-}
-
 // Walk the stadium clockwise in radii from three o'clock. Only the source moves on this
 // chart. The velocities match at each tangent and at ±P/2 (both give the left apex).
 static inline float2 orb_emitter(float s, float h, float perimeter) {
@@ -421,217 +199,11 @@ static inline float2 orb_emitter(float s, float h, float perimeter) {
     return float2(h - flat + cos(angle), copysign(sin(angle), d));
 }
 
-// Two scattering lengths for the same source. Squared Euclidean distance stays regular
-// even at the source itself, the centre of the orb and along the entire capsule spine.
-static inline float2 orb_scatter(float2 p, float2 emitter, float lip, float body) {
-    float2 delta = p - emitter;
-    return exp(-dot(delta, delta) / float2(lip * lip, body * body));
-}
-
-static inline float4 orb_capsule_optics(float2 p, float2 half_sz, float depth, float aa, int mat,
-                                        float voice, float pulse, float phase, float dock_t, float zoom) {
-    const float pi = 3.141592654;
-    float z = clamp(zoom, 0.5, 4.0);
-    float radius = max(min(half_sz.x, half_sz.y), 1.0);
-    float2 q = p / radius;
-    float h = max(0.0, half_sz.x / radius - 1.0);
-    float perimeter = 2.0 * pi + 4.0 * h;
-    float dock = saturate(dock_t);
-    float syl = saturate(pulse);
-    float v = smoothstep(0.03, 0.92, voice);
-    float energy = 0.56 * v + 0.44 * syl;
-    bool warm = mat == 9 || mat == 12;
-    bool rich = mat == 11 || mat == 12;
-    float fit = mat == 11 ? 0.84 : (mat == 12 ? 1.14 : 1.0);
-
-    // Keep local radians near the landing so a collapsing flat can't tow the head
-    // backwards. The two limits at nine o'clock differ by exactly one perimeter.
-    float a = phase - (2.0 * pi) * round(phase / (2.0 * pi));
-    float s = a + copysign(2.0 * h * smoothstep(1.25, pi, abs(a)), a);
-
-    // Five overlapping Gaussians form one asymmetric, C-infinity spatial kernel.
-    // The trailing shoulders spread into matched pairs as the head comes to rest.
-    float span = fit * (0.46 + 0.16 * v + 0.24 * syl);
-    float step_r = mix(0.52 + 0.13 * energy, span, dock);
-    float core = mix(0.37 + 0.11 * energy, 1.12 * span, dock);
-    float near_w = mix(0.56 + 0.14 * energy, 1.17 * span, dock);
-    float far_w = mix(0.74 + 0.16 * energy, 1.17 * span, dock);
-    float reach = mix((rich ? 0.83 : 0.68) + 0.19 * energy, fit * (0.46 + 0.18 * energy), dock);
-    float2 head = orb_scatter(q, orb_emitter(s, h, perimeter), core, reach);
-    float2 shoulder = orb_scatter(q, orb_emitter(s - step_r, h, perimeter), near_w, reach)
-                    + dock * orb_scatter(q, orb_emitter(s + step_r, h, perimeter), near_w, reach);
-    float2 wing = orb_scatter(q, orb_emitter(s - 2.0 * step_r, h, perimeter), far_w, reach)
-                + dock * orb_scatter(q, orb_emitter(s + 2.0 * step_r, h, perimeter), far_w, reach);
-    float2 front = mix(0.79, 0.57, dock) * head;
-    float2 tail = (0.39 + 0.045 * dock * syl) * shoulder + (0.17 + 0.055 * dock * syl) * wing;
-
-    // A single lip shared by the key and the voice light, with a wider inward bevel.
-    float width = mix(1.0, fit, dock) * z;
-    float lip = rim_profile(depth, 0.76 * z, (0.46 + 0.11 * syl) * width + 0.65 * aa);
-    float bevel = rim_profile(depth, 1.42 * width, (1.05 + 0.32 * syl) * width + aa);
-    float2 key_delta = q + float2(h + 0.707107, 0.707107);
-    float key = exp(-1.24 * dot(key_delta, key_delta));
-    float spec = (0.036 + 0.235 * key) * lip + 0.028 * key * bevel;
-    float wall = (0.78 * lip + 0.41 * bevel) * (0.38 + 0.59 * v + 0.65 * syl);
-    float body = (0.045 + 0.16 * v + 0.15 * syl) * mix(rich ? 1.18 : 0.94, 0.75 * fit, dock);
-    float hot = dot(front, float2(wall, body));
-    float cool = dot(tail, float2(wall, body));
-    float3 pearl = warm ? float3(1.0, 0.956, 0.845) : float3(1.0, 0.996, 0.99);
-    float3 ice = warm ? float3(0.43, 0.91, 0.95) : float3(0.79, 0.90, 1.0);
-    float3 rgb = float3(0.97, 0.98, 1.0) * spec + pearl * hot + ice * cool;
-
-    // Roll off the shared radiant power without clipping or a hue-dependent knee.
-    float power = spec + hot + cool;
-    // Taper radiance across the actual subpixel boundary. Clamping outside depth to
-    // zero leaves a bright shelf on partially covered pixels as the orb breathes.
-    float gain = smoothstep(-aa, 1.55 * aa, depth) * rsqrt(1.0 + power * power);
-    float hair = 0.54 * (1.0 - smoothstep(0.0, 0.42 * z + aa, depth));
-    float opacity = power * gain;
-    return float4(rgb * gain, opacity + hair * (1.0 - opacity));
-}
-
-// ---------------------------------------------------------------------------------------------
-// Direction Gallery (materials 20..25): six Orb -> right-rim studies between v6 and v7.
-//   20 d1 Pure Pearl thin-rim comet        21 d2 whisper halo + orbiting glint
-//   22 d3 stealth orb -> voice-lit arc     23 d4 breathing core -> right rim
-//   24 d5 lower crystal horizon            25 d6 Ivory & Sea-Glass thin-rim comet
-// Lights live in the 0-3 pt glass edge (d4's breath is the one interior light and it leaves
-// before the first word). Every field is a Euclidean or even function, so there is no atan2
-// cut on the midline, and voice + syllable gains start near zero so silence stays calm.
-// ---------------------------------------------------------------------------------------------
 static inline float dir_lobe(float2 q, float2 e, float w) {
     float2 d = q - e;
     return exp(-dot(d, d) / (w * w));
 }
 
-// The right cap's own unit circle (centre (h, 0) in radii). On the orb it is the wall itself;
-// once the glass opens, the far half of the path sinks deep inside the capsule, so an orbiting
-// light only ever reaches the right cap and about one radius of either flat.
-static inline float2 dir_emitter(float a, float h) { return float2(h + cos(a), sin(a)); }
-
-// Five-lobe C-infinity comet: head plus two trailing shoulders; the leading pair grows in with
-// `dock` so the resting light is symmetric about the right apex. x = head, y = tail.
-// As the glass opens (`far` -> 1) lobes on the left half of the path dim smoothly, so the light
-// visibly blooms from the right instead of crossing over the first word.
-static inline float dir_side(float a, float far) { return mix(1.0, smoothstep(-0.85, 0.35, cos(a)), far); }
-
-static inline float2 dir_comet(float2 q, float h, float a, float dock, float far, float st, float w0, float w1, float w2) {
-    float head = dir_side(a, far) * dir_lobe(q, dir_emitter(a, h), w0);
-    float sh = dir_side(a - st, far) * dir_lobe(q, dir_emitter(a - st, h), w1)
-             + dock * dir_side(a + st, far) * dir_lobe(q, dir_emitter(a + st, h), w1);
-    float wing = dir_side(a - 2.0 * st, far) * dir_lobe(q, dir_emitter(a - 2.0 * st, h), w2)
-               + dock * dir_side(a + 2.0 * st, far) * dir_lobe(q, dir_emitter(a + 2.0 * st, h), w2);
-    return float2(mix(0.82, 0.60, dock) * head, 0.40 * sh + 0.18 * wing);
-}
-
-// Unsigned wall arc length from three o'clock in radii (v7's gather coordinate). Only read
-// through an even bell, so the |y| fold at the right apex stays smooth.
-static inline float dir_wall_arc(float2 q, float h, float depth_r) {
-    float axis = clamp(q.x, -h, h);
-    float dx = q.x - axis;
-    float left = min(dx, 0.0);
-    float angle = atan2(length(float2(q.y, 0.12 * left * left)), dx);
-    return h - axis + angle + depth_r * sin(angle) * cos(angle);
-}
-
-static inline float4 orb_directions_optics(float2 p, float2 half_sz, float depth, float aa, int mat,
-                                           float voice, float pulse, float phase, float dock_t, float zoom) {
-    float z = clamp(zoom, 0.5, 4.0);
-    float radius = max(min(half_sz.x, half_sz.y), 1.0);
-    float2 q = p / radius;
-    float fh = max(half_sz.x - radius, 0.0);
-    float h = fh / radius;
-    float open = smoothstep(0.0, 26.0 * z, fh);
-    float dock = saturate(dock_t);
-    float v = smoothstep(0.03, 0.92, voice);
-    float syl = saturate(pulse);
-    float e = 0.56 * v + 0.44 * syl;
-    float far = smoothstep(0.0, 10.0 * z, fh);
-    int d = mat - 20;
-
-    // Shared glass: one quiet top-left catchlight on the lip and a 0-3 pt light band.
-    float lip = rim_profile(depth, 0.74 * z, (0.44 + 0.10 * syl) * z + 0.65 * aa);
-    float bevel = rim_profile(depth, 1.40 * z, (0.92 + 0.26 * syl) * z + aa);
-    float window = 1.0 - smoothstep(2.1 * z, 3.0 * z, depth);
-    float band = (0.80 * lip + 0.42 * bevel) * window;
-    float2 key_delta = q + float2(h + 0.707107, 0.707107);
-    float key = exp(-1.24 * dot(key_delta, key_delta));
-    float spec = (0.034 + 0.215 * key) * lip;
-
-    float hot = 0.0;
-    float cool = 0.0;
-    if (d == 0 || d == 5) {
-        // Thin rim comet: calm drift in silence, brighter and faster with the voice, then a
-        // symmetric syllable-pulsing right-rim bloom once it docks.
-        float span = 0.42 + 0.14 * v + 0.26 * syl;
-        float st = mix(0.50 + 0.12 * e, span, dock);
-        float w0 = mix(0.34 + 0.10 * e, 1.10 * span, dock);
-        float w1 = mix(0.50 + 0.12 * e, 1.15 * span, dock);
-        float w2 = mix(0.66 + 0.14 * e, 1.15 * span, dock);
-        float2 c = dir_comet(q, h, phase, dock, far, st, w0, w1, w2);
-        float amp = mix(0.14 + 0.62 * v + 0.60 * syl, 0.14 + 0.62 * v + 1.15 * syl, dock);
-        hot = c.x * band * amp;
-        cool = c.y * band * amp;
-    } else if (d == 1) {
-        // Whisper halo (faint, even, breathing) plus one silky glint; the halo gathers to the right.
-        float s = dir_wall_arc(q, h, depth / radius);
-        float gather = bell(s * open / (0.70 + 0.12 * v + 0.20 * syl));
-        float halo = mix(0.035 + 0.065 * v + 0.05 * syl, 0.14 + 0.50 * v + 1.05 * syl, open) * gather;
-        float glint = dir_side(phase, far) * dir_lobe(q, dir_emitter(phase, h), 0.24 + 0.06 * e)
-                    * (0.32 + 0.55 * v + 0.45 * syl) * (1.0 - 0.7 * dock);
-        float thin = (0.95 * lip + 0.25 * bevel) * window;
-        hot = band * glint + 0.45 * thin * halo;
-        cool = 0.20 * band * glint + 0.62 * thin * halo;
-    } else if (d == 2) {
-        // Stealth: nothing but the catchlight until the voice ignites an arc whose length,
-        // brightness and speed follow vocal energy; docked it is pure syllable flashes.
-        float ignite = smoothstep(0.04, 0.40, 0.75 * v + 0.55 * syl);
-        float span = 0.40 + 0.12 * v + 0.24 * syl;
-        float st = mix(0.22 + 0.50 * e, span, dock);
-        float w = mix(0.26 + 0.08 * e, 1.10 * span, dock);
-        float2 c = dir_comet(q, h, phase, dock, far, st, w, 1.15 * w, 1.30 * w);
-        float crisp = (1.0 * lip + 0.25 * bevel) * window;
-        float amp = mix(ignite * (0.30 + 0.70 * v + 0.60 * syl), 0.02 + 0.30 * v * syl + 1.25 * syl, dock);
-        hot = c.x * crisp * amp;
-        cool = c.y * crisp * amp;
-    } else if (d == 3) {
-        // One soft Gaussian breath inside the orb; it narrows, fades and hands over to a thin
-        // right-rim glow as the glass opens (no edge light at all on the orb).
-        float leave = smoothstep(0.0, 12.0 * z, fh);
-        float2 dq = q - float2(h + 0.35 * leave, 0.0);
-        float sig = (0.26 + 0.05 * v + 0.07 * syl) * (1.0 - 0.45 * leave);
-        float fade = (1.0 - leave) * (1.0 - leave);
-        float breath = exp(-dot(dq, dq) / (sig * sig)) * (0.018 + 0.075 * v + 0.095 * syl) * fade;
-        float s = dir_wall_arc(q, h, depth / radius);
-        float rim = band * bell(s / (0.62 + 0.12 * v + 0.22 * syl)) * open * (0.12 + 0.48 * v + 0.95 * syl);
-        hot = 0.45 * breath + 0.55 * rim;
-        cool = 0.55 * breath + 0.45 * rim;
-    } else {
-        // Lower crystal horizon: a tapered crescent resting on the bottom curve, rocking with the
-        // voice, that slides up the bottom-right curve onto the right rim as the glass opens.
-        float2 rel = q - float2(h, 0.0);
-        float slide = smoothstep(0.0, 1.0, max(dock, open));
-        float rock = (0.10 + 0.22 * v + 0.10 * syl) * sin(phase) * (1.0 - slide);
-        float th = mix(1.570796 + rock, 0.0, slide);
-        float cosang = dot(rel, float2(cos(th), sin(th))) * rsqrt(dot(rel, rel) + 0.04);
-        float ang = exp(mix(2.0, 3.2, slide) * (cosang - 1.0));
-        float cres = rim_profile(depth, (0.70 + 0.95 * ang) * z, (0.42 + 0.85 * ang + 0.15 * syl) * z + 0.65 * aa)
-                   * (1.0 - smoothstep(3.0 * z, 3.8 * z, depth)) * ang;
-        float amp = mix(0.10 + 0.48 * v + 0.42 * syl, 0.12 + 0.46 * v + 0.95 * syl, slide);
-        hot = cres * amp * ang;
-        cool = cres * amp * (0.55 + 0.45 * (1.0 - ang));
-    }
-
-    bool warm = d == 5;
-    float3 pearl = warm ? float3(1.0, 0.956, 0.845) : float3(1.0, 0.996, 0.99);
-    float3 ice = warm ? float3(0.43, 0.91, 0.95) : float3(0.76, 0.89, 1.0);
-    float3 rgb = float3(0.97, 0.98, 1.0) * spec + pearl * hot + ice * cool;
-    float power = spec + hot + cool;
-    float gain = smoothstep(-aa, 1.55 * aa, depth) * rsqrt(1.0 + power * power);
-    float hair = 0.54 * (1.0 - smoothstep(0.0, 0.42 * z + aa, depth));
-    float opacity = power * gain;
-    return float4(rgb * gain, opacity + hair * (1.0 - opacity));
-}
 // ---------------------------------------------------------------------------------------------
 // Perimeter-Wrap Rim Comet + Non-Rolling Voice Inner Glow (materials 26..31):
 //   - Razor-clean 0-3 pt glass-bevel comet speeds up with speech, whips smoothly around the
@@ -824,143 +396,13 @@ static inline float4 orb_wrap_optics(float2 p, float2 half_sz, float depth, floa
     return float4(rgb * gain, opacity + hair * (1.0 - opacity));
 }
 
-// ---------------------------------------------------------------------------------------------
-// Classic Hex Real-Microphone Glow Bar reborn in Smoked Whisper Obsidian Liquid Glass:
-//   Faithful to classic Hex's slim capsule + full-width luminous center beam + peak-expanding glow!
-//   44: Pure Pearl & Glacier Ice Liquid Glass Glow Bar
-//   45: Classic Hex Ruby-White Liquid Glass Glow Bar
-// ---------------------------------------------------------------------------------------------
-static inline float4 classic_glow_bar_optics(float2 p, float2 half_sz, float depth, float aa, int mat,
-                                             float voice, float pulse, float zoom) {
-    float z = clamp(zoom, 0.5, 4.0);
-    float2 q = p / z;
-    float2 hsz = half_sz / z;
-    float R = max(min(hsz.x, hsz.y), 1.0);
-    float v = smoothstep(0.02, 0.92, voice);
-    float pk = saturate(pulse);
-    float act = 0.16 + 0.84 * saturate(0.62 * v + 0.48 * pk);
-    bool is_ruby = (mat == 45);
-
-    // Classic Hex rounded-capsule central microphone beam + peak-driven horizontal expansion:
-    float span = max(hsz.x - 10.5, 6.0);
-    float2 bp = q - float2(0.0, 0.0);
-    // 1. Broad inner aura around the horizontal beam
-    float d_aura = max(length(max(abs(bp) - float2(span, 1.3), 0.0)) - 1.3, 0.0);
-    float aura = exp2(-(d_aura * d_aura) / 5.5) * act;
-    // 2. Razor-clean full-width luminous white/pearl core beam down the center
-    float d_core = max(length(max(abs(bp) - float2(span - 1.0, 0.55), 0.0)) - 0.55, 0.0);
-    float core = exp2(-(d_core * d_core) / (1.05 + 0.35 * pk)) * (0.34 + 0.66 * act);
-    // 3. Peak-driven expanding horizontal glow (classic Hex peak_half_width = span * min(peak + 0.45, 1.0))
-    float pk_w = span * min(0.40 + 0.65 * saturate(0.50 * v + 0.65 * pk), 1.0);
-    float d_pk = max(length(max(abs(bp) - float2(pk_w, 1.8), 0.0)) - 1.8, 0.0);
-    float pk_glow = exp2(-(d_pk * d_pk) / 14.0) * smoothstep(0.03, 0.25, v + pk) * (0.45 + 0.55 * pk);
-
-    // Sculpted Liquid Glass outer lip & quiet top-left catchlight + subtle voice-coupled inner edge:
-    float lip = rim_profile(depth, 0.70 * z, 0.44 * z + 0.65 * aa);
-    float bevel = rim_profile(depth, 1.35 * z, 0.90 * z + aa);
-    float window = 1.0 - smoothstep(2.05 * z, 3.0 * z, depth);
-    float band = (0.85 * lip + 0.35 * bevel) * window;
-
-    float2 nq = p / max(min(half_sz.x, half_sz.y), 1.0);
-    float fh = max(half_sz.x - min(half_sz.x, half_sz.y), 0.0) / max(min(half_sz.x, half_sz.y), 1.0);
-    float2 key_delta = nq + float2(fh + 0.707107, 0.707107);
-    float key = exp(-1.24 * dot(key_delta, key_delta));
-    float spec = (0.038 + 0.22 * key) * lip;
-    float edge_voice = band * (0.08 + 0.26 * v + 0.22 * pk);
-
-    float in_mask = smoothstep(0.6 * z, 2.2 * z, depth);
-    float3 accent = is_ruby ? float3(1.00, 0.24, 0.26) : float3(0.76, 0.90, 1.00);
-    float3 core_c = is_ruby ? float3(1.00, 0.97, 0.96) : float3(1.00, 0.996, 0.99);
-
-    float3 rgb = float3(0.97, 0.98, 1.0) * spec
-               + accent * (edge_voice + (0.58 * aura + 0.62 * pk_glow) * in_mask)
-               + core_c * (0.88 * core * in_mask);
-
-    float power = spec + edge_voice + (0.58 * aura + 0.62 * pk_glow + 0.88 * core) * in_mask;
-    float knee = power / 0.92;
-    float gain = smoothstep(-aa, 1.55 * aa, depth) * rsqrt(1.0 + knee * knee);
-    float hair = 0.54 * (1.0 - smoothstep(0.0, 0.42 * z + aa, depth));
-    float opacity = power * gain;
-    return float4(rgb * gain, opacity + hair * (1.0 - opacity));
-}
-
-// Signed thread distance is measured in pill half-heights. A narrow
-// undercut keeps the caustic readable even over a bright wallpaper tile.
-static inline float4 clear_thread(float dy, float width, float split, float power, float polarity) {
-    float core = bell(dy / width);
-    float warm = bell((dy - polarity * split) / (width * 1.34));
-    float cold = bell((dy + polarity * split) / (width * 1.34));
-    float halo = bell(dy / (.072 + split));
-    float3 light = float3(1., .95, .86) * core * .82
-                 + float3(1., .35, .036) * warm * .65
-                 + float3(.03, .30, 1.) * cold * .95
-                 + float3(.12, .14, .21) * halo * .29;
-    float alpha = .89 * halo + .48 * max(core, max(warm,cold));
-    return float4(light, alpha) * power;
-}
-
-static inline float4 clear_prism(float2 uv, float4 wave, float px) {
-    float p = wave.x, v = wave.y, hit = wave.z;
-    float x = uv.x, y = uv.y;
-    float env = 1.0 - smoothstep(.12, .86, abs(x));
-    float strength = (.64 + .07 * sin(p) + .38 * v + .14 * hit) * env;
-    float w = max(px * 1.24, .015 + .009 * v);
-    float4 result;
-    if (wave.w < 5.5) {
-        // A pinned fundamental with travelling second and third partials.
-        float a = 6.9*x, b = 13.8*x - 3.*p, c = 20.7*x + 2.*p;
-        float k = .49 * sin(2.*p + .6);
-        float shift = k * sin(a) + .28 * sin(b) + .11 * cos(c);
-        float slope = k*cos(a) + .56*cos(b) - .33*sin(c);
-        float path = env * (.013 * sin(a-p) + (.85*v+.13*hit) * shift);
-        float bend = smoothstep(.16, .78, abs(slope)) * v;
-        result = clear_thread((y-path) * rsqrt(1. + 2.2*slope*slope*v*v*env*env),
-                              w, .073*bend, strength, 1.);
-    } else if (wave.w < 6.5) {
-        // Common travel plus an antisymmetric mode: the two threads meet
-        // organically at moving zero crossings, never as straight sticks.
-        float mid = env * (.017 + .15*v) * sin(5.*x - p);
-        float gap = env * (.009 + .49*v + .085*hit) *
-                    (.82*sin(8.4*x + 2.*p) + .22*cos(13.2*x - 3.*p));
-        float node = bell(gap / .072) * v;
-        float split = .018*v + .054*node;
-        float4 a = clear_thread(y-mid-gap, w, split, strength, 1.);
-        float4 b = clear_thread(y-mid+gap, w, split, strength, -1.);
-        result = a * float4(.94,.81,.67,.91) + b * float4(.50,.71,1.,.86);
-        result.rgb += node * env * bell((y-mid) / .041) * float3(.29,.37,.48);
-    } else {
-        // A single tilted lenticular iris. Two polished arcs focus to a
-        // sharp pearl at rest and open into a hollow spectral aperture.
-        float tilt = v * (.28*sin(2.*p + .9) + .10*cos(p));
-        float2 z = float2(x*2.94, y);
-        float2 lens = float2(z.x + tilt*z.y, z.y - tilt*z.x);
-        float rx = .38 + .79*v + .19*hit;
-        float ry = .016 + .19*v + .105*hit;
-        float u = lens.x / rx;
-        float arch = ry * max(0., 1. - u*u);
-        float mask = 1. - smoothstep(.42,1.06,abs(u));
-        mask *= .78 + .22 * sin(3.*u + p) * tanh(20.*lens.y);
-        float4 arc = clear_thread(abs(lens.y) - arch, w * .93, .041*v,
-                                  mask * (.53 + .47*v), 1.);
-        float center = bell(lens.x / (.091 + .12*v)) * bell(lens.y / (.029+.050*v));
-        float glint = bell(lens.x / (.45+.68*v)) * bell(lens.y / w);
-        float3 tint = mix(float3(1.,.43,.08), float3(.11,.44,1.), smoothstep(-.56,.56,u));
-        result = arc * float4(.32 + .87*tint, 1.)
-               + float4(tint * glint * .59 + center * float3(1.,.96,.83), glint + center);
-    }
-    result.rgb = 1. - exp(-1.55 * result.rgb);
-    result.a = saturate(result.a);
-    return result;
-}
 static inline QuadFOut hex_hud(device const QuadInst &q, float2 p, float2 half_sz,
                                 float d, float aa, float coverage, float2 pixel_pos) {
-    if (coverage <= 0.0005) discard_fragment();
+    if (coverage <= 0.0005 || q.kind == QUAD_SIRI_CAUSTIC) discard_fragment();
     float2 uv = p / max(half_sz, float2(0.5));
     float4 params = float4(q.shadow);
     float depth = max(0.0, -d);
-    float lower = smoothstep(-0.32, 0.95, uv.y);
     float side = pow(abs(uv.x), 5.0);
-    float grazing = saturate(0.06 + lower * 0.84 + side * 0.52);
     float outer = bell((depth - 0.34) / max(0.32, aa));
     float3 ink = float3(q.second_ink.rgb);
     float3 rgb;
@@ -971,34 +413,6 @@ static inline QuadFOut hex_hud(device const QuadInst &q, float2 p, float2 half_s
         float band = rim_profile(depth, .72f, .42f + .65f * aa);
         rgb = control_light(p / radius, half_sz.x / radius - 1.f, depth, band, float4(q.fill));
         alpha = max(rgb.r, max(rgb.g, rgb.b));
-    } else if (q.kind == QUAD_SIRI_CAUSTIC && float(q.border.w) > 4.5) {
-        float4 prism = clear_prism(uv, float4(q.border), aa / max(.75, half_sz.y));
-        rgb = prism.rgb;
-        alpha = prism.a;
-    } else if (q.kind == QUAD_SIRI_CAUSTIC && float(q.border.w) > 2.5) {
-        float4 wave = float4(q.border);
-        float voice = saturate(wave.y);
-        float pulse = saturate(wave.z);
-        float px = aa / max(0.75, half_sz.y);
-        float3 light = (wave.w < 3.5) ? whisper_horizon(uv, wave.x, voice, pulse, px)
-                                      : liquid_mercury(uv, wave.x, voice, pulse, px);
-        light = 1.0 - exp(-1.15 * light); // soft shoulder: color survives, nothing blows out
-        // Velvety obsidian dome over a clearer crystal belly.
-        float dome = 1.0 - smoothstep(-0.40, 0.70, uv.y + 0.10 * side);
-        float body = (0.34 + 0.58 * dome) * params.z;
-        float rim = params.y * grazing * (0.42 * outer + 0.055 * exp(-depth * 0.36));
-        rgb = light + ink * rim + float3(0.0004, 0.0005, 0.0009) * body;
-        alpha = saturate(body + rim + 0.6 * max(light.r, max(light.g, light.b)));
-    } else if (q.kind == QUAD_SIRI_CAUSTIC) {
-        float4 wave = float4(q.border);        // Velvety obsidian top dome fading cleanly to crystal-clear lower refraction belly!
-        float dome = 1.0 - smoothstep(-0.20, 0.58, uv.y + 0.14 * side);
-        float3 ray = prism_crossing_waves(uv, wave, params.w, aa / max(0.75, half_sz.y));
-        // ONE single delicate Fresnel glass catchlight along the bottom & curved sides (zero double rim!).
-        float rim = params.y * grazing * (0.42 * outer + 0.055 * exp(-depth * 0.36));
-        float mist = (0.025 + 0.065 * bell(2.0 * uv.x)) * lower * lower;
-        float body = 0.22 + 0.74 * dome * params.z;
-        rgb = ray + ink * (mist + rim) + float3(0.0005, 0.0006, 0.0012) * body;
-        alpha = saturate(body + rim + mist);
     } else if (params.z > 0.5) {
         float4 extra = float4(q.border);
         float4 g = liquid_glass_rim(p, half_sz, -d, aa, int(round(params.z)), params.w, extra.y, extra.x, extra.w, extra.z, float4(q.fill));
