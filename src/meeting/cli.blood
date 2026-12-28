@@ -283,11 +283,6 @@ priv fn mcli_import_hex_meetings(src_root: str, dst_root: str, copy_audio: bool)
     }
     let imported: u64 = 0
     let skipped: u64 = 0
-    let files: Vec<str> = if copy_audio {
-        ["manifest.json", "transcript.ndjson", "transcript.md", "notes.md", "chapters.json", "system.wav", "microphone.wav"]
-    } else {
-        ["manifest.json", "transcript.ndjson", "transcript.md", "notes.md", "chapters.json"]
-    }
     for ent in entries {
         if !mcli_is_safe_dir_name(ent.name) || !(ent.kind is .Dir) { continue }
         let sdir = "${src_root}/${ent.name}"
@@ -323,23 +318,14 @@ priv fn mcli_import_hex_meetings(src_root: str, dst_root: str, copy_audio: bool)
             continue
         }
         let ok = mcli_copy_file_stream("${sdir}/manifest.json", "${tdir}/manifest.json")
-        if ok {
-            ok = match read_meeting_manifest(tdir) {
-                .Ok(manifest) => manifest.schema_version == 1
-                .Err(_) => false
-            }
+        let imported_manifest: Option<MeetingManifest> = if ok {
+            mcli_sanitize_imported_manifest(tdir)
+        } else {
+            .None
         }
-        if ok {
-            for fname in files {
-                if fname == "manifest.json" { continue }
-                let sp = "${sdir}/${fname}"
-                if meeting_file_exists(sp) {
-                    if !mcli_copy_file_stream(sp, "${tdir}/${fname}") {
-                        ok = false
-                        break
-                    }
-                }
-            }
+        ok = match imported_manifest {
+            .Some(manifest) => mcli_copy_imported_files(sdir, tdir, ent.name, manifest, copy_audio)
+            .None => false
         }
         if ok {
             ok = try {
