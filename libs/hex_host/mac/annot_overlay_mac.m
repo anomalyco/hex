@@ -172,7 +172,7 @@ static void annot_push_result_action(uint64_t a) {
     penToggle = (!passthrough && !canvasOnly);
     if (CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState) & kCGEventFlagMaskShift) waitShiftUp = YES;
     if (!canvasOnly) {
-        BOOL morph = old && old->capsulePanel && [old->capsulePanel.screen isEqual:sc];
+        BOOL morph = old && old->capsulePanel && [[old home] isEqual:sc];
         if (morph) [self adoptCapsuleFrom:old];
         else [self buildCapsule];
         capView->mode = AC_REC;
@@ -223,7 +223,7 @@ static void annot_push_result_action(uint64_t a) {
     if (escLocal || escGlobal) return;
     if (capsulePanel.isVisible) {
         NSRect f = capsulePanel.frame;
-        keyPanel = annot_make_panel(NSMakeRect(NSMidX(f), NSMaxY(f) - AC_PAD_TOP - AC_H * 0.5, 1.0, 1.0), 11, @"HexAnnotKeys");
+        keyPanel = annot_make_panel(NSMakeRect(NSMidX(f) + capView->stage.dx.to, NSMaxY(f) - AC_PAD_TOP - AC_H * 0.5, 1.0, 1.0), 11, @"HexAnnotKeys");
         keyPanel.sharingType = NSWindowSharingNone;
         keyPanel.hasShadow = NO;
         keyPanel.ignoresMouseEvents = YES;

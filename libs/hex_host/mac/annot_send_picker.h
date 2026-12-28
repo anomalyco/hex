@@ -280,8 +280,8 @@ typedef struct {
     scrollTop = 0;
     alwaysChecked = NO;
     shiftHeld = NO;
-    tick = hg_at(0.0);
-    wait = AC_WAIT;
+    if (open.x == 0.0) tick = hg_at(0.0);
+    wait = open.x == 0.0 ? AC_WAIT : 0.0; // opened again while it folds up, it turns around at once
     caretOriginSec = CACurrentMediaTime();
     [self refilter];
 }

@@ -73,6 +73,7 @@ static inline CGImageRef ac_raster_app_icon(NSImage *img, CGFloat pt, CGFloat dp
 - (NSInteger)hitLocal:(NSPoint)lp height:(CGFloat)h;
 - (BOOL)handleKeyCode:(unsigned short)code outClose:(BOOL *)outClose outCommit:(BOOL *)outCommit;
 - (CGImageRef)appIconForBundle:(NSString *)bundleId label:(NSString *)label dpp:(CGFloat)dpp;
+- (void)warmIcons:(CGFloat)dpp;
 @end
 
 @implementation HexAnnotAlwaysState
@@ -121,7 +122,7 @@ static inline CGImageRef ac_raster_app_icon(NSImage *img, CGFloat pt, CGFloat dp
         selScope = [self defaultScopeIndex];
         selDest = [self defaultDestIndex];
     }
-    wait = AC_WAIT;
+    wait = open.x == 0.0 ? AC_WAIT : 0.0; // opened again while it folds up, it turns around at once
 }
 - (BOOL)selectionChanged {
     return alwaysState == 2 && (selScope != savedScope || selDest != savedDest);
@@ -230,6 +231,10 @@ static inline CGImageRef ac_raster_app_icon(NSImage *img, CGFloat pt, CGFloat dp
     iconCache[key] = cg ? (__bridge_transfer id)cg : NSNull.null;
     id stored = iconCache[key];
     return stored == NSNull.null ? NULL : (__bridge CGImageRef)stored;
+}
+// Finding and drawing an app's icon can take longer than a frame, so it is done before the list opens on them.
+- (void)warmIcons:(CGFloat)dpp {
+    for (HexAnnotScopeRow *sr in scopes) if (sr->kind == AC_SK_APP) (void)[self appIconForBundle:sr->bundleId label:sr->label dpp:dpp];
 }
 @end
 

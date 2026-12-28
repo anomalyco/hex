@@ -164,7 +164,10 @@ static const uint64_t AC_UNDO_STRETCH_MS = 25000;
     }
     uint64_t seen = MAX(resShownAt, hoverLeftAt), idle = held || now < seen ? 0 : now - seen;
     NSInteger m = cv->mode;
-    if (cv->dropOpen) [cv redrawList];
+    if (cv->dropOpen) { // the caret blinks by the clock, which stands still while no frames run
+        cv->clock = (double)now / 1000.0;
+        [cv redrawList];
+    }
     if (copiedUntil && now >= copiedUntil) {
         copiedUntil = 0;
         cv->copied = NO;
@@ -192,10 +195,24 @@ static const uint64_t AC_UNDO_STRETCH_MS = 25000;
     }
 }
 
-// ---- Panel: one fixed width, so the walls spring without a window resize per frame ----
+// ---- Panel: one size and place that suit every state, so the island moves inside it on its own springs ----
+// The window server and Core Animation move things in frames of their own, so a panel that moves or grows under a
+// morph jolts it. This one does only when the island is dragged, or a list opens where there is no room below.
+static const CGFloat AC_ROOM = 760.0;
+typedef struct { NSRect frame; double x; } AcPlace; // the panel, and how far from its middle the pill rests
+// `tall` is how far the list reaches below the pill, and `open` whether it has to stay on screen.
+static AcPlace annot_place(NSRect area, CGFloat midX, CGFloat topY, CGFloat pillW, CGFloat tall, BOOL open) {
+    CGFloat W = AC_SAVED_MAX_W + 2.0 * AC_PAD_X, half = pillW * 0.5 + 12.0, most = AC_SAVED_MAX_W * 0.5 + 12.0;
+    CGFloat x = MIN(MAX(midX, NSMinX(area) + half), NSMaxX(area) - half);
+    CGFloat mid = NSWidth(area) >= 2.0 * most ? MIN(MAX(midX, NSMinX(area) + most), NSMaxX(area) - most) : NSMidX(area);
+    CGFloat top = MIN(MAX(topY, NSMinY(area) + 8.0 + AC_H + (open ? tall : 0.0)), NSMaxY(area) - 4.0);
+    CGFloat H = AC_PAD_TOP + AC_H + AC_PAD_BOT + ceil(MAX(tall, MIN(AC_ROOM, top - AC_H - NSMinY(area))));
+    NSRect f = NSMakeRect(round(mid - W * 0.5), round(top) + AC_PAD_TOP - H, W, H);
+    return (AcPlace){ f, round(x) - NSMidX(f) };
+}
 - (void)buildCapsule {
     if (capsulePanel) return;
-    NSRect f = NSMakeRect(0, 0, AC_SAVED_MAX_W + 2.0 * AC_PAD_X, AC_H + AC_PAD_TOP + AC_PAD_BOT);
+    NSRect f = NSMakeRect(0, 0, AC_SAVED_MAX_W + 2.0 * AC_PAD_X, AC_H + AC_PAD_TOP + AC_PAD_BOT + AC_ROOM);
     HexAnnotPanel *p = annot_make_panel(f, 12, @"HexAnnotCapsule");
     p.sharingType = NSWindowSharingNone;
     p.hasShadow = NO; // the shell casts its own inside AC_PAD_*
@@ -221,19 +238,26 @@ static const uint64_t AC_UNDO_STRETCH_MS = 25000;
     anchorX = o->anchorX;
     anchorTop = o->anchorTop;
     dropRoom = o->dropRoom;
+    thumbPathCur = o->thumbPathCur;
+    thumbGone = o->thumbGone;
     o->capsulePanel = nil;
     o->capView = nil;
     capView.host = self;
     capView->confirmDiscard = capView->copied = capView->undoHeld = NO;
     capView->undoWindowMs = capView->elapsedMs = 0;
     capView->alwaysState = 0;
+    if (capView->mode != AC_REC) capView->meter = (HgMeter){ 0 }; // what the last recording ended on
     capView->pressed = AC_HIT_NONE;
     [self installPointerMonitors];
 }
-// The screen the capsule is on, or for a panel not placed yet, the one it is about to open on.
+// The screen the pill is on, or for a panel not placed yet, the one it is about to open on.
 - (NSScreen *)home {
     NSScreen *now = capsulePanel.screen;
-    return placed.size.width > 0.0 ? (now ?: screen) : (screen ?: now);
+    if (placed.size.width <= 0.0) return screen ?: now;
+    NSRect f = capsulePanel.frame;
+    NSPoint pill = NSMakePoint(NSMidX(f) + capView->stage.dx.x, NSMaxY(f) - AC_PAD_TOP - capView->stage.dy.x - AC_H * 0.5);
+    for (NSScreen *s in NSScreen.screens) if (NSPointInRect(pill, s.frame)) return s;
+    return now ?: screen;
 }
 - (void)relayoutCapsule:(BOOL)animate {
     HexAnnotCapsuleView *cv = capView;
@@ -248,7 +272,7 @@ static const uint64_t AC_UNDO_STRETCH_MS = 25000;
 }
 // The island rests centred AC_TOP_GAP below the menu bar, or wherever it was dragged, nudged only as far
 // as it and an open list need to stay on screen. When the panel has to move, the island holds still
-// and springs over. The panel grows at once for the list and shrinks after it has closed.
+// and springs over.
 - (void)placePanel:(BOOL)animate {
     HexAnnotCapsuleView *cv = capView;
     HexAnnotPanel *p = capsulePanel;
@@ -260,27 +284,26 @@ static const uint64_t AC_UNDO_STRETCH_MS = 25000;
         anchorX = NSMidX(vf);
         anchorTop = NSMaxY(vf) - AC_TOP_GAP;
     } else if (NSMinX(cur) != NSMinX(placed) || NSMaxY(cur) != NSMaxY(placed)) { // dragged
-        anchorX = NSMidX(cur);
-        anchorTop = NSMaxY(cur) - AC_PAD_TOP;
+        anchorX = NSMidX(cur) + cv->stage.dx.x;
+        anchorTop = NSMaxY(cur) - AC_PAD_TOP - cv->stage.dy.x;
         placed = cur;
         if (NSEvent.pressedMouseButtons & 1) return;
     }
     BOOL sheetOpen = cv->dropOpen || cv->alwaysOpen;
     dropRoom = sheetOpen || cv->stage.h.x > AC_H;
     CGFloat below = dropRoom ? ceil(MAX(cv->stage.h.x, cv->stage.h.to) - AC_H) + 8.0 : 0.0; // 8 for the spring to pass its mark
-    CGFloat half = cv->stage.w.to * 0.5 + 12.0;
-    CGFloat x = MIN(MAX(anchorX, NSMinX(vf) + half), NSMaxX(vf) - half);
-    CGFloat top = MIN(MAX(anchorTop, NSMinY(vf) + 8.0 + AC_H + (sheetOpen ? below : 0.0)), NSMaxY(vf) - 4.0);
-    CGFloat W = AC_SAVED_MAX_W + 2.0 * AC_PAD_X, H = AC_PAD_TOP + AC_H + below + AC_PAD_BOT;
-    NSRect f = NSMakeRect(round(x - W * 0.5), round(top) + AC_PAD_TOP - H, W, H);
+    AcPlace at = annot_place(vf, anchorX, anchorTop, cv->stage.w.to, below, sheetOpen);
     if (first || !animate) {
-        cv->stage.dx = cv->stage.dy = hg_at(0.0);
+        cv->stage.dx = hg_at(at.x);
+        cv->stage.dy = hg_at(0.0);
     } else {
-        cv->stage.dx.x += NSMidX(cur) - NSMidX(f);
-        cv->stage.dy.x += NSMaxY(f) - NSMaxY(cur);
+        cv->stage.dx.x += NSMidX(cur) - NSMidX(at.frame);
+        cv->stage.dy.x += NSMaxY(at.frame) - NSMaxY(cur);
+        cv->stage.dx.to = at.x;
     }
-    if (!NSEqualRects(f, cur)) [p setFrame:f display:p.isVisible];
+    if (!NSEqualRects(at.frame, cur)) [p setFrame:at.frame display:p.isVisible];
     placed = p.frame;
+    [cv sync]; // where it was on screen, in this same frame
     [self syncPointer];
 }
 
@@ -524,16 +547,18 @@ static const uint64_t AC_UNDO_STRETCH_MS = 25000;
 // ---- Result states ----
 - (void)stopRecordingParts {
     if (active) [self endStroke];
+    HexAnnotPanel *ink = canvasPanel;
+    BOOL glows = recActive && !canvasOnly && annot_now_ms() - openedAt < ANNOT_GLOW_MS;
+    BOOL lit = ink.isVisible && (strokes.count > 0 || glows);
+    if (lit) [canvas displayIfNeeded]; // it fades as it is now, so nothing may be left to draw after this
     recActive = ptrArmed = ptrLaser = penToggle = holdDraw = NO;
     [self removeRecordingMonitors];
     canvas.ctrl = nil;
-    HexAnnotPanel *ink = canvasPanel;
-    BOOL inked = ink.isVisible && strokes.count > 0;
     canvasPanel = nil;
     canvas = nil;
     [strokes removeAllObjects];
     void (^close)(void) = ^{ ink.contentView = nil; [ink orderOut:nil]; [ink close]; };
-    if (inked) {
+    if (lit) {
         ink.ignoresMouseEvents = YES;
         [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
             ctx.duration = 0.12;
@@ -545,26 +570,36 @@ static const uint64_t AC_UNDO_STRETCH_MS = 25000;
     if (capView) capView->recLive = NO;
     [self syncPen];
 }
-// The thumbnail is decoded off the main thread; a full contact sheet would stall the morph it lands in.
+// The thumbnail is decoded off the main thread; a full contact sheet would stall the morph it lands in. A state
+// without one keeps the last, in case the state before comes back.
 - (void)loadThumb:(NSString *)path {
     HexAnnotCapsuleView *cv = capView;
-    if ([path isEqualToString:thumbPathCur]) return;
+    BOOL had = cv->thumbSlot, same = [path isEqualToString:thumbPathCur];
+    cv->thumbSlot = path.length > 0 && !(same && thumbGone);
+    if (path.length == 0 || (same && (had || thumbGone))) return;
+    if (!same || !cv->thumb) { // else it stays until the file has been read again
+        cv->thumb = nil;
+        cv->thumbIn = hg_at(0.0);
+    }
     thumbPathCur = [path copy];
-    cv->thumb = nil;
-    cv->thumbIn = hg_at(0.0);
-    cv->thumbSlot = path.length > 0;
-    if (path.length == 0) return;
+    thumbGone = NO;
     __weak HexAnnotController *ws = self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         id img = annot_small_image(path, 240);
         dispatch_async(dispatch_get_main_queue(), ^{
             HexAnnotController *s = ws;
             if (!s || !s->capView || ![s->thumbPathCur isEqualToString:path]) return;
+            s->thumbGone = img == nil;
+            if (!img) {
+                s->capView->thumbSlot = NO;
+                [s relayoutCapsule:YES];
+                return;
+            }
             s->capView->thumb = img;
-            s->capView->thumbSlot = img != nil;
-            s->capView->thumbIn.to = img ? 1.0 : 0.0;
-            if (img) [s runFrames];
-            else [s relayoutCapsule:YES];
+            s->capView->thumbIn.to = 1.0;
+            HexAnnotGroup *g = [s->capView groupShowing:AC_HIT_THUMB];
+            if (g) g->stale = YES;
+            [s runFrames];
         });
     });
 }
@@ -608,6 +643,13 @@ static const uint64_t AC_UNDO_STRETCH_MS = 25000;
     }
     if (cv->dropOpen && (kind != AC_SAVED || cv->picker->all.count == 0)) [self setDropOpen:NO animate:YES];
     if (cv->alwaysOpen && (kind != AC_SENT || cv->alwaysState <= 0 || cv->alwaysPop->scopes.count == 0)) [self setAlwaysOpen:NO animate:YES];
+    if (kind == AC_SENT && cv->alwaysState > 0) { // once the morph into this has landed
+        __weak HexAnnotCapsuleView *view = cv;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            HexAnnotCapsuleView *v = view;
+            if (v && v->mode == AC_SENT && !v->alwaysOpen) [v->alwaysPop warmIcons:v->dpp];
+        });
+    }
     ac_stage_enter(&cv->stage);
     turnAt = now;
     [self relayoutCapsule:!fresh];
