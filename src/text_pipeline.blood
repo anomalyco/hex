@@ -2,7 +2,7 @@
 /// (single source of truth across Blood Hex, `libhex_dsp.dylib`, and Rust `hex-dsp`).
 namespace hex
 
-/// One user-configured word or phrase replacement (case-insensitive ASCII match on word bounds).
+/// One user-configured word or phrase replacement (Unicode simple case-folded match on word bounds).
 priv struct Replacement {
     find: str
     replace: str
@@ -133,20 +133,53 @@ priv fn parse_replacements_setting(raw: str) -> Vec<Replacement> {
     out
 }
 
-// Same conservative word boundary as hex_dsp.text_replace_literal: never split a UTF-8 word.
-priv fn replacement_word_byte(b: u8) -> bool {
-    std.text.is_ascii_alnum(b) || b == '_' || b >= 0x80u8
+// Unicode word boundary: alphanumeric scalars (including CJK/non-ASCII letters) and `_`
+// count as word characters; Unicode punctuation, quotes, and whitespace do not.
+priv fn replacement_word_at(s: str, at: u64) -> bool {
+    let b = s.byte(at)
+    if b < 0x80 { return std.text.is_ascii_alnum(b) || b == '_' }
+    let d = std.text.decode_char_bounded(s, at, s.len())
+    std.text.is_alphanumeric(d.c)
 }
 
-priv fn replacement_matches(input: str, at: u64, find: str, whole: bool) -> bool {
-    if find.len() > input.len() - at { return false }
-    let end = at + find.len()
-    if whole && at > 0 && replacement_word_byte(input.byte(at - 1)) { return false }
-    if whole && end < input.len() && replacement_word_byte(input.byte(end)) { return false }
-    for j in 0..find.len() {
-        if std.text.ascii_lower(input.byte(at + j)) != std.text.ascii_lower(find.byte(j)) { return false }
+priv fn replacement_word_before(s: str, at: u64) -> bool {
+    let prev = s.byte(at - 1)
+    if prev < 0x80 { return std.text.is_ascii_alnum(prev) || prev == '_' }
+    let start = s.floor_char_boundary(at - 1)
+    let d = std.text.decode_char_bounded(s, start, at)
+    std.text.is_alphanumeric(d.c)
+}
+
+/// Decodes the scalar at `at` and returns its Unicode simple case-folded code point plus byte
+/// length (always >= 1). ASCII skips UTF-8 decoding while still matching non-ASCII scalars that
+/// fold into ASCII (such as U+212A `K` -> `k` and U+017F `ſ` -> `s`).
+priv fn folded_scalar_at(s: str, at: u64) -> (u32, u64) {
+    let b = s.byte(at)
+    if b < 0x80 { return (std.text.ascii_lower(b).to_u32(), 1) }
+    let d = std.text.decode_char_bounded(s, at, s.len())
+    let step = if d.len == 0 { 1 } else { d.len }
+    let folded: u32 = std.text.fold_char(d.c)
+    (folded, step)
+}
+
+/// Matches `find` at byte offset `at` in `input` using Unicode simple case folding, returning
+/// the matched end byte offset in `input` (which can differ from `at + find.len()` when folded
+/// scalars have different UTF-8 byte lengths).
+priv fn replacement_match_end(input: str, at: u64, find: str, whole: bool) -> Option<u64> {
+    if find.len() == 0 { return .None }
+    if whole && at > 0 && replacement_word_before(input, at) { return .None }
+    let ip = at
+    let fp: u64 = 0
+    while fp < find.len() {
+        if ip >= input.len() { return .None }
+        let (ic, ilen) = folded_scalar_at(input, ip)
+        let (fc, flen) = folded_scalar_at(find, fp)
+        if ic != fc { return .None }
+        ip += ilen
+        fp += flen
     }
-    true
+    if whole && ip < input.len() && replacement_word_at(input, ip) { return .None }
+    .Some(ip)
 }
 
 /// Leftmost-longest on the original input. Equal lengths favor the first rule;
@@ -159,17 +192,22 @@ priv fn apply_replacements(input: str, rules: [Replacement]) -> str {
     while i < input.len() {
         let best = rules.len()
         let longest: u64 = 0
-        let first = std.text.ascii_lower(input.byte(i))
+        let (first_cp, step) = folded_scalar_at(input, i)
         for ri in 0..rules.len() {
             let r = rules[ri]
-            if r.find.len() <= longest || std.text.ascii_lower(r.find.byte(0)) != first { continue }
-            if replacement_matches(input, i, r.find, r.whole_word) {
-                best = ri
-                longest = r.find.len()
+            if r.find.len() == 0 { continue }
+            let (rule_first, _) = folded_scalar_at(r.find, 0)
+            if rule_first != first_cp { continue }
+            if replacement_match_end(input, i, r.find, r.whole_word) is .Some(end) {
+                let span = end - i
+                if span > longest {
+                    best = ri
+                    longest = span
+                }
             }
         }
         if best == rules.len() {
-            i += std.text.scalar_len(input.byte(i))
+            i += step
             continue
         }
         out.push(input[start..i])
