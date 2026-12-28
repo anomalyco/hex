@@ -419,7 +419,7 @@ priv fn ctl_retranscribe_entry(
     if !app.running || app.quit_requested {
         return .Some("err shutting down\n")
     }
-    if active || asr == 0 || app.retranscribe is .Some {
+    if active || asr == 0 || !live_asr_idle_for_swap(app) {
         return .Some("err busy or model unavailable\n")
     }
     try {

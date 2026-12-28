@@ -178,6 +178,18 @@ priv fn refresh_meetings_ui(mut app: LiveRuntime, now_u: u64) needs { std.sys.Fs
     app.history.dirty = true
 }
 
+/// True when another ASR consumer (dictation, retranscribe, file drop, or annotation) holds
+/// the shared recognizer, so meeting chunk submission must defer without bumping `machine.gen`.
+@budget(max_heap_allocs: 0)
+priv fn meeting_other_asr_busy(
+    dictation_active: bool,
+    retranscribe_active: bool,
+    drop_asr_job_id: u64,
+    annot_asr_job_id: u64,
+) -> bool {
+    !asr_idle_for_swap(dictation_active, retranscribe_active, false, drop_asr_job_id, annot_asr_job_id)
+}
+
 /// Steps live meeting capture/detection/ASR on each `run_live_app` tick.
 priv fn step_live_meeting_for_app(mut app: LiveRuntime, asr: u64, now_ns: u64, mut db: bsqlite.Database)
     needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.StatusHost }
@@ -230,7 +242,7 @@ priv fn step_live_meeting_for_app(mut app: LiveRuntime, asr: u64, now_ns: u64, m
         }
         if !visible || !app.history.meetings.needs_refresh || app.history.dirty { return }
     }
-    let dict_busy = app.machine.is_active() || (app.retranscribe is .Some)
+    let dict_busy = meeting_other_asr_busy(app.machine.is_active(), app.retranscribe is .Some, app.drop.asr_job_id, app.annot.asr_job_id)
     let prev_slug = app.meetings.menu_state.state_slug()
     let prev_offer = app.meetings.active_offer.clone()
     let now_ms = host_epoch_ms().to_u64()

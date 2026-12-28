@@ -64,7 +64,7 @@ priv fn queue_history_decode(mut app: LiveRuntime, row_id: i64, path: str, ctl: 
 {
     let _ = labs_ensure_model_loaded(mut app, now_ns)
     let asr = app.models.active_handle
-    if app.machine.is_active() || app.retranscribe is .Some || asr == 0 { return false }
+    if asr == 0 || !live_asr_idle_for_swap(app) { return false }
     let .Some(clip) = history_load_audio_clip(path) else { return false }
     let pcm = wav_to_16k(move clip)
     let job_id = app.machine.gen + 1

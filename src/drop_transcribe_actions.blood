@@ -404,7 +404,7 @@ priv fn dta_start_prefetch(mut app: LiveRuntime) needs { hex_host.StatusHost, st
 priv fn dta_submit_next_chunk(mut app: LiveRuntime, asr: u64, gate: DropModelGate, now_ns: u64)
     needs { hex_host.AsrHost, std.sys.Fs }
 {
-    if app.machine.is_active() || app.retranscribe is .Some || app.meetings.in_flight is .Some || app.annot.asr_job_id != 0 {
+    if !live_asr_idle_for_swap(app) {
         let _ = drop_apply_wait(mut app.drop, .None)
         return
     }
