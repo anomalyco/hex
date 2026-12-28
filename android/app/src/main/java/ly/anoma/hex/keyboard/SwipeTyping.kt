@@ -145,10 +145,13 @@ internal class SwipeTrail(private val view: View, color: Int, width: Float) {
  * KeyGrid's) and their times. */
 internal class SwipeStroke(val pointer: Int) {
     var xs = DoubleArray(128); var ys = DoubleArray(128); var ts = DoubleArray(128)
+    /** Where each point was drawn, for the trail: [xs] is where the keys read it, which differs only while Labs ›
+     * Keyboard › Split keyboard when unfolded moves the right half ([SplitKeys.joined]). */
+    var drawn = DoubleArray(128)
     var count = 0
-    fun add(x: Double, y: Double, seconds: Double) {
-        if (count == xs.size) { xs = xs.copyOf(count * 2); ys = ys.copyOf(count * 2); ts = ts.copyOf(count * 2) }
-        xs[count] = x; ys[count] = y; ts[count] = seconds; count++
+    fun add(x: Double, y: Double, seconds: Double, drawnX: Double = x) {
+        if (count == xs.size) { xs = xs.copyOf(count * 2); ys = ys.copyOf(count * 2); ts = ts.copyOf(count * 2); drawn = drawn.copyOf(count * 2) }
+        xs[count] = x; ys[count] = y; ts[count] = seconds; drawn[count] = drawnX; count++
     }
     fun travelled() = if (count < 2) 0.0 else hypot(xs[count - 1] - xs[0], ys[count - 1] - ys[0])
     /** Distance in key pitches from the touch-down point to the latest point. */

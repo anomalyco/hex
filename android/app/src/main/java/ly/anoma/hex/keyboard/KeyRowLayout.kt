@@ -11,8 +11,11 @@ import kotlin.math.roundToInt
  * place inside its target. Keys are read left to right by where they start, and a gone key takes no
  * room, so [place] can move a key in place without taking it out of the row (a finger already on
  * another key keeps its press). */
-internal class KeyRowLayout(context: Context, private val cells: Float, private val side: Float,
+internal class KeyRowLayout(context: Context, cells: Float, private val side: Float,
                             private val gap: Float, private val insetTop: Int, private val insetBottom: Int) : ViewGroup(context) {
+    /** The cells across the row: more than its keys' while Labs › Keyboard › Split keyboard when unfolded splits it. */
+    var cells: Float = cells
+        set(value) { if (field != value) { field = value; requestLayout() } }
     private class Span(val start: Float, val width: Float) : LayoutParams(MATCH_PARENT, MATCH_PARENT)
 
     fun add(view: View, start: Float, width: Float) = addView(view, Span(start, width))

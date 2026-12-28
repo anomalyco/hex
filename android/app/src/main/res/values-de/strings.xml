@@ -316,6 +316,8 @@
     <string name="hardware_shortcut_hold_detail">Halte das Tastenkürzel, während du sprichst, und lass los, um den Text einzufügen. Kurz drücken startet weiter das freihändige Diktat</string>
     <string name="hex_key_left">Hex-Taste links</string>
     <string name="hex_key_left_detail">Verschiebt die Hex-Taste, die du zum Sprechen hältst, an das linke Ende der Vorschlagsleiste</string>
+    <string name="split_unfolded">Geteilte Tastatur im aufgeklappten Zustand</string>
+    <string name="split_unfolded_detail">Teilt die Tasten auf einem aufgeklappten Foldable oder Tablet in zwei Hälften an den Seiten, zum Tippen mit beiden Daumen. Zugeklappt ist die Tastatur wieder ganz</string>
     <string name="volume_in_menu">Lautstärke im Hex-Menü</string>
     <string name="volume_in_menu_detail">Fügt dem Hex-Menü „Lautstärke“ hinzu, das die Lautstärkeregler des Telefons öffnet</string>
     <string name="recent_languages_first">Zuletzt verwendete Sprachen zuerst</string>
