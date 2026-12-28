@@ -266,3 +266,125 @@ test "model_language_choices, onboarding cap, and General Settings Language pick
     assert bw > 0.0 && nx + nw + DS_SPACE_2 <= bx + 0.01 && bx + bw + DS_SPACE_2 <= dx + 0.01
     assert dx + dw <= dr.x + dr.w - DS_ROW_PX + 0.01
 }
+
+test "model picker badges: language and Live streaming flags stay truthful and never overlap" {
+    assert model_picker_badge("English", true) == "English · Live"
+    assert model_picker_badge("27 langs", true) == "27 langs · Live"
+    assert model_picker_badge("99 langs", false) == "99 langs"
+    assert model_picker_badge("", true) == "Live"
+    assert model_picker_badge("", false) == ""
+
+    let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.cmd_shift())
+    let st = HistoryUiState.new()
+    st.picker = .Model
+    let lay_def = general_layout(st.width, snap, general_open_target(st))
+    let lay_min = general_layout(660.0, snap, general_open_target(st))
+
+    // Only Parakeet 0.6B (Unified EN) and Nemotron 3.5 ASR stream among the 22 pinned models.
+    let live_count: u64 = 0
+    for slot in 0..MODEL_SPEECH_CATALOG_COUNT {
+        let .Some(m) = core_download_model(slot) else {
+            assert false
+            return
+        }
+        let streams = model_name_streams(m.filename)
+        let expect_live = m.filename == "parakeet-unified-en-0.6b-Q8_0.gguf"
+            || m.filename == "nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf"
+        assert streams == expect_live
+        let badge = model_picker_badge(m.lang_badge, streams)
+        if expect_live {
+            assert badge == "${m.lang_badge} · Live"
+            live_count += 1
+        } else {
+            assert badge == m.lang_badge
+            assert !badge.contains("Live")
+        }
+
+        let detail = "Download · ${m.size_label}"
+        let rd = picker_row_rect(lay_def.model_list, slot)
+        let (nx, nw, bx, bw, dx, dw) = model_picker_download_cols(rd, badge, detail)
+        assert bw > 0.0
+        assert nw >= MODEL_PICKER_MIN_NAME_W
+        assert nx + nw + DS_SPACE_2 <= bx + 0.01
+        assert bx + bw + DS_SPACE_2 <= dx + 0.01
+        assert dx + dw <= rd.x + rd.w - DS_ROW_PX + 0.01
+
+        // At minimum companion width, columns still never overlap and narrow badges hide cleanly.
+        let rm = picker_row_rect(lay_min.model_list, slot)
+        let (mnx, mnw, mbx, mbw, mdx, mdw) = model_picker_download_cols(rm, badge, detail)
+        if mbw > 0.0 {
+            assert mnw >= MODEL_PICKER_MIN_NAME_W
+            assert mnx + mnw + DS_SPACE_2 <= mbx + 0.01
+            assert mbx + mbw + DS_SPACE_2 <= mdx + 0.01
+        } else {
+            assert mnx + mnw + DS_SPACE_2 <= mdx + 0.01
+        }
+        assert mdx + mdw <= rm.x + rm.w - DS_ROW_PX + 0.01
+    }
+    assert live_count == 2
+
+    // Installed rows resolve catalog lang_badge by filename/path and keep custom GGUFs truthful.
+    let nemo = InstalledModel {
+        path: "/m/nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf",
+        filename: "nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf",
+        display_name: "Nemotron 3.5 ASR",
+        size_mb: 716,
+        active: true,
+        supports_streaming: true,
+    }
+    let whisper = InstalledModel {
+        path: "/m/whisper-large-v3-turbo-Q8_0.gguf",
+        filename: "whisper-large-v3-turbo-Q8_0.gguf",
+        display_name: "Whisper large-v3-turbo",
+        size_mb: 845,
+        active: false,
+        supports_streaming: false,
+    }
+    let custom_live = InstalledModel {
+        path: "/m/custom-stream.gguf",
+        filename: "custom-stream.gguf",
+        display_name: "Custom Stream",
+        size_mb: 600,
+        active: false,
+        supports_streaming: true,
+    }
+    let custom_off = InstalledModel {
+        path: "/m/custom-offline.gguf",
+        filename: "custom-offline.gguf",
+        display_name: "Custom Offline",
+        size_mb: 600,
+        active: false,
+        supports_streaming: false,
+    }
+    assert installed_model_picker_badge(nemo) == "27 langs · Live"
+    assert installed_model_picker_badge(whisper) == "99 langs"
+    assert installed_model_picker_badge(custom_live) == "Live"
+    assert installed_model_picker_badge(custom_off) == ""
+
+    for win_w in [st.width, 660.0f32] {
+        let lay = general_layout(win_w, snap, general_open_target(st))
+        let r = picker_row_rect(lay.model_list, 0)
+        let (nx, nw, bx, bw, sx, sw) = model_picker_installed_cols(r, "27 langs · Live", "716 MB")
+        assert bw > 0.0 && sw >= 44.0
+        assert nw >= MODEL_PICKER_MIN_NAME_W
+        assert nx + nw + DS_SPACE_2 <= bx + 0.01
+        assert bx + bw + DS_SPACE_2 <= sx + 0.01
+        assert sx + sw <= r.x + r.w - DS_ROW_PX + 0.01
+    }
+
+    // Very narrow installed row drops the badge before crushing the model name.
+    let narrow = ui.Rect.new(0.0, 0.0, 260.0, DS_PICKER_ROW_H)
+    let (nnx, nnw, _nbx, nbw, nsx, nsw) = model_picker_installed_cols(narrow, "27 langs · Live", "716 MB")
+    assert nbw == 0.0 && nnx + nnw + DS_SPACE_2 <= nsx + 0.01 && nsx + nsw <= narrow.w - DS_ROW_PX + 0.01
+
+    // Rendered picker includes badges for both installed and downloadable rows.
+    st.models = [nemo, whisper]
+    let lay = general_layout(st.width, snap, general_open_target(st))
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+    draw_model_picker_list(mut fb, mut tb, lay.model_list, lay.model_list, st, snap, Pointer {}, Palette.dark())
+    let rendered = std.text.from_utf8(tb) ?? ""
+    assert rendered.contains("27 langs · Live")
+    assert rendered.contains("99 langs")
+    assert rendered.contains("English · Live")
+}

@@ -121,7 +121,7 @@ priv fn sample_history_entries(model_label: str, now_ms: i64) -> Vec<TranscriptE
 }
 
 priv fn sample_model(file: str, size_mb: u64, active_file: str) -> InstalledModel {
-    InstalledModel { path: "/models/${file}", filename: file.clone(), display_name: model_display_name(file), size_mb, active: file == active_file }
+    InstalledModel { path: "/models/${file}", filename: file.clone(), display_name: model_display_name(file), size_mb, active: file == active_file, supports_streaming: model_name_streams(file) }
 }
 
 /// Fills an offscreen companion state with sample models, inputs, rules and transcripts plus the
