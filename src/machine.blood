@@ -407,6 +407,11 @@ pub fn DictationMachine.step_until_transcript(mut m: DictationMachine, ev: Event
                 cmds.push(.SetHud { mode: .Listening, live_text: m.live_text.clone() })
                 return cmds
             }
+            if m.phase is .Recording {
+                // Seamless handoff from a bare-modifier hold to a more-specific Tap chord.
+                if is_tap_mode { m.is_tap_mode = true }
+                return cmds
+            }
             if !(m.phase is .Idle) {
                 return cmds
             }

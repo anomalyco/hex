@@ -23,7 +23,7 @@
 #define HK_KEY_MIC 176u
 #define HK_MOUSE_MIDDLE 2
 #define HK_CAPS_SUPPRESS_NS 250000000uLL
-#define HK_SWALLOW_MAX 8u
+#define HK_SWALLOW_MAX 12u
 
 typedef struct {
     uint64_t kind;
@@ -300,15 +300,15 @@ static bool hk_bare_mod_matches(uint64_t mods, uint64_t spec) {
     return true;
 }
 
-// Matches is_bare_hotkey_keycode / key_reports_function_flag in src/hotkey.blood (F1..F20 + Mic 176).
+// Matches is_bare_hotkey_keycode / key_reports_function_flag in src/hotkey.blood (F1..F20, Mic 176, Home/PageUp/End/PageDown).
 static bool hk_is_bare_hotkey_kc(uint64_t kc) {
     return kc == 122u || kc == 120u || kc == 99u || kc == 118u || kc == 96u || kc == 97u || kc == 98u
         || kc == 100u || kc == 101u || kc == 109u || kc == 103u || kc == 111u || kc == 105u || kc == 107u
-        || kc == 113u || kc == 106u || kc == 64u || kc == 79u || kc == 80u || kc == 90u || kc == HK_KEY_MIC;
+        || kc == 113u || kc == 106u || kc == 64u || kc == 79u || kc == 80u || kc == 90u || kc == HK_KEY_MIC
+        || kc == 115u || kc == 116u || kc == 119u || kc == 121u;
 }
 static bool hk_key_reports_fn(uint64_t kc) {
-    return hk_is_bare_hotkey_kc(kc) || (kc >= 123u && kc <= 126u)
-        || kc == 114u || kc == 115u || kc == 116u || kc == 117u || kc == 119u || kc == 121u;
+    return hk_is_bare_hotkey_kc(kc) || (kc >= 123u && kc <= 126u) || kc == 114u || kc == 117u;
 }
 // Packed swallow-chord slot: bit 31 = valid, bits 32..39 = keycode (0..255), bits 0..28 = bare_mod_spec.
 static bool hk_chord_matches(uint64_t kc, uint64_t mods, uint64_t slot) {
@@ -694,11 +694,11 @@ uint64_t hex_mac_hotkey_set_wake_filter(
     return 1;
 }
 
-uint64_t hex_mac_hotkey_set_swallow_chords(uint64_t handle, uint64_t c0, uint64_t c1,
-    uint64_t c2, uint64_t c3, uint64_t c4, uint64_t c5, uint64_t c6, uint64_t c7) {
+uint64_t hex_mac_hotkey_set_swallow_chords(uint64_t handle, uint64_t c0, uint64_t c1, uint64_t c2, uint64_t c3, uint64_t c4,
+    uint64_t c5, uint64_t c6, uint64_t c7, uint64_t c8, uint64_t c9, uint64_t c10, uint64_t c11) {
     HexHotkey *h = (HexHotkey *)(uintptr_t)handle;
     if (!h) return 0;
-    uint64_t vals[HK_SWALLOW_MAX] = { c0, c1, c2, c3, c4, c5, c6, c7 };
+    uint64_t vals[HK_SWALLOW_MAX] = { c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11 };
     for (size_t i = 0; i < HK_SWALLOW_MAX; i++) atomic_store_explicit(&h->swallow_chords[i], vals[i], memory_order_release);
     return 1;
 }

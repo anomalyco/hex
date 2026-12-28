@@ -6,7 +6,7 @@ namespace hex
 priv fn w1_ms(n: u64) -> u64 { n * NS_PER_MS }
 
 test "hotkey parser rejects non-ASCII at preset, mode and key boundaries" {
-    for bad in ["⌘⇧", "⌘⇧⌥", "custom:⌘⇧", "custom:hold:ctrl+ab⌘", "custom:tap:Key999999999999999999999", "custom:A", "custom:Space", "custom:Key115", "custom:Key117"] {
+    for bad in ["⌘⇧", "⌘⇧⌥", "custom:⌘⇧", "custom:hold:ctrl+ab⌘", "custom:tap:Key999999999999999999999", "custom:A", "custom:Space", "custom:Key114", "custom:Key117"] {
         assert HotkeyBinding.from_preset(bad) is .None
     }
     assert HotkeyBinding.from_preset("custom:2x:ctrl+Key255") == .Some(HotkeyBinding { ctrl: .Any, key_code: .Some(255), mode: .DoubleTap })

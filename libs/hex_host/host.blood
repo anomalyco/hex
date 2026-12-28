@@ -108,7 +108,7 @@ pub extern service HotkeyHost {
     fn set_active(handle: u64, active: u64) -> u64 = "hex_mac_hotkey_set_active"
     fn set_aux_triggers(handle: u64, caps_on: u64, middle_on: u64) -> u64 = "hex_mac_hotkey_set_aux_triggers"
     fn set_wake_filter(handle: u64, wake_all: u64, mod_lo: u64, mod_hi: u64, plain_lo: u64, plain_hi: u64, bare_mods: u64) -> u64 = "hex_mac_hotkey_set_wake_filter"
-    fn set_swallow_chords(handle: u64, c0: u64, c1: u64, c2: u64, c3: u64, c4: u64, c5: u64, c6: u64, c7: u64) -> u64 = "hex_mac_hotkey_set_swallow_chords"
+    fn set_swallow_chords(handle: u64, c0: u64, c1: u64, c2: u64, c3: u64, c4: u64, c5: u64, c6: u64, c7: u64, c8: u64, c9: u64, c10: u64, c11: u64) -> u64 = "hex_mac_hotkey_set_swallow_chords"
     fn reset_caps_lock(handle: u64) -> u64 = "hex_mac_hotkey_reset_caps_lock"
     fn post_chord_breaker(mod_bits: u64) -> u64 = "hex_mac_hotkey_post_chord_breaker"
     fn poll(handle: u64, mut out_words: [u64]) -> u64 = "hex_mac_hotkey_poll"

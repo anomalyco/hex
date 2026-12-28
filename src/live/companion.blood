@@ -112,6 +112,7 @@ priv fn companion_snap(hs: LiveHudState, ls: LiveSettings, asr: u64, now_ns: u64
     SettingsSnap {
         scope: hs.scope_style,
         hotkey: ls.binding,
+        extra_hotkeys: ls.extra_hotkeys.bindings(),
         anchor: normalize_anchor_for_os(hs.anchor_pref),
         preview_active: now_ns < hs.preview_until_ns,
         perms: ls.perms,

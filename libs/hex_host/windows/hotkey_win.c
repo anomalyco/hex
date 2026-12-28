@@ -12,7 +12,7 @@
 #define HK_WND_CLASS        L"BloodHexHotkeyHostWnd"
 
 enum {
-    HK_RING_CAP = 256u, HK_RING_MASK = 255u, HK_MAX_INSTANCES = 4u, HK_SWALLOW_MAX = 8u,
+    HK_RING_CAP = 256u, HK_RING_MASK = 255u, HK_MAX_INSTANCES = 4u, HK_SWALLOW_MAX = 12u,
     HK_KEY_SPACE = 49, HK_KEY_ESCAPE = 53,
     HK_VK_MASK = 0xE8u, // Unassigned VK (never 0x44, which is 'D' on Win32).
     HK_PTR_DRAG_DIST_SQ = 64, HK_TIMER_WATCHDOG = 1u, HK_TIMER_REARM_DELAY = 2u,
@@ -72,9 +72,9 @@ static HexHotkey *hk_lock_find(uint64_t handle) {
     return NULL;
 }
 
-static bool hk_is_function_kvk(int kc) {
+static bool hk_is_bare_hotkey_kvk(int kc) {
     for (size_t i = 0; i < 20u; i++) if (kFkeyKvk[i] == kc) return true;
-    return false;
+    return kc == 115 || kc == 116 || kc == 119 || kc == 121;
 }
 
 static uint8_t hk_ascii_to_ansi_keycode(WCHAR ch) {
@@ -138,7 +138,7 @@ bool hx_win_swallow_chord_matches(uint64_t slot, int kvk, uint64_t mods) {
     if (kvk < 0 || kvk >= 128 || !(slot & (1uLL << 31)) || ((slot >> 32) & 0xFFuLL) != (uint64_t)kvk) return false;
     uint64_t allowed = slot & 0x1FFuLL, m = mods & 0x1FFuLL;
     if ((m & ~allowed) != 0uLL) return false;
-    return allowed == 0uLL ? hk_is_function_kvk(kvk) : hx_win_bare_mod_matches(slot, m);
+    return allowed == 0uLL ? hk_is_bare_hotkey_kvk(kvk) : hx_win_bare_mod_matches(slot, m);
 }
 
 static int hk_translate_vk(uint32_t vk, uint32_t scan_code) {
@@ -612,11 +612,11 @@ uint64_t hex_mac_hotkey_set_wake_filter(uint64_t handle, uint64_t wake_all, uint
     return 1u;
 }
 
-uint64_t hex_mac_hotkey_set_swallow_chords(uint64_t handle, uint64_t c0, uint64_t c1,
-    uint64_t c2, uint64_t c3, uint64_t c4, uint64_t c5, uint64_t c6, uint64_t c7) {
+uint64_t hex_mac_hotkey_set_swallow_chords(uint64_t handle, uint64_t c0, uint64_t c1, uint64_t c2, uint64_t c3, uint64_t c4,
+    uint64_t c5, uint64_t c6, uint64_t c7, uint64_t c8, uint64_t c9, uint64_t c10, uint64_t c11) {
     HexHotkey *h = hk_lock_find(handle);
     if (!h) return 0u;
-    uint64_t vals[HK_SWALLOW_MAX] = { c0, c1, c2, c3, c4, c5, c6, c7 };
+    uint64_t vals[HK_SWALLOW_MAX] = { c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11 };
     for (size_t i = 0; i < HK_SWALLOW_MAX; i++) AS(&h->swallow_chords[i], vals[i]);
     ReleaseSRWLockShared(&g_hk_tbl_lock);
     return 1u;

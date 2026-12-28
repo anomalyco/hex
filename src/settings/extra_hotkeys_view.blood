@@ -1,0 +1,156 @@
+/// General-pane "Extra Dictation Shortcuts" card (up to 4 simultaneous bindings, each with its
+/// own shortcut recorder, activation-mode segmented picker, and remove button).
+/// Pure cross-platform view + hit-testing; zero hex_host imports.
+namespace hex
+
+priv const EHK_KEY_ROW_H: f32 = DS_DESC_ROW_H
+priv const EHK_MODE_ROW_H: f32 = DS_DESC_ROW_H
+priv const EHK_ENTRY_H: f32 = EHK_KEY_ROW_H + EHK_MODE_ROW_H
+priv const EHK_ADD_ROW_H: f32 = DS_DESC_ROW_H
+
+@budget(max_heap_allocs: 0)
+priv fn extra_hotkeys_card_h(extra_count: u64) -> f32 {
+    let n = std.num.min(extra_count, EXTRA_DICTATION_HOTKEYS_MAX)
+    let add_h = if n < EXTRA_DICTATION_HOTKEYS_MAX { EHK_ADD_ROW_H } else { 0.0 }
+    n.to_f32() * EHK_ENTRY_H + add_h
+}
+
+/// Card positioned directly beneath "More Shortcuts" in the General pane.
+@budget(max_heap_allocs: 0)
+priv fn extra_hotkeys_card(anchor: ui.Rect, extra_count: u64) -> ui.Rect {
+    let sc = extra_settings_shortcuts_card(anchor)
+    ui.Rect.new(anchor.x, sc.y + sc.h + DS_SECTION_GAP, anchor.w, extra_hotkeys_card_h(extra_count))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ehk_key_row(card: ui.Rect, idx: u64) -> ui.Rect {
+    ui.Rect.new(card.x, card.y + idx.to_f32() * EHK_ENTRY_H, card.w, EHK_KEY_ROW_H)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ehk_mode_row(card: ui.Rect, idx: u64) -> ui.Rect {
+    ui.Rect.new(card.x, card.y + idx.to_f32() * EHK_ENTRY_H + EHK_KEY_ROW_H, card.w, EHK_MODE_ROW_H)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ehk_add_row(card: ui.Rect, extra_count: u64) -> ui.Rect {
+    let n = std.num.min(extra_count, EXTRA_DICTATION_HOTKEYS_MAX)
+    ui.Rect.new(card.x, card.y + n.to_f32() * EHK_ENTRY_H, card.w, EHK_ADD_ROW_H)
+}
+
+priv fn ehk_mode_rect(row: ui.Rect) -> ui.Rect {
+    let w = segmented_w(hotkey_mode_labels())
+    ui.Rect.new(row.x + row.w - DS_ROW_PX - w, row.y + (row.h - DS_SEG_H) * 0.5, w, DS_SEG_H)
+}
+
+priv fn ehk_record_label(snap: SettingsSnap, idx: u64, b: HotkeyBinding) -> str {
+    let slot = ShortcutSlot.Extra { index: idx.to_u8() }
+    if snap.recording_hotkey && snap.recording_slot == slot {
+        return "Press shortcut…"
+    }
+    b.short_keys()
+}
+
+priv fn ehk_add_button_rect(row: ui.Rect, recording_new: bool) -> ui.Rect {
+    let bw = if recording_new { push_button_w("", "Press shortcut…") } else { push_button_w("plus", "Add") }
+    let right = if recording_new { row.x + row.w - DS_ROW_PX - DS_ICON_HIT - DS_SPACE_1 } else { row.x + row.w - DS_ROW_PX }
+    ui.Rect.new(right - bw, row.y + (row.h - DS_SEG_H) * 0.5, bw, DS_SEG_H)
+}
+
+priv fn extra_hotkeys_click(anchor: ui.Rect, snap: SettingsSnap, x: f32, y: f32) -> Option<ExtraSettingsAction> {
+    let n = std.num.min(snap.extra_hotkeys.len(), EXTRA_DICTATION_HOTKEYS_MAX)
+    let card = extra_hotkeys_card(anchor, n)
+    if !rect_contains(slop(card, 4.0), x, y) { return .None }
+    let labels = hotkey_mode_labels()
+    for i in 0..n {
+        let slot = ShortcutSlot.Extra { index: i.to_u8() }
+        let krow = ehk_key_row(card, i)
+        if rect_contains(slop(sex_icon_rect(krow), 3.0), x, y) {
+            return .Some(.RemoveExtraHotkey { index: i.to_u8() })
+        }
+        let lbl = ehk_record_label(snap, i, snap.extra_hotkeys[i])
+        let btn = sex_record_button_rect(krow, lbl, true)
+        if rect_contains(slop(btn, 2.0), x, y) {
+            return .Some(.BeginRecordSlot { slot })
+        }
+        let mrow = ehk_mode_row(card, i)
+        if segment_at(slop(ehk_mode_rect(mrow), 3.0), labels, x, y) is .Some(m) {
+            return .Some(.SetExtraHotkeyMode { index: i.to_u8(), mode: hotkey_mode_at(m) })
+        }
+    }
+    if n < EXTRA_DICTATION_HOTKEYS_MAX {
+        let slot = ShortcutSlot.Extra { index: n.to_u8() }
+        let rec_new = snap.recording_hotkey && snap.recording_slot == slot
+        let arow = ehk_add_row(card, n)
+        if rec_new && rect_contains(slop(sex_icon_rect(arow), 3.0), x, y) {
+            return .Some(.BeginRecordSlot { slot })
+        }
+        if rect_contains(slop(ehk_add_button_rect(arow, rec_new), 2.0), x, y) {
+            return .Some(.BeginRecordSlot { slot })
+        }
+    }
+    .None
+}
+
+priv fn draw_extra_hotkeys_card(
+    mut fb: ui.engine.FrameBuffers,
+    mut tb: Vec<u8>,
+    anchor: ui.Rect,
+    snap: SettingsSnap,
+    ptr: Pointer,
+    clip: ui.Rect,
+    pal: Palette,
+) {
+    let n = std.num.min(snap.extra_hotkeys.len(), EXTRA_DICTATION_HOTKEYS_MAX)
+    let card = extra_hotkeys_card(anchor, n)
+    let has_add = n < EXTRA_DICTATION_HOTKEYS_MAX
+    let total_rows = n * 2u64 + (if has_add { 1u64 } else { 0u64 })
+    draw_section_label(mut fb, mut tb, card, clip, "Extra Dictation Shortcuts", pal)
+    draw_group(mut fb, card, clip, pal)
+    draw_group_separators(mut fb, card, total_rows, DS_DESC_ROW_H, clip, pal)
+
+    let labels = hotkey_mode_labels()
+    for i in 0..n {
+        let b = snap.extra_hotkeys[i]
+        let slot = ShortcutSlot.Extra { index: i.to_u8() }
+        let rec = snap.recording_hotkey && snap.recording_slot == slot
+        let krow = ehk_key_row(card, i)
+        let lbl = ehk_record_label(snap, i, b)
+        let btn = sex_record_button_rect(krow, lbl, true)
+        let ktw = hex_dsp.f32_max(btn.x - DS_SPACE_2 - krow.x - DS_ROW_PX, 40.0)
+        let sub = if rec { "Press a new shortcut · Esc to cancel" } else { hotkey_verb_keys(b) }
+        draw_row_icon_text(mut fb, mut tb, krow, ktw, clip, "keyboard", slot.label(), sub, pal)
+        let tone = if rec { ButtonTone.OnCard } else { ButtonTone.Plain }
+        draw_push_button(mut fb, mut tb, btn, clip, "", lbl, tone, ptr.on(btn), pal)
+        let ir = sex_icon_rect(krow)
+        draw_icon_action(mut fb, mut tb, ir, clip, "trash", ptr.on(slop(ir, 3.0)), pal.label_secondary, pal)
+
+        let mrow = ehk_mode_row(card, i)
+        let mrect = ehk_mode_rect(mrow)
+        let mtw = hex_dsp.f32_max(mrect.x - DS_SPACE_2 - mrow.x - DS_ROW_PX, 40.0)
+        draw_row_icon_text(mut fb, mut tb, mrow, mtw, clip, "hand.tap", "Shortcut mode", hotkey_mode_detail(b), pal)
+        let hov: Option<u64> = if !(ptr.on(mrect) is .Idle) { segment_at(mrect, labels, ptr.hover_x, ptr.hover_y) } else { .None }
+        draw_segmented(mut fb, mut tb, mrect, clip, labels, hotkey_mode_index(b.mode).to_f32(), .None, hov, pal.control_well, pal)
+    }
+
+    if has_add {
+        let slot = ShortcutSlot.Extra { index: n.to_u8() }
+        let rec_new = snap.recording_hotkey && snap.recording_slot == slot
+        let arow = ehk_add_row(card, n)
+        let abtn = ehk_add_button_rect(arow, rec_new)
+        let atw = hex_dsp.f32_max(abtn.x - DS_SPACE_2 - arow.x - DS_ROW_PX, 40.0)
+        let sub = if rec_new {
+            "Press a key or modifier chord · Esc to cancel"
+        } else {
+            "Up to ${EXTRA_DICTATION_HOTKEYS_MAX} extra shortcuts active alongside the primary one"
+        }
+        draw_row_icon_text(mut fb, mut tb, arow, atw, clip, "keyboard", "Add dictation shortcut", sub, pal)
+        if rec_new {
+            draw_push_button(mut fb, mut tb, abtn, clip, "", "Press shortcut…", ButtonTone.OnCard, ptr.on(abtn), pal)
+            let ir = sex_icon_rect(arow)
+            draw_icon_action(mut fb, mut tb, ir, clip, "xmark", ptr.on(slop(ir, 3.0)), pal.label_secondary, pal)
+        } else {
+            draw_push_button(mut fb, mut tb, abtn, clip, "plus", "Add", ButtonTone.Plain, ptr.on(abtn), pal)
+        }
+    }
+}

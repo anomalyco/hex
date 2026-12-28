@@ -84,8 +84,10 @@ test "extra settings cards and bottom geometry" {
     assert out.x == anchor.x && out.w == anchor.w && out.y == top && out.h == want_rows * DS_DESC_ROW_H
     let sc = extra_settings_shortcuts_card(anchor)
     assert sc.x == anchor.x && sc.w == anchor.w && sc.y == out.y + out.h + DS_SECTION_GAP && sc.h == 4.0 * DS_DESC_ROW_H
+    let eh = extra_hotkeys_card(anchor, 0)
+    assert eh.x == anchor.x && eh.w == anchor.w && eh.y == sc.y + sc.h + DS_SECTION_GAP && eh.h == EHK_ADD_ROW_H
     let setup = extra_settings_setup_card(anchor, false)
-    assert setup.x == anchor.x && setup.w == anchor.w && setup.y == sc.y + sc.h + DS_SECTION_GAP && setup.h == 2.0 * DS_DESC_ROW_H
+    assert setup.x == anchor.x && setup.w == anchor.w && setup.y == eh.y + eh.h + DS_SECTION_GAP && setup.h == 2.0 * DS_DESC_ROW_H
     let bot = extra_settings_bottom(anchor, false)
     assert bot == setup.y + setup.h + DS_SPACE_2 && bot > anchor.y + anchor.h
     let setup_imp = extra_settings_setup_card(anchor, true)

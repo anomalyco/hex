@@ -370,8 +370,8 @@ static void test_hotkey_layout_and_picker_intercept(void) {
     uint64_t slot_plain_f5 = (96uLL << 32) | (1uLL << 31);
     uint64_t slot_lcmd_4 = (21uLL << 32) | (1uLL << 31) | (1uLL << 0) | (1uLL << 16);
     uint64_t hh = (uint64_t)(uintptr_t)&h;
-    assert(hex_mac_hotkey_set_swallow_chords(0u, 0, 0, 0, 0, 0, 0, 0, 0) == 0u);
-    assert(hex_mac_hotkey_set_swallow_chords(hh, 0, slot_lcmd_4, 0, 0, 0, 0, slot_opt_shift_s, 0) == 1u);
+    assert(hex_mac_hotkey_set_swallow_chords(0u, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0) == 0u);
+    assert(hex_mac_hotkey_set_swallow_chords(hh, 0, slot_lcmd_4, 0, 0, 0, 0, slot_opt_shift_s, 0, 0, 0, 0, 0) == 1u);
     h.active_tap = false;
     assert(!hk_check_chord_swallow(&h, 1u, 41, 1u, opt_shift));
     h.active_tap = true;
@@ -380,24 +380,24 @@ static void test_hotkey_layout_and_picker_intercept(void) {
     assert(!hk_check_chord_swallow(&h, 1u, 47, 9u, opt_shift));         // wrong key passes through
     assert(hk_check_chord_swallow(&h, 1u, 41, 1u, opt_shift));          // Dvorak S -> ANSI 1 swallowed
     assert(hk_check_chord_swallow(&h, 4u, 41, 1u, opt_shift));          // repeat swallowed
-    assert(hex_mac_hotkey_set_swallow_chords(hh, slot_plain_a, 0, 0, 0, 0, 0, 0, 0) == 1u);
+    assert(hex_mac_hotkey_set_swallow_chords(hh, slot_plain_a, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0) == 1u);
     assert(hk_check_chord_swallow(&h, 2u, 41, 1u, 0u));                 // paired up swallowed even after clear & mod release
     assert(!hk_check_chord_swallow(&h, 2u, 41, 1u, 0u));                // orphan up passes through
     assert(!hk_check_chord_swallow(&h, 1u, 41, 1u, opt_shift));         // cleared slot passes through
     assert(!hk_check_chord_swallow(&h, 1u, 0, 0u, 0u));                 // unmodified printable A must never be swallowed
     assert(!hk_check_chord_swallow(&h, 1u, 41, 1u, 0u));                // unmodified S must never be swallowed
-    assert(hex_mac_hotkey_set_swallow_chords(hh, slot_plain_f5, 0, 0, 0, 0, 0, 0, 0) == 1u);
+    assert(hex_mac_hotkey_set_swallow_chords(hh, slot_plain_f5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0) == 1u);
     assert(hk_check_chord_swallow(&h, 1u, 96, 96u, 0u));                // unmodified function key F5 allowed
     assert(hk_check_chord_swallow(&h, 2u, 96, 96u, 0u));
     assert(!hk_check_chord_swallow(&h, 1u, 96, 96u, l_cmd));
-    assert(hex_mac_hotkey_set_swallow_chords(hh, slot_lcmd_4, 0, 0, 0, 0, 0, 0, 0) == 1u);
+    assert(hex_mac_hotkey_set_swallow_chords(hh, slot_lcmd_4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0) == 1u);
     assert(!hk_check_chord_swallow(&h, 1u, 21, 21u, 1uLL << 1));        // right Cmd != left Cmd
     assert(hk_check_chord_swallow(&h, 1u, 21, 21u, l_cmd));
     assert(hk_check_chord_swallow(&h, 2u, 21, 21u, l_cmd));
     // Dvorak Opt+Shift+V (raw 47 -> ANSI 9): autorepeat (kind 4) must still be swallowed
     // when chord_swallowed was cleared (e.g. after tap timeout) as long as slot 0 is armed.
     uint64_t slot_opt_shift_v = (9uLL << 32) | (1uLL << 31) | opt_shift_any;
-    assert(hex_mac_hotkey_set_swallow_chords(hh, slot_opt_shift_v, 0, 0, 0, 0, 0, 0, 0) == 1u);
+    assert(hex_mac_hotkey_set_swallow_chords(hh, slot_opt_shift_v, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0) == 1u);
     h.chord_swallowed[0] = 0u;
     assert(hk_check_chord_swallow(&h, 4u, 47, 9u, opt_shift));          // armed repeat swallowed
     assert(hk_check_chord_swallow(&h, 2u, 47, 9u, opt_shift));          // paired up swallowed
@@ -407,7 +407,7 @@ static void test_hotkey_layout_and_picker_intercept(void) {
     assert(!hk_check_chord_swallow(&h, 1u, 10, 10u, 0u));
     assert(!hk_check_chord_swallow(&h, 4u, 10, 10u, 0u));
     assert(!hk_check_chord_swallow(&h, 2u, 10, 10u, 0u));
-    assert(hex_mac_hotkey_set_swallow_chords(hh, 0, 0, 0, 0, 0, 0, 0, 0) == 1u);
+    assert(hex_mac_hotkey_set_swallow_chords(hh, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0) == 1u);
 
     // Implied macOS SecondaryFn (0x800000 -> bit 8) and built-in Mic key (176) swallowing (#4506, #4504).
     const uint64_t fn_mod = 1uLL << 8;
@@ -429,6 +429,8 @@ static void test_hotkey_layout_and_picker_intercept(void) {
     assert(fn_count == 31u);
     assert(!hk_is_bare_hotkey_kc(102u) && !hk_is_bare_hotkey_kc(104u) && !hk_is_bare_hotkey_kc(117u));
     assert(hk_is_bare_hotkey_kc(64u) && hk_is_bare_hotkey_kc(90u) && hk_is_bare_hotkey_kc(176u));
+    assert(hk_is_bare_hotkey_kc(115u) && hk_is_bare_hotkey_kc(116u) && hk_is_bare_hotkey_kc(119u) && hk_is_bare_hotkey_kc(121u));
+    assert(hk_chord_matches(119u, fn_mod, (119uLL << 32) | (1uLL << 31)));
 
     uint64_t slot_f13 = (105uLL << 32) | (1uLL << 31);
     uint64_t slot_f20 = (90uLL << 32) | (1uLL << 31);
@@ -474,7 +476,7 @@ static void test_hotkey_layout_and_picker_intercept(void) {
 
     // Primary slot c7 armed with bare Mic (176): swallows down, repeat, and paired up (even after clear),
     // while still enqueueing the event for Hex and passing Shift+Mic, Tab, and A through.
-    assert(hex_mac_hotkey_set_swallow_chords(hh, 0, 0, 0, 0, 0, 0, 0, slot_mic) == 1u);
+    assert(hex_mac_hotkey_set_swallow_chords(hh, 0, 0, 0, 0, 0, 0, 0, slot_mic, 0, 0, 0, 0) == 1u);
     uint64_t w0 = atomic_load(&h.w);
     assert(on_cg_event(NULL, kCGEventKeyDown, mic_down, &h) == NULL);
     assert(atomic_load(&h.w) == w0 + 1u);
@@ -482,14 +484,14 @@ static void test_hotkey_layout_and_picker_intercept(void) {
     assert(on_cg_event(NULL, kCGEventKeyDown, mic_rep, &h) == NULL);
     assert(on_cg_event(NULL, kCGEventKeyDown, tab_down, &h) == tab_down);
     assert(on_cg_event(NULL, kCGEventKeyDown, a_down, &h) == a_down);
-    assert(hex_mac_hotkey_set_swallow_chords(hh, 0, 0, 0, 0, 0, 0, 0, 0) == 1u);
+    assert(hex_mac_hotkey_set_swallow_chords(hh, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0) == 1u);
     assert(on_cg_event(NULL, kCGEventKeyUp, mic_up, &h) == NULL);      // paired up still swallowed
     assert(on_cg_event(NULL, kCGEventKeyUp, mic_up, &h) == mic_up);    // orphan up passes through
 
     // Shift+Mic passes through when only bare Mic is bound; legacy fn+Key176 also swallows.
-    assert(hex_mac_hotkey_set_swallow_chords(hh, 0, 0, 0, 0, 0, 0, 0, slot_mic) == 1u);
+    assert(hex_mac_hotkey_set_swallow_chords(hh, 0, 0, 0, 0, 0, 0, 0, slot_mic, 0, 0, 0, 0) == 1u);
     assert(on_cg_event(NULL, kCGEventKeyDown, mic_sh, &h) == mic_sh);
-    assert(hex_mac_hotkey_set_swallow_chords(hh, 0, 0, 0, 0, 0, 0, 0, slot_fn_mic) == 1u);
+    assert(hex_mac_hotkey_set_swallow_chords(hh, 0, 0, 0, 0, 0, 0, 0, slot_fn_mic, 0, 0, 0, 0) == 1u);
     assert(on_cg_event(NULL, kCGEventKeyDown, mic_down, &h) == NULL);
     assert(on_cg_event(NULL, kCGEventKeyUp, mic_up, &h) == NULL);
 
@@ -506,7 +508,7 @@ static void test_hotkey_layout_and_picker_intercept(void) {
     assert(on_cg_event(NULL, kCGEventKeyDown, mic_down, &h) == mic_down);
     assert(atomic_load(&h.w) == w1 + 1u);
     h.active_tap = true;
-    assert(hex_mac_hotkey_set_swallow_chords(hh, 0, 0, 0, 0, 0, 0, 0, 0) == 1u);
+    assert(hex_mac_hotkey_set_swallow_chords(hh, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0) == 1u);
 
     CFRelease(mic_down);
     CFRelease(mic_rep);
@@ -758,7 +760,7 @@ int main(void) {
             // Arm a swallow chord matching Cmd+V (keycode 9, Cmd=Any) to prove tagged events bypass it.
             uint64_t cmd_v_slot = (9uLL << 32) | (1uLL << 31) | 0x03uLL | (1uLL << 25);
             assert(hk_chord_matches(9u, pack_cg_mods(kCGEventFlagMaskCommand), cmd_v_slot));
-            assert(hex_mac_hotkey_set_swallow_chords(shh, 0, 0, 0, 0, 0, 0, 0, cmd_v_slot) == 1u);
+            assert(hex_mac_hotkey_set_swallow_chords(shh, 0, 0, 0, 0, 0, 0, 0, cmd_v_slot, 0, 0, 0, 0) == 1u);
             (void)take_wakes();
             const CGKeyCode kcs[3] = { 9, 6, 36 };
             const CGEventFlags fls[3] = { kCGEventFlagMaskCommand, kCGEventFlagMaskCommand, 0 };

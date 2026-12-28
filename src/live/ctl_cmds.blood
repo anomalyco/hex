@@ -29,6 +29,7 @@ priv fn ctl_format_state_or_settings_json(app: LiveRuntime, asr: u64, audio_sr: 
         audio_sr,
         secure_input: app.settings.secure_input_active,
         hotkey: app.settings.binding.slug(),
+        extra_hotkeys: format_extra_hotkeys_setting(app.settings.extra_hotkeys.bindings().view_of()),
         paste_last: format_paste_last_setting(app.settings.paste_last_binding),
         cancel_hotkey: format_cancel_hotkey_setting(app.settings.cancel_binding, app.settings.cancel_uses_escape),
         sfx: app.settings.sfx.preset.slug(),
@@ -61,6 +62,7 @@ priv fn ctl_format_state_or_settings_json(app: LiveRuntime, asr: u64, audio_sr: 
 
 priv fn ctl_get_setting(app: LiveRuntime, key: str, mut db: bsqlite.Database) -> str needs { std.sys.Fs } {
     let v = if key == "hotkey" { app.settings.binding.slug() }
+        else if key == "extra_dictation_hotkeys" { format_extra_hotkeys_setting(app.settings.extra_hotkeys.bindings().view_of()) }
         else if key == "paste_last_hotkey" { format_paste_last_setting(app.settings.paste_last_binding) }
         else if key == "cancel_hotkey" { format_cancel_hotkey_setting(app.settings.cancel_binding, app.settings.cancel_uses_escape) }
         else if key == "sfx_preset" { app.settings.sfx.preset.slug() }
@@ -94,6 +96,15 @@ priv fn ctl_set_setting(
         .Err(e) => return "err ${e}\n"
         .Ok(c) => c
     }
+    if key == "extra_dictation_hotkeys" {
+        let parsed = parse_extra_hotkeys_setting(canon)
+        let empty: Vec<HotkeyBinding> = []
+        for b in parsed {
+            if extra_hotkey_conflict_in(b, app.settings.binding, empty.view_of(), .None, app.settings.paste_last_binding, app.settings.cancel_binding, app.capture.settings) is .Some(who) {
+                return "err ${b.slug()} conflicts with ${who}\n"
+            }
+        }
+    }
     let save_err = try {
         history_set_setting(mut db, if key == "scope_style" { "scope" } else { key }, canon)?
         ""
@@ -108,7 +119,13 @@ priv fn ctl_set_setting(
             app.settings.binding = b
             app.settings.matcher = HotkeyMatcher.synced(b, active)
             sync_matcher_flags(mut app.settings)
+            let _ = prune_extra_hotkeys_for_primary(mut app.settings, active, mut db)
         }
+    } else if key == "extra_dictation_hotkeys" {
+        let parsed = parse_extra_hotkeys_setting(canon)
+        ehk_set_bindings(mut app.settings.extra_hotkeys, parsed.view_of(), active, app.settings.labs.cancel_any_mode, app.settings.cancel_uses_escape)
+        app.settings.hk_wake.valid = false
+        app.settings.hk_swallow.valid = false
     } else if key == "paste_last_hotkey" {
         app.settings.paste_last_binding = parse_paste_last_setting(canon)
     } else if key == "cancel_hotkey" {

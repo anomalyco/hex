@@ -66,6 +66,15 @@ priv fn sc_bare_keys(hk: HotkeyBinding, p: KeycapPlatform) -> str {
     keys.strip_prefix(prefix) ?? keys
 }
 
+priv fn sc_mode_word(m: HotkeyMode) -> str {
+    match m {
+        .Hold => "hold"
+        .Tap => "tap"
+        .DoubleTap => "double-tap"
+        .HoldOrDoubleTap => "auto"
+    }
+}
+
 priv fn sc_binding_keys(b: Option<HotkeyBinding>, p: KeycapPlatform) -> str {
     match b {
         .Some(hk) => sc_bare_keys(hk, p)
@@ -106,7 +115,13 @@ priv fn shortcuts_build_entries_for(snap: SettingsSnap, cap_cfg: CaptureSettings
     let copy = p.primary_chord("C")
 
     let global: Vec<(str, str, Option<ShortcutSlot>)> = [
-        ("Dictate (${if snap.hotkey.mode is .Hold { "hold" } else if snap.hotkey.mode is .Tap { "tap" } else if snap.hotkey.mode is .DoubleTap { "double-tap" } else { "auto" }})", sc_bare_keys(snap.hotkey, p), .Some(.Primary)),
+        ("Dictate (${sc_mode_word(snap.hotkey.mode)})", sc_bare_keys(snap.hotkey, p), .Some(.Primary)),
+    ]
+    for i in 0..std.num.min(snap.extra_hotkeys.len(), EXTRA_DICTATION_HOTKEYS_MAX) {
+        let eb = snap.extra_hotkeys[i]
+        global.push(("Dictate extra ${i + 1} (${sc_mode_word(eb.mode)})", sc_bare_keys(eb, p), .Some(.Extra { index: i.to_u8() })))
+    }
+    let rest_global: Vec<(str, str, Option<ShortcutSlot>)> = [
         ("Paste last transcript (hold for picker)", sc_binding_keys(snap.paste_last_hotkey, p), .Some(.PasteLast)),
         ("Cancel active dictation", if snap.cancel_hotkey is .Some { sc_binding_keys(snap.cancel_hotkey, p) } else if snap.cancel_uses_escape { "Esc" } else { sc_binding_keys(.None, p) }, .Some(.Cancel)),
         ("Capture area screenshot", sc_binding_keys(cap_cfg.area_hotkey, p), .Some(.CapArea)),
@@ -117,6 +132,7 @@ priv fn shortcuts_build_entries_for(snap: SettingsSnap, cap_cfg: CaptureSettings
         ("Annotate screen", sc_binding_keys(cap_cfg.annotate_hotkey, p), .Some(.CapAnnotate)),
         ("Quit ${snap.app_name}", p.primary_chord("Q"), .None),
     ]
+    for (t, k, s) in rest_global { global.push((t.clone(), k.clone(), s)) }
     sc_add_section_slots(mut out, q_low, "Global", global)
 
     let nav: Vec<(str, str)> = [

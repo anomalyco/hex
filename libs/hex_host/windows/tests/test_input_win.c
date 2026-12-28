@@ -223,12 +223,12 @@ static void test_bare_mod_and_swallow(void) {
     CHECK(!hx_win_swallow_chord_matches(shift_win_q, 12, 1uLL << 6));
     CHECK(!hx_win_swallow_chord_matches(shift_win_q, 12, (1uLL << 6) | (1uLL << 0) | (1uLL << 4)));
 
-    // allowed == 0: ONLY exact F1..F20 (rejects 102/104/108/110/112, letters, nav, and modified F-keys).
+    // allowed == 0: F1..F20 plus Home/PageUp/End/PageDown (rejects 102/104/108/110/112, letters, arrows, FwdDel, and modified keys).
     for (int kc = 0; kc < 128; kc++) {
-        bool is_f = false;
-        for (int j = 0; j < 20; j++) { if (kFkeyKvks[j] == kc) { is_f = true; break; } }
+        bool is_bare = (kc == 115 || kc == 116 || kc == 119 || kc == 121);
+        for (int j = 0; j < 20; j++) { if (kFkeyKvks[j] == kc) { is_bare = true; break; } }
         uint64_t slot = ((uint64_t)kc << 32) | (1uLL << 31);
-        CHECK(hx_win_swallow_chord_matches(slot, kc, 0u) == is_f);
+        CHECK(hx_win_swallow_chord_matches(slot, kc, 0u) == is_bare);
         CHECK(!hx_win_swallow_chord_matches(slot, kc, 1uLL << 6));
     }
 }
@@ -246,7 +246,7 @@ static void test_bounds_and_guards(void) {
     CHECK(hex_mac_hotkey_set_active(0u, 1u) == 0u);
     CHECK(hex_mac_hotkey_set_aux_triggers(0u, 1u, 1u) == 0u);
     CHECK(hex_mac_hotkey_set_wake_filter(0u, 1u, 0u, 0u, 0u, 0u, 0u) == 0u);
-    CHECK(hex_mac_hotkey_set_swallow_chords(0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u) == 0u);
+    CHECK(hex_mac_hotkey_set_swallow_chords(0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u) == 0u);
     CHECK(hex_mac_hotkey_reset_caps_lock(0u) == 0u);
     CHECK(hex_mac_hotkey_poll(0u, words, 16u) == 0u);
     CHECK(hex_mac_hotkey_poll(0xdeadbeefuLL, words, 16u) == 0u);
@@ -541,7 +541,7 @@ static void test_live_hook(void) {
     CHECK(hex_mac_hotkey_set_aux_triggers(h1, 1u, 1u) == 1u);
     CHECK(hex_mac_hotkey_set_aux_triggers(h1, 0u, 0u) == 1u);
     CHECK(hex_mac_hotkey_set_wake_filter(h1, 0u, 0u, 0u, 0u, 0u, (1uLL << 2) | (1uLL << 18)) == 1u);
-    CHECK(hex_mac_hotkey_set_swallow_chords(h1, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u) == 1u);
+    CHECK(hex_mac_hotkey_set_swallow_chords(h1, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u) == 1u);
     CHECK(hex_mac_hotkey_poll(h1, NULL, 16u) == 0u);
     CHECK(hex_mac_hotkey_poll(h1, words, 3u) == 0u);
     // Overlapping start/stop (matches src/live/hotkeys.blood tap-upgrade path).

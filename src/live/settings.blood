@@ -9,12 +9,14 @@ priv const MAX_TYPING_WPM: u64 = 10_000
 priv fn sync_matcher_flags(mut ls: LiveSettings) {
     ls.matcher.cancel_any_mode = ls.labs.cancel_any_mode
     ls.matcher.escape_cancels = ls.cancel_uses_escape
+    ehk_sync_flags(mut ls.extra_hotkeys, ls.labs.cancel_any_mode, ls.cancel_uses_escape)
 }
 
 /// Mutable live settings the companion window edits (persisted in SQLite).
 priv struct LiveSettings {
     binding: HotkeyBinding
     matcher: HotkeyMatcher
+    extra_hotkeys: ExtraHotkeyBank = ExtraHotkeyBank {}
     pending_click: Option<PendingClick> = .None
     recorder: HotkeyRecorder
     recording_slot: ShortcutSlot = ShortcutSlot.Primary
@@ -289,12 +291,15 @@ priv fn load_live_startup_settings(
         }
     }
     let binding = load_hotkey_binding(mut db, cli_hotkey)
+    let raw_extras = match load_text_setting(mut db, "extra_dictation_hotkeys") { .Some(v) => parse_extra_hotkeys_setting(v), .None => [] }
+    let extras = filter_extra_hotkeys_for_primary(raw_extras.view_of(), binding)
     let recordings_dir = recordings_dir_for_db(db_path)
     let (as_mask, as_extra) = load_auto_submit_apps(mut db)
     let (cancel_binding, cancel_uses_escape) = parse_cancel_hotkey_setting(load_text_setting(mut db, "cancel_hotkey"))
     let ls = LiveSettings {
         binding,
         matcher: HotkeyMatcher.new(binding),
+        extra_hotkeys: ExtraHotkeyBank.from_bindings(extras.view_of()),
         recorder: HotkeyRecorder.new(),
         user_streaming: load_bool_setting(mut db, "streaming", false),
         live_preview: load_bool_setting(mut db, "live_preview", default_live_preview_for_file(no_model, model_path)),
