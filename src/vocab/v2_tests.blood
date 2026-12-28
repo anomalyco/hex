@@ -80,3 +80,164 @@ test "edit_vocab_row in Terms succeeds when legacy rules list is empty and heade
     let imp_min = vocab_import_rect(660.0)
     assert vm_min.x >= pane_content_x(660.0) + 92.0 && vm_min.x + vm_min.w <= imp_min.x
 }
+
+priv fn vv2_render_vocab_text(st: HistoryUiState) -> str {
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+    draw_vocab_pane(mut fb, mut tb, st, ui.Rect.new(0.0, 0.0, st.width, st.height), Palette.dark())
+    std.text.from_utf8(tb) ?? ""
+}
+
+test "replacements tab hides managed vocab v2 rules and links back to Terms" {
+    let st = HistoryUiState.new()
+    st.tab = .Vocabulary
+    st.vocab_mode = .Replacements
+    st.vocab_terms.push(VocabTerm { term: "Anomaly Co", sounds_like: ["anomaly company", "a nomaly"] })
+    let managed = vocab_to_replacements(st.vocab_terms.view_of())
+    assert managed.len() == 3
+    st.rules.push(managed[0].clone())
+    st.rules.push(Replacement { find: "web kit", replace: "WebKit" })
+    st.rules.push(managed[1].clone())
+    st.rules.push(managed[2].clone())
+
+    let vis = vocab_visible_rule_indices(st.rules.view_of(), st.vocab_terms.view_of())
+    assert vis.len() == 1 && vis[0] == 1
+    assert vocab_count(st) == 1
+    assert vocab_managed_rule_count(st.rules.view_of(), st.vocab_terms.view_of()) == 3
+
+    let drawn = vv2_render_vocab_text(st)
+    assert drawn.contains("web kit") && drawn.contains("WebKit")
+    assert drawn.contains("1 rule")
+    assert !drawn.contains("Anomaly Co") && !drawn.contains("anomaly company") && !drawn.contains("a nomaly")
+    assert drawn.contains("3 more from Terms") && drawn.contains("View Terms")
+
+    let lay = vocab_layout(st)
+    let note_r = vocab_managed_note_rect(lay.list)
+    assert std.f32.abs(vocab_content_bottom(st) - (lay.list.y + lay.list.h + DS_SPACE_2 + VOCAB_MANAGED_NOTE_H)) < 0.001
+    assert vocab_click(mut st, note_r.x + 12.0, note_r.y + note_r.h * 0.5) == .SetVocabMode { mode: .Terms }
+    assert vocab_click(mut st, note_r.x + note_r.w - 12.0, note_r.y + note_r.h * 0.5) == .SetVocabMode { mode: .Terms }
+}
+
+test "interleaved user rule edit, save, cancel, and delete map to exact raw index" {
+    let ok = provide { std.sys.Host } {
+        (try {
+            let db = history_open_memory()?
+            defer { bsqlite.Database.close(move db) }
+            let st = HistoryUiState.new()
+            st.tab = .Vocabulary
+            st.vocab_mode = .Replacements
+            let machine = DictationMachine.new(DictationConfig.default())
+            st.vocab_terms.push(VocabTerm { term: "Anomaly Co", sounds_like: ["a nomaly"] })
+            let managed = vocab_to_replacements(st.vocab_terms.view_of())
+            // Raw indices: 0=managed, 1=user0, 2=managed, 3=user1
+            st.rules.push(managed[0].clone())
+            st.rules.push(Replacement { find: "alpha one", replace: "AlphaOne" })
+            st.rules.push(managed[1].clone())
+            st.rules.push(Replacement { find: "beta two", replace: "BetaTwo", whole_word: false })
+
+            let lay = vocab_layout(st)
+            let row1 = group_row_rect(lay.list, 1, DS_ROW_H)
+            assert vocab_click(mut st, lay.replace.x + 6.0, row1.y + row1.h * 0.5) == .None
+            if st.vocab_edit is .Some(e) {
+                assert e.index == 3 && e.spoken == "beta two" && !e.whole_word
+            } else {
+                assert false
+            }
+            let active = active_vocab_layout(st)
+            let want_y = row1.y + (row1.h - DS_FIELD_H) * 0.5
+            assert std.f32.abs(active.replace.y - want_y) < 0.001
+
+            // Cancel button on the edited visible row clears the edit.
+            let cancel = vocab_trash_rect(row1)
+            assert vocab_click(mut st, cancel.x + 6.0, cancel.y + 6.0) == .None
+            assert st.vocab_edit is .None
+
+            // Reopen, edit, and save via the row's checkmark button.
+            assert vocab_click(mut st, lay.replace.x + 6.0, row1.y + row1.h * 0.5) == .None
+            st.vocab_replace.set("Beta2")
+            let save = vocab_edit_rect(row1)
+            assert vocab_click(mut st, save.x + 6.0, save.y + 6.0) == .AddReplacement
+            commit_replacement(mut st, mut machine, mut db)
+            assert st.vocab_edit is .None
+            assert st.rules.len() == 4
+            assert st.rules[0].replace == "Anomaly Co"
+            assert st.rules[1].replace == "AlphaOne"
+            assert st.rules[2].replace == "Anomaly Co"
+            assert st.rules[3].find == "beta two" && st.rules[3].replace == "Beta2" && !st.rules[3].whole_word
+
+            // Duplicate check names Terms when colliding with a hidden managed rule.
+            st.vocab_spoken.set("A NOMALY")
+            st.vocab_replace.set("Other")
+            assert !st.validate_vocab() && st.status_note.contains("Terms")
+            st.vocab_spoken.set("alpha one")
+            assert !st.validate_vocab() && st.status_note.contains("already in use")
+            st.vocab_spoken.set("")
+            st.vocab_replace.set("")
+
+            // Delete visible row 0 (raw index 1) preserves both managed rules and user1.
+            let row0 = group_row_rect(lay.list, 0, DS_ROW_H)
+            let tr0 = vocab_trash_rect(row0)
+            let act = vocab_click(mut st, tr0.x + 6.0, tr0.y + 6.0)
+            assert act == .DeleteReplacement { index: 1 }
+            let next = rules_without(st.rules, .Some(1), "")
+            assert next.len() == 3
+            assert next[0].find == managed[0].find && next[0].replace == "Anomaly Co"
+            assert next[1].find == managed[1].find && next[1].replace == "Anomaly Co"
+            assert next[2].find == "beta two" && next[2].replace == "Beta2"
+            true
+        }).ok() ?? false
+    }
+    assert ok
+}
+
+test "custom user override with same find and different replace stays visible" {
+    let terms: Vec<VocabTerm> = [VocabTerm { term: "OpenCode", sounds_like: ["open code"] }]
+    let rules: Vec<Replacement> = [
+        Replacement { find: "OPEN CODE", replace: "OpenCode" },
+        Replacement { find: "open code", replace: "opencode-cli" },
+        Replacement { find: "opencode", replace: "OpenCode" },
+    ]
+    let vis = vocab_visible_rule_indices(rules.view_of(), terms.view_of())
+    assert vis.len() == 1 && vis[0] == 1
+    assert vocab_managed_rule_count(rules.view_of(), terms.view_of()) == 2
+}
+
+test "empty vocab_terms shows all rules with no managed note" {
+    let st = HistoryUiState.new()
+    st.tab = .Vocabulary
+    st.vocab_mode = .Replacements
+    st.rules = parse_replacements_setting("open code=>OpenCode\nweb kit=>WebKit")
+    assert vocab_count(st) == 2
+    assert vocab_managed_rule_count(st.rules.view_of(), st.vocab_terms.view_of()) == 0
+    let lay = vocab_layout(st)
+    assert std.f32.abs(vocab_content_bottom(st) - (lay.list.y + lay.list.h)) < 0.001
+    let drawn = vv2_render_vocab_text(st)
+    assert drawn.contains("open code") && drawn.contains("web kit")
+    assert !drawn.contains("from Terms") && !drawn.contains("View Terms")
+    let note_r = vocab_managed_note_rect(lay.list)
+    assert vocab_click(mut st, note_r.x + 12.0, note_r.y + note_r.h * 0.5) == .None
+}
+
+test "zero user rules with 88 managed rules renders empty state and note" {
+    let st = HistoryUiState.new()
+    st.tab = .Vocabulary
+    st.vocab_mode = .Replacements
+    for i in 0..22u64 {
+        let sl: Vec<str> = ["alias ${i} a", "alias ${i} b", "alias ${i} c"]
+        st.vocab_terms.push(VocabTerm { term: "TermWord${i}", sounds_like: sl })
+    }
+    st.rules = vocab_to_replacements(st.vocab_terms.view_of())
+    assert st.rules.len() == 88
+    assert vocab_count(st) == 0
+    assert vocab_managed_rule_count(st.rules.view_of(), st.vocab_terms.view_of()) == 88
+    let lay = vocab_layout(st)
+    assert std.f32.abs(lay.list.h - VOCAB_EMPTY_H) < 0.001
+    let drawn = vv2_render_vocab_text(st)
+    assert drawn.contains("No replacements yet")
+    assert drawn.contains("Set how a name or phrase should be spelled.")
+    assert drawn.contains("88 rules from Terms") && drawn.contains("View Terms")
+    assert !drawn.contains("TermWord0") && !drawn.contains("alias 0 a")
+    let note_r = vocab_managed_note_rect(lay.list)
+    assert vocab_click(mut st, note_r.x + 12.0, note_r.y + note_r.h * 0.5) == .SetVocabMode { mode: .Terms }
+    assert vocab_managed_note_text(0, 1) == "1 rule from Terms"
+}

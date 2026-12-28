@@ -16,15 +16,33 @@ priv struct VocabLayout {
 
 /// Empty-state card height (two centered lines).
 priv const VOCAB_EMPTY_H: f32 = 84.0
+/// Height of the clickable "from Terms" footer note below the Replacements card.
+priv const VOCAB_MANAGED_NOTE_H: f32 = 20.0
 
 @budget(max_heap_allocs: 0)
-priv fn vocab_layout(st: HistoryUiState) -> VocabLayout {
-    let bar = vocab_add_bar(st.width)
+priv fn vocab_layout_for_count(w_pt: f32, page_scroll: f32, n: u64) -> VocabLayout {
+    let bar = vocab_add_bar(w_pt)
     let add = bar.bar
-    let n = vocab_count(st)
     let list_h = if n == 0 { VOCAB_EMPTY_H } else { n.to_f32() * DS_ROW_H }
-    let list = ui.Rect.new(add.x, add.y + add.h + DS_SECTION_GAP + DS_SPACE_6 - st.page_scroll, add.w, list_h)
+    let list = ui.Rect.new(add.x, add.y + add.h + DS_SECTION_GAP + DS_SPACE_6 - page_scroll, add.w, list_h)
     VocabLayout { add, spoken: bar.left, replace: bar.right, arrow_x: bar.arrow_x, add_btn: bar.add_btn, list }
+}
+
+priv fn vocab_layout(st: HistoryUiState) -> VocabLayout {
+    vocab_layout_for_count(st.width, st.page_scroll, vocab_count(st))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn vocab_managed_note_rect(list: ui.Rect) -> ui.Rect {
+    ui.Rect.new(list.x + DS_ROW_PX, list.y + list.h + DS_SPACE_2, list.w - DS_ROW_PX * 2.0, VOCAB_MANAGED_NOTE_H)
+}
+
+priv fn vocab_managed_note_text(visible: u64, managed: u64) -> str {
+    if visible > 0 {
+        "${managed} more from Terms"
+    } else {
+        "${plural(managed.to_i64(), "rule", "rules")} from Terms"
+    }
 }
 
 /// The shared add bar with an arrow glyph between "What you say" and "What to type".
@@ -37,20 +55,23 @@ priv fn vocab_add_bar(w_pt: f32) -> AddBar {
 /// The editor and the list use the same column geometry. Only the rows scroll.
 priv fn active_vocab_layout(st: HistoryUiState) -> VocabLayout {
     let lay = vocab_layout(st)
-    if st.vocab_edit is .Some(e) && e.index < vocab_count(st) {
-        let row = group_row_rect(lay.list, e.index, DS_ROW_H)
-        let y = row.y + (row.h - DS_FIELD_H) * 0.5
-        lay.spoken.y = y
-        lay.replace.y = y
+    if st.vocab_edit is .Some(e) {
+        if vocab_visible_row_of(st, e.index) is .Some(vi) {
+            let row = group_row_rect(lay.list, vi, DS_ROW_H)
+            let y = row.y + (row.h - DS_FIELD_H) * 0.5
+            lay.spoken.y = y
+            lay.replace.y = y
+        }
     }
     lay
 }
 
 pub fn HistoryUiState.reveal_vocab_row(mut st: HistoryUiState) {
     if st.vocab_edit is .Some(e) {
+        let .Some(vi) = vocab_visible_row_of(st, e.index) else { return }
         let lay = vocab_layout(st)
         let top = lay.list.y + st.page_scroll
-        let row = group_row_rect(lay.list, e.index, DS_ROW_H)
+        let row = group_row_rect(lay.list, vi, DS_ROW_H)
         let bottom = st.height - DS_BOTTOM_MARGIN
         if row.y < top { st.page_scroll -= top - row.y }
         else if row.y + row.h > bottom { st.page_scroll += row.y + row.h - bottom }
@@ -102,6 +123,12 @@ priv fn vocab_mode_rect(w_pt: f32) -> ui.Rect {
 
 /// Unscrolled bottom of the Vocabulary page (scroll range).
 priv fn vocab_content_bottom(st: HistoryUiState) -> f32 {
+    if st.vocab_mode is .Replacements {
+        let managed = vocab_managed_rule_count(st.rules.view_of(), st.vocab_terms.view_of())
+        let lay = vocab_layout_for_count(st.width, st.page_scroll, st.rules.len() - managed)
+        let bottom = lay.list.y + lay.list.h + st.page_scroll
+        return if managed > 0 { bottom + DS_SPACE_2 + VOCAB_MANAGED_NOTE_H } else { bottom }
+    }
     let lay = vocab_layout(st)
     lay.list.y + lay.list.h + st.page_scroll
 }
@@ -129,9 +156,12 @@ priv fn vocab_click(mut st: HistoryUiState, x: f32, y: f32) -> HistoryUiAction {
         }
         return .SetVocabMode { mode }
     }
-    let lay = vocab_layout(st)
     let snip = st.vocab_mode is .Snippets
     let is_terms = st.vocab_mode is .Terms
+    let is_rep = !snip && !is_terms
+    let visible: Vec<u64> = if is_rep { vocab_visible_rule_indices(st.rules.view_of(), st.vocab_terms.view_of()) } else { [] }
+    let n = if is_rep { visible.len() } else { vocab_count(st) }
+    let lay = vocab_layout_for_count(st.width, st.page_scroll, n)
     let add_act = if is_terms { HistoryUiAction.VocabV2 { act: .AddTerm } } else if snip { HistoryUiAction.AddSnippet } else { HistoryUiAction.AddReplacement }
     if rect_contains(lay.add, x, y) {
         if st.vocab_edit is .Some {
@@ -145,20 +175,25 @@ priv fn vocab_click(mut st: HistoryUiState, x: f32, y: f32) -> HistoryUiAction {
     if is_terms {
         if vocab_v2_toolbar_click(lay.list, st.page_scroll, x, y) is .Some(va) { return .VocabV2 { act: va } }
     }
-    if !rect_contains(vocab_list_clip(st, lay), x, y) || !rect_contains(lay.list, x, y) { return .None }
+    if !rect_contains(vocab_list_clip(st, lay), x, y) { return .None }
+    if is_rep && st.rules.len() > n && rect_contains(vocab_managed_note_rect(lay.list), x, y) {
+        return .SetVocabMode { mode: .Terms }
+    }
+    if !rect_contains(lay.list, x, y) { return .None }
     let i = ((y - lay.list.y) / DS_ROW_H).to_u64()
-    if i >= vocab_count(st) { return .None }
+    if i >= n { return .None }
+    let raw_i = if is_rep { visible[i] } else { i }
     let row = group_row_rect(lay.list, i, DS_ROW_H)
     let last = rect_contains(vocab_trash_rect(row), x, y)
     let edit = rect_contains(vocab_edit_rect(row), x, y)
-    if st.vocab_edit is .Some(e) && e.index == i {
+    if st.vocab_edit is .Some(e) && e.index == raw_i {
         if last { st.finish_vocab_edit() }
         else if edit { return add_act }
         return .None
     }
     if last {
         if !st.leave_vocab_row() { return .None }
-        return if is_terms { .VocabV2 { act: .DeleteTerm { index: i } } } else if snip { .DeleteSnippet { index: i } } else { .DeleteReplacement { index: i } }
+        return if is_terms { .VocabV2 { act: .DeleteTerm { index: raw_i } } } else if snip { .DeleteSnippet { index: raw_i } } else { .DeleteReplacement { index: raw_i } }
     }
     st.edit_vocab_row(i, if x < lay.arrow_x { .Spoken } else { .Replace })
     .None
@@ -212,10 +247,26 @@ priv fn draw_vocab_pair(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: His
     draw_text_field(mut fb, mut tb, lay.replace, clip, st.vocab_replace, right, st.blink.focus(st.window_active && st.vocab_focus is .Replace), ptr.on(lay.replace), pal)
 }
 
-priv fn draw_vocab_rules(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, lay: VocabLayout, ptr: Pointer, page: ui.Rect, pal: Palette) {
+priv fn draw_vocab_managed_note(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, list: ui.Rect,
+    visible: u64, managed: u64, ptr: Pointer, clip: ui.Rect, pal: Palette) {
+    if managed == 0 { return }
+    let r = vocab_managed_note_rect(list)
+    let hot = !(ptr.on(r) is .Idle) && rect_contains(clip, ptr.hover_x, ptr.hover_y)
+    let cy = r.y + r.h * 0.5
+    let label = vocab_managed_note_text(visible, managed)
+    let link_w: f32 = 88.0
+    let ink = if hot { pal.accent_ink } else { pal.label_tertiary }
+    push_text(mut fb, mut tb, text_line(r.x, cy, r.w - link_w, DS_FONT_CAPTION), clip, label, DS_FONT_CAPTION, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, ink)
+    push_text(mut fb, mut tb, text_line(r.x + r.w - link_w, cy, link_w, DS_FONT_CAPTION), clip, "View Terms", DS_FONT_CAPTION, ui.FACE_MEDIUM, TEXT_ALIGN_RIGHT, ink)
+}
+
+priv fn draw_vocab_rules(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, lay: VocabLayout,
+    visible: [u64], ptr: Pointer, page: ui.Rect, pal: Palette) {
     let is_snip = st.vocab_mode is .Snippets
     let is_terms = st.vocab_mode is .Terms
-    let n = vocab_count(st)
+    let is_rep = !is_snip && !is_terms
+    let n = if is_rep { visible.len() } else { vocab_count(st) }
+    let managed = if is_rep { st.rules.len() - n } else { 0 }
     let list = lay.list
     let heading = list
     heading.y += st.page_scroll
@@ -229,6 +280,7 @@ priv fn draw_vocab_rules(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Hi
         let empty_eg = if is_terms { "Add names and jargon, or import a CSV or .hexwords file." } else if is_snip { "Try “my email” → “name@example.com”" } else { "Try “open code” → “OpenCode”" }
         push_text(mut fb, mut tb, text_line(list.x, cy - 10.0, list.w, DS_FONT_BODY), clip, empty_t, DS_FONT_BODY, ui.FACE_MEDIUM, TEXT_ALIGN_CENTER, pal.label_secondary)
         push_text(mut fb, mut tb, text_line(list.x, cy + 10.0, list.w, DS_FONT_SUB), clip, empty_eg, DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_CENTER, pal.label_tertiary)
+        if is_rep { draw_vocab_managed_note(mut fb, mut tb, list, 0, managed, ptr, clip, pal) }
         return
     }
     if !is_terms {
@@ -245,15 +297,16 @@ priv fn draw_vocab_rules(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Hi
         let cy = row.y + row.h * 0.5
         let edit = vocab_edit_rect(row)
         let last = vocab_trash_rect(row)
+        let raw_i = if is_rep { visible[i] } else { i }
         push_symbol(mut fb, mut tb, ui.Rect.new(lay.arrow_x + 2.0, cy - 6.0, 12.0, 12.0), clip, "arrow.right", DS_FONT_MICRO, ICON_WEIGHT_MEDIUM, pal.label_tertiary)
-        if st.vocab_edit is .Some(e) && e.index == i {
+        if st.vocab_edit is .Some(e) && e.index == raw_i {
             draw_vocab_pair(mut fb, mut tb, st, active_vocab_layout(st), ptr, clip, pal)
             draw_icon_action(mut fb, mut tb, edit, clip, "checkmark.circle.fill", ptr.on(edit), pal.accent_ink, pal)
             draw_icon_action(mut fb, mut tb, last, clip, "xmark", ptr.on(last), pal.label_secondary, pal)
             continue
         }
-        let lhs = if is_terms { st.vocab_terms[i].term.clone() } else if is_snip { st.snippets[i].trigger.clone() } else { st.rules[i].find.clone() }
-        let rhs = if is_terms { vocab_join_sounds_like(st.vocab_terms[i].sounds_like.view_of()) } else if is_snip { st.snippets[i].expansion.clone() } else { st.rules[i].replace.clone() }
+        let lhs = if is_terms { st.vocab_terms[raw_i].term.clone() } else if is_snip { st.snippets[raw_i].trigger.clone() } else { st.rules[raw_i].find.clone() }
+        let rhs = if is_terms { vocab_join_sounds_like(st.vocab_terms[raw_i].sounds_like.view_of()) } else if is_snip { st.snippets[raw_i].expansion.clone() } else { st.rules[raw_i].replace.clone() }
         let x = row.x + DS_ROW_PX
         let rx = lay.replace.x + DS_SPACE_2
         push_text(mut fb, mut tb, text_line(x, cy, lay.arrow_x - DS_SPACE_2 - x, DS_FONT_BODY), clip, lhs, DS_FONT_BODY, if is_terms { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, TEXT_ALIGN_LEFT, if is_terms { pal.label_primary } else { pal.label_secondary })
@@ -263,6 +316,7 @@ priv fn draw_vocab_rules(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Hi
         draw_icon_action(mut fb, mut tb, edit, clip, "pencil", ptr.on(edit), rest, pal)
         draw_icon_action(mut fb, mut tb, last, clip, "trash", ptr.on(last), rest, pal)
     }
+    if is_rep { draw_vocab_managed_note(mut fb, mut tb, list, n, managed, ptr, clip, pal) }
 }
 
 priv fn draw_vocab_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, full: ui.Rect, pal: Palette) {
@@ -280,10 +334,13 @@ priv fn draw_vocab_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: His
     let v_hov: Option<u64> = if st.pointer.on(vm_r) is .Idle { .None } else { segment_at(vm_r, vocab_mode_labels(), st.pointer.hover_x, st.pointer.hover_y) }
     draw_segmented(mut fb, mut tb, vm_r, full, vocab_mode_labels(), v_idx, Option<u64>.None, v_hov, pal.control_well, pal)
 
-    let lay = vocab_layout(st)
+    let is_snip = st.vocab_mode is .Snippets
+    let is_rep = st.vocab_mode is .Replacements
+    let visible: Vec<u64> = if is_rep { vocab_visible_rule_indices(st.rules.view_of(), st.vocab_terms.view_of()) } else { [] }
+    let n = if is_rep { visible.len() } else { vocab_count(st) }
+    let lay = vocab_layout_for_count(st.width, st.page_scroll, n)
     let clip = page_clip(st.width, st.height)
     let ptr = page_pointer(st)
-    let is_snip = st.vocab_mode is .Snippets
 
     if st.vocab_edit is .Some {
         draw_add_bar_surface(mut fb, lay.add, clip, pal)
@@ -307,11 +364,11 @@ priv fn draw_vocab_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: His
         "Say a short phrase to insert a longer passage."
     } else if st.vocab_spoken.value.len() > 0 && st.vocab_replace.value.len() == 0 {
         "Leave the second field empty to remove the phrase."
-    } else if st.rules.len() == 0 {
+    } else if visible.len() == 0 {
         "Set how a name or phrase should be spelled."
     } else {
         "Click either side of a replacement to edit it."
     }
     draw_card_note(mut fb, mut tb, lay.add, clip, note, pal.label_tertiary)
-    draw_vocab_rules(mut fb, mut tb, st, lay, ptr, clip, pal)
+    draw_vocab_rules(mut fb, mut tb, st, lay, visible.view_of(), ptr, clip, pal)
 }
