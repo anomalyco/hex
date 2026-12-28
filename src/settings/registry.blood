@@ -108,8 +108,7 @@ priv fn validate_setting_kv(key: str, val: str) -> Result<str, str> {
         }
     }
     if k == "model_lang" {
-        if v.len() == 0 || v.len() > 12 { return .Err("expected auto or ISO language code") }
-        return .Ok(std.text.lower(v))
+        return validate_model_lang(v)
     }
     if k == "meetings_policy" {
         return match MeetingPolicy.from_slug(v) {
@@ -153,6 +152,72 @@ priv fn validate_setting_kv(key: str, val: str) -> Result<str, str> {
         return .Ok(serialize_replacements_setting(parsed.view_of()))
     }
     .Err("unknown setting key")
+}
+
+/// Validates a trimmed `model_lang` value: `"auto"` or a lowercase-normalized ASCII
+/// BCP-47-style tag (2-3 letter primary subtag, optional `-`-separated 2-8 char
+/// alphanumeric subtags, at most 15 bytes to match `hex_asr.normalize_language`).
+priv fn validate_model_lang(val: str) -> Result<str, str> {
+    let low = std.text.lower(val)
+    if low == "auto" { return .Ok("auto") }
+    if low.len() < 2 || low.len() > 15 {
+        return .Err("expected auto or ISO language code")
+    }
+    let parts = low.split("-")
+    let idx: u64 = 0
+    for part in parts {
+        if idx == 0 {
+            if part.len() < 2 || part.len() > 3 {
+                return .Err("expected auto or ISO language code")
+            }
+            for i in 0..part.len() {
+                if !is_ascii_lower(part.byte(i)) {
+                    return .Err("expected auto or ISO language code")
+                }
+            }
+        } else {
+            if part.len() < 2 || part.len() > 8 {
+                return .Err("expected auto or ISO language code")
+            }
+            for i in 0..part.len() {
+                let b = part.byte(i)
+                if !is_ascii_lower(b) && !(b >= '0' && b <= '9') {
+                    return .Err("expected auto or ISO language code")
+                }
+            }
+        }
+        idx += 1
+    }
+    .Ok(low)
+}
+
+/// Maps a CLI/registry setting key to its canonical SQLite `settings` table key.
+priv fn setting_db_key(key: str) -> str {
+    let k = key.trim()
+    if k == "scope_style" { "scope" } else { k }
+}
+
+/// Validates a `--setting KEY VALUE` CLI update and returns `(db_key, canonical_value)`.
+/// Extends `validate_setting_kv` with the documented `scope` alias for `scope_style`
+/// and the `onboarding_done` flag used by offline setup scripts.
+priv fn validate_cli_setting_kv(key: str, val: str) -> Result<(str, str), str> {
+    let k = key.trim()
+    if k == "scope" || k == "scope_style" {
+        return match validate_setting_kv("scope_style", val) {
+            .Ok(canon) => .Ok(("scope", canon))
+            .Err(e) => .Err(e)
+        }
+    }
+    if k == ONBOARDING_KEY_DONE {
+        return match parse_bool_flag(val) {
+            .Some(b) => .Ok((ONBOARDING_KEY_DONE.clone(), if b { "1" } else { "0" }))
+            .None => .Err("expected true|false|1|0")
+        }
+    }
+    match validate_setting_kv(k, val) {
+        .Ok(canon) => .Ok((setting_db_key(k), canon))
+        .Err(e) => .Err(e)
+    }
 }
 
 /// Snapshot passed to JSON serializers (pure data, zero host dependencies).
