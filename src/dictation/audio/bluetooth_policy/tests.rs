@@ -104,6 +104,7 @@ fn record_utterance(owner: &mut Owner, start_at: CaptureInstant) -> CaptureInsta
     assert!(control(owner, |reply| Command::Start {
         at: start_at,
         kind: CaptureKind::Hotkey,
+        partials: None,
         reply,
     }));
     let intentional_at = start_at + MINIMUM_HOLD_DURATION;
@@ -154,6 +155,7 @@ fn bluetooth_input_starts_closed_while_idle_and_opens_on_press() {
     assert!(control(&mut owner, |reply| Command::Start {
         at: capture_time(),
         kind: CaptureKind::Hotkey,
+        partials: None,
         reply,
     }));
     assert!(matches!(owner.slot, CaptureSlot::Pending(_)));
@@ -197,6 +199,7 @@ fn bluetooth_quiet_finish_lingers_twenty_seconds_and_burst_resets_deadline() {
     assert!(control(&mut owner, |reply| Command::Start {
         at: t1_capture,
         kind: CaptureKind::Hotkey,
+        partials: None,
         reply,
     }));
     assert!(
@@ -347,6 +350,7 @@ fn bluetooth_closes_stream_before_resuming_paused_media() {
     assert!(control(&mut owner, |reply| Command::Start {
         at: start_at,
         kind: CaptureKind::Hotkey,
+        partials: None,
         reply,
     }));
     owner.handle_input(RecoveringAudioInputEvent::Chunk {
@@ -524,6 +528,7 @@ fn keep_bluetooth_mic_warm_lab_keeps_stream_warm_across_media_and_idle_hours() {
     assert!(control(&mut owner, |reply| Command::Start {
         at: t1_capture,
         kind: CaptureKind::Hotkey,
+        partials: None,
         reply,
     }));
     assert!(

@@ -77,10 +77,9 @@ impl Dictations {
     }
 
     /// Whether a dictation started with `"partials": true` streams its text
-    /// so far. The macOS recognition loop doesn't stream a client's
-    /// recording, so it has none.
+    /// so far: every capture loop streams a client's recording when it asks.
     pub(in crate::local_api) fn partials_available(&self) -> bool {
-        self.available() && cfg!(not(target_os = "macos"))
+        self.available()
     }
 
     /// Keeps a remote-pinned start's finish unbounded. A local pin is not
