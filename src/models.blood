@@ -9,6 +9,7 @@ priv struct InstalledModel {
     display_name: str
     size_mb: u64
     active: bool
+    supports_streaming: bool = false
 }
 
 /// CoreAudio input device discovered from the host.
@@ -357,6 +358,7 @@ priv fn discover_models_in(active_path: str, hex_models_dir: str, blood_hex_home
             display_name: s.display_name.clone(),
             size_mb: s.size_mb,
             active: is_active,
+            supports_streaming: s.supports_streaming,
         })
     }
     // Ensure an existing active model still appears even if its parent directory isn't listable.
@@ -380,6 +382,7 @@ priv fn discover_models_in(active_path: str, hex_models_dir: str, blood_hex_home
                     display_name: model_display_name_from_meta(meta, leaf),
                     size_mb: model_size_mb(sz_bytes),
                     active: true,
+                    supports_streaming: model_streams_from_meta(meta, leaf),
                 })
             }
         }

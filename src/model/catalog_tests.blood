@@ -363,6 +363,11 @@ test "model discovery: reads GGUF metadata, skips offline drafts, and disambigua
         cmt_write_gguf_file(p_str, str_hdr.view_of(), 1_048_576)?
         assert discover_streaming_draft_path_in(dir, "") == .Some(p_str.clone())
         assert default_live_preview_for_file(false, p_str)
+        let inst = discover_models_in(p_str, dir, "")
+        assert inst.len() == 4
+        for m in inst {
+            assert m.supports_streaming == (m.filename == "custom-stream-Q8_0.gguf")
+        }
         assert !default_live_preview_for_file(true, p_str)
 
         // Two quantizations whose formatted filenames also collide fall back to file stems.
@@ -401,15 +406,16 @@ test "model picker layout and header label: fits long names without overlapping 
     for win_w in [st.width, 660.0f32] {
         let lay = general_layout(win_w, snap, general_open_target(st))
         let r = picker_row_rect(lay.model_list, 0)
-        let (nx, nw, sx, sw) = model_picker_installed_cols(r, "707 MB")
+        let (nx, nw, _bx, bw, sx, sw) = model_picker_installed_cols(r, "", "707 MB")
         assert nx == r.x + DS_ROW_PX + DS_ROW_ICON_W
+        assert bw == 0.0
         assert sw >= 44.0
         assert sx + sw <= r.x + r.w - DS_ROW_PX + 0.01
         assert nx + nw + DS_SPACE_2 <= sx + 0.01
         assert nw > r.w * 0.62
 
-        let (enx, enw, _esx, esw) = model_picker_installed_cols(r, "")
-        assert esw == 0.0 && enx + enw <= r.x + r.w - DS_ROW_PX + 0.01 && enw > nw
+        let (enx, enw, _ebx, ebw, _esx, esw) = model_picker_installed_cols(r, "", "")
+        assert ebw == 0.0 && esw == 0.0 && enx + enw <= r.x + r.w - DS_ROW_PX + 0.01 && enw > nw
     }
 
     // Smoke-render the expanded picker with a long custom model name.

@@ -252,26 +252,72 @@ priv fn model_row_display_label_for(snap: SettingsSnap, model_label: str, models
     model_row_status_label(snap.model_state, model_label, models.len())
 }
 
-/// Returns `(name_x, name_w, size_x, size_w)` for an installed model picker row, sizing the
-/// trailing size caption to its text so long custom model names get the remaining width without
-/// overlapping the size column.
+priv const MODEL_PICKER_MIN_NAME_W: f32 = 150.0
+
+/// Formats the compact metadata badge for a Speech model picker row, pairing its language label
+/// with `Live` when the model supports streaming transcription.
+priv fn model_picker_badge(lang_badge: str, supports_streaming: bool) -> str {
+    if lang_badge.len() > 0 && supports_streaming {
+        "${lang_badge} · Live"
+    } else if supports_streaming {
+        "Live"
+    } else {
+        lang_badge.clone()
+    }
+}
+
+/// Resolves the metadata badge for an installed model from its pinned catalog `lang_badge`
+/// (empty for unknown custom GGUFs) and discovered `supports_streaming` capability.
+priv fn installed_model_picker_badge(m: InstalledModel) -> str {
+    let key = if m.filename.len() > 0 { m.filename } else { m.path }
+    let lang = match catalog_model_by_filename(key) {
+        .Some(cm) => cm.lang_badge
+        .None => ""
+    }
+    model_picker_badge(lang, m.supports_streaming)
+}
+
+/// Places an optional muted metadata badge left of the trailing column, hiding the badge before
+/// the model name column would shrink below `MODEL_PICKER_MIN_NAME_W`.
 @budget(max_heap_allocs: 0)
-priv fn model_picker_installed_cols(r: ui.Rect, size_label: str) -> (f32, f32, f32, f32) {
+priv fn model_picker_row_cols(name_x: f32, trail_x: f32, trail_w: f32, badge: str) -> (f32, f32, f32, f32, f32, f32) {
+    let badge_right = if trail_w > 0.0 { trail_x - DS_SPACE_2 } else { trail_x }
+    let badge_w: f32 = if badge.len() > 0 {
+        let bw = std.f32.ceil(approx_text_w(badge, DS_FONT_CAPTION) * 1.18) + 4.0
+        if badge_right - bw - DS_SPACE_2 - name_x >= MODEL_PICKER_MIN_NAME_W { bw } else { 0.0 }
+    } else {
+        0.0
+    }
+    let badge_x = if badge_w > 0.0 { badge_right - badge_w } else { trail_x }
+    let name_end = if badge_w > 0.0 {
+        badge_x - DS_SPACE_2
+    } else if trail_w > 0.0 {
+        trail_x - DS_SPACE_2
+    } else {
+        trail_x
+    }
+    let name_w = hex_dsp.f32_max(name_end - name_x, 0.0)
+    (name_x, name_w, badge_x, badge_w, trail_x, trail_w)
+}
+
+/// Returns `(name_x, name_w, badge_x, badge_w, size_x, size_w)` for an installed model picker row,
+/// sizing the trailing size caption to its text and keeping `badge` visible when space allows.
+@budget(max_heap_allocs: 0)
+priv fn model_picker_installed_cols(r: ui.Rect, badge: str, size_label: str) -> (f32, f32, f32, f32, f32, f32) {
     let name_x = r.x + DS_ROW_PX + DS_ROW_ICON_W
     let right = r.x + r.w - DS_ROW_PX
     if size_label.len() == 0 {
-        return (name_x, hex_dsp.f32_max(right - name_x, 0.0), right, 0.0)
+        return model_picker_row_cols(name_x, right, 0.0, badge)
     }
     let want = std.f32.ceil(approx_text_w(size_label, DS_FONT_CAPTION) * 1.2) + 4.0
     let max_sz = hex_dsp.f32_max(r.w * 0.35, 44.0)
     let size_w = hex_dsp.f32_clamp(want, 44.0, max_sz)
     let size_x = right - size_w
-    let name_w = hex_dsp.f32_max(size_x - DS_SPACE_2 - name_x, 0.0)
-    (name_x, name_w, size_x, size_w)
+    model_picker_row_cols(name_x, size_x, size_w, badge)
 }
 
 /// Returns `(name_x, name_w, badge_x, badge_w, detail_x, detail_w)` for a downloadable model row,
-/// sizing the trailing action column dynamically and keeping `lang_badge` visible when space allows.
+/// sizing the trailing action column dynamically and keeping `badge` visible when space allows.
 @budget(max_heap_allocs: 0)
 priv fn model_picker_download_cols(r: ui.Rect, badge: str, detail: str) -> (f32, f32, f32, f32, f32, f32) {
     let name_x = r.x + DS_ROW_PX + DS_ROW_ICON_W
@@ -280,16 +326,7 @@ priv fn model_picker_download_cols(r: ui.Rect, badge: str, detail: str) -> (f32,
     let det_max = hex_dsp.f32_max(r.w * 0.44, 80.0)
     let det_w = hex_dsp.f32_clamp(det_want, 60.0, det_max)
     let det_x = right - det_w
-    let badge_w: f32 = if badge.len() > 0 {
-        let bw = std.f32.ceil(approx_text_w(badge, DS_FONT_CAPTION) * 1.18) + 4.0
-        if det_x - DS_SPACE_2 - bw - DS_SPACE_2 - name_x >= 150.0 { bw } else { 0.0 }
-    } else {
-        0.0
-    }
-    let badge_x = if badge_w > 0.0 { det_x - DS_SPACE_2 - badge_w } else { det_x }
-    let name_end = if badge_w > 0.0 { badge_x - DS_SPACE_2 } else { det_x - DS_SPACE_2 }
-    let name_w = hex_dsp.f32_max(name_end - name_x, 0.0)
-    (name_x, name_w, badge_x, badge_w, det_x, det_w)
+    model_picker_row_cols(name_x, det_x, det_w, badge)
 }
 
 /// Click hit-test for the expanded Speech model picker (installed rows + downloadable rows).
@@ -343,8 +380,12 @@ priv fn draw_model_picker_list(
         }
         let face = if is_act { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }
         let sz_lbl = format_model_size(st.models[i].size_mb)
-        let (name_x, name_w, size_x, size_w) = model_picker_installed_cols(r, sz_lbl)
+        let badge = installed_model_picker_badge(st.models[i])
+        let (name_x, name_w, badge_x, badge_w, size_x, size_w) = model_picker_installed_cols(r, badge, sz_lbl)
         push_text(mut fb, mut tb, text_line(name_x, cy, name_w, DS_FONT_BODY), clip, st.models[i].display_name, DS_FONT_BODY, face, TEXT_ALIGN_LEFT, pal.label_primary)
+        if badge_w > 0.0 {
+            push_text(mut fb, mut tb, text_line(badge_x, cy, badge_w, DS_FONT_CAPTION), clip, badge, DS_FONT_CAPTION, ui.FACE_REGULAR, TEXT_ALIGN_RIGHT, pal.label_tertiary)
+        }
         if size_w > 0.0 {
             push_text(mut fb, mut tb, text_line(size_x, cy, size_w, DS_FONT_CAPTION), clip, sz_lbl, DS_FONT_CAPTION, ui.FACE_REGULAR, TEXT_ALIGN_RIGHT, pal.label_tertiary)
         }
@@ -370,10 +411,11 @@ priv fn draw_model_picker_list(
         } else {
             ("Download · ${m.size_label}", pal.accent)
         }
-        let (name_x, name_w, badge_x, badge_w, det_x, det_w) = model_picker_download_cols(r, m.lang_badge, detail)
+        let badge = model_picker_badge(m.lang_badge, model_name_streams(m.filename))
+        let (name_x, name_w, badge_x, badge_w, det_x, det_w) = model_picker_download_cols(r, badge, detail)
         push_text(mut fb, mut tb, text_line(name_x, cy, name_w, DS_FONT_BODY), clip, m.display_name, DS_FONT_BODY, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_primary)
         if badge_w > 0.0 {
-            push_text(mut fb, mut tb, text_line(badge_x, cy, badge_w, DS_FONT_CAPTION), clip, m.lang_badge, DS_FONT_CAPTION, ui.FACE_REGULAR, TEXT_ALIGN_RIGHT, pal.label_tertiary)
+            push_text(mut fb, mut tb, text_line(badge_x, cy, badge_w, DS_FONT_CAPTION), clip, badge, DS_FONT_CAPTION, ui.FACE_REGULAR, TEXT_ALIGN_RIGHT, pal.label_tertiary)
         }
         push_text(mut fb, mut tb, text_line(det_x, cy, det_w, DS_FONT_CAPTION), clip, detail, DS_FONT_CAPTION, ui.FACE_MEDIUM, TEXT_ALIGN_RIGHT, dcol)
         if active_dl && snap.download.state == DL_STATE_DOWNLOADING {
