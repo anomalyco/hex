@@ -181,3 +181,16 @@ test "replacements respect Unicode word boundaries, punctuation, and variable-le
     let tie = parse_replacements_setting("привет=>first;ПРИВЕТ=>second;привет мир=>both")
     assert apply_replacements("Привет мир и Привет", tie.view_of()) == "both и first"
 }
+
+test "replace_phrase_ci folds Unicode case and respects whole-phrase boundaries" {
+    assert replace_phrase_ci("Meet at Café, CAFÉ, or café.", "café", "coffee") == "Meet at coffee, coffee, or coffee."
+    assert replace_phrase_ci("Über and über, not darüber.", "über", "over") == "over and over, not darüber."
+    assert replace_phrase_ci("É and é and Élan", "é", "e") == "e and e and Élan"
+    assert replace_phrase_ci("key", "\u{212A}ey", "KEY") == "KEY"
+    assert replace_phrase_ci("Café", "", "x") == "Café"
+    assert replace_phrase_ci("", "café", "x") == ""
+
+    let snips = parse_snippets_setting("café spot=>Corner Roasters;über link=>https://example.com")
+    assert apply_voice_commands_and_snippets("Meet at CAFÉ SPOT please", snips.view_of(), true) == .Dictate { text: "Meet at Corner Roasters please" }
+    assert apply_voice_commands_and_snippets("Open Über Link now", snips.view_of(), true) == .Dictate { text: "Open https://example.com now" }
+}

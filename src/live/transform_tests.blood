@@ -1,0 +1,133 @@
+/// Regression tests verifying dictation mode and script transforms run once before
+/// `commit_transcript` so history, paste-last, and deferred retries all see the same text.
+namespace hex
+
+priv fn tx_new_finalizing_app(mut db: bsqlite.Database, home: str, raw_asr: str) -> LiveRuntime
+    needs { hex_host.AsrHost, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+{
+    let app = lapi_new_live_app(mut db, home)
+    let _ = app.machine.step(.AudioLevel { peak: 0.3, rms: 0.12, speech: true, quiet: false, sample_count: 6_400, t_ns: 200 * NS_PER_MS })
+    let _ = app.machine.step(.StopRequested { t_ns: 300 * NS_PER_MS })
+    let _ = app.machine.step(.Tick { t_ns: 600 * NS_PER_MS })
+    assert app.machine.phase == .Finalizing && app.machine.gen == 1
+    app.hud.release_ns = 300 * NS_PER_MS
+    app.hud.last_raw_asr = raw_asr.clone()
+    app.settings.app_modes_enabled = true
+    app.settings.commands_enabled = true
+    app
+}
+
+test "mode and script transforms run before commit_transcript for history, paste-last, and paste" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-tx-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+
+        let app = tx_new_finalizing_app(mut db, tmp.path(), "um Hello Foo.")
+        app.paste_picker.custom_modes = true
+        let m = DictationMode { id: "docs", name: "Docs", is_global: false, style: DictationStyle.Verbatim, cleanup_enabled: true, auto_submit: false }
+        m.apps.push("com.test")
+        m.hosts.push("docs.example.com")
+        m.replacements.push(Replacement { find: "foo", replace: "Bar", whole_word: true })
+        app.paste_picker.modes.push(m)
+        app.hud.target_url = "https://docs.example.com/note"
+        app.hud.target_url_tok = 0
+        app.settings.dictation_transform = "lowercase,no-trailing-punctuation"
+
+        let pb = pb_memory("orig")
+        let followups: Vec<Event> = []
+        let ev = Event.OfflineFinished { gen: 1, text: "Hello Foo.", ok: true, t_ns: 800 * NS_PER_MS }
+        step_live_commands(mut app, ev, 800 * NS_PER_MS, mut db, mut followups, mut pb)
+
+        assert app.machine.phase == .Idle
+        assert pb.mem.pastes.len() == 1 && pb.mem.pastes[0] == "hello bar"
+        assert app.hud.last_pasted_text == "hello bar"
+        assert app.machine.last_pasted == "hello bar"
+        let rows = history_recent(mut db, 10)?
+        assert rows.len() == 1
+        assert rows[0].final_text == "hello bar"
+        assert rows[0].raw_text == "um Hello Foo."
+    }
+}
+
+test "ReturnToAppCheck.Defer does not re-apply mode or script transforms on retry" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-tx-defer-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+
+        let app = tx_new_finalizing_app(mut db, tmp.path(), "alpha.")
+        app.paste_picker.custom_modes = true
+        let m = DictationMode { id: "step", name: "Step", is_global: false, style: DictationStyle.Verbatim, cleanup_enabled: true, auto_submit: false }
+        m.apps.push("com.test")
+        // Non-idempotent chain: a second pass would turn "Beta" into "gamma".
+        m.replacements.push(Replacement { find: "alpha", replace: "Beta", whole_word: true })
+        m.replacements.push(Replacement { find: "beta", replace: "gamma", whole_word: true })
+        app.paste_picker.modes.push(m)
+        app.settings.dictation_transform = "no-trailing-punctuation"
+        // Pre-arm return_deadline_ns so labs_check_return_to_app returns Defer without activating any app.
+        app.settings.labs.return_to_app = true
+        app.settings.start_app_bundle = "com.example.nonexistent-target"
+        app.settings.return_deadline_ns = 2_000 * NS_PER_MS
+
+        let pb = pb_memory("orig")
+        let followups: Vec<Event> = []
+        let ev = Event.OfflineFinished { gen: 1, text: "alpha.", ok: true, t_ns: 800 * NS_PER_MS }
+        step_live_commands(mut app, ev, 800 * NS_PER_MS, mut db, mut followups, mut pb)
+
+        assert pb.mem.pastes.len() == 0
+        let .Some(pp) = app.pending_paste else {
+            assert false
+            return
+        }
+        assert pp.text == "Beta"
+        let rows = history_recent(mut db, 10)?
+        assert rows.len() == 1 && rows[0].final_text == "Beta" && rows[0].raw_text == "alpha."
+
+        // Change script transform while deferred, then allow the retry to proceed.
+        app.settings.dictation_transform = "lowercase"
+        app.settings.labs.return_to_app = false
+        let cw = CorrectionWatch.new()
+        live_step_post_paste_with(mut app, mut cw, 800 * NS_PER_MS + PENDING_PASTE_GAP_NS, mut db, mut pb)
+
+        assert app.pending_paste is .None
+        assert pb.mem.pastes.len() == 1 && pb.mem.pastes[0] == "Beta"
+    }
+}
+
+test "empty mode or script transform result skips paste and history save" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-tx-empty-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+
+        let app = tx_new_finalizing_app(mut db, tmp.path(), "drop me")
+        app.paste_picker.commands.push(PersonalTextCommand { id: "drop", trigger: "drop me", replacement: "", enabled: true })
+
+        let pb = pb_memory("orig")
+        let followups: Vec<Event> = []
+        step_live_commands(mut app, Event.OfflineFinished { gen: 1, text: "drop me", ok: true, t_ns: 800 * NS_PER_MS }, 800 * NS_PER_MS, mut db, mut followups, mut pb)
+
+        assert app.machine.phase == .Idle
+        assert pb.mem.pastes.len() == 0
+        assert app.pending_paste is .None
+        assert app.hud.last_pasted_text == ""
+        assert history_recent(mut db, 10)?.len() == 0
+
+        // Script transform emptying a non-empty mode result also skips paste and history.
+        let app2 = tx_new_finalizing_app(mut db, tmp.path(), "punct only")
+        app2.paste_picker.commands.push(PersonalTextCommand { id: "dot", trigger: "punct only", replacement: ".", enabled: true })
+        app2.settings.dictation_transform = "no-trailing-punctuation"
+        let followups2: Vec<Event> = []
+        step_live_commands(mut app2, Event.OfflineFinished { gen: 1, text: "punct only", ok: true, t_ns: 900 * NS_PER_MS }, 900 * NS_PER_MS, mut db, mut followups2, mut pb)
+
+        assert app2.machine.phase == .Idle
+        assert pb.mem.pastes.len() == 0
+        assert app2.pending_paste is .None
+        assert app2.hud.last_pasted_text == ""
+        assert history_recent(mut db, 10)?.len() == 0
+    }
+}

@@ -664,6 +664,19 @@ test "interactive history state, ctl protocol & strict CLI parser" {
     assert parse_cli_args(["--hotkey", "invalid"]) is .Err
     assert parse_cli_args(["--delete", "notanumber"]) is .Err
     assert parse_cli_args(["--model"]) is .Err
+    let .Ok(wav_default) = parse_cli_args(["--transcribe-wav", "clip.wav"]) else {
+        assert false
+        return
+    }
+    assert wav_default.wav_path == .Some("clip.wav") && wav_default.lang == ""
+    let .Ok(wav_de) = parse_cli_args(["--transcribe-wav", "clip.wav", "--lang", "de"]) else {
+        assert false
+        return
+    }
+    assert wav_de.wav_path == .Some("clip.wav") && wav_de.lang == "de"
+    assert parse_cli_args(["--transcribe-wav", "clip.wav", "--lang"]) is .Err
+    assert parse_cli_args(["--transcribe-wav", "clip.wav", "--lang", ""]) is .Err
+    assert parse_cli_args(["--transcribe-wav", "clip.wav", "--lang", "--cpu"]) is .Err
 }
 
 priv struct FakeBtAudioState {
