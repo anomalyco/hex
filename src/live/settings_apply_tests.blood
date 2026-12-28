@@ -1,0 +1,289 @@
+/// Parity tests verifying `ctl` commands, `ctl_set_setting`, and `apply_history_action` share
+/// identical canonical SQLite keys, runtime state, side effects, and `history.dirty` flags.
+namespace hex
+
+priv fn sa_new_app(mut db: bsqlite.Database, home: str) -> LiveRuntime
+    needs { hex_host.AsrHost, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+{
+    let app = lapi_new_live_app(mut db, home)
+    app.settings.silent_gate = true
+    app.history.dirty = false
+    app
+}
+
+test "scope, motion, and height share canonical DB keys, state, and dirty flag across ctl and UI" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-sa-hud-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db_cmd = history_open_memory()?
+        defer { bsqlite.Database.close(move db_cmd) }
+        let db_set = history_open_memory()?
+        defer { bsqlite.Database.close(move db_set) }
+        let db_ui = history_open_memory()?
+        defer { bsqlite.Database.close(move db_ui) }
+
+        let a_cmd = sa_new_app(mut db_cmd, tmp.path())
+        let a_set = sa_new_app(mut db_set, tmp.path())
+        let a_ui = sa_new_app(mut db_ui, tmp.path())
+        let evs: Vec<Event> = []
+        let reload = false
+
+        // Scope: ctl `scope`, ctl `set scope_style`, and UI `SetScope` all persist under `scope`.
+        assert eval_live_ctl_raw(mut a_cmd, "scope ghost-matrix\n", 0, 1, mut db_cmd, mut evs) == .Some("ok scope=ghost-matrix\n")
+        assert ctl_set_setting(mut a_set, "scope_style", "ghost-matrix", false, 0, mut db_set, mut reload) == "ok scope_style=ghost-matrix\n"
+        apply_history_action(mut a_ui, .SetScope { style: .GhostMatrix }, 1, mut db_ui, mut evs)
+        assert a_cmd.hud.scope_style == .GhostMatrix && a_set.hud.scope_style == .GhostMatrix && a_ui.hud.scope_style == .GhostMatrix
+        assert a_cmd.history.dirty && a_set.history.dirty && a_ui.history.dirty
+        assert history_get_setting(mut db_cmd, "scope")? == .Some("ghost-matrix")
+        assert history_get_setting(mut db_set, "scope")? == .Some("ghost-matrix")
+        assert history_get_setting(mut db_ui, "scope")? == .Some("ghost-matrix")
+        assert history_get_setting(mut db_set, "scope_style")? is .None
+
+        // Motion: all three persist under `hud_motion`; UI also triggers the stage replay.
+        a_cmd.history.dirty = false
+        a_set.history.dirty = false
+        a_ui.history.dirty = false
+        a_ui.history.appearance.motion_replay_s = 0.0
+        assert eval_live_ctl_raw(mut a_cmd, "motion quiet\n", 0, 2, mut db_cmd, mut evs) == .Some("ok motion=quiet\n")
+        assert ctl_set_setting(mut a_set, "hud_motion", "quiet", false, 0, mut db_set, mut reload) == "ok hud_motion=quiet\n"
+        apply_history_action(mut a_ui, .SetMotion { preset: .Quiet }, 2, mut db_ui, mut evs)
+        assert a_cmd.hud.motion_preset == .Quiet && a_set.hud.motion_preset == .Quiet && a_ui.hud.motion_preset == .Quiet
+        assert a_cmd.history.dirty && a_set.history.dirty && a_ui.history.dirty
+        assert a_ui.history.appearance.motion_replay_s > 0.0
+        assert history_get_setting(mut db_cmd, "hud_motion")? == .Some("quiet")
+        assert history_get_setting(mut db_set, "hud_motion")? == .Some("quiet")
+        assert history_get_setting(mut db_ui, "hud_motion")? == .Some("quiet")
+
+        // Height: all three clamp and persist integer pt under `hud_height`.
+        a_cmd.history.dirty = false
+        a_set.history.dirty = false
+        a_ui.history.dirty = false
+        assert eval_live_ctl_raw(mut a_cmd, "height 29.5\n", 0, 3, mut db_cmd, mut evs) == .Some("ok height=30\n")
+        assert ctl_set_setting(mut a_set, "hud_height", "30", false, 0, mut db_set, mut reload) == "ok hud_height=30\n"
+        apply_history_action(mut a_ui, .SetHeight { height_pt: 29.5 }, 3, mut db_ui, mut evs)
+        assert a_cmd.hud.pill_height_pt == 30.0 && a_set.hud.pill_height_pt == 30.0 && a_ui.hud.pill_height_pt == 30.0
+        assert a_cmd.history.dirty && a_set.history.dirty && a_ui.history.dirty
+        assert history_get_setting(mut db_cmd, "hud_height")? == .Some("30")
+        assert history_get_setting(mut db_set, "hud_height")? == .Some("30")
+        assert history_get_setting(mut db_ui, "hud_height")? == .Some("30")
+        assert ctl_set_setting(mut a_set, "hud_height", "99", false, 0, mut db_set, mut reload) == "err expected 26|28|30\n"
+    }
+}
+
+test "ctl_set_setting and apply_history_action agree on shared typed, boolean, and hotkey settings" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-sa-par-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db_ctl = history_open_memory()?
+        defer { bsqlite.Database.close(move db_ctl) }
+        let db_ui = history_open_memory()?
+        defer { bsqlite.Database.close(move db_ui) }
+
+        let a_ctl = sa_new_app(mut db_ctl, tmp.path())
+        let a_ui = sa_new_app(mut db_ui, tmp.path())
+        let evs: Vec<Event> = []
+        let reload = false
+
+        // Live Words rim updates both settings and HUD state.
+        assert ctl_set_setting(mut a_ctl, "live_words_rim", "prism", false, 0, mut db_ctl, mut reload) == "ok live_words_rim=prism\n"
+        apply_history_action(mut a_ui, .SetLiveWordsRim { rim: .Prism }, 1, mut db_ui, mut evs)
+        assert a_ctl.settings.live_words_rim == .Prism && a_ctl.hud.live_words_rim == .Prism
+        assert a_ui.settings.live_words_rim == .Prism && a_ui.hud.live_words_rim == .Prism
+        assert a_ctl.history.dirty && a_ui.history.dirty
+        assert history_get_setting(mut db_ctl, "live_words_rim")? == .Some("prism")
+        assert history_get_setting(mut db_ui, "live_words_rim")? == .Some("prism")
+
+        // Media policy.
+        a_ctl.history.dirty = false
+        a_ui.history.dirty = false
+        assert ctl_set_setting(mut a_ctl, "while_dictating_media", "duck", false, 0, mut db_ctl, mut reload) == "ok while_dictating_media=duck\n"
+        apply_history_action(mut a_ui, .SetMediaPolicy { policy: .DuckOutput }, 2, mut db_ui, mut evs)
+        assert a_ctl.settings.media_policy == .DuckOutput && a_ui.settings.media_policy == .DuckOutput
+        assert a_ctl.history.dirty && a_ui.history.dirty
+        assert history_get_setting(mut db_ctl, "while_dictating_media")? == .Some("duck")
+        assert history_get_setting(mut db_ui, "while_dictating_media")? == .Some("duck")
+
+        // Appearance / theme mode.
+        a_ctl.history.dirty = false
+        a_ui.history.dirty = false
+        assert ctl_set_setting(mut a_ctl, "appearance", "light", false, 0, mut db_ctl, mut reload) == "ok appearance=light\n"
+        apply_history_action(mut a_ui, .SetThemeMode { mode: .Light }, 3, mut db_ui, mut evs)
+        assert a_ctl.history.theme_mode == .Light && a_ui.history.theme_mode == .Light
+        assert a_ctl.history.dirty && a_ui.history.dirty
+        assert history_get_setting(mut db_ctl, "appearance")? == .Some("light")
+        assert history_get_setting(mut db_ui, "appearance")? == .Some("light")
+
+        // HUD visibility and live_preview both trigger sync_live_preview_mode (deferred while active).
+        a_ctl.history.dirty = false
+        a_ui.history.dirty = false
+        a_ctl.hud.preview_sync_pending = false
+        a_ui.hud.preview_sync_pending = false
+        assert ctl_set_setting(mut a_ctl, "live_preview", "1", true, 0, mut db_ctl, mut reload) == "ok live_preview=1\n"
+        assert ctl_set_setting(mut a_ctl, "hud_visible", "1", true, 0, mut db_ctl, mut reload) == "ok hud_visible=1\n"
+        apply_history_action(mut a_ui, .SetHudStyle { index: 0 }, 4, mut db_ui, mut evs)
+        assert a_ctl.settings.hud_visible && a_ctl.settings.live_preview && a_ctl.hud.preview_sync_pending
+        assert a_ui.settings.hud_visible && a_ui.settings.live_preview && a_ui.hud.preview_sync_pending
+        assert a_ctl.history.dirty && a_ui.history.dirty
+        assert history_get_setting(mut db_ctl, "hud_visible")? == history_get_setting(mut db_ui, "hud_visible")?
+        assert history_get_setting(mut db_ctl, "live_preview")? == history_get_setting(mut db_ui, "live_preview")?
+
+        // Host-effect booleans: avoid_bt_hfp, keep_mic_open, show_dock_icon.
+        a_ctl.history.dirty = false
+        a_ui.history.dirty = false
+        assert ctl_set_setting(mut a_ctl, "avoid_bt_hfp", "0", false, 0, mut db_ctl, mut reload) == "ok avoid_bt_hfp=0\n"
+        apply_history_action(mut a_ui, .ToggleAvoidBtHfp, 5, mut db_ui, mut evs)
+        assert !a_ctl.settings.avoid_bt_hfp && !a_ctl.audio.avoid_bt_hfp
+        assert !a_ui.settings.avoid_bt_hfp && !a_ui.audio.avoid_bt_hfp
+        assert a_ctl.history.dirty && a_ui.history.dirty
+        assert history_get_setting(mut db_ctl, "avoid_bt_hfp")? == .Some("0")
+        assert history_get_setting(mut db_ui, "avoid_bt_hfp")? == .Some("0")
+
+        a_ctl.history.dirty = false
+        a_ui.history.dirty = false
+        assert ctl_set_setting(mut a_ctl, "keep_mic_open", "0", false, 0, mut db_ctl, mut reload) == "ok keep_mic_open=0\n"
+        apply_history_action(mut a_ui, .ToggleKeepMicOpen, 6, mut db_ui, mut evs)
+        assert !a_ctl.settings.keep_mic_open && !a_ctl.audio.keep_mic_open
+        assert !a_ui.settings.keep_mic_open && !a_ui.audio.keep_mic_open
+        assert a_ctl.history.dirty && a_ui.history.dirty
+        assert history_get_setting(mut db_ctl, "keep_mic_open")? == .Some("0")
+        assert history_get_setting(mut db_ui, "keep_mic_open")? == .Some("0")
+
+        a_ctl.history.dirty = false
+        a_ui.history.dirty = false
+        assert ctl_set_setting(mut a_ctl, "show_dock_icon", "0", false, 0, mut db_ctl, mut reload) == "ok show_dock_icon=0\n"
+        apply_history_action(mut a_ui, .ToggleShowDockIcon, 7, mut db_ui, mut evs)
+        assert !a_ctl.settings.show_dock_icon && !a_ui.settings.show_dock_icon
+        assert a_ctl.history.dirty && a_ui.history.dirty
+        assert history_get_setting(mut db_ctl, "show_dock_icon")? == .Some("0")
+        assert history_get_setting(mut db_ui, "show_dock_icon")? == .Some("0")
+
+        // Pure booleans: cleanup_enabled resets menu.last_refresh_ns; save_audio & extra toggles match.
+        a_ctl.history.dirty = false
+        a_ui.history.dirty = false
+        a_ctl.menu.last_refresh_ns = 999
+        a_ui.menu.last_refresh_ns = 999
+        assert ctl_set_setting(mut a_ctl, "cleanup_enabled", "0", false, 0, mut db_ctl, mut reload) == "ok cleanup_enabled=0\n"
+        apply_history_action(mut a_ui, .ToggleCleanup, 8, mut db_ui, mut evs)
+        assert !a_ctl.settings.cleanup_enabled && !a_ui.settings.cleanup_enabled
+        assert a_ctl.menu.last_refresh_ns == 0 && a_ui.menu.last_refresh_ns == 0
+        assert a_ctl.history.dirty && a_ui.history.dirty
+        assert history_get_setting(mut db_ctl, "cleanup_enabled")? == .Some("0")
+        assert history_get_setting(mut db_ui, "cleanup_enabled")? == .Some("0")
+
+        a_ctl.history.dirty = false
+        a_ui.history.dirty = false
+        assert ctl_set_setting(mut a_ctl, "save_audio", "1", false, 0, mut db_ctl, mut reload) == "ok save_audio=1\n"
+        apply_history_action(mut a_ui, .ToggleSaveAudio, 9, mut db_ui, mut evs)
+        assert a_ctl.settings.save_audio_enabled && a_ui.settings.save_audio_enabled
+        assert a_ctl.history.dirty && a_ui.history.dirty
+        assert history_get_setting(mut db_ctl, "save_audio")? == .Some("1")
+        assert history_get_setting(mut db_ui, "save_audio")? == .Some("1")
+
+        a_ctl.history.dirty = false
+        a_ui.history.dirty = false
+        assert ctl_set_setting(mut a_ctl, "commands_enabled", "0", false, 0, mut db_ctl, mut reload) == "ok commands_enabled=0\n"
+        apply_history_action(mut a_ui, .ExtraSettings { act: .ToggleCommands }, 10, mut db_ui, mut evs)
+        assert !a_ctl.settings.commands_enabled && !a_ui.settings.commands_enabled
+        assert a_ctl.history.dirty && a_ui.history.dirty
+        assert history_get_setting(mut db_ctl, "commands_enabled")? == .Some("0")
+        assert history_get_setting(mut db_ui, "commands_enabled")? == .Some("0")
+
+        assert ctl_set_setting(mut a_ctl, "ax_continuation_enabled", "1", false, 0, mut db_ctl, mut reload) == "ok ax_continuation_enabled=1\n"
+        apply_history_action(mut a_ui, .ExtraSettings { act: .ToggleContinuation }, 11, mut db_ui, mut evs)
+        assert a_ctl.settings.ax_continuation_enabled && a_ui.settings.ax_continuation_enabled
+        assert history_get_setting(mut db_ctl, "ax_continuation_enabled")? == history_get_setting(mut db_ui, "ax_continuation_enabled")?
+
+        assert ctl_set_setting(mut a_ctl, "screen_vocab_enabled", "1", false, 0, mut db_ctl, mut reload) == "ok screen_vocab_enabled=1\n"
+        apply_history_action(mut a_ui, .ExtraSettings { act: .ToggleScreenVocab }, 12, mut db_ui, mut evs)
+        assert a_ctl.settings.screen_vocab_enabled && a_ui.settings.screen_vocab_enabled
+        assert history_get_setting(mut db_ctl, "screen_vocab_enabled")? == history_get_setting(mut db_ui, "screen_vocab_enabled")?
+
+        assert ctl_set_setting(mut a_ctl, "app_modes_enabled", "1", false, 0, mut db_ctl, mut reload) == "ok app_modes_enabled=1\n"
+        apply_history_action(mut a_ui, .ExtraSettings { act: .ToggleAppModes }, 13, mut db_ui, mut evs)
+        assert a_ctl.settings.app_modes_enabled && a_ui.settings.app_modes_enabled
+        assert history_get_setting(mut db_ctl, "app_modes_enabled")? == history_get_setting(mut db_ui, "app_modes_enabled")?
+
+        assert ctl_set_setting(mut a_ctl, "caps_lock_dictation", "1", false, 0, mut db_ctl, mut reload) == "ok caps_lock_dictation=1\n"
+        apply_history_action(mut a_ui, .ExtraSettings { act: .ToggleCapsLockDictation }, 14, mut db_ui, mut evs)
+        assert a_ctl.settings.caps_lock_dictation && a_ui.settings.caps_lock_dictation
+        assert history_get_setting(mut db_ctl, "caps_lock_dictation")? == history_get_setting(mut db_ui, "caps_lock_dictation")?
+
+        assert ctl_set_setting(mut a_ctl, "middle_mouse_dictation", "1", false, 0, mut db_ctl, mut reload) == "ok middle_mouse_dictation=1\n"
+        apply_history_action(mut a_ui, .ExtraSettings { act: .ToggleMiddleMouseDictation }, 15, mut db_ui, mut evs)
+        assert a_ctl.settings.middle_mouse_dictation && a_ui.settings.middle_mouse_dictation
+        assert history_get_setting(mut db_ctl, "middle_mouse_dictation")? == history_get_setting(mut db_ui, "middle_mouse_dictation")?
+
+        // Primary hotkey and cancel hotkey sync matcher flags identically.
+        a_ctl.history.dirty = false
+        a_ui.history.dirty = false
+        assert ctl_set_setting(mut a_ctl, "hotkey", "right-option-auto", false, 0, mut db_ctl, mut reload) == "ok hotkey=right-option-auto\n"
+        apply_history_action(mut a_ui, .SetHotkey { preset: "right-option-auto" }, 16, mut db_ui, mut evs)
+        assert a_ctl.settings.binding == a_ui.settings.binding
+        assert a_ctl.history.dirty && a_ui.history.dirty
+        assert history_get_setting(mut db_ctl, "hotkey")? == .Some("right-option-auto")
+        assert history_get_setting(mut db_ui, "hotkey")? == .Some("right-option-auto")
+
+        assert ctl_set_setting(mut a_ctl, "cancel_hotkey", "none", false, 0, mut db_ctl, mut reload) == "ok cancel_hotkey=none\n"
+        apply_history_action(mut a_ui, .ExtraSettings { act: .ClearSlot { slot: .Cancel } }, 17, mut db_ui, mut evs)
+        assert !a_ctl.settings.cancel_uses_escape && !a_ctl.settings.matcher.escape_cancels
+        assert !a_ui.settings.cancel_uses_escape && !a_ui.settings.matcher.escape_cancels
+        assert history_get_setting(mut db_ctl, "cancel_hotkey")? == .Some("none")
+        assert history_get_setting(mut db_ui, "cancel_hotkey")? == .Some("none")
+
+        assert ctl_set_setting(mut a_ctl, "cancel_hotkey", "esc", false, 0, mut db_ctl, mut reload) == "ok cancel_hotkey=esc\n"
+        apply_history_action(mut a_ui, .ExtraSettings { act: .ResetCancel }, 18, mut db_ui, mut evs)
+        assert a_ctl.settings.cancel_uses_escape && a_ctl.settings.matcher.escape_cancels
+        assert a_ui.settings.cancel_uses_escape && a_ui.settings.matcher.escape_cancels
+        assert history_get_setting(mut db_ctl, "cancel_hotkey")? == .Some("esc")
+        assert history_get_setting(mut db_ui, "cancel_hotkey")? == .Some("esc")
+
+        // Retention: both persist `history_retention`, prune, and mark dirty.
+        a_ctl.history.dirty = false
+        a_ui.history.dirty = false
+        assert ctl_set_setting(mut a_ctl, "history_retention", "7d", false, 0, mut db_ctl, mut reload) == "ok history_retention=7d\n"
+        apply_history_action(mut a_ui, .SetRetention { retention: .Days7 }, 19, mut db_ui, mut evs)
+        assert a_ctl.settings.retention == .Days7 && a_ui.settings.retention == .Days7
+        assert a_ctl.history.dirty && a_ui.history.dirty
+        assert history_get_setting(mut db_ctl, "history_retention")? == .Some("7d")
+        assert history_get_setting(mut db_ui, "history_retention")? == .Some("7d")
+    }
+}
+
+test "SetRetention still marks history dirty on refresh error and checked saves report DB failures" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-sa-err-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = sa_new_app(mut db, tmp.path())
+        let evs: Vec<Event> = []
+        let reload = false
+
+        // Dropping `transcripts` makes `refresh_history_state` fail; `SetRetention` must still mark dirty.
+        let _ = db.exec("DROP TABLE transcripts")?
+        app.history.dirty = false
+        apply_history_action(mut app, .SetRetention { retention: .Hours24 }, 1, mut db, mut evs)
+        assert app.settings.retention == .Hours24
+        assert app.history.dirty
+        assert history_get_setting(mut db, "history_retention")? == .Some("24h")
+
+        // Dropping `settings` makes checked saves fail without mutating runtime state.
+        let _ = db.exec("DROP TABLE settings")?
+        let prev_scope = app.hud.scope_style
+        app.history.dirty = false
+        app.history.status_note = ""
+        let resp = ctl_set_setting(mut app, "scope_style", "ghost-matrix", false, 0, mut db, mut reload)
+        assert resp.starts_with("err failed to save setting: ")
+        assert app.history.status_note.starts_with("Could not save setting: ")
+        assert app.history.dirty
+        assert app.hud.scope_style == prev_scope
+
+        app.history.dirty = false
+        app.history.status_note = ""
+        assert !app.settings.save_audio_enabled
+        apply_history_action(mut app, .ToggleSaveAudio, 2, mut db, mut evs)
+        assert !app.settings.save_audio_enabled
+        assert app.history.status_note.starts_with("Could not save setting: ")
+        assert app.history.dirty
+    }
+}

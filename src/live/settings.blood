@@ -127,7 +127,7 @@ priv fn load_hotkey_binding(mut db: bsqlite.Database, cli_hotkey: Option<HotkeyB
 
 priv fn load_scope_style(mut db: bsqlite.Database, cli: Option<ScopeStyle>) -> ScopeStyle needs { std.sys.Fs } {
     if cli is .Some(s) { return s }
-    match load_text_setting(mut db, "scope") {
+    match load_text_setting(mut db, SETTING_KEY_SCOPE) {
         .Some(v) => ScopeStyle.from_str(v) ?? ScopeStyle.HexPearl
         .None => ScopeStyle.HexPearl
     }
@@ -450,10 +450,7 @@ priv fn apply_live_bool_setting(mut ls: LiveSettings, key: str, enabled: bool) -
 
 /// Applies a pure boolean setting, persists it quietly, and marks affected UI surfaces dirty.
 priv fn set_live_bool_setting(mut app: LiveRuntime, key: str, enabled: bool, mut db: bsqlite.Database) needs { std.sys.Fs } {
-    if !apply_live_bool_setting(mut app.settings, key, enabled) { return }
-    save_bool_setting(mut db, key, enabled)
-    if key == "cleanup_enabled" { app.menu.last_refresh_ns = 0 }
-    app.history.dirty = true
+    let _ = apply_live_bool(mut app, key, enabled, true, mut db)
 }
 
 /// True while any feature actively needs the microphone input stream open.
