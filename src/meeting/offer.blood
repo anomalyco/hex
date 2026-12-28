@@ -324,6 +324,57 @@ priv fn meeting_enrich_browser_apps(mut rt: LiveMeetingRuntime, mut apps: Vec<Ac
     }
 }
 
+/// Returns a cleaned, non-generic, non-code Google Meet tab title (e.g. `"Design sync"`).
+priv fn meeting_named_google_meet_title(raw_title: str) -> Option<str> {
+    let named = meeting_clean_google_meet_title(raw_title)
+    if named.len() > 0 && named != "Google Meet" && !meeting_is_meet_code(std.text.lower(named)) {
+        return .Some(named)
+    }
+    .None
+}
+
+/// Returns a validated Google Meet tab title from `cache` only when it is fresh, belongs to the
+/// same browser as `c`, and (when a URL was captured) corresponds to a Google Meet call URL.
+priv fn meeting_candidate_tab_title(cache: BrowserPageCache, c: MeetingCandidate, now_ms: u64) -> Option<str> {
+    if c.provider_key != "meet.google.com" { return .None }
+    let cand_bundle = match canonicalize_call_provider(c.bundle_id, "") {
+        .Some((ckey, _, _)) => ckey
+        .None => c.bundle_id.clone()
+    }
+    if cache.bundle.len() > 0 && cand_bundle.len() > 0 && cache.bundle != cand_bundle {
+        return .None
+    }
+    if cache.updated_ms > 0 && (now_ms < cache.updated_ms || (now_ms - cache.updated_ms) > BROWSER_PAGE_MEMORY_MS) {
+        return .None
+    }
+    if cache.url.len() > 0 {
+        let is_meet = match meeting_extract_url_host(cache.url) {
+            .Some(h) => meeting_is_google_meet_call(cache.url, h)
+            .None => false
+        }
+        if !is_meet { return .None }
+    }
+    meeting_named_google_meet_title(cache.title)
+}
+
+/// Shared initial-title resolver for `AutoRecord` and `AcceptOffer`: prefers a validated tab title
+/// from the detected call (`TitleSource.Call`), then an active calendar event (`TitleSource.Calendar`),
+/// otherwise `.None` so the recorder uses its provider/time fallback.
+priv fn meeting_resolve_inferred_title(rt: LiveMeetingRuntime, candidate: Option<MeetingCandidate>, now_ms: u64) -> Option<(str, TitleSource)> {
+    if candidate is .Some(c) {
+        if meeting_candidate_tab_title(rt.browser_page, c, now_ms) is .Some(named) {
+            return .Some((named, TitleSource.Call))
+        }
+    }
+    if match_active_calendar_event(rt.calendar_events.view_of(), now_ms) is .Some(ev) {
+        let t = ev.title.trim()
+        if t.len() > 0 {
+            return .Some((t.clone(), TitleSource.Calendar))
+        }
+    }
+    .None
+}
+
 /// Builds `(flags, headline, provider_label, icon_hint)` for `host_meeting_capsule_update` kind `2`.
 priv fn meeting_offer_capsule_payload(rt: LiveMeetingRuntime, c: MeetingCandidate) -> (u64, str, str, str) {
     let on_web = meeting_is_web_candidate(c)
@@ -331,8 +382,7 @@ priv fn meeting_offer_capsule_payload(rt: LiveMeetingRuntime, c: MeetingCandidat
     let flags = (if on_web { CAP_FLAG_OFFER_ON_WEB } else { 0u64 }) | (if can_always { CAP_FLAG_OFFER_CAN_ALWAYS } else { 0u64 })
     let headline = c.offer_headline()
     if c.provider_key == "meet.google.com" {
-        let named = meeting_clean_google_meet_title(rt.browser_page.title)
-        if named.len() > 0 && named != "Google Meet" && !meeting_is_meet_code(std.text.lower(named)) {
+        if meeting_named_google_meet_title(rt.browser_page.title) is .Some(named) {
             headline = named
         }
     }
@@ -449,4 +499,49 @@ test "meeting_detect & offer: Windows .exe call apps, browsers, and self-exclusi
     assert meeting_is_web_candidate(win_raw_unknown) && !meeting_offer_can_always_record(win_raw_unknown)
     assert !meeting_is_web_candidate(win_slack) && meeting_offer_can_always_record(win_slack)
     assert win_slack.offer_headline() == "Slack huddle detected"
+}
+
+test "meeting_offer: inferred recording title prefers fresh matching Meet tab, then calendar" {
+    let now: u64 = 1_000_000
+    let meet = MeetingCandidate { provider_key: "meet.google.com", app_label: "Google Meet", bundle_id: "com.brave.Browser", is_browser: false }
+    let win_meet = MeetingCandidate { provider_key: "meet.google.com", app_label: "Google Meet", bundle_id: "msedge.exe", is_browser: false }
+    let slack = MeetingCandidate { provider_key: "com.tinyspeck.slackmacgap", app_label: "Slack huddles", bundle_id: "com.tinyspeck.slackmacgap", is_browser: false }
+
+    let rt = LiveMeetingRuntime {}
+    rt.browser_page.bundle = "com.brave.Browser"
+    rt.browser_page.url = "https://meet.google.com/abc-defg-hij"
+    rt.browser_page.title = "Meet - Design sync - Brave"
+    rt.browser_page.updated_ms = now
+    rt.calendar_events = [CalendarEvent { id: "e1", title: "Weekly sync", start_ms: now - 60_000, end_ms: now + 600_000 }]
+
+    // Validated Meet tab title wins with TitleSource.Call (including over calendar).
+    assert meeting_resolve_inferred_title(rt, .Some(meet.clone()), now) == .Some(("Design sync", TitleSource.Call))
+
+    // Canonicalized Windows browser bundle matches cached browser bundle.
+    rt.browser_page.bundle = "com.microsoft.edgemac"
+    assert meeting_resolve_inferred_title(rt, .Some(win_meet), now) == .Some(("Design sync", TitleSource.Call))
+    // Different browser does not reuse the cached Meet tab title; falls back to calendar.
+    assert meeting_resolve_inferred_title(rt, .Some(meet.clone()), now) == .Some(("Weekly sync", TitleSource.Calendar))
+    rt.browser_page.bundle = "com.brave.Browser"
+
+    // Non-Meet candidate ignores cached Meet title and uses calendar.
+    assert meeting_resolve_inferred_title(rt, .Some(slack), now) == .Some(("Weekly sync", TitleSource.Calendar))
+
+    // Code-only, generic, and unrelated tab titles fall back to calendar, then .None.
+    rt.browser_page.title = "Meet - abc-defg-hij - Brave"
+    assert meeting_resolve_inferred_title(rt, .Some(meet.clone()), now) == .Some(("Weekly sync", TitleSource.Calendar))
+    rt.calendar_events = []
+    assert meeting_resolve_inferred_title(rt, .Some(meet.clone()), now) is .None
+    rt.browser_page.title = "Meet - Google Meet - Brave"
+    assert meeting_resolve_inferred_title(rt, .Some(meet.clone()), now) is .None
+    rt.browser_page.title = "Project notes - Brave"
+    assert meeting_resolve_inferred_title(rt, .Some(meet.clone()), now) is .None
+
+    // Non-Meet URL and stale cached page are rejected; empty URL (title-only match) is accepted.
+    rt.browser_page.title = "Meet - Design sync - Brave"
+    rt.browser_page.url = "https://docs.google.com/document/d/1"
+    assert meeting_resolve_inferred_title(rt, .Some(meet.clone()), now) is .None
+    rt.browser_page.url = ""
+    assert meeting_resolve_inferred_title(rt, .Some(meet.clone()), now) == .Some(("Design sync", TitleSource.Call))
+    assert meeting_resolve_inferred_title(rt, .Some(meet.clone()), now + BROWSER_PAGE_MEMORY_MS + 1) is .None
 }

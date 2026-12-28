@@ -332,15 +332,16 @@ priv fn apply_meeting_ui_action(
             }
         }
         MeetingUiAction.AcceptOffer => {
-            let (app_opt, pkey): (Option<str>, str) = match app.meetings.active_offer.clone() {
+            let offer = app.meetings.active_offer.clone()
+            let (t_opt, t_src): (Option<str>, TitleSource) = match meeting_resolve_inferred_title(app.meetings, offer.clone(), now_ms) {
+                .Some((t, src)) => (.Some(t), src)
+                .None => (.None, TitleSource.Call)
+            }
+            let (app_opt, pkey): (Option<str>, str) = match offer {
                 .Some(c) => (.Some(c.app_label), c.provider_key)
                 .None => (.None, "")
             }
-            let cal_title: Option<str> = match match_active_calendar_event(app.meetings.calendar_events.view_of(), now_ms) {
-                .Some(ev) => .Some(ev.title.clone())
-                .None => .None
-            }
-            match start_live_meeting(mut app.meetings, cal_title, app_opt, pkey, now_ms, now_ns) {
+            match start_live_meeting_with_source(mut app.meetings, t_opt, t_src, app_opt, pkey, now_ms, now_ns) {
                 .Ok(_) => {
                     app.history.status_note = ""
                     refresh_meetings_ui_with_tz(mut app, now_ms)

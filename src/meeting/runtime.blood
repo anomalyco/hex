@@ -490,6 +490,18 @@ priv fn start_live_meeting(
     now_ms: u64,
     now_ns: u64,
 ) -> Result<str, str> needs { std.sys.Fs, hex_host.AudioHost, hex_host.AsrHost } {
+    start_live_meeting_with_source(mut rt, title, TitleSource.User, app, provider_key, now_ms, now_ns)
+}
+
+priv fn start_live_meeting_with_source(
+    mut rt: LiveMeetingRuntime,
+    title: Option<str>,
+    given_source: TitleSource,
+    app: Option<str>,
+    provider_key: str,
+    now_ms: u64,
+    now_ns: u64,
+) -> Result<str, str> needs { std.sys.Fs, hex_host.AudioHost, hex_host.AsrHost } {
     if !(rt.menu_state is .Idle) {
         return .Err("meeting recorder is busy (${rt.menu_state.state_slug()})")
     }
@@ -499,7 +511,7 @@ priv fn start_live_meeting(
     let tz_off = host_local_tz_offset_secs(now_ms)
 
     let (resolved_title, title_src) = match title {
-        .Some(t) => if t.trim().len() > 0 { (t.trim().clone(), TitleSource.User) } else { (default_meeting_title_offset(app, now_ms, tz_off), TitleSource.Default) }
+        .Some(t) => if t.trim().len() > 0 { (t.trim().clone(), given_source) } else { (default_meeting_title_offset(app, now_ms, tz_off), TitleSource.Default) }
         .None => (default_meeting_title_offset(app, now_ms, tz_off), if app is .Some { TitleSource.Call } else { TitleSource.Default })
     }
 
@@ -645,7 +657,11 @@ priv fn step_live_meeting(
             MeetingDetectEvent.CallReturned => meeting_clear_call_ended(mut rt)
             MeetingDetectEvent.AutoRecord { candidate } => {
                 if rt.menu_state is .Idle {
-                    let _ = start_live_meeting(mut rt, .None, .Some(candidate.app_label), candidate.provider_key, now_ms, now_ns)
+                    let (t_opt, t_src): (Option<str>, TitleSource) = match meeting_resolve_inferred_title(rt, .Some(candidate.clone()), now_ms) {
+                        .Some((t, src)) => (.Some(t), src)
+                        .None => (.None, TitleSource.Call)
+                    }
+                    let _ = start_live_meeting_with_source(mut rt, t_opt, t_src, .Some(candidate.app_label), candidate.provider_key, now_ms, now_ns)
                 }
             }
             MeetingDetectEvent.AutoStopDue => {
