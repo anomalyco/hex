@@ -47,6 +47,7 @@ priv fn cmd_transcribe_wav(
     wav_path: str,
     model_path: str,
     flags: TranscribeFlags,
+    lang: str,
     explicit_db: Option<str>,
     save_roundtrip: Option<str>,
 ) -> u8 needs { std.sys.Fs, std.sys.Stdio, hex_host.AsrHost } {
@@ -98,6 +99,7 @@ priv fn cmd_transcribe_wav(
         return 1u8
     }
     defer { host_asr_free(asr) }
+    let _ = host_asr_set_language(asr, runtime_language_for_model(model_path, lang))
     let backend_tag = asr_backend_tag(host_asr_get_caps(asr).backend)
 
     if use_stream && !host_asr_supports_streaming(asr) {
@@ -343,7 +345,7 @@ priv fn print_help(version: str) needs { std.sys.Stdio } {
     println("  blood-hex [--hotkey PRESET] [--db P] [--socket S]    ${live_desc}")
     println(preset_desc)
     println("  blood-hex --voice-pcm MODE [--cpu]                  s16le 16 kHz mono stdin → NDJSON (standby, board, dictation, opencode or tagged focus)")
-    println("  blood-hex --transcribe-wav FILE [--stream] [--cpu]   Transcribe WAV via Parakeet + DSP stats")
+    println("  blood-hex --transcribe-wav FILE [--lang CODE] [--stream] [--cpu]  Transcribe WAV via Parakeet + DSP stats")
     println("  blood-hex --headless-render PNG [options]            ${render_desc}")
     println("      --showcase | --scope-options | --settings-view | --oscilloscope-view | --vocabulary-view | --history-view")
     println("      --demo model,mic,banner,recording,custom,confirm,empty,loading,meeting-capsule-STATE | --pointer X,Y | --scope STYLE | --mode M --level L --text STR")

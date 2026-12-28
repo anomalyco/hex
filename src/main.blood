@@ -1,6 +1,6 @@
 /// Blood Hex CLI & daemon entry point:
 ///   blood-hex [--hotkey option-auto|option|right-option|both-options|cmd-shift|fn]  Live menu-bar app + HUD
-///   blood-hex --transcribe-wav FILE [--stream] [--cpu]   Transcribe WAV via Parakeet Metal + DSP stats
+///   blood-hex --transcribe-wav FILE [--lang CODE] [--stream] [--cpu]  Transcribe WAV via Parakeet Metal + DSP stats
 ///   blood-hex --headless-render PNG [--showcase|--scope-options|--settings-view|--oscilloscope-view|--vocabulary-view|--icon-view|--history-view|--demo S --pointer X,Y|--scope S|--mode M --level L]
 ///   blood-hex --headless-daemon --socket PATH            Zero-CUA offscreen Metal daemon
 ///   blood-hex --history [QUERY] [--delete ID] [--db P]   Query/manage SQLite FTS5 dictation history
@@ -144,6 +144,7 @@ priv struct CliOptions {
     model_path: Option<str> = Option<str>.None
     explicit_db: Option<str> = Option<str>.None
     wav_path: Option<str> = Option<str>.None
+    lang: str = ""
     render_png: Option<str> = Option<str>.None
     record_dir: Option<str> = Option<str>.None
     record_scene: str = ""
@@ -344,6 +345,12 @@ priv fn parse_cli_args(args: Vec<str>) -> Result<CliOptions, str> {
             o.daemon = true
         } else if a == "--transcribe-wav" {
             o.wav_path = .Some(need_arg(args, mut i, a)?)
+        } else if a == "--lang" {
+            let v = need_arg(args, mut i, a)?
+            if v.trim().len() == 0 || v.starts_with("--") {
+                return .Err("flag --lang requires a language code")
+            }
+            o.lang = v
         } else if a == "--model" {
             o.model_path = .Some(need_arg(args, mut i, a)?)
         } else if a == "--db" {
@@ -480,7 +487,7 @@ pub fn run_main() -> u8
 
     if opts.listen is .Some(source) { return cmd_voice_pcm(source, model_path, opts.use_gpu) }
     if opts.wav_path is .Some(wp) {
-        return cmd_transcribe_wav(wp, model_path, TranscribeFlags { use_stream: opts.use_stream, use_gpu: opts.use_gpu }, opts.explicit_db, opts.roundtrip_wav)
+        return cmd_transcribe_wav(wp, model_path, TranscribeFlags { use_stream: opts.use_stream, use_gpu: opts.use_gpu }, opts.lang, opts.explicit_db, opts.roundtrip_wav)
     }
     if opts.render_png is .Some(pp) {
         let hk = opts.cli_hotkey ?? HotkeyBinding.default()

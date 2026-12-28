@@ -430,12 +430,7 @@ priv fn execute_paste_now(
         pb_drop_snap(mut pb, app.pending_snap)
         app.pending_snap = pb_snapshot(mut pb)
     }
-    let page_url = if release_ns > 0 && app.settings.app_modes_enabled { target_url } else { "" }
-    let mode_target = if release_ns > 0 { DictationModeTarget { bundle: target_bundle.clone(), name: live_target_app_name(app, target_bundle), url: page_url.clone() } } else { DictationModeTarget {} }
-    let out_text = if release_ns > 0 { apply_live_dictation_mode_gated(app.paste_picker, text, mode_target, DictationModeGate { modes: app.settings.app_modes_enabled, commands: app.settings.commands_enabled }) } else { text.clone() }
-    if release_ns > 0 && out_text.len() > 0 {
-        out_text = apply_live_script_transform(app, out_text, mode_target)
-    }
+    let out_text = text.clone()
     if release_ns > 0 && app.settings.labs.clipboard_phrase_enabled && out_text.len() > 0 {
         let clip_t = labs_read_clipboard_if_needed(out_text, app.settings)
         if clip_t.len() > 0 { out_text = labs_expand_clipboard_phrase(out_text, app.settings.labs_texts.clipboard_phrase_text, clip_t) }
@@ -589,6 +584,12 @@ priv fn step_live_commands(mut app: LiveRuntime, event: Event, now_ns: u64, mut 
             if !host_paste_send_undo() {
                 followups.push(Event.ErrorOccurred { message: "Undo failed", t_ns: now_ns })
             }
+        } else if action is .Dictate { text } && text.len() > 0 && !onboarding_should_capture_paste(app) {
+            let page_url = latch_dictation_target_url(mut app)
+            let mode_target = DictationModeTarget { bundle: app.machine.target_app.clone(), name: live_target_app_name(app, app.machine.target_app), url: page_url }
+            let tx = apply_live_dictation_mode_gated(app.paste_picker, text, mode_target, DictationModeGate { modes: app.settings.app_modes_enabled, commands: app.settings.commands_enabled })
+            if tx.len() > 0 { tx = apply_live_script_transform(app, tx, mode_target) }
+            action = .Dictate { text: tx }
         }
         app.machine.commit_transcript(p, action, mut cmds)
         app.hud.paste_prepare_us = (host_now_ns() - prepare_ns) / 1000

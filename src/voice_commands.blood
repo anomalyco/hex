@@ -48,22 +48,11 @@ priv fn strip_trailing_punct_lower(s: str) -> str {
     t
 }
 
-/// Replaces whole-phrase occurrences (case-insensitive ASCII) of `phrase` with `repl`.
+/// Replaces whole-phrase occurrences (Unicode simple case-folded) of `phrase` with `repl`.
 priv fn replace_phrase_ci(input: str, phrase: str, repl: str) -> str {
-    if input.len() < phrase.len() || phrase.len() == 0 { return input.clone() }
-    let src = std.bytes.of_str(input)
-    let find = std.bytes.of_str(phrase)
-    let rep = std.bytes.of_str(repl)
-    let max_hits = src.len() / find.len() + 1
-    let cap = src.len() + max_hits * (rep.len() + 2)
-    provide { Arena } {
-        let out: [u8] = std.slice.new<u8>(cap, 0u8)
-        let n = hex_dsp.text_replace_literal(src.view_of(), find.view_of(), rep.view_of(), true, mut out)
-        if n < 0 { return input.clone() }
-        let v = Vec.with_capacity<u8>(n.to_u64())
-        for i in 0..n.to_u64() { v.push(out[i]) }
-        try { std.text.from_utf8(v)? } catch { Malformed { .. } => input.clone() }
-    }
+    if input.len() == 0 || phrase.len() == 0 { return input.clone() }
+    let rules: [Replacement] = [Replacement { find: phrase.clone(), replace: repl.clone(), whole_word: true }]
+    apply_replacements(input, rules)
 }
 
 /// Applies spoken commands (`scratch that`, `new line`, `new paragraph`) and user snippets,
