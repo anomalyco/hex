@@ -218,17 +218,37 @@ test "Cmd+Shift smart click/drag cancel: drag & non-field same-app click cancel;
     assert hm.step(.ModifiersChanged { mask: 0, t_ns: 6_000 * NS_PER_MS }, true) is HotkeyAction.Stop
 }
 
-test "hex_import parses modern Hex vocabulary array and CamelCase spoken splits" {
+test "hex_import parses modern Hex vocabulary array into Vocabulary v2 and expands rules" {
     let raw = "{\"vocabulary\": [\"OpenCode\", \"Dax\", {\"term\": \"BloodHex\", \"sounds_like\": [\"blood hacks\"]}]}"
     let prev = parse_hex_settings_json(raw)
-    assert prev.replacements.len() >= 5
-    let out = process_transcript("tell dax about open code and blood hacks", prev.replacements.view_of(), ContinuationState.new(), 0, "")
-    assert out == "Tell Dax about OpenCode and BloodHex"
-    let screen: Vec<str> = ["Dax", "DotScope"]
-    let tsv = build_asr_vocab_tsv(prev.replacements.view_of(), screen.view_of())
-    assert tsv.contains("OpenCode\t0\topen code")
-    assert tsv.contains("Dax\t1\t")
-    assert tsv.contains("DotScope\t1\tdot scope")
+    assert prev.replacements.len() == 0
+    assert prev.vocab_terms.len() == 3
+    assert prev.vocab_terms[0].term == "OpenCode" && prev.vocab_terms[0].sounds_like.len() == 0
+    assert prev.vocab_terms[1].term == "Dax" && prev.vocab_terms[1].sounds_like.len() == 0
+    assert prev.vocab_terms[2].term == "BloodHex" && prev.vocab_terms[2].sounds_like.len() == 1
+    assert prev.vocab_terms[2].sounds_like[0] == "blood hacks"
+    provide { std.sys.SystemFs, std.sys.Stdio.Null } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let applied = apply_hex_import_preview(prev, mut db)?
+        assert applied.vocab_added == 3 && applied.vocab_changed
+        let .Ok(saved_terms) = ppa_load_vocab_terms(mut db) else { assert false }
+        assert saved_terms.len() == 3
+        let rules = history_load_replacements(mut db)
+        assert rules.len() == 4
+        let out = process_transcript("tell dax about opencode and blood hacks", rules.view_of(), ContinuationState.new(), 0, "")
+        assert out == "Tell Dax about OpenCode and BloodHex"
+        let screen: Vec<str> = ["Dax", "DotScope"]
+        let tsv = build_asr_vocab_tsv(rules.view_of(), screen.view_of())
+        assert tsv.contains("OpenCode\t0\t")
+        assert tsv.contains("Dax\t1\t")
+        assert tsv.contains("BloodHex\t0\tblood hacks")
+        assert tsv.contains("DotScope\t1\tdot scope")
+    }
+    // Mode-scoped helper still expands CamelCase spoken splits.
+    let mode_reps: Vec<Replacement> = []
+    push_hex_vocab_term(mut mode_reps, "OpenCode")
+    assert mode_reps.len() == 2 && mode_reps[1].find == "open code" && mode_reps[1].replace == "OpenCode"
 }
 
 test "TargetAppChanged retargets paste & bundled Hex sound sets decode cleanly" {

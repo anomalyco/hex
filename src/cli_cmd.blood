@@ -247,6 +247,7 @@ priv fn cmd_import_hex(db_path: str, home_dir: str, from_dir: Option<str>) -> u8
         let db = history_open(db_path)?
         defer { bsqlite.Database.close(move db) }
         let rep_added: u64 = 0
+        let vocab_added: u64 = 0
         let modes_added: u64 = 0
         let hotkey_applied = false
         let skipped_items: Vec<str> = []
@@ -267,6 +268,7 @@ priv fn cmd_import_hex(db_path: str, home_dir: str, from_dir: Option<str>) -> u8
                 let prev = parse_hex_settings_json(raw_s)
                 let applied = apply_hex_import_preview(prev, mut db)?
                 rep_added = applied.replacements_added
+                vocab_added = applied.vocab_added
                 modes_added = applied.modes_added
                 hotkey_applied = applied.hotkey is .Some
                 for s in applied.skipped { skipped_items.push(s.clone()) }
@@ -291,10 +293,11 @@ priv fn cmd_import_hex(db_path: str, home_dir: str, from_dir: Option<str>) -> u8
             saw_any = true
             match import_hex_history_from_path(hist_path, mut db, false) {
                 .Ok(st) => {
+                    let vnote = if vocab_added > 0 { ", ${plural(vocab_added.to_i64(), "vocabulary term", "vocabulary terms")}" } else { "" }
                     let mnote = if modes_added > 0 { ", ${modes_added} modes" } else { "" }
                     let hnote = if hotkey_applied { ", dictation shortcut" } else { "" }
                     let rnote = if saw_routing { ", ${rules_added} routing rules" } else { "" }
-                    println("imported: ${rep_added} replacements${mnote}${hnote}${rnote}, ${st.imported} transcripts (skipped ${st.skipped_duplicate} duplicates, ${st.skipped_cancelled} cancelled, ${st.skipped_empty} empty)")
+                    println("imported: ${rep_added} replacements${vnote}${mnote}${hnote}${rnote}, ${st.imported} transcripts (skipped ${st.skipped_duplicate} duplicates, ${st.skipped_cancelled} cancelled, ${st.skipped_empty} empty)")
                 }
                 .Err(e) => {
                     eprintln("error: ${e}")
@@ -303,10 +306,11 @@ priv fn cmd_import_hex(db_path: str, home_dir: str, from_dir: Option<str>) -> u8
             }
         } else if saw_any {
             if !failed {
+                let vnote = if vocab_added > 0 { ", ${plural(vocab_added.to_i64(), "vocabulary term", "vocabulary terms")}" } else { "" }
                 let mnote = if modes_added > 0 { ", ${modes_added} modes" } else { "" }
                 let hnote = if hotkey_applied { ", dictation shortcut" } else { "" }
                 let rnote = if saw_routing { ", ${rules_added} routing rules" } else { "" }
-                println("imported: ${rep_added} replacements${mnote}${hnote}${rnote} (no history.json found)")
+                println("imported: ${rep_added} replacements${vnote}${mnote}${hnote}${rnote} (no history.json found)")
             }
         } else {
             eprintln("error: neither settings.json nor history.json found in ${base}")

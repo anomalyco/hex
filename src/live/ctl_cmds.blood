@@ -327,7 +327,10 @@ priv fn ctl_import_hex(
     if dry_run {
         return match dry_run_hex_import_in(dir) {
             .Err(e) => "err ${e}\n"
-            .Ok((prev, has_hist)) => "ok dry-run replacements=${prev.replacements.len()} modes=${prev.modes.len()} hotkey=${prev.hotkey is .Some} cleanup=${prev.cleanup_enabled is .Some} media=${prev.media_policy is .Some} sfx=${prev.sfx_preset is .Some} history=${has_hist}\n"
+            .Ok((prev, has_hist)) => {
+                let vnote = if prev.vocab_terms.len() > 0 { " vocab=${prev.vocab_terms.len()}" } else { "" }
+                "ok dry-run replacements=${prev.replacements.len()}${vnote} modes=${prev.modes.len()} hotkey=${prev.hotkey is .Some} cleanup=${prev.cleanup_enabled is .Some} media=${prev.media_policy is .Some} sfx=${prev.sfx_preset is .Some} history=${has_hist}\n"
+            }
         }
     }
     match import_live_from_hex_dir(mut app, dir, mut db) {
@@ -338,12 +341,13 @@ priv fn ctl_import_hex(
             "err failed to save imported settings: ${msg}\n"
         }
         .Ok(res) => {
-            if res.replacements_added > 0 { reload_rules = true }
+            if res.replacements_added > 0 || res.vocab_changed { reload_rules = true }
             app.history.status_note = format_hex_import_note(res)
             let skipped = res.history.skipped_duplicate + res.history.skipped_cancelled + res.history.skipped_empty
+            let vnote = if res.vocab_added > 0 { " vocab=${res.vocab_added}" } else { "" }
             let mnote = if res.modes_added > 0 { " modes=${res.modes_added}" } else { "" }
             let warn = if res.swap_warn { " warning=compute_device_swap_failed" } else if res.history_err.len() > 0 { " warning=history_import_failed" } else { "" }
-            "ok imported replacements=${res.replacements_seen} transcripts=${res.history.imported} skipped=${skipped}${mnote}${warn}\n"
+            "ok imported replacements=${res.replacements_seen} transcripts=${res.history.imported} skipped=${skipped}${vnote}${mnote}${warn}\n"
         }
     }
 }

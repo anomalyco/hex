@@ -247,7 +247,7 @@ priv fn himp_parse_default_mode(val: std.json.Cursor, mut p: HexImportPreview, m
         if f.key_eq("replacements") {
             himp_parse_replacements_array(f.value, mut p.replacements)?
         } else if f.key_eq("vocabulary") {
-            himp_parse_vocab_array(f.value, mut st.vocab_reps)?
+            himp_parse_vocab_terms(f.value, mut st.vocab_terms)?
         } else if f.key_eq("transformations") {
             let tx = himp_parse_transformations(f.value, mut reasons)?
             if tx.len() > 0 { p.default_transform = .Some(tx) }

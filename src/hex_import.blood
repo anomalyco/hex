@@ -4,6 +4,7 @@ namespace hex
 
 priv struct HexImportPreview {
     replacements: Vec<Replacement> = []
+    vocab_terms: Vec<VocabTerm> = []
     media_policy: Option<MediaPolicy> = Option<MediaPolicy>.None
     sfx_preset: Option<SfxPreset> = Option<SfxPreset>.None
     cleanup_enabled: Option<bool> = Option<bool>.None
@@ -53,7 +54,7 @@ priv struct HexImportScan {
     shortcut_mode: Option<str> = Option<str>.None
     double_tap_lock: Option<bool> = Option<bool>.None
     double_tap_only: Option<bool> = Option<bool>.None
-    vocab_reps: Vec<Replacement> = []
+    vocab_terms: Vec<VocabTerm> = []
 }
 
 priv fn himp_take_bit(mut st: HexImportScan, bit: u32) -> bool {
@@ -158,7 +159,7 @@ priv fn himp_walk_object(val: std.json.Cursor, mut p: HexImportPreview, mut st: 
                 } else if f.key_eq("transcription_device") {
                     if himp_take_bit(mut st, 1024u32) { st.transcription_device = himp_as_str(f.value) }
                 } else if f.key_eq("vocabulary") {
-                    if himp_take_bit(mut st, 2048u32) { himp_parse_vocab_array(f.value, mut st.vocab_reps)? }
+                    if himp_take_bit(mut st, 2048u32) { himp_parse_vocab_terms(f.value, mut st.vocab_terms)? }
                 } else if f.key_eq("capture") {
                     if himp_take_bit(mut st, 4096u32) { himp_parse_capture_routing(f.value, mut p.routing)? }
                 } else if f.key_eq("release_microphone_while_idle") {
@@ -274,9 +275,7 @@ priv fn parse_hex_settings_json(src: str) -> HexImportPreview {
     }
 
     himp_finalize_hotkey(mut p, st)
-    for r in st.vocab_reps {
-        push_unique_replacement(mut p.replacements, r.find, r.replace)
-    }
+    p.vocab_terms = std.mem.take(mut st.vocab_terms)
     p
 }
 
@@ -522,10 +521,13 @@ priv fn import_hex_routing_for_db(
 
 priv struct HexImportApplied {
     replacements_added: u64 = 0
+    vocab_added: u64 = 0
+    vocab_changed: bool = false
     modes_added: u64 = 0
     settings_applied: u64 = 0
     hotkey: Option<HotkeyBinding> = Option<HotkeyBinding>.None
     merged_replacements: Vec<Replacement> = []
+    merged_vocab_terms: Vec<VocabTerm> = []
     merged_modes: Vec<DictationMode> = []
     skipped: Vec<str> = []
 }
@@ -569,6 +571,7 @@ priv fn himp_apply_tx(preview: HexImportPreview, mut db: bsqlite.Database) -> He
             res.merged_replacements = move cur
         }
     }
+    himp_apply_vocab_terms(preview, mut db, mut res)?
     if preview.media_policy is .Some(mp) {
         history_set_setting(mut db, "while_dictating_media", mp.slug())?
         res.settings_applied += 1
@@ -671,10 +674,14 @@ priv fn sync_live_hex_import_preview(
     applied: HexImportApplied,
     mut db: bsqlite.Database,
 ) -> bool needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.StatusHost, std.sys.Fs, std.sys.Stdio } {
-    if applied.replacements_added > 0 {
+    if applied.replacements_added > 0 || applied.vocab_changed {
         let enc = serialize_replacements_setting(applied.merged_replacements.view_of())
         app.machine.set_replacements(parse_replacements_setting(enc))
         app.history.rules = parse_replacements_setting(enc)
+    }
+    if applied.vocab_changed {
+        app.history.vocab_terms = applied.merged_vocab_terms.clone()
+        app.history.dirty = true
     }
     himp_sync_live_modes_and_hotkeys(mut app, preview, applied)
     if preview.cleanup_enabled is .Some(v) {

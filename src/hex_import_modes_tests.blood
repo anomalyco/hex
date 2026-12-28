@@ -35,20 +35,13 @@ test "hex import parses modes without leaking mode replacements or vocabulary gl
     assert p.default_transform == .Some("no-trailing-punctuation")
     assert p.skipped.len() == 0
 
-    // Global replacements contain default_mode + top-level vocab, never Chat's scoped rules.
-    let saw_global_rep = false
-    let saw_global_vocab = false
-    let saw_top_vocab = false
-    for r in p.replacements {
-        assert r.find != "okay"
-        assert r.find != "be right back"
-        assert r.find != "chatonly"
-        assert r.find != "chat only"
-        if r.find == "hex three" && r.replace == "Hex 3" { saw_global_rep = true }
-        if r.find == "blood hacks" && r.replace == "BloodHex" { saw_global_vocab = true }
-        if r.find == "opencode" && r.replace == "OpenCode" { saw_top_vocab = true }
-    }
-    assert saw_global_rep && saw_global_vocab && saw_top_vocab
+    // Global replacements hold only explicit replacements; global vocabulary goes to vocab_terms.
+    assert p.replacements.len() == 1
+    assert p.replacements[0].find == "hex three" && p.replacements[0].replace == "Hex 3"
+    assert p.vocab_terms.len() == 2
+    assert p.vocab_terms[0].term == "OpenCode" && p.vocab_terms[0].sounds_like.len() == 0
+    assert p.vocab_terms[1].term == "BloodHex" && p.vocab_terms[1].sounds_like.len() == 1
+    assert p.vocab_terms[1].sounds_like[0] == "blood hacks"
 
     assert p.modes.len() == 1
     let m = p.modes[0]
@@ -299,13 +292,16 @@ test "hex import persists and applies modes and hotkeys live, idempotently, and 
 
         // Retention never-tighten invariant remains intact; note includes mode + skipped item.
         assert app.settings.retention is .Forever && history_get_setting(mut db, "history_retention")? is .None
+        assert app.history.vocab_terms.len() == 1 && app.history.vocab_terms[0].term == "OpenCode"
+        assert app.history.status_note.contains("1 vocabulary term")
         assert app.history.status_note.contains("1 mode")
         assert app.history.status_note.contains("Skipped unsupported: mode 'Chat': transformation 'bad/script'.")
 
-        // Idempotent re-import adds 0 modes and 0 replacements.
+        // Idempotent re-import adds 0 modes, 0 vocab terms, and 0 replacements.
         let reload = false
         let rep = ctl_import_hex(mut app, false, mut db, mut reload)
-        assert rep == "ok imported replacements=2 transcripts=0 skipped=0\n"
+        assert rep == "ok imported replacements=0 transcripts=0 skipped=0\n"
+        assert !reload
         assert app.paste_picker.modes.len() == 3
 
         // Invalid hotkey import leaves existing Left Control binding intact; mode-only updates mode.
@@ -487,4 +483,153 @@ test "hex import maps delete/backspace and preserves macOS physical keycode 0" {
     assert opt_del.hotkey == HotkeyBinding.from_preset("custom:opt+Key117")
     let opt_bs = parse_hex_settings_json(r#"{"dictation_hotkey":{"keys":[{"modifier":"option","side":"any"},{"code":0,"label":"Backspace"}]},"double_tap_lock":false}"#)
     assert opt_bs.hotkey == HotkeyBinding.from_preset("custom:opt+Key51")
+}
+
+test "hex import stores global vocabulary in Vocabulary v2, syncs live, and isolates mode vocab" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-himp-vocab-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        let hex_dir = shared_hex_data_dir(home)
+        std.sys.Fs.make_dir_all(hex_dir)?
+
+        let sbody = r#"{
+            "replacements": [{"matched_phrase": "open coat", "output": "CustomCoat"}],
+            "vocabulary": [
+                "OpenCode",
+                {"term": "opencode", "sounds_like": ["open coat", 42, null], "soundsLike": ["ignored camel"]},
+                {"term": "Alpha", "sounds_like": null},
+                {"term": "CamelTerm", "soundsLike": ["camel term"]}
+            ],
+            "dictation_processing": {
+                "default_mode": {
+                    "name": "Global",
+                    "vocabulary": [
+                        {"term": "BloodHex", "sounds_like": ["blood hacks"]},
+                        {"term": "OpenCode", "sounds_like": ["open kode"]}
+                    ]
+                },
+                "modes": [
+                    {
+                        "name": "Chat",
+                        "applications": ["Slack"],
+                        "vocabulary": [{"term": "ChatOnly", "sounds_like": ["chat only"]}]
+                    }
+                ]
+            }
+        }"#
+        std.sys.write_text("${hex_dir}/settings.json", sbody)?
+
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, home)
+
+        let dry_reload = false
+        let dry = ctl_import_hex(mut app, true, mut db, mut dry_reload)
+        assert dry.contains("replacements=1 vocab=4 modes=1")
+        assert !dry_reload
+
+        let reload = false
+        let rep = ctl_import_hex(mut app, false, mut db, mut reload)
+        assert rep == "ok imported replacements=1 transcripts=0 skipped=0 vocab=4 modes=1\n"
+        assert reload
+        assert app.history.status_note.contains("4 vocabulary terms")
+
+        let .Ok(terms) = ppa_load_vocab_terms(mut db) else { assert false }
+        assert terms.len() == 4
+        assert terms[0].term == "OpenCode" && terms[0].sounds_like.len() == 2
+        assert terms[0].sounds_like[0] == "open coat" && terms[0].sounds_like[1] == "open kode"
+        assert terms[1].term == "Alpha" && terms[1].sounds_like.len() == 0
+        assert terms[2].term == "CamelTerm" && terms[2].sounds_like.len() == 1 && terms[2].sounds_like[0] == "camel term"
+        assert terms[3].term == "BloodHex" && terms[3].sounds_like.len() == 1 && terms[3].sounds_like[0] == "blood hacks"
+        for t in terms { assert t.term != "ChatOnly" }
+
+        // Live state mirrors persisted Vocabulary v2 terms and expanded replacements.
+        assert app.history.vocab_terms.len() == 4
+        assert app.history.vocab_terms[0].term == "OpenCode"
+        assert app.history.vocab_terms[0].sounds_like.len() == 2
+        let coat_target = ""
+        let kode_target = ""
+        for r in app.history.rules {
+            assert r.find != "chatonly" && r.find != "chat only"
+            if r.find == "open coat" { coat_target = r.replace.clone() }
+            if r.find == "open kode" { kode_target = r.replace.clone() }
+        }
+        // Explicit user replacement wins over vocab_to_replacements on find conflict.
+        assert coat_target == "CustomCoat"
+        assert kode_target == "OpenCode"
+        assert app.machine.replacements.len() == app.history.rules.len()
+
+        // Mode-scoped vocabulary stays on the Chat mode only.
+        assert app.paste_picker.modes.len() == 2
+        let saw_chat = for r in app.paste_picker.modes[1].replacements {
+            if r.find == "chat only" && r.replace == "ChatOnly" { break true }
+        } else {
+            false
+        }
+        assert saw_chat
+
+        // Re-import adding a new sounds_like alias to an existing term merges it and sets vocab_changed.
+        let alias_prev = parse_hex_settings_json(r#"{"vocabulary":[{"term":"OpenCode","sounds_like":["open code"]}]}"#)
+        let alias_applied = apply_hex_import_preview(alias_prev, mut db)?
+        assert alias_applied.vocab_added == 0 && alias_applied.vocab_changed
+        let _ = sync_live_hex_import_preview(mut app, alias_prev, alias_applied, mut db)
+        assert app.history.vocab_terms[0].sounds_like.len() == 3
+        assert app.history.vocab_terms[0].sounds_like[2] == "open code"
+        let saw_new_alias = for r in app.history.rules {
+            if r.find == "open code" && r.replace == "OpenCode" { break true }
+        } else {
+            false
+        }
+        assert saw_new_alias
+
+        // Deleting all imported terms removes managed rules while preserving explicit user replacements.
+        let empty_terms: Vec<VocabTerm> = []
+        assert ppa_save_vocab_terms(mut db, empty_terms.view_of())
+        let after_del = history_load_replacements(mut db)
+        assert after_del.len() == 1
+        assert after_del[0].find == "open coat" && after_del[0].replace == "CustomCoat"
+    }
+}
+
+test "hex import adopts beta.12 flattened replacements idempotently and skips corrupt vocab_v2_hexwords" {
+    provide { std.sys.SystemFs, std.sys.Stdio.Null } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        // Simulate a beta.12 DB: flattened replacements exist, vocab_v2_hexwords is unset.
+        let seeded: Vec<Replacement> = [
+            Replacement { find: "opencode", replace: "OpenCode", whole_word: true },
+            Replacement { find: "open coat", replace: "OpenCode", whole_word: true },
+            Replacement { find: "keep me", replace: "KeepMe", whole_word: true },
+        ]
+        history_save_replacements(mut db, seeded.view_of())?
+        assert history_get_setting(mut db, "vocab_v2_hexwords")? is .None
+
+        let prev = parse_hex_settings_json(r#"{"vocabulary":[{"term":"OpenCode","sounds_like":["open coat"]}]}"#)
+        let first = apply_hex_import_preview(prev, mut db)?
+        assert first.vocab_added == 1 && first.vocab_changed && first.replacements_added == 0
+        let .Ok(terms) = ppa_load_vocab_terms(mut db) else { assert false }
+        assert terms.len() == 1 && terms[0].term == "OpenCode" && terms[0].sounds_like.len() == 1
+        assert history_load_replacements(mut db).len() == 3
+
+        // Second re-import is a no-op.
+        let second = apply_hex_import_preview(prev, mut db)?
+        assert second.vocab_added == 0 && !second.vocab_changed && second.replacements_added == 0
+
+        // Adopted rules are now managed: deleting the term removes them, keeping unrelated user rules.
+        let empty_terms: Vec<VocabTerm> = []
+        assert ppa_save_vocab_terms(mut db, empty_terms.view_of())
+        let left = history_load_replacements(mut db)
+        assert left.len() == 1 && left[0].find == "keep me" && left[0].replace == "KeepMe"
+
+        // Corrupt existing vocab_v2_hexwords is reported skipped without aborting or overwriting.
+        history_set_setting(mut db, "vocab_v2_hexwords", "{not valid")?
+        let corrupt_prev = parse_hex_settings_json(r#"{"typing_wpm":77,"vocabulary":["OpenCode"]}"#)
+        let corrupt_applied = apply_hex_import_preview(corrupt_prev, mut db)?
+        assert corrupt_applied.vocab_added == 0 && !corrupt_applied.vocab_changed
+        assert corrupt_applied.settings_applied == 1
+        assert history_get_setting(mut db, "typing_wpm")? == .Some("77")
+        assert history_get_setting(mut db, "vocab_v2_hexwords")? == .Some("{not valid")
+        assert corrupt_applied.skipped.len() == 1 && corrupt_applied.skipped[0].starts_with("vocabulary (")
+    }
 }
