@@ -636,8 +636,7 @@ priv fn himp_apply_modes_and_hotkeys(preview: HexImportPreview, mut db: bsqlite.
         }
         let modes_changed = false
         for nm in preview.modes {
-            let seen = false
-            for i in 0..cur.len() {
+            let seen = for i in 0..cur.len() {
                 if cur[i].id == nm.id || std.text.eq_fold(cur[i].name, nm.name) {
                     // Backfill a previously imported Hex 3 mode whose custom transforms were
                     // skipped on an earlier beta (never touches user-created mode IDs).
@@ -647,10 +646,9 @@ priv fn himp_apply_modes_and_hotkeys(preview: HexImportPreview, mut db: bsqlite.
                         cur[i].transform = nm.transform.clone()
                         modes_changed = true
                     }
-                    seen = true
-                    break
+                    break true
                 }
-            }
+            } else { false }
             if seen { continue }
             if cur.len() >= dmd_max_modes {
                 himp_push_skipped(mut res.skipped, "mode '${nm.name}' (limit ${dmd_max_modes})")
