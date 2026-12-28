@@ -259,6 +259,11 @@ static void test_rec_hud_contract(void) {
     (void)SendMessageW(g_rh_hwnd, WM_KEYDOWN, VK_RETURN, 0); expect_act(RH_ACT_START_RECORD, 0);
 
     // Prompt -> Space + drag-select -> Selection -> resize + WM_CAPTURECHANGED restore.
+    // Keep the fake monitor at 1280x720 DIPs at any display DPI so the setup card
+    // does not cover the (250, 220) resize handle (e.g. at 200% / 192 DPI).
+    float mon_sc = g_rh.dpi > 0.0f ? g_rh.dpi / 96.0f : 1.0f;
+    g_rh_test_mon = (RECT){ 0, 0, (LONG)lroundf(1280.0f * mon_sc), (LONG)lroundf(720.0f * mon_sc) };
+    g_rh_test_wa = (RECT){ 0, 0, (LONG)lroundf(1280.0f * mon_sc), (LONG)lroundf(672.0f * mon_sc) };
     CHECK(hex_mac_rec_hud_update(RH_KIND_PROMPT, 0, fl, 0, 60, 0, 0, 0, NULL, 0) == 1);
     (void)SendMessageW(g_rh_hwnd, WM_KEYDOWN, VK_SPACE, 0); expect_act(RH_ACT_SET_MODE, RH_MODE_SCREEN);
     g_rh.st.mode = RH_MODE_AREA;

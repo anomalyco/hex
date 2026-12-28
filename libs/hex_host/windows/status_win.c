@@ -760,7 +760,10 @@ uint64_t hex_mac_hud_poll_hover(float hx, float hy, float hw, float hh, float en
     }
     if (!interactive) { hx_hud_set_passthrough(hud, true); return 0; }
     POINT pt = { 0, 0 };
-    if (!GetCursorPos(&pt) || !ScreenToClient(hud, &pt)) return 0;
+    if (!GetCursorPos(&pt) || !ScreenToClient(hud, &pt)) {
+        hx_hud_set_passthrough(hud, interactive != 2u);
+        return 0;
+    }
     float sc = hx_hwnd_scale(hud), mx = (float)pt.x / sc, my = (float)pt.y / sc;
     bool inside = hx_hud_in_ends(mx, my, &hit);
     hx_hud_set_passthrough(hud, !(inside || interactive == 2u));
