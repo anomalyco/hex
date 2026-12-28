@@ -81,6 +81,37 @@ priv fn hud_wayland_needs_reopen(
         || (want_conn.len() > 0 && cur_conn != want_conn)
 }
 
+/// Returns `true` when `XDG_CURRENT_DESKTOP` contains an ASCII case-insensitive `:`-separated
+/// `kde` token or `KDE_FULL_SESSION` is non-empty (matches `hx_linux_is_kde_desktop`).
+@budget(max_heap_allocs: 0)
+priv fn hud_wayland_is_kde(xdg_desktop: str, kde_full: str) -> bool {
+    if !kde_full.is_empty() { return true }
+    let n = xdg_desktop.len()
+    let start: u64 = 0
+    for i in 0..=n {
+        if i == n || xdg_desktop.byte(i) == ':' {
+            if i - start == 3 {
+                let b0 = xdg_desktop.byte(start)
+                let b1 = xdg_desktop.byte(start + 1)
+                let b2 = xdg_desktop.byte(start + 2)
+                if (b0 == 'K' || b0 == 'k') && (b1 == 'D' || b1 == 'd') && (b2 == 'E' || b2 == 'e') {
+                    return true
+                }
+            }
+            start = i + 1
+        }
+    }
+    false
+}
+
+/// Returns `true` when revealing a previously hidden Wayland layer surface should reopen directly
+/// instead of reusing the unmapped `zwlr_layer_surface_v1` (KWin does not emit a new `configure`
+/// after a null-buffer unmap).
+@budget(max_heap_allocs: 0)
+priv fn hud_wayland_needs_reshow_reopen(reveal: bool, was_hidden: bool, is_kde: bool) -> bool {
+    reveal && was_hidden && is_kde
+}
+
 /// Opens the hidden, click-through HUD overlay surface, using `Window.open_layer` on Linux.
 priv fn open_hud_surface(w: u32, h: u32, anchor_pref: Option<HudAnchor>, output: Option<u32>) -> (ui.Window, bool)
     needs { ui.WindowHost, ui.WaylandHost }
@@ -101,46 +132,76 @@ priv fn open_hud_surface(w: u32, h: u32, anchor_pref: Option<HudAnchor>, output:
     (ui.Window.open(w.to_f32(), h.to_f32(), "Blood Hex HUD", ui.tokens.Theme.Dark, mode), false)
 }
 
-/// Recreates the HUD's Wayland layer surface when its vertical anchor or focused output changed.
+/// Recreates the HUD's Wayland layer surface when its vertical anchor or focused output changed,
+/// or when re-showing a previously hidden surface whose compositor refuses to re-configure a reused
+/// `zwlr_layer_surface_v1`. Also marks the surface visible before `live_step_hud_paint` flushes,
+/// since `pkg/ui`'s Linux `present_scene` drops frames while hidden.
 /// Called only on reveal or on an active anchor flip; never per frame.
 priv fn sync_hud_wayland_layer(mut app: LiveRuntime, mut st: LiveLoopState, resources: str, probe_output: bool, now_ns: u64)
     needs { ui.WindowHost, ui.WaylandHost, hex_host.StatusHost, std.sys.Fs, std.sys.Stdio }
 {
     if !std.os.linux() || !app.hud.layer_shell { return }
-    if !hud_wayland_can_retry(now_ns, app.hud.layer_retry_after_ns) { return }
+    if probe_output { app.hud.layer_shown = false }
+    let can_retry = hud_wayland_can_retry(now_ns, app.hud.layer_retry_after_ns)
     let want_top = hud_wayland_is_top(app.hud.anchor_pref)
-    let (want_conn, want_output) = if probe_output {
+    let (want_conn, want_output) = if probe_output && can_retry {
         let (probed_conn, probed_output) = host_wayland_focused_output()
         hud_wayland_resolve_target(app.hud.layer_conn, app.hud.layer_output, probed_conn, probed_output)
     } else {
         (app.hud.layer_conn.clone(), app.hud.layer_output)
     }
-    if !hud_wayland_needs_reopen(app.hud.layer_top, app.hud.layer_output, app.hud.layer_conn, want_top, want_output, want_conn) {
-        return
+    let reopen = hud_wayland_needs_reopen(app.hud.layer_top, app.hud.layer_output, app.hud.layer_conn, want_top, want_output, want_conn)
+        || hud_wayland_needs_reshow_reopen(probe_output, app.hud.layer_was_hidden, app.hud.layer_is_kde)
+    if !reopen && probe_output && app.hud.layer_was_hidden && can_retry {
+        // Probe `set_visible` directly (`ui.Window.set_visible` discards the return code) so
+        // compositors that re-configure reused layer surfaces keep zero reopen cost, while any
+        // strict compositor returning 0 falls back to reopening.
+        if ui.WindowHost.set_visible(app.panel.host_handle(), 1u64) != 0u64 {
+            app.hud.layer_was_hidden = false
+            app.hud.layer_shown = true
+            app.hud.layer_retry_after_ns = 0
+            return
+        }
+        reopen = true
     }
-    // Open the replacement before closing the current panel so a failed open keeps the HUD alive
-    // (pkg/ui supports UI_MAX_WINDOWS = 16 simultaneous handles).
-    let (new_hud, is_layer) = open_hud_surface(app.hud.w, app.hud.h, app.hud.anchor_pref, want_output)
-    if !new_hud.is_open() {
-        app.hud.layer_retry_after_ns = hud_wayland_next_retry_ns(now_ns)
-        std.sys.Stdio.eprintln("[blood-hex] warning: failed to reopen Wayland HUD layer surface")
-        return
+    if reopen {
+        if !can_retry { return }
+        // Open the replacement before closing the current panel so a failed open keeps the HUD alive
+        // (pkg/ui supports UI_MAX_WINDOWS = 16 simultaneous handles).
+        let (new_hud, is_layer) = open_hud_surface(app.hud.w, app.hud.h, app.hud.anchor_pref, want_output)
+        if !new_hud.is_open() {
+            app.hud.layer_retry_after_ns = hud_wayland_next_retry_ns(now_ns)
+            std.sys.Stdio.eprintln("[blood-hex] warning: failed to reopen Wayland HUD layer surface")
+            return
+        }
+        app.hud.layer_retry_after_ns = 0
+        reserve_hud_buffers(mut new_hud.core.fb, mut st.hud_tb)
+        app.panel.close()
+        app.panel = move new_hud
+        app.hud.layer_shell = is_layer
+        app.hud.layer_top = want_top
+        app.hud.layer_output = want_output
+        app.hud.layer_conn = move want_conn
+        app.hud.layer_was_hidden = false
+        app.hud.layer_shown = false
+        app.hud.visible = false
+        app.hud.shader_ready = false
+        app.hud.shader_pending = load_hud_shader(mut app.panel, resources)
+        app.hud.caption_above = !want_top
+        app.hud.positioned_for_show = false
+        app.hud.screen_follow.reset()
+        app.hud.pending_move = .None
+        st.pill_ctrls.reset()
+        app.settings.hud_hovering_pill = false
     }
-    app.hud.layer_retry_after_ns = 0
-    reserve_hud_buffers(mut new_hud.core.fb, mut st.hud_tb)
-    app.panel.close()
-    app.panel = move new_hud
-    app.hud.layer_shell = is_layer
-    app.hud.layer_top = want_top
-    app.hud.layer_output = want_output
-    app.hud.layer_conn = move want_conn
-    app.hud.visible = false
-    app.hud.shader_ready = false
-    app.hud.shader_pending = load_hud_shader(mut app.panel, resources)
-    app.hud.caption_above = !want_top
-    app.hud.positioned_for_show = false
-    app.hud.screen_follow.reset()
-    app.hud.pending_move = .None
-    st.pill_ctrls.reset()
-    app.settings.hud_hovering_pill = false
+    if (probe_output || reopen) && app.hud.layer_shell && !app.hud.layer_shown {
+        if !can_retry && !reopen { return }
+        if ui.WindowHost.set_visible(app.panel.host_handle(), 1u64) != 0u64 {
+            app.hud.layer_shown = true
+            app.hud.layer_retry_after_ns = 0
+        } else {
+            app.hud.layer_retry_after_ns = hud_wayland_next_retry_ns(now_ns)
+            std.sys.Stdio.eprintln("[blood-hex] warning: failed to show Wayland HUD layer surface")
+        }
+    }
 }
