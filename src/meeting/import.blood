@@ -1,0 +1,172 @@
+/// Helpers for safely importing Hex 3 meeting folders (`--meetings import-hex`)
+/// and Hex 3's `meetings.retention` setting (`--import-hex` / live import).
+/// Zero `hex_host` imports; operates purely over `std.sys.Fs` and `std.sys.Stdio`.
+namespace hex
+
+priv const HIMP_BIT_MEETINGS: u32 = 8388608u32
+
+priv fn mcli_is_symlink(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        let _ = std.sys.Fs.read_link(path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+/// Accepts only a single safe leaf filename for manifest-referenced audio:
+/// non-empty, no path separators, no `..`, no NUL, and never `manifest.json`.
+priv fn mcli_is_safe_audio_leaf(name: str) -> bool {
+    if name.len() == 0 || name == "." || name == ".." { return false }
+    if name.contains("..") || std.text.eq_fold(name, MEETING_MANIFEST_FILE) { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b == '/' || b == '\\' || b == 0u8 { return false }
+    }
+    true
+}
+
+priv fn mcli_contains_file(items: [str], name: str) -> bool {
+    for ex in items {
+        if ex == name { return true }
+    }
+    false
+}
+
+priv fn mcli_push_unique_file(mut out: Vec<str>, name: str) {
+    if !mcli_contains_file(out.view_of(), name) {
+        out.push(name.clone())
+    }
+}
+
+priv fn mcli_add_manifest_audio(
+    dir_name: str,
+    raw: str,
+    mut files: Vec<str>,
+    mut manifest_audio: Vec<str>,
+) needs { std.sys.Stdio } {
+    if raw.len() == 0 { return }
+    if !mcli_is_safe_audio_leaf(raw) {
+        eprintln("warning: ${dir_name}: skipping unsafe manifest audio filename '${raw}'")
+        return
+    }
+    mcli_push_unique_file(mut files, raw)
+    mcli_push_unique_file(mut manifest_audio, raw)
+}
+
+/// Reads the staged `manifest.json` in `tdir`, validates schema v1, clears
+/// `retention_applies` and `export_path` so Blood Hex never auto-trashes the
+/// imported copy or touches the user's original Hex 3 Markdown export, and
+/// rewrites the staged copy. Returns `.None` on any read, schema, or write error
+/// so an unsanitized manifest is never committed.
+priv fn mcli_sanitize_imported_manifest(tdir: str) -> Option<MeetingManifest> needs { std.sys.Fs } {
+    let .Ok(manifest) = read_meeting_manifest(tdir) else { return .None }
+    if manifest.schema_version != 1 { return .None }
+    manifest.retention_applies = false
+    manifest.export_path = .None
+    if !(write_meeting_manifest(tdir, manifest) is .Ok) { return .None }
+    .Some(move manifest)
+}
+
+/// Copies a meeting's metadata/text files and, when `copy_audio` is true, known
+/// `.wav`/`.m4a` tracks plus any safe leaf filenames referenced by `manifest`.
+/// Returns `false` on symlinked entries or copy I/O failures so the caller
+/// removes the staged directory; missing manifest-referenced audio warns and
+/// lets the rest of the meeting import.
+priv fn mcli_copy_imported_files(
+    sdir: str,
+    tdir: str,
+    dir_name: str,
+    manifest: MeetingManifest,
+    copy_audio: bool,
+) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    let files: Vec<str> = [
+        "transcript.ndjson",
+        "transcript.md",
+        "notes.md",
+        "chapters.json",
+    ]
+    let manifest_audio: Vec<str> = []
+    if copy_audio {
+        mcli_push_unique_file(mut files, "system.wav")
+        mcli_push_unique_file(mut files, "microphone.wav")
+        mcli_push_unique_file(mut files, "system.m4a")
+        mcli_push_unique_file(mut files, "microphone.m4a")
+        mcli_add_manifest_audio(dir_name, manifest.system.file, mut files, mut manifest_audio)
+        mcli_add_manifest_audio(dir_name, manifest.microphone.file, mut files, mut manifest_audio)
+    }
+    for fname in files {
+        let sp = "${sdir}/${fname}"
+        if mcli_is_symlink(sp) {
+            eprintln("warning: ${dir_name}: refusing symlinked file '${fname}'")
+            return false
+        }
+        if meeting_file_exists(sp) {
+            if !mcli_copy_file_stream(sp, "${tdir}/${fname}") {
+                eprintln("warning: ${dir_name}: failed to copy '${fname}'")
+                return false
+            }
+        } else if mcli_contains_file(manifest_audio.view_of(), fname) {
+            eprintln("warning: ${dir_name}: missing manifest audio file '${fname}'")
+        }
+    }
+    true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn meeting_retention_rank(r: MeetingRetention) -> u8 {
+    match r {
+        .Day => 0
+        .Week => 1
+        .Month => 2
+        .Forever => 3
+    }
+}
+
+/// Parses Hex 3's root `meetings.retention` (`"day" | "week" | "month" | "forever"`).
+priv fn himp_parse_meetings_retention(val: std.json.Cursor) -> Option<MeetingRetention> fails { std.json.Bad } {
+    if !(val.kind()? is .Object) { return .None }
+    let cur: std.json.Cursor = val
+    loop {
+        match cur.next_field()? {
+            .Some(f) => {
+                if f.key_eq("retention") {
+                    if himp_as_str(f.value) is .Some(raw) {
+                        return MeetingRetention.from_slug(raw)
+                    }
+                    return .None
+                }
+            }
+            .None => break
+        }
+    }
+    .None
+}
+
+/// Persists `preview.meetings_retention` only when it widens the current
+/// effective meeting retention (unset defaults to `.Week`, matching
+/// `MeetingSettings.effective_retention`), so importing never tightens retention.
+priv fn himp_apply_meetings_retention(
+    preview: HexImportPreview,
+    mut db: bsqlite.Database,
+    mut res: HexImportApplied,
+) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let .Some(r) = preview.meetings_retention else { return }
+    let cur: MeetingRetention = match history_get_setting(mut db, "meetings_retention")? {
+        .Some(raw) => MeetingRetention.from_slug(raw) ?? .Week
+        .None => .Week
+    }
+    if meeting_retention_rank(r) > meeting_retention_rank(cur) {
+        history_set_setting(mut db, "meetings_retention", r.slug())?
+        res.settings_applied += 1
+    }
+}
+
+/// Mirrors `himp_apply_meetings_retention` onto live in-memory meeting settings.
+priv fn himp_sync_live_meetings_retention(mut app: LiveRuntime, preview: HexImportPreview) {
+    let .Some(r) = preview.meetings_retention else { return }
+    if meeting_retention_rank(r) > meeting_retention_rank(app.meetings.settings.effective_retention()) {
+        app.meetings.settings.retention = .Some(r)
+        app.history.meetings.settings.retention = .Some(r)
+    }
+}

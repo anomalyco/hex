@@ -9,6 +9,7 @@ priv struct HexImportPreview {
     cleanup_enabled: Option<bool> = Option<bool>.None
     commands_enabled: Option<bool> = Option<bool>.None
     retention: Option<HistoryRetention> = Option<HistoryRetention>.None
+    meetings_retention: Option<MeetingRetention> = Option<MeetingRetention>.None
     compute_device: Option<ComputeDevice> = Option<ComputeDevice>.None
     typing_wpm: Option<u32> = Option<u32>.None
     avoid_bt_hfp: Option<bool> = Option<bool>.None
@@ -170,6 +171,8 @@ priv fn himp_walk_object(val: std.json.Cursor, mut p: HexImportPreview, mut st: 
                     if himp_take_bit(mut st, 32768u32) { p.show_dock_icon = himp_as_bool(f.value) }
                 } else if f.key_eq("hide_menu_bar_icon") {
                     if himp_take_bit(mut st, 4194304u32) { p.hide_menu_bar_icon = himp_as_bool(f.value) }
+                } else if is_root && f.key_eq("meetings") {
+                    if himp_take_bit(mut st, HIMP_BIT_MEETINGS) { p.meetings_retention = himp_parse_meetings_retention(f.value)? }
                 } else if !saw_mp && f.key_eq("matched_phrase") {
                     saw_mp = true
                     if himp_as_str(f.value) is .Some(s) {
@@ -591,6 +594,7 @@ priv fn himp_apply_tx(preview: HexImportPreview, mut db: bsqlite.Database) -> He
             res.settings_applied += 1
         }
     }
+    himp_apply_meetings_retention(preview, mut db, mut res)?
     if preview.compute_device is .Some(cd) {
         history_set_setting(mut db, "compute_device", cd.slug())?
         res.settings_applied += 1
@@ -722,6 +726,7 @@ priv fn sync_live_hex_import_preview(
     } else if preview.typing_wpm is .Some && app.history_open {
         refresh_history_state(mut app.history, mut db, app.settings.typing_wpm)
     }
+    himp_sync_live_meetings_retention(mut app, preview)
     let swap_warn = false
     if preview.compute_device is .Some(cd) {
         let prev_cd = app.settings.compute_device

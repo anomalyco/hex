@@ -1,0 +1,272 @@
+/// Regression tests for Hex 3 meeting import safety (#4624) and `.m4a` /
+/// manifest-referenced audio copying (#4625), plus `meetings.retention` import.
+namespace hex
+
+test "mimp: imported Hex 3 meeting clears retention_applies and export_path without touching source" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-mimp-ret-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let src_root = "${root}/src"
+        let dst_root = "${root}/dst"
+        let exports_dir = "${root}/exports"
+        let mdir = "${src_root}/m-old"
+        std.sys.Fs.make_dir_all(mdir)?
+        std.sys.Fs.make_dir_all(exports_dir)?
+
+        let orig_export = "${exports_dir}/orig.md"
+        let orig_export_body = "# Original Hex 3 Export\n\nKeep me.\n"
+        std.sys.write_text(orig_export, orig_export_body)?
+
+        let day_ms: u64 = 86_400_000
+        let created_ms: u64 = 1_765_000_000_000
+        let ended_ms: u64 = created_ms + 1_800_000
+        let speakers = MeetingSpeakers {}
+        let .Some(alex) = SpeakerName.parse("Alex") else {
+            assert false
+            return
+        }
+        let sid = speakers.add(alex, .User)
+        let src_manifest = MeetingManifest {
+            id: "m-old",
+            title: "Architecture Sync",
+            status: .Complete,
+            created_at_ms: created_ms,
+            created_tz_offset_secs: .Some(-28_800),
+            ended_at_ms: .Some(ended_ms),
+            duration_ms: .Some(1_800_000),
+            system: TrackManifest { file: "system.m4a", sample_rate: .Some(48_000u32), samples: 100 },
+            microphone: TrackManifest { file: "microphone.m4a", sample_rate: .Some(48_000u32), samples: 200 },
+            app: .Some("Zoom"),
+            export_path: .Some(orig_export.clone()),
+            notes: .Some(MeetingNotes { title: "Sync Notes", summary: "Shipped." }),
+            retention_applies: true,
+            speakers,
+        }
+        assert write_meeting_manifest(mdir, src_manifest) is .Ok
+        let src_manifest_raw = std.sys.Fs.read_text("${mdir}/manifest.json")?
+        std.sys.write_text("${mdir}/transcript.md", "# Architecture Sync\n")?
+        std.sys.write_text("${mdir}/transcript.ndjson", "")?
+
+        assert mcli_import_hex_meetings(src_root, dst_root, false) == 0u8
+
+        // Imported manifest is sanitized while preserving all other fields.
+        let .Ok(got) = read_meeting_manifest("${dst_root}/m-old") else {
+            assert false
+            return
+        }
+        assert !got.retention_applies
+        assert got.export_path is .None
+        assert got.id == "m-old" && got.title == "Architecture Sync"
+        assert got.status is .Complete
+        assert got.created_at_ms == created_ms && got.ended_at_ms == .Some(ended_ms)
+        assert got.duration_ms == .Some(1_800_000)
+        assert got.created_tz_offset_secs == .Some(-28_800)
+        assert got.system.file == "system.m4a" && got.system.samples == 100
+        assert got.microphone.file == "microphone.m4a" && got.microphone.samples == 200
+        assert got.app == .Some("Zoom")
+        assert got.notes == .Some(MeetingNotes { title: "Sync Notes", summary: "Shipped." })
+        assert got.speakers.name_of(sid) == .Some("Alex")
+        assert std.sys.Fs.read_text("${dst_root}/m-old/transcript.md")? == "# Architecture Sync\n"
+
+        // Source manifest and original Markdown export are completely untouched.
+        assert std.sys.Fs.read_text("${mdir}/manifest.json")? == src_manifest_raw
+        assert std.sys.Fs.read_text(orig_export)? == orig_export_body
+
+        // Default 7-day retention sweep does not flag the 30-day-old imported meeting.
+        let loaded = meeting_list_headers(dst_root, .None)
+        assert loaded.len() == 1
+        let now_ms = ended_ms + day_ms * 30
+        assert meeting_expired_ids(loaded.view_of(), .Week, now_ms).len() == 0
+        assert meeting_expired_ids(loaded.view_of(), .Day, now_ms).len() == 0
+    }
+}
+
+test "mimp: mcli_import_hex_meetings copies m4a, wav, and safe custom audio; rejects traversal and symlinks" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-mimp-aud-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let src_root = "${root}/src"
+        let dst_no_audio = "${root}/dst-no-audio"
+        let dst_audio = "${root}/dst-audio"
+        let outside = "${root}/outside"
+        std.sys.Fs.make_dir_all(src_root)?
+        std.sys.Fs.make_dir_all(outside)?
+        std.sys.Fs.write("${src_root}/escape.m4a", [9u8, 9u8, 9u8])?
+        std.sys.Fs.write("${outside}/secret.m4a", [7u8, 7u8, 7u8])?
+
+        // 1. .m4a meeting.
+        let m4a_dir = "${src_root}/m-m4a"
+        std.sys.Fs.make_dir_all(m4a_dir)?
+        assert write_meeting_manifest(m4a_dir, MeetingManifest {
+            id: "m-m4a",
+            title: "M4A Call",
+            status: .Complete,
+            created_at_ms: 1_765_731_600_000,
+            system: TrackManifest { file: "system.m4a" },
+            microphone: TrackManifest { file: "microphone.m4a" },
+        }) is .Ok
+        std.sys.Fs.write("${m4a_dir}/system.m4a", [1u8, 2u8, 3u8])?
+        std.sys.Fs.write("${m4a_dir}/microphone.m4a", [4u8, 5u8, 6u8])?
+
+        // 2. .wav meeting.
+        let wav_dir = "${src_root}/m-wav"
+        std.sys.Fs.make_dir_all(wav_dir)?
+        assert write_meeting_manifest(wav_dir, MeetingManifest {
+            id: "m-wav",
+            title: "WAV Call",
+            status: .Complete,
+            created_at_ms: 1_765_731_601_000,
+        }) is .Ok
+        std.sys.Fs.write("${wav_dir}/system.wav", [10u8, 11u8])?
+        std.sys.Fs.write("${wav_dir}/microphone.wav", [12u8, 13u8])?
+
+        // 3. Custom manifest-referenced safe leaf audio + missing second track (still imports).
+        let custom_dir = "${src_root}/m-custom"
+        std.sys.Fs.make_dir_all(custom_dir)?
+        assert write_meeting_manifest(custom_dir, MeetingManifest {
+            id: "m-custom",
+            title: "Custom Audio",
+            status: .Complete,
+            created_at_ms: 1_765_731_602_000,
+            system: TrackManifest { file: "remote-track.m4a" },
+            microphone: TrackManifest { file: "absent-mic.m4a" },
+        }) is .Ok
+        std.sys.Fs.write("${custom_dir}/remote-track.m4a", [21u8, 22u8, 23u8])?
+        std.sys.write_text("${custom_dir}/transcript.md", "# Custom\n")?
+
+        // 4. Path-traversal and manifest.json audio references are never copied.
+        let trav_dir = "${src_root}/m-trav"
+        std.sys.Fs.make_dir_all(trav_dir)?
+        assert write_meeting_manifest(trav_dir, MeetingManifest {
+            id: "m-trav",
+            title: "Traversal",
+            status: .Complete,
+            created_at_ms: 1_765_731_603_000,
+            system: TrackManifest { file: "../escape.m4a" },
+            microphone: TrackManifest { file: "manifest.json" },
+            retention_applies: true,
+        }) is .Ok
+        std.sys.write_text("${trav_dir}/transcript.md", "# Traversal\n")?
+
+        // 5. Symlinked .m4a (and dangling symlink) causes the meeting to be skipped.
+        if !std.os.windows() {
+            let link_dir = "${src_root}/m-link-m4a"
+            std.sys.Fs.make_dir_all(link_dir)?
+            assert write_meeting_manifest(link_dir, MeetingManifest {
+                id: "m-link-m4a",
+                title: "Symlink M4A",
+                status: .Complete,
+                created_at_ms: 1_765_731_604_000,
+                system: TrackManifest { file: "system.m4a" },
+            }) is .Ok
+            std.sys.Fs.symlink("${outside}/secret.m4a", "${link_dir}/system.m4a")?
+
+            let dangle_dir = "${src_root}/m-dangle-m4a"
+            std.sys.Fs.make_dir_all(dangle_dir)?
+            assert write_meeting_manifest(dangle_dir, MeetingManifest {
+                id: "m-dangle-m4a",
+                title: "Dangling M4A",
+                status: .Complete,
+                created_at_ms: 1_765_731_605_000,
+                system: TrackManifest { file: "system.m4a" },
+            }) is .Ok
+            std.sys.Fs.symlink("${outside}/does-not-exist.m4a", "${dangle_dir}/system.m4a")?
+        }
+
+        // copy_audio = false omits .m4a, .wav, and custom audio.
+        assert mcli_import_hex_meetings(src_root, dst_no_audio, false) == 0u8
+        assert meeting_file_exists("${dst_no_audio}/m-m4a/manifest.json")
+        assert !meeting_file_exists("${dst_no_audio}/m-m4a/system.m4a")
+        assert !meeting_file_exists("${dst_no_audio}/m-m4a/microphone.m4a")
+        assert !meeting_file_exists("${dst_no_audio}/m-wav/system.wav")
+        assert !meeting_file_exists("${dst_no_audio}/m-custom/remote-track.m4a")
+
+        // copy_audio = true copies .m4a, .wav, and safe custom audio.
+        assert mcli_import_hex_meetings(src_root, dst_audio, true) == 0u8
+        assert std.sys.Fs.read("${dst_audio}/m-m4a/system.m4a")? == [1u8, 2u8, 3u8]
+        assert std.sys.Fs.read("${dst_audio}/m-m4a/microphone.m4a")? == [4u8, 5u8, 6u8]
+        assert std.sys.Fs.read("${dst_audio}/m-wav/system.wav")? == [10u8, 11u8]
+        assert std.sys.Fs.read("${dst_audio}/m-wav/microphone.wav")? == [12u8, 13u8]
+        assert std.sys.Fs.read("${dst_audio}/m-custom/remote-track.m4a")? == [21u8, 22u8, 23u8]
+        assert !meeting_file_exists("${dst_audio}/m-custom/absent-mic.m4a")
+        assert meeting_file_exists("${dst_audio}/m-custom/transcript.md")
+
+        // Traversal file was not copied into dst_audio or m-trav, and manifest stayed sanitized.
+        assert !meeting_file_exists("${dst_audio}/escape.m4a")
+        assert !meeting_file_exists("${dst_audio}/m-trav/escape.m4a")
+        let .Ok(trav_m) = read_meeting_manifest("${dst_audio}/m-trav") else {
+            assert false
+            return
+        }
+        assert !trav_m.retention_applies
+
+        // Symlinked .m4a meetings were rejected.
+        assert !meeting_file_exists("${dst_audio}/m-link-m4a")
+        assert !meeting_file_exists("${dst_audio}/m-dangle-m4a")
+
+        // Direct leaf validation edge cases.
+        assert mcli_is_safe_audio_leaf("system.m4a")
+        assert !mcli_is_safe_audio_leaf("")
+        assert !mcli_is_safe_audio_leaf(".")
+        assert !mcli_is_safe_audio_leaf("..")
+        assert !mcli_is_safe_audio_leaf("a..b.m4a")
+        assert !mcli_is_safe_audio_leaf("sub/system.m4a")
+        assert !mcli_is_safe_audio_leaf("sub\\system.m4a")
+        assert !mcli_is_safe_audio_leaf("MANIFEST.JSON")
+    }
+}
+
+test "mimp: hex_import widens meetings.retention and never tightens it" {
+    assert parse_hex_settings_json(r#"{"meetings":{"retention":"day"}}"#).meetings_retention == .Some(.Day)
+    assert parse_hex_settings_json(r#"{"meetings":{"retention":"week"}}"#).meetings_retention == .Some(.Week)
+    assert parse_hex_settings_json(r#"{"meetings":{"retention":"month"}}"#).meetings_retention == .Some(.Month)
+    assert parse_hex_settings_json(r#"{"meetings":{"retention":"forever"}}"#).meetings_retention == .Some(.Forever)
+    assert parse_hex_settings_json(r#"{"meetings":{"retention":null}}"#).meetings_retention is .None
+    assert parse_hex_settings_json(r#"{"meetings":{"retention":"bogus"}}"#).meetings_retention is .None
+    assert parse_hex_settings_json(r#"{"meetings":"oops"}"#).meetings_retention is .None
+    assert parse_hex_settings_json(r#"{"other":{"meetings":{"retention":"forever"}}}"#).meetings_retention is .None
+
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-mimp-set-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+
+        // Unset (effective .Week) resists tightening to .Day.
+        let p_day = parse_hex_settings_json(r#"{"meetings":{"retention":"day"}}"#)
+        let a_day = apply_hex_import_preview(p_day, mut db)?
+        let _ = sync_live_hex_import_preview(mut app, p_day, a_day, mut db)
+        assert a_day.settings_applied == 0
+        assert history_get_setting(mut db, "meetings_retention")? is .None
+        assert app.meetings.settings.effective_retention() is .Week
+
+        // Unset widens to .Forever and updates live meeting settings.
+        let p_forever = parse_hex_settings_json(r#"{"meetings":{"retention":"forever"}}"#)
+        let a_forever = apply_hex_import_preview(p_forever, mut db)?
+        let _ = sync_live_hex_import_preview(mut app, p_forever, a_forever, mut db)
+        assert a_forever.settings_applied == 1
+        assert history_get_setting(mut db, "meetings_retention")? == .Some("forever")
+        assert app.meetings.settings.retention == .Some(.Forever)
+        assert app.history.meetings.settings.retention == .Some(.Forever)
+
+        // Existing .Forever is never tightened to .Week or .Month.
+        let p_week = parse_hex_settings_json(r#"{"meetings":{"retention":"week"}}"#)
+        let a_week = apply_hex_import_preview(p_week, mut db)?
+        let _ = sync_live_hex_import_preview(mut app, p_week, a_week, mut db)
+        assert a_week.settings_applied == 0
+        assert history_get_setting(mut db, "meetings_retention")? == .Some("forever")
+        assert app.meetings.settings.retention == .Some(.Forever)
+
+        // Shorter explicit .Month widens to .Forever.
+        history_set_setting(mut db, "meetings_retention", "month")?
+        app.meetings.settings.retention = .Some(.Month)
+        let a_widen = apply_hex_import_preview(p_forever, mut db)?
+        let _ = sync_live_hex_import_preview(mut app, p_forever, a_widen, mut db)
+        assert a_widen.settings_applied == 1
+        assert history_get_setting(mut db, "meetings_retention")? == .Some("forever")
+        assert app.meetings.settings.retention == .Some(.Forever)
+    }
+}
