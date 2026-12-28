@@ -36,6 +36,7 @@ pub struct WarmModelPool {
     /// alongside a non-streaming authority model (e.g. Cohere Transcribe 2.0 or Qwen3-ASR).
     priv draft_handle: u64 = 0
     priv draft_path: str = ""
+    priv draft_lang: str = ""
     priv draft_ready: bool = false
     priv draft_failed: bool = false
     priv unloaded_idle: bool = false
@@ -161,9 +162,23 @@ pub fn WarmModelPool.take_draft_handle(mut m: WarmModelPool) -> u64 {
     let h = m.draft_handle
     m.draft_handle = 0
     m.draft_path = ""
+    m.draft_lang = ""
     m.draft_ready = false
     m.draft_failed = false
     h
+}
+
+/// True when no dictation, retranscription, meeting chunk, file drop, or annotation ASR job
+/// is actively using `active_handle`, so a staged model swap or idle unload is safe.
+@budget(max_heap_allocs: 0)
+priv fn asr_idle_for_swap(
+    dictation_active: bool,
+    retranscribe_active: bool,
+    meeting_in_flight: bool,
+    drop_asr_job_id: u64,
+    annot_asr_job_id: u64,
+) -> bool {
+    !dictation_active && !retranscribe_active && !meeting_in_flight && drop_asr_job_id == 0 && annot_asr_job_id == 0
 }
 
 /// Clears a prior draft-load failure so the next preview sync can retry.

@@ -509,3 +509,58 @@ test "shot editor: >8192 px preview downscale preserves aspect/source and save c
         assert se_save_image_file("${blocker}/out.png", img, 43) is .Err
     }
 }
+
+test "shot editor: editing text under a redaction bumps raster_rev on begin, cancel, and commit" {
+    let st = se_state_new(set_make_checker(120, 80, 0x223344, 0x556677, 8), "r.png", false, false)
+    // New text with no redaction must not bump raster_rev (even though edit_idx == -1 == last_redact).
+    let r0 = st.raster_rev
+    se_begin_text(mut st, ShotPt { x: 10.0, y: 10.0 }, -1, 100)
+    assert st.raster_rev == r0
+    se_commit_text(mut st, false)
+    assert st.raster_rev == r0
+
+    // Mark 0: text under redaction; mark 1: redaction; mark 2: text above redaction.
+    let ts = se_tool_style(st, .Text)
+    st.marks.push(ShotMark { tool: .Text, style: ts, pts: [ShotPt { x: 10.0, y: 10.0 }], text: "secret", step_num: 0 })
+    st.marks.push(ShotMark { tool: .Redact, style: ShotStyle { redaction: .Black }, pts: [ShotPt { x: 8.0, y: 8.0 }, ShotPt { x: 60.0, y: 40.0 }] })
+    st.marks.push(ShotMark { tool: .Text, style: ts, pts: [ShotPt { x: 10.0, y: 55.0 }], text: "top", step_num: 0 })
+
+    // Editing text above the last redaction leaves raster_rev untouched.
+    let r1 = st.raster_rev
+    se_begin_text(mut st, ShotPt { x: 10.0, y: 55.0 }, 2, 200)
+    assert st.raster_rev == r1
+    se_commit_text(mut st, false)
+    assert st.raster_rev == r1
+
+    // Editing text under the redaction bumps on begin and on cancel so the mark reappears.
+    se_begin_text(mut st, ShotPt { x: 10.0, y: 10.0 }, 0, 300)
+    let r2 = st.raster_rev
+    assert r2 > r1
+    se_commit_text(mut st, false)
+    let r3 = st.raster_rev
+    assert r3 > r2 && st.marks[0].text == "secret"
+
+    // Unchanged keep and changed keep both bump raster_rev.
+    se_begin_text(mut st, ShotPt { x: 10.0, y: 10.0 }, 0, 400)
+    let r4 = st.raster_rev
+    assert r4 > r3
+    se_commit_text(mut st, true)
+    let r5 = st.raster_rev
+    assert r5 > r4 && st.marks[0].text == "secret"
+
+    se_begin_text(mut st, ShotPt { x: 10.0, y: 10.0 }, 0, 500)
+    let r6 = st.raster_rev
+    assert r6 > r5
+    st.text_field.set("updated")
+    se_commit_text(mut st, true)
+    let r7 = st.raster_rev
+    assert r7 > r6 && st.marks[0].text == "updated"
+
+    // Clearing text to empty removes the mark and bumps raster_rev.
+    se_begin_text(mut st, ShotPt { x: 10.0, y: 10.0 }, 0, 600)
+    let r8 = st.raster_rev
+    assert r8 > r7
+    st.text_field.set("   ")
+    se_commit_text(mut st, true)
+    assert st.raster_rev > r8 && st.marks.len() == 2
+}

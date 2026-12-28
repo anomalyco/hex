@@ -561,6 +561,29 @@ priv fn resolve_live_words_note(avail: bool, models: WarmModelPool, model_lang: 
     .None
 }
 
+/// Resolves the language hint requested for a streaming draft worker, honoring single-language final models.
+priv fn resolve_draft_language(active_path: str, model_lang: str) -> str {
+    let single_lang = model_single_non_english_lang(active_path)
+    if single_lang.len() > 0 { single_lang } else { model_lang.clone() }
+}
+
+/// Returns `.Some(runtime_lang)` when `models.draft_handle` needs `host_asr_set_language` applied
+/// (initial sync or language change), avoiding redundant calls when already synced.
+priv fn pending_draft_runtime_language(models: WarmModelPool, draft_lang: str) -> Option<str> {
+    if models.draft_handle == 0 || models.draft_path.len() == 0 { return .None }
+    let want = runtime_language_for_model(models.draft_path, draft_lang)
+    if want == models.draft_lang { .None } else { .Some(want) }
+}
+
+/// Pushes the resolved runtime language hint to the streaming draft worker when it changed.
+priv fn sync_draft_worker_language(mut models: WarmModelPool, draft_lang: str) needs { hex_host.AsrHost } {
+    if pending_draft_runtime_language(models, draft_lang) is .Some(want) {
+        if host_asr_set_language(models.draft_handle, want) {
+            models.draft_lang = want
+        }
+    }
+}
+
 /// Use a separate Parakeet handle only when the final model can't stream drafts.
 priv fn sync_live_preview_mode(mut app: LiveRuntime) needs { hex_host.AsrHost, std.sys.Fs } {
     // All callers, including model-ready callbacks, must preserve the stream of an active take.
@@ -580,8 +603,7 @@ priv fn sync_live_preview_mode(mut app: LiveRuntime) needs { hex_host.AsrHost, s
         app.machine.set_stream_mode(if allow { StreamMode.Authoritative } else { StreamMode.Off })
         return
     }
-    let single_lang = model_single_non_english_lang(app.models.active_path)
-    let draft_lang = if single_lang.len() > 0 { single_lang } else { app.settings.model_lang.clone() }
+    let draft_lang = resolve_draft_language(app.models.active_path, app.settings.model_lang)
     if app.models.active_streams {
         let old_draft = app.models.take_draft_handle()
         if old_draft != 0 { host_asr_free(old_draft) }
@@ -598,11 +620,13 @@ priv fn sync_live_preview_mode(mut app: LiveRuntime) needs { hex_host.AsrHost, s
                     if dh != 0 {
                         app.models.draft_handle = dh
                         app.models.draft_path = dp
+                        app.models.draft_lang = ""
                         app.models.draft_ready = false
                     }
                 }
             }
         }
+        sync_draft_worker_language(mut app.models, draft_lang)
     }
     let sh = app.models.stream_handle()
     let sh_ready = sh != 0 && host_asr_ready_state(sh) is .Ready

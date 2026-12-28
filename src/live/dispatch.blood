@@ -192,8 +192,11 @@ priv fn drain_asr_events_with(mut app: LiveRuntime, now_ns: u64, mut events: Vec
                 HostAsrKind.ModelReady => {
                     app.models.draft_ready = true
                     app.models.draft_failed = false
+                    app.models.draft_lang = ""
                     sync_live_preview_mode(mut app)
                     if app.models.draft_handle != dh { break }
+                    let dl = resolve_draft_language(app.models.active_path, app.settings.model_lang)
+                    sync_draft_worker_language(mut app.models, dl)
                 }
                 HostAsrKind.ModelError => {
                     let bad = app.models.take_draft_handle()

@@ -278,3 +278,36 @@ test "apply_casual_style preserves trailing period on multi-sentence, newline, a
     assert apply_dictation_style("Wait...", .Casual, false) == "wait..."
     assert apply_dictation_style(".", .Casual, false) == "."
 }
+
+test "ts_strip erases export type re-exports with from clauses while preserving line count" {
+    let src = r#"export type { Foo, Bar as Baz } from "./types";
+export type { Single } from './single'
+export type {
+  MultiA,
+  MultiB,
+} from
+  "./multi";
+export type * from "./all"
+export type * as ns from "./ns";
+export type { Local }
+export type Alias = string | number
+export { type OnlyType, keepVal } from "./mixed"
+const after = 1
+"#
+    let res = ts_strip_module("mod.ts", src, true)
+    assert res is .Ok
+    if res is .Ok(sm) {
+        assert sm.imports.len() == 1
+        assert sm.imports[0] == "./mixed"
+        for absent in ["./types", "./single", "./multi", "./all", "./ns", "Foo", "Baz", "Single", "MultiA", "Local", "Alias", "OnlyType", "from"] {
+            assert !sm.code.contains(absent)
+        }
+        assert sm.code.contains("__hex_exports.keepVal = ")
+        assert sm.code.contains("const after = 1")
+        assert sm.code.lines().len() == src.lines().len()
+    }
+
+    assert ts_strip_module("bad.ts", "export type *;\n", true) is .Err
+    assert ts_strip_module("bad.ts", "export type { A } from 123\n", true) is .Err
+    assert ts_strip_module("bad.ts", "export type * from 123\n", true) is .Err
+}

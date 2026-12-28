@@ -27,12 +27,23 @@ priv fn stage_model_swap(path: str, mut swap: WarmModelPool, mut ls: LiveSetting
     true
 }
 
+/// True when no in-flight ASR job is using `app.models.active_handle`.
+priv fn live_asr_idle_for_swap(app: LiveRuntime) -> bool {
+    asr_idle_for_swap(
+        app.machine.is_active(),
+        app.retranscribe is .Some,
+        app.meetings.in_flight is .Some,
+        app.drop.asr_job_id,
+        app.annot.asr_job_id,
+    )
+}
+
 /// Polls any background model swap, promoting when idle or auto-retrying on CPU if Metal fails.
 priv fn poll_model_swap(mut app: LiveRuntime, mut db: bsqlite.Database) needs { hex_host.AsrHost, std.sys.Fs, std.sys.Stdio } {
     if !app.models.is_warming() { return }
     let st = host_asr_ready_state(app.models.staging_handle)
     let err = if st is .Failed { host_asr_last_error() } else { "" }
-    match app.models.poll_stage(st, err, !app.machine.is_active() && app.retranscribe is .None && app.meetings.in_flight is .None && app.drop.asr_job_id == 0) {
+    match app.models.poll_stage(st, err, live_asr_idle_for_swap(app)) {
         SwapOutcome.Idle => ()
         SwapOutcome.Promoted { old_handle } => {
             if old_handle != 0 { host_asr_free(old_handle) }
