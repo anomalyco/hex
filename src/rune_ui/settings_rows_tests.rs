@@ -112,6 +112,12 @@ fn headings_sit_on_their_groups_edge_in_the_figma_type() {
         if let Some(previous) = above {
             let between = heading.rect[1] - previous[1] - previous[3];
             assert!((between - 32.0).abs() < 0.5, "{group}: {between} above");
+        } else {
+            let below_title = heading.rect[1] - title[1] - title[3];
+            assert!(
+                (below_title - 24.0).abs() < 0.5,
+                "{group}: {below_title} below the pane title"
+            );
         }
         above = Some(card);
     }
@@ -879,7 +885,7 @@ fn live_knobs_preview_title_gap_drag_in_groups_and_filtered_results() {
         let [_, top, _, height] = rect(&rt, "pane-header");
         let [x, y, _, _] = rect(&rt, first);
         let delta = rect(&rt, next)[1] - y;
-        assert_eq!(y, top + height + 16.0, "{pane} {tab}");
+        assert_eq!(y, top + height + 10.0, "{pane} {tab}");
         let band = pick_at(&mut rt, x.max(title[0]) + 4.0, y - 4.0, "Groups");
         assert_eq!(band[1] + band[3], y, "{pane} {tab}");
         let settings = rt.state.settings.clone();
