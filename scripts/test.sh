@@ -59,7 +59,7 @@ while IFS= read -r f; do
   [ -n "$f" ] && TEST_FILES+=("$f")
 done < <(
   {
-    printf '%s\n' pkg/ui/text_field_tests.blood
+    printf '%s\n' pkg/ui/field/field_tests.blood
     git ls-files ':(glob)cmd/**/*_tests.blood' ':(glob)src/**/*_tests.blood' ':(glob)libs/hex_dsp/**/*_tests.blood' ':(glob)libs/hex_asr/**/*_tests.blood' ':(glob)libs/hex_net/**/*_tests.blood' ':(glob)libs/hex_host/**/*_tests.blood'
     grep -rl --include='*.blood' '^test "' cmd/ src/ libs/hex_dsp/ libs/hex_asr/ libs/hex_net/ libs/hex_host/ tools/bench_ledger/ tools/hot_dev/ tools/hud_bench/ tools/icon/ 2>/dev/null || true
     # vendor/release is the POSIX bundle updater (uses mkdir/lstat, unsupported on Windows MSVC).

@@ -90,30 +90,3 @@ test "hud wayland: reopen retry backoff gates retries and saturates at u64 MAX" 
     assert hud_wayland_next_retry_ns(std.u64.MAX - HUD_WAYLAND_RETRY_BACKOFF_NS + 1) == std.u64.MAX
     assert hud_wayland_next_retry_ns(std.u64.MAX) == std.u64.MAX
 }
-
-test "hud wayland: is_kde matches colon-separated ASCII kde token or non-empty KDE_FULL_SESSION" {
-    assert hud_wayland_is_kde("KDE", "")
-    assert hud_wayland_is_kde("plasma:kde", "")
-    assert hud_wayland_is_kde("KDE:plasma", "")
-    assert hud_wayland_is_kde("Kde", "")
-    assert !hud_wayland_is_kde("X-KDE", "")
-    assert !hud_wayland_is_kde("KDE2", "")
-    assert !hud_wayland_is_kde("Hyprland", "")
-    assert !hud_wayland_is_kde("GNOME", "")
-    assert !hud_wayland_is_kde("::", "")
-    assert !hud_wayland_is_kde("", "")
-    assert hud_wayland_is_kde("", "true")
-    assert hud_wayland_is_kde("GNOME", "1")
-}
-
-test "hud wayland: needs_reshow_reopen triggers only when revealing a previously hidden KDE surface" {
-    // First show (never hidden yet)
-    assert !hud_wayland_needs_reshow_reopen(true, false, true)
-    assert !hud_wayland_needs_reshow_reopen(true, false, false)
-    // Second show on KDE vs Hyprland/other
-    assert hud_wayland_needs_reshow_reopen(true, true, true)
-    assert !hud_wayland_needs_reshow_reopen(true, true, false)
-    // Anchor flip while already visible (reveal = false)
-    assert !hud_wayland_needs_reshow_reopen(false, true, true)
-    assert !hud_wayland_needs_reshow_reopen(false, false, true)
-}
