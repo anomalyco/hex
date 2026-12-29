@@ -6,6 +6,9 @@
 #define HEX_WIN_OVERLAY_TEST 1
 #include "../paste_picker_win.c"
 #include "../meeting_capsule_win.c"
+static inline void mc_draw(McState *st, HgGfx *g, float win_w, float win_h, float dpi, bool shadow) {
+    mc_draw_ex(st, g, win_w, win_h, dpi, shadow, false, false);
+}
 
 #include <assert.h>
 #include <limits.h>
@@ -379,8 +382,163 @@ static void test_meeting_capsule_contract(void) {
     CHECK(g_mc_hwnd != NULL && !IsWindowVisible(g_mc_hwnd));
     CHECK(DestroyWindow(g_mc_hwnd));
     CHECK(g_mc_hwnd == NULL && g_mc_tid == 0 && g_mc.kind == 0 && g_mc.tier == 0 && !g_mc.visible);
-    CHECK(!g_mc.stage.initialized && g_mc.title == NULL && g_mc_surf.dc == NULL && g_mc_gfx.d2d == NULL);
+    CHECK(!g_mc.stage.initialized && g_mc.title == NULL && g_mc.bg.bmp == NULL && g_mc_surf.dc == NULL && g_mc_gfx.d2d == NULL);
     CHECK(hex_mac_meeting_capsule_close() == 1);
+}
+
+static int max_surf_diff(const HgSurface *a, const HgSurface *b) {
+    CHECK(a->w == b->w && a->h == b->h && a->bits && b->bits);
+    size_t n = (size_t)a->w * (size_t)a->h * 4u;
+    int md = 0;
+    for (size_t i = 0; i < n; i++) {
+        int d = abs((int)a->bits[i] - (int)b->bits[i]);
+        if (d > md) md = d;
+    }
+    return md;
+}
+
+static void test_glass_fmt_cache(void) {
+    HgGfx g = { 0 };
+    CHECK(hg_get_fmt(NULL, L"Segoe UI", 12.0f, 400u, 0, 0, 0, 0.0f) == NULL);
+    CHECK(hg_gfx_ensure(&g));
+    CHECK(hg_get_fmt(&g, NULL, 12.0f, 400u, 0, 0, 0, 0.0f) == NULL);
+    CHECK(hg_get_fmt(&g, g.ui_font, 0.0f, 400u, 0, 0, 0, 0.0f) == NULL);
+    CHECK(hg_get_fmt(&g, g.ui_font, NAN, 400u, 0, 0, 0, 0.0f) == NULL);
+
+    HgCom *a = hg_get_fmt(&g, g.ui_font, 12.5f, 500u, HG_AL_RIGHT, HG_VA_CENTER, 0, 0.0f);
+    HgCom *b = hg_get_fmt(&g, g.ui_font, 12.5f, 500u, HG_AL_RIGHT, HG_VA_CENTER, HG_TF_TABULAR | HG_TF_CLIP, -1.0f);
+    HgCom *c = hg_get_fmt(&g, g.ui_font, 12.5f, 500u, HG_AL_LEFT, HG_VA_CENTER, 0, 0.0f);
+    HgCom *d = hg_get_fmt(&g, g.ui_font, 12.5f, 500u, HG_AL_RIGHT, HG_VA_CENTER, HG_TF_ELLIPSIS, 0.0f);
+    HgCom *e = hg_get_fmt(&g, g.icon_font, 12.5f, 500u, HG_AL_RIGHT, HG_VA_CENTER, HG_TF_ICON, 0.0f);
+    CHECK(a && b == a && c && c != a && d && d != a && e && e != a);
+    hg_rel(&a);
+    hg_rel(&b);
+    hg_rel(&c);
+    hg_rel(&d);
+    hg_rel(&e);
+
+    // Fill past HG_FMT_CACHE_CAP to exercise FIFO eviction cleanly.
+    for (uint32_t i = 0; i < HG_FMT_CACHE_CAP + 4u; i++) {
+        HgCom *tf = hg_get_fmt(&g, g.ui_font, 20.0f + (float)i, 400u, 0, 0, HG_TF_WRAP, 24.0f);
+        CHECK(tf != NULL);
+        hg_rel(&tf);
+    }
+    uint32_t live = 0;
+    for (uint32_t i = 0; i < HG_FMT_CACHE_CAP; i++) {
+        if (g.fmts[i].tf) live++;
+    }
+    CHECK(live == HG_FMT_CACHE_CAP);
+
+    uint32_t gen0 = g.rt_gen;
+    hg_gfx_drop_rt(&g);
+    CHECK(g.rt_gen == gen0 + 1u);
+    hg_gfx_free(&g);
+    CHECK(g.fmt_next == 0);
+    for (uint32_t i = 0; i < HG_FMT_CACHE_CAP; i++) CHECK(g.fmts[i].tf == NULL);
+}
+
+static void test_meeting_capsule_bg_cache(void) {
+    mc_bg_clear(NULL);
+    HgGfx g = { 0 };
+    HgSurface cached = { 0 }, ref = { 0 };
+    McState *st = (McState *)calloc(1, sizeof(*st));
+    CHECK(st != NULL && hg_gfx_ensure(&g));
+    mc_bg_clear(&st->bg);
+    mc_bg_clear(&st->bg);
+
+    st->kind = 1;
+    st->corner = 0;
+    st->flags = MC_F_SWITCHES;
+    st->dark = true;
+    st->dpi = 192.0f;
+    st->el_base = 125;
+    st->el_shown = 125;
+    mc_set_str(&st->title, L"Sync");
+    mc_compute_size(&g, 1, false, st->flags, st->el_shown, st->title, NULL, &st->cw, &st->ch);
+    st->bw = st->cw;
+    st->bh = st->ch;
+    float fw = mc_field_w(1, st->cw, st->el_shown);
+    cap_stage_snap(&st->stage, st->cw, st->ch, mc_rad_for(1, false), fw, 1.0f, 0, false);
+    mc_sync_stage_props(st, &g);
+    hex_wave_seed_fixture(&st->wave, fw, false, 0.7f, 0.8);
+
+    float ww = st->bw + MC_PAD_L + MC_PAD_R, wh = st->bh + MC_PAD_T + MC_PAD_B;
+    CHECK(mc_render(st, &g, &cached, ww, wh, st->dpi, true));
+    CHECK(st->bg.bmp != NULL && st->bg.builds == 1u && st->bg.hits == 0u && st->bg.key.with_rim);
+    CHECK(mc_render(st, &g, &cached, ww, wh, st->dpi, true));
+    CHECK(st->bg.builds == 1u && st->bg.hits == 1u);
+
+    // Cached compact frame matches uncached mc_draw within 1 LSB.
+    CHECK(hg_surf_ensure(&ref, cached.w, cached.h) && hg_gfx_begin(&g, &ref, st->dpi));
+    mc_draw(st, &g, ww, wh, st->dpi, true);
+    CHECK(hg_gfx_end(&g));
+    CHECK(cached.bits[((cached.h / 2) * cached.w + (cached.w / 2)) * 4 + 3] > 200);
+    CHECK(max_surf_diff(&cached, &ref) <= 1);
+
+    // Elapsed second change (same pill width) still hits the backdrop cache.
+    st->el_shown = 126;
+    CHECK(mc_render(st, &g, &cached, ww, wh, st->dpi, true));
+    CHECK(st->bg.builds == 1u && st->bg.hits == 2u);
+
+    // Theme, DPI, and pill-rect changes each rebuild.
+    st->dark = false;
+    CHECK(mc_render(st, &g, &cached, ww, wh, st->dpi, true));
+    CHECK(st->bg.builds == 2u && st->bg.hits == 2u);
+    CHECK(hg_gfx_begin(&g, &ref, st->dpi));
+    mc_draw(st, &g, ww, wh, st->dpi, true);
+    CHECK(hg_gfx_end(&g));
+    CHECK(max_surf_diff(&cached, &ref) <= 1);
+
+    st->dpi = 144.0f;
+    CHECK(mc_render(st, &g, &cached, ww, wh, st->dpi, true));
+    CHECK(st->bg.builds == 3u);
+
+    // Shift pill rect inside a wider surface by flipping corner.
+    CHECK(mc_render(st, &g, &cached, ww + 40.0f, wh, st->dpi, true));
+    CHECK(st->bg.builds == 4u);
+    st->corner = 1;
+    CHECK(mc_render(st, &g, &cached, ww + 40.0f, wh, st->dpi, true));
+    CHECK(st->bg.builds == 5u);
+
+    // Expanded settled bar at 200% DPI rebuilds once, hits on repeat, and matches uncached.
+    st->corner = 0;
+    st->dark = true;
+    st->dpi = 192.0f;
+    st->expanded = true;
+    mc_compute_size(&g, 1, true, st->flags, st->el_shown, st->title, NULL, &st->cw, &st->ch);
+    st->bw = st->cw;
+    st->bh = st->ch;
+    fw = mc_field_w(1, st->cw, st->el_shown);
+    cap_stage_snap(&st->stage, st->cw, st->ch, mc_rad_for(1, true), fw, 1.0f, mc_rec_rows(st->flags), false);
+    mc_sync_stage_props(st, &g);
+    ww = st->bw + MC_PAD_L + MC_PAD_R;
+    wh = st->bh + MC_PAD_T + MC_PAD_B;
+    CHECK(mc_render(st, &g, &cached, ww, wh, st->dpi, true));
+    CHECK(st->bg.builds == 6u && st->bg.hits == 2u && st->bg.key.with_rim);
+    CHECK(mc_render(st, &g, &cached, ww, wh, st->dpi, true));
+    CHECK(st->bg.builds == 6u && st->bg.hits == 3u);
+    CHECK(hg_surf_ensure(&ref, cached.w, cached.h) && hg_gfx_begin(&g, &ref, st->dpi));
+    mc_draw(st, &g, ww, wh, st->dpi, true);
+    CHECK(hg_gfx_end(&g));
+    CHECK(max_surf_diff(&cached, &ref) <= 1);
+
+    // Transient spring frames skip caching; render-target recreation invalidates and rebuilds.
+    st->moving = true;
+    CHECK(mc_render(st, &g, &cached, ww, wh, st->dpi, true));
+    CHECK(st->bg.builds == 6u && st->bg.hits == 3u);
+    st->moving = false;
+    hg_gfx_drop_rt(&g);
+    CHECK(mc_render(st, &g, &cached, ww, wh, st->dpi, true));
+    CHECK(st->bg.builds == 7u && st->bg.hits == 3u);
+
+    mc_bg_clear(&st->bg);
+    CHECK(st->bg.bmp == NULL);
+    mc_bg_clear(&st->bg);
+    free(st->title);
+    free(st);
+    hg_surf_free(&ref);
+    hg_surf_free(&cached);
+    hg_gfx_free(&g);
 }
 
 static void test_handle_leaks(void) {
@@ -591,8 +749,10 @@ int main(int argc, char **argv) {
     }
     if (live_ms > 0) { run_live_show(live_ms); if (SUCCEEDED(chr)) CoUninitialize(); return 0; }
     test_glass_helpers();
+    test_glass_fmt_cache();
     test_paste_picker_contract();
     test_meeting_capsule_contract();
+    test_meeting_capsule_bg_cache();
     test_handle_leaks();
     if (out_dir) render_all(out_dir);
     if (SUCCEEDED(chr)) CoUninitialize();

@@ -135,14 +135,36 @@ enum { HG_VA_TOP = 0, HG_VA_BOTTOM = 1, HG_VA_CENTER = 2 };
 enum { HG_TF_WRAP = 1, HG_TF_ELLIPSIS = 2, HG_TF_TABULAR = 4, HG_TF_ICON = 8, HG_TF_CLIP = 16 };
 
 // ---- Shared D2D1/DWrite context & 32bpp premultiplied DIBSection surface ----
-typedef struct { HgCom *d2d, *dw, *rt, *brush, *round_stroke, *tnum; const wchar_t *ui_font, *icon_font; bool in_draw; } HgGfx;
+enum { HG_FMT_CACHE_CAP = 16u };
+typedef struct {
+    const wchar_t *fam;
+    uint32_t size_bits, line_h_bits;
+    UINT32 weight, align, valign, flags;
+    HgCom *tf;
+} HgFmtSlot;
+typedef struct {
+    HgCom *d2d, *dw, *rt, *brush, *round_stroke, *tnum;
+    const wchar_t *ui_font, *icon_font;
+    bool in_draw;
+    uint32_t rt_gen, fmt_next;
+    HgFmtSlot fmts[HG_FMT_CACHE_CAP];
+} HgGfx;
 typedef struct { HDC dc; HBITMAP bmp, old_bmp; uint8_t *bits; int w, h; } HgSurface;
 
+static inline uint32_t hg_f32_bits(float v) {
+    uint32_t b = 0;
+    memcpy(&b, &v, sizeof(b));
+    return b;
+}
 static inline bool hg_has_font(HgCom *fc, const wchar_t *name) {
     UINT32 idx = 0; BOOL ex = FALSE;
     return fc && SUCCEEDED(HG_CALL(fc, 5, HRESULT, (HgCom *, const WCHAR *, UINT32 *, BOOL *))(fc, name, &idx, &ex)) && ex;
 }
-static inline void hg_gfx_drop_rt(HgGfx *g) { hg_rel(&g->brush); hg_rel(&g->rt); }
+static inline void hg_gfx_drop_rt(HgGfx *g) {
+    hg_rel(&g->brush);
+    hg_rel(&g->rt);
+    g->rt_gen++;
+}
 static inline bool hg_gfx_ensure(HgGfx *g) {
     if (!g->d2d && FAILED(D2D1CreateFactory(0u, &k_hg_iid_d2d1, NULL, (void **)&g->d2d))) return false;
     if (!g->dw) {
@@ -173,7 +195,14 @@ static inline bool hg_gfx_ensure(HgGfx *g) {
     return true;
 }
 static inline void hg_gfx_free(HgGfx *g) {
-    hg_gfx_drop_rt(g); hg_rel(&g->round_stroke); hg_rel(&g->tnum); hg_rel(&g->dw); hg_rel(&g->d2d);
+    hg_gfx_drop_rt(g);
+    for (uint32_t i = 0; i < HG_FMT_CACHE_CAP; i++) hg_rel(&g->fmts[i].tf);
+    memset(g->fmts, 0, sizeof(g->fmts));
+    g->fmt_next = 0;
+    hg_rel(&g->round_stroke);
+    hg_rel(&g->tnum);
+    hg_rel(&g->dw);
+    hg_rel(&g->d2d);
     g->in_draw = false;
 }
 static inline void hg_surf_free(HgSurface *s) {
@@ -336,24 +365,52 @@ static inline void hg_fill_veil_hole(HgGfx *g, HgRect outer, HgRect hole, float 
 }
 
 // ---- DirectWrite text & Segoe Fluent Icons ----
-static inline HgCom *hg_make_layout(HgGfx *g, const wchar_t *s, float size, UINT32 weight,
-                                    float mw, float mh, int align, int valign, int flags, float line_h) {
-    if (!s || !g->dw) return NULL;
-    UINT32 len = (UINT32)wcslen(s);
-    const wchar_t *fam = (flags & HG_TF_ICON) ? g->icon_font : g->ui_font;
-    HgCom *tf = NULL, *tl = NULL, *sign = NULL;
+// Returns an AddRef'd IDWriteTextFormat cached on g; caller must hg_rel it and must not mutate it.
+static inline HgCom *hg_get_fmt(HgGfx *g, const wchar_t *fam, float size, UINT32 weight,
+                                int align, int valign, int flags, float line_h) {
+    if (!g || !g->dw || !fam || !(size > 0.0f)) return NULL;
+    uint32_t sb = hg_f32_bits(size);
+    float lh = line_h > 0.0f ? line_h : 0.0f;
+    uint32_t lhb = hg_f32_bits(lh);
+    UINT32 ff = (UINT32)(flags & (HG_TF_WRAP | HG_TF_ELLIPSIS | HG_TF_ICON));
+    for (uint32_t i = 0; i < HG_FMT_CACHE_CAP; i++) {
+        HgFmtSlot *sl = &g->fmts[i];
+        if (sl->tf && sl->fam == fam && sl->size_bits == sb && sl->line_h_bits == lhb &&
+            sl->weight == weight && sl->align == (UINT32)align &&
+            sl->valign == (UINT32)valign && sl->flags == ff) {
+            (void)HG_CALL(sl->tf, 1, ULONG, (HgCom *))(sl->tf);
+            return sl->tf;
+        }
+    }
+    HgCom *tf = NULL;
     if (FAILED(HG_CALL(g->dw, 15, HRESULT, (HgCom *, const WCHAR *, HgCom *, UINT32, UINT32, UINT32, float, const WCHAR *, HgCom **))(
-            g->dw, fam, NULL, weight, 0u, 5u, size, L"en-us", &tf))) return NULL;
+            g->dw, fam, NULL, weight, 0u, 5u, size, L"en-us", &tf)) || !tf) return NULL;
     (void)HG_CALL(tf, 3, HRESULT, (HgCom *, UINT32))(tf, (UINT32)align);
     (void)HG_CALL(tf, 4, HRESULT, (HgCom *, UINT32))(tf, (UINT32)valign);
-    (void)HG_CALL(tf, 5, HRESULT, (HgCom *, UINT32))(tf, (flags & HG_TF_WRAP) ? 0u : 1u);
-    if (line_h > 0.0f) (void)HG_CALL(tf, 10, HRESULT, (HgCom *, UINT32, float, float))(tf, 1u, line_h, line_h * 0.78f);
-    if (flags & HG_TF_ELLIPSIS) {
+    (void)HG_CALL(tf, 5, HRESULT, (HgCom *, UINT32))(tf, (ff & HG_TF_WRAP) ? 0u : 1u);
+    if (lh > 0.0f) (void)HG_CALL(tf, 10, HRESULT, (HgCom *, UINT32, float, float))(tf, 1u, lh, lh * 0.78f);
+    if (ff & HG_TF_ELLIPSIS) {
+        HgCom *sign = NULL;
         (void)HG_CALL(g->dw, 20, HRESULT, (HgCom *, HgCom *, HgCom **))(g->dw, tf, &sign);
         HgTrim tr = { 1u, 0u, 0u };
         (void)HG_CALL(tf, 9, HRESULT, (HgCom *, const HgTrim *, HgCom *))(tf, &tr, sign);
         hg_rel(&sign);
     }
+    uint32_t idx = g->fmt_next % HG_FMT_CACHE_CAP;
+    g->fmt_next = (idx + 1u) % HG_FMT_CACHE_CAP;
+    hg_rel(&g->fmts[idx].tf);
+    g->fmts[idx] = (HgFmtSlot){ fam, sb, lhb, weight, (UINT32)align, (UINT32)valign, ff, tf };
+    (void)HG_CALL(tf, 1, ULONG, (HgCom *))(tf);
+    return tf;
+}
+static inline HgCom *hg_make_layout(HgGfx *g, const wchar_t *s, float size, UINT32 weight,
+                                    float mw, float mh, int align, int valign, int flags, float line_h) {
+    if (!s || !g->dw) return NULL;
+    UINT32 len = (UINT32)wcslen(s);
+    const wchar_t *fam = (flags & HG_TF_ICON) ? g->icon_font : g->ui_font;
+    HgCom *tf = hg_get_fmt(g, fam, size, weight, align, valign, flags, line_h);
+    if (!tf) return NULL;
+    HgCom *tl = NULL;
     if (SUCCEEDED(HG_CALL(g->dw, 18, HRESULT, (HgCom *, const WCHAR *, UINT32, HgCom *, float, float, HgCom **))(
             g->dw, s, len, tf, fmaxf(1.0f, mw), fmaxf(1.0f, mh), &tl)) && tl && (flags & HG_TF_TABULAR) && g->tnum && len > 0)
         (void)HG_CALL(tl, 40, HRESULT, (HgCom *, HgCom *, HgTextRange))(tl, g->tnum, (HgTextRange){ 0u, len });
