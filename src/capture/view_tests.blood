@@ -313,7 +313,7 @@ test "captures_view: inline 2-step delete confirm respects confirm_quick_access_
     assert drawn.contains("Cancel") && drawn.contains(want_confirm)
     assert !drawn.contains("2m ago")
 
-    // Inspector inline confirm: replaces action bar with prompt + Cancel/Move to Trash.
+    // Inspector inline confirm: replaces action bar with Cancel / Move to Trash (no duplicate prompt).
     cs.inspector_open = true
     let card = captures_inspector_rect(w, 0.0, cs)
     let (ican_r, idel_r) = captures_inspector_confirm_rects(card)
@@ -332,8 +332,7 @@ test "captures_view: inline 2-step delete confirm respects confirm_quick_access_
     let itb: Vec<u8> = []
     draw_captures_pane(mut ifb, mut itb, w, 0.0, Pointer {}, cs, page_clip(w, h), Palette.dark())
     let idrawn = std.text.from_utf8(itb) ?? ""
-    let want_prompt = if std.os.windows() { "Move to Recycle Bin?" } else { "Move to Trash?" }
-    assert idrawn.contains(want_prompt) && idrawn.contains("Cancel") && idrawn.contains(want_confirm)
+    assert idrawn.contains("Cancel") && idrawn.contains(want_confirm)
 
     // Esc cancels pending confirm before closing the inspector or clearing search.
     assert captures_pane_key(mut cs, 27i32, false) == .Some(.CancelTrash)

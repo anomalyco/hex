@@ -383,11 +383,6 @@ priv fn draw_captures_inspector(
 
     if captures_is_confirming_trash(cs, item.path) {
         let (cancel_r, confirm_r) = captures_inspector_confirm_rects(card)
-        let prompt_w = cancel_r.x - DS_SPACE_2 - rx
-        if prompt_w >= 60.0 {
-            let prompt = if std.os.windows() { "Move to Recycle Bin?" } else { "Move to Trash?" }
-            push_text(mut fb, mut tb, ui.Rect.new(rx, text_top(cancel_r.y, cancel_r.h, DS_FONT_CAPTION), prompt_w, 16.0), clip, meeting_truncate_w(prompt, prompt_w, DS_FONT_CAPTION, 1.0), DS_FONT_CAPTION, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, pal.label_secondary)
-        }
         draw_push_button(mut fb, mut tb, cancel_r, clip, "", "Cancel", ButtonTone.OnCard, ptr.on(cancel_r), pal)
         draw_push_button(mut fb, mut tb, confirm_r, clip, "", capv_trash_confirm_label(), ButtonTone.Danger, ptr.on(confirm_r), pal)
         return
