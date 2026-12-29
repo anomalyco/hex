@@ -535,6 +535,10 @@ priv fn draw_history_detail_pane(
             }
         }
     }
+    if st.detail_scroll_y > 0.5 {
+        draw_scroll_top_edge(mut fb, dr.x, body_clip.y, dr.w, body_clip, pal)
+    }
+    draw_companion_scrollbar(mut fb, st, .HistoryDetail, page_body_rect(st.width, st.height), pal)
 }
 
 @budget(max_heap_allocs: 0)

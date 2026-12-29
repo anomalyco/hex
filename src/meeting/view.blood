@@ -372,6 +372,8 @@ priv fn meeting_row_action_rect(row: ui.Rect, k: u64) -> ui.Rect {
 priv fn meeting_hit_list_row(st: HistoryUiState, x: f32, y: f32) -> Option<u64> {
     let vp = meeting_list_viewport_rect(st)
     if x < vp.x || x > vp.x + vp.w || y < vp.y || y >= vp.y + vp.h { return .None }
+    let (pin_idx, push_y) = meeting_sticky_day(st)
+    if pin_idx >= 0 && y < vp.y + hex_dsp.f32_max(0.0, MEETING_STICKY_H + push_y) { return .None }
     let rel = (y - meeting_list_top(st)) + st.meetings.list_scroll_y
     if rel < 0.0 { return .None }
     let n = meeting_visible_row_count(st)
@@ -726,29 +728,38 @@ priv fn draw_meetings_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: 
         push_text(mut fb, mut tb, ui.Rect.new(col_x + MEETING_ROW_PX, clip_top + 28.0, hex_dsp.f32_max(col_w - MEETING_ROW_PX * 2.0, 40.0), 18.0), clip, "No matches", DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_tertiary)
     } else {
         let now_u = if now_ms > 0 { now_ms.to_u64() } else { 0u64 }
+        let (pin_idx, push_y) = meeting_sticky_day(st)
+        let pin_h = if pin_idx >= 0 { hex_dsp.f32_max(0.0, MEETING_STICKY_H + push_y) } else { 0.0 }
+        let rclip = ui.Rect.new(col_x - 2.0, clip_top + pin_h, col_w + 4.0, hex_dsp.f32_max(vp.h - pin_h, 0.0))
         let cur_y = meeting_list_top(st) - st.meetings.list_scroll_y
         for idx in 0..n_rows {
             let hdr_h = meeting_day_header_h(st, idx)
             if hdr_h > 0.0 && idx < st.meetings.items.len() {
-                let hy = cur_y + (if idx == 0 { 1.0 } else { 14.0 })
-                if hy + 16.0 >= clip.y && hy <= clip.y + clip.h {
-                    let day_s = meeting_day_label_offset(st.meetings.items[idx].manifest.created_at_ms, now_u, st.meetings.items[idx].tz_offset_secs, st.meetings.now_tz_offset_secs)
-                    push_text(mut fb, mut tb, ui.Rect.new(col_x + MEETING_ROW_PX, hy, hex_dsp.f32_max(col_w - MEETING_ROW_PX * 2.0, 40.0), 16.0), clip, day_s, DS_FONT_CAPTION, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, pal.label_tertiary)
+                let hy = cur_y + hdr_h - MEETING_STICKY_H + 4.0
+                if idx.to_i64() != pin_idx && hy + 16.0 >= rclip.y && hy <= rclip.y + rclip.h {
+                    let day_s = meeting_day_heading_offset(st.meetings.items[idx].manifest.created_at_ms, now_u, st.meetings.items[idx].tz_offset_secs, st.meetings.now_tz_offset_secs)
+                    push_text(mut fb, mut tb, ui.Rect.new(col_x + MEETING_ROW_PX, hy, hex_dsp.f32_max(col_w - MEETING_ROW_PX * 2.0, 40.0), 16.0), rclip, day_s, DS_FONT_CAPTION, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, pal.label_tertiary)
                 }
                 cur_y += hdr_h
             }
             let row = ui.Rect.new(col_x, cur_y, col_w, MEETING_ROW_H)
-            if row.y + row.h >= clip.y && row.y <= clip.y + clip.h {
+            if row.y + row.h >= rclip.y && row.y <= rclip.y + rclip.h {
                 if has_q {
                     if idx < st.meetings.search_hits.len() {
-                        draw_meetings_hit_row(mut fb, mut tb, st, idx, row, clip, pal)
+                        draw_meetings_hit_row(mut fb, mut tb, st, idx, row, rclip, pal)
                     }
                 } else if idx < st.meetings.items.len() {
-                    draw_meetings_row(mut fb, mut tb, st, idx, row, clip, now_u, pal)
+                    draw_meetings_row(mut fb, mut tb, st, idx, row, rclip, now_u, pal)
                 }
             }
             cur_y += MEETING_ROW_H + MEETING_ROW_GAP
         }
+        if pin_idx >= 0 {
+            draw_meetings_sticky_day(mut fb, mut tb, st, vp, pin_idx, push_y, now_u, pal)
+        } else if has_q && st.meetings.list_scroll_y > 0.5 {
+            draw_scroll_top_edge(mut fb, col_x, vp.y, col_w, clip, pal)
+        }
+        draw_companion_scrollbar(mut fb, st, .MeetingsList, meeting_sheet_inner(st), pal)
     }
 
     if split { draw_meetings_split_detail(mut fb, mut tb, st, now_ms, full, pal) }

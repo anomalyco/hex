@@ -49,7 +49,7 @@ pub fn HistoryUiState.set_entries(mut st: HistoryUiState, move rows: Vec<Transcr
 
 @budget(max_heap_allocs: 0)
 priv fn history_sug_offset(st: HistoryUiState) -> f32 {
-    if st.suggestion is .Some { 44.0 } else { 0.0 }
+    if history_has_active_suggestion(st) { 44.0 } else { 0.0 }
 }
 
 @budget(max_heap_allocs: 0)
@@ -374,7 +374,7 @@ priv fn history_bar_click(mut st: HistoryUiState, x: f32, y: f32) -> Option<Hist
 }
 
 priv fn history_click(mut st: HistoryUiState, x: f32, y: f32) -> HistoryUiAction {
-    if st.suggestion is .Some {
+    if history_active_suggestion(st) is .Some {
         if rect_contains(history_suggestion_btn_rect(st.width, 0), x, y) { return .AcceptSuggestion }
         if rect_contains(history_suggestion_btn_rect(st.width, 1), x, y) { return .DismissSuggestion }
     }
@@ -686,16 +686,15 @@ priv fn draw_history_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: H
     let col_x = hist_master_x(w_pt)
     let col_w = hist_master_w(w_pt)
     let has_q = st.query.value.len() > 0
-    if st.suggestion is .Some(sug) {
+    if history_active_suggestion(st) is .Some(sug) {
         let sr = history_suggestion_rect(w_pt)
         draw_group(mut fb, sr, full, pal)
         let add_r = history_suggestion_btn_rect(w_pt, 0)
         let dis_r = history_suggestion_btn_rect(w_pt, 1)
         let cy = sr.y + sr.h * 0.5
-        let msg = "Add “${sug.wrong}” → “${sug.right}” to Vocabulary?"
+        let msg = "Edited “${sug.wrong}” → “${sug.right}” · Add to Vocabulary?"
         let msg_w = hex_dsp.f32_max(add_r.x - sr.x - DS_ROW_PX - DS_SPACE_2, 40.0)
-        let msg_cap = hex_dsp.f32_clamp(msg_w / 5.8, 12.0, 64.0).to_u64()
-        push_text(mut fb, mut tb, text_line(sr.x + DS_ROW_PX, cy, msg_w, DS_FONT_SUB), full, format_single_line(msg, msg_cap), DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_primary)
+        push_text(mut fb, mut tb, text_line(sr.x + DS_ROW_PX, cy, msg_w, DS_FONT_SUB), full, meeting_truncate_w(msg, msg_w, DS_FONT_SUB, 1.0), DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_primary)
         draw_push_button(mut fb, mut tb, add_r, full, "", "Add", ButtonTone.OnCard, st.pointer.on(add_r), pal)
         draw_push_button(mut fb, mut tb, dis_r, full, "", "Dismiss", ButtonTone.Plain, st.pointer.on(dis_r), pal)
     }
@@ -778,6 +777,8 @@ priv fn draw_history_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: H
                 }
             }
         }
+        if split && st.scroll_y > 0.5 { draw_scroll_top_edge(mut fb, col_x, clip.y, col_w, clip, pal) }
+        draw_companion_scrollbar(mut fb, st, .HistoryList, page_body_rect(w_pt, st.height), pal)
     }
     if n > 0 { draw_history_detail_pane(mut fb, mut tb, st, now_ms, full, pal) }
     draw_history_bar(mut fb, mut tb, st, snap, full, pal)

@@ -341,6 +341,19 @@ priv fn meeting_day_label_offset(epoch_ms: u64, now_ms: u64, epoch_offset_secs: 
     }
 }
 
+/// UI-only friendly day heading: "Today", "Yesterday", "Dec 20" (same local year), or
+/// "Dec 20, 2025" (different local year). CLI and MCP keep `meeting_day_label_offset` (ISO).
+priv fn meeting_day_heading_offset(epoch_ms: u64, now_ms: u64, epoch_offset_secs: i64, now_offset_secs: i64) -> str {
+    let d_now = local_day_index(now_ms, now_offset_secs)
+    let d_then = local_day_index(epoch_ms, epoch_offset_secs)
+    if d_then == d_now { return "Today" }
+    if d_now > std.i64.MIN && d_then == d_now - 1 { return "Yesterday" }
+    let (y, m, d) = civil_date_from_epoch_ms(shift_epoch_ms_by_offset(epoch_ms, epoch_offset_secs))
+    let (ny, _, _) = civil_date_from_epoch_ms(shift_epoch_ms_by_offset(now_ms, now_offset_secs))
+    let mon = caph_month_short(m)
+    if y == ny { "${mon} ${d}" } else { "${mon} ${d}, ${y}" }
+}
+
 priv fn format_meeting_date_iso_offset(epoch_ms: u64, offset_secs: i64) -> str {
     format_meeting_date_iso(shift_epoch_ms_by_offset(epoch_ms, offset_secs))
 }

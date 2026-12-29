@@ -57,14 +57,16 @@ pub fn HistoryUiState.focus_vocab(mut st: HistoryUiState, field: VocabField) {
 pub fn HistoryUiState.focus_search(mut st: HistoryUiState, focused: bool) {
     if focused != st.search_focus { st.blur_fields() }
     st.search_focus = focused
+    if focused { st.hist_detail_focus = false }
     st.blink.wake()
     st.fields_dirty = true
     st.dirty = true
 }
 
-priv fn HistoryUiState.focus_meeting_search(mut st: HistoryUiState, focused: bool) {
+pub fn HistoryUiState.focus_meeting_search(mut st: HistoryUiState, focused: bool) {
     if focused != st.meetings.search_focus { st.blur_fields() }
     st.meetings.search_focus = focused
+    if focused { st.mtg_detail_focus = false }
     st.blink.wake()
     st.fields_dirty = true
     st.dirty = true

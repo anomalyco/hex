@@ -1,0 +1,342 @@
+/// Shared interactive, draggable scrollbars, soft scroll-edge fades, Meetings sticky day headers,
+/// and History vocabulary-suggestion scoping for the companion panes. Zero hex_host imports.
+namespace hex
+
+priv const SCROLLBAR_HIT_W: f32 = 12.0
+priv const SCROLLBAR_INSET_Y: f32 = 4.0
+priv const SCROLLBAR_MIN_THUMB: f32 = 28.0
+priv const SCROLLBAR_REST_W: f32 = 4.0
+priv const SCROLLBAR_HOT_W: f32 = 6.5
+priv const SCROLLBAR_EDGE_CLEAR: f32 = 2.0
+priv const MEETING_STICKY_H: f32 = 24.0
+
+@derive(Copy, Eq, Show)
+priv enum ScrollDragTarget {
+    None
+    MeetingsList
+    MeetingsDetail
+    HistoryList
+    HistoryDetail
+}
+
+@derive(Copy, Eq, Show)
+priv struct ScrollDragState {
+    target: ScrollDragTarget = .None
+    grab_offset: f32 = 0.0
+}
+
+@derive(Copy)
+priv struct ScrollbarGeom {
+    track: ui.Rect
+    thumb: ui.Rect
+    max_scroll: f32
+}
+
+/// Computes proportional thumb geometry inside `track`, or `.None` when content fits or the
+/// viewport/track is too short to display a usable thumb.
+@budget(max_heap_allocs: 0)
+priv fn scrollbar_geom(track: ui.Rect, vp_h: f32, content_h: f32, scroll_y: f32) -> Option<ScrollbarGeom> {
+    if content_h <= vp_h + 1.0 || vp_h <= 16.0 || track.h <= 16.0 || track.w <= 0.0 {
+        return .None
+    }
+    let max_scroll = content_h - vp_h
+    let min_h = min_f32(SCROLLBAR_MIN_THUMB, track.h)
+    let thumb_h = hex_dsp.f32_clamp(track.h * (vp_h / content_h), min_h, track.h)
+    let travel = hex_dsp.f32_max(track.h - thumb_h, 0.0)
+    let frac = hex_dsp.f32_clamp(scroll_y / max_scroll, 0.0, 1.0)
+    let thumb = ui.Rect.new(track.x, track.y + travel * frac, track.w, thumb_h)
+    .Some(ScrollbarGeom { track, thumb, max_scroll })
+}
+
+@budget(max_heap_allocs: 0)
+priv fn scrollbar_scroll_for_y(g: ScrollbarGeom, pointer_y: f32, grab_offset: f32) -> f32 {
+    let travel = g.track.h - g.thumb.h
+    if travel <= 0.5 { return 0.0 }
+    let frac = hex_dsp.f32_clamp((pointer_y - grab_offset - g.track.y) / travel, 0.0, 1.0)
+    frac * g.max_scroll
+}
+
+/// Places a hit track inside the horizontal gutter `[left, right]` with at least
+/// `SCROLLBAR_EDGE_CLEAR` clearance on both sides, keeping it close to `left` on ultra-wide sheets.
+@budget(max_heap_allocs: 0)
+priv fn scrollbar_gutter_track(left: f32, right: f32, vp_y: f32, vp_h: f32) -> ui.Rect {
+    let gap = right - left
+    let avail = gap - SCROLLBAR_EDGE_CLEAR * 2.0
+    let w = hex_dsp.f32_clamp(avail, 0.0, SCROLLBAR_HIT_W)
+    if w < 6.0 { return ui.Rect.new(0.0, 0.0, 0.0, 0.0) }
+    let raw_x = if gap > DS_PAGE_PAD { left + 4.0 } else { left + (gap - w) * 0.5 }
+    let x = min_f32(raw_x, right - SCROLLBAR_EDGE_CLEAR - w)
+    let ty = vp_y + SCROLLBAR_INSET_Y
+    let th = hex_dsp.f32_max(vp_h - SCROLLBAR_INSET_Y * 2.0, 0.0)
+    ui.Rect.new(x, ty, w, th)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn scrollbar_track_for(st: HistoryUiState, target: ScrollDragTarget) -> Option<ui.Rect> {
+    match target {
+        ScrollDragTarget.None => .None
+        ScrollDragTarget.MeetingsList => {
+            if !meetings_uses_list_scroll(st) || st.meetings.items.len() == 0 || meeting_visible_row_count(st) == 0 {
+                return .None
+            }
+            let vp = meeting_list_viewport_rect(st)
+            let right = if meeting_split_active(st) {
+                meeting_divider_x(st.width)
+            } else {
+                let inner = meeting_sheet_inner(st)
+                inner.x + inner.w
+            }
+            let tr = scrollbar_gutter_track(vp.x + vp.w, right, vp.y, vp.h)
+            if tr.w <= 0.0 { .None } else { .Some(tr) }
+        }
+        ScrollDragTarget.MeetingsDetail => {
+            if !meeting_split_active(st) || meeting_active_item_index(st) is .None { return .None }
+            let dr = meeting_detail_rect(st)
+            if dr.w < 120.0 || dr.h < 80.0 { return .None }
+            let bc = meeting_detail_body_clip(st)
+            let inner = meeting_sheet_inner(st)
+            let tr = scrollbar_gutter_track(dr.x + dr.w, inner.x + inner.w, bc.y, bc.h)
+            if tr.w <= 0.0 { .None } else { .Some(tr) }
+        }
+        ScrollDragTarget.HistoryList => {
+            if st.entries.len() == 0 { return .None }
+            let split = hist_is_split(st.width)
+            let col_x = hist_master_x(st.width)
+            let col_w = hist_master_w(st.width)
+            let vp_h = list_viewport_h(st)
+            let content_h = st.entries.len().to_f32() * DS_TALL_ROW_H
+            let card_h = min_f32(content_h, vp_h) + DS_HIST_INSET * 2.0
+            let card_y = if split { hist_list_top(st) - DS_HIST_INSET } else { DS_HEADER_H + hist_sug_offset(st) }
+            let tr = if split {
+                scrollbar_gutter_track(col_x + col_w, hist_divider_x(st.width), card_y, card_h)
+            } else {
+                // Tucked cleanly inside the narrow list card's trailing edge, clear of row actions.
+                let sheet = page_body_rect(st.width, st.height)
+                let tw: f32 = 8.0
+                let right = min_f32(col_x + col_w, sheet.x + sheet.w)
+                let tx = right - tw - SCROLLBAR_EDGE_CLEAR
+                if tx < sheet.x + SCROLLBAR_EDGE_CLEAR {
+                    ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+                } else {
+                    ui.Rect.new(tx, card_y + SCROLLBAR_INSET_Y, tw, hex_dsp.f32_max(card_h - SCROLLBAR_INSET_Y * 2.0, 0.0))
+                }
+            }
+            if tr.w <= 0.0 { .None } else { .Some(tr) }
+        }
+        ScrollDragTarget.HistoryDetail => {
+            if !hist_is_split(st.width) || st.entries.len() == 0 || st.selected_idx >= st.entries.len() {
+                return .None
+            }
+            let dr = hist_detail_rect(st)
+            if dr.w < 120.0 || dr.h < 80.0 { return .None }
+            let bc = rect_intersect(ui.Rect.new(dr.x, dr.y + HD_HEADER_H, dr.w, hex_dsp.f32_max(dr.h - HD_HEADER_H, 0.0)), page_clip(st.width, st.height))
+            let sheet = page_body_rect(st.width, st.height)
+            let tr = scrollbar_gutter_track(dr.x + dr.w, sheet.x + sheet.w, bc.y, bc.h)
+            if tr.w <= 0.0 { .None } else { .Some(tr) }
+        }
+    }
+}
+
+priv fn scrollbar_geom_for(st: HistoryUiState, target: ScrollDragTarget) -> Option<ScrollbarGeom> {
+    let .Some(track) = scrollbar_track_for(st, target) else { return .None }
+    match target {
+        ScrollDragTarget.None => .None
+        ScrollDragTarget.MeetingsList => scrollbar_geom(track, meeting_list_viewport_h(st), meeting_list_content_h(st), st.meetings.list_scroll_y)
+        ScrollDragTarget.MeetingsDetail => {
+            let vp_h = hex_dsp.f32_max(meeting_detail_body_clip(st).h, 40.0)
+            scrollbar_geom(track, vp_h, meeting_detail_content_height(st), st.meetings.detail_scroll_y)
+        }
+        ScrollDragTarget.HistoryList => scrollbar_geom(track, list_viewport_h(st), st.entries.len().to_f32() * DS_TALL_ROW_H, st.scroll_y)
+        ScrollDragTarget.HistoryDetail => {
+            let dr = hist_detail_rect(st)
+            let vp_h = hex_dsp.f32_max(dr.h - HD_HEADER_H, 40.0)
+            scrollbar_geom(track, vp_h, hd_content_height(st, st.entries[st.selected_idx], dr.w), st.detail_scroll_y)
+        }
+    }
+}
+
+priv fn companion_scrollbar_apply(mut st: HistoryUiState, target: ScrollDragTarget, scroll_y: f32) {
+    match target {
+        ScrollDragTarget.None => {}
+        ScrollDragTarget.MeetingsList => {
+            st.meetings.list_scroll_y = scroll_y
+            clamp_meetings_list_scroll(mut st)
+        }
+        ScrollDragTarget.MeetingsDetail => {
+            st.meetings.detail_scroll_y = scroll_y
+            clamp_meeting_detail_scroll(mut st)
+        }
+        ScrollDragTarget.HistoryList => {
+            st.scroll_y = scroll_y
+            clamp_history_scroll(mut st)
+        }
+        ScrollDragTarget.HistoryDetail => {
+            st.detail_scroll_y = scroll_y
+            clamp_history_detail_scroll(mut st)
+        }
+    }
+}
+
+priv fn companion_scrollbar_try_down(mut st: HistoryUiState, target: ScrollDragTarget, x: f32, y: f32) -> bool {
+    let .Some(track) = scrollbar_track_for(st, target) else { return false }
+    if !rect_contains(track, x, y) { return false }
+    let .Some(g) = scrollbar_geom_for(st, target) else { return false }
+    let on_thumb = y >= g.thumb.y && y <= g.thumb.y + g.thumb.h
+    let grab = if on_thumb { y - g.thumb.y } else { g.thumb.h * 0.5 }
+    st.scroll_drag = ScrollDragState { target, grab_offset: grab }
+    match target {
+        ScrollDragTarget.MeetingsList => { st.mtg_detail_focus = false }
+        ScrollDragTarget.MeetingsDetail => {
+            if st.meetings.search_focus { st.focus_meeting_search(false) }
+            st.mtg_detail_focus = true
+        }
+        ScrollDragTarget.HistoryList => { st.hist_detail_focus = false }
+        ScrollDragTarget.HistoryDetail => {
+            if st.search_focus { st.focus_search(false) }
+            st.hist_detail_focus = true
+        }
+        ScrollDragTarget.None => {}
+    }
+    if !on_thumb {
+        companion_scrollbar_apply(mut st, target, scrollbar_scroll_for_y(g, y, grab))
+    }
+    st.dirty = true
+    true
+}
+
+/// Handles `EV_DOWN` on the active tab's scrollbars. Returns `true` when the press is consumed.
+priv fn companion_scrollbar_down(mut st: HistoryUiState, x: f32, y: f32) -> bool {
+    match st.tab {
+        WindowTab.Meetings => {
+            companion_scrollbar_try_down(mut st, .MeetingsDetail, x, y)
+                || companion_scrollbar_try_down(mut st, .MeetingsList, x, y)
+        }
+        WindowTab.History => {
+            companion_scrollbar_try_down(mut st, .HistoryDetail, x, y)
+                || companion_scrollbar_try_down(mut st, .HistoryList, x, y)
+        }
+        _ => false
+    }
+}
+
+/// Updates the active scrollbar drag from pointer `y` (clamped, independent of horizontal drift).
+priv fn companion_scrollbar_drag(mut st: HistoryUiState, y: f32) {
+    let target = st.scroll_drag.target
+    if target is .None { return }
+    let .Some(g) = scrollbar_geom_for(st, target) else { return }
+    companion_scrollbar_apply(mut st, target, scrollbar_scroll_for_y(g, y, st.scroll_drag.grab_offset))
+    st.dirty = true
+}
+
+priv fn draw_scrollbar(mut fb: ui.engine.FrameBuffers, g: ScrollbarGeom, clip: ui.Rect, ptr: Pointer, dragging: bool, pal: Palette) {
+    let hovered = ptr.pointer_inside && rect_contains(g.track, ptr.hover_x, ptr.hover_y)
+    let hot = dragging || hovered
+    let cx = g.track.x + g.track.w * 0.5
+    if hot {
+        let tr_w = min_f32(SCROLLBAR_HOT_W, g.track.w)
+        fill_rect(mut fb, ui.Rect.new(cx - tr_w * 0.5, g.track.y, tr_w, g.track.h), clip, tr_w * 0.5, color_with_alpha(pal.label_tertiary, 0.08))
+    }
+    let tw = min_f32(if hot { SCROLLBAR_HOT_W } else { SCROLLBAR_REST_W }, g.track.w)
+    let alpha: f32 = if dragging { 0.78 } else if hovered { 0.58 } else { 0.34 }
+    fill_rect(mut fb, ui.Rect.new(cx - tw * 0.5, g.thumb.y, tw, g.thumb.h), clip, tw * 0.5, color_with_alpha(pal.label_tertiary, alpha))
+}
+
+priv fn draw_companion_scrollbar(mut fb: ui.engine.FrameBuffers, st: HistoryUiState, target: ScrollDragTarget, clip: ui.Rect, pal: Palette) {
+    let .Some(g) = scrollbar_geom_for(st, target) else { return }
+    draw_scrollbar(mut fb, g, clip, st.pointer, st.scroll_drag.target == target, pal)
+}
+
+/// Draws a crisp hairline plus a soft 4-strip top fade of `pal.page_bg` over scrolled text.
+/// Uses `QUAD_OVERLAY` so the fade renders above regular text runs while staying beneath modals
+/// promoted later in `build_companion_frame`.
+priv fn draw_scroll_top_edge(mut fb: ui.engine.FrameBuffers, x: f32, y: f32, w: f32, clip: ui.Rect, pal: Palette) {
+    if w <= 0.0 { return }
+    let q0 = fb.quads.len()
+    fill_rect(mut fb, ui.Rect.new(x, y, w, 3.0), clip, 0.0, color_with_alpha(pal.page_bg, 0.50))
+    fill_rect(mut fb, ui.Rect.new(x, y + 3.0, w, 3.0), clip, 0.0, color_with_alpha(pal.page_bg, 0.28))
+    fill_rect(mut fb, ui.Rect.new(x, y + 6.0, w, 3.0), clip, 0.0, color_with_alpha(pal.page_bg, 0.14))
+    fill_rect(mut fb, ui.Rect.new(x, y + 9.0, w, 3.0), clip, 0.0, color_with_alpha(pal.page_bg, 0.05))
+    draw_hairline(mut fb, x, y, w, clip, pal.split_divider)
+    for i in q0..fb.quads.len() {
+        fb.quads[i].flags = fb.quads[i].flags | ui.engine.QUAD_OVERLAY
+    }
+}
+
+/// Returns `(pinned_item_idx, push_y)` for the Meetings list sticky date header, or `(-1, 0.0)`
+/// when searching, empty, at the top, or before the first in-flow header reaches `vp.y`.
+@budget(max_heap_allocs: 0)
+priv fn meeting_sticky_day(st: HistoryUiState) -> (i64, f32) {
+    if st.meetings.search.value.trim().len() > 0 { return (-1i64, 0.0) }
+    let n = st.meetings.items.len()
+    if n == 0 || st.meetings.list_scroll_y <= 0.5 { return (-1i64, 0.0) }
+    let vp_y = meeting_list_viewport_rect(st).y
+    let cur_y = meeting_list_top(st) - st.meetings.list_scroll_y
+    let cur_idx: i64 = -1
+    let nxt_strip_y: f32 = 0.0
+    let has_nxt = for idx in 0..n {
+        let hdr_h = meeting_day_header_h(st, idx)
+        if hdr_h > 0.0 {
+            let strip_y = cur_y + hdr_h - MEETING_STICKY_H
+            if strip_y <= vp_y + 0.5 {
+                cur_idx = idx.to_i64()
+            } else {
+                nxt_strip_y = strip_y
+                break true
+            }
+            cur_y += hdr_h
+        }
+        cur_y += MEETING_ROW_H + MEETING_ROW_GAP
+    } else { false }
+    if cur_idx < 0 { return (-1i64, 0.0) }
+    let push = if has_nxt { min_f32(0.0, nxt_strip_y - (vp_y + MEETING_STICKY_H)) } else { 0.0 }
+    (cur_idx, push)
+}
+
+priv fn draw_meetings_sticky_day(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, vp: ui.Rect, pin_idx: i64, push_y: f32, now_u: u64, pal: Palette) {
+    if pin_idx < 0 { return }
+    let idx = pin_idx.to_u64()
+    if idx >= st.meetings.items.len() { return }
+    let pin_h = hex_dsp.f32_max(0.0, MEETING_STICKY_H + push_y)
+    if pin_h <= 0.0 { return }
+    let strip_y = vp.y + push_y
+    let pclip = ui.Rect.new(vp.x - 2.0, vp.y, vp.w + 4.0, pin_h + 1.0)
+    fill_rect(mut fb, ui.Rect.new(vp.x - 2.0, vp.y, vp.w + 4.0, pin_h), pclip, 0.0, pal.page_bg)
+    let it = st.meetings.items[idx]
+    let day_s = meeting_day_heading_offset(it.manifest.created_at_ms, now_u, it.tz_offset_secs, st.meetings.now_tz_offset_secs)
+    let lbl_w = hex_dsp.f32_max(vp.w - MEETING_ROW_PX * 2.0, 40.0)
+    push_text(mut fb, mut tb, ui.Rect.new(vp.x + MEETING_ROW_PX, strip_y + 4.0, lbl_w, 16.0), pclip, day_s, DS_FONT_CAPTION, ui.FACE_SEMIBOLD, TEXT_ALIGN_LEFT, pal.label_secondary)
+    draw_hairline(mut fb, vp.x, vp.y + pin_h, vp.w, pclip, pal.split_divider)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ascii_contains_ignore_case(hay: str, needle: str) -> bool {
+    let nl = needle.len()
+    let hl = hay.len()
+    if nl == 0 || nl > hl { return false }
+    for i in 0..=(hl - nl) {
+        let ok = for j in 0..nl {
+            if std.text.ascii_lower(hay.byte(i + j)) != std.text.ascii_lower(needle.byte(j)) {
+                break false
+            }
+        } else { true }
+        if ok { return true }
+    }
+    false
+}
+
+/// Zero-alloc predicate backing `history_active_suggestion` and `history_sug_offset`.
+@budget(max_heap_allocs: 0)
+priv fn history_has_active_suggestion(st: HistoryUiState) -> bool {
+    let .Some(sug) = st.suggestion else { return false }
+    if st.entries.len() == 0 || st.selected_idx >= st.entries.len() { return false }
+    let entry = st.entries[st.selected_idx]
+    if sug.entry_id > 0 { return entry.id == sug.entry_id }
+    sug.entry_id == 0 && ascii_contains_ignore_case(entry.final_text, sug.wrong)
+}
+
+/// Returns the pending vocabulary suggestion only when it belongs to the selected History entry.
+priv fn history_active_suggestion(st: HistoryUiState) -> Option<VocabSuggestion> {
+    if !history_has_active_suggestion(st) { return .None }
+    let .Some(sug) = st.suggestion else { return .None }
+    .Some(VocabSuggestion { wrong: sug.wrong.clone(), right: sug.right.clone(), entry_id: sug.entry_id })
+}
