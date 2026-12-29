@@ -1,0 +1,141 @@
+/// Unit tests for `history_record_if_retained` / `history_retention_enabled` (#4829).
+namespace hex
+
+priv fn sample_retention_row(created_ms: i64, raw: str, final_txt: str, bundle: str) -> HistoryInsert {
+    HistoryInsert {
+        created_ms: created_ms,
+        raw_text: raw.clone(),
+        final_text: final_txt.clone(),
+        app_bundle: bundle.clone(),
+        model_name: "parakeet",
+        duration_ms: 1_500,
+        asr_ms: 40,
+    }
+}
+
+priv fn assert_transcript_tables_empty(mut db: bsqlite.Database, term: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.query("SELECT COUNT(*) FROM transcripts")?
+    assert row_i64(rows, 0, 0)? == 0
+    let fts = db.query_params(
+        "SELECT COUNT(*) FROM transcripts_fts WHERE transcripts_fts MATCH ?1",
+        [bsqlite.OwnedVal.text(term)],
+    )?
+    assert row_i64(fts, 0, 0)? == 0
+    assert history_search(mut db, term, 10)?.len() == 0
+    let st = db.query("SELECT total_dictations, total_words, total_audio_ms, total_audio_bytes FROM transcript_stats WHERE id = 1")?
+    assert st.len() == 1
+    assert row_i64(st, 0, 0)? == 0
+    assert row_i64(st, 0, 1)? == 0
+    assert row_i64(st, 0, 2)? == 0
+    assert row_i64(st, 0, 3)? == 0
+}
+
+test "history_record_if_retained skips writes when history_retention is off" {
+    provide { std.sys.Host } {
+        let disabled: Vec<str> = ["off", "OFF", " off ", "none"]
+        for val in disabled {
+            let db = history_open_memory()?
+            defer { bsqlite.Database.close(move db) }
+
+            history_set_setting(mut db, "history_retention", val)?
+            assert !history_retention_enabled(mut db)?
+
+            let daemon_row = sample_retention_row(1_000, "rawonly private note", "finalonly private note", "daemon")
+            let cli_row = sample_retention_row(2_000, "rawonly second note", "finalonly second note", "cli")
+            assert history_record_if_retained(mut db, daemon_row)? is .None
+            assert history_record_if_retained(mut db, cli_row)? is .None
+
+            assert_transcript_tables_empty(mut db, "finalonly")?
+            assert_transcript_tables_empty(mut db, "rawonly")?
+            assert history_get_setting(mut db, "history_retention")? == .Some(val.clone())
+        }
+    }
+}
+
+test "history_record_if_retained records when unset or set to an active window" {
+    provide { std.sys.Host } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+
+        assert history_get_setting(mut db, "history_retention")? is .None
+        assert history_retention_enabled(mut db)?
+        let unset_res = history_record_if_retained(mut db, sample_retention_row(1_000, "raw unset", "Final unset.", "daemon"))?
+        let .Some(unset_id) = unset_res else {
+            assert false
+            return
+        }
+        assert history_get(mut db, unset_id)? is .Some
+
+        let active: Vec<str> = ["forever", "7d", "24h", "30d"]
+        let ts: i64 = 2_000
+        for val in active {
+            history_set_setting(mut db, "history_retention", val)?
+            assert history_retention_enabled(mut db)?
+            let res = history_record_if_retained(mut db, sample_retention_row(ts, "raw ${val}", "Final ${val}.", "cli"))?
+            let .Some(id) = res else {
+                assert false
+                return
+            }
+            assert history_get(mut db, id)? is .Some
+            ts += 1_000
+        }
+
+        let (count, words) = history_stats(mut db)?
+        assert count == 5
+        assert words == 10
+    }
+}
+
+test "history_record_if_retained reflects live toggles without deleting prior rows" {
+    provide { std.sys.Host } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+
+        history_set_setting(mut db, "history_retention", "forever")?
+        let first = history_record_if_retained(mut db, sample_retention_row(1_000, "before raw", "before keep", "daemon"))?
+        assert first is .Some
+
+        history_set_setting(mut db, "history_retention", "off")?
+        let skipped = history_record_if_retained(mut db, sample_retention_row(2_000, "skipped raw", "skipped drop", "daemon"))?
+        assert skipped is .None
+        assert history_search(mut db, "skipped", 10)?.len() == 0
+        assert history_stats(mut db)?.0 == 1
+
+        history_set_setting(mut db, "history_retention", "forever")?
+        let third = history_record_if_retained(mut db, sample_retention_row(3_000, "after raw", "after keep", "daemon"))?
+        assert third is .Some
+
+        let rows = history_recent(mut db, 10)?
+        assert rows.len() == 2
+        assert rows[0].final_text == "after keep"
+        assert rows[1].final_text == "before keep"
+        let (count, words) = history_stats(mut db)?
+        assert count == 2
+        assert words == 4
+    }
+}
+
+test "history_record_if_retained fails closed when settings table is missing or broken" {
+    provide { std.sys.Host } {
+        let db_missing = history_open_memory()?
+        defer { bsqlite.Database.close(move db_missing) }
+        let _ = db_missing.exec("DROP TABLE settings")?
+        let res_missing = try history_record_if_retained(
+            mut db_missing,
+            sample_retention_row(1_000, "raw missing", "final missing", "daemon"),
+        )
+        assert res_missing is .Err
+        assert_transcript_tables_empty(mut db_missing, "missing")?
+
+        let db_broken = history_open_memory()?
+        defer { bsqlite.Database.close(move db_broken) }
+        let _ = db_broken.exec("DROP TABLE settings")?
+        let _ = db_broken.exec("CREATE TABLE settings (unexpected TEXT)")?
+        let res_broken = try history_record_if_retained(
+            mut db_broken,
+            sample_retention_row(2_000, "raw broken", "final broken", "cli"),
+        )
+        assert res_broken is .Err
+        assert_transcript_tables_empty(mut db_broken, "broken")?
+    }
+}
