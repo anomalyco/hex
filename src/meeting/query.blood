@@ -370,8 +370,9 @@ priv fn meeting_search_library(
     fuzzy: bool,
     limit: u64,
 ) -> Vec<MeetingSearchHit> {
+    if limit == 0 { return [] }
     let q_raw = meeting_echo_tokens(query)
-    if q_raw.len() == 0 || limit == 0 { return [] }
+    if q_raw.len() == 0 { return [] }
     let q_stems: Vec<str> = []
     for t in q_raw { q_stems.push(stem_search_token(t)) }
 
@@ -486,23 +487,30 @@ priv fn meeting_search_library(
         }
     }
 
-    let nh = hits.len()
-    for i in 1..nh {
-        let j = i
-        while j > 0 {
-            let left = hits[j - 1]
-            let right = hits[j]
-            let better = right.score_x1000 > left.score_x1000
-                || (right.score_x1000 == left.score_x1000 && right.meeting_id > left.meeting_id)
-            if !better { break }
-            let l_copy = hits[j - 1].clone()
-            hits[j - 1] = hits[j].clone()
-            hits[j] = l_copy
-            j -= 1
-        }
-    }
-    if hits.len() <= limit { return hits }
-    let capped = Vec.with_capacity<MeetingSearchHit>(limit)
-    for i in 0..limit { capped.push(hits[i].clone()) }
-    capped
+    rank_meeting_search_hits(hits.view_of(), limit)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn meeting_search_hit_cmp(a: MeetingSearchHit, b: MeetingSearchHit) -> Ordering {
+    if a.score_x1000 > b.score_x1000 { .Less }
+    else if a.score_x1000 < b.score_x1000 { .Greater }
+    else if a.meeting_id > b.meeting_id { .Less }
+    else if a.meeting_id < b.meeting_id { .Greater }
+    else { .Equal }
+}
+
+/// Returns the top `limit` hits ordered by `score_x1000` descending, then `meeting_id` descending,
+/// preserving original insertion order on ties. Sorts `u64` indices via `Vec.sort_by` (stable
+/// O(n log n) merge sort) so no `MeetingSearchHit` is cloned during sorting, then clones only the
+/// first `min(limit, hits.len())` results.
+priv fn rank_meeting_search_hits(hits: [MeetingSearchHit], limit: u64) -> Vec<MeetingSearchHit> {
+    let n = hits.len()
+    if n == 0 || limit == 0 { return [] }
+    let indices = Vec.with_capacity<u64>(n)
+    for i in 0..n { indices.push(i) }
+    indices.sort_by { a, b => meeting_search_hit_cmp(hits[a], hits[b]) }
+    let keep = std.num.min(limit, n)
+    let out = Vec.with_capacity<MeetingSearchHit>(keep)
+    for i in 0..keep { out.push(hits[indices[i]].clone()) }
+    out
 }

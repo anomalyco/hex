@@ -1,0 +1,204 @@
+/// Unit tests for `meeting_search_library` hit ranking, tie-order stability,
+/// `limit` handling, and large reverse-sorted match sets.
+namespace hex
+
+priv fn make_test_hit(meeting_id: str, score_x1000: i64, seq: u64) -> MeetingSearchHit {
+    MeetingSearchHit {
+        meeting_id: meeting_id.clone(),
+        meeting_title: "Sync ${meeting_id}",
+        speaker_label: "You",
+        start_ms: seq * 1_000,
+        end_ms: seq * 1_000 + 500,
+        score_x1000,
+        snippet: "Matching passage number ${seq} with enough text to exceed inline string storage.",
+    }
+}
+
+/// Reference implementation of the original stable insertion sort and `limit` cap.
+priv fn ref_rank_meeting_search_hits(input: [MeetingSearchHit], limit: u64) -> Vec<MeetingSearchHit> {
+    if limit == 0 { return [] }
+    let hits = Vec.with_capacity<MeetingSearchHit>(input.len())
+    for h in input { hits.push(h.clone()) }
+    let nh = hits.len()
+    for i in 1..nh {
+        let j = i
+        while j > 0 {
+            let left = hits[j - 1]
+            let right = hits[j]
+            let better = right.score_x1000 > left.score_x1000
+                || (right.score_x1000 == left.score_x1000 && right.meeting_id > left.meeting_id)
+            if !better { break }
+            let l_copy = hits[j - 1].clone()
+            hits[j - 1] = hits[j].clone()
+            hits[j] = l_copy
+            j -= 1
+        }
+    }
+    if hits.len() <= limit { return hits }
+    let capped = Vec.with_capacity<MeetingSearchHit>(limit)
+    for i in 0..limit { capped.push(hits[i].clone()) }
+    capped
+}
+
+priv fn assert_matches_ref_across_limits(input: [MeetingSearchHit]) {
+    let n = input.len()
+    let limits: Vec<u64> = [0, 1, 5, n, n + 7]
+    for lim in limits {
+        let got = rank_meeting_search_hits(input, lim)
+        let want = ref_rank_meeting_search_hits(input, lim)
+        assert got.len() == want.len()
+        for i in 0..want.len() {
+            assert got[i].meeting_id == want[i].meeting_id
+            assert got[i].score_x1000 == want[i].score_x1000
+            assert got[i].start_ms == want[i].start_ms
+            assert got[i].end_ms == want[i].end_ms
+            assert got[i].snippet == want[i].snippet
+        }
+    }
+}
+
+priv fn make_query_test_meeting(id: str, created_at_ms: u64, lines_per: u64, text: str) -> LoadedMeeting {
+    let manifest = MeetingManifest {
+        id: id.clone(),
+        title: "Weekly Sync",
+        created_at_ms,
+        status: .Complete,
+    }
+    let lines = Vec.with_capacity<MeetingLine>(lines_per)
+    for li in 0..lines_per {
+        let src = if li % 2 == 0 { MeetingSource.System } else { MeetingSource.Microphone }
+        let start = li * 10_000
+        lines.push(MeetingLine.new(src, start, start + 1_000, text))
+    }
+    LoadedMeeting {
+        dir: "/mem/${id}",
+        manifest,
+        in_progress: false,
+        source: .Final,
+        lines: move lines,
+    }
+}
+
+test "meetings: search hit ranking matches reference insertion sort and preserves tie order" {
+    // Empty input.
+    let empty: Vec<MeetingSearchHit> = []
+    assert_matches_ref_across_limits(empty.view_of())
+
+    // Single element.
+    let single: Vec<MeetingSearchHit> = [make_test_hit("m1", 420, 0)]
+    assert_matches_ref_across_limits(single.view_of())
+
+    // Already sorted (strictly descending score).
+    let sorted: Vec<MeetingSearchHit> = []
+    for i in 0..20 {
+        sorted.push(make_test_hit("m${100 + (20 - i)}", (20 - i).to_i64() * 100, i))
+    }
+    assert_matches_ref_across_limits(sorted.view_of())
+
+    // Strictly reverse-sorted (ascending score).
+    let rev: Vec<MeetingSearchHit> = []
+    for i in 0..20 {
+        rev.push(make_test_hit("m${100 + i}", i.to_i64() * 100, i))
+    }
+    assert_matches_ref_across_limits(rev.view_of())
+
+    // All ties (identical score and meeting_id): must preserve insertion order (`start_ms`).
+    let ties: Vec<MeetingSearchHit> = []
+    for i in 0..25 {
+        ties.push(make_test_hit("m-same", 1_500, i))
+    }
+    assert_matches_ref_across_limits(ties.view_of())
+
+    // Mixed scores, meeting_id tie-breaks (descending), and equal-key stability,
+    // including >256 items to exercise the heap-indexed merge sort path in `std.slice.sort_by`.
+    let mixed: Vec<MeetingSearchHit> = []
+    let ids: Vec<str> = ["m-01", "m-03", "m-02", "m-01", "m-10"]
+    for i in 0..320 {
+        let score = ((i * 37 + 11) % 7).to_i64() * 250 - 250
+        let id = ids[(i * 13 + 3) % ids.len()]
+        mixed.push(make_test_hit(id, score, i))
+    }
+    assert_matches_ref_across_limits(mixed.view_of())
+
+    // Reverse-sorted with adjacent ties (must not blindly reverse equal-key runs).
+    let rev_ties: Vec<MeetingSearchHit> = []
+    for i in 0..300 {
+        let bucket = i / 3
+        let id = if i % 6 < 3 { "m-a" } else { "m-b" }
+        rev_ties.push(make_test_hit(id, bucket.to_i64(), i))
+    }
+    assert_matches_ref_across_limits(rev_ties.view_of())
+}
+
+test "meetings: search library preserves limit semantics and tie stability across meetings" {
+    let meetings: Vec<LoadedMeeting> = [
+        make_query_test_meeting("m-100", 1_000, 3, "roadmap alpha checkpoint notes"),
+        make_query_test_meeting("m-200", 2_000, 3, "roadmap alpha checkpoint notes"),
+        make_query_test_meeting("m-050", 500, 1, "alpha alpha alpha"),
+    ]
+    assert meeting_search_library(meetings.view_of(), "alpha", .None, false, 0).len() == 0
+    assert meeting_search_library(meetings.view_of(), "", .None, false, 5).len() == 0
+
+    let top1 = meeting_search_library(meetings.view_of(), "alpha", .None, false, 1)
+    assert top1.len() == 1
+    assert top1[0].meeting_id == "m-050"
+
+    let top5 = meeting_search_library(meetings.view_of(), "alpha", .None, false, 5)
+    assert top5.len() == 5
+    assert top5[0].meeting_id == "m-050"
+    // Equal-score passages rank by meeting_id descending, keeping insertion order within each meeting.
+    assert top5[1].meeting_id == "m-200" && top5[1].start_ms == 0
+    assert top5[2].meeting_id == "m-200" && top5[2].start_ms == 10_000
+    assert top5[3].meeting_id == "m-200" && top5[3].start_ms == 20_000
+    assert top5[4].meeting_id == "m-100" && top5[4].start_ms == 0
+
+    let all = meeting_search_library(meetings.view_of(), "alpha", .None, false, 99)
+    assert all.len() == 7
+    assert all[5].meeting_id == "m-100" && all[5].start_ms == 10_000
+    assert all[6].meeting_id == "m-100" && all[6].start_ms == 20_000
+}
+
+test "meetings: search hit ranking handles 12,800 reverse-sorted matches with ties" {
+    let n: u64 = 12_800
+    let hits = Vec.with_capacity<MeetingSearchHit>(n)
+    // 128 ascending meeting IDs with 100 tied passages each (worst-case order with equal-key runs).
+    for i in 0..n {
+        let mi = i / 100
+        hits.push(make_test_hit("m${10000 + mi}", 1_000 + mi.to_i64(), i))
+    }
+
+    let top40 = rank_meeting_search_hits(hits.view_of(), 40)
+    assert top40.len() == 40
+    for i in 0..40 {
+        assert top40[i].meeting_id == "m10127"
+        assert top40[i].score_x1000 == 1_127
+        assert top40[i].start_ms == (12_700 + i) * 1_000
+    }
+
+    let top1 = rank_meeting_search_hits(hits.view_of(), 1)
+    assert top1.len() == 1
+    assert top1[0].meeting_id == "m10127"
+    assert top1[0].start_ms == 12_700 * 1_000
+
+    let all = rank_meeting_search_hits(hits.view_of(), n + 10)
+    assert all.len() == n
+    for i in 0..n {
+        let want_mi = 127 - (i / 100)
+        let want_seq = want_mi * 100 + (i % 100)
+        assert all[i].score_x1000 == 1_000 + want_mi.to_i64()
+        assert all[i].start_ms == want_seq * 1_000
+    }
+
+    // Strictly reverse-sorted 12,800 matches.
+    let strict = Vec.with_capacity<MeetingSearchHit>(n)
+    for i in 0..n {
+        strict.push(make_test_hit("m${10000 + i}", i.to_i64(), i))
+    }
+    let strict_top5 = rank_meeting_search_hits(strict.view_of(), 5)
+    assert strict_top5.len() == 5
+    for i in 0..5 {
+        let want = n - 1 - i
+        assert strict_top5[i].score_x1000 == want.to_i64()
+        assert strict_top5[i].start_ms == want * 1_000
+    }
+}
