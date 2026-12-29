@@ -52,24 +52,48 @@ priv fn vocab_add_bar(w_pt: f32) -> AddBar {
 }
 
 
+@budget(max_heap_allocs: 0)
+priv fn vocab_row_edit_layout(lay: VocabLayout, row: ui.Rect) -> VocabLayout {
+    let y = row.y + (row.h - DS_FIELD_H) * 0.5
+    let spoken = lay.spoken
+    let replace = lay.replace
+    spoken.y = y
+    replace.y = y
+    VocabLayout { add: lay.add, spoken, replace, arrow_x: lay.arrow_x, add_btn: lay.add_btn, list: lay.list }
+}
+
+/// Computes the layout and visible row index in one pass so Replacements mode
+/// does not scan managed rules twice (once for count, once for row index).
+priv fn vocab_edit_layout_and_row(st: HistoryUiState, raw_i: u64) -> (VocabLayout, Option<u64>) {
+    if st.vocab_mode is .Replacements && !st.vocab_terms.is_empty() {
+        let visible = vocab_visible_rule_indices(st.rules.view_of(), st.vocab_terms.view_of())
+        let lay = vocab_layout_for_count(st.width, st.page_scroll, visible.len())
+        let found: Option<u64> = for vi in 0..visible.len() {
+            if visible[vi] == raw_i { break .Some(vi) }
+        } else {
+            .None
+        }
+        return (lay, found)
+    }
+    (vocab_layout(st), vocab_visible_row_of(st, raw_i))
+}
+
 /// The editor and the list use the same column geometry. Only the rows scroll.
 priv fn active_vocab_layout(st: HistoryUiState) -> VocabLayout {
-    let lay = vocab_layout(st)
     if st.vocab_edit is .Some(e) {
-        if vocab_visible_row_of(st, e.index) is .Some(vi) {
-            let row = group_row_rect(lay.list, vi, DS_ROW_H)
-            let y = row.y + (row.h - DS_FIELD_H) * 0.5
-            lay.spoken.y = y
-            lay.replace.y = y
+        let (lay, row_i) = vocab_edit_layout_and_row(st, e.index)
+        if row_i is .Some(vi) {
+            return vocab_row_edit_layout(lay, group_row_rect(lay.list, vi, DS_ROW_H))
         }
+        return lay
     }
-    lay
+    vocab_layout(st)
 }
 
 pub fn HistoryUiState.reveal_vocab_row(mut st: HistoryUiState) {
     if st.vocab_edit is .Some(e) {
-        let .Some(vi) = vocab_visible_row_of(st, e.index) else { return }
-        let lay = vocab_layout(st)
+        let (lay, row_i) = vocab_edit_layout_and_row(st, e.index)
+        let .Some(vi) = row_i else { return }
         let top = lay.list.y + st.page_scroll
         let row = group_row_rect(lay.list, vi, DS_ROW_H)
         let bottom = st.height - DS_BOTTOM_MARGIN
@@ -300,7 +324,7 @@ priv fn draw_vocab_rules(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Hi
         let raw_i = if is_rep { visible[i] } else { i }
         push_symbol(mut fb, mut tb, ui.Rect.new(lay.arrow_x + 2.0, cy - 6.0, 12.0, 12.0), clip, "arrow.right", DS_FONT_MICRO, ICON_WEIGHT_MEDIUM, pal.label_tertiary)
         if st.vocab_edit is .Some(e) && e.index == raw_i {
-            draw_vocab_pair(mut fb, mut tb, st, active_vocab_layout(st), ptr, clip, pal)
+            draw_vocab_pair(mut fb, mut tb, st, vocab_row_edit_layout(lay, row), ptr, clip, pal)
             draw_icon_action(mut fb, mut tb, edit, clip, "checkmark.circle.fill", ptr.on(edit), pal.accent_ink, pal)
             draw_icon_action(mut fb, mut tb, last, clip, "xmark", ptr.on(last), pal.label_secondary, pal)
             continue
