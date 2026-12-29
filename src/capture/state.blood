@@ -145,6 +145,8 @@ priv struct CaptureSettings {
     record_hotkey: Option<HotkeyBinding> = .None
     annotate_hotkey: Option<HotkeyBinding> = .None
     folder: str = ""
+    history_enabled: bool = false
+    history_days: u64 = CAP_HISTORY_DEFAULT_DAYS
 }
 
 
@@ -222,6 +224,8 @@ priv fn load_capture_settings(mut db: bsqlite.Database) -> CaptureSettings needs
         record_hotkey: cap_load_hotkey(mut db, "capture_record_hotkey"),
         annotate_hotkey: cap_load_hotkey(mut db, "capture_annotate_hotkey"),
         folder,
+        history_enabled: cap_load_bool(mut db, "capture_history_enabled", false),
+        history_days: capture_normalize_history_days(cap_load_u64(mut db, "capture_history_days", CAP_HISTORY_DEFAULT_DAYS)),
     }
 }
 
@@ -251,6 +255,8 @@ priv fn save_capture_settings(mut db: bsqlite.Database, s: CaptureSettings) need
     history_set_setting(mut db, "capture_record_hotkey", format_paste_last_setting(s.record_hotkey))?
     history_set_setting(mut db, "capture_annotate_hotkey", format_paste_last_setting(s.annotate_hotkey))?
     history_set_setting(mut db, "capture_folder", s.folder)?
+    history_set_setting(mut db, "capture_history_enabled", cap_bool_setting_str(s.history_enabled))?
+    history_set_setting(mut db, "capture_history_days", "${capture_normalize_history_days(s.history_days)}")?
 }
 
 priv fn cap_pad2_u64(v: u64) -> str {
@@ -692,6 +698,8 @@ priv struct LiveCaptureRuntime {
     countdown_shown_sec: u64 = 0
     ocr: LiveOcrState = LiveOcrState {}
     last_now_ms: u64 = 0
+    tz_offset_secs: i64 = 0
+    last_history_sweep_ms: u64 = 0
     disk_cache: CapturesDiskCache = CapturesDiskCache {}
     use_blood_shot_editor: bool = false
     shot_editor_allow_window: bool = false

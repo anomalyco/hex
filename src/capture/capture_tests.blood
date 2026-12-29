@@ -113,6 +113,8 @@ test "capture settings load defaults and save/load round-trip in sqlite" {
         assert defaults.area_hotkey is .None
         assert defaults.window_hotkey is .None
         assert defaults.folder == ""
+        assert !defaults.history_enabled
+        assert defaults.history_days == 7
 
         let s = CaptureSettings {
             enabled: false,
@@ -132,6 +134,8 @@ test "capture settings load defaults and save/load round-trip in sqlite" {
             record_save_file: false,
             area_hotkey: .Some(HotkeyBinding.paste_last_default()),
             folder: "/tmp/capt-fold",
+            history_enabled: true,
+            history_days: 30,
         }
         save_capture_settings(mut db, s)?
 
@@ -152,6 +156,11 @@ test "capture settings load defaults and save/load round-trip in sqlite" {
         assert loaded.window_hotkey is .None && loaded.screen_hotkey is .None
         assert loaded.text_hotkey is .None && loaded.record_hotkey is .None && loaded.annotate_hotkey is .None
         assert loaded.folder == "/tmp/capt-fold"
+        assert loaded.history_enabled
+        assert loaded.history_days == 30
+
+        history_set_setting(mut db, "capture_history_days", "14")?
+        assert load_capture_settings(mut db).history_days == 7
     }
 }
 

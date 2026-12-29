@@ -261,6 +261,7 @@ priv fn set_tab(mut st: HistoryUiState, tab: WindowTab) -> HistoryUiAction {
         st.blur_fields()
         st.search_focus = false
         st.meetings.search_focus = false
+        st.captures.search_focus = false
         st.meetings.renaming = false
         st.meetings.trash_confirm = false
         st.gallery = IconGallery {}
