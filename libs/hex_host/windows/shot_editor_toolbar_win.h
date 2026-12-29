@@ -543,6 +543,9 @@ static inline void se_draw(SeState *st, HgGfx *g, float sw, float sh, float dpi,
         HgMat xm = { 1, 0, 0, 1, l->image.l - l->viewport.l * l->fit, l->image.t - l->viewport.t * l->fit };
         hg_set_transform(g, &xm);
         if (st->cached_bmp && st->cached_rt != g->rt) { hg_rel(&st->cached_bmp); st->cached_rt = NULL; }
+        if (st->redact_cache.rt && st->redact_cache.rt != g->rt) {
+            se_redact_cache_clear(&st->redact_cache);
+        }
         if (!st->cached_bmp) {
             HgBmpProps bp = { { 87u, 1u }, 96.0f, 96.0f };
             if (SUCCEEDED(HG_CALL(g->rt, 4, HRESULT, (HgCom *, HgSizeU, const void *, UINT32, const HgBmpProps *, HgCom **))(
@@ -554,7 +557,8 @@ static inline void se_draw(SeState *st, HgGfx *g, float sw, float sh, float dpi,
             HG_CALL(g->rt, 26, void, (HgCom *, HgCom *, const HgRect *, float, UINT32, const HgRect *))(g->rt, st->cached_bmp, &dst, 1.0f, 1u, NULL);
         for (int i = 0; i < st->mark_n; i++) {
             if (st->is_typing && st->edit_text_idx == i) continue;
-            se_draw_mark(g, &st->marks[i], st->img.px, 0, 0, (int)st->img.w, (int)st->img.h, l->fit, l->scale);
+            se_draw_mark_cached(g, &st->marks[i], st->img.px, st->active_gen, 0, 0,
+                                (int)st->img.w, (int)st->img.h, l->fit, l->scale, &st->redact_cache);
         }
         if (st->has_draft) se_draw_mark(g, &st->draft, st->img.px, 0, 0, (int)st->img.w, (int)st->img.h, l->fit, l->scale);
         se_draw_inline_text(g, st, l->fit, l->scale);
