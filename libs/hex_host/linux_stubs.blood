@@ -380,6 +380,18 @@ pub fn linux_rec_editor_is_open() -> u64 { 0 }
 pub fn linux_rec_editor_close() {}
 
 @target(os: "linux")
+@export("hex_mac_rec_editor_poll")
+pub fn linux_rec_editor_poll(mut _out: [u8]) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_rec_editor_set_sessions")
+pub fn linux_rec_editor_set_sessions(_state: u64, _sessions_tsv: [u8]) {}
+
+@target(os: "linux")
+@export("hex_mac_rec_editor_set_send_status")
+pub fn linux_rec_editor_set_send_status(_kind: u64, _msg: [u8]) {}
+
+@target(os: "linux")
 @export("hex_mac_cam_pip_set")
 pub fn linux_cam_pip_set(_visible: u64, _frame_shape: u64, _anchor_x: f64, _anchor_y: f64, _size_pt: f64) -> u64 { 0 }
 

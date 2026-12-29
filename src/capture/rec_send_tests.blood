@@ -1,0 +1,149 @@
+/// Unit tests for the Recording Editor "Send to OpenCode" coordinator.
+/// Pure/offline: never touches the network or a live OpenCode instance.
+namespace hex
+
+test "rec_send_duration_label rounds up to whole seconds" {
+    assert rec_send_duration_label(0) == "0:00"
+    assert rec_send_duration_label(1) == "0:01"
+    assert rec_send_duration_label(1000) == "0:01"
+    assert rec_send_duration_label(4500) == "0:05"
+    assert rec_send_duration_label(59_001) == "1:00"
+    assert rec_send_duration_label(125_000) == "2:05"
+}
+
+test "rec_send_parse_event decodes refresh and send and rejects malformed lines" {
+    assert rec_send_parse_event("") is .None
+    assert rec_send_parse_event("unknown") is .None
+    assert rec_send_parse_event("refresh") is .Some(RecEditorEvent.Refresh)
+    assert rec_send_parse_event("send\tses_1\t100") is .None
+    assert rec_send_parse_event("send\tses_1\t100\t/tmp/a.mp4\t\textra") is .None
+    assert rec_send_parse_event("send\t../bad\t100\t/tmp/a.mp4\t") is .None
+    assert rec_send_parse_event("send\tses_1\tnotnum\t/tmp/a.mp4\t") is .None
+    assert rec_send_parse_event("send\tses_1\t100\t\t") is .None
+    assert rec_send_parse_event("send\tses_1\t100\t/tmp/a\nb.mp4\t") is .None
+    assert rec_send_parse_event("send\tses_1\t100\t/tmp/a.mp4\t/tmp/s\r.png") is .None
+
+    match rec_send_parse_event("send\tses_abc-1\t4500\t/tmp/clip.mp4\t/tmp/hex-rec-sheet-1.png") {
+        .Some(RecEditorEvent.Send { session_id, duration_ms, video_path, sheet_path }) => {
+            assert session_id == "ses_abc-1"
+            assert duration_ms == 4500
+            assert video_path == "/tmp/clip.mp4"
+            assert sheet_path == "/tmp/hex-rec-sheet-1.png"
+        }
+        _ => assert false
+    }
+
+    match rec_send_parse_event("send\tses_2\t0\t/tmp/clip.mp4") {
+        .Some(RecEditorEvent.Send { session_id, duration_ms, video_path, sheet_path }) => {
+            assert session_id == "ses_2"
+            assert duration_ms == 0
+            assert video_path == "/tmp/clip.mp4"
+            assert sheet_path == ""
+        }
+        _ => assert false
+    }
+}
+
+test "rec_send_format_prompt_body formats text, optional sheet, and delivery mode" {
+    let plain = rec_send_format_prompt_body("/tmp/my \"clip\".mp4", 4500, "", "", false)
+    assert plain == "{\"text\":\"Screen recording (0:05): /tmp/my \\\"clip\\\".mp4\",\"files\":[],\"delivery\":\"steer\"}"
+
+    let nodur = rec_send_format_prompt_body("/tmp/clip.mp4", 0, "", "", true)
+    assert nodur == "{\"text\":\"Screen recording: /tmp/clip.mp4\",\"files\":[],\"delivery\":\"queue\"}"
+
+    let with_sheet = rec_send_format_prompt_body("/tmp/clip.mp4", 1200, "iVBORw==", "image/png", true)
+    assert with_sheet.contains("\"text\":\"Screen recording (0:02): /tmp/clip.mp4\"")
+    assert with_sheet.contains("\"uri\":\"data:image/png;base64,iVBORw==\"")
+    assert with_sheet.contains("\"name\":\"contact-sheet.png\"")
+    assert with_sheet.contains("\"mime\":\"image/png\"")
+    assert with_sheet.ends_with("],\"delivery\":\"queue\"}")
+}
+
+test "rec_send session formatting, title lookup, busy flag, and outcome notes" {
+    let sessions: Vec<OpenCodeSession> = [
+        OpenCodeSession { id: "ses_1", title: "Alpha\ttask", directory: "/work/hex", updated_ms: 10 },
+        OpenCodeSession { id: "ses_2", title: "  ", directory: "/work/design", updated_ms: 20 },
+    ]
+    let tsv = rec_send_format_sessions_tsv(sessions.view_of())
+    assert tsv.contains("ses_1\tAlpha task\t/work/hex\t0\t\n")
+    assert tsv.contains("ses_2\t")
+    assert !tsv.starts_with("#meta")
+
+    assert rec_send_find_session_title(sessions.view_of(), "ses_1") == "Alpha\ttask"
+    assert rec_send_find_session_title(sessions.view_of(), "ses_2") == "ses_2"
+    assert rec_send_find_session_title(sessions.view_of(), "ses_missing") == ""
+
+    let rt = RecEditorSendRuntime {}
+    assert !rec_send_is_busy(rt)
+    rt.probe_tok = 1
+    assert rec_send_is_busy(rt)
+    rt.probe_tok = 0
+    rt.send_tok = 2
+    assert rec_send_is_busy(rt)
+
+    let (k1, n1) = rec_send_outcome_note(AsyncHttpPoll.Done { status: 200, body: "{}" }, "Alpha")
+    assert k1 == REC_SEND_STATUS_SENT && n1 == "Sent to Alpha"
+    let (k2, n2) = rec_send_outcome_note(AsyncHttpPoll.Done { status: 204, body: "" }, "")
+    assert k2 == REC_SEND_STATUS_SENT && n2 == "Sent"
+    let (k3, n3) = rec_send_outcome_note(AsyncHttpPoll.Done { status: 404, body: "" }, "Alpha")
+    assert k3 == REC_SEND_STATUS_FAILED && n3 == "Couldn't send (HTTP 404)"
+    let (k4, n4) = rec_send_outcome_note(AsyncHttpPoll.Failed, "Alpha")
+    assert k4 == REC_SEND_STATUS_FAILED && n4 == "Couldn't reach OpenCode"
+}
+
+test "rec_send_prepare_delivery validates inputs and cleans up only temp sheets" {
+    assert rec_send_is_temp_sheet_path("/tmp/hex-rec-sheet-abc.png")
+    assert !rec_send_is_temp_sheet_path("/tmp/contact-sheet.png")
+    assert !rec_send_is_temp_sheet_path("/tmp/hex-rec-sheet-abc.jpg")
+    assert !rec_send_is_temp_sheet_path("")
+
+    provide { std.sys.Host, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-rec-send-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+        let video = "${dir}/clip.mp4"
+        let empty = "${dir}/empty.mp4"
+        let link = "${dir}/link.mp4"
+        let temp_sheet = "${dir}/hex-rec-sheet-test.png"
+        let keep_sheet = "${dir}/keep.png"
+        std.sys.write_text(video, "ftypmp42")?
+        std.sys.write_text(empty, "")?
+        std.sys.Fs.symlink(video, link)?
+        let png_hdr: Vec<u8> = [0x89u8, 'P', 'N', 'G', 0x0du8, 0x0au8, 0x1au8, 0x0au8]
+        std.sys.Fs.write(temp_sheet, png_hdr)?
+        std.sys.Fs.write(keep_sheet, png_hdr)?
+
+        let ep = RouterEndpoint { host: "127.0.0.1", port: 4096, auth: "Basic dGVzdA==" }
+        let bad_host = RouterEndpoint { host: "example.com", port: 4096 }
+        let bad_port = RouterEndpoint { host: "127.0.0.1", port: 0 }
+
+        assert rec_send_prepare_delivery(bad_host, "ses_1", 1000, video, "", false) is .Err
+        assert rec_send_prepare_delivery(bad_port, "ses_1", 1000, video, "", false) is .Err
+        assert rec_send_prepare_delivery(ep, "bad/id", 1000, video, "", false) is .Err
+        assert rec_send_prepare_delivery(ep, "ses_1", 1000, "${dir}/missing.mp4", "", false) is .Err
+        assert rec_send_prepare_delivery(ep, "ses_1", 1000, empty, "", false) is .Err
+        assert rec_send_prepare_delivery(ep, "ses_1", 1000, link, "", false) is .Err
+        assert rec_send_prepare_delivery(ep, "ses_1", 1000, dir, "", false) is .Err
+
+        let prep = match rec_send_prepare_delivery(ep, "ses_ok", 3100, video, temp_sheet, true) {
+            .Ok(p) => p
+            .Err(_) => {
+                assert false
+                return
+            }
+        }
+        assert prep.host == "127.0.0.1"
+        assert prep.port == 4096
+        assert prep.auth == "Basic dGVzdA=="
+        assert prep.api_path == "/api/session/ses_ok/prompt"
+        assert prep.payload.contains("Screen recording (0:04): ")
+        assert prep.payload.contains("clip.mp4")
+        assert prep.payload.contains("data:image/png;base64,")
+        assert prep.payload.ends_with("],\"delivery\":\"queue\"}")
+        assert !std.sys.Fs.exists(temp_sheet)?
+
+        // Non-temp sheet file is never deleted.
+        assert rec_send_prepare_delivery(ep, "ses_ok", 1000, video, keep_sheet, false) is .Ok
+        assert std.sys.Fs.exists(keep_sheet)?
+    }
+}

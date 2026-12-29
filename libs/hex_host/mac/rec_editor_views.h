@@ -19,9 +19,10 @@ enum {
     RE_HIT_AUDIO_MIC_ROW = 110, RE_HIT_AUDIO_MIC_SLIDER = 111,
     RE_HIT_AUDIO_SYS_ROW = 112, RE_HIT_AUDIO_SYS_SLIDER = 113,
     RE_HIT_LAYER_BASE = 120,
-    RE_HIT_SEND_SEARCH = 130, RE_HIT_SEND_ROW_BASE = 140,
+    RE_HIT_SEND_SEARCH = 130,
     RE_HIT_EXP_RES = 160, RE_HIT_EXP_RES_ITEM_BASE = 170, RE_HIT_EXP_QUAL_BASE = 180,
     RE_HIT_EXP_MIC = 190, RE_HIT_EXP_SYS = 191, RE_HIT_EXP_CANCEL = 192, RE_HIT_EXP_CONFIRM = 193,
+    RE_HIT_SEND_ROW_BASE = 1000,
 };
 enum {
     RE_IC_RESET = 0, RE_IC_EYE, RE_IC_SLIDERS, RE_IC_CHEVRON_DOWN, RE_IC_CLOSE,
@@ -76,14 +77,15 @@ typedef struct {
     ReLayerMask layers;
     BOOL hoveringTimeline;
     double hoverSec;
-    BOOL showGrips, renaming, snapshotMode, exporting, resMenuOpen, copiedFlash;
+    BOOL showGrips, renaming, snapshotMode, exporting, sending, resMenuOpen, copiedFlash;
     float exportProgress;
-    int openPop, sendSelected;
+    int openPop, sendSelected, sendState;
+    CGFloat sendScroll;
     int expResIdx, expQualityIdx;
     BOOL expMicOn, expSysOn;
     int hoverTag, pressedTag;
     int resCount, resLongEdges[5], resW[5], resH[5];
-    CGRect renameRect, zoomSliderRect, sendSearchRect;
+    CGRect renameRect, zoomSliderRect, sendSearchRect, sendListRect;
     CGRect audioMicSliderRect, audioSysSliderRect, sendBtnRect, exportConfirmRect, resBtnRect;
     CGRect pops[2]; // the popover that is open, and a menu on top of it
 } ReState;
@@ -594,12 +596,13 @@ static inline void re_draw_footer(CGContextRef ctx, const RePal *p, const ReLayo
     re_hit_add(hits, expR, RE_HIT_EXPORT, !st->exporting, 1);
     rx -= expW + 8.0;
 
+    BOOL sendBusy = st->exporting || st->sending;
     CGFloat sndW = ceil(re_measure(@"Send to", uiF)) + 2.0 * padG;
     CGRect sndR = CGRectMake(rx - sndW, fb.origin.y, sndW, RE_BTN_H);
     st->sendBtnRect = sndR;
     re_draw_btn_bg(ctx, p, sndR, RE_HIT_SEND, st->openPop == RE_POP_SEND, st);
-    re_text(ctx, @"Send to", sndR, uiF, st->exporting ? p->textMuted : p->textBase, NSTextAlignmentCenter, YES);
-    re_hit_add(hits, sndR, RE_HIT_SEND, !st->exporting, 1);
+    re_text(ctx, @"Send to", sndR, uiF, sendBusy ? p->textMuted : p->textBase, NSTextAlignmentCenter, YES);
+    re_hit_add(hits, sndR, RE_HIT_SEND, !sendBusy, 1);
     rx -= sndW + 6.0;
 
     NSString *cpyLbl = st->copiedFlash ? @"Copied" : @"Copy";

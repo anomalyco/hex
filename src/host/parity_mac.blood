@@ -416,8 +416,30 @@ priv fn host_rec_editor_open(path: str) -> bool needs { hex_host.StatusHost } {
     hex_host.StatusHost.rec_editor_open(pb.view_of()) != 0
 }
 
+priv fn host_rec_editor_is_open() -> bool needs { hex_host.StatusHost } {
+    hex_host.StatusHost.rec_editor_is_open() != 0
+}
+
 priv fn host_rec_editor_close() needs { hex_host.StatusHost } {
     hex_host.StatusHost.rec_editor_close()
+}
+
+priv fn host_rec_editor_poll() -> str needs { hex_host.StatusHost } {
+    provide { Arena } {
+        let buf: [u8] = std.slice.new<u8>(16384, 0u8)
+        let n = hex_host.StatusHost.rec_editor_poll(mut buf)
+        hex_host.slice_to_str_exact(buf, n) ?? ""
+    }
+}
+
+priv fn host_rec_editor_set_sessions(state: u64, sessions_tsv: str) needs { hex_host.StatusHost } {
+    let sb = std.bytes.of_str(sessions_tsv)
+    hex_host.StatusHost.rec_editor_set_sessions(state, sb.view_of())
+}
+
+priv fn host_rec_editor_set_send_status(kind: u64, msg: str) needs { hex_host.StatusHost } {
+    let mb = std.bytes.of_str(msg)
+    hex_host.StatusHost.rec_editor_set_send_status(kind, mb.view_of())
 }
 
 priv fn host_browser_call_pages_tsv(bundle: str) -> str needs { hex_host.AudioHost } {
