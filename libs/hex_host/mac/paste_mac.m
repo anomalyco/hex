@@ -468,7 +468,7 @@ static dispatch_queue_t wav_archive_queue(void) {
     return q;
 }
 
-uint64_t hex_mac_write_file_async(const char *path, uint64_t path_len, const uint8_t *bytes, uint64_t len) {
+uint64_t hex_mac_write_file_async(const uint8_t *path, uint64_t path_len, const uint8_t *bytes, uint64_t len) {
     if (!path || path_len == 0 || (!bytes && len > 0) || memchr(path, '\0', (size_t)path_len) != NULL) return 0;
     @autoreleasepool {
         NSString *ns_path = [[NSString alloc] initWithBytes:path length:(NSUInteger)path_len encoding:NSUTF8StringEncoding];

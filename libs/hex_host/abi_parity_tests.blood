@@ -515,12 +515,10 @@ priv fn abi_check_map_eq(label: str, expected: Map<str, u64>, actual: Map<str, u
 }
 
 priv fn abi_is_known_header_only(sym: str) -> bool {
-    // Shared C-to-C helpers plus legacy `hex_mac_cleanup_run_v3` (called in `mac/cleanup_mac.m`;
-    // `host.blood` binds `hex_mac_cleanup_run_v3_until`).
+    // Shared C-to-C helpers not bound directly in `host.blood`.
     match sym {
         "hex_mac_media_send_play_pause"
-        | "hex_mac_hotkey_set_picker_intercept"
-        | "hex_mac_cleanup_run_v3" => true
+        | "hex_mac_hotkey_set_picker_intercept" => true
         _ => false
     }
 }
@@ -555,8 +553,6 @@ test "host ABI parity: host.blood matches mac/hex_host.h and all 3 OS providers"
             else { hdr_map.insert(sym, hi) }
         }
 
-        // Ratcheted signedness drift in mac/hex_host.h (`const char *` vs `const uint8_t *` on param 0).
-        let saw_wfa_drift = false
         for b in bindings {
             let .Some(hi) = hdr_map.lookup(b.sym) else {
                 issues.push("missing from mac/hex_host.h: ${b.sym}")
@@ -566,17 +562,8 @@ test "host ABI parity: host.blood matches mac/hex_host.h and all 3 OS providers"
             if d_arity != b.c_arity {
                 issues.push("header arity mismatch for ${b.sym}: expected ${b.c_arity}, got ${d_arity}")
             } else if hdr_decls[hi].sig != b.c_sig {
-                if b.sym == "hex_mac_write_file_async"
-                    && hdr_decls[hi].sig == "(const char *, uint64_t, const uint8_t *, uint64_t) -> uint64_t"
-                {
-                    saw_wfa_drift = true
-                } else {
-                    issues.push("header type mismatch for ${b.sym}: expected ${b.c_sig}, got ${hdr_decls[hi].sig}")
-                }
+                issues.push("header type mismatch for ${b.sym}: expected ${b.c_sig}, got ${hdr_decls[hi].sig}")
             }
-        }
-        if !saw_wfa_drift {
-            issues.push("stale exception: hex_mac_write_file_async now matches expected C signature")
         }
 
         let header_only_seen: u64 = 0
@@ -585,8 +572,8 @@ test "host ABI parity: host.blood matches mac/hex_host.h and all 3 OS providers"
             if abi_is_known_header_only(d.sym) { header_only_seen += 1 }
             else { issues.push("unexpected header-only decl in mac/hex_host.h: ${d.sym}") }
         }
-        if header_only_seen != 3 {
-            issues.push("known header-only count changed: expected 3, got ${header_only_seen}")
+        if header_only_seen != 2 {
+            issues.push("known header-only count changed: expected 2, got ${header_only_seen}")
         }
 
         // 2. Parse all `@export` entries across non-test `libs/hex_host/*.blood`.
@@ -605,7 +592,6 @@ test "host ABI parity: host.blood matches mac/hex_host.h and all 3 OS providers"
         }
 
         let asr_exported: Set<str> = Set.new()
-        let orphan_cleanup_v3: u64 = 0
         for ex in exports {
             if !hdr_map.contains(ex.sym) {
                 issues.push("orphan @export missing from mac/hex_host.h: ${ex.sym} (${ex.file})")
@@ -622,14 +608,9 @@ test "host ABI parity: host.blood matches mac/hex_host.h and all 3 OS providers"
                 if ex.blood_sig != bindings[bi].blood_sig {
                     issues.push("@export sig mismatch for ${ex.sym} (${ex.file}): expected ${bindings[bi].blood_sig}, got ${ex.blood_sig}")
                 }
-            } else if ex.sym == "hex_mac_cleanup_run_v3" && (ex.target == "linux" || ex.target == "windows") {
-                orphan_cleanup_v3 += 1
             } else {
                 issues.push("orphan @export not bound in host.blood: ${ex.sym} (${ex.file})")
             }
-        }
-        if orphan_cleanup_v3 != 2 {
-            issues.push("known unbound hex_mac_cleanup_run_v3 @export count changed: expected 2, got ${orphan_cleanup_v3}")
         }
         for s in asr_syms {
             if !asr_exported.contains(s) { issues.push("hex_asr symbol missing from asr_bridge.blood: ${s}") }

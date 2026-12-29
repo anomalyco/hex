@@ -1,8 +1,7 @@
 /// Honest capability-gated Linux stubs for macOS-only AppKit, CoreML cleanup v3, EventKit, and
 /// floating-overlay surfaces (ported from `libs/hex_host/linux/ui_linux.c`).
 ///
-/// Every entry matches `libs/hex_host/host.blood` (plus the two `hex_host.h`-only symbols
-/// `hex_mac_screen_list_windows` and `hex_mac_cleanup_run_v3`) and is strictly `@target(os: "linux")`.
+/// Every entry matches `libs/hex_host/host.blood` and is strictly `@target(os: "linux")`.
 namespace hex_host
 
 // ---- Window list & unsupported screen-recorder knobs ----
@@ -82,13 +81,6 @@ pub fn linux_cleanup_poll(_loader: u64, mut out_handle: [u64]) -> u64 {
 @target(os: "linux")
 @export("hex_mac_cleanup_loader_close")
 pub fn linux_cleanup_loader_close(_loader: u64) -> u64 { 1 }
-
-@target(os: "linux")
-@export("hex_mac_cleanup_run_v3")
-pub fn linux_cleanup_run_v3(
-    _handle: u64, _ids: [i32],
-    mut _action: [f32], mut _left: [f32], mut _right: [f32], mut _casing: [f32], mut _span: [f32],
-) -> u64 { 0 }
 
 @target(os: "linux")
 @export("hex_mac_cleanup_run_v3_until")
