@@ -17,6 +17,12 @@ priv enum CaptureSettingAction {
     ToggleConfirmDelete
     ToggleFreeze
     CycleTimer
+    ToggleCursorInfo
+    ToggleHideDesktopIcons
+    CycleToolbarPosition
+    ToggleWindowWallpaper
+    CycleWindowPadding
+    ToggleWindowShadow
     CycleFps
     CycleMaxRes
     SetCodec { codec: RecordCodec }
@@ -36,7 +42,7 @@ priv fn csv_next_jpeg_quality(q: u64) -> u64 {
 }
 
 priv fn csv_next_timer(s: u64) -> u64 {
-    if s == 0 { 3 } else if s == 3 { 5 } else if s == 5 { 10 } else if s == 10 { 0 } else { 3 }
+    if s == 0 { 2 } else if s == 2 { 3 } else if s == 3 { 5 } else if s == 5 { 10 } else if s == 10 { 0 } else { 2 }
 }
 
 priv fn csv_next_fps(fps: u64) -> u64 {
@@ -108,10 +114,17 @@ priv enum CsvShotRow {
     ConfirmDelete
     Freeze
     Timer
+    CursorInfo
+    HideDesktopIcons
+    ToolbarPosition
+    WindowWallpaper
+    WindowPadding
+    WindowShadow
 }
 
 /// Shared row list for the Screenshots card (layout, drawing, and hit-testing).
-/// Overlay-only rows are omitted on platforms without native floating overlays.
+/// Overlay-only rows are omitted on platforms without native floating overlays;
+/// macOS-only picker and window-framing rows are omitted elsewhere.
 priv fn csv_shot_rows(format: CaptureFormat) -> Vec<CsvShotRow> {
     let rows: Vec<CsvShotRow> = [.Enabled, .Format]
     if format is CaptureFormat.Jpeg { rows.push(.JpegQuality) }
@@ -126,6 +139,14 @@ priv fn csv_shot_rows(format: CaptureFormat) -> Vec<CsvShotRow> {
         rows.push(.Freeze)
     }
     rows.push(.Timer)
+    if std.os.macos() {
+        rows.push(.CursorInfo)
+        rows.push(.HideDesktopIcons)
+        rows.push(.ToolbarPosition)
+        rows.push(.WindowWallpaper)
+        rows.push(.WindowPadding)
+        rows.push(.WindowShadow)
+    }
     rows
 }
 
@@ -292,6 +313,12 @@ priv fn draw_capture_settings_panel(
             }
             CsvShotRow.Freeze => csv_draw_switch_row(mut fb, mut tb, row, "Freeze screen", data.cfg.freeze_screen, p, clip, pal)
             CsvShotRow.Timer => csv_draw_button_row(mut fb, mut tb, row, "Countdown timer", "", csv_timer_label(data.cfg.timer_seconds), p, clip, pal)
+            CsvShotRow.CursorInfo => csv_draw_switch_row(mut fb, mut tb, row, "Show cursor coordinates", data.cfg.cursor_info, p, clip, pal)
+            CsvShotRow.HideDesktopIcons => csv_draw_switch_row(mut fb, mut tb, row, "Hide desktop icons", data.cfg.hide_desktop_icons, p, clip, pal)
+            CsvShotRow.ToolbarPosition => csv_draw_button_row(mut fb, mut tb, row, "Toolbar position", "", data.cfg.toolbar_position.label(), p, clip, pal)
+            CsvShotRow.WindowWallpaper => csv_draw_switch_row(mut fb, mut tb, row, "Window wallpaper", data.cfg.window_wallpaper, p, clip, pal)
+            CsvShotRow.WindowPadding => csv_draw_button_row(mut fb, mut tb, row, "Window padding", "", csv_window_padding_label(data.cfg.window_padding), p, clip, pal)
+            CsvShotRow.WindowShadow => csv_draw_switch_row(mut fb, mut tb, row, "Window shadow", data.cfg.window_shadow, p, clip, pal)
         }
     }
 
@@ -378,6 +405,12 @@ priv fn capture_settings_panel_click(
             CsvShotRow.ConfirmDelete => if csv_switch_hit(row, x, y) { return .Some(CaptureSettingAction.ToggleConfirmDelete) }
             CsvShotRow.Freeze => if csv_switch_hit(row, x, y) { return .Some(CaptureSettingAction.ToggleFreeze) }
             CsvShotRow.Timer => if csv_button_hit(row, "", csv_timer_label(data.cfg.timer_seconds), x, y) { return .Some(CaptureSettingAction.CycleTimer) }
+            CsvShotRow.CursorInfo => if csv_switch_hit(row, x, y) { return .Some(CaptureSettingAction.ToggleCursorInfo) }
+            CsvShotRow.HideDesktopIcons => if csv_switch_hit(row, x, y) { return .Some(CaptureSettingAction.ToggleHideDesktopIcons) }
+            CsvShotRow.ToolbarPosition => if csv_button_hit(row, "", data.cfg.toolbar_position.label(), x, y) { return .Some(CaptureSettingAction.CycleToolbarPosition) }
+            CsvShotRow.WindowWallpaper => if csv_switch_hit(row, x, y) { return .Some(CaptureSettingAction.ToggleWindowWallpaper) }
+            CsvShotRow.WindowPadding => if csv_button_hit(row, "", csv_window_padding_label(data.cfg.window_padding), x, y) { return .Some(CaptureSettingAction.CycleWindowPadding) }
+            CsvShotRow.WindowShadow => if csv_switch_hit(row, x, y) { return .Some(CaptureSettingAction.ToggleWindowShadow) }
         }
     }
 

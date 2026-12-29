@@ -488,6 +488,23 @@ priv fn host_screen_capture_png(
     ) != 0
 }
 
+@derive(Copy)
+priv struct HostScreenCaptureStyle {
+    hide_desktop_icons: bool
+    window_wallpaper: bool
+    window_padding: u64
+    window_shadow: bool
+}
+
+priv fn host_screen_capture_set_style(style: HostScreenCaptureStyle) needs { hex_host.PasteHost } {
+    let _ = hex_host.PasteHost.screen_capture_set_style(
+        if style.hide_desktop_icons { 1u64 } else { 0u64 },
+        if style.window_wallpaper { 1u64 } else { 0u64 },
+        style.window_padding,
+        if style.window_shadow { 1u64 } else { 0u64 },
+    )
+}
+
 priv fn host_screen_ocr_area(display_or_wid: u64, x: f64, y: f64, w: f64, h: f64) -> (u64, str) needs { hex_host.PasteHost } {
     provide { Arena } {
         let buf: [u8] = std.slice.new<u8>(65536, 0u8)
@@ -551,14 +568,29 @@ priv fn host_picker_close() needs { hex_host.StatusHost } {
     let _ = hex_host.StatusHost.picker_close()
 }
 
-/// Polls interactive picker result: returns `(status, mode, target_id, x, y, w, h, flags)`.
+/// Polls interactive picker result: returns `(status, mode, target_id, x, y, w, h, flags, timer_word)`.
 /// `status`: 0 = none, 1 = confirmed, 2 = cancelled.
-priv fn host_picker_poll() -> (u64, u64, u64, f64, f64, f64, f64, u64) needs { hex_host.StatusHost } {
+/// `timer_word`: 0 = unset (use sticky setting), else `1 | (seconds << 1)`.
+priv fn host_picker_poll() -> (u64, u64, u64, f64, f64, f64, f64, u64, u64) needs { hex_host.StatusHost } {
     provide { Arena } {
         let words: [u64] = std.slice.new<u64>(4, 0u64)
         let rect: [f64] = std.slice.new<f64>(4, 0.0f64)
         let st = hex_host.StatusHost.picker_poll(mut words, mut rect)
-        (st, words[0], words[1], rect[0], rect[1], rect[2], rect[3], words[2])
+        (st, words[0], words[1], rect[0], rect[1], rect[2], rect[3], words[2], words[3])
+    }
+}
+
+priv fn host_picker_set_options(timer_seconds: u64, flags: u64, pos_kind: u64, pos_x: f64, pos_y: f64) needs { hex_host.StatusHost } {
+    let _ = hex_host.StatusHost.picker_set_options(timer_seconds, flags, pos_kind, pos_x, pos_y)
+}
+
+/// Polls in-bar picker option/position changes: `(dirty_mask, flags, pos_kind, pos_x, pos_y)`.
+priv fn host_picker_poll_options() -> (u64, u64, u64, f64, f64) needs { hex_host.StatusHost } {
+    provide { Arena } {
+        let words: [u64] = std.slice.new<u64>(2, 0u64)
+        let pos: [f64] = std.slice.new<f64>(2, 0.0f64)
+        let mask = hex_host.StatusHost.picker_poll_options(mut words, mut pos)
+        (mask, words[0], words[1], pos[0], pos[1])
     }
 }
 

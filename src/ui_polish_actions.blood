@@ -534,6 +534,30 @@ priv fn apply_capture_setting_action(mut app: LiveRuntime, act: CaptureSettingAc
             app.capture.settings.timer_seconds = csv_next_timer(app.capture.settings.timer_seconds)
             save_cap = true
         }
+        CaptureSettingAction.ToggleCursorInfo => {
+            app.capture.settings.cursor_info = !app.capture.settings.cursor_info
+            save_cap = true
+        }
+        CaptureSettingAction.ToggleHideDesktopIcons => {
+            app.capture.settings.hide_desktop_icons = !app.capture.settings.hide_desktop_icons
+            save_cap = true
+        }
+        CaptureSettingAction.CycleToolbarPosition => {
+            app.capture.settings.toolbar_position = app.capture.settings.toolbar_position.next_preset()
+            save_cap = true
+        }
+        CaptureSettingAction.ToggleWindowWallpaper => {
+            app.capture.settings.window_wallpaper = !app.capture.settings.window_wallpaper
+            save_cap = true
+        }
+        CaptureSettingAction.CycleWindowPadding => {
+            app.capture.settings.window_padding = csv_next_window_padding(app.capture.settings.window_padding)
+            save_cap = true
+        }
+        CaptureSettingAction.ToggleWindowShadow => {
+            app.capture.settings.window_shadow = !app.capture.settings.window_shadow
+            save_cap = true
+        }
         CaptureSettingAction.CycleFps => {
             app.capture.settings.frame_rate = csv_next_fps(app.capture.settings.frame_rate)
             save_cap = true

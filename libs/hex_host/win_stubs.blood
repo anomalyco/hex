@@ -1,6 +1,7 @@
 /// Honest capability-gated Windows stubs for macOS-only CoreML cleanup v3 (12),
 /// Slack AX speakers (3), EventKit calendar (4), dual-channel meeting capsule levels (1),
-/// async Vision OCR/prewarm (5), and Linux-only Wayland output probe (1) (26 exports).
+/// async Vision OCR/prewarm (5), picker options & window framing style (3),
+/// and Linux-only Wayland output probe (1) (29 exports).
 ///
 /// All 41 floating-overlay, annotation-renderer, and editor symbols are wired to native
 /// C11 implementations under `libs/hex_host/windows/`. Every remaining entry matches
@@ -133,3 +134,17 @@ pub fn win_screen_ocr_prewarm() -> u64 { 0 }
 @target(os: "windows")
 @export("hex_mac_screen_ocr_is_cold")
 pub fn win_screen_ocr_is_cold() -> u64 { 0 }
+
+// ---- macOS-only picker options & window framing style (3) ----
+
+@target(os: "windows")
+@export("hex_mac_picker_set_options")
+pub fn win_picker_set_options(_timer_seconds: u64, _flags: u64, _pos_kind: u64, _pos_x: f64, _pos_y: f64) -> u64 { 0 }
+
+@target(os: "windows")
+@export("hex_mac_picker_poll_options")
+pub fn win_picker_poll_options(mut _out_words: [u64], mut _out_pos: [f64]) -> u64 { 0 }
+
+@target(os: "windows")
+@export("hex_mac_screen_capture_set_style")
+pub fn win_screen_capture_set_style(_hide_desktop_icons: u64, _window_wallpaper: u64, _window_padding: u64, _window_shadow: u64) -> u64 { 0 }

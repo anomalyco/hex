@@ -584,6 +584,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         let cap_now_ms = host_epoch_ms().to_u64()
         step_live_annotate(mut app, cap_now_ms, now_ns, live_peak)
         router_poll_pending(mut app, now_ns)
+        cap_sync_picker_options(mut app, mut db)
         step_live_capture(mut app, cap_now_ms)
         if ocr_take_busy_cue(mut app.capture.ocr) { let _ = app.settings.sfx.play(.Error) }
         step_blood_shot_editor(mut app, cap_now_ms)

@@ -12,11 +12,12 @@ test "capture settings cycles wrap and default safely" {
     assert csv_next_jpeg_quality(100) == 70
     assert csv_next_jpeg_quality(55) == 90
 
-    assert csv_next_timer(0) == 3
+    assert csv_next_timer(0) == 2
+    assert csv_next_timer(2) == 3
     assert csv_next_timer(3) == 5
     assert csv_next_timer(5) == 10
     assert csv_next_timer(10) == 0
-    assert csv_next_timer(7) == 3
+    assert csv_next_timer(7) == 2
 
     assert csv_next_fps(24) == 30
     assert csv_next_fps(30) == 60
@@ -55,7 +56,8 @@ test "capture settings cycles wrap and default safely" {
 test "capture settings panel height grows for JPEG and clears its top" {
     let png_bottom = capture_settings_panel_bottom(100.0, CaptureSettings {})
     let jpeg_bottom = capture_settings_panel_bottom(100.0, CaptureSettings { format: CaptureFormat.Jpeg })
-    let total_rows: f32 = if host_overlays_supported() { 27.0 } else { 22.0 }
+    let mac_rows: f32 = if std.os.macos() { 6.0 } else { 0.0 }
+    let total_rows: f32 = (if host_overlays_supported() { 27.0 } else { 22.0 }) + mac_rows
     let base_bottom = 100.0 + total_rows * DS_ROW_H + 3.0 * DS_SECTION_GAP + DS_SPACE_2
     assert png_bottom == base_bottom
     assert jpeg_bottom == base_bottom + DS_ROW_H
@@ -107,9 +109,25 @@ test "capture settings clicks card 1 switches, format, quality, corner and timer
     let (tx, ty) = csv_test_center(csv_button_rect(timer_row, "", "Off"))
     assert capture_settings_panel_click(width, top_y, data, tx, ty) == .Some(CaptureSettingAction.CycleTimer)
 
+    let is_mac = std.os.macos()
+    if is_mac {
+        let (cix, ciy) = csv_test_center(row_switch_rect(csv_row(card, timer_idx + 1)))
+        assert capture_settings_panel_click(width, top_y, data, cix, ciy) == .Some(CaptureSettingAction.ToggleCursorInfo)
+        let (hix, hiy) = csv_test_center(row_switch_rect(csv_row(card, timer_idx + 2)))
+        assert capture_settings_panel_click(width, top_y, data, hix, hiy) == .Some(CaptureSettingAction.ToggleHideDesktopIcons)
+        let (tpx, tpy) = csv_test_center(csv_button_rect(csv_row(card, timer_idx + 3), "", "Top"))
+        assert capture_settings_panel_click(width, top_y, data, tpx, tpy) == .Some(CaptureSettingAction.CycleToolbarPosition)
+        let (wwx, wwy) = csv_test_center(row_switch_rect(csv_row(card, timer_idx + 4)))
+        assert capture_settings_panel_click(width, top_y, data, wwx, wwy) == .Some(CaptureSettingAction.ToggleWindowWallpaper)
+        let (wpx, wpy) = csv_test_center(csv_button_rect(csv_row(card, timer_idx + 5), "", "None"))
+        assert capture_settings_panel_click(width, top_y, data, wpx, wpy) == .Some(CaptureSettingAction.CycleWindowPadding)
+        let (wsx, wsy) = csv_test_center(row_switch_rect(csv_row(card, timer_idx + 6)))
+        assert capture_settings_panel_click(width, top_y, data, wsx, wsy) == .Some(CaptureSettingAction.ToggleWindowShadow)
+    }
+
     let fb = ui.engine.FrameBuffers.new()
     let tb: Vec<u8> = []
-    draw_capture_settings_panel(mut fb, mut tb, width, top_y, data, Pointer {}, ui.Rect.new(0.0, 0.0, width, 1600.0), Palette.dark())
+    draw_capture_settings_panel(mut fb, mut tb, width, top_y, data, Pointer {}, ui.Rect.new(0.0, 0.0, width, 2000.0), Palette.dark())
     let drawn = std.text.from_utf8(tb) ?? ""
     assert drawn.contains("Quick-access preview") == overlays
     assert drawn.contains("Preview corner") == overlays
@@ -119,6 +137,12 @@ test "capture settings clicks card 1 switches, format, quality, corner and timer
     assert drawn.contains("Confirm before deleting") == overlays
     assert drawn.contains("Freeze screen") == overlays
     assert drawn.contains("Countdown timer")
+    assert drawn.contains("Show cursor coordinates") == is_mac
+    assert drawn.contains("Hide desktop icons") == is_mac
+    assert drawn.contains("Toolbar position") == is_mac
+    assert drawn.contains("Window wallpaper") == is_mac
+    assert drawn.contains("Window padding") == is_mac
+    assert drawn.contains("Window shadow") == is_mac
 
     let jdata = CaptureSettingsPanelData { cfg: CaptureSettings { format: CaptureFormat.Jpeg, jpeg_quality: 80 } }
     let jcard = csv_layout(width, top_y, CaptureFormat.Jpeg).card1

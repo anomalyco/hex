@@ -6,6 +6,20 @@
 #define HEX_SCREEN_PICKER_TOOLBAR_H
 
 #import "hex_glass_kit.h"
+#import "screen_picker_geom.h"
+
+static const CGFloat HEX_PK_GRIP_W = 14.0;
+static const CGFloat HEX_PK_DRAG_SLOP = 3.0;
+
+@class HexPickerBar;
+
+@interface HexPickerDragView : NSView {
+@public
+    __weak HexPickerBar *bar;
+    BOOL showGrip, dragging, moved;
+    NSPoint startScreen, startOrigin;
+}
+@end
 
 @interface HexPickerButton : NSButton {
 @public
@@ -56,16 +70,29 @@ static const CGFloat HEX_PK_ICON_X = HG_BTN * 0.5, HEX_PK_TEXT_X = HEX_PK_ICON_X
 @interface HexPickerBar : NSObject {
 @public
     HgGlass glass;
+    HexPickerDragView *dragView;
     NSArray<HexPickerButton *> *modes, *extras; // extras: microphone, system audio and full screen, for Record
-    HexPickerButton *cancel;
+    HexPickerButton *options, *cancel;
     NSArray<CALayer *> *seams;
     CALayer *pill;
     HgTrack width;
     CADisplayLink *link;
     double last;
     uint64_t shown;
+    uint64_t posKind;
+    double posX, posY;
+    NSRect visibleRect; // host-local AppKit coords; empty falls back to superview.bounds
+    BOOL showOptions, showGrip;
+    uint64_t shotTimer;
+    void (^onMove)(double nx, double ny);
 }
 - (instancetype)initOn:(NSView *)host target:(id)target modeAction:(SEL)mode mic:(SEL)mic audio:(SEL)audio start:(SEL)start cancel:(SEL)cancel;
+- (void)setOptionsTarget:(id)target action:(SEL)action;
+- (void)setShotTimer:(uint64_t)seconds;
+- (void)setVisibleRect:(NSRect)vis;
+- (void)setPositionKind:(uint64_t)kind normX:(double)nx normY:(double)ny;
+- (void)setMovableWithHandler:(void (^)(double nx, double ny))handler;
+- (void)dragToOrigin:(NSPoint)origin commit:(BOOL)commit;
 - (void)showMode:(uint64_t)mode mic:(BOOL)mic audio:(BOOL)audio;
 - (void)overPicture:(BOOL)frozen;
 - (void)enter;
@@ -92,6 +119,10 @@ static const CGFloat HEX_PK_ICON_X = HG_BTN * 0.5, HEX_PK_TEXT_X = HEX_PK_ICON_X
 - (instancetype)initOn:(NSView *)host target:(id)t modeAction:(SEL)mode mic:(SEL)mic audio:(SEL)audio start:(SEL)start cancel:(SEL)stop {
     if (!(self = [super init])) return nil;
     glass = hg_glass(HG_CLEAR, HG_TINT_PILL, YES, nil);
+    dragView = [[HexPickerDragView alloc] initWithFrame:glass.content.bounds];
+    dragView->bar = self;
+    dragView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    [glass.content addSubview:dragView];
     pill = hg_still([CALayer layer]);
     pill.backgroundColor = hg_white(HG_ON).CGColor;
     pill.cornerRadius = HG_BTN * 0.5;
@@ -107,8 +138,15 @@ static const CGFloat HEX_PK_ICON_X = HG_BTN * 0.5, HEX_PK_TEXT_X = HEX_PK_ICON_X
     HexPickerButton *go = [self button:@"Full Screen" symbol:@"record.circle.fill|record.circle" target:t action:start tag:0];
     go->kind = HG_STOP;
     extras = @[ m, a, go ];
+    options = [self button:@"Options" symbol:@"slider.horizontal.3" target:nil action:NULL tag:0];
+    options->lone = YES;
+    options.hidden = YES;
     cancel = [self button:@"Cancel" symbol:@"xmark" target:t action:stop tag:0];
     cancel->lone = YES;
+    posKind = HEX_PICKER_POS_TOP;
+    posX = 0.5;
+    posY = 0.5;
+    visibleRect = NSZeroRect;
     NSMutableArray *lines = [NSMutableArray array];
     for (int i = 0; i < 2; i++) {
         CALayer *l = hg_still([CALayer layer]);
@@ -134,16 +172,118 @@ static const CGFloat HEX_PK_ICON_X = HG_BTN * 0.5, HEX_PK_TEXT_X = HEX_PK_ICON_X
     seams[i].frame = CGRectMake(x, (HG_PILL_H - 18.0) * 0.5, 0.5, 18.0);
     seams[i].hidden = !on;
 }
+- (CGFloat)leadX { return HG_INSET + (showGrip ? HEX_PK_GRIP_W : 0.0); }
+- (CGFloat)trailWidth {
+    CGFloat opt = showOptions ? ([options fit] + 2.0) : 0.0;
+    return 13.0 + opt + HG_BTN + HG_INSET;
+}
+- (NSRect)effectiveVisibleRect {
+    NSRect hb = glass.view.superview.bounds;
+    if (NSIsEmptyRect(visibleRect)) return hb;
+    NSRect inter = NSIntersectionRect(hb, visibleRect);
+    return NSIsEmptyRect(inter) ? hb : inter;
+}
 - (void)place {
     NSRect hb = glass.view.superview.bounds;
-    CGFloat still = [self run:modes from:HG_INSET] + 13.0 + HG_BTN + HG_INSET; // centred as if nothing were added
-    NSRect r = NSMakeRect(floor((NSWidth(hb) - still) * 0.5), NSHeight(hb) - 64.0 - HG_PILL_H, width.x, HG_PILL_H);
-    r.origin.x = MAX(8.0, MIN(r.origin.x, NSWidth(hb) - width.to - 8.0));
+    NSRect vis = [self effectiveVisibleRect];
+    CGFloat still = [self run:modes from:[self leadX]] + [self trailWidth]; // centred as if nothing were added
+    double ox = 0.0, oy = 0.0;
+    CGFloat clampW = MAX(width.x, width.to);
+    hex_picker_bar_resolve(posKind, posX, posY, still, clampW, HG_PILL_H, NSHeight(hb),
+                           vis.origin.x, vis.origin.y, NSWidth(vis), NSHeight(vis),
+                           HEX_PICKER_BAR_MARGIN, &ox, &oy);
+    NSRect r = NSMakeRect((CGFloat)ox, (CGFloat)oy, width.x, HG_PILL_H);
     hg_quiet(^{
         hg_glass_place(&self->glass, r, HG_PILL_R);
+        self->dragView.frame = self->glass.content.bounds;
         self->cancel.frame = NSMakeRect(NSWidth(r) - HG_INSET - HG_BTN, HG_INSET, HG_BTN, HG_BTN);
-        [self seam:1 at:NSMinX(self->cancel.frame) - 7.0 shown:YES];
+        CGFloat seamRight = NSMinX(self->cancel.frame);
+        if (self->showOptions) {
+            CGFloat ow = [self->options fit];
+            self->options.frame = NSMakeRect(seamRight - 2.0 - ow, HG_INSET, ow, HG_BTN);
+            seamRight = NSMinX(self->options.frame);
+        }
+        [self seam:1 at:seamRight - 7.0 shown:YES];
     });
+}
+- (void)relayoutWidth:(BOOL)instant {
+    if (shown == UINT64_MAX || shown >= modes.count) return;
+    BOOL rec = shown == 3;
+    CGFloat x = [self run:modes from:[self leadX]];
+    [self run:extras from:x + 13.0];
+    [self seam:0 at:x + 6.0 shown:rec];
+    pill.frame = modes[(NSUInteger)shown].frame;
+    width.to = (rec ? NSMaxX(extras.lastObject.frame) : x) + [self trailWidth];
+    if (instant || hg_reduce_motion()) width = hg_at(width.to);
+    else [self run];
+    [self place];
+}
+- (void)setOptionsTarget:(id)target action:(SEL)action {
+    options.target = target;
+    options.action = action;
+    showOptions = (target != nil && action != NULL);
+    options.hidden = !showOptions;
+    [self relayoutWidth:YES];
+}
+- (void)setShotTimer:(uint64_t)seconds {
+    uint64_t norm = (uint64_t)hex_picker_normalize_timer(seconds);
+    if (shotTimer == norm) return;
+    shotTimer = norm;
+    if (norm == 0) {
+        options->symbol = @"slider.horizontal.3";
+        options.title = @"Options";
+        options.accessibilityLabel = @"Options";
+        options.toolTip = @"Options";
+        options->lone = YES;
+        options->kind = HG_QUIET;
+        options->on = NO;
+    } else {
+        NSString *lbl = [NSString stringWithFormat:@"%llus", (unsigned long long)norm];
+        options->symbol = @"timer";
+        options.title = lbl;
+        options.accessibilityLabel = [NSString stringWithFormat:@"Options, timer %llu seconds", (unsigned long long)norm];
+        options.toolTip = [NSString stringWithFormat:@"Timer: %llu s (this shot)", (unsigned long long)norm];
+        options->lone = NO;
+        options->kind = HG_SOFT;
+        options->on = YES;
+    }
+    options.needsDisplay = YES;
+    [self relayoutWidth:NO];
+}
+- (void)setVisibleRect:(NSRect)vis {
+    visibleRect = vis;
+    if (shown != UINT64_MAX) [self place];
+}
+- (void)setPositionKind:(uint64_t)kind normX:(double)nx normY:(double)ny {
+    posKind = kind <= HEX_PICKER_POS_CUSTOM ? kind : HEX_PICKER_POS_TOP;
+    posX = isfinite(nx) ? hex_pg_clamp(nx, 0.0, 1.0) : 0.5;
+    posY = isfinite(ny) ? hex_pg_clamp(ny, 0.0, 1.0) : 0.5;
+    if (shown != UINT64_MAX) [self place];
+}
+- (void)setMovableWithHandler:(void (^)(double nx, double ny))handler {
+    onMove = [handler copy];
+    showGrip = (onMove != nil);
+    dragView->showGrip = showGrip;
+    dragView.needsDisplay = YES;
+    [self relayoutWidth:YES];
+}
+- (void)dragToOrigin:(NSPoint)origin commit:(BOOL)commit {
+    if (!glass.view.superview) return;
+    NSRect vis = [self effectiveVisibleRect];
+    CGFloat bw = MAX(width.x, width.to);
+    double cx = 0.0, cy = 0.0, nx = 0.5, ny = 0.5;
+    hex_picker_bar_clamp(origin.x, origin.y, bw, HG_PILL_H,
+                         vis.origin.x, vis.origin.y, NSWidth(vis), NSHeight(vis),
+                         HEX_PICKER_BAR_MARGIN, &cx, &cy);
+    hex_picker_bar_to_norm(cx, cy, bw, HG_PILL_H,
+                           vis.origin.x, vis.origin.y, NSWidth(vis), NSHeight(vis),
+                           HEX_PICKER_BAR_MARGIN, &nx, &ny);
+    posKind = HEX_PICKER_POS_CUSTOM;
+    posX = nx;
+    posY = ny;
+    [self place];
+    [glass.view.window invalidateCursorRectsForView:glass.view.superview];
+    if (commit && onMove) onMove(nx, ny);
 }
 - (void)showMode:(uint64_t)mode mic:(BOOL)mic audio:(BOOL)audio {
     BOOL first = shown == UINT64_MAX, rec = mode == 3, still = first || hg_reduce_motion();
@@ -152,7 +292,7 @@ static const CGFloat HEX_PK_ICON_X = HG_BTN * 0.5, HEX_PK_TEXT_X = HEX_PK_ICON_X
     for (HexPickerButton *b in extras) b.needsDisplay = YES;
     if (mode == shown || mode >= modes.count) return;
     shown = mode;
-    CGFloat x = [self run:modes from:HG_INSET];
+    CGFloat x = [self run:modes from:[self leadX]];
     [self run:extras from:x + 13.0];
     [self seam:0 at:x + 6.0 shown:rec];
     for (HexPickerButton *b in extras) {
@@ -168,7 +308,7 @@ static const CGFloat HEX_PK_ICON_X = HG_BTN * 0.5, HEX_PK_TEXT_X = HEX_PK_ICON_X
         [pill addAnimation:hg_spring_to(@"position.x", HG_C_MOVE, @(from.x), @(pill.position.x)) forKey:@"x"];
         [pill addAnimation:hg_spring_to(@"bounds.size.width", HG_C_MOVE, @(wide), @(pill.bounds.size.width)) forKey:@"w"];
     }
-    width.to = (rec ? NSMaxX(extras.lastObject.frame) : x) + 13.0 + HG_BTN + HG_INSET;
+    width.to = (rec ? NSMaxX(extras.lastObject.frame) : x) + [self trailWidth];
     if (still) width = hg_at(width.to);
     else [self run];
     [self place];
@@ -194,6 +334,63 @@ static const CGFloat HEX_PK_ICON_X = HG_BTN * 0.5, HEX_PK_TEXT_X = HEX_PK_ICON_X
 - (void)drop {
     [link invalidate];
     link = nil;
+}
+@end
+
+@implementation HexPickerDragView
+- (BOOL)acceptsFirstMouse:(NSEvent *)e { (void)e; return YES; }
+- (BOOL)allowsVibrancy { return NO; }
+- (void)resetCursorRects {
+    NSCursor *c = showGrip ? [NSCursor openHandCursor] : [NSCursor arrowCursor];
+    [self addCursorRect:self.bounds cursor:c];
+}
+- (void)drawRect:(NSRect)dirty {
+    (void)dirty;
+    if (!showGrip) return;
+    CGContextRef ctx = NSGraphicsContext.currentContext.CGContext;
+    if (!ctx) return;
+    CGFloat midY = NSMidY(self.bounds);
+    CGFloat x0 = HG_INSET + 4.0;
+    CGContextSetFillColorWithColor(ctx, hg_white(0.32).CGColor);
+    for (int col = 0; col < 2; col++) {
+        for (int row = -1; row <= 1; row++) {
+            CGContextFillEllipseInRect(ctx, CGRectMake(x0 + col * 4.0, midY + row * 4.0 - 1.0, 2.0, 2.0));
+        }
+    }
+}
+- (void)mouseDown:(NSEvent *)e {
+    (void)e;
+    HexPickerBar *b = bar;
+    if (!b || !b->onMove) return;
+    dragging = YES;
+    moved = NO;
+    startScreen = [NSEvent mouseLocation];
+    startOrigin = b->glass.view.frame.origin;
+    [[NSCursor closedHandCursor] set];
+}
+- (void)mouseDragged:(NSEvent *)e {
+    (void)e;
+    if (!dragging) return;
+    HexPickerBar *b = bar;
+    if (!b) return;
+    NSPoint cur = [NSEvent mouseLocation];
+    CGFloat dx = cur.x - startScreen.x, dy = cur.y - startScreen.y;
+    if (!moved && hypot(dx, dy) < HEX_PK_DRAG_SLOP) return;
+    moved = YES;
+    [b dragToOrigin:NSMakePoint(startOrigin.x + dx, startOrigin.y + dy) commit:NO];
+}
+- (void)mouseUp:(NSEvent *)e {
+    (void)e;
+    if (!dragging) return;
+    dragging = NO;
+    HexPickerBar *b = bar;
+    if (b && moved) {
+        NSPoint cur = [NSEvent mouseLocation];
+        [b dragToOrigin:NSMakePoint(startOrigin.x + (cur.x - startScreen.x),
+                                    startOrigin.y + (cur.y - startScreen.y)) commit:YES];
+    }
+    moved = NO;
+    [(showGrip ? [NSCursor openHandCursor] : [NSCursor arrowCursor]) set];
 }
 @end
 

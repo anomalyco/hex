@@ -1,0 +1,212 @@
+/// Picker options, toolbar placement, timer/padding validation, and host sync
+/// helpers (Hex #4051 / #4082). Calls `host_*` wrappers only; zero direct `hex_host.*` calls.
+namespace hex
+
+priv const CAP_TOOLBAR_POS_SCALE: u64 = 10_000
+priv const CAP_MAX_WINDOW_PADDING: u64 = 128
+priv const CAP_PO_FLAG_CURSOR_INFO: u64 = 1
+priv const CAP_PO_FLAG_HIDE_ICONS: u64 = 2
+priv const CAP_PO_DIRTY_CURSOR_INFO: u64 = 1
+priv const CAP_PO_DIRTY_HIDE_ICONS: u64 = 2
+priv const CAP_PO_DIRTY_POSITION: u64 = 4
+
+/// Where the interactive screen picker toolbar rests on the active display.
+/// `Custom` stores normalized `[0.0, 1.0]` coordinates inside the clamped
+/// `visibleFrame` as integer basis points `0..=10_000`.
+@derive(Copy, Eq, Show)
+pub enum CaptureToolbarPos {
+    Top
+    Bottom
+    Center
+    Custom { x: u64, y: u64 }
+}
+
+priv fn cap_clamp_pos_bp(v: u64) -> u64 {
+    if v > CAP_TOOLBAR_POS_SCALE { CAP_TOOLBAR_POS_SCALE } else { v }
+}
+
+priv fn cap_norm_to_bp(v: f64) -> u64 {
+    if !std.f64.is_finite(v) { return 5_000 }
+    if v <= 0.0 { return 0 }
+    if v >= 1.0 { return CAP_TOOLBAR_POS_SCALE }
+    cap_clamp_pos_bp(std.f64.round(v * CAP_TOOLBAR_POS_SCALE.to_f64()).to_u64())
+}
+
+pub fn CaptureToolbarPos.code(p: CaptureToolbarPos) -> u64 {
+    match p {
+        CaptureToolbarPos.Top => 0
+        CaptureToolbarPos.Bottom => 1
+        CaptureToolbarPos.Center => 2
+        CaptureToolbarPos.Custom => 3
+    }
+}
+
+pub fn CaptureToolbarPos.norm_x(p: CaptureToolbarPos) -> f64 {
+    match p {
+        CaptureToolbarPos.Custom { x, .. } => cap_clamp_pos_bp(x).to_f64() / CAP_TOOLBAR_POS_SCALE.to_f64()
+        _ => 0.5
+    }
+}
+
+pub fn CaptureToolbarPos.norm_y(p: CaptureToolbarPos) -> f64 {
+    match p {
+        CaptureToolbarPos.Custom { y, .. } => cap_clamp_pos_bp(y).to_f64() / CAP_TOOLBAR_POS_SCALE.to_f64()
+        _ => 0.5
+    }
+}
+
+pub fn CaptureToolbarPos.slug(p: CaptureToolbarPos) -> str {
+    match p {
+        CaptureToolbarPos.Top => "top"
+        CaptureToolbarPos.Bottom => "bottom"
+        CaptureToolbarPos.Center => "center"
+        CaptureToolbarPos.Custom { x, y } => "custom:${cap_clamp_pos_bp(x)},${cap_clamp_pos_bp(y)}"
+    }
+}
+
+pub fn CaptureToolbarPos.from_slug(raw: str) -> CaptureToolbarPos {
+    let t = std.text.lower(raw.trim())
+    if t == "bottom" { return CaptureToolbarPos.Bottom }
+    if t == "center" { return CaptureToolbarPos.Center }
+    if t.starts_with("custom:") {
+        let rest = t[7..t.len()]
+        let comma = rest.find(",") ?? rest.len()
+        if comma < rest.len() {
+            let xs = rest[0..comma].trim()
+            let ys = rest[(comma + 1)..rest.len()].trim()
+            if parse_u64_opt(xs) is .Some(x) && parse_u64_opt(ys) is .Some(y) {
+                return CaptureToolbarPos.Custom { x: cap_clamp_pos_bp(x), y: cap_clamp_pos_bp(y) }
+            }
+        }
+    }
+    CaptureToolbarPos.Top
+}
+
+pub fn CaptureToolbarPos.from_host(kind: u64, x: f64, y: f64) -> CaptureToolbarPos {
+    if kind == 1 { CaptureToolbarPos.Bottom }
+    else if kind == 2 { CaptureToolbarPos.Center }
+    else if kind == 3 { CaptureToolbarPos.Custom { x: cap_norm_to_bp(x), y: cap_norm_to_bp(y) } }
+    else { CaptureToolbarPos.Top }
+}
+
+pub fn CaptureToolbarPos.label(p: CaptureToolbarPos) -> str {
+    match p {
+        CaptureToolbarPos.Top => "Top"
+        CaptureToolbarPos.Bottom => "Bottom"
+        CaptureToolbarPos.Center => "Center"
+        CaptureToolbarPos.Custom => "Custom"
+    }
+}
+
+pub fn CaptureToolbarPos.next_preset(p: CaptureToolbarPos) -> CaptureToolbarPos {
+    match p {
+        CaptureToolbarPos.Top => CaptureToolbarPos.Bottom
+        CaptureToolbarPos.Bottom => CaptureToolbarPos.Center
+        CaptureToolbarPos.Center => CaptureToolbarPos.Top
+        CaptureToolbarPos.Custom => CaptureToolbarPos.Top
+    }
+}
+
+/// Normalizes a countdown timer delay to one of the supported choices (0, 2, 3, 5, 10 s).
+@budget(max_heap_allocs: 0)
+priv fn cap_normalize_timer_seconds(s: u64) -> u64 {
+    if s == 0 || s == 2 || s == 3 || s == 5 || s == 10 { s } else { 0 }
+}
+
+/// Clamps single-window screenshot padding to `0..=128` points (Hex #4051).
+@budget(max_heap_allocs: 0)
+priv fn cap_normalize_window_padding(p: u64) -> u64 {
+    if p > CAP_MAX_WINDOW_PADDING { CAP_MAX_WINDOW_PADDING } else { p }
+}
+
+priv fn csv_next_window_padding(p: u64) -> u64 {
+    if p == 0 { 16 } else if p == 16 { 32 } else if p == 32 { 64 } else if p == 64 { 0 } else { 16 }
+}
+
+priv fn csv_window_padding_label(p: u64) -> str {
+    if p == 0 { "None" } else { "${p} pt" }
+}
+
+/// Decodes the per-shot timer word emitted in `picker_poll` `out_words[3]`.
+/// `0` means no override (use sticky `CaptureSettings.timer_seconds`);
+/// otherwise bit 0 is set and `word >> 1` holds the chosen delay (including `0` for Off).
+@budget(max_heap_allocs: 0)
+priv fn cap_shot_timer_override(word: u64) -> Option<u64> {
+    if (word & 1u64) == 0 { .None } else { .Some(cap_normalize_timer_seconds(word >> 1u64)) }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn cap_picker_option_flags(s: CaptureSettings) -> u64 {
+    (if s.cursor_info { CAP_PO_FLAG_CURSOR_INFO } else { 0u64 })
+        | (if s.hide_desktop_icons { CAP_PO_FLAG_HIDE_ICONS } else { 0u64 })
+}
+
+priv fn cap_apply_picker_options_delta(
+    mut s: CaptureSettings, mask: u64, flags: u64, pos_kind: u64, pos_x: f64, pos_y: f64,
+) -> bool {
+    if mask == 0 { return false }
+    let changed = false
+    if (mask & CAP_PO_DIRTY_CURSOR_INFO) != 0 {
+        let next = (flags & CAP_PO_FLAG_CURSOR_INFO) != 0
+        if s.cursor_info != next {
+            s.cursor_info = next
+            changed = true
+        }
+    }
+    if (mask & CAP_PO_DIRTY_HIDE_ICONS) != 0 {
+        let next = (flags & CAP_PO_FLAG_HIDE_ICONS) != 0
+        if s.hide_desktop_icons != next {
+            s.hide_desktop_icons = next
+            changed = true
+        }
+    }
+    if (mask & CAP_PO_DIRTY_POSITION) != 0 {
+        let next = CaptureToolbarPos.from_host(pos_kind, pos_x, pos_y)
+        if s.toolbar_position != next {
+            s.toolbar_position = next
+            changed = true
+        }
+    }
+    changed
+}
+
+priv fn cap_save_extra_settings(mut db: bsqlite.Database, s: CaptureSettings) needs { std.sys.Fs } fails { bsqlite.Error } {
+    history_set_setting(mut db, "capture_cursor_info", cap_bool_setting_str(s.cursor_info))?
+    history_set_setting(mut db, "capture_hide_desktop_icons", cap_bool_setting_str(s.hide_desktop_icons))?
+    history_set_setting(mut db, "capture_toolbar_position", s.toolbar_position.slug())?
+    history_set_setting(mut db, "capture_window_wallpaper", cap_bool_setting_str(s.window_wallpaper))?
+    history_set_setting(mut db, "capture_window_padding", "${cap_normalize_window_padding(s.window_padding)}")?
+    history_set_setting(mut db, "capture_window_shadow", cap_bool_setting_str(s.window_shadow))?
+}
+
+priv fn cap_push_picker_options(s: CaptureSettings) needs { hex_host.StatusHost } {
+    host_picker_set_options(
+        cap_normalize_timer_seconds(s.timer_seconds),
+        cap_picker_option_flags(s),
+        s.toolbar_position.code(),
+        s.toolbar_position.norm_x(),
+        s.toolbar_position.norm_y(),
+    )
+}
+
+priv fn cap_push_capture_style(s: CaptureSettings) needs { hex_host.PasteHost } {
+    host_screen_capture_set_style(HostScreenCaptureStyle {
+        hide_desktop_icons: s.hide_desktop_icons,
+        window_wallpaper: s.window_wallpaper,
+        window_padding: cap_normalize_window_padding(s.window_padding),
+        window_shadow: s.window_shadow,
+    })
+}
+
+/// Applies and persists any in-bar picker option toggles or toolbar drags before `step_live_capture`.
+priv fn cap_sync_picker_options(mut app: LiveRuntime, mut db: bsqlite.Database)
+    needs { hex_host.StatusHost, std.sys.Fs }
+{
+    let (mask, flags, pos_kind, pos_x, pos_y) = host_picker_poll_options()
+    if !cap_apply_picker_options_delta(mut app.capture.settings, mask, flags, pos_kind, pos_x, pos_y) {
+        return
+    }
+    let _ = persist_live_capture_settings(mut app, mut db)
+    sync_captures_panel_mem(mut app)
+    app.history.dirty = true
+}
