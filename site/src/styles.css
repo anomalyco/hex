@@ -1435,7 +1435,11 @@ button.download:hover {
 
 .stack__choices {
   display: inline-flex;
-  flex: none;
+  /* A switch wider than its column (the Linux package choices at 375-390 px) wraps inside its own border instead of
+     running under the copy button beside it. */
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  max-width: 100%;
   gap: 0.15rem;
   padding: 0.15rem;
   border: 1px solid var(--surface-line);
@@ -1698,6 +1702,23 @@ button.download:hover {
   }
 }
 
+/* The smallest phone at 150 % text (the 320 px column layout; 260 px is 10.8em) has no room for four 18 px labels in
+   one row without them touching, and narrow tabs are not a 2-row folder. At 11.5em the tab type steps from 0.75rem to
+   0.6875rem (16.5 px there), which leaves about 8 px between labels; 320 px at 125 % is 13.5em and 375 px at 150 % is
+   13.1em, so both keep their type. Normal 320 px is 17.5em. */
+@media (max-width: 24rem) {
+  .install--a .install__os {
+    container-type: inline-size;
+    container-name: os-tabs-narrow;
+  }
+}
+
+@container os-tabs-narrow (max-width: 11.5em) {
+  .install--a .install__os button {
+    font-size: 0.6875rem;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .install--a[data-animate] .install__panel,
   .install--a[data-animate] .install__stacks,
@@ -1752,6 +1773,116 @@ button.download:hover {
   .stack__row:has(.stack__choices) .stack__value {
     grid-row: 2;
     grid-column: 1 / -1;
+  }
+}
+
+/* Enlarged text in the download panel: when the panel is narrow in its own type size (360-440 px at 125 %, 320-520 px
+   at 150 %), each row stacks: label and action on the first line, then the detail, choices and command at full width.
+   Commands wrap instead of ending in an ellipsis, the OS/package choices wrap, and the active stack sets the panel's
+   natural height, so switching Linux packages or architecture never clips or leaves empty space. Normal 16 px panels
+   stay wider than both thresholds (320 px is 17.5em, 361 px is 20.06em), so their layout is unchanged. */
+@media (max-width: 36rem) {
+  .install--a .install__panel {
+    container-type: inline-size;
+    container-name: install-panel-wide;
+  }
+}
+
+@media (max-width: 22.5rem) {
+  .install--a .install__panel {
+    container-name: install-panel-narrow;
+  }
+}
+
+@container install-panel-wide (max-width: 20em) {
+  .install--a .install__stacks {
+    height: auto;
+  }
+
+  .install--a .install__stacks > .stack:not([data-active]) {
+    display: none;
+  }
+
+  .install--a .stack__row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "label action"
+      "value value";
+    gap: 0.45rem 0.6rem;
+    padding: 0.6rem 0.5rem 0.65rem 0.7rem;
+  }
+
+  .install--a .stack__label {
+    grid-area: label;
+  }
+
+  .install--a .stack__action {
+    grid-area: action;
+    justify-self: end;
+  }
+
+  .install--a .stack__row .stack__value {
+    grid-area: value;
+  }
+
+  .install--a .stack__choices button {
+    min-height: 2.25rem;
+  }
+
+  .install--a .stack__value code {
+    flex: 1 1 100%;
+    min-width: 0;
+    overflow: visible;
+    line-height: 1.4;
+    white-space: normal;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
+  }
+}
+
+@container install-panel-narrow (max-width: 16.5em) {
+  .install--a .install__stacks {
+    height: auto;
+  }
+
+  .install--a .install__stacks > .stack:not([data-active]) {
+    display: none;
+  }
+
+  .install--a .stack__row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "label action"
+      "value value";
+    gap: 0.45rem 0.6rem;
+    padding: 0.6rem 0.5rem 0.65rem 0.7rem;
+  }
+
+  .install--a .stack__label {
+    grid-area: label;
+  }
+
+  .install--a .stack__action {
+    grid-area: action;
+    justify-self: end;
+  }
+
+  .install--a .stack__row .stack__value {
+    grid-area: value;
+  }
+
+  .install--a .stack__choices button {
+    min-height: 2.25rem;
+  }
+
+  .install--a .stack__value code {
+    flex: 1 1 100%;
+    min-width: 0;
+    overflow: visible;
+    line-height: 1.4;
+    white-space: normal;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
   }
 }
 
