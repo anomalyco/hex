@@ -10,6 +10,7 @@ priv enum CaptureSettingAction {
     CycleJpegQuality
     ToggleScale1x
     ToggleCopyFile
+    ToggleCopyCloses
     ToggleSaveFile
     ToggleQuickAccess
     CycleCorner
@@ -101,6 +102,7 @@ priv enum CsvShotRow {
     JpegQuality
     Scale1x
     CopyFile
+    CopyCloses
     SaveFile
     QuickAccess
     Corner
@@ -117,6 +119,7 @@ priv fn csv_shot_rows(format: CaptureFormat) -> Vec<CsvShotRow> {
     if format is CaptureFormat.Jpeg { rows.push(.JpegQuality) }
     rows.push(.Scale1x)
     rows.push(.CopyFile)
+    rows.push(.CopyCloses)
     rows.push(.SaveFile)
     if host_overlays_supported() {
         rows.push(.QuickAccess)
@@ -195,13 +198,6 @@ priv fn csv_seg_hit(row: ui.Rect, which: u64, x: f32, y: f32) -> Option<u64> {
     segment_at(r, csv_seg_labels(which), x, y)
 }
 
-priv fn csv_draw_switch_row(
-    mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, row: ui.Rect, title: str,
-    on: bool, p: Pointer, clip: ui.Rect, pal: Palette,
-) {
-    csv_draw_switch_detail_row(mut fb, mut tb, row, title, "", on, p, clip, pal)
-}
-
 priv fn csv_draw_switch_detail_row(
     mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, row: ui.Rect, title: str, detail: str,
     on: bool, p: Pointer, clip: ui.Rect, pal: Palette,
@@ -211,6 +207,13 @@ priv fn csv_draw_switch_detail_row(
     draw_row_text(mut fb, mut tb, row, tw, clip, title, detail, pal)
     let t: f32 = if on { 1.0 } else { 0.0 }
     draw_switch(mut fb, sw, clip, t, 0.0, p.on(slop(sw, 6.0)), pal)
+}
+
+priv fn csv_draw_switch_row(
+    mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, row: ui.Rect, title: str,
+    on: bool, p: Pointer, clip: ui.Rect, pal: Palette,
+) {
+    csv_draw_switch_detail_row(mut fb, mut tb, row, title, "", on, p, clip, pal)
 }
 
 priv fn csv_draw_button_row(
@@ -282,6 +285,7 @@ priv fn draw_capture_settings_panel(
             }
             CsvShotRow.Scale1x => csv_draw_switch_row(mut fb, mut tb, row, "Scale captures to 1x", data.cfg.scale_1x, p, clip, pal)
             CsvShotRow.CopyFile => csv_draw_switch_row(mut fb, mut tb, row, "Copy to clipboard", data.cfg.copy_file, p, clip, pal)
+            CsvShotRow.CopyCloses => csv_draw_switch_detail_row(mut fb, mut tb, row, "Close editor after copy", "Close the screenshot editor and dismiss its card when you copy", data.cfg.copy_closes, p, clip, pal)
             CsvShotRow.SaveFile => csv_draw_switch_row(mut fb, mut tb, row, "Save to disk", data.cfg.save_file, p, clip, pal)
             CsvShotRow.QuickAccess => csv_draw_switch_row(mut fb, mut tb, row, "Quick-access preview", data.cfg.quick_access, p, clip, pal)
             CsvShotRow.Corner => csv_draw_button_row(mut fb, mut tb, row, "Preview corner", "", csv_corner_label(data.cfg.stack_corner), p, clip, pal)
@@ -371,6 +375,7 @@ priv fn capture_settings_panel_click(
             }
             CsvShotRow.Scale1x => if csv_switch_hit(row, x, y) { return .Some(CaptureSettingAction.ToggleScale1x) }
             CsvShotRow.CopyFile => if csv_switch_hit(row, x, y) { return .Some(CaptureSettingAction.ToggleCopyFile) }
+            CsvShotRow.CopyCloses => if csv_switch_hit(row, x, y) { return .Some(CaptureSettingAction.ToggleCopyCloses) }
             CsvShotRow.SaveFile => if csv_switch_hit(row, x, y) { return .Some(CaptureSettingAction.ToggleSaveFile) }
             CsvShotRow.QuickAccess => if csv_switch_hit(row, x, y) { return .Some(CaptureSettingAction.ToggleQuickAccess) }
             CsvShotRow.Corner => if csv_button_hit(row, "", csv_corner_label(data.cfg.stack_corner), x, y) { return .Some(CaptureSettingAction.CycleCorner) }

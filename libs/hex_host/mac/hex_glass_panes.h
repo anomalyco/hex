@@ -13,7 +13,7 @@
 #define HG_PANE_JOIN(a, b) a##b
 #define HG_PANE_NAME(a) HG_PANE_JOIN(a, One)
 #define HG_PANE HG_PANE_NAME(HG_PANES)
-enum { HG_PANES_MAX = 6 };
+enum { HG_PANES_MAX = 20 };
 typedef struct { NSInteger style; CGFloat tint; } HgPaneSpec;
 #endif
 
@@ -72,6 +72,7 @@ typedef struct { NSInteger style; CGFloat tint; } HgPaneSpec;
 // An empty `r` takes the pane away. `kind` tells one thing shown here from the next, so that each grows into
 // place as it opens and then holds still; 0 is for what is simply there.
 - (void)place:(int)i at:(CGRect)r radius:(CGFloat)rad kind:(NSInteger)kind {
+    if (i < 0 || i >= count) return;
     BOOL off = CGRectIsEmpty(r);
     if (glass[i].view.hidden != off) glass[i].view.hidden = off;
     glass[i].shade.hidden = off;
@@ -85,6 +86,7 @@ typedef struct { NSInteger style; CGFloat tint; } HgPaneSpec;
     for (int i = 0; i < count; i++) if (!glass[i].view.hidden) pane[i].needsDisplay = YES;
 }
 - (void)redraw:(int)i in:(CGRect)r {
+    if (i < 0 || i >= count) return;
     if (!glass[i].view.hidden) [pane[i] setNeedsDisplayInRect:CGRectOffset(r, -pane[i]->at.x, -pane[i]->at.y)];
 }
 @end

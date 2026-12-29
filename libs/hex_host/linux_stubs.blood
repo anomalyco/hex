@@ -227,6 +227,10 @@ pub fn linux_thumb_poll(mut _out_action: [u64], mut _out_path: [u8]) -> u64 { 0 
 pub fn linux_thumb_clear() -> u64 { 1 }
 
 @target(os: "linux")
+@export("hex_mac_thumb_dismiss")
+pub fn linux_thumb_dismiss(_path: [u8]) -> u64 { 0 }
+
+@target(os: "linux")
 @export("hex_mac_thumb_set_auto_close")
 pub fn linux_thumb_set_auto_close(_enabled: u64) -> u64 { 1 }
 
@@ -362,6 +366,25 @@ pub fn linux_shot_editor_is_open() -> u64 { 0 }
 @target(os: "linux")
 @export("hex_mac_shot_editor_close")
 pub fn linux_shot_editor_close() {}
+
+@target(os: "linux")
+@export("hex_mac_shot_editor_set_config")
+pub fn linux_shot_editor_set_config(_flags: u64) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_shot_editor_poll")
+pub fn linux_shot_editor_poll(mut out_action: [u64], mut _out_payload: [u8]) -> u64 {
+    if !out_action.is_empty() { out_action[0] = 0 }
+    0
+}
+
+@target(os: "linux")
+@export("hex_mac_shot_editor_set_sessions")
+pub fn linux_shot_editor_set_sessions(_status: u64, _tsv: [u8]) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_shot_editor_set_send_state")
+pub fn linux_shot_editor_set_send_state(_status: u64, _msg: [u8]) -> u64 { 0 }
 
 @target(os: "linux")
 @export("hex_mac_rec_editor_open")

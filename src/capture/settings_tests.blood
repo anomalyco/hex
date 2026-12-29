@@ -55,7 +55,7 @@ test "capture settings cycles wrap and default safely" {
 test "capture settings panel height grows for JPEG and clears its top" {
     let png_bottom = capture_settings_panel_bottom(100.0, CaptureSettings {})
     let jpeg_bottom = capture_settings_panel_bottom(100.0, CaptureSettings { format: CaptureFormat.Jpeg })
-    let total_rows: f32 = if host_overlays_supported() { 27.0 } else { 22.0 }
+    let total_rows: f32 = if host_overlays_supported() { 28.0 } else { 23.0 }
     let base_bottom = 100.0 + total_rows * DS_ROW_H + 3.0 * DS_SECTION_GAP + DS_SPACE_2
     assert png_bottom == base_bottom
     assert jpeg_bottom == base_bottom + DS_ROW_H
@@ -84,24 +84,26 @@ test "capture settings clicks card 1 switches, format, quality, corner and timer
     assert capture_settings_panel_click(width, top_y, data, sx, sy) == .Some(CaptureSettingAction.ToggleScale1x)
     let (cx, cy) = csv_test_center(row_switch_rect(csv_row(card, 3)))
     assert capture_settings_panel_click(width, top_y, data, cx, cy) == .Some(CaptureSettingAction.ToggleCopyFile)
-    let (svx, svy) = csv_test_center(row_switch_rect(csv_row(card, 4)))
+    let (clx, cly) = csv_test_center(row_switch_rect(csv_row(card, 4)))
+    assert capture_settings_panel_click(width, top_y, data, clx, cly) == .Some(CaptureSettingAction.ToggleCopyCloses)
+    let (svx, svy) = csv_test_center(row_switch_rect(csv_row(card, 5)))
     assert capture_settings_panel_click(width, top_y, data, svx, svy) == .Some(CaptureSettingAction.ToggleSaveFile)
     let overlays = host_overlays_supported()
     let timer_idx: u64 = if overlays {
-        let (qx, qy) = csv_test_center(row_switch_rect(csv_row(card, 5)))
+        let (qx, qy) = csv_test_center(row_switch_rect(csv_row(card, 6)))
         assert capture_settings_panel_click(width, top_y, data, qx, qy) == .Some(CaptureSettingAction.ToggleQuickAccess)
-        let corner_row = csv_row(card, 6)
+        let corner_row = csv_row(card, 7)
         let (corner_x, corner_y) = csv_test_center(csv_button_rect(corner_row, "", csv_corner_label(CapsuleCorner.BottomLeft)))
         assert capture_settings_panel_click(width, top_y, data, corner_x, corner_y) == .Some(CaptureSettingAction.CycleCorner)
-        let (acx, acy) = csv_test_center(row_switch_rect(csv_row(card, 7)))
+        let (acx, acy) = csv_test_center(row_switch_rect(csv_row(card, 8)))
         assert capture_settings_panel_click(width, top_y, data, acx, acy) == .Some(CaptureSettingAction.ToggleAutoClose)
-        let (cdx, cdy) = csv_test_center(row_switch_rect(csv_row(card, 8)))
+        let (cdx, cdy) = csv_test_center(row_switch_rect(csv_row(card, 9)))
         assert capture_settings_panel_click(width, top_y, data, cdx, cdy) == .Some(CaptureSettingAction.ToggleConfirmDelete)
-        let (fx, fy2) = csv_test_center(row_switch_rect(csv_row(card, 9)))
+        let (fx, fy2) = csv_test_center(row_switch_rect(csv_row(card, 10)))
         assert capture_settings_panel_click(width, top_y, data, fx, fy2) == .Some(CaptureSettingAction.ToggleFreeze)
-        10
+        11
     } else {
-        5
+        6
     }
     let timer_row = csv_row(card, timer_idx)
     let (tx, ty) = csv_test_center(csv_button_rect(timer_row, "", "Off"))
@@ -111,6 +113,8 @@ test "capture settings clicks card 1 switches, format, quality, corner and timer
     let tb: Vec<u8> = []
     draw_capture_settings_panel(mut fb, mut tb, width, top_y, data, Pointer {}, ui.Rect.new(0.0, 0.0, width, 1600.0), Palette.dark())
     let drawn = std.text.from_utf8(tb) ?? ""
+    assert drawn.contains("Close editor after copy")
+    assert drawn.contains("Close the screenshot editor and dismiss its card when you copy")
     assert drawn.contains("Quick-access preview") == overlays
     assert drawn.contains("Preview corner") == overlays
     assert drawn.contains("Auto-close quick-access cards") == overlays
@@ -209,4 +213,38 @@ test "capture settings clicks card 4 reveal, router toggle and retry" {
     let (rtx, rty) = csv_test_center(csv_button_rect(retry_row, "arrow.clockwise", "Retry"))
     assert capture_settings_panel_click(width, top_y, data, rtx, rty) == .Some(CaptureSettingAction.RouterRetryAll)
     assert capture_settings_panel_click(width, top_y, data, card4.x + 4.0, card4.y + 4.0) is .None
+}
+
+test "capture copy_closes defaults true, appears in shot rows, round-trips and toggles" {
+    let def_cfg = CaptureSettings {}
+    assert def_cfg.copy_closes
+    let in_png = for r in csv_shot_rows(CaptureFormat.Png) {
+        if r == CsvShotRow.CopyCloses { break true }
+    } else { false }
+    let in_jpeg = for r in csv_shot_rows(CaptureFormat.Jpeg) {
+        if r == CsvShotRow.CopyCloses { break true }
+    } else { false }
+    assert in_png && in_jpeg
+
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+
+        assert load_capture_settings(mut db).copy_closes
+        save_capture_settings(mut db, CaptureSettings { copy_closes: false })?
+        assert !load_capture_settings(mut db).copy_closes
+        save_capture_settings(mut db, CaptureSettings { copy_closes: true })?
+        assert load_capture_settings(mut db).copy_closes
+
+        let app = guide_app(mut db)
+        assert app.capture.settings.copy_closes
+        apply_capture_setting_action(mut app, CaptureSettingAction.ToggleCopyCloses, 1_000u64, mut db)
+        assert !app.capture.settings.copy_closes
+        assert !app.history.captures.settings_data.cfg.copy_closes
+        assert !load_capture_settings(mut db).copy_closes
+        apply_capture_setting_action(mut app, CaptureSettingAction.ToggleCopyCloses, 2_000u64, mut db)
+        assert app.capture.settings.copy_closes
+        assert app.history.captures.settings_data.cfg.copy_closes
+        assert load_capture_settings(mut db).copy_closes
+    }
 }

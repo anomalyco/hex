@@ -1,0 +1,90 @@
+/// Pure-Blood OpenCode screenshot `Send` payload builders and TSV session formatter.
+/// `.Net`-free: callers submit the returned JSON body through `host_loopback_http_submit`.
+namespace hex
+
+priv const SHOT_SEND_MAX_RAW_BYTES: u64 = 9_000_000
+priv const SHOT_SEND_MAX_B64_BYTES: u64 = 12_582_912
+priv const SHOT_SEND_TIMEOUT_MS: u64 = 10_000
+
+/// Formats sessions as `<id>\t<title>\t<directory>\t<0|1>\n`, replacing control
+/// whitespace (`\t`, `\r`, `\n`, NUL) with spaces so TSV framing stays intact.
+priv fn shot_send_format_sessions_tsv(sessions: [OpenCodeSession]) -> str {
+    if sessions.is_empty() { return "" }
+    let out = std.text.with_capacity(sessions.len() * 128)
+    for i in 0..sessions.len() {
+        let sid = apip_tsv_safe(sessions[i].id)
+        let st = apip_tsv_safe(sessions[i].title)
+        let sd = apip_tsv_safe(sessions[i].directory)
+        let busy_flag = if sessions[i].busy { "1" } else { "0" }
+        out.push("${sid}\t${st}\t${sd}\t${busy_flag}\n")
+    }
+    out
+}
+
+/// Validates `session_id` as a non-empty URL-safe `[A-Za-z0-9_-]` segment and
+/// returns the OpenCode prompt endpoint path.
+priv fn shot_send_session_prompt_path(session_id: str) -> Option<str> {
+    if !ract_is_safe_session_id(session_id) { return .None }
+    .Some("/api/session/${session_id}/prompt")
+}
+
+/// Named arguments for `shot_send_format_prompt_body` so adjacent string roles cannot be swapped.
+priv struct ShotSendPrompt {
+    text: str = ""
+    filename: str = ""
+    mime: str = ""
+    b64: str = ""
+    busy: bool = false
+}
+
+/// Builds the JSON body for `POST /api/session/{id}/prompt` with an inline
+/// base64 screenshot attachment, matching `router_format_opencode_prompt_body`.
+priv fn shot_send_format_prompt_body(req: ShotSendPrompt) -> str {
+    let trimmed_text = req.text.trim()
+    let body_text = if trimmed_text.len() > 0 { trimmed_text.clone() } else { "Attached screenshot." }
+    let raw_name = req.filename.trim()
+    let name = if raw_name.len() > 0 { raw_name.clone() } else { "screenshot.png" }
+    let raw_mime = req.mime.trim()
+    let eff_mime = if raw_mime.len() > 0 { raw_mime.clone() } else { router_sheet_mime_for_name(name) }
+    let text_esc = json_escape_str(body_text)
+    let name_esc = json_escape_str(name)
+    let mime_esc = json_escape_str(eff_mime)
+    let out: str = "{\"text\":\"${text_esc}\",\"files\":["
+    if req.b64.len() > 0 && req.b64.len() <= SHOT_SEND_MAX_B64_BYTES {
+        out.push("{\"uri\":\"data:${mime_esc};base64,${req.b64}\",\"name\":\"${name_esc}\",\"mime\":\"${mime_esc}\",\"description\":\"Screenshot from Hex\"}")
+    }
+    let delivery: str = if req.busy { "queue" } else { "steer" }
+    out.push("],\"delivery\":\"${delivery}\"}")
+    out
+}
+
+/// Reads and base64-encodes a screenshot file via `router_read_inline_sheet`
+/// (9 MB raw / 12 MiB base64 cap, MIME sniffed from magic bytes) and returns
+/// the serialized OpenCode prompt JSON body or a short user-facing error.
+priv fn shot_send_build_from_file(png_path: str, note: str, busy: bool) -> Result<str, str>
+    needs { std.sys.Fs }
+{
+    if png_path.is_empty() {
+        return .Err("Screenshot file is missing")
+    }
+    let size: u64 = try {
+        std.sys.Fs.stat(png_path)?.len
+    } catch {
+        std.sys.IoError { .. } => return .Err("Couldn't read screenshot file")
+    }
+    if size == 0u64 {
+        return .Err("Screenshot file is empty")
+    }
+    if size > SHOT_SEND_MAX_RAW_BYTES {
+        return .Err("Screenshot is too large to send (max 9 MB)")
+    }
+    let (b64, mime) = router_read_inline_sheet(png_path)
+    if b64.is_empty() {
+        return .Err("Couldn't read screenshot file")
+    }
+    if b64.len() > SHOT_SEND_MAX_B64_BYTES {
+        return .Err("Screenshot is too large to send (max 9 MB)")
+    }
+    let name = path_basename(png_path)
+    .Ok(shot_send_format_prompt_body(ShotSendPrompt { text: note.clone(), filename: name, mime, b64, busy }))
+}

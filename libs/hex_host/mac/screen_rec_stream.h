@@ -1,11 +1,17 @@
 // SCStream configuration, retiming, sample output, and finalization for screen_rec_mac.m.
+#import "screen_self_filter.h"
 @implementation HexScreenRecorder (Stream)
 - (void)configureWithContent:(SCShareableContent *)content {
     if (![self stillStartingOwner]) return;
     SCContentFilter *filter = nil; CGRect localRect = CGRectZero; BOOL hasSourceRect = NO; pid_t selfPid = getpid();
+    NSSet<NSNumber *> *allowedSelf = ssf_capturable_self_window_ids();
     if (_mode == 1) {
         SCWindow *target = nil;
-        for (SCWindow *win in content.windows) if (win.windowID == (CGWindowID)_wid && win.owningApplication.processID != selfPid) { target = win; break; }
+        for (SCWindow *win in content.windows) {
+            if (win.windowID == (CGWindowID)_wid &&
+                (win.owningApplication.processID != selfPid ||
+                 ssf_is_capturable_self_window((uint32_t)win.windowID, allowedSelf))) { target = win; break; }
+        }
         if (!target) { hex_rec_set_error("Target window not found", NO); [self abortStartupWithFailed:YES]; return; }
         _captureRect = target.frame;
         filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:target];
@@ -46,6 +52,7 @@
         NSMutableArray<SCWindow *> *excluded = [NSMutableArray array];
         for (SCWindow *win in content.windows) {
             if (win.owningApplication.processID == selfPid &&
+                !ssf_is_capturable_self_window((uint32_t)win.windowID, allowedSelf) &&
                 ![win.title isEqualToString:@"HexCameraPiP"] &&
                 ![win.title isEqualToString:@"HexAnnotCanvas"]) {
                 [excluded addObject:win];

@@ -275,6 +275,7 @@ uint64_t hex_mac_display_rect(uint64_t did, double *out_xywh, uint64_t rect_cap)
 uint64_t hex_mac_thumb_push(const uint8_t *path, uint64_t path_len, uint64_t kind, uint64_t corner);
 uint64_t hex_mac_thumb_poll(uint64_t *out_action, uint64_t action_cap, uint8_t *out_path, uint64_t out_cap);
 uint64_t hex_mac_thumb_clear(void);
+uint64_t hex_mac_thumb_dismiss(const uint8_t *path, uint64_t path_len);
 uint64_t hex_mac_thumb_set_auto_close(uint64_t enabled);
 uint64_t hex_mac_thumb_set_confirm_delete(uint64_t enabled);
 uint64_t hex_mac_thumb_resolve_delete(const uint8_t *path, uint64_t path_len, uint64_t deleted);
@@ -323,6 +324,10 @@ uint64_t hex_mac_paste_picker_poll(uint64_t *out_words, uint64_t cap);
 uint64_t hex_mac_shot_editor_open(const uint8_t *path, uint64_t path_len);
 uint64_t hex_mac_shot_editor_is_open(void);
 void hex_mac_shot_editor_close(void);
+uint64_t hex_mac_shot_editor_set_config(uint64_t flags);
+uint64_t hex_mac_shot_editor_poll(uint64_t *out_action, uint64_t action_cap, uint8_t *out_payload, uint64_t out_cap);
+uint64_t hex_mac_shot_editor_set_sessions(uint64_t status, const uint8_t *tsv, uint64_t tsv_len);
+uint64_t hex_mac_shot_editor_set_send_state(uint64_t status, const uint8_t *msg, uint64_t msg_len);
 uint64_t hex_mac_rec_editor_open(const uint8_t *path, uint64_t path_len);
 uint64_t hex_mac_rec_editor_is_open(void);
 void hex_mac_rec_editor_close(void);

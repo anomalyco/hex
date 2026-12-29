@@ -1,0 +1,59 @@
+/// Thin host wrappers for the native Shot Editor v4 bridge and single-card Quick Access dismiss.
+namespace hex
+
+priv const SE_CFG_COPY_CLOSES: u64 = 1
+priv const SE_CFG_CONFIRM_DELETE: u64 = 2
+priv const SE_CFG_NARRATE_AVAIL: u64 = 4
+
+priv const SE_EVT_NONE: u64 = 0
+priv const SE_EVT_REQUEST_SESSIONS: u64 = 1
+priv const SE_EVT_SEND_SESSION: u64 = 2
+priv const SE_EVT_DELETE_FILE: u64 = 3
+priv const SE_EVT_COPIED: u64 = 4
+priv const SE_EVT_NARRATE: u64 = 5
+priv const SE_EVT_SAVED: u64 = 6
+priv const SE_EVT_CLOSED: u64 = 7
+
+priv const SE_SEND_IDLE: u64 = 0
+priv const SE_SEND_LOADING: u64 = 1
+priv const SE_SEND_READY: u64 = 2
+priv const SE_SEND_EMPTY: u64 = 3
+priv const SE_SEND_DISCONNECTED: u64 = 4
+priv const SE_SEND_SENDING: u64 = 5
+priv const SE_SEND_SENT: u64 = 6
+priv const SE_SEND_FAILED: u64 = 7
+
+priv fn host_shot_editor_is_open() -> bool needs { hex_host.StatusHost } {
+    hex_host.StatusHost.shot_editor_is_open() != 0
+}
+
+priv fn host_shot_editor_set_config(flags: u64) needs { hex_host.StatusHost } {
+    let _ = hex_host.StatusHost.shot_editor_set_config(flags)
+}
+
+priv fn host_shot_editor_poll() -> (u64, str) needs { hex_host.StatusHost } {
+    provide { Arena } {
+        let act: [u64] = std.slice.new<u64>(1, 0u64)
+        let buf: [u8] = std.slice.new<u8>(8192, 0u8)
+        let raw_n = hex_host.StatusHost.shot_editor_poll(mut act, mut buf)
+        let n = if raw_n > buf.len() { buf.len() } else { raw_n }
+        if act[0] == 0 { return (0u64, "") }
+        (act[0], hex_host.slice_to_str_exact(buf, n) ?? "")
+    }
+}
+
+priv fn host_shot_editor_set_sessions(status: u64, tsv: str) needs { hex_host.StatusHost } {
+    let tb = std.bytes.of_str(tsv)
+    let _ = hex_host.StatusHost.shot_editor_set_sessions(status, tb.view_of())
+}
+
+priv fn host_shot_editor_set_send_state(status: u64, msg: str) needs { hex_host.StatusHost } {
+    let mb = std.bytes.of_str(msg)
+    let _ = hex_host.StatusHost.shot_editor_set_send_state(status, mb.view_of())
+}
+
+priv fn host_thumb_dismiss(path: str) needs { hex_host.StatusHost } {
+    if path.is_empty() { return }
+    let pb = std.bytes.of_str(path)
+    let _ = hex_host.StatusHost.thumb_dismiss(pb.view_of())
+}
