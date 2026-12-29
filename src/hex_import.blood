@@ -19,6 +19,7 @@ priv struct HexImportPreview {
     hide_menu_bar_icon: Option<bool> = Option<bool>.None
     labs_hud_height: Option<bool> = Option<bool>.None
     labs_hud_bottom_gap: Option<u32> = Option<u32>.None
+    share_dictation_shortcut: Option<bool> = Option<bool>.None
     hud_visible: Option<bool> = Option<bool>.None
     anchor: Option<HudAnchor> = Option<HudAnchor>.None
     save_audio: Option<bool> = Option<bool>.None
@@ -173,6 +174,8 @@ priv fn himp_walk_object(val: std.json.Cursor, mut p: HexImportPreview, mut st: 
                     if himp_take_bit(mut st, HIMP_BIT_LABS_HUD_BOTTOM_GAP) {
                         if himp_as_u16(f.value) is .Some(v) { p.labs_hud_bottom_gap = .Some(clamp_hud_bottom_gap(v.to_u32())) }
                     }
+                } else if is_root && f.key_eq("share_dictation_shortcut") {
+                    if himp_take_bit(mut st, HIMP_BIT_SHARE_DICTATION_SHORTCUT) { p.share_dictation_shortcut = himp_as_bool(f.value) }
                 } else if is_root && f.key_eq("meetings") {
                     if himp_take_bit(mut st, HIMP_BIT_MEETINGS) { p.meetings_retention = himp_parse_meetings_retention(f.value)? }
                 } else if !saw_mp && f.key_eq("matched_phrase") {

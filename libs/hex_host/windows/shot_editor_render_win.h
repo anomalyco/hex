@@ -18,6 +18,8 @@
 #define SE_MAX_UNDO       64
 #define SE_MAX_TEXT       512
 #define SE_MAX_HITS       192
+#define SE_REDACT_CACHE_CAP       32
+#define SE_REDACT_CACHE_MAX_BYTES (64ull * 1024ull * 1024ull)
 #define SE_REL(p) do { if (p) { (p)->lpVtbl->Release(p); (p) = NULL; } } while (0)
 
 typedef enum {
@@ -92,6 +94,28 @@ typedef struct {
     bool show_history, show_save_as, show_pin, show_done, compact_copy;
 } SeLayout;
 typedef struct {
+    const uint8_t *src_px;
+    uint64_t src_gen;
+    int ox, oy, sw, sh;
+    int fl, ft, fr, fb;
+    uint32_t scale_bits;
+    SeRedactMode mode;
+    uint8_t strength;
+} SeRedactKey;
+typedef struct {
+    SeRedactKey key;
+    HgCom *bmp;
+    int rx0, ry0, rw, rh;
+    size_t bytes;
+    uint64_t last_use;
+} SeRedactSlot;
+typedef struct {
+    HgCom *rt;
+    SeRedactSlot slots[SE_REDACT_CACHE_CAP];
+    size_t bytes;
+    uint64_t tick, builds, hits;
+} SeRedactCache;
+typedef struct {
     SeImage img; wchar_t *file_w; char *file_u8;
     SeMark *marks; int mark_n, mark_cap;
     SeUndo undo[SE_MAX_UNDO], redo[SE_MAX_UNDO]; int undo_n, redo_n;
@@ -112,6 +136,7 @@ typedef struct {
     SeLayout layout; SeHitList hits;
     uint64_t active_gen;
     HgCom *cached_bmp, *cached_rt;
+    SeRedactCache redact_cache;
 } SeState;
 
 static inline bool se_dims_valid(uint32_t w, uint32_t h) {
@@ -340,13 +365,18 @@ static inline bool se_box_blur_3pass(uint8_t *buf, int w, int h, int ch, int rad
     free(tmp);
     return true;
 }
+static inline bool se_redact_bounds(HgRect br, int *fl, int *ft, int *fr, int *fb) {
+    if (!isfinite(br.l) || !isfinite(br.t) || !isfinite(br.r) || !isfinite(br.b)) return false;
+    *fl = (int)floorf(hg_clampf(br.l, -65536.0f, 65536.0f));
+    *ft = (int)floorf(hg_clampf(br.t, -65536.0f, 65536.0f));
+    *fr = (int)ceilf(hg_clampf(br.r, -65536.0f, 65536.0f));
+    *fb = (int)ceilf(hg_clampf(br.b, -65536.0f, 65536.0f));
+    return true;
+}
 static inline uint8_t *se_make_redact_patch(const uint8_t *src_pbgra, int ox, int oy, int sw, int sh,
                                             HgRect br, SeStyle st, float scale, int *rx0, int *ry0, int *rw, int *rh) {
-    if (!isfinite(br.l) || !isfinite(br.t) || !isfinite(br.r) || !isfinite(br.b)) return NULL;
-    int fl = (int)floorf(hg_clampf(br.l, -65536.0f, 65536.0f));
-    int ft = (int)floorf(hg_clampf(br.t, -65536.0f, 65536.0f));
-    int fr = (int)ceilf(hg_clampf(br.r, -65536.0f, 65536.0f));
-    int fb = (int)ceilf(hg_clampf(br.b, -65536.0f, 65536.0f));
+    int fl = 0, ft = 0, fr = 0, fb = 0;
+    if (!se_redact_bounds(br, &fl, &ft, &fr, &fb)) return NULL;
     int x0 = fl < ox ? ox : fl, y0 = ft < oy ? oy : ft;
     int x1 = fr > ox + sw ? ox + sw : fr, y1 = fb > oy + sh ? oy + sh : fb;
     int w = x1 - x0, h = y1 - y0;
@@ -475,6 +505,108 @@ static inline bool se_draw_raw_pbgra(HgGfx *g, const uint8_t *px, UINT32 pw, UIN
     hg_rel(&bmp);
     return true;
 }
+static inline bool se_redact_key_eq(const SeRedactKey *a, const SeRedactKey *b) {
+    return a->src_px == b->src_px && a->src_gen == b->src_gen &&
+           a->ox == b->ox && a->oy == b->oy && a->sw == b->sw && a->sh == b->sh &&
+           a->fl == b->fl && a->ft == b->ft && a->fr == b->fr && a->fb == b->fb &&
+           a->scale_bits == b->scale_bits && a->mode == b->mode && a->strength == b->strength;
+}
+static inline void se_redact_cache_clear(SeRedactCache *c) {
+    if (!c) return;
+    for (int i = 0; i < SE_REDACT_CACHE_CAP; i++) {
+        hg_rel(&c->slots[i].bmp);
+        memset(&c->slots[i], 0, sizeof(c->slots[i]));
+    }
+    c->rt = NULL;
+    c->bytes = 0;
+    c->tick = 0;
+}
+static inline int se_redact_cache_evict_lru(SeRedactCache *c) {
+    int victim = -1;
+    for (int i = 0; i < SE_REDACT_CACHE_CAP; i++) {
+        if (!c->slots[i].bmp) continue;
+        if (victim < 0 || c->slots[i].last_use < c->slots[victim].last_use) victim = i;
+    }
+    if (victim >= 0) {
+        c->bytes -= c->slots[victim].bytes;
+        hg_rel(&c->slots[victim].bmp);
+        memset(&c->slots[victim], 0, sizeof(c->slots[victim]));
+    }
+    return victim;
+}
+static inline bool se_redact_cache_put(SeRedactCache *c, const SeRedactKey *key, HgCom *bmp,
+                                       int rx0, int ry0, int rw, int rh) {
+    uint64_t bytes64 = (uint64_t)rw * (uint64_t)rh * 4ull;
+    if (!c || !bmp || bytes64 > SE_REDACT_CACHE_MAX_BYTES) return false;
+    size_t bytes = (size_t)bytes64;
+    while (c->bytes > (size_t)SE_REDACT_CACHE_MAX_BYTES - bytes) {
+        if (se_redact_cache_evict_lru(c) < 0) break;
+    }
+    int slot = -1;
+    for (int i = 0; i < SE_REDACT_CACHE_CAP; i++) {
+        if (!c->slots[i].bmp) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot < 0) slot = se_redact_cache_evict_lru(c);
+    if (slot < 0) return false;
+    c->slots[slot] = (SeRedactSlot){
+        .key = *key, .bmp = bmp, .rx0 = rx0, .ry0 = ry0, .rw = rw, .rh = rh,
+        .bytes = bytes, .last_use = ++c->tick,
+    };
+    c->bytes += bytes;
+    return true;
+}
+static inline bool se_draw_redact(HgGfx *g, const uint8_t *src_px, uint64_t src_gen,
+                                  int ox, int oy, int sw, int sh, HgRect br, SeStyle st,
+                                  float fit, float scale, SeRedactCache *cache) {
+    int fl = 0, ft = 0, fr = 0, fb = 0;
+    if (!g || !g->rt || !se_redact_bounds(br, &fl, &ft, &fr, &fb)) return false;
+    UINT32 interp = st.redaction == SE_REDACT_PIXELATE ? 0u : 1u;
+    SeRedactKey key = {
+        .src_px = src_px, .src_gen = src_gen,
+        .ox = ox, .oy = oy, .sw = sw, .sh = sh,
+        .fl = fl, .ft = ft, .fr = fr, .fb = fb,
+        .scale_bits = 0u, .mode = st.redaction,
+        .strength = (uint8_t)(st.strength > 100 ? 100 : (st.strength < 1 ? 1 : st.strength)),
+    };
+    if (cache) {
+        if (cache->rt != g->rt) {
+            se_redact_cache_clear(cache);
+            cache->rt = g->rt;
+        }
+        float sc = scale > 0.0f ? scale : 1.0f;
+        memcpy(&key.scale_bits, &sc, sizeof(key.scale_bits));
+        for (int i = 0; i < SE_REDACT_CACHE_CAP; i++) {
+            SeRedactSlot *sl = &cache->slots[i];
+            if (sl->bmp && se_redact_key_eq(&sl->key, &key)) {
+                HgRect dst = hg_rc((float)sl->rx0 * fit, (float)sl->ry0 * fit, (float)sl->rw * fit, (float)sl->rh * fit);
+                if (dst.r <= dst.l || dst.b <= dst.t) return false;
+                sl->last_use = ++cache->tick;
+                cache->hits++;
+                hg_bmp_draw(g, sl->bmp, dst, 1.0f, interp, NULL);
+                return true;
+            }
+        }
+    }
+    int rx0 = 0, ry0 = 0, rw = 0, rh = 0;
+    uint8_t *patch = se_make_redact_patch(src_px, ox, oy, sw, sh, br, st, scale, &rx0, &ry0, &rw, &rh);
+    if (!patch) return false;
+    HgRect dst = hg_rc((float)rx0 * fit, (float)ry0 * fit, (float)rw * fit, (float)rh * fit);
+    if (!cache) {
+        bool ok = se_draw_raw_pbgra(g, patch, (UINT32)rw, (UINT32)rh, dst, interp == 0u);
+        free(patch);
+        return ok;
+    }
+    HgCom *bmp = (dst.r > dst.l && dst.b > dst.t) ? se_bmp_create(g, patch, (UINT32)rw, (UINT32)rh) : NULL;
+    free(patch);
+    if (!bmp) return false;
+    cache->builds++;
+    hg_bmp_draw(g, bmp, dst, 1.0f, interp, NULL);
+    if (!se_redact_cache_put(cache, &key, bmp, rx0, ry0, rw, rh)) hg_rel(&bmp);
+    return true;
+}
 static inline void se_draw_backdrop(HgGfx *g, HgRect outer, HgRect inner, float outer_r, float inner_r, float sc, int preset) {
     int p = (preset >= 0 && preset < 4) ? preset : 0;
     se_fill_dgrad(g, outer, outer_r, hg_rgba(SE_FRAME_GRADS[p][0], 1.0f), hg_rgba(SE_FRAME_GRADS[p][1], 1.0f));
@@ -509,7 +641,8 @@ static inline void se_draw_text_label(HgGfx *g, HgPt orig, const wchar_t *txt, S
     HG_CALL(g->rt, 28, void, (HgCom *, HgPt, HgCom *, HgCom *, UINT32))(g->rt, orig, tl, hg_col(g, hg_rgba(fg, 1.0f)), 0u);
     hg_rel(&tl);
 }
-static inline void se_draw_mark(HgGfx *g, const SeMark *m, const uint8_t *src_px, int ox, int oy, int sw, int sh, float fit, float scale) {
+static inline void se_draw_mark_cached(HgGfx *g, const SeMark *m, const uint8_t *src_px, uint64_t src_gen,
+                                       int ox, int oy, int sw, int sh, float fit, float scale, SeRedactCache *cache) {
     if (!m || m->pt_n <= 0) return;
     SeStyle st = m->style;
     float sf = scale * fit, lw = fmaxf((float)(st.size ? st.size : 4) * sf, 1.0f);
@@ -573,13 +706,13 @@ static inline void se_draw_mark(HgGfx *g, const SeMark *m, const uint8_t *src_px
     } else if (m->tool == SE_TOOL_REDACT && hg_rw(br) > 0.0f && hg_rh(br) > 0.0f) {
         HgRect fr = { floorf(br.l) * fit, floorf(br.t) * fit, ceilf(br.r) * fit, ceilf(br.b) * fit };
         if (st.redaction == SE_REDACT_BLACK) { hg_fill_rect(g, fr, hg_rgba(0x000000u, 1.0f)); return; }
-        int rx0 = 0, ry0 = 0, rw = 0, rh = 0;
-        uint8_t *patch = se_make_redact_patch(src_px, ox, oy, sw, sh, br, st, scale, &rx0, &ry0, &rw, &rh);
-        bool drawn = patch && se_draw_raw_pbgra(g, patch, (UINT32)rw, (UINT32)rh,
-                                                hg_rc(rx0 * fit, ry0 * fit, rw * fit, rh * fit), st.redaction == SE_REDACT_PIXELATE);
-        free(patch);
-        if (!drawn) hg_fill_rect(g, fr, hg_rgba(0x000000u, 1.0f)); // fail closed
+        if (!se_draw_redact(g, src_px, src_gen, ox, oy, sw, sh, br, st, fit, scale, cache)) {
+            hg_fill_rect(g, fr, hg_rgba(0x000000u, 1.0f)); // fail closed
+        }
     }
+}
+static inline void se_draw_mark(HgGfx *g, const SeMark *m, const uint8_t *src_px, int ox, int oy, int sw, int sh, float fit, float scale) {
+    se_draw_mark_cached(g, m, src_px, 0u, ox, oy, sw, sh, fit, scale, NULL);
 }
 static inline void se_draw_handle(HgGfx *g, float x, float y, float sz) {
     float r = sz * 0.5f;

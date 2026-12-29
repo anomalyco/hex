@@ -131,6 +131,7 @@ priv struct LiveRuntime {
     annot: LiveAnnotRuntime = LiveAnnotRuntime {}
     router: RouterRuntime = RouterRuntime {}
     paste_picker: LivePastePickerRuntime = LivePastePickerRuntime {}
+    modes: LiveModesRuntime = LiveModesRuntime {}
     local_api: LiveLocalApiRuntime = LiveLocalApiRuntime {}
     drop: DropTranscribeState = DropTranscribeState {}
     downloads: ModelDownloadRuntime = ModelDownloadRuntime {}
@@ -169,6 +170,8 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
     } catch {
         err => {
             std.sys.Stdio.eprintln("error: failed to open history database ${db_path}: ${bsqlite.error_text(err)}")
+            let (dlg_title, dlg_body) = format_history_open_error_dialog(db_path, err)
+            let _ = host_show_error_dialog(dlg_title, dlg_body)
             return 1u8
         }
     }
@@ -280,7 +283,8 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         history: HistoryUiState.new(),
         meetings: init_live_meetings(mut db, db_path),
         capture: init_live_capture(mut db, db_path),
-        paste_picker: init_live_paste_picker(mut db),
+        paste_picker: init_live_paste_picker(),
+        modes: init_live_modes(mut db),
         local_api: init_live_local_api(db_path),
         status,
         menu: LiveStatusState.new(),
@@ -339,9 +343,13 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         open_companion_window(mut app, .General, mut db)
         if first_launch { save_setting_quiet(mut db, "first_launch_done", "1") }
     }
+    surface_pending_history_error(mut app)
     sync_live_dock_icon(mut app)
 
     while app.running {
+        if app.history_open && app.history.tab is .History && app.settings.pending_history_error is .Some {
+            surface_pending_history_error(mut app)
+        }
         let pre_ns = host_now_ns()
         let is_act = app.machine.is_active()
         let hts = ensure_hotkey_running(HotkeyTapState { handle: hk, swallow_active: last_hk_active }, mut app.settings, pre_ns, is_act)
@@ -398,8 +406,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
                 ctl_busy: !fast && host_ctl_busy(ctl),
                 bg_poll,
                 mic_open: app.audio.handle != 0,
-                // pkg/ui/linux does not export blood_linux_wake_ui yet; keep Linux capped at 64 ms.
-                has_ui_wake: !std.os.linux(),
+                has_ui_wake: true,
             })
             if app.audio.handle != 0 && app.audio.sample_rate > 192_000u32 && wait_ms > 250 { wait_ms = 250 }
             if app.audio.handle == 0 && app.settings.keep_mic_open && app.audio.reopen_after_ns > pre_ns {

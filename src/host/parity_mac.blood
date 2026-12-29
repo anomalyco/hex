@@ -221,6 +221,12 @@ priv fn host_pick_save_file(title: str, default_name: str, exts_csv: str) -> Opt
     }
 }
 
+priv fn host_show_error_dialog(title: str, body: str) -> bool needs { hex_host.StatusHost } {
+    let tb = std.bytes.of_str(title)
+    let bb = std.bytes.of_str(body)
+    hex_host.StatusHost.show_error_dialog(tb.view_of(), bb.view_of()) != 0
+}
+
 priv fn host_file_drop_attach(title: str) -> bool needs { hex_host.StatusHost } {
     let tb = std.bytes.of_str(title)
     hex_host.StatusHost.file_drop_attach(tb.view_of()) != 0

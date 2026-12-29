@@ -489,6 +489,151 @@ static void test_regressions(const char *png_u8) {
     hex_mac_shot_editor_close();
 }
 
+static void draw_redact_once(HgGfx *g, HgSurface *sf, const SeMark *m, const uint8_t *src,
+                             uint64_t gen, float scale, SeRedactCache *cache, uint8_t *out, size_t nbytes) {
+    CHECK(hg_gfx_begin(g, sf, 96.0f));
+    se_draw_mark_cached(g, m, src, gen, 0, 0, 128, 64, 1.0f, scale, cache);
+    CHECK(hg_gfx_end(g));
+    memcpy(out, sf->bits, nbytes);
+}
+
+static void test_redact_cache(void) {
+    const int w = 128, h = 64;
+    const size_t nbytes = (size_t)w * (size_t)h * 4u;
+    uint8_t *img_a = (uint8_t *)malloc(nbytes);
+    uint8_t *img_b = (uint8_t *)malloc(nbytes);
+    uint8_t *ref = (uint8_t *)malloc(nbytes);
+    uint8_t *cur = (uint8_t *)malloc(nbytes);
+    uint8_t *prev = (uint8_t *)malloc(nbytes);
+    CHECK(img_a && img_b && ref && cur && prev);
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            size_t o = ((size_t)y * (size_t)w + (size_t)x) * 4u;
+            bool left = x < 48;
+            img_a[o + 0] = 0u;
+            img_a[o + 1] = left ? 0u : 240u;
+            img_a[o + 2] = left ? 240u : 0u;
+            img_a[o + 3] = 255u;
+            img_b[o + 0] = left ? 240u : 0u;
+            img_b[o + 1] = left ? 0u : 240u;
+            img_b[o + 2] = left ? 0u : 240u;
+            img_b[o + 3] = 255u;
+        }
+    }
+    HgGfx g = { 0 };
+    HgSurface sf = { 0 };
+    CHECK(hg_surf_ensure(&sf, w, h));
+    SeRedactCache cache;
+    memset(&cache, 0, sizeof(cache));
+    SeStyle st = se_style_def();
+    st.redaction = SE_REDACT_SMOOTH;
+    st.strength = 20;
+    SeMark m;
+    CHECK(se_mark_init(&m, SE_TOOL_REDACT, (HgPt){ 8.0f, 8.0f }, st));
+    m.pts[1] = (HgPt){ 88.0f, 48.0f };
+
+    // Repeated redraws hit the cache and match uncached output byte-for-byte.
+    draw_redact_once(&g, &sf, &m, img_a, 1u, 1.0f, NULL, ref, nbytes);
+    draw_redact_once(&g, &sf, &m, img_a, 1u, 1.0f, &cache, prev, nbytes);
+    CHECK(cache.builds == 1u && cache.hits == 0u && memcmp(prev, ref, nbytes) == 0);
+    draw_redact_once(&g, &sf, &m, img_a, 1u, 1.0f, &cache, cur, nbytes);
+    CHECK(cache.builds == 1u && cache.hits == 1u && memcmp(cur, prev, nbytes) == 0);
+
+    // Changing rect, mode, strength, scale, source pointer, or source generation rebuilds.
+    m.pts[0] = (HgPt){ 16.0f, 8.0f };
+    m.pts[1] = (HgPt){ 96.0f, 48.0f };
+    draw_redact_once(&g, &sf, &m, img_a, 1u, 1.0f, &cache, cur, nbytes);
+    CHECK(cache.builds == 2u && memcmp(cur, prev, nbytes) != 0);
+    m.pts[0] = (HgPt){ 8.0f, 8.0f };
+    m.pts[1] = (HgPt){ 88.0f, 48.0f };
+
+    m.style.redaction = SE_REDACT_PIXELATE;
+    draw_redact_once(&g, &sf, &m, img_a, 1u, 1.0f, &cache, cur, nbytes);
+    CHECK(cache.builds == 3u && memcmp(cur, prev, nbytes) != 0);
+    memcpy(ref, cur, nbytes);
+    m.style.redaction = SE_REDACT_SECURE;
+    draw_redact_once(&g, &sf, &m, img_a, 1u, 1.0f, &cache, cur, nbytes);
+    CHECK(cache.builds == 4u && memcmp(cur, ref, nbytes) != 0);
+
+    m.style.redaction = SE_REDACT_SMOOTH;
+    m.style.strength = 90;
+    draw_redact_once(&g, &sf, &m, img_a, 1u, 1.0f, &cache, cur, nbytes);
+    CHECK(cache.builds == 5u && memcmp(cur, prev, nbytes) != 0);
+
+    m.style.strength = 20;
+    draw_redact_once(&g, &sf, &m, img_a, 1u, 2.0f, &cache, cur, nbytes);
+    CHECK(cache.builds == 6u && memcmp(cur, prev, nbytes) != 0);
+
+    draw_redact_once(&g, &sf, &m, img_b, 1u, 1.0f, &cache, cur, nbytes);
+    CHECK(cache.builds == 7u && memcmp(cur, prev, nbytes) != 0);
+    memcpy(ref, cur, nbytes);
+    memset(img_b, 255, nbytes);
+    draw_redact_once(&g, &sf, &m, img_b, 2u, 1.0f, &cache, cur, nbytes);
+    CHECK(cache.builds == 8u && memcmp(cur, ref, nbytes) != 0);
+
+    // LRU eviction past capacity keeps slot count and byte accounting exact.
+    se_redact_cache_clear(&cache);
+    CHECK(cache.bytes == 0u && cache.rt == NULL);
+    uint64_t b0 = cache.builds;
+    for (int i = 0; i < SE_REDACT_CACHE_CAP + 4; i++) {
+        m.pts[0] = (HgPt){ (float)i, 0.0f };
+        m.pts[1] = (HgPt){ (float)(i + 16), 16.0f };
+        draw_redact_once(&g, &sf, &m, img_a, 1u, 1.0f, &cache, cur, nbytes);
+    }
+    CHECK(cache.builds == b0 + (uint64_t)(SE_REDACT_CACHE_CAP + 4));
+    int live = 0;
+    for (int i = 0; i < SE_REDACT_CACHE_CAP; i++) {
+        if (cache.slots[i].bmp) live++;
+    }
+    CHECK(live == SE_REDACT_CACHE_CAP);
+    CHECK(cache.bytes == (size_t)SE_REDACT_CACHE_CAP * 16u * 16u * 4u);
+    uint64_t b1 = cache.builds, h1 = cache.hits;
+    draw_redact_once(&g, &sf, &m, img_a, 1u, 1.0f, &cache, cur, nbytes);
+    CHECK(cache.builds == b1 && cache.hits == h1 + 1u);
+    m.pts[0] = (HgPt){ 0.0f, 0.0f };
+    m.pts[1] = (HgPt){ 16.0f, 16.0f };
+    draw_redact_once(&g, &sf, &m, img_a, 1u, 1.0f, &cache, cur, nbytes);
+    CHECK(cache.builds == b1 + 1u);
+
+    // Clearing releases every slot and is safe to call repeatedly or with NULL.
+    se_redact_cache_clear(&cache);
+    se_redact_cache_clear(&cache);
+    se_redact_cache_clear(NULL);
+    for (int i = 0; i < SE_REDACT_CACHE_CAP; i++) {
+        CHECK(cache.slots[i].bmp == NULL && cache.slots[i].bytes == 0u);
+    }
+    CHECK(cache.bytes == 0u && cache.rt == NULL);
+
+    // End-to-end se_draw reuses SeState's cache and se_state_reset clears it.
+    SeState *es = (SeState *)calloc(1, sizeof(*es));
+    CHECK(es != NULL);
+    se_init_defaults(es);
+    es->img = (SeImage){ .px = img_a, .w = (uint32_t)w, .h = (uint32_t)h, .dpi = 96.0 };
+    img_a = NULL;
+    es->active_gen = 9u;
+    add_mark2(es, SE_TOOL_REDACT, (HgPt){ 8.0f, 8.0f }, (HgPt){ 88.0f, 48.0f }, st);
+    CHECK(hg_surf_ensure(&sf, 640, 400));
+    CHECK(hg_gfx_begin(&g, &sf, 96.0f));
+    se_draw(es, &g, 640.0f, 400.0f, 96.0f, false);
+    CHECK(hg_gfx_end(&g));
+    CHECK(hg_gfx_begin(&g, &sf, 96.0f));
+    se_draw(es, &g, 640.0f, 400.0f, 96.0f, false);
+    CHECK(hg_gfx_end(&g));
+    CHECK(es->redact_cache.builds == 1u && es->redact_cache.hits == 1u);
+    se_state_reset(es);
+    CHECK(es->redact_cache.bytes == 0u && es->redact_cache.rt == NULL);
+    free(es);
+
+    se_mark_free(&m);
+    hg_surf_free(&sf);
+    hg_gfx_free(&g);
+    free(img_a);
+    free(img_b);
+    free(ref);
+    free(cur);
+    free(prev);
+}
+
 static void test_handle_leaks(const char *png_u8) {
     HANDLE proc = GetCurrentProcess();
     for (int i = 0; i < 2; i++) { // warmup one-time D2D/DWrite/class caches
@@ -547,6 +692,7 @@ static void render_scene(const wchar_t *out, SeState *st, float w, float h, floa
     se_draw(st, &g, w, h, dpi, true);
     CHECK(hg_gfx_end(&g));
     hg_rel(&st->cached_bmp); st->cached_rt = NULL;
+    se_redact_cache_clear(&st->redact_cache);
     blit_pbgra(bg, bw, bh, &sf, pad, pad);
     CHECK(save_bgra_png(out, bg, (uint32_t)bw, (uint32_t)bh));
     free(bg); hg_surf_free(&sf); hg_gfx_free(&g);
@@ -608,6 +754,7 @@ int main(int argc, char **argv) {
     test_bounds_and_lifecycle(tdir, png_u8, jpg_u8);
     test_tools_crop_and_export(tdir, png_w, png_u8);
     test_regressions(png_u8);
+    test_redact_cache();
 #ifndef HEX_TEST_WITH_RUNTIME_WIN
     if (GetFileAttributesW(L"resources\\windows\\BloodHex.ico") != INVALID_FILE_ATTRIBUTES) wcscpy_s(g_stub_ico_path, MAX_PATH, L"resources\\windows\\BloodHex.ico");
 #endif

@@ -1,13 +1,12 @@
-/// Honest capability-gated Windows stubs for macOS-only CoreML cleanup v3 (13),
-/// Slack AX speakers (3), EventKit calendar (4), and Linux-only Wayland output probe (1) (21 exports).
+/// Honest capability-gated Windows stubs for macOS-only CoreML cleanup v3 (12),
+/// Slack AX speakers (3), EventKit calendar (4), and Linux-only Wayland output probe (1) (20 exports).
 ///
 /// All 41 floating-overlay, annotation-renderer, and editor symbols are wired to native
 /// C11 implementations under `libs/hex_host/windows/`. Every remaining entry matches
-/// `libs/hex_host/host.blood` (plus the header-only `hex_mac_cleanup_run_v3` in
-/// `libs/hex_host/mac/hex_host.h`) and is strictly `@target(os: "windows")`.
+/// `libs/hex_host/host.blood` and is strictly `@target(os: "windows")`.
 namespace hex_host
 
-// ---- CoreML cleanup v3 (13, macOS-only) ----
+// ---- CoreML cleanup v3 (12, macOS-only) ----
 
 @target(os: "windows")
 @export("hex_mac_cleanup_open")
@@ -27,13 +26,6 @@ pub fn win_cleanup_poll(_loader: u64, mut out_handle: [u64]) -> u64 {
 @target(os: "windows")
 @export("hex_mac_cleanup_loader_close")
 pub fn win_cleanup_loader_close(_loader: u64) -> u64 { 1 }
-
-@target(os: "windows")
-@export("hex_mac_cleanup_run_v3")
-pub fn win_cleanup_run_v3(
-    _handle: u64, _ids: [i32],
-    mut _action: [f32], mut _left: [f32], mut _right: [f32], mut _casing: [f32], mut _span: [f32],
-) -> u64 { 0 }
 
 @target(os: "windows")
 @export("hex_mac_cleanup_run_v3_until")

@@ -330,11 +330,11 @@ priv fn build_companion_frame(
     fb.clear()
     tb.clear()
     let full = ui.Rect.new(0.0, 0.0, st.width, st.height)
-    // On live Windows 11 22H2+ DirectComposition surfaces with Mica active, keep the outer
-    // backdrop clear so DWM DWMSBT_MAINWINDOW shows through the sidebar and 36 pt titlebar strip
-    // while the inset content sheet stays 100% opaque for ClearType. Windows 10 / pre-22621 (plus
-    // transparency-off and high-contrast), headless renders (st.opaque_sidebar), and non-Windows
-    // hosts paint the opaque stand-in.
+    // On live Windows 11 22H2+ DirectComposition surfaces with Mica active at >= 150% DPI, keep the
+    // outer backdrop clear so DWM DWMSBT_MAINWINDOW shows through the sidebar and 36 pt titlebar
+    // strip while the inset content sheet stays 100% opaque for ClearType. Windows 10 / pre-22621
+    // (plus transparency-off, high-contrast, and < 150% DPI), headless renders (st.opaque_sidebar),
+    // and non-Windows hosts paint the opaque stand-in.
     let pal = companion_palette(st)
     if !std.os.windows() || st.opaque_sidebar {
         fill_rect(mut fb, full, full, 0.0, pal.vibrancy_standin)

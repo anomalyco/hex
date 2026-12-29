@@ -1,0 +1,61 @@
+/// Unit tests for Linux `hex_mac_show_error_dialog` input validation and non-blocking suppression.
+namespace hex_host
+
+test "linux host: show_error_dialog rejects invalid input, suppression, and missing display" {
+    if !std.os.linux() { return }
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, StatusHost } {
+        let td = std.r#test.TempDir.with_prefix("bh-lin-dlg")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let empty_bin = "${td.path()}/empty-bin"
+        std.sys.Fs.make_dir_all(empty_bin)?
+
+        let big = Vec.filled<u8>(4097, 'a')
+        let big_view = big.view_of()
+
+        // Direct exported symbol checks (all rejected before any display/process call).
+        assert StatusHost.show_error_dialog("", "body") == 0
+        assert StatusHost.show_error_dialog("title", "") == 0
+        assert StatusHost.show_error_dialog("bad\0title", "body") == 0
+        assert StatusHost.show_error_dialog("title", "bad\0body") == 0
+        assert StatusHost.show_error_dialog(big_view, "body") == 0
+        assert StatusHost.show_error_dialog("title", big_view) == 0
+
+        let no_dlg_env = std.sys.Env.var("BLOOD_HEX_NO_DIALOG") == .Some("1")
+        let no_disp_env = std.sys.Env.var_non_empty("DISPLAY") is .None
+            && std.sys.Env.var_non_empty("WAYLAND_DISPLAY") is .None
+        if no_dlg_env || no_disp_env {
+            assert StatusHost.show_error_dialog("Title", "Body") == 0
+        }
+
+        // BLOOD_HEX_NO_DIALOG=1 suppresses even when a display is configured.
+        let suppressed = std.sys.EnvPatch.new()
+            .set("BLOOD_HEX_NO_DIALOG", "1")?
+            .set("DISPLAY", ":0")?
+            .set("WAYLAND_DISPLAY", "wayland-0")?
+        provide { std.sys.Env.Overlay(move suppressed) } {
+            assert linux_show_error_dialog_impl("Title", "Body") == 0
+        }
+
+        // Missing DISPLAY and WAYLAND_DISPLAY returns 0 without spawning.
+        let headless = std.sys.EnvPatch.new()
+            .set("BLOOD_HEX_NO_DIALOG", "")?
+            .set("DISPLAY", "")?
+            .set("WAYLAND_DISPLAY", "")?
+        provide { std.sys.Env.Overlay(move headless) } {
+            assert linux_show_error_dialog_impl("Title", "Body") == 0
+        }
+
+        // With a display set but no dialog tools on PATH, returns 0 cleanly.
+        let no_tools = std.sys.EnvPatch.new()
+            .set("BLOOD_HEX_NO_DIALOG", "")?
+            .set("DISPLAY", ":0")?
+            .set("WAYLAND_DISPLAY", "")?
+            .set("PATH", empty_bin)?
+        provide { std.sys.Env.Overlay(move no_tools) } {
+            assert linux_show_error_dialog_impl("Title", "Body") == 0
+            assert linux_show_error_dialog_impl("", "Body") == 0
+            assert linux_show_error_dialog_impl("Title", "bad\0body") == 0
+            assert linux_show_error_dialog_impl("Title", big_view) == 0
+        }
+    }
+}

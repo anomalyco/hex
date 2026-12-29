@@ -510,8 +510,13 @@ static LRESULT CALLBACK se_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         int cw = cr.right - cr.left, ch = cr.bottom - cr.top;
         if (cw > 0 && ch > 0 && hg_surf_ensure(&g_se_surf, cw, ch) && hg_gfx_begin(&g_se_gfx, &g_se_surf, g_se.dpi)) {
             se_draw(&g_se, &g_se_gfx, (float)cw * sc, (float)ch * sc, g_se.dpi, false);
-            if (hg_gfx_end(&g_se_gfx)) hg_surf_blit(dc, &g_se_surf);
-            else { hg_rel(&g_se.cached_bmp); g_se.cached_rt = NULL; }
+            if (hg_gfx_end(&g_se_gfx)) {
+                hg_surf_blit(dc, &g_se_surf);
+            } else {
+                hg_rel(&g_se.cached_bmp);
+                g_se.cached_rt = NULL;
+                se_redact_cache_clear(&g_se.redact_cache);
+            }
         }
         EndPaint(hwnd, &ps); return 0;
     }

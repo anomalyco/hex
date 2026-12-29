@@ -22,6 +22,7 @@ priv struct LabsSettings {
     hide_menu_bar_icon: bool = false
     hud_height: bool = false
     hud_bottom_gap: u32 = HUD_BOTTOM_GAP_DEFAULT
+    share_dictation_shortcut: bool = false
 
     spoken_formatting_enabled: bool = false
     filler_words_enabled: bool = false
@@ -75,6 +76,7 @@ priv enum LabsAction {
     ToggleHudHeight
     SetHudBottomGap { gap: u32 }
     NudgeHudBottomGap { up: bool }
+    ToggleShareDictationShortcut
     ToggleSpokenFormatting
     ToggleSpokenSymbols
     ToggleStopPhrase
@@ -187,6 +189,12 @@ priv fn hud_height_lab_supported() -> bool {
     std.os.macos()
 }
 
+/// True when the host exposes Labs › Share dictation shortcut with other apps (Windows, matching Hex 3).
+@budget(max_heap_allocs: 0)
+priv fn share_shortcut_lab_supported() -> bool {
+    std.os.windows()
+}
+
 /// Nudges the HUD bottom gap by 1 pt up or down within `0..=HUD_BOTTOM_GAP_MAX`.
 @budget(max_heap_allocs: 0)
 priv fn labs_nudge_hud_bottom_gap(cur: u32, up: bool) -> u32 {
@@ -203,11 +211,11 @@ priv fn labs_parse_hud_bottom_gap(raw: str) -> Option<u32> {
     if v <= HUD_BOTTOM_GAP_MAX.to_u64() { .Some(v.to_u32()) } else { .None }
 }
 
-/// Canonical spec table for all 25 persisted keys owned by `LabsSettings` and `LabsTexts`.
+/// Canonical spec table for all 26 persisted keys owned by `LabsSettings` and `LabsTexts`.
 /// The order matches the legacy `labs_format_json_fragment` wire order.
 /// Three additional toggles rendered in the Labs tab (`spoken_symbols_enabled`,
 /// `stop_phrase_enabled`, `stop_phrase_text`) live on `LiveSettings` and are reset alongside
-/// these 25 keys in `labs_actions.blood`.
+/// these 26 keys in `labs_actions.blood`.
 priv fn labs_key_specs() -> Vec<LabsKeySpec> {
     [
         LabsKeySpec { key: "keep_on_clipboard", kind: LabsKeyKind.Bool, default_val: "0" },
@@ -236,6 +244,7 @@ priv fn labs_key_specs() -> Vec<LabsKeySpec> {
         // Distinct from `hud_height` (pill thickness: 26|28|30 pt).
         LabsKeySpec { key: "labs_hud_height", kind: LabsKeyKind.Bool, default_val: "0" },
         LabsKeySpec { key: "labs_hud_bottom_gap", kind: LabsKeyKind.U32, default_val: "24" },
+        LabsKeySpec { key: "share_dictation_shortcut", kind: LabsKeyKind.Bool, default_val: "0" },
     ]
 }
 
@@ -276,6 +285,7 @@ priv fn labs_get_setting(l: LabsSettings, t: LabsTexts, key: str) -> Option<str>
     if key == "hide_menu_bar_icon" { return .Some(labs_bool_str(l.hide_menu_bar_icon)) }
     if key == "labs_hud_height" { return .Some(labs_bool_str(l.hud_height)) }
     if key == "labs_hud_bottom_gap" { return .Some("${clamp_hud_bottom_gap(l.hud_bottom_gap)}") }
+    if key == "share_dictation_shortcut" { return .Some(labs_bool_str(l.share_dictation_shortcut)) }
     .None
 }
 
@@ -385,6 +395,10 @@ priv fn labs_set_setting(mut l: LabsSettings, mut t: LabsTexts, key: str, canon:
         if labs_parse_hud_bottom_gap(canon) is .Some(g) {
             l.hud_bottom_gap = g
         }
+        return true
+    }
+    if key == "share_dictation_shortcut" {
+        l.share_dictation_shortcut = b
         return true
     }
     false

@@ -557,6 +557,8 @@ test "Quick Find matches hidden synonyms (hotkey, mic, dark, whisper) without cl
     assert hits[2].title == "Keyboard Shortcuts" && hits[2].action == .OpenShortcuts
     assert hits[0].subtitle == "General" && !hits[0].subtitle.contains("hotkey")
     assert !hits[2].subtitle.contains("hotkey")
+    let win_hits = find_build_entries_for(st, .Windows)
+    assert win_hits.len() >= 3 && win_hits[0].title == "Dictation Shortcut" && win_hits[1].title == "Shortcut Mode" && win_hits[2].title == "Keyboard Shortcuts"
     st.find.field.set("hotkeys")
     let hks = find_build_entries(st)
     assert hks.len() >= 1 && hks[0].title == "Keyboard Shortcuts" && hks[0].action == .OpenShortcuts

@@ -25,12 +25,18 @@ static inline double ac_look_blur(double q) { return AC_BLUR * pow(1.0 - hg_unit
 static inline double ac_look_alpha(double q) { return pow(hg_unit(q), 1.2); }
 static inline double ac_look_scale(double q) { return 1.0 - AC_SHRINK * (1.0 - hg_unit(q)); }
 
+// How much content laid out for a glass `span` wide has to shrink to stay inside one that is `room` wide. Content
+// stands HG_INSET in from the walls and may use most of that, so walls that spring past their mark and back
+// never squeeze what has already arrived.
+static inline double ac_fit(double room, double span) { return hg_unit((room - 4.0) / fmax(1.0, span - 2.0 * HG_INSET)); }
+
 // ---- The glass itself: how large, where inside its fixed panel, and how present ----
 static const double AC_SEED = 0.42; // it enters at this share of its width, and leaves back into it
 typedef struct {
     HgTrack w, h;
-    HgTrack dx, dy;              // springs back to 0 after the panel moved under the pill
+    HgTrack dx, dy;              // from its usual place in the panel, so it can hold still while the panel moves
     HgTrack scale, rise, alpha;
+    double full;                 // the width it had before it began to leave
     bool reduced, leaving;
 } AcStage;
 
@@ -40,15 +46,19 @@ static inline void ac_stage_init(AcStage *s, double pill_h) {
     s->rise = hg_at(-12.0);
     s->alpha = hg_at(0.0);
 }
-// Both only retarget, so an island shown again halfway through leaving turns around smoothly.
+// Both only retarget, so an island shown again halfway through leaving turns around smoothly, and either may be
+// asked for twice.
 static inline void ac_stage_enter(AcStage *s) {
+    if (s->leaving) s->w.to = s->full;
     s->leaving = false;
     s->scale.to = 1.0; s->rise.to = 0.0; s->alpha.to = 1.0;
 }
 static inline void ac_stage_leave(AcStage *s) {
+    if (s->leaving) return;
     s->leaving = true;
+    s->full = s->w.to;
     s->scale.to = 0.88; s->rise.to = -9.0; s->alpha.to = 0.0;
-    s->w.to *= AC_SEED + 0.2;
+    if (!s->reduced) s->w.to = fmax(HG_PILL_H, s->w.to * (AC_SEED + 0.2)); // with Reduce Motion it only fades
 }
 static inline void ac_stage_settle(AcStage *s) {
     s->scale = hg_at(s->scale.to); s->rise = hg_at(s->rise.to); s->alpha = hg_at(s->alpha.to);
@@ -57,15 +67,18 @@ static inline bool ac_stage_gone(const AcStage *s) { return s->leaving && s->alp
 static inline bool ac_stage_step(AcStage *s, double dt) {
     bool mv = false;
     if (s->reduced) {
-        mv = s->w.x != s->w.to || s->h.x != s->h.to || s->dx.x != 0.0 || s->dy.x != 0.0 || s->scale.x != 1.0;
+        mv = s->w.x != s->w.to || s->h.x != s->h.to || s->dx.x != s->dx.to || s->dy.x != s->dy.to || s->scale.x != 1.0;
         s->w = hg_at(s->w.to);
         s->h = hg_at(s->h.to);
-        s->dx = s->dy = s->rise = hg_at(0.0);
+        s->dx = hg_at(s->dx.to);
+        s->dy = hg_at(s->dy.to);
+        s->rise = hg_at(0.0);
         s->scale = hg_at(1.0);
         return hg_step(&s->alpha, AC_C_REDUCED, dt, 0.004) || mv;
     }
     mv |= hg_step(&s->w, AC_C_SHELL, dt, 0.04);
     mv |= hg_step_two(&s->h, AC_C_SHELL, AC_C_FOLD, dt, 0.04);
+    if (s->h.x < HG_PILL_H) { s->h.x = HG_PILL_H; s->h.v = fmax(0.0, s->h.v); } // however fast it was folding
     mv |= hg_step(&s->dx, AC_C_SHELL, dt, 0.04);
     mv |= hg_step(&s->dy, AC_C_SHELL, dt, 0.04);
     mv |= hg_step(&s->scale, s->leaving ? AC_C_EXIT : AC_C_ENTER, dt, 0.0004);

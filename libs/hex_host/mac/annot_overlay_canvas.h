@@ -52,15 +52,15 @@ static HexAnnotPanel *annot_make_panel(NSRect frame, NSInteger levelOffset, NSSt
                                                            backing:NSBackingStoreBuffered defer:NO];
     p.releasedWhenClosed = NO;
     p.allowKey = NO;
-    p.level = NSStatusWindowLevel + levelOffset;
     p.title = title;
     p.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorStationary |
                            NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorIgnoresCycle;
     p.opaque = NO;
     p.backgroundColor = [NSColor clearColor];
     p.hidesOnDeactivate = NO;
-    p.floatingPanel = YES;
     p.becomesKeyOnlyIfNeeded = YES;
+    // Do not set floatingPanel = YES: NSPanel resets level back to NSFloatingWindowLevel (3).
+    p.level = hg_capture_overlay_level(levelOffset);
     return p;
 }
 static void annot_drop_key(HexAnnotPanel *p, HexAnnotPanel *above) {
@@ -564,7 +564,7 @@ static BOOL annot_holds(BOOL inside, BOOL held, NSPoint rest, NSPoint at) {
     uint64_t openSeq, capStart, openedAt;
     BOOL recActive, canvasOnly, passthrough, hideFromRec, penToggle, holdDraw, waitShiftUp, stopRequested;
     BOOL ptrArmed, ptrLaser, ptrIn, ptrHasAnchor, activeFromPtr, haveElapsed;
-    BOOL held, localProcessing, dismissing, dropRoom;
+    BOOL held, localProcessing, dismissing, dropRoom, thumbGone;
     NSPoint ptrAnchor, ptrPos, restAt;
     NSScreen *screen;
     NSRect screenFrame, targetRect;
@@ -622,6 +622,7 @@ static BOOL annot_holds(BOOL inside, BOOL held, NSPoint rest, NSPoint at) {
 - (void)armDeadline;
 - (void)runDeadlines:(uint64_t)now;
 - (void)buildCapsule;
+- (NSScreen *)home;
 - (void)adoptCapsuleFrom:(HexAnnotController *)o;
 - (void)relayoutCapsule:(BOOL)animate;
 - (void)placePanel:(BOOL)animate;

@@ -6,11 +6,7 @@ namespace hex
 priv fn set_binding(nb: HotkeyBinding, active: bool, mut ls: LiveSettings, mut hist_st: HistoryUiState, mut db: bsqlite.Database) needs { std.sys.Fs } {
     ls.recorder.cancel()
     ls.shortcut_key_down = false
-    ls.binding = nb
-    ls.matcher = HotkeyMatcher.synced(nb, active)
-    sync_matcher_flags(mut ls)
-    save_setting_quiet(mut db, "hotkey", nb.slug())
-    let _ = prune_extra_hotkeys_for_primary(mut ls, active, mut db)
+    apply_live_primary_hotkey(mut ls, nb, active, true, mut db)
     hist_st.status_note = ""
     hist_st.dirty = true
 }
@@ -254,9 +250,7 @@ priv fn apply_history_action(mut app: LiveRuntime, act: HistoryUiAction, now_ns:
             }
         }
         HistoryUiAction.SetScope { style } => {
-            app.hud.scope_style = style
-            save_setting_quiet(mut db, "scope", style.slug())
-            app.history.dirty = true
+            apply_live_scope(mut app, style, true, mut db)
             if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
         }
         HistoryUiAction.SetHotkey { preset } => {
@@ -279,70 +273,50 @@ priv fn apply_history_action(mut app: LiveRuntime, act: HistoryUiAction, now_ns:
         HistoryUiAction.CancelRecordHotkey => cancel_hotkey_recording(mut app)
         HistoryUiAction.ResetHotkey => set_binding(hotkey_default_like(app.settings.binding), active, mut app.settings, mut app.history, mut db)
         HistoryUiAction.SetMotion { preset } => {
-            app.hud.motion_preset = preset
-            save_setting_quiet(mut db, "hud_motion", preset.slug())
+            apply_live_hud_motion(mut app, preset, true, mut db)
             // Replay even an already-selected motion so it can be watched again on the stage.
             app.history.appearance.motion_replay_s = 0.001
             if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
-            app.history.dirty = true
         }
         HistoryUiAction.SetLiveWordsRim { rim } => {
-            app.settings.live_words_rim = rim
-            app.hud.live_words_rim = rim
-            save_setting_quiet(mut db, "live_words_rim", rim.slug())
+            apply_live_words_rim(mut app, rim, true, mut db)
             if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
-            app.history.dirty = true
         }
         HistoryUiAction.SetHeight { height_pt } => {
-            app.hud.pill_height_pt = clamp_pill_height(height_pt)
-            save_setting_quiet(mut db, "hud_height", "${app.hud.pill_height_pt.to_i64()}")
+            let _ = apply_live_hud_height(mut app, height_pt, true, mut db)
             if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
-            app.history.dirty = true
         }
         HistoryUiAction.SetSfxPreset { preset } => {
             apply_live_sfx_preset(mut app, preset, SfxApplyOptions { persist: true, preview_cue: true }, mut db)
             if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
         }
         HistoryUiAction.SetMediaPolicy { policy } => {
-            app.settings.media_policy = policy
-            save_setting_quiet(mut db, "while_dictating_media", policy.slug())
+            apply_live_media_policy(mut app, policy, true, mut db)
             if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
-            app.history.dirty = true
         }
         HistoryUiAction.SetAnchor { anchor } => {
-            app.hud.anchor_pref = anchor
+            let norm = normalize_anchor_for_os(anchor)
+            app.hud.anchor_pref = norm
             app.hud.screen_follow.request_poll()
-            save_setting_quiet(mut db, "anchor", match anchor { .Some(a) => a.slug(), .None => "auto" })
+            save_setting_quiet(mut db, "anchor", match norm { .Some(a) => a.slug(), .None => "auto" })
             app.history.dirty = true
         }
         HistoryUiAction.ToggleAvoidBtHfp => {
             let next = !app.settings.avoid_bt_hfp
-            apply_live_avoid_bt_hfp(mut app, next)
-            save_bool_setting(mut db, "avoid_bt_hfp", next)
-            app.history.dirty = true
+            set_live_avoid_bt_hfp(mut app, next, true, mut db)
             if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
         }
         HistoryUiAction.ToggleKeepMicOpen => {
             let next = !app.settings.keep_mic_open
-            apply_live_keep_mic_open(mut app, next)
-            save_bool_setting(mut db, "keep_mic_open", next)
-            app.history.dirty = true
+            set_live_keep_mic_open(mut app, next, true, mut db)
             if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
         }
         HistoryUiAction.ToggleSaveAudio => {
             let next = !app.settings.save_audio_enabled
-            let val = bool_setting_val(next)
-            let saved = try {
-                history_set_setting(mut db, "save_audio", val)?
-                ""
-            } catch { err => bsqlite.error_text(err) }
-            if saved.len() > 0 {
-                app.history.status_note = "Could not save setting: ${saved}"
-            } else {
-                app.settings.save_audio_enabled = next
+            if save_live_setting_checked(mut app, "save_audio", bool_setting_val(next), mut db) is .None {
+                let _ = apply_live_bool(mut app, "save_audio", next, false, mut db)
                 if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
             }
-            app.history.dirty = true
         }
         HistoryUiAction.AcceptSuggestion => {
             if app.history.suggestion is .Some(sug) {
@@ -370,19 +344,12 @@ priv fn apply_history_action(mut app: LiveRuntime, act: HistoryUiAction, now_ns:
         }
         HistoryUiAction.SetHudStyle { index } => {
             if index == 0 || index == 1 {
-                let live = index == 0
-                app.settings.hud_visible = true
-                app.settings.live_preview = live
-                save_bool_setting(mut db, "hud_visible", true)
-                save_bool_setting(mut db, "live_preview", live)
+                apply_live_hud_visibility(mut app, .Some(true), .Some(index == 0), true, mut db)
             } else {
                 // Switching to Off preserves `live_preview` for when the indicator is re-enabled.
-                app.settings.hud_visible = false
-                save_bool_setting(mut db, "hud_visible", false)
+                apply_live_hud_visibility(mut app, .Some(false), .None, true, mut db)
             }
-            sync_live_preview_mode(mut app)
             clamp_page_scroll(mut app.history, companion_snap(app.hud, app.settings, app.models.active_handle, now_ns))
-            app.history.dirty = true
             if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
         }
         HistoryUiAction.SetPreviewState { index } => {
@@ -395,9 +362,7 @@ priv fn apply_history_action(mut app: LiveRuntime, act: HistoryUiAction, now_ns:
         }
         HistoryUiAction.ToggleShowDockIcon => {
             let next = !app.settings.show_dock_icon
-            apply_live_show_dock_icon(mut app, next)
-            save_bool_setting(mut db, "show_dock_icon", next)
-            app.history.dirty = true
+            set_live_show_dock_icon(mut app, next, true, mut db)
             if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
         }
         HistoryUiAction.OpenPrivacy { pane } => {
@@ -484,12 +449,7 @@ priv fn apply_history_action(mut app: LiveRuntime, act: HistoryUiAction, now_ns:
             let rules = rules_without(app.history.rules, .Some(index), "")
             if persist_rules(rules, mut app.history, mut app.machine, mut db) { clamp_vocab_scroll(mut app.history) }
         }
-        HistoryUiAction.SetRetention { retention } => {
-            app.settings.retention = retention
-            save_setting_quiet(mut db, "history_retention", retention.slug())
-            prune_history(mut db, retention, app.settings.recordings_dir)
-            refresh_history_state(mut app.history, mut db, app.settings.typing_wpm)
-        }
+        HistoryUiAction.SetRetention { retention } => apply_live_retention(mut app, retention, true, mut db)
         HistoryUiAction.ClearHistory => {
             if app.history.playing_id >= 0 {
                 host_play_stop()
@@ -513,7 +473,7 @@ priv fn apply_history_action(mut app: LiveRuntime, act: HistoryUiAction, now_ns:
             }
         }
         HistoryUiAction.Meeting { act: mact } => apply_meeting_ui_action(mut app, mact, now_ns, mut db)
-        HistoryUiAction.SetThemeMode { mode } => set_live_theme_mode(mut app, mode, mut db)
+        HistoryUiAction.SetThemeMode { mode } => apply_live_theme_mode(mut app, mode, true, mut db)
         HistoryUiAction.FindOpened => apply_find_opened(mut app)
         HistoryUiAction.Find { act: fact } => {
             apply_find_action(mut app, fact, mut db)

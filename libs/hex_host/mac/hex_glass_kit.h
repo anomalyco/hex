@@ -13,6 +13,14 @@
 #include <stdlib.h>
 #include "hex_glass_tokens.h"
 
+// ---- Window level ----
+// Above status panels (25), pop-up menus (101), tooltips (200), dragging (500), and screen-saver-level
+// overlays (1000), while staying below assistive tech (1500) and cursor/shielding.
+// Shared offsets keep canvas (8) < recording HUD (10) < keys (11) < capsule (12).
+static inline NSWindowLevel hg_capture_overlay_level(NSInteger offset) {
+    return NSScreenSaverWindowLevel + offset;
+}
+
 // ---- Colour ----
 static inline NSColor *hg_rgba(uint32_t hex, CGFloat a) {
     return [NSColor colorWithSRGBRed:((hex >> 16) & 255u) / 255.0 green:((hex >> 8) & 255u) / 255.0

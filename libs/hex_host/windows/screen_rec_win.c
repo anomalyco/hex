@@ -2,6 +2,7 @@
 // optional WASAPI system loopback & mic AAC tracks, and MF IMFSinkWriter MP4.
 // Windows marked WDA_EXCLUDEFROMCAPTURE (such as the HUD) are hidden by DWM.
 #include "win_util.h"
+#include "screen_rec_scale_win.h"
 #include <dwmapi.h>
 #include <mfapi.h>
 #include <mfidl.h>
@@ -262,7 +263,106 @@ static void hx_draw_cursor(HDC dc, const RECT *src, uint32_t ow, uint32_t oh) {
     if (ii.hbmColor) DeleteObject(ii.hbmColor);
 }
 
-static bool hx_grab_frame(const HxRecorder *rec, HWND hwnd, RECT *rc, HDC sdc, HDC odc, uint32_t ow, uint32_t oh) {
+// Internal hx_win_ helper exposed for standalone unit tests (not a hex_mac_* export).
+// Set the stretch mode per copy: leaving HALFTONE active on odc forces Windows GDI
+// onto the slow halftone path even for unscaled BitBlt calls.
+bool hx_win_blt_frame(HDC odc, uint32_t ow, uint32_t oh, HDC src,
+                      int x, int y, int sw, int sh, DWORD rop) {
+    if (!odc || !src || sw <= 0 || sh <= 0 || ow == 0 || oh == 0) return false;
+    bool same = (uint32_t)sw == ow && (uint32_t)sh == oh;
+    SetStretchBltMode(odc, same ? COLORONCOLOR : HALFTONE);
+    if (same) return BitBlt(odc, 0, 0, sw, sh, src, x, y, rop) != 0;
+    SetBrushOrgEx(odc, 0, 0, NULL);
+    return StretchBlt(odc, 0, 0, (int)ow, (int)oh, src, x, y, sw, sh, rop) != 0;
+}
+
+typedef struct {
+    HDC dc;
+    HBITMAP bmp;
+    HGDIOBJ old;
+    uint8_t *bits;
+    uint32_t w;
+    uint32_t h;
+    HxScaleScratch scale;
+} HxGrabScratch;
+
+static void hx_grab_scratch_free(HxGrabScratch *gs) {
+    if (!gs) return;
+    if (gs->dc && gs->old) SelectObject(gs->dc, gs->old);
+    if (gs->bmp) DeleteObject(gs->bmp);
+    if (gs->dc) DeleteDC(gs->dc);
+    hx_scale_scratch_free(&gs->scale);
+    memset(gs, 0, sizeof(*gs));
+}
+
+static bool hx_grab_scratch_ensure(HxGrabScratch *gs, HDC ref_dc, uint32_t sw, uint32_t sh) {
+    if (sw == 0u || sh == 0u || sw > HX_SCALE_MAX_DIM || sh > HX_SCALE_MAX_DIM) return false;
+    if (gs->dc && gs->bmp && gs->bits && gs->w == sw && gs->h == sh) return true;
+    if (gs->dc && gs->old) {
+        SelectObject(gs->dc, gs->old);
+        gs->old = NULL;
+    }
+    if (gs->bmp) {
+        DeleteObject(gs->bmp);
+        gs->bmp = NULL;
+    }
+    gs->bits = NULL;
+    gs->w = 0u;
+    gs->h = 0u;
+    if (!gs->dc) gs->dc = CreateCompatibleDC(ref_dc);
+    if (!gs->dc) return false;
+    // Positive biHeight matches the bottom-up output DIB section (obmp).
+    BITMAPINFO bmi = { .bmiHeader = { .biSize = sizeof(BITMAPINFOHEADER), .biWidth = (LONG)sw,
+        .biHeight = (LONG)sh, .biPlanes = 1, .biBitCount = 32, .biCompression = BI_RGB } };
+    void *bits = NULL;
+    HBITMAP bmp = CreateDIBSection(ref_dc, &bmi, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (!bmp || !bits) {
+        if (bmp) DeleteObject(bmp);
+        return false;
+    }
+    HGDIOBJ old = SelectObject(gs->dc, bmp);
+    if (!old || old == HGDI_ERROR) {
+        DeleteObject(bmp);
+        return false;
+    }
+    gs->old = old;
+    gs->bmp = bmp;
+    gs->bits = (uint8_t *)bits;
+    gs->w = sw;
+    gs->h = sh;
+    return true;
+}
+
+// Unscaled copies go straight through COLORONCOLOR BitBlt. Scaled copies BitBlt
+// into a reusable bottom-up DIB and downscale on the CPU (avoiding GDI HALFTONE),
+// falling back to hx_win_blt_frame if scratch allocation or scaling fails.
+static bool hx_win_copy_frame(HDC odc, uint8_t *obits, uint32_t ow, uint32_t oh, HDC src,
+                              int x, int y, int sw, int sh, DWORD rop, HxGrabScratch *gs) {
+    if (!odc || !src || sw <= 0 || sh <= 0 || ow == 0u || oh == 0u) return false;
+    if (((uint32_t)sw == ow && (uint32_t)sh == oh) || !gs || !obits) {
+        return hx_win_blt_frame(odc, ow, oh, src, x, y, sw, sh, rop);
+    }
+    if (hx_grab_scratch_ensure(gs, odc, (uint32_t)sw, (uint32_t)sh) &&
+        hx_win_blt_frame(gs->dc, (uint32_t)sw, (uint32_t)sh, src, x, y, sw, sh, rop)) {
+        GdiFlush();
+        if (hx_win_scale_bgra(gs->bits, (uint32_t)sw, (uint32_t)sh, obits, ow, oh, &gs->scale)) {
+            return true;
+        }
+    }
+    return hx_win_blt_frame(odc, ow, oh, src, x, y, sw, sh, rop);
+}
+
+// Internal hx_win_ wrapper exposed for standalone unit tests (not a hex_mac_* export).
+bool hx_win_copy_frame_once(HDC odc, uint8_t *obits, uint32_t ow, uint32_t oh, HDC src,
+                            int x, int y, int sw, int sh, DWORD rop) {
+    HxGrabScratch gs = { 0 };
+    bool ok = hx_win_copy_frame(odc, obits, ow, oh, src, x, y, sw, sh, rop, &gs);
+    hx_grab_scratch_free(&gs);
+    return ok;
+}
+
+static bool hx_grab_frame(const HxRecorder *rec, HWND hwnd, RECT *rc, HDC sdc, HDC odc,
+                          uint8_t *obits, uint32_t ow, uint32_t oh, HxGrabScratch *gs) {
     bool ok = false;
     if (rec->mode == 1u) {
         if (!IsWindow(hwnd)) return false;
@@ -283,18 +383,18 @@ static bool hx_grab_frame(const HxRecorder *rec, HWND hwnd, RECT *rc, HDC sdc, H
                     int x1 = er.right - wr.left, y1 = er.bottom - wr.top;
                     if (x1 > ww) x1 = ww;
                     if (y1 > wh) y1 = wh;
-                    if (x1 > x0 && y1 > y0) ok = StretchBlt(odc, 0, 0, (int)ow, (int)oh, wdc, x0, y0, x1 - x0, y1 - y0, SRCCOPY) != 0;
+                    if (x1 > x0 && y1 > y0) {
+                        ok = hx_win_copy_frame(odc, obits, ow, oh, wdc, x0, y0, x1 - x0, y1 - y0, SRCCOPY, gs);
+                    }
                 }
                 SelectObject(wdc, old); DeleteObject(wb);
             }
             if (wdc) DeleteDC(wdc);
         }
-        if (!ok) ok = StretchBlt(odc, 0, 0, (int)ow, (int)oh, sdc, er.left, er.top, ew, eh, SRCCOPY | CAPTUREBLT) != 0;
+        if (!ok) ok = hx_win_copy_frame(odc, obits, ow, oh, sdc, er.left, er.top, ew, eh, SRCCOPY | CAPTUREBLT, gs);
     } else {
         int sw = rc->right - rc->left, sh = rc->bottom - rc->top;
-        ok = ((uint32_t)sw == ow && (uint32_t)sh == oh)
-            ? (BitBlt(odc, 0, 0, sw, sh, sdc, rc->left, rc->top, SRCCOPY | CAPTUREBLT) != 0)
-            : (StretchBlt(odc, 0, 0, (int)ow, (int)oh, sdc, rc->left, rc->top, sw, sh, SRCCOPY | CAPTUREBLT) != 0);
+        ok = hx_win_copy_frame(odc, obits, ow, oh, sdc, rc->left, rc->top, sw, sh, SRCCOPY | CAPTUREBLT, gs);
     }
     if (ok) hx_draw_cursor(odc, rc, ow, oh);
     return ok;
@@ -367,6 +467,7 @@ static DWORD WINAPI hx_rec_thread(LPVOID param) {
     IMFSinkWriter *wr = NULL; DWORD vidx = 0;
     HxRecAudio sys_a = { 0 }, mic_a = { 0 };
     HDC sdc = NULL, odc = NULL; HBITMAP obmp = NULL; HGDIOBJ oold = NULL; void *obits = NULL;
+    HxGrabScratch grab_sc = { 0 };
     uint64_t final_st = HEX_REC_FAILED;
 
     if (FAILED(co) && co != RPC_E_CHANGED_MODE) { hx_set_err_hr("Failed to initialize COM", co); failed = true; goto done; }
@@ -404,7 +505,7 @@ static DWORD WINAPI hx_rec_thread(LPVOID param) {
     sdc = GetDC(NULL); odc = sdc ? CreateCompatibleDC(sdc) : NULL;
     obmp = odc ? CreateDIBSection(sdc, &bmi, DIB_RGB_COLORS, &obits, NULL, 0) : NULL;
     if (!obmp || !obits) { hx_set_err("Failed to allocate capture bitmap", false); failed = true; goto done; }
-    oold = SelectObject(odc, obmp); SetStretchBltMode(odc, HALFTONE); SetBrushOrgEx(odc, 0, 0, NULL);
+    oold = SelectObject(odc, obmp);
 
     bool go = false;
     AcquireSRWLockExclusive(&g_mu);
@@ -432,7 +533,7 @@ static DWORD WINAPI hx_rec_thread(LPVOID param) {
             WaitForSingleObject(rec->wake_ev, 40); next_tick = hx_now_hns(); continue;
         }
         LONGLONG now = hx_now_hns();
-        if (!hx_grab_frame(rec, hwnd, &cap_rc, sdc, odc, ow, oh)) {
+        if (!hx_grab_frame(rec, hwnd, &cap_rc, sdc, odc, (uint8_t *)obits, ow, oh, &grab_sc)) {
             hx_set_err(rec->mode == 1u ? "Target window was closed" : "Screen capture failed", false);
             failed = true; break;
         }
@@ -460,6 +561,7 @@ static DWORD WINAPI hx_rec_thread(LPVOID param) {
 
 done:
     hx_audio_close(&sys_a); hx_audio_close(&mic_a);
+    hx_grab_scratch_free(&grab_sc);
     if (odc && oold) SelectObject(odc, oold);
     if (obmp) DeleteObject(obmp);
     if (odc) DeleteDC(odc);

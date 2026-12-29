@@ -10,6 +10,7 @@ void hex_mac_wake_ui(void) {}
 
 #import "annot_overlay_mac.m"
 #import "annot_capsule_tests.h"
+#import "annot_motion_tests.h"
 
 static void test_constants_match_rust_hex(void) {
     assert(AC_INK == 0xFF3B30);
@@ -580,8 +581,28 @@ static void test_always_popover_parses_hits_keys_and_pauses(void) {
     [c removeEscMonitors];
 }
 
+static void test_panel_levels_stay_above_popups_and_ordered(void) {
+    NSRect r = NSMakeRect(0, 0, 100, 100);
+    HexAnnotPanel *canvas = annot_make_panel(r, 8, @"HexAnnotCanvas");
+    HexAnnotPanel *keys = annot_make_panel(r, 11, @"HexAnnotKeys");
+    HexAnnotPanel *capsule = annot_make_panel(r, 12, @"HexAnnotCapsule");
+    NSWindowLevel recHud = hg_capture_overlay_level(10);
+    NSWindowLevel assistive = CGWindowLevelForKey(kCGAssistiveTechHighWindowLevelKey);
+    assert(canvas.level > NSFloatingWindowLevel);
+    assert(canvas.level > NSStatusWindowLevel);
+    assert(canvas.level > NSPopUpMenuWindowLevel);
+    assert(canvas.level > CGWindowLevelForKey(kCGHelpWindowLevelKey));
+    assert(canvas.level > NSScreenSaverWindowLevel);
+    assert(canvas.level < recHud && recHud < keys.level && keys.level < capsule.level);
+    assert(capsule.level < assistive);
+    [canvas close];
+    [keys close];
+    [capsule close];
+}
+
 int main(void) {
     @autoreleasepool {
+        test_panel_levels_stay_above_popups_and_ordered();
         test_constants_match_rust_hex();
         test_smooth_ink_and_laser();
         test_laser_is_whole_and_nests();
@@ -611,7 +632,19 @@ int main(void) {
         test_the_shell_is_glass_not_paint();
         test_capsule_pixels();
         test_the_spinner_turns_by_itself();
-        printf("ok: annot_overlay_tests (29 suites)\n");
+        test_leaving_twice_and_turning_back();
+        test_the_list_folds_at_any_speed();
+        test_nothing_snaps_as_it_lands();
+        test_blur_never_steps();
+        test_the_shell_is_whole_at_any_size();
+        test_what_leaves_keeps_its_looks();
+        test_words_ride_the_wall_they_hang_from();
+        test_quick_changes_never_leave_it_bare();
+        test_frames_run_until_all_is_still();
+        test_the_panel_holds_still();
+        test_a_state_without_a_picture_keeps_the_last();
+        test_icons_are_ready_before_the_list_opens();
+        printf("ok: annot_overlay_tests (42 suites)\n");
     }
     return 0;
 }

@@ -77,6 +77,7 @@ static inline void se_clear_history(SeState *st) {
 }
 static inline void se_state_reset(SeState *st) {
     hg_rel(&st->cached_bmp); st->cached_rt = NULL;
+    se_redact_cache_clear(&st->redact_cache);
     for (int i = 0; i < st->mark_n; i++) se_mark_free(&st->marks[i]);
     free(st->marks); st->marks = NULL; st->mark_n = st->mark_cap = 0;
     if (st->has_draft) { se_mark_free(&st->draft); st->has_draft = false; }

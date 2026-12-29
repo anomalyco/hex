@@ -82,14 +82,23 @@ test "companion backdrop stays clear for live Windows Mica and opaque for ClearT
             let pal = companion_palette(st)
             assert pal.vibrancy_standin.a == 1.0
             assert pal.sidebar_sel.a == 1.0
+            assert pal.row_hover.a == 1.0
         }
     }
 
-    // Live opaque-sidebar policy: only Windows without an active DWM Mica backdrop opts in.
-    assert companion_uses_opaque_sidebar(true, false)
-    assert !companion_uses_opaque_sidebar(true, true)
-    assert !companion_uses_opaque_sidebar(false, false)
-    assert !companion_uses_opaque_sidebar(false, true)
+    // Live opaque-sidebar policy: only Windows opts in, when DWM Mica is unavailable or the
+    // window is below 150% DPI (1.5x) so sidebar labels sit on an opaque fill for ClearType.
+    for scale in [0.0f32, 1.0f32, 1.25f32, 1.5f32, 1.75f32, 2.0f32] {
+        assert companion_uses_opaque_sidebar(true, false, scale)
+        assert !companion_uses_opaque_sidebar(false, false, scale)
+        assert !companion_uses_opaque_sidebar(false, true, scale)
+    }
+    for scale in [0.0f32, 1.0f32, 1.25f32] {
+        assert companion_uses_opaque_sidebar(true, true, scale)
+    }
+    for scale in [1.5f32, 1.75f32, 2.0f32] {
+        assert !companion_uses_opaque_sidebar(true, true, scale)
+    }
 }
 
 test "onboarding top row clears Windows titlebar at every scale and deck uses Windows bottom row" {

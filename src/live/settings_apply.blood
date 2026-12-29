@@ -1,0 +1,196 @@
+/// Shared live setting mutation helpers used by `ctl`, `ctl_set_setting`, and companion UI actions.
+/// Each helper owns its runtime update, side effects, canonical SQLite key, and `history.dirty` flag.
+namespace hex
+
+/// Persists `(key, val)` under its canonical SQLite key. On failure, records `app.history.status_note`,
+/// marks `app.history.dirty`, and returns `.Some(error_text)` so callers leave runtime state untouched.
+priv fn save_live_setting_checked(mut app: LiveRuntime, key: str, val: str, mut db: bsqlite.Database) -> Option<str> needs { std.sys.Fs } {
+    let save_err = try {
+        history_set_setting(mut db, setting_db_key(key), val)?
+        ""
+    } catch { err => bsqlite.error_text(err) }
+    if save_err.len() == 0 { return .None }
+    app.history.status_note = "Could not save setting: ${save_err}"
+    app.history.dirty = true
+    .Some(save_err)
+}
+
+/// Applies a pure boolean `LiveSettings` flag, optionally persists it, refreshes the menu when
+/// `cleanup_enabled` changes, and marks `app.history.dirty`. Returns `false` for non-matching keys.
+priv fn apply_live_bool(mut app: LiveRuntime, key: str, enabled: bool, persist: bool, mut db: bsqlite.Database) -> bool needs { std.sys.Fs } {
+    if !apply_live_bool_setting(mut app.settings, key, enabled) { return false }
+    if persist { save_bool_setting(mut db, key, enabled) }
+    if key == "cleanup_enabled" { app.menu.last_refresh_ns = 0 }
+    app.history.dirty = true
+    true
+}
+
+/// Applies the HUD oscilloscope style and optionally persists it under `scope`.
+priv fn apply_live_scope(mut app: LiveRuntime, style: ScopeStyle, persist: bool, mut db: bsqlite.Database) needs { std.sys.Fs } {
+    app.hud.scope_style = style
+    if persist { save_setting_quiet(mut db, SETTING_KEY_SCOPE, style.slug()) }
+    app.history.dirty = true
+}
+
+/// Applies the HUD motion preset and optionally persists it under `hud_motion`.
+priv fn apply_live_hud_motion(mut app: LiveRuntime, preset: HudMotionPreset, persist: bool, mut db: bsqlite.Database) needs { std.sys.Fs } {
+    app.hud.motion_preset = preset
+    if persist { save_setting_quiet(mut db, "hud_motion", preset.slug()) }
+    app.history.dirty = true
+}
+
+/// Clamps and applies the HUD pill height, optionally persists it under `hud_height`, and returns the integer pt.
+priv fn apply_live_hud_height(mut app: LiveRuntime, height_pt: f32, persist: bool, mut db: bsqlite.Database) -> u64 needs { std.sys.Fs } {
+    let clamped = clamp_pill_height(height_pt)
+    let pt = clamped.to_u64()
+    app.hud.pill_height_pt = clamped
+    if persist { save_setting_quiet(mut db, "hud_height", "${pt}") }
+    app.history.dirty = true
+    pt
+}
+
+/// Applies the Live Words rim palette to both settings and HUD state, optionally persisting it.
+priv fn apply_live_words_rim(mut app: LiveRuntime, rim: LiveWordsRim, persist: bool, mut db: bsqlite.Database) needs { std.sys.Fs } {
+    app.settings.live_words_rim = rim
+    app.hud.live_words_rim = rim
+    if persist { save_setting_quiet(mut db, "live_words_rim", rim.slug()) }
+    app.history.dirty = true
+}
+
+/// Applies the while-dictating media policy and optionally persists it under `while_dictating_media`.
+priv fn apply_live_media_policy(mut app: LiveRuntime, policy: MediaPolicy, persist: bool, mut db: bsqlite.Database) needs { std.sys.Fs } {
+    app.settings.media_policy = policy
+    if persist { save_setting_quiet(mut db, "while_dictating_media", policy.slug()) }
+    app.history.dirty = true
+}
+
+/// Applies `hud_visible` and/or `live_preview` together with a single `sync_live_preview_mode` pass.
+priv fn apply_live_hud_visibility(
+    mut app: LiveRuntime,
+    hud_visible: Option<bool>,
+    live_preview: Option<bool>,
+    persist: bool,
+    mut db: bsqlite.Database,
+) needs { hex_host.AsrHost, std.sys.Fs } {
+    if hud_visible is .Some(visible) {
+        app.settings.hud_visible = visible
+        if persist { save_bool_setting(mut db, "hud_visible", visible) }
+    }
+    if live_preview is .Some(preview) {
+        app.settings.live_preview = preview
+        if persist { save_bool_setting(mut db, "live_preview", preview) }
+    }
+    sync_live_preview_mode(mut app)
+    app.history.dirty = true
+}
+
+priv const HISTORY_PRUNE_ERR_PREFIX: str = "Could not clean up old history: "
+priv const HISTORY_SAVE_ERR_PREFIX: str = "Could not save transcript to history: "
+
+/// Shows a deferred History-tab error in `app.history.status_note`, clearing it once
+/// the History tab is open so `open_companion_window` resetting `status_note` cannot hide it.
+priv fn surface_pending_history_error(mut app: LiveRuntime) {
+    if app.settings.pending_history_error is .Some(msg) {
+        app.history.status_note = msg.clone()
+        app.history.dirty = true
+        if app.history_open && app.history.tab is .History {
+            app.settings.pending_history_error = .None
+        }
+    }
+}
+
+/// Logs a failed `history_record` save and queues it for the History tab status note.
+priv fn record_history_save_error(mut app: LiveRuntime, err: bsqlite.Error) needs { std.sys.Stdio } {
+    let msg = bsqlite.error_text(err)
+    std.sys.Stdio.eprintln("warning: failed to save transcript: ${msg}")
+    app.settings.pending_history_error = .Some("${HISTORY_SAVE_ERR_PREFIX}${msg}")
+    surface_pending_history_error(mut app)
+}
+
+/// Clears a deferred transcript-save error after a later save succeeds, keeping unrelated prune errors.
+priv fn clear_pending_history_save_error(mut app: LiveRuntime) {
+    if app.settings.pending_history_error is .Some(msg) && msg.starts_with(HISTORY_SAVE_ERR_PREFIX) {
+        app.settings.pending_history_error = .None
+    }
+}
+
+/// Applies `history_retention`, optionally persists it, prunes expired rows, refreshes history,
+/// surfaces any prune failure in `app.history.status_note`, and marks `app.history.dirty` even
+/// if the refresh query fails.
+priv fn apply_live_retention(
+    mut app: LiveRuntime,
+    retention: HistoryRetention,
+    persist: bool,
+    mut db: bsqlite.Database,
+) needs { hex_host.AsrHost, std.sys.Fs, std.sys.Stdio } {
+    app.settings.retention = retention
+    if app.settings.pending_history_error is .Some(msg) && msg.starts_with(HISTORY_PRUNE_ERR_PREFIX) {
+        app.settings.pending_history_error = .None
+    }
+    if persist { save_setting_quiet(mut db, "history_retention", retention.slug()) }
+    let prune_err = prune_history(mut db, retention, app.settings.recordings_dir)
+    refresh_history_state(mut app.history, mut db, app.settings.typing_wpm)
+    if prune_err is .Some(msg) {
+        app.history.status_note = "${HISTORY_PRUNE_ERR_PREFIX}${msg}"
+    }
+    app.history.dirty = true
+}
+
+/// Applies the companion window `appearance` theme mode, syncs system dark state, and optionally persists it.
+priv fn apply_live_theme_mode(
+    mut app: LiveRuntime,
+    mode: ThemeMode,
+    persist: bool,
+    mut db: bsqlite.Database,
+) needs { ui.WindowHost, hex_host.StatusHost, std.sys.Fs } {
+    app.history.theme_mode = mode
+    app.history.system_dark = host_system_is_dark()
+    let _ = app.companion.set_theme(companion_ui_theme(app.history))
+    if persist { save_setting_quiet(mut db, "appearance", mode.slug()) }
+    app.history.dirty = true
+}
+
+/// Applies `avoid_bt_hfp`, optionally persists it, and marks `app.history.dirty`.
+priv fn set_live_avoid_bt_hfp(mut app: LiveRuntime, enabled: bool, persist: bool, mut db: bsqlite.Database) needs { hex_host.AudioHost, hex_host.AsrHost, std.sys.Fs } {
+    apply_live_avoid_bt_hfp(mut app, enabled)
+    if persist { save_bool_setting(mut db, "avoid_bt_hfp", enabled) }
+    app.history.dirty = true
+}
+
+/// Applies `keep_mic_open`, optionally persists it, and marks `app.history.dirty`.
+priv fn set_live_keep_mic_open(mut app: LiveRuntime, enabled: bool, persist: bool, mut db: bsqlite.Database) needs { hex_host.AudioHost, std.sys.Fs } {
+    apply_live_keep_mic_open(mut app, enabled)
+    if persist { save_bool_setting(mut db, "keep_mic_open", enabled) }
+    app.history.dirty = true
+}
+
+/// Applies `show_dock_icon`, optionally persists it, and marks `app.history.dirty`.
+priv fn set_live_show_dock_icon(mut app: LiveRuntime, enabled: bool, persist: bool, mut db: bsqlite.Database) needs { ui.WindowHost, std.sys.Fs } {
+    apply_live_show_dock_icon(mut app, enabled)
+    if persist { save_bool_setting(mut db, "show_dock_icon", enabled) }
+    app.history.dirty = true
+}
+
+/// Rebinds the primary dictation hotkey, keeps the matcher and Escape flags synced, optionally
+/// persists `hotkey`, and prunes any conflicting extra dictation hotkeys.
+priv fn apply_live_primary_hotkey(
+    mut ls: LiveSettings,
+    nb: HotkeyBinding,
+    active: bool,
+    persist: bool,
+    mut db: bsqlite.Database,
+) needs { std.sys.Fs } {
+    ls.binding = nb
+    ls.matcher = HotkeyMatcher.synced(nb, active)
+    sync_matcher_flags(mut ls)
+    if persist { save_setting_quiet(mut db, "hotkey", nb.slug()) }
+    let _ = prune_extra_hotkeys_for_primary(mut ls, active, mut db)
+}
+
+/// Applies the cancel shortcut binding and Escape-cancel flag, syncing hotkey matchers.
+priv fn apply_live_cancel_hotkey(mut app: LiveRuntime, binding: Option<HotkeyBinding>, uses_escape: bool) {
+    app.settings.cancel_binding = binding
+    app.settings.cancel_uses_escape = uses_escape
+    sync_matcher_flags(mut app.settings)
+    app.history.dirty = true
+}

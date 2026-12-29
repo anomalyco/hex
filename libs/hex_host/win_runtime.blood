@@ -450,6 +450,16 @@ pub fn win_pick_save_file(title: [u8], default_name: [u8], exts_csv: [u8], mut o
     }
 }
 
+@target(os: "windows")
+@export("hex_mac_show_error_dialog")
+pub fn win_show_error_dialog(title: [u8], body: [u8]) -> u64 {
+    if win_decode_cstr(title, 4096) is .None { return 0 }
+    if win_decode_cstr(body, 4096) is .None { return 0 }
+    provide { WinShim } {
+        if WinShim.show_error_dialog(title, body) != 0 { 1 } else { 0 }
+    }
+}
+
 // ---- Random, file metadata/ACL, realpath, and writers ----
 
 priv fn win_file_stat_dev_ino_impl(path: str) -> Option<(u64, u64)> needs { std.sys.Fs } {

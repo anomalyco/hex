@@ -346,7 +346,10 @@ priv fn slot_submit(handle: u64, kind: hex_asr.AsrJobKind, job_id: u64, pcm: [f3
 priv fn slot_sync_text(handle: u64, op: SyncTextOp, pcm: [f32], mut out: [u8]) -> i64
     needs { AsrShim, hex_asr.AsrEngine }
 {
-    let .Some(sync) = lookup_sync_handle(handle) else { return -1 }
+    let .Some(sync) = lookup_sync_handle(handle) else {
+        AsrShim.set_error("ASR model not loaded")
+        return -1
+    }
     let res = match op {
         .Offline => sync.run_offline(pcm)
         .StreamFeed => sync.stream_feed(pcm)
@@ -499,10 +502,25 @@ pub fn asr_export_free_model(handle: u64) -> u64 {
     }
 }
 
+priv fn asr_check_sync_pcm(handle: u64, pcm_len: u64, empty_msg: str, too_long_msg: str) -> bool needs { AsrShim } {
+    if handle == 0 {
+        AsrShim.set_error("ASR model not loaded")
+    } else if pcm_len == 0 {
+        AsrShim.set_error(empty_msg)
+    } else if pcm_len > hex_asr.MAX_SYNC_PCM_SAMPLES {
+        AsrShim.set_error(too_long_msg)
+    } else {
+        return true
+    }
+    false
+}
+
 @export("hex_asr_run_offline")
 pub fn asr_export_run_offline(handle: u64, pcm: [f32], mut out: [u8]) -> i64 {
-    if handle == 0 || pcm.is_empty() || pcm.len() > hex_asr.MAX_SYNC_PCM_SAMPLES { return -1 }
-    provide { AsrShim, AsrEngineLive } { slot_sync_text(handle, .Offline, pcm, mut out) }
+    provide { AsrShim, AsrEngineLive } {
+        if !asr_check_sync_pcm(handle, pcm.len(), "the file contains no audio", "audio exceeds maximum offline clip length") { return -1 }
+        slot_sync_text(handle, .Offline, pcm, mut out)
+    }
 }
 
 @export("hex_asr_stream_begin")
@@ -523,8 +541,10 @@ pub fn asr_export_stream_begin(handle: u64) -> u64 {
 
 @export("hex_asr_stream_feed")
 pub fn asr_export_stream_feed(handle: u64, pcm: [f32], mut out: [u8]) -> i64 {
-    if handle == 0 || pcm.is_empty() || pcm.len() > hex_asr.MAX_SYNC_PCM_SAMPLES { return -1 }
-    provide { AsrShim, AsrEngineLive } { slot_sync_text(handle, .StreamFeed, pcm, mut out) }
+    provide { AsrShim, AsrEngineLive } {
+        if !asr_check_sync_pcm(handle, pcm.len(), "audio chunk is empty", "audio exceeds maximum stream chunk length") { return -1 }
+        slot_sync_text(handle, .StreamFeed, pcm, mut out)
+    }
 }
 
 @export("hex_asr_stream_finalize")

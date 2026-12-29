@@ -5,6 +5,7 @@
 #include <assert.h>
 #include <stdio.h>
 void hex_mac_wake_ui(void) {}
+#import "hud_glass_mac.m"
 #import "rec_hud_mac.m"
 #import "shot_editor_mac.m"
 #import "screen_picker_toolbar.h"
@@ -448,10 +449,308 @@ static void test_picker_reticle_loupe(void) {
     CGColorSpaceRelease(cs);
     free(src); free(no_frozen); free(loupe_off); free(loupe_on);
 }
+@interface HexCountingLayer : CALayer {
+@public
+    int contentsWrites;
+    int hiddenWrites;
+}
+@end
+@implementation HexCountingLayer
+- (void)setContents:(id)contents {
+    contentsWrites++;
+    [super setContents:contents];
+}
+- (void)setHidden:(BOOL)hidden {
+    hiddenWrites++;
+    [super setHidden:hidden];
+}
+@end
+static void render_overlay_clipped_2x(uint8_t *buf, size_t pw, size_t ph, CGColorSpaceRef cs,
+                                      uint64_t mode, BOOL dragging, BOOL has_sel, CGRect sel,
+                                      NSPoint cursor, CGImageRef frozen, BOOL show_loupe, CGRect clip) {
+    CGContextRef ctx = CGBitmapContextCreate(buf, pw, ph, 8, pw * 4, cs,
+                                             kCGBitmapByteOrder32Host | kCGImageAlphaPremultipliedFirst);
+    assert(ctx != NULL);
+    CGContextScaleCTM(ctx, 2.0, 2.0);
+    CGRect b = CGRectMake(0.0, 0.0, (CGFloat)pw * 0.5, (CGFloat)ph * 0.5);
+    if (!CGRectIsNull(clip)) {
+        CGContextClipToRect(ctx, clip);
+        CGContextClearRect(ctx, clip);
+    } else {
+        CGContextClearRect(ctx, b);
+    }
+    CGRect cut = CGRectNull;
+    NSString *badge = has_sel ? hex_rt_area_selection(sel, b, dragging, &cut) : nil;
+    BOOL hasCut = !CGRectIsNull(cut);
+    BOOL areaDrag = (mode == 0 || mode == 3 || mode == 4) && hasCut;
+    hex_rt_draw_overlay(ctx, mode, b, 0.34, hasCut, cut, cut, cut, badge,
+                        areaDrag, dragging, YES, NO, cursor, 2.0, frozen, show_loupe);
+    CGContextRelease(ctx);
+}
+static void test_picker_frozen_layer_and_dirty_rect(void) {
+    assert(hex_rt_show_frozen(0));
+    assert(!hex_rt_show_frozen(1));
+    assert(hex_rt_show_frozen(2));
+    assert(!hex_rt_show_frozen(3));
+    assert(hex_rt_show_frozen(4));
+
+    NSView *overlay = [[NSView alloc] initWithFrame:NSMakeRect(0.0, 0.0, 320.0, 200.0)];
+    overlay.wantsLayer = YES;
+    CALayer *layer = nil;
+    NSView *root = hex_rt_make_frozen_host(overlay, &layer);
+    assert(root != nil && layer != nil);
+    assert(root.subviews.count == 2);
+    NSView *frozenView = root.subviews[0];
+    assert(root.subviews[1] == overlay);
+    assert(frozenView.wantsLayer && frozenView.layer == layer);
+    assert(!frozenView.isFlipped && !overlay.isFlipped);
+    assert(!layer.geometryFlipped && !layer.contentsAreFlipped);
+    assert([layer.contentsGravity isEqualToString:kCAGravityResize]);
+    assert([layer.magnificationFilter isEqualToString:kCAFilterNearest]);
+    assert([layer.minificationFilter isEqualToString:kCAFilterNearest]);
+    assert(!layer.opaque && layer.hidden);
+    assert(layer.actions[@"contents"] == (id)[NSNull null]);
+    assert(layer.actions[@"hidden"] == (id)[NSNull null]);
+    assert(layer.actions[@"bounds"] == (id)[NSNull null]);
+    assert(layer.actions[@"position"] == (id)[NSNull null]);
+    assert([root hitTest:NSMakePoint(100.0, 100.0)] == overlay);
+
+    // 4x4 BGRA image: top half red, bottom half blue (CGBitmapContext row 0 is top of CGImage).
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    uint8_t tiny[4 * 4 * 4];
+    for (size_t y = 0; y < 4; y++) {
+        for (size_t x = 0; x < 4; x++) {
+            uint8_t *p = tiny + (y * 4 + x) * 4;
+            p[0] = (y < 2) ? 0 : 255;
+            p[1] = 0;
+            p[2] = (y < 2) ? 255 : 0;
+            p[3] = 255;
+        }
+    }
+    CGContextRef tctx = CGBitmapContextCreate(tiny, 4, 4, 8, 16, cs,
+                                              kCGBitmapByteOrder32Host | kCGImageAlphaPremultipliedFirst);
+    CGImageRef tinyImg = CGBitmapContextCreateImage(tctx);
+    CGContextRelease(tctx);
+    assert(tinyImg != NULL);
+
+    // Verify CALayer.contents renders right-side up in an unflipped context (matches CGContextDrawImage).
+    layer.frame = CGRectMake(0.0, 0.0, 4.0, 4.0);
+    hex_rt_sync_frozen_layer(layer, tinyImg, YES);
+    assert(layer.contents == (__bridge id)tinyImg && !layer.hidden);
+    uint8_t rendered[4 * 4 * 4] = { 0 };
+    CGContextRef rctx = CGBitmapContextCreate(rendered, 4, 4, 8, 16, cs,
+                                              kCGBitmapByteOrder32Host | kCGImageAlphaPremultipliedFirst);
+    [layer renderInContext:rctx];
+    CGContextRelease(rctx);
+    assert(rendered[2] > 200 && rendered[0] < 50);
+    assert(rendered[(3 * 4) * 4 + 0] > 200 && rendered[(3 * 4) * 4 + 2] < 50);
+
+    // Idempotent sync: repeated identical (img, show) pairs avoid redundant CA property writes.
+    HexCountingLayer *cl = [HexCountingLayer layer];
+    cl.hidden = YES;
+    cl->contentsWrites = 0;
+    cl->hiddenWrites = 0;
+    hex_rt_sync_frozen_layer(cl, tinyImg, YES);
+    assert(cl.contents == (__bridge id)tinyImg && !cl.hidden);
+    assert(cl->contentsWrites == 1 && cl->hiddenWrites == 1);
+    hex_rt_sync_frozen_layer(cl, tinyImg, YES);
+    assert(cl->contentsWrites == 1 && cl->hiddenWrites == 1);
+    hex_rt_sync_frozen_layer(cl, tinyImg, NO);
+    assert(cl.contents == nil && cl.hidden);
+    assert(cl->contentsWrites == 2 && cl->hiddenWrites == 2);
+    hex_rt_sync_frozen_layer(cl, NULL, YES);
+    assert(cl.contents == nil && cl.hidden);
+    assert(cl->contentsWrites == 2 && cl->hiddenWrites == 2);
+
+    // Release helper clears image and layer contents; detaches only when requested.
+    CGImageRef owned = CGImageRetain(tinyImg);
+    hex_rt_release_frozen(&owned, &layer, NO);
+    assert(owned == NULL && layer != nil && layer.contents == nil && layer.hidden);
+    owned = CGImageRetain(tinyImg);
+    hex_rt_sync_frozen_layer(layer, owned, YES);
+    hex_rt_release_frozen(&owned, &layer, YES);
+    assert(owned == NULL && layer == nil && frozenView.layer.contents == nil && frozenView.layer.hidden);
+    CGImageRelease(tinyImg);
+
+    // Dirty-rect pixel equivalence against full redraws across modes, edges, loupe, and drags.
+    CGRect big = CGRectMake(0.0, 0.0, 2560.0, 1440.0);
+    CGRect small = hex_rt_cursor_dirty_rect(big, NSMakePoint(1280.0, 720.0), NO);
+    assert(small.size.width * small.size.height < big.size.width * big.size.height * 0.05);
+
+    const size_t pw = 1200, ph = 800, nbytes = pw * ph * 4;
+    CGRect b = CGRectMake(0.0, 0.0, 600.0, 400.0);
+    uint8_t *src = (uint8_t *)malloc(nbytes);
+    uint8_t *inc = (uint8_t *)malloc(nbytes);
+    uint8_t *ref = (uint8_t *)malloc(nbytes);
+    assert(src && inc && ref);
+    for (size_t i = 0; i < nbytes; i += 4) {
+        src[i + 0] = (uint8_t)((i * 7) & 255);
+        src[i + 1] = (uint8_t)((i * 13) & 255);
+        src[i + 2] = (uint8_t)((i * 29) & 255);
+        src[i + 3] = 255;
+    }
+    CGContextRef sctx = CGBitmapContextCreate(src, pw, ph, 8, pw * 4, cs,
+                                              kCGBitmapByteOrder32Host | kCGImageAlphaPremultipliedFirst);
+    CGImageRef frozen = CGBitmapContextCreateImage(sctx);
+    CGContextRelease(sctx);
+    assert(frozen != NULL);
+
+    NSPoint pts[4] = {
+        NSMakePoint(300.0, 200.0),
+        NSMakePoint(324.0, 218.0),
+        NSMakePoint(6.0, 6.0),
+        NSMakePoint(594.0, 394.0),
+    };
+    uint64_t modes[4] = { 0, 1, 3, 4 };
+    for (int mi = 0; mi < 4; mi++) {
+        uint64_t m = modes[mi];
+        for (int li = 0; li <= (m == 0 ? 1 : 0); li++) {
+            BOOL loupe = (li == 1);
+            render_overlay_clipped_2x(inc, pw, ph, cs, m, NO, NO, CGRectZero, pts[0], frozen, loupe, CGRectNull);
+            for (int pi = 1; pi < 4; pi++) {
+                CGRect dirty = CGRectUnion(hex_rt_cursor_dirty_rect(b, pts[pi - 1], loupe),
+                                           hex_rt_cursor_dirty_rect(b, pts[pi], loupe));
+                render_overlay_clipped_2x(inc, pw, ph, cs, m, NO, NO, CGRectZero, pts[pi], frozen, loupe, dirty);
+                render_overlay_clipped_2x(ref, pw, ph, cs, m, NO, NO, CGRectZero, pts[pi], frozen, loupe, CGRectNull);
+                assert(memcmp(inc, ref, nbytes) == 0);
+            }
+        }
+    }
+
+    // Drag growing then shrinking (with and without loupe).
+    CGRect sels[3] = {
+        CGRectMake(120.0, 100.0, 80.0, 60.0),
+        CGRectMake(120.0, 100.0, 220.0, 150.0),
+        CGRectMake(120.0, 100.0, 40.0, 30.0),
+    };
+    NSPoint dpts[3] = {
+        NSMakePoint(200.0, 160.0),
+        NSMakePoint(340.0, 250.0),
+        NSMakePoint(160.0, 130.0),
+    };
+    for (int li = 0; li <= 1; li++) {
+        BOOL loupe = (li == 1);
+        render_overlay_clipped_2x(inc, pw, ph, cs, 0, YES, YES, sels[0], dpts[0], frozen, loupe, CGRectNull);
+        for (int si = 1; si < 3; si++) {
+            CGRect dirty = hex_rt_drag_dirty_rect(b, YES, sels[si - 1], dpts[si - 1],
+                                                  YES, sels[si], dpts[si], loupe);
+            render_overlay_clipped_2x(inc, pw, ph, cs, 0, YES, YES, sels[si], dpts[si], frozen, loupe, dirty);
+            render_overlay_clipped_2x(ref, pw, ph, cs, 0, YES, YES, sels[si], dpts[si], frozen, loupe, CGRectNull);
+            assert(memcmp(inc, ref, nbytes) == 0);
+        }
+    }
+
+    // over_clear (kCGBlendModeCopy) must match source-over on a cleared buffer: exact with no
+    // cutout, and within 1/255 rounding on anti-aliased fractional and squircle cutout edges.
+    for (int ci = 0; ci < 3; ci++) {
+        uint64_t m = (ci == 2) ? 1 : 0;
+        BOOL hasCut = (ci > 0);
+        CGRect cut = hasCut ? CGRectMake(91.25, 73.5, 183.5, 121.25) : CGRectNull;
+        for (int oc = 0; oc <= 1; oc++) {
+            uint8_t *dst = oc ? inc : ref;
+            memset(dst, 0, nbytes);
+            CGContextRef c = CGBitmapContextCreate(dst, pw, ph, 8, pw * 4, cs,
+                                                   kCGBitmapByteOrder32Host | kCGImageAlphaPremultipliedFirst);
+            CGContextScaleCTM(c, 2.0, 2.0);
+            hex_rt_draw_overlay_ex(c, m, b, 0.34, oc != 0, hasCut, cut, cut, cut,
+                                   hasCut ? @"184 × 121" : nil, (m == 0) && hasCut, hasCut,
+                                   YES, NO, NSMakePoint(275.0, 195.0), 2.0, frozen, NO);
+            CGContextRelease(c);
+        }
+        int maxDiff = 0;
+        for (size_t i = 0; i < nbytes; i++) {
+            int d = abs((int)inc[i] - (int)ref[i]);
+            if (d > maxDiff) maxDiff = d;
+        }
+        assert(maxDiff <= (hasCut ? 1 : 0));
+    }
+
+    CGImageRelease(frozen);
+    CGColorSpaceRelease(cs);
+    free(src);
+    free(inc);
+    free(ref);
+}
+static void test_hud_glass_slots(void) {
+    // Invalid slots, invalid styles, and missing HUD window fail closed without crashing.
+    assert(hex_mac_hud_set_glass_slot(HexGlassCount, 0, 0, 100, 40, 20, 1.0f, 0, 0.2f, 0, 0, 0, 0, 0) == 0);
+    assert(hex_mac_hud_set_glass_slot(0, 0, 0, 100, 40, 20, 1.0f, 2, 0.2f, 0, 0, 0, 0, 0) == 0);
+    assert(hex_mac_hud_set_glass_slot(0, 10, 10, 100, 40, 20, 1.0f, HG_CLEAR, 0.46f, 0, 0, 0, 0, 0) == 0);
+    assert(hex_mac_hud_set_glass_pills(10, 10, 100, 40, 20, 1.0f, 0, 0, 0, 0, 0, 0) == 0);
+    assert(hex_mac_hud_set_alpha(0.5f) == 0);
+    assert(hex_mac_hud_poll_hover(0, 0, 100, 40, 20, 1, NULL, 0) == 0);
+    float xy[3] = { 9.0f, 9.0f, 9.0f };
+    assert(hex_mac_hud_poll_hover(0, 0, 100, 40, 20, 1, xy, 1) == 0);
+    assert(hex_mac_hud_poll_hover(0, 0, 100, 40, 20, 1, xy, 3) == 0);
+    assert(xy[0] == -1.0f && xy[1] == -1.0f && xy[2] == 0.0f);
+
+    // Preset index clamps out-of-range values to 0.
+    assert(hex_mac_hud_set_glass_style(99) == 1);
+    assert(atomic_load_explicit(&g_hud_glass_preset, memory_order_acquire) == 0u);
+    assert(hex_mac_hud_set_glass_style(2) == 1);
+    assert(atomic_load_explicit(&g_hud_glass_preset, memory_order_acquire) == 2u);
+
+    // Direct slot updates on a headless view tree (no window opened).
+    bool changed = false;
+    NSView *root = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 500, 200)];
+    root.wantsLayer = YES;
+    assert(!update_glass(nil, 0, 10, 20, 120, 40, 20, 1.0f, HG_CLEAR, 0.46f, 0, 0, 0, 0, 0, &changed));
+    assert(!update_glass(root, HexGlassCount, 10, 20, 120, 40, 20, 1.0f, HG_CLEAR, 0.46f, 0, 0, 0, 0, 0, &changed));
+    assert(!update_glass(root, 0, 10, 20, 120, 40, 20, 1.0f, HG_CLEAR, 0.46f, 0, 0, 0, 0, 0, &changed));
+    (void)hex_make_hud_glass(NSMakeRect(0, 0, 80, 32), 0.2f, HG_CLEAR, NULL);
+
+    NSView *metal = [[NSView alloc] initWithFrame:root.bounds];
+    [root addSubview:metal];
+    Class cls = NSClassFromString(@"NSGlassEffectView");
+    changed = false;
+    bool ok = update_glass(root, 0, 10, 20, 120, 40, 20, 0.8f, HG_CLEAR, 0.46f, 0, 0, 0, 0, 0, &changed);
+    if (cls != Nil) {
+        assert(ok && changed);
+        NSView *first = hud_glass[0].view;
+        assert(first != nil && [first isKindOfClass:cls]);
+        assert(root.subviews.firstObject == first && root.subviews.lastObject == metal);
+        assert([first valueForKey:@"contentView"] == hud_glass[0].rim);
+        assert(hud_glass[0].rim.layer.borderWidth == 0.0);
+        assert([hud_glass[0].rim.layer.cornerCurve isEqualToString:kCACornerCurveContinuous]);
+        assert(NSEqualRects(first.frame, NSMakeRect(10, 140, 120, 40)));
+        assert(fabs(first.alphaValue - 0.8) < 0.001);
+        assert([[first valueForKey:@"style"] integerValue] == HG_CLEAR);
+        assert([first valueForKey:@"tintColor"] != nil);
+        assert([[first valueForKey:@"cornerRadius"] doubleValue] == 20.0);
+
+        // Identical frame is a no-op and reuses the existing glass view.
+        changed = false;
+        assert(update_glass(root, 0, 10, 20, 120, 40, 20, 0.8f, HG_CLEAR, 0.46f, 0, 0, 0, 0, 0, &changed));
+        assert(!changed && hud_glass[0].view == first);
+
+        // Material, border, and inset updates reuse the same slot view via hg_set.
+        changed = false;
+        assert(update_glass(root, 0, 10, 20, 120, 40, 20, 0.8f, HG_FROSTED, 0.0f, 1.0f, 0.5f, 2.0f, 0.25f, 0xFFFFFF, &changed));
+        assert(changed && hud_glass[0].view == first);
+        assert([[first valueForKey:@"style"] integerValue] == HG_FROSTED);
+        assert([first valueForKey:@"tintColor"] == nil);
+        assert(hud_glass[0].rim.layer.borderWidth == 1.0);
+        assert(hud_glass[0].inset != nil && !hud_glass[0].inset.hidden);
+        assert(hud_glass[0].inset.cornerRadius == 18.0);
+
+        // Hiding flips hidden once and becomes a no-op on repeat.
+        changed = false;
+        assert(update_glass(root, 0, 10, 20, 120, 40, 20, 0.0f, HG_FROSTED, 0.0f, 0, 0, 0, 0, 0, &changed));
+        assert(changed && first.hidden && hud_glass[0].hidden);
+        changed = false;
+        assert(update_glass(root, 0, 10, 20, 120, 40, 20, 0.0f, HG_FROSTED, 0.0f, 0, 0, 0, 0, 0, &changed));
+        assert(!changed);
+    } else {
+        assert(!ok && hud_glass[0].view == nil);
+    }
+    [hud_glass[0].view removeFromSuperview];
+    hud_glass[0] = (HexGlassSlot){ 0 };
+}
 int main(void) {
     @autoreleasepool {
         test_voice();
         test_glass();
+        test_hud_glass_slots();
         test_symbols();
         test_layer_backed_flip();
         test_controls();
@@ -461,7 +760,8 @@ int main(void) {
         test_live_layout();
         test_picker_bar();
         test_picker_reticle_loupe();
-        printf("ok: glass_kit_tests (voice, glass, symbols, flip, controls, panes, setup, live, picker, reticle)\n");
+        test_picker_frozen_layer_and_dirty_rect();
+        printf("ok: glass_kit_tests (voice, glass, hud_slots, symbols, flip, controls, panes, setup, live, picker, reticle, frozen_layer)\n");
     }
     return 0;
 }

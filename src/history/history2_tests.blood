@@ -319,3 +319,194 @@ test "file-backed bsqlite history uses WAL, opens readonly, and refuses symlinks
         }
     }
 }
+
+test "history open error dialog: formats damage and busy guidance without em dashes" {
+    let path = "/example/data/history.sqlite"
+    let (t_hdr, b_hdr) = format_history_open_error_dialog(path, bsqlite.Error.InvalidHeader)
+    assert t_hdr == "Hex Could Not Open History Database"
+    assert b_hdr.contains(path)
+    assert b_hdr.contains(bsqlite.error_text(bsqlite.Error.InvalidHeader))
+    assert b_hdr.contains("Your file was left untouched.")
+    assert b_hdr.contains("-wal") && b_hdr.contains("-shm")
+    assert !t_hdr.contains("—") && !b_hdr.contains("—")
+
+    let (t_cor, b_cor) = format_history_open_error_dialog(path, bsqlite.Error.Corrupt)
+    assert t_cor == "Hex Could Not Open History Database"
+    assert b_cor.contains(path)
+    assert b_cor.contains(bsqlite.error_text(bsqlite.Error.Corrupt))
+    assert b_cor.contains("left untouched")
+    assert !b_cor.contains("—")
+
+    let (t_busy, b_busy) = format_history_open_error_dialog(path, bsqlite.Error.Busy)
+    assert t_busy == "Hex Could Not Open History Database"
+    assert b_busy.contains(path)
+    assert b_busy.contains(bsqlite.error_text(bsqlite.Error.Busy))
+    assert b_busy.contains("Another copy of Hex may still be using it. Quit it and try again.")
+    assert !b_busy.contains("left untouched")
+    assert !t_busy.contains("—") && !b_busy.contains("—")
+}
+
+test "history open: damaged files return Err and leave file bytes untouched" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("bh-hist-corrupt")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let dir = td.path()
+        let valid_path = "${dir}/valid.sqlite"
+        {
+            let db = history_open(valid_path)?
+            defer { bsqlite.Database.close(move db) }
+            let _ = history_record(mut db, HistoryInsert {
+                created_ms: 1_700_000_000_000,
+                raw_text: "keep intact",
+                final_text: "keep intact",
+                app_bundle: "app",
+                model_name: "m",
+                duration_ms: 400,
+                asr_ms: 10,
+            })?
+        }
+        let valid = std.sys.Fs.read(valid_path)?
+        assert valid.len() >= 200
+
+        // 1. First 100 bytes zeroed.
+        let zeroed = valid.clone()
+        for i in 0..100 {
+            zeroed[i] = 0u8
+        }
+        let zeroed_path = "${dir}/zeroed.sqlite"
+        std.sys.Fs.write(zeroed_path, zeroed)?
+        let zeroed_res: Result<bool, bsqlite.Error> = try {
+            let bad = history_open(zeroed_path)?
+            bsqlite.Database.close(move bad)
+            true
+        }
+        assert zeroed_res is .Err
+        assert std.sys.Fs.read(zeroed_path)? == zeroed
+
+        // 2. Truncated to half length.
+        let half = valid.len() / 2
+        let trunc = valid.slice(0, half)
+        let trunc_path = "${dir}/truncated.sqlite"
+        std.sys.Fs.write(trunc_path, trunc)?
+        let trunc_res: Result<bool, bsqlite.Error> = try {
+            let bad = history_open(trunc_path)?
+            bsqlite.Database.close(move bad)
+            true
+        }
+        assert trunc_res is .Err
+        assert std.sys.Fs.read(trunc_path)? == trunc
+
+        // 3. Deterministic pseudo-random bytes.
+        let rand = Vec.with_capacity<u8>(4096)
+        let state: u64 = 0x9E37_79B9
+        for _ in 0..4096 {
+            state = (state * 1_103_515_245 + 12_345) % 0x8000_0000
+            rand.push(((state >> 16) & 0xFF).to_u8())
+        }
+        let rand_path = "${dir}/random.sqlite"
+        std.sys.Fs.write(rand_path, rand)?
+        let rand_res: Result<bool, bsqlite.Error> = try {
+            let bad = history_open(rand_path)?
+            bsqlite.Database.close(move bad)
+            true
+        }
+        assert rand_res is .Err
+        assert std.sys.Fs.read(rand_path)? == rand
+    }
+}
+
+priv fn insert_bulk_transcripts(mut db: bsqlite.Database, count: i64, created_ms: i64, text: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let inserted: i64 = 0
+    while inserted < count {
+        let chunk = if count - inserted < 500 { count - inserted } else { 500 }
+        let _ = db.exec("BEGIN IMMEDIATE")?
+        for _ in 0..chunk.to_u64() {
+            let _ = db.exec_params(
+                "INSERT INTO transcripts (created_ms, raw_text, final_text, app_bundle, model_name, duration_ms, asr_ms, word_count) VALUES (?1, ?2, ?3, 'app', 'm', 100, 5, 1)",
+                [.Int(created_ms), bsqlite.OwnedVal.text(text), bsqlite.OwnedVal.text(text)],
+            )?
+        }
+        let _ = db.exec("COMMIT")?
+        inserted += chunk
+    }
+}
+
+test "file-backed history_clear_all deletes 4,500 rows in batches with FTS and stats intact" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("bh-hist-clear-batch")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let db_path = path_join(td.path(), "history.sqlite")
+        let db = history_open(db_path)?
+        defer { bsqlite.Database.close(move db) }
+
+        insert_bulk_transcripts(mut db, 4_500, 1_000, "batchclear")?
+        let _ = db.exec("PRAGMA cache_size = -8192")?
+        assert history_clear_all(mut db)? == 4_500
+        let cs = db.returning_params("PRAGMA cache_size", [])?
+        assert cs.len() == 1 && row_i64(cs, 0, 0)? == -8_192
+
+        let cnt = db.query("SELECT COUNT(*) FROM transcripts")?
+        assert cnt.len() == 1 && row_i64(cnt, 0, 0)? == 0
+        assert history_search(mut db, "batchclear", 10)?.len() == 0
+        let an = history_analytics(mut db, 45)?
+        assert an.total_dictations == 0 && an.total_words == 0 && an.total_audio_ms == 0 && an.total_audio_bytes == 0
+    }
+}
+
+test "file-backed history_prune_before and audio cleanup handle 4,500 old rows and keep recent rows" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("bh-hist-prune-batch")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let db_path = path_join(td.path(), "history.sqlite")
+        let rec_dir = path_join(td.path(), "recordings")
+        std.sys.Fs.make_dir_all(rec_dir)?
+        let db = history_open(db_path)?
+        defer { bsqlite.Database.close(move db) }
+
+        insert_bulk_transcripts(mut db, 4_500, 1_000, "batchold")?
+        insert_bulk_transcripts(mut db, 3, 9_000_000, "batchnew")?
+        let _ = db.exec("PRAGMA cache_size = -8192")?
+        assert history_prune_before(mut db, 5_000)? == 4_500
+        let cs = db.returning_params("PRAGMA cache_size", [])?
+        assert cs.len() == 1 && row_i64(cs, 0, 0)? == -8_192
+        let cnt1 = db.query("SELECT COUNT(*) FROM transcripts")?
+        assert cnt1.len() == 1 && row_i64(cnt1, 0, 0)? == 3
+        assert history_search(mut db, "batchold", 10)?.len() == 0
+        assert history_search(mut db, "batchnew", 10)?.len() == 3
+        let an1 = history_analytics(mut db, 45)?
+        assert an1.total_dictations == 3 && an1.total_words == 3 && an1.total_audio_ms == 300
+
+        // Repeat with archived WAVs across multiple batches and a recent WAV that must stay.
+        let old_first = path_join(rec_dir, "rec-1.wav")
+        let old_mid = path_join(rec_dir, "rec-2.wav")
+        let old_last = path_join(rec_dir, "rec-3.wav")
+        let keep_wav = path_join(rec_dir, "rec-99.wav")
+        std.sys.Fs.write(old_first, [1u8, 2u8, 3u8, 4u8])?
+        std.sys.Fs.write(old_mid, [5u8, 6u8, 7u8, 8u8])?
+        std.sys.Fs.write(old_last, [9u8, 10u8, 11u8, 12u8])?
+        std.sys.Fs.write(keep_wav, [13u8, 14u8, 15u8, 16u8])?
+
+        let recent_rows = db.query("SELECT id FROM transcripts LIMIT 1")?
+        assert recent_rows.len() == 1
+        history_set_audio(mut db, row_i64(recent_rows, 0, 0)?, keep_wav, 4, 0)?
+
+        let id_first = history_record(mut db, HistoryInsert { created_ms: 1_000, raw_text: "batchold", final_text: "batchold", app_bundle: "app", model_name: "m", duration_ms: 100, asr_ms: 5 })?
+        history_set_audio(mut db, id_first, old_first, 4, 0)?
+        insert_bulk_transcripts(mut db, 2_248, 1_000, "batchold")?
+        let id_mid = history_record(mut db, HistoryInsert { created_ms: 1_000, raw_text: "batchold", final_text: "batchold", app_bundle: "app", model_name: "m", duration_ms: 100, asr_ms: 5 })?
+        history_set_audio(mut db, id_mid, old_mid, 4, 0)?
+        insert_bulk_transcripts(mut db, 2_249, 1_000, "batchold")?
+        let id_last = history_record(mut db, HistoryInsert { created_ms: 1_000, raw_text: "batchold", final_text: "batchold", app_bundle: "app", model_name: "m", duration_ms: 100, asr_ms: 5 })?
+        history_set_audio(mut db, id_last, old_last, 4, 0)?
+
+        assert history_prune_before_audio(mut db, 5_000, rec_dir)? == 4_500
+        let cnt2 = db.query("SELECT COUNT(*) FROM transcripts")?
+        assert cnt2.len() == 1 && row_i64(cnt2, 0, 0)? == 3
+        assert !std.sys.Fs.exists(old_first)?
+        assert !std.sys.Fs.exists(old_mid)?
+        assert !std.sys.Fs.exists(old_last)?
+        assert std.sys.Fs.exists(keep_wav)?
+        let an2 = history_analytics(mut db, 45)?
+        assert an2.total_dictations == 3 && an2.total_audio_bytes == 4
+    }
+}

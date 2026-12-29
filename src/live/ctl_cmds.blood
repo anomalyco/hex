@@ -79,19 +79,21 @@ priv fn ctl_get_setting(app: LiveRuntime, key: str, mut db: bsqlite.Database) ->
         else if key == "live_words_max_width" { "${app.hud.live_words_max_width}" }
         else if key == "live_words_rim" { app.settings.live_words_rim.slug() }
         else if key == "capture_timer_seconds" { "${app.capture.settings.timer_seconds}" }
+        else if key == "appearance" { app.history.theme_mode.slug() }
         else { labs_get_setting(app.settings.labs, app.settings.labs_texts, key) ?? (load_text_setting(mut db, key) ?? "") }
     "${v}\n"
 }
 
 priv fn ctl_set_setting(
     mut app: LiveRuntime,
-    key: str,
+    raw_key: str,
     val: str,
     active: bool,
     asr: u64,
     mut db: bsqlite.Database,
     mut reload_rules: bool,
 ) -> str needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs, std.sys.Stdio } {
+    let key = raw_key.trim()
     let canon = match validate_setting_kv(key, val) {
         .Err(e) => return "err ${e}\n"
         .Ok(c) => c
@@ -105,21 +107,12 @@ priv fn ctl_set_setting(
             }
         }
     }
-    let save_err = try {
-        history_set_setting(mut db, if key == "scope_style" { "scope" } else { key }, canon)?
-        ""
-    } catch { err => bsqlite.error_text(err) }
-    if save_err.len() > 0 {
-        app.history.status_note = "Could not save setting: ${save_err}"
-        app.history.dirty = true
+    if save_live_setting_checked(mut app, key, canon, mut db) is .Some(save_err) {
         return "err failed to save setting: ${save_err}\n"
     }
     if key == "hotkey" {
         if HotkeyBinding.from_preset(canon) is .Some(b) {
-            app.settings.binding = b
-            app.settings.matcher = HotkeyMatcher.synced(b, active)
-            sync_matcher_flags(mut app.settings)
-            let _ = prune_extra_hotkeys_for_primary(mut app.settings, active, mut db)
+            apply_live_primary_hotkey(mut app.settings, b, active, false, mut db)
         }
     } else if key == "extra_dictation_hotkeys" {
         let parsed = parse_extra_hotkeys_setting(canon)
@@ -130,15 +123,13 @@ priv fn ctl_set_setting(
         app.settings.paste_last_binding = parse_paste_last_setting(canon)
     } else if key == "cancel_hotkey" {
         let (cb, uses_esc) = parse_cancel_hotkey_setting(.Some(canon.clone()))
-        app.settings.cancel_binding = cb
-        app.settings.cancel_uses_escape = uses_esc
-        sync_matcher_flags(mut app.settings)
+        apply_live_cancel_hotkey(mut app, cb, uses_esc)
     } else if key == "sfx_preset" {
         if SfxPreset.from_slug(canon) is .Some(sp) {
             apply_live_sfx_preset(mut app, sp, SfxApplyOptions { persist: false, preview_cue: true }, mut db)
         }
     } else if key == "while_dictating_media" {
-        if MediaPolicy.from_slug(canon) is .Some(mp) { app.settings.media_policy = mp }
+        if MediaPolicy.from_slug(canon) is .Some(mp) { apply_live_media_policy(mut app, mp, false, mut db) }
     } else if key == "compute_device" {
         if ComputeDevice.from_slug(canon) is .Some(cd) && app.settings.compute_device != cd {
             app.settings.compute_device = cd
@@ -152,19 +143,17 @@ priv fn ctl_set_setting(
         app.settings.user_streaming = canon == "1"
         sync_live_preview_mode(mut app)
     } else if key == "live_preview" {
-        app.settings.live_preview = canon == "1"
-        sync_live_preview_mode(mut app)
+        apply_live_hud_visibility(mut app, .None, .Some(canon == "1"), false, mut db)
     } else if key == "hud_visible" {
-        app.settings.hud_visible = canon == "1"
-        sync_live_preview_mode(mut app)
-    } else if apply_live_bool_setting(mut app.settings, key, canon == "1") {
-        if key == "cleanup_enabled" { app.menu.last_refresh_ns = 0 }
+        apply_live_hud_visibility(mut app, .Some(canon == "1"), .None, false, mut db)
+    } else if apply_live_bool(mut app, key, canon == "1", false, mut db) {
+        ()
     } else if key == "avoid_bt_hfp" {
-        apply_live_avoid_bt_hfp(mut app, canon == "1")
+        set_live_avoid_bt_hfp(mut app, canon == "1", false, mut db)
     } else if key == "keep_mic_open" {
-        apply_live_keep_mic_open(mut app, canon == "1")
+        set_live_keep_mic_open(mut app, canon == "1", false, mut db)
     } else if key == "show_dock_icon" {
-        apply_live_show_dock_icon(mut app, canon == "1")
+        set_live_show_dock_icon(mut app, canon == "1", false, mut db)
     } else if key == "dictation_transform" {
         app.settings.dictation_transform = canon.clone()
     } else if key == "stop_phrase_text" {
@@ -174,22 +163,17 @@ priv fn ctl_set_setting(
     } else if labs_set_setting_runtime(mut app, key, canon) {
         ()
     } else if key == "history_retention" {
-        app.settings.retention = HistoryRetention.from_slug(canon)
-        prune_history(mut db, app.settings.retention, app.settings.recordings_dir)
-        refresh_history_state(mut app.history, mut db, app.settings.typing_wpm)
+        apply_live_retention(mut app, HistoryRetention.from_slug(canon), false, mut db)
     } else if key == "scope_style" {
-        if ScopeStyle.from_str(canon) is .Some(ss) { app.hud.scope_style = ss }
+        if ScopeStyle.from_str(canon) is .Some(ss) { apply_live_scope(mut app, ss, false, mut db) }
     } else if key == "hud_motion" {
-        if HudMotionPreset.from_slug(canon) is .Some(mp) { app.hud.motion_preset = mp }
+        if HudMotionPreset.from_slug(canon) is .Some(mp) { apply_live_hud_motion(mut app, mp, false, mut db) }
     } else if key == "hud_height" {
-        if parse_i64_checked(canon) is .Some(h) { app.hud.pill_height_pt = clamp_pill_height(h.to_f32()) }
+        if parse_i64_checked(canon) is .Some(h) { let _ = apply_live_hud_height(mut app, h.to_f32(), false, mut db) }
     } else if key == "live_words_max_width" {
         if parse_live_words_width(canon) is .Some(w) { app.hud.live_words_max_width = w }
     } else if key == "live_words_rim" {
-        if LiveWordsRim.from_slug(canon) is .Some(r) {
-            app.settings.live_words_rim = r
-            app.hud.live_words_rim = r
-        }
+        if LiveWordsRim.from_slug(canon) is .Some(r) { apply_live_words_rim(mut app, r, false, mut db) }
     } else if key == "capture_timer_seconds" {
         if parse_u64_opt(canon) is .Some(secs) {
             app.capture.settings.timer_seconds = secs
@@ -202,11 +186,7 @@ priv fn ctl_set_setting(
         app.history.rules = parse_replacements_setting(canon)
         reload_rules = true
     } else if key == "appearance" {
-        if ThemeMode.from_slug(canon) is .Some(tm) {
-            app.history.theme_mode = tm
-            app.history.system_dark = host_system_is_dark()
-            let _ = app.companion.set_theme(companion_ui_theme(app.history))
-        }
+        if ThemeMode.from_slug(canon) is .Some(tm) { apply_live_theme_mode(mut app, tm, false, mut db) }
     } else if key.starts_with("meetings_") {
         sync_meeting_setting_from_ctl(mut app, key, mut db, app.settings.db_path)
     }

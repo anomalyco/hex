@@ -49,6 +49,10 @@ else
   echo "test.sh: warning — color-lint not installed; skipping raw-color check" >&2
 fi
 
+if [ "$(uname -s)" = Darwin ] && ! xcrun -sdk macosx metal --version >/dev/null 2>&1; then
+  echo "test.sh: note — xcrun metal toolchain not installed; skipping spliced Metal shader compile gate" >&2
+fi
+
 # 3. Warm unit tests + lint gate (Blood 0.0.23 auto-syncs disk edits on check/test/build)
 if [ ! -d "$DB" ]; then
   "$BLOOD" --db "$DB" --store-branch "$BRANCH" load "$ROOT"
@@ -98,6 +102,8 @@ fi
 
 # 4. Exercise production host code with sanitizers, without opening any devices.
 if [ "$(uname -s)" = Darwin ]; then
+  mkdir -p "$ROOT/.build"
+  "$BLOOD" --db "$DB" --store-branch "$BRANCH" build hex_dsp.c --emit cdylib -o "$ROOT/.build/libhex_dsp.dylib"
   make -s -j4 -f libs/hex_host/mac/tests/Makefile test
 elif [ "$(uname -s)" = Linux ]; then
   CC="${BLOOD_CC:-}"
@@ -141,6 +147,12 @@ elif [ "$(uname -s)" = Linux ]; then
     libs/hex_host/linux/tests/test_portal_linux.c \
     -lm -ldl -o "$LIN_TEST_DIR/test_portal_linux"
   "$LIN_TEST_DIR/test_portal_linux"
+  "$CC" "${LIN_CFLAGS[@]}" -DHX_EVDEV_DIR='""' ${LIN_SAN_FLAGS[@]+"${LIN_SAN_FLAGS[@]}"} \
+    libs/hex_host/linux/util_linux.c libs/hex_host/linux/runtime_linux.c \
+    libs/hex_host/linux/hotkey_linux.c \
+    libs/hex_host/linux/tests/test_wake_linux.c \
+    -lm -ldl -o "$LIN_TEST_DIR/test_wake_linux"
+  "$LIN_TEST_DIR/test_wake_linux"
   echo "test.sh: Linux C11 host tests passed."
 elif hex_is_windows; then
   # Prevent a caller-exported _LINK_ (e.g. /DELAYLOAD:vulkan-1.dll) from leaking into C11 test links.

@@ -162,7 +162,7 @@ uint64_t hex_mac_open_settings_pane(uint64_t kind);
 uint64_t hex_mac_login_item_status(void);
 uint64_t hex_mac_login_item_set(uint64_t enable);
 // Offloads atomic file writes (archived dictation WAVs) onto a private serial background queue.
-uint64_t hex_mac_write_file_async(const char *path, uint64_t path_len, const uint8_t *bytes, uint64_t len);
+uint64_t hex_mac_write_file_async(const uint8_t *path, uint64_t path_len, const uint8_t *bytes, uint64_t len);
 
 // ---- NSStatusBar menu bar item (SF Symbol "waveform", never sparkles) ----
 // Command codes: 1=ToggleDictate, 2=OpenHistory, 3=OpenSettings, 4=Quit, 5=PasteLast, 6=CopyLast, 7=OpenVocab, 8=OpenScope
@@ -192,15 +192,6 @@ uint64_t hex_mac_cleanup_open(const uint8_t *folder, uint64_t folder_len);
 uint64_t hex_mac_cleanup_open_async(const uint8_t *folder, uint64_t folder_len);
 uint64_t hex_mac_cleanup_poll(uint64_t loader, uint64_t *out_handle, uint64_t out_cap);
 uint64_t hex_mac_cleanup_loader_close(uint64_t loader);
-uint64_t hex_mac_cleanup_run_v3(
-    uint64_t handle,
-    const int32_t *ids, uint64_t len,
-    float *action, uint64_t action_cap,
-    float *left, uint64_t left_cap,
-    float *right, uint64_t right_cap,
-    float *casing, uint64_t casing_cap,
-    float *span, uint64_t span_cap
-);
 uint64_t hex_mac_cleanup_run_v3_until(
     uint64_t handle,
     uint64_t deadline_ns,
@@ -333,6 +324,7 @@ uint64_t hex_mac_system_has_backdrop(void);
 uint64_t hex_mac_wayland_focused_output(uint8_t *out_name, uint64_t name_cap, uint64_t *out_idx, uint64_t idx_cap);
 uint64_t hex_mac_pick_open_file(const uint8_t *title, uint64_t title_len, const uint8_t *exts_csv, uint64_t exts_len, uint8_t *out, uint64_t cap);
 uint64_t hex_mac_pick_save_file(const uint8_t *title, uint64_t title_len, const uint8_t *default_name, uint64_t name_len, const uint8_t *exts_csv, uint64_t exts_len, uint8_t *out, uint64_t cap);
+uint64_t hex_mac_show_error_dialog(const uint8_t *title, uint64_t title_len, const uint8_t *body, uint64_t body_len);
 uint64_t hex_mac_file_drop_attach(const uint8_t *title, uint64_t title_len);
 void     hex_mac_file_drop_detach(void);
 uint64_t hex_mac_file_drop_is_hovering(void);

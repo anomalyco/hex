@@ -29,6 +29,7 @@ priv enum HexImportScalar {
     HideMenuBarIcon
     LabsHudHeight
     LabsHudBottomGap
+    ShareDictationShortcut
     AvoidBtHfp
     Anchor
     HudVisible
@@ -40,13 +41,13 @@ priv enum HexImportScalar {
     ComputeDevice
 }
 
-priv const HIMP_SCALAR_COUNT: u64 = 18
+priv const HIMP_SCALAR_COUNT: u64 = 19
 
 /// Ordered for live sync:
 /// - `KeepMicOpen` precedes `AvoidBtHfp` so importing both never briefly reopens an idle mic.
 /// - `LabsHudHeight` immediately precedes `LabsHudBottomGap` so HUD gap sync runs once.
 /// - `TypingWpm` immediately precedes `Retention` so history refresh sees the new WPM.
-priv const HIMP_ALL_SCALARS: [HexImportScalar; 18] = [
+priv const HIMP_ALL_SCALARS: [HexImportScalar; 19] = [
     .CleanupEnabled,
     .CommandsEnabled,
     .SaveAudio,
@@ -56,6 +57,7 @@ priv const HIMP_ALL_SCALARS: [HexImportScalar; 18] = [
     .HideMenuBarIcon,
     .LabsHudHeight,
     .LabsHudBottomGap,
+    .ShareDictationShortcut,
     .AvoidBtHfp,
     .Anchor,
     .HudVisible,
@@ -79,6 +81,7 @@ priv fn himp_scalar_key(field: HexImportScalar) -> str {
         .HideMenuBarIcon => "hide_menu_bar_icon"
         .LabsHudHeight => "labs_hud_height"
         .LabsHudBottomGap => "labs_hud_bottom_gap"
+        .ShareDictationShortcut => "share_dictation_shortcut"
         .AvoidBtHfp => "avoid_bt_hfp"
         .Anchor => "anchor"
         .HudVisible => "hud_visible"
@@ -148,6 +151,9 @@ priv fn himp_apply_scalar(
             if preview.labs_hud_bottom_gap is .Some(v) {
                 himp_set_setting(mut db, mut res, key, "${clamp_hud_bottom_gap(v)}")?
             }
+        }
+        .ShareDictationShortcut => {
+            if preview.share_dictation_shortcut is .Some(v) { himp_set_setting(mut db, mut res, key, bool_setting_val(v))? }
         }
         .AvoidBtHfp => {
             if preview.avoid_bt_hfp is .Some(v) { himp_set_setting(mut db, mut res, key, bool_setting_val(v))? }
@@ -306,6 +312,12 @@ priv fn himp_sync_live_scalar(
             if fx.hud_gap_dirty {
                 labs_sync_hud_bottom_gap(mut app)
                 fx.hud_gap_dirty = false
+            }
+        }
+        .ShareDictationShortcut => {
+            if preview.share_dictation_shortcut is .Some(v) {
+                app.settings.labs.share_dictation_shortcut = v
+                app.settings.hk_swallow.valid = false
             }
         }
         .AvoidBtHfp => {

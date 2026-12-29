@@ -254,7 +254,7 @@ test "pr08 hardening: IPv6 hosts, canonical precedence, headerless CSV term, ide
 }
 
 test "apply_live_dictation_mode_gated applies per-mode replacements and respects gates and flags" {
-    let rt = LivePastePickerRuntime {}
+    let rt = LiveModesRuntime {}
     rt.custom_modes = true
     let m = DictationMode { id: "s", name: "Slack", is_global: false, style: DictationStyle.Casual, cleanup_enabled: false, auto_submit: true }
     m.apps.push("com.example.chat")

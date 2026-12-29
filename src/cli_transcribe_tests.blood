@@ -1,0 +1,346 @@
+/// Unit tests for bounded offline WAV chunking and empty-audio errors (#4711).
+namespace hex
+
+priv struct FakeOfflineAsrState {
+    single_lens: Vec<u64> = []
+    chunk_lens: Vec<u64> = []
+    chunk_overlapped: Vec<bool> = []
+    chunk_had_speech: Vec<bool> = []
+    single_reply: str = "single shot"
+    single_err: Option<str> = Option<str>.None
+    fail_chunk_idx: Option<u64> = Option<u64>.None
+    fail_chunk_err: str = ""
+    overlap_phrases: bool = false
+}
+
+priv fn release_fake_offline_asr(move st: std.sync.Shared<std.sync.Mutex<FakeOfflineAsrState>>) {
+    std.sync.Shared.release_mutex(move st)
+}
+
+priv layer FakeOfflineAsrIo(move st: std.sync.Shared<std.sync.Mutex<FakeOfflineAsrState>>): OfflineAsrIo {
+    defer release_fake_offline_asr(move st)
+    fn decode_single(_asr: u64, pcm: [f32]) -> Result<str, str> {
+        let n = pcm.len()
+        std.sync.Shared.with_mutex(st) { mut s =>
+            s.single_lens.push(n)
+            if s.single_err is .Some(e) {
+                .Err(e.clone())
+            } else {
+                .Ok(s.single_reply.clone())
+            }
+        }
+    }
+    fn decode_chunk(_asr: u64, ch: PendingMeetingChunk) -> Result<str, str> {
+        let n = ch.samples.len()
+        let ov = ch.overlapped
+        let has_speech = speech_sample_span(ch.samples.view_of()) is .Some
+        std.sync.Shared.with_mutex(st) { mut s =>
+            let idx = s.chunk_lens.len()
+            s.chunk_lens.push(n)
+            s.chunk_overlapped.push(ov)
+            s.chunk_had_speech.push(has_speech)
+            if s.fail_chunk_idx is .Some(bad) && idx == bad {
+                return .Err(s.fail_chunk_err.clone())
+            }
+            if s.overlap_phrases {
+                if idx == 0 {
+                    .Ok("alpha bravo seam0 tail0")
+                } else {
+                    let prev = idx - 1
+                    .Ok("  seam${prev} tail${prev} word${idx} seam${idx} tail${idx}  ")
+                }
+            } else {
+                .Ok("  part${idx}  ")
+            }
+        }
+    }
+}
+
+/// Fast 500 Hz square-wave burst (zero-mean, well above the speech gate) for multi-minute tests.
+priv fn push_square_tone(mut dst: Vec<f32>, count: u64, amp: f32) {
+    for i in 0..count {
+        let v = if (i & 16) == 0 { amp } else { -amp }
+        dst.push(v)
+    }
+}
+
+priv fn push_silence(mut dst: Vec<f32>, count: u64) {
+    for _i in 0..count {
+        dst.push(0.0)
+    }
+}
+
+test "offline transcribe: empty audio returns clear error for offline, stream, and CLI" {
+    let empty: Vec<f32> = []
+    let st = std.sync.Shared.new_mutex(FakeOfflineAsrState {})
+    defer release_fake_offline_asr(move st)
+    provide { FakeOfflineAsrIo(st.share()) } {
+        let res = transcribe_offline_pcm_io(1, empty.view_of())
+        assert res is .Err(e) && e == "the file contains no audio"
+
+        let short: Vec<f32> = [0.1, -0.1, 0.1, -0.1]
+        let unloaded = transcribe_offline_pcm_io(0, short.view_of())
+        assert unloaded is .Err(e2) && e2 == "ASR model not loaded"
+    }
+    let (sc, cc) = std.sync.Shared.with_mutex(st) { s => (s.single_lens.len(), s.chunk_lens.len()) }
+    assert sc == 0 && cc == 0
+
+    provide { hex_host.AsrHost } {
+        let off_res = transcribe_offline_pcm(0, empty.view_of())
+        assert off_res is .Err(e) && e == "the file contains no audio"
+        let str_res = transcribe_stream_pcm(0, empty.view_of())
+        assert str_res is .Err(e2) && e2 == "the file contains no audio"
+    }
+
+    provide { std.sys.Fs = std.sys.MemFs, std.sys.Stdio.Null, hex_host.AsrHost } {
+        let wav_bytes = wav_encode_pcm16(empty.view_of(), 16_000u32)
+        std.sys.Fs.write("/empty.wav", wav_bytes)?
+        let rc_off = cmd_transcribe_wav("/empty.wav", "/missing.gguf", TranscribeFlags { use_stream: false, use_gpu: false }, "", .None, .None)
+        let rc_str = cmd_transcribe_wav("/empty.wav", "/missing.gguf", TranscribeFlags { use_stream: true, use_gpu: false }, "", .None, .None)
+        assert rc_off == 1u8 && rc_str == 1u8
+    }
+}
+
+test "offline transcribe: clips up to 60 s stay single-shot with exact slice length" {
+    let st = std.sync.Shared.new_mutex(FakeOfflineAsrState { single_reply: "  exact text " })
+    defer release_fake_offline_asr(move st)
+    provide { FakeOfflineAsrIo(st.share()) } {
+        let short = Vec.filled<f32>(32_000, 0.0)
+        let r1 = transcribe_offline_pcm_io(1, short.view_of())
+        assert r1 is .Ok(t1) && t1 == "  exact text "
+
+        let at_limit = Vec.filled<f32>(OFFLINE_SINGLE_SHOT_MAX_SAMPLES, 0.0)
+        let r2 = transcribe_offline_pcm_io(1, at_limit.view_of())
+        assert r2 is .Ok(t2) && t2 == "  exact text "
+    }
+    let (lens, chunks) = std.sync.Shared.with_mutex(st) { s => (s.single_lens.clone(), s.chunk_lens.len()) }
+    assert chunks == 0
+    assert lens.len() == 2
+    assert lens[0] == 32_000
+    assert lens[1] == OFFLINE_SINGLE_SHOT_MAX_SAMPLES
+
+    let err_st = std.sync.Shared.new_mutex(FakeOfflineAsrState { single_err: .Some("") })
+    defer release_fake_offline_asr(move err_st)
+    provide { FakeOfflineAsrIo(err_st.share()) } {
+        let short = Vec.filled<f32>(1_600, 0.0)
+        let r = transcribe_offline_pcm_io(1, short.view_of())
+        assert r is .Err(e) && e == "offline transcription failed"
+    }
+}
+
+priv fn make_burst_clip(bursts: u64) -> Vec<f32> {
+    // Each burst is 3.5 s of 500 Hz tone + 0.5 s silence (4 s total at 16 kHz).
+    let pcm = Vec.with_capacity<f32>(bursts * 4 * 16_000)
+    for _i in 0..bursts {
+        push_square_tone(mut pcm, 56_000, 0.25)
+        push_silence(mut pcm, 8_000)
+    }
+    pcm
+}
+
+priv fn collect_chunk_meta(offline: bool, pcm: [f32]) -> Vec<(u64, u64)> {
+    let chunker = if offline { MeetingChunker.for_offline_file() } else { MeetingChunker.new() }
+    let meta: Vec<(u64, u64)> = []
+    let pos: u64 = 0
+    while pos < pcm.len() {
+        let rem = pcm.len() - pos
+        let step = if rem < OFFLINE_CHUNK_FEED_SAMPLES { rem } else { OFFLINE_CHUNK_FEED_SAMPLES }
+        for ch in chunker.push(pcm[pos..(pos + step)]) {
+            meta.push((ch.samples.len(), ch.overlap_samples))
+        }
+        pos += step
+    }
+    if chunker.finish() is .Some(tail) {
+        meta.push((tail.samples.len(), tail.overlap_samples))
+    }
+    meta
+}
+
+test "offline transcribe: 5-minute speech bursts use ~60 s windows while live chunker stays 3/6/14 s" {
+    assert OFFLINE_CHUNK_MAX_SAMPLES == OFFLINE_SINGLE_SHOT_MAX_SAMPLES
+    let max_padded = OFFLINE_CHUNK_MAX_SAMPLES + OFFLINE_TRAILING_SILENCE_SAMPLES
+
+    // 2-minute (120 s) and 5-minute (300 s) clips of 3.5 s speech + 0.5 s gaps (#4726).
+    let pcm_2m = make_burst_clip(30)
+    let live_2m = collect_chunk_meta(false, pcm_2m.view_of())
+    let off_2m = collect_chunk_meta(true, pcm_2m.view_of())
+    assert off_2m.len() >= 2 && off_2m.len() <= 3
+    assert live_2m.len() >= 12
+
+    let pcm_5m = make_burst_clip(75)
+    assert pcm_5m.len() == 300 * 16_000
+    let live_5m = collect_chunk_meta(false, pcm_5m.view_of())
+    assert live_5m.len() >= 30
+    for m in live_5m {
+        assert m.0 > 0 && m.0 <= MEETING_CHUNK_MAX
+    }
+
+    let st = std.sync.Shared.new_mutex(FakeOfflineAsrState {})
+    defer release_fake_offline_asr(move st)
+    let text = provide { FakeOfflineAsrIo(st.share()) } {
+        let .Ok(t) = transcribe_offline_pcm_io(1, pcm_5m.view_of()) else {
+            assert false
+            return
+        }
+        t
+    }
+    let (single_n, lens, ovs) = std.sync.Shared.with_mutex(st) { s =>
+        (s.single_lens.len(), s.chunk_lens.clone(), s.chunk_overlapped.clone())
+    }
+    assert single_n == 0
+    assert lens.len() >= 5 && lens.len() <= 8
+    let expected = ""
+    for i in 0..lens.len() {
+        assert lens[i] > 0 && lens[i] <= OFFLINE_CHUNK_MAX_SAMPLES
+        assert offline_padded_len(lens[i]) <= max_padded
+        assert !ovs[i]
+        if i > 0 { expected.push(" ") }
+        expected.push("part${i}")
+    }
+    assert text == expected
+
+    // Live MeetingChunker.new() preserves its exact 3/6/14 s window and 2 s hard-cut overlap.
+    let steady_30s = Vec.with_capacity<f32>(30 * 16_000)
+    push_square_tone(mut steady_30s, 30 * 16_000, 0.25)
+    let live_hard = collect_chunk_meta(false, steady_30s.view_of())
+    assert live_hard.len() == 3
+    assert live_hard[0].0 == MEETING_CHUNK_MAX && live_hard[0].1 == 0
+    assert live_hard[1].0 == MEETING_CHUNK_MAX && live_hard[1].1 == MEETING_CHUNK_OVERLAP
+    assert live_hard[2].0 == 6 * 16_000 && live_hard[2].1 == MEETING_CHUNK_OVERLAP
+
+    // A 60 s chunk with 5 s of speech and 55 s of silence keeps a stock phrase like "Thank you.".
+    let sparse = Vec.with_capacity<f32>(OFFLINE_CHUNK_MAX_SAMPLES)
+    push_square_tone(mut sparse, 5 * 16_000, 0.25)
+    push_silence(mut sparse, 55 * 16_000)
+    assert filter_quiet_hallucination(sparse.view_of(), "Thank you.") == "Thank you."
+}
+
+test "offline transcribe: 8-minute clip splits into bounded speech chunks and skips silence" {
+    // 8 minutes = 480 s at 16 kHz: 3.5 s speech + 0.5 s gap bursts, with a 120 s silent stretch
+    // in the middle so at least one full 60 s silent-only chunk is emitted and skipped.
+    let total_samples: u64 = 8 * 60 * 16_000
+    let pcm = Vec.with_capacity<f32>(total_samples)
+    for _i in 0..45 {
+        push_square_tone(mut pcm, 56_000, 0.25)
+        push_silence(mut pcm, 8_000)
+    }
+    push_silence(mut pcm, 120 * 16_000)
+    for _i in 0..45 {
+        push_square_tone(mut pcm, 56_000, 0.25)
+        push_silence(mut pcm, 8_000)
+    }
+    assert pcm.len() == total_samples
+
+    let emitted = collect_chunk_meta(true, pcm.view_of())
+    let st = std.sync.Shared.new_mutex(FakeOfflineAsrState {})
+    defer release_fake_offline_asr(move st)
+    let text = provide { FakeOfflineAsrIo(st.share()) } {
+        let .Ok(t) = transcribe_offline_pcm_io(1, pcm.view_of()) else {
+            assert false
+            return
+        }
+        t
+    }
+    let (single_n, lens, had_speech) = std.sync.Shared.with_mutex(st) { s =>
+        (s.single_lens.len(), s.chunk_lens.clone(), s.chunk_had_speech.clone())
+    }
+    assert single_n == 0
+    assert lens.len() >= 6 && lens.len() <= 10
+    assert lens.len() < emitted.len()
+    let max_padded = OFFLINE_CHUNK_MAX_SAMPLES + OFFLINE_TRAILING_SILENCE_SAMPLES
+    let expected = ""
+    for i in 0..lens.len() {
+        assert lens[i] > 0 && lens[i] <= OFFLINE_CHUNK_MAX_SAMPLES
+        assert offline_padded_len(lens[i]) <= max_padded
+        assert had_speech[i]
+        if i > 0 { expected.push(" ") }
+        expected.push("part${i}")
+    }
+    assert text == expected
+}
+
+test "offline transcribe: long all-silence clip decodes zero chunks and returns empty text" {
+    let silent = Vec.filled<f32>(65 * 16_000, 0.0)
+    let st = std.sync.Shared.new_mutex(FakeOfflineAsrState {})
+    defer release_fake_offline_asr(move st)
+    provide { FakeOfflineAsrIo(st.share()) } {
+        let r = transcribe_offline_pcm_io(1, silent.view_of())
+        assert r is .Ok(t) && t == ""
+    }
+    let (sc, cc) = std.sync.Shared.with_mutex(st) { s => (s.single_lens.len(), s.chunk_lens.len()) }
+    assert sc == 0 && cc == 0
+}
+
+test "offline transcribe: 8-minute continuous clip hard-cuts at 60 s with 2 s overlap and deduplicates seams" {
+    // 480 s of steady tone has no pauses or breath valleys: 8 x 60 s chunks (58 s stride) + 16 s tail.
+    let total_samples: u64 = 8 * 60 * 16_000
+    let pcm = Vec.with_capacity<f32>(total_samples)
+    push_square_tone(mut pcm, total_samples, 0.25)
+
+    let meta = collect_chunk_meta(true, pcm.view_of())
+    assert meta.len() == 9
+    assert meta[0].0 == OFFLINE_CHUNK_MAX_SAMPLES && meta[0].1 == 0
+    for i in 1..8 {
+        assert meta[i].0 == OFFLINE_CHUNK_MAX_SAMPLES && meta[i].1 == MEETING_CHUNK_OVERLAP
+    }
+    assert meta[8].0 == 16 * 16_000 && meta[8].1 == MEETING_CHUNK_OVERLAP
+
+    let st = std.sync.Shared.new_mutex(FakeOfflineAsrState { overlap_phrases: true })
+    defer release_fake_offline_asr(move st)
+    let text = provide { FakeOfflineAsrIo(st.share()) } {
+        let .Ok(t) = transcribe_offline_pcm_io(1, pcm.view_of()) else {
+            assert false
+            return
+        }
+        t
+    }
+    let (lens, ovs) = std.sync.Shared.with_mutex(st) { s => (s.chunk_lens.clone(), s.chunk_overlapped.clone()) }
+    assert lens.len() == 9
+    assert lens[0] == OFFLINE_CHUNK_MAX_SAMPLES && !ovs[0]
+    let expected = "alpha bravo seam0 tail0"
+    for i in 1..lens.len() {
+        assert lens[i] <= OFFLINE_CHUNK_MAX_SAMPLES
+        assert ovs[i]
+        expected.push(" word${i} seam${i} tail${i}")
+    }
+    assert text == expected
+
+    // Non-overlapped pause cuts preserve legitimate repeated phrases (e.g. repeated test clips).
+    let tone = Vec.with_capacity<f32>(16_000)
+    push_square_tone(mut tone, 16_000, 0.25)
+    let out = ""
+    let prev = ""
+    append_offline_chunk_text(mut out, mut prev, tone.view_of(), false, "hello world")
+    append_offline_chunk_text(mut out, mut prev, tone.view_of(), false, "hello world")
+    assert out == "hello world hello world"
+}
+
+test "offline transcribe: chunk errors stop immediately and replace blank reasons" {
+    // 130 s produces 3 offline chunks (60 s, 60 s, 14 s); failing chunk 1 must skip chunk 2.
+    let pcm = Vec.with_capacity<f32>(130 * 16_000)
+    push_square_tone(mut pcm, 130 * 16_000, 0.25)
+
+    let st = std.sync.Shared.new_mutex(FakeOfflineAsrState {
+        fail_chunk_idx: .Some(1),
+        fail_chunk_err: "transcribe_run: backend error (8)",
+    })
+    defer release_fake_offline_asr(move st)
+    provide { FakeOfflineAsrIo(st.share()) } {
+        let r = transcribe_offline_pcm_io(1, pcm.view_of())
+        assert r is .Err(e) && e == "transcribe_run: backend error (8)"
+    }
+    let called = std.sync.Shared.with_mutex(st) { s => s.chunk_lens.len() }
+    assert called == 2
+
+    let blank_st = std.sync.Shared.new_mutex(FakeOfflineAsrState {
+        fail_chunk_idx: .Some(0),
+        fail_chunk_err: "   ",
+    })
+    defer release_fake_offline_asr(move blank_st)
+    provide { FakeOfflineAsrIo(blank_st.share()) } {
+        let r = transcribe_offline_pcm_io(1, pcm.view_of())
+        assert r is .Err(e) && e == "offline transcription failed"
+    }
+    let blank_called = std.sync.Shared.with_mutex(blank_st) { s => s.chunk_lens.len() }
+    assert blank_called == 1
+}
