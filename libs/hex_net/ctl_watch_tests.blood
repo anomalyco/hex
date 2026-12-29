@@ -1,0 +1,189 @@
+/// Regression tests for one-shot `Ctl` listener watcher rearming after replies, queued backlog
+/// connections, dropped empty-EOF probes, and clean removal on close.
+///
+/// `Wake` layers must be stateless so `std.sys.Thread.spawn` workers can reach them; `emit_wake`
+/// invokes `Wake.wake()` and then increments the atomic counter exposed by `Ctl.wake_count()`.
+namespace hex_net
+
+priv fn wait_ctl_wake(before: u64, timeout_ms: u64) -> bool needs { Ctl, std.sys.Clock } {
+    let dl = deadline_after_ns(ms_to_ns_sat(timeout_ms))
+    loop {
+        if Ctl.wake_count() > before {
+            return true
+        }
+        if std.sys.Clock.now() >= dl {
+            return Ctl.wake_count() > before
+        }
+        sleep_ms(2)
+    }
+}
+
+priv fn wait_tbl_wake(tbl: view std.sync.Mutex<CtlTable>, before: u64, timeout_ms: u64) -> bool
+    needs { std.sys.Clock }
+{
+    let dl = deadline_after_ns(ms_to_ns_sat(timeout_ms))
+    loop {
+        if ctl_do_wake_count(tbl) > before {
+            return true
+        }
+        if std.sys.Clock.now() >= dl {
+            return ctl_do_wake_count(tbl) > before
+        }
+        sleep_ms(2)
+    }
+}
+
+priv fn watch_entry_count(tbl: view std.sync.Mutex<CtlTable>) -> (u64, u64) {
+    tbl.with { mut t =>
+        match t.watch {
+            .Some(wh) => std.sync.Shared.with_mutex(wh.state, { mut st =>
+                let armed: u64 = 0
+                for i in 0..st.entries.len() {
+                    if st.entries[i].armed && !st.entries[i].removing {
+                        armed += 1
+                    }
+                }
+                (st.entries.len(), armed)
+            })
+            .None => (0, 0)
+        }
+    }
+}
+
+test "ctl watcher rearms on reply for back-to-back commands without an extra poll" {
+    provide { std.sys.Host, std.sys.Threads.Live, WakeNoop, CtlLive } {
+        let td = ctl_test_tempdir("bh-wkr-")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let sock = td.join("ctl.sock")?
+        let srv = Ctl.open(sock)
+        assert srv != 0
+
+        for i in 1..=3u64 {
+            let before = Ctl.wake_count()
+            let cfd = ctl_test_connect(sock)?
+            defer std.sys.Net.close_quiet(move cfd)
+            let cmd = "cmd-${i}\n"
+            assert write_all_fd(cfd, std.bytes.of_str(cmd).view_of(), 500)
+
+            // Must wake promptly without any intervening empty poll after the previous reply.
+            assert wait_ctl_wake(before, 200)
+            assert Ctl.wake_count() == before + 1
+
+            assert poll_ctl_str_until(srv, 100) == .Some(cmd)
+            assert Ctl.busy(srv)
+            let want = "ok ${i}\n"
+            assert ctl_reply(srv, want)
+            assert !Ctl.busy(srv)
+            assert std.text.from_utf8(read_all_fd(cfd, 500))? == want
+        }
+
+        // Closing immediately after a reply must not emit spurious wakes or accept late replies.
+        let wakes_at_close = Ctl.wake_count()
+        assert Ctl.close(srv)
+        assert !Ctl.close(srv)
+        assert !ctl_reply(srv, "late\n")
+        assert !std.sys.Fs.exists(sock)?
+        sleep_ms(20)
+        assert Ctl.wake_count() == wakes_at_close
+    }
+}
+
+test "ctl watcher wakes on reply for a client already queued in the listen backlog" {
+    provide { std.sys.Host, std.sys.Threads.Live, WakeNoop, CtlLive } {
+        let td = ctl_test_tempdir("bh-wkb-")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let sock = td.join("ctl.sock")?
+        let srv = Ctl.open(sock)
+        assert srv != 0
+        defer { let _ = Ctl.close(srv) }
+
+        let w0 = Ctl.wake_count()
+        let c1 = ctl_test_connect(sock)?
+        defer std.sys.Net.close_quiet(move c1)
+        assert write_all_fd(c1, std.bytes.of_str("first\n").view_of(), 500)
+        assert wait_ctl_wake(w0, 200)
+        let w1 = Ctl.wake_count()
+        assert w1 == w0 + 1
+
+        assert poll_ctl_str_until(srv, 100) == .Some("first\n")
+        assert Ctl.busy(srv)
+
+        // Queue a second client while the first is still awaiting a reply.
+        let c2 = ctl_test_connect(sock)?
+        defer std.sys.Net.close_quiet(move c2)
+        assert write_all_fd(c2, std.bytes.of_str("second\n").view_of(), 500)
+        sleep_ms(15)
+        assert Ctl.wake_count() == w1
+
+        // Replying drops c1 and rearms the level-triggered watcher, waking for queued c2.
+        assert ctl_reply(srv, "ok first\n")
+        assert !Ctl.busy(srv)
+        assert wait_ctl_wake(w1, 200)
+        assert Ctl.wake_count() == w1 + 1
+
+        assert poll_ctl_str_until(srv, 100) == .Some("second\n")
+        assert ctl_reply(srv, "ok second\n")
+        assert !Ctl.busy(srv)
+
+        assert std.text.from_utf8(read_all_fd(c1, 500))? == "ok first\n"
+        assert std.text.from_utf8(read_all_fd(c2, 500))? == "ok second\n"
+    }
+}
+
+test "ctl watcher rearms after empty-EOF drop and leaves no entry after close" {
+    provide { std.sys.Host, std.sys.Threads.Live, WakeNoop } {
+        let tbl = ctl_table_new(CTL_CLIENT_TIMEOUT_NS)
+        defer ctl_table_drop(move tbl)
+        let td = ctl_test_tempdir("bh-wke-")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let sock = td.join("ctl.sock")?
+        let srv = ctl_do_open(tbl, sock)
+        assert srv != 0
+
+        let w0 = ctl_do_wake_count(tbl)
+        let probe = ctl_test_connect(sock)?
+        defer std.sys.Net.close_quiet(move probe)
+        std.sys.Net.shutdown_write(probe)?
+        assert wait_tbl_wake(tbl, w0, 200)
+        let w1 = ctl_do_wake_count(tbl)
+        assert w1 == w0 + 1
+
+        // Drain the empty-EOF probe without issuing an extra poll once the server goes idle.
+        for _i in 0..100u64 {
+            assert ctl_do_poll(tbl, srv, CTL_RX_CAP) is .None
+            if !ctl_do_busy(tbl, srv) {
+                break
+            }
+            sleep_ms(2)
+        }
+        assert !ctl_do_busy(tbl, srv)
+
+        let c = ctl_test_connect(sock)?
+        defer std.sys.Net.close_quiet(move c)
+        assert write_all_fd(c, std.bytes.of_str("after-eof\n").view_of(), 500)
+        assert wait_tbl_wake(tbl, w1, 200)
+        let w2 = ctl_do_wake_count(tbl)
+        assert w2 == w1 + 1
+
+        let got: Option<Vec<u8>> = .None
+        for _i in 0..100u64 {
+            if ctl_do_poll(tbl, srv, CTL_RX_CAP) is .Some(line) {
+                got = .Some(line)
+                break
+            }
+            sleep_ms(2)
+        }
+        assert got is .Some
+        if got is .Some(line) {
+            assert std.text.from_utf8(line)? == "after-eof\n"
+        }
+        let rep = std.bytes.of_str("ok\n")
+        assert ctl_do_reply(tbl, srv, rep.view_of())
+        assert watch_entry_count(tbl) == (1, 1)
+
+        assert ctl_do_close(tbl, srv)
+        assert watch_entry_count(tbl) == (0, 0)
+        sleep_ms(20)
+        assert ctl_do_wake_count(tbl) == w2
+    }
+}
