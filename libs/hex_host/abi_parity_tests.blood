@@ -1,0 +1,700 @@
+/// Pure-Blood 3-OS host ABI parity tests checking `libs/hex_host/host.blood` against
+/// `libs/hex_host/mac/hex_host.h`, all `@export` functions in `libs/hex_host/*.blood`,
+/// native C/ObjC definitions in `mac/`, `linux/`, and `windows/`, and shared constants.
+namespace hex_host
+
+priv struct AbiBinding {
+    sym: str
+    c_arity: u64
+    c_sig: str
+    blood_sig: str
+}
+
+priv struct AbiCDecl {
+    sym: str
+    arity: u64
+    sig: str
+    file: str
+}
+
+priv struct AbiExport {
+    sym: str
+    target: str
+    blood_sig: str
+    file: str
+}
+
+priv fn abi_is_ident(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+priv fn abi_is_ws(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}
+
+priv fn abi_skip_ws(s: str, pos: u64) -> u64 {
+    let i = pos
+    while i < s.len() && abi_is_ws(s.byte(i)) { i += 1 }
+    i
+}
+
+priv fn abi_skip_quoted(s: str, start: u64) -> u64 {
+    let n = s.len()
+    let q = s.byte(start)
+    let i = start + 1
+    while i < n {
+        let c = s.byte(i)
+        if c == '\\' && i + 1 < n {
+            i += 2
+        } else {
+            i += 1
+            if c == q { return i }
+        }
+    }
+    n
+}
+
+priv fn abi_read_norm(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, Malformed } {
+    std.sys.Fs.read_text(path)?.replace("\r", "")
+}
+
+/// Resolves the repository root whether `blood test` runs from the repo root or `libs/hex_host/`.
+priv fn abi_repo_root() -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists("libs/hex_host/host.blood")? { return "." }
+    if std.sys.Fs.exists("host.blood")? && std.sys.Fs.exists("mac/hex_host.h")? { return "../.." }
+    ""
+}
+
+/// Strips `//` comments and (when `block` is true) C block comments, keeping newlines and literals.
+priv fn abi_strip_comments(src: str, block: bool) -> str fails { Malformed } {
+    let n = src.len()
+    let out = std.bytes.Bytes.with_capacity(n)
+    let i: u64 = 0
+    while i < n {
+        let b = src.byte(i)
+        if b == '/' && i + 1 < n && src.byte(i + 1) == '/' {
+            i += 2
+            while i < n && src.byte(i) != '\n' { i += 1 }
+        } else if block && b == '/' && i + 1 < n && src.byte(i + 1) == '*' {
+            out.push_byte(' ')
+            i += 2
+            while i + 1 < n && !(src.byte(i) == '*' && src.byte(i + 1) == '/') {
+                if src.byte(i) == '\n' { out.push_byte('\n') }
+                i += 1
+            }
+            i = if i + 1 < n { i + 2 } else { n }
+        } else if b == '"' || b == '\'' {
+            let end = abi_skip_quoted(src, i)
+            out.push_str(src[i..end])
+            i = end
+        } else {
+            out.push_byte(b)
+            i += 1
+        }
+    }
+    out.to_str()?
+}
+
+priv fn abi_collapse_ws(s: str) -> str fails { Malformed } {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let prev_space = true
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if abi_is_ws(b) {
+            if !prev_space { out.push_byte(' ') }
+            prev_space = true
+        } else {
+            out.push_byte(b)
+            prev_space = false
+        }
+    }
+    out.to_str()?.trim()
+}
+
+priv fn abi_scalar_to_c(ty: str) -> str {
+    match ty {
+        "u8" => "uint8_t"
+        "u32" => "uint32_t"
+        "u64" => "uint64_t"
+        "i32" => "int32_t"
+        "i64" => "int64_t"
+        "f32" => "float"
+        "f64" => "double"
+        "void" => "void"
+        _ => ty.clone()
+    }
+}
+
+/// Formats normalized Blood and C-ABI signatures from a Blood parameter list and return type.
+/// Each `[T]` slice expands to `(const? T *, uint64_t)` in C.
+priv fn abi_format_blood_sigs(raw: str, ret: str, mut out_c_sig: str, mut out_arity: u64) -> str {
+    let b_items: Vec<str> = []
+    let c_items: Vec<str> = []
+    for part in raw.split(",") {
+        let p = part.trim()
+        if p.is_empty() { continue }
+        let is_mut = p.starts_with("mut ")
+        let colon = p.find(":") ?? p.len()
+        if colon >= p.len() { continue }
+        let ty = p[colon + 1..p.len()].trim()
+        b_items.push(if is_mut { "mut ${ty}" } else { ty.clone() })
+        if ty.len() >= 3 && ty.starts_with("[") && ty.ends_with("]") {
+            let ce = abi_scalar_to_c(ty[1..ty.len() - 1].trim())
+            c_items.push(if is_mut { "${ce} *" } else { "const ${ce} *" })
+            c_items.push("uint64_t")
+        } else {
+            c_items.push(abi_scalar_to_c(ty))
+        }
+    }
+    out_arity = c_items.len()
+    let c_ret = abi_scalar_to_c(ret)
+    out_c_sig = "(${std.text.join(c_items, ", ")}) -> ${c_ret}"
+    "(${std.text.join(b_items, ", ")}) -> ${ret}"
+}
+
+priv fn abi_find_close_paren(s: str, open_pos: u64) -> u64 {
+    let depth: u64 = 0
+    for i in open_pos..s.len() {
+        let b = s.byte(i)
+        if b == '(' { depth += 1 }
+        else if b == ')' {
+            depth -= 1
+            if depth == 0 { return i }
+        }
+    }
+    s.len()
+}
+
+priv fn abi_parse_ret(s: str, after_close: u64, stop: u8, mut out_next: u64) -> str {
+    let p = abi_skip_ws(s, after_close)
+    if !std.text.matches_at(s, p, "->") {
+        out_next = p
+        return "void"
+    }
+    let rs = abi_skip_ws(s, p + 2)
+    let re = rs
+    while re < s.len() && !abi_is_ws(s.byte(re)) && s.byte(re) != stop { re += 1 }
+    out_next = abi_skip_ws(s, re)
+    s[rs..re]
+}
+
+priv fn abi_parse_host_bindings(src: str) -> Vec<AbiBinding> fails { Malformed } {
+    let clean = abi_strip_comments(src, false)?
+    let n = clean.len()
+    let out: Vec<AbiBinding> = []
+    let i: u64 = 0
+    while i < n {
+        let svc = clean.find_from("extern service ", i) ?? n
+        if svc >= n { break }
+        if svc > 0 && abi_is_ident(clean.byte(svc - 1)) {
+            i = svc + 6
+            continue
+        }
+        let brace = clean.find_from("{", svc) ?? n
+        if brace >= n { break }
+        let p = brace + 1
+        while p < n {
+            p = abi_skip_ws(clean, p)
+            if p >= n || clean.byte(p) == '}' { break }
+            if !std.text.matches_at(clean, p, "fn ") {
+                p = (clean.find_from("\n", p) ?? n) + 1
+                continue
+            }
+            let open = clean.find_from("(", p) ?? n
+            let close = abi_find_close_paren(clean, open)
+            if close >= n { break }
+            let after: u64 = 0
+            let ret = abi_parse_ret(clean, close + 1, '=', mut after)
+            if after >= n || clean.byte(after) != '=' {
+                p = after + 1
+                continue
+            }
+            let q1 = abi_skip_ws(clean, after + 1)
+            let q2 = if q1 < n && clean.byte(q1) == '"' { clean.find_from("\"", q1 + 1) ?? n } else { n }
+            if q2 >= n { break }
+            let c_sig = ""
+            let arity: u64 = 0
+            let b_sig = abi_format_blood_sigs(clean[open + 1..close], ret, mut c_sig, mut arity)
+            out.push(AbiBinding { sym: clean[q1 + 1..q2].clone(), c_arity: arity, c_sig: c_sig, blood_sig: b_sig })
+            p = q2 + 1
+        }
+        i = p + 1
+    }
+    out
+}
+
+priv fn abi_is_c_type_token(tok: str) -> bool {
+    match tok {
+        "void" | "char" | "int" | "float" | "double" | "const" | "unsigned" | "signed"
+        | "uint8_t" | "uint16_t" | "uint32_t" | "uint64_t"
+        | "int8_t" | "int16_t" | "int32_t" | "int64_t" | "size_t" | "bool" | "*" => true
+        _ => false
+    }
+}
+
+priv fn abi_parse_c_sig(raw: str, ret: str, mut out_arity: u64) -> str fails { Malformed } {
+    let trimmed = abi_collapse_ws(raw)?
+    if trimmed.is_empty() || trimmed == "void" {
+        out_arity = 0
+        return "() -> ${ret}"
+    }
+    let types: Vec<str> = []
+    for part in trimmed.split(",") {
+        let p = part.trim()
+        if p.is_empty() { continue }
+        let toks = abi_collapse_ws(p.replace("*", " * "))?.split(" ")
+        if toks.len() >= 2 && !abi_is_c_type_token(toks[toks.len() - 1]) {
+            toks.truncate(toks.len() - 1)
+        }
+        types.push(std.text.join(toks, " "))
+    }
+    out_arity = types.len()
+    "(${std.text.join(types, ", ")}) -> ${ret}"
+}
+
+priv fn abi_is_excluded_c_prefix(prefix: str) -> bool {
+    if prefix.is_empty() || prefix.starts_with("#") || prefix.contains("=") || prefix.contains("(") {
+        return true
+    }
+    for t in prefix.split(" ") {
+        match t {
+            "static" | "extern" | "typedef" | "return" | "if" | "else" | "for" | "while" | "switch" => return true
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Scans C/ObjC source at brace depth 0 for `hex_mac_*` and `hex_asr_*` declarations (`term == ';'`)
+/// or non-static definitions (`term == '{'`).
+priv fn abi_scan_c_funcs(src: str, file: str, term: u8) -> Vec<AbiCDecl> fails { Malformed } {
+    let clean = abi_strip_comments(src, true)?
+    let n = clean.len()
+    let out: Vec<AbiCDecl> = []
+    let depth: u64 = 0
+    let line_start: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        let b = clean.byte(i)
+        if b == '"' || b == '\'' {
+            i = abi_skip_quoted(clean, i)
+        } else if b == '{' {
+            depth += 1
+            i += 1
+        } else if b == '}' || b == '\n' {
+            if b == '}' && depth > 0 { depth -= 1 }
+            i += 1
+            line_start = i
+        } else if depth == 0 && (i == 0 || !abi_is_ident(clean.byte(i - 1)))
+            && (std.text.matches_at(clean, i, "hex_mac_") || std.text.matches_at(clean, i, "hex_asr_"))
+        {
+            let j = i
+            while j < n && abi_is_ident(clean.byte(j)) { j += 1 }
+            let open = abi_skip_ws(clean, j)
+            let next_i = j
+            if open < n && clean.byte(open) == '(' {
+                let prefix = abi_collapse_ws(clean[line_start..i])?
+                let close = if abi_is_excluded_c_prefix(prefix) { n } else { abi_find_close_paren(clean, open) }
+                let after = if close < n { abi_skip_ws(clean, close + 1) } else { n }
+                if after < n && clean.byte(after) == term {
+                    let arity: u64 = 0
+                    let sig = abi_parse_c_sig(clean[open + 1..close], prefix, mut arity)?
+                    out.push(AbiCDecl { sym: clean[i..j].clone(), arity: arity, sig: sig, file: file.clone() })
+                    next_i = after
+                }
+            }
+            i = next_i
+        } else {
+            i += 1
+        }
+    }
+    out
+}
+
+priv fn abi_extract_quoted(s: str, after_pos: u64) -> Option<str> {
+    let q1 = s.find_from("\"", after_pos) ?? s.len()
+    if q1 >= s.len() { return .None }
+    let q2 = s.find_from("\"", q1 + 1) ?? s.len()
+    if q2 >= s.len() { return .None }
+    .Some(s[q1 + 1..q2].clone())
+}
+
+priv fn abi_parse_blood_exports(src: str, file: str) -> Vec<AbiExport> fails { Malformed } {
+    let clean = abi_strip_comments(src, false)?
+    let n = clean.len()
+    let out: Vec<AbiExport> = []
+    let target = "all"
+    let i: u64 = 0
+    while i < n {
+        let nl = clean.find_from("\n", i) ?? n
+        let line = clean[i..nl].trim()
+        if line.starts_with("@target(") {
+            if abi_extract_quoted(line, 0) is .Some(os_name) { target = os_name }
+        }
+        if line.starts_with("@") && line.contains("@export(") {
+            let ep = line.find("@export(") ?? 0
+            if abi_extract_quoted(line, ep + 7) is .Some(sym) {
+                let fn_pos = clean.find_from("fn ", nl) ?? n
+                let open = clean.find_from("(", fn_pos) ?? n
+                let close = abi_find_close_paren(clean, open)
+                let b_sig = ""
+                if close < n {
+                    let after: u64 = 0
+                    let ret = abi_parse_ret(clean, close + 1, '{', mut after)
+                    let ignored_c = ""
+                    let ignored_arity: u64 = 0
+                    b_sig = abi_format_blood_sigs(clean[open + 1..close], ret, mut ignored_c, mut ignored_arity)
+                }
+                out.push(AbiExport { sym: sym, target: target.clone(), blood_sig: b_sig, file: file.clone() })
+            }
+            target = "all"
+        } else if !line.starts_with("@") {
+            target = "all"
+        }
+        i = nl + 1
+    }
+    out
+}
+
+priv fn abi_parse_uint_at(s: str, pos: u64) -> Option<u64> {
+    let i = abi_skip_ws(s, pos)
+    let j = i
+    while j < s.len() && s.byte(j) >= '0' && s.byte(j) <= '9' { j += 1 }
+    if j == i { return .None }
+    try {
+        .Some(std.num.parse_u64(s[i..j])?)
+    } catch {
+        Malformed { .. } => .None
+        std.Overflow { .. } => .None
+    }
+}
+
+priv fn abi_parse_blood_consts(src: str, prefix: str) -> Map<str, u64> {
+    let out: Map<str, u64> = Map.new()
+    for raw in src.lines() {
+        let line = raw.trim()
+        if !line.starts_with("pub const ") { continue }
+        let rest = line[10..line.len()].trim()
+        if !rest.starts_with(prefix) { continue }
+        let colon = rest.find(":") ?? rest.len()
+        let eq = rest.find("=") ?? rest.len()
+        if colon < eq && eq < rest.len() {
+            if abi_parse_uint_at(rest, eq + 1) is .Some(v) { out.insert(rest[0..colon].trim(), v) }
+        }
+    }
+    out
+}
+
+priv fn abi_parse_c_defines(src: str, c_prefix: str, out_prefix: str) -> Map<str, u64> {
+    let out: Map<str, u64> = Map.new()
+    for raw in src.lines() {
+        let line = raw.trim()
+        if !line.starts_with("#define ") { continue }
+        let rest = line[8..line.len()].trim()
+        if !rest.starts_with(c_prefix) { continue }
+        let j: u64 = 0
+        while j < rest.len() && abi_is_ident(rest.byte(j)) { j += 1 }
+        if abi_parse_uint_at(rest, j) is .Some(v) {
+            out.insert("${out_prefix}${rest[c_prefix.len()..j]}", v)
+        }
+    }
+    out
+}
+
+priv fn abi_parse_c_hk_ev(src: str) -> Map<str, u64> fails { Malformed } {
+    let clean = abi_strip_comments(src, true)?
+    let out = abi_parse_c_defines(clean, "HK_EV_", "HK_EV_")
+    let n = clean.len()
+    let i: u64 = 0
+    while i < n {
+        let pos = clean.find_from("HK_EV_", i) ?? n
+        if pos >= n { break }
+        if pos > 0 && abi_is_ident(clean.byte(pos - 1)) {
+            i = pos + 6
+            continue
+        }
+        let j = pos
+        while j < n && abi_is_ident(clean.byte(j)) { j += 1 }
+        let after = abi_skip_ws(clean, j)
+        if after + 1 < n && clean.byte(after) == '=' && clean.byte(after + 1) != '=' {
+            if abi_parse_uint_at(clean, after + 1) is .Some(v) { out.insert(clean[pos..j].clone(), v) }
+        }
+        i = j
+    }
+    out
+}
+
+priv fn abi_parse_mod_shifts(src: str, line_prefix: str, sym_prefix: str) -> Map<str, u64> {
+    let out: Map<str, u64> = Map.new()
+    for raw in src.lines() {
+        let line = raw.trim()
+        if !line.starts_with(line_prefix) { continue }
+        let rest = line[line_prefix.len()..line.len()].trim()
+        if !rest.starts_with(sym_prefix) { continue }
+        let j: u64 = 0
+        while j < rest.len() && abi_is_ident(rest.byte(j)) { j += 1 }
+        let sh = rest.find_from("<<", j) ?? rest.len()
+        if sh < rest.len() {
+            if abi_parse_uint_at(rest, sh + 2) is .Some(bit) {
+                out.insert(rest[sym_prefix.len()..j].clone(), bit)
+            }
+        }
+    }
+    out
+}
+
+priv fn abi_collect_c_defs(dir: str, include_m: bool, skip_file: str) -> Vec<AbiCDecl>
+    needs { std.sys.Fs } fails { std.sys.IoError, Malformed }
+{
+    let names: Vec<str> = []
+    for e in std.sys.Fs.list(dir)? {
+        if !(e.kind is std.sys.FileKind.File) || e.name == skip_file { continue }
+        if e.name.ends_with(".c") || e.name.ends_with(".h") || (include_m && e.name.ends_with(".m")) {
+            names.push(e.name.clone())
+        }
+    }
+    names.sort()
+    let out: Vec<AbiCDecl> = []
+    for name in names {
+        let defs = abi_scan_c_funcs(abi_read_norm("${dir}/${name}")?, name, '{')?
+        for d in defs {
+            out.push(AbiCDecl { sym: d.sym.clone(), arity: d.arity, sig: d.sig.clone(), file: d.file.clone() })
+        }
+    }
+    out
+}
+
+priv fn abi_check_os_providers(
+    os_name: str,
+    bindings: [AbiBinding],
+    exports: [AbiExport],
+    c_defs: [AbiCDecl],
+    mut issues: Vec<str>,
+) {
+    let providers: Map<str, str> = Map.new()
+    let c_arity: Map<str, u64> = Map.new()
+    for e in exports {
+        if e.target != os_name && e.target != "all" { continue }
+        if providers.get_view(e.sym) is .Some(prev) {
+            issues.push("${os_name} duplicate provider for ${e.sym}: ${prev} and blood:${e.file}")
+        } else {
+            providers.insert(e.sym.clone(), "blood:${e.file}")
+        }
+    }
+    for d in c_defs {
+        if providers.get_view(d.sym) is .Some(prev) {
+            issues.push("${os_name} duplicate provider for ${d.sym}: ${prev} and c:${d.file}")
+        } else {
+            providers.insert(d.sym.clone(), "c:${d.file}")
+            c_arity.insert(d.sym.clone(), d.arity)
+        }
+    }
+    for b in bindings {
+        if !b.sym.starts_with("hex_mac_") { continue }
+        if !providers.contains(b.sym) {
+            issues.push("${os_name} missing provider for ${b.sym}")
+        } else if c_arity.lookup(b.sym) is .Some(got) {
+            if got != b.c_arity {
+                issues.push("${os_name} C arity mismatch for ${b.sym}: expected ${b.c_arity}, got ${got}")
+            }
+        }
+    }
+}
+
+priv fn abi_check_map_eq(label: str, expected: Map<str, u64>, actual: Map<str, u64>, mut issues: Vec<str>) {
+    for k in expected.keys_view() {
+        let ev = expected.lookup(k) ?? 0
+        match actual.lookup(k) {
+            .None => issues.push("${label}: missing ${k}")
+            .Some(av) => if av != ev { issues.push("${label}: ${k} expected ${ev}, got ${av}") }
+        }
+    }
+    for k in actual.keys_view() {
+        if !expected.contains(k) { issues.push("${label}: unexpected ${k}") }
+    }
+}
+
+priv fn abi_is_known_header_only(sym: str) -> bool {
+    // Shared C-to-C helpers plus legacy `hex_mac_cleanup_run_v3` (called in `mac/cleanup_mac.m`;
+    // `host.blood` binds `hex_mac_cleanup_run_v3_until`).
+    match sym {
+        "hex_mac_media_send_play_pause"
+        | "hex_mac_hotkey_set_picker_intercept"
+        | "hex_mac_cleanup_run_v3" => true
+        _ => false
+    }
+}
+
+test "host ABI parity: host.blood matches mac/hex_host.h and all 3 OS providers" {
+    provide { std.sys.SystemFs } {
+        let root = abi_repo_root()?
+        assert !root.is_empty()
+        let hh = "${root}/libs/hex_host"
+        let issues: Vec<str> = []
+
+        let bindings = abi_parse_host_bindings(abi_read_norm("${hh}/host.blood")?)?
+        let bound_map: Map<str, u64> = Map.new()
+        let asr_syms: Vec<str> = []
+        let mac_count: u64 = 0
+        for idx in 0..bindings.len() {
+            let sym = bindings[idx].sym.clone()
+            if bound_map.contains(sym) { issues.push("duplicate host.blood binding: ${sym}") }
+            else { bound_map.insert(sym.clone(), idx) }
+            if sym.starts_with("hex_mac_") { mac_count += 1 }
+            else if sym.starts_with("hex_asr_") { asr_syms.push(sym) }
+            else { issues.push("unexpected symbol prefix in host.blood: ${sym}") }
+        }
+        assert mac_count >= 200 && asr_syms.len() >= 20
+
+        // 1. Header parity (presence, arity, and exact C signature).
+        let hdr_decls = abi_scan_c_funcs(abi_read_norm("${hh}/mac/hex_host.h")?, "mac/hex_host.h", ';')?
+        let hdr_map: Map<str, u64> = Map.new()
+        for hi in 0..hdr_decls.len() {
+            let sym = hdr_decls[hi].sym.clone()
+            if hdr_map.contains(sym) { issues.push("duplicate hex_host.h decl: ${sym}") }
+            else { hdr_map.insert(sym, hi) }
+        }
+
+        // Ratcheted signedness drift in mac/hex_host.h (`const char *` vs `const uint8_t *` on param 0).
+        let saw_wfa_drift = false
+        for b in bindings {
+            let .Some(hi) = hdr_map.lookup(b.sym) else {
+                issues.push("missing from mac/hex_host.h: ${b.sym}")
+                continue
+            }
+            let d_arity = hdr_decls[hi].arity
+            if d_arity != b.c_arity {
+                issues.push("header arity mismatch for ${b.sym}: expected ${b.c_arity}, got ${d_arity}")
+            } else if hdr_decls[hi].sig != b.c_sig {
+                if b.sym == "hex_mac_write_file_async"
+                    && hdr_decls[hi].sig == "(const char *, uint64_t, const uint8_t *, uint64_t) -> uint64_t"
+                {
+                    saw_wfa_drift = true
+                } else {
+                    issues.push("header type mismatch for ${b.sym}: expected ${b.c_sig}, got ${hdr_decls[hi].sig}")
+                }
+            }
+        }
+        if !saw_wfa_drift {
+            issues.push("stale exception: hex_mac_write_file_async now matches expected C signature")
+        }
+
+        let header_only_seen: u64 = 0
+        for d in hdr_decls {
+            if bound_map.contains(d.sym) { continue }
+            if abi_is_known_header_only(d.sym) { header_only_seen += 1 }
+            else { issues.push("unexpected header-only decl in mac/hex_host.h: ${d.sym}") }
+        }
+        if header_only_seen != 3 {
+            issues.push("known header-only count changed: expected 3, got ${header_only_seen}")
+        }
+
+        // 2. Parse all `@export` entries across non-test `libs/hex_host/*.blood`.
+        let blood_names: Vec<str> = []
+        for e in std.sys.Fs.list(hh)? {
+            if !(e.kind is std.sys.FileKind.File) || e.name == "package.blood" { continue }
+            if e.name.ends_with(".blood") && !e.name.ends_with("_tests.blood") { blood_names.push(e.name.clone()) }
+        }
+        blood_names.sort()
+        let exports: Vec<AbiExport> = []
+        for name in blood_names {
+            let found = abi_parse_blood_exports(abi_read_norm("${hh}/${name}")?, name)?
+            for ex in found {
+                exports.push(AbiExport { sym: ex.sym.clone(), target: ex.target.clone(), blood_sig: ex.blood_sig.clone(), file: ex.file.clone() })
+            }
+        }
+
+        let asr_exported: Set<str> = Set.new()
+        let orphan_cleanup_v3: u64 = 0
+        for ex in exports {
+            if !hdr_map.contains(ex.sym) {
+                issues.push("orphan @export missing from mac/hex_host.h: ${ex.sym} (${ex.file})")
+            }
+            if ex.target == "all" {
+                if ex.file != "asr_bridge.blood" {
+                    issues.push("untargeted @export outside asr_bridge.blood: ${ex.sym} (${ex.file})")
+                }
+                let _ = asr_exported.insert(ex.sym.clone())
+            } else if ex.target != "macos" && ex.target != "linux" && ex.target != "windows" {
+                issues.push("unknown @target os '${ex.target}' on ${ex.sym} (${ex.file})")
+            }
+            if bound_map.lookup(ex.sym) is .Some(bi) {
+                if ex.blood_sig != bindings[bi].blood_sig {
+                    issues.push("@export sig mismatch for ${ex.sym} (${ex.file}): expected ${bindings[bi].blood_sig}, got ${ex.blood_sig}")
+                }
+            } else if ex.sym == "hex_mac_cleanup_run_v3" && (ex.target == "linux" || ex.target == "windows") {
+                orphan_cleanup_v3 += 1
+            } else {
+                issues.push("orphan @export not bound in host.blood: ${ex.sym} (${ex.file})")
+            }
+        }
+        if orphan_cleanup_v3 != 2 {
+            issues.push("known unbound hex_mac_cleanup_run_v3 @export count changed: expected 2, got ${orphan_cleanup_v3}")
+        }
+        for s in asr_syms {
+            if !asr_exported.contains(s) { issues.push("hex_asr symbol missing from asr_bridge.blood: ${s}") }
+        }
+
+        // 3. Verify every `hex_mac_*` binding is uniquely provided on macOS, Linux, and Windows.
+        let mac_c = abi_collect_c_defs("${hh}/mac", true, "hex_host.h")?
+        let lin_c = abi_collect_c_defs("${hh}/linux", false, "")?
+        let win_c = abi_collect_c_defs("${hh}/windows", false, "")?
+        abi_check_os_providers("macos", bindings.view_of(), exports.view_of(), mac_c.view_of(), mut issues)
+        abi_check_os_providers("linux", bindings.view_of(), exports.view_of(), lin_c.view_of(), mut issues)
+        abi_check_os_providers("windows", bindings.view_of(), exports.view_of(), win_c.view_of(), mut issues)
+
+        let detail = std.text.join(issues, "; ")
+        assert detail == ""
+    }
+}
+
+test "host ABI parity: shared HK_EV, ASR, and MOD constants match across Blood and C" {
+    provide { std.sys.SystemFs } {
+        let root = abi_repo_root()?
+        assert !root.is_empty()
+        let hh = "${root}/libs/hex_host"
+        let issues: Vec<str> = []
+
+        let host_src = abi_read_norm("${hh}/host.blood")?
+        let hdr_src = abi_read_norm("${hh}/mac/hex_host.h")?
+
+        let asr_blood = abi_parse_blood_consts(host_src, "ASR_")
+        assert asr_blood.len() == 10
+        abi_check_map_eq("ASR constants", asr_blood, abi_parse_c_defines(hdr_src, "HEX_ASR_", "ASR_"), mut issues)
+
+        // HK_EV_* in host.blood vs windows/hotkey_win.c (and mac/linux once named constants exist;
+        // currently hotkey_mac.m and hotkey_linux.c emit raw integer event-kind literals).
+        let hk_blood = abi_parse_blood_consts(host_src, "HK_EV_")
+        assert hk_blood.len() == 10
+        abi_check_map_eq("HK_EV windows", hk_blood, abi_parse_c_hk_ev(abi_read_norm("${hh}/windows/hotkey_win.c")?)?, mut issues)
+        let hk_mac = abi_parse_c_hk_ev(abi_read_norm("${hh}/mac/hotkey_mac.m")?)?
+        if !hk_mac.is_empty() { abi_check_map_eq("HK_EV macos", hk_blood, hk_mac, mut issues) }
+        let hk_lin = abi_parse_c_hk_ev(abi_read_norm("${hh}/linux/hotkey_linux.c")?)?
+        if !hk_lin.is_empty() { abi_check_map_eq("HK_EV linux", hk_blood, hk_lin, mut issues) }
+
+        let mod_blood = abi_parse_mod_shifts(abi_read_norm("${root}/src/hotkey.blood")?, "priv const ", "MOD_")
+        let mod_lin = abi_parse_mod_shifts(abi_read_norm("${hh}/linux/hotkey_linux.c")?, "#define ", "HX_MOD_")
+        assert mod_blood.len() == 9
+        abi_check_map_eq("MOD shifts linux", mod_blood, mod_lin, mut issues)
+
+        let detail = std.text.join(issues, "; ")
+        assert detail == ""
+    }
+}
+
+test "host ABI parity: parser handles CRLF, slice expansion, and comments" {
+    let sample_blood = "pub extern service S {\r\n    // fn ignored() = \"hex_mac_no\"\r\n    fn f(\r\n        a: [u8],\r\n        mut b: [f32],\r\n        n: u64,\r\n    ) -> i64 = \"hex_mac_f\"\r\n}\r\n".replace("\r", "")
+    let bs = abi_parse_host_bindings(sample_blood)?
+    assert bs.len() == 1 && bs[0].sym == "hex_mac_f" && bs[0].c_arity == 5
+    assert bs[0].c_sig == "(const uint8_t *, uint64_t, float *, uint64_t, uint64_t) -> int64_t"
+
+    let sample_c = "/* int64_t hex_mac_dead(void); */\nstatic void hex_mac_priv(void) {}\nint64_t hex_mac_f(const uint8_t *a, uint64_t al, float *b, uint64_t bl, uint64_t n);\n"
+    let ds = abi_scan_c_funcs(sample_c, "t.h", ';')?
+    assert ds.len() == 1 && ds[0].sig == bs[0].c_sig
+    assert abi_scan_c_funcs(sample_c, "t.c", '{')?.is_empty()
+
+    let sample_exp = "/// @export(\"hex_mac_doc\")\n@target(os: \"linux\")\n@export(\"hex_mac_f\")\npub fn lf(a: [u8], mut b: [f32], n: u64) -> i64 { 0 }\n"
+    let es = abi_parse_blood_exports(sample_exp, "t.blood")?
+    assert es.len() == 1 && es[0].sym == "hex_mac_f" && es[0].target == "linux"
+    assert es[0].blood_sig == bs[0].blood_sig
+}
