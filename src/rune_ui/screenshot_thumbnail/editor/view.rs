@@ -47,7 +47,12 @@ static HIGHLIGHT_CURSOR: rune::CursorImage =
 
 impl Editor {
     pub(super) fn layout(&self) -> Layout {
-        self.layout_with(rune::ChromeInsets::default())
+        let insets = if self.has_window() {
+            self.effective_chrome_insets()
+        } else {
+            self.chrome_insets.get().unwrap_or_default()
+        };
+        self.layout_with(insets)
     }
 
     pub(super) fn layout_with(&self, insets: rune::ChromeInsets) -> Layout {
@@ -61,11 +66,13 @@ impl Editor {
             return layout;
         }
         let markup = self.v11();
+        let (bar_left, bar_right) = topbar::bar_edges(insets);
         if markup
             && (self.gesture.is_some()
                 || self.image_drag.is_some()
                 || self.pending_image_click.is_some())
             && let Some(layout) = self.idle_layout.get()
+            && (layout.bar_left, layout.bar_right) == (bar_left, bar_right)
         {
             return layout;
         }
@@ -83,7 +90,6 @@ impl Editor {
         } else {
             0.0
         };
-        let (bar_left, bar_right) = topbar::bar_edges(insets);
         let chrome_extra = (bar_left + bar_right - 2.0 * PAD).max(0.0);
         let room_w = (sw - 2.0 * (MARGIN + PAD)).max(1.0);
         let min_panel = if markup {
