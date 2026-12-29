@@ -46,11 +46,8 @@ priv const HEX_HISTORY_IMPORT_BATCH_ROWS: u64 = 500
 /// so large imports avoid spilling private pages to an unlinked scratch file.
 priv const HEX_HISTORY_IMPORT_BATCH_BYTES: u64 = 1_048_576
 
-/// Minimum `PRAGMA cache_size` (pages) accepted by bsqlite.
-priv const HHI_MIN_CACHE_PAGES: i64 = 10
-
 /// Default bsqlite writer buffer-pool budget in KiB (16 MiB, negative for KiB).
-priv const HHI_DEFAULT_CACHE_SIZE: i64 = -16_384
+priv const HHI_DEFAULT_CACHE_SIZE: i64 = HISTORY_DEFAULT_CACHE_SIZE
 
 priv fn hhi_opt_str(c: std.json.Cursor) -> str fails { std.json.Bad } {
     if c.kind()? is .Null { "" } else { c.as_str()? }
@@ -236,26 +233,13 @@ priv fn hhi_batch_end(
     end
 }
 
-/// Drops clean committed pages from bsqlite's buffer pool and restores the prior
-/// `cache_size` ceiling. Call immediately after `BEGIN IMMEDIATE`, before any write
-/// creates private frames. On `COMMIT`, bsqlite retags dirty frames as clean without
-/// shrinking the pool, and its CLOCK victim scan does not skip private frames once
-/// the pool hits its 16 MiB ceiling; releasing clean frames keeps each bounded batch
-/// under the ceiling so bsqlite does not spill to an unlinked `bsqlite-body` file.
-priv fn hhi_release_clean_cache(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
-    let rows = db.returning_params("PRAGMA cache_size", [])?
-    let saved = if rows.len() > 0 { row_i64(rows, 0, 0)? } else { HHI_DEFAULT_CACHE_SIZE }
-    let _ = db.exec("PRAGMA cache_size = ${HHI_MIN_CACHE_PAGES}")?
-    let _ = db.exec("PRAGMA cache_size = ${saved}")?
-}
-
 priv fn hhi_import_batch(
     mut db: bsqlite.Database,
     records: [HexHistoryRecord],
     start: u64,
     end: u64,
 ) -> (u64, u64) needs { std.sys.Fs } fails { bsqlite.Error } {
-    hhi_release_clean_cache(mut db)?
+    history_release_clean_cache(mut db)?
     let imported: u64 = 0
     let skipped_duplicate: u64 = 0
     for i in start..end {

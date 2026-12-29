@@ -589,6 +589,25 @@ priv fn history_analytics(mut db: bsqlite.Database, typing_wpm: u32) -> HistoryA
 /// 2,048-item sort-run cap).
 priv const HISTORY_DELETE_BATCH: i64 = 500
 
+/// Minimum `PRAGMA cache_size` (pages) accepted by bsqlite.
+priv const HISTORY_MIN_CACHE_PAGES: i64 = 10
+
+/// Default bsqlite writer buffer-pool budget in KiB (16 MiB, negative for KiB).
+priv const HISTORY_DEFAULT_CACHE_SIZE: i64 = -16_384
+
+/// Drops clean committed pages from bsqlite's buffer pool and restores the prior
+/// `cache_size` ceiling. Call immediately after `BEGIN IMMEDIATE`, before any write
+/// creates private frames. On `COMMIT`, bsqlite retags dirty frames as clean without
+/// shrinking the pool, and its CLOCK victim scan does not skip private frames once
+/// the pool hits its 16 MiB ceiling; releasing clean frames keeps each bounded batch
+/// under the ceiling so bsqlite does not spill to an unlinked `bsqlite-body` file.
+priv fn history_release_clean_cache(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.returning_params("PRAGMA cache_size", [])?
+    let saved = if rows.len() > 0 { row_i64(rows, 0, 0)? } else { HISTORY_DEFAULT_CACHE_SIZE }
+    let _ = db.exec("PRAGMA cache_size = ${HISTORY_MIN_CACHE_PAGES}")?
+    let _ = db.exec("PRAGMA cache_size = ${saved}")?
+}
+
 /// Deletes matching transcripts in committed batches of at most `HISTORY_DELETE_BATCH` rows.
 /// Each row is removed by primary key so `bsqlite` spools one rowid per statement and fires
 /// the FTS5 and `transcript_stats` delete triggers consistently. When `recordings_dir` is
@@ -605,6 +624,7 @@ priv fn history_delete_batched(
         if own_tx { let _ = db.exec("BEGIN IMMEDIATE")? }
         let paths: Vec<str> = []
         let step: Result<(i64, u64), bsqlite.Error> = try {
+            if own_tx { history_release_clean_cache(mut db)? }
             let rows = match cutoff_ms {
                 .Some(cutoff) => db.query_params(
                     "SELECT id, audio_path FROM transcripts WHERE created_ms > 0 AND created_ms < ?1 LIMIT ?2",
