@@ -578,9 +578,6 @@ impl Editor {
                 f64::from(ih),
             ];
             ANNOTATING_SELF.store(true, Ordering::Release);
-            if let Some(editor) = EDITOR.get() {
-                editor.window.set_exclude_from_capture(false);
-            }
             let win = EDITOR_WINDOW.load(Ordering::Acquire);
             if win != 0 {
                 crate::capture_host::allow_own_window_in_capture(Some(win));
@@ -1196,21 +1193,6 @@ static ANNOTATING_SELF: AtomicBool = AtomicBool::new(false);
 fn clear_self_annotate() {
     if ANNOTATING_SELF.swap(false, Ordering::AcqRel) {
         crate::capture_host::allow_own_window_in_capture(None);
-        if let Some(editor) = EDITOR.get() {
-            editor
-                .window
-                .set_exclude_from_capture(!crate::capture_host::own_windows_recorded());
-        }
-    }
-}
-
-/// Follows `capture.show_overlays_in_recordings` on the editor window.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn show_in_recordings(shown: bool) {
-    if let Some(editor) = EDITOR.get()
-        && !ANNOTATING_SELF.load(Ordering::Acquire)
-    {
-        editor.window.set_exclude_from_capture(!shown);
     }
 }
 
@@ -1257,10 +1239,10 @@ pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) {
                     | objc2_app_kit::NSWindowCollectionBehavior::FullScreenAuxiliary)
                     .0,
             )
-            .exclude_from_capture(!crate::capture_host::own_windows_recorded()),
+            .exclude_from_capture(false),
     );
     #[cfg(not(target_os = "macos"))]
-    let spec = spec.exclude_from_capture(!crate::capture_host::own_windows_recorded());
+    let spec = spec.exclude_from_capture(false);
     let spec = spec
         .titlebar(Titlebar::new(TOOLS_H).controls(true).own_frame(true))
         .chrome(Chrome {
