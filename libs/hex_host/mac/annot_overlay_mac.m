@@ -13,6 +13,7 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import <dispatch/dispatch.h>
 #import <pthread.h>
+#include <dlfcn.h>
 #import <math.h>
 #import <string.h>
 
@@ -40,6 +41,30 @@ static uint64_t g_annot_close_seq = 0;
 static HexAnnotController *g_annot_ctrl = nil;
 
 static uint64_t annot_now_ms(void) { return (uint64_t)(CACurrentMediaTime() * 1000.0); }
+
+// Non-destructive live ink forwarding into screen_rec_effects.h (canvasOnly mode only).
+// Resolved via dlsym so standalone test targets link without screen_rec_mac.m.
+static uint64_t g_annot_stroke_seq = 0;
+static inline void annot_srfx_begin(uint64_t sid, double qx, double qy, uint32_t rgb, double w, uint32_t tool) {
+    typedef void (*Fn)(uint64_t, double, double, uint32_t, double, uint32_t);
+    Fn fn = (Fn)dlsym(RTLD_DEFAULT, "srfx_stroke_begin");
+    if (fn) fn(sid, qx, qy, rgb, w, tool);
+}
+static inline void annot_srfx_point(uint64_t sid, double qx, double qy) {
+    typedef void (*Fn)(uint64_t, double, double);
+    Fn fn = (Fn)dlsym(RTLD_DEFAULT, "srfx_stroke_point");
+    if (fn) fn(sid, qx, qy);
+}
+static inline void annot_srfx_end(uint64_t sid, uint64_t hold_ms, uint64_t fade_ms) {
+    typedef void (*Fn)(uint64_t, uint64_t, uint64_t);
+    Fn fn = (Fn)dlsym(RTLD_DEFAULT, "srfx_stroke_end");
+    if (fn) fn(sid, hold_ms, fade_ms);
+}
+static inline void annot_srfx_clear(uint64_t fade_ms) {
+    typedef void (*Fn)(uint64_t);
+    Fn fn = (Fn)dlsym(RTLD_DEFAULT, "srfx_strokes_clear");
+    if (fn) fn(fade_ms);
+}
 
 // ---- Action ring (guarded by g_annot_mu) ----
 static void annot_ring_push_locked(uint64_t a) {
@@ -158,7 +183,11 @@ static void annot_push_result_action(uint64_t a) {
     targetRect = NSMakeRect(appX, appY, (CGFloat)fw, (CGFloat)fh);
 
     HexAnnotPanel *cp = annot_make_panel(sf, 8, @"HexAnnotCanvas");
-    if (hideFromRec) hg_overlay_apply_sharing(cp); else cp.sharingType = NSWindowSharingReadOnly;
+    // Screen-recording live ink (canvasOnly) is always excluded from SCK (even when
+    // opened mid-take or when show_overlays_in_recordings is on) and saved in .hex-layers.json.
+    if (canvasOnly) cp.sharingType = NSWindowSharingNone;
+    else if (hideFromRec) hg_overlay_apply_sharing(cp);
+    else cp.sharingType = NSWindowSharingReadOnly;
     cp.hasShadow = NO;
     cp.acceptsMouseMovedEvents = YES; // so the capsule above can tell when the pointer reaches it
     canvas = [[HexAnnotCanvasView alloc] initWithFrame:NSMakeRect(0, 0, sf.size.width, sf.size.height)];
@@ -427,9 +456,16 @@ static void annot_push_result_action(uint64_t a) {
     [m appendString:@"\n"];
     return m;
 }
+- (void)quartzPoint:(NSPoint)p x:(double *)qx y:(double *)qy {
+    NSRect cf = canvasPanel ? canvasPanel.frame : screenFrame;
+    CGFloat primaryH = (CGFloat)CGDisplayBounds(CGMainDisplayID()).size.height;
+    *qx = (double)(cf.origin.x + p.x);
+    *qy = (double)((primaryH - NSMaxY(cf)) + p.y);
+}
 - (void)beginStrokeAt:(NSPoint)p fromPointer:(BOOL)fromPtr laser:(BOOL)laser {
     uint64_t now = annot_now_ms(), t = now - capStart;
     HexAnnotStroke *s = [[HexAnnotStroke alloc] init];
+    s->strokeId = ++g_annot_stroke_seq;
     s->t0 = t;
     s->t1 = t;
     s->laser = laser;
@@ -438,6 +474,11 @@ static void annot_push_result_action(uint64_t a) {
     s->bbox = NSMakeRect(p.x, p.y, 0.0, 0.0);
     active = s;
     activeFromPtr = fromPtr;
+    if (canvasOnly) {
+        double qx = 0.0, qy = 0.0;
+        [self quartzPoint:p x:&qx y:&qy];
+        annot_srfx_begin(s->strokeId, qx, qy, laser ? 0xFF2930u : 0xFF3B30u, (double)kInkWidth, laser ? 1u : 0u);
+    }
     if (!laser) [canvas setNeedsDisplayInRect:annot_pad(s->bbox, kInkWidth * 2.5)];
     [self syncPen];
     [self runFrames];
@@ -464,6 +505,11 @@ static void annot_push_result_action(uint64_t a) {
     [s->points addObject:[NSValue valueWithPoint:p]];
     [s->dts addObject:@(t)];
     annot_bbox_add(&s->bbox, p);
+    if (canvasOnly) {
+        double qx = 0.0, qy = 0.0;
+        [self quartzPoint:p x:&qx y:&qy];
+        annot_srfx_point(s->strokeId, qx, qy);
+    }
     if (!s->laser) [canvas setNeedsDisplayInRect:annot_pad(dirty, kInkWidth * 3.0)]; // a laser moves with the next frame
 }
 - (void)endStroke {
@@ -473,6 +519,11 @@ static void annot_push_result_action(uint64_t a) {
     activeFromPtr = NO;
     uint64_t now = annot_now_ms(), t = now - capStart;
     if (s->t1 < t) s->t1 = t;
+    if (canvasOnly) {
+        uint64_t hold = s->laser ? 0u : 1800u;
+        uint64_t fade = s->laser ? (uint64_t)HEX_ANNOT_LASER_TAIL_MS : 800u;
+        annot_srfx_end(s->strokeId, hold, fade);
+    }
     annot_push_line_for(openSeq, annot_make_line([self serializeStroke:s]));
     s->liftAt = now;
     [strokes addObject:s];

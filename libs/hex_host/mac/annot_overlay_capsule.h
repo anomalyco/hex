@@ -71,6 +71,7 @@ static id annot_small_image(NSString *path, NSInteger px) {
 }
 // Everything drawn goes at once.
 - (void)wipe {
+    if (canvasOnly) annot_srfx_clear(0u);
     if (active) [active->beam removeFromSuperlayer];
     for (HexAnnotStroke *s in strokes) [s->beam removeFromSuperlayer];
     active = nil;
@@ -547,6 +548,7 @@ static AcPlace annot_place(NSRect area, CGFloat midX, CGFloat topY, CGFloat pill
 // ---- Result states ----
 - (void)stopRecordingParts {
     if (active) [self endStroke];
+    if (canvasOnly && recActive) annot_srfx_clear(120u);
     HexAnnotPanel *ink = canvasPanel;
     BOOL glows = recActive && !canvasOnly && annot_now_ms() - openedAt < ANNOT_GLOW_MS;
     BOOL lit = ink.isVisible && (strokes.count > 0 || glows);

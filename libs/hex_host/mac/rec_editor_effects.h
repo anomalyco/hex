@@ -2,6 +2,7 @@
 #ifndef HEX_REC_EDITOR_EFFECTS_H
 #define HEX_REC_EDITOR_EFFECTS_H
 
+#import "rec_editor_layers.h"
 #import <AVFoundation/AVFoundation.h>
 #import <AppKit/AppKit.h>
 #import <CoreGraphics/CoreGraphics.h>
@@ -12,7 +13,7 @@
 #include <stdint.h>
 #include <string.h>
 
-#define RE_MAX_SIDECAR_BYTES (1024ULL * 1024ULL)
+#define RE_MAX_SIDECAR_BYTES (4ULL * 1024ULL * 1024ULL)
 #define RE_FX_CLICK_DUR 0.45
 #define RE_FX_KEY_DUR 0.90
 #define RE_FX_KEY_FADE_IN 0.08
@@ -39,15 +40,23 @@ static inline BOOL re_json_bool(NSDictionary *d, NSString *k) {
     return [v isKindOfClass:[NSNumber class]] && [(NSNumber *)v boolValue];
 }
 
-// Parses `<video>.hex-layers.json` bytes written by screen_rec_effects.h.
-// Schema: { version, width, height, camera, drawing, clicks, shortcuts, events: [...] }
+// Parses `<video>.hex-layers.json` bytes written by screen_rec_effects.h (v1 and v2).
+// Schema: { version, width, height, camera, camera_mirrored?, drawing, clicks, shortcuts,
+//           events: [...], strokes?: [...], camera_spans?: [...] }
 // (also accepts a nested `captured` dict for the layer flags and `t` in seconds).
-static inline ReLayerMask re_parse_layers_sidecar_data(NSData *data,
-                                                       NSArray<HexReLayerEvent *> * __autoreleasing *outEvents,
-                                                       CGSize *outRefSize) {
+static inline ReLayerMask re_parse_layers_sidecar_data_ex(
+    NSData *data,
+    NSArray<HexReLayerEvent *> * __autoreleasing *outEvents,
+    NSArray<HexReStroke *> * __autoreleasing *outStrokes,
+    NSArray<HexReCamSpan *> * __autoreleasing *outCamSpans,
+    BOOL *outCamMirrored,
+    CGSize *outRefSize) {
     ReLayerMask m;
     memset(&m, 0, sizeof(m));
     if (outEvents) *outEvents = @[];
+    if (outStrokes) *outStrokes = @[];
+    if (outCamSpans) *outCamSpans = @[];
+    if (outCamMirrored) *outCamMirrored = NO;
     if (outRefSize) *outRefSize = CGSizeZero;
     if (!data || data.length == 0 || (uint64_t)data.length > RE_MAX_SIDECAR_BYTES) return m;
 
@@ -60,6 +69,9 @@ static inline ReLayerMask re_parse_layers_sidecar_data(NSData *data,
     m.visDraw = m.capDraw = re_json_bool(cap, @"drawing");
     m.visClicks = m.capClicks = re_json_bool(cap, @"clicks");
     m.visKeys = m.capKeys = re_json_bool(cap, @"shortcuts");
+    if (outCamMirrored) *outCamMirrored = re_json_bool(d, @"camera_mirrored");
+    if (outStrokes) *outStrokes = re_parse_strokes_array(d[@"strokes"]);
+    if (outCamSpans) *outCamSpans = re_parse_cam_spans_array(d[@"camera_spans"]);
 
     if (outRefSize) {
         id rw = d[@"width"], rh = d[@"height"];
@@ -118,6 +130,12 @@ static inline ReLayerMask re_parse_layers_sidecar_data(NSData *data,
     return m;
 }
 
+static inline ReLayerMask re_parse_layers_sidecar_data(NSData *data,
+                                                       NSArray<HexReLayerEvent *> * __autoreleasing *outEvents,
+                                                       CGSize *outRefSize) {
+    return re_parse_layers_sidecar_data_ex(data, outEvents, NULL, NULL, NULL, outRefSize);
+}
+
 // Filters enabled events whose visible lifetime overlaps [startSec, endSec), shifts their
 // timestamps to be relative to max(0, startSec) (so in-flight events at the trim start have
 // negative timeSec in (-dur, 0)), and returns them sorted ascending by timeSec.
@@ -162,9 +180,20 @@ static inline NSArray<HexReLayerEvent *> *re_filter_layer_events_for_export(
     return out;
 }
 
+static inline BOOL re_has_export_layers(NSArray<HexReLayerEvent *> *events,
+                                        NSArray<HexReStroke *> *strokes,
+                                        NSArray<HexReCamSpan *> *camSpans,
+                                        ReLayerMask layers, double startSec, double endSec) {
+    if (!layers.hasSidecar) return NO;
+    if (re_filter_layer_events_for_export(events, layers, startSec, endSec).count > 0) return YES;
+    if (re_filter_strokes_for_export(strokes, layers.visDraw, startSec, endSec).count > 0) return YES;
+    if (re_filter_cam_spans_for_export(camSpans, layers.visCam, startSec, endSec).count > 0) return YES;
+    return NO;
+}
+
 static inline BOOL re_has_export_layer_events(NSArray<HexReLayerEvent *> *events, ReLayerMask layers,
                                               double startSec, double endSec) {
-    return re_filter_layer_events_for_export(events, layers, startSec, endSec).count > 0;
+    return re_has_export_layers(events, nil, nil, layers, startSec, endSec);
 }
 
 static inline double re_fx_key_alpha(double dt) {
@@ -338,12 +367,16 @@ static inline BOOL re_fx_any_active_at(NSArray<HexReLayerEvent *> *events, doubl
 @property (nonatomic, strong) NSArray<NSValue *> *requiredSourceTrackIDs;
 @property (nonatomic, assign) CMPersistentTrackID passthroughTrackID;
 @property (nonatomic, assign) CMPersistentTrackID trackID;
+@property (nonatomic, assign) CMPersistentTrackID camTrackID;
+@property (nonatomic, assign) BOOL camMirrored;
 @property (nonatomic, assign) CGAffineTransform transform;
 @property (nonatomic, assign) BOOL isIdentity;
 @property (nonatomic, assign) CGSize renderSize;
 @property (nonatomic, assign) CGSize refSize;
 @property (nonatomic, assign) CGFloat scale;
 @property (nonatomic, copy) NSArray<HexReLayerEvent *> *events;
+@property (nonatomic, copy) NSArray<HexReStroke *> *strokes;
+@property (nonatomic, copy) NSArray<HexReCamSpan *> *camSpans;
 @property (nonatomic, copy) NSDictionary<NSString *, id> *pillCache;
 @end
 @implementation HexReEffectsInstruction @end
@@ -377,7 +410,13 @@ static inline BOOL re_fx_any_active_at(NSArray<HexReLayerEvent *> *events, doubl
             return;
         }
         double curSec = CMTimeGetSeconds(req.compositionTime);
-        BOOL active = isfinite(curSec) && re_fx_any_active_at(inst.events, curSec);
+        BOOL fxActive = isfinite(curSec) && re_fx_any_active_at(inst.events, curSec);
+        BOOL drawActive = isfinite(curSec) && re_strokes_any_active_at(inst.strokes, curSec);
+        HexReCamSpan *camSpan = (isfinite(curSec) && inst.camTrackID != kCMPersistentTrackID_Invalid)
+            ? re_cam_span_at(inst.camSpans, curSec) : nil;
+        CVPixelBufferRef camBuf = camSpan ? [req sourceFrameByTrackID:inst.camTrackID] : NULL;
+        BOOL camActive = (camSpan != nil && camBuf != NULL);
+        BOOL active = fxActive || drawActive || camActive;
         size_t srcW = CVPixelBufferGetWidth(src), srcH = CVPixelBufferGetHeight(src);
         CGSize ctxSz = req.renderContext.size;
         BOOL sameDims = ((size_t)llround(ctxSz.width) == srcW && (size_t)llround(ctxSz.height) == srcH);
@@ -435,9 +474,25 @@ static inline BOOL re_fx_any_active_at(NSArray<HexReLayerEvent *> *events, doubl
                 if (!cs) cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
                 if (!dctx && cs) dctx = CGBitmapContextCreate(dstBase, dstW, dstH, 8, dstBpr, cs, bgraInfo);
                 if (dctx) {
+                    CGSize dstSz = CGSizeMake((CGFloat)dstW, (CGFloat)dstH);
                     CGFloat s = inst.scale * ((CGFloat)dstW / fmax(1.0, inst.renderSize.width));
-                    re_draw_export_fx_frame(dctx, CGSizeMake((CGFloat)dstW, (CGFloat)dstH),
-                                            inst.refSize, s, curSec, inst.events, inst.pillCache);
+                    // Z-order: screen -> camera -> ink -> clicks -> keys.
+                    if (camActive || drawActive) {
+                        CGContextSaveGState(dctx);
+                        CGContextTranslateCTM(dctx, 0.0, dstSz.height);
+                        CGContextScaleCTM(dctx, 1.0, -1.0);
+                        CGRect vr = CGRectMake(0.0, 0.0, dstSz.width, dstSz.height);
+                        if (camActive) {
+                            re_draw_cam_frame_top_left(dctx, vr, s, camSpan, camBuf, inst.camMirrored, cs);
+                        }
+                        if (drawActive) {
+                            re_draw_strokes_top_left(dctx, vr, inst.refSize, s, curSec, inst.strokes);
+                        }
+                        CGContextRestoreGState(dctx);
+                    }
+                    if (fxActive) {
+                        re_draw_export_fx_frame(dctx, dstSz, inst.refSize, s, curSec, inst.events, inst.pillCache);
+                    }
                 }
             }
             if (dctx) CGContextRelease(dctx);
@@ -452,13 +507,18 @@ static inline BOOL re_fx_any_active_at(NSArray<HexReLayerEvent *> *events, doubl
 }
 @end
 
-// Builds a HexReEffectsInstruction for already-filtered, trim-relative `events`.
+// Builds a HexReEffectsInstruction for already-filtered, trim-relative layers.
 // Pre-renders shortcut pill bitmaps on the calling thread so compositing is lock-free.
-// Returns nil when no events can be drawn at `renderSize`.
-static inline HexReEffectsInstruction *re_build_effects_instruction(
-    CMPersistentTrackID trackID, CMTimeRange timeRange, CGAffineTransform transform,
-    NSArray<HexReLayerEvent *> *events, CGSize renderSize, CGSize naturalSize, CGSize refSize) {
-    if (events.count == 0 || renderSize.width <= 2.0 || renderSize.height <= 2.0) return nil;
+// Returns nil when no layers can be drawn at `renderSize`.
+static inline HexReEffectsInstruction *re_build_effects_instruction_ex(
+    CMPersistentTrackID trackID, CMPersistentTrackID camTrackID, BOOL camMirrored,
+    CMTimeRange timeRange, CGAffineTransform transform,
+    NSArray<HexReLayerEvent *> *events, NSArray<HexReStroke *> *strokes,
+    NSArray<HexReCamSpan *> *camSpans,
+    CGSize renderSize, CGSize naturalSize, CGSize refSize) {
+    BOOL hasCam = (camTrackID != kCMPersistentTrackID_Invalid && camSpans.count > 0);
+    if ((events.count == 0 && strokes.count == 0 && !hasCam) ||
+        renderSize.width <= 2.0 || renderSize.height <= 2.0) return nil;
     double natW = naturalSize.width > 0.0 ? (double)naturalSize.width : (double)renderSize.width;
     double natH = naturalSize.height > 0.0 ? (double)naturalSize.height : (double)renderSize.height;
     BOOL hasRef = (refSize.width > 0.0 && refSize.height > 0.0 &&
@@ -471,7 +531,7 @@ static inline HexReEffectsInstruction *re_build_effects_instruction(
 
     NSMutableDictionary<NSString *, id> *pills = [NSMutableDictionary dictionary];
     BOOL canDrawKeys = (renderSize.height > (28.0 + 20.0) * scale);
-    BOOL hasDrawable = NO;
+    BOOL hasDrawable = (strokes.count > 0 || hasCam);
     for (HexReLayerEvent *ev in events) {
         if (ev.kind == RE_FX_CLICK) {
             hasDrawable = YES;
@@ -492,17 +552,29 @@ static inline HexReEffectsInstruction *re_build_effects_instruction(
     inst.timeRange = timeRange;
     inst.enablePostProcessing = NO;
     inst.containsTweening = YES;
-    inst.requiredSourceTrackIDs = @[ @(trackID) ];
+    inst.requiredSourceTrackIDs = hasCam ? @[ @(trackID), @(camTrackID) ] : @[ @(trackID) ];
     inst.passthroughTrackID = kCMPersistentTrackID_Invalid;
     inst.trackID = trackID;
+    inst.camTrackID = hasCam ? camTrackID : kCMPersistentTrackID_Invalid;
+    inst.camMirrored = camMirrored;
     inst.transform = transform;
     inst.isIdentity = CGAffineTransformIsIdentity(transform);
     inst.renderSize = renderSize;
     inst.refSize = CGSizeMake((CGFloat)rw, (CGFloat)rh);
     inst.scale = scale;
-    inst.events = events;
+    inst.events = events ?: @[];
+    inst.strokes = strokes ?: @[];
+    inst.camSpans = hasCam ? camSpans : @[];
     inst.pillCache = pills;
     return inst;
+}
+
+static inline HexReEffectsInstruction *re_build_effects_instruction(
+    CMPersistentTrackID trackID, CMTimeRange timeRange, CGAffineTransform transform,
+    NSArray<HexReLayerEvent *> *events, CGSize renderSize, CGSize naturalSize, CGSize refSize) {
+    return re_build_effects_instruction_ex(trackID, kCMPersistentTrackID_Invalid, NO,
+                                           timeRange, transform, events, nil, nil,
+                                           renderSize, naturalSize, refSize);
 }
 
 #endif // HEX_REC_EDITOR_EFFECTS_H

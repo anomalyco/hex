@@ -3,6 +3,7 @@
 // check in Info.plist so builds without the usage key never trigger TCC SIGABRT.
 #import "hex_glass_kit.h"
 #import "hex_host.h"
+#import "cam_track_writer.h"
 #import <AVFoundation/AVFoundation.h>
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
@@ -185,6 +186,7 @@ static NSRect hex_cam_place_rect(uint64_t shape, double size_pt, double ax, doub
 @property (nonatomic, strong, nullable) HexCamPipView *view;
 @property (nonatomic, assign) BOOL hasUserOrigin;
 @property (nonatomic, assign) NSPoint userOrigin;
+@property (nonatomic, assign) uint8_t shape;
 @end
 @implementation HexCamPipCtrl
 @end
@@ -192,6 +194,7 @@ static NSRect hex_cam_place_rect(uint64_t shape, double size_pt, double ax, doub
 static HexCamPipCtrl *g_cam_ctrl = nil;
 
 static void hex_cam_teardown_main(void) {
+    ctw_note_layout(false, 0, CGRectZero, 0.0);
     if (!g_cam_ctrl) return;
     g_cam_ctrl.view.previewLayer.session = nil;
     [g_cam_ctrl.panel orderOut:nil];
@@ -206,6 +209,8 @@ static void hex_cam_show_main(void) {
     BOOL first = !g_cam_ctrl.panel.isVisible;
     [g_cam_ctrl.panel orderFrontRegardless];
     if (first) hg_enter(g_cam_ctrl.view, 0.86, 0.0);
+    CGFloat mainH = CGDisplayBounds(CGMainDisplayID()).size.height;
+    ctw_note_layout(true, g_cam_ctrl.shape, g_cam_ctrl.panel.frame, mainH);
 }
 
 static void hex_cam_apply_layout_main(uint64_t shape, double ax, double ay, double size_pt) {
@@ -221,8 +226,9 @@ static void hex_cam_apply_layout_main(uint64_t shape, double ax, double ay, doub
         p.title = kHexCamPipTitle;
         p.opaque = NO; p.backgroundColor = NSColor.clearColor; p.hasShadow = YES;
         p.level = NSFloatingWindowLevel;
-        // Captured by screen recording (screen_rec_mac.m skips kHexCamPipTitle).
-        p.sharingType = NSWindowSharingReadOnly;
+        // Excluded from ScreenCaptureKit (even when opened mid-take or when
+        // show_overlays_in_recordings is enabled); recorded separately to <video>.hex-camera.mp4.
+        p.sharingType = NSWindowSharingNone;
         p.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
                                NSWindowCollectionBehaviorFullScreenAuxiliary |
                                NSWindowCollectionBehaviorTransient | NSWindowCollectionBehaviorIgnoresCycle;
@@ -232,7 +238,14 @@ static void hex_cam_apply_layout_main(uint64_t shape, double ax, double ay, doub
         __weak HexCamPipCtrl *wctrl = g_cam_ctrl;
         v.onDragged = ^(NSPoint org) {
             HexCamPipCtrl *sc = wctrl;
-            if (sc) { sc.hasUserOrigin = YES; sc.userOrigin = org; }
+            if (sc) {
+                sc.hasUserOrigin = YES;
+                sc.userOrigin = org;
+                if (sc.panel && sc.panel.isVisible) {
+                    CGFloat mh = CGDisplayBounds(CGMainDisplayID()).size.height;
+                    ctw_note_layout(true, sc.shape, sc.panel.frame, mh);
+                }
+            }
         };
         p.contentView = v; g_cam_ctrl.panel = p; g_cam_ctrl.view = v;
     }
@@ -260,6 +273,7 @@ static void hex_cam_apply_layout_main(uint64_t shape, double ax, double ay, doub
     h = placed.size.height;
     NSPoint org = g_cam_ctrl.hasUserOrigin ? hex_cam_clamp(g_cam_ctrl.userOrigin, NSMakeSize(w, h), vf) : placed.origin;
     if (g_cam_ctrl.hasUserOrigin) g_cam_ctrl.userOrigin = org;
+    g_cam_ctrl.shape = (uint8_t)(shape % 3u);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     g_cam_ctrl.view.layer.cornerRadius = r;
@@ -307,6 +321,7 @@ static void hex_cam_start_session_async(uint64_t gen) {
             return;
         }
         [sess addInput:input];
+        ctw_attach_output(sess);
         [sess startRunning];
         if (!hex_cam_gen_matches(gen)) { [sess stopRunning]; return; }
         g_cam_session = sess;
@@ -397,6 +412,7 @@ uint64_t hex_mac_cam_pip_set(uint64_t visible, uint64_t frame_shape, double anch
         g_cam_want_visible = false;
         ++g_cam_gen;
         pthread_mutex_unlock(&g_cam_mu);
+        ctw_note_layout(false, 0, CGRectZero, 0.0);
         if (NSApp) dispatch_async(dispatch_get_main_queue(), ^{ hex_cam_teardown_main(); });
         dispatch_async(hex_cam_session_queue(), ^{ hex_cam_stop_session_locked_q(); });
         return 1u;

@@ -668,6 +668,7 @@ priv fn captures_commit_removal(mut app: LiveRuntime, pr: CapturePendingRemoval)
     if caph_can_trash(app.capture, pr.path, pr.is_annotation) && host_trash_path(pr.path) {
         if !pr.is_annotation && is_editable_video_path(pr.path) {
             let _ = capture_remove_posters_for(app.capture.base_dir, pr.path)
+            capture_trash_recording_sidecars(capture_root_dir(app.capture), app.capture.base_dir, pr.path)
         }
         app.capture.disk_cache.invalidate()
         app.history.captures.needs_refresh = true

@@ -664,6 +664,8 @@ static void test_audio_append_failure_marks_finished_once(void) {
     [[NSFileManager defaultManager] removeItemAtPath:root error:nil];
 }
 
+#import "screen_rec_layers_tests.h"
+
 int main(void) {
     @autoreleasepool {
         test_writer_config_no_sb_and_readable();
@@ -673,7 +675,11 @@ int main(void) {
         test_cancel_while_stopping_cancels_in_flight_finish();
         test_writer_released_before_remove_temp_and_cancel_closes_fd();
         test_audio_append_failure_marks_finished_once();
-        printf("screen_rec_tests: 7/7 passed\n");
+        test_pause_safe_timeline_math();
+        test_sck_exclusion_predicate();
+        test_cam_span_norm_and_coalescing();
+        test_sidecar_v2_strokes_pause_and_roundtrip();
+        printf("screen_rec_tests: 11/11 passed\n");
     }
     return 0;
 }

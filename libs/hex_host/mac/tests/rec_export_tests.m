@@ -581,6 +581,8 @@ static void test_optional_audio_tracks_skip_broken_and_keep_valid(void) {
     [[NSFileManager defaultManager] removeItemAtPath:dir error:nil];
 }
 
+#import "rec_export_layers_tests.h"
+
 int main(void) {
     @autoreleasepool {
         test_quality_preset_mapping();
@@ -590,7 +592,9 @@ int main(void) {
         test_cam_pip_placement_and_auth();
         test_synthetic_export_burns_effects_and_cleans_partial();
         test_optional_audio_tracks_skip_broken_and_keep_valid();
-        printf("rec_export_tests: ok (7 suites)\n");
+        test_export_camera_and_ink_layers();
+        test_cam_track_writer_synthetic_lifecycle();
+        printf("rec_export_tests: ok (9 suites)\n");
     }
     return 0;
 }
