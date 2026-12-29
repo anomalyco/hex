@@ -29,6 +29,10 @@ priv enum RecEditorEvent {
         video_path: str
         sheet_path: str
     }
+    ExportPref {
+        size_cap: u64
+        folder: str
+    }
 }
 
 priv struct RecSendPrepared {
@@ -122,6 +126,26 @@ priv fn rec_send_split_tabs(raw: str) -> Vec<str> {
 priv fn rec_send_parse_event(raw: str) -> Option<RecEditorEvent> {
     if raw.len() == 0 { return .None }
     if raw == "refresh" { return .Some(RecEditorEvent.Refresh) }
+    if raw.starts_with("pref\t") {
+        let cols = rec_send_split_tabs(raw)
+        if cols.len() != 3 { return .None }
+        let cap: u64 = try {
+            std.num.parse_u64(cols[1].trim())?
+        } catch {
+            std.Malformed { .. } => return .None,
+            std.Overflow {} => return .None,
+        }
+        if ExportSize.from_size_cap(cap) is .None { return .None }
+        let raw_folder = cols[2].trim()
+        let folder = if raw_folder.len() == 0 { "" } else {
+            if raw_folder.contains("\n") || raw_folder.contains("\r") { return .None }
+            match capture_validate_folder(raw_folder) {
+                .Some(clean) => clean
+                .None => return .None
+            }
+        }
+        return .Some(RecEditorEvent.ExportPref { size_cap: cap, folder })
+    }
     if !raw.starts_with("send\t") { return .None }
     let cols = rec_send_split_tabs(raw)
     if cols.len() < 4 || cols.len() > 5 { return .None }
@@ -347,6 +371,28 @@ priv fn rec_send_poll_http(mut app: LiveRuntime, open: bool)
     }
 }
 
+/// Applies a remembered `pref\t<size_cap>\t<folder>` export event to capture settings.
+priv fn rec_send_apply_export_pref(mut app: LiveRuntime, size_cap: u64, folder: str) -> bool
+    needs { hex_host.StatusHost }
+{
+    let .Some(size) = ExportSize.from_size_cap(size_cap) else { return false }
+    let raw = folder.trim()
+    let clean = if raw.len() == 0 { "" } else {
+        if raw.contains("\n") || raw.contains("\r") { return false }
+        match capture_validate_folder(raw) {
+            .Some(c) => c
+            .None => return false
+        }
+    }
+    app.capture.settings.export_size = size
+    app.capture.settings.export_folder = clean
+    app.capture.settings_dirty = true
+    cap_sync_rec_editor_export_defaults(app.capture.settings)
+    sync_captures_panel_mem(mut app)
+    app.history.dirty = true
+    true
+}
+
 /// Polls native Recording Editor Send-to events and advances in-flight OpenCode HTTP jobs.
 priv fn step_live_rec_editor(mut app: LiveRuntime)
     needs { hex_host.StatusHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs }
@@ -371,6 +417,9 @@ priv fn step_live_rec_editor(mut app: LiveRuntime)
             .Some(RecEditorEvent.Refresh) => rec_send_start_refresh(mut app.rec_send)
             .Some(RecEditorEvent.Send { session_id, duration_ms, video_path, sheet_path }) => {
                 rec_send_start_delivery(mut app, session_id, duration_ms, video_path, sheet_path)
+            }
+            .Some(RecEditorEvent.ExportPref { size_cap, folder }) => {
+                let _ = rec_send_apply_export_pref(mut app, size_cap, folder)
             }
             .None => {}
         }

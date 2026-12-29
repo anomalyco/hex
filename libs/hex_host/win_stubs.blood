@@ -130,6 +130,10 @@ pub fn win_rec_editor_set_sessions(_state: u64, _sessions_tsv: [u8]) {}
 pub fn win_rec_editor_set_send_status(_kind: u64, _msg: [u8]) {}
 
 @target(os: "windows")
+@export("hex_mac_rec_editor_set_export_defaults")
+pub fn win_rec_editor_set_export_defaults(_size_cap: u64, _folder: [u8]) -> u64 { 0 }
+
+@target(os: "windows")
 @export("hex_mac_pin_poll")
 pub fn win_pin_poll(mut out_action: [u64], mut _out_path: [u8]) -> u64 {
     if !out_action.is_empty() { out_action[0] = 0 }

@@ -17,13 +17,16 @@ priv fn is_blood_editable_image_path(path: str) -> bool {
     low.ends_with(".png") || low.ends_with(".jpg") || low.ends_with(".jpeg")
 }
 
-priv fn open_capture_or_editor(path: str) -> bool needs { hex_host.StatusHost, hex_host.PasteHost } {
+priv fn open_capture_or_editor(settings: CaptureSettings, path: str) -> bool needs { hex_host.StatusHost, hex_host.PasteHost } {
     if path.contains(".hexannotation/") && path.ends_with("/contact-sheet.png") {
         let _ = host_reveal_path(path, true)
         return false
     }
     if is_editable_image_path(path) && host_shot_editor_open(path) { return true }
-    if is_editable_video_path(path) && host_rec_editor_open(path) { return true }
+    if is_editable_video_path(path) {
+        cap_sync_rec_editor_export_defaults(settings)
+        if host_rec_editor_open(path) { return true }
+    }
     let _ = host_reveal_path(path, true)
     false
 }
@@ -41,7 +44,7 @@ priv fn open_live_capture_or_editor(mut app: LiveRuntime, path: str)
         qa_mark_thumb_editor_open(mut app.capture, path)
         return
     }
-    if open_capture_or_editor(path) { qa_mark_thumb_editor_open(mut app.capture, path) }
+    if open_capture_or_editor(app.capture.settings, path) { qa_mark_thumb_editor_open(mut app.capture, path) }
 }
 
 /// Queues a Blood Shot Editor open for `step_blood_shot_editor` so `step_live_capture`
@@ -54,7 +57,7 @@ priv fn queue_or_open_capture(mut app: LiveRuntime, path: str)
         app.capture.pending_editor_path = path.clone()
         return
     }
-    if open_capture_or_editor(path) { qa_mark_thumb_editor_open(mut app.capture, path) }
+    if open_capture_or_editor(app.capture.settings, path) { qa_mark_thumb_editor_open(mut app.capture, path) }
 }
 
 priv const PIN_ACTION_EDIT: u64 = 1

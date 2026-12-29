@@ -350,6 +350,7 @@ void hex_mac_rec_editor_close(void);
 uint64_t hex_mac_rec_editor_poll(uint8_t *out, uint64_t cap);
 void hex_mac_rec_editor_set_sessions(uint64_t state, const uint8_t *sessions_tsv, uint64_t len);
 void hex_mac_rec_editor_set_send_status(uint64_t kind, const uint8_t *msg, uint64_t len);
+uint64_t hex_mac_rec_editor_set_export_defaults(uint64_t size_cap, const uint8_t *folder, uint64_t len);
 uint64_t hex_mac_cam_pip_set(uint64_t visible, uint64_t frame_shape, double anchor_x, double anchor_y, double size_pt);
 uint64_t hex_mac_cam_pip_list_tsv(uint8_t *out, uint64_t cap);
 uint64_t hex_mac_cam_pip_set_device_uid(const uint8_t *uid, uint64_t len);

@@ -658,8 +658,10 @@ priv fn capture_apply_live_setting(mut app: LiveRuntime, key: str, canon: str) -
         app.capture.settings.copy_only = b
     } else if db == "capture_export_size" {
         app.capture.settings.export_size = ExportSize.from_slug(canon)
+        cap_sync_rec_editor_export_defaults(app.capture.settings)
     } else if db == "capture_export_folder" {
         app.capture.settings.export_folder = cap_parse_export_folder(canon)
+        cap_sync_rec_editor_export_defaults(app.capture.settings)
     }
     sync_captures_panel_mem(mut app)
     app.history.dirty = true

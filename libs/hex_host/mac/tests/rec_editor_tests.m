@@ -240,6 +240,104 @@ static void test_delivery_auto_close_state(void) {
     }
 }
 
+static void test_export_defaults_and_helpers(void) {
+    @autoreleasepool {
+        assert(hex_mac_rec_editor_set_export_defaults(0, NULL, 0) == 1);
+        assert(re_export_default_size_cap() == 0 && [re_export_default_folder() isEqualToString:@""]);
+
+        ReState st;
+        memset(&st, 0, sizeof(st));
+        st.width = 1920; st.height = 1080; re_populate_resolutions(&st);
+        assert(st.resCount == 4);
+        assert(re_pick_default_res_idx(&st, 1080) == 1);
+        assert(re_pick_default_res_idx(&st, 720) == 2);
+        assert(re_pick_default_res_idx(&st, 0) == 0);
+        assert(re_pick_default_res_idx(&st, 999) == 0);
+        memset(&st, 0, sizeof(st));
+        st.width = 1000; st.height = 500; re_populate_resolutions(&st);
+        assert(st.resCount == 3);
+        assert(re_pick_default_res_idx(&st, 1080) == 0);
+        assert(re_pick_default_res_idx(&st, 720) == 1);
+        memset(&st, 0, sizeof(st));
+        st.width = 640; st.height = 360; re_populate_resolutions(&st);
+        assert(st.resCount == 2);
+        assert(re_pick_default_res_idx(&st, 720) == 0);
+
+        assert(re_pref_size_cap(1080) == 1080 && re_pref_size_cap(720) == 720);
+        assert(re_pref_size_cap(480) == 0 && re_pref_size_cap(0) == 0 && re_pref_size_cap(999) == 0);
+
+        assert(hex_mac_rec_editor_set_export_defaults(999, (const uint8_t *)"/tmp/x", 6) == 0);
+        assert(hex_mac_rec_editor_set_export_defaults(1080, NULL, 4) == 0);
+        assert(hex_mac_rec_editor_set_export_defaults(1080, (const uint8_t *)"/tmp/a\0b", 8) == 0);
+        assert(hex_mac_rec_editor_set_export_defaults(1080, (const uint8_t *)"/tmp/out", RE_PATH_MAX) == 0);
+        const uint8_t bad[] = { 0xff, 0xfe };
+        assert(hex_mac_rec_editor_set_export_defaults(1080, bad, 2) == 0);
+        assert(re_export_default_size_cap() == 0 && [re_export_default_folder() isEqualToString:@""]);
+
+        assert(hex_mac_rec_editor_set_export_defaults(1080, (const uint8_t *)"/tmp/out", 8) == 1);
+        assert(re_export_default_size_cap() == 1080 && [re_export_default_folder() isEqualToString:@"/tmp/out"]);
+        assert(hex_mac_rec_editor_set_export_defaults(720, (const uint8_t *)"", 0) == 1);
+        assert(re_export_default_size_cap() == 720 && [re_export_default_folder() isEqualToString:@""]);
+
+        // New views pick up the configured resolution and the poster layer applies/clears cleanly.
+        assert(hex_mac_rec_editor_set_export_defaults(720, (const uint8_t *)"/tmp/out", 8) == 1);
+        HexRecEditorView *v = [[HexRecEditorView alloc] initWithFrame:NSMakeRect(0, 0, 1024, 679)];
+        assert(v->_st.resCount >= 2 && v->_st.resLongEdges[1] == 720 && v->_st.expResIdx == 1);
+        CGImageRef img = re_make_synthetic_frame(0, 64, 36, NULL);
+        assert(img != NULL);
+        [v applyPosterLayerCGImage:img];
+        assert(!v.posterLayer.hidden && v.posterLayer.contents != nil && v->_posterLayerImg == img);
+        [v clearPosterLayer];
+        assert(v.posterLayer.hidden && v.posterLayer.contents == nil && v->_posterLayerImg == NULL);
+        [v applyPosterLayerCGImage:img];
+        [v teardownMedia];
+        assert(v.posterLayer.hidden && v.posterLayer.contents == nil && v->_posterLayerImg == NULL);
+        CGImageRelease(img);
+        assert(hex_mac_rec_editor_set_export_defaults(0, NULL, 0) == 1);
+    }
+}
+
+static void test_export_pref_queue_and_resolve_dir(void) {
+    @autoreleasepool {
+        uint8_t buf[512];
+        re_send_queue_clear();
+        assert(!re_send_queue_export_pref(1080, @"/tmp/a\tb"));
+        assert(!re_send_queue_export_pref(1080, @"/tmp/a\nb"));
+        assert(re_send_queue_export_pref(1080, @"/tmp/hex-export"));
+        uint64_t n = hex_mac_rec_editor_poll(buf, sizeof(buf));
+        NSString *ev = [[NSString alloc] initWithBytes:buf length:(NSUInteger)n encoding:NSUTF8StringEncoding];
+        assert([ev isEqualToString:@"pref\t1080\t/tmp/hex-export"]);
+
+        re_send_queue_refresh();
+        assert(re_send_queue_delivery(@"ses_9", 10, @"/tmp/a.mp4", @""));
+        assert(re_send_queue_export_pref(720, @""));
+        uint64_t n1 = hex_mac_rec_editor_poll(buf, sizeof(buf));
+        NSString *e1 = [[NSString alloc] initWithBytes:buf length:(NSUInteger)n1 encoding:NSUTF8StringEncoding];
+        assert([e1 isEqualToString:@"send\tses_9\t10\t/tmp/a.mp4\t"]);
+        uint64_t n2 = hex_mac_rec_editor_poll(buf, sizeof(buf));
+        NSString *e2 = [[NSString alloc] initWithBytes:buf length:(NSUInteger)n2 encoding:NSUTF8StringEncoding];
+        assert([e2 isEqualToString:@"pref\t720\t"]);
+        uint64_t n3 = hex_mac_rec_editor_poll(buf, sizeof(buf));
+        NSString *e3 = [[NSString alloc] initWithBytes:buf length:(NSUInteger)n3 encoding:NSUTF8StringEncoding];
+        assert([e3 isEqualToString:@"refresh"]);
+        assert(hex_mac_rec_editor_poll(buf, sizeof(buf)) == 0);
+
+        NSString *tmp = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"hex-re-dir-%@", NSUUID.UUID.UUIDString]];
+        assert([[NSFileManager defaultManager] createDirectoryAtPath:tmp withIntermediateDirectories:YES attributes:nil error:nil]);
+        NSString *file = [tmp stringByAppendingPathComponent:@"clip.mp4"];
+        assert([re_resolve_export_dir(tmp, file) isEqualToString:tmp]);
+        assert([re_resolve_export_dir([NSString stringWithFormat:@"  %@  ", tmp], file) isEqualToString:tmp]);
+        assert([re_resolve_export_dir(@"/no/such/export/dir-xyz", file) isEqualToString:tmp]);
+        assert([re_resolve_export_dir(tmp, @"") isEqualToString:tmp]);
+        assert([re_resolve_export_dir(@"", file) isEqualToString:tmp]);
+        assert([re_resolve_export_dir(@"", @"") isEqualToString:@""]);
+        assert([[NSFileManager defaultManager] createFileAtPath:file contents:[NSData data] attributes:nil]);
+        NSString *nested = [tmp stringByAppendingPathComponent:@"nested/out.mp4"];
+        assert([re_resolve_export_dir(file, nested) isEqualToString:[nested stringByDeletingLastPathComponent]]);
+        [[NSFileManager defaultManager] removeItemAtPath:tmp error:nil];
+    }
+}
+
 int main(void) {
     @autoreleasepool {
         test_parse_and_filter_sessions();
@@ -248,6 +346,8 @@ int main(void) {
         test_event_queue_and_poll();
         test_contact_sheet_and_offscreen_view();
         test_delivery_auto_close_state();
+        test_export_defaults_and_helpers();
+        test_export_pref_queue_and_resolve_dir();
         printf("ok: rec_editor_tests\n");
     }
     return 0;

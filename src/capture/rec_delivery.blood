@@ -1,0 +1,125 @@
+/// Post-stop recording delivery pipeline (#4281): clipboard copy, Quick Access
+/// thumbnail push, optional Recording Editor open, and Processing HUD close ordering.
+/// Calls `host_*` wrappers only; `RecDeliveryIo` keeps delivery deterministic in tests.
+namespace hex
+
+priv struct RecDeliveryIo {
+    in_memory: bool = false
+    ready: bool = true
+    copy_ok: bool = true
+    push_ok: u64 = 1
+    editor_ok: bool = true
+    events: Vec<str> = []
+    hud_open_events: u64 = 0
+    hud_closes: u64 = 0
+}
+
+priv fn cap_rec_delivery_note(app: LiveRuntime, mut io: RecDeliveryIo, tag: str) {
+    if !io.in_memory { return }
+    if app.capture.rec_hud_shown_kind != 0 { io.hud_open_events += 1 }
+    io.events.push(tag.clone())
+}
+
+priv fn cap_rec_delivery_ready(path: str, io: RecDeliveryIo) -> bool needs { std.sys.Fs } {
+    if io.in_memory { return io.ready }
+    try {
+        let dst = std.sys.Fs.stat(path)?
+        dst.len > 0
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// Runs clipboard copy, Quick Access push, and optional editor open for a finished
+/// recording while the caller keeps the Processing HUD open. Returns `true` when the
+/// recording was delivered; reports an error and returns `false` when the file is missing.
+priv fn cap_rec_deliver_recording(
+    mut app: LiveRuntime,
+    done_path: str,
+    done_did: u64,
+    mut io: RecDeliveryIo,
+) -> bool needs { hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs } {
+    if !cap_rec_delivery_ready(done_path, io) {
+        cap_rec_delivery_note(app, mut io, "error")
+        cap_report_error(mut app, cap_rec_error_msg("Screen recording produced no file."), !io.in_memory)
+        return false
+    }
+    capture_mark_intro_seen_mem(mut app)
+    app.capture.disk_cache.invalidate()
+    app.history.captures.needs_refresh = true
+    if app.capture.settings.record_copy_file {
+        cap_rec_delivery_note(app, mut io, "copy")
+        let copied = if io.in_memory { io.copy_ok } else { host_pb_write_file(done_path) }
+        if !copied { app.capture.delivery_error_cue = true }
+    }
+    if app.capture.settings.record_quick_access {
+        cap_rec_delivery_note(app, mut io, "push")
+        let pushed = if io.in_memory {
+            io.push_ok
+        } else {
+            host_thumb_set_display(done_did)
+            let is_temp = cap_is_temp_recording_path(app.capture.base_dir, done_path)
+            host_thumb_push(done_path, cap_thumb_kind_code(.Recording, is_temp), app.capture.settings.stack_corner.code())
+        }
+        if pushed == 0 { app.capture.delivery_error_cue = true }
+    }
+    if app.capture.settings.record_open_editor && is_editable_video_path(done_path) {
+        cap_rec_delivery_note(app, mut io, "editor")
+        let opened = if io.in_memory {
+            io.editor_ok
+        } else {
+            cap_sync_rec_editor_export_defaults(app.capture.settings)
+            host_rec_editor_open(done_path)
+        }
+        if opened {
+            if io.in_memory {
+                let _ = qa_step_thumb_editor_mark(mut app.capture, done_path)
+            } else {
+                qa_mark_thumb_editor_open(mut app.capture, done_path)
+            }
+        }
+    }
+    true
+}
+
+priv fn cap_rec_hud_close_if_open_with_delivery(mut rt: LiveCaptureRuntime, mut io: RecDeliveryIo)
+    needs { hex_host.StatusHost }
+{
+    if rt.rec_hud_shown_kind != 0 {
+        if io.in_memory { io.hud_closes += 1 } else { host_rec_hud_close() }
+        rt.rec_hud_shown_kind = 0
+        rt.rec_hud_last_sec = 0
+        rt.rec_hud_last_flags = 0
+        rt.rec_hud_last_lvl_ms = 0
+    }
+}
+
+/// Finishes a stopped recording (`rst == 0` stopped, `rst == 5` failed): resets controls,
+/// runs delivery while the Processing HUD stays visible, then returns to `.Idle` and
+/// closes the HUD on every exit path.
+priv fn cap_finish_recording_stop_with(
+    mut app: LiveRuntime,
+    rst: u64,
+    mut io: RecDeliveryIo,
+) needs { hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs } {
+    let done_path = app.capture.active_rec_path.clone()
+    let done_did = app.capture.rec_hud_display_id
+    app.capture.active_rec_path = ""
+    app.capture.rec_hud_display_id = 0
+    cap_reset_rec_controls(mut app.capture)
+    app.capture.rec_hud_cancelled = false
+    app.menu.last_refresh_ns = 0
+    if rst == 0 && done_path.len() > 0 {
+        let _ = cap_rec_deliver_recording(mut app, done_path, done_did, mut io)
+    } else if rst == 5 {
+        cap_rec_delivery_note(app, mut io, "error")
+        cap_report_error(mut app, cap_rec_error_msg("Screen recording failed."), !io.in_memory)
+    }
+    app.capture.phase = .Idle
+    cap_rec_hud_close_if_open_with_delivery(mut app.capture, mut io)
+    cap_rec_delivery_note(app, mut io, "hud_close")
+}
+
+priv fn cap_finish_recording_stop(mut app: LiveRuntime, rst: u64)
+    needs { hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs } {
+    let io = RecDeliveryIo {}
+    cap_finish_recording_stop_with(mut app, rst, mut io)
+}

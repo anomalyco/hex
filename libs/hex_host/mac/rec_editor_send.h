@@ -134,6 +134,8 @@ static pthread_mutex_t g_re_send_lock = PTHREAD_MUTEX_INITIALIZER;
 static BOOL g_re_pend_refresh = NO;
 static char g_re_pend_send[RE_SEND_EVENT_MAX];
 static size_t g_re_pend_send_len = 0;
+static char g_re_pend_pref[RE_SEND_EVENT_MAX];
+static size_t g_re_pend_pref_len = 0;
 
 static inline void re_send_wake_ui(void) {
 #ifndef HEX_PARITY_SNAPSHOT
@@ -157,6 +159,8 @@ static inline void re_send_queue_clear(void) {
     g_re_pend_refresh = NO;
     g_re_pend_send_len = 0;
     g_re_pend_send[0] = '\0';
+    g_re_pend_pref_len = 0;
+    g_re_pend_pref[0] = '\0';
     pthread_mutex_unlock(&g_re_send_lock);
 }
 
@@ -183,6 +187,21 @@ static inline BOOL re_send_queue_delivery(NSString *sessionId, uint64_t duration
     return YES;
 }
 
+static inline BOOL re_send_queue_export_pref(uint64_t sizeCap, NSString *folder) {
+    NSString *dir = folder ?: @"";
+    if (re_send_has_delim(dir)) return NO;
+    NSString *line = [NSString stringWithFormat:@"pref\t%llu\t%@", (unsigned long long)sizeCap, dir];
+    NSData *d = [line dataUsingEncoding:NSUTF8StringEncoding];
+    if (!d || d.length == 0 || d.length >= RE_SEND_EVENT_MAX) return NO;
+    pthread_mutex_lock(&g_re_send_lock);
+    memcpy(g_re_pend_pref, d.bytes, d.length);
+    g_re_pend_pref[d.length] = '\0';
+    g_re_pend_pref_len = d.length;
+    pthread_mutex_unlock(&g_re_send_lock);
+    re_send_wake_ui();
+    return YES;
+}
+
 static inline uint64_t re_send_queue_poll(uint8_t *out, uint64_t cap) {
     if (!out || cap == 0) return 0;
     uint64_t n = 0;
@@ -195,6 +214,14 @@ static inline uint64_t re_send_queue_poll(uint8_t *out, uint64_t cap) {
             n = (uint64_t)len;
         }
         g_re_pend_send[0] = '\0';
+    } else if (g_re_pend_pref_len > 0) {
+        size_t len = g_re_pend_pref_len;
+        g_re_pend_pref_len = 0;
+        if ((uint64_t)len <= cap) {
+            memcpy(out, g_re_pend_pref, len);
+            n = (uint64_t)len;
+        }
+        g_re_pend_pref[0] = '\0';
     } else if (g_re_pend_refresh) {
         static const char kRef[] = "refresh";
         const size_t len = sizeof(kRef) - 1;
