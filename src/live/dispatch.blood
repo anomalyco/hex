@@ -600,6 +600,7 @@ priv fn step_live_commands(mut app: LiveRuntime, event: Event, now_ns: u64, mut 
     let asr = app.models.active_handle
     let stream_asr = app.models.stream_handle()
     let saved_history = false
+    let armed_paste = false
     for cmd in cmds {
         onboarding_observe_live_command(mut app, cmd)
         match cmd {
@@ -702,6 +703,8 @@ priv fn step_live_commands(mut app: LiveRuntime, event: Event, now_ns: u64, mut 
                         app.hud.last_pasted_text = out_text.clone()
                         app.hud.last_pasted_app = app_bundle.clone()
                         app.hud.last_pasted_ns = now_ns
+                        app.hud.last_pasted_entry_id = 0
+                        armed_paste = true
                     }
                     let sub_ns = if rel_ns > 0 { rel_ns } else { now_ns }
                     let wait = app.paste_gate.wait_ns(now_ns)
@@ -724,6 +727,7 @@ priv fn step_live_commands(mut app: LiveRuntime, event: Event, now_ns: u64, mut 
                 } else {
                     try {
                         let row_id = history_record(mut db, HistoryInsert { created_ms: host_epoch_ms(), raw_text: app.hud.last_raw_asr.clone(), final_text: final_text.clone(), app_bundle: app_bundle.clone(), model_name: app.settings.model_label.clone(), duration_ms: duration_ms.to_i64(), asr_ms: app.hud.last_asr_ms, cleanup_ms: app.hud.last_cleanup_ms })?
+                        if armed_paste && row_id > 0 { app.hud.last_pasted_entry_id = row_id }
                         if app.settings.save_audio_enabled && app.settings.recordings_dir.len() > 0 && app.audio.captured_16k.len() > 0 {
                             let archive = if app.audio.take.phase is .Recording && app.audio.take.pcm.len() > 0 {
                                 archive_dictation_wav_async(app.settings.recordings_dir, row_id, app.audio.take.pcm.view_of(), 48_000)

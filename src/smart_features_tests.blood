@@ -117,6 +117,23 @@ test "correction watch detects clean 1-2 word user edits and ignores unrelated r
     assert miss is .None
 }
 
+test "correction watch ignores plain sentence-case edits and keeps distinctive casing" {
+    let existing: Vec<Replacement> = []
+    let ex = existing.view_of()
+    // Plain sentence-case, title-case, and lowercasing edits are ignored.
+    assert detect_single_correction("Even better now", "even better now", ex) is .None
+    assert detect_single_correction("even better now", "Even better now", ex) is .None
+    assert detect_single_correction("The build passed", "the build passed", ex) is .None
+    assert detect_single_correction("call the API now", "call the api now", ex) is .None
+    assert detect_single_correction("say hello world now", "say Hello World now", ex) is .None
+    // Distinctive non-initial casing (CamelCase / acronyms) and spelling fixes are kept.
+    assert detect_single_correction("open dotscope please", "open DotScope please", ex) is .Some(("dotscope", "DotScope"))
+    assert detect_single_correction("open opencode please", "open OpenCode please", ex) is .Some(("opencode", "OpenCode"))
+    assert detect_single_correction("call the api now", "call the API now", ex) is .Some(("api", "API"))
+    assert detect_single_correction("runs on macos today", "runs on macOS today", ex) is .Some(("macos", "macOS"))
+    assert detect_single_correction("testing blood hacks today", "testing Blood Hex today", ex) is .Some(("blood hacks", "Blood Hex"))
+}
+
 test "per-app modes adapt Casual chat punctuation while preserving Code and Prose" {
     assert detect_app_mode("anomaly.opencode-rune") is .Code
     assert detect_app_mode("com.apple.MobileSMS") is .Casual

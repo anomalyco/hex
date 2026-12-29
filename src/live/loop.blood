@@ -312,9 +312,10 @@ priv fn live_step_post_paste_with(mut app: LiveRuntime, mut corr_watch: Correcti
     // Learn from user corrections: ~4.5 s after paste, check off-thread AX text for a single-word fix.
     if app.hud.last_pasted_ns > 0 {
         if app.settings.ax_continuation_enabled {
-            corr_watch.arm(0, app.hud.last_pasted_text, app.hud.last_pasted_app, app.hud.last_pasted_ns)
+            corr_watch.arm(app.hud.last_pasted_entry_id, app.hud.last_pasted_text, app.hud.last_pasted_app, app.hud.last_pasted_ns)
         }
         app.hud.last_pasted_ns = 0
+        app.hud.last_pasted_entry_id = 0
         app.hud.last_pasted_text = ""
         app.hud.last_pasted_app = ""
     }
