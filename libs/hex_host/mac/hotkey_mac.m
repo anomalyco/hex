@@ -727,6 +727,7 @@ static uint64_t post_tagged_key(CGKeyCode key, CGEventFlags flags, CGEventTapLoc
     if (!AXIsProcessTrusted()) return 0;
     CGEventSourceRef src = CGEventSourceCreate(kCGEventSourceStatePrivate);
     if (!src) return 0;
+    CGEventSourceSetLocalEventsSuppressionInterval(src, 0.0);
     CGEventRef down = CGEventCreateKeyboardEvent(src, key, true);
     CGEventRef up   = CGEventCreateKeyboardEvent(src, key, false);
     bool ok = (down && up);
@@ -752,7 +753,7 @@ uint64_t hex_mac_hotkey_post_chord_breaker(uint64_t mod_bits) {
 extern CGKeyCode hex_mac_undo_keycode(void);
 
 uint64_t hex_mac_send_undo(void) {
-    return post_tagged_key(hex_mac_undo_keycode(), kCGEventFlagMaskCommand, kCGHIDEventTap);
+    return post_tagged_key(hex_mac_undo_keycode(), kCGEventFlagMaskCommand, kCGSessionEventTap);
 }
 
 uint64_t hex_mac_hotkey_poll(uint64_t handle, uint64_t *out_words, uint64_t word_cap) {
