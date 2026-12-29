@@ -13,6 +13,10 @@ priv const OCR_STATUS_CAPTURE_FAILED: u64 = 3
 priv const OCR_STATUS_VISION_FAILED: u64 = 4
 priv const OCR_STATUS_TRUNCATED: u64 = 5
 priv const OCR_STATUS_COPY_FAILED: u64 = 6
+priv const OCR_STATUS_PENDING: u64 = 7
+priv const OCR_STATUS_TIMED_OUT: u64 = 8
+priv const OCR_STATUS_CANCELLED: u64 = 9
+priv const OCR_STATUS_CLIPBOARD_CONFLICT: u64 = 10
 
 priv const CAPSULE_FLAG_PAUSED: u64 = 1
 priv const CAPSULE_FLAG_MIC_MUTED: u64 = 2
@@ -71,11 +75,15 @@ priv fn utf8_char_count(s: str) -> u64 {
     n
 }
 
-/// User-facing status text for an OCR selection outcome.
+/// User-facing status text for an OCR selection outcome (aligned with Hex #4315; keeps
+/// platform-specific Screen Recording guidance for `OCR_STATUS_DENIED` in `status_note`).
 priv fn ocr_status_message(status: u64, char_count: u64) -> str {
-    if status == OCR_STATUS_OK && char_count > 0 { return "Copied OCR text (${char_count} chars)" }
-    if status == OCR_STATUS_TRUNCATED && char_count > 0 { return "Copied OCR text (${char_count} chars, truncated)" }
-    if status == OCR_STATUS_COPY_FAILED { return "Could not copy OCR text to clipboard." }
+    if (status == OCR_STATUS_OK || status == OCR_STATUS_TRUNCATED) && char_count > 0 {
+        return ocr_notice_text(.Copied, "")
+    }
+    if status == OCR_STATUS_COPY_FAILED || status == OCR_STATUS_CLIPBOARD_CONFLICT {
+        return ocr_notice_text(.NotCopied, "")
+    }
     if status == OCR_STATUS_DENIED {
         if std.os.macos() {
             return "Screen Recording permission required for OCR. Grant access in System Settings → Privacy & Security → Screen Recording."
@@ -85,7 +93,9 @@ priv fn ocr_status_message(status: u64, char_count: u64) -> str {
         }
         return "Screen capture permission is required for OCR."
     }
-    if status == OCR_STATUS_CAPTURE_FAILED { return "Could not capture screen area for OCR." }
-    if status == OCR_STATUS_VISION_FAILED { return "Text recognition failed for selection." }
-    "No text found in selection."
+    if status == OCR_STATUS_CAPTURE_FAILED || status == OCR_STATUS_VISION_FAILED || status == OCR_STATUS_TIMED_OUT {
+        return ocr_notice_text(.ReadFailed, "")
+    }
+    if status == OCR_STATUS_CANCELLED { return "" }
+    ocr_notice_text(.NoText, "")
 }

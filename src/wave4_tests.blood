@@ -47,9 +47,10 @@ test "stranded HUD hide guard ignores active HUDs and hides stalled hidden HUDs 
 
 test "OCR status guidance distinguishes copied, denied permission, failure, and empty selection" {
     assert utf8_char_count("café 日本") == 7u64
-    assert ocr_status_message(OCR_STATUS_OK, 42) == "Copied OCR text (42 chars)"
-    assert ocr_status_message(OCR_STATUS_TRUNCATED, 12) == "Copied OCR text (12 chars, truncated)"
-    assert ocr_status_message(OCR_STATUS_COPY_FAILED, 0).contains("clipboard")
+    assert ocr_status_message(OCR_STATUS_OK, 42) == "Text copied"
+    assert ocr_status_message(OCR_STATUS_TRUNCATED, 12) == "Text copied"
+    assert ocr_status_message(OCR_STATUS_COPY_FAILED, 0) == "Text not copied. Use Copy Text (OCR) in the menu bar."
+    assert ocr_status_message(OCR_STATUS_CLIPBOARD_CONFLICT, 0) == "Text not copied. Use Copy Text (OCR) in the menu bar."
     let denied = ocr_status_message(OCR_STATUS_DENIED, 0)
     if std.os.macos() {
         assert denied.contains("System Settings")
@@ -58,10 +59,12 @@ test "OCR status guidance distinguishes copied, denied permission, failure, and 
     } else {
         assert denied.contains("Screen capture permission")
     }
-    assert ocr_status_message(OCR_STATUS_CAPTURE_FAILED, 0).contains("Could not capture")
-    assert ocr_status_message(OCR_STATUS_VISION_FAILED, 0).contains("recognition failed")
-    assert ocr_status_message(OCR_STATUS_NO_TEXT, 0) == "No text found in selection."
-    assert ocr_status_message(OCR_STATUS_OK, 0) == "No text found in selection."
+    assert ocr_status_message(OCR_STATUS_CAPTURE_FAILED, 0) == "Couldn't read text. Try again."
+    assert ocr_status_message(OCR_STATUS_VISION_FAILED, 0) == "Couldn't read text. Try again."
+    assert ocr_status_message(OCR_STATUS_TIMED_OUT, 0) == "Couldn't read text. Try again."
+    assert ocr_status_message(OCR_STATUS_CANCELLED, 0) == ""
+    assert ocr_status_message(OCR_STATUS_NO_TEXT, 0) == "No text found"
+    assert ocr_status_message(OCR_STATUS_OK, 0) == "No text found"
 }
 
 test "router context keeps distinct app_name, bundle_id, and window_title from annotation target" {

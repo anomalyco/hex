@@ -687,6 +687,7 @@ priv struct LiveCaptureRuntime {
     rec_hud_cancelled: bool = false
     pending_shot: Option<CaptureShotTarget> = .None
     countdown_shown_sec: u64 = 0
+    ocr: LiveOcrState = LiveOcrState {}
     last_now_ms: u64 = 0
     disk_cache: CapturesDiskCache = CapturesDiskCache {}
     use_blood_shot_editor: bool = false

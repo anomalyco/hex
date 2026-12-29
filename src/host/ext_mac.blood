@@ -500,6 +500,37 @@ priv fn host_screen_ocr_area(display_or_wid: u64, x: f64, y: f64, w: f64, h: f64
     }
 }
 
+/// Starts an async screen OCR job on macOS; returns a nonzero `job_id`, or `0` when busy/unsupported.
+priv fn host_screen_ocr_start(display_or_wid: u64, x: f64, y: f64, w: f64, h: f64) -> u64 needs { hex_host.PasteHost } {
+    hex_host.PasteHost.screen_ocr_start(display_or_wid, x, y, w, h)
+}
+
+/// Polls an async screen OCR job; returns `(status, text)`. `OCR_STATUS_PENDING` (7) means still running.
+priv fn host_screen_ocr_poll(job_id: u64) -> (u64, str) needs { hex_host.PasteHost } {
+    provide { Arena } {
+        let buf: [u8] = std.slice.new<u8>(65536, 0u8)
+        let st: [u64] = std.slice.new<u64>(1, OCR_STATUS_CANCELLED)
+        let raw_n = hex_host.PasteHost.screen_ocr_poll(job_id, mut buf, mut st)
+        let n = if raw_n > buf.len() { buf.len() } else { raw_n }
+        if n == 0 { return (st[0], "") }
+        let txt = hex_host.slice_to_str_exact(buf, n) ?? ""
+        (if txt.len() > 0 { st[0] } else { OCR_STATUS_NO_TEXT }, txt)
+    }
+}
+
+priv fn host_screen_ocr_cancel(job_id: u64) needs { hex_host.PasteHost } {
+    let _ = hex_host.PasteHost.screen_ocr_cancel(job_id)
+}
+
+/// Requests lock-aware one-shot Vision OCR prewarm; returns `true` once started/finished, `false` when deferred.
+priv fn host_screen_ocr_prewarm() -> bool needs { hex_host.PasteHost } {
+    hex_host.PasteHost.screen_ocr_prewarm() != 0
+}
+
+priv fn host_screen_ocr_is_cold() -> bool needs { hex_host.PasteHost } {
+    hex_host.PasteHost.screen_ocr_is_cold() != 0
+}
+
 @derive(Copy)
 priv struct HostPickerOptions {
     rec_mic: bool

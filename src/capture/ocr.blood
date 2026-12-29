@@ -1,0 +1,452 @@
+/// Async screenshot OCR coordinator, concise floating toast copy, pasteboard `changeCount`
+/// conflict guard with 30 s retry recovery, and lock-aware prewarm (Hex #4315, #4781).
+/// Calls `host_*` wrappers only; zero direct `hex_host.*` calls.
+namespace hex
+
+priv const OCR_WARM_TIMEOUT_MS: u64 = 10_000
+priv const OCR_COLD_TIMEOUT_MS: u64 = 45_000
+priv const OCR_PROGRESS_AFTER_MS: u64 = 500
+priv const OCR_PROGRESS_EVERY_MS: u64 = 2_000
+priv const OCR_RECOVERY_TTL_MS: u64 = 30_000
+priv const OCR_PREWARM_RETRY_MS: u64 = 2_000
+priv const OCR_MENU_LABEL: str = "Copy Text (OCR)"
+
+/// One-line OCR notices: the 5 concise notices from Hex #4315 plus `Preparing` from Hex #4781.
+/// Busy refusals and cancellations intentionally emit no toast.
+@derive(Copy, Eq)
+priv enum OcrNotice {
+    Preparing
+    Reading
+    Copied
+    NoText
+    ReadFailed
+    NotCopied
+}
+
+priv fn ocr_notice_duration_ms(n: OcrNotice) -> u64 {
+    match n {
+        OcrNotice.Preparing | OcrNotice.Reading | OcrNotice.Copied | OcrNotice.NoText => 2_000
+        OcrNotice.ReadFailed => 4_000
+        OcrNotice.NotCopied => 6_000
+    }
+}
+
+/// Maps an OCR notice onto the shared `host_annot_capsule_set_result` floating pill kinds:
+/// 1 = working (`AC_PROCESSING`), 4 = done (`AC_SENT`), 5 = warning/error (`AC_ERROR`).
+priv fn ocr_notice_capsule_kind(n: OcrNotice) -> u64 {
+    match n {
+        OcrNotice.Preparing | OcrNotice.Reading => 1u64
+        OcrNotice.Copied => 4u64
+        OcrNotice.NoText | OcrNotice.ReadFailed | OcrNotice.NotCopied => 5u64
+    }
+}
+
+priv fn ocr_notice_text(n: OcrNotice, shortcut: str) -> str {
+    match n {
+        OcrNotice.Preparing => "Preparing text recognition…"
+        OcrNotice.Reading => "Reading text…"
+        OcrNotice.Copied => "Text copied"
+        OcrNotice.NoText => "No text found"
+        OcrNotice.ReadFailed => "Couldn't read text. Try again."
+        OcrNotice.NotCopied => {
+            let keys = shortcut.trim()
+            if keys.len() > 0 {
+                "Text not copied. Press ${keys} to copy it."
+            } else {
+                "Text not copied. Use ${OCR_MENU_LABEL} in the menu bar."
+            }
+        }
+    }
+}
+
+/// Formats the active OCR shortcut for the clipboard-conflict recovery prompt (Hex #4315).
+priv fn ocr_hotkey_label_for(binding: Option<HotkeyBinding>, p: KeycapPlatform) -> str {
+    let .Some(b) = binding else { return "" }
+    let raw = b.short_keys_for(p)
+    if raw == "None" || raw.len() == 0 { return "" }
+    if p is .Mac { raw.replace(" ", "") } else { raw }
+}
+
+priv fn ocr_timeout_ms(cold: bool) -> u64 {
+    if cold { OCR_COLD_TIMEOUT_MS } else { OCR_WARM_TIMEOUT_MS }
+}
+
+priv struct LiveOcrState {
+    active_job_id: u64 = 0
+    baseline_cc: i64 = 0
+    cold: bool = false
+    started_ms: u64 = 0
+    deadline_ms: u64 = 0
+    next_progress_ms: u64 = 0
+    toast_shown: bool = false
+    toast_until_ms: u64 = 0
+    recovery_text: str = ""
+    recovery_until_ms: u64 = 0
+    prewarm_started: bool = false
+    prewarm_next_ms: u64 = 0
+    busy_cue_pending: bool = false
+}
+
+priv fn ocr_take_busy_cue(mut st: LiveOcrState) -> bool {
+    let had = st.busy_cue_pending
+    st.busy_cue_pending = false
+    had
+}
+
+priv fn LiveOcrState.clear_active(mut st: LiveOcrState) {
+    st.active_job_id = 0
+    st.baseline_cc = 0
+    st.cold = false
+    st.started_ms = 0
+    st.deadline_ms = 0
+    st.next_progress_ms = 0
+}
+
+priv fn LiveOcrState.clear_recovery(mut st: LiveOcrState) {
+    st.recovery_text = ""
+    st.recovery_until_ms = 0
+}
+
+priv fn ocr_needs_bg_poll(st: LiveOcrState) -> bool {
+    st.active_job_id != 0 || st.toast_until_ms != 0
+}
+
+/// Optional in-memory IO seam for deterministic unit tests (mirrors `CapturePicker`).
+priv struct OcrIo {
+    in_memory: bool = false
+    async_supported: bool = true
+    cold: bool = false
+    next_job_id: u64 = 1
+    poll_status: u64 = OCR_STATUS_PENDING
+    poll_text: str = ""
+    change_count: i64 = 1
+    clipboard_text: str = ""
+    copy_ok: bool = true
+    prewarm_ok: bool = true
+    prewarm_calls: u64 = 0
+    auth_requests: u64 = 0
+    cancels: Vec<u64> = []
+    toasts: Vec<(u64, str)> = []
+}
+
+priv fn ocr_io_change_count(io: OcrIo) -> i64 needs { hex_host.PasteHost } {
+    if io.in_memory { io.change_count } else { host_paste_change_count() }
+}
+
+priv fn ocr_io_copy_user(mut io: OcrIo, text: str) -> bool needs { hex_host.PasteHost } {
+    if !io.in_memory { return host_paste_copy_user(text) }
+    if !io.copy_ok { return false }
+    io.clipboard_text = text.clone()
+    io.change_count += 1
+    true
+}
+
+priv fn ocr_io_set_capsule(mut io: OcrIo, kind: u64, title: str) needs { hex_host.StatusHost } {
+    if io.in_memory {
+        io.toasts.push((kind, title.clone()))
+    } else {
+        host_annot_capsule_set_result(HostAnnotResult { kind, title: title.clone() })
+    }
+}
+
+priv fn ocr_io_cancel(mut io: OcrIo, job_id: u64) needs { hex_host.PasteHost } {
+    if io.in_memory {
+        io.cancels.push(job_id)
+    } else {
+        host_screen_ocr_cancel(job_id)
+    }
+}
+
+priv fn cap_ocr_show_notice_with(mut app: LiveRuntime, notice: OcrNotice, now_ms: u64, mut io: OcrIo)
+    needs { hex_host.StatusHost }
+{
+    if app.quit_requested || !(app.annot.phase is .Idle) { return }
+    if app.annot.result_open {
+        app.annot.result_open = false
+        app.annot.result_probe_tok = 0
+        app.annot.result_fetch_tok = 0
+    }
+    let keys = ocr_hotkey_label_for(app.capture.settings.text_hotkey, KeycapPlatform.current())
+    let title = ocr_notice_text(notice, keys)
+    app.capture.ocr.toast_shown = true
+    app.capture.ocr.toast_until_ms = now_ms + ocr_notice_duration_ms(notice)
+    ocr_io_set_capsule(mut io, ocr_notice_capsule_kind(notice), title)
+}
+
+priv fn cap_ocr_hide_toast_with(mut app: LiveRuntime, mut io: OcrIo) needs { hex_host.StatusHost } {
+    if !app.capture.ocr.toast_shown {
+        app.capture.ocr.toast_until_ms = 0
+        return
+    }
+    app.capture.ocr.toast_shown = false
+    app.capture.ocr.toast_until_ms = 0
+    if app.annot.phase is .Idle && !app.annot.result_open && app.capture.countdown_shown_sec == 0 {
+        ocr_io_set_capsule(mut io, 0u64, "")
+    }
+}
+
+priv fn cap_ocr_finish_with(
+    mut app: LiveRuntime,
+    ocr_st: u64,
+    text: str,
+    baseline_cc: i64,
+    now_ms: u64,
+    mut io: OcrIo,
+) needs { hex_host.PasteHost, hex_host.StatusHost } {
+    if ocr_st == OCR_STATUS_CANCELLED {
+        cap_ocr_hide_toast_with(mut app, mut io)
+        return
+    }
+    let keys = ocr_hotkey_label_for(app.capture.settings.text_hotkey, KeycapPlatform.current())
+    if (ocr_st == OCR_STATUS_OK || ocr_st == OCR_STATUS_TRUNCATED) && text.len() > 0 {
+        let cur_cc = ocr_io_change_count(io)
+        if cur_cc != baseline_cc {
+            app.capture.ocr.recovery_text = text.clone()
+            app.capture.ocr.recovery_until_ms = now_ms + OCR_RECOVERY_TTL_MS
+            let msg = ocr_notice_text(.NotCopied, keys)
+            app.capture.last_error = msg.clone()
+            app.history.status_note = msg
+            app.history.dirty = true
+            cap_ocr_show_notice_with(mut app, .NotCopied, now_ms, mut io)
+            return
+        }
+        if ocr_io_copy_user(mut io, text) {
+            app.capture.ocr.clear_recovery()
+            app.capture.last_error = ""
+            app.history.status_note = ocr_notice_text(.Copied, "")
+            app.history.dirty = true
+            cap_ocr_show_notice_with(mut app, .Copied, now_ms, mut io)
+        } else {
+            app.capture.ocr.recovery_text = text.clone()
+            app.capture.ocr.recovery_until_ms = now_ms + OCR_RECOVERY_TTL_MS
+            let msg = ocr_notice_text(.NotCopied, keys)
+            app.capture.last_error = msg.clone()
+            app.history.status_note = msg
+            app.history.dirty = true
+            cap_ocr_show_notice_with(mut app, .NotCopied, now_ms, mut io)
+        }
+        return
+    }
+
+    if ocr_st == OCR_STATUS_DENIED {
+        if io.in_memory { io.auth_requests += 1 }
+        else { let _ = host_screen_cap_request_auth() }
+        let msg = ocr_status_message(OCR_STATUS_DENIED, 0)
+        app.capture.last_error = msg.clone()
+        app.history.status_note = msg
+        app.history.dirty = true
+        cap_ocr_show_notice_with(mut app, .ReadFailed, now_ms, mut io)
+        return
+    }
+
+    if ocr_st == OCR_STATUS_CAPTURE_FAILED || ocr_st == OCR_STATUS_VISION_FAILED || ocr_st == OCR_STATUS_TIMED_OUT {
+        let msg = ocr_notice_text(.ReadFailed, "")
+        app.capture.last_error = msg.clone()
+        app.history.status_note = msg
+        app.history.dirty = true
+        cap_ocr_show_notice_with(mut app, .ReadFailed, now_ms, mut io)
+        return
+    }
+
+    let msg = ocr_notice_text(.NoText, "")
+    app.capture.last_error = ""
+    app.history.status_note = msg
+    app.history.dirty = true
+    cap_ocr_show_notice_with(mut app, .NoText, now_ms, mut io)
+}
+
+/// Starts an OCR request for a confirmed picker selection (async on macOS, synchronous fallback elsewhere).
+priv fn cap_ocr_begin(mut app: LiveRuntime, tid: u64, x: f64, y: f64, w: f64, h: f64, now_ms: u64) -> bool
+    needs { hex_host.PasteHost, hex_host.StatusHost }
+{
+    let io = OcrIo {}
+    cap_ocr_begin_with(mut app, tid, x, y, w, h, now_ms, mut io)
+}
+
+priv fn cap_ocr_begin_with(
+    mut app: LiveRuntime,
+    tid: u64,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    now_ms: u64,
+    mut io: OcrIo,
+) -> bool needs { hex_host.PasteHost, hex_host.StatusHost } {
+    app.capture.ocr.clear_recovery()
+    if !app.capture.settings.enabled || app.quit_requested { return false }
+    let async_on = if io.in_memory { io.async_supported } else { std.os.macos() }
+    let baseline_cc = ocr_io_change_count(io)
+    if !async_on {
+        if app.capture.ocr.active_job_id != 0 {
+            app.capture.ocr.busy_cue_pending = true
+            return false
+        }
+        let (st, text) = if io.in_memory {
+            (io.poll_status, io.poll_text.clone())
+        } else {
+            host_screen_ocr_area(tid, x, y, w, h)
+        }
+        cap_ocr_finish_with(mut app, st, text, baseline_cc, now_ms, mut io)
+        return true
+    }
+
+    if app.capture.ocr.active_job_id != 0 && io.in_memory {
+        app.capture.ocr.busy_cue_pending = true
+        return false
+    }
+    let cold = if io.in_memory { io.cold } else { host_screen_ocr_is_cold() }
+    let job_id = if io.in_memory {
+        let id = io.next_job_id
+        if id != 0 { io.next_job_id += 1 }
+        id
+    } else {
+        host_screen_ocr_start(tid, x, y, w, h)
+    }
+    if job_id == 0 {
+        // Busy refusal: no toast (Hex #4315); caller flushes the error cue if SFX are enabled.
+        app.capture.ocr.busy_cue_pending = true
+        return false
+    }
+    app.capture.ocr.active_job_id = job_id
+    app.capture.ocr.baseline_cc = baseline_cc
+    app.capture.ocr.cold = cold
+    app.capture.ocr.started_ms = now_ms
+    app.capture.ocr.deadline_ms = now_ms + ocr_timeout_ms(cold)
+    app.capture.ocr.next_progress_ms = now_ms + OCR_PROGRESS_AFTER_MS
+    true
+}
+
+/// Retries copying OCR text preserved after a clipboard conflict or write failure (30 s TTL).
+/// Returns `true` when a pending recovery entry handled the trigger (so the picker stays closed).
+priv fn cap_ocr_try_recover(mut app: LiveRuntime, now_ms: u64) -> bool
+    needs { hex_host.PasteHost, hex_host.StatusHost }
+{
+    let io = OcrIo {}
+    cap_ocr_try_recover_with(mut app, now_ms, mut io)
+}
+
+priv fn cap_ocr_try_recover_with(mut app: LiveRuntime, now_ms: u64, mut io: OcrIo) -> bool
+    needs { hex_host.PasteHost, hex_host.StatusHost }
+{
+    if app.capture.ocr.recovery_text.len() == 0 { return false }
+    if now_ms >= app.capture.ocr.recovery_until_ms {
+        app.capture.ocr.clear_recovery()
+        return false
+    }
+    let text = app.capture.ocr.recovery_text.clone()
+    if ocr_io_copy_user(mut io, text) {
+        app.capture.ocr.clear_recovery()
+        app.capture.last_error = ""
+        app.history.status_note = ocr_notice_text(.Copied, "")
+        app.history.dirty = true
+        cap_ocr_show_notice_with(mut app, .Copied, now_ms, mut io)
+    } else {
+        let keys = ocr_hotkey_label_for(app.capture.settings.text_hotkey, KeycapPlatform.current())
+        let msg = ocr_notice_text(.NotCopied, keys)
+        app.capture.last_error = msg.clone()
+        app.history.status_note = msg
+        app.history.dirty = true
+        cap_ocr_show_notice_with(mut app, .NotCopied, now_ms, mut io)
+    }
+    true
+}
+
+/// Polls an in-flight async OCR job, emits progress notices, and expires OCR floating toasts.
+priv fn step_live_ocr(mut app: LiveRuntime, now_ms: u64)
+    needs { hex_host.PasteHost, hex_host.StatusHost }
+{
+    let io = OcrIo {}
+    step_live_ocr_with(mut app, now_ms, mut io)
+}
+
+priv fn step_live_ocr_with(mut app: LiveRuntime, now_ms: u64, mut io: OcrIo)
+    needs { hex_host.PasteHost, hex_host.StatusHost }
+{
+    if app.capture.ocr.recovery_text.len() > 0 && (now_ms >= app.capture.ocr.recovery_until_ms || !app.capture.settings.enabled) {
+        app.capture.ocr.clear_recovery()
+    }
+    let job_id = app.capture.ocr.active_job_id
+    if job_id != 0 {
+        if !app.capture.settings.enabled || app.quit_requested {
+            ocr_io_cancel(mut io, job_id)
+            app.capture.ocr.clear_active()
+            cap_ocr_hide_toast_with(mut app, mut io)
+            return
+        }
+        let (st, text) = if io.in_memory {
+            (io.poll_status, io.poll_text.clone())
+        } else {
+            host_screen_ocr_poll(job_id)
+        }
+        if st != OCR_STATUS_PENDING {
+            let baseline_cc = app.capture.ocr.baseline_cc
+            app.capture.ocr.clear_active()
+            cap_ocr_finish_with(mut app, st, text, baseline_cc, now_ms, mut io)
+            return
+        }
+        if now_ms >= app.capture.ocr.deadline_ms {
+            let baseline_cc = app.capture.ocr.baseline_cc
+            ocr_io_cancel(mut io, job_id)
+            app.capture.ocr.clear_active()
+            cap_ocr_finish_with(mut app, OCR_STATUS_TIMED_OUT, "", baseline_cc, now_ms, mut io)
+            return
+        }
+        if now_ms >= app.capture.ocr.next_progress_ms {
+            let notice = if app.capture.ocr.cold { OcrNotice.Preparing } else { OcrNotice.Reading }
+            cap_ocr_show_notice_with(mut app, notice, now_ms, mut io)
+            app.capture.ocr.next_progress_ms = now_ms + OCR_PROGRESS_EVERY_MS
+        }
+        return
+    }
+
+    if app.capture.ocr.toast_shown {
+        if !(app.annot.phase is .Idle) || app.annot.result_open || app.capture.countdown_shown_sec != 0 {
+            app.capture.ocr.toast_shown = false
+            app.capture.ocr.toast_until_ms = 0
+        } else if app.capture.ocr.toast_until_ms != 0 && now_ms >= app.capture.ocr.toast_until_ms {
+            cap_ocr_hide_toast_with(mut app, mut io)
+        }
+    }
+}
+
+/// Triggers lock-aware one-shot Vision OCR prewarm in the live GUI app only (never in headless tests).
+priv fn cap_ocr_maybe_prewarm(mut app: LiveRuntime, now_ms: u64) needs { hex_host.PasteHost } {
+    let io = OcrIo {}
+    cap_ocr_maybe_prewarm_with(mut app, now_ms, mut io)
+}
+
+priv fn cap_ocr_maybe_prewarm_with(mut app: LiveRuntime, now_ms: u64, mut io: OcrIo) needs { hex_host.PasteHost } {
+    if app.capture.ocr.prewarm_started || app.quit_requested || !app.capture.settings.enabled { return }
+    if !io.in_memory && !std.os.macos() {
+        app.capture.ocr.prewarm_started = true
+        return
+    }
+    if now_ms < app.capture.ocr.prewarm_next_ms { return }
+    let started = if io.in_memory {
+        io.prewarm_calls += 1
+        io.prewarm_ok
+    } else {
+        host_screen_ocr_prewarm()
+    }
+    if started {
+        app.capture.ocr.prewarm_started = true
+        app.capture.ocr.prewarm_next_ms = 0
+    } else {
+        app.capture.ocr.prewarm_next_ms = now_ms + OCR_PREWARM_RETRY_MS
+    }
+}
+
+/// Cancels any active OCR job and clears transient OCR state on app shutdown.
+priv fn cap_ocr_close(mut rt: LiveCaptureRuntime) needs { hex_host.PasteHost, hex_host.StatusHost } {
+    if rt.ocr.active_job_id != 0 {
+        host_screen_ocr_cancel(rt.ocr.active_job_id)
+        rt.ocr.clear_active()
+    }
+    if rt.ocr.toast_shown {
+        rt.ocr.toast_shown = false
+        rt.ocr.toast_until_ms = 0
+        host_annot_capsule_set_result(HostAnnotResult { kind: 0u64 })
+    }
+    rt.ocr.clear_recovery()
+}

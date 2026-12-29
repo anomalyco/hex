@@ -1,0 +1,234 @@
+/// Unit tests for async screenshot OCR state, concise toast copy, cold/warm timeouts,
+/// pasteboard `changeCount` conflict guard + 30 s recovery, and lock-aware prewarm (Hex #4315, #4781).
+namespace hex
+
+test "OCR notices match concise copy, durations, capsule kinds, and shortcut formatting" {
+    assert ocr_notice_text(.Preparing, "") == "Preparing text recognition…"
+    assert ocr_notice_text(.Reading, "") == "Reading text…"
+    assert ocr_notice_text(.Copied, "") == "Text copied"
+    assert ocr_notice_text(.NoText, "") == "No text found"
+    assert ocr_notice_text(.ReadFailed, "") == "Couldn't read text. Try again."
+    assert ocr_notice_text(.NotCopied, "⌃⌥⌘3") == "Text not copied. Press ⌃⌥⌘3 to copy it."
+    assert ocr_notice_text(.NotCopied, "") == "Text not copied. Use Copy Text (OCR) in the menu bar."
+    assert ocr_notice_text(.NotCopied, "   ") == "Text not copied. Use Copy Text (OCR) in the menu bar."
+
+    assert ocr_notice_duration_ms(.Preparing) == 2_000
+    assert ocr_notice_duration_ms(.Reading) == 2_000
+    assert ocr_notice_duration_ms(.Copied) == 2_000
+    assert ocr_notice_duration_ms(.NoText) == 2_000
+    assert ocr_notice_duration_ms(.ReadFailed) == 4_000
+    assert ocr_notice_duration_ms(.NotCopied) == 6_000
+
+    assert ocr_notice_capsule_kind(.Preparing) == 1u64
+    assert ocr_notice_capsule_kind(.Reading) == 1u64
+    assert ocr_notice_capsule_kind(.Copied) == 4u64
+    assert ocr_notice_capsule_kind(.NoText) == 5u64
+    assert ocr_notice_capsule_kind(.ReadFailed) == 5u64
+    assert ocr_notice_capsule_kind(.NotCopied) == 5u64
+
+    assert ocr_timeout_ms(true) == 45_000
+    assert ocr_timeout_ms(false) == 10_000
+
+    let chord = HotkeyBinding { ctrl: .Left, opt: .Left, cmd: .Left, key_code: .Some(20u16) }
+    assert ocr_hotkey_label_for(.Some(chord), .Mac) == "⌃⌥⌘3"
+    assert ocr_hotkey_label_for(.Some(chord), .Linux) == "Ctrl+Alt+Super+3"
+    assert ocr_hotkey_label_for(.Some(chord), .Windows) == "Ctrl+Alt+Win+3"
+    assert ocr_hotkey_label_for(.None, .Mac) == ""
+    assert ocr_hotkey_label_for(.Some(HotkeyBinding {}), .Mac) == ""
+}
+
+test "OCR async cold and warm progress notices, timeouts, and fast completion" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-ocr-async-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        app.capture.settings.enabled = true
+
+        // 1. Fast warm completion (< 500 ms) skips progress toast and hides "Text copied" after 2 s.
+        let io = OcrIo { in_memory: true, cold: false, change_count: 10, clipboard_text: "old" }
+        assert cap_ocr_begin_with(mut app, 1, 0.0, 0.0, 100.0, 40.0, 1_000, mut io)
+        assert app.capture.ocr.active_job_id == 1 && app.capture.ocr.deadline_ms == 11_000
+        assert ocr_needs_bg_poll(app.capture.ocr)
+        step_live_ocr_with(mut app, 1_499, mut io)
+        assert io.toasts.len() == 0
+
+        io.poll_status = OCR_STATUS_OK
+        io.poll_text = "hello world"
+        step_live_ocr_with(mut app, 1_500, mut io)
+        assert app.capture.ocr.active_job_id == 0
+        assert io.clipboard_text == "hello world" && io.change_count == 11
+        assert app.history.status_note == "Text copied" && app.capture.last_error == ""
+        assert io.toasts.len() == 1 && io.toasts[0] == (4u64, "Text copied")
+        assert ocr_needs_bg_poll(app.capture.ocr)
+
+        step_live_ocr_with(mut app, 3_499, mut io)
+        assert io.toasts.len() == 1
+        step_live_ocr_with(mut app, 3_500, mut io)
+        assert io.toasts.len() == 2 && io.toasts[1] == (0u64, "")
+        assert !ocr_needs_bg_poll(app.capture.ocr)
+
+        // 2. Cold request uses 45 s timeout and shows "Preparing text recognition…" every 2 s.
+        let cold_io = OcrIo { in_memory: true, cold: true, change_count: 20, clipboard_text: "keep" }
+        assert cap_ocr_begin_with(mut app, 1, 0.0, 0.0, 100.0, 40.0, 10_000, mut cold_io)
+        assert app.capture.ocr.deadline_ms == 55_000
+        step_live_ocr_with(mut app, 10_499, mut cold_io)
+        assert cold_io.toasts.len() == 0
+        step_live_ocr_with(mut app, 10_500, mut cold_io)
+        assert cold_io.toasts.len() == 1 && cold_io.toasts[0] == (1u64, "Preparing text recognition…")
+        step_live_ocr_with(mut app, 12_499, mut cold_io)
+        assert cold_io.toasts.len() == 1
+        step_live_ocr_with(mut app, 12_500, mut cold_io)
+        assert cold_io.toasts.len() == 2 && cold_io.toasts[1] == (1u64, "Preparing text recognition…")
+        // Still running past 10 s warm timeout (at +25 s, typical cold ANE compile).
+        step_live_ocr_with(mut app, 35_000, mut cold_io)
+        assert app.capture.ocr.active_job_id == 1 && cold_io.cancels.len() == 0
+        // Times out at +45 s.
+        step_live_ocr_with(mut app, 55_000, mut cold_io)
+        assert app.capture.ocr.active_job_id == 0
+        assert cold_io.cancels.len() == 1 && cold_io.cancels[0] == 1
+        assert cold_io.clipboard_text == "keep"
+        let last_cold = cold_io.toasts[cold_io.toasts.len() - 1]
+        assert last_cold == (5u64, "Couldn't read text. Try again.")
+        assert app.capture.ocr.toast_until_ms == 59_000
+
+        // 3. Warm request shows "Reading text…" and times out at 10 s.
+        let warm_io = OcrIo { in_memory: true, cold: false, change_count: 30, clipboard_text: "keep" }
+        assert cap_ocr_begin_with(mut app, 1, 0.0, 0.0, 100.0, 40.0, 100_000, mut warm_io)
+        step_live_ocr_with(mut app, 100_500, mut warm_io)
+        assert warm_io.toasts.len() == 1 && warm_io.toasts[0] == (1u64, "Reading text…")
+        step_live_ocr_with(mut app, 109_999, mut warm_io)
+        assert app.capture.ocr.active_job_id == 1
+        step_live_ocr_with(mut app, 110_000, mut warm_io)
+        assert app.capture.ocr.active_job_id == 0
+        assert warm_io.cancels.len() == 1 && warm_io.cancels[0] == 1
+        assert warm_io.toasts[warm_io.toasts.len() - 1] == (5u64, "Couldn't read text. Try again.")
+    }
+}
+
+test "OCR clipboard changeCount conflict guard, recovery TTL, and write failure retry" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-ocr-clip-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        app.capture.settings.enabled = true
+
+        // Conflict with unbound hotkey uses menu bar copy and preserves newer clipboard.
+        let io = OcrIo { in_memory: true, change_count: 5, clipboard_text: "initial" }
+        assert cap_ocr_begin_with(mut app, 1, 0.0, 0.0, 80.0, 20.0, 1_000, mut io)
+        io.clipboard_text = "user copied newer"
+        io.change_count = 6
+        io.poll_status = OCR_STATUS_OK
+        io.poll_text = "recognized text"
+        step_live_ocr_with(mut app, 1_200, mut io)
+        assert io.clipboard_text == "user copied newer" && io.change_count == 6
+        assert io.toasts.len() == 1
+        assert io.toasts[0] == (5u64, "Text not copied. Use Copy Text (OCR) in the menu bar.")
+        assert app.capture.ocr.toast_until_ms == 7_200
+        assert app.capture.ocr.recovery_text == "recognized text"
+        assert app.capture.ocr.recovery_until_ms == 31_200
+
+        // Recovery write failure keeps text and shows bound hotkey prompt.
+        let chord = HotkeyBinding { ctrl: .Left, opt: .Left, cmd: .Left, key_code: .Some(20u16) }
+        app.capture.settings.text_hotkey = .Some(chord)
+        let want_keys = ocr_hotkey_label_for(.Some(chord), KeycapPlatform.current())
+        io.copy_ok = false
+        assert cap_ocr_try_recover_with(mut app, 2_000, mut io)
+        assert io.clipboard_text == "user copied newer"
+        assert app.capture.ocr.recovery_text == "recognized text"
+        assert io.toasts[1] == (5u64, "Text not copied. Press ${want_keys} to copy it.")
+
+        // Retry succeeds once clipboard write works.
+        io.copy_ok = true
+        assert cap_ocr_try_recover_with(mut app, 3_000, mut io)
+        assert io.clipboard_text == "recognized text" && io.change_count == 7
+        assert app.capture.ocr.recovery_text == ""
+        assert io.toasts[2] == (4u64, "Text copied")
+        assert !cap_ocr_try_recover_with(mut app, 3_100, mut io)
+
+        // Expired recovery entry (30 s TTL) is dropped and does not swallow the next trigger.
+        io.poll_status = OCR_STATUS_PENDING
+        io.copy_ok = false
+        assert cap_ocr_begin_with(mut app, 1, 0.0, 0.0, 80.0, 20.0, 10_000, mut io)
+        io.poll_status = OCR_STATUS_TRUNCATED
+        io.poll_text = "partial"
+        step_live_ocr_with(mut app, 10_100, mut io)
+        assert app.capture.ocr.recovery_text == "partial"
+        io.copy_ok = true
+        assert !cap_ocr_try_recover_with(mut app, 40_100, mut io)
+        assert app.capture.ocr.recovery_text == ""
+        assert io.clipboard_text == "recognized text"
+    }
+}
+
+test "OCR drops busy and cancelled toasts, handles denied/empty, and throttles deferred prewarm" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-ocr-busy-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        app.capture.settings.enabled = true
+
+        // Busy while active: no toast, sets busy cue once.
+        let io = OcrIo { in_memory: true }
+        assert cap_ocr_begin_with(mut app, 1, 0.0, 0.0, 50.0, 20.0, 1_000, mut io)
+        assert !cap_ocr_begin_with(mut app, 1, 0.0, 0.0, 50.0, 20.0, 1_100, mut io)
+        assert io.toasts.len() == 0
+        assert ocr_take_busy_cue(mut app.capture.ocr)
+        assert !ocr_take_busy_cue(mut app.capture.ocr)
+
+        // Disabling capture cancels silently (no toast; hides shown progress pill).
+        step_live_ocr_with(mut app, 1_500, mut io)
+        assert io.toasts.len() == 1 && io.toasts[0].0 == 1u64
+        app.capture.settings.enabled = false
+        step_live_ocr_with(mut app, 1_600, mut io)
+        assert app.capture.ocr.active_job_id == 0
+        assert io.cancels.len() == 1 && io.cancels[0] == 1
+        assert io.toasts.len() == 2 && io.toasts[1] == (0u64, "")
+
+        // Host returning job_id == 0 (busy) also emits no toast and sets busy cue.
+        app.capture.settings.enabled = true
+        let busy_io = OcrIo { in_memory: true, next_job_id: 0 }
+        assert !cap_ocr_begin_with(mut app, 1, 0.0, 0.0, 50.0, 20.0, 2_000, mut busy_io)
+        assert busy_io.toasts.len() == 0 && ocr_take_busy_cue(mut app.capture.ocr)
+
+        // Denied requests auth and shows concise ReadFailed toast while keeping guidance in status_note.
+        let sync_io = OcrIo { in_memory: true, async_supported: false, poll_status: OCR_STATUS_DENIED }
+        assert cap_ocr_begin_with(mut app, 1, 0.0, 0.0, 50.0, 20.0, 5_000, mut sync_io)
+        assert sync_io.auth_requests == 1
+        assert sync_io.toasts.len() == 1 && sync_io.toasts[0] == (5u64, "Couldn't read text. Try again.")
+        assert app.history.status_note == ocr_status_message(OCR_STATUS_DENIED, 0)
+
+        // Do not clobber an active countdown pill when an OCR toast expires.
+        app.capture.countdown_shown_sec = 3
+        step_live_ocr_with(mut app, 9_500, mut sync_io)
+        assert sync_io.toasts.len() == 1 && !app.capture.ocr.toast_shown
+        app.capture.countdown_shown_sec = 0
+
+        // Empty result shows "No text found" for 2 s.
+        sync_io.poll_status = OCR_STATUS_NO_TEXT
+        assert cap_ocr_begin_with(mut app, 1, 0.0, 0.0, 50.0, 20.0, 10_000, mut sync_io)
+        assert sync_io.toasts[1] == (5u64, "No text found")
+        assert app.capture.ocr.toast_until_ms == 12_000
+
+        // Lock-aware prewarm: skipped when disabled, retried every 2 s while deferred, stops once started.
+        let pw_io = OcrIo { in_memory: true, prewarm_ok: false }
+        app.capture.settings.enabled = false
+        cap_ocr_maybe_prewarm_with(mut app, 1_000, mut pw_io)
+        assert pw_io.prewarm_calls == 0 && !app.capture.ocr.prewarm_started
+        app.capture.settings.enabled = true
+        cap_ocr_maybe_prewarm_with(mut app, 1_000, mut pw_io)
+        assert pw_io.prewarm_calls == 1 && !app.capture.ocr.prewarm_started
+        cap_ocr_maybe_prewarm_with(mut app, 2_999, mut pw_io)
+        assert pw_io.prewarm_calls == 1
+        pw_io.prewarm_ok = true
+        cap_ocr_maybe_prewarm_with(mut app, 3_000, mut pw_io)
+        assert pw_io.prewarm_calls == 2 && app.capture.ocr.prewarm_started
+        cap_ocr_maybe_prewarm_with(mut app, 10_000, mut pw_io)
+        assert pw_io.prewarm_calls == 2
+    }
+}
