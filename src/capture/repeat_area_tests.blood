@@ -148,7 +148,7 @@ test "repeat area trigger captures remembered rect or falls back to barless Area
     }
 }
 
-test "repeat area trigger guards disabled, recording, RecSetup, and countdown phases" {
+test "repeat area trigger guards disabled, RecSetup, and countdown, and works during recording" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-cap-repeat-guard-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
@@ -161,11 +161,6 @@ test "repeat area trigger guards disabled, recording, RecSetup, and countdown ph
         assert !trigger_live_capture_repeat_area_with(mut app, 1_000, mut picker)
         assert app.capture.phase == .Idle && picker.opened.len() == 0
         app.capture.settings.enabled = true
-
-        app.capture.phase = .Recording
-        assert !trigger_live_capture_repeat_area_with(mut app, 1_100, mut picker)
-        assert app.capture.phase == .Recording && picker.opened.len() == 0
-        app.capture.phase = .Idle
 
         app.capture.phase = .RecSetup
         assert trigger_live_capture_repeat_area_with(mut app, 1_200, mut picker)
@@ -180,5 +175,25 @@ test "repeat area trigger guards disabled, recording, RecSetup, and countdown ph
         assert app.capture.pending_shot is .None
         assert picker.pill_hides == 1 && picker.closes == 0
         assert picker.opened.len() == 0
+
+        // During an active recording, repeat-area opens a barless still picker when no area is saved,
+        // toggles it closed on re-press, and shoots immediately when valid even with a timer set.
+        app.capture.phase = .Recording
+        app.capture.settings.timer_seconds = 5
+        assert trigger_live_capture_repeat_area_with(mut app, 1_400, mut picker)
+        assert app.capture.phase == .Recording && app.capture.still_picking
+        assert picker.opened.len() == 1 && picker.opened[0] == .Area && picker.opened_hide_toolbar[0]
+
+        assert trigger_live_capture_repeat_area_with(mut app, 1_500, mut picker)
+        assert app.capture.phase == .Recording && !app.capture.still_picking && picker.closes == 1
+
+        app.capture.last_area = .Some(LastCaptureArea {
+            display_id: 7,
+            x: 20.0, y: 30.0, w: 200.0, h: 100.0,
+            disp_x: 0.0, disp_y: 0.0, disp_w: 1440.0, disp_h: 900.0,
+        })
+        assert trigger_live_capture_repeat_area_with(mut app, 1_600, mut picker)
+        assert app.capture.phase == .Recording && !app.capture.still_picking
+        assert picker.opened.len() == 1 && picker.shots.len() == 1 && picker.shots[0].target_id == 7
     }
 }

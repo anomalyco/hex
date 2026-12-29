@@ -8,7 +8,9 @@ priv fn cap_report_error(mut app: LiveRuntime, msg: str, show_toast: bool) needs
     app.history.status_note = msg.clone()
     app.history.dirty = true
     if show_toast {
-        host_annot_capsule_set_result(HostAnnotResult { kind: 5u64, title: msg.clone() })
+        if app.annot.phase is .Idle {
+            host_annot_capsule_set_result(HostAnnotResult { kind: 5u64, title: msg.clone() })
+        }
         app.capture.delivery_error_cue = true
     }
 }
@@ -47,6 +49,7 @@ priv fn close_live_capture(mut rt: LiveCaptureRuntime) needs { ui.WindowHost, he
     rt.active_rec_path = ""
     rt.thumb_open_shot_path = ""
     rt.thumb_open_rec_path = ""
+    rt.still_picking = false
     rt.phase = .Idle
 }
 
@@ -99,11 +102,20 @@ priv fn cap_open_picker_with(mut rt: LiveCaptureRuntime, mode: CaptureMode, hide
         host_picker_open(mode.code(), opts)
     }
     if ok {
-        rt.phase = .Picking
+        if cap_phase_rec_active(rt.phase) {
+            rt.still_picking = true
+        } else {
+            rt.phase = .Picking
+        }
         rt.pending_shot = .None
         rt.last_error = ""
     }
     ok
+}
+
+priv fn cap_close_still_picker_with(mut rt: LiveCaptureRuntime, mut picker: CapturePicker) needs { hex_host.StatusHost } {
+    if picker.in_memory { picker.closes += 1 } else { host_picker_close() }
+    rt.still_picking = false
 }
 
 priv fn cap_ensure_capture_ready(mut app: LiveRuntime, picker: CapturePicker) -> bool
@@ -142,7 +154,20 @@ priv fn trigger_live_capture_with(mut app: LiveRuntime, mode: CaptureMode, mut p
 priv fn trigger_live_capture_launch_with(mut app: LiveRuntime, mode: CaptureMode, launch: CaptureLaunch, mut picker: CapturePicker) -> bool
     needs { hex_host.PasteHost, hex_host.StatusHost }
 {
-    if !app.capture.settings.enabled || !(app.annot.phase is .Idle) { return false }
+    if !app.capture.settings.enabled { return false }
+    let annot_busy = !(app.annot.phase is .Idle)
+    let rec_busy = cap_phase_rec_active(app.capture.phase)
+    if annot_busy && mode is .Record { return false }
+    if rec_busy && mode is .Record {
+        if app.capture.phase is .Starting || app.capture.phase is .Recording || app.capture.phase is .Paused {
+            return stop_live_screen_recording(mut app, false)
+        }
+        return false
+    }
+    if app.capture.still_picking {
+        cap_close_still_picker_with(mut app.capture, mut picker)
+        return true
+    }
     if app.capture.phase is .RecSetup {
         let io = RecHudIo { in_memory: picker.in_memory }
         cap_cancel_rec_setup_with(mut app.capture, mut io)
@@ -162,18 +187,14 @@ priv fn trigger_live_capture_launch_with(mut app: LiveRuntime, mode: CaptureMode
         app.capture.phase = .Idle
         return true
     }
-    if cap_phase_rec_active(app.capture.phase) {
-        if mode is .Record && (app.capture.phase is .Starting || app.capture.phase is .Recording || app.capture.phase is .Paused) {
-            return stop_live_screen_recording(mut app, false)
-        }
-        return false
-    }
     if mode is .OcrText && !picker.in_memory && cap_ocr_try_recover(mut app, app.capture.last_now_ms) {
         return true
     }
     if !cap_ensure_capture_ready(mut app, picker) { return false }
     // Always present the picker immediately; `timer_seconds` counts down after a still target is picked.
-    if !cap_open_picker_with(mut app.capture, mode, launch is .Direct, mut picker) {
+    // Hide the toolbar while recording or annotating so the picker cannot switch into Record.
+    let hide_toolbar = launch is .Direct || rec_busy || annot_busy
+    if !cap_open_picker_with(mut app.capture, mode, hide_toolbar, mut picker) {
         cap_report_error(mut app, "Could not open screen picker.", false)
         return false
     }
@@ -238,7 +259,9 @@ priv fn cap_commit_still_with(mut app: LiveRuntime, shot: CaptureShotTarget, now
         app.capture.last_error = "Enable Save or Copy to capture screenshots."
         return false
     }
-    let timer_s = shot.timer_override ?? app.capture.settings.timer_seconds
+    // Skip countdown during recording or Annotate so phase and the Annotate capsule stay intact.
+    let busy = cap_phase_rec_active(app.capture.phase) || !(app.annot.phase is .Idle)
+    let timer_s = if busy { 0u64 } else { shot.timer_override ?? app.capture.settings.timer_seconds }
     if capture_countdown_phase(timer_s, shot.mode, shot.target_id, now_ms) is .Some(cd) {
         // Discard any staged frozen snapshot (e.g. switched from Text to Area) so the timer captures live.
         if picker.in_memory { picker.closes += 1 } else { host_picker_close() }
@@ -295,24 +318,105 @@ priv fn stop_live_screen_recording(mut app: LiveRuntime, cancel: bool) -> bool n
 }
 
 priv fn cancel_live_capture(mut app: LiveRuntime) -> bool needs { hex_host.StatusHost } {
+    let picker = CapturePicker {}
+    cancel_live_capture_with(mut app, mut picker)
+}
+
+priv fn cancel_live_capture_with(mut app: LiveRuntime, mut picker: CapturePicker) -> bool needs { hex_host.StatusHost } {
+    if app.capture.still_picking {
+        cap_close_still_picker_with(mut app.capture, mut picker)
+        return true
+    }
     if cap_phase_rec_active(app.capture.phase) {
         return stop_live_screen_recording(mut app, true)
     }
     if app.capture.phase is .RecSetup {
-        let io = RecHudIo {}
+        let io = RecHudIo { in_memory: picker.in_memory }
         cap_cancel_rec_setup_with(mut app.capture, mut io)
         return true
     }
-    let picker = CapturePicker {}
-    if !(app.capture.phase is .Countdown) { host_picker_close() }
+    if !(app.capture.phase is .Countdown) {
+        if picker.in_memory { picker.closes += 1 } else { host_picker_close() }
+    }
     if app.capture.rec_hud.pick_for_setup {
-        cap_reset_rec_controls(mut app.capture)
+        let io = RecHudIo { in_memory: picker.in_memory }
+        cap_reset_rec_controls_with(mut app.capture, mut io)
         app.capture.rec_hud_display_id = 0
     }
     cap_hide_countdown_pill_with(mut app.capture, mut picker)
     app.capture.pending_shot = .None
     app.capture.phase = .Idle
     true
+}
+
+/// Applies one `host_picker_poll()` tuple; returns `true` only when a new screen recording started.
+priv fn cap_apply_picker_result_with(
+    mut app: LiveRuntime,
+    polled: (u64, u64, u64, f64, f64, f64, f64, u64, u64),
+    now_ms: u64,
+    mut picker: CapturePicker,
+) -> bool needs { hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs } {
+    let (st, m_code, tid, x, y, w, h, flags, timer_word) = polled
+    let rec_busy = cap_phase_rec_active(app.capture.phase)
+    if st == 2 {
+        if app.capture.still_picking {
+            app.capture.still_picking = false
+        } else if app.capture.phase is .Picking {
+            if app.capture.rec_hud.pick_for_setup {
+                let io = RecHudIo { in_memory: picker.in_memory }
+                cap_reset_rec_controls_with(mut app.capture, mut io)
+                app.capture.rec_hud_display_id = 0
+            }
+            app.capture.phase = .Idle
+        }
+        return false
+    }
+    if st != 1 { return false }
+    let was_rec_pick = false
+    let raw_picked = CaptureMode.from_code(m_code)
+    let picked = raw_picked
+    let rec_flags = flags
+    if rec_busy {
+        if !app.capture.still_picking { return false }
+        app.capture.still_picking = false
+    } else {
+        was_rec_pick = app.capture.rec_hud.pick_for_setup
+        app.capture.rec_hud.pick_for_setup = false
+        cap_hide_countdown_pill_with(mut app.capture, mut picker)
+        app.capture.pending_shot = .None
+        app.capture.phase = .Idle
+        // On Windows, window re-pick from RecSetup opens the plain Window picker (mode 1).
+        if was_rec_pick && raw_picked is .Window {
+            picked = CaptureMode.Record
+            rec_flags = (if app.capture.rec_hud_mic_on { 1u64 } else { 0u64 })
+                | (if app.capture.rec_hud_sys_on { 2u64 } else { 0u64 })
+                | PICKER_FLAG_WINDOW
+        }
+        if was_rec_pick && !(picked is .Record) {
+            let io = RecHudIo { in_memory: picker.in_memory }
+            cap_reset_rec_controls_with(mut app.capture, mut io)
+            app.capture.rec_hud_display_id = 0
+        }
+    }
+    match picked {
+        CaptureMode.Area | CaptureMode.Window | CaptureMode.Screen => {
+            let did = if picked is .Window {
+                if picker.in_memory { picker.cursor_display_id } else { host_cursor_display_id() }
+            } else { tid }
+            let shot = CaptureShotTarget { mode: picked, target_id: tid, display_id: did, x, y, w, h, timer_override: cap_shot_timer_override(timer_word) }
+            let _ = cap_commit_still_with(mut app, shot, now_ms, mut picker)
+            false
+        }
+        CaptureMode.OcrText => {
+            if !picker.in_memory { let _ = cap_ocr_begin(mut app, tid, x, y, w, h, now_ms) }
+            false
+        }
+        CaptureMode.Record => {
+            if rec_busy || !(app.annot.phase is .Idle) { return false }
+            let io = RecHudIo { in_memory: picker.in_memory }
+            cap_handle_picked_record_with(mut app, tid, x, y, w, h, rec_flags, was_rec_pick, now_ms, mut io)
+        }
+    }
 }
 
 /// Polls countdowns, picker selections, active screen recording completion, and Quick Access thumbnail actions.
@@ -326,52 +430,7 @@ priv fn step_live_capture(mut app: LiveRuntime, now_ms: u64)
     let picker = CapturePicker {}
     let _ = step_live_capture_countdown_with(mut app, now_ms, mut picker)
     step_live_ocr(mut app, now_ms)
-    let just_started_rec = false
-    let (st, m_code, tid, x, y, w, h, flags, timer_word) = host_picker_poll()
-    let rec_busy = cap_phase_rec_active(app.capture.phase)
-    if st == 2 {
-        if app.capture.phase is .Picking {
-            if app.capture.rec_hud.pick_for_setup {
-                cap_reset_rec_controls(mut app.capture)
-                app.capture.rec_hud_display_id = 0
-            }
-            app.capture.phase = .Idle
-        }
-    } else if st == 1 && !rec_busy {
-        let was_rec_pick = app.capture.rec_hud.pick_for_setup
-        app.capture.rec_hud.pick_for_setup = false
-        cap_hide_countdown_pill_with(mut app.capture, mut picker)
-        app.capture.pending_shot = .None
-        app.capture.phase = .Idle
-        let raw_picked = CaptureMode.from_code(m_code)
-        // On Windows, window re-pick from RecSetup opens the plain Window picker (mode 1).
-        let picked = if was_rec_pick && raw_picked is .Window { CaptureMode.Record } else { raw_picked }
-        let rec_flags = if was_rec_pick && raw_picked is .Window {
-            (if app.capture.rec_hud_mic_on { 1u64 } else { 0u64 })
-                | (if app.capture.rec_hud_sys_on { 2u64 } else { 0u64 })
-                | PICKER_FLAG_WINDOW
-        } else {
-            flags
-        }
-        if was_rec_pick && !(picked is .Record) {
-            cap_reset_rec_controls(mut app.capture)
-            app.capture.rec_hud_display_id = 0
-        }
-        match picked {
-            CaptureMode.Area | CaptureMode.Window | CaptureMode.Screen => {
-                let did = if picked is .Window { host_cursor_display_id() } else { tid }
-                let shot = CaptureShotTarget { mode: picked, target_id: tid, display_id: did, x, y, w, h, timer_override: cap_shot_timer_override(timer_word) }
-                let _ = cap_commit_still_with(mut app, shot, now_ms, mut picker)
-            }
-            CaptureMode.OcrText => {
-                let _ = cap_ocr_begin(mut app, tid, x, y, w, h, now_ms)
-            }
-            CaptureMode.Record => {
-                let io = RecHudIo {}
-                just_started_rec = cap_handle_picked_record_with(mut app, tid, x, y, w, h, rec_flags, was_rec_pick, now_ms, mut io)
-            }
-        }
-    }
+    let just_started_rec = cap_apply_picker_result_with(mut app, host_picker_poll(), now_ms, mut picker)
 
     if !just_started_rec && cap_phase_rec_active(app.capture.phase) {
         let rst = host_screen_rec_status()

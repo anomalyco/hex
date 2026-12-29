@@ -18,8 +18,6 @@
 #import <unistd.h>
 
 #define WKEY(k) ((__bridge NSString *)(k))
-// Above kCGPopUpMenuWindowLevel (101) and tooltips (200) so open menus stay beneath without activation (Hex #4076).
-static const NSWindowLevel HEX_PICKER_WINDOW_LEVEL = 201;
 static pthread_mutex_t g_picker_mu = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t g_picker_seq = 0, g_open_seq = 0, g_picker_close_seq = 0, g_pending_space_seq = 0;
 static uint64_t g_slot_status = 0, g_slot_mode = 0, g_slot_target = 0, g_slot_flags = 0;
@@ -483,7 +481,8 @@ static void apply_hover(HexPickerController *c, BOOL has, uint64_t target, CGRec
         NSRect f = s.frame;
         NSWindowStyleMask mask = NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel;
         HexPickerPanel *p = [[HexPickerPanel alloc] initWithContentRect:f styleMask:mask backing:NSBackingStoreBuffered defer:NO];
-        p.opaque = NO; p.backgroundColor = NSColor.clearColor; p.hasShadow = NO; p.level = HEX_PICKER_WINDOW_LEVEL;
+        // Above pop-up menus/tooltips (Hex #4076) and Annotate/recording HUD overlays (8..12), below assistive tech.
+        p.opaque = NO; p.backgroundColor = NSColor.clearColor; p.hasShadow = NO; p.level = hg_capture_overlay_level(20);
         hg_overlay_apply_sharing(p);
         p.ignoresMouseEvents = NO; p.acceptsMouseMovedEvents = YES; p.hidesOnDeactivate = NO;
         p.movableByWindowBackground = NO; p.releasedWhenClosed = NO; p.animationBehavior = NSWindowAnimationBehaviorNone;

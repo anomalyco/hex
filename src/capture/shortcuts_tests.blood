@@ -234,6 +234,21 @@ test "toolbar, history, and repeat-area hotkeys arm wake/swallow slots c12/c13/c
         ]
         let _ = drain_hotkeys_with(0, move inj_ra, mut ls, machine, 300, mut auto_sub, cap, mut tr_ra, mut pg, mut evs, HotkeyActiveModes {})
         assert tr_ra.capture_repeat_area && !tr_ra.capture_toolbar && !tr_ra.capture_history && tr_ra.capture is .None
+
+        // Still-capture hotkeys keep firing while a screen recording or Annotate session is active.
+        let tr_rec = HotkeyTriggers {}
+        let inj_rec: Vec<PolledHotkeyEvent> = [
+            .Key { ev: .KeyDown { code: KEY_ANSI_2, mask, is_repeat: false, t_ns: 400 } },
+        ]
+        let _ = drain_hotkeys_with(0, move inj_rec, mut ls, machine, 400, mut auto_sub, cap, mut tr_rec, mut pg, mut evs, HotkeyActiveModes { recording: true })
+        assert tr_rec.capture is .Some(CaptureMode.Area)
+
+        let tr_ann = HotkeyTriggers {}
+        let inj_ann: Vec<PolledHotkeyEvent> = [
+            .Key { ev: .KeyDown { code: KEY_ANSI_2, mask, is_repeat: false, t_ns: 500 } },
+        ]
+        let _ = drain_hotkeys_with(0, move inj_ann, mut ls, machine, 500, mut auto_sub, cap, mut tr_ann, mut pg, mut evs, HotkeyActiveModes { annotate: true })
+        assert tr_ann.capture is .Some(CaptureMode.Area)
     }
 }
 

@@ -113,7 +113,12 @@ priv fn cap_finish_recording_stop_with(
         cap_rec_delivery_note(app, mut io, "error")
         cap_report_error(mut app, cap_rec_error_msg("Screen recording failed."), !io.in_memory)
     }
-    app.capture.phase = .Idle
+    if app.capture.still_picking {
+        app.capture.still_picking = false
+        app.capture.phase = .Picking
+    } else {
+        app.capture.phase = .Idle
+    }
     cap_rec_hud_close_if_open_with_delivery(mut app.capture, mut io)
     cap_rec_delivery_note(app, mut io, "hud_close")
 }

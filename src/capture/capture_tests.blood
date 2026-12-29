@@ -536,3 +536,102 @@ test "pin edit action queues screenshot editor and ignores empty or unknown acti
         assert act == 0 && polled == ""
     }
 }
+
+test "still capture and OCR work during active screen recording and annotate" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-cap-during-rec-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        app.capture.settings.enabled = true
+        app.capture.settings.timer_seconds = 5
+        let picker = CapturePicker { in_memory: true, cursor_display_id: 55 }
+
+        // Area, Window, and OCR open barless (even via toolbar launch) during Recording and Paused;
+        // re-pressing closes only the still picker and leaves the recording phase untouched.
+        for rec_phase in [CapturePhase.Recording, CapturePhase.Paused] {
+            app.capture.phase = rec_phase
+            for m in [CaptureMode.Area, CaptureMode.Window, CaptureMode.OcrText] {
+                assert trigger_live_capture_with(mut app, m, mut picker)
+                let idx = picker.opened.len() - 1
+                assert picker.opened[idx] == m && picker.opened_hide_toolbar[idx]
+                assert app.capture.phase == rec_phase && app.capture.still_picking && cap_is_picking(app.capture)
+                let closes_before = picker.closes
+                assert trigger_live_capture_direct_with(mut app, m, 1_000, mut picker)
+                assert app.capture.phase == rec_phase && !app.capture.still_picking && !cap_is_picking(app.capture)
+                assert picker.closes == closes_before + 1
+            }
+        }
+
+        // Direct Screen during Recording closes any open still picker, shoots immediately, and keeps Recording.
+        app.capture.phase = .Recording
+        assert trigger_live_capture_direct_with(mut app, .Area, 2_000, mut picker)
+        let closes_scr = picker.closes
+        assert trigger_live_capture_direct_with(mut app, .Screen, 2_100, mut picker)
+        assert app.capture.phase == .Recording && !app.capture.still_picking
+        assert picker.closes == closes_scr + 1
+        assert picker.shots.len() == 1 && picker.shots[0].mode == .Screen && picker.shots[0].target_id == 55
+
+        // cap_commit_still_with skips Countdown during Recording even with timer_seconds = 5.
+        let area_shot = CaptureShotTarget { mode: .Area, target_id: 12, x: 1.0, y: 2.0, w: 100.0, h: 80.0 }
+        assert cap_commit_still_with(mut app, area_shot, 3_000, mut picker)
+        assert app.capture.phase == .Recording && app.capture.pending_shot is .None
+        assert picker.pill_titles.len() == 0 && picker.shots.len() == 2
+
+        // cancel_live_capture_with closes only the still picker without discarding the recording.
+        assert trigger_live_capture_direct_with(mut app, .Area, 3_500, mut picker)
+        let closes_cancel = picker.closes
+        assert cancel_live_capture_with(mut app, mut picker)
+        assert app.capture.phase == .Recording && !app.capture.still_picking && picker.closes == closes_cancel + 1
+
+        // Picker poll results during Recording: cancel clears still_picking, still commits immediately,
+        // Record is ignored, and stale results without still_picking are dropped.
+        app.capture.still_picking = true
+        assert !cap_apply_picker_result_with(mut app, (2u64, 0u64, 0u64, 0.0, 0.0, 0.0, 0.0, 0u64, 0u64), 4_000, mut picker)
+        assert app.capture.phase == .Recording && !app.capture.still_picking
+
+        assert !cap_apply_picker_result_with(mut app, (1u64, CaptureMode.Area.code(), 12u64, 0.0, 0.0, 50.0, 50.0, 0u64, 0u64), 4_050, mut picker)
+        assert app.capture.phase == .Recording && picker.shots.len() == 2
+
+        app.capture.still_picking = true
+        assert !cap_apply_picker_result_with(mut app, (1u64, CaptureMode.Area.code(), 12u64, 0.0, 0.0, 50.0, 50.0, 0u64, 0u64), 4_100, mut picker)
+        assert app.capture.phase == .Recording && !app.capture.still_picking && picker.shots.len() == 3
+
+        app.capture.still_picking = true
+        assert !cap_apply_picker_result_with(mut app, (1u64, CaptureMode.Record.code(), 12u64, 0.0, 0.0, 50.0, 50.0, 0u64, 0u64), 4_200, mut picker)
+        assert app.capture.phase == .Recording && !app.capture.still_picking
+
+        // Finishing a recording stop while still_picking promotes phase to .Picking.
+        app.capture.phase = .Stopping
+        app.capture.still_picking = true
+        app.capture.rec_hud_shown_kind = RH_KIND_PROCESSING
+        let del_io = RecDeliveryIo { in_memory: true }
+        cap_finish_recording_stop_with(mut app, 0, mut del_io)
+        assert app.capture.phase == .Picking && !app.capture.still_picking && del_io.hud_closes == 1
+
+        // During Annotate: Record is rejected; Area opens barless as .Picking; Screen and timed commit shoot immediately.
+        app.capture.phase = .Idle
+        app.annot.phase = .Recording
+        assert !trigger_live_capture_with(mut app, .Record, mut picker)
+        assert app.capture.phase == .Idle
+
+        assert trigger_live_capture_with(mut app, .Area, mut picker)
+        assert app.capture.phase == .Picking && !app.capture.still_picking
+        assert picker.opened_hide_toolbar[picker.opened.len() - 1]
+        assert app.annot.phase is .Recording
+
+        assert !cap_apply_picker_result_with(mut app, (1u64, CaptureMode.Record.code(), 12u64, 0.0, 0.0, 50.0, 50.0, 0u64, 0u64), 5_000, mut picker)
+        assert app.capture.phase == .Idle && app.annot.phase is .Recording
+
+        assert trigger_live_capture_direct_with(mut app, .Screen, 5_100, mut picker)
+        assert app.capture.phase == .Idle && app.annot.phase is .Recording && picker.shots.len() == 4
+
+        assert cap_commit_still_with(mut app, area_shot, 5_200, mut picker)
+        assert app.capture.phase == .Idle && app.capture.pending_shot is .None
+        assert picker.pill_titles.len() == 0 && picker.shots.len() == 5 && app.annot.phase is .Recording
+
+        cap_report_error(mut app, "shot failed", true)
+        assert app.capture.last_error == "shot failed" && app.capture.delivery_error_cue
+    }
+}
