@@ -61,12 +61,24 @@ typedef struct { HgRect r; uint32_t tag; } McHit;
 typedef struct { uint32_t tag; wchar_t ic; const wchar_t *l; bool lead; int tone; } McRowSpec;
 typedef struct { uint64_t seq, kind, corner, flags, elapsed, countdown; float level; wchar_t *t, *s, *u; } McUpdMsg;
 typedef struct {
+    int pw, ph;
+    uint32_t dpi_bits, l_bits, t_bits, r_bits, b_bits, rad_bits, lift_bits, rt_gen;
+    const HgCom *rt;
+    bool dark, shadow, with_rim;
+} McBgKey;
+typedef struct {
+    McBgKey key;
+    HgCom *bmp;
+    uint32_t builds, hits;
+} McBgCache;
+typedef struct {
     CapStage stage; CapThrow thr; HexDotScope wave; uint64_t kind, corner, flags, el_base, cd_base, el_shown;
     double el_t0, cd_t0, cd_rem, stay_left, stay_t0, stay_past, last_tick, hov_exit_at;
     float level, cw, ch, bw, bh, dpi, offer_a, offer_pw, row_a[CAP_MAX_ROWS];
     bool expanded, pinned, exiting, moving, el_ok, cd_ok, stay_run, dark, offer_rules;
     bool inside, in_target, tracking, dragging, moved, visible; POINT down_ms, down_win; int win_x, win_y, tier, hit_n;
     uint32_t hov_tag, prs_tag; McHit hits[12]; RECT glide_wa; wchar_t *title, *sub, *url;
+    McBgCache bg;
 } McState;
 
 static SRWLOCK g_mc_ring_lock = SRWLOCK_INIT, g_mc_seq_lock = SRWLOCK_INIT;
@@ -246,7 +258,7 @@ static void mc_ended_title(const wchar_t *raw, wchar_t *out, size_t cap) {
 }
 
 // ---- Production draw function (shared by live UpdateLayeredWindow and offscreen PNG tests) ----
-static void mc_draw(McState *st, HgGfx *g, float win_w, float win_h, float dpi, bool shadow) {
+static void mc_draw_ex(McState *st, HgGfx *g, float win_w, float win_h, float dpi, bool shadow, bool skip_pill, bool settled_rec) {
     st->hit_n = 0; if (!st->kind) return; float hair = dpi >= 144 ? (96.0f / dpi) : 1.0f;
     float aw = cap_grid(st->stage.w.x), ah = cap_grid(st->stage.h.x), rad = st->stage.radius.x;
     if (aw < 4 || ah < 4) return;
@@ -255,7 +267,8 @@ static void mc_draw(McState *st, HgGfx *g, float win_w, float win_h, float dpi, 
     if (fabsf(sc - 1.0f) > 0.0003f) {
         float ax = right ? pr.r : pr.l, ay = bot ? pr.b : pr.t; HgMat m = { sc, 0, 0, sc, ax * (1 - sc), ay * (1 - sc) }; hg_set_transform(g, &m);
     }
-    hg_draw_glass_pill(g, pr, rad, dark, shadow, cap_anim_smooth((ah - 44.0f) / 40.0f)); bool layer = hg_push_rrect_layer(g, pr, rad, 1.0f);
+    if (!skip_pill) hg_draw_glass_pill(g, pr, rad, dark, shadow, cap_anim_smooth((ah - 44.0f) / 40.0f));
+    bool layer = !settled_rec && hg_push_rrect_layer(g, pr, rad, 1.0f);
     HgColor c_txt = hg_gray(dark ? 248 : 20, 1), c_mut = hg_gray(dark ? 182 : 78, 1), c_fnt = hg_gray(dark ? 146 : 104, 1);
     float px = pr.l, py = pr.t, step = MC_ROW_H + MC_ROW_GAP;
     if (st->kind == 1) {
@@ -374,7 +387,11 @@ static void mc_draw(McState *st, HgGfx *g, float win_w, float win_h, float dpi, 
         if (o) hg_draw_text(g, sb, hg_rc(lx, y0 + 18, lw, 15), 11, 400u, c_fnt, 0, 2, HG_TF_ELLIPSIS | HG_TF_CLIP, 0);
     }
     if (layer) hg_pop_layer(g);
-    hg_draw_glass_rim(g, pr, rad, dark, hair); hg_set_transform(g, &k_hg_ident);
+    if (!(skip_pill && settled_rec)) hg_draw_glass_rim(g, pr, rad, dark, hair);
+    hg_set_transform(g, &k_hg_ident);
+}
+static inline void mc_draw(McState *st, HgGfx *g, float win_w, float win_h, float dpi, bool shadow) {
+    mc_draw_ex(st, g, win_w, win_h, dpi, shadow, false, false);
 }
 
 // ---- Stage sync, rendering, timer & interaction ----
@@ -429,21 +446,91 @@ static void mc_sync_frame(bool shrink, const RECT *forced_wa) {
     float px = 0, py = 0; mc_corner_px(g_mc.corner & 3u, pw * sc, ph * sc, wa, MC_MARGIN * sc, &px, &py);
     HgRect pr = mc_pill_in(ww, wh, pw, ph, g_mc.corner & 3u); g_mc.win_x = (int)lroundf(px - pr.l * sc); g_mc.win_y = (int)lroundf(py - pr.t * sc);
 }
+static bool mc_bg_key_eq(const McBgKey *a, const McBgKey *b) {
+    return a->pw == b->pw && a->ph == b->ph && a->dpi_bits == b->dpi_bits && a->l_bits == b->l_bits &&
+           a->t_bits == b->t_bits && a->r_bits == b->r_bits && a->b_bits == b->b_bits &&
+           a->rad_bits == b->rad_bits && a->lift_bits == b->lift_bits && a->rt_gen == b->rt_gen &&
+           a->rt == b->rt && a->dark == b->dark && a->shadow == b->shadow && a->with_rim == b->with_rim;
+}
+static void mc_bg_clear(McBgCache *c) {
+    if (!c) return;
+    hg_rel(&c->bmp);
+    memset(&c->key, 0, sizeof(c->key));
+}
+static bool mc_rec_settled(const McState *st, float aw, float ah, float rad) {
+    if (st->kind != 1 || st->moving) return false;
+    if (ah <= MC_HDR_H + 2.0f) {
+        float mw = MC_REST_PL + MC_IND_W + MC_GAP * 2.0f + 40.0f + mc_timer_w(st->el_shown) + MC_REST_PR;
+        return ah >= MC_HDR_H - 0.01f && aw >= mw - 0.01f && rad <= MC_HDR_H * 0.5f + 0.01f;
+    }
+    int n = mc_rec_rows(st->flags);
+    float fh = MC_HDR_H + 4.0f + n * MC_ROW_H + (n - 1) * MC_ROW_GAP + MC_PAD;
+    return aw >= MC_PANEL_W - 0.01f && ah >= fh - 0.01f && rad <= MC_CARD_R + 0.01f;
+}
+static bool mc_render(McState *st, HgGfx *g, HgSurface *s, float ww, float wh, float dpi, bool shadow) {
+    if (!st || !g || !s || !(dpi > 0.0f)) return false;
+    int pw = (int)lroundf(ww * (dpi / 96.0f)), ph = (int)lroundf(wh * (dpi / 96.0f));
+    if (!hg_surf_ensure(s, pw, ph) || !hg_gfx_ensure(g)) return false;
+    float aw = cap_grid(st->stage.w.x), ah = cap_grid(st->stage.h.x), rad = st->stage.radius.x;
+    bool can_cache = st->kind && !st->moving && aw >= 4.0f && ah >= 4.0f && fabsf(cap_stage_scale(&st->stage) - 1.0f) <= 0.0003f;
+    bool settled = can_cache && mc_rec_settled(st, aw, ah, rad), built = false;
+    McBgKey key = { 0 };
+    if (can_cache) {
+        HgRect pr = mc_pill_in(ww, wh, aw, ah, st->corner);
+        float lift = cap_anim_smooth((ah - 44.0f) / 40.0f);
+        key = (McBgKey){ pw, ph, hg_f32_bits(dpi), hg_f32_bits(pr.l), hg_f32_bits(pr.t), hg_f32_bits(pr.r),
+                         hg_f32_bits(pr.b), hg_f32_bits(rad), hg_f32_bits(lift), g->rt_gen, g->rt,
+                         st->dark, shadow, settled };
+        if (!st->bg.bmp || !mc_bg_key_eq(&st->bg.key, &key)) {
+            mc_bg_clear(&st->bg);
+            if (!hg_gfx_begin(g, s, dpi)) return false;
+            key.rt = g->rt;
+            key.rt_gen = g->rt_gen;
+            hg_draw_glass_pill(g, pr, rad, st->dark, shadow, lift);
+            if (settled) hg_draw_glass_rim(g, pr, rad, st->dark, dpi >= 144.0f ? (96.0f / dpi) : 1.0f);
+            if (!hg_gfx_end(g)) return false;
+            st->bg.bmp = hg_bmp_create(g, s->bits, (UINT32)pw, (UINT32)ph);
+            if (st->bg.bmp) {
+                st->bg.key = key;
+                st->bg.builds++;
+                built = true;
+            }
+        }
+    }
+    if (!hg_gfx_begin(g, s, dpi)) {
+        mc_bg_clear(&st->bg);
+        return false;
+    }
+    key.rt = g->rt;
+    key.rt_gen = g->rt_gen;
+    bool hit = can_cache && st->bg.bmp && mc_bg_key_eq(&st->bg.key, &key);
+    if (hit) {
+        hg_bmp_draw(g, st->bg.bmp, hg_rc(0.0f, 0.0f, (float)pw * (96.0f / dpi), (float)ph * (96.0f / dpi)), 1.0f, 0u, NULL);
+        if (!built) st->bg.hits++;
+    } else if (st->bg.bmp && (st->bg.key.rt != g->rt || st->bg.key.rt_gen != g->rt_gen)) {
+        mc_bg_clear(&st->bg);
+    }
+    mc_draw_ex(st, g, ww, wh, dpi, shadow, hit, settled);
+    if (hg_gfx_end(g)) return true;
+    mc_bg_clear(&st->bg);
+    return false;
+}
 static void mc_present(void) {
     if (!g_mc_hwnd || !g_mc.kind) return;
-    float sc = g_mc.dpi / 96.0f, ww = g_mc.bw + MC_PAD_L + MC_PAD_R, wh = g_mc.bh + MC_PAD_T + MC_PAD_B;
-    int pw = (int)lroundf(ww * sc), ph = (int)lroundf(wh * sc);
-    if (!hg_surf_ensure(&g_mc_surf, pw, ph) || !hg_gfx_begin(&g_mc_gfx, &g_mc_surf, g_mc.dpi)) return;
-    mc_draw(&g_mc, &g_mc_gfx, ww, wh, g_mc.dpi, true);
-    if (!hg_gfx_end(&g_mc_gfx)) return;
+    float ww = g_mc.bw + MC_PAD_L + MC_PAD_R, wh = g_mc.bh + MC_PAD_T + MC_PAD_B;
+    if (!mc_render(&g_mc, &g_mc_gfx, &g_mc_surf, ww, wh, g_mc.dpi, true)) return;
     BYTE a = (BYTE)lroundf(hg_clampf(g_mc.stage.presence.x, 0, 1) * 255.0f);
 #ifdef HEX_WIN_OVERLAY_TEST
-    if (g_mc_test_headless) { SetWindowPos(g_mc_hwnd, HWND_TOPMOST, g_mc.win_x, g_mc.win_y, pw, ph, SWP_NOACTIVATE); return; }
+    if (g_mc_test_headless) {
+        SetWindowPos(g_mc_hwnd, HWND_TOPMOST, g_mc.win_x, g_mc.win_y, g_mc_surf.w, g_mc_surf.h, SWP_NOACTIVATE);
+        return;
+    }
 #endif
     hg_surf_present_layered(g_mc_hwnd, &g_mc_surf, g_mc.win_x, g_mc.win_y, a);
     if (!g_mc.visible) { ShowWindow(g_mc_hwnd, SW_SHOWNOACTIVATE); g_mc.visible = true; }
 }
 static void mc_finish_exit(void) {
+    mc_bg_clear(&g_mc.bg);
     g_mc.exiting = g_mc.moving = g_mc.expanded = g_mc.pinned = g_mc.el_ok = g_mc.cd_ok = g_mc.stay_run = g_mc.visible = false;
     g_mc.kind = g_mc.flags = 0; g_mc.hov_exit_at = 0; g_mc.dragging = g_mc.moved = false; g_mc.hov_tag = g_mc.prs_tag = 0;
     cap_stage_reset(&g_mc.stage); cap_throw_reset(&g_mc.thr);
