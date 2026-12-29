@@ -128,22 +128,110 @@ test "offline transcribe: clips up to 60 s stay single-shot with exact slice len
     }
 }
 
-test "offline transcribe: 8-minute clip splits into bounded speech chunks and skips silence" {
-    // 8 minutes = 480 s at 16 kHz: 3.5 s speech + 0.5 s gap bursts, with a 32 s silent stretch
-    // in the middle to verify silent-only chunks are never passed to the decoder.
-    let total_samples: u64 = 8 * 60 * 16_000
-    let pcm = Vec.with_capacity<f32>(total_samples)
-    for _i in 0..56 {
+priv fn make_burst_clip(bursts: u64) -> Vec<f32> {
+    // Each burst is 3.5 s of 500 Hz tone + 0.5 s silence (4 s total at 16 kHz).
+    let pcm = Vec.with_capacity<f32>(bursts * 4 * 16_000)
+    for _i in 0..bursts {
         push_square_tone(mut pcm, 56_000, 0.25)
         push_silence(mut pcm, 8_000)
     }
-    push_silence(mut pcm, 32 * 16_000)
-    for _i in 0..56 {
+    pcm
+}
+
+priv fn collect_chunk_meta(offline: bool, pcm: [f32]) -> Vec<(u64, u64)> {
+    let chunker = if offline { MeetingChunker.for_offline_file() } else { MeetingChunker.new() }
+    let meta: Vec<(u64, u64)> = []
+    let pos: u64 = 0
+    while pos < pcm.len() {
+        let rem = pcm.len() - pos
+        let step = if rem < OFFLINE_CHUNK_FEED_SAMPLES { rem } else { OFFLINE_CHUNK_FEED_SAMPLES }
+        for ch in chunker.push(pcm[pos..(pos + step)]) {
+            meta.push((ch.samples.len(), ch.overlap_samples))
+        }
+        pos += step
+    }
+    if chunker.finish() is .Some(tail) {
+        meta.push((tail.samples.len(), tail.overlap_samples))
+    }
+    meta
+}
+
+test "offline transcribe: 5-minute speech bursts use ~60 s windows while live chunker stays 3/6/14 s" {
+    assert OFFLINE_CHUNK_MAX_SAMPLES == OFFLINE_SINGLE_SHOT_MAX_SAMPLES
+    let max_padded = OFFLINE_CHUNK_MAX_SAMPLES + OFFLINE_TRAILING_SILENCE_SAMPLES
+
+    // 2-minute (120 s) and 5-minute (300 s) clips of 3.5 s speech + 0.5 s gaps (#4726).
+    let pcm_2m = make_burst_clip(30)
+    let live_2m = collect_chunk_meta(false, pcm_2m.view_of())
+    let off_2m = collect_chunk_meta(true, pcm_2m.view_of())
+    assert off_2m.len() >= 2 && off_2m.len() <= 3
+    assert live_2m.len() >= 12
+
+    let pcm_5m = make_burst_clip(75)
+    assert pcm_5m.len() == 300 * 16_000
+    let live_5m = collect_chunk_meta(false, pcm_5m.view_of())
+    assert live_5m.len() >= 30
+    for m in live_5m {
+        assert m.0 > 0 && m.0 <= MEETING_CHUNK_MAX
+    }
+
+    let st = std.sync.Shared.new_mutex(FakeOfflineAsrState {})
+    defer release_fake_offline_asr(move st)
+    let text = provide { FakeOfflineAsrIo(st.share()) } {
+        let .Ok(t) = transcribe_offline_pcm_io(1, pcm_5m.view_of()) else {
+            assert false
+            return
+        }
+        t
+    }
+    let (single_n, lens, ovs) = std.sync.Shared.with_mutex(st) { s =>
+        (s.single_lens.len(), s.chunk_lens.clone(), s.chunk_overlapped.clone())
+    }
+    assert single_n == 0
+    assert lens.len() >= 5 && lens.len() <= 8
+    let expected = ""
+    for i in 0..lens.len() {
+        assert lens[i] > 0 && lens[i] <= OFFLINE_CHUNK_MAX_SAMPLES
+        assert offline_padded_len(lens[i]) <= max_padded
+        assert !ovs[i]
+        if i > 0 { expected.push(" ") }
+        expected.push("part${i}")
+    }
+    assert text == expected
+
+    // Live MeetingChunker.new() preserves its exact 3/6/14 s window and 2 s hard-cut overlap.
+    let steady_30s = Vec.with_capacity<f32>(30 * 16_000)
+    push_square_tone(mut steady_30s, 30 * 16_000, 0.25)
+    let live_hard = collect_chunk_meta(false, steady_30s.view_of())
+    assert live_hard.len() == 3
+    assert live_hard[0].0 == MEETING_CHUNK_MAX && live_hard[0].1 == 0
+    assert live_hard[1].0 == MEETING_CHUNK_MAX && live_hard[1].1 == MEETING_CHUNK_OVERLAP
+    assert live_hard[2].0 == 6 * 16_000 && live_hard[2].1 == MEETING_CHUNK_OVERLAP
+
+    // A 60 s chunk with 5 s of speech and 55 s of silence keeps a stock phrase like "Thank you.".
+    let sparse = Vec.with_capacity<f32>(OFFLINE_CHUNK_MAX_SAMPLES)
+    push_square_tone(mut sparse, 5 * 16_000, 0.25)
+    push_silence(mut sparse, 55 * 16_000)
+    assert filter_quiet_hallucination(sparse.view_of(), "Thank you.") == "Thank you."
+}
+
+test "offline transcribe: 8-minute clip splits into bounded speech chunks and skips silence" {
+    // 8 minutes = 480 s at 16 kHz: 3.5 s speech + 0.5 s gap bursts, with a 120 s silent stretch
+    // in the middle so at least one full 60 s silent-only chunk is emitted and skipped.
+    let total_samples: u64 = 8 * 60 * 16_000
+    let pcm = Vec.with_capacity<f32>(total_samples)
+    for _i in 0..45 {
+        push_square_tone(mut pcm, 56_000, 0.25)
+        push_silence(mut pcm, 8_000)
+    }
+    push_silence(mut pcm, 120 * 16_000)
+    for _i in 0..45 {
         push_square_tone(mut pcm, 56_000, 0.25)
         push_silence(mut pcm, 8_000)
     }
     assert pcm.len() == total_samples
 
+    let emitted = collect_chunk_meta(true, pcm.view_of())
     let st = std.sync.Shared.new_mutex(FakeOfflineAsrState {})
     defer release_fake_offline_asr(move st)
     let text = provide { FakeOfflineAsrIo(st.share()) } {
@@ -157,11 +245,13 @@ test "offline transcribe: 8-minute clip splits into bounded speech chunks and sk
         (s.single_lens.len(), s.chunk_lens.clone(), s.chunk_had_speech.clone())
     }
     assert single_n == 0
-    assert lens.len() >= 30
-    let max_allowed = MEETING_CHUNK_MAX + MEETING_CHUNK_OVERLAP
+    assert lens.len() >= 6 && lens.len() <= 10
+    assert lens.len() < emitted.len()
+    let max_padded = OFFLINE_CHUNK_MAX_SAMPLES + OFFLINE_TRAILING_SILENCE_SAMPLES
     let expected = ""
     for i in 0..lens.len() {
-        assert lens[i] > 0 && lens[i] <= MEETING_CHUNK_MAX && lens[i] <= max_allowed
+        assert lens[i] > 0 && lens[i] <= OFFLINE_CHUNK_MAX_SAMPLES
+        assert offline_padded_len(lens[i]) <= max_padded
         assert had_speech[i]
         if i > 0 { expected.push(" ") }
         expected.push("part${i}")
@@ -181,10 +271,19 @@ test "offline transcribe: long all-silence clip decodes zero chunks and returns 
     assert sc == 0 && cc == 0
 }
 
-test "offline transcribe: hard-cut overlap deduplicates seams while pause cuts keep repeats" {
-    // 65 s of steady tone has no pauses or breath valleys, forcing 14 s hard cuts with 2 s overlap.
-    let pcm = Vec.with_capacity<f32>(65 * 16_000)
-    push_square_tone(mut pcm, 65 * 16_000, 0.25)
+test "offline transcribe: 8-minute continuous clip hard-cuts at 60 s with 2 s overlap and deduplicates seams" {
+    // 480 s of steady tone has no pauses or breath valleys: 8 x 60 s chunks (58 s stride) + 16 s tail.
+    let total_samples: u64 = 8 * 60 * 16_000
+    let pcm = Vec.with_capacity<f32>(total_samples)
+    push_square_tone(mut pcm, total_samples, 0.25)
+
+    let meta = collect_chunk_meta(true, pcm.view_of())
+    assert meta.len() == 9
+    assert meta[0].0 == OFFLINE_CHUNK_MAX_SAMPLES && meta[0].1 == 0
+    for i in 1..8 {
+        assert meta[i].0 == OFFLINE_CHUNK_MAX_SAMPLES && meta[i].1 == MEETING_CHUNK_OVERLAP
+    }
+    assert meta[8].0 == 16 * 16_000 && meta[8].1 == MEETING_CHUNK_OVERLAP
 
     let st = std.sync.Shared.new_mutex(FakeOfflineAsrState { overlap_phrases: true })
     defer release_fake_offline_asr(move st)
@@ -196,11 +295,11 @@ test "offline transcribe: hard-cut overlap deduplicates seams while pause cuts k
         t
     }
     let (lens, ovs) = std.sync.Shared.with_mutex(st) { s => (s.chunk_lens.clone(), s.chunk_overlapped.clone()) }
-    assert lens.len() >= 5
-    assert !ovs[0]
+    assert lens.len() == 9
+    assert lens[0] == OFFLINE_CHUNK_MAX_SAMPLES && !ovs[0]
     let expected = "alpha bravo seam0 tail0"
     for i in 1..lens.len() {
-        assert lens[i] <= MEETING_CHUNK_MAX
+        assert lens[i] <= OFFLINE_CHUNK_MAX_SAMPLES
         assert ovs[i]
         expected.push(" word${i} seam${i} tail${i}")
     }
@@ -217,8 +316,9 @@ test "offline transcribe: hard-cut overlap deduplicates seams while pause cuts k
 }
 
 test "offline transcribe: chunk errors stop immediately and replace blank reasons" {
-    let pcm = Vec.with_capacity<f32>(65 * 16_000)
-    push_square_tone(mut pcm, 65 * 16_000, 0.25)
+    // 130 s produces 3 offline chunks (60 s, 60 s, 14 s); failing chunk 1 must skip chunk 2.
+    let pcm = Vec.with_capacity<f32>(130 * 16_000)
+    push_square_tone(mut pcm, 130 * 16_000, 0.25)
 
     let st = std.sync.Shared.new_mutex(FakeOfflineAsrState {
         fail_chunk_idx: .Some(1),

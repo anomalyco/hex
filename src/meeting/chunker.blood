@@ -8,6 +8,13 @@ priv const MEETING_CHUNK_MIN: u64 = 16_000 * 3
 priv const MEETING_CHUNK_TARGET: u64 = 16_000 * 6
 priv const MEETING_CHUNK_MAX: u64 = 16_000 * 14
 priv const MEETING_CHUNK_OVERLAP: u64 = 16_000 * 2
+/// Offline file chunking window (45/50/60 s, 2 s overlap on hard cuts).
+/// `OFFLINE_CHUNK_MAX_SAMPLES` matches `OFFLINE_SINGLE_SHOT_MAX_SAMPLES` (60 s; 60.4 s
+/// after trailing-silence padding), keeping peak GPU memory bounded without splitting
+/// multi-minute files into dozens of live-meeting GPU runs (#4726).
+priv const OFFLINE_CHUNK_MIN_SAMPLES: u64 = 16_000 * 45
+priv const OFFLINE_CHUNK_TARGET_SAMPLES: u64 = 16_000 * 50
+priv const OFFLINE_CHUNK_MAX_SAMPLES: u64 = 16_000 * 60
 priv const MEETING_MIN_TAIL: u64 = 4_800
 priv const MEETING_VALLEY_FRAMES: u64 = 8
 priv const MEETING_VALLEY_DROP_DB: f32 = 10.0
@@ -32,12 +39,27 @@ pub struct MeetingChunker {
     priv buffer_start: u64 = 0
     priv chunk_start: u64 = 0
     priv overlap: u64 = 0
+    priv min_samples: u64 = MEETING_CHUNK_MIN
+    priv target_samples: u64 = MEETING_CHUNK_TARGET
+    priv max_samples: u64 = MEETING_CHUNK_MAX
+    priv overlap_samples: u64 = MEETING_CHUNK_OVERLAP
     priv segmenter: hex_dsp.PauseSegmenter
     priv pauses: Vec<u64> = []
 }
 
 pub fn MeetingChunker.new() -> MeetingChunker {
     MeetingChunker {
+        segmenter: hex_dsp.PauseSegmenter.for_meeting(),
+    }
+}
+
+/// Chunker tuned for offline whole-file transcription (45/50/60 s, 2 s hard-cut overlap).
+pub fn MeetingChunker.for_offline_file() -> MeetingChunker {
+    MeetingChunker {
+        min_samples: OFFLINE_CHUNK_MIN_SAMPLES,
+        target_samples: OFFLINE_CHUNK_TARGET_SAMPLES,
+        max_samples: OFFLINE_CHUNK_MAX_SAMPLES,
+        overlap_samples: MEETING_CHUNK_OVERLAP,
         segmenter: hex_dsp.PauseSegmenter.for_meeting(),
     }
 }
@@ -121,7 +143,7 @@ priv fn MeetingChunker.emit_at(mut c: MeetingChunker, abs_end: u64, next_overlap
     // Drop stale pause markers at or before the new chunk start + minimum piece.
     let kept_pauses: Vec<u64> = []
     for p in c.pauses {
-        if p > c.chunk_start + MEETING_CHUNK_MIN { kept_pauses.push(p) }
+        if p > c.chunk_start + c.min_samples { kept_pauses.push(p) }
     }
     c.pauses = move kept_pauses
     c.segmenter.set_piece_start(c.chunk_start)
@@ -132,31 +154,31 @@ priv fn MeetingChunker.try_next_chunk(mut c: MeetingChunker) -> Option<MeetingCh
     let abs_avail = c.buffer_start + c.buffer.len()
     if abs_avail <= c.chunk_start { return .None }
     let piece = abs_avail - c.chunk_start
-    if piece < MEETING_CHUNK_TARGET { return .None }
+    if piece < c.target_samples { return .None }
 
-    // 1. Prefer the first confirmed natural pause at or after 6 s (or >= 3 s once buffer hits 14 s).
-    let min_cut = if piece >= MEETING_CHUNK_MAX {
-        c.chunk_start + MEETING_CHUNK_MIN
+    // 1. Prefer the first confirmed natural pause at or after target (or >= min once buffer hits max).
+    let min_cut = if piece >= c.max_samples {
+        c.chunk_start + c.min_samples
     } else {
-        c.chunk_start + MEETING_CHUNK_TARGET
+        c.chunk_start + c.target_samples
     }
     for p in c.pauses {
         if p >= min_cut && p <= abs_avail {
             return c.emit_at(p, 0)
         }
     }
-    if piece < MEETING_CHUNK_MAX { return .None }
+    if piece < c.max_samples { return .None }
 
-    // 2. At 14 s ceiling without a full pause, cut inside the quietest >= 160 ms soft breath valley in 6..14 s.
+    // 2. At max ceiling without a full pause, cut inside the quietest >= 160 ms soft breath valley in target..max.
     let rel_chunk = c.chunk_start - c.buffer_start
-    let rel_from = rel_chunk + MEETING_CHUNK_TARGET
-    let rel_to = rel_chunk + MEETING_CHUNK_MAX
+    let rel_from = rel_chunk + c.target_samples
+    let rel_to = rel_chunk + c.max_samples
     if find_soft_breath_valley(c.buffer.view_of(), rel_chunk, rel_from, rel_to) is .Some(rel_valley) {
         return c.emit_at(c.buffer_start + rel_valley, 0)
     }
 
-    // 3. Fall back to an overlapped hard cut at 14 s with 2 s overlap.
-    c.emit_at(c.chunk_start + MEETING_CHUNK_MAX, MEETING_CHUNK_OVERLAP)
+    // 3. Fall back to an overlapped hard cut at max with configured overlap.
+    c.emit_at(c.chunk_start + c.max_samples, c.overlap_samples)
 }
 
 pub fn MeetingChunker.push(mut c: MeetingChunker, samples: [f32]) -> Vec<MeetingChunk> {
