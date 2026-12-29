@@ -1,0 +1,262 @@
+/// Unit tests for skipping silent trailing remainders after pause-sealed live chunks (#4769).
+namespace hex
+
+priv fn ct_push_sine(mut dst: Vec<f32>, duration_ms: u64, amp: f32) {
+    let count = duration_ms * 16
+    for i in 0..count {
+        dst.push(amp * std.f32.sin(0.18f32 * i.to_f32()))
+    }
+}
+
+priv fn ct_push_zeros(mut dst: Vec<f32>, duration_ms: u64) {
+    let count = duration_ms * 16
+    for _ in 0..count {
+        dst.push(0.0f32)
+    }
+}
+
+priv fn ct_new_sealed_app(mut db: bsqlite.Database, home: str, move pcm: Vec<f32>, sealed_end: u64) -> LiveRuntime
+    needs { hex_host.AsrHost, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+{
+    let app = tx_new_finalizing_app(mut db, home, "")
+    let total = pcm.len()
+    app.audio.captured_16k = move pcm
+    app.pauses.gen = 1
+    app.pauses.recording = true
+    app.pauses.fed = total
+    app.pauses.planner.total_samples = total
+    app.pauses.planner.emitted_until = sealed_end
+    app.chunks.gen = 1
+    app.chunks.spans.push(AudioChunkSpan { start: 0, end: sealed_end })
+    app.chunks.next_idx = 1
+    app
+}
+
+test "chunk_tail_is_silent skips silence and quiet room tone but keeps short soft words" {
+    let empty: Vec<f32> = []
+    assert chunk_tail_is_silent(empty.view_of())
+
+    let zeros: Vec<f32> = Vec.filled(22_400, 0.0f32)
+    assert chunk_tail_is_silent(zeros.view_of())
+
+    // DC-biased silence (Hex #841) is still silent after mean removal.
+    let dc: Vec<f32> = Vec.filled(22_400, 0.42f32)
+    assert chunk_tail_is_silent(dc.view_of())
+
+    let room: Vec<f32> = []
+    pp_noise(mut room, 1_400, -60.0, 41)
+    assert chunk_tail_is_silent(room.view_of())
+
+    let hum: Vec<f32> = []
+    ct_push_sine(mut hum, 1_400, 0.0008f32)
+    assert chunk_tail_is_silent(hum.view_of())
+
+    // 60 ms soft pulse (~-51 dBFS RMS) after a 320 ms pause lead-in falls below audio_has_speech's
+    // 80 ms consecutive-frame requirement, so SpeechFrames must keep it for decoding.
+    let soft_pulse: Vec<f32> = []
+    ct_push_zeros(mut soft_pulse, 320)
+    ct_push_sine(mut soft_pulse, 60, 0.004f32)
+    ct_push_zeros(mut soft_pulse, 200)
+    assert !audio_has_speech(soft_pulse.view_of())
+    assert !chunk_tail_is_silent(soft_pulse.view_of())
+
+    // 150 ms quiet word starting immediately at sample 0 (no leading silence) passes audio_has_speech.
+    let short_word: Vec<f32> = []
+    ct_push_sine(mut short_word, 150, 0.010f32)
+    assert audio_has_speech(short_word.view_of())
+    assert !chunk_tail_is_silent(short_word.view_of())
+
+    let spoken: Vec<f32> = []
+    ct_push_zeros(mut spoken, 320)
+    pp_speech(mut spoken, 400, 42)
+    assert !chunk_tail_is_silent(spoken.view_of())
+}
+
+test "live_run_offline skips silent and room-tone tails when earlier chunks are finished" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex_host.AsrHost, hex_host.PasteHost, hex_host.CleanupHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-ct-done-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+
+        for use_room in [false, true] {
+            let pcm: Vec<f32> = []
+            pp_speech(mut pcm, 1_000, 51)
+            let sealed_end = pcm.len()
+            if use_room {
+                pp_noise(mut pcm, 1_400, -60.0, 52)
+            } else {
+                ct_push_zeros(mut pcm, 1_400)
+            }
+            let app = ct_new_sealed_app(mut db, tmp.path(), move pcm, sealed_end)
+            app.chunks.parts.push("First sentence.")
+            let sub = ChunkSubmitter { in_memory: true }
+            let followups: Vec<Event> = []
+            live_run_offline_with(mut app, 1, 700 * NS_PER_MS, mut followups, mut sub)
+
+            assert sub.submitted_lens.len() == 0
+            assert !app.pauses.recording
+            assert app.chunks.gen == 0 && app.chunks.spans.len() == 0
+            assert followups.len() == 1
+            let Event.OfflineFinished { gen, text, ok, .. } = followups[0] else {
+                assert false
+                return
+            }
+            assert gen == 1 && ok && text == "First sentence."
+        }
+    }
+}
+
+test "live_run_offline skips silent tail while an earlier chunk is in flight and finishes on completion" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex_host.AsrHost, hex_host.PasteHost, hex_host.CleanupHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-ct-flight-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+
+        let pcm: Vec<f32> = []
+        pp_speech(mut pcm, 1_000, 61)
+        let sealed_end = pcm.len()
+        ct_push_zeros(mut pcm, 3_400)
+
+        let app = ct_new_sealed_app(mut db, tmp.path(), move pcm, sealed_end)
+        let sub = ChunkSubmitter { in_memory: true }
+        let followups: Vec<Event> = []
+        live_run_offline_with(mut app, 1, 700 * NS_PER_MS, mut followups, mut sub)
+
+        assert sub.submitted_lens.len() == 0
+        assert followups.len() == 0
+        assert !app.pauses.recording
+        assert app.chunks.gen == 1 && app.chunks.spans.len() == 1 && app.chunks.next_idx == 1
+
+        let done: Vec<Event> = []
+        live_offline_final(mut app, "In flight chunk.", 1, 95, 900 * NS_PER_MS, mut done)
+        assert app.chunks.gen == 0
+        assert done.len() == 1
+        let Event.OfflineFinished { gen, text, ok, .. } = done[0] else {
+            assert false
+            return
+        }
+        assert gen == 1 && ok && text == "In flight chunk."
+    }
+}
+
+test "live_run_offline still submits a quiet short trailing pulse and reports submit failure" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex_host.AsrHost, hex_host.PasteHost, hex_host.CleanupHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-ct-soft-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+
+        let pcm: Vec<f32> = []
+        pp_speech(mut pcm, 1_000, 71)
+        let sealed_end = pcm.len()
+        ct_push_zeros(mut pcm, 320)
+        ct_push_sine(mut pcm, 60, 0.004f32)
+        ct_push_zeros(mut pcm, 200)
+        let tail_len = pcm.len() - sealed_end
+        let pcm_fail = pcm.clone()
+
+        let app = ct_new_sealed_app(mut db, tmp.path(), move pcm, sealed_end)
+        app.chunks.parts.push("First part.")
+        let sub = ChunkSubmitter { in_memory: true }
+        let followups: Vec<Event> = []
+        live_run_offline_with(mut app, 1, 700 * NS_PER_MS, mut followups, mut sub)
+
+        assert sub.submitted_lens.len() == 1 && sub.submitted_lens[0] == tail_len
+        assert app.chunks.spans.len() == 2 && app.chunks.next_idx == 2
+        assert followups.len() == 0
+
+        let app_fail = ct_new_sealed_app(mut db, tmp.path(), move pcm_fail, sealed_end)
+        app_fail.chunks.parts.push("First part.")
+        let sub_fail = ChunkSubmitter { in_memory: true, allow: false }
+        let err_evs: Vec<Event> = []
+        live_run_offline_with(mut app_fail, 1, 700 * NS_PER_MS, mut err_evs, mut sub_fail)
+
+        assert err_evs.len() == 1 && err_evs[0] is Event.ErrorOccurred
+        assert app_fail.chunks.gen == 0 && app_fail.pauses.gen == 0
+    }
+}
+
+test "live_run_offline keeps question-seam whole-clip retry when skipping a silent tail" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex_host.AsrHost, hex_host.PasteHost, hex_host.CleanupHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-ct-q-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+
+        let pcm: Vec<f32> = []
+        pp_speech(mut pcm, 1_000, 81)
+        let mid = pcm.len()
+        pp_speech(mut pcm, 1_000, 82)
+        let sealed_end = pcm.len()
+        ct_push_zeros(mut pcm, 1_000)
+        let total_len = pcm.len()
+        let pcm_single = pcm.clone()
+
+        // Two sealed chunks where the first ends on '?': whole clip is retried, not just the tail.
+        let app = ct_new_sealed_app(mut db, tmp.path(), move pcm, sealed_end)
+        app.chunks.spans.clear()
+        app.chunks.spans.push(AudioChunkSpan { start: 0, end: mid })
+        app.chunks.spans.push(AudioChunkSpan { start: mid, end: sealed_end })
+        app.chunks.next_idx = 2
+        app.chunks.parts.push("Did the backup finish?")
+        app.chunks.parts.push("It did.")
+        let sub = ChunkSubmitter { in_memory: true }
+        let followups: Vec<Event> = []
+        live_run_offline_with(mut app, 1, 700 * NS_PER_MS, mut followups, mut sub)
+
+        assert sub.submitted_lens.len() == 1 && sub.submitted_lens[0] == total_len
+        assert app.chunks.retried_whole
+        assert followups.len() == 0
+
+        // Single sealed chunk ending on '?' with only a silent tail has no following seam to retry.
+        let app_one = ct_new_sealed_app(mut db, tmp.path(), move pcm_single, sealed_end)
+        app_one.chunks.parts.push("Is it done?")
+        let sub_one = ChunkSubmitter { in_memory: true }
+        let one_evs: Vec<Event> = []
+        live_run_offline_with(mut app_one, 1, 700 * NS_PER_MS, mut one_evs, mut sub_one)
+
+        assert sub_one.submitted_lens.len() == 0
+        assert one_evs.len() == 1
+        let Event.OfflineFinished { text, ok, .. } = one_evs[0] else {
+            assert false
+            return
+        }
+        assert ok && text == "Is it done?"
+    }
+}
+
+test "live_run_offline does not emit empty OfflineFinished when release-time pause seal fails" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex_host.AsrHost, hex_host.PasteHost, hex_host.CleanupHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-ct-err-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+
+        let pcm: Vec<f32> = []
+        ct_push_zeros(mut pcm, 100)
+        pp_speech(mut pcm, 12_400, 91)
+        ct_push_zeros(mut pcm, 1_400)
+
+        let app = tx_new_finalizing_app(mut db, tmp.path(), "")
+        app.audio.captured_16k = move pcm
+        // Unknown non-zero handle fails closed in AsrHost when live_feed_pauses submits the new seal.
+        app.models.active_handle = 999_999
+        app.pauses.gen = 1
+        app.pauses.recording = true
+        app.pauses.fed = 0
+        app.chunks.gen = 1
+        app.chunks.spans.push(AudioChunkSpan { start: 0, end: 1_600 })
+        app.chunks.next_idx = 1
+        app.chunks.parts.push("Earlier.")
+
+        let sub = ChunkSubmitter { in_memory: true }
+        let followups: Vec<Event> = []
+        live_run_offline_with(mut app, 1, 700 * NS_PER_MS, mut followups, mut sub)
+
+        assert sub.submitted_lens.len() == 0
+        assert app.chunks.gen == 0 && app.pauses.gen == 0
+        assert followups.len() == 1 && followups[0] is Event.ErrorOccurred
+    }
+}
