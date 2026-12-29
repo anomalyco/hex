@@ -1,0 +1,293 @@
+/// Pure-Blood unit tests for the non-blocking Capture intro screen: `capture_intro_seen`
+/// default and persistence, dismiss/reopen (`Show intro`), first-capture auto-dismiss,
+/// conflict-warning detection, middle truncation, hit-testing, and rendering smoke tests.
+/// Never triggers permission prompts, wakes displays, or steals focus.
+namespace hex
+
+priv fn capit_mid(r: ui.Rect) -> (f32, f32) {
+    (r.x + r.w * 0.5, r.y + r.h * 0.5)
+}
+
+priv fn capit_chord(cmd: ModSide, shift: ModSide, opt: ModSide, ctrl: ModSide, kc: u16) -> HotkeyBinding {
+    HotkeyBinding { cmd, shift, opt, ctrl, key_code: .Some(kc), mode: .Tap }
+}
+
+test "capture intro: intro_seen defaults to false and persists in sqlite" {
+    assert !CaptureSettings {}.intro_seen
+    provide { std.sys.Host } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+
+        let defaults = load_capture_settings(mut db)
+        assert !defaults.intro_seen
+
+        let s = CaptureSettings { intro_seen: true }
+        save_capture_settings(mut db, s)?
+        assert load_capture_settings(mut db).intro_seen
+
+        let reset = CaptureSettings { intro_seen: false }
+        save_capture_settings(mut db, reset)?
+        assert !load_capture_settings(mut db).intro_seen
+    }
+}
+
+test "capture intro: middle_truncate handles ASCII, bounds, and UTF-8" {
+    assert capture_middle_truncate("abc", 5) == "abc"
+    assert capture_middle_truncate("abcde", 5) == "abcde"
+    assert capture_middle_truncate("abcdef", 5) == "ab…ef"
+    assert capture_middle_truncate("abcdefg", 4) == "a…fg"
+    assert capture_middle_truncate("abc", 1) == "…"
+    assert capture_middle_truncate("abc", 0) == ""
+    assert capture_middle_truncate("日本語のフォルダ/スクリーンショット", 10) == "日本語の…ンショット"
+}
+
+test "capture intro: visibility, dismiss, transient reopen, and first-capture auto-dismiss" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-cap-intro-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+
+        let app = lapi_new_live_app(mut db, tmp.path())
+        sync_captures_panel_mem(mut app)
+        assert !app.capture.settings.intro_seen
+        assert capture_intro_shown(app.history.captures)
+
+        // Switching to Settings stays unblocked even before dismissing.
+        app.history.captures.settings_open = true
+        assert !capture_intro_shown(app.history.captures)
+        app.history.captures.settings_open = false
+        assert capture_intro_shown(app.history.captures)
+
+        // Disabling captures hides the intro.
+        app.history.captures.settings_data.cfg.enabled = false
+        assert !capture_intro_shown(app.history.captures)
+        app.history.captures.settings_data.cfg.enabled = true
+
+        // Dismissing persists capture_intro_seen = true and enters the normal Captures view.
+        dismiss_capture_intro(mut app, mut db)
+        assert app.capture.settings.intro_seen
+        assert !app.history.captures.intro.reopened
+        assert !app.history.captures.settings_open
+        assert !capture_intro_shown(app.history.captures)
+        assert load_capture_settings(mut db).intro_seen
+
+        // Reopening from Settings uses transient UI state and keeps persisted intro_seen = true.
+        app.history.captures.settings_open = true
+        reopen_capture_intro(mut app)
+        assert !app.history.captures.settings_open
+        assert app.history.captures.intro.reopened
+        assert app.capture.settings.intro_seen
+        assert capture_intro_shown(app.history.captures)
+        assert load_capture_settings(mut db).intro_seen
+
+        // Dismissing again clears transient reopen.
+        dismiss_capture_intro(mut app, mut db)
+        assert !capture_intro_shown(app.history.captures)
+        assert !app.history.captures.intro.reopened
+
+        // First completed capture marks intro_seen in memory and flushes once to SQLite.
+        let db2 = history_open_memory()?
+        defer { bsqlite.Database.close(move db2) }
+        let app2 = lapi_new_live_app(mut db2, tmp.path())
+        app2.history.tab = .Captures
+        sync_captures_panel_mem(mut app2)
+        assert capture_intro_shown(app2.history.captures)
+        capture_mark_intro_seen_mem(mut app2)
+        assert app2.capture.settings.intro_seen
+        assert app2.capture.intro_seen_dirty
+        assert !capture_intro_shown(app2.history.captures)
+        app2.capture.phase = .Recording
+        flush_capture_intro_seen(mut app2, mut db2)
+        assert !app2.capture.intro_seen_dirty
+        assert app2.history.captures.intro.rec_active
+        assert load_capture_settings(mut db2).intro_seen
+    }
+}
+
+test "capture intro: conflict-warning detection and macOS system chords" {
+    let primary = capit_chord(.Any, .Off, .Any, .Off, 18u16)
+    let extra0 = capit_chord(.Any, .Off, .Any, .Off, 19u16)
+    let extras: Vec<HotkeyBinding> = [extra0]
+    let paste_last = HotkeyBinding.paste_last_default()
+    let cancel = capit_chord(.Off, .Off, .Any, .Any, 22u16)
+
+    // Unbound and distinct bindings report no conflicts.
+    let empty_c = capture_intro_conflicts(primary, extras.view_of(), .Some(paste_last), .Some(cancel), CaptureSettings {}, true)
+    assert empty_c.still == "" && empty_c.record == "" && !empty_c.mac_takes
+
+    let distinct = CaptureSettings {
+        area_hotkey: .Some(capit_chord(.Any, .Off, .Any, .Any, 19u16)),
+        text_hotkey: .Some(capit_chord(.Any, .Off, .Any, .Any, 20u16)),
+        record_hotkey: .Some(capit_chord(.Any, .Off, .Any, .Any, 21u16)),
+    }
+    let ok_c = capture_intro_conflicts(primary, extras.view_of(), .Some(paste_last), .Some(cancel), distinct, true)
+    assert ok_c.area == "" && ok_c.text == "" && ok_c.still == "" && ok_c.record == "" && !ok_c.mac_takes
+
+    // Clashes against primary, extra, paste-last, cancel, and sibling capture slots.
+    let clash_primary = CaptureSettings {
+        area_hotkey: .Some(primary),
+        record_hotkey: .Some(paste_last),
+    }
+    let cp = capture_intro_conflicts(primary, extras.view_of(), .Some(paste_last), .Some(cancel), clash_primary, true)
+    assert cp.area == ShortcutSlot.Primary.label()
+    assert cp.still == ShortcutSlot.Primary.label()
+    assert cp.record == ShortcutSlot.PasteLast.label()
+
+    let clash_extra = CaptureSettings {
+        window_hotkey: .Some(extra0),
+        record_hotkey: .Some(cancel),
+    }
+    let ce = capture_intro_conflicts(primary, extras.view_of(), .Some(paste_last), .Some(cancel), clash_extra, true)
+    assert ce.still == ShortcutSlot.Extra { index: 0u8 }.label()
+    assert ce.record == ShortcutSlot.Cancel.label()
+
+    let shared = capit_chord(.Any, .Off, .Any, .Any, 23u16)
+    let clash_sibling = CaptureSettings {
+        text_hotkey: .Some(shared),
+        record_hotkey: .Some(shared),
+    }
+    let cs = capture_intro_conflicts(primary, extras.view_of(), .None, .None, clash_sibling, true)
+    assert cs.text == ShortcutSlot.CapRecord.label()
+    assert cs.record == ShortcutSlot.CapOcr.label()
+
+    // Opposite modifier sides do not conflict.
+    let left_opt = capit_chord(.Off, .Off, .Left, .Off, 26u16)
+    let right_opt = capit_chord(.Off, .Off, .Right, .Off, 26u16)
+    let sided = CaptureSettings { area_hotkey: .Some(left_opt), record_hotkey: .Some(right_opt) }
+    let sd = capture_intro_conflicts(primary, extras.view_of(), .None, .None, sided, true)
+    assert sd.still == "" && sd.record == ""
+
+    // macOS default screenshot chords (Shift+Cmd+3/4/5).
+    let sc3 = capit_chord(.Any, .Any, .Off, .Off, 20u16)
+    let sc4 = capit_chord(.Any, .Any, .Off, .Off, 21u16)
+    let sc5 = capit_chord(.Any, .Any, .Off, .Off, 23u16)
+    let sc4_ctrl = capit_chord(.Any, .Any, .Off, .Any, 21u16)
+    assert capture_is_macos_system_screenshot_chord(sc3)
+    assert capture_is_macos_system_screenshot_chord(sc4)
+    assert capture_is_macos_system_screenshot_chord(sc5)
+    assert !capture_is_macos_system_screenshot_chord(sc4_ctrl)
+    let mac_cfg = CaptureSettings { area_hotkey: .Some(sc4) }
+    assert capture_intro_conflicts(primary, extras.view_of(), .None, .None, mac_cfg, true).mac_takes
+    assert !capture_intro_conflicts(primary, extras.view_of(), .None, .None, mac_cfg, false).mac_takes
+}
+
+test "capture intro: rendering smoke, primary-button rule, hit-testing, and Show intro" {
+    // At most one primary accent button: Allow takes Accent when permission is missing.
+    assert capture_intro_cta_tone(true, true) == ButtonTone.Plain
+    assert capture_intro_cta_tone(true, false) == ButtonTone.Accent
+    assert capture_intro_cta_tone(false, true) == ButtonTone.Accent
+
+    let w = DS_WINDOW_W
+    let h = DS_WINDOW_H
+    let clip = page_clip(w, h)
+    let cs = CapturesUiState { rows: sample_captures_rows() }
+    cs.intro.folder_full = "/var/example/very/long/path/to/saved/captures/folder"
+    assert capture_intro_shown(cs)
+
+    // Keyboard list shortcuts are ignored while the intro is displayed.
+    assert captures_pane_key(mut cs, 13i32, false) is .None
+    assert captures_pane_key(mut cs, 127i32, true) is .None
+
+    // Header capture buttons and Settings switcher remain clickable (non-blocking).
+    let seg = captures_mode_seg_rect(w)
+    assert captures_pane_click(w, h, 0.0, cs, seg.x + seg.w - 12.0, seg.y + seg.h * 0.5) == .Some(.ToggleSettings)
+    if host_overlays_supported() {
+        let (hx, hy) = capit_mid(captures_header_btn_rect(w, 0))
+        assert captures_pane_click(w, h, 0.0, cs, hx, hy) == .Some(.Trigger { mode: .Area })
+    }
+
+    // Two-mode default (unbound -> "Not set", no permission card).
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+    draw_capture_intro_for(mut fb, mut tb, w, 0.0, Pointer {}, cs, clip, Palette.dark(), true, true)
+    let drawn = std.text.from_utf8(tb) ?? ""
+    assert fb.quads.len() > 0
+    assert drawn.contains("Capture your screen")
+    assert drawn.contains("Screenshots & copy text")
+    assert drawn.contains("Screen recording")
+    assert drawn.contains("Not set")
+    assert drawn.contains("Get started")
+    assert drawn.contains("Nothing uploads.")
+    assert drawn.contains("…")
+    assert !drawn.contains("Allow")
+    assert !drawn.contains("Test shortcut")
+
+    let lay = capture_intro_layout_for(w, clip, 0.0, cs, true, true)
+    assert lay.perm_card is .None && lay.shots_card is .Some && !lay.narrow
+    let (cx, cy) = capit_mid(lay.cta_btn)
+    assert capture_intro_click_for(w, clip, 0.0, cs, cx, cy, true, true) == .Some(.DismissIntro)
+
+    // Permission missing + bound keycaps + conflicts + narrow stacked + light palette.
+    cs.screen_rec_missing = true
+    cs.settings_data.cfg.area_hotkey = .Some(capit_chord(.Any, .Any, .Off, .Off, 21u16))
+    cs.settings_data.cfg.text_hotkey = .Some(HotkeyBinding.paste_last_default())
+    cs.settings_data.cfg.record_hotkey = .Some(HotkeyBinding.paste_last_default())
+    cs.intro.still_conflict = "Paste last"
+    cs.intro.record_conflict = "Paste last"
+    cs.intro.mac_takes_shortcut = true
+    for corner in [CapsuleCorner.TopLeft, CapsuleCorner.TopRight, CapsuleCorner.BottomLeft, CapsuleCorner.BottomRight] {
+        cs.settings_data.cfg.stack_corner = corner
+        let fb_c = ui.engine.FrameBuffers.new()
+        let tb_c: Vec<u8> = []
+        draw_capture_intro_for(mut fb_c, mut tb_c, 620.0, 0.0, Pointer {}, cs, page_clip(620.0, 760.0), Palette.light(), true, true)
+        let txt = std.text.from_utf8(tb_c) ?? ""
+        assert txt.contains("Allow")
+        assert txt.contains("Already in use · Paste last")
+        assert txt.contains("macOS takes this first")
+        assert txt.contains("4")
+        assert !txt.contains("Not set")
+    }
+    let lay_n = capture_intro_layout_for(620.0, page_clip(620.0, 760.0), 0.0, cs, true, true)
+    assert lay_n.narrow && lay_n.perm_btn is .Some
+    if lay_n.perm_btn is .Some(pb) {
+        let (px, py) = capit_mid(pb)
+        assert capture_intro_click_for(620.0, page_clip(620.0, 760.0), 0.0, cs, px, py, true, true) == .Some(.OpenScreenRecordingSettings)
+    }
+
+    // Just-granted confirmation row + Start capturing CTA + active recording Stop button.
+    cs.screen_rec_missing = false
+    cs.intro.perm_asked = true
+    cs.intro.rec_active = true
+    let fb_g = ui.engine.FrameBuffers.new()
+    let tb_g: Vec<u8> = []
+    draw_capture_intro_for(mut fb_g, mut tb_g, w, 0.0, Pointer {}, cs, clip, Palette.dark(), true, true)
+    let txt_g = std.text.from_utf8(tb_g) ?? ""
+    assert txt_g.contains("Screen Recording is on")
+    assert txt_g.contains("Allowed")
+    assert txt_g.contains("Start capturing")
+    assert txt_g.contains("Stop recording")
+    let lay_g = capture_intro_layout_for(w, clip, 0.0, cs, true, true)
+    assert lay_g.rec_stop_btn is .Some
+    if lay_g.rec_stop_btn is .Some(sb) {
+        let (sx, sy) = capit_mid(sb)
+        assert capture_intro_click_for(w, clip, 0.0, cs, sx, sy, true, true) == .Some(.Trigger { mode: .Record })
+    }
+
+    // Single-mode (portable / no overlays).
+    cs.intro.rec_active = false
+    cs.intro.perm_asked = false
+    let fb_p = ui.engine.FrameBuffers.new()
+    let tb_p: Vec<u8> = []
+    draw_capture_intro_for(mut fb_p, mut tb_p, w, 0.0, Pointer {}, cs, clip, Palette.dark(), false, false)
+    let txt_p = std.text.from_utf8(tb_p) ?? ""
+    assert txt_p.contains("Record your screen")
+    assert !txt_p.contains("Screenshots & copy text")
+    assert capture_intro_layout_for(w, clip, 0.0, cs, false, false).shots_card is .None
+
+    // Show intro button in Capture settings panel (visible & clickable when enabled, hidden when disabled).
+    let top_y = capv_settings_base_y
+    let card1 = csv_layout(w, top_y, CaptureFormat.Png).card1
+    let show_r = capture_show_intro_btn_rect(card1)
+    assert show_r.y >= DS_PAGE_CLIP_Y && show_r.y + show_r.h <= card1.y
+    let (bx, by) = capit_mid(show_r)
+    let sdata = CaptureSettingsPanelData { cfg: CaptureSettings { enabled: true, intro_seen: true } }
+    assert capture_settings_panel_click(w, top_y, sdata, bx, by) == .Some(CaptureSettingAction.ShowIntro)
+    let fb_s = ui.engine.FrameBuffers.new()
+    let tb_s: Vec<u8> = []
+    draw_capture_settings_panel(mut fb_s, mut tb_s, w, top_y, sdata, Pointer {}, clip, Palette.dark())
+    assert (std.text.from_utf8(tb_s) ?? "").contains("Show intro")
+
+    let off_data = CaptureSettingsPanelData { cfg: CaptureSettings { enabled: false, intro_seen: true } }
+    assert capture_settings_panel_click(w, top_y, off_data, bx, by) is .None
+}

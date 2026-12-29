@@ -224,6 +224,7 @@ priv fn himp_apply_tx(preview: HexImportPreview, mut db: bsqlite.Database) -> He
     }
     for s in preview.skipped { himp_push_skipped(mut res.skipped, s) }
     himp_apply_modes_and_hotkeys(preview, mut db, mut res)?
+    himp_apply_capture(preview.capture, mut db, mut res)?
     let _ = db.exec("COMMIT")?
     res
 }
@@ -395,6 +396,7 @@ priv fn sync_live_hex_import_preview(
         app.history.dirty = true
     }
     himp_sync_live_modes_and_hotkeys(mut app, preview, applied)
+    himp_sync_live_capture(mut app, preview.capture)
     let fx = HexImportSyncFx {}
     for field in HIMP_ALL_SCALARS {
         himp_sync_live_scalar(field, mut app, preview, mut db, mut fx)

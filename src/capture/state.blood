@@ -129,129 +129,40 @@ priv struct CaptureSettings {
     save_file: bool = true
     quick_access: bool = true
     stack_corner: CapsuleCorner = CapsuleCorner.BottomLeft
+    stack_order: CaptureStackOrder = CaptureStackOrder.NewestFirst
+    dismiss_hint_shown: bool = false
     freeze_screen: bool = true
     timer_seconds: u64 = 0
+    cursor_info: bool = false
+    hide_desktop_icons: bool = false
+    toolbar_position: CaptureToolbarPos = CaptureToolbarPos.Top
+    window_wallpaper: bool = false
+    window_padding: u64 = 0
+    window_shadow: bool = false
     frame_rate: u64 = 60
     max_resolution: u64 = 0
     record_codec: RecordCodec = RecordCodec.H264
+    record_quality: u64 = 1
     record_mic: bool = true
     record_sys_audio: bool = false
     record_copy_file: bool = false
     record_save_file: bool = true
+    record_quick_access: bool = true
+    show_overlays_in_recordings: bool = false
+    toolbar_hotkey: Option<HotkeyBinding> = .None
     area_hotkey: Option<HotkeyBinding> = .None
     window_hotkey: Option<HotkeyBinding> = .None
     screen_hotkey: Option<HotkeyBinding> = .None
     text_hotkey: Option<HotkeyBinding> = .None
+    history_hotkey: Option<HotkeyBinding> = .None
     record_hotkey: Option<HotkeyBinding> = .None
     annotate_hotkey: Option<HotkeyBinding> = .None
+    intro_seen: bool = false
     folder: str = ""
+    history_enabled: bool = false
+    history_days: u64 = CAP_HISTORY_DEFAULT_DAYS
 }
 
-
-priv fn cap_parse_bool(raw: str) -> Option<bool> {
-    let t = std.text.lower(raw.trim())
-    if t == "1" || t == "true" || t == "yes" || t == "on" { .Some(true) }
-    else if t == "0" || t == "false" || t == "no" || t == "off" { .Some(false) }
-    else { .None }
-}
-
-priv fn cap_load_bool(mut db: bsqlite.Database, key: str, default_val: bool) -> bool needs { std.sys.Fs } {
-    match load_text_setting(mut db, key) {
-        .Some(raw) => match cap_parse_bool(raw) {
-            .Some(v) => v
-            .None => default_val
-        }
-        .None => default_val
-    }
-}
-
-
-priv fn cap_load_u64(mut db: bsqlite.Database, key: str, default_val: u64) -> u64 needs { std.sys.Fs } {
-    match load_text_setting(mut db, key) {
-        .Some(raw) => match parse_u64_opt(raw.trim()) {
-            .Some(v) => v
-            .None => default_val
-        }
-        .None => default_val
-    }
-}
-
-priv fn cap_load_hotkey(mut db: bsqlite.Database, key: str) -> Option<HotkeyBinding> needs { std.sys.Fs } {
-    let parsed: Option<HotkeyBinding> = match load_text_setting(mut db, key) {
-        .Some(raw) => parse_optional_hotkey_setting(raw)
-        .None => Option<HotkeyBinding>.None
-    }
-    parsed
-}
-
-priv fn cap_bool_setting_str(b: bool) -> str {
-    if b { "1" } else { "0" }
-}
-
-priv fn load_capture_settings(mut db: bsqlite.Database) -> CaptureSettings needs { std.sys.Fs } {
-    let format = CaptureFormat.from_slug(load_text_setting(mut db, "capture_format") ?? "")
-    let stack_corner: CapsuleCorner = match load_text_setting(mut db, "capture_stack_corner") {
-        .Some(raw) => if raw.trim().len() == 0 { CapsuleCorner.BottomLeft } else { CapsuleCorner.from_slug(raw) }
-        .None => CapsuleCorner.BottomLeft
-    }
-    let record_codec = RecordCodec.from_slug(load_text_setting(mut db, "capture_record_codec") ?? "")
-    let folder = load_text_setting(mut db, "capture_folder") ?? ""
-    CaptureSettings {
-        enabled: cap_load_bool(mut db, "capture_enabled", true),
-        format,
-        jpeg_quality: cap_load_u64(mut db, "capture_jpeg_quality", 90),
-        scale_1x: cap_load_bool(mut db, "capture_scale_1x", false),
-        copy_file: cap_load_bool(mut db, "capture_copy_file", true),
-        copy_closes: cap_load_bool(mut db, "capture_copy_closes", true),
-        save_file: cap_load_bool(mut db, "capture_save_file", true),
-        quick_access: cap_load_bool(mut db, "capture_quick_access", true),
-        stack_corner,
-        freeze_screen: cap_load_bool(mut db, "capture_freeze_screen", true),
-        timer_seconds: cap_load_u64(mut db, "capture_timer_seconds", 0),
-        frame_rate: cap_load_u64(mut db, "capture_frame_rate", 60),
-        max_resolution: cap_load_u64(mut db, "capture_max_resolution", 0),
-        record_codec,
-        record_mic: cap_load_bool(mut db, "capture_record_mic", true),
-        record_sys_audio: cap_load_bool(mut db, "capture_record_sys_audio", false),
-        record_copy_file: cap_load_bool(mut db, "capture_record_copy_file", false),
-        record_save_file: cap_load_bool(mut db, "capture_record_save_file", true),
-        area_hotkey: cap_load_hotkey(mut db, "capture_area_hotkey"),
-        window_hotkey: cap_load_hotkey(mut db, "capture_window_hotkey"),
-        screen_hotkey: cap_load_hotkey(mut db, "capture_screen_hotkey"),
-        text_hotkey: cap_load_hotkey(mut db, "capture_text_hotkey"),
-        record_hotkey: cap_load_hotkey(mut db, "capture_record_hotkey"),
-        annotate_hotkey: cap_load_hotkey(mut db, "capture_annotate_hotkey"),
-        folder,
-    }
-}
-
-priv fn save_capture_settings(mut db: bsqlite.Database, s: CaptureSettings) needs { std.sys.Fs } fails { bsqlite.Error } {
-    history_set_setting(mut db, "capture_enabled", cap_bool_setting_str(s.enabled))?
-    history_set_setting(mut db, "capture_format", s.format.slug())?
-    history_set_setting(mut db, "capture_jpeg_quality", "${s.jpeg_quality}")?
-    history_set_setting(mut db, "capture_scale_1x", cap_bool_setting_str(s.scale_1x))?
-    history_set_setting(mut db, "capture_copy_file", cap_bool_setting_str(s.copy_file))?
-    history_set_setting(mut db, "capture_copy_closes", cap_bool_setting_str(s.copy_closes))?
-    history_set_setting(mut db, "capture_save_file", cap_bool_setting_str(s.save_file))?
-    history_set_setting(mut db, "capture_quick_access", cap_bool_setting_str(s.quick_access))?
-    history_set_setting(mut db, "capture_stack_corner", s.stack_corner.slug())?
-    history_set_setting(mut db, "capture_freeze_screen", cap_bool_setting_str(s.freeze_screen))?
-    history_set_setting(mut db, "capture_timer_seconds", "${s.timer_seconds}")?
-    history_set_setting(mut db, "capture_frame_rate", "${s.frame_rate}")?
-    history_set_setting(mut db, "capture_max_resolution", "${s.max_resolution}")?
-    history_set_setting(mut db, "capture_record_codec", s.record_codec.slug())?
-    history_set_setting(mut db, "capture_record_mic", cap_bool_setting_str(s.record_mic))?
-    history_set_setting(mut db, "capture_record_sys_audio", cap_bool_setting_str(s.record_sys_audio))?
-    history_set_setting(mut db, "capture_record_copy_file", cap_bool_setting_str(s.record_copy_file))?
-    history_set_setting(mut db, "capture_record_save_file", cap_bool_setting_str(s.record_save_file))?
-    history_set_setting(mut db, "capture_area_hotkey", format_paste_last_setting(s.area_hotkey))?
-    history_set_setting(mut db, "capture_window_hotkey", format_paste_last_setting(s.window_hotkey))?
-    history_set_setting(mut db, "capture_screen_hotkey", format_paste_last_setting(s.screen_hotkey))?
-    history_set_setting(mut db, "capture_text_hotkey", format_paste_last_setting(s.text_hotkey))?
-    history_set_setting(mut db, "capture_record_hotkey", format_paste_last_setting(s.record_hotkey))?
-    history_set_setting(mut db, "capture_annotate_hotkey", format_paste_last_setting(s.annotate_hotkey))?
-    history_set_setting(mut db, "capture_folder", s.folder)?
-}
 
 priv fn cap_pad2_u64(v: u64) -> str {
     if v < 10 { "0${v}" } else { "${v}" }
@@ -346,6 +257,29 @@ priv fn cap_has_nul(s: str) -> bool {
         if s.byte(i) == 0u8 { return true }
     }
     false
+}
+
+/// Validates a custom capture save folder: non-empty, <= 4096 bytes, no NUL bytes,
+/// absolute, and not a filesystem root. Strips trailing directory separators.
+priv fn capture_validate_folder(raw: str) -> Option<str> {
+    let t = raw.trim()
+    if t.len() == 0 || t.len() > 4096 || cap_has_nul(t) { return .None }
+    if !path_is_any_abs(t) { return .None }
+    let clean = capture_strip_trailing_slashes(t)
+    if clean.len() == 0 || path_is_root(clean) { return .None }
+    .Some(clean)
+}
+
+/// Validates a user-chosen capture folder and confirms it currently resolves to a directory.
+priv fn capture_validate_existing_folder(raw: str) -> Option<str> needs { std.sys.Fs } {
+    let .Some(clean) = capture_validate_folder(raw) else { return .None }
+    let is_dir: bool = try { std.sys.Fs.stat(clean)?.kind is std.sys.FileKind.Dir } catch { std.sys.IoError { .. } => false }
+    if is_dir { .Some(clean) } else { .None }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn capture_record_has_destination(s: CaptureSettings) -> bool {
+    s.record_save_file || s.record_copy_file || s.record_quick_access
 }
 
 priv fn cap_matches_resolved_dir(resolved_parent: str, dir: str) -> bool needs { std.sys.Fs } {
@@ -572,6 +506,7 @@ priv fn capture_format_elapsed(ms: u64) -> str {
 priv enum CapturePhase {
     Idle
     Picking
+    RecSetup
     Countdown { due_ms: u64, mode: CaptureMode, target_id: u64 }
     Starting
     Recording
@@ -584,6 +519,7 @@ priv fn capture_phase_slug(phase: CapturePhase) -> str {
     match phase {
         CapturePhase.Idle => "idle"
         CapturePhase.Picking => "picking"
+        CapturePhase.RecSetup => "setup"
         CapturePhase.Countdown => "countdown"
         CapturePhase.Starting => "starting"
         CapturePhase.Recording => "recording"
@@ -593,14 +529,23 @@ priv fn capture_phase_slug(phase: CapturePhase) -> str {
 }
 
 /// Confirmed still-capture target held while a post-selection countdown runs.
-@derive(Copy, Show)
+@derive(Show)
 priv struct CaptureShotTarget {
     mode: CaptureMode
     target_id: u64 = 0
+    display_id: u64 = 0
     x: f64 = 0.0
     y: f64 = 0.0
     w: f64 = 0.0
     h: f64 = 0.0
+    timer_override: Option<u64> = .None
+}
+
+/// Resolves the Quick Access anchor display for a still shot without forwarding a window ID.
+@budget(max_heap_allocs: 0)
+priv fn capture_shot_display_id(shot: CaptureShotTarget) -> u64 {
+    if shot.display_id != 0 { return shot.display_id }
+    if shot.mode is .Window { 0u64 } else { shot.target_id }
 }
 
 @budget(max_heap_allocs: 0)
@@ -647,6 +592,8 @@ priv struct CapturePicker {
     open_ok: bool = true
     opened: Vec<CaptureMode> = []
     opened_freeze: Vec<bool> = []
+    opened_hide_toolbar: Vec<bool> = []
+    cursor_display_id: u64 = 0
     shots: Vec<CaptureShotTarget> = []
     pill_titles: Vec<str> = []
     pill_hides: u64 = 0
@@ -668,6 +615,7 @@ priv struct LiveCaptureRuntime {
     phase: CapturePhase = CapturePhase.Idle
     active_rec_path: str = ""
     last_error: str = ""
+    dismiss_hint_dirty: bool = false
     rec_hud_shown_kind: u64 = 0
     rec_hud_last_sec: u64 = 0
     rec_hud_last_flags: u64 = 0
@@ -688,21 +636,35 @@ priv struct LiveCaptureRuntime {
     rec_hud_rect_w: f64 = 0.0
     rec_hud_rect_h: f64 = 0.0
     rec_hud_cancelled: bool = false
+    rec_hud: RecHudMeta = RecHudMeta {}
+    settings_dirty: bool = false
     pending_shot: Option<CaptureShotTarget> = .None
     countdown_shown_sec: u64 = 0
     ocr: LiveOcrState = LiveOcrState {}
     last_now_ms: u64 = 0
+    last_lease_poll_ms: u64 = 0
+    still_leases: Vec<StillLease> = []
+    tz_offset_secs: i64 = 0
+    last_history_sweep_ms: u64 = 0
     disk_cache: CapturesDiskCache = CapturesDiskCache {}
     use_blood_shot_editor: bool = false
     shot_editor_allow_window: bool = false
     pending_editor_path: str = ""
+    intro_seen_dirty: bool = false
     shot_editor: Option<ShotEditorWin> = .None
     native_editor: ShotEditorBridge = ShotEditorBridge {}
+    sym_hotkeys_available: bool = false
+    sym_hotkeys_confirm: SymHotkeysConfirm = SymHotkeysConfirm.None
+    sym_hotkeys_failed: bool = false
 }
 
 priv fn init_live_capture(mut db: bsqlite.Database, db_path: str) -> LiveCaptureRuntime needs { std.sys.Fs } {
+    init_live_capture_for(mut db, db_path, false)
+}
+
+priv fn init_live_capture_for(mut db: bsqlite.Database, db_path: str, use_macos_defaults: bool) -> LiveCaptureRuntime needs { std.sys.Fs } {
     LiveCaptureRuntime {
-        settings: load_capture_settings(mut db),
+        settings: load_capture_settings_for(mut db, use_macos_defaults),
         base_dir: path_dirname(db_path),
     }
 }
@@ -721,10 +683,7 @@ priv fn capture_format_list(root: str) -> str needs { std.sys.Fs } {
     out
 }
 
-priv fn cap_sweep_temp_recordings(base_dir: str, now_ms: u64) needs { std.sys.Fs } {
-    let clean = capture_strip_trailing_slashes(base_dir.trim())
-    if clean.len() == 0 || clean == "/" { return }
-    let tdir = capture_temp_dir(clean)
+priv fn cap_sweep_temp_dir(tdir: str, now_ms: u64) needs { std.sys.Fs } {
     let is_link: bool = try {
         let _ = std.sys.Fs.read_link(tdir)?
         true
@@ -752,5 +711,12 @@ priv fn cap_sweep_temp_recordings(base_dir: str, now_ms: u64) needs { std.sys.Fs
             } catch { std.sys.IoError { .. } => false }
         }
     }
+}
+
+priv fn cap_sweep_temp_recordings(base_dir: str, now_ms: u64) needs { std.sys.Fs } {
+    let clean = capture_strip_trailing_slashes(base_dir.trim())
+    if clean.len() == 0 || path_is_root(clean) { return }
+    cap_sweep_temp_dir(capture_temp_dir(clean), now_ms)
+    cap_sweep_temp_dir(capture_still_lease_dir(clean), now_ms)
 }
 

@@ -1,7 +1,7 @@
 // Windows 11 floating quick-access capture thumbnail stack (Direct2D + DirectWrite + WIC + OLE drag).
 // Mirrors mac/thumb_stack_mac.m: non-activating layered cards in any CapsuleCorner, blurred cover &
 // hover variants, hover action pucks + Copy pill, auto-dismiss paused on hover, and CF_HDROP drag.
-// Exports exact 6 ABI symbols: hex_mac_thumb_{push,poll,clear,set_auto_close,set_confirm_delete,resolve_delete}.
+// Exports exact 9 ABI symbols: hex_mac_thumb_{push,poll,clear,set_auto_close,set_confirm_delete,resolve_delete,set_stack_order,show_hint,set_display}.
 #include "glass_win.h"
 #include "drag_drop_win.h"
 #include <windowsx.h>
@@ -699,7 +699,7 @@ static void ts_push_ui(TsPushMsg *m) {
     ts_sync_idle(c, hg_now_sec());
 }
 
-// ---- Exported C ABI (exact 6 symbols) ----
+// ---- Exported C ABI (exact 9 symbols) ----
 uint64_t hex_mac_thumb_push(const uint8_t *path, uint64_t path_len, uint64_t kind, uint64_t corner) {
     if (!path || path_len == 0 || path_len > TS_PATH_CAP || memchr(path, 0, (size_t)path_len)) return 0u;
     wchar_t *wp = hx_utf8_to_wide(path, path_len);
@@ -767,6 +767,22 @@ uint64_t hex_mac_thumb_resolve_delete(const uint8_t *path, uint64_t path_len, ui
     }
     ts_resolve_delete_ui(u8, ok);
     free(u8);
+    return 1u;
+}
+
+uint64_t hex_mac_thumb_set_stack_order(uint64_t order) {
+    (void)order;
+    return 1u;
+}
+
+uint64_t hex_mac_thumb_show_hint(const uint8_t *text, uint64_t text_len) {
+    (void)text;
+    (void)text_len;
+    return 0u;
+}
+
+uint64_t hex_mac_thumb_set_display(uint64_t did) {
+    (void)did;
     return 1u;
 }
 

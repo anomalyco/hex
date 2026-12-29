@@ -1,0 +1,732 @@
+/// Capture history helpers for the companion `Captures` tab:
+/// - Opt-in private screenshot history directory and retention policy (1/3/7/30 d, 500 items, 512 MiB).
+///   Only Blood Hex's managed `<base_dir>/capture-history` folder is ever swept, and expired/evicted
+///   files are moved to the OS Trash (never unlinked). User-saved files in `<root>/screenshots`,
+///   `<root>/screen-recordings`, `<root>/annotations`, `~/Desktop`, or any custom folder are untouched.
+/// - Search filtering, local date/time burst grouping (30/60 min) with same-day `< 3` merging, and
+///   shared vertical list slots for drawing, hit-testing, scrolling, and thumbnail loading.
+/// - 9-second deferred removal with inline Undo (`Cmd+Z`), preserving strict resolved-parent Trash guards.
+/// - Pin-from-history and bounded LRU thumbnail decoding/upload reusing Paste Picker's helpers.
+/// Calls `host_*` wrappers only; zero direct `hex_host.*` calls.
+namespace hex
+
+priv const CAP_HISTORY_DEFAULT_DAYS: u64 = 7
+priv const CAP_HISTORY_MAX_ITEMS: u64 = 500
+priv const CAP_HISTORY_MAX_BYTES: u64 = 512 * 1024 * 1024
+priv const CAP_HISTORY_DAY_MS: u64 = 86_400_000
+priv const CAP_HISTORY_SWEEP_INTERVAL_MS: u64 = 3_600_000
+
+priv const CAP_UNDO_DELAY_MS: u64 = 9_000
+
+priv const CAP_GROUP_MINUTE_MS: u64 = 60_000
+priv const CAP_GROUP_ADJ_BREAK_MIN: u64 = 30
+priv const CAP_GROUP_SPAN_BREAK_MIN: u64 = 60
+priv const CAP_GROUP_MIN_ITEMS: u64 = 3
+
+priv const capv_search_h: f32 = 28.0
+priv const capv_undo_h: f32 = 40.0
+priv const capv_group_h: f32 = 28.0
+priv const capv_group_gap: f32 = 8.0
+
+priv struct CapturePendingRemoval {
+    path: str = ""
+    name: str = ""
+    is_annotation: bool = false
+    due_ms: u64 = 0
+}
+
+priv struct CapturesGroupHeader {
+    label: str
+    count: u64
+    y: f32
+    h: f32
+}
+
+@derive(Copy, Eq, Show)
+priv struct CapturesRowSlot {
+    row_idx: u64
+    pos: u64
+    y: f32
+    h: f32
+}
+
+priv struct CapturesListPlan {
+    headers: Vec<CapturesGroupHeader> = []
+    rows: Vec<CapturesRowSlot> = []
+    total_h: f32 = 0.0
+}
+
+// ---------------------------------------------------------------------------
+// Retention policy & managed private screenshot history directory
+// ---------------------------------------------------------------------------
+
+@budget(max_heap_allocs: 0)
+priv fn capture_normalize_history_days(days: u64) -> u64 {
+    if days == 1 { 1 }
+    else if days == 3 { 3 }
+    else if days == 30 { 30 }
+    else { CAP_HISTORY_DEFAULT_DAYS }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn capture_next_history_days(days: u64) -> u64 {
+    let cur = capture_normalize_history_days(days)
+    if cur == 1 { 3 }
+    else if cur == 3 { 7 }
+    else if cur == 7 { 30 }
+    else { 1 }
+}
+
+priv fn capture_history_days_label(days: u64) -> str {
+    let d = capture_normalize_history_days(days)
+    if d == 1 { "1 day" } else { "${d} days" }
+}
+
+/// Managed, app-private screenshot history directory under `base_dir` (never under a custom save folder).
+priv fn capture_history_dir(base_dir: str) -> str {
+    "${capture_strip_trailing_slashes(base_dir)}/capture-history"
+}
+
+priv fn capture_prepare_history_still_path(base_dir: str, fmt: CaptureFormat, local_ms: u64) -> str needs { std.sys.Fs } {
+    let clean = capture_strip_trailing_slashes(base_dir.trim())
+    if clean.len() == 0 || path_is_root(clean) { return "" }
+    let dir = capture_history_dir(clean)
+    let is_link: bool = try {
+        let _ = std.sys.Fs.read_link(dir)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if is_link { return "" }
+    let ok: bool = try {
+        std.sys.Fs.make_dir_all(dir)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if !ok { return "" }
+    capture_unique_path(dir, .Screenshot, fmt, local_ms)
+}
+
+/// Strict resolved-parent guard allowing only regular, non-symlink files directly inside
+/// `<base_dir>/capture-history` (never user-saved folders or custom `settings.folder`).
+priv fn capture_can_trash_history_path(base_dir: str, target: str) -> bool needs { std.sys.Fs } {
+    let clean = capture_strip_trailing_slashes(base_dir.trim())
+    if clean.len() == 0 || path_is_root(clean) { return false }
+    if target.len() == 0 || target.len() > 4096 || cap_has_nul(target) { return false }
+    let flavor = std.path.host_flavor()
+    let slash: i64 = -1
+    for i in 0..target.len() {
+        if std.path.is_sep_in(flavor, target.byte(i)) { slash = i.to_i64() }
+    }
+    if slash <= 0 { return false }
+    let sidx = slash.to_u64()
+    let leaf = target[(sidx + 1)..target.len()]
+    if leaf.len() == 0 || leaf == "." || leaf == ".." { return false }
+    if flavor is .Windows && leaf.contains(":") { return false }
+    let is_link: bool = try {
+        let _ = std.sys.Fs.read_link(target)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if is_link { return false }
+    let st = try { std.sys.Fs.stat(target)? } catch { std.sys.IoError { .. } => return false }
+    if !(st.kind is std.sys.FileKind.File) { return false }
+    let parent = if flavor is .Windows && sidx == 2 && path_is_win_drive_at(target, 0) {
+        target[0..3].clone()
+    } else {
+        target[0..sidx].clone()
+    }
+    let resolved_parent: str = try { std.sys.Fs.resolve(parent)? } catch { std.sys.IoError { .. } => return false }
+    cap_matches_resolved_dir(resolved_parent, capture_history_dir(clean))
+}
+
+priv fn capture_list_private_history(base_dir: str, max_items: u64) -> Vec<CaptureFileItem> needs { std.sys.Fs } {
+    let items: Vec<CaptureFileItem> = []
+    let clean = capture_strip_trailing_slashes(base_dir.trim())
+    if max_items == 0 || clean.len() == 0 || path_is_root(clean) { return items }
+    let dir = capture_history_dir(clean)
+    let is_link: bool = try {
+        let _ = std.sys.Fs.read_link(dir)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if is_link { return items }
+    let is_dir: bool = try { std.sys.Fs.stat(dir)?.kind is std.sys.FileKind.Dir } catch { std.sys.IoError { .. } => false }
+    if !is_dir { return items }
+    cap_collect_files(dir, CaptureKind.Screenshot, mut items)
+    items.sort_by { a, b =>
+        if a.modified_ms > b.modified_ms { .Less }
+        else if a.modified_ms < b.modified_ms { .Greater }
+        else if a.name > b.name { .Less }
+        else if a.name < b.name { .Greater }
+        else { .Equal }
+    }
+    if items.len() > max_items { items.truncate(max_items) }
+    items
+}
+
+/// Pure retention planner: given candidate files from the managed private history directory,
+/// returns paths to evict (expired beyond `days`, exceeding `max_items`, or exceeding `max_bytes`).
+/// Newest entries are kept first; ties break by descending filename.
+priv fn capture_retention_plan(items: [CaptureFileItem], days: u64, now_ms: u64, max_items: u64, max_bytes: u64) -> Vec<str> {
+    let order: Vec<u64> = []
+    for i in 0..items.len() { order.push(i) }
+    order.sort_by { ia, ib =>
+        let a = items[ia]
+        let b = items[ib]
+        if a.modified_ms > b.modified_ms { .Less }
+        else if a.modified_ms < b.modified_ms { .Greater }
+        else if a.name > b.name { .Less }
+        else if a.name < b.name { .Greater }
+        else { .Equal }
+    }
+    let max_age_ms = capture_normalize_history_days(days) * CAP_HISTORY_DAY_MS
+    let kept_count: u64 = 0
+    let kept_bytes: u64 = 0
+    let evict: Vec<str> = []
+    for idx in order {
+        let it = items[idx]
+        let expired = now_ms > 0 && it.modified_ms > 0 && now_ms > it.modified_ms && (now_ms - it.modified_ms) >= max_age_ms
+        let over_count = kept_count >= max_items
+        let over_bytes = it.size_bytes > max_bytes || kept_bytes > max_bytes - it.size_bytes
+        if expired || over_count || over_bytes {
+            evict.push(it.path.clone())
+        } else {
+            kept_count += 1
+            kept_bytes += it.size_bytes
+        }
+    }
+    evict
+}
+
+/// Sweeps only `<base_dir>/capture-history`, moving expired or over-cap items to the OS Trash.
+priv fn capture_sweep_history(base_dir: str, days: u64, now_ms: u64) -> u64 needs { std.sys.Fs, hex_host.PasteHost } {
+    let items = capture_list_private_history(base_dir, std.u64.MAX)
+    if items.is_empty() { return 0u64 }
+    let evict = capture_retention_plan(items.view_of(), days, now_ms, CAP_HISTORY_MAX_ITEMS, CAP_HISTORY_MAX_BYTES)
+    let moved: u64 = 0
+    for p in evict {
+        if capture_can_trash_history_path(base_dir, p) && host_trash_path(p) {
+            moved += 1
+        }
+    }
+    moved
+}
+
+priv fn capture_maybe_sweep_history(mut app: LiveRuntime, now_ms: u64, force: bool) needs { std.sys.Fs, hex_host.PasteHost } {
+    if !app.capture.settings.history_enabled { return }
+    let last = app.capture.last_history_sweep_ms
+    let due = force || last == 0 || (now_ms >= last && now_ms - last >= CAP_HISTORY_SWEEP_INTERVAL_MS)
+    if !due { return }
+    app.capture.last_history_sweep_ms = if now_ms > 0 { now_ms } else { 1u64 }
+    if capture_sweep_history(app.capture.base_dir, app.capture.settings.history_days, now_ms) > 0 {
+        app.history.captures.needs_refresh = true
+    }
+}
+
+priv fn capture_collect_ui_rows(rt: LiveCaptureRuntime, now_ms: u64) -> Vec<CapturesUiRow> needs { std.sys.Fs } {
+    if !rt.settings.history_enabled {
+        return build_captures_ui_rows(rt.disk_cache.files.view_of(), rt.disk_cache.annots.view_of(), now_ms)
+    }
+    let priv_items = capture_list_private_history(rt.base_dir, CAP_HISTORY_MAX_ITEMS)
+    if priv_items.is_empty() {
+        return build_captures_ui_rows(rt.disk_cache.files.view_of(), rt.disk_cache.annots.view_of(), now_ms)
+    }
+    let merged: Vec<CaptureFileItem> = []
+    for f in rt.disk_cache.files {
+        merged.push(CaptureFileItem { name: f.name.clone(), path: f.path.clone(), kind: f.kind, size_bytes: f.size_bytes, modified_ms: f.modified_ms })
+    }
+    for pf in priv_items {
+        let dup = for f in rt.disk_cache.files {
+            if f.path == pf.path { break true }
+        } else { false }
+        if !dup {
+            merged.push(CaptureFileItem { name: pf.name.clone(), path: pf.path.clone(), kind: pf.kind, size_bytes: pf.size_bytes, modified_ms: pf.modified_ms })
+        }
+    }
+    build_captures_ui_rows(merged.view_of(), rt.disk_cache.annots.view_of(), now_ms)
+}
+
+// ---------------------------------------------------------------------------
+// Row building, search filtering, date/time grouping & list layout
+// ---------------------------------------------------------------------------
+
+priv fn build_captures_ui_rows(files: [CaptureFileItem], annots: [DiscoveredAnnotation], now_ms: u64) -> Vec<CapturesUiRow> {
+    let rows: Vec<CapturesUiRow> = []
+    for f in files {
+        let kind_lbl = capv_kind_label(f.kind)
+        let size_lbl = capture_format_bytes(f.size_bytes)
+        let preview = if f.kind is CaptureKind.Screenshot && is_blood_editable_image_path(f.path) { f.path.clone() } else { "" }
+        rows.push(CapturesUiRow {
+            kind: f.kind,
+            name: f.name.clone(),
+            path: f.path.clone(),
+            detail: "${kind_lbl} · ${size_lbl}",
+            age: capv_format_age(f.modified_ms, now_ms),
+            at_ms: f.modified_ms,
+            preview_path: preview,
+        })
+    }
+    for a in annots {
+        let summary = a.summary.trim()
+        let id = a.id.trim()
+        let name: str = if summary.len() > 0 {
+            summary.clone()
+        } else if id.len() > 0 {
+            id.clone()
+        } else {
+            "Annotation"
+        }
+        let dest = a.destination_title.trim()
+        let detail: str = if a.duration_ms > 0 {
+            "Annotation · ${annot_format_length(a.duration_ms)}"
+        } else if dest.len() > 0 {
+            "Annotation · ${dest}"
+        } else {
+            "Annotation"
+        }
+        let preview = if a.contact_sheet.len() > 0 && annot_is_safe_rel_path(a.contact_sheet) {
+            let cand = ppk_join_preview_path(a.dir, a.contact_sheet)
+            if is_blood_editable_image_path(cand) { cand } else { "" }
+        } else { "" }
+        rows.push(CapturesUiRow {
+            kind: CaptureKind.Annotation,
+            name,
+            path: a.dir.clone(),
+            detail,
+            age: capv_format_age(a.created_at_ms, now_ms),
+            at_ms: a.created_at_ms,
+            preview_path: preview,
+        })
+    }
+    rows.sort_by { a, b =>
+        if a.at_ms > b.at_ms { .Less }
+        else if a.at_ms < b.at_ms { .Greater }
+        else if a.name > b.name { .Less }
+        else if a.name < b.name { .Greater }
+        else { .Equal }
+    }
+    rows
+}
+
+priv fn captures_is_pending_path(cs: CapturesUiState, path: str) -> bool {
+    if cs.pending_removal is .Some(pr) { pr.path == path } else { false }
+}
+
+priv fn captures_search_terms(cs: CapturesUiState) -> Vec<str> {
+    let raw = cs.search.value.trim()
+    if raw.is_empty() { return [] }
+    ppv_tokens(std.text.lower(raw))
+}
+
+priv fn captures_row_matches_terms(row: CapturesUiRow, terms: [str]) -> bool {
+    if terms.is_empty() { return true }
+    let hay = std.text.lower(row.name)
+    for t in terms {
+        if !hay.contains(t) { return false }
+    }
+    true
+}
+
+priv fn captures_filtered_indices(cs: CapturesUiState) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let terms = captures_search_terms(cs)
+    for i in 0..cs.rows.len() {
+        let r = cs.rows[i]
+        if captures_is_pending_path(cs, r.path) { continue }
+        let keep = if cs.filter is .All {
+            true
+        } else if cs.filter is .Screenshots {
+            r.kind is CaptureKind.Screenshot
+        } else if cs.filter is .Recordings {
+            r.kind is CaptureKind.Recording
+        } else {
+            r.kind is CaptureKind.Annotation
+        }
+        if keep && captures_row_matches_terms(r, terms.view_of()) { out.push(i) }
+    }
+    out
+}
+
+priv fn caph_month_short(m: u64) -> str {
+    match m {
+        1 => "Jan"
+        2 => "Feb"
+        3 => "Mar"
+        4 => "Apr"
+        5 => "May"
+        6 => "Jun"
+        7 => "Jul"
+        8 => "Aug"
+        9 => "Sep"
+        10 => "Oct"
+        11 => "Nov"
+        _ => "Dec"
+    }
+}
+
+priv fn captures_day_label(at_ms: u64, now_ms: u64, tz_offset_secs: i64) -> str {
+    if at_ms == 0 { return "Earlier" }
+    let shifted = shift_epoch_ms_by_offset(at_ms, tz_offset_secs)
+    let (y, m, d) = civil_date_from_epoch_ms(shifted)
+    let mon = caph_month_short(m)
+    if now_ms == 0 { return "${mon} ${d}, ${y}" }
+    let d_now = local_day_index(now_ms, tz_offset_secs)
+    let d_then = local_day_index(at_ms, tz_offset_secs)
+    if d_then == d_now { return "Today" }
+    if d_now > std.i64.MIN && d_then == d_now - 1 { return "Yesterday" }
+    let (ny, _, _) = civil_date_from_epoch_ms(shift_epoch_ms_by_offset(now_ms, tz_offset_secs))
+    if y == ny { "${mon} ${d}" } else { "${mon} ${d}, ${y}" }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn caph_sat_sub(a: u64, b: u64) -> u64 {
+    if a > b { a - b } else { 0u64 }
+}
+
+/// Splits a newest-first same-day slice `ts[start..end]` into bursts using 30-min adjacent
+/// and 60-min total-span breaks (matching Rust Hex #4214).
+priv fn captures_bursts(ts: [u64], start: u64, end: u64) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let gs = start
+    while gs < end {
+        let newest = ts[gs] / CAP_GROUP_MINUTE_MS
+        let next = gs + 1
+        while next < end {
+            let bucket = ts[next] / CAP_GROUP_MINUTE_MS
+            let prev = ts[next - 1] / CAP_GROUP_MINUTE_MS
+            let gap = caph_sat_sub(prev, bucket)
+            let span = caph_sat_sub(newest, bucket)
+            if gap > CAP_GROUP_ADJ_BREAK_MIN || span > CAP_GROUP_SPAN_BREAK_MIN { break }
+            next += 1
+        }
+        out.push((gs, next))
+        gs = next
+    }
+    out
+}
+
+/// Merges same-day bursts smaller than 3 items into adjacent groups (matching Rust Hex #4242):
+/// adjacent undersized pairs combine first by smallest elapsed gap, then any pair with an
+/// undersized side by smallest gap; equal gaps pick the newer (earlier) pair.
+priv fn captures_day_groups(ts: [u64], start: u64, end: u64) -> Vec<(u64, u64)> {
+    let groups = captures_bursts(ts, start, end)
+    while groups.len() > 1 {
+        let merged: Option<u64> = .None
+        for pass in 0..2u64 {
+            let sparse_only = pass == 0
+            let best_gap: u64 = 0
+            let best_idx: Option<u64> = .None
+            for i in 0..(groups.len() - 1) {
+                let (ls, le) = groups[i]
+                let (rs, re) = groups[i + 1]
+                let left_short = le - ls < CAP_GROUP_MIN_ITEMS
+                let right_short = re - rs < CAP_GROUP_MIN_ITEMS
+                let eligible = if sparse_only { left_short && right_short } else { left_short || right_short }
+                if !eligible { continue }
+                let gap = caph_sat_sub(ts[le - 1], ts[rs])
+                if best_idx is .None || gap < best_gap {
+                    best_gap = gap
+                    best_idx = .Some(i)
+                }
+            }
+            if best_idx is .Some(bi) {
+                merged = .Some(bi)
+                break
+            }
+        }
+        let .Some(mi) = merged else { break }
+        let (ms, _) = groups[mi]
+        let (_, me) = groups[mi + 1]
+        groups[mi] = (ms, me)
+        let last = groups.len() - 1
+        for j in (mi + 1)..last {
+            groups[j] = groups[j + 1]
+        }
+        groups.truncate(last)
+    }
+    groups
+}
+
+/// Builds the vertical layout plan for `cs`'s visible (filtered, non-pending) rows.
+/// When every visible row has `at_ms == 0` (e.g. undated demo/test fixtures), returns a flat list.
+priv fn captures_build_list_plan(cs: CapturesUiState) -> CapturesListPlan {
+    let idxs = captures_filtered_indices(cs)
+    let n = idxs.len()
+    let plan = CapturesListPlan {}
+    if n == 0 { return plan }
+    let any_dated = for i in 0..n {
+        if cs.rows[idxs[i]].at_ms > 0 { break true }
+    } else { false }
+    if !any_dated {
+        for pos in 0..n {
+            plan.rows.push(CapturesRowSlot { row_idx: idxs[pos], pos, y: pos.to_f32() * capv_row_h, h: capv_row_h })
+        }
+        plan.total_h = n.to_f32() * capv_row_h
+        return plan
+    }
+    let ts: Vec<u64> = Vec.with_capacity(n)
+    for i in 0..n { ts.push(cs.rows[idxs[i]].at_ms) }
+    let tz = cs.tz_offset_secs
+    let y: f32 = 0.0
+    let ds: u64 = 0
+    while ds < n {
+        let first_ts = ts[ds]
+        let de = ds + 1
+        if first_ts == 0 {
+            while de < n && ts[de] == 0 { de += 1 }
+            if !plan.headers.is_empty() { y += capv_group_gap }
+            plan.headers.push(CapturesGroupHeader { label: "Earlier", count: de - ds, y, h: capv_group_h })
+            y += capv_group_h
+            for pos in ds..de {
+                plan.rows.push(CapturesRowSlot { row_idx: idxs[pos], pos, y, h: capv_row_h })
+                y += capv_row_h
+            }
+            ds = de
+            continue
+        }
+        let day_ix = local_day_index(first_ts, tz)
+        while de < n && ts[de] > 0 && local_day_index(ts[de], tz) == day_ix { de += 1 }
+        let day_lbl = captures_day_label(first_ts, cs.now_ms, tz)
+        let groups = captures_day_groups(ts.view_of(), ds, de)
+        let multi = groups.len() > 1
+        for g in groups {
+            let (gs, ge) = g
+            if !plan.headers.is_empty() { y += capv_group_gap }
+            let lbl = if multi {
+                let clk = format_meeting_clock_12h_offset(ts[gs], tz)
+                "${day_lbl} · ${clk}"
+            } else {
+                day_lbl.clone()
+            }
+            plan.headers.push(CapturesGroupHeader { label: lbl, count: ge - gs, y, h: capv_group_h })
+            y += capv_group_h
+            for pos in gs..ge {
+                plan.rows.push(CapturesRowSlot { row_idx: idxs[pos], pos, y, h: capv_row_h })
+                y += capv_row_h
+            }
+        }
+        ds = de
+    }
+    plan.total_h = y
+    plan
+}
+
+priv fn captures_apply_search_changed(mut st: HistoryUiState) {
+    captures_reconcile_selection(mut st.captures)
+    st.page_scroll = 0.0
+    clamp_scroll_bottom(mut st, captures_page_content_bottom(st.captures))
+    st.dirty = true
+}
+
+priv fn captures_clear_search(mut st: HistoryUiState) {
+    st.captures.search.set("")
+    st.captures.search.blur()
+    st.captures.search_focus = false
+    st.fields_dirty = true
+    captures_apply_search_changed(mut st)
+}
+
+// ---------------------------------------------------------------------------
+// Search bar & inline Undo banner geometry/drawing
+// ---------------------------------------------------------------------------
+
+priv fn captures_search_rect(width: f32, scroll_y: f32) -> ui.Rect {
+    ui.Rect.new(pane_content_x(width), capv_search_y - scroll_y, pane_content_w(width), capv_search_h)
+}
+
+priv fn captures_search_clear_rect(width: f32, scroll_y: f32) -> ui.Rect {
+    let f = captures_search_rect(width, scroll_y)
+    ui.Rect.new(f.x + f.w - DS_ICON_HIT, f.y + (f.h - 20.0) * 0.5, 20.0, 20.0)
+}
+
+priv fn captures_search_viewport(width: f32, scroll_y: f32) -> ui.Rect {
+    let r = captures_search_rect(width, scroll_y)
+    ui.Rect.new(r.x + 27.0, text_top(r.y, r.h, DS_FONT_CONTROL), hex_dsp.f32_max(r.w - 27.0 - DS_ICON_HIT, 40.0), 17.0)
+}
+
+priv fn capv_draw_search(
+    mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, width: f32, scroll_y: f32,
+    ptr: Pointer, cs: CapturesUiState, focus: ui.FieldFocus, clip: ui.Rect, pal: Palette,
+) {
+    let sf = captures_search_rect(width, scroll_y)
+    let vis = rect_intersect(sf, clip)
+    if vis.w <= 0.0 || vis.h <= 0.0 { return }
+    let has_q = cs.search.value.len() > 0
+    let active = !(focus is .Inactive)
+    let active_f = has_q || active
+    let fx = ptr.on(sf)
+    let rim = if active_f { pal.accent_ink } else if fx is .Idle { pal.group_border } else { pal.label_tertiary }
+    let bw: f32 = if active_f { 1.0 } else { 0.5 }
+    fb.quads.push(ui.engine.quad(sf, clip, ui.engine.QUAD_RECT, 0u32, DS_R_CONTROL + 1.0, bw, pal.field_bg, rim, 0.0, 0.0, 0.0, 1.0))
+    push_symbol(mut fb, mut tb, ui.Rect.new(sf.x + 9.0, sf.y + (sf.h - 13.0) * 0.5, 13.0, 13.0), vis, "magnifyingglass", DS_FONT_MICRO, ICON_WEIGHT_MEDIUM, pal.label_tertiary)
+    let vp = rect_intersect(captures_search_viewport(width, scroll_y), vis)
+    if vp.w > 1.0 && vp.h > 1.0 {
+        cs.search.paint(mut fb, mut tb, vp, "Search captures", field_ink(pal), focus)
+    }
+    if has_q {
+        let clear = captures_search_clear_rect(width, scroll_y)
+        let cink = if ptr.on(clear) is .Idle { pal.label_tertiary } else { pal.label_primary }
+        push_symbol(mut fb, mut tb, ui.Rect.new(clear.x + 3.0, clear.y + (clear.h - 14.0) * 0.5, 14.0, 14.0), vis, "xmark.circle.fill", DS_FONT_SUB, ICON_WEIGHT_REGULAR, cink)
+    }
+}
+
+priv fn captures_undo_banner_rect(width: f32, scroll_y: f32, cs: CapturesUiState) -> ui.Rect {
+    let y = capv_body_top + capv_banner_offset(cs) - scroll_y
+    ui.Rect.new(pane_content_x(width), y, pane_content_w(width), capv_undo_h)
+}
+
+priv fn captures_undo_button_rect(width: f32, scroll_y: f32, cs: CapturesUiState) -> ui.Rect {
+    let b = captures_undo_banner_rect(width, scroll_y, cs)
+    let w = push_button_w("arrow.uturn.backward", "Undo")
+    ui.Rect.new(b.x + b.w - DS_SPACE_3 - w, b.y + (b.h - DS_BUTTON_H) * 0.5, w, DS_BUTTON_H)
+}
+
+priv fn capv_draw_undo_banner(
+    mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, width: f32, scroll_y: f32,
+    ptr: Pointer, cs: CapturesUiState, clip: ui.Rect, pal: Palette,
+) {
+    let .Some(pr) = cs.pending_removal else { return }
+    let b = captures_undo_banner_rect(width, scroll_y, cs)
+    fb.quads.push(ui.engine.quad(b, clip, ui.engine.QUAD_RECT, 0u32, DS_R_CARD, 1.0, pal.group_bg, pal.group_border, 0.0, 0.0, 0.0, 1.0))
+    let cy = b.y + b.h * 0.5
+    push_symbol(mut fb, mut tb, ui.Rect.new(b.x + DS_SPACE_3, cy - 7.0, 14.0, 14.0), clip, "trash", DS_FONT_SUB, ICON_WEIGHT_REGULAR, pal.label_secondary)
+    let btn = captures_undo_button_rect(width, scroll_y, cs)
+    let tx = b.x + DS_SPACE_3 + 14.0 + DS_SPACE_2
+    let tw = hex_dsp.f32_max(btn.x - DS_SPACE_3 - tx, 40.0)
+    let bin = if std.os.windows() { "Recycle Bin" } else { "Trash" }
+    let rem = captures_undo_remaining_secs(pr, cs.now_ms)
+    let title = capv_strip_ext(pr.name)
+    let msg = if rem > 0 { "Moving \"${title}\" to ${bin} · ${rem}s" } else { "Moving \"${title}\" to ${bin}…" }
+    push_text(mut fb, mut tb, ui.Rect.new(tx, text_top(b.y, b.h, DS_FONT_SUB), tw, 17.0), clip, meeting_truncate_w(msg, tw, DS_FONT_SUB, 1.0), DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_primary)
+    draw_push_button(mut fb, mut tb, btn, clip, "arrow.uturn.backward", "Undo", ButtonTone.OnCard, ptr.on(btn), pal)
+}
+
+// ---------------------------------------------------------------------------
+// 9-second deferred removal with Undo & pin-from-history
+// ---------------------------------------------------------------------------
+
+@budget(max_heap_allocs: 0)
+priv fn captures_undo_remaining_secs(pr: CapturePendingRemoval, now_ms: u64) -> u64 {
+    if now_ms == 0 { return CAP_UNDO_DELAY_MS / 1_000 }
+    capture_countdown_remaining_secs(pr.due_ms, now_ms)
+}
+
+priv fn caph_can_trash(rt: LiveCaptureRuntime, path: str, is_annot: bool) -> bool needs { std.sys.Fs } {
+    let root = capture_root_dir(rt)
+    if is_annot {
+        capture_can_trash_annotation(root, rt.base_dir, path)
+    } else {
+        capture_can_trash_path(root, rt.base_dir, path) || capture_can_trash_history_path(rt.base_dir, path)
+    }
+}
+
+priv fn captures_commit_removal(mut app: LiveRuntime, pr: CapturePendingRemoval) -> bool needs { std.sys.Fs, hex_host.PasteHost } {
+    let bin = if std.os.windows() { "Recycle Bin" } else { "Trash" }
+    if caph_can_trash(app.capture, pr.path, pr.is_annotation) && host_trash_path(pr.path) {
+        app.capture.disk_cache.invalidate()
+        app.history.captures.needs_refresh = true
+        app.history.status_note = "Moved capture to ${bin}"
+        app.history.dirty = true
+        return true
+    }
+    app.history.status_note = "Could not move capture to ${bin}"
+    app.history.dirty = true
+    false
+}
+
+/// Immediately commits any staged deferred removal (used on next TrashRow and clean shutdown).
+priv fn captures_flush_pending_removal(mut app: LiveRuntime) -> bool needs { std.sys.Fs, hex_host.PasteHost } {
+    let .Some(pr) = app.history.captures.pending_removal else { return false }
+    let copy = CapturePendingRemoval { path: pr.path.clone(), name: pr.name.clone(), is_annotation: pr.is_annotation, due_ms: pr.due_ms }
+    app.history.captures.pending_removal = .None
+    app.history.captures.undo_shown_sec = 0
+    captures_commit_removal(mut app, copy)
+}
+
+/// Advances the 9 s deferred-removal timer: flushes when due, otherwise repaints once per second.
+priv fn captures_step_pending_removal(mut app: LiveRuntime, now_ms: u64) needs { std.sys.Fs, hex_host.PasteHost } {
+    let .Some(pr) = app.history.captures.pending_removal else { return }
+    if now_ms >= pr.due_ms {
+        let _ = captures_flush_pending_removal(mut app)
+        if app.history_open && (app.history.tab is .Captures) {
+            refresh_captures_ui_at(mut app, now_ms)
+        }
+        return
+    }
+    let rem = captures_undo_remaining_secs(pr, now_ms)
+    if rem != app.history.captures.undo_shown_sec {
+        app.history.captures.undo_shown_sec = rem
+        app.history.captures.now_ms = now_ms
+        if app.history_open && (app.history.tab is .Captures) {
+            app.history.dirty = true
+        }
+    }
+}
+
+/// Stages a row for 9 s deferred removal (direct, no modal, per #4261).
+/// Validates the strict resolved-parent guard before hiding and flushes any prior staged removal.
+priv fn captures_stage_trash_row(mut app: LiveRuntime, index: u64, now_ms: u64) needs { std.sys.Fs, hex_host.PasteHost } {
+    if index >= app.history.captures.rows.len() { return }
+    let path = app.history.captures.rows[index].path.clone()
+    let name = app.history.captures.rows[index].name.clone()
+    let is_annot = app.history.captures.rows[index].kind is .Annotation
+    if captures_is_pending_path(app.history.captures, path) { return }
+    let bin = if std.os.windows() { "Recycle Bin" } else { "Trash" }
+    if !caph_can_trash(app.capture, path, is_annot) {
+        app.history.status_note = "Could not move capture to ${bin}"
+        app.history.dirty = true
+        return
+    }
+    let flushed = if app.history.captures.pending_removal is .Some {
+        captures_flush_pending_removal(mut app)
+    } else { false }
+    let due_ms = if CAP_UNDO_DELAY_MS > std.u64.MAX - now_ms { std.u64.MAX } else { now_ms + CAP_UNDO_DELAY_MS }
+    let pr = CapturePendingRemoval { path, name, is_annotation: is_annot, due_ms }
+    app.history.captures.undo_shown_sec = captures_undo_remaining_secs(pr, now_ms)
+    app.history.captures.now_ms = now_ms
+    app.history.captures.pending_removal = .Some(pr)
+    if flushed {
+        refresh_captures_ui_at(mut app, now_ms)
+    } else {
+        captures_reconcile_selection(mut app.history.captures)
+        clamp_scroll_bottom(mut app.history, captures_page_content_bottom(app.history.captures))
+        app.history.dirty = true
+    }
+}
+
+priv fn captures_undo_trash(mut app: LiveRuntime) {
+    let .Some(pr) = app.history.captures.pending_removal else { return }
+    let restored = pr.path.clone()
+    app.history.captures.pending_removal = .None
+    app.history.captures.undo_shown_sec = 0
+    for i in 0..app.history.captures.rows.len() {
+        if app.history.captures.rows[i].path == restored {
+            app.history.captures.selected_idx = i
+            break
+        }
+    }
+    captures_reconcile_selection(mut app.history.captures)
+    clamp_scroll_bottom(mut app.history, captures_page_content_bottom(app.history.captures))
+    app.history.status_note = "Restored capture"
+    app.history.dirty = true
+}
+
+priv fn captures_pin_row(mut app: LiveRuntime, index: u64) needs { hex_host.StatusHost } {
+    if !host_overlays_supported() || index >= app.history.captures.rows.len() { return }
+    let row = app.history.captures.rows[index]
+    if !(row.kind is .Screenshot) || captures_is_pending_path(app.history.captures, row.path) { return }
+    let path = row.path.clone()
+    app.history.captures.selected_idx = index
+    let ok = host_pin_open(path)
+    app.history.status_note = if ok { "Pinned screenshot" } else { "Could not pin screenshot" }
+    app.history.dirty = true
+}
+
+/// Clamps the main-loop wait while a deferred removal is ticking or visible thumbnails are queued.
+@budget(max_heap_allocs: 0)
+priv fn captures_wait_clamp_ms(cs: CapturesUiState, tab_visible: bool, wait_ms: u64, now_ms: u64) -> u64 {
+    let out = wait_ms
+    if tab_visible && cs.thumbs_pending && out > 16 { out = 16 }
+    if cs.pending_removal is .Some(pr) {
+        let rem = if now_ms >= pr.due_ms { 0u64 } else { pr.due_ms - now_ms }
+        let cap = if rem < 250 { rem } else { 250u64 }
+        if cap < out { out = cap }
+    }
+    out
+}

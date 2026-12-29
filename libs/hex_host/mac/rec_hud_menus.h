@@ -20,15 +20,16 @@ static inline void rh_draw_live_meter(CGContextRef ctx, CGRect br, const RhState
     hg_draw_meter(ctx, br.origin.x + RH_LIVE_METER_X, CGRectGetMidY(br), 22.0, 7, 2.5, 4.5, mic ? &st->mic : &st->sys, st->now, st->reducedMotion, st->dark);
 }
 // Where the tools end: the confirmation's buttons end on the same line.
-static inline CGFloat rh_live_tools_end(CGRect br) { return br.origin.x + RH_LIVE_TOOLS + 4.0 * RH_LIVE_STEP + HG_BTN; }
+static inline CGFloat rh_live_tools_end(CGRect br) { return br.origin.x + RH_LIVE_TOOLS + 5.0 * RH_LIVE_STEP + HG_BTN; }
 static inline void rh_draw_live_bar(CGContextRef ctx, CGRect br, const RhState *st, RhHitList *hits) {
     CGFloat mid = CGRectGetMidY(br), y = br.origin.y + HG_INSET, x = br.origin.x, end = rh_live_tools_end(br);
+    BOOL paused = (st->flags & RH_FLAG_PAUSED) != 0;
     rh_hits_add(hits, CGRectMake(x, br.origin.y, RH_LIVE_HEAD, RH_LIVE_CELL), RH_HIT_LIVE_STOP, YES, YES);
     if (ctx) {
         CGRect stop = CGRectMake(x + HG_INSET, y, HG_BTN, HG_BTN); // on the centre of the end cap
         hg_draw_control(ctx, stop, HG_BTN * 0.5, HG_STOP, rh_touch(st, RH_HIT_LIVE_STOP, NO), st->dark);
         hg_draw_symbol(ctx, @"stop.fill", 12.0, NSFontWeightMedium, CGRectGetMidX(stop), mid, hg_white(1.0));
-        hg_text(ctx, rh_clock(st->elapsedMs), HG_F_CLOCK, x + RH_LIVE_CLOCK_X, mid, RH_LIVE_CLOCK_W, -1, rh_ink(st, HG_INK));
+        hg_text(ctx, rh_clock(st->elapsedMs), HG_F_CLOCK, x + RH_LIVE_CLOCK_X, mid, RH_LIVE_CLOCK_W, -1, rh_ink(st, paused ? HG_INK_2 : HG_INK));
     }
     if (rh_live_confirming(st)) {
         // Two capsules where the voice and the tools were: Discard in red, then Keep Recording, ending with the tools.
@@ -41,7 +42,8 @@ static inline void rh_draw_live_bar(CGContextRef ctx, CGRect br, const RhState *
             hg_text(ctx, @"Keep Recording", HG_F_BODY, k.origin.x, mid, k.size.width, 0, rh_ink(st, HG_INK));
         }
     } else {
-        const struct { int tag; NSString *on, *off; uint64_t bit, gone; } tools[5] = {
+        const struct { int tag; NSString *on, *off; uint64_t bit, gone; } tools[6] = {
+            { RH_HIT_LIVE_PAUSE, @"play.fill", @"pause.fill", RH_FLAG_PAUSED, 0 },
             { RH_HIT_LIVE_MIC, @"mic.fill", @"mic.slash.fill", RH_FLAG_MIC_ON, RH_FLAG_MIC_UNAVAIL },
             { RH_HIT_LIVE_SYS, @"speaker.wave.2.fill", @"speaker.slash.fill", RH_FLAG_SYS_ON, RH_FLAG_SYS_UNAVAIL },
             { RH_HIT_LIVE_CAM, @"video.fill", @"video.slash.fill", RH_FLAG_CAM_ON, RH_FLAG_CAM_UNAVAILABLE },
@@ -53,11 +55,11 @@ static inline void rh_draw_live_bar(CGContextRef ctx, CGRect br, const RhState *
             // The seam sits halfway between the voice and the first tool's edge.
             hg_seam(ctx, x + (RH_LIVE_METER_X + 7.0 * 4.5 - 2.0 + RH_LIVE_TOOLS) * 0.5, mid, 18.0, rh_ink(st, HG_HAIR + 0.04));
         }
-        for (int i = 0; i < 5; i++) {
+        for (int i = 0; i < 6; i++) {
             CGRect r = CGRectMake(x + RH_LIVE_TOOLS + i * RH_LIVE_STEP, y, HG_BTN, HG_BTN);
             BOOL gone = (st->flags & tools[i].gone) != 0, on = !gone && (st->flags & tools[i].bit) != 0;
-            // What is recorded says so by its symbol. Only drawing, which changes what a click does, stays lit.
-            BOOL lit = on && tools[i].tag == RH_HIT_LIVE_ANNOT;
+            // What is recorded says so by its symbol. Only pause and drawing stay lit to show active modal state.
+            BOOL lit = on && (tools[i].tag == RH_HIT_LIVE_ANNOT || tools[i].tag == RH_HIT_LIVE_PAUSE);
             rh_control(ctx, st, hits, r, HG_BTN * 0.5, HG_QUIET, tools[i].tag, lit, !gone);
             if (!ctx) continue;
             NSColor *ink = gone ? rh_ink(st, 0.30) : hg_control_ink(HG_QUIET, (HgTouch){ st->hoverTag == tools[i].tag, 0.0, on }, YES, st->dark);

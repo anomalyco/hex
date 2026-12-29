@@ -244,6 +244,7 @@ priv fn sample_captures_rows() -> Vec<CapturesUiRow> {
 }
 
 priv fn apply_captures_demo(mut st: HistoryUiState, demo: CompanionDemo) {
+    st.captures.settings_data.cfg.intro_seen = true
     if demo.banner && st.tab is .Captures { st.captures.screen_rec_missing = true }
     if demo.custom && st.tab is .Captures { st.captures.settings_open = true }
     if demo.empty || st.captures.rows.len() > 0 { return }

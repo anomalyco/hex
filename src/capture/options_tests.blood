@@ -1,0 +1,163 @@
+/// Pure-Blood unit tests for picker options, toolbar placement, timer/padding
+/// validation, SQLite persistence, and per-shot timer overrides (Hex #4051 / #4082).
+namespace hex
+
+test "capture picker options: timer, padding, and toolbar position validation" {
+    for s in [0u64, 2u64, 3u64, 5u64, 10u64] {
+        assert cap_normalize_timer_seconds(s) == s
+    }
+    for bad in [1u64, 4u64, 6u64, 7u64, 20u64, 60u64, std.u64.MAX] {
+        assert cap_normalize_timer_seconds(bad) == 0
+    }
+
+    assert cap_normalize_window_padding(0) == 0
+    assert cap_normalize_window_padding(24) == 24
+    assert cap_normalize_window_padding(128) == 128
+    assert cap_normalize_window_padding(129) == 128
+    assert cap_normalize_window_padding(std.u64.MAX) == 128
+
+    assert csv_next_window_padding(0) == 16
+    assert csv_next_window_padding(16) == 32
+    assert csv_next_window_padding(32) == 64
+    assert csv_next_window_padding(64) == 0
+    assert csv_next_window_padding(24) == 16
+    assert csv_window_padding_label(0) == "None"
+    assert csv_window_padding_label(32) == "32 pt"
+
+    assert CaptureToolbarPos.Top.code() == 0 && CaptureToolbarPos.Top.slug() == "top"
+    assert CaptureToolbarPos.Bottom.code() == 1 && CaptureToolbarPos.Bottom.slug() == "bottom"
+    assert CaptureToolbarPos.Center.code() == 2 && CaptureToolbarPos.Center.slug() == "center"
+    let custom = CaptureToolbarPos.Custom { x: 2_500, y: 7_500 }
+    assert custom.code() == 3 && custom.slug() == "custom:2500,7500"
+    assert custom.norm_x() == 0.25 && custom.norm_y() == 0.75
+    assert CaptureToolbarPos.Top.norm_x() == 0.5 && CaptureToolbarPos.Top.norm_y() == 0.5
+
+    assert CaptureToolbarPos.from_slug("top") == .Top
+    assert CaptureToolbarPos.from_slug(" BOTTOM ") == .Bottom
+    assert CaptureToolbarPos.from_slug("Center") == .Center
+    assert CaptureToolbarPos.from_slug("custom:2500,7500") == custom
+    assert CaptureToolbarPos.from_slug("custom:99999,0") == .Custom { x: 10_000, y: 0 }
+    assert CaptureToolbarPos.from_slug("custom:abc,10") == .Top
+    assert CaptureToolbarPos.from_slug("custom:100") == .Top
+    assert CaptureToolbarPos.from_slug("") == .Top
+    assert CaptureToolbarPos.from_slug("bogus") == .Top
+
+    assert CaptureToolbarPos.from_host(0, 0.1, 0.2) == .Top
+    assert CaptureToolbarPos.from_host(1, 0.1, 0.2) == .Bottom
+    assert CaptureToolbarPos.from_host(2, 0.1, 0.2) == .Center
+    assert CaptureToolbarPos.from_host(3, 0.25, 0.75) == custom
+    assert CaptureToolbarPos.from_host(3, -1.0, 2.5) == .Custom { x: 0, y: 10_000 }
+    let nan = 0.0 / 0.0
+    assert CaptureToolbarPos.from_host(3, nan, 0.5) == .Custom { x: 5_000, y: 5_000 }
+    assert CaptureToolbarPos.from_host(99, 0.5, 0.5) == .Top
+
+    assert CaptureToolbarPos.Top.label() == "Top"
+    assert CaptureToolbarPos.Bottom.label() == "Bottom"
+    assert CaptureToolbarPos.Center.label() == "Center"
+    assert custom.label() == "Custom"
+    assert CaptureToolbarPos.Top.next_preset() == .Bottom
+    assert CaptureToolbarPos.Bottom.next_preset() == .Center
+    assert CaptureToolbarPos.Center.next_preset() == .Top
+    assert custom.next_preset() == .Top
+
+    assert cap_shot_timer_override(0) is .None
+    assert cap_shot_timer_override(2) is .None
+    assert cap_shot_timer_override(1) == .Some(0)
+    assert cap_shot_timer_override(1u64 | (2u64 << 1u64)) == .Some(2)
+    assert cap_shot_timer_override(1u64 | (3u64 << 1u64)) == .Some(3)
+    assert cap_shot_timer_override(1u64 | (5u64 << 1u64)) == .Some(5)
+    assert cap_shot_timer_override(1u64 | (10u64 << 1u64)) == .Some(10)
+    assert cap_shot_timer_override(1u64 | (7u64 << 1u64)) == .Some(0)
+}
+
+test "capture picker options: delta apply and sqlite defaults, round-trip, and clamping" {
+    let s = CaptureSettings {}
+    assert !s.cursor_info
+    assert !s.hide_desktop_icons
+    assert s.toolbar_position == .Top
+    assert !s.window_wallpaper
+    assert s.window_padding == 0
+    assert !s.window_shadow
+    assert cap_picker_option_flags(s) == 0
+
+    assert !cap_apply_picker_options_delta(mut s, 0, 3, 2, 0.1, 0.2)
+    assert !cap_apply_picker_options_delta(mut s, CAP_PO_DIRTY_CURSOR_INFO, 0, 0, 0.5, 0.5)
+    assert cap_apply_picker_options_delta(mut s, CAP_PO_DIRTY_CURSOR_INFO | CAP_PO_DIRTY_HIDE_ICONS, 3, 0, 0.5, 0.5)
+    assert s.cursor_info && s.hide_desktop_icons
+    assert cap_picker_option_flags(s) == 3
+    assert cap_apply_picker_options_delta(mut s, CAP_PO_DIRTY_POSITION, 3, 3, 0.1234, 0.8765)
+    assert s.toolbar_position == .Custom { x: 1_234, y: 8_765 }
+    assert !cap_apply_picker_options_delta(mut s, CAP_PO_DIRTY_POSITION, 3, 3, 0.1234, 0.8765)
+
+    provide { std.sys.Host } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+
+        let defaults = load_capture_settings(mut db)
+        assert !defaults.cursor_info
+        assert !defaults.hide_desktop_icons
+        assert defaults.toolbar_position == .Top
+        assert !defaults.window_wallpaper
+        assert defaults.window_padding == 0
+        assert !defaults.window_shadow
+
+        let saved = CaptureSettings {
+            timer_seconds: 2,
+            cursor_info: true,
+            hide_desktop_icons: true,
+            toolbar_position: .Custom { x: 1_234, y: 8_765 },
+            window_wallpaper: true,
+            window_padding: 200,
+            window_shadow: true,
+        }
+        save_capture_settings(mut db, saved)?
+
+        let loaded = load_capture_settings(mut db)
+        assert loaded.timer_seconds == 2
+        assert loaded.cursor_info
+        assert loaded.hide_desktop_icons
+        assert loaded.toolbar_position == .Custom { x: 1_234, y: 8_765 }
+        assert loaded.window_wallpaper
+        assert loaded.window_padding == 128
+        assert loaded.window_shadow
+
+        // Stale or malformed values on disk normalize safely on load.
+        history_set_setting(mut db, "capture_timer_seconds", "7")?
+        history_set_setting(mut db, "capture_window_padding", "999")?
+        history_set_setting(mut db, "capture_toolbar_position", "custom:bad")?
+        let norm = load_capture_settings(mut db)
+        assert norm.timer_seconds == 0
+        assert norm.window_padding == 128
+        assert norm.toolbar_position == .Top
+    }
+}
+
+test "capture picker options: per-shot timer override does not overwrite sticky setting" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-cap-po-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        app.capture.settings.enabled = true
+        app.capture.settings.timer_seconds = 0
+        let picker = CapturePicker { in_memory: true }
+
+        // Sticky Off + per-shot 2 s arms a 2 s countdown and keeps sticky Off.
+        let shot2 = CaptureShotTarget { mode: .Area, target_id: 1, x: 0.0, y: 0.0, w: 100.0, h: 80.0, timer_override: .Some(2) }
+        assert cap_commit_still_with(mut app, shot2, 1_000, mut picker)
+        assert app.capture.phase == .Countdown { due_ms: 3_000, mode: .Area, target_id: 1 }
+        assert app.capture.settings.timer_seconds == 0
+        assert picker.pill_titles.len() == 1 && picker.pill_titles[0] == "Capturing in 2s"
+        assert step_live_capture_countdown_with(mut app, 3_000, mut picker)
+        assert picker.shots.len() == 1
+
+        // Sticky 5 s + per-shot Off (0 s) shoots immediately and keeps sticky 5 s.
+        app.capture.settings.timer_seconds = 5
+        let shot0 = CaptureShotTarget { mode: .Screen, target_id: 2, x: 0.0, y: 0.0, w: 800.0, h: 600.0, timer_override: .Some(0) }
+        assert cap_commit_still_with(mut app, shot0, 5_000, mut picker)
+        assert app.capture.phase == .Idle
+        assert app.capture.settings.timer_seconds == 5
+        assert picker.shots.len() == 2
+    }
+}

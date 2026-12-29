@@ -196,7 +196,11 @@ test "objc pilot: macOS bundle, runtime, pasteboard, calendar, URL, and dialog s
             let tiny: [u8] = std.slice.new<u8>(1, 0u8)
             let empty: [u8] = []
             assert hex_host.StatusHost.pick_open_file(empty, empty, mut tiny) == 0
+            assert hex_host.StatusHost.pick_folder(empty, mut tiny) == 0
             assert hex_host.StatusHost.pick_save_file(empty, empty, empty, mut tiny) == 0
         }
+        let want_ok: u64 = if std.os.macos() { 1 } else { 0 }
+        assert hex_host.StatusHost.overlays_set_show_in_recordings(1) == want_ok
+        assert hex_host.StatusHost.overlays_set_show_in_recordings(0) == want_ok
     }
 }

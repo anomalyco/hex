@@ -3,6 +3,7 @@
 #import "hex_glass_kit.h"
 #import "hex_host.h"
 #import <dispatch/dispatch.h>
+#import <os/lock.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
@@ -14,10 +15,117 @@
 
 static const CGFloat kPinRadius = 12.0, kPinBtn = 26.0, kPinMinW = 120.0, kPinMinH = 80.0;
 static const CGFloat kPinMinScale = 0.25, kPinMaxScale = 4.0, kPinMaxScreenFrac = 0.65, kPinStagger = 24.0;
-static const NSUInteger kPinMaxOpen = 12;
+static const CGFloat kPinMargin = 16.0, kPinAnchorFit = 0.45;
+static const CGFloat kPinMinOpacity = 0.2, kPinMaxOpacity = 1.0, kPinOpacityStep = 0.1;
+static const NSUInteger kPinMaxOpen = 12, kPinCascadeWrap = 6;
 static const size_t kPinMaxBytes = 256u * 1024u * 1024u;
 static const uint64_t kPinPathCap = 4096u;
+static const uint64_t kPinActionEdit = 1u;
+#define kPinRingN 16u
+typedef struct {
+    uint64_t action;
+    uint32_t len;
+    char path[4096];
+} PinActionSlot;
+static PinActionSlot gPinRing[kPinRingN];
+static uint32_t gPinHead = 0, gPinTail = 0, gPinCount = 0;
+static os_unfair_lock gPinLock = OS_UNFAIR_LOCK_INIT;
 static atomic_uint_fast64_t gPinSeq = 0, gPinCloseGen = 0;
+
+static void pinEnqueueAction(uint64_t action, NSString *path) {
+    if (action == 0 || !path || path.length == 0) return;
+    const char *utf8 = path.UTF8String;
+    NSUInteger byteLen = [path lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+    if (!utf8 || byteLen == 0 || byteLen > kPinPathCap) return;
+    uint64_t n = hex_utf8_safe_prefix(utf8, (uint64_t)byteLen, kPinPathCap);
+    if (n == 0) return;
+    os_unfair_lock_lock(&gPinLock);
+    if (gPinCount >= kPinRingN) {
+        gPinHead = (gPinHead + 1u) % kPinRingN;
+        gPinCount--;
+    }
+    PinActionSlot *slot = &gPinRing[gPinTail];
+    slot->action = action;
+    slot->len = (uint32_t)n;
+    memcpy(slot->path, utf8, (size_t)n);
+    gPinTail = (gPinTail + 1u) % kPinRingN;
+    gPinCount++;
+    os_unfair_lock_unlock(&gPinLock);
+    hex_mac_wake_ui();
+}
+
+static CGFloat pinClampOpacity(CGFloat alpha) {
+    if (!isfinite(alpha)) return kPinMaxOpacity;
+    if (alpha < kPinMinOpacity) return kPinMinOpacity;
+    if (alpha > kPinMaxOpacity) return kPinMaxOpacity;
+    return alpha;
+}
+
+// Computes a pinned screenshot's initial AppKit frame (bottom-left origin), anchored
+// in the top-right of `anchor` (when `hasAnchor` and non-empty) or `vf`, cascading
+// down-left by `kPinStagger` (wrapping every `kPinCascadeWrap` pins) and clamped to `vf`.
+static NSRect pinComputeFrame(NSRect vf, CGFloat backing, NSSize px, NSUInteger index,
+                              BOOL hasAnchor, NSRect anchor) {
+    CGFloat vw = MAX(1.0, NSWidth(vf));
+    CGFloat vh = MAX(1.0, NSHeight(vf));
+    CGFloat scale = (isfinite(backing) && backing > 0.0) ? backing : 2.0;
+    CGFloat ptW = MAX(1.0, px.width / scale);
+    CGFloat ptH = MAX(1.0, px.height / scale);
+    CGFloat minW = MIN(kPinMinW, vw);
+    CGFloat minH = MIN(kPinMinH, vh);
+    CGFloat maxW = MIN(vw, MAX(minW, vw * kPinMaxScreenFrac));
+    CGFloat maxH = MIN(vh, MAX(minH, vh * kPinMaxScreenFrac));
+    CGFloat fit = MIN(1.0, MIN(maxW / ptW, maxH / ptH));
+    BOOL useAnchor = hasAnchor && NSWidth(anchor) > 0.0 && NSHeight(anchor) > 0.0;
+    if (useAnchor) {
+        CGFloat aFit = MIN((kPinAnchorFit * NSWidth(anchor)) / ptW,
+                           (kPinAnchorFit * NSHeight(anchor)) / ptH);
+        fit = MIN(fit, aFit);
+    }
+    CGFloat w = ptW * fit;
+    CGFloat h = ptH * fit;
+    if (w < minW || h < minH) {
+        CGFloat capRatio = MAX(1.0, MIN(maxW / ptW, maxH / ptH) / MAX(fit, 1e-6));
+        CGFloat applied = MIN(MAX(minW / MAX(w, 1e-6), minH / MAX(h, 1e-6)), capRatio);
+        w = MIN(maxW, MAX(minW, w * applied));
+        h = MIN(maxH, MAX(minH, h * applied));
+    }
+    w = MIN(vw, MAX(1.0, round(w)));
+    h = MIN(vh, MAX(1.0, round(h)));
+    NSRect target = useAnchor ? anchor : vf;
+    CGFloat stag = (CGFloat)(index % kPinCascadeWrap) * kPinStagger;
+    CGFloat rawX = NSMaxX(target) - w - kPinMargin - stag;
+    CGFloat rawY = NSMaxY(target) - h - kPinMargin - stag;
+    CGFloat minX = NSMinX(vf);
+    CGFloat maxX = NSMinX(vf) + MAX(0.0, vw - w);
+    CGFloat minY = NSMinY(vf);
+    CGFloat maxY = NSMinY(vf) + MAX(0.0, vh - h);
+    CGFloat x = MAX(minX, MIN(round(rawX), maxX));
+    CGFloat y = MAX(minY, MIN(round(rawY), maxY));
+    return NSMakeRect(x, y, w, h);
+}
+
+static NSScreen *pinTargetScreen(BOOL hasAnchor, NSRect anchor) {
+    NSArray<NSScreen *> *screens = NSScreen.screens;
+    if (hasAnchor && NSWidth(anchor) > 0.0 && NSHeight(anchor) > 0.0) {
+        NSScreen *best = nil;
+        CGFloat bestArea = 0.0;
+        for (NSScreen *s in screens) {
+            NSRect inter = NSIntersectionRect(s.frame, anchor);
+            CGFloat area = NSIsEmptyRect(inter) ? 0.0 : NSWidth(inter) * NSHeight(inter);
+            if (area > bestArea) {
+                bestArea = area;
+                best = s;
+            }
+        }
+        if (best) return best;
+    }
+    NSPoint mouse = [NSEvent mouseLocation];
+    for (NSScreen *s in screens) {
+        if (NSMouseInRect(mouse, s.frame, NO)) return s;
+    }
+    return [NSScreen mainScreen] ?: screens.firstObject;
+}
 
 static BOOL pinLooksLikeImage(const uint8_t *b, size_t n) {
     if (n < 4) return NO;
@@ -79,9 +187,12 @@ static NSData *pinReadAllFd(int fd, size_t hint) {
 @property (nonatomic, assign) BOOL hovered, dragging;
 @property (nonatomic, assign) NSPoint dragStartScreen, dragStartOrigin;
 @property (nonatomic, strong, nullable) NSTrackingArea *trackingArea;
-@property (nonatomic, strong) HexPinButton *btnClose, *btnCopy, *btnReset;
-@property (nonatomic, copy, nullable) void (^onClose)(void), (^onCloseAll)(void), (^onResetSize)(void), (^onCopy)(void), (^onReveal)(void);
+@property (nonatomic, assign) CGFloat pinOpacity;
+@property (nonatomic, strong) HexPinButton *btnClose, *btnEdit, *btnCopy, *btnReset;
+@property (nonatomic, copy, nullable) void (^onClose)(void), (^onCloseAll)(void), (^onResetSize)(void), (^onEdit)(void), (^onCopy)(void), (^onReveal)(void);
 @property (nonatomic, copy, nullable) void (^onScaleBy)(CGFloat factor);
+@property (nonatomic, copy, nullable) void (^onSetOpacity)(CGFloat alpha);
+@property (nonatomic, copy, nullable) void (^onAdjustOpacity)(CGFloat delta);
 - (instancetype)initWithFrame:(NSRect)frame image:(NSImage *)img;
 @end
 
@@ -100,10 +211,13 @@ static NSData *pinReadAllFd(int fd, size_t hint) {
 
 - (instancetype)initWithFrame:(NSRect)frame image:(NSImage *)img {
     if ((self = [super initWithFrame:frame])) {
-        _image = img; self.wantsLayer = YES;
+        _image = img;
+        _pinOpacity = kPinMaxOpacity;
+        self.wantsLayer = YES;
         self.layer.cornerRadius = kPinRadius; self.layer.cornerCurve = kCACornerCurveContinuous;
         self.layer.masksToBounds = YES; self.layer.borderWidth = 0.5;
         self.btnClose = [self makeBtn:@"xmark" label:@"Close" action:@selector(actClose:)];
+        self.btnEdit = [self makeBtn:@"pencil" label:@"Edit" action:@selector(actEdit:)];
         self.btnCopy = [self makeBtn:@"doc.on.doc" label:@"Copy Image" action:@selector(actCopy:)];
         self.btnReset = [self makeBtn:@"1.magnifyingglass|arrow.up.left.and.arrow.down.right" label:@"Reset Size" action:@selector(actReset:)];
         [self refreshChrome]; [self layout];
@@ -126,8 +240,13 @@ static NSData *pinReadAllFd(int fd, size_t hint) {
     self.btnClose.frame = NSMakeRect(in, in, kPinBtn, kPinBtn);
     self.btnReset.frame = NSMakeRect(w - in - kPinBtn, in, kPinBtn, kPinBtn);
     self.btnCopy.frame = NSMakeRect(w - in - 2.0 * kPinBtn - 6.0, in, kPinBtn, kPinBtn);
+    self.btnEdit.frame = NSMakeRect(w - in - 3.0 * kPinBtn - 12.0, in, kPinBtn, kPinBtn);
     BOOL wide = (w >= 116.0);
-    self.btnClose.hidden = !self.hovered; self.btnCopy.hidden = !self.hovered || !wide; self.btnReset.hidden = !self.hovered || !wide;
+    BOOL showEdit = (w >= 148.0);
+    self.btnClose.hidden = !self.hovered;
+    self.btnEdit.hidden = !self.hovered || !showEdit;
+    self.btnCopy.hidden = !self.hovered || !wide;
+    self.btnReset.hidden = !self.hovered || !wide;
 }
 
 - (void)drawRect:(NSRect)dirtyRect {
@@ -169,7 +288,14 @@ static NSData *pinReadAllFd(int fd, size_t hint) {
 - (void)mouseUp:(NSEvent *)e { (void)e; self.dragging = NO; }
 
 - (void)scrollWheel:(NSEvent *)e {
-    CGFloat dy = e.scrollingDeltaY; if (fabs(dy) < 0.01) return;
+    CGFloat dy = e.scrollingDeltaY;
+    if (fabs(dy) < 0.01) return;
+    NSEventModifierFlags mods = e.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
+    if ((mods & NSEventModifierFlagOption) != 0) {
+        CGFloat delta = e.hasPreciseScrollingDeltas ? dy * 0.004 : dy * 0.05;
+        if (self.onAdjustOpacity) self.onAdjustOpacity(delta);
+        return;
+    }
     CGFloat f = exp(e.hasPreciseScrollingDeltas ? dy * 0.004 : dy * 0.08);
     if (self.onScaleBy) self.onScaleBy(f);
 }
@@ -195,13 +321,33 @@ static NSData *pinReadAllFd(int fd, size_t hint) {
     NSString *ch = e.charactersIgnoringModifiers.lowercaseString;
     if (mods == NSEventModifierFlagCommand && [ch isEqualToString:@"w"]) { if (self.onClose) self.onClose(); return YES; }
     if (mods == NSEventModifierFlagCommand && [ch isEqualToString:@"c"]) { if (self.onCopy) self.onCopy(); return YES; }
+    if (mods == NSEventModifierFlagCommand && [ch isEqualToString:@"e"]) { if (self.onEdit) self.onEdit(); return YES; }
+    if (mods == NSEventModifierFlagCommand && [ch isEqualToString:@"["]) { if (self.onAdjustOpacity) self.onAdjustOpacity(-kPinOpacityStep); return YES; }
+    if (mods == NSEventModifierFlagCommand && [ch isEqualToString:@"]"]) { if (self.onAdjustOpacity) self.onAdjustOpacity(kPinOpacityStep); return YES; }
     return [super performKeyEquivalent:e];
 }
 
 - (NSMenu *)menuForEvent:(NSEvent *)e {
-    (void)e; NSMenu *m = [[NSMenu alloc] initWithTitle:@""];
+    (void)e;
+    NSMenu *m = [[NSMenu alloc] initWithTitle:@""];
+    [[m addItemWithTitle:@"Edit" action:@selector(actEdit:) keyEquivalent:@""] setTarget:self];
     [[m addItemWithTitle:@"Copy Image" action:@selector(actCopy:) keyEquivalent:@""] setTarget:self];
     [[m addItemWithTitle:@"Reset Size" action:@selector(actReset:) keyEquivalent:@""] setTarget:self];
+    NSMenuItem *opParent = [[NSMenuItem alloc] initWithTitle:@"Opacity" action:nil keyEquivalent:@""];
+    NSMenu *opMenu = [[NSMenu alloc] initWithTitle:@"Opacity"];
+    static const NSInteger kPresets[] = { 100, 80, 60, 40, 20 };
+    for (size_t i = 0; i < sizeof(kPresets) / sizeof(kPresets[0]); i++) {
+        NSInteger pct = kPresets[i];
+        NSString *title = [NSString stringWithFormat:@"%ld%%", (long)pct];
+        NSMenuItem *it = [opMenu addItemWithTitle:title action:@selector(actOpacity:) keyEquivalent:@""];
+        it.target = self;
+        it.tag = pct;
+        if (fabs(self.pinOpacity - ((CGFloat)pct / 100.0)) < 0.025) {
+            it.state = NSControlStateValueOn;
+        }
+    }
+    opParent.submenu = opMenu;
+    [m addItem:opParent];
     [[m addItemWithTitle:@"Reveal in Finder" action:@selector(actReveal:) keyEquivalent:@""] setTarget:self];
     [m addItem:[NSMenuItem separatorItem]];
     [[m addItemWithTitle:@"Close" action:@selector(actClose:) keyEquivalent:@""] setTarget:self];
@@ -212,8 +358,14 @@ static NSData *pinReadAllFd(int fd, size_t hint) {
 - (void)actClose:(id)s { (void)s; if (self.onClose) self.onClose(); }
 - (void)actCloseAll:(id)s { (void)s; if (self.onCloseAll) self.onCloseAll(); }
 - (void)actReset:(id)s { (void)s; if (self.onResetSize) self.onResetSize(); }
+- (void)actEdit:(id)s { (void)s; if (self.onEdit) self.onEdit(); }
 - (void)actCopy:(id)s { (void)s; if (self.onCopy) self.onCopy(); }
 - (void)actReveal:(id)s { (void)s; if (self.onReveal) self.onReveal(); }
+- (void)actOpacity:(id)s {
+    if ([s isKindOfClass:[NSMenuItem class]] && self.onSetOpacity) {
+        self.onSetOpacity((CGFloat)[(NSMenuItem *)s tag] / 100.0);
+    }
+}
 @end
 
 @interface HexPinController : NSObject
@@ -223,7 +375,9 @@ static NSData *pinReadAllFd(int fd, size_t hint) {
 @property (nonatomic, strong) NSImage *image;
 @property (nonatomic, assign) NSSize baseSize;
 @property (nonatomic, assign) CGFloat scaleFactor;
-- (instancetype)initWithImage:(NSImage *)img pxSize:(NSSize)px path:(NSString *)path index:(NSUInteger)index;
+@property (nonatomic, assign) CGFloat opacity;
+- (instancetype)initWithImage:(NSImage *)img pxSize:(NSSize)px path:(NSString *)path index:(NSUInteger)index
+                    hasAnchor:(BOOL)hasAnchor anchor:(NSRect)anchor;
 - (void)closePin;
 @end
 
@@ -238,28 +392,21 @@ static void pinCloseAllMain(void) {
 }
 
 @implementation HexPinController
-- (instancetype)initWithImage:(NSImage *)img pxSize:(NSSize)px path:(NSString *)path index:(NSUInteger)index {
+- (instancetype)initWithImage:(NSImage *)img pxSize:(NSSize)px path:(NSString *)path index:(NSUInteger)index
+                    hasAnchor:(BOOL)hasAnchor anchor:(NSRect)anchor {
     if ((self = [super init])) {
-        _filePath = [path copy]; _image = img; _scaleFactor = 1.0;
-        NSScreen *scr = [NSScreen mainScreen] ?: NSScreen.screens.firstObject;
+        _filePath = [path copy];
+        _image = img;
+        _scaleFactor = 1.0;
+        _opacity = kPinMaxOpacity;
+        NSScreen *scr = pinTargetScreen(hasAnchor, anchor);
         NSRect vf = scr ? scr.visibleFrame : NSMakeRect(0, 0, 1280, 800);
         CGFloat backing = (scr && scr.backingScaleFactor > 0.0) ? scr.backingScaleFactor : 2.0;
-        CGFloat ptW = MAX(1.0, px.width / backing), ptH = MAX(1.0, px.height / backing);
-        CGFloat maxW = MAX(kPinMinW, NSWidth(vf) * kPinMaxScreenFrac), maxH = MAX(kPinMinH, NSHeight(vf) * kPinMaxScreenFrac);
-        CGFloat fit = MIN(1.0, MIN(maxW / ptW, maxH / ptH));
-        CGFloat w = ptW * fit, h = ptH * fit;
-        if (w < kPinMinW || h < kPinMinH) {
-            CGFloat applied = MIN(MAX(kPinMinW / w, kPinMinH / h), MAX(1.0, MIN(maxW / ptW, maxH / ptH) / MAX(fit, 1e-6)));
-            w = MIN(maxW, MAX(kPinMinW, w * applied)); h = MIN(maxH, MAX(kPinMinH, h * applied));
-        }
-        _baseSize = NSMakeSize(round(w), round(h));
-        CGFloat stag = (CGFloat)(index % 6) * kPinStagger;
-        CGFloat x = MAX(NSMinX(vf), MIN(NSMinX(vf) + (NSWidth(vf) - _baseSize.width) * 0.5 + stag, NSMaxX(vf) - _baseSize.width));
-        CGFloat y = MAX(NSMinY(vf), MIN(NSMinY(vf) + (NSHeight(vf) - _baseSize.height) * 0.5 - stag, NSMaxY(vf) - _baseSize.height));
-        NSRect frame = NSMakeRect(round(x), round(y), _baseSize.width, _baseSize.height);
+        NSRect frame = pinComputeFrame(vf, backing, px, index, hasAnchor, anchor);
+        _baseSize = frame.size;
         HexPinPanel *p = [[HexPinPanel alloc] initWithContentRect:frame styleMask:(NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel)
                                                           backing:NSBackingStoreBuffered defer:NO];
-        p.level = NSFloatingWindowLevel; p.sharingType = NSWindowSharingNone;
+        p.level = NSFloatingWindowLevel; hg_overlay_apply_sharing(p);
         p.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorStationary;
         p.opaque = NO; p.backgroundColor = [NSColor clearColor]; p.hasShadow = YES;
         p.hidesOnDeactivate = NO; p.releasedWhenClosed = NO; p.acceptsMouseMovedEvents = YES;
@@ -269,12 +416,20 @@ static void pinCloseAllMain(void) {
         v.onClose = ^{ [ws closePin]; }; v.onCloseAll = ^{ pinCloseAllMain(); };
         v.onScaleBy = ^(CGFloat f) { [ws applyScaleFactor:(ws.scaleFactor * f)]; };
         v.onResetSize = ^{ [ws applyScaleFactor:1.0]; };
-        v.onCopy = ^{ [ws copyImage]; }; v.onReveal = ^{ [ws revealFile]; };
+        v.onEdit = ^{ [ws editImage]; };
+        v.onCopy = ^{ [ws copyImage]; };
+        v.onReveal = ^{ [ws revealFile]; };
+        v.onSetOpacity = ^(CGFloat a) { [ws applyOpacity:a]; };
+        v.onAdjustOpacity = ^(CGFloat d) {
+            HexPinController *ss = ws;
+            if (ss) [ss applyOpacity:(ss.opacity + d)];
+        };
         p.contentView = v; _panel = p; _view = v;
-        p.alphaValue = hg_reduce_motion() ? 1.0 : 0.0;
+        p.alphaValue = hg_reduce_motion() ? _opacity : 0.0;
         [p orderFrontRegardless];
         hg_enter(v, 0.94, 0.0);
-        [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) { ctx.duration = 0.16; p.animator.alphaValue = 1.0; }];
+        CGFloat targetAlpha = _opacity;
+        [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) { ctx.duration = 0.16; p.animator.alphaValue = targetAlpha; }];
     }
     return self;
 }
@@ -297,6 +452,17 @@ static void pinCloseAllMain(void) {
     [pb clearContents]; [pb writeObjects:@[self.image]];
 }
 
+- (void)applyOpacity:(CGFloat)target {
+    CGFloat clamped = pinClampOpacity(target);
+    self.opacity = clamped;
+    self.view.pinOpacity = clamped;
+    if (self.panel) self.panel.alphaValue = clamped;
+}
+
+- (void)editImage {
+    pinEnqueueAction(kPinActionEdit, self.filePath);
+}
+
 - (void)revealFile {
     const char *u = self.filePath.UTF8String; NSUInteger n = [self.filePath lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
     if (u && n > 0) (void)hex_mac_reveal_path((const uint8_t *)u, (uint64_t)n, 1u);
@@ -305,7 +471,8 @@ static void pinCloseAllMain(void) {
 - (void)closePin {
     [pinStore() removeObjectIdenticalTo:self];
     HexPinView *v = self.view; self.view = nil;
-    v.onClose = nil; v.onCloseAll = nil; v.onScaleBy = nil; v.onResetSize = nil; v.onCopy = nil; v.onReveal = nil;
+    v.onClose = nil; v.onCloseAll = nil; v.onScaleBy = nil; v.onResetSize = nil;
+    v.onEdit = nil; v.onCopy = nil; v.onReveal = nil; v.onSetOpacity = nil; v.onAdjustOpacity = nil;
     HexPinPanel *p = self.panel; self.panel = nil;
     if (!p.isVisible || hg_reduce_motion()) { [p orderOut:nil]; [p close]; return; }
     p.ignoresMouseEvents = YES;
@@ -338,7 +505,8 @@ uint64_t hex_mac_pin_open(const uint8_t *path, uint64_t path_len) {
                 if (!NSApp || gen <= atomic_load_explicit(&gPinCloseGen, memory_order_acquire)) return;
                 NSMutableArray<HexPinController *> *store = pinStore();
                 while (store.count >= kPinMaxOpen) [store.firstObject closePin];
-                HexPinController *ctrl = [[HexPinController alloc] initWithImage:img pxSize:px path:p index:store.count];
+                HexPinController *ctrl = [[HexPinController alloc] initWithImage:img pxSize:px path:p index:store.count
+                                                                       hasAnchor:NO anchor:NSZeroRect];
                 if (ctrl) [store addObject:ctrl];
             });
         } });
@@ -346,9 +514,32 @@ uint64_t hex_mac_pin_open(const uint8_t *path, uint64_t path_len) {
     }
 }
 
+uint64_t hex_mac_pin_poll(uint64_t *out_action, uint64_t action_cap, uint8_t *out_path, uint64_t out_cap) {
+    if (out_action && action_cap >= 1) out_action[0] = 0;
+    os_unfair_lock_lock(&gPinLock);
+    if (gPinCount == 0) {
+        os_unfair_lock_unlock(&gPinLock);
+        return 0;
+    }
+    PinActionSlot slot = gPinRing[gPinHead];
+    gPinHead = (gPinHead + 1u) % kPinRingN;
+    gPinCount--;
+    os_unfair_lock_unlock(&gPinLock);
+    if (out_action && action_cap >= 1) out_action[0] = slot.action;
+    if (!out_path || out_cap == 0 || slot.len == 0) return 0;
+    uint64_t n = hex_utf8_safe_prefix(slot.path, slot.len, out_cap);
+    if (n > 0) memcpy(out_path, slot.path, (size_t)n);
+    return n;
+}
+
 uint64_t hex_mac_pin_close_all(void) {
     uint64_t gen = atomic_fetch_add_explicit(&gPinSeq, 1u, memory_order_acq_rel) + 1u;
     atomic_store_explicit(&gPinCloseGen, gen, memory_order_release);
+    os_unfair_lock_lock(&gPinLock);
+    gPinHead = 0;
+    gPinTail = 0;
+    gPinCount = 0;
+    os_unfair_lock_unlock(&gPinLock);
     if (!NSApp) return 1u;
     if ([NSThread isMainThread]) pinCloseAllMain(); else dispatch_async(dispatch_get_main_queue(), ^{ pinCloseAllMain(); });
     return 1u;

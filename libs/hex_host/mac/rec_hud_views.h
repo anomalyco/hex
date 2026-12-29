@@ -8,6 +8,7 @@
 
 #define HG_PANES HexRhPanes
 #include "hex_glass_panes.h"
+#include "rec_hud_placement.h"
 
 // ---- Public FFI enums & bitmask (matches hex_host.h / src/host/parity_mac.blood) ----
 enum {
@@ -23,6 +24,7 @@ enum {
     RH_FLAG_CAM_FRAME_SHIFT = 11, RH_FLAG_CAM_FRAME_MASK = 3ull << 11,
     RH_FLAG_SHOW_KEYS_TILE = 1ull << 13, RH_FLAG_CAM_UNAVAILABLE = 1ull << 14,
     RH_FLAG_MIC_UNAVAIL = 1ull << 15, RH_FLAG_SYS_UNAVAIL = 1ull << 16,
+    RH_FLAG_PAUSED = 1ull << 17,
 };
 enum {
     RH_ACT_NONE = 0, RH_ACT_STOP = 1, RH_ACT_DISCARD = 2,
@@ -32,6 +34,7 @@ enum {
     RH_ACT_TOGGLE_HEVC = 12, RH_ACT_TOGGLE_2X = 13, RH_ACT_TOGGLE_CLICKS = 14,
     RH_ACT_TOGGLE_KEYS = 15, RH_ACT_SET_CAM_FRAME = 16, RH_ACT_RESTORE_DEFAULTS = 17,
     RH_ACT_SET_QUALITY = 18, RH_ACT_SELECT_MIC = 19, RH_ACT_SELECT_CAM = 20,
+    RH_ACT_TOGGLE_PAUSE = 21,
 };
 enum {
     RH_HIT_NONE = 0,
@@ -42,6 +45,7 @@ enum {
     RH_HIT_LIVE_STOP = 200, RH_HIT_LIVE_MIC = 201, RH_HIT_LIVE_SYS = 202,
     RH_HIT_LIVE_CAM = 203, RH_HIT_LIVE_ANNOT = 204, RH_HIT_LIVE_ASK_DISCARD = 205,
     RH_HIT_LIVE_DISCARD = 206, RH_HIT_LIVE_KEEP = 207, RH_HIT_LIVE_GRIP = 208,
+    RH_HIT_LIVE_PAUSE = 209,
     RH_HIT_MENU_SHELL = 300, RH_HIT_PANEL_SHELL = 400, RH_HIT_MENU_ITEM_BASE = 1000,
 };
 enum { RH_MENU_NONE = 0, RH_MENU_MIC = 1, RH_MENU_CAM = 2, RH_MENU_OPTIONS = 3 };
@@ -60,10 +64,10 @@ static const CGFloat RH_FOOT_Y = RH_TILE_Y + RH_TOGGLE_ROW_H + RH_ROW_GAP, RH_SE
 static const CGFloat RH_PROMPT_H = 40.0, RH_HANDLE_HIT = 22.0, RH_HANDLE_DOT = 10.0;
 static const CGFloat RH_TAG_INSET = 10.0, RH_TAG_H = 26.0, RH_CHANNEL_W = 38.0;
 static const CGFloat RH_SETUP_SHADE = 0.26, RH_MIN_SEL_SIDE = 32.0;
-// The live bar: stop, the time, the voice | five tools | a grip whose dots sit on the centre of the bar's end cap.
-static const CGFloat RH_LIVE_CELL = 44.0, RH_LIVE_W = 344.0, RH_LIVE_CLOCK_X = 48.0, RH_LIVE_CLOCK_W = 38.0, RH_LIVE_METER_X = 94.0;
+// The live bar: stop, the time, the voice | six tools | a grip whose dots sit on the centre of the bar's end cap.
+static const CGFloat RH_LIVE_CELL = 44.0, RH_LIVE_W = 378.0, RH_LIVE_CLOCK_X = 48.0, RH_LIVE_CLOCK_W = 38.0, RH_LIVE_METER_X = 94.0;
 static const CGFloat RH_LIVE_HEAD = RH_LIVE_CLOCK_X + RH_LIVE_CLOCK_W, RH_LIVE_TOOLS = 142.0, RH_LIVE_STEP = 34.0;
-static const CGFloat RH_LIVE_BOTTOM = 54.0, RH_LIVE_EDGE = 4.0;
+static const CGFloat RH_LIVE_EDGE = 4.0, RH_HINT_H = 24.0, RH_HINT_PAD_X = 24.0;
 static const CGFloat RH_PROC_SPIN_R = 7.5, RH_PROC_TEXT_X = 38.0, RH_PROC_TRAIL = 18.0;
 static const CGFloat RH_SHADOW_PAD_X = 28.0, RH_SHADOW_PAD_TOP = 24.0, RH_SHADOW_PAD_BOT = 44.0;
 
@@ -94,8 +98,8 @@ typedef struct {
     uint64_t kind, mode, flags, elapsedMs, fps, maxHeight;
     HgMeter mic, sys;
     double now; // for what is moving
-    CGRect selRect;
-    BOOL dark, hasSelRect, discardConfirmLocal, reducedMotion, snapshotMode, hideSetupInSelection, cropMode;
+    CGRect selRect, visibleRect, camRect;
+    BOOL dark, hasSelRect, hasVisibleRect, hasCamRect, discardConfirmLocal, reducedMotion, snapshotMode, hideSetupInSelection, cropMode;
     int openMenu, optionsPage, hoverTag, pressedTag, focusTag;
     CGFloat menuAnchorLocalY;
 } RhState;
@@ -111,11 +115,60 @@ static inline void rh_control(CGContextRef ctx, const RhState *st, RhHitList *hi
 }
 
 // ---- Placement ----
-static inline CGRect rh_setup_placement(CGRect bounds) {
-    CGFloat w = bounds.size.width, h = bounds.size.height;
-    CGFloat left = (w <= 760.0) ? (w - RH_SETUP_W) * 0.5 : w - RH_SETUP_W - ((w >= 1050.0) ? 306.0 : w * 0.05);
-    CGFloat top = (w <= 760.0) ? h - RH_SETUP_H - 50.0 : (h - RH_SETUP_H) * 0.5;
-    return CGRectMake(bounds.origin.x + fmax(left, 0.0), bounds.origin.y + fmax(top, 0.0), RH_SETUP_W, RH_SETUP_H);
+static inline uint64_t rh_screen_did(NSScreen *s) {
+    NSNumber *n = s.deviceDescription[@"NSScreenNumber"];
+    return n ? (uint64_t)n.unsignedIntValue : 0u;
+}
+static inline CGFloat rh_primary_height(void) {
+    CGFloat h = CGDisplayBounds(CGMainDisplayID()).size.height;
+    if (isfinite(h) && h > 0.0) return h;
+    NSScreen *p = NSScreen.screens.firstObject ?: NSScreen.mainScreen;
+    return p ? NSHeight(p.frame) : 900.0;
+}
+static inline NSScreen *rh_pick_screen(uint64_t targetDid, BOOL hasSel, CGRect selAppKit) {
+    NSArray<NSScreen *> *screens = NSScreen.screens;
+    if (targetDid != 0u) {
+        for (NSScreen *s in screens) if (rh_screen_did(s) == targetDid) return s;
+    }
+    if (hasSel && screens.count > 0) {
+        CGRect frames[32];
+        size_t n = screens.count < 32 ? (size_t)screens.count : 32;
+        for (size_t i = 0; i < n; i++) frames[i] = screens[i].frame;
+        size_t best = rh_place_best_screen_index(frames, n, selAppKit);
+        if (best != SIZE_MAX) return screens[best];
+    } else {
+        NSPoint loc = [NSEvent mouseLocation];
+        for (NSScreen *s in screens) if (NSMouseInRect(loc, s.frame, NO)) return s;
+    }
+    return NSScreen.mainScreen ?: screens.firstObject;
+}
+static inline CGRect rh_state_visible(const RhState *st, CGRect stage) {
+    return (st && st->hasVisibleRect) ? st->visibleRect : stage;
+}
+static inline CGRect rh_selection_tag_rect(CGRect stage, CGRect sel, BOOL *outAbove, CGFloat *outAw) {
+    NSString *at = [NSString stringWithFormat:@"%.0f, %.0f", sel.origin.x, sel.origin.y];
+    NSString *size = [NSString stringWithFormat:@"%.0f \u00D7 %.0f", sel.size.width, sel.size.height];
+    CGFloat aw = hg_text_w(at, HG_F_BADGE), tagW = 12.0 + hg_text_w(size, HG_F_BADGE) + 10.0 + aw + 12.0;
+    BOOL above = (sel.size.width < tagW + 2.0 * RH_TAG_INSET && sel.origin.y >= 44.0);
+    if (outAbove) *outAbove = above;
+    if (outAw) *outAw = aw;
+    return CGRectMake(fmax(fmin(sel.origin.x + RH_TAG_INSET, stage.size.width - tagW - 6.0), 0.0),
+                      fmax(above ? (sel.origin.y - RH_TAG_INSET - RH_TAG_H) : (sel.origin.y + RH_TAG_INSET), 0.0), tagW, RH_TAG_H);
+}
+static inline CGRect rh_selection_external_tag(CGRect stage, const RhState *st) {
+    if (!st || st->cropMode || !st->hasSelRect || st->mode == RH_MODE_SCREEN) return CGRectNull;
+    BOOL above = NO;
+    CGRect tag = rh_selection_tag_rect(stage, st->selRect, &above, NULL);
+    return (above && tag.origin.y < st->selRect.origin.y) ? tag : CGRectNull;
+}
+static inline CGRect rh_setup_placement_for(CGRect stage, CGRect visible, const RhState *st, BOOL includeTag) {
+    CGRect target = CGRectNull;
+    if (st && st->mode != RH_MODE_SCREEN && st->hasSelRect) {
+        if (!rh_place_intersect(st->selRect, CGRectMake(0.0, 0.0, stage.size.width, stage.size.height), &target)) target = CGRectNull;
+    }
+    CGRect tag = (includeTag && rh_place_rect_valid(target)) ? rh_selection_external_tag(stage, st) : CGRectNull;
+    CGRect cam = (st && st->hasCamRect) ? st->camRect : CGRectNull;
+    return rh_place_anchor(visible, CGSizeMake(RH_SETUP_W, RH_SETUP_H), target, tag, cam, RH_PLACE_SETUP);
 }
 static inline CGRect rh_handle_hit_rect(CGRect sel, int dx, int dy) {
     return CGRectMake(sel.origin.x + (sel.size.width * (CGFloat)(dx + 1) - RH_HANDLE_HIT) * 0.5,
@@ -143,18 +196,21 @@ static inline void rh_draw_shade(CGContextRef ctx, CGRect stage, CGRect hole) {
     CGContextEOFillPath(ctx);
 }
 
-static inline void rh_draw_selection(CGContextRef ctx, CGRect stage, const RhState *st) {
+static inline void rh_draw_selection(CGContextRef ctx, CGRect stage, const RhState *st, CGRect avoid) {
     CGRect sel = st->selRect;
-    CGFloat sw = stage.size.width, sh = stage.size.height, hair = 1.0 / hg_dpp(ctx);
+    CGFloat hair = 1.0 / hg_dpp(ctx);
     rh_draw_shade(ctx, stage, CGRectIntersection(sel, stage));
     hg_stroke(ctx, CGRectInset(sel, -1.0 - hair, -1.0 - hair), 0.0, hair, hg_black(0.32));
     hg_stroke(ctx, CGRectInset(sel, -1.0, -1.0), 0.0, 1.0, hg_white(0.95));
 
     NSString *hint = st->cropMode ? @"Drag a new area \u00B7 Esc to restore" : @"Drag to reposition \u00B7 Return to record";
-    CGFloat hw = fmin(hg_text_w(hint, HG_F_SMALL) + 24.0, sw);
-    CGRect hr = CGRectMake(round((sw - hw) * 0.5), sh - 38.0, hw, 24.0);
-    hg_draw_plate(ctx, hr, 12.0);
-    hg_text(ctx, hint, HG_F_SMALL, hr.origin.x, CGRectGetMidY(hr), hw, 0, hg_white(0.88));
+    CGRect hr = CGRectZero;
+    if (rh_place_hint(rh_state_visible(st, stage), hg_text_w(hint, HG_F_SMALL), RH_HINT_PAD_X, RH_HINT_H, st->cropMode, avoid, &hr)) {
+        hr.origin.x = round(hr.origin.x);
+        hr.origin.y = round(hr.origin.y);
+        hg_draw_plate(ctx, hr, RH_HINT_H * 0.5);
+        hg_text(ctx, hint, HG_F_SMALL, hr.origin.x + RH_HINT_PAD_X * 0.5, CGRectGetMidY(hr), hr.size.width - RH_HINT_PAD_X, 0, hg_white(0.88));
+    }
 
     if (st->mode == RH_MODE_AREA) {
         static const int kH[8][2] = { {-1,-1},{0,-1},{1,-1},{1,0},{1,1},{0,1},{-1,1},{-1,0} };
@@ -166,10 +222,10 @@ static inline void rh_draw_selection(CGContextRef ctx, CGRect stage, const RhSta
 
     NSString *at = [NSString stringWithFormat:@"%.0f, %.0f", sel.origin.x, sel.origin.y];
     NSString *size = [NSString stringWithFormat:@"%.0f \u00D7 %.0f", sel.size.width, sel.size.height];
-    CGFloat aw = hg_text_w(at, HG_F_BADGE), tagW = 12.0 + hg_text_w(size, HG_F_BADGE) + 10.0 + aw + 12.0;
-    BOOL above = (sel.size.width < tagW + 2.0 * RH_TAG_INSET && sel.origin.y >= 44.0);
-    CGRect tag = CGRectMake(fmax(fmin(sel.origin.x + RH_TAG_INSET, sw - tagW - 6.0), 0.0),
-                            fmax(above ? (sel.origin.y - RH_TAG_INSET - RH_TAG_H) : (sel.origin.y + RH_TAG_INSET), 0.0), tagW, RH_TAG_H);
+    BOOL above = NO;
+    CGFloat aw = 0.0;
+    CGRect tag = rh_selection_tag_rect(stage, sel, &above, &aw);
+    CGFloat tagW = tag.size.width;
     hg_draw_plate(ctx, tag, RH_TAG_H * 0.5);
     hg_text(ctx, size, HG_F_BADGE, tag.origin.x + 12.0, CGRectGetMidY(tag), tagW, -1, hg_white(HG_INK));
     hg_text(ctx, at, HG_F_BADGE, CGRectGetMaxX(tag) - 12.0 - aw, CGRectGetMidY(tag), aw + 1.0, -1, hg_white(0.58));

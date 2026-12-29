@@ -1,0 +1,197 @@
+/// Bounded LRU thumbnail cache for the companion `Captures` tab.
+/// Reuses Paste Picker's bounded, non-symlink PNG/JPEG decoder (`ppw_decode_thumb_file`) and
+/// downscales further to `CAP_THUMB_MAX_EDGE` (256 px) so 64x40 pt tiles stay crisp on Retina
+/// with minimal GPU memory. Zero `hex_host` references.
+namespace hex
+
+priv const CAP_THUMB_MAX_EDGE: u32 = 256
+priv const CAP_THUMB_CACHE_MAX: u64 = 32
+priv const CAP_THUMB_FAILED_MAX: u64 = 128
+priv const CAP_THUMB_DECODES_PER_TICK: u64 = 2
+
+priv struct CaptureThumbEntry {
+    path: str
+    at_ms: u64
+    thumb: PastePickerThumb
+    last_use: u64
+}
+
+priv struct CaptureThumbFail {
+    path: str
+    at_ms: u64
+}
+
+@budget(max_heap_allocs: 0)
+priv fn caph_fit_max_dim(w: u32, h: u32, max_edge: u32) -> (u32, u32) {
+    if w == 0 || h == 0 || max_edge == 0 || (w <= max_edge && h <= max_edge) { return (w, h) }
+    if w >= h {
+        let nh = ((h.to_u64() * max_edge.to_u64() + w.to_u64() / 2) / w.to_u64()).to_u32()
+        (max_edge, if nh == 0 { 1u32 } else { nh })
+    } else {
+        let nw = ((w.to_u64() * max_edge.to_u64() + h.to_u64() / 2) / h.to_u64()).to_u32()
+        (if nw == 0 { 1u32 } else { nw }, max_edge)
+    }
+}
+
+priv fn captures_row_wants_thumb(row: CapturesUiRow) -> bool {
+    row.preview_path.len() > 0 && is_blood_editable_image_path(row.preview_path)
+}
+
+priv fn caph_thumb_find(cache: [CaptureThumbEntry], path: str, at_ms: u64) -> Option<u64> {
+    for i in 0..cache.len() {
+        if cache[i].at_ms == at_ms && cache[i].path == path { return .Some(i) }
+    }
+    .None
+}
+
+priv fn caph_thumb_is_failed(failed: [CaptureThumbFail], path: str, at_ms: u64) -> bool {
+    for f in failed {
+        if f.at_ms == at_ms && f.path == path { return true }
+    }
+    false
+}
+
+priv fn captures_thumb_for(cs: CapturesUiState, row: CapturesUiRow) -> PastePickerThumb {
+    if row.preview_path.is_empty() { return PastePickerThumb {} }
+    match caph_thumb_find(cs.thumbs.view_of(), row.preview_path, row.at_ms) {
+        .Some(ci) => cs.thumbs[ci].thumb
+        .None => PastePickerThumb {}
+    }
+}
+
+/// Decodes a regular, non-symlink PNG/JPEG via Paste Picker's bounded decoder and downscales
+/// further to `CAP_THUMB_MAX_EDGE` so row tiles stay crisp on Retina with minimal GPU memory.
+priv fn captures_decode_thumb_file(path: str) -> Option<PastePickerDecodedThumb> needs { std.sys.Fs } {
+    let .Some(dec) = ppw_decode_thumb_file(path) else { return .None }
+    let orig_w = dec.orig_w
+    let orig_h = dec.orig_h
+    let (tw, th) = caph_fit_max_dim(dec.img.w, dec.img.h, CAP_THUMB_MAX_EDGE)
+    if tw == dec.img.w && th == dec.img.h { return .Some(move dec) }
+    let .Ok(scaled) = try image.resize(dec.img, tw, th) else { return .None }
+    if scaled.w == 0 || scaled.h == 0 || scaled.pixels.len() < scaled.w.to_u64() * scaled.h.to_u64() * 4 {
+        return .None
+    }
+    .Some(PastePickerDecodedThumb { orig_w, orig_h, img: move scaled })
+}
+
+priv fn captures_thumb_candidates(cs: CapturesUiState, scroll_y: f32, view_h: f32) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if cs.settings_open || cs.rows.is_empty() { return out }
+    let plan = captures_build_list_plan(cs)
+    let list_top = capv_body_top + capv_list_offset(cs) - scroll_y
+    let vis_top = DS_PAGE_CLIP_Y - capv_row_h
+    let vis_bot = view_h + capv_row_h
+    for sl in plan.rows {
+        let ry = list_top + sl.y
+        if ry + sl.h < vis_top { continue }
+        if ry > vis_bot { break }
+        if captures_row_wants_thumb(cs.rows[sl.row_idx]) { out.push(sl.row_idx) }
+    }
+    out
+}
+
+priv fn caph_thumb_evict_lru(mut cs: CapturesUiState, mut sh: ui.Window, can_release: bool) needs { ui.WindowHost } {
+    if cs.thumbs.is_empty() { return }
+    let best: u64 = 0
+    for i in 1..cs.thumbs.len() {
+        if cs.thumbs[i].last_use < cs.thumbs[best].last_use { best = i }
+    }
+    let tex = cs.thumbs[best].thumb.tex
+    let last = cs.thumbs.len() - 1
+    if best != last {
+        let tail = CaptureThumbEntry {
+            path: cs.thumbs[last].path.clone(),
+            at_ms: cs.thumbs[last].at_ms,
+            thumb: cs.thumbs[last].thumb,
+            last_use: cs.thumbs[last].last_use,
+        }
+        cs.thumbs[best] = tail
+    }
+    cs.thumbs.truncate(last)
+    if can_release && !tex.is_none() { sh.release_image(tex) }
+}
+
+priv fn captures_release_thumbs(mut cs: CapturesUiState, mut sh: ui.Window) -> u64 needs { ui.WindowHost } {
+    let can_release = sh.is_open()
+    let released: u64 = 0
+    for e in cs.thumbs {
+        if !e.thumb.tex.is_none() {
+            if can_release { sh.release_image(e.thumb.tex) }
+            released += 1
+        }
+    }
+    cs.thumbs.clear()
+    cs.thumb_failed.clear()
+    cs.thumbs_pending = false
+    released
+}
+
+priv fn captures_reset_thumbs_untracked(mut cs: CapturesUiState) {
+    cs.thumbs.clear()
+    cs.thumb_failed.clear()
+    cs.thumbs_pending = false
+}
+
+priv fn caph_record_thumb_fail(mut cs: CapturesUiState, path: str, at_ms: u64) {
+    if cs.thumb_failed.len() >= CAP_THUMB_FAILED_MAX {
+        cs.thumb_failed.clear()
+    }
+    cs.thumb_failed.push(CaptureThumbFail { path: path.clone(), at_ms })
+}
+
+/// Lazily decodes and uploads at most `budget` thumbnails for visible rows. Returns `true` if
+/// any new texture was uploaded (caller should mark the companion window dirty).
+priv fn captures_sync_thumbs(mut cs: CapturesUiState, mut sh: ui.Window, scroll_y: f32, view_h: f32, budget: u64) -> bool
+    needs { ui.WindowHost, std.sys.Fs }
+{
+    if !sh.is_open() || cs.settings_open || budget == 0 {
+        cs.thumbs_pending = false
+        return false
+    }
+    let cands = captures_thumb_candidates(cs, scroll_y, view_h)
+    for ri in cands {
+        let r = cs.rows[ri]
+        if caph_thumb_find(cs.thumbs.view_of(), r.preview_path, r.at_ms) is .Some(ci) {
+            cs.thumb_clock += 1
+            cs.thumbs[ci].last_use = cs.thumb_clock
+        }
+    }
+    let decoded: u64 = 0
+    let changed = false
+    let more = for ri in cands {
+        let path = cs.rows[ri].preview_path.clone()
+        let at_ms = cs.rows[ri].at_ms
+        if caph_thumb_find(cs.thumbs.view_of(), path, at_ms) is .Some { continue }
+        if caph_thumb_is_failed(cs.thumb_failed.view_of(), path, at_ms) { continue }
+        if decoded >= budget { break true }
+        decoded += 1
+        let .Some(dec) = captures_decode_thumb_file(path) else {
+            caph_record_thumb_fail(mut cs, path, at_ms)
+            continue
+        }
+        while cs.thumbs.len() >= CAP_THUMB_CACHE_MAX {
+            caph_thumb_evict_lru(mut cs, mut sh, true)
+        }
+        let tex = sh.upload_image(dec.img.pixels.view_of(), dec.img.w.to_u64(), dec.img.h.to_u64())
+        if tex.is_none() {
+            caph_record_thumb_fail(mut cs, path, at_ms)
+            continue
+        }
+        cs.thumb_clock += 1
+        let thumb = PastePickerThumb { tex, orig_w: dec.orig_w, orig_h: dec.orig_h, tex_w: dec.img.w, tex_h: dec.img.h }
+        cs.thumbs.push(CaptureThumbEntry { path, at_ms, thumb, last_use: cs.thumb_clock })
+        changed = true
+    } else { false }
+    cs.thumbs_pending = more
+    changed
+}
+
+priv fn step_live_capture_thumbs(mut app: LiveRuntime) needs { ui.WindowHost, std.sys.Fs } {
+    if !app.history_open || !(app.history.tab is .Captures) || app.history.captures.settings_open || capture_intro_shown(app.history.captures) || app.history.onboarding.active {
+        app.history.captures.thumbs_pending = false
+        return
+    }
+    if captures_sync_thumbs(mut app.history.captures, mut app.companion, app.history.page_scroll, app.history.height, CAP_THUMB_DECODES_PER_TICK) {
+        app.history.dirty = true
+    }
+}

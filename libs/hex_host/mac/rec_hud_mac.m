@@ -15,7 +15,18 @@
 
 #ifdef HEX_PARITY_SNAPSHOT
 NSView *hex_snap_rec_hud(NSString *scene, BOOL dark);
+#else
+BOOL hex_cam_pip_active_frame(CGRect *out);
 #endif
+static CGRect rh_active_cam_appkit(uint64_t flags) {
+#ifndef HEX_PARITY_SNAPSHOT
+    CGRect f = CGRectZero;
+    if ((flags & RH_FLAG_CAM_ON) && !(flags & RH_FLAG_CAM_UNAVAILABLE) && hex_cam_pip_active_frame(&f)) return f;
+#else
+    (void)flags;
+#endif
+    return CGRectZero;
+}
 
 // ---- Thread-safe action queue & shared rect/sequence state ----
 #define RH_RING_CAP 64u
@@ -140,6 +151,7 @@ static const HgPaneSpec RH_PANES[RH_PANE_COUNT] = { { HG_CLEAR, HG_TINT_PILL }, 
     return self;
 }
 - (BOOL)isFlipped { return YES; }
+- (BOOL)acceptsFirstResponder { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { (void)event; return YES; }
 
 // As dark as the capture toolbar that opens it and the Annotate island beside it, whatever the Mac's appearance:
@@ -157,7 +169,8 @@ static const HgPaneSpec RH_PANES[RH_PANE_COUNT] = { { HG_CLEAR, HG_TINT_PILL }, 
 - (CGRect)currentPanelRect {
     if (_useCustomPanelOrigin) return CGRectMake(_customPanelOrigin.x, _customPanelOrigin.y, RH_SETUP_W, RH_SETUP_H);
     if (_st.kind == RH_KIND_SETUP) return CGRectMake(RH_SHADOW_PAD_X, RH_SHADOW_PAD_TOP + RH_OPT_RISE, RH_SETUP_W, RH_SETUP_H);
-    return rh_setup_placement(self.bounds);
+    CGRect r = rh_setup_placement_for(self.bounds, rh_state_visible(&_st, self.bounds), &_st, YES);
+    return CGRectMake(round(r.origin.x), round(r.origin.y), r.size.width, r.size.height);
 }
 
 - (CGRect)currentLiveRect {
@@ -206,7 +219,7 @@ static const HgPaneSpec RH_PANES[RH_PANE_COUNT] = { { HG_CLEAR, HG_TINT_PILL }, 
     if (!CGRectIsEmpty(card) && _st.openMenu != RH_MENU_NONE) {
         _rowOn = -1;
         _rows = [self menuLabelsFor:_st.openMenu checked:&_rowOn];
-        _at[RH_PANE_MENU] = rh_menu_rect(&_st, self.bounds, card, _rows.count);
+        _at[RH_PANE_MENU] = rh_menu_rect(&_st, rh_state_visible(&_st, self.bounds), card, _rows.count);
     }
     for (int i = 0; i < RH_PANE_COUNT; i++) if (!CGRectIsEmpty(_at[i])) [self paint:NULL pane:i];
 }
@@ -241,7 +254,7 @@ static const HgPaneSpec RH_PANES[RH_PANE_COUNT] = { { HG_CLEAR, HG_TINT_PILL }, 
     CGContextRef ctx = NSGraphicsContext.currentContext.CGContext;
     if (!ctx) return;
     BOOL area = _st.kind == RH_KIND_SELECTION || (_st.kind == RH_KIND_PROMPT && [self choosing]);
-    if (area) rh_draw_selection(ctx, self.bounds, &_st);
+    if (area) rh_draw_selection(ctx, self.bounds, &_st, _at[RH_PANE_CARD]);
     else if (_st.kind == RH_KIND_PROMPT) rh_draw_shade(ctx, self.bounds, CGRectZero);
     if (!_st.snapshotMode) return;
     for (int i = 0; i < RH_PANE_COUNT; i++) { // a picture has no screen behind it to bend
@@ -433,6 +446,7 @@ static const HgPaneSpec RH_PANES[RH_PANE_COUNT] = { { HG_CLEAR, HG_TINT_PILL }, 
 
     if (dk == RH_DRAG_WINDOW && !moved) {
         if (tag == RH_HIT_LIVE_STOP) rh_push_action(RH_ACT_STOP, 0);
+        else if (tag == RH_HIT_LIVE_PAUSE) rh_push_action(RH_ACT_TOGGLE_PAUSE, 0);
         else if (tag == RH_HIT_LIVE_MIC && !(_st.flags & RH_FLAG_MIC_UNAVAIL)) { _st.flags ^= RH_FLAG_MIC_ON; rh_push_action(RH_ACT_TOGGLE_MIC, 0); }
         else if (tag == RH_HIT_LIVE_SYS && !(_st.flags & RH_FLAG_SYS_UNAVAIL)) { _st.flags ^= RH_FLAG_SYS_ON; rh_push_action(RH_ACT_TOGGLE_SYS, 0); }
         else if (tag == RH_HIT_LIVE_CAM && !(_st.flags & RH_FLAG_CAM_UNAVAILABLE)) { _st.flags ^= RH_FLAG_CAM_ON; rh_push_action(RH_ACT_TOGGLE_CAM, 0); }
@@ -440,10 +454,11 @@ static const HgPaneSpec RH_PANES[RH_PANE_COUNT] = { { HG_CLEAR, HG_TINT_PILL }, 
         else if (tag == RH_HIT_LIVE_ASK_DISCARD) { _st.discardConfirmLocal = YES; if (self.onDiscardConfirmChanged) self.onDiscardConfirmChanged(YES); }
         else if (tag == RH_HIT_LIVE_DISCARD) { _st.discardConfirmLocal = NO; if (self.onDiscardConfirmChanged) self.onDiscardConfirmChanged(NO); rh_push_action(RH_ACT_DISCARD, 0); }
         else if (tag == RH_HIT_LIVE_KEEP) { _st.discardConfirmLocal = NO; if (self.onDiscardConfirmChanged) self.onDiscardConfirmChanged(NO); }
-    } else if ((dk == RH_DRAG_SEL_NEW || dk == RH_DRAG_SEL_MOVE || dk == RH_DRAG_SEL_RESIZE) && moved) {
-        if (_st.selRect.size.width >= RH_MIN_SEL_SIDE && _st.selRect.size.height >= RH_MIN_SEL_SIDE) {
+    } else if (dk == RH_DRAG_SEL_NEW || dk == RH_DRAG_SEL_MOVE || dk == RH_DRAG_SEL_RESIZE) {
+        if (moved && _st.selRect.size.width >= RH_MIN_SEL_SIDE && _st.selRect.size.height >= RH_MIN_SEL_SIDE) {
             _st.hasSelRect = YES; _st.cropMode = NO;
-            rh_store_rect(_st.selRect.origin.x, _st.selRect.origin.y, _st.selRect.size.width, _st.selRect.size.height);
+            CGRect cg = self.window ? rh_place_local_to_cg(_st.selRect, self.window.frame, rh_primary_height()) : _st.selRect;
+            rh_store_rect(cg.origin.x, cg.origin.y, cg.size.width, cg.size.height);
             if (_st.kind == RH_KIND_PROMPT) _st.kind = RH_KIND_SELECTION;
         } else if (self.dragStartSel.size.width >= RH_MIN_SEL_SIDE) {
             _st.selRect = self.dragStartSel;
@@ -466,13 +481,10 @@ static const HgPaneSpec RH_PANES[RH_PANE_COUNT] = { { HG_CLEAR, HG_TINT_PILL }, 
 @property (nonatomic, assign) uint64_t lastKind;
 @property (nonatomic, assign) BOOL hasSavedLiveOrigin;
 @property (nonatomic, assign) NSPoint savedLiveOrigin;
+@property (nonatomic, assign) NSRect lastLiveFrame;
+@property (nonatomic, assign) CGRect lastCamAppKit;
 @property (nonatomic, assign) uint64_t lastDisplayID;
 @end
-
-static uint64_t rh_screen_did(NSScreen *s) {
-    NSNumber *n = s.deviceDescription[@"NSScreenNumber"];
-    return n ? (uint64_t)n.unsignedIntValue : 0u;
-}
 
 static HexRecHudCtrl *g_rh_ctrl = nil;
 
@@ -505,7 +517,7 @@ static HexRecHudCtrl *g_rh_ctrl = nil;
                   styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
                     backing:NSBackingStoreBuffered defer:NO];
     p.opaque = NO; p.backgroundColor = NSColor.clearColor; p.hasShadow = NO;
-    p.sharingType = NSWindowSharingNone;
+    hg_overlay_apply_sharing(p);
     p.level = hg_capture_overlay_level(10);
     p.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary |
                            NSWindowCollectionBehaviorTransient | NSWindowCollectionBehaviorIgnoresCycle;
@@ -521,7 +533,7 @@ static HexRecHudCtrl *g_rh_ctrl = nil;
     };
     v.onLiveDragged = ^(NSPoint org) {
         __strong typeof(wself) s = wself; if (!s) return;
-        s.hasSavedLiveOrigin = YES; s.savedLiveOrigin = org;
+        s.hasSavedLiveOrigin = YES; s.savedLiveOrigin = org; s.lastLiveFrame = s.panel.frame;
     };
     v.onLayoutChanged = ^{
         __strong typeof(wself) s = wself;
@@ -532,58 +544,64 @@ static HexRecHudCtrl *g_rh_ctrl = nil;
 
 - (void)layoutWindow {
     if (!self.panel || !self.view) return;
-    uint64_t kind = self.view->_st.kind;
-    uint64_t targetDid = atomic_load_explicit(&g_rh_target_did, memory_order_acquire);
-    NSArray<NSScreen *> *screens = NSScreen.screens;
-    NSScreen *scr = nil;
-    if (targetDid != 0u) {
-        for (NSScreen *s in screens) {
-            if (rh_screen_did(s) == targetDid) { scr = s; break; }
-        }
-    }
-    if (!scr) {
-        NSPoint loc = [NSEvent mouseLocation];
-        for (NSScreen *s in screens) {
-            if (NSMouseInRect(loc, s.frame, NO)) { scr = s; break; }
-        }
-    }
-    if (!scr) scr = NSScreen.mainScreen ?: screens.firstObject;
+    HexRecHudView *v = self.view;
+    uint64_t kind = v->_st.kind;
+    CGRect srCG = CGRectZero;
+    BOOL hasSel = rh_load_rect(&srCG);
+    CGRect selAk = hasSel ? rh_place_cg_to_appkit(srCG, rh_primary_height()) : CGRectNull;
+    NSScreen *scr = rh_pick_screen(atomic_load_explicit(&g_rh_target_did, memory_order_acquire), hasSel, selAk);
     uint64_t curDid = scr ? rh_screen_did(scr) : 0u;
     if (curDid != 0u && self.lastDisplayID != 0u && curDid != self.lastDisplayID) {
-        self.hasSavedLiveOrigin = NO;
+        self.hasSavedLiveOrigin = NO; self.lastLiveFrame = NSZeroRect;
     }
     self.lastDisplayID = curDid;
     NSRect sf = scr ? scr.frame : NSMakeRect(0, 0, 1440, 900);
     NSRect vf = scr ? scr.visibleFrame : sf;
+    CGRect vis = rh_place_local_visible_appkit(sf, vf);
+    if (v.dragKind == RH_DRAG_NONE) {
+        v->_st.hasSelRect = hasSel;
+        v->_st.selRect = hasSel ? rh_place_appkit_to_local(selAk, sf) : CGRectZero;
+    }
+    CGRect target = CGRectNull;
+    if (!(hasSel && v->_st.mode != RH_MODE_SCREEN && rh_place_local_target_appkit(sf, selAk, &target))) target = CGRectNull;
+    CGRect camAk = rh_active_cam_appkit(v->_st.flags), camLocal = CGRectNull;
+    self.lastCamAppKit = camAk;
+    v->_st.hasCamRect = rh_place_local_target_appkit(sf, camAk, &camLocal);
+    v->_st.camRect = v->_st.hasCamRect ? camLocal : CGRectZero;
+    if (!v->_st.hasCamRect) camLocal = CGRectNull;
+    v->_st.visibleRect = vis; v->_st.hasVisibleRect = YES; v->_useCustomPanelOrigin = NO;
     NSRect frame = sf;
 
     if (kind == RH_KIND_LIVE) {
-        CGFloat w = RH_LIVE_W + RH_SHADOW_PAD_X * 2.0, h = RH_LIVE_CELL + RH_SHADOW_PAD_TOP + RH_SHADOW_PAD_BOT;
-        CGFloat x = self.hasSavedLiveOrigin ? self.savedLiveOrigin.x : round(NSMinX(sf) + (NSWidth(sf) - w) * 0.5);
-        CGFloat y = self.hasSavedLiveOrigin ? self.savedLiveOrigin.y : round(NSMinY(sf) + RH_LIVE_BOTTOM - RH_SHADOW_PAD_BOT);
-        frame = NSMakeRect(x, y, w, h);
+        frame = rh_place_live_window(sf, vf, CGSizeMake(RH_LIVE_W, RH_LIVE_CELL), target, camLocal,
+                                     RH_LIVE_EDGE, RH_SHADOW_PAD_X, RH_SHADOW_PAD_TOP, RH_SHADOW_PAD_BOT,
+                                     self.hasSavedLiveOrigin, self.savedLiveOrigin);
+        self.lastLiveFrame = frame;
         self.panel.ignoresMouseEvents = NO; self.panel.allowKey = NO;
     } else if (kind == RH_KIND_PROCESSING) {
-        CGFloat pw = rh_processing_width(), w = pw + RH_SHADOW_PAD_X * 2.0, h = RH_LIVE_CELL + RH_SHADOW_PAD_TOP + RH_SHADOW_PAD_BOT;
-        CGFloat midX = self.hasSavedLiveOrigin ? (self.savedLiveOrigin.x + (RH_LIVE_W + RH_SHADOW_PAD_X * 2.0) * 0.5) : NSMidX(sf);
-        CGFloat y = self.hasSavedLiveOrigin ? self.savedLiveOrigin.y : round(NSMinY(sf) + RH_LIVE_BOTTOM - RH_SHADOW_PAD_BOT);
-        CGFloat x = round(fmin(fmax(midX - w * 0.5, NSMinX(sf) + RH_LIVE_EDGE - RH_SHADOW_PAD_X),
-                               NSMaxX(sf) - RH_LIVE_EDGE - pw - RH_SHADOW_PAD_X));
-        frame = NSMakeRect(x, y, w, h);
+        NSRect liveRef = !NSIsEmptyRect(self.lastLiveFrame) ? self.lastLiveFrame
+            : rh_place_live_window(sf, vf, CGSizeMake(RH_LIVE_W, RH_LIVE_CELL), target, camLocal,
+                                   RH_LIVE_EDGE, RH_SHADOW_PAD_X, RH_SHADOW_PAD_TOP, RH_SHADOW_PAD_BOT,
+                                   self.hasSavedLiveOrigin, self.savedLiveOrigin);
+        frame = rh_place_processing_window(sf, vf, liveRef, rh_processing_width(), RH_LIVE_CELL,
+                                           RH_LIVE_EDGE, RH_SHADOW_PAD_X, RH_SHADOW_PAD_TOP, RH_SHADOW_PAD_BOT);
         self.panel.ignoresMouseEvents = YES; self.panel.allowKey = NO;
     } else if (kind == RH_KIND_SETUP) {
-        CGFloat w = RH_SETUP_W + RH_MENU_GAP + RH_OPT_W + RH_SHADOW_PAD_X * 2.0;
-        CGFloat h = RH_OPT_H_TOTAL + RH_SHADOW_PAD_TOP + RH_SHADOW_PAD_BOT;
-        CGRect placed = rh_setup_placement(CGRectMake(0, 0, NSWidth(vf), NSHeight(vf)));
-        CGFloat x = round(fmin(NSMinX(vf) + placed.origin.x - RH_SHADOW_PAD_X, NSMaxX(vf) - w + RH_SHADOW_PAD_X));
-        CGFloat y = round(NSMaxY(vf) - placed.origin.y - h + RH_SHADOW_PAD_TOP + RH_OPT_RISE);
-        frame = NSMakeRect(fmax(x, NSMinX(vf)), fmax(y, NSMinY(vf)), w, h);
+        CGRect placed = rh_setup_placement_for(CGRectMake(0, 0, NSWidth(sf), NSHeight(sf)), vis, &v->_st, NO);
+        placed.origin = CGPointMake(round(placed.origin.x), round(placed.origin.y));
+        CGRect menu = (v->_st.openMenu != RH_MENU_NONE)
+            ? rh_menu_rect(&v->_st, vis, placed, [v menuLabelsFor:v->_st.openMenu checked:NULL].count) : CGRectNull;
+        CGRect winLocal = CGRectZero;
+        frame = rh_place_setup_window(sf, placed, menu, RH_SHADOW_PAD_X, RH_SHADOW_PAD_TOP, RH_SHADOW_PAD_BOT,
+                                      &v->_customPanelOrigin, &winLocal);
+        v->_useCustomPanelOrigin = YES;
+        v->_st.visibleRect = CGRectOffset(vis, -winLocal.origin.x, -winLocal.origin.y);
         self.panel.ignoresMouseEvents = NO; self.panel.allowKey = YES;
     } else {
         frame = sf; self.panel.ignoresMouseEvents = NO; self.panel.allowKey = YES;
     }
     [self.panel setFrame:frame display:NO];
-    self.view.frame = NSMakeRect(0, 0, NSWidth(frame), NSHeight(frame));
+    v.frame = NSMakeRect(0, 0, NSWidth(frame), NSHeight(frame));
 }
 
 - (void)applyKind:(uint64_t)kind mode:(uint64_t)mode flags:(uint64_t)flags elapsed:(uint64_t)elapsedMs
@@ -591,7 +609,7 @@ static HexRecHudCtrl *g_rh_ctrl = nil;
     if (kind == RH_KIND_HIDDEN || !NSApp) { [self dismiss]; return; }
     [self ensurePanel];
     HexRecHudView *v = self.view;
-    BOOL kindChanged = (self.lastKind != kind);
+    BOOL kindChanged = (self.lastKind != kind), modeChanged = (v->_st.mode != mode);
     v->_st.kind = kind; v->_st.mode = mode; v->_st.flags = flags;
     v->_st.elapsedMs = elapsedMs; v->_st.fps = fps ? fps : 60u; v->_st.maxHeight = maxH;
     // The recorder reports peaks at 2.5 times; speech peaks a little over three times its RMS.
@@ -602,12 +620,10 @@ static HexRecHudCtrl *g_rh_ctrl = nil;
         rh_parse_meta_tsv(meta, v.mics, &ms, v.cams, &cs);
         v.micSelIdx = ms; v.camSelIdx = cs;
     }
-    CGRect sr;
-    if (rh_load_rect(&sr)) { v->_st.selRect = sr; v->_st.hasSelRect = YES; }
     if (kind != RH_KIND_LIVE) { v->_st.discardConfirmLocal = NO; [self.confirmTimer invalidate]; self.confirmTimer = nil; }
     if (kind != RH_KIND_SETUP && kind != RH_KIND_SELECTION) { v->_st.openMenu = RH_MENU_NONE; v->_st.optionsPage = RH_PAGE_ROOT; }
     if ((flags & RH_FLAG_CAM_UNAVAILABLE) && v->_st.openMenu == RH_MENU_CAM) v->_st.openMenu = RH_MENU_NONE;
-    if (kind == RH_KIND_LIVE && self.lastKind != RH_KIND_LIVE && self.lastKind != RH_KIND_PROCESSING) self.hasSavedLiveOrigin = NO;
+    if (kind == RH_KIND_LIVE && self.lastKind != RH_KIND_LIVE && self.lastKind != RH_KIND_PROCESSING) { self.hasSavedLiveOrigin = NO; self.lastLiveFrame = NSZeroRect; }
     if (kindChanged) v->_st.now = 0.0;
     BOOL moves = kind == RH_KIND_PROCESSING || kind == RH_KIND_LIVE || kind == RH_KIND_SELECTION;
     if (moves && !self.animTimer) {
@@ -625,13 +641,17 @@ static HexRecHudCtrl *g_rh_ctrl = nil;
         [self.animTimer invalidate]; self.animTimer = nil;
     }
     self.lastKind = kind;
-    if (kindChanged) [self layoutWindow];
+    if (kindChanged || modeChanged || !CGRectEqualToRect(rh_active_cam_appkit(flags), self.lastCamAppKit)) [self layoutWindow];
     [self.panel orderFrontRegardless];
+    if (kindChanged && (kind == RH_KIND_SETUP || kind == RH_KIND_SELECTION || kind == RH_KIND_PROMPT)) {
+        [self.panel makeKeyWindow];
+        [self.panel makeFirstResponder:v];
+    }
     v.needsDisplay = YES;
 }
 
 - (void)dismiss {
-    [self stopTimers]; self.lastKind = RH_KIND_HIDDEN; self.hasSavedLiveOrigin = NO; self.lastDisplayID = 0;
+    [self stopTimers]; self.lastKind = RH_KIND_HIDDEN; self.hasSavedLiveOrigin = NO; self.lastLiveFrame = NSZeroRect; self.lastCamAppKit = CGRectZero; self.lastDisplayID = 0;
     if (self.view) {
         self.view->_st.kind = RH_KIND_HIDDEN; self.view->_st.openMenu = RH_MENU_NONE;
         self.view->_st.discardConfirmLocal = NO;
@@ -680,9 +700,8 @@ uint64_t hex_mac_rec_hud_set_rect(double x, double y, double w, double h) {
     if (!isfinite(x) || !isfinite(y) || !isfinite(w) || !isfinite(h) || w < 0.0 || h < 0.0) return 0;
     rh_store_rect(x, y, w, h);
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (g_rh_ctrl && g_rh_ctrl.view && g_rh_ctrl.view->_st.kind == RH_KIND_SELECTION) {
-            g_rh_ctrl.view->_st.selRect = CGRectMake(x, y, w, h);
-            g_rh_ctrl.view->_st.hasSelRect = (w > 0.0 && h > 0.0);
+        if (g_rh_ctrl && g_rh_ctrl.panel && g_rh_ctrl.view && g_rh_ctrl.view->_st.kind != RH_KIND_HIDDEN) {
+            [g_rh_ctrl layoutWindow];
             g_rh_ctrl.view.needsDisplay = YES;
         }
     });
@@ -725,7 +744,8 @@ NSView *hex_snap_rec_hud(NSString *scene, BOOL dark) {
     if ([sc isEqualToString:@"options"] || [sc isEqualToString:@"camera_frame"]) { w = RH_SETUP_W + RH_MENU_GAP + RH_OPT_W + 48.0; h = RH_OPT_H_TOTAL + 48.0; }
     else if ([sc isEqualToString:@"mic_menu"] || [sc isEqualToString:@"camera_menu"]) { w = RH_SETUP_W + RH_MENU_GAP + RH_DEV_W + 48.0; h = RH_SETUP_H + 48.0; }
     else if ([sc isEqualToString:@"prompt"] || [sc isEqualToString:@"selection"]) { w = 480.0; h = 360.0; }
-    else if ([sc isEqualToString:@"live"] || [sc isEqualToString:@"discard"] || [sc isEqualToString:@"processing"]) { w = 400.0; h = 124.0; }
+    else if ([sc isEqualToString:@"live"] || [sc isEqualToString:@"discard"]) { w = 434.0; h = 124.0; }
+    else if ([sc isEqualToString:@"processing"]) { w = 400.0; h = 124.0; }
 
     HexRecHudView *v = [[HexRecHudView alloc] initWithFrame:NSMakeRect(0, 0, w, h)];
     v->_forceDarkSet = YES; v->_forceDark = dark;

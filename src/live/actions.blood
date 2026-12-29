@@ -180,6 +180,7 @@ priv fn apply_history_action(mut app: LiveRuntime, act: HistoryUiAction, now_ns:
             cancel_hotkey_recording(mut app)
             host_file_drop_detach()
             app.history.drop_hovering = false
+            let _ = captures_release_thumbs(mut app.history.captures, mut app.companion)
             app.companion.close()
             app.history.window_active = false
             app.history_open = false

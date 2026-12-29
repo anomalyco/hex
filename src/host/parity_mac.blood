@@ -210,6 +210,17 @@ priv fn host_pick_open_file(title: str, exts_csv: str) -> Option<str> needs { he
     }
 }
 
+priv fn host_pick_folder(title: str) -> Option<str> needs { hex_host.StatusHost } {
+    let tb = std.bytes.of_str(title)
+    provide { Arena } {
+        let buf: [u8] = std.slice.new<u8>(4096u64, 0u8)
+        let n = hex_host.StatusHost.pick_folder(tb.view_of(), mut buf)
+        let .Some(s) = hex_host.slice_to_str_exact(buf, n) else { return .None }
+        if cap_has_nul(s) { return .None }
+        .Some(s)
+    }
+}
+
 priv fn host_pick_save_file(title: str, default_name: str, exts_csv: str) -> Option<str> needs { hex_host.StatusHost } {
     let tb = std.bytes.of_str(title)
     let nb = std.bytes.of_str(default_name)
@@ -374,6 +385,18 @@ priv fn host_rec_hud_poll() -> (u64, u64) needs { hex_host.StatusHost } {
     }
 }
 
+priv fn host_rec_hud_set_rect(x: f64, y: f64, w: f64, h: f64) -> bool needs { hex_host.StatusHost } {
+    hex_host.StatusHost.rec_hud_set_rect(x, y, w, h) != 0
+}
+
+priv fn host_rec_hud_get_rect() -> (bool, f64, f64, f64, f64) needs { hex_host.StatusHost } {
+    provide { Arena } {
+        let r: [f64] = std.slice.new<f64>(4, 0.0)
+        let ok = hex_host.StatusHost.rec_hud_get_rect(mut r) != 0
+        (ok, r[0], r[1], r[2], r[3])
+    }
+}
+
 priv fn host_rec_hud_set_display(did: u64) needs { hex_host.StatusHost } {
     let _ = hex_host.StatusHost.rec_hud_set_display(did)
 }
@@ -404,8 +427,30 @@ priv fn host_rec_editor_open(path: str) -> bool needs { hex_host.StatusHost } {
     hex_host.StatusHost.rec_editor_open(pb.view_of()) != 0
 }
 
+priv fn host_rec_editor_is_open() -> bool needs { hex_host.StatusHost } {
+    hex_host.StatusHost.rec_editor_is_open() != 0
+}
+
 priv fn host_rec_editor_close() needs { hex_host.StatusHost } {
     hex_host.StatusHost.rec_editor_close()
+}
+
+priv fn host_rec_editor_poll() -> str needs { hex_host.StatusHost } {
+    provide { Arena } {
+        let buf: [u8] = std.slice.new<u8>(16384, 0u8)
+        let n = hex_host.StatusHost.rec_editor_poll(mut buf)
+        hex_host.slice_to_str_exact(buf, n) ?? ""
+    }
+}
+
+priv fn host_rec_editor_set_sessions(state: u64, sessions_tsv: str) needs { hex_host.StatusHost } {
+    let sb = std.bytes.of_str(sessions_tsv)
+    hex_host.StatusHost.rec_editor_set_sessions(state, sb.view_of())
+}
+
+priv fn host_rec_editor_set_send_status(kind: u64, msg: str) needs { hex_host.StatusHost } {
+    let mb = std.bytes.of_str(msg)
+    hex_host.StatusHost.rec_editor_set_send_status(kind, mb.view_of())
 }
 
 priv fn host_browser_call_pages_tsv(bundle: str) -> str needs { hex_host.AudioHost } {
@@ -436,6 +481,21 @@ priv fn host_slack_speakers_poll() -> str needs { hex_host.AudioHost } {
 
 priv fn host_cam_pip_set(visible: bool, frame_shape: u64, anchor_x: f64, anchor_y: f64, size_pt: f64) -> bool needs { hex_host.StatusHost } {
     hex_host.StatusHost.cam_pip_set(if visible { 1u64 } else { 0u64 }, frame_shape, anchor_x, anchor_y, size_pt) != 0
+}
+
+priv fn host_cam_pip_list_tsv() -> str needs { hex_host.StatusHost } {
+    provide { Arena } {
+        let buf: [u8] = std.slice.new<u8>(16384, 0u8)
+        let raw_n = hex_host.StatusHost.cam_pip_list_tsv(mut buf)
+        let n = if raw_n > buf.len() { buf.len() } else { raw_n }
+        if n == 0 { return "" }
+        hex_host.slice_to_str_exact(buf, n) ?? ""
+    }
+}
+
+priv fn host_cam_pip_set_device_uid(uid: str) -> bool needs { hex_host.StatusHost } {
+    let ub = std.bytes.of_str(uid)
+    hex_host.StatusHost.cam_pip_set_device_uid(ub.view_of()) != 0
 }
 
 priv struct HostJscLoadReq {

@@ -128,6 +128,7 @@ priv struct LiveRuntime {
     history_open: bool = false
     meetings: LiveMeetingRuntime = LiveMeetingRuntime {}
     capture: LiveCaptureRuntime = LiveCaptureRuntime {}
+    rec_send: RecEditorSendRuntime = RecEditorSendRuntime {}
     annot: LiveAnnotRuntime = LiveAnnotRuntime {}
     router: RouterRuntime = RouterRuntime {}
     paste_picker: LivePastePickerRuntime = LivePastePickerRuntime {}
@@ -264,7 +265,9 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
     ls.login_enabled = host_login_item_enabled()
     ls.login_init_done = true
     ls.dock_icon_available = dock_icon_supported(hud.caps)
-    ls.app_name = hex_bundle_display_name(host_bundle_id())
+    let bundle_id = host_bundle_id()
+    let use_mac_cap_defaults = capture_uses_macos_default_hotkeys(std.os.macos(), bundle_id, env_or("BLOOD_HEX_CHANNEL", ""))
+    ls.app_name = hex_bundle_display_name(bundle_id)
     let app = LiveRuntime {
         machine: move machine,
         settings: move ls,
@@ -282,7 +285,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         companion: ui.Window.headless(ui.tokens.Theme.Dark),
         history: HistoryUiState.new(),
         meetings: init_live_meetings(mut db, db_path),
-        capture: init_live_capture(mut db, db_path),
+        capture: init_live_capture_for(mut db, db_path, use_mac_cap_defaults),
         paste_picker: init_live_paste_picker(),
         modes: init_live_modes(mut db),
         local_api: init_live_local_api(db_path),
@@ -291,11 +294,17 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
     }
     init_blood_meeting_capsule(mut app.meetings, env_or("BLOOD_HEX_BLOOD_CAPSULE", ""))
     app.capture.last_now_ms = host_epoch_ms().to_u64()
+    app.capture.sym_hotkeys_available = host_sym_hotkeys_available()
+    app.capture.tz_offset_secs = host_local_tz_offset_secs(app.capture.last_now_ms)
+    capture_maybe_sweep_history(mut app, app.capture.last_now_ms, true)
     drop_sweep_temp_files(dta_scratch_dir(app), app.capture.last_now_ms)
+    cap_sweep_still_leases(app.capture.base_dir, app.capture.last_now_ms)
     init_blood_shot_editor(mut app.capture, env_or("BLOOD_HEX_BLOOD_SHOT_EDITOR", ""))
     app.history.model_lang = app.settings.model_lang.clone()
     load_appearance(mut app.history, status, mut db)
     labs_sync_runtime(mut app)
+    qa_sync_thumb_settings(app.capture.settings)
+    host_overlays_set_show_in_recordings(app.capture.settings.show_overlays_in_recordings)
     init_updater(mut app, mut db, db_path, host_now_ns())
     app.scripting = init_live_scripting(launch.home_dir, db_path, env_or("HEX_CONFIG_DIR", ""))
     let upd_child: Option<std.sys.IoChild> = .None
@@ -309,6 +318,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         close_live_paste_picker(mut app.paste_picker)
         close_live_annotate(mut app.annot)
         cap_ocr_close(mut app.capture)
+        let _ = captures_flush_pending_removal(mut app)
         close_live_capture(mut app.capture)
         close_live_meetings(mut app.meetings, host_epoch_ms().to_u64())
     }
@@ -383,7 +393,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
             let pre_eff_mode = effective_hud_mode(app.hud.mode, app.settings.hud_visible, preview_hud, app.history.appearance.state, app.settings.live_preview)
             let reveal_now = !(pre_eff_mode is .Hidden) && !app.hud.visible && (!app.hud.layer_shell || hud_wayland_can_retry(pre_ns, app.hud.layer_retry_after_ns))
             let settings_live = app.history_open && (appearance_scope_visible(app.history, app.settings.hud_visible, app.settings.live_preview) || loop_st.anim_live || app.settings.recorder.active)
-            let fast = app.hud.visible || preview_hud || settings_live || is_act || app.machine.is_showing_error() || app.pending_paste is .Some || app.paste_gate.has_pending_restore() || app.auto_submit.is_pending() || app.pending_cleanup is .Some || app.router.pending is .Some || !(app.annot.phase is .Idle) || !(app.capture.phase is .Idle) || app.annot.result_open || app.paste_picker.gesture.held || app.paste_picker.pending_item is .Some || hk_any_chord_held(app.settings)
+            let fast = app.hud.visible || preview_hud || settings_live || is_act || app.machine.is_showing_error() || app.pending_paste is .Some || app.paste_gate.has_pending_restore() || app.auto_submit.is_pending() || app.pending_cleanup is .Some || app.router.pending is .Some || rec_send_is_busy(app.rec_send) || !(app.annot.phase is .Idle) || !(app.capture.phase is .Idle) || app.annot.result_open || app.paste_picker.gesture.held || app.paste_picker.pending_item is .Some || hk_any_chord_held(app.settings)
             let tight_handoff = app.machine.phase is .Finalizing || app.pending_cleanup is .Some
             let comp_poll = comp_open && (
                 app.history.onboarding.active
@@ -428,6 +438,10 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
             if (app.meetings.menu_state is .Recording) && wait_ms > 32 { wait_ms = 32 }
             if app.capture.shot_editor is .Some && wait_ms > 8 { wait_ms = 8 }
             if app.history_open && companion_needs_tab_scan(app.history) { wait_ms = 0 }
+            let cap_vis = app.history_open && (app.history.tab is .Captures) && !app.history.captures.settings_open
+            if (cap_vis && app.history.captures.thumbs_pending) || app.history.captures.pending_removal is .Some {
+                wait_ms = captures_wait_clamp_ms(app.history.captures, cap_vis, wait_ms, host_epoch_ms().to_u64())
+            }
             let pause_dl = app.settings.pause.next_deadline_ns()
             if pause_dl is .Some {
                 wait_ms = clamp_wait_deadline_ms(wait_ms, pre_ns, pause_dl)
@@ -572,9 +586,17 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         if cap_trigger is .Some(CaptureMode.Record) && (app.capture.phase is .Recording || app.capture.phase is .Paused) {
             let _ = trigger_live_capture(mut app, .Record)
         } else if annot_trigger {
-            if !trigger_live_annotate(mut app, host_epoch_ms().to_u64()) && cap_trigger is .Some(cm) { let _ = trigger_live_capture(mut app, cm) }
+            let trig_ms = host_epoch_ms().to_u64()
+            if !trigger_live_annotate(mut app, trig_ms) && cap_trigger is .Some(cm) {
+                let _ = trigger_live_capture_direct(mut app, cm, trig_ms)
+            }
+        } else if triggers.capture_toolbar {
+            let _ = trigger_live_capture(mut app, .Area)
         } else if cap_trigger is .Some(cm) {
-            let _ = trigger_live_capture(mut app, cm)
+            let _ = trigger_live_capture_direct(mut app, cm, host_epoch_ms().to_u64())
+        }
+        if triggers.capture_history {
+            open_live_capture_history(mut app, mut db)
         }
 
         drain_asr_events(mut app, now_ns, mut events, mut db)
@@ -584,8 +606,16 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         let cap_now_ms = host_epoch_ms().to_u64()
         step_live_annotate(mut app, cap_now_ms, now_ns, live_peak)
         router_poll_pending(mut app, now_ns)
+        cap_sync_picker_options(mut app, mut db)
         step_live_capture(mut app, cap_now_ms)
         if ocr_take_busy_cue(mut app.capture.ocr) { let _ = app.settings.sfx.play(.Error) }
+        if app.capture.settings_dirty {
+            app.capture.settings_dirty = false
+            let _ = persist_live_capture_settings(mut app, mut db)
+        }
+        qa_flush_dismiss_hint(mut app, mut db)
+        flush_capture_intro_seen(mut app, mut db)
+        step_live_rec_editor(mut app)
         step_blood_shot_editor(mut app, cap_now_ms)
         step_native_shot_editor(mut app, cap_now_ms)
         step_live_paste_picker(mut app, mut db, now_ns, cap_now_ms.to_i64())
@@ -627,7 +657,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         }
 
         if app.quit_requested {
-            if app.capture.phase is .Countdown {
+            if app.capture.phase is .Countdown || app.capture.phase is .RecSetup {
                 let _ = cancel_live_capture(mut app)
             } else if app.capture.phase is .Starting || app.capture.phase is .Recording || app.capture.phase is .Paused {
                 let _ = stop_live_screen_recording(mut app, false)
@@ -652,6 +682,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
 
         if app.history_open {
             if app.history.onboarding.active { step_live_onboarding(mut app, now_ns, mut db) }
+            step_live_capture_thumbs(mut app)
             live_step_companion(mut app, mut loop_st, idle, live_peak, dt_s, now_ns)
         }
     }
@@ -663,7 +694,10 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
     host_muffle_teardown()
     host_play_stop()
     host_hotkey_stop(hk)
-    if app.history_open { app.companion.close() }
+    if app.history_open {
+        let _ = captures_release_thumbs(mut app.history.captures, mut app.companion)
+        app.companion.close()
+    }
     finish_updater_on_exit(mut app, move upd_child)
     0u8
 }

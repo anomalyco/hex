@@ -1,4 +1,5 @@
 #import "hex_host.h"
+#import "screen_capture_frame.h"
 #import "screen_ocr_mac.h"
 #import "screen_picker_geom.h"
 #import "screen_self_filter.h"
@@ -10,9 +11,39 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
+#include <pthread.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/xattr.h>
 #include <unistd.h>
+
+typedef struct {
+    BOOL hide_desktop_icons;
+    BOOL window_wallpaper;
+    uint64_t window_padding;
+    BOOL window_shadow;
+} HexScreenCaptureStyle;
+
+static pthread_mutex_t g_cap_style_mu = PTHREAD_MUTEX_INITIALIZER;
+static HexScreenCaptureStyle g_cap_style = { NO, NO, 0, NO };
+
+static HexScreenCaptureStyle hex_screen_style_snapshot(void) {
+    pthread_mutex_lock(&g_cap_style_mu);
+    HexScreenCaptureStyle s = g_cap_style;
+    pthread_mutex_unlock(&g_cap_style_mu);
+    return s;
+}
+
+uint64_t hex_mac_screen_capture_set_style(uint64_t hide_desktop_icons, uint64_t window_wallpaper,
+                                          uint64_t window_padding, uint64_t window_shadow) {
+    pthread_mutex_lock(&g_cap_style_mu);
+    g_cap_style.hide_desktop_icons = (hide_desktop_icons != 0);
+    g_cap_style.window_wallpaper = (window_wallpaper != 0);
+    g_cap_style.window_padding = window_padding > HEX_WF_MAX_PADDING_PT ? HEX_WF_MAX_PADDING_PT : window_padding;
+    g_cap_style.window_shadow = (window_shadow != 0);
+    pthread_mutex_unlock(&g_cap_style_mu);
+    return 1u;
+}
 
 static NSString *hex_screen_clean_tsv(NSString *value) {
     if (!value) return @"";
@@ -159,7 +190,7 @@ static CGImageRef hex_screen_capture_modern(SCContentFilter *filter, size_t widt
 
 static CGImageRef hex_screen_capture_image(uint64_t mode, uint64_t display_or_wid,
                                            double x, double y, double w, double h,
-                                           uint64_t scale_1x, double *out_scale) {
+                                           uint64_t scale_1x, BOOL apply_style, double *out_scale) {
     if (out_scale) *out_scale = 1.0;
     if (mode > 2) return NULL;
     if (mode == 1) {
@@ -193,6 +224,9 @@ static CGImageRef hex_screen_capture_image(uint64_t mode, uint64_t display_or_wi
     config.scalesToFit = YES;
     config.showsCursor = NO;
 
+    HexScreenCaptureStyle style = apply_style ? hex_screen_style_snapshot() : (HexScreenCaptureStyle){ NO, NO, 0, NO };
+    CGDirectDisplayID win_display_id = CGMainDisplayID();
+    double win_scale = 1.0;
     BOOL has_source_rect = NO;
     CGRect source_rect = CGRectZero;
     if (mode == 1) {
@@ -208,8 +242,10 @@ static CGImageRef hex_screen_capture_image(uint64_t mode, uint64_t display_or_wi
         filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:target];
         SCDisplay *host = hex_screen_display_for_rect(content.displays, target.frame);
         if (!host) host = hex_screen_pick_display(content.displays, 0, NO, CGRectZero);
+        if (host) win_display_id = host.displayID;
         CGSize scale = host ? hex_screen_display_scale(host.displayID) : CGSizeMake(1.0, 1.0);
-        if (out_scale) *out_scale = scale_1x ? 1.0 : (double)scale.width;
+        win_scale = scale_1x ? 1.0 : (double)scale.width;
+        if (out_scale) *out_scale = win_scale;
         config.width = hex_screen_capture_dim((double)target.frame.size.width, scale_1x ? 1.0 : scale.width);
         config.height = hex_screen_capture_dim((double)target.frame.size.height, scale_1x ? 1.0 : scale.height);
         // Keep single-window stills pixel-exact 1:1 with window.frame (Hex #4126).
@@ -219,13 +255,7 @@ static CGImageRef hex_screen_capture_image(uint64_t mode, uint64_t display_or_wi
         CGRect global_rect = is_area ? CGRectMake(x, y, w, h) : CGRectZero;
         SCDisplay *display = hex_screen_pick_display(content.displays, display_or_wid, is_area, global_rect);
         if (!display) return NULL;
-        NSMutableArray<SCRunningApplication *> *excluded = [NSMutableArray array];
-        pid_t self_pid = getpid();
-        for (SCRunningApplication *app in content.applications) {
-            if (app.processID == self_pid) [excluded addObject:app];
-        }
-        NSArray<SCWindow *> *excepted = ssf_self_except_sc_windows(content.windows, self_pid, ssf_capturable_self_window_ids());
-        filter = [[SCContentFilter alloc] initWithDisplay:display excludingApplications:excluded exceptingWindows:excepted];
+        filter = hex_sc_display_filter(content, display, getpid(), style.hide_desktop_icons);
         CGSize scale = hex_screen_display_scale(display.displayID);
         double mul_x = scale_1x ? 1.0 : scale.width;
         double mul_y = scale_1x ? 1.0 : scale.height;
@@ -276,15 +306,205 @@ static CGImageRef hex_screen_capture_image(uint64_t mode, uint64_t display_or_wi
         image = box->image;
         box->image = NULL;
     }
+    if (apply_style && mode == 1 && image) {
+        image = hex_wf_style_window_image(image, win_display_id, win_scale,
+                                          style.window_wallpaper, style.window_padding, style.window_shadow);
+    }
     return image;
+}
+
+// Color-match captured CGImages (e.g. Display P3) into sRGB before encoding so
+// pixels are converted rather than merely re-tagged, preserving alpha for PNG
+// and flattening transparency onto white for JPEG (Hex #4051).
+static CGImageRef hex_screen_copy_srgb_image(CGImageRef image, BOOL flatten_white) {
+    if (!image) return NULL;
+    size_t width = CGImageGetWidth(image);
+    size_t height = CGImageGetHeight(image);
+    if (width == 0 || height == 0 || width > SIZE_MAX / 4u) return NULL;
+    size_t stride = width * 4u;
+    if (height > SIZE_MAX / stride) return NULL;
+    CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    if (!srgb) return NULL;
+    CGBitmapInfo info = flatten_white
+        ? (CGBitmapInfo)kCGImageAlphaNoneSkipLast
+        : (CGBitmapInfo)kCGImageAlphaPremultipliedLast;
+    CGContextRef ctx = CGBitmapContextCreate(NULL, width, height, 8u, stride, srgb, info);
+    if (!ctx) {
+        CGColorSpaceRelease(srgb);
+        return NULL;
+    }
+    CGRect bounds = CGRectMake(0.0, 0.0, (CGFloat)width, (CGFloat)height);
+    CGContextSetInterpolationQuality(ctx, kCGInterpolationNone);
+    if (flatten_white) {
+        CGFloat white[4] = { 1.0, 1.0, 1.0, 1.0 };
+        CGContextSetFillColorSpace(ctx, srgb);
+        CGContextSetFillColor(ctx, white);
+        CGContextFillRect(ctx, bounds);
+        CGContextSetBlendMode(ctx, kCGBlendModeNormal);
+    } else {
+        CGContextSetBlendMode(ctx, kCGBlendModeCopy);
+    }
+    CGColorSpaceRelease(srgb);
+    CGContextDrawImage(ctx, bounds, image);
+    CGImageRef converted = CGBitmapContextCreateImage(ctx);
+    CGContextRelease(ctx);
+    return converted;
+}
+
+static uint32_t hex_screen_crc32(const uint8_t *data, size_t len, uint32_t crc) {
+    crc = ~crc;
+    for (size_t i = 0; i < len; i++) {
+        crc ^= (uint32_t)data[i];
+        for (int b = 0; b < 8; b++) {
+            crc = (crc >> 1) ^ ((crc & 1u) ? 0xEDB88320u : 0u);
+        }
+    }
+    return ~crc;
+}
+
+static uint32_t hex_screen_adler32(const uint8_t *data, size_t len) {
+    uint32_t a = 1u, b = 0u;
+    for (size_t i = 0; i < len; i++) {
+        a = (a + (uint32_t)data[i]) % 65521u;
+        b = (b + a) % 65521u;
+    }
+    return (b << 16) | a;
+}
+
+static void hex_screen_put_be32(uint8_t dst[4], uint32_t v) {
+    dst[0] = (uint8_t)((v >> 24) & 0xFFu);
+    dst[1] = (uint8_t)((v >> 16) & 0xFFu);
+    dst[2] = (uint8_t)((v >> 8) & 0xFFu);
+    dst[3] = (uint8_t)(v & 0xFFu);
+}
+
+static NSData *hex_screen_srgb_icc_data(void) {
+    static NSData *icc = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        if (!srgb) return;
+        CFDataRef raw = CGColorSpaceCopyICCData(srgb);
+        CGColorSpaceRelease(srgb);
+        if (raw) icc = CFBridgingRelease(raw);
+    });
+    return icc;
+}
+
+static NSData *hex_screen_srgb_png_iccp_chunk(void) {
+    static NSData *chunk = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSData *icc = hex_screen_srgb_icc_data();
+        if (icc.length == 0 || icc.length > (1u << 20)) return;
+        NSError *err = nil;
+        // NSDataCompressionAlgorithmZlib emits raw DEFLATE (RFC 1951); wrap in RFC 1950 zlib for PNG iCCP.
+        NSData *deflated = [icc compressedDataUsingAlgorithm:NSDataCompressionAlgorithmZlib error:&err];
+        if (!deflated || deflated.length == 0) return;
+        static const char kName[] = "sRGB IEC61966-2.1"; // includes trailing NUL
+        static const uint8_t kType[4] = { 'i', 'C', 'C', 'P' };
+        static const uint8_t kZlibHdr[2] = { 0x78u, 0x9Cu };
+        uint8_t method = 0u;
+        uint8_t adler_be[4];
+        hex_screen_put_be32(adler_be, hex_screen_adler32((const uint8_t *)icc.bytes, (size_t)icc.length));
+        NSMutableData *payload = [NSMutableData dataWithCapacity:sizeof(kName) + 1u + 2u + deflated.length + 4u];
+        [payload appendBytes:kName length:sizeof(kName)];
+        [payload appendBytes:&method length:1u];
+        [payload appendBytes:kZlibHdr length:2u];
+        [payload appendData:deflated];
+        [payload appendBytes:adler_be length:4u];
+        if (payload.length > 0x7FFFFFFFu) return;
+        uint8_t len_be[4], crc_be[4];
+        hex_screen_put_be32(len_be, (uint32_t)payload.length);
+        uint32_t crc = hex_screen_crc32(kType, 4u, 0u);
+        crc = hex_screen_crc32((const uint8_t *)payload.bytes, (size_t)payload.length, crc);
+        hex_screen_put_be32(crc_be, crc);
+        NSMutableData *built = [NSMutableData dataWithCapacity:12u + payload.length];
+        [built appendBytes:len_be length:4u];
+        [built appendBytes:kType length:4u];
+        [built appendData:payload];
+        [built appendBytes:crc_be length:4u];
+        chunk = [built copy];
+    });
+    return chunk;
+}
+
+// ImageIO replaces kCGColorSpaceSRGB with a PNG sRGB chunk or JPEG EXIF tag instead of
+// embedding the full ICC profile; splice the sRGB IEC61966-2.1 profile directly (Hex #4051).
+static void hex_screen_embed_png_icc(NSMutableData *png) {
+    static const uint8_t kSig[8] = { 0x89u, 'P', 'N', 'G', 0x0Du, 0x0Au, 0x1Au, 0x0Au };
+    NSData *iccp = hex_screen_srgb_png_iccp_chunk();
+    if (!iccp || png.length < 33u) return;
+    const uint8_t *b = (const uint8_t *)png.bytes;
+    size_t n = (size_t)png.length;
+    if (memcmp(b, kSig, 8u) != 0) return;
+    NSMutableData *rebuilt = [NSMutableData dataWithCapacity:n + iccp.length];
+    [rebuilt appendBytes:b length:8u];
+    size_t off = 8u;
+    BOOL inserted = NO;
+    while (off + 12u <= n) {
+        uint32_t clen = ((uint32_t)b[off] << 24) | ((uint32_t)b[off + 1u] << 16) |
+                        ((uint32_t)b[off + 2u] << 8) | (uint32_t)b[off + 3u];
+        if ((size_t)clen > n - off - 12u) return;
+        const uint8_t *ctype = b + off + 4u;
+        size_t total = 12u + (size_t)clen;
+        if (memcmp(ctype, "iCCP", 4u) == 0) return;
+        // PNG forbids carrying both sRGB and iCCP chunks in the same datastream.
+        if (memcmp(ctype, "sRGB", 4u) != 0) {
+            [rebuilt appendBytes:b + off length:total];
+        }
+        if (!inserted && memcmp(ctype, "IHDR", 4u) == 0) {
+            [rebuilt appendData:iccp];
+            inserted = YES;
+        }
+        off += total;
+    }
+    if (inserted && off == n) [png setData:rebuilt];
+}
+
+static void hex_screen_embed_jpeg_icc(NSMutableData *jpg) {
+    static const char kSig[12] = "ICC_PROFILE";
+    NSData *icc = hex_screen_srgb_icc_data();
+    // Single APP2 segment holds up to 65535 - 2 (len) - 12 (sig) - 2 (seq/count) = 65519 bytes.
+    if (icc.length == 0 || icc.length > 65519u || jpg.length < 4u) return;
+    const uint8_t *b = (const uint8_t *)jpg.bytes;
+    size_t n = (size_t)jpg.length;
+    if (b[0] != 0xFFu || b[1] != 0xD8u) return;
+    size_t off = 2u;
+    size_t insert_at = 2u;
+    while (off + 4u <= n && b[off] == 0xFFu) {
+        uint8_t marker = b[off + 1u];
+        if (marker == 0xDAu || marker == 0xD9u) break;
+        if (marker == 0xFFu) { off++; continue; }
+        uint16_t slen = (uint16_t)(((uint16_t)b[off + 2u] << 8) | (uint16_t)b[off + 3u]);
+        if (slen < 2u || (size_t)slen > n - off - 2u) return;
+        if (marker == 0xE2u && slen >= 16u && memcmp(b + off + 4u, kSig, 12u) == 0) return;
+        off += 2u + (size_t)slen;
+        if (marker == 0xE0u || marker == 0xE1u) insert_at = off;
+    }
+    uint16_t seg_len = (uint16_t)(16u + icc.length);
+    uint8_t hdr[18] = { 0xFFu, 0xE2u, (uint8_t)(seg_len >> 8), (uint8_t)(seg_len & 0xFFu) };
+    memcpy(hdr + 4u, kSig, 12u);
+    hdr[16] = 1u;
+    hdr[17] = 1u;
+    NSMutableData *seg = [NSMutableData dataWithCapacity:sizeof(hdr) + icc.length];
+    [seg appendBytes:hdr length:sizeof(hdr)];
+    [seg appendData:icc];
+    [jpg replaceBytesInRange:NSMakeRange(insert_at, 0u) withBytes:seg.bytes length:seg.length];
 }
 
 static BOOL hex_screen_encode_image(CGImageRef image, BOOL jpeg, double quality,
                                     NSMutableData *out, double dpi) {
+    if (!image || !out) return NO;
+    CGImageRef srgb_image = hex_screen_copy_srgb_image(image, jpeg);
+    if (!srgb_image) return NO;
     NSString *identifier = jpeg ? UTTypeJPEG.identifier : UTTypePNG.identifier;
     CGImageDestinationRef dest = CGImageDestinationCreateWithData(
         (__bridge CFMutableDataRef)out, (__bridge CFStringRef)identifier, 1, NULL);
-    if (!dest) return NO;
+    if (!dest) {
+        CGImageRelease(srgb_image);
+        return NO;
+    }
     NSMutableDictionary *props = [NSMutableDictionary dictionaryWithCapacity:3];
     props[(__bridge NSString *)kCGImagePropertyDPIWidth] = @(dpi);
     props[(__bridge NSString *)kCGImagePropertyDPIHeight] = @(dpi);
@@ -294,11 +514,47 @@ static BOOL hex_screen_encode_image(CGImageRef image, BOOL jpeg, double quality,
         if (q > 1.0) q = 1.0;
         props[(__bridge NSString *)kCGImageDestinationLossyCompressionQuality] = @(q);
     }
-    CGImageDestinationAddImage(dest, image, (__bridge CFDictionaryRef)props);
+    CGImageDestinationAddImage(dest, srgb_image, (__bridge CFDictionaryRef)props);
     BOOL ok = CGImageDestinationFinalize(dest) ? YES : NO;
     CFRelease(dest);
-    if (!ok) [out setLength:0];
-    return ok;
+    CGImageRelease(srgb_image);
+    if (!ok) {
+        [out setLength:0];
+        return NO;
+    }
+    if (jpeg) hex_screen_embed_jpeg_icc(out);
+    else hex_screen_embed_png_icc(out);
+    return YES;
+}
+
+static const char kHexScreenCaptureXattr[] = "com.apple.metadata:kMDItemIsScreenCapture";
+
+static NSData *hex_screen_capture_xattr_value(void) {
+    static NSData *value = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSError *err = nil;
+        value = [NSPropertyListSerialization dataWithPropertyList:@YES
+                                                           format:NSPropertyListBinaryFormat_v1_0
+                                                          options:0
+                                                            error:&err];
+    });
+    return value;
+}
+
+// Quick Look uses Spotlight's screenshot flag to honor Retina density (Hex #4051).
+// Best-effort: never follow symlinks and never fail a save on volumes without xattrs.
+static void hex_screen_stamp_capture_xattr(const char *fs_path) {
+    if (!fs_path || fs_path[0] == '\0') return;
+    NSData *value = hex_screen_capture_xattr_value();
+    if (value.length == 0) return;
+    int fd = open(fs_path, O_WRONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+    if (fd < 0) return;
+    struct stat st;
+    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
+        (void)fsetxattr(fd, kHexScreenCaptureXattr, value.bytes, (size_t)value.length, 0, 0);
+    }
+    close(fd);
 }
 
 static BOOL hex_screen_write_atomic(NSString *path, NSData *data) {
@@ -312,8 +568,12 @@ static BOOL hex_screen_write_atomic(NSString *path, NSData *data) {
     NSError *dir_error = nil;
     if (![[NSFileManager defaultManager] createDirectoryAtPath:parent withIntermediateDirectories:YES
                                                      attributes:nil error:&dir_error]) return NO;
-    return hex_mac_write_file_atomic((const uint8_t *)dst_fs, (uint64_t)strlen(dst_fs),
-                                     (const uint8_t *)data.bytes, (uint64_t)data.length, 128u * 1024u * 1024u, 1) != 0;
+    if (hex_mac_write_file_atomic((const uint8_t *)dst_fs, (uint64_t)strlen(dst_fs),
+                                  (const uint8_t *)data.bytes, (uint64_t)data.length, 128u * 1024u * 1024u, 1) == 0) {
+        return NO;
+    }
+    hex_screen_stamp_capture_xattr(dst_fs);
+    return YES;
 }
 
 @interface HexScreenBoolBox : NSObject {
@@ -455,7 +715,7 @@ uint64_t hex_mac_screen_capture_png(uint64_t mode, uint64_t display_or_wid,
         BOOL jpeg = (format_jpeg != 0);
         double quality = (double)jpeg_quality / 100.0;
         double cap_scale = 1.0;
-        CGImageRef image = hex_screen_capture_image(mode, display_or_wid, x, y, w, h, scale_1x, &cap_scale);
+        CGImageRef image = hex_screen_capture_image(mode, display_or_wid, x, y, w, h, scale_1x, YES, &cap_scale);
         if (!image) return 0;
         NSMutableData *encoded = [NSMutableData data];
         BOOL encoded_ok = hex_screen_encode_image(image, jpeg, quality, encoded,
@@ -474,7 +734,7 @@ uint64_t hex_mac_screen_capture_png(uint64_t mode, uint64_t display_or_wid,
 
 CGImageRef hex_screen_capture_image_for_ocr(uint64_t mode, uint64_t display_or_wid,
                                             double x, double y, double w, double h) {
-    return hex_screen_capture_image(mode, display_or_wid, x, y, w, h, 0u, NULL);
+    return hex_screen_capture_image(mode, display_or_wid, x, y, w, h, 0u, NO, NULL);
 }
 
 uint64_t hex_mac_pb_write_file(const uint8_t *path, uint64_t len) {

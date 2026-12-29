@@ -4,6 +4,7 @@
 #define HEX_REC_EDITOR_POPUPS_H
 
 #import "rec_editor_views.h"
+#import "rec_editor_send.h"
 
 static inline CGFloat re_pop_radius(const ReState *st) { return st->openPop == RE_POP_EXPORT ? 22.0 : HG_POP_R; }
 
@@ -222,27 +223,50 @@ static inline void re_draw_send_popover(CGContextRef ctx, const RePal *p, const 
     re_hit_add(hits, sr, RE_HIT_SEND_SEARCH, YES, 2);
 
     CGFloat ly0 = CGRectGetMaxY(sr) + RE_SEND_INSET;
+    CGFloat listH = (CGFloat)RE_SEND_VISIBLE_ROWS * RE_SEND_ROW_H;
+    CGRect lr = CGRectMake(sr.origin.x, ly0, sr.size.width, listH);
+    st->sendListRect = lr;
     NSFont *tf = re_font(13.0, NSFontWeightRegular, NO);
     NSFont *mf = re_font(11.0, NSFontWeightRegular, NO);
     if (rows.count == 0) {
-        re_text(ctx, @"No sessions match", CGRectMake(sr.origin.x + 8.0, ly0, sr.size.width - 16.0, 32.0),
+        st->sendScroll = 0.0;
+        re_text(ctx, re_send_empty_message(st->sendState, query),
+                CGRectMake(sr.origin.x + 8.0, ly0, sr.size.width - 16.0, RE_SEND_ROW_H),
                 re_font(12.0, NSFontWeightRegular, NO), p->textMuted, NSTextAlignmentLeft, YES);
         return;
     }
-    NSUInteger lim = rows.count > 5 ? 5 : rows.count;
-    for (NSUInteger i = 0; i < lim; i++) {
-        CGRect rr = CGRectMake(sr.origin.x, ly0 + (CGFloat)i * 32.0, sr.size.width, 32.0);
+    st->sendScroll = re_send_clamp_scroll(st->sendScroll, rows.count);
+    BOOL scrolls = rows.count > RE_SEND_VISIBLE_ROWS;
+    CGFloat rightPad = scrolls ? 12.0 : 8.0;
+    NSUInteger first = (NSUInteger)floor(st->sendScroll / RE_SEND_ROW_H);
+    NSUInteger last = (NSUInteger)ceil((st->sendScroll + listH) / RE_SEND_ROW_H);
+    if (last > rows.count) last = rows.count;
+    if (ctx) { CGContextSaveGState(ctx); CGContextClipToRect(ctx, lr); }
+    for (NSUInteger i = first; i < last; i++) {
+        CGRect rr = CGRectMake(sr.origin.x, ly0 + (CGFloat)i * RE_SEND_ROW_H - st->sendScroll, sr.size.width, RE_SEND_ROW_H);
         re_pop_row(ctx, p, st, rr, RE_HIT_SEND_ROW_BASE + (int)i, (int)i == st->sendSelected);
-        re_icon(ctx, RE_IC_SESSION, CGRectMake(rr.origin.x + 8.0, rr.origin.y, 16.0, 32.0), 15.0, p->textMuted);
+        re_icon(ctx, RE_IC_SESSION, CGRectMake(rr.origin.x + 8.0, rr.origin.y, 16.0, RE_SEND_ROW_H), 15.0, p->textMuted);
         NSString *name = rows[i][@"name"] ?: @"";
         NSString *folder = rows[i][@"folder"] ?: @"";
         CGFloat fw = folder.length ? fmin(120.0, ceil(re_measure(folder, mf)) + 6.0) : 0.0;
-        re_text(ctx, name, CGRectMake(rr.origin.x + 32.0, rr.origin.y, rr.size.width - 42.0 - fw, 32.0), tf, p->textBase, NSTextAlignmentLeft, YES);
+        re_text(ctx, name, CGRectMake(rr.origin.x + 32.0, rr.origin.y, rr.size.width - 34.0 - rightPad - fw, RE_SEND_ROW_H), tf, p->textBase, NSTextAlignmentLeft, YES);
         if (folder.length) {
-            re_text(ctx, folder, CGRectMake(CGRectGetMaxX(rr) - 8.0 - fw, rr.origin.y, fw, 32.0), mf, p->textMuted, NSTextAlignmentRight, YES);
+            re_text(ctx, folder, CGRectMake(CGRectGetMaxX(rr) - rightPad - fw, rr.origin.y, fw, RE_SEND_ROW_H), mf, p->textMuted, NSTextAlignmentRight, YES);
         }
-        re_hit_add(hits, rr, RE_HIT_SEND_ROW_BASE + (int)i, YES, 1);
+        CGRect vis = CGRectIntersection(rr, lr);
+        if (!CGRectIsEmpty(vis) && vis.size.height >= 4.0) {
+            re_hit_add(hits, vis, RE_HIT_SEND_ROW_BASE + (int)i, YES, 1);
+        }
     }
+    if (ctx && scrolls) {
+        CGFloat totalH = (CGFloat)rows.count * RE_SEND_ROW_H;
+        CGFloat thumbH = fmax(20.0, listH * (listH / totalH));
+        CGFloat maxS = re_send_max_scroll(rows.count);
+        CGFloat frac = maxS > 0.0 ? (st->sendScroll / maxS) : 0.0;
+        CGFloat ty = ly0 + 2.0 + frac * fmax(0.0, listH - 4.0 - thumbH);
+        re_fill_rr(ctx, CGRectMake(CGRectGetMaxX(lr) - 4.0, ty, 3.0, thumbH), 1.5, re_alpha(p->textMuted, 0.38));
+    }
+    if (ctx) CGContextRestoreGState(ctx);
 }
 
 static inline void re_populate_resolutions(ReState *st) {
@@ -421,5 +445,38 @@ static const HgPaneSpec RE_PANES[2] = { { HG_FROSTED, HG_TINT_SHEET }, { HG_FROS
 - (NSView *)hitTest:(NSPoint)pt { (void)pt; return nil; }
 - (void)drawRect:(NSRect)r { (void)r; CGContextRef c = NSGraphicsContext.currentContext.CGContext; if (c && self.drawBlock) self.drawBlock(c); }
 @end
+
+#ifdef HEX_PARITY_SNAPSHOT
+static inline void re_snap_apply_scene(ReState *st, NSString *sc, NSArray<NSDictionary<NSString *, NSString *> *> * __autoreleasing *outSend) {
+    st->snapshotMode = YES; st->width = 880; st->height = 462; st->fps = 60.0;
+    st->durationSec = 4.5; st->trimStartSec = 0.0; st->trimEndSec = 4.5; st->playheadSec = 0.0;
+    st->fileBytes = 1230000; st->hasMic = YES; st->hasSys = YES;
+    st->micOn = YES; st->sysOn = YES; st->micPct = 100; st->sysPct = 100;
+    st->expMicOn = YES; st->expSysOn = YES; st->expQualityIdx = 3;
+    re_populate_resolutions(st);
+    if ([sc isEqualToString:@"audio"] || [sc isEqualToString:@"export"]) { st->micPct = 85; st->sysPct = 45; }
+    if ([sc isEqualToString:@"trimmed"] || [sc isEqualToString:@"trimmed_hover"] || [sc isEqualToString:@"precision"]) {
+        st->trimStartSec = 0.9; st->trimEndSec = 3.6; st->playheadSec = 2.25;
+    }
+    if ([sc isEqualToString:@"trimmed_hover"]) { st->hoveringTimeline = YES; st->hoverSec = 2.916667; }
+    if ([sc isEqualToString:@"precision"]) st->precision = YES;
+    if ([sc isEqualToString:@"audio"]) st->openPop = RE_POP_AUDIO;
+    else if ([sc isEqualToString:@"layers"]) { st->openPop = RE_POP_LAYERS; st->layers = (ReLayerMask){ YES, NO, YES, YES, YES, NO, YES, YES, YES }; }
+    else if ([sc isEqualToString:@"baked_only"]) st->openPop = RE_POP_LAYERS;
+    else if ([sc isEqualToString:@"shortcuts"]) st->openPop = RE_POP_SHORTCUTS;
+    else if ([sc isEqualToString:@"export"]) st->openPop = RE_POP_EXPORT;
+    else if ([sc isEqualToString:@"send_to"]) {
+        st->openPop = RE_POP_SEND;
+        st->sendState = RE_SEND_READY;
+        if (outSend) {
+            *outSend = @[ @{@"id":@"f0",@"name":@"Hex editor",@"folder":@"hex"},
+                          @{@"id":@"f1",@"name":@"Fix the picker crosshair",@"folder":@"hex"},
+                          @{@"id":@"f2",@"name":@"Review audio levels",@"folder":@"hex"},
+                          @{@"id":@"f3",@"name":@"Timeline interactions",@"folder":@"design"},
+                          @{@"id":@"f4",@"name":@"Release notes",@"folder":@"desktop"} ];
+        }
+    }
+}
+#endif
 
 #endif // HEX_REC_EDITOR_POPUPS_H

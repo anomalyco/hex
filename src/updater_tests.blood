@@ -121,6 +121,7 @@ test "updater_idle_for_apply blocks on every active runtime state and allows idl
 
     // Every non-idle CapturePhase variant (including picking and countdown).
     assert !updater_idle_for_apply(UpdaterIdleGates { capture_phase: .Picking }, .Idle)
+    assert !updater_idle_for_apply(UpdaterIdleGates { capture_phase: .RecSetup }, .Idle)
     assert !updater_idle_for_apply(UpdaterIdleGates { capture_phase: .Countdown { due_ms: 1_000, mode: .Area, target_id: 0 } }, .Idle)
     assert !updater_idle_for_apply(UpdaterIdleGates { capture_phase: .Starting }, .Idle)
     assert !updater_idle_for_apply(UpdaterIdleGates { capture_phase: .Recording }, .Idle)

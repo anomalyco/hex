@@ -114,7 +114,7 @@ uint64_t hex_mac_hotkey_set_wake_filter(
 uint64_t hex_mac_hotkey_set_swallow_chords(
     uint64_t handle,
     uint64_t c0, uint64_t c1, uint64_t c2, uint64_t c3, uint64_t c4, uint64_t c5, uint64_t c6, uint64_t c7,
-    uint64_t c8, uint64_t c9, uint64_t c10, uint64_t c11
+    uint64_t c8, uint64_t c9, uint64_t c10, uint64_t c11, uint64_t c12, uint64_t c13
 );
 uint64_t hex_mac_hotkey_reset_caps_lock(uint64_t handle);
 uint64_t hex_mac_hotkey_post_chord_breaker(uint64_t mod_bits);
@@ -249,6 +249,7 @@ uint64_t hex_mac_screen_cap_auth(void);
 uint64_t hex_mac_screen_cap_request_auth(void);
 uint64_t hex_mac_screen_list_windows(uint8_t *out, uint64_t out_cap);
 uint64_t hex_mac_screen_capture_png(uint64_t mode, uint64_t display_or_wid, double x, double y, double w, double h, uint64_t format_jpeg, uint64_t jpeg_quality, uint64_t scale_1x, uint64_t copy_clip, const uint8_t *out_path, uint64_t out_len);
+uint64_t hex_mac_screen_capture_set_style(uint64_t hide_desktop_icons, uint64_t window_wallpaper, uint64_t window_padding, uint64_t window_shadow);
 uint64_t hex_mac_screen_ocr_area(uint64_t display_or_wid, double x, double y, double w, double h, uint8_t *out, uint64_t out_cap, uint64_t *status_out, uint64_t status_cap);
 uint64_t hex_mac_screen_ocr_start(uint64_t display_or_wid, double x, double y, double w, double h);
 uint64_t hex_mac_screen_ocr_poll(uint64_t job_id, uint8_t *out, uint64_t out_cap, uint64_t *status_out, uint64_t status_cap);
@@ -256,9 +257,17 @@ uint64_t hex_mac_screen_ocr_cancel(uint64_t job_id);
 uint64_t hex_mac_screen_ocr_prewarm(void);
 uint64_t hex_mac_screen_ocr_is_cold(void);
 uint64_t hex_mac_pb_write_file(const uint8_t *path, uint64_t len);
+// freeze_screen is a bitmask: bit 0 (1) = freeze screen, bit 1 (2) = hide toolbar (direct capture).
 uint64_t hex_mac_picker_open(uint64_t initial_mode, uint64_t rec_mic, uint64_t rec_sys, uint64_t freeze_screen);
 uint64_t hex_mac_picker_close(void);
 uint64_t hex_mac_picker_poll(uint64_t *out_words, uint64_t words_cap, double *out_rect, uint64_t rect_cap);
+uint64_t hex_mac_picker_set_options(uint64_t timer_seconds, uint64_t flags, uint64_t pos_kind, double pos_x, double pos_y);
+uint64_t hex_mac_picker_poll_options(uint64_t *out_words, uint64_t words_cap, double *out_pos, uint64_t pos_cap);
+// ---- Opt-in macOS screenshot shortcut replacement (com.apple.symbolichotkeys, macOS-only) ----
+uint64_t hex_mac_sym_hotkeys_available(void);
+uint64_t hex_mac_sym_hotkeys_replace(const uint8_t *backup_path, uint64_t backup_len, const uint8_t *hex_before, uint64_t hex_len);
+uint64_t hex_mac_sym_hotkeys_read_backup(const uint8_t *backup_path, uint64_t backup_len, uint8_t *out_hex_before, uint64_t out_cap);
+uint64_t hex_mac_sym_hotkeys_restore(const uint8_t *backup_path, uint64_t backup_len);
 uint64_t hex_mac_screen_rec_start(uint64_t mode, uint64_t display_or_wid, double x, double y, double w, double h, uint64_t fps, uint64_t codec_hevc, uint64_t max_height, uint64_t scale_1x, uint64_t cap_system_audio, uint64_t cap_mic, const uint8_t *out_path, uint64_t out_len);
 uint64_t hex_mac_screen_rec_pause(uint64_t paused);
 uint64_t hex_mac_screen_rec_set_audio_mute(uint64_t mic_muted, uint64_t sys_muted);
@@ -269,6 +278,7 @@ uint64_t hex_mac_screen_rec_elapsed_ms(void);
 uint64_t hex_mac_screen_rec_last_error(uint8_t *out, uint64_t cap);
 uint64_t hex_mac_screen_rec_levels(float *out, uint64_t cap);
 uint64_t hex_mac_screen_rec_set_mic_uid(const uint8_t *uid, uint64_t len);
+uint64_t hex_mac_screen_rec_set_quality(uint64_t quality);
 uint64_t hex_mac_screen_rec_video_offset_ms(void);
 uint64_t hex_mac_cursor_display_rect(uint64_t *out_did, uint64_t did_cap, double *out_xywh, uint64_t rect_cap);
 uint64_t hex_mac_display_rect(uint64_t did, double *out_xywh, uint64_t rect_cap);
@@ -279,7 +289,12 @@ uint64_t hex_mac_thumb_dismiss(const uint8_t *path, uint64_t path_len);
 uint64_t hex_mac_thumb_set_auto_close(uint64_t enabled);
 uint64_t hex_mac_thumb_set_confirm_delete(uint64_t enabled);
 uint64_t hex_mac_thumb_resolve_delete(const uint8_t *path, uint64_t path_len, uint64_t deleted);
+uint64_t hex_mac_thumb_set_stack_order(uint64_t order);
+uint64_t hex_mac_thumb_show_hint(const uint8_t *text, uint64_t text_len);
+uint64_t hex_mac_thumb_set_display(uint64_t did);
+uint64_t hex_mac_overlays_set_show_in_recordings(uint64_t show);
 uint64_t hex_mac_pin_open(const uint8_t *path, uint64_t path_len);
+uint64_t hex_mac_pin_poll(uint64_t *out_action, uint64_t action_cap, uint8_t *out_path, uint64_t out_cap);
 uint64_t hex_mac_pin_close_all(void);
 uint64_t hex_mac_rec_hud_update(uint64_t kind, uint64_t mode, uint64_t flags, uint64_t elapsed_ms, uint64_t fps, uint64_t max_height, float mic_level, float sys_level, const uint8_t *meta_tsv, uint64_t meta_len);
 uint64_t hex_mac_rec_hud_poll(uint64_t *out_words, uint64_t cap);
@@ -331,11 +346,17 @@ uint64_t hex_mac_shot_editor_set_send_state(uint64_t status, const uint8_t *msg,
 uint64_t hex_mac_rec_editor_open(const uint8_t *path, uint64_t path_len);
 uint64_t hex_mac_rec_editor_is_open(void);
 void hex_mac_rec_editor_close(void);
+uint64_t hex_mac_rec_editor_poll(uint8_t *out, uint64_t cap);
+void hex_mac_rec_editor_set_sessions(uint64_t state, const uint8_t *sessions_tsv, uint64_t len);
+void hex_mac_rec_editor_set_send_status(uint64_t kind, const uint8_t *msg, uint64_t len);
 uint64_t hex_mac_cam_pip_set(uint64_t visible, uint64_t frame_shape, double anchor_x, double anchor_y, double size_pt);
+uint64_t hex_mac_cam_pip_list_tsv(uint8_t *out, uint64_t cap);
+uint64_t hex_mac_cam_pip_set_device_uid(const uint8_t *uid, uint64_t len);
 uint64_t hex_mac_system_is_dark(void);
 uint64_t hex_mac_system_has_backdrop(void);
 uint64_t hex_mac_wayland_focused_output(uint8_t *out_name, uint64_t name_cap, uint64_t *out_idx, uint64_t idx_cap);
 uint64_t hex_mac_pick_open_file(const uint8_t *title, uint64_t title_len, const uint8_t *exts_csv, uint64_t exts_len, uint8_t *out, uint64_t cap);
+uint64_t hex_mac_pick_folder(const uint8_t *title, uint64_t title_len, uint8_t *out, uint64_t cap);
 uint64_t hex_mac_pick_save_file(const uint8_t *title, uint64_t title_len, const uint8_t *default_name, uint64_t name_len, const uint8_t *exts_csv, uint64_t exts_len, uint8_t *out, uint64_t cap);
 uint64_t hex_mac_show_error_dialog(const uint8_t *title, uint64_t title_len, const uint8_t *body, uint64_t body_len);
 uint64_t hex_mac_file_drop_attach(const uint8_t *title, uint64_t title_len);

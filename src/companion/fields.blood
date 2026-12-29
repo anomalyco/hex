@@ -11,6 +11,7 @@ priv const AX_MODE_LEFT: u64 = 106
 priv const AX_MODE_RIGHT: u64 = 107
 priv const AX_LABS_SIG: u64 = 108
 priv const AX_LABS_CLIP: u64 = 109
+priv const AX_CAPTURES_SEARCH: u64 = 110
 
 priv fn field_ink(pal: Palette) -> ui.FieldInk {
     ui.FieldInk { text: pal.label_primary, placeholder: pal.label_tertiary,
@@ -32,6 +33,7 @@ pub fn HistoryUiState.blur_fields(mut st: HistoryUiState) {
     st.query.blur()
     st.meetings.search.blur()
     st.meetings.title_field.blur()
+    st.captures.search.blur()
     st.modes.left.blur()
     st.modes.right.blur()
     st.labs_ui.focus_slot = 0u8
@@ -63,6 +65,14 @@ pub fn HistoryUiState.focus_search(mut st: HistoryUiState, focused: bool) {
 priv fn HistoryUiState.focus_meeting_search(mut st: HistoryUiState, focused: bool) {
     if focused != st.meetings.search_focus { st.blur_fields() }
     st.meetings.search_focus = focused
+    st.blink.wake()
+    st.fields_dirty = true
+    st.dirty = true
+}
+
+pub fn HistoryUiState.focus_captures_search(mut st: HistoryUiState, focused: bool) {
+    if focused != st.captures.search_focus { st.blur_fields() }
+    st.captures.search_focus = focused
     st.blink.wake()
     st.fields_dirty = true
     st.dirty = true
@@ -102,6 +112,10 @@ priv fn meetings_rename_active(st: HistoryUiState) -> bool {
     st.tab is .Meetings && meeting_detail_visible(st) && st.meetings.renaming
 }
 
+priv fn captures_search_available(st: HistoryUiState) -> bool {
+    st.tab is .Captures && !st.captures.settings_open && !capture_intro_shown(st.captures)
+}
+
 pub fn HistoryUiState.editing(st: HistoryUiState) -> bool {
     st.window_active && (
         st.tab is .Vocabulary
@@ -109,6 +123,7 @@ pub fn HistoryUiState.editing(st: HistoryUiState) -> bool {
         || (st.tab is .History && st.search_focus)
         || (meetings_search_available(st) && st.meetings.search_focus)
         || meetings_rename_active(st)
+        || (captures_search_available(st) && st.captures.search_focus)
         || (st.tab is .Labs && st.labs_ui.focus_slot != 0u8)
     )
 }
@@ -169,6 +184,14 @@ pub fn HistoryUiState.field_pointer(mut st: HistoryUiState, ev: ui.engine.HostEv
             if !inside || (st.meetings.search.value.len() > 0 && rect_contains(meeting_search_clear_rect(st.width), x, y)) { return false }
         }
         handled = st.meetings.search.pointer_event(meeting_search_viewport(st.width), ev)
+    } else if captures_search_available(st) {
+        if down {
+            let in_clip = rect_contains(page_clip(st.width, st.height), x, y)
+            let inside = in_clip && rect_contains(captures_search_rect(st.width, st.page_scroll), x, y)
+            st.focus_captures_search(inside)
+            if !inside || (st.captures.search.value.len() > 0 && rect_contains(captures_search_clear_rect(st.width, st.page_scroll), x, y)) { return false }
+        }
+        handled = st.captures.search.pointer_event(captures_search_viewport(st.width, st.page_scroll), ev)
     } else if st.tab is .Labs && st.labs_ui.focus_slot != 0u8 && !down {
         if st.labs_ui.focus_slot == 1u8 && st.labs_ui.sig_rect.w > 0.0 { handled = st.labs_ui.sig_field.pointer_event(vocab_viewport(st.labs_ui.sig_rect), ev) }
         else if st.labs_ui.focus_slot == 2u8 && st.labs_ui.clip_rect.w > 0.0 { handled = st.labs_ui.clip_field.pointer_event(vocab_viewport(st.labs_ui.clip_rect), ev) }
@@ -191,6 +214,7 @@ pub fn HistoryUiState.field_event(mut st: HistoryUiState, host: u64, ev: ui.engi
         let id = ui.engine.a11y_event_id(ev).bits
         if st.tab is .History && id == AX_SEARCH { st.focus_search(true) }
         if meetings_search_available(st) && id == AX_MEETING_SEARCH { st.focus_meeting_search(true) }
+        if captures_search_available(st) && id == AX_CAPTURES_SEARCH { st.focus_captures_search(true) }
         if st.tab is .Vocabulary && (id == AX_SPOKEN || id == AX_REPLACE) {
             st.focus_vocab(if id == AX_SPOKEN { .Spoken } else { .Replace })
         }
@@ -226,6 +250,15 @@ pub fn HistoryUiState.field_event(mut st: HistoryUiState, host: u64, ev: ui.engi
         if ev.kind == ui.engine.EV_TEXT || (ev.kind == ui.engine.EV_KEY && cmd && ev.a == 'v') {
             st.focus_meeting_search(true)
         }
+    } else if captures_search_available(st) {
+        if ev.kind == ui.engine.EV_KEY && cmd && ev.a == 'f' {
+            st.focus_captures_search(true)
+            st.captures.search.select_all()
+            return .Some(.None)
+        }
+        if ev.kind == ui.engine.EV_TEXT || (ev.kind == ui.engine.EV_KEY && cmd && ev.a == 'v') {
+            st.focus_captures_search(true)
+        }
     }
     if !st.editing() {
         if ev.kind == ui.engine.EV_COMMIT { let _ = ui.field_ime_text(host, ev) }
@@ -240,6 +273,12 @@ pub fn HistoryUiState.field_event(mut st: HistoryUiState, host: u64, ev: ui.engi
         st.meetings.title_field.handle(host, ev)
     } else if meetings_search_available(st) {
         st.meetings.search.handle(host, ev)
+    } else if captures_search_available(st) {
+        if ev.kind == ui.engine.EV_KEY && cmd && (ev.a == 'z' || ev.a == 'Z') && st.captures.pending_removal is .Some && st.captures.search.value.is_empty() {
+            ui.FieldAction.Pass
+        } else {
+            st.captures.search.handle(host, ev)
+        }
     } else if st.tab is .Modes {
         if st.modes.focus_right { st.modes.right.handle(host, ev) } else { st.modes.left.handle(host, ev) }
     } else if st.tab is .Vocabulary {
@@ -255,6 +294,10 @@ pub fn HistoryUiState.field_event(mut st: HistoryUiState, host: u64, ev: ui.engi
     if meetings_search_available(st) && result is .Changed {
         apply_pure_meeting_ui_state(mut st, .SearchChanged)
         return .Some(HistoryUiAction.Meeting { act: .SearchChanged })
+    }
+    if captures_search_available(st) && result is .Changed {
+        captures_apply_search_changed(mut st)
+        return .Some(HistoryUiAction.Captures { act: .SearchChanged })
     }
     if st.tab is .Vocabulary {
         if result is .Changed { st.status_note = "" }
@@ -279,6 +322,8 @@ pub fn HistoryUiState.layout_fields(mut st: HistoryUiState, host: u64) needs { u
         st.meetings.title_field.layout(host, font, vocab_viewport(meeting_rename_field_rect(st)).w)
     } else if meetings_search_available(st) {
         st.meetings.search.layout(host, font, meeting_search_viewport(st.width).w)
+    } else if captures_search_available(st) {
+        st.captures.search.layout(host, font, captures_search_viewport(st.width, st.page_scroll).w)
     } else if st.tab is .Labs {
         let fw = vocab_viewport(ui.Rect.new(0.0, 0.0, labs_field_w_for(st.width), DS_FIELD_H)).w
         st.labs_ui.sig_field.layout(host, font, fw)
@@ -300,7 +345,7 @@ pub fn HistoryUiState.sync_fields(mut st: HistoryUiState, mut sh: ui.Window) nee
     st.fields_dirty = false
     let ime = ui.ImeCursor.inactive()
     let ax = sh.caps.has(ui.CAP_A11Y)
-    if ax && (st.ax_vocab || st.ax_search || st.meetings.ax_active || st.ax_modes || st.labs_ui.ax_active) {
+    if ax && (st.ax_vocab || st.ax_search || st.meetings.ax_active || st.captures.ax_active || st.ax_modes || st.labs_ui.ax_active) {
         sh.a11y_focus = 0
         sh.a11y_focus_changed = true
     }
@@ -337,6 +382,9 @@ pub fn HistoryUiState.sync_fields(mut st: HistoryUiState, mut sh: ui.Window) nee
     } else if meetings_search_available(st) {
         if st.editing() { ime = st.meetings.search.ime_cursor(meeting_search_viewport(st.width)) }
         if ax { st.meetings.search.describe(mut sh, AX_MEETING_SEARCH, "Search meetings", meeting_search_rect(st.width), st.editing()) }
+    } else if captures_search_available(st) {
+        if st.editing() { ime = st.captures.search.ime_cursor(captures_search_viewport(st.width, st.page_scroll)) }
+        if ax { st.captures.search.describe(mut sh, AX_CAPTURES_SEARCH, "Search captures", captures_search_rect(st.width, st.page_scroll), st.editing()) }
     } else if st.tab is .Labs {
         let fs = st.window_active && st.labs_ui.focus_slot == 1u8
         let fc = st.window_active && st.labs_ui.focus_slot == 2u8
@@ -363,6 +411,9 @@ pub fn HistoryUiState.sync_fields(mut st: HistoryUiState, mut sh: ui.Window) nee
             sh.a11y_removed.push(AX_MODE_LEFT)
             sh.a11y_removed.push(AX_MODE_RIGHT)
         }
+        let cap_ax = captures_search_available(st)
+        if st.captures.ax_active && !cap_ax { sh.a11y_removed.push(AX_CAPTURES_SEARCH) }
+        st.captures.ax_active = cap_ax
         st.meetings.ax_active = st.tab is .Meetings
         if st.labs_ui.ax_active && !(st.tab is .Labs) {
             sh.a11y_removed.push(AX_LABS_SIG)
@@ -376,6 +427,7 @@ pub fn HistoryUiState.sync_fields(mut st: HistoryUiState, mut sh: ui.Window) nee
         else if st.tab is .History { AX_SEARCH }
         else if meetings_rename_active(st) { AX_MEETING_TITLE }
         else if meetings_search_available(st) { AX_MEETING_SEARCH }
+        else if captures_search_available(st) { AX_CAPTURES_SEARCH }
         else if st.tab is .Modes { if st.modes.focus_right { AX_MODE_RIGHT } else { AX_MODE_LEFT } }
         else if st.tab is .Labs { if st.labs_ui.focus_slot == 1u8 { AX_LABS_SIG } else { AX_LABS_CLIP } }
         else if st.vocab_focus is .Spoken { AX_SPOKEN }

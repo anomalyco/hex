@@ -1,0 +1,140 @@
+/// SQLite persistence helpers for `CaptureSettings`.
+namespace hex
+
+priv fn cap_parse_bool(raw: str) -> Option<bool> {
+    let t = std.text.lower(raw.trim())
+    if t == "1" || t == "true" || t == "yes" || t == "on" { .Some(true) }
+    else if t == "0" || t == "false" || t == "no" || t == "off" { .Some(false) }
+    else { .None }
+}
+
+priv fn cap_load_bool(mut db: bsqlite.Database, key: str, default_val: bool) -> bool needs { std.sys.Fs } {
+    match load_text_setting(mut db, key) {
+        .Some(raw) => match cap_parse_bool(raw) {
+            .Some(v) => v
+            .None => default_val
+        }
+        .None => default_val
+    }
+}
+
+priv fn cap_load_u64(mut db: bsqlite.Database, key: str, default_val: u64) -> u64 needs { std.sys.Fs } {
+    match load_text_setting(mut db, key) {
+        .Some(raw) => match parse_u64_opt(raw.trim()) {
+            .Some(v) => v
+            .None => default_val
+        }
+        .None => default_val
+    }
+}
+
+priv fn cap_load_hotkey(mut db: bsqlite.Database, key: str) -> Option<HotkeyBinding> needs { std.sys.Fs } {
+    let parsed: Option<HotkeyBinding> = match load_text_setting(mut db, key) {
+        .Some(raw) => parse_optional_hotkey_setting(raw)
+        .None => Option<HotkeyBinding>.None
+    }
+    parsed
+}
+
+priv fn cap_bool_setting_str(b: bool) -> str {
+    if b { "1" } else { "0" }
+}
+
+priv fn load_capture_settings(mut db: bsqlite.Database) -> CaptureSettings needs { std.sys.Fs } {
+    load_capture_settings_for(mut db, false)
+}
+
+priv fn load_capture_settings_for(mut db: bsqlite.Database, use_macos_defaults: bool) -> CaptureSettings needs { std.sys.Fs } {
+    let format = CaptureFormat.from_slug(load_text_setting(mut db, "capture_format") ?? "")
+    let stack_corner: CapsuleCorner = match load_text_setting(mut db, "capture_stack_corner") {
+        .Some(raw) => if raw.trim().len() == 0 { CapsuleCorner.BottomLeft } else { CapsuleCorner.from_slug(raw) }
+        .None => CapsuleCorner.BottomLeft
+    }
+    let stack_order = CaptureStackOrder.from_slug(load_text_setting(mut db, "capture_stack_order") ?? "")
+    let record_codec = RecordCodec.from_slug(load_text_setting(mut db, "capture_record_codec") ?? "")
+    let folder = load_text_setting(mut db, "capture_folder") ?? ""
+    let s = CaptureSettings {
+        enabled: cap_load_bool(mut db, "capture_enabled", true),
+        format,
+        jpeg_quality: cap_load_u64(mut db, "capture_jpeg_quality", 90),
+        scale_1x: cap_load_bool(mut db, "capture_scale_1x", false),
+        copy_file: cap_load_bool(mut db, "capture_copy_file", true),
+        copy_closes: cap_load_bool(mut db, "capture_copy_closes", true),
+        save_file: cap_load_bool(mut db, "capture_save_file", true),
+        quick_access: cap_load_bool(mut db, "capture_quick_access", true),
+        stack_corner,
+        stack_order,
+        dismiss_hint_shown: cap_load_bool(mut db, "capture_dismiss_hint_shown", false),
+        freeze_screen: cap_load_bool(mut db, "capture_freeze_screen", true),
+        timer_seconds: cap_normalize_timer_seconds(cap_load_u64(mut db, "capture_timer_seconds", 0)),
+        cursor_info: cap_load_bool(mut db, "capture_cursor_info", false),
+        hide_desktop_icons: cap_load_bool(mut db, "capture_hide_desktop_icons", false),
+        toolbar_position: CaptureToolbarPos.from_slug(load_text_setting(mut db, "capture_toolbar_position") ?? ""),
+        window_wallpaper: cap_load_bool(mut db, "capture_window_wallpaper", false),
+        window_padding: cap_normalize_window_padding(cap_load_u64(mut db, "capture_window_padding", 0)),
+        window_shadow: cap_load_bool(mut db, "capture_window_shadow", false),
+        frame_rate: cap_load_u64(mut db, "capture_frame_rate", 60),
+        max_resolution: cap_load_u64(mut db, "capture_max_resolution", 0),
+        record_codec,
+        record_quality: cap_clamp_record_quality(cap_load_u64(mut db, "capture_record_quality", 1)),
+        record_mic: cap_load_bool(mut db, "capture_record_mic", true),
+        record_sys_audio: cap_load_bool(mut db, "capture_record_sys_audio", false),
+        record_copy_file: cap_load_bool(mut db, "capture_record_copy_file", false),
+        record_save_file: cap_load_bool(mut db, "capture_record_save_file", true),
+        record_quick_access: cap_load_bool(mut db, "capture_record_quick_access", true),
+        show_overlays_in_recordings: cap_load_bool(mut db, "capture_show_overlays_in_recordings", false),
+        toolbar_hotkey: cap_load_hotkey(mut db, "capture_toolbar_hotkey"),
+        area_hotkey: cap_load_hotkey(mut db, "capture_area_hotkey"),
+        window_hotkey: cap_load_hotkey(mut db, "capture_window_hotkey"),
+        screen_hotkey: cap_load_hotkey(mut db, "capture_screen_hotkey"),
+        text_hotkey: cap_load_hotkey(mut db, "capture_text_hotkey"),
+        history_hotkey: cap_load_hotkey(mut db, "capture_history_hotkey"),
+        record_hotkey: cap_load_hotkey(mut db, "capture_record_hotkey"),
+        annotate_hotkey: cap_load_hotkey(mut db, "capture_annotate_hotkey"),
+        intro_seen: cap_load_bool(mut db, "capture_intro_seen", false),
+        folder,
+        history_enabled: cap_load_bool(mut db, "capture_history_enabled", false),
+        history_days: capture_normalize_history_days(cap_load_u64(mut db, "capture_history_days", CAP_HISTORY_DEFAULT_DAYS)),
+    }
+    if use_macos_defaults { cap_apply_missing_macos_defaults(mut db, mut s) }
+    s
+}
+
+priv fn save_capture_settings(mut db: bsqlite.Database, s: CaptureSettings) needs { std.sys.Fs } fails { bsqlite.Error } {
+    history_set_setting(mut db, "capture_enabled", cap_bool_setting_str(s.enabled))?
+    history_set_setting(mut db, "capture_format", s.format.slug())?
+    history_set_setting(mut db, "capture_jpeg_quality", "${s.jpeg_quality}")?
+    history_set_setting(mut db, "capture_scale_1x", cap_bool_setting_str(s.scale_1x))?
+    history_set_setting(mut db, "capture_copy_file", cap_bool_setting_str(s.copy_file))?
+    history_set_setting(mut db, "capture_copy_closes", cap_bool_setting_str(s.copy_closes))?
+    history_set_setting(mut db, "capture_save_file", cap_bool_setting_str(s.save_file))?
+    history_set_setting(mut db, "capture_quick_access", cap_bool_setting_str(s.quick_access))?
+    history_set_setting(mut db, "capture_stack_corner", s.stack_corner.slug())?
+    history_set_setting(mut db, "capture_stack_order", s.stack_order.slug())?
+    history_set_setting(mut db, "capture_dismiss_hint_shown", cap_bool_setting_str(s.dismiss_hint_shown))?
+    history_set_setting(mut db, "capture_freeze_screen", cap_bool_setting_str(s.freeze_screen))?
+    history_set_setting(mut db, "capture_timer_seconds", "${cap_normalize_timer_seconds(s.timer_seconds)}")?
+    cap_save_extra_settings(mut db, s)?
+    history_set_setting(mut db, "capture_frame_rate", "${s.frame_rate}")?
+    history_set_setting(mut db, "capture_max_resolution", "${s.max_resolution}")?
+    history_set_setting(mut db, "capture_record_codec", s.record_codec.slug())?
+    history_set_setting(mut db, "capture_record_quality", "${cap_clamp_record_quality(s.record_quality)}")?
+    history_set_setting(mut db, "capture_record_mic", cap_bool_setting_str(s.record_mic))?
+    history_set_setting(mut db, "capture_record_sys_audio", cap_bool_setting_str(s.record_sys_audio))?
+    history_set_setting(mut db, "capture_record_copy_file", cap_bool_setting_str(s.record_copy_file))?
+    history_set_setting(mut db, "capture_record_save_file", cap_bool_setting_str(s.record_save_file))?
+    history_set_setting(mut db, "capture_record_quick_access", cap_bool_setting_str(s.record_quick_access))?
+    history_set_setting(mut db, "capture_show_overlays_in_recordings", cap_bool_setting_str(s.show_overlays_in_recordings))?
+    history_set_setting(mut db, "capture_toolbar_hotkey", format_paste_last_setting(s.toolbar_hotkey))?
+    history_set_setting(mut db, "capture_area_hotkey", format_paste_last_setting(s.area_hotkey))?
+    history_set_setting(mut db, "capture_window_hotkey", format_paste_last_setting(s.window_hotkey))?
+    history_set_setting(mut db, "capture_screen_hotkey", format_paste_last_setting(s.screen_hotkey))?
+    history_set_setting(mut db, "capture_text_hotkey", format_paste_last_setting(s.text_hotkey))?
+    history_set_setting(mut db, "capture_history_hotkey", format_paste_last_setting(s.history_hotkey))?
+    history_set_setting(mut db, "capture_record_hotkey", format_paste_last_setting(s.record_hotkey))?
+    history_set_setting(mut db, "capture_annotate_hotkey", format_paste_last_setting(s.annotate_hotkey))?
+    history_set_setting(mut db, "capture_intro_seen", cap_bool_setting_str(s.intro_seen))?
+    history_set_setting(mut db, "capture_folder", s.folder)?
+    history_set_setting(mut db, "capture_history_enabled", cap_bool_setting_str(s.history_enabled))?
+    history_set_setting(mut db, "capture_history_days", "${capture_normalize_history_days(s.history_days)}")?
+}

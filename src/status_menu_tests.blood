@@ -114,9 +114,9 @@ test "status menu includes paste picker, capture section icons, icon-free footer
     assert spec.contains("Capture Window\tmacwindow\n")
     assert spec.contains("Capture Full Screen\tdisplay\n")
     assert spec.contains("I\t27\t0\t0\t\t\tRestore Last Capture\tarrow.uturn.backward.square\n")
-    assert spec.contains("Screenshot History…\tclock.arrow.circlepath\n")
-    assert spec.contains("Open Screenshots Folder\tfolder\n")
-    assert spec.contains("Open Recordings Folder\tfolder\n")
+    assert spec.contains("Screenshot History…\tclock.arrow.circlepath\nE\nI\t28\t0\t1\t\t\tOpen Screenshots Folder\nI\t29\t0\t1\t\t\tOpen Recordings Folder\n")
+    assert !spec.contains("Open Screenshots Folder\tfolder")
+    assert !spec.contains("Open Recordings Folder\tfolder")
     assert spec.contains("I\t3\t0\t1\t,\tc\tSettings…\n")
     assert spec.contains("I\t4\t0\t1\tq\tc\tQuit Blood Hex\n")
     assert !spec.contains("View History")
@@ -147,6 +147,16 @@ test "status menu hoists screen recording header and red stop action and omits R
     assert spec.starts_with("H\tRecording screen · 01:23\nI\t26\t0\t1\t\t\tStop Screen Recording\tstop.circle.fill\tred\nS\n")
     assert !spec.contains("Record Screen\tvideo\n")
     assert decode_menu_bar_tag(MENU_TAG_STOP_SCREEN_REC) == .StopScreenRecording
+    assert decode_menu_bar_tag(MENU_TAG_PAUSE_SCREEN_REC) == .TogglePauseScreenRecording
+
+    // Pause/Resume appears for active screen recordings (omitted for non-pausable Annotate above).
+    snap.recording_screen_can_pause = true
+    let pausable = build_status_menu_spec(snap)
+    assert pausable.starts_with("H\tRecording screen · 01:23\nI\t30\t0\t1\t\t\tPause Recording\tpause.circle\nI\t26\t0\t1\t\t\tStop Screen Recording\tstop.circle.fill\tred\nS\n")
+
+    snap.recording_screen_paused = true
+    let paused_spec = build_status_menu_spec(snap)
+    assert paused_spec.starts_with("H\tRecording paused · 01:23\nI\t30\t0\t1\t\t\tResume Recording\tplay.circle\nI\t26\t0\t1\t\t\tStop Screen Recording\tstop.circle.fill\tred\nS\n")
 }
 
 test "status menu recent captures strip prefixes, sanitize tabs and newlines, and cap at 3 rows" {
@@ -205,7 +215,12 @@ test "status menu recent captures strip prefixes, sanitize tabs and newlines, an
     assert spec.contains("R\t5001\t0\t5201\t1\t/Users/test/clip.mp4\tClip Two\t2.0 MB · MP4\n")
     assert spec.contains("R\t5002\t5102\t5202\t0\t/Users/test/three.png\tThree\t4 KB · PNG\n")
     assert !spec.contains("Should Be Omitted")
-    assert spec.contains("I\t21\t0\t1\t\t\tView History\n")
+    assert spec.contains("I\t21\t0\t1\t\t\tView History\nI\t28\t0\t1\t\t\tOpen Screenshots Folder\nI\t29\t0\t1\t\t\tOpen Recordings Folder\nS\n")
+    assert spec.contains("Screenshot History…\tclock.arrow.circlepath\nE\nS\nR\t5000\t")
+    snap.same_capture_folder = true
+    let dedup = build_status_menu_spec(snap)
+    assert dedup.contains("I\t21\t0\t1\t\t\tView History\nI\t28\t0\t1\t\t\tOpen Screenshots Folder\nS\n")
+    assert !dedup.contains("Open Recordings Folder")
 }
 
 test "status menu recent capture tag slots round-trip across 0..15 and survive list replacement" {
@@ -306,4 +321,137 @@ test "status_icon_shown matrix matches Hex 3.9.1 and keeps active meetings/clips
             assert st.visible_applied is .None
         }
     }
+}
+
+test "status menu formats capture key equivalents and deduplicates shared capture folders" {
+    assert capture_folders_same("/tmp/caps", "/tmp/caps/")
+    assert capture_folders_same("  /tmp/caps/// ", "/tmp/caps")
+    assert !capture_folders_same("/tmp/caps/screenshots", "/tmp/caps/screen-recordings")
+    assert !capture_folders_same("", "")
+
+    let cs4 = HotkeyBinding { cmd: .Any, shift: .Any, key_code: .Some(21u16), mode: .Tap }
+    assert menu_key_eq_for_binding(cs4) == .Some(MenuKeyEq { key: "4", mods: "sc" })
+
+    let all_mods = HotkeyBinding { ctrl: .Left, opt: .Right, shift: .Any, cmd: .Any, key_code: .Some(0u16), mode: .Tap }
+    assert menu_key_eq_for_binding(all_mods) == .Some(MenuKeyEq { key: "a", mods: "^osc" })
+
+    let space = HotkeyBinding { ctrl: .Any, key_code: .Some(49u16), mode: .Tap }
+    assert menu_key_eq_for_binding(space) == .Some(MenuKeyEq { key: "Space", mods: "^" })
+
+    let bare_f5 = HotkeyBinding { key_code: .Some(96u16), mode: .Tap }
+    assert menu_key_eq_for_binding(bare_f5) == .Some(MenuKeyEq { key: "F5", mods: "" })
+
+    let cmd_f16 = HotkeyBinding { cmd: .Any, key_code: .Some(106u16), mode: .Tap }
+    assert menu_key_eq_for_binding(cmd_f16) == .Some(MenuKeyEq { key: "F16", mods: "c" })
+
+    let bare_f20 = HotkeyBinding { key_code: .Some(90u16), mode: .Tap }
+    assert menu_key_eq_for_binding(bare_f20) == .Some(MenuKeyEq { key: "F20", mods: "" })
+
+    // Modifier-only, Fn-requiring, bare non-function, and unnameable keys are omitted.
+    assert menu_key_eq_for_binding(HotkeyBinding.cmd_shift()) is .None
+    assert menu_key_eq_for_binding(HotkeyBinding { fn_key: true, cmd: .Any, key_code: .Some(21u16) }) is .None
+    assert menu_key_eq_for_binding(HotkeyBinding { key_code: .Some(0u16) }) is .None
+    assert menu_key_eq_for_binding(HotkeyBinding { cmd: .Any, key_code: .Some(36u16) }) is .None
+    assert menu_key_eq_for_binding(HotkeyBinding { cmd: .Any, key_code: .Some(48u16) }) is .None
+    assert menu_key_eq_for_binding(HotkeyBinding { cmd: .Any, key_code: .Some(123u16) }) is .None
+    assert menu_key_eq_for_binding(HotkeyBinding { key_code: .Some(KEY_MICROPHONE) }) is .None
+}
+
+test "status menu advertises only active non-clashing capture shortcuts" {
+    let empty_extras: Vec<HotkeyBinding> = []
+    let primary = HotkeyBinding.default()
+    let paste = HotkeyBinding.paste_last_default()
+    let cap = CaptureSettings {
+        enabled: true,
+        toolbar_hotkey: .Some(HotkeyBinding { ctrl: .Any, opt: .Any, cmd: .Any, key_code: .Some(18u16), mode: .Tap }),
+        history_hotkey: .Some(HotkeyBinding { ctrl: .Any, opt: .Any, cmd: .Any, key_code: .Some(22u16), mode: .Tap }),
+        area_hotkey: .Some(HotkeyBinding { cmd: .Any, shift: .Any, key_code: .Some(21u16), mode: .Tap }),
+        window_hotkey: .Some(HotkeyBinding { cmd: .Any, shift: .Any, key_code: .Some(23u16), mode: .Tap }),
+        screen_hotkey: .Some(HotkeyBinding { cmd: .Any, shift: .Any, key_code: .Some(20u16), mode: .Tap }),
+        text_hotkey: .Some(HotkeyBinding { ctrl: .Any, shift: .Any, key_code: .Some(31u16), mode: .Tap }),
+        record_hotkey: .Some(HotkeyBinding { cmd: .Any, shift: .Any, key_code: .Some(26u16), mode: .Tap }),
+        annotate_hotkey: .Some(HotkeyBinding { opt: .Any, shift: .Any, key_code: .Some(0u16), mode: .Tap }),
+    }
+    let sc = resolve_capture_menu_shortcuts(cap, primary, empty_extras.view_of(), .Some(paste), .None, false)
+    assert sc.toolbar == MenuKeyEq { key: "1", mods: "^oc" }
+    assert sc.history == MenuKeyEq { key: "6", mods: "^oc" }
+    assert sc.area == MenuKeyEq { key: "4", mods: "sc" }
+    assert sc.window == MenuKeyEq { key: "5", mods: "sc" }
+    assert sc.screen == MenuKeyEq { key: "3", mods: "sc" }
+    assert sc.ocr == MenuKeyEq { key: "o", mods: "^s" }
+    assert sc.record == MenuKeyEq { key: "7", mods: "sc" }
+    assert sc.annotate == MenuKeyEq { key: "a", mods: "os" }
+
+    let snap = StatusMenuSnapshot {
+        status_line: "Ready",
+        is_dictating: false,
+        has_last_transcript: false,
+        hotkey_label: "",
+        cleanup_enabled: false,
+        sfx_enabled: false,
+        launch_at_login: false,
+        recents: [],
+        model_names: [],
+        active_model_idx: .None,
+        mic_names: [],
+        active_mic_idx: .None,
+        capture_shortcuts: sc,
+    }
+    let spec = build_status_menu_spec(snap)
+    assert spec.contains("I\t19\t0\t1\ta\tos\tAnnotate Screen…\tpencil.tip.crop.circle\n")
+    assert spec.contains("I\t25\t0\t1\t1\t^oc\tTake Screenshot\tviewfinder\n")
+    assert spec.contains("I\t21\t0\t1\t6\t^oc\tScreenshot History…\tclock.arrow.circlepath\n")
+    assert spec.contains("I\t17\t0\t1\to\t^s\tCopy Text (OCR)\ttext.viewfinder\n")
+    assert spec.contains("I\t18\t0\t1\t7\tsc\tRecord Screen\tvideo\n")
+    assert spec.contains("I\t14\t0\t1\t4\tsc\tCapture Area\trectangle.dashed\n")
+    assert spec.contains("I\t15\t0\t1\t5\tsc\tCapture Window\tmacwindow\n")
+    assert spec.contains("I\t16\t0\t1\t3\tsc\tCapture Full Screen\tdisplay\n")
+
+    // Paused or disabled capture suppresses every advertised shortcut.
+    assert resolve_capture_menu_shortcuts(cap, primary, empty_extras.view_of(), .Some(paste), .None, true) == CaptureMenuShortcuts {}
+    let off_cap = CaptureSettings { enabled: false, area_hotkey: cap.area_hotkey }
+    assert resolve_capture_menu_shortcuts(off_cap, primary, empty_extras.view_of(), .Some(paste), .None, false) == CaptureMenuShortcuts {}
+
+    // Clashes against primary, extra, paste-last, cancel, static menu items (Cmd+, / Cmd+Q / Opt+Shift+V),
+    // and earlier capture slots (including left/right modifier-side duplicates) are skipped.
+    let keyed_primary = HotkeyBinding { cmd: .Any, shift: .Any, key_code: .Some(21u16), mode: .Tap }
+    let extras: Vec<HotkeyBinding> = [HotkeyBinding { cmd: .Any, shift: .Any, key_code: .Some(23u16), mode: .Tap }]
+    let cancel = HotkeyBinding { cmd: .Any, shift: .Any, key_code: .Some(20u16), mode: .Tap }
+    let clash_cap = CaptureSettings {
+        enabled: true,
+        area_hotkey: .Some(keyed_primary),
+        window_hotkey: .Some(extras[0]),
+        screen_hotkey: .Some(cancel),
+        text_hotkey: .Some(HotkeyBinding { cmd: .Any, key_code: .Some(43u16), mode: .Tap }),
+        record_hotkey: .Some(HotkeyBinding { cmd: .Any, key_code: .Some(12u16), mode: .Tap }),
+        annotate_hotkey: .Some(HotkeyBinding.paste_last_default()),
+    }
+    let filtered = resolve_capture_menu_shortcuts(clash_cap, keyed_primary, extras.view_of(), .None, .Some(cancel), false)
+    assert filtered == CaptureMenuShortcuts {}
+
+    let dup_cap = CaptureSettings {
+        enabled: true,
+        area_hotkey: .Some(HotkeyBinding { cmd: .Left, shift: .Any, key_code: .Some(21u16), mode: .Tap }),
+        window_hotkey: .Some(HotkeyBinding { cmd: .Right, shift: .Any, key_code: .Some(21u16), mode: .Tap }),
+        screen_hotkey: .Some(HotkeyBinding { cmd: .Any, shift: .Any, key_code: .Some(21u16), mode: .Tap }),
+        text_hotkey: .Some(HotkeyBinding { cmd: .Any, shift: .Any, key_code: .Some(22u16), mode: .Tap }),
+    }
+    let dup_sc = resolve_capture_menu_shortcuts(dup_cap, primary, empty_extras.view_of(), .Some(HotkeyBinding { cmd: .Any, shift: .Any, key_code: .Some(22u16), mode: .Tap }), .None, false)
+    assert dup_sc.area == MenuKeyEq { key: "4", mods: "sc" }
+    assert dup_sc.window == MenuKeyEq {}
+    assert dup_sc.screen == MenuKeyEq {}
+    assert dup_sc.ocr == MenuKeyEq {}
+
+    let tb_clash = CaptureSettings {
+        enabled: true,
+        toolbar_hotkey: .Some(HotkeyBinding { cmd: .Any, shift: .Any, key_code: .Some(21u16), mode: .Tap }),
+        history_hotkey: .Some(HotkeyBinding { cmd: .Any, shift: .Any, key_code: .Some(23u16), mode: .Tap }),
+        area_hotkey: .Some(HotkeyBinding { cmd: .Any, shift: .Any, key_code: .Some(21u16), mode: .Tap }),
+        window_hotkey: .Some(HotkeyBinding { cmd: .Any, shift: .Any, key_code: .Some(23u16), mode: .Tap }),
+    }
+    let tb_sc = resolve_capture_menu_shortcuts(tb_clash, primary, empty_extras.view_of(), .None, .None, false)
+    assert tb_sc.toolbar == MenuKeyEq { key: "4", mods: "sc" }
+    assert tb_sc.history == MenuKeyEq { key: "5", mods: "sc" }
+    assert tb_sc.area == MenuKeyEq {}
+    assert tb_sc.window == MenuKeyEq {}
 }

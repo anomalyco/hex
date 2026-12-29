@@ -374,7 +374,7 @@ static NSMenuItem *make_item(HexStatusCtrl *ctrl, NSString *title, NSInteger tag
     mi.tag = tag;
     if (enabled && tag > 0) mi.target = ctrl;
     mi.enabled = enabled;
-    if (keyEq && keyEq.length > 0 && mods != 0) mi.keyEquivalentModifierMask = mods;
+    if (keyEq && keyEq.length > 0) mi.keyEquivalentModifierMask = mods;
     mi.state = checked ? NSControlStateValueOn : NSControlStateValueOff;
     return mi;
 }
@@ -584,10 +584,25 @@ static uint32_t parse_u32_tag(NSString *s) {
     return (v > 0 && v <= UINT32_MAX) ? (uint32_t)v : 0u;
 }
 
+static NSString *status_menu_key_eq(NSString *raw) {
+    if (!raw || raw.length == 0) return @"";
+    if ([raw isEqualToString:@"Space"]) return @" ";
+    if (raw.length >= 2 && raw.length <= 3 && [raw characterAtIndex:0] == 'F') {
+        const char *cs = raw.UTF8String;
+        char *end = NULL;
+        long n = cs ? strtol(cs + 1, &end, 10) : 0;
+        if (end && *end == '\0' && n >= 1 && n <= 20) {
+            unichar ch = (unichar)(NSF1FunctionKey + (n - 1));
+            return [NSString stringWithCharacters:&ch length:1];
+        }
+    }
+    return raw;
+}
+
 // Declarative TSV menu protocol from pure Blood:
 //   S                                                                -> separator
 //   H\ttitle                                                         -> disabled status header
-//   I\ttag\tchecked\tenabled\tkey\tmods\ttitle[\tsym[\ttint]]        -> action item (mods: c/o/s, tint: ""|"red")
+//   I\ttag\tchecked\tenabled\tkey\tmods\ttitle[\tsym[\ttint]]        -> action item (mods: ^/o/s/c, tint: ""|"red")
 //   B\ttitle[\tsym[\ttint]]                                          -> begin submenu
 //   E                                                                -> end submenu
 //   R\tcopy_tag\tpin_tag\trow_tag\tis_rec(0|1)\tpath\ttitle\tmeta    -> recent capture custom row (272x40pt)
@@ -623,10 +638,11 @@ uint64_t hex_mac_status_set_menu(uint64_t handle, const uint8_t *spec, uint64_t 
             } else if ([kind isEqualToString:@"I"] && cols.count >= 7) {
                 NSInteger tag = (NSInteger)strtoll(cols[1].UTF8String, NULL, 10);
                 NSEventModifierFlags mods = 0;
+                if ([cols[5] containsString:@"^"]) mods |= NSEventModifierFlagControl;
                 if ([cols[5] containsString:@"c"]) mods |= NSEventModifierFlagCommand;
                 if ([cols[5] containsString:@"o"]) mods |= NSEventModifierFlagOption;
                 if ([cols[5] containsString:@"s"]) mods |= NSEventModifierFlagShift;
-                NSMenuItem *mi = make_item(ctrl, cols[6], tag, cols[4], mods, [cols[3] isEqualToString:@"1"], [cols[2] isEqualToString:@"1"]);
+                NSMenuItem *mi = make_item(ctrl, cols[6], tag, status_menu_key_eq(cols[4]), mods, [cols[3] isEqualToString:@"1"], [cols[2] isEqualToString:@"1"]);
                 if (cols.count >= 8) apply_menu_symbol(mi, cols[7], cols.count >= 9 ? cols[8] : nil);
                 [cur addItem:mi];
             } else if ([kind isEqualToString:@"R"] && cols.count >= 8) {

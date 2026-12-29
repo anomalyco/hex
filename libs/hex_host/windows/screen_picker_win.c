@@ -322,7 +322,7 @@ static bool sp_open_ui(uint64_t seq, uint64_t mode, bool mic, bool sys, bool fre
 static LRESULT CALLBACK sp_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == SP_WM_OPEN) {
         SpOpenMsg *om = (SpOpenMsg *)lp;
-        if (om) { if (!sp_open_ui(om->seq, om->mode, om->mic != 0, om->sys != 0, om->freeze != 0)) sp_post_result(om->seq, 2, 0, 0, NULL, 0); free(om); }
+        if (om) { if (!sp_open_ui(om->seq, om->mode, om->mic != 0, om->sys != 0, (om->freeze & 1u) != 0)) sp_post_result(om->seq, 2, 0, 0, NULL, 0); free(om); }
         return 0;
     }
     if (msg == SP_WM_CLOSE) { if (g_sp_active && g_sp.open_seq <= (uint64_t)wp) sp_teardown(); return 0; }
@@ -597,7 +597,7 @@ uint64_t hex_mac_picker_open(uint64_t initial_mode, uint64_t rec_mic, uint64_t r
         if (!PostMessageW(host, SP_WM_OPEN, 0, (LPARAM)om)) { free(om); return 0u; }
         return 1u;
     }
-    return sp_open_ui(seq, cm, rec_mic != 0u, rec_sys != 0u, freeze_screen != 0u) ? 1u : 0u;
+    return sp_open_ui(seq, cm, rec_mic != 0u, rec_sys != 0u, (freeze_screen & 1u) != 0u) ? 1u : 0u;
 }
 
 uint64_t hex_mac_picker_close(void) {

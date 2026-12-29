@@ -102,7 +102,7 @@ priv fn companion_apply_nav(mut st: HistoryUiState, snap: SettingsSnap, code: i3
             .None
         }
         WindowTab.Captures => {
-            if st.captures.settings_open {
+            if st.captures.settings_open || capture_intro_shown(st.captures) {
                 companion_scroll_page(mut st, snap, nav)
                 return .None
             }
