@@ -149,6 +149,12 @@ static void test_controls(void) {
     CGRect solid = inked(YES, ^(CGContextRef c) { hg_draw_control(c, r, 16.0, HG_SOLID, (HgTouch){ 0 }, YES); });
     CGRect on = inked(YES, ^(CGContextRef c) { hg_draw_control(c, r, 16.0, HG_QUIET, (HgTouch){ 0.0, 0.0, 1.0 }, YES); });
     assert(CGRectIsNull(rest) && CGRectEqualToRect(solid, r) && CGRectEqualToRect(on, r));
+    CGRect chip = inked(YES, ^(CGContextRef c) { hg_draw_chip(c, r, 16.0, (HgTouch){ 1.0, 1.0, 0.0 }); });
+    CGRect latched = inked(YES, ^(CGContextRef c) { hg_draw_chip(c, r, 16.0, (HgTouch){ 0.0, 0.0, 1.0 }); });
+    CGRect primary = inked(YES, ^(CGContextRef c) { hg_draw_primary_fill(c, r, 16.0, 0.0, 0.0); });
+    CGRect stop = inked(YES, ^(CGContextRef c) { hg_draw_stop_fill(c, r, 16.0, 0.2, 0.0); });
+    assert(CGRectEqualToRect(chip, r) && CGRectEqualToRect(latched, r));
+    assert(CGRectEqualToRect(primary, r) && CGRectEqualToRect(stop, r));
     assert(hg_inner_r(22.0, 6.0) == 16.0 && hg_inner_r(4.0, 6.0) == 0.0);
     // A pill's ends are half circles, and corners with room to spare are continuous.
     CGPathRef pill = hg_squircle(CGRectMake(0, 0, 100, 40), 20.0), box = hg_squircle(CGRectMake(0, 0, 200, 200), 20.0);

@@ -284,6 +284,8 @@ priv fn step_meeting_calendar_and_capsule(
     let subtitle = ""
     let url = ""
     let level: f32 = 0.0f32
+    let mic_lv: f32 = 0.0f32
+    let sys_lv: f32 = 0.0f32
     let rec_mute = MeetingMute { paused: app.meetings.paused, mic_muted: app.meetings.mic_muted }
     if app.meetings.menu_state is .Recording {
         let sys_rms = if rec_mute.paused || app.meetings.system_pcm.len() == 0 { 0.0f32 } else { hex_dsp.measure_chunk(app.meetings.system_pcm.view_of()).rms }
@@ -291,6 +293,9 @@ priv fn step_meeting_calendar_and_capsule(
     }
     if app.meetings.menu_state is .Recording { id: rt_id, title: rt_title, started_at_ms, .. } {
         elapsed_sec = if now_ms >= started_at_ms { (now_ms - started_at_ms) / 1000 } else { 0 }
+        let (ml, sl) = meeting_capsule_split_levels(rec_mute, app.settings.mic_level, app.meetings.sys_level)
+        mic_lv = ml
+        sys_lv = sl
         if app.meetings.call_ended_deadline_ns > now_ns || app.meetings.call_ended_active {
             kind = 3
             countdown_sec = meeting_countdown_sec(app.meetings.call_ended_deadline_ns, now_ns)
@@ -304,6 +309,8 @@ priv fn step_meeting_calendar_and_capsule(
             cflags = meeting_capsule_flags(rec_mute) | cmd | cpr | 16u64
             level = meeting_capsule_level(rec_mute, app.settings.mic_level, app.meetings.sys_level)
         }
+    } else if (app.meetings.menu_state is .Transcribing) && !use_blood && std.os.macos() {
+        kind = MCAP_KIND_SAVING
     } else if app.meetings.active_offer.clone() is .Some(c) {
         kind = 2
         let (of, ot, os, ou) = meeting_offer_capsule_payload(app.meetings, c)
@@ -325,7 +332,8 @@ priv fn step_meeting_calendar_and_capsule(
         title = app.meetings.saved_toast_title.clone()
     }
     let shown_sec = if kind == 3 { countdown_sec } else { elapsed_sec }
-    let meter_due = kind == 1 && now_ns >= app.meetings.capsule_last_meter_ns + 33_000_000
+    let meter_tick = now_ns >= app.meetings.capsule_last_meter_ns + 33_000_000
+    let meter_due = kind == 1 && meter_tick
     let changed = kind != app.meetings.capsule_kind_shown || cflags != app.meetings.capsule_flags_shown || shown_sec != app.meetings.capsule_last_sec || title != app.meetings.capsule_last_title || subtitle != app.meetings.capsule_last_subtitle || url != app.meetings.capsule_last_url
     if changed || meter_due {
         let pushed = if use_blood {
@@ -334,13 +342,28 @@ priv fn step_meeting_calendar_and_capsule(
             host_meeting_capsule_update(kind, app.meetings.capsule_corner.code(), cflags, elapsed_sec, countdown_sec, level, title, subtitle, url)
         }
         if pushed {
+            if !use_blood && (kind == 1 || kind == 3) {
+                host_meeting_capsule_levels(mic_lv, sys_lv)
+            }
             app.meetings.capsule_kind_shown = kind
             app.meetings.capsule_flags_shown = cflags
             app.meetings.capsule_last_sec = shown_sec
             app.meetings.capsule_last_title = title
             app.meetings.capsule_last_subtitle = subtitle
             app.meetings.capsule_last_url = url
-            if kind == 1 { app.meetings.capsule_last_meter_ns = now_ns }
+            if kind == 1 || kind == 3 { app.meetings.capsule_last_meter_ns = now_ns }
         }
+    } else if !use_blood && kind == 3 && meter_tick && std.os.macos() {
+        host_meeting_capsule_levels(mic_lv, sys_lv)
+        app.meetings.capsule_last_meter_ns = now_ns
     }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn meeting_capsule_split_levels(mute: MeetingMute, mic_level: f32, sys_level: f32) -> (f32, f32) {
+    if mute.paused {
+        return (0.0f32, 0.0f32)
+    }
+    let mic = if mute.mic_muted { 0.0f32 } else { mic_level }
+    (mic, sys_level)
 }

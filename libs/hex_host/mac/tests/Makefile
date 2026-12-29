@@ -12,7 +12,7 @@ glass := $(mac)/hex_glass_kit.h $(mac)/hex_glass_panes.h $(mac)/hex_glass_tokens
 archives := $(addprefix $(vendor)/lib/lib,transcribe.a ggml.a ggml-cpu.a ggml-metal.a ggml-base.a)
 
 .PHONY: test
-test: $(cache)/host_mac_tests $(cache)/parity_host_tests $(cache)/ax_url_tests $(cache)/glass_kit_tests $(cache)/annot_overlay_tests $(cache)/slack_speakers_tests $(cache)/paste_picker_tests $(cache)/download_host_tests $(cache)/updater_host_tests $(cache)/perf_host_tests $(cache)/jsc_host_tests $(cache)/playback_media_tests
+test: $(cache)/host_mac_tests $(cache)/parity_host_tests $(cache)/ax_url_tests $(cache)/glass_kit_tests $(cache)/annot_overlay_tests $(cache)/meeting_capsule_tests $(cache)/slack_speakers_tests $(cache)/paste_picker_tests $(cache)/download_host_tests $(cache)/updater_host_tests $(cache)/perf_host_tests $(cache)/jsc_host_tests $(cache)/playback_media_tests
 	@test -f $(dsp_dylib) || ./scripts/build.sh --cdylib --fast
 	BLOOD_HEX_DSP_DYLIB=$(dsp_dylib) BLOOD_HEX_DECODER=blood-i8 $(cache)/host_mac_tests
 	BLOOD_HEX_DSP_DYLIB=$(dsp_dylib) BLOOD_HEX_DECODER=blood-i8 BLOOD_HEX_NO_SME2=1 $(cache)/host_mac_tests
@@ -20,6 +20,7 @@ test: $(cache)/host_mac_tests $(cache)/parity_host_tests $(cache)/ax_url_tests $
 	$(cache)/ax_url_tests
 	$(cache)/glass_kit_tests
 	$(cache)/annot_overlay_tests
+	$(cache)/meeting_capsule_tests
 	$(cache)/slack_speakers_tests
 	$(cache)/paste_picker_tests
 	$(cache)/download_host_tests
@@ -39,6 +40,9 @@ $(cache)/glass_kit_tests: $(mac)/tests/glass_kit_tests.m $(mac)/hud_glass_mac.m 
 
 $(cache)/annot_overlay_tests: $(mac)/tests/annot_overlay_tests.m $(mac)/tests/annot_capsule_tests.h $(mac)/tests/annot_motion_tests.h $(mac)/tests/annot_rim_tests.h shaders/hex_hud.metal $(mac)/hex_glass_rim_mac.m $(mac)/hex_glass_rim.h $(mac)/hex_glass_rim_motion.h $(mac)/annot_overlay_mac.m $(mac)/annot_overlay_canvas.h $(mac)/annot_overlay_capsule.h $(mac)/annot_capsule_view.h $(mac)/annot_capsule_paint.h $(mac)/annot_always_popover.h $(mac)/annot_capsule_shell.h $(mac)/annot_capsule_draw.h $(mac)/annot_capsule_blur.h $(mac)/annot_capsule_anim.h $(mac)/annot_send_picker.h $(mac)/annot_style.h $(glass) $(mac)/hex_host.h | $(cache)
 	clang $(flags) -mmacosx-version-min=15.0 $(mac)/tests/annot_overlay_tests.m $(mac)/hex_glass_rim_mac.m -framework AppKit -framework CoreGraphics -framework CoreText -framework Foundation -framework ImageIO -framework Metal -framework QuartzCore -o $@
+
+$(cache)/meeting_capsule_tests: $(mac)/tests/meeting_capsule_tests.m $(mac)/meeting_capsule_mac.m $(mac)/meeting_capsule_views.h $(mac)/meeting_capsule_paint.h $(mac)/meeting_capsule_motion.h $(mac)/meeting_capsule_anim.h $(mac)/annot_capsule_anim.h $(mac)/hex_glass_rim_mac.m $(mac)/hex_glass_rim.h $(mac)/hex_glass_rim_motion.h shaders/hex_hud.metal $(glass) $(mac)/hex_host.h | $(cache)
+	clang $(flags) -mmacosx-version-min=15.0 $(mac)/tests/meeting_capsule_tests.m $(mac)/hex_glass_rim_mac.m -framework AppKit -framework CoreGraphics -framework CoreText -framework Foundation -framework Metal -framework QuartzCore -o $@
 
 $(cache)/ax_url_tests: $(mac)/tests/ax_url_tests.m $(mac)/ax_mac.m $(mac)/hex_host.h | $(cache)
 	clang $(flags) $(mac)/tests/ax_url_tests.m -framework ApplicationServices -framework Carbon -framework Foundation -o $@

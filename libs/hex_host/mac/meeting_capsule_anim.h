@@ -307,7 +307,7 @@ static inline bool cap_throw_step_glide(CapThrow *th, float dt) {
     return true;
 }
 
-#ifdef __OBJC__
+#if defined(__OBJC__) && defined(HEX_MEETING_CAPSULE_WAVE_H)
 static inline CGFloat cap_clamp_rrect_rad(CGRect r, CGFloat rad) {
     CGFloat maxR = fmin(CGRectGetWidth(r), CGRectGetHeight(r)) * 0.5 - 0.01;
     return maxR > 0.0 ? fmax(0.0, fmin(rad, maxR)) : 0.0;

@@ -240,6 +240,7 @@ uint64_t hex_mac_calendar_change_count(void);
 uint64_t hex_mac_calendar_events(int64_t from_ms, int64_t to_ms, uint8_t *out, uint64_t out_cap);
 uint64_t hex_mac_open_url(const uint8_t *url, uint64_t len);
 uint64_t hex_mac_meeting_capsule_update(uint64_t kind, uint64_t corner, uint64_t flags, uint64_t elapsed_sec, uint64_t countdown_sec, float level, const uint8_t *title, uint64_t title_len, const uint8_t *subtitle, uint64_t subtitle_len, const uint8_t *url, uint64_t url_len);
+uint64_t hex_mac_meeting_capsule_levels(float mic, float sys);
 uint64_t hex_mac_meeting_capsule_poll(void);
 uint64_t hex_mac_meeting_capsule_close(void);
 

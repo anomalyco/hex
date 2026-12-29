@@ -420,6 +420,10 @@ priv fn host_meeting_capsule_update(
     hex_host.StatusHost.meeting_capsule_update(kind, corner, flags, elapsed_sec, countdown_sec, level, tb.view_of(), sb.view_of(), ub.view_of()) != 0
 }
 
+priv fn host_meeting_capsule_levels(mic: f32, sys: f32) needs { hex_host.StatusHost } {
+    let _ = hex_host.StatusHost.meeting_capsule_levels(mic, sys)
+}
+
 priv fn host_meeting_capsule_poll() -> u64 needs { hex_host.StatusHost } {
     hex_host.StatusHost.meeting_capsule_poll()
 }

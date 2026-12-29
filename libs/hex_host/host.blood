@@ -191,6 +191,7 @@ pub extern service StatusHost {
         style_val: u64, tint_alpha: f32, border_w: f32, border_a: f32, inset_pt: f32, inset_a: f32, border_rgb: u64,
     ) -> u64 = "hex_mac_hud_set_glass_slot"
     fn meeting_capsule_update(kind: u64, corner: u64, flags: u64, elapsed_sec: u64, countdown_sec: u64, level: f32, title: [u8], subtitle: [u8], url: [u8]) -> u64 = "hex_mac_meeting_capsule_update"
+    fn meeting_capsule_levels(mic: f32, sys: f32) -> u64 = "hex_mac_meeting_capsule_levels"
     fn meeting_capsule_poll() -> u64 = "hex_mac_meeting_capsule_poll"
     fn meeting_capsule_close() -> u64 = "hex_mac_meeting_capsule_close"
     fn picker_open(initial_mode: u64, rec_mic: u64, rec_sys: u64, freeze_screen: u64) -> u64 = "hex_mac_picker_open"

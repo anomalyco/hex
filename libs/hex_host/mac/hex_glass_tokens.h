@@ -20,6 +20,12 @@ static const CGFloat HG_HOVER = 0.10, HG_PRESS = 0.16, HG_ON = 0.18;
 // ---- Colour ----
 static const uint32_t HG_SMOKE = 0x0A0A10, HG_PAPER = 0xF7F7FA;
 static const uint32_t HG_RED = 0xFF453A, HG_GREEN = 0x30D158, HG_AMBER = 0xFFD60A, HG_BLUE = 0x0A84FF;
+// Shared v2 dark-glass button and chip tokens (Annotate island, Meeting bar, and popovers).
+static const uint32_t HG_PRIMARY = 0xF8F7F5, HG_FROST = 0xF4F2EF, HG_DARK_INK = 0x101014;
+static const uint32_t HG_STOP_TOP = 0xB8332E, HG_STOP_BOT = 0x8C1C1C;
+static const uint32_t HG_STOP_TOP_HOT = 0xDA443D, HG_STOP_BOT_HOT = 0xAE2826, HG_STOP_EDGE = 0xFFB4AA;
+static const CGFloat HG_CHIP_REST = 0.085, HG_CHIP_HOVER = 0.06, HG_CHIP_PRESS = 0.03, HG_CHIP_EDGE = 0.07;
+static const CGFloat HG_FROST_ON = 0.92, HG_PRIMARY_REST = 0.95, HG_STOP_EDGE_A = 0.34;
 // Smoke in the glass. A pill is clear glass with just enough for white text, as in the dictation HUD. A sheet
 // of small text takes frosted glass and a little more. Before macOS 26 a blur has to carry it all.
 static const CGFloat HG_TINT_PILL = 0.50, HG_TINT_SHEET = 0.40, HG_TINT_BLUR = 0.46;

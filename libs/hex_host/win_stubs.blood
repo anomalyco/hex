@@ -1,5 +1,6 @@
 /// Honest capability-gated Windows stubs for macOS-only CoreML cleanup v3 (12),
-/// Slack AX speakers (3), EventKit calendar (4), and Linux-only Wayland output probe (1) (20 exports).
+/// Slack AX speakers (3), EventKit calendar (4), dual-channel meeting capsule levels (1),
+/// and Linux-only Wayland output probe (1) (21 exports).
 ///
 /// All 41 floating-overlay, annotation-renderer, and editor symbols are wired to native
 /// C11 implementations under `libs/hex_host/windows/`. Every remaining entry matches
@@ -96,6 +97,10 @@ pub fn win_calendar_change_count() -> u64 { 0 }
 @target(os: "windows")
 @export("hex_mac_calendar_events")
 pub fn win_calendar_events(_from_ms: i64, _to_ms: i64, mut _out: [u8]) -> u64 { 0 }
+
+@target(os: "windows")
+@export("hex_mac_meeting_capsule_levels")
+pub fn win_meeting_capsule_levels(_mic: f32, _sys: f32) -> u64 { 0 }
 
 @target(os: "windows")
 @export("hex_mac_wayland_focused_output")

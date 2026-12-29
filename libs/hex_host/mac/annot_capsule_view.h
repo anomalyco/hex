@@ -510,7 +510,7 @@ static BOOL ac_from_left(NSInteger el) { return el == AC_HIT_THUMB || (el >= AC_
         .level = live ? hg_unit(meter.voice.level) : 0.0,
         .sanguine = mode == AC_REC || [self working] || (stage.leaving && !stage.reduced),
         .orbit = [self working] && !stage.leaving,
-        .breathe = live,
+        .breathe = live ? 1.0f : 0.0f,
         .still = stage.reduced,
     };
 }

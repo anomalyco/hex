@@ -166,6 +166,10 @@ pub fn linux_meeting_capsule_update(
 ) -> u64 { 0 }
 
 @target(os: "linux")
+@export("hex_mac_meeting_capsule_levels")
+pub fn linux_meeting_capsule_levels(_mic: f32, _sys: f32) -> u64 { 0 }
+
+@target(os: "linux")
 @export("hex_mac_meeting_capsule_poll")
 pub fn linux_meeting_capsule_poll() -> u64 { 0 }
 

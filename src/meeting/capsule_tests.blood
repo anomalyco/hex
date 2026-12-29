@@ -447,3 +447,17 @@ test "meeting capsule: corner placement, Wayland options, gate, demo & in-memory
         assert rt.capsule is .None
     }
 }
+
+test "meeting capsule split levels and saving kind fallback" {
+    let (m0, s0) = meeting_capsule_split_levels(MeetingMute { paused: false, mic_muted: false }, 0.4f32, 0.25f32)
+    assert m0 == 0.4f32 && s0 == 0.25f32
+    let (m1, s1) = meeting_capsule_split_levels(MeetingMute { paused: false, mic_muted: true }, 0.4f32, 0.25f32)
+    assert m1 == 0.0f32 && s1 == 0.25f32
+    let (m2, s2) = meeting_capsule_split_levels(MeetingMute { paused: true, mic_muted: false }, 0.4f32, 0.25f32)
+    assert m2 == 0.0f32 && s2 == 0.0f32
+
+    // Pure-Blood capsule cleanly treats macOS-only MCAP_KIND_SAVING as hidden (no blank pill).
+    let st = MeetingCapsuleState {}
+    st.apply_update(MCAP_KIND_SAVING, .TopRight, 0, 0, 0, 0.0, "", "", "", true, 1_000_000_000)
+    assert st.kind == MCAP_KIND_HIDDEN
+}

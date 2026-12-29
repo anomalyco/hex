@@ -128,6 +128,11 @@ static inline CGGradientRef hg_gradient(NSArray<NSColor *> *colors) {
     CGColorSpaceRelease(cs);
     return g;
 }
+static inline void hg_vfade(CGContextRef ctx, NSColor *top, NSColor *bottom, CGFloat y0, CGFloat y1) {
+    CGGradientRef g = hg_gradient(@[ top, bottom ]);
+    CGContextDrawLinearGradient(ctx, g, CGPointMake(0.0, y0), CGPointMake(0.0, y1), 0);
+    CGGradientRelease(g);
+}
 static inline void hg_glow(CGContextRef ctx, CGFloat cx, CGFloat cy, CGFloat rad, uint32_t hex, CGFloat a) {
     CGGradientRef g = hg_gradient(@[ hg_rgba(hex, a), hg_rgba(hex, a * 0.52), hg_rgba(hex, a * 0.19), hg_rgba(hex, a * 0.045), hg_rgba(hex, 0.0) ]);
     CGContextDrawRadialGradient(ctx, g, CGPointMake(cx, cy), 0.0, CGPointMake(cx, cy), rad, 0);
@@ -188,6 +193,26 @@ static inline void hg_text(CGContextRef ctx, NSString *s, int f, CGFloat x, CGFl
     }
     if (align >= 0) x += hg_snap((maxW - w) * (align > 0 ? 1.0 : 0.5), hg_dpp(ctx));
     hg_draw_line(ctx, line, f, x, midY, c);
+}
+// A line with nowhere to end: it fades out over its last letters instead of stopping at three dots.
+static inline void hg_text_tail(CGContextRef ctx, NSString *s, int f, CGFloat x, CGFloat midY, CGFloat maxW, NSColor *c) {
+    if (s.length == 0 || maxW < 4.0) return;
+    id line = hg_line(s, f);
+    if (hg_line_w(line) <= maxW + 0.5) {
+        hg_draw_line(ctx, line, f, x, midY, c);
+        return;
+    }
+    CGRect box = CGRectMake(x - 1.0, midY - 11.0, maxW + 1.0, 22.0);
+    CGContextSaveGState(ctx);
+    CGContextClipToRect(ctx, box);
+    CGContextBeginTransparencyLayerWithRect(ctx, box, NULL);
+    hg_draw_line(ctx, line, f, x, midY, c);
+    CGContextSetBlendMode(ctx, kCGBlendModeDestinationIn);
+    CGGradientRef g = hg_gradient(@[ hg_black(1.0), hg_black(0.0) ]);
+    CGContextDrawLinearGradient(ctx, g, CGPointMake(x + fmax(0.0, maxW - 30.0), 0.0), CGPointMake(x + maxW, 0.0), kCGGradientDrawsBeforeStartLocation);
+    CGGradientRelease(g);
+    CGContextEndTransparencyLayer(ctx);
+    CGContextRestoreGState(ctx);
 }
 
 // ---- Symbols: SF Symbols as masks at the screen's own scale, tinted as they are drawn ----
@@ -283,9 +308,33 @@ static inline void hg_draw_control(CGContextRef ctx, CGRect r, CGFloat rad, int 
 // What to write on a control of `kind`. `quiet` is for one that should wait its turn, such as a close button.
 static inline NSColor *hg_control_ink(int kind, HgTouch t, BOOL quiet, BOOL dark) {
     if (kind == HG_STOP) return hg_white(1.0);
-    if (kind == HG_SOLID) return dark ? hg_rgba(0x101014, 0.95) : hg_white(1.0);
+    if (kind == HG_SOLID) return dark ? hg_rgba(HG_DARK_INK, 0.95) : hg_white(1.0);
     CGFloat up = fmax(hg_unit(t.hover), hg_unit(t.on)), low = quiet ? HG_INK_2 : 0.88;
     return hg_ink(dark, low + (HG_INK + 0.03 - low) * up);
+}
+// Shared v2 dark-glass fills: quiet/latched chip, soft warm primary, and deep crimson Stop.
+static inline void hg_draw_chip(CGContextRef ctx, CGRect r, CGFloat rad, HgTouch t) {
+    CGFloat h = hg_unit(t.hover), p = hg_unit(t.press), on = hg_unit(t.on);
+    hg_fill(ctx, r, rad, hg_white(HG_CHIP_REST + HG_CHIP_HOVER * h + HG_CHIP_PRESS * p));
+    hg_stroke(ctx, r, rad, 0.5, hg_white(HG_CHIP_EDGE));
+    if (on > 0.002) hg_fill(ctx, r, rad, hg_rgba(HG_FROST, (HG_FROST_ON - 0.08 * p) * on));
+}
+static inline void hg_draw_primary_fill(CGContextRef ctx, CGRect r, CGFloat rad, CGFloat hov, CGFloat prs) {
+    CGFloat h = hg_unit(hov), p = hg_unit(prs);
+    hg_fill(ctx, r, rad, hg_rgba(HG_PRIMARY, HG_PRIMARY_REST + 0.05 * h - 0.14 * p));
+}
+static inline void hg_draw_stop_fill(CGContextRef ctx, CGRect r, CGFloat rad, CGFloat hov, CGFloat prs) {
+    CGFloat h = hg_unit(hov), p = hg_unit(prs);
+    BOOL down = hg_y_down(ctx);
+    CGFloat y0 = down ? CGRectGetMinY(r) : CGRectGetMaxY(r);
+    CGFloat y1 = down ? CGRectGetMaxY(r) : CGRectGetMinY(r);
+    CGContextSaveGState(ctx);
+    hg_clip(ctx, r, rad);
+    hg_vfade(ctx, hg_mix(HG_STOP_TOP, 1.0, HG_STOP_TOP_HOT, 1.0, h),
+             hg_mix(HG_STOP_BOT, 1.0, HG_STOP_BOT_HOT, 1.0, h), y0, y1);
+    if (p > 0.0) hg_fill(ctx, r, rad, hg_black(0.22 * p));
+    CGContextRestoreGState(ctx);
+    hg_stroke(ctx, r, rad, 0.5, hg_rgba(HG_STOP_EDGE, HG_STOP_EDGE_A));
 }
 // A round button on a picture, where there is no glass to sit on: smoke with a hairline, white under the pointer.
 static inline void hg_draw_puck(CGContextRef ctx, CGPoint c, CGFloat side, NSString *names, CGFloat pt, NSFontWeight weight, HgTouch t, BOOL danger) {
