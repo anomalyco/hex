@@ -347,7 +347,7 @@ static BOOL picker_space_unmodified(NSEvent *e) { return !e.isARepeat && (e.modi
     }
     CGFloat scale = (self.window && self.window.backingScaleFactor > 0.0) ? self.window.backingScaleFactor : (screen ? screen.backingScaleFactor : 2.0);
     hex_rt_draw_overlay_ex(ctx, m, b, 0.34, frozenLayer != nil, hasCut, cut, stroke, anchor, badge, (m == 0 || m == 3 || m == 4) && hasCut,
-                           dragging, hasCursor, overToolbar, cursorPt, scale, frozenImage, ctrl && ctrl->showLoupe);
+                           dragging, hasCursor, overToolbar, cursorPt, dragStart, scale, frozenImage, ctrl && ctrl->showLoupe);
 }
 - (void)mouseEntered:(NSEvent *)e { (void)e; [ctrl mouseMovedAtAppKitPoint:[NSEvent mouseLocation]]; }
 - (void)mouseExited:(NSEvent *)e { (void)e; if (hasCursor || overToolbar) { hasCursor = NO; overToolbar = NO; [self setNeedsDisplay:YES]; } [ctrl mouseMovedAtAppKitPoint:[NSEvent mouseLocation]]; }

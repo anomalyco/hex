@@ -7,8 +7,14 @@
 
 #include <math.h>
 #include <stddef.h>
+#include <stdint.h>
 
 #define HEX_PICKER_MIN_RECORD_SIDE 36.0
+#define HEX_PICKER_MODE_OCR 4u
+#define HEX_PICKER_OCR_TAG_OFFSET 5.0
+#define HEX_PICKER_OCR_TAG_W 22.0
+#define HEX_PICKER_OCR_TAG_H 16.0
+#define HEX_PICKER_BADGE_MARGIN 8.0
 
 static inline double hex_pg_clamp(double v, double lo, double hi) {
     if (v < lo) return lo;
@@ -82,9 +88,58 @@ static inline int hex_picker_crop_span(
     return 1;
 }
 
+// Compact OCR pointer tag visibility (Hex #4320): stays mounted through idle, press, and drag
+// in Text mode (4) while the pointer is on screen and outside the toolbar.
+static inline int hex_picker_show_ocr_tag(uint64_t mode, int has_cursor, int over_toolbar) {
+    return (mode == HEX_PICKER_MODE_OCR && has_cursor && !over_toolbar) ? 1 : 0;
+}
+
+// Text mode (4) uses its compact OCR pointer tag instead of the floating readout pill
+// (both idle coordinates and the W x H area-drag pill, Hex #4320).
+static inline int hex_picker_show_floating_badge(uint64_t mode) {
+    return (mode != HEX_PICKER_MODE_OCR) ? 1 : 0;
+}
+
+static inline int hex_pg_flip_axis(double p, double reach, double limit, int prefer_before) {
+    if (prefer_before) return (p - reach >= HEX_PICKER_BADGE_MARGIN) ? 1 : 0;
+    return (p + reach > limit - HEX_PICKER_BADGE_MARGIN) ? 1 : 0;
+}
+
+// Top-left display-local coordinates (y grows downward): flips the OCR tag outside backward
+// drags (left/up) and inward when it would cross a display edge (Hex #4320).
+static inline void hex_picker_ocr_tag_flip(
+    double px, double py, int has_drag, double dx, double dy,
+    double sw, double sh, int *flip_x, int *flip_y
+) {
+    int prefer_left = (has_drag && isfinite(dx) && px < dx) ? 1 : 0;
+    int prefer_up = (has_drag && isfinite(dy) && py < dy) ? 1 : 0;
+    int fx = hex_pg_flip_axis(px, HEX_PICKER_OCR_TAG_OFFSET + HEX_PICKER_OCR_TAG_W, sw, prefer_left);
+    int fy = hex_pg_flip_axis(py, HEX_PICKER_OCR_TAG_OFFSET + HEX_PICKER_OCR_TAG_H, sh, prefer_up);
+    if (flip_x) *flip_x = fx;
+    if (flip_y) *flip_y = fy;
+}
+
+// Top-left display-local rect for the compact OCR tag anchored at pixel-snapped (cx, cy),
+// using raw pointer (px, py) and optional drag origin (dx, dy) for flip decisions.
+static inline void hex_picker_ocr_tag_rect_tl(
+    double px, double py, double cx, double cy,
+    int has_drag, double dx, double dy, double sw, double sh,
+    double *ox, double *oy, double *ow, double *oh
+) {
+    int fx = 0, fy = 0;
+    hex_picker_ocr_tag_flip(px, py, has_drag, dx, dy, sw, sh, &fx, &fy);
+    double tx = fx ? (cx - HEX_PICKER_OCR_TAG_OFFSET - HEX_PICKER_OCR_TAG_W)
+                   : (cx + HEX_PICKER_OCR_TAG_OFFSET);
+    double ty = fy ? (cy - HEX_PICKER_OCR_TAG_OFFSET - HEX_PICKER_OCR_TAG_H)
+                   : (cy + HEX_PICKER_OCR_TAG_OFFSET);
+    if (ox) *ox = tx;
+    if (oy) *oy = ty;
+    if (ow) *ow = HEX_PICKER_OCR_TAG_W;
+    if (oh) *oh = HEX_PICKER_OCR_TAG_H;
+}
+
 #ifdef __OBJC__
 #import <CoreGraphics/CoreGraphics.h>
-#include <stdint.h>
 #ifdef __cplusplus
 extern "C" {
 #endif

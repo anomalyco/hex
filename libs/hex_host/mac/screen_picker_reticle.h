@@ -25,11 +25,11 @@ static const CGFloat HEX_RT_HALO_OPACITY = 0.5;
 static const CGFloat HEX_RT_OCR_HALO_OPACITY = 0.75;
 static const CGFloat HEX_RT_RECORD_DOT = 4.5;
 static const CGFloat HEX_RT_RECORD_DOT_OFFSET = 7.0;
-static const CGFloat HEX_RT_OCR_TAG_OFFSET = 5.0;
-static const CGFloat HEX_RT_OCR_TAG_W = 22.0;
-static const CGFloat HEX_RT_OCR_TAG_H = 16.0;
+static const CGFloat HEX_RT_OCR_TAG_OFFSET = HEX_PICKER_OCR_TAG_OFFSET;
+static const CGFloat HEX_RT_OCR_TAG_W = HEX_PICKER_OCR_TAG_W;
+static const CGFloat HEX_RT_OCR_TAG_H = HEX_PICKER_OCR_TAG_H;
 
-static const CGFloat HEX_RT_BADGE_MARGIN = 8.0;
+static const CGFloat HEX_RT_BADGE_MARGIN = HEX_PICKER_BADGE_MARGIN;
 static const CGFloat HEX_RT_BADGE_H = 26.0;
 static const CGFloat HEX_RT_BADGE_PX = 11.0;
 static const CGFloat HEX_RT_BADGE_MAX = 480.0;
@@ -62,15 +62,25 @@ static inline CGFloat hex_rt_hair(CGFloat scale) {
     return (isfinite(scale) && scale > 0.0) ? (1.0 / scale) : 0.5;
 }
 
+static inline CGPoint hex_rt_snap_center(CGPoint ptr_tl, CGFloat scale) {
+    CGFloat hair = hex_rt_hair(scale);
+    // On whole pixels, wherever between two of them the pointer is, or its lines blur as it moves.
+    CGFloat nudge = 0.5 * MAX(0.0, 2.0 * hair - 1.0);
+    return CGPointMake(floor(ptr_tl.x / hair + 0.001) * hair + nudge,
+                       floor(ptr_tl.y / hair + 0.001) * hair + nudge);
+}
+
 static inline void hex_rt_flip_for_edge(uint64_t mode, CGPoint ptr_tl, CGSize screen, BOOL *flip_x, BOOL *flip_y) {
     BOOL fx = NO, fy = NO;
     if (mode == 3) {
         CGFloat reach = HEX_RT_RECORD_DOT_OFFSET + HEX_RT_RECORD_DOT * 0.5 + 1.0;
         fx = (ptr_tl.x + reach > screen.width);
         fy = (ptr_tl.y + reach > screen.height);
-    } else if (mode == 4) {
-        fx = (ptr_tl.x + HEX_RT_OCR_TAG_OFFSET + HEX_RT_OCR_TAG_W > screen.width - HEX_RT_BADGE_MARGIN);
-        fy = (ptr_tl.y + HEX_RT_OCR_TAG_OFFSET + HEX_RT_OCR_TAG_H > screen.height - HEX_RT_BADGE_MARGIN);
+    } else if (mode == HEX_PICKER_MODE_OCR) {
+        int ix = 0, iy = 0;
+        hex_picker_ocr_tag_flip(ptr_tl.x, ptr_tl.y, 0, 0.0, 0.0, screen.width, screen.height, &ix, &iy);
+        fx = (ix != 0);
+        fy = (iy != 0);
     }
     if (flip_x) *flip_x = fx;
     if (flip_y) *flip_y = fy;
@@ -79,9 +89,8 @@ static inline void hex_rt_flip_for_edge(uint64_t mode, CGPoint ptr_tl, CGSize sc
 static inline void hex_rt_draw_reticle(CGContextRef ctx, uint64_t mode, CGPoint ptr_tl,
                                        CGSize screen, CGFloat scale) {
     CGFloat hair = hex_rt_hair(scale);
-    // On whole pixels, wherever between two of them the pointer is, or its lines blur as it moves.
-    CGFloat cx = floor(ptr_tl.x / hair + 0.001) * hair + 0.5 * MAX(0.0, 2.0 * hair - 1.0);
-    CGFloat cy = floor(ptr_tl.y / hair + 0.001) * hair + 0.5 * MAX(0.0, 2.0 * hair - 1.0);
+    CGPoint c = hex_rt_snap_center(ptr_tl, scale);
+    CGFloat cx = c.x, cy = c.y;
     CGFloat sh = screen.height;
     CGFloat arm = (mode == 0) ? HEX_RT_SHOT_ARM : HEX_RT_ARM;
     CGFloat halo_alpha = (mode == 4) ? HEX_RT_OCR_HALO_OPACITY : HEX_RT_HALO_OPACITY;
@@ -126,17 +135,29 @@ static inline void hex_rt_draw_reticle(CGContextRef ctx, uint64_t mode, CGPoint 
     CGContextFillRect(ctx, hex_rt_to_ak(CGRectMake(cx - arm, cy - HEX_RT_ARM_W * 0.5, 2.0 * arm, HEX_RT_ARM_W), sh));
     CGContextFillRect(ctx, hex_rt_to_ak(CGRectMake(cx - HEX_RT_ARM_W * 0.5, cy - arm, HEX_RT_ARM_W, 2.0 * arm), sh));
 
-    // Layer 4: what this mode is for. A red light for Record, a small tag for Text.
+    // Layer 4: Recording micro-cue (the OCR tag is drawn separately via hex_rt_draw_ocr_tag
+    // so it stays visible while the crosshair hides during a drag, Hex #4320).
     if (mode == 3) {
         CGContextSetFillColorWithColor(ctx, hg_rgba(HG_RED, 1.0).CGColor);
         CGContextFillEllipseInRect(ctx, hex_rt_to_ak(CGRectMake(dot_x, dot_y, HEX_RT_RECORD_DOT, HEX_RT_RECORD_DOT), sh));
-    } else if (mode == 4) {
-        CGFloat tx = flip_x ? (cx - HEX_RT_OCR_TAG_OFFSET - HEX_RT_OCR_TAG_W) : (cx + HEX_RT_OCR_TAG_OFFSET);
-        CGFloat ty = flip_y ? (cy - HEX_RT_OCR_TAG_OFFSET - HEX_RT_OCR_TAG_H) : (cy + HEX_RT_OCR_TAG_OFFSET);
-        CGRect tag = hex_rt_to_ak(CGRectMake(tx, ty, HEX_RT_OCR_TAG_W, HEX_RT_OCR_TAG_H), sh);
-        hg_draw_plate(ctx, tag, 5.0);
-        hg_draw_symbol(ctx, @"textformat", 9.5, NSFontWeightSemibold, CGRectGetMidX(tag), CGRectGetMidY(tag), hg_white(HG_INK));
     }
+    CGContextRestoreGState(ctx);
+}
+
+// Compact OCR pointer tag (Hex #4320): anchored on the same snapped center as the crosshair so
+// it never jumps on press, flipping outside backward drags and inward at display edges.
+static inline void hex_rt_draw_ocr_tag(CGContextRef ctx, CGPoint ptr_tl, BOOL has_drag,
+                                       CGPoint drag_tl, CGSize screen, CGFloat scale) {
+    CGPoint c = hex_rt_snap_center(ptr_tl, scale);
+    double tx = 0.0, ty = 0.0, tw = 0.0, th = 0.0;
+    hex_picker_ocr_tag_rect_tl(ptr_tl.x, ptr_tl.y, c.x, c.y, has_drag ? 1 : 0,
+                               drag_tl.x, drag_tl.y, screen.width, screen.height,
+                               &tx, &ty, &tw, &th);
+    CGRect tag = hex_rt_to_ak(CGRectMake((CGFloat)tx, (CGFloat)ty, (CGFloat)tw, (CGFloat)th), screen.height);
+    CGContextSaveGState(ctx);
+    hg_draw_plate(ctx, tag, 5.0);
+    hg_draw_symbol(ctx, @"textformat", 9.5, NSFontWeightSemibold,
+                   CGRectGetMidX(tag), CGRectGetMidY(tag), hg_white(HG_INK));
     CGContextRestoreGState(ctx);
 }
 
@@ -336,7 +357,7 @@ static inline CGImageRef hex_rt_loupe_image(uint64_t mode, CGSize screen, CGImag
 static inline void hex_rt_draw_overlay_ex(CGContextRef ctx, uint64_t mode, CGRect bounds, CGFloat veil_alpha,
                                           BOOL over_clear, BOOL has_cut, CGRect cut, CGRect stroke, CGRect anchor_ak,
                                           NSString *badge, BOOL area_drag, BOOL dragging, BOOL has_cursor,
-                                          BOOL over_toolbar, NSPoint cursor_ak, CGFloat scale,
+                                          BOOL over_toolbar, NSPoint cursor_ak, NSPoint drag_start_ak, CGFloat scale,
                                           CGImageRef frozen, BOOL show_loupe) {
     hex_rt_draw_selection_chrome(ctx, bounds, has_cut, cut, stroke, veil_alpha, over_clear,
                                  mode == 1 ? 12.0 : mode == 2 ? 10.0 : 0.0, scale);
@@ -349,14 +370,20 @@ static inline void hex_rt_draw_overlay_ex(CGContextRef ctx, uint64_t mode, CGRec
         if (!is_area_mode) hex_rt_draw_window_pointer(ctx, ptr_tl, screen.height, scale);
         else if (!dragging) hex_rt_draw_reticle(ctx, mode, ptr_tl, screen, scale);
     }
+    if (hex_picker_show_ocr_tag(mode, has_cursor ? 1 : 0, over_toolbar ? 1 : 0)) {
+        CGPoint drag_tl = CGPointMake(drag_start_ak.x - bounds.origin.x,
+                                      screen.height - (drag_start_ak.y - bounds.origin.y));
+        hex_rt_draw_ocr_tag(ctx, ptr_tl, dragging, drag_tl, screen, scale);
+    }
 
-    if (!CGRectIsNull(anchor_ak) && badge.length > 0) {
+    BOOL show_badge = (hex_picker_show_floating_badge(mode) != 0);
+    if (show_badge && !CGRectIsNull(anchor_ak) && badge.length > 0) {
         CGRect rel_ak = CGRectOffset(anchor_ak, -bounds.origin.x, -bounds.origin.y);
         CGRect target_tl = hex_rt_to_tl(rel_ak, screen.height);
         BOOL use_ptr = area_drag && has_cursor;
         hex_rt_draw_badge(ctx, badge, target_tl, screen, use_ptr, ptr_tl, area_drag, scale, use_ptr ? shot : NULL);
-    } else if (is_area_mode && !dragging && has_cursor && !over_toolbar && (mode == 0 || mode == 3)) {
-        // Text (mode 4) has its tag beside the crosshair instead.
+    } else if (show_badge && is_area_mode && !dragging && has_cursor && !over_toolbar) {
+        // Text (mode 4) keeps its compact tag beside the pointer instead (Hex #4320).
         long px_i = lround(hex_pg_clamp(ptr_tl.x, 0.0, screen.width));
         long py_i = lround(hex_pg_clamp(ptr_tl.y, 0.0, screen.height));
         NSString *coord = [NSString stringWithFormat:@"%ld, %ld", px_i, py_i];
@@ -379,7 +406,7 @@ static inline void hex_rt_draw_overlay(CGContextRef ctx, uint64_t mode, CGRect b
                                        BOOL area_drag, BOOL dragging, BOOL has_cursor, BOOL over_toolbar,
                                        NSPoint cursor_ak, CGFloat scale, CGImageRef frozen, BOOL show_loupe) {
     hex_rt_draw_overlay_ex(ctx, mode, bounds, veil_alpha, NO, has_cut, cut, stroke, anchor_ak, badge,
-                           area_drag, dragging, has_cursor, over_toolbar, cursor_ak, scale, frozen, show_loupe);
+                           area_drag, dragging, has_cursor, over_toolbar, cursor_ak, cursor_ak, scale, frozen, show_loupe);
 }
 
 static inline BOOL hex_rt_show_frozen(uint64_t mode) {
@@ -444,9 +471,9 @@ static inline void hex_rt_release_frozen(CGImageRef *img, CALayer * __strong *la
 // pointer, OCR tag, quadrant-flipped coordinate/size readout, optional loupe, and their shadows.
 static inline CGRect hex_rt_cursor_dirty_rect(CGRect bounds, NSPoint cursor_ak, BOOL with_loupe) {
     CGFloat pad = with_loupe ? 40.0 : 28.0;
-    CGFloat rx = HEX_RT_READOUT_GAP + 160.0 + pad;
+    CGFloat rx = MAX(HEX_RT_READOUT_GAP + 160.0, HEX_RT_OCR_TAG_OFFSET + HEX_RT_OCR_TAG_W + 1.0) + pad;
     CGFloat body_h = with_loupe ? (HEX_RT_LOUPE + 8.0 + HEX_RT_READOUT_H) : HEX_RT_READOUT_H;
-    CGFloat ry = HEX_RT_READOUT_GAP + body_h + pad;
+    CGFloat ry = MAX(HEX_RT_READOUT_GAP + body_h, HEX_RT_OCR_TAG_OFFSET + HEX_RT_OCR_TAG_H + 1.0) + pad;
     CGRect r = CGRectMake(cursor_ak.x - rx, cursor_ak.y - ry, rx * 2.0, ry * 2.0);
     return CGRectIntersection(CGRectIntegral(r), bounds);
 }
@@ -550,8 +577,13 @@ static inline void hex_rt_draw_snapshot(NSView *view, uint64_t mode, BOOL draggi
     BOOL hasCut = !CGRectIsNull(cut);
     BOOL areaDrag = (mode == 0 || mode == 3 || mode == 4) && hasCut;
     CGFloat scale = (view.window && view.window.backingScaleFactor > 0.0) ? view.window.backingScaleFactor : 2.0;
-    hex_rt_draw_overlay(ctx, mode, b, hasCut ? 0.34 : 0.0, hasCut, cut, cut, cut, areaDrag ? badge : nil,
-                        areaDrag, dragging, YES, NO, cursor, scale, NULL, NO);
+    NSPoint start = cursor;
+    if (dragging && hasCut) {
+        start = NSMakePoint(cursor.x < CGRectGetMidX(sel) ? CGRectGetMaxX(sel) : CGRectGetMinX(sel),
+                            cursor.y < CGRectGetMidY(sel) ? CGRectGetMaxY(sel) : CGRectGetMinY(sel));
+    }
+    hex_rt_draw_overlay_ex(ctx, mode, b, hasCut ? 0.34 : 0.0, NO, hasCut, cut, cut, cut, areaDrag ? badge : nil,
+                           areaDrag, dragging, YES, NO, cursor, start, scale, NULL, NO);
 }
 #endif
 

@@ -660,7 +660,7 @@ static void test_picker_frozen_layer_and_dirty_rect(void) {
             CGContextScaleCTM(c, 2.0, 2.0);
             hex_rt_draw_overlay_ex(c, m, b, 0.34, oc != 0, hasCut, cut, cut, cut,
                                    hasCut ? @"184 × 121" : nil, (m == 0) && hasCut, hasCut,
-                                   YES, NO, NSMakePoint(275.0, 195.0), 2.0, frozen, NO);
+                                   YES, NO, NSMakePoint(275.0, 195.0), NSMakePoint(91.25, 73.5), 2.0, frozen, NO);
             CGContextRelease(c);
         }
         int maxDiff = 0;
@@ -752,6 +752,7 @@ static void test_hud_glass_slots(void) {
     [hud_glass[0].view removeFromSuperview];
     hud_glass[0] = (HexGlassSlot){ 0 };
 }
+#import "picker_ocr_tests.h"
 int main(void) {
     @autoreleasepool {
         test_voice();
@@ -767,6 +768,7 @@ int main(void) {
         test_picker_bar();
         test_picker_reticle_loupe();
         test_picker_frozen_layer_and_dirty_rect();
+        test_picker_ocr_tag_overlay();
         printf("ok: glass_kit_tests (voice, glass, hud_slots, symbols, flip, controls, panes, setup, live, picker, reticle, frozen_layer)\n");
     }
     return 0;
