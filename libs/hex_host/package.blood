@@ -152,6 +152,7 @@ Package {
                 "mac/blood_parakeet_sme2.c",
                 "mac/audio_mac.m",
                 "mac/hotkey_mac.m",
+                "mac/symbolic_hotkeys_mac.m",
                 "mac/paste_mac.m",
                 "mac/hud_glass_mac.m",
                 "mac/status_mac.m",

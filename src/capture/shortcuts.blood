@@ -1,0 +1,401 @@
+/// Capture shortcut defaults (`⌃⌥⌘1–7` on release macOS, isolated `.None` in dev builds),
+/// `record_hotkey` clash clearing (#4319), direct vs. toolbar capture launch (#4101), and
+/// opt-in macOS `com.apple.symbolichotkeys` `⇧⌘3–5` replacement coordinator (#4102).
+/// Calls `host_*` wrappers only; zero direct `hex_host.*` calls.
+namespace hex
+
+/// macOS ANSI virtual key codes for digits 1–7 (`src/hotkey.blood`).
+priv const KEY_ANSI_1: u16 = 18
+priv const KEY_ANSI_2: u16 = 19
+priv const KEY_ANSI_3: u16 = 20
+priv const KEY_ANSI_4: u16 = 21
+priv const KEY_ANSI_5: u16 = 23
+priv const KEY_ANSI_6: u16 = 22
+priv const KEY_ANSI_7: u16 = 26
+
+@derive(Copy, Eq, Show)
+pub enum CaptureLaunch {
+    /// Opens the interactive picker with the capture toolbar visible.
+    Toolbar
+    /// Direct shortcut: Area/Window/OcrText open without the toolbar; Screen shoots immediately.
+    Direct
+}
+
+@derive(Copy, Eq, Show)
+priv enum SymHotkeysConfirm {
+    None
+    Replace
+    Restore
+}
+
+@budget(max_heap_allocs: 0)
+priv fn cap_ctrl_opt_cmd(key_code: u16) -> HotkeyBinding {
+    HotkeyBinding {
+        cmd: .Any,
+        opt: .Any,
+        ctrl: .Any,
+        key_code: .Some(key_code),
+        mode: .Tap,
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn cap_shift_cmd(key_code: u16) -> HotkeyBinding {
+    HotkeyBinding {
+        cmd: .Any,
+        shift: .Any,
+        key_code: .Some(key_code),
+        mode: .Tap,
+    }
+}
+
+/// Default macOS capture hotkeys (Rust Hex #4101): `⌃⌥⌘1–7`.
+@budget(max_heap_allocs: 0)
+priv fn cap_default_toolbar_hotkey() -> HotkeyBinding { cap_ctrl_opt_cmd(KEY_ANSI_1) }
+
+@budget(max_heap_allocs: 0)
+priv fn cap_default_area_hotkey() -> HotkeyBinding { cap_ctrl_opt_cmd(KEY_ANSI_2) }
+
+@budget(max_heap_allocs: 0)
+priv fn cap_default_text_hotkey() -> HotkeyBinding { cap_ctrl_opt_cmd(KEY_ANSI_3) }
+
+@budget(max_heap_allocs: 0)
+priv fn cap_default_window_hotkey() -> HotkeyBinding { cap_ctrl_opt_cmd(KEY_ANSI_4) }
+
+@budget(max_heap_allocs: 0)
+priv fn cap_default_screen_hotkey() -> HotkeyBinding { cap_ctrl_opt_cmd(KEY_ANSI_5) }
+
+@budget(max_heap_allocs: 0)
+priv fn cap_default_history_hotkey() -> HotkeyBinding { cap_ctrl_opt_cmd(KEY_ANSI_6) }
+
+@budget(max_heap_allocs: 0)
+priv fn cap_default_record_hotkey() -> HotkeyBinding { cap_ctrl_opt_cmd(KEY_ANSI_7) }
+
+/// Apple's standard screenshot chords used by opt-in `symbolicHotKeys` replacement (#4102).
+@budget(max_heap_allocs: 0)
+priv fn cap_macos_screen_hotkey() -> HotkeyBinding { cap_shift_cmd(KEY_ANSI_3) }
+
+@budget(max_heap_allocs: 0)
+priv fn cap_macos_area_hotkey() -> HotkeyBinding { cap_shift_cmd(KEY_ANSI_4) }
+
+@budget(max_heap_allocs: 0)
+priv fn cap_macos_toolbar_hotkey() -> HotkeyBinding { cap_shift_cmd(KEY_ANSI_5) }
+
+/// Whether a fresh profile should seed the `⌃⌥⌘1–7` macOS capture shortcut defaults.
+/// Isolated dev builds (`com.kitlangton.blood-hex.dev`, `*.dev`, bare CLI/test binaries,
+/// or `BLOOD_HEX_CHANNEL=dev`) return `false` so they never hijack installed Hex's hotkeys.
+priv fn capture_uses_macos_default_hotkeys(is_macos: bool, bundle_id: str, channel: str) -> bool {
+    if !is_macos { return false }
+    let ch = std.text.lower(channel.trim())
+    if ch == "dev" { return false }
+    if ch == "release" { return true }
+    let bid = bundle_id.trim()
+    if bid.len() == 0 || bid.ends_with(".dev") { return false }
+    bid == UPDATER_BUNDLE_ID || bid == "com.kitlangton.blood-hex" || bid == "anomaly.blood-hex"
+}
+
+@budget(max_heap_allocs: 0)
+priv fn cap_conflicts_any_capture(cand: HotkeyBinding, s: CaptureSettings) -> bool {
+    (s.toolbar_hotkey is .Some(b) && hotkey_chords_conflict(cand, b))
+        || (s.area_hotkey is .Some(b) && hotkey_chords_conflict(cand, b))
+        || (s.window_hotkey is .Some(b) && hotkey_chords_conflict(cand, b))
+        || (s.screen_hotkey is .Some(b) && hotkey_chords_conflict(cand, b))
+        || (s.text_hotkey is .Some(b) && hotkey_chords_conflict(cand, b))
+        || (s.history_hotkey is .Some(b) && hotkey_chords_conflict(cand, b))
+        || (s.record_hotkey is .Some(b) && hotkey_chords_conflict(cand, b))
+        || (s.annotate_hotkey is .Some(b) && hotkey_chords_conflict(cand, b))
+}
+
+/// Seeds `⌃⌥⌘1–7` only for keys that have NO row in SQLite yet (preserving saved chords
+/// and explicit `"none"` / `"off"` / `""` rows) and do not conflict with an existing binding.
+priv fn cap_apply_missing_macos_defaults(mut db: bsqlite.Database, mut s: CaptureSettings) needs { std.sys.Fs } {
+    if load_text_setting(mut db, "capture_toolbar_hotkey") is .None {
+        let d = cap_default_toolbar_hotkey()
+        if !cap_conflicts_any_capture(d, s) { s.toolbar_hotkey = .Some(d) }
+    }
+    if load_text_setting(mut db, "capture_area_hotkey") is .None {
+        let d = cap_default_area_hotkey()
+        if !cap_conflicts_any_capture(d, s) { s.area_hotkey = .Some(d) }
+    }
+    if load_text_setting(mut db, "capture_text_hotkey") is .None {
+        let d = cap_default_text_hotkey()
+        if !cap_conflicts_any_capture(d, s) { s.text_hotkey = .Some(d) }
+    }
+    if load_text_setting(mut db, "capture_window_hotkey") is .None {
+        let d = cap_default_window_hotkey()
+        if !cap_conflicts_any_capture(d, s) { s.window_hotkey = .Some(d) }
+    }
+    if load_text_setting(mut db, "capture_screen_hotkey") is .None {
+        let d = cap_default_screen_hotkey()
+        if !cap_conflicts_any_capture(d, s) { s.screen_hotkey = .Some(d) }
+    }
+    if load_text_setting(mut db, "capture_history_hotkey") is .None {
+        let d = cap_default_history_hotkey()
+        if !cap_conflicts_any_capture(d, s) { s.history_hotkey = .Some(d) }
+    }
+    if load_text_setting(mut db, "capture_record_hotkey") is .None {
+        let d = cap_default_record_hotkey()
+        if !cap_conflicts_any_capture(d, s) { s.record_hotkey = .Some(d) }
+    }
+}
+
+/// Clears `record_hotkey` when it overlaps Annotate, the capture toolbar, or a direct
+/// screenshot/history shortcut (Rust Hex #4319). `text_hotkey` stays lower priority.
+@budget(max_heap_allocs: 0)
+priv fn capture_clear_record_hotkey_clash(mut s: CaptureSettings) -> bool {
+    let .Some(rec) = s.record_hotkey else { return false }
+    let clashes = (s.annotate_hotkey is .Some(b) && hotkey_chords_conflict(rec, b))
+        || (s.toolbar_hotkey is .Some(b) && hotkey_chords_conflict(rec, b))
+        || (s.area_hotkey is .Some(b) && hotkey_chords_conflict(rec, b))
+        || (s.window_hotkey is .Some(b) && hotkey_chords_conflict(rec, b))
+        || (s.screen_hotkey is .Some(b) && hotkey_chords_conflict(rec, b))
+        || (s.history_hotkey is .Some(b) && hotkey_chords_conflict(rec, b))
+    if clashes {
+        s.record_hotkey = .None
+        return true
+    }
+    false
+}
+
+/// Starts a direct capture from a dedicated hotkey or menu item:
+/// - `Area`, `Window`, `OcrText`: opens the picker without `HexPickerBar` (re-pressing cancels).
+/// - `Screen`: captures the display under the pointer immediately (no picker, no timer delay).
+/// - `Record`: opens the picker with the toolbar (for Mic/Audio/Full Screen) or stops recording.
+priv fn trigger_live_capture_direct(mut app: LiveRuntime, mode: CaptureMode, now_ms: u64) -> bool
+    needs { hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs }
+{
+    let picker = CapturePicker {}
+    trigger_live_capture_direct_with(mut app, mode, now_ms, mut picker)
+}
+
+priv fn trigger_live_capture_direct_with(
+    mut app: LiveRuntime,
+    mode: CaptureMode,
+    now_ms: u64,
+    mut picker: CapturePicker,
+) -> bool needs { hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs } {
+    if mode is .Record {
+        return trigger_live_capture_launch_with(mut app, .Record, .Toolbar, mut picker)
+    }
+    if !(mode is .Screen) {
+        return trigger_live_capture_launch_with(mut app, mode, .Direct, mut picker)
+    }
+    if !app.capture.settings.enabled || !(app.annot.phase is .Idle) { return false }
+    if cap_phase_rec_active(app.capture.phase) { return false }
+    if app.capture.phase is .Picking || app.capture.phase is .Countdown {
+        if app.capture.phase is .Picking {
+            if picker.in_memory { picker.closes += 1 } else { host_picker_close() }
+        }
+        cap_hide_countdown_pill_with(mut app.capture, mut picker)
+        app.capture.pending_shot = .None
+        app.capture.phase = .Idle
+    }
+    if !cap_ensure_capture_ready(mut app, picker) { return false }
+    let (did, dx, dy, dw, dh) = if picker.in_memory {
+        (picker.cursor_display_id, 0.0f64, 0.0f64, 1440.0f64, 900.0f64)
+    } else {
+        host_cursor_display_rect()
+    }
+    let shot = CaptureShotTarget { mode: .Screen, target_id: did, x: dx, y: dy, w: dw, h: dh }
+    app.capture.last_error = ""
+    cap_shoot_still_with(mut app, shot, now_ms, mut picker)
+}
+
+/// Opens or focuses the companion window on the Captures history list (not the Settings sub-pane).
+priv fn open_live_capture_history(mut app: LiveRuntime, mut db: bsqlite.Database)
+    needs { ui.WindowHost, hex_host.StatusHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, std.sys.Fs, std.sys.Stdio }
+{
+    if app.history.captures.settings_open {
+        app.history.captures.settings_open = false
+        cancel_hidden_hotkey_recording(mut app)
+    }
+    open_companion_window(mut app, .Captures, mut db)
+}
+
+// ---- Opt-in macOS screenshot shortcut replacement (⇧⌘3/4/5, #4102) ----
+
+priv const SYM_HOTKEYS_BACKUP_FILE: str = "screenshot-shortcuts-backup.plist"
+
+priv fn sym_hotkeys_backup_path(base_dir: str) -> str {
+    let clean = capture_strip_trailing_slashes(base_dir.trim())
+    if clean.len() == 0 { return "" }
+    "${clean}/${SYM_HOTKEYS_BACKUP_FILE}"
+}
+
+priv fn sym_hotkeys_has_backup(base_dir: str) -> bool needs { std.sys.Fs } {
+    if !host_sym_hotkeys_supported() { return false }
+    let path = sym_hotkeys_backup_path(base_dir)
+    if path.len() == 0 { return false }
+    cap_path_exists(path)
+}
+
+priv fn sym_hotkeys_encode_hex_before(s: CaptureSettings) -> str {
+    let tb = format_paste_last_setting(s.toolbar_hotkey)
+    let ar = format_paste_last_setting(s.area_hotkey)
+    let sc = format_paste_last_setting(s.screen_hotkey)
+    "${tb}\t${ar}\t${sc}"
+}
+
+priv fn sym_hotkeys_parse_field(raw: str) -> Option<Option<HotkeyBinding>> {
+    let t = raw.trim()
+    if t == "none" || t == "off" || t == "disabled" { return .Some(.None) }
+    match parse_optional_hotkey_setting(t) {
+        .Some(b) => .Some(.Some(b))
+        .None => .None
+    }
+}
+
+priv fn sym_hotkeys_decode_hex_before(raw: str) -> Option<(Option<HotkeyBinding>, Option<HotkeyBinding>, Option<HotkeyBinding>)> {
+    let parts: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..raw.len() {
+        if raw.byte(i) == '\t' {
+            parts.push(raw[start..i].clone())
+            start = i + 1
+        }
+    }
+    parts.push(raw[start..raw.len()].clone())
+    if parts.len() != 3 { return .None }
+    let .Some(tb) = sym_hotkeys_parse_field(parts[0]) else { return .None }
+    let .Some(ar) = sym_hotkeys_parse_field(parts[1]) else { return .None }
+    let .Some(sc) = sym_hotkeys_parse_field(parts[2]) else { return .None }
+    .Some((tb, ar, sc))
+}
+
+/// Checks whether a candidate binding conflicts with any Hex shortcut outside the three
+/// replaced screenshot slots (`toolbar`, `area`, `screen`).
+priv fn sym_hotkeys_conflict_outside_targets(
+    cand: HotkeyBinding,
+    primary: HotkeyBinding,
+    extras: [HotkeyBinding],
+    paste_last: Option<HotkeyBinding>,
+    cancel: Option<HotkeyBinding>,
+    cap_cfg: CaptureSettings,
+) -> Option<str> {
+    let stripped = cap_cfg.clone()
+    stripped.toolbar_hotkey = .None
+    stripped.area_hotkey = .None
+    stripped.screen_hotkey = .None
+    extra_hotkey_conflict_in(cand, primary, extras, .None, paste_last, cancel, stripped)
+}
+
+/// Returns the first conflicting shortcut label when assigning `⇧⌘3/4/5` to screen/area/toolbar.
+priv fn sym_hotkeys_preflight_conflict(ls: LiveSettings, cap_cfg: CaptureSettings) -> Option<str> {
+    let extras = ls.extra_hotkeys.bindings()
+    let targets: [HotkeyBinding; 3] = [
+        cap_macos_toolbar_hotkey(),
+        cap_macos_area_hotkey(),
+        cap_macos_screen_hotkey(),
+    ]
+    for i in 0..3u64 {
+        if sym_hotkeys_conflict_outside_targets(
+            targets[i], ls.binding, extras.view_of(), ls.paste_last_binding, ls.cancel_binding, cap_cfg,
+        ) is .Some(who) {
+            return .Some(who)
+        }
+    }
+    .None
+}
+
+/// Computes the settings after restoring `before` for each of `{toolbar, area, screen}`
+/// that still holds its applied `⇧⌘5` / `⇧⌘4` / `⇧⌘3` chord (preserving later user edits).
+priv fn sym_hotkeys_plan_restore(
+    current: CaptureSettings,
+    before_toolbar: Option<HotkeyBinding>,
+    before_area: Option<HotkeyBinding>,
+    before_screen: Option<HotkeyBinding>,
+) -> (CaptureSettings, bool) {
+    let next = current.clone()
+    let changed = false
+    if next.toolbar_hotkey == .Some(cap_macos_toolbar_hotkey()) && next.toolbar_hotkey != before_toolbar {
+        next.toolbar_hotkey = before_toolbar
+        changed = true
+    }
+    if next.area_hotkey == .Some(cap_macos_area_hotkey()) && next.area_hotkey != before_area {
+        next.area_hotkey = before_area
+        changed = true
+    }
+    if next.screen_hotkey == .Some(cap_macos_screen_hotkey()) && next.screen_hotkey != before_screen {
+        next.screen_hotkey = before_screen
+        changed = true
+    }
+    (next, changed)
+}
+
+priv fn sym_hotkeys_apply_replace(mut app: LiveRuntime, mut db: bsqlite.Database) -> bool
+    needs { hex_host.StatusHost, std.sys.Fs }
+{
+    if !host_sym_hotkeys_supported() || !app.capture.settings.enabled { return false }
+    let path = sym_hotkeys_backup_path(app.capture.base_dir)
+    if path.len() == 0 || cap_path_exists(path) { return false }
+    if sym_hotkeys_preflight_conflict(app.settings, app.capture.settings) is .Some(who) {
+        app.history.status_note = "⇧⌘3–5 conflicts with ${who}. Change or clear it first."
+        return false
+    }
+    let prev = app.capture.settings.clone()
+    let meta = sym_hotkeys_encode_hex_before(prev)
+    if !host_sym_hotkeys_replace(path, meta) {
+        app.history.status_note = "Couldn’t change macOS screenshot shortcuts. Check System Settings."
+        return false
+    }
+    app.capture.settings.toolbar_hotkey = .Some(cap_macos_toolbar_hotkey())
+    app.capture.settings.area_hotkey = .Some(cap_macos_area_hotkey())
+    app.capture.settings.screen_hotkey = .Some(cap_macos_screen_hotkey())
+    if !persist_live_capture_settings(mut app, mut db) {
+        app.capture.settings = prev
+        let _ = host_sym_hotkeys_restore(path)
+        app.history.status_note = "Couldn’t save screenshot shortcuts; reverted macOS change."
+        return false
+    }
+    app.history.status_note = "Using ⇧⌘3 (full screen), ⇧⌘4 (area), and ⇧⌘5 (toolbar)"
+    true
+}
+
+priv fn sym_hotkeys_apply_restore(mut app: LiveRuntime, mut db: bsqlite.Database) -> bool
+    needs { hex_host.StatusHost, std.sys.Fs }
+{
+    if !host_sym_hotkeys_supported() { return false }
+    let path = sym_hotkeys_backup_path(app.capture.base_dir)
+    if path.len() == 0 || !cap_path_exists(path) { return false }
+    let .Some(meta) = host_sym_hotkeys_read_backup(path) else {
+        app.history.status_note = "Couldn’t read screenshot shortcut backup."
+        return false
+    }
+    let .Some((bt, ba, bs)) = sym_hotkeys_decode_hex_before(meta) else {
+        app.history.status_note = "Screenshot shortcut backup is invalid."
+        return false
+    }
+    let prev = app.capture.settings.clone()
+    let (next, hex_changed) = sym_hotkeys_plan_restore(prev, bt, ba, bs)
+    if hex_changed {
+        let extras = app.settings.extra_hotkeys.bindings()
+        let cands: [Option<HotkeyBinding>; 3] = [next.toolbar_hotkey, next.area_hotkey, next.screen_hotkey]
+        for i in 0..3u64 {
+            if cands[i] is .Some(cb) {
+                if sym_hotkeys_conflict_outside_targets(
+                    cb, app.settings.binding, extras.view_of(),
+                    app.settings.paste_last_binding, app.settings.cancel_binding, next,
+                ) is .Some(who) {
+                    app.history.status_note = "Restored shortcut conflicts with ${who}."
+                    return false
+                }
+            }
+        }
+        app.capture.settings = next
+        if !persist_live_capture_settings(mut app, mut db) {
+            app.capture.settings = prev
+            app.history.status_note = "Couldn’t save restored screenshot shortcuts."
+            return false
+        }
+    }
+    if !host_sym_hotkeys_restore(path) {
+        if hex_changed {
+            app.capture.settings = prev
+            let _ = persist_live_capture_settings(mut app, mut db)
+        }
+        app.history.status_note = "Couldn’t restore macOS screenshot shortcuts. Backup kept."
+        return false
+    }
+    app.history.status_note = "Restored previous Hex and macOS screenshot shortcuts"
+    true
+}

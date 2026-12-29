@@ -55,6 +55,30 @@ priv fn queue_or_open_capture(mut app: LiveRuntime, path: str)
     open_capture_or_editor(path)
 }
 
+priv const PIN_ACTION_EDIT: u64 = 1
+
+/// Applies a single polled pinned-screenshot action (returns true when handled).
+priv fn cap_handle_pin_action(mut app: LiveRuntime, act: u64, path: str) -> bool
+    needs { hex_host.StatusHost, hex_host.PasteHost }
+{
+    if act == PIN_ACTION_EDIT && path.len() > 0 {
+        queue_or_open_capture(mut app, path)
+        return true
+    }
+    false
+}
+
+/// Drains queued actions emitted by floating pinned-screenshot panels.
+priv fn cap_poll_pin_actions(mut app: LiveRuntime)
+    needs { hex_host.StatusHost, hex_host.PasteHost }
+{
+    loop {
+        let (act, path) = host_pin_poll()
+        if act == 0 { break }
+        let _ = cap_handle_pin_action(mut app, act, path)
+    }
+}
+
 priv fn companion_ui_theme(st: HistoryUiState) -> ui.tokens.Theme {
     if companion_is_light(st) { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
 }
@@ -160,11 +184,15 @@ priv fn sync_captures_panel_mem(mut app: LiveRuntime) {
     app.history.captures.settings_data.folder_label = format_single_line(folder, 34)
     app.history.captures.settings_data.recording_hotkey = app.settings.recorder.active
     app.history.captures.settings_data.recording_slot = app.settings.recording_slot
+    app.history.captures.settings_data.sym_hotkeys_available = app.capture.sym_hotkeys_available
+    app.history.captures.settings_data.sym_hotkeys_confirm = app.capture.sym_hotkeys_confirm
+    app.history.captures.settings_data.sym_hotkeys_failed = app.capture.sym_hotkeys_failed
 }
 
 /// Refreshes both in-memory capture settings and on-disk annotation router summary.
 priv fn sync_captures_panel_data(mut app: LiveRuntime) needs { std.sys.Fs } {
     sync_captures_panel_mem(mut app)
+    app.history.captures.settings_data.sym_hotkeys_has_backup = sym_hotkeys_has_backup(app.capture.base_dir)
     let rdir = router_dir_for_root(capture_root_dir(app.capture))
     let cfg = router_load_config(rdir)
     let retries = router_list_retries(rdir)
@@ -221,20 +249,33 @@ priv fn upa_store_slot_binding(mut app: LiveRuntime, slot: ShortcutSlot, b: Opti
             apply_live_cancel_hotkey(mut app, b, false)
             upa_save_text_ok(mut db, "cancel_hotkey", enc)
         }
+        ShortcutSlot.CapToolbar => {
+            app.capture.settings.toolbar_hotkey = b
+            let _ = capture_clear_record_hotkey_clash(mut app.capture.settings)
+            persist_live_capture_settings(mut app, mut db)
+        }
         ShortcutSlot.CapArea => {
             app.capture.settings.area_hotkey = b
+            let _ = capture_clear_record_hotkey_clash(mut app.capture.settings)
             persist_live_capture_settings(mut app, mut db)
         }
         ShortcutSlot.CapWindow => {
             app.capture.settings.window_hotkey = b
+            let _ = capture_clear_record_hotkey_clash(mut app.capture.settings)
             persist_live_capture_settings(mut app, mut db)
         }
         ShortcutSlot.CapScreen => {
             app.capture.settings.screen_hotkey = b
+            let _ = capture_clear_record_hotkey_clash(mut app.capture.settings)
             persist_live_capture_settings(mut app, mut db)
         }
         ShortcutSlot.CapOcr => {
             app.capture.settings.text_hotkey = b
+            persist_live_capture_settings(mut app, mut db)
+        }
+        ShortcutSlot.CapHistory => {
+            app.capture.settings.history_hotkey = b
+            let _ = capture_clear_record_hotkey_clash(mut app.capture.settings)
             persist_live_capture_settings(mut app, mut db)
         }
         ShortcutSlot.CapRecord => {
@@ -243,6 +284,7 @@ priv fn upa_store_slot_binding(mut app: LiveRuntime, slot: ShortcutSlot, b: Opti
         }
         ShortcutSlot.CapAnnotate => {
             app.capture.settings.annotate_hotkey = b
+            let _ = capture_clear_record_hotkey_clash(mut app.capture.settings)
             persist_live_capture_settings(mut app, mut db)
         }
     }
@@ -254,6 +296,7 @@ priv fn upa_store_slot_binding(mut app: LiveRuntime, slot: ShortcutSlot, b: Opti
         "Cleared ${slot.label()} shortcut"
     }
     sync_captures_panel_mem(mut app)
+    app.menu.captures_dirty = true
     app.history.dirty = true
     saved
 }
@@ -488,6 +531,9 @@ priv fn apply_capture_setting_action(mut app: LiveRuntime, act: CaptureSettingAc
     match act {
         CaptureSettingAction.ToggleEnabled => {
             app.capture.settings.enabled = !app.capture.settings.enabled
+            if app.capture.settings.enabled {
+                let _ = capture_clear_record_hotkey_clash(mut app.capture.settings)
+            }
             save_cap = true
         }
         CaptureSettingAction.SetFormat { fmt } => {
@@ -543,6 +589,30 @@ priv fn apply_capture_setting_action(mut app: LiveRuntime, act: CaptureSettingAc
             app.capture.settings.timer_seconds = csv_next_timer(app.capture.settings.timer_seconds)
             save_cap = true
         }
+        CaptureSettingAction.ToggleCursorInfo => {
+            app.capture.settings.cursor_info = !app.capture.settings.cursor_info
+            save_cap = true
+        }
+        CaptureSettingAction.ToggleHideDesktopIcons => {
+            app.capture.settings.hide_desktop_icons = !app.capture.settings.hide_desktop_icons
+            save_cap = true
+        }
+        CaptureSettingAction.CycleToolbarPosition => {
+            app.capture.settings.toolbar_position = app.capture.settings.toolbar_position.next_preset()
+            save_cap = true
+        }
+        CaptureSettingAction.ToggleWindowWallpaper => {
+            app.capture.settings.window_wallpaper = !app.capture.settings.window_wallpaper
+            save_cap = true
+        }
+        CaptureSettingAction.CycleWindowPadding => {
+            app.capture.settings.window_padding = csv_next_window_padding(app.capture.settings.window_padding)
+            save_cap = true
+        }
+        CaptureSettingAction.ToggleWindowShadow => {
+            app.capture.settings.window_shadow = !app.capture.settings.window_shadow
+            save_cap = true
+        }
         CaptureSettingAction.CycleFps => {
             app.capture.settings.frame_rate = csv_next_fps(app.capture.settings.frame_rate)
             save_cap = true
@@ -579,6 +649,27 @@ priv fn apply_capture_setting_action(mut app: LiveRuntime, act: CaptureSettingAc
             cancel_hotkey_recording(mut app)
             let _ = upa_store_slot_binding(mut app, slot, .None, mut db)
             return
+        }
+        CaptureSettingAction.PromptSymHotkeys { restore } => {
+            cancel_hotkey_recording(mut app)
+            app.capture.sym_hotkeys_confirm = if restore { .Restore } else { .Replace }
+            app.capture.sym_hotkeys_failed = false
+        }
+        CaptureSettingAction.CancelSymHotkeys => {
+            app.capture.sym_hotkeys_confirm = .None
+        }
+        CaptureSettingAction.ConfirmSymHotkeys { restore } => {
+            let expected = if restore { SymHotkeysConfirm.Restore } else { SymHotkeysConfirm.Replace }
+            if app.capture.sym_hotkeys_confirm != expected { return }
+            app.capture.sym_hotkeys_confirm = .None
+            let ok = if restore {
+                sym_hotkeys_apply_restore(mut app, mut db)
+            } else {
+                sym_hotkeys_apply_replace(mut app, mut db)
+            }
+            app.capture.sym_hotkeys_failed = !ok
+            haptic_ok = ok
+            refresh_router = true
         }
         CaptureSettingAction.RevealFolder => {
             let root = capture_root_dir(app.capture)

@@ -1,0 +1,168 @@
+/// Idle-wake filter and exact key-chord swallow table pushed to the native hotkey tap.
+/// Zero `hex_host` imports.
+namespace hex
+
+/// Snapshot of the idle-wake filter pushed to `hotkey_mac.m` so unrelated typing/clicks stay
+/// queued in the 256-entry ring without waking the main UI loop.
+@derive(Copy, Eq)
+priv struct HotkeyWakeFilter {
+    valid: bool = false
+    wake_all: bool = true
+    mod_keys_lo: u64 = 0
+    mod_keys_hi: u64 = 0
+    plain_keys_lo: u64 = 0
+    plain_keys_hi: u64 = 0
+    bare_mod_spec: u64 = 0
+}
+
+/// Exact key-chord table mirrored into the host tap: `c0..c6` hold secondary shortcuts,
+/// `c7` holds the primary dictation key chord, `c8..c11` hold extra dictation shortcuts,
+/// and `c12..c13` hold capture toolbar and capture history shortcuts.
+@derive(Eq)
+priv struct HotkeySwallowChords {
+    valid: bool = false
+    c0: u64 = 0
+    c1: u64 = 0
+    c2: u64 = 0
+    c3: u64 = 0
+    c4: u64 = 0
+    c5: u64 = 0
+    c6: u64 = 0
+    c7: u64 = 0
+    c8: u64 = 0
+    c9: u64 = 0
+    c10: u64 = 0
+    c11: u64 = 0
+    c12: u64 = 0
+    c13: u64 = 0
+}
+
+priv fn hk_binding_has_mod(b: HotkeyBinding) -> bool {
+    b.fn_key || !(b.cmd is .Off) || !(b.opt is .Off) || !(b.ctrl is .Off) || !(b.shift is .Off)
+}
+
+priv fn hk_add_key_binding(mut f: HotkeyWakeFilter, ob: Option<HotkeyBinding>) {
+    let .Some(b) = ob else { return }
+    let .Some(kc_u16) = b.key_code else { return }
+    let kc = kc_u16.to_u64()
+    if kc >= 128 { return }
+    let bit = 1u64 << (kc & 63u64)
+    if hk_binding_has_mod(b) {
+        if kc < 64 { f.mod_keys_lo = f.mod_keys_lo | bit } else { f.mod_keys_hi = f.mod_keys_hi | bit }
+    } else {
+        if kc < 64 { f.plain_keys_lo = f.plain_keys_lo | bit } else { f.plain_keys_hi = f.plain_keys_hi | bit }
+    }
+}
+
+priv fn hk_encode_side(side: ModSide, l_bit: u32, r_bit: u32, any_shift: u64, mut spec: u64) {
+    let lb = l_bit.to_u64()
+    let rb = r_bit.to_u64()
+    match side {
+        ModSide.Off => ()
+        ModSide.Left => { spec = spec | lb | (lb << 16) }
+        ModSide.Right => { spec = spec | rb | (rb << 16) }
+        ModSide.Both => { spec = spec | lb | rb | ((lb | rb) << 16) }
+        ModSide.Any => { spec = spec | lb | rb | (1u64 << any_shift) }
+    }
+}
+
+priv fn hk_encode_mod_spec(b: HotkeyBinding) -> u64 {
+    let spec: u64 = 0
+    hk_encode_side(b.cmd, MOD_L_CMD, MOD_R_CMD, 25, mut spec)
+    hk_encode_side(b.opt, MOD_L_OPT, MOD_R_OPT, 26, mut spec)
+    hk_encode_side(b.ctrl, MOD_L_CTRL, MOD_R_CTRL, 27, mut spec)
+    hk_encode_side(b.shift, MOD_L_SHIFT, MOD_R_SHIFT, 28, mut spec)
+    if b.fn_key {
+        let fb = MOD_FN.to_u64()
+        spec = spec | fb | (fb << 16)
+    }
+    spec
+}
+
+priv fn hk_encode_bare_mod_spec(b: HotkeyBinding) -> u64 {
+    if b.key_code is .Some { return 0 }
+    hk_encode_mod_spec(b)
+}
+
+priv fn compute_hotkey_wake_filter(
+    ls: LiveSettings,
+    active: bool,
+    auto_submit_pending: bool,
+    paste_held: bool,
+    cap_cfg: CaptureSettings,
+) -> HotkeyWakeFilter {
+    let wake_all = active || ls.recorder.active || auto_submit_pending || paste_held
+        || (ls.pending_click is .Some)
+        || (ls.pause.state is .Resuming)
+        || ls.matcher.chord_held || ls.matcher.toggled_on
+        || ls.matcher.locked_hands_free || ls.matcher.press_ns != 0 || ls.extra_hotkeys.any_busy()
+    let f = HotkeyWakeFilter { valid: true, wake_all }
+    if wake_all || ls.pause.is_suspended() { return f }
+    if ls.binding.key_code is .Some { hk_add_key_binding(mut f, .Some(ls.binding)) }
+    else { f.bare_mod_spec = hk_encode_bare_mod_spec(ls.binding) }
+    hk_apply_extra_wake_filter(mut f, ls)
+    hk_add_key_binding(mut f, ls.paste_last_binding)
+    if cap_cfg.enabled {
+        hk_add_key_binding(mut f, cap_cfg.toolbar_hotkey)
+        hk_add_key_binding(mut f, cap_cfg.area_hotkey)
+        hk_add_key_binding(mut f, cap_cfg.window_hotkey)
+        hk_add_key_binding(mut f, cap_cfg.screen_hotkey)
+        hk_add_key_binding(mut f, cap_cfg.text_hotkey)
+        hk_add_key_binding(mut f, cap_cfg.history_hotkey)
+        hk_add_key_binding(mut f, cap_cfg.record_hotkey)
+        hk_add_key_binding(mut f, cap_cfg.annotate_hotkey)
+    }
+    f
+}
+
+priv fn hk_encode_swallow_chord(ob: Option<HotkeyBinding>) -> u64 {
+    let .Some(b) = ob else { return 0 }
+    let .Some(kc_u16) = b.key_code else { return 0 }
+    let kc = kc_u16.to_u64()
+    if kc >= 256 { return 0 }
+    let mod_spec = hk_encode_mod_spec(b)
+    // Never arm a swallow slot for an unmodified non-function/non-Mic key (e.g. plain 'S' or '4').
+    if mod_spec == 0 && !is_bare_hotkey_keycode(kc_u16) { return 0 }
+    (kc << 32) | (1u64 << 31) | mod_spec
+}
+
+priv fn compute_hotkey_swallow_chords(ls: LiveSettings, take: HotkeyTakeFlags, paste_held: bool, cap_cfg: CaptureSettings) -> HotkeySwallowChords {
+    compute_hotkey_swallow_chords_for(ls, take, paste_held, cap_cfg, share_shortcut_lab_supported() && ls.labs.share_dictation_shortcut)
+}
+
+priv fn compute_hotkey_swallow_chords_for(
+    ls: LiveSettings,
+    take: HotkeyTakeFlags,
+    paste_held: bool,
+    cap_cfg: CaptureSettings,
+    share_dictation: bool,
+) -> HotkeySwallowChords {
+    let _ = paste_held
+    if ls.pause.is_suspended() { return HotkeySwallowChords { valid: true } }
+    if ls.recorder.active {
+        return HotkeySwallowChords { valid: true, c7: hk_encode_swallow_chord(.Some(HotkeyBinding { key_code: .Some(KEY_MICROPHONE) })) }
+    }
+    // Keep paste-last and the primary dictation key chord armed across holds, ReleaseTail,
+    // Finalizing, and hands-free so ⌥⇧V never leaks and toggle-stop/Mic (176) stays swallowed.
+    let c0 = hk_encode_swallow_chord(ls.paste_last_binding)
+    let c7 = if share_dictation { 0u64 } else { hk_encode_swallow_chord(.Some(ls.binding)) }
+    let (c8, c9, c10, c11) = if share_dictation { (0u64, 0u64, 0u64, 0u64) } else { hk_encode_extra_swallow_chords(ls.extra_hotkeys, ls.binding) }
+    if !cap_cfg.enabled { return HotkeySwallowChords { valid: true, c0, c7, c8, c9, c10, c11 } }
+    // Still-capture, toolbar, and history shortcuts never touch the mic, so keep them armed across
+    // ReleaseTail, Finalizing, and hands-free dictation.
+    let c1 = hk_encode_swallow_chord(cap_cfg.area_hotkey)
+    let c2 = hk_encode_swallow_chord(cap_cfg.window_hotkey)
+    let c3 = hk_encode_swallow_chord(cap_cfg.screen_hotkey)
+    let c4 = hk_encode_swallow_chord(cap_cfg.text_hotkey)
+    let c12 = hk_encode_swallow_chord(cap_cfg.toolbar_hotkey)
+    let c13 = hk_encode_swallow_chord(cap_cfg.history_hotkey)
+    if !hk_can_preempt_for_secondary(take, hk_active_matcher(ls)) {
+        return HotkeySwallowChords { valid: true, c0, c1, c2, c3, c4, c7, c8, c9, c10, c11, c12, c13 }
+    }
+    HotkeySwallowChords {
+        valid: true, c0, c1, c2, c3, c4,
+        c5: hk_encode_swallow_chord(cap_cfg.record_hotkey),
+        c6: hk_encode_swallow_chord(cap_cfg.annotate_hotkey),
+        c7, c8, c9, c10, c11, c12, c13,
+    }
+}

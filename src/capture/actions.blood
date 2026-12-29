@@ -81,16 +81,18 @@ priv fn cap_sync_countdown_pill_with(mut app: LiveRuntime, now_ms: u64, mut pick
     else { host_annot_capsule_set_result(HostAnnotResult { kind: 1u64, title }) }
 }
 
-priv fn cap_open_picker_with(mut rt: LiveCaptureRuntime, mode: CaptureMode, mut picker: CapturePicker) -> bool needs { hex_host.StatusHost } {
+priv fn cap_open_picker_with(mut rt: LiveCaptureRuntime, mode: CaptureMode, hide_toolbar: bool, mut picker: CapturePicker) -> bool needs { hex_host.StatusHost } {
     let freeze = capture_should_freeze_picker(rt.settings, mode)
     let ok = if picker.in_memory {
         if picker.open_ok {
             picker.opened.push(mode)
             picker.opened_freeze.push(freeze)
+            picker.opened_hide_toolbar.push(hide_toolbar)
         }
         picker.open_ok
     } else {
-        let opts = HostPickerOptions { rec_mic: rt.settings.record_mic, rec_sys: rt.settings.record_sys_audio, freeze_screen: freeze }
+        cap_push_picker_options(rt.settings)
+        let opts = HostPickerOptions { rec_mic: rt.settings.record_mic, rec_sys: rt.settings.record_sys_audio, freeze_screen: freeze, hide_toolbar }
         host_picker_open(mode.code(), opts)
     }
     if ok {
@@ -101,7 +103,25 @@ priv fn cap_open_picker_with(mut rt: LiveCaptureRuntime, mode: CaptureMode, mut 
     ok
 }
 
-/// Starts an interactive capture immediately (or stops an active screen recording when `mode` is `.Record`).
+priv fn cap_ensure_capture_ready(mut app: LiveRuntime, picker: CapturePicker) -> bool
+    needs { hex_host.PasteHost, hex_host.StatusHost }
+{
+    if !picker.in_memory && !host_overlays_supported() {
+        cap_report_error(mut app, "Interactive screen capture is not yet supported on Linux.", false)
+        return false
+    }
+    let authed = if picker.in_memory { picker.auth_ok } else { host_screen_cap_auth() }
+    if !authed {
+        if !picker.in_memory { let _ = host_screen_cap_request_auth() }
+        let msg = if std.os.macos() { "Grant Screen Recording in System Settings to capture." } else if std.os.windows() { "Allow screen capture in Windows Settings to capture." } else { "Screen capture needs grim (Wayland) or maim/scrot (X11), and overlays are not yet supported on Linux." }
+        app.history.captures.screen_rec_missing = true
+        cap_report_error(mut app, msg, false)
+        return false
+    }
+    true
+}
+
+/// Starts an interactive capture with the toolbar (or stops an active screen recording when `mode` is `.Record`).
 /// Prompts for Screen Recording permission strictly on this explicit user action.
 priv fn trigger_live_capture(mut app: LiveRuntime, mode: CaptureMode) -> bool
     needs { hex_host.PasteHost, hex_host.StatusHost }
@@ -111,6 +131,12 @@ priv fn trigger_live_capture(mut app: LiveRuntime, mode: CaptureMode) -> bool
 }
 
 priv fn trigger_live_capture_with(mut app: LiveRuntime, mode: CaptureMode, mut picker: CapturePicker) -> bool
+    needs { hex_host.PasteHost, hex_host.StatusHost }
+{
+    trigger_live_capture_launch_with(mut app, mode, .Toolbar, mut picker)
+}
+
+priv fn trigger_live_capture_launch_with(mut app: LiveRuntime, mode: CaptureMode, launch: CaptureLaunch, mut picker: CapturePicker) -> bool
     needs { hex_host.PasteHost, hex_host.StatusHost }
 {
     if !app.capture.settings.enabled || !(app.annot.phase is .Idle) { return false }
@@ -142,20 +168,9 @@ priv fn trigger_live_capture_with(mut app: LiveRuntime, mode: CaptureMode, mut p
     if mode is .OcrText && !picker.in_memory && cap_ocr_try_recover(mut app, app.capture.last_now_ms) {
         return true
     }
-    if !picker.in_memory && !host_overlays_supported() {
-        cap_report_error(mut app, "Interactive screen capture is not yet supported on Linux.", false)
-        return false
-    }
-    let authed = if picker.in_memory { picker.auth_ok } else { host_screen_cap_auth() }
-    if !authed {
-        if !picker.in_memory { let _ = host_screen_cap_request_auth() }
-        let msg = if std.os.macos() { "Grant Screen Recording in System Settings to capture." } else if std.os.windows() { "Allow screen capture in Windows Settings to capture." } else { "Screen capture needs grim (Wayland) or maim/scrot (X11), and overlays are not yet supported on Linux." }
-        app.history.captures.screen_rec_missing = true
-        cap_report_error(mut app, msg, false)
-        return false
-    }
+    if !cap_ensure_capture_ready(mut app, picker) { return false }
     // Always present the picker immediately; `timer_seconds` counts down after a still target is picked.
-    if !cap_open_picker_with(mut app.capture, mode, mut picker) {
+    if !cap_open_picker_with(mut app.capture, mode, launch is .Direct, mut picker) {
         cap_report_error(mut app, "Could not open screen picker.", false)
         return false
     }
@@ -189,6 +204,7 @@ priv fn cap_shoot_still_with(mut app: LiveRuntime, shot: CaptureShotTarget, now_
         scale_1x: app.capture.settings.scale_1x,
         copy_clip: app.capture.settings.copy_file,
     }
+    cap_push_capture_style(app.capture.settings)
     let ok = host_screen_capture_png(native_mode, shot.target_id, shot.x, shot.y, shot.w, shot.h, opts, out_path)
     cap_finish_still_capture(mut app, ok, out_path, want_lease && out_path.len() > 0, capture_shot_display_id(shot))
     ok
@@ -202,7 +218,8 @@ priv fn cap_commit_still_with(mut app: LiveRuntime, shot: CaptureShotTarget, now
         app.capture.last_error = "Enable Save or Copy to capture screenshots."
         return false
     }
-    if capture_countdown_phase(app.capture.settings.timer_seconds, shot.mode, shot.target_id, now_ms) is .Some(cd) {
+    let timer_s = shot.timer_override ?? app.capture.settings.timer_seconds
+    if capture_countdown_phase(timer_s, shot.mode, shot.target_id, now_ms) is .Some(cd) {
         // Discard any staged frozen snapshot (e.g. switched from Text to Area) so the timer captures live.
         if picker.in_memory { picker.closes += 1 } else { host_picker_close() }
         app.capture.phase = cd
@@ -287,7 +304,7 @@ priv fn step_live_capture(mut app: LiveRuntime, now_ms: u64)
     let _ = step_live_capture_countdown_with(mut app, now_ms, mut picker)
     step_live_ocr(mut app, now_ms)
     let just_started_rec = false
-    let (st, m_code, tid, x, y, w, h, flags) = host_picker_poll()
+    let (st, m_code, tid, x, y, w, h, flags, timer_word) = host_picker_poll()
     let rec_busy = cap_phase_rec_active(app.capture.phase)
     if st == 2 {
         if app.capture.phase is .Picking {
@@ -320,7 +337,7 @@ priv fn step_live_capture(mut app: LiveRuntime, now_ms: u64)
         match picked {
             CaptureMode.Area | CaptureMode.Window | CaptureMode.Screen => {
                 let did = if picked is .Window { host_cursor_display_id() } else { tid }
-                let shot = CaptureShotTarget { mode: picked, target_id: tid, display_id: did, x, y, w, h }
+                let shot = CaptureShotTarget { mode: picked, target_id: tid, display_id: did, x, y, w, h, timer_override: cap_shot_timer_override(timer_word) }
                 let _ = cap_commit_still_with(mut app, shot, now_ms, mut picker)
             }
             CaptureMode.OcrText => {
@@ -396,6 +413,7 @@ priv fn step_live_capture(mut app: LiveRuntime, now_ms: u64)
         cap_handle_thumb_action(mut app, act, path)
     }
     cap_poll_still_leases(mut app.capture, now_ms)
+    cap_poll_pin_actions(mut app)
     if app.history_open && (app.history.tab is .Captures) && app.history.captures.needs_refresh && !app.history.dirty {
         refresh_captures_ui_at(mut app, now_ms)
     }
@@ -532,6 +550,7 @@ priv fn apply_captures_ui_action(mut app: LiveRuntime, act: CapturesUiAction, no
         }
         CapturesUiAction.ToggleSettings => {
             app.history.captures.settings_open = !app.history.captures.settings_open
+            app.capture.sym_hotkeys_confirm = .None
             if app.history.captures.settings_open { sync_captures_panel_data(mut app) } else { cancel_hidden_hotkey_recording(mut app) }
             app.history.page_scroll = 0.0
             clamp_scroll_bottom(mut app.history, captures_page_content_bottom(app.history.captures))

@@ -8,10 +8,12 @@ pub enum ShortcutSlot {
     Extra { index: u8 }
     PasteLast
     Cancel
+    CapToolbar
     CapArea
     CapWindow
     CapScreen
     CapOcr
+    CapHistory
     CapRecord
     CapAnnotate
 }
@@ -22,10 +24,12 @@ pub fn ShortcutSlot.label(s: ShortcutSlot) -> str {
         ShortcutSlot.Extra { index } => "Extra shortcut ${index.to_u64() + 1}"
         ShortcutSlot.PasteLast => "Paste last"
         ShortcutSlot.Cancel => "Cancel dictation"
+        ShortcutSlot.CapToolbar => "Open capture toolbar"
         ShortcutSlot.CapArea => "Capture area"
         ShortcutSlot.CapWindow => "Capture window"
         ShortcutSlot.CapScreen => "Capture screen"
         ShortcutSlot.CapOcr => "Capture OCR"
+        ShortcutSlot.CapHistory => "Capture history"
         ShortcutSlot.CapRecord => "Capture recording"
         ShortcutSlot.CapAnnotate => "Annotate capture"
     }

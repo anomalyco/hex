@@ -246,7 +246,7 @@ static void test_bounds_and_guards(void) {
     CHECK(hex_mac_hotkey_set_active(0u, 1u) == 0u);
     CHECK(hex_mac_hotkey_set_aux_triggers(0u, 1u, 1u) == 0u);
     CHECK(hex_mac_hotkey_set_wake_filter(0u, 1u, 0u, 0u, 0u, 0u, 0u) == 0u);
-    CHECK(hex_mac_hotkey_set_swallow_chords(0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u) == 0u);
+    CHECK(hex_mac_hotkey_set_swallow_chords(0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u) == 0u);
     CHECK(hex_mac_hotkey_reset_caps_lock(0u) == 0u);
     CHECK(hex_mac_hotkey_poll(0u, words, 16u) == 0u);
     CHECK(hex_mac_hotkey_poll(0xdeadbeefuLL, words, 16u) == 0u);
@@ -541,7 +541,7 @@ static void test_live_hook(void) {
     CHECK(hex_mac_hotkey_set_aux_triggers(h1, 1u, 1u) == 1u);
     CHECK(hex_mac_hotkey_set_aux_triggers(h1, 0u, 0u) == 1u);
     CHECK(hex_mac_hotkey_set_wake_filter(h1, 0u, 0u, 0u, 0u, 0u, (1uLL << 2) | (1uLL << 18)) == 1u);
-    CHECK(hex_mac_hotkey_set_swallow_chords(h1, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u) == 1u);
+    CHECK(hex_mac_hotkey_set_swallow_chords(h1, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u) == 1u);
     CHECK(hex_mac_hotkey_poll(h1, NULL, 16u) == 0u);
     CHECK(hex_mac_hotkey_poll(h1, words, 3u) == 0u);
     // Overlapping start/stop (matches src/live/hotkeys.blood tap-upgrade path).

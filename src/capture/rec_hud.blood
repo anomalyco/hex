@@ -127,6 +127,7 @@ priv fn cap_reopen_rec_picker_with(mut app: LiveRuntime, want_window: bool, mut 
         if io.picker_open_ok { io.opened_picker_modes.push(pmode) }
         io.picker_open_ok
     } else {
+        cap_push_picker_options(app.capture.settings)
         let opts = HostPickerOptions {
             rec_mic: app.capture.rec_hud_mic_on,
             rec_sys: app.capture.rec_hud_sys_on,

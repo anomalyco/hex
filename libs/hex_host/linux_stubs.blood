@@ -219,6 +219,18 @@ pub fn linux_picker_close() -> u64 { 1 }
 pub fn linux_picker_poll(mut _out_words: [u64], mut _out_rect: [f64]) -> u64 { 0 }
 
 @target(os: "linux")
+@export("hex_mac_picker_set_options")
+pub fn linux_picker_set_options(_timer_seconds: u64, _flags: u64, _pos_kind: u64, _pos_x: f64, _pos_y: f64) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_picker_poll_options")
+pub fn linux_picker_poll_options(mut _out_words: [u64], mut _out_pos: [f64]) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_screen_capture_set_style")
+pub fn linux_screen_capture_set_style(_hide_desktop_icons: u64, _window_wallpaper: u64, _window_padding: u64, _window_shadow: u64) -> u64 { 0 }
+
+@target(os: "linux")
 @export("hex_mac_thumb_push")
 pub fn linux_thumb_push(_path: [u8], _kind: u64, _corner: u64) -> u64 { 0 }
 
@@ -261,6 +273,10 @@ pub fn linux_thumb_set_display(_did: u64) -> u64 { 1 }
 @target(os: "linux")
 @export("hex_mac_pin_open")
 pub fn linux_pin_open(_path: [u8]) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_pin_poll")
+pub fn linux_pin_poll(mut _out_action: [u64], mut _out_path: [u8]) -> u64 { 0 }
 
 @target(os: "linux")
 @export("hex_mac_pin_close_all")
@@ -453,3 +469,21 @@ pub fn linux_file_drop_is_hovering() -> u64 { 0 }
 @target(os: "linux")
 @export("hex_mac_file_drop_poll")
 pub fn linux_file_drop_poll(mut _out: [u8]) -> u64 { 0 }
+
+// ---- macOS-only symbolic screenshot shortcut replacement ----
+
+@target(os: "linux")
+@export("hex_mac_sym_hotkeys_available")
+pub fn linux_sym_hotkeys_available() -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_sym_hotkeys_replace")
+pub fn linux_sym_hotkeys_replace(_backup_path: [u8], _hex_before: [u8]) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_sym_hotkeys_read_backup")
+pub fn linux_sym_hotkeys_read_backup(_backup_path: [u8], mut _out_hex_before: [u8]) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_sym_hotkeys_restore")
+pub fn linux_sym_hotkeys_restore(_backup_path: [u8]) -> u64 { 0 }

@@ -1,4 +1,5 @@
 #import "hex_host.h"
+#import "screen_capture_frame.h"
 #import "screen_ocr_mac.h"
 #import "screen_picker_geom.h"
 #import "screen_self_filter.h"
@@ -10,10 +11,39 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
+#include <pthread.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/xattr.h>
 #include <unistd.h>
+
+typedef struct {
+    BOOL hide_desktop_icons;
+    BOOL window_wallpaper;
+    uint64_t window_padding;
+    BOOL window_shadow;
+} HexScreenCaptureStyle;
+
+static pthread_mutex_t g_cap_style_mu = PTHREAD_MUTEX_INITIALIZER;
+static HexScreenCaptureStyle g_cap_style = { NO, NO, 0, NO };
+
+static HexScreenCaptureStyle hex_screen_style_snapshot(void) {
+    pthread_mutex_lock(&g_cap_style_mu);
+    HexScreenCaptureStyle s = g_cap_style;
+    pthread_mutex_unlock(&g_cap_style_mu);
+    return s;
+}
+
+uint64_t hex_mac_screen_capture_set_style(uint64_t hide_desktop_icons, uint64_t window_wallpaper,
+                                          uint64_t window_padding, uint64_t window_shadow) {
+    pthread_mutex_lock(&g_cap_style_mu);
+    g_cap_style.hide_desktop_icons = (hide_desktop_icons != 0);
+    g_cap_style.window_wallpaper = (window_wallpaper != 0);
+    g_cap_style.window_padding = window_padding > HEX_WF_MAX_PADDING_PT ? HEX_WF_MAX_PADDING_PT : window_padding;
+    g_cap_style.window_shadow = (window_shadow != 0);
+    pthread_mutex_unlock(&g_cap_style_mu);
+    return 1u;
+}
 
 static NSString *hex_screen_clean_tsv(NSString *value) {
     if (!value) return @"";
@@ -160,7 +190,7 @@ static CGImageRef hex_screen_capture_modern(SCContentFilter *filter, size_t widt
 
 static CGImageRef hex_screen_capture_image(uint64_t mode, uint64_t display_or_wid,
                                            double x, double y, double w, double h,
-                                           uint64_t scale_1x, double *out_scale) {
+                                           uint64_t scale_1x, BOOL apply_style, double *out_scale) {
     if (out_scale) *out_scale = 1.0;
     if (mode > 2) return NULL;
     if (mode == 1) {
@@ -194,6 +224,9 @@ static CGImageRef hex_screen_capture_image(uint64_t mode, uint64_t display_or_wi
     config.scalesToFit = YES;
     config.showsCursor = NO;
 
+    HexScreenCaptureStyle style = apply_style ? hex_screen_style_snapshot() : (HexScreenCaptureStyle){ NO, NO, 0, NO };
+    CGDirectDisplayID win_display_id = CGMainDisplayID();
+    double win_scale = 1.0;
     BOOL has_source_rect = NO;
     CGRect source_rect = CGRectZero;
     if (mode == 1) {
@@ -209,8 +242,10 @@ static CGImageRef hex_screen_capture_image(uint64_t mode, uint64_t display_or_wi
         filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:target];
         SCDisplay *host = hex_screen_display_for_rect(content.displays, target.frame);
         if (!host) host = hex_screen_pick_display(content.displays, 0, NO, CGRectZero);
+        if (host) win_display_id = host.displayID;
         CGSize scale = host ? hex_screen_display_scale(host.displayID) : CGSizeMake(1.0, 1.0);
-        if (out_scale) *out_scale = scale_1x ? 1.0 : (double)scale.width;
+        win_scale = scale_1x ? 1.0 : (double)scale.width;
+        if (out_scale) *out_scale = win_scale;
         config.width = hex_screen_capture_dim((double)target.frame.size.width, scale_1x ? 1.0 : scale.width);
         config.height = hex_screen_capture_dim((double)target.frame.size.height, scale_1x ? 1.0 : scale.height);
         // Keep single-window stills pixel-exact 1:1 with window.frame (Hex #4126).
@@ -220,13 +255,7 @@ static CGImageRef hex_screen_capture_image(uint64_t mode, uint64_t display_or_wi
         CGRect global_rect = is_area ? CGRectMake(x, y, w, h) : CGRectZero;
         SCDisplay *display = hex_screen_pick_display(content.displays, display_or_wid, is_area, global_rect);
         if (!display) return NULL;
-        NSMutableArray<SCRunningApplication *> *excluded = [NSMutableArray array];
-        pid_t self_pid = getpid();
-        for (SCRunningApplication *app in content.applications) {
-            if (app.processID == self_pid) [excluded addObject:app];
-        }
-        NSArray<SCWindow *> *excepted = ssf_self_except_sc_windows(content.windows, self_pid, ssf_capturable_self_window_ids());
-        filter = [[SCContentFilter alloc] initWithDisplay:display excludingApplications:excluded exceptingWindows:excepted];
+        filter = hex_sc_display_filter(content, display, getpid(), style.hide_desktop_icons);
         CGSize scale = hex_screen_display_scale(display.displayID);
         double mul_x = scale_1x ? 1.0 : scale.width;
         double mul_y = scale_1x ? 1.0 : scale.height;
@@ -276,6 +305,10 @@ static CGImageRef hex_screen_capture_image(uint64_t mode, uint64_t display_or_wi
     @synchronized(box) {
         image = box->image;
         box->image = NULL;
+    }
+    if (apply_style && mode == 1 && image) {
+        image = hex_wf_style_window_image(image, win_display_id, win_scale,
+                                          style.window_wallpaper, style.window_padding, style.window_shadow);
     }
     return image;
 }
@@ -682,7 +715,7 @@ uint64_t hex_mac_screen_capture_png(uint64_t mode, uint64_t display_or_wid,
         BOOL jpeg = (format_jpeg != 0);
         double quality = (double)jpeg_quality / 100.0;
         double cap_scale = 1.0;
-        CGImageRef image = hex_screen_capture_image(mode, display_or_wid, x, y, w, h, scale_1x, &cap_scale);
+        CGImageRef image = hex_screen_capture_image(mode, display_or_wid, x, y, w, h, scale_1x, YES, &cap_scale);
         if (!image) return 0;
         NSMutableData *encoded = [NSMutableData data];
         BOOL encoded_ok = hex_screen_encode_image(image, jpeg, quality, encoded,
@@ -701,7 +734,7 @@ uint64_t hex_mac_screen_capture_png(uint64_t mode, uint64_t display_or_wid,
 
 CGImageRef hex_screen_capture_image_for_ocr(uint64_t mode, uint64_t display_or_wid,
                                             double x, double y, double w, double h) {
-    return hex_screen_capture_image(mode, display_or_wid, x, y, w, h, 0u, NULL);
+    return hex_screen_capture_image(mode, display_or_wid, x, y, w, h, 0u, NO, NULL);
 }
 
 uint64_t hex_mac_pb_write_file(const uint8_t *path, uint64_t len) {

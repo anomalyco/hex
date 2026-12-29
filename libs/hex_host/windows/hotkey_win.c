@@ -12,7 +12,7 @@
 #define HK_WND_CLASS        L"BloodHexHotkeyHostWnd"
 
 enum {
-    HK_RING_CAP = 256u, HK_RING_MASK = 255u, HK_MAX_INSTANCES = 4u, HK_SWALLOW_MAX = 12u,
+    HK_RING_CAP = 256u, HK_RING_MASK = 255u, HK_MAX_INSTANCES = 4u, HK_SWALLOW_MAX = 14u,
     HK_KEY_SPACE = 49, HK_KEY_ESCAPE = 53,
     HK_VK_MASK = 0xE8u, // Unassigned VK (never 0x44, which is 'D' on Win32).
     HK_PTR_DRAG_DIST_SQ = 64, HK_TIMER_WATCHDOG = 1u, HK_TIMER_REARM_DELAY = 2u,
@@ -613,10 +613,10 @@ uint64_t hex_mac_hotkey_set_wake_filter(uint64_t handle, uint64_t wake_all, uint
 }
 
 uint64_t hex_mac_hotkey_set_swallow_chords(uint64_t handle, uint64_t c0, uint64_t c1, uint64_t c2, uint64_t c3, uint64_t c4,
-    uint64_t c5, uint64_t c6, uint64_t c7, uint64_t c8, uint64_t c9, uint64_t c10, uint64_t c11) {
+    uint64_t c5, uint64_t c6, uint64_t c7, uint64_t c8, uint64_t c9, uint64_t c10, uint64_t c11, uint64_t c12, uint64_t c13) {
     HexHotkey *h = hk_lock_find(handle);
     if (!h) return 0u;
-    uint64_t vals[HK_SWALLOW_MAX] = { c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11 };
+    uint64_t vals[HK_SWALLOW_MAX] = { c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13 };
     for (size_t i = 0; i < HK_SWALLOW_MAX; i++) AS(&h->swallow_chords[i], vals[i]);
     ReleaseSRWLockShared(&g_hk_tbl_lock);
     return 1u;

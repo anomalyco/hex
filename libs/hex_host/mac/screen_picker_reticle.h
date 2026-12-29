@@ -354,11 +354,11 @@ static inline CGImageRef hex_rt_loupe_image(uint64_t mode, CGSize screen, CGImag
     return (show_loupe && mode == 0 && screen.width > HEX_RT_LOUPE * 4.0) ? frozen : NULL;
 }
 
-static inline void hex_rt_draw_overlay_ex(CGContextRef ctx, uint64_t mode, CGRect bounds, CGFloat veil_alpha,
-                                          BOOL over_clear, BOOL has_cut, CGRect cut, CGRect stroke, CGRect anchor_ak,
-                                          NSString *badge, BOOL area_drag, BOOL dragging, BOOL has_cursor,
-                                          BOOL over_toolbar, NSPoint cursor_ak, NSPoint drag_start_ak, CGFloat scale,
-                                          CGImageRef frozen, BOOL show_loupe) {
+static inline void hex_rt_draw_overlay_opts(CGContextRef ctx, uint64_t mode, CGRect bounds, CGFloat veil_alpha,
+                                            BOOL over_clear, BOOL has_cut, CGRect cut, CGRect stroke, CGRect anchor_ak,
+                                            NSString *badge, BOOL area_drag, BOOL dragging, BOOL has_cursor,
+                                            BOOL over_toolbar, NSPoint cursor_ak, NSPoint drag_start_ak, CGFloat scale,
+                                            CGImageRef frozen, BOOL show_loupe, BOOL show_cursor_info) {
     hex_rt_draw_selection_chrome(ctx, bounds, has_cut, cut, stroke, veil_alpha, over_clear,
                                  mode == 1 ? 12.0 : mode == 2 ? 10.0 : 0.0, scale);
     CGSize screen = bounds.size;
@@ -381,13 +381,24 @@ static inline void hex_rt_draw_overlay_ex(CGContextRef ctx, uint64_t mode, CGRec
         CGRect rel_ak = CGRectOffset(anchor_ak, -bounds.origin.x, -bounds.origin.y);
         CGRect target_tl = hex_rt_to_tl(rel_ak, screen.height);
         BOOL use_ptr = area_drag && has_cursor;
-        hex_rt_draw_badge(ctx, badge, target_tl, screen, use_ptr, ptr_tl, area_drag, scale, use_ptr ? shot : NULL);
+        if (!area_drag || show_cursor_info) {
+            hex_rt_draw_badge(ctx, badge, target_tl, screen, use_ptr, ptr_tl, area_drag, scale, use_ptr ? shot : NULL);
+        } else if (use_ptr && shot) {
+            CGRect at = hex_rt_place_badge(target_tl, CGSizeMake(HEX_RT_LOUPE, HEX_RT_LOUPE), screen, YES, ptr_tl, HEX_RT_READOUT_GAP);
+            hex_rt_draw_loupe(ctx, shot, ptr_tl, screen, at, scale);
+        }
     } else if (show_badge && is_area_mode && !dragging && has_cursor && !over_toolbar) {
         // Text (mode 4) keeps its compact tag beside the pointer instead (Hex #4320).
-        long px_i = lround(hex_pg_clamp(ptr_tl.x, 0.0, screen.width));
-        long py_i = lround(hex_pg_clamp(ptr_tl.y, 0.0, screen.height));
-        NSString *coord = [NSString stringWithFormat:@"%ld, %ld", px_i, py_i];
-        hex_rt_draw_badge(ctx, coord, CGRectMake(ptr_tl.x, ptr_tl.y, 0.0, 0.0), screen, YES, ptr_tl, YES, scale, shot);
+        if (show_cursor_info) {
+            long px_i = lround(hex_pg_clamp(ptr_tl.x, 0.0, screen.width));
+            long py_i = lround(hex_pg_clamp(ptr_tl.y, 0.0, screen.height));
+            NSString *coord = [NSString stringWithFormat:@"%ld, %ld", px_i, py_i];
+            hex_rt_draw_badge(ctx, coord, CGRectMake(ptr_tl.x, ptr_tl.y, 0.0, 0.0), screen, YES, ptr_tl, YES, scale, shot);
+        } else if (shot) {
+            CGRect at = hex_rt_place_badge(CGRectMake(ptr_tl.x, ptr_tl.y, 0.0, 0.0),
+                                           CGSizeMake(HEX_RT_LOUPE, HEX_RT_LOUPE), screen, YES, ptr_tl, HEX_RT_READOUT_GAP);
+            hex_rt_draw_loupe(ctx, shot, ptr_tl, screen, at, scale);
+        }
     }
 #ifndef HEX_PARITY_SNAPSHOT
     if (mode == 3 && !dragging && !has_cut && has_cursor && !over_toolbar && screen.height > 96.0) {
@@ -399,6 +410,16 @@ static inline void hex_rt_draw_overlay_ex(CGContextRef ctx, uint64_t mode, CGRec
         hg_text(ctx, hint, HG_F_LEAD, pill.origin.x + px, CGRectGetMidY(pill), tw + 0.5, -1, hg_white(0.88));
     }
 #endif
+}
+
+static inline void hex_rt_draw_overlay_ex(CGContextRef ctx, uint64_t mode, CGRect bounds, CGFloat veil_alpha,
+                                          BOOL over_clear, BOOL has_cut, CGRect cut, CGRect stroke, CGRect anchor_ak,
+                                          NSString *badge, BOOL area_drag, BOOL dragging, BOOL has_cursor,
+                                          BOOL over_toolbar, NSPoint cursor_ak, NSPoint drag_start_ak, CGFloat scale,
+                                          CGImageRef frozen, BOOL show_loupe) {
+    hex_rt_draw_overlay_opts(ctx, mode, bounds, veil_alpha, over_clear, has_cut, cut, stroke, anchor_ak, badge,
+                             area_drag, dragging, has_cursor, over_toolbar, cursor_ak, drag_start_ak, scale,
+                             frozen, show_loupe, YES);
 }
 
 static inline void hex_rt_draw_overlay(CGContextRef ctx, uint64_t mode, CGRect bounds, CGFloat veil_alpha,

@@ -1,8 +1,9 @@
 /// Honest capability-gated Windows stubs for macOS-only CoreML cleanup v3 (12),
 /// Slack AX speakers (3), EventKit calendar (4), dual-channel meeting capsule levels (1),
-/// async Vision OCR/prewarm (5), Shot Editor v4 bridge & Quick Access dismiss (5),
+/// pin action poll (1), async Vision OCR/prewarm (5), Shot Editor v4 bridge & Quick Access dismiss (5),
 /// recording quality & camera PiP device selection (3), recording editor Send-to-OpenCode bridge (3),
-/// and Linux-only Wayland output probe (1) (37 exports).
+/// picker options & window framing style (3), symbolic screenshot shortcut replacement (4),
+/// and Linux-only Wayland output probe (1) (45 exports).
 ///
 /// All 41 floating-overlay, annotation-renderer, and editor symbols are wired to native
 /// C11 implementations under `libs/hex_host/windows/`. Every remaining entry matches
@@ -129,6 +130,13 @@ pub fn win_rec_editor_set_sessions(_state: u64, _sessions_tsv: [u8]) {}
 pub fn win_rec_editor_set_send_status(_kind: u64, _msg: [u8]) {}
 
 @target(os: "windows")
+@export("hex_mac_pin_poll")
+pub fn win_pin_poll(mut out_action: [u64], mut _out_path: [u8]) -> u64 {
+    if !out_action.is_empty() { out_action[0] = 0 }
+    0
+}
+
+@target(os: "windows")
 @export("hex_mac_wayland_focused_output")
 pub fn win_wayland_focused_output(mut _out_name: [u8], mut out_idx: [u64]) -> u64 {
     if !out_idx.is_empty() { out_idx[0] = std.u32.MAX.to_u64() }
@@ -184,3 +192,35 @@ pub fn win_shot_editor_set_sessions(_status: u64, _tsv: [u8]) -> u64 { 0 }
 @target(os: "windows")
 @export("hex_mac_shot_editor_set_send_state")
 pub fn win_shot_editor_set_send_state(_status: u64, _msg: [u8]) -> u64 { 0 }
+
+// ---- macOS-only picker options & window framing style (3) ----
+
+@target(os: "windows")
+@export("hex_mac_picker_set_options")
+pub fn win_picker_set_options(_timer_seconds: u64, _flags: u64, _pos_kind: u64, _pos_x: f64, _pos_y: f64) -> u64 { 0 }
+
+@target(os: "windows")
+@export("hex_mac_picker_poll_options")
+pub fn win_picker_poll_options(mut _out_words: [u64], mut _out_pos: [f64]) -> u64 { 0 }
+
+@target(os: "windows")
+@export("hex_mac_screen_capture_set_style")
+pub fn win_screen_capture_set_style(_hide_desktop_icons: u64, _window_wallpaper: u64, _window_padding: u64, _window_shadow: u64) -> u64 { 0 }
+
+// ---- macOS-only symbolic screenshot shortcut replacement (4) ----
+
+@target(os: "windows")
+@export("hex_mac_sym_hotkeys_available")
+pub fn win_sym_hotkeys_available() -> u64 { 0 }
+
+@target(os: "windows")
+@export("hex_mac_sym_hotkeys_replace")
+pub fn win_sym_hotkeys_replace(_backup_path: [u8], _hex_before: [u8]) -> u64 { 0 }
+
+@target(os: "windows")
+@export("hex_mac_sym_hotkeys_read_backup")
+pub fn win_sym_hotkeys_read_backup(_backup_path: [u8], mut _out_hex_before: [u8]) -> u64 { 0 }
+
+@target(os: "windows")
+@export("hex_mac_sym_hotkeys_restore")
+pub fn win_sym_hotkeys_restore(_backup_path: [u8]) -> u64 { 0 }
