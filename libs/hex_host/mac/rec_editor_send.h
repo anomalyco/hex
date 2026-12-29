@@ -27,6 +27,11 @@ enum {
 #define RE_SEND_ROW_H 32.0
 #define RE_SEND_EVENT_MAX 16384u
 
+// A pending delivery close only fires while the same recording generation is still open.
+static inline BOOL re_close_gen_matches(uint64_t scheduled, uint64_t current, uint64_t view) {
+    return scheduled != 0 && scheduled == current && scheduled == view;
+}
+
 static inline NSString *re_send_utf8(const uint8_t *bytes, uint64_t len) {
     if (!bytes || len == 0) return @"";
     if (len > (1ULL << 22)) return @"";

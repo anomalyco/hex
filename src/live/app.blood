@@ -618,6 +618,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         qa_flush_dismiss_hint(mut app, mut db)
         flush_capture_intro_seen(mut app, mut db)
         step_live_rec_editor(mut app)
+        if cap_take_delivery_error_cue(mut app.capture) { let _ = app.settings.sfx.play(.Error) }
         step_blood_shot_editor(mut app, cap_now_ms)
         step_native_shot_editor(mut app, cap_now_ms)
         step_live_paste_picker(mut app, mut db, now_ns, cap_now_ms.to_i64())

@@ -2,6 +2,14 @@
 /// Pure/offline: never touches the network or a live OpenCode instance.
 namespace hex
 
+test "delivery error cue is consumed once per failure" {
+    let rt = LiveCaptureRuntime {}
+    assert !cap_take_delivery_error_cue(mut rt)
+    rt.delivery_error_cue = true
+    assert cap_take_delivery_error_cue(mut rt)
+    assert !cap_take_delivery_error_cue(mut rt)
+}
+
 test "rec_send_duration_label rounds up to whole seconds" {
     assert rec_send_duration_label(0) == "0:00"
     assert rec_send_duration_label(1) == "0:01"

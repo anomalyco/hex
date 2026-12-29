@@ -97,6 +97,27 @@ static void test_live_pause_and_selection_click(void) {
     assert(CGRectEqualToRect(sv->_st.selRect, CGRectMake(100, 100, 200, 150)));
 }
 
+static void test_toggle_label_hover_at_rest(void) {
+    RhState st;
+    memset(&st, 0, sizeof(st));
+    st.hoverTag = RH_HIT_NONE;
+    // Arrow-less tiles (Audio, Clicks, Keys) must keep their resting label ink when hoverTag == 0.
+    assert(!rh_toggle_label_hot(&st, &RH_TILES[1], NO));
+    assert(!rh_toggle_label_hot(&st, &RH_TILES[3], NO));
+    assert(!rh_toggle_label_hot(&st, &RH_TILES[4], NO));
+    // Arrow tiles (Mic, Camera) only light their label while the chevron itself is hovered.
+    assert(!rh_toggle_label_hot(&st, &RH_TILES[0], YES));
+    st.hoverTag = RH_HIT_ARROW_MIC;
+    assert(rh_toggle_label_hot(&st, &RH_TILES[0], YES));
+    assert(!rh_toggle_label_hot(&st, &RH_TILES[0], NO));
+    st.hoverTag = RH_HIT_TILE_MIC;
+    assert(!rh_toggle_label_hot(&st, &RH_TILES[0], YES));
+    // Unavailable camera hides the chevron, so its label never becomes hot.
+    st.hoverTag = RH_HIT_ARROW_CAM;
+    assert(rh_toggle_label_hot(&st, &RH_TILES[2], YES));
+    assert(!rh_toggle_label_hot(&st, &RH_TILES[2], NO));
+}
+
 static void test_cam_pip_uid_guards(void) {
     // Test binary has no Info.plist NSCameraUsageDescription, so list must fail closed without touching AVCaptureDevice.
     uint8_t buf[256] = { 0 };
@@ -118,8 +139,9 @@ int main(void) {
         test_picker_record_confirm();
         test_meta_tsv_and_rect();
         test_live_pause_and_selection_click();
+        test_toggle_label_hover_at_rest();
         test_cam_pip_uid_guards();
-        printf("ok: rec_hud_tests (picker_window_flag, meta_tsv, rect, live_pause, selection_click, cam_pip_uid)\n");
+        printf("ok: rec_hud_tests (picker_window_flag, meta_tsv, rect, live_pause, selection_click, toggle_hover, cam_pip_uid)\n");
     }
     return 0;
 }

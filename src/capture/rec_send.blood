@@ -258,6 +258,7 @@ priv fn rec_send_start_delivery(
     if app.rec_send.send_tok != 0 {
         rec_send_remove_temp_sheet(sheet_path)
         host_rec_editor_set_send_status(REC_SEND_STATUS_FAILED, "Send already in progress")
+        app.capture.delivery_error_cue = true
         return
     }
     let ep = router_discover_endpoint()
@@ -267,12 +268,14 @@ priv fn rec_send_start_delivery(
         .Ok(p) => p
         .Err(msg) => {
             host_rec_editor_set_send_status(REC_SEND_STATUS_FAILED, msg)
+            app.capture.delivery_error_cue = true
             return
         }
     }
     let tok = host_loopback_http_submit("POST", prep.host, prep.port, prep.api_path, prep.auth, prep.payload, 5000)
     if tok == 0 {
         host_rec_editor_set_send_status(REC_SEND_STATUS_FAILED, "Couldn't reach OpenCode")
+        app.capture.delivery_error_cue = true
         return
     }
     app.rec_send.send_tok = tok
@@ -338,6 +341,7 @@ priv fn rec_send_poll_http(mut app: LiveRuntime, open: bool)
             app.rec_send.send_title = ""
             let (kind, note) = rec_send_outcome_note(res, title)
             if open { host_rec_editor_set_send_status(kind, note) }
+            if kind == REC_SEND_STATUS_FAILED { app.capture.delivery_error_cue = true }
             ract_apply_picker_deliver_note(mut app.history, note)
         }
     }

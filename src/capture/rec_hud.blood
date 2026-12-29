@@ -278,7 +278,9 @@ priv fn cap_start_rec_from_setup_with(mut app: LiveRuntime, now_ms: u64, mut io:
         ok = io.start_ok
     } else {
         let root = capture_root_dir(app.capture)
-        if want_tmp { cap_sweep_temp_recordings(app.capture.base_dir, now_ms) }
+        if !host_rec_editor_is_open() {
+            let _ = cap_sweep_temp_recordings_protected(app.capture.base_dir, now_ms, app.capture.active_rec_path)
+        }
         let dir = if want_tmp { capture_temp_dir(app.capture.base_dir) } else { capture_default_dir(root, .Recording) }
         let _ = try {
             std.sys.Fs.make_dir_all(dir)?

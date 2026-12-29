@@ -261,6 +261,12 @@ static const RhTile RH_TILES[5] = {
 };
 static inline CGFloat rh_options_w(void) { return 14.0 + hg_text_w(@"Options", HG_F_BODY) + 5.0 + 8.0 + 13.0; }
 
+// A tile label only takes its hover ink when the tile actually has a chevron and that chevron is hovered;
+// `hoverTag == 0` is "nothing hovered", so it must never match an arrow-less tile's zero arrow tag.
+static inline BOOL rh_toggle_label_hot(const RhState *st, const RhTile *t, BOOL arrow) {
+    return arrow && t->arrow != 0 && st->hoverTag == t->arrow;
+}
+
 // One column of the toggle row: a round button, and under it its name, which opens a menu where it has a chevron.
 static inline void rh_draw_toggle(CGContextRef ctx, CGRect col, const RhTile *t, const RhState *st, RhHitList *hits) {
     BOOL gone = t->tag == RH_HIT_TILE_CAM && (st->flags & RH_FLAG_CAM_UNAVAILABLE) != 0;
@@ -282,8 +288,9 @@ static inline void rh_draw_toggle(CGContextRef ctx, CGRect col, const RhTile *t,
     NSColor *glyph = gone ? rh_ink(st, 0.30) : on ? hg_white(1.0) : rh_ink(st, HG_INK_2);
     hg_draw_symbol(ctx, on ? t->on : t->off, 15.0, NSFontWeightMedium, cx, CGRectGetMidY(disc), glyph);
     BOOL open = arrow && st->openMenu == t->menu;
-    if (arrow) hg_draw_control(ctx, label, RH_LABEL_H * 0.5, HG_QUIET, (HgTouch){ st->hoverTag == t->arrow, st->pressedTag == t->arrow, open }, st->dark);
-    NSColor *ink = rh_ink(st, gone ? 0.30 : (on || open || st->hoverTag == t->arrow) ? HG_INK : HG_INK_2);
+    BOOL labelHot = rh_toggle_label_hot(st, t, arrow);
+    if (arrow) hg_draw_control(ctx, label, RH_LABEL_H * 0.5, HG_QUIET, (HgTouch){ labelHot, st->pressedTag == t->arrow, open }, st->dark);
+    NSColor *ink = rh_ink(st, gone ? 0.30 : (on || open || labelHot) ? HG_INK : HG_INK_2);
     CGFloat mid = CGRectGetMidY(label);
     hg_text(ctx, name, HG_F_SMALL, nx, mid, nw + 1.0, -1, ink);
     if (arrow) hg_draw_symbol(ctx, @"chevron.down", 7.5, NSFontWeightBold, nx + nw + 3.0 + 4.0, mid + 0.5, rh_ink(st, open ? HG_INK : HG_INK_2));

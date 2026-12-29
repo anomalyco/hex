@@ -1,0 +1,136 @@
+/// Private temporary recording retention (#4177): bounds `<base>/tmp-recordings` to
+/// 500 entries and 512 MiB alongside the existing 24 h sweep, oldest-first, while
+/// always keeping an active/in-use recording path. User-saved `screen-recordings`
+/// and every other capture folder are never touched.
+namespace hex
+
+priv const REC_TEMP_MAX_ENTRIES: u64 = 500
+priv const REC_TEMP_MAX_BYTES: u64 = 512 * 1024 * 1024
+priv const REC_TEMP_MAX_AGE_MS: u64 = 86_400_000
+
+priv struct RecTempEntry {
+    name: str
+    path: str
+    size_bytes: u64
+    modified_ms: u64
+}
+
+/// Pure retention planner for private temp recording files. Newest entries are kept
+/// first; expired, over-count, or over-byte entries are returned oldest-first for
+/// removal. A protected (active/in-use) path is always kept and still counts toward
+/// the caps so newer entries are not needlessly evicted.
+priv fn cap_rec_temp_retention_plan(
+    items: [RecTempEntry],
+    now_ms: u64,
+    max_entries: u64,
+    max_bytes: u64,
+    protected_path: str,
+) -> Vec<str> {
+    let order: Vec<u64> = []
+    for i in 0..items.len() { order.push(i) }
+    order.sort_by { ia, ib =>
+        let a = items[ia]
+        let b = items[ib]
+        if a.modified_ms > b.modified_ms { .Less }
+        else if a.modified_ms < b.modified_ms { .Greater }
+        else if a.name > b.name { .Less }
+        else if a.name < b.name { .Greater }
+        else { .Equal }
+    }
+    let kept_count: u64 = 0
+    let kept_bytes: u64 = 0
+    let evict: Vec<str> = []
+    for idx in order {
+        let it = items[idx]
+        let protected = protected_path.len() > 0 && path_eq(it.path, protected_path)
+        let expired = now_ms > 0 && it.modified_ms > 0 && now_ms > it.modified_ms && (now_ms - it.modified_ms) >= REC_TEMP_MAX_AGE_MS
+        let over_count = kept_count >= max_entries
+        let over_bytes = if it.size_bytes > max_bytes { true } else { kept_bytes > max_bytes - it.size_bytes }
+        if !protected && (expired || over_count || over_bytes) {
+            evict.push(it.path.clone())
+        } else {
+            kept_count += 1
+            kept_bytes += it.size_bytes
+        }
+    }
+    let oldest_first: Vec<str> = []
+    for i in 0..evict.len() {
+        oldest_first.push(evict[evict.len() - 1 - i].clone())
+    }
+    oldest_first
+}
+
+/// True only for a direct, non-symlink regular file inside `dir` (the private temp dir).
+priv fn cap_is_temp_recording_file(dir: str, path: str) -> bool needs { std.sys.Fs } {
+    if path.len() == 0 || path.len() > 4096 || cap_has_nul(path) { return false }
+    let prefix = "${dir}/"
+    if !path.starts_with(prefix) { return false }
+    let leaf = path[prefix.len()..path.len()]
+    if leaf.len() == 0 || leaf == "." || leaf == ".." { return false }
+    if leaf.contains("/") || leaf.contains("\\") { return false }
+    if cap_is_symlink(path) { return false }
+    let st = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => return false }
+    st.kind is std.sys.FileKind.File
+}
+
+priv fn cap_collect_temp_recordings(dir: str, now_ms: u64) -> Vec<RecTempEntry> needs { std.sys.Fs } {
+    let out: Vec<RecTempEntry> = []
+    let entries: Vec<std.sys.DirEntry> = try {
+        std.sys.Fs.list(dir)?
+    } catch {
+        std.sys.IoError { .. } => return out
+    }
+    for e in entries {
+        if !(e.kind is std.sys.FileKind.File) { continue }
+        let full = "${dir}/${e.name}"
+        if cap_is_symlink(full) { continue }
+        let st = try {
+            std.sys.Fs.stat(full)?
+        } catch {
+            std.sys.IoError { .. } => continue
+        }
+        if !(st.kind is std.sys.FileKind.File) { continue }
+        let modified_ms: u64 = if st.modified.ns > 0 { (st.modified.ns / 1_000_000).to_u64() } else { now_ms }
+        out.push(RecTempEntry { name: e.name.clone(), path: full, size_bytes: st.len, modified_ms })
+    }
+    out
+}
+
+priv fn cap_sweep_recording_retention(base_dir: str, now_ms: u64, protected_path: str) -> u64 needs { std.sys.Fs } {
+    let clean = capture_strip_trailing_slashes(base_dir.trim())
+    if clean.len() == 0 || path_is_root(clean) { return 0u64 }
+    let dir = capture_temp_dir(clean)
+    if cap_is_symlink(dir) { return 0u64 }
+    let is_dir: bool = try {
+        std.sys.Fs.stat(dir)?.kind is std.sys.FileKind.Dir
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !is_dir { return 0u64 }
+    let items = cap_collect_temp_recordings(dir, now_ms)
+    if items.len() == 0 { return 0u64 }
+    let evict = cap_rec_temp_retention_plan(items.view_of(), now_ms, REC_TEMP_MAX_ENTRIES, REC_TEMP_MAX_BYTES, protected_path)
+    let removed: u64 = 0
+    for p in evict {
+        if !cap_is_temp_recording_file(dir, p) { continue }
+        let ok = try {
+            std.sys.Fs.remove(p)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        if ok { removed += 1 }
+    }
+    removed
+}
+
+/// Bounds `<base>/tmp-recordings` (24 h, 500 entries, 512 MiB) while keeping
+/// `protected_path`, then applies the existing 24 h sweep to `<base>/tmp-stills`.
+/// Only Blood Hex's private temp directories are touched.
+priv fn cap_sweep_temp_recordings_protected(base_dir: str, now_ms: u64, protected_path: str) -> u64 needs { std.sys.Fs } {
+    let clean = capture_strip_trailing_slashes(base_dir.trim())
+    if clean.len() == 0 || path_is_root(clean) { return 0u64 }
+    let removed = cap_sweep_recording_retention(clean, now_ms, protected_path)
+    cap_sweep_temp_dir(capture_still_lease_dir(clean), now_ms)
+    removed
+}
