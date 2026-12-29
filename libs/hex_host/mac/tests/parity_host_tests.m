@@ -241,6 +241,73 @@ static void test_picker_geom(void) {
     assert(hex_picker_is_click(100, 100, 100, 200, 1000, 800) == 0);
 }
 
+static void test_picker_ocr_tag_geom(void) {
+    // Visibility and floating W x H / coordinate badge suppression (Hex #4320).
+    for (uint64_t m = 0; m <= 4; m++) {
+        int is_ocr = (m == HEX_PICKER_MODE_OCR) ? 1 : 0;
+        assert(hex_picker_show_ocr_tag(m, 1, 0) == is_ocr);
+        assert(hex_picker_show_ocr_tag(m, 0, 0) == 0);
+        assert(hex_picker_show_ocr_tag(m, 1, 1) == 0);
+        assert(hex_picker_show_ocr_tag(m, 0, 1) == 0);
+        assert(hex_picker_show_floating_badge(m) == (is_ocr ? 0 : 1));
+    }
+
+    const double sw = 960.0, sh = 600.0;
+    const double off = HEX_PICKER_OCR_TAG_OFFSET;
+    const double tw = HEX_PICKER_OCR_TAG_W;
+    const double th = HEX_PICKER_OCR_TAG_H;
+    const double margin = HEX_PICKER_BADGE_MARGIN;
+    double x = 0, y = 0, w = 0, h = 0;
+    double px = 0, py = 0, pw = 0, ph = 0;
+
+    // Idle center: sits bottom-right of the pointer (top-left coords).
+    hex_picker_ocr_tag_rect_tl(480, 300, 480, 300, 0, 0, 0, sw, sh, &x, &y, &w, &h);
+    assert(x == 480 + off && y == 300 + off && w == tw && h == th);
+
+    // Press (drag active, pointer == drag origin): zero jump from idle, including near edges.
+    hex_picker_ocr_tag_rect_tl(480, 300, 480, 300, 1, 480, 300, sw, sh, &px, &py, &pw, &ph);
+    assert(px == x && py == y && pw == w && ph == h);
+    hex_picker_ocr_tag_rect_tl(955, 595, 955, 595, 0, 0, 0, sw, sh, &x, &y, &w, &h);
+    hex_picker_ocr_tag_rect_tl(955, 595, 955, 595, 1, 955, 595, sw, sh, &px, &py, &pw, &ph);
+    assert(x == 955 - off - tw && y == 595 - off - th);
+    assert(px == x && py == y && pw == w && ph == h);
+
+    // Forward drag (right and down): stays bottom-right, outside the selection.
+    hex_picker_ocr_tag_rect_tl(560, 380, 560, 380, 1, 180, 120, sw, sh, &x, &y, &w, &h);
+    assert(x == 560 + off && y == 380 + off);
+
+    // Backward drag: left only, up only, and both flip outside the selection.
+    hex_picker_ocr_tag_rect_tl(200, 380, 200, 380, 1, 480, 300, sw, sh, &x, &y, &w, &h);
+    assert(x == 200 - off - tw && y == 380 + off);
+    hex_picker_ocr_tag_rect_tl(560, 150, 560, 150, 1, 480, 300, sw, sh, &x, &y, &w, &h);
+    assert(x == 560 + off && y == 150 - off - th);
+    hex_picker_ocr_tag_rect_tl(200, 150, 200, 150, 1, 480, 300, sw, sh, &x, &y, &w, &h);
+    assert(x == 200 - off - tw && y == 150 - off - th);
+
+    // Exact right/bottom edge flip boundaries (idle and forward drag).
+    int fx = -1, fy = -1;
+    double rx_edge = sw - margin - (off + tw);
+    double by_edge = sh - margin - (off + th);
+    hex_picker_ocr_tag_flip(rx_edge, by_edge, 1, 100, 100, sw, sh, &fx, &fy);
+    assert(fx == 0 && fy == 0);
+    hex_picker_ocr_tag_flip(rx_edge + 0.5, by_edge + 0.5, 1, 100, 100, sw, sh, &fx, &fy);
+    assert(fx == 1 && fy == 1);
+
+    // Exact left/top edge flip-back boundaries during backward drag.
+    double lx_edge = margin + off + tw;
+    double ty_edge = margin + off + th;
+    hex_picker_ocr_tag_flip(lx_edge, ty_edge, 1, 480, 300, sw, sh, &fx, &fy);
+    assert(fx == 1 && fy == 1);
+    hex_picker_ocr_tag_flip(lx_edge - 0.5, ty_edge - 0.5, 1, 480, 300, sw, sh, &fx, &fy);
+    assert(fx == 0 && fy == 0);
+    hex_picker_ocr_tag_flip(10.0, 10.0, 1, 480, 300, sw, sh, &fx, &fy);
+    assert(fx == 0 && fy == 0);
+
+    // Non-finite drag origin does not trigger a backward flip.
+    hex_picker_ocr_tag_flip(200.0, 150.0, 1, NAN, INFINITY, sw, sh, &fx, &fy);
+    assert(fx == 0 && fy == 0);
+}
+
 static void test_rdp_bundle_matching(void) {
     assert(hex_is_remote_desktop_bundle_cstr("com.microsoft.rdc.macos"));
     assert(hex_is_remote_desktop_bundle_cstr("COM.MICROSOFT.RDC.MACOS"));
@@ -359,6 +426,7 @@ int main(void) {
     test_annot_badges_non_occluding(dir);
     test_annot_media_batch_async(dir);
     test_picker_geom();
+    test_picker_ocr_tag_geom();
     test_rdp_bundle_matching();
     test_meeting_capsule_anim_and_wave();
     rm_rf_dir(dir);
