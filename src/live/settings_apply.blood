@@ -2,19 +2,11 @@
 /// Each helper owns its runtime update, side effects, canonical SQLite key, and `history.dirty` flag.
 namespace hex
 
-/// Canonical SQLite key for the HUD oscilloscope style (exposed to `ctl get`/`set` as `scope_style`).
-priv const SETTING_KEY_SCOPE: str = "scope"
-
-/// Maps a `ctl` setting key to its canonical SQLite `settings` table key.
-priv fn live_setting_db_key(key: str) -> str {
-    if key == "scope_style" { SETTING_KEY_SCOPE.clone() } else { key.clone() }
-}
-
 /// Persists `(key, val)` under its canonical SQLite key. On failure, records `app.history.status_note`,
 /// marks `app.history.dirty`, and returns `.Some(error_text)` so callers leave runtime state untouched.
 priv fn save_live_setting_checked(mut app: LiveRuntime, key: str, val: str, mut db: bsqlite.Database) -> Option<str> needs { std.sys.Fs } {
     let save_err = try {
-        history_set_setting(mut db, live_setting_db_key(key), val)?
+        history_set_setting(mut db, setting_db_key(key), val)?
         ""
     } catch { err => bsqlite.error_text(err) }
     if save_err.len() == 0 { return .None }

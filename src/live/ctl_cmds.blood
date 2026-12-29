@@ -79,19 +79,21 @@ priv fn ctl_get_setting(app: LiveRuntime, key: str, mut db: bsqlite.Database) ->
         else if key == "live_words_max_width" { "${app.hud.live_words_max_width}" }
         else if key == "live_words_rim" { app.settings.live_words_rim.slug() }
         else if key == "capture_timer_seconds" { "${app.capture.settings.timer_seconds}" }
+        else if key == "appearance" { app.history.theme_mode.slug() }
         else { labs_get_setting(app.settings.labs, app.settings.labs_texts, key) ?? (load_text_setting(mut db, key) ?? "") }
     "${v}\n"
 }
 
 priv fn ctl_set_setting(
     mut app: LiveRuntime,
-    key: str,
+    raw_key: str,
     val: str,
     active: bool,
     asr: u64,
     mut db: bsqlite.Database,
     mut reload_rules: bool,
 ) -> str needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs, std.sys.Stdio } {
+    let key = raw_key.trim()
     let canon = match validate_setting_kv(key, val) {
         .Err(e) => return "err ${e}\n"
         .Ok(c) => c

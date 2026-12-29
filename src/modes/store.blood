@@ -71,6 +71,22 @@ priv fn ppa_save_commands(mut db: bsqlite.Database, cmds: [PersonalTextCommand])
     try_set_setting(mut db, "personal_commands", ppa_serialize_commands(cmds))
 }
 
+/// Live runtime state for per-app/site dictation modes and personal text commands.
+priv struct LiveModesRuntime {
+    modes: Vec<DictationMode> = []
+    custom_modes: bool = false
+    commands: Vec<PersonalTextCommand> = []
+}
+
+priv fn init_live_modes(mut db: bsqlite.Database) -> LiveModesRuntime needs { std.sys.Fs } {
+    let (modes, custom) = ppa_load_modes(mut db)
+    let commands = match load_text_setting(mut db, "personal_commands") {
+        .Some(raw) => ppa_parse_commands(raw)
+        .None => []
+    }
+    LiveModesRuntime { modes, custom_modes: custom, commands }
+}
+
 @derive(Copy)
 priv struct LiveModeEntry {
     matched: bool = false
@@ -81,7 +97,7 @@ priv struct LiveModeEntry {
 
 /// Reads the frontmost app's display name for mode matching when it still matches `target_bundle`.
 priv fn live_target_app_name(app: LiveRuntime, target_bundle: str) -> str needs { hex_host.PasteHost } {
-    if !app.settings.app_modes_enabled || !app.paste_picker.custom_modes { return "" }
+    if !app.settings.app_modes_enabled || !app.modes.custom_modes { return "" }
     if target_bundle.len() == 0 || host_frontmost_bundle() == target_bundle {
         return host_frontmost_app_name()
     }
@@ -89,7 +105,7 @@ priv fn live_target_app_name(app: LiveRuntime, target_bundle: str) -> str needs 
 }
 
 /// Resolves the active app/URL mode once, including its `DictationStyle`.
-priv fn live_dictation_mode_info(rt: LivePastePickerRuntime, app_bundle: str, app_name: str, page_url: str, app_modes_enabled: bool) -> LiveModeEntry {
+priv fn live_dictation_mode_info(rt: LiveModesRuntime, app_bundle: str, app_name: str, page_url: str, app_modes_enabled: bool) -> LiveModeEntry {
     if !app_modes_enabled || !rt.custom_modes { return LiveModeEntry {} }
     if match_dictation_mode_with_name(rt.modes.view_of(), app_bundle, app_name, page_url) is .Some(idx) && idx < rt.modes.len() {
         let m = rt.modes[idx]
@@ -99,7 +115,7 @@ priv fn live_dictation_mode_info(rt: LivePastePickerRuntime, app_bundle: str, ap
 }
 
 /// Returns the active app/URL mode's optional transform spec (empty when unset, `"none"` when cleared).
-priv fn live_dictation_mode_transform(rt: LivePastePickerRuntime, app_bundle: str, app_name: str, page_url: str, app_modes_enabled: bool) -> str {
+priv fn live_dictation_mode_transform(rt: LiveModesRuntime, app_bundle: str, app_name: str, page_url: str, app_modes_enabled: bool) -> str {
     if !app_modes_enabled || !rt.custom_modes { return "" }
     if match_dictation_mode_with_name(rt.modes.view_of(), app_bundle, app_name, page_url) is .Some(idx) && idx < rt.modes.len() {
         return rt.modes[idx].transform.clone()
@@ -108,7 +124,7 @@ priv fn live_dictation_mode_transform(rt: LivePastePickerRuntime, app_bundle: st
 }
 
 /// Returns `(matched, cleanup_enabled, auto_submit)` for the active app/URL mode.
-priv fn live_dictation_mode_flags(rt: LivePastePickerRuntime, app_bundle: str, app_name: str, page_url: str, app_modes_enabled: bool) -> (bool, bool, bool) {
+priv fn live_dictation_mode_flags(rt: LiveModesRuntime, app_bundle: str, app_name: str, page_url: str, app_modes_enabled: bool) -> (bool, bool, bool) {
     let mi = live_dictation_mode_info(rt, app_bundle, app_name, page_url, app_modes_enabled)
     (mi.matched, mi.cleanup_enabled, mi.auto_submit)
 }
@@ -125,7 +141,7 @@ priv struct DictationModeGate {
     commands: bool = true
 }
 
-priv fn apply_live_dictation_mode_gated(rt: LivePastePickerRuntime, text: str, target: DictationModeTarget, gate: DictationModeGate) -> str {
+priv fn apply_live_dictation_mode_gated(rt: LiveModesRuntime, text: str, target: DictationModeTarget, gate: DictationModeGate) -> str {
     let use_modes = gate.modes && rt.custom_modes
     let use_cmds = gate.commands && rt.commands.len() > 0
     if !use_modes && !use_cmds { return text.clone() }

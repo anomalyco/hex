@@ -238,7 +238,7 @@ priv fn classify_auto_submit(inp: AutoSubmitInputs) -> AutoSubmitKind {
 
 priv fn refresh_dictation_target_url(mut app: LiveRuntime) needs { hex_host.PasteHost } {
     app.hud.target_url = ""
-    app.hud.target_url_tok = if app.settings.app_modes_enabled && app.paste_picker.custom_modes {
+    app.hud.target_url_tok = if app.settings.app_modes_enabled && app.modes.custom_modes {
         host_ax_url_prefetch()
     } else {
         0u64
@@ -247,7 +247,7 @@ priv fn refresh_dictation_target_url(mut app: LiveRuntime) needs { hex_host.Past
 
 /// Freezes the dictation's start-time URL snapshot once so cleanup, transform, and auto-submit agree.
 priv fn latch_dictation_target_url(mut app: LiveRuntime) -> str needs { hex_host.PasteHost } {
-    if !app.settings.app_modes_enabled || !app.paste_picker.custom_modes {
+    if !app.settings.app_modes_enabled || !app.modes.custom_modes {
         app.hud.target_url_tok = 0
         app.hud.target_url = ""
         return ""
@@ -294,7 +294,7 @@ priv fn live_finish_with_cleanup(mut app: LiveRuntime, raw: str, job_id: u64, is
     let cancelled = events_has_cancel(events.view_of())
     let page_url = latch_dictation_target_url(mut app)
     let app_name = live_target_app_name(app, app.machine.target_app)
-    let mi = live_dictation_mode_info(app.paste_picker, app.machine.target_app, app_name, page_url, app.settings.app_modes_enabled)
+    let mi = live_dictation_mode_info(app.modes, app.machine.target_app, app_name, page_url, app.settings.app_modes_enabled)
     let mode_allows = !mi.matched || mi.cleanup_enabled
     let gate = CleanupGateInput {
         enabled: app.settings.cleanup_enabled,
@@ -590,7 +590,7 @@ priv fn step_live_commands(mut app: LiveRuntime, event: Event, now_ns: u64, mut 
         } else if action is .Dictate { text } && text.len() > 0 && !onboarding_should_capture_paste(app) {
             let page_url = latch_dictation_target_url(mut app)
             let mode_target = DictationModeTarget { bundle: app.machine.target_app.clone(), name: live_target_app_name(app, app.machine.target_app), url: page_url }
-            let tx = apply_live_dictation_mode_gated(app.paste_picker, text, mode_target, DictationModeGate { modes: app.settings.app_modes_enabled, commands: app.settings.commands_enabled })
+            let tx = apply_live_dictation_mode_gated(app.modes, text, mode_target, DictationModeGate { modes: app.settings.app_modes_enabled, commands: app.settings.commands_enabled })
             if tx.len() > 0 { tx = apply_live_script_transform(app, tx, mode_target) }
             action = .Dictate { text: tx }
         }
@@ -694,8 +694,8 @@ priv fn step_live_commands(mut app: LiveRuntime, event: Event, now_ns: u64, mut 
                     let rel_ns = app.hud.release_ns
                     let page_url_s = if remember_last || rel_ns > 0 { latch_dictation_target_url(mut app) } else { "" }
                     let app_name_s = live_target_app_name(app, app_bundle)
-                    let (mb, _, mb_sub) = live_dictation_mode_flags(app.paste_picker, app_bundle, app_name_s, "", app.settings.app_modes_enabled)
-                    let (mm_s, _, m_sub) = live_dictation_mode_flags(app.paste_picker, app_bundle, app_name_s, page_url_s, app.settings.app_modes_enabled)
+                    let (mb, _, mb_sub) = live_dictation_mode_flags(app.modes, app_bundle, app_name_s, "", app.settings.app_modes_enabled)
+                    let (mm_s, _, m_sub) = live_dictation_mode_flags(app.modes, app_bundle, app_name_s, page_url_s, app.settings.app_modes_enabled)
                     let b_auto = auto_submit_matches(app.settings.auto_submit_mask, app.settings.auto_submit_extra.view_of(), app_bundle)
                     let sub_kind = if remember_last { classify_auto_submit(AutoSubmitInputs { bundle_auto: b_auto, bundle_mode_sub: mb && mb_sub, resolved_mode_sub: mm_s && m_sub, has_url: page_url_s.len() > 0 }) } else { AutoSubmitKind.Off }
                     if remember_last && (sub_kind is .Off) && !(rel_ns > 0 && app.settings.labs.copy_only) {

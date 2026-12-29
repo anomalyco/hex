@@ -131,6 +131,7 @@ priv struct LiveRuntime {
     annot: LiveAnnotRuntime = LiveAnnotRuntime {}
     router: RouterRuntime = RouterRuntime {}
     paste_picker: LivePastePickerRuntime = LivePastePickerRuntime {}
+    modes: LiveModesRuntime = LiveModesRuntime {}
     local_api: LiveLocalApiRuntime = LiveLocalApiRuntime {}
     drop: DropTranscribeState = DropTranscribeState {}
     downloads: ModelDownloadRuntime = ModelDownloadRuntime {}
@@ -282,7 +283,8 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         history: HistoryUiState.new(),
         meetings: init_live_meetings(mut db, db_path),
         capture: init_live_capture(mut db, db_path),
-        paste_picker: init_live_paste_picker(mut db),
+        paste_picker: init_live_paste_picker(),
+        modes: init_live_modes(mut db),
         local_api: init_live_local_api(db_path),
         status,
         menu: LiveStatusState.new(),

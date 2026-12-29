@@ -237,4 +237,28 @@ test "modes pane click ignores cards scrolled underneath the pinned add bar" {
     assert modes_pane_click(712.0, 616.0, 120.0, ms, lay.add.x + 20.0, lay.add.y + 10.0) == .None
 }
 
+test "init_live_modes loads defaults then persisted modes and personal commands" {
+    provide { std.sys.SystemFs } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let initial = init_live_modes(mut db)
+        assert !initial.custom_modes
+        assert initial.modes.len() == default_dictation_modes().len()
+        assert initial.commands.is_empty()
+
+        let custom: Vec<DictationMode> = [
+            DictationMode { id: "chat", name: "Chat", is_global: false, style: DictationStyle.Casual },
+        ]
+        let cmds: Vec<PersonalTextCommand> = [
+            PersonalTextCommand { id: "sig", trigger: "sign off", replacement: "Best", enabled: true },
+        ]
+        assert ppa_save_modes(mut db, custom.view_of())
+        assert ppa_save_commands(mut db, cmds.view_of())
+        let reloaded = init_live_modes(mut db)
+        assert reloaded.custom_modes
+        assert reloaded.modes.len() == 1 && reloaded.modes[0].id == "chat"
+        assert reloaded.commands.len() == 1 && reloaded.commands[0].id == "sig"
+    }
+}
+
 priv fn modes_content_bottom(ms: ModesUiState) -> f32 { modes_content_bottom_for(ms, DS_WINDOW_W) }

@@ -25,12 +25,12 @@ test "mode and script transforms run before commit_transcript for history, paste
         defer { bsqlite.Database.close(move db) }
 
         let app = tx_new_finalizing_app(mut db, tmp.path(), "um Hello Foo.")
-        app.paste_picker.custom_modes = true
+        app.modes.custom_modes = true
         let m = DictationMode { id: "docs", name: "Docs", is_global: false, style: DictationStyle.Verbatim, cleanup_enabled: true, auto_submit: false }
         m.apps.push("com.test")
         m.hosts.push("docs.example.com")
         m.replacements.push(Replacement { find: "foo", replace: "Bar", whole_word: true })
-        app.paste_picker.modes.push(m)
+        app.modes.modes.push(m)
         app.hud.target_url = "https://docs.example.com/note"
         app.hud.target_url_tok = 0
         app.settings.dictation_transform = "lowercase,no-trailing-punctuation"
@@ -59,13 +59,13 @@ test "ReturnToAppCheck.Defer does not re-apply mode or script transforms on retr
         defer { bsqlite.Database.close(move db) }
 
         let app = tx_new_finalizing_app(mut db, tmp.path(), "alpha.")
-        app.paste_picker.custom_modes = true
+        app.modes.custom_modes = true
         let m = DictationMode { id: "step", name: "Step", is_global: false, style: DictationStyle.Verbatim, cleanup_enabled: true, auto_submit: false }
         m.apps.push("com.test")
         // Non-idempotent chain: a second pass would turn "Beta" into "gamma".
         m.replacements.push(Replacement { find: "alpha", replace: "Beta", whole_word: true })
         m.replacements.push(Replacement { find: "beta", replace: "gamma", whole_word: true })
-        app.paste_picker.modes.push(m)
+        app.modes.modes.push(m)
         app.settings.dictation_transform = "no-trailing-punctuation"
         // Pre-arm return_deadline_ns so labs_check_return_to_app returns Defer without activating any app.
         app.settings.labs.return_to_app = true
@@ -105,7 +105,7 @@ test "empty mode or script transform result skips paste and history save" {
         defer { bsqlite.Database.close(move db) }
 
         let app = tx_new_finalizing_app(mut db, tmp.path(), "drop me")
-        app.paste_picker.commands.push(PersonalTextCommand { id: "drop", trigger: "drop me", replacement: "", enabled: true })
+        app.modes.commands.push(PersonalTextCommand { id: "drop", trigger: "drop me", replacement: "", enabled: true })
 
         let pb = pb_memory("orig")
         let followups: Vec<Event> = []
@@ -119,7 +119,7 @@ test "empty mode or script transform result skips paste and history save" {
 
         // Script transform emptying a non-empty mode result also skips paste and history.
         let app2 = tx_new_finalizing_app(mut db, tmp.path(), "punct only")
-        app2.paste_picker.commands.push(PersonalTextCommand { id: "dot", trigger: "punct only", replacement: ".", enabled: true })
+        app2.modes.commands.push(PersonalTextCommand { id: "dot", trigger: "punct only", replacement: ".", enabled: true })
         app2.settings.dictation_transform = "no-trailing-punctuation"
         let followups2: Vec<Event> = []
         step_live_commands(mut app2, Event.OfflineFinished { gen: 1, text: "punct only", ok: true, t_ns: 900 * NS_PER_MS }, 900 * NS_PER_MS, mut db, mut followups2, mut pb)
