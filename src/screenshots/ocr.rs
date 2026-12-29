@@ -11,6 +11,7 @@ use crate::capture_host::CaptureTarget;
 use crate::screenshot_ocr::Error as VisionError;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+const COLD_REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
 const PROGRESS_AFTER: Duration = Duration::from_millis(500);
 const PROGRESS_EVERY: Duration = Duration::from_secs(2);
 const RECOVERY_TTL: Duration = Duration::from_secs(30);
@@ -19,6 +20,7 @@ const MAX_WORKERS: usize = 2;
 #[derive(Clone, Copy)]
 struct Config {
     request_timeout: Duration,
+    cold_request_timeout: Duration,
     progress_after: Duration,
     progress_every: Duration,
     recovery_ttl: Duration,
@@ -27,6 +29,7 @@ struct Config {
 
 const CONFIG: Config = Config {
     request_timeout: REQUEST_TIMEOUT,
+    cold_request_timeout: COLD_REQUEST_TIMEOUT,
     progress_after: PROGRESS_AFTER,
     progress_every: PROGRESS_EVERY,
     recovery_ttl: RECOVERY_TTL,
@@ -39,6 +42,7 @@ static RUNTIME: LazyLock<Arc<Runtime>> = LazyLock::new(|| Arc::new(Runtime::new(
 /// refused while busy, or stopped because the Lab turned off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Message {
+    Preparing,
     Reading,
     Copied,
     NoText,
@@ -49,7 +53,7 @@ enum Message {
 impl Message {
     const fn duration(self) -> Duration {
         match self {
-            Self::Reading | Self::Copied | Self::NoText => Duration::from_secs(2),
+            Self::Preparing | Self::Reading | Self::Copied | Self::NoText => Duration::from_secs(2),
             Self::ReadFailed => Duration::from_secs(4),
             Self::NotCopied => Duration::from_secs(6),
         }
@@ -57,6 +61,7 @@ impl Message {
 
     fn render(self, shortcut: Option<&str>) -> String {
         match self {
+            Self::Preparing => crate::desktop::i18n::tr("Preparing text recognition…").to_owned(),
             Self::Reading => crate::desktop::i18n::tr("Reading text…").to_owned(),
             Self::Copied => crate::desktop::i18n::tr("Text copied").to_owned(),
             Self::NoText => crate::desktop::i18n::tr("No text found").to_owned(),
@@ -326,6 +331,17 @@ impl Outcome {
             Self::WorkerStopped => "worker-stopped",
         }
     }
+
+    const fn is_failure(self) -> bool {
+        !matches!(
+            self,
+            Self::Copied
+                | Self::Empty
+                | Self::ClipboardConflict
+                | Self::LabDisabled
+                | Self::Superseded
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -403,6 +419,7 @@ struct JobContext<'a> {
     clipboard: &'a dyn Clipboard,
     notify: &'a (dyn Fn(Message) + Sync),
     lab_on: &'a (dyn Fn() -> bool + Sync),
+    cold: bool,
 }
 
 fn lock_commit(runtime: &Runtime) -> MutexGuard<'_, ()> {
@@ -412,19 +429,24 @@ fn lock_commit(runtime: &Runtime) -> MutexGuard<'_, ()> {
         .unwrap_or_else(|error| error.into_inner())
 }
 
-fn log_terminal(outcome: Outcome, started: Instant, job: Option<&JobDone>) {
+fn log_terminal(outcome: Outcome, cold: bool, started: Instant, job: Option<&JobDone>) {
     let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
     let capture_ms = job.map_or(0.0, |job| job.capture_ms);
     let recognize_ms = job.and_then(|job| job.recognize_ms).unwrap_or(0.0);
-    tracing::info!(
-        target: "hex::screenshots",
-        stage = outcome.stage(),
-        result = outcome.result(),
-        elapsed_ms,
-        capture_ms,
-        recognize_ms,
-        "screenshot OCR request finished"
-    );
+    let (stage, result) = (outcome.stage(), outcome.result());
+    if outcome.is_failure() {
+        tracing::warn!(
+            target: "hex::screenshots",
+            stage, result, cold, elapsed_ms, capture_ms, recognize_ms,
+            "screenshot OCR request finished"
+        );
+    } else {
+        tracing::info!(
+            target: "hex::screenshots",
+            stage, result, cold, elapsed_ms, capture_ms, recognize_ms,
+            "screenshot OCR request finished"
+        );
+    }
 }
 
 impl Runtime {
@@ -506,20 +528,25 @@ impl Runtime {
         terminal: (Outcome, Option<Message>),
     ) -> Outcome {
         let outcome = self.early(id, ctx, Some(terminal)).unwrap_or(terminal.0);
-        log_terminal(outcome, started, None);
+        log_terminal(outcome, ctx.cold, started, None);
         outcome
     }
 
     fn abort_before_job(&self, id: u64, started: Instant, ctx: &JobContext<'_>) -> Option<Outcome> {
         let outcome = self.early(id, ctx, None)?;
-        log_terminal(outcome, started, None);
+        log_terminal(outcome, ctx.cold, started, None);
         Some(outcome)
     }
 
     fn progress(&self, id: u64, ctx: &JobContext<'_>) {
         let _commit = lock_commit(self);
         if self.is_current(id) && (ctx.lab_on)() {
-            (ctx.notify)(Message::Reading);
+            let message = if ctx.cold {
+                Message::Preparing
+            } else {
+                Message::Reading
+            };
+            (ctx.notify)(message);
         }
     }
 
@@ -571,7 +598,7 @@ impl Runtime {
                 }
             }
         };
-        log_terminal(outcome, started, Some(&job));
+        log_terminal(outcome, ctx.cold, started, Some(&job));
         outcome
     }
 
@@ -593,18 +620,20 @@ impl Runtime {
             notify(Message::NotCopied);
             RecoveryResult::Failed
         };
-        let result_name = if result == RecoveryResult::Copied {
-            "copied"
+        let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+        if result == RecoveryResult::Copied {
+            tracing::info!(
+                target: "hex::screenshots",
+                stage = "recovery", result = "copied", elapsed_ms,
+                "screenshot OCR recovery finished"
+            );
         } else {
-            "write-failed"
-        };
-        tracing::info!(
-            target: "hex::screenshots",
-            stage = "recovery",
-            result = result_name,
-            elapsed_ms = started.elapsed().as_secs_f64() * 1000.0,
-            "screenshot OCR recovery finished"
-        );
+            tracing::warn!(
+                target: "hex::screenshots",
+                stage = "recovery", result = "write-failed", elapsed_ms,
+                "screenshot OCR recovery finished"
+            );
+        }
         result
     }
 
@@ -621,7 +650,12 @@ impl Runtime {
     {
         let Ticket { id, baseline, slot } = ticket;
         let started = Instant::now();
-        let deadline = started + self.config.request_timeout;
+        let timeout = if ctx.cold {
+            self.config.cold_request_timeout
+        } else {
+            self.config.request_timeout
+        };
+        let deadline = started + timeout;
         let (send, receive) = mpsc::sync_channel::<JobDone>(1);
         let worker = thread::Builder::new()
             .name("hex-screenshot-text-work".into())
@@ -720,18 +754,20 @@ pub(super) fn copy_text(target: CaptureTarget, frozen: Option<FrozenDisplay>) {
         return;
     }
     let started = Instant::now();
+    let cold = crate::screenshot_ocr::is_cold();
     let clipboard = SystemClipboard;
     let notify_ptr: fn(Message) = show;
     let lab_ptr: fn() -> bool = enabled;
+    let ctx = JobContext {
+        clipboard: &clipboard,
+        notify: &notify_ptr,
+        lab_on: &lab_ptr,
+        cold,
+    };
     let runtime = Arc::clone(&RUNTIME);
     let ticket = match runtime.begin(&clipboard) {
         Begin::Started(ticket) => ticket,
         Begin::Busy { id } => {
-            let ctx = JobContext {
-                clipboard: &clipboard,
-                notify: &notify_ptr,
-                lab_on: &lab_ptr,
-            };
             if runtime.finish_early(id, started, &ctx, (Outcome::Busy, None)) == Outcome::Busy {
                 crate::feedback::play(crate::feedback::Tone::Error);
             }
@@ -751,6 +787,7 @@ pub(super) fn copy_text(target: CaptureTarget, frozen: Option<FrozenDisplay>) {
                 clipboard: &clipboard,
                 notify: &notify,
                 lab_on: &lab_on,
+                cold,
             };
             let _ = coordinator_runtime.run_request(
                 ticket,
@@ -760,11 +797,6 @@ pub(super) fn copy_text(target: CaptureTarget, frozen: Option<FrozenDisplay>) {
             );
         });
     if spawned.is_err() {
-        let ctx = JobContext {
-            clipboard: &clipboard,
-            notify: &notify_ptr,
-            lab_on: &lab_ptr,
-        };
         fallback_runtime.finish_early(
             id,
             started,
@@ -879,6 +911,7 @@ mod tests {
     fn config() -> Config {
         Config {
             request_timeout: Duration::from_secs(2),
+            cold_request_timeout: Duration::from_secs(4),
             progress_after: Duration::from_secs(10),
             progress_every: Duration::from_secs(10),
             recovery_ttl: Duration::from_secs(30),
@@ -889,6 +922,7 @@ mod tests {
     fn timeout_config() -> Config {
         Config {
             request_timeout: Duration::from_millis(50),
+            cold_request_timeout: Duration::from_millis(500),
             progress_after: Duration::from_millis(5),
             progress_every: Duration::from_millis(10),
             ..config()
@@ -925,6 +959,7 @@ mod tests {
             clipboard,
             notify,
             lab_on,
+            cold: false,
         }
     }
 
@@ -1035,7 +1070,66 @@ mod tests {
         assert_eq!(board.text(), "keep");
         assert_eq!(board.count(), 1);
         assert!(log.lock().unwrap().contains(&Message::Reading));
+        assert!(!log.lock().unwrap().contains(&Message::Preparing));
         assert_eq!(last_notice(&log), Some(Message::ReadFailed));
+    }
+
+    #[test]
+    fn cold_request_uses_cold_timeout_and_preparing_notice() {
+        let cfg = timeout_config();
+        let runtime = Arc::new(Runtime::new(cfg));
+        let board = FakeClipboard::new("keep");
+        let (log, notify) = recorder();
+        let lab_on = lab_gate();
+        let ticket = started(&runtime, &board);
+        let mut ctx = context(&board, &notify, &lab_on);
+        ctx.cold = true;
+        let seen_deadline = Arc::new(Mutex::new(None));
+        let recorded_deadline = Arc::clone(&seen_deadline);
+        let before = Instant::now();
+        let outcome = runtime.run_request(
+            ticket,
+            &ctx,
+            || Ok(vec![1]),
+            move |_, deadline| {
+                *recorded_deadline.lock().unwrap() = Some(deadline);
+                std::thread::sleep(Duration::from_millis(120));
+                Ok("warmed".to_owned())
+            },
+        );
+        assert_eq!(outcome, Outcome::Copied);
+        assert_eq!(board.text(), "warmed");
+        assert!(seen_deadline.lock().unwrap().unwrap() >= before + cfg.cold_request_timeout);
+        let notices = log.lock().unwrap().clone();
+        assert!(notices.contains(&Message::Preparing));
+        assert!(!notices.contains(&Message::Reading));
+        assert_eq!(notices.last().copied(), Some(Message::Copied));
+    }
+
+    #[test]
+    fn warm_request_times_out_at_request_timeout_and_emits_reading() {
+        let runtime = Arc::new(Runtime::new(timeout_config()));
+        let board = FakeClipboard::new("keep");
+        let (log, notify) = recorder();
+        let lab_on = lab_gate();
+        let ticket = started(&runtime, &board);
+        let mut ctx = context(&board, &notify, &lab_on);
+        ctx.cold = false;
+        let outcome = runtime.run_request(
+            ticket,
+            &ctx,
+            || Ok(vec![1]),
+            |_, _| {
+                std::thread::sleep(Duration::from_millis(120));
+                Ok("late".to_owned())
+            },
+        );
+        assert_eq!(outcome, Outcome::TimedOut);
+        assert_eq!(board.text(), "keep");
+        let notices = log.lock().unwrap().clone();
+        assert!(notices.contains(&Message::Reading));
+        assert!(!notices.contains(&Message::Preparing));
+        assert_eq!(notices.last().copied(), Some(Message::ReadFailed));
     }
 
     #[test]
@@ -1244,6 +1338,34 @@ mod tests {
     #[test]
     fn not_copied_notice_lasts_longer() {
         assert_eq!(Message::NotCopied.duration(), Duration::from_secs(6));
+        assert_eq!(Message::Preparing.duration(), Duration::from_secs(2));
+        assert_eq!(
+            Message::Preparing.render(None),
+            "Preparing text recognition…"
+        );
+    }
+
+    #[test]
+    fn outcome_failure_classification_matches_log_levels() {
+        let failures = [
+            Outcome::CaptureUnavailable,
+            Outcome::EncodeFailed,
+            Outcome::RecognitionFailed,
+            Outcome::TimedOut,
+            Outcome::Busy,
+            Outcome::WriteFailed,
+            Outcome::SpawnFailed,
+            Outcome::WorkerStopped,
+        ];
+        let info = [
+            Outcome::Copied,
+            Outcome::Empty,
+            Outcome::ClipboardConflict,
+            Outcome::LabDisabled,
+            Outcome::Superseded,
+        ];
+        assert!(failures.into_iter().all(Outcome::is_failure));
+        assert!(info.into_iter().all(|outcome| !outcome.is_failure()));
     }
 
     #[test]

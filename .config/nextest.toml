@@ -15,6 +15,9 @@ gpu = { max-threads = 2 }
 # The Windows updater tests each start powershell.exe, which is slow to start
 # on CI and slower on ARM; they run one at a time.
 windows-shell = { max-threads = 1 }
+# Parallel nextest processes share one test binary name and therefore one
+# macOS Vision E5RT bundle cache; compiling it concurrently races on cold runs.
+vision = { max-threads = 1 }
 
 # The first run's motion gate records 30 headless windows: a minute alone,
 # more on a busy machine.
@@ -37,6 +40,7 @@ slow-timeout = { period = "30s", terminate-after = 2 }
 # Vision may initialize its recognition models on the first request.
 [[profile.default.overrides]]
 filter = "test(screenshot_ocr::tests::)"
+test-group = "vision"
 slow-timeout = { period = "45s", terminate-after = 2 }
 
 # CI runners are slower and render on software Vulkan.

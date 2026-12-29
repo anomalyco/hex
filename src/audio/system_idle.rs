@@ -87,6 +87,11 @@ fn hold(reason: Reason, held: bool) {
         "dictation availability changed"
     );
     super::airpods_stereo::poke();
+    #[cfg(all(target_os = "macos", hex_capture))]
+    if !held && matches!(reason, Reason::SessionLocked | Reason::SystemAsleep) && !session_locked()
+    {
+        crate::screenshots::on_session_unlocked();
+    }
 }
 
 /// Starts watching the display, the session, and system sleep. Call once on

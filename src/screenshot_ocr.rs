@@ -7,7 +7,7 @@ mod tesseract;
 mod vision;
 
 #[cfg(target_os = "macos")]
-pub(crate) use vision::{Error, prewarm, recognize_until};
+pub(crate) use vision::{Error, is_cold, prewarm, recognize_until};
 
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
@@ -16,7 +16,8 @@ mod tests {
 
     const FIXTURE: &[u8] = include_bytes!("../tests/golden/rune-mac-settings-dark.png");
     /// Real Vision can initialize models under heavy suite load; nextest allows
-    /// Vision tests 90s before termination. Keep the production 10s request deadline.
+    /// Vision tests 90s before termination. Keep the production request
+    /// deadlines (10s warm, 45s cold).
     const TEST_DEADLINE: Duration = Duration::from_secs(60);
 
     fn recognize(png: &[u8]) -> Result<String, Error> {

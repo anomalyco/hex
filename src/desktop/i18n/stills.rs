@@ -5,6 +5,7 @@
 /// Columns: Polish, Chinese (Simplified), Japanese, German, Spanish, Ukrainian.
 #[rustfmt::skip]
 pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
+    ("Preparing text recognition…", ["Przygotowywanie rozpoznawania tekstu…", "正在准备文本识别…", "テキスト認識を準備中…", "Texterkennung wird vorbereitet…", "Preparando el reconocimiento de texto…", "Підготовка розпізнавання тексту…"]),
     ("Reading text…", ["Odczytywanie tekstu…", "正在识别文本…", "テキストを認識中…", "Text wird erkannt…", "Reconociendo texto…", "Розпізнавання тексту…"]),
     ("Copy text", ["Kopiuj tekst", "复制文本", "テキストをコピー", "Text kopieren", "Copiar texto", "Копіювати текст"]),
     ("Select an area to copy its text", ["Zaznacz obszar, aby skopiować tekst", "选择区域以复制文本", "範囲を選択してテキストをコピー", "Bereich auswählen und Text kopieren", "Selecciona un área para copiar el texto", "Виділіть область, щоб скопіювати текст"]),
@@ -33,6 +34,7 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
 /// French, for the strings above.
 #[rustfmt::skip]
 pub(super) const FRENCH: &[(&str, &str)] = &[
+    ("Preparing text recognition…", "Préparation de la reconnaissance de texte…"),
     ("Reading text…", "Reconnaissance du texte…"),
     ("Copy text", "Copier le texte"),
     ("Select an area to copy its text", "Sélectionnez une zone pour copier son texte"),
@@ -61,6 +63,7 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
 /// Brazilian Portuguese, for the strings above.
 #[rustfmt::skip]
 pub(super) const PORTUGUESE: &[(&str, &str)] = &[
+    ("Preparing text recognition…", "Preparando o reconhecimento de texto…"),
     ("Reading text…", "Reconhecendo texto…"),
     ("Copy text", "Copiar texto"),
     ("Select an area to copy its text", "Selecione uma área para copiar o texto"),
@@ -89,6 +92,7 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
 /// Russian, for the strings above.
 #[rustfmt::skip]
 pub(super) const RUSSIAN: &[(&str, &str)] = &[
+    ("Preparing text recognition…", "Подготовка распознавания текста…"),
     ("Reading text…", "Распознавание текста…"),
     ("Copy text", "Скопировать текст"),
     ("Select an area to copy its text", "Выделите область, чтобы скопировать текст"),
@@ -117,6 +121,7 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
 /// Hungarian, for the strings above.
 #[rustfmt::skip]
 pub(super) const HUNGARIAN: &[(&str, &str)] = &[
+    ("Preparing text recognition…", "Szövegfelismerés előkészítése…"),
     ("Reading text…", "Szövegfelismerés…"),
     ("Copy text", "Szöveg másolása"),
     ("Select an area to copy its text", "Jelöljön ki egy területet a szöveg másolásához"),
@@ -145,6 +150,7 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
 /// Turkish, for the strings above.
 #[rustfmt::skip]
 pub(super) const TURKISH: &[(&str, &str)] = &[
+    ("Preparing text recognition…", "Metin tanıma hazırlanıyor…"),
     ("Reading text…", "Metin okunuyor…"),
     ("Copy text", "Metni kopyala"),
     ("Select an area to copy its text", "Metni kopyalamak için bir alan seçin"),

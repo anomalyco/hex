@@ -1,51 +1,131 @@
 import Foundation
 import Vision
 import CoreGraphics
+import CoreML
 import CoreText
 import ImageIO
 
 /// Called synchronously on the screenshot worker. An empty string means a
 /// valid selection without text; nil means Vision could not process it.
+///
+/// On failure of the default compute path, retries once on GPU and then once on
+/// CPU for the `.main` stage. `fallbackOut` receives `0` (default), `1` (GPU),
+/// or `2` (CPU). `errorOut` receives an owned `strdup` summary of failed
+/// attempts using only `domain:code` (never messages, paths, or recognized text).
 @_cdecl("hex_vision_text")
-public func hexVisionText(_ bytes: UnsafePointer<UInt8>, _ count: Int) -> UnsafeMutablePointer<CChar>? {
-    autoreleasepool {
+public func hexVisionText(
+    _ bytes: UnsafePointer<UInt8>,
+    _ count: Int,
+    _ fallbackOut: UnsafeMutablePointer<Int32>?,
+    _ errorOut: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?
+) -> UnsafeMutablePointer<CChar>? {
+    autoreleasepool { () -> UnsafeMutablePointer<CChar>? in
+        fallbackOut?.pointee = 0
+        errorOut?.pointee = nil
+
         let data = Data(bytes: bytes, count: count)
-        guard let text = recognizeText(data) else { return nil }
-        return strdup(text)
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              CGImageSourceGetCount(source) > 0
+        else {
+            errorOut?.pointee = strdup("invalid-image")
+            return nil
+        }
+
+        var failures: [String] = []
+        do {
+            return strdup(try performRecognition(data, request: makeRequest()))
+        } catch {
+            failures.append("default=\(formatError(error))")
+        }
+
+        let fallbacks: [(label: String, code: Int32, matches: (MLComputeDevice) -> Bool)] = [
+            ("gpu", 1, { if case .gpu = $0 { return true }; return false }),
+            ("cpu", 2, { if case .cpu = $0 { return true }; return false }),
+        ]
+        for fallback in fallbacks {
+            let request = makeRequest()
+            guard let devices = try? request.supportedComputeStageDevices[.main],
+                  let device = devices.first(where: fallback.matches)
+            else {
+                continue
+            }
+            request.setComputeDevice(device, for: .main)
+            do {
+                let text = try performRecognition(data, request: request)
+                fallbackOut?.pointee = fallback.code
+                errorOut?.pointee = strdup(failures.joined(separator: ","))
+                return strdup(text)
+            } catch {
+                failures.append("\(fallback.label)=\(formatError(error))")
+            }
+        }
+
+        errorOut?.pointee = strdup(failures.joined(separator: ","))
+        return nil
     }
 }
 
 /// Warms Vision once in the background on a synthetic PNG rendered here in
 /// code. It never reads the screen or clipboard and sends nothing over the
-/// network. Returns nonzero when the fixture produced text.
+/// network. Does not fall back to GPU/CPU so callers learn whether the default
+/// path succeeded. Returns 1 when the fixture produced non-empty text, or 0
+/// with an owned `strdup` reason in `errorOut`.
 @_cdecl("hex_vision_warm")
-public func hexVisionWarm() -> Int32 {
+public func hexVisionWarm(
+    _ errorOut: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?
+) -> Int32 {
     autoreleasepool {
-        guard let png = syntheticFixture(),
-              let text = recognizeText(png),
-              !text.isEmpty
-        else {
+        errorOut?.pointee = nil
+        guard let png = syntheticFixture() else {
+            errorOut?.pointee = strdup("fixture-failed")
             return 0
         }
-        return 1
+        do {
+            let text = try performRecognition(png, request: makeRequest())
+            guard !text.isEmpty else {
+                errorOut?.pointee = strdup("empty-result")
+                return 0
+            }
+            return 1
+        } catch {
+            errorOut?.pointee = strdup("default=\(formatError(error))")
+            return 0
+        }
     }
 }
 
-/// The single recognition path used by both real screenshots and prewarming.
-private func recognizeText(_ png: Data) -> String? {
+/// Builds a fresh accurate text-recognition request shared by real screenshots
+/// and prewarming.
+private func makeRequest() -> VNRecognizeTextRequest {
     let request = VNRecognizeTextRequest()
     request.recognitionLevel = .accurate
     request.automaticallyDetectsLanguage = true
     // Preserve identifiers, URLs and code rather than spell-checking them.
     request.usesLanguageCorrection = false
+    return request
+}
+
+/// Runs a single recognition attempt against a fresh image request handler.
+private func performRecognition(_ png: Data, request: VNRecognizeTextRequest) throws -> String {
     let handler = VNImageRequestHandler(data: png, options: [:])
-    do {
-        try handler.perform([request])
-        let lines = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
-        return lines.joined(separator: "\n")
-    } catch {
-        return nil
+    try handler.perform([request])
+    let lines = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+    return lines.joined(separator: "\n")
+}
+
+/// Formats an error strictly as `domain:code`, following `NSUnderlyingErrorKey`
+/// up to depth 2. Never includes `localizedDescription`, userInfo strings,
+/// paths, or recognized text.
+private func formatError(_ error: Error) -> String {
+    var current: NSError? = error as NSError
+    var parts: [String] = []
+    var depth = 0
+    while let err = current, depth <= 2 {
+        parts.append("\(err.domain):\(err.code)")
+        current = err.userInfo[NSUnderlyingErrorKey] as? NSError
+        depth += 1
     }
+    return parts.joined(separator: "->")
 }
 
 /// Renders a small black-on-white text image to PNG in memory. The text must
