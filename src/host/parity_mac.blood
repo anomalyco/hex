@@ -374,6 +374,10 @@ priv fn host_rec_hud_poll() -> (u64, u64) needs { hex_host.StatusHost } {
     }
 }
 
+priv fn host_rec_hud_set_rect(x: f64, y: f64, w: f64, h: f64) needs { hex_host.StatusHost } {
+    let _ = hex_host.StatusHost.rec_hud_set_rect(x, y, w, h)
+}
+
 priv fn host_rec_hud_set_display(did: u64) needs { hex_host.StatusHost } {
     let _ = hex_host.StatusHost.rec_hud_set_display(did)
 }

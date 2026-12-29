@@ -521,7 +521,8 @@ priv fn step_live_capture(mut app: LiveRuntime, now_ms: u64)
                         app.capture.rec_hud_rect_h = h
                     }
                     app.capture.rec_hud_display_id = tid
-                    host_rec_hud_set_display(tid)
+                    host_rec_hud_set_display(if native_mode == 1 { 0u64 } else { tid })
+                    host_rec_hud_set_rect(app.capture.rec_hud_rect_x, app.capture.rec_hud_rect_y, app.capture.rec_hud_rect_w, app.capture.rec_hud_rect_h)
                     app.capture.rec_hud_cancelled = false
                     app.capture.rec_hud_mode = if native_mode == 1 { 1u64 } else if native_mode == 0 { 2u64 } else { 0u64 }
                     app.capture.rec_hud_shown_kind = 0

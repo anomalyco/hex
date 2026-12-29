@@ -244,6 +244,16 @@ static void hex_cam_start_session_async(uint64_t gen) {
     } });
 }
 
+// Main-thread-only query for the active camera PiP panel frame (AppKit screen points).
+BOOL hex_cam_pip_active_frame(CGRect *out);
+BOOL hex_cam_pip_active_frame(CGRect *out) {
+    if (!g_cam_ctrl || !g_cam_ctrl.panel) return NO;
+    NSRect f = g_cam_ctrl.panel.frame;
+    if (NSIsEmptyRect(f)) return NO;
+    if (out) *out = f;
+    return YES;
+}
+
 uint64_t hex_mac_cam_pip_set(uint64_t visible, uint64_t frame_shape, double anchor_x, double anchor_y, double size_pt) {
     if (visible == 0u) {
         pthread_mutex_lock(&g_cam_mu);
