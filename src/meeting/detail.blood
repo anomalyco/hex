@@ -435,7 +435,7 @@ priv fn meeting_detail_meta_line(m: LoadedMeeting, now_ms: i64, now_tz_offset_se
 /// timer already shows it), a finished one its start time, then the other; only then truncates.
 priv fn meeting_detail_meta_fit(m: LoadedMeeting, now_ms: i64, now_tz_offset_secs: i64, avail: f32) -> str {
     let now_u = if now_ms > 0 { now_ms.to_u64() } else { 0u64 }
-    let day = meeting_day_label_offset(m.manifest.created_at_ms, now_u, m.tz_offset_secs, now_tz_offset_secs)
+    let day = meeting_day_heading_offset(m.manifest.created_at_ms, now_u, m.tz_offset_secs, now_tz_offset_secs)
     let clk = format_meeting_clock_12h_offset(m.manifest.created_at_ms, m.tz_offset_secs)
     let len_s = meeting_format_length(meeting_elapsed(m, now_u))
     let app_prefix = match m.manifest.app {
@@ -462,8 +462,23 @@ priv fn draw_meeting_meta_strip(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>,
     }
     let avail = hex_dsp.f32_max(right_limit - mx, 0.0)
     if avail > 12.0 {
-        let meta = meeting_detail_meta_fit(m, now_ms, st.meetings.now_tz_offset_secs, avail)
-        push_text(mut fb, mut tb, text_line(mx, cy, avail, DS_FONT_SUB), clip, meta, DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_secondary)
+        if meeting_split_active(st) && st.meetings.detail_scroll_y > MEETING_TITLE_LH + 4.0 && !st.meetings.renaming {
+            let title = flatten_single_line(meeting_display_title(m.manifest))
+            let now_u = if now_ms > 0 { now_ms.to_u64() } else { 0u64 }
+            let dur_s = " · ${meeting_format_length(meeting_elapsed(m, now_u))}"
+            let title_w = approx_text_w(title, DS_FONT_SUB) * 1.08
+            let dur_w = approx_text_w(dur_s, DS_FONT_SUB) * 1.02
+            if !m.in_progress && title_w + dur_w + 6.0 <= avail {
+                push_text(mut fb, mut tb, text_line(mx, cy, title_w + 4.0, DS_FONT_SUB), clip, title, DS_FONT_SUB, ui.FACE_SEMIBOLD, TEXT_ALIGN_LEFT, pal.label_primary)
+                push_text(mut fb, mut tb, text_line(mx + title_w + 2.0, cy, avail - title_w - 2.0, DS_FONT_SUB), clip, dur_s, DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_tertiary)
+            } else {
+                let fit = meeting_truncate_w(title, avail, DS_FONT_SUB, 1.08)
+                push_text(mut fb, mut tb, text_line(mx, cy, avail, DS_FONT_SUB), clip, fit, DS_FONT_SUB, ui.FACE_SEMIBOLD, TEXT_ALIGN_LEFT, pal.label_primary)
+            }
+        } else {
+            let meta = meeting_detail_meta_fit(m, now_ms, st.meetings.now_tz_offset_secs, avail)
+            push_text(mut fb, mut tb, text_line(mx, cy, avail, DS_FONT_SUB), clip, meta, DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_secondary)
+        }
     }
 }
 
@@ -593,9 +608,16 @@ priv fn draw_meetings_detail_turns(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u
         let row = ui.Rect.new(doc_x, cur_y, doc_w, th)
         if row.y + row.h >= clip.y && row.y <= clip.y + clip.h {
             let spk = if !st.meetings.settings.speaker_names && turn.source is .System { "Them" } else { turn.label.clone() }
-            let spk_w = approx_text_w(spk, DS_FONT_SUB) * 1.07
+            let spk_w = approx_text_w(spk, DS_FONT_SUB) * 1.10
+            let spk_col = if turn.source is .Microphone {
+                color_lerp(pal.label_secondary, pal.label_primary, 0.55)
+            } else if pal_is_light(pal) {
+                pal.accent
+            } else {
+                color_lerp(pal.accent, pal.label_primary, 0.42)
+            }
             let ts = format_meeting_duration(turn.start_ms)
-            push_text(mut fb, mut tb, ui.Rect.new(row.x, row.y, spk_w + 4.0, 16.0), clip, spk, DS_FONT_SUB, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, pal.label_secondary)
+            push_text(mut fb, mut tb, ui.Rect.new(row.x, row.y, spk_w + 4.0, 16.0), clip, spk, DS_FONT_SUB, ui.FACE_SEMIBOLD, TEXT_ALIGN_LEFT, spk_col)
             push_text(mut fb, mut tb, ui.Rect.new(row.x + spk_w + 8.0, row.y + 0.5, 68.0, 15.0), clip, ts, DS_FONT_MICRO, ui.FACE_TABULAR_MONO, TEXT_ALIGN_LEFT, pal.label_tertiary)
             for li in 0..lines.len() {
                 let ly = row.y + MEETING_TURN_HDR_H + li.to_f32() * MEETING_TURN_LH
@@ -668,5 +690,10 @@ priv fn draw_meetings_split_detail(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u
     if st.meetings.trash_confirm {
         draw_meeting_trash_confirm(mut fb, mut tb, st, hptr, hdr_clip, pal)
     }
-    draw_meetings_document(mut fb, mut tb, st, m, dr.x, dr.w, meeting_detail_doc_top(st), meeting_detail_body_clip(st), pal)
+    let body_clip = meeting_detail_body_clip(st)
+    draw_meetings_document(mut fb, mut tb, st, m, dr.x, dr.w, meeting_detail_doc_top(st), body_clip, pal)
+    if st.meetings.detail_scroll_y > 0.5 {
+        draw_scroll_top_edge(mut fb, dr.x, body_clip.y, dr.w, body_clip, pal)
+    }
+    draw_companion_scrollbar(mut fb, st, .MeetingsDetail, meeting_sheet_inner(st), pal)
 }

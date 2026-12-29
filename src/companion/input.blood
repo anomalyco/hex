@@ -90,6 +90,9 @@ pub struct HistoryUiState {
     priv scroll_y: f32 = 0.0
     priv detail_scroll_y: f32 = 0.0
     priv page_scroll: f32 = 0.0
+    priv scroll_drag: ScrollDragState = ScrollDragState {}
+    priv hist_detail_focus: bool = false
+    priv mtg_detail_focus: bool = false
     priv cached_diff_id: i64 = -1
     priv cached_diff_text: str = ""
     priv cached_diff_spans: Vec<DiffSpan> = []
@@ -269,7 +272,10 @@ priv fn set_tab(mut st: HistoryUiState, tab: WindowTab) -> HistoryUiAction {
         st.clear_confirm = false
         st.confirm_delete_model_path = ""
         st.labs_ui.dragging_hud_gap = false
+        st.hist_detail_focus = false
+        st.mtg_detail_focus = false
     }
+    st.scroll_drag = ScrollDragState {}
     st.tab = tab
     if tab is .Vocabulary { st.reveal_vocab_row() }
     // Lists load once; real changes (new meetings, captures, deletes) mark them for refresh.
@@ -343,6 +349,7 @@ priv fn companion_dispatch(mut st: HistoryUiState, host: u64, snap: SettingsSnap
     }
     if ev.kind == ui.engine.EV_FOCUS || ev.kind == ui.engine.EV_BLUR {
         st.window_active = ev.kind == ui.engine.EV_FOCUS
+        if ev.kind == ui.engine.EV_BLUR { st.scroll_drag = ScrollDragState {} }
         if st.onboarding.active {
             st.dirty = true
         } else {
@@ -394,6 +401,11 @@ priv fn companion_dispatch(mut st: HistoryUiState, host: u64, snap: SettingsSnap
     if ev.kind == ui.engine.EV_MOVE {
         track_pointer(mut st, ev.a, ev.b, st.pointer.mouse_down)
         if st.pointer.mouse_down {
+            if !(st.scroll_drag.target is .None) {
+                let drag_y = if ev.b < 0i32 { 0.0 } else { ev.b.to_f32() / 16.0 }
+                companion_scrollbar_drag(mut st, drag_y)
+                return .None
+            }
             if st.tab is .Labs && st.labs_ui.dragging_hud_gap {
                 if labs_pane_drag(mut st, snap, st.pointer.hover_x) is .Some(act) { return .Labs { act } }
             }
@@ -403,6 +415,7 @@ priv fn companion_dispatch(mut st: HistoryUiState, host: u64, snap: SettingsSnap
     }
     if ev.kind == ui.engine.EV_UP {
         track_pointer(mut st, ev.a, ev.b, false)
+        st.scroll_drag = ScrollDragState {}
         st.labs_ui.dragging_hud_gap = false
         let _ = st.field_pointer(ev)
         return .None
@@ -411,19 +424,23 @@ priv fn companion_dispatch(mut st: HistoryUiState, host: u64, snap: SettingsSnap
         st.fields_dirty = true
         let dy = ev.b.to_f32() / 16.0
         if st.tab is .History {
-            if hist_is_split(st.width) && rect_contains(hist_detail_rect(st), st.pointer.hover_x, st.pointer.hover_y) {
+            if hist_is_split(st.width) && st.pointer.hover_x >= hist_divider_x(st.width) && st.pointer.hover_y >= DS_PAGE_CLIP_Y {
                 st.detail_scroll_y = st.detail_scroll_y - dy
                 clamp_history_detail_scroll(mut st)
+                st.hist_detail_focus = true
             } else {
                 st.scroll_y = st.scroll_y - dy
                 clamp_history_scroll(mut st)
+                st.hist_detail_focus = false
             }
-        } else if st.tab is .Meetings && meeting_split_active(st) && rect_contains(meeting_detail_rect(st), st.pointer.hover_x, st.pointer.hover_y) {
+        } else if st.tab is .Meetings && meeting_split_active(st) && st.pointer.hover_x >= meeting_divider_x(st.width) && st.pointer.hover_y >= MEETING_SEARCH_Y - 2.0 {
             st.meetings.detail_scroll_y = st.meetings.detail_scroll_y - dy
             clamp_meeting_detail_scroll(mut st)
+            st.mtg_detail_focus = true
         } else if st.tab is .Meetings && meetings_uses_list_scroll(st) {
             st.meetings.list_scroll_y = st.meetings.list_scroll_y - dy
             clamp_meetings_list_scroll(mut st)
+            st.mtg_detail_focus = false
         } else {
             st.page_scroll = st.page_scroll - dy
             clamp_page_scroll(mut st, snap)
@@ -458,6 +475,12 @@ priv fn companion_dispatch(mut st: HistoryUiState, host: u64, snap: SettingsSnap
             return r
         }
         if rect_contains(sidebar_credit_rect(st.height), x, y) { return .OpenOpenCode }
+        if companion_scrollbar_down(mut st, x, y) { return .None }
+        if st.tab is .History && hist_is_split(st.width) && y >= DS_PAGE_CLIP_Y {
+            st.hist_detail_focus = x >= hist_divider_x(st.width)
+        } else if st.tab is .Meetings && meeting_split_active(st) && y >= MEETING_SEARCH_Y - 2.0 {
+            st.mtg_detail_focus = x >= meeting_divider_x(st.width)
+        }
         let hidden_search = st.tab is .History && !history_show_controls(st)
         if !hidden_search && st.field_pointer(ev) { return .None }
         return match st.tab {
@@ -490,6 +513,9 @@ priv fn companion_dispatch(mut st: HistoryUiState, host: u64, snap: SettingsSnap
             st.find.open_reset()
             st.dirty = true
             return .FindOpened
+        }
+        if cmd_only && (code == 63232i32 || code == 63233i32) && companion_detail_nav_active(st) {
+            return companion_apply_nav(mut st, snap, if code == 63232i32 { 63273i32 } else { 63275i32 })
         }
         if (ev.mods & 15u32) == 0u32 && decode_nav_key(code) is .Some {
             return companion_apply_nav(mut st, snap, code)

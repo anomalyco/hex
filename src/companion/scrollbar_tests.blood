@@ -1,0 +1,405 @@
+/// Unit tests for shared companion scrollbars, pane-focused keyboard navigation, scroll-wheel
+/// gutter routing, Meetings sticky date headers and friendly headings, and scoped History
+/// vocabulary suggestions.
+namespace hex
+
+priv fn sb_ev(kind: u32, mods: u32, x: f32, y: f32) -> ui.engine.HostEvent {
+    ui.engine.HostEvent { kind, mods, a: (x * 16.0).to_i32(), b: (y * 16.0).to_i32(), t_ns: 0u64 }
+}
+
+priv fn sb_key(code: i32, mods: u32) -> ui.engine.HostEvent {
+    ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods, a: code, b: 0i32, t_ns: 0u64 }
+}
+
+priv fn sb_scroll(dy_pt: f32) -> ui.engine.HostEvent {
+    ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: 0u32, a: 0i32, b: (dy_pt * 16.0).to_i32(), t_ns: 0u64 }
+}
+
+priv fn sb_long_text(lines: u64) -> str {
+    let out = ""
+    for i in 0..lines {
+        if i > 0 { out.push("\n") }
+        out.push("Line ${i} with enough words to fill a transcript row cleanly.")
+    }
+    out
+}
+
+priv fn sb_make_history_state(count: u64, body_lines: u64) -> HistoryUiState {
+    let st = HistoryUiState.new()
+    st.tab = .History
+    st.width = 920.0
+    st.height = 520.0
+    let body = sb_long_text(body_lines)
+    let rows: Vec<TranscriptEntry> = []
+    for i in 0..count {
+        rows.push(TranscriptEntry {
+            id: (i + 1).to_i64(),
+            created_ms: 1_766_000_000_000 - (i * 60_000).to_i64(),
+            raw_text: body.clone(),
+            final_text: body.clone(),
+            app_bundle: "com.example.editor",
+            model_name: "parakeet",
+            duration_ms: 12_000,
+            asr_ms: 120,
+            word_count: 80,
+        })
+    }
+    st.set_entries(move rows, count.to_i64(), (count * 80).to_i64())
+    st
+}
+
+priv fn sb_make_meeting(id: str, title: str, created_ms: u64, turns: u64) -> LoadedMeeting {
+    let lines: Vec<MeetingLine> = []
+    for i in 0..turns {
+        let src = if i % 2 == 0 { MeetingSource.System } else { MeetingSource.Microphone }
+        let start = i * 10_000
+        lines.push(MeetingLine.new(src, start, start + 6_000, "Turn ${i}: discussing architecture, latency budgets, and scrolling polish across long recordings."))
+    }
+    let m = MeetingManifest {
+        id: id.clone(),
+        title: title.clone(),
+        status: .Complete,
+        created_at_ms: created_ms,
+        ended_at_ms: .Some(created_ms + 900_000),
+        duration_ms: .Some(900_000),
+        app: .Some("Zoom"),
+        title_source: .Some(.User),
+    }
+    LoadedMeeting { dir: "/tmp/m/${id}", manifest: m, in_progress: false, source: .Final, lines }
+}
+
+priv fn sb_make_meetings_state(per_day: u64, days: u64, turns: u64) -> HistoryUiState {
+    let st = HistoryUiState.new()
+    st.tab = .Meetings
+    st.width = 920.0
+    st.height = 520.0
+    st.meetings.settings.enabled = true
+    let base: u64 = 1_798_545_600_000
+    let items: Vec<LoadedMeeting> = []
+    let k: u64 = 0
+    for d in 0..days {
+        for j in 0..per_day {
+            let ts = base - d * 86_400_000 - j * 600_000
+            items.push(sb_make_meeting("m-${k}", "Sync ${k}", ts, turns))
+            k += 1
+        }
+    }
+    st.meetings.set_items(move items)
+    st
+}
+
+test "scrollbar_geom handles overflow, min thumb, positions, and sheet clearance" {
+    let track = ui.Rect.new(100.0, 20.0, 12.0, 200.0)
+    assert scrollbar_geom(track, 200.0, 200.0, 0.0) is .None
+    assert scrollbar_geom(track, 200.0, 201.0, 0.0) is .None
+    assert scrollbar_geom(track, 16.0, 400.0, 0.0) is .None
+    assert scrollbar_geom(ui.Rect.new(0.0, 0.0, 12.0, 16.0), 200.0, 400.0, 0.0) is .None
+
+    // Proportional thumb at top, mid, and bottom.
+    let .Some(top) = scrollbar_geom(track, 200.0, 400.0, 0.0) else {
+        assert false
+        return
+    }
+    assert std.f32.abs(top.thumb.h - 100.0) < 0.01
+    assert std.f32.abs(top.thumb.y - 20.0) < 0.01
+    let .Some(mid) = scrollbar_geom(track, 200.0, 400.0, 100.0) else {
+        assert false
+        return
+    }
+    assert std.f32.abs(mid.thumb.y - 70.0) < 0.01
+    let .Some(bot) = scrollbar_geom(track, 200.0, 400.0, 200.0) else {
+        assert false
+        return
+    }
+    assert std.f32.abs(bot.thumb.y - 120.0) < 0.01
+
+    // Very long content clamps to SCROLLBAR_MIN_THUMB (28 pt), and never exceeds track.h.
+    let .Some(tiny) = scrollbar_geom(track, 200.0, 100_000.0, 0.0) else {
+        assert false
+        return
+    }
+    assert std.f32.abs(tiny.thumb.h - 28.0) < 0.01
+    let .Some(short_tr) = scrollbar_geom(ui.Rect.new(0.0, 0.0, 12.0, 22.0), 200.0, 100_000.0, 0.0) else {
+        assert false
+        return
+    }
+    assert std.f32.abs(short_tr.thumb.h - 22.0) < 0.01
+
+    // Gutter tracks stay strictly inside the sheet with >= 2 pt clearance across widths.
+    for w in [640.0f32, 780.0f32, 920.0f32, 1800.0f32] {
+        let hs = sb_make_history_state(30, 60)
+        hs.width = w
+        let sheet = page_body_rect(w, hs.height)
+        if scrollbar_track_for(hs, .HistoryList) is .Some(tr) {
+            assert tr.x >= sheet.x + 2.0 && tr.x + tr.w <= sheet.x + sheet.w - 2.0
+            if hist_is_split(w) {
+                assert tr.x >= hist_master_x(w) + hist_master_w(w) + 2.0
+                assert tr.x + tr.w <= hist_divider_x(w) - 2.0
+            }
+        }
+        if scrollbar_track_for(hs, .HistoryDetail) is .Some(tr) {
+            let dr = hist_detail_rect(hs)
+            assert tr.x >= dr.x + dr.w + 2.0 && tr.x + tr.w <= sheet.x + sheet.w - 2.0
+        }
+        let ms = sb_make_meetings_state(6, 4, 40)
+        ms.width = w
+        let inner = meeting_sheet_inner(ms)
+        if scrollbar_track_for(ms, .MeetingsList) is .Some(tr) {
+            assert tr.x >= inner.x + 2.0 && tr.x + tr.w <= inner.x + inner.w - 2.0
+            if meeting_split_active(ms) {
+                assert tr.x + tr.w <= meeting_divider_x(w) - 2.0
+            }
+        }
+        if scrollbar_track_for(ms, .MeetingsDetail) is .Some(tr) {
+            let dr = meeting_detail_rect(ms)
+            assert tr.x >= dr.x + dr.w + 2.0 && tr.x + tr.w <= inner.x + inner.w - 2.0
+        }
+    }
+}
+
+test "scrollbar thumb drag preserves grab offset, track click jumps, and drag clears on up/blur/tab" {
+    provide { ui.WindowHost } {
+        let snap = SettingsSnap {}
+        let st = sb_make_meetings_state(6, 3, 60)
+        let .Some(g0) = scrollbar_geom_for(st, .MeetingsDetail) else {
+        assert false
+        return
+    }
+        let cx = g0.track.x + g0.track.w * 0.5
+        let grab_in: f32 = 10.0
+
+        // Press inside thumb: preserves grab_offset and does not jump.
+        let _ = companion_dispatch(mut st, 0, snap, sb_ev(ui.engine.EV_DOWN, 0u32, cx, g0.thumb.y + grab_in))
+        assert st.scroll_drag.target == .MeetingsDetail
+        assert std.f32.abs(st.scroll_drag.grab_offset - grab_in) < 0.2
+        assert st.meetings.detail_scroll_y == 0.0
+        assert st.mtg_detail_focus
+
+        // Drag halfway down while drifting far left horizontally.
+        let travel = g0.track.h - g0.thumb.h
+        let mid_y = g0.track.y + travel * 0.5 + grab_in
+        let _ = companion_dispatch(mut st, 0, snap, sb_ev(ui.engine.EV_MOVE, 0u32, 10.0, mid_y))
+        assert std.f32.abs(st.meetings.detail_scroll_y - g0.max_scroll * 0.5) < g0.max_scroll * 0.02
+
+        // Drag above the window (negative ev.b) clamps to 0.0.
+        let neg = ui.engine.HostEvent { kind: ui.engine.EV_MOVE, mods: 0u32, a: (cx * 16.0).to_i32(), b: -80i32, t_ns: 0u64 }
+        let _ = companion_dispatch(mut st, 0, snap, neg)
+        assert st.meetings.detail_scroll_y == 0.0
+
+        // Drag far below track clamps to max_scroll, then EV_UP clears drag.
+        let _ = companion_dispatch(mut st, 0, snap, sb_ev(ui.engine.EV_MOVE, 0u32, cx, g0.track.y + g0.track.h + 200.0))
+        assert std.f32.abs(st.meetings.detail_scroll_y - g0.max_scroll) < 0.5
+        let _ = companion_dispatch(mut st, 0, snap, sb_ev(ui.engine.EV_UP, 0u32, cx, g0.track.y + g0.track.h))
+        assert st.scroll_drag.target is .None
+
+        // Click track near the top (outside thumb at bottom) jumps immediately and centers thumb.
+        let jump_y = g0.track.y + g0.thumb.h * 0.5
+        let _ = companion_dispatch(mut st, 0, snap, sb_ev(ui.engine.EV_DOWN, 0u32, cx, jump_y))
+        assert st.scroll_drag.target == .MeetingsDetail
+        assert st.meetings.detail_scroll_y < g0.max_scroll * 0.02
+
+        // EV_BLUR clears drag.
+        let _ = companion_dispatch(mut st, 0, snap, ui.engine.HostEvent { kind: ui.engine.EV_BLUR, mods: 0u32, a: 0i32, b: 0i32, t_ns: 0u64 })
+        assert st.scroll_drag.target is .None
+
+        // Tab switch clears drag and detail focus.
+        let _ = companion_dispatch(mut st, 0, snap, sb_ev(ui.engine.EV_DOWN, 0u32, cx, g0.track.y + 4.0))
+        assert st.scroll_drag.target == .MeetingsDetail
+        let _ = set_tab(mut st, .History)
+        assert st.scroll_drag.target is .None && !st.mtg_detail_focus && !st.hist_detail_focus
+    }
+}
+
+test "split History and Meetings route scroll gutters and keyboard nav by pane focus" {
+    provide { ui.WindowHost } {
+        let snap = SettingsSnap {}
+
+        // --- History ---
+        let hs = sb_make_history_state(25, 80)
+        // Default focuses left list.
+        let _ = companion_dispatch(mut hs, 0, snap, sb_key(63233i32, 0u32))
+        assert hs.selected_idx == 1 && hs.detail_scroll_y == 0.0
+
+        // Scrolling in the gutter between divider and detail rect scrolls detail & focuses it.
+        let hdiv = hist_divider_x(hs.width)
+        let hdr = hist_detail_rect(hs)
+        let _ = companion_dispatch(mut hs, 0, snap, sb_ev(ui.engine.EV_MOVE, 0u32, hdiv + 4.0, hdr.y + 80.0))
+        let _ = companion_dispatch(mut hs, 0, snap, sb_scroll(-40.0))
+        assert hs.hist_detail_focus && hs.detail_scroll_y == 40.0 && hs.scroll_y == 0.0
+
+        // Scrolling in the right margin beyond dr.x + dr.w also scrolls detail.
+        let _ = companion_dispatch(mut hs, 0, snap, sb_ev(ui.engine.EV_MOVE, 0u32, hdr.x + hdr.w + 8.0, hdr.y + 80.0))
+        let _ = companion_dispatch(mut hs, 0, snap, sb_scroll(-20.0))
+        assert hs.detail_scroll_y == 60.0
+
+        // Up/Down/PageDown/PageUp/End/Home and Cmd+Down/Cmd+Up scroll detail without moving selection.
+        let _ = companion_dispatch(mut hs, 0, snap, sb_key(63233i32, 0u32)) // Down
+        assert hs.selected_idx == 1 && hs.detail_scroll_y == 108.0
+        let _ = companion_dispatch(mut hs, 0, snap, sb_key(63232i32, 0u32)) // Up
+        assert hs.selected_idx == 1 && hs.detail_scroll_y == 60.0
+        let _ = companion_dispatch(mut hs, 0, snap, sb_key(63277i32, 0u32)) // PageDown
+        let after_pd = hs.detail_scroll_y
+        assert after_pd > 108.0 && hs.selected_idx == 1
+        let _ = companion_dispatch(mut hs, 0, snap, sb_key(63276i32, 0u32)) // PageUp
+        assert hs.detail_scroll_y < after_pd && hs.selected_idx == 1
+        let _ = companion_dispatch(mut hs, 0, snap, sb_key(63275i32, 0u32)) // End
+        let max_hd = hs.detail_scroll_y
+        assert max_hd > 200.0 && hs.selected_idx == 1
+        let _ = companion_dispatch(mut hs, 0, snap, sb_key(63273i32, 0u32)) // Home
+        assert hs.detail_scroll_y == 0.0
+        let _ = companion_dispatch(mut hs, 0, snap, sb_key(63233i32, 1u32)) // Cmd+Down -> End
+        assert hs.detail_scroll_y == max_hd && hs.selected_idx == 1
+        let _ = companion_dispatch(mut hs, 0, snap, sb_key(63232i32, 1u32)) // Cmd+Up -> Home
+        assert hs.detail_scroll_y == 0.0 && hs.selected_idx == 1
+
+        // Cmd+F focuses search and clears detail focus.
+        let _ = companion_dispatch(mut hs, 0, snap, sb_key('f', 1u32))
+        assert hs.search_focus && !hs.hist_detail_focus
+
+        // Clicking right of divider re-focuses detail (and blurs search); clicking left returns to list.
+        let _ = companion_dispatch(mut hs, 0, snap, sb_ev(ui.engine.EV_DOWN, 0u32, hdr.x + 20.0, hdr.y + 100.0))
+        assert hs.hist_detail_focus && !hs.search_focus
+        let _ = companion_dispatch(mut hs, 0, snap, sb_ev(ui.engine.EV_UP, 0u32, hdr.x + 20.0, hdr.y + 100.0))
+        let _ = companion_dispatch(mut hs, 0, snap, sb_ev(ui.engine.EV_DOWN, 0u32, hist_master_x(hs.width) + 20.0, hist_list_top(hs) + 10.0))
+        assert !hs.hist_detail_focus
+
+        // --- Meetings ---
+        let ms = sb_make_meetings_state(5, 3, 50)
+        let _ = companion_dispatch(mut ms, 0, snap, sb_key(63233i32, 0u32))
+        assert ms.meetings.selected_idx == 1 && ms.meetings.detail_scroll_y == 0.0
+
+        let mdiv = meeting_divider_x(ms.width)
+        let mdr = meeting_detail_rect(ms)
+        let _ = companion_dispatch(mut ms, 0, snap, sb_ev(ui.engine.EV_MOVE, 0u32, mdiv + 3.0, mdr.y + 80.0))
+        let _ = companion_dispatch(mut ms, 0, snap, sb_scroll(-50.0))
+        assert ms.mtg_detail_focus && ms.meetings.detail_scroll_y == 50.0 && ms.meetings.list_scroll_y == 0.0
+
+        let _ = companion_dispatch(mut ms, 0, snap, sb_key(63233i32, 0u32)) // Down
+        assert ms.meetings.selected_idx == 1 && ms.meetings.detail_scroll_y == 98.0
+        let _ = companion_dispatch(mut ms, 0, snap, sb_key(63233i32, 1u32)) // Cmd+Down -> End
+        let max_md = ms.meetings.detail_scroll_y
+        assert max_md > 500.0 && ms.meetings.selected_idx == 1
+        let _ = companion_dispatch(mut ms, 0, snap, sb_key(63232i32, 1u32)) // Cmd+Up -> Home
+        assert ms.meetings.detail_scroll_y == 0.0 && ms.meetings.selected_idx == 1
+
+        // Scrolling left of divider scrolls list and returns focus to list.
+        let _ = companion_dispatch(mut ms, 0, snap, sb_ev(ui.engine.EV_MOVE, 0u32, mdiv - 20.0, mdr.y + 80.0))
+        let _ = companion_dispatch(mut ms, 0, snap, sb_scroll(-30.0))
+        assert !ms.mtg_detail_focus && ms.meetings.list_scroll_y == 30.0
+        let _ = companion_dispatch(mut ms, 0, snap, sb_key(63233i32, 0u32))
+        assert ms.meetings.selected_idx == 2
+    }
+}
+
+test "meeting_sticky_day pins, pushes smoothly, disables on search, and blocks clicks underneath" {
+    let st = sb_make_meetings_state(2, 3, 2)
+    // At scroll 0, nothing is pinned.
+    let (p0, push0) = meeting_sticky_day(st)
+    assert p0 == -1 && push0 == 0.0
+
+    // Scrolled past the initial top gap: day 0 (item 0) pins with push 0.
+    st.meetings.list_scroll_y = 40.0
+    let (p1, push1) = meeting_sticky_day(st)
+    assert p1 == 0 && push1 == 0.0
+
+    // Clicking inside the pinned header strip returns .None instead of hitting the row underneath.
+    let vp = meeting_list_viewport_rect(st)
+    assert meeting_hit_list_row(st, vp.x + 20.0, vp.y + 8.0) is .None
+    assert meeting_hit_list_row(st, vp.x + 20.0, vp.y + MEETING_STICKY_H + 8.0) is .Some
+
+    // Compute exact scroll where day 1 (item 2) strip is 10 pt below vp.y -> push_y == -14.0.
+    let (row2_top, _) = meeting_row_y_span(st, 2)
+    let gap = meeting_list_top(st) - vp.y
+    let strip2_rel = gap + row2_top - MEETING_STICKY_H
+    st.meetings.list_scroll_y = strip2_rel - 10.0
+    let (p2, push2) = meeting_sticky_day(st)
+    assert p2 == 0 && std.f32.abs(push2 - (-14.0)) < 0.01
+
+    // Once day 1 reaches vp.y, it becomes the pinned header with push 0.
+    st.meetings.list_scroll_y = strip2_rel + 1.0
+    let (p3, push3) = meeting_sticky_day(st)
+    assert p3 == 2 && push3 == 0.0
+
+    // Search disables sticky headers.
+    st.meetings.search.set("Sync")
+    let (ps, _) = meeting_sticky_day(st)
+    assert ps == -1
+
+    // reveal_selected_meeting leaves sticky headroom for idx > 0 and returns to 0 for idx == 0.
+    st.meetings.search.set("")
+    st.meetings.list_scroll_y = 200.0
+    st.meetings.selected_idx = 2
+    reveal_selected_meeting(mut st)
+    assert st.meetings.list_scroll_y <= row2_top - MEETING_STICKY_H + 0.01
+    st.meetings.selected_idx = 0
+    reveal_selected_meeting(mut st)
+    assert st.meetings.list_scroll_y == 0.0
+}
+
+test "meeting_day_heading_offset formats friendly labels while meeting_day_label_offset stays ISO" {
+    // 2026-12-29T12:00:00Z = 1_798_545_600_000 ms (UTC).
+    let now_ms: u64 = 1_798_545_600_000
+    let yesterday: u64 = now_ms - 86_400_000
+    let dec20_2026: u64 = now_ms - 9 * 86_400_000
+    let dec20_2025: u64 = dec20_2026 - 365 * 86_400_000
+
+    assert meeting_day_heading_offset(now_ms, now_ms, 0, 0) == "Today"
+    assert meeting_day_heading_offset(yesterday, now_ms, 0, 0) == "Yesterday"
+    assert meeting_day_heading_offset(dec20_2026, now_ms, 0, 0) == "Dec 20"
+    assert meeting_day_heading_offset(dec20_2025, now_ms, 0, 0) == "Dec 20, 2025"
+
+    // CLI/MCP contract stays ISO.
+    assert meeting_day_label_offset(dec20_2026, now_ms, 0, 0) == "2026-12-20"
+    assert meeting_day_label_offset(dec20_2025, now_ms, 0, 0) == "2025-12-20"
+}
+
+test "history_active_suggestion scopes banner to matching entry_id or fallback text" {
+    let st = HistoryUiState.new()
+    st.tab = .History
+    st.width = 920.0
+    st.height = 520.0
+    st.suggestion = .Some(VocabSuggestion { wrong: "blood hacks", right: "Blood Hex", entry_id: 10 })
+    // Empty list hides banner.
+    assert history_active_suggestion(st) is .None && history_sug_offset(st) == 0.0
+
+    st.set_entries([
+        TranscriptEntry { id: 10, created_ms: 200, raw_text: "hello", final_text: "hello", app_bundle: "com.a", model_name: "p", duration_ms: 100, asr_ms: 10, word_count: 1 },
+        TranscriptEntry { id: 11, created_ms: 100, raw_text: "blood hacks here", final_text: "Blood Hacks here", app_bundle: "com.a", model_name: "p", duration_ms: 100, asr_ms: 10, word_count: 3 },
+        TranscriptEntry { id: 12, created_ms: 50, raw_text: "unrelated", final_text: "unrelated", app_bundle: "com.a", model_name: "p", duration_ms: 100, asr_ms: 10, word_count: 1 },
+    ], 3, 5)
+
+    // entry_id > 0 matches only entry 10, not entry 11 (even though 11 contains the phrase).
+    st.selected_idx = 0
+    assert history_active_suggestion(st) is .Some && history_sug_offset(st) == 44.0
+    st.selected_idx = 1
+    assert history_active_suggestion(st) is .None && history_sug_offset(st) == 0.0
+    let add_r = history_suggestion_btn_rect(st.width, 0)
+    assert history_click(mut st, add_r.x + 4.0, add_r.y + 4.0) != .AcceptSuggestion
+
+    // entry_id == 0 fallback matches only entries whose final_text contains `wrong` (case-insensitive).
+    st.suggestion = .Some(VocabSuggestion { wrong: "blood hacks", right: "Blood Hex", entry_id: 0 })
+    st.selected_idx = 1
+    assert history_active_suggestion(st) is .Some && history_sug_offset(st) == 44.0
+    st.selected_idx = 2
+    assert history_active_suggestion(st) is .None && history_sug_offset(st) == 0.0
+}
+
+test "scrolled Meetings and History frames render scrollbars, fades, and sticky headers cleanly" {
+    let snap = SettingsSnap {}
+    let scope = DotScope.new(ScopeTuning.default())
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+
+    let ms = sb_make_meetings_state(4, 3, 30)
+    ms.meetings.list_scroll_y = 40.0
+    ms.meetings.detail_scroll_y = 80.0
+    build_companion_frame(mut fb, mut tb, ms, snap, scope, "Parakeet", 1_798_000_000_000)
+    assert fb.quads.len() > 0 && fb.runs.len() > 0
+
+    let hs = sb_make_history_state(20, 50)
+    hs.scroll_y = 60.0
+    hs.detail_scroll_y = 80.0
+    hs.suggestion = .Some(VocabSuggestion { wrong: "foo", right: "bar", entry_id: 1 })
+    build_companion_frame(mut fb, mut tb, hs, snap, scope, "Parakeet", 1_766_000_000_000)
+    assert fb.quads.len() > 0 && fb.runs.len() > 0
+}

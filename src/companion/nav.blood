@@ -42,6 +42,28 @@ priv fn nav_step_index(cur: u64, count: u64, page_rows: u64, nav: NavKey) -> u64
 }
 
 @budget(max_heap_allocs: 0)
+priv fn nav_step_scroll(cur: f32, view_h: f32, nav: NavKey) -> f32 {
+    let page = hex_dsp.f32_max(view_h - 48.0, 48.0)
+    match nav {
+        NavKey.Up => cur - 48.0
+        NavKey.Down => cur + 48.0
+        NavKey.PageUp => cur - page
+        NavKey.PageDown => cur + page
+        NavKey.Home => 0.0
+        NavKey.End => 1_000_000_000.0
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn companion_detail_nav_active(st: HistoryUiState) -> bool {
+    match st.tab {
+        WindowTab.History => hist_is_split(st.width) && st.hist_detail_focus && !st.search_focus && st.entries.len() > 0
+        WindowTab.Meetings => meeting_split_active(st) && st.mtg_detail_focus && !st.meetings.search_focus && !st.meetings.renaming && meeting_active_item_index(st) is .Some
+        _ => false
+    }
+}
+
+@budget(max_heap_allocs: 0)
 priv fn nav_page_delta(view_h: f32) -> f32 {
     hex_dsp.f32_max(view_h - DS_HEADER_H - DS_BOTTOM_MARGIN - DS_ROW_H, DS_ROW_H)
 }
@@ -72,6 +94,13 @@ priv fn companion_apply_nav(mut st: HistoryUiState, snap: SettingsSnap, code: i3
         WindowTab.History => {
             let n = st.entries.len()
             if n == 0 { return .None }
+            if companion_detail_nav_active(st) {
+                let vh = hex_dsp.f32_max(hist_detail_rect(st).h - HD_HEADER_H, 40.0)
+                st.detail_scroll_y = nav_step_scroll(st.detail_scroll_y, vh, nav)
+                clamp_history_detail_scroll(mut st)
+                st.dirty = true
+                return .None
+            }
             let rows = hex_dsp.f32_max(std.f32.floor(list_viewport_h(st) / DS_TALL_ROW_H) - 1.0, 1.0).to_u64()
             let next = nav_step_index(st.selected_idx, n, rows, nav)
             if next != st.selected_idx {
@@ -85,6 +114,13 @@ priv fn companion_apply_nav(mut st: HistoryUiState, snap: SettingsSnap, code: i3
         }
         WindowTab.Meetings => {
             if st.meetings.renaming { return .None }
+            if companion_detail_nav_active(st) {
+                let vh = hex_dsp.f32_max(meeting_detail_body_clip(st).h, 40.0)
+                st.meetings.detail_scroll_y = nav_step_scroll(st.meetings.detail_scroll_y, vh, nav)
+                clamp_meeting_detail_scroll(mut st)
+                st.dirty = true
+                return .None
+            }
             if meetings_uses_list_scroll(st) {
                 let n = meeting_visible_row_count(st)
                 if n == 0 { return .None }
