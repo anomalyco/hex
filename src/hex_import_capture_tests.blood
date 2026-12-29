@@ -1,0 +1,193 @@
+/// Pure-Blood unit tests for importing Rust Hex `screenshots.*` and
+/// `capture.show_overlays_in_recordings` from `settings.json`.
+namespace hex
+
+test "hex import: parses and persists all mapped screenshots.* and show_overlays_in_recordings" {
+    let json = "{\"capture\":{\"routing\":{\"autoSend\":\"rules\",\"apps\":{\"Terminal\":\"/tmp/proj\"}},\"show_overlays_in_recordings\":true},\"screenshots\":{\"format\":\"jpeg\",\"jpeg_quality\":82,\"freeze_screen\":false,\"timer_seconds\":5,\"scale_to_1x\":true,\"save_file\":false,\"copy_file\":false,\"quick_access\":false,\"folder\":\"/tmp/hex-shots///\",\"stack_corner\":\"top_right\",\"auto_close\":true,\"confirm_delete\":true,\"record_microphone\":\"none\",\"record_system_audio\":true,\"record_codec\":\"hevc\",\"frame_rate\":30,\"max_resolution\":\"1080p\",\"record_save_file\":false,\"record_copy_file\":true,\"record_quick_access\":false,\"area_hotkey\":{\"keys\":[{\"modifier\":\"command\",\"side\":\"any\"},{\"modifier\":\"shift\",\"side\":\"any\"},{\"code\":19,\"label\":\"2\"}]},\"window_hotkey\":{\"modifiers\":{\"control\":\"either\",\"option\":\"either\",\"command\":\"either\"},\"key\":{\"code\":21,\"label\":\"4\"}},\"screen_hotkey\":null,\"text_hotkey\":{\"keys\":[{\"modifier\":\"control\"},{\"modifier\":\"shift\"},{\"code\":20,\"label\":\"3\"}]},\"record_hotkey\":{\"keys\":[{\"modifier\":\"control\"},{\"modifier\":\"option\"},{\"code\":26,\"label\":\"7\"}]},\"unknown_future_key\":{\"nested\":123},\"quality\":\"low\",\"copy_closes\":false}}"
+    let p = parse_hex_settings_json(json)
+    assert p.routing.present
+    assert p.routing.apps.len() == 1
+    assert p.skipped.len() == 0
+
+    let c = p.capture
+    assert c.show_overlays_in_recordings == .Some(true)
+    assert c.format == .Some(CaptureFormat.Jpeg)
+    assert c.jpeg_quality == .Some(82u64)
+    assert c.freeze_screen == .Some(false)
+    assert c.timer_seconds == .Some(5u64)
+    assert c.scale_1x == .Some(true)
+    assert c.save_file == .Some(false)
+    assert c.copy_file == .Some(false)
+    assert c.quick_access == .Some(false)
+    assert c.folder == HexImportedFolder.Custom("/tmp/hex-shots")
+    assert c.stack_corner == .Some(CapsuleCorner.TopRight)
+    assert c.auto_close == .Some(true)
+    assert c.confirm_delete == .Some(true)
+    assert c.record_mic == .Some(false)
+    assert c.record_sys_audio == .Some(true)
+    assert c.record_codec == .Some(RecordCodec.Hevc)
+    assert c.frame_rate == .Some(30u64)
+    assert c.max_resolution == .Some(1080u64)
+    assert c.record_save_file == .Some(false)
+    assert c.record_copy_file == .Some(true)
+    assert c.record_quick_access == .Some(false)
+    assert c.area_hotkey is .Bound
+    assert c.window_hotkey is .Bound
+    assert c.screen_hotkey is .Disabled
+    assert c.text_hotkey is .Bound
+    assert c.record_hotkey is .Bound
+
+    provide { std.sys.Host } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+
+        // Pre-seed screen_hotkey so explicit null proves it gets cleared.
+        history_set_setting(mut db, "capture_screen_hotkey", HotkeyBinding.paste_last_default().slug())?
+        let applied = apply_hex_import_preview(p, mut db)?
+        assert applied.settings_applied == 26
+        assert applied.skipped.len() == 0
+
+        let loaded = load_capture_settings(mut db)
+        assert loaded.enabled
+        assert loaded.format == CaptureFormat.Jpeg
+        assert loaded.jpeg_quality == 82
+        assert !loaded.freeze_screen
+        assert loaded.timer_seconds == 5
+        assert loaded.scale_1x
+        assert !loaded.save_file && !loaded.copy_file && !loaded.quick_access
+        assert loaded.folder == "/tmp/hex-shots"
+        assert loaded.stack_corner == CapsuleCorner.TopRight
+        assert !loaded.record_mic && loaded.record_sys_audio
+        assert loaded.record_codec == RecordCodec.Hevc
+        assert loaded.frame_rate == 30
+        assert loaded.max_resolution == 1080
+        assert !loaded.record_save_file && loaded.record_copy_file && !loaded.record_quick_access
+        assert loaded.show_overlays_in_recordings
+        assert loaded.area_hotkey is .Some
+        assert loaded.window_hotkey is .Some
+        assert loaded.screen_hotkey is .None
+        assert loaded.text_hotkey is .Some
+        assert loaded.record_hotkey is .Some
+
+        let (labs, _) = load_labs_settings(mut db)
+        assert labs.screenshot_auto_close
+        assert labs.confirm_quick_access_delete
+    }
+}
+
+test "hex import: screenshots.* clamps jpeg_quality and maps enum variants and mic strings" {
+    let low = parse_hex_settings_json("{\"screenshots\":{\"jpeg_quality\":0,\"timer_seconds\":2,\"max_resolution\":\"original\",\"record_microphone\":\"default\",\"stack_corner\":\"bottom_left\",\"format\":\"PNG\",\"record_codec\":\"H264\",\"frame_rate\":60}}")
+    assert low.capture.jpeg_quality == .Some(1u64)
+    assert low.capture.timer_seconds == .Some(2u64)
+    assert low.capture.max_resolution == .Some(0u64)
+    assert low.capture.record_mic == .Some(true)
+    assert low.capture.stack_corner == .Some(CapsuleCorner.BottomLeft)
+    assert low.capture.format == .Some(CaptureFormat.Png)
+    assert low.capture.record_codec == .Some(RecordCodec.H264)
+    assert low.capture.frame_rate == .Some(60u64)
+
+    let high = parse_hex_settings_json("{\"screenshots\":{\"jpeg_quality\":250,\"timer_seconds\":0,\"max_resolution\":\"720p\",\"record_microphone\":\"USB Condenser Mic\",\"stack_corner\":\"bottom_right\",\"frame_rate\":24}}")
+    assert high.capture.jpeg_quality == .Some(100u64)
+    assert high.capture.timer_seconds == .Some(0u64)
+    assert high.capture.max_resolution == .Some(720u64)
+    assert high.capture.record_mic == .Some(true)
+    assert high.capture.stack_corner == .Some(CapsuleCorner.BottomRight)
+    assert high.capture.frame_rate == .Some(24u64)
+
+    let p1440 = parse_hex_settings_json("{\"screenshots\":{\"max_resolution\":\"1440p\",\"timer_seconds\":10,\"stack_corner\":\"top_left\",\"record_microphone\":\" NONE \",\"folder\":null}}")
+    assert p1440.capture.max_resolution == .Some(1440u64)
+    assert p1440.capture.timer_seconds == .Some(10u64)
+    assert p1440.capture.stack_corner == .Some(CapsuleCorner.TopLeft)
+    assert p1440.capture.record_mic == .Some(false)
+    assert p1440.capture.folder == HexImportedFolder.Default
+
+    let empty_folder = parse_hex_settings_json("{\"screenshots\":{\"folder\":\"   \"}}")
+    assert empty_folder.capture.folder == HexImportedFolder.Default
+}
+
+test "hex import: screenshots.* rejects invalid, out-of-range, and NUL values safely" {
+    let bad = parse_hex_settings_json("{\"capture\":{\"show_overlays_in_recordings\":\"yes\"},\"screenshots\":{\"format\":\"webp\",\"jpeg_quality\":-5,\"freeze_screen\":\"no\",\"timer_seconds\":7,\"scale_to_1x\":1,\"save_file\":null,\"copy_file\":[],\"quick_access\":{},\"folder\":\"relative/dir\",\"stack_corner\":\"somewhere\",\"auto_close\":\"true\",\"confirm_delete\":0,\"record_microphone\":\"\",\"record_system_audio\":\"false\",\"record_codec\":\"av1\",\"frame_rate\":120,\"max_resolution\":\"4k\",\"record_save_file\":2,\"record_copy_file\":\"no\",\"record_quick_access\":null,\"area_hotkey\":{\"keys\":[{\"code\":9999,\"label\":\"Mouse\"}]}}}")
+    let c = bad.capture
+    assert c.show_overlays_in_recordings is .None
+    assert c.format is .None
+    assert c.jpeg_quality is .None
+    assert c.freeze_screen is .None
+    assert c.timer_seconds is .None
+    assert c.scale_1x is .None
+    assert c.save_file is .None
+    assert c.copy_file is .None
+    assert c.quick_access is .None
+    assert c.folder == HexImportedFolder.Absent
+    assert c.stack_corner is .None
+    assert c.auto_close is .None
+    assert c.confirm_delete is .None
+    assert c.record_mic is .None
+    assert c.record_sys_audio is .None
+    assert c.record_codec is .None
+    assert c.frame_rate is .None
+    assert c.max_resolution is .None
+    assert c.record_save_file is .None
+    assert c.record_copy_file is .None
+    assert c.record_quick_access is .None
+    assert c.area_hotkey is .Absent
+    assert bad.skipped.contains("screenshots.area_hotkey")
+
+    let nul_folder = parse_hex_settings_json("{\"screenshots\":{\"folder\":\"/tmp/a\\u0000b\",\"record_microphone\":\"mic\\nbad\",\"jpeg_quality\":\"90\",\"timer_seconds\":999,\"frame_rate\":0}}")
+    assert nul_folder.capture.folder == HexImportedFolder.Absent
+    assert nul_folder.capture.record_mic is .None
+    assert nul_folder.capture.jpeg_quality is .None
+    assert nul_folder.capture.timer_seconds is .None
+    assert nul_folder.capture.frame_rate is .None
+
+    let root_folder = parse_hex_settings_json("{\"screenshots\":{\"folder\":\"/\",\"record_microphone\":true}}")
+    assert root_folder.capture.folder == HexImportedFolder.Absent
+    assert root_folder.capture.record_mic is .None
+
+    let non_obj = parse_hex_settings_json("{\"screenshots\":[\"not\",\"an\",\"object\"]}")
+    assert non_obj.capture.format is .None
+}
+
+test "hex import: missing keys preserve existing capture settings, null folder resets, and first-seen wins" {
+    let dup = parse_hex_settings_json("{\"screenshots\":{\"format\":\"jpeg\",\"format\":\"png\",\"jpeg_quality\":75,\"jpeg_quality\":95},\"nested\":{\"screenshots\":{\"format\":\"png\"}}}")
+    assert dup.capture.format == .Some(CaptureFormat.Jpeg)
+    assert dup.capture.jpeg_quality == .Some(75u64)
+
+    let nested_only = parse_hex_settings_json("{\"nested\":{\"screenshots\":{\"format\":\"jpeg\",\"quick_access\":false}}}")
+    assert nested_only.capture.format is .None
+    assert nested_only.capture.quick_access is .None
+
+    // show_overlays_in_recordings placed before routing still parses both.
+    let order = parse_hex_settings_json("{\"capture\":{\"show_overlays_in_recordings\":false,\"routing\":{\"smartRouting\":true}}}")
+    assert order.capture.show_overlays_in_recordings == .Some(false)
+    assert order.routing.present
+    assert order.routing.smart_routing == .Some(true)
+
+    provide { std.sys.Host } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+
+        let seed = CaptureSettings {
+            format: CaptureFormat.Jpeg,
+            jpeg_quality: 77,
+            record_quick_access: false,
+            show_overlays_in_recordings: true,
+            folder: "/tmp/keep-me",
+        }
+        save_capture_settings(mut db, seed)?
+
+        let empty = parse_hex_settings_json("{\"screenshots\":{}}")
+        let applied = apply_hex_import_preview(empty, mut db)?
+        assert applied.settings_applied == 0
+        let kept = load_capture_settings(mut db)
+        assert kept.format == CaptureFormat.Jpeg
+        assert kept.jpeg_quality == 77
+        assert !kept.record_quick_access
+        assert kept.show_overlays_in_recordings
+        assert kept.folder == "/tmp/keep-me"
+
+        let clr = parse_hex_settings_json("{\"screenshots\":{\"folder\":null}}")
+        let clr_applied = apply_hex_import_preview(clr, mut db)?
+        assert clr_applied.settings_applied == 1
+        assert load_capture_settings(mut db).folder == ""
+    }
+}

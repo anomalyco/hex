@@ -198,7 +198,7 @@ priv fn cap_start_rec_from_setup_with(mut app: LiveRuntime, now_ms: u64, mut io:
     needs { hex_host.AsrHost, hex_host.StatusHost, std.sys.Fs }
 {
     let want_tmp = !app.capture.settings.record_save_file
-    if want_tmp && !app.capture.settings.record_copy_file && !app.capture.settings.quick_access {
+    if !capture_record_has_destination(app.capture.settings) {
         cap_report_error(mut app, "Enable Save, Copy, or Quick Access to record screen.", !io.in_memory)
         return false
     }

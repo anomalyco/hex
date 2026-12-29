@@ -292,6 +292,7 @@ uint64_t hex_mac_thumb_resolve_delete(const uint8_t *path, uint64_t path_len, ui
 uint64_t hex_mac_thumb_set_stack_order(uint64_t order);
 uint64_t hex_mac_thumb_show_hint(const uint8_t *text, uint64_t text_len);
 uint64_t hex_mac_thumb_set_display(uint64_t did);
+uint64_t hex_mac_overlays_set_show_in_recordings(uint64_t show);
 uint64_t hex_mac_pin_open(const uint8_t *path, uint64_t path_len);
 uint64_t hex_mac_pin_poll(uint64_t *out_action, uint64_t action_cap, uint8_t *out_path, uint64_t out_cap);
 uint64_t hex_mac_pin_close_all(void);
@@ -355,6 +356,7 @@ uint64_t hex_mac_system_is_dark(void);
 uint64_t hex_mac_system_has_backdrop(void);
 uint64_t hex_mac_wayland_focused_output(uint8_t *out_name, uint64_t name_cap, uint64_t *out_idx, uint64_t idx_cap);
 uint64_t hex_mac_pick_open_file(const uint8_t *title, uint64_t title_len, const uint8_t *exts_csv, uint64_t exts_len, uint8_t *out, uint64_t cap);
+uint64_t hex_mac_pick_folder(const uint8_t *title, uint64_t title_len, uint8_t *out, uint64_t cap);
 uint64_t hex_mac_pick_save_file(const uint8_t *title, uint64_t title_len, const uint8_t *default_name, uint64_t name_len, const uint8_t *exts_csv, uint64_t exts_len, uint8_t *out, uint64_t cap);
 uint64_t hex_mac_show_error_dialog(const uint8_t *title, uint64_t title_len, const uint8_t *body, uint64_t body_len);
 uint64_t hex_mac_file_drop_attach(const uint8_t *title, uint64_t title_len);

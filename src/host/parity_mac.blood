@@ -210,6 +210,17 @@ priv fn host_pick_open_file(title: str, exts_csv: str) -> Option<str> needs { he
     }
 }
 
+priv fn host_pick_folder(title: str) -> Option<str> needs { hex_host.StatusHost } {
+    let tb = std.bytes.of_str(title)
+    provide { Arena } {
+        let buf: [u8] = std.slice.new<u8>(4096u64, 0u8)
+        let n = hex_host.StatusHost.pick_folder(tb.view_of(), mut buf)
+        let .Some(s) = hex_host.slice_to_str_exact(buf, n) else { return .None }
+        if cap_has_nul(s) { return .None }
+        .Some(s)
+    }
+}
+
 priv fn host_pick_save_file(title: str, default_name: str, exts_csv: str) -> Option<str> needs { hex_host.StatusHost } {
     let tb = std.bytes.of_str(title)
     let nb = std.bytes.of_str(default_name)

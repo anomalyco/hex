@@ -9,6 +9,7 @@
 #import <CoreImage/CoreImage.h>
 #import <ImageIO/ImageIO.h>
 #import "hex_glass_kit.h"
+#import "hex_overlay_sharing.h"
 #import "thumb_stack_geom.h"
 
 static inline CIContext *sharedCIContext(void) {
@@ -207,7 +208,7 @@ static inline NSPanel *makeThumbHintPanel(NSString *text, NSRect vf, uint64_t co
                                               backing:NSBackingStoreBuffered
                                                 defer:NO];
     p.level = NSFloatingWindowLevel;
-    p.sharingType = NSWindowSharingNone;
+    hg_overlay_apply_sharing(p);
     p.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorStationary |
                            NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorIgnoresCycle;
     p.opaque = NO;
@@ -231,7 +232,7 @@ static inline NSPanel *makeThumbCardPanel(NSView *card) {
                                               backing:NSBackingStoreBuffered
                                                 defer:NO];
     p.level = NSFloatingWindowLevel;
-    p.sharingType = NSWindowSharingNone;
+    hg_overlay_apply_sharing(p);
     p.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorStationary |
                            NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorIgnoresCycle;
     p.opaque = NO;

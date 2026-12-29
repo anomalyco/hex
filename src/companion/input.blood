@@ -239,7 +239,7 @@ priv fn page_content_bottom(st: HistoryUiState, snap: SettingsSnap) -> f32 {
         WindowTab.AppIcon => appearance_content_bottom(st, appearance_pill_mode(snap))
         WindowTab.Vocabulary => vocab_content_bottom(st)
         WindowTab.Meetings => meetings_page_content_bottom(st)
-        WindowTab.Captures => captures_page_content_bottom(st.captures)
+        WindowTab.Captures => if capture_intro_shown(st.captures) { capture_intro_content_bottom_for(st.captures, st.width) } else { captures_page_content_bottom(st.captures) }
         WindowTab.Modes => modes_content_bottom_for(st.modes, st.width)
         WindowTab.Labs => labs_content_bottom(st.width, snap)
         _ => 0.0
@@ -261,6 +261,7 @@ priv fn set_tab(mut st: HistoryUiState, tab: WindowTab) -> HistoryUiAction {
         st.blur_fields()
         st.search_focus = false
         st.meetings.search_focus = false
+        st.captures.search_focus = false
         st.meetings.renaming = false
         st.meetings.trash_confirm = false
         st.gallery = IconGallery {}

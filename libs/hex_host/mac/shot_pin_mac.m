@@ -406,7 +406,7 @@ static void pinCloseAllMain(void) {
         _baseSize = frame.size;
         HexPinPanel *p = [[HexPinPanel alloc] initWithContentRect:frame styleMask:(NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel)
                                                           backing:NSBackingStoreBuffered defer:NO];
-        p.level = NSFloatingWindowLevel; p.sharingType = NSWindowSharingNone;
+        p.level = NSFloatingWindowLevel; hg_overlay_apply_sharing(p);
         p.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorStationary;
         p.opaque = NO; p.backgroundColor = [NSColor clearColor]; p.hasShadow = YES;
         p.hidesOnDeactivate = NO; p.releasedWhenClosed = NO; p.acceptsMouseMovedEvents = YES;

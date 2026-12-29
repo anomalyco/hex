@@ -1,5 +1,6 @@
 // SCStream configuration, retiming, sample output, and finalization for screen_rec_mac.m.
 #import "screen_self_filter.h"
+#import "hex_overlay_sharing.h"
 
 static uint64_t g_stop_capture_timeout_ns = 6ULL * NSEC_PER_SEC;
 static uint64_t g_finish_writing_timeout_ns = 20ULL * NSEC_PER_SEC;
@@ -76,12 +77,14 @@ static CMSampleBufferRef hex_rec_copy_shifted_buffer(CMSampleBufferRef sbuf, dou
         if (!display) { hex_rec_set_error("Target display not found", NO); [self abortStartupWithFailed:YES]; return; }
         _captureRect = hasSourceRect ? CGRectOffset(localRect, display.frame.origin.x, display.frame.origin.y) : display.frame;
         NSMutableArray<SCWindow *> *excluded = [NSMutableArray array];
-        for (SCWindow *win in content.windows) {
-            if (win.owningApplication.processID == selfPid &&
-                !ssf_is_capturable_self_window((uint32_t)win.windowID, allowedSelf) &&
-                ![win.title isEqualToString:@"HexCameraPiP"] &&
-                ![win.title isEqualToString:@"HexAnnotCanvas"]) {
-                [excluded addObject:win];
+        if (!hg_overlay_show_in_recordings()) {
+            for (SCWindow *win in content.windows) {
+                if (win.owningApplication.processID == selfPid &&
+                    !ssf_is_capturable_self_window((uint32_t)win.windowID, allowedSelf) &&
+                    ![win.title isEqualToString:@"HexCameraPiP"] &&
+                    ![win.title isEqualToString:@"HexAnnotCanvas"]) {
+                    [excluded addObject:win];
+                }
             }
         }
         filter = [[SCContentFilter alloc] initWithDisplay:display excludingWindows:excluded];

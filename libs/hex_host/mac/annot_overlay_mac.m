@@ -158,7 +158,7 @@ static void annot_push_result_action(uint64_t a) {
     targetRect = NSMakeRect(appX, appY, (CGFloat)fw, (CGFloat)fh);
 
     HexAnnotPanel *cp = annot_make_panel(sf, 8, @"HexAnnotCanvas");
-    cp.sharingType = hideFromRec ? NSWindowSharingNone : NSWindowSharingReadOnly;
+    if (hideFromRec) hg_overlay_apply_sharing(cp); else cp.sharingType = NSWindowSharingReadOnly;
     cp.hasShadow = NO;
     cp.acceptsMouseMovedEvents = YES; // so the capsule above can tell when the pointer reaches it
     canvas = [[HexAnnotCanvasView alloc] initWithFrame:NSMakeRect(0, 0, sf.size.width, sf.size.height)];

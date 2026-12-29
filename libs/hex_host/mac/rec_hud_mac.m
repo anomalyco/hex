@@ -517,7 +517,7 @@ static HexRecHudCtrl *g_rh_ctrl = nil;
                   styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
                     backing:NSBackingStoreBuffered defer:NO];
     p.opaque = NO; p.backgroundColor = NSColor.clearColor; p.hasShadow = NO;
-    p.sharingType = NSWindowSharingNone;
+    hg_overlay_apply_sharing(p);
     p.level = hg_capture_overlay_level(10);
     p.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary |
                            NSWindowCollectionBehaviorTransient | NSWindowCollectionBehaviorIgnoresCycle;

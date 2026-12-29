@@ -12,6 +12,7 @@
 #import <QuartzCore/QuartzCore.h>
 #include <stdlib.h>
 #include "hex_glass_tokens.h"
+#import "hex_overlay_sharing.h"
 
 // ---- Window level ----
 // Above status panels (25), pop-up menus (101), tooltips (200), dragging (500), and screen-saver-level

@@ -56,11 +56,15 @@ test "capture settings cycles wrap and default safely" {
 test "capture settings panel height grows for JPEG and clears its top" {
     let png_bottom = capture_settings_panel_bottom(100.0, CaptureSettings {})
     let jpeg_bottom = capture_settings_panel_bottom(100.0, CaptureSettings { format: CaptureFormat.Jpeg })
-    let mac_rows: f32 = if std.os.macos() { 6.0 } else { 0.0 }
-    let total_rows: f32 = (if host_overlays_supported() { 31.0 } else { 25.0 }) + mac_rows
+    let hist_bottom = capture_settings_panel_bottom(100.0, CaptureSettings { history_enabled: true })
+    let total_rows: f32 = 26.0
+        + (if host_overlays_supported() { 7.0 } else { 0.0 })
+        + (if host_overlay_sharing_supported() { 1.0 } else { 0.0 })
+        + (if std.os.macos() { 6.0 } else { 0.0 })
     let base_bottom = 100.0 + total_rows * DS_ROW_H + 3.0 * DS_SECTION_GAP + DS_SPACE_2
     assert png_bottom == base_bottom
     assert jpeg_bottom == base_bottom + DS_ROW_H
+    assert hist_bottom == base_bottom + DS_ROW_H
     assert png_bottom > 100.0
     assert jpeg_bottom > png_bottom
 }
@@ -192,6 +196,22 @@ test "capture settings clicks card 2 recording controls" {
     assert capture_settings_panel_click(width, top_y, data, ccx, ccy) == .Some(CaptureSettingAction.ToggleRecordCopy)
     let (rsx, rsy) = csv_test_center(row_switch_rect(csv_row(card2, 6)))
     assert capture_settings_panel_click(width, top_y, data, rsx, rsy) == .Some(CaptureSettingAction.ToggleRecordSave)
+    let next_idx: u64 = 7
+    if host_overlays_supported() {
+        let (rqx, rqy) = csv_test_center(row_switch_rect(csv_row(card2, next_idx)))
+        assert capture_settings_panel_click(width, top_y, data, rqx, rqy) == .Some(CaptureSettingAction.ToggleRecordQuickAccess)
+        next_idx += 1
+    }
+    if host_overlay_sharing_supported() {
+        let (sox, soy) = csv_test_center(row_switch_rect(csv_row(card2, next_idx)))
+        assert capture_settings_panel_click(width, top_y, data, sox, soy) == .Some(CaptureSettingAction.ToggleShowOverlaysInRecordings)
+    }
+
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+    draw_capture_settings_panel(mut fb, mut tb, width, top_y, data, Pointer {}, ui.Rect.new(0.0, 0.0, width, 1800.0), Palette.dark())
+    let drawn = std.text.from_utf8(tb) ?? ""
+    assert drawn.contains("Show overlays in recordings") == host_overlay_sharing_supported()
 }
 
 test "capture settings clicks card 3 shortcut record and clear" {
@@ -236,7 +256,7 @@ test "capture settings clicks card 3 shortcut record and clear" {
     let show_sym = csv_show_sym_hotkeys(sym_data)
     assert show_sym == host_sym_hotkeys_supported()
     if show_sym {
-        let sym_c3 = csv_layout_for(width, top_y, CaptureFormat.Png, true).card3
+        let sym_c3 = csv_layout_for(width, top_y, CaptureFormat.Png, true, false).card3
         let sym_row = csv_row(sym_c3, 8)
         let (p_x, p_y) = csv_test_center(csv_button_rect(sym_row, "", "Set up…"))
         assert capture_settings_panel_click(width, top_y, sym_data, p_x, p_y) == .Some(CaptureSettingAction.PromptSymHotkeys { restore: false })
@@ -260,23 +280,62 @@ test "capture settings clicks card 3 shortcut record and clear" {
     }
 }
 
-test "capture settings clicks card 4 reveal, router toggle and retry" {
+test "capture settings clicks card 4 reveal, private history, router toggle and retry" {
     let width = 712.0
     let top_y = 90.0
     let card4 = csv_layout(width, top_y, CaptureFormat.Png).card4
     let data = CaptureSettingsPanelData { router_enabled: true, router_retries: 4, folder_label: "Pictures" }
 
     let folder_row = csv_row(card4, 0)
-    let (rvx, rvy) = csv_test_center(csv_button_rect(folder_row, "folder", "Reveal"))
+    let fbtns = csv_folder_buttons(folder_row, false)
+    assert fbtns.reset is .None
+    let (rvx, rvy) = csv_test_center(fbtns.reveal)
     assert capture_settings_panel_click(width, top_y, data, rvx, rvy) == .Some(CaptureSettingAction.RevealFolder)
+    if host_folder_picker_supported() {
+        let .Some(cr) = fbtns.choose else {
+            assert false
+            return
+        }
+        assert cr.x + cr.w <= fbtns.reveal.x
+        let (chx, chy) = csv_test_center(cr)
+        assert capture_settings_panel_click(width, top_y, data, chx, chy) == .Some(CaptureSettingAction.ChooseFolder)
+    } else {
+        assert fbtns.choose is .None
+    }
 
-    let (tx, ty) = csv_test_center(row_switch_rect(csv_row(card4, 1)))
+    let custom_data = CaptureSettingsPanelData {
+        cfg: CaptureSettings { folder: "/tmp/custom-captures" },
+        folder_label: "/tmp/custom-captures",
+    }
+    let cbtns = csv_folder_buttons(folder_row, true)
+    let .Some(rr) = cbtns.reset else {
+        assert false
+        return
+    }
+    let (rsx, rsy) = csv_test_center(rr)
+    assert capture_settings_panel_click(width, top_y, custom_data, rsx, rsy) == .Some(CaptureSettingAction.ResetFolder)
+    assert capture_settings_panel_click(width, top_y, data, rsx, rsy) is .None
+
+    let (hx, hy) = csv_test_center(row_switch_rect(csv_row(card4, 1)))
+    assert capture_settings_panel_click(width, top_y, data, hx, hy) == .Some(CaptureSettingAction.ToggleHistoryEnabled)
+
+    let (tx, ty) = csv_test_center(row_switch_rect(csv_row(card4, 2)))
     assert capture_settings_panel_click(width, top_y, data, tx, ty) == .Some(CaptureSettingAction.ToggleRouterAuto)
 
-    let retry_row = csv_row(card4, 2)
+    let retry_row = csv_row(card4, 3)
     let (rtx, rty) = csv_test_center(csv_button_rect(retry_row, "arrow.clockwise", "Retry"))
     assert capture_settings_panel_click(width, top_y, data, rtx, rty) == .Some(CaptureSettingAction.RouterRetryAll)
     assert capture_settings_panel_click(width, top_y, data, card4.x + 4.0, card4.y + 4.0) is .None
+
+    // Enabling private history inserts the retention-days row at index 2 and shifts router rows down.
+    let hdata = CaptureSettingsPanelData { cfg: CaptureSettings { history_enabled: true, history_days: 7 }, router_enabled: false, router_retries: 0, folder_label: "Pictures" }
+    let hcard4 = csv_layout_for(width, top_y, CaptureFormat.Png, false, true).card4
+    let (dx, dy) = csv_test_center(csv_button_rect(csv_row(hcard4, 2), "", "7 days"))
+    assert capture_settings_panel_click(width, top_y, hdata, dx, dy) == .Some(CaptureSettingAction.CycleHistoryDays)
+    let (htx, hty) = csv_test_center(row_switch_rect(csv_row(hcard4, 3)))
+    assert capture_settings_panel_click(width, top_y, hdata, htx, hty) == .Some(CaptureSettingAction.ToggleRouterAuto)
+    let (hrx, hry) = csv_test_center(csv_button_rect(csv_row(hcard4, 4), "arrow.clockwise", "Retry"))
+    assert capture_settings_panel_click(width, top_y, hdata, hrx, hry) == .Some(CaptureSettingAction.RouterRetryAll)
 }
 
 test "capture copy_closes defaults true, appears in shot rows, round-trips and toggles" {
