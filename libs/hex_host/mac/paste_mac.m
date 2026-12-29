@@ -290,6 +290,12 @@ static uint64_t pb_write_impl(const uint8_t *utf8, uint64_t len, bool transient)
 uint64_t hex_mac_pb_write_text(const uint8_t *utf8, uint64_t len) { return pb_write_impl(utf8, len, true); }
 uint64_t hex_mac_pb_write_user_text(const uint8_t *utf8, uint64_t len) { return pb_write_impl(utf8, len, false); }
 
+static CGEventSourceRef make_private_event_source(void) {
+    CGEventSourceRef src = CGEventSourceCreate(kCGEventSourceStatePrivate);
+    if (src) CGEventSourceSetLocalEventsSuppressionInterval(src, 0.0);
+    return src;
+}
+
 static bool post_key_pair(CGEventSourceRef src, CGKeyCode kc, CGEventFlags flags, const unichar *units, UniCharCount n) {
     CGEventRef down = CGEventCreateKeyboardEvent(src, kc, true);
     CGEventRef up = CGEventCreateKeyboardEvent(src, kc, false);
@@ -303,8 +309,8 @@ static bool post_key_pair(CGEventSourceRef src, CGKeyCode kc, CGEventFlags flags
         }
         CGEventSetIntegerValueField(down, kCGEventSourceUserData, HEX_SYNTHETIC_EVENT_TAG);
         CGEventSetIntegerValueField(up, kCGEventSourceUserData, HEX_SYNTHETIC_EVENT_TAG);
-        CGEventPost(kCGHIDEventTap, down);
-        CGEventPost(kCGHIDEventTap, up);
+        CGEventPost(kCGSessionEventTap, down);
+        CGEventPost(kCGSessionEventTap, up);
     }
     if (down) CFRelease(down);
     if (up) CFRelease(up);
@@ -337,7 +343,7 @@ static void start_paced_typing(NSString *text, pid_t target_pid, NSString *targe
         @autoreleasepool {
             usleep(50000);
             bool completed = false;
-            CGEventSourceRef src = CGEventSourceCreate(kCGEventSourceStatePrivate);
+            CGEventSourceRef src = make_private_event_source();
             if (src) {
                 NSUInteger i = 0, len = text.length;
                 while (i < len) {
@@ -382,7 +388,7 @@ uint64_t hex_mac_send_cmd_v(void) {
         if (paced_text.length > 0) start_paced_typing(paced_text, target_pid, target_bid, paste_obj);
         return 1u;
     }
-    CGEventSourceRef src = CGEventSourceCreate(kCGEventSourceStatePrivate);
+    CGEventSourceRef src = make_private_event_source();
     if (!src) return 0;
     bool ok = post_key_pair(src, cached_v_keycode(), kCGEventFlagMaskCommand, NULL, 0);
     CFRelease(src);
@@ -400,7 +406,7 @@ uint64_t hex_mac_send_return(void) {
         if (ready && g_paced_target_pid != 0) ready = ([[NSWorkspace sharedWorkspace] frontmostApplication].processIdentifier == g_paced_target_pid);
     });
     if (!ready) return 0;
-    CGEventSourceRef src = CGEventSourceCreate(kCGEventSourceStatePrivate);
+    CGEventSourceRef src = make_private_event_source();
     if (!src) return 0;
     bool ok = post_key_pair(src, (CGKeyCode)36, (CGEventFlags)0, NULL, 0);
     CFRelease(src);
