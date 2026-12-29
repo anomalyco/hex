@@ -16,11 +16,16 @@
 
 static NSString *const kHexCamPipTitle = @"HexCameraPiP";
 static const double kHexCamMin = 64.0, kHexCamMax = 600.0, kHexCamDef = 180.0, kHexCamInset = 48.0;
+static const double kHexCamSelInset = 12.0;
 
 static pthread_mutex_t g_cam_mu = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t g_cam_gen = 0;
 static bool g_cam_want_visible = false;
 static char g_cam_uid[256];
+static uint64_t g_cam_req_shape = 0;
+static double g_cam_req_ax = 48.0, g_cam_req_ay = 48.0, g_cam_req_size = 180.0;
+static bool g_cam_has_sel = false;
+static CGRect g_cam_sel_quartz = { { 0.0, 0.0 }, { 0.0, 0.0 } };
 static atomic_bool g_cam_auth_requested = false;
 
 // Owned strictly by hex_cam_session_queue().
@@ -70,6 +75,46 @@ static NSPoint hex_cam_clamp(NSPoint org, NSSize sz, NSRect b) {
     CGFloat minX = NSMinX(b), maxX = fmax(minX, NSMaxX(b) - sz.width);
     CGFloat minY = NSMinY(b), maxY = fmax(minY, NSMaxY(b) - sz.height);
     return NSMakePoint(round(fmin(fmax(org.x, minX), maxX)), round(fmin(fmax(org.y, minY), maxY)));
+}
+
+static BOOL hex_cam_valid_rect(CGRect r) {
+    return isfinite(r.origin.x) && isfinite(r.origin.y) &&
+           isfinite(r.size.width) && isfinite(r.size.height) &&
+           r.size.width > 0.0 && r.size.height > 0.0;
+}
+
+// Converts a Quartz global rect (top-left origin on main display) to Cocoa screen coordinates (bottom-left).
+static NSRect hex_cam_quartz_to_cocoa(CGRect q, CGFloat mainH) {
+    return NSMakeRect(q.origin.x, mainH - (q.origin.y + q.size.height), q.size.width, q.size.height);
+}
+
+// Computes the PiP frame in Cocoa coordinates, placed in the lower-left of the active recording
+// selection rect when present (shrinking gracefully for small selections), clamped to visibleFrame.
+static NSRect hex_cam_place_rect(uint64_t shape, double size_pt, double ax, double ay,
+                                 BOOL hasSel, CGRect selQuartz, CGFloat mainH,
+                                 NSRect visibleFrame, CGFloat *outRadius) {
+    double req = (isfinite(size_pt) && size_pt > 0.0) ? size_pt : kHexCamDef;
+    BOOL useSel = hasSel && hex_cam_valid_rect(selQuartz) && isfinite(mainH) && mainH > 0.0;
+    if (useSel) {
+        double maxFit = fmin((double)selQuartz.size.width * 0.35, (double)selQuartz.size.height * 0.35);
+        double maxInner = fmin((double)selQuartz.size.width, (double)selQuartz.size.height) - 2.0 * kHexCamSelInset;
+        double cap = fmax(kHexCamMin, fmin(maxFit, maxInner));
+        if (req > cap) req = cap;
+    }
+    CGFloat w = 0.0, h = 0.0, r = 0.0;
+    hex_cam_geometry(shape, req, &w, &h, &r);
+    if (outRadius) *outRadius = r;
+    NSPoint desired;
+    if (useSel) {
+        NSRect sc = hex_cam_quartz_to_cocoa(selQuartz, mainH);
+        desired = NSMakePoint(NSMinX(sc) + (CGFloat)kHexCamSelInset, NSMinY(sc) + (CGFloat)kHexCamSelInset);
+    } else {
+        double ix = isfinite(ax) ? ax : kHexCamInset;
+        double iy = isfinite(ay) ? ay : kHexCamInset;
+        desired = NSMakePoint(NSMinX(visibleFrame) + (CGFloat)ix, NSMinY(visibleFrame) + (CGFloat)iy);
+    }
+    NSPoint org = hex_cam_clamp(desired, NSMakeSize(w, h), visibleFrame);
+    return NSMakeRect(org.x, org.y, w, h);
 }
 
 @interface HexCamPipPanel : NSPanel
@@ -191,12 +236,29 @@ static void hex_cam_apply_layout_main(uint64_t shape, double ax, double ay, doub
         };
         p.contentView = v; g_cam_ctrl.panel = p; g_cam_ctrl.view = v;
     }
-    NSScreen *scr = g_cam_ctrl.panel.screen ?: NSScreen.mainScreen ?: NSScreen.screens.firstObject;
+    BOOL hasSel = NO;
+    CGRect selQ = CGRectZero;
+    pthread_mutex_lock(&g_cam_mu);
+    hasSel = g_cam_has_sel;
+    selQ = g_cam_sel_quartz;
+    pthread_mutex_unlock(&g_cam_mu);
+    CGFloat mainH = CGDisplayBounds(CGMainDisplayID()).size.height;
+    NSScreen *scr = nil;
+    if (hasSel && hex_cam_valid_rect(selQ) && isfinite(mainH) && mainH > 0.0) {
+        NSRect sc = hex_cam_quartz_to_cocoa(selQ, mainH);
+        double bestArea = 0.0;
+        for (NSScreen *s in NSScreen.screens) {
+            NSRect inter = NSIntersectionRect(s.frame, sc);
+            double a = (double)inter.size.width * (double)inter.size.height;
+            if (a > bestArea) { bestArea = a; scr = s; }
+        }
+    }
+    if (!scr) scr = g_cam_ctrl.panel.screen ?: NSScreen.mainScreen ?: NSScreen.screens.firstObject;
     NSRect vf = scr ? scr.visibleFrame : NSMakeRect(0, 0, 1440, 900);
-    double ix = isfinite(ax) ? ax : kHexCamInset, iy = isfinite(ay) ? ay : kHexCamInset;
-    NSPoint desired = g_cam_ctrl.hasUserOrigin ? g_cam_ctrl.userOrigin
-                                               : NSMakePoint(NSMinX(vf) + (CGFloat)ix, NSMinY(vf) + (CGFloat)iy);
-    NSPoint org = hex_cam_clamp(desired, NSMakeSize(w, h), vf);
+    NSRect placed = hex_cam_place_rect(shape, size_pt, ax, ay, hasSel, selQ, mainH, vf, &r);
+    w = placed.size.width;
+    h = placed.size.height;
+    NSPoint org = g_cam_ctrl.hasUserOrigin ? hex_cam_clamp(g_cam_ctrl.userOrigin, NSMakeSize(w, h), vf) : placed.origin;
     if (g_cam_ctrl.hasUserOrigin) g_cam_ctrl.userOrigin = org;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
@@ -267,6 +329,68 @@ BOOL hex_cam_pip_active_frame(CGRect *out) {
     return YES;
 }
 
+// Internal macOS hook called by screen_rec_mac.m (Quartz global coords; zero/empty clears).
+void hex_cam_pip_set_selection_rect(double x, double y, double w, double h) {
+    CGRect r = CGRectMake((CGFloat)x, (CGFloat)y, (CGFloat)w, (CGFloat)h);
+    bool valid = hex_cam_valid_rect(r);
+    uint64_t gen = 0, shape = 0;
+    double ax = kHexCamInset, ay = kHexCamInset, sz = kHexCamDef;
+    bool relayout = false;
+    pthread_mutex_lock(&g_cam_mu);
+    g_cam_has_sel = valid;
+    g_cam_sel_quartz = valid ? r : CGRectZero;
+    if (valid && g_cam_want_visible) {
+        relayout = true;
+        gen = g_cam_gen;
+        shape = g_cam_req_shape;
+        ax = g_cam_req_ax;
+        ay = g_cam_req_ay;
+        sz = g_cam_req_size;
+    }
+    pthread_mutex_unlock(&g_cam_mu);
+    if (relayout && NSApp) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (hex_cam_gen_matches(gen) && g_cam_ctrl && !g_cam_ctrl.hasUserOrigin) {
+                hex_cam_apply_layout_main(shape, ax, ay, sz);
+            }
+        });
+    }
+}
+
+static void hex_cam_handle_auth_result(BOOL granted) {
+    atomic_store(&g_cam_auth_requested, false);
+    if (!granted) {
+        pthread_mutex_lock(&g_cam_mu);
+        if (g_cam_want_visible) {
+            g_cam_want_visible = false;
+            ++g_cam_gen;
+        }
+        pthread_mutex_unlock(&g_cam_mu);
+        hex_mac_wake_ui();
+        return;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        uint64_t gen = 0, shape = 0;
+        double ax = kHexCamInset, ay = kHexCamInset, sz = kHexCamDef;
+        bool openNow = false;
+        pthread_mutex_lock(&g_cam_mu);
+        if (g_cam_want_visible) {
+            openNow = true;
+            gen = g_cam_gen;
+            shape = g_cam_req_shape;
+            ax = g_cam_req_ax;
+            ay = g_cam_req_ay;
+            sz = g_cam_req_size;
+        }
+        pthread_mutex_unlock(&g_cam_mu);
+        if (openNow && NSApp) {
+            hex_cam_apply_layout_main(shape, ax, ay, sz);
+            hex_cam_start_session_async(gen);
+        }
+        hex_mac_wake_ui();
+    });
+}
+
 uint64_t hex_mac_cam_pip_set(uint64_t visible, uint64_t frame_shape, double anchor_x, double anchor_y, double size_pt) {
     if (visible == 0u) {
         pthread_mutex_lock(&g_cam_mu);
@@ -280,18 +404,28 @@ uint64_t hex_mac_cam_pip_set(uint64_t visible, uint64_t frame_shape, double anch
     if (!NSApp || !hex_cam_has_usage_description()) return 0u;
     AVAuthorizationStatus st = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo];
     if (st == AVAuthorizationStatusNotDetermined) {
+        pthread_mutex_lock(&g_cam_mu);
+        if (!g_cam_want_visible) { g_cam_want_visible = true; ++g_cam_gen; }
+        g_cam_req_shape = frame_shape;
+        g_cam_req_ax = anchor_x;
+        g_cam_req_ay = anchor_y;
+        g_cam_req_size = size_pt;
+        pthread_mutex_unlock(&g_cam_mu);
         bool expected = false;
         if (atomic_compare_exchange_strong(&g_cam_auth_requested, &expected, true)) {
             [AVCaptureDevice requestAccessForMediaType:AVMediaTypeVideo completionHandler:^(BOOL granted) {
-                (void)granted;
-                hex_mac_wake_ui();
+                hex_cam_handle_auth_result(granted);
             }];
         }
-        return 0u;
+        return 1u;
     }
     if (st != AVAuthorizationStatusAuthorized) return 0u;
     pthread_mutex_lock(&g_cam_mu);
     if (!g_cam_want_visible) { g_cam_want_visible = true; ++g_cam_gen; }
+    g_cam_req_shape = frame_shape;
+    g_cam_req_ax = anchor_x;
+    g_cam_req_ay = anchor_y;
+    g_cam_req_size = size_pt;
     uint64_t gen = g_cam_gen;
     pthread_mutex_unlock(&g_cam_mu);
     dispatch_async(dispatch_get_main_queue(), ^{

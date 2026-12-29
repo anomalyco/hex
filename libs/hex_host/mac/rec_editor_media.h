@@ -2,6 +2,8 @@
 #ifndef HEX_REC_EDITOR_MEDIA_H
 #define HEX_REC_EDITOR_MEDIA_H
 
+#import "rec_editor_effects.h"
+#import "rec_partial_path.h"
 #import <AVFoundation/AVFoundation.h>
 #import <AppKit/AppKit.h>
 #import <CoreGraphics/CoreGraphics.h>
@@ -19,14 +21,7 @@
 
 #define RE_PATH_MAX 4096u
 #define RE_MAX_VIDEO_BYTES (4ULL * 1024ULL * 1024ULL * 1024ULL)
-#define RE_MAX_SIDECAR_BYTES (1024ULL * 1024ULL)
 #define RE_PEAK_BUCKETS 300
-
-typedef struct {
-    BOOL hasSidecar;
-    BOOL capCam, capDraw, capClicks, capKeys;
-    BOOL visCam, visDraw, visClicks, visKeys;
-} ReLayerMask;
 
 typedef struct {
     int width, height;
@@ -77,20 +72,6 @@ static inline BOOL re_validate_video_path_bytes(const uint8_t *path, uint64_t le
     return YES;
 }
 
-static inline BOOL re_json_bool(NSDictionary *d, NSString *k) {
-    id v = d[k]; return [v isKindOfClass:[NSNumber class]] && [(NSNumber *)v boolValue];
-}
-
-enum { RE_FX_CLICK = 0, RE_FX_KEY = 1 };
-
-@interface HexReLayerEvent : NSObject
-@property (nonatomic, assign) int kind;
-@property (nonatomic, assign) BOOL rightBtn;
-@property (nonatomic, assign) double timeSec, x, y;
-@property (nonatomic, copy) NSString *label;
-@end
-@implementation HexReLayerEvent @end
-
 static inline ReLayerMask re_load_layers_sidecar_events(NSString *videoPath,
                                                         NSArray<HexReLayerEvent *> * __autoreleasing *outEvents,
                                                         CGSize *outRefSize) {
@@ -106,61 +87,7 @@ static inline ReLayerMask re_load_layers_sidecar_events(NSString *videoPath,
     ssize_t n = read(fd, buf.mutableBytes, (size_t)sz);
     close(fd);
     if (n <= 0) return m;
-    id obj = [NSJSONSerialization JSONObjectWithData:[buf subdataWithRange:NSMakeRange(0, (NSUInteger)n)] options:0 error:nil];
-    if (![obj isKindOfClass:[NSDictionary class]]) return m;
-    NSDictionary *d = (NSDictionary *)obj;
-    NSDictionary *cap = [d[@"captured"] isKindOfClass:[NSDictionary class]] ? d[@"captured"] : d;
-    m.hasSidecar = YES;
-    m.visCam = m.capCam = re_json_bool(cap, @"camera");
-    m.visDraw = m.capDraw = re_json_bool(cap, @"drawing");
-    m.visClicks = m.capClicks = re_json_bool(cap, @"clicks");
-    m.visKeys = m.capKeys = re_json_bool(cap, @"shortcuts");
-    if (outRefSize) {
-        id rw = d[@"width"], rh = d[@"height"];
-        if ([rw isKindOfClass:[NSNumber class]] && [rh isKindOfClass:[NSNumber class]]) {
-            double w = [(NSNumber *)rw doubleValue], h = [(NSNumber *)rh doubleValue];
-            if (isfinite(w) && isfinite(h) && w > 0.0 && h > 0.0) *outRefSize = CGSizeMake((CGFloat)w, (CGFloat)h);
-        }
-    }
-    id evArr = d[@"events"];
-    if (outEvents && [evArr isKindOfClass:[NSArray class]]) {
-        NSArray *arr = (NSArray *)evArr;
-        NSUInteger lim = arr.count > 4096u ? 4096u : arr.count;
-        NSMutableArray<HexReLayerEvent *> *parsed = [NSMutableArray arrayWithCapacity:lim];
-        for (NSUInteger i = 0; i < lim; i++) {
-            id item = arr[i];
-            if (![item isKindOfClass:[NSDictionary class]]) continue;
-            NSDictionary *ed = (NSDictionary *)item;
-            id tms = ed[@"t_ms"], ts = ed[@"t"];
-            double tSec = -1.0;
-            if ([tms isKindOfClass:[NSNumber class]]) tSec = [(NSNumber *)tms doubleValue] / 1000.0;
-            else if ([ts isKindOfClass:[NSNumber class]]) tSec = [(NSNumber *)ts doubleValue];
-            if (!isfinite(tSec) || tSec < 0.0) continue;
-            id kindObj = ed[@"kind"];
-            if (![kindObj isKindOfClass:[NSString class]]) continue;
-            NSString *kind = (NSString *)kindObj;
-            if ([kind isEqualToString:@"click"]) {
-                id xv = ed[@"x"], yv = ed[@"y"];
-                if (![xv isKindOfClass:[NSNumber class]] || ![yv isKindOfClass:[NSNumber class]]) continue;
-                double x = [(NSNumber *)xv doubleValue], y = [(NSNumber *)yv doubleValue];
-                if (!isfinite(x) || !isfinite(y)) continue;
-                HexReLayerEvent *ev = [HexReLayerEvent new];
-                ev.kind = RE_FX_CLICK; ev.timeSec = tSec; ev.x = x; ev.y = y;
-                ev.rightBtn = [ed[@"button"] isKindOfClass:[NSString class]] && [(NSString *)ed[@"button"] isEqualToString:@"right"];
-                [parsed addObject:ev];
-            } else if ([kind isEqualToString:@"key"]) {
-                id lv = ed[@"label"];
-                if (![lv isKindOfClass:[NSString class]]) continue;
-                NSString *lbl = (NSString *)lv;
-                if (lbl.length == 0 || lbl.length > 64) continue;
-                HexReLayerEvent *ev = [HexReLayerEvent new];
-                ev.kind = RE_FX_KEY; ev.timeSec = tSec; ev.label = lbl;
-                [parsed addObject:ev];
-            }
-        }
-        *outEvents = parsed;
-    }
-    return m;
+    return re_parse_layers_sidecar_data([buf subdataWithRange:NSMakeRange(0, (NSUInteger)n)], outEvents, outRefSize);
 }
 
 static inline ReLayerMask re_load_layers_sidecar(NSString *videoPath) {
@@ -444,22 +371,29 @@ static inline NSString *re_format_estimate(uint64_t bytes) {
     return [NSString stringWithFormat:@"~%.1f GB", mb / 1000.0];
 }
 
+// Matches kQNames[5] in rec_editor_popups.h: Low, Medium, Good, High, Maximum.
 static inline NSString *re_export_preset(int qualityIdx, BOOL passthrough) {
     if (passthrough) return AVAssetExportPresetPassthrough;
     if (qualityIdx <= 0) return AVAssetExportPresetLowQuality;
     if (qualityIdx == 1) return AVAssetExportPresetMediumQuality;
-    return AVAssetExportPresetHighestQuality;
+    if (qualityIdx == 2) return AVAssetExportPreset1920x1080;
+    if (qualityIdx == 3) return AVAssetExportPresetHighestQuality;
+    return AVAssetExportPresetHEVCHighestQuality;
 }
 
-static inline AVAssetExportSession * re_export_recording_async(
+static inline AVAssetExportSession * re_export_recording_with_layers_async(
     AVAsset *asset, NSArray<AVAssetTrack *> *audioTracks,
     NSInteger micIdx, BOOL micOn, int micPct, NSInteger sysIdx, BOOL sysOn, int sysPct,
-    double startSec, double endSec, int targetLongEdge, int qualityIdx, NSURL *destURL,
-    void (^onProgress)(float progress), void (^onDone)(BOOL ok, NSString * errMsg)) {
+    double startSec, double endSec, int targetLongEdge, int qualityIdx,
+    ReLayerMask layers, NSArray<HexReLayerEvent *> *layerEvents, CGSize layerRefSize,
+    NSURL *destURL, void (^onProgress)(float progress), void (^onDone)(BOOL ok, NSString * errMsg)) {
 
     AVMutableComposition *comp = [AVMutableComposition composition];
-    CMTimeRange range = CMTimeRangeMake(CMTimeMakeWithSeconds(fmax(0.0, startSec), 600),
-                                        CMTimeMakeWithSeconds(fmax(0.05, endSec - startSec), 600));
+    double s0 = fmax(0.0, startSec);
+    double clipDur = fmax(0.05, endSec - s0);
+    CMTimeRange range = CMTimeRangeMake(CMTimeMakeWithSeconds(s0, 600),
+                                        CMTimeMakeWithSeconds(clipDur, 600));
+    NSArray<HexReLayerEvent *> *fxEvents = re_filter_layer_events_for_export(layerEvents, layers, s0, s0 + clipDur);
     AVAssetTrack *vt = [asset tracksWithMediaType:AVMediaTypeVideo].firstObject;
     AVMutableVideoComposition *vcomp = nil;
     if (vt) {
@@ -471,15 +405,31 @@ static inline AVAssetExportSession * re_export_recording_async(
         cv.preferredTransform = vt.preferredTransform;
         CGRect oriented = CGRectApplyAffineTransform(CGRectMake(0, 0, vt.naturalSize.width, vt.naturalSize.height), vt.preferredTransform);
         double natW = fabs(oriented.size.width), natH = fabs(oriented.size.height), maxE = fmax(natW, natH);
-        if (targetLongEdge > 0 && natW > 0.0 && natH > 0.0 && (double)targetLongEdge < maxE) {
-            double sc = (double)targetLongEdge / maxE;
-            int tgtW = (int)fmax(16.0, round((natW * sc) / 2.0) * 2.0);
-            int tgtH = (int)fmax(16.0, round((natH * sc) / 2.0) * 2.0);
-            if (tgtW != (int)llround(natW) || tgtH != (int)llround(natH)) {
-                CGAffineTransform norm = CGAffineTransformConcat(vt.preferredTransform, CGAffineTransformMakeTranslation(-oriented.origin.x, -oriented.origin.y));
-                CGAffineTransform xf = CGAffineTransformConcat(norm, CGAffineTransformMakeScale((CGFloat)tgtW / (CGFloat)natW, (CGFloat)tgtH / (CGFloat)natH));
+        if (natW > 0.0 && natH > 0.0) {
+            int tgtW = (int)fmax(16.0, round(natW / 2.0) * 2.0);
+            int tgtH = (int)fmax(16.0, round(natH / 2.0) * 2.0);
+            BOOL needScale = NO;
+            if (targetLongEdge > 0 && (double)targetLongEdge < maxE) {
+                double sc = (double)targetLongEdge / maxE;
+                int sw = (int)fmax(16.0, round((natW * sc) / 2.0) * 2.0);
+                int sh = (int)fmax(16.0, round((natH * sc) / 2.0) * 2.0);
+                if (sw != (int)llround(natW) || sh != (int)llround(natH)) {
+                    tgtW = sw; tgtH = sh; needScale = YES;
+                }
+            }
+            CGSize renderSz = CGSizeMake((CGFloat)tgtW, (CGFloat)tgtH);
+            CGAffineTransform norm = CGAffineTransformConcat(vt.preferredTransform, CGAffineTransformMakeTranslation(-oriented.origin.x, -oriented.origin.y));
+            CGAffineTransform xf = CGAffineTransformConcat(norm, CGAffineTransformMakeScale((CGFloat)tgtW / (CGFloat)natW, (CGFloat)tgtH / (CGFloat)natH));
+            CMTime cDur = (CMTIME_IS_NUMERIC(comp.duration) && CMTimeGetSeconds(comp.duration) > 0.0) ? comp.duration : range.duration;
+            CMTimeRange instRange = CMTimeRangeMake(kCMTimeZero, cDur);
+            HexReEffectsInstruction *fxInst = nil;
+            if (fxEvents.count > 0) {
+                fxInst = re_build_effects_instruction(cv.trackID, instRange, xf, fxEvents, renderSz,
+                                                      CGSizeMake((CGFloat)natW, (CGFloat)natH), layerRefSize);
+            }
+            if (needScale || fxInst) {
                 AVMutableVideoComposition *vc = [AVMutableVideoComposition videoComposition];
-                vc.renderSize = CGSizeMake((CGFloat)tgtW, (CGFloat)tgtH);
+                vc.renderSize = renderSz;
                 CMTime minDur = vt.minFrameDuration;
                 double mdSec = CMTIME_IS_NUMERIC(minDur) ? CMTimeGetSeconds(minDur) : 0.0;
                 if (mdSec > 0.001 && mdSec <= 1.0) vc.frameDuration = minDur;
@@ -487,13 +437,17 @@ static inline AVAssetExportSession * re_export_recording_async(
                     int32_t fps = (vt.nominalFrameRate > 1.0f && isfinite(vt.nominalFrameRate)) ? (int32_t)llroundf(vt.nominalFrameRate) : 60;
                     vc.frameDuration = CMTimeMake(1, fps < 1 ? 60 : (fps > 120 ? 120 : fps));
                 }
-                CMTime cDur = (CMTIME_IS_NUMERIC(comp.duration) && CMTimeGetSeconds(comp.duration) > 0.0) ? comp.duration : range.duration;
-                AVMutableVideoCompositionInstruction *inst = [AVMutableVideoCompositionInstruction videoCompositionInstruction];
-                inst.timeRange = CMTimeRangeMake(kCMTimeZero, cDur);
-                AVMutableVideoCompositionLayerInstruction *li = [AVMutableVideoCompositionLayerInstruction videoCompositionLayerInstructionWithAssetTrack:cv];
-                [li setTransform:xf atTime:kCMTimeZero];
-                inst.layerInstructions = @[li];
-                vc.instructions = @[inst];
+                if (fxInst) {
+                    vc.customVideoCompositorClass = [HexReEffectsCompositor class];
+                    vc.instructions = @[fxInst];
+                } else {
+                    AVMutableVideoCompositionInstruction *inst = [AVMutableVideoCompositionInstruction videoCompositionInstruction];
+                    inst.timeRange = instRange;
+                    AVMutableVideoCompositionLayerInstruction *li = [AVMutableVideoCompositionLayerInstruction videoCompositionLayerInstructionWithAssetTrack:cv];
+                    [li setTransform:xf atTime:kCMTimeZero];
+                    inst.layerInstructions = @[li];
+                    vc.instructions = @[inst];
+                }
                 vcomp = vc;
             }
         }
@@ -518,11 +472,18 @@ static inline AVAssetExportSession * re_export_recording_async(
     BOOL trimmed = (startSec > 0.005) || (isfinite(origDur) && origDur > 0.0 && endSec < origDur - 0.005);
     BOOL canPass = (!vcomp && !audioModified && !trimmed && targetLongEdge <= 0 && qualityIdx >= 3);
     AVAssetExportSession *sess = [AVAssetExportSession exportSessionWithAsset:comp presetName:re_export_preset(qualityIdx, canPass)];
-    BOOL usingPass = (canPass && sess && [sess.supportedFileTypes containsObject:AVFileTypeMPEG4]);
-    if ((canPass && !usingPass) || !sess) sess = [AVAssetExportSession exportSessionWithAsset:comp presetName:AVAssetExportPresetHighestQuality];
-    if (!sess) { if (onDone) onDone(NO, @"Export session unavailable"); return nil; }
-    NSURL *tmpURL = [destURL.URLByDeletingLastPathComponent URLByAppendingPathComponent:[NSString stringWithFormat:@".hex-export-%@.mp4", NSUUID.UUID.UUIDString]];
-    [[NSFileManager defaultManager] removeItemAtURL:tmpURL error:nil];
+    BOOL supportsMp4 = (sess && [sess.supportedFileTypes containsObject:AVFileTypeMPEG4]);
+    BOOL usingPass = (canPass && supportsMp4);
+    if (!supportsMp4) {
+        usingPass = NO;
+        sess = [AVAssetExportSession exportSessionWithAsset:comp presetName:AVAssetExportPresetHighestQuality];
+    }
+    if (!sess || ![sess.supportedFileTypes containsObject:AVFileTypeMPEG4]) {
+        if (onDone) onDone(NO, @"Export session unavailable");
+        return nil;
+    }
+    NSURL *tmpURL = hex_rec_partial_url(destURL, @"hex-export");
+    if (!tmpURL) { if (onDone) onDone(NO, @"Could not create temporary export path"); return nil; }
     sess.outputURL = tmpURL; sess.outputFileType = AVFileTypeMPEG4; sess.shouldOptimizeForNetworkUse = YES;
     if (vcomp && !usingPass) sess.videoComposition = vcomp;
     if (!usingPass && mixP.count > 0) { AVMutableAudioMix *m = [AVMutableAudioMix audioMix]; m.inputParameters = mixP; sess.audioMix = m; }
@@ -538,18 +499,37 @@ static inline AVAssetExportSession * re_export_recording_async(
             dispatch_source_cancel(timer);
             NSFileManager *fm = [NSFileManager defaultManager];
             if (sess.status == AVAssetExportSessionStatusCompleted) {
+                const char *tmpFs = tmpURL.path.fileSystemRepresentation;
+                if (tmpFs && tmpFs[0] != '\0') (void)chmod(tmpFs, S_IRUSR | S_IWUSR);
                 NSError *me = nil;
                 if ([fm fileExistsAtPath:destURL.path]) [fm replaceItemAtURL:destURL withItemAtURL:tmpURL backupItemName:nil options:0 resultingItemURL:nil error:&me];
                 else [fm moveItemAtURL:tmpURL toURL:destURL error:&me];
-                if (me) { [fm removeItemAtURL:tmpURL error:nil]; if (onDone) onDone(NO, me.localizedDescription ?: @"Save failed"); }
+                if (me) { (void)hex_rec_remove_partial_url(tmpURL); if (onDone) onDone(NO, me.localizedDescription ?: @"Save failed"); }
                 else if (onDone) onDone(YES, nil);
             } else {
-                [fm removeItemAtURL:tmpURL error:nil];
+                (void)hex_rec_remove_partial_url(tmpURL);
                 if (onDone) onDone(NO, sess.status == AVAssetExportSessionStatusCancelled ? nil : (sess.error.localizedDescription ?: @"Export failed"));
             }
         });
     }];
     return sess;
+}
+
+static inline AVAssetExportSession * re_export_recording_async(
+    AVAsset *asset, NSArray<AVAssetTrack *> *audioTracks,
+    NSInteger micIdx, BOOL micOn, int micPct, NSInteger sysIdx, BOOL sysOn, int sysPct,
+    double startSec, double endSec, int targetLongEdge, int qualityIdx, NSURL *destURL,
+    void (^onProgress)(float progress), void (^onDone)(BOOL ok, NSString * errMsg)) {
+    ReLayerMask layers; memset(&layers, 0, sizeof(layers));
+    NSArray<HexReLayerEvent *> *evts = @[];
+    CGSize refSz = CGSizeZero;
+    if ([asset isKindOfClass:[AVURLAsset class]]) {
+        NSURL *u = [(AVURLAsset *)asset URL];
+        if (u.isFileURL) layers = re_load_layers_sidecar_events(u.path, &evts, &refSz);
+    }
+    return re_export_recording_with_layers_async(asset, audioTracks, micIdx, micOn, micPct, sysIdx, sysOn, sysPct,
+                                                 startSec, endSec, targetLongEdge, qualityIdx,
+                                                 layers, evts, refSz, destURL, onProgress, onDone);
 }
 
 #pragma clang diagnostic pop
