@@ -1273,6 +1273,7 @@ mod tests {
     fn every_ocr_message_has_every_language() {
         let table: std::collections::HashMap<_, _> = all_translations().copied().collect();
         for english in [
+            "Preparing text recognition…",
             "Reading text…",
             "Text copied",
             "No text found",

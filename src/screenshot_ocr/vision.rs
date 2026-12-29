@@ -10,8 +10,33 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 unsafe extern "C" {
-    fn hex_vision_text(bytes: *const u8, count: usize) -> *mut c_char;
-    fn hex_vision_warm() -> i32;
+    fn hex_vision_text(
+        bytes: *const u8,
+        count: usize,
+        fallback_out: *mut i32,
+        error_out: *mut *mut c_char,
+    ) -> *mut c_char;
+    fn hex_vision_warm(error_out: *mut *mut c_char) -> i32;
+}
+
+/// Copies a nullable, NUL-terminated `strdup` allocation from the Swift bridge
+/// and releases it with `libc::free`.
+///
+/// # Safety
+///
+/// `ptr` must be null or a uniquely owned, NUL-terminated C string allocated by
+/// the system allocator.
+unsafe fn take_c_string(ptr: *mut c_char) -> Option<String> {
+    if ptr.is_null() {
+        return None;
+    }
+    // SAFETY: The caller guarantees `ptr` is a valid, uniquely owned,
+    // NUL-terminated allocation from the system allocator.
+    unsafe {
+        let text = CStr::from_ptr(ptr).to_string_lossy().into_owned();
+        libc::free(ptr.cast());
+        Some(text)
+    }
 }
 
 /// Why a screenshot did not produce recognized text.
@@ -40,6 +65,9 @@ impl std::error::Error for Error {}
 const MAX_CONCURRENT: usize = 3;
 /// Absolute cutoff from prewarm start, independent of each request's deadline.
 const PREWARM_CUTOFF: Duration = Duration::from_secs(5);
+/// How long Vision is treated as cold after prewarm begins if nothing has
+/// finished yet, bounding the longer cold-start timeout when prewarm hangs.
+const COLD_WINDOW: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Slot {
@@ -51,17 +79,33 @@ enum Slot {
 #[derive(Default)]
 struct Gate {
     in_flight: usize,
+    prewarm_started_at: Option<Instant>,
     prewarm_cutoff: Option<Instant>,
     prewarm_done: bool,
+    any_finished: bool,
 }
 
 impl Gate {
     fn start_prewarm(&mut self, now: Instant) {
+        self.prewarm_started_at = Some(now);
         self.prewarm_cutoff = Some(now + PREWARM_CUTOFF);
     }
 
     fn finish_prewarm(&mut self) {
         self.prewarm_done = true;
+        self.any_finished = true;
+    }
+
+    fn mark_finished(&mut self) {
+        self.any_finished = true;
+    }
+
+    fn is_cold(&self, now: Instant) -> bool {
+        if self.any_finished {
+            return false;
+        }
+        self.prewarm_started_at
+            .is_none_or(|started| now.saturating_duration_since(started) < COLD_WINDOW)
     }
 
     fn prewarm_open(&self, now: Instant) -> bool {
@@ -110,8 +154,10 @@ impl Gate {
 
 static GATE: Mutex<Gate> = Mutex::new(Gate {
     in_flight: 0,
+    prewarm_started_at: None,
     prewarm_cutoff: None,
     prewarm_done: false,
+    any_finished: false,
 });
 static CHANGED: Condvar = Condvar::new();
 static START: Once = Once::new();
@@ -170,6 +216,12 @@ fn acquire(deadline: Instant) -> Result<Lease, Error> {
     }
 }
 
+/// Whether Vision has not yet finished a prewarm or recognition and is still
+/// within [`COLD_WINDOW`] of prewarm starting.
+pub(crate) fn is_cold() -> bool {
+    gate().is_cold(Instant::now())
+}
+
 /// Starts one background warmup if no recognition has warmed Vision yet.
 /// Returns immediately; requests wait at most until its cutoff (or their own
 /// deadline if sooner), then fall back to the remaining Vision slots.
@@ -183,8 +235,30 @@ pub(crate) fn prewarm() {
                 if gate().prewarm_open(Instant::now())
                     && let Some(_lease) = try_lease()
                 {
-                    // SAFETY: the bridge owns the synthetic image and returns no pointers.
-                    let _ = unsafe { hex_vision_warm() };
+                    let started = Instant::now();
+                    let mut error_out: *mut c_char = std::ptr::null_mut();
+                    // SAFETY: the bridge owns the synthetic image and writes
+                    // either null or an owned, NUL-terminated strdup allocation
+                    // into `error_out`.
+                    let ok = unsafe { hex_vision_warm(&mut error_out) };
+                    // SAFETY: `error_out` is null or a uniquely owned strdup
+                    // allocation returned by `hex_vision_warm`.
+                    let error = unsafe { take_c_string(error_out) };
+                    let elapsed_ms = started.elapsed().as_millis() as u64;
+                    if ok == 1 {
+                        tracing::info!(
+                            target: "hex::screenshots",
+                            elapsed_ms,
+                            "Vision OCR prewarm finished"
+                        );
+                    } else {
+                        tracing::warn!(
+                            target: "hex::screenshots",
+                            elapsed_ms,
+                            error = error.as_deref().unwrap_or("unknown"),
+                            "Vision OCR prewarm failed"
+                        );
+                    }
                 }
             });
         if spawned.is_err() {
@@ -211,18 +285,39 @@ pub(crate) fn recognize_until(png: &[u8], deadline: Instant) -> Result<String, E
         }
     }
     let _lease = acquire(deadline)?;
-    // SAFETY: Vision finishes before the slice expires. The bridge returns
-    // either null on failure or an owned, NUL-terminated strdup allocation.
-    let result = unsafe { hex_vision_text(png.as_ptr(), png.len()) };
-    if result.is_null() {
-        return Err(Error::Vision);
+    let mut fallback: i32 = 0;
+    let mut error_out: *mut c_char = std::ptr::null_mut();
+    // SAFETY: Vision finishes before the slice expires. The bridge writes a
+    // fallback code into `fallback`, and returns/writes either null or owned,
+    // NUL-terminated strdup allocations for the result and `error_out`.
+    let result = unsafe { hex_vision_text(png.as_ptr(), png.len(), &mut fallback, &mut error_out) };
+    // SAFETY: Both pointers are null or uniquely owned strdup allocations
+    // returned by `hex_vision_text`.
+    let (text, error) = unsafe { (take_c_string(result), take_c_string(error_out)) };
+    if error.as_deref() != Some("invalid-image") {
+        gate().mark_finished();
     }
-    // SAFETY: Copy the UTF-8 text before releasing the allocation exactly once.
-    let text = unsafe {
-        let text = CStr::from_ptr(result).to_string_lossy().into_owned();
-        libc::free(result.cast());
-        text
+    let Some(text) = text else {
+        tracing::warn!(
+            target: "hex::screenshots",
+            error = error.as_deref().unwrap_or("unknown"),
+            "Vision OCR failed"
+        );
+        return Err(Error::Vision);
     };
+    if fallback != 0 {
+        let device = match fallback {
+            1 => "gpu",
+            2 => "cpu",
+            _ => "unknown",
+        };
+        tracing::warn!(
+            target: "hex::screenshots",
+            fallback = device,
+            error = error.as_deref().unwrap_or("unknown"),
+            "Vision OCR recovered on fallback compute device"
+        );
+    }
     Ok(text)
 }
 
@@ -300,5 +395,48 @@ mod tests {
             Slot::Granted
         );
         assert_eq!(gate.in_flight, MAX_CONCURRENT);
+    }
+
+    #[test]
+    fn is_cold_tracks_prewarm_window_and_completion() {
+        let start = Instant::now();
+        let mut gate = Gate::default();
+        assert!(gate.is_cold(start), "cold before prewarm starts");
+
+        gate.start_prewarm(start);
+        assert!(gate.is_cold(start), "cold when prewarm begins");
+        assert!(
+            gate.is_cold(start + COLD_WINDOW - Duration::from_millis(1)),
+            "cold while prewarm runs within COLD_WINDOW"
+        );
+        assert!(
+            !gate.is_cold(start + COLD_WINDOW),
+            "no longer cold once COLD_WINDOW elapses on a hung prewarm"
+        );
+        assert!(
+            !gate.is_cold(start + COLD_WINDOW + Duration::from_secs(1)),
+            "stays warm past COLD_WINDOW"
+        );
+
+        let mut finished_prewarm = Gate::default();
+        finished_prewarm.start_prewarm(start);
+        finished_prewarm.finish_prewarm();
+        assert!(finished_prewarm.prewarm_done);
+        assert!(
+            !finished_prewarm.is_cold(start + Duration::from_secs(1)),
+            "warm after finish_prewarm"
+        );
+
+        let mut finished_request = Gate::default();
+        finished_request.start_prewarm(start);
+        finished_request.mark_finished();
+        assert!(
+            !finished_request.prewarm_done,
+            "mark_finished leaves prewarm_done untouched while prewarm runs"
+        );
+        assert!(
+            !finished_request.is_cold(start + Duration::from_secs(1)),
+            "warm after mark_finished"
+        );
     }
 }

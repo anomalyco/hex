@@ -152,8 +152,20 @@ pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) {
 /// Only warm inside a live app with Labs › Capture enabled, never for CLI reads.
 fn warm_text() {
     if OVERLAYS.get().is_some() && crate::labs::capture() {
+        if crate::audio::system_idle::session_locked() {
+            tracing::debug!(
+                target: "hex::screenshots",
+                "deferring Vision OCR prewarm while session is locked"
+            );
+            return;
+        }
         crate::screenshot_ocr::prewarm();
     }
+}
+
+/// Runs any Vision OCR prewarm deferred while the session was locked or asleep.
+pub(crate) fn on_session_unlocked() {
+    warm_text();
 }
 
 /// Follows `capture.show_overlays_in_recordings` on the screenshot picker.

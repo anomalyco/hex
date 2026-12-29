@@ -297,6 +297,7 @@ pub(super) const TRANSLATIONS: &[(&str, &str)] = &[
     ("Read who is speaking from Slack huddles to name remote speakers in meeting transcripts", "Rileva chi sta parlando dagli huddle di Slack per dare un nome agli interlocutori remoti nelle trascrizioni delle riunioni"),
     ("Start in the menu bar", "Avvia nella barra dei menu"),
     ("Hex starts with its window closed and opens it only from the menu bar icon, even with the Dock icon shown", "Hex si avvia con la finestra chiusa e la apre solo dall'icona nella barra dei menu, anche con l'icona nel Dock visibile"),
+    ("Preparing text recognition…", "Preparazione del riconoscimento del testo…"),
     ("Reading text…", "Lettura del testo…"),
     ("Copy text", "Copia testo"),
     ("Select an area to copy its text", "Seleziona un'area per copiarne il testo"),
