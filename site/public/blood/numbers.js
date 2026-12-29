@@ -3,16 +3,16 @@
 // and opening the page on localhost lists any spot where the two disagree.
 
 export const release = {
-  version: "4.0.0-beta.27",
+  version: "4.0.0-beta.28",
   baseline: "Rust Hex 3.9.1 / dev-2388",
 }
 
 // Blood Hex against Rust Hex (macOS Apple silicon, decimal MB). The smaller number wins every time.
 export const pairs = {
   bundle: { blood: 26.6, rust: 125.4, unit: "MB", digits: 1, win: "smaller" },
-  binary: { blood: 17.0, rust: 124.1, unit: "MB", digits: 1, win: "smaller" },
+  binary: { blood: 17.1, rust: 124.1, unit: "MB", digits: 1, win: "smaller" },
   dmg: { blood: 10.7, rust: 49.8, unit: "MB", digits: 1, win: "smaller" },
-  zip: { blood: 13.8, rust: 48.9, unit: "MB", digits: 1, win: "smaller" },
+  zip: { blood: 13.9, rust: 48.9, unit: "MB", digits: 1, win: "smaller" },
   libs: { blood: 32, rust: 70, unit: "", digits: 0, win: "fewer" },
   build: { blood: 54, rust: 351, unit: "s", digits: 0, win: "faster" },
   clip12: { blood: 132.9, rust: 529.3, unit: "ms", digits: 1, win: "faster", infer: { blood: 54, rust: 121 } },
@@ -25,7 +25,7 @@ export const pairs = {
 
 const RELEASE_BASE = "https://anoma.ly/release/hex/desktop/beta"
 
-// Direct beta-channel downloads (decimal MB from 4.0.0-beta.27 beta.json).
+// Direct beta-channel downloads (decimal MB from 4.0.0-beta.28 beta.json).
 export const downloads = {
   "macos-arm64-dmg": {
     url: `${RELEASE_BASE}/macos-arm64-dmg`,
@@ -50,7 +50,7 @@ export const downloads = {
     url: `${RELEASE_BASE}/linux-x64-tar`,
     label: "Download for Linux",
     meta: "Linux x64 · .tar.gz",
-    sizeMb: 14.0,
+    sizeMb: 14.1,
   },
   "linux-arm64-deb": {
     url: `${RELEASE_BASE}/linux-arm64-deb`,

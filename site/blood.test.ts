@@ -54,14 +54,14 @@ test("/hex/beta and /hex/beta/ redirect to /hex/blood/", async () => {
   }
 })
 
-test("/hex/blood/ serves index.html with beta.27, canonical, and social tags", async () => {
+test("/hex/blood/ serves index.html with beta.28, canonical, and social tags", async () => {
   const response = await worker.fetch(new Request("https://anoma.ly/hex/blood/"), environment())
   expect(response.status).toBe(200)
   expect(response.headers.get("Content-Security-Policy")).toBeNull()
   expect(response.headers.get("X-Content-Type-Options")).toBe("nosniff")
   expect(response.headers.get("X-Robots-Tag")).toBeNull()
   const body = await response.text()
-  expect(body).toContain("4.0.0-beta.27")
+  expect(body).toContain("4.0.0-beta.28")
   expect(body).toContain('<link rel="canonical" href="https://anoma.ly/hex/blood/">')
   expect(body).toContain('<meta property="og:url" content="https://anoma.ly/hex/blood/">')
   expect(body).toContain('<meta property="og:image" content="https://anoma.ly/hex/blood/og.png">')
@@ -73,7 +73,7 @@ test("/hex/blood/ serves index.html with beta.27, canonical, and social tags", a
 })
 
 test("every data-n value in index.html matches numbers.js", () => {
-  expect(release.version).toBe("4.0.0-beta.27")
+  expect(release.version).toBe("4.0.0-beta.28")
   const matches = [...html.matchAll(/<([a-z0-9]+)\b[^>]*\bdata-n="([^"]+)"[^>]*>([\s\S]*?)<\/\1>/gi)]
   expect(matches.length).toBe(51)
   const drift: string[] = []
