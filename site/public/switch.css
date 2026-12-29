@@ -105,7 +105,10 @@
      (so a tablet or phone, where this page's head is already larger, keeps its size) and not held to what fits: what is under the
      head moves down. */
   --head-original: calc(clamp(9rem, min(30vw, 34vh), 19rem) * 1.679);
-  --head-room: max(clamp(13rem, max(var(--head-floor), min(var(--head-wide), var(--head-fit))), 29rem), var(--head-original));
+  --head-base: max(clamp(13rem, max(var(--head-floor), min(var(--head-wide), var(--head-fit))), 29rem), var(--head-original));
+  /* Keep the existing size as a floor on phones and leave it unchanged on wider screens. */
+  --head-phone: 0px;
+  --head-room: max(var(--head-base), var(--head-phone));
   --hero-spare: max(0px, var(--hero-rest) - var(--head-room) * 0.625);
   --hero-top: max(var(--hero-top-least), 0.5rem + var(--hero-spare) * 0.3);
   --hero-air: clamp(2.25rem, 20rem - 40vw, 8rem);
@@ -169,6 +172,10 @@
 @media (max-width: 40rem) {
   :root {
     --switch-foot: 46.5px;
+    /* A 350px box gives both faces the height of Annotate's (about 197px). Reserve more room for the
+       copy and Start call button on short screens and as text grows. At 568px tall the box is 300px
+       with default text. With 18px text at that height the base size wins. */
+    --head-phone: clamp(0px, min(var(--screen) - 38rem + 340px, 574px - 14rem), 350px);
   }
 }
 
@@ -210,13 +217,13 @@ html #page > .hero::before {
   content: "";
 }
 
-/* (A phone: the Dictation key stands over the words, so the two line layouts are not shared; the Meetings spacer
-   keeps its flexible share between the head and the headline.) */
+/* On phones the Dictation key sits above the headline. On Meetings, reduce the spacer by the head's
+   extra height below its old position so the headline and button stay in place on tall phones. */
 @media (max-width: 30rem) {
   html #page > .hero::before {
     flex: 1 0 2rem;
     height: auto;
-    max-height: calc(1rem + var(--hero-air));
+    max-height: calc(1rem + var(--hero-air) - (var(--head-room) - var(--head-base)) * 0.4);
   }
 }
 

@@ -133,3 +133,13 @@ test("links are followed without delay; Tab out, Escape, outside and history clo
   expect(js).toContain('event.key === "Escape" && open')
   for (const hook of ['"pointerdown"', '"resize"', '"pageshow"', '"popstate"', 'getElementById("recorder")']) expect(js).toContain(hook)
 })
+
+test("the phone head size is shared by Dictation and Meetings and keeps the base size as its floor", () => {
+  const styles = read("./src/styles.css")
+  expect(css).toContain("--head-room: max(var(--head-base), var(--head-phone));")
+  expect(css).toMatch(/--head-phone:\s*0px;/)
+  expect(css).toMatch(/@media \(max-width: 40rem\)\s*\{\s*:root\s*\{[^}]*--head-phone:\s*clamp\([^;]*350px\);/)
+  expect(styles).toMatch(/--head-box:[^;]*var\(--head-room\)/)
+  expect(css).toMatch(/--bean:[^;]*var\(--head-room\)/)
+  expect(css).toMatch(/html #page > \.hero::before\s*\{[^}]*max-height:[^;]*var\(--head-room\) - var\(--head-base\)/)
+})
