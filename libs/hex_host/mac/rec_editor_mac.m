@@ -340,7 +340,7 @@ typedef enum {
 // ---- Actions: Copy, Send, Export ----
 - (void)copyRecordingToPasteboard {
     if (!_filePath.length) return;
-    if (!re_is_modified(&_st)) {
+    if (!re_is_modified(&_st) && !re_has_export_layer_events(_layerEvents, _st.layers, _st.trimStartSec, _st.trimEndSec)) {
         NSPasteboard *pb = NSPasteboard.generalPasteboard;
         [pb clearContents]; [pb writeObjects:@[[NSURL fileURLWithPath:_filePath]]];
         [self flashNote:@"Copied" isCopied:YES]; return;
@@ -351,8 +351,8 @@ typedef enum {
     uint64_t mgen = _mediaGen, egen = ++_exportGen;
     _st.exporting = YES; _st.exportProgress = 0; self.statusNote = @"Copying…"; [self redrawAll];
     __weak typeof(self) ws = self;
-    _exportSess = re_export_recording_async(_asset, _audioTracks ?: @[], _micIdx, _st.micOn, _st.micPct, _sysIdx, _st.sysOn, _st.sysPct,
-                                            _st.trimStartSec, _st.trimEndSec, 0, 3, dst,
+    _exportSess = re_export_recording_with_layers_async(_asset, _audioTracks ?: @[], _micIdx, _st.micOn, _st.micPct, _sysIdx, _st.sysOn, _st.sysPct,
+                                                        _st.trimStartSec, _st.trimEndSec, 0, 3, _st.layers, _layerEvents, _layerRefSize, dst,
                                             ^(float p) { HexRecEditorView *ss = ws; if (ss && ss.mediaGen == mgen && ss.exportGen == egen) { ss->_st.exportProgress = p; [ss redrawAll]; } },
                                             ^(BOOL ok, NSString *err) {
         HexRecEditorView *ss = ws; if (!ss || ss.mediaGen != mgen || ss.exportGen != egen) return;
@@ -385,9 +385,9 @@ typedef enum {
         uint64_t egen = ++ss->_exportGen;
         ss->_st.exporting = YES; ss->_st.exportProgress = 0; [ss redrawAll];
         int le = (ss->_st.expResIdx >= 0 && ss->_st.expResIdx < ss->_st.resCount) ? ss->_st.resLongEdges[ss->_st.expResIdx] : 0;
-        ss.exportSess = re_export_recording_async(ss.asset, ss.audioTracks ?: @[], ss.micIdx, ss->_st.expMicOn, ss->_st.micPct,
-                                                  ss.sysIdx, ss->_st.expSysOn, ss->_st.sysPct, ss->_st.trimStartSec, ss->_st.trimEndSec,
-                                                  le, ss->_st.expQualityIdx, sp.URL,
+        ss.exportSess = re_export_recording_with_layers_async(ss.asset, ss.audioTracks ?: @[], ss.micIdx, ss->_st.expMicOn, ss->_st.micPct,
+                                                              ss.sysIdx, ss->_st.expSysOn, ss->_st.sysPct, ss->_st.trimStartSec, ss->_st.trimEndSec,
+                                                              le, ss->_st.expQualityIdx, ss->_st.layers, ss.layerEvents, ss.layerRefSize, sp.URL,
                                                   ^(float p) { HexRecEditorView *s2 = ws; if (s2 && s2.mediaGen == mgen && s2.exportGen == egen) { s2->_st.exportProgress = p; [s2 redrawAll]; } },
                                                   ^(BOOL ok, NSString *err) {
             HexRecEditorView *s2 = ws; if (!s2 || s2.mediaGen != mgen || s2.exportGen != egen) return;
