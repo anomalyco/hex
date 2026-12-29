@@ -145,6 +145,7 @@
         "src/main.blood",
         "src/cli_cmd.blood",
         "src/cli_transcribe_tests.blood",
+        "src/cli_peak_tests.blood",
         "src/ctl_proto.blood",
         "src/headless.blood",
         "src/headless_record.blood",
