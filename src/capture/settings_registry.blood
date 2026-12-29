@@ -601,12 +601,8 @@ priv fn capture_apply_live_setting(mut app: LiveRuntime, key: str, canon: str) -
     } else if db == "capture_record_camera" {
         app.capture.settings.record_camera = cap_normalize_record_camera(canon)
         let uid = cap_record_camera_uid(canon)
-        if uid.len() == 0 {
-            let _ = host_cam_pip_set_device_uid("")
-            app.capture.rec_hud.cam_uid = ""
-        } else if host_cam_pip_set_device_uid(uid) {
-            app.capture.rec_hud.cam_uid = uid
-        }
+        app.capture.rec_hud.cam_uid = uid.clone()
+        let _ = host_cam_pip_set_device_uid(uid)
         app.capture.rec_hud_last_flags = std.u64.MAX
     } else if db == "capture_record_camera_frame" {
         let frame = RecordCameraFrame.from_slug(canon)
