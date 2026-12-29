@@ -2,6 +2,7 @@
 // Privacy: never prints window titles/owners or desktop pixels; deletes every
 // temporary screen capture and MP4 immediately after checking metadata.
 #include "win_util.h"
+#include "screen_rec_scale_win.h"
 #include <wincodec.h>
 #include <mfapi.h>
 #include <mfidl.h>
@@ -18,6 +19,8 @@ uint64_t hx_win_ocr_bgra(const uint8_t *bgra, uint32_t w, uint32_t h,
                          uint8_t *out, uint64_t out_cap, uint64_t *status_out);
 bool hx_win_blt_frame(HDC odc, uint32_t ow, uint32_t oh, HDC src,
                       int x, int y, int sw, int sh, DWORD rop);
+bool hx_win_copy_frame_once(HDC odc, uint8_t *obits, uint32_t ow, uint32_t oh, HDC src,
+                            int x, int y, int sw, int sh, DWORD rop);
 
 static _Atomic uint64_t g_wake_count = 0;
 
@@ -630,6 +633,123 @@ static void test_screen_rec_blt_frame(void) {
     printf("[ok] screen_rec blt_frame COLORONCOLOR/HALFTONE mode & pixel checks\n");
 }
 
+static void test_screen_rec_scale_bgra(void) {
+    HxScaleScratch sc = { 0 };
+    uint8_t src[20 * 16 * 4] = { 0 };
+    uint8_t dst[16 * 16 * 4] = { 0 };
+
+    // Null, zero, and oversized (> 16384) guards.
+    CHECK(!hx_win_scale_bgra(NULL, 1u, 1u, dst, 1u, 1u, &sc));
+    CHECK(!hx_win_scale_bgra(src, 1u, 1u, NULL, 1u, 1u, &sc));
+    CHECK(!hx_win_scale_bgra(src, 1u, 1u, dst, 1u, 1u, NULL));
+    CHECK(!hx_win_scale_bgra(src, 0u, 1u, dst, 1u, 1u, &sc));
+    CHECK(!hx_win_scale_bgra(src, 1u, 0u, dst, 1u, 1u, &sc));
+    CHECK(!hx_win_scale_bgra(src, 1u, 1u, dst, 0u, 1u, &sc));
+    CHECK(!hx_win_scale_bgra(src, 1u, 1u, dst, 1u, 0u, &sc));
+    CHECK(!hx_win_scale_bgra(src, 16385u, 1u, dst, 1u, 1u, &sc));
+    CHECK(!hx_win_scale_bgra(src, 1u, 16385u, dst, 1u, 1u, &sc));
+    CHECK(!hx_win_scale_bgra(src, 1u, 1u, dst, 16385u, 1u, &sc));
+    CHECK(!hx_win_scale_bgra(src, 1u, 1u, dst, 1u, 16385u, &sc));
+
+    // Exact 2:1 box average (even and odd output widths) including rounding.
+    const uint32_t box_ow[2] = { 4u, 3u };
+    for (size_t k = 0; k < 2u; k++) {
+        uint32_t ow = box_ow[k];
+        uint32_t sw = ow * 2u;
+        for (uint32_t i = 0; i < sw * 4u * 4u; i++) src[i] = (uint8_t)((i * 37u + 11u) & 0xFFu);
+        src[0] = 0u;
+        src[4] = 0u;
+        src[sw * 4u] = 0u;
+        src[sw * 4u + 4u] = 1u;
+        src[1] = 0u;
+        src[5] = 1u;
+        src[sw * 4u + 1u] = 0u;
+        src[sw * 4u + 5u] = 1u;
+        CHECK(hx_win_scale_bgra(src, sw, 4u, dst, ow, 2u, &sc));
+        for (uint32_t y = 0; y < 2u; y++) {
+            for (uint32_t x = 0; x < ow; x++) {
+                for (uint32_t c = 0; c < 4u; c++) {
+                    uint32_t p00 = src[((y * 2u) * sw + x * 2u) * 4u + c];
+                    uint32_t p01 = src[((y * 2u) * sw + x * 2u + 1u) * 4u + c];
+                    uint32_t p10 = src[((y * 2u + 1u) * sw + x * 2u) * 4u + c];
+                    uint32_t p11 = src[((y * 2u + 1u) * sw + x * 2u + 1u) * 4u + c];
+                    CHECK(dst[(y * ow + x) * 4u + c] == (uint8_t)((p00 + p01 + p10 + p11 + 2u) >> 2));
+                }
+            }
+        }
+    }
+
+    // Solid-color invariance across 1:1, 2:1, 4:3, 3:1, 5:1, and >4x cascade (reusing scratch).
+    const uint32_t dims[][4] = {
+        { 1u, 1u, 1u, 1u }, { 8u, 4u, 4u, 2u }, { 12u, 8u, 9u, 6u },
+        { 12u, 12u, 4u, 4u }, { 20u, 15u, 4u, 3u }, { 16u, 16u, 3u, 3u },
+    };
+    const uint8_t solid[4] = { 17u, 128u, 254u, 255u };
+    for (size_t i = 0; i < sizeof(dims) / sizeof(dims[0]); i++) {
+        uint32_t sw = dims[i][0], sh = dims[i][1], ow = dims[i][2], oh = dims[i][3];
+        for (uint32_t p = 0; p < sw * sh; p++) memcpy(src + p * 4u, solid, 4u);
+        memset(dst, 0x5A, ow * oh * 4u);
+        CHECK(hx_win_scale_bgra(src, sw, sh, dst, ow, oh, &sc));
+        for (uint32_t p = 0; p < ow * oh; p++) CHECK(memcmp(dst + p * 4u, solid, 4u) == 0);
+    }
+
+    // >2x cascade preserves a 1-px bright line on black (12x12 -> 4x4 and 16x16 -> 3x3).
+    const uint32_t line_cases[][2] = { { 12u, 4u }, { 16u, 3u } };
+    for (size_t i = 0; i < 2u; i++) {
+        uint32_t s = line_cases[i][0], o = line_cases[i][1];
+        memset(src, 0, s * s * 4u);
+        for (uint32_t x = 0; x < s; x++) src[(5u * s + x) * 4u + 1u] = 255u;
+        CHECK(hx_win_scale_bgra(src, s, s, dst, o, o, &sc));
+        uint32_t sum = 0u;
+        for (uint32_t p = 0; p < o * o; p++) sum += dst[p * 4u + 1u];
+        CHECK(sum > 0u);
+    }
+
+    // Free idempotency and NULL safety.
+    hx_scale_scratch_free(NULL);
+    hx_scale_scratch_free(&sc);
+    hx_scale_scratch_free(&sc);
+
+    // End-to-end bottom-up DIB copy: 8x8 -> 4x4 avoids HALFTONE on dst_dc; 4x4 -> 4x4 is exact.
+    BITMAPINFO sbmi = { .bmiHeader = { .biSize = sizeof(BITMAPINFOHEADER), .biWidth = 8,
+        .biHeight = 8, .biPlanes = 1, .biBitCount = 32, .biCompression = BI_RGB } };
+    BITMAPINFO dbmi = { .bmiHeader = { .biSize = sizeof(BITMAPINFOHEADER), .biWidth = 4,
+        .biHeight = 4, .biPlanes = 1, .biBitCount = 32, .biCompression = BI_RGB } };
+    HDC sdc = CreateCompatibleDC(NULL);
+    HDC ddc = CreateCompatibleDC(NULL);
+    void *sbits = NULL, *dbits = NULL;
+    HBITMAP sbmp = sdc ? CreateDIBSection(sdc, &sbmi, DIB_RGB_COLORS, &sbits, NULL, 0) : NULL;
+    HBITMAP dbmp = ddc ? CreateDIBSection(ddc, &dbmi, DIB_RGB_COLORS, &dbits, NULL, 0) : NULL;
+    CHECK(sdc && ddc && sbmp && sbits && dbmp && dbits);
+    if (sdc && ddc && sbmp && sbits && dbmp && dbits) {
+        HGDIOBJ sold = SelectObject(sdc, sbmp);
+        HGDIOBJ dold = SelectObject(ddc, dbmp);
+        uint32_t *sp = (uint32_t *)sbits;
+        uint32_t *dp = (uint32_t *)dbits;
+        for (uint32_t y = 0; y < 8u; y++) {
+            for (uint32_t x = 0; x < 8u; x++) {
+                sp[y * 8u + x] = ((x & 1u) ? 0x00000080u : 0x00000040u) | ((y * 16u) << 8);
+            }
+        }
+        SetStretchBltMode(ddc, COLORONCOLOR);
+        CHECK(hx_win_copy_frame_once(ddc, (uint8_t *)dbits, 4u, 4u, sdc, 0, 0, 8, 8, SRCCOPY));
+        CHECK(GetStretchBltMode(ddc) == COLORONCOLOR);
+        CHECK((dp[0] & 0xFFu) == 0x60u && ((dp[0] >> 8) & 0xFFu) == 8u);
+        CHECK((dp[12] & 0xFFu) == 0x60u && ((dp[12] >> 8) & 0xFFu) == 104u);
+        CHECK(hx_win_copy_frame_once(ddc, (uint8_t *)dbits, 4u, 4u, sdc, 0, 0, 4, 4, SRCCOPY));
+        GdiFlush();
+        CHECK(GetStretchBltMode(ddc) == COLORONCOLOR);
+        CHECK((dp[0] & 0x00FFFFFFu) == (sp[4u * 8u] & 0x00FFFFFFu));
+        SelectObject(sdc, sold);
+        SelectObject(ddc, dold);
+    }
+    if (sbmp) DeleteObject(sbmp);
+    if (dbmp) DeleteObject(dbmp);
+    if (sdc) DeleteDC(sdc);
+    if (ddc) DeleteDC(ddc);
+    printf("[ok] screen_rec scale_bgra and copy_frame checks\n");
+}
+
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -651,6 +771,7 @@ int main(int argc, char **argv) {
     test_synthetic_wic_and_ocr(dir);
     test_tiny_area_capture(dir);
     test_screen_rec_blt_frame();
+    test_screen_rec_scale_bgra();
     test_screen_rec(dir);
 
     if (g_fails == 0) {
