@@ -27,6 +27,8 @@ priv enum CaptureSettingAction {
     RecordShortcut { slot: ShortcutSlot }
     ClearShortcut { slot: ShortcutSlot }
     RevealFolder
+    ToggleHistoryEnabled
+    CycleHistoryDays
     ToggleRouterAuto
     RouterRetryAll
 }
@@ -129,15 +131,24 @@ priv fn csv_shot_rows(format: CaptureFormat) -> Vec<CsvShotRow> {
     rows
 }
 
-priv fn csv_layout(width: f32, top_y: f32, format: CaptureFormat) -> CsvPanelLayout {
+priv fn csv_card4_rows(history_enabled: bool) -> u64 {
+    if history_enabled { 5u64 } else { 4u64 }
+}
+
+priv fn csv_layout_for(width: f32, top_y: f32, format: CaptureFormat, history_enabled: bool) -> CsvPanelLayout {
     let x = pane_content_x(width)
     let w = pane_content_w(width)
     let n1 = csv_shot_rows(format).len()
+    let n4 = csv_card4_rows(history_enabled)
     let c1 = ui.Rect.new(x, top_y, w, n1.to_f32() * DS_ROW_H)
     let c2 = ui.Rect.new(x, c1.y + c1.h + DS_SECTION_GAP, w, 7.0 * DS_ROW_H)
     let c3 = ui.Rect.new(x, c2.y + c2.h + DS_SECTION_GAP, w, 6.0 * DS_ROW_H)
-    let c4 = ui.Rect.new(x, c3.y + c3.h + DS_SECTION_GAP, w, 3.0 * DS_ROW_H)
+    let c4 = ui.Rect.new(x, c3.y + c3.h + DS_SECTION_GAP, w, n4.to_f32() * DS_ROW_H)
     CsvPanelLayout { card1: c1, card2: c2, card3: c3, card4: c4, bottom: c4.y + c4.h + DS_SPACE_2 }
+}
+
+priv fn csv_layout(width: f32, top_y: f32, format: CaptureFormat) -> CsvPanelLayout {
+    csv_layout_for(width, top_y, format, false)
 }
 
 priv fn csv_row(card: ui.Rect, i: u64) -> ui.Rect {
@@ -254,14 +265,14 @@ priv fn csv_draw_shortcut_row(
 }
 
 priv fn capture_settings_panel_bottom(top_y: f32, cfg: CaptureSettings) -> f32 {
-    csv_layout(0.0, top_y, cfg.format).bottom
+    csv_layout_for(0.0, top_y, cfg.format, cfg.history_enabled).bottom
 }
 
 priv fn draw_capture_settings_panel(
     mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, width: f32, top_y: f32,
     data: CaptureSettingsPanelData, ptr: Pointer, clip: ui.Rect, pal: Palette,
 ) {
-    let lay = csv_layout(width, top_y, data.cfg.format)
+    let lay = csv_layout_for(width, top_y, data.cfg.format, data.cfg.history_enabled)
     let p = if ptr.pointer_inside && rect_contains(clip, ptr.hover_x, ptr.hover_y) { ptr } else { Pointer {} }
     let shot_rows = csv_shot_rows(data.cfg.format)
 
@@ -320,16 +331,22 @@ priv fn draw_capture_settings_panel(
     csv_draw_shortcut_row(mut fb, mut tb, csv_row(lay.card3, 4), "Record screen", ShortcutSlot.CapRecord, data.cfg.record_hotkey, rh, rs, p, clip, pal)
     csv_draw_shortcut_row(mut fb, mut tb, csv_row(lay.card3, 5), "Annotate screen", ShortcutSlot.CapAnnotate, data.cfg.annotate_hotkey, rh, rs, p, clip, pal)
 
+    let n4 = csv_card4_rows(data.cfg.history_enabled)
     draw_section_label(mut fb, mut tb, lay.card4, clip, "Storage & Router", pal)
     draw_group(mut fb, lay.card4, clip, pal)
-    draw_group_separators(mut fb, lay.card4, 3, DS_ROW_H, clip, pal)
+    draw_group_separators(mut fb, lay.card4, n4, DS_ROW_H, clip, pal)
     let r0 = csv_row(lay.card4, 0)
     let reveal = csv_button_rect(r0, "folder", "Reveal")
     let tw0 = hex_dsp.f32_max(r0.w - DS_ROW_PX * 3.0 - reveal.w, 40.0)
     draw_row_text(mut fb, mut tb, r0, tw0, clip, "Save folder", format_single_line(data.folder_label, 42), pal)
     draw_push_button(mut fb, mut tb, reveal, clip, "folder", "Reveal", ButtonTone.Plain, p.on(reveal), pal)
-    csv_draw_switch_row(mut fb, mut tb, csv_row(lay.card4, 1), "Auto-deliver annotations", data.router_enabled, p, clip, pal)
-    let r2 = csv_row(lay.card4, 2)
+    csv_draw_switch_row(mut fb, mut tb, csv_row(lay.card4, 1), "Keep private history", data.cfg.history_enabled, p, clip, pal)
+    let router_i: u64 = if data.cfg.history_enabled {
+        csv_draw_button_row(mut fb, mut tb, csv_row(lay.card4, 2), "Keep private copies", "", capture_history_days_label(data.cfg.history_days), p, clip, pal)
+        3u64
+    } else { 2u64 }
+    csv_draw_switch_row(mut fb, mut tb, csv_row(lay.card4, router_i), "Auto-deliver annotations", data.router_enabled, p, clip, pal)
+    let r2 = csv_row(lay.card4, router_i + 1)
     let retry = csv_button_rect(r2, "arrow.clockwise", "Retry")
     let tw2 = hex_dsp.f32_max(r2.w - DS_ROW_PX * 3.0 - retry.w, 40.0)
     let retries = data.router_retries
@@ -355,7 +372,7 @@ priv fn csv_click_shortcut(
 priv fn capture_settings_panel_click(
     width: f32, top_y: f32, data: CaptureSettingsPanelData, x: f32, y: f32,
 ) -> Option<CaptureSettingAction> {
-    let lay = csv_layout(width, top_y, data.cfg.format)
+    let lay = csv_layout_for(width, top_y, data.cfg.format, data.cfg.history_enabled)
     let shot_rows = csv_shot_rows(data.cfg.format)
     for i in 0..shot_rows.len() {
         let row = csv_row(lay.card1, i)
@@ -404,7 +421,14 @@ priv fn capture_settings_panel_click(
     if csv_click_shortcut(csv_row(c3, 5), ShortcutSlot.CapAnnotate, data.cfg.annotate_hotkey, rh, rs, x, y) is .Some(a) { return .Some(a) }
 
     if csv_button_hit(csv_row(lay.card4, 0), "folder", "Reveal", x, y) { return .Some(CaptureSettingAction.RevealFolder) }
-    if csv_switch_hit(csv_row(lay.card4, 1), x, y) { return .Some(CaptureSettingAction.ToggleRouterAuto) }
-    if csv_button_hit(csv_row(lay.card4, 2), "arrow.clockwise", "Retry", x, y) { return .Some(CaptureSettingAction.RouterRetryAll) }
+    if csv_switch_hit(csv_row(lay.card4, 1), x, y) { return .Some(CaptureSettingAction.ToggleHistoryEnabled) }
+    let router_i: u64 = if data.cfg.history_enabled {
+        if csv_button_hit(csv_row(lay.card4, 2), "", capture_history_days_label(data.cfg.history_days), x, y) {
+            return .Some(CaptureSettingAction.CycleHistoryDays)
+        }
+        3u64
+    } else { 2u64 }
+    if csv_switch_hit(csv_row(lay.card4, router_i), x, y) { return .Some(CaptureSettingAction.ToggleRouterAuto) }
+    if csv_button_hit(csv_row(lay.card4, router_i + 1), "arrow.clockwise", "Retry", x, y) { return .Some(CaptureSettingAction.RouterRetryAll) }
     Option<CaptureSettingAction>.None
 }

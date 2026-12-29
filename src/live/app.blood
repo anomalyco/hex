@@ -291,6 +291,8 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
     }
     init_blood_meeting_capsule(mut app.meetings, env_or("BLOOD_HEX_BLOOD_CAPSULE", ""))
     app.capture.last_now_ms = host_epoch_ms().to_u64()
+    app.capture.tz_offset_secs = host_local_tz_offset_secs(app.capture.last_now_ms)
+    capture_maybe_sweep_history(mut app, app.capture.last_now_ms, true)
     drop_sweep_temp_files(dta_scratch_dir(app), app.capture.last_now_ms)
     init_blood_shot_editor(mut app.capture, env_or("BLOOD_HEX_BLOOD_SHOT_EDITOR", ""))
     app.history.model_lang = app.settings.model_lang.clone()
@@ -309,6 +311,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         close_live_paste_picker(mut app.paste_picker)
         close_live_annotate(mut app.annot)
         cap_ocr_close(mut app.capture)
+        let _ = captures_flush_pending_removal(mut app)
         close_live_capture(mut app.capture)
         close_live_meetings(mut app.meetings, host_epoch_ms().to_u64())
     }
@@ -428,6 +431,10 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
             if (app.meetings.menu_state is .Recording) && wait_ms > 32 { wait_ms = 32 }
             if app.capture.shot_editor is .Some && wait_ms > 8 { wait_ms = 8 }
             if app.history_open && companion_needs_tab_scan(app.history) { wait_ms = 0 }
+            let cap_vis = app.history_open && (app.history.tab is .Captures) && !app.history.captures.settings_open
+            if (cap_vis && app.history.captures.thumbs_pending) || app.history.captures.pending_removal is .Some {
+                wait_ms = captures_wait_clamp_ms(app.history.captures, cap_vis, wait_ms, host_epoch_ms().to_u64())
+            }
             let pause_dl = app.settings.pause.next_deadline_ns()
             if pause_dl is .Some {
                 wait_ms = clamp_wait_deadline_ms(wait_ms, pre_ns, pause_dl)
@@ -651,6 +658,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
 
         if app.history_open {
             if app.history.onboarding.active { step_live_onboarding(mut app, now_ns, mut db) }
+            step_live_capture_thumbs(mut app)
             live_step_companion(mut app, mut loop_st, idle, live_peak, dt_s, now_ns)
         }
     }
@@ -662,7 +670,10 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
     host_muffle_teardown()
     host_play_stop()
     host_hotkey_stop(hk)
-    if app.history_open { app.companion.close() }
+    if app.history_open {
+        let _ = captures_release_thumbs(mut app.history.captures, mut app.companion)
+        app.companion.close()
+    }
     finish_updater_on_exit(mut app, move upd_child)
     0u8
 }

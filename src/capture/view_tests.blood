@@ -121,6 +121,14 @@ test "captures pane header switcher, underline rail, actions and row hit-testing
     assert captures_pane_click(w, h, 0.0, cs, ax, ay) == (if overlays { .Some(.TriggerAnnotate) } else { .None })
     assert captures_pane_click(w, h, 0.0, cs, rfx, rfy) == .Some(.Refresh)
 
+    // Row 0 is a Screenshot: slot 3 pins when overlays are supported; row 2 (Recording) opens.
+    let row0 = captures_row_rect(w, 0.0, cs, 0)
+    let (pnx, pny) = capvt_mid(captures_row_action_rect(row0, 3))
+    assert captures_pane_click(w, h, 0.0, cs, pnx, pny) == (if overlays { .Some(.PinRow { index: 0 }) } else { .Some(.OpenRow { index: 0 }) })
+    let row2 = captures_row_rect(w, 0.0, cs, 2)
+    let (r2x, r2y) = capvt_mid(captures_row_action_rect(row2, 3))
+    assert captures_pane_click(w, h, 0.0, cs, r2x, r2y) == .Some(.OpenRow { index: 2 })
+
     // Row 1 is an Annotation: test copy, edit/open, reveal, trash, route, and body open.
     let row1 = captures_row_rect(w, 0.0, cs, 1)
     let (cx, cy) = capvt_mid(captures_row_action_rect(row1, 0))

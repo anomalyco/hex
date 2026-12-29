@@ -330,9 +330,12 @@ priv fn cap_shoot_still_with(mut app: LiveRuntime, shot: CaptureShotTarget, now_
         return true
     }
     let native_mode: u64 = match shot.mode { CaptureMode.Screen => 0u64, CaptureMode.Window => 1u64, _ => 2u64 }
-    let out_path: str = if app.capture.settings.save_file {
+    let save_user = app.capture.settings.save_file
+    let save_priv = !save_user && app.capture.settings.history_enabled
+    let out_path: str = if save_user || save_priv {
         let local_ms = capture_local_epoch_ms(now_ms, host_local_tz_offset_secs(now_ms))
-        cap_prepare_still_path(capture_root_dir(app.capture), app.capture.settings.format, local_ms)
+        if save_user { cap_prepare_still_path(capture_root_dir(app.capture), app.capture.settings.format, local_ms) }
+        else { capture_prepare_history_still_path(app.capture.base_dir, app.capture.settings.format, local_ms) }
     } else { "" }
     let opts = HostScreenCaptureOptions {
         format_jpeg: app.capture.settings.format is .Jpeg,
@@ -342,9 +345,10 @@ priv fn cap_shoot_still_with(mut app: LiveRuntime, shot: CaptureShotTarget, now_
     }
     let ok = host_screen_capture_png(native_mode, shot.target_id, shot.x, shot.y, shot.w, shot.h, opts, out_path)
     if ok && out_path.len() > 0 {
+        if save_priv { capture_maybe_sweep_history(mut app, now_ms, true) }
         app.capture.disk_cache.invalidate()
         app.history.captures.needs_refresh = true
-        if app.capture.settings.quick_access {
+        if save_user && app.capture.settings.quick_access {
             let _ = host_thumb_push(out_path, CaptureKind.Screenshot.code(), app.capture.settings.stack_corner.code())
         }
     } else if !ok {
@@ -432,6 +436,9 @@ priv fn step_live_capture(mut app: LiveRuntime, now_ms: u64)
     needs { hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs }
 {
     app.capture.last_now_ms = now_ms
+    if now_ms > 0 { app.capture.tz_offset_secs = host_local_tz_offset_secs(now_ms) }
+    captures_step_pending_removal(mut app, now_ms)
+    capture_maybe_sweep_history(mut app, now_ms, false)
     let picker = CapturePicker {}
     let _ = step_live_capture_countdown_with(mut app, now_ms, mut picker)
     step_live_ocr(mut app, now_ms)
@@ -639,7 +646,10 @@ priv fn refresh_captures_ui_at(mut app: LiveRuntime, now_ms: u64) needs { std.sy
     }
     let root = capture_root_dir(app.capture)
     let _ = capture_disk_cache_sync(mut app.capture.disk_cache, root)
-    let new_rows = build_captures_ui_rows(app.capture.disk_cache.files.view_of(), app.capture.disk_cache.annots.view_of(), now_ms)
+    let new_rows = capture_collect_ui_rows(app.capture, now_ms)
+    app.history.captures.now_ms = now_ms
+    app.history.captures.tz_offset_secs = app.capture.tz_offset_secs
+    app.history.captures.thumb_failed.clear()
     let found_idx = app.history.captures.selected_idx
     if prev_path.len() > 0 {
         let matched = for i in 0..new_rows.len() {
@@ -685,7 +695,7 @@ priv fn apply_captures_ui_action(mut app: LiveRuntime, act: CapturesUiAction, no
             let _ = trigger_live_capture(mut app, mode)
         }
         CapturesUiAction.OpenRow { index } => {
-            if index < app.history.captures.rows.len() {
+            if index < app.history.captures.rows.len() && !captures_is_pending_path(app.history.captures, app.history.captures.rows[index].path) {
                 app.history.captures.selected_idx = index
                 let path = app.history.captures.rows[index].path.clone()
                 let kind = app.history.captures.rows[index].kind
@@ -698,14 +708,14 @@ priv fn apply_captures_ui_action(mut app: LiveRuntime, act: CapturesUiAction, no
             }
         }
         CapturesUiAction.RevealRow { index } => {
-            if index < app.history.captures.rows.len() {
+            if index < app.history.captures.rows.len() && !captures_is_pending_path(app.history.captures, app.history.captures.rows[index].path) {
                 app.history.captures.selected_idx = index
                 let _ = host_reveal_path(app.history.captures.rows[index].path.clone(), true)
                 app.history.dirty = true
             }
         }
         CapturesUiAction.CopyRow { index } => {
-            if index < app.history.captures.rows.len() {
+            if index < app.history.captures.rows.len() && !captures_is_pending_path(app.history.captures, app.history.captures.rows[index].path) {
                 app.history.captures.selected_idx = index
                 let path = app.history.captures.rows[index].path.clone()
                 let ok = if app.history.captures.rows[index].kind is .Annotation {
@@ -717,30 +727,21 @@ priv fn apply_captures_ui_action(mut app: LiveRuntime, act: CapturesUiAction, no
                 app.history.dirty = true
             }
         }
-        CapturesUiAction.TrashRow { index } => {
-            if index < app.history.captures.rows.len() {
-                let path = app.history.captures.rows[index].path.clone()
-                let is_annot = app.history.captures.rows[index].kind is .Annotation
-                let root = capture_root_dir(app.capture)
-                let allowed = if is_annot { capture_can_trash_annotation(root, app.capture.base_dir, path) } else { capture_can_trash_path(root, app.capture.base_dir, path) }
-                let bin = if std.os.windows() { "Recycle Bin" } else { "Trash" }
-                if allowed && host_trash_path(path) {
-                    app.capture.disk_cache.invalidate()
-                    refresh_captures_ui_at(mut app, now_ms)
-                    app.history.status_note = "Moved capture to ${bin}"
-                } else {
-                    app.history.status_note = "Could not move capture to ${bin}"
-                    app.history.dirty = true
-                }
-            }
-        }
+        CapturesUiAction.TrashRow { index } => captures_stage_trash_row(mut app, index, now_ms)
+        CapturesUiAction.UndoTrash => captures_undo_trash(mut app)
+        CapturesUiAction.PinRow { index } => captures_pin_row(mut app, index)
+        CapturesUiAction.ClearSearch => captures_clear_search(mut app.history)
+        CapturesUiAction.SearchChanged => captures_apply_search_changed(mut app.history)
         CapturesUiAction.Refresh => {
             app.capture.disk_cache.invalidate()
             refresh_captures_ui_at(mut app, now_ms)
         }
         CapturesUiAction.ToggleSettings => {
             app.history.captures.settings_open = !app.history.captures.settings_open
-            if app.history.captures.settings_open { sync_captures_panel_data(mut app) } else { cancel_hidden_hotkey_recording(mut app) }
+            if app.history.captures.settings_open {
+                app.history.focus_captures_search(false)
+                sync_captures_panel_data(mut app)
+            } else { cancel_hidden_hotkey_recording(mut app) }
             app.history.page_scroll = 0.0
             clamp_scroll_bottom(mut app.history, captures_page_content_bottom(app.history.captures))
             app.history.dirty = true
@@ -748,7 +749,7 @@ priv fn apply_captures_ui_action(mut app: LiveRuntime, act: CapturesUiAction, no
         CapturesUiAction.TriggerAnnotate => { let _ = trigger_live_annotate(mut app, now_ms) }
         CapturesUiAction.Setting { act: sa } => apply_capture_setting_action(mut app, sa, now_ms, mut db)
         CapturesUiAction.RouteRow { index } => {
-            if index < app.history.captures.rows.len() && app.history.captures.rows[index].kind is .Annotation {
+            if index < app.history.captures.rows.len() && app.history.captures.rows[index].kind is .Annotation && !captures_is_pending_path(app.history.captures, app.history.captures.rows[index].path) {
                 open_router_picker_for_bundle(mut app, app.history.captures.rows[index].path.clone())
             }
         }

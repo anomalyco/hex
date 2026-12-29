@@ -1,0 +1,384 @@
+/// Unit tests for Capture History: retention policy & private-history guards, search filtering,
+/// date/time burst grouping with same-day `< 3` merging, 9 s deferred removal with Undo, and
+/// bounded PNG/JPEG thumbnail decoding, rendering, and LRU cache lifecycle.
+namespace hex
+
+priv fn capht_item(name: str, path: str, size_bytes: u64, modified_ms: u64) -> CaptureFileItem {
+    CaptureFileItem { name: name.clone(), path: path.clone(), kind: CaptureKind.Screenshot, size_bytes, modified_ms }
+}
+
+priv fn capht_row(kind: CaptureKind, name: str, path: str, at_ms: u64) -> CapturesUiRow {
+    let preview = if kind is .Screenshot && is_blood_editable_image_path(path) { path.clone() } else { "" }
+    CapturesUiRow { kind, name: name.clone(), path: path.clone(), detail: "Detail", age: "", at_ms, preview_path: preview }
+}
+
+priv fn capht_mid(r: ui.Rect) -> (f32, f32) {
+    (r.x + r.w * 0.5, r.y + r.h * 0.5)
+}
+
+test "capture_history: retention days normalization, cycling, and eviction plan" {
+    assert capture_normalize_history_days(1) == 1
+    assert capture_normalize_history_days(3) == 3
+    assert capture_normalize_history_days(7) == 7
+    assert capture_normalize_history_days(30) == 30
+    assert capture_normalize_history_days(0) == 7
+    assert capture_normalize_history_days(14) == 7
+    assert capture_normalize_history_days(999) == 7
+
+    assert capture_next_history_days(1) == 3
+    assert capture_next_history_days(3) == 7
+    assert capture_next_history_days(7) == 30
+    assert capture_next_history_days(30) == 1
+    assert capture_next_history_days(42) == 30
+
+    assert capture_history_days_label(1) == "1 day"
+    assert capture_history_days_label(3) == "3 days"
+    assert capture_history_days_label(7) == "7 days"
+    assert capture_history_days_label(30) == "30 days"
+
+    let day = CAP_HISTORY_DAY_MS
+    let now = 100 * day
+
+    // Age cutoff: exactly `days * DAY_MS` old is evicted; 1 ms newer is kept.
+    let age_items: Vec<CaptureFileItem> = [
+        capht_item("fresh.png", "/h/fresh.png", 100, now - 7 * day + 1),
+        capht_item("exact.png", "/h/exact.png", 100, now - 7 * day),
+        capht_item("old.png", "/h/old.png", 100, now - 10 * day),
+    ]
+    let ev_age = capture_retention_plan(age_items.view_of(), 7, now, CAP_HISTORY_MAX_ITEMS, CAP_HISTORY_MAX_BYTES)
+    assert ev_age.len() == 2 && ev_age[0] == "/h/exact.png" && ev_age[1] == "/h/old.png"
+    assert capture_retention_plan(age_items.view_of(), 30, now, CAP_HISTORY_MAX_ITEMS, CAP_HISTORY_MAX_BYTES).is_empty()
+
+    // Count cap keeps newest `max_items` regardless of input order.
+    let cnt_items: Vec<CaptureFileItem> = [
+        capht_item("oldest.png", "/h/1.png", 10, now - 3_000),
+        capht_item("newest.png", "/h/3.png", 10, now - 1_000),
+        capht_item("mid.png", "/h/2.png", 10, now - 2_000),
+    ]
+    let ev_cnt = capture_retention_plan(cnt_items.view_of(), 7, now, 2, 1_000)
+    assert ev_cnt.len() == 1 && ev_cnt[0] == "/h/1.png"
+
+    // Byte cap evicts items that push total past `max_bytes`, overflow-safe for `u64.MAX`.
+    let byte_items: Vec<CaptureFileItem> = [
+        capht_item("a.png", "/h/a.png", 300, now - 100),
+        capht_item("b.png", "/h/b.png", 250, now - 200),
+        capht_item("c.png", "/h/c.png", std.u64.MAX, now - 300),
+    ]
+    let ev_bytes = capture_retention_plan(byte_items.view_of(), 7, now, 500, 500)
+    assert ev_bytes.len() == 2 && ev_bytes[0] == "/h/b.png" && ev_bytes[1] == "/h/c.png"
+
+    // Constants match Rust Hex #4082 (500 items, 512 MiB).
+    assert CAP_HISTORY_MAX_ITEMS == 500
+    assert CAP_HISTORY_MAX_BYTES == 512 * 1024 * 1024
+}
+
+test "capture_history: private-history guard never allows user-saved or custom folders" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-caph-guard-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let base = "${tmp.path()}/app"
+        let custom = "${tmp.path()}/Desktop"
+        let hdir = capture_history_dir(base)
+        let sdir = capture_default_dir(base, .Screenshot)
+        let rdir = capture_default_dir(base, .Recording)
+        let csdir = capture_default_dir(custom, .Screenshot)
+        std.sys.Fs.make_dir_all(hdir)?
+        std.sys.Fs.make_dir_all(sdir)?
+        std.sys.Fs.make_dir_all(rdir)?
+        std.sys.Fs.make_dir_all(csdir)?
+
+        let hp = "${hdir}/priv.png"
+        let sp = "${sdir}/saved.png"
+        let rp = "${rdir}/rec.mp4"
+        let cp = "${csdir}/desk.png"
+        std.sys.write_text(hp, "png")?
+        std.sys.write_text(sp, "png")?
+        std.sys.write_text(rp, "mp4")?
+        std.sys.write_text(cp, "png")?
+
+        assert capture_can_trash_history_path(base, hp)
+        assert !capture_can_trash_history_path(base, sp)
+        assert !capture_can_trash_history_path(base, rp)
+        assert !capture_can_trash_history_path(base, cp)
+        assert !capture_can_trash_history_path(custom, hp)
+        assert !capture_can_trash_history_path("", hp)
+        assert !capture_can_trash_history_path("/", hp)
+        assert !capture_can_trash_history_path(base, hdir)
+
+        // Private history rows are included only when `history_enabled` is true.
+        let rt = LiveCaptureRuntime { base_dir: base.clone() }
+        let _ = capture_disk_cache_sync(mut rt.disk_cache, base)
+        let off_rows = capture_collect_ui_rows(rt, 0)
+        assert off_rows.len() == 2
+        rt.settings.history_enabled = true
+        let on_rows = capture_collect_ui_rows(rt, 0)
+        assert on_rows.len() == 3
+    }
+}
+
+test "capture_history: burst grouping and same-day small-group merging (#4214/#4242)" {
+    let m = CAP_GROUP_MINUTE_MS
+    let base: u64 = 1_798_502_400_000 // 2026-12-29 00:00:00 UTC
+
+    // Two full bursts of 3 separated by 90 min stay separate.
+    let ts_two: Vec<u64> = [
+        base + 600 * m, base + 590 * m, base + 580 * m,
+        base + 490 * m, base + 480 * m, base + 470 * m,
+    ]
+    let g_two = captures_day_groups(ts_two.view_of(), 0, ts_two.len())
+    assert g_two.len() == 2 && g_two[0] == (0u64, 3u64) && g_two[1] == (3u64, 6u64)
+
+    // 60-min span break splits a steady 20-min chain into bursts before merging.
+    let ts_span: Vec<u64> = [base + 200 * m, base + 180 * m, base + 160 * m, base + 140 * m, base + 120 * m]
+    let b_span = captures_bursts(ts_span.view_of(), 0, ts_span.len())
+    assert b_span.len() == 2 && b_span[0] == (0u64, 4u64) && b_span[1] == (4u64, 5u64)
+    // Singleton merges into the 4-item burst on the same day.
+    let g_span = captures_day_groups(ts_span.view_of(), 0, ts_span.len())
+    assert g_span.len() == 1 && g_span[0] == (0u64, 5u64)
+
+    // Adjacent undersized groups merge with each other before joining a full burst.
+    let ts_sparse: Vec<u64> = [
+        base + 600 * m, base + 595 * m, base + 590 * m, // full (3)
+        base + 540 * m,                                 // singleton (gap 50 to full, 60 to next)
+        base + 480 * m, base + 475 * m,                 // pair (2)
+    ]
+    let g_sparse = captures_day_groups(ts_sparse.view_of(), 0, ts_sparse.len())
+    assert g_sparse.len() == 2 && g_sparse[0] == (0u64, 3u64) && g_sparse[1] == (3u64, 6u64)
+
+    // Equal gap tie-break picks the newer (earlier) pair.
+    let ts_tie: Vec<u64> = [
+        base + 600 * m, base + 595 * m, base + 590 * m, // full (3), ends at 590
+        base + 530 * m,                                 // singleton, gap 60 both sides
+        base + 470 * m, base + 465 * m, base + 460 * m, // full (3), starts at 470
+    ]
+    let g_tie = captures_day_groups(ts_tie.view_of(), 0, ts_tie.len())
+    assert g_tie.len() == 2 && g_tie[0] == (0u64, 4u64) && g_tie[1] == (4u64, 7u64)
+
+    // A day with 2 captures stays a single group; never merges across calendar days.
+    let now = base + 700 * m
+    let yest = base - CAP_HISTORY_DAY_MS + 600 * m
+    let older_same_yr = base - 10 * CAP_HISTORY_DAY_MS + 600 * m
+    let prev_yr = base - 400 * CAP_HISTORY_DAY_MS + 600 * m
+    assert captures_day_label(base + 600 * m, now, 0) == "Today"
+    assert captures_day_label(yest, now, 0) == "Yesterday"
+    assert captures_day_label(older_same_yr, now, 0) == "Dec 19"
+    assert captures_day_label(prev_yr, now, 0) == "Nov 24, 2025"
+
+    let cs = CapturesUiState {
+        now_ms: now,
+        tz_offset_secs: 0,
+        rows: [
+            capht_row(.Screenshot, "t1.png", "/x/t1.png", base + 600 * m),
+            capht_row(.Screenshot, "t2.png", "/x/t2.png", base + 590 * m),
+            capht_row(.Screenshot, "t3.png", "/x/t3.png", base + 580 * m),
+            capht_row(.Screenshot, "t4.png", "/x/t4.png", base + 490 * m),
+            capht_row(.Screenshot, "t5.png", "/x/t5.png", base + 480 * m),
+            capht_row(.Screenshot, "t6.png", "/x/t6.png", base + 470 * m),
+            capht_row(.Recording, "y1.mp4", "/x/y1.mp4", yest),
+        ],
+    }
+    let plan = captures_build_list_plan(cs)
+    assert plan.headers.len() == 3
+    assert plan.headers[0].label == "Today · 10:00 AM" && plan.headers[0].count == 3
+    assert plan.headers[1].label == "Today · 8:10 AM" && plan.headers[1].count == 3
+    assert plan.headers[2].label == "Yesterday" && plan.headers[2].count == 1
+
+    // Clicking a group header returns .None; clicking the row beneath it opens that row.
+    let list_top = capv_body_top + capv_list_offset(cs)
+    let hx = pane_content_x(DS_WINDOW_W) + 20.0
+    assert captures_pane_click(DS_WINDOW_W, DS_WINDOW_H, 0.0, cs, hx, list_top + plan.headers[0].y + 8.0) is .None
+    let r0 = captures_row_rect(DS_WINDOW_W, 0.0, cs, 0)
+    assert captures_pane_click(DS_WINDOW_W, DS_WINDOW_H, 0.0, cs, r0.x + 120.0, r0.y + 20.0) == .Some(.OpenRow { index: 0 })
+}
+
+test "capture_history: search filtering, tab counts, clear button, Esc, and Cmd+F" {
+    let cs = CapturesUiState {
+        rows: [
+            capht_row(.Screenshot, "Hex Screenshot Login.png", "/x/1.png", 0),
+            capht_row(.Recording, "Login Demo.mp4", "/x/2.mp4", 0),
+            capht_row(.Annotation, "Fix sidebar padding", "/x/3.hexannotation", 0),
+        ],
+    }
+    cs.search.set("login")
+    assert capv_tab_count(cs, 0) == 2
+    assert capv_tab_count(cs, 1) == 1
+    assert capv_tab_count(cs, 2) == 1
+    assert capv_tab_count(cs, 3) == 0
+    assert captures_filtered_indices(cs).len() == 2
+
+    cs.search.set("HEX  login")
+    let hits = captures_filtered_indices(cs)
+    assert hits.len() == 1 && hits[0] == 0
+
+    let (cx, cy) = capht_mid(captures_search_clear_rect(DS_WINDOW_W, 0.0))
+    assert captures_pane_click(DS_WINDOW_W, DS_WINDOW_H, 0.0, cs, cx, cy) == .Some(.ClearSearch)
+    assert captures_pane_key(mut cs, 27i32, false) == .Some(.ClearSearch)
+
+    // No-match state renders search-specific copy and omits capture CTAs.
+    cs.search.set("nonexistent-xyz")
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+    draw_captures_pane(mut fb, mut tb, DS_WINDOW_W, 0.0, Pointer {}, cs, page_clip(DS_WINDOW_W, DS_WINDOW_H), Palette.dark())
+    let drawn = std.text.from_utf8(tb) ?? ""
+    assert drawn.contains("No matching captures")
+    assert !drawn.contains("Take Screenshot")
+    let (e0x, e0y) = capht_mid(captures_empty_btn_rect(DS_WINDOW_W, 0.0, cs, 0))
+    assert captures_pane_click(DS_WINDOW_W, DS_WINDOW_H, 0.0, cs, e0x, e0y) is .None
+
+    // Cmd+F on the Captures tab focuses the search field.
+    provide { ui.WindowHost } {
+        let st = HistoryUiState.new()
+        st.window_active = true
+        st.tab = .Captures
+        let ev = ui.engine.HostEvent { kind: ui.engine.EV_KEY, a: 'f', b: 0, mods: 1u32, t_ns: 0 }
+        assert st.field_event(0, ev) is .Some
+        assert st.captures.search_focus && st.editing()
+        captures_clear_search(mut st)
+        assert !st.captures.search_focus && st.captures.search.value.is_empty()
+    }
+}
+
+test "capture_history: 9 s deferred removal, Undo banner, Cmd+Z, guard, and wait clamp" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-caph-undo-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        app.capture.base_dir = "${tmp.path()}/app"
+        let sdir = capture_default_dir(app.capture.base_dir, .Screenshot)
+        std.sys.Fs.make_dir_all(sdir)?
+        let p1 = "${sdir}/one.png"
+        let p2 = "${sdir}/two.png"
+        let outside = "${tmp.path()}/outside.png"
+        std.sys.write_text(p1, "1")?
+        std.sys.write_text(p2, "2")?
+        std.sys.write_text(outside, "x")?
+
+        app.history.captures.rows = [
+            capht_row(.Screenshot, "one.png", p1, 0),
+            capht_row(.Screenshot, "two.png", p2, 0),
+            capht_row(.Screenshot, "outside.png", outside, 0),
+        ]
+        app.history.captures.selected_idx = 0
+
+        // Outside-root path is rejected immediately without hiding.
+        captures_stage_trash_row(mut app, 2, 10_000)
+        assert app.history.captures.pending_removal is .None
+        assert captures_filtered_indices(app.history.captures).len() == 3
+
+        // Valid path is hidden immediately and staged for 9 s; file stays on disk.
+        captures_stage_trash_row(mut app, 0, 10_000)
+        assert app.history.captures.pending_removal is .Some
+        assert app.history.captures.undo_shown_sec == 9
+        assert captures_filtered_indices(app.history.captures).len() == 2
+        assert app.history.captures.selected_idx == 1
+        assert cap_path_exists(p1)
+
+        // Wait clamp caps idle sleep while pending.
+        assert captures_wait_clamp_ms(app.history.captures, false, 1_000, 10_000) == 250
+        assert captures_wait_clamp_ms(app.history.captures, false, 1_000, 18_920) == 80
+        assert captures_wait_clamp_ms(app.history.captures, false, 1_000, 19_000) == 0
+
+        // Undo banner renders and is clickable; Cmd+Z triggers UndoTrash.
+        let (ux, uy) = capht_mid(captures_undo_button_rect(DS_WINDOW_W, 0.0, app.history.captures))
+        assert captures_pane_click(DS_WINDOW_W, DS_WINDOW_H, 0.0, app.history.captures, ux, uy) == .Some(.UndoTrash)
+        assert captures_pane_key(mut app.history.captures, 122i32, true) == .Some(.UndoTrash)
+        let fb = ui.engine.FrameBuffers.new()
+        let tb: Vec<u8> = []
+        draw_captures_pane(mut fb, mut tb, DS_WINDOW_W, 0.0, Pointer {}, app.history.captures, page_clip(DS_WINDOW_W, DS_WINDOW_H), Palette.dark())
+        let drawn = std.text.from_utf8(tb) ?? ""
+        assert drawn.contains("Undo") && drawn.contains("9s")
+
+        // Before 9 s expires, file remains on disk and countdown decrements.
+        captures_step_pending_removal(mut app, 18_999)
+        assert app.history.captures.pending_removal is .Some
+        assert app.history.captures.undo_shown_sec == 1
+        assert cap_path_exists(p1)
+
+        // Undo restores the row and selection.
+        captures_undo_trash(mut app)
+        assert app.history.captures.pending_removal is .None
+        assert captures_filtered_indices(app.history.captures).len() == 3
+        assert app.history.captures.selected_idx == 0
+        assert cap_path_exists(p1)
+
+        // Re-validation on expiry: if the file disappeared before due_ms, pending_removal clears
+        // cleanly without calling OS Trash (keeps the user's real Trash untouched in tests).
+        captures_stage_trash_row(mut app, 0, 20_000)
+        std.sys.Fs.remove(p1)?
+        captures_step_pending_removal(mut app, 29_000)
+        assert app.history.captures.pending_removal is .None
+        assert app.history.status_note.contains("Could not move capture")
+    }
+}
+
+test "capture_history: thumbnail decode, preview_path safety, render, and LRU release" {
+    assert caph_fit_max_dim(512, 320, 256) == (256u32, 160u32)
+    assert caph_fit_max_dim(100, 400, 256) == (64u32, 256u32)
+    assert caph_fit_max_dim(64, 40, 256) == (64u32, 40u32)
+
+    // Annotation preview_path allows safe PNG/JPEG contact sheets and rejects traversal or webp.
+    let files: Vec<CaptureFileItem> = [
+        CaptureFileItem { name: "s.png", path: "/x/s.png", kind: .Screenshot, size_bytes: 100, modified_ms: 300 },
+        CaptureFileItem { name: "v.mp4", path: "/x/v.mp4", kind: .Recording, size_bytes: 100, modified_ms: 200 },
+    ]
+    let annots: Vec<DiscoveredAnnotation> = [
+        DiscoveredAnnotation { id: "a1", dir: "/x/a1.hexannotation", manifest_path: "", is_legacy: false, created_at_ms: 150, duration_ms: 1000, summary: "Ok", contact_sheet: "contact-sheet.png", has_video: false, has_audio: false, pinned: false, destination_title: "" },
+        DiscoveredAnnotation { id: "a2", dir: "/x/a2.hexannotation", manifest_path: "", is_legacy: false, created_at_ms: 100, duration_ms: 1000, summary: "Bad", contact_sheet: "../secret.png", has_video: false, has_audio: false, pinned: false, destination_title: "" },
+        DiscoveredAnnotation { id: "a3", dir: "/x/a3.hexannotation", manifest_path: "", is_legacy: false, created_at_ms: 50, duration_ms: 1000, summary: "Webp", contact_sheet: "sheet.webp", has_video: false, has_audio: false, pinned: false, destination_title: "" },
+    ]
+    let rows = build_captures_ui_rows(files.view_of(), annots.view_of(), 1_000)
+    assert rows[0].preview_path == "/x/s.png"
+    assert rows[1].preview_path == ""
+    assert rows[2].preview_path.ends_with("contact-sheet.png")
+    assert rows[3].preview_path == ""
+    assert rows[4].preview_path == ""
+
+    // Cached thumbnail renders into fb.images; uncached/video rows keep icon fallback.
+    let cs = CapturesUiState { rows }
+    cs.thumbs.push(CaptureThumbEntry {
+        path: "/x/s.png",
+        at_ms: 300,
+        thumb: PastePickerThumb { tex: ui.ImageId { raw: 11u32 }, orig_w: 512, orig_h: 320, tex_w: 256, tex_h: 160 },
+        last_use: 1,
+    })
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+    draw_captures_pane(mut fb, mut tb, DS_WINDOW_W, 0.0, Pointer {}, cs, page_clip(DS_WINDOW_W, DS_WINDOW_H), Palette.dark())
+    assert fb.images.len() == 1 && fb.images[0].image == 11u32
+
+    provide { std.sys.SystemFs, std.sys.SystemEnv, ui.WindowHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-caph-th-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+        let pixels: Vec<u8> = Vec.filled(512 * 320 * 4, 180u8)
+        let png_bytes = image.png_encode(image.Image { w: 512, h: 320, pixels })?
+        let png_p = "${dir}/shot.png"
+        std.sys.Fs.write(png_p, png_bytes)?
+        let .Some(dec) = captures_decode_thumb_file(png_p) else { assert false }
+        assert dec.orig_w == 512 && dec.orig_h == 320
+        assert dec.img.w == 256 && dec.img.h == 160
+
+        let bad_p = "${dir}/bad.png"
+        std.sys.write_text(bad_p, "not a png")?
+        assert captures_decode_thumb_file(bad_p) is .None
+        assert captures_decode_thumb_file("${dir}/missing.png") is .None
+        let mp4_p = "${dir}/clip.mp4"
+        std.sys.write_text(mp4_p, "not a video")?
+        assert captures_decode_thumb_file(mp4_p) is .None
+
+        // LRU eviction and release on headless window clear handles cleanly.
+        let sh = ui.Window.headless(.Dark)
+        cs.thumbs.push(CaptureThumbEntry {
+            path: "/x/a1.hexannotation/contact-sheet.png",
+            at_ms: 150,
+            thumb: PastePickerThumb { tex: ui.ImageId { raw: 12u32 }, orig_w: 64, orig_h: 40, tex_w: 64, tex_h: 40 },
+            last_use: 2,
+        })
+        caph_thumb_evict_lru(mut cs, mut sh, false)
+        assert cs.thumbs.len() == 1 && cs.thumbs[0].thumb.tex.raw == 12u32
+        assert captures_release_thumbs(mut cs, mut sh) == 1
+        assert cs.thumbs.is_empty()
+    }
+}

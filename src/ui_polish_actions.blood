@@ -580,6 +580,19 @@ priv fn apply_capture_setting_action(mut app: LiveRuntime, act: CaptureSettingAc
             let _ = host_reveal_path(root, false)
             return
         }
+        CaptureSettingAction.ToggleHistoryEnabled => {
+            app.capture.settings.history_enabled = !app.capture.settings.history_enabled
+            if app.capture.settings.history_enabled {
+                capture_maybe_sweep_history(mut app, now_ms, true)
+            }
+            app.history.captures.needs_refresh = true
+            save_cap = true
+        }
+        CaptureSettingAction.CycleHistoryDays => {
+            app.capture.settings.history_days = capture_next_history_days(app.capture.settings.history_days)
+            capture_maybe_sweep_history(mut app, now_ms, true)
+            save_cap = true
+        }
         CaptureSettingAction.ToggleRouterAuto => {
             let rdir = router_dir_for_root(capture_root_dir(app.capture))
             let cfg = router_load_config(rdir)

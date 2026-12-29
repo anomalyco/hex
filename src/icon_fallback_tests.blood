@@ -2,7 +2,7 @@
 /// overlay promotion of fallback strokes/triangles, and `KeycapPlatform` display labels.
 namespace hex
 
-priv const KNOWN_UI_SYMBOLS: [str; 99] = [
+priv const KNOWN_UI_SYMBOLS: [str; 100] = [
     "antenna.radiowaves.left.and.right",
     "app.dashed",
     "arrow.clockwise",
@@ -65,6 +65,7 @@ priv const KNOWN_UI_SYMBOLS: [str; 99] = [
     "person.2.slash",
     "person.2.wave.2",
     "photo",
+    "pin",
     "play.fill",
     "plus",
     "quote.bubble",

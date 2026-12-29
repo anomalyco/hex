@@ -363,6 +363,7 @@ priv fn open_companion_window(mut app: LiveRuntime, tab: WindowTab, mut db: bsql
     // Switch to Regular before opening or raising so AppKit activates and focuses the window.
     set_live_dock_icon_visible(mut app, true)
     if !app.history_open {
+        captures_reset_thumbs_untracked(mut app.history.captures)
         app.companion = ui.Window.open(
             app.history.width,
             app.history.height,
