@@ -1,0 +1,85 @@
+/// Unit tests for `--transcribe-wav` sample peak vs. whole-file RMS dBFS reporting (#4831).
+namespace hex
+
+priv const PEAK_TEST_PI: f64 = 3.14159265358979323846
+
+priv fn peak_test_approx(a: f32, b: f32, eps: f32) -> bool {
+    std.f32.abs(a - b) <= eps
+}
+
+/// Builds a 1 s 16 kHz sine at amplitude `0.5` (`16384 / 32768`, exact peak at `i = 4`),
+/// padded with trailing zeros to `total_seconds`.
+priv fn make_padded_half_scale_sine(total_seconds: u64) -> Vec<f32> {
+    let total = total_seconds * 16_000
+    let out = Vec.filled<f32>(total, 0.0)
+    let amp: f64 = 16_384.0 / 32_768.0
+    for i in 0..16_000 {
+        out[i] = (amp * std.f64.sin(PEAK_TEST_PI * i.to_f64() / 8.0)).to_f32()
+    }
+    out
+}
+
+test "sample_peak_db stays at -6.02 dBFS across trailing silence while rms_db drops" {
+    let s1 = make_padded_half_scale_sine(1)
+    let s4 = make_padded_half_scale_sine(4)
+    let s16 = make_padded_half_scale_sine(16)
+
+    let p1 = hex_dsp.sample_peak_db(s1.view_of())
+    let p4 = hex_dsp.sample_peak_db(s4.view_of())
+    let p16 = hex_dsp.sample_peak_db(s16.view_of())
+    assert peak_test_approx(p1, -6.02, 0.01)
+    assert peak_test_approx(p4, -6.02, 0.01)
+    assert peak_test_approx(p16, -6.02, 0.01)
+    assert p1 == p4 && p4 == p16
+
+    let r1 = hex_dsp.level_db(s1.view_of())
+    let r4 = hex_dsp.level_db(s4.view_of())
+    let r16 = hex_dsp.level_db(s16.view_of())
+    assert peak_test_approx(r1, -9.03, 0.01)
+    assert peak_test_approx(r4, -15.05, 0.01)
+    assert peak_test_approx(r16, -21.07, 0.01)
+}
+
+test "sample_peak_db handles empty, zero, non-finite, negative peak, and DC offset" {
+    let empty: Vec<f32> = []
+    assert hex_dsp.sample_peak_db(empty.view_of()) == -180.0
+
+    let zeros: Vec<f32> = [0.0, -0.0, 0.0, 0.0]
+    assert hex_dsp.sample_peak_db(zeros.view_of()) == -180.0
+
+    let bad: Vec<f32> = [std.f32.NAN, std.f32.INFINITY, std.f32.NEG_INFINITY]
+    assert hex_dsp.sample_peak_db(bad.view_of()) == -180.0
+
+    let mixed: Vec<f32> = [std.f32.NAN, 0.25, std.f32.INFINITY, 0.5, std.f32.NEG_INFINITY, -0.1]
+    assert peak_test_approx(hex_dsp.sample_peak_db(mixed.view_of()), -6.02, 0.01)
+
+    let neg_full: Vec<f32> = [0.0, 0.25, -1.0, 0.5]
+    assert hex_dsp.sample_peak_db(neg_full.view_of()) == 0.0
+
+    // Raw sample peak does not subtract DC, so trailing silence cannot shift it.
+    let dc_short: Vec<f32> = [0.4, 0.5, 0.4, 0.3]
+    let dc_padded = Vec.filled<f32>(64, 0.0)
+    for i in 0..dc_short.len() {
+        dc_padded[i] = dc_short[i]
+    }
+    let dc_p_short = hex_dsp.sample_peak_db(dc_short.view_of())
+    let dc_p_padded = hex_dsp.sample_peak_db(dc_padded.view_of())
+    assert peak_test_approx(dc_p_short, -6.02, 0.01)
+    assert dc_p_short == dc_p_padded
+}
+
+test "format_transcribe_meta emits peak_db and rms_db in order with peak separate from RMS" {
+    let s4 = make_padded_half_scale_sine(4)
+    let peak_db = hex_dsp.sample_peak_db(s4.view_of())
+    let rms_db = hex_dsp.level_db(s4.view_of())
+    assert peak_db > rms_db + 8.0
+
+    let offline = format_transcribe_meta("cpu", false, 16_000u32, 1u16, 4_000, peak_db, rms_db, 401, 12, 34, 56, 78)
+    let expected = "meta: backend=cpu mode=offline src=16000Hz/1ch audio_ms=4000 peak_db=${peak_db} rms_db=${rms_db} mel_frames=401 wav_us=12 dsp_us=34 load_ms=56 asr_ms=78"
+    assert offline == expected
+    assert offline.contains("peak_db=-6.02")
+    assert offline.contains("rms_db=-15.05")
+
+    let stream = format_transcribe_meta("vulkan", true, 48_000u32, 2u16, 4_000, peak_db, rms_db, 401, 1, 2, 3, 4)
+    assert stream.contains("mode=stream src=48000Hz/2ch audio_ms=4000 peak_db=${peak_db} rms_db=${rms_db} mel_frames=401")
+}

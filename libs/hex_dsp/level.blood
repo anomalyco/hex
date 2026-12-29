@@ -228,6 +228,25 @@ pub fn level_db(samples: [f32]) -> f32 {
     energy_to_db(energy)
 }
 
+/// Raw (non-DC-removed) sample peak in dBFS: `20 * log10(max |x|)` over finite samples,
+/// floored at `-180.0` (matching `level_db`) for empty, all-zero, or all-non-finite input.
+/// Unlike `measure_chunk`, this does not subtract the mean so trailing silence never shifts
+/// the reported peak, even when a signal carries a DC offset.
+@budget(max_heap_allocs: 0)
+pub fn sample_peak_db(samples: [f32]) -> f32 {
+    let peak: f32 = 0.0
+    for i in 0..samples.len() {
+        let x = samples[i]
+        if f32_is_finite(x) {
+            let a = std.f32.abs(x)
+            if a > peak { peak = a }
+        }
+    }
+    if peak <= 0.0 { return -180.0 }
+    let p = peak.to_f64()
+    energy_to_db(p * p)
+}
+
 /// Packs `(peak_f32_bits << 32) | at_ms` into one atomic `u64` matching Rust Hex.
 /// Maps `at_ms == 0` to `1` so the 49.7-day `u32` wrap never collides with `unpack_peak`'s empty sentinel.
 @budget(max_heap_allocs: 0)
