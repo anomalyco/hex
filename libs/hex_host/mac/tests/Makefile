@@ -13,7 +13,7 @@ shot_headers := $(addprefix $(mac)/shot_editor_,types.h arrow.h render.h toolbar
 archives := $(addprefix $(vendor)/lib/lib,transcribe.a ggml.a ggml-cpu.a ggml-metal.a ggml-base.a)
 
 .PHONY: test
-test: $(cache)/host_mac_tests $(cache)/parity_host_tests $(cache)/ax_url_tests $(cache)/glass_kit_tests $(cache)/shot_editor_tests $(cache)/annot_overlay_tests $(cache)/meeting_capsule_tests $(cache)/slack_speakers_tests $(cache)/paste_picker_tests $(cache)/thumb_stack_tests $(cache)/download_host_tests $(cache)/updater_host_tests $(cache)/perf_host_tests $(cache)/jsc_host_tests $(cache)/playback_media_tests $(cache)/screen_ocr_tests $(cache)/screen_rec_tests
+test: $(cache)/host_mac_tests $(cache)/parity_host_tests $(cache)/ax_url_tests $(cache)/glass_kit_tests $(cache)/shot_editor_tests $(cache)/rec_hud_tests $(cache)/rec_hud_placement_tests $(cache)/annot_overlay_tests $(cache)/meeting_capsule_tests $(cache)/slack_speakers_tests $(cache)/paste_picker_tests $(cache)/thumb_stack_tests $(cache)/rec_editor_tests $(cache)/download_host_tests $(cache)/updater_host_tests $(cache)/perf_host_tests $(cache)/jsc_host_tests $(cache)/playback_media_tests $(cache)/screen_ocr_tests $(cache)/screen_rec_tests $(cache)/rec_export_tests
 	@test -f $(dsp_dylib) || ./scripts/build.sh --cdylib --fast
 	BLOOD_HEX_DSP_DYLIB=$(dsp_dylib) BLOOD_HEX_DECODER=blood-i8 $(cache)/host_mac_tests
 	BLOOD_HEX_DSP_DYLIB=$(dsp_dylib) BLOOD_HEX_DECODER=blood-i8 BLOOD_HEX_NO_SME2=1 $(cache)/host_mac_tests
@@ -21,11 +21,14 @@ test: $(cache)/host_mac_tests $(cache)/parity_host_tests $(cache)/ax_url_tests $
 	$(cache)/ax_url_tests
 	$(cache)/glass_kit_tests
 	$(cache)/shot_editor_tests
+	$(cache)/rec_hud_tests
+	$(cache)/rec_hud_placement_tests
 	$(cache)/annot_overlay_tests
 	$(cache)/meeting_capsule_tests
 	$(cache)/slack_speakers_tests
 	$(cache)/paste_picker_tests
 	$(cache)/thumb_stack_tests
+	$(cache)/rec_editor_tests
 	$(cache)/download_host_tests
 	$(cache)/updater_host_tests
 	$(cache)/perf_host_tests
@@ -33,6 +36,7 @@ test: $(cache)/host_mac_tests $(cache)/parity_host_tests $(cache)/ax_url_tests $
 	$(cache)/playback_media_tests
 	$(cache)/screen_ocr_tests
 	$(cache)/screen_rec_tests
+	$(cache)/rec_export_tests
 
 $(cache)/host_mac_tests: $(objects) $(archives)
 	clang $(san) $^ -lc++ -framework Accelerate -framework Foundation -framework Metal -framework CoreML -o $@
@@ -40,11 +44,17 @@ $(cache)/host_mac_tests: $(objects) $(archives)
 $(cache)/parity_host_tests: $(parity_objects)
 	clang $(san) $^ -framework AppKit -framework AVFoundation -framework CoreGraphics -framework CoreMedia -framework CoreText -framework CoreVideo -framework Foundation -framework ImageIO -framework QuartzCore -framework UniformTypeIdentifiers -o $@
 
-$(cache)/glass_kit_tests: $(mac)/tests/glass_kit_tests.m $(mac)/tests/picker_ocr_tests.h $(mac)/hud_glass_mac.m $(mac)/rec_hud_mac.m $(mac)/rec_hud_menus.h $(mac)/rec_hud_views.h $(mac)/shot_editor_mac.m $(shot_headers) $(mac)/screen_picker_toolbar.h $(mac)/screen_picker_reticle.h $(mac)/screen_picker_geom.h $(glass) $(mac)/hex_host.h | $(cache)
+$(cache)/glass_kit_tests: $(mac)/tests/glass_kit_tests.m $(mac)/tests/picker_ocr_tests.h $(mac)/hud_glass_mac.m $(mac)/rec_hud_mac.m $(mac)/rec_hud_menus.h $(mac)/rec_hud_views.h $(mac)/rec_hud_placement.h $(mac)/shot_editor_mac.m $(shot_headers) $(mac)/screen_picker_toolbar.h $(mac)/screen_picker_reticle.h $(mac)/screen_picker_geom.h $(glass) $(mac)/hex_host.h | $(cache)
 	clang $(flags) -mmacosx-version-min=15.0 -DHEX_PARITY_SNAPSHOT $(mac)/tests/glass_kit_tests.m -framework AppKit -framework AVFoundation -framework CoreGraphics -framework CoreImage -framework ImageIO -framework UniformTypeIdentifiers -framework CoreText -framework Foundation -framework QuartzCore -o $@
 
 $(cache)/shot_editor_tests: $(mac)/tests/shot_editor_tests.m $(mac)/shot_editor_mac.m $(shot_headers) $(glass) $(mac)/hex_host.h | $(cache)
 	clang $(flags) -mmacosx-version-min=15.0 -DHEX_PARITY_SNAPSHOT $(mac)/tests/shot_editor_tests.m -framework AppKit -framework AVFoundation -framework CoreGraphics -framework CoreImage -framework ImageIO -framework UniformTypeIdentifiers -framework CoreText -framework Foundation -framework QuartzCore -o $@
+
+$(cache)/rec_hud_tests: $(mac)/tests/rec_hud_tests.m $(mac)/rec_hud_mac.m $(mac)/rec_hud_menus.h $(mac)/rec_hud_views.h $(mac)/rec_hud_placement.h $(mac)/cam_pip_mac.m $(mac)/screen_picker_geom.h $(glass) $(mac)/hex_host.h | $(cache)
+	clang $(flags) -mmacosx-version-min=15.0 -DHEX_PARITY_SNAPSHOT $(mac)/tests/rec_hud_tests.m -framework AppKit -framework AVFoundation -framework CoreGraphics -framework CoreText -framework Foundation -framework QuartzCore -o $@
+
+$(cache)/rec_hud_placement_tests: $(mac)/tests/rec_hud_placement_tests.m $(mac)/rec_hud_placement.h | $(cache)
+	clang $(flags) -mmacosx-version-min=15.0 $(mac)/tests/rec_hud_placement_tests.m -framework CoreGraphics -o $@
 
 $(cache)/annot_overlay_tests: $(mac)/tests/annot_overlay_tests.m $(mac)/tests/annot_capsule_tests.h $(mac)/tests/annot_motion_tests.h $(mac)/tests/annot_rim_tests.h shaders/hex_hud.metal $(mac)/hex_glass_rim_mac.m $(mac)/hex_glass_rim.h $(mac)/hex_glass_rim_motion.h $(mac)/annot_overlay_mac.m $(mac)/annot_overlay_canvas.h $(mac)/annot_overlay_capsule.h $(mac)/annot_capsule_view.h $(mac)/annot_capsule_paint.h $(mac)/annot_always_popover.h $(mac)/annot_capsule_shell.h $(mac)/annot_capsule_draw.h $(mac)/annot_capsule_blur.h $(mac)/annot_capsule_anim.h $(mac)/annot_send_picker.h $(mac)/annot_style.h $(glass) $(mac)/hex_host.h | $(cache)
 	clang $(flags) -mmacosx-version-min=15.0 $(mac)/tests/annot_overlay_tests.m $(mac)/hex_glass_rim_mac.m -framework AppKit -framework CoreGraphics -framework CoreText -framework Foundation -framework ImageIO -framework Metal -framework QuartzCore -o $@
@@ -58,6 +68,9 @@ $(cache)/ax_url_tests: $(mac)/tests/ax_url_tests.m $(mac)/ax_mac.m $(mac)/hex_ho
 $(cache)/playback_media_tests: $(mac)/tests/playback_media_tests.m $(mac)/playback_mac.m $(mac)/audio_processes.h $(mac)/hex_host.h | $(cache)
 	clang $(flags) -mmacosx-version-min=15.0 $(mac)/tests/playback_media_tests.m -framework AppKit -framework AudioToolbox -framework CoreAudio -framework Foundation -o $@
 
+$(cache)/rec_export_tests: $(mac)/tests/rec_export_tests.m $(mac)/rec_editor_media.h $(mac)/rec_editor_effects.h $(mac)/rec_partial_path.h $(mac)/cam_pip_mac.m $(glass) $(mac)/hex_host.h | $(cache)
+	clang $(flags) -mmacosx-version-min=15.0 $(mac)/tests/rec_export_tests.m -framework AppKit -framework AVFoundation -framework CoreGraphics -framework CoreMedia -framework CoreText -framework CoreVideo -framework Foundation -framework QuartzCore -o $@
+
 $(cache)/slack_speakers_tests: $(mac)/tests/slack_speakers_tests.m $(mac)/slack_speakers_mac.m $(mac)/hex_host.h | $(cache)
 	clang $(flags) $(mac)/tests/slack_speakers_tests.m -framework AppKit -framework ApplicationServices -framework Foundation -o $@
 
@@ -70,6 +83,9 @@ $(cache)/paste_picker_tests: $(mac)/tests/paste_picker_tests.m $(mac)/paste_pick
 $(cache)/thumb_stack_tests: $(mac)/tests/thumb_stack_tests.m $(mac)/thumb_stack_mac.m $(glass) $(mac)/hex_host.h | $(cache)
 	clang $(flags) -mmacosx-version-min=15.0 $(mac)/tests/thumb_stack_tests.m -framework AppKit -framework AVFoundation -framework CoreGraphics -framework CoreImage -framework CoreMedia -framework CoreText -framework Foundation -framework ImageIO -framework QuartzCore -o $@
 
+$(cache)/rec_editor_tests: $(mac)/tests/rec_editor_tests.m $(mac)/rec_editor_mac.m $(mac)/rec_editor_media.h $(mac)/rec_editor_effects.h $(mac)/rec_partial_path.h $(mac)/rec_editor_popups.h $(mac)/rec_editor_send.h $(mac)/rec_editor_views.h $(glass) $(mac)/hex_host.h | $(cache)
+	clang $(flags) -mmacosx-version-min=15.0 $(mac)/tests/rec_editor_tests.m -framework AppKit -framework AVFoundation -framework CoreGraphics -framework CoreMedia -framework CoreText -framework CoreVideo -framework Foundation -framework QuartzCore -framework UniformTypeIdentifiers -o $@
+
 $(cache)/download_host_tests: $(mac)/tests/download_host_tests.m $(mac)/download_mac.m $(mac)/hex_host.h | $(cache)
 	clang $(flags) -mmacosx-version-min=15.0 -DHEX_TEST_ALLOW_LOOPBACK_HTTP $(mac)/tests/download_host_tests.m $(mac)/download_mac.m -framework Foundation -o $@
 
@@ -79,7 +95,7 @@ $(cache)/updater_host_tests: $(mac)/tests/updater_host_tests.m $(mac)/runtime_ma
 $(cache)/jsc_host_tests: $(mac)/tests/jsc_host_tests.m $(mac)/jsc_mac.m $(mac)/jsc_runtime_js.h $(mac)/jsc_trust_io.h $(mac)/hex_host.h | $(cache)
 	clang $(flags) -mmacosx-version-min=15.0 $(mac)/tests/jsc_host_tests.m $(mac)/jsc_mac.m -framework Foundation -framework JavaScriptCore -o $@
 
-$(cache)/screen_rec_tests: $(mac)/tests/screen_rec_tests.m $(mac)/screen_rec_mac.m $(mac)/screen_rec_stream.h $(mac)/screen_rec_effects.h $(mac)/screen_self_filter.h $(mac)/hex_host.h | $(cache)
+$(cache)/screen_rec_tests: $(mac)/tests/screen_rec_tests.m $(mac)/screen_rec_mac.m $(mac)/screen_rec_stream.h $(mac)/screen_rec_effects.h $(mac)/rec_partial_path.h $(mac)/screen_self_filter.h $(mac)/hex_host.h | $(cache)
 	clang $(flags) -mmacosx-version-min=15.0 $(mac)/tests/screen_rec_tests.m -framework AppKit -framework AVFoundation -framework Carbon -framework CoreAudio -framework CoreGraphics -framework CoreMedia -framework CoreVideo -framework Foundation -framework ScreenCaptureKit -o $@
 
 $(cache)/perf_host_tests: $(mac)/tests/perf_host_tests.m $(mac)/hotkey_mac.m $(mac)/cleanup_mac.m $(mac)/audio_mac.m $(mac)/screen_rec_mac.m $(mac)/hex_host.h | $(cache)

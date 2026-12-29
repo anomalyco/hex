@@ -304,7 +304,7 @@ test "capture countdown: picker opens immediately, timer counts down post-select
     assert !capture_should_freeze_picker(frz_on_timer, .Screen)
     assert capture_should_freeze_picker(frz_on_timer, .OcrText)
 
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-cap-cd-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db = history_open_memory()?

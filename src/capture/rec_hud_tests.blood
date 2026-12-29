@@ -1,0 +1,272 @@
+/// Deterministic unit tests for Recording HUD `RecSetup` transitions, all `RH_ACT_*` (1..21),
+/// window-target flag (bit 2 = 4), mode switching, device-list TSV metadata, and Pause/Resume.
+namespace hex
+
+test "rec hud: device TSV parsing and serialization sanitize fields and track selection" {
+    let uids: Vec<str> = []
+    let names: Vec<str> = []
+    cap_parse_cam_list_tsv("cam-a\tBuilt-in Camera\n\nbadline\ncam-b\tStudio\tCam\n", mut uids, mut names)
+    assert uids.len() == 2 && names.len() == 2
+    assert uids[0] == "cam-a" && names[0] == "Built-in Camera"
+    assert uids[1] == "cam-b" && names[1] == "Studio Cam"
+
+    let meta = RecHudMeta {
+        mic_uid: "mic-2",
+        cam_uid: "cam-a",
+        mic_names: ["Built-in\tMic", "USB Mic"],
+        mic_uids: ["mic-1", "mic-2"],
+        cam_names: move names,
+        cam_uids: move uids,
+    }
+    let tsv = cap_rec_hud_build_meta_tsv(meta)
+    assert tsv == "mic\tBuilt-in Mic\t0\nmic\tUSB Mic\t1\ncam\tBuilt-in Camera\t1\ncam\tStudio Cam\t0\n"
+}
+
+test "rec hud: picker enters RecSetup for Area, Screen, and Window (flag 4) and maps coords cleanly" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-rh-setup-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        app.audio.device_uid = "dict-mic"
+
+        let io = RecHudIo {
+            in_memory: true,
+            disp_id: 7,
+            disp_x: 100.0,
+            disp_y: 50.0,
+            disp_w: 1920.0,
+            disp_h: 1080.0,
+            fake_mic_names: ["Desk Mic"],
+            fake_mic_uids: ["mic-desk"],
+            fake_cam_tsv: "cam-1\tFaceTime\n",
+        }
+
+        // Area drag opens SELECTION (5) with CG global rect (macOS contract), not starting immediately.
+        let started = cap_handle_picked_record_with(mut app, 7, 220.0, 150.0, 400.0, 300.0, 1u64, false, 1_000, mut io)
+        assert !started && app.capture.phase == .RecSetup && capture_phase_slug(app.capture.phase) == "setup"
+        assert app.capture.rec_hud_mode == RH_MODE_AREA
+        assert cap_rec_hud_want_kind(app.capture) == RH_KIND_SELECTION
+        assert io.hud_rect_valid && io.hud_rx == 220.0 && io.hud_ry == 150.0 && io.hud_rw == 400.0 && io.hud_rh == 300.0
+        assert io.hud_display_id == 7
+        assert io.starts.len() == 0
+
+        // Setup flags expose Keys tile and do NOT mark disabled sys audio as unavailable.
+        let fl = cap_rec_hud_flags(app.capture)
+        assert (fl & RH_FLAG_MIC_ON) != 0 && (fl & RH_FLAG_SYS_ON) == 0
+        assert (fl & RH_FLAG_SHOW_KEYS_TILE) != 0
+        assert (fl & RH_FLAG_MIC_UNAVAIL) == 0 && (fl & RH_FLAG_SYS_UNAVAIL) == 0
+        assert (fl & RH_FLAG_CLICKS_ON) == 0 && (fl & RH_FLAG_KEYS_ON) == 0
+
+        // Simulated user resize/move in SELECTION stays in CG global coords on START_RECORD (7).
+        io.hud_rx = 300.0
+        io.hud_ry = 170.0
+        io.hud_rw = 500.0
+        io.hud_rh = 360.0
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_START_RECORD, 0, 2_000, mut io)
+        assert app.capture.phase == .Recording && io.starts.len() == 1
+        assert io.starts[0].native_mode == 2 && io.starts[0].target_id == 7
+        assert io.starts[0].x == 300.0 && io.starts[0].y == 170.0 && io.starts[0].w == 500.0 && io.starts[0].h == 360.0
+        assert io.last_mic_uid == "dict-mic"
+        // Live flags mark unopened sys audio track as unavailable.
+        let live_fl = cap_rec_hud_flags(app.capture)
+        assert (live_fl & RH_FLAG_SYS_UNAVAIL) != 0 && (live_fl & RH_FLAG_MIC_UNAVAIL) == 0
+
+        // Stop (1) and reset to test Window target (bit 2 = 4).
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_STOP, 0, 3_000, mut io)
+        assert app.capture.phase == .Stopping && io.stops.len() == 1 && !io.stops[0]
+        assert cap_rec_hud_want_kind(app.capture) == RH_KIND_PROCESSING
+        app.capture.phase = .Idle
+
+        // Window pick (flags = mic | sys | 4 = 7) keeps window_id (999) separate from display_id (7),
+        // passes CG global window bounds and display 0 so the HUD anchors to the window's screen.
+        let w_started = cap_handle_picked_record_with(mut app, 999, 40.0, 60.0, 800.0, 600.0, 7u64, false, 4_000, mut io)
+        assert !w_started && app.capture.phase == .RecSetup
+        assert app.capture.rec_hud_mode == RH_MODE_WINDOW
+        assert app.capture.rec_hud.window_id == 999
+        assert app.capture.rec_hud_display_id == 7 && io.hud_display_id == 0
+        assert cap_rec_hud_want_kind(app.capture) == RH_KIND_SETUP
+        assert io.hud_rect_valid && io.hud_rx == 40.0 && io.hud_ry == 60.0 && io.hud_rw == 800.0 && io.hud_rh == 600.0
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_START_RECORD, 0, 5_000, mut io)
+        assert app.capture.phase == .Recording && io.starts.len() == 2 && io.hud_display_id == 0
+        assert io.starts[1].native_mode == 1 && io.starts[1].target_id == 999
+        assert io.starts[1].w == 800.0 && io.starts[1].h == 600.0
+        assert io.starts[1].cap_mic && io.starts[1].cap_sys
+
+        // Discard (2) closes HUD and suppresses PROCESSING pill.
+        app.capture.rec_hud_shown_kind = RH_KIND_LIVE
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_DISCARD, 0, 6_000, mut io)
+        assert app.capture.phase == .Stopping && io.stops.len() == 2 && io.stops[1]
+        assert app.capture.active_rec_path == "" && cap_rec_hud_want_kind(app.capture) == RH_KIND_HIDDEN
+        app.capture.phase = .Idle
+
+        // Full-display pick (Space -> w=0, h=0) opens SETUP (2) in SCREEN mode.
+        let s_started = cap_handle_picked_record_with(mut app, 7, 0.0, 0.0, 0.0, 0.0, 1u64, false, 7_000, mut io)
+        assert !s_started && app.capture.rec_hud_mode == RH_MODE_SCREEN
+        assert cap_rec_hud_want_kind(app.capture) == RH_KIND_SETUP
+        assert app.capture.rec_hud_rect_w == 1920.0 && app.capture.rec_hud_rect_h == 1080.0
+
+        // Hosts without overlay HUD support start immediately instead of getting stuck in RecSetup.
+        app.capture.phase = .Idle
+        io.overlays_ok = false
+        let direct = cap_handle_picked_record_with(mut app, 7, 0.0, 0.0, 0.0, 0.0, 1u64, false, 8_000, mut io)
+        assert direct && app.capture.phase == .Recording && io.starts.len() == 3
+        assert io.starts[2].native_mode == 0 && io.starts[2].target_id == 7
+
+        // Monitor-local HUD hosts (Windows rec_hud_win.c) offset by display origin on set/get_rect.
+        app.capture.phase = .Idle
+        io.overlays_ok = true
+        io.global_rect = false
+        let _ = cap_handle_picked_record_with(mut app, 7, 220.0, 150.0, 400.0, 300.0, 1u64, false, 9_000, mut io)
+        assert io.hud_rect_valid && io.hud_rx == 120.0 && io.hud_ry == 100.0 && io.hud_rw == 400.0 && io.hud_rh == 300.0
+        io.hud_rx = 200.0
+        io.hud_ry = 120.0
+        io.hud_rw = 500.0
+        io.hud_rh = 360.0
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_START_RECORD, 0, 10_000, mut io)
+        assert io.starts.len() == 4 && io.starts[3].x == 300.0 && io.starts[3].y == 170.0
+    }
+}
+
+test "rec hud: wires actions 3..21, mode switching clears stale targets, and quality persists" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-rh-acts-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        app.audio.device_uid = "dict-mic"
+
+        let io = RecHudIo {
+            in_memory: true,
+            disp_id: 3,
+            disp_w: 1440.0,
+            disp_h: 900.0,
+            fake_mic_names: ["Mic A", "Mic B"],
+            fake_mic_uids: ["uid-a", "uid-b"],
+            fake_cam_tsv: "cam-a\tCam A\ncam-b\tCam B\n",
+        }
+        let _ = cap_handle_picked_record_with(mut app, 3, 10.0, 20.0, 300.0, 200.0, 1u64, false, 1_000, mut io)
+
+        // 3 & 4: toggle mic/sys in RecSetup updates capture flags + settings.
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_TOGGLE_MIC, 0, 1_000, mut io)
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_TOGGLE_SYS, 0, 1_000, mut io)
+        assert !app.capture.rec_hud_mic_on && !app.capture.settings.record_mic
+        assert app.capture.rec_hud_sys_on && app.capture.settings.record_sys_audio
+        assert app.capture.settings_dirty
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_TOGGLE_MIC, 0, 1_000, mut io)
+        assert app.capture.rec_hud_mic_on
+
+        // 5 & 16: camera toggle and frame shape (wraps mod 3).
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_TOGGLE_CAM, 0, 1_000, mut io)
+        assert app.capture.rec_hud_cam_on && io.last_cam_visible && io.last_cam_frame == 0
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_SET_CAM_FRAME, 2, 1_000, mut io)
+        assert app.capture.rec_hud_cam_frame == 2 && io.last_cam_frame == 2
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_SET_CAM_FRAME, 4, 1_000, mut io)
+        assert app.capture.rec_hud_cam_frame == 1 && io.last_cam_frame == 1
+
+        // 10, 11, 12, 13, 18: video options + quality persistence.
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_SET_FPS, 30, 1_000, mut io)
+        assert app.capture.settings.frame_rate == 30
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_SET_FPS, 999, 1_000, mut io)
+        assert app.capture.settings.frame_rate == 60
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_SET_FPS, 30, 1_000, mut io)
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_SET_MAX_H, 1080, 1_000, mut io)
+        assert app.capture.settings.max_resolution == 1080
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_TOGGLE_HEVC, 0, 1_000, mut io)
+        assert app.capture.settings.record_codec is .Hevc
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_TOGGLE_2X, 0, 1_000, mut io)
+        assert app.capture.settings.scale_1x
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_SET_QUALITY, 2, 1_000, mut io)
+        assert app.capture.settings.record_quality == 2 && io.last_quality == 2
+        assert ((cap_rec_hud_flags(app.capture) >> RH_FLAG_QUALITY_SHIFT) & 3u64) == 2u64
+        assert persist_live_capture_settings(mut app, mut db)
+        let reloaded = load_capture_settings(mut db)
+        assert reloaded.record_quality == 2 && reloaded.frame_rate == 30 && reloaded.max_resolution == 1080
+
+        // 14 & 15: click and key effect toggles.
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_TOGGLE_CLICKS, 0, 1_000, mut io)
+        assert app.capture.rec_hud_clicks_on && io.last_effects == 1
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_TOGGLE_KEYS, 0, 1_000, mut io)
+        assert app.capture.rec_hud_keys_on && io.last_effects == 3
+
+        // 19 & 20: mic and camera device selection (and honest rejection when host returns false).
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_SELECT_MIC, 2, 1_000, mut io)
+        assert app.capture.rec_hud.mic_uid == "uid-b" && io.last_mic_uid == "uid-b"
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_SELECT_MIC, 0, 1_000, mut io)
+        assert app.capture.rec_hud.mic_uid == "" && io.last_mic_uid == "dict-mic"
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_SELECT_MIC, 1, 1_000, mut io)
+        assert app.capture.rec_hud.mic_uid == "uid-a"
+
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_SELECT_CAM, 2, 1_000, mut io)
+        assert app.capture.rec_hud.cam_uid == "cam-b" && io.last_cam_uid == "cam-b"
+        io.cam_uid_ok = false
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_SELECT_CAM, 1, 1_000, mut io)
+        assert app.capture.rec_hud.cam_uid == ""
+        io.cam_uid_ok = true
+
+        // 9: SET_MODE — same-mode no-op keeps rect; Area -> Window clears rect & opens mode 5 picker.
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_SET_MODE, RH_MODE_AREA, 1_000, mut io)
+        assert app.capture.phase == .RecSetup && app.capture.rec_hud_rect_w == 300.0
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_SET_MODE, RH_MODE_WINDOW, 1_000, mut io)
+        assert app.capture.phase == .Picking && app.capture.rec_hud.pick_for_setup
+        assert app.capture.rec_hud_rect_w == 0.0 && !io.hud_rect_valid
+        assert io.opened_picker_modes.len() == 1 && io.opened_picker_modes[0] == PICKER_MODE_RECORD_WINDOW
+
+        // Completing window re-pick preserves configured cam, clicks, keys, and mic_uid.
+        let _ = cap_handle_picked_record_with(mut app, 555, 0.0, 0.0, 640.0, 480.0, 7u64, true, 1_100, mut io)
+        assert app.capture.phase == .RecSetup && app.capture.rec_hud.window_id == 555
+        assert app.capture.rec_hud_cam_on && app.capture.rec_hud_clicks_on && app.capture.rec_hud_keys_on
+        assert app.capture.rec_hud.mic_uid == "uid-a"
+
+        // Window -> Screen clears window_id and fills display rect without re-opening picker.
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_SET_MODE, RH_MODE_SCREEN, 1_200, mut io)
+        assert app.capture.phase == .RecSetup && app.capture.rec_hud_mode == RH_MODE_SCREEN
+        assert app.capture.rec_hud.window_id == 0 && app.capture.rec_hud_rect_w == 1440.0
+        assert io.opened_picker_modes.len() == 1
+
+        // 17: RESTORE_DEFAULTS resets video options, effects, quality, and camera frame.
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_RESTORE_DEFAULTS, 0, 1_300, mut io)
+        assert app.capture.settings.frame_rate == 60 && app.capture.settings.max_resolution == 0
+        assert app.capture.settings.record_codec is .H264 && !app.capture.settings.scale_1x
+        assert app.capture.settings.record_quality == 1 && io.last_quality == 1
+        assert !app.capture.rec_hud_clicks_on && !app.capture.rec_hud_keys_on && io.last_effects == 0
+        assert app.capture.rec_hud_cam_frame == 0 && io.last_cam_frame == 0
+
+        // Start recording preserves camera PiP; 3/4 now mute; 6 toggles annotate; 21 pauses & resumes.
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_START_RECORD, 0, 1_400, mut io)
+        assert app.capture.phase == .Recording && app.capture.rec_hud_cam_on && io.last_cam_visible
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_TOGGLE_MIC, 0, 1_500, mut io)
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_TOGGLE_SYS, 0, 1_500, mut io)
+        assert app.capture.rec_hud_mic_muted && io.last_mute_mic
+        assert app.capture.rec_hud_sys_muted && io.last_mute_sys
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_TOGGLE_ANNOT, 0, 1_500, mut io)
+        assert app.capture.rec_hud_annot_on && io.last_annot_open
+
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_TOGGLE_PAUSE, 0, 1_600, mut io)
+        assert app.capture.phase == .Paused && (cap_rec_hud_flags(app.capture) & RH_FLAG_PAUSED) != 0
+        assert io.pauses.len() == 1 && io.pauses[0]
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_TOGGLE_PAUSE, 0, 1_700, mut io)
+        assert app.capture.phase == .Recording && (cap_rec_hud_flags(app.capture) & RH_FLAG_PAUSED) == 0
+        assert io.pauses.len() == 2 && !io.pauses[1]
+
+        // 8: CANCEL from RecSetup closes HUD & camera PiP and resets to Idle.
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_STOP, 0, 1_800, mut io)
+        app.capture.phase = .Idle
+        let _ = cap_handle_picked_record_with(mut app, 3, 0.0, 0.0, 0.0, 0.0, 1u64, false, 1_900, mut io)
+        app.capture.rec_hud_shown_kind = RH_KIND_SETUP
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_TOGGLE_CAM, 0, 1_900, mut io)
+        assert io.last_cam_visible
+        let closes_before = io.hud_closes
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_CANCEL, 0, 2_000, mut io)
+        assert app.capture.phase == .Idle && !app.capture.rec_hud_cam_on && !io.last_cam_visible
+        assert io.hud_closes == closes_before + 1
+
+        // Re-triggering capture hotkey during RecSetup cancels it cleanly.
+        let _ = cap_handle_picked_record_with(mut app, 3, 0.0, 0.0, 0.0, 0.0, 1u64, false, 2_100, mut io)
+        let picker = CapturePicker { in_memory: true }
+        assert trigger_live_capture_with(mut app, .Record, mut picker)
+        assert app.capture.phase == .Idle
+    }
+}

@@ -15,6 +15,9 @@ static _Atomic uint32_t g_wake_count = 0;
 void hex_mac_wake_ui(void) {
     atomic_fetch_add(&g_wake_count, 1u);
 }
+void hex_cam_pip_set_selection_rect(double x, double y, double w, double h) {
+    (void)x; (void)y; (void)w; (void)h;
+}
 
 static int count_open_fds_in(const char *prefix) {
     char realPrefix[PATH_MAX];
@@ -145,18 +148,16 @@ static CMSampleBufferRef make_audio_sbuf(CMTime pts, int frames) {
     return sb;
 }
 
-static HexScreenRecorder *make_recorder(NSString *root, NSString **outTempDir, NSURL **outFinalURL,
+static HexScreenRecorder *make_recorder(NSString *root, NSString **outTempPath, NSURL **outFinalURL,
                                         uint64_t capSys, uint64_t capMic) {
-    NSString *tempDir = [root stringByAppendingPathComponent:@".hex-rec-test"];
-    assert([[NSFileManager defaultManager] createDirectoryAtPath:tempDir withIntermediateDirectories:YES
-                                                      attributes:nil error:nil]);
-    NSURL *finalURL = [NSURL fileURLWithPath:[root stringByAppendingPathComponent:@"recording.mp4"]];
-    NSURL *tempURL = [NSURL fileURLWithPath:[tempDir stringByAppendingPathComponent:@"recording.mp4"]];
+    NSURL *finalURL = [NSURL fileURLWithPath:[root stringByAppendingPathComponent:@"recording.mp4"] isDirectory:NO];
+    NSURL *tempURL = hex_rec_partial_url(finalURL, @"hex-rec-test");
+    assert(tempURL != nil);
     HexScreenRecorder *rec = [[HexScreenRecorder alloc] initWithMode:0 wid:0 x:0 y:0 w:320 h:240
         fps:30 hevc:0 maxHeight:0 scale1x:1 capSys:capSys capMic:capMic
-        finalURL:finalURL tempURL:tempURL tempDir:tempDir];
+        finalURL:finalURL tempURL:tempURL];
     assert(rec != nil);
-    if (outTempDir) *outTempDir = tempDir;
+    if (outTempPath) *outTempPath = tempURL.path;
     if (outFinalURL) *outFinalURL = finalURL;
     return rec;
 }
@@ -456,6 +457,7 @@ static void test_finish_timeout_cancels_and_defers_temp_removal(void) {
     fakeWriter.holdFinish = YES;
     FakeWriterInput *fakeVin = [[FakeWriterInput alloc] init];
     HexScreenRecorder *rec = make_recorder(root, &tempDir, &finalURL, 0, 0);
+    assert([@"mp4" writeToURL:rec->_tempURL atomically:YES encoding:NSUTF8StringEncoding error:nil]);
     rec->_writer = (AVAssetWriter *)fakeWriter;
     rec->_videoInput = (AVAssetWriterInput *)fakeVin;
     rec->_sessionStarted = YES;
@@ -498,6 +500,7 @@ static void test_cancel_while_stopping_cancels_in_flight_finish(void) {
     fakeWriter.finishEntered = dispatch_semaphore_create(0);
     FakeWriterInput *fakeVin = [[FakeWriterInput alloc] init];
     HexScreenRecorder *rec = make_recorder(root, &tempDir, &finalURL, 0, 0);
+    assert([@"mp4" writeToURL:rec->_tempURL atomically:YES encoding:NSUTF8StringEncoding error:nil]);
     rec->_writer = (AVAssetWriter *)fakeWriter;
     rec->_videoInput = (AVAssetWriterInput *)fakeVin;
     rec->_sessionStarted = YES;
@@ -534,6 +537,7 @@ static void test_writer_released_before_remove_temp_and_cancel_closes_fd(void) {
     _Atomic int dirExisted = -1;
     @autoreleasepool {
         HexScreenRecorder *rec = make_recorder(root, &tempDir, &finalURL, 0, 0);
+        assert([@"mp4" writeToURL:rec->_tempURL atomically:YES encoding:NSUTF8StringEncoding error:nil]);
         FakeAssetWriter *fw = [[FakeAssetWriter alloc] init];
         fw.checkDirOnDealloc = tempDir;
         fw.dirExistedOnDealloc = &dirExisted;

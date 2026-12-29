@@ -87,6 +87,8 @@ static CMSampleBufferRef hex_rec_copy_shifted_buffer(CMSampleBufferRef sbuf, dou
         filter = [[SCContentFilter alloc] initWithDisplay:display excludingWindows:excluded];
     }
     if (!filter) { hex_rec_set_error("Failed to create screen capture filter", NO); [self abortStartupWithFailed:YES]; return; }
+    hex_cam_pip_set_selection_rect(_captureRect.origin.x, _captureRect.origin.y,
+                                   _captureRect.size.width, _captureRect.size.height);
     double scale = _scale1x ? 1.0 : (double)filter.pointPixelScale; if (!(scale > 0.0)) scale = 1.0;
     double srcW = hasSourceRect ? localRect.size.width * scale : filter.contentRect.size.width * scale;
     double srcH = hasSourceRect ? localRect.size.height * scale : filter.contentRect.size.height * scale;
@@ -154,9 +156,13 @@ static CMSampleBufferRef hex_rec_copy_shifted_buffer(CMSampleBufferRef sbuf, dou
     }
     hex_screen_rec_configure_writer(writer);
     _writer = writer;
-    double factor = _hevc ? 0.10 : 0.16;
+    uint32_t qual = atomic_load_explicit(&g_rec_quality, memory_order_acquire);
+    double qScale = (qual == 0u) ? 0.6 : ((qual == 2u) ? 1.6 : 1.0);
+    int64_t maxBitrate = (qual == 2u) ? 60000000 : ((qual == 0u) ? 25000000 : 40000000);
+    double factor = (_hevc ? 0.10 : 0.16) * qScale;
     int64_t bitrate = (int64_t)llround((double)outW * (double)outH * (double)fpsInt * factor);
-    if (bitrate < 2000000) bitrate = 2000000; if (bitrate > 40000000) bitrate = 40000000;
+    if (bitrate < 2000000) bitrate = 2000000;
+    if (bitrate > maxBitrate) bitrate = maxBitrate;
     NSMutableDictionary *comp = [@{
         AVVideoAverageBitRateKey: @(bitrate),
         AVVideoExpectedSourceFrameRateKey: @(fpsInt),
@@ -471,28 +477,15 @@ static CMSampleBufferRef hex_rec_copy_shifted_buffer(CMSampleBufferRef sbuf, dou
                 if (shouldCommit) {
                     const char *tmp = keep->_tempURL.path.fileSystemRepresentation;
                     const char *dst = keep->_finalURL.path.fileSystemRepresentation;
+                    int pubErr = 0;
                     if (!tmp || !dst) {
                         hex_rec_set_error("Invalid temporary or destination path", NO);
-                    } else if (chmod(tmp, S_IRUSR | S_IWUSR) != 0) {
-                        int e = errno;
-                        hex_rec_set_error_ns([NSString stringWithFormat:@"Failed to chmod recording: %s", strerror(e)], NO);
-                    } else if (renamex_np(tmp, dst, RENAME_EXCL) == 0) {
+                    } else if (hex_rec_publish_partial_excl(tmp, dst, &pubErr)) {
                         ok = YES;
+                    } else if (pubErr == EEXIST) {
+                        hex_rec_set_error("Destination file already exists", NO);
                     } else {
-                        int e = errno;
-                        if (e == ENOTSUP) {
-                            struct stat st;
-                            if (lstat(dst, &st) == 0) {
-                                hex_rec_set_error("Destination file already exists", NO);
-                            } else if (rename(tmp, dst) == 0) {
-                                ok = YES;
-                            } else {
-                                int e2 = errno;
-                                hex_rec_set_error_ns([NSString stringWithFormat:@"Failed to save recording: %s", strerror(e2)], NO);
-                            }
-                        } else {
-                            hex_rec_set_error_ns([NSString stringWithFormat:@"Failed to save recording: %s", strerror(e)], NO);
-                        }
+                        hex_rec_set_error_ns([NSString stringWithFormat:@"Failed to save recording: %s", strerror(pubErr)], NO);
                     }
                     if (ok && keep->_effectsStarted) {
                         hex_rec_effects_finish(dst, true);
@@ -634,9 +627,13 @@ static CMSampleBufferRef hex_rec_copy_shifted_buffer(CMSampleBufferRef sbuf, dou
             if (CMSampleBufferGetImageBuffer(retimed) == NULL) { CFRelease(retimed); return; }
             if (!_sessionStarted) {
                 if (!_writer || !_videoInput) { CFRelease(retimed); return; }
-                if (_writer.status == AVAssetWriterStatusUnknown && ![_writer startWriting]) {
-                    hex_rec_fmt_error("Failed to start asset writer", _writer.error, NO);
-                    CFRelease(retimed); [self notifyFailure]; return;
+                if (_writer.status == AVAssetWriterStatusUnknown) {
+                    if (![_writer startWriting]) {
+                        hex_rec_fmt_error("Failed to start asset writer", _writer.error, NO);
+                        CFRelease(retimed); [self notifyFailure]; return;
+                    }
+                    const char *tmpFs = _tempURL.path.fileSystemRepresentation;
+                    if (tmpFs && tmpFs[0] != '\0') (void)chmod(tmpFs, S_IRUSR | S_IWUSR);
                 }
                 if (_writer.status == AVAssetWriterStatusFailed) {
                     hex_rec_fmt_error("Asset writer failed", _writer.error, NO);

@@ -11,10 +11,21 @@
 
 #define HEX_PICKER_MIN_RECORD_SIDE 36.0
 #define HEX_PICKER_MODE_OCR 4u
+#define HEX_PICKER_MODE_RECORD_WINDOW 5u
+#define HEX_PICKER_FLAG_WINDOW 4u
 #define HEX_PICKER_OCR_TAG_OFFSET 5.0
 #define HEX_PICKER_OCR_TAG_W 22.0
 #define HEX_PICKER_OCR_TAG_H 16.0
 #define HEX_PICKER_BADGE_MARGIN 8.0
+
+// Maps a picker commit into its reported mode and record flags (bit 0 mic, bit 1 sys, bit 2 window target).
+static inline uint64_t hex_picker_record_confirm(uint64_t mode, int rec_window, int rec_mic, int rec_sys, uint64_t *out_mode) {
+    int is_rec_win = (mode == 1u && rec_window != 0);
+    uint64_t reported = is_rec_win ? 3u : mode;
+    if (out_mode) *out_mode = reported;
+    if (reported != 3u) return 0u;
+    return (rec_mic ? 1u : 0u) | (rec_sys ? 2u : 0u) | (is_rec_win ? HEX_PICKER_FLAG_WINDOW : 0u);
+}
 
 static inline double hex_pg_clamp(double v, double lo, double hi) {
     if (v < lo) return lo;

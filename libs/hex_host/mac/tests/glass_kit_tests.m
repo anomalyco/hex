@@ -289,6 +289,20 @@ static void test_setup_layout(void) {
             assert(near(CGRectGetMinX(rs->rect) - mr.origin.x, 8.0) && rs->rect.origin.y == done->rect.origin.y);
         }
     }
+    // Selection-anchored setup card & external dimension tag in HexRecHudView.
+    CGRect stage = CGRectMake(0, 0, 1440, 900), vis = CGRectMake(0, 25, 1440, 819);
+    RhState sel = { 0 };
+    sel.kind = RH_KIND_SELECTION; sel.mode = RH_MODE_AREA;
+    sel.hasSelRect = YES; sel.selRect = CGRectMake(400, 500, 60, 80);
+    CGRect ext = rh_selection_external_tag(stage, &sel);
+    assert(!CGRectIsNull(ext) && near(ext.origin.y, 500.0 - RH_TAG_INSET - RH_TAG_H));
+    sel.cropMode = YES;
+    assert(CGRectIsNull(rh_selection_external_tag(stage, &sel)));
+    sel.cropMode = NO; sel.selRect = CGRectMake(400, 500, 500, 80);
+    assert(CGRectIsNull(rh_selection_external_tag(stage, &sel)));
+    sel.mode = RH_MODE_SCREEN;
+    CGRect scrCard = rh_setup_placement_for(stage, vis, &sel, YES);
+    assert(near(scrCard.origin.x, (1440.0 - RH_SETUP_W) * 0.5) && near(CGRectGetMaxY(scrCard), 25.0 + 819.0 - RH_PLACE_MARGIN));
 }
 // The live bar: stop and grip both on the centres of the end caps, tools evenly stepped, and the confirmation's
 // buttons ending where the tools end.
@@ -298,8 +312,8 @@ static void test_live_layout(void) {
     CGRect br = CGRectMake(10, 10, RH_LIVE_W, RH_LIVE_CELL);
     RhHitList h = { 0 };
     rh_draw_live_bar(NULL, br, &st, &h);
-    const int tools[5] = { RH_HIT_LIVE_MIC, RH_HIT_LIVE_SYS, RH_HIT_LIVE_CAM, RH_HIT_LIVE_ANNOT, RH_HIT_LIVE_ASK_DISCARD };
-    for (int i = 0; i < 5; i++) {
+    const int tools[6] = { RH_HIT_LIVE_PAUSE, RH_HIT_LIVE_MIC, RH_HIT_LIVE_SYS, RH_HIT_LIVE_CAM, RH_HIT_LIVE_ANNOT, RH_HIT_LIVE_ASK_DISCARD };
+    for (int i = 0; i < 6; i++) {
         const RhHit *a = hit_of(&h, tools[i]);
         assert(a && a->rect.size.width == HG_BTN && near(CGRectGetMidY(a->rect), CGRectGetMidY(br)));
         if (i) assert(near(a->rect.origin.x - hit_of(&h, tools[i - 1])->rect.origin.x, RH_LIVE_STEP));
