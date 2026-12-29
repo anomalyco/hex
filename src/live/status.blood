@@ -51,9 +51,71 @@ priv fn status_capture_hotkey_sig(ls: LiveSettings, cap_cfg: CaptureSettings) ->
     }
 }
 
+@derive(Copy, Eq, Show)
+priv struct StatusMenuRefreshPlan {
+    full_refresh: bool = false
+    reload_db_recents: bool = false
+    need_rebuild: bool = false
+    clear_dirty: bool = false
+}
+
+@budget(max_heap_allocs: 0)
+priv fn status_menu_mode_kind(mode: HudMode) -> u8 {
+    match mode {
+        HudMode.Hidden => 0u8
+        HudMode.Listening => 1u8
+        HudMode.Processing => 2u8
+        HudMode.Error => 3u8
+    }
+}
+
+/// Chooses the refresh work for one menu-sync tick. `Listening` and `Processing` never scan
+/// FS/DB/devices and keep dirty flags pending until the next idle tick.
+@budget(max_heap_allocs: 0)
+priv fn status_menu_refresh_plan(
+    mode_kind: u8,
+    last_mode_kind: u8,
+    state_changed: bool,
+    hk_changed: bool,
+    has_area_changed: bool,
+    recents_dirty: bool,
+    captures_dirty: bool,
+    timer_ticked: bool,
+    has_active_timer: bool,
+    last_refresh_ns: u64,
+    now_ns: u64,
+) -> StatusMenuRefreshPlan {
+    let busy = mode_kind == 1u8 || mode_kind == 2u8
+    let mode_changed = mode_kind != last_mode_kind
+    let timer_rebuild = timer_ticked && has_active_timer
+    if busy {
+        return StatusMenuRefreshPlan {
+            full_refresh: false,
+            reload_db_recents: false,
+            need_rebuild: mode_changed || state_changed || timer_rebuild,
+            clear_dirty: false,
+        }
+    }
+    let full_refresh = state_changed
+        || last_refresh_ns == 0u64
+        || now_ns < last_refresh_ns
+        || (now_ns - last_refresh_ns) >= 30_000_000_000u64
+    let need_rebuild = full_refresh || mode_changed || hk_changed || has_area_changed
+        || recents_dirty || captures_dirty || timer_rebuild
+    StatusMenuRefreshPlan {
+        full_refresh,
+        reload_db_recents: full_refresh || recents_dirty,
+        need_rebuild,
+        clear_dirty: true,
+    }
+}
+
 priv struct LiveStatusState {
     last_spec: str = ""
     last_title: str = ""
+    last_mode_kind: u8 = 0
+    last_meetings_enabled: bool = false
+    last_secure_input: bool = false
     visible_applied: Option<bool> = .None
     recording: bool = false
     recording_screen: bool = false
@@ -83,9 +145,7 @@ priv struct LiveStatusState {
     model_names: Vec<str> = []
     model_paths: Vec<str> = []
     active_model_idx: Option<u64> = .None
-    mic_names: Vec<str> = []
     mic_uids: Vec<str> = []
-    active_mic_idx: Option<u64> = .None
     upcoming_urls: Vec<str> = []
 }
 
@@ -337,7 +397,7 @@ priv fn sync_live_status_menu(
     mode: HudMode,
     ls: LiveSettings,
     swap: WarmModelPool,
-    audio: AudioPipeline,
+    _audio: AudioPipeline,
     meetings: LiveMeetingRuntime,
     cap_cfg: CaptureSettings,
     has_last_area: bool,
@@ -346,10 +406,8 @@ priv fn sync_live_status_menu(
     recording_screen_can_pause: bool,
     mut st: LiveStatusState,
     mut db: bsqlite.Database,
-) needs { hex_host.AsrHost, hex_host.StatusHost, hex_host.AudioHost, hex_host.PasteHost, std.sys.Fs } {
+) needs { hex_host.AsrHost, hex_host.StatusHost, hex_host.PasteHost, std.sys.Fs } {
     if status == 0 { return }
-    // Never scan devices/FS/DB during active dictation or transcription frames.
-    if mode is .Listening || mode is .Processing { return }
     let recording = meetings.menu_state is .Recording
     let offer = meetings.active_offer is .Some && meetings.menu_state is .Idle
     let paused = ls.pause.is_suspended()
@@ -409,33 +467,56 @@ priv fn sync_live_status_menu(
     st.recording_screen_can_pause = recording_screen_can_pause
     st.offer = offer
     st.paused = paused
+    let mode_kind = status_menu_mode_kind(mode)
+    let busy = mode_kind == 1u8 || mode_kind == 2u8
+    let meetings_enabled = meetings.settings.enabled
+    let state_changed = changed
+        || meetings_enabled != st.last_meetings_enabled
+        || ls.secure_input_active != st.last_secure_input
     let hk_sig = status_capture_hotkey_sig(ls, cap_cfg)
     let hk_changed = hk_sig != st.cap_hk_sig
-    st.cap_hk_sig = move hk_sig
     let has_area_changed = st.last_has_area != has_last_area
-    st.last_has_area = has_last_area
-    // Throttle filesystem/device scans to at most once per 30 s when idle; dictation saves only reload recents.
-    let full_refresh = changed || st.last_refresh_ns == 0 || now_ns < st.last_refresh_ns || (now_ns - st.last_refresh_ns) >= 30_000_000_000
-    let need_rebuild = full_refresh || hk_changed || has_area_changed || st.recents_dirty || st.captures_dirty || (timer_ticked && (recording_screen || recording))
-    if !need_rebuild {
+    let plan = status_menu_refresh_plan(
+        mode_kind,
+        st.last_mode_kind,
+        state_changed,
+        hk_changed,
+        has_area_changed,
+        st.recents_dirty,
+        st.captures_dirty,
+        timer_ticked,
+        recording_screen || recording,
+        st.last_refresh_ns,
+        now_ns,
+    )
+    st.last_mode_kind = mode_kind
+    st.last_meetings_enabled = meetings_enabled
+    st.last_secure_input = ls.secure_input_active
+    if !busy {
+        st.cap_hk_sig = move hk_sig
+        st.last_has_area = has_last_area
+    }
+    if !plan.need_rebuild {
         return
     }
-    let reload_db_recents = full_refresh || st.recents_dirty
-    st.recents_dirty = false
-    st.captures_dirty = false
+    let reload_db_recents = plan.reload_db_recents
+    if plan.clear_dirty {
+        st.recents_dirty = false
+        st.captures_dirty = false
+    }
 
     let rec_texts: Vec<str> = if reload_db_recents {
-        let rec_rows: Vec<TranscriptEntry> = (try history_recent_list(mut db, 5)).ok() ?? []
         let loaded: Vec<str> = []
-        for r in rec_rows {
-            if r.final_text.len() > 0 { loaded.push(r.final_text.clone()) }
+        let latest: Option<str> = (try history_latest_text(mut db)).ok() ?? .None
+        if latest is .Some(t) {
+            if t.len() > 0 { loaded.push(t) }
         }
         loaded
     } else {
         st.recent_texts.clone()
     }
 
-    if full_refresh {
+    if plan.full_refresh {
         st.last_refresh_ns = now_ns
         let models = discover_models_in(ls.model_path, live_hex_models_dir(ls), ls.blood_hex_home)
         let model_names: Vec<str> = []
@@ -449,21 +530,6 @@ priv fn sync_live_status_menu(
         st.model_names = move model_names
         st.model_paths = move model_paths
         st.active_model_idx = active_m
-
-        let mics = host_audio_list_inputs()
-        let mic_names: Vec<str> = []
-        let mic_uids: Vec<str> = []
-        let active_mic: Option<u64> = .None
-        for i in 0..mics.len() {
-            mic_names.push(mics[i].name.clone())
-            mic_uids.push(mics[i].uid.clone())
-            if audio.device_uid.len() > 0 && mics[i].uid == audio.device_uid {
-                active_mic = .Some(i)
-            }
-        }
-        st.mic_names = move mic_names
-        st.mic_uids = move mic_uids
-        st.active_mic_idx = active_mic
     }
 
     let up_labels: Vec<str> = []
@@ -527,21 +593,23 @@ priv fn sync_live_status_menu(
         ls.cancel_binding,
         paused,
     )
+    let paste_last_shortcut = resolve_paste_last_menu_shortcut(
+        ls.paste_last_binding,
+        ls.binding,
+        extra_b.view_of(),
+        ls.cancel_binding,
+        paused,
+    )
     let snap = StatusMenuSnapshot {
         status_line: if recording { meeting_line } else if paused { paused_line } else { hdr },
+        is_dictating: mode is .Listening,
         recording_meeting: recording,
         call_offer: offer,
-        is_dictating: mode is .Listening,
         has_last_transcript: rec_texts.len() > 0,
-        hotkey_label: ls.binding.label(),
-        cleanup_enabled: ls.cleanup_enabled,
-        sfx_enabled: !(ls.sfx.preset is .Off),
-        launch_at_login: ls.login_enabled,
-        recents: rec_texts.clone(),
+        paste_last_shortcut: move paste_last_shortcut,
+        meetings_enabled: meetings_enabled,
         model_names: st.model_names.clone(),
         active_model_idx: st.active_model_idx,
-        mic_names: st.mic_names.clone(),
-        active_mic_idx: st.active_mic_idx,
         upcoming_meetings: up_labels,
         recording_screen,
         recording_screen_paused,

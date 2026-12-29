@@ -24,10 +24,9 @@
 #define HX_HUD_SUBCLASS_ID ((UINT_PTR)0x48584455u)
 
 static const wchar_t k_default_menu_tsv[] =
-    L"I\t1\t0\t1\t\t\tToggle Dictation\nS\nI\t5\t0\t1\tV\tos\tPaste Last Transcript\n"
-    L"I\t6\t0\t1\t\t\tCopy Last Transcript\nS\nI\t2\t0\t1\t\t\tHistory\n"
-    L"I\t7\t0\t1\t\t\tVocabulary\nI\t8\t0\t1\t\t\tAppearance\n"
-    L"I\t3\t0\t1\t,\tc\tSettings\u2026\nS\nI\t4\t0\t1\tq\tc\tQuit Blood Hex\n";
+    L"I\t5\t0\t1\tv\tos\tPaste Last\nS\n"
+    L"I\t3\t0\t1\t,\tc\tSettings\u2026\n"
+    L"I\t4\t0\t1\tq\tc\tQuit Blood Hex\n";
 
 typedef struct { uint64_t tags[HX_CMD_MAP_MAX]; size_t count; } HxCmdMap;
 typedef struct { float hx, hy, hw, hh, end_w; uint64_t interactive; } HxHudHit;

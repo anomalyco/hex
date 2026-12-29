@@ -1,13 +1,71 @@
-/// Pure-Blood unit tests for Wave 4 & Wave A3: dynamic NSStatusItem TSV spec builder,
-/// status headers, SF Symbol icons/tints, hoisted screen-recording controls, recent capture rows,
+/// Pure-Blood unit tests for the dynamic NSStatusItem TSV spec builder, status headers,
+/// SF Symbol icons/tints, hoisted screen-recording controls, recent capture rows,
 /// TSV sanitization, and tag round-trip decoding.
 namespace hex
+
+/// Builds a default healthy idle snapshot (Capture ON, no updates, no recent captures).
+priv fn status_menu_test_snap() -> StatusMenuSnapshot {
+    StatusMenuSnapshot {
+        status_line: "",
+        is_dictating: false,
+        has_last_transcript: false,
+        model_names: ["Parakeet 0.6B"],
+        active_model_idx: .Some(0),
+    }
+}
+
+/// Counts top-level menu items (`I`/`B` rows) and separators, and flags leading,
+/// trailing, or consecutive `S` rows anywhere in the TSV spec.
+priv fn status_spec_shape(spec: str) -> (u64, u64, bool) {
+    if spec.len() == 0 || spec.starts_with("S\n") || spec.ends_with("S\n") {
+        return (0, 0, true)
+    }
+    let items: u64 = 0
+    let seps: u64 = 0
+    let depth: u64 = 0
+    let prev_sep = false
+    let bad = false
+    for line in spec.lines() {
+        if line.len() == 0 { continue }
+        if line == "S" {
+            if prev_sep { bad = true }
+            prev_sep = true
+            if depth == 0 { seps = seps + 1 }
+            continue
+        }
+        prev_sep = false
+        if depth == 0 && (line.starts_with("I\t") || line.starts_with("B\t")) {
+            items = items + 1
+        }
+        if line.starts_with("B\t") {
+            depth = depth + 1
+        } else if line == "E" && depth > 0 {
+            depth = depth - 1
+        }
+    }
+    if prev_sep { bad = true }
+    (items, seps, bad)
+}
 
 test "status menu tag decoder maps static commands, captures, recents, models and microphones cleanly" {
     assert decode_menu_bar_tag(0) == .None
     assert decode_menu_bar_tag(MENU_TAG_TOGGLE_DICTATE) == .ToggleDictate
     assert decode_menu_bar_tag(MENU_TAG_PASTE_LAST) == .PasteLast
     assert decode_menu_bar_tag(MENU_TAG_COPY_LAST) == .CopyLast
+    assert decode_menu_bar_tag(MENU_TAG_PASTE_PICKER) == .OpenPastePicker
+    assert decode_menu_bar_tag(MENU_TAG_CAPTURES) == .OpenCaptures
+    assert decode_menu_bar_tag(MENU_TAG_TOGGLE_PAUSE) == .TogglePause
+    assert decode_menu_bar_tag(MENU_TAG_TRANSCRIBE_FILE) == .TranscribeFile
+    assert decode_menu_bar_tag(MENU_TAG_MEETINGS) == .OpenMeetings
+    assert decode_menu_bar_tag(MENU_TAG_MEETING_STOP) == .StopMeeting
+    assert decode_menu_bar_tag(MENU_TAG_CAP_ANNOTATE) == .CaptureAnnotate
+    assert decode_menu_bar_tag(MENU_TAG_CAP_OCR) == .CaptureOcr
+    assert decode_menu_bar_tag(MENU_TAG_CAP_RECORD) == .CaptureRecord
+    assert decode_menu_bar_tag(MENU_TAG_CAP_AREA) == .CaptureArea
+    assert decode_menu_bar_tag(MENU_TAG_CAP_WINDOW) == .CaptureWindow
+    assert decode_menu_bar_tag(MENU_TAG_CAP_SCREEN) == .CaptureScreen
+    assert decode_menu_bar_tag(MENU_TAG_PAUSE_SCREEN_REC) == .TogglePauseScreenRecording
+    assert decode_menu_bar_tag(MENU_TAG_UPDATE) == .UpdateAction
     assert decode_menu_bar_tag(MENU_TAG_SETTINGS) == .OpenSettings
     assert decode_menu_bar_tag(MENU_TAG_TOGGLE_CLEANUP) == .ToggleCleanup
     assert decode_menu_bar_tag(MENU_TAG_TOGGLE_SFX) == .ToggleSfx
@@ -30,9 +88,11 @@ test "status menu tag decoder maps static commands, captures, recents, models an
     assert decode_menu_bar_tag(999_999) == .None
 }
 
-test "status menu builder emits headers, recents/models/mic submenus, checkmarks & sanitizes tabs" {
-    assert build_status_header_line(.Hidden, "Parakeet 0.6B", "", false) == "Ready · Parakeet 0.6B"
+test "status menu header hides healthy idle and keeps abnormal states" {
+    assert build_status_header_line(.Hidden, "Parakeet 0.6B", "", false) == ""
     assert build_status_header_line(.Listening, "Parakeet 0.6B", "", false) == "Listening… · Parakeet 0.6B"
+    assert build_status_header_line(.Processing, "Parakeet 0.6B", "", false) == "Transcribing… · Parakeet 0.6B"
+    assert build_status_header_line(.Error, "Parakeet 0.6B", "", false) == "Error · Parakeet 0.6B"
     assert build_status_header_line(.Hidden, "Parakeet 0.6B", "Cohere 2.0", false) == "Warming Cohere 2.0…"
     let sec_line = build_status_header_line(.Hidden, "Parakeet 0.6B", "", true)
     assert sec_line.contains("Hotkeys paused")
@@ -44,39 +104,6 @@ test "status menu builder emits headers, recents/models/mic submenus, checkmarks
         assert sec_line.contains("Secure input") && !sec_line.contains("macOS")
     }
     assert build_status_header_line(.Hidden, "", "", false) == "No speech model installed"
-
-    let snap = StatusMenuSnapshot {
-        status_line: "Ready · Parakeet 0.6B",
-        is_dictating: false,
-        has_last_transcript: true,
-        hotkey_label: "Hold ⌘⇧",
-        cleanup_enabled: true,
-        sfx_enabled: false,
-        launch_at_login: true,
-        recents: ["First\tline\nwith newline", "Second transcript"],
-        model_names: ["Parakeet 0.6B", "Cohere 2.0"],
-        active_model_idx: .Some(0),
-        mic_names: ["Studio Display Mic"],
-        active_mic_idx: .None,
-    }
-    let spec = build_status_menu_spec(snap)
-    assert spec.contains("H\tReady · Parakeet 0.6B\n")
-    assert spec.contains("Meetings…") && !spec.contains("Stop Meeting Recording")
-    snap.recording_meeting = true
-    let active = build_status_menu_spec(snap)
-    assert active.contains("Stop Meeting Recording\tstop.circle\n")
-    assert decode_menu_bar_tag(MENU_TAG_MEETING_STOP) == .StopMeeting
-    assert decode_menu_bar_tag(MENU_TAG_MEETINGS) == .OpenMeetings
-    assert spec.contains("Start Dictation (Hold ⌘⇧)\twaveform\n")
-    assert spec.contains("B\tRecent Transcripts\tclock.arrow.circlepath\n")
-    assert spec.contains("I\t1000\t0\t1\t\t\tFirst line with newline\n")
-    assert spec.contains("B\tSpeech Model\twaveform.badge.mic\n")
-    assert spec.contains("I\t2000\t1\t1\t\t\tParakeet 0.6B\n")
-    assert spec.contains("I\t2001\t0\t1\t\t\tCohere 2.0\n")
-    assert spec.contains("I\t2999\t1\t1\t\t\tSystem Default\n")
-    assert spec.contains("I\t9\t1\t1\t\t\tSmart Cleanup\n")
-    assert spec.contains("I\t10\t0\t1\t\t\tSound Effects\n")
-    assert spec.contains("I\t11\t1\t1\t\t\tLaunch at Login\n")
 }
 
 test "discover_models omits a missing default active_path instead of adding a 0 MB entry" {
@@ -86,85 +113,221 @@ test "discover_models omits a missing default active_path instead of adding a 0 
     }
 }
 
-test "status menu includes paste picker, capture section icons, icon-free footer, and pause/resume" {
-    assert decode_menu_bar_tag(MENU_TAG_PASTE_PICKER) == .OpenPastePicker
-    assert decode_menu_bar_tag(MENU_TAG_CAPTURES) == .OpenCaptures
-    assert decode_menu_bar_tag(MENU_TAG_TOGGLE_PAUSE) == .TogglePause
-    assert decode_menu_bar_tag(MENU_TAG_TRANSCRIBE_FILE) == .TranscribeFile
-    let snap = StatusMenuSnapshot {
-        status_line: "Ready",
-        is_dictating: false,
-        has_last_transcript: false,
-        hotkey_label: "Hold ⌥",
-        cleanup_enabled: false,
-        sfx_enabled: false,
-        launch_at_login: false,
-        recents: [],
-        model_names: [],
-        active_model_idx: .None,
-        mic_names: [],
-        active_mic_idx: .None,
-    }
+test "status menu idle layout matches Rust Hex with 11 items and 2 separators" {
+    let snap = status_menu_test_snap()
+    snap.update_item_label = "Check for Updates…"
+    snap.update_item_enabled = true
     let spec = build_status_menu_spec(snap)
-    assert spec.contains("Paste Last Picker…\tlist.bullet\n")
-    assert spec.contains("Transcribe Audio File…\twaveform.circle\n")
-    assert spec.contains("Take Screenshot\tviewfinder\n")
-    assert spec.contains("Copy Text (OCR)\ttext.viewfinder\n")
-    assert spec.contains("Record Screen\tvideo\n")
-    assert spec.contains("B\tMore Capture\n")
-    assert spec.contains("Capture Area\trectangle.dashed\n")
-    assert spec.contains("Capture Area\trectangle.dashed\nI\t31\t0\t0\t\t\tCapture Previous Area\tarrow.clockwise\n")
-    assert spec.contains("I\t31\t0\t0\t\t\tCapture Previous Area\tarrow.clockwise\nI\t15\t0\t1\t\t\tCapture Window\tmacwindow\n")
-    snap.has_last_area = true
-    let with_area = build_status_menu_spec(snap)
-    assert with_area.contains("I\t31\t0\t1\t\t\tCapture Previous Area\tarrow.clockwise\n")
-    snap.has_last_area = false
-    assert spec.contains("Capture Window\tmacwindow\n")
-    assert spec.contains("Capture Full Screen\tdisplay\n")
-    assert spec.contains("I\t27\t0\t0\t\t\tRestore Last Capture\tarrow.uturn.backward.square\n")
-    assert spec.contains("Screenshot History…\tclock.arrow.circlepath\nE\nI\t28\t0\t1\t\t\tOpen Screenshots Folder\nI\t29\t0\t1\t\t\tOpen Recordings Folder\n")
-    assert !spec.contains("Open Screenshots Folder\tfolder")
-    assert !spec.contains("Open Recordings Folder\tfolder")
-    assert spec.contains("I\t3\t0\t1\t,\tc\tSettings…\n")
-    assert spec.contains("I\t4\t0\t1\tq\tc\tQuit Blood Hex\n")
+    let (items, seps, bad) = status_spec_shape(spec)
+    assert items == 11 && seps == 2 && !bad
+    assert spec.contains("I\t19\t0\t1\t\t\tAnnotate\tpencil.tip.crop.circle\nI\t5\t0\t0\t\t\tPaste Last\tdoc.on.clipboard\nB\tSpeech Model\twaveform.badge.mic\n")
+    assert spec.contains("I\t2000\t1\t1\t\t\tParakeet 0.6B\nS\nI\t3\t0\t1\t\t\tManage Models…\nE\nS\nI\t25\t0\t1\t\t\tTake Screenshot\tviewfinder\n")
+    assert spec.contains("I\t27\t0\t0\t\t\tRestore Last Capture\tarrow.uturn.backward.square\nI\t21\t0\t1\t\t\tScreenshot History…\tclock.arrow.circlepath\nI\t29\t0\t1\t\t\tOpen Recordings Folder\nE\nI\t28\t0\t1\t\t\tOpen Screenshots Folder\n")
+    assert spec.contains("S\nI\t3\t0\t1\t,\tc\tSettings…\nI\t24\t0\t1\t\t\tCheck for Updates…\nI\t4\t0\t1\tq\tc\tQuit Blood Hex\n")
+    assert !spec.contains("S\nI\t4\t")
+    assert !spec.contains("\tHistory\t")
+    assert !spec.contains("Ready ·")
+    assert !spec.contains("Start Dictation")
+    assert !spec.contains("Transcribe Audio File")
+    assert !spec.contains("Paste Last Picker")
+    assert !spec.contains("Copy Last Transcript")
+    assert !spec.contains("Recent Transcripts")
+    assert !spec.contains("Microphone")
+    assert !spec.contains("Smart Cleanup")
+    assert !spec.contains("Sound Effects")
+    assert !spec.contains("Pause Shortcuts")
+    assert !spec.contains("Appearance")
+    assert !spec.contains("Launch at Login")
+    assert !spec.contains("Vocabulary")
+    assert !spec.contains("Meetings…")
+    assert !spec.contains("Stop Dictation")
+    assert !spec.contains("Resume Shortcuts")
     assert !spec.contains("View History")
-    assert spec.contains("Pause Shortcuts\tpause.circle\n")
-    snap.shortcuts_paused = true
-    let paused = build_status_menu_spec(snap)
-    assert paused.contains("Resume Shortcuts\tplay.circle\n")
+    assert !spec.contains("H\t")
+
+    let off = status_menu_test_snap()
+    off.capture_enabled = false
+    off.update_item_label = "Check for Updates…"
+    off.update_item_enabled = true
+    let off_spec = build_status_menu_spec(off)
+    let (off_items, off_seps, off_bad) = status_spec_shape(off_spec)
+    assert off_items == 5 && off_seps == 1 && !off_bad
+    assert !off_spec.contains("Annotate")
+    assert !off_spec.contains("Take Screenshot")
+    assert !off_spec.contains("More Capture")
+    assert !off_spec.contains("Open Screenshots Folder")
+    assert off_spec.contains("I\t5\t0\t0\t\t\tPaste Last\tdoc.on.clipboard\nB\tSpeech Model\twaveform.badge.mic\n")
+    assert off_spec.contains("S\nI\t3\t0\t1\t,\tc\tSettings…\n")
 }
 
-test "status menu hoists screen recording header and red stop action and omits Record Screen" {
-    let snap = StatusMenuSnapshot {
-        status_line: "Ready",
+test "paste last menu shortcut resolves dynamically and frees opt-shift-v when rebound or cleared" {
+    let no_extra: Vec<HotkeyBinding> = []
+    let primary = HotkeyBinding.default()
+    let paste = HotkeyBinding.paste_last_default()
+    assert resolve_paste_last_menu_shortcut(.Some(paste), primary, no_extra.view_of(), .None, false) == MenuKeyEq { key: "v", mods: "os" }
+    let rebound = HotkeyBinding { cmd: .Any, key_code: .Some(7u16), mode: .Tap }
+    assert resolve_paste_last_menu_shortcut(.Some(rebound), primary, no_extra.view_of(), .None, false) == MenuKeyEq { key: "x", mods: "c" }
+    assert resolve_paste_last_menu_shortcut(.None, primary, no_extra.view_of(), .None, false) == MenuKeyEq {}
+    assert resolve_paste_last_menu_shortcut(.Some(paste), primary, no_extra.view_of(), .None, true) == MenuKeyEq {}
+    let cmd_comma = HotkeyBinding { cmd: .Any, key_code: .Some(43u16), mode: .Tap }
+    assert resolve_paste_last_menu_shortcut(.Some(cmd_comma), primary, no_extra.view_of(), .None, false) == MenuKeyEq {}
+    let cmd_q = HotkeyBinding { cmd: .Any, key_code: .Some(12u16), mode: .Tap }
+    assert resolve_paste_last_menu_shortcut(.Some(cmd_q), primary, no_extra.view_of(), .None, false) == MenuKeyEq {}
+    let keyed_primary = HotkeyBinding { cmd: .Any, shift: .Any, key_code: .Some(21u16), mode: .Tap }
+    assert resolve_paste_last_menu_shortcut(.Some(keyed_primary), keyed_primary, no_extra.view_of(), .None, false) == MenuKeyEq {}
+    let extras: Vec<HotkeyBinding> = [rebound]
+    assert resolve_paste_last_menu_shortcut(.Some(rebound), primary, extras.view_of(), .None, false) == MenuKeyEq {}
+    assert resolve_paste_last_menu_shortcut(.Some(paste), primary, no_extra.view_of(), .Some(paste), false) == MenuKeyEq {}
+    // Duplicate chord forms with opposite modifier sides clash through the menu key equivalent.
+    let left_v = HotkeyBinding { opt: .Left, shift: .Any, key_code: .Some(9u16), mode: .Tap }
+    let right_v = HotkeyBinding { opt: .Right, shift: .Any, key_code: .Some(9u16), mode: .Tap }
+    assert resolve_paste_last_menu_shortcut(.Some(right_v), primary, no_extra.view_of(), .Some(left_v), false) == MenuKeyEq {}
+
+    let cap = CaptureSettings { enabled: true, area_hotkey: .Some(paste) }
+    let blocked = resolve_capture_menu_shortcuts(cap, primary, no_extra.view_of(), .Some(paste), .None, false)
+    assert blocked.area == MenuKeyEq {}
+    let freed_rebound = resolve_capture_menu_shortcuts(cap, primary, no_extra.view_of(), .Some(rebound), .None, false)
+    assert freed_rebound.area == MenuKeyEq { key: "v", mods: "os" }
+    let freed_cleared = resolve_capture_menu_shortcuts(cap, primary, no_extra.view_of(), .None, .None, false)
+    assert freed_cleared.area == MenuKeyEq { key: "v", mods: "os" }
+
+    let snap = status_menu_test_snap()
+    snap.has_last_transcript = true
+    snap.paste_last_shortcut = MenuKeyEq { key: "v", mods: "os" }
+    let spec = build_status_menu_spec(snap)
+    assert spec.contains("I\t5\t0\t1\tv\tos\tPaste Last\tdoc.on.clipboard\n")
+    snap.has_last_transcript = false
+    snap.paste_last_shortcut = MenuKeyEq { key: "x", mods: "c" }
+    let rebound_spec = build_status_menu_spec(snap)
+    assert rebound_spec.contains("I\t5\t0\t0\tx\tc\tPaste Last\tdoc.on.clipboard\n")
+    assert !rebound_spec.contains("Paste Last Transcript")
+}
+
+test "status menu active rows, speech model empty state and conditional meetings" {
+    let snap = status_menu_test_snap()
+    let idle = build_status_menu_spec(snap)
+    assert !idle.contains("Stop Dictation") && !idle.contains("Start Dictation")
+    assert !idle.contains("Resume Shortcuts") && !idle.contains("Pause Shortcuts")
+    assert !idle.contains("Meetings…")
+    snap.is_dictating = true
+    let dict = build_status_menu_spec(snap)
+    assert dict.contains("I\t1\t0\t1\t\t\tStop Dictation\twaveform\n")
+    assert !dict.contains("Start Dictation")
+    snap.is_dictating = false
+    snap.shortcuts_paused = true
+    let paused_spec = build_status_menu_spec(snap)
+    assert paused_spec.contains("I\t22\t0\t1\t\t\tResume Shortcuts\tplay.circle\n")
+    assert !paused_spec.contains("Pause Shortcuts")
+
+    let empty = StatusMenuSnapshot {
+        status_line: "",
         is_dictating: false,
         has_last_transcript: false,
-        hotkey_label: "",
-        cleanup_enabled: false,
-        sfx_enabled: false,
-        launch_at_login: false,
-        recents: [],
         model_names: [],
         active_model_idx: .None,
-        mic_names: [],
-        active_mic_idx: .None,
-        recording_screen: true,
-        recording_screen_elapsed: "01:23",
     }
+    let empty_spec = build_status_menu_spec(empty)
+    assert empty_spec.contains("B\tSpeech Model\twaveform.badge.mic\nH\tNo downloaded models\nS\nI\t3\t0\t1\t\t\tManage Models…\nE\n")
+    let two = StatusMenuSnapshot {
+        status_line: "",
+        is_dictating: false,
+        has_last_transcript: false,
+        model_names: ["Parakeet 0.6B", "Cohere 2.0"],
+        active_model_idx: .Some(1),
+    }
+    let two_spec = build_status_menu_spec(two)
+    assert two_spec.contains("I\t2000\t0\t1\t\t\tParakeet 0.6B\nI\t2001\t1\t1\t\t\tCohere 2.0\n")
+    assert !two_spec.contains("No downloaded models")
+
+    let meet = status_menu_test_snap()
+    meet.meetings_enabled = true
+    let meet_spec = build_status_menu_spec(meet)
+    let (mi, ms, mb) = status_spec_shape(meet_spec)
+    assert mi == 11 && ms == 3 && !mb
+    assert meet_spec.contains("I\t12\t0\t1\t\t\tMeetings…\tmic\nS\n")
+    meet.meetings_enabled = false
+    meet.call_offer = true
+    let offer_spec = build_status_menu_spec(meet)
+    assert offer_spec.contains("I\t12\t0\t1\t\t\tCall Detected · Meetings…\tmic\nS\n")
+
+    let rec = status_menu_test_snap()
+    rec.recording_meeting = true
+    rec.status_line = "Recording meeting · 00:42"
+    let rec_spec = build_status_menu_spec(rec)
+    let (ri, rs, rb) = status_spec_shape(rec_spec)
+    assert ri == 11 && rs == 3 && !rb
+    assert rec_spec.contains("H\tRecording meeting · 00:42\nI\t13\t0\t1\t\t\tStop Meeting Recording\tstop.circle\nS\n")
+    assert !rec_spec.contains("Meetings…")
+    assert rec_spec.split("H\tRecording meeting · 00:42").len() == 2
+    assert !rec_spec.contains("H\tRecording meeting · 00:42\nH\t")
+
+    let up = status_menu_test_snap()
+    let up_list: Vec<str> = ["Standup", "Design", "Sync", "Omitted"]
+    up.upcoming_meetings = up_list
+    let up_spec = build_status_menu_spec(up)
+    assert up_spec.starts_with("H\tUpcoming\nI\t4000\t0\t1\t\t\tStandup\nI\t4001\t0\t1\t\t\tDesign\nI\t4002\t0\t1\t\t\tSync\nS\n")
+    assert !up_spec.contains("Omitted")
+    let (ui, us, ub) = status_spec_shape(up_spec)
+    assert ui == 13 && us == 3 && !ub
+
+    let abnormal = status_menu_test_snap()
+    abnormal.status_line = build_status_header_line(.Listening, "Parakeet 0.6B", "", false)
+    let abnormal_spec = build_status_menu_spec(abnormal)
+    assert abnormal_spec.starts_with("H\tListening… · Parakeet 0.6B\nI\t19\t")
+    assert !abnormal_spec.contains("Ready ·")
+}
+
+test "status menu hoists screen recording header with record shortcut and hides Record Screen" {
+    let snap = status_menu_test_snap()
+    snap.recording_screen = true
+    snap.recording_screen_elapsed = "01:23"
+    snap.capture_shortcuts = CaptureMenuShortcuts { record: MenuKeyEq { key: "7", mods: "sc" } }
     let spec = build_status_menu_spec(snap)
-    assert spec.starts_with("H\tRecording screen · 01:23\nI\t26\t0\t1\t\t\tStop Screen Recording\tstop.circle.fill\tred\nS\n")
+    assert spec.starts_with("H\tRecording screen · 01:23\nI\t26\t0\t1\t7\tsc\tStop Screen Recording\tstop.circle.fill\tred\nS\n")
     assert !spec.contains("Record Screen\tvideo\n")
-    assert decode_menu_bar_tag(MENU_TAG_STOP_SCREEN_REC) == .StopScreenRecording
-    assert decode_menu_bar_tag(MENU_TAG_PAUSE_SCREEN_REC) == .TogglePauseScreenRecording
+    let (items, seps, bad) = status_spec_shape(spec)
+    assert items == 10 && seps == 3 && !bad
 
     // Pause/Resume appears for active screen recordings (omitted for non-pausable Annotate above).
     snap.recording_screen_can_pause = true
     let pausable = build_status_menu_spec(snap)
-    assert pausable.starts_with("H\tRecording screen · 01:23\nI\t30\t0\t1\t\t\tPause Recording\tpause.circle\nI\t26\t0\t1\t\t\tStop Screen Recording\tstop.circle.fill\tred\nS\n")
+    assert pausable.starts_with("H\tRecording screen · 01:23\nI\t30\t0\t1\t\t\tPause Recording\tpause.circle\nI\t26\t0\t1\t7\tsc\tStop Screen Recording\tstop.circle.fill\tred\nS\n")
 
     snap.recording_screen_paused = true
     let paused_spec = build_status_menu_spec(snap)
-    assert paused_spec.starts_with("H\tRecording paused · 01:23\nI\t30\t0\t1\t\t\tResume Recording\tplay.circle\nI\t26\t0\t1\t\t\tStop Screen Recording\tstop.circle.fill\tred\nS\n")
+    assert paused_spec.starts_with("H\tRecording paused · 01:23\nI\t30\t0\t1\t\t\tResume Recording\tplay.circle\nI\t26\t0\t1\t7\tsc\tStop Screen Recording\tstop.circle.fill\tred\nS\n")
+
+    snap.recording_screen_paused = false
+    snap.recording_screen_can_pause = false
+    snap.recording_screen_elapsed = ""
+    let zero = build_status_menu_spec(snap)
+    assert zero.starts_with("H\tRecording screen · 00:00\n")
+    assert decode_menu_bar_tag(MENU_TAG_STOP_SCREEN_REC) == .StopScreenRecording
+    assert decode_menu_bar_tag(MENU_TAG_PAUSE_SCREEN_REC) == .TogglePauseScreenRecording
+}
+
+test "status menu capture layout keeps folder rows in More Capture and avoids duplicate history tag" {
+    let snap = status_menu_test_snap()
+    let spec = build_status_menu_spec(snap)
+    assert spec.contains("B\tMore Capture\nI\t14\t0\t1\t\t\tCapture Area\trectangle.dashed\nI\t31\t0\t0\t\t\tCapture Previous Area\tarrow.clockwise\nI\t15\t0\t1\t\t\tCapture Window\tmacwindow\nI\t16\t0\t1\t\t\tCapture Full Screen\tdisplay\nS\nI\t27\t0\t0\t\t\tRestore Last Capture\tarrow.uturn.backward.square\nI\t21\t0\t1\t\t\tScreenshot History…\tclock.arrow.circlepath\nI\t29\t0\t1\t\t\tOpen Recordings Folder\nE\nI\t28\t0\t1\t\t\tOpen Screenshots Folder\n")
+    assert !spec.contains("Open Screenshots Folder\tfolder")
+    assert !spec.contains("Open Recordings Folder\tfolder")
+    assert !spec.contains("View History")
+    assert spec.split("I\t21\t").len() == 2
+
+    snap.same_capture_folder = true
+    let dedup = build_status_menu_spec(snap)
+    assert !dedup.contains("Open Recordings Folder")
+    assert dedup.contains("Screenshot History…\tclock.arrow.circlepath\nE\nI\t28\t0\t1\t\t\tOpen Screenshots Folder\n")
+
+    snap.same_capture_folder = false
+    snap.has_last_area = true
+    snap.can_restore_capture = true
+    snap.capture_shortcuts = CaptureMenuShortcuts { history: MenuKeyEq { key: "6", mods: "^oc" } }
+    let with_area = build_status_menu_spec(snap)
+    assert with_area.contains("I\t31\t0\t1\t\t\tCapture Previous Area\tarrow.clockwise\n")
+    assert with_area.contains("I\t27\t0\t1\t\t\tRestore Last Capture\tarrow.uturn.backward.square\n")
+    assert with_area.contains("I\t21\t0\t1\t6\t^oc\tScreenshot History…\tclock.arrow.circlepath\n")
 }
 
 test "status menu recent captures strip prefixes, sanitize tabs and newlines, and cap at 3 rows" {
@@ -178,56 +341,47 @@ test "status menu recent captures strip prefixes, sanitize tabs and newlines, an
     let rows: Vec<RecentCaptureMenuEntry> = [
         RecentCaptureMenuEntry {
             is_recording: false,
-            path: "/Users/test/Hex\tShot\n1.png",
+            path: "/tmp/test/Hex\tShot\n1.png",
             title: "Hex Screenshot Alpha\tOne\nLine",
             meta: "12 KB\t·\nPNG",
         },
         RecentCaptureMenuEntry {
             is_recording: true,
-            path: "/Users/test/clip.mp4",
+            path: "/tmp/test/clip.mp4",
             title: "Hex Recording Clip Two",
             meta: "2.0 MB · MP4",
         },
         RecentCaptureMenuEntry {
             is_recording: false,
-            path: "/Users/test/three.png",
+            path: "/tmp/test/three.png",
             title: "Blood Hex Three",
             meta: "4 KB · PNG",
         },
         RecentCaptureMenuEntry {
             is_recording: false,
-            path: "/Users/test/four.png",
+            path: "/tmp/test/four.png",
             title: "Should Be Omitted",
             meta: "4 KB · PNG",
         },
     ]
-    let snap = StatusMenuSnapshot {
-        status_line: "Ready",
-        is_dictating: false,
-        has_last_transcript: false,
-        hotkey_label: "",
-        cleanup_enabled: false,
-        sfx_enabled: false,
-        launch_at_login: false,
-        recents: [],
-        model_names: [],
-        active_model_idx: .None,
-        mic_names: [],
-        active_mic_idx: .None,
-        can_restore_capture: true,
-        recent_captures: move rows,
-    }
+    let snap = status_menu_test_snap()
+    snap.can_restore_capture = true
+    snap.capture_shortcuts = CaptureMenuShortcuts { history: MenuKeyEq { key: "6", mods: "^oc" } }
+    snap.recent_captures = move rows
     let spec = build_status_menu_spec(snap)
+    let (_, seps, bad) = status_spec_shape(spec)
+    assert seps == 3 && !bad
     assert spec.contains("I\t27\t0\t1\t\t\tRestore Last Capture\tarrow.uturn.backward.square\n")
-    assert spec.contains("R\t5000\t5100\t5200\t0\t/Users/test/HexShot1.png\tAlpha One Line\t12 KB · PNG\n")
-    assert spec.contains("R\t5001\t0\t5201\t1\t/Users/test/clip.mp4\tClip Two\t2.0 MB · MP4\n")
-    assert spec.contains("R\t5002\t5102\t5202\t0\t/Users/test/three.png\tThree\t4 KB · PNG\n")
+    assert spec.contains("I\t29\t0\t1\t\t\tOpen Recordings Folder\nE\nS\nR\t5000\t5100\t5200\t0\t/tmp/test/HexShot1.png\tAlpha One Line\t12 KB · PNG\n")
+    assert spec.contains("R\t5001\t0\t5201\t1\t/tmp/test/clip.mp4\tClip Two\t2.0 MB · MP4\n")
+    assert spec.contains("R\t5002\t5102\t5202\t0\t/tmp/test/three.png\tThree\t4 KB · PNG\n")
     assert !spec.contains("Should Be Omitted")
-    assert spec.contains("I\t21\t0\t1\t\t\tView History\nI\t28\t0\t1\t\t\tOpen Screenshots Folder\nI\t29\t0\t1\t\t\tOpen Recordings Folder\nS\n")
-    assert spec.contains("Screenshot History…\tclock.arrow.circlepath\nE\nS\nR\t5000\t")
+    assert !spec.contains("Screenshot History…")
+    assert spec.contains("I\t21\t0\t1\t6\t^oc\tView History\nI\t28\t0\t1\t\t\tOpen Screenshots Folder\nS\n")
+    assert spec.split("I\t21\t").len() == 2
     snap.same_capture_folder = true
     let dedup = build_status_menu_spec(snap)
-    assert dedup.contains("I\t21\t0\t1\t\t\tView History\nI\t28\t0\t1\t\t\tOpen Screenshots Folder\nS\n")
+    assert dedup.contains("I\t21\t0\t1\t6\t^oc\tView History\nI\t28\t0\t1\t\t\tOpen Screenshots Folder\nS\n")
     assert !dedup.contains("Open Recordings Folder")
 }
 
@@ -261,18 +415,11 @@ test "status menu recent capture tag slots round-trip across 0..15 and survive l
     assert (st.recent_captures[0].tag_slot ?? 99) == 2
 
     let snap = StatusMenuSnapshot {
-        status_line: "Ready",
+        status_line: "",
         is_dictating: false,
         has_last_transcript: false,
-        hotkey_label: "",
-        cleanup_enabled: false,
-        sfx_enabled: false,
-        launch_at_login: false,
-        recents: [],
         model_names: [],
         active_model_idx: .None,
-        mic_names: [],
-        active_mic_idx: .None,
         recent_captures: [
             RecentCaptureMenuEntry { is_recording: false, path: "/tmp/slot15.png", title: "Slot 15", meta: "1 KB · PNG", tag_slot: .Some(15) },
         ],
@@ -392,23 +539,10 @@ test "status menu advertises only active non-clashing capture shortcuts" {
     assert sc.record == MenuKeyEq { key: "7", mods: "sc" }
     assert sc.annotate == MenuKeyEq { key: "a", mods: "os" }
 
-    let snap = StatusMenuSnapshot {
-        status_line: "Ready",
-        is_dictating: false,
-        has_last_transcript: false,
-        hotkey_label: "",
-        cleanup_enabled: false,
-        sfx_enabled: false,
-        launch_at_login: false,
-        recents: [],
-        model_names: [],
-        active_model_idx: .None,
-        mic_names: [],
-        active_mic_idx: .None,
-        capture_shortcuts: sc,
-    }
+    let snap = status_menu_test_snap()
+    snap.capture_shortcuts = sc
     let spec = build_status_menu_spec(snap)
-    assert spec.contains("I\t19\t0\t1\ta\tos\tAnnotate Screen…\tpencil.tip.crop.circle\n")
+    assert spec.contains("I\t19\t0\t1\ta\tos\tAnnotate\tpencil.tip.crop.circle\n")
     assert spec.contains("I\t25\t0\t1\t1\t^oc\tTake Screenshot\tviewfinder\n")
     assert spec.contains("I\t21\t0\t1\t6\t^oc\tScreenshot History…\tclock.arrow.circlepath\n")
     assert spec.contains("I\t17\t0\t1\to\t^s\tCopy Text (OCR)\ttext.viewfinder\n")
@@ -426,7 +560,7 @@ test "status menu advertises only active non-clashing capture shortcuts" {
     let off_cap = CaptureSettings { enabled: false, area_hotkey: cap.area_hotkey }
     assert resolve_capture_menu_shortcuts(off_cap, primary, empty_extras.view_of(), .Some(paste), .None, false) == CaptureMenuShortcuts {}
 
-    // Clashes against primary, extra, paste-last, cancel, static menu items (Cmd+, / Cmd+Q / Opt+Shift+V),
+    // Clashes against primary, extra, paste-last, cancel, static menu items (Cmd+, / Cmd+Q),
     // and earlier capture slots (including left/right modifier-side duplicates) are skipped.
     let keyed_primary = HotkeyBinding { cmd: .Any, shift: .Any, key_code: .Some(21u16), mode: .Tap }
     let extras: Vec<HotkeyBinding> = [HotkeyBinding { cmd: .Any, shift: .Any, key_code: .Some(23u16), mode: .Tap }]
@@ -440,7 +574,7 @@ test "status menu advertises only active non-clashing capture shortcuts" {
         record_hotkey: .Some(HotkeyBinding { cmd: .Any, key_code: .Some(12u16), mode: .Tap }),
         annotate_hotkey: .Some(HotkeyBinding.paste_last_default()),
     }
-    let filtered = resolve_capture_menu_shortcuts(clash_cap, keyed_primary, extras.view_of(), .None, .Some(cancel), false)
+    let filtered = resolve_capture_menu_shortcuts(clash_cap, keyed_primary, extras.view_of(), .Some(paste), .Some(cancel), false)
     assert filtered == CaptureMenuShortcuts {}
 
     let dup_cap = CaptureSettings {
