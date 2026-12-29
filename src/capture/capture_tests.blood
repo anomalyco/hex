@@ -438,3 +438,28 @@ test "capture trigger reports honest errors when picker fails, auth lacks, or ov
         }
     }
 }
+
+test "pin edit action queues screenshot editor and ignores empty or unknown actions" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-pin-act-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        app.capture.use_blood_shot_editor = true
+        app.capture.shot_editor_allow_window = true
+
+        assert !cap_handle_pin_action(mut app, 0, "/tmp/shot.png")
+        assert !cap_handle_pin_action(mut app, 99, "/tmp/shot.png")
+        assert !cap_handle_pin_action(mut app, PIN_ACTION_EDIT, "")
+        assert app.capture.pending_editor_path == ""
+
+        let shot_path = "${tmp.path()}/pinned.png"
+        assert cap_handle_pin_action(mut app, PIN_ACTION_EDIT, shot_path)
+        assert app.capture.pending_editor_path == shot_path
+
+        // Polling with no queued host actions is a safe no-op.
+        let (act, polled) = host_pin_poll()
+        assert act == 0 && polled == ""
+    }
+}

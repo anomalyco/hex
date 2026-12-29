@@ -55,6 +55,30 @@ priv fn queue_or_open_capture(mut app: LiveRuntime, path: str)
     open_capture_or_editor(path)
 }
 
+priv const PIN_ACTION_EDIT: u64 = 1
+
+/// Applies a single polled pinned-screenshot action (returns true when handled).
+priv fn cap_handle_pin_action(mut app: LiveRuntime, act: u64, path: str) -> bool
+    needs { hex_host.StatusHost, hex_host.PasteHost }
+{
+    if act == PIN_ACTION_EDIT && path.len() > 0 {
+        queue_or_open_capture(mut app, path)
+        return true
+    }
+    false
+}
+
+/// Drains queued actions emitted by floating pinned-screenshot panels.
+priv fn cap_poll_pin_actions(mut app: LiveRuntime)
+    needs { hex_host.StatusHost, hex_host.PasteHost }
+{
+    loop {
+        let (act, path) = host_pin_poll()
+        if act == 0 { break }
+        let _ = cap_handle_pin_action(mut app, act, path)
+    }
+}
+
 priv fn companion_ui_theme(st: HistoryUiState) -> ui.tokens.Theme {
     if companion_is_light(st) { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
 }
@@ -272,6 +296,7 @@ priv fn upa_store_slot_binding(mut app: LiveRuntime, slot: ShortcutSlot, b: Opti
         "Cleared ${slot.label()} shortcut"
     }
     sync_captures_panel_mem(mut app)
+    app.menu.captures_dirty = true
     app.history.dirty = true
     saved
 }
