@@ -3,7 +3,7 @@
 #   1. Links pinned Blood 0.0.26 compiler into .toolchain/blood-0.0.26 (or writes .path on Windows
 #      so blood.exe stays beside its bundled ../share/blood/std-store/sysroot.k2)
 #   2. Removes any legacy ./std directory (0.0.26 ships bundled std-store beside the compiler binary)
-#   3. Syncs upstream pkg/{abi,objc,ui,bsqlite,verify,color,gpu,motion,image} (5e39bf1df3, v0.0.26; ui/* sub-packages live under pkg/ui)
+#   3. Syncs upstream pkg/{abi,objc,ui,bsqlite,verify,color,gpu,motion,image} (934e3a197f, post-v0.0.26; ui/* sub-packages live under pkg/ui)
 #   4. Checks libs/hex_host/vendor/transcribe is present and stamped (owned by install-toolchain.sh / build-transcribe.sh)
 #   5. On macOS, verifies a persistent code-signing identity for TCC-safe .app rebuilds
 set -euo pipefail
@@ -11,7 +11,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 source "$ROOT/scripts/lib.sh"
-BLOOD_PKG_REF="${BLOOD_PKG_REF:-5e39bf1df3}"
+BLOOD_PKG_REF="${BLOOD_PKG_REF:-934e3a197f}"
 LIVE_TC_DIR="$ROOT/.toolchain/live-${BLOOD_PKG_REF:0:9}"
 
 BLOOD_SRC="${BLOOD_REPO:-$ROOT/../blood}"

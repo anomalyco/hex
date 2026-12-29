@@ -678,7 +678,11 @@ float4 glyph_fs(GlyphVOut inp) : SV_Target0 {
     float4 lin = inp.color;
     float alpha = max(lin.a, 1e-6f);
     float luminance = saturate(dot(lin.rgb / alpha, float3(0.2126f, 0.7152f, 0.0722f)));
-    float boosted = txb_text_coverage(cov, luminance, pol) * coverage_scale;
+    uint gamma_milli = draw_pad & 0xFFFu;
+    float gamma = (gamma_milli == 0u) ? 1.8f : ((float)gamma_milli * 0.001f);
+    float ec = (gamma_milli == 0u) ? 1.0f : ((float)((draw_pad >> 12u) & 0xFFu) * (1.0f / 64.0f));
+    bool srgb_alpha = (draw_pad & 0x20000000u) != 0u;
+    float boosted = txb_text_coverage(cov, luminance, pol, gamma, ec, srgb_alpha) * coverage_scale;
     if (boosted <= 0.002f) { discard; }
     return lin * boosted;
 }
