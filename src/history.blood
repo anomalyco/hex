@@ -583,15 +583,77 @@ priv fn history_analytics(mut db: bsqlite.Database, typing_wpm: u32) -> HistoryA
     history_analytics_from_totals(t.0, t.1, t.2, t.3, typing_wpm)
 }
 
+/// Maximum rows deleted per batch transaction so `bsqlite` keeps each delete's rowid spool,
+/// secondary-index sort, and dirty-page set in memory without spilling to an unlinked
+/// scratch file (well below its 64 KiB `BK_SPOOL_MEM` / 4,096-rowid threshold and
+/// 2,048-item sort-run cap).
+priv const HISTORY_DELETE_BATCH: i64 = 500
+
+/// Deletes matching transcripts in committed batches of at most `HISTORY_DELETE_BATCH` rows.
+/// Each row is removed by primary key so `bsqlite` spools one rowid per statement and fires
+/// the FTS5 and `transcript_stats` delete triggers consistently. When `recordings_dir` is
+/// non-empty, each batch's archived WAVs are unlinked only after that batch commits so a
+/// later failure leaves remaining rows and their audio intact.
+priv fn history_delete_batched(
+    mut db: bsqlite.Database,
+    cutoff_ms: Option<i64>,
+    recordings_dir: str,
+) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let total: i64 = 0
+    loop {
+        let own_tx = !db.is_in_transaction()
+        if own_tx { let _ = db.exec("BEGIN IMMEDIATE")? }
+        let paths: Vec<str> = []
+        let step: Result<(i64, u64), bsqlite.Error> = try {
+            let rows = match cutoff_ms {
+                .Some(cutoff) => db.query_params(
+                    "SELECT id, audio_path FROM transcripts WHERE created_ms > 0 AND created_ms < ?1 LIMIT ?2",
+                    [.Int(cutoff), .Int(HISTORY_DELETE_BATCH)],
+                )?
+                .None => db.query_params(
+                    "SELECT id, audio_path FROM transcripts LIMIT ?1",
+                    [.Int(HISTORY_DELETE_BATCH)],
+                )?
+            }
+            let fetched = rows.len()
+            let deleted: i64 = 0
+            for i in 0..fetched {
+                let id = row_i64(rows, i, 0)?
+                let n = db.exec_params("DELETE FROM transcripts WHERE id = ?1", [.Int(id)])?
+                if n > 0 {
+                    deleted += n
+                    if recordings_dir.len() > 0 {
+                        let p = row_str(rows, i, 1)?
+                        if p.len() > 0 { paths.push(move p) }
+                    }
+                }
+            }
+            if own_tx { let _ = db.exec("COMMIT")? }
+            (deleted, fetched)
+        }
+        match step {
+            .Ok((deleted, fetched)) => {
+                total += deleted
+                if paths.len() > 0 { unlink_recording_paths(recordings_dir, paths.view_of()) }
+                if deleted == 0 || fetched.to_i64() < HISTORY_DELETE_BATCH { return total }
+            }
+            .Err(e) => {
+                if own_tx { let _ = history_try_exec(mut db, "ROLLBACK") }
+                fail e
+            }
+        }
+    }
+}
+
 /// Removes all stored transcripts and returns the number of deleted rows.
 priv fn history_clear_all(mut db: bsqlite.Database) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
-    db.exec_params("DELETE FROM transcripts", [])?
+    history_delete_batched(mut db, .None, "")?
 }
 
 /// Prunes transcripts strictly older than `cutoff_ms` (no-op when `cutoff_ms <= 0`).
 priv fn history_prune_before(mut db: bsqlite.Database, cutoff_ms: i64) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
     if cutoff_ms <= 0 { return 0 }
-    db.exec_params("DELETE FROM transcripts WHERE created_ms > 0 AND created_ms < ?1", [.Int(cutoff_ms)])?
+    history_delete_batched(mut db, .Some(cutoff_ms), "")?
 }
 
 /// Deletes transcript `id` and unlinks its archived `rec-*.wav` file (if any).
@@ -605,18 +667,12 @@ priv fn history_remove_audio(mut db: bsqlite.Database, id: i64, recordings_dir: 
 /// Prunes transcripts older than `cutoff_ms` and unlinks each archived WAV it removed.
 priv fn history_prune_before_audio(mut db: bsqlite.Database, cutoff_ms: i64, recordings_dir: str) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
     if cutoff_ms <= 0 { return 0 }
-    let paths = select_audio_paths(mut db, "SELECT audio_path FROM transcripts WHERE created_ms > 0 AND created_ms < ?1", cutoff_ms, true)?
-    let n = history_prune_before(mut db, cutoff_ms)?
-    if n > 0 { unlink_recording_paths(recordings_dir, paths.view_of()) }
-    n
+    history_delete_batched(mut db, .Some(cutoff_ms), recordings_dir)?
 }
 
 /// Deletes every transcript and unlinks all archived WAVs.
 priv fn history_clear_all_audio(mut db: bsqlite.Database, recordings_dir: str) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
-    let paths = select_audio_paths(mut db, "SELECT audio_path FROM transcripts", 0, false)?
-    let n = history_clear_all(mut db)?
-    if n > 0 { unlink_recording_paths(recordings_dir, paths.view_of()) }
-    n
+    history_delete_batched(mut db, .None, recordings_dir)?
 }
 
 /// Clears stale audio metadata for rows whose WAV files the 512 MiB cap just evicted, so the

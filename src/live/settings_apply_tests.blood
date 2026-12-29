@@ -283,13 +283,36 @@ test "SetRetention still marks history dirty on refresh error and checked saves 
         let evs: Vec<Event> = []
         let reload = false
 
-        // Dropping `transcripts` makes `refresh_history_state` fail; `SetRetention` must still mark dirty.
+        assert prune_history(mut db, .Hours24, "") is .None
+
+        // Dropping `transcripts` makes prune and refresh fail; `SetRetention` surfaces the error and marks dirty.
         let _ = db.exec("DROP TABLE transcripts")?
+        assert prune_history(mut db, .Hours24, "") is .Some
         app.history.dirty = false
+        app.history.status_note = ""
         apply_history_action(mut app, .SetRetention { retention: .Hours24 }, 1, mut db, mut evs)
         assert app.settings.retention == .Hours24
+        assert app.history.status_note.starts_with("Could not clean up old history: ")
         assert app.history.dirty
         assert history_get_setting(mut db, "history_retention")? == .Some("24h")
+
+        // Startup retention load captures the prune error and surfaces it once the History tab opens.
+        let (loaded_ret, startup_err) = load_retention_checked(mut db, "")
+        assert loaded_ret == .Hours24 && startup_err is .Some
+        app.settings.startup_prune_error = startup_err
+        app.history_open = false
+        app.history.status_note = ""
+        app.history.dirty = false
+        surface_startup_prune_error(mut app)
+        assert app.history.status_note.starts_with("Could not clean up old history: ")
+        assert app.history.dirty && app.settings.startup_prune_error is .Some
+        app.history_open = true
+        app.history.tab = .History
+        app.history.status_note = ""
+        app.history.dirty = false
+        surface_startup_prune_error(mut app)
+        assert app.history.status_note.starts_with("Could not clean up old history: ")
+        assert app.history.dirty && app.settings.startup_prune_error is .None
 
         // Dropping `settings` makes checked saves fail without mutating runtime state.
         let _ = db.exec("DROP TABLE settings")?

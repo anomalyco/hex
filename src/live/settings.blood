@@ -39,6 +39,7 @@ priv struct LiveSettings {
     db_path: str = ""
     app_name: str = "Blood Hex"
     retention: HistoryRetention = HistoryRetention.Forever
+    startup_prune_error: Option<str> = .None
     cleanup_available: bool = false
     download: ModelDownloadSnap = ModelDownloadSnap {}
     updater: UpdaterSnap = UpdaterSnap {}
@@ -206,10 +207,16 @@ priv fn load_auto_submit_apps(mut db: bsqlite.Database) -> (u32, Vec<str>) needs
     }
 }
 
+/// Applies the saved retention window at startup, returning any prune failure message.
+priv fn load_retention_checked(mut db: bsqlite.Database, recordings_dir: str) -> (HistoryRetention, Option<str>) needs { hex_host.AsrHost, std.sys.Fs, std.sys.Stdio } {
+    let r = HistoryRetention.from_slug(load_text_setting(mut db, "history_retention") ?? "forever")
+    let err = prune_history(mut db, r, recordings_dir)
+    (r, err)
+}
+
 /// Applies the saved retention window at startup.
 priv fn load_retention(mut db: bsqlite.Database, recordings_dir: str) -> HistoryRetention needs { hex_host.AsrHost, std.sys.Fs, std.sys.Stdio } {
-    let r = HistoryRetention.from_slug(load_text_setting(mut db, "history_retention") ?? "forever")
-    prune_history(mut db, r, recordings_dir)
+    let (r, _) = load_retention_checked(mut db, recordings_dir)
     r
 }
 
@@ -296,6 +303,7 @@ priv fn load_live_startup_settings(
     let recordings_dir = recordings_dir_for_db(db_path)
     let (as_mask, as_extra) = load_auto_submit_apps(mut db)
     let (cancel_binding, cancel_uses_escape) = parse_cancel_hotkey_setting(load_text_setting(mut db, "cancel_hotkey"))
+    let (retention, startup_prune_error) = load_retention_checked(mut db, recordings_dir)
     let ls = LiveSettings {
         binding,
         matcher: HotkeyMatcher.new(binding),
@@ -313,7 +321,8 @@ priv fn load_live_startup_settings(
         temp_dir,
         blood_hex_home,
         db_path: db_path.clone(),
-        retention: load_retention(mut db, recordings_dir),
+        retention,
+        startup_prune_error,
         cleanup_available,
         cleanup_enabled: load_bool_setting(mut db, "cleanup_enabled", true),
         auto_submit_mask: as_mask,
