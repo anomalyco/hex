@@ -165,6 +165,123 @@ test "live room tone after startup zeros cannot extend the release tail and ambi
     assert m2.quiet_samples == 0 && m2.tail_due_ns == 660 * NS_PER_MS
 }
 
+priv fn pcm_frame_feeds(mut ap: AudioPipeline, mut m: DictationMachine, at_ms: u64, amp: f32) -> u64 {
+    let pcm: Vec<f32> = []
+    for _ in 0..160 {
+        pcm.push(amp)
+        pcm.push(-amp)
+    }
+    let events: Vec<Event> = []
+    let _ = live_levels(mut ap.voice, pcm.view_of(), true, at_ms * NS_PER_MS, mut events)
+    let feeds: u64 = 0
+    for ev in events {
+        for cmd in m.step(ev) {
+            if cmd is Command.FeedStream {
+                feeds += 1
+            }
+        }
+    }
+    feeds
+}
+
+test "LiveVoiceGate counts pure digital silence as quiet without shifting noise estimates" {
+    let idle = LiveVoiceGate { room_rms: 0.008, idle_rms: 0.025, speech_rms: 0.060 }
+    let empty_zero = idle.classify(0.0, 0, false)
+    assert !empty_zero.quiet && !empty_zero.speech
+    assert idle.speech_rms == 0.0
+    let empty_loud = idle.classify(0.05, 0, false)
+    assert !empty_loud.quiet && !empty_loud.speech
+    for bad in [std.f32.NAN, std.f32.INFINITY, std.f32.NEG_INFINITY, -0.001f32] {
+        let fl = idle.classify(bad, 320, false)
+        assert !fl.quiet && !fl.speech
+    }
+    for _ in 0..50 {
+        let z = idle.classify(0.0, 320, false)
+        let tiny = idle.classify(0.0000005f32, 320, false)
+        assert z.quiet && !z.speech
+        assert tiny.quiet && !tiny.speech
+    }
+    assert idle.room_rms == 0.008f32 && idle.idle_rms == 0.025f32 && idle.speech_rms == 0.0f32
+
+    let rec = LiveVoiceGate { room_rms: 0.008, idle_rms: 0.025, speech_rms: 0.060 }
+    let rec_empty = rec.classify(0.0, 0, true)
+    assert !rec_empty.quiet && !rec_empty.speech
+    for bad in [std.f32.NAN, std.f32.INFINITY, std.f32.NEG_INFINITY, -0.001f32] {
+        let fl = rec.classify(bad, 320, true)
+        assert !fl.quiet && !fl.speech
+    }
+    for _ in 0..50 {
+        let z = rec.classify(0.0, 320, true)
+        let tiny = rec.classify(0.0000005f32, 320, true)
+        assert z.quiet && !z.speech
+        assert tiny.quiet && !tiny.speech
+    }
+    assert rec.room_rms == 0.008f32 && rec.idle_rms == 0.025f32 && rec.speech_rms == 0.060f32
+}
+
+test "sustained digital silence shortens ReleaseTail and pauses Live Words while a 20 ms dropout does not" {
+    // 240 ms speech followed by 500 ms of exact zeros: flushes once at 160 ms, pauses Live Words,
+    // keeps room_rms intact, and trims ReleaseTail to the 50 ms stale floor.
+    let ap = AudioPipeline.new()
+    let m = DictationMachine.new(DictationConfig.default())
+    m.set_stream_mode(.DraftOnly)
+    let _ = m.step(.StartRequested { is_tap_mode: false, app_bundle: "", t_ns: 0 })
+    let speech_feeds: u64 = 0
+    for i in 1..13 {
+        speech_feeds += pcm_frame_feeds(mut ap, mut m, i * 20, 0.08)
+    }
+    assert speech_feeds == 3
+    let room_before = ap.voice.room_rms
+    let flush_feeds: u64 = 0
+    for i in 13..21 {
+        flush_feeds += pcm_frame_feeds(mut ap, mut m, i * 20, 0.0)
+    }
+    assert flush_feeds == 2 && m.draft_quiet_flushed
+    let paused_feeds: u64 = 0
+    for i in 21..38 {
+        paused_feeds += pcm_frame_feeds(mut ap, mut m, i * 20, 0.0)
+    }
+    assert paused_feeds == 0
+    assert ap.voice.room_rms == room_before
+    assert m.quiet_samples == 500 * 16
+    let _ = m.step(.StopRequested { t_ns: 740 * NS_PER_MS })
+    assert m.phase is .ReleaseTail && m.tail_due_ns == 790 * NS_PER_MS
+    // Exact zeros during ReleaseTail must not restore the 160 ms base tail.
+    let _ = pcm_frame_feeds(mut ap, mut m, 760, 0.0)
+    assert m.tail_due_ns == 790 * NS_PER_MS
+    let _ = m.step(.Tick { t_ns: 790 * NS_PER_MS })
+    assert m.phase is .Finalizing
+
+    // A 20 ms exact-zero dropout mid-speech followed by speech neither pauses Live Words nor trims the tail.
+    let ap2 = AudioPipeline.new()
+    let m2 = DictationMachine.new(DictationConfig.default())
+    m2.set_stream_mode(.DraftOnly)
+    let _ = m2.step(.StartRequested { is_tap_mode: false, app_bundle: "", t_ns: 0 })
+    for i in 1..9 {
+        let _ = pcm_frame_feeds(mut ap2, mut m2, i * 20, 0.08)
+    }
+    let _ = pcm_frame_feeds(mut ap2, mut m2, 180, 0.0)
+    assert m2.quiet_samples == 320 && !m2.draft_quiet_flushed
+    let resume_feeds: u64 = 0
+    for i in 10..17 {
+        resume_feeds += pcm_frame_feeds(mut ap2, mut m2, i * 20, 0.08)
+    }
+    assert resume_feeds == 2 && m2.quiet_samples == 0 && !m2.draft_quiet_flushed
+    let _ = m2.step(.StopRequested { t_ns: 320 * NS_PER_MS })
+    assert m2.phase is .ReleaseTail && m2.tail_due_ns == 480 * NS_PER_MS
+
+    // A 20 ms exact-zero dropout right before release stays under the 60 ms credit floor.
+    let ap3 = AudioPipeline.new()
+    let m3 = DictationMachine.new(DictationConfig.default())
+    let _ = m3.step(.StartRequested { is_tap_mode: false, app_bundle: "", t_ns: 0 })
+    for i in 1..11 {
+        let _ = pcm_frame_feeds(mut ap3, mut m3, i * 20, 0.08)
+    }
+    let _ = pcm_frame_feeds(mut ap3, mut m3, 220, 0.0)
+    let _ = m3.step(.StopRequested { t_ns: 220 * NS_PER_MS })
+    assert m3.quiet_samples == 320 && m3.tail_due_ns == 380 * NS_PER_MS
+}
+
 test "live room tone after startup zeros lets opt-in speculation start" {
     let ap = AudioPipeline.new()
     let cfg = DictationConfig.default()
