@@ -21,6 +21,8 @@ static const CGFloat kTarget = 44.0, kCorner = 2.0, kCornerFace = 28.0, kEditFac
 static const CGFloat kCopyW = 96.0, kCopyH = 36.0;
 static const NSTimeInterval kAutoCloseSec = 30.0, kCopiedNoteSec = 1.6;
 static const NSUInteger kMaxCardsCap = 6;
+static const uint64_t kThumbKindFlagTempLease = 1ull << 8;
+static const uint64_t kThumbActionDismiss = 7u;
 #define kRingN 32
 #define kPathCap 4096
 typedef struct { uint64_t action; uint32_t len; char path[kPathCap]; } ThumbActionSlot;
@@ -198,7 +200,7 @@ static void addMenuItem(NSMenu *m, NSString *t, SEL s, id tgt) { [[m addItemWith
 @property (nonatomic, copy) NSString *filePath;
 @property (nonatomic, assign) uint64_t kind, token, imageGeneration, fileBytes;
 @property (nonatomic, assign) double durationSec;
-@property (nonatomic, assign) BOOL hasAudio, hasDuration, hovered, copied, menuOpen, dragStarted, deletePending, snapshotMode, forceDark;
+@property (nonatomic, assign) BOOL hasAudio, hasDuration, hovered, copied, menuOpen, dragStarted, deletePending, snapshotMode, forceDark, tempLease;
 @property (nonatomic, assign) NSPoint mouseDownPoint;
 @property (nonatomic, weak, nullable) NSPanel *panel;
 @property (nonatomic, copy, nullable) void (^onAction)(ThumbCardView *, uint64_t);
@@ -215,7 +217,10 @@ static void addMenuItem(NSMenu *m, NSString *t, SEL s, id tgt) { [[m addItemWith
 - (BOOL)isFlipped { return YES; }
 - (instancetype)initWithPath:(NSString *)path kind:(uint64_t)kind snapshot:(BOOL)snapshot {
     if ((self = [super initWithFrame:NSMakeRect(0, 0, kCardW, kCardH)])) {
-        _filePath = [path copy] ?: @""; _kind = kind; _snapshotMode = snapshot;
+        _filePath = [path copy] ?: @"";
+        _kind = kind & 0xffu;
+        _tempLease = (kind & kThumbKindFlagTempLease) != 0;
+        _snapshotMode = snapshot;
         self.wantsLayer = YES;
         self.layerContentsRedrawPolicy = NSViewLayerContentsRedrawOnSetNeedsDisplay;
         self.layer.cornerRadius = kCardR;
@@ -289,7 +294,8 @@ static void addMenuItem(NSMenu *m, NSString *t, SEL s, id tgt) { [[m addItemWith
 - (void)updateIdleTimer {
     if (self.snapshotMode) return;
     BOOL on = atomic_load_explicit(&gThumbAutoClose, memory_order_acquire);
-    if (!on || self.hovered || self.menuOpen || self.dragStarted || self.copied || self.deletePending) {
+    // Skip auto-close for non-restorable temporary-lease cards (Hex #4319).
+    if (!on || self.tempLease || self.hovered || self.menuOpen || self.dragStarted || self.copied || self.deletePending) {
         [self.idleTimer invalidate]; self.idleTimer = nil; return;
     }
     if (self.idleTimer) return;
@@ -298,7 +304,7 @@ static void addMenuItem(NSMenu *m, NSString *t, SEL s, id tgt) { [[m addItemWith
         (void)t; ThumbCardView *s = ws; if (!s) return;
         s.idleTimer = nil;
         if (!atomic_load_explicit(&gThumbAutoClose, memory_order_acquire)) return;
-        if (!s.hovered && !s.menuOpen && !s.dragStarted && !s.copied && !s.deletePending && s.onDismiss) s.onDismiss(s);
+        if (!s.tempLease && !s.hovered && !s.menuOpen && !s.dragStarted && !s.copied && !s.deletePending && s.onDismiss) s.onDismiss(s);
     }];
     [[NSRunLoop mainRunLoop] addTimer:self.idleTimer forMode:NSRunLoopCommonModes];
 }
@@ -556,7 +562,12 @@ static NSPanel *makeThumbPanel(ThumbCardView *card) {
     NSUInteger maxFit = room >= kCardH ? (NSUInteger)floor((room + kGap) / (kCardH + kGap)) : 1;
     if (maxFit > kMaxCardsCap) maxFit = kMaxCardsCap;
     if (maxFit < 1) maxFit = 1;
-    while (self.cards.count > maxFit) { [self destroyCard:self.cards.lastObject]; [self.cards removeLastObject]; }
+    while (self.cards.count > maxFit) {
+        ThumbCardView *evicted = self.cards.lastObject;
+        if (evicted.tempLease) thumbEnqueue(kThumbActionDismiss, evicted.filePath, evicted.token);
+        [self destroyCard:evicted];
+        [self.cards removeLastObject];
+    }
 }
 - (void)pushPath:(NSString *)path kind:(uint64_t)kind corner:(uint64_t)corner token:(uint64_t)token {
     if (!NSApp || path.length == 0) return;
@@ -567,7 +578,13 @@ static NSPanel *makeThumbPanel(ThumbCardView *card) {
     card.token = token; NSPanel *p = makeThumbPanel(card);
     __weak ThumbStackManager *ws = self;
     card.onAction = ^(ThumbCardView *c, uint64_t a) { [ws handleAction:a card:c]; };
-    card.onDismiss = ^(ThumbCardView *c) { [ws dismissCard:c animated:YES]; };
+    card.onDismiss = ^(ThumbCardView *c) {
+        NSString *cp = c.filePath;
+        uint64_t ct = c.token;
+        BOOL leased = c.tempLease;
+        [ws dismissCard:c animated:YES];
+        if (leased) thumbEnqueue(kThumbActionDismiss, cp, ct);
+    };
     [self.cards insertObject:card atIndex:0]; [self trimToFit];
     NSRect start = [self frameForIndex:0];
     BOOL left = (self.corner == 0 || self.corner == 2), top = (self.corner == 0 || self.corner == 1);

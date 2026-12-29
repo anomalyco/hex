@@ -689,6 +689,8 @@ priv struct LiveCaptureRuntime {
     countdown_shown_sec: u64 = 0
     ocr: LiveOcrState = LiveOcrState {}
     last_now_ms: u64 = 0
+    last_lease_poll_ms: u64 = 0
+    still_leases: Vec<StillLease> = []
     disk_cache: CapturesDiskCache = CapturesDiskCache {}
     use_blood_shot_editor: bool = false
     shot_editor_allow_window: bool = false
@@ -717,10 +719,7 @@ priv fn capture_format_list(root: str) -> str needs { std.sys.Fs } {
     out
 }
 
-priv fn cap_sweep_temp_recordings(base_dir: str, now_ms: u64) needs { std.sys.Fs } {
-    let clean = capture_strip_trailing_slashes(base_dir.trim())
-    if clean.len() == 0 || clean == "/" { return }
-    let tdir = capture_temp_dir(clean)
+priv fn cap_sweep_temp_dir(tdir: str, now_ms: u64) needs { std.sys.Fs } {
     let is_link: bool = try {
         let _ = std.sys.Fs.read_link(tdir)?
         true
@@ -748,5 +747,12 @@ priv fn cap_sweep_temp_recordings(base_dir: str, now_ms: u64) needs { std.sys.Fs
             } catch { std.sys.IoError { .. } => false }
         }
     }
+}
+
+priv fn cap_sweep_temp_recordings(base_dir: str, now_ms: u64) needs { std.sys.Fs } {
+    let clean = capture_strip_trailing_slashes(base_dir.trim())
+    if clean.len() == 0 || path_is_root(clean) { return }
+    cap_sweep_temp_dir(capture_temp_dir(clean), now_ms)
+    cap_sweep_temp_dir(capture_still_lease_dir(clean), now_ms)
 }
 

@@ -1,0 +1,154 @@
+/// Unit tests for copy-only screenshot temporary file leases (Hex #4082, #4319).
+namespace hex
+
+test "still lease gating and thumb kind flag packing" {
+    let s = CaptureSettings {}
+    // Default (save + copy + quick_access) saves durably without a lease.
+    assert !cap_needs_still_lease(s)
+
+    s.save_file = false
+    s.copy_file = true
+    s.quick_access = true
+    assert cap_needs_still_lease(s)
+
+    // Without Quick Access, copy-only stays purely on the clipboard.
+    s.quick_access = false
+    assert !cap_needs_still_lease(s)
+
+    // Without copy or save, no lease is created.
+    s.quick_access = true
+    s.copy_file = false
+    assert !cap_needs_still_lease(s)
+
+    assert THUMB_ACTION_DISMISS == 7u64
+    assert cap_thumb_kind_code(.Screenshot, false) == 0u64
+    assert cap_thumb_kind_code(.Recording, false) == 1u64
+    if std.os.macos() {
+        assert cap_thumb_kind_code(.Screenshot, true) == THUMB_KIND_FLAG_TEMP_LEASE
+    } else {
+        assert cap_thumb_kind_code(.Screenshot, true) == 0u64
+    }
+}
+
+test "still lease dir is owner-only 0700, outside saved folder, and refuses symlinks and root" {
+    provide { std.sys.Host, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-lease-dir-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let base = tmp.path()
+        let epoch: u64 = 1_700_000_000_000
+
+        assert cap_prepare_still_lease_path("", .Png, epoch, epoch) == ""
+        assert cap_prepare_still_lease_path("/", .Png, epoch, epoch) == ""
+
+        let p1 = cap_prepare_still_lease_path(base, .Png, epoch, epoch)
+        let ldir = capture_still_lease_dir(base)
+        assert p1.starts_with("${ldir}/")
+        assert p1.ends_with(".png")
+        std.sys.Fs.write(p1, [1u8, 2u8, 3u8])?
+        assert host_chmod_private(p1, false)
+
+        // Owner-only 0700 directory and 0600 file on POSIX.
+        let dst = std.sys.Fs.stat(ldir)?
+        if !std.os.windows() && dst.mode != 0u16 {
+            assert (dst.mode & 511u16) == 448u16
+            assert (std.sys.Fs.stat(p1)?.mode & 511u16) == 384u16
+        }
+
+        // Lease files never appear in Capture History's saved-folder listing.
+        let listed = capture_list_files(capture_default_dir(base, .Screenshot), capture_default_dir(base, .Recording), 50)
+        assert listed.len() == 0
+
+        // Path guard accepts only direct regular non-symlink files inside tmp-stills.
+        assert cap_is_still_lease_path(base, p1)
+        let saved_dir = capture_default_dir(base, .Screenshot)
+        std.sys.Fs.make_dir_all(saved_dir)?
+        let saved = "${saved_dir}/keep.png"
+        std.sys.Fs.write(saved, [9u8])?
+        assert !cap_is_still_lease_path(base, saved)
+        assert !cap_remove_still_lease_file(base, saved)
+        assert cap_path_exists(saved)
+        assert !cap_is_still_lease_path(base, "${ldir}/../screenshots/keep.png")
+        assert !cap_is_still_lease_path(base, ldir)
+
+        if !std.os.windows() {
+            let sym_file = "${ldir}/link.png"
+            std.sys.Fs.symlink(saved, sym_file)?
+            assert !cap_is_still_lease_path(base, sym_file)
+            assert !cap_remove_still_lease_file(base, sym_file)
+            assert cap_path_exists(saved)
+
+            let sym_base = "${base}/sym-base"
+            std.sys.Fs.make_dir_all(sym_base)?
+            std.sys.Fs.symlink(saved_dir, capture_still_lease_dir(sym_base))?
+            assert cap_prepare_still_lease_path(sym_base, .Png, epoch, epoch) == ""
+            assert !cap_is_still_lease_path(sym_base, "${capture_still_lease_dir(sym_base)}/keep.png")
+        }
+    }
+}
+
+test "still lease lifecycle: clipboard hold, dismiss, editor hold, discard, and 24h sweep" {
+    provide { std.sys.Host, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-lease-life-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let base = tmp.path()
+        let rt = LiveCaptureRuntime { base_dir: base.clone() }
+        let epoch: u64 = 1_700_000_000_000
+
+        // 1. Dismiss with no clipboard hold deletes immediately.
+        let p_imm = cap_prepare_still_lease_path(base, .Png, epoch, epoch)
+        std.sys.Fs.write(p_imm, [1u8])?
+        cap_register_still_lease(mut rt, p_imm.clone(), true, .None)
+        assert cap_has_still_lease(rt, p_imm)
+        cap_dismiss_still_lease(mut rt, p_imm, 10)
+        assert !cap_path_exists(p_imm)
+        assert !cap_has_still_lease(rt, p_imm)
+
+        // 2. Dismiss while clipboard still holds change_count keeps file until change_count moves.
+        let p_clip = cap_prepare_still_lease_path(base, .Png, epoch + 1_000, epoch)
+        std.sys.Fs.write(p_clip, [2u8])?
+        cap_register_still_lease(mut rt, p_clip.clone(), true, .Some(42))
+        cap_dismiss_still_lease(mut rt, p_clip, 42)
+        assert cap_path_exists(p_clip)
+        cap_reconcile_still_leases(mut rt, 42)
+        assert cap_path_exists(p_clip)
+        cap_reconcile_still_leases(mut rt, 43)
+        assert !cap_path_exists(p_clip)
+        assert !cap_has_still_lease(rt, p_clip)
+
+        // 3. Manual copy refreshes clipboard hold and releases an older dismissed lease.
+        let p_old = cap_prepare_still_lease_path(base, .Png, epoch + 2_000, epoch)
+        let p_new = cap_prepare_still_lease_path(base, .Jpeg, epoch + 3_000, epoch)
+        std.sys.Fs.write(p_old, [3u8])?
+        std.sys.Fs.write(p_new, [4u8])?
+        cap_register_still_lease(mut rt, p_old.clone(), false, .Some(50))
+        cap_register_still_lease(mut rt, p_new.clone(), true, .None)
+        cap_hold_still_lease_clipboard(mut rt, p_new, 51)
+        assert !cap_path_exists(p_old)
+        assert cap_path_exists(p_new)
+
+        // 4. Opening in editor keeps the file alive across card dismiss and clipboard change;
+        //    explicit discard removes it directly without touching Trash.
+        cap_mark_still_lease_editor(mut rt, p_new)
+        cap_dismiss_still_lease(mut rt, p_new, 52)
+        assert cap_path_exists(p_new)
+        assert cap_discard_still_lease(mut rt, p_new)
+        assert !cap_path_exists(p_new)
+        assert !cap_has_still_lease(rt, p_new)
+
+        // 5. Failed card push with no clipboard hold deletes immediately.
+        let p_drop = cap_prepare_still_lease_path(base, .Png, epoch + 4_000, epoch)
+        std.sys.Fs.write(p_drop, [5u8])?
+        cap_register_still_lease(mut rt, p_drop.clone(), false, .None)
+        assert !cap_path_exists(p_drop)
+
+        // 6. 24 h temp sweep removes stale lease files and keeps fresh ones.
+        let p_stale = cap_prepare_still_lease_path(base, .Png, epoch + 5_000, epoch)
+        std.sys.Fs.write(p_stale, [6u8])?
+        let st = std.sys.Fs.stat(p_stale)?
+        let mtime_ms: u64 = if st.modified.ns > 0 { (st.modified.ns / 1_000_000).to_u64() } else { epoch }
+        cap_sweep_temp_recordings(base, mtime_ms + 86_399_000u64)
+        assert cap_path_exists(p_stale)
+        cap_sweep_temp_recordings(base, mtime_ms + 86_400_000u64)
+        assert !cap_path_exists(p_stale)
+    }
+}
