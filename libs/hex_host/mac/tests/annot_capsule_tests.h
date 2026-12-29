@@ -150,14 +150,16 @@ static void test_everything_nests(void) {
         HexAnnotCapsuleView *cv = ends[i];
         assert(cv->shell->radius == AC_R);
         assert_nested([cv shellRect], cv->shell->radius, [cv rectOf:[cv elem:last[i]]], AC_CHIP_R, TR | BR);
-        // Neighbours stand as far from each other as from the glass.
+        // Neighbours stand as far from each other as from the glass, and what discards a recording a little further.
         NSMutableArray<HexAnnotElem *> *row = [NSMutableArray array];
         for (HexAnnotElem *e in cv->groups[0]->elems) if (e->el < AC_HIT_PILL_BG && e->el != AC_HIT_THUMB) [row addObject:e];
-        for (NSUInteger k = 1; k < row.count; k++) assert(near(NSMinX([cv rectOf:row[k]]) - NSMaxX([cv rectOf:row[k - 1]]), row[k]->el == AC_HIT_CHEVRON ? 0.0 : AC_INSET));
+        for (NSUInteger k = 1; k < row.count; k++) assert(near(NSMinX([cv rectOf:row[k]]) - NSMaxX([cv rectOf:row[k - 1]]), row[k]->el == AC_HIT_CHEVRON ? 0.0 : row[k]->el == AC_HIT_X ? AC_INSET + AC_X_AIR : AC_INSET));
     }
-    // The pill and its thumbnail.
+    // The thumbnail is a picture, not a cap: small corners of its own, clear of the glass's all the way round.
     HexAnnotCapsuleView *cv = shown(AC_SAVED);
-    assert_nested([cv shellRect], cv->shell->radius, [cv rectOf:[cv elem:AC_HIT_THUMB]], AC_CHIP_R, TL | BL);
+    assert(near(NSMinX([cv rectOf:[cv elem:AC_HIT_THUMB]]) - NSMinX([cv shellRect]), AC_THUMB_X));
+    CGFloat dx = AC_R - AC_THUMB_X - AC_THUMB_R, dy = AC_THUMB_H * 0.5 - AC_THUMB_R;
+    assert(AC_R - hypot(dx, dy) - AC_THUMB_R > AC_INSET);
 
     // The open list: same glass, same radius. The search field keeps the header's gap above it, and the walls'
     // beside it. The highlighted row keeps the walls', and the last row turns with the glass's bottom corners.
@@ -170,7 +172,6 @@ static void test_everything_nests(void) {
     assert(cv->picker->slots[1].kind == 1 && cv->picker->selected == cv->picker->slots[1].filteredIdx);
     assert(near(NSMinX(row) - NSMinX(glass), AC_INSET) && near(NSMaxX(glass) - NSMaxX(row), AC_INSET));
     assert_nested(glass, AC_R, in_sheet(cv, cv->picker->alwaysR), AC_CHIP_R, BL | BR);
-    assert_nested(glass, AC_R, [cv rectOf:[cv elem:AC_HIT_THUMB]], AC_CHIP_R, TL);
     assert_nested(glass, AC_R, [cv rectOf:[cv elem:AC_HIT_DISMISS]], AC_CHIP_R, TR);
     cv->picker->scope = @""; // without the switch it is a session that nests there
     open_list(cv, YES);
@@ -217,10 +218,11 @@ static void test_one_state_dissolves_into_the_next(void) {
             double o = out ? ac_look_alpha(out->a.x) : 0.0, i = ac_look_alpha(in->a.x);
             both = fmax(both, fmin(o, i));
             least = fmin(least, fmax(o, i));
-            if (fmin(o, i) > 0.05) assert(fmin(out->sigma, in->sigma) > 3.5); // one haze over another, never words over words
-            if (f == 4) assert(o < 0.65 && in->a.x == 0.0); // the old goes first, while the glass gets under way
-            if (f == 12) assert(o < 0.10 && (!out || (out->sigma > 9.0 && ac_look_scale(out->a.x) < 0.9)));
-            if (f == 27) assert(!out && i > 0.88);
+            if (fmin(o, i) > 0.20) assert(fmin(out->sigma, in->sigma) > 2.0 && fmax(out->sigma, in->sigma) > 3.5); // one haze over another, never words over words
+            if (f == 4) assert(o < 0.70 && i > 0.05 && i < 0.25); // both set off at once
+            if (f == 12) assert(o < 0.15 && (!out || (out->sigma > 6.0 && ac_look_scale(out->a.x) < 0.94))); // and the old goes faster
+            if (f == 27) assert(o < 0.01 && i > 0.88);
+            if (f == 36) assert(!out);
             for (HexAnnotGroup *g in cv->groups) {
                 if (g->a.x <= 0.0) continue;
                 // It shrinks toward the island's middle: never up or down, and never into a wall.
@@ -234,7 +236,7 @@ static void test_one_state_dissolves_into_the_next(void) {
                 }
             }
         }
-        assert(both < 0.25 && least > 0.18); // and one turns into the other without leaving the glass bare between them
+        assert(both < 0.42 && least > 0.30); // and one turns into the other without leaving the glass bare between them
         assert(crowded <= 0.0);
     }
 
@@ -291,7 +293,7 @@ static void test_changes_within_a_mode_keep_the_rest_still(void) {
     lay(cv, YES);
     assert([cv elem:AC_HIT_STOP] == stop && ![cv groupShowing:AC_HIT_STOP]->leaving && [cv groupShowing:AC_HIT_STOP]->a.x == q);
     run(cv, 0.8);
-    assert(cv->groups.count == 1 && cv->groups[0]->elems.count == 6 && [cv elem:AC_EL_CLOCK] == clock);
+    assert(cv->groups.count == 1 && cv->groups[0]->elems.count == 5 && [cv elem:AC_EL_CLOCK] == clock);
     CGFloat narrow = cv->stage.w.x;
     cv->elapsedMs = 3600000;
     lay(cv, YES);
@@ -304,14 +306,16 @@ static void test_enter_exit_and_turning_back(void) {
     ac_stage_enter(&cv->stage);
     set_mode(cv, AC_REC, NO);
     double w = cv->stage.w.to;
-    assert(cv->stage.alpha.x == 0.0 && cv->stage.w.x == w * AC_SEED && cv->stage.rise.x < 0.0); // a small bead under the menu bar
+    assert(cv->stage.alpha.x == 0.0 && cv->stage.w.x == ac_seed(w) && cv->stage.w.x < w * 0.3 && cv->stage.rise.x < 0.0); // a small bead under the menu bar
     run(cv, 0.05);
-    assert(cv->stage.alpha.x > 0.2 && cv->stage.alpha.x < 0.95 && cv->stage.w.x > w * AC_SEED && cv->stage.w.x < w);
+    assert(cv->stage.alpha.x > 0.2 && cv->stage.alpha.x < 0.95 && cv->stage.w.x > ac_seed(w) && cv->stage.w.x < w);
     run(cv, 0.9);
     assert(cv->stage.scale.x == 1.0 && cv->stage.rise.x == 0.0 && cv->stage.alpha.x == 1.0 && cv->stage.w.x == w);
 
     [cv clear];
     ac_stage_leave(&cv->stage);
+    run(cv, 9.0 * FRAME); // whole for its first 70 ms
+    assert(cv->stage.alpha.x == 1.0 && cv->stage.w.x < w * 0.9);
     double last = 1.0;
     for (int i = 0; i < 6; i++) { run(cv, FRAME); assert(cv->stage.alpha.x < last && !ac_stage_gone(&cv->stage)); last = cv->stage.alpha.x; }
     // Shown again halfway: it turns around from where it is.
@@ -437,8 +441,8 @@ static void test_hits_follow_what_is_drawn(void) {
     assert([cv hitAt:mid([cv rectOf:[cv elem:AC_HIT_ALWAYS_POST]])] == AC_HIT_ALWAYS_POST);
     // Nor can anything on an island that is hardly there yet, or hardly there any more.
     ac_stage_leave(&cv->stage);
-    run(cv, 0.12);
-    assert(cv->stage.alpha.x < 0.5 && [cv hitTest:mid([cv shellRect])] == nil);
+    run(cv, 0.2);
+    assert(cv->stage.alpha.x < 0.5 && !ac_stage_gone(&cv->stage) && [cv hitTest:mid([cv shellRect])] == nil);
 }
 static void test_the_island_opens_into_the_list(void) {
     HexAnnotCapsuleView *cv = shown(AC_SAVED);
@@ -452,10 +456,9 @@ static void test_the_island_opens_into_the_list(void) {
         assert(NSMinY(p) == AC_PAD_TOP && near(NSMidX(p), NSMidX(cv.bounds)) && cv->shell->radius == AC_R); // it only grows down
         if (i < 12) assert(p.size.height > last);
         last = p.size.height;
-        // What it holds is never longer than the glass is.
-        CGAffineTransform t = [cv poseOf:cv->sheet];
-        CGFloat foot = CGPointApplyAffineTransform(CGPointMake(0.0, AC_H + pk->cachedH), t).y;
-        if (cv->sheet->a.x > 0.0 && ![cv->sheet settled]) assert(foot <= NSMaxY(p) + 1e-6);
+        // The glass uncovers it like a drawer: it is nearly its own size throughout, and cut off where the glass ends.
+        double k = [cv poseOf:cv->sheet].a;
+        assert(k >= 0.955 && k <= 1.0 && cv->shell->ink.masksToBounds && cv->shell->ink.cornerRadius == AC_R);
     }
     assert(cv->stage.h.x == tall && [cv->sheet settled]);
     NSRect d = [cv shellRect];
@@ -537,9 +540,9 @@ static CGFloat reach(Shot s, NSPoint c, double deg, int a) {
     return 60.0;
 }
 static void only(HexAnnotCapsuleView *cv, CALayer *l) { for (CALayer *o in @[ cv->shell->shadow, cv->shell->ink, cv->shell->rim ]) o.hidden = o != l; }
-static void test_gaps_are_even_in_pixels(void) {
-    // Rays from the middle of the end cap, all the way round it: the thumbnail ends, then the glass, everywhere
-    // the same distance apart. Then the same for the glass's corner once the list is open.
+static void test_the_end_cap_in_pixels(void) {
+    // Rays from the middle of the end cap find the glass's edge equally far all the way round, and the thumbnail is
+    // the same picture inside it on the pill and over the open list.
     HexAnnotCapsuleView *cv = shown(AC_SAVED);
     for (int open = 0; open < 2; open++) {
         only(cv, cv->shell->ink);
@@ -547,8 +550,12 @@ static void test_gaps_are_even_in_pixels(void) {
         NSPoint c = NSMakePoint(NSMinX(p) + AC_R, NSMinY(p) + AC_R);
         Shot s = shoot(cv);
         for (double deg = open ? 185.0 : 100.0; deg <= 260.0; deg += 5.0) {
-            assert(fabs(reach(s, c, deg, 245) - AC_CHIP_R) < 0.6 && fabs(reach(s, c, deg, 110) - AC_R) < 0.8);
+            assert(fabs(reach(s, c, deg, 110) - AC_R) < 0.8);
         }
+        CGFloat x0 = NSMinX(p) + AC_THUMB_X, y0 = NSMinY(p) + (AC_H - AC_THUMB_H) * 0.5, x1 = x0 + AC_THUMB_W, y1 = y0 + AC_THUMB_H;
+        const NSPoint in[] = { { x0 + 1, y0 + 14 }, { x1 - 1, y0 + 14 }, { x0 + 22, y0 + 1 }, { x0 + 22, y1 - 1 }, { x0 + 3, y0 + 3 }, { x1 - 3, y1 - 3 } };
+        const NSPoint out[] = { { x0 - 1, y0 + 14 }, { x1 + 1, y0 + 14 }, { x0 + 22, y0 - 1 }, { x0 + 22, y1 + 1 }, { x0 + 1, y0 + 1 }, { x1 - 1, y1 - 1 } };
+        for (int i = 0; i < 6; i++) assert(px(s, in[i].x, in[i].y).g > 120 && px(s, out[i].x, out[i].y).g < 60);
         free(s.buf);
         open_list(cv, YES);
         run(cv, 1.2);
@@ -590,33 +597,30 @@ static void test_the_shell_is_glass_not_paint(void) {
     }
 }
 static void test_capsule_pixels(void) {
-    // At rest the draw button is as quiet as its neighbours. Shift sinks it into a quiet neutral frosted well,
-    // darker under its top lip, with no red halo spilling outside. Laser adds a subtle crimson wash inside the chip.
+    // At rest the draw button is as quiet as its neighbours. Shift lights it, dark ink on frost, and nothing outside
+    // it changes. Laser gives the lit key a hot red edge, pencil and glow.
     HexAnnotCapsuleView *cv = shown(AC_REC);
     NSRect r = [cv rectOf:[cv elem:AC_HIT_PEN]];
     Shot s = shoot(cv);
     Px bare = px(s, NSMinX(r) + 6.0, NSMidY(r));
-    Px bareLow = px(s, NSMidX(r), NSMaxY(r) - 5.0);
     Px bareOut = px(s, NSMidX(r), NSMinY(r) - 2.5);
     assert(abs(bare.r - bare.g) < 12 && bare.r < 70);
     free(s.buf);
     ac_pen_aim(&cv->pen, (AcPenState){ .held = true });
     run(cv, 0.6);
     s = shoot(cv);
-    Px top = px(s, NSMidX(r), NSMinY(r) + 3.5), low = px(s, NSMidX(r), NSMaxY(r) - 5.0);
-    Px heldOut = px(s, NSMidX(r), NSMinY(r) - 2.5);
-    assert(low.r > bareLow.r + 20 && low.g > bareLow.g + 20);
-    assert(abs((int)low.r - (int)low.g) < 8 && abs((int)low.r - (int)low.b) < 8);
-    assert(low.r > top.r + 4 && low.g > top.g + 4);
-    assert(abs((int)heldOut.r - (int)bareOut.r) <= 1 && abs((int)heldOut.a - (int)bareOut.a) <= 1);
+    Px low = px(s, NSMidX(r), NSMaxY(r) - 4.0), out = px(s, NSMidX(r), NSMinY(r) - 2.5);
+    assert(low.r > 200 && abs((int)low.r - (int)low.g) < 8 && abs((int)low.r - (int)low.b) < 10);
+    assert(abs((int)out.r - (int)bareOut.r) <= 1 && abs((int)out.a - (int)bareOut.a) <= 1);
     free(s.buf);
     ac_pen_aim(&cv->pen, (AcPenState){ .held = true, .laser = true });
     run(cv, 0.6);
     s = shoot(cv);
-    Px laserLow = px(s, NSMidX(r), NSMaxY(r) - 5.0);
-    Px laserOut = px(s, NSMidX(r), NSMinY(r) - 2.5);
-    assert(laserLow.r > laserLow.g + 15 && laserLow.r > low.r + 10 && laserLow.r < 160);
-    assert(abs((int)laserOut.r - (int)bareOut.r) <= 1 && abs((int)laserOut.a - (int)bareOut.a) <= 1);
+    CGFloat edge = NSMidY(r) - (AC_KEY_R - 0.75) * ac_pen_scale(&cv->pen);
+    Px hot = px(s, NSMidX(r), edge);
+    low = px(s, NSMidX(r), NSMaxY(r) - 4.0);
+    out = px(s, NSMidX(r), NSMinY(r) - 1.0);
+    assert(hot.r > hot.g + 80 && low.r > 180 && out.r > out.g + 3);
     free(s.buf);
 
     // Every pair of states mid-morph: nothing spills over the glass, and what is on it stays on its centre line.

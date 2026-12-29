@@ -314,12 +314,18 @@ test "shader parity: QUAD_* constants and active material IDs match across Metal
         for src in [hud_msl.clone(), hud_wgsl.clone(), hud_hlsl.clone()] {
             assert src.contains("(mat >= 26 && mat <= 31) || (mat >= 46 && mat <= 50)")
             assert src.contains("m == ${GLASS_OBSIDIAN_CLEAN}")
+            assert src.contains("m == 15")
             for id in [46u32, 47u32, 48u32, 49u32, 50u32] {
                 assert src.contains("mat == ${id}")
             }
             assert src.contains("26.004") && src.contains("26.26")
         }
         assert hud_msl.contains("params.z == ${GLASS_ACTIONS}.f")
+        // The macOS glass islands compile everything above this marker on its own.
+        let quads_at = hud_msl.find("// === HEX_HUD_QUADS ===")?
+        for ui_type in ["QuadInst", "QuadFOut", "ign_dither(", "quad_over("] {
+            assert !hud_msl[0..quads_at].contains(ui_type)
+        }
         assert hud_wgsl.contains("mat == ${GLASS_ACTIONS}")
         assert hud_hlsl.contains("mat == ${GLASS_ACTIONS}")
     }

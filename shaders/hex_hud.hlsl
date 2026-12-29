@@ -6,7 +6,7 @@
 //       fill   = (reveal, cancel_hover, lock_hover + flash^2, tilt) hover control light
 //       second_ink.rgb = rim ink (linear RGB)
 //     Active materials in src/: 5 (GLASS_OBSIDIAN_CLEAN), 27 (unified Orb -> Live Words capsule),
-//     and 60 (GLASS_ACTIONS). Also keeps 0 (single sheen), glass_look 1..7/10/13/14, and
+//     and 60 (GLASS_ACTIONS). Also keeps 0 (single sheen), glass_look 1..7/10/13/14/15, and
 //     orb_wrap_optics 26..31 and 46..50. Unreferenced lab materials (8, 9, 11, 12, 20..25, 44, 45)
 //     and QUAD_SIRI_CAUSTIC waves are intentionally omitted to keep runtime D3DCompile fast.
 //   - glyph_vs / glyph_fs  : continuous-field convex loupe for Live Words, triggered without ABI
@@ -82,6 +82,9 @@ GlassLook glass_look(int m) {
     } else if (m >= 8 && m <= 14) {
         // 10, 13, 14 = plain Smoked Whisper Obsidian rim
         g = make_glass_look(        0.24f, 0.56f, 0.048f, 3.0f, 0.00f, 0.0f, 0.00f,  0.00f, 0.00f, 0.54f, 0.006f, 0.00f);
+    } else if (m == 15) {
+        // 15 = Obsidian Soft
+        g = make_glass_look(        0.23f, 0.95f, 0.180f, 6.4f, 0.00f, 0.0f, 0.00f,  0.00f, 0.00f, 0.30f, 0.100f, 0.00f);
     }
     return g;
 }

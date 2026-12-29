@@ -168,6 +168,7 @@ Package {
                 "mac/screen_picker_mac.m",
                 "mac/thumb_stack_mac.m",
                 "mac/shot_pin_mac.m",
+                "mac/hex_glass_rim_mac.m",
                 "mac/annot_overlay_mac.m",
                 "mac/annot_media_mac.m",
                 "mac/paste_picker_mac.m",

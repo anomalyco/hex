@@ -11,25 +11,16 @@
 // it is AC_R - AC_INSET, so the gap is even all the way round every corner. An icon alone at an end sits at
 // AC_R, the middle of the end cap.
 static const CGFloat AC_H = 44.0, AC_R = 22.0, AC_INSET = 6.0, AC_BTN_H = 32.0, AC_CHIP_R = 16.0;
+static const CGFloat AC_KEY_R = 15.0; // a round key, drawn a point inside its place so a row of them has air
 static const CGFloat AC_TOP_GAP = 12.0;
 static const CGFloat AC_PAD_X = 44.0, AC_PAD_TOP = 34.0, AC_PAD_BOT = 52.0; // room for the shadow
 
-static const uint32_t AC_CORAL = 0xFF7A6E;
+static const uint32_t AC_CORAL = 0xFF7A6E, AC_TICK = 0x4FE07A, AC_FROST = 0xF4F2EF, AC_PAPER = 0xF8F7F5;
 static const uint32_t AC_INK = 0xFF3B30, AC_LASER = 0xFF2930, AC_LASER_HOT = 0xFFF7F7;
 
 static inline CGFloat ac_snap(CGFloat v) { return hg_snap(v, hg_screen_dpp); } // set before each plate is painted
 
 // ---- Shapes ----
-// A picture in the left end of the island: corners that sit in the glass's own take `cap`, the others `rad`.
-static inline void ac_add_nested(CGContextRef ctx, CGRect r, CGFloat rad, CGFloat top, CGFloat bottom) {
-    CGFloat x0 = CGRectGetMinX(r), x1 = CGRectGetMaxX(r), y0 = CGRectGetMinY(r), y1 = CGRectGetMaxY(r);
-    CGContextMoveToPoint(ctx, x0 + top, y0);
-    CGContextAddArcToPoint(ctx, x1, y0, x1, y1, rad);
-    CGContextAddArcToPoint(ctx, x1, y1, x0, y1, rad);
-    CGContextAddArcToPoint(ctx, x0, y1, x0, y0, bottom);
-    CGContextAddArcToPoint(ctx, x0, y0, x1, y0, top);
-    CGContextClosePath(ctx);
-}
 static inline void ac_disc(CGContextRef ctx, CGFloat cx, CGFloat cy, CGFloat rad, NSColor *c) {
     CGContextSetFillColorWithColor(ctx, c.CGColor);
     CGContextFillEllipseInRect(ctx, CGRectMake(cx - rad, cy - rad, rad * 2.0, rad * 2.0));
@@ -90,14 +81,9 @@ static inline void ac_check(CGContextRef ctx, CGFloat cx, CGFloat cy, CGFloat pt
     hg_draw_symbol_part(ctx, @"checkmark", pt, NSFontWeightSemibold, cx, cy, hg_unit(t), c);
 }
 
-// ---- What each state shows at the island's left end ----
-// The recording light every Mac app shares: a red dot that breathes, in a halo that swells with the voice.
-static inline void ac_draw_orb(CGContextRef ctx, CGFloat cx, CGFloat cy, double t, double level, BOOL still) {
-    double beat = still ? 1.0 : 0.5 + 0.5 * cos(t * 2.0 * M_PI / 1.9);
-    ac_disc(ctx, cx, cy, 7.0 + 4.0 * level, hg_rgba(HG_RED, 0.16 + 0.18 * level));
-    ac_disc(ctx, cx, cy, 4.5, hg_rgba(HG_RED, 0.70 + 0.30 * fmax(beat, level)));
-}
-// An arc in orbit, bright at its head and gone by its tail.
+// ---- What a result shows at the island's left end ----
+// An arc in orbit, bright at its head and gone by its tail: how the island says it is working when the light on
+// its rim can't, without a GPU or with Reduce Motion.
 static const CGFloat AC_ARC_R = 7.0, AC_ARC_W = 2.0;
 static const double AC_ARC_TURN = 0.9;
 static inline void ac_draw_arc(CGContextRef ctx, CGFloat cx, CGFloat cy, double turns) {
@@ -118,8 +104,7 @@ static inline void ac_draw_arc(CGContextRef ctx, CGFloat cx, CGFloat cy, double 
     CGGradientRelease(g);
     CGContextRestoreGState(ctx);
 }
-// The same arc for Core Animation to turn. Saving a capture renders its frames on the main thread, and
-// an arc drawn there would stop for as long as that takes.
+// The same arc for Core Animation to turn, so it costs no frames of ours.
 static inline CALayer *ac_arc_layer(CGFloat dpp) {
     CALayer *l = hg_still([CALayer layer]);
     CGRect box = CGRectMake(-10.0, -10.0, 20.0, 20.0);
@@ -138,35 +123,51 @@ static inline CALayer *ac_arc_layer(CGFloat dpp) {
 // A green badge that springs in, its tick writing itself. `s` runs to 1 as it lands, overshooting on the way.
 static inline void ac_draw_badge(CGContextRef ctx, CGFloat cx, CGFloat cy, double s, BOOL still) {
     CGFloat k = still ? 1.0 : 0.62 + 0.38 * s;
-    ac_disc(ctx, cx, cy, 9.5 * k, hg_rgba(HG_GREEN, 1.0));
-    ac_check(ctx, cx, cy, 10.0, (s - 0.30) / 0.70, hg_white(1.0));
+    ac_disc(ctx, cx, cy, 10.0 * k, hg_rgba(HG_GREEN, 0.20));
+    ac_check(ctx, cx, cy, 10.5, (s - 0.18) / 0.82, hg_rgba(AC_TICK, 1.0));
 }
 
 // ---- Recording ----
-enum { AC_BARS = 13 };
-static const CGFloat AC_BAR_W = 2.5, AC_BAR_STEP = 4.5, AC_BAR_H = 24.0;
+enum { AC_BARS = 9 };
+static const CGFloat AC_BAR_W = 2.0, AC_BAR_STEP = 4.0, AC_BAR_H = 16.0;
 static inline CGFloat ac_meter_w(void) { return AC_BAR_STEP * (AC_BARS - 1) + AC_BAR_W; }
-static inline void ac_draw_stop(CGContextRef ctx, CGRect r, CGFloat hov, CGFloat prs) {
-    hg_draw_control(ctx, r, AC_CHIP_R, HG_STOP, (HgTouch){ hov, prs, 0.0 }, YES);
-    hg_draw_symbol(ctx, @"stop.fill", 12.0, NSFontWeightMedium, CGRectGetMidX(r), CGRectGetMidY(r), hg_white(1.0));
-}
-// A key in the glass. At rest it is as quiet as its neighbours. Shift sinks it into a quiet frosted well,
-// pen mode leaves it latched partway down, and the laser adds a soft crimson wash inside the chip.
-static inline void ac_draw_pen(CGContextRef ctx, CGRect r, const AcPen *pen, CGFloat hov, CGFloat prs) {
-    CGFloat on = hg_unit(pen->on.x), deep = hg_unit(pen->depth.x), hot = hg_unit(pen->laser.x), cx = CGRectGetMidX(r), cy = CGRectGetMidY(r);
-    hg_draw_control(ctx, r, AC_CHIP_R, HG_QUIET, (HgTouch){ hov, prs, on }, YES);
-    if (on > 0.002) {
-        CGContextSaveGState(ctx);
-        hg_clip(ctx, r, AC_CHIP_R);
-        if (hot > 0.002) {
-            hg_fill(ctx, r, AC_CHIP_R, hg_rgba(HG_RED, 0.22 * on * hot));
-            hg_glow(ctx, cx, cy, 16.0, HG_RED, 0.16 * on * hot);
-        }
-        ac_vfade(ctx, hg_black((0.08 + 0.16 * deep) * on), hg_black(0.0), CGRectGetMinY(r), CGRectGetMinY(r) + 9.0);
-        CGContextRestoreGState(ctx);
-        hg_stroke(ctx, r, AC_CHIP_R, 0.5, hg_mix(0xFFFFFF, 0.20 * on, HG_RED, 0.34 * on, hot));
+// Quiet bars: the light on the rim leads, and these only follow.
+static inline void ac_draw_meter(CGContextRef ctx, CGFloat x, CGFloat midY, const HgMeter *m, double now, BOOL still) {
+    for (int i = 0; i < AC_BARS; i++) {
+        double v = hg_meter_bar(m, i, AC_BARS, now, still);
+        CGFloat h = AC_BAR_W + (AC_BAR_H - AC_BAR_W) * v;
+        hg_fill(ctx, CGRectMake(x + AC_BAR_STEP * i, midY - h * 0.5, AC_BAR_W, h), AC_BAR_W * 0.5, hg_white(0.30 + 0.38 * hg_unit(v * 2.4 - 0.2)));
     }
-    ac_icon(ctx, AC_G_PEN, cx, cy + 0.5 * deep, 14.0, NSFontWeightMedium, hg_white(0.88 + 0.12 * fmax(on, hov)));
+}
+static inline CGRect ac_key(CGRect r) { return CGRectInset(r, 1.0, 1.0); }
+static inline void ac_draw_key(CGContextRef ctx, CGRect r, CGFloat hov, CGFloat prs) {
+    hg_fill(ctx, ac_key(r), AC_KEY_R, hg_white(0.085 + 0.06 * hov + 0.03 * prs));
+    hg_stroke(ctx, ac_key(r), AC_KEY_R, 0.5, hg_white(0.07));
+}
+// Deep crimson glass, lit from above, and a square that stays the brightest thing on it.
+static inline void ac_draw_stop(CGContextRef ctx, CGRect r, CGFloat hov, CGFloat prs) {
+    CGRect key = ac_key(r);
+    CGContextSaveGState(ctx);
+    hg_clip(ctx, key, AC_KEY_R);
+    ac_vfade(ctx, hg_mix(0xB8332E, 1.0, 0xDA443D, 1.0, hov), hg_mix(0x8C1C1C, 1.0, 0xAE2826, 1.0, hov), CGRectGetMinY(key), CGRectGetMaxY(key));
+    if (prs > 0.0) hg_fill(ctx, key, AC_KEY_R, hg_black(0.22 * prs));
+    CGContextRestoreGState(ctx);
+    hg_stroke(ctx, key, AC_KEY_R, 0.5, hg_rgba(0xFFB4AA, 0.34));
+    hg_fill(ctx, CGRectMake(CGRectGetMidX(r) - 4.5, CGRectGetMidY(r) - 4.5, 9.0, 9.0), 2.25, hg_white(0.98));
+}
+// At rest the pen is as quiet a key as its neighbours. While it draws it is lit: dark ink on frost. The laser is
+// the same lit key with a hot red pencil, edge and glow.
+static inline void ac_draw_pen(CGContextRef ctx, CGRect r, const AcPen *pen, CGFloat hov, CGFloat prs) {
+    CGFloat on = hg_unit(pen->on.x), hot = hg_unit(pen->laser.x), cx = CGRectGetMidX(r), cy = CGRectGetMidY(r);
+    CGRect key = ac_key(r);
+    ac_draw_key(ctx, r, hov, prs);
+    if (on > 0.002) {
+        if (hot > 0.002) hg_glow(ctx, cx, cy, 21.0, AC_LASER, 0.85 * on * hot);
+        hg_fill(ctx, key, AC_KEY_R, hg_rgba(AC_FROST, 0.92 * on));
+        if (hot > 0.002) hg_stroke(ctx, key, AC_KEY_R, 1.5, hg_rgba(AC_LASER, on * hot));
+    }
+    ac_icon(ctx, AC_G_PEN, cx, cy, 14.0, NSFontWeightMedium, hg_white((0.88 + 0.12 * hov) * (1.0 - on)));
+    if (on > 0.002) ac_icon(ctx, AC_G_PEN, cx, cy, 14.0, hot > 0.5 ? NSFontWeightSemibold : NSFontWeightMedium, hg_mix(0x101014, 0.95 * on, 0xE0141C, on, hot));
 }
 
 // ---- Sent ----

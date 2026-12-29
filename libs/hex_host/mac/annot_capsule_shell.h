@@ -1,12 +1,14 @@
 // The Annotate island's glass, from the shared kit, moved once per frame by the island's springs.
 //   - `ink` is the layer everything on the island is drawn into, clipped to its shape. It lives inside the
 //     glass's own content view, so the system lights the material around it.
-//   - On macOS 26 and later the rim and shadow are the glass's. Before that, and for tests and pictures taken
-//     without a window, the shell has a hairline and a soft shadow cut out in the middle.
+//   - The light on the rim is hex_glass_rim.h's, between the smoke in the glass and what is written on it.
+//   - On macOS 26 and later the shadow is the glass's. Before that, and for tests and pictures taken without a
+//     window, the shell has a soft one cut out in the middle. Without a GPU it has a plain hairline too.
 #ifndef HEX_ANNOT_CAPSULE_SHELL_H
 #define HEX_ANNOT_CAPSULE_SHELL_H
 
 #import "annot_capsule_draw.h"
+#import "hex_glass_rim.h"
 
 static const CGFloat AC_SHADOW_REACH = 40.0;
 // A tall sheet is all small text, so it takes on a little more smoke as it grows, the way thicker glass would.
@@ -45,8 +47,11 @@ static inline CGImageRef ac_shadow_image(CGFloat dpp) {
     CALayer *ink;
     HgGlass glass; // `view` is nil when the shell is plain smoke
     CALayer *shadow, *line;
-    CAGradientLayer *rim;
-    CGFloat radius, dpp, smoke, base; // `smoke` is what `ink` lays over the glass, `base` what it starts from
+    CAGradientLayer *rim;     // the plain hairline
+    HexGlassRim *metalRim;    // the light that takes its place. It draws only in a window
+    HexGlassRimState light;   // where that light is
+    CGFloat bead;             // how far its corners have gone from the island's to a drop's
+    CGFloat radius, dpp, smoke, base; // `smoke` is what is laid over the glass, `base` what it starts from
 }
 - (instancetype)initOn:(NSView *)host;
 - (void)useGlass:(BOOL)liquidOK on:(NSView *)host;
@@ -91,6 +96,14 @@ static inline CGImageRef ac_shadow_image(CGFloat dpp) {
         glass.shade = nil;
         ink.cornerCurve = line.cornerCurve = kCACornerCurveCircular; // as its mask is
     }
+    metalRim = [HexGlassRim make];
+    if (metalRim) { // one rim, not two
+        [rim removeFromSuperlayer];
+        ground.layer.borderWidth = 0.0;
+        [ground.layer addSublayer:metalRim.layer];
+        ink.backgroundColor = nil; // and the smoke goes under it
+        smoke = -1.0;
+    }
     [ground.layer addSublayer:ink];
     glass.view.hidden = YES;
     radius = 0.0;
@@ -98,7 +111,8 @@ static inline CGImageRef ac_shadow_image(CGFloat dpp) {
 }
 - (void)moveTo:(NSRect)r scale:(CGFloat)k alpha:(CGFloat)a dpp:(CGFloat)scale {
     k = fmax(k, 0.01);
-    CGFloat w = r.size.width, h = r.size.height, rad = fmin(AC_R * k, fmin(w, h) * 0.5);
+    CGFloat w = r.size.width, h = r.size.height, tight = fmin(w, h) * 0.5, rad = fmin(AC_R * k, tight);
+    rad += (fmin(AC_DROP_R * k, tight) - rad) * hg_unit(bead);
     NSView *v = glass.view;
     // Glass that is faded, or hidden and shown, loses what is behind it until it is whole again. So its window
     // fades instead, and the glass in it is always at full strength.
@@ -118,6 +132,9 @@ static inline CGImageRef ac_shadow_image(CGFloat dpp) {
     if (v) {
         hg_glass_place(&glass, r, rad);
         if (glass.liquid) [v layoutSubtreeIfNeeded]; // its own layers move now, with what is on it
+        // The glass starts clipping what is in it when it is first laid out. `ink` clips itself, and the light ends
+        // in a soft edge of its own that a second one would thin.
+        if (metalRim && glass.content.clipsToBounds) glass.content.clipsToBounds = NO;
         if (v.alphaValue != a) v.alphaValue = a;
         if (v.hidden != off) v.hidden = off;
     }
@@ -125,7 +142,8 @@ static inline CGImageRef ac_shadow_image(CGFloat dpp) {
     rim.frame = r;
     line.frame = CGRectMake(0.0, 0.0, w, h);
     CGFloat tint = base + (1.0 - base) * AC_DEEP_TINT * hg_ease((h / k - AC_H) / 160.0);
-    if (tint != smoke) ink.backgroundColor = hg_rgba(HG_SMOKE, tint).CGColor;
+    CALayer *under = metalRim ? glass.content.layer : ink; // the light shines over the smoke, not through it
+    if (tint != smoke) under.backgroundColor = hg_rgba(HG_SMOKE, tint).CGColor;
     smoke = tint;
     ink.cornerRadius = line.cornerRadius = rad;
     CGFloat lip = h > 1.0 ? fmin(0.5, 22.0 * k / h) : 0.5; // the light on either lip is as deep on a tall sheet as on the pill
@@ -135,6 +153,12 @@ static inline CGImageRef ac_shadow_image(CGFloat dpp) {
     shadow.affineTransform = CGAffineTransformMakeScale(k, k);
     rim.opacity = shadow.opacity = off ? 0.0f : (float)a;
     ink.opacity = v ? 1.0f : rim.opacity;
+    light.width = (float)w;
+    light.height = (float)h;
+    light.radius = (float)rad;
+    light.dpp = (float)dpp;
+    if (off || !win) [metalRim hide];
+    else [metalRim show:light at:CGPointZero];
 }
 @end
 

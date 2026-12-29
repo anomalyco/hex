@@ -204,7 +204,7 @@ static void test_picker_and_capsule(void) {
     CHECK(ac_picker_handle_vk(&pk, VK_UP, false, false, 1.3, &cl, &sd, &rm) && pk.selected == 0);
     CHECK(ac_picker_handle_vk(&pk, VK_ESCAPE, false, false, 1.3, &cl, &sd, &rm) && cl);
     pk.open.to = 1.0;
-    CHECK(ac_picker_step(&pk, 1.0 / 120.0, false) && pk.open.x == 0.0);
+    CHECK(ac_picker_step(&pk, 1.0 / 120.0, false) && pk.open.x > 0.0 && pk.open.x < 1.0);
     int n = 0; while (ac_picker_step(&pk, 1.0 / 120.0, false) && ++n < 240) {}
     CHECK(n < 120 && pk.open.x == 1.0);
     wcscpy(pk.query, L"nope-xyz"); ac_picker_refilter(&pk);
