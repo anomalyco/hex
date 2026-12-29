@@ -9,7 +9,7 @@
  *   ./scripts/verify-dsp.sh       # poison/nocache, 64-seed VM sim, ASan+UBSan C11 torture test
  *
  * Slice parameters follow Blood's symmetric @export C ABI: every [T] crosses as (ptr, count).
- * Pass a non-null pointer when count == 0.
+ * NULL is accepted when count == 0; when count > 0, ptr must be non-null and valid for count elements.
  *
  * Opaque uint64_t handles may be safely moved across threads with external serialization
  * (including close), but must not be accessed concurrently from two threads without a lock;
@@ -203,7 +203,20 @@ int64_t  hex_dsp_rnnt_decode_flat(const hex_dsp_rnnt_config *cfg,
                                   float *io_c, uint64_t io_c_len,
                                   int32_t *io_last_token, uint64_t io_last_token_len,
                                   hex_dsp_rnnt_token *out_tokens, uint64_t out_tokens_cap);
-/* ---- Pure-Blood INT8 (sdot) quantization, GEMV/GEMM & stateful RNN-T/TDT decoder ---- */
+/* ---- Pure-Blood INT8 (sdot) quantization, GEMV/GEMM & stateful RNN-T/TDT decoder ----
+ * Optional slice arguments (src_b, bias, pred_b, out_b, tdt_durations, io_h, io_c) accept
+ * NULL when count == 0. An empty bias (count == 0) means zero bias; a short non-empty bias
+ * (0 < count < rows) is rejected with HEX_DSP_ERR_INPUT (-3).
+ *
+ * Return codes:
+ *   - hex_dsp_rnnt_i8_prepare: 1 on cache hit, 0 on miss (populate via set_layer + set_joint).
+ *   - hex_dsp_quantize_matrix_i8 / matvec_i8 / gemm_i8_batch4 / set_layer / set_joint: 0 on ok.
+ *   - hex_dsp_rnnt_i8_decode_proj: emitted token count (>= 0) on ok.
+ *   - Negative errors: HEX_DSP_ERR_HANDLE (-1) invalid/stale/busy handle;
+ *     HEX_DSP_ERR_BUFFER (-2) undersized out_tokens buffer;
+ *     HEX_DSP_ERR_INPUT (-3) invalid/oversized config, unprepared slot or cfg shape mismatch,
+ *     undersized slice, short non-empty bias, or iteration-cap overrun.
+ */
 float    hex_dsp_quantize_vec_i8(const float *x, uint64_t x_len,
                                  int8_t *xq, uint64_t xq_cap, uint64_t cols);
 int32_t  hex_dsp_quantize_matrix_i8(const float *src_a, uint64_t src_a_len,

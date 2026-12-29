@@ -297,3 +297,236 @@ test "RnntI8Decoder: Wx[0] set-0 collision, SOS cache, streaming parity, and res
     dec.reset()
     assert dec.prepare(key, cfg) == 0i32
 }
+
+priv fn i8_small_tdt_cfg() -> RnntConfig {
+    RnntConfig {
+        head_kind: RNNT_HEAD_TDT, d_enc: 8u32, pred_hidden: 4u32, pred_n_layers: 1u32,
+        pred_vocab: 4u32, joint_h: 4u32, joint_n: 6u32, blank_id: 3u32,
+        activation: RNNT_ACT_RELU, tdt_max_symbols: 1u32, tdt_global_budget: 0u32, n_durations: 2u32,
+    }
+}
+
+test "rnnt_i8: prepare rejects oversized dimensions and preserves handle" {
+    assert rnnt_i8_dims_ok(RnntConfig.parakeet_tdt_v2())
+    assert rnnt_i8_dims_ok(RnntConfig.parakeet_tdt_v3())
+    let rnnt_v2 = RnntConfig.parakeet_tdt_v2()
+    rnnt_v2.head_kind = RNNT_HEAD_RNNT
+    rnnt_v2.joint_n = 1025u32
+    rnnt_v2.n_durations = 0u32
+    assert rnnt_i8_dims_ok(rnnt_v2)
+    let rnnt_v3 = RnntConfig.parakeet_tdt_v3()
+    rnnt_v3.head_kind = RNNT_HEAD_RNNT
+    rnnt_v3.joint_n = 8193u32
+    rnnt_v3.n_durations = 0u32
+    assert rnnt_i8_dims_ok(rnnt_v3)
+
+    let hdl = hex_dsp.c.c_rnnt_i8_open()
+    assert hdl != 0
+    defer hex_dsp.c.c_rnnt_i8_close(hdl)
+    let key: u64 = 0x2000
+    let base = i8_small_tdt_cfg()
+    let err = RNNT_ERR_INPUT.to_i32()
+
+    let bad = base
+    bad.pred_n_layers = 33u32
+    assert hex_dsp.c.c_rnnt_i8_prepare(hdl, key, bad) == err
+
+    bad = base
+    bad.pred_n_layers = std.u32.MAX
+    assert hex_dsp.c.c_rnnt_i8_prepare(hdl, key, bad) == err
+
+    bad = base
+    bad.pred_hidden = 65_537u32
+    assert hex_dsp.c.c_rnnt_i8_prepare(hdl, key, bad) == err
+
+    bad = base
+    bad.pred_hidden = std.u32.MAX
+    assert hex_dsp.c.c_rnnt_i8_prepare(hdl, key, bad) == err
+
+    bad = base
+    bad.d_enc = 65_537u32
+    assert hex_dsp.c.c_rnnt_i8_prepare(hdl, key, bad) == err
+
+    bad = base
+    bad.joint_h = 65_537u32
+    assert hex_dsp.c.c_rnnt_i8_prepare(hdl, key, bad) == err
+
+    bad = base
+    bad.pred_vocab = 1_048_577u32
+    bad.joint_n = 1_048_579u32
+    assert hex_dsp.c.c_rnnt_i8_prepare(hdl, key, bad) == err
+
+    bad = base
+    bad.joint_n = 1_048_577u32
+    assert hex_dsp.c.c_rnnt_i8_prepare(hdl, key, bad) == err
+
+    bad = base
+    bad.head_kind = RNNT_HEAD_RNNT
+    bad.n_durations = 1_048_577u32
+    assert hex_dsp.c.c_rnnt_i8_prepare(hdl, key, bad) == err
+
+    assert hex_dsp.c.c_rnnt_i8_prepare(hdl, key, base) == 0i32
+}
+
+test "rnnt_i8: short non-empty bias returns ERR_INPUT while empty bias succeeds" {
+    let rows: u64 = 5
+    let cols: u64 = 16
+    let wq: Vec<i8> = Vec.filled(rows * cols, 1i8)
+    let ws: Vec<f32> = Vec.filled(rows, 0.5f32)
+    let xq: Vec<i8> = Vec.filled(4 * cols, 2i8)
+    let xs: Vec<f32> = [0.25f32, 0.25f32, 0.25f32, 0.25f32]
+    let empty_b: Vec<f32> = []
+    let short_b: Vec<f32> = Vec.filled(rows - 1, 1.0f32)
+    let one_b: Vec<f32> = [1.0f32]
+    let full_b: Vec<f32> = Vec.filled(rows, 1.0f32)
+    let out: Vec<f32> = Vec.filled(4 * rows, 0.0f32)
+    let err = RNNT_ERR_INPUT.to_i32()
+
+    assert hex_dsp.c.c_matvec_i8(wq.view_of(), ws.view_of(), xq.view_of(), 0.25f32, one_b.view_of(), mut std.buf.slice_mut<f32>(mut out.items, 0, rows), rows, cols) == err
+    assert hex_dsp.c.c_matvec_i8(wq.view_of(), ws.view_of(), xq.view_of(), 0.25f32, short_b.view_of(), mut std.buf.slice_mut<f32>(mut out.items, 0, rows), rows, cols) == err
+    assert hex_dsp.c.c_matvec_i8(wq.view_of(), ws.view_of(), xq.view_of(), 0.0f32, short_b.view_of(), mut std.buf.slice_mut<f32>(mut out.items, 0, rows), rows, cols) == err
+    assert hex_dsp.c.c_matvec_i8(wq.view_of(), ws.view_of(), xq.view_of(), 0.25f32, short_b.view_of(), mut std.buf.slice_mut<f32>(mut out.items, 0, rows), rows, 0) == err
+    assert hex_dsp.c.c_matvec_i8(wq.view_of(), ws.view_of(), xq.view_of(), 0.25f32, empty_b.view_of(), mut std.buf.slice_mut<f32>(mut out.items, 0, rows), rows, cols) == 0i32
+    assert hex_dsp.c.c_matvec_i8(wq.view_of(), ws.view_of(), xq.view_of(), 0.0f32, empty_b.view_of(), mut std.buf.slice_mut<f32>(mut out.items, 0, rows), rows, cols) == 0i32
+    assert hex_dsp.c.c_matvec_i8(wq.view_of(), ws.view_of(), xq.view_of(), 0.25f32, full_b.view_of(), mut std.buf.slice_mut<f32>(mut out.items, 0, rows), rows, cols) == 0i32
+
+    for nb in 1..=4 {
+        assert hex_dsp.c.c_gemm_i8_batch4(wq.view_of(), ws.view_of(), xq.view_of(), xs.view_of(), short_b.view_of(), mut std.buf.slice_mut<f32>(mut out.items, 0, nb * rows), nb, rows, cols) == err
+        assert hex_dsp.c.c_gemm_i8_batch4(wq.view_of(), ws.view_of(), xq.view_of(), xs.view_of(), empty_b.view_of(), mut std.buf.slice_mut<f32>(mut out.items, 0, nb * rows), nb, rows, cols) == 0i32
+    }
+
+    let hdl = hex_dsp.c.c_rnnt_i8_open()
+    assert hdl != 0
+    defer hex_dsp.c.c_rnnt_i8_close(hdl)
+    let key: u64 = 0x3000
+    let cfg = i8_small_tdt_cfg()
+    let wx: Vec<f32> = Vec.filled(64, 0.0f32)
+    let lb: Vec<f32> = Vec.filled(16, 0.0f32)
+    let pred_w: Vec<f32> = Vec.filled(16, 0.0f32)
+    let out_w: Vec<f32> = Vec.filled(24, 0.0f32)
+    let embed: Vec<f32> = Vec.filled(16, 0.0f32)
+    let durs: Vec<i32> = [0i32, 1i32]
+    let enc_proj: Vec<f32> = Vec.filled(4, 1.0f32)
+    let io_h: Vec<f32> = []
+    let io_c: Vec<f32> = []
+    let io_lt: Vec<i32> = [-1i32]
+    let ztok = RnntToken { id: 0i32, step_at_emit: 0i32, duration_frames: 0i32, p: 0.0f32 }
+    let toks: Vec<RnntToken> = Vec.filled(4, ztok)
+
+    assert hex_dsp.c.c_rnnt_i8_prepare(hdl, key, cfg) == 0i32
+    assert hex_dsp.c.c_rnnt_i8_set_layer(hdl, key, 0, wx.view_of(), wx.view_of(), lb.view_of()) == 0i32
+    assert hex_dsp.c.c_rnnt_i8_set_joint(hdl, key, pred_w.view_of(), one_b.view_of(), out_w.view_of(), empty_b.view_of()) == err
+    assert hex_dsp.c.c_rnnt_i8_set_joint(hdl, key, pred_w.view_of(), empty_b.view_of(), out_w.view_of(), one_b.view_of()) == err
+    assert hex_dsp.c.c_rnnt_i8_decode_proj(
+        hdl, key, cfg, embed.view_of(), durs.view_of(), enc_proj.view_of(), 1,
+        0u32, 0u32, 0i32,
+        mut std.buf.slice_mut<f32>(mut io_h.items, 0, 0),
+        mut std.buf.slice_mut<f32>(mut io_c.items, 0, 0),
+        mut std.buf.slice_mut<i32>(mut io_lt.items, 0, 1),
+        mut std.buf.slice_mut<RnntToken>(mut toks.items, 0, 4),
+    ) == RNNT_ERR_INPUT
+    assert hex_dsp.c.c_rnnt_i8_set_joint(hdl, key, pred_w.view_of(), empty_b.view_of(), out_w.view_of(), empty_b.view_of()) == 0i32
+    assert hex_dsp.c.c_rnnt_i8_decode_proj(
+        hdl, key, cfg, embed.view_of(), durs.view_of(), enc_proj.view_of(), 1,
+        0u32, 0u32, 0i32,
+        mut std.buf.slice_mut<f32>(mut io_h.items, 0, 0),
+        mut std.buf.slice_mut<f32>(mut io_c.items, 0, 0),
+        mut std.buf.slice_mut<i32>(mut io_lt.items, 0, 1),
+        mut std.buf.slice_mut<RnntToken>(mut toks.items, 0, 4),
+    ) >= 0
+}
+
+test "rnnt_i8: decode_proj rejects cfg shape mismatch and keeps handle usable" {
+    let hdl = hex_dsp.c.c_rnnt_i8_open()
+    assert hdl != 0
+    defer hex_dsp.c.c_rnnt_i8_close(hdl)
+    let key: u64 = 0x4000
+    let cfg = i8_small_tdt_cfg()
+    let wx: Vec<f32> = Vec.filled(64, 0.0f32)
+    let lb: Vec<f32> = Vec.filled(16, 0.0f32)
+    let pred_w: Vec<f32> = Vec.filled(16, 0.0f32)
+    let out_w: Vec<f32> = Vec.filled(24, 0.0f32)
+    // Emit token 1 with duration index 1 (1 frame) on frame 0.
+    out_w[1 * 4] = 4.0f32
+    out_w[5 * 4] = 4.0f32
+    let empty_f: Vec<f32> = []
+    assert hex_dsp.c.c_rnnt_i8_prepare(hdl, key, cfg) == 0i32
+    assert hex_dsp.c.c_rnnt_i8_set_layer(hdl, key, 0, wx.view_of(), wx.view_of(), lb.view_of()) == 0i32
+    assert hex_dsp.c.c_rnnt_i8_set_joint(hdl, key, pred_w.view_of(), empty_f.view_of(), out_w.view_of(), empty_f.view_of()) == 0i32
+
+    // Oversized caller buffers so only the prepared-slot shape guard rejects mismatches.
+    let embed: Vec<f32> = Vec.filled(128, 0.0f32)
+    let durs: Vec<i32> = [0i32, 1i32, 2i32, 3i32]
+    let enc_proj: Vec<f32> = Vec.filled(64, 0.0f32)
+    enc_proj[0] = 4.0f32
+    let io_h: Vec<f32> = []
+    let io_c: Vec<f32> = []
+    let io_lt: Vec<i32> = [-1i32]
+    let ztok = RnntToken { id: 0i32, step_at_emit: 0i32, duration_frames: 0i32, p: 0.0f32 }
+    let toks: Vec<RnntToken> = Vec.filled(8, ztok)
+
+    let bads: Vec<RnntConfig> = []
+    let m = cfg
+    m.head_kind = RNNT_HEAD_RNNT
+    bads.push(m)
+    m = cfg
+    m.d_enc = 16u32
+    bads.push(m)
+    m = cfg
+    m.pred_hidden = 8u32
+    bads.push(m)
+    m = cfg
+    m.pred_n_layers = 2u32
+    bads.push(m)
+    m = cfg
+    m.pred_vocab = 5u32
+    m.joint_n = 7u32
+    bads.push(m)
+    m = cfg
+    m.joint_h = 8u32
+    bads.push(m)
+    m = cfg
+    m.joint_n = 8u32
+    bads.push(m)
+    m = cfg
+    m.blank_id = 0u32
+    bads.push(m)
+    m = cfg
+    m.n_durations = 1u32
+    bads.push(m)
+
+    for i in 0..bads.len() {
+        let rc = hex_dsp.c.c_rnnt_i8_decode_proj(
+            hdl, key, bads[i], embed.view_of(), durs.view_of(), enc_proj.view_of(), 1,
+            0u32, 0u32, 0i32,
+            mut std.buf.slice_mut<f32>(mut io_h.items, 0, 0),
+            mut std.buf.slice_mut<f32>(mut io_c.items, 0, 0),
+            mut std.buf.slice_mut<i32>(mut io_lt.items, 0, 1),
+            mut std.buf.slice_mut<RnntToken>(mut toks.items, 0, 8),
+        )
+        assert rc == RNNT_ERR_INPUT
+    }
+
+    // Per-call tdt_max_symbols override remains valid and handle stays usable.
+    let tuned = cfg
+    tuned.tdt_max_symbols = 2u32
+    let n_tuned = hex_dsp.c.c_rnnt_i8_decode_proj(
+        hdl, key, tuned, embed.view_of(), durs.view_of(), enc_proj.view_of(), 1,
+        0u32, 0u32, 0i32,
+        mut std.buf.slice_mut<f32>(mut io_h.items, 0, 0),
+        mut std.buf.slice_mut<f32>(mut io_c.items, 0, 0),
+        mut std.buf.slice_mut<i32>(mut io_lt.items, 0, 1),
+        mut std.buf.slice_mut<RnntToken>(mut toks.items, 0, 8),
+    )
+    assert n_tuned == 1 && toks[0].id == 1i32 && toks[0].duration_frames == 1i32
+
+    let n_ok = hex_dsp.c.c_rnnt_i8_decode_proj(
+        hdl, key, cfg, embed.view_of(), durs.view_of(), enc_proj.view_of(), 1,
+        0u32, 0u32, 0i32,
+        mut std.buf.slice_mut<f32>(mut io_h.items, 0, 0),
+        mut std.buf.slice_mut<f32>(mut io_c.items, 0, 0),
+        mut std.buf.slice_mut<i32>(mut io_lt.items, 0, 1),
+        mut std.buf.slice_mut<RnntToken>(mut toks.items, 0, 8),
+    )
+    assert n_ok == 1 && toks[0].id == 1i32 && toks[0].duration_frames == 1i32
+}
