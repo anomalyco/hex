@@ -94,7 +94,7 @@ pub struct LiveVoiceGate {
 }
 
 /// 3-state voice gate matching Hex's quiet / ambiguous / speech discipline:
-/// - `quiet`: clearly at/near room floor (safe to credit pre-release silence)
+/// - `quiet`: clearly at/near room floor or pure digital silence (safe to credit pre-release silence)
 /// - `ambiguous`: trailing consonants / soft speech between quiet & speech (NEVER shortens the tail!)
 /// - `speech`: unmistakable voice above room & utterance floor (extends ReleaseTail past base)
 @budget(max_heap_allocs: 0)
@@ -102,8 +102,13 @@ pub fn LiveVoiceGate.classify(mut gate: LiveVoiceGate, rms: f32, count: u64, rec
     if !recording {
         gate.speech_rms = 0.0
     }
-    if rms < 0.000001f32 || count == 0 {
+    if count == 0 || !std.f32.is_finite(rms) || rms < 0.0f32 {
         return hex_dsp.FrameLevel { quiet: false, speech: false }
+    }
+    if rms < 0.000001f32 {
+        // Pure digital silence (muted mic, hard noise gate, or silent OS buffer) counts as quiet
+        // without pulling the learned room or idle noise floor down toward zero.
+        return hex_dsp.FrameLevel { quiet: true, speech: false }
     }
     // Cap the estimated background so speech already in progress at open is detected.
     let observed = hex_dsp.f32_clamp(rms, 0.0, 0.012)
