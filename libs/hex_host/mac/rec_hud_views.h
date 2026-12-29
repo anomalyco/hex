@@ -23,6 +23,7 @@ enum {
     RH_FLAG_CAM_FRAME_SHIFT = 11, RH_FLAG_CAM_FRAME_MASK = 3ull << 11,
     RH_FLAG_SHOW_KEYS_TILE = 1ull << 13, RH_FLAG_CAM_UNAVAILABLE = 1ull << 14,
     RH_FLAG_MIC_UNAVAIL = 1ull << 15, RH_FLAG_SYS_UNAVAIL = 1ull << 16,
+    RH_FLAG_PAUSED = 1ull << 17,
 };
 enum {
     RH_ACT_NONE = 0, RH_ACT_STOP = 1, RH_ACT_DISCARD = 2,
@@ -32,6 +33,7 @@ enum {
     RH_ACT_TOGGLE_HEVC = 12, RH_ACT_TOGGLE_2X = 13, RH_ACT_TOGGLE_CLICKS = 14,
     RH_ACT_TOGGLE_KEYS = 15, RH_ACT_SET_CAM_FRAME = 16, RH_ACT_RESTORE_DEFAULTS = 17,
     RH_ACT_SET_QUALITY = 18, RH_ACT_SELECT_MIC = 19, RH_ACT_SELECT_CAM = 20,
+    RH_ACT_TOGGLE_PAUSE = 21,
 };
 enum {
     RH_HIT_NONE = 0,
@@ -42,6 +44,7 @@ enum {
     RH_HIT_LIVE_STOP = 200, RH_HIT_LIVE_MIC = 201, RH_HIT_LIVE_SYS = 202,
     RH_HIT_LIVE_CAM = 203, RH_HIT_LIVE_ANNOT = 204, RH_HIT_LIVE_ASK_DISCARD = 205,
     RH_HIT_LIVE_DISCARD = 206, RH_HIT_LIVE_KEEP = 207, RH_HIT_LIVE_GRIP = 208,
+    RH_HIT_LIVE_PAUSE = 209,
     RH_HIT_MENU_SHELL = 300, RH_HIT_PANEL_SHELL = 400, RH_HIT_MENU_ITEM_BASE = 1000,
 };
 enum { RH_MENU_NONE = 0, RH_MENU_MIC = 1, RH_MENU_CAM = 2, RH_MENU_OPTIONS = 3 };
@@ -60,8 +63,8 @@ static const CGFloat RH_FOOT_Y = RH_TILE_Y + RH_TOGGLE_ROW_H + RH_ROW_GAP, RH_SE
 static const CGFloat RH_PROMPT_H = 40.0, RH_HANDLE_HIT = 22.0, RH_HANDLE_DOT = 10.0;
 static const CGFloat RH_TAG_INSET = 10.0, RH_TAG_H = 26.0, RH_CHANNEL_W = 38.0;
 static const CGFloat RH_SETUP_SHADE = 0.26, RH_MIN_SEL_SIDE = 32.0;
-// The live bar: stop, the time, the voice | five tools | a grip whose dots sit on the centre of the bar's end cap.
-static const CGFloat RH_LIVE_CELL = 44.0, RH_LIVE_W = 344.0, RH_LIVE_CLOCK_X = 48.0, RH_LIVE_CLOCK_W = 38.0, RH_LIVE_METER_X = 94.0;
+// The live bar: stop, the time, the voice | six tools | a grip whose dots sit on the centre of the bar's end cap.
+static const CGFloat RH_LIVE_CELL = 44.0, RH_LIVE_W = 378.0, RH_LIVE_CLOCK_X = 48.0, RH_LIVE_CLOCK_W = 38.0, RH_LIVE_METER_X = 94.0;
 static const CGFloat RH_LIVE_HEAD = RH_LIVE_CLOCK_X + RH_LIVE_CLOCK_W, RH_LIVE_TOOLS = 142.0, RH_LIVE_STEP = 34.0;
 static const CGFloat RH_LIVE_BOTTOM = 54.0, RH_LIVE_EDGE = 4.0;
 static const CGFloat RH_PROC_SPIN_R = 7.5, RH_PROC_TEXT_X = 38.0, RH_PROC_TRAIL = 18.0;

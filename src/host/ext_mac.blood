@@ -636,6 +636,10 @@ priv fn host_screen_rec_set_mic_uid(uid: str) needs { hex_host.StatusHost } {
     let _ = hex_host.StatusHost.screen_rec_set_mic_uid(ub.view_of())
 }
 
+priv fn host_screen_rec_set_quality(quality: u64) needs { hex_host.StatusHost } {
+    let _ = hex_host.StatusHost.screen_rec_set_quality(quality)
+}
+
 priv fn host_screen_rec_video_offset_ms() -> u64 needs { hex_host.StatusHost } {
     hex_host.StatusHost.screen_rec_video_offset_ms()
 }

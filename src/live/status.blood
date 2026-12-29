@@ -13,6 +13,8 @@ priv struct LiveStatusState {
     visible_applied: Option<bool> = .None
     recording: bool = false
     recording_screen: bool = false
+    recording_screen_paused: bool = false
+    recording_screen_can_pause: bool = false
     offer: bool = false
     paused: bool = false
     last_timer_sec: Option<u64> = .None
@@ -286,6 +288,8 @@ priv fn sync_live_status_menu(
     audio: AudioPipeline,
     meetings: LiveMeetingRuntime,
     recording_screen: bool,
+    recording_screen_paused: bool,
+    recording_screen_can_pause: bool,
     mut st: LiveStatusState,
     mut db: bsqlite.Database,
 ) needs { hex_host.AsrHost, hex_host.StatusHost, hex_host.AudioHost, hex_host.PasteHost, std.sys.Fs } {
@@ -316,6 +320,8 @@ priv fn sync_live_status_menu(
     let show_meeting_ind = recording && meetings.settings.show_recording_indicator && !ls.labs.hide_meeting_menu_bar_timer
     let changed = st.recording != recording
         || st.recording_screen != recording_screen
+        || st.recording_screen_paused != recording_screen_paused
+        || st.recording_screen_can_pause != recording_screen_can_pause
         || st.offer != offer
         || st.paused != paused
     if mode is .Hidden && (recording_screen || recording || offer || changed) {
@@ -345,6 +351,8 @@ priv fn sync_live_status_menu(
     }
     st.recording = recording
     st.recording_screen = recording_screen
+    st.recording_screen_paused = recording_screen_paused
+    st.recording_screen_can_pause = recording_screen_can_pause
     st.offer = offer
     st.paused = paused
     // Throttle filesystem/device scans to at most once per 30 s when idle; dictation saves only reload recents.
@@ -468,6 +476,8 @@ priv fn sync_live_status_menu(
         active_mic_idx: st.active_mic_idx,
         upcoming_meetings: up_labels,
         recording_screen,
+        recording_screen_paused,
+        recording_screen_can_pause,
         recording_screen_elapsed: screen_elapsed_str,
         capture_enabled: st.cap_enabled,
         can_restore_capture: st.recent_captures.len() > 0,
@@ -532,6 +542,13 @@ priv fn drain_status_menu_events(mut app: LiveRuntime, now_ns: u64, mut db: bsql
                     let _ = finish_live_annotate(mut app, false, host_epoch_ms().to_u64())
                 } else {
                     let _ = stop_live_screen_recording(mut app, false)
+                }
+            }
+            MenuBarAction.TogglePauseScreenRecording => {
+                if app.capture.phase is .Recording {
+                    let _ = pause_live_screen_recording(mut app, true)
+                } else if app.capture.phase is .Paused {
+                    let _ = pause_live_screen_recording(mut app, false)
                 }
             }
             MenuBarAction.CaptureArea => { let _ = trigger_live_capture(mut app, .Area) }

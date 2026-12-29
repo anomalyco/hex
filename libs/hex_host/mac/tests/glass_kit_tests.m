@@ -287,8 +287,8 @@ static void test_live_layout(void) {
     CGRect br = CGRectMake(10, 10, RH_LIVE_W, RH_LIVE_CELL);
     RhHitList h = { 0 };
     rh_draw_live_bar(NULL, br, &st, &h);
-    const int tools[5] = { RH_HIT_LIVE_MIC, RH_HIT_LIVE_SYS, RH_HIT_LIVE_CAM, RH_HIT_LIVE_ANNOT, RH_HIT_LIVE_ASK_DISCARD };
-    for (int i = 0; i < 5; i++) {
+    const int tools[6] = { RH_HIT_LIVE_PAUSE, RH_HIT_LIVE_MIC, RH_HIT_LIVE_SYS, RH_HIT_LIVE_CAM, RH_HIT_LIVE_ANNOT, RH_HIT_LIVE_ASK_DISCARD };
+    for (int i = 0; i < 6; i++) {
         const RhHit *a = hit_of(&h, tools[i]);
         assert(a && a->rect.size.width == HG_BTN && near(CGRectGetMidY(a->rect), CGRectGetMidY(br)));
         if (i) assert(near(a->rect.origin.x - hit_of(&h, tools[i - 1])->rect.origin.x, RH_LIVE_STEP));
