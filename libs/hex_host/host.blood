@@ -164,6 +164,7 @@ pub extern service PasteHost {
     fn screen_cap_request_auth() -> u64 = "hex_mac_screen_cap_request_auth"
     fn screen_list_windows(mut out: [u8]) -> u64 = "hex_mac_screen_list_windows"
     fn screen_capture_png(mode: u64, display_or_wid: u64, x: f64, y: f64, w: f64, h: f64, format_jpeg: u64, jpeg_quality: u64, scale_1x: u64, copy_clip: u64, out_path: [u8]) -> u64 = "hex_mac_screen_capture_png"
+    fn screen_capture_set_style(hide_desktop_icons: u64, window_wallpaper: u64, window_padding: u64, window_shadow: u64) -> u64 = "hex_mac_screen_capture_set_style"
     fn screen_ocr_area(display_or_wid: u64, x: f64, y: f64, w: f64, h: f64, mut out: [u8], mut status: [u64]) -> u64 = "hex_mac_screen_ocr_area"
 }
 
@@ -197,6 +198,8 @@ pub extern service StatusHost {
     fn picker_open(initial_mode: u64, rec_mic: u64, rec_sys: u64, freeze_screen: u64) -> u64 = "hex_mac_picker_open"
     fn picker_close() -> u64 = "hex_mac_picker_close"
     fn picker_poll(mut out_words: [u64], mut out_rect: [f64]) -> u64 = "hex_mac_picker_poll"
+    fn picker_set_options(timer_seconds: u64, flags: u64, pos_kind: u64, pos_x: f64, pos_y: f64) -> u64 = "hex_mac_picker_set_options"
+    fn picker_poll_options(mut out_words: [u64], mut out_pos: [f64]) -> u64 = "hex_mac_picker_poll_options"
     fn screen_rec_start(mode: u64, display_or_wid: u64, x: f64, y: f64, w: f64, h: f64, fps: u64, codec_hevc: u64, max_height: u64, scale_1x: u64, cap_sys: u64, cap_mic: u64, out_path: [u8]) -> u64 = "hex_mac_screen_rec_start"
     fn screen_rec_pause(paused: u64) -> u64 = "hex_mac_screen_rec_pause"
     fn screen_rec_set_audio_mute(mic_muted: u64, sys_muted: u64) -> u64 = "hex_mac_screen_rec_set_audio_mute"

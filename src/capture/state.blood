@@ -130,6 +130,12 @@ priv struct CaptureSettings {
     stack_corner: CapsuleCorner = CapsuleCorner.BottomLeft
     freeze_screen: bool = true
     timer_seconds: u64 = 0
+    cursor_info: bool = false
+    hide_desktop_icons: bool = false
+    toolbar_position: CaptureToolbarPos = CaptureToolbarPos.Top
+    window_wallpaper: bool = false
+    window_padding: u64 = 0
+    window_shadow: bool = false
     frame_rate: u64 = 60
     max_resolution: u64 = 0
     record_codec: RecordCodec = RecordCodec.H264
@@ -205,7 +211,13 @@ priv fn load_capture_settings(mut db: bsqlite.Database) -> CaptureSettings needs
         quick_access: cap_load_bool(mut db, "capture_quick_access", true),
         stack_corner,
         freeze_screen: cap_load_bool(mut db, "capture_freeze_screen", true),
-        timer_seconds: cap_load_u64(mut db, "capture_timer_seconds", 0),
+        timer_seconds: cap_normalize_timer_seconds(cap_load_u64(mut db, "capture_timer_seconds", 0)),
+        cursor_info: cap_load_bool(mut db, "capture_cursor_info", false),
+        hide_desktop_icons: cap_load_bool(mut db, "capture_hide_desktop_icons", false),
+        toolbar_position: CaptureToolbarPos.from_slug(load_text_setting(mut db, "capture_toolbar_position") ?? ""),
+        window_wallpaper: cap_load_bool(mut db, "capture_window_wallpaper", false),
+        window_padding: cap_normalize_window_padding(cap_load_u64(mut db, "capture_window_padding", 0)),
+        window_shadow: cap_load_bool(mut db, "capture_window_shadow", false),
         frame_rate: cap_load_u64(mut db, "capture_frame_rate", 60),
         max_resolution: cap_load_u64(mut db, "capture_max_resolution", 0),
         record_codec,
@@ -233,7 +245,8 @@ priv fn save_capture_settings(mut db: bsqlite.Database, s: CaptureSettings) need
     history_set_setting(mut db, "capture_quick_access", cap_bool_setting_str(s.quick_access))?
     history_set_setting(mut db, "capture_stack_corner", s.stack_corner.slug())?
     history_set_setting(mut db, "capture_freeze_screen", cap_bool_setting_str(s.freeze_screen))?
-    history_set_setting(mut db, "capture_timer_seconds", "${s.timer_seconds}")?
+    history_set_setting(mut db, "capture_timer_seconds", "${cap_normalize_timer_seconds(s.timer_seconds)}")?
+    cap_save_extra_settings(mut db, s)?
     history_set_setting(mut db, "capture_frame_rate", "${s.frame_rate}")?
     history_set_setting(mut db, "capture_max_resolution", "${s.max_resolution}")?
     history_set_setting(mut db, "capture_record_codec", s.record_codec.slug())?
@@ -598,6 +611,7 @@ priv struct CaptureShotTarget {
     y: f64 = 0.0
     w: f64 = 0.0
     h: f64 = 0.0
+    timer_override: Option<u64> = .None
 }
 
 @budget(max_heap_allocs: 0)

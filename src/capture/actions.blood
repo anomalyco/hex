@@ -256,6 +256,7 @@ priv fn cap_open_picker_with(mut rt: LiveCaptureRuntime, mode: CaptureMode, mut 
         }
         picker.open_ok
     } else {
+        cap_push_picker_options(rt.settings)
         let opts = HostPickerOptions { rec_mic: rt.settings.record_mic, rec_sys: rt.settings.record_sys_audio, freeze_screen: freeze }
         host_picker_open(mode.code(), opts)
     }
@@ -337,6 +338,7 @@ priv fn cap_shoot_still_with(mut app: LiveRuntime, shot: CaptureShotTarget, now_
         scale_1x: app.capture.settings.scale_1x,
         copy_clip: app.capture.settings.copy_file,
     }
+    cap_push_capture_style(app.capture.settings)
     let ok = host_screen_capture_png(native_mode, shot.target_id, shot.x, shot.y, shot.w, shot.h, opts, out_path)
     if ok && out_path.len() > 0 {
         app.capture.disk_cache.invalidate()
@@ -358,7 +360,8 @@ priv fn cap_commit_still_with(mut app: LiveRuntime, shot: CaptureShotTarget, now
         app.capture.last_error = "Enable Save or Copy to capture screenshots."
         return false
     }
-    if capture_countdown_phase(app.capture.settings.timer_seconds, shot.mode, shot.target_id, now_ms) is .Some(cd) {
+    let timer_s = shot.timer_override ?? app.capture.settings.timer_seconds
+    if capture_countdown_phase(timer_s, shot.mode, shot.target_id, now_ms) is .Some(cd) {
         // Discard any staged frozen snapshot (e.g. switched from Text to Area) so the timer captures live.
         if picker.in_memory { picker.closes += 1 } else { host_picker_close() }
         app.capture.phase = cd
@@ -432,7 +435,7 @@ priv fn step_live_capture(mut app: LiveRuntime, now_ms: u64)
     let picker = CapturePicker {}
     let _ = step_live_capture_countdown_with(mut app, now_ms, mut picker)
     let just_started_rec = false
-    let (st, m_code, tid, x, y, w, h, flags) = host_picker_poll()
+    let (st, m_code, tid, x, y, w, h, flags, timer_word) = host_picker_poll()
     let rec_busy = cap_phase_rec_active(app.capture.phase)
     if st == 2 {
         if app.capture.phase is .Picking { app.capture.phase = .Idle }
@@ -444,7 +447,7 @@ priv fn step_live_capture(mut app: LiveRuntime, now_ms: u64)
         let root = capture_root_dir(app.capture)
         match picked {
             CaptureMode.Area | CaptureMode.Window | CaptureMode.Screen => {
-                let shot = CaptureShotTarget { mode: picked, target_id: tid, x, y, w, h }
+                let shot = CaptureShotTarget { mode: picked, target_id: tid, x, y, w, h, timer_override: cap_shot_timer_override(timer_word) }
                 let _ = cap_commit_still_with(mut app, shot, now_ms, mut picker)
             }
             CaptureMode.OcrText => {
