@@ -303,7 +303,7 @@ priv fn cmd_headless_daemon(
                                             let final_txt = process_transcript(txt, rules.view_of(), cont, 0, "daemon")
                                             let dur = (tuple.0.len() * 1000) / 16_000
                                             let _ = try {
-                                                let _ = history_record(mut db, HistoryInsert { created_ms: host_epoch_ms(), raw_text: txt.clone(), final_text: final_txt.clone(), app_bundle: "daemon", model_name: model_label.clone(), duration_ms: dur.to_i64(), asr_ms: ms.to_i64() })?
+                                                let _ = history_record_if_retained(mut db, HistoryInsert { created_ms: host_epoch_ms(), raw_text: txt.clone(), final_text: final_txt.clone(), app_bundle: "daemon", model_name: model_label.clone(), duration_ms: dur.to_i64(), asr_ms: ms.to_i64() })?
                                                 true
                                             } catch {
                                                 err => {

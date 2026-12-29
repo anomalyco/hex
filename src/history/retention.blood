@@ -1,0 +1,24 @@
+/// Retention-gated transcript recording for callers without an in-memory `LiveSettings` snapshot
+/// (headless daemon and CLI `--transcribe-wav`). Reads `history_retention` from `settings` on
+/// every write and propagates SQLite errors so unreadable settings fail closed.
+namespace hex
+
+/// Returns `true` when `db`'s `history_retention` setting permits recording new transcripts.
+/// Unset defaults to `HistoryRetention.Forever` (matching live startup). Propagates `bsqlite.Error`
+/// so callers never silently persist when `settings` cannot be read.
+priv fn history_retention_enabled(mut db: bsqlite.Database) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    let .Some(raw) = history_get_setting(mut db, "history_retention")? else {
+        return true
+    }
+    let norm = std.text.ascii_lower_str(raw.trim())
+    !HistoryRetention.from_slug(norm).is_disabled()
+}
+
+/// Inserts `row` into `transcripts` unless `history_retention` is disabled (`off` / `none`).
+/// Returns `.Some(rowid)` when recorded, `.None` when skipped, and fails closed on SQLite errors.
+priv fn history_record_if_retained(mut db: bsqlite.Database, row: HistoryInsert) -> Option<i64> needs { std.sys.Fs } fails { bsqlite.Error } {
+    if !history_retention_enabled(mut db)? {
+        return .None
+    }
+    .Some(history_record(mut db, row)?)
+}
