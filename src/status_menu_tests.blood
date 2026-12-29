@@ -15,6 +15,8 @@ test "status menu tag decoder maps static commands, captures, recents, models an
     assert decode_menu_bar_tag(MENU_TAG_TAKE_SCREENSHOT) == .TakeScreenshot
     assert decode_menu_bar_tag(MENU_TAG_STOP_SCREEN_REC) == .StopScreenRecording
     assert decode_menu_bar_tag(MENU_TAG_RESTORE_CAPTURE) == .RestoreLastCapture
+    assert decode_menu_bar_tag(MENU_TAG_CAP_PREV_AREA) == .CapturePreviousArea
+    assert decode_menu_bar_tag(31) == .CapturePreviousArea
     assert decode_menu_bar_tag(MENU_TAG_OPEN_SHOTS_DIR) == .OpenScreenshotsFolder
     assert decode_menu_bar_tag(MENU_TAG_OPEN_RECS_DIR) == .OpenRecordingsFolder
     assert decode_menu_bar_tag(MENU_TAG_CAP_RECENT_COPY_BASE + 1) == .CopyRecentCapture { index: 1 }
@@ -111,6 +113,12 @@ test "status menu includes paste picker, capture section icons, icon-free footer
     assert spec.contains("Record Screen\tvideo\n")
     assert spec.contains("B\tMore Capture\n")
     assert spec.contains("Capture Area\trectangle.dashed\n")
+    assert spec.contains("Capture Area\trectangle.dashed\nI\t31\t0\t0\t\t\tCapture Previous Area\tarrow.clockwise\n")
+    assert spec.contains("I\t31\t0\t0\t\t\tCapture Previous Area\tarrow.clockwise\nI\t15\t0\t1\t\t\tCapture Window\tmacwindow\n")
+    snap.has_last_area = true
+    let with_area = build_status_menu_spec(snap)
+    assert with_area.contains("I\t31\t0\t1\t\t\tCapture Previous Area\tarrow.clockwise\n")
+    snap.has_last_area = false
     assert spec.contains("Capture Window\tmacwindow\n")
     assert spec.contains("Capture Full Screen\tdisplay\n")
     assert spec.contains("I\t27\t0\t0\t\t\tRestore Last Capture\tarrow.uturn.backward.square\n")
@@ -366,6 +374,7 @@ test "status menu advertises only active non-clashing capture shortcuts" {
         toolbar_hotkey: .Some(HotkeyBinding { ctrl: .Any, opt: .Any, cmd: .Any, key_code: .Some(18u16), mode: .Tap }),
         history_hotkey: .Some(HotkeyBinding { ctrl: .Any, opt: .Any, cmd: .Any, key_code: .Some(22u16), mode: .Tap }),
         area_hotkey: .Some(HotkeyBinding { cmd: .Any, shift: .Any, key_code: .Some(21u16), mode: .Tap }),
+        repeat_area_hotkey: .Some(HotkeyBinding { cmd: .Any, shift: .Any, key_code: .Some(19u16), mode: .Tap }),
         window_hotkey: .Some(HotkeyBinding { cmd: .Any, shift: .Any, key_code: .Some(23u16), mode: .Tap }),
         screen_hotkey: .Some(HotkeyBinding { cmd: .Any, shift: .Any, key_code: .Some(20u16), mode: .Tap }),
         text_hotkey: .Some(HotkeyBinding { ctrl: .Any, shift: .Any, key_code: .Some(31u16), mode: .Tap }),
@@ -376,6 +385,7 @@ test "status menu advertises only active non-clashing capture shortcuts" {
     assert sc.toolbar == MenuKeyEq { key: "1", mods: "^oc" }
     assert sc.history == MenuKeyEq { key: "6", mods: "^oc" }
     assert sc.area == MenuKeyEq { key: "4", mods: "sc" }
+    assert sc.repeat == MenuKeyEq { key: "2", mods: "sc" }
     assert sc.window == MenuKeyEq { key: "5", mods: "sc" }
     assert sc.screen == MenuKeyEq { key: "3", mods: "sc" }
     assert sc.ocr == MenuKeyEq { key: "o", mods: "^s" }
@@ -404,8 +414,12 @@ test "status menu advertises only active non-clashing capture shortcuts" {
     assert spec.contains("I\t17\t0\t1\to\t^s\tCopy Text (OCR)\ttext.viewfinder\n")
     assert spec.contains("I\t18\t0\t1\t7\tsc\tRecord Screen\tvideo\n")
     assert spec.contains("I\t14\t0\t1\t4\tsc\tCapture Area\trectangle.dashed\n")
+    assert spec.contains("I\t14\t0\t1\t4\tsc\tCapture Area\trectangle.dashed\nI\t31\t0\t0\t2\tsc\tCapture Previous Area\tarrow.clockwise\n")
     assert spec.contains("I\t15\t0\t1\t5\tsc\tCapture Window\tmacwindow\n")
     assert spec.contains("I\t16\t0\t1\t3\tsc\tCapture Full Screen\tdisplay\n")
+    snap.has_last_area = true
+    let enabled_spec = build_status_menu_spec(snap)
+    assert enabled_spec.contains("I\t31\t0\t1\t2\tsc\tCapture Previous Area\tarrow.clockwise\n")
 
     // Paused or disabled capture suppresses every advertised shortcut.
     assert resolve_capture_menu_shortcuts(cap, primary, empty_extras.view_of(), .Some(paste), .None, true) == CaptureMenuShortcuts {}
@@ -454,4 +468,13 @@ test "status menu advertises only active non-clashing capture shortcuts" {
     assert tb_sc.history == MenuKeyEq { key: "5", mods: "sc" }
     assert tb_sc.area == MenuKeyEq {}
     assert tb_sc.window == MenuKeyEq {}
+
+    let repeat_clash = CaptureSettings {
+        enabled: true,
+        area_hotkey: .Some(HotkeyBinding { cmd: .Any, shift: .Any, key_code: .Some(19u16), mode: .Tap }),
+        repeat_area_hotkey: .Some(HotkeyBinding { cmd: .Any, shift: .Any, key_code: .Some(19u16), mode: .Tap }),
+    }
+    let repeat_sc = resolve_capture_menu_shortcuts(repeat_clash, primary, empty_extras.view_of(), .None, .None, false)
+    assert repeat_sc.area == MenuKeyEq { key: "2", mods: "sc" }
+    assert repeat_sc.repeat == MenuKeyEq {}
 }

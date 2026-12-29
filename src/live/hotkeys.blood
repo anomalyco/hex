@@ -12,6 +12,7 @@ priv struct HotkeyTriggers {
     capture: Option<CaptureMode> = .None
     capture_toolbar: bool = false
     capture_history: bool = false
+    capture_repeat_area: bool = false
     capture_cancel: bool = false
     annotate: bool = false
     annotate_down: bool = false
@@ -520,6 +521,15 @@ priv fn drain_hotkeys_with(
                 esc_recording = take.esc_recording
             }
             triggers.capture_history = true
+            continue
+        } else if cap_cfg.enabled && cap_cfg.repeat_area_hotkey is .Some(rb) && matches_paste_last_binding(.Some(rb), raw_rk) {
+            if hk_consume_still_capture_ls(mut ls, mut take, rb, ev_mask, now_ns, mut events) {
+                ls.pending_click = .None
+                active = take.active
+                capturing = take.capturing
+                esc_recording = take.esc_recording
+            }
+            triggers.capture_repeat_area = true
             continue
         } else if cap_cfg.enabled && hk_match_still_capture(cap_cfg, raw_rk) is .Some((cm, sb)) {
             if hk_consume_still_capture_ls(mut ls, mut take, sb, ev_mask, now_ns, mut events) {

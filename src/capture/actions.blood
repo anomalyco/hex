@@ -210,6 +210,7 @@ priv fn cap_shoot_still_with(mut app: LiveRuntime, shot: CaptureShotTarget, now_
     }
     cap_push_capture_style(app.capture.settings)
     let ok = host_screen_capture_png(native_mode, shot.target_id, shot.x, shot.y, shot.w, shot.h, opts, out_path)
+    if ok { cap_record_last_area(mut app, shot) }
     if ok { capture_mark_intro_seen_mem(mut app) }
     if ok && save_priv && out_path.len() > 0 {
         capture_maybe_sweep_history(mut app, now_ms, true)

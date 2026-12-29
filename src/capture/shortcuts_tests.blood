@@ -38,6 +38,7 @@ test "capture shortcut defaults seed only missing SQLite rows and preserve expli
         assert dev_cfg.area_hotkey is .None
         assert dev_cfg.history_hotkey is .None
         assert dev_cfg.record_hotkey is .None
+        assert dev_cfg.repeat_area_hotkey is .None
 
         let rel_cfg = load_capture_settings_for(mut db, true)
         assert rel_cfg.toolbar_hotkey == .Some(cap_default_toolbar_hotkey())
@@ -48,18 +49,21 @@ test "capture shortcut defaults seed only missing SQLite rows and preserve expli
         assert rel_cfg.history_hotkey == .Some(cap_default_history_hotkey())
         assert rel_cfg.record_hotkey == .Some(cap_default_record_hotkey())
         assert rel_cfg.annotate_hotkey is .None
+        assert rel_cfg.repeat_area_hotkey is .None
 
         // Explicitly clearing a slot writes "none" and must stay .None on reload.
         let edited = rel_cfg.clone()
         edited.toolbar_hotkey = .None
         edited.history_hotkey = .None
         edited.area_hotkey = .Some(HotkeyBinding.paste_last_default())
+        edited.repeat_area_hotkey = .Some(HotkeyBinding.paste_last_default())
         save_capture_settings(mut db, edited)?
 
         let reloaded = load_capture_settings_for(mut db, true)
         assert reloaded.toolbar_hotkey is .None
         assert reloaded.history_hotkey is .None
         assert reloaded.area_hotkey == .Some(HotkeyBinding.paste_last_default())
+        assert reloaded.repeat_area_hotkey == .Some(HotkeyBinding.paste_last_default())
         assert reloaded.screen_hotkey == .Some(cap_default_screen_hotkey())
 
         // Upgrading a profile where area_hotkey already holds ⌃⌥⌘1 must not seed a conflicting toolbar default.
@@ -94,6 +98,12 @@ test "capture_clear_record_hotkey_clash clears overlaps except lower-priority te
     let s_an = CaptureSettings { annotate_hotkey: .Some(chord), record_hotkey: .Some(chord) }
     assert capture_clear_record_hotkey_clash(mut s_an)
     assert s_an.record_hotkey is .None
+
+    let s_ra = CaptureSettings { repeat_area_hotkey: .Some(chord), record_hotkey: .Some(chord) }
+    assert capture_clear_record_hotkey_clash(mut s_ra)
+    assert s_ra.record_hotkey is .None
+    assert cap_conflicts_any_capture(chord, CaptureSettings { repeat_area_hotkey: .Some(chord) })
+    assert !cap_conflicts_any_capture(chord, CaptureSettings { repeat_area_hotkey: .Some(unique) })
 
     // text_hotkey never displaces a saved record_hotkey (Rust Hex #4319).
     let s_tx = CaptureSettings { text_hotkey: .Some(chord), record_hotkey: .Some(chord) }
@@ -159,7 +169,7 @@ test "direct capture opens barless for area/window/ocr, shoots screen immediatel
     }
 }
 
-test "toolbar and history hotkeys arm wake/swallow slots c12/c13 and dispatch cleanly" {
+test "toolbar, history, and repeat-area hotkeys arm wake/swallow slots c12/c13/c14 and dispatch cleanly" {
     let ls = LiveSettings {
         binding: HotkeyBinding.default(),
         matcher: HotkeyMatcher.new(HotkeyBinding.default()),
@@ -169,29 +179,33 @@ test "toolbar and history hotkeys arm wake/swallow slots c12/c13 and dispatch cl
         model_label: "",
         home_dir: "",
     }
+    let repeat_binding = HotkeyBinding { cmd: .Any, shift: .Any, key_code: .Some(25u16), mode: .Tap }
     let cap = CaptureSettings {
         enabled: true,
         toolbar_hotkey: .Some(cap_default_toolbar_hotkey()),
         history_hotkey: .Some(cap_default_history_hotkey()),
         area_hotkey: .Some(cap_default_area_hotkey()),
+        repeat_area_hotkey: .Some(repeat_binding),
     }
     let wf = compute_hotkey_wake_filter(ls, false, false, false, cap)
     assert !wf.wake_all
     assert (wf.mod_keys_lo & (1u64 << KEY_ANSI_1.to_u64())) != 0
     assert (wf.mod_keys_lo & (1u64 << KEY_ANSI_6.to_u64())) != 0
+    assert (wf.mod_keys_lo & (1u64 << 25u64)) != 0
 
     let sw = compute_hotkey_swallow_chords(ls, HotkeyTakeFlags {}, false, cap)
     assert sw.c12 == hk_encode_swallow_chord(cap.toolbar_hotkey) && sw.c12 != 0
     assert sw.c13 == hk_encode_swallow_chord(cap.history_hotkey) && sw.c13 != 0
+    assert sw.c14 == hk_encode_swallow_chord(cap.repeat_area_hotkey) && sw.c14 != 0
 
     // Stay armed during non-preemptible processing (they never touch the mic).
     let sw_busy = compute_hotkey_swallow_chords(ls, HotkeyTakeFlags { active: true }, false, cap)
-    assert sw_busy.c12 == sw.c12 && sw_busy.c13 == sw.c13
+    assert sw_busy.c12 == sw.c12 && sw_busy.c13 == sw.c13 && sw_busy.c14 == sw.c14
 
     let cap_off = cap.clone()
     cap_off.enabled = false
     let sw_off = compute_hotkey_swallow_chords(ls, HotkeyTakeFlags {}, false, cap_off)
-    assert sw_off.c12 == 0 && sw_off.c13 == 0
+    assert sw_off.c12 == 0 && sw_off.c13 == 0 && sw_off.c14 == 0
 
     provide { hex_host.HotkeyHost, hex_host.PasteHost } {
         let mask = MOD_L_CTRL | MOD_L_OPT | MOD_L_CMD
@@ -205,14 +219,21 @@ test "toolbar and history hotkeys arm wake/swallow slots c12/c13 and dispatch cl
             .Key { ev: .KeyDown { code: KEY_ANSI_1, mask, is_repeat: false, t_ns: 100 } },
         ]
         let _ = drain_hotkeys_with(0, move inj_tb, mut ls, machine, 100, mut auto_sub, cap, mut tr_tb, mut pg, mut evs, HotkeyActiveModes {})
-        assert tr_tb.capture_toolbar && !tr_tb.capture_history && tr_tb.capture is .None
+        assert tr_tb.capture_toolbar && !tr_tb.capture_history && !tr_tb.capture_repeat_area && tr_tb.capture is .None
 
         let tr_hi = HotkeyTriggers {}
         let inj_hi: Vec<PolledHotkeyEvent> = [
             .Key { ev: .KeyDown { code: KEY_ANSI_6, mask, is_repeat: false, t_ns: 200 } },
         ]
         let _ = drain_hotkeys_with(0, move inj_hi, mut ls, machine, 200, mut auto_sub, cap, mut tr_hi, mut pg, mut evs, HotkeyActiveModes {})
-        assert tr_hi.capture_history && !tr_hi.capture_toolbar && tr_hi.capture is .None
+        assert tr_hi.capture_history && !tr_hi.capture_toolbar && !tr_hi.capture_repeat_area && tr_hi.capture is .None
+
+        let tr_ra = HotkeyTriggers {}
+        let inj_ra: Vec<PolledHotkeyEvent> = [
+            .Key { ev: .KeyDown { code: 25u16, mask: MOD_L_CMD | MOD_L_SHIFT, is_repeat: false, t_ns: 300 } },
+        ]
+        let _ = drain_hotkeys_with(0, move inj_ra, mut ls, machine, 300, mut auto_sub, cap, mut tr_ra, mut pg, mut evs, HotkeyActiveModes {})
+        assert tr_ra.capture_repeat_area && !tr_ra.capture_toolbar && !tr_ra.capture_history && tr_ra.capture is .None
     }
 }
 

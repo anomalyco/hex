@@ -13,6 +13,7 @@ priv struct StatusCaptureHotkeySig {
     toolbar: Option<HotkeyBinding> = .None
     history: Option<HotkeyBinding> = .None
     area: Option<HotkeyBinding> = .None
+    repeat: Option<HotkeyBinding> = .None
     window: Option<HotkeyBinding> = .None
     screen: Option<HotkeyBinding> = .None
     text: Option<HotkeyBinding> = .None
@@ -34,6 +35,7 @@ priv fn status_capture_hotkey_sig(ls: LiveSettings, cap_cfg: CaptureSettings) ->
         toolbar: cap_cfg.toolbar_hotkey,
         history: cap_cfg.history_hotkey,
         area: cap_cfg.area_hotkey,
+        repeat: cap_cfg.repeat_area_hotkey,
         window: cap_cfg.window_hotkey,
         screen: cap_cfg.screen_hotkey,
         text: cap_cfg.text_hotkey,
@@ -65,6 +67,7 @@ priv struct LiveStatusState {
     captures_dirty: bool = false
     cap_enabled: bool = true
     cap_same_folder: bool = false
+    last_has_area: bool = false
     cap_hk_sig: StatusCaptureHotkeySig = StatusCaptureHotkeySig {}
     cap_root: str = ""
     cap_shots_mtime_ns: u64 = 0
@@ -337,6 +340,7 @@ priv fn sync_live_status_menu(
     audio: AudioPipeline,
     meetings: LiveMeetingRuntime,
     cap_cfg: CaptureSettings,
+    has_last_area: bool,
     recording_screen: bool,
     recording_screen_paused: bool,
     recording_screen_can_pause: bool,
@@ -408,9 +412,11 @@ priv fn sync_live_status_menu(
     let hk_sig = status_capture_hotkey_sig(ls, cap_cfg)
     let hk_changed = hk_sig != st.cap_hk_sig
     st.cap_hk_sig = move hk_sig
+    let has_area_changed = st.last_has_area != has_last_area
+    st.last_has_area = has_last_area
     // Throttle filesystem/device scans to at most once per 30 s when idle; dictation saves only reload recents.
     let full_refresh = changed || st.last_refresh_ns == 0 || now_ns < st.last_refresh_ns || (now_ns - st.last_refresh_ns) >= 30_000_000_000
-    let need_rebuild = full_refresh || hk_changed || st.recents_dirty || st.captures_dirty || (timer_ticked && (recording_screen || recording))
+    let need_rebuild = full_refresh || hk_changed || has_area_changed || st.recents_dirty || st.captures_dirty || (timer_ticked && (recording_screen || recording))
     if !need_rebuild {
         return
     }
@@ -544,6 +550,7 @@ priv fn sync_live_status_menu(
         capture_enabled: st.cap_enabled,
         capture_shortcuts: move cap_shortcuts,
         same_capture_folder: st.cap_same_folder,
+        has_last_area,
         can_restore_capture: st.recent_captures.len() > 0,
         recent_captures: clone_recent_captures(st.recent_captures.view_of()),
         shortcuts_paused: paused,
@@ -616,6 +623,7 @@ priv fn drain_status_menu_events(mut app: LiveRuntime, now_ns: u64, mut db: bsql
                 }
             }
             MenuBarAction.CaptureArea => { let _ = trigger_live_capture_direct(mut app, .Area, host_epoch_ms().to_u64()) }
+            MenuBarAction.CapturePreviousArea => { let _ = trigger_live_capture_repeat_area(mut app, host_epoch_ms().to_u64()) }
             MenuBarAction.CaptureWindow => { let _ = trigger_live_capture_direct(mut app, .Window, host_epoch_ms().to_u64()) }
             MenuBarAction.CaptureScreen => { let _ = trigger_live_capture_direct(mut app, .Screen, host_epoch_ms().to_u64()) }
             MenuBarAction.CaptureOcr => { let _ = trigger_live_capture_direct(mut app, .OcrText, host_epoch_ms().to_u64()) }

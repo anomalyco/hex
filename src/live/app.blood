@@ -592,6 +592,8 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
             }
         } else if triggers.capture_toolbar {
             let _ = trigger_live_capture(mut app, .Area)
+        } else if triggers.capture_repeat_area {
+            let _ = trigger_live_capture_repeat_area(mut app, host_epoch_ms().to_u64())
         } else if cap_trigger is .Some(cm) {
             let _ = trigger_live_capture_direct(mut app, cm, host_epoch_ms().to_u64())
         }

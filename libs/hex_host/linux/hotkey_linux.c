@@ -758,9 +758,9 @@ uint64_t hex_mac_hotkey_set_wake_filter(uint64_t handle, uint64_t wake_all, uint
 }
 
 uint64_t hex_mac_hotkey_set_swallow_chords(uint64_t handle, uint64_t c0, uint64_t c1, uint64_t c2, uint64_t c3, uint64_t c4,
-    uint64_t c5, uint64_t c6, uint64_t c7, uint64_t c8, uint64_t c9, uint64_t c10, uint64_t c11, uint64_t c12, uint64_t c13) {
+    uint64_t c5, uint64_t c6, uint64_t c7, uint64_t c8, uint64_t c9, uint64_t c10, uint64_t c11, uint64_t c12, uint64_t c13, uint64_t c14) {
     // Passive XRecord/evdev listeners cannot swallow key events; keep ABI parity without dead state.
-    (void)c0; (void)c1; (void)c2; (void)c3; (void)c4; (void)c5; (void)c6; (void)c7; (void)c8; (void)c9; (void)c10; (void)c11; (void)c12; (void)c13;
+    (void)c0; (void)c1; (void)c2; (void)c3; (void)c4; (void)c5; (void)c6; (void)c7; (void)c8; (void)c9; (void)c10; (void)c11; (void)c12; (void)c13; (void)c14;
     return handle != 0 ? 1u : 0u;
 }
 

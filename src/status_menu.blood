@@ -46,6 +46,7 @@ priv const MENU_TAG_RESTORE_CAPTURE: u64 = 27
 priv const MENU_TAG_OPEN_SHOTS_DIR: u64 = 28
 priv const MENU_TAG_OPEN_RECS_DIR: u64 = 29
 priv const MENU_TAG_PAUSE_SCREEN_REC: u64 = 30
+priv const MENU_TAG_CAP_PREV_AREA: u64 = 31
 priv const MENU_TAG_RECENT_BASE: u64 = 1_000
 priv const MENU_TAG_MODEL_BASE: u64 = 2_000
 priv const MENU_TAG_MIC_DEFAULT: u64 = 2_999
@@ -74,6 +75,7 @@ priv enum MenuBarAction {
     StopScreenRecording
     TogglePauseScreenRecording
     CaptureArea
+    CapturePreviousArea
     CaptureWindow
     CaptureScreen
     CaptureOcr
@@ -112,6 +114,7 @@ priv fn decode_menu_bar_tag(tag: u64) -> MenuBarAction {
     if tag == MENU_TAG_STOP_SCREEN_REC { return .StopScreenRecording }
     if tag == MENU_TAG_PAUSE_SCREEN_REC { return .TogglePauseScreenRecording }
     if tag == MENU_TAG_CAP_AREA { return .CaptureArea }
+    if tag == MENU_TAG_CAP_PREV_AREA { return .CapturePreviousArea }
     if tag == MENU_TAG_CAP_WINDOW { return .CaptureWindow }
     if tag == MENU_TAG_CAP_SCREEN { return .CaptureScreen }
     if tag == MENU_TAG_CAP_OCR { return .CaptureOcr }
@@ -181,6 +184,7 @@ priv struct CaptureMenuShortcuts {
     ocr: MenuKeyEq = MenuKeyEq {}
     record: MenuKeyEq = MenuKeyEq {}
     area: MenuKeyEq = MenuKeyEq {}
+    repeat: MenuKeyEq = MenuKeyEq {}
     window: MenuKeyEq = MenuKeyEq {}
     screen: MenuKeyEq = MenuKeyEq {}
     annotate: MenuKeyEq = MenuKeyEq {}
@@ -257,7 +261,7 @@ priv fn menu_claim_capture_key(
 }
 
 /// Resolves active, non-clashing menu-bar key equivalents for Capture items in `drain_hotkeys`
-/// precedence order (`toolbar`, `history`, `area`, `window`, `screen`, `text`, `record`, `annotate`).
+/// precedence order (`toolbar`, `history`, `area`, `repeat`, `window`, `screen`, `text`, `record`, `annotate`).
 /// Skips unset, inactive (disabled/paused), and bindings clashing with dictation, paste-last,
 /// cancel, static menu shortcuts (`⌥⇧V`, `⌘,`, `⌘Q`), or earlier capture shortcuts.
 priv fn resolve_capture_menu_shortcuts(
@@ -284,12 +288,13 @@ priv fn resolve_capture_menu_shortcuts(
     let toolbar = menu_claim_capture_key(cap_cfg.toolbar_hotkey, mut seen_b, mut seen_k)
     let history = menu_claim_capture_key(cap_cfg.history_hotkey, mut seen_b, mut seen_k)
     let area = menu_claim_capture_key(cap_cfg.area_hotkey, mut seen_b, mut seen_k)
+    let repeat = menu_claim_capture_key(cap_cfg.repeat_area_hotkey, mut seen_b, mut seen_k)
     let window = menu_claim_capture_key(cap_cfg.window_hotkey, mut seen_b, mut seen_k)
     let screen = menu_claim_capture_key(cap_cfg.screen_hotkey, mut seen_b, mut seen_k)
     let ocr = menu_claim_capture_key(cap_cfg.text_hotkey, mut seen_b, mut seen_k)
     let record = menu_claim_capture_key(cap_cfg.record_hotkey, mut seen_b, mut seen_k)
     let annotate = menu_claim_capture_key(cap_cfg.annotate_hotkey, mut seen_b, mut seen_k)
-    CaptureMenuShortcuts { toolbar, history, ocr, record, area, window, screen, annotate }
+    CaptureMenuShortcuts { toolbar, history, ocr, record, area, repeat, window, screen, annotate }
 }
 
 /// True when the screenshots and recordings folders normalize to the same non-empty path.
@@ -322,6 +327,7 @@ priv struct StatusMenuSnapshot {
     capture_enabled: bool = true
     capture_shortcuts: CaptureMenuShortcuts = CaptureMenuShortcuts {}
     same_capture_folder: bool = false
+    has_last_area: bool = false
     can_restore_capture: bool = false
     recent_captures: Vec<RecentCaptureMenuEntry> = []
     shortcuts_paused: bool = false
@@ -537,6 +543,7 @@ priv fn build_status_menu_spec(snap: StatusMenuSnapshot) -> str {
         }
         out.push("B\tMore Capture\n")
         out.push("I\t${MENU_TAG_CAP_AREA}\t0\t1\t${sc.area.key}\t${sc.area.mods}\tCapture Area\trectangle.dashed\n")
+        out.push("I\t${MENU_TAG_CAP_PREV_AREA}\t0\t${menu_flag(snap.has_last_area)}\t${sc.repeat.key}\t${sc.repeat.mods}\tCapture Previous Area\tarrow.clockwise\n")
         out.push("I\t${MENU_TAG_CAP_WINDOW}\t0\t1\t${sc.window.key}\t${sc.window.mods}\tCapture Window\tmacwindow\n")
         out.push("I\t${MENU_TAG_CAP_SCREEN}\t0\t1\t${sc.screen.key}\t${sc.screen.mods}\tCapture Full Screen\tdisplay\n")
         out.push("S\n")

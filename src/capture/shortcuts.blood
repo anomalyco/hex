@@ -102,6 +102,7 @@ priv fn cap_conflicts_any_capture(cand: HotkeyBinding, s: CaptureSettings) -> bo
         || (s.screen_hotkey is .Some(b) && hotkey_chords_conflict(cand, b))
         || (s.text_hotkey is .Some(b) && hotkey_chords_conflict(cand, b))
         || (s.history_hotkey is .Some(b) && hotkey_chords_conflict(cand, b))
+        || (s.repeat_area_hotkey is .Some(b) && hotkey_chords_conflict(cand, b))
         || (s.record_hotkey is .Some(b) && hotkey_chords_conflict(cand, b))
         || (s.annotate_hotkey is .Some(b) && hotkey_chords_conflict(cand, b))
 }
@@ -150,6 +151,7 @@ priv fn capture_clear_record_hotkey_clash(mut s: CaptureSettings) -> bool {
         || (s.window_hotkey is .Some(b) && hotkey_chords_conflict(rec, b))
         || (s.screen_hotkey is .Some(b) && hotkey_chords_conflict(rec, b))
         || (s.history_hotkey is .Some(b) && hotkey_chords_conflict(rec, b))
+        || (s.repeat_area_hotkey is .Some(b) && hotkey_chords_conflict(rec, b))
     if clashes {
         s.record_hotkey = .None
         return true

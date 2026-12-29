@@ -197,7 +197,7 @@ priv fn csv_show_sym_hotkeys(data: CaptureSettingsPanelData) -> bool {
     host_sym_hotkeys_supported() && (data.sym_hotkeys_available || data.sym_hotkeys_has_backup)
 }
 
-priv const CSV_SHORTCUT_BASE_ROWS: u64 = 8
+priv const CSV_SHORTCUT_BASE_ROWS: u64 = 9
 
 priv fn csv_shortcut_row_count(show_sym: bool) -> u64 {
     if show_sym { CSV_SHORTCUT_BASE_ROWS + 1 } else { CSV_SHORTCUT_BASE_ROWS }
@@ -530,14 +530,15 @@ priv fn draw_capture_settings_panel(
     let rs = data.recording_slot
     csv_draw_shortcut_row(mut fb, mut tb, csv_row(lay.card3, 0), "Open capture toolbar", ShortcutSlot.CapToolbar, data.cfg.toolbar_hotkey, rh, rs, p, clip, pal)
     csv_draw_shortcut_row(mut fb, mut tb, csv_row(lay.card3, 1), "Capture area", ShortcutSlot.CapArea, data.cfg.area_hotkey, rh, rs, p, clip, pal)
-    csv_draw_shortcut_row(mut fb, mut tb, csv_row(lay.card3, 2), "Capture window", ShortcutSlot.CapWindow, data.cfg.window_hotkey, rh, rs, p, clip, pal)
-    csv_draw_shortcut_row(mut fb, mut tb, csv_row(lay.card3, 3), "Capture full screen", ShortcutSlot.CapScreen, data.cfg.screen_hotkey, rh, rs, p, clip, pal)
-    csv_draw_shortcut_row(mut fb, mut tb, csv_row(lay.card3, 4), "Copy text (OCR)", ShortcutSlot.CapOcr, data.cfg.text_hotkey, rh, rs, p, clip, pal)
-    csv_draw_shortcut_row(mut fb, mut tb, csv_row(lay.card3, 5), "Capture history", ShortcutSlot.CapHistory, data.cfg.history_hotkey, rh, rs, p, clip, pal)
-    csv_draw_shortcut_row(mut fb, mut tb, csv_row(lay.card3, 6), "Record screen", ShortcutSlot.CapRecord, data.cfg.record_hotkey, rh, rs, p, clip, pal)
-    csv_draw_shortcut_row(mut fb, mut tb, csv_row(lay.card3, 7), "Annotate screen", ShortcutSlot.CapAnnotate, data.cfg.annotate_hotkey, rh, rs, p, clip, pal)
+    csv_draw_shortcut_row(mut fb, mut tb, csv_row(lay.card3, 2), "Capture previous area", ShortcutSlot.CapRepeatArea, data.cfg.repeat_area_hotkey, rh, rs, p, clip, pal)
+    csv_draw_shortcut_row(mut fb, mut tb, csv_row(lay.card3, 3), "Capture window", ShortcutSlot.CapWindow, data.cfg.window_hotkey, rh, rs, p, clip, pal)
+    csv_draw_shortcut_row(mut fb, mut tb, csv_row(lay.card3, 4), "Capture full screen", ShortcutSlot.CapScreen, data.cfg.screen_hotkey, rh, rs, p, clip, pal)
+    csv_draw_shortcut_row(mut fb, mut tb, csv_row(lay.card3, 5), "Copy text (OCR)", ShortcutSlot.CapOcr, data.cfg.text_hotkey, rh, rs, p, clip, pal)
+    csv_draw_shortcut_row(mut fb, mut tb, csv_row(lay.card3, 6), "Capture history", ShortcutSlot.CapHistory, data.cfg.history_hotkey, rh, rs, p, clip, pal)
+    csv_draw_shortcut_row(mut fb, mut tb, csv_row(lay.card3, 7), "Record screen", ShortcutSlot.CapRecord, data.cfg.record_hotkey, rh, rs, p, clip, pal)
+    csv_draw_shortcut_row(mut fb, mut tb, csv_row(lay.card3, 8), "Annotate screen", ShortcutSlot.CapAnnotate, data.cfg.annotate_hotkey, rh, rs, p, clip, pal)
     if show_sym {
-        csv_draw_sym_hotkeys_row(mut fb, mut tb, csv_row(lay.card3, 8), data, p, clip, pal)
+        csv_draw_sym_hotkeys_row(mut fb, mut tb, csv_row(lay.card3, 9), data, p, clip, pal)
     }
 
     let n4 = csv_card4_rows(data.cfg.history_enabled)
@@ -650,13 +651,14 @@ priv fn capture_settings_panel_click(
     let rs = data.recording_slot
     if csv_click_shortcut(csv_row(c3, 0), ShortcutSlot.CapToolbar, data.cfg.toolbar_hotkey, rh, rs, x, y) is .Some(a) { return .Some(a) }
     if csv_click_shortcut(csv_row(c3, 1), ShortcutSlot.CapArea, data.cfg.area_hotkey, rh, rs, x, y) is .Some(a) { return .Some(a) }
-    if csv_click_shortcut(csv_row(c3, 2), ShortcutSlot.CapWindow, data.cfg.window_hotkey, rh, rs, x, y) is .Some(a) { return .Some(a) }
-    if csv_click_shortcut(csv_row(c3, 3), ShortcutSlot.CapScreen, data.cfg.screen_hotkey, rh, rs, x, y) is .Some(a) { return .Some(a) }
-    if csv_click_shortcut(csv_row(c3, 4), ShortcutSlot.CapOcr, data.cfg.text_hotkey, rh, rs, x, y) is .Some(a) { return .Some(a) }
-    if csv_click_shortcut(csv_row(c3, 5), ShortcutSlot.CapHistory, data.cfg.history_hotkey, rh, rs, x, y) is .Some(a) { return .Some(a) }
-    if csv_click_shortcut(csv_row(c3, 6), ShortcutSlot.CapRecord, data.cfg.record_hotkey, rh, rs, x, y) is .Some(a) { return .Some(a) }
-    if csv_click_shortcut(csv_row(c3, 7), ShortcutSlot.CapAnnotate, data.cfg.annotate_hotkey, rh, rs, x, y) is .Some(a) { return .Some(a) }
-    if show_sym && csv_click_sym_hotkeys(csv_row(c3, 8), data, x, y) is .Some(a) { return .Some(a) }
+    if csv_click_shortcut(csv_row(c3, 2), ShortcutSlot.CapRepeatArea, data.cfg.repeat_area_hotkey, rh, rs, x, y) is .Some(a) { return .Some(a) }
+    if csv_click_shortcut(csv_row(c3, 3), ShortcutSlot.CapWindow, data.cfg.window_hotkey, rh, rs, x, y) is .Some(a) { return .Some(a) }
+    if csv_click_shortcut(csv_row(c3, 4), ShortcutSlot.CapScreen, data.cfg.screen_hotkey, rh, rs, x, y) is .Some(a) { return .Some(a) }
+    if csv_click_shortcut(csv_row(c3, 5), ShortcutSlot.CapOcr, data.cfg.text_hotkey, rh, rs, x, y) is .Some(a) { return .Some(a) }
+    if csv_click_shortcut(csv_row(c3, 6), ShortcutSlot.CapHistory, data.cfg.history_hotkey, rh, rs, x, y) is .Some(a) { return .Some(a) }
+    if csv_click_shortcut(csv_row(c3, 7), ShortcutSlot.CapRecord, data.cfg.record_hotkey, rh, rs, x, y) is .Some(a) { return .Some(a) }
+    if csv_click_shortcut(csv_row(c3, 8), ShortcutSlot.CapAnnotate, data.cfg.annotate_hotkey, rh, rs, x, y) is .Some(a) { return .Some(a) }
+    if show_sym && csv_click_sym_hotkeys(csv_row(c3, 9), data, x, y) is .Some(a) { return .Some(a) }
 
     let fbtns = csv_folder_buttons(csv_row(lay.card4, 0), data.cfg.folder.trim().len() > 0)
     if rect_contains(slop(fbtns.reveal, 2.0), x, y) { return .Some(CaptureSettingAction.RevealFolder) }

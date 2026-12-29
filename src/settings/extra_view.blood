@@ -10,6 +10,7 @@ pub enum ShortcutSlot {
     Cancel
     CapToolbar
     CapArea
+    CapRepeatArea
     CapWindow
     CapScreen
     CapOcr
@@ -26,6 +27,7 @@ pub fn ShortcutSlot.label(s: ShortcutSlot) -> str {
         ShortcutSlot.Cancel => "Cancel dictation"
         ShortcutSlot.CapToolbar => "Open capture toolbar"
         ShortcutSlot.CapArea => "Capture area"
+        ShortcutSlot.CapRepeatArea => "Capture previous area"
         ShortcutSlot.CapWindow => "Capture window"
         ShortcutSlot.CapScreen => "Capture screen"
         ShortcutSlot.CapOcr => "Capture OCR"
