@@ -31,6 +31,12 @@ priv struct HexImportedCapture {
     record_save_file: Option<bool> = .None
     record_copy_file: Option<bool> = .None
     record_quick_access: Option<bool> = .None
+    record_open_editor: Option<bool> = .None
+    destination: Option<ScreenshotDestination> = .None
+    image_1x: Option<bool> = .None
+    copy_only: Option<bool> = .None
+    export_size: Option<ExportSize> = .None
+    export_folder: HexImportedFolder = .Absent
     window_wallpaper: Option<bool> = .None
     window_padding: Option<u64> = .None
     window_shadow: Option<bool> = .None
@@ -172,6 +178,16 @@ priv fn himp_parse_cap_record_camera(val: std.json.Cursor) -> Option<str> {
 priv fn himp_parse_cap_record_camera_frame(val: std.json.Cursor) -> Option<RecordCameraFrame> {
     let .Some(s) = himp_as_str(val) else { return .None }
     RecordCameraFrame.try_from_slug(s)
+}
+
+priv fn himp_parse_cap_destination(val: std.json.Cursor) -> Option<ScreenshotDestination> {
+    let .Some(s) = himp_as_str(val) else { return .None }
+    ScreenshotDestination.try_from_slug(s)
+}
+
+priv fn himp_parse_cap_export_size(val: std.json.Cursor) -> Option<ExportSize> {
+    let .Some(s) = himp_as_str(val) else { return .None }
+    ExportSize.try_from_slug(s)
 }
 
 priv fn himp_parse_cap_toolbar_position(val: std.json.Cursor) -> Option<CaptureToolbarPos> {
@@ -332,6 +348,18 @@ priv fn himp_parse_screenshots_obj(val: std.json.Cursor, mut out: HexImportedCap
             if himp_cap_take(mut seen, 43) { out.show_clicks = himp_as_bool(f.value) }
         } else if f.key_eq("show_shortcuts") {
             if himp_cap_take(mut seen, 44) { out.show_shortcuts = himp_as_bool(f.value) }
+        } else if f.key_eq("record_open_editor") {
+            if himp_cap_take(mut seen, 45) { out.record_open_editor = himp_as_bool(f.value) }
+        } else if f.key_eq("destination") {
+            if himp_cap_take(mut seen, 46) { out.destination = himp_parse_cap_destination(f.value) }
+        } else if f.key_eq("image_1x") {
+            if himp_cap_take(mut seen, 47) { out.image_1x = himp_as_bool(f.value) }
+        } else if f.key_eq("copy_only") {
+            if himp_cap_take(mut seen, 48) { out.copy_only = himp_as_bool(f.value) }
+        } else if f.key_eq("export_size") {
+            if himp_cap_take(mut seen, 49) { out.export_size = himp_parse_cap_export_size(f.value) }
+        } else if f.key_eq("export_folder") {
+            if himp_cap_take(mut seen, 50) { out.export_folder = himp_parse_cap_folder(f.value)? }
         }
     }
 }
@@ -386,6 +414,20 @@ priv fn himp_apply_capture(
     if c.record_save_file is .Some(v) { himp_set_setting(mut db, mut res, "capture_record_save_file", cap_bool_setting_str(v))? }
     if c.record_copy_file is .Some(v) { himp_set_setting(mut db, mut res, "capture_record_copy_file", cap_bool_setting_str(v))? }
     if c.record_quick_access is .Some(v) { himp_set_setting(mut db, mut res, "capture_record_quick_access", cap_bool_setting_str(v))? }
+    if c.record_open_editor is .Some(v) { himp_set_setting(mut db, mut res, "capture_record_open_editor", cap_bool_setting_str(v))? }
+    if c.destination is .Some(v) { himp_set_setting(mut db, mut res, "capture_destination", v.slug())? }
+    if c.image_1x is .Some(v) { himp_set_setting(mut db, mut res, "capture_image_1x", cap_bool_setting_str(v))? }
+    if c.copy_only is .Some(v) { himp_set_setting(mut db, mut res, "capture_copy_only", cap_bool_setting_str(v))? }
+    if c.export_size is .Some(v) { himp_set_setting(mut db, mut res, "capture_export_size", v.slug())? }
+    match c.export_folder {
+        .Absent => ()
+        .Default => himp_set_setting(mut db, mut res, "capture_export_folder", "")?
+        .Custom(path) => {
+            if capture_validate_folder(path) is .Some(clean) {
+                himp_set_setting(mut db, mut res, "capture_export_folder", clean)?
+            }
+        }
+    }
     if c.window_wallpaper is .Some(v) { himp_set_setting(mut db, mut res, "capture_window_wallpaper", cap_bool_setting_str(v))? }
     if c.window_padding is .Some(v) { himp_set_setting(mut db, mut res, "capture_window_padding", "${v}")? }
     if c.window_shadow is .Some(v) { himp_set_setting(mut db, mut res, "capture_window_shadow", cap_bool_setting_str(v))? }
@@ -467,6 +509,20 @@ priv fn himp_sync_live_capture(mut app: LiveRuntime, c: HexImportedCapture) need
     if c.record_save_file is .Some(v) { app.capture.settings.record_save_file = v }
     if c.record_copy_file is .Some(v) { app.capture.settings.record_copy_file = v }
     if c.record_quick_access is .Some(v) { app.capture.settings.record_quick_access = v }
+    if c.record_open_editor is .Some(v) { app.capture.settings.record_open_editor = v }
+    if c.destination is .Some(v) { app.capture.settings.destination = v }
+    if c.image_1x is .Some(v) { app.capture.settings.image_1x = v }
+    if c.copy_only is .Some(v) { app.capture.settings.copy_only = v }
+    if c.export_size is .Some(v) { app.capture.settings.export_size = v }
+    match c.export_folder {
+        .Absent => ()
+        .Default => { app.capture.settings.export_folder = "" }
+        .Custom(path) => {
+            if capture_validate_folder(path) is .Some(clean) {
+                app.capture.settings.export_folder = clean
+            }
+        }
+    }
     if c.window_wallpaper is .Some(v) { app.capture.settings.window_wallpaper = v }
     if c.window_padding is .Some(v) { app.capture.settings.window_padding = v }
     if c.window_shadow is .Some(v) { app.capture.settings.window_shadow = v }

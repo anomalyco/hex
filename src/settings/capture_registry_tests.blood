@@ -39,6 +39,9 @@ test "screenshot registry validates keys, canonicalizes values, and maps SQLite 
         "screenshots.record_quick_access",
         "screenshots.show_clicks",
         "screenshots.show_shortcuts",
+        "screenshots.copy_only",
+        "screenshots.image_1x",
+        "screenshots.record_open_editor",
         "screenshot_auto_close",
         "capture_show_clicks",
     ] {
@@ -84,6 +87,21 @@ test "screenshot registry validates keys, canonicalizes values, and maps SQLite 
     assert validate_setting_kv("screenshots.record_camera_frame", "portrait") == .Ok("portrait")
     assert validate_setting_kv("screenshots.record_camera_frame", "round") == .Err("expected circle|square|portrait")
 
+    assert validate_setting_kv("screenshots.destination", "PIN") == .Ok("pin")
+    assert validate_setting_kv("screenshots.destination", "markup") == .Ok("markup")
+    assert validate_setting_kv("screenshots.destination", "none") == .Ok("none")
+    assert validate_setting_kv("screenshots.destination", "editor") == .Err("expected none|markup|pin")
+    assert validate_setting_kv("screenshots.export_size", "original") == .Ok("original")
+    assert validate_setting_kv("screenshots.export_size", "1080p") == .Ok("1080p")
+    assert validate_setting_kv("screenshots.export_size", "720p") == .Ok("720p")
+    assert validate_setting_kv("screenshots.export_size", "1440p") == .Err("expected original|1080p|720p")
+    assert validate_setting_kv("screenshots.export_folder", "/tmp/hex-export///") == .Ok("/tmp/hex-export")
+    assert validate_setting_kv("screenshots.export_folder", "") == .Ok("")
+    assert validate_setting_kv("screenshots.export_folder", "none") == .Ok("")
+    assert validate_setting_kv("screenshots.export_folder", "default") == .Ok("")
+    assert validate_setting_kv("screenshots.export_folder", "relative/dir") == .Err("expected absolute folder path")
+    assert validate_setting_kv("screenshots.export_folder", "/") is .Err
+
     assert validate_setting_kv("screenshots.quality", "high") == .Ok("1")
     assert validate_setting_kv("screenshots.quality", "medium") == .Ok("0")
     assert validate_setting_kv("screenshots.quality", "low") == .Ok("0")
@@ -120,12 +138,8 @@ test "screenshot registry validates keys, canonicalizes values, and maps SQLite 
     assert validate_setting_kv("screenshots.area_hotkey", "bogus-chord") == .Err("invalid hotkey binding")
     assert validate_setting_kv("screenshots.hotkey", "custom:tap:cmd+shift+I") == .Ok("custom:tap:shift+cmd+I")
 
-    // Intentionally unmapped Rust keys stay unknown rather than aliasing something else.
-    assert validate_setting_kv("screenshots.copy_only", "1") is .Err
-    assert validate_setting_kv("screenshots.destination", "pin") is .Err
-    assert validate_setting_kv("screenshots.export_size", "1080p") is .Err
-    assert validate_setting_kv("screenshots.image_1x", "1") is .Err
-    assert validate_setting_kv("screenshots.record_open_editor", "1") is .Err
+    // Truly unknown Rust keys stay unknown rather than aliasing something else.
+    assert validate_setting_kv("screenshots.nonexistent", "1") is .Err
 
     assert setting_db_key("screenshots.format") == "capture_format"
     assert setting_db_key("screenshots.hotkey") == "capture_toolbar_hotkey"
@@ -137,10 +151,20 @@ test "screenshot registry validates keys, canonicalizes values, and maps SQLite 
     assert setting_db_key("screenshots.record_camera_frame") == "capture_record_camera_frame"
     assert setting_db_key("screenshots.show_clicks") == "capture_show_clicks"
     assert setting_db_key("screenshots.show_shortcuts") == "capture_show_shortcuts"
+    assert setting_db_key("screenshots.copy_only") == "capture_copy_only"
+    assert setting_db_key("screenshots.image_1x") == "capture_image_1x"
+    assert setting_db_key("screenshots.destination") == "capture_destination"
+    assert setting_db_key("screenshots.record_open_editor") == "capture_record_open_editor"
+    assert setting_db_key("screenshots.export_size") == "capture_export_size"
+    assert setting_db_key("screenshots.export_folder") == "capture_export_folder"
     assert validate_cli_setting_kv("screenshots.format", "jpeg") == .Ok(("capture_format", "jpeg"))
     assert validate_cli_setting_kv("screenshots.record_kind", "window") == .Ok(("capture_record_kind", "window"))
     assert validate_cli_setting_kv("screenshots.record_camera_frame", "square") == .Ok(("capture_record_camera_frame", "square"))
+    assert validate_cli_setting_kv("screenshots.destination", "pin") == .Ok(("capture_destination", "pin"))
+    assert validate_cli_setting_kv("screenshots.export_size", "1080p") == .Ok(("capture_export_size", "1080p"))
+    assert validate_cli_setting_kv("screenshots.export_folder", "/tmp/exp///") == .Ok(("capture_export_folder", "/tmp/exp"))
     assert validate_cli_setting_kv("screenshots.unknown", "1") is .Err
+    assert validate_cli_setting_kv("screenshots.nonexistent", "1") is .Err
 }
 
 test "ctl get/set screenshots.* validates, persists, live-applies, and lists in JSON" {
@@ -161,6 +185,12 @@ test "ctl get/set screenshots.* validates, persists, live-applies, and lists in 
         assert ctl_get_setting(app, "screenshots.auto_close", mut db) == "1\n"
         assert ctl_get_setting(app, "screenshots.confirm_delete", mut db) == "0\n"
         assert ctl_get_setting(app, "screenshots.timer_seconds", mut db) == "0\n"
+        assert ctl_get_setting(app, "screenshots.copy_only", mut db) == "0\n"
+        assert ctl_get_setting(app, "screenshots.image_1x", mut db) == "0\n"
+        assert ctl_get_setting(app, "screenshots.destination", mut db) == "none\n"
+        assert ctl_get_setting(app, "screenshots.record_open_editor", mut db) == "0\n"
+        assert ctl_get_setting(app, "screenshots.export_size", mut db) == "original\n"
+        assert ctl_get_setting(app, "screenshots.export_folder", mut db) == "\n"
 
         assert ctl_set_setting(mut app, "screenshots.record_kind", "window", false, 0, mut db, mut reload) == "ok screenshots.record_kind=window\n"
         assert app.capture.settings.record_kind == RecordKind.Window
@@ -225,6 +255,35 @@ test "ctl get/set screenshots.* validates, persists, live-applies, and lists in 
         assert app.capture.settings.timer_seconds == 0
 
         // Legacy keys keep working and read through the `screenshots.*` aliases.
+        assert ctl_set_setting(mut app, "screenshots.copy_only", "on", false, 0, mut db, mut reload) == "ok screenshots.copy_only=1\n"
+        assert app.capture.settings.copy_only
+        assert load_capture_settings(mut db).copy_only
+        assert ctl_get_setting(app, "screenshots.copy_only", mut db) == "1\n"
+        assert ctl_set_setting(mut app, "screenshots.image_1x", "true", false, 0, mut db, mut reload) == "ok screenshots.image_1x=1\n"
+        assert app.capture.settings.image_1x
+        assert load_capture_settings(mut db).image_1x
+        assert ctl_set_setting(mut app, "screenshots.destination", "PIN", false, 0, mut db, mut reload) == "ok screenshots.destination=pin\n"
+        assert app.capture.settings.destination == ScreenshotDestination.Pin
+        assert load_capture_settings(mut db).destination == ScreenshotDestination.Pin
+        assert ctl_get_setting(app, "screenshots.destination", mut db) == "pin\n"
+        assert ctl_set_setting(mut app, "screenshots.record_open_editor", "on", false, 0, mut db, mut reload) == "ok screenshots.record_open_editor=1\n"
+        assert app.capture.settings.record_open_editor
+        assert load_capture_settings(mut db).record_open_editor
+        assert ctl_set_setting(mut app, "screenshots.export_size", "720p", false, 0, mut db, mut reload) == "ok screenshots.export_size=720p\n"
+        assert app.capture.settings.export_size == ExportSize.P720
+        assert load_capture_settings(mut db).export_size == ExportSize.P720
+        assert ctl_get_setting(app, "screenshots.export_size", mut db) == "720p\n"
+        assert ctl_set_setting(mut app, "screenshots.export_folder", "/tmp/hex-export///", false, 0, mut db, mut reload) == "ok screenshots.export_folder=/tmp/hex-export\n"
+        assert app.capture.settings.export_folder == "/tmp/hex-export"
+        assert load_capture_settings(mut db).export_folder == "/tmp/hex-export"
+        assert ctl_get_setting(app, "screenshots.export_folder", mut db) == "/tmp/hex-export\n"
+        assert ctl_set_setting(mut app, "screenshots.destination", "editor", false, 0, mut db, mut reload) == "err expected none|markup|pin\n"
+        assert app.capture.settings.destination == ScreenshotDestination.Pin
+        assert ctl_set_setting(mut app, "screenshots.export_size", "4k", false, 0, mut db, mut reload) == "err expected original|1080p|720p\n"
+        assert app.capture.settings.export_size == ExportSize.P720
+        assert ctl_set_setting(mut app, "screenshots.export_folder", "relative/dir", false, 0, mut db, mut reload) == "err expected absolute folder path\n"
+        assert app.capture.settings.export_folder == "/tmp/hex-export"
+
         assert ctl_set_setting(mut app, "capture_timer_seconds", "5", false, 0, mut db, mut reload) == "ok capture_timer_seconds=5\n"
         assert ctl_get_setting(app, "screenshots.timer_seconds", mut db) == "5\n"
         assert ctl_set_setting(mut app, "screenshot_auto_close", "1", false, 0, mut db, mut reload) == "ok screenshot_auto_close=1\n"
@@ -245,6 +304,12 @@ test "ctl get/set screenshots.* validates, persists, live-applies, and lists in 
         assert js.contains("\"screenshots.auto_close\":true")
         assert js.contains("\"screenshots.confirm_delete\":true")
         assert js.contains("\"screenshots.history_days\":30")
+        assert js.contains("\"screenshots.copy_only\":true")
+        assert js.contains("\"screenshots.image_1x\":true")
+        assert js.contains("\"screenshots.destination\":\"pin\"")
+        assert js.contains("\"screenshots.record_open_editor\":true")
+        assert js.contains("\"screenshots.export_size\":\"720p\"")
+        assert js.contains("\"screenshots.export_folder\":\"/tmp/hex-export\"")
     }
 }
 
@@ -260,7 +325,14 @@ test "offline --setting maps screenshots.* keys to canonical SQLite keys" {
         assert cmd_setting(db_path, "screenshots.show_clicks", .Some("false")) == 0u8
         assert cmd_setting(db_path, "screenshots.show_shortcuts", .Some("off")) == 0u8
         assert cmd_setting(db_path, "screenshots.jpeg_quality", .Some("101")) == 1u8
-        assert cmd_setting(db_path, "screenshots.copy_only", .Some("1")) == 1u8
+        assert cmd_setting(db_path, "screenshots.copy_only", .Some("1")) == 0u8
+        assert cmd_setting(db_path, "screenshots.image_1x", .Some("true")) == 0u8
+        assert cmd_setting(db_path, "screenshots.destination", .Some("pin")) == 0u8
+        assert cmd_setting(db_path, "screenshots.record_open_editor", .Some("on")) == 0u8
+        assert cmd_setting(db_path, "screenshots.export_size", .Some("720p")) == 0u8
+        assert cmd_setting(db_path, "screenshots.export_folder", .Some("/tmp/hex-export///")) == 0u8
+        assert cmd_setting(db_path, "screenshots.copy_only", .Some("maybe")) == 1u8
+        assert cmd_setting(db_path, "screenshots.nonexistent", .Some("1")) == 1u8
 
         {
             let db = history_open(db_path)?
@@ -271,6 +343,12 @@ test "offline --setting maps screenshots.* keys to canonical SQLite keys" {
             assert history_get_setting(mut db, "capture_show_clicks")? == .Some("0")
             assert history_get_setting(mut db, "capture_show_shortcuts")? == .Some("0")
             assert history_get_setting(mut db, "capture_jpeg_quality")? is .None
+            assert history_get_setting(mut db, "capture_copy_only")? == .Some("1")
+            assert history_get_setting(mut db, "capture_image_1x")? == .Some("1")
+            assert history_get_setting(mut db, "capture_destination")? == .Some("pin")
+            assert history_get_setting(mut db, "capture_record_open_editor")? == .Some("1")
+            assert history_get_setting(mut db, "capture_export_size")? == .Some("720p")
+            assert history_get_setting(mut db, "capture_export_folder")? == .Some("/tmp/hex-export")
         }
         assert cmd_setting(db_path, "screenshots.record_kind", .None) == 0u8
         assert cmd_setting(db_path, "screenshots.record_camera_frame", .None) == 0u8

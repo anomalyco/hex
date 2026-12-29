@@ -26,6 +26,7 @@ priv const RH_FLAG_SHOW_KEYS_TILE: u64 = 1u64 << 13u64
 priv const RH_FLAG_MIC_UNAVAIL: u64 = 1u64 << 15u64
 priv const RH_FLAG_SYS_UNAVAIL: u64 = 1u64 << 16u64
 priv const RH_FLAG_PAUSED: u64 = 1u64 << 17u64
+priv const RH_FLAG_HIDE_CLICKS_TILE: u64 = 1u64 << 18u64
 
 priv const RH_ACT_STOP: u64 = 1
 priv const RH_ACT_DISCARD: u64 = 2
@@ -344,6 +345,7 @@ priv fn cap_rec_hud_flags(rt: LiveCaptureRuntime) -> u64 {
     let flags = ((rt.rec_hud_cam_frame % 3u64) << RH_FLAG_CAM_FRAME_SHIFT)
         | (qual << RH_FLAG_QUALITY_SHIFT)
     if rt.settings.show_shortcuts { flags = flags | RH_FLAG_SHOW_KEYS_TILE }
+    if !rt.settings.show_clicks { flags = flags | RH_FLAG_HIDE_CLICKS_TILE }
     if rt.rec_hud_mic_on && !rt.rec_hud_mic_muted { flags = flags | RH_FLAG_MIC_ON }
     if rt.rec_hud_sys_on && !rt.rec_hud_sys_muted { flags = flags | RH_FLAG_SYS_ON }
     if rt.rec_hud_cam_on { flags = flags | RH_FLAG_CAM_ON }

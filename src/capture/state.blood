@@ -124,6 +124,12 @@ priv struct CaptureSettings {
     format: CaptureFormat = CaptureFormat.Png
     jpeg_quality: u64 = 90
     scale_1x: bool = false
+    copy_only: bool = false
+    image_1x: bool = false
+    destination: ScreenshotDestination = ScreenshotDestination.None
+    record_open_editor: bool = false
+    export_size: ExportSize = ExportSize.Original
+    export_folder: str = ""
     copy_file: bool = true
     copy_closes: bool = true
     save_file: bool = true
@@ -286,7 +292,7 @@ priv fn capture_validate_existing_folder(raw: str) -> Option<str> needs { std.sy
 
 @budget(max_heap_allocs: 0)
 priv fn capture_record_has_destination(s: CaptureSettings) -> bool {
-    s.record_save_file || s.record_copy_file || s.record_quick_access
+    s.record_save_file || s.record_copy_file || s.record_quick_access || s.record_open_editor
 }
 
 priv fn cap_matches_resolved_dir(resolved_parent: str, dir: str) -> bool needs { std.sys.Fs } {

@@ -271,3 +271,129 @@ test "captures_view: inline inspector toggle, Space/Esc, row selection, actions,
         assert !st.captures.search_focus
     }
 }
+
+test "captures_view: inline 2-step delete confirm respects confirm_quick_access_delete (#4261)" {
+    let w = DS_WINDOW_W
+    let h = DS_WINDOW_H
+    let cs = CapturesUiState { rows: sample_captures_rows() }
+    cs.settings_data.cfg.intro_seen = true
+    let p0 = cs.rows[0].path.clone()
+    let p1 = cs.rows[1].path.clone()
+
+    // Stale confirm_trash_path is ignored when confirm_delete is false.
+    cs.settings_data.confirm_delete = false
+    cs.confirm_trash_path = p0.clone()
+    assert !captures_is_confirming_trash(cs, p0)
+    assert captures_pane_key(mut cs, 27i32, false) is .None
+    assert cs.confirm_trash_path.is_empty()
+
+    // Row inline confirm: bounds, drawing (hides age, shows Cancel/Delete), and hit-testing.
+    cs.settings_data.confirm_delete = true
+    cs.confirm_trash_path = p0.clone()
+    assert captures_is_confirming_trash(cs, p0)
+    assert !captures_is_confirming_trash(cs, p1)
+    let row0 = captures_row_rect(w, 0.0, cs, 0)
+    let (can_r, del_r) = captures_row_confirm_rects(row0)
+    assert std.f32.abs((can_r.x + can_r.w + DS_SPACE_1) - del_r.x) < 0.01
+    assert std.f32.abs((del_r.x + del_r.w) - (row0.x + row0.w)) < 0.01
+    let (canx, cany) = capvt_mid(can_r)
+    let (delx, dely) = capvt_mid(del_r)
+    assert captures_pane_click(w, h, 0.0, cs, canx, cany) == .Some(.CancelTrash)
+    assert captures_pane_click(w, h, 0.0, cs, delx, dely) == .Some(.TrashRow { index: 0 })
+    // Clicking the armed row body cancels instead of opening the capture.
+    assert captures_pane_click(w, h, 0.0, cs, row0.x + 120.0, row0.y + 20.0) == .Some(.CancelTrash)
+    // Midpoint between Cancel and Delete safely prefers Cancel.
+    assert captures_pane_click(w, h, 0.0, cs, can_r.x + can_r.w + 2.0, cany) == .Some(.CancelTrash)
+
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+    draw_captures_pane(mut fb, mut tb, w, 0.0, Pointer {}, cs, page_clip(w, h), Palette.dark())
+    let drawn = std.text.from_utf8(tb) ?? ""
+    assert drawn.contains("Cancel") && drawn.contains("Delete")
+    assert !drawn.contains("2m ago")
+
+    // Inspector inline confirm: replaces action bar with prompt + Cancel/Delete.
+    cs.inspector_open = true
+    let card = captures_inspector_rect(w, 0.0, cs)
+    let (ican_r, idel_r) = captures_inspector_confirm_rects(card)
+    assert std.f32.abs((ican_r.x + ican_r.w + DS_SPACE_1) - idel_r.x) < 0.01
+    let (icx, icy) = capvt_mid(ican_r)
+    let (idx_x, idx_y) = capvt_mid(idel_r)
+    assert captures_pane_click(w, h, 0.0, cs, icx, icy) == .Some(.CancelTrash)
+    assert captures_pane_click(w, h, 0.0, cs, idx_x, idx_y) == .Some(.TrashRow { index: 0 })
+    let sbtns = captures_inspector_buttons(card, .Screenshot)
+    let (px, py) = capvt_mid(sbtns.primary)
+    assert captures_pane_click(w, h, 0.0, cs, px, py) is .None
+    let (clx, cly) = capvt_mid(captures_inspector_close_rect(card))
+    assert captures_pane_click(w, h, 0.0, cs, clx, cly) == .Some(.ToggleInspector)
+
+    let ifb = ui.engine.FrameBuffers.new()
+    let itb: Vec<u8> = []
+    draw_captures_pane(mut ifb, mut itb, w, 0.0, Pointer {}, cs, page_clip(w, h), Palette.dark())
+    let idrawn = std.text.from_utf8(itb) ?? ""
+    let want_prompt = if std.os.windows() { "Move to Recycle Bin?" } else { "Move to Trash?" }
+    assert idrawn.contains(want_prompt) && idrawn.contains("Cancel") && idrawn.contains("Delete")
+
+    // Esc cancels pending confirm before closing the inspector or clearing search.
+    assert captures_pane_key(mut cs, 27i32, false) == .Some(.CancelTrash)
+    assert cs.confirm_trash_path.is_empty()
+    assert captures_pane_key(mut cs, 27i32, false) == .Some(.ToggleInspector)
+
+    // Arrow-key row change clears pending confirm; staying at top boundary keeps it.
+    cs.selected_idx = 0
+    cs.confirm_trash_path = p0.clone()
+    assert captures_pane_key(mut cs, 63232i32, false) is .None && cs.confirm_trash_path == p0
+    assert captures_pane_key(mut cs, 63233i32, false) is .None && cs.selected_idx == 1 && cs.confirm_trash_path.is_empty()
+
+    // Filtering out the armed row clears pending confirm during reconcile.
+    cs.confirm_trash_path = p0.clone()
+    cs.filter = .Recordings
+    captures_reconcile_selection(mut cs)
+    assert cs.confirm_trash_path.is_empty()
+
+    // Runtime request helper: confirm-off stages 9 s Undo immediately; confirm-on requires 2 steps.
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-capv-confirm-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        app.capture.base_dir = "${tmp.path()}/app"
+        let sdir = capture_default_dir(app.capture.base_dir, .Screenshot)
+        std.sys.Fs.make_dir_all(sdir)?
+        let f1 = "${sdir}/one.png"
+        let f2 = "${sdir}/two.png"
+        std.sys.write_text(f1, "1")?
+        std.sys.write_text(f2, "2")?
+        app.capture.settings.intro_seen = true
+        app.history.captures.settings_data.cfg.intro_seen = true
+        app.history.captures.rows = [
+            CapturesUiRow { kind: .Screenshot, name: "one.png", path: f1.clone(), detail: "" },
+            CapturesUiRow { kind: .Screenshot, name: "two.png", path: f2.clone(), detail: "" },
+        ]
+
+        // Confirm OFF (default): immediate 9 s Undo staging.
+        app.settings.labs.confirm_quick_access_delete = false
+        captures_request_trash_row(mut app, 0, 10_000)
+        assert app.history.captures.confirm_trash_path.is_empty()
+        assert app.history.captures.pending_removal is .Some
+        assert app.history.captures.undo_shown_sec == 9
+        captures_undo_trash(mut app)
+        assert app.history.captures.pending_removal is .None
+
+        // Confirm ON: first click arms row 0; clicking row 1 moves arm to row 1; second click stages.
+        app.settings.labs.confirm_quick_access_delete = true
+        captures_request_trash_row(mut app, 0, 11_000)
+        assert app.history.captures.confirm_trash_path == f1
+        assert app.history.captures.pending_removal is .None
+        captures_request_trash_row(mut app, 1, 11_500)
+        assert app.history.captures.confirm_trash_path == f2
+        assert app.history.captures.selected_idx == 1
+        assert app.history.captures.pending_removal is .None
+        captures_request_trash_row(mut app, 1, 12_000)
+        assert app.history.captures.confirm_trash_path.is_empty()
+        assert app.history.captures.pending_removal is .Some
+        assert app.history.captures.undo_shown_sec == 9
+        assert cap_path_exists(f2)
+    }
+}

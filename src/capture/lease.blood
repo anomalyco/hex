@@ -18,7 +18,7 @@ priv fn capture_still_lease_dir(base_dir: str) -> str {
 
 @budget(max_heap_allocs: 0)
 priv fn cap_needs_still_lease(s: CaptureSettings) -> bool {
-    !s.save_file && s.copy_file && s.quick_access
+    !s.copy_only && !s.save_file && ((s.copy_file && s.quick_access) || !(s.destination is ScreenshotDestination.None))
 }
 
 /// Packs the temporary-lease flag into `hex_mac_thumb_push`'s `kind` word on macOS and Windows
@@ -238,23 +238,36 @@ priv fn cap_finish_still_capture(mut app: LiveRuntime, ok: bool, out_path: str, 
         let _ = host_chmod_private(out_path, false)
         let cur_cc = host_paste_change_count()
         cap_reconcile_still_leases(mut app.capture, cur_cc)
-        let tok = if app.capture.settings.quick_access {
+        let tok = if cap_still_quick_access(app.capture.settings) {
             host_thumb_set_display(display_id)
             let pushed = host_thumb_push(out_path, cap_thumb_kind_code(.Screenshot, true), app.capture.settings.stack_corner.code())
             if pushed == 0 { app.capture.delivery_error_cue = true }
             pushed
         } else { 0u64 }
-        let clip_cc: Option<i64> = if app.capture.settings.copy_file { .Some(cur_cc) } else { .None }
+        let clip_cc: Option<i64> = if cap_still_copy_file(app.capture.settings) { .Some(cur_cc) } else { .None }
         cap_register_still_lease(mut app.capture, out_path, tok != 0, clip_cc)
+        let dest = cap_still_destination(app.capture.settings)
+        if dest is ScreenshotDestination.Markup {
+            cap_mark_still_lease_editor(mut app.capture, out_path)
+            queue_or_open_capture(mut app, out_path)
+        } else if dest is ScreenshotDestination.Pin {
+            let _ = host_pin_open(out_path)
+        }
         return
     }
     app.capture.disk_cache.invalidate()
     app.history.captures.needs_refresh = true
-    if app.capture.settings.quick_access {
+    if cap_still_quick_access(app.capture.settings) {
         host_thumb_set_display(display_id)
         if host_thumb_push(out_path, CaptureKind.Screenshot.code(), app.capture.settings.stack_corner.code()) == 0 {
             app.capture.delivery_error_cue = true
         }
+    }
+    let dest = cap_still_destination(app.capture.settings)
+    if dest is ScreenshotDestination.Markup {
+        queue_or_open_capture(mut app, out_path)
+    } else if dest is ScreenshotDestination.Pin {
+        let _ = host_pin_open(out_path)
     }
 }
 

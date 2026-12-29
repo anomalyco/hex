@@ -74,6 +74,95 @@ test "capture settings: recording HUD fields default, persist under SQLite keys,
     }
 }
 
+test "capture settings: destination, 1x, copy-only, open-editor, export size and folder persist and normalize" {
+    assert ScreenshotDestination.None.slug() == "none"
+    assert ScreenshotDestination.Markup.slug() == "markup"
+    assert ScreenshotDestination.Pin.slug() == "pin"
+    assert ScreenshotDestination.Markup.code() == 1 && ScreenshotDestination.from_code(2) == ScreenshotDestination.Pin
+    assert ScreenshotDestination.from_slug(" PIN ") == ScreenshotDestination.Pin
+    assert ScreenshotDestination.try_from_slug("editor") is .None
+    assert ScreenshotDestination.from_slug("editor") == ScreenshotDestination.None
+
+    assert ExportSize.Original.slug() == "original"
+    assert ExportSize.P1080.slug() == "1080p"
+    assert ExportSize.P720.slug() == "720p"
+    assert ExportSize.P720.code() == 2 && ExportSize.from_code(1) == ExportSize.P1080
+    assert ExportSize.from_slug("720p") == ExportSize.P720
+    assert ExportSize.try_from_slug("4k") is .None
+    assert ExportSize.from_slug("bogus") == ExportSize.Original
+
+    let def = CaptureSettings {}
+    assert !def.copy_only && !def.image_1x && !def.record_open_editor
+    assert def.destination == ScreenshotDestination.None
+    assert def.export_size == ExportSize.Original
+    assert def.export_folder == ""
+
+    // Legacy copy_only forces still delivery to clipboard only, independent of saved outputs.
+    let legacy = CaptureSettings { copy_only: true, save_file: true, copy_file: false, quick_access: true, destination: ScreenshotDestination.Pin }
+    assert !cap_still_save_file(legacy)
+    assert cap_still_copy_file(legacy)
+    assert !cap_still_quick_access(legacy)
+    assert cap_still_destination(legacy) == ScreenshotDestination.None
+    let normal = CaptureSettings { save_file: true, copy_file: false, quick_access: true, destination: ScreenshotDestination.Markup }
+    assert cap_still_save_file(normal) && !cap_still_copy_file(normal) && cap_still_quick_access(normal)
+    assert cap_still_destination(normal) == ScreenshotDestination.Markup
+
+    provide { std.sys.Host } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+
+        let loaded = load_capture_settings(mut db)
+        assert !loaded.copy_only && !loaded.image_1x && !loaded.record_open_editor
+        assert loaded.destination == ScreenshotDestination.None
+        assert loaded.export_size == ExportSize.Original
+        assert loaded.export_folder == ""
+
+        let saved = CaptureSettings {
+            copy_only: true,
+            image_1x: true,
+            destination: ScreenshotDestination.Pin,
+            record_open_editor: true,
+            export_size: ExportSize.P1080,
+            export_folder: "/tmp/hex-export///",
+        }
+        save_capture_settings(mut db, saved)?
+        assert history_get_setting(mut db, "capture_copy_only")? == .Some("1")
+        assert history_get_setting(mut db, "capture_image_1x")? == .Some("1")
+        assert history_get_setting(mut db, "capture_destination")? == .Some("pin")
+        assert history_get_setting(mut db, "capture_record_open_editor")? == .Some("1")
+        assert history_get_setting(mut db, "capture_export_size")? == .Some("1080p")
+        assert history_get_setting(mut db, "capture_export_folder")? == .Some("/tmp/hex-export")
+
+        let round = load_capture_settings(mut db)
+        assert round.copy_only && round.image_1x && round.record_open_editor
+        assert round.destination == ScreenshotDestination.Pin
+        assert round.export_size == ExportSize.P1080
+        assert round.export_folder == "/tmp/hex-export"
+
+        // Stale or malformed rows normalize safely on load.
+        history_set_setting(mut db, "capture_destination", "editor")?
+        history_set_setting(mut db, "capture_export_size", "4k")?
+        history_set_setting(mut db, "capture_export_folder", "relative/dir")?
+        history_set_setting(mut db, "capture_image_1x", "maybe")?
+        history_set_setting(mut db, "capture_copy_only", "maybe")?
+        history_set_setting(mut db, "capture_record_open_editor", "maybe")?
+        let norm = load_capture_settings(mut db)
+        assert norm.destination == ScreenshotDestination.None
+        assert norm.export_size == ExportSize.Original
+        assert norm.export_folder == ""
+        assert !norm.image_1x && !norm.copy_only && !norm.record_open_editor
+
+        // Defaults save canonical slugs and flags.
+        save_capture_settings(mut db, CaptureSettings {})?
+        assert history_get_setting(mut db, "capture_copy_only")? == .Some("0")
+        assert history_get_setting(mut db, "capture_image_1x")? == .Some("0")
+        assert history_get_setting(mut db, "capture_destination")? == .Some("none")
+        assert history_get_setting(mut db, "capture_record_open_editor")? == .Some("0")
+        assert history_get_setting(mut db, "capture_export_size")? == .Some("original")
+        assert history_get_setting(mut db, "capture_export_folder")? == .Some("")
+    }
+}
+
 test "capture settings: init_live_capture seeds Recording HUD runtime from persisted settings" {
     provide { std.sys.Host } {
         let db = history_open_memory()?

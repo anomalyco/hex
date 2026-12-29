@@ -118,6 +118,56 @@ static void test_toggle_label_hover_at_rest(void) {
     assert(!rh_toggle_label_hot(&st, &RH_TILES[2], NO));
 }
 
+static const RhHit *hit_of_tag(const RhHitList *h, int tag) {
+    for (int i = 0; i < h->count; i++) if (h->items[i].tag == tag) return &h->items[i];
+    return NULL;
+}
+
+static void test_setup_tile_visibility(void) {
+    assert(RH_FLAG_HIDE_CLICKS_TILE == (1ull << 18));
+    const int tiles[5] = { RH_HIT_TILE_MIC, RH_HIT_TILE_SYS, RH_HIT_TILE_CAM, RH_HIT_TILE_CLICKS, RH_HIT_TILE_KEYS };
+    // All four (showClicks, showKeys) combinations: (1,1)=5 tiles, (1,0)=4, (0,1)=4, (0,0)=3.
+    for (int showClicks = 0; showClicks <= 1; showClicks++) {
+        for (int showKeys = 0; showKeys <= 1; showKeys++) {
+            RhState st;
+            memset(&st, 0, sizeof(st));
+            st.kind = RH_KIND_SETUP;
+            st.dark = YES;
+            st.flags = RH_FLAG_MIC_ON | RH_FLAG_CLICKS_ON
+                     | (showKeys ? RH_FLAG_SHOW_KEYS_TILE : 0)
+                     | (showClicks ? 0 : RH_FLAG_HIDE_CLICKS_TILE);
+            RhHitList h = { 0 };
+            CGRect card = CGRectMake(30, 40, RH_SETUP_W, RH_SETUP_H);
+            rh_draw_setup_panel(NULL, card, &st, &h);
+            int wantN = 3 + showClicks + showKeys;
+            int tileHits = 0;
+            for (int i = 0; i < h.count; i++) if (h.items[i].tag >= RH_HIT_TILE_MIC && h.items[i].tag <= RH_HIT_TILE_KEYS) tileHits++;
+            assert(tileHits == wantN);
+            const RhHit *first = NULL, *prev = NULL;
+            for (int i = 0; i < 5; i++) {
+                const RhHit *a = hit_of_tag(&h, tiles[i]);
+                BOOL shouldShow = i < 3 || (i == 3 ? showClicks : showKeys);
+                assert((a != NULL) == shouldShow);
+                if (!a) continue;
+                if (!first) first = a;
+                assert(fabs(a->rect.size.width - (RH_SETUP_W - 2.0 * RH_PAD) / wantN) <= 0.01);
+                assert(a->rect.origin.y == card.origin.y + RH_TILE_Y);
+                if (prev) assert(fabs(CGRectGetMinX(a->rect) - CGRectGetMaxX(prev->rect)) <= 0.01);
+                prev = a;
+            }
+            assert(first && prev && fabs(CGRectGetMinX(first->rect) - (card.origin.x + RH_PAD)) <= 0.01);
+            assert(fabs(CGRectGetMaxX(prev->rect) - (CGRectGetMaxX(card) - RH_PAD)) <= 0.01);
+            if (!showClicks) assert(hit_of_tag(&h, RH_HIT_TILE_CLICKS) == NULL);
+            if (showKeys) {
+                const RhHit *keys = hit_of_tag(&h, RH_HIT_TILE_KEYS);
+                assert(keys && keys->enabled);
+                CGPoint mid = CGPointMake(CGRectGetMidX(keys->rect), CGRectGetMidY(keys->rect));
+                assert(rh_hits_test(&h, mid) == RH_HIT_TILE_KEYS);
+            }
+        }
+    }
+}
+
 static void test_cam_pip_uid_guards(void) {
     // Test binary has no Info.plist NSCameraUsageDescription, so list must fail closed without touching AVCaptureDevice.
     uint8_t buf[256] = { 0 };
@@ -140,8 +190,9 @@ int main(void) {
         test_meta_tsv_and_rect();
         test_live_pause_and_selection_click();
         test_toggle_label_hover_at_rest();
+        test_setup_tile_visibility();
         test_cam_pip_uid_guards();
-        printf("ok: rec_hud_tests (picker_window_flag, meta_tsv, rect, live_pause, selection_click, toggle_hover, cam_pip_uid)\n");
+        printf("ok: rec_hud_tests (picker_window_flag, meta_tsv, rect, live_pause, selection_click, toggle_hover, tile_visibility, cam_pip_uid)\n");
     }
     return 0;
 }

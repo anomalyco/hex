@@ -106,6 +106,7 @@ priv fn load_capture_settings_for(mut db: bsqlite.Database, use_macos_defaults: 
         history_enabled: cap_load_bool(mut db, "capture_history_enabled", false),
         history_days: capture_normalize_history_days(cap_load_u64(mut db, "capture_history_days", CAP_HISTORY_DEFAULT_DAYS)),
     }
+    cap_load_extra_settings(mut s, mut db)
     if use_macos_defaults { cap_apply_missing_macos_defaults(mut db, mut s) }
     s
 }
@@ -126,6 +127,7 @@ priv fn save_capture_settings(mut db: bsqlite.Database, s: CaptureSettings) need
     history_set_setting(mut db, "capture_freeze_screen", cap_bool_setting_str(s.freeze_screen))?
     history_set_setting(mut db, "capture_timer_seconds", "${cap_normalize_timer_seconds(s.timer_seconds)}")?
     cap_save_extra_settings(mut db, s)?
+    cap_save_settings_extra(mut db, s)?
     history_set_setting(mut db, "capture_frame_rate", "${s.frame_rate}")?
     history_set_setting(mut db, "capture_max_resolution", "${s.max_resolution}")?
     history_set_setting(mut db, "capture_record_codec", s.record_codec.slug())?
