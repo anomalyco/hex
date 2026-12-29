@@ -106,12 +106,29 @@ static bool hex_dsp_load_from_candidates(const char *const *paths, size_t n, boo
                 .lstm_gates_step = hex_dsp_sym_with(dl, "hex_dsp_lstm_gates_step", path, sym_fn),
                 .joint_activate_add = hex_dsp_sym_with(dl, "hex_dsp_joint_activate_add", path, sym_fn),
                 .rnnt_decode_flat = hex_dsp_sym_with(dl, "hex_dsp_rnnt_decode_flat", path, sym_fn),
+                .quantize_vec_i8 = hex_dsp_sym_with(dl, "hex_dsp_quantize_vec_i8", path, sym_fn),
+                .quantize_matrix_i8 = hex_dsp_sym_with(dl, "hex_dsp_quantize_matrix_i8", path, sym_fn),
+                .matvec_i8 = hex_dsp_sym_with(dl, "hex_dsp_matvec_i8", path, sym_fn),
+                .gemm_i8_batch4 = hex_dsp_sym_with(dl, "hex_dsp_gemm_i8_batch4", path, sym_fn),
+                .rnnt_i8_open = hex_dsp_sym_with(dl, "hex_dsp_rnnt_i8_open", path, sym_fn),
+                .rnnt_i8_close = hex_dsp_sym_with(dl, "hex_dsp_rnnt_i8_close", path, sym_fn),
+                .rnnt_i8_reset = hex_dsp_sym_with(dl, "hex_dsp_rnnt_i8_reset", path, sym_fn),
+                .rnnt_i8_prepare = hex_dsp_sym_with(dl, "hex_dsp_rnnt_i8_prepare", path, sym_fn),
+                .rnnt_i8_set_layer = hex_dsp_sym_with(dl, "hex_dsp_rnnt_i8_set_layer", path, sym_fn),
+                .rnnt_i8_set_joint = hex_dsp_sym_with(dl, "hex_dsp_rnnt_i8_set_joint", path, sym_fn),
+                .rnnt_i8_decode_proj = hex_dsp_sym_with(dl, "hex_dsp_rnnt_i8_decode_proj", path, sym_fn),
                 .checkpoint = save_checkpoint,
             },
         };
         if (tbl.mel_open_options && tbl.mel_compute_par && tbl.mel_close &&
             tbl.decoder.argmax_f32 && tbl.decoder.lstm_gates_step &&
-            tbl.decoder.joint_activate_add && tbl.decoder.rnnt_decode_flat) {
+            tbl.decoder.joint_activate_add && tbl.decoder.rnnt_decode_flat &&
+            tbl.decoder.quantize_vec_i8 && tbl.decoder.quantize_matrix_i8 &&
+            tbl.decoder.matvec_i8 && tbl.decoder.gemm_i8_batch4 &&
+            tbl.decoder.rnnt_i8_open && tbl.decoder.rnnt_i8_close &&
+            tbl.decoder.rnnt_i8_reset && tbl.decoder.rnnt_i8_prepare &&
+            tbl.decoder.rnnt_i8_set_layer && tbl.decoder.rnnt_i8_set_joint &&
+            tbl.decoder.rnnt_i8_decode_proj) {
             *out = tbl;
             if (out_dl) *out_dl = dl;
             return true;

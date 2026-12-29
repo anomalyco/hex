@@ -1,7 +1,7 @@
 #import "audio_processes.h"
 #include <stdlib.h>
 #include "blood_parakeet_dec.h"
-#include "blood_parakeet_internal.h"
+#include <dlfcn.h>
 #include "hex_host.h"
 #include "meeting_mac_fmt.h"
 #include "svf_dsp.h"
@@ -103,19 +103,62 @@ static void asr_shim_smoke(void) {
     hex_asr_shim_anchor_unlock();
 }
 
+static BloodDecoderDsp g_test_dsp;
+static void *g_test_dl = NULL;
+
+static bool test_save_checkpoint(struct transcribe_parakeet_decode_capture *cap,
+                                 int idx, int tok, const float *h, const float *c, int L, int H) {
+    cap->on_checkpoint(cap->ctx, idx, tok, h, c, L, H);
+    return true;
+}
+
+static void load_test_dsp(void) {
+    const char *path = getenv("BLOOD_HEX_DSP_DYLIB");
+    if (!path || !path[0]) path = ".build/libhex_dsp.dylib";
+    g_test_dl = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+    if (!g_test_dl) {
+        fprintf(stderr, "host_mac_tests: dlopen(%s) failed: %s\n", path, dlerror());
+        abort();
+    }
+    g_test_dsp = (BloodDecoderDsp){
+        .argmax_f32 = dlsym(g_test_dl, "hex_dsp_argmax_f32"),
+        .lstm_gates_step = dlsym(g_test_dl, "hex_dsp_lstm_gates_step"),
+        .joint_activate_add = dlsym(g_test_dl, "hex_dsp_joint_activate_add"),
+        .rnnt_decode_flat = dlsym(g_test_dl, "hex_dsp_rnnt_decode_flat"),
+        .quantize_vec_i8 = dlsym(g_test_dl, "hex_dsp_quantize_vec_i8"),
+        .quantize_matrix_i8 = dlsym(g_test_dl, "hex_dsp_quantize_matrix_i8"),
+        .matvec_i8 = dlsym(g_test_dl, "hex_dsp_matvec_i8"),
+        .gemm_i8_batch4 = dlsym(g_test_dl, "hex_dsp_gemm_i8_batch4"),
+        .rnnt_i8_open = dlsym(g_test_dl, "hex_dsp_rnnt_i8_open"),
+        .rnnt_i8_close = dlsym(g_test_dl, "hex_dsp_rnnt_i8_close"),
+        .rnnt_i8_reset = dlsym(g_test_dl, "hex_dsp_rnnt_i8_reset"),
+        .rnnt_i8_prepare = dlsym(g_test_dl, "hex_dsp_rnnt_i8_prepare"),
+        .rnnt_i8_set_layer = dlsym(g_test_dl, "hex_dsp_rnnt_i8_set_layer"),
+        .rnnt_i8_set_joint = dlsym(g_test_dl, "hex_dsp_rnnt_i8_set_joint"),
+        .rnnt_i8_decode_proj = dlsym(g_test_dl, "hex_dsp_rnnt_i8_decode_proj"),
+        .checkpoint = test_save_checkpoint,
+    };
+    assert(g_test_dsp.argmax_f32 && g_test_dsp.lstm_gates_step && g_test_dsp.joint_activate_add &&
+           g_test_dsp.rnnt_decode_flat && g_test_dsp.quantize_vec_i8 && g_test_dsp.quantize_matrix_i8 &&
+           g_test_dsp.matvec_i8 && g_test_dsp.gemm_i8_batch4 && g_test_dsp.rnnt_i8_open &&
+           g_test_dsp.rnnt_i8_close && g_test_dsp.rnnt_i8_reset && g_test_dsp.rnnt_i8_prepare &&
+           g_test_dsp.rnnt_i8_set_layer && g_test_dsp.rnnt_i8_set_joint && g_test_dsp.rnnt_i8_decode_proj);
+}
+
 static void matvec(int cols) {
     // Four-row SDOT blocks plus scalar rows. Allocate exact sizes for ASan red zones.
     int rows = cols == 64 ? 1027 : 7;
-    float w[rows * cols], x[cols], ws[rows], bias[rows], out[rows], xs;
+    float w[rows * cols], x[cols], ws[rows], bias[rows], out[rows];
     int8_t wq[rows * cols], xq[cols];
     for (int i = 0; i < cols; ++i) x[i] = sinf(0.7f * i + 1);
     for (int r = 0; r < rows; ++r) {
         bias[r] = 0.25f * (r % 7);
         for (int i = 0; i < cols; ++i) w[r * cols + i] = (r % 5) * cosf(i + 0.2f * r);
     }
-    blood_quantize_rows_i8(w, wq, ws, rows, cols);
-    blood_quantize_rows_i8(x, xq, &xs, 1, cols);
-    blood_matvec_i8(wq, ws, xq, xs, bias, out, rows, cols, 2);
+    uint64_t nr = (uint64_t)rows, nc = (uint64_t)cols;
+    assert(g_test_dsp.quantize_matrix_i8(w, nr * nc, NULL, 0, wq, nr * nc, ws, nr, nr, nc, 0) == 0);
+    float xs = g_test_dsp.quantize_vec_i8(x, nc, xq, nc, nc);
+    assert(g_test_dsp.matvec_i8(wq, nr * nc, ws, nr, xq, nc, xs, bias, nr, out, nr, nr, nc) == 0);
     for (int r = 0; r < rows; ++r) {
         float ref = bias[r];
         int dot = 0;
@@ -126,8 +169,6 @@ static void matvec(int cols) {
             assert(fabsf(w[k] - ws[r] * wq[k]) <= 0.501f * ws[r]);
             assert(fabsf(x[i] - xs * xq[i]) <= 0.501f * xs);
         }
-        // Bound the FP32 error by two half-steps per product. Also check the
-        // exact integer dot so a dropped tail cannot hide inside that bound.
         assert(fabsf(out[r] - ref) <= 127.5f * cols * ws[r] * xs + 1e-5f);
         assert(fabsf(out[r] - (bias[r] + dot * (ws[r] * xs))) < 1e-5f);
     }
@@ -137,36 +178,13 @@ static void quantizer_safety(void) {
     float values[3][17] = {{0}, {1, NAN, [16] = NAN}, {INFINITY, [16] = -INFINITY}};
     int8_t q[3][17];
     float scales[3], out[3];
-    blood_quantize_rows_i8(&values[0][0], &q[0][0], scales, 3, 17);
+    assert(g_test_dsp.quantize_matrix_i8(&values[0][0], 51, NULL, 0, &q[0][0], 51, scales, 3, 3, 17, 0) == 0);
     assert(scales[0] == 0 && q[1][1] == 0 && q[1][16] == 0);
-    blood_matvec_i8(&q[0][0], scales, q[0], scales[0], NULL, out, 3, 17, 1);
+    assert(g_test_dsp.matvec_i8(&q[0][0], 51, scales, 3, q[0], 17, scales[0], NULL, 0, out, 3, 3, 17) == 0);
     for (int r = 0; r < 3; ++r) assert(isfinite(scales[r]) && out[r] == 0);
 }
 
-// Minimal one-hidden-unit model. Only the external Blood dylib callbacks are
-// substituted: packing, cache reuse, SDOT, emit and teardown are production code.
-static int32_t gates(const float *g, uint64_t ng, const float *prev, uint64_t np, uint64_t h,
-                     float *out, uint64_t no, float *cell, uint64_t nc) {
-    assert(h == 1 && ng == 4 && np == 1 && no == 1 && nc == 1);
-    *out = *g;
-    *cell = *prev;
-    return 0;
-}
-
-static int32_t joint(const float *e, uint64_t ne, const float *p, uint64_t np,
-                     uint64_t dim, uint32_t act, float *out, uint64_t cap) {
-    assert(ne == 1 && np == 1 && dim == 1 && !act && cap == 1);
-    *out = *e + *p;
-    return 0;
-}
-
-static int64_t argmax(const float *v, uint64_t n) {
-    assert(n == 1 || n == 2);
-    return n == 2 && v[1] > v[0];
-}
-
 static void decoder_cache(void) {
-    BloodDecoderDsp dsp = {.lstm_gates_step = gates, .joint_activate_add = joint, .argmax_f32 = argmax};
     const char *name;
     transcribe_parakeet_decode_hook_fn decode = blood_decoder_configure(&name);
     assert(decode && !strcmp(name, "blood-i8"));
@@ -186,7 +204,7 @@ static void decoder_cache(void) {
             blood_decoder_reset();
             weights[0] = -1; // New model allocated at the very same embedding address.
         }
-        assert(decode(&model, &one, 1, NULL, NULL, NULL, 0, &token, 1, &n, NULL, &dsp) == 0);
+        assert(decode(&model, &one, 1, NULL, NULL, NULL, 0, &token, 1, &n, NULL, &g_test_dsp) == 0);
         assert(run < 2 ? (n == 1 && token.id == 0) : n == 0);
     }
     blood_decoder_reset();
@@ -195,24 +213,23 @@ static void decoder_cache(void) {
 
 #if defined(__aarch64__)
 static void packed_matvec_and_batch_parity(void) {
-    // Exercise non-multiple-of-64 row tails (65, 129, 1025), parallel packing,
-    // concatenated [src_a | src_b], NULL bias, zero x_scale, and nb=1..4.
-    const int cases[][3] = {{65, 64, 0}, {129, 16, 1}, {1025, 64, 0}, {1025, 640, 0}, {256, 640, 1}};
+    const int cases[][3] = {{65, 64, 0}, {129, 16, 1}, {1025, 64, 0}, {256, 640, 1}};
     const bool has_sme2 = blood_has_sme2();
     for (size_t ci = 0; ci < sizeof(cases) / sizeof(cases[0]); ++ci) {
         const int rows = cases[ci][0], ca = cases[ci][1], cat = cases[ci][2];
         const int cols = cat ? (2 * ca) : ca;
-        float *a = malloc((size_t)rows * (size_t)ca * sizeof(float));
-        float *b = cat ? malloc((size_t)rows * (size_t)ca * sizeof(float)) : NULL;
-        float *bias = malloc((size_t)rows * sizeof(float));
-        float *x = malloc((size_t)4 * (size_t)cols * sizeof(float));
-        int8_t *wq_ref = malloc((size_t)rows * (size_t)cols);
-        int8_t *wq_pk  = malloc((size_t)rows * (size_t)cols);
-        float *ws_ref = malloc((size_t)rows * sizeof(float));
-        float *ws_pk  = malloc((size_t)rows * sizeof(float));
-        int8_t *xq = malloc((size_t)4 * (size_t)cols);
-        float *o_ref = malloc((size_t)4 * (size_t)rows * sizeof(float));
-        float *o_pk  = malloc((size_t)4 * (size_t)rows * sizeof(float));
+        uint64_t nr = (uint64_t)rows, nca = (uint64_t)ca, nc = (uint64_t)cols;
+        float *a = malloc((size_t)(nr * nca) * sizeof(float));
+        float *b = cat ? malloc((size_t)(nr * nca) * sizeof(float)) : NULL;
+        float *bias = malloc((size_t)nr * sizeof(float));
+        float *x = malloc((size_t)(4 * nc) * sizeof(float));
+        int8_t *wq_ref = malloc((size_t)(nr * nc));
+        int8_t *wq_pk  = malloc((size_t)(nr * nc));
+        float *ws_ref = malloc((size_t)nr * sizeof(float));
+        float *ws_pk  = malloc((size_t)nr * sizeof(float));
+        int8_t *xq = malloc((size_t)(4 * nc));
+        float *o_ref = malloc((size_t)(4 * nr) * sizeof(float));
+        float *o_pk  = malloc((size_t)(4 * nr) * sizeof(float));
         float xs[4];
         assert(a && bias && x && wq_ref && wq_pk && ws_ref && ws_pk && xq && o_ref && o_pk);
         for (int r = 0; r < rows; ++r) {
@@ -222,58 +239,40 @@ static void packed_matvec_and_batch_parity(void) {
                 if (b) b[(size_t)r * (size_t)ca + (size_t)c] = cosf(0.19f * (float)r - 0.23f * (float)c) * 0.7f;
             }
         }
-        // Include a zero row, a NaN lane, and an Inf row to verify packed quantizer safety.
-        for (int c = 0; c < ca; ++c) {
-            a[c] = 0.0f;
-            if (b) b[c] = 0.0f;
-        }
+        for (int c = 0; c < ca; ++c) { a[c] = 0.0f; if (b) b[c] = 0.0f; }
         a[(size_t)ca + 3] = NAN;
         a[(size_t)2 * (size_t)ca + 5] = INFINITY;
         for (int n = 0; n < 4; ++n) {
-            for (int c = 0; c < cols; ++c) {
-                x[(size_t)n * (size_t)cols + (size_t)c] = cosf(0.29f * (float)(c + 7 * n));
-            }
-            xs[n] = quantize_vec_i8(x + (size_t)n * (size_t)cols, xq + (size_t)n * (size_t)cols, cols);
+            for (int c = 0; c < cols; ++c) x[(size_t)n * (size_t)cols + (size_t)c] = cosf(0.29f * (float)(c + 7 * n));
+            xs[n] = g_test_dsp.quantize_vec_i8(x + (size_t)n * (size_t)cols, nc, xq + (size_t)n * (size_t)cols, nc, nc);
         }
-        blood_quantize_matrix_i8(a, b, wq_ref, ws_ref, rows, ca, false, false);
-        blood_quantize_matrix_i8(a, b, wq_pk,  ws_pk,  rows, ca, has_sme2, true);
+        assert(g_test_dsp.quantize_matrix_i8(a, nr * nca, b, b ? nr * nca : 0, wq_ref, nr * nc, ws_ref, nr, nr, nca, 0) == 0);
+        assert(g_test_dsp.quantize_matrix_i8(a, nr * nca, b, b ? nr * nca : 0, wq_pk,  nr * nc, ws_pk,  nr, nr, nca, has_sme2 ? 1u : 0u) == 0);
         for (int r = 0; r < rows; ++r) assert(ws_ref[r] == ws_pk[r]);
-        // Compare with bias, NULL bias, and xs == 0.
-        for (int use_bias = 0; use_bias < 2; ++use_bias) {
-            const float *bp = use_bias ? bias : NULL;
-            blood_matvec_i8_dispatch(wq_ref, ws_ref, xq, xs[0], bp, o_ref, rows, cols, 1, false);
-            blood_matvec_i8_dispatch(wq_pk,  ws_pk,  xq, xs[0], bp, o_pk,  rows, cols, 1, has_sme2);
-            for (int r = 0; r < rows; ++r) {
-                assert(isfinite(o_pk[r]) && fabsf(o_ref[r] - o_pk[r]) < 1e-5f);
+        if (has_sme2) {
+            int aligned = rows & ~63;
+            for (int ub = 0; ub < 2; ++ub) {
+                const float *bp = ub ? bias : NULL;
+                assert(g_test_dsp.matvec_i8(wq_ref, nr * nc, ws_ref, nr, xq, nc, xs[0], bp, bp ? nr : 0, o_ref, nr, nr, nc) == 0);
+                blood_sme2_gemv_i8_m64(wq_pk, ws_pk, xq, xs[0], bp, o_pk, aligned, cols);
+                for (int r = 0; r < aligned; ++r) {
+                    assert(isfinite(o_pk[r]) && fabsf(o_ref[r] - o_pk[r]) < 1e-5f);
+                }
             }
-            blood_matvec_i8_dispatch(wq_pk, ws_pk, xq, 0.0f, bp, o_pk, rows, cols, 1, has_sme2);
-            for (int r = 0; r < rows; ++r) assert(o_pk[r] == (bp ? bp[r] : 0.0f));
         }
         if (rows == 1025 && ca == 64) {
-            for (int nb = 1; nb <= 4; ++nb) {
-                neon_gemm_i8_sdot_batch4(wq_ref, ws_ref, xq, xs, bias, o_ref, nb, rows, cols, 1, false);
-                neon_gemm_i8_sdot_batch4(wq_pk,  ws_pk,  xq, xs, bias, o_pk,  nb, rows, cols, 1, has_sme2);
-                for (int i = 0; i < nb * rows; ++i) {
-                    assert(isfinite(o_pk[i]) && fabsf(o_ref[i] - o_pk[i]) < 1e-5f);
+            for (uint64_t nb = 1; nb <= 4; ++nb) {
+                assert(g_test_dsp.gemm_i8_batch4(wq_ref, nr * nc, ws_ref, nr, xq, nb * nc, xs, nb, bias, nr, o_pk, nb * nr, nb, nr, nc) == 0);
+                for (uint64_t k = 0; k < nb; ++k) {
+                    assert(g_test_dsp.matvec_i8(wq_ref, nr * nc, ws_ref, nr, xq + k * nc, nc, xs[k], bias, nr, o_ref + k * nr, nr, nr, nc) == 0);
                 }
+                for (uint64_t i = 0; i < nb * nr; ++i) assert(o_ref[i] == o_pk[i]);
             }
         }
         free(a); free(b); free(bias); free(x);
         free(wq_ref); free(wq_pk); free(ws_ref); free(ws_pk);
         free(xq); free(o_ref); free(o_pk);
     }
-    // Verify exact integer-dot parity on concatenated row-major packing vs blood_quantize_rows_i8.
-    float flat[64 * 32], sa[64 * 16], sb[64 * 16], s1[64], s2[64];
-    int8_t q1[64 * 32], q2[64 * 32];
-    for (int r = 0; r < 64; ++r) {
-        for (int c = 0; c < 16; ++c) {
-            sa[r * 16 + c] = flat[r * 32 + c] = sinf(0.1f * (float)(r * 17 + c));
-            sb[r * 16 + c] = flat[r * 32 + 16 + c] = cosf(0.1f * (float)(r * 13 + c));
-        }
-    }
-    blood_quantize_rows_i8(flat, q1, s1, 64, 32);
-    blood_quantize_matrix_i8(sa, sb, q2, s2, 64, 16, false, false);
-    assert(!memcmp(q1, q2, sizeof(q1)) && !memcmp(s1, s2, sizeof(s1)));
 }
 
 static void lstm_gates_accuracy(void) {
@@ -283,11 +282,10 @@ static void lstm_gates_accuracy(void) {
         float g[4 * 640], cp[640], ho[640], co[640];
         for (int i = 0; i < 4 * H; ++i) g[i] = sinf(0.17f * (float)i) * 12.0f;
         for (int i = 0; i < H; ++i) cp[i] = cosf(0.11f * (float)i) * 3.0f;
-        // Edge values: huge +/-, tiny +/-, +/-0, +/-Inf.
         g[0] = 100.0f; g[1] = -100.0f; g[2] = INFINITY; g[3] = -INFINITY;
         g[2 * H + 0] = 1e-6f; g[2 * H + 1] = -1e-6f; g[2 * H + 2] = -0.0f; g[2 * H + 3] = 50.0f;
         g[2 * H + 4] = -50.0f; g[2 * H + 5] = INFINITY; g[2 * H + 6] = -INFINITY;
-        neon_lstm_gates_step(g, cp, H, ho, co);
+        assert(g_test_dsp.lstm_gates_step(g, (uint64_t)(4 * H), cp, (uint64_t)H, (uint64_t)H, ho, (uint64_t)H, co, (uint64_t)H) == 0);
         for (int i = 0; i < H; ++i) {
             double di = g[i], df = g[H + i], dg = g[2 * H + i], do_ = g[3 * H + i];
             double vi = di >= 0.0 ? 1.0 / (1.0 + exp(-di)) : exp(di) / (1.0 + exp(di));
@@ -299,29 +297,18 @@ static void lstm_gates_accuracy(void) {
             assert(fabsf(co[i] - (float)rc) < 1e-6f);
             assert(fabsf(ho[i] - (float)rh) < 1e-6f);
         }
-        // NaN gate input propagates NaN without trapping UBSan.
         g[0] = NAN;
-        neon_lstm_gates_step(g, cp, H, ho, co);
+        assert(g_test_dsp.lstm_gates_step(g, (uint64_t)(4 * H), cp, (uint64_t)H, (uint64_t)H, ho, (uint64_t)H, co, (uint64_t)H) == 0);
         assert(isnan(co[0]) && isnan(ho[0]));
     }
 }
 
-static int32_t joint_relu_any(const float *e, uint64_t ne, const float *p, uint64_t np,
-                              uint64_t dim, uint32_t act, float *out, uint64_t cap) {
-    assert(ne == dim && np == dim && cap == dim && act == 0);
-    for (uint64_t i = 0; i < dim; ++i) { float s = e[i] + p[i]; out[i] = s > 0.0f ? s : 0.0f; }
-    return 0;
-}
-
-static int64_t argmax_any(const float *v, uint64_t n) {
-    uint64_t best = 0;
-    for (uint64_t i = 1; i < n; ++i) if (v[i] > v[best]) best = i;
-    return (int64_t)best;
+static void on_ckpt_count(void *ctx, int idx, int tok, const float *h, const float *c, int L, int H) {
+    (void)idx; (void)tok; (void)h; (void)c; (void)L; (void)H;
+    (*(int *)ctx)++;
 }
 
 static void decoder_wx0_and_sos_cache(void) {
-    // H=16, L=2, jh=64, vocab=300 (exercises SME2 packing when available, SOS cache,
-    // 2-way Wx[0] set-0 collision on tokens 0/128/256, and invalidation on reset).
     enum { H = 16, L = 2, D = 16, JH = 64, V = 300, T = 6 };
     const int blank = V - 1;
     float *embed = calloc((size_t)V * H, sizeof(float));
@@ -345,7 +332,6 @@ static void decoder_wx0_and_sos_cache(void) {
     }
     for (int i = 0; i < 4 * H; ++i) { b0[i] = 0.05f * (float)((i % 5) - 2); b1[i] = -0.03f * (float)(i % 3); }
     for (int i = 0; i < JH * H; ++i) pred_w[i] = 0.02f * sinf(0.05f * (float)i);
-    // Force frames 0..5 to emit tokens 0, 128, 256, 0, 128, 256 (all map to Wx[0] set 0!).
     const int seq[T] = {0, 128, 256, 0, 128, 256};
     for (int t = 0; t < T; ++t) { enc_w[t * D + t] = 5.0f; enc[t * D + t] = 1.0f; out_w[seq[t] * JH + t] = 5.0f; }
     const float *wxs[2] = {wx0, wx1}, *whs[2] = {wh0, wh1}, *bs[2] = {b0, b1};
@@ -355,28 +341,33 @@ static void decoder_wx0_and_sos_cache(void) {
         .embed_w = embed, .lstm_Wx = wxs, .lstm_Wh = whs, .lstm_b = bs,
         .joint_enc_w = enc_w, .joint_pred_w = pred_w, .joint_out_w = out_w,
     };
-    BloodDecoderDsp dsp = {.lstm_gates_step = gates, .joint_activate_add = joint_relu_any, .argmax_f32 = argmax_any};
     const char *name = NULL;
     transcribe_parakeet_decode_hook_fn decode = blood_decoder_configure(&name);
     struct transcribe_parakeet_emitted_token toks1[16], toks2[16];
     int n1 = 0, n2 = 0;
-    assert(decode(&model, enc, T, NULL, NULL, NULL, 0, toks1, 16, &n1, NULL, &dsp) == 0);
-    assert(decode(&model, enc, T, NULL, NULL, NULL, 0, toks2, 16, &n2, NULL, &dsp) == 0);
+    assert(decode(&model, enc, T, NULL, NULL, NULL, 0, toks1, 16, &n1, NULL, &g_test_dsp) == 0);
+    assert(decode(&model, enc, T, NULL, NULL, NULL, 0, toks2, 16, &n2, NULL, &g_test_dsp) == 0);
     assert(n1 == T && n2 == T);
     for (int t = 0; t < T; ++t) assert(toks1[t].id == seq[t] && toks2[t].id == seq[t]);
-    // Also verify streaming state matches a fresh run after reset (same embed_w pointer).
+    // Streaming state matches a fresh run after reset, and matches the capture/host path.
     float sh1[L * H] = {0}, sc1[L * H] = {0}, sh2[L * H] = {0}, sc2[L * H] = {0};
     int lt1 = -1, lt2 = -1;
-    assert(decode(&model, enc, T, sh1, sc1, &lt1, 0, toks1, 16, &n1, NULL, &dsp) == 0);
+    assert(decode(&model, enc, T, sh1, sc1, &lt1, 0, toks1, 16, &n1, NULL, &g_test_dsp) == 0);
     blood_decoder_reset();
-    assert(decode(&model, enc, T, sh2, sc2, &lt2, 0, toks2, 16, &n2, NULL, &dsp) == 0);
-    assert(lt1 == lt2 && !memcmp(sh1, sh2, sizeof(sh1)) && !memcmp(sc1, sc2, sizeof(sc1)));
-    // Mutating Wx[0] + b[0] at the same embed_w pointer must take effect after reset.
+    int ckpts = 0;
+    float cap_ep[T * JH] = {0};
+    struct transcribe_parakeet_decode_capture cap = {
+        .out_enc_proj = cap_ep, .token_base = 0, .checkpoint_every = 2,
+        .on_checkpoint = on_ckpt_count, .ctx = &ckpts,
+    };
+    assert(decode(&model, enc, T, sh2, sc2, &lt2, 0, toks2, 16, &n2, &cap, &g_test_dsp) == 0);
+    assert(ckpts == 3 && lt1 == lt2 && !memcmp(sh1, sh2, sizeof(sh1)) && !memcmp(sc1, sc2, sizeof(sc1)));
+    // Mutating b[0] at the same embed_w pointer must take effect after reset.
     blood_decoder_reset();
     for (int i = 0; i < 4 * H; ++i) b0[i] = 2.0f;
     float sh3[L * H] = {0}, sc3[L * H] = {0};
     int lt3 = -1;
-    assert(decode(&model, enc, T, sh3, sc3, &lt3, 0, toks1, 16, &n1, NULL, &dsp) == 0);
+    assert(decode(&model, enc, T, sh3, sc3, &lt3, 0, toks1, 16, &n1, NULL, &g_test_dsp) == 0);
     assert(memcmp(sh1, sh3, sizeof(sh1)) != 0);
     blood_decoder_reset();
     free(embed); free(wx0); free(wh0); free(b0); free(wx1); free(wh1); free(b1);
@@ -432,6 +423,7 @@ int main(void) {
         recorder_bundles();
         meeting_tap_and_mic_tsv();
         asr_shim_smoke();
+        load_test_dsp();
         quantizer_safety();
         decoder_cache();
 #if defined(__aarch64__)

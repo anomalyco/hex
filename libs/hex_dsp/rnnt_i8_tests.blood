@@ -1,0 +1,299 @@
+/// Unit tests for pure-Blood INT8 quantization, `m64xk4` panel packing, `std.simd.i8x16.sdot`
+/// GEMV / 4-frame batched GEMM, vectorized Cephes LSTM gates, and `RnntI8Decoder`.
+namespace hex_dsp
+
+priv fn i8_abs_f32(x: f32) -> f32 { if x < 0.0f32 { -x } else { x } }
+
+priv fn i8_ref_dot(wq: [i8], xq: [i8], cols: u64) -> i32 {
+    let s: i32 = 0
+    for c in 0..cols {
+        s += wq[c].to_i32() * xq[c].to_i32()
+    }
+    s
+}
+
+test "quantize_vec_i8: ties-to-even, zero, NaN-ignoring, and Inf-zeroing safety" {
+    let nan = 0.0f32 / 0.0f32
+    let inf = 1.0f32 / 0.0f32
+    let z: Vec<f32> = Vec.filled(17, 0.0f32)
+    let qz: Vec<i8> = Vec.filled(17, 9i8)
+    let sz = quantize_vec_i8(z.view_of(), mut std.buf.slice_mut<i8>(mut qz.items, 0, 17), 17)
+    assert sz == 0.0f32
+    for i in 0..17 { assert qz[i] == 0i8 }
+
+    // NaN in SIMD lane and scalar tail must be ignored in max_abs and quantized to 0.
+    let v: Vec<f32> = Vec.filled(17, 0.0f32)
+    v[0] = 1.0f32
+    v[1] = nan
+    v[16] = nan
+    let qv: Vec<i8> = Vec.filled(17, 7i8)
+    let sv = quantize_vec_i8(v.view_of(), mut std.buf.slice_mut<i8>(mut qv.items, 0, 17), 17)
+    assert std.f32.is_finite(sv) && i8_abs_f32(sv - (1.0f32 / 127.0f32)) < 1.0e-7f32
+    assert qv[0] == 127i8 && qv[1] == 0i8 && qv[16] == 0i8
+
+    // +/-Inf zeros the scale and every quantized lane.
+    let vi: Vec<f32> = Vec.filled(17, 0.5f32)
+    vi[0] = inf
+    vi[16] = -inf
+    let qi: Vec<i8> = Vec.filled(17, 5i8)
+    let si = quantize_vec_i8(vi.view_of(), mut std.buf.slice_mut<i8>(mut qi.items, 0, 17), 17)
+    assert si == 0.0f32
+    for i in 0..17 { assert qi[i] == 0i8 }
+
+    // Exact round-to-nearest-even (max = 127 => inv = 1.0).
+    let vt: Vec<f32> = [127.0f32, 0.5f32, 1.5f32, 2.5f32, 3.5f32, -0.5f32, -1.5f32, -2.5f32]
+    let qt: Vec<i8> = Vec.filled(8, 0i8)
+    let st = quantize_vec_i8(vt.view_of(), mut std.buf.slice_mut<i8>(mut qt.items, 0, 8), 8)
+    assert st == 1.0f32
+    assert qt[0] == 127i8 && qt[1] == 0i8 && qt[2] == 2i8 && qt[3] == 2i8
+    assert qt[4] == 4i8 && qt[5] == 0i8 && qt[6] == -2i8 && qt[7] == -2i8
+}
+
+test "quantize_matrix_i8: concat [a|b] and m64xk4 panel layout with row-major tail" {
+    let rows: u64 = 65
+    let ca: u64 = 16
+    let cols: u64 = 32
+    let a: Vec<f32> = Vec.filled(rows * ca, 0.0f32)
+    let b: Vec<f32> = Vec.filled(rows * ca, 0.0f32)
+    let flat: Vec<f32> = Vec.filled(rows * cols, 0.0f32)
+    for r in 0..rows {
+        for c in 0..ca {
+            let va = std.f32.sin(0.13f32 * r.to_f32() + 0.31f32 * c.to_f32()) * 0.5f32
+            let vb = std.f32.cos(0.19f32 * r.to_f32() - 0.23f32 * c.to_f32()) * 0.7f32
+            a[r * ca + c] = va
+            b[r * ca + c] = vb
+            flat[r * cols + c] = va
+            flat[r * cols + ca + c] = vb
+        }
+    }
+    let q_ref: Vec<i8> = Vec.filled(rows * cols, 0i8)
+    let s_ref: Vec<f32> = Vec.filled(rows, 0.0f32)
+    let q_cat: Vec<i8> = Vec.filled(rows * cols, 0i8)
+    let s_cat: Vec<f32> = Vec.filled(rows, 0.0f32)
+    let q_pk: Vec<i8> = Vec.filled(rows * cols, 0i8)
+    let s_pk: Vec<f32> = Vec.filled(rows, 0.0f32)
+    assert quantize_rows_i8(flat.view_of(), mut std.buf.slice_mut<i8>(mut q_ref.items, 0, rows * cols), mut std.buf.slice_mut<f32>(mut s_ref.items, 0, rows), rows, cols)
+    assert quantize_matrix_i8(a.view_of(), b.view_of(), mut std.buf.slice_mut<i8>(mut q_cat.items, 0, rows * cols), mut std.buf.slice_mut<f32>(mut s_cat.items, 0, rows), rows, ca, false)
+    assert quantize_matrix_i8(a.view_of(), b.view_of(), mut std.buf.slice_mut<i8>(mut q_pk.items, 0, rows * cols), mut std.buf.slice_mut<f32>(mut s_pk.items, 0, rows), rows, ca, true)
+    for r in 0..rows {
+        assert s_ref[r] == s_cat[r] && s_ref[r] == s_pk[r]
+    }
+    for i in 0..rows * cols { assert q_ref[i] == q_cat[i] }
+    // Verify [cols/4, 64, 4] panel coordinates for rows 0..64 and row-major tail for row 64.
+    for r in 0..64 {
+        for c in 0..cols {
+            let pk_idx = (c / 4) * 256 + r * 4 + (c % 4)
+            assert q_pk[pk_idx] == q_ref[r * cols + c]
+        }
+    }
+    for c in 0..cols {
+        assert q_pk[64 * cols + c] == q_ref[64 * cols + c]
+    }
+}
+
+test "matvec_i8_sdot and gemm_i8_sdot_batch4: exact integer dot across widths and tails" {
+    let widths: [u64; 8] = [1, 7, 15, 16, 17, 31, 64, 79]
+    let empty_b: Vec<f32> = []
+    for wi in 0..8 {
+        let cols = widths[wi]
+        let rows: u64 = if cols == 64 { 131 } else { 7 }
+        let w: Vec<f32> = Vec.filled(rows * cols, 0.0f32)
+        let x: Vec<f32> = Vec.filled(4 * cols, 0.0f32)
+        let bias: Vec<f32> = Vec.filled(rows, 0.0f32)
+        for r in 0..rows {
+            bias[r] = 0.25f32 * (r % 7).to_f32()
+            for c in 0..cols {
+                w[r * cols + c] = (r % 5).to_f32() * std.f32.cos(c.to_f32() + 0.2f32 * r.to_f32())
+            }
+        }
+        for b in 0..4 {
+            for c in 0..cols {
+                x[b * cols + c] = std.f32.sin(0.7f32 * (c + 3 * b).to_f32() + 1.0f32)
+            }
+        }
+        let wq: Vec<i8> = Vec.filled(rows * cols, 0i8)
+        let ws: Vec<f32> = Vec.filled(rows, 0.0f32)
+        let xq: Vec<i8> = Vec.filled(4 * cols, 0i8)
+        let xs: Vec<f32> = Vec.filled(4, 0.0f32)
+        assert quantize_rows_i8(w.view_of(), mut std.buf.slice_mut<i8>(mut wq.items, 0, rows * cols), mut std.buf.slice_mut<f32>(mut ws.items, 0, rows), rows, cols)
+        for b in 0..4 {
+            xs[b] = quantize_vec_i8(x.view_of()[b * cols..(b + 1) * cols], mut std.buf.slice_mut<i8>(mut xq.items, b * cols, (b + 1) * cols), cols)
+        }
+        let out: Vec<f32> = Vec.filled(4 * rows, 0.0f32)
+        assert matvec_i8_sdot(wq.view_of(), ws.view_of(), xq.view_of()[0..cols], xs[0], bias.view_of(), mut std.buf.slice_mut<f32>(mut out.items, 0, rows), rows, cols)
+        for r in 0..rows {
+            let dot = i8_ref_dot(wq.view_of()[r * cols..(r + 1) * cols], xq.view_of()[0..cols], cols)
+            let want = std.f32.fma(dot.to_f32(), ws[r] * xs[0], bias[r])
+            assert out[r] == want
+        }
+        // xs == 0 with and without bias
+        assert matvec_i8_sdot(wq.view_of(), ws.view_of(), xq.view_of()[0..cols], 0.0f32, empty_b.view_of(), mut std.buf.slice_mut<f32>(mut out.items, 0, rows), rows, cols)
+        for r in 0..rows { assert out[r] == 0.0f32 }
+        // Batched nb = 1..=4
+        for nb in 1..=4 {
+            assert gemm_i8_sdot_batch4(wq.view_of(), ws.view_of(), xq.view_of(), xs.view_of(), bias.view_of(), mut std.buf.slice_mut<f32>(mut out.items, 0, nb * rows), nb, rows, cols)
+            for b in 0..nb {
+                for r in 0..rows {
+                    let dot = i8_ref_dot(wq.view_of()[r * cols..(r + 1) * cols], xq.view_of()[b * cols..(b + 1) * cols], cols)
+                    let want = std.f32.fma(dot.to_f32(), ws[r] * xs[b], bias[r])
+                    assert out[b * rows + r] == want
+                }
+            }
+        }
+    }
+}
+
+test "lstm_gates_step_fast_f32: < 1e-6 vs f64, edge values, and NaN propagation" {
+    let hs: [u64; 2] = [19, 64]
+    let inf = 1.0f32 / 0.0f32
+    let nan = 0.0f32 / 0.0f32
+    for hi in 0..2 {
+        let h = hs[hi]
+        let g: Vec<f32> = Vec.filled(4 * h, 0.0f32)
+        let cp: Vec<f32> = Vec.filled(h, 0.0f32)
+        let ho: Vec<f32> = Vec.filled(h, 0.0f32)
+        let co: Vec<f32> = Vec.filled(h, 0.0f32)
+        for i in 0..4 * h { g[i] = std.f32.sin(0.17f32 * i.to_f32()) * 12.0f32 }
+        for i in 0..h { cp[i] = std.f32.cos(0.11f32 * i.to_f32()) * 3.0f32 }
+        g[0] = 100.0f32
+        g[1] = -100.0f32
+        g[2] = inf
+        g[3] = -inf
+        g[2 * h] = 1.0e-6f32
+        g[2 * h + 1] = -1.0e-6f32
+        g[2 * h + 2] = -0.0f32
+        g[2 * h + 3] = 50.0f32
+        g[2 * h + 4] = -50.0f32
+        g[2 * h + 5] = inf
+        g[2 * h + 6] = -inf
+        assert lstm_gates_step_fast_f32(g.view_of(), cp.view_of(), h, mut std.buf.slice_mut<f32>(mut ho.items, 0, h), mut std.buf.slice_mut<f32>(mut co.items, 0, h))
+        for i in 0..h {
+            let vi = sigmoid_f32(g[i]).to_f64()
+            let vf = sigmoid_f32(g[h + i]).to_f64()
+            let vg = tanh_f32(g[2 * h + i]).to_f64()
+            let vo = sigmoid_f32(g[3 * h + i]).to_f64()
+            let rc = (vf * cp[i].to_f64() + vi * vg).to_f32()
+            let rh = (vo * tanh_f32(rc).to_f64()).to_f32()
+            assert i8_abs_f32(co[i] - rc) < 1.0e-6f32
+            assert i8_abs_f32(ho[i] - rh) < 1.0e-6f32
+        }
+        g[0] = nan
+        assert lstm_gates_step_fast_f32(g.view_of(), cp.view_of(), h, mut std.buf.slice_mut<f32>(mut ho.items, 0, h), mut std.buf.slice_mut<f32>(mut co.items, 0, h))
+        assert !(co[0] == co[0]) && !(ho[0] == ho[0])
+    }
+}
+
+test "RnntI8Decoder: Wx[0] set-0 collision, SOS cache, streaming parity, and reset" {
+    let h: u64 = 16
+    let l_cnt: u64 = 2
+    let jh: u64 = 64
+    let v: u64 = 300
+    let t_enc: u64 = 6
+    let cfg = RnntConfig {
+        head_kind: RNNT_HEAD_RNNT, d_enc: 16u32, pred_hidden: 16u32, pred_n_layers: 2u32,
+        pred_vocab: 300u32, joint_h: 64u32, joint_n: 300u32, blank_id: 299u32,
+        activation: RNNT_ACT_RELU, tdt_max_symbols: 1u32, tdt_global_budget: 0u32, n_durations: 0u32,
+    }
+    let embed: Vec<f32> = Vec.filled(v * h, 0.0f32)
+    let wx0: Vec<f32> = Vec.filled(4 * h * h, 0.0f32)
+    let wh0: Vec<f32> = Vec.filled(4 * h * h, 0.0f32)
+    let b0: Vec<f32> = Vec.filled(4 * h, 0.0f32)
+    let wx1: Vec<f32> = Vec.filled(4 * h * h, 0.0f32)
+    let wh1: Vec<f32> = Vec.filled(4 * h * h, 0.0f32)
+    let b1: Vec<f32> = Vec.filled(4 * h, 0.0f32)
+    let pred_w: Vec<f32> = Vec.filled(jh * h, 0.0f32)
+    let out_w: Vec<f32> = Vec.filled(v * jh, 0.0f32)
+    let enc_proj: Vec<f32> = Vec.filled(t_enc * jh, 0.0f32)
+    let empty_f: Vec<f32> = []
+    let empty_i: Vec<i32> = []
+    for i in 0..v * h { embed[i] = 0.2f32 * std.f32.sin(0.07f32 * i.to_f32()) }
+    for i in 0..4 * h * h {
+        wx0[i] = 0.1f32 * std.f32.cos(0.11f32 * i.to_f32())
+        wh0[i] = 0.1f32 * std.f32.sin(0.13f32 * i.to_f32())
+        wx1[i] = 0.1f32 * std.f32.sin(0.17f32 * i.to_f32())
+        wh1[i] = 0.1f32 * std.f32.cos(0.19f32 * i.to_f32())
+    }
+    for i in 0..4 * h {
+        b0[i] = 0.05f32 * ((i % 5).to_f32() - 2.0f32)
+        b1[i] = -0.03f32 * (i % 3).to_f32()
+    }
+    for i in 0..jh * h { pred_w[i] = 0.02f32 * std.f32.sin(0.05f32 * i.to_f32()) }
+    // Tokens 0, 128, 256 all map to Wx[0] cache set 0 (2-way eviction & reload).
+    let seq: [u64; 6] = [0, 128, 256, 0, 128, 256]
+    for t in 0..t_enc {
+        enc_proj[t * jh + t] = 5.0f32
+        out_w[seq[t] * jh + t] = 5.0f32
+    }
+
+    let dec = RnntI8Decoder.new()
+    let key: u64 = 0x1000
+    assert dec.prepare(key, cfg) == 0i32
+    assert dec.set_layer(key, 0, wx0.view_of(), wh0.view_of(), b0.view_of())
+    assert dec.set_layer(key, 1, wx1.view_of(), wh1.view_of(), b1.view_of())
+    assert dec.set_joint(key, pred_w.view_of(), empty_f.view_of(), out_w.view_of(), empty_f.view_of())
+    assert dec.prepare(key, cfg) == 1i32
+
+    let ztok = RnntToken { id: 0i32, step_at_emit: 0i32, duration_frames: 0i32, p: 0.0f32 }
+    let t1: Vec<RnntToken> = Vec.filled(16, ztok)
+    let t2: Vec<RnntToken> = Vec.filled(16, ztok)
+    let sh1: Vec<f32> = Vec.filled(l_cnt * h, 0.0f32)
+    let sc1: Vec<f32> = Vec.filled(l_cnt * h, 0.0f32)
+    let lt1: Vec<i32> = [-1i32]
+    let n1 = dec.decode_from_enc_proj(
+        key, cfg, embed.view_of(), empty_i.view_of(), enc_proj.view_of(), t_enc,
+        RnntI8Options { streaming: false, compute_conf: false, frame_offset: 0i32 },
+        mut std.buf.slice_mut<f32>(mut sh1.items, 0, 0),
+        mut std.buf.slice_mut<f32>(mut sc1.items, 0, 0),
+        mut std.buf.slice_mut<i32>(mut lt1.items, 0, 1),
+        mut std.buf.slice_mut<RnntToken>(mut t1.items, 0, 16),
+    )
+    let n2 = dec.decode_from_enc_proj(
+        key, cfg, embed.view_of(), empty_i.view_of(), enc_proj.view_of(), t_enc,
+        RnntI8Options { streaming: false, compute_conf: false, frame_offset: 0i32 },
+        mut std.buf.slice_mut<f32>(mut sh1.items, 0, 0),
+        mut std.buf.slice_mut<f32>(mut sc1.items, 0, 0),
+        mut std.buf.slice_mut<i32>(mut lt1.items, 0, 1),
+        mut std.buf.slice_mut<RnntToken>(mut t2.items, 0, 16),
+    )
+    assert n1 == 6 && n2 == 6
+    for t in 0..t_enc {
+        assert t1[t].id == seq[t].to_i32() && t2[t].id == seq[t].to_i32()
+    }
+
+    // Streaming 1-shot vs 2-chunk (3 + 3) must match bit-for-bit.
+    let sh2: Vec<f32> = Vec.filled(l_cnt * h, 0.0f32)
+    let sc2: Vec<f32> = Vec.filled(l_cnt * h, 0.0f32)
+    let lt2: Vec<i32> = [-1i32]
+    let ns = dec.decode_from_enc_proj(
+        key, cfg, embed.view_of(), empty_i.view_of(), enc_proj.view_of(), t_enc,
+        RnntI8Options { streaming: true, compute_conf: false, frame_offset: 0i32 },
+        mut std.buf.slice_mut<f32>(mut sh1.items, 0, l_cnt * h),
+        mut std.buf.slice_mut<f32>(mut sc1.items, 0, l_cnt * h),
+        mut std.buf.slice_mut<i32>(mut lt1.items, 0, 1),
+        mut std.buf.slice_mut<RnntToken>(mut t1.items, 0, 16),
+    )
+    let na = dec.decode_from_enc_proj(
+        key, cfg, embed.view_of(), empty_i.view_of(), enc_proj.view_of()[0..3 * jh], 3,
+        RnntI8Options { streaming: true, compute_conf: false, frame_offset: 0i32 },
+        mut std.buf.slice_mut<f32>(mut sh2.items, 0, l_cnt * h),
+        mut std.buf.slice_mut<f32>(mut sc2.items, 0, l_cnt * h),
+        mut std.buf.slice_mut<i32>(mut lt2.items, 0, 1),
+        mut std.buf.slice_mut<RnntToken>(mut t2.items, 0, 16),
+    )
+    let nb = dec.decode_from_enc_proj(
+        key, cfg, embed.view_of(), empty_i.view_of(), enc_proj.view_of()[3 * jh..6 * jh], 3,
+        RnntI8Options { streaming: true, compute_conf: false, frame_offset: 3i32 },
+        mut std.buf.slice_mut<f32>(mut sh2.items, 0, l_cnt * h),
+        mut std.buf.slice_mut<f32>(mut sc2.items, 0, l_cnt * h),
+        mut std.buf.slice_mut<i32>(mut lt2.items, 0, 1),
+        mut std.buf.slice_mut<RnntToken>(mut t2.items, 3, 16),
+    )
+    assert ns == 6 && na == 3 && nb == 3 && lt1[0] == lt2[0]
+    for i in 0..l_cnt * h {
+        assert sh1[i].to_bits() == sh2[i].to_bits()
+        assert sc1[i].to_bits() == sc2[i].to_bits()
+    }
+    // Reset invalidates the slot for the same model_key.
+    dec.reset()
+    assert dec.prepare(key, cfg) == 0i32
+}

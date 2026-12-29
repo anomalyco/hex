@@ -3,7 +3,8 @@
 mac := libs/hex_host/mac
 vendor := libs/hex_host/vendor/transcribe
 cache := .blood/host-tests
-objects := $(addprefix $(cache)/,host_mac_tests.o asr_shim.o transcribe_parakeet_hooks.o blood_parakeet_dec.o blood_parakeet_neon.o blood_parakeet_weights.o)
+objects := $(addprefix $(cache)/,host_mac_tests.o asr_shim.o transcribe_parakeet_hooks.o blood_parakeet_dec.o blood_parakeet_sme2.o)
+dsp_dylib := .build/libhex_dsp.dylib
 parity_objects := $(addprefix $(cache)/,parity_host_tests.o runtime_mac.o shot_editor_mac.o annot_media_mac.o)
 san := -fsanitize=address,undefined -fno-sanitize-recover=all
 flags := -fobjc-arc -O1 -g $(san) -Wall -Wextra -Werror -I$(mac) -I$(vendor)/include -MMD -MP
@@ -12,8 +13,9 @@ archives := $(addprefix $(vendor)/lib/lib,transcribe.a ggml.a ggml-cpu.a ggml-me
 
 .PHONY: test
 test: $(cache)/host_mac_tests $(cache)/parity_host_tests $(cache)/ax_url_tests $(cache)/glass_kit_tests $(cache)/annot_overlay_tests $(cache)/slack_speakers_tests $(cache)/paste_picker_tests $(cache)/download_host_tests $(cache)/updater_host_tests $(cache)/perf_host_tests $(cache)/jsc_host_tests $(cache)/playback_media_tests
-	BLOOD_HEX_DECODER=blood-i8 $(cache)/host_mac_tests
-	BLOOD_HEX_DECODER=blood-i8 BLOOD_HEX_NO_SME2=1 $(cache)/host_mac_tests
+	@test -f $(dsp_dylib) || ./scripts/build.sh --cdylib --fast
+	BLOOD_HEX_DSP_DYLIB=$(dsp_dylib) BLOOD_HEX_DECODER=blood-i8 $(cache)/host_mac_tests
+	BLOOD_HEX_DSP_DYLIB=$(dsp_dylib) BLOOD_HEX_DECODER=blood-i8 BLOOD_HEX_NO_SME2=1 $(cache)/host_mac_tests
 	$(cache)/parity_host_tests
 	$(cache)/ax_url_tests
 	$(cache)/glass_kit_tests
