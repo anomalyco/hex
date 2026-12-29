@@ -1,6 +1,6 @@
 /// Honest capability-gated Windows stubs for macOS-only CoreML cleanup v3 (12),
 /// Slack AX speakers (3), EventKit calendar (4), dual-channel meeting capsule levels (1),
-/// and Linux-only Wayland output probe (1) (21 exports).
+/// async Vision OCR/prewarm (5), and Linux-only Wayland output probe (1) (26 exports).
 ///
 /// All 41 floating-overlay, annotation-renderer, and editor symbols are wired to native
 /// C11 implementations under `libs/hex_host/windows/`. Every remaining entry matches
@@ -108,3 +108,28 @@ pub fn win_wayland_focused_output(mut _out_name: [u8], mut out_idx: [u64]) -> u6
     if !out_idx.is_empty() { out_idx[0] = std.u32.MAX.to_u64() }
     0
 }
+
+// ---- Async Vision OCR & prewarm (5, macOS-only; Windows uses WinRT OCR in capture_win.c) ----
+
+@target(os: "windows")
+@export("hex_mac_screen_ocr_start")
+pub fn win_screen_ocr_start(_display_or_wid: u64, _x: f64, _y: f64, _w: f64, _h: f64) -> u64 { 0 }
+
+@target(os: "windows")
+@export("hex_mac_screen_ocr_poll")
+pub fn win_screen_ocr_poll(_job_id: u64, mut _out: [u8], mut status: [u64]) -> u64 {
+    if !status.is_empty() { status[0] = 9 }
+    0
+}
+
+@target(os: "windows")
+@export("hex_mac_screen_ocr_cancel")
+pub fn win_screen_ocr_cancel(_job_id: u64) -> u64 { 0 }
+
+@target(os: "windows")
+@export("hex_mac_screen_ocr_prewarm")
+pub fn win_screen_ocr_prewarm() -> u64 { 0 }
+
+@target(os: "windows")
+@export("hex_mac_screen_ocr_is_cold")
+pub fn win_screen_ocr_is_cold() -> u64 { 0 }

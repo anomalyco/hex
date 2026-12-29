@@ -308,6 +308,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         close_live_local_api(mut app.local_api)
         close_live_paste_picker(mut app.paste_picker)
         close_live_annotate(mut app.annot)
+        cap_ocr_close(mut app.capture)
         close_live_capture(mut app.capture)
         close_live_meetings(mut app.meetings, host_epoch_ms().to_u64())
     }
@@ -345,6 +346,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
     }
     surface_pending_history_error(mut app)
     sync_live_dock_icon(mut app)
+    cap_ocr_maybe_prewarm(mut app, host_epoch_ms().to_u64())
 
     while app.running {
         if app.history_open && app.history.tab is .History && app.settings.pending_history_error is .Some {
@@ -399,6 +401,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
                 || app.settings.pending_click is .Some
                 || loop_st.corr_watch.inflight
                 || drop_needs_bg_poll(app.drop)
+                || ocr_needs_bg_poll(app.capture.ocr)
             let wait_ms: u64 = live_base_wait_ms(LiveWaitFlags {
                 fast,
                 reveal_now,
@@ -582,6 +585,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         step_live_annotate(mut app, cap_now_ms, now_ns, live_peak)
         router_poll_pending(mut app, now_ns)
         step_live_capture(mut app, cap_now_ms)
+        if ocr_take_busy_cue(mut app.capture.ocr) { let _ = app.settings.sfx.play(.Error) }
         step_blood_shot_editor(mut app, cap_now_ms)
         step_live_paste_picker(mut app, mut db, now_ns, cap_now_ms.to_i64())
         step_model_downloads(mut app)
@@ -639,6 +643,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         sync_live_status_visibility(mut app)
         let idle = !app.hud.visible && !gates.dictation_busy && !gates.pending_cleanup && !gates.pending_paste && !gates.auto_submit && !gates.paste_restore && !gates.router_deliver
         if idle {
+            cap_ocr_maybe_prewarm(mut app, cap_now_ms)
             labs_idle_tick(mut app, now_ns, mut db)
             scripting_poll_tick(mut app.scripting, now_ns)
             asr = app.models.active_handle

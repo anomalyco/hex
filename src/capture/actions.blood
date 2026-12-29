@@ -295,6 +295,9 @@ priv fn trigger_live_capture_with(mut app: LiveRuntime, mode: CaptureMode, mut p
         }
         return false
     }
+    if mode is .OcrText && !picker.in_memory && cap_ocr_try_recover(mut app, app.capture.last_now_ms) {
+        return true
+    }
     if !picker.in_memory && !host_overlays_supported() {
         cap_report_error(mut app, "Interactive screen capture is not yet supported on Linux.", false)
         return false
@@ -431,6 +434,7 @@ priv fn step_live_capture(mut app: LiveRuntime, now_ms: u64)
     app.capture.last_now_ms = now_ms
     let picker = CapturePicker {}
     let _ = step_live_capture_countdown_with(mut app, now_ms, mut picker)
+    step_live_ocr(mut app, now_ms)
     let just_started_rec = false
     let (st, m_code, tid, x, y, w, h, flags) = host_picker_poll()
     let rec_busy = cap_phase_rec_active(app.capture.phase)
@@ -448,23 +452,7 @@ priv fn step_live_capture(mut app: LiveRuntime, now_ms: u64)
                 let _ = cap_commit_still_with(mut app, shot, now_ms, mut picker)
             }
             CaptureMode.OcrText => {
-                let (ocr_st, text) = host_screen_ocr_area(tid, x, y, w, h)
-                if (ocr_st == OCR_STATUS_OK || ocr_st == OCR_STATUS_TRUNCATED) && text.len() > 0 {
-                    if host_paste_copy_user(text) {
-                        app.capture.last_error = ""
-                        app.history.status_note = ocr_status_message(ocr_st, utf8_char_count(text))
-                    } else {
-                        let msg = ocr_status_message(OCR_STATUS_COPY_FAILED, 0)
-                        app.capture.last_error = msg.clone()
-                        app.history.status_note = msg
-                    }
-                } else {
-                    if ocr_st == OCR_STATUS_DENIED { let _ = host_screen_cap_request_auth() }
-                    let msg = ocr_status_message(ocr_st, 0)
-                    app.capture.last_error = msg.clone()
-                    app.history.status_note = msg
-                }
-                app.history.dirty = true
+                let _ = cap_ocr_begin(mut app, tid, x, y, w, h, now_ms)
             }
             CaptureMode.Record => {
                 let rec_mic = (flags & 1u64) != 0

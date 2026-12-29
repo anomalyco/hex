@@ -165,6 +165,11 @@ pub extern service PasteHost {
     fn screen_list_windows(mut out: [u8]) -> u64 = "hex_mac_screen_list_windows"
     fn screen_capture_png(mode: u64, display_or_wid: u64, x: f64, y: f64, w: f64, h: f64, format_jpeg: u64, jpeg_quality: u64, scale_1x: u64, copy_clip: u64, out_path: [u8]) -> u64 = "hex_mac_screen_capture_png"
     fn screen_ocr_area(display_or_wid: u64, x: f64, y: f64, w: f64, h: f64, mut out: [u8], mut status: [u64]) -> u64 = "hex_mac_screen_ocr_area"
+    fn screen_ocr_start(display_or_wid: u64, x: f64, y: f64, w: f64, h: f64) -> u64 = "hex_mac_screen_ocr_start"
+    fn screen_ocr_poll(job_id: u64, mut out: [u8], mut status: [u64]) -> u64 = "hex_mac_screen_ocr_poll"
+    fn screen_ocr_cancel(job_id: u64) -> u64 = "hex_mac_screen_ocr_cancel"
+    fn screen_ocr_prewarm() -> u64 = "hex_mac_screen_ocr_prewarm"
+    fn screen_ocr_is_cold() -> u64 = "hex_mac_screen_ocr_is_cold"
 }
 
 pub extern service StatusHost {

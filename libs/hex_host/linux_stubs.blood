@@ -10,6 +10,31 @@ namespace hex_host
 @export("hex_mac_screen_list_windows")
 pub fn linux_screen_list_windows(mut _out: [u8]) -> u64 { 0 }
 
+// ---- Async Vision OCR & prewarm (macOS-only; Linux uses synchronous tesseract in linux_ui.blood) ----
+
+@target(os: "linux")
+@export("hex_mac_screen_ocr_start")
+pub fn linux_screen_ocr_start(_display_or_wid: u64, _x: f64, _y: f64, _w: f64, _h: f64) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_screen_ocr_poll")
+pub fn linux_screen_ocr_poll(_job_id: u64, mut _out: [u8], mut status: [u64]) -> u64 {
+    if !status.is_empty() { status[0] = 9 }
+    0
+}
+
+@target(os: "linux")
+@export("hex_mac_screen_ocr_cancel")
+pub fn linux_screen_ocr_cancel(_job_id: u64) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_screen_ocr_prewarm")
+pub fn linux_screen_ocr_prewarm() -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_screen_ocr_is_cold")
+pub fn linux_screen_ocr_is_cold() -> u64 { 0 }
+
 @target(os: "linux")
 @export("hex_mac_screen_rec_set_audio_mute")
 pub fn linux_screen_rec_set_audio_mute(_mic_muted: u64, _sys_muted: u64) -> u64 { 0 }

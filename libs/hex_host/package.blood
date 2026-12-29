@@ -163,6 +163,7 @@ Package {
                 "mac/meeting_mac.m",
                 "mac/meeting_capsule_mac.m",
                 "mac/screen_capture_mac.m",
+                "mac/screen_ocr_mac.m",
                 "mac/screen_rec_mac.m",
                 "mac/rec_hud_mac.m",
                 "mac/screen_picker_mac.m",

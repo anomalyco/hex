@@ -1,8 +1,8 @@
 #import "hex_host.h"
+#import "screen_ocr_mac.h"
 #import "screen_picker_geom.h"
 #import <AppKit/AppKit.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
-#import <Vision/Vision.h>
 #import <ImageIO/ImageIO.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <CoreGraphics/CoreGraphics.h>
@@ -157,7 +157,9 @@ static CGImageRef hex_screen_capture_modern(SCContentFilter *filter, size_t widt
 }
 
 static CGImageRef hex_screen_capture_image(uint64_t mode, uint64_t display_or_wid,
-                                           double x, double y, double w, double h, uint64_t scale_1x) {
+                                           double x, double y, double w, double h,
+                                           uint64_t scale_1x, double *out_scale) {
+    if (out_scale) *out_scale = 1.0;
     if (mode > 2) return NULL;
     if (mode == 1) {
         hex_mac_picker_discard_frozen_images();
@@ -168,7 +170,18 @@ static CGImageRef hex_screen_capture_image(uint64_t mode, uint64_t display_or_wi
     } else {
         CGRect req_rect = (mode == 2) ? CGRectMake(x, y, w, h) : CGRectZero;
         CGImageRef frozen = hex_mac_picker_take_frozen_image(mode, display_or_wid, req_rect, scale_1x);
-        if (frozen) return frozen;
+        if (frozen) {
+            if (out_scale && !scale_1x) {
+                CGDirectDisplayID did = (display_or_wid != 0) ? (CGDirectDisplayID)display_or_wid : CGMainDisplayID();
+                if (display_or_wid == 0 && mode == 2) {
+                    CGDirectDisplayID hit = 0;
+                    uint32_t cnt = 0;
+                    if (CGGetDisplaysWithRect(req_rect, 1, &hit, &cnt) == kCGErrorSuccess && cnt > 0) did = hit;
+                }
+                *out_scale = (double)hex_screen_display_scale(did).width;
+            }
+            return frozen;
+        }
     }
     if (!CGPreflightScreenCaptureAccess()) return NULL;
     SCShareableContent *content = hex_screen_shareable_content();
@@ -194,6 +207,7 @@ static CGImageRef hex_screen_capture_image(uint64_t mode, uint64_t display_or_wi
         SCDisplay *host = hex_screen_display_for_rect(content.displays, target.frame);
         if (!host) host = hex_screen_pick_display(content.displays, 0, NO, CGRectZero);
         CGSize scale = host ? hex_screen_display_scale(host.displayID) : CGSizeMake(1.0, 1.0);
+        if (out_scale) *out_scale = scale_1x ? 1.0 : (double)scale.width;
         config.width = hex_screen_capture_dim((double)target.frame.size.width, scale_1x ? 1.0 : scale.width);
         config.height = hex_screen_capture_dim((double)target.frame.size.height, scale_1x ? 1.0 : scale.height);
         // Keep single-window stills pixel-exact 1:1 with window.frame (Hex #4126).
@@ -212,6 +226,7 @@ static CGImageRef hex_screen_capture_image(uint64_t mode, uint64_t display_or_wi
         CGSize scale = hex_screen_display_scale(display.displayID);
         double mul_x = scale_1x ? 1.0 : scale.width;
         double mul_y = scale_1x ? 1.0 : scale.height;
+        if (out_scale) *out_scale = mul_x;
         if (is_area) {
             CGRect local = CGRectMake(global_rect.origin.x - display.frame.origin.x,
                                       global_rect.origin.y - display.frame.origin.y,
@@ -435,10 +450,12 @@ uint64_t hex_mac_screen_capture_png(uint64_t mode, uint64_t display_or_wid,
         if (copy_clip && !NSApp) return 0;
         BOOL jpeg = (format_jpeg != 0);
         double quality = (double)jpeg_quality / 100.0;
-        CGImageRef image = hex_screen_capture_image(mode, display_or_wid, x, y, w, h, scale_1x);
+        double cap_scale = 1.0;
+        CGImageRef image = hex_screen_capture_image(mode, display_or_wid, x, y, w, h, scale_1x, &cap_scale);
         if (!image) return 0;
         NSMutableData *encoded = [NSMutableData data];
-        BOOL encoded_ok = hex_screen_encode_image(image, jpeg, quality, encoded, scale_1x ? 72.0 : 144.0);
+        BOOL encoded_ok = hex_screen_encode_image(image, jpeg, quality, encoded,
+                                                  hex_screen_dpi_for_scale(cap_scale, scale_1x));
         CGImageRelease(image);
         if (!encoded_ok || encoded.length == 0) return 0;
         NSURL *saved_url = nil;
@@ -451,53 +468,9 @@ uint64_t hex_mac_screen_capture_png(uint64_t mode, uint64_t display_or_wid,
     }
 }
 
-uint64_t hex_mac_screen_ocr_area(uint64_t display_or_wid,
-                                 double x, double y, double w, double h,
-                                 uint8_t *out, uint64_t out_cap,
-                                 uint64_t *status_out, uint64_t status_cap) {
-    if (status_out && status_cap > 0) status_out[0] = 0;
-    if (!out || out_cap == 0) return 0;
-    if (!CGPreflightScreenCaptureAccess()) {
-        if (status_out && status_cap > 0) status_out[0] = 2;
-        return 0;
-    }
-    uint64_t mode = (w > 0.0 && h > 0.0) ? 2u : 0u;
-    uint64_t result = 0;
-    uint64_t st = 0;
-    @autoreleasepool {
-        CGImageRef image = hex_screen_capture_image(mode, display_or_wid, x, y, w, h, 0);
-        if (!image) {
-            st = CGPreflightScreenCaptureAccess() ? 3u : 2u;
-        } else {
-            VNRecognizeTextRequest *request = [[VNRecognizeTextRequest alloc] init];
-            request.recognitionLevel = VNRequestTextRecognitionLevelAccurate;
-            request.usesLanguageCorrection = YES;
-            VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:image options:@{}];
-            NSError *error = nil;
-            if (![handler performRequests:@[request] error:&error]) {
-                st = 4u;
-            } else {
-                NSMutableArray<NSString *> *lines = [NSMutableArray array];
-                for (VNRecognizedTextObservation *obs in request.results) {
-                    VNRecognizedText *top = [obs topCandidates:1].firstObject;
-                    NSString *line = top.string;
-                    if (line.length > 0) [lines addObject:line];
-                }
-                if (lines.count > 0) {
-                    NSString *joined = [lines componentsJoinedByString:@"\n"];
-                    NSData *utf8 = [joined dataUsingEncoding:NSUTF8StringEncoding];
-                    if (utf8.length > 0) {
-                        uint64_t n = hex_utf8_safe_prefix((const char *)utf8.bytes,
-                                                          (uint64_t)utf8.length, out_cap);
-                        if (n > 0) { memcpy(out, utf8.bytes, (size_t)n); result = n; st = (n < (uint64_t)utf8.length) ? 5u : 1u; }
-                    }
-                }
-            }
-            CGImageRelease(image);
-        }
-    }
-    if (status_out && status_cap > 0) status_out[0] = st;
-    return result;
+CGImageRef hex_screen_capture_image_for_ocr(uint64_t mode, uint64_t display_or_wid,
+                                            double x, double y, double w, double h) {
+    return hex_screen_capture_image(mode, display_or_wid, x, y, w, h, 0u, NULL);
 }
 
 uint64_t hex_mac_pb_write_file(const uint8_t *path, uint64_t len) {
