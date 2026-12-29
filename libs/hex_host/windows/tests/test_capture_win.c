@@ -100,6 +100,7 @@ void hex_mac_wake_ui(void) {
 #endif
 
 static int g_fails = 0;
+static const char *section_tag(int before) { return g_fails == before ? "ok" : "fail"; }
 #define CHECK(cond) do { \
     if (!(cond)) { \
         fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
@@ -181,6 +182,7 @@ static void join_path(const wchar_t *dir, const wchar_t *rel, wchar_t *ow, size_
 }
 
 static void test_auth_and_windows(void) {
+    int f0 = g_fails;
     CHECK(hex_mac_screen_cap_auth() == 2u);
     CHECK(hex_mac_screen_cap_request_auth() == 1u);
 
@@ -218,11 +220,12 @@ static void test_auth_and_windows(void) {
         pos = end + 1;
     }
     free(buf);
-    printf("[ok] auth=2 request=1 list_windows: %zu rows, %llu bytes (titles redacted)\n",
-           rows, (unsigned long long)n);
+    printf("[%s] auth=2 request=1 list_windows: %zu rows, %llu bytes (titles redacted)\n",
+           section_tag(f0), rows, (unsigned long long)n);
 }
 
 static void test_capture_invalid(const wchar_t *dir) {
+    int f0 = g_fails;
     wchar_t pw[MAX_PATH * 2]; char *pu = NULL;
     join_path(dir, L"never.png", pw, MAX_PATH * 2, &pu);
     uint64_t pl = (uint64_t)strlen(pu);
@@ -266,10 +269,11 @@ static void test_capture_invalid(const wchar_t *dir) {
     CHECK(hx_win_ocr_bgra(obuf, 0, 10, obuf, sizeof(obuf), &st) == 0u && st == 4u);
 
     free(pu); free(du);
-    printf("[ok] capture & OCR invalid-argument / null-safety checks\n");
+    printf("[%s] capture & OCR invalid-argument / null-safety checks\n", section_tag(f0));
 }
 
 static void test_synthetic_wic_and_ocr(const wchar_t *dir) {
+    int f0 = g_fails;
     const uint32_t w = 900, h = 260;
     BITMAPINFO bmi = { .bmiHeader = { .biSize = sizeof(BITMAPINFOHEADER), .biWidth = (LONG)w,
         .biHeight = -(LONG)h, .biPlanes = 1, .biBitCount = 32, .biCompression = BI_RGB } };
@@ -337,41 +341,14 @@ static void test_synthetic_wic_and_ocr(const wchar_t *dir) {
     CHECK(hx_win_ocr_bgra(blank, 200, 100, text, sizeof(text) - 1, &bst) == 0u && bst == 0u);
 
     // Print synthetic OCR output with escaped newline.
-    printf("[ok] WIC PNG=%zu B, JPEG(q10=%zu B, q95=%zu B), WinRT OCR status=%llu bytes=%llu text=\"",
-           png_len, jpg_lo_len, jpg_hi_len, (unsigned long long)st, (unsigned long long)n);
+    printf("[%s] WIC PNG=%zu B, JPEG(q10=%zu B, q95=%zu B), WinRT OCR status=%llu bytes=%llu text=\"",
+           section_tag(f0), png_len, jpg_lo_len, jpg_hi_len, (unsigned long long)st, (unsigned long long)n);
     for (uint64_t i = 0; i < n; i++) {
         if (text[i] == '\n') fputs("\\n", stdout); else fputc(text[i], stdout);
     }
     puts("\"");
 
     free(blank); free(dec); free(png); free(jpg_lo); free(jpg_hi); free(raw);
-}
-
-static void test_tiny_area_capture(const wchar_t *dir) {
-    wchar_t sub[MAX_PATH * 2], pw[MAX_PATH * 2], jw[MAX_PATH * 2];
-    char *pu = NULL, *ju = NULL;
-    join_path(dir, L"nested_cap", sub, MAX_PATH * 2, NULL);
-    join_path(dir, L"nested_cap\\tiny.png", pw, MAX_PATH * 2, &pu);
-    join_path(dir, L"nested_cap\\tiny.jpg", jw, MAX_PATH * 2, &ju);
-
-    CHECK(hex_mac_screen_capture_png(2, 0, 0, 0, 32, 32, 0, 90, 0, 0, (const uint8_t *)pu, strlen(pu)) == 1u);
-    CHECK(hex_mac_screen_capture_png(2, 0, 0, 0, 32, 32, 1, 80, 0, 0, (const uint8_t *)ju, strlen(ju)) == 1u);
-
-    uint8_t ph[8] = { 0 }, jh[4] = { 0 };
-    uint64_t psz = file_size_and_head(pw, ph, sizeof(ph));
-    uint64_t jsz = file_size_and_head(jw, jh, sizeof(jh));
-    CHECK(psz > 8 && memcmp(ph, "\x89PNG\r\n\x1a\n", 8) == 0);
-    CHECK(jsz > 3 && jh[0] == 0xFF && jh[1] == 0xD8 && jh[2] == 0xFF);
-
-    uint32_t dw = 0, dh = 0;
-    uint8_t *dec = decode_png_bgra(pw, &dw, &dh);
-    CHECK(dec && dw == 32u && dh == 32u && all_alpha_ff(dec, dw, dh));
-    free(dec);
-
-    DeleteFileW(pw); DeleteFileW(jw); RemoveDirectoryW(sub);
-    free(pu); free(ju);
-    printf("[ok] area capture (deleted): PNG %ux%u (%llu B, alpha=0xFF), JPEG (%llu B)\n",
-           dw, dh, (unsigned long long)psz, (unsigned long long)jsz);
 }
 
 static bool inspect_mp4(const wchar_t *path, uint32_t *ow, uint32_t *oh, uint32_t *oframes, LONGLONG *odur_ms) {
@@ -416,7 +393,10 @@ static bool inspect_mp4(const wchar_t *path, uint32_t *ow, uint32_t *oh, uint32_
     return ok;
 }
 
-static void test_screen_rec(const wchar_t *dir) {
+#include "test_capture_live_win.h"
+
+static void test_screen_rec_invalid(const wchar_t *dir) {
+    int f0 = g_fails;
     CHECK(hex_mac_screen_rec_status() == 0u);
     CHECK(hex_mac_screen_rec_elapsed_ms() == 0u);
     CHECK(hex_mac_screen_rec_video_offset_ms() == 0u);
@@ -466,90 +446,14 @@ static void test_screen_rec(const wchar_t *dir) {
     CHECK(hex_mac_screen_rec_start(0, 999999, 0, 0, 0, 0, 30, 0, 0, 0, 0, 0, (const uint8_t *)bad_u, strlen(bad_u)) == 1u);
     CHECK(wait_rec_status_not(1u, 4u, 3000) == 5u);
     CHECK(GetFileAttributesW(bad_w) == INVALID_FILE_ATTRIBUTES);
-    printf("[ok] screen_rec idle/invalid/FAILED state checks\n");
-
-    // Short 321x241 (even-rounded to 320x240) MP4 recording with pause/resume + stop(2) waitDrain.
-    wchar_t rw[MAX_PATH * 2], cw[MAX_PATH * 2], aw[MAX_PATH * 2];
-    char *ru = NULL, *cu = NULL, *au = NULL;
-    join_path(dir, L"tiny_rec.mp4", rw, MAX_PATH * 2, &ru);
-    join_path(dir, L"cancel_rec.mp4", cw, MAX_PATH * 2, &cu);
-    join_path(dir, L"async_rec.mp4", aw, MAX_PATH * 2, &au);
-    DeleteFileW(rw); DeleteFileW(cw); DeleteFileW(aw);
-
-    uint64_t w1 = atomic_load(&g_wake_count);
-    CHECK(hex_mac_screen_rec_start(2, 0, 0, 0, 321, 241, 30, 0, 0, 0, 0, 0, (const uint8_t *)ru, strlen(ru)) == 1u);
-    uint64_t st = wait_rec_status_not(1u, 1u, 15000);
-    if (st == 5u) {
-        uint64_t en = hex_mac_screen_rec_last_error(err, sizeof(err) - 1);
-        err[en] = '\0';
-        fprintf(stderr, "[warn] screen_rec failed to start encoder: %s\n", (const char *)err);
-        CHECK(en > 0u);
-    } else {
-        CHECK(st == 2u);
-        CHECK(hex_mac_screen_rec_start(2, 0, 0, 0, 320, 240, 30, 0, 0, 0, 0, 0, (const uint8_t *)cu, strlen(cu)) == 0u);
-        Sleep(260);
-        CHECK(hex_mac_screen_rec_elapsed_ms() > 0u);
-        CHECK(hex_mac_screen_rec_pause(1) == 1u);
-        CHECK(hex_mac_screen_rec_status() == 3u);
-        CHECK(hex_mac_screen_rec_pause(1) == 0u);
-        uint64_t el_p1 = hex_mac_screen_rec_elapsed_ms();
-        Sleep(200);
-        CHECK(hex_mac_screen_rec_elapsed_ms() == el_p1);
-        CHECK(hex_mac_screen_rec_pause(0) == 1u);
-        CHECK(hex_mac_screen_rec_status() == 2u);
-        Sleep(260);
-        CHECK(hex_mac_screen_rec_elapsed_ms() > el_p1);
-        CHECK(hex_mac_screen_rec_stop(2) == 1u);
-        CHECK(hex_mac_screen_rec_status() == 0u);
-        CHECK(hex_mac_screen_rec_elapsed_ms() == 0u);
-        CHECK(hex_mac_screen_rec_last_error(err, sizeof(err)) == 0u);
-        CHECK(atomic_load(&g_wake_count) >= w1 + 4u);
-
-        uint8_t mh[12] = { 0 };
-        uint64_t msz = file_size_and_head(rw, mh, sizeof(mh));
-        CHECK(msz > 0 && memcmp(mh + 4, "ftyp", 4) == 0);
-        uint32_t vw = 0, vh = 0, vf = 0; LONGLONG vdur = 0;
-        CHECK(inspect_mp4(rw, &vw, &vh, &vf, &vdur));
-        CHECK(vw == 320u && vh == 240u && vf >= 2u);
-        // Active recording was ~520 ms (excluding 200 ms pause); ensure pause gap was excluded.
-        CHECK(vdur < 1200);
-        DeleteFileW(rw);
-        printf("[ok] screen_rec stop(2) MP4 (deleted): %ux%u, %u frames, span=%lld ms, %llu B, offset=%llu ms\n",
-               vw, vh, vf, (long long)vdur, (unsigned long long)msz,
-               (unsigned long long)hex_mac_screen_rec_video_offset_ms());
-
-        // stop(1): cancel + delete.
-        CHECK(hex_mac_screen_rec_start(2, 0, 0, 0, 320, 240, 30, 0, 0, 0, 0, 0, (const uint8_t *)cu, strlen(cu)) == 1u);
-        CHECK(wait_rec_status_not(1u, 1u, 15000) == 2u);
-        Sleep(150);
-        CHECK(hex_mac_screen_rec_stop(1) == 1u);
-        CHECK(wait_rec_status_not(2u, 4u, 10000) == 0u);
-        CHECK(GetFileAttributesW(cw) == INVALID_FILE_ATTRIBUTES);
-
-        // stop(0): async stop & finalize.
-        CHECK(hex_mac_screen_rec_start(2, 0, 0, 0, 320, 240, 30, 0, 0, 0, 0, 0, (const uint8_t *)au, strlen(au)) == 1u);
-        CHECK(wait_rec_status_not(1u, 1u, 15000) == 2u);
-        Sleep(200);
-        CHECK(hex_mac_screen_rec_stop(0) == 1u);
-        CHECK(wait_rec_status_not(2u, 4u, 5000) == 0u);
-        uint64_t asz = file_size_and_head(aw, mh, sizeof(mh));
-        CHECK(asz > 0 && memcmp(mh + 4, "ftyp", 4) == 0);
-        DeleteFileW(aw);
-        printf("[ok] screen_rec stop(1) cancel+delete and stop(0) async (%llu B, deleted)\n", (unsigned long long)asz);
-    }
-
-    // Verify no leftover .hex-rec-* temp directories remain.
-    wchar_t pat[MAX_PATH * 2];
-    join_path(dir, L".hex-rec-*", pat, MAX_PATH * 2, NULL);
-    WIN32_FIND_DATAW fd;
-    HANDLE fh = FindFirstFileW(pat, &fd);
-    CHECK(fh == INVALID_HANDLE_VALUE);
-    if (fh != INVALID_HANDLE_VALUE) FindClose(fh);
-
-    free(bad_u); free(du); free(ru); free(cu); free(au);
+    check_no_leftover_rec_temps(dir);
+    printf("[%s] screen_rec idle/invalid/FAILED state checks\n", section_tag(f0));
+    free(bad_u);
+    free(du);
 }
 
 static void test_screen_rec_blt_frame(void) {
+    int f0 = g_fails;
     BITMAPINFO sbmi = { .bmiHeader = { .biSize = sizeof(BITMAPINFOHEADER), .biWidth = 8,
         .biHeight = -8, .biPlanes = 1, .biBitCount = 32, .biCompression = BI_RGB } };
     BITMAPINFO dbmi = { .bmiHeader = { .biSize = sizeof(BITMAPINFOHEADER), .biWidth = 4,
@@ -630,10 +534,11 @@ static void test_screen_rec_blt_frame(void) {
     if (dst_bmp) DeleteObject(dst_bmp);
     if (src_dc) DeleteDC(src_dc);
     if (dst_dc) DeleteDC(dst_dc);
-    printf("[ok] screen_rec blt_frame COLORONCOLOR/HALFTONE mode & pixel checks\n");
+    printf("[%s] screen_rec blt_frame COLORONCOLOR/HALFTONE mode & pixel checks\n", section_tag(f0));
 }
 
 static void test_screen_rec_scale_bgra(void) {
+    int f0 = g_fails;
     HxScaleScratch sc = { 0 };
     uint8_t src[20 * 16 * 4] = { 0 };
     uint8_t dst[16 * 16 * 4] = { 0 };
@@ -747,15 +652,24 @@ static void test_screen_rec_scale_bgra(void) {
     if (dbmp) DeleteObject(dbmp);
     if (sdc) DeleteDC(sdc);
     if (ddc) DeleteDC(ddc);
-    printf("[ok] screen_rec scale_bgra and copy_frame checks\n");
+    printf("[%s] screen_rec scale_bgra and copy_frame checks\n", section_tag(f0));
 }
 
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    bool skip_live = env_flag_enabled("BLOOD_HEX_TEST_NO_DESKTOP");
+    const char *dir_arg = NULL;
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--no-desktop") == 0) {
+            skip_live = true;
+        } else if (argv[i][0] && !dir_arg) {
+            dir_arg = argv[i];
+        }
+    }
     wchar_t dir[MAX_PATH * 2] = { 0 };
-    if (argc > 1 && argv[1][0]) {
-        wchar_t *w = hx_utf8_to_wide((const uint8_t *)argv[1], strlen(argv[1]));
+    if (dir_arg) {
+        wchar_t *w = hx_utf8_to_wide((const uint8_t *)dir_arg, strlen(dir_arg));
         if (!w) return 2;
         wcsncpy(dir, w, MAX_PATH * 2 - 1);
         free(w);
@@ -769,13 +683,13 @@ int main(int argc, char **argv) {
     test_auth_and_windows();
     test_capture_invalid(dir);
     test_synthetic_wic_and_ocr(dir);
-    test_tiny_area_capture(dir);
     test_screen_rec_blt_frame();
     test_screen_rec_scale_bgra();
-    test_screen_rec(dir);
+    test_screen_rec_invalid(dir);
+    run_live_desktop_capture_tests(dir, skip_live);
 
     if (g_fails == 0) {
-        printf("ALL TESTS PASSED\n");
+        printf(skip_live ? "ALL SYNTHETIC TESTS PASSED (live-desktop skipped)\n" : "ALL TESTS PASSED\n");
         return 0;
     }
     fprintf(stderr, "FAILED: %d check(s)\n", g_fails);

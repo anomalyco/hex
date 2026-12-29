@@ -170,6 +170,14 @@ elif hex_is_windows; then
     -Ilibs/hex_host/windows -Ilibs/hex_host/mac -Ilibs/hex_host/vendor/transcribe/include
   )
   echo "test.sh: compiling and running 12 Windows C11 host test suites (silent, non-invasive)..."
+  WIN_FAILED=()
+  run_win_suite() {
+    local name="$1"
+    shift
+    if ! "$@"; then
+      WIN_FAILED+=("$name")
+    fi
+  }
   "$CC" "${WIN_CFLAGS[@]}" \
     "$WIN_HOST/tests/test_runtime_win.c" libs/hex_host/asr_shim.c \
     "$WIN_HOST/runtime_win.c" "$WIN_HOST/runtime_shell_win.c" \
@@ -200,7 +208,7 @@ elif hex_is_windows; then
     "$WIN_HOST/tests/test_capture_win.c" "$WIN_HOST/capture_win.c" "$WIN_HOST/screen_rec_win.c" \
     -luser32 -lgdi32 -lshell32 -ladvapi32 -lole32 -loleaut32 -luuid -lwindowscodecs -ldwmapi -lmfplat -lmfreadwrite -lmfuuid -lruntimeobject \
     -o "$WIN_TEST_DIR/test_capture_win.exe"
-  "$WIN_TEST_DIR/test_capture_win.exe" "$(cygpath -w "$WIN_TEST_DIR/cap-scratch")"
+  run_win_suite test_capture_win "$WIN_TEST_DIR/test_capture_win.exe" "$(cygpath -w "$WIN_TEST_DIR/cap-scratch")"
 
   "$CC" "${WIN_CFLAGS[@]}" \
     "$WIN_HOST/tests/test_uia_media_win.c" \
@@ -250,6 +258,10 @@ elif hex_is_windows; then
   "$WIN_TEST_DIR/test_rec_editor_win.exe"
 
   rm -rf "$WIN_TEST_DIR/cap-scratch" "$WIN_TEST_DIR/uia-scratch"
+  if [ "${#WIN_FAILED[@]}" -gt 0 ]; then
+    echo "test.sh: Windows C11 host test suite(s) failed: ${WIN_FAILED[*]}" >&2
+    exit 1
+  fi
   echo "test.sh: all 12 Windows C11 host test suites passed."
 fi
 
