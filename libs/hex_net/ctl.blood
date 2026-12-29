@@ -287,13 +287,14 @@ priv fn ctl_request_too_long(mut s: CtlServer) needs { std.sys.Net, std.sys.Cloc
     let _ = ctl_server_reply(mut s, msg.view_of())
 }
 
-/// Polls one `CtlServer`. Returns `(request_line, should_rearm_watcher)`.
-priv fn ctl_server_poll(mut s: CtlServer, max_bytes: u64) -> (Option<Vec<u8>>, bool)
+/// Polls one `CtlServer` and returns a complete request line when ready.
+/// Callers rearm the one-shot watcher via `ctl_put_server` whenever `s.client_fd` is `.None`.
+priv fn ctl_server_poll(mut s: CtlServer, max_bytes: u64) -> Option<Vec<u8>>
     needs { std.sys.Unix, std.sys.Net, std.sys.Clock }
 {
     if s.tx_active {
         let _ = ctl_flush_reply(mut s)
-        return (.None, false)
+        return .None
     }
     if s.awaiting_reply {
         ctl_drop_client(mut s)
@@ -306,12 +307,12 @@ priv fn ctl_server_poll(mut s: CtlServer, max_bytes: u64) -> (Option<Vec<u8>>, b
         }
         let cli = match move acc {
             .Ok(fd) => fd
-            .Err(_) => return (.None, true)
+            .Err(_) => return .None
         }
         let nb = try std.sys.Net.set_nonblocking(cli, true)
         if nb is .Err {
             std.sys.Net.close_quiet(move cli)
-            return (.None, false)
+            return .None
         }
         let prev_fd = std.mem.replace(mut s.client_fd, .Some(move cli))
         match move prev_fd {
@@ -329,16 +330,16 @@ priv fn ctl_server_poll(mut s: CtlServer, max_bytes: u64) -> (Option<Vec<u8>>, b
         if prev >= cap {
             if s.authed {
                 ctl_request_too_long(mut s)
-                return (.None, false)
+            } else {
+                ctl_drop_client(mut s)
             }
-            ctl_drop_client(mut s)
-            return (.None, true)
+            return .None
         }
         let want = cap - prev
         let cli_opt = std.mem.replace(mut s.client_fd, .None)
         let cli = match move cli_opt {
             .Some(fd) => fd
-            .None => return (.None, false)
+            .None => return .None
         }
         let recv_res = try std.sys.Net.recv_upto(cli, mut s.rx_buf, want)
         let old = std.mem.replace(mut s.client_fd, .Some(move cli))
@@ -355,7 +356,7 @@ priv fn ctl_server_poll(mut s: CtlServer, max_bytes: u64) -> (Option<Vec<u8>>, b
                             .NeedMore => continue
                             .Rejected => {
                                 ctl_drop_client(mut s)
-                                return (.None, true)
+                                return .None
                             }
                             .Accepted => {
                                 s.authed = true
@@ -369,29 +370,25 @@ priv fn ctl_server_poll(mut s: CtlServer, max_bytes: u64) -> (Option<Vec<u8>>, b
                         let line_len = nl + 1
                         if line_len > max_bytes {
                             ctl_request_too_long(mut s)
-                            return (.None, false)
+                            return .None
                         }
                         let out = slice_to_vec(s.rx_buf.view_of(), 0, line_len)
                         s.awaiting_reply = true
-                        return (.Some(out), false)
+                        return .Some(out)
                     }
                 } else {
-                    if !s.authed {
+                    if !s.authed || s.rx_buf.is_empty() {
                         ctl_drop_client(mut s)
-                        return (.None, true)
-                    }
-                    if s.rx_buf.is_empty() {
-                        ctl_drop_client(mut s)
-                        return (.None, false)
+                        return .None
                     }
                     let got = s.rx_buf.len()
                     if got > max_bytes {
                         ctl_request_too_long(mut s)
-                        return (.None, false)
+                        return .None
                     }
                     let out = slice_to_vec(s.rx_buf.view_of(), 0, got)
                     s.awaiting_reply = true
-                    return (.Some(out), false)
+                    return .Some(out)
                 }
             }
             .Err(e) => {
@@ -400,15 +397,12 @@ priv fn ctl_server_poll(mut s: CtlServer, max_bytes: u64) -> (Option<Vec<u8>>, b
                 }
                 if is_would_block(e) {
                     if std.sys.Clock.now() >= s.deadline_ns {
-                        let rearm = !s.authed
                         ctl_drop_client(mut s)
-                        return (.None, rearm)
                     }
-                    return (.None, false)
+                    return .None
                 }
-                let rearm = !s.authed
                 ctl_drop_client(mut s)
-                return (.None, rearm)
+                return .None
             }
         }
     }
@@ -566,18 +560,11 @@ priv fn ctl_do_open(tbl: view std.sync.Mutex<CtlTable>, path: str) -> u64
     ctl_register_server(tbl, move srv, raw_fd)
 }
 
-priv fn ctl_do_poll(tbl: view std.sync.Mutex<CtlTable>, handle: u64, max_bytes: u64) -> Option<Vec<u8>>
-    needs { std.sys.Unix, std.sys.Net, std.sys.Clock }
-{
-    if handle == 0 || max_bytes == 0 || (std.os.target() is .Wasm) {
-        return .None
-    }
-    let srv_opt = tbl.with { mut t => ctl_take_server(mut t.servers, handle) }
-    let srv = match move srv_opt {
-        .Some(s) => s
-        .None => return .None
-    }
-    let (line, rearm) = ctl_server_poll(mut srv, max_bytes)
+/// Returns `srv` to `tbl` and rearms its one-shot listener watcher whenever no client remains
+/// open (matching `Ctl.busy == false`, when the caller stops fast-polling and sleeps until woken).
+priv fn ctl_put_server(tbl: view std.sync.Mutex<CtlTable>, move srv: CtlServer) {
+    let handle = srv.id
+    let rearm = srv.client_fd is .None
     let wh_opt = tbl.with { mut t =>
         t.servers.push_linear(move srv)
         let out: Option<CtlWatchHandle> = if rearm { std.mem.replace(mut t.watch, .None) } else { .None }
@@ -590,6 +577,21 @@ priv fn ctl_do_poll(tbl: view std.sync.Mutex<CtlTable>, handle: u64, max_bytes: 
         }
         .None => {}
     }
+}
+
+priv fn ctl_do_poll(tbl: view std.sync.Mutex<CtlTable>, handle: u64, max_bytes: u64) -> Option<Vec<u8>>
+    needs { std.sys.Unix, std.sys.Net, std.sys.Clock }
+{
+    if handle == 0 || max_bytes == 0 || (std.os.target() is .Wasm) {
+        return .None
+    }
+    let srv_opt = tbl.with { mut t => ctl_take_server(mut t.servers, handle) }
+    let srv = match move srv_opt {
+        .Some(s) => s
+        .None => return .None
+    }
+    let line = ctl_server_poll(mut srv, max_bytes)
+    ctl_put_server(tbl, move srv)
     line
 }
 
@@ -605,7 +607,7 @@ priv fn ctl_do_reply(tbl: view std.sync.Mutex<CtlTable>, handle: u64, resp: [u8]
         .None => return false
     }
     let ok = ctl_server_reply(mut srv, resp)
-    tbl.with { mut t => t.servers.push_linear(move srv) }
+    ctl_put_server(tbl, move srv)
     ok
 }
 
