@@ -91,6 +91,23 @@ priv fn cw_already_in_rules(wrong: str, rules: [Replacement]) -> bool {
     false
 }
 
+/// True when any space-separated word in `s` has an ASCII uppercase letter after its first character
+/// (CamelCase or acronym such as `DotScope`, `macOS`, or `API`).
+@budget(max_heap_allocs: 0)
+priv fn cw_has_internal_upper(s: str) -> bool {
+    let in_word = false
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == ' ' {
+            in_word = false
+        } else {
+            if in_word && b >= 'A' && b <= 'Z' { return true }
+            in_word = true
+        }
+    }
+    false
+}
+
 /// Compares `pasted` against editor text only (never the AX window title) and returns
 /// `.Some((wrong, right))` when the user made a clean 1–2 word spelling/term correction.
 priv fn detect_single_correction(pasted: str, current_text: str, existing: [Replacement]) -> Option<(str, str)> {
@@ -180,6 +197,9 @@ priv fn detect_single_correction(pasted: str, current_text: str, existing: [Repl
         let max_d = (if wl.len() > rl.len() { wl.len() } else { rl.len() }) / 2 + 1
         let d = bounded_edit_dist(wl, rl, max_d)
         if d > max_d { return .None }
+    } else if !cw_has_internal_upper(right) {
+        // Ignore plain sentence-case, title-case, and lowercasing edits (e.g. "Even" -> "even").
+        return .None
     }
     .Some((wrong, right))
 }

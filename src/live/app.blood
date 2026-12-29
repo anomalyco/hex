@@ -80,6 +80,7 @@ pub struct LiveHudState {
     priv last_pasted_text: str = ""
     priv last_pasted_app: str = ""
     priv last_pasted_ns: u64 = 0
+    priv last_pasted_entry_id: i64 = 0
     priv target_url_tok: u64 = 0
     priv target_url: str = ""
     priv auto_submit_url: str = ""
