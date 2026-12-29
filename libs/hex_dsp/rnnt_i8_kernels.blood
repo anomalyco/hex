@@ -273,6 +273,7 @@ pub fn matvec_i8_sdot(
 ) -> bool {
     if rows == 0 { return true }
     if out.len() < rows || ws.len() < rows { return false }
+    if !bias.is_empty() && bias.len() < rows { return false }
     if cols == 0 || xs == 0.0f32 {
         fill_bias_or_zero(bias, mut out, rows)
         return true
@@ -376,6 +377,7 @@ pub fn gemm_i8_sdot_batch4(
 ) -> bool {
     if nb == 0 || jn == 0 { return true }
     if xs.len() < nb || ws.len() < jn || nb > out.len() / jn { return false }
+    if !bias.is_empty() && bias.len() < jn { return false }
     if nb == 1 {
         return matvec_i8_sdot(wq, ws, xq, xs[0], bias, mut out[0..jn], jn, jh)
     }

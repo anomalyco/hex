@@ -177,11 +177,39 @@ priv fn RnntI8Slot.ensure_for(mut s: RnntI8Slot, cfg: RnntConfig) {
     s.wxh_elems = wxh_total
 }
 
+@inline
+@budget(max_heap_allocs: 0)
+priv fn rnnt_i8_dims_ok(cfg: RnntConfig) -> bool {
+    let l_cnt = cfg.pred_n_layers.to_u64()
+    let h = cfg.pred_hidden.to_u64()
+    let pv = cfg.pred_vocab.to_u64()
+    let d_enc = cfg.d_enc.to_u64()
+    let jh = cfg.joint_h.to_u64()
+    let jn = cfg.joint_n.to_u64()
+    let n_dur = cfg.n_durations.to_u64()
+    l_cnt <= 32 && h <= 65_536 && pv <= 1_048_576 && d_enc <= 65_536
+        && jh <= 65_536 && jn <= 1_048_576 && n_dur <= 1_048_576
+}
+
+@inline
+@budget(max_heap_allocs: 0)
+priv fn rnnt_i8_shape_eq(a: RnntConfig, b: RnntConfig) -> bool {
+    a.head_kind == b.head_kind
+        && a.d_enc == b.d_enc
+        && a.pred_hidden == b.pred_hidden
+        && a.pred_n_layers == b.pred_n_layers
+        && a.pred_vocab == b.pred_vocab
+        && a.joint_h == b.joint_h
+        && a.joint_n == b.joint_n
+        && a.blank_id == b.blank_id
+        && a.n_durations == b.n_durations
+}
+
 /// Checks whether `(model_key, cfg)` is already quantized in a slot.
 /// Returns `1` on cache hit, `0` on miss (slot allocated; caller must populate
 /// `set_layer` for `0..pred_n_layers` and `set_joint`), or `-3` on invalid input.
 pub fn RnntI8Decoder.prepare(mut d: RnntI8Decoder, model_key: u64, cfg: RnntConfig) -> i32 {
-    if model_key == 0 || !cfg.is_valid() { return -3i32 }
+    if model_key == 0 || !cfg.is_valid() || !rnnt_i8_dims_ok(cfg) { return RNNT_ERR_INPUT.to_i32() }
     let idx = d.find_slot(model_key)
     let l_cnt = cfg.pred_n_layers.to_u64()
     let h = cfg.pred_hidden.to_u64()
@@ -252,7 +280,9 @@ pub fn RnntI8Decoder.set_joint(
     let h = s.cfg.pred_hidden.to_u64()
     let jh = s.cfg.joint_h.to_u64()
     let jn = s.cfg.joint_n.to_u64()
-    let ok = pred_w.len() >= jh * h && out_w.len() >= jn * jh
+    let pred_b_ok = pred_b.is_empty() || pred_b.len() >= jh
+    let out_b_ok = out_b.is_empty() || out_b.len() >= jn
+    let ok = pred_w.len() >= jh * h && out_w.len() >= jn * jh && pred_b_ok && out_b_ok
     if ok {
         let empty: [f32] = pred_w[0..0]
         let pq = std.buf.slice_mut<i8>(mut s.pred_w_i8.items, 0, jh * h)
@@ -672,7 +702,7 @@ pub fn RnntI8Decoder.decode_from_enc_proj(
     let streaming = opts.streaming
     let compute_conf = opts.compute_conf
     let frame_offset = opts.frame_offset
-    if model_key == 0 || !cfg.is_valid() || t_enc == 0 || out_tokens.is_empty() { return RNNT_ERR_INPUT }
+    if model_key == 0 || !cfg.is_valid() || !rnnt_i8_dims_ok(cfg) || t_enc == 0 || out_tokens.is_empty() { return RNNT_ERR_INPUT }
     let h = cfg.pred_hidden.to_u64()
     let lh = cfg.pred_n_layers.to_u64() * h
     let jh = cfg.joint_h.to_u64()
@@ -686,6 +716,7 @@ pub fn RnntI8Decoder.decode_from_enc_proj(
     }
     let idx = d.find_slot(model_key)
     if !d.slots[idx].ready || d.slots[idx].model_key != model_key { return RNNT_ERR_INPUT }
+    if !rnnt_i8_shape_eq(d.slots[idx].cfg, cfg) { return RNNT_ERR_INPUT }
     let s = d.slots.replace(idx, RnntI8Slot.new()) ?? RnntI8Slot.new()
     let res = rnnt_i8_decode_core(
         mut s, cfg, embed_w, tdt_durations, enc_proj, t_enc,
