@@ -1,0 +1,521 @@
+/// Native Agent setup modal sheet: OpenCode direct delivery status, copyable local stdio MCP
+/// configs/commands (JSON, Command, Codex, Zed), and a plain-text CLI/MCP setup prompt.
+/// Pure UI + state + snippets + shared geometry + dispatch; zero hex_host imports.
+namespace hex
+
+priv const as_card_max_w: f32 = 540.0
+priv const as_card_max_h: f32 = 512.0
+priv const as_header_h: f32 = 58.0
+priv const as_footer_h: f32 = 48.0
+priv const as_pad_x: f32 = 16.0
+priv const as_pad_y: f32 = 12.0
+priv const as_sec_gap: f32 = 12.0
+priv const as_lbl_h: f32 = 14.0
+priv const as_lbl_gap: f32 = 5.0
+priv const as_row_card_h: f32 = 52.0
+priv const as_mcp_card_h: f32 = 190.0
+priv const as_code_box_h: f32 = 116.0
+priv const as_btn_h: f32 = 26.0
+priv const as_done_w: f32 = 68.0
+priv const as_tile_sz: f32 = 28.0
+priv const as_tile_r: f32 = 7.0
+
+/// Selectable MCP configuration/command tab inside the Agent setup sheet.
+@derive(Copy, Eq, Show)
+pub enum AgentMcpTab {
+    Json
+    Command
+    Codex
+    Zed
+}
+
+pub fn AgentMcpTab.label(tab: AgentMcpTab) -> str {
+    match tab {
+        .Json => "JSON"
+        .Command => "Command"
+        .Codex => "Codex"
+        .Zed => "Zed"
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn AgentMcpTab.index(tab: AgentMcpTab) -> u64 {
+    match tab {
+        .Json => 0u64
+        .Command => 1u64
+        .Codex => 2u64
+        .Zed => 3u64
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn AgentMcpTab.from_index(i: u64) -> AgentMcpTab {
+    match i {
+        1u64 => .Command
+        2u64 => .Codex
+        3u64 => .Zed
+        _ => .Json
+    }
+}
+
+/// Default local Hex executable path/name shown in agent snippets and the setup prompt.
+priv fn agent_setup_bin() -> str {
+    if std.os.macos() {
+        "/Applications/Hex.app/Contents/MacOS/hex"
+    } else if std.os.windows() {
+        "blood-hex.com"
+    } else {
+        "blood-hex"
+    }
+}
+
+pub fn AgentMcpTab.snippet(tab: AgentMcpTab, bin: str) -> str {
+    match tab {
+        .Json => {
+            let esc = json_escape_str(bin)
+            "{\n  \"mcpServers\": {\n    \"hex\": {\n      \"command\": \"${esc}\",\n      \"args\": [\"mcp\"]\n    }\n  }\n}"
+        }
+        .Command => "${bin} mcp"
+        .Codex => "codex mcp add hex -- ${bin} mcp"
+        .Zed => {
+            let esc = json_escape_str(bin)
+            "{\n  \"context_servers\": {\n    \"hex\": {\n      \"command\": \"${esc}\",\n      \"args\": [\"mcp\"]\n    }\n  }\n}"
+        }
+    }
+}
+
+pub fn AgentMcpTab.hint(tab: AgentMcpTab) -> str {
+    match tab {
+        .Json => "Paste into ~/.cursor/mcp.json or any MCP client config."
+        .Command => "Use in any agent that accepts a local stdio MCP command."
+        .Codex => "Run once in your terminal to register Hex with Codex."
+        .Zed => "Merge into ~/.config/zed/settings.json."
+    }
+}
+
+pub fn AgentMcpTab.copy_note(tab: AgentMcpTab) -> str {
+    match tab {
+        .Json | .Zed => "Copied MCP config"
+        .Command | .Codex => "Copied MCP command"
+    }
+}
+
+priv fn agent_setup_tab_labels() -> Vec<str> {
+    [
+        AgentMcpTab.Json.label(),
+        AgentMcpTab.Command.label(),
+        AgentMcpTab.Codex.label(),
+        AgentMcpTab.Zed.label(),
+    ]
+}
+
+/// Which copy button inside the Agent setup sheet most recently succeeded.
+@derive(Copy, Eq, Show)
+pub enum AgentCopied {
+    None
+    Snippet
+    Prompt
+}
+
+@derive(Copy)
+pub struct AgentSetupState {
+    priv open: bool = false
+    priv tab: AgentMcpTab = .Json
+    priv copied: AgentCopied = .None
+    priv opencode_running: bool = false
+    priv scroll_y: f32 = 0.0
+}
+
+pub fn AgentSetupState.open_reset(mut s: AgentSetupState, opencode_running: bool) {
+    s.open = true
+    s.tab = .Json
+    s.copied = .None
+    s.opencode_running = opencode_running
+    s.scroll_y = 0.0
+}
+
+pub fn AgentSetupState.close(mut s: AgentSetupState) {
+    s.open = false
+    s.copied = .None
+    s.scroll_y = 0.0
+}
+
+/// Single source of truth for Agent setup sheet geometry, shared by drawing and hit-testing.
+priv struct AgentSetupLayout {
+    card: ui.Rect
+    esc_chip: ui.Rect
+    body_clip: ui.Rect
+    content_h: f32
+    max_scroll: f32
+    direct_lbl_y: f32
+    direct_card: ui.Rect
+    mcp_lbl_y: f32
+    mcp_card: ui.Rect
+    seg: ui.Rect
+    copy_btn: ui.Rect
+    code_box: ui.Rect
+    hint_y: f32
+    other_lbl_y: f32
+    other_card: ui.Rect
+    prompt_btn: ui.Rect
+    footer_y: f32
+    done_btn: ui.Rect
+}
+
+@budget(max_heap_allocs: 0)
+priv fn agent_setup_card(w_pt: f32, h_pt: f32) -> ui.Rect {
+    let cw = hex_dsp.f32_clamp(w_pt - 48.0, 340.0, as_card_max_w)
+    let min_y: f32 = if std.os.windows() { DS_WIN_TITLEBAR_H + 8.0 } else { 24.0 }
+    let pad_y: f32 = if std.os.windows() { min_y + 20.0 } else { 48.0 }
+    let ch = hex_dsp.f32_clamp(h_pt - pad_y, 280.0, as_card_max_h)
+    let cx = (w_pt - cw) * 0.5
+    let cy = hex_dsp.f32_max((h_pt - ch) * 0.46, min_y)
+    ui.Rect.new(cx, cy, cw, ch)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn agent_setup_content_h() -> f32 {
+    let sec_head = as_lbl_h + as_lbl_gap
+    as_pad_y
+        + sec_head + as_row_card_h
+        + as_sec_gap + sec_head + as_mcp_card_h
+        + as_sec_gap + sec_head + as_row_card_h
+        + as_pad_y
+}
+
+@budget(max_heap_allocs: 0)
+priv fn agent_setup_clamp_scroll(mut s: AgentSetupState, w_pt: f32, h_pt: f32) {
+    let card = agent_setup_card(w_pt, h_pt)
+    let body_h = hex_dsp.f32_max(card.h - as_header_h - as_footer_h, 0.0)
+    let max_s = hex_dsp.f32_max(agent_setup_content_h() - body_h, 0.0)
+    s.scroll_y = hex_dsp.f32_clamp(s.scroll_y, 0.0, max_s)
+}
+
+priv fn agent_setup_layout(w_pt: f32, h_pt: f32, s: AgentSetupState) -> AgentSetupLayout {
+    let card = agent_setup_card(w_pt, h_pt)
+    let esc_chip = ui.Rect.new(card.x + card.w - as_pad_x - 30.0, card.y + (as_header_h - 20.0) * 0.5, 30.0, 20.0)
+    let footer_y = card.y + card.h - as_footer_h
+    let body_h = hex_dsp.f32_max(footer_y - (card.y + as_header_h), 0.0)
+    let body_clip = ui.Rect.new(card.x + 1.0, card.y + as_header_h, hex_dsp.f32_max(card.w - 2.0, 0.0), body_h)
+    let content_h = agent_setup_content_h()
+    let max_scroll = hex_dsp.f32_max(content_h - body_h, 0.0)
+    let sy = hex_dsp.f32_clamp(s.scroll_y, 0.0, max_scroll)
+
+    let ix = card.x + as_pad_x
+    let iw = hex_dsp.f32_max(card.w - as_pad_x * 2.0, 120.0)
+    let y = body_clip.y + as_pad_y - sy
+
+    let direct_lbl_y = y
+    y += as_lbl_h + as_lbl_gap
+    let direct_card = ui.Rect.new(ix, y, iw, as_row_card_h)
+    y += as_row_card_h + as_sec_gap
+
+    let mcp_lbl_y = y
+    y += as_lbl_h + as_lbl_gap
+    let mcp_card = ui.Rect.new(ix, y, iw, as_mcp_card_h)
+    let labels = agent_setup_tab_labels()
+    let seg = ui.Rect.new(mcp_card.x + 12.0, mcp_card.y + 10.0, segmented_w(labels), as_btn_h)
+    let copy_w = if s.copied is .Snippet {
+        push_button_w("checkmark", "Copied")
+    } else {
+        push_button_w("doc.on.doc", "Copy")
+    }
+    let copy_btn = ui.Rect.new(mcp_card.x + mcp_card.w - 12.0 - copy_w, mcp_card.y + 10.0, copy_w, as_btn_h)
+    let code_box = ui.Rect.new(mcp_card.x + 12.0, mcp_card.y + 44.0, hex_dsp.f32_max(mcp_card.w - 24.0, 40.0), as_code_box_h)
+    let hint_y = mcp_card.y + 167.0
+    y += as_mcp_card_h + as_sec_gap
+
+    let other_lbl_y = y
+    y += as_lbl_h + as_lbl_gap
+    let other_card = ui.Rect.new(ix, y, iw, as_row_card_h)
+    let prompt_w = if s.copied is .Prompt {
+        push_button_w("checkmark", "Copied")
+    } else {
+        push_button_w("", "Copy prompt")
+    }
+    let prompt_btn = ui.Rect.new(other_card.x + other_card.w - 12.0 - prompt_w, other_card.y + (other_card.h - as_btn_h) * 0.5, prompt_w, as_btn_h)
+
+    let done_btn = ui.Rect.new(card.x + card.w - as_pad_x - as_done_w, footer_y + (as_footer_h - as_btn_h) * 0.5, as_done_w, as_btn_h)
+
+    AgentSetupLayout {
+        card,
+        esc_chip,
+        body_clip,
+        content_h,
+        max_scroll,
+        direct_lbl_y,
+        direct_card,
+        mcp_lbl_y,
+        mcp_card,
+        seg,
+        copy_btn,
+        code_box,
+        hint_y,
+        other_lbl_y,
+        other_card,
+        prompt_btn,
+        footer_y,
+        done_btn,
+    }
+}
+
+priv fn agent_setup_dispatch(mut st: HistoryUiState, ev: ui.engine.HostEvent) -> HistoryUiAction {
+    if ev.kind == ui.engine.EV_QUIT { return .Close }
+    agent_setup_clamp_scroll(mut st.agent_setup, st.width, st.height)
+    let lay = agent_setup_layout(st.width, st.height, st.agent_setup)
+
+    if ev.kind == ui.engine.EV_MOVE {
+        track_pointer(mut st, ev.a, ev.b, st.pointer.mouse_down)
+        return .None
+    }
+    if ev.kind == ui.engine.EV_UP {
+        track_pointer(mut st, ev.a, ev.b, false)
+        return .None
+    }
+    if ev.kind == ui.engine.EV_SCROLL {
+        let dy = ev.b.to_f32() / 16.0
+        st.agent_setup.scroll_y = hex_dsp.f32_clamp(st.agent_setup.scroll_y - dy, 0.0, lay.max_scroll)
+        st.dirty = true
+        return .None
+    }
+    if modal_is_esc(ev) || (ev.kind == ui.engine.EV_KEY && (ev.a == 13i32 || ev.a == 10i32)) {
+        st.agent_setup.close()
+        st.dirty = true
+        return .None
+    }
+    if ev.kind == ui.engine.EV_DOWN {
+        track_pointer(mut st, ev.a, ev.b, true)
+        let x = ev.a.to_f32() / 16.0
+        let y = ev.b.to_f32() / 16.0
+        let dismiss = modal_backdrop_hit(lay.card, ev)
+            || rect_contains(slop(lay.done_btn, 2.0), x, y)
+            || rect_contains(slop(lay.esc_chip, 2.0), x, y)
+        if dismiss {
+            st.pointer.mouse_down = false
+            st.agent_setup.close()
+            st.dirty = true
+            return .None
+        }
+        if rect_contains(lay.body_clip, x, y) {
+            let labels = agent_setup_tab_labels()
+            if segment_at(slop(lay.seg, 2.0), labels, x, y) is .Some(idx) {
+                let next = AgentMcpTab.from_index(idx)
+                if next != st.agent_setup.tab {
+                    st.agent_setup.tab = next
+                    if st.agent_setup.copied is .Snippet {
+                        st.agent_setup.copied = .None
+                    }
+                    st.dirty = true
+                }
+                return .None
+            }
+            if rect_contains(slop(lay.copy_btn, 2.0), x, y) {
+                st.agent_setup.copied = .Snippet
+                st.dirty = true
+                return .ExtraSettings { act: .CopyAgentSnippet { tab: st.agent_setup.tab } }
+            }
+            if rect_contains(slop(lay.prompt_btn, 2.0), x, y) {
+                st.agent_setup.copied = .Prompt
+                st.dirty = true
+                return .ExtraSettings { act: .CopyAgentPrompt }
+            }
+        }
+        return .None
+    }
+    .None
+}
+
+priv fn as_draw_icon_tile(
+    mut fb: ui.engine.FrameBuffers,
+    mut tb: Vec<u8>,
+    x: f32,
+    y: f32,
+    clip: ui.Rect,
+    symbol: str,
+    size_pt: f32,
+    weight: u8,
+    pal: Palette,
+) {
+    let tile = ui.Rect.new(x, y, as_tile_sz, as_tile_sz)
+    fb.quads.push(ui.engine.quad(tile, clip, ui.engine.QUAD_RECT, 0u32, as_tile_r, 0.5, pal.control_well, pal.group_border, 0.0, 0.0, 0.0, 1.0))
+    let g: f32 = 16.0
+    let ir = ui.Rect.new(x + (as_tile_sz - g) * 0.5, y + (as_tile_sz - g) * 0.5, g, g)
+    push_symbol(mut fb, mut tb, ir, clip, symbol, size_pt, weight, pal.label_primary)
+}
+
+priv fn as_draw_section_card(mut fb: ui.engine.FrameBuffers, r: ui.Rect, clip: ui.Rect, pal: Palette) {
+    fb.quads.push(ui.engine.quad(r, clip, ui.engine.QUAD_RECT, 0u32, DS_R_CARD, 1.0, pal.group_bg, pal.group_border, 0.0, 0.0, 0.0, 1.0))
+}
+
+priv fn as_draw_section_heading(
+    mut fb: ui.engine.FrameBuffers,
+    mut tb: Vec<u8>,
+    card_x: f32,
+    card_w: f32,
+    y: f32,
+    clip: ui.Rect,
+    title: str,
+    trailing: str,
+    pal: Palette,
+) {
+    let cy = y + as_lbl_h * 0.5
+    let lx = card_x + 2.0
+    let lw = hex_dsp.f32_max(card_w - 4.0, 40.0)
+    push_text(mut fb, mut tb, text_line(lx, cy, lw * 0.6, DS_FONT_CAPTION), clip, title, DS_FONT_CAPTION, ui.FACE_SEMIBOLD, TEXT_ALIGN_LEFT, pal.label_secondary)
+    if trailing.len() > 0 {
+        push_text(mut fb, mut tb, text_line(lx + lw * 0.4, cy, lw * 0.6, DS_FONT_MICRO), clip, trailing, DS_FONT_MICRO, ui.FACE_REGULAR, TEXT_ALIGN_RIGHT, pal.label_tertiary)
+    }
+}
+
+priv fn as_draw_status_pill(
+    mut fb: ui.engine.FrameBuffers,
+    mut tb: Vec<u8>,
+    card: ui.Rect,
+    clip: ui.Rect,
+    running: bool,
+    pal: Palette,
+) -> ui.Rect {
+    let label = if running { "Connected" } else { "Auto-detected" }
+    let h: f32 = 22.0
+    let pad_l: f32 = 9.0
+    let gap: f32 = 6.0
+    let pad_r: f32 = 10.0
+    let w = pad_l + DS_DOT + gap + approx_text_w(label, DS_FONT_MICRO) * 1.07 + pad_r
+    let r = ui.Rect.new(card.x + card.w - 12.0 - w, card.y + (card.h - h) * 0.5, w, h)
+    let fill = if running { color_with_alpha(pal.status_ok, 0.14) } else { pal.control_well }
+    let rim = if running { color_with_alpha(pal.status_ok, 0.32) } else { pal.group_border }
+    let dot_col = if running { pal.status_ok } else { pal.label_tertiary }
+    let ink = if running { pal.status_ok } else { pal.label_secondary }
+    fb.quads.push(ui.engine.quad(r, clip, ui.engine.QUAD_RECT, 0u32, h * 0.5, 0.5, fill, rim, 0.0, 0.0, 0.0, 1.0))
+    let cy = r.y + h * 0.5
+    draw_status_dot(mut fb, r.x + pad_l + DS_DOT * 0.5, cy, clip, dot_col)
+    let tx = r.x + pad_l + DS_DOT + gap
+    let tw = hex_dsp.f32_max(r.x + r.w - tx - 4.0, 10.0)
+    push_text(mut fb, mut tb, text_line(tx, cy, tw, DS_FONT_MICRO), clip, label, DS_FONT_MICRO, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, ink)
+    r
+}
+
+priv fn as_draw_code_box(
+    mut fb: ui.engine.FrameBuffers,
+    mut tb: Vec<u8>,
+    well: ui.Rect,
+    clip: ui.Rect,
+    tab: AgentMcpTab,
+    pal: Palette,
+) {
+    // control_well is recessed below group_bg in both Dark and Light palettes.
+    fb.quads.push(ui.engine.quad(well, clip, ui.engine.QUAD_RECT, 0u32, 8.0, 1.0, pal.control_well, pal.group_border, 0.0, 0.0, 0.0, 1.0))
+    let inner = ui.Rect.new(well.x + 10.0, well.y + 2.0, hex_dsp.f32_max(well.w - 20.0, 0.0), hex_dsp.f32_max(well.h - 4.0, 0.0))
+    let code_clip = rect_intersect(inner, clip)
+    let snippet = tab.snippet(agent_setup_bin())
+    let lines = snippet.lines()
+    let tx = well.x + 12.0
+    let tw = hex_dsp.f32_max(well.w - 24.0, 0.0)
+    if lines.len() == 1 {
+        let cy = well.y + well.h * 0.5
+        if tab is .Codex {
+            let prompt_w: f32 = 13.5
+            push_text(mut fb, mut tb, text_line(tx, cy, prompt_w, 11.0), code_clip, "$ ", 11.0, ui.FACE_MONO, TEXT_ALIGN_LEFT, pal.label_tertiary)
+            push_text(mut fb, mut tb, text_line(tx + prompt_w, cy, hex_dsp.f32_max(tw - prompt_w, 0.0), 11.0), code_clip, lines[0], 11.0, ui.FACE_MONO, TEXT_ALIGN_LEFT, pal.label_primary)
+        } else {
+            push_text(mut fb, mut tb, text_line(tx, cy, tw, 11.0), code_clip, lines[0], 11.0, ui.FACE_MONO, TEXT_ALIGN_LEFT, pal.label_primary)
+        }
+        return
+    }
+    let line_h: f32 = 13.0
+    let total = lines.len().to_f32() * line_h
+    let top = well.y + (well.h - total) * 0.5
+    for i in 0..lines.len() {
+        let cy = top + i.to_f32() * line_h + line_h * 0.5
+        push_text(mut fb, mut tb, text_line(tx, cy, tw, 10.5), code_clip, lines[i], 10.5, ui.FACE_MONO, TEXT_ALIGN_LEFT, pal.label_primary)
+    }
+}
+
+priv fn draw_agent_setup_sheet(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, full: ui.Rect, pal: Palette) {
+    if !st.agent_setup.open { return }
+    let s = st.agent_setup
+    let lay = agent_setup_layout(st.width, st.height, s)
+    let card = lay.card
+    let ptr = st.pointer
+
+    // 3-tier surface depth: modal shell (page_bg) -> section cards (group_bg) -> code well (control_well).
+    fill_rect(mut fb, full, full, 0.0, pal.modal_scrim)
+    fb.quads.push(ui.engine.quad(card, full, ui.engine.QUAD_RECT, 0u32, DS_R_MODAL, 1.0, pal.page_bg, pal.modal_rim, 28.0, 12.0, pal.modal_shadow.a, 1.0))
+
+    // Header (58 pt)
+    as_draw_icon_tile(mut fb, mut tb, card.x + as_pad_x, card.y + (as_header_h - as_tile_sz) * 0.5, card, "terminal", 13.0, ICON_WEIGHT_MEDIUM, pal)
+    let htx = card.x + 54.0
+    let htw = hex_dsp.f32_max(lay.esc_chip.x - 10.0 - htx, 60.0)
+    let htop = card.y + (as_header_h - 35.0) * 0.5
+    push_text(mut fb, mut tb, ui.Rect.new(htx, htop, htw, 19.0), card, "Agent setup", 14.5, ui.FACE_SEMIBOLD, TEXT_ALIGN_LEFT, pal.label_primary)
+    push_text(mut fb, mut tb, ui.Rect.new(htx, htop + 20.0, htw, 15.0), card, "Connect coding agents to your annotations and meetings", DS_FONT_CAPTION, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_secondary)
+    let esc_fx = ptr.on(lay.esc_chip)
+    let esc_fill = if esc_fx is .Idle { pal.control_well } else if esc_fx is .Press { pal.button_press } else { pal.button_hover }
+    fb.quads.push(ui.engine.quad(lay.esc_chip, card, ui.engine.QUAD_RECT, 0u32, 5.0, 1.0, esc_fill, pal.group_border, 0.0, 0.0, 0.0, 1.0))
+    push_text(mut fb, mut tb, ui.Rect.new(lay.esc_chip.x, lay.esc_chip.y + 3.0, lay.esc_chip.w, 14.0), card, "Esc", 10.5, ui.FACE_MEDIUM, TEXT_ALIGN_CENTER, pal.label_secondary)
+    draw_hairline(mut fb, card.x, card.y + as_header_h, card.w, card, pal.row_sep)
+
+    // Body
+    let clip = lay.body_clip
+    let body_ptr = if ptr.pointer_inside && rect_contains(clip, ptr.hover_x, ptr.hover_y) { ptr } else { Pointer {} }
+
+    // Section 1: Direct delivery
+    let dc = lay.direct_card
+    as_draw_section_heading(mut fb, mut tb, dc.x, dc.w, lay.direct_lbl_y, clip, "Direct delivery", "", pal)
+    as_draw_section_card(mut fb, dc, clip, pal)
+    as_draw_icon_tile(mut fb, mut tb, dc.x + 12.0, dc.y + (dc.h - as_tile_sz) * 0.5, clip, "paperplane", 12.5, ICON_WEIGHT_REGULAR, pal)
+    let pill = as_draw_status_pill(mut fb, mut tb, dc, clip, s.opencode_running, pal)
+    let dtx = dc.x + 50.0
+    let dtw = hex_dsp.f32_max(pill.x - 10.0 - dtx, 40.0)
+    let dtop = dc.y + (dc.h - 33.0) * 0.5
+    push_text(mut fb, mut tb, ui.Rect.new(dtx, dtop, dtw, 18.0), clip, "OpenCode", DS_FONT_BODY, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, pal.label_primary)
+    push_text(mut fb, mut tb, ui.Rect.new(dtx, dtop + 18.0, dtw, 15.0), clip, "Automatic · sends annotations and screenshots directly", DS_FONT_CAPTION, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_secondary)
+
+    // Section 2: MCP server
+    let mc = lay.mcp_card
+    as_draw_section_heading(mut fb, mut tb, mc.x, mc.w, lay.mcp_lbl_y, clip, "MCP server", "7 read-only tools", pal)
+    as_draw_section_card(mut fb, mc, clip, pal)
+    let labels = agent_setup_tab_labels()
+    let seg_hover: Option<u64> = if body_ptr.pointer_inside { segment_at(lay.seg, labels, body_ptr.hover_x, body_ptr.hover_y) } else { Option<u64>.None }
+    draw_segmented(mut fb, mut tb, lay.seg, clip, labels, s.tab.index().to_f32(), .None, seg_hover, pal.control_well, pal)
+    if s.copied is .Snippet {
+        draw_push_button(mut fb, mut tb, lay.copy_btn, clip, "checkmark", "Copied", ButtonTone.Accent, body_ptr.on(lay.copy_btn), pal)
+    } else {
+        draw_push_button(mut fb, mut tb, lay.copy_btn, clip, "doc.on.doc", "Copy", ButtonTone.OnCard, body_ptr.on(lay.copy_btn), pal)
+    }
+    as_draw_code_box(mut fb, mut tb, lay.code_box, clip, s.tab, pal)
+    push_text(mut fb, mut tb, ui.Rect.new(mc.x + 14.0, lay.hint_y, hex_dsp.f32_max(mc.w - 28.0, 40.0), 15.0), clip, s.tab.hint(), DS_FONT_MICRO, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_secondary)
+
+    // Section 3: Any other agent
+    let oc = lay.other_card
+    as_draw_section_heading(mut fb, mut tb, oc.x, oc.w, lay.other_lbl_y, clip, "Any other agent", "", pal)
+    as_draw_section_card(mut fb, oc, clip, pal)
+    as_draw_icon_tile(mut fb, mut tb, oc.x + 12.0, oc.y + (oc.h - as_tile_sz) * 0.5, clip, "chevron.left.forwardslash.chevron.right", 11.5, ICON_WEIGHT_REGULAR, pal)
+    let otx = oc.x + 50.0
+    let otw = hex_dsp.f32_max(lay.prompt_btn.x - 10.0 - otx, 40.0)
+    let otop = oc.y + (oc.h - 33.0) * 0.5
+    push_text(mut fb, mut tb, ui.Rect.new(otx, otop, otw, 18.0), clip, "Setup prompt", DS_FONT_BODY, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, pal.label_primary)
+    push_text(mut fb, mut tb, ui.Rect.new(otx, otop + 18.0, otw, 15.0), clip, "Plain-text guide to Hex CLI and MCP tools", DS_FONT_CAPTION, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_secondary)
+    if s.copied is .Prompt {
+        draw_push_button(mut fb, mut tb, lay.prompt_btn, clip, "checkmark", "Copied", ButtonTone.Accent, body_ptr.on(lay.prompt_btn), pal)
+    } else {
+        draw_push_button(mut fb, mut tb, lay.prompt_btn, clip, "", "Copy prompt", ButtonTone.OnCard, body_ptr.on(lay.prompt_btn), pal)
+    }
+
+    // Subtle 3 pt scrollbar thumb only when the window is too short to hold the full body.
+    if lay.content_h > clip.h && clip.h > 20.0 {
+        let ratio = hex_dsp.f32_clamp(clip.h / lay.content_h, 0.14, 1.0)
+        let th = clip.h * ratio
+        let max_s = hex_dsp.f32_max(lay.max_scroll, 1.0)
+        let frac = hex_dsp.f32_clamp(s.scroll_y / max_s, 0.0, 1.0)
+        let ty = clip.y + 4.0 + frac * hex_dsp.f32_max(clip.h - th - 8.0, 0.0)
+        fill_rect(mut fb, ui.Rect.new(card.x + card.w - 6.0, ty, 3.0, th), clip, 1.5, color_with_alpha(pal.label_tertiary, 0.45))
+    }
+
+    // Footer (48 pt)
+    draw_hairline(mut fb, card.x, lay.footer_y, card.w, card, pal.row_sep)
+    let fcy = lay.footer_y + as_footer_h * 0.5
+    let ftw = hex_dsp.f32_max(lay.done_btn.x - 12.0 - (card.x + as_pad_x), 40.0)
+    push_text(mut fb, mut tb, text_line(card.x + as_pad_x, fcy, ftw, DS_FONT_MICRO), card, "Local stdio only · nothing leaves this device", DS_FONT_MICRO, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_tertiary)
+    draw_push_button(mut fb, mut tb, lay.done_btn, card, "", "Done", ButtonTone.OnCard, ptr.on(lay.done_btn), pal)
+}

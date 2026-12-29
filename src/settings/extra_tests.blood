@@ -449,7 +449,7 @@ test "Setup card shows Import from Hex 3 and status note only when cached source
     assert drawn.contains("Import from Hex 3") && drawn.contains("Imported 3 transcripts from Hex.")
 }
 
-test "Setup card Agent setup row hits CopyAgentPrompt and matches print_help and MCP tools" {
+test "Setup card Agent setup row hits OpenAgentSetup and matches print_help and MCP tools" {
     let anchor = ui.Rect.new(20.0, 54.0, 640.0, 84.0)
     let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.right_option())
     let card = extra_settings_setup_card(anchor, false)
@@ -458,11 +458,11 @@ test "Setup card Agent setup row hits CopyAgentPrompt and matches print_help and
     let ibtn = extra_settings_import_button(anchor)
     assert abtn.y > sbtn.y && abtn.y + abtn.h <= card.y + card.h
     assert ibtn.y > abtn.y
-    assert extra_settings_click(anchor, snap, abtn.x + abtn.w * 0.5, abtn.y + abtn.h * 0.5) == .Some(.CopyAgentPrompt)
+    assert extra_settings_click(anchor, snap, abtn.x + abtn.w * 0.5, abtn.y + abtn.h * 0.5) == .Some(.OpenAgentSetup)
     assert extra_settings_click(anchor, snap, sbtn.x + sbtn.w * 0.5, sbtn.y + sbtn.h * 0.5) == .Some(.RunOnboarding)
     assert extra_settings_click(anchor, snap, ibtn.x + ibtn.w * 0.5, ibtn.y + ibtn.h * 0.5) is .None
 
-    // Clicking the button through companion_dispatch dispatches ExtraSettings { act: CopyAgentPrompt }.
+    // Clicking the button through companion_dispatch dispatches ExtraSettings { act: OpenAgentSetup }.
     let st = HistoryUiState.new()
     st.tab = .General
     st.page_scroll = 10_000.0
@@ -477,21 +477,22 @@ test "Setup card Agent setup row hits CopyAgentPrompt and matches print_help and
         t_ns: 0,
     }
     provide { ui.WindowHost } {
-        assert companion_dispatch(mut st, 0, snap, ev) == .ExtraSettings { act: .CopyAgentPrompt }
+        assert companion_dispatch(mut st, 0, snap, ev) == .ExtraSettings { act: .OpenAgentSetup }
     }
 
     let fb = ui.engine.FrameBuffers.new()
     let tb: Vec<u8> = []
     draw_extra_settings(mut fb, mut tb, anchor, snap, CompanionAnim.at_rest(snap, .Closed), Pointer {}, "Copied agent prompt", ui.Rect.new(0.0, 0.0, 700.0, 1200.0), Palette.dark())
     let drawn = std.text.from_utf8(tb) ?? ""
-    assert drawn.contains("Use Hex from your coding agent") && drawn.contains("Lets your agent read history, meetings, and settings")
-    assert drawn.contains("Copy prompt") && drawn.contains("Copied agent prompt")
+    assert drawn.contains("Agent setup") && drawn.contains("Connect OpenCode, MCP clients, and CLI")
+    assert drawn.contains("Set up…") && drawn.contains("Copied agent prompt")
 
     // Every --flag and MCP tool in agent_setup_prompt must exist in print_help / mmcp_tools_json.
     let prompt = agent_setup_prompt()
     assert prompt.contains(" mcp") && !prompt.contains("if symlinked")
     let tools_json = mmcp_tools_json()
-    for tool in ["list_meetings", "search_transcripts", "get_transcript", "get_meeting_notes", "get_chapters"] {
+    assert prompt.contains("annotate list") && prompt.contains("annotate summary <ID>")
+    for tool in ["list_meetings", "search_transcripts", "get_transcript", "get_meeting_notes", "get_chapters", "list_annotations", "get_annotation"] {
         assert prompt.contains(tool) && tools_json.contains("\"${tool}\"")
     }
     provide { std.sys.SystemFs } {

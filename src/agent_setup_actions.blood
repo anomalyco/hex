@@ -1,0 +1,28 @@
+/// Runtime actions for the Agent setup modal sheet (OpenCode discovery and clipboard copy).
+namespace hex
+
+priv fn open_agent_setup_sheet_with(mut app: LiveRuntime, opencode_running: bool) {
+    app.history.find.close()
+    app.history.shortcuts.close()
+    app.history.blur_fields()
+    app.history.pointer.mouse_down = false
+    app.history.agent_setup.open_reset(opencode_running)
+    app.history.dirty = true
+}
+
+priv fn open_agent_setup_sheet(mut app: LiveRuntime) needs { hex_net.ServiceDiscovery } {
+    let running = router_endpoint_from_service_json(host_opencode_service_json()) is .Some
+    open_agent_setup_sheet_with(mut app, running)
+}
+
+priv fn copy_agent_setup_snippet(mut app: LiveRuntime, tab: AgentMcpTab) needs { hex_host.PasteHost } {
+    let ok = host_paste_copy_user(tab.snippet(agent_setup_bin()))
+    app.history.agent_setup.copied = if ok { .Snippet } else { .None }
+    app.history.status_note = if ok { tab.copy_note() } else { "Copy failed" }
+}
+
+priv fn copy_agent_setup_prompt(mut app: LiveRuntime) needs { hex_host.PasteHost } {
+    let ok = host_paste_copy_user(agent_setup_prompt())
+    app.history.agent_setup.copied = if ok { .Prompt } else { .None }
+    app.history.status_note = if ok { "Copied agent prompt" } else { "Copy failed" }
+}

@@ -487,7 +487,14 @@ priv fn apply_history_action(mut app: LiveRuntime, act: HistoryUiAction, now_ns:
             if app.history.tab is .History { ensure_selected_history_detail(mut app.history, mut db) }
         }
         HistoryUiAction.Captures { act: cact } => apply_captures_ui_action(mut app, cact, host_epoch_ms().to_u64(), mut db)
-        HistoryUiAction.ExtraSettings { act: eact } => apply_extra_settings_action(mut app, eact, now_ns, mut db, mut events)
+        HistoryUiAction.ExtraSettings { act: eact } => {
+            if eact is .OpenAgentSetup {
+                open_agent_setup_sheet(mut app)
+                if app.hud.haptics_enabled { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
+            } else {
+                apply_extra_settings_action(mut app, eact, now_ns, mut db, mut events)
+            }
+        }
         HistoryUiAction.VocabV2 { act: vact } => apply_vocab_v2_action(mut app, vact, mut db)
         HistoryUiAction.Modes { act: mact } => apply_modes_ui_action(mut app, mact, host_epoch_ms().to_u64(), mut db)
         HistoryUiAction.Labs { act: lact } => apply_labs_action(mut app, lact, now_ns, mut db)

@@ -1,0 +1,185 @@
+/// Read-only MCP annotation tool and resource tests.
+namespace hex
+
+priv fn amcpt_req(mroot: str, aroot: str, line: str) -> str needs { std.sys.Fs } {
+    hex_mcp_handle_line_tz(line, mroot, aroot, 1_000_000, { _ => 0i64 }) ?? ""
+}
+
+priv fn amcpt_tool_call(aroot: str, id: u64, name: str, args_json: str) -> str needs { std.sys.Fs } {
+    let line = "{\"jsonrpc\":\"2.0\",\"id\":${id},\"method\":\"tools/call\",\"params\":{\"name\":\"${name}\",\"arguments\":${args_json}}}"
+    amcpt_req("/mem/meetings", aroot, line)
+}
+
+priv fn amcpt_is_json_obj(raw: str) -> bool {
+    let bytes: [u8] = raw
+    let scan = std.json.Cursor.new(bytes)
+    let ok: bool = try {
+        match scan.next_doc()? {
+            .Some(doc) => doc.kind()? is .Object
+            .None => false
+        }
+    } catch { std.json.Bad { .. } => false }
+    ok && scan.at_end()
+}
+
+priv fn amcpt_pkg(
+    id: str,
+    created_at_ms: u64,
+    duration_ms: u64,
+    title: str,
+    dest_title: str,
+    contact_sheet: str,
+    video: bool,
+    audio: bool,
+) -> AnnotationPackage {
+    let a: Annotation = Annotation { id: id.clone(), created_at_ms, duration_ms }
+    a.target.app = "Example"
+    a.target.title = title.clone()
+    if dest_title.len() > 0 {
+        a.destination = .Some(AnnotationDestination {
+            session: "ses-example",
+            title: dest_title.clone(),
+            via: "chosen",
+        })
+    }
+    if contact_sheet.len() > 0 { a.contact_sheet = contact_sheet.clone() }
+    if video { a.video = "recording.mp4" }
+    if audio { a.audio = "audio.wav" }
+    AnnotationPackage { annotation: a }
+}
+
+test "amcpt: initialize, tools/list, and resources/templates/list include annotations" {
+    provide { std.sys.Fs = std.sys.MemFs } {
+        let init = amcpt_req("/mem/meetings", "", "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}")
+        assert amcpt_is_json_obj(init)
+        assert init.contains("\"name\":\"hex-meetings\"") && init.contains("\"title\":\"Hex\"")
+
+        let tools = amcpt_req("/mem/meetings", "", "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}")
+        assert amcpt_is_json_obj(tools)
+        let list_pos = tools.find("\"name\":\"list_annotations\"") ?? std.u64.MAX
+        let get_pos = tools.find("\"name\":\"get_annotation\"") ?? std.u64.MAX
+        assert list_pos < get_pos && get_pos < tools.len()
+        let list_seg = tools[list_pos..get_pos]
+        let get_seg = tools[get_pos..tools.len()]
+        assert list_seg.contains("\"readOnlyHint\":true") && list_seg.contains("\"openWorldHint\":false")
+        assert get_seg.contains("\"readOnlyHint\":true") && get_seg.contains("\"openWorldHint\":false")
+
+        let tmpls = amcpt_req("/mem/meetings", "", "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"resources/templates/list\"}")
+        assert amcpt_is_json_obj(tmpls)
+        assert tmpls.contains("\"uriTemplate\":\"hex-meeting://{meeting_id}\"")
+        assert tmpls.contains("\"uriTemplate\":\"hex-annotation://{annotation_id}\"")
+        assert tmpls.contains("\"name\":\"annotation\"") && tmpls.contains("\"title\":\"Annotation Markdown\"")
+        assert tmpls.contains("\"mimeType\":\"text/markdown\"")
+    }
+}
+
+test "amcpt: empty or missing annotations root returns clean messages" {
+    provide { std.sys.Fs = std.sys.MemFs } {
+        let list_unconf = amcpt_tool_call("", 1, "list_annotations", "{}")
+        assert amcpt_is_json_obj(list_unconf)
+        assert list_unconf.contains("No annotations found.") && !list_unconf.contains("\"isError\":true")
+
+        let get_unconf = amcpt_tool_call("   ", 2, "get_annotation", "{}")
+        assert amcpt_is_json_obj(get_unconf)
+        assert get_unconf.contains("\"isError\":true") && get_unconf.contains("No annotations directory configured.")
+
+        let res_unconf = amcpt_req("/mem/meetings", "", "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"resources/read\",\"params\":{\"uri\":\"hex-annotation://latest\"}}")
+        assert res_unconf.contains("-32002")
+
+        let list_empty = amcpt_tool_call("/mem/annotations", 4, "list_annotations", "{}")
+        assert amcpt_is_json_obj(list_empty)
+        assert list_empty.contains("No annotations found.") && !list_empty.contains("\"isError\":true")
+
+        let get_empty = amcpt_tool_call("/mem/annotations", 5, "get_annotation", "{}")
+        assert amcpt_is_json_obj(get_empty)
+        assert get_empty.contains("\"isError\":true") && get_empty.contains("Annotation not found: latest")
+    }
+}
+
+test "amcpt: list_annotations, get_annotation, include_image, and resources/read" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-amcpt-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let old_dir = path_join(root, "older.hexannotation")
+        let new_dir = path_join(root, "newer.hexannotation")
+
+        let old_pkg = amcpt_pkg("older-alpha", 1_777_000_001_000, 5_000, "Sidebar Spacing", "Design Polish", "", false, true)
+        let new_pkg = amcpt_pkg("newer-beta", 1_777_000_009_000, 83_000, "Checkout Button", "Release Fix", "contact-sheet.png", true, true)
+        assert annot_publish_manifest(old_dir, old_pkg) is .Ok
+        assert annot_publish_manifest(new_dir, new_pkg) is .Ok
+
+        let cs_path = path_join(new_dir, "contact-sheet.png")
+        let png_bytes: Vec<u8> = [0x89u8, 0x50u8, 0x4eu8, 0x47u8, 0x0du8, 0x0au8, 0x1au8, 0x0au8]
+        let wrote_png: bool = (try std.sys.Fs.write(cs_path, png_bytes)).is_ok()
+        assert wrote_png
+
+        // list_annotations: newest first, metadata, limit, and case-insensitive query.
+        let list_all = amcpt_tool_call(root, 1, "list_annotations", "{}")
+        assert amcpt_is_json_obj(list_all)
+        assert list_all.contains("2 of 2 annotations, newest first:")
+        let pos_new = list_all.find("newer-beta") ?? std.u64.MAX
+        let pos_old = list_all.find("older-alpha") ?? std.u64.MAX
+        assert pos_new < pos_old && pos_old < list_all.len()
+        assert list_all.contains("1:23") && list_all.contains("0:05")
+        assert list_all.contains("created_at_ms=1777000009000")
+        assert list_all.contains("contact-sheet.png")
+        assert list_all.contains("video: yes") && list_all.contains("video: no") && list_all.contains("audio: yes")
+
+        let list_lim = amcpt_tool_call(root, 2, "list_annotations", "{\"limit\":1}")
+        assert list_lim.contains("1 of 2 annotations") && list_lim.contains("newer-beta") && !list_lim.contains("older-alpha")
+
+        let list_q_sum = amcpt_tool_call(root, 3, "list_annotations", "{\"query\":\"sidebar\"}")
+        assert list_q_sum.contains("older-alpha") && !list_q_sum.contains("newer-beta")
+
+        let list_q_dest = amcpt_tool_call(root, 4, "list_annotations", "{\"query\":\"RELEASE FIX\"}")
+        assert list_q_dest.contains("newer-beta") && !list_q_dest.contains("older-alpha")
+
+        let list_q_id = amcpt_tool_call(root, 5, "list_annotations", "{\"query\":\"OLDER-ALPHA\"}")
+        assert list_q_id.contains("older-alpha") && !list_q_id.contains("newer-beta")
+
+        let list_q_none = amcpt_tool_call(root, 6, "list_annotations", "{\"query\":\"no-such-term\"}")
+        assert list_q_none.contains("No annotations match.") && !list_q_none.contains("\"isError\":true")
+
+        // get_annotation: default latest, explicit id, and strict path rejection.
+        let get_latest = amcpt_tool_call(root, 7, "get_annotation", "{}")
+        assert amcpt_is_json_obj(get_latest) && !get_latest.contains("\"isError\":true")
+        assert get_latest.contains("Checkout Button") && get_latest.contains("Files:")
+        assert get_latest.contains("bundle:") && get_latest.contains("manifest:") && get_latest.contains("contact_sheet:")
+        assert !get_latest.contains("\"type\":\"image\"")
+
+        let get_old = amcpt_tool_call(root, 8, "get_annotation", "{\"id\":\"older-alpha\",\"include_image\":true}")
+        assert amcpt_is_json_obj(get_old) && !get_old.contains("\"isError\":true")
+        assert get_old.contains("Sidebar Spacing") && !get_old.contains("contact_sheet:") && !get_old.contains("\"type\":\"image\"")
+
+        for bad in ["../", "/etc/passwd", "does-not-exist", new_dir.clone()] {
+            let bad_resp = amcpt_tool_call(root, 9, "get_annotation", "{\"id\":\"${json_escape_str(bad)}\"}")
+            assert amcpt_is_json_obj(bad_resp)
+            assert bad_resp.contains("\"isError\":true") && bad_resp.contains("Annotation not found:")
+        }
+
+        // include_image: attaches valid base64 image/png block, and skips files over 4 MiB.
+        let get_img = amcpt_tool_call(root, 10, "get_annotation", "{\"id\":\"latest\",\"include_image\":true}")
+        assert amcpt_is_json_obj(get_img) && !get_img.contains("\"isError\":true")
+        assert get_img.contains("\"type\":\"image\"") && get_img.contains("\"mimeType\":\"image/png\"")
+        assert get_img.contains("\"data\":\"iVBORw0KGgo=\"")
+
+        // resources/read: latest, id, trailing slash, and -32002 errors.
+        let r_latest = amcpt_req("/mem/meetings", root, "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"resources/read\",\"params\":{\"uri\":\"hex-annotation://latest\"}}")
+        assert amcpt_is_json_obj(r_latest) && r_latest.contains("\"mimeType\":\"text/markdown\"") && r_latest.contains("Checkout Button")
+
+        let r_old = amcpt_req("/mem/meetings", root, "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"resources/read\",\"params\":{\"uri\":\"hex-annotation://older-alpha/\"}}")
+        assert amcpt_is_json_obj(r_old) && r_old.contains("Sidebar Spacing") && r_old.contains("Files:")
+
+        for bad_uri in ["hex-annotation://", "hex-annotation://unknown-id", "hex-annotation://../etc/passwd"] {
+            let r_bad = amcpt_req("/mem/meetings", root, "{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"resources/read\",\"params\":{\"uri\":\"${bad_uri}\"}}")
+            assert amcpt_is_json_obj(r_bad) && r_bad.contains("-32002")
+        }
+
+        let big_bytes: Vec<u8> = Vec.filled(amcp_MAX_IMAGE_BYTES + 1, 0u8)
+        assert (try std.sys.Fs.write(cs_path, big_bytes)).is_ok()
+        let get_big = amcpt_tool_call(root, 14, "get_annotation", "{\"id\":\"latest\",\"include_image\":true}")
+        assert amcpt_is_json_obj(get_big) && !get_big.contains("\"isError\":true")
+        assert !get_big.contains("\"type\":\"image\"") && get_big.contains("exceeded 4 MiB")
+    }
+}

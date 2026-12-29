@@ -520,7 +520,7 @@ priv fn print_help(version: str) needs { std.sys.Stdio } {
     println("  blood-hex --headless-record DIR --scene NAME         Deterministic offscreen PNG sequence (--frames N --fps 60)")
     println("  blood-hex --headless-daemon --socket PATH            ${daemon_desc}")
     println("  blood-hex --meetings <list|show|search|transcribe-tracks|import|speaker|rename|delete|prompt> [options]")
-    println("  blood-hex mcp [--meetings-dir PATH] [--db P]         Run meetings MCP server over stdio")
+    println("  blood-hex mcp [--meetings-dir PATH] [--annotations-dir PATH] [--db P]  Run read-only MCP server over stdio (meetings & annotations)")
     println("  blood-hex --commands <status|list|test|init|approve> [--dir DIR]  hex.config.ts scripting & transforms")
     println("  blood-hex --history [QUERY] [--delete ID] [--db P]   Query/delete SQLite FTS5 dictation history")
     println("  blood-hex --import-hex [DIR] [--db P]                Read-only import of Hex vocabulary & history.json")
