@@ -84,15 +84,33 @@ priv fn apply_live_hud_visibility(
     app.history.dirty = true
 }
 
-/// Shows a deferred startup history-prune failure in `app.history.status_note`, clearing it once
+priv const HISTORY_PRUNE_ERR_PREFIX: str = "Could not clean up old history: "
+priv const HISTORY_SAVE_ERR_PREFIX: str = "Could not save transcript to history: "
+
+/// Shows a deferred History-tab error in `app.history.status_note`, clearing it once
 /// the History tab is open so `open_companion_window` resetting `status_note` cannot hide it.
-priv fn surface_startup_prune_error(mut app: LiveRuntime) {
-    if app.settings.startup_prune_error is .Some(msg) {
-        app.history.status_note = "Could not clean up old history: ${msg}"
+priv fn surface_pending_history_error(mut app: LiveRuntime) {
+    if app.settings.pending_history_error is .Some(msg) {
+        app.history.status_note = msg.clone()
         app.history.dirty = true
         if app.history_open && app.history.tab is .History {
-            app.settings.startup_prune_error = .None
+            app.settings.pending_history_error = .None
         }
+    }
+}
+
+/// Logs a failed `history_record` save and queues it for the History tab status note.
+priv fn record_history_save_error(mut app: LiveRuntime, err: bsqlite.Error) needs { std.sys.Stdio } {
+    let msg = bsqlite.error_text(err)
+    std.sys.Stdio.eprintln("warning: failed to save transcript: ${msg}")
+    app.settings.pending_history_error = .Some("${HISTORY_SAVE_ERR_PREFIX}${msg}")
+    surface_pending_history_error(mut app)
+}
+
+/// Clears a deferred transcript-save error after a later save succeeds, keeping unrelated prune errors.
+priv fn clear_pending_history_save_error(mut app: LiveRuntime) {
+    if app.settings.pending_history_error is .Some(msg) && msg.starts_with(HISTORY_SAVE_ERR_PREFIX) {
+        app.settings.pending_history_error = .None
     }
 }
 
@@ -106,12 +124,14 @@ priv fn apply_live_retention(
     mut db: bsqlite.Database,
 ) needs { hex_host.AsrHost, std.sys.Fs, std.sys.Stdio } {
     app.settings.retention = retention
-    app.settings.startup_prune_error = .None
+    if app.settings.pending_history_error is .Some(msg) && msg.starts_with(HISTORY_PRUNE_ERR_PREFIX) {
+        app.settings.pending_history_error = .None
+    }
     if persist { save_setting_quiet(mut db, "history_retention", retention.slug()) }
     let prune_err = prune_history(mut db, retention, app.settings.recordings_dir)
     refresh_history_state(mut app.history, mut db, app.settings.typing_wpm)
     if prune_err is .Some(msg) {
-        app.history.status_note = "Could not clean up old history: ${msg}"
+        app.history.status_note = "${HISTORY_PRUNE_ERR_PREFIX}${msg}"
     }
     app.history.dirty = true
 }

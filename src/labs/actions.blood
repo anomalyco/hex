@@ -313,7 +313,10 @@ priv fn labs_record_cancelled_if_enabled(
     let dur_ms: i64 = if started_ns > 0 && now_ns > started_ns { ((now_ns - started_ns) / NS_PER_MS).to_i64() } else { 0 }
     let saved: bool = match (try history_record(mut db, HistoryInsert { created_ms: host_epoch_ms(), raw_text: raw.clone(), final_text: "", app_bundle: target_app.clone(), model_name: app.settings.model_label.clone(), duration_ms: dur_ms, asr_ms: 0 })) {
         .Ok(_) => true
-        .Err(_) => false
+        .Err(err) => {
+            record_history_save_error(mut app, err)
+            false
+        }
     }
     if saved {
         app.menu.last_refresh_ns = 0

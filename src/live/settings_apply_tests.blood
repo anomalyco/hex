@@ -299,20 +299,20 @@ test "SetRetention still marks history dirty on refresh error and checked saves 
         // Startup retention load captures the prune error and surfaces it once the History tab opens.
         let (loaded_ret, startup_err) = load_retention_checked(mut db, "")
         assert loaded_ret == .Hours24 && startup_err is .Some
-        app.settings.startup_prune_error = startup_err
+        app.settings.pending_history_error = startup_err
         app.history_open = false
         app.history.status_note = ""
         app.history.dirty = false
-        surface_startup_prune_error(mut app)
+        surface_pending_history_error(mut app)
         assert app.history.status_note.starts_with("Could not clean up old history: ")
-        assert app.history.dirty && app.settings.startup_prune_error is .Some
+        assert app.history.dirty && app.settings.pending_history_error is .Some
         app.history_open = true
         app.history.tab = .History
         app.history.status_note = ""
         app.history.dirty = false
-        surface_startup_prune_error(mut app)
+        surface_pending_history_error(mut app)
         assert app.history.status_note.starts_with("Could not clean up old history: ")
-        assert app.history.dirty && app.settings.startup_prune_error is .None
+        assert app.history.dirty && app.settings.pending_history_error is .None
 
         // Dropping `settings` makes checked saves fail without mutating runtime state.
         let _ = db.exec("DROP TABLE settings")?
@@ -332,5 +332,75 @@ test "SetRetention still marks history dirty on refresh error and checked saves 
         assert !app.settings.save_audio_enabled
         assert app.history.status_note.starts_with("Could not save setting: ")
         assert app.history.dirty
+    }
+}
+
+test "record_history_save_error defers until History tab opens and preserves prune errors" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-sa-save-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = sa_new_app(mut db, tmp.path())
+
+        // Save failure while Settings is closed sets status_note + dirty and stays pending.
+        app.history_open = false
+        app.history.tab = .History
+        app.history.status_note = ""
+        app.history.dirty = false
+        record_history_save_error(mut app, bsqlite.Error.Io)
+        assert app.history.status_note.starts_with("Could not save transcript to history: ")
+        assert app.history.dirty && app.settings.pending_history_error is .Some
+
+        // Survives status_note reset while closed.
+        app.history.status_note = ""
+        app.history.dirty = false
+        surface_pending_history_error(mut app)
+        assert app.history.status_note.starts_with("Could not save transcript to history: ")
+        assert app.history.dirty && app.settings.pending_history_error is .Some
+
+        // Survives status_note reset when Settings opens on General.
+        app.history_open = true
+        app.history.tab = .General
+        app.history.status_note = ""
+        app.history.dirty = false
+        surface_pending_history_error(mut app)
+        assert app.history.status_note.starts_with("Could not save transcript to history: ")
+        assert app.history.dirty && app.settings.pending_history_error is .Some
+
+        // Surfaces and clears once the History tab is open.
+        app.history.tab = .History
+        app.history.status_note = ""
+        app.history.dirty = false
+        surface_pending_history_error(mut app)
+        assert app.history.status_note.starts_with("Could not save transcript to history: ")
+        assert app.history.dirty && app.settings.pending_history_error is .None
+
+        // A later successful save clears only a pending save error, not a prune error.
+        app.history_open = false
+        record_history_save_error(mut app, bsqlite.Error.Io)
+        assert app.settings.pending_history_error is .Some
+        clear_pending_history_save_error(mut app)
+        assert app.settings.pending_history_error is .None
+
+        let prune_msg = "${HISTORY_PRUNE_ERR_PREFIX}disk busy"
+        app.settings.pending_history_error = .Some(prune_msg.clone())
+        clear_pending_history_save_error(mut app)
+        assert app.settings.pending_history_error == .Some(prune_msg)
+
+        // Changing retention preserves an unrelated pending save error.
+        record_history_save_error(mut app, bsqlite.Error.Io)
+        apply_live_retention(mut app, .Days7, false, mut db)
+        assert app.settings.pending_history_error is .Some
+
+        // Cancelled-dictation save failure also routes through record_history_save_error.
+        app.settings.pending_history_error = .None
+        app.history.status_note = ""
+        app.history.dirty = false
+        app.settings.labs.keep_cancelled_words = true
+        let _ = db.exec("DROP TABLE transcripts")?
+        labs_record_cancelled_if_enabled(mut app, "hello world", "com.example.app", 0, 0, mut db)
+        assert app.history.status_note.starts_with("Could not save transcript to history: ")
+        assert app.history.dirty && app.settings.pending_history_error is .Some
     }
 }
