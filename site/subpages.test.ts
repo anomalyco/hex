@@ -157,6 +157,24 @@ test("the surfaces are one grey family on every page: the home page's tokens are
   expect(read("./index.html")).toContain('<link rel="stylesheet" href="/brand/anomaly-nav/anomaly-nav.css" />')
 })
 
+test("the three main pages share one ground and dark theme: #070707, Annotate's stage and nav ground included", () => {
+  // Dictation (src/styles.css, index.html) and Meetings (public/meetings/style.css) sit on #070707.
+  expect(read("./index.html")).toMatch(/<meta name="theme-color" content="#070707"\s*\/?>/)
+  expect(read("./src/styles.css")).toMatch(/background:\s*#070707;/)
+  expect(read("./src/styles.css")).toMatch(/color-scheme:\s*only dark;/)
+  expect(read("./public/meetings/style.css")).toMatch(/html\s*\{[^}]*background:\s*#070707;/)
+  expect(MEETINGS).toMatch(/<meta name="color-scheme" content="dark"\s*\/?>/)
+  // Annotate keeps its own guide footer and demo; its ground, theme metadata, nav ground and the #studio
+  // gradient's outer stop match the other two pages, so the stage light fades to the same #070707.
+  const annotate = read("./public/annotate/page.css")
+  expect(annotate).toMatch(/:root\s*\{[^}]*--bg:\s*#070707;/)
+  expect(annotate).toMatch(/:root\s*\{[^}]*color-scheme:\s*only dark;/)
+  expect(annotate).toMatch(/#studio\s*\{[^}]*background:\s*radial-gradient\([^;]*#070707\s+100%\)/)
+  expect(ANNOTATE).toMatch(/<meta name="theme-color" content="#070707"\s*\/?>/)
+  expect(ANNOTATE).toMatch(/<meta name="color-scheme" content="dark"\s*\/?>/)
+  expect(read("./public/annotate/shell.css")).toMatch(/--anomaly-ground:\s*#070707;/)
+})
+
 test("the logo's menu: every page loads its script after the kit's, and the lockup link says it has a menu", () => {
   expect(MEETINGS.split(KIT_SCRIPTS).length - 1).toBe(1)
   expect(MEETINGS.split("anomaly-brand-menu.js").length - 1).toBe(1)

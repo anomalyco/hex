@@ -16,7 +16,7 @@
 .section-switch { position: fixed; z-index: 41; top: 37.5px; left: 50%; transform: translate(-50%, -50%); transition: opacity 160ms ease, visibility 0s; }
 .install__os.section-switch { width: max-content; max-width: calc(100vw - 32px); }
 /* The ground that comes in behind the row on scroll is this page's own colour. */
-.anomaly-nav { --anomaly-ground: #101011; --anomaly-ground-tint: 84%; }
+.anomaly-nav { --anomaly-ground: #070707; --anomaly-ground-tint: 84%; }
 html .anomaly-brand-menu { --bg: #151516; --fg: #f4f2ec; --soft: #a3a09a; --line: rgb(255 255 255 / .12); --hover: rgb(255 255 255 / .07); }
 .hex-shell { color: #f2f2ef; }
 /* Kit's page draws every SVG that has no width as a line icon (page.css, svg:not([width]): no fill and a 1.8 px round
