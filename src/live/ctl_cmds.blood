@@ -198,12 +198,14 @@ priv fn ctl_delete_history(mut app: LiveRuntime, id: i64, mut db: bsqlite.Databa
         host_play_stop()
         app.history.playing_id = -1
     }
-    let r = try {
-        if history_remove_audio(mut db, id, recordings_dir_for_db(app.settings.db_path))? { "ok deleted #${id}\n" } else { "err not found\n" }
+    let (deleted, r) = try {
+        let outcome = history_remove_audio_checked(mut db, id, resolve_recordings_dir_for_db(app.settings.db_path))?
+        let removed = outcome.removed
+        (removed, format_delete_history_ctl(id, outcome))
     } catch {
-        err => "err sqlite: ${bsqlite.error_text(err)}\n"
+        err => (false, "err sqlite: ${bsqlite.error_text(err)}\n")
     }
-    if r.starts_with("ok ") { app.menu.last_refresh_ns = 0 }
+    if deleted { app.menu.last_refresh_ns = 0 }
     if app.history_open { refresh_history_state(mut app.history, mut db, app.settings.typing_wpm) }
     r
 }

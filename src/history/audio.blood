@@ -16,21 +16,100 @@ priv struct DiffSpan {
     word: str
 }
 
-priv fn recordings_dir_for_db(db_path: str) -> str {
-    if db_path.len() == 0 || db_path == ":memory:" { return "" }
-    let parent = path_dirname(db_path)
-    if parent.len() == 0 || path_is_root(parent) { return "" }
-    if parent.len() == 2 && path_is_win_drive_at(parent, 0) { return "" }
-    path_join(parent, "recordings")
+priv const PENDING_AUDIO_DELETES_KEY: str = "pending_audio_deletes"
+
+/// Outcome of attempting to unlink archived `rec-*.wav` files after a history delete commits.
+priv struct AudioCleanup {
+    removed: u64 = 0
+    failed: Vec<str> = []
+    skipped: Vec<str> = []
 }
 
-/// Strictly verifies that `candidate` is a direct `rec-*.wav` file inside `recordings_dir`
-/// with no path traversal (`..`), nested separator, or NTFS alternate data stream (`:`),
-/// so eviction can NEVER delete external files or symlinks.
-priv fn is_safe_recording_path(recordings_dir: str, candidate: str) -> bool {
+/// Outcome of `history_remove_audio_checked`: whether the SQL row was deleted plus audio cleanup.
+priv struct HistoryRemoveOutcome {
+    removed: bool = false
+    cleanup: AudioCleanup = AudioCleanup {}
+}
+
+priv fn path_is_fully_qualified_in(flavor: std.path.PathFlavor, p: str) -> bool {
+    match flavor {
+        .Posix => std.path.is_abs_in(.Posix, p),
+        .Windows => std.path.is_fully_qualified_win(p),
+    }
+}
+
+priv fn recordings_dir_for_db_in(flavor: std.path.PathFlavor, db_path: str) -> str {
+    if db_path.len() == 0 || db_path == ":memory:" { return "" }
+    let parent = try {
+        std.path.parent_in(flavor, db_path)?
+    } catch {
+        NotFound => return ""
+    }
+    let clean = std.path.trim_dir_in(flavor, parent)
+    if clean.len() == 0 || (clean != "." && std.path.is_root_in(flavor, clean)) { return "" }
+    if clean.len() == 2 && path_is_win_drive_at(clean, 0) { return "" }
+    std.path.join_in(flavor, clean, "recordings")
+}
+
+priv fn recordings_dir_for_db(db_path: str) -> str {
+    recordings_dir_for_db_in(std.path.host_flavor(), db_path)
+}
+
+/// Pure sibling `recordings` directory resolver for `db_path` anchored at `cwd` under `flavor`.
+/// Rejects empty, `:memory:`, `.`, `..`, filesystem-root, and Windows drive-relative (`C:foo`) paths.
+priv fn resolve_recordings_dir_with_cwd(flavor: std.path.PathFlavor, cwd: str, db_path: str) -> str {
+    if db_path.len() == 0 || db_path == ":memory:" || db_path == "." || db_path == ".." { return "" }
+    if std.path.is_root_in(flavor, db_path) { return "" }
+    let abs = if path_is_fully_qualified_in(flavor, db_path) {
+        db_path.clone()
+    } else {
+        if !std.sys.resolve_needs_cwd_in(flavor, db_path) { return "" }
+        if !path_is_fully_qualified_in(flavor, cwd) { return "" }
+        std.path.join_in(flavor, cwd, db_path)
+    }
+    let norm = std.path.normalize_in(flavor, abs)
+    if !path_is_fully_qualified_in(flavor, norm) { return "" }
+    recordings_dir_for_db_in(flavor, norm)
+}
+
+/// Resolves `db_path` against the working directory (expanding symlinks on existing ancestors and
+/// folding `.` / `..`) and returns its absolute sibling `recordings` directory, or `""` when unsafe.
+priv fn resolve_recordings_dir_for_db(db_path: str) -> str needs { std.sys.Fs } {
+    if db_path.len() == 0 || db_path == ":memory:" || db_path == "." || db_path == ".." { return "" }
     let flavor = std.path.host_flavor()
+    if std.path.is_root_in(flavor, db_path) { return "" }
+    if !path_is_fully_qualified_in(flavor, db_path) && !std.sys.resolve_needs_cwd_in(flavor, db_path) {
+        return ""
+    }
+    let resolved: Option<str> = try {
+        .Some(std.sys.Fs.resolve(db_path)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    if resolved is .Some(abs_db) {
+        if path_is_fully_qualified_in(flavor, abs_db) {
+            return recordings_dir_for_db_in(flavor, abs_db)
+        }
+        return ""
+    }
+    let cwd: str = try { std.sys.Fs.resolve(".")? } catch { std.sys.IoError { .. } => return "" }
+    resolve_recordings_dir_with_cwd(flavor, cwd, db_path)
+}
+
+/// True only for a bare `rec-<non-empty>.wav` filename with no separators, traversal, ADS, or newlines.
+priv fn is_safe_recording_leaf(leaf: str) -> bool {
+    if leaf.len() <= 8 { return false }
+    if leaf.contains("/") || leaf.contains("\\") || leaf.contains(":") || leaf.contains("..") { return false }
+    if leaf.contains("\n") || leaf.contains("\r") || leaf.contains("\0") { return false }
+    leaf.starts_with("rec-") && leaf.ends_with(".wav")
+}
+
+/// Strictly verifies under `flavor` that `candidate` is a direct `rec-*.wav` child of
+/// `recordings_dir` with no path traversal (`..`), nested separator, or NTFS alternate data stream.
+priv fn is_safe_recording_path_in(flavor: std.path.PathFlavor, recordings_dir: str, candidate: str) -> bool {
     let base = std.path.trim_dir_in(flavor, recordings_dir)
-    if base.len() == 0 || path_is_root(base) || candidate.len() <= base.len() + 1 { return false }
+    if base.len() == 0 || base == "." || std.path.is_root_in(flavor, base) { return false }
+    if candidate.len() <= base.len() + 1 { return false }
     let prefix_ok = match flavor {
         .Windows => for i in 0..base.len() {
             let a = candidate.byte(i)
@@ -46,9 +125,201 @@ priv fn is_safe_recording_path(recordings_dir: str, candidate: str) -> bool {
     }
     if !prefix_ok { return false }
     if !std.path.is_sep_in(flavor, candidate.byte(base.len())) { return false }
-    let leaf = candidate[(base.len() + 1)..candidate.len()]
-    if leaf.contains("/") || leaf.contains("\\") || leaf.contains(":") || leaf.contains("..") { return false }
-    leaf.starts_with("rec-") && leaf.ends_with(".wav")
+    is_safe_recording_leaf(candidate[(base.len() + 1)..candidate.len()])
+}
+
+/// Strictly verifies that `candidate` is a direct `rec-*.wav` file inside `recordings_dir`
+/// with no path traversal (`..`), nested separator, or NTFS alternate data stream (`:`),
+/// so eviction can NEVER delete external files or symlinks.
+priv fn is_safe_recording_path(recordings_dir: str, candidate: str) -> bool {
+    is_safe_recording_path_in(std.path.host_flavor(), recordings_dir, candidate)
+}
+
+priv fn recording_path_still_exists(path: str) -> bool needs { std.sys.Fs } {
+    match (try std.sys.Fs.exists(path)) {
+        .Ok(v) => v
+        .Err(_) => true
+    }
+}
+
+/// Returns the validated `rec-*.wav` leaf when `candidate` is a direct child of `recordings_dir`,
+/// including when an ancestor directory is an OS symlink (such as `/var` -> `/private/var`) and
+/// `candidate` is fully qualified with no `.` or `..` segments and a non-symlink parent dir.
+priv fn safe_recording_leaf_for_unlink(recordings_dir: str, candidate: str) -> Option<str> needs { std.sys.Fs } {
+    let flavor = std.path.host_flavor()
+    let base = std.path.trim_dir_in(flavor, recordings_dir)
+    if base.len() == 0 || base == "." || std.path.is_root_in(flavor, base) { return .None }
+    if is_safe_recording_path_in(flavor, base, candidate) {
+        return .Some(candidate[(base.len() + 1)..candidate.len()].clone())
+    }
+    if candidate.len() == 0 || !path_is_fully_qualified_in(flavor, candidate) { return .None }
+    if std.path.is_sep_in(flavor, candidate.byte(candidate.len() - 1)) { return .None }
+    if model_path_has_dot_segment(candidate, flavor) { return .None }
+    let leaf = try { std.path.file_name_in(flavor, candidate)? } catch { NotFound => return .None }
+    if !is_safe_recording_leaf(leaf) { return .None }
+    let parent = try { std.path.parent_in(flavor, candidate)? } catch { NotFound => return .None }
+    let pst = try { std.sys.Fs.lstat(parent)? } catch { std.sys.IoError { .. } => return .None }
+    if !(pst.kind is .Dir) { return .None }
+    let rp = try { std.sys.Fs.resolve(parent)? } catch { std.sys.IoError { .. } => return .None }
+    let rd = try { std.sys.Fs.resolve(base)? } catch { std.sys.IoError { .. } => return .None }
+    if !path_eq_in(flavor, rp, rd) { return .None }
+    .Some(leaf)
+}
+
+/// Unlinks every strictly validated, non-symlink, regular direct `rec-*.wav` child of
+/// `recordings_dir` named in `paths`. Already-absent files succeed without error; unremovable
+/// safe files are returned in `failed`; existing unsafe/unmatched/symlink/non-file entries are
+/// never unlinked and are returned in `skipped`.
+priv fn unlink_recording_paths_checked(recordings_dir: str, paths: [str]) -> AudioCleanup needs { std.sys.Fs } {
+    let out = AudioCleanup {}
+    if paths.len() == 0 { return out }
+    let flavor = std.path.host_flavor()
+    let base = std.path.trim_dir_in(flavor, recordings_dir)
+    if base.len() == 0 || base == "." || std.path.is_root_in(flavor, base) {
+        for p in paths {
+            if p.len() > 0 && recording_path_still_exists(p) { out.skipped.push(p.clone()) }
+        }
+        return out
+    }
+    let dir_state: u8 = match (try std.sys.Fs.lstat(base)) {
+        .Ok(st) => if st.kind is .Dir { 0u8 } else { 1u8 }
+        .Err(e) => if e.kind is .NotFound || e.kind is .NotDir { 2u8 } else { 3u8 }
+    }
+    if dir_state == 1u8 {
+        for p in paths {
+            if p.len() > 0 && recording_path_still_exists(p) { out.skipped.push(p.clone()) }
+        }
+        return out
+    }
+    for p in paths {
+        if p.len() == 0 { continue }
+        let .Some(leaf) = safe_recording_leaf_for_unlink(base, p) else {
+            if recording_path_still_exists(p) { out.skipped.push(p.clone()) }
+            continue
+        }
+        if dir_state == 2u8 { continue }
+        let target = std.path.join_in(flavor, base, leaf)
+        if dir_state == 3u8 {
+            out.failed.push(move target)
+            continue
+        }
+        let st = match (try std.sys.Fs.lstat(target)) {
+            .Ok(s) => s
+            .Err(e) => {
+                if !(e.kind is .NotFound || e.kind is .NotDir) { out.failed.push(move target) }
+                continue
+            }
+        }
+        if !(st.kind is .File) {
+            out.skipped.push(p.clone())
+            continue
+        }
+        match (try std.sys.Fs.remove(target)) {
+            .Ok(_) => out.removed += 1
+            .Err(e) => {
+                if !(e.kind is .NotFound || e.kind is .NotDir) { out.failed.push(move target) }
+            }
+        }
+    }
+    out
+}
+
+priv fn parse_pending_audio_leaves(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in raw.lines() {
+        let leaf = line.trim()
+        if is_safe_recording_leaf(leaf) && !out.contains(leaf) {
+            out.push(move leaf)
+        }
+    }
+    out
+}
+
+priv fn write_pending_audio_leaves(mut db: bsqlite.Database, leaves: [str]) -> bool needs { std.sys.Fs } {
+    if leaves.len() == 0 {
+        return match (try db.exec_params(
+            "DELETE FROM settings WHERE key = ?1",
+            [bsqlite.OwnedVal.text(PENDING_AUDIO_DELETES_KEY)],
+        )) {
+            .Ok(_) => true
+            .Err(_) => false
+        }
+    }
+    let joined = std.text.join(leaves.to_vec(), "\n")
+    match (try history_set_setting(mut db, PENDING_AUDIO_DELETES_KEY, joined)) {
+        .Ok(_) => true
+        .Err(_) => false
+    }
+}
+
+/// Appends validated `rec-*.wav` basenames from `failed_paths` (direct children of `recordings_dir`)
+/// to `settings.pending_audio_deletes` so a later delete, startup, or `--history` run can retry them.
+priv fn record_pending_audio_deletes(
+    mut db: bsqlite.Database,
+    recordings_dir: str,
+    failed_paths: [str],
+) -> bool needs { std.sys.Fs } {
+    if recordings_dir.len() == 0 || failed_paths.len() == 0 { return true }
+    let flavor = std.path.host_flavor()
+    let base = std.path.trim_dir_in(flavor, recordings_dir)
+    let raw = load_text_setting(mut db, PENDING_AUDIO_DELETES_KEY) ?? ""
+    let leaves = parse_pending_audio_leaves(raw)
+    let changed = false
+    for p in failed_paths {
+        if !is_safe_recording_path_in(flavor, base, p) { continue }
+        let leaf = p[(base.len() + 1)..p.len()].clone()
+        if !leaves.contains(leaf) {
+            leaves.push(move leaf)
+            changed = true
+        }
+    }
+    if !changed { return true }
+    write_pending_audio_leaves(mut db, leaves.view_of())
+}
+
+/// Retries unlinking any previously queued `rec-*.wav` basenames in `settings.pending_audio_deletes`
+/// and drops entries that are now gone or invalid.
+priv fn drain_pending_audio_deletes(mut db: bsqlite.Database, recordings_dir: str) -> AudioCleanup needs { std.sys.Fs } {
+    if recordings_dir.len() == 0 { return AudioCleanup {} }
+    let .Some(raw) = load_text_setting(mut db, PENDING_AUDIO_DELETES_KEY) else { return AudioCleanup {} }
+    let leaves = parse_pending_audio_leaves(raw)
+    if leaves.len() == 0 {
+        let _ = write_pending_audio_leaves(mut db, [])
+        return AudioCleanup {}
+    }
+    let flavor = std.path.host_flavor()
+    let base = std.path.trim_dir_in(flavor, recordings_dir)
+    let candidates: Vec<str> = []
+    for leaf in leaves {
+        let full = std.path.join_in(flavor, base, leaf)
+        if is_safe_recording_path_in(flavor, base, full) {
+            candidates.push(move full)
+        }
+    }
+    let rep = unlink_recording_paths_checked(base, candidates.view_of())
+    let remaining: Vec<str> = []
+    for p in rep.failed {
+        if !is_safe_recording_path_in(flavor, base, p) { continue }
+        let leaf = p[(base.len() + 1)..p.len()].clone()
+        if !remaining.contains(leaf) { remaining.push(move leaf) }
+    }
+    let next_raw = std.text.join(remaining, "\n")
+    if next_raw != raw {
+        let _ = write_pending_audio_leaves(mut db, remaining.view_of())
+    }
+    rep
+}
+
+/// Shared control-socket response formatter for `delete ID`.
+priv fn format_delete_history_ctl(id: i64, outcome: HistoryRemoveOutcome) -> str {
+    if !outcome.removed { return "err not found\n" }
+    if outcome.cleanup.failed.len() > 0 {
+        return "err deleted #${id} but failed to remove archived audio (${outcome.cleanup.failed.len()} left; queued for retry)\n"
+    }
+    if outcome.cleanup.skipped.len() > 0 {
+        return "err deleted #${id} but skipped unsafe or unmatched archived audio (${outcome.cleanup.skipped.len()} left)\n"
+    }
+    "ok deleted #${id}\n"
 }
 
 priv fn parse_rec_id(name: str) -> u64 {

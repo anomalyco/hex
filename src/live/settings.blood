@@ -303,7 +303,8 @@ priv fn load_live_startup_settings(
     let binding = load_hotkey_binding(mut db, cli_hotkey)
     let raw_extras = match load_text_setting(mut db, "extra_dictation_hotkeys") { .Some(v) => parse_extra_hotkeys_setting(v), .None => [] }
     let extras = filter_extra_hotkeys_for_primary(raw_extras.view_of(), binding)
-    let recordings_dir = recordings_dir_for_db(db_path)
+    let recordings_dir = resolve_recordings_dir_for_db(db_path)
+    let _ = drain_pending_audio_deletes(mut db, recordings_dir)
     let (as_mask, as_extra) = load_auto_submit_apps(mut db)
     let (cancel_binding, cancel_uses_escape) = parse_cancel_hotkey_setting(load_text_setting(mut db, "cancel_hotkey"))
     let (retention, pending_history_error) = load_retention_checked(mut db, recordings_dir)

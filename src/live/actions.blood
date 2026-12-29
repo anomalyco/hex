@@ -230,15 +230,21 @@ priv fn apply_history_action(mut app: LiveRuntime, act: HistoryUiAction, now_ns:
                     host_play_stop()
                     app.history.playing_id = -1
                 }
-                let res: Result<bool, str> = try {
-                    .Ok(history_remove_audio(mut db, del_id, app.settings.recordings_dir)?)
+                let res: Result<HistoryRemoveOutcome, str> = try {
+                    .Ok(history_remove_audio_checked(mut db, del_id, app.settings.recordings_dir)?)
                 } catch {
                     err => .Err(bsqlite.error_text(err))
                 }
                 match res {
-                    .Ok(ok) => {
-                        if ok {
-                            app.history.status_note = "Deleted 1 transcript"
+                    .Ok(outcome) => {
+                        if outcome.removed {
+                            app.history.status_note = if outcome.cleanup.failed.len() > 0 {
+                                "Deleted transcript, but could not remove its audio file (will retry)"
+                            } else if outcome.cleanup.skipped.len() > 0 {
+                                "Deleted transcript, but left an unmanaged audio file on disk"
+                            } else {
+                                "Deleted 1 transcript"
+                            }
                             app.menu.recents_dirty = true
                             refresh_history_state(mut app.history, mut db, app.settings.typing_wpm)
                         }
