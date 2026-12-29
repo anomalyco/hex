@@ -1,5 +1,31 @@
 // SCStream configuration, retiming, sample output, and finalization for screen_rec_mac.m.
 #import "screen_self_filter.h"
+
+static uint64_t g_stop_capture_timeout_ns = 6ULL * NSEC_PER_SEC;
+static uint64_t g_finish_writing_timeout_ns = 20ULL * NSEC_PER_SEC;
+
+static void hex_screen_rec_configure_writer(AVAssetWriter *writer) {
+    // Write directly to recording.mp4 in 10 s fragments instead of staging through
+    // a .sb-* scratch file and rewriting the full movie during finishWriting.
+    writer.shouldOptimizeForNetworkUse = NO;
+    writer.movieFragmentInterval = CMTimeMakeWithSeconds(10, 1);
+}
+
+static CMSampleBufferRef hex_rec_copy_shifted_buffer(CMSampleBufferRef sbuf, double shiftSec) {
+    if (CMSampleBufferGetNumSamples(sbuf) <= 0) return NULL;
+    CMSampleTimingInfo info;
+    if (CMSampleBufferGetSampleTimingInfo(sbuf, 0, &info) != noErr) return NULL;
+    if (!CMTIME_IS_VALID(info.presentationTimeStamp)) return NULL;
+    int32_t timescale = info.presentationTimeStamp.timescale > 0 ? info.presentationTimeStamp.timescale : 1000000000;
+    CMTime pts = CMTimeSubtract(info.presentationTimeStamp, CMTimeMakeWithSeconds(shiftSec, timescale));
+    if (!CMTIME_IS_VALID(pts)) return NULL;
+    if (CMTimeCompare(pts, kCMTimeZero) < 0) pts = kCMTimeZero;
+    info.presentationTimeStamp = pts;
+    info.decodeTimeStamp = kCMTimeInvalid;
+    CMSampleBufferRef out = NULL;
+    return (CMSampleBufferCreateCopyWithNewTiming(kCFAllocatorDefault, sbuf, 1, &info, &out) == noErr) ? out : NULL;
+}
+
 @implementation HexScreenRecorder (Stream)
 - (void)configureWithContent:(SCShareableContent *)content {
     if (![self stillStartingOwner]) return;
@@ -126,7 +152,7 @@
         hex_rec_fmt_error("Failed to create asset writer", err, NO);
         [self abortStartupWithFailed:YES]; return;
     }
-    writer.shouldOptimizeForNetworkUse = YES;
+    hex_screen_rec_configure_writer(writer);
     _writer = writer;
     double factor = _hevc ? 0.10 : 0.16;
     int64_t bitrate = (int64_t)llround((double)outW * (double)outH * (double)fpsInt * factor);
@@ -260,6 +286,112 @@
     if (adj < 0.0) adj = 0.0;
     return CMTimeMakeWithSeconds(adj, 1000000000);
 }
+- (void)cancelStopTimerOnCtrl {
+    if (_stopTimer) {
+        dispatch_source_cancel(_stopTimer);
+        _stopTimer = nil;
+    }
+}
+- (void)cancelFinishTimerOnCtrl {
+    if (_finishTimer) {
+        dispatch_source_cancel(_finishTimer);
+        _finishTimer = nil;
+    }
+}
+- (void)releaseWriterAndRemoveTempOnCtrl {
+    @autoreleasepool {
+        _videoInput = nil;
+        _sysAudioInput = nil;
+        _micAudioInput = nil;
+        _writer = nil;
+    }
+    if (!atomic_load(&_finishWritingInFlight)) {
+        [self removeTemp];
+    }
+}
+- (void)scheduleFinishOnce {
+    if (atomic_exchange(&_finishScheduled, true)) return;
+    HexScreenRecorder *keep = self;
+    dispatch_async(_outputQueue, ^{ @autoreleasepool { [keep finishOnOutputQueue]; } });
+}
+- (void)stopCaptureNowOnCtrl {
+    atomic_store(&_accepting, false);
+    if (atomic_load(&_stopInitiated) || _finishInitiated) return;
+    atomic_store(&_stopInitiated, true);
+    SCStream *stream = _stream;
+    if (!stream) {
+        [self abortStartupWithFailed:NO];
+        return;
+    }
+    HexScreenRecorder *keep = self;
+    dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, hex_ctrl_queue());
+    if (timer) {
+        dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, (int64_t)g_stop_capture_timeout_ns),
+                                  DISPATCH_TIME_FOREVER, 50ULL * NSEC_PER_MSEC);
+        dispatch_source_set_event_handler(timer, ^{
+            @autoreleasepool {
+                [keep cancelStopTimerOnCtrl];
+                if (keep->_finishInitiated) return;
+                fprintf(stderr, "[blood-hex] screen_rec: stopCapture timed out; detaching outputs and finalizing\n");
+                [keep detachStreamOutputs:stream];
+                [keep scheduleFinishOnce];
+            }
+        });
+        _stopTimer = timer;
+        dispatch_resume(timer);
+    }
+    [stream stopCaptureWithCompletionHandler:^(NSError *stopError) {
+        @autoreleasepool {
+            if (stopError) {
+                fprintf(stderr, "[blood-hex] screen_rec: stopCapture warning: %s (%s %ld)\n",
+                        stopError.localizedDescription.UTF8String ?: "unknown",
+                        stopError.domain.UTF8String ?: "err", (long)stopError.code);
+            }
+            dispatch_async(hex_ctrl_queue(), ^{ @autoreleasepool { [keep cancelStopTimerOnCtrl]; } });
+            [keep scheduleFinishOnce];
+        }
+    }];
+}
+- (void)cancelInFlightFinishOnCtrlWithError:(const char *)errMsg state:(uint64_t)finalState {
+    [self cancelFinishTimerOnCtrl];
+    if (_finishInitiated) return;
+    _finishInitiated = YES;
+    @autoreleasepool {
+        AVAssetWriter *w = _writer;
+        if (w && w.status == AVAssetWriterStatusWriting) {
+            [w cancelWriting];
+        }
+    }
+    if (errMsg) hex_rec_set_error(errMsg, NO);
+    [self completeOnCtrlWithState:finalState];
+}
+- (void)armFinishTimerOnCtrl {
+    if (_finishInitiated || !atomic_load(&_finishWritingInFlight)) return;
+    _finishCancelReady = YES;
+    if ([self isCancelledLockedCheck:NULL isOwner:NULL]) {
+        [self cancelInFlightFinishOnCtrlWithError:NULL state:HEX_REC_IDLE];
+        return;
+    }
+    [self cancelFinishTimerOnCtrl];
+    HexScreenRecorder *keep = self;
+    dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, hex_ctrl_queue());
+    if (!timer) return;
+    dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, (int64_t)g_finish_writing_timeout_ns),
+                              DISPATCH_TIME_FOREVER, 50ULL * NSEC_PER_MSEC);
+    dispatch_source_set_event_handler(timer, ^{
+        @autoreleasepool {
+            [keep cancelInFlightFinishOnCtrlWithError:"Timed out finalizing recording" state:HEX_REC_FAILED];
+        }
+    });
+    _finishTimer = timer;
+    dispatch_resume(timer);
+}
+- (void)requestCancelWhileStoppingOnCtrl {
+    if (_finishInitiated) return;
+    if (_finishCancelReady && atomic_load(&_finishWritingInFlight)) {
+        [self cancelInFlightFinishOnCtrlWithError:NULL state:HEX_REC_IDLE];
+    }
+}
 - (void)finishOnOutputQueue {
     AVAssetWriter *writer = _writer;
     pthread_mutex_lock(&g_rec_mu);
@@ -275,6 +407,7 @@
             else hex_rec_set_error("Asset writer not in writing state", NO);
         }
         if (writer && writer.status == AVAssetWriterStatusWriting) [writer cancelWriting];
+        writer = nil;
         uint64_t finalState = cancelled ? HEX_REC_IDLE : HEX_REC_FAILED;
         HexScreenRecorder *keep = self;
         dispatch_async(hex_ctrl_queue(), ^{
@@ -286,32 +419,50 @@
         });
         return;
     }
-    [_videoInput markAsFinished]; [_sysAudioInput markAsFinished]; [_micAudioInput markAsFinished];
+    if (_videoInput && !_videoFinished) {
+        _videoFinished = YES;
+        [_videoInput markAsFinished];
+    }
+    if (_sysAudioInput && !_sysFinished) {
+        _sysFinished = YES;
+        [_sysAudioInput markAsFinished];
+    }
+    if (_micAudioInput && !_micFinished) {
+        _micFinished = YES;
+        [_micAudioInput markAsFinished];
+    }
     CMTime endPTS = [self adjustedStopPTS];
     if (!CMTIME_IS_VALID(endPTS) || CMTimeCompare(endPTS, _lastPTS) < 0) endPTS = _lastPTS;
     if (CMTIME_IS_VALID(endPTS) && CMTimeCompare(endPTS, _sessionStartPTS) >= 0) {
         [writer endSessionAtSourceTime:endPTS];
     }
     HexScreenRecorder *keep = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(20ULL * NSEC_PER_SEC)), hex_ctrl_queue(), ^{
-        @autoreleasepool {
-            if (keep->_finishInitiated) return;
-            keep->_finishInitiated = YES;
-            [writer cancelWriting];
-            hex_rec_set_error("Timed out finalizing recording", NO);
-            [keep completeOnCtrlWithState:HEX_REC_FAILED];
-        }
-    });
+    __weak AVAssetWriter *weakWriter = writer;
+    atomic_store(&_finishWritingInFlight, true);
     [writer finishWritingWithCompletionHandler:^{
+        AVAssetWriterStatus wStatus = AVAssetWriterStatusUnknown;
+        NSError *wErr = nil;
+        @autoreleasepool {
+            AVAssetWriter *w = weakWriter;
+            if (w) {
+                wStatus = w.status;
+                wErr = w.error;
+            }
+        }
         dispatch_async(hex_ctrl_queue(), ^{
             @autoreleasepool {
-                if (keep->_finishInitiated) return;
+                atomic_store(&keep->_finishWritingInFlight, false);
+                [keep cancelFinishTimerOnCtrl];
+                if (keep->_finishInitiated) {
+                    [keep releaseWriterAndRemoveTempOnCtrl];
+                    return;
+                }
                 keep->_finishInitiated = YES;
                 BOOL shouldCommit = NO, c = NO;
                 pthread_mutex_lock(&g_rec_mu);
                 BOOL own = (g_rec == keep);
                 c = own ? g_cancel_latched : YES;
-                if (own && !c && !keep->_failed && writer.status == AVAssetWriterStatusCompleted && writer.error == nil) {
+                if (own && !c && !keep->_failed && wStatus == AVAssetWriterStatusCompleted && wErr == nil) {
                     g_committing = YES;
                     shouldCommit = YES;
                 }
@@ -348,7 +499,7 @@
                         keep->_effectsStarted = NO;
                     }
                 } else if (!c) {
-                    if (writer.error) hex_rec_fmt_error("Failed to finalize recording", writer.error, NO);
+                    if (wErr) hex_rec_fmt_error("Failed to finalize recording", wErr, NO);
                     else hex_rec_set_error("Failed to finalize recording", NO);
                 }
                 uint64_t finalState = c ? HEX_REC_IDLE : (ok ? HEX_REC_IDLE : HEX_REC_FAILED);
@@ -356,6 +507,8 @@
             }
         });
     }];
+    writer = nil;
+    dispatch_async(hex_ctrl_queue(), ^{ @autoreleasepool { [keep armFinishTimerOnCtrl]; } });
 }
 - (void)notifyFailure {
     atomic_store(&_accepting, false);
@@ -549,10 +702,18 @@
             } else if (_writer.status == AVAssetWriterStatusWriting) {
                 if (type == SCStreamOutputTypeAudio && !_sysFailed) {
                     _sysFailed = YES;
+                    if (!_sysFinished) {
+                        _sysFinished = YES;
+                        [_sysAudioInput markAsFinished];
+                    }
                     atomic_store_explicit(&g_sys_level_bits, 0u, memory_order_relaxed);
                     fprintf(stderr, "[blood-hex] screen_rec: system audio append failed; continuing without system audio\n");
                 } else if (isMic && !_micFailed) {
                     _micFailed = YES;
+                    if (!_micFinished) {
+                        _micFinished = YES;
+                        [_micAudioInput markAsFinished];
+                    }
                     atomic_store_explicit(&g_mic_level_bits, 0u, memory_order_relaxed);
                     fprintf(stderr, "[blood-hex] screen_rec: microphone append failed; continuing without microphone audio\n");
                 }

@@ -237,36 +237,32 @@ static void hex_rec_update_audio_level(CMSampleBufferRef sbuf, _Atomic uint32_t 
     if (blockBuf) CFRelease(blockBuf);
     free(heapAbl);
 }
-static CMSampleBufferRef hex_rec_copy_shifted_buffer(CMSampleBufferRef sbuf, double shiftSec) {
-    if (CMSampleBufferGetNumSamples(sbuf) <= 0) return NULL;
-    CMSampleTimingInfo info;
-    if (CMSampleBufferGetSampleTimingInfo(sbuf, 0, &info) != noErr) return NULL;
-    if (!CMTIME_IS_VALID(info.presentationTimeStamp)) return NULL;
-    int32_t timescale = info.presentationTimeStamp.timescale > 0 ? info.presentationTimeStamp.timescale : 1000000000;
-    CMTime pts = CMTimeSubtract(info.presentationTimeStamp, CMTimeMakeWithSeconds(shiftSec, timescale));
-    if (!CMTIME_IS_VALID(pts)) return NULL;
-    if (CMTimeCompare(pts, kCMTimeZero) < 0) pts = kCMTimeZero;
-    info.presentationTimeStamp = pts;
-    info.decodeTimeStamp = kCMTimeInvalid;
-    CMSampleBufferRef out = NULL;
-    return (CMSampleBufferCreateCopyWithNewTiming(kCFAllocatorDefault, sbuf, 1, &info, &out) == noErr) ? out : NULL;
-}
 
 @interface HexScreenRecorder : NSObject {
 @public
     atomic_bool _accepting;
     uint64_t _startReqMs;
+#ifdef HEX_TEST_SCREEN_REC
+@public
+#else
 @private
+#endif
     NSMutableArray<NSData *> *_pauses;
     double _pauseStart;
     double _stopHostSec;
     BOOL _sessionStarted;
     BOOL _startCompleted;
     atomic_bool _stopInitiated;
+    atomic_bool _finishScheduled;
+    atomic_bool _finishWritingInFlight;
     BOOL _finishInitiated;
+    BOOL _finishCancelReady;
     BOOL _failed;
     BOOL _sysFailed;
     BOOL _micFailed;
+    BOOL _videoFinished;
+    BOOL _sysFinished;
+    BOOL _micFinished;
     BOOL _hasLastVideoPTS;
     BOOL _hasLastSysPTS;
     BOOL _hasLastMicPTS;
@@ -285,6 +281,8 @@ static CMSampleBufferRef hex_rec_copy_shifted_buffer(CMSampleBufferRef sbuf, dou
     NSURL *_finalURL, *_tempURL;
     NSString *_tempDir;
     dispatch_queue_t _outputQueue;
+    dispatch_source_t _stopTimer;
+    dispatch_source_t _finishTimer;
     SCStream *_stream;
     AVAssetWriter *_writer;
     AVAssetWriterInput *_videoInput, *_sysAudioInput, *_micAudioInput;
@@ -303,12 +301,19 @@ static CMSampleBufferRef hex_rec_copy_shifted_buffer(CMSampleBufferRef sbuf, dou
 - (void)abortStartupWithFailed:(BOOL)failed;
 - (BOOL)stillStartingOwner;
 - (void)handleStartCompletion:(NSError *)error;
-- (void)stopCaptureNowOnCtrl;
 @end
 @interface HexScreenRecorder (Stream) <SCStreamOutput, SCStreamDelegate>
 - (BOOL)setUserPaused:(BOOL)wantPaused;
 - (void)configureWithContent:(SCShareableContent *)content;
 - (CMTime)adjustedStopPTS;
+- (void)stopCaptureNowOnCtrl;
+- (void)scheduleFinishOnce;
+- (void)cancelStopTimerOnCtrl;
+- (void)cancelFinishTimerOnCtrl;
+- (void)armFinishTimerOnCtrl;
+- (void)cancelInFlightFinishOnCtrlWithError:(const char *)errMsg state:(uint64_t)finalState;
+- (void)requestCancelWhileStoppingOnCtrl;
+- (void)releaseWriterAndRemoveTempOnCtrl;
 - (void)finishOnOutputQueue;
 - (void)notifyFailure;
 - (CMSampleBufferRef)copyRetimedBuffer:(CMSampleBufferRef)sbuf;
@@ -324,6 +329,8 @@ static CMSampleBufferRef hex_rec_copy_shifted_buffer(CMSampleBufferRef sbuf, dou
     _finalURL = finalURL; _tempURL = tempURL; _tempDir = [tempDir copy];
     atomic_init(&_accepting, false);
     atomic_init(&_stopInitiated, false);
+    atomic_init(&_finishScheduled, false);
+    atomic_init(&_finishWritingInFlight, false);
     _pauses = [NSMutableArray array]; _pauseStart = -1.0; _stopHostSec = -1.0;
     _sessionStartPTS = kCMTimeZero; _lastPTS = kCMTimeZero;
     _lastVideoPTS = kCMTimeInvalid; _lastSysPTS = kCMTimeInvalid; _lastMicPTS = kCMTimeInvalid;
@@ -359,10 +366,12 @@ static CMSampleBufferRef hex_rec_copy_shifted_buffer(CMSampleBufferRef sbuf, dou
 }
 - (void)completeOnCtrlWithState:(uint64_t)finalState {
     atomic_store(&_accepting, false);
+    [self cancelStopTimerOnCtrl];
+    [self cancelFinishTimerOnCtrl];
     if (_effectsStarted) { hex_rec_effects_finish(NULL, false); _effectsStarted = NO; }
-    [self removeTemp];
     [self detachStreamOutputs:_stream];
-    _stream = nil; _writer = nil; _videoInput = nil; _sysAudioInput = nil; _micAudioInput = nil;
+    _stream = nil;
+    [self releaseWriterAndRemoveTempOnCtrl];
     pthread_mutex_lock(&g_rec_mu);
     if (g_rec == self) {
         uint64_t resolved = (g_cancel_latched && !g_committing) ? HEX_REC_IDLE : finalState;
@@ -390,10 +399,15 @@ static CMSampleBufferRef hex_rec_copy_shifted_buffer(CMSampleBufferRef sbuf, dou
     BOOL owner = (g_rec == self);
     BOOL cancel = owner ? g_cancel_latched : YES;
     pthread_mutex_unlock(&g_rec_mu);
-    if (_writer) [_writer cancelWriting];
+    if (_writer && _writer.status == AVAssetWriterStatusWriting) [_writer cancelWriting];
     if (!owner) {
+        [self cancelStopTimerOnCtrl];
+        [self cancelFinishTimerOnCtrl];
         if (_effectsStarted) { hex_rec_effects_finish(NULL, false); _effectsStarted = NO; }
-        [self removeTemp]; [self detachStreamOutputs:_stream]; _stream = nil; _writer = nil; return;
+        [self detachStreamOutputs:_stream];
+        _stream = nil;
+        [self releaseWriterAndRemoveTempOnCtrl];
+        return;
     }
     [self completeOnCtrlWithState:(cancel ? HEX_REC_IDLE : HEX_REC_FAILED)];
 }
@@ -500,24 +514,6 @@ static CMSampleBufferRef hex_rec_copy_shifted_buffer(CMSampleBufferRef sbuf, dou
     if (!_stream) { [self abortStartupWithFailed:NO]; return; }
     if (!_startCompleted) return;
     [self stopCaptureNowOnCtrl];
-}
-- (void)stopCaptureNowOnCtrl {
-    atomic_store(&_accepting, false);
-    if (atomic_load(&_stopInitiated) || _finishInitiated) return;
-    atomic_store(&_stopInitiated, true);
-    SCStream *stream = _stream;
-    if (!stream) { [self abortStartupWithFailed:NO]; return; }
-    HexScreenRecorder *keep = self;
-    [stream stopCaptureWithCompletionHandler:^(NSError *stopError) {
-        @autoreleasepool {
-            if (stopError) {
-                fprintf(stderr, "[blood-hex] screen_rec: stopCapture warning: %s (%s %ld)\n",
-                        stopError.localizedDescription.UTF8String ?: "unknown",
-                        stopError.domain.UTF8String ?: "err", (long)stopError.code);
-            }
-            dispatch_async(keep->_outputQueue, ^{ @autoreleasepool { [keep finishOnOutputQueue]; } });
-        }
-    }];
 }
 @end
 
@@ -662,6 +658,8 @@ uint64_t hex_mac_screen_rec_stop(uint64_t mode) {
     if (needDispatch) {
         if (stopSec >= 0.0) { [rec setStopHostSeconds:stopSec]; }
         dispatch_async(hex_ctrl_queue(), ^{ @autoreleasepool { [rec requestStopOnCtrl]; } });
+    } else if (cancel) {
+        dispatch_async(hex_ctrl_queue(), ^{ @autoreleasepool { [rec requestCancelWhileStoppingOnCtrl]; } });
     }
     if (waitDrain) {
         if ([NSThread isMainThread]) {
