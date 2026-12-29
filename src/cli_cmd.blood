@@ -44,8 +44,8 @@ priv struct TranscribeFlags {
 }
 
 /// Maximum 16 kHz mono clip decoded in one `host_asr_offline` call (60 s).
-/// Longer clips stream through `MeetingChunker` (<= 14 s windows, 2 s overlap on hard cuts)
-/// so peak GPU memory stays bounded, matching `--meetings transcribe-tracks` (#4711).
+/// Longer clips stream through `MeetingChunker.for_offline_file()` (<= 60 s windows, 2 s overlap
+/// on hard cuts) so peak GPU memory stays bounded without dozens of small GPU runs (#4711, #4726).
 priv const OFFLINE_SINGLE_SHOT_MAX_SAMPLES: u64 = 60 * 16_000
 priv const OFFLINE_CHUNK_FEED_SAMPLES: u64 = 16_000
 priv const OFFLINE_EMPTY_AUDIO_ERR: str = "the file contains no audio"
@@ -118,7 +118,7 @@ priv fn transcribe_offline_pcm_io(asr: u64, pcm: [f32]) -> Result<str, str> need
             .Err(e) => .Err(normalize_transcribe_err(e, "offline transcription failed"))
         }
     }
-    let chunker = MeetingChunker.new()
+    let chunker = MeetingChunker.for_offline_file()
     let out = ""
     let prev_raw = ""
     let pos: u64 = 0
@@ -138,7 +138,7 @@ priv fn transcribe_offline_pcm_io(asr: u64, pcm: [f32]) -> Result<str, str> need
 }
 
 /// Transcribes 16 kHz mono PCM offline, keeping clips `<= 60 s` single-shot and streaming
-/// longer clips through `MeetingChunker` one decoded chunk at a time.
+/// longer clips through `MeetingChunker.for_offline_file()` one decoded chunk at a time.
 priv fn transcribe_offline_pcm(asr: u64, pcm: [f32]) -> Result<str, str> needs { hex_host.AsrHost } {
     provide { LiveOfflineAsrIo } { transcribe_offline_pcm_io(asr, pcm) }
 }
