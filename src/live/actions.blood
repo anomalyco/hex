@@ -69,7 +69,7 @@ priv fn queue_history_decode(mut app: LiveRuntime, row_id: i64, path: str, ctl: 
     app.machine.gen = job_id
     let deadline_ns = now_ns + app.machine.cfg.offline_deadline_ms.to_u64() * NS_PER_MS
     app.retranscribe = .Some(HistoryDecode { job_id, row_id, deadline_ns, ctl })
-    app.history.status_note = "Re-transcribing…"
+    app.history.status_note = "Transcribing again…"
     app.history.dirty = true
     true
 }
@@ -92,7 +92,7 @@ priv fn finish_history_decode(mut app: LiveRuntime, job: HistoryDecode, ok: bool
     } else {
         "err asr: ${text}\n"
     }
-    app.history.status_note = if saved { "Re-transcribed (${ms} ms)" } else { "Re-transcribe failed" }
+    app.history.status_note = if saved { "Transcribed again (${ms} ms)" } else { "Could not transcribe again" }
     app.history.dirty = true
     if job.ctl != 0 { host_ctl_reply(job.ctl, response) }
 }
@@ -435,7 +435,7 @@ priv fn apply_history_action(mut app: LiveRuntime, act: HistoryUiAction, now_ns:
                     let row_id = row.id
                     let path = row.audio_path.clone()
                     if !queue_history_decode(mut app, row_id, path, 0, now_ns) && app.retranscribe is .None {
-                        app.history.status_note = "Re-transcribe failed"
+                        app.history.status_note = "Could not transcribe again"
                     }
                 }
                 app.history.dirty = true

@@ -639,7 +639,7 @@ priv fn capv_draw_undo_banner(
     let bin = if std.os.windows() { "Recycle Bin" } else { "Trash" }
     let rem = captures_undo_remaining_secs(pr, cs.now_ms)
     let title = capv_strip_ext(pr.name)
-    let msg = if rem > 0 { "Moving \"${title}\" to ${bin} · ${rem}s" } else { "Moving \"${title}\" to ${bin}…" }
+    let msg = if rem > 0 { "Moving “${title}” to ${bin} · ${rem}s" } else { "Moving “${title}” to ${bin}…" }
     push_text(mut fb, mut tb, ui.Rect.new(tx, text_top(b.y, b.h, DS_FONT_SUB), tw, 17.0), clip, meeting_truncate_w(msg, tw, DS_FONT_SUB, 1.0), DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_primary)
     draw_push_button(mut fb, mut tb, btn, clip, "arrow.uturn.backward", "Undo", ButtonTone.OnCard, ptr.on(btn), pal)
 }

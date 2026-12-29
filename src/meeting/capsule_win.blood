@@ -137,7 +137,7 @@ priv fn sync_capsule_text_metrics(mut st: MeetingCapsuleState, handle: u64) need
         st.metrics.btn_record_w = mcap_measure(handle, "Record", DS_FONT_CONTROL, ui.FACE_MEDIUM)
         st.metrics.btn_not_now_w = mcap_measure(handle, "Not now", DS_FONT_CONTROL, ui.FACE_MEDIUM)
         st.metrics.btn_cancel_w = mcap_measure(handle, "Cancel", DS_FONT_CONTROL, ui.FACE_MEDIUM)
-        st.metrics.btn_never_w = mcap_measure(handle, "Don't offer", DS_FONT_CONTROL, ui.FACE_MEDIUM)
+        st.metrics.btn_never_w = mcap_measure(handle, "Don’t offer", DS_FONT_CONTROL, ui.FACE_MEDIUM)
         st.metrics.btn_always_w = mcap_measure(handle, "Always record", DS_FONT_CONTROL, ui.FACE_MEDIUM)
         st.metrics.btn_stop_w = mcap_measure(handle, "Stop", DS_FONT_CONTROL, ui.FACE_MEDIUM)
         st.metrics.btn_stop_now_w = mcap_measure(handle, "Stop now", DS_FONT_CONTROL, ui.FACE_MEDIUM)

@@ -448,36 +448,36 @@ priv fn meetings_click(mut st: HistoryUiState, snap: SettingsSnap, x: f32, y: f3
     }
     if in_settings {
         let c1 = meeting_settings_card1_rect(st)
-        if rect_contains(slop(row_switch_rect(group_row_rect(c1, 0, DS_ROW_H)), 4.0), x, y) {
+        if rect_contains(slop(row_switch_rect(meeting_settings_card1_row_rect(c1, 0)), 4.0), x, y) {
             return wrap_m_act(.SetEnabled { enabled: !st.meetings.settings.enabled })
         }
-        let pseg = row_segmented_rect(group_row_rect(c1, 1, DS_ROW_H), meeting_policy_labels())
+        let pseg = row_segmented_rect(meeting_settings_card1_row_rect(c1, 1), meeting_policy_labels())
         if segment_at(slop(pseg, 3.0), meeting_policy_labels(), x, y) is .Some(pi) {
             return wrap_m_act(.SetDefaultPolicy { policy: meeting_policy_at(pi) })
         }
-        if rect_contains(slop(row_switch_rect(group_row_rect(c1, 2, DS_ROW_H)), 4.0), x, y) {
+        if rect_contains(slop(row_switch_rect(meeting_settings_card1_row_rect(c1, 2)), 4.0), x, y) {
             return wrap_m_act(.ToggleStopOnEnd)
         }
-        let rseg = row_segmented_rect(group_row_rect(c1, 3, DS_ROW_H), meeting_retention_labels())
+        let rseg = row_segmented_rect(meeting_settings_card1_row_rect(c1, 3), meeting_retention_labels())
         if segment_at(slop(rseg, 3.0), meeting_retention_labels(), x, y) is .Some(ri) {
             return wrap_m_act(.SetRetention { retention: meeting_retention_at(ri) })
         }
         if meeting_calendar_supported() {
-            let crow = group_row_rect(c1, 4, DS_ROW_H)
+            let crow = meeting_settings_card1_row_rect(c1, 4)
             if !st.meetings.calendar_ok && rect_contains(crow, x, y) {
                 return wrap_m_act(.RequestCalendarPermission)
             }
         }
         let c2 = meeting_settings_card2_rect(st)
-        if rect_contains(slop(row_switch_rect(group_row_rect(c2, 0, DS_ROW_H)), 4.0), x, y) {
+        if rect_contains(slop(row_switch_rect(meeting_settings_card2_row_rect(c2, 0)), 4.0), x, y) {
             return wrap_m_act(.ToggleDescriptiveFilenames)
         }
-        if rect_contains(slop(row_switch_rect(group_row_rect(c2, 1, DS_ROW_H)), 4.0), x, y) {
+        if rect_contains(slop(row_switch_rect(meeting_settings_card2_row_rect(c2, 1)), 4.0), x, y) {
             return wrap_m_act(.ToggleSpeakerNames)
         }
         for pi in 0..3u64 {
             let (pkey, plbl) = settings_provider_entry(pi)
-            let prow = group_row_rect(c2, 2 + pi, DS_ROW_H)
+            let prow = meeting_settings_card2_row_rect(c2, 2 + pi)
             if rect_contains(prow, x, y) && x >= prow.x + prow.w - 130.0 {
                 return wrap_m_act(.CycleProviderPolicy { key: pkey, label: plbl })
             }

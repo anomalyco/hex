@@ -54,6 +54,7 @@ pub struct LabsUiState {
     priv clip_rect: ui.Rect = ui.Rect.zero()
     priv ax_active: bool = false
     priv dragging_hud_gap: bool = false
+    priv reset_confirm: bool = false
 }
 
 pub fn LabsUiState.sync_from(mut u: LabsUiState, texts: LabsTexts) {

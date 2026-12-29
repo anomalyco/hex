@@ -112,6 +112,7 @@ priv fn apply_labs_action(mut app: LiveRuntime, act: LabsAction, now_ns: u64, mu
     let haptic = true
     let toggle_key = ""
     app.history.status_note = ""
+    app.history.labs_ui.reset_confirm = false
     match act {
         LabsAction.ToggleKeepOnClipboard => { toggle_key = "keep_on_clipboard" }
         LabsAction.ToggleCopyOnly => { toggle_key = "copy_only" }

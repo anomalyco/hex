@@ -594,10 +594,10 @@ priv fn selected_mic_label(selected_uid: str, devices: [AudioDevice]) -> str {
         for d in devices {
             if d.is_default { return "Default (${d.name})" }
         }
-        return "System Default"
+        return "System default"
     }
     for d in devices {
         if d.uid == selected_uid { return d.name.clone() }
     }
-    "System Default"
+    "System default"
 }

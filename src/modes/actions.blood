@@ -201,7 +201,7 @@ priv fn apply_vocab_v2_action(mut app: LiveRuntime, act: VocabV2Action, mut db: 
             let merged = vocab_merge_terms(cur.view_of(), incoming.view_of())
             let added = if merged.len() > cur_n { merged.len() - cur_n } else { 0u64 }
             if ma_persist_vocab_terms(mut app, merged.view_of(), mut db) {
-                app.history.status_note = "Processed ${incoming.len()} term(s) (${added} new, ${merged.len()} total)"
+                app.history.status_note = "Added ${plural(added.to_i64(), "term", "terms")}"
                 if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
             }
         }
@@ -215,7 +215,7 @@ priv fn apply_vocab_v2_action(mut app: LiveRuntime, act: VocabV2Action, mut db: 
                 return
             }
             if host_write_file_atomic(path, csv, true) {
-                app.history.status_note = "Exported ${app.history.vocab_terms.len()} term(s) to CSV"
+                app.history.status_note = "Exported ${plural(app.history.vocab_terms.len().to_i64(), "term", "terms")} to CSV"
                 if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
             } else {
                 app.history.status_note = "Could not export CSV file."
@@ -232,7 +232,7 @@ priv fn apply_vocab_v2_action(mut app: LiveRuntime, act: VocabV2Action, mut db: 
                 return
             }
             if host_write_file_atomic(path, data, true) {
-                app.history.status_note = "Exported ${app.history.vocab_terms.len()} term(s) to .hexwords"
+                app.history.status_note = "Exported ${plural(app.history.vocab_terms.len().to_i64(), "term", "terms")} to .hexwords"
                 if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
             } else {
                 app.history.status_note = "Could not export .hexwords file."
@@ -323,7 +323,7 @@ priv fn apply_modes_ui_action(mut app: LiveRuntime, act: ModesUiAction, now_ms: 
                 let (apps, hosts) = modes_parse_scopes(app.history.modes.right.value)
                 if apps.len() == 0 && hosts.len() == 0 {
                     app.history.modes.focus_right = true
-                    app.history.status_note = "Enter at least one app name, bundle ID, or host."
+                    app.history.status_note = "Enter at least one app or site."
                     app.history.dirty = true
                     return
                 }

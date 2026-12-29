@@ -172,9 +172,9 @@ test "captures pane shows Screen Recording banner and empty state CTAs" {
     let tb: Vec<u8> = []
     draw_captures_pane(mut fb, mut tb, DS_WINDOW_W, 0.0, Pointer {}, cs, page_clip(DS_WINDOW_W, DS_WINDOW_H), Palette.dark())
     let drawn = std.text.from_utf8(tb) ?? ""
-    assert drawn.contains("Open Settings") == overlays
-    assert drawn.contains("Take Screenshot") == overlays
-    assert drawn.contains("Record Screen") == overlays
+    assert drawn.contains("Open settings") == overlays
+    assert drawn.contains("Take screenshot") == overlays
+    assert drawn.contains("Record screen") == overlays
     if !overlays {
         assert drawn.contains("Screen capture unavailable on Linux")
         assert drawn.contains("grim")
@@ -287,7 +287,7 @@ test "captures_view: inline 2-step delete confirm respects confirm_quick_access_
     assert captures_pane_key(mut cs, 27i32, false) is .None
     assert cs.confirm_trash_path.is_empty()
 
-    // Row inline confirm: bounds, drawing (hides age, shows Cancel/Delete), and hit-testing.
+    // Row inline confirm: bounds, drawing (hides age, shows Cancel/Move to Trash), and hit-testing.
     cs.settings_data.confirm_delete = true
     cs.confirm_trash_path = p0.clone()
     assert captures_is_confirming_trash(cs, p0)
@@ -302,17 +302,18 @@ test "captures_view: inline 2-step delete confirm respects confirm_quick_access_
     assert captures_pane_click(w, h, 0.0, cs, delx, dely) == .Some(.TrashRow { index: 0 })
     // Clicking the armed row body cancels instead of opening the capture.
     assert captures_pane_click(w, h, 0.0, cs, row0.x + 120.0, row0.y + 20.0) == .Some(.CancelTrash)
-    // Midpoint between Cancel and Delete safely prefers Cancel.
+    // Midpoint between Cancel and Move to Trash safely prefers Cancel.
     assert captures_pane_click(w, h, 0.0, cs, can_r.x + can_r.w + 2.0, cany) == .Some(.CancelTrash)
 
     let fb = ui.engine.FrameBuffers.new()
     let tb: Vec<u8> = []
     draw_captures_pane(mut fb, mut tb, w, 0.0, Pointer {}, cs, page_clip(w, h), Palette.dark())
     let drawn = std.text.from_utf8(tb) ?? ""
-    assert drawn.contains("Cancel") && drawn.contains("Delete")
+    let want_confirm = if std.os.windows() { "Move to Recycle Bin" } else { "Move to Trash" }
+    assert drawn.contains("Cancel") && drawn.contains(want_confirm)
     assert !drawn.contains("2m ago")
 
-    // Inspector inline confirm: replaces action bar with prompt + Cancel/Delete.
+    // Inspector inline confirm: replaces action bar with prompt + Cancel/Move to Trash.
     cs.inspector_open = true
     let card = captures_inspector_rect(w, 0.0, cs)
     let (ican_r, idel_r) = captures_inspector_confirm_rects(card)
@@ -332,7 +333,7 @@ test "captures_view: inline 2-step delete confirm respects confirm_quick_access_
     draw_captures_pane(mut ifb, mut itb, w, 0.0, Pointer {}, cs, page_clip(w, h), Palette.dark())
     let idrawn = std.text.from_utf8(itb) ?? ""
     let want_prompt = if std.os.windows() { "Move to Recycle Bin?" } else { "Move to Trash?" }
-    assert idrawn.contains(want_prompt) && idrawn.contains("Cancel") && idrawn.contains("Delete")
+    assert idrawn.contains(want_prompt) && idrawn.contains("Cancel") && idrawn.contains(want_confirm)
 
     // Esc cancels pending confirm before closing the inspector or clearing search.
     assert captures_pane_key(mut cs, 27i32, false) == .Some(.CancelTrash)

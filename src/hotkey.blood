@@ -388,7 +388,7 @@ pub fn HotkeyBinding.label_for(b: HotkeyBinding, p: KeycapPlatform) -> str {
     let verb = match b.mode {
         HotkeyMode.Hold => "Hold"
         HotkeyMode.Tap => "Tap"
-        HotkeyMode.HoldOrDoubleTap => "Hold / 2x"
+        HotkeyMode.HoldOrDoubleTap => "Hold / 2×"
         HotkeyMode.DoubleTap => "Double-tap"
     }
     if b.key_code is .None {

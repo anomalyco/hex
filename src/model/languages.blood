@@ -332,7 +332,7 @@ priv fn runtime_language_for_model(model_path_or_name: str, model_lang: str) -> 
     if lang_is_auto_or_empty(model_lang) { "auto" } else { std.text.lower(model_lang.trim()) }
 }
 
-/// Draws the General Settings `Language` disclosure row below `Speech model`.
+/// Draws the General Settings `Dictation language` disclosure row below `Speech model`.
 priv fn draw_language_row(
     mut fb: ui.engine.FrameBuffers,
     mut tb: Vec<u8>,
@@ -343,7 +343,7 @@ priv fn draw_language_row(
     pal: Palette,
 ) {
     if row.h < 0.5 { return }
-    draw_row_icon_text(mut fb, mut tb, row, 160.0, clip, "globe", "Language", "", pal)
+    draw_row_icon_text(mut fb, mut tb, row, 160.0, clip, "globe", "Dictation language", "", pal)
     let end = draw_disclosure(mut fb, mut tb, row, open, clip, pal)
     let act_file = active_model_filename(st.models.view_of())
     let label = language_display_name(effective_picker_language(act_file, st.model_lang))

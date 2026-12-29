@@ -274,16 +274,16 @@ test "keycap platform: Mac, Linux, and Windows labels, badges, and unchanged slu
     let snap = SettingsSnap.of(.HexPearl, cs)
     let sc_lin = shortcuts_build_entries_for(snap, CaptureSettings {}, "Delete transcript", .Linux)
     assert sc_lin.len() == 2 && sc_lin[1].keys == "Ctrl+Bksp"
-    let sc_win = shortcuts_build_entries_for(snap, CaptureSettings {}, "Quick Find", .Windows)
-    assert sc_win.len() == 4 && sc_win[1].title == "Quick Find" && sc_win[1].keys == "Ctrl+K"
+    let sc_win = shortcuts_build_entries_for(snap, CaptureSettings {}, "Quick find", .Windows)
+    assert sc_win.len() == 4 && sc_win[1].title == "Quick find" && sc_win[1].keys == "Ctrl+K"
     let sc_mac = shortcuts_build_entries_for(snap, CaptureSettings {}, "Delete transcript", .Mac)
     assert sc_mac.len() == 2 && sc_mac[1].keys == "⌘⌫"
 
     let st = HistoryUiState.new()
     let fp_lin = find_build_entries_for(st, .Linux)
-    assert fp_lin[0].subtitle == "Pane  Ctrl+1"
+    assert fp_lin[0].subtitle == "Pane · Ctrl+1"
     let fp_win = find_build_entries_for(st, .Windows)
-    assert fp_win[7].subtitle == "Pane  Ctrl+8"
+    assert fp_win[7].subtitle == "Pane · Ctrl+8"
 
     // Onboarding deck legends and key highlighting work across all three platforms.
     let cmd_cap = OnbCap { id: ONB_KEY_COMMAND, units: 1.25, legend: "⌘" }

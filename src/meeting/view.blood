@@ -209,14 +209,14 @@ priv fn meeting_setup_policy_row(w_pt: f32) -> ui.Rect {
 @budget(max_heap_allocs: 0)
 priv fn meeting_setup_enable_rect(w_pt: f32) -> ui.Rect {
     let c = meeting_setup_card_rect(w_pt)
-    let bw = push_button_w("", "Enable Meetings")
+    let bw = push_button_w("", "Turn on Meetings")
     ui.Rect.new(c.x + c.w - DS_ROW_PX - bw, c.y + c.h - 46.0, bw, 28.0)
 }
 
 @budget(max_heap_allocs: 0)
 priv fn meeting_setup_record_now_rect(w_pt: f32) -> ui.Rect {
     let en = meeting_setup_enable_rect(w_pt)
-    let bw = push_button_w("record.circle", "Record Now")
+    let bw = push_button_w("record.circle", "Record now")
     ui.Rect.new(en.x - DS_SPACE_2 - bw, en.y, bw, 28.0)
 }
 
@@ -225,9 +225,8 @@ priv fn draw_meetings_setup(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st:
     draw_group(mut fb, card, full, pal)
     let tx = card.x + DS_ROW_PX
     let tw = card.w - DS_ROW_PX * 2.0
-    let setup_title = if std.os.macos() { "Record calls on this Mac" } else if std.os.windows() { "Record calls on this PC" } else { "Record calls on this computer" }
-    push_text(mut fb, mut tb, ui.Rect.new(tx, card.y + 16.0, tw, 20.0), full, setup_title, DS_FONT_EMPTY, ui.FACE_SEMIBOLD, TEXT_ALIGN_LEFT, pal.label_primary)
-    push_text(mut fb, mut tb, ui.Rect.new(tx, card.y + 39.0, tw, 16.0), full, "Capture your mic and call audio on separate tracks. Everything stays local.", DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_secondary)
+    push_text(mut fb, mut tb, ui.Rect.new(tx, card.y + 16.0, tw, 20.0), full, "Transcribe your meetings", DS_FONT_EMPTY, ui.FACE_SEMIBOLD, TEXT_ALIGN_LEFT, pal.label_primary)
+    push_text(mut fb, mut tb, ui.Rect.new(tx, card.y + 39.0, tw, 16.0), full, "Records your mic and call audio locally. No bots join your calls.", DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_secondary)
 
     let rule_x = card.x + 1.0
     let rule_w = card.w - 2.0
@@ -261,8 +260,8 @@ priv fn draw_meetings_setup(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st:
     draw_hairline(mut fb, rule_x, prow.y + prow.h, rule_w, full, pal.row_sep)
     let rec_r = meeting_setup_record_now_rect(st.width)
     let en_r = meeting_setup_enable_rect(st.width)
-    draw_push_button(mut fb, mut tb, rec_r, full, "record.circle", "Record Now", ButtonTone.Plain, st.pointer.on(rec_r), pal)
-    draw_push_button(mut fb, mut tb, en_r, full, "", "Enable Meetings", ButtonTone.Accent, st.pointer.on(en_r), pal)
+    draw_push_button(mut fb, mut tb, rec_r, full, "record.circle", "Record now", ButtonTone.Plain, st.pointer.on(rec_r), pal)
+    draw_push_button(mut fb, mut tb, en_r, full, "", "Turn on Meetings", ButtonTone.Accent, st.pointer.on(en_r), pal)
 }
 
 // --- Recordings List & Day-Group Geometry ----------------------------------------------------
@@ -392,18 +391,46 @@ priv fn meeting_hit_list_row(st: HistoryUiState, x: f32, y: f32) -> Option<u64> 
 @budget(max_heap_allocs: 0)
 priv fn meeting_settings_card1_rows() -> u64 { if meeting_calendar_supported() { 5 } else { 4 } }
 
+priv fn meeting_settings_card1_row_h(idx: u64) -> f32 { if idx >= 3u64 { DS_DESC_ROW_H } else { DS_ROW_H } }
+
+priv fn meeting_settings_card1_h() -> f32 {
+    let h: f32 = 0.0
+    for i in 0..meeting_settings_card1_rows() { h += meeting_settings_card1_row_h(i) }
+    h
+}
+
+priv fn meeting_settings_card1_row_rect(card: ui.Rect, idx: u64) -> ui.Rect {
+    let y = card.y
+    for k in 0..idx { y += meeting_settings_card1_row_h(k) }
+    ui.Rect.new(card.x, y, card.w, meeting_settings_card1_row_h(idx))
+}
+
+priv fn meeting_settings_card2_row_h(idx: u64) -> f32 { if idx < 2u64 { DS_DESC_ROW_H } else { DS_ROW_H } }
+
+priv fn meeting_settings_card2_h() -> f32 {
+    let h: f32 = 0.0
+    for i in 0..5u64 { h += meeting_settings_card2_row_h(i) }
+    h
+}
+
+priv fn meeting_settings_card2_row_rect(card: ui.Rect, idx: u64) -> ui.Rect {
+    let y = card.y
+    for k in 0..idx { y += meeting_settings_card2_row_h(k) }
+    ui.Rect.new(card.x, y, card.w, meeting_settings_card2_row_h(idx))
+}
+
 @budget(max_heap_allocs: 0)
-priv fn meeting_settings_card1_rect(st: HistoryUiState) -> ui.Rect { ui.Rect.new(pane_content_x(st.width), DS_HEADER_H - st.page_scroll, pane_content_w(st.width), DS_ROW_H * meeting_settings_card1_rows().to_f32()) }
+priv fn meeting_settings_card1_rect(st: HistoryUiState) -> ui.Rect { ui.Rect.new(pane_content_x(st.width), DS_HEADER_H + DS_SECTION_DY + DS_SPACE_2 - st.page_scroll, pane_content_w(st.width), meeting_settings_card1_h()) }
 
 @budget(max_heap_allocs: 0)
 priv fn meeting_settings_card2_rect(st: HistoryUiState) -> ui.Rect {
     let c1 = meeting_settings_card1_rect(st)
-    ui.Rect.new(c1.x, c1.y + c1.h + DS_SECTION_GAP, c1.w, DS_ROW_H * 5.0)
+    ui.Rect.new(c1.x, c1.y + c1.h + DS_SECTION_GAP, c1.w, meeting_settings_card2_h())
 }
 
 priv fn meetings_page_content_bottom(st: HistoryUiState) -> f32 {
     if st.meetings.subview is .Settings {
-        return DS_HEADER_H + DS_ROW_H * meeting_settings_card1_rows().to_f32() + DS_SECTION_GAP + DS_ROW_H * 5.0 + 24.0
+        return DS_HEADER_H + DS_SECTION_DY + DS_SPACE_2 + meeting_settings_card1_h() + DS_SECTION_GAP + meeting_settings_card2_h() + 24.0
     }
     // The split panes scroll independently (`list_scroll_y` / `detail_scroll_y`).
     if meeting_split_active(st) { return 0.0 }
@@ -466,8 +493,8 @@ priv fn draw_meetings_empty(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st:
     let clip = ui.Rect.new(DS_SIDEBAR_W + 1.0, top_y, hex_dsp.f32_max(st.width - DS_SIDEBAR_W - DS_BODY_INSET - 2.0, 0.0), hex_dsp.f32_max(bot_y - top_y, 0.0))
     let cy = clip.y + clip.h * 0.44
     let hint = match st.meetings.settings.default_policy {
-        MeetingPolicy.Ask => "You’ll get an offer to record when a call starts."
-        MeetingPolicy.AlwaysRecord => "Recording begins as soon as a call starts."
+        MeetingPolicy.Ask => "Hex offers to record when a call starts."
+        MeetingPolicy.AlwaysRecord => "Hex starts recording when a call starts."
         MeetingPolicy.NeverOffer => "Record a call to get its transcript and notes here."
     }
     draw_empty_state(mut fb, mut tb, clip, cy - 2.0, clip, "person.2.wave.2", "No meetings yet", hint, pal)
@@ -595,36 +622,40 @@ priv fn settings_provider_entry(idx: u64) -> (str, str) {
 priv fn draw_meetings_settings(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, full: ui.Rect, pal: Palette) {
     let clip = page_clip(st.width, st.height)
     let c1 = meeting_settings_card1_rect(st)
+    draw_section_label(mut fb, mut tb, c1, clip, "Recording", pal)
     draw_group(mut fb, c1, clip, pal)
-    draw_group_separators(mut fb, c1, meeting_settings_card1_rows(), DS_ROW_H, clip, pal)
+    for i in 1..meeting_settings_card1_rows() {
+        let sep = meeting_settings_card1_row_rect(c1, i)
+        draw_hairline(mut fb, c1.x + 1.0, sep.y, c1.w - 2.0, clip, pal.row_sep)
+    }
 
-    let r0 = group_row_rect(c1, 0, DS_ROW_H)
+    let r0 = meeting_settings_card1_row_rect(c1, 0)
     draw_row_text(mut fb, mut tb, r0, r0.w - 90.0, clip, "Automatic call detection", "", pal)
     let sw0 = row_switch_rect(r0)
     draw_switch(mut fb, sw0, clip, if st.meetings.settings.enabled { 1.0 } else { 0.0 }, 0.0, st.pointer.on(sw0), pal)
 
-    let r1 = group_row_rect(c1, 1, DS_ROW_H)
+    let r1 = meeting_settings_card1_row_rect(c1, 1)
     draw_row_text(mut fb, mut tb, r1, r1.w * 0.5, clip, "When a call starts", "", pal)
     let plbls = meeting_policy_labels()
     let pseg = row_segmented_rect(r1, plbls)
     let phov: Option<u64> = if st.pointer.on(pseg) is .Idle { .None } else { segment_at(pseg, plbls, st.pointer.hover_x, st.pointer.hover_y) }
     draw_segmented(mut fb, mut tb, pseg, clip, plbls, meeting_policy_index(st.meetings.settings.default_policy).to_f32(), Option<u64>.None, phov, pal.control_well, pal)
 
-    let r2 = group_row_rect(c1, 2, DS_ROW_H)
+    let r2 = meeting_settings_card1_row_rect(c1, 2)
     draw_row_text(mut fb, mut tb, r2, r2.w - 90.0, clip, "Stop when call ends", "", pal)
     let sw2 = row_switch_rect(r2)
     draw_switch(mut fb, sw2, clip, if st.meetings.settings.stop_when_call_ends { 1.0 } else { 0.0 }, 0.0, st.pointer.on(sw2), pal)
 
-    let r3 = group_row_rect(c1, 3, DS_ROW_H)
-    draw_row_text(mut fb, mut tb, r3, r3.w * 0.5, clip, "Audio retention", "", pal)
+    let r3 = meeting_settings_card1_row_rect(c1, 3)
     let rlbls = meeting_retention_labels()
+    draw_row_text(mut fb, mut tb, r3, hex_dsp.f32_max(r3.w - DS_ROW_PX * 3.0 - segmented_w(rlbls), 40.0), clip, "Keep audio", "Moves audio to the Trash and keeps transcripts and notes", pal)
     let rseg = row_segmented_rect(r3, rlbls)
     let rhov: Option<u64> = if st.pointer.on(rseg) is .Idle { .None } else { segment_at(rseg, rlbls, st.pointer.hover_x, st.pointer.hover_y) }
     draw_segmented(mut fb, mut tb, rseg, clip, rlbls, meeting_retention_index(st.meetings.settings.effective_retention()).to_f32(), Option<u64>.None, rhov, pal.control_well, pal)
 
     if meeting_calendar_supported() {
-        let r4 = group_row_rect(c1, 4, DS_ROW_H)
-        draw_row_text(mut fb, mut tb, r4, r4.w - 110.0, clip, "Calendar access", "", pal)
+        let r4 = meeting_settings_card1_row_rect(c1, 4)
+        draw_row_text(mut fb, mut tb, r4, r4.w - 110.0, clip, "Calendar", "Names meetings and adds attendees", pal)
         let r4cy = r4.y + r4.h * 0.5
         if st.meetings.calendar_ok {
             push_text(mut fb, mut tb, text_line(r4.x + r4.w - DS_ROW_PX - 80.0, r4cy, 80.0, DS_FONT_SUB), clip, "Allowed", DS_FONT_SUB, ui.FACE_MEDIUM, TEXT_ALIGN_RIGHT, pal.label_secondary)
@@ -636,23 +667,26 @@ priv fn draw_meetings_settings(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, 
     }
 
     let c2 = meeting_settings_card2_rect(st)
-    draw_section_label(mut fb, mut tb, c2, clip, "Transcripts & Apps", pal)
+    draw_section_label(mut fb, mut tb, c2, clip, "Transcripts & apps", pal)
     draw_group(mut fb, c2, clip, pal)
-    draw_group_separators(mut fb, c2, 5, DS_ROW_H, clip, pal)
+    for i in 1..5u64 {
+        let sep = meeting_settings_card2_row_rect(c2, i)
+        draw_hairline(mut fb, c2.x + 1.0, sep.y, c2.w - 2.0, clip, pal.row_sep)
+    }
 
-    let t0 = group_row_rect(c2, 0, DS_ROW_H)
-    draw_row_text(mut fb, mut tb, t0, t0.w - 90.0, clip, "Descriptive Markdown filenames", "", pal)
+    let t0 = meeting_settings_card2_row_rect(c2, 0)
+    draw_row_text(mut fb, mut tb, t0, t0.w - 90.0, clip, "Descriptive meeting file names", "Rename exported Markdown to the meeting’s title", pal)
     let tsw0 = row_switch_rect(t0)
     draw_switch(mut fb, tsw0, clip, if st.meetings.settings.descriptive_filenames { 1.0 } else { 0.0 }, 0.0, st.pointer.on(tsw0), pal)
 
-    let t1 = group_row_rect(c2, 1, DS_ROW_H)
-    draw_row_text(mut fb, mut tb, t1, t1.w - 90.0, clip, "Use speaker names in turns", "", pal)
+    let t1 = meeting_settings_card2_row_rect(c2, 1)
+    draw_row_text(mut fb, mut tb, t1, t1.w - 90.0, clip, "Speaker names", "Read who is speaking from Slack huddles to name remote speakers", pal)
     let tsw1 = row_switch_rect(t1)
     draw_switch(mut fb, tsw1, clip, if st.meetings.settings.speaker_names { 1.0 } else { 0.0 }, 0.0, st.pointer.on(tsw1), pal)
 
     for pi in 0..3u64 {
         let (pkey, plbl) = settings_provider_entry(pi)
-        let prow = group_row_rect(c2, 2 + pi, DS_ROW_H)
+        let prow = meeting_settings_card2_row_rect(c2, 2 + pi)
         draw_row_text(mut fb, mut tb, prow, prow.w - 130.0, clip, plbl, "", pal)
         let pol = st.meetings.settings.policy_for(pkey)
         let bw = push_button_w("", pol.label())
@@ -725,7 +759,7 @@ priv fn draw_meetings_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: 
     let clip = ui.Rect.new(col_x - 2.0, clip_top, col_w + 4.0, vp.h)
 
     if n_rows == 0 {
-        push_text(mut fb, mut tb, ui.Rect.new(col_x + MEETING_ROW_PX, clip_top + 28.0, hex_dsp.f32_max(col_w - MEETING_ROW_PX * 2.0, 40.0), 18.0), clip, "No matches", DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_tertiary)
+        push_text(mut fb, mut tb, ui.Rect.new(col_x + MEETING_ROW_PX, clip_top + 28.0, hex_dsp.f32_max(col_w - MEETING_ROW_PX * 2.0, 40.0), 18.0), clip, "No meetings match", DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_tertiary)
     } else {
         let now_u = if now_ms > 0 { now_ms.to_u64() } else { 0u64 }
         let (pin_idx, push_y) = meeting_sticky_day(st)

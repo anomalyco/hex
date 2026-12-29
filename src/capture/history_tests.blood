@@ -223,7 +223,7 @@ test "capture_history: search filtering, tab counts, clear button, Esc, and Cmd+
     draw_captures_pane(mut fb, mut tb, DS_WINDOW_W, 0.0, Pointer {}, cs, page_clip(DS_WINDOW_W, DS_WINDOW_H), Palette.dark())
     let drawn = std.text.from_utf8(tb) ?? ""
     assert drawn.contains("No matching captures")
-    assert !drawn.contains("Take Screenshot")
+    assert !drawn.contains("Take screenshot")
     let (e0x, e0y) = capht_mid(captures_empty_btn_rect(DS_WINDOW_W, 0.0, cs, 0))
     assert captures_pane_click(DS_WINDOW_W, DS_WINDOW_H, 0.0, cs, e0x, e0y) is .None
 

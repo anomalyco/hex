@@ -118,9 +118,9 @@ pub fn MeetingPolicy.slug(p: MeetingPolicy) -> str {
 
 pub fn MeetingPolicy.label(p: MeetingPolicy) -> str {
     match p {
-        MeetingPolicy.Ask => "Ask each time"
-        MeetingPolicy.AlwaysRecord => "Always record"
-        MeetingPolicy.NeverOffer => "Don't offer"
+        MeetingPolicy.Ask => "Ask"
+        MeetingPolicy.AlwaysRecord => "Record"
+        MeetingPolicy.NeverOffer => "Off"
     }
 }
 

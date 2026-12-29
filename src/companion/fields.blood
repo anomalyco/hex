@@ -361,8 +361,8 @@ pub fn HistoryUiState.sync_fields(mut st: HistoryUiState, mut sh: ui.Window) nee
         if ax {
             let snip = st.vocab_mode is .Snippets
             let is_terms = st.vocab_mode is .Terms
-            st.vocab_spoken.describe(mut sh, AX_SPOKEN, if is_terms { "Term" } else if snip { "Say this" } else { "What you say" }, lay.spoken, spoken)
-            st.vocab_replace.describe(mut sh, AX_REPLACE, if is_terms { "Sounds like (comma-separated)" } else if snip { "Insert this" } else { "What to type" }, lay.replace, replace)
+            st.vocab_spoken.describe(mut sh, AX_SPOKEN, if is_terms { "Spell as" } else if snip { "Say this" } else { "What you say" }, lay.spoken, spoken)
+            st.vocab_replace.describe(mut sh, AX_REPLACE, if is_terms { "Misheard as (optional)" } else if snip { "Insert this" } else { "What to type" }, lay.replace, replace)
         }
     } else if st.tab is .Modes {
         let lay = modes_add_layout(st.width)

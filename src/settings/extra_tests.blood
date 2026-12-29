@@ -118,7 +118,7 @@ test "extra settings output clicks and labels follow host_ax_context_supported" 
     draw_extra_settings(mut fb, mut tb, anchor, snap, anim, Pointer {}, "", ui.Rect.new(0.0, 0.0, 700.0, 1200.0), Palette.dark())
     let drawn = std.text.from_utf8(tb) ?? ""
     assert drawn.contains("Smart continuation") == has_ax
-    assert drawn.contains("Screen vocabulary") == has_ax
+    assert drawn.contains("Use names on screen") == has_ax
     assert drawn.contains("Spoken commands") && drawn.contains("App-specific modes") && drawn.contains("Pause shortcuts")
 }
 
@@ -197,7 +197,7 @@ test "general cleanup subtitle and labs section 3 gate unsupported platform cont
     draw_pref_rows(mut fb, mut tb, lay, snap, anim, Pointer {}, full, Palette.dark())
     let pref_txt = std.text.from_utf8(tb) ?? ""
     assert pref_txt.contains("Clean up speech")
-    assert pref_txt.contains("Paired spoken quotes only") == !cleanup_model_download_supported()
+    assert pref_txt.contains("Only pairs spoken quotes without the cleanup model") == !cleanup_model_download_supported()
 
     let overlays = host_overlays_supported()
     let llay = lv_layout(st.width, 0.0, snap)
@@ -275,7 +275,7 @@ test "keep_mic_open defaults true, round-trips, gates idle close, and opens on S
     let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.cmd_shift())
     let lay = general_layout(ui_st.width, snap, general_open_target(ui_st))
     assert general_pref_kind_for(snap, 3) == .KeepMicOpen
-    let km_sw = row_switch_rect(general_pref_row(lay, 3))
+    let km_sw = row_switch_rect(general_pref_row(snap, lay, 3))
     assert general_click(mut ui_st, snap, km_sw.x + km_sw.w * 0.5, km_sw.y + km_sw.h * 0.5) == .ToggleKeepMicOpen
 
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost } {
@@ -403,7 +403,7 @@ test "Live Words falls back to waveform and reserves Appearance note when stream
     let psc = DotScope.new(ScopeTuning.default())
     draw_scope_section(mut fb, mut tb, st, snap, CompanionAnim.at_rest(snap, .Closed), psc, DS_HEADER_H, ui.Rect.new(0.0, 0.0, DS_WINDOW_W, DS_WINDOW_H), Palette.dark())
     let drawn = std.text.from_utf8(tb) ?? ""
-    assert drawn.contains("Live Words requires Parakeet 0.6B (English) installed. Showing the waveform for now.")
+    assert drawn.contains("Live Words requires Parakeet 0.6B (English) installed. Showing the waveform.")
 
     // English-only draft under `auto` reserves the note row while keeping Live Words available.
     let pm_en = AppearancePillMode { visible: true, live_preview: true, live_words_available: true, live_words_note: .EnglishOnlyDraft }
@@ -484,7 +484,7 @@ test "Setup card Agent setup row hits CopyAgentPrompt and matches print_help and
     let tb: Vec<u8> = []
     draw_extra_settings(mut fb, mut tb, anchor, snap, CompanionAnim.at_rest(snap, .Closed), Pointer {}, "Copied agent prompt", ui.Rect.new(0.0, 0.0, 700.0, 1200.0), Palette.dark())
     let drawn = std.text.from_utf8(tb) ?? ""
-    assert drawn.contains("Agent setup") && drawn.contains("Copy a prompt for CLI and MCP access")
+    assert drawn.contains("Use Hex from your coding agent") && drawn.contains("Lets your agent read history, meetings, and settings")
     assert drawn.contains("Copy prompt") && drawn.contains("Copied agent prompt")
 
     // Every --flag and MCP tool in agent_setup_prompt must exist in print_help / mmcp_tools_json.
@@ -565,7 +565,7 @@ test "show_dock_icon defaults true, validates, gates row to macOS cap, persists,
     assert general_pref_kind_for(snap, 2) == .DockIcon
     assert general_pref_kind_for(snap, 3) == .MediaGuard
     let lay = general_layout(ui_st.width, snap, general_open_target(ui_st))
-    let dock_row = general_pref_row(lay, 2)
+    let dock_row = general_pref_row(snap, lay, 2)
     let dock_sw = row_switch_rect(dock_row)
     assert general_click(mut ui_st, snap, dock_sw.x + dock_sw.w * 0.5, dock_sw.y + dock_sw.h * 0.5) == .ToggleShowDockIcon
     assert general_click(mut ui_st, snap, dock_row.x + 20.0, dock_row.y + dock_row.h * 0.5) == .None
@@ -578,12 +578,12 @@ test "show_dock_icon defaults true, validates, gates row to macOS cap, persists,
     let clip = page_clip(ui_st.width, ui_st.height)
     draw_pref_rows(mut fb, mut tb, lay, snap, CompanionAnim.at_rest(snap, .Closed), Pointer {}, clip, Palette.dark())
     let drawn = std.text.from_utf8(tb)?
-    assert drawn.contains("Show Dock icon")
+    assert drawn.contains("Show in Dock")
 
     // Find popover exposes the entry only on macOS.
     ui_st.find.field.set("show dock icon")
     let fp = find_build_entries(ui_st)
-    assert (fp.len() >= 1 && fp[0].title == "Show Dock icon") == std.os.macos()
+    assert (fp.len() >= 1 && fp[0].title == "Show in Dock") == std.os.macos()
 
     // Hex 3 settings.json import parsing (ignores non-bool values like classic Hex).
     let p_off = parse_hex_settings_json(r#"{"show_dock_icon":false}"#)

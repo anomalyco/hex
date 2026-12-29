@@ -458,7 +458,8 @@ priv fn draw_history_detail_pane(
     if dr.w < 120.0 || dr.h < 80.0 { return }
     if st.entries.len() == 0 || st.selected_idx >= st.entries.len() {
         let cy = dr.y + dr.h * 0.42
-        push_text(mut fb, mut tb, text_line(dr.x, cy, dr.w, DS_FONT_SUB), full, "Select a dictation to inspect.", DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_CENTER, pal.label_tertiary)
+        push_text(mut fb, mut tb, text_line(dr.x, cy - 10.0, dr.w, DS_FONT_SUB), full, "Select a history entry", DS_FONT_SUB, ui.FACE_MEDIUM, TEXT_ALIGN_CENTER, pal.label_secondary)
+        push_text(mut fb, mut tb, text_line(dr.x, cy + 10.0, dr.w, DS_FONT_CAPTION), full, "Its text and details show here", DS_FONT_CAPTION, ui.FACE_REGULAR, TEXT_ALIGN_CENTER, pal.label_tertiary)
         return
     }
     let entry = st.entries[st.selected_idx]
@@ -496,7 +497,7 @@ priv fn draw_history_detail_pane(
         draw_hd_diff(mut fb, mut tb, dtoks, dr.x, y, body_clip, pal)
         y += hd_diff_line_count(dtoks).to_f32() * HD_BODY_LH
     } else if plines.len() == 0 {
-        push_text(mut fb, mut tb, ui.Rect.new(dr.x, y, dr.w, HD_BODY_LH), body_clip, "(Empty transcript)", HD_BODY_FONT, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_tertiary)
+        push_text(mut fb, mut tb, ui.Rect.new(dr.x, y, dr.w, HD_BODY_LH), body_clip, "No speech was found.", HD_BODY_FONT, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_tertiary)
         y += HD_BODY_LH
     } else {
         for line in plines {
@@ -584,8 +585,9 @@ priv fn draw_history_empty_state(
     let clip = history_empty_clip(st, split, show_controls)
     let imp = history_empty_import_rect(st)
     let cy = history_empty_cy(clip, imp is .Some)
-    let headline = if has_q { "No matches" } else { "No transcripts yet" }
-    let sub = if has_q { "Check the spelling or try a different search." } else { "${snap.hotkey.label()} in any app." }
+    let off = !has_q && snap.retention.is_disabled()
+    let headline = if has_q { "No matching items" } else if off { "History is off" } else { "No transcripts yet" }
+    let sub = if has_q { "Try another search" } else if off { "Choose how long to keep dictations to see them here." } else { "${snap.hotkey.label()} in any app." }
     draw_empty_state(mut fb, mut tb, clip, cy, clip, if has_q { "magnifyingglass" } else { "waveform" }, headline, sub, pal)
     if imp is .Some(btn) {
         draw_push_button(mut fb, mut tb, btn, clip, "", "Import from Hex 3", ButtonTone.Plain, st.pointer.on(btn), pal)

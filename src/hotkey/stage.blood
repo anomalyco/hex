@@ -168,13 +168,13 @@ priv fn hotkey_mode_at(i: u64) -> HotkeyMode {
     }
 }
 
-/// Row 2 of the top Shortcut card: explicit "Shortcut mode" label, description, and picker.
+/// Row 2 of the top Shortcut card: explicit "Shortcut behavior" label, description, and picker.
 @budget(max_heap_allocs: 0)
 priv fn hotkey_mode_row(stage: ui.Rect) -> ui.Rect {
     ui.Rect.new(stage.x, stage.y + stage.h, stage.w, DS_SHORTCUT_MODE_H)
 }
 
-/// Hold | Tap | Auto | 2x segmented control on Row 2's trailing rail.
+/// Hold | Tap | Hold / 2× | 2× tap segmented control on Row 2's trailing rail.
 priv fn hotkey_mode_rect(stage: ui.Rect) -> ui.Rect {
     let row = hotkey_mode_row(stage)
     let w = segmented_w(hotkey_mode_labels())
@@ -187,7 +187,7 @@ priv fn hotkey_reset_rect(stage: ui.Rect) -> ui.Rect {
     ui.Rect.new(stage.x + stage.w - DS_ROW_PX - DS_ICON_HIT, stage.y + (stage.h - DS_ICON_HIT) * 0.5, DS_ICON_HIT, DS_ICON_HIT)
 }
 
-/// True when the top Shortcut card shows Row 3 (Left | Either | Right side picker).
+/// True when the top Shortcut card shows Row 3 (Either | Left | Right side picker).
 /// All three host hotkey listeners (macOS, Windows, and Linux XRecord/XQueryKeymap/evdev)
 /// report distinct left and right modifier bits, matching `hotkey_from_recorded`.
 @budget(max_heap_allocs: 0)
@@ -202,22 +202,22 @@ priv fn shortcut_card_h(b: HotkeyBinding) -> f32 {
 }
 
 priv fn hotkey_side_labels() -> Vec<str> {
-    ["Left", "Either", "Right"]
+    ["Either", "Left", "Right"]
 }
 
 @budget(max_heap_allocs: 0)
 priv fn hotkey_side_index(s: ModSide) -> u64 {
     match s {
-        ModSide.Left => 0
+        ModSide.Left => 1
         ModSide.Right => 2
-        _ => 1
+        _ => 0
     }
 }
 
 @budget(max_heap_allocs: 0)
 priv fn hotkey_side_at(i: u64) -> ModSide {
     match i {
-        0 => ModSide.Left
+        1 => ModSide.Left
         2 => ModSide.Right
         _ => ModSide.Any
     }
@@ -229,7 +229,7 @@ priv fn hotkey_side_row(stage: ui.Rect) -> ui.Rect {
     ui.Rect.new(stage.x, stage.y + stage.h + DS_SHORTCUT_MODE_H, stage.w, DS_SHORTCUT_SIDE_H)
 }
 
-/// Left | Either | Right segmented control on Row 3's trailing rail.
+/// Either | Left | Right segmented control on Row 3's trailing rail.
 priv fn hotkey_side_rect(stage: ui.Rect) -> ui.Rect {
     row_segmented_rect(hotkey_side_row(stage), hotkey_side_labels())
 }
@@ -260,9 +260,9 @@ priv fn hotkey_mode_detail_for(b: HotkeyBinding, p: KeycapPlatform) -> str {
     }
     match b.mode {
         HotkeyMode.Hold => "Hold to talk, let go to paste"
-        HotkeyMode.Tap => "Tap once to start, tap again to paste"
-        HotkeyMode.HoldOrDoubleTap => "Hold to talk, or double-tap hands-free"
-        HotkeyMode.DoubleTap => "Double-tap to start, tap once to stop"
+        HotkeyMode.Tap => "Tap to talk hands-free, tap again to paste"
+        HotkeyMode.HoldOrDoubleTap => "Hold to talk, or double-tap to talk hands-free"
+        HotkeyMode.DoubleTap => "Double-tap to talk hands-free, tap again to paste"
     }
 }
 
@@ -306,7 +306,7 @@ priv fn hotkey_verb_keys(b: HotkeyBinding) -> str {
 }
 
 /// Draws the compact top Shortcut card: Row 1 = Dictation shortcut + sculpted keycaps (+ reset),
-/// Row 2 = explicit Shortcut mode label, dynamic description, and Hold | Tap | Auto | 2x control.
+/// Row 2 = explicit Shortcut behavior label, dynamic description, and Hold | Tap | Hold / 2× | 2× tap control.
 priv fn draw_hotkey_section(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, stage: ui.Rect, snap: SettingsSnap, anim: CompanionAnim, ptr: Pointer, clip: ui.Rect, pal: Palette) {
     let card = ui.Rect.new(stage.x, stage.y, stage.w, shortcut_card_h(snap.hotkey))
     let rec = snap.recording_hotkey && snap.recording_slot is .Primary
@@ -354,7 +354,7 @@ priv fn draw_hotkey_section(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st:
 
     let mrow = hotkey_mode_row(stage)
     let mode = hotkey_mode_rect(stage)
-    draw_row_icon_text(mut fb, mut tb, mrow, hex_dsp.f32_max(mode.x - mrow.x - DS_ROW_PX - DS_SPACE_2, 120.0), clip, "hand.tap", "Shortcut mode", hotkey_mode_detail(snap.hotkey), pal)
+    draw_row_icon_text(mut fb, mut tb, mrow, hex_dsp.f32_max(mode.x - mrow.x - DS_ROW_PX - DS_SPACE_2, 120.0), clip, "hand.tap", "Shortcut behavior", hotkey_mode_detail(snap.hotkey), pal)
     let labels = hotkey_mode_labels()
     let hov: Option<u64> = if !(ptr.on(mode) is .Idle) { segment_at(mode, labels, ptr.hover_x, ptr.hover_y) } else { .None }
     draw_segmented(mut fb, mut tb, mode, clip, labels, anim.mode.x, .None, hov, pal.control_well, pal)

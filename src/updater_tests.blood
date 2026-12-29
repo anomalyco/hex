@@ -56,8 +56,11 @@ test "updater menu item, Settings Updates row, and status menu TSV stay hidden w
     assert updater_menu_item(u) == ("Restart to Update…", true)
     assert updater_next_cmd(u) == .Restart
     u.pending_restart = true
-    assert updater_menu_item(u) == ("Restarting to Update…", false)
+    assert updater_menu_item(u) == ("Restarting to update…", false)
     assert updater_next_cmd(u) == .None
+    assert updater_note_text(UpdaterSnap { enabled: true, phase: .Idle, current_version: "4.0.0-beta.1" }) == "4.0.0-beta.1 · Beta"
+    assert updater_note_text(UpdaterSnap { enabled: true, phase: .Idle, current_version: "4.0.0" }) == "4.0.0"
+    assert updater_note_text(UpdaterSnap { enabled: true, phase: .Idle, current_version: "" }) == ""
 
     let st = HistoryUiState.new()
     st.height = 1200.0
@@ -67,7 +70,7 @@ test "updater menu item, Settings Updates row, and status menu TSV stay hidden w
     assert general_pref_count(snap) == 6
     assert general_pref_kind_for(snap, 5) == PrefRow.Updates
     let lay = general_layout(st.width, snap, general_open_target(st))
-    let row = general_pref_row(lay, 5)
+    let row = general_pref_row(snap, lay, 5)
     let btn = updater_button_rect(row, snap.updater)
     assert general_click(mut st, snap, btn.x + btn.w * 0.5, btn.y + btn.h * 0.5) == .UpdaterAction
 

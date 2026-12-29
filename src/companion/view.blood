@@ -103,7 +103,7 @@ priv fn page_clip(w_pt: f32, h_pt: f32) -> ui.Rect {
     )
 }
 
-/// Sidebar quick-search trigger ("Search settings  ⌘K") positioned under the traffic lights.
+/// Sidebar quick-search trigger ("Search  ⌘K") positioned under the traffic lights.
 @budget(max_heap_allocs: 0)
 priv fn sidebar_search_rect() -> ui.Rect {
     ui.Rect.new(DS_NAV_INSET, DS_NAV_SEARCH_Y, DS_SIDEBAR_W - DS_NAV_INSET * 2.0, DS_NAV_SEARCH_H)
@@ -218,7 +218,7 @@ priv fn draw_sidebar(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Histor
     let find_w = sidebar_badge_w(find_hint, kp)
     let find_gap: f32 = if kp is .Mac { 1.0 } else { 4.0 }
     push_symbol(mut fb, mut tb, ui.Rect.new(sr.x + 9.0, scy - 6.0, 12.0, 12.0), full, "magnifyingglass", DS_FONT_MICRO, ICON_WEIGHT_MEDIUM, pal.label_secondary)
-    push_text(mut fb, mut tb, text_line(sr.x + 27.0, scy, sr.w - 35.0 - find_w - find_gap, DS_FONT_SUB), full, "Search settings", DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_secondary)
+    push_text(mut fb, mut tb, text_line(sr.x + 27.0, scy, sr.w - 35.0 - find_w - find_gap, DS_FONT_SUB), full, "Search", DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_secondary)
     push_text(mut fb, mut tb, text_line(sr.x + sr.w - 8.0 - find_w, scy, find_w, DS_FONT_MICRO), full, find_hint, DS_FONT_MICRO, ui.FACE_MEDIUM, TEXT_ALIGN_RIGHT, pal.label_tertiary)
 
     for i in 0..WINDOW_TAB_COUNT {
@@ -262,7 +262,7 @@ priv fn draw_sidebar(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Histor
     let cy2 = h_pt - DS_FOOTER_CY
     let cy1 = cy2 - DS_FOOTER_LINE
     let brand = if st.app_name.len() > 0 { st.app_name } else { "Blood Hex" }
-    push_text(mut fb, mut tb, text_line(fx, cy1, fw, DS_FONT_MICRO), full, "${brand}  ${format_sidebar_version(st.app_version)}", DS_FONT_MICRO, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, pal.label_secondary)
+    push_text(mut fb, mut tb, text_line(fx, cy1, fw, DS_FONT_MICRO), full, "${brand} · ${format_sidebar_version(st.app_version)}", DS_FONT_MICRO, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, pal.label_secondary)
     let credit = sidebar_credit_rect(h_pt)
     let cfx = st.pointer.on(credit)
     if !(cfx is .Idle) { fill_rect(mut fb, credit, full, DS_R_BADGE, pal.row_hover) }

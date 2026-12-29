@@ -135,7 +135,7 @@ priv fn lv_layout_for(w_pt: f32, scroll_y: f32, snap: SettingsSnap, flags: LabsP
     y = c2.y + c2.h + lv_sec_gap
 
     let c3 = ui.Rect.new(col_x, y, col_w, lv_c3_row_count().to_f32() * lv_row_h)
-    let bottom = (c3.y + scroll_y) + c3.h + DS_SPACE_4
+    let bottom = (c3.y + scroll_y) + c3.h + DS_SPACE_2 + 16.0 + 15.0 + DS_SPACE_4
     LabsLayout {
         col_x, col_w, c1, c2, c3, bottom,
         r_unload_min, r_hide_menu_bar, r_hud_height, r_hud_gap, r_share_shortcut, r_stop_phrase, r_sig_text, r_sig_same, r_clip_text,
@@ -156,7 +156,14 @@ priv fn labs_content_bottom(w_pt: f32, snap: SettingsSnap) -> f32 {
 }
 
 priv fn labs_reset_rect(w_pt: f32) -> ui.Rect {
-    pane_header_accessory_rect(w_pt, push_button_w("", "Reset"), DS_BUTTON_H)
+    pane_header_accessory_rect(w_pt, push_button_w("", "Reset…"), DS_BUTTON_H)
+}
+
+priv fn labs_reset_confirm_rects(w_pt: f32) -> (ui.Rect, ui.Rect) {
+    let reset_r = pane_header_accessory_rect(w_pt, push_button_w("", "Reset all"), DS_BUTTON_H)
+    let cancel_w = push_button_w("", "Cancel")
+    let cancel_r = ui.Rect.new(reset_r.x - DS_SPACE_2 - cancel_w, reset_r.y, cancel_w, DS_BUTTON_H)
+    (cancel_r, reset_r)
 }
 
 @budget(max_heap_allocs: 0)
@@ -231,11 +238,24 @@ priv fn labs_pane_click(mut st: HistoryUiState, snap: SettingsSnap, x: f32, y: f
 
 priv fn labs_pane_click_for(mut st: HistoryUiState, snap: SettingsSnap, x: f32, y: f32, flags: LabsPlatformFlags) -> Option<LabsAction> {
     st.labs_ui.dragging_hud_gap = false
-    if rect_contains(labs_reset_rect(st.width), x, y) {
-        st.labs_ui.focus_slot = 0u8
-        st.labs_ui.sig_field.blur()
-        st.labs_ui.clip_field.blur()
-        return .Some(.ResetDefaults)
+    if st.labs_ui.reset_confirm {
+        let (cancel_r, reset_r) = labs_reset_confirm_rects(st.width)
+        if rect_contains(slop(cancel_r, 2.0), x, y) {
+            st.labs_ui.reset_confirm = false
+            return .None
+        }
+        if rect_contains(slop(reset_r, 2.0), x, y) {
+            st.labs_ui.reset_confirm = false
+            st.labs_ui.focus_slot = 0u8
+            st.labs_ui.sig_field.blur()
+            st.labs_ui.clip_field.blur()
+            return .Some(.ResetDefaults)
+        }
+        st.labs_ui.reset_confirm = false
+        if !rect_contains(page_clip(st.width, st.height), x, y) { return .None }
+    } else if rect_contains(slop(labs_reset_rect(st.width), 2.0), x, y) {
+        st.labs_ui.reset_confirm = true
+        return .None
     }
     if !rect_contains(page_clip(st.width, st.height), x, y) { return .None }
     let lay = lv_layout_for(st.width, st.page_scroll, snap, flags)
@@ -455,30 +475,36 @@ priv fn lv_draw_hud_gap_row(
         text_line(gr.readout.x, gr.readout.y + gr.readout.h * 0.5, gr.readout.w, DS_FONT_SUB),
         clip, "${clamped} pt", DS_FONT_SUB, ui.FACE_TABULAR_MONO, TEXT_ALIGN_RIGHT, pal.label_secondary,
     )
-    draw_push_button(mut fb, mut tb, gr.minus, clip, "", "-", ButtonTone.Plain, ptr.on(gr.minus), pal)
+    draw_push_button(mut fb, mut tb, gr.minus, clip, "", "−", ButtonTone.Plain, ptr.on(gr.minus), pal)
     draw_push_button(mut fb, mut tb, gr.plus, clip, "", "+", ButtonTone.Plain, ptr.on(gr.plus), pal)
 }
 
 priv fn draw_labs_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, snap: SettingsSnap, full: ui.Rect, pal: Palette) {
     draw_pane_header(mut fb, mut tb, st.width, full, WindowTab.Labs, pal)
-    let rr = labs_reset_rect(st.width)
-    draw_push_button(mut fb, mut tb, rr, full, "", "Reset", ButtonTone.Plain, st.pointer.on(rr), pal)
+    if st.labs_ui.reset_confirm {
+        let (cancel_r, reset_r) = labs_reset_confirm_rects(st.width)
+        draw_push_button(mut fb, mut tb, cancel_r, full, "", "Cancel", ButtonTone.Plain, st.pointer.on(cancel_r), pal)
+        draw_push_button(mut fb, mut tb, reset_r, full, "", "Reset all", ButtonTone.Danger, st.pointer.on(reset_r), pal)
+    } else {
+        let rr = labs_reset_rect(st.width)
+        draw_push_button(mut fb, mut tb, rr, full, "", "Reset…", ButtonTone.Plain, st.pointer.on(rr), pal)
+    }
 
     let clip = page_clip(st.width, st.height)
     let ptr = if st.pointer.pointer_inside && rect_contains(clip, st.pointer.hover_x, st.pointer.hover_y) { st.pointer } else { Pointer {} }
     let lay = lv_layout(st.width, st.page_scroll, snap)
     let l = snap.labs
 
-    // Section 1: Dictation & Clipboard
+    // Section 1: Dictation & clipboard
     let n1 = (lay.c1.h / lv_row_h).to_u64()
-    draw_section_label(mut fb, mut tb, lay.c1, clip, "Dictation & Clipboard", pal)
+    draw_section_label(mut fb, mut tb, lay.c1, clip, "Dictation & clipboard", pal)
     draw_group(mut fb, lay.c1, clip, pal)
     draw_group_separators(mut fb, lay.c1, n1, lv_row_h, clip, pal)
-    lv_draw_toggle(mut fb, mut tb, lay.c1, 0, clip, "doc.on.clipboard", "Keep on clipboard", "Leave pasted dictation on the clipboard instead of restoring it", l.keep_on_clipboard, ptr, pal)
+    lv_draw_toggle(mut fb, mut tb, lay.c1, 0, clip, "doc.on.clipboard", "Keep on clipboard", "Keep dictated text on the clipboard after pasting", l.keep_on_clipboard, ptr, pal)
     lv_draw_toggle(mut fb, mut tb, lay.c1, 1, clip, "doc.on.doc", "Copy only", "Copy transcriptions to the clipboard without pasting", l.copy_only, ptr, pal)
     lv_draw_toggle(mut fb, mut tb, lay.c1, 2, clip, "arrow.uturn.backward.square", "Return to starting app", "Bring back the app where dictation started before pasting", l.return_to_app, ptr, pal)
-    lv_draw_toggle(mut fb, mut tb, lay.c1, 3, clip, "stop.circle", "Stop tap immediately", "Skip the trailing release buffer when ending tap dictation", l.toggle_stop_immediately, ptr, pal)
-    lv_draw_toggle(mut fb, mut tb, lay.c1, 4, clip, "xmark.circle", "Cancel in any phase", "Let Escape cancel immediately without waiting 300 ms", l.cancel_any_mode, ptr, pal)
+    lv_draw_toggle(mut fb, mut tb, lay.c1, 3, clip, "stop.circle", "Stop tap immediately", "Stop recording the instant you tap", l.toggle_stop_immediately, ptr, pal)
+    lv_draw_toggle(mut fb, mut tb, lay.c1, 4, clip, "xmark.circle", "Cancel right away", "Let Esc cancel immediately, even right after starting", l.cancel_any_mode, ptr, pal)
     lv_draw_toggle(mut fb, mut tb, lay.c1, 5, clip, "tray.and.arrow.down", "Keep cancelled words", "Save partial text from cancelled dictations to History", l.keep_cancelled_words, ptr, pal)
     lv_draw_toggle(mut fb, mut tb, lay.c1, 6, clip, "memorychip", "Unload model when idle", "Free the speech model from memory until the next dictation", l.unload_idle, ptr, pal)
     if lay.r_unload_min >= 0 {
@@ -496,21 +522,21 @@ priv fn draw_labs_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Hist
         lv_draw_toggle(mut fb, mut tb, lay.c1, lay.r_hide_menu_bar.to_u64(), clip, "menubar.rectangle", "Hide menu bar icon", "Shortcuts keep working; open Hex again for Settings", l.hide_menu_bar_icon, ptr, pal)
     }
     if lay.r_hud_height >= 0 {
-        lv_draw_toggle(mut fb, mut tb, lay.c1, lay.r_hud_height.to_u64(), clip, "arrow.up.and.down", "HUD height", "Choose how high the dictation HUD sits above the Dock when at the bottom", l.hud_height, ptr, pal)
+        lv_draw_toggle(mut fb, mut tb, lay.c1, lay.r_hud_height.to_u64(), clip, "arrow.up.and.down", "Indicator height", "Distance above the Dock when shown at the bottom", l.hud_height, ptr, pal)
     }
     if lay.r_hud_gap >= 0 {
         lv_draw_hud_gap_row(mut fb, mut tb, group_row_rect(lay.c1, lay.r_hud_gap.to_u64(), lv_row_h), clip, l.hud_bottom_gap, ptr, pal)
     }
     if lay.r_share_shortcut >= 0 {
-        lv_draw_toggle(mut fb, mut tb, lay.c1, lay.r_share_shortcut.to_u64(), clip, "keyboard", "Share dictation shortcut with other apps", "Lets apps like Discord see your dictation shortcuts too.", l.share_dictation_shortcut, ptr, pal)
+        lv_draw_toggle(mut fb, mut tb, lay.c1, lay.r_share_shortcut.to_u64(), clip, "keyboard", "Share dictation shortcut with other apps", "Lets apps like Discord see your dictation shortcuts too", l.share_dictation_shortcut, ptr, pal)
     }
 
-    // Section 2: Speech & Text
+    // Section 2: Speech & text
     let n2 = (lay.c2.h / lv_row_h).to_u64()
-    draw_section_label(mut fb, mut tb, lay.c2, clip, "Speech & Text", pal)
+    draw_section_label(mut fb, mut tb, lay.c2, clip, "Speech & text", pal)
     draw_group(mut fb, lay.c2, clip, pal)
     draw_group_separators(mut fb, lay.c2, n2, lv_row_h, clip, pal)
-    lv_draw_toggle(mut fb, mut tb, lay.c2, 0, clip, "text.alignleft", "Spoken formatting", "Apply spoken line breaks & quotes even when Voice Commands are off", l.spoken_formatting_enabled, ptr, pal)
+    lv_draw_toggle(mut fb, mut tb, lay.c2, 0, clip, "text.alignleft", "Spoken formatting", "Apply spoken line breaks and quotes even when Spoken commands is off", l.spoken_formatting_enabled, ptr, pal)
     lv_draw_toggle(mut fb, mut tb, lay.c2, 1, clip, "number", "Spoken symbols", "Convert spoken slash, colon, at-sign, and similar symbols", snap.spoken_symbols_enabled, ptr, pal)
     lv_draw_toggle(mut fb, mut tb, lay.c2, 2, clip, "hand.raised", "Hands-free stop phrase", "Finish tap dictation when you say the stop phrase", snap.stop_phrase_enabled, ptr, pal)
     if lay.r_stop_phrase >= 0 {
@@ -525,7 +551,7 @@ priv fn draw_labs_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Hist
     }
     lv_draw_toggle(mut fb, mut tb, lay.c2, lay.r_filler, clip, "text.badge.minus", "Remove filler words", "Strip standalone um, uh, er, ah, and hmm", l.filler_words_enabled, ptr, pal)
     lv_draw_toggle(mut fb, mut tb, lay.c2, lay.r_tech, clip, "chevron.left.forwardslash.chevron.right", "Tech word casing", "Normalize GitHub, macOS, TypeScript, SQLite, JSON, and more", l.tech_words_enabled, ptr, pal)
-    lv_draw_toggle(mut fb, mut tb, lay.c2, lay.r_period, clip, "text.cursor", "Strip trailing period", "Drop a lone period on single-sentence dictations", l.strip_trailing_period, ptr, pal)
+    lv_draw_toggle(mut fb, mut tb, lay.c2, lay.r_period, clip, "text.cursor", "No final period", "Drops the final period on single-sentence dictations", l.strip_trailing_period, ptr, pal)
     lv_draw_toggle(mut fb, mut tb, lay.c2, lay.r_sig, clip, "signature", "Append signature", "Add a short closing line to the end of each dictation", l.signature_enabled, ptr, pal)
     if lay.r_sig_text >= 0 {
         lv_draw_field_row(mut fb, mut tb, lay.c2, lay.r_sig_text.to_u64(), clip, "pencil", "Signature text", "Single line, up to 200 bytes", st.labs_ui.sig_field, "e.g. Thanks!", st.labs_ui.focus_slot == 1u8, st, ptr, pal)
@@ -538,11 +564,11 @@ priv fn draw_labs_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Hist
         lv_draw_field_row(mut fb, mut tb, lay.c2, lay.r_clip_text.to_u64(), clip, "text.quote", "Trigger phrase", "At least two words (e.g. paste clipboard)", st.labs_ui.clip_field, LABS_DEFAULT_CLIP_PHRASE, st.labs_ui.focus_slot == 2u8, st, ptr, pal)
     }
 
-    // Section 3: History & Meetings
-    draw_section_label(mut fb, mut tb, lay.c3, clip, "History & Meetings", pal)
+    // Section 3: History & meetings
+    draw_section_label(mut fb, mut tb, lay.c3, clip, "History & meetings", pal)
     draw_group(mut fb, lay.c3, clip, pal)
     draw_group_separators(mut fb, lay.c3, lv_c3_row_count(), lv_row_h, clip, pal)
-    lv_draw_toggle(mut fb, mut tb, lay.c3, 0, clip, "chart.bar", "History stats strip", "Show transcript count, word total, and WPM in History", l.history_stats_strip, ptr, pal)
+    lv_draw_toggle(mut fb, mut tb, lay.c3, 0, clip, "chart.bar", "History stats strip", "Show transcript count, words, WPM, and time saved in History", l.history_stats_strip, ptr, pal)
     lv_draw_toggle(mut fb, mut tb, lay.c3, 1, clip, "person.2.slash", "Exclude dictation from meetings", "Skip sending mic audio to an active meeting while dictating", l.meeting_exclude_dictation, ptr, pal)
     if host_overlays_supported() {
         let tray_title = if std.os.macos() { "Hide meeting menu bar indicator" } else { "Hide meeting tray indicator" }
@@ -553,4 +579,5 @@ priv fn draw_labs_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Hist
     if st.status_note.len() > 0 {
         draw_card_note(mut fb, mut tb, lay.c3, clip, st.status_note, pal.label_secondary)
     }
+    push_text(mut fb, mut tb, ui.Rect.new(lay.c3.x + DS_ROW_PX, lay.c3.y + lay.c3.h + DS_SPACE_2 + 16.0, lay.c3.w - DS_ROW_PX * 2.0, 15.0), clip, "Unfinished features. They may change or break.", DS_FONT_CAPTION, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_tertiary)
 }

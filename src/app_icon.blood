@@ -82,7 +82,7 @@ priv fn appearance_scope_visible(st: HistoryUiState, hud_visible: bool, live_pre
     bottom > DS_PAGE_CLIP_Y
 }
 
-/// Scroll offset that brings the App Icon section label to the top of the Appearance pane.
+/// Scroll offset that brings the App icon section label to the top of the Appearance pane.
 @budget(max_heap_allocs: 0)
 priv fn appearance_icon_scroll_for(pm: AppearancePillMode) -> f32 {
     appearance_pill_bottom(DS_WINDOW_W, 0.0, pm) + DS_SECTION_GAP + THEME_ROW_H * 2.0
@@ -94,7 +94,7 @@ priv fn icon_section_top(st: HistoryUiState, pm: AppearancePillMode) -> f32 {
     ar.y + ar.h + DS_SECTION_GAP
 }
 
-/// Unscrolled bottom of the unified Appearance pane (pill section + Window + App Icon).
+/// Unscrolled bottom of the unified Appearance pane (pill section + Window + App icon).
 @budget(max_heap_allocs: 0)
 priv fn appearance_content_bottom(st: HistoryUiState, pm: AppearancePillMode) -> f32 {
     icon_tray_y(st, pm) + st.page_scroll + 94.0
@@ -345,7 +345,7 @@ priv fn draw_icon_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Hist
     let x = pane_content_x(st.width)
     let w = pane_content_w(st.width)
     let sec = ui.Rect.new(x, icon_section_top(st, pm), w, 1.0)
-    draw_section_label(mut fb, mut tb, sec, clip, "App Icon", pal)
+    draw_section_label(mut fb, mut tb, sec, clip, "App icon", pal)
     draw_studio_mark(mut fb, st, pm, i, 1.0, 1.0, clip)
     draw_icon_arrow(mut fb, mut tb, st, pm, false, clip, pal)
     draw_icon_arrow(mut fb, mut tb, st, pm, true, clip, pal)

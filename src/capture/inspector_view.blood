@@ -97,10 +97,14 @@ priv fn captures_reconcile_confirm_trash(mut cs: CapturesUiState, idxs: [u64]) {
     cs.confirm_trash_path = ""
 }
 
-/// Right-aligned `Cancel` and `Delete` button rects for an armed Captures list row.
+priv fn capv_trash_confirm_label() -> str {
+    if std.os.windows() { "Move to Recycle Bin" } else { "Move to Trash" }
+}
+
+/// Right-aligned `Cancel` and trash-confirm button rects for an armed Captures list row.
 priv fn captures_row_confirm_rects(row: ui.Rect) -> (ui.Rect, ui.Rect) {
     let by = row.y + (row.h - DS_SEG_H) * 0.5
-    let del_w = push_button_w("", "Delete")
+    let del_w = push_button_w("", capv_trash_confirm_label())
     let can_w = push_button_w("", "Cancel")
     let confirm_r = ui.Rect.new(row.x + row.w - del_w, by, del_w, DS_SEG_H)
     let cancel_r = ui.Rect.new(confirm_r.x - DS_SPACE_1 - can_w, by, can_w, DS_SEG_H)
@@ -113,14 +117,14 @@ priv fn capv_draw_row_confirm(
 ) {
     let (cancel_r, confirm_r) = captures_row_confirm_rects(row)
     draw_push_button(mut fb, mut tb, cancel_r, clip, "", "Cancel", ButtonTone.Plain, ptr.on(cancel_r), pal)
-    draw_push_button(mut fb, mut tb, confirm_r, clip, "", "Delete", ButtonTone.Danger, ptr.on(confirm_r), pal)
+    draw_push_button(mut fb, mut tb, confirm_r, clip, "", capv_trash_confirm_label(), ButtonTone.Danger, ptr.on(confirm_r), pal)
 }
 
-/// Right-aligned `Cancel` and `Delete` button rects inside the inspector's bottom action bar.
+/// Right-aligned `Cancel` and trash-confirm button rects inside the inspector's bottom action bar.
 priv fn captures_inspector_confirm_rects(card: ui.Rect) -> (ui.Rect, ui.Rect) {
     let right = card.x + card.w - CAP_INSP_PAD
     let by = card.y + card.h - CAP_INSP_PAD - DS_BUTTON_H
-    let del_w = push_button_w("", "Delete")
+    let del_w = push_button_w("", capv_trash_confirm_label())
     let can_w = push_button_w("", "Cancel")
     let confirm_r = ui.Rect.new(right - del_w, by, del_w, DS_BUTTON_H)
     let cancel_r = ui.Rect.new(confirm_r.x - DS_SPACE_1 - can_w, by, can_w, DS_BUTTON_H)
@@ -301,7 +305,7 @@ priv fn capv_inspector_meta(item: CapturesUiRow, thumb: PastePickerThumb, cs: Ca
         let sz = if item.size_bytes > 0 { "${capture_format_bytes(item.size_bytes)} · ${fmt}" } else { fmt }
         out.push(("Size", sz))
         if out.len() < 3 {
-            let pb = if host_overlays_supported() { "Recording Editor" } else { "Default player" }
+            let pb = if host_overlays_supported() { "Recording editor" } else { "Default player" }
             out.push(("Playback", pb))
         }
     } else {
@@ -385,7 +389,7 @@ priv fn draw_captures_inspector(
             push_text(mut fb, mut tb, ui.Rect.new(rx, text_top(cancel_r.y, cancel_r.h, DS_FONT_CAPTION), prompt_w, 16.0), clip, meeting_truncate_w(prompt, prompt_w, DS_FONT_CAPTION, 1.0), DS_FONT_CAPTION, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, pal.label_secondary)
         }
         draw_push_button(mut fb, mut tb, cancel_r, clip, "", "Cancel", ButtonTone.OnCard, ptr.on(cancel_r), pal)
-        draw_push_button(mut fb, mut tb, confirm_r, clip, "", "Delete", ButtonTone.Danger, ptr.on(confirm_r), pal)
+        draw_push_button(mut fb, mut tb, confirm_r, clip, "", capv_trash_confirm_label(), ButtonTone.Danger, ptr.on(confirm_r), pal)
         return
     }
 

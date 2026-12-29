@@ -180,9 +180,13 @@ priv fn history_view_mode_rect(w_pt: f32) -> ui.Rect {
     ui.Rect.new(sf.x - DS_SPACE_2 - bw, sf.y, bw, DS_FIELD_H)
 }
 
-/// Compact audio file picker button: right-aligned in the split header, or left of view mode when narrow.
+/// Compact audio file picker button: right-aligned in the split header, or icon-only when narrow.
+priv fn hist_transcribe_file_label(w_pt: f32) -> str {
+    if hist_is_split(w_pt) { "Transcribe file…" } else { "" }
+}
+
 priv fn history_transcribe_file_rect(w_pt: f32) -> ui.Rect {
-    let bw = push_button_w("waveform", "File…")
+    let bw = push_button_w("waveform", hist_transcribe_file_label(w_pt))
     if hist_is_split(w_pt) {
         return ui.Rect.new(hist_pane_x(w_pt) + hist_pane_w(w_pt) - bw, DS_HEADER_CY - DS_FIELD_H * 0.5, bw, DS_FIELD_H)
     }
@@ -296,25 +300,33 @@ priv fn hist_bar_button_rect(st: HistoryUiState, label: str, taken: f32) -> ui.R
     ui.Rect.new(right - w, hist_bar_cy(st) - DS_SEG_COMPACT_H * 0.5, w, DS_SEG_COMPACT_H)
 }
 
-/// Quiet `Clear…` button on the bar's trailing edge.
+/// Quiet `Delete…` button on the bar's trailing edge.
 @budget(max_heap_allocs: 0)
 priv fn history_clear_rect(st: HistoryUiState) -> ui.Rect {
-    hist_bar_button_rect(st, "Clear…", 0.0)
+    hist_bar_button_rect(st, "Delete…", 0.0)
 }
 
-/// Two-step confirmation buttons: 0 = Cancel, 1 = Clear (trailing).
+/// Two-step confirmation buttons: 0 = Cancel, 1 = Delete (trailing).
 @budget(max_heap_allocs: 0)
 priv fn history_confirm_rect(st: HistoryUiState, k: u64) -> ui.Rect {
-    let clear = hist_bar_button_rect(st, "Clear", 0.0)
-    if k == 1 { return clear }
-    hist_bar_button_rect(st, "Cancel", clear.w + DS_SPACE_2)
+    let del = hist_bar_button_rect(st, "Delete", 0.0)
+    if k == 1 { return del }
+    hist_bar_button_rect(st, "Cancel", del.w + DS_SPACE_2)
+}
+
+priv fn history_keep_label(w_pt: f32) -> str {
+    let want = "Keep history for"
+    let lw = approx_text_w(want, DS_FONT_SUB) * 1.07 + DS_SPACE_2
+    let needed = lw + segmented_w(retention_labels()) + DS_SPACE_2 + push_button_w("", "Delete…")
+    if hist_pane_w(w_pt) >= needed { want } else { "Keep" }
 }
 
 /// Left-aligned with the stats above it, after the Keep label.
 priv fn history_retention_rect(st: HistoryUiState) -> ui.Rect {
     let clear = history_clear_rect(st)
+    let keep_w = approx_text_w(history_keep_label(st.width), DS_FONT_SUB) * 1.07
     let w = segmented_w(retention_labels())
-    ui.Rect.new(hist_pane_x(st.width) + DS_SECTION_GAP, clear.y, w, DS_SEG_COMPACT_H)
+    ui.Rect.new(hist_pane_x(st.width) + keep_w + DS_SPACE_2, clear.y, w, DS_SEG_COMPACT_H)
 }
 
 /// Returns the transcript row index under window point `(x, y)`, if inside the list viewport.
@@ -604,7 +616,7 @@ priv fn draw_history_mode_rail(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, 
     }
 }
 
-/// Quiet action bar: counts (or transient feedback) on the left; `Keep` retention + `Clear…` on
+/// Quiet action bar: counts (or transient feedback) on the left; `Keep history for` + `Delete…` on
 /// the right, which turns into an inline `Cancel | Clear` confirmation.
 priv fn draw_history_bar(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, snap: SettingsSnap, full: ui.Rect, pal: Palette) {
     let cy = hist_bar_cy(st)
@@ -615,23 +627,24 @@ priv fn draw_history_bar(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Hi
     if st.clear_confirm {
         let cancel = history_confirm_rect(st, 0)
         let clear = history_confirm_rect(st, 1)
-        let ask = "Delete ${plural(st.total_count, "transcript", "transcripts")} permanently?"
+        let ask = "Delete ${plural(st.total_count, "transcript", "transcripts")}?"
         push_text(mut fb, mut tb, text_line(x0, cy, cancel.x - x0 - DS_SPACE_2, DS_FONT_SUB), full, ask, DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_primary)
         draw_push_button(mut fb, mut tb, cancel, full, "", "Cancel", ButtonTone.Plain, st.pointer.on(cancel), pal)
-        draw_push_button(mut fb, mut tb, clear, full, "", "Clear", ButtonTone.Danger, st.pointer.on(clear), pal)
+        draw_push_button(mut fb, mut tb, clear, full, "", "Delete", ButtonTone.Danger, st.pointer.on(clear), pal)
         return
     }
     let clear = history_clear_rect(st)
     let seg = history_retention_rect(st)
-    let keep_w = seg.x - DS_SPACE_2 - x0
-    push_text(mut fb, mut tb, text_line(seg.x - DS_SPACE_2 - keep_w, cy, keep_w, DS_FONT_SUB), full, "Keep", DS_FONT_SUB, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, pal.label_secondary)
+    let keep_lbl = history_keep_label(st.width)
+    let keep_w = approx_text_w(keep_lbl, DS_FONT_SUB) * 1.07
+    push_text(mut fb, mut tb, text_line(seg.x - DS_SPACE_2 - keep_w, cy, keep_w, DS_FONT_SUB), full, keep_lbl, DS_FONT_SUB, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, pal.label_secondary)
     let hover_seg: Option<u64> = if st.pointer.on(seg) is .Idle { .None } else { segment_at(seg, retention_labels(), st.pointer.hover_x, st.pointer.hover_y) }
     draw_segmented(mut fb, mut tb, seg, full, retention_labels(), retention_index(snap.retention).to_f32(), Option<u64>.None, hover_seg, pal.control_well, pal)
     if st.total_count > 0 {
-        draw_push_button(mut fb, mut tb, clear, full, "", "Clear…", ButtonTone.Plain, st.pointer.on(clear), pal)
+        draw_push_button(mut fb, mut tb, clear, full, "", "Delete…", ButtonTone.Plain, st.pointer.on(clear), pal)
     }
     // Stats get their own line. Even the narrowest window can now show
-    // a status message without pushing retention or Clear off the rail.
+    // a status message without pushing retention or Delete off the rail.
     let note = if st.drop_status.len() > 0 { st.drop_status } else { st.status_note }
     if note.len() == 0 && st.total_count == 0 { return }
     let stats = if note.len() > 0 {
@@ -641,13 +654,13 @@ priv fn draw_history_bar(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Hi
         let shown = st.entries.len().to_i64()
         let hits = plural(matched, "match", "matches")
         let total = plural(st.total_count, "transcript", "transcripts")
-        if matched > shown { "${hits} (showing ${shown})  ·  ${total} total" } else { "${hits}  ·  ${total} total" }
+        if matched > shown { "${hits} (showing ${shown}) · ${total} total" } else { "${hits} · ${total} total" }
     } else {
         let count = plural(st.total_count, "transcript", "transcripts")
         let words = plural(st.total_words, "word", "words")
-        let pace = if st.speaking_wpm > 0 { "  ·  ${st.speaking_wpm} wpm" } else { "" }
-        let saved = if st.time_saved_sec >= 60 { "  ·  ${st.time_saved_sec / 60} min saved" } else { "" }
-        "${count}  ·  ${words}${pace}${saved}"
+        let pace = if st.speaking_wpm > 0 { " · ${st.speaking_wpm} wpm" } else { "" }
+        let saved = if st.time_saved_sec >= 60 { " · ${st.time_saved_sec / 60} min saved" } else { "" }
+        "${count} · ${words}${pace}${saved}"
     }
     let is_idle_stats = note.trim().len() == 0 && st.query.value.trim().len() == 0
     if !is_idle_stats || snap.labs.history_stats_strip {
@@ -669,7 +682,7 @@ priv fn draw_history_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: H
     let right_limit = if split { tf_r.x } else if show_file { tf_r.x } else { vm_r.x }
     draw_pane_header_bounded(mut fb, mut tb, w_pt, hist_pane_x(w_pt), right_limit, full, WindowTab.History, pal)
     if show_file {
-        draw_push_button(mut fb, mut tb, tf_r, full, "waveform", "File…", ButtonTone.Plain, st.pointer.on(tf_r), pal)
+        draw_push_button(mut fb, mut tb, tf_r, full, "waveform", hist_transcribe_file_label(w_pt), ButtonTone.Plain, st.pointer.on(tf_r), pal)
     }
     if !split {
         draw_push_button(mut fb, mut tb, vm_r, full, "", st.hist_view_mode.label(), ButtonTone.Plain, st.pointer.on(vm_r), pal)
@@ -741,13 +754,13 @@ priv fn draw_history_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: H
             }
             push_text(mut fb, mut tb, ui.Rect.new(row.x + row.w - rail - age_w, row.y + 10.5, age_w, 16.0), clip, history_format_age(entry.created_ms, now_ms), DS_FONT_MICRO, ui.FACE_TABULAR_MONO, TEXT_ALIGN_RIGHT, ink3)
             let meta = if entry.final_text.trim().len() == 0 && entry.raw_text.trim().len() > 0 {
-                if split { "Dictation · Cancelled" } else { "${app_display_name(entry.app_bundle)}  ·  Cancelled" }
+                if split { "Dictation · Cancelled" } else { "${app_display_name(entry.app_bundle)} · Cancelled" }
             } else if split {
                 "Dictation · ${app_display_name(entry.app_bundle)}${hist_diff_badge(st.hist_view_mode, entry)}"
             } else if entry.asr_ms > 0 {
-                "${app_display_name(entry.app_bundle)}  ·  ${plural(entry.word_count, "word", "words")}  ·  ${format_duration_s(entry.duration_ms)}  ·  ${entry.asr_ms} ms"
+                "${app_display_name(entry.app_bundle)} · ${plural(entry.word_count, "word", "words")} · ${format_duration_s(entry.duration_ms)} · ${entry.asr_ms} ms"
             } else {
-                "${app_display_name(entry.app_bundle)}  ·  ${plural(entry.word_count, "word", "words")}  ·  ${format_duration_s(entry.duration_ms)}"
+                "${app_display_name(entry.app_bundle)} · ${plural(entry.word_count, "word", "words")} · ${format_duration_s(entry.duration_ms)}"
             }
             let just_copied = st.copied_id == entry.id && now_ms < st.copied_until_ms
             let show_actions = !split && (sel || hot || just_copied)

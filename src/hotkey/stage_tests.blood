@@ -500,18 +500,19 @@ test "shortcut card shows 3rd side row for single modifiers, shifts layout, and 
     assert srow.y == mrow.y + mrow.h
     assert srow.y + srow.h + DS_SECTION_GAP == opt_lay.model_row.y
 
-    // Clicking Left / Either / Right preserves DoubleTap mode and ignores clicks when hidden.
+    // Clicking Either / Left / Right preserves DoubleTap mode and ignores clicks when hidden.
     let sseg = hotkey_side_rect(opt_lay.stage)
     let sl = hotkey_side_labels()
-    assert general_click(mut st, opt_snap, segment_x(sseg, sl, 0) + 8.0, sseg.y + 8.0) == .SetHotkey { preset: "custom:2x:lopt" }
-    assert general_click(mut st, opt_snap, segment_x(sseg, sl, 1) + 8.0, sseg.y + 8.0) == .SetHotkey { preset: "option-2x" }
+    assert sl == ["Either", "Left", "Right"]
+    assert general_click(mut st, opt_snap, segment_x(sseg, sl, 0) + 8.0, sseg.y + 8.0) == .SetHotkey { preset: "option-2x" }
+    assert general_click(mut st, opt_snap, segment_x(sseg, sl, 1) + 8.0, sseg.y + 8.0) == .SetHotkey { preset: "custom:2x:lopt" }
     assert general_click(mut st, opt_snap, segment_x(sseg, sl, 2) + 8.0, sseg.y + 8.0) == .SetHotkey { preset: "right-option-2x" }
     assert hit_hotkey_section(fn_lay.stage, fn_snap, segment_x(sseg, sl, 1) + 8.0, sseg.y + 8.0) is .None
     assert hit_hotkey_section(chord_lay.stage, chord_snap, segment_x(sseg, sl, 2) + 8.0, sseg.y + 8.0) is .None
 
-    // Side segmented thumb spring starts at rest (Left=0) and settles cleanly on Right (2).
+    // Side segmented thumb spring starts at rest (Left=1) and settles cleanly on Right (2).
     let dt = 1.0f32 / 120.0
-    assert !st.step_anim(dt, opt_snap) && st.anim.side.x == 0.0
+    assert !st.step_anim(dt, opt_snap) && st.anim.side.x == 1.0
     let ropt_snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding { opt: .Right, mode: .DoubleTap })
     assert st.step_anim(dt, ropt_snap)
     let frames: u64 = 0
@@ -522,7 +523,7 @@ test "shortcut card shows 3rd side row for single modifiers, shifts layout, and 
     let hint = hotkey_mode_detail_for(fn_snap.hotkey, .Mac)
     assert hint == "Set Globe key to Do Nothing"
     assert hotkey_mode_detail_for(HotkeyBinding.fn_hold(), .Mac) == "Hold to talk, let go to paste"
-    assert hotkey_mode_detail_for(fn_snap.hotkey, .Linux) == "Tap once to start, tap again to paste"
+    assert hotkey_mode_detail_for(fn_snap.hotkey, .Linux) == "Tap to talk hands-free, tap again to paste"
     let mseg = hotkey_mode_rect(fn_lay.stage)
     let avail = (mseg.x - mrow.x - DS_ROW_PX - DS_SPACE_2) - DS_ROW_ICON_W
     assert approx_text_w(hint, DS_FONT_MICRO) < avail

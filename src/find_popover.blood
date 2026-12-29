@@ -147,49 +147,49 @@ priv fn find_build_entries_for(st: HistoryUiState, p: KeycapPlatform) -> Vec<Fin
     let q_low = std.text.lower(st.find.field.value.trim())
     let out: Vec<FindEntry> = []
 
-    fp_push_kw(mut out, q_low, 4u64, "gearshape", "General", "Pane  ${p.primary_chord("1")}", .SwitchTab { tab: .General }, "settings preferences")
-    fp_push_kw(mut out, q_low, 4u64, "circle.lefthalf.filled", "Appearance", "Pane  ${p.primary_chord("2")}", .SwitchTab { tab: .AppIcon }, "theme dark light waveform icon")
-    fp_push_kw(mut out, q_low, 4u64, "book.closed", "Vocabulary", "Pane  ${p.primary_chord("3")}", .SwitchTab { tab: .Vocabulary }, "words dictionary spelling replacements")
-    fp_push_kw(mut out, q_low, 4u64, "clock.arrow.circlepath", "History", "Pane  ${p.primary_chord("4")}", .SwitchTab { tab: .History }, "transcripts dictations")
-    fp_push_kw(mut out, q_low, 4u64, "person.2.wave.2", "Meetings", "Pane  ${p.primary_chord("5")}", .SwitchTab { tab: .Meetings }, "calls huddles")
-    fp_push_kw(mut out, q_low, 4u64, "camera.viewfinder", "Captures", "Pane  ${p.primary_chord("6")}", .SwitchTab { tab: .Captures }, "screenshots")
-    fp_push(mut out, q_low, 4u64, "slider.horizontal.3", "Modes", "Pane  ${p.primary_chord("7")}", .SwitchTab { tab: .Modes })
-    fp_push_kw(mut out, q_low, 4u64, "flask", "Labs", "Pane  ${p.primary_chord("8")}", .SwitchTab { tab: .Labs }, "experimental")
-    fp_push_kw(mut out, q_low, 4u64, "keyboard", "Dictation Shortcut", "General", .SwitchTab { tab: .General }, "hotkey keybind trigger key chord push-to-talk")
-    fp_push_kw(mut out, q_low, 3u64, "hand.tap", "Shortcut Mode", "General", .SwitchTab { tab: .General }, "hold tap double-tap hotkey keybind trigger")
-    fp_push_kw(mut out, q_low, 3u64, "waveform", "Speech Model", "General", .SwitchTab { tab: .General }, "parakeet whisper asr transcription language download")
+    fp_push_kw(mut out, q_low, 4u64, "gearshape", "General", "Pane · ${p.primary_chord("1")}", .SwitchTab { tab: .General }, "settings preferences")
+    fp_push_kw(mut out, q_low, 4u64, "circle.lefthalf.filled", "Appearance", "Pane · ${p.primary_chord("2")}", .SwitchTab { tab: .AppIcon }, "theme dark light waveform icon")
+    fp_push_kw(mut out, q_low, 4u64, "book.closed", "Vocabulary", "Pane · ${p.primary_chord("3")}", .SwitchTab { tab: .Vocabulary }, "words dictionary spelling replacements")
+    fp_push_kw(mut out, q_low, 4u64, "clock.arrow.circlepath", "History", "Pane · ${p.primary_chord("4")}", .SwitchTab { tab: .History }, "transcripts dictations")
+    fp_push_kw(mut out, q_low, 4u64, "person.2.wave.2", "Meetings", "Pane · ${p.primary_chord("5")}", .SwitchTab { tab: .Meetings }, "calls huddles")
+    fp_push_kw(mut out, q_low, 4u64, "camera.viewfinder", "Captures", "Pane · ${p.primary_chord("6")}", .SwitchTab { tab: .Captures }, "screenshots")
+    fp_push(mut out, q_low, 4u64, "slider.horizontal.3", "Modes", "Pane · ${p.primary_chord("7")}", .SwitchTab { tab: .Modes })
+    fp_push_kw(mut out, q_low, 4u64, "flask", "Labs", "Pane · ${p.primary_chord("8")}", .SwitchTab { tab: .Labs }, "experimental")
+    fp_push_kw(mut out, q_low, 4u64, "keyboard", "Dictation shortcut", "General", .SwitchTab { tab: .General }, "hotkey keybind trigger key chord push-to-talk")
+    fp_push_kw(mut out, q_low, 3u64, "hand.tap", "Shortcut behavior", "General", .SwitchTab { tab: .General }, "hold tap double-tap hotkey keybind trigger")
+    fp_push_kw(mut out, q_low, 3u64, "waveform", "Speech model", "General", .SwitchTab { tab: .General }, "parakeet whisper asr transcription language download")
     fp_push_kw(mut out, q_low, 3u64, "mic", "Microphone", "General", .SwitchTab { tab: .General }, "mic input device audio bluetooth")
-    fp_push_kw(mut out, q_low, 3u64, "mic", "Keep mic ready", "General", .SwitchTab { tab: .General }, "microphone idle indicator orange dot pre-roll release")
+    fp_push_kw(mut out, q_low, 3u64, "mic", "Keep the mic ready", "General", .SwitchTab { tab: .General }, "microphone idle indicator orange dot pre-roll release")
     if p is .Mac {
-        fp_push_kw(mut out, q_low, 3u64, "dock.rectangle", "Show Dock icon", "General", .SwitchTab { tab: .General }, "dock menu bar hide icon")
+        fp_push_kw(mut out, q_low, 3u64, "dock.rectangle", "Show in Dock", "General", .SwitchTab { tab: .General }, "dock menu bar hide icon")
         fp_push_kw(mut out, q_low, 3u64, "menubar.rectangle", "Hide menu bar icon", "Labs", .SwitchTab { tab: .Labs }, "menu bar status item hide icon background")
-        fp_push_kw(mut out, q_low, 3u64, "arrow.up.and.down", "HUD height", "Labs", .SwitchTab { tab: .Labs }, "dock bottom gap pill position offset lower raise")
+        fp_push_kw(mut out, q_low, 3u64, "arrow.up.and.down", "Indicator height", "Labs", .SwitchTab { tab: .Labs }, "dock bottom gap pill position offset lower raise")
     }
     if p is .Windows {
         fp_push_kw(mut out, q_low, 3u64, "keyboard", "Share dictation shortcut with other apps", "Labs", .SwitchTab { tab: .Labs }, "pass through discord push to mute swallow")
     }
-    fp_push_kw(mut out, q_low, 3u64, "waveform", "Waveform & Oscilloscope", "Appearance", .SwitchTab { tab: .AppIcon }, "pill style motion scope off hide indicator")
-    fp_push_kw(mut out, q_low, 3u64, "app.dashed", "App Icon", "Appearance", .OpenAppIcon, if p is .Mac { "dock menu bar" } else { "taskbar system tray" })
-    fp_push_kw(mut out, q_low, 3u64, "number", "Spoken Symbols", "Labs", .SwitchTab { tab: .Labs }, "speech text punctuation")
-    fp_push_kw(mut out, q_low, 3u64, "hand.raised", "Hands-free Stop Phrase", "Labs", .SwitchTab { tab: .Labs }, "speech text")
+    fp_push_kw(mut out, q_low, 3u64, "waveform", "Waveform", "Appearance", .SwitchTab { tab: .AppIcon }, "pill style motion scope oscilloscope off hide indicator")
+    fp_push_kw(mut out, q_low, 3u64, "app.dashed", "App icon", "Appearance", .OpenAppIcon, if p is .Mac { "dock menu bar" } else { "taskbar system tray" })
+    fp_push_kw(mut out, q_low, 3u64, "number", "Spoken symbols", "Labs", .SwitchTab { tab: .Labs }, "speech text punctuation")
+    fp_push_kw(mut out, q_low, 3u64, "hand.raised", "Hands-free stop phrase", "Labs", .SwitchTab { tab: .Labs }, "speech text")
     fp_push_kw(mut out, q_low, 3u64, "captions.bubble", "Live Words", "Appearance", .SwitchTab { tab: .AppIcon }, "preview caption")
     fp_push_kw(mut out, q_low, 3u64, "rectangle.bottomthird.inset.filled", "Pill position", "Appearance", .SwitchTab { tab: .AppIcon }, if p is .Mac { "auto bottom top notch" } else { "auto bottom top" })
     fp_push_kw(mut out, q_low, 3u64, "sun.max", "Rim", "Appearance", .SwitchTab { tab: .AppIcon }, "sanguine garnet flare pearl prism split crimson blood red glow")
 
     if !(p is .Linux) {
-        fp_push_kw(mut out, q_low, 3u64, "rectangle.stack.badge.minus", "Auto-close quick-access cards", "Captures", .SwitchTab { tab: .Captures }, "dismiss close thumbnail auto close 30 seconds screenshot")
+        fp_push_kw(mut out, q_low, 3u64, "rectangle.stack.badge.minus", "Auto-close screenshot cards", "Captures", .SwitchTab { tab: .Captures }, "dismiss close thumbnail auto close 30 seconds screenshot")
         fp_push_kw(mut out, q_low, 3u64, "trash", "Confirm before deleting", "Captures", .SwitchTab { tab: .Captures }, "trash delete confirmation quick access screenshot recycle bin")
-        fp_push_kw(mut out, q_low, 3u64, "camera", "Capture Area Screenshot", "Action", .TriggerCapture { mode: .Area }, "screenshot")
-        fp_push_kw(mut out, q_low, 3u64, "macwindow", "Capture Window Screenshot", "Action", .TriggerCapture { mode: .Window }, "screenshot")
-        fp_push_kw(mut out, q_low, 3u64, "record.circle", "Record Screen", "Action", .TriggerCapture { mode: .Record }, "video")
-        fp_push_kw(mut out, q_low, 3u64, "text.viewfinder", "Copy Text from Screen (OCR)", "Action", .TriggerCapture { mode: .OcrText }, "ocr")
-        fp_push_kw(mut out, q_low, 3u64, "pencil.tip.crop.circle", "Annotate Screen", "Action", .TriggerAnnotate, "sketch voice")
+        fp_push_kw(mut out, q_low, 3u64, "camera", "Capture area", "Action", .TriggerCapture { mode: .Area }, "screenshot")
+        fp_push_kw(mut out, q_low, 3u64, "macwindow", "Capture window", "Action", .TriggerCapture { mode: .Window }, "screenshot")
+        fp_push_kw(mut out, q_low, 3u64, "record.circle", "Record screen", "Action", .TriggerCapture { mode: .Record }, "video")
+        fp_push_kw(mut out, q_low, 3u64, "text.viewfinder", "Copy text", "Action", .TriggerCapture { mode: .OcrText }, "ocr")
+        fp_push_kw(mut out, q_low, 3u64, "pencil.tip.crop.circle", "Annotate", "Action", .TriggerAnnotate, "sketch voice")
     }
     if paste_picker_supported() {
-        fp_push_kw(mut out, q_low, 3u64, "doc.on.clipboard", "Open Paste Last Picker", "Action", .OpenPastePicker, "paste")
+        fp_push_kw(mut out, q_low, 3u64, "doc.on.clipboard", "Open paste last picker", "Action", .OpenPastePicker, "paste")
     }
-    fp_push_kw(mut out, q_low, 3u64, "sun.max", "Switch Light / Dark Appearance", "Action", .CycleAppearance, "theme dark light")
-    fp_push_kw(mut out, q_low, 3u64, "keyboard", "Keyboard Shortcuts", "Action  ${p.primary_chord("/")}", .OpenShortcuts, "hotkey hotkeys keybinds cheatsheet")
+    fp_push_kw(mut out, q_low, 3u64, "sun.max", "Switch light / dark appearance", "Action", .CycleAppearance, "theme dark light")
+    fp_push_kw(mut out, q_low, 3u64, "keyboard", "Keyboard shortcuts", "Action · ${p.primary_chord("/")}", .OpenShortcuts, "hotkey hotkeys keybinds cheatsheet")
     if st.hex_import_available {
         fp_push_kw(mut out, q_low, 3u64, "square.and.arrow.down", "Import from Hex 3", "Action", .ImportFromHex, "migrate history settings vocabulary routing")
     }
@@ -212,7 +212,7 @@ priv fn find_build_entries_for(st: HistoryUiState, p: KeycapPlatform) -> Vec<Fin
         let is_shot = row.kind is .Screenshot
         let icon = if row.kind is .Annotation { "pencil.and.outline" } else if row.kind is .Recording { "video" } else { "photo" }
         let before = out.len()
-        fp_push(mut out, q_low, 2u64, icon, row.name, "Capture  ${row.detail}", .SelectCapture { path: row.path.clone(), is_screenshot: is_shot })
+        fp_push(mut out, q_low, 2u64, icon, row.name, "Capture · ${row.detail}", .SelectCapture { path: row.path.clone(), is_screenshot: is_shot })
         if out.len() > before { c_added += 1 }
     }
 
@@ -407,7 +407,7 @@ priv fn fp_draw_rows(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Histor
     let list_clip = ui.Rect.new(card.x, card.y + DS_MODAL_HEADER_H, card.w, card.h - DS_MODAL_HEADER_H - DS_MODAL_FOOTER_H)
     let list_y = card.y + DS_MODAL_HEADER_H + 6.0
     if entries.len() == 0 {
-        push_text(mut fb, mut tb, ui.Rect.new(card.x, list_clip.y + (list_clip.h - 20.0) * 0.5, card.w, 20.0), list_clip, "No matches", 13.0, ui.FACE_REGULAR, TEXT_ALIGN_CENTER, pal.label_tertiary)
+        push_text(mut fb, mut tb, ui.Rect.new(card.x, list_clip.y + (list_clip.h - 20.0) * 0.5, card.w, 20.0), list_clip, "No matching results", 13.0, ui.FACE_REGULAR, TEXT_ALIGN_CENTER, pal.label_tertiary)
         return
     }
     let shown: u64 = 0
@@ -485,7 +485,7 @@ priv fn draw_find_popover(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: H
     let count = if fresh { st.find.entries.len() } else { built.len() }
     let card = find_popover_card_for(st.width, st.height, count)
     draw_modal_chrome(mut fb, full, card, pal)
-    draw_modal_header(mut fb, mut tb, card, "magnifyingglass", st.find.field, st.blink.focus(st.window_active), "Search panes, actions, history, captures, meetings…", pal.label_secondary, pal)
+    draw_modal_header(mut fb, mut tb, card, "magnifyingglass", st.find.field, st.blink.focus(st.window_active), "Search settings, actions, and history…", pal.label_secondary, pal)
     if fresh {
         fp_draw_rows(mut fb, mut tb, st, st.find.entries, card, pal)
     } else {

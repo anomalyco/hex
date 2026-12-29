@@ -125,7 +125,7 @@ priv fn vocab_mode_labels() -> Vec<str> {
 @budget(max_heap_allocs: 0)
 priv fn vocab_import_label(w_pt: f32) -> str {
     let compact_w: f32 = if std.os.linux() { 712.0 } else { 680.0 }
-    if w_pt < compact_w { "Import" } else { "Import Hex" }
+    if w_pt < compact_w { "Import" } else { "Import from Hex 3" }
 }
 
 /// Read-only Import from Hex button on the Vocabulary header trailing rail.
@@ -135,7 +135,7 @@ priv fn vocab_import_rect(w_pt: f32) -> ui.Rect {
 }
 
 /// Terms | Replacements | Snippets switch beside the page title. It stays put in every mode, and
-/// tucks against Import Hex only when the window is too narrow for both.
+/// tucks against Import from Hex 3 only when the window is too narrow for both.
 priv fn vocab_mode_rect(w_pt: f32) -> ui.Rect {
     let imp = vocab_import_rect(w_pt)
     let w = segmented_w(vocab_mode_labels())
@@ -259,8 +259,8 @@ priv fn vocab_key(mut st: HistoryUiState, code: i32) -> HistoryUiAction {
 priv fn vocab_placeholders(st: HistoryUiState) -> (str, str) {
     let snip = st.vocab_mode is .Snippets
     let is_terms = st.vocab_mode is .Terms
-    let left = if is_terms { "Term" } else if snip { "Say this" } else { "What you say" }
-    let right = if is_terms { "Sounds like (comma-separated)" } else if snip { "Insert this" } else if st.vocab_edit is .Some { "Remove phrase" } else { "What to type" }
+    let left = if is_terms { "Spell as" } else if snip { "Say this" } else { "What you say" }
+    let right = if is_terms { "Misheard as (optional)" } else if snip { "Insert this" } else if st.vocab_edit is .Some { "Remove phrase" } else { "What to type" }
     (left, right)
 }
 
@@ -381,7 +381,7 @@ priv fn draw_vocab_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: His
     let note = if st.status_note.len() > 0 {
         st.status_note.clone()
     } else if st.vocab_edit is .Some {
-        if std.os.macos() { "Return saves your changes. Escape cancels." } else { "Enter saves your changes. Esc cancels." }
+        if std.os.macos() { "Return saves your changes. Esc cancels." } else { "Enter saves your changes. Esc cancels." }
     } else if st.vocab_mode is .Terms {
         "Add a name or term, plus any spellings it gets mistaken for."
     } else if is_snip {

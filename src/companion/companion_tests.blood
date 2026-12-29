@@ -127,9 +127,9 @@ test "design system radii stay concentric and General layout shifts for the bann
     assert general_pref_kind_for(snap, 2) == PrefRow.MediaGuard && general_pref_kind_for(snap, 3) == PrefRow.AvoidBluetooth
     assert general_pref_kind_for(snap, 4) == PrefRow.KeepMicOpen && general_pref_kind_for(snap, 5) == PrefRow.KeepAudio
     st.height = 860.0
-    let bt_sw = row_switch_rect(general_pref_row(base_lay, 3))
+    let bt_sw = row_switch_rect(general_pref_row(snap, base_lay, 3))
     assert general_click(mut st, snap, bt_sw.x + 8.0, bt_sw.y + 8.0) == .ToggleAvoidBtHfp
-    let ka_sw = row_switch_rect(general_pref_row(base_lay, 5))
+    let ka_sw = row_switch_rect(general_pref_row(snap, base_lay, 5))
     assert general_click(mut st, snap, ka_sw.x + 8.0, ka_sw.y + 8.0) == .ToggleSaveAudio
     st.height = DS_WINDOW_H
     let rest_a = CompanionAnim.at_rest(snap, .Closed)

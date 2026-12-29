@@ -1,6 +1,6 @@
 /// Pure cross-platform General pane, laid out like Klack: an amber permissions banner only while a
 /// grant is missing, one inset card (Speech model and Microphone rows with spring-disclosed inline
-/// pickers, then Clean up speech and Launch at login), and the Hotkey stage (`hotkey_stage.blood`):
+/// pickers, then Clean up speech and Open Hex at login), and the Hotkey stage (`hotkey_stage.blood`):
 /// the active shortcut's keys as centered scissor keycaps, recorded live after one click anywhere
 /// on the stage. Exact shared geometry for drawing and hit-testing. Zero hex_host imports.
 namespace hex
@@ -177,8 +177,9 @@ priv fn general_pref_count(snap: SettingsSnap) -> u64 {
     5 + (if snap.login_available { 1 } else { 0 }) + (if snap.dock_icon_available { 1 } else { 0 }) + (if snap.updater.enabled { 1 } else { 0 })
 }
 
-/// Preference row `i`: Clean up speech, [Launch at login], [Show Dock icon], Other audio,
-/// Avoid Bluetooth mic, Keep mic ready, Keep recordings, and [Updates]. Pill position lives on Appearance.
+/// Preference row `i`: Clean up speech, [Open Hex at login], [Show in Dock], Other audio while dictating,
+/// Prefer the Mac’s mic over AirPods (or another mic), Keep the mic ready, Keep recordings, and [Updates].
+/// Pill position lives on Appearance.
 @budget(max_heap_allocs: 0)
 priv fn general_pref_kind_for(snap: SettingsSnap, i: u64) -> PrefRow {
     if i == 0 { return .Cleanup }
@@ -278,10 +279,10 @@ priv fn general_layout(w_pt: f32, snap: SettingsSnap, o: GeneralOpen) -> General
     let mic_list = ui.Rect.new(x, mic_row.y + DS_ROW_H, w, picker_list_h(o.mic, o.n_mics))
     let auto_row = ui.Rect.new(x, mic_list.y + mic_list.h, w, DS_ROW_H)
     let auto_list = ui.Rect.new(x, auto_row.y + DS_ROW_H, w, picker_list_h(o.auto_submit, AUTO_SUBMIT_APP_COUNT))
-    let sfx_row = ui.Rect.new(x, auto_list.y + auto_list.h, w, DS_ROW_H)
-    let sfx_list = ui.Rect.new(x, sfx_row.y + DS_ROW_H, w, picker_list_h(o.sfx, SFX_PRESET_COUNT))
+    let sfx_row = ui.Rect.new(x, auto_list.y + auto_list.h, w, DS_DESC_ROW_H)
+    let sfx_list = ui.Rect.new(x, sfx_row.y + DS_DESC_ROW_H, w, picker_list_h(o.sfx, SFX_PRESET_COUNT))
     let rows_top = sfx_list.y + sfx_list.h + DS_SECTION_GAP
-    let prefs = ui.Rect.new(x, inputs_top, w, rows_top + general_pref_count(snap).to_f32() * DS_ROW_H - inputs_top)
+    let prefs = ui.Rect.new(x, inputs_top, w, rows_top + general_pref_total_h(snap) - inputs_top)
     GeneralLayout { banner, prefs, model_row, model_list, lang_row, lang_list, mic_row, mic_list, auto_row, auto_list, sfx_row, sfx_list, rows_top, stage, bottom: extra_settings_bottom_for(prefs, snap.hex_import_available, snap.extra_hotkeys.len()) }
 }
 
@@ -295,8 +296,11 @@ priv fn general_content_bottom(st: HistoryUiState, snap: SettingsSnap) -> f32 {
 
 /// Preference row `i` below the pickers.
 @budget(max_heap_allocs: 0)
-priv fn general_pref_row(lay: GeneralLayout, i: u64) -> ui.Rect {
-    ui.Rect.new(lay.prefs.x, lay.rows_top + i.to_f32() * DS_ROW_H, lay.prefs.w, DS_ROW_H)
+priv fn general_pref_row(snap: SettingsSnap, lay: GeneralLayout, i: u64) -> ui.Rect {
+    let y = lay.rows_top
+    for k in 0..i { y += general_pref_h(general_pref_kind_for(snap, k)) }
+    let h = general_pref_h(general_pref_kind_for(snap, i))
+    ui.Rect.new(lay.prefs.x, y, lay.prefs.w, h)
 }
 
 /// Inline picker sub-row `i` inside an expanded list.
@@ -305,10 +309,10 @@ priv fn picker_row_rect(list: ui.Rect, i: u64) -> ui.Rect {
     ui.Rect.new(list.x, list.y + DS_SPACE_1 + i.to_f32() * DS_PICKER_ROW_H, list.w, DS_PICKER_ROW_H)
 }
 
-/// `Open Settings` capsule on missing-permission banner row `idx`.
+/// `Open settings` capsule on missing-permission banner row `idx`.
 @budget(max_heap_allocs: 0)
 priv fn general_banner_row_button(lay: GeneralLayout, idx: u64) -> ui.Rect {
-    let w = push_button_w("", "Open Settings")
+    let w = push_button_w("", "Open settings")
     let b = lay.banner
     let ry = b.y + idx.to_f32() * DS_BANNER_H
     ui.Rect.new(b.x + b.w - DS_ROW_PX - w, ry + (DS_BANNER_H - DS_BUTTON_H) * 0.5, w, DS_BUTTON_H)
@@ -333,17 +337,19 @@ priv fn normalize_anchor_for_os(a: Option<HudAnchor>) -> Option<HudAnchor> {
 
 priv fn draw_sfx_row(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, lay: GeneralLayout, snap: SettingsSnap, open: f32, clip: ui.Rect, pal: Palette) {
     let rs = lay.sfx_row
-    draw_row_icon_text(mut fb, mut tb, rs, 160.0, clip, "speaker.wave.2", "Sound effects", "", pal)
+    let label_end = hex_dsp.f32_max(rs.w * 0.55, 120.0)
+    draw_row_icon_text(mut fb, mut tb, rs, label_end, clip, "speaker.wave.2", "Dictation sounds", "Play when dictation starts and stops", pal)
     let end = draw_disclosure(mut fb, mut tb, rs, open, clip, pal)
     let cy = rs.y + rs.h * 0.5
-    push_text(mut fb, mut tb, text_line(rs.x + 160.0, cy, end - rs.x - 160.0, DS_FONT_BODY), clip, snap.sfx_preset.label(), DS_FONT_BODY, ui.FACE_MEDIUM, TEXT_ALIGN_RIGHT, pal.label_primary)
+    let vx = rs.x + label_end + DS_SPACE_2
+    push_text(mut fb, mut tb, text_line(vx, cy, hex_dsp.f32_max(end - vx, 0.0), DS_FONT_BODY), clip, snap.sfx_preset.label(), DS_FONT_BODY, ui.FACE_MEDIUM, TEXT_ALIGN_RIGHT, pal.label_primary)
 }
 
 priv fn media_labels() -> Vec<str> {
     if std.os.macos() {
-        ["Off", "Duck", "Muffle", "Mute", "Pause"]
+        ["Off", "Lower", "Muffle", "Mute", "Pause"]
     } else {
-        ["Off", "Duck", "Mute", "Pause"]
+        ["Off", "Lower", "Mute", "Pause"]
     }
 }
 
@@ -491,7 +497,7 @@ priv fn general_click(mut st: HistoryUiState, snap: SettingsSnap, x: f32, y: f32
     if hit_hotkey_section(lay.stage, snap, x, y) is .Some(act) { return act }
     if extra_settings_click(lay.prefs, snap, x, y) is .Some(ea) { return .ExtraSettings { act: ea } }
     for i in 0..general_pref_count(snap) {
-        let row = general_pref_row(lay, i)
+        let row = general_pref_row(snap, lay, i)
         if rect_contains(row, x, y) { return pref_row_click(general_pref_kind_for(snap, i), row, snap, x, y) }
     }
     .None
@@ -524,7 +530,7 @@ priv fn draw_permissions_banner(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>,
         push_text(mut fb, mut tb, ui.Rect.new(tx, top, tw, 18.0), clip, "${pane.title()} access needed", DS_FONT_BODY, ui.FACE_SEMIBOLD, TEXT_ALIGN_LEFT, pal.label_primary)
         push_text(mut fb, mut tb, ui.Rect.new(tx, top + 18.0, tw, 15.0), clip, pane.reason(snap.app_name), DS_FONT_MICRO, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_secondary)
         if show_btn {
-            draw_push_button(mut fb, mut tb, btn, clip, "", "Open Settings", ButtonTone.OnCard, ptr.on(btn), pal)
+            draw_push_button(mut fb, mut tb, btn, clip, "", "Open settings", ButtonTone.OnCard, ptr.on(btn), pal)
         }
     }
 }
@@ -675,42 +681,43 @@ priv fn draw_auto_submit_list(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, l
 priv fn draw_pref_rows(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, lay: GeneralLayout, snap: SettingsSnap, anim: CompanionAnim, ptr: Pointer, clip: ui.Rect, pal: Palette) {
     let switch_text_w = lay.prefs.w - DS_ROW_PX * 3.0 - DS_SWITCH_W
     for i in 0..general_pref_count(snap) {
-        let row = general_pref_row(lay, i)
+        let row = general_pref_row(snap, lay, i)
         let sw = row_switch_rect(row)
         let sfx = ptr.on(slop(sw, 6.0))
         match general_pref_kind_for(snap, i) {
             PrefRow.Cleanup => {
                 if !snap.cleanup_available && !cleanup_model_download_supported() {
-                    draw_row_icon_text(mut fb, mut tb, row, switch_text_w, clip, "text.badge.checkmark", "Clean up speech", "Paired spoken quotes only", pal)
+                    draw_row_icon_text(mut fb, mut tb, row, switch_text_w, clip, "text.badge.checkmark", "Clean up speech", "Only pairs spoken quotes without the cleanup model", pal)
                     draw_switch(mut fb, sw, clip, anim.cleanup.x, anim.cleanup.v, sfx, pal)
                 } else {
                     draw_cleanup_pref_row(mut fb, mut tb, row, snap, anim.cleanup, ptr, clip, pal)
                 }
             }
             PrefRow.Login => {
-                draw_row_icon_text(mut fb, mut tb, row, switch_text_w, clip, "arrow.up.right.square", "Launch at login", "", pal)
+                draw_row_icon_text(mut fb, mut tb, row, switch_text_w, clip, "arrow.up.right.square", "Open Hex at login", "", pal)
                 draw_switch(mut fb, sw, clip, anim.login.x, anim.login.v, sfx, pal)
             }
             PrefRow.DockIcon => {
-                draw_row_icon_text(mut fb, mut tb, row, switch_text_w, clip, "dock.rectangle", "Show Dock icon", "Off hides the Dock icon when this window closes", pal)
+                draw_row_icon_text(mut fb, mut tb, row, switch_text_w, clip, "dock.rectangle", "Show in Dock", "Hex always stays in the menu bar", pal)
                 draw_switch(mut fb, sw, clip, anim.dock_icon.x, anim.dock_icon.v, sfx, pal)
             }
             PrefRow.MediaGuard => {
                 let seg = row_segmented_rect(row, media_labels())
-                draw_row_icon_text(mut fb, mut tb, row, row.w - DS_ROW_PX * 3.0 - seg.w, clip, "speaker.slash", "Other audio", "", pal)
+                draw_row_icon_text(mut fb, mut tb, row, row.w - DS_ROW_PX * 3.0 - seg.w, clip, "speaker.slash", "Other audio while dictating", "", pal)
                 let hov: Option<u64> = if ptr.on(seg) is .Idle { .None } else { segment_at(seg, media_labels(), ptr.hover_x, ptr.hover_y) }
                 draw_segmented(mut fb, mut tb, seg, clip, media_labels(), anim.media.x, Option<u64>.None, hov, pal.control_well, pal)
             }
             PrefRow.AvoidBluetooth => {
-                draw_row_icon_text(mut fb, mut tb, row, switch_text_w, clip, "antenna.radiowaves.left.and.right", "Avoid Bluetooth mic", "", pal)
+                let bt_title = if std.os.macos() { "Prefer the Mac’s mic over AirPods" } else { "Prefer another mic over Bluetooth" }
+                draw_row_icon_text(mut fb, mut tb, row, switch_text_w, clip, "antenna.radiowaves.left.and.right", bt_title, "Bluetooth headsets sound worse while their mic is on", pal)
                 draw_switch(mut fb, sw, clip, anim.avoid_bt_hfp.x, anim.avoid_bt_hfp.v, sfx, pal)
             }
             PrefRow.KeepMicOpen => {
-                draw_row_icon_text(mut fb, mut tb, row, switch_text_w, clip, "mic", "Keep mic ready", "Faster start; off hides the mic indicator when idle", pal)
+                draw_row_icon_text(mut fb, mut tb, row, switch_text_w, clip, "mic", "Keep the mic ready", "Dictation starts instantly. Your system shows the mic in use", pal)
                 draw_switch(mut fb, sw, clip, anim.keep_mic_open.x, anim.keep_mic_open.v, sfx, pal)
             }
             PrefRow.KeepAudio => {
-                draw_row_icon_text(mut fb, mut tb, row, switch_text_w, clip, "recordingtape", "Keep recordings", "", pal)
+                draw_row_icon_text(mut fb, mut tb, row, switch_text_w, clip, "recordingtape", "Keep recordings", "Saves the audio so you can transcribe a dictation again", pal)
                 draw_switch(mut fb, sw, clip, anim.save_audio.x, anim.save_audio.v, sfx, pal)
             }
             PrefRow.Updates => draw_updates_pref_row(mut fb, mut tb, row, snap, ptr, clip, pal)
@@ -729,11 +736,11 @@ priv fn draw_general_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: H
     draw_hotkey_section(mut fb, mut tb, st, lay.stage, snap, anim, ptr, clip, pal)
     let inputs = ui.Rect.new(lay.prefs.x, lay.prefs.y, lay.prefs.w, lay.rows_top - DS_SECTION_GAP - lay.prefs.y)
     let options = ui.Rect.new(lay.prefs.x, lay.rows_top, lay.prefs.w, lay.prefs.y + lay.prefs.h - lay.rows_top)
-    draw_section_label(mut fb, mut tb, inputs, clip, "Speech & Input", pal)
+    draw_section_label(mut fb, mut tb, inputs, clip, "Speech & input", pal)
     draw_group(mut fb, inputs, clip, pal)
     draw_section_label(mut fb, mut tb, options, clip, "Preferences", pal)
     draw_group(mut fb, options, clip, pal)
-    draw_group_separators(mut fb, options, general_pref_count(snap), DS_ROW_H, clip, pal)
+    draw_pref_separators(mut fb, options, snap, clip, pal)
     draw_hover_pill(mut fb, lay.model_row, clip, DS_R_LIST_SEL, ptr.on(lay.model_row), pal)
     draw_hover_pill(mut fb, lay.mic_row, clip, DS_R_LIST_SEL, ptr.on(lay.mic_row), pal)
     draw_hover_pill(mut fb, lay.auto_row, clip, DS_R_LIST_SEL, ptr.on(lay.auto_row), pal)
@@ -750,7 +757,7 @@ priv fn draw_general_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: H
     }
     draw_hairline(mut fb, lay.prefs.x + 1.0, lay.mic_row.y, lay.prefs.w - 2.0, clip, pal.row_sep)
     draw_mic_row(mut fb, mut tb, st, lay, snap, o.mic, clip, pal)
-    let d_labels: Vec<str> = ["System Default"]
+    let d_labels: Vec<str> = ["System default"]
     let d_details: Vec<str> = [""]
     let d_active: u64 = 0
     for i in 0..st.mics.len() {

@@ -130,8 +130,13 @@ priv fn meeting_detail_action_slot(st: HistoryUiState, base: u64) -> u64 {
 }
 
 @budget(max_heap_allocs: 0)
+priv fn meeting_detail_back_label(st: HistoryUiState) -> str {
+    if st.width < 760.0 { "Meetings" } else { "Back to Meetings" }
+}
+
+@budget(max_heap_allocs: 0)
 priv fn meeting_detail_back_rect(st: HistoryUiState) -> ui.Rect {
-    let bw = push_button_w("chevron.left", "All")
+    let bw = push_button_w("chevron.left", meeting_detail_back_label(st))
     let y = MEETING_SEARCH_Y - st.page_scroll + (MEETING_DETAIL_BAR_H - DS_SEG_COMPACT_H) * 0.5
     ui.Rect.new(pane_content_x(st.width), y, bw, DS_SEG_COMPACT_H)
 }
@@ -645,7 +650,7 @@ priv fn draw_meetings_detail(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st
     let clip = meeting_detail_clip(st)
     let ptr = if st.pointer.pointer_inside && rect_contains(clip, st.pointer.hover_x, st.pointer.hover_y) { st.pointer } else { Pointer {} }
     let back_r = meeting_detail_back_rect(st)
-    draw_push_button(mut fb, mut tb, back_r, clip, "chevron.left", "All", ButtonTone.Plain, ptr.on(back_r), pal)
+    draw_push_button(mut fb, mut tb, back_r, clip, "chevron.left", meeting_detail_back_label(st), ButtonTone.Plain, ptr.on(back_r), pal)
     if !st.meetings.renaming && !st.meetings.trash_confirm {
         let _ = draw_meeting_detail_actions(mut fb, mut tb, st, m, ptr, clip, pal)
     }

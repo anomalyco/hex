@@ -97,9 +97,9 @@ test "companion UI parity: General SFX/Media, History ViewMode/Play/Undo & Vocab
     let r_soft = picker_row_rect(lay_sfx.sfx_list, sfx_preset_picker_index(.Soft))
     assert general_click(mut st, snap, r_soft.x + 40.0, r_soft.y + 14.0) == .SetSfxPreset { preset: .Soft }
     st.picker = .Closed
-    let r_med = general_pref_row(lay, 2)
+    let r_med = general_pref_row(snap, lay, 2)
     assert general_click(mut st, snap, r_med.x + r_med.w - DS_ROW_PX - 12.0, r_med.y + 18.0) == .SetMediaPolicy { policy: .PauseMedia }
-    let r_bt = general_pref_row(lay, 3)
+    let r_bt = general_pref_row(snap, lay, 3)
     let bt_sw = row_switch_rect(r_bt)
     assert general_click(mut st, snap, bt_sw.x + bt_sw.w * 0.5, bt_sw.y + bt_sw.h * 0.5) == .ToggleAvoidBtHfp
 
@@ -209,7 +209,7 @@ test "Appearance with the waveform: Position, pill height, Motion, switcher and 
     let want_last_anchor = if std.os.macos() { HudAnchor.Notch } else { HudAnchor.TopCenter }
     assert scope_hit_test_at(640.0, top, wave, pos.x + pos.w - 6.0, r1.y + r1.h * 0.5) == .SetAnchor { anchor: .Some(want_last_anchor) }
     let r2 = group_row_rect(c, 2, DS_ROW_H)
-    let seg = row_segmented_rect(r2, ["26", "28", "30"])
+    let seg = row_segmented_rect(r2, ["26 pt", "28 pt", "30 pt"])
     let cy2 = r2.y + r2.h * 0.5
     assert scope_hit_test_at(640.0, top, wave, seg.x + 6.0, cy2) == .SetHeight { height_pt: 26.0 }
     assert scope_hit_test_at(640.0, top, wave, seg.x + seg.w * 0.5, cy2) == .SetHeight { height_pt: 28.0 }
@@ -240,9 +240,9 @@ test "Appearance with the waveform: Position, pill height, Motion, switcher and 
 
 test "Appearance sample phrase: orb beats, a word at a time, then a held sentence" {
     assert appearance_sample_text(0.0) == "" && appearance_sample_text(0.95) == ""
-    assert appearance_sample_text(1.05) == "Let's"
+    assert appearance_sample_text(1.05) == "Let’s"
     let mid = appearance_sample_text(APPEARANCE_OPEN_CLOCK_S)
-    assert mid.len() > 0 && mid.starts_with("Let's ship the beta")
+    assert mid.len() > 0 && mid.starts_with("Let’s ship the beta")
     let full = appearance_sample_text(6.0)
     assert full.ends_with("the team.")
     assert appearance_sample_text(7.5) == ""
@@ -392,7 +392,7 @@ test "ctl framing separates reply status from free-form text" {
     assert !ctl_reply_looks_err("ok\n") && !ctl_reply_looks_err("error-free\n")
 }
 
-test "Other audio hides macOS-only Muffle off macOS while mapping imported Muffle to Duck" {
+test "Other audio hides macOS-only Muffle off macOS while mapping imported Muffle to Lower" {
     let labels = media_labels()
     let snap = SettingsSnap.of(.HexPearl, HotkeyBinding.default())
     let row = ui.Rect.new(0.0, 0.0, 520.0, DS_ROW_H)
@@ -404,7 +404,7 @@ test "Other audio hides macOS-only Muffle off macOS while mapping imported Muffl
         assert media_policy_index(.MuteOutput) == 3 && media_policy_index(.PauseMedia) == 4
     } else {
         assert labels.len() == 4
-        assert labels[0] == "Off" && labels[1] == "Duck" && labels[2] == "Mute" && labels[3] == "Pause"
+        assert labels[0] == "Off" && labels[1] == "Lower" && labels[2] == "Mute" && labels[3] == "Pause"
         assert media_policy_index(.MuffleOutput) == 1
         assert media_policy_index(.MuteOutput) == 2 && media_policy_index(.PauseMedia) == 3
         assert media_policy_at(2) == .MuteOutput && media_policy_at(3) == .PauseMedia
