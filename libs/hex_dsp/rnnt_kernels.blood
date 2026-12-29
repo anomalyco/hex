@@ -254,32 +254,7 @@ priv fn gemv_two_add_bias_f32(
 pub fn lstm_gates_step_f32(
     gates: [f32], prev_c: [f32], hidden: u64, mut out_h: [f32], mut out_c: [f32],
 ) -> bool {
-    if hidden == 0 || hidden > gates.len() / 4 { return false }
-    if prev_c.len() < hidden || out_h.len() < hidden || out_c.len() < hidden { return false }
-
-    let off_f = hidden
-    let off_g = hidden * 2
-    let off_o = hidden * 3
-    let k: u64 = 0
-    while k + 4 <= hidden {
-        let vi = std.simd.f32x4.from_array([sigmoid_f32(gates[k]), sigmoid_f32(gates[k + 1]), sigmoid_f32(gates[k + 2]), sigmoid_f32(gates[k + 3])])
-        let vf = std.simd.f32x4.from_array([sigmoid_f32(gates[off_f + k]), sigmoid_f32(gates[off_f + k + 1]), sigmoid_f32(gates[off_f + k + 2]), sigmoid_f32(gates[off_f + k + 3])])
-        let vg = std.simd.f32x4.from_array([tanh_f32(gates[off_g + k]), tanh_f32(gates[off_g + k + 1]), tanh_f32(gates[off_g + k + 2]), tanh_f32(gates[off_g + k + 3])])
-        let vo = std.simd.f32x4.from_array([sigmoid_f32(gates[off_o + k]), sigmoid_f32(gates[off_o + k + 1]), sigmoid_f32(gates[off_o + k + 2]), sigmoid_f32(gates[off_o + k + 3])])
-        let vnc = std.simd.f32x4.fma(vf, std.simd.f32x4.load_slice(prev_c, k), vi * vg)
-        std.simd.f32x4.store_slice(vnc, mut out_c, k)
-        let ca = std.simd.f32x4.to_array(vnc)
-        let vtc = std.simd.f32x4.from_array([tanh_f32(ca[0]), tanh_f32(ca[1]), tanh_f32(ca[2]), tanh_f32(ca[3])])
-        std.simd.f32x4.store_slice(vo * vtc, mut out_h, k)
-        k += 4
-    }
-    while k < hidden {
-        let nc = sigmoid_f32(gates[off_f + k]) * prev_c[k] + sigmoid_f32(gates[k]) * tanh_f32(gates[off_g + k])
-        out_c[k] = nc
-        out_h[k] = sigmoid_f32(gates[off_o + k]) * tanh_f32(nc)
-        k += 1
-    }
-    true
+    lstm_gates_step_fast_f32(gates, prev_c, hidden, mut out_h, mut out_c)
 }
 
 /// Elementwise joint hidden combination + activation (`0` = ReLU, `1` = tanh, `2` = sigmoid):

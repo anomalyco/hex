@@ -1,5 +1,6 @@
 #pragma once
 #include <stdbool.h>
+#include <stdint.h>
 #include "transcribe.h"
 #include "transcribe/parakeet.h"
 #include "../../hex_dsp/hex_dsp.h"
@@ -11,6 +12,17 @@ typedef struct {
     __typeof__(&hex_dsp_lstm_gates_step) lstm_gates_step;
     __typeof__(&hex_dsp_joint_activate_add) joint_activate_add;
     __typeof__(&hex_dsp_rnnt_decode_flat) rnnt_decode_flat;
+    __typeof__(&hex_dsp_quantize_vec_i8) quantize_vec_i8;
+    __typeof__(&hex_dsp_quantize_matrix_i8) quantize_matrix_i8;
+    __typeof__(&hex_dsp_matvec_i8) matvec_i8;
+    __typeof__(&hex_dsp_gemm_i8_batch4) gemm_i8_batch4;
+    __typeof__(&hex_dsp_rnnt_i8_open) rnnt_i8_open;
+    __typeof__(&hex_dsp_rnnt_i8_close) rnnt_i8_close;
+    __typeof__(&hex_dsp_rnnt_i8_reset) rnnt_i8_reset;
+    __typeof__(&hex_dsp_rnnt_i8_prepare) rnnt_i8_prepare;
+    __typeof__(&hex_dsp_rnnt_i8_set_layer) rnnt_i8_set_layer;
+    __typeof__(&hex_dsp_rnnt_i8_set_joint) rnnt_i8_set_joint;
+    __typeof__(&hex_dsp_rnnt_i8_decode_proj) rnnt_i8_decode_proj;
     // The Obj-C bridge catches exceptions from transcribe.cpp's vector growth.
     bool (*checkpoint)(struct transcribe_parakeet_decode_capture *, int, int,
                        const float *, const float *, int, int);
@@ -21,8 +33,12 @@ transcribe_parakeet_decode_hook_fn blood_decoder_configure(const char **name);
 void blood_decoder_reset(void);
 
 #if defined(__aarch64__)
-// Row-major weights [rows, cols], one scale per row. Bias may be NULL.
-void blood_quantize_rows_i8(const float *src, int8_t *dst, float *scales, int rows, int cols);
-void blood_matvec_i8(const int8_t *weights, const float *scales, const int8_t *x, float x_scale,
-                     const float *bias, float *out, int rows, int cols, int threads);
+// Minimal runtime-dispatched ARM64 SME2 (Apple M4/M5, SVL=64B) INT8 GEMV shim.
+// All NEON SDOT, quantization, m64xk4 packing, batch-4 GEMM, LSTM gates, and the
+// 1-thread greedy decoder live in pure Blood (libs/hex_dsp/rnnt_i8_*.blood).
+bool blood_has_sme2(void);
+void blood_sme2_gemv_i8_m64(const int8_t * __restrict Wp, const float * __restrict Ws,
+                            const int8_t * __restrict xq, float xs,
+                            const float * __restrict bias, float * __restrict out,
+                            int rows, int cols);
 #endif
