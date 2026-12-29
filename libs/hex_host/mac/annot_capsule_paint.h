@@ -41,7 +41,7 @@
         CGContextSaveGState(ctx);
         CGContextClipToRect(ctx, half ? CGRectMake(ac_snap(seam), r.origin.y, c->w.x + 1.0, r.size.height) : CGRectMake(r.origin.x, r.origin.y, ac_snap(seam) - r.origin.x, r.size.height));
         HgTouch at = half ? more : body;
-        hg_fill(ctx, all, AC_CHIP_R, hg_rgba(AC_PAPER, 0.95 + 0.05 * at.hover - 0.14 * at.press));
+        hg_draw_primary_fill(ctx, all, AC_CHIP_R, at.hover, at.press);
         CGContextRestoreGState(ctx);
     }
     hg_seam(ctx, seam, cy, 16.0, hg_black(0.16));

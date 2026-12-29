@@ -11,6 +11,7 @@ priv const MCAP_KIND_CALL_ENDED: u64 = 3
 priv const MCAP_KIND_REMINDER: u64 = 4
 priv const MCAP_KIND_SAVED: u64 = 5
 priv const MCAP_KIND_AUTO_REC: u64 = 6
+priv const MCAP_KIND_SAVING: u64 = 7
 
 // --- Action tags (1:1 parity with `decode_meeting_capsule_tag` in `src/meeting/calendar.blood`) -
 priv const MCAP_TAG_RECORD: u64 = 1

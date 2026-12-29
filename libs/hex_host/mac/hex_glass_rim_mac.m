@@ -7,6 +7,7 @@ static NSString *const RIM_CUT = @"// === HEX_HUD_QUADS ===";
 static NSString *const RIM_TAIL = @R"MSL(
 struct RimState { // HexGlassRimState
     float width, height, radius, dpp, sanguine_w, strength, zoom, voice, pulse, phase, dock_t, sent_w, sent_voice;
+    float amber_w, reach_from, reach_to;
 };
 struct RimVOut { float4 pos [[position]]; };
 
@@ -36,13 +37,26 @@ fragment float4 rim_fs(RimVOut in [[stage_in]], constant RimState &u [[buffer(0)
 
     float2 at = float2(p.x, fold_y(p.y, half_sz.y, radius));
     float2 pill = float2(half_sz.x, radius);
-    float4 light = 0.f;
-    if (u.sanguine_w > 0.f) {
-        light += orb_wrap_optics(at, pill, -d, aa, 49, u.voice, u.pulse, u.phase, u.dock_t, u.zoom, 0.f, true)
-               * u.sanguine_w * u.strength;
+    float reach = 1.f;
+    if (u.reach_to > u.reach_from) {
+        float open = smoothstep(.1f, 1.2f, half_sz.y / radius - 1.f);
+        reach = mix(1.f, 1.f - smoothstep(u.reach_from, u.reach_to, p.y + half_sz.y), open);
     }
-    if (u.sanguine_w < 1.f) {
-        light += liquid_glass_rim(at, pill, -d, aa, 15, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f) * (1.f - u.sanguine_w);
+    float heat = u.sanguine_w * reach;
+    float amber = u.amber_w * reach;
+    float left = 1.f - smoothstep(radius - half_sz.x, radius - half_sz.x + 64.f, p.x);
+    float cool = (1.f - heat) * (1.f - .62f * amber * left);
+    float4 light = 0.f;
+    if (heat > 0.f) {
+        light += orb_wrap_optics(at, pill, -d, aa, 49, u.voice, u.pulse, u.phase, u.dock_t, u.zoom, 0.f, true)
+               * heat * u.strength;
+    }
+    if (cool > 0.f) {
+        light += liquid_glass_rim(at, pill, -d, aa, 15, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f) * cool;
+    }
+    if (amber > 0.f) {
+        float4 glow = orb_wrap_optics(at, pill, -d, aa, 27, .34f, .10f, 0.f, 1.f, 1.f, 0.f, true);
+        light += float4(glow.rgb * float3(1.f, .46f, .07f), .8f * glow.a) * amber * 1.1f;
     }
     if (u.sent_w > 0.f) {
         float4 kiss = orb_wrap_optics(at, pill, -d, aa, 27, u.sent_voice, u.sent_voice, 0.f, 1.f, u.zoom, 0.f, true);
@@ -61,7 +75,7 @@ fragment float4 rim_fs(RimVOut in [[stage_in]], constant RimState &u [[buffer(0)
     return float4(rgb, max(saturate(light.a) * coverage, peak));
 }
 )MSL";
-_Static_assert(sizeof(HexGlassRimState) == 13 * sizeof(float), "RimState in the shader has the same fields");
+_Static_assert(sizeof(HexGlassRimState) == 16 * sizeof(float), "RimState in the shader has the same fields");
 
 // ---- One device, queue and pipeline for the whole process ----
 @interface HexGlassRimGPU : NSObject {

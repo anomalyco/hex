@@ -16,15 +16,18 @@ typedef struct {
     float voice, pulse;        // body and syllable onsets
     float phase;               // radians clockwise from 9 o'clock, while `dock_t` is under 1
     float dock_t;              // 1 = resting at 9 o'clock
-    float sent_w, sent_voice;  // the green light that says it went
+    float sent_w, sent_voice;    // the green light that says it went
+    float amber_w;               // 1 = still, docked amber light (paused), ducking clear glass on the left
+    float reach_from, reach_to;  // fade coloured light from the top edge on a tall card (0, 0 = none)
 } HexGlassRimState;
 
 // What a surface wants from its rim this frame.
 typedef struct {
     double level;   // live voice, 0 to 1
     bool sanguine;  // rather than clear glass
+    bool amber;     // still, docked amber light while paused
     bool orbit;     // run round the rim instead of resting at 9 o'clock
-    bool breathe;   // a slow swell under the voice while a microphone is open
+    float breathe;  // 0 to 1: amount of slow swell under the voice (0 settles to still)
     bool still;     // Reduce Motion: a steady light that only cross-fades
 } HexRimAim;
 
@@ -36,12 +39,13 @@ typedef struct {
     double sent;                      // seconds since it went, or less than 0
     bool docked;                      // on its way to 9 o'clock, or there
     HgTrack sanguine;
+    HgTrack amber;
 } HexRimMotion;
 
 enum { HEX_RIM_STILL = 0, HEX_RIM_BREATHES, HEX_RIM_MOVES };
 
 static const double HEX_RIM_TURN = 2.0 * M_PI, HEX_RIM_FLASH = 0.275, HEX_RIM_BREATH = 1.9;
-static const HgCurve HEX_RIM_WARM = { 0.18, 0.0 }, HEX_RIM_COOL = { 0.80, 0.0 };
+static const HgCurve HEX_RIM_WARM = { 0.18, 0.0 }, HEX_RIM_COOL = { 0.80, 0.0 }, HEX_RIM_PAUSE = { 0.42, 0.0 };
 static const double HEX_RIM_SENT_WAIT = 0.06, HEX_RIM_SENT_RISE = 0.16, HEX_RIM_SENT_HOLD = 0.26, HEX_RIM_SENT_DECAY = 0.34;
 
 // An exponential chase that lands, so a rim at rest is exactly the same from frame to frame.
@@ -100,19 +104,27 @@ static inline int hex_rim_step(HexRimMotion *m, HexRimAim aim, double dt) {
     if (m->sent >= 0.0) m->sent += dt;
     if (m->sent > HEX_RIM_SENT_WAIT + HEX_RIM_SENT_HOLD && hex_rim_sent_w(m) < 0.004) m->sent = -1.0;
     m->sanguine.to = aim.sanguine ? 1.0 : 0.0;
-    bool moves = hg_step_two(&m->sanguine, HEX_RIM_WARM, HEX_RIM_COOL, dt, 0.002) || m->sent >= 0.0;
-    if (m->sanguine.x <= 0.0 && !aim.sanguine) { // clear glass has no light to place
+    m->amber.to = aim.amber ? 1.0 : 0.0;
+    HgCurve cool = aim.amber ? HEX_RIM_PAUSE : HEX_RIM_COOL;
+    bool moves = hg_step_two(&m->sanguine, HEX_RIM_WARM, cool, dt, 0.002);
+    moves |= hg_step_two(&m->amber, HEX_RIM_PAUSE, HEX_RIM_PAUSE, dt, 0.002);
+    moves |= m->sent >= 0.0;
+    if (m->sanguine.x <= 0.0 && !aim.sanguine) { // clear glass and still amber have no moving light to place
         double sent = m->sent;
+        HgTrack amber = m->amber;
         *m = hex_rim_at_rest(false);
         m->sent = sent;
+        m->amber = amber;
         return moves ? HEX_RIM_MOVES : HEX_RIM_STILL;
     }
     double level = aim.still ? 0.0 : hg_unit(aim.level), floor = 0.0;
+    double breathe = hg_unit(aim.breathe);
+    bool swelling = breathe > 0.001;
     if (aim.still) floor = 0.22;
     else if (aim.orbit) floor = 0.80;
-    else if (aim.breathe) floor = 0.15 + 0.07 * sin(m->breath * HEX_RIM_TURN / HEX_RIM_BREATH);
+    else if (aim.sanguine) floor = 0.15 + (swelling ? 0.07 * breathe * sin(m->breath * HEX_RIM_TURN / HEX_RIM_BREATH) : 0.0);
     const double was[] = { m->voice, m->fast, m->slow, m->floor };
-    m->breath = fmod(m->breath + dt, HEX_RIM_BREATH);
+    if (swelling) m->breath = fmod(m->breath + dt, HEX_RIM_BREATH);
     m->voice = hex_rim_chase(m->voice, level, dt, 0.075, 0.260);
     m->fast = hex_rim_chase(m->fast, level, dt, 0.022, 0.105);
     m->slow = hex_rim_chase(m->slow, level, dt, 0.220, 0.460);
@@ -128,12 +140,19 @@ static inline int hex_rim_step(HexRimMotion *m, HexRimAim aim, double dt) {
     if (aim.orbit) hex_rim_step_orbit(m, fmax(m->voice, m->floor), dt);
     else hex_rim_step_dock(m, dt);
     if (moves || aim.orbit || m->vel != 0.0 || m->dock < 1.0 || m->age < HEX_RIM_FLASH) return HEX_RIM_MOVES;
-    return aim.breathe || was[3] != m->floor ? HEX_RIM_BREATHES : HEX_RIM_STILL;
+    return swelling || was[3] != m->floor ? HEX_RIM_BREATHES : HEX_RIM_STILL;
 }
 // The light as it is now. Its surface adds the size, the corners and the screen.
 static inline HexGlassRimState hex_rim_state(const HexRimMotion *m) {
     double sent = hex_rim_sent_w(m);
-    HexGlassRimState s = { .strength = 1.0f, .zoom = 1.0f, .dock_t = 1.0f, .sent_w = (float)sent, .sent_voice = sent > 0.0 ? 0.42f : 0.0f };
+    HexGlassRimState s = {
+        .strength = 1.0f,
+        .zoom = 1.0f,
+        .dock_t = 1.0f,
+        .sent_w = (float)sent,
+        .sent_voice = sent > 0.0 ? 0.42f : 0.0f,
+        .amber_w = (float)hg_unit(m->amber.x),
+    };
     if (m->sanguine.x <= 0.0) return s;
     double flash = hex_rim_flash(m), loose = 1.0 - m->dock;
     s.sanguine_w = (float)hg_unit(m->sanguine.x);

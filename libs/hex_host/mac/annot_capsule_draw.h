@@ -15,7 +15,7 @@ static const CGFloat AC_KEY_R = 15.0; // a round key, drawn a point inside its p
 static const CGFloat AC_TOP_GAP = 12.0;
 static const CGFloat AC_PAD_X = 44.0, AC_PAD_TOP = 34.0, AC_PAD_BOT = 52.0; // room for the shadow
 
-static const uint32_t AC_CORAL = 0xFF7A6E, AC_TICK = 0x4FE07A, AC_FROST = 0xF4F2EF, AC_PAPER = 0xF8F7F5;
+static const uint32_t AC_CORAL = 0xFF7A6E, AC_TICK = 0x4FE07A;
 static const uint32_t AC_INK = 0xFF3B30, AC_LASER = 0xFF2930, AC_LASER_HOT = 0xFFF7F7;
 
 static inline CGFloat ac_snap(CGFloat v) { return hg_snap(v, hg_screen_dpp); } // set before each plate is painted
@@ -24,11 +24,6 @@ static inline CGFloat ac_snap(CGFloat v) { return hg_snap(v, hg_screen_dpp); } /
 static inline void ac_disc(CGContextRef ctx, CGFloat cx, CGFloat cy, CGFloat rad, NSColor *c) {
     CGContextSetFillColorWithColor(ctx, c.CGColor);
     CGContextFillEllipseInRect(ctx, CGRectMake(cx - rad, cy - rad, rad * 2.0, rad * 2.0));
-}
-static inline void ac_vfade(CGContextRef ctx, NSColor *top, NSColor *bottom, CGFloat y0, CGFloat y1) {
-    CGGradientRef g = hg_gradient(@[ top, bottom ]);
-    CGContextDrawLinearGradient(ctx, g, CGPointMake(0.0, y0), CGPointMake(0.0, y1), 0);
-    CGGradientRelease(g);
 }
 static inline void ac_draw_image(CGContextRef ctx, CGRect r, CGImageRef img) { // upright, though y runs down
     CGContextSaveGState(ctx);
@@ -47,20 +42,7 @@ static inline BOOL ac_in_round(NSPoint p, NSRect r, CGFloat rad) {
 
 // A sentence with nowhere to end: it fades out over its last letters instead of stopping at three dots.
 static inline void ac_text_tail(CGContextRef ctx, NSString *s, int f, CGFloat x, CGFloat midY, CGFloat maxW, NSColor *c) {
-    if (s.length == 0 || maxW < 4.0) return;
-    id line = hg_line(s, f);
-    if (hg_line_w(line) <= maxW + 0.5) { hg_draw_line(ctx, line, f, x, midY, c); return; }
-    CGRect box = CGRectMake(x - 1.0, midY - 11.0, maxW + 1.0, 22.0);
-    CGContextSaveGState(ctx);
-    CGContextClipToRect(ctx, box);
-    CGContextBeginTransparencyLayerWithRect(ctx, box, NULL);
-    hg_draw_line(ctx, line, f, x, midY, c);
-    CGContextSetBlendMode(ctx, kCGBlendModeDestinationIn);
-    CGGradientRef g = hg_gradient(@[ hg_black(1.0), hg_black(0.0) ]);
-    CGContextDrawLinearGradient(ctx, g, CGPointMake(x + fmax(0.0, maxW - 30.0), 0.0), CGPointMake(x + maxW, 0.0), kCGGradientDrawsBeforeStartLocation);
-    CGGradientRelease(g);
-    CGContextEndTransparencyLayer(ctx);
-    CGContextRestoreGState(ctx);
+    hg_text_tail(ctx, s, f, x, midY, maxW, c);
 }
 
 // ---- Icons: DONE, WARN and SPIN are what a badge shows, the rest SF Symbols ----
@@ -141,18 +123,11 @@ static inline void ac_draw_meter(CGContextRef ctx, CGFloat x, CGFloat midY, cons
 }
 static inline CGRect ac_key(CGRect r) { return CGRectInset(r, 1.0, 1.0); }
 static inline void ac_draw_key(CGContextRef ctx, CGRect r, CGFloat hov, CGFloat prs) {
-    hg_fill(ctx, ac_key(r), AC_KEY_R, hg_white(0.085 + 0.06 * hov + 0.03 * prs));
-    hg_stroke(ctx, ac_key(r), AC_KEY_R, 0.5, hg_white(0.07));
+    hg_draw_chip(ctx, ac_key(r), AC_KEY_R, (HgTouch){ hov, prs, 0.0 });
 }
 // Deep crimson glass, lit from above, and a square that stays the brightest thing on it.
 static inline void ac_draw_stop(CGContextRef ctx, CGRect r, CGFloat hov, CGFloat prs) {
-    CGRect key = ac_key(r);
-    CGContextSaveGState(ctx);
-    hg_clip(ctx, key, AC_KEY_R);
-    ac_vfade(ctx, hg_mix(0xB8332E, 1.0, 0xDA443D, 1.0, hov), hg_mix(0x8C1C1C, 1.0, 0xAE2826, 1.0, hov), CGRectGetMinY(key), CGRectGetMaxY(key));
-    if (prs > 0.0) hg_fill(ctx, key, AC_KEY_R, hg_black(0.22 * prs));
-    CGContextRestoreGState(ctx);
-    hg_stroke(ctx, key, AC_KEY_R, 0.5, hg_rgba(0xFFB4AA, 0.34));
+    hg_draw_stop_fill(ctx, ac_key(r), AC_KEY_R, hov, prs);
     hg_fill(ctx, CGRectMake(CGRectGetMidX(r) - 4.5, CGRectGetMidY(r) - 4.5, 9.0, 9.0), 2.25, hg_white(0.98));
 }
 // At rest the pen is as quiet a key as its neighbours. While it draws it is lit: dark ink on frost. The laser is
@@ -163,11 +138,11 @@ static inline void ac_draw_pen(CGContextRef ctx, CGRect r, const AcPen *pen, CGF
     ac_draw_key(ctx, r, hov, prs);
     if (on > 0.002) {
         if (hot > 0.002) hg_glow(ctx, cx, cy, 21.0, AC_LASER, 0.85 * on * hot);
-        hg_fill(ctx, key, AC_KEY_R, hg_rgba(AC_FROST, 0.92 * on));
+        hg_fill(ctx, key, AC_KEY_R, hg_rgba(HG_FROST, HG_FROST_ON * on));
         if (hot > 0.002) hg_stroke(ctx, key, AC_KEY_R, 1.5, hg_rgba(AC_LASER, on * hot));
     }
     ac_icon(ctx, AC_G_PEN, cx, cy, 14.0, NSFontWeightMedium, hg_white((0.88 + 0.12 * hov) * (1.0 - on)));
-    if (on > 0.002) ac_icon(ctx, AC_G_PEN, cx, cy, 14.0, hot > 0.5 ? NSFontWeightSemibold : NSFontWeightMedium, hg_mix(0x101014, 0.95 * on, 0xE0141C, on, hot));
+    if (on > 0.002) ac_icon(ctx, AC_G_PEN, cx, cy, 14.0, hot > 0.5 ? NSFontWeightSemibold : NSFontWeightMedium, hg_mix(HG_DARK_INK, 0.95 * on, 0xE0141C, on, hot));
 }
 
 // ---- Sent ----

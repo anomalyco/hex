@@ -11,7 +11,7 @@ static int rim_run(HexRimMotion *m, HexRimAim aim, double secs) {
 static BOOL same_light(HexGlassRimState a, HexGlassRimState b) { return memcmp(&a, &b, sizeof a) == 0; }
 
 static void test_the_light_runs_and_lands(void) {
-    const HexRimAim listen = { .sanguine = true, .breathe = true }, work = { .sanguine = true, .orbit = true }, done = { 0 };
+    const HexRimAim listen = { .sanguine = true, .breathe = 1.0f }, work = { .sanguine = true, .orbit = true }, done = { 0 };
     // Off with a flash, round the rim and home to 9 o'clock without swinging back.
     HexRimMotion m;
     hex_rim_launch(&m);
@@ -85,6 +85,36 @@ static void test_the_light_runs_and_lands(void) {
         }
         assert(s.sanguine_w == 1.0f && s.voice == 0.22f && hex_rim_step(&m, calm, FRAME) == HEX_RIM_STILL);
     }
+
+    // Float breathe: 0.5 swells less than 1.0, and 0.0 settles to HEX_RIM_STILL at a steady 0.15 floor.
+    m = hex_rim_at_rest(true);
+    HexRimAim half = { .sanguine = true, .breathe = 0.5f };
+    rim_run(&m, half, 1.0);
+    double hLow = 1.0, hHigh = 0.0;
+    for (int i = 0; i < 240; i++) {
+        assert(hex_rim_step(&m, half, FRAME) == HEX_RIM_BREATHES);
+        hLow = fmin(hLow, hex_rim_state(&m).voice);
+        hHigh = fmax(hHigh, hex_rim_state(&m).voice);
+    }
+    assert((hHigh - hLow) > 0.02 && (hHigh - hLow) < (high - low) * 0.75);
+    HexRimAim quiet = { .sanguine = true, .breathe = 0.0f };
+    assert(rim_run(&m, quiet, 2.0) == HEX_RIM_STILL);
+    s = hex_rim_state(&m);
+    assert(fabsf(s.voice - 0.15f) < 0.002f && s.sanguine_w == 1.0f);
+    rim_run(&m, quiet, 1.0);
+    assert(same_light(s, hex_rim_state(&m)));
+
+    // Amber (paused): Sanguine cools in ~0.42 s critical, amber_w rises to 1, and then the rim is still.
+    HexRimAim paused = { .amber = true };
+    int pn = 0;
+    while (hex_rim_step(&m, paused, FRAME) != HEX_RIM_STILL) {
+        assert(++pn < 180);
+    }
+    assert(pn > 20 && pn < 120);
+    s = hex_rim_state(&m);
+    assert(s.sanguine_w == 0.0f && s.amber_w == 1.0f && s.dock_t == 1.0f);
+    rim_run(&m, paused, 1.0);
+    assert(same_light(s, hex_rim_state(&m)));
 }
 static void test_it_leaves_as_a_pill_first(void) {
     for (int open = 0; open < 2; open++) {
@@ -269,6 +299,27 @@ static void test_the_light_fits_any_glass_and_is_drawn_once(void) {
         for (CGFloat y = 40.0; y < 240.0; y += 8.0) assert(glow(t, CGRectMake(0, y, 1, 8)).a > 30.0 && glow(t, CGRectMake(359, y, 1, 8)).a > 30.0);
         assert(glow(t, CGRectMake(0, 0, 2, 2)).a == 0.0 && glow(t, CGRectMake(358, 278, 2, 2)).a == 0.0);
         if (i == 0) assert(red(glow(t, CGRectMake(0, 0, 40, 40))) > red(glow(t, CGRectMake(320, 0, 40, 40))) * 3.0);
+    }
+
+    // Amber sits docked on the left and is warmer than clear glass; reach_from/reach_to keeps Sanguine with the header.
+    {
+        id<MTLTexture> pt = canvas(160.0, 36.0);
+        HexGlassRimState amb = { .width = 160, .height = 36, .radius = 18, .dpp = 2, .strength = 1, .zoom = 1, .dock_t = 1, .amber_w = 1 };
+        assert([rim renderState:amb intoTexture:pt]);
+        Glow al = glow(pt, CGRectMake(0, 4, 10, 28));
+        Glow ar = glow(pt, CGRectMake(150, 4, 10, 28));
+        assert(al.r > al.g && al.g > al.b && (al.r - al.b) > (ar.r - ar.b) * 3.0);
+
+        id<MTLTexture> ct = canvas(272.0, 193.0);
+        HexGlassRimState card = {
+            .width = 272, .height = 193, .radius = 22, .dpp = 2,
+            .sanguine_w = 1, .strength = 1, .zoom = 1, .voice = 0.7f, .pulse = 0.3f, .dock_t = 1,
+            .reach_from = 18, .reach_to = 92,
+        };
+        assert([rim renderState:card intoTexture:ct]);
+        double topRed = red(glow(ct, CGRectMake(0, 6, 12, 24)));
+        double botRed = red(glow(ct, CGRectMake(0, 120, 12, 48)));
+        assert(topRed > 10.0 && fabs(botRed) < 1.5);
     }
 
     // The same light on the same glass is not drawn again, and glass that can't be seen not at all.
