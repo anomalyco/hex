@@ -40,6 +40,15 @@ static int count_open_fds_in(const char *prefix) {
     return count;
 }
 
+static BOOL wait_for_fds_closed(const char *prefix, uint64_t timeoutMs) {
+    uint64_t deadline = hex_now_ms() + timeoutMs;
+    for (;;) {
+        if (count_open_fds_in(prefix) == 0) return YES;
+        if (hex_now_ms() >= deadline) return NO;
+        usleep(10000);
+    }
+}
+
 static BOOL dir_has_sb_file(NSString *dir) {
     NSArray<NSString *> *items = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:dir error:nil];
     for (NSString *name in items) {
@@ -593,7 +602,8 @@ static void test_writer_released_before_remove_temp_and_cancel_closes_fd(void) {
     assert(wait_for_terminal(5000));
     drain_ctrl_queue();
     assert(![[NSFileManager defaultManager] fileExistsAtPath:tempDir2]);
-    assert(count_open_fds_in(root.fileSystemRepresentation) == 0);
+    // AVFoundation finishes closing a cancelled writer's FD asynchronously on its internal queue.
+    assert(wait_for_fds_closed(root.fileSystemRepresentation, 2000));
     [[NSFileManager defaultManager] removeItemAtPath:root error:nil];
 }
 
