@@ -201,25 +201,23 @@ test "general cleanup subtitle and labs section 3 gate unsupported platform cont
 
     let overlays = host_overlays_supported()
     let llay = lv_layout(st.width, 0.0, snap)
-    assert lv_c3_row_count() == (if overlays { 5 } else { 2 })
+    assert lv_c3_row_count() == (if overlays { 3 } else { 2 })
     assert llay.c3.h == lv_c3_row_count().to_f32() * lv_row_h
     let r0 = group_row_rect(llay.c3, 0, lv_row_h)
     let r1 = group_row_rect(llay.c3, 1, lv_row_h)
     let r2 = group_row_rect(llay.c3, 2, lv_row_h)
     let r3 = group_row_rect(llay.c3, 3, lv_row_h)
-    let r4 = group_row_rect(llay.c3, 4, lv_row_h)
     assert labs_pane_click(mut st, snap, r0.x + 40.0, r0.y + 20.0) == .Some(.ToggleHistoryStatsStrip)
     assert labs_pane_click(mut st, snap, r1.x + 40.0, r1.y + 20.0) == .Some(.ToggleMeetingExcludeDictation)
     assert labs_pane_click(mut st, snap, r2.x + 40.0, r2.y + 20.0) == (if overlays { .Some(.ToggleHideMeetingMenuBarTimer) } else { .None })
-    assert labs_pane_click(mut st, snap, r3.x + 40.0, r3.y + 20.0) == (if overlays { .Some(.ToggleScreenshotAutoClose) } else { .None })
-    assert labs_pane_click(mut st, snap, r4.x + 40.0, r4.y + 20.0) == (if overlays { .Some(.ToggleConfirmQuickAccessDelete) } else { .None })
+    assert labs_pane_click(mut st, snap, r3.x + 40.0, r3.y + 20.0) is .None
 
     let lfb = ui.engine.FrameBuffers.new()
     let ltb: Vec<u8> = []
     draw_labs_pane(mut lfb, mut ltb, st, snap, full, Palette.dark())
     let labs_txt = std.text.from_utf8(ltb) ?? ""
-    assert labs_txt.contains("Auto-close quick access cards") == overlays
-    assert labs_txt.contains("Confirm quick access delete") == overlays
+    assert !labs_txt.contains("Auto-close quick access cards")
+    assert !labs_txt.contains("Confirm quick access delete")
 }
 
 test "keep_mic_open defaults true, round-trips, gates idle close, and opens on StartRequested" {

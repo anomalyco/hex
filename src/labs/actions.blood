@@ -3,7 +3,6 @@
 namespace hex
 
 priv const LABS_NS_PER_MIN: u64 = 60_000_000_000
-priv const LABS_CONFIRM_DELETE_MS: u64 = 4_000
 
 priv fn load_labs_settings(mut db: bsqlite.Database) -> (LabsSettings, LabsTexts) needs { std.sys.Fs } {
     let l = LabsSettings {}
@@ -40,6 +39,8 @@ priv fn labs_sync_runtime(mut app: LiveRuntime) needs { hex_host.StatusHost } {
     app.machine.cfg.toggle_stop_immediately = app.settings.labs.toggle_stop_immediately
     app.history.labs_ui.sync_from(app.settings.labs_texts)
     host_thumb_set_auto_close(app.settings.labs.screenshot_auto_close)
+    host_thumb_set_confirm_delete(app.settings.labs.confirm_quick_access_delete)
+    sync_captures_panel_mem(mut app)
     sync_live_status_visibility(mut app)
     labs_sync_hud_bottom_gap(mut app)
     app.settings.hk_swallow.valid = false
@@ -58,6 +59,7 @@ priv fn labs_set_setting_runtime(mut app: LiveRuntime, key: str, canon: str) -> 
         || key == "labs_hud_bottom_gap"
         || key == "share_dictation_shortcut"
         || key == "screenshot_auto_close"
+        || key == "confirm_quick_access_delete"
     {
         labs_sync_runtime(mut app)
     } else if key == "signature_text" || key == "clipboard_phrase_text" {
@@ -360,23 +362,4 @@ priv fn labs_check_return_to_app(mut settings: LiveSettings, fallback_bundle: st
     if now_ns < settings.return_deadline_ns { return .Defer }
     settings.return_deadline_ns = 0
     .CopyFallback
-}
-
-/// Gate for deleting a capture from the quick-access thumbnail card when confirmation is enabled.
-priv fn labs_confirm_thumb_delete(mut app: LiveRuntime, path: str, now_ms: u64) -> bool needs { hex_host.StatusHost } {
-    if !app.settings.labs.confirm_quick_access_delete { return true }
-    if app.capture.pending_trash_path == path && now_ms <= app.capture.pending_trash_until_ms {
-        app.capture.pending_trash_path = ""
-        app.capture.pending_trash_until_ms = 0
-        app.history.status_note = ""
-        return true
-    }
-    app.capture.pending_trash_path = path.clone()
-    app.capture.pending_trash_until_ms = now_ms + LABS_CONFIRM_DELETE_MS
-    let is_vid = path.ends_with(".mov") || path.ends_with(".mp4")
-    let kind = if is_vid { CaptureKind.Recording } else { CaptureKind.Screenshot }
-    let _ = host_thumb_push(path, kind.code(), app.capture.settings.stack_corner.code())
-    app.history.status_note = if std.os.windows() { "Click delete again within 4 s to delete capture." } else { "Click delete again within 4 s to trash capture." }
-    app.history.dirty = true
-    false
 }

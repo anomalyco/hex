@@ -35,7 +35,7 @@ priv struct LabsSettings {
     history_stats_strip: bool = true
     meeting_exclude_dictation: bool = false
     hide_meeting_menu_bar_timer: bool = false
-    screenshot_auto_close: bool = false
+    screenshot_auto_close: bool = true
     confirm_quick_access_delete: bool = false
 }
 
@@ -238,7 +238,7 @@ priv fn labs_key_specs() -> Vec<LabsKeySpec> {
         LabsKeySpec { key: "history_stats_strip", kind: LabsKeyKind.Bool, default_val: "1" },
         LabsKeySpec { key: "meeting_exclude_dictation", kind: LabsKeyKind.Bool, default_val: "0" },
         LabsKeySpec { key: "hide_meeting_menu_bar_timer", kind: LabsKeyKind.Bool, default_val: "0" },
-        LabsKeySpec { key: "screenshot_auto_close", kind: LabsKeyKind.Bool, default_val: "0" },
+        LabsKeySpec { key: "screenshot_auto_close", kind: LabsKeyKind.Bool, default_val: "1" },
         LabsKeySpec { key: "confirm_quick_access_delete", kind: LabsKeyKind.Bool, default_val: "0" },
         LabsKeySpec { key: "hide_menu_bar_icon", kind: LabsKeyKind.Bool, default_val: "0" },
         // Distinct from `hud_height` (pill thickness: 26|28|30 pt).

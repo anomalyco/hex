@@ -443,12 +443,29 @@ static void test_thumb_contract(const char *png_u8, const char *wide_u8) {
     CHECK(c->stay_run && fabs(ts_remaining(c, 162.0) - 8.0) < 0.01);
     CHECK(hex_mac_thumb_set_auto_close(0) == 1 && !c->stay_run && c->stay_left == TS_AUTO_CLOSE_SEC);
 
-    // Action codes 1..5; trash removes card; ring overflow keeps newest 32; clear rejects stale token.
+    // Action codes 1..5; trash waits for resolve_delete; ring overflow keeps newest 32; clear rejects stale token.
     ts_do_action(c, TS_ACT_OPEN); ts_do_action(c, TS_ACT_COPY); CHECK(c->copied);
     ts_do_action(c, TS_ACT_PIN); ts_do_action(c, TS_ACT_REVEAL); ts_do_action(c, TS_ACT_TRASH);
-    CHECK(g_ts_n == 1);
+    CHECK(g_ts_n == 2 && c->delete_pending);
+    ts_do_action(c, TS_ACT_TRASH); // duplicate ignored while pending
     uint64_t exp_a[5] = { 1, 2, 3, 5, 4 };
     for (int i = 0; i < 5; i++) { uint64_t n = hex_mac_thumb_poll(&act, 1, buf, sizeof(buf)); CHECK(act == exp_a[i] && n == strlen(wide_u8) && !memcmp(buf, wide_u8, n)); }
+    CHECK(hex_mac_thumb_poll(&act, 1, buf, sizeof(buf)) == 0 && act == 0);
+    // Failed delete keeps the card in place and clears delete_pending.
+    CHECK(hex_mac_thumb_resolve_delete((const uint8_t *)wide_u8, strlen(wide_u8), 0) == 1);
+    CHECK(g_ts_n == 2 && !c->delete_pending);
+    // Confirm-delete on: cancel keeps card without enqueueing; confirm enqueues and resolve(1) removes it.
+    CHECK(hex_mac_thumb_set_confirm_delete(1) == 1);
+    g_ts_test_confirm_rc = false;
+    ts_do_action(c, TS_ACT_TRASH);
+    CHECK(g_ts_n == 2 && !c->delete_pending && hex_mac_thumb_poll(&act, 1, buf, sizeof(buf)) == 0);
+    g_ts_test_confirm_rc = true;
+    ts_do_action(c, TS_ACT_TRASH);
+    CHECK(g_ts_n == 2 && c->delete_pending && hex_mac_thumb_poll(&act, 1, buf, sizeof(buf)) == strlen(wide_u8) && act == 4);
+    CHECK(hex_mac_thumb_resolve_delete((const uint8_t *)wide_u8, strlen(wide_u8), 1) == 1);
+    CHECK(g_ts_n == 1);
+    CHECK(hex_mac_thumb_set_confirm_delete(0) == 1);
+    g_ts_test_confirm_rc = false;
     for (int i = 0; i < 40; i++) ts_enqueue((uint64_t)(i + 1), "p.png", t1);
     CHECK(g_ts_cnt == TS_RING_N && hex_mac_thumb_poll(&act, 1, buf, sizeof(buf)) == 5 && act == 9u);
     for (int i = 0; i < 8; i++) CHECK(hex_mac_thumb_push((const uint8_t *)png_u8, strlen(png_u8), 0, 2) > 0);
