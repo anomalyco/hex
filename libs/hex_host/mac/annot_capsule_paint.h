@@ -40,10 +40,11 @@
     for (int half = 0; half < 2; half++) {
         CGContextSaveGState(ctx);
         CGContextClipToRect(ctx, half ? CGRectMake(ac_snap(seam), r.origin.y, c->w.x + 1.0, r.size.height) : CGRectMake(r.origin.x, r.origin.y, ac_snap(seam) - r.origin.x, r.size.height));
-        hg_draw_control(ctx, all, AC_CHIP_R, HG_SOLID, half ? more : body, YES);
+        HgTouch at = half ? more : body;
+        hg_fill(ctx, all, AC_CHIP_R, hg_rgba(AC_PAPER, 0.95 + 0.05 * at.hover - 0.14 * at.press));
         CGContextRestoreGState(ctx);
     }
-    hg_seam(ctx, seam, cy, 16.0, hg_black(0.18));
+    hg_seam(ctx, seam, cy, 16.0, hg_black(0.16));
     CGFloat x = r.origin.x + AC_CHIP_PX, lead = hg_line_w(hg_line(@"Send to ", HG_F_LEAD));
     hg_text(ctx, @"Send to ", HG_F_LEAD, x, cy, 90.0, -1, hg_rgba(0x101014, 0.62));
     hg_text(ctx, e->label, HG_F_STRONG, x + lead, cy, seam - 10.0 - x - lead, -1, hg_control_ink(HG_SOLID, body, NO, YES));
@@ -51,12 +52,11 @@
     CGContextRotateCTM(ctx, M_PI * picker->turn.x);
     ac_icon(ctx, AC_G_CHEVRON, 0.0, 0.0, 10.5, NSFontWeightSemibold, hg_rgba(0x101014, 0.70 + 0.25 * more.hover));
 }
-- (void)paintThumb:(CGRect)r hover:(CGFloat)hov ctx:(CGContextRef)ctx {
+// Every corner alike, and well clear of the glass's own, so it is the same picture on the pill and over the list.
+- (void)paintThumb:(CGRect)box hover:(CGFloat)hov ctx:(CGContextRef)ctx {
+    CGRect r = CGRectMake(box.origin.x, CGRectGetMidY(box) - AC_THUMB_H * 0.5, box.size.width, AC_THUMB_H);
     CGContextSaveGState(ctx);
-    CGFloat rest = AC_THUMB_R, foot = [self thumbFoot];
-    CGContextBeginPath(ctx);
-    ac_add_nested(ctx, r, rest, AC_CHIP_R, foot);
-    CGContextClip(ctx);
+    hg_clip(ctx, r, AC_THUMB_R);
     hg_fill(ctx, r, 0.0, hg_white(HG_HAIR));
     CGImageRef img = (__bridge CGImageRef)thumb;
     if (img) {
@@ -67,11 +67,7 @@
         if (hov > 0.002) hg_fill(ctx, r, 0.0, hg_white(0.12 * hov));
     }
     CGContextRestoreGState(ctx);
-    CGContextBeginPath(ctx);
-    ac_add_nested(ctx, CGRectInset(r, 0.25, 0.25), rest - 0.25, AC_CHIP_R - 0.25, foot - 0.25);
-    CGContextSetLineWidth(ctx, 0.5);
-    CGContextSetStrokeColorWithColor(ctx, hg_white(0.22 + 0.30 * hov).CGColor);
-    CGContextStrokePath(ctx);
+    hg_stroke(ctx, r, AC_THUMB_R, 0.5, hg_white(0.30 + 0.30 * hov));
 }
 - (void)paint:(HexAnnotElem *)e of:(HexAnnotGroup *)g ctx:(CGContextRef)ctx rect:(CGRect)r {
     CGFloat hov = hg_unit(e->hover.x), prs = hg_unit(e->press.x), x = r.origin.x, w = r.size.width, cx = CGRectGetMidX(r), cy = CGRectGetMidY(r);
@@ -79,9 +75,10 @@
     double s = e->swap.x;
     BOOL still = stage.reduced;
     switch (e->el) {
-    case AC_EL_ORB: ac_draw_orb(ctx, cx, cy, clock, hg_unit(meter.voice.level), still || !recLive); break;
     case AC_EL_CLOCK: hg_text(ctx, e->label, HG_F_CLOCK, x, cy, e->w.to + 1.0, -1, hg_white(HG_INK)); break;
-    case AC_EL_METER: hg_draw_meter(ctx, x, cy, AC_BAR_H, AC_BARS, AC_BAR_W, AC_BAR_STEP, &meter, clock, still, YES); break;
+    case AC_EL_METER:
+        ac_draw_meter(ctx, x, cy, &meter, clock, still);
+        break;
     case AC_EL_BADGE:
         if (e->glyph == AC_G_DONE) ac_draw_badge(ctx, cx, cy, s, still);
         else if (e->glyph == AC_G_WARN) hg_draw_symbol(ctx, @"exclamationmark.triangle.fill", 15.5, NSFontWeightMedium, cx, cy - 0.5, hg_rgba(HG_AMBER, 1.0));
@@ -119,9 +116,9 @@
         BOOL named = e->label.length > 0, done = e->glyph == AC_G_CHECK;
         double tick = done ? s : e->oldGlyph == AC_G_CHECK ? 1.0 - hg_unit(s) : 0.0;
         CGFloat ix = named ? x + 20.0 : cx;
-        int kind = named ? HG_SOLID : HG_QUIET;
-        NSColor *ink = hg_control_ink(kind, at, NO, YES);
-        hg_draw_control(ctx, r, AC_CHIP_R, kind, at, YES);
+        NSColor *ink = hg_control_ink(named ? HG_SOLID : HG_SOFT, at, NO, YES);
+        if (named) hg_draw_control(ctx, r, AC_CHIP_R, HG_SOLID, at, YES);
+        else ac_draw_key(ctx, r, hov, prs);
         CGContextSetAlpha(ctx, hg_unit(1.0 - 2.2 * tick));
         ac_icon(ctx, AC_G_COPY, ix, cy, 12.5, NSFontWeightMedium, ink);
         CGContextSetAlpha(ctx, done ? 1.0 : hg_unit(tick * 1.6));

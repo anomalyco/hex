@@ -6,6 +6,8 @@
 //   - Inside a state only what changes dissolves. The rest rides the walls and stays sharp.
 //   - What is on its way out is a picture of itself: it is never drawn again, so nothing that happens to the
 //     state it showed can blank or change it.
+//   - The light on the rim says what the island is doing: Sanguine and docked at the left while it listens,
+//     running round it while it works, clear glass when it is done, and a green kiss when something has been sent.
 //   - stepTo: advances every spring and puts the layers where they are, so tests can run any morph on
 //     synthetic time. It also says how fast the display link still needs to run.
 //   - Zero NSButton subviews, zero sparkle icons.
@@ -18,13 +20,15 @@
 // Island modes: recording (0) and hex_mac_annot_capsule_set_result kinds (1..5).
 enum { AC_REC = 0, AC_PROCESSING = 1, AC_SAVED = 2, AC_SENDING = 3, AC_SENT = 4, AC_ERROR = 5 };
 // What sits in the island without taking clicks. Controls go by their AC_HIT_* code.
-enum { AC_EL_ORB = 60, AC_EL_CLOCK, AC_EL_METER, AC_EL_BADGE, AC_EL_TITLE, AC_EL_DETAIL };
+enum { AC_EL_CLOCK = 60, AC_EL_METER, AC_EL_BADGE, AC_EL_TITLE, AC_EL_DETAIL };
 // How fast frames are still needed: not at all, for a slow loop such as the Undo ring, for the meter, for springs.
 enum { AC_FRAMES_NONE = 0, AC_FRAMES_LOOP = 1, AC_FRAMES_METER = 2, AC_FRAMES_SPRING = 3 };
 
 static const CGFloat AC_SAVED_MAX_W = 560.0, AC_TOAST_MAX_W = 520.0;
 static const CGFloat AC_NAME_MAX_W = 190.0, AC_SAID_MAX_W = 148.0; // a session's name, and what was said
-static const CGFloat AC_THUMB_W = 50.0, AC_THUMB_R = 8.0, AC_CHIP_PX = 14.0, AC_CHEVRON_W = 30.0, AC_TEXT_X = 40.0;
+static const CGFloat AC_THUMB_X = 11.0, AC_THUMB_W = 44.0, AC_THUMB_H = 28.0, AC_THUMB_R = 7.0;
+static const CGFloat AC_CHIP_PX = 14.0, AC_CHEVRON_W = 30.0, AC_TEXT_X = 40.0; // a result's words, past its badge
+static const CGFloat AC_CLOCK_X = 21.0, AC_X_AIR = 4.0, AC_WORDS_PX = 24.0; // the last on either side of words alone
 
 static inline NSString *ac_clock(uint64_t ms) {
     unsigned long long s = (unsigned long long)(ms / 1000);
@@ -102,6 +106,7 @@ static inline CGFloat ac_said_w(NSString *lead, NSString *name) {
     NSInteger hover, pressed;
     AcStage stage;
     HgMeter meter;
+    HexRimMotion rim;
     AcPen pen;
     HgTrack thumbIn;
     HexAnnotShell *shell;
@@ -116,7 +121,6 @@ static inline CGFloat ac_said_w(NSString *lead, NSString *name) {
 - (CGFloat)layoutWithMaxWidth:(CGFloat)maxW animate:(BOOL)anim;
 - (void)fitSheet;
 - (CGFloat)sheetTall;
-- (CGFloat)thumbFoot;
 - (int)stepTo:(double)nowSec;
 - (void)sync;
 - (NSRect)shellRect;
@@ -136,7 +140,7 @@ static inline CGFloat ac_said_w(NSString *lead, NSString *name) {
 // Core Animation turns the spinner once it is sharp enough to tell. Until then it is drawn with the rest.
 static double ac_arc_show(double q) { return hg_unit((q - 0.55) / 0.40); }
 // What hangs from the island's left wall. The rest hangs from its right.
-static BOOL ac_from_left(NSInteger el) { return el == AC_HIT_THUMB || (el >= AC_EL_ORB && el <= AC_EL_TITLE); }
+static BOOL ac_from_left(NSInteger el) { return el == AC_HIT_THUMB || (el >= AC_EL_CLOCK && el <= AC_EL_TITLE); }
 
 @implementation HexAnnotCapsuleView
 - (instancetype)initWithFrame:(NSRect)f {
@@ -151,6 +155,7 @@ static BOOL ac_from_left(NSInteger el) { return el == AC_HIT_THUMB || (el >= AC_
         dpp = 2.0;
         laidMode = -1;
         ac_stage_init(&stage, AC_H);
+        rim = hex_rim_at_rest(false);
         self.wantsLayer = YES;
         shell = [[HexAnnotShell alloc] initOn:self];
         sheet = [[HexAnnotGroup alloc] init];
@@ -196,13 +201,19 @@ static BOOL ac_from_left(NSInteger el) { return el == AC_HIT_THUMB || (el >= AC_
 // How much a group has to shrink to fit between the walls as they are.
 - (double)fitOf:(HexAnnotGroup *)g {
     if ([g settled]) return 1.0;
-    if (g == sheet) return fmin(hg_unit((stage.h.x - AC_H) / fmax(1.0, [self sheetTall])), ac_fit(stage.w.x, sheetW));
-    return g->whole && g->span.x > 1.0 ? ac_fit(stage.w.x, g->span.x) : 1.0;
+    double drop = hg_unit(stage.round.x);
+    if (g == sheet) { // uncovered as it opens, but drawn into the drop as the island leaves
+        double in = fmin(hg_unit((stage.h.x - AC_H) / fmax(1.0, [self sheetTall])), ac_fit(stage.w.x, sheetW));
+        return 1.0 + (in - 1.0) * drop;
+    }
+    // A drop's corners are rounder than what is in them allows, so that draws in a little faster than the walls.
+    return g->whole && g->span.x > 1.0 ? ac_fit(stage.w.x, g->span.x) * (1.0 - 0.17 * drop) : 1.0;
 }
 // From a group's own space, measured from the island's middle and top edge, to this view's.
 - (CGAffineTransform)poseOf:(HexAnnotGroup *)g {
     NSRect s = [self shellRect];
-    double k = stage.scale.x, own = stage.reduced ? 1.0 : fmax(0.05, fmin(ac_look_scale(g->a.x), [self fitOf:g]));
+    double look = g == sheet ? ac_look_sheet(g->a.x) : ac_look_scale(g->a.x);
+    double k = stage.scale.x, own = stage.reduced ? 1.0 : fmax(0.05, fmin(look, [self fitOf:g]));
     CGAffineTransform t = CGAffineTransformMake(k, 0.0, 0.0, k, NSMidX(s), NSMinY(s));
     t = CGAffineTransformScale(CGAffineTransformTranslate(t, g->pivot.x + g->ride.x, g->pivot.y), own, own);
     return CGAffineTransformTranslate(t, -g->pivot.x, -g->pivot.y);
@@ -240,22 +251,29 @@ static BOOL ac_from_left(NSInteger el) { return el == AC_HIT_THUMB || (el >= AC_
     NSString *t = ac_clock(elapsedMs);
     CGFloat digits = MAX(hg_text_w(@"0:00", HG_F_CLOCK), hg_text_w(t, HG_F_CLOCK)), bars = ac_meter_w();
     CGFloat dis = hg_text_w(@"Discard", HG_F_BODY) + 2.0 * AC_CHIP_PX, keep = hg_text_w(@"Keep", HG_F_BODY) + 2.0 * AC_CHIP_PX;
-    CGFloat right = (confirmDiscard ? dis + AC_INSET + keep : 3.0 * AC_BTN_H + 2.0 * AC_INSET) + AC_INSET;
-    CGFloat W = ac_even(AC_TEXT_X + digits + 11.0 + bars + 14.0 + right), x = W - right;
-    [self put:AC_EL_ORB x:AC_R - 8.0 w:16.0 label:@"" glyph:0];
-    [self put:AC_EL_CLOCK x:AC_TEXT_X w:digits label:t glyph:0];
-    [self put:AC_EL_METER x:AC_TEXT_X + digits + 11.0 w:bars label:@"" glyph:0];
+    CGFloat right = (confirmDiscard ? dis + AC_INSET + keep : 3.0 * AC_BTN_H + 2.0 * AC_INSET + AC_X_AIR) + AC_INSET;
+    CGFloat W = ac_even(AC_CLOCK_X + digits + 11.0 + bars + 14.0 + right), x = W - right;
+    [self put:AC_EL_CLOCK x:AC_CLOCK_X w:digits label:t glyph:0];
+    [self put:AC_EL_METER x:AC_CLOCK_X + digits + 11.0 w:bars label:@"" glyph:0];
     if (confirmDiscard) {
         x = [self put:AC_HIT_DISCARD x:x w:dis label:@"Discard" glyph:0];
         [self put:AC_HIT_KEEP x:x w:keep label:@"Keep" glyph:0];
     } else {
         x = [self put:AC_HIT_PEN x:x w:AC_BTN_H label:@"" glyph:AC_G_PEN];
-        x = [self put:AC_HIT_STOP x:x w:AC_BTN_H label:@"" glyph:0];
+        x = [self put:AC_HIT_STOP x:x w:AC_BTN_H label:@"" glyph:0] + AC_X_AIR;
         [self put:AC_HIT_X x:x w:AC_BTN_H label:@"" glyph:AC_G_X];
     }
     return W;
 }
+- (BOOL)working { return mode == AC_PROCESSING || mode == AC_SENDING; }
 - (CGFloat)layToast:(CGFloat)cap {
+    if ([self working] && shell->metalRim && !stage.reduced) { // the light going round says it is working
+        NSString *to = ac_lead(title);
+        CGFloat said = MIN(ceil(ac_said_w(to, [title substringFromIndex:to.length])), cap - 2.0 * AC_WORDS_PX);
+        CGFloat room = ac_even(said + 2.0 * AC_WORDS_PX);
+        [self put:AC_EL_TITLE x:(room - said) * 0.5 w:said label:title glyph:0];
+        return room;
+    }
     BOOL always = mode == AC_SENT && alwaysState > 0, undo = mode == AC_SENT && undoWindowMs > 0;
     BOOL close = always || undo || mode == AC_ERROR;
     NSString *aLbl = alwaysState == 2 ? @"Always" : @"Always\u2026";
@@ -279,7 +297,7 @@ static BOOL ac_from_left(NSInteger el) { return el == AC_HIT_THUMB || (el >= AC_
     // The thumbnail already says it was saved. Beside it goes only what was said.
     NSString *said = thumbSlot && [title isEqualToString:@"Saved"] ? @"" : title;
     NSString *name = picker->all.count ? picker->all[0]->title : nil;
-    CGFloat lead = thumbSlot ? AC_INSET + AC_THUMB_W + 11.0 : 18.0;
+    CGFloat lead = thumbSlot ? AC_THUMB_X + AC_THUMB_W + 9.0 : 18.0;
     CGFloat cw = name ? AC_BTN_H : 32.0 + hg_text_w(@"Copy", HG_F_BODY) + AC_CHIP_PX;
     CGFloat sw = name ? AC_CHIP_PX + ceil(ac_said_w(@"Send to ", @"")) + MIN(hg_text_w(name, HG_F_STRONG), AC_NAME_MAX_W) + 11.0 : 0.0;
     CGFloat dw = !name && detail.length ? MIN(hg_text_w(detail, HG_F_SMALL), 180.0) : 0.0;
@@ -290,7 +308,7 @@ static BOOL ac_from_left(NSInteger el) { return el == AC_HIT_THUMB || (el >= AC_
     if (dropOpen) W = MAX(W, MIN(AC_SHEET_W, cap));
     W = ac_even(W);
     CGFloat x = W - right;
-    if (thumbSlot) [self put:AC_HIT_THUMB x:AC_INSET w:AC_THUMB_W label:@"" glyph:0];
+    if (thumbSlot) [self put:AC_HIT_THUMB x:AC_THUMB_X w:AC_THUMB_W label:@"" glyph:0];
     if (said.length) [self put:AC_EL_TITLE x:lead w:MAX(tw, MIN(hg_text_w(said, HG_F_LEAD), x - gap - lead)) label:said glyph:0];
     if (dw > 0.0) x = [self put:AC_EL_DETAIL x:x w:dw label:detail glyph:0] + 6.0;
     x = [self put:AC_HIT_COPY x:x w:cw label:name ? @"" : @"Copy" glyph:copied ? AC_G_CHECK : AC_G_COPY];
@@ -449,11 +467,14 @@ static BOOL ac_from_left(NSInteger el) { return el == AC_HIT_THUMB || (el >= AC_
                 : mode == AC_SAVED ? [self laySaved:MIN(AC_SAVED_MAX_W, maxW)]
                                    : [self layToast:MIN(AC_TOAST_MAX_W, maxW)];
     BOOL entering = !anim && stage.alpha.x <= 0.0;
+    if (entering) rim = hex_rim_at_rest([self rimAim].sanguine);
+    if (entering && mode == AC_REC && !stage.reduced) hex_rim_launch(&rim);
+    if (mode == AC_SENT && laidMode != AC_SENT) hex_rim_sent(&rim);
     [self place:W animate:anim entering:entering];
     laidMode = mode;
     dropMax = maxW;
     if (anim) stage.w.to = W;
-    else stage.w = entering && !stage.reduced ? hg_from(W * AC_SEED, W) : hg_at(W);
+    else stage.w = entering && !stage.reduced ? hg_from(ac_seed(W), W) : hg_at(W);
     [self fitSheet];
     if (!anim) { stage.h = hg_at(stage.h.to); sheet->a = sheetIsAlways ? alwaysPop->open : picker->open; }
     [self sync];
@@ -483,17 +504,27 @@ static BOOL ac_from_left(NSInteger el) { return el == AC_HIT_THUMB || (el >= AC_
     if (g->wait > 0.0) { g->wait -= dt; return YES; }
     return hg_step_two(&g->a, still ? AC_C_REDUCED : AC_C_IN, still ? AC_C_REDUCED : AC_C_OUT, dt, 0.004) || moved || rode;
 }
+- (HexRimAim)rimAim {
+    BOOL live = mode == AC_REC && recLive && !stage.leaving;
+    return (HexRimAim){
+        .level = live ? hg_unit(meter.voice.level) : 0.0,
+        .sanguine = mode == AC_REC || [self working] || (stage.leaving && !stage.reduced),
+        .orbit = [self working] && !stage.leaving,
+        .breathe = live,
+        .still = stage.reduced,
+    };
+}
 - (int)stepTo:(double)nowSec {
     // A stalled main thread resumes the motion where it stopped instead of jumping to the end.
     double dt = lastStep > 0.0 ? fmin(fmax(nowSec - lastStep, 0.0), 0.05) : 1.0 / 120.0;
     lastStep = clock = nowSec;
-    double foot = [self thumbFoot], turn = picker->turn.x, tick = picker->tick.x, aopen = alwaysPop->open.x;
+    double turn = picker->turn.x, tick = picker->tick.x, aopen = alwaysPop->open.x;
     BOOL still = stage.reduced, mv = ac_stage_step(&stage, dt), bars = NO;
     BOOL listed = [picker stepBy:dt reduced:still];
     listed = [alwaysPop stepBy:dt reduced:still] || listed;
     BOOL art = ac_pen_step(&pen, dt, still);
     art |= hg_step(&thumbIn, AC_C_SWAP, dt, 0.004);
-    art |= (thumbSlot && [self thumbFoot] != foot) || picker->turn.x != turn || alwaysPop->open.x != aopen;
+    art |= picker->turn.x != turn || alwaysPop->open.x != aopen;
     HexAnnotGroup *home = nil; // where controls that have arrived settle in with the rest
     for (HexAnnotGroup *g in [groups copy]) {
         if (art && !g->leaving) g->stale = YES;
@@ -519,6 +550,10 @@ static BOOL ac_from_left(NSInteger el) { return el == AC_HIT_THUMB || (el >= AC_
     } else if (!undoHeld && [self undoActiveAt:(uint64_t)(nowSec * 1000.0)]) {
         need = AC_FRAMES_LOOP;
     }
+    if (shell->metalRim) {
+        int light = hex_rim_step(&rim, [self rimAim], dt);
+        need = MAX(need, light == HEX_RIM_MOVES ? AC_FRAMES_METER : light == HEX_RIM_BREATHES ? AC_FRAMES_LOOP : AC_FRAMES_NONE);
+    }
     if (mv) need = AC_FRAMES_SPRING;
     if (need == AC_FRAMES_NONE) lastStep = 0.0;
     [self sync];
@@ -526,8 +561,6 @@ static BOOL ac_from_left(NSInteger el) { return el == AC_HIT_THUMB || (el >= AC_
 }
 
 // ---- Layers ----
-// How round the thumbnail's lower corner is: as the glass is, until the list has carried that away.
-- (CGFloat)thumbFoot { return AC_THUMB_R + (AC_CHIP_R - AC_THUMB_R) * hg_unit(1.0 - (stage.h.x - AC_H) / 60.0); }
 - (CGRect)areaOf:(HexAnnotGroup *)g {
     if (g == sheet) return CGRectMake(-sheetW * 0.5, AC_H, sheetW, g->tall);
     CGRect u = CGRectNull;
@@ -577,6 +610,8 @@ static BOOL ac_from_left(NSInteger el) { return el == AC_HIT_THUMB || (el >= AC_
 - (void)sync {
     [CATransaction setDisableActions:YES]; // for the whole turn, so the glass's own layout lands with it
     NSRect s = [self shellRect];
+    shell->light = hex_rim_state(&rim);
+    shell->bead = stage.round.x;
     [shell moveTo:s scale:stage.scale.x alpha:hg_unit(stage.alpha.x) dpp:dpp];
     [self show:sheet in:s];
     for (HexAnnotGroup *g in groups) [self show:g in:s];
@@ -587,7 +622,10 @@ static BOOL ac_from_left(NSInteger el) { return el == AC_HIT_THUMB || (el >= AC_
 }
 // The island is leaving: what it shows goes first. Shown again on the way, it starts over with new content.
 - (void)clear {
-    if (!stage.reduced) for (HexAnnotGroup *g in groups) [self dissolve:g];
+    if (!stage.reduced) {
+        for (HexAnnotGroup *g in groups) [self dissolve:g];
+        hex_rim_ember(&rim);
+    }
     laidMode = -1;
 }
 

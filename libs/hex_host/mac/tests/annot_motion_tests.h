@@ -73,9 +73,12 @@ static void test_leaving_twice_and_turning_back(void) {
     double x = s.w.x, v = s.w.v;
     ac_stage_enter(&s);
     assert(s.w.to == 300.0 && s.w.x == x && s.w.v == v && !s.leaving);
-    s.w = hg_at(60.0);
-    ac_stage_leave(&s);
-    assert(s.w.to == AC_H); // never narrower than it is round
+    for (int i = 0; i < 2; i++) { // down to a drop, and never narrower than it is round
+        ac_stage_enter(&s);
+        s.w = hg_at(i ? 40.0 : 60.0);
+        ac_stage_leave(&s);
+        assert(s.w.to == (i ? AC_H : AC_DROP_W));
+    }
     // Held off its middle, it stays there: at rest, on a spring and with Reduce Motion.
     ac_stage_init(&s, AC_H);
     ac_stage_enter(&s);
@@ -118,7 +121,6 @@ static void test_the_list_folds_at_any_speed(void) {
     }
     HexAnnotCapsuleView *cv = shown(AC_SAVED);
     open_list(cv, YES);
-    assert(cv->picker->wait == AC_WAIT); // the glass goes first
     cv->picker->alwaysChecked = YES;
     run(cv, 1.0);
     NSData *art = cv->sheet->art.px;
@@ -128,7 +130,7 @@ static void test_the_list_folds_at_any_speed(void) {
     assert(cv->sheet->art.px == art && cv->sheet->a.x > 0.0);
     double tick = cv->picker->tick.x;
     open_list(cv, YES);
-    assert(cv->picker->wait == 0.0 && cv->picker->tick.x == tick); // and turning around waits for nothing
+    assert(cv->picker->wait == 0.0 && cv->picker->tick.x == tick);
     glide(cv, 100);
     assert(cv->sheet->art.px != art && [cv->sheet settled]);
 }

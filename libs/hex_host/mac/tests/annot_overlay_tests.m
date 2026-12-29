@@ -11,6 +11,7 @@ void hex_mac_wake_ui(void) {}
 #import "annot_overlay_mac.m"
 #import "annot_capsule_tests.h"
 #import "annot_motion_tests.h"
+#import "annot_rim_tests.h"
 
 static void test_constants_match_rust_hex(void) {
     assert(AC_INK == 0xFF3B30);
@@ -349,9 +350,9 @@ static void test_list_parses_filters_and_takes_keys(void) {
     assert([pk handleKeyCode:53 chars:@"" mods:0 outClose:&close outSend:&send outRemember:&rem]);
     assert(close);
 
-    // Opens once the glass has a head start, then closes, landing exactly both times.
+    // Opens at once, then closes, landing exactly both times.
     pk->open.to = 1.0;
-    assert([pk stepBy:FRAME reduced:NO] && pk->open.x == 0.0);
+    assert([pk stepBy:FRAME reduced:NO] && pk->open.x > 0.0);
     int n = 0;
     while ([pk stepBy:FRAME reduced:NO] && ++n < 240) {}
     assert(n < 120 && pk->open.x == 1.0);
@@ -628,7 +629,7 @@ int main(void) {
         test_the_island_opens_into_the_list();
         test_meter();
         test_content_lives_in_the_glass();
-        test_gaps_are_even_in_pixels();
+        test_the_end_cap_in_pixels();
         test_the_shell_is_glass_not_paint();
         test_capsule_pixels();
         test_the_spinner_turns_by_itself();
@@ -644,7 +645,11 @@ int main(void) {
         test_the_panel_holds_still();
         test_a_state_without_a_picture_keeps_the_last();
         test_icons_are_ready_before_the_list_opens();
-        printf("ok: annot_overlay_tests (42 suites)\n");
+        test_the_light_runs_and_lands();
+        test_it_leaves_as_a_pill_first();
+        test_the_light_says_what_it_is_doing(); // from here on islands have a light
+        test_the_light_fits_any_glass_and_is_drawn_once();
+        printf("ok: annot_overlay_tests (46 suites)\n");
     }
     return 0;
 }

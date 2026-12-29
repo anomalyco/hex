@@ -1,4 +1,5 @@
 #import "hex_host.h"
+#import "hex_glass_rim.h"
 #include <sys/stat.h>
 #import <AppKit/AppKit.h>
 #import <AVFoundation/AVFoundation.h>
@@ -511,6 +512,7 @@ uint64_t hex_mac_status_open(void) {
         }
         item.menu = build_default_menu(ctrl);
         ctrl.item = item;
+        [HexGlassRim warm]; // the app has started, and no island is open yet
         return (uint64_t)(uintptr_t)CFBridgingRetain(ctrl);
     }
 }

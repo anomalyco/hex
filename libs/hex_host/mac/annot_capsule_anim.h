@@ -10,9 +10,9 @@ static const HgCurve AC_C_FOLD = { 0.30, 0.0 };    // the list folding up: the g
 static const HgCurve AC_C_ENTER = { 0.36, 0.22 };
 static const HgCurve AC_C_APPEAR = { 0.16, 0.0 };
 static const HgCurve AC_C_EXIT = { 0.24, 0.0 };
-static const HgCurve AC_C_OUT = { 0.175, 0.0 };    // outgoing content: a faint haze after 75 ms
+static const HgCurve AC_C_OUT = { 0.19, 0.0 };     // outgoing content: a faint haze after 75 ms
 static const HgCurve AC_C_IN = { 0.25, 0.0 };      // incoming content: 90% there 160 ms after it starts
-static const double AC_WAIT = 0.03;                // the glass goes first, and by then what leaves is turning to haze
+static const double AC_WAIT = 0.0;                 // one starts to dissolve into the other at once
 static const HgCurve AC_C_SWAP = { 0.24, 0.0 };    // one glyph or label turning into another
 static const HgCurve AC_C_POP = { 0.38, 0.30 };
 static const HgCurve AC_C_REDUCED = { 0.16, 0.0 };
@@ -20,10 +20,12 @@ static const HgCurve AC_C_REDUCED = { 0.16, 0.0 };
 // ---- Blur-morph: how content looks at presence `q`, from 0 (dissolved) to 1 (crisp) ----
 // Coming and going share one curve, so a change of mind halfway turns around without a jump. Content only
 // ever shrinks toward the pill's centre line; nothing moves up or down.
-static const double AC_BLUR = 12.0, AC_SHRINK = 0.12;
+static const double AC_BLUR = 8.0, AC_SHRINK = 0.08;
 static inline double ac_look_blur(double q) { return AC_BLUR * pow(1.0 - hg_unit(q), 1.35); }
 static inline double ac_look_alpha(double q) { return pow(hg_unit(q), 1.2); }
 static inline double ac_look_scale(double q) { return 1.0 - AC_SHRINK * (1.0 - hg_unit(q)); }
+// The list is nearly its own size from the start. The glass uncovers it like a drawer; nothing is squeezed.
+static inline double ac_look_sheet(double q) { return 0.955 + 0.045 * hg_unit(q); }
 
 // How much content laid out for a glass `span` wide has to shrink to stay inside one that is `room` wide. Content
 // stands HG_INSET in from the walls and may use most of that, so walls that spring past their mark and back
@@ -31,11 +33,18 @@ static inline double ac_look_scale(double q) { return 1.0 - AC_SHRINK * (1.0 - h
 static inline double ac_fit(double room, double span) { return hg_unit((room - 4.0) / fmax(1.0, span - 2.0 * HG_INSET)); }
 
 // ---- The glass itself: how large, where inside its fixed panel, and how present ----
-static const double AC_SEED = 0.42; // it enters at this share of its width, and leaves back into it
+static const double AC_SEED = 0.22; // it enters at this share of its width
+static inline double ac_seed(double w) { return fmax(HG_PILL_H, w * AC_SEED); }
+// It leaves as a drop. Height goes first, so even an open list is a pill before it is small, then width, and it
+// is whole for a moment before it fades.
+static const HgCurve AC_C_DROP_W = { 0.36, 0.0 }, AC_C_DROP_H = { 0.20, 0.0 }, AC_C_DROP_ROUND = { 0.16, 0.0 };
+static const double AC_DROP_W = 52.0, AC_DROP_R = 56.0, AC_DROP_HOLD = 0.07;
 typedef struct {
     HgTrack w, h;
     HgTrack dx, dy;              // from its usual place in the panel, so it can hold still while the panel moves
     HgTrack scale, rise, alpha;
+    HgTrack round;               // its corners, from the island's own to as round as a drop's
+    double hold;                 // seconds before it starts to fade
     double full;                 // the width it had before it began to leave
     bool reduced, leaving;
 } AcStage;
@@ -51,14 +60,20 @@ static inline void ac_stage_init(AcStage *s, double pill_h) {
 static inline void ac_stage_enter(AcStage *s) {
     if (s->leaving) s->w.to = s->full;
     s->leaving = false;
+    s->round.to = s->hold = 0.0;
     s->scale.to = 1.0; s->rise.to = 0.0; s->alpha.to = 1.0;
 }
 static inline void ac_stage_leave(AcStage *s) {
     if (s->leaving) return;
     s->leaving = true;
     s->full = s->w.to;
-    s->scale.to = 0.88; s->rise.to = -9.0; s->alpha.to = 0.0;
-    if (!s->reduced) s->w.to = fmax(HG_PILL_H, s->w.to * (AC_SEED + 0.2)); // with Reduce Motion it only fades
+    s->alpha.to = 0.0;
+    if (s->reduced) return; // it only fades
+    s->scale.to = 0.90;
+    s->rise.to = -7.0;
+    s->round.to = 1.0;
+    s->hold = AC_DROP_HOLD;
+    s->w.to = fmax(HG_PILL_H, fmin(s->w.to, AC_DROP_W));
 }
 static inline void ac_stage_settle(AcStage *s) {
     s->scale = hg_at(s->scale.to); s->rise = hg_at(s->rise.to); s->alpha = hg_at(s->alpha.to);
@@ -74,15 +89,21 @@ static inline bool ac_stage_step(AcStage *s, double dt) {
         s->dy = hg_at(s->dy.to);
         s->rise = hg_at(0.0);
         s->scale = hg_at(1.0);
+        s->round = hg_at(0.0);
         return hg_step(&s->alpha, AC_C_REDUCED, dt, 0.004) || mv;
     }
-    mv |= hg_step(&s->w, AC_C_SHELL, dt, 0.04);
-    mv |= hg_step_two(&s->h, AC_C_SHELL, AC_C_FOLD, dt, 0.04);
+    mv |= hg_step(&s->w, s->leaving ? AC_C_DROP_W : AC_C_SHELL, dt, 0.04);
+    mv |= hg_step_two(&s->h, AC_C_SHELL, s->leaving ? AC_C_DROP_H : AC_C_FOLD, dt, 0.04);
+    mv |= hg_step(&s->round, AC_C_DROP_ROUND, dt, 0.004);
     if (s->h.x < HG_PILL_H) { s->h.x = HG_PILL_H; s->h.v = fmax(0.0, s->h.v); } // however fast it was folding
     mv |= hg_step(&s->dx, AC_C_SHELL, dt, 0.04);
     mv |= hg_step(&s->dy, AC_C_SHELL, dt, 0.04);
     mv |= hg_step(&s->scale, s->leaving ? AC_C_EXIT : AC_C_ENTER, dt, 0.0004);
     mv |= hg_step(&s->rise, s->leaving ? AC_C_EXIT : AC_C_ENTER, dt, 0.02);
+    if (s->leaving && s->hold > 0.0) {
+        s->hold -= dt;
+        return true;
+    }
     mv |= hg_step(&s->alpha, s->leaving ? AC_C_EXIT : AC_C_APPEAR, dt, 0.004);
     return mv;
 }

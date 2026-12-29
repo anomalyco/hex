@@ -7,8 +7,9 @@
 //       second_ink.rgb = rim ink (linear RGB)
 //     Active materials in src/: 5 (GLASS_OBSIDIAN_CLEAN), 27 (Pearl), 46..50 (Split, Prism,
 //     Garnet, Sanguine, Flare), and 60 (GLASS_ACTIONS). Also keeps 0 (single sheen),
-//     glass_look 1..7/10/13/14, and orb_wrap_optics 26..31, matching shaders/hex_hud.wgsl and
-//     shaders/hex_hud.hlsl.
+//     glass_look 1..7/10/13/14/15, and orb_wrap_optics 26..31, matching shaders/hex_hud.wgsl and
+//     shaders/hex_hud.hlsl. The macOS glass islands (libs/hex_host/mac/hex_glass_rim_mac.m) compile the
+//     optics down to HEX_HUD_QUADS by themselves, so nothing above it may use pkg/ui types.
 //   - glyph_vs / glyph_fs  : continuous-field convex loupe for Live Words. One displacement field in
 //     capsule space bends whole words like one sheet of glass (no per-glyph scaling, no doubling).
 constant uint QUAD_SIRI_CAUSTIC = 6u;
@@ -47,6 +48,8 @@ static inline GlassLook glass_look(int m) {
     if (m == 7) return { 0.30, 0.60, 0.060, 3.4, 0.00, 0.0, 0.00, 0.00, 0.00, 0.54, 0.006, 0.045 };
     // 10, 13, 14 = plain Smoked Whisper Obsidian rim
     if (m >= 8 && m <= 14) return { 0.24, 0.56, 0.048, 3.0, 0.00, 0.0, 0.00, 0.00, 0.00, 0.54, 0.006, 0.00 };
+    // 15 = Obsidian Soft (light inside the wall instead of on a line, so it holds up over white)
+    if (m == 15) return { 0.23, 0.95, 0.180, 6.4, 0.00, 0.0, 0.00, 0.00, 0.00, 0.30, 0.100, 0.00 };
     return             { 0.76, 0.85, 0.28, 6.0, 0.00, 0.0, 0.08, 0.32, 0.00, 0.48, 0.008, 0.035 };
 }
 
@@ -65,8 +68,10 @@ static inline float rim_profile(float depth, float c, float w) {
     return bell((depth - c) / max(w, 1e-3));
 }
 
+// `left_dock` starts the orbit, and docks it, at 9 o'clock instead of 3. The key light stays top-left.
 static inline float4 orb_wrap_optics(float2 p, float2 half_sz, float depth, float aa, int mat,
-                                     float voice, float pulse, float phase, float dock_t, float zoom, float4 action);
+                                     float voice, float pulse, float phase, float dock_t, float zoom, float4 action,
+                                     bool left_dock = false);
 // Both shoulders reflect one light. Evaluate each in its own cap coordinates,
 // so there is no seam at the center of a short pill. The caller supplies its
 // actual rim profile; the highlight cannot draw a second rim or a button face.
@@ -257,11 +262,14 @@ static inline float3 rim_spectrum(int mat, float depth, float2 q, float energy, 
 }
 
 static inline float4 orb_wrap_optics(float2 p, float2 half_sz, float depth, float aa, int mat,
-                                     float voice, float pulse, float phase, float dock_t, float zoom, float4 action) {
+                                     float voice, float pulse, float phase, float dock_t, float zoom, float4 action,
+                                     bool left_dock) {
     const float pi = 3.141592654;
     float z = clamp(zoom, 0.5, 4.0);
     float radius = max(min(half_sz.x, half_sz.y), 1.0);
     float2 q = p / radius;
+    float2 orbit_q = left_dock ? -q : q;
+    float dock_x = left_dock ? -q.x : q.x;
     float fh = max(half_sz.x - radius, 0.0);
     float h = fh / radius;
     float perimeter = 2.0 * pi + 4.0 * h;
@@ -290,9 +298,9 @@ static inline float4 orb_wrap_optics(float2 p, float2 half_sz, float depth, floa
     float w2 = 0.59 + 0.15 * energy;
     float wrap_hot = 0.0, wrap_cool = 0.0;
     if (depth < 3.05 * z && dock < 1.0) {
-        float c0 = dir_lobe(q, orb_emitter(s, h, perimeter), w0);
-        float c1 = dir_lobe(q, orb_emitter(s - st, h, perimeter), w1);
-        float c2 = dir_lobe(q, orb_emitter(s - 2.0 * st, h, perimeter), w2);
+        float c0 = dir_lobe(orbit_q, orb_emitter(s, h, perimeter), w0);
+        float c1 = dir_lobe(orbit_q, orb_emitter(s - st, h, perimeter), w1);
+        float c2 = dir_lobe(orbit_q, orb_emitter(s - 2.0 * st, h, perimeter), w2);
         wrap_hot = 0.86 * c0;
         wrap_cool = 0.40 * c1 + 0.18 * c2;
     }
@@ -302,8 +310,8 @@ static inline float4 orb_wrap_optics(float2 p, float2 half_sz, float depth, floa
     // across the left 75% of the pill (ZERO whole-pill over-glow, ZERO abrupt arc cutoff!).
     // When the lock opens, carry the voice along the two shoulders to the
     // letter inlet. Keep the apex on the real glass and the center dark.
-    float dx_from_cap = max(0.0, h - q.x) / (1.f + .48f * action.x);
-    float right_cap   = smoothstep(h - 0.95, h + 0.95, q.x);
+    float dx_from_cap = max(0.0, h - dock_x) / (1.f + .48f * action.x);
+    float right_cap   = smoothstep(h - 0.95, h + 0.95, dock_x);
     float right_apex  = exp(-0.54 * q.y * q.y) * right_cap;
     float cap_tail    = exp(-dx_from_cap / (1.28 + 0.48 * energy));
     float bar_tail    = exp(-dx_from_cap / (2.25 + 0.70 * energy));
@@ -396,6 +404,7 @@ static inline float4 orb_wrap_optics(float2 p, float2 half_sz, float depth, floa
     return float4(rgb * gain, opacity + hair * (1.0 - opacity));
 }
 
+// === HEX_HUD_QUADS ===
 static inline QuadFOut hex_hud(device const QuadInst &q, float2 p, float2 half_sz,
                                 float d, float aa, float coverage, float2 pixel_pos) {
     if (coverage <= 0.0005 || q.kind == QUAD_SIRI_CAUSTIC) discard_fragment();
