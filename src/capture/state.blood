@@ -129,6 +129,8 @@ priv struct CaptureSettings {
     save_file: bool = true
     quick_access: bool = true
     stack_corner: CapsuleCorner = CapsuleCorner.BottomLeft
+    stack_order: CaptureStackOrder = CaptureStackOrder.NewestFirst
+    dismiss_hint_shown: bool = false
     freeze_screen: bool = true
     timer_seconds: u64 = 0
     frame_rate: u64 = 60
@@ -195,6 +197,7 @@ priv fn load_capture_settings(mut db: bsqlite.Database) -> CaptureSettings needs
         .Some(raw) => if raw.trim().len() == 0 { CapsuleCorner.BottomLeft } else { CapsuleCorner.from_slug(raw) }
         .None => CapsuleCorner.BottomLeft
     }
+    let stack_order = CaptureStackOrder.from_slug(load_text_setting(mut db, "capture_stack_order") ?? "")
     let record_codec = RecordCodec.from_slug(load_text_setting(mut db, "capture_record_codec") ?? "")
     let folder = load_text_setting(mut db, "capture_folder") ?? ""
     CaptureSettings {
@@ -207,6 +210,8 @@ priv fn load_capture_settings(mut db: bsqlite.Database) -> CaptureSettings needs
         save_file: cap_load_bool(mut db, "capture_save_file", true),
         quick_access: cap_load_bool(mut db, "capture_quick_access", true),
         stack_corner,
+        stack_order,
+        dismiss_hint_shown: cap_load_bool(mut db, "capture_dismiss_hint_shown", false),
         freeze_screen: cap_load_bool(mut db, "capture_freeze_screen", true),
         timer_seconds: cap_load_u64(mut db, "capture_timer_seconds", 0),
         frame_rate: cap_load_u64(mut db, "capture_frame_rate", 60),
@@ -237,6 +242,8 @@ priv fn save_capture_settings(mut db: bsqlite.Database, s: CaptureSettings) need
     history_set_setting(mut db, "capture_save_file", cap_bool_setting_str(s.save_file))?
     history_set_setting(mut db, "capture_quick_access", cap_bool_setting_str(s.quick_access))?
     history_set_setting(mut db, "capture_stack_corner", s.stack_corner.slug())?
+    history_set_setting(mut db, "capture_stack_order", s.stack_order.slug())?
+    history_set_setting(mut db, "capture_dismiss_hint_shown", cap_bool_setting_str(s.dismiss_hint_shown))?
     history_set_setting(mut db, "capture_freeze_screen", cap_bool_setting_str(s.freeze_screen))?
     history_set_setting(mut db, "capture_timer_seconds", "${s.timer_seconds}")?
     history_set_setting(mut db, "capture_frame_rate", "${s.frame_rate}")?
@@ -602,10 +609,18 @@ priv fn capture_phase_slug(phase: CapturePhase) -> str {
 priv struct CaptureShotTarget {
     mode: CaptureMode
     target_id: u64 = 0
+    display_id: u64 = 0
     x: f64 = 0.0
     y: f64 = 0.0
     w: f64 = 0.0
     h: f64 = 0.0
+}
+
+/// Resolves the Quick Access anchor display for a still shot without forwarding a window ID.
+@budget(max_heap_allocs: 0)
+priv fn capture_shot_display_id(shot: CaptureShotTarget) -> u64 {
+    if shot.display_id != 0 { return shot.display_id }
+    if shot.mode is .Window { 0u64 } else { shot.target_id }
 }
 
 @budget(max_heap_allocs: 0)
@@ -673,6 +688,7 @@ priv struct LiveCaptureRuntime {
     phase: CapturePhase = CapturePhase.Idle
     active_rec_path: str = ""
     last_error: str = ""
+    dismiss_hint_dirty: bool = false
     rec_hud_shown_kind: u64 = 0
     rec_hud_last_sec: u64 = 0
     rec_hud_last_flags: u64 = 0
@@ -699,6 +715,8 @@ priv struct LiveCaptureRuntime {
     countdown_shown_sec: u64 = 0
     ocr: LiveOcrState = LiveOcrState {}
     last_now_ms: u64 = 0
+    last_lease_poll_ms: u64 = 0
+    still_leases: Vec<StillLease> = []
     disk_cache: CapturesDiskCache = CapturesDiskCache {}
     use_blood_shot_editor: bool = false
     shot_editor_allow_window: bool = false
@@ -728,10 +746,7 @@ priv fn capture_format_list(root: str) -> str needs { std.sys.Fs } {
     out
 }
 
-priv fn cap_sweep_temp_recordings(base_dir: str, now_ms: u64) needs { std.sys.Fs } {
-    let clean = capture_strip_trailing_slashes(base_dir.trim())
-    if clean.len() == 0 || clean == "/" { return }
-    let tdir = capture_temp_dir(clean)
+priv fn cap_sweep_temp_dir(tdir: str, now_ms: u64) needs { std.sys.Fs } {
     let is_link: bool = try {
         let _ = std.sys.Fs.read_link(tdir)?
         true
@@ -759,5 +774,12 @@ priv fn cap_sweep_temp_recordings(base_dir: str, now_ms: u64) needs { std.sys.Fs
             } catch { std.sys.IoError { .. } => false }
         }
     }
+}
+
+priv fn cap_sweep_temp_recordings(base_dir: str, now_ms: u64) needs { std.sys.Fs } {
+    let clean = capture_strip_trailing_slashes(base_dir.trim())
+    if clean.len() == 0 || path_is_root(clean) { return }
+    cap_sweep_temp_dir(capture_temp_dir(clean), now_ms)
+    cap_sweep_temp_dir(capture_still_lease_dir(clean), now_ms)
 }
 

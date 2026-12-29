@@ -3,7 +3,6 @@
 /// Calls `host_*` wrappers only; zero direct `hex_host.*` calls.
 namespace hex
 
-
 priv fn cap_report_error(mut app: LiveRuntime, msg: str, show_toast: bool) needs { hex_host.StatusHost } {
     app.capture.last_error = msg.clone()
     app.history.status_note = msg.clone()
@@ -126,6 +125,7 @@ priv fn trigger_live_capture_with(mut app: LiveRuntime, mode: CaptureMode, mut p
             if app.capture.rec_hud.pick_for_setup {
                 let io = RecHudIo { in_memory: picker.in_memory }
                 cap_reset_rec_controls_with(mut app.capture, mut io)
+                app.capture.rec_hud_display_id = 0
             }
         }
         cap_hide_countdown_pill_with(mut app.capture, mut picker)
@@ -174,9 +174,14 @@ priv fn cap_shoot_still_with(mut app: LiveRuntime, shot: CaptureShotTarget, now_
         return true
     }
     let native_mode: u64 = match shot.mode { CaptureMode.Screen => 0u64, CaptureMode.Window => 1u64, _ => 2u64 }
+    let want_lease = cap_needs_still_lease(app.capture.settings)
+    let local_ms = if app.capture.settings.save_file || want_lease {
+        capture_local_epoch_ms(now_ms, host_local_tz_offset_secs(now_ms))
+    } else { 0u64 }
     let out_path: str = if app.capture.settings.save_file {
-        let local_ms = capture_local_epoch_ms(now_ms, host_local_tz_offset_secs(now_ms))
         cap_prepare_still_path(capture_root_dir(app.capture), app.capture.settings.format, local_ms)
+    } else if want_lease {
+        cap_prepare_still_lease_path(app.capture.base_dir, app.capture.settings.format, local_ms, now_ms)
     } else { "" }
     let opts = HostScreenCaptureOptions {
         format_jpeg: app.capture.settings.format is .Jpeg,
@@ -185,15 +190,7 @@ priv fn cap_shoot_still_with(mut app: LiveRuntime, shot: CaptureShotTarget, now_
         copy_clip: app.capture.settings.copy_file,
     }
     let ok = host_screen_capture_png(native_mode, shot.target_id, shot.x, shot.y, shot.w, shot.h, opts, out_path)
-    if ok && out_path.len() > 0 {
-        app.capture.disk_cache.invalidate()
-        app.history.captures.needs_refresh = true
-        if app.capture.settings.quick_access {
-            let _ = host_thumb_push(out_path, CaptureKind.Screenshot.code(), app.capture.settings.stack_corner.code())
-        }
-    } else if !ok {
-        app.capture.last_error = "Screenshot capture failed."
-    }
+    cap_finish_still_capture(mut app, ok, out_path, want_lease && out_path.len() > 0, capture_shot_display_id(shot))
     ok
 }
 
@@ -252,6 +249,7 @@ priv fn stop_live_screen_recording(mut app: LiveRuntime, cancel: bool) -> bool n
     app.capture.rec_hud_cancelled = cancel
     if cancel {
         app.capture.active_rec_path = ""
+        app.capture.rec_hud_display_id = 0
         cap_rec_hud_close_if_open(mut app.capture)
     }
     app.capture.phase = .Stopping
@@ -270,7 +268,10 @@ priv fn cancel_live_capture(mut app: LiveRuntime) -> bool needs { hex_host.Statu
     }
     let picker = CapturePicker {}
     if !(app.capture.phase is .Countdown) { host_picker_close() }
-    if app.capture.rec_hud.pick_for_setup { cap_reset_rec_controls(mut app.capture) }
+    if app.capture.rec_hud.pick_for_setup {
+        cap_reset_rec_controls(mut app.capture)
+        app.capture.rec_hud_display_id = 0
+    }
     cap_hide_countdown_pill_with(mut app.capture, mut picker)
     app.capture.pending_shot = .None
     app.capture.phase = .Idle
@@ -290,7 +291,10 @@ priv fn step_live_capture(mut app: LiveRuntime, now_ms: u64)
     let rec_busy = cap_phase_rec_active(app.capture.phase)
     if st == 2 {
         if app.capture.phase is .Picking {
-            if app.capture.rec_hud.pick_for_setup { cap_reset_rec_controls(mut app.capture) }
+            if app.capture.rec_hud.pick_for_setup {
+                cap_reset_rec_controls(mut app.capture)
+                app.capture.rec_hud_display_id = 0
+            }
             app.capture.phase = .Idle
         }
     } else if st == 1 && !rec_busy {
@@ -311,10 +315,12 @@ priv fn step_live_capture(mut app: LiveRuntime, now_ms: u64)
         }
         if was_rec_pick && !(picked is .Record) {
             cap_reset_rec_controls(mut app.capture)
+            app.capture.rec_hud_display_id = 0
         }
         match picked {
             CaptureMode.Area | CaptureMode.Window | CaptureMode.Screen => {
-                let shot = CaptureShotTarget { mode: picked, target_id: tid, x, y, w, h }
+                let did = if picked is .Window { host_cursor_display_id() } else { tid }
+                let shot = CaptureShotTarget { mode: picked, target_id: tid, display_id: did, x, y, w, h }
                 let _ = cap_commit_still_with(mut app, shot, now_ms, mut picker)
             }
             CaptureMode.OcrText => {
@@ -331,7 +337,9 @@ priv fn step_live_capture(mut app: LiveRuntime, now_ms: u64)
         let rst = host_screen_rec_status()
         if rst == 0 || rst == 5 {
             let done_path = app.capture.active_rec_path.clone()
+            let done_did = app.capture.rec_hud_display_id
             app.capture.active_rec_path = ""
+            app.capture.rec_hud_display_id = 0
             app.capture.phase = .Idle
             cap_reset_rec_controls(mut app.capture)
             app.capture.rec_hud_cancelled = false
@@ -347,6 +355,7 @@ priv fn step_live_capture(mut app: LiveRuntime, now_ms: u64)
                     app.history.captures.needs_refresh = true
                     if app.capture.settings.record_copy_file { let _ = host_pb_write_file(done_path) }
                     if app.capture.settings.quick_access {
+                        host_thumb_set_display(done_did)
                         let _ = host_thumb_push(done_path, CaptureKind.Recording.code(), app.capture.settings.stack_corner.code())
                     }
                 } else {
@@ -384,18 +393,9 @@ priv fn step_live_capture(mut app: LiveRuntime, now_ms: u64)
         let (act, path) = host_thumb_poll()
         if act == 0 { break }
         if path.len() == 0 { continue }
-        if act == 1 {
-            queue_or_open_capture(mut app, path)
-        } else if act == 2 {
-            let _ = host_pb_write_file(path)
-        } else if act == 3 {
-            let _ = host_pin_open(path)
-        } else if act == 5 {
-            let _ = host_reveal_path(path, true)
-        } else if act == 4 {
-            let _ = cap_trash_thumb_path(mut app, path)
-        }
+        cap_handle_thumb_action(mut app, act, path)
     }
+    cap_poll_still_leases(mut app.capture, now_ms)
     if app.history_open && (app.history.tab is .Captures) && app.history.captures.needs_refresh && !app.history.dirty {
         refresh_captures_ui_at(mut app, now_ms)
     }

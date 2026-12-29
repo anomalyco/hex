@@ -105,6 +105,8 @@ test "capture settings load defaults and save/load round-trip in sqlite" {
         assert defaults.jpeg_quality == 90
         assert defaults.scale_1x == false
         assert defaults.copy_file && defaults.save_file && defaults.quick_access
+        assert defaults.stack_order == CaptureStackOrder.NewestFirst
+        assert !defaults.dismiss_hint_shown
         assert defaults.freeze_screen
         assert defaults.timer_seconds == 0 && defaults.frame_rate == 60 && defaults.max_resolution == 0
         assert defaults.record_codec == RecordCodec.H264
@@ -121,6 +123,8 @@ test "capture settings load defaults and save/load round-trip in sqlite" {
             scale_1x: true,
             copy_file: false,
             quick_access: false,
+            stack_order: CaptureStackOrder.OldestFirst,
+            dismiss_hint_shown: true,
             freeze_screen: false,
             timer_seconds: 5,
             frame_rate: 30,
@@ -143,6 +147,8 @@ test "capture settings load defaults and save/load round-trip in sqlite" {
         assert !loaded.copy_file
         assert loaded.save_file
         assert !loaded.quick_access
+        assert loaded.stack_order == CaptureStackOrder.OldestFirst
+        assert loaded.dismiss_hint_shown
         assert !loaded.freeze_screen
         assert loaded.timer_seconds == 5 && loaded.frame_rate == 30 && loaded.max_resolution == 1920
         assert loaded.record_codec == RecordCodec.Hevc
@@ -437,4 +443,12 @@ test "capture trigger reports honest errors when picker fails, auth lacks, or ov
             assert app.history.status_note == ""
         }
     }
+}
+
+test "capture_shot_display_id never forwards a window ID" {
+    assert capture_shot_display_id(CaptureShotTarget { mode: .Area, target_id: 42 }) == 42
+    assert capture_shot_display_id(CaptureShotTarget { mode: .Screen, target_id: 9 }) == 9
+    assert capture_shot_display_id(CaptureShotTarget { mode: .Window, target_id: 77 }) == 0
+    assert capture_shot_display_id(CaptureShotTarget { mode: .Window, target_id: 77, display_id: 3 }) == 3
+    assert capture_shot_display_id(CaptureShotTarget { mode: .Area, target_id: 42, display_id: 5 }) == 5
 }

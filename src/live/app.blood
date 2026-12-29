@@ -293,10 +293,12 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
     init_blood_meeting_capsule(mut app.meetings, env_or("BLOOD_HEX_BLOOD_CAPSULE", ""))
     app.capture.last_now_ms = host_epoch_ms().to_u64()
     drop_sweep_temp_files(dta_scratch_dir(app), app.capture.last_now_ms)
+    cap_sweep_still_leases(app.capture.base_dir, app.capture.last_now_ms)
     init_blood_shot_editor(mut app.capture, env_or("BLOOD_HEX_BLOOD_SHOT_EDITOR", ""))
     app.history.model_lang = app.settings.model_lang.clone()
     load_appearance(mut app.history, status, mut db)
     labs_sync_runtime(mut app)
+    qa_sync_thumb_settings(app.capture.settings)
     init_updater(mut app, mut db, db_path, host_now_ns())
     app.scripting = init_live_scripting(launch.home_dir, db_path, env_or("HEX_CONFIG_DIR", ""))
     let upd_child: Option<std.sys.IoChild> = .None
@@ -591,6 +593,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
             app.capture.settings_dirty = false
             let _ = persist_live_capture_settings(mut app, mut db)
         }
+        qa_flush_dismiss_hint(mut app, mut db)
         step_live_rec_editor(mut app)
         step_blood_shot_editor(mut app, cap_now_ms)
         step_native_shot_editor(mut app, cap_now_ms)

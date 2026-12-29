@@ -55,7 +55,7 @@ test "capture settings cycles wrap and default safely" {
 test "capture settings panel height grows for JPEG and clears its top" {
     let png_bottom = capture_settings_panel_bottom(100.0, CaptureSettings {})
     let jpeg_bottom = capture_settings_panel_bottom(100.0, CaptureSettings { format: CaptureFormat.Jpeg })
-    let total_rows: f32 = if host_overlays_supported() { 28.0 } else { 23.0 }
+    let total_rows: f32 = if host_overlays_supported() { 29.0 } else { 23.0 }
     let base_bottom = 100.0 + total_rows * DS_ROW_H + 3.0 * DS_SECTION_GAP + DS_SPACE_2
     assert png_bottom == base_bottom
     assert jpeg_bottom == base_bottom + DS_ROW_H
@@ -95,13 +95,17 @@ test "capture settings clicks card 1 switches, format, quality, corner and timer
         let corner_row = csv_row(card, 7)
         let (corner_x, corner_y) = csv_test_center(csv_button_rect(corner_row, "", csv_corner_label(CapsuleCorner.BottomLeft)))
         assert capture_settings_panel_click(width, top_y, data, corner_x, corner_y) == .Some(CaptureSettingAction.CycleCorner)
-        let (acx, acy) = csv_test_center(row_switch_rect(csv_row(card, 8)))
+        let order_row = csv_row(card, 8)
+        let order_lbl = CaptureStackOrder.NewestFirst.label_for_corner(CapsuleCorner.BottomLeft)
+        let (order_x, order_y) = csv_test_center(csv_button_rect(order_row, "", order_lbl))
+        assert capture_settings_panel_click(width, top_y, data, order_x, order_y) == .Some(CaptureSettingAction.CycleStackOrder)
+        let (acx, acy) = csv_test_center(row_switch_rect(csv_row(card, 9)))
         assert capture_settings_panel_click(width, top_y, data, acx, acy) == .Some(CaptureSettingAction.ToggleAutoClose)
-        let (cdx, cdy) = csv_test_center(row_switch_rect(csv_row(card, 9)))
+        let (cdx, cdy) = csv_test_center(row_switch_rect(csv_row(card, 10)))
         assert capture_settings_panel_click(width, top_y, data, cdx, cdy) == .Some(CaptureSettingAction.ToggleConfirmDelete)
-        let (fx, fy2) = csv_test_center(row_switch_rect(csv_row(card, 10)))
+        let (fx, fy2) = csv_test_center(row_switch_rect(csv_row(card, 11)))
         assert capture_settings_panel_click(width, top_y, data, fx, fy2) == .Some(CaptureSettingAction.ToggleFreeze)
-        11
+        12
     } else {
         6
     }
@@ -117,6 +121,8 @@ test "capture settings clicks card 1 switches, format, quality, corner and timer
     assert drawn.contains("Close the screenshot editor and dismiss its card when you copy")
     assert drawn.contains("Quick-access preview") == overlays
     assert drawn.contains("Preview corner") == overlays
+    assert drawn.contains("Stack order") == overlays
+    assert drawn.contains("Newest at bottom") == overlays
     assert drawn.contains("Auto-close quick-access cards") == overlays
     assert drawn.contains("Close after 30 s when idle; pauses while hovering") == overlays
     assert !drawn.contains("after opening or copying")

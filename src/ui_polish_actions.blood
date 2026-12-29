@@ -522,6 +522,11 @@ priv fn apply_capture_setting_action(mut app: LiveRuntime, act: CaptureSettingAc
             app.capture.settings.stack_corner = csv_next_corner(app.capture.settings.stack_corner)
             save_cap = true
         }
+        CaptureSettingAction.CycleStackOrder => {
+            app.capture.settings.stack_order = app.capture.settings.stack_order.next()
+            qa_sync_thumb_settings(app.capture.settings)
+            save_cap = true
+        }
         CaptureSettingAction.ToggleAutoClose => {
             let _ = la_toggle_bool(mut app.settings.labs, mut app.settings.labs_texts, mut db, "screenshot_auto_close")
             labs_sync_runtime(mut app)

@@ -350,6 +350,7 @@ priv fn cap_apply_rec_hud_action_with(mut app: LiveRuntime, act: u64, arg: u64, 
                 app.capture.rec_hud_cancelled = cancel
                 if cancel {
                     app.capture.active_rec_path = ""
+                    app.capture.rec_hud_display_id = 0
                     cap_rec_hud_close_if_open_with(mut app.capture, mut io)
                 }
                 app.capture.phase = .Stopping

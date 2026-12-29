@@ -297,7 +297,6 @@ priv fn cap_reset_rec_controls_with(mut rt: LiveCaptureRuntime, mut io: RecHudIo
     rt.rec_hud_rect_y = 0.0
     rt.rec_hud_rect_w = 0.0
     rt.rec_hud_rect_h = 0.0
-    rt.rec_hud_display_id = 0
     rt.rec_hud.window_id = 0
     rt.rec_hud.disp_x = 0.0
     rt.rec_hud.disp_y = 0.0
@@ -315,6 +314,7 @@ priv fn cap_reset_rec_controls(mut rt: LiveCaptureRuntime) needs { hex_host.Stat
 
 priv fn cap_cancel_rec_setup_with(mut rt: LiveCaptureRuntime, mut io: RecHudIo) needs { hex_host.StatusHost } {
     cap_reset_rec_controls_with(mut rt, mut io)
+    rt.rec_hud_display_id = 0
     cap_rec_hud_close_if_open_with(mut rt, mut io)
     rt.rec_hud_cancelled = false
     rt.phase = .Idle
