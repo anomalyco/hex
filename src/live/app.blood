@@ -296,6 +296,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
     app.history.model_lang = app.settings.model_lang.clone()
     load_appearance(mut app.history, status, mut db)
     labs_sync_runtime(mut app)
+    qa_sync_thumb_settings(app.capture.settings)
     init_updater(mut app, mut db, db_path, host_now_ns())
     app.scripting = init_live_scripting(launch.home_dir, db_path, env_or("HEX_CONFIG_DIR", ""))
     let upd_child: Option<std.sys.IoChild> = .None
@@ -582,6 +583,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         step_live_annotate(mut app, cap_now_ms, now_ns, live_peak)
         router_poll_pending(mut app, now_ns)
         step_live_capture(mut app, cap_now_ms)
+        qa_flush_dismiss_hint(mut app, mut db)
         step_blood_shot_editor(mut app, cap_now_ms)
         step_live_paste_picker(mut app, mut db, now_ns, cap_now_ms.to_i64())
         step_model_downloads(mut app)

@@ -1,0 +1,204 @@
+/// Quick Access thumbnail stack policy: stack order, action routing, dismiss tooltip
+/// folder formatting, and the one-time first-dismiss hint. Calls `host_*` wrappers only.
+namespace hex
+
+priv const THUMB_ACT_OPEN: u64 = 1
+priv const THUMB_ACT_COPY: u64 = 2
+priv const THUMB_ACT_PIN: u64 = 3
+priv const THUMB_ACT_TRASH: u64 = 4
+priv const THUMB_ACT_REVEAL: u64 = 5
+priv const THUMB_ACT_PLAY: u64 = 6
+priv const THUMB_ACT_DISMISS: u64 = 7
+
+/// Which end of the Quick Access stack the newest capture rests at.
+@derive(Copy, Eq, Show)
+pub enum CaptureStackOrder {
+    NewestFirst
+    OldestFirst
+}
+
+pub fn CaptureStackOrder.code(o: CaptureStackOrder) -> u64 {
+    match o {
+        CaptureStackOrder.NewestFirst => 0
+        CaptureStackOrder.OldestFirst => 1
+    }
+}
+
+pub fn CaptureStackOrder.from_code(code: u64) -> CaptureStackOrder {
+    if code == 1 { CaptureStackOrder.OldestFirst } else { CaptureStackOrder.NewestFirst }
+}
+
+pub fn CaptureStackOrder.slug(o: CaptureStackOrder) -> str {
+    match o {
+        CaptureStackOrder.NewestFirst => "newest_first"
+        CaptureStackOrder.OldestFirst => "oldest_first"
+    }
+}
+
+pub fn CaptureStackOrder.from_slug(s: str) -> CaptureStackOrder {
+    let t = std.text.lower(s.trim())
+    if t == "oldest_first" || t == "oldest-first" {
+        CaptureStackOrder.OldestFirst
+    } else {
+        CaptureStackOrder.NewestFirst
+    }
+}
+
+pub fn CaptureStackOrder.next(o: CaptureStackOrder) -> CaptureStackOrder {
+    match o {
+        CaptureStackOrder.NewestFirst => CaptureStackOrder.OldestFirst
+        CaptureStackOrder.OldestFirst => CaptureStackOrder.NewestFirst
+    }
+}
+
+/// Names where the newest capture sits for the chosen Quick Access corner.
+pub fn CaptureStackOrder.label_for_corner(o: CaptureStackOrder, corner: CapsuleCorner) -> str {
+    let top = corner is CapsuleCorner.TopLeft || corner is CapsuleCorner.TopRight
+    match (top, o) {
+        (true, CaptureStackOrder.NewestFirst) | (false, CaptureStackOrder.OldestFirst) => "Newest at top"
+        (true, CaptureStackOrder.OldestFirst) | (false, CaptureStackOrder.NewestFirst) => "Newest at bottom"
+    }
+}
+
+@derive(Copy, Eq, Show)
+priv enum ThumbActionRoute {
+    Ignore
+    OpenEditor
+    Copy
+    Pin
+    Trash
+    Reveal
+    Play
+    Dismiss
+}
+
+/// Pure routing for `host_thumb_poll` action codes; `Play` is restricted to recordings.
+priv fn qa_route_thumb_action(act: u64, path: str) -> ThumbActionRoute {
+    if path.trim().len() == 0 { return .Ignore }
+    if act == THUMB_ACT_OPEN { .OpenEditor }
+    else if act == THUMB_ACT_COPY { .Copy }
+    else if act == THUMB_ACT_PIN { .Pin }
+    else if act == THUMB_ACT_TRASH { .Trash }
+    else if act == THUMB_ACT_REVEAL { .Reveal }
+    else if act == THUMB_ACT_PLAY {
+        if is_editable_video_path(path) { .Play } else { .Ignore }
+    } else if act == THUMB_ACT_DISMISS { .Dismiss }
+    else { .Ignore }
+}
+
+priv fn qa_is_sep(b: u8) -> bool {
+    b == '/' || b == '\\'
+}
+
+priv fn qa_parent_dir(path: str) -> str {
+    let s = path.trim()
+    let end = s.len()
+    while end > 0 && qa_is_sep(s.byte(end - 1)) {
+        end -= 1
+    }
+    if end == 0 { return "" }
+    let i = end
+    while i > 0 && !qa_is_sep(s.byte(i - 1)) {
+        i -= 1
+    }
+    if i == 0 { return "" }
+    let pend = i
+    while pend > 1 && qa_is_sep(s.byte(pend - 1)) {
+        pend -= 1
+    }
+    s[0..pend].clone()
+}
+
+priv fn qa_leaf_name(dir: str) -> str {
+    let end = dir.len()
+    while end > 0 && qa_is_sep(dir.byte(end - 1)) {
+        end -= 1
+    }
+    if end == 0 { return "" }
+    let i = end
+    while i > 0 && !qa_is_sep(dir.byte(i - 1)) {
+        i -= 1
+    }
+    dir[i..end].clone()
+}
+
+priv fn qa_has_dir_prefix(dir: str, prefix: str) -> bool {
+    let clean = capture_strip_trailing_slashes(prefix.trim())
+    if clean.len() == 0 { return false }
+    if dir == clean { return true }
+    dir.starts_with("${clean}/") || dir.starts_with("${clean}\\")
+}
+
+/// Returns true when dismissing a Quick Access card keeps a durable file on disk.
+priv fn qa_is_saved_capture_path(path: str, base_dir: str) -> bool {
+    let parent = qa_parent_dir(path)
+    if parent.len() == 0 { return false }
+    let leaf = qa_leaf_name(parent)
+    if leaf == "tmp-recordings" { return false }
+    if base_dir.trim().len() > 0 && qa_has_dir_prefix(parent, capture_temp_dir(base_dir)) {
+        return false
+    }
+    if qa_has_dir_prefix(parent, "/tmp")
+        || qa_has_dir_prefix(parent, "/private/tmp")
+        || qa_has_dir_prefix(parent, "/var/folders")
+        || qa_has_dir_prefix(parent, "/private/var/folders")
+    {
+        return false
+    }
+    true
+}
+
+/// Human-friendly folder display name for a capture path's parent directory.
+priv fn qa_folder_display_name(path: str) -> str {
+    let leaf = qa_leaf_name(qa_parent_dir(path))
+    if leaf.len() == 0 { return "Captures" }
+    if leaf == "screenshots" { return "Screenshots" }
+    if leaf == "screen-recordings" { return "Screen Recordings" }
+    if leaf == "annotations" { return "Annotations" }
+    leaf
+}
+
+/// State-aware tooltip text for the Quick Access card's Dismiss button.
+priv fn qa_dismiss_tooltip(path: str, base_dir: str) -> str {
+    if qa_is_saved_capture_path(path, base_dir) {
+        "Dismiss · Kept in ${qa_folder_display_name(path)}"
+    } else {
+        "Dismiss · Not saved"
+    }
+}
+
+/// Consumes the one-time notice when a saved capture is first dismissed by hand.
+priv fn qa_take_dismiss_hint(mut settings: CaptureSettings, path: str, base_dir: str) -> Option<str> {
+    if settings.dismiss_hint_shown || !qa_is_saved_capture_path(path, base_dir) {
+        return .None
+    }
+    settings.dismiss_hint_shown = true
+    .Some("Saved in ${qa_folder_display_name(path)} · also in Captures")
+}
+
+priv fn qa_sync_thumb_settings(settings: CaptureSettings) needs { hex_host.StatusHost } {
+    host_thumb_set_stack_order(settings.stack_order.code())
+}
+
+priv fn qa_handle_thumb_extra_action(mut app: LiveRuntime, act: u64, path: str)
+    needs { hex_host.PasteHost, hex_host.StatusHost }
+{
+    match qa_route_thumb_action(act, path) {
+        ThumbActionRoute.Play => {
+            let _ = host_reveal_path(path, false)
+        }
+        ThumbActionRoute.Dismiss => {
+            if qa_take_dismiss_hint(mut app.capture.settings, path, app.capture.base_dir) is .Some(msg) {
+                app.capture.dismiss_hint_dirty = true
+                host_thumb_show_hint(msg)
+            }
+        }
+        _ => {}
+    }
+}
+
+priv fn qa_flush_dismiss_hint(mut app: LiveRuntime, mut db: bsqlite.Database) needs { std.sys.Fs } {
+    if !app.capture.dismiss_hint_dirty { return }
+    app.capture.dismiss_hint_dirty = false
+    save_setting_quiet(mut db, "capture_dismiss_hint_shown", cap_bool_setting_str(app.capture.settings.dismiss_hint_shown))
+}

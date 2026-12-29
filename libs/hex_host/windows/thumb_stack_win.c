@@ -678,6 +678,17 @@ uint64_t hex_mac_thumb_set_auto_close(uint64_t enabled) {
     return 1u;
 }
 
+uint64_t hex_mac_thumb_set_stack_order(uint64_t order) {
+    (void)order;
+    return 1u;
+}
+
+uint64_t hex_mac_thumb_show_hint(const uint8_t *text, uint64_t text_len) {
+    (void)text;
+    (void)text_len;
+    return 0u;
+}
+
 uint64_t hex_mac_thumb_clear(void) {
     AcquireSRWLockExclusive(&g_ts_lock);
     g_ts_head = g_ts_tail = g_ts_cnt = 0u; uint64_t cseq = ++g_ts_seq; g_ts_clear_seq = cseq;

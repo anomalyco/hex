@@ -1,0 +1,97 @@
+/// Unit tests for Quick Access stack order, action routing, dismiss tooltip formatting,
+/// and the one-time first-dismiss hint.
+namespace hex
+
+test "CaptureStackOrder defaults, slugs, codes, toggle, and corner-aware labels" {
+    let def = CaptureSettings {}
+    assert def.stack_order == CaptureStackOrder.NewestFirst
+    assert !def.dismiss_hint_shown
+
+    assert CaptureStackOrder.NewestFirst.code() == 0
+    assert CaptureStackOrder.OldestFirst.code() == 1
+    assert CaptureStackOrder.from_code(0) == CaptureStackOrder.NewestFirst
+    assert CaptureStackOrder.from_code(1) == CaptureStackOrder.OldestFirst
+    assert CaptureStackOrder.from_code(99) == CaptureStackOrder.NewestFirst
+
+    assert CaptureStackOrder.NewestFirst.slug() == "newest_first"
+    assert CaptureStackOrder.OldestFirst.slug() == "oldest_first"
+    assert CaptureStackOrder.from_slug("newest_first") == CaptureStackOrder.NewestFirst
+    assert CaptureStackOrder.from_slug("oldest_first") == CaptureStackOrder.OldestFirst
+    assert CaptureStackOrder.from_slug(" OLDEST-FIRST ") == CaptureStackOrder.OldestFirst
+    assert CaptureStackOrder.from_slug("") == CaptureStackOrder.NewestFirst
+    assert CaptureStackOrder.from_slug("unknown") == CaptureStackOrder.NewestFirst
+
+    assert CaptureStackOrder.NewestFirst.next() == CaptureStackOrder.OldestFirst
+    assert CaptureStackOrder.OldestFirst.next() == CaptureStackOrder.NewestFirst
+
+    assert CaptureStackOrder.NewestFirst.label_for_corner(CapsuleCorner.BottomLeft) == "Newest at bottom"
+    assert CaptureStackOrder.NewestFirst.label_for_corner(CapsuleCorner.BottomRight) == "Newest at bottom"
+    assert CaptureStackOrder.NewestFirst.label_for_corner(CapsuleCorner.TopLeft) == "Newest at top"
+    assert CaptureStackOrder.NewestFirst.label_for_corner(CapsuleCorner.TopRight) == "Newest at top"
+
+    assert CaptureStackOrder.OldestFirst.label_for_corner(CapsuleCorner.BottomLeft) == "Newest at top"
+    assert CaptureStackOrder.OldestFirst.label_for_corner(CapsuleCorner.BottomRight) == "Newest at top"
+    assert CaptureStackOrder.OldestFirst.label_for_corner(CapsuleCorner.TopLeft) == "Newest at bottom"
+    assert CaptureStackOrder.OldestFirst.label_for_corner(CapsuleCorner.TopRight) == "Newest at bottom"
+}
+
+test "qa_route_thumb_action routes Play only for recordings and handles Dismiss" {
+    assert qa_route_thumb_action(THUMB_ACT_OPEN, "/data/screenshots/a.png") == ThumbActionRoute.OpenEditor
+    assert qa_route_thumb_action(THUMB_ACT_COPY, "/data/screenshots/a.png") == ThumbActionRoute.Copy
+    assert qa_route_thumb_action(THUMB_ACT_PIN, "/data/screenshots/a.png") == ThumbActionRoute.Pin
+    assert qa_route_thumb_action(THUMB_ACT_TRASH, "/data/screenshots/a.png") == ThumbActionRoute.Trash
+    assert qa_route_thumb_action(THUMB_ACT_REVEAL, "/data/screenshots/a.png") == ThumbActionRoute.Reveal
+    assert qa_route_thumb_action(THUMB_ACT_DISMISS, "/data/screenshots/a.png") == ThumbActionRoute.Dismiss
+
+    assert qa_route_thumb_action(THUMB_ACT_PLAY, "/data/screen-recordings/clip.mp4") == ThumbActionRoute.Play
+    assert qa_route_thumb_action(THUMB_ACT_PLAY, "/data/screen-recordings/clip.MOV") == ThumbActionRoute.Play
+    assert qa_route_thumb_action(THUMB_ACT_PLAY, "/data/screen-recordings/clip.m4v") == ThumbActionRoute.Play
+    assert qa_route_thumb_action(THUMB_ACT_PLAY, "/data/screenshots/shot.png") == ThumbActionRoute.Ignore
+    assert qa_route_thumb_action(THUMB_ACT_PLAY, "/data/screenshots/shot.jpg") == ThumbActionRoute.Ignore
+    assert qa_route_thumb_action(THUMB_ACT_PLAY, "") == ThumbActionRoute.Ignore
+    assert qa_route_thumb_action(THUMB_ACT_PLAY, "   ") == ThumbActionRoute.Ignore
+    assert qa_route_thumb_action(0, "/data/screenshots/a.png") == ThumbActionRoute.Ignore
+    assert qa_route_thumb_action(99, "/data/screenshots/a.png") == ThumbActionRoute.Ignore
+}
+
+test "qa_folder_display_name and qa_dismiss_tooltip format saved and temp paths" {
+    let base = "/app/hex"
+    assert qa_folder_display_name("/app/hex/screenshots/shot.png") == "Screenshots"
+    assert qa_folder_display_name("/app/hex/screen-recordings/rec.mp4") == "Screen Recordings"
+    assert qa_folder_display_name("/app/hex/annotations/note.png") == "Annotations"
+    assert qa_folder_display_name("/home/alex/Desktop/shot.png") == "Desktop"
+    assert qa_folder_display_name("/shot.png") == "Captures"
+    assert qa_folder_display_name("shot.png") == "Captures"
+    assert qa_folder_display_name("") == "Captures"
+
+    assert qa_dismiss_tooltip("/app/hex/screenshots/shot.png", base) == "Dismiss · Kept in Screenshots"
+    assert qa_dismiss_tooltip("/home/alex/Desktop/shot.png", base) == "Dismiss · Kept in Desktop"
+    assert qa_dismiss_tooltip("/app/hex/screen-recordings/rec.mp4", base) == "Dismiss · Kept in Screen Recordings"
+
+    assert qa_dismiss_tooltip("", base) == "Dismiss · Not saved"
+    assert qa_dismiss_tooltip("bare.png", base) == "Dismiss · Not saved"
+    assert qa_dismiss_tooltip("/app/hex/tmp-recordings/rec.mp4", base) == "Dismiss · Not saved"
+    assert qa_dismiss_tooltip("/tmp/shot.png", base) == "Dismiss · Not saved"
+    assert qa_dismiss_tooltip("/private/tmp/shot.png", base) == "Dismiss · Not saved"
+    assert qa_dismiss_tooltip("/var/folders/aa/bb/T/shot.png", base) == "Dismiss · Not saved"
+    assert qa_dismiss_tooltip("/private/var/folders/aa/bb/T/shot.png", base) == "Dismiss · Not saved"
+}
+
+test "qa_take_dismiss_hint fires once for saved captures and skips temp files" {
+    let base = "/app/hex"
+    let s = CaptureSettings {}
+
+    // Temp/unsaved dismiss does not consume the one-time hint.
+    assert qa_take_dismiss_hint(mut s, "/app/hex/tmp-recordings/rec.mp4", base) is .None
+    assert qa_take_dismiss_hint(mut s, "/tmp/shot.png", base) is .None
+    assert qa_take_dismiss_hint(mut s, "", base) is .None
+    assert !s.dismiss_hint_shown
+
+    // First manual dismiss of a saved capture returns the hint and flips the flag.
+    assert qa_take_dismiss_hint(mut s, "/home/alex/Desktop/shot.png", base) == .Some("Saved in Desktop · also in Captures")
+    assert s.dismiss_hint_shown
+
+    // Subsequent dismisses stay silent.
+    assert qa_take_dismiss_hint(mut s, "/app/hex/screenshots/second.png", base) is .None
+    assert s.dismiss_hint_shown
+}

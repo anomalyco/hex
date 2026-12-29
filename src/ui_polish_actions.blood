@@ -516,6 +516,11 @@ priv fn apply_capture_setting_action(mut app: LiveRuntime, act: CaptureSettingAc
             app.capture.settings.stack_corner = csv_next_corner(app.capture.settings.stack_corner)
             save_cap = true
         }
+        CaptureSettingAction.CycleStackOrder => {
+            app.capture.settings.stack_order = app.capture.settings.stack_order.next()
+            qa_sync_thumb_settings(app.capture.settings)
+            save_cap = true
+        }
         CaptureSettingAction.ToggleFreeze => {
             app.capture.settings.freeze_screen = !app.capture.settings.freeze_screen
             save_cap = true

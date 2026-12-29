@@ -13,6 +13,7 @@ priv enum CaptureSettingAction {
     ToggleSaveFile
     ToggleQuickAccess
     CycleCorner
+    CycleStackOrder
     ToggleFreeze
     CycleTimer
     CycleFps
@@ -100,6 +101,7 @@ priv enum CsvShotRow {
     SaveFile
     QuickAccess
     Corner
+    StackOrder
     Freeze
     Timer
 }
@@ -115,6 +117,7 @@ priv fn csv_shot_rows(format: CaptureFormat) -> Vec<CsvShotRow> {
     if host_overlays_supported() {
         rows.push(.QuickAccess)
         rows.push(.Corner)
+        rows.push(.StackOrder)
         rows.push(.Freeze)
     }
     rows.push(.Timer)
@@ -270,6 +273,7 @@ priv fn draw_capture_settings_panel(
             CsvShotRow.SaveFile => csv_draw_switch_row(mut fb, mut tb, row, "Save to disk", data.cfg.save_file, p, clip, pal)
             CsvShotRow.QuickAccess => csv_draw_switch_row(mut fb, mut tb, row, "Quick-access preview", data.cfg.quick_access, p, clip, pal)
             CsvShotRow.Corner => csv_draw_button_row(mut fb, mut tb, row, "Preview corner", "", csv_corner_label(data.cfg.stack_corner), p, clip, pal)
+            CsvShotRow.StackOrder => csv_draw_button_row(mut fb, mut tb, row, "Stack order", "", data.cfg.stack_order.label_for_corner(data.cfg.stack_corner), p, clip, pal)
             CsvShotRow.Freeze => csv_draw_switch_row(mut fb, mut tb, row, "Freeze screen", data.cfg.freeze_screen, p, clip, pal)
             CsvShotRow.Timer => csv_draw_button_row(mut fb, mut tb, row, "Countdown timer", "", csv_timer_label(data.cfg.timer_seconds), p, clip, pal)
         }
@@ -354,6 +358,7 @@ priv fn capture_settings_panel_click(
             CsvShotRow.SaveFile => if csv_switch_hit(row, x, y) { return .Some(CaptureSettingAction.ToggleSaveFile) }
             CsvShotRow.QuickAccess => if csv_switch_hit(row, x, y) { return .Some(CaptureSettingAction.ToggleQuickAccess) }
             CsvShotRow.Corner => if csv_button_hit(row, "", csv_corner_label(data.cfg.stack_corner), x, y) { return .Some(CaptureSettingAction.CycleCorner) }
+            CsvShotRow.StackOrder => if csv_button_hit(row, "", data.cfg.stack_order.label_for_corner(data.cfg.stack_corner), x, y) { return .Some(CaptureSettingAction.CycleStackOrder) }
             CsvShotRow.Freeze => if csv_switch_hit(row, x, y) { return .Some(CaptureSettingAction.ToggleFreeze) }
             CsvShotRow.Timer => if csv_button_hit(row, "", csv_timer_label(data.cfg.timer_seconds), x, y) { return .Some(CaptureSettingAction.CycleTimer) }
         }
