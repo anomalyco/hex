@@ -75,7 +75,7 @@ static void capsule_push_action(uint32_t tag) {
                                                                     defer:NO];
     panel.becomesKeyOnlyIfNeeded = YES;
     panel.level = NSFloatingWindowLevel;
-    panel.sharingType = NSWindowSharingNone;
+    hg_overlay_apply_sharing(panel);
     panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces
         | NSWindowCollectionBehaviorStationary
         | NSWindowCollectionBehaviorFullScreenAuxiliary

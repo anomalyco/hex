@@ -585,7 +585,7 @@ static void apply_hover(HexPickerController *c, BOOL has, uint64_t target, CGRec
         NSWindowStyleMask mask = NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel;
         HexPickerPanel *p = [[HexPickerPanel alloc] initWithContentRect:f styleMask:mask backing:NSBackingStoreBuffered defer:NO];
         p.opaque = NO; p.backgroundColor = NSColor.clearColor; p.hasShadow = NO; p.level = HEX_PICKER_WINDOW_LEVEL;
-        p.sharingType = NSWindowSharingNone;
+        hg_overlay_apply_sharing(p);
         p.ignoresMouseEvents = NO; p.acceptsMouseMovedEvents = YES; p.hidesOnDeactivate = NO;
         p.movableByWindowBackground = NO; p.releasedWhenClosed = NO; p.animationBehavior = NSWindowAnimationBehaviorNone;
         p.becomesKeyOnlyIfNeeded = NO;

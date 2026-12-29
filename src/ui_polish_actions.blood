@@ -562,6 +562,15 @@ priv fn apply_capture_setting_action(mut app: LiveRuntime, act: CaptureSettingAc
             app.capture.settings.record_save_file = !app.capture.settings.record_save_file
             save_cap = true
         }
+        CaptureSettingAction.ToggleRecordQuickAccess => {
+            app.capture.settings.record_quick_access = !app.capture.settings.record_quick_access
+            save_cap = true
+        }
+        CaptureSettingAction.ToggleShowOverlaysInRecordings => {
+            app.capture.settings.show_overlays_in_recordings = !app.capture.settings.show_overlays_in_recordings
+            host_overlays_set_show_in_recordings(app.capture.settings.show_overlays_in_recordings)
+            save_cap = true
+        }
         CaptureSettingAction.RecordShortcut { slot } => {
             upa_begin_slot_record(mut app, slot)
             return
@@ -570,6 +579,29 @@ priv fn apply_capture_setting_action(mut app: LiveRuntime, act: CaptureSettingAc
             cancel_hotkey_recording(mut app)
             let _ = upa_store_slot_binding(mut app, slot, .None, mut db)
             return
+        }
+        CaptureSettingAction.ChooseFolder => {
+            if !host_folder_picker_supported() { return }
+            let .Some(picked) = host_pick_folder("Choose Capture Folder") else { return }
+            let .Some(clean) = capture_validate_existing_folder(picked) else {
+                app.history.status_note = "Could not use selected capture folder"
+                app.history.dirty = true
+                return
+            }
+            app.capture.settings.folder = clean
+            app.capture.disk_cache.invalidate()
+            app.history.captures.needs_refresh = true
+            app.history.status_note = "Updated capture save folder"
+            save_cap = true
+            refresh_router = true
+        }
+        CaptureSettingAction.ResetFolder => {
+            app.capture.settings.folder = ""
+            app.capture.disk_cache.invalidate()
+            app.history.captures.needs_refresh = true
+            app.history.status_note = "Reset capture save folder to default"
+            save_cap = true
+            refresh_router = true
         }
         CaptureSettingAction.RevealFolder => {
             let root = capture_root_dir(app.capture)

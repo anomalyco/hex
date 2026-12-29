@@ -214,7 +214,7 @@ static AcPlace annot_place(NSRect area, CGFloat midX, CGFloat topY, CGFloat pill
     if (capsulePanel) return;
     NSRect f = NSMakeRect(0, 0, AC_SAVED_MAX_W + 2.0 * AC_PAD_X, AC_H + AC_PAD_TOP + AC_PAD_BOT + AC_ROOM);
     HexAnnotPanel *p = annot_make_panel(f, 12, @"HexAnnotCapsule");
-    p.sharingType = NSWindowSharingNone;
+    hg_overlay_apply_sharing(p);
     p.hasShadow = NO; // the shell casts its own inside AC_PAD_*
     p.ignoresMouseEvents = YES;
     p.acceptsMouseMovedEvents = YES;

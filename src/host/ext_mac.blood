@@ -8,6 +8,15 @@ namespace hex
 @budget(max_heap_allocs: 0)
 priv fn host_overlays_supported() -> bool { !std.os.linux() }
 
+/// Runtime toggling of overlay visibility in screen recordings (`NSWindowSharingNone` vs
+/// `NSWindowSharingReadOnly`) is implemented on macOS; Windows and Linux stub it for now.
+@budget(max_heap_allocs: 0)
+priv fn host_overlay_sharing_supported() -> bool { std.os.macos() }
+
+/// Native folder-picker dialog (NSOpenPanel on macOS, IFileOpenDialog on Windows, zenity/kdialog on Linux).
+@budget(max_heap_allocs: 0)
+priv fn host_folder_picker_supported() -> bool { true }
+
 /// Focused-caret prefix and visible-screen text context (AX on macOS, UIA on Windows).
 @budget(max_heap_allocs: 0)
 priv fn host_ax_context_supported() -> bool { !std.os.linux() }
@@ -690,6 +699,10 @@ priv fn host_thumb_set_confirm_delete(enabled: bool) needs { hex_host.StatusHost
 priv fn host_thumb_resolve_delete(path: str, deleted: bool) needs { hex_host.StatusHost } {
     let pb = std.bytes.of_str(path)
     let _ = hex_host.StatusHost.thumb_resolve_delete(pb.view_of(), if deleted { 1u64 } else { 0u64 })
+}
+
+priv fn host_overlays_set_show_in_recordings(show: bool) needs { hex_host.StatusHost } {
+    let _ = hex_host.StatusHost.overlays_set_show_in_recordings(if show { 1u64 } else { 0u64 })
 }
 
 priv fn host_pin_open(path: str) -> bool needs { hex_host.StatusHost } {

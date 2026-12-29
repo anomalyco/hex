@@ -458,7 +458,7 @@ priv fn step_live_capture(mut app: LiveRuntime, now_ms: u64)
                 let rec_mic = (flags & 1u64) != 0
                 let rec_sys = (flags & 2u64) != 0
                 let want_tmp = !app.capture.settings.record_save_file
-                if want_tmp && !app.capture.settings.record_copy_file && !app.capture.settings.quick_access {
+                if !capture_record_has_destination(app.capture.settings) {
                     app.capture.last_error = "Enable Save, Copy, or Quick Access to record screen."
                 } else {
                 if want_tmp { cap_sweep_temp_recordings(app.capture.base_dir, now_ms) }
@@ -554,7 +554,7 @@ priv fn step_live_capture(mut app: LiveRuntime, now_ms: u64)
                     app.capture.disk_cache.invalidate()
                     app.history.captures.needs_refresh = true
                     if app.capture.settings.record_copy_file { let _ = host_pb_write_file(done_path) }
-                    if app.capture.settings.quick_access {
+                    if app.capture.settings.record_quick_access {
                         let _ = host_thumb_push(done_path, CaptureKind.Recording.code(), app.capture.settings.stack_corner.code())
                     }
                 } else {

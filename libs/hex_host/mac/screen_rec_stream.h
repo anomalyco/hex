@@ -1,4 +1,5 @@
 // SCStream configuration, retiming, sample output, and finalization for screen_rec_mac.m.
+#import "hex_overlay_sharing.h"
 @implementation HexScreenRecorder (Stream)
 - (void)configureWithContent:(SCShareableContent *)content {
     if (![self stillStartingOwner]) return;
@@ -44,11 +45,13 @@
         if (!display) { hex_rec_set_error("Target display not found", NO); [self abortStartupWithFailed:YES]; return; }
         _captureRect = hasSourceRect ? CGRectOffset(localRect, display.frame.origin.x, display.frame.origin.y) : display.frame;
         NSMutableArray<SCWindow *> *excluded = [NSMutableArray array];
-        for (SCWindow *win in content.windows) {
-            if (win.owningApplication.processID == selfPid &&
-                ![win.title isEqualToString:@"HexCameraPiP"] &&
-                ![win.title isEqualToString:@"HexAnnotCanvas"]) {
-                [excluded addObject:win];
+        if (!hg_overlay_show_in_recordings()) {
+            for (SCWindow *win in content.windows) {
+                if (win.owningApplication.processID == selfPid &&
+                    ![win.title isEqualToString:@"HexCameraPiP"] &&
+                    ![win.title isEqualToString:@"HexAnnotCanvas"]) {
+                    [excluded addObject:win];
+                }
             }
         }
         filter = [[SCContentFilter alloc] initWithDisplay:display excludingWindows:excluded];
