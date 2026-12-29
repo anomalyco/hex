@@ -158,11 +158,15 @@ priv fn sync_captures_panel_mem(mut app: LiveRuntime) {
     app.history.captures.settings_data.folder_label = format_single_line(folder, 34)
     app.history.captures.settings_data.recording_hotkey = app.settings.recorder.active
     app.history.captures.settings_data.recording_slot = app.settings.recording_slot
+    app.history.captures.settings_data.sym_hotkeys_available = app.capture.sym_hotkeys_available
+    app.history.captures.settings_data.sym_hotkeys_confirm = app.capture.sym_hotkeys_confirm
+    app.history.captures.settings_data.sym_hotkeys_failed = app.capture.sym_hotkeys_failed
 }
 
 /// Refreshes both in-memory capture settings and on-disk annotation router summary.
 priv fn sync_captures_panel_data(mut app: LiveRuntime) needs { std.sys.Fs } {
     sync_captures_panel_mem(mut app)
+    app.history.captures.settings_data.sym_hotkeys_has_backup = sym_hotkeys_has_backup(app.capture.base_dir)
     let rdir = router_dir_for_root(capture_root_dir(app.capture))
     let cfg = router_load_config(rdir)
     let retries = router_list_retries(rdir)
@@ -219,20 +223,33 @@ priv fn upa_store_slot_binding(mut app: LiveRuntime, slot: ShortcutSlot, b: Opti
             apply_live_cancel_hotkey(mut app, b, false)
             upa_save_text_ok(mut db, "cancel_hotkey", enc)
         }
+        ShortcutSlot.CapToolbar => {
+            app.capture.settings.toolbar_hotkey = b
+            let _ = capture_clear_record_hotkey_clash(mut app.capture.settings)
+            persist_live_capture_settings(mut app, mut db)
+        }
         ShortcutSlot.CapArea => {
             app.capture.settings.area_hotkey = b
+            let _ = capture_clear_record_hotkey_clash(mut app.capture.settings)
             persist_live_capture_settings(mut app, mut db)
         }
         ShortcutSlot.CapWindow => {
             app.capture.settings.window_hotkey = b
+            let _ = capture_clear_record_hotkey_clash(mut app.capture.settings)
             persist_live_capture_settings(mut app, mut db)
         }
         ShortcutSlot.CapScreen => {
             app.capture.settings.screen_hotkey = b
+            let _ = capture_clear_record_hotkey_clash(mut app.capture.settings)
             persist_live_capture_settings(mut app, mut db)
         }
         ShortcutSlot.CapOcr => {
             app.capture.settings.text_hotkey = b
+            persist_live_capture_settings(mut app, mut db)
+        }
+        ShortcutSlot.CapHistory => {
+            app.capture.settings.history_hotkey = b
+            let _ = capture_clear_record_hotkey_clash(mut app.capture.settings)
             persist_live_capture_settings(mut app, mut db)
         }
         ShortcutSlot.CapRecord => {
@@ -241,6 +258,7 @@ priv fn upa_store_slot_binding(mut app: LiveRuntime, slot: ShortcutSlot, b: Opti
         }
         ShortcutSlot.CapAnnotate => {
             app.capture.settings.annotate_hotkey = b
+            let _ = capture_clear_record_hotkey_clash(mut app.capture.settings)
             persist_live_capture_settings(mut app, mut db)
         }
     }
@@ -486,6 +504,9 @@ priv fn apply_capture_setting_action(mut app: LiveRuntime, act: CaptureSettingAc
     match act {
         CaptureSettingAction.ToggleEnabled => {
             app.capture.settings.enabled = !app.capture.settings.enabled
+            if app.capture.settings.enabled {
+                let _ = capture_clear_record_hotkey_clash(mut app.capture.settings)
+            }
             save_cap = true
         }
         CaptureSettingAction.SetFormat { fmt } => {
@@ -560,6 +581,27 @@ priv fn apply_capture_setting_action(mut app: LiveRuntime, act: CaptureSettingAc
             cancel_hotkey_recording(mut app)
             let _ = upa_store_slot_binding(mut app, slot, .None, mut db)
             return
+        }
+        CaptureSettingAction.PromptSymHotkeys { restore } => {
+            cancel_hotkey_recording(mut app)
+            app.capture.sym_hotkeys_confirm = if restore { .Restore } else { .Replace }
+            app.capture.sym_hotkeys_failed = false
+        }
+        CaptureSettingAction.CancelSymHotkeys => {
+            app.capture.sym_hotkeys_confirm = .None
+        }
+        CaptureSettingAction.ConfirmSymHotkeys { restore } => {
+            let expected = if restore { SymHotkeysConfirm.Restore } else { SymHotkeysConfirm.Replace }
+            if app.capture.sym_hotkeys_confirm != expected { return }
+            app.capture.sym_hotkeys_confirm = .None
+            let ok = if restore {
+                sym_hotkeys_apply_restore(mut app, mut db)
+            } else {
+                sym_hotkeys_apply_replace(mut app, mut db)
+            }
+            app.capture.sym_hotkeys_failed = !ok
+            haptic_ok = ok
+            refresh_router = true
         }
         CaptureSettingAction.RevealFolder => {
             let root = capture_root_dir(app.capture)

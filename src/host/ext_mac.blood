@@ -12,6 +12,10 @@ priv fn host_overlays_supported() -> bool { !std.os.linux() }
 @budget(max_heap_allocs: 0)
 priv fn host_ax_context_supported() -> bool { !std.os.linux() }
 
+/// Opt-in replacement of macOS `com.apple.symbolichotkeys` screenshot shortcuts (`⇧⌘3–5`).
+@budget(max_heap_allocs: 0)
+priv fn host_sym_hotkeys_supported() -> bool { std.os.macos() }
+
 priv fn host_audio_route_gen() -> u64 needs { hex_host.AudioHost } {
     hex_host.AudioHost.route_gen()
 }
@@ -505,15 +509,45 @@ priv struct HostPickerOptions {
     rec_mic: bool
     rec_sys: bool
     freeze_screen: bool
+    hide_toolbar: bool = false
 }
 
 priv fn host_picker_open(initial_mode: u64, opts: HostPickerOptions) -> bool needs { hex_host.StatusHost } {
+    let flags = (if opts.freeze_screen { 1u64 } else { 0u64 }) | (if opts.hide_toolbar { 2u64 } else { 0u64 })
     hex_host.StatusHost.picker_open(
         initial_mode,
         if opts.rec_mic { 1u64 } else { 0u64 },
         if opts.rec_sys { 1u64 } else { 0u64 },
-        if opts.freeze_screen { 1u64 } else { 0u64 },
+        flags,
     ) != 0
+}
+
+priv fn host_sym_hotkeys_available() -> bool needs { hex_host.StatusHost } {
+    host_sym_hotkeys_supported() && hex_host.StatusHost.sym_hotkeys_available() != 0
+}
+
+priv fn host_sym_hotkeys_replace(backup_path: str, hex_before: str) -> bool needs { hex_host.StatusHost } {
+    if !host_sym_hotkeys_supported() { return false }
+    let pb = std.bytes.of_str(backup_path)
+    let hb = std.bytes.of_str(hex_before)
+    hex_host.StatusHost.sym_hotkeys_replace(pb.view_of(), hb.view_of()) != 0
+}
+
+priv fn host_sym_hotkeys_read_backup(backup_path: str) -> Option<str> needs { hex_host.StatusHost } {
+    if !host_sym_hotkeys_supported() { return .None }
+    let pb = std.bytes.of_str(backup_path)
+    provide { Arena } {
+        let buf: [u8] = std.slice.new<u8>(4096, 0u8)
+        let raw_n = hex_host.StatusHost.sym_hotkeys_read_backup(pb.view_of(), mut buf)
+        if raw_n == 0 || raw_n > buf.len() { return .None }
+        hex_host.slice_to_str_exact(buf, raw_n)
+    }
+}
+
+priv fn host_sym_hotkeys_restore(backup_path: str) -> bool needs { hex_host.StatusHost } {
+    if !host_sym_hotkeys_supported() { return false }
+    let pb = std.bytes.of_str(backup_path)
+    hex_host.StatusHost.sym_hotkeys_restore(pb.view_of()) != 0
 }
 
 priv fn host_picker_close() needs { hex_host.StatusHost } {

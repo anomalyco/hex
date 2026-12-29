@@ -137,10 +137,12 @@ priv struct CaptureSettings {
     record_sys_audio: bool = false
     record_copy_file: bool = false
     record_save_file: bool = true
+    toolbar_hotkey: Option<HotkeyBinding> = .None
     area_hotkey: Option<HotkeyBinding> = .None
     window_hotkey: Option<HotkeyBinding> = .None
     screen_hotkey: Option<HotkeyBinding> = .None
     text_hotkey: Option<HotkeyBinding> = .None
+    history_hotkey: Option<HotkeyBinding> = .None
     record_hotkey: Option<HotkeyBinding> = .None
     annotate_hotkey: Option<HotkeyBinding> = .None
     folder: str = ""
@@ -188,6 +190,10 @@ priv fn cap_bool_setting_str(b: bool) -> str {
 }
 
 priv fn load_capture_settings(mut db: bsqlite.Database) -> CaptureSettings needs { std.sys.Fs } {
+    load_capture_settings_for(mut db, false)
+}
+
+priv fn load_capture_settings_for(mut db: bsqlite.Database, use_macos_defaults: bool) -> CaptureSettings needs { std.sys.Fs } {
     let format = CaptureFormat.from_slug(load_text_setting(mut db, "capture_format") ?? "")
     let stack_corner: CapsuleCorner = match load_text_setting(mut db, "capture_stack_corner") {
         .Some(raw) => if raw.trim().len() == 0 { CapsuleCorner.BottomLeft } else { CapsuleCorner.from_slug(raw) }
@@ -195,7 +201,7 @@ priv fn load_capture_settings(mut db: bsqlite.Database) -> CaptureSettings needs
     }
     let record_codec = RecordCodec.from_slug(load_text_setting(mut db, "capture_record_codec") ?? "")
     let folder = load_text_setting(mut db, "capture_folder") ?? ""
-    CaptureSettings {
+    let s = CaptureSettings {
         enabled: cap_load_bool(mut db, "capture_enabled", true),
         format,
         jpeg_quality: cap_load_u64(mut db, "capture_jpeg_quality", 90),
@@ -213,14 +219,18 @@ priv fn load_capture_settings(mut db: bsqlite.Database) -> CaptureSettings needs
         record_sys_audio: cap_load_bool(mut db, "capture_record_sys_audio", false),
         record_copy_file: cap_load_bool(mut db, "capture_record_copy_file", false),
         record_save_file: cap_load_bool(mut db, "capture_record_save_file", true),
+        toolbar_hotkey: cap_load_hotkey(mut db, "capture_toolbar_hotkey"),
         area_hotkey: cap_load_hotkey(mut db, "capture_area_hotkey"),
         window_hotkey: cap_load_hotkey(mut db, "capture_window_hotkey"),
         screen_hotkey: cap_load_hotkey(mut db, "capture_screen_hotkey"),
         text_hotkey: cap_load_hotkey(mut db, "capture_text_hotkey"),
+        history_hotkey: cap_load_hotkey(mut db, "capture_history_hotkey"),
         record_hotkey: cap_load_hotkey(mut db, "capture_record_hotkey"),
         annotate_hotkey: cap_load_hotkey(mut db, "capture_annotate_hotkey"),
         folder,
     }
+    if use_macos_defaults { cap_apply_missing_macos_defaults(mut db, mut s) }
+    s
 }
 
 priv fn save_capture_settings(mut db: bsqlite.Database, s: CaptureSettings) needs { std.sys.Fs } fails { bsqlite.Error } {
@@ -241,10 +251,12 @@ priv fn save_capture_settings(mut db: bsqlite.Database, s: CaptureSettings) need
     history_set_setting(mut db, "capture_record_sys_audio", cap_bool_setting_str(s.record_sys_audio))?
     history_set_setting(mut db, "capture_record_copy_file", cap_bool_setting_str(s.record_copy_file))?
     history_set_setting(mut db, "capture_record_save_file", cap_bool_setting_str(s.record_save_file))?
+    history_set_setting(mut db, "capture_toolbar_hotkey", format_paste_last_setting(s.toolbar_hotkey))?
     history_set_setting(mut db, "capture_area_hotkey", format_paste_last_setting(s.area_hotkey))?
     history_set_setting(mut db, "capture_window_hotkey", format_paste_last_setting(s.window_hotkey))?
     history_set_setting(mut db, "capture_screen_hotkey", format_paste_last_setting(s.screen_hotkey))?
     history_set_setting(mut db, "capture_text_hotkey", format_paste_last_setting(s.text_hotkey))?
+    history_set_setting(mut db, "capture_history_hotkey", format_paste_last_setting(s.history_hotkey))?
     history_set_setting(mut db, "capture_record_hotkey", format_paste_last_setting(s.record_hotkey))?
     history_set_setting(mut db, "capture_annotate_hotkey", format_paste_last_setting(s.annotate_hotkey))?
     history_set_setting(mut db, "capture_folder", s.folder)?
@@ -644,6 +656,8 @@ priv struct CapturePicker {
     open_ok: bool = true
     opened: Vec<CaptureMode> = []
     opened_freeze: Vec<bool> = []
+    opened_hide_toolbar: Vec<bool> = []
+    cursor_display_id: u64 = 0
     shots: Vec<CaptureShotTarget> = []
     pill_titles: Vec<str> = []
     pill_hides: u64 = 0
@@ -695,11 +709,18 @@ priv struct LiveCaptureRuntime {
     shot_editor_allow_window: bool = false
     pending_editor_path: str = ""
     shot_editor: Option<ShotEditorWin> = .None
+    sym_hotkeys_available: bool = false
+    sym_hotkeys_confirm: SymHotkeysConfirm = SymHotkeysConfirm.None
+    sym_hotkeys_failed: bool = false
 }
 
 priv fn init_live_capture(mut db: bsqlite.Database, db_path: str) -> LiveCaptureRuntime needs { std.sys.Fs } {
+    init_live_capture_for(mut db, db_path, false)
+}
+
+priv fn init_live_capture_for(mut db: bsqlite.Database, db_path: str, use_macos_defaults: bool) -> LiveCaptureRuntime needs { std.sys.Fs } {
     LiveCaptureRuntime {
-        settings: load_capture_settings(mut db),
+        settings: load_capture_settings_for(mut db, use_macos_defaults),
         base_dir: path_dirname(db_path),
     }
 }

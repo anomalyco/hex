@@ -264,7 +264,9 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
     ls.login_enabled = host_login_item_enabled()
     ls.login_init_done = true
     ls.dock_icon_available = dock_icon_supported(hud.caps)
-    ls.app_name = hex_bundle_display_name(host_bundle_id())
+    let bundle_id = host_bundle_id()
+    let use_mac_cap_defaults = capture_uses_macos_default_hotkeys(std.os.macos(), bundle_id, env_or("BLOOD_HEX_CHANNEL", ""))
+    ls.app_name = hex_bundle_display_name(bundle_id)
     let app = LiveRuntime {
         machine: move machine,
         settings: move ls,
@@ -282,7 +284,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         companion: ui.Window.headless(ui.tokens.Theme.Dark),
         history: HistoryUiState.new(),
         meetings: init_live_meetings(mut db, db_path),
-        capture: init_live_capture(mut db, db_path),
+        capture: init_live_capture_for(mut db, db_path, use_mac_cap_defaults),
         paste_picker: init_live_paste_picker(),
         modes: init_live_modes(mut db),
         local_api: init_live_local_api(db_path),
@@ -291,6 +293,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
     }
     init_blood_meeting_capsule(mut app.meetings, env_or("BLOOD_HEX_BLOOD_CAPSULE", ""))
     app.capture.last_now_ms = host_epoch_ms().to_u64()
+    app.capture.sym_hotkeys_available = host_sym_hotkeys_available()
     drop_sweep_temp_files(dta_scratch_dir(app), app.capture.last_now_ms)
     init_blood_shot_editor(mut app.capture, env_or("BLOOD_HEX_BLOOD_SHOT_EDITOR", ""))
     app.history.model_lang = app.settings.model_lang.clone()
@@ -569,9 +572,17 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         if cap_trigger is .Some(CaptureMode.Record) && (app.capture.phase is .Recording || app.capture.phase is .Paused) {
             let _ = trigger_live_capture(mut app, .Record)
         } else if annot_trigger {
-            if !trigger_live_annotate(mut app, host_epoch_ms().to_u64()) && cap_trigger is .Some(cm) { let _ = trigger_live_capture(mut app, cm) }
+            let trig_ms = host_epoch_ms().to_u64()
+            if !trigger_live_annotate(mut app, trig_ms) && cap_trigger is .Some(cm) {
+                let _ = trigger_live_capture_direct(mut app, cm, trig_ms)
+            }
+        } else if triggers.capture_toolbar {
+            let _ = trigger_live_capture(mut app, .Area)
         } else if cap_trigger is .Some(cm) {
-            let _ = trigger_live_capture(mut app, cm)
+            let _ = trigger_live_capture_direct(mut app, cm, host_epoch_ms().to_u64())
+        }
+        if triggers.capture_history {
+            open_live_capture_history(mut app, mut db)
         }
 
         drain_asr_events(mut app, now_ns, mut events, mut db)

@@ -431,10 +431,12 @@ test "Shortcuts sheet marks only the 9 configurable Global rows with a slot" {
         .Primary,
         .PasteLast,
         .Cancel,
+        .CapToolbar,
         .CapArea,
         .CapWindow,
         .CapScreen,
         .CapOcr,
+        .CapHistory,
         .CapRecord,
         .CapAnnotate,
     ]

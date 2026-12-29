@@ -1,0 +1,259 @@
+/// Unit tests for direct capture shortcuts, `⌃⌥⌘1–7` defaults & dev isolation,
+/// `record_hotkey` clash clearing (#4319), direct-vs-toolbar dispatch (#4101),
+/// and pure `symbolicHotKeys` backup/restore helpers (#4102, zero OS preference writes).
+namespace hex
+
+test "capture macOS default hotkeys respect dev isolation and channel override" {
+    assert capture_uses_macos_default_hotkeys(true, "anomaly.hex", "")
+    assert capture_uses_macos_default_hotkeys(true, "com.kitlangton.blood-hex", "")
+    assert capture_uses_macos_default_hotkeys(true, "anomaly.blood-hex", "")
+    assert !capture_uses_macos_default_hotkeys(true, "com.kitlangton.blood-hex.dev", "")
+    assert !capture_uses_macos_default_hotkeys(true, "anomaly.hex.dev", "")
+    assert !capture_uses_macos_default_hotkeys(true, "", "")
+    assert !capture_uses_macos_default_hotkeys(true, "anomaly.hex", "dev")
+    assert capture_uses_macos_default_hotkeys(true, "com.kitlangton.blood-hex.dev", "release")
+    assert !capture_uses_macos_default_hotkeys(false, "anomaly.hex", "release")
+    assert !capture_uses_macos_default_hotkeys(false, "com.kitlangton.blood-hex", "")
+
+    // Verify exact ANSI digit mapping (note kVK 23 == "5", kVK 22 == "6").
+    assert key_code_name(cap_default_toolbar_hotkey().key_code ?? 0) == "1"
+    assert key_code_name(cap_default_area_hotkey().key_code ?? 0) == "2"
+    assert key_code_name(cap_default_text_hotkey().key_code ?? 0) == "3"
+    assert key_code_name(cap_default_window_hotkey().key_code ?? 0) == "4"
+    assert key_code_name(cap_default_screen_hotkey().key_code ?? 0) == "5"
+    assert key_code_name(cap_default_history_hotkey().key_code ?? 0) == "6"
+    assert key_code_name(cap_default_record_hotkey().key_code ?? 0) == "7"
+    assert key_code_name(cap_macos_screen_hotkey().key_code ?? 0) == "3"
+    assert key_code_name(cap_macos_area_hotkey().key_code ?? 0) == "4"
+    assert key_code_name(cap_macos_toolbar_hotkey().key_code ?? 0) == "5"
+}
+
+test "capture shortcut defaults seed only missing SQLite rows and preserve explicit Off" {
+    provide { std.sys.Host } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+
+        let dev_cfg = load_capture_settings_for(mut db, false)
+        assert dev_cfg.toolbar_hotkey is .None
+        assert dev_cfg.area_hotkey is .None
+        assert dev_cfg.history_hotkey is .None
+        assert dev_cfg.record_hotkey is .None
+
+        let rel_cfg = load_capture_settings_for(mut db, true)
+        assert rel_cfg.toolbar_hotkey == .Some(cap_default_toolbar_hotkey())
+        assert rel_cfg.area_hotkey == .Some(cap_default_area_hotkey())
+        assert rel_cfg.text_hotkey == .Some(cap_default_text_hotkey())
+        assert rel_cfg.window_hotkey == .Some(cap_default_window_hotkey())
+        assert rel_cfg.screen_hotkey == .Some(cap_default_screen_hotkey())
+        assert rel_cfg.history_hotkey == .Some(cap_default_history_hotkey())
+        assert rel_cfg.record_hotkey == .Some(cap_default_record_hotkey())
+        assert rel_cfg.annotate_hotkey is .None
+
+        // Explicitly clearing a slot writes "none" and must stay .None on reload.
+        let edited = rel_cfg.clone()
+        edited.toolbar_hotkey = .None
+        edited.history_hotkey = .None
+        edited.area_hotkey = .Some(HotkeyBinding.paste_last_default())
+        save_capture_settings(mut db, edited)?
+
+        let reloaded = load_capture_settings_for(mut db, true)
+        assert reloaded.toolbar_hotkey is .None
+        assert reloaded.history_hotkey is .None
+        assert reloaded.area_hotkey == .Some(HotkeyBinding.paste_last_default())
+        assert reloaded.screen_hotkey == .Some(cap_default_screen_hotkey())
+
+        // Upgrading a profile where area_hotkey already holds ⌃⌥⌘1 must not seed a conflicting toolbar default.
+        let db2 = history_open_memory()?
+        defer { bsqlite.Database.close(move db2) }
+        history_set_setting(mut db2, "capture_area_hotkey", cap_default_toolbar_hotkey().slug())?
+        history_set_setting(mut db2, "capture_window_hotkey", "off")?
+        let upg = load_capture_settings_for(mut db2, true)
+        assert upg.area_hotkey == .Some(cap_default_toolbar_hotkey())
+        assert upg.toolbar_hotkey is .None
+        assert upg.window_hotkey is .None
+        assert upg.history_hotkey == .Some(cap_default_history_hotkey())
+    }
+}
+
+test "capture_clear_record_hotkey_clash clears overlaps except lower-priority text_hotkey" {
+    let chord = cap_default_record_hotkey()
+    let unique = HotkeyBinding { cmd: .Any, shift: .Any, key_code: .Some(25u16), mode: .Tap }
+
+    let s_tb = CaptureSettings { toolbar_hotkey: .Some(chord), record_hotkey: .Some(chord) }
+    assert capture_clear_record_hotkey_clash(mut s_tb)
+    assert s_tb.record_hotkey is .None && s_tb.toolbar_hotkey == .Some(chord)
+
+    let s_ar = CaptureSettings { area_hotkey: .Some(chord), record_hotkey: .Some(chord) }
+    assert capture_clear_record_hotkey_clash(mut s_ar)
+    assert s_ar.record_hotkey is .None
+
+    let s_hi = CaptureSettings { history_hotkey: .Some(chord), record_hotkey: .Some(chord) }
+    assert capture_clear_record_hotkey_clash(mut s_hi)
+    assert s_hi.record_hotkey is .None
+
+    let s_an = CaptureSettings { annotate_hotkey: .Some(chord), record_hotkey: .Some(chord) }
+    assert capture_clear_record_hotkey_clash(mut s_an)
+    assert s_an.record_hotkey is .None
+
+    // text_hotkey never displaces a saved record_hotkey (Rust Hex #4319).
+    let s_tx = CaptureSettings { text_hotkey: .Some(chord), record_hotkey: .Some(chord) }
+    assert !capture_clear_record_hotkey_clash(mut s_tx)
+    assert s_tx.record_hotkey == .Some(chord)
+
+    let s_ok = CaptureSettings { toolbar_hotkey: .Some(chord), record_hotkey: .Some(unique) }
+    assert !capture_clear_record_hotkey_clash(mut s_ok)
+    assert s_ok.record_hotkey == .Some(unique)
+}
+
+test "direct capture opens barless for area/window/ocr, shoots screen immediately, toolbar shows bar" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-cap-direct-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        app.capture.settings.enabled = true
+        app.capture.settings.timer_seconds = 5
+        let picker = CapturePicker { in_memory: true, cursor_display_id: 77 }
+
+        // Toolbar launch shows HexPickerBar; re-press cancels.
+        assert trigger_live_capture_with(mut app, .Area, mut picker)
+        assert app.capture.phase == .Picking
+        assert picker.opened.len() == 1 && !picker.opened_hide_toolbar[0]
+        assert trigger_live_capture_with(mut app, .Area, mut picker)
+        assert app.capture.phase == .Idle
+
+        // Direct Area, Window, and OCR open without HexPickerBar; re-press cancels.
+        for m in [CaptureMode.Area, CaptureMode.Window, CaptureMode.OcrText] {
+            assert trigger_live_capture_direct_with(mut app, m, 1_000, mut picker)
+            assert app.capture.phase == .Picking
+            let idx = picker.opened.len() - 1
+            assert picker.opened[idx] == m
+            assert picker.opened_hide_toolbar[idx]
+            assert trigger_live_capture_direct_with(mut app, m, 1_100, mut picker)
+            assert app.capture.phase == .Idle
+        }
+
+        // Direct Record keeps the toolbar visible for Mic/Audio/Full Screen controls.
+        assert trigger_live_capture_direct_with(mut app, .Record, 2_000, mut picker)
+        assert !picker.opened_hide_toolbar[picker.opened.len() - 1]
+        assert trigger_live_capture_direct_with(mut app, .Record, 2_100, mut picker)
+        assert app.capture.phase == .Idle
+
+        // Direct Screen shoots the pointer's display immediately, bypassing picker and timer_seconds.
+        let opens_before = picker.opened.len()
+        assert trigger_live_capture_direct_with(mut app, .Screen, 3_000, mut picker)
+        assert app.capture.phase == .Idle
+        assert picker.opened.len() == opens_before
+        assert picker.shots.len() == 1
+        assert picker.shots[0].mode == .Screen && picker.shots[0].target_id == 77
+
+        // Direct Screen while a picker is open closes the picker and shoots immediately.
+        assert trigger_live_capture_direct_with(mut app, .Area, 4_000, mut picker)
+        assert app.capture.phase == .Picking
+        let closes_before = picker.closes
+        assert trigger_live_capture_direct_with(mut app, .Screen, 4_100, mut picker)
+        assert app.capture.phase == .Idle
+        assert picker.closes == closes_before + 1
+        assert picker.shots.len() == 2 && picker.shots[1].target_id == 77
+    }
+}
+
+test "toolbar and history hotkeys arm wake/swallow slots c12/c13 and dispatch cleanly" {
+    let ls = LiveSettings {
+        binding: HotkeyBinding.default(),
+        matcher: HotkeyMatcher.new(HotkeyBinding.default()),
+        recorder: HotkeyRecorder.new(),
+        user_streaming: false,
+        model_path: "",
+        model_label: "",
+        home_dir: "",
+    }
+    let cap = CaptureSettings {
+        enabled: true,
+        toolbar_hotkey: .Some(cap_default_toolbar_hotkey()),
+        history_hotkey: .Some(cap_default_history_hotkey()),
+        area_hotkey: .Some(cap_default_area_hotkey()),
+    }
+    let wf = compute_hotkey_wake_filter(ls, false, false, false, cap)
+    assert !wf.wake_all
+    assert (wf.mod_keys_lo & (1u64 << KEY_ANSI_1.to_u64())) != 0
+    assert (wf.mod_keys_lo & (1u64 << KEY_ANSI_6.to_u64())) != 0
+
+    let sw = compute_hotkey_swallow_chords(ls, HotkeyTakeFlags {}, false, cap)
+    assert sw.c12 == hk_encode_swallow_chord(cap.toolbar_hotkey) && sw.c12 != 0
+    assert sw.c13 == hk_encode_swallow_chord(cap.history_hotkey) && sw.c13 != 0
+
+    // Stay armed during non-preemptible processing (they never touch the mic).
+    let sw_busy = compute_hotkey_swallow_chords(ls, HotkeyTakeFlags { active: true }, false, cap)
+    assert sw_busy.c12 == sw.c12 && sw_busy.c13 == sw.c13
+
+    let cap_off = cap.clone()
+    cap_off.enabled = false
+    let sw_off = compute_hotkey_swallow_chords(ls, HotkeyTakeFlags {}, false, cap_off)
+    assert sw_off.c12 == 0 && sw_off.c13 == 0
+
+    provide { hex_host.HotkeyHost, hex_host.PasteHost } {
+        let mask = MOD_L_CTRL | MOD_L_OPT | MOD_L_CMD
+        let machine = DictationMachine.new(DictationConfig.default())
+        let auto_sub = AutoSubmitGate.new()
+        let pg = PasteLastGesture {}
+        let evs: Vec<Event> = []
+
+        let tr_tb = HotkeyTriggers {}
+        let inj_tb: Vec<PolledHotkeyEvent> = [
+            .Key { ev: .KeyDown { code: KEY_ANSI_1, mask, is_repeat: false, t_ns: 100 } },
+        ]
+        let _ = drain_hotkeys_with(0, move inj_tb, mut ls, machine, 100, mut auto_sub, cap, mut tr_tb, mut pg, mut evs, HotkeyActiveModes {})
+        assert tr_tb.capture_toolbar && !tr_tb.capture_history && tr_tb.capture is .None
+
+        let tr_hi = HotkeyTriggers {}
+        let inj_hi: Vec<PolledHotkeyEvent> = [
+            .Key { ev: .KeyDown { code: KEY_ANSI_6, mask, is_repeat: false, t_ns: 200 } },
+        ]
+        let _ = drain_hotkeys_with(0, move inj_hi, mut ls, machine, 200, mut auto_sub, cap, mut tr_hi, mut pg, mut evs, HotkeyActiveModes {})
+        assert tr_hi.capture_history && !tr_hi.capture_toolbar && tr_hi.capture is .None
+    }
+}
+
+test "sym_hotkeys pure codec, conflict preflight, and restore plan preserve later edits" {
+    let orig = CaptureSettings {
+        toolbar_hotkey: .Some(cap_default_toolbar_hotkey()),
+        area_hotkey: .None,
+        screen_hotkey: .Some(cap_default_screen_hotkey()),
+    }
+    let enc = sym_hotkeys_encode_hex_before(orig)
+    assert sym_hotkeys_decode_hex_before(enc) == .Some((orig.toolbar_hotkey, .None, orig.screen_hotkey))
+    assert sym_hotkeys_decode_hex_before("none\tnone") is .None
+    assert sym_hotkeys_decode_hex_before("none\tgarbage-chord\tnone") is .None
+    assert sym_hotkeys_decode_hex_before("none\tnone\tnone\tnone") is .None
+
+    let ls = LiveSettings {
+        binding: HotkeyBinding.default(),
+        matcher: HotkeyMatcher.new(HotkeyBinding.default()),
+        recorder: HotkeyRecorder.new(),
+        user_streaming: false,
+        model_path: "",
+        model_label: "",
+        home_dir: "",
+    }
+    // Existing ⇧⌘4 on toolbar_hotkey is allowed because toolbar/area/screen are replaced together.
+    let swap_cfg = CaptureSettings { toolbar_hotkey: .Some(cap_macos_area_hotkey()) }
+    assert sym_hotkeys_preflight_conflict(ls, swap_cfg) is .None
+    // Conflict on text_hotkey is rejected.
+    let clash_cfg = CaptureSettings { text_hotkey: .Some(cap_macos_area_hotkey()) }
+    assert sym_hotkeys_preflight_conflict(ls, clash_cfg) == .Some(ShortcutSlot.CapOcr.label())
+
+    // Restore puts back toolbar and area (to .None), but preserves user-edited screen_hotkey.
+    let custom_screen = HotkeyBinding { cmd: .Any, shift: .Any, key_code: .Some(25u16), mode: .Tap }
+    let after = CaptureSettings {
+        toolbar_hotkey: .Some(cap_macos_toolbar_hotkey()),
+        area_hotkey: .Some(cap_macos_area_hotkey()),
+        screen_hotkey: .Some(custom_screen),
+    }
+    let (restored, changed) = sym_hotkeys_plan_restore(after, orig.toolbar_hotkey, orig.area_hotkey, orig.screen_hotkey)
+    assert changed
+    assert restored.toolbar_hotkey == orig.toolbar_hotkey
+    assert restored.area_hotkey is .None
+    assert restored.screen_hotkey == .Some(custom_screen)
+}
