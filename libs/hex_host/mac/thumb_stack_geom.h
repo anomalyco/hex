@@ -37,6 +37,7 @@ static const NSTimeInterval kAutoCloseSec = 30.0;
 static const NSTimeInterval kCopiedNoteSec = 1.6;
 static const NSTimeInterval kDismissHintSec = 2.0;
 static const NSUInteger kMaxCardsCap = 6;
+static const uint64_t kThumbKindFlagTempLease = 1ull << 8;
 
 // Thumb-stack action codes returned by hex_mac_thumb_poll.
 enum {
@@ -319,7 +320,8 @@ static inline BOOL thumbIsTempPath(NSString *path, NSString *tmpDir) {
     if (path.length == 0) return YES;
     NSString *parent = [path stringByDeletingLastPathComponent];
     if (parent.length == 0) return YES;
-    if ([parent.lastPathComponent isEqualToString:@"tmp-recordings"]) return YES;
+    if ([parent.lastPathComponent isEqualToString:@"tmp-recordings"] ||
+        [parent.lastPathComponent isEqualToString:@"tmp-stills"]) return YES;
     if (thumbPathHasDirPrefix(parent, @"/tmp") ||
         thumbPathHasDirPrefix(parent, @"/private/tmp") ||
         thumbPathHasDirPrefix(parent, @"/var/folders") ||

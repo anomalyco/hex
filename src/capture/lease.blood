@@ -1,0 +1,265 @@
+/// Owner-only temporary file leases for copy-only screenshots shown in Quick Access (Hex #4082, #4319).
+/// Calls `host_*` wrappers only; zero direct `hex_host.*` calls.
+namespace hex
+
+priv const THUMB_KIND_FLAG_TEMP_LEASE: u64 = 256u64
+priv const STILL_LEASE_POLL_MS: u64 = 2_000u64
+
+priv struct StillLease {
+    path: str
+    card_open: bool = true
+    editor_open: bool = false
+    clip_cc: Option<i64> = .None
+}
+
+priv fn capture_still_lease_dir(base_dir: str) -> str {
+    "${capture_strip_trailing_slashes(base_dir)}/tmp-stills"
+}
+
+@budget(max_heap_allocs: 0)
+priv fn cap_needs_still_lease(s: CaptureSettings) -> bool {
+    !s.save_file && s.copy_file && s.quick_access
+}
+
+/// Packs the temporary-lease flag into `hex_mac_thumb_push`'s `kind` word on macOS
+/// so non-restorable lease cards skip auto-close and report dismissal without an ABI change.
+@budget(max_heap_allocs: 0)
+priv fn cap_thumb_kind_code(kind: CaptureKind, is_lease: bool) -> u64 {
+    if is_lease && std.os.macos() { kind.code() | THUMB_KIND_FLAG_TEMP_LEASE } else { kind.code() }
+}
+
+priv fn cap_is_symlink(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        let _ = std.sys.Fs.read_link(path)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// Returns true only when `path` is a direct, non-symlink regular file inside `base_dir/tmp-stills`.
+priv fn cap_is_still_lease_path(base_dir: str, path: str) -> bool needs { std.sys.Fs } {
+    let clean = capture_strip_trailing_slashes(base_dir.trim())
+    if clean.len() == 0 || path_is_root(clean) { return false }
+    if path.len() == 0 || path.len() > 4096 || cap_has_nul(path) { return false }
+    let flavor = std.path.host_flavor()
+    let slash: i64 = -1
+    for i in 0..path.len() {
+        if std.path.is_sep_in(flavor, path.byte(i)) { slash = i.to_i64() }
+    }
+    if slash <= 0 { return false }
+    let sidx = slash.to_u64()
+    let leaf = path[(sidx + 1)..path.len()]
+    if leaf.len() == 0 || leaf == "." || leaf == ".." { return false }
+    if flavor is .Windows && leaf.contains(":") { return false }
+    if cap_is_symlink(path) { return false }
+    let st = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => return false }
+    if !(st.kind is std.sys.FileKind.File) { return false }
+    let parent = if flavor is .Windows && sidx == 2 && path_is_win_drive_at(path, 0) {
+        path[0..3].clone()
+    } else {
+        path[0..sidx].clone()
+    }
+    let resolved_parent: str = try { std.sys.Fs.resolve(parent)? } catch { std.sys.IoError { .. } => return false }
+    cap_matches_resolved_dir(resolved_parent, capture_still_lease_dir(clean))
+}
+
+priv fn cap_remove_still_lease_file(base_dir: str, path: str) -> bool needs { std.sys.Fs } {
+    if !cap_is_still_lease_path(base_dir, path) { return false }
+    try {
+        std.sys.Fs.remove(path)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn cap_sweep_still_leases(base_dir: str, now_ms: u64) needs { std.sys.Fs } {
+    let clean = capture_strip_trailing_slashes(base_dir.trim())
+    if clean.len() == 0 || path_is_root(clean) { return }
+    cap_sweep_temp_dir(capture_still_lease_dir(clean), now_ms)
+}
+
+/// Ensures an owner-only (0700) non-symlink `tmp-stills` directory, sweeps entries older
+/// than 24 h, and returns a unique screenshot path. Returns `""` to fall back to clipboard-only
+/// if the directory cannot be safely prepared.
+priv fn cap_prepare_still_lease_path(base_dir: str, fmt: CaptureFormat, local_ms: u64, now_ms: u64) -> str
+    needs { hex_host.StatusHost, std.sys.Fs }
+{
+    let clean = capture_strip_trailing_slashes(base_dir.trim())
+    if clean.len() == 0 || path_is_root(clean) { return "" }
+    let dir = capture_still_lease_dir(clean)
+    if cap_is_symlink(dir) { return "" }
+    cap_sweep_temp_dir(dir, now_ms)
+    let made: bool = try {
+        std.sys.Fs.make_dir_all(dir)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if !made || cap_is_symlink(dir) { return "" }
+    if !host_chmod_private(dir, true) { return "" }
+    capture_unique_path(dir, .Screenshot, fmt, local_ms)
+}
+
+priv fn cap_has_still_lease(rt: LiveCaptureRuntime, path: str) -> bool {
+    for i in 0..rt.still_leases.len() {
+        if path_eq(rt.still_leases[i].path, path) { return true }
+    }
+    false
+}
+
+priv fn cap_register_still_lease(mut rt: LiveCaptureRuntime, path: str, card_open: bool, clip_cc: Option<i64>)
+    needs { std.sys.Fs }
+{
+    if path.len() == 0 { return }
+    if !card_open && clip_cc is .None {
+        let _ = cap_remove_still_lease_file(rt.base_dir, path)
+        return
+    }
+    rt.still_leases.push(StillLease { path: path.clone(), card_open, editor_open: false, clip_cc })
+}
+
+/// Drops clipboard holds whose pasteboard change count moved and unlinks any lease with no remaining holder.
+priv fn cap_reconcile_still_leases(mut rt: LiveCaptureRuntime, cur_cc: i64) needs { std.sys.Fs } {
+    if rt.still_leases.len() == 0 { return }
+    let keep: Vec<StillLease> = []
+    for i in 0..rt.still_leases.len() {
+        let p = rt.still_leases[i].path.clone()
+        let card_open = rt.still_leases[i].card_open
+        let editor_open = rt.still_leases[i].editor_open
+        let clip_cc: Option<i64> = match rt.still_leases[i].clip_cc {
+            .Some(cc) => if cc == cur_cc { .Some(cc) } else { .None }
+            .None => .None
+        }
+        if !card_open && !editor_open && clip_cc is .None {
+            let _ = cap_remove_still_lease_file(rt.base_dir, p)
+        } else {
+            keep.push(StillLease { path: p, card_open, editor_open, clip_cc })
+        }
+    }
+    rt.still_leases = keep
+}
+
+priv fn cap_mark_still_lease_editor(mut rt: LiveCaptureRuntime, path: str) {
+    for i in 0..rt.still_leases.len() {
+        if path_eq(rt.still_leases[i].path, path) {
+            rt.still_leases[i].editor_open = true
+        }
+    }
+}
+
+priv fn cap_hold_still_lease_clipboard(mut rt: LiveCaptureRuntime, path: str, cur_cc: i64) needs { std.sys.Fs } {
+    for i in 0..rt.still_leases.len() {
+        if path_eq(rt.still_leases[i].path, path) {
+            rt.still_leases[i].clip_cc = .Some(cur_cc)
+        }
+    }
+    cap_reconcile_still_leases(mut rt, cur_cc)
+}
+
+priv fn cap_dismiss_still_lease(mut rt: LiveCaptureRuntime, path: str, cur_cc: i64) needs { std.sys.Fs } {
+    let matched = false
+    for i in 0..rt.still_leases.len() {
+        if path_eq(rt.still_leases[i].path, path) {
+            rt.still_leases[i].card_open = false
+            matched = true
+        }
+    }
+    if matched {
+        cap_reconcile_still_leases(mut rt, cur_cc)
+    }
+}
+
+/// Immediately removes a temporary still lease file without moving it to the user's Trash.
+priv fn cap_discard_still_lease(mut rt: LiveCaptureRuntime, path: str) -> bool needs { std.sys.Fs } {
+    if !cap_remove_still_lease_file(rt.base_dir, path) { return false }
+    let keep: Vec<StillLease> = []
+    for i in 0..rt.still_leases.len() {
+        if !path_eq(rt.still_leases[i].path, path) {
+            keep.push(StillLease {
+                path: rt.still_leases[i].path.clone(),
+                card_open: rt.still_leases[i].card_open,
+                editor_open: rt.still_leases[i].editor_open,
+                clip_cc: rt.still_leases[i].clip_cc,
+            })
+        }
+    }
+    rt.still_leases = keep
+    true
+}
+
+/// Periodically releases dismissed still leases once the pasteboard moves on.
+/// Does zero host calls when no dismissed lease is waiting on the clipboard.
+priv fn cap_poll_still_leases(mut rt: LiveCaptureRuntime, now_ms: u64) needs { hex_host.PasteHost, std.sys.Fs } {
+    let waiting = for i in 0..rt.still_leases.len() {
+        let l = rt.still_leases[i]
+        if !l.card_open && !l.editor_open && l.clip_cc is .Some {
+            break true
+        }
+    } else {
+        false
+    }
+    if !waiting { return }
+    if rt.last_lease_poll_ms > 0 && now_ms >= rt.last_lease_poll_ms && (now_ms - rt.last_lease_poll_ms) < STILL_LEASE_POLL_MS {
+        return
+    }
+    rt.last_lease_poll_ms = now_ms
+    cap_reconcile_still_leases(mut rt, host_paste_change_count())
+}
+
+priv fn cap_finish_still_capture(mut app: LiveRuntime, ok: bool, out_path: str, leased: bool)
+    needs { hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs }
+{
+    if !ok {
+        if leased { let _ = cap_remove_still_lease_file(app.capture.base_dir, out_path) }
+        app.capture.last_error = "Screenshot capture failed."
+        return
+    }
+    if out_path.len() == 0 { return }
+    if leased {
+        let _ = host_chmod_private(out_path, false)
+        let cur_cc = host_paste_change_count()
+        cap_reconcile_still_leases(mut app.capture, cur_cc)
+        let tok = if app.capture.settings.quick_access {
+            host_thumb_push(out_path, cap_thumb_kind_code(.Screenshot, true), app.capture.settings.stack_corner.code())
+        } else { 0u64 }
+        let clip_cc: Option<i64> = if app.capture.settings.copy_file { .Some(cur_cc) } else { .None }
+        cap_register_still_lease(mut app.capture, out_path, tok != 0, clip_cc)
+        return
+    }
+    app.capture.disk_cache.invalidate()
+    app.history.captures.needs_refresh = true
+    if app.capture.settings.quick_access {
+        let _ = host_thumb_push(out_path, CaptureKind.Screenshot.code(), app.capture.settings.stack_corner.code())
+    }
+}
+
+priv fn cap_handle_thumb_action(mut app: LiveRuntime, act: u64, path: str)
+    needs { hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs }
+{
+    if act == 1 {
+        cap_mark_still_lease_editor(mut app.capture, path)
+        queue_or_open_capture(mut app, path)
+    } else if act == 2 {
+        if host_pb_write_file(path) && cap_has_still_lease(app.capture, path) {
+            cap_hold_still_lease_clipboard(mut app.capture, path, host_paste_change_count())
+        }
+    } else if act == 3 {
+        let _ = host_pin_open(path)
+    } else if act == 5 {
+        let _ = host_reveal_path(path, true)
+    } else if act == 4 {
+        if cap_is_still_lease_path(app.capture.base_dir, path) {
+            let ok = cap_discard_still_lease(mut app.capture, path)
+            host_thumb_resolve_delete(path, ok)
+            if !ok {
+                cap_report_error(mut app, "Couldn’t delete temporary screenshot", true)
+            }
+            return
+        }
+        let _ = cap_trash_thumb_path(mut app, path)
+    } else if act == THUMB_ACT_PLAY {
+        qa_handle_thumb_extra_action(mut app, act, path)
+    } else if act == THUMB_ACT_DISMISS {
+        if cap_has_still_lease(app.capture, path) || cap_is_still_lease_path(app.capture.base_dir, path) {
+            cap_dismiss_still_lease(mut app.capture, path, host_paste_change_count())
+        } else {
+            qa_handle_thumb_extra_action(mut app, act, path)
+        }
+    }
+}

@@ -134,8 +134,9 @@ priv fn qa_is_saved_capture_path(path: str, base_dir: str) -> bool {
     let parent = qa_parent_dir(path)
     if parent.len() == 0 { return false }
     let leaf = qa_leaf_name(parent)
-    if leaf == "tmp-recordings" { return false }
-    if base_dir.trim().len() > 0 && qa_has_dir_prefix(parent, capture_temp_dir(base_dir)) {
+    if leaf == "tmp-recordings" || leaf == "tmp-stills" { return false }
+    if base_dir.trim().len() > 0 && (qa_has_dir_prefix(parent, capture_temp_dir(base_dir))
+        || qa_has_dir_prefix(parent, capture_still_lease_dir(base_dir))) {
         return false
     }
     if qa_has_dir_prefix(parent, "/tmp")

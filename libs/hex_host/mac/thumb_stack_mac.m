@@ -68,7 +68,7 @@ static void thumbEnqueue(uint64_t action, NSString *path, uint64_t token) {
 @property (nonatomic, copy) NSString *filePath;
 @property (nonatomic, assign) uint64_t kind, token, imageGeneration, fileBytes, corner;
 @property (nonatomic, assign) double durationSec;
-@property (nonatomic, assign) BOOL hasAudio, hasDuration, hovered, copied, menuOpen, dragStarted, deletePending, swipeActive, snapshotMode, forceDark;
+@property (nonatomic, assign) BOOL hasAudio, hasDuration, hovered, copied, menuOpen, dragStarted, deletePending, swipeActive, snapshotMode, forceDark, tempLease;
 @property (nonatomic, assign) CGFloat swipeOffset;
 @property (nonatomic, assign) NSPoint mouseDownPoint;
 @property (nonatomic, assign) NSRect restFrame;
@@ -88,7 +88,10 @@ static void thumbEnqueue(uint64_t action, NSString *path, uint64_t token) {
 - (BOOL)isFlipped { return YES; }
 - (instancetype)initWithPath:(NSString *)path kind:(uint64_t)kind snapshot:(BOOL)snapshot {
     if ((self = [super initWithFrame:NSMakeRect(0, 0, kCardW, kCardH)])) {
-        _filePath = [path copy] ?: @""; _kind = kind; _snapshotMode = snapshot;
+        _filePath = [path copy] ?: @"";
+        _kind = kind & 0xffu;
+        _tempLease = (kind & kThumbKindFlagTempLease) != 0;
+        _snapshotMode = snapshot;
         self.wantsLayer = YES;
         self.layerContentsRedrawPolicy = NSViewLayerContentsRedrawOnSetNeedsDisplay;
         self.layer.cornerRadius = kCardR;
@@ -137,7 +140,7 @@ static void thumbEnqueue(uint64_t action, NSString *path, uint64_t token) {
     BOOL rec = (self.kind == 1);
     ThumbCardLayout lay = thumbCardLayout(kCardW, kCardH);
     self.btnDismiss = [self makeHitButton:lay.dismissHit label:@"Dismiss" action:@selector(dismissClicked:)];
-    self.btnDismiss.toolTip = thumbDismissTooltip(self.filePath, NSTemporaryDirectory());
+    self.btnDismiss.toolTip = self.tempLease ? @"Dismiss · Not saved" : thumbDismissTooltip(self.filePath, NSTemporaryDirectory());
     self.btnTopRight = [self makeHitButton:lay.topRightHit
                                      label:(rec ? @"Play" : @"Pin to screen")
                                     action:(rec ? @selector(playClicked:) : @selector(pinClicked:))];
@@ -173,7 +176,8 @@ static void thumbEnqueue(uint64_t action, NSString *path, uint64_t token) {
 - (void)updateIdleTimer {
     if (self.snapshotMode) return;
     BOOL on = atomic_load_explicit(&gThumbAutoClose, memory_order_acquire);
-    if (!on || self.hovered || self.menuOpen || self.dragStarted || self.copied || self.deletePending || self.swipeActive || fabs(self.swipeOffset) > 0.0) {
+    // Skip auto-close for non-restorable temporary-lease cards (Hex #4319).
+    if (!on || self.tempLease || self.hovered || self.menuOpen || self.dragStarted || self.copied || self.deletePending || self.swipeActive || fabs(self.swipeOffset) > 0.0) {
         [self.idleTimer invalidate]; self.idleTimer = nil; return;
     }
     if (self.idleTimer) return;
@@ -182,7 +186,7 @@ static void thumbEnqueue(uint64_t action, NSString *path, uint64_t token) {
         (void)t; ThumbCardView *s = ws; if (!s) return;
         s.idleTimer = nil;
         if (!atomic_load_explicit(&gThumbAutoClose, memory_order_acquire)) return;
-        if (!s.hovered && !s.menuOpen && !s.dragStarted && !s.copied && !s.deletePending && !s.swipeActive && fabs(s.swipeOffset) == 0.0 && s.onDismiss) s.onDismiss(s);
+        if (!s.tempLease && !s.hovered && !s.menuOpen && !s.dragStarted && !s.copied && !s.deletePending && !s.swipeActive && fabs(s.swipeOffset) == 0.0 && s.onDismiss) s.onDismiss(s);
     }];
     [[NSRunLoop mainRunLoop] addTimer:self.idleTimer forMode:NSRunLoopCommonModes];
 }
@@ -513,7 +517,9 @@ static void thumbEnqueue(uint64_t action, NSString *path, uint64_t token) {
             ThumbCardView *c = self.cards[k - 1u];
             if (!c.dragStarted && !c.menuOpen && !c.swipeActive && !c.deletePending) { evict = k - 1u; break; }
         }
-        [self destroyCard:self.cards[evict]];
+        ThumbCardView *evicted = self.cards[evict];
+        if (evicted.tempLease) thumbEnqueue(kThumbActDismiss, evicted.filePath, evicted.token);
+        [self destroyCard:evicted];
         [self.cards removeObjectAtIndex:evict];
     }
 }
@@ -527,7 +533,11 @@ static void thumbEnqueue(uint64_t action, NSString *path, uint64_t token) {
     card.token = token; card.corner = self.corner; NSPanel *p = makeThumbCardPanel(card); card.panel = p;
     __weak ThumbStackManager *ws = self;
     card.onAction = ^(ThumbCardView *c, uint64_t a) { [ws handleAction:a card:c]; };
-    card.onDismiss = ^(ThumbCardView *c) { [ws dismissCard:c animated:YES]; };
+    card.onDismiss = ^(ThumbCardView *c) {
+        NSString *cp = c.filePath; uint64_t tok = c.token; BOOL leased = c.tempLease;
+        [ws dismissCard:c animated:YES];
+        if (leased) thumbEnqueue(kThumbActDismiss, cp, tok);
+    };
     card.onManualDismiss = ^(ThumbCardView *c) {
         NSString *cp = c.filePath; uint64_t tok = c.token;
         [ws dismissCard:c animated:YES];
