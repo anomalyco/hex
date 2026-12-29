@@ -623,13 +623,10 @@ priv fn live_step_companion(mut app: LiveRuntime, mut st: LiveLoopState, idle: b
                 app.history.dirty = true
             }
         }
-        if std.os.windows() {
-            let op = companion_uses_opaque_sidebar(true, host_system_has_backdrop())
-            if op != app.history.opaque_sidebar {
-                app.history.opaque_sidebar = op
-                app.history.dirty = true
-            }
-        }
+        sync_companion_opaque_sidebar(mut app)
+    } else if app.history.fields_dirty {
+        // Re-check immediately after resize / WM_DPICHANGED instead of waiting for the 2 s poll.
+        sync_companion_opaque_sidebar(mut app)
     }
     let cur_asr = app.models.active_handle
     let ms = host_asr_ready_state(cur_asr)
