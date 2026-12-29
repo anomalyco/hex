@@ -228,7 +228,8 @@ priv fn installed_model_label_for(models: [InstalledModel], path: str) -> str {
     model_display_name(path)
 }
 
-/// Re-verifies eligibility and moves an unused model in `blood_hex_home/models` to Trash / Recycle Bin.
+/// Re-verifies eligibility and moves an unused catalog speech model in `blood_hex_home/models` or
+/// `hex_models_dir` to Trash / Recycle Bin.
 priv fn apply_model_delete_action(mut app: LiveRuntime, path: str)
     needs { hex_host.PasteHost, std.sys.Fs, std.sys.Stdio }
 {

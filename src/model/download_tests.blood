@@ -375,98 +375,152 @@ priv fn mdt_model(path: str, size_mb: u64, active: bool, deletable: bool) -> Ins
     }
 }
 
-test "can_delete_installed_model enforces ownership, in-use guards, and regular non-symlink files" {
+priv fn mdt_catalog_filename(slot: u64) -> str {
+    let .Some(m) = core_download_model(slot) else {
+        assert false
+        return ""
+    }
+    m.filename
+}
+
+test "can_delete_installed_model allows owned and shared catalog models with strict guards" {
     provide { std.sys.Host } {
+        let fn_a = mdt_catalog_filename(MODEL_SLOT_PARAKEET)
+        let fn_b = mdt_catalog_filename(MODEL_SLOT_COHERE)
+        let fn_c = mdt_catalog_filename(2)
+        let fn_d = mdt_catalog_filename(6)
+        let fn_e = mdt_catalog_filename(7)
+        let fn_bin = mdt_catalog_filename(21)
+        let fn_cl = mdt_catalog_filename(MODEL_SLOT_CLEANUP)
+
         let tmp = std.r#test.TempDir.with_prefix("bh-mdel-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = tmp.path()
         let hex_home = path_join(root, "classic-hex")
         let hex_models = path_join(hex_home, "models")
+        let hex_nested = path_join(hex_models, "sub")
+        let hex_cleanup = path_join(hex_models, "cleanup-v3")
+        let hex_sibling = path_join(hex_home, "history")
+        let hex_prefix = path_join(hex_home, "models-extra")
+        let outside_models = path_join(path_join(root, "outside"), "models")
         let bh_home = path_join(root, "bh-home")
         let bh_models = path_join(bh_home, "models")
         let nested_dir = path_join(bh_models, "sub")
-        let dir_gguf = path_join(bh_models, "folder.gguf")
-        std.sys.Fs.make_dir_all(hex_models)?
-        std.sys.Fs.make_dir_all(nested_dir)?
-        std.sys.Fs.make_dir_all(dir_gguf)?
+        let dir_gguf = path_join(bh_models, fn_c)
+        for d in [hex_nested.clone(), hex_cleanup.clone(), hex_sibling.clone(), hex_prefix.clone(), outside_models.clone(), nested_dir.clone(), dir_gguf.clone()] {
+            std.sys.Fs.make_dir_all(d)?
+        }
 
-        let ok_gguf = path_join(bh_models, "unused-a.gguf")
-        let ok_upper = path_join(bh_models, "unused-b.GGUF")
-        let ok_bin = path_join(bh_models, "legacy-c.bin")
+        let ok_gguf = path_join(bh_models, fn_a)
+        let ok_upper = path_join(bh_models, fn_b.replace(".gguf", ".GGUF"))
+        let ok_bin = path_join(bh_models, fn_bin)
+        let shared_gguf = path_join(hex_models, fn_a)
+        let shared_bin = path_join(hex_models, fn_bin)
+        let missing_gguf = path_join(bh_models, fn_d)
+        let bad_custom = path_join(hex_models, "custom-user.gguf")
+        let bad_bin = path_join(hex_models, "custom-user.bin")
+        let bad_aux = path_join(hex_models, "silero-vad.gguf")
+        let bad_cleanup_zip = path_join(hex_models, fn_cl)
+        let bad_cleanup_nested = path_join(hex_cleanup, fn_a)
         let bad_txt = path_join(bh_models, "notes.txt")
-        let bad_part = path_join(bh_models, "unused-a.gguf.partial")
+        let bad_part = path_join(hex_models, "${fn_a}.partial")
         let bad_stem = path_join(bh_models, ".gguf")
-        let nested_gguf = path_join(nested_dir, "deep.gguf")
-        let shared_gguf = path_join(hex_models, "shared.gguf")
-        let missing_gguf = path_join(bh_models, "missing.gguf")
+        let nested_gguf = path_join(nested_dir, fn_a)
+        let hex_nested_gguf = path_join(hex_nested, fn_a)
+        let hex_root_gguf = path_join(hex_home, fn_a)
+        let hex_sibling_gguf = path_join(hex_sibling, fn_a)
+        let hex_prefix_gguf = path_join(hex_prefix, fn_a)
+        let outside_gguf = path_join(outside_models, fn_a)
 
-        std.sys.write_text(ok_gguf, "gguf")?
-        std.sys.write_text(ok_upper, "gguf")?
-        std.sys.write_text(ok_bin, "bin")?
-        std.sys.write_text(bad_txt, "txt")?
-        std.sys.write_text(bad_part, "part")?
-        std.sys.write_text(bad_stem, "stem")?
-        std.sys.write_text(nested_gguf, "deep")?
-        std.sys.write_text(shared_gguf, "shared")?
+        for f in [
+            ok_gguf.clone(), ok_upper.clone(), ok_bin.clone(), shared_gguf.clone(), shared_bin.clone(),
+            bad_custom.clone(), bad_bin.clone(), bad_aux.clone(), bad_cleanup_zip.clone(),
+            bad_cleanup_nested.clone(), bad_txt.clone(), bad_part.clone(), bad_stem.clone(),
+            nested_gguf.clone(), hex_nested_gguf.clone(), hex_root_gguf.clone(),
+            hex_sibling_gguf.clone(), hex_prefix_gguf.clone(), outside_gguf.clone(),
+        ] {
+            std.sys.write_text(f, "data")?
+        }
 
         let base = ModelDeleteCtx {
             blood_hex_home: bh_home.clone(),
             hex_models_dir: hex_models.clone(),
         }
-        assert can_delete_installed_model(mdt_model(ok_gguf, 700, false, false), base)
-        assert can_delete_installed_model(mdt_model(ok_upper, 700, false, false), base)
-        assert can_delete_installed_model(mdt_model(ok_bin, 500, false, false), base)
-
-        // Active, staging, draft, and downloading models are refused.
-        assert !can_delete_installed_model(mdt_model(ok_gguf, 700, true, false), base)
-        let c_act = ModelDeleteCtx { active_path: ok_gguf.clone(), blood_hex_home: bh_home.clone(), hex_models_dir: hex_models.clone() }
-        assert !can_delete_installed_model(mdt_model(ok_gguf, 700, false, false), c_act)
-        let c_stg = ModelDeleteCtx { staging_path: ok_gguf.clone(), blood_hex_home: bh_home.clone(), hex_models_dir: hex_models.clone() }
-        assert !can_delete_installed_model(mdt_model(ok_gguf, 700, false, false), c_stg)
-        let c_drf = ModelDeleteCtx { draft_path: ok_gguf.clone(), blood_hex_home: bh_home.clone(), hex_models_dir: hex_models.clone() }
-        assert !can_delete_installed_model(mdt_model(ok_gguf, 700, false, false), c_drf)
-        let c_dl = ModelDeleteCtx { downloading_path: ok_gguf.clone(), blood_hex_home: bh_home.clone(), hex_models_dir: hex_models.clone() }
-        assert !can_delete_installed_model(mdt_model(ok_gguf, 700, false, false), c_dl)
-
-        // Classic Hex shared directory is always refused, even if blood_hex_home matches it.
-        assert !can_delete_installed_model(mdt_model(shared_gguf, 700, false, false), base)
+        // Inactive catalog speech models in both owned and shared models dirs are allowed.
+        for p in [ok_gguf.clone(), ok_upper.clone(), ok_bin.clone(), shared_gguf.clone(), shared_bin.clone()] {
+            assert can_delete_installed_model(mdt_model(p, 700, false, false), base)
+        }
         let c_same = ModelDeleteCtx { blood_hex_home: hex_home.clone(), hex_models_dir: hex_models.clone() }
-        assert !can_delete_installed_model(mdt_model(shared_gguf, 700, false, false), c_same)
+        assert can_delete_installed_model(mdt_model(shared_gguf, 700, false, false), c_same)
+        let c_shared_only = ModelDeleteCtx { blood_hex_home: "", hex_models_dir: hex_models.clone() }
+        assert can_delete_installed_model(mdt_model(shared_gguf, 700, false, false), c_shared_only)
+        assert !can_delete_installed_model(mdt_model(ok_gguf, 700, false, false), c_shared_only)
+        let c_owned_only = ModelDeleteCtx { blood_hex_home: bh_home.clone(), hex_models_dir: "" }
+        assert can_delete_installed_model(mdt_model(ok_gguf, 700, false, false), c_owned_only)
+        assert !can_delete_installed_model(mdt_model(shared_gguf, 700, false, false), c_owned_only)
 
-        // Traversal, dot segments, trailing slash, NUL, empty/root home, nested, extension, dir, missing.
-        assert !can_delete_installed_model(mdt_model("${bh_models}/../models/unused-a.gguf", 700, false, false), base)
-        assert !can_delete_installed_model(mdt_model("${bh_models}/./unused-a.gguf", 700, false, false), base)
-        assert !can_delete_installed_model(mdt_model("${bh_models}/../../classic-hex/models/shared.gguf", 700, false, false), base)
-        assert !can_delete_installed_model(mdt_model("${ok_gguf}/", 700, false, false), base)
-        assert !can_delete_installed_model(mdt_model("${bh_models}/\0unused-a.gguf", 700, false, false), base)
-        assert !can_delete_installed_model(mdt_model(nested_gguf, 700, false, false), base)
-        assert !can_delete_installed_model(mdt_model(bad_txt, 1, false, false), base)
-        assert !can_delete_installed_model(mdt_model(bad_part, 1, false, false), base)
-        assert !can_delete_installed_model(mdt_model(bad_stem, 1, false, false), base)
-        assert !can_delete_installed_model(mdt_model(dir_gguf, 1, false, false), base)
-        assert !can_delete_installed_model(mdt_model(missing_gguf, 1, false, false), base)
-        let c_empty = ModelDeleteCtx { blood_hex_home: "", hex_models_dir: hex_models.clone() }
-        assert !can_delete_installed_model(mdt_model(ok_gguf, 700, false, false), c_empty)
-        let c_root = ModelDeleteCtx { blood_hex_home: if std.os.windows() { "C:\\" } else { "/" }, hex_models_dir: "" }
-        assert !can_delete_installed_model(mdt_model(ok_gguf, 700, false, false), c_root)
+        // Active, staging, draft, and downloading models are refused in both dirs.
+        for p in [ok_gguf.clone(), shared_gguf.clone()] {
+            assert !can_delete_installed_model(mdt_model(p, 700, true, false), base)
+            let c_act = ModelDeleteCtx { active_path: p.clone(), blood_hex_home: bh_home.clone(), hex_models_dir: hex_models.clone() }
+            assert !can_delete_installed_model(mdt_model(p, 700, false, false), c_act)
+            let c_stg = ModelDeleteCtx { staging_path: p.clone(), blood_hex_home: bh_home.clone(), hex_models_dir: hex_models.clone() }
+            assert !can_delete_installed_model(mdt_model(p, 700, false, false), c_stg)
+            let c_drf = ModelDeleteCtx { draft_path: p.clone(), blood_hex_home: bh_home.clone(), hex_models_dir: hex_models.clone() }
+            assert !can_delete_installed_model(mdt_model(p, 700, false, false), c_drf)
+            let c_dl = ModelDeleteCtx { downloading_path: p.clone(), blood_hex_home: bh_home.clone(), hex_models_dir: hex_models.clone() }
+            assert !can_delete_installed_model(mdt_model(p, 700, false, false), c_dl)
+        }
+
+        // Non-catalog files, cleanup slot 22, siblings in hex/, outside dirs, nested, dir, missing, and traversal.
+        for bad in [
+            bad_custom, bad_bin, bad_aux, bad_cleanup_zip, bad_cleanup_nested, hex_cleanup,
+            bad_txt, bad_part, bad_stem, nested_gguf, hex_nested_gguf, hex_root_gguf.clone(),
+            hex_sibling_gguf, hex_prefix_gguf, outside_gguf.clone(), dir_gguf, missing_gguf.clone(),
+            "${bh_models}/../models/${fn_a}",
+            "${bh_models}/./${fn_a}",
+            "${bh_models}/../../classic-hex/models/${fn_a}",
+            "${hex_models}/../models/${fn_a}",
+            "${hex_models}/../history/${fn_a}",
+            "${hex_models}/./${fn_a}",
+            "${ok_gguf}/",
+            "${shared_gguf}/",
+            "${bh_models}/\0${fn_a}",
+            "${hex_models}/\0${fn_a}",
+        ] {
+            assert !can_delete_installed_model(mdt_model(bad, 700, false, false), base)
+        }
+
+        // Empty, root, non-`models`, and dot-segment directory configs are refused.
+        let fs_root = if std.os.windows() { "C:\\" } else { "/" }
+        let root_models = if std.os.windows() { "C:\\models" } else { "/models" }
+        assert !can_delete_installed_model(mdt_model(ok_gguf, 700, false, false), ModelDeleteCtx { blood_hex_home: fs_root.clone() })
+        assert !can_delete_installed_model(mdt_model(shared_gguf, 700, false, false), ModelDeleteCtx { hex_models_dir: fs_root })
+        assert !can_delete_installed_model(mdt_model(shared_gguf, 700, false, false), ModelDeleteCtx { hex_models_dir: root_models })
+        assert !can_delete_installed_model(mdt_model(hex_root_gguf, 700, false, false), ModelDeleteCtx { hex_models_dir: hex_home.clone() })
+        assert !can_delete_installed_model(mdt_model(shared_gguf, 700, false, false), ModelDeleteCtx { hex_models_dir: "${hex_home}/history/../models" })
 
         if !std.os.windows() {
-            let sym_file = path_join(bh_models, "link.gguf")
-            let sym_dangle = path_join(bh_models, "dangle.gguf")
-            std.sys.Fs.symlink(shared_gguf, sym_file)?
+            let sym_owned = path_join(bh_models, fn_e)
+            let sym_shared = path_join(hex_models, fn_e)
+            let sym_dangle = path_join(hex_models, fn_d)
+            std.sys.Fs.symlink(outside_gguf, sym_owned)?
+            std.sys.Fs.symlink(outside_gguf, sym_shared)?
             std.sys.Fs.symlink(missing_gguf, sym_dangle)?
-            assert !can_delete_installed_model(mdt_model(sym_file, 700, false, false), base)
+            assert !can_delete_installed_model(mdt_model(sym_owned, 700, false, false), base)
+            assert !can_delete_installed_model(mdt_model(sym_shared, 700, false, false), base)
             assert !can_delete_installed_model(mdt_model(sym_dangle, 700, false, false), base)
 
             let sym_home = path_join(root, "sym-home")
             std.sys.Fs.make_dir_all(sym_home)?
             let sym_models = path_join(sym_home, "models")
-            std.sys.Fs.symlink(hex_models, sym_models)?
-            let c_sym = ModelDeleteCtx { blood_hex_home: sym_home, hex_models_dir: hex_models.clone() }
-            assert !can_delete_installed_model(mdt_model(path_join(sym_models, "shared.gguf"), 700, false, false), c_sym)
+            std.sys.Fs.symlink(outside_models, sym_models)?
+            let sym_target = path_join(sym_models, fn_a)
+            assert !can_delete_installed_model(mdt_model(sym_target, 700, false, false), ModelDeleteCtx { blood_hex_home: sym_home })
+            assert !can_delete_installed_model(mdt_model(sym_target, 700, false, false), ModelDeleteCtx { hex_models_dir: sym_models })
         }
 
-        // live_model_delete_ctx gates draft_path on draft_handle != 0, and sync clears stale confirms.
+        // live_model_delete_ctx gates draft_path and active downloads, and sync clears stale confirms.
         let hk = HotkeyBinding.default()
         let ls = LiveSettings {
             binding: hk,
@@ -483,15 +537,26 @@ test "can_delete_installed_model enforces ownership, in-use guards, and regular 
         pool.draft_path = ok_gguf.clone()
         pool.draft_handle = 0
         let st = HistoryUiState.new()
-        st.models = [mdt_model(ok_upper, 700, true, false), mdt_model(ok_gguf, 700, false, false), mdt_model(shared_gguf, 700, false, false)]
-        st.confirm_delete_model_path = ok_gguf.clone()
+        st.models = [
+            mdt_model(ok_upper, 700, true, false),
+            mdt_model(ok_gguf, 700, false, false),
+            mdt_model(shared_gguf, 700, false, false),
+            mdt_model(outside_gguf, 700, false, false),
+        ]
+        st.confirm_delete_model_path = shared_gguf.clone()
         sync_installed_model_deletable(mut st, ls, pool)
-        assert !st.models[0].deletable && st.models[1].deletable && !st.models[2].deletable
-        assert st.confirm_delete_model_path == ok_gguf
+        assert !st.models[0].deletable && st.models[1].deletable && st.models[2].deletable && !st.models[3].deletable
+        assert st.confirm_delete_model_path == shared_gguf
 
+        ls.download = ModelDownloadSnap { state: DL_STATE_DOWNLOADING, slot: MODEL_SLOT_PARAKEET }
+        sync_installed_model_deletable(mut st, ls, pool)
+        assert !st.models[2].deletable && st.confirm_delete_model_path.is_empty()
+
+        ls.download = ModelDownloadSnap {}
+        st.confirm_delete_model_path = ok_gguf.clone()
         pool.draft_handle = 42
         sync_installed_model_deletable(mut st, ls, pool)
-        assert !st.models[1].deletable
+        assert !st.models[1].deletable && st.models[2].deletable
         assert st.confirm_delete_model_path.is_empty()
     }
 }
@@ -552,7 +617,7 @@ test "model picker two-click delete arms, cancels elsewhere, confirms, and skips
     let p_act = "/bh/models/active.gguf"
     let p_del = "/bh/models/spare.gguf"
     let p_zero = "/bh/models/zero.gguf"
-    let p_shared = "/hex/models/shared.gguf"
+    let p_custom = "/custom/models/other.gguf"
 
     let st = HistoryUiState.new()
     st.picker = .Model
@@ -560,7 +625,7 @@ test "model picker two-click delete arms, cancels elsewhere, confirms, and skips
         mdt_model(p_act, 503, true, true),
         mdt_model(p_del, 2200, false, true),
         mdt_model(p_zero, 0, false, true),
-        mdt_model(p_shared, 697, false, false),
+        mdt_model(p_custom, 697, false, false),
     ]
     let snap = SettingsSnap.of(.HexPearl, HotkeyBinding.default())
     let lay = general_layout(st.width, snap, general_open_target(st))
@@ -574,10 +639,10 @@ test "model picker two-click delete arms, cancels elsewhere, confirms, and skips
     assert general_click(mut st, snap, tr0.x + 10.0, tr0.y + 10.0) == .SelectModel { path: p_act.clone() }
     assert st.confirm_delete_model_path.is_empty()
 
-    // Non-deletable shared-dir row has no trash hit-target.
+    // Non-deletable row (e.g. outside allowed models dirs or non-catalog) has no trash hit-target.
     st.picker = .Model
     let tr3 = model_picker_trash_rect(r3)
-    assert general_click(mut st, snap, tr3.x + 10.0, tr3.y + 10.0) == .SelectModel { path: p_shared.clone() }
+    assert general_click(mut st, snap, tr3.x + 10.0, tr3.y + 10.0) == .SelectModel { path: p_custom.clone() }
     assert st.confirm_delete_model_path.is_empty()
 
     // First click on trash arms confirmation without emitting DeleteModel or SelectModel.
