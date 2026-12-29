@@ -604,6 +604,7 @@ priv fn step_live_capture(mut app: LiveRuntime, now_ms: u64)
             let _ = cap_trash_thumb_path(mut app, path)
         }
     }
+    cap_poll_pin_actions(mut app)
     if app.history_open && (app.history.tab is .Captures) && app.history.captures.needs_refresh && !app.history.dirty {
         refresh_captures_ui_at(mut app, now_ms)
     }

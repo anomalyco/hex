@@ -243,6 +243,10 @@ pub fn linux_thumb_resolve_delete(_path: [u8], _deleted: u64) -> u64 { 0 }
 pub fn linux_pin_open(_path: [u8]) -> u64 { 0 }
 
 @target(os: "linux")
+@export("hex_mac_pin_poll")
+pub fn linux_pin_poll(mut _out_action: [u64], mut _out_path: [u8]) -> u64 { 0 }
+
+@target(os: "linux")
 @export("hex_mac_pin_close_all")
 pub fn linux_pin_close_all() -> u64 { 1 }
 

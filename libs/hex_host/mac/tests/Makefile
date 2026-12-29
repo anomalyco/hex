@@ -12,7 +12,7 @@ glass := $(mac)/hex_glass_kit.h $(mac)/hex_glass_panes.h $(mac)/hex_glass_tokens
 archives := $(addprefix $(vendor)/lib/lib,transcribe.a ggml.a ggml-cpu.a ggml-metal.a ggml-base.a)
 
 .PHONY: test
-test: $(cache)/host_mac_tests $(cache)/parity_host_tests $(cache)/ax_url_tests $(cache)/glass_kit_tests $(cache)/annot_overlay_tests $(cache)/meeting_capsule_tests $(cache)/slack_speakers_tests $(cache)/paste_picker_tests $(cache)/thumb_stack_tests $(cache)/download_host_tests $(cache)/updater_host_tests $(cache)/perf_host_tests $(cache)/jsc_host_tests $(cache)/playback_media_tests $(cache)/screen_ocr_tests
+test: $(cache)/host_mac_tests $(cache)/parity_host_tests $(cache)/ax_url_tests $(cache)/glass_kit_tests $(cache)/annot_overlay_tests $(cache)/meeting_capsule_tests $(cache)/slack_speakers_tests $(cache)/paste_picker_tests $(cache)/thumb_stack_tests $(cache)/shot_pin_tests $(cache)/download_host_tests $(cache)/updater_host_tests $(cache)/perf_host_tests $(cache)/jsc_host_tests $(cache)/playback_media_tests $(cache)/screen_ocr_tests
 	@test -f $(dsp_dylib) || ./scripts/build.sh --cdylib --fast
 	BLOOD_HEX_DSP_DYLIB=$(dsp_dylib) BLOOD_HEX_DECODER=blood-i8 $(cache)/host_mac_tests
 	BLOOD_HEX_DSP_DYLIB=$(dsp_dylib) BLOOD_HEX_DECODER=blood-i8 BLOOD_HEX_NO_SME2=1 $(cache)/host_mac_tests
@@ -24,6 +24,7 @@ test: $(cache)/host_mac_tests $(cache)/parity_host_tests $(cache)/ax_url_tests $
 	$(cache)/slack_speakers_tests
 	$(cache)/paste_picker_tests
 	$(cache)/thumb_stack_tests
+	$(cache)/shot_pin_tests
 	$(cache)/download_host_tests
 	$(cache)/updater_host_tests
 	$(cache)/perf_host_tests
@@ -63,6 +64,9 @@ $(cache)/paste_picker_tests: $(mac)/tests/paste_picker_tests.m $(mac)/paste_pick
 
 $(cache)/thumb_stack_tests: $(mac)/tests/thumb_stack_tests.m $(mac)/thumb_stack_mac.m $(glass) $(mac)/hex_host.h | $(cache)
 	clang $(flags) -mmacosx-version-min=15.0 $(mac)/tests/thumb_stack_tests.m -framework AppKit -framework AVFoundation -framework CoreGraphics -framework CoreImage -framework CoreMedia -framework CoreText -framework Foundation -framework ImageIO -framework QuartzCore -o $@
+
+$(cache)/shot_pin_tests: $(mac)/tests/shot_pin_tests.m $(mac)/shot_pin_mac.m $(glass) $(mac)/hex_host.h | $(cache)
+	clang $(flags) -mmacosx-version-min=15.0 $(mac)/tests/shot_pin_tests.m -framework AppKit -framework CoreGraphics -framework CoreText -framework Foundation -framework QuartzCore -o $@
 
 $(cache)/download_host_tests: $(mac)/tests/download_host_tests.m $(mac)/download_mac.m $(mac)/hex_host.h | $(cache)
 	clang $(flags) -mmacosx-version-min=15.0 -DHEX_TEST_ALLOW_LOOPBACK_HTTP $(mac)/tests/download_host_tests.m $(mac)/download_mac.m -framework Foundation -o $@

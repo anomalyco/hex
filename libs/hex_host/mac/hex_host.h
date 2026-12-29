@@ -279,6 +279,7 @@ uint64_t hex_mac_thumb_set_auto_close(uint64_t enabled);
 uint64_t hex_mac_thumb_set_confirm_delete(uint64_t enabled);
 uint64_t hex_mac_thumb_resolve_delete(const uint8_t *path, uint64_t path_len, uint64_t deleted);
 uint64_t hex_mac_pin_open(const uint8_t *path, uint64_t path_len);
+uint64_t hex_mac_pin_poll(uint64_t *out_action, uint64_t action_cap, uint8_t *out_path, uint64_t out_cap);
 uint64_t hex_mac_pin_close_all(void);
 uint64_t hex_mac_rec_hud_update(uint64_t kind, uint64_t mode, uint64_t flags, uint64_t elapsed_ms, uint64_t fps, uint64_t max_height, float mic_level, float sys_level, const uint8_t *meta_tsv, uint64_t meta_len);
 uint64_t hex_mac_rec_hud_poll(uint64_t *out_words, uint64_t cap);

@@ -697,6 +697,17 @@ priv fn host_pin_open(path: str) -> bool needs { hex_host.StatusHost } {
     hex_host.StatusHost.pin_open(pb.view_of()) != 0
 }
 
+priv fn host_pin_poll() -> (u64, str) needs { hex_host.StatusHost } {
+    provide { Arena } {
+        let act: [u64] = std.slice.new<u64>(1, 0u64)
+        let buf: [u8] = std.slice.new<u8>(4096, 0u8)
+        let raw_n = hex_host.StatusHost.pin_poll(mut act, mut buf)
+        let n = if raw_n > buf.len() { buf.len() } else { raw_n }
+        if act[0] == 0 { return (0u64, "") }
+        (act[0], hex_host.slice_to_str_exact(buf, n) ?? "")
+    }
+}
+
 priv fn host_pin_close_all() needs { hex_host.StatusHost } {
     let _ = hex_host.StatusHost.pin_close_all()
 }

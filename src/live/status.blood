@@ -7,6 +7,44 @@ priv struct RecentCaptureTagSlot {
     path: str = ""
 }
 
+@derive(Eq)
+priv struct StatusCaptureHotkeySig {
+    enabled: bool = false
+    area: Option<HotkeyBinding> = .None
+    window: Option<HotkeyBinding> = .None
+    screen: Option<HotkeyBinding> = .None
+    text: Option<HotkeyBinding> = .None
+    record: Option<HotkeyBinding> = .None
+    annotate: Option<HotkeyBinding> = .None
+    primary: HotkeyBinding = HotkeyBinding {}
+    paste_last: Option<HotkeyBinding> = .None
+    cancel: Option<HotkeyBinding> = .None
+    e0: Option<HotkeyBinding> = .None
+    e1: Option<HotkeyBinding> = .None
+    e2: Option<HotkeyBinding> = .None
+    e3: Option<HotkeyBinding> = .None
+}
+
+@budget(max_heap_allocs: 0)
+priv fn status_capture_hotkey_sig(ls: LiveSettings, cap_cfg: CaptureSettings) -> StatusCaptureHotkeySig {
+    StatusCaptureHotkeySig {
+        enabled: cap_cfg.enabled,
+        area: cap_cfg.area_hotkey,
+        window: cap_cfg.window_hotkey,
+        screen: cap_cfg.screen_hotkey,
+        text: cap_cfg.text_hotkey,
+        record: cap_cfg.record_hotkey,
+        annotate: cap_cfg.annotate_hotkey,
+        primary: ls.binding,
+        paste_last: ls.paste_last_binding,
+        cancel: ls.cancel_binding,
+        e0: ls.extra_hotkeys.binding_at(0),
+        e1: ls.extra_hotkeys.binding_at(1),
+        e2: ls.extra_hotkeys.binding_at(2),
+        e3: ls.extra_hotkeys.binding_at(3),
+    }
+}
+
 priv struct LiveStatusState {
     last_spec: str = ""
     last_title: str = ""
@@ -20,6 +58,8 @@ priv struct LiveStatusState {
     recents_dirty: bool = false
     captures_dirty: bool = false
     cap_enabled: bool = true
+    cap_same_folder: bool = false
+    cap_hk_sig: StatusCaptureHotkeySig = StatusCaptureHotkeySig {}
     cap_root: str = ""
     cap_shots_mtime_ns: u64 = 0
     cap_recs_mtime_ns: u64 = 0
@@ -157,6 +197,11 @@ priv fn refresh_menu_recent_captures(mut app: LiveRuntime, now_ns: u64) needs { 
     }
     let shots_dir = capture_default_dir(root, .Screenshot)
     let recs_dir = capture_default_dir(root, .Recording)
+    let same_dir = capture_folders_same(shots_dir, recs_dir)
+    if same_dir != app.menu.cap_same_folder {
+        app.menu.cap_same_folder = same_dir
+        app.menu.captures_dirty = true
+    }
     let shots_m = status_dir_mtime_ns(shots_dir)
     let recs_m = status_dir_mtime_ns(recs_dir)
     if app.menu.cap_cache_valid
@@ -285,6 +330,7 @@ priv fn sync_live_status_menu(
     swap: WarmModelPool,
     audio: AudioPipeline,
     meetings: LiveMeetingRuntime,
+    cap_cfg: CaptureSettings,
     recording_screen: bool,
     mut st: LiveStatusState,
     mut db: bsqlite.Database,
@@ -347,9 +393,12 @@ priv fn sync_live_status_menu(
     st.recording_screen = recording_screen
     st.offer = offer
     st.paused = paused
+    let hk_sig = status_capture_hotkey_sig(ls, cap_cfg)
+    let hk_changed = hk_sig != st.cap_hk_sig
+    st.cap_hk_sig = move hk_sig
     // Throttle filesystem/device scans to at most once per 30 s when idle; dictation saves only reload recents.
     let full_refresh = changed || st.last_refresh_ns == 0 || now_ns < st.last_refresh_ns || (now_ns - st.last_refresh_ns) >= 30_000_000_000
-    let need_rebuild = full_refresh || st.recents_dirty || st.captures_dirty || (timer_ticked && (recording_screen || recording))
+    let need_rebuild = full_refresh || hk_changed || st.recents_dirty || st.captures_dirty || (timer_ticked && (recording_screen || recording))
     if !need_rebuild {
         return
     }
@@ -451,6 +500,15 @@ priv fn sync_live_status_menu(
     }
     let meeting_line = "Recording meeting · ${meeting_elapsed_str}"
     let (upd_lbl, upd_en) = updater_menu_item(ls.updater)
+    let extra_b = ls.extra_hotkeys.bindings()
+    let cap_shortcuts = resolve_capture_menu_shortcuts(
+        cap_cfg,
+        ls.binding,
+        extra_b.view_of(),
+        ls.paste_last_binding,
+        ls.cancel_binding,
+        paused,
+    )
     let snap = StatusMenuSnapshot {
         status_line: if recording { meeting_line } else if paused { paused_line } else { hdr },
         recording_meeting: recording,
@@ -470,6 +528,8 @@ priv fn sync_live_status_menu(
         recording_screen,
         recording_screen_elapsed: screen_elapsed_str,
         capture_enabled: st.cap_enabled,
+        capture_shortcuts: move cap_shortcuts,
+        same_capture_folder: st.cap_same_folder,
         can_restore_capture: st.recent_captures.len() > 0,
         recent_captures: clone_recent_captures(st.recent_captures.view_of()),
         shortcuts_paused: paused,
