@@ -17,7 +17,7 @@
 // ---- Window level ----
 // Above status panels (25), pop-up menus (101), tooltips (200), dragging (500), and screen-saver-level
 // overlays (1000), while staying below assistive tech (1500) and cursor/shielding.
-// Shared offsets keep canvas (8) < recording HUD (10) < keys (11) < capsule (12).
+// Shared offsets keep canvas (8) < recording HUD (10) < keys (11) < capsule (12) < picker (20).
 static inline NSWindowLevel hg_capture_overlay_level(NSInteger offset) {
     return NSScreenSaverWindowLevel + offset;
 }

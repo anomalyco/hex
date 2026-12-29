@@ -182,9 +182,10 @@ priv fn trigger_live_capture_direct_with(
     if !(mode is .Screen) {
         return trigger_live_capture_launch_with(mut app, mode, .Direct, mut picker)
     }
-    if !app.capture.settings.enabled || !(app.annot.phase is .Idle) { return false }
-    if cap_phase_rec_active(app.capture.phase) { return false }
-    if app.capture.phase is .Picking || app.capture.phase is .Countdown {
+    if !app.capture.settings.enabled { return false }
+    if app.capture.still_picking {
+        cap_close_still_picker_with(mut app.capture, mut picker)
+    } else if app.capture.phase is .Picking || app.capture.phase is .Countdown {
         if app.capture.phase is .Picking {
             if picker.in_memory { picker.closes += 1 } else { host_picker_close() }
         }

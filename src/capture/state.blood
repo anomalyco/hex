@@ -631,6 +631,8 @@ priv struct LiveCaptureRuntime {
     settings: CaptureSettings = CaptureSettings {}
     base_dir: str = ""
     phase: CapturePhase = CapturePhase.Idle
+    /// True only while an interactive still/OCR picker is open during an active screen recording.
+    still_picking: bool = false
     active_rec_path: str = ""
     last_error: str = ""
     delivery_error_cue: bool = false
@@ -696,6 +698,11 @@ priv fn init_live_capture_for(mut db: bsqlite.Database, db_path: str, use_macos_
 
 priv fn cap_phase_rec_active(phase: CapturePhase) -> bool {
     phase is .Starting || phase is .Recording || phase is .Paused || phase is .Stopping
+}
+
+@budget(max_heap_allocs: 0)
+priv fn cap_is_picking(rt: LiveCaptureRuntime) -> bool {
+    rt.phase is .Picking || rt.still_picking
 }
 
 /// Consumes the pending partial-delivery error cue once per failure (mirrors `ocr_take_busy_cue`).

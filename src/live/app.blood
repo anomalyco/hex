@@ -543,7 +543,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         if app.running { handle_hud_action(mut app, hud_action, now_ns, mut events) }
         let triggers = HotkeyTriggers {}
         if app.running {
-            let rec = drain_hotkeys(hk, mut app.settings, app.machine, now_ns, mut app.auto_submit, app.capture.settings, mut triggers, mut app.paste_picker.gesture, mut events, HotkeyActiveModes { annotate: app.annot.phase is .Recording, recording: cap_phase_rec_active(app.capture.phase), paste_picker_open: app.paste_picker.open, capture_countdown: app.capture.phase is .Countdown, capture_picking: app.capture.phase is .Picking })
+            let rec = drain_hotkeys(hk, mut app.settings, app.machine, now_ns, mut app.auto_submit, app.capture.settings, mut triggers, mut app.paste_picker.gesture, mut events, HotkeyActiveModes { annotate: app.annot.phase is .Recording, recording: cap_phase_rec_active(app.capture.phase), paste_picker_open: app.paste_picker.open, capture_countdown: app.capture.phase is .Countdown, capture_picking: cap_is_picking(app.capture) })
             apply_recorder_result(mut app, rec, mut db)
         }
         if triggers.capture_cancel && app.capture.phase is .Countdown {
@@ -663,6 +663,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         }
 
         if app.quit_requested {
+            if app.capture.still_picking { let _ = cancel_live_capture(mut app) }
             if app.capture.phase is .Countdown || app.capture.phase is .RecSetup {
                 let _ = cancel_live_capture(mut app)
             } else if app.capture.phase is .Starting || app.capture.phase is .Recording || app.capture.phase is .Paused {

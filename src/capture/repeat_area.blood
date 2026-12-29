@@ -90,7 +90,11 @@ priv fn trigger_live_capture_repeat_area_with(
     now_ms: u64,
     mut picker: CapturePicker,
 ) -> bool needs { hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs } {
-    if !app.capture.settings.enabled || !(app.annot.phase is .Idle) { return false }
+    if !app.capture.settings.enabled { return false }
+    if app.capture.still_picking {
+        cap_close_still_picker_with(mut app.capture, mut picker)
+        return true
+    }
     if app.capture.phase is .RecSetup {
         let io = RecHudIo { in_memory: picker.in_memory }
         cap_cancel_rec_setup_with(mut app.capture, mut io)
@@ -110,7 +114,6 @@ priv fn trigger_live_capture_repeat_area_with(
         app.capture.phase = .Idle
         return true
     }
-    if cap_phase_rec_active(app.capture.phase) { return false }
     if !cap_ensure_capture_ready(mut app, picker) { return false }
     let area_opt = app.capture.last_area.clone()
     if area_opt is .Some(area) {
