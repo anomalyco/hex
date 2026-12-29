@@ -138,7 +138,8 @@ static inline void ac_draw_pen(CGContextRef ctx, CGRect r, const AcPen *pen, CGF
     ac_draw_key(ctx, r, hov, prs);
     if (on > 0.002) {
         if (hot > 0.002) hg_glow(ctx, cx, cy, 21.0, AC_LASER, 0.85 * on * hot);
-        hg_fill(ctx, key, AC_KEY_R, hg_rgba(HG_FROST, HG_FROST_ON * on));
+        CGFloat fa = hg_unit(HG_FROST_ON + (1.0 - HG_FROST_ON) * hov - 0.12 * prs) * on;
+        hg_fill(ctx, key, AC_KEY_R, hg_mix(HG_FROST, fa, 0xFFFFFF, fa, hov));
         if (hot > 0.002) hg_stroke(ctx, key, AC_KEY_R, 1.5, hg_rgba(AC_LASER, on * hot));
     }
     ac_icon(ctx, AC_G_PEN, cx, cy, 14.0, NSFontWeightMedium, hg_white((0.88 + 0.12 * hov) * (1.0 - on)));

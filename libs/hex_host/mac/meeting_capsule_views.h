@@ -392,6 +392,8 @@ typedef struct {
 - (NSRect)targetPillRect;
 - (CGRect)hitRectForTag:(uint32_t)tag;
 - (uint32_t)hitTagAt:(NSPoint)pt;
+- (void)handlePointerAt:(NSPoint)pt;
+- (void)handlePointerOutside;
 - (void)cancelDrag;
 @end
 
@@ -663,8 +665,7 @@ typedef struct {
 - (void)mouseMoved:(NSEvent *)event {
     [self handlePointerAt:[self convertPoint:event.locationInWindow fromView:nil]];
 }
-- (void)mouseExited:(NSEvent *)event {
-    (void)event;
+- (void)handlePointerOutside {
     _pointerInTarget = NO;
     if (_hoveredTag != 0) {
         _hoveredTag = 0;
@@ -676,6 +677,10 @@ typedef struct {
         if (!_dragging) [[NSCursor arrowCursor] set];
         [self.delegate capsuleSurfaceHoverChanged:NO];
     }
+}
+- (void)mouseExited:(NSEvent *)event {
+    (void)event;
+    [self handlePointerOutside];
 }
 - (void)mouseDown:(NSEvent *)event {
     NSPoint pt = [self convertPoint:event.locationInWindow fromView:nil];

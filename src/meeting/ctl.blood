@@ -293,7 +293,9 @@ priv fn step_meeting_calendar_and_capsule(
     }
     if app.meetings.menu_state is .Recording { id: rt_id, title: rt_title, started_at_ms, .. } {
         elapsed_sec = if now_ms >= started_at_ms { (now_ms - started_at_ms) / 1000 } else { 0 }
-        let (ml, sl) = meeting_capsule_split_levels(rec_mute, app.settings.mic_level, app.meetings.sys_level)
+        let dict_rec = app.machine.phase is .Recording || app.machine.phase is .ReleaseTail
+        let mic_src = if dict_rec && app.settings.labs.meeting_exclude_dictation { 0.0f32 } else { app.settings.mic_level }
+        let (ml, sl) = meeting_capsule_split_levels(rec_mute, mic_src, app.meetings.sys_level)
         mic_lv = ml
         sys_lv = sl
         if app.meetings.call_ended_deadline_ns > now_ns || app.meetings.call_ended_active {
@@ -307,7 +309,7 @@ priv fn step_meeting_calendar_and_capsule(
             let cmd = if app.history.meetings.is_copied_at(rt_id, .Markdown, now_ns) { 4u64 } else { 0u64 }
             let cpr = if app.history.meetings.is_copied_at(rt_id, .AgentPrompt, now_ns) { 8u64 } else { 0u64 }
             cflags = meeting_capsule_flags(rec_mute) | cmd | cpr | 16u64
-            level = meeting_capsule_level(rec_mute, app.settings.mic_level, app.meetings.sys_level)
+            level = meeting_capsule_level(rec_mute, mic_src, app.meetings.sys_level)
         }
     } else if (app.meetings.menu_state is .Transcribing) && !use_blood && std.os.macos() {
         kind = MCAP_KIND_SAVING
@@ -357,6 +359,14 @@ priv fn step_meeting_calendar_and_capsule(
         host_meeting_capsule_levels(mic_lv, sys_lv)
         app.meetings.capsule_last_meter_ns = now_ns
     }
+}
+
+/// Steps the shared smoothed mic level once per live-loop tick while either the companion window
+/// or a meeting recording needs it, resetting to zero otherwise so stale peaks never linger.
+@budget(max_heap_allocs: 0)
+priv fn live_step_mic_level(prev: f32, live_peak: f32, active: bool) -> f32 {
+    if !active { return 0.0f32 }
+    hex_dsp.f32_max(live_peak, prev * 0.82f32)
 }
 
 @budget(max_heap_allocs: 0)

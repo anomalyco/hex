@@ -153,8 +153,27 @@ static void test_controls(void) {
     CGRect latched = inked(YES, ^(CGContextRef c) { hg_draw_chip(c, r, 16.0, (HgTouch){ 0.0, 0.0, 1.0 }); });
     CGRect primary = inked(YES, ^(CGContextRef c) { hg_draw_primary_fill(c, r, 16.0, 0.0, 0.0); });
     CGRect stop = inked(YES, ^(CGContextRef c) { hg_draw_stop_fill(c, r, 16.0, 0.2, 0.0); });
-    assert(CGRectEqualToRect(chip, r) && CGRectEqualToRect(latched, r));
-    assert(CGRectEqualToRect(primary, r) && CGRectEqualToRect(stop, r));
+    CGRect latchedHov = inked(YES, ^(CGContextRef c) { hg_draw_chip(c, r, 16.0, (HgTouch){ 1.0, 0.0, 1.0 }); });
+    CGRect primaryHov = inked(YES, ^(CGContextRef c) { hg_draw_primary_fill(c, r, 16.0, 1.0, 0.0); });
+    CGRect quietHov = inked(YES, ^(CGContextRef c) { hg_draw_control(c, r, 16.0, HG_QUIET, (HgTouch){ 1.0, 0.0, 0.0 }, YES); });
+    assert(CGRectEqualToRect(chip, r) && CGRectEqualToRect(latched, r) && CGRectEqualToRect(latchedHov, r));
+    assert(CGRectEqualToRect(primary, r) && CGRectEqualToRect(primaryHov, r) && CGRectEqualToRect(stop, r));
+    assert(CGRectEqualToRect(quietHov, r));
+    // Every shared button role must visibly lift luminance at its centre on hover over dark glass.
+    int (^midLuma)(void (^)(CGContextRef)) = ^int(void (^draw)(CGContextRef)) {
+        uint8_t px[4] = { 10, 10, 16, 255 };
+        CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGContextRef c = CGBitmapContextCreate(px, 1, 1, 8, 4, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+        CGColorSpaceRelease(cs);
+        CGContextTranslateCTM(c, -CGRectGetMidX(r), -CGRectGetMidY(r));
+        draw(c);
+        CGContextRelease(c);
+        return (int)px[0] + (int)px[1] + (int)px[2];
+    };
+    assert(midLuma(^(CGContextRef c) { hg_draw_chip(c, r, 16.0, (HgTouch){ 1, 0, 0 }); }) - midLuma(^(CGContextRef c) { hg_draw_chip(c, r, 16.0, (HgTouch){ 0, 0, 0 }); }) >= 60);
+    assert(midLuma(^(CGContextRef c) { hg_draw_chip(c, r, 16.0, (HgTouch){ 1, 0, 1 }); }) - midLuma(^(CGContextRef c) { hg_draw_chip(c, r, 16.0, (HgTouch){ 0, 0, 1 }); }) >= 40);
+    assert(midLuma(^(CGContextRef c) { hg_draw_primary_fill(c, r, 16.0, 1, 0); }) - midLuma(^(CGContextRef c) { hg_draw_primary_fill(c, r, 16.0, 0, 0); }) >= 50);
+    assert(midLuma(^(CGContextRef c) { hg_draw_stop_fill(c, r, 16.0, 1, 0); }) - midLuma(^(CGContextRef c) { hg_draw_stop_fill(c, r, 16.0, 0, 0); }) >= 60);
     assert(hg_inner_r(22.0, 6.0) == 16.0 && hg_inner_r(4.0, 6.0) == 0.0);
     // A pill's ends are half circles, and corners with room to spare are continuous.
     CGPathRef pill = hg_squircle(CGRectMake(0, 0, 100, 40), 20.0), box = hg_squircle(CGRectMake(0, 0, 200, 200), 20.0);

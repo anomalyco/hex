@@ -605,8 +605,7 @@ priv fn live_step_companion(mut app: LiveRuntime, mut st: LiveLoopState, idle: b
         warm_preview_dot_lattices(mut st.preview_scope)
         step_appearance_preview(mut app.history, app.companion.host_handle(), dt_s, app.settings.live_preview, app.hud.live_words_max_width, pane_content_w(app.history.width), st.preview_scope)
     }
-    // Live inputs that change without user action: grants, model readiness, the mic meter.
-    app.settings.mic_level = hex_dsp.f32_max(live_peak, app.settings.mic_level * 0.82)
+    // Live inputs that change without user action: grants, model readiness, the mic meter (stepped once per tick in run_live_app).
     let bars = mic_bars(app.settings.mic_level)
     if app.history.tab is .General && !app.history.onboarding.active && bars != app.settings.mic_bars_drawn {
         app.settings.mic_bars_drawn = bars
