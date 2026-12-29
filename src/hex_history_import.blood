@@ -38,6 +38,20 @@ priv fn json_decode_string_at(src: str, open_quote: u64) -> Option<(str, u64)> {
 /// Maximum size (64 MiB) read from Hex's `history.json`.
 priv const MAX_HEX_HISTORY_BYTES: u64 = 67_108_864
 
+/// Maximum records committed in one history-import transaction.
+priv const HEX_HISTORY_IMPORT_BATCH_ROWS: u64 = 500
+
+/// Maximum combined text bytes committed in one history-import transaction (1 MiB).
+/// Keeps each transaction well below bsqlite's 16 MiB writer buffer-pool ceiling
+/// so large imports avoid spilling private pages to an unlinked scratch file.
+priv const HEX_HISTORY_IMPORT_BATCH_BYTES: u64 = 1_048_576
+
+/// Minimum `PRAGMA cache_size` (pages) accepted by bsqlite.
+priv const HHI_MIN_CACHE_PAGES: i64 = 10
+
+/// Default bsqlite writer buffer-pool budget in KiB (16 MiB, negative for KiB).
+priv const HHI_DEFAULT_CACHE_SIZE: i64 = -16_384
+
 priv fn hhi_opt_str(c: std.json.Cursor) -> str fails { std.json.Bad } {
     if c.kind()? is .Null { "" } else { c.as_str()? }
 }
@@ -193,21 +207,107 @@ priv fn hhi_history_has_duplicate(
     rows.len() > 0
 }
 
-priv fn hhi_import_tx(
+priv fn hhi_record_text_bytes(rec: HexHistoryRecord) -> u64 {
+    rec.raw_text.len() + rec.final_text.len() + rec.app_bundle.len() + rec.model_name.len()
+}
+
+/// Returns the exclusive end index for the next import batch starting at `start`,
+/// bounded by `max_rows` and `max_bytes`. Always advances by at least one record
+/// when `start < records.len()` so a single oversized transcript still commits alone.
+priv fn hhi_batch_end(
+    records: [HexHistoryRecord],
+    start: u64,
+    max_rows: u64,
+    max_bytes: u64,
+) -> u64 {
+    let n = records.len()
+    let row_cap = if max_rows == 0 { 1 } else { max_rows }
+    let end = start
+    let bytes: u64 = 0
+    while end < n && end - start < row_cap {
+        let rec_bytes = hhi_record_text_bytes(records[end])
+        if end > start && (rec_bytes > max_bytes || bytes > max_bytes - rec_bytes) {
+            break
+        }
+        bytes += rec_bytes
+        end += 1
+        if bytes >= max_bytes { break }
+    }
+    end
+}
+
+/// Drops clean committed pages from bsqlite's buffer pool and restores the prior
+/// `cache_size` ceiling. Call immediately after `BEGIN IMMEDIATE`, before any write
+/// creates private frames. On `COMMIT`, bsqlite retags dirty frames as clean without
+/// shrinking the pool, and its CLOCK victim scan does not skip private frames once
+/// the pool hits its 16 MiB ceiling; releasing clean frames keeps each bounded batch
+/// under the ceiling so bsqlite does not spill to an unlinked `bsqlite-body` file.
+priv fn hhi_release_clean_cache(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.returning_params("PRAGMA cache_size", [])?
+    let saved = if rows.len() > 0 { row_i64(rows, 0, 0)? } else { HHI_DEFAULT_CACHE_SIZE }
+    let _ = db.exec("PRAGMA cache_size = ${HHI_MIN_CACHE_PAGES}")?
+    let _ = db.exec("PRAGMA cache_size = ${saved}")?
+}
+
+priv fn hhi_import_batch(
     mut db: bsqlite.Database,
     records: [HexHistoryRecord],
-) -> HexHistoryImportStats needs { std.sys.Fs } fails { bsqlite.Error } {
-    let stats = HexHistoryImportStats {}
-    stats.parsed = records.len()
-    for rec in records {
+    start: u64,
+    end: u64,
+) -> (u64, u64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    hhi_release_clean_cache(mut db)?
+    let imported: u64 = 0
+    let skipped_duplicate: u64 = 0
+    for i in start..end {
+        let rec = records[i]
         if hhi_history_has_duplicate(mut db, rec.created_ms, rec.final_text)? {
-            stats.skipped_duplicate += 1
+            skipped_duplicate += 1
         } else {
-            let _id = history_record(mut db, HistoryInsert { created_ms: rec.created_ms, raw_text: rec.raw_text.clone(), final_text: rec.final_text.clone(), app_bundle: rec.app_bundle.clone(), model_name: rec.model_name.clone(), duration_ms: rec.duration_ms, asr_ms: rec.asr_ms })?
-            stats.imported += 1
+            let _id = history_record(mut db, HistoryInsert {
+                created_ms: rec.created_ms,
+                raw_text: rec.raw_text.clone(),
+                final_text: rec.final_text.clone(),
+                app_bundle: rec.app_bundle.clone(),
+                model_name: rec.model_name.clone(),
+                duration_ms: rec.duration_ms,
+                asr_ms: rec.asr_ms,
+            })?
+            imported += 1
         }
     }
     let _ = db.exec("COMMIT")?
+    (imported, skipped_duplicate)
+}
+
+priv fn import_hex_history_batched(
+    mut db: bsqlite.Database,
+    records: [HexHistoryRecord],
+    max_rows: u64,
+    max_bytes: u64,
+) -> HexHistoryImportStats needs { std.sys.Fs } fails { bsqlite.Error } {
+    let stats = HexHistoryImportStats {}
+    stats.parsed = records.len()
+    let start: u64 = 0
+    while start < records.len() {
+        let end = hhi_batch_end(records, start, max_rows, max_bytes)
+        let _ = db.exec("BEGIN IMMEDIATE")?
+        let run: Result<(u64, u64), bsqlite.Error> = try {
+            .Ok(hhi_import_batch(mut db, records, start, end)?)
+        } catch {
+            e => .Err(e)
+        }
+        match run {
+            .Ok((imp, dup)) => {
+                stats.imported += imp
+                stats.skipped_duplicate += dup
+            }
+            .Err(e) => {
+                let _ = history_try_exec(mut db, "ROLLBACK")
+                fail e
+            }
+        }
+        start = end
+    }
     stats
 }
 
@@ -215,20 +315,7 @@ priv fn import_hex_history_into_db(
     mut db: bsqlite.Database,
     records: [HexHistoryRecord],
 ) -> HexHistoryImportStats needs { std.sys.Fs } fails { bsqlite.Error } {
-    if records.len() == 0 { return HexHistoryImportStats {} }
-    let _ = db.exec("BEGIN IMMEDIATE")?
-    let run: Result<HexHistoryImportStats, bsqlite.Error> = try {
-        .Ok(hhi_import_tx(mut db, records)?)
-    } catch {
-        e => .Err(e)
-    }
-    match run {
-        .Ok(stats) => stats,
-        .Err(e) => {
-            let _ = history_try_exec(mut db, "ROLLBACK")
-            fail e
-        }
-    }
+    import_hex_history_batched(mut db, records, HEX_HISTORY_IMPORT_BATCH_ROWS, HEX_HISTORY_IMPORT_BATCH_BYTES)?
 }
 
 priv fn import_hex_history_from_path(
@@ -327,7 +414,7 @@ priv fn dry_run_hex_import_in(hex_data_dir: str) -> Result<(HexImportPreview, bo
 
 /// Shared, opt-in, strictly read-only Hex 3 importer for `ImportFromHex` and `ctl import-hex`.
 /// Imports optional `settings.json` (settings, vocabulary replacements, allowlisted routing) and
-/// optional `history.json` (64 MiB cap, transactional, deduped on `(created_ms, final_text)`).
+/// optional `history.json` (64 MiB cap, batched transactions, deduped on `(created_ms, final_text)`).
 /// Never writes to or mutates `hex_data_dir`.
 priv fn import_live_from_hex_dir(
     mut app: LiveRuntime,

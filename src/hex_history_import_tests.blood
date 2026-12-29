@@ -1,0 +1,146 @@
+/// Unit tests for batched Hex 3 history.json SQLite imports.
+namespace hex
+
+priv fn hhi_test_rec(created_ms: i64, text: str) -> HexHistoryRecord {
+    HexHistoryRecord {
+        created_ms,
+        raw_text: text.clone(),
+        final_text: text.clone(),
+        app_bundle: "com.example.App",
+        model_name: "parakeet",
+        duration_ms: 800,
+        asr_ms: 45,
+    }
+}
+
+priv fn hhi_test_repeat(unit: str, count: u64) -> str {
+    let out = ""
+    for _ in 0..count {
+        out.push(unit)
+    }
+    out
+}
+
+test "hex history: batch boundary honors row cap, byte cap, and oversized single row" {
+    let chunk = hhi_test_repeat("word ", 20)
+    let recs: Vec<HexHistoryRecord> = []
+    for i in 0u64..12 {
+        recs.push(hhi_test_rec(1_000 + i.to_i64(), chunk))
+    }
+    let view = recs.view_of()
+    let one = hhi_record_text_bytes(view[0u64])
+    // Row cap binds when byte cap is generous.
+    assert hhi_batch_end(view, 0, 5, 1_000_000) == 5
+    assert hhi_batch_end(view, 10, 5, 1_000_000) == 12
+    // Byte cap binds cleanly without splitting past the limit.
+    assert hhi_batch_end(view, 0, 500, one * 3) == 3
+    assert hhi_batch_end(view, 0, 500, one * 3 + 10) == 3
+    assert hhi_batch_end(view, 3, 500, one * 2 - 1) == 4
+    // A single record larger than max_bytes still advances by one.
+    assert hhi_batch_end(view, 0, 500, 1) == 1
+    // Default constants stay bounded at 500 rows and 1 MiB.
+    assert HEX_HISTORY_IMPORT_BATCH_ROWS == 500
+    assert HEX_HISTORY_IMPORT_BATCH_BYTES == 1_048_576
+}
+
+test "hex history: file-backed multi-batch import dedupes within and across batches and on re-import" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-hhi-batch-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db_path = path_join(tmp.path(), "history.sqlite")
+        let db = history_open(db_path)?
+        defer { bsqlite.Database.close(move db) }
+
+        let recs: Vec<HexHistoryRecord> = []
+        let expected_dups: u64 = 0
+        for i in 0u64..1_250 {
+            if i == 10 {
+                // Duplicate within the first batch (0..500).
+                recs.push(hhi_test_rec(1_700_000_000_000 + 3, "Transcript entry 3 for batch test."))
+                expected_dups += 1
+            } else if i == 600 {
+                // Duplicate across batch boundary (batch 2 repeats batch 1).
+                recs.push(hhi_test_rec(1_700_000_000_000 + 42, "Transcript entry 42 for batch test."))
+                expected_dups += 1
+            } else if i == 1_100 {
+                // Duplicate across two batch boundaries (batch 3 repeats batch 2).
+                recs.push(hhi_test_rec(1_700_000_000_000 + 700, "Transcript entry 700 for batch test."))
+                expected_dups += 1
+            } else {
+                recs.push(hhi_test_rec(1_700_000_000_000 + i.to_i64(), "Transcript entry ${i} for batch test."))
+            }
+        }
+        let expected_unique: u64 = 1_250 - expected_dups
+
+        let st1 = import_hex_history_into_db(mut db, recs.view_of())?
+        assert st1.parsed == 1_250
+        assert st1.imported == expected_unique
+        assert st1.skipped_duplicate == expected_dups
+
+        let (cnt, _words) = history_stats(mut db)?
+        assert cnt == expected_unique.to_i64()
+
+        // Re-importing the same slice skips every record.
+        let st2 = import_hex_history_into_db(mut db, recs.view_of())?
+        assert st2.parsed == 1_250
+        assert st2.imported == 0
+        assert st2.skipped_duplicate == 1_250
+
+        let (cnt2, _words2) = history_stats(mut db)?
+        assert cnt2 == expected_unique.to_i64()
+
+        // Default and custom PRAGMA cache_size settings are preserved across batches.
+        let cs_default = db.returning_params("PRAGMA cache_size", [])?
+        assert cs_default.len() == 1 && row_i64(cs_default, 0, 0)? == HHI_DEFAULT_CACHE_SIZE
+        let _ = db.exec("PRAGMA cache_size = -8192")?
+        let st3 = import_hex_history_into_db(mut db, recs.view_of())?
+        assert st3.imported == 0 && st3.skipped_duplicate == 1_250
+        let cs_custom = db.returning_params("PRAGMA cache_size", [])?
+        assert cs_custom.len() == 1 && row_i64(cs_custom, 0, 0)? == -8_192
+    }
+}
+
+test "hex history: file-backed import splits on byte cap and rolls back only a failing batch" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-hhi-bytes-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db_path = path_join(tmp.path(), "history.sqlite")
+        let db = history_open(db_path)?
+        defer { bsqlite.Database.close(move db) }
+
+        // 6 records of ~100 KiB text each (raw + final ~= 200 KiB) -> > 1 MiB total.
+        let body = hhi_test_repeat("alpha beta gamma delta epsilon ", 3_300)
+        let recs: Vec<HexHistoryRecord> = []
+        for i in 0u64..6 {
+            recs.push(hhi_test_rec(1_700_001_000_000 + i.to_i64(), body))
+        }
+        assert hhi_batch_end(recs.view_of(), 0, HEX_HISTORY_IMPORT_BATCH_ROWS, HEX_HISTORY_IMPORT_BATCH_BYTES) < 6
+
+        let st = import_hex_history_into_db(mut db, recs.view_of())?
+        assert st.parsed == 6 && st.imported == 6 && st.skipped_duplicate == 0
+
+        // Fail inside batch 2 (row 4 of 5 with max_rows = 2): batch 1 stays committed,
+        // batch 2 rolls back cleanly, and re-running after removing the trigger finishes.
+        let _ = db.exec("CREATE TRIGGER fail_batch2 BEFORE INSERT ON transcripts WHEN new.created_ms = 2003 BEGIN SELECT RAISE(ABORT, 'boom'); END")?
+        let more: Vec<HexHistoryRecord> = [
+            hhi_test_rec(2000, "b1 first"),
+            hhi_test_rec(2001, "b1 second"),
+            hhi_test_rec(2002, "b2 first"),
+            hhi_test_rec(2003, "b2 fail"),
+            hhi_test_rec(2004, "b3 first"),
+        ]
+        let failed = match (try import_hex_history_batched(mut db, more.view_of(), 2, HEX_HISTORY_IMPORT_BATCH_BYTES)) {
+            .Ok(_) => false
+            .Err(_) => true
+        }
+        assert failed
+        let (mid_cnt, _mw) = history_stats(mut db)?
+        assert mid_cnt == 8
+
+        let _ = db.exec("DROP TRIGGER fail_batch2")?
+        let resumed = import_hex_history_batched(mut db, more.view_of(), 2, HEX_HISTORY_IMPORT_BATCH_BYTES)?
+        assert resumed.parsed == 5 && resumed.imported == 3 && resumed.skipped_duplicate == 2
+        let (end_cnt, _ew) = history_stats(mut db)?
+        assert end_cnt == 11
+    }
+}
