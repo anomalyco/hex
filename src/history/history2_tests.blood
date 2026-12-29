@@ -440,7 +440,10 @@ test "file-backed history_clear_all deletes 4,500 rows in batches with FTS and s
         defer { bsqlite.Database.close(move db) }
 
         insert_bulk_transcripts(mut db, 4_500, 1_000, "batchclear")?
+        let _ = db.exec("PRAGMA cache_size = -8192")?
         assert history_clear_all(mut db)? == 4_500
+        let cs = db.returning_params("PRAGMA cache_size", [])?
+        assert cs.len() == 1 && row_i64(cs, 0, 0)? == -8_192
 
         let cnt = db.query("SELECT COUNT(*) FROM transcripts")?
         assert cnt.len() == 1 && row_i64(cnt, 0, 0)? == 0
@@ -462,7 +465,10 @@ test "file-backed history_prune_before and audio cleanup handle 4,500 old rows a
 
         insert_bulk_transcripts(mut db, 4_500, 1_000, "batchold")?
         insert_bulk_transcripts(mut db, 3, 9_000_000, "batchnew")?
+        let _ = db.exec("PRAGMA cache_size = -8192")?
         assert history_prune_before(mut db, 5_000)? == 4_500
+        let cs = db.returning_params("PRAGMA cache_size", [])?
+        assert cs.len() == 1 && row_i64(cs, 0, 0)? == -8_192
         let cnt1 = db.query("SELECT COUNT(*) FROM transcripts")?
         assert cnt1.len() == 1 && row_i64(cnt1, 0, 0)? == 3
         assert history_search(mut db, "batchold", 10)?.len() == 0
