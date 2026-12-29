@@ -585,16 +585,30 @@ static HexShotEditorController *g_se_ctrl = nil;
     }];
 }
 - (void)removeKeyMonitor { if (self.keyMonitor) { [NSEvent removeMonitor:self.keyMonitor]; self.keyMonitor = nil; } }
+static NSScreen *se_screen_for_cursor(void) {
+    NSPoint pt = [NSEvent mouseLocation];
+    for (NSScreen *s in NSScreen.screens) {
+        if (NSMouseInRect(pt, s.frame, NO)) return s;
+    }
+    return NSScreen.mainScreen ?: NSScreen.screens.firstObject;
+}
+
 - (void)presentImage:(CGImageRef)img dpiScale:(CGFloat)dpiScale path:(NSString *)path gen:(uint64_t)gen {
     if (se_gen_now() != gen) { CGImageRelease(img); return; }
     if (self.window.attachedSheet) [self.window endSheet:self.window.attachedSheet];
     self.activeGen = gen; self.filePath = path; self.window.title = path.lastPathComponent ?: @"Screenshot";
-    CGFloat sc = dpiScale > 0.0 ? se_clamp_dpi_scale(dpiScale) : se_clamp_dpi_scale(NSScreen.mainScreen ? NSScreen.mainScreen.backingScaleFactor : 2.0);
+    NSScreen *scr = se_screen_for_cursor();
+    CGFloat sc = dpiScale > 0.0 ? se_clamp_dpi_scale(dpiScale) : se_clamp_dpi_scale(scr ? scr.backingScaleFactor : 2.0);
     [self.editorView setCGImage:img scale:sc]; CGImageRelease(img);
     self.editorView->_st.hasFile = (path.length > 0); self.editorView->_st.sidebarOpen = NO;
     se_apply_cfg_flags(&self.editorView->_st, se_cfg_now());
     [self.editorView pickTool:SE_TOOL_ARROW]; [self installKeyMonitor];
-    if (!self.window.isVisible) [self.window center];
+    CGRect vf = scr ? scr.visibleFrame : CGRectMake(0.0, 0.0, 1440.0, 900.0);
+    self.window.minSize = NSMakeSize(fmin(SE_MIN_W, vf.size.width), fmin(SE_MIN_H, vf.size.height));
+    BOOL reduced = hg_reduce_motion();
+    self.window.animationBehavior = reduced ? NSWindowAnimationBehaviorNone : NSWindowAnimationBehaviorDocumentWindow;
+    CGRect target = se_initial_window_frame([self.editorView shotPx], sc, vf);
+    [self.window setFrame:target display:YES animate:(self.window.isVisible && !reduced)];
     [self.window makeKeyAndOrderFront:nil]; [NSApp activate];
 }
 - (void)closeEditor {

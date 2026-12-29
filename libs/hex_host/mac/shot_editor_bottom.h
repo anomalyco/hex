@@ -76,6 +76,68 @@ static inline CGPoint se_clamp_pan(CGPoint pan, CGSize stageSz, CGSize imageSz) 
                        my > 0.0 ? fmin(fmax(py, -my), my) : 0.0);
 }
 
+static const CGFloat SE_MIN_H = 380.0;
+
+// Narrowest panel width that keeps the full top toolbar (including the tool-invariant
+// options budget and a 1-mark badge) on a single row without wrapping or collapsing labels.
+static inline CGFloat se_single_row_min_w(void) {
+    CGFloat need = se_top_row_need(se_marks_btn_w(1, NO), se_save_w(), se_copy_w(), SE_PLATE_GAP);
+    return ceil(2.0 * SE_PAD + need + SE_PLATE_GAP + se_plate_w(se_max_options_w()));
+}
+
+// Dynamic initial Shot Editor window frame (Hex #4267), centered on `visibleFrame`.
+// Tiny shots (logical width < SE_TINY_SHOT_PT) target up to 2x; larger shots fit at <= 1x.
+static inline CGRect se_initial_window_frame(CGSize shotPx, CGFloat shotScale, CGRect visibleFrame) {
+    if (!isfinite(visibleFrame.origin.x) || !isfinite(visibleFrame.origin.y) ||
+        !isfinite(visibleFrame.size.width) || !isfinite(visibleFrame.size.height) ||
+        visibleFrame.size.width <= 0.0 || visibleFrame.size.height <= 0.0) {
+        return CGRectMake(0.0, 0.0, 960.0, 640.0);
+    }
+    CGFloat vw = visibleFrame.size.width, vh = visibleFrame.size.height;
+    CGFloat marginX = vw < 1024.0 ? 24.0 : SE_MARGIN;
+    CGFloat marginY = vh < 700.0 ? 24.0 : SE_MARGIN;
+    CGFloat availW = vw > 2.0 * marginX + 1.0 ? vw - 2.0 * marginX : vw;
+    CGFloat availH = vh > 2.0 * marginY + 1.0 ? vh - 2.0 * marginY : vh;
+
+    CGFloat scale = se_clamp_dpi_scale(shotScale);
+    CGFloat imgW = (isfinite(shotPx.width) && shotPx.width > 0.0) ? shotPx.width : 1.0;
+    CGFloat imgH = (isfinite(shotPx.height) && shotPx.height > 0.0) ? shotPx.height : 1.0;
+    CGFloat logW = fmax(imgW / scale, 1.0);
+    CGFloat logH = fmax(imgH / scale, 1.0);
+    CGFloat cap = (logW < SE_TINY_SHOT_PT) ? 2.0 : 1.0;
+
+    CGFloat minW = fmin(SE_MIN_W, availW);
+    CGFloat prefMinW = fmin(fmax(se_single_row_min_w(), minW), availW);
+    CGFloat minH = fmin(SE_MIN_H, availH);
+    CGFloat botRes = SE_PAD + SE_TOOLS_H + SE_GAP;
+    CGFloat topRes1 = SE_PAD + SE_TOOLS_H + SE_GAP;
+    CGFloat roomW = fmax(availW - 2.0 * SE_PAD, 1.0);
+    CGFloat budgetOpt = se_max_options_w();
+
+    // First pass assumes a single-row top bar; if options wrap at the resulting width,
+    // re-fit vertically with the wrapped second-row reserve (+ SE_SUBROW_GAP + SE_TOOLS_H).
+    CGFloat topRes = topRes1;
+    CGFloat pw = prefMinW, dispH = 1.0;
+    for (int pass = 0; pass < 2; pass++) {
+        CGFloat roomH = fmax(availH - topRes - botRes, 1.0);
+        CGFloat fit = fmin(fmin(roomW / logW, roomH / logH), cap);
+        CGFloat dispW = fmax(round(logW * fit), 1.0);
+        dispH = fmax(round(logH * fit), 1.0);
+        pw = fmin(fmax(dispW + 2.0 * SE_PAD, prefMinW), availW);
+        SeLayout probe;
+        memset(&probe, 0, sizeof(probe));
+        se_layout_top_bar(&probe, pw, 0, budgetOpt, budgetOpt);
+        CGFloat nextTop = topRes1 + (probe.optionsWrapped ? SE_SUBROW_GAP + SE_TOOLS_H : 0.0);
+        if (fabs(nextTop - topRes) < 0.5) break;
+        topRes = nextTop;
+    }
+    pw = fmin(fmax(round(pw), minW), availW);
+    CGFloat ph = fmin(fmax(round(dispH + topRes + botRes), minH), availH);
+    CGFloat x = visibleFrame.origin.x + round((vw - pw) * 0.5);
+    CGFloat y = visibleFrame.origin.y + round((vh - ph) * 0.5);
+    return CGRectMake(x, y, pw, ph);
+}
+
 static inline SeLayout se_compute_layout(const SeState *st, NSArray<SeMark *> *marks, CGSize bounds, CGSize shotPx) {
     SeLayout l;
     memset(&l, 0, sizeof(l));

@@ -632,6 +632,105 @@ static void test_delete_pending_blocks_drag_swipe_and_eviction(void) {
     }
 }
 
+static void test_shutter_and_flight_math(void) {
+    // CG global (top-left, y-down) -> AppKit (bottom-left, y-up), including secondary displays.
+    NSRect ak = tsf_cg_to_appkit(CGRectMake(100.0, 80.0, 400.0, 300.0), 900.0);
+    assert(near(ak.origin.x, 100.0) && near(ak.origin.y, 520.0));
+    assert(near(ak.size.width, 400.0) && near(ak.size.height, 300.0));
+    NSRect sec = tsf_cg_to_appkit(CGRectMake(1440.0, 0.0, 1920.0, 1080.0), 900.0);
+    assert(near(sec.origin.x, 1440.0) && near(sec.origin.y, -180.0) && near(NSMaxY(sec), 900.0));
+    NSRect above = tsf_cg_to_appkit(CGRectMake(0.0, -1080.0, 1920.0, 1080.0), 900.0);
+    assert(near(above.origin.y, 900.0) && near(NSMaxY(above), 1980.0));
+    assert(NSIsEmptyRect(tsf_cg_to_appkit(CGRectMake(0, 0, 0, 10), 900.0)));
+    assert(NSIsEmptyRect(tsf_cg_to_appkit(CGRectMake(NAN, 0, 10, 10), 900.0)));
+    assert(NSIsEmptyRect(tsf_cg_to_appkit(CGRectMake(0, 0, 10, 10), 0.0)));
+
+    // Shutter peak alpha scales down from 0.80 (tiny) to 0.40 (full display) via sqrt(area share).
+    CGSize scr = CGSizeMake(1440.0, 900.0);
+    CGFloat pSmall = tsf_flash_peak(CGRectMake(100, 80, 200, 120), scr);
+    CGFloat pMid = tsf_flash_peak(CGRectMake(100, 80, 400, 300), scr);
+    CGFloat pFull = tsf_flash_peak(CGRectMake(0, 0, 1440, 900), scr);
+    assert(pSmall > pMid && pMid > pFull && pMid > 0.6 && near(pFull, kTsfFlashPeakFull));
+    assert(near(tsf_flash_peak(CGRectZero, scr), 0.0));
+
+    // Reduce-motion, headless/test, missing NSApp, and invalid rect gates.
+    CGRect okR = CGRectMake(10, 10, 300, 200);
+    assert(tsf_should_animate(YES, NO, NO, okR) == YES);
+    assert(tsf_should_animate(NO, NO, NO, okR) == NO);
+    assert(tsf_should_animate(YES, YES, NO, okR) == NO);
+    assert(tsf_should_animate(YES, NO, YES, okR) == NO);
+    assert(tsf_should_animate(YES, NO, NO, CGRectZero) == NO);
+    assert(tsf_is_headless_or_test() == YES);
+
+    // Rect interpolation & corner radius transition.
+    CGRect mid = tsf_lerp_rect(CGRectMake(0, 0, 400, 200), CGRectMake(1000, 600, 200, 100), 0.5);
+    assert(near(mid.origin.x, 500.0) && near(mid.origin.y, 300.0));
+    assert(near(mid.size.width, 300.0) && near(mid.size.height, 150.0));
+    assert(near(tsf_corner_radius(0.0, kCardR), 0.0));
+    assert(near(tsf_corner_radius(0.5, kCardR), kCardR * 0.5));
+    assert(near(tsf_corner_radius(1.5, kCardR), kCardR));
+
+    // Critically-damped 5-track spring: no overshoot, lift leads size, lands cleanly, 60/120 Hz invariant.
+    CGRect from = CGRectMake(270.0, 150.0, 900.0, 600.0);
+    CGRect to = CGRectMake(1212.0, 24.0, 204.0, 136.0);
+    TsfFlight fl = tsf_flight_make(from, to);
+    assert(CGRectEqualToRect(tsf_flight_rect(&fl), from) && near(tsf_flight_lift(&fl), 0.0));
+    int frames = 0;
+    BOOL sawLiftLead = NO;
+    while (frames < 240 && tsf_flight_step(&fl, 1.0 / 120.0)) {
+        frames++;
+        CGRect cur = tsf_flight_rect(&fl);
+        assert(cur.origin.x <= to.origin.x + 0.01 && cur.origin.y >= to.origin.y - 0.01);
+        assert(cur.size.width >= to.size.width - 0.01 && cur.size.height >= to.size.height - 0.01);
+        assert(fabs((cur.size.width / cur.size.height) - 1.5) < 0.02);
+        if (frames == 18) {
+            CGFloat sizeProg = (from.size.width - cur.size.width) / (from.size.width - to.size.width);
+            sawLiftLead = (tsf_flight_lift(&fl) > sizeProg);
+        }
+    }
+    assert(frames > 10 && frames < 100 && sawLiftLead);
+    assert(CGRectEqualToRect(tsf_flight_rect(&fl), to) && near(tsf_flight_lift(&fl), 1.0));
+
+    TsfFlight f60 = tsf_flight_make(from, to), f120 = tsf_flight_make(from, to);
+    for (int i = 0; i < 15; i++) tsf_flight_step(&f60, 1.0 / 60.0);
+    for (int i = 0; i < 30; i++) tsf_flight_step(&f120, 1.0 / 120.0);
+    assert(fabs(f60.x.x - f120.x.x) < 0.05 && fabs(f60.w.x - f120.w.x) < 0.05);
+
+    // Pending-rect ring: path matching, one-shot consume, in-place refresh, expiry, overflow, clear.
+    TsfPendingRing ring;
+    memset(&ring, 0, sizeof(ring));
+    CGRect out = CGRectZero;
+    assert(!tsf_ring_record(&ring, NULL, okR, 10.0));
+    assert(!tsf_ring_record(&ring, "", okR, 10.0));
+    assert(!tsf_ring_record(&ring, "/tmp/bad.png", CGRectZero, 10.0));
+    assert(tsf_ring_record(&ring, "/tmp/a.png", CGRectMake(1, 2, 100, 80), 10.0));
+    assert(tsf_ring_record(&ring, "/tmp/a.png", CGRectMake(5, 6, 200, 120), 10.5));
+    assert(!tsf_ring_take(&ring, "/tmp/other.png", 10.6, kTsfExpirySec, &out));
+    assert(tsf_ring_take(&ring, "/tmp/a.png", 11.0, kTsfExpirySec, &out));
+    assert(CGRectEqualToRect(out, CGRectMake(5, 6, 200, 120)));
+    // Consumed once: restored card with the same path must not fly again.
+    assert(!tsf_ring_take(&ring, "/tmp/a.png", 11.1, kTsfExpirySec, &out));
+    // Expired entry and backwards clock are rejected.
+    assert(tsf_ring_record(&ring, "/tmp/old.png", okR, 20.0));
+    assert(!tsf_ring_take(&ring, "/tmp/old.png", 20.0 + kTsfExpirySec + 0.01, kTsfExpirySec, &out));
+    assert(tsf_ring_record(&ring, "/tmp/future.png", okR, 30.0));
+    assert(!tsf_ring_take(&ring, "/tmp/future.png", 29.0, kTsfExpirySec, &out));
+    // Ring wraps cleanly past kTsfRingSlots and tsf_note_captured_rect + tsf_cancel_all stay headless-safe.
+    for (uint32_t i = 0; i < kTsfRingSlots + 1u; i++) {
+        char p[64]; snprintf(p, sizeof p, "/tmp/r%u.png", i);
+        assert(tsf_ring_record(&ring, p, okR, 40.0 + i * 0.05));
+    }
+    assert(!tsf_ring_take(&ring, "/tmp/r0.png", 40.3, kTsfExpirySec, &out));
+    assert(tsf_ring_take(&ring, "/tmp/r4.png", 40.3, kTsfExpirySec, &out));
+    tsf_note_captured_rect("/tmp/hook.png", okR, 1);
+    assert(gTsfFlashes.count == 0 && gTsfFlights.count == 0);
+    tsf_cancel_all();
+    os_unfair_lock_lock(&gTsfLock);
+    BOOL stillThere = tsf_ring_take(&gTsfRing, "/tmp/hook.png", CACurrentMediaTime(), kTsfExpirySec, &out);
+    os_unfair_lock_unlock(&gTsfLock);
+    assert(!stillThere);
+}
+
 int main(void) {
     test_abi_before_nsapp();
     test_abi_guards_without_nsapp();
@@ -652,6 +751,7 @@ int main(void) {
     test_dismiss_tooltips();
     test_hit_button_click_vs_drag();
     test_offscreen_card_wiring_and_abi();
+    test_shutter_and_flight_math();
     printf("thumb_stack_tests: ok\n");
     return 0;
 }

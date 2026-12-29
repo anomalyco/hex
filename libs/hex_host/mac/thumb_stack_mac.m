@@ -9,6 +9,7 @@
 #import "thumb_stack_geom.h"
 #import "thumb_stack_display.h"
 #import "thumb_stack_views.h"
+#import "thumb_stack_flight.h"
 #import <dispatch/dispatch.h>
 #import <os/lock.h>
 #include <math.h>
@@ -530,25 +531,23 @@ static BOOL gSwallowSwipeMomentum = NO;
         thumbEnqueue(kThumbActDismiss, cp, tok);
     };
     [self.cards insertObject:card atIndex:0]; [self trimToFit];
-    NSRect start = [self frameForIndex:0];
-    BOOL left = (self.corner == 0 || self.corner == 2), top = (self.corner == 0 || self.corner == 1);
-    start.origin.x += left ? -14.0 : 14.0; start.origin.y += top ? 14.0 : -14.0;
-    p.alphaValue = 0.0; [p setFrame:start display:NO]; [p orderFrontRegardless];
+    BOOL placed = tsf_place_incoming_card(path, kind, self.corner, [self frameForIndex:0], p, [card isDark]);
     NSArray<ThumbCardView *> *all = [self.cards copy];
     [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
         ctx.duration = 0.36; ctx.timingFunction = hg_springy();
         for (NSUInteger i = 0; i < all.count; i++) {
             NSRect target = [self frameForIndex:i];
             all[i].corner = self.corner; all[i].restFrame = target;
+            if (i == 0 && placed) continue;
             NSPanel *w = all[i].panel; if (!w) continue;
             [w.animator setFrame:target display:YES]; [w.animator setAlphaValue:1.0];
         }
     } completionHandler:nil];
 }
-- (void)destroyCard:(ThumbCardView *)c { [c stop]; NSPanel *p = c.panel; c.panel = nil; [p orderOut:nil]; [p close]; }
+- (void)destroyCard:(ThumbCardView *)c { [c stop]; NSPanel *p = c.panel; c.panel = nil; tsf_cancel_for_panel(p); [p orderOut:nil]; [p close]; }
 - (void)dismissCard:(ThumbCardView *)c animated:(BOOL)animated {
     NSUInteger idx = [self.cards indexOfObjectIdenticalTo:c]; if (idx == (NSUInteger)NSNotFound) return;
-    [self.cards removeObjectAtIndex:idx]; [c stop]; NSPanel *p = c.panel; c.panel = nil;
+    [self.cards removeObjectAtIndex:idx]; [c stop]; NSPanel *p = c.panel; c.panel = nil; tsf_cancel_for_panel(p);
     if (!animated || !p) { [p orderOut:nil]; [p close]; [self reflowAnimated:animated]; return; }
     NSRect target = p.frame; target.origin.x += (self.corner == 0 || self.corner == 2) ? -14.0 : 14.0;
     [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
@@ -657,7 +656,7 @@ static BOOL gSwallowSwipeMomentum = NO;
 - (void)clearUpTo:(uint64_t)clearSeq {
     NSMutableArray<ThumbCardView *> *keep = [NSMutableArray array];
     for (ThumbCardView *c in self.cards) { if (c.token <= clearSeq) [self destroyCard:c]; else [keep addObject:c]; }
-    self.cards = keep; [self closeHint]; [self reflowAnimated:NO];
+    self.cards = keep; tsf_cancel_all(); [self closeHint]; [self reflowAnimated:NO];
 }
 - (void)dismissPath:(NSString *)path {
     for (ThumbCardView *c in [self.cards copy]) {
