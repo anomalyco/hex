@@ -262,6 +262,19 @@ static void hx_draw_cursor(HDC dc, const RECT *src, uint32_t ow, uint32_t oh) {
     if (ii.hbmColor) DeleteObject(ii.hbmColor);
 }
 
+// Internal hx_win_ helper exposed for standalone unit tests (not a hex_mac_* export).
+// Set the stretch mode per copy: leaving HALFTONE active on odc forces Windows GDI
+// onto the slow halftone path even for unscaled BitBlt calls.
+bool hx_win_blt_frame(HDC odc, uint32_t ow, uint32_t oh, HDC src,
+                      int x, int y, int sw, int sh, DWORD rop) {
+    if (!odc || !src || sw <= 0 || sh <= 0 || ow == 0 || oh == 0) return false;
+    bool same = (uint32_t)sw == ow && (uint32_t)sh == oh;
+    SetStretchBltMode(odc, same ? COLORONCOLOR : HALFTONE);
+    if (same) return BitBlt(odc, 0, 0, sw, sh, src, x, y, rop) != 0;
+    SetBrushOrgEx(odc, 0, 0, NULL);
+    return StretchBlt(odc, 0, 0, (int)ow, (int)oh, src, x, y, sw, sh, rop) != 0;
+}
+
 static bool hx_grab_frame(const HxRecorder *rec, HWND hwnd, RECT *rc, HDC sdc, HDC odc, uint32_t ow, uint32_t oh) {
     bool ok = false;
     if (rec->mode == 1u) {
@@ -283,18 +296,18 @@ static bool hx_grab_frame(const HxRecorder *rec, HWND hwnd, RECT *rc, HDC sdc, H
                     int x1 = er.right - wr.left, y1 = er.bottom - wr.top;
                     if (x1 > ww) x1 = ww;
                     if (y1 > wh) y1 = wh;
-                    if (x1 > x0 && y1 > y0) ok = StretchBlt(odc, 0, 0, (int)ow, (int)oh, wdc, x0, y0, x1 - x0, y1 - y0, SRCCOPY) != 0;
+                    if (x1 > x0 && y1 > y0) {
+                        ok = hx_win_blt_frame(odc, ow, oh, wdc, x0, y0, x1 - x0, y1 - y0, SRCCOPY);
+                    }
                 }
                 SelectObject(wdc, old); DeleteObject(wb);
             }
             if (wdc) DeleteDC(wdc);
         }
-        if (!ok) ok = StretchBlt(odc, 0, 0, (int)ow, (int)oh, sdc, er.left, er.top, ew, eh, SRCCOPY | CAPTUREBLT) != 0;
+        if (!ok) ok = hx_win_blt_frame(odc, ow, oh, sdc, er.left, er.top, ew, eh, SRCCOPY | CAPTUREBLT);
     } else {
         int sw = rc->right - rc->left, sh = rc->bottom - rc->top;
-        ok = ((uint32_t)sw == ow && (uint32_t)sh == oh)
-            ? (BitBlt(odc, 0, 0, sw, sh, sdc, rc->left, rc->top, SRCCOPY | CAPTUREBLT) != 0)
-            : (StretchBlt(odc, 0, 0, (int)ow, (int)oh, sdc, rc->left, rc->top, sw, sh, SRCCOPY | CAPTUREBLT) != 0);
+        ok = hx_win_blt_frame(odc, ow, oh, sdc, rc->left, rc->top, sw, sh, SRCCOPY | CAPTUREBLT);
     }
     if (ok) hx_draw_cursor(odc, rc, ow, oh);
     return ok;
@@ -404,7 +417,7 @@ static DWORD WINAPI hx_rec_thread(LPVOID param) {
     sdc = GetDC(NULL); odc = sdc ? CreateCompatibleDC(sdc) : NULL;
     obmp = odc ? CreateDIBSection(sdc, &bmi, DIB_RGB_COLORS, &obits, NULL, 0) : NULL;
     if (!obmp || !obits) { hx_set_err("Failed to allocate capture bitmap", false); failed = true; goto done; }
-    oold = SelectObject(odc, obmp); SetStretchBltMode(odc, HALFTONE); SetBrushOrgEx(odc, 0, 0, NULL);
+    oold = SelectObject(odc, obmp);
 
     bool go = false;
     AcquireSRWLockExclusive(&g_mu);

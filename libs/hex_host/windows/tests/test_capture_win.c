@@ -11,11 +11,13 @@
 #include <stdlib.h>
 #include <string.h>
 
-// Internal unit-test helpers in capture_win.c (not hex_mac_* exports).
+// Internal unit-test helpers in capture_win.c and screen_rec_win.c (not hex_mac_* exports).
 bool hx_win_encode_bgra(const uint8_t *bgra, uint32_t w, uint32_t h, bool jpeg,
                         double quality, double dpi, uint8_t **out_buf, size_t *out_len);
 uint64_t hx_win_ocr_bgra(const uint8_t *bgra, uint32_t w, uint32_t h,
                          uint8_t *out, uint64_t out_cap, uint64_t *status_out);
+bool hx_win_blt_frame(HDC odc, uint32_t ow, uint32_t oh, HDC src,
+                      int x, int y, int sw, int sh, DWORD rop);
 
 static _Atomic uint64_t g_wake_count = 0;
 
@@ -544,6 +546,90 @@ static void test_screen_rec(const wchar_t *dir) {
     free(bad_u); free(du); free(ru); free(cu); free(au);
 }
 
+static void test_screen_rec_blt_frame(void) {
+    BITMAPINFO sbmi = { .bmiHeader = { .biSize = sizeof(BITMAPINFOHEADER), .biWidth = 8,
+        .biHeight = -8, .biPlanes = 1, .biBitCount = 32, .biCompression = BI_RGB } };
+    BITMAPINFO dbmi = { .bmiHeader = { .biSize = sizeof(BITMAPINFOHEADER), .biWidth = 4,
+        .biHeight = -4, .biPlanes = 1, .biBitCount = 32, .biCompression = BI_RGB } };
+    HDC src_dc = CreateCompatibleDC(NULL);
+    HDC dst_dc = CreateCompatibleDC(NULL);
+    void *src_bits = NULL;
+    void *dst_bits = NULL;
+    HBITMAP src_bmp = src_dc ? CreateDIBSection(src_dc, &sbmi, DIB_RGB_COLORS, &src_bits, NULL, 0) : NULL;
+    HBITMAP dst_bmp = dst_dc ? CreateDIBSection(dst_dc, &dbmi, DIB_RGB_COLORS, &dst_bits, NULL, 0) : NULL;
+    CHECK(src_dc && dst_dc && src_bmp && src_bits && dst_bmp && dst_bits);
+    if (src_dc && dst_dc && src_bmp && src_bits && dst_bmp && dst_bits) {
+        HGDIOBJ src_old = SelectObject(src_dc, src_bmp);
+        HGDIOBJ dst_old = SelectObject(dst_dc, dst_bmp);
+        uint32_t *src_px = (uint32_t *)src_bits;
+        uint32_t *dst_px = (uint32_t *)dst_bits;
+        for (uint32_t y = 0; y < 8u; y++) {
+            for (uint32_t x = 0; x < 8u; x++) {
+                src_px[y * 8u + x] = ((x * 31u) << 16) | ((y * 29u) << 8) | ((x + y) * 17u);
+            }
+        }
+
+        // Invalid dimensions and null DCs fail without altering the stretch mode.
+        SetStretchBltMode(dst_dc, HALFTONE);
+        CHECK(!hx_win_blt_frame(dst_dc, 4u, 4u, src_dc, 0, 0, 0, 4, SRCCOPY));
+        CHECK(!hx_win_blt_frame(dst_dc, 4u, 4u, src_dc, 0, 0, 4, 0, SRCCOPY));
+        CHECK(!hx_win_blt_frame(dst_dc, 4u, 4u, src_dc, 0, 0, -4, 4, SRCCOPY));
+        CHECK(!hx_win_blt_frame(dst_dc, 4u, 4u, src_dc, 0, 0, 4, -4, SRCCOPY));
+        CHECK(!hx_win_blt_frame(dst_dc, 0u, 4u, src_dc, 0, 0, 4, 4, SRCCOPY));
+        CHECK(!hx_win_blt_frame(dst_dc, 4u, 0u, src_dc, 0, 0, 4, 4, SRCCOPY));
+        CHECK(!hx_win_blt_frame(dst_dc, UINT32_MAX - 3u, 4u, src_dc, 0, 0, -4, 4, SRCCOPY));
+        CHECK(!hx_win_blt_frame(NULL, 4u, 4u, src_dc, 0, 0, 4, 4, SRCCOPY));
+        CHECK(!hx_win_blt_frame(dst_dc, 4u, 4u, NULL, 0, 0, 4, 4, SRCCOPY));
+        CHECK(GetStretchBltMode(dst_dc) == HALFTONE);
+
+        // Unscaled copy switches to COLORONCOLOR and preserves RGB pixels at the source offset.
+        memset(dst_bits, 0xCC, 4u * 4u * sizeof(uint32_t));
+        CHECK(hx_win_blt_frame(dst_dc, 4u, 4u, src_dc, 2, 3, 4, 4, SRCCOPY));
+        GdiFlush();
+        CHECK(GetStretchBltMode(dst_dc) == COLORONCOLOR);
+        for (uint32_t y = 0; y < 4u; y++) {
+            for (uint32_t x = 0; x < 4u; x++) {
+                uint32_t want = src_px[(y + 3u) * 8u + (x + 2u)] & 0x00FFFFFFu;
+                CHECK((dst_px[y * 4u + x] & 0x00FFFFFFu) == want);
+            }
+        }
+
+        // Scaled copy switches to HALFTONE, resets brush origin, and writes the scaled pixels.
+        for (uint32_t i = 0; i < 64u; i++) {
+            src_px[i] = 0x0000FF00u;
+        }
+        memset(dst_bits, 0, 4u * 4u * sizeof(uint32_t));
+        SetBrushOrgEx(dst_dc, 3, 2, NULL);
+        CHECK(hx_win_blt_frame(dst_dc, 4u, 4u, src_dc, 0, 0, 8, 8, SRCCOPY));
+        GdiFlush();
+        CHECK(GetStretchBltMode(dst_dc) == HALFTONE);
+        POINT org = { -1, -1 };
+        CHECK(GetBrushOrgEx(dst_dc, &org) && org.x == 0 && org.y == 0);
+        for (uint32_t i = 0; i < 16u; i++) {
+            uint32_t px = dst_px[i];
+            uint32_t r = (px >> 16) & 0xFFu;
+            uint32_t g = (px >> 8) & 0xFFu;
+            uint32_t b = px & 0xFFu;
+            CHECK(r <= 1u && g >= 254u && b <= 1u);
+        }
+
+        // A subsequent unscaled copy switches back to COLORONCOLOR.
+        src_px[0] = 0x00123456u;
+        CHECK(hx_win_blt_frame(dst_dc, 4u, 4u, src_dc, 0, 0, 4, 4, SRCCOPY));
+        GdiFlush();
+        CHECK(GetStretchBltMode(dst_dc) == COLORONCOLOR);
+        CHECK((dst_px[0] & 0x00FFFFFFu) == 0x00123456u);
+
+        SelectObject(src_dc, src_old);
+        SelectObject(dst_dc, dst_old);
+    }
+    if (src_bmp) DeleteObject(src_bmp);
+    if (dst_bmp) DeleteObject(dst_bmp);
+    if (src_dc) DeleteDC(src_dc);
+    if (dst_dc) DeleteDC(dst_dc);
+    printf("[ok] screen_rec blt_frame COLORONCOLOR/HALFTONE mode & pixel checks\n");
+}
+
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -564,6 +650,7 @@ int main(int argc, char **argv) {
     test_capture_invalid(dir);
     test_synthetic_wic_and_ocr(dir);
     test_tiny_area_capture(dir);
+    test_screen_rec_blt_frame();
     test_screen_rec(dir);
 
     if (g_fails == 0) {
