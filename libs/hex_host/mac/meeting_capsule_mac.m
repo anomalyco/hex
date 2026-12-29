@@ -43,7 +43,7 @@ static void capsule_push_action(uint32_t tag) {
 }
 @property (nonatomic, strong) HexCapsulePanel *panel;
 @property (nonatomic, strong) HexCapsuleSurfaceView *surface;
-@property (nonatomic, strong) id displayLink;
+@property (nonatomic, strong) id displayLink, mouseLocal, mouseGlobal;
 @property (nonatomic, strong) HexCapLinkProxy *linkProxy;
 @property (nonatomic, assign) int linkTier;
 @property (nonatomic, assign) double stayLeft, hoverExitDeadline;
@@ -110,7 +110,34 @@ static void capsule_push_action(uint32_t tag) {
     return self;
 }
 
+- (void)installPointerMonitors {
+    if (_mouseLocal || _mouseGlobal) return;
+    __weak HexMeetingCapsule *ws = self;
+    NSEventMask m = NSEventMaskMouseMoved | NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp;
+    _mouseLocal = [NSEvent addLocalMonitorForEventsMatchingMask:m handler:^NSEvent *(NSEvent *e) { [ws syncPointer]; return e; }];
+    _mouseGlobal = [NSEvent addGlobalMonitorForEventsMatchingMask:m handler:^(NSEvent *e) { (void)e; [ws syncPointer]; }];
+}
+
+- (void)removePointerMonitors {
+    if (_mouseLocal) { [NSEvent removeMonitor:_mouseLocal]; _mouseLocal = nil; }
+    if (_mouseGlobal) { [NSEvent removeMonitor:_mouseGlobal]; _mouseGlobal = nil; }
+}
+
+- (void)syncPointer {
+    if (!_panel.isVisible || _exiting || _kind == MC_KIND_HIDDEN || _surface.dragging) return;
+    NSPoint screenPt = NSEvent.mouseLocation;
+    if (!NSPointInRect(screenPt, _panel.frame)) {
+        if (_surface.pointerInside || _surface.pointerInTarget || _surface.hoveredTag != 0) {
+            [_surface handlePointerOutside];
+        }
+        return;
+    }
+    NSPoint winPt = [_panel convertPointFromScreen:screenPt];
+    [_surface handlePointerAt:[_surface convertPoint:winPt fromView:nil]];
+}
+
 - (void)dealloc {
+    [self removePointerMonitors];
     [(CADisplayLink *)_displayLink invalidate];
     _displayLink = nil;
 }
@@ -242,6 +269,7 @@ static void capsule_push_action(uint32_t tag) {
     _surface->meterActive = NO;
     [_surface->shell->metalRim hide];
     cap_throw_reset(&_throw);
+    [self removePointerMonitors];
     [_panel orderOut:nil];
     _panel.alphaValue = 1.0;
     [self syncDisplayLink];
@@ -326,6 +354,7 @@ static void capsule_push_action(uint32_t tag) {
     }
 
     [_surface syncShell];
+    if (wasMoving || _stageMoving) [self syncPointer];
     if (needInk) [_surface markInkDirty];
     [self syncDisplayLink];
 }
@@ -481,6 +510,7 @@ static void capsule_push_action(uint32_t tag) {
         [_surface syncShell];
         [_surface markInkDirty];
         [_panel orderFrontRegardless];
+        [self installPointerMonitors];
     } else {
         mb_stage_retarget(&_surface->stage, _contentSize.width, _contentSize.height);
         [_surface aimControls];

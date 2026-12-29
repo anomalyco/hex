@@ -19,11 +19,11 @@
     double h = hg_unit(hov[tag].x);
     double p = hg_unit(prs[tag].x);
     CGContextSaveGState(ctx);
-    [self sink:1.0 - 0.06 * p about:r ctx:ctx];
+    [self sink:1.0 + 0.03 * h - 0.06 * p about:r ctx:ctx];
     if (quiet) hg_draw_control(ctx, r, 15.0, HG_QUIET, (HgTouch){ h, p, 0.0 }, YES);
     else hg_draw_chip(ctx, r, 15.0, (HgTouch){ h, p, 0.0 });
     NSFontWeight wt = quiet ? NSFontWeightSemibold : NSFontWeightMedium;
-    NSColor *ink = hg_white(quiet ? (0.76 + 0.20 * h) : (0.90 + 0.08 * h));
+    NSColor *ink = hg_white(quiet ? (0.72 + 0.28 * h) : (0.88 + 0.12 * h));
     hg_draw_symbol(ctx, sym, pt, wt, cx, cy, ink);
     CGContextRestoreGState(ctx);
 }
@@ -35,7 +35,7 @@
     double h = hg_unit(hov[tag].x);
     double p = hg_unit(prs[tag].x);
     CGContextSaveGState(ctx);
-    [self sink:1.0 - 0.03 * p about:r ctx:ctx];
+    [self sink:1.0 + 0.02 * h - 0.035 * p about:r ctx:ctx];
     hg_draw_primary_fill(ctx, r, 16.0, h, p);
     hg_text(ctx, s, HG_F_STRONG, r.origin.x, cy, w, 0, hg_rgba(HG_DARK_INK, 0.95));
     CGContextRestoreGState(ctx);
@@ -49,9 +49,9 @@
     double h = hg_unit(hov[tag].x);
     double p = hg_unit(prs[tag].x);
     CGContextSaveGState(ctx);
-    [self sink:1.0 - 0.05 * p about:r ctx:ctx];
+    [self sink:1.0 + 0.018 * h - 0.05 * p about:r ctx:ctx];
     hg_draw_chip(ctx, r, 15.0, (HgTouch){ h, p, 0.0 });
-    hg_text(ctx, s, HG_F_BODY, r.origin.x, cy, w, 0, hg_white(0.92));
+    hg_text(ctx, s, HG_F_BODY, r.origin.x, cy, w, 0, hg_white(0.88 + 0.12 * h));
     CGContextRestoreGState(ctx);
     return rx - w;
 }
@@ -95,7 +95,7 @@
     double p = hg_unit(prs[tag].x);
     CGFloat rad = r.size.height * 0.5;
     CGContextSaveGState(ctx);
-    [self sink:1.0 - 0.04 * p about:r ctx:ctx];
+    [self sink:1.0 + 0.018 * h - 0.04 * p about:r ctx:ctx];
     if (stop) hg_draw_stop_fill(ctx, r, rad, h, p);
     else hg_draw_chip(ctx, r, rad, (HgTouch){ h, p, on });
     for (int k = 0; k < 2; k++) {
@@ -107,7 +107,7 @@
         CGFloat iw = stop ? 9.0 : 13.0;
         CGFloat x = CGRectGetMidX(r) - (iw + 6.0 + tw) * 0.5;
         CGFloat cy = CGRectGetMidY(r);
-        NSColor *ink = k ? hg_rgba(HG_DARK_INK, 0.95 * a) : hg_white(0.94 * a);
+        NSColor *ink = k ? hg_rgba(HG_DARK_INK, 0.95 * a) : hg_white((0.90 + 0.10 * h) * a);
         if (stop) {
             hg_fill(ctx, CGRectMake(x, cy - 4.5, 9.0, 9.0), 2.25, hg_white(0.98));
         } else {
@@ -124,10 +124,13 @@
     double h = hg_unit(hov[tag].x);
     double p = hg_unit(prs[tag].x);
     CGFloat cy = CGRectGetMidY(r);
-    if (h + p > 0.01) hg_fill(ctx, r, MB_ROW_R, hg_white(0.10 * h + 0.06 * p));
+    if (h + p > 0.01) {
+        hg_fill(ctx, r, MB_ROW_R, hg_white(0.14 * h + 0.06 * p));
+        if (h > 0.01) hg_stroke(ctx, r, MB_ROW_R, 0.5, hg_white(0.10 * h));
+    }
     if (dz < 0.99) {
-        hg_draw_symbol(ctx, sym, 12.5, NSFontWeightRegular, 24.0, cy, hg_white((0.78 + 0.18 * h) * (1.0 - dz)));
-        hg_text(ctx, s, HG_F_LEAD, 42.0, cy, 208.0, -1, hg_white((0.88 + 0.08 * h) * (1.0 - dz)));
+        hg_draw_symbol(ctx, sym, 12.5, NSFontWeightRegular, 24.0, cy, hg_white((0.74 + 0.24 * h) * (1.0 - dz)));
+        hg_text(ctx, s, HG_F_LEAD, 42.0, cy, 208.0, -1, hg_white((0.86 + 0.14 * h) * (1.0 - dz)));
     }
     if (dz > 0.01 && done.length > 0) {
         mb_draw_check(ctx, 24.0, cy, 11.5, (dz - 0.2) / 0.8, hg_rgba(MB_TICK, 1.0));
@@ -211,7 +214,7 @@
     CGContextSaveGState(ctx);
     double ch = hg_unit(hov[kCapTagCopy].x);
     double cpr = hg_unit(prs[kCapTagCopy].x);
-    [self sink:1.0 - 0.06 * cpr about:cr ctx:ctx];
+    [self sink:1.0 + 0.03 * ch - 0.06 * cpr about:cr ctx:ctx];
     hg_draw_chip(ctx, cr, 15.0, (HgTouch){ ch, cpr, 0.0 });
     if (ctz < 0.99) {
         hg_draw_symbol(ctx, @"doc.on.doc|square.on.square", 12.0, NSFontWeightMedium,
@@ -229,7 +232,7 @@
     CGContextSaveGState(ctx);
     double ph = hg_unit(hov[kCapTagCopyPrompt].x);
     double pp = hg_unit(prs[kCapTagCopyPrompt].x);
-    [self sink:1.0 - 0.03 * pp about:pr ctx:ctx];
+    [self sink:1.0 + 0.02 * ph - 0.035 * pp about:pr ctx:ctx];
     hg_draw_primary_fill(ctx, pr, 16.0, ph, pp);
     if (cpz < 0.99) {
         hg_draw_symbol(ctx, @"terminal", 12.5, NSFontWeightMedium, pr.origin.x + 22.0, cy,
@@ -293,7 +296,7 @@
         CGContextSaveGState(ctx);
         double sh = hg_unit(hov[kCapTagStop].x);
         double sp = hg_unit(prs[kCapTagStop].x);
-        [self sink:1.0 - 0.03 * sp about:sr ctx:ctx];
+        [self sink:1.0 + 0.02 * sh - 0.035 * sp about:sr ctx:ctx];
         hg_draw_stop_fill(ctx, sr, 16.0, sh, sp);
         hg_text(ctx, @"Stop now", HG_F_STRONG, sr.origin.x, cy, sw, 0, hg_white(0.98));
         CGContextRestoreGState(ctx);

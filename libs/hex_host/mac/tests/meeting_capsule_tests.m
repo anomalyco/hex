@@ -339,6 +339,20 @@ static void test_hover_guard_and_abi_without_window(void) {
     c.elapsedValid = YES;
     assert([c currentElapsedAt:15.2] == 105);
 
+    // Pointer hover sets hoveredTag, wakes the hover spring to 1.0, and clears on handlePointerOutside.
+    HexCapsuleSurfaceView *hv = make_surface(MC_KIND_RECORDING, YES, kCapFlagShowSwitches, 12, 0, @"Sync", @"", @"");
+    assert(render_pill(hv) > 800);
+    CGRect muteR = [hv hitRectForTag:kCapTagMute];
+    assert(!CGRectIsNull(muteR));
+    [hv handlePointerAt:NSMakePoint(CGRectGetMidX(muteR), CGRectGetMidY(muteR))];
+    assert(hv.hoveredTag == kCapTagMute && hv.pointerInside);
+    for (int i = 0; i < 30; i++) [hv stepBy:1.0 / 60.0 reduced:NO];
+    assert(hv->hov[kCapTagMute].x > 0.99);
+    [hv handlePointerOutside];
+    assert(hv.hoveredTag == 0 && !hv.pointerInside && !hv.pointerInTarget);
+    for (int i = 0; i < 40; i++) [hv stepBy:1.0 / 60.0 reduced:NO];
+    assert(hv->hov[kCapTagMute].x < 0.01);
+
     // Dual levels clamp NaN and ignore mic when muted.
     c.flags = kCapFlagMuted;
     [c applyLevelsMic:0.5f sys:0.25f];

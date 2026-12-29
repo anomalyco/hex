@@ -296,15 +296,18 @@ static inline CGFloat hg_press_scale(CGFloat press) { return 1.0 - 0.06 * press;
 static inline void hg_draw_control(CGContextRef ctx, CGRect r, CGFloat rad, int kind, HgTouch t, BOOL dark) {
     CGFloat h = hg_unit(t.hover), p = hg_unit(t.press), on = hg_unit(t.on);
     NSColor *c;
-    if (kind == HG_STOP) c = hg_mix(HG_RED, 1.0, p > 0.0 ? 0xC4261E : 0xFF6A60, 1.0, p > 0.0 ? p : 0.55 * h);
-    else if (kind == HG_SOLID) c = hg_ink(dark, dark ? 0.92 + 0.08 * h - 0.16 * p : 0.88 + 0.12 * h - 0.14 * p);
+    if (kind == HG_STOP) c = hg_mix(HG_RED, 1.0, p > 0.0 ? 0xC4261E : 0xFF6A60, 1.0, p > 0.0 ? p : 0.65 * h);
+    else if (kind == HG_SOLID) c = hg_ink(dark, dark ? 0.88 + 0.12 * h - 0.16 * p : 0.84 + 0.16 * h - 0.14 * p);
     else {
         CGFloat a = (kind == HG_SOFT ? 0.12 : 0.0) + HG_ON * on;
-        a += (1.0 - 0.6 * on) * (h * (kind == HG_SOFT ? 0.06 : HG_HOVER) + p * (HG_PRESS - HG_HOVER));
+        a += (1.0 - 0.5 * on) * (h * (kind == HG_SOFT ? 0.11 : HG_HOVER) + p * (HG_PRESS - HG_HOVER));
         c = hg_ink(dark, dark ? a : a * 0.62);
         if (a < 0.004) return;
     }
     hg_fill(ctx, r, rad, c);
+    if (h > 0.004 && (kind == HG_QUIET || kind == HG_SOFT)) {
+        hg_stroke(ctx, r, rad, 0.5, hg_ink(dark, (dark ? 0.14 : 0.08) * h));
+    }
 }
 // What to write on a control of `kind`. `quiet` is for one that should wait its turn, such as a close button.
 static inline NSColor *hg_control_ink(int kind, HgTouch t, BOOL quiet, BOOL dark) {
@@ -317,12 +320,18 @@ static inline NSColor *hg_control_ink(int kind, HgTouch t, BOOL quiet, BOOL dark
 static inline void hg_draw_chip(CGContextRef ctx, CGRect r, CGFloat rad, HgTouch t) {
     CGFloat h = hg_unit(t.hover), p = hg_unit(t.press), on = hg_unit(t.on);
     hg_fill(ctx, r, rad, hg_white(HG_CHIP_REST + HG_CHIP_HOVER * h + HG_CHIP_PRESS * p));
-    hg_stroke(ctx, r, rad, 0.5, hg_white(HG_CHIP_EDGE));
-    if (on > 0.002) hg_fill(ctx, r, rad, hg_rgba(HG_FROST, (HG_FROST_ON - 0.08 * p) * on));
+    hg_stroke(ctx, r, rad, 0.5, hg_white(HG_CHIP_EDGE + HG_CHIP_EDGE_HOVER * h));
+    if (on > 0.002) {
+        CGFloat fa = hg_unit(HG_FROST_ON + (1.0 - HG_FROST_ON) * h - 0.12 * p) * on;
+        hg_fill(ctx, r, rad, hg_mix(HG_FROST, fa, 0xFFFFFF, fa, h));
+        if (h > 0.004) hg_stroke(ctx, r, rad, 0.5, hg_white(0.45 * h * on));
+    }
 }
 static inline void hg_draw_primary_fill(CGContextRef ctx, CGRect r, CGFloat rad, CGFloat hov, CGFloat prs) {
     CGFloat h = hg_unit(hov), p = hg_unit(prs);
-    hg_fill(ctx, r, rad, hg_rgba(HG_PRIMARY, HG_PRIMARY_REST + 0.05 * h - 0.14 * p));
+    CGFloat a = hg_unit(HG_PRIMARY_REST + (1.0 - HG_PRIMARY_REST) * h - 0.14 * p);
+    hg_fill(ctx, r, rad, hg_mix(HG_PRIMARY, a, 0xFFFFFF, a, h));
+    if (h > 0.004) hg_stroke(ctx, r, rad, 0.5, hg_white(0.55 * h));
 }
 static inline void hg_draw_stop_fill(CGContextRef ctx, CGRect r, CGFloat rad, CGFloat hov, CGFloat prs) {
     CGFloat h = hg_unit(hov), p = hg_unit(prs);
@@ -335,7 +344,7 @@ static inline void hg_draw_stop_fill(CGContextRef ctx, CGRect r, CGFloat rad, CG
              hg_mix(HG_STOP_BOT, 1.0, HG_STOP_BOT_HOT, 1.0, h), y0, y1);
     if (p > 0.0) hg_fill(ctx, r, rad, hg_black(0.22 * p));
     CGContextRestoreGState(ctx);
-    hg_stroke(ctx, r, rad, 0.5, hg_rgba(HG_STOP_EDGE, HG_STOP_EDGE_A));
+    hg_stroke(ctx, r, rad, 0.5, hg_rgba(HG_STOP_EDGE, HG_STOP_EDGE_A + HG_STOP_EDGE_HOVER * h));
 }
 // A round button on a picture, where there is no glass to sit on: smoke with a hairline, white under the pointer.
 static inline void hg_draw_puck(CGContextRef ctx, CGPoint c, CGFloat side, NSString *names, CGFloat pt, NSFontWeight weight, HgTouch t, BOOL danger) {
