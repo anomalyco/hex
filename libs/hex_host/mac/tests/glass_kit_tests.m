@@ -200,16 +200,27 @@ static void test_panes(void) {
     assert(seen == 2);
 }// Every tool, and everything in the toolbar beside it, is on the piece of glass its button is drawn for.
 static void test_shot_panes(void) {
+    assert(SE_GLASS_COUNT <= HG_PANES_MAX);
     HexShotEditorView *v = (HexShotEditorView *)hex_snap_shot_editor(@"styles", YES);
-    v->_st.snapshotMode = NO;
+    v->_st.snapshotMode = NO; v->_st.hasFile = YES;
     [v viewWillDraw];
     assert(v.glass && v->_layout.panel.origin.x > 0.0 && v->_layout.panel.origin.y > 0.0);
-    const struct { int tag, plate; } want[] = { { SE_HIT_TOOL_BASE, SE_PLATE_TOOLS }, { SE_HIT_TOOL_BASE + SE_TOOL_COUNT - 1, SE_PLATE_TOOLS },
-                                               { SE_HIT_UNDO, SE_PLATE_HISTORY }, { SE_HIT_REDO, SE_PLATE_HISTORY }, { SE_HIT_SEND, SE_PLATE_ACTIONS }, { SE_HIT_MORE, SE_PLATE_ACTIONS } };
+    const struct { int tag, plate; } want[] = {
+        { SE_HIT_CLOSE, SE_PLATE_CLOSE }, { SE_HIT_MARKS_TOGGLE, SE_PLATE_MARKS_BTN }, { SE_HIT_TOOL_BASE, SE_PLATE_TOOLS },
+        { SE_HIT_TOOL_BASE + SE_TOOL_COUNT - 1, SE_PLATE_TOOLS }, { SE_HIT_SAVE, SE_PLATE_SAVE }, { SE_HIT_SHORTCUTS, SE_PLATE_SHORTCUTS },
+        { SE_HIT_TRASH, SE_PLATE_TRASH }, { SE_HIT_CLEAR, SE_PLATE_CLEAR }, { SE_HIT_ZOOM, SE_PLATE_ZOOM },
+        { SE_HIT_UNDO, SE_PLATE_HISTORY }, { SE_HIT_REDO, SE_PLATE_HISTORY }, { SE_HIT_PIN, SE_PLATE_PIN }, { SE_HIT_SEND, SE_PLATE_SEND },
+    };
     for (size_t i = 0; i < sizeof want / sizeof *want; i++) {
+        NSView *pv = v.glass->glass[want[i].plate].view;
         BOOL on = NO;
-        for (int k = 0; k < v->_hits.count && !on; k++) on = v->_hits.items[k].tag == want[i].tag && NSContainsRect(v.glass->glass[want[i].plate].view.frame, v->_hits.items[k].rect);
-        assert(on);
+        for (int k = 0; k < v->_hits.count && !on; k++) on = v->_hits.items[k].tag == want[i].tag && NSContainsRect(pv.frame, v->_hits.items[k].rect);
+        assert(!pv.hidden && on);
+    }
+    for (int k = 0; k < v->_hits.count; k++) {
+        int t = v->_hits.items[k].tag, p = (t >= SE_HIT_TOOL_BASE && t < SE_HIT_TOOL_BASE + SE_TOOL_COUNT) ? SE_PLATE_TOOLS
+            : (t >= SE_HIT_PICKER_BASE && t <= SE_HIT_CROP_DONE) ? SE_PLATE_OPTIONS : -1;
+        if (p >= 0) assert(NSContainsRect(v.glass->glass[p].view.frame, v->_hits.items[k].rect));
     }
     assert(v.glass->glass[SE_POPOVER].view.hidden);
     // The sliding pill is a layer on the tools' glass, whose content view runs y up; the buttons are drawn on a

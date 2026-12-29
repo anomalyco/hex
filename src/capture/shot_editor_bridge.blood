@@ -1,0 +1,342 @@
+/// Blood-side bridge for the native Shot Editor v4: config sync, queued host
+/// event dispatch, and non-blocking loopback OpenCode session discovery & send.
+namespace hex
+
+priv const SE_BRIDGE_MAX_EVENTS_PER_TICK: u64 = 8
+priv const SE_BRIDGE_PROBE_TIMEOUT_MS: u64 = 1500
+priv const SE_TEMP_SEND_PREFIX: str = "hex-send-"
+priv const SE_TEMP_SEND_SUFFIX: str = ".png"
+
+/// Runtime state for the native Shot Editor bridge. Every field has a default so
+/// `LiveCaptureRuntime` can construct `ShotEditorBridge {}` directly.
+priv struct ShotEditorBridge {
+    cfg_synced: bool = false
+    last_cfg_flags: u64 = 0
+    probe_tok: u64 = 0
+    fetch_tok: u64 = 0
+    send_tok: u64 = 0
+    ep_host: str = ""
+    ep_port: u64 = 0
+    ep_auth: str = ""
+    sessions: Vec<OpenCodeSession> = []
+    pending_send_path: str = ""
+    pending_send_title: str = ""
+}
+
+/// Packs native Shot Editor configuration booleans into `SE_CFG_*` bit flags.
+priv fn shot_editor_config_flags(copy_closes: bool, confirm_delete: bool, narrate_avail: bool) -> u64 {
+    let flags: u64 = 0
+    if copy_closes { flags = flags | SE_CFG_COPY_CLOSES }
+    if confirm_delete { flags = flags | SE_CFG_CONFIRM_DELETE }
+    if narrate_avail { flags = flags | SE_CFG_NARRATE_AVAIL }
+    flags
+}
+
+priv fn seb_find_tab(s: str, start: u64) -> Option<u64> {
+    let i = start
+    while i < s.len() {
+        if s.byte(i) == '\t' { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+/// Parses `session_id\ttemp_png_path\toptional_text` (preserving any tabs inside
+/// `optional_text` and allowing the trailing tab to be omitted when empty).
+priv fn shot_editor_parse_send_payload(payload: str) -> Option<(str, str, str)> {
+    let .Some(t1) = seb_find_tab(payload, 0) else { return .None }
+    let sid = payload[0..t1].trim().clone()
+    if sid.is_empty() { return .None }
+    let (raw_path, note) = match seb_find_tab(payload, t1 + 1) {
+        .Some(t2) => (payload[(t1 + 1)..t2].clone(), payload[(t2 + 1)..payload.len()].clone())
+        .None => (payload[(t1 + 1)..payload.len()].clone(), "")
+    }
+    if raw_path.trim().is_empty() { return .None }
+    .Some((sid, raw_path, note))
+}
+
+/// Parses `display_id\tx\ty\tw\th`, requiring finite coordinates and positive size.
+priv fn shot_editor_parse_narrate_payload(payload: str) -> Option<(u64, f64, f64, f64, f64)> {
+    let cols = payload.split("\t")
+    if cols.len() != 5 { return .None }
+    let .Some(did) = parse_u64_opt(cols[0].trim()) else { return .None }
+    let .Some(x) = apip_parse_f64(cols[1].trim()) else { return .None }
+    let .Some(y) = apip_parse_f64(cols[2].trim()) else { return .None }
+    let .Some(w) = apip_parse_f64(cols[3].trim()) else { return .None }
+    let .Some(h) = apip_parse_f64(cols[4].trim()) else { return .None }
+    if !std.f64.is_finite(x) || !std.f64.is_finite(y) || !std.f64.is_finite(w) || !std.f64.is_finite(h) {
+        return .None
+    }
+    if w <= 0.0 || h <= 0.0 { return .None }
+    .Some((did, x, y, w, h))
+}
+
+/// Returns `true` only for absolute paths without `..` segments whose basename
+/// strictly matches `hex-send-<safe>.png`, guarding post-send temp-file removal.
+priv fn shot_editor_is_temp_send_png(path: str) -> bool {
+    if path.is_empty() { return false }
+    if !path.starts_with("/") && !std.path.is_fully_qualified_win(path) { return false }
+    let last = path.byte(path.len() - 1)
+    if last == '/' || last == '\\' { return false }
+    let flavor: std.path.PathFlavor = if std.os.windows() || std.path.is_fully_qualified_win(path) {
+        .Windows
+    } else {
+        .Posix
+    }
+    if model_path_has_dot_segment(path, flavor) { return false }
+    let base = try {
+        std.path.file_name_in(flavor, path)?
+    } catch {
+        NotFound => return false
+    }
+    let min_len = SE_TEMP_SEND_PREFIX.len() + SE_TEMP_SEND_SUFFIX.len()
+    if base.len() <= min_len { return false }
+    if !base.starts_with(SE_TEMP_SEND_PREFIX) || !base.ends_with(SE_TEMP_SEND_SUFFIX) { return false }
+    let stem = base[SE_TEMP_SEND_PREFIX.len()..(base.len() - SE_TEMP_SEND_SUFFIX.len())]
+    if stem.contains("..") { return false }
+    let i: u64 = 0
+    while i < stem.len() {
+        let b = stem.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-' || b == '.'
+        if !ok { return false }
+        i += 1
+    }
+    true
+}
+
+priv fn seb_remove_temp_send_png(path: str) needs { std.sys.Fs } {
+    if !shot_editor_is_temp_send_png(path) { return }
+    let _ = (try std.sys.Fs.remove(path)).is_ok()
+}
+
+priv fn seb_store_endpoint(mut br: ShotEditorBridge, ep: RouterEndpoint) -> bool {
+    if !router_is_loopback_host(ep.host) || !ract_valid_port(ep.port) {
+        br.ep_host = ""
+        br.ep_port = 0
+        br.ep_auth = ""
+        return false
+    }
+    br.ep_host = std.text.lower(ep.host.trim())
+    br.ep_port = ep.port
+    br.ep_auth = ep.auth.clone()
+    true
+}
+
+priv fn seb_find_session(sessions: [OpenCodeSession], session_id: str) -> (str, bool) {
+    let target = session_id.trim()
+    for i in 0..sessions.len() {
+        if sessions[i].id.trim() == target {
+            let t = sessions[i].title.trim()
+            let label = if t.len() > 0 { t.clone() } else { target.clone() }
+            return (label, sessions[i].busy)
+        }
+    }
+    (target.clone(), false)
+}
+
+priv fn seb_handle_request_sessions(mut br: ShotEditorBridge)
+    needs { hex_host.StatusHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery }
+{
+    br.probe_tok = 0
+    br.fetch_tok = 0
+    let ep = router_discover_endpoint()
+    if !seb_store_endpoint(mut br, ep) {
+        host_shot_editor_set_sessions(SE_SEND_DISCONNECTED, "")
+        return
+    }
+    let tok = host_loopback_http_submit("GET", br.ep_host, br.ep_port, "/api/info", br.ep_auth, "", SE_BRIDGE_PROBE_TIMEOUT_MS)
+    if tok == 0 {
+        host_shot_editor_set_sessions(SE_SEND_DISCONNECTED, "")
+        return
+    }
+    br.probe_tok = tok
+    host_shot_editor_set_sessions(SE_SEND_LOADING, "")
+}
+
+priv fn seb_handle_send_session(mut br: ShotEditorBridge, payload: str)
+    needs { hex_host.StatusHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs }
+{
+    let .Some((sid, png_path, note)) = shot_editor_parse_send_payload(payload) else {
+        host_shot_editor_set_send_state(SE_SEND_FAILED, "Invalid send request")
+        return
+    }
+    if br.send_tok != 0 {
+        seb_remove_temp_send_png(png_path)
+        host_shot_editor_set_send_state(SE_SEND_FAILED, "Already sending a screenshot")
+        return
+    }
+    let .Some(api_path) = shot_send_session_prompt_path(sid) else {
+        seb_remove_temp_send_png(png_path)
+        host_shot_editor_set_send_state(SE_SEND_FAILED, "Invalid OpenCode session")
+        return
+    }
+    let (title, busy) = seb_find_session(br.sessions.view_of(), sid)
+    if br.ep_host.is_empty() || !ract_valid_port(br.ep_port) {
+        let ep = router_discover_endpoint()
+        if !seb_store_endpoint(mut br, ep) {
+            seb_remove_temp_send_png(png_path)
+            host_shot_editor_set_send_state(SE_SEND_FAILED, "OpenCode is not running")
+            return
+        }
+    }
+    let body = match shot_send_build_from_file(png_path, note, busy) {
+        .Ok(b) => b
+        .Err(err) => {
+            seb_remove_temp_send_png(png_path)
+            host_shot_editor_set_send_state(SE_SEND_FAILED, err)
+            return
+        }
+    }
+    let tok = host_loopback_http_submit("POST", br.ep_host, br.ep_port, api_path, br.ep_auth, body, SHOT_SEND_TIMEOUT_MS)
+    if tok == 0 {
+        seb_remove_temp_send_png(png_path)
+        host_shot_editor_set_send_state(SE_SEND_FAILED, "Couldn't reach OpenCode")
+        return
+    }
+    br.send_tok = tok
+    br.pending_send_path = png_path
+    br.pending_send_title = title
+    host_shot_editor_set_send_state(SE_SEND_SENDING, "Sending…")
+}
+
+priv fn seb_handle_delete_file(mut app: LiveRuntime, path: str)
+    needs { hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs }
+{
+    let root = capture_root_dir(app.capture)
+    let allowed = !path.is_empty() && capture_can_trash_path(root, app.capture.base_dir, path)
+    if allowed && host_trash_path(path) {
+        app.capture.disk_cache.invalidate()
+        app.history.captures.needs_refresh = true
+        host_thumb_dismiss(path)
+        host_shot_editor_close()
+    } else {
+        let _ = host_show_error_dialog(
+            "Couldn't move to Trash",
+            "This file is outside Hex's capture folder or could not be removed.",
+        )
+    }
+}
+
+priv fn seb_poll_http(mut br: ShotEditorBridge)
+    needs { hex_host.StatusHost, hex_net.LoopbackHttp, std.sys.Fs }
+{
+    if br.probe_tok != 0 {
+        let probe_res = host_loopback_http_poll(br.probe_tok)
+        if !(probe_res is AsyncHttpPoll.Pending) {
+            br.probe_tok = 0
+            let ok = match probe_res {
+                AsyncHttpPoll.Done { status, body } => status >= 200 && status < 300 && router_parse_opencode_info_ok(body)
+                AsyncHttpPoll.Pending | AsyncHttpPoll.Failed => false
+            }
+            if ok && !br.ep_host.is_empty() && ract_valid_port(br.ep_port) {
+                let ftok = host_loopback_http_submit(
+                    "GET", br.ep_host, br.ep_port,
+                    ROUTER_SESSIONS_QUERY_PATH, br.ep_auth, "", ROUTER_SESSIONS_TIMEOUT_MS,
+                )
+                br.fetch_tok = ftok
+                if ftok == 0 {
+                    host_shot_editor_set_sessions(SE_SEND_DISCONNECTED, "")
+                }
+            } else {
+                host_shot_editor_set_sessions(SE_SEND_DISCONNECTED, "")
+            }
+        }
+    }
+    if br.fetch_tok != 0 {
+        let fetch_res = host_loopback_http_poll(br.fetch_tok)
+        if !(fetch_res is AsyncHttpPoll.Pending) {
+            br.fetch_tok = 0
+            let fetch_body: Option<str> = match fetch_res {
+                AsyncHttpPoll.Done { status, body } => if status >= 200 && status < 300 { .Some(body) } else { .None }
+                AsyncHttpPoll.Pending | AsyncHttpPoll.Failed => .None
+            }
+            match fetch_body {
+                .Some(body) => {
+                    let parsed = router_parse_opencode_sessions_json(body)
+                    let ranked = router_rank_sessions(parsed.view_of(), "", ROUTER_MAX_SESSIONS)
+                    if ranked.is_empty() {
+                        br.sessions = []
+                        host_shot_editor_set_sessions(SE_SEND_EMPTY, "")
+                    } else {
+                        let tsv = shot_send_format_sessions_tsv(ranked.view_of())
+                        br.sessions = move ranked
+                        host_shot_editor_set_sessions(SE_SEND_READY, tsv)
+                    }
+                }
+                .None => {
+                    host_shot_editor_set_sessions(SE_SEND_DISCONNECTED, "")
+                }
+            }
+        }
+    }
+    if br.send_tok != 0 {
+        let send_res = host_loopback_http_poll(br.send_tok)
+        if !(send_res is AsyncHttpPoll.Pending) {
+            br.send_tok = 0
+            let tmp_path = br.pending_send_path.clone()
+            let title = br.pending_send_title.clone()
+            br.pending_send_path = ""
+            br.pending_send_title = ""
+            seb_remove_temp_send_png(tmp_path)
+            let ok = match send_res {
+                AsyncHttpPoll.Done { status, .. } => status >= 200 && status < 300
+                AsyncHttpPoll.Pending | AsyncHttpPoll.Failed => false
+            }
+            if ok {
+                let msg = if title.is_empty() { "Sent to OpenCode" } else { "Sent to ${title}" }
+                host_shot_editor_set_send_state(SE_SEND_SENT, msg)
+            } else {
+                host_shot_editor_set_send_state(SE_SEND_FAILED, "Couldn't send to OpenCode")
+            }
+        }
+    }
+}
+
+/// Syncs config flags, drains up to 8 queued native Shot Editor events, and
+/// advances any in-flight OpenCode probe, session-list, or screenshot-send request.
+priv fn step_native_shot_editor(mut app: LiveRuntime, now_ms: u64)
+    needs { hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs }
+{
+    let narrate_avail = app.capture.settings.enabled && host_overlays_supported()
+    let flags = shot_editor_config_flags(
+        app.capture.settings.copy_closes,
+        app.settings.labs.confirm_quick_access_delete,
+        narrate_avail,
+    )
+    if !app.capture.native_editor.cfg_synced || app.capture.native_editor.last_cfg_flags != flags {
+        app.capture.native_editor.cfg_synced = true
+        app.capture.native_editor.last_cfg_flags = flags
+        host_shot_editor_set_config(flags)
+    }
+
+    let iters: u64 = 0
+    while iters < SE_BRIDGE_MAX_EVENTS_PER_TICK {
+        iters += 1
+        let (evt, payload) = host_shot_editor_poll()
+        if evt == SE_EVT_NONE { break }
+        if evt == SE_EVT_REQUEST_SESSIONS {
+            seb_handle_request_sessions(mut app.capture.native_editor)
+        } else if evt == SE_EVT_SEND_SESSION {
+            seb_handle_send_session(mut app.capture.native_editor, payload)
+        } else if evt == SE_EVT_DELETE_FILE {
+            seb_handle_delete_file(mut app, payload)
+        } else if evt == SE_EVT_COPIED {
+            if app.capture.settings.copy_closes && !payload.is_empty() {
+                host_thumb_dismiss(payload)
+            }
+        } else if evt == SE_EVT_NARRATE {
+            if shot_editor_parse_narrate_payload(payload) is .Some((did, x, y, w, h)) {
+                let _ = trigger_live_annotate_area(mut app, did, x, y, w, h, now_ms)
+            }
+        } else if evt == SE_EVT_SAVED {
+            app.capture.disk_cache.invalidate()
+            app.history.captures.needs_refresh = true
+        } else if evt == SE_EVT_CLOSED {
+            // Keep `send_tok` intact so an in-flight send still removes its temp PNG.
+            app.capture.native_editor.probe_tok = 0
+            app.capture.native_editor.fetch_tok = 0
+        }
+    }
+
+    seb_poll_http(mut app.capture.native_editor)
+}

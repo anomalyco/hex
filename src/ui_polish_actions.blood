@@ -506,6 +506,10 @@ priv fn apply_capture_setting_action(mut app: LiveRuntime, act: CaptureSettingAc
             app.capture.settings.copy_file = !app.capture.settings.copy_file
             save_cap = true
         }
+        CaptureSettingAction.ToggleCopyCloses => {
+            app.capture.settings.copy_closes = !app.capture.settings.copy_closes
+            save_cap = true
+        }
         CaptureSettingAction.ToggleSaveFile => {
             app.capture.settings.save_file = !app.capture.settings.save_file
             save_cap = true

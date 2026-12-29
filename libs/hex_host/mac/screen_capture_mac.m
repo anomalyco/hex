@@ -1,6 +1,7 @@
 #import "hex_host.h"
 #import "screen_ocr_mac.h"
 #import "screen_picker_geom.h"
+#import "screen_self_filter.h"
 #import <AppKit/AppKit.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <ImageIO/ImageIO.h>
@@ -201,7 +202,8 @@ static CGImageRef hex_screen_capture_image(uint64_t mode, uint64_t display_or_wi
         }
         if (!target) return NULL;
         SCRunningApplication *owner = target.owningApplication;
-        if (owner && owner.processID == getpid()) return NULL;
+        if (owner && owner.processID == getpid() &&
+            !ssf_is_capturable_self_window((uint32_t)target.windowID, ssf_capturable_self_window_ids())) return NULL;
         if (target.frame.size.width <= 0.0 || target.frame.size.height <= 0.0) return NULL;
         filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:target];
         SCDisplay *host = hex_screen_display_for_rect(content.displays, target.frame);
@@ -222,7 +224,8 @@ static CGImageRef hex_screen_capture_image(uint64_t mode, uint64_t display_or_wi
         for (SCRunningApplication *app in content.applications) {
             if (app.processID == self_pid) [excluded addObject:app];
         }
-        filter = [[SCContentFilter alloc] initWithDisplay:display excludingApplications:excluded exceptingWindows:@[]];
+        NSArray<SCWindow *> *excepted = ssf_self_except_sc_windows(content.windows, self_pid, ssf_capturable_self_window_ids());
+        filter = [[SCContentFilter alloc] initWithDisplay:display excludingApplications:excluded exceptingWindows:excepted];
         CGSize scale = hex_screen_display_scale(display.displayID);
         double mul_x = scale_1x ? 1.0 : scale.width;
         double mul_y = scale_1x ? 1.0 : scale.height;
@@ -402,7 +405,8 @@ uint64_t hex_mac_screen_list_windows(uint8_t *out, uint64_t out_cap) {
             if (![pid_num isKindOfClass:[NSNumber class]] ||
                 ![layer_num isKindOfClass:[NSNumber class]] ||
                 ![wid_num isKindOfClass:[NSNumber class]]) continue;
-            if (pid_num.intValue == self_pid || layer_num.intValue != 0) continue;
+            if (layer_num.intValue != 0) continue;
+            if (pid_num.intValue == self_pid && !ssf_is_capturable_self_cg(info, self_pid)) continue;
             NSDictionary *bounds_dict = info[(__bridge NSString *)kCGWindowBounds];
             CGRect rect = CGRectZero;
             if (![bounds_dict isKindOfClass:[NSDictionary class]] ||

@@ -195,90 +195,9 @@ priv fn trigger_live_annotate(mut app: LiveRuntime, now_ms: u64) -> bool
     if app.annot.phase is .Recording {
         return finish_live_annotate(mut app, false, now_ms)
     }
-    if !(app.annot.phase is .Idle) { return false }
-    if !(app.capture.phase is .Idle) { return false }
-    if app.annot.last_toggle_ms > 0 && now_ms >= app.annot.last_toggle_ms && (now_ms - app.annot.last_toggle_ms) < 400u64 {
-        return false
-    }
-    if !host_overlays_supported() {
-        aact_report_error(mut app, "Screen annotation is not yet supported on Linux.", false)
-        return false
-    }
-    if !host_screen_cap_auth() {
-        let _ = host_screen_cap_request_auth()
-        app.history.captures.screen_rec_missing = true
-        let msg = if std.os.macos() { "Grant Screen Recording in System Settings to annotate." } else if std.os.windows() { "Allow screen capture in Windows Settings to annotate." } else { "Screen annotation is not yet supported on Linux." }
-        aact_report_error(mut app, msg, true)
-        return false
-    }
+    if !aact_check_start_guards(mut app, now_ms) { return false }
     let (did, dx, dy, dw, dh) = host_cursor_display_rect()
-    let fw = if dw >= 100.0 { dw.to_u64() } else { ANNOT_DEFAULT_FRAME_W }
-    let fh = if dh >= 100.0 { dh.to_u64() } else { ANNOT_DEFAULT_FRAME_H }
-    aact_clear_result(mut app.annot)
-    host_screen_rec_set_effects_flags(0u64)
-    host_screen_rec_set_mic_uid(app.audio.device_uid)
-    // Open overlay first (start_passthrough | hide_from_recording) before starting ScreenCaptureKit.
-    if !host_annot_overlay_open_flags(dx, dy, dw, dh, 3u64) {
-        aact_report_error(mut app, "Could not open annotation overlay.", true)
-        return false
-    }
-    let cap_start_ns = host_now_ns()
-    let root = capture_default_dir(capture_root_dir(app.capture), .Annotation)
-    if !(try std.sys.Fs.make_dir_all(root)).is_ok() {
-        host_annot_overlay_close()
-        aact_report_error(mut app, "Could not create annotations directory.", true)
-        return false
-    }
-    app.annot.seq += 1
-    let (pid, nonce) = std.sys.Fs.temp_seed("annot")
-    let r_hi = (pid.to_u64() << 32) ^ now_ms ^ (nonce >> 17)
-    let r_lo = nonce ^ (app.annot.seq << 1) ^ (now_ms << 23)
-    let leaf = annot_format_dir_name(now_ms, r_hi, r_lo)
-    let id = leaf[0..(leaf.len() - 14)].clone()
-    let bdir = "${root}/${leaf}"
-    if !(try std.sys.Fs.make_dir_all(bdir)).is_ok() {
-        host_annot_overlay_close()
-        aact_report_error(mut app, "Could not create annotation bundle directory.", true)
-        return false
-    }
-    let bid = host_frontmost_bundle()
-    let aname = host_frontmost_app_name()
-    let title_tok = host_ax_title_prefetch()
-    let url_tok = host_ax_url_prefetch()
-    let vpath = "${bdir}/recording.mp4"
-    let rec_opts = HostScreenRecOptions { fps: app.capture.settings.frame_rate, codec_hevc: app.capture.settings.record_codec is .Hevc, max_height: app.capture.settings.max_resolution, scale_1x: app.capture.settings.scale_1x, cap_sys: false, cap_mic: app.capture.settings.record_mic }
-    let rec_start_ns = host_now_ns()
-    let rec_ok = host_screen_rec_start(0u64, did, 0.0, 0.0, 0.0, 0.0, rec_opts, vpath)
-    if !rec_ok {
-        host_annot_overlay_close()
-        aact_remove_dir_safe(bdir)
-        let err = host_screen_rec_last_error()
-        let msg = if err.len() > 0 { err } else { "Could not start annotation recording." }
-        aact_report_error(mut app, msg, true)
-        return false
-    }
-    aact_reset(mut app.annot)
-    app.annot.phase = .Recording
-    app.annot.id = id
-    app.annot.bundle_dir = bdir
-    app.annot.video_path = vpath
-    app.annot.created_at_ms = now_ms
-    app.annot.clock.cap_start_ns = cap_start_ns
-    app.annot.clock.rec_start_lag_ms = if rec_start_ns > cap_start_ns { (rec_start_ns - cap_start_ns) / 1_000_000 } else { 0 }
-    app.annot.started_rec_tick = true
-    app.annot.frame_w = fw
-    app.annot.frame_h = fh
-    app.annot.display_x = dx
-    app.annot.display_y = dy
-    app.annot.last_toggle_ms = now_ms
-    app.annot.bundle_id = bid.clone()
-    app.annot.app_name = if aname.trim().len() > 0 { aname } else { bid }
-    app.annot.title_tok = title_tok
-    app.annot.url_tok = url_tok
-    app.annot.result_other_apps = aact_snapshot_visible_apps()
-    app.annot.last_error = ""
-    app.menu.last_refresh_ns = 0
-    true
+    aact_start_live_annotate(mut app, 0u64, did, dx, dy, dw, dh, now_ms)
 }
 
 priv fn finish_live_annotate(mut app: LiveRuntime, cancel: bool, now_ms: u64) -> bool

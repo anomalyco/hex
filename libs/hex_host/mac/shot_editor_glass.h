@@ -1,5 +1,5 @@
-// The real glass over the screenshot editor: one piece for each group in the toolbar and one for whichever popover
-// is open, with the pill that slides under the tool in hand.
+// The real glass over the screenshot editor: one piece for the marks sidebar, each top- and bottom-bar plate,
+// and whichever popover is open, with the pill that slides under the tool in hand.
 #ifndef HEX_SHOT_EDITOR_GLASS_H
 #define HEX_SHOT_EDITOR_GLASS_H
 
@@ -8,7 +8,25 @@
 #import "shot_editor_popups.h"
 
 enum { SE_POPOVER = SE_PLATE_COUNT, SE_GLASS_COUNT };
-static const HgPaneSpec SE_GLASS[SE_GLASS_COUNT] = { { HG_FROSTED, 0.0 }, { HG_FROSTED, 0.0 }, { HG_FROSTED, 0.0 }, { HG_FROSTED, 0.0 }, { HG_FROSTED, HG_TINT_SHEET } };
+_Static_assert(SE_GLASS_COUNT <= HG_PANES_MAX, "SE_GLASS_COUNT exceeds HG_PANES_MAX");
+
+static const HgPaneSpec SE_GLASS[SE_GLASS_COUNT] = {
+    [SE_PLATE_SIDEBAR]   = { HG_FROSTED, HG_TINT_SHEET },
+    [SE_PLATE_CLOSE]     = { HG_FROSTED, 0.0 },
+    [SE_PLATE_MARKS_BTN] = { HG_FROSTED, 0.0 },
+    [SE_PLATE_TOOLS]     = { HG_FROSTED, 0.0 },
+    [SE_PLATE_OPTIONS]   = { HG_FROSTED, 0.0 },
+    [SE_PLATE_SAVE]      = { HG_FROSTED, 0.0 },
+    [SE_PLATE_SHORTCUTS] = { HG_FROSTED, 0.0 },
+    [SE_PLATE_TRASH]     = { HG_FROSTED, 0.0 },
+    [SE_PLATE_CLEAR]     = { HG_FROSTED, 0.0 },
+    [SE_PLATE_ZOOM]      = { HG_FROSTED, 0.0 },
+    [SE_PLATE_HISTORY]   = { HG_FROSTED, 0.0 },
+    [SE_PLATE_PIN]       = { HG_FROSTED, 0.0 },
+    [SE_PLATE_NARRATE]   = { HG_FROSTED, 0.0 },
+    [SE_PLATE_SEND]      = { HG_FROSTED, 0.0 },
+    [SE_POPOVER]         = { HG_FROSTED, HG_TINT_SHEET },
+};
 
 static inline CALayer *se_tool_pill(HexSePanes *panes) {
     CALayer *l = hg_still([CALayer layer]);

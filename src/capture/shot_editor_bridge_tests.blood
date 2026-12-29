@@ -1,0 +1,145 @@
+/// Pure-Blood unit tests for the native Shot Editor bridge and OpenCode screenshot send helpers.
+namespace hex
+
+test "shot_editor_config_flags packs SE_CFG bits and defaults are zeroed" {
+    let br = ShotEditorBridge {}
+    assert !br.cfg_synced
+    assert br.last_cfg_flags == 0
+    assert br.probe_tok == 0 && br.fetch_tok == 0 && br.send_tok == 0
+    assert br.ep_host.is_empty() && br.ep_port == 0 && br.ep_auth.is_empty()
+    assert br.sessions.is_empty()
+    assert br.pending_send_path.is_empty() && br.pending_send_title.is_empty()
+
+    assert shot_editor_config_flags(false, false, false) == 0
+    assert shot_editor_config_flags(true, false, false) == SE_CFG_COPY_CLOSES
+    assert shot_editor_config_flags(false, true, false) == SE_CFG_CONFIRM_DELETE
+    assert shot_editor_config_flags(false, false, true) == SE_CFG_NARRATE_AVAIL
+    assert shot_editor_config_flags(true, true, false) == (SE_CFG_COPY_CLOSES | SE_CFG_CONFIRM_DELETE)
+    assert shot_editor_config_flags(true, false, true) == (SE_CFG_COPY_CLOSES | SE_CFG_NARRATE_AVAIL)
+    assert shot_editor_config_flags(false, true, true) == (SE_CFG_CONFIRM_DELETE | SE_CFG_NARRATE_AVAIL)
+    assert shot_editor_config_flags(true, true, true) == (SE_CFG_COPY_CLOSES | SE_CFG_CONFIRM_DELETE | SE_CFG_NARRATE_AVAIL)
+}
+
+test "shot_send_format_sessions_tsv formats rows and sanitizes tabs and newlines" {
+    let empty: Vec<OpenCodeSession> = []
+    assert shot_send_format_sessions_tsv(empty.view_of()) == ""
+
+    let rows: Vec<OpenCodeSession> = [
+        OpenCodeSession { id: "ses_1", title: "Fix\tbutton\nlayout", directory: "/tmp/proj\r\na", updated_ms: 100, busy: false },
+        OpenCodeSession { id: "ses_2\tx", title: "Refactor", directory: "/tmp/proj-b", updated_ms: 200, busy: true },
+    ]
+    let tsv = shot_send_format_sessions_tsv(rows.view_of())
+    assert tsv == "ses_1\tFix button layout\t/tmp/proj  a\t0\nses_2 x\tRefactor\t/tmp/proj-b\t1\n"
+}
+
+test "shot_send_session_prompt_path accepts safe ids and rejects traversal" {
+    assert shot_send_session_prompt_path("ses_abc-123_XYZ") == .Some("/api/session/ses_abc-123_XYZ/prompt")
+    assert shot_send_session_prompt_path("a") == .Some("/api/session/a/prompt")
+    assert shot_send_session_prompt_path("") is .None
+    assert shot_send_session_prompt_path(".") is .None
+    assert shot_send_session_prompt_path("..") is .None
+    assert shot_send_session_prompt_path("../etc/passwd") is .None
+    assert shot_send_session_prompt_path("ses/1") is .None
+    assert shot_send_session_prompt_path("ses\\1") is .None
+    assert shot_send_session_prompt_path("ses 1") is .None
+    assert shot_send_session_prompt_path("ses_1?foo=bar") is .None
+    assert shot_send_session_prompt_path("ses_1.json") is .None
+
+    let too_long = std.text.with_capacity(129)
+    for _ in 0..129 {
+        too_long.push("a")
+    }
+    assert shot_send_session_prompt_path(too_long) is .None
+}
+
+test "shot_send_format_prompt_body escapes JSON and maps busy delivery and mime" {
+    let body_idle = shot_send_format_prompt_body(ShotSendPrompt { text: "Look at \"this\"\nline\\2", filename: "shot \"1\".png", mime: "image/png", b64: "QUJD", busy: false })
+    assert body_idle == "{\"text\":\"Look at \\\"this\\\"\\nline\\\\2\",\"files\":[{\"uri\":\"data:image/png;base64,QUJD\",\"name\":\"shot \\\"1\\\".png\",\"mime\":\"image/png\",\"description\":\"Screenshot from Hex\"}],\"delivery\":\"steer\"}"
+
+    let body_busy = shot_send_format_prompt_body(ShotSendPrompt { text: "   ", filename: "cap.jpg", mime: "", b64: "AA==", busy: true })
+    assert body_busy == "{\"text\":\"Attached screenshot.\",\"files\":[{\"uri\":\"data:image/jpeg;base64,AA==\",\"name\":\"cap.jpg\",\"mime\":\"image/jpeg\",\"description\":\"Screenshot from Hex\"}],\"delivery\":\"queue\"}"
+
+    let body_webp = shot_send_format_prompt_body(ShotSendPrompt { text: "Check", filename: "", mime: "image/webp", b64: "BB==", busy: false })
+    assert body_webp == "{\"text\":\"Check\",\"files\":[{\"uri\":\"data:image/webp;base64,BB==\",\"name\":\"screenshot.png\",\"mime\":\"image/webp\",\"description\":\"Screenshot from Hex\"}],\"delivery\":\"steer\"}"
+}
+
+test "shot_editor_parse_send_payload handles notes, tabs, and malformed inputs" {
+    match shot_editor_parse_send_payload("ses_1\t/tmp/hex-send-1.png\tFix this") {
+        .Some((sid, path, note)) => {
+            assert sid == "ses_1"
+            assert path == "/tmp/hex-send-1.png"
+            assert note == "Fix this"
+        }
+        .None => assert false
+    }
+    match shot_editor_parse_send_payload("ses_2\t/tmp/hex-send-2.png\t") {
+        .Some((sid, path, note)) => {
+            assert sid == "ses_2"
+            assert path == "/tmp/hex-send-2.png"
+            assert note == ""
+        }
+        .None => assert false
+    }
+    match shot_editor_parse_send_payload("ses_3\t/tmp/hex-send-3.png") {
+        .Some((sid, path, note)) => {
+            assert sid == "ses_3"
+            assert path == "/tmp/hex-send-3.png"
+            assert note == ""
+        }
+        .None => assert false
+    }
+    match shot_editor_parse_send_payload("ses_4\t/tmp/hex-send-4.png\tcol1\tcol2") {
+        .Some((sid, path, note)) => {
+            assert sid == "ses_4"
+            assert path == "/tmp/hex-send-4.png"
+            assert note == "col1\tcol2"
+        }
+        .None => assert false
+    }
+    assert shot_editor_parse_send_payload("") is .None
+    assert shot_editor_parse_send_payload("ses_only") is .None
+    assert shot_editor_parse_send_payload("\t/tmp/hex-send-1.png\thi") is .None
+    assert shot_editor_parse_send_payload("ses_1\t\thi") is .None
+    assert shot_editor_parse_send_payload("ses_1\t   \thi") is .None
+}
+
+test "shot_editor_parse_narrate_payload validates dimensions and finiteness" {
+    match shot_editor_parse_narrate_payload("42\t-10.5\t20.25\t640\t480.5") {
+        .Some((did, x, y, w, h)) => {
+            assert did == 42
+            assert std.f64.abs(x - (-10.5)) < 0.000001
+            assert std.f64.abs(y - 20.25) < 0.000001
+            assert std.f64.abs(w - 640.0) < 0.000001
+            assert std.f64.abs(h - 480.5) < 0.000001
+        }
+        .None => assert false
+    }
+    assert shot_editor_parse_narrate_payload("1\t0\t0\t0\t100") is .None
+    assert shot_editor_parse_narrate_payload("1\t0\t0\t100\t0") is .None
+    assert shot_editor_parse_narrate_payload("1\t0\t0\t-5\t100") is .None
+    assert shot_editor_parse_narrate_payload("1\t0\t0\t100\t-1") is .None
+    assert shot_editor_parse_narrate_payload("1\tnan\t0\t100\t100") is .None
+    assert shot_editor_parse_narrate_payload("1\t0\tinf\t100\t100") is .None
+    assert shot_editor_parse_narrate_payload("1\t0\t0\tinf\t100") is .None
+    assert shot_editor_parse_narrate_payload("1\t0\t0\t100\tnan") is .None
+    assert shot_editor_parse_narrate_payload("-1\t0\t0\t100\t100") is .None
+    assert shot_editor_parse_narrate_payload("abc\t0\t0\t100\t100") is .None
+    assert shot_editor_parse_narrate_payload("1\t0\t0\t100") is .None
+    assert shot_editor_parse_narrate_payload("1\t0\t0\t100\t100\t0") is .None
+    assert shot_editor_parse_narrate_payload("") is .None
+}
+
+test "shot_editor_is_temp_send_png allows only hex-send-*.png absolute paths" {
+    assert shot_editor_is_temp_send_png("/tmp/hex-send-abc123.png")
+    assert shot_editor_is_temp_send_png("/private/var/folders/aa/bb/T/hex-send-1_2-3.png")
+    assert !shot_editor_is_temp_send_png("")
+    assert !shot_editor_is_temp_send_png("hex-send-abc.png")
+    assert !shot_editor_is_temp_send_png("/tmp/hex-send-.png")
+    assert !shot_editor_is_temp_send_png("/tmp/screenshot.png")
+    assert !shot_editor_is_temp_send_png("/tmp/hex-send-abc.jpg")
+    assert !shot_editor_is_temp_send_png("/tmp/hex-send-abc.png.bak")
+    assert !shot_editor_is_temp_send_png("/tmp/hex-send-abc.png/")
+    assert !shot_editor_is_temp_send_png("/tmp/../tmp/hex-send-abc.png")
+    assert !shot_editor_is_temp_send_png("/tmp/hex-send-a..b.png")
+    assert !shot_editor_is_temp_send_png("/tmp/hex-send-a b.png")
+}

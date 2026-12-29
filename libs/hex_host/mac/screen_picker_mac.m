@@ -2,6 +2,7 @@
 #import "screen_picker_geom.h"
 #import "screen_picker_reticle.h"
 #import "screen_picker_toolbar.h"
+#import "screen_self_filter.h"
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <CoreGraphics/CoreGraphics.h>
@@ -53,7 +54,7 @@ static NSArray<NSDictionary *> *copy_windows(void) {
         NSNumber *pid = d[WKEY(kCGWindowOwnerPID)], *layer = d[WKEY(kCGWindowLayer)];
         NSNumber *alpha = d[WKEY(kCGWindowAlpha)], *wid = d[WKEY(kCGWindowNumber)];
         NSDictionary *bd = d[WKEY(kCGWindowBounds)]; CGRect r;
-        if ((pid && pid.intValue == selfPid) || (layer && layer.intValue != 0)) continue;
+        if ((layer && layer.intValue != 0) || (pid && pid.intValue == selfPid && !ssf_is_capturable_self_cg(d, selfPid))) continue;
         if ((alpha && alpha.doubleValue <= 0.01) || !wid) continue;
         if (!bd || !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)bd, &r)) continue;
         if (r.size.width >= 4.0 && r.size.height >= 4.0) [out addObject:d];
@@ -185,9 +186,10 @@ static NSDictionary<NSNumber *, HexFrozenImage *> *capture_frozen_displays(uint6
     for (SCRunningApplication *app in content.applications) {
         if (app.processID == self_pid) [excluded addObject:app];
     }
+    NSArray<SCWindow *> *excepted = ssf_self_except_sc_windows(content.windows, self_pid, ssf_capturable_self_window_ids());
     dispatch_group_t group = dispatch_group_create();
     for (SCDisplay *display in content.displays) {
-        SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:display excludingApplications:excluded exceptingWindows:@[]];
+        SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:display excludingApplications:excluded exceptingWindows:excepted];
         if (!filter) continue;
         CGDirectDisplayID did = display.displayID;
         CGRect dbounds = display.frame;

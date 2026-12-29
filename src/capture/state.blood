@@ -125,6 +125,7 @@ priv struct CaptureSettings {
     jpeg_quality: u64 = 90
     scale_1x: bool = false
     copy_file: bool = true
+    copy_closes: bool = true
     save_file: bool = true
     quick_access: bool = true
     stack_corner: CapsuleCorner = CapsuleCorner.BottomLeft
@@ -201,6 +202,7 @@ priv fn load_capture_settings(mut db: bsqlite.Database) -> CaptureSettings needs
         jpeg_quality: cap_load_u64(mut db, "capture_jpeg_quality", 90),
         scale_1x: cap_load_bool(mut db, "capture_scale_1x", false),
         copy_file: cap_load_bool(mut db, "capture_copy_file", true),
+        copy_closes: cap_load_bool(mut db, "capture_copy_closes", true),
         save_file: cap_load_bool(mut db, "capture_save_file", true),
         quick_access: cap_load_bool(mut db, "capture_quick_access", true),
         stack_corner,
@@ -229,6 +231,7 @@ priv fn save_capture_settings(mut db: bsqlite.Database, s: CaptureSettings) need
     history_set_setting(mut db, "capture_jpeg_quality", "${s.jpeg_quality}")?
     history_set_setting(mut db, "capture_scale_1x", cap_bool_setting_str(s.scale_1x))?
     history_set_setting(mut db, "capture_copy_file", cap_bool_setting_str(s.copy_file))?
+    history_set_setting(mut db, "capture_copy_closes", cap_bool_setting_str(s.copy_closes))?
     history_set_setting(mut db, "capture_save_file", cap_bool_setting_str(s.save_file))?
     history_set_setting(mut db, "capture_quick_access", cap_bool_setting_str(s.quick_access))?
     history_set_setting(mut db, "capture_stack_corner", s.stack_corner.slug())?
@@ -694,6 +697,7 @@ priv struct LiveCaptureRuntime {
     shot_editor_allow_window: bool = false
     pending_editor_path: str = ""
     shot_editor: Option<ShotEditorWin> = .None
+    native_editor: ShotEditorBridge = ShotEditorBridge {}
 }
 
 priv fn init_live_capture(mut db: bsqlite.Database, db_path: str) -> LiveCaptureRuntime needs { std.sys.Fs } {

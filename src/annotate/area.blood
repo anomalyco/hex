@@ -1,0 +1,115 @@
+/// Shared live-annotation startup and area-scoped annotation entry point (Narrate).
+/// Rectangles `(x, y, w, h)` are CG global top-left coordinates in points, matching both
+/// `host_screen_rec_start` (mode 2) and `host_annot_overlay_open_flags`.
+namespace hex
+
+priv const ANNOT_MIN_AREA_PT: f64 = 36.0
+
+priv fn aact_check_start_guards(mut app: LiveRuntime, now_ms: u64) -> bool
+    needs { hex_host.PasteHost, hex_host.StatusHost }
+{
+    if !app.capture.settings.enabled { return false }
+    if !(app.annot.phase is .Idle) { return false }
+    if !(app.capture.phase is .Idle) { return false }
+    if app.annot.last_toggle_ms > 0 && now_ms >= app.annot.last_toggle_ms && (now_ms - app.annot.last_toggle_ms) < 400u64 {
+        return false
+    }
+    if !host_overlays_supported() {
+        aact_report_error(mut app, "Screen annotation is not yet supported on Linux.", false)
+        return false
+    }
+    if !host_screen_cap_auth() {
+        let _ = host_screen_cap_request_auth()
+        app.history.captures.screen_rec_missing = true
+        let msg = if std.os.macos() { "Grant Screen Recording in System Settings to annotate." } else if std.os.windows() { "Allow screen capture in Windows Settings to annotate." } else { "Screen annotation is not yet supported on Linux." }
+        aact_report_error(mut app, msg, true)
+        return false
+    }
+    true
+}
+
+priv fn aact_start_live_annotate(mut app: LiveRuntime, mode: u64, display_id: u64, x: f64, y: f64, w: f64, h: f64, now_ms: u64) -> bool
+    needs { hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs }
+{
+    let fw = if mode == 2u64 { std.f64.round(w).to_u64() } else if w >= 100.0 { w.to_u64() } else { ANNOT_DEFAULT_FRAME_W }
+    let fh = if mode == 2u64 { std.f64.round(h).to_u64() } else if h >= 100.0 { h.to_u64() } else { ANNOT_DEFAULT_FRAME_H }
+    aact_clear_result(mut app.annot)
+    host_screen_rec_set_effects_flags(0u64)
+    host_screen_rec_set_mic_uid(app.audio.device_uid)
+    // Open overlay first (start_passthrough | hide_from_recording) before starting ScreenCaptureKit.
+    if !host_annot_overlay_open_flags(x, y, w, h, 3u64) {
+        aact_report_error(mut app, "Could not open annotation overlay.", true)
+        return false
+    }
+    let cap_start_ns = host_now_ns()
+    let root = capture_default_dir(capture_root_dir(app.capture), .Annotation)
+    if !(try std.sys.Fs.make_dir_all(root)).is_ok() {
+        host_annot_overlay_close()
+        aact_report_error(mut app, "Could not create annotations directory.", true)
+        return false
+    }
+    app.annot.seq += 1
+    let (pid, nonce) = std.sys.Fs.temp_seed("annot")
+    let r_hi = (pid.to_u64() << 32) ^ now_ms ^ (nonce >> 17)
+    let r_lo = nonce ^ (app.annot.seq << 1) ^ (now_ms << 23)
+    let leaf = annot_format_dir_name(now_ms, r_hi, r_lo)
+    let id = leaf[0..(leaf.len() - 14)].clone()
+    let bdir = "${root}/${leaf}"
+    if !(try std.sys.Fs.make_dir_all(bdir)).is_ok() {
+        host_annot_overlay_close()
+        aact_report_error(mut app, "Could not create annotation bundle directory.", true)
+        return false
+    }
+    let bid = host_frontmost_bundle()
+    let aname = host_frontmost_app_name()
+    let title_tok = host_ax_title_prefetch()
+    let url_tok = host_ax_url_prefetch()
+    let vpath = "${bdir}/recording.mp4"
+    let rec_opts = HostScreenRecOptions { fps: app.capture.settings.frame_rate, codec_hevc: app.capture.settings.record_codec is .Hevc, max_height: app.capture.settings.max_resolution, scale_1x: app.capture.settings.scale_1x, cap_sys: false, cap_mic: app.capture.settings.record_mic }
+    let (rx, ry, rw, rh): (f64, f64, f64, f64) = if mode == 2u64 { (x, y, w, h) } else { (0.0, 0.0, 0.0, 0.0) }
+    let rec_start_ns = host_now_ns()
+    let rec_ok = host_screen_rec_start(mode, display_id, rx, ry, rw, rh, rec_opts, vpath)
+    if !rec_ok {
+        host_annot_overlay_close()
+        aact_remove_dir_safe(bdir)
+        let err = host_screen_rec_last_error()
+        let msg = if err.len() > 0 { err } else { "Could not start annotation recording." }
+        aact_report_error(mut app, msg, true)
+        return false
+    }
+    aact_reset(mut app.annot)
+    app.annot.phase = .Recording
+    app.annot.id = id
+    app.annot.bundle_dir = bdir
+    app.annot.video_path = vpath
+    app.annot.created_at_ms = now_ms
+    app.annot.clock.cap_start_ns = cap_start_ns
+    app.annot.clock.rec_start_lag_ms = if rec_start_ns > cap_start_ns { (rec_start_ns - cap_start_ns) / 1_000_000 } else { 0 }
+    app.annot.started_rec_tick = true
+    app.annot.frame_w = fw
+    app.annot.frame_h = fh
+    app.annot.display_x = x
+    app.annot.display_y = y
+    app.annot.last_toggle_ms = now_ms
+    app.annot.bundle_id = bid.clone()
+    app.annot.app_name = if aname.trim().len() > 0 { aname } else { bid }
+    app.annot.title_tok = title_tok
+    app.annot.url_tok = url_tok
+    app.annot.result_other_apps = aact_snapshot_visible_apps()
+    app.annot.last_error = ""
+    app.menu.last_refresh_ns = 0
+    true
+}
+
+priv fn trigger_live_annotate_area(mut app: LiveRuntime, display_id: u64, x: f64, y: f64, w: f64, h: f64, now_ms: u64) -> bool
+    needs { hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs }
+{
+    if !std.f64.is_finite(x) || !std.f64.is_finite(y) || !std.f64.is_finite(w) || !std.f64.is_finite(h) {
+        return false
+    }
+    if w < ANNOT_MIN_AREA_PT || h < ANNOT_MIN_AREA_PT || w >= 1.0e9 || h >= 1.0e9 {
+        return false
+    }
+    if !aact_check_start_guards(mut app, now_ms) { return false }
+    aact_start_live_annotate(mut app, 2u64, display_id, x, y, w, h, now_ms)
+}

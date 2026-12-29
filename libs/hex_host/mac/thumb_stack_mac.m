@@ -537,6 +537,7 @@ static NSPanel *makeThumbPanel(ThumbCardView *card) {
 - (void)pushPath:(NSString *)path kind:(uint64_t)kind corner:(uint64_t)corner token:(uint64_t)token;
 - (void)clearUpTo:(uint64_t)clearSeq; - (void)syncAutoClose; - (void)syncConfirmDelete;
 - (void)resolveDeleteForPath:(NSString *)path deleted:(BOOL)deleted;
+- (void)dismissPath:(NSString *)path;
 @end
 
 @implementation ThumbStackManager
@@ -656,6 +657,11 @@ static NSPanel *makeThumbPanel(ThumbCardView *card) {
     for (ThumbCardView *c in self.cards) { if (c.token <= clearSeq) [self destroyCard:c]; else [keep addObject:c]; }
     self.cards = keep; [self reflowAnimated:NO];
 }
+- (void)dismissPath:(NSString *)path {
+    for (ThumbCardView *c in [self.cards copy]) {
+        if ([c.filePath isEqualToString:path]) [self dismissCard:c animated:YES];
+    }
+}
 - (void)syncAutoClose { for (ThumbCardView *c in self.cards) [c updateIdleTimer]; }
 - (void)syncConfirmDelete { for (ThumbCardView *c in self.cards) [c syncButtons]; }
 @end
@@ -705,6 +711,13 @@ uint64_t hex_mac_thumb_clear(void) {
     if (!NSApp) return 0;
     os_unfair_lock_lock(&gLock); gHead = gTail = gCount = 0; uint64_t cseq = ++gSeq; gClearSeq = cseq; os_unfair_lock_unlock(&gLock);
     runOnMain(^{ [[ThumbStackManager shared] clearUpTo:cseq]; });
+    return 1;
+}
+uint64_t hex_mac_thumb_dismiss(const uint8_t *path, uint64_t path_len) {
+    if (!NSApp || !path || path_len == 0 || path_len >= kPathCap || memchr(path, 0, (size_t)path_len) != NULL) return 0;
+    NSString *ps = [[NSString alloc] initWithBytes:path length:(NSUInteger)path_len encoding:NSUTF8StringEncoding];
+    if (!ps) return 0;
+    runOnMain(^{ [[ThumbStackManager shared] dismissPath:ps]; });
     return 1;
 }
 

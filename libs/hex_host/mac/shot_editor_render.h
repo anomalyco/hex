@@ -1,275 +1,11 @@
-// Screenshot Editor v11 (#4176, #4267, #4278): model, palette, 10-tool geometry,
-// additive z-order renderer, 7 text styles, 4 pure-C/CG redact modes, and PNG/JPEG export.
+// Screenshot Editor v4 (#4176, #4267, #4319, #4658): z-order renderer, merged
+// spotlight cutouts, cached live redaction over prior marks, multiline/wrapped
+// text (7 styles), image layers, selection/hit-testing, DPI-aware load/export,
+// and 2x chisel highlighter cursor.
 #ifndef HEX_SHOT_EDITOR_RENDER_H
 #define HEX_SHOT_EDITOR_RENDER_H
 
-#import <AppKit/AppKit.h>
-#import <CoreGraphics/CoreGraphics.h>
-#import <ImageIO/ImageIO.h>
-#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
-#import "hex_glass_kit.h"
-#include <math.h>
-#include <stdbool.h>
-#include <stdint.h>
-#include <stdlib.h>
-#include <errno.h>
-#include <fcntl.h>
-#include <string.h>
-#include <sys/stat.h>
-#include <unistd.h>
-#define SE_MAX_FILE_BYTES (64ULL * 1024ULL * 1024ULL)
-#define SE_PATH_MAX 4096
-
-typedef NS_ENUM(NSInteger, SeTool) {
-    SE_TOOL_SELECT = 0, SE_TOOL_PEN, SE_TOOL_LINE, SE_TOOL_ARROW, SE_TOOL_SHAPE,
-    SE_TOOL_HIGHLIGHT, SE_TOOL_SPOTLIGHT, SE_TOOL_REDACT, SE_TOOL_TEXT, SE_TOOL_CROP,
-};
-#define SE_TOOL_COUNT 10
-typedef NS_ENUM(NSInteger, SeShape) { SE_SHAPE_RECT = 0, SE_SHAPE_ROUNDED, SE_SHAPE_ELLIPSE };
-typedef NS_ENUM(NSInteger, SeTextStyle) {
-    SE_TS_STANDARD = 0, SE_TS_ROUNDED, SE_TS_OUTLINED, SE_TS_MONO,
-    SE_TS_LABEL, SE_TS_MONO_LABEL, SE_TS_PILL,
-};
-typedef NS_ENUM(NSInteger, SeRedactMode) {
-    SE_REDACT_PIXELATE = 0, SE_REDACT_SECURE, SE_REDACT_SMOOTH, SE_REDACT_BLACK,
-};
-typedef NS_ENUM(NSInteger, SePickerKind) {
-    SE_PK_COLOR = 0, SE_PK_WIDTH, SE_PK_SHAPE, SE_PK_SPOTLIGHT,
-    SE_PK_MASK, SE_PK_OPACITY, SE_PK_BACKGROUND, SE_PK_FONT, SE_PK_TEXT, SE_PK_COUNT,
-};
-typedef NS_ENUM(NSInteger, SePopupKind) {
-    SE_POPUP_NONE = 0, SE_POPUP_PICKER, SE_POPUP_COMMENT,
-    SE_POPUP_MORE, SE_POPUP_MARKS, SE_POPUP_SEND,
-};
-typedef NS_ENUM(NSInteger, SeIconId) {
-    SE_IC_SELECT = 0, SE_IC_PEN, SE_IC_LINE, SE_IC_ARROW, SE_IC_BOX,
-    SE_IC_HIGHLIGHT, SE_IC_SPOTLIGHT, SE_IC_REDACT, SE_IC_TEXT, SE_IC_CROP,
-    SE_IC_UNDO, SE_IC_REDO, SE_IC_SEND, SE_IC_COPY, SE_IC_MORE,
-    SE_IC_CHEVRON_DOWN, SE_IC_CHECK, SE_IC_TRASH, SE_IC_COMMENT, SE_IC_ARROW_UP,
-    SE_IC_SH_RECT, SE_IC_SH_RECT_F, SE_IC_SH_ROUND, SE_IC_SH_ROUND_F,
-    SE_IC_SH_OVAL, SE_IC_SH_OVAL_F, SE_IC_MK_PIXELATE, SE_IC_MK_SECURE, SE_IC_MK_SMOOTH, SE_IC_MK_BLACK,
-    SE_IC_SAVE, SE_IC_CHEVRON_RIGHT, SE_IC_RESET, SE_IC_LIST, SE_IC_PIN, SE_IC_FOLDER, SE_IC_CLOSE, SE_IC_SEARCH,
-};
-enum { SE_PLATE_TOOLS = 0, SE_PLATE_OPTIONS, SE_PLATE_HISTORY, SE_PLATE_ACTIONS, SE_PLATE_COUNT };
-enum {
-    SE_HIT_NONE = 0, SE_HIT_TOOL_BASE = 100, SE_HIT_PICKER_BASE = 200,
-    SE_HIT_TOGGLE_FILL = 220, SE_HIT_TOGGLE_COMMENT = 221, SE_HIT_SLIDER = 222,
-    SE_HIT_CROP_RESET = 223, SE_HIT_CROP_DONE = 224,
-    SE_HIT_UNDO = 230, SE_HIT_REDO = 231, SE_HIT_SEND = 232, SE_HIT_COPY = 233, SE_HIT_MORE = 234,
-    SE_HIT_PIN_BASE = 300, SE_HIT_POPUP_SHELL = 400, SE_HIT_CHOICE_BASE = 500,
-    SE_HIT_COMMENT_DELETE = 600, SE_HIT_COMMENT_SAVE = 601,
-    SE_HIT_MORE_UNDO = 700, SE_HIT_MORE_REDO = 701, SE_HIT_MORE_MARKS = 702,
-    SE_HIT_MORE_DELETE = 703, SE_HIT_MORE_CLEAR = 704, SE_HIT_MORE_SAVE = 705,
-    SE_HIT_MORE_PIN = 706, SE_HIT_MORE_REVEAL = 707, SE_HIT_MORE_CLOSE = 708,
-    SE_HIT_MARK_PICK_BASE = 1000, SE_HIT_MARK_DEL_BASE = 2500,
-    SE_HIT_SEND_ROW_BASE = 4000, SE_HIT_SEND_INPUT = 4500,
-};
-enum { SE_SEND_ACT_COPY = 1, SE_SEND_ACT_SAVE_AS, SE_SEND_ACT_PIN, SE_SEND_ACT_REVEAL, SE_SEND_ACT_SESSION };
-
-// Pieces of glass 38 high with round 28 pt buttons, an even 5 pt in from every edge.
-static const CGFloat SE_PAD = 10.0, SE_GAP = 10.0, SE_MIN_W = 560.0, SE_MARKUP_W = 1088.0;
-static const CGFloat SE_TOOLS_H = 38.0, SE_PLATE_IN = 5.0, SE_PLATE_GAP = 8.0, SE_ROW_COMPACT = 28.0, SE_ITEM_H = 28.0;
-static const CGFloat SE_MARGIN = 48.0, SE_CROP_PAD = 12.0, SE_PANEL_RADIUS = 29.0, SE_INNER_RADIUS = 8.0;
-static const CGFloat SE_OPT_GAP = 2.0, SE_LIST_W = 320.0, SE_LIST_ROW_H = 32.0, SE_MORE_W = 224.0;
-static const CGFloat SE_SLIDER_W = 108.0, SE_SLIDER_KNOB = 14.0, SE_HANDLE_SIZE = 9.0;
-static const CGFloat SE_TOOLS_W = SE_TOOL_COUNT * 28.0 + 10.0;
-static const NSInteger SE_MAX_MARKS = 1024, SE_MAX_POINTS = 1500, SE_MAX_UNDO = 64;
-
-static const uint32_t SE_PALETTE[10] = {
-    0x171717, 0xed3838, 0xff812d, 0xffdc00, 0x26b653,
-    0x00b9aa, 0x2477ed, 0x9551ed, 0xff54a7, 0xffffff,
-};
-static const uint32_t SE_HIGHLIGHTERS[10] = {
-    0xffdc00, 0xff912f, 0xff7161, 0xff72b9, 0xc491ff,
-    0x58baff, 0x4cdeef, 0x50e887, 0xffffff, 0x171717,
-};
-static const uint16_t SE_WIDTHS[9] = { 1, 2, 3, 4, 6, 8, 12, 16, 24 };
-static const uint16_t SE_FONT_SIZES[16] = { 10, 12, 13, 14, 16, 18, 20, 24, 30, 32, 36, 48, 60, 72, 96, 144 };
-static const uint8_t SE_OPACITIES[5] = { 20, 40, 60, 80, 100 };
-
-typedef struct { uint32_t hex; CGFloat a; } SeRgba;
-typedef struct { BOOL dark; SeRgba window, plate, edge; } SePal; // plate stands in for the toolbar's glass in a picture
-static inline SePal se_palette(BOOL dark) {
-    if (dark) return (SePal){ YES, {0x1c1c1e,1}, {0xffffff,0.09}, {0xffffff,0.14} };
-    return (SePal){ NO, {0xf3f3f6,1}, {0xffffff,0.9}, {0x000000,0.10} };
-}
-static inline SeRgba se_rgba(uint32_t hex, CGFloat a) { return (SeRgba){ hex, a }; }
-static inline NSColor *se_nscolor(SeRgba c) {
-    return [NSColor colorWithSRGBRed:((c.hex >> 16) & 255) / 255.0 green:((c.hex >> 8) & 255) / 255.0 blue:(c.hex & 255) / 255.0 alpha:c.a];
-}
-static inline void se_set_fill(CGContextRef ctx, SeRgba c) { CGContextSetFillColorWithColor(ctx, se_nscolor(c).CGColor); }
-static inline void se_set_stroke(CGContextRef ctx, SeRgba c) { CGContextSetStrokeColorWithColor(ctx, se_nscolor(c).CGColor); }
-static inline void se_add_rrect(CGContextRef ctx, CGRect r, CGFloat rad) {
-    if (r.size.width <= 0.0 || r.size.height <= 0.0) return;
-    CGFloat rr = fmin(fmax(rad, 0.0), 0.5 * fmin(r.size.width, r.size.height));
-    if (rr <= 0.01) { CGContextAddRect(ctx, r); return; }
-    CGPathRef p = CGPathCreateWithRoundedRect(r, rr, rr, NULL);
-    CGContextAddPath(ctx, p); CGPathRelease(p);
-}
-static inline void se_fill_rrect(CGContextRef ctx, CGRect r, CGFloat rad, SeRgba c) {
-    CGContextBeginPath(ctx); se_add_rrect(ctx, r, rad); se_set_fill(ctx, c); CGContextFillPath(ctx);
-}
-static inline uint32_t se_contrast_ink(uint32_t hex) {
-    return (30u * ((hex >> 16) & 255) + 59u * ((hex >> 8) & 255) + 11u * (hex & 255) > 15000u) ? 0x171717u : 0xffffffu;
-}
-static inline uint32_t se_mix_hex(uint32_t a, uint32_t b, CGFloat t) {
-    CGFloat u = fmin(fmax(t, 0.0), 1.0), v = 1.0 - u;
-    uint32_t r = (uint32_t)llround(((a >> 16) & 255) * v + ((b >> 16) & 255) * u);
-    uint32_t g = (uint32_t)llround(((a >> 8) & 255) * v + ((b >> 8) & 255) * u);
-    uint32_t bl = (uint32_t)llround((a & 255) * v + (b & 255) * u);
-    return (r << 16) | (g << 8) | bl;
-}
-static inline CGFloat se_measure_text(NSString *s, NSFont *f) {
-    return (s.length && f) ? ceil([s sizeWithAttributes:@{ NSFontAttributeName: f }].width) : 0.0;
-}
-static inline NSFont *se_mark_font(SeTextStyle ts, CGFloat pxSize) {
-    CGFloat sz = fmax(pxSize, 4.0);
-    if (ts == SE_TS_MONO || ts == SE_TS_MONO_LABEL) return [NSFont monospacedSystemFontOfSize:sz weight:NSFontWeightSemibold];
-    if (ts == SE_TS_ROUNDED) {
-        NSFont *base = [NSFont systemFontOfSize:sz weight:NSFontWeightSemibold];
-        NSFontDescriptor *d = [base.fontDescriptor fontDescriptorWithDesign:NSFontDescriptorSystemDesignRounded];
-        return (d ? [NSFont fontWithDescriptor:d size:sz] : nil) ?: base;
-    }
-    return [NSFont systemFontOfSize:sz weight:NSFontWeightBold];
-}
-
-// ---- Hit list ----
-#define SE_MAX_HITS 256
-typedef struct { CGRect rect; int tag; BOOL enabled, pointer; } SeHit;
-typedef struct { SeHit items[SE_MAX_HITS]; int count; } SeHitList;
-static inline void se_hit_add(SeHitList *h, CGRect r, int tag, BOOL en, BOOL ptr) {
-    if (h && h->count < SE_MAX_HITS) h->items[h->count++] = (SeHit){ r, tag, en, ptr };
-}
-static inline int se_hit_test(const SeHitList *h, CGPoint p, BOOL *outPtr) {
-    if (outPtr) *outPtr = NO;
-    for (int i = h ? h->count - 1 : -1; i >= 0; i--) {
-        if (CGRectContainsPoint(h->items[i].rect, p)) {
-            if (outPtr) *outPtr = h->items[i].enabled && h->items[i].pointer;
-            return h->items[i].enabled ? h->items[i].tag : SE_HIT_NONE;
-        }
-    }
-    return SE_HIT_NONE;
-}
-static inline BOOL se_hit_in_popup(const SeHitList *h, CGPoint p) {
-    for (int i = h ? h->count - 1 : -1; i >= 0; i--)
-        if (h->items[i].tag == SE_HIT_POPUP_SHELL && CGRectContainsPoint(h->items[i].rect, p)) return YES;
-    return NO;
-}
-
-// ---- Model structs & ObjC value objects ----
-typedef struct {
-    uint32_t color; uint16_t size; SeShape shape; SeTextStyle text;
-    uint8_t opacity, bgOpacity, strength; SeRedactMode redaction; BOOL filled;
-} SeStyle;
-static inline SeStyle se_style_default(void) { return (SeStyle){ SE_PALETTE[1], 4, SE_SHAPE_RECT, SE_TS_STANDARD, 40, 100, 40, SE_REDACT_BLACK, NO }; }
-static inline SeStyle se_style_highlight(void) { SeStyle s = se_style_default(); s.color = SE_HIGHLIGHTERS[0]; return s; }
-static inline SeStyle se_style_text(void) { SeStyle s = se_style_default(); s.size = 24; return s; }
-static inline BOOL se_text_is_backed(SeTextStyle t) { return t == SE_TS_LABEL || t == SE_TS_MONO_LABEL || t == SE_TS_PILL; }
-static inline NSString *se_tool_name(SeTool t) {
-    static NSString *const k[] = {@"Select",@"Pen",@"Line",@"Arrow",@"Shape",@"Highlight",@"Spotlight",@"Redact",@"Text",@"Crop"};
-    return (t >= 0 && t < SE_TOOL_COUNT) ? k[t] : @"";
-}
-static inline NSString *se_shape_name(SeShape s) { return s == SE_SHAPE_ROUNDED ? @"Rounded" : (s == SE_SHAPE_ELLIPSE ? @"Ellipse" : @"Rectangle"); }
-static inline NSString *se_redact_name(SeRedactMode m) {
-    static NSString *const k[] = {@"Pixelate",@"Blur (secure)",@"Blur (smooth)",@"Black Out"};
-    return (m >= 0 && m <= SE_REDACT_BLACK) ? k[m] : @"Black Out";
-}
-static inline NSString *se_text_style_name(SeTextStyle t) {
-    static NSString *const k[] = {@"Standard",@"Rounded",@"Outlined",@"Mono",@"Label",@"Mono label",@"Pill"};
-    return (t >= 0 && t <= SE_TS_PILL) ? k[t] : @"Standard";
-}
-static inline NSString *se_opacity_name(uint8_t v) {
-    switch (v) { case 20: return @"Faint"; case 40: return @"Light"; case 60: return @"Medium"; case 80: return @"Strong"; case 100: return @"Full"; default: return [NSString stringWithFormat:@"%u%%", v]; }
-}
-
-@interface SeMark : NSObject <NSCopying>
-@property (nonatomic) SeTool tool;
-@property (nonatomic, strong) NSMutableArray<NSValue *> *points;
-@property (nonatomic) SeStyle style;
-@property (nonatomic, copy) NSString *text, *comment;
-+ (instancetype)markWithTool:(SeTool)tool at:(CGPoint)pt style:(SeStyle)style;
-+ (instancetype)markWithTool:(SeTool)tool from:(CGPoint)a to:(CGPoint)b style:(SeStyle)style;
-- (CGRect)boundsWithScale:(CGFloat)scale;
-@end
-@implementation SeMark
-+ (instancetype)markWithTool:(SeTool)tool at:(CGPoint)pt style:(SeStyle)style {
-    SeMark *m = [[SeMark alloc] init]; m.tool = tool; m.style = style; m.text = @""; m.comment = @"";
-    m.points = [NSMutableArray arrayWithObject:[NSValue valueWithPoint:pt]];
-    if (tool != SE_TOOL_PEN && tool != SE_TOOL_TEXT) [m.points addObject:[NSValue valueWithPoint:pt]];
-    return m;
-}
-+ (instancetype)markWithTool:(SeTool)tool from:(CGPoint)a to:(CGPoint)b style:(SeStyle)style {
-    SeMark *m = [self markWithTool:tool at:a style:style];
-    if (m.points.count >= 2) m.points[1] = [NSValue valueWithPoint:b]; else [m.points addObject:[NSValue valueWithPoint:b]];
-    return m;
-}
-- (id)copyWithZone:(NSZone *)zone {
-    SeMark *c = [[SeMark allocWithZone:zone] init];
-    c.tool = _tool; c.style = _style; c.text = [_text copy]; c.comment = [_comment copy]; c.points = [_points mutableCopy];
-    return c;
-}
-- (CGRect)boundsWithScale:(CGFloat)scale {
-    if (_points.count == 0) return CGRectZero;
-    if (_tool == SE_TOOL_TEXT) {
-        CGPoint p = _points[0].pointValue; CGFloat fsz = (CGFloat)_style.size * scale;
-        NSFont *f = se_mark_font(_style.text, fsz);
-        CGFloat tw = _text.length ? [_text sizeWithAttributes:@{ NSFontAttributeName: f }].width : fsz * 0.6, th = fsz * 1.25;
-        if (se_text_is_backed(_style.text) && _text.length) {
-            CGFloat px = fsz * (_style.text == SE_TS_PILL ? 0.56 : 0.32), py = fsz * 0.15;
-            return CGRectMake(p.x - px, p.y - py, tw + 2.0 * px, th + 2.0 * py);
-        }
-        return CGRectMake(p.x, p.y, tw, th);
-    }
-    CGPoint p0 = _points[0].pointValue; CGFloat x0 = p0.x, y0 = p0.y, x1 = p0.x, y1 = p0.y;
-    for (NSValue *v in _points) { CGPoint p = v.pointValue; x0 = fmin(x0, p.x); y0 = fmin(y0, p.y); x1 = fmax(x1, p.x); y1 = fmax(y1, p.y); }
-    return CGRectMake(x0, y0, x1 - x0, y1 - y0);
-}
-@end
-
-@interface SeUndoEntry : NSObject
-@property (nonatomic, strong) NSArray<SeMark *> *marks;
-@property (nonatomic) BOOL hasCrop; @property (nonatomic) CGRect crop;
-@property (nonatomic) uint8_t dim; @property (nonatomic) NSInteger selectedIdx;
-@end
-@implementation SeUndoEntry @end
-
-@interface SeSendRow : NSObject
-@property (nonatomic, copy) NSString *title, *folder; @property (nonatomic) NSInteger actionId;
-+ (instancetype)row:(NSString *)title folder:(NSString *)folder action:(NSInteger)act;
-@end
-@implementation SeSendRow
-+ (instancetype)row:(NSString *)title folder:(NSString *)folder action:(NSInteger)act {
-    SeSendRow *r = [[SeSendRow alloc] init]; r.title = title; r.folder = folder ?: @""; r.actionId = act; return r;
-}
-@end
-
-typedef struct {
-    CGRect panel, image, copy, viewport, plate[SE_PLATE_COUNT];
-    CGFloat cropPad, fit, scale;
-    CGSize shotPx;
-    BOOL showHistory, compactCopy;
-} SeLayout;
-
-typedef struct {
-    BOOL snapshotMode, dark, canUndo, canRedo, hasCrop, arrowComment, copiedFlash, savedFlash, hasWindow, isTyping;
-    SeTool tool; SeStyle toolStyles[SE_TOOL_COUNT]; SeStyle typingStyle;
-    CGRect crop; uint8_t dim;
-    CGFloat zoom, shotScale, popupScrollY;
-    NSInteger selectedIdx, hoverTag, commentMarkIdx, editingTextIdx, sendSelected;
-    SePopupKind popup; SePickerKind openPicker;
-    CGPoint typingAt;
-} SeState;
-
-static inline SeStyle se_active_style(const SeState *st, NSArray<SeMark *> *marks) {
-    if (st->isTyping) return st->typingStyle;
-    if (st->selectedIdx >= 0 && (NSUInteger)st->selectedIdx < marks.count) return marks[(NSUInteger)st->selectedIdx].style;
-    return st->toolStyles[st->tool];
-}
-static inline SeTool se_active_tool(const SeState *st, NSArray<SeMark *> *marks) {
-    if (st->isTyping) return SE_TOOL_TEXT;
-    if (st->tool == SE_TOOL_SELECT && st->selectedIdx >= 0 && (NSUInteger)st->selectedIdx < marks.count) return marks[(NSUInteger)st->selectedIdx].tool;
-    return st->tool;
-}
+#import "shot_editor_arrow.h"
 
 // ---- Exact pure-C separable box blur & redactions (`effects.rs` / `effects/blur.rs`) ----
 static inline int se_box_radius(double sigma) { int r = (int)llround(sqrt(sigma * sigma + 0.25) - 0.5); return r < 1 ? 1 : r; }
@@ -396,32 +132,107 @@ static inline CGImageRef se_make_redact_patch(CGImageRef base, CGSize shotPx, CG
     CGImageRef res = se_create_rgba_image(out, w, h); free(out); return res;
 }
 
-// ---- Text style & mark drawing (flipped shot space) ----
-static inline void se_draw_text_label(CGContextRef ctx, CGPoint origin, NSString *text, SeStyle st, CGFloat factor) {
+static inline BOOL se_is_sampling_redact(SeMark *m) {
+    return m && !m.isImage && m.tool == SE_TOOL_REDACT &&
+           (m.style.redaction == SE_REDACT_PIXELATE || m.style.redaction == SE_REDACT_SMOOTH);
+}
+static inline BOOL se_is_spotlight(SeMark *m) {
+    return m && !m.isImage && m.tool == SE_TOOL_SPOTLIGHT && m.points.count >= 2;
+}
+static inline CGRect se_mark_pair_rect(SeMark *m) {
+    CGPoint a = m.points.firstObject.pointValue, b = m.points.lastObject.pointValue;
+    return CGRectMake(fmin(a.x, b.x), fmin(a.y, b.y), fabs(b.x - a.x), fabs(b.y - a.y));
+}
+static inline void se_draw_redact_patch(CGContextRef ctx, CGImageRef patch, CGRect br, CGSize shotPx, CGFloat fit, SeRedactMode mode) {
+    CGRect vr = CGRectMake(br.origin.x * fit, br.origin.y * fit, br.size.width * fit, br.size.height * fit);
+    if (!patch) { se_fill_rrect(ctx, vr, 0.0, se_rgba(0x000000, 1.0)); return; }
+    int x0 = (int)fmax(0, llround(br.origin.x)), y0 = (int)fmax(0, llround(br.origin.y));
+    int x1 = (int)fmin(shotPx.width, llround(CGRectGetMaxX(br))), y1 = (int)fmin(shotPx.height, llround(CGRectGetMaxY(br)));
+    CGRect dr = CGRectMake(x0 * fit, y0 * fit, (x1 - x0) * fit, (y1 - y0) * fit);
+    if (dr.size.width <= 0.0 || dr.size.height <= 0.0) return;
+    CGContextSaveGState(ctx);
+    CGContextTranslateCTM(ctx, dr.origin.x, dr.origin.y + dr.size.height);
+    CGContextScaleCTM(ctx, 1.0, -1.0);
+    CGContextSetInterpolationQuality(ctx, mode == SE_REDACT_PIXELATE ? kCGInterpolationNone : kCGInterpolationMedium);
+    CGContextDrawImage(ctx, CGRectMake(0, 0, dr.size.width, dr.size.height), patch);
+    CGContextRestoreGState(ctx);
+}
+
+// ---- Live redaction patch cache (#4267) ----
+@interface SeRedactCache : NSObject
+@property (nonatomic) uint64_t gen;
+@property (nonatomic) BOOL valid;
+@property (nonatomic, strong) NSMutableDictionary<NSNumber *, id> *patches;
+@property (nonatomic, strong) id priorSnapshot;
+- (void)clear;
+@end
+@implementation SeRedactCache
+- (instancetype)init {
+    if ((self = [super init])) _patches = [NSMutableDictionary dictionary];
+    return self;
+}
+- (void)clear {
+    [_patches removeAllObjects];
+    _priorSnapshot = nil;
+    _valid = NO;
+}
+@end
+
+// ---- Multiline / wrapped text (#4658) & mark drawing (flipped shot space) ----
+static inline void se_draw_text_label_ex(CGContextRef ctx, CGPoint origin, NSString *text, SeStyle st, CGFloat factor, CGFloat maxWidth) {
     if (!text.length) return;
-    CGFloat fsz = (CGFloat)st.size * factor, lh = fsz * 1.25;
+    CGFloat fsz = (CGFloat)st.size * factor;
     NSFont *font = se_mark_font(st.text, fsz);
-    NSSize sz = [text sizeWithAttributes:@{ NSFontAttributeName: font }];
+    CGFloat lineH = ceil(fmax(fsz * 1.25, font.ascender - font.descender + font.leading));
+    CGSize sz = se_measure_text_block(text, st.text, fsz, maxWidth);
     uint32_t fgHex = st.color, cHex = se_contrast_ink(st.color);
     if (se_text_is_backed(st.text)) {
         BOOL pill = (st.text == SE_TS_PILL);
         CGFloat px = fsz * (pill ? 0.56 : 0.32), py = fsz * 0.15;
-        CGFloat rad = pill ? (lh + 2.0 * py) * 0.5 : (st.text == SE_TS_MONO_LABEL ? 2.0 * factor : fsz * 0.22);
-        se_fill_rrect(ctx, CGRectMake(origin.x - px, origin.y - py, sz.width + 2.0 * px, lh + 2.0 * py),
+        CGFloat bh = sz.height + 2.0 * py;
+        CGFloat rad = pill ? fmin(bh * 0.5, (lineH + 2.0 * py) * 0.5)
+                           : (st.text == SE_TS_MONO_LABEL ? 2.0 * factor : fsz * 0.22);
+        se_fill_rrect(ctx, CGRectMake(origin.x - px, origin.y - py, sz.width + 2.0 * px, bh),
                       rad, se_rgba(st.color, (CGFloat)(st.bgOpacity > 100 ? 100 : st.bgOpacity) / 100.0));
         fgHex = cHex;
     }
-    CGPoint dp = CGPointMake(origin.x, origin.y + (lh - sz.height) * 0.5);
+    NSMutableParagraphStyle *ps = [[NSMutableParagraphStyle alloc] init];
+    ps.lineBreakMode = maxWidth > 1.0 ? NSLineBreakByWordWrapping : NSLineBreakByClipping;
+    NSStringDrawingOptions opts = NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingUsesFontLeading;
+    CGFloat drawW = maxWidth > 1.0 ? ceil(maxWidth) : sz.width + 2.0;
+    CGRect drawR = CGRectMake(origin.x, origin.y, drawW, sz.height + 2.0);
     NSGraphicsContext *prev = [NSGraphicsContext currentContext];
     [NSGraphicsContext setCurrentContext:[NSGraphicsContext graphicsContextWithCGContext:ctx flipped:YES]];
     if (st.text == SE_TS_OUTLINED) {
         CGContextSaveGState(ctx);
         CGContextSetLineJoin(ctx, kCGLineJoinRound);
-        [text drawAtPoint:dp withAttributes:@{ NSFontAttributeName: font, NSStrokeColorAttributeName: se_nscolor(se_rgba(cHex, 1)), NSStrokeWidthAttributeName: @(18.0) }];
+        [text drawWithRect:drawR options:opts attributes:@{
+            NSFontAttributeName: font, NSParagraphStyleAttributeName: ps,
+            NSStrokeColorAttributeName: se_nscolor(se_rgba(cHex, 1)), NSStrokeWidthAttributeName: @(18.0),
+        }];
         CGContextRestoreGState(ctx);
     }
-    [text drawAtPoint:dp withAttributes:@{ NSFontAttributeName: font, NSForegroundColorAttributeName: se_nscolor(se_rgba(fgHex, 1)) }];
+    [text drawWithRect:drawR options:opts attributes:@{
+        NSFontAttributeName: font, NSParagraphStyleAttributeName: ps,
+        NSForegroundColorAttributeName: se_nscolor(se_rgba(fgHex, 1)),
+    }];
     [NSGraphicsContext setCurrentContext:prev];
+}
+static inline void se_draw_text_label(CGContextRef ctx, CGPoint origin, NSString *text, SeStyle st, CGFloat factor) {
+    se_draw_text_label_ex(ctx, origin, text, st, factor, 0.0);
+}
+static inline CGPoint se_clamp_text_origin(CGPoint pt, NSString *text, SeStyle st, CGFloat maxWidthPx, CGFloat scale, CGRect boundsPx) {
+    CGFloat fsz = (CGFloat)st.size * scale;
+    CGSize sz = se_measure_text_block(text, st.text, fsz, maxWidthPx);
+    CGFloat px = 0.0, py = 0.0;
+    if (se_text_is_backed(st.text) && text.length) {
+        px = fsz * (st.text == SE_TS_PILL ? 0.56 : 0.32);
+        py = fsz * 0.15;
+    }
+    CGFloat minX = boundsPx.origin.x + px, maxX = CGRectGetMaxX(boundsPx) - sz.width - px;
+    CGFloat minY = boundsPx.origin.y + py, maxY = CGRectGetMaxY(boundsPx) - sz.height - py;
+    return CGPointMake(maxX >= minX ? fmin(fmax(pt.x, minX), maxX) : minX,
+                       maxY >= minY ? fmin(fmax(pt.y, minY), maxY) : minY);
 }
 
 static inline void se_add_shape_path(CGContextRef ctx, SeShape sh, CGRect r, CGFloat scaleFit) {
@@ -430,11 +241,72 @@ static inline void se_add_shape_path(CGContextRef ctx, SeShape sh, CGRect r, CGF
     else CGContextAddRect(ctx, r);
 }
 
-static inline void se_draw_mark(CGContextRef ctx, SeMark *m, CGImageRef base, CGSize shotPx, CGFloat fit, CGFloat scale, uint8_t dim) {
+// ---- Merged single-pass Spotlight cutouts (#4267): no double-dim or overlap re-dim ----
+static inline void se_draw_spotlights_merged_ex(CGContextRef ctx, CGRect fullRect, NSArray<SeMark *> *marks,
+                                                SeMark *draft, uint8_t dim, CGFloat fit, CGFloat scale) {
+    CGFloat aDim = (CGFloat)(dim > 100 ? 100 : dim) / 100.0;
+    if (!ctx || aDim <= 0.0 || CGRectIsEmpty(fullRect)) return;
+    BOOL any = se_is_spotlight(draft);
+    for (NSUInteger i = 0; !any && i < marks.count; i++) any = se_is_spotlight(marks[i]);
+    if (!any) return;
+    CGContextSaveGState(ctx);
+    CGContextBeginTransparencyLayerWithRect(ctx, fullRect, NULL);
+    se_set_fill(ctx, se_rgba(0x000000, aDim));
+    CGContextFillRect(ctx, fullRect);
+    CGContextSetBlendMode(ctx, kCGBlendModeClear);
+    CGContextSetRGBFillColor(ctx, 0, 0, 0, 1);
+    NSUInteger total = marks.count + (draft ? 1 : 0);
+    for (NSUInteger i = 0; i < total; i++) {
+        SeMark *m = (i < marks.count) ? marks[i] : draft;
+        if (!se_is_spotlight(m)) continue;
+        CGRect br = se_mark_pair_rect(m);
+        CGRect vr = CGRectMake(br.origin.x * fit, br.origin.y * fit, br.size.width * fit, br.size.height * fit);
+        if (vr.size.width > 0.5 && vr.size.height > 0.5) {
+            CGContextBeginPath(ctx);
+            se_add_shape_path(ctx, m.style.shape, vr, scale * fit);
+            CGContextFillPath(ctx);
+        }
+    }
+    CGContextEndTransparencyLayer(ctx);
+    CGContextRestoreGState(ctx);
+}
+static inline void se_draw_spotlights_merged(CGContextRef ctx, CGRect fullRect, NSArray<SeMark *> *marks, SeMark *draft, uint8_t dim) {
+    se_draw_spotlights_merged_ex(ctx, fullRect, marks, draft, dim, 1.0, 1.0);
+}
+static inline NSInteger se_last_spotlight_index(NSArray<SeMark *> *marks, SeMark *draft) {
+    if (se_is_spotlight(draft)) return (NSInteger)marks.count;
+    for (NSInteger i = (NSInteger)marks.count - 1; i >= 0; i--) {
+        if (se_is_spotlight(marks[(NSUInteger)i])) return i;
+    }
+    return -1;
+}
+
+static inline void se_draw_mark_ex(CGContextRef ctx, SeMark *m, CGImageRef base, CGSize shotPx,
+                                   CGFloat fit, CGFloat scale, uint8_t dim, BOOL skipSpotlight) {
     if (!m || m.points.count == 0) return;
+    if (m.isImage) {
+        if (!m.image || m.points.count < 2) return;
+        CGRect br = se_mark_pair_rect(m);
+        CGRect vr = CGRectMake(br.origin.x * fit, br.origin.y * fit, br.size.width * fit, br.size.height * fit);
+        if (vr.size.width <= 0.1 || vr.size.height <= 0.1) return;
+        NSRect prop = NSMakeRect(0, 0, br.size.width, br.size.height);
+        CGImageRef cg = [m.image CGImageForProposedRect:&prop context:nil hints:nil];
+        if (!cg) return;
+        CGContextSaveGState(ctx);
+        CGContextTranslateCTM(ctx, vr.origin.x, vr.origin.y + vr.size.height);
+        CGContextScaleCTM(ctx, 1.0, -1.0);
+        CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+        CGContextDrawImage(ctx, CGRectMake(0, 0, vr.size.width, vr.size.height), cg);
+        CGContextRestoreGState(ctx);
+        return;
+    }
     SeStyle st = m.style; CGFloat sf = scale * fit, lw = (st.size > 0 ? (CGFloat)st.size : 4.0) * sf;
     SeRgba col = se_rgba(st.color, 1.0);
-    if (m.tool == SE_TOOL_TEXT) { CGPoint p = m.points[0].pointValue; se_draw_text_label(ctx, CGPointMake(p.x * fit, p.y * fit), m.text, st, sf); return; }
+    if (m.tool == SE_TOOL_TEXT) {
+        CGPoint p = m.points[0].pointValue;
+        se_draw_text_label_ex(ctx, CGPointMake(p.x * fit, p.y * fit), m.text, st, sf, m.maxWidth > 0.0 ? m.maxWidth * fit : 0.0);
+        return;
+    }
     if (m.tool == SE_TOOL_PEN) {
         CGContextSaveGState(ctx); CGContextSetLineCap(ctx, kCGLineCapRound); CGContextSetLineJoin(ctx, kCGLineJoinRound);
         CGContextSetLineWidth(ctx, lw); se_set_stroke(ctx, col);
@@ -448,21 +320,12 @@ static inline void se_draw_mark(CGContextRef ctx, SeMark *m, CGImageRef base, CG
     CGRect br = CGRectMake(fmin(a.x, b.x), fmin(a.y, b.y), fabs(b.x - a.x), fabs(b.y - a.y));
     CGRect vr = CGRectMake(br.origin.x * fit, br.origin.y * fit, br.size.width * fit, br.size.height * fit);
 
-    if (m.tool == SE_TOOL_LINE || m.tool == SE_TOOL_ARROW) {
+    if (m.tool == SE_TOOL_ARROW) {
+        se_draw_arrow_mark(ctx, pa, pb, st, m.bend * fit, sf);
+    } else if (m.tool == SE_TOOL_LINE) {
         CGContextSaveGState(ctx); CGContextSetLineCap(ctx, kCGLineCapRound); CGContextSetLineJoin(ctx, kCGLineJoinRound);
         CGContextSetLineWidth(ctx, lw); se_set_stroke(ctx, col);
         CGContextMoveToPoint(ctx, pa.x, pa.y); CGContextAddLineToPoint(ctx, pb.x, pb.y);
-        if (m.tool == SE_TOOL_ARROW) {
-            CGFloat dx = pb.x - pa.x, dy = pb.y - pa.y, len = hypot(dx, dy);
-            if (len > 0.5) {
-                CGFloat head = fmin(len * 0.6, (9.0 + (CGFloat)st.size * 2.5) * sf), ux = dx / len, uy = dy / len;
-                for (int sgn = -1; sgn <= 1; sgn += 2) {
-                    CGFloat ca = cos(sgn * 0.55), sa = sin(sgn * 0.55);
-                    CGContextMoveToPoint(ctx, pb.x, pb.y);
-                    CGContextAddLineToPoint(ctx, pb.x + (-ux * ca + uy * sa) * head, pb.y + (-ux * sa - uy * ca) * head);
-                }
-            }
-        }
         CGContextStrokePath(ctx); CGContextRestoreGState(ctx);
     } else if (m.tool == SE_TOOL_SHAPE) {
         CGContextSaveGState(ctx); CGContextBeginPath(ctx); se_add_shape_path(ctx, st.shape, vr, sf);
@@ -477,24 +340,115 @@ static inline void se_draw_mark(CGContextRef ctx, SeMark *m, CGImageRef base, CG
         CGContextBeginPath(ctx); se_add_shape_path(ctx, st.shape, vr, sf);
         se_set_fill(ctx, se_rgba(st.color, op)); CGContextFillPath(ctx); CGContextRestoreGState(ctx);
     } else if (m.tool == SE_TOOL_SPOTLIGHT) {
-        CGFloat aDim = (CGFloat)(dim > 100 ? 100 : dim) / 100.0;
-        if (aDim <= 0.0) return;
-        CGContextSaveGState(ctx); CGContextBeginPath(ctx);
-        CGContextAddRect(ctx, CGRectMake(0, 0, shotPx.width * fit, shotPx.height * fit));
-        if (vr.size.width > 0.5 && vr.size.height > 0.5) se_add_shape_path(ctx, st.shape, vr, sf);
-        se_set_fill(ctx, se_rgba(0x000000, aDim)); CGContextEOFillPath(ctx); CGContextRestoreGState(ctx);
+        if (skipSpotlight) return;
+        se_draw_spotlights_merged_ex(ctx, CGRectMake(0, 0, shotPx.width * fit, shotPx.height * fit), nil, m, dim, fit, scale);
     } else if (m.tool == SE_TOOL_REDACT && vr.size.width > 0.5 && vr.size.height > 0.5) {
         if (st.redaction == SE_REDACT_BLACK) { se_fill_rrect(ctx, vr, 0.0, se_rgba(0x000000, 1.0)); return; }
         CGImageRef patch = se_make_redact_patch(base, shotPx, br, st, scale);
-        if (!patch) { se_fill_rrect(ctx, vr, 0.0, se_rgba(0x000000, 1.0)); return; }
-        int x0 = (int)fmax(0, llround(br.origin.x)), y0 = (int)fmax(0, llround(br.origin.y));
-        int x1 = (int)fmin(shotPx.width, llround(CGRectGetMaxX(br))), y1 = (int)fmin(shotPx.height, llround(CGRectGetMaxY(br)));
-        CGRect dr = CGRectMake(x0 * fit, y0 * fit, (x1 - x0) * fit, (y1 - y0) * fit);
-        CGContextSaveGState(ctx); CGContextTranslateCTM(ctx, dr.origin.x, dr.origin.y + dr.size.height); CGContextScaleCTM(ctx, 1.0, -1.0);
-        CGContextSetInterpolationQuality(ctx, st.redaction == SE_REDACT_PIXELATE ? kCGInterpolationNone : kCGInterpolationMedium);
-        CGContextDrawImage(ctx, CGRectMake(0, 0, dr.size.width, dr.size.height), patch);
-        CGContextRestoreGState(ctx); CGImageRelease(patch);
+        se_draw_redact_patch(ctx, patch, br, shotPx, fit, st.redaction);
+        if (patch) CGImageRelease(patch);
     }
+}
+static inline void se_draw_mark(CGContextRef ctx, SeMark *m, CGImageRef base, CGSize shotPx, CGFloat fit, CGFloat scale, uint8_t dim) {
+    se_draw_mark_ex(ctx, m, base, shotPx, fit, scale, dim, NO);
+}
+
+// Draws all marks + optional draft in y-down shot-pixel coordinates (caller scales ctx by fit).
+static inline void se_draw_marks_live(CGContextRef ctx, CGImageRef baseImg, CGSize shotPx,
+                                      NSArray<SeMark *> *marks, SeMark *draft, NSInteger editingTextIdx,
+                                      uint8_t dim, CGFloat scale, uint64_t renderGen, SeRedactCache *cache) {
+    if (!ctx) return;
+    if (cache && (!cache.valid || cache.gen != renderGen)) {
+        [cache clear];
+        cache.gen = renderGen;
+        cache.valid = YES;
+    }
+    NSMutableDictionary<NSNumber *, id> *patches = cache ? cache.patches : [NSMutableDictionary dictionary];
+    CGRect full = CGRectMake(0, 0, shotPx.width, shotPx.height);
+    NSInteger lastSpot = se_last_spotlight_index(marks, draft);
+    BOOL sawPrior = NO, needOffscreen = NO;
+    for (NSUInteger i = 0; i < marks.count; i++) {
+        if ((NSInteger)i == editingTextIdx) continue;
+        SeMark *m = marks[i];
+        if (sawPrior && se_is_sampling_redact(m) && !patches[@(i)]) { needOffscreen = YES; break; }
+        if (m.points.count > 0) sawPrior = YES;
+    }
+    BOOL draftNeedsSnap = sawPrior && se_is_sampling_redact(draft) && !(cache && cache.priorSnapshot);
+    if (!needOffscreen && !draftNeedsSnap && se_is_sampling_redact(draft) && !(cache && cache.priorSnapshot)) {
+        for (NSUInteger i = 0; i < marks.count; i++) {
+            if ((NSInteger)i != editingTextIdx && marks[i].points.count > 0) { draftNeedsSnap = YES; break; }
+        }
+    }
+    CGImageRef localSnap = NULL;
+    size_t bw = baseImg ? CGImageGetWidth(baseImg) : 0, bh = baseImg ? CGImageGetHeight(baseImg) : 0;
+    if ((needOffscreen || draftNeedsSnap) && bw > 0 && bh > 0) {
+        CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGContextRef off = CGBitmapContextCreate(NULL, bw, bh, 8, bw * 4, cs,
+                                                 kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+        CGColorSpaceRelease(cs);
+        if (off) {
+            CGContextDrawImage(off, CGRectMake(0, 0, (CGFloat)bw, (CGFloat)bh), baseImg);
+            CGContextTranslateCTM(off, 0, (CGFloat)bh);
+            CGContextScaleCTM(off, 1.0, -1.0);
+            for (NSUInteger i = 0; i < marks.count; i++) {
+                if ((NSInteger)i == editingTextIdx) continue;
+                SeMark *m = marks[i];
+                if (se_is_sampling_redact(m) && m.points.count >= 2) {
+                    CGRect br = se_mark_pair_rect(m);
+                    if (br.size.width > 0.5 && br.size.height > 0.5) {
+                        CGImageRef p = (__bridge CGImageRef)patches[@(i)];
+                        if (!p) {
+                            CGImageRef cur = CGBitmapContextCreateImage(off);
+                            CGImageRef made = se_make_redact_patch(cur ?: baseImg, shotPx, br, m.style, scale);
+                            if (cur) CGImageRelease(cur);
+                            if (made) { patches[@(i)] = CFBridgingRelease(made); p = (__bridge CGImageRef)patches[@(i)]; }
+                        }
+                        se_draw_redact_patch(off, p, br, shotPx, 1.0, m.style.redaction);
+                    }
+                } else {
+                    se_draw_mark_ex(off, m, baseImg, shotPx, 1.0, scale, dim, YES);
+                }
+                if ((NSInteger)i == lastSpot) se_draw_spotlights_merged_ex(off, full, marks, draft, dim, 1.0, scale);
+            }
+            if (draftNeedsSnap) {
+                CGImageRef snap = CGBitmapContextCreateImage(off);
+                if (snap) {
+                    if (cache) cache.priorSnapshot = CFBridgingRelease(snap);
+                    else localSnap = snap;
+                }
+            }
+            CGContextRelease(off);
+        }
+    }
+
+    for (NSUInteger i = 0; i < marks.count; i++) {
+        if ((NSInteger)i == editingTextIdx) continue;
+        SeMark *m = marks[i];
+        if (!m.isImage && m.tool == SE_TOOL_REDACT && m.style.redaction != SE_REDACT_BLACK && m.points.count >= 2) {
+            CGRect br = se_mark_pair_rect(m);
+            if (br.size.width > 0.5 && br.size.height > 0.5) {
+                CGImageRef p = (__bridge CGImageRef)patches[@(i)];
+                if (!p) {
+                    CGImageRef made = se_make_redact_patch(baseImg, shotPx, br, m.style, scale);
+                    if (made) { patches[@(i)] = CFBridgingRelease(made); p = (__bridge CGImageRef)patches[@(i)]; }
+                }
+                se_draw_redact_patch(ctx, p, br, shotPx, 1.0, m.style.redaction);
+            }
+        } else {
+            se_draw_mark_ex(ctx, m, baseImg, shotPx, 1.0, scale, dim, YES);
+        }
+        if ((NSInteger)i == lastSpot) se_draw_spotlights_merged_ex(ctx, full, marks, draft, dim, 1.0, scale);
+    }
+    if (draft) {
+        CGImageRef draftBase = baseImg;
+        if (se_is_sampling_redact(draft)) {
+            CGImageRef snap = localSnap ?: (cache ? (__bridge CGImageRef)cache.priorSnapshot : NULL);
+            if (snap) draftBase = snap;
+        }
+        se_draw_mark_ex(ctx, draft, draftBase, shotPx, 1.0, scale, dim, YES);
+        if (lastSpot == (NSInteger)marks.count) se_draw_spotlights_merged_ex(ctx, full, marks, draft, dim, 1.0, scale);
+    }
+    if (localSnap) CGImageRelease(localSnap);
 }
 
 static inline void se_draw_selection(CGContextRef ctx, const SeState *st, NSArray<SeMark *> *marks, CGFloat fit, CGFloat scale) {
@@ -502,9 +456,12 @@ static inline void se_draw_selection(CGContextRef ctx, const SeState *st, NSArra
     SeMark *m = marks[(NSUInteger)st->selectedIdx];
     CGRect br = [m boundsWithScale:scale], vr = CGRectMake(br.origin.x * fit, br.origin.y * fit, br.size.width * fit, br.size.height * fit);
     NSColor *line = hg_rgba(HG_BLUE, 1.0);
-    if (m.tool == SE_TOOL_SHAPE || m.tool == SE_TOOL_REDACT || m.tool == SE_TOOL_SPOTLIGHT) {
-        if (m.tool == SE_TOOL_REDACT) hg_stroke(ctx, CGRectInset(vr, -0.75, -0.75), 0.0, 1.5, line);
-        else if (m.tool == SE_TOOL_SPOTLIGHT) { CGContextBeginPath(ctx); se_add_shape_path(ctx, m.style.shape, vr, scale * fit); CGContextSetLineWidth(ctx, 1.5); CGContextSetStrokeColorWithColor(ctx, line.CGColor); CGContextStrokePath(ctx); }
+    if (m.isImage || m.tool == SE_TOOL_SHAPE || m.tool == SE_TOOL_REDACT || m.tool == SE_TOOL_SPOTLIGHT) {
+        if (m.isImage || m.tool == SE_TOOL_REDACT) hg_stroke(ctx, CGRectInset(vr, -0.75, -0.75), 0.0, 1.5, line);
+        else if (m.tool == SE_TOOL_SPOTLIGHT) {
+            CGContextBeginPath(ctx); se_add_shape_path(ctx, m.style.shape, vr, scale * fit);
+            CGContextSetLineWidth(ctx, 1.5); CGContextSetStrokeColorWithColor(ctx, line.CGColor); CGContextStrokePath(ctx);
+        }
         CGFloat x1 = CGRectGetMaxX(vr), y1 = CGRectGetMaxY(vr);
         CGPoint cs[4] = {{vr.origin.x,vr.origin.y},{x1,vr.origin.y},{x1,y1},{vr.origin.x,y1}};
         for (int i = 0; i < 4; i++) hg_draw_handle(ctx, cs[i].x, cs[i].y, SE_HANDLE_SIZE);
@@ -512,7 +469,28 @@ static inline void se_draw_selection(CGContextRef ctx, const SeState *st, NSArra
         CGPoint a = m.points.firstObject.pointValue, b = m.points.lastObject.pointValue;
         hg_draw_handle(ctx, a.x * fit, a.y * fit, SE_HANDLE_SIZE);
         hg_draw_handle(ctx, b.x * fit, b.y * fit, SE_HANDLE_SIZE);
-    } else if (st->tool == SE_TOOL_SELECT) hg_stroke(ctx, CGRectInset(vr, -6.0, -6.0), 5.0, 1.5, line);
+        if (m.tool == SE_TOOL_ARROW) {
+            CGPoint bp = se_arrow_bend_point(a, b, m.style.arrowKind, m.bend);
+            CGFloat bx = bp.x * fit, by = bp.y * fit;
+            CGRect hr = CGRectMake(bx - 4.0, by - 4.0, 8.0, 8.0);
+            hg_glow(ctx, bx, by, 7.0, 0x000000, 0.42);
+            hg_fill(ctx, hr, 4.0, hg_white(1.0));
+            hg_stroke(ctx, hr, 4.0, 1.25, line);
+        }
+    } else if (m.tool == SE_TOOL_TEXT && st->tool == SE_TOOL_SELECT) {
+        CGRect box = CGRectInset(vr, -6.0, -6.0);
+        hg_stroke(ctx, box, 5.0, 1.5, line);
+        CGFloat midY = CGRectGetMidY(box), ph = fmin(16.0, fmax(10.0, box.size.height - 6.0));
+        CGFloat xs[2] = { box.origin.x, CGRectGetMaxX(box) };
+        for (int i = 0; i < 2; i++) {
+            CGRect pr = CGRectMake(xs[i] - 2.5, midY - ph * 0.5, 5.0, ph);
+            hg_glow(ctx, xs[i], midY, 6.0, 0x000000, 0.38);
+            hg_fill(ctx, pr, 2.5, hg_white(1.0));
+            hg_stroke(ctx, pr, 2.5, 1.0, line);
+        }
+    } else if (st->tool == SE_TOOL_SELECT) {
+        hg_stroke(ctx, CGRectInset(vr, -6.0, -6.0), 5.0, 1.5, line);
+    }
 }
 
 // The part to be cut away darkens. What stays has a fine line, thirds to compose by, and a grip at each corner
@@ -554,7 +532,7 @@ static inline void se_draw_comment_pins(CGContextRef ctx, const SeState *st, NSA
     CGFloat ox = l.panel.origin.x + l.image.origin.x, oy = l.panel.origin.y + l.image.origin.y;
     for (NSUInteger i = 0; i < marks.count; i++) {
         SeMark *m = marks[i];
-        if (m.tool != SE_TOOL_ARROW || m.points.count == 0 || m.comment.length == 0) continue;
+        if (m.isImage || m.tool != SE_TOOL_ARROW || m.points.count == 0 || m.comment.length == 0) continue;
         if (st->popup == SE_POPUP_COMMENT && st->commentMarkIdx == (NSInteger)i) continue;
         CGPoint t = m.points[0].pointValue;
         if (!CGRectContainsPoint(CGRectInset(l.viewport, -0.5, -0.5), t)) continue;
@@ -568,17 +546,16 @@ static inline void se_draw_comment_pins(CGContextRef ctx, const SeState *st, NSA
     }
 }
 
-static inline CGFloat se_dist_seg(CGPoint p, CGPoint a, CGPoint b) {
-    CGFloat vx = b.x - a.x, vy = b.y - a.y, l2 = vx * vx + vy * vy;
-    if (l2 <= 1e-6) return hypot(p.x - a.x, p.y - a.y);
-    CGFloat t = fmin(fmax(((p.x - a.x) * vx + (p.y - a.y) * vy) / l2, 0.0), 1.0);
-    return hypot(p.x - (a.x + vx * t), p.y - (a.y + vy * t));
-}
 static inline NSInteger se_hit_test_marks(NSArray<SeMark *> *marks, CGPoint pt, CGFloat scale) {
     CGFloat pad = 7.0 * scale;
     for (NSInteger i = (NSInteger)marks.count - 1; i >= 0; i--) {
         SeMark *m = marks[(NSUInteger)i]; if (m.points.count == 0) continue;
-        if (m.tool == SE_TOOL_LINE || m.tool == SE_TOOL_ARROW) {
+        if (m.isImage) {
+            if (CGRectContainsPoint(CGRectInset([m boundsWithScale:scale], -pad, -pad), pt)) return i;
+        } else if (m.tool == SE_TOOL_ARROW) {
+            if (se_hit_arrow_mark(m.points.firstObject.pointValue, m.points.lastObject.pointValue,
+                                  m.style, m.bend, pt, pad + m.style.size * scale * 0.5)) return i;
+        } else if (m.tool == SE_TOOL_LINE) {
             if (se_dist_seg(pt, m.points.firstObject.pointValue, m.points.lastObject.pointValue) <= pad + m.style.size * scale * 0.5) return i;
         } else if (m.tool == SE_TOOL_PEN) {
             if (m.points.count == 1 && hypot(pt.x - m.points[0].pointValue.x, pt.y - m.points[0].pointValue.y) <= pad) return i;
@@ -595,19 +572,88 @@ static inline int se_hit_crop_handle(CGRect crop, CGPoint pt, CGFloat fit) {
     return CGRectContainsPoint(crop, pt) ? 8 : -1;
 }
 static inline int se_hit_mark_handle(SeMark *m, CGPoint pt, CGFloat fit, CGFloat scale) {
-    if (!m) return -1;
-    CGFloat reach = 8.0 / fmax(fit, 0.05);
-    if (m.tool == SE_TOOL_SHAPE || m.tool == SE_TOOL_REDACT || m.tool == SE_TOOL_SPOTLIGHT) {
+    if (!m || m.points.count == 0) return -1;
+    CGFloat inv = 1.0 / fmax(fit, 0.05), reach = 8.0 * inv;
+    if (m.isImage || m.tool == SE_TOOL_SHAPE || m.tool == SE_TOOL_REDACT || m.tool == SE_TOOL_SPOTLIGHT) {
         CGRect r = [m boundsWithScale:scale];
         CGPoint cs[4] = {{r.origin.x,r.origin.y},{CGRectGetMaxX(r),r.origin.y},{CGRectGetMaxX(r),CGRectGetMaxY(r)},{r.origin.x,CGRectGetMaxY(r)}};
         for (int i = 0; i < 4; i++) if (fabs(pt.x - cs[i].x) <= reach && fabs(pt.y - cs[i].y) <= reach) return i;
     } else if (m.tool == SE_TOOL_LINE || m.tool == SE_TOOL_ARROW) {
-        if (hypot(pt.x - m.points.firstObject.pointValue.x, pt.y - m.points.firstObject.pointValue.y) <= reach) return 0;
-        if (hypot(pt.x - m.points.lastObject.pointValue.x, pt.y - m.points.lastObject.pointValue.y) <= reach) return 1;
+        CGPoint a = m.points.firstObject.pointValue, b = m.points.lastObject.pointValue;
+        if (hypot(pt.x - a.x, pt.y - a.y) <= reach) return 0;
+        if (hypot(pt.x - b.x, pt.y - b.y) <= reach) return 1;
+        if (m.tool == SE_TOOL_ARROW) {
+            CGPoint bp = se_arrow_bend_point(a, b, m.style.arrowKind, m.bend);
+            if (hypot(pt.x - bp.x, pt.y - bp.y) <= reach) return SE_HANDLE_ARROW_BEND;
+        }
+    } else if (m.tool == SE_TOOL_TEXT) {
+        CGRect r = [m boundsWithScale:scale];
+        CGFloat pad = 6.0 * inv, rx = 7.0 * inv, ry = 12.0 * inv, my = CGRectGetMidY(r);
+        if (fabs(pt.x - (r.origin.x - pad)) <= rx && fabs(pt.y - my) <= ry) return SE_HANDLE_TEXT_LEFT;
+        if (fabs(pt.x - (CGRectGetMaxX(r) + pad)) <= rx && fabs(pt.y - my) <= ry) return SE_HANDLE_TEXT_RIGHT;
     }
     return -1;
 }
 
+// ---- 2x chisel highlighter cursor (#4267) ----
+static inline NSCursor *se_highlight_cursor(void) {
+    static NSCursor *cur = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGContextRef ctx = CGBitmapContextCreate(NULL, 48, 48, 8, 48 * 4, cs,
+                                                 kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+        CGColorSpaceRelease(cs);
+        if (!ctx) return;
+        CGContextTranslateCTM(ctx, 0, 48);
+        CGContextScaleCTM(ctx, 2.0, -2.0);
+        CGContextSetLineCap(ctx, kCGLineCapRound);
+        CGContextSetLineJoin(ctx, kCGLineJoinRound);
+        void (^addBarrel)(void) = ^{
+            CGContextMoveToPoint(ctx, 5.5, 13.0);
+            CGContextAddLineToPoint(ctx, 15.0, 3.5);
+            CGContextAddLineToPoint(ctx, 20.5, 9.0);
+            CGContextAddLineToPoint(ctx, 11.0, 18.5);
+            CGContextClosePath(ctx);
+        };
+        void (^addNib)(void) = ^{
+            CGContextMoveToPoint(ctx, 6.5, 14.0);
+            CGContextAddLineToPoint(ctx, 3.5, 18.0);
+            CGContextAddLineToPoint(ctx, 4.0, 20.0);
+            CGContextAddLineToPoint(ctx, 6.5, 20.0);
+            CGContextAddLineToPoint(ctx, 10.0, 17.5);
+            CGContextClosePath(ctx);
+        };
+        // White halo for legibility over dark screenshots.
+        CGContextBeginPath(ctx); addBarrel(); addNib();
+        CGContextSetRGBStrokeColor(ctx, 1.0, 1.0, 1.0, 0.96);
+        CGContextSetLineWidth(ctx, 3.2);
+        CGContextStrokePath(ctx);
+        // Barrel fill + dark chisel nib + crisp dark outline.
+        CGContextBeginPath(ctx); addBarrel();
+        CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 0.96);
+        CGContextFillPath(ctx);
+        CGContextBeginPath(ctx); addNib();
+        CGContextSetRGBFillColor(ctx, 0.09, 0.09, 0.09, 0.92);
+        CGContextFillPath(ctx);
+        CGContextBeginPath(ctx); addBarrel(); addNib();
+        CGContextSetRGBStrokeColor(ctx, 0.09, 0.09, 0.09, 1.0);
+        CGContextSetLineWidth(ctx, 1.4);
+        CGContextStrokePath(ctx);
+        CGImageRef cg = CGBitmapContextCreateImage(ctx);
+        CGContextRelease(ctx);
+        if (!cg) return;
+        NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithCGImage:cg];
+        CGImageRelease(cg);
+        rep.size = NSMakeSize(24.0, 24.0);
+        NSImage *img = [[NSImage alloc] initWithSize:NSMakeSize(24.0, 24.0)];
+        [img addRepresentation:rep];
+        cur = [[NSCursor alloc] initWithImage:img hotSpot:NSMakePoint(4.0, 20.0)];
+    });
+    return cur ?: [NSCursor crosshairCursor];
+}
+
+// ---- Flattened export & DPI-aware image loading (#4319) ----
 static inline NSData *se_export_flattened(CGImageRef base, CGFloat scale, NSArray<SeMark *> *marks,
                                           uint8_t dim, BOOL hasCrop, CGRect crop, BOOL isJPEG, NSData **outTIFF) {
     if (!base) return nil;
@@ -621,11 +667,13 @@ static inline NSData *se_export_flattened(CGImageRef base, CGFloat scale, NSArra
     if (!ctx) return nil;
     CGContextDrawImage(ctx, full, base);
     CGContextTranslateCTM(ctx, 0, (CGFloat)bh); CGContextScaleCTM(ctx, 1.0, -1.0);
-    for (SeMark *m in marks) {
-        CGImageRef cur = (m.tool == SE_TOOL_REDACT && (m.style.redaction == SE_REDACT_PIXELATE || m.style.redaction == SE_REDACT_SMOOTH))
-            ? CGBitmapContextCreateImage(ctx) : NULL;
-        se_draw_mark(ctx, m, cur ?: base, full.size, 1.0, scale, dim);
+    NSInteger lastSpot = se_last_spotlight_index(marks, nil);
+    for (NSUInteger i = 0; i < marks.count; i++) {
+        SeMark *m = marks[i];
+        CGImageRef cur = se_is_sampling_redact(m) ? CGBitmapContextCreateImage(ctx) : NULL;
+        se_draw_mark_ex(ctx, m, cur ?: base, full.size, 1.0, scale, dim, YES);
         if (cur) CGImageRelease(cur);
+        if ((NSInteger)i == lastSpot) se_draw_spotlights_merged_ex(ctx, full, marks, nil, dim, 1.0, scale);
     }
     CGImageRef flat = CGBitmapContextCreateImage(ctx); CGContextRelease(ctx);
     if (!flat) return nil;
@@ -634,14 +682,21 @@ static inline NSData *se_export_flattened(CGImageRef base, CGFloat scale, NSArra
         : CGImageRetain(flat);
     CGImageRelease(flat);
     if (!outImg) return nil;
+    CGFloat dpi = 72.0 * se_clamp_dpi_scale(scale);
+    NSDictionary *dpiProps = @{
+        (__bridge NSString *)kCGImagePropertyDPIWidth: @(dpi),
+        (__bridge NSString *)kCGImagePropertyDPIHeight: @(dpi),
+    };
+    NSMutableDictionary *dstProps = [dpiProps mutableCopy];
+    if (isJPEG) dstProps[(__bridge NSString *)kCGImageDestinationLossyCompressionQuality] = @(0.92);
     NSMutableData *data = [NSMutableData data];
     CGImageDestinationRef dst = CGImageDestinationCreateWithData((__bridge CFMutableDataRef)data,
         (__bridge CFStringRef)(isJPEG ? UTTypeJPEG.identifier : UTTypePNG.identifier), 1, NULL);
-    if (dst) { CGImageDestinationAddImage(dst, outImg, NULL); CGImageDestinationFinalize(dst); CFRelease(dst); }
+    if (dst) { CGImageDestinationAddImage(dst, outImg, (__bridge CFDictionaryRef)dstProps); CGImageDestinationFinalize(dst); CFRelease(dst); }
     if (outTIFF) {
         NSMutableData *td = [NSMutableData data];
         CGImageDestinationRef tdst = CGImageDestinationCreateWithData((__bridge CFMutableDataRef)td, (__bridge CFStringRef)UTTypeTIFF.identifier, 1, NULL);
-        if (tdst) { CGImageDestinationAddImage(tdst, outImg, NULL); CGImageDestinationFinalize(tdst); CFRelease(tdst); }
+        if (tdst) { CGImageDestinationAddImage(tdst, outImg, (__bridge CFDictionaryRef)dpiProps); CGImageDestinationFinalize(tdst); CFRelease(tdst); }
         *outTIFF = td.length ? td : nil;
     }
     CGImageRelease(outImg);
@@ -678,20 +733,28 @@ static inline NSData *se_read_regular_file(const char *path, size_t max_bytes) {
     close(fd);
     return off ? [NSData dataWithBytesNoCopy:buf length:off freeWhenDone:YES] : (free(buf), (NSData *)nil);
 }
-static inline CGImageRef se_load_cgimage(const char *path) CF_RETURNS_RETAINED {
+static inline CGImageRef se_load_cgimage_ex(const char *path, CGFloat *outScale) CF_RETURNS_RETAINED {
+    if (outScale) *outScale = 0.0;
     NSData *data = se_read_regular_file(path, (size_t)SE_MAX_FILE_BYTES);
     if (!data) return NULL;
     CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
     if (!src || CGImageSourceGetCount(src) == 0) { if (src) CFRelease(src); return NULL; }
     CFDictionaryRef props = CGImageSourceCopyPropertiesAtIndex(src, 0, NULL);
     NSInteger orient = 1, pw = 0, ph = 0;
+    CGFloat parsedScale = 0.0;
     if (props) {
         NSNumber *on = (__bridge NSNumber *)CFDictionaryGetValue(props, kCGImagePropertyOrientation);
         NSNumber *wn = (__bridge NSNumber *)CFDictionaryGetValue(props, kCGImagePropertyPixelWidth);
         NSNumber *hn = (__bridge NSNumber *)CFDictionaryGetValue(props, kCGImagePropertyPixelHeight);
+        NSNumber *dn = (__bridge NSNumber *)CFDictionaryGetValue(props, kCGImagePropertyDPIWidth);
+        if (!dn) dn = (__bridge NSNumber *)CFDictionaryGetValue(props, kCGImagePropertyDPIHeight);
         if (on) orient = on.integerValue;
         if (wn) pw = wn.integerValue;
         if (hn) ph = hn.integerValue;
+        if ([dn isKindOfClass:[NSNumber class]]) {
+            double dpi = dn.doubleValue;
+            if (isfinite(dpi) && dpi > 0.0) parsedScale = se_clamp_dpi_scale((CGFloat)(dpi / 72.0));
+        }
         CFRelease(props);
     }
     if (pw <= 0 || ph <= 0 || pw > 16384 || ph > 16384) { CFRelease(src); return NULL; }
@@ -704,6 +767,10 @@ static inline CGImageRef se_load_cgimage(const char *path) CF_RETURNS_RETAINED {
         : CGImageSourceCreateImageAtIndex(src, 0, NULL);
     CFRelease(src);
     if (img && (CGImageGetWidth(img) == 0 || CGImageGetHeight(img) == 0)) { CGImageRelease(img); return NULL; }
+    if (img && outScale) *outScale = parsedScale;
     return img;
+}
+static inline CGImageRef se_load_cgimage(const char *path) CF_RETURNS_RETAINED {
+    return se_load_cgimage_ex(path, NULL);
 }
 #endif // HEX_SHOT_EDITOR_RENDER_H
