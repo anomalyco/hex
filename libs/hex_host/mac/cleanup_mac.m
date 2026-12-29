@@ -67,8 +67,8 @@ static BOOL warm_cleanup_buckets(MLModel *model) {
     float *casing = right + 512 * 64;
     float *span = casing + 512 * 4;
     for (uint64_t len = 16; len <= 512; len *= 2) {
-        if (!hex_mac_cleanup_run_v3(handle, ids, len, action, len * 15, left, len * 64,
-                                    right, len * 64, casing, len * 4, span, len * 11)) {
+        if (!hex_mac_cleanup_run_v3_until(handle, 0, ids, len, action, len * 15, left, len * 64,
+                                          right, len * 64, casing, len * 4, span, len * 11)) {
             @synchronized(@"hex_cleanup_err") {
                 g_cleanup_last_err = [NSString stringWithFormat:@"warm-up (%llu tokens): %@", len, g_cleanup_last_err];
             }
@@ -545,19 +545,6 @@ uint64_t hex_mac_cleanup_run_v3_until(
         if (!copy_head_tensor(outFeat, @"span_logits",      n, 11, span))   return 0;
         return 1;
     }
-}
-
-uint64_t hex_mac_cleanup_run_v3(
-    uint64_t handle,
-    const int32_t *ids, uint64_t len,
-    float *action, uint64_t action_cap,
-    float *left, uint64_t left_cap,
-    float *right, uint64_t right_cap,
-    float *casing, uint64_t casing_cap,
-    float *span, uint64_t span_cap
-) {
-    return hex_mac_cleanup_run_v3_until(handle, 0, ids, len, action, action_cap, left, left_cap,
-                                        right, right_cap, casing, casing_cap, span, span_cap);
 }
 
 typedef struct {
