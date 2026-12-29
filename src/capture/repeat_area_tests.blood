@@ -1,0 +1,184 @@
+/// Unit tests for remembered `Area` capture geometry and `Capture previous area` dispatch.
+namespace hex
+
+test "cap_make_last_area accepts only valid Area shots on real displays" {
+    let nan = 0.0 / 0.0
+    assert cap_rect_finite(1.0, -2.0, 3.0, 4.0)
+    assert !cap_rect_finite(nan, 0.0, 1.0, 1.0)
+    assert !cap_rect_finite(0.0, 0.0, nan, 1.0)
+
+    let ok_shot = CaptureShotTarget { mode: .Area, target_id: 3, x: 10.0, y: 20.0, w: 300.0, h: 200.0 }
+    match cap_make_last_area(ok_shot, true, 0.0, 0.0, 1440.0, 900.0) {
+        .Some(a) => {
+            assert a.display_id == 3
+            assert a.x == 10.0 && a.y == 20.0 && a.w == 300.0 && a.h == 200.0
+            assert a.disp_x == 0.0 && a.disp_y == 0.0 && a.disp_w == 1440.0 && a.disp_h == 900.0
+        }
+        .None => assert false
+    }
+
+    // Negative-origin secondary display is accepted when the rect lies inside its current bounds.
+    let sec_shot = CaptureShotTarget { mode: .Area, target_id: 4, x: -1920.0, y: -200.0, w: 800.0, h: 600.0 }
+    assert cap_make_last_area(sec_shot, true, -1920.0, -300.0, 1920.0, 1080.0) is .Some
+
+    // Non-Area modes, display 0, and degenerate/non-finite geometry are rejected.
+    assert cap_make_last_area(CaptureShotTarget { mode: .Window, target_id: 9, display_id: 3 }, true, 0.0, 0.0, 1440.0, 900.0) is .None
+    assert cap_make_last_area(CaptureShotTarget { mode: .Screen, target_id: 3 }, true, 0.0, 0.0, 1440.0, 900.0) is .None
+    assert cap_make_last_area(CaptureShotTarget { mode: .OcrText, target_id: 3 }, true, 0.0, 0.0, 1440.0, 900.0) is .None
+    assert cap_make_last_area(CaptureShotTarget { mode: .Record, target_id: 3 }, true, 0.0, 0.0, 1440.0, 900.0) is .None
+    assert cap_make_last_area(CaptureShotTarget { mode: .Area, target_id: 0, w: 10.0, h: 10.0 }, true, 0.0, 0.0, 1440.0, 900.0) is .None
+    assert cap_make_last_area(CaptureShotTarget { mode: .Area, target_id: 3, w: 0.0, h: 10.0 }, true, 0.0, 0.0, 1440.0, 900.0) is .None
+    assert cap_make_last_area(CaptureShotTarget { mode: .Area, target_id: 3, w: 10.0, h: -5.0 }, true, 0.0, 0.0, 1440.0, 900.0) is .None
+    assert cap_make_last_area(CaptureShotTarget { mode: .Area, target_id: 3, w: nan, h: 10.0 }, true, 0.0, 0.0, 1440.0, 900.0) is .None
+    assert cap_make_last_area(ok_shot, false, 0.0, 0.0, 1440.0, 900.0) is .None
+    assert cap_make_last_area(CaptureShotTarget { mode: .Area, target_id: 3, x: 1400.0, w: 100.0, h: 10.0 }, true, 0.0, 0.0, 1440.0, 900.0) is .None
+}
+
+test "cap_last_area_valid rejects disconnected, moved, resized, and out-of-bounds displays" {
+    let nan = 0.0 / 0.0
+    let base = LastCaptureArea {
+        display_id: 9,
+        x: -500.0, y: 50.0, w: 400.0, h: 300.0,
+        disp_x: -1440.0, disp_y: 0.0, disp_w: 1440.0, disp_h: 900.0,
+    }
+    assert cap_last_area_valid(base, true, -1440.0, 0.0, 1440.0, 900.0)
+    // Bounds within 0.5 pt still count as unchanged.
+    assert cap_last_area_valid(base, true, -1440.4, 0.4, 1439.6, 899.6)
+    // Disconnected display, moved/resized bounds, and sub-pixel drift beyond tolerance fail.
+    assert !cap_last_area_valid(base, false, -1440.0, 0.0, 1440.0, 900.0)
+    assert !cap_last_area_valid(base, true, -1441.0, 0.0, 1440.0, 900.0)
+    assert !cap_last_area_valid(base, true, -1440.0, 10.0, 1440.0, 900.0)
+    assert !cap_last_area_valid(base, true, -1440.0, 0.0, 1280.0, 900.0)
+    assert !cap_last_area_valid(base, true, -1440.0, 0.0, 1440.0, 800.0)
+    assert !cap_last_area_valid(base, true, -1440.6, 0.0, 1440.0, 900.0)
+
+    // Rect outside the current display bounds fails (right edge past 0.0).
+    let outside = LastCaptureArea {
+        display_id: 9,
+        x: 200.0, y: 50.0, w: 400.0, h: 300.0,
+        disp_x: -1440.0, disp_y: 0.0, disp_w: 1440.0, disp_h: 900.0,
+    }
+    assert !cap_last_area_valid(outside, true, -1440.0, 0.0, 1440.0, 900.0)
+
+    // Zero display ID, zero size, and non-finite values fail.
+    let no_did = LastCaptureArea {
+        display_id: 0,
+        x: -500.0, y: 50.0, w: 400.0, h: 300.0,
+        disp_x: -1440.0, disp_y: 0.0, disp_w: 1440.0, disp_h: 900.0,
+    }
+    assert !cap_last_area_valid(no_did, true, -1440.0, 0.0, 1440.0, 900.0)
+    let zero = LastCaptureArea {
+        display_id: 9,
+        x: -100.0, y: 50.0, w: 0.0, h: 300.0,
+        disp_x: -1440.0, disp_y: 0.0, disp_w: 1440.0, disp_h: 900.0,
+    }
+    assert !cap_last_area_valid(zero, true, -1440.0, 0.0, 1440.0, 900.0)
+    let bad = LastCaptureArea {
+        display_id: 9,
+        x: nan, y: 50.0, w: 400.0, h: 300.0,
+        disp_x: -1440.0, disp_y: 0.0, disp_w: 1440.0, disp_h: 900.0,
+    }
+    assert !cap_last_area_valid(bad, true, -1440.0, 0.0, 1440.0, 900.0)
+    assert !cap_last_area_valid(base, true, nan, 0.0, 1440.0, 900.0)
+}
+
+test "repeat area trigger captures remembered rect or falls back to barless Area picker" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-cap-repeat-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        app.capture.settings.enabled = true
+        app.capture.settings.timer_seconds = 5
+        let picker = CapturePicker { in_memory: true, display_id: 7 }
+
+        // (a) No remembered area opens the direct Area picker without the toolbar.
+        assert trigger_live_capture_repeat_area_with(mut app, 1_000, mut picker)
+        assert app.capture.phase == .Picking
+        assert picker.opened.len() == 1 && picker.opened[0] == .Area && picker.opened_hide_toolbar[0]
+        // Re-press while picking cancels the picker and returns true.
+        let closes_before = picker.closes
+        assert trigger_live_capture_repeat_area_with(mut app, 1_100, mut picker)
+        assert app.capture.phase == .Idle
+        assert picker.closes == closes_before + 1
+
+        // (b) Valid remembered area shoots immediately, bypassing picker and timer.
+        let remembered = LastCaptureArea {
+            display_id: 7,
+            x: 100.0, y: 50.0, w: 300.0, h: 200.0,
+            disp_x: 0.0, disp_y: 0.0, disp_w: 1440.0, disp_h: 900.0,
+        }
+        app.capture.last_area = .Some(remembered.clone())
+        let opens_before = picker.opened.len()
+        assert trigger_live_capture_repeat_area_with(mut app, 2_000, mut picker)
+        assert app.capture.phase == .Idle
+        assert picker.opened.len() == opens_before
+        assert picker.shots.len() == 1
+        assert picker.shots[0].mode == .Area && picker.shots[0].target_id == 7 && picker.shots[0].display_id == 7
+        assert picker.shots[0].x == 100.0 && picker.shots[0].y == 50.0 && picker.shots[0].w == 300.0 && picker.shots[0].h == 200.0
+        assert app.capture.last_error == ""
+
+        // (c) Mismatched display ID clears memory, marks menu dirty, falls back without toolbar.
+        app.capture.last_area = .Some(remembered.clone())
+        picker.display_id = 8
+        app.menu.captures_dirty = false
+        let opens2 = picker.opened.len()
+        assert trigger_live_capture_repeat_area_with(mut app, 3_000, mut picker)
+        assert app.capture.phase == .Picking
+        assert app.capture.last_area is .None && app.menu.captures_dirty
+        assert picker.opened.len() == opens2 + 1
+        assert picker.opened[opens2] == .Area && picker.opened_hide_toolbar[opens2]
+        assert picker.shots.len() == 1
+        let _ = trigger_live_capture_repeat_area_with(mut app, 3_100, mut picker)
+        assert app.capture.phase == .Idle
+
+        // (d) Changed display bounds also invalidate and fall back.
+        app.capture.last_area = .Some(remembered.clone())
+        picker.display_id = 7
+        picker.display_w = 1280.0
+        app.menu.captures_dirty = false
+        let opens3 = picker.opened.len()
+        assert trigger_live_capture_repeat_area_with(mut app, 4_000, mut picker)
+        assert app.capture.phase == .Picking
+        assert app.capture.last_area is .None && app.menu.captures_dirty
+        assert picker.opened.len() == opens3 + 1
+        assert picker.opened[opens3] == .Area && picker.opened_hide_toolbar[opens3]
+        assert picker.shots.len() == 1
+    }
+}
+
+test "repeat area trigger guards disabled, recording, RecSetup, and countdown phases" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-cap-repeat-guard-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        let picker = CapturePicker { in_memory: true, display_id: 7 }
+
+        app.capture.settings.enabled = false
+        assert !trigger_live_capture_repeat_area_with(mut app, 1_000, mut picker)
+        assert app.capture.phase == .Idle && picker.opened.len() == 0
+        app.capture.settings.enabled = true
+
+        app.capture.phase = .Recording
+        assert !trigger_live_capture_repeat_area_with(mut app, 1_100, mut picker)
+        assert app.capture.phase == .Recording && picker.opened.len() == 0
+        app.capture.phase = .Idle
+
+        app.capture.phase = .RecSetup
+        assert trigger_live_capture_repeat_area_with(mut app, 1_200, mut picker)
+        assert app.capture.phase == .Idle && picker.opened.len() == 0
+
+        let pending = CaptureShotTarget { mode: .Area, target_id: 7, display_id: 7, w: 10.0, h: 10.0 }
+        app.capture.phase = .Countdown { due_ms: 9_999, mode: .Area, target_id: 7 }
+        app.capture.pending_shot = .Some(pending)
+        app.capture.countdown_shown_sec = 3
+        assert trigger_live_capture_repeat_area_with(mut app, 1_300, mut picker)
+        assert app.capture.phase == .Idle
+        assert app.capture.pending_shot is .None
+        assert picker.pill_hides == 1 && picker.closes == 0
+        assert picker.opened.len() == 0
+    }
+}

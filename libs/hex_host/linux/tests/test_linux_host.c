@@ -340,7 +340,7 @@ static void test_asr_hotkey_tray_and_headless_x11(void) {
     assert(hk != 0);
     assert(hex_mac_hotkey_is_active(hk) == hex_mac_hotkey_trusted() && (HX_EVDEV_DIR[0] != '\0' || hex_mac_hotkey_trusted() == 0));
     assert(hex_mac_hotkey_set_wake_filter(hk, 0, 0, 0, 0, 0, 0) == 1);
-    assert(hex_mac_hotkey_set_swallow_chords(hk, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0) == 1);
+    assert(hex_mac_hotkey_set_swallow_chords(hk, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0) == 1);
     assert(hex_mac_hotkey_stop(hk) == 1);
 
     // Deterministic active_tap lifecycle (0 -> 1 on open with no startup race -> 0 on HUP/exit).

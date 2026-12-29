@@ -23,7 +23,7 @@
 #define HK_KEY_MIC 176u
 #define HK_MOUSE_MIDDLE 2
 #define HK_CAPS_SUPPRESS_NS 250000000uLL
-#define HK_SWALLOW_MAX 14u
+#define HK_SWALLOW_MAX 15u
 
 typedef struct {
     uint64_t kind;
@@ -695,10 +695,10 @@ uint64_t hex_mac_hotkey_set_wake_filter(
 }
 
 uint64_t hex_mac_hotkey_set_swallow_chords(uint64_t handle, uint64_t c0, uint64_t c1, uint64_t c2, uint64_t c3, uint64_t c4,
-    uint64_t c5, uint64_t c6, uint64_t c7, uint64_t c8, uint64_t c9, uint64_t c10, uint64_t c11, uint64_t c12, uint64_t c13) {
+    uint64_t c5, uint64_t c6, uint64_t c7, uint64_t c8, uint64_t c9, uint64_t c10, uint64_t c11, uint64_t c12, uint64_t c13, uint64_t c14) {
     HexHotkey *h = (HexHotkey *)(uintptr_t)handle;
     if (!h) return 0;
-    uint64_t vals[HK_SWALLOW_MAX] = { c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13 };
+    uint64_t vals[HK_SWALLOW_MAX] = { c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14 };
     for (size_t i = 0; i < HK_SWALLOW_MAX; i++) atomic_store_explicit(&h->swallow_chords[i], vals[i], memory_order_release);
     return 1;
 }

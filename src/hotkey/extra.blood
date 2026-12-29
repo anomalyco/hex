@@ -59,6 +59,7 @@ priv fn extra_hotkey_conflict_in(
     if cancel is .Some(b) && hotkey_chords_conflict(cand, b) { return .Some(ShortcutSlot.Cancel.label()) }
     if cap_cfg.toolbar_hotkey is .Some(b) && hotkey_chords_conflict(cand, b) { return .Some(ShortcutSlot.CapToolbar.label()) }
     if cap_cfg.area_hotkey is .Some(b) && hotkey_chords_conflict(cand, b) { return .Some(ShortcutSlot.CapArea.label()) }
+    if cap_cfg.repeat_area_hotkey is .Some(b) && hotkey_chords_conflict(cand, b) { return .Some(ShortcutSlot.CapRepeatArea.label()) }
     if cap_cfg.window_hotkey is .Some(b) && hotkey_chords_conflict(cand, b) { return .Some(ShortcutSlot.CapWindow.label()) }
     if cap_cfg.screen_hotkey is .Some(b) && hotkey_chords_conflict(cand, b) { return .Some(ShortcutSlot.CapScreen.label()) }
     if cap_cfg.text_hotkey is .Some(b) && hotkey_chords_conflict(cand, b) { return .Some(ShortcutSlot.CapOcr.label()) }

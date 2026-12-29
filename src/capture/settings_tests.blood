@@ -57,7 +57,7 @@ test "capture settings panel height grows for JPEG and clears its top" {
     let png_bottom = capture_settings_panel_bottom(100.0, CaptureSettings {})
     let jpeg_bottom = capture_settings_panel_bottom(100.0, CaptureSettings { format: CaptureFormat.Jpeg })
     let hist_bottom = capture_settings_panel_bottom(100.0, CaptureSettings { history_enabled: true })
-    let total_rows: f32 = 26.0
+    let total_rows: f32 = 27.0
         + (if host_overlays_supported() { 7.0 } else { 0.0 })
         + (if host_overlay_sharing_supported() { 1.0 } else { 0.0 })
         + (if std.os.macos() { 6.0 } else { 0.0 })
@@ -219,7 +219,7 @@ test "capture settings clicks card 3 shortcut record and clear" {
     let top_y = 90.0
     let card3 = csv_layout(width, top_y, CaptureFormat.Png).card3
     let binding = HotkeyBinding.paste_last_default()
-    let data = CaptureSettingsPanelData { cfg: CaptureSettings { area_hotkey: .Some(binding) } }
+    let data = CaptureSettingsPanelData { cfg: CaptureSettings { area_hotkey: .Some(binding), repeat_area_hotkey: .Some(binding) } }
 
     let tb_row = csv_row(card3, 0)
     let (tbx, tby) = csv_test_center(csv_shortcut_button_rect(tb_row, "Not set", false))
@@ -234,19 +234,31 @@ test "capture settings clicks card 3 shortcut record and clear" {
     let (rx, ry) = csv_test_center(csv_shortcut_button_rect(area_row, area_lbl, true))
     assert capture_settings_panel_click(width, top_y, data, rx, ry) == .Some(CaptureSettingAction.RecordShortcut { slot: ShortcutSlot.CapArea })
 
-    let window_row = csv_row(card3, 2)
+    let repeat_row = csv_row(card3, 2)
+    let (pclx, pcly) = csv_test_center(csv_shortcut_clear_rect(repeat_row))
+    assert capture_settings_panel_click(width, top_y, data, pclx, pcly) == .Some(CaptureSettingAction.ClearShortcut { slot: ShortcutSlot.CapRepeatArea })
+    let repeat_lbl = csv_shortcut_label(false, ShortcutSlot.Primary, .Some(binding), ShortcutSlot.CapRepeatArea)
+    assert repeat_lbl == hotkey_verb_keys(binding)
+    let (prx, pry) = csv_test_center(csv_shortcut_button_rect(repeat_row, repeat_lbl, true))
+    assert capture_settings_panel_click(width, top_y, data, prx, pry) == .Some(CaptureSettingAction.RecordShortcut { slot: ShortcutSlot.CapRepeatArea })
+    let rfb = ui.engine.FrameBuffers.new()
+    let rtb: Vec<u8> = []
+    draw_capture_settings_panel(mut rfb, mut rtb, width, top_y, data, Pointer {}, ui.Rect.new(0.0, 0.0, width, 2000.0), Palette.dark())
+    assert (std.text.from_utf8(rtb) ?? "").contains("Capture previous area")
+
+    let window_row = csv_row(card3, 3)
     let (wx, wy) = csv_test_center(csv_shortcut_button_rect(window_row, "Not set", false))
     assert capture_settings_panel_click(width, top_y, data, wx, wy) == .Some(CaptureSettingAction.RecordShortcut { slot: ShortcutSlot.CapWindow })
-    let (ocx, ocy) = csv_test_center(csv_shortcut_button_rect(csv_row(card3, 4), "Not set", false))
+    let (ocx, ocy) = csv_test_center(csv_shortcut_button_rect(csv_row(card3, 5), "Not set", false))
     assert capture_settings_panel_click(width, top_y, data, ocx, ocy) == .Some(CaptureSettingAction.RecordShortcut { slot: ShortcutSlot.CapOcr })
-    let (hx, hy) = csv_test_center(csv_shortcut_button_rect(csv_row(card3, 5), "Not set", false))
+    let (hx, hy) = csv_test_center(csv_shortcut_button_rect(csv_row(card3, 6), "Not set", false))
     assert capture_settings_panel_click(width, top_y, data, hx, hy) == .Some(CaptureSettingAction.RecordShortcut { slot: ShortcutSlot.CapHistory })
-    let (rcx, rcy) = csv_test_center(csv_shortcut_button_rect(csv_row(card3, 6), "Not set", false))
+    let (rcx, rcy) = csv_test_center(csv_shortcut_button_rect(csv_row(card3, 7), "Not set", false))
     assert capture_settings_panel_click(width, top_y, data, rcx, rcy) == .Some(CaptureSettingAction.RecordShortcut { slot: ShortcutSlot.CapRecord })
-    let (anx, any2) = csv_test_center(csv_shortcut_button_rect(csv_row(card3, 7), "Not set", false))
+    let (anx, any2) = csv_test_center(csv_shortcut_button_rect(csv_row(card3, 8), "Not set", false))
     assert capture_settings_panel_click(width, top_y, data, anx, any2) == .Some(CaptureSettingAction.RecordShortcut { slot: ShortcutSlot.CapAnnotate })
 
-    let screen_row = csv_row(card3, 3)
+    let screen_row = csv_row(card3, 4)
     let rec_data = CaptureSettingsPanelData { recording_hotkey: true, recording_slot: ShortcutSlot.CapScreen }
     let (sx, sy) = csv_test_center(csv_shortcut_button_rect(screen_row, "Press shortcut…", false))
     assert capture_settings_panel_click(width, top_y, rec_data, sx, sy) == .Some(CaptureSettingAction.RecordShortcut { slot: ShortcutSlot.CapScreen })
@@ -257,7 +269,7 @@ test "capture settings clicks card 3 shortcut record and clear" {
     assert show_sym == host_sym_hotkeys_supported()
     if show_sym {
         let sym_c3 = csv_layout_for(width, top_y, CaptureFormat.Png, true, false).card3
-        let sym_row = csv_row(sym_c3, 8)
+        let sym_row = csv_row(sym_c3, 9)
         let (p_x, p_y) = csv_test_center(csv_button_rect(sym_row, "", "Set up…"))
         assert capture_settings_panel_click(width, top_y, sym_data, p_x, p_y) == .Some(CaptureSettingAction.PromptSymHotkeys { restore: false })
 

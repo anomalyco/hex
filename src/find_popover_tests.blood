@@ -410,7 +410,7 @@ priv fn sc_test_find_row(entries: [ShortcutEntry], prefix: str) -> u64 {
     entries.len()
 }
 
-test "Shortcuts sheet marks only the 9 configurable Global rows with a slot" {
+test "Shortcuts sheet marks only the 12 configurable Global rows with a slot" {
     let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.cmd_shift())
     let rows = shortcuts_build_entries_for(snap, CaptureSettings {}, "", .Mac)
     let slots: Vec<ShortcutSlot> = []
@@ -433,6 +433,7 @@ test "Shortcuts sheet marks only the 9 configurable Global rows with a slot" {
         .Cancel,
         .CapToolbar,
         .CapArea,
+        .CapRepeatArea,
         .CapWindow,
         .CapScreen,
         .CapOcr,
@@ -466,15 +467,14 @@ test "Shortcuts sheet clicks configurable rows (set, unset, scrolled, filtered) 
         assert companion_dispatch(mut st, 0, snap, sc_test_down(a_rect.x + a_rect.w - 20.0, a_rect.y + a_rect.h * 0.5)) == .ExtraSettings { act: .BeginRecordSlot { slot: .CapArea } }
         assert st.shortcuts.open
 
-        // Clicking a non-configurable Global row (Quit) does nothing.
+        // Scrolling moves hit targets and clips rows scrolled behind the header/footer.
+        st.shortcuts.scroll_y = 68.0
+        // Clicking a non-configurable Global row (Quit, now scrolled into view) does nothing.
         let q_idx = sc_test_find_row(rows.view_of(), "Quit ")
-        let q_rect = sc_entry_rect(card, rows.view_of(), 0.0, q_idx) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        let q_rect = sc_entry_rect(card, rows.view_of(), st.shortcuts.scroll_y, q_idx) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
         assert q_rect.y + q_rect.h * 0.5 < clip.y + clip.h
         assert companion_dispatch(mut st, 0, snap, sc_test_down(q_rect.x + 20.0, q_rect.y + q_rect.h * 0.5)) == .None
         assert st.shortcuts.open
-
-        // Scrolling moves hit targets and clips rows scrolled behind the header/footer.
-        st.shortcuts.scroll_y = 68.0
         let p_scrolled = sc_entry_rect(card, rows.view_of(), st.shortcuts.scroll_y, p_idx) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
         assert p_scrolled.y + p_scrolled.h * 0.5 < clip.y
         assert companion_dispatch(mut st, 0, snap, sc_test_down(p_scrolled.x + 20.0, card.y + 24.0)) == .None

@@ -1,0 +1,146 @@
+/// Last completed `Area` still-capture memory and direct `Capture previous area` dispatch.
+/// In-memory only: resets when the app quits. Calls `host_*` wrappers only; zero direct `hex_host.*` calls.
+namespace hex
+
+/// Remembered area from the most recent completed `Area` still shot, plus the display bounds
+/// observed when it was captured. Non-`Copy` at 72 bytes (above the 64-byte `large_copy_struct` limit).
+@derive(Show)
+priv struct LastCaptureArea {
+    display_id: u64 = 0
+    x: f64 = 0.0
+    y: f64 = 0.0
+    w: f64 = 0.0
+    h: f64 = 0.0
+    disp_x: f64 = 0.0
+    disp_y: f64 = 0.0
+    disp_w: f64 = 0.0
+    disp_h: f64 = 0.0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn cap_rect_finite(x: f64, y: f64, w: f64, h: f64) -> bool {
+    std.f64.is_finite(x) && std.f64.is_finite(y) && std.f64.is_finite(w) && std.f64.is_finite(h)
+}
+
+/// Whether a remembered area is still safe to re-capture on the display's current bounds.
+/// Requires finite positive geometry, unchanged display bounds within 0.5 pt, and the rect
+/// contained in the display (0.5 pt tolerance; handles negative secondary-display origins).
+@budget(max_heap_allocs: 0)
+priv fn cap_last_area_valid(area: LastCaptureArea, ok: bool, dx: f64, dy: f64, dw: f64, dh: f64) -> bool {
+    if !ok || area.display_id == 0 { return false }
+    if !cap_rect_finite(area.x, area.y, area.w, area.h) { return false }
+    if !cap_rect_finite(area.disp_x, area.disp_y, area.disp_w, area.disp_h) { return false }
+    if !cap_rect_finite(dx, dy, dw, dh) { return false }
+    if area.w <= 0.0 || area.h <= 0.0 || dw <= 0.0 || dh <= 0.0 { return false }
+    let tol: f64 = 0.5
+    if std.f64.abs(dx - area.disp_x) > tol { return false }
+    if std.f64.abs(dy - area.disp_y) > tol { return false }
+    if std.f64.abs(dw - area.disp_w) > tol { return false }
+    if std.f64.abs(dh - area.disp_h) > tol { return false }
+    if area.x < dx - tol || area.y < dy - tol { return false }
+    if area.x + area.w > dx + dw + tol { return false }
+    if area.y + area.h > dy + dh + tol { return false }
+    true
+}
+
+/// Builds the remembered area for an `Area` still shot only when its display geometry validates.
+@budget(max_heap_allocs: 0)
+priv fn cap_make_last_area(shot: CaptureShotTarget, ok: bool, dx: f64, dy: f64, dw: f64, dh: f64) -> Option<LastCaptureArea> {
+    if !(shot.mode is .Area) { return .None }
+    let did = capture_shot_display_id(shot)
+    if did == 0 { return .None }
+    let area = LastCaptureArea {
+        display_id: did,
+        x: shot.x,
+        y: shot.y,
+        w: shot.w,
+        h: shot.h,
+        disp_x: dx,
+        disp_y: dy,
+        disp_w: dw,
+        disp_h: dh,
+    }
+    if !cap_last_area_valid(area, ok, dx, dy, dw, dh) { return .None }
+    .Some(area)
+}
+
+/// Records the remembered area after a completed `Area` still shot; ignores other modes and display 0.
+priv fn cap_record_last_area(mut app: LiveRuntime, shot: CaptureShotTarget) needs { hex_host.StatusHost } {
+    if !(shot.mode is .Area) { return }
+    let did = capture_shot_display_id(shot)
+    if did == 0 { return }
+    let (ok, dx, dy, dw, dh) = host_display_rect(did)
+    if cap_make_last_area(shot, ok, dx, dy, dw, dh) is .Some(area) {
+        let was_none = app.capture.last_area is .None
+        app.capture.last_area = .Some(area)
+        if was_none { app.menu.captures_dirty = true }
+    }
+}
+
+/// Captures the remembered area directly, falling back to the barless `Area` picker when stale or absent.
+priv fn trigger_live_capture_repeat_area(mut app: LiveRuntime, now_ms: u64) -> bool
+    needs { hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs }
+{
+    let picker = CapturePicker {}
+    trigger_live_capture_repeat_area_with(mut app, now_ms, mut picker)
+}
+
+priv fn trigger_live_capture_repeat_area_with(
+    mut app: LiveRuntime,
+    now_ms: u64,
+    mut picker: CapturePicker,
+) -> bool needs { hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs } {
+    if !app.capture.settings.enabled || !(app.annot.phase is .Idle) { return false }
+    if app.capture.phase is .RecSetup {
+        let io = RecHudIo { in_memory: picker.in_memory }
+        cap_cancel_rec_setup_with(mut app.capture, mut io)
+        return true
+    }
+    if app.capture.phase is .Picking || app.capture.phase is .Countdown {
+        if app.capture.phase is .Picking {
+            if picker.in_memory { picker.closes += 1 } else { host_picker_close() }
+            if app.capture.rec_hud.pick_for_setup {
+                let io = RecHudIo { in_memory: picker.in_memory }
+                cap_reset_rec_controls_with(mut app.capture, mut io)
+                app.capture.rec_hud_display_id = 0
+            }
+        }
+        cap_hide_countdown_pill_with(mut app.capture, mut picker)
+        app.capture.pending_shot = .None
+        app.capture.phase = .Idle
+        return true
+    }
+    if cap_phase_rec_active(app.capture.phase) { return false }
+    if !cap_ensure_capture_ready(mut app, picker) { return false }
+    let area_opt = app.capture.last_area.clone()
+    if area_opt is .Some(area) {
+        let valid = if area.display_id > 0 {
+            let (ok, dx, dy, dw, dh) = if picker.in_memory {
+                if picker.display_id == area.display_id {
+                    (true, picker.display_x, picker.display_y, picker.display_w, picker.display_h)
+                } else {
+                    (false, 0.0f64, 0.0f64, 0.0f64, 0.0f64)
+                }
+            } else {
+                host_display_rect(area.display_id)
+            }
+            cap_last_area_valid(area, ok, dx, dy, dw, dh)
+        } else { false }
+        if valid {
+            let shot = CaptureShotTarget {
+                mode: .Area,
+                target_id: area.display_id,
+                display_id: area.display_id,
+                x: area.x,
+                y: area.y,
+                w: area.w,
+                h: area.h,
+            }
+            app.capture.last_error = ""
+            return cap_shoot_still_with(mut app, shot, now_ms, mut picker)
+        }
+        app.capture.last_area = .None
+        app.menu.captures_dirty = true
+    }
+    trigger_live_capture_launch_with(mut app, .Area, .Direct, mut picker)
+}

@@ -262,6 +262,11 @@ priv fn upa_store_slot_binding(mut app: LiveRuntime, slot: ShortcutSlot, b: Opti
             let _ = capture_clear_record_hotkey_clash(mut app.capture.settings)
             persist_live_capture_settings(mut app, mut db)
         }
+        ShortcutSlot.CapRepeatArea => {
+            app.capture.settings.repeat_area_hotkey = b
+            let _ = capture_clear_record_hotkey_clash(mut app.capture.settings)
+            persist_live_capture_settings(mut app, mut db)
+        }
         ShortcutSlot.CapWindow => {
             app.capture.settings.window_hotkey = b
             let _ = capture_clear_record_hotkey_clash(mut app.capture.settings)

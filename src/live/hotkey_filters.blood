@@ -15,9 +15,9 @@ priv struct HotkeyWakeFilter {
     bare_mod_spec: u64 = 0
 }
 
-/// Exact key-chord table mirrored into the host tap: `c0..c6` hold secondary shortcuts,
+/// Exact key-chord table mirrored into the host tap (15 slots): `c0..c6` hold secondary shortcuts,
 /// `c7` holds the primary dictation key chord, `c8..c11` hold extra dictation shortcuts,
-/// and `c12..c13` hold capture toolbar and capture history shortcuts.
+/// and `c12..c14` hold capture toolbar, history, and repeat-area shortcuts.
 @derive(Eq)
 priv struct HotkeySwallowChords {
     valid: bool = false
@@ -35,6 +35,7 @@ priv struct HotkeySwallowChords {
     c11: u64 = 0
     c12: u64 = 0
     c13: u64 = 0
+    c14: u64 = 0
 }
 
 priv fn hk_binding_has_mod(b: HotkeyBinding) -> bool {
@@ -109,6 +110,7 @@ priv fn compute_hotkey_wake_filter(
         hk_add_key_binding(mut f, cap_cfg.screen_hotkey)
         hk_add_key_binding(mut f, cap_cfg.text_hotkey)
         hk_add_key_binding(mut f, cap_cfg.history_hotkey)
+        hk_add_key_binding(mut f, cap_cfg.repeat_area_hotkey)
         hk_add_key_binding(mut f, cap_cfg.record_hotkey)
         hk_add_key_binding(mut f, cap_cfg.annotate_hotkey)
     }
@@ -156,13 +158,14 @@ priv fn compute_hotkey_swallow_chords_for(
     let c4 = hk_encode_swallow_chord(cap_cfg.text_hotkey)
     let c12 = hk_encode_swallow_chord(cap_cfg.toolbar_hotkey)
     let c13 = hk_encode_swallow_chord(cap_cfg.history_hotkey)
+    let c14 = hk_encode_swallow_chord(cap_cfg.repeat_area_hotkey)
     if !hk_can_preempt_for_secondary(take, hk_active_matcher(ls)) {
-        return HotkeySwallowChords { valid: true, c0, c1, c2, c3, c4, c7, c8, c9, c10, c11, c12, c13 }
+        return HotkeySwallowChords { valid: true, c0, c1, c2, c3, c4, c7, c8, c9, c10, c11, c12, c13, c14 }
     }
     HotkeySwallowChords {
         valid: true, c0, c1, c2, c3, c4,
         c5: hk_encode_swallow_chord(cap_cfg.record_hotkey),
         c6: hk_encode_swallow_chord(cap_cfg.annotate_hotkey),
-        c7, c8, c9, c10, c11, c12, c13,
+        c7, c8, c9, c10, c11, c12, c13, c14,
     }
 }

@@ -147,6 +147,7 @@ priv fn capture_slot_conflict_in(
     if paste_last is .Some(b) && hotkey_chords_conflict(cand, b) { return .Some(ShortcutSlot.PasteLast.label()) }
     if cancel is .Some(b) && hotkey_chords_conflict(cand, b) { return .Some(ShortcutSlot.Cancel.label()) }
     if capi_check_opt(slot, ShortcutSlot.CapArea, cand, cap_cfg.area_hotkey) is .Some(w) { return .Some(w) }
+    if capi_check_opt(slot, ShortcutSlot.CapRepeatArea, cand, cap_cfg.repeat_area_hotkey) is .Some(w) { return .Some(w) }
     if capi_check_opt(slot, ShortcutSlot.CapWindow, cand, cap_cfg.window_hotkey) is .Some(w) { return .Some(w) }
     if capi_check_opt(slot, ShortcutSlot.CapScreen, cand, cap_cfg.screen_hotkey) is .Some(w) { return .Some(w) }
     if capi_check_opt(slot, ShortcutSlot.CapOcr, cand, cap_cfg.text_hotkey) is .Some(w) { return .Some(w) }

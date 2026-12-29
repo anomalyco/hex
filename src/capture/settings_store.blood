@@ -90,6 +90,7 @@ priv fn load_capture_settings_for(mut db: bsqlite.Database, use_macos_defaults: 
         screen_hotkey: cap_load_hotkey(mut db, "capture_screen_hotkey"),
         text_hotkey: cap_load_hotkey(mut db, "capture_text_hotkey"),
         history_hotkey: cap_load_hotkey(mut db, "capture_history_hotkey"),
+        repeat_area_hotkey: cap_load_hotkey(mut db, "capture_repeat_area_hotkey"),
         record_hotkey: cap_load_hotkey(mut db, "capture_record_hotkey"),
         annotate_hotkey: cap_load_hotkey(mut db, "capture_annotate_hotkey"),
         intro_seen: cap_load_bool(mut db, "capture_intro_seen", false),
@@ -133,6 +134,7 @@ priv fn save_capture_settings(mut db: bsqlite.Database, s: CaptureSettings) need
     history_set_setting(mut db, "capture_screen_hotkey", format_paste_last_setting(s.screen_hotkey))?
     history_set_setting(mut db, "capture_text_hotkey", format_paste_last_setting(s.text_hotkey))?
     history_set_setting(mut db, "capture_history_hotkey", format_paste_last_setting(s.history_hotkey))?
+    history_set_setting(mut db, "capture_repeat_area_hotkey", format_paste_last_setting(s.repeat_area_hotkey))?
     history_set_setting(mut db, "capture_record_hotkey", format_paste_last_setting(s.record_hotkey))?
     history_set_setting(mut db, "capture_annotate_hotkey", format_paste_last_setting(s.annotate_hotkey))?
     history_set_setting(mut db, "capture_intro_seen", cap_bool_setting_str(s.intro_seen))?

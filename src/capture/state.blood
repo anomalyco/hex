@@ -156,6 +156,7 @@ priv struct CaptureSettings {
     screen_hotkey: Option<HotkeyBinding> = .None
     text_hotkey: Option<HotkeyBinding> = .None
     history_hotkey: Option<HotkeyBinding> = .None
+    repeat_area_hotkey: Option<HotkeyBinding> = .None
     record_hotkey: Option<HotkeyBinding> = .None
     annotate_hotkey: Option<HotkeyBinding> = .None
     intro_seen: bool = false
@@ -595,6 +596,11 @@ priv struct CapturePicker {
     opened_freeze: Vec<bool> = []
     opened_hide_toolbar: Vec<bool> = []
     cursor_display_id: u64 = 0
+    display_id: u64 = 0
+    display_x: f64 = 0.0
+    display_y: f64 = 0.0
+    display_w: f64 = 1440.0
+    display_h: f64 = 900.0
     shots: Vec<CaptureShotTarget> = []
     pill_titles: Vec<str> = []
     pill_hides: u64 = 0
@@ -640,6 +646,7 @@ priv struct LiveCaptureRuntime {
     rec_hud: RecHudMeta = RecHudMeta {}
     settings_dirty: bool = false
     pending_shot: Option<CaptureShotTarget> = .None
+    last_area: Option<LastCaptureArea> = .None
     countdown_shown_sec: u64 = 0
     ocr: LiveOcrState = LiveOcrState {}
     last_now_ms: u64 = 0
