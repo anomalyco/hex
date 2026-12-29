@@ -526,7 +526,7 @@ priv fn apply_capture_setting_action(mut app: LiveRuntime, act: CaptureSettingAc
             save_cap = true
         }
         CaptureSettingAction.ToggleScale1x => {
-            app.capture.settings.scale_1x = !app.capture.settings.scale_1x
+            app.capture.settings.image_1x = !app.capture.settings.image_1x
             save_cap = true
         }
         CaptureSettingAction.ToggleCopyFile => {
@@ -639,6 +639,13 @@ priv fn apply_capture_setting_action(mut app: LiveRuntime, act: CaptureSettingAc
         CaptureSettingAction.ClearShortcut { slot } => {
             cancel_hotkey_recording(mut app)
             let _ = upa_store_slot_binding(mut app, slot, .None, mut db)
+            return
+        }
+        CaptureSettingAction.ResetShortcut { slot } => {
+            cancel_hotkey_recording(mut app)
+            if csv_shortcut_default(slot) is .Some(def) {
+                let _ = upa_store_slot_binding(mut app, slot, .Some(def), mut db)
+            }
             return
         }
         CaptureSettingAction.PromptSymHotkeys { restore } => {

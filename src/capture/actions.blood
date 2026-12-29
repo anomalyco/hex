@@ -183,7 +183,7 @@ priv fn trigger_live_capture_launch_with(mut app: LiveRuntime, mode: CaptureMode
 priv fn cap_shoot_still_with(mut app: LiveRuntime, shot: CaptureShotTarget, now_ms: u64, mut picker: CapturePicker) -> bool
     needs { hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs }
 {
-    if !app.capture.settings.save_file && !app.capture.settings.copy_file {
+    if !cap_still_save_file(app.capture.settings) && !cap_still_copy_file(app.capture.settings) && cap_still_destination(app.capture.settings) == ScreenshotDestination.None {
         app.capture.last_error = "Enable Save or Copy to capture screenshots."
         return false
     }
@@ -192,8 +192,8 @@ priv fn cap_shoot_still_with(mut app: LiveRuntime, shot: CaptureShotTarget, now_
         return true
     }
     let native_mode: u64 = match shot.mode { CaptureMode.Screen => 0u64, CaptureMode.Window => 1u64, _ => 2u64 }
-    let save_user = app.capture.settings.save_file
-    let save_priv = !save_user && app.capture.settings.history_enabled
+    let save_user = cap_still_save_file(app.capture.settings)
+    let save_priv = !save_user && !app.capture.settings.copy_only && app.capture.settings.history_enabled
     let want_lease = !save_user && !save_priv && cap_needs_still_lease(app.capture.settings)
     let local_ms = if save_user || save_priv || want_lease {
         capture_local_epoch_ms(now_ms, host_local_tz_offset_secs(now_ms))
@@ -208,8 +208,8 @@ priv fn cap_shoot_still_with(mut app: LiveRuntime, shot: CaptureShotTarget, now_
     let opts = HostScreenCaptureOptions {
         format_jpeg: app.capture.settings.format is .Jpeg,
         jpeg_quality: app.capture.settings.jpeg_quality,
-        scale_1x: app.capture.settings.scale_1x,
-        copy_clip: app.capture.settings.copy_file,
+        scale_1x: app.capture.settings.image_1x,
+        copy_clip: cap_still_copy_file(app.capture.settings),
     }
     cap_push_capture_style(app.capture.settings)
     let captured = host_screen_capture_png(native_mode, shot.target_id, shot.x, shot.y, shot.w, shot.h, opts, out_path)
@@ -234,7 +234,7 @@ priv fn cap_shoot_still_with(mut app: LiveRuntime, shot: CaptureShotTarget, now_
 priv fn cap_commit_still_with(mut app: LiveRuntime, shot: CaptureShotTarget, now_ms: u64, mut picker: CapturePicker) -> bool
     needs { hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs }
 {
-    if !app.capture.settings.save_file && !app.capture.settings.copy_file {
+    if !cap_still_save_file(app.capture.settings) && !cap_still_copy_file(app.capture.settings) && cap_still_destination(app.capture.settings) == ScreenshotDestination.None {
         app.capture.last_error = "Enable Save or Copy to capture screenshots."
         return false
     }
@@ -403,6 +403,9 @@ priv fn step_live_capture(mut app: LiveRuntime, now_ms: u64)
                         let pushed = host_thumb_push(done_path, cap_thumb_kind_code(.Recording, is_temp), app.capture.settings.stack_corner.code())
                         if pushed == 0 { app.capture.delivery_error_cue = true }
                     }
+                    if app.capture.settings.record_open_editor && is_editable_video_path(done_path) && host_rec_editor_open(done_path) {
+                        qa_mark_thumb_editor_open(mut app.capture, done_path)
+                    }
                 } else {
                     cap_report_error(mut app, cap_rec_error_msg("Screen recording produced no file."), true)
                 }
@@ -514,6 +517,9 @@ priv fn refresh_captures_ui_at(mut app: LiveRuntime, now_ms: u64) needs { std.sy
 priv fn apply_captures_ui_action(mut app: LiveRuntime, act: CapturesUiAction, now_ms: u64, mut db: bsqlite.Database)
     needs { ui.WindowHost, hex_host.PasteHost, hex_host.StatusHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.AsrHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs }
 {
+    if !(act is CapturesUiAction.TrashRow) {
+        app.history.captures.confirm_trash_path = ""
+    }
     match act {
         CapturesUiAction.SetFilter { filter } => {
             if app.history.captures.settings_open {
@@ -579,7 +585,11 @@ priv fn apply_captures_ui_action(mut app: LiveRuntime, act: CapturesUiAction, no
                 app.history.dirty = true
             }
         }
-        CapturesUiAction.TrashRow { index } => captures_stage_trash_row(mut app, index, now_ms)
+        CapturesUiAction.TrashRow { index } => captures_request_trash_row(mut app, index, now_ms)
+        CapturesUiAction.CancelTrash => {
+            app.history.captures.confirm_trash_path = ""
+            app.history.dirty = true
+        }
         CapturesUiAction.UndoTrash => captures_undo_trash(mut app)
         CapturesUiAction.PinRow { index } => captures_pin_row(mut app, index)
         CapturesUiAction.ClearSearch => captures_clear_search(mut app.history)

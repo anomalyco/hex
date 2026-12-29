@@ -420,3 +420,119 @@ test "capture copy_closes defaults true, appears in shot rows, round-trips and t
         assert load_capture_settings(mut db).copy_closes
     }
 }
+
+test "capture settings inline shortcut Reset (#4100): defaults, bounds, hover hint, click, and action" {
+    // Default lookup: 7 macOS slots have defaults; CapRepeatArea, CapAnnotate, and non-macOS do not.
+    assert csv_shortcut_default_for(.CapToolbar, true) == .Some(cap_default_toolbar_hotkey())
+    assert csv_shortcut_default_for(.CapArea, true) == .Some(cap_default_area_hotkey())
+    assert csv_shortcut_default_for(.CapOcr, true) == .Some(cap_default_text_hotkey())
+    assert csv_shortcut_default_for(.CapWindow, true) == .Some(cap_default_window_hotkey())
+    assert csv_shortcut_default_for(.CapScreen, true) == .Some(cap_default_screen_hotkey())
+    assert csv_shortcut_default_for(.CapHistory, true) == .Some(cap_default_history_hotkey())
+    assert csv_shortcut_default_for(.CapRecord, true) == .Some(cap_default_record_hotkey())
+    assert csv_shortcut_default_for(.CapRepeatArea, true) is .None
+    assert csv_shortcut_default_for(.CapAnnotate, true) is .None
+    assert csv_shortcut_default_for(.CapArea, false) is .None
+
+    let custom = cap_macos_area_hotkey()
+    assert csv_shortcut_can_reset_for(.CapArea, .None, true)
+    assert csv_shortcut_can_reset_for(.CapArea, .Some(custom), true)
+    assert !csv_shortcut_can_reset_for(.CapArea, .Some(cap_default_area_hotkey()), true)
+    assert !csv_shortcut_can_reset_for(.CapRepeatArea, .None, true)
+    assert !csv_shortcut_can_reset_for(.CapRepeatArea, .Some(custom), true)
+    assert !csv_shortcut_can_reset_for(.CapAnnotate, .None, true)
+    assert !csv_shortcut_can_reset_for(.CapArea, .None, false)
+
+    // Tooltip text matches #4100: compact on macOS, '+'-joined elsewhere.
+    assert csv_shortcut_reset_hint_for(cap_default_area_hotkey(), .Mac) == "Reset to ⌃⌥⌘2"
+    let linux_hint = csv_shortcut_reset_hint_for(cap_default_area_hotkey(), .Linux)
+    assert linux_hint.starts_with("Reset to ") && linux_hint.contains("+")
+
+    // Layout bounds at 880x660: Reset sits DS_SPACE_2 left of the shortcut button with matching height.
+    let w = DS_WINDOW_W
+    let top_y = 90.0
+    let card3 = csv_layout(w, top_y, CaptureFormat.Png).card3
+    let area_row = csv_row(card3, 1)
+    let area_btn = csv_shortcut_button_rect(area_row, "Not set", false)
+    let .Some(area_rr) = csv_shortcut_reset_rect_for(area_row, .CapArea, .None, "Not set", false, true) else {
+        assert false
+        return
+    }
+    assert area_rr.h == area_btn.h && area_rr.y == area_btn.y
+    assert std.f32.abs((area_rr.x + area_rr.w + DS_SPACE_2) - area_btn.x) < 0.01
+    assert area_rr.x > area_row.x + DS_ROW_PX + 120.0
+    // No Reset rect when at default or for slots without a default.
+    let def_lbl = hotkey_verb_keys(cap_default_area_hotkey())
+    assert csv_shortcut_reset_rect_for(area_row, .CapArea, .Some(cap_default_area_hotkey()), def_lbl, true, true) is .None
+    let rep_row = csv_row(card3, 2)
+    assert csv_shortcut_reset_rect_for(rep_row, .CapRepeatArea, .None, "Not set", false, true) is .None
+    // Changed binding places Reset left of the button and keeps the clear icon on the right.
+    let win_row = csv_row(card3, 3)
+    let cust_lbl = hotkey_verb_keys(custom)
+    let win_btn = csv_shortcut_button_rect(win_row, cust_lbl, true)
+    let win_clr = csv_shortcut_clear_rect(win_row)
+    let .Some(win_rr) = csv_shortcut_reset_rect_for(win_row, .CapWindow, .Some(custom), cust_lbl, true, true) else {
+        assert false
+        return
+    }
+    assert std.f32.abs((win_rr.x + win_rr.w + DS_SPACE_2) - win_btn.x) < 0.01
+    assert std.f32.abs((win_btn.x + win_btn.w + DS_SPACE_1) - win_clr.x) < 0.01
+    assert win_rr.x > win_row.x + DS_ROW_PX + 120.0
+
+    // Panel height stays unchanged (inline Reset adds no extra row or subtitle line).
+    let data = CaptureSettingsPanelData {
+        cfg: CaptureSettings {
+            toolbar_hotkey: .Some(cap_default_toolbar_hotkey()),
+            area_hotkey: .None,
+            repeat_area_hotkey: .None,
+            window_hotkey: .Some(custom),
+        },
+    }
+    assert capture_settings_panel_bottom_for(top_y, data) == capture_settings_panel_bottom(top_y, CaptureSettings {})
+
+    // Hit-testing and hover tooltip on the current OS.
+    let (arx, ary) = csv_test_center(area_rr)
+    let (wrx, wry) = csv_test_center(win_rr)
+    let (rpx, rpy) = (area_rr.x + area_rr.w * 0.5, rep_row.y + rep_row.h * 0.5)
+    let is_mac = std.os.macos()
+    assert capture_settings_panel_click(w, top_y, data, arx, ary) == (if is_mac { .Some(.ResetShortcut { slot: .CapArea }) } else { .Some(.RecordShortcut { slot: .CapArea }) })
+    assert capture_settings_panel_click(w, top_y, data, wrx, wry) == (if is_mac { .Some(.ResetShortcut { slot: .CapWindow }) } else { .Some(.RecordShortcut { slot: .CapWindow }) })
+    assert capture_settings_panel_click(w, top_y, data, rpx, rpy) == .Some(.RecordShortcut { slot: .CapRepeatArea })
+    let (abx, aby) = csv_test_center(area_btn)
+    assert capture_settings_panel_click(w, top_y, data, abx, aby) == .Some(.RecordShortcut { slot: .CapArea })
+
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+    let hov = Pointer { hover_x: arx, hover_y: ary, pointer_inside: true, mouse_down: false }
+    draw_capture_settings_panel(mut fb, mut tb, w, top_y, data, hov, ui.Rect.new(0.0, 0.0, w, 2400.0), Palette.dark())
+    let drawn = std.text.from_utf8(tb) ?? ""
+    assert drawn.contains("Reset to ⌃⌥⌘2") == is_mac
+
+    // --demo shortcut-reset parses cleanly.
+    assert CompanionDemo.parse("shortcut-reset,light") is .Ok
+
+    // Applying ResetShortcut restores and persists the default (and cancels active recording).
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = guide_app(mut db)
+        app.capture.settings.area_hotkey = .None
+        app.capture.settings.window_hotkey = .Some(custom)
+        app.capture.settings.repeat_area_hotkey = .None
+        upa_begin_slot_record(mut app, .CapArea)
+        assert app.settings.recorder.active
+        apply_capture_setting_action(mut app, .ResetShortcut { slot: .CapArea }, 1_000u64, mut db)
+        assert !app.settings.recorder.active
+        if is_mac {
+            assert app.capture.settings.area_hotkey == .Some(cap_default_area_hotkey())
+            assert app.history.captures.settings_data.cfg.area_hotkey == .Some(cap_default_area_hotkey())
+            assert load_capture_settings(mut db).area_hotkey == .Some(cap_default_area_hotkey())
+            apply_capture_setting_action(mut app, .ResetShortcut { slot: .CapWindow }, 2_000u64, mut db)
+            assert app.capture.settings.window_hotkey == .Some(cap_default_window_hotkey())
+        } else {
+            assert app.capture.settings.area_hotkey is .None
+        }
+        apply_capture_setting_action(mut app, .ResetShortcut { slot: .CapRepeatArea }, 3_000u64, mut db)
+        assert app.capture.settings.repeat_area_hotkey is .None
+    }
+}

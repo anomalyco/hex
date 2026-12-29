@@ -255,7 +255,7 @@ static inline void rh_draw_menu(CGContextRef ctx, CGRect mr, const RhState *st, 
         if (ctx) hg_draw_symbol(ctx, @"chevron.right", 9.5, NSFontWeightSemibold, CGRectGetMaxX(r) - RH_INSET - 3.0, CGRectGetMidY(r), rh_ink(st, HG_INK_3));
     }
     y = rh_menu_head(ctx, st, x, rh_menu_rule(ctx, st, x, y, w), w, @"Recording effects");
-    rh_switch_row(ctx, st, hits, CGRectMake(x, y, w, RH_OPT_H), @"Click highlights", (st->flags & RH_FLAG_CLICKS_ON) != 0, 6);
+    rh_switch_row(ctx, st, hits, CGRectMake(x, y, w, RH_OPT_H), @"Click highlights", (st->flags & RH_FLAG_CLICKS_ON) && (st->flags & RH_FLAG_HIDE_CLICKS_TILE) == 0, 6);
     rh_switch_row(ctx, st, hits, CGRectMake(x, y + RH_OPT_H, w, RH_OPT_H), @"Keyboard shortcuts", (st->flags & RH_FLAG_KEYS_ON) && (st->flags & RH_FLAG_SHOW_KEYS_TILE), 7);
     y = rh_menu_rule(ctx, st, x, y + 2.0 * RH_OPT_H, w);
 

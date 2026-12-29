@@ -24,7 +24,7 @@ enum {
     RH_FLAG_CAM_FRAME_SHIFT = 11, RH_FLAG_CAM_FRAME_MASK = 3ull << 11,
     RH_FLAG_SHOW_KEYS_TILE = 1ull << 13, RH_FLAG_CAM_UNAVAILABLE = 1ull << 14,
     RH_FLAG_MIC_UNAVAIL = 1ull << 15, RH_FLAG_SYS_UNAVAIL = 1ull << 16,
-    RH_FLAG_PAUSED = 1ull << 17,
+    RH_FLAG_PAUSED = 1ull << 17, RH_FLAG_HIDE_CLICKS_TILE = 1ull << 18,
 };
 enum {
     RH_ACT_NONE = 0, RH_ACT_STOP = 1, RH_ACT_DISCARD = 2,
@@ -320,11 +320,18 @@ static inline void rh_draw_setup_panel(CGContextRef ctx, CGRect pr, const RhStat
         hg_text(ctx, kModes[i][1], HG_F_BODY, left + 22.0, CGRectGetMidY(hit), tw + 1.0, -1, ink);
     }
 
-    // What it hears and shows: equal columns, so four or five toggles are evenly spread edge to edge.
+    // What it hears and shows: equal columns, so three, four or five toggles are evenly spread edge to edge.
+    BOOL showClicks = (st->flags & RH_FLAG_HIDE_CLICKS_TILE) == 0;
     BOOL showKeys = (st->flags & RH_FLAG_SHOW_KEYS_TILE) != 0;
-    int n = showKeys ? 5 : 4;
+    const RhTile *tiles[5];
+    int n = 0;
+    for (int i = 0; i < 5; i++) {
+        if (RH_TILES[i].tag == RH_HIT_TILE_CLICKS && !showClicks) continue;
+        if (RH_TILES[i].tag == RH_HIT_TILE_KEYS && !showKeys) continue;
+        tiles[n++] = &RH_TILES[i];
+    }
     CGFloat col = w / n;
-    for (int i = 0; i < n; i++) rh_draw_toggle(ctx, CGRectMake(x + i * col, pr.origin.y + RH_TILE_Y, col, RH_TOGGLE_ROW_H), &RH_TILES[i], st, hits);
+    for (int i = 0; i < n; i++) rh_draw_toggle(ctx, CGRectMake(x + i * col, pr.origin.y + RH_TILE_Y, col, RH_TOGGLE_ROW_H), tiles[i], st, hits);
 
     // What to do: Options opens beside the card, and the one red button records.
     CGFloat fy = pr.origin.y + RH_FOOT_Y, ow = rh_options_w();

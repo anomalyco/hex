@@ -21,6 +21,7 @@ enum {
     RH_FLAG_CAM_FRAME_SHIFT = 11, RH_FLAG_CAM_FRAME_MASK = 3u << 11,
     RH_FLAG_SHOW_KEYS_TILE = 1u << 13, RH_FLAG_CAM_UNAVAILABLE = 1u << 14,
     RH_FLAG_MIC_UNAVAIL = 1u << 15, RH_FLAG_SYS_UNAVAIL = 1u << 16,
+    RH_FLAG_HIDE_CLICKS_TILE = 1u << 18,
 };
 enum {
     RH_ACT_NONE = 0, RH_ACT_STOP = 1, RH_ACT_DISCARD = 2, RH_ACT_TOGGLE_MIC = 3,
@@ -399,9 +400,17 @@ static inline void rh_draw_setup_panel(HgGfx *g, HgGfx *mg, HgRect pr, const RhS
         rh_ico_mode(g, i, left + 7.0f, (hit.t + hit.b) * 0.5f, ink);
         hg_draw_text(g, kModes[i], hg_rc(left + 19.0f, hit.t, tw + 2.0f, RH_CTRL_H), 12.5f, 500u, ink, 0, 2, 0, 0);
     }
-    int n = (st->flags & RH_FLAG_SHOW_KEYS_TILE) ? 5 : 4;
+    bool show_clicks = (st->flags & RH_FLAG_HIDE_CLICKS_TILE) == 0;
+    bool show_keys = (st->flags & RH_FLAG_SHOW_KEYS_TILE) != 0;
+    const RhTile *tiles[5];
+    int n = 0;
+    for (int i = 0; i < 5; i++) {
+        if (kRhTiles[i].tag == RH_HIT_TILE_CLICKS && !show_clicks) continue;
+        if (kRhTiles[i].tag == RH_HIT_TILE_KEYS && !show_keys) continue;
+        tiles[n++] = &kRhTiles[i];
+    }
     float col = w / (float)n;
-    for (int i = 0; i < n; i++) rh_draw_toggle(g, mg, hg_rc(x + (float)i * col, pr.t + RH_TILE_Y, col, RH_TOGGLE_ROW_H), &kRhTiles[i], st, hl);
+    for (int i = 0; i < n; i++) rh_draw_toggle(g, mg, hg_rc(x + (float)i * col, pr.t + RH_TILE_Y, col, RH_TOGGLE_ROW_H), tiles[i], st, hl);
 
     float fy = pr.t + RH_FOOT_Y, otw = rh_tw(mg, L"Options", 12.5f, 500u, 0), ow = 14.0f + otw + 26.0f;
     HgRect opt = hg_rc(x, fy, ow, RH_CTRL_H), rec = hg_rc(x + ow + 8.0f, fy, w - ow - 8.0f, RH_CTRL_H);
@@ -597,7 +606,8 @@ static inline void rh_draw_menu(HgGfx *g, HgGfx *mg, HgRect mr, const RhState *s
         rh_ico_chevron(g, r.r - RH_INSET - 3.0f, (r.t + r.b) * 0.5f, 3.2f, 2, 1.3f, rh_ink(st->dark, HG_INK_3));
     }
     y = rh_menu_head(g, st, x, rh_menu_rule(g, st, x, y, w), w, L"Recording effects");
-    rh_switch_row(g, st, hl, hg_rc(x, y, w, RH_OPT_H), L"Click highlights", (st->flags & RH_FLAG_CLICKS_ON) != 0, 6);
+    rh_switch_row(g, st, hl, hg_rc(x, y, w, RH_OPT_H), L"Click highlights",
+                  (st->flags & RH_FLAG_CLICKS_ON) && !(st->flags & RH_FLAG_HIDE_CLICKS_TILE), 6);
     rh_switch_row(g, st, hl, hg_rc(x, y + RH_OPT_H, w, RH_OPT_H), L"Keyboard shortcuts",
                   (st->flags & RH_FLAG_KEYS_ON) && (st->flags & RH_FLAG_SHOW_KEYS_TILE), 7);
     y = rh_menu_rule(g, st, x, y + 2.0f * RH_OPT_H, w);

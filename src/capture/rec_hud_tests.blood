@@ -58,6 +58,12 @@ test "rec hud: picker enters RecSetup for Area, Screen, and Window (flag 4) and 
         assert (fl & RH_FLAG_SHOW_KEYS_TILE) != 0
         assert (fl & RH_FLAG_MIC_UNAVAIL) == 0 && (fl & RH_FLAG_SYS_UNAVAIL) == 0
         assert (fl & RH_FLAG_CLICKS_ON) == 0 && (fl & RH_FLAG_KEYS_ON) == 0
+        // Clicks tile stays visible by default and hides when show_clicks is off.
+        assert (fl & RH_FLAG_HIDE_CLICKS_TILE) == 0
+        app.capture.settings.show_clicks = false
+        assert (cap_rec_hud_flags(app.capture) & RH_FLAG_HIDE_CLICKS_TILE) != 0
+        app.capture.settings.show_clicks = true
+        assert (cap_rec_hud_flags(app.capture) & RH_FLAG_HIDE_CLICKS_TILE) == 0
 
         // Simulated user resize/move in SELECTION stays in CG global coords on START_RECORD (7).
         io.hud_rx = 300.0

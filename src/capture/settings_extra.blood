@@ -1,0 +1,140 @@
+/// Rust Hex `screenshots.*` still/export settings: `ScreenshotDestination`,
+/// `ExportSize`, legacy `copy_only`, still `image_1x`, recording
+/// `record_open_editor`, editor `export_size`/`export_folder`, and their
+/// SQLite persistence helpers. Zero `hex_host` imports.
+namespace hex
+
+@derive(Copy, Eq, Show)
+pub enum ScreenshotDestination {
+    None
+    Markup
+    Pin
+}
+
+pub fn ScreenshotDestination.code(d: ScreenshotDestination) -> u64 {
+    match d {
+        ScreenshotDestination.None => 0
+        ScreenshotDestination.Markup => 1
+        ScreenshotDestination.Pin => 2
+    }
+}
+
+pub fn ScreenshotDestination.from_code(code: u64) -> ScreenshotDestination {
+    if code == 1 { ScreenshotDestination.Markup }
+    else if code == 2 { ScreenshotDestination.Pin }
+    else { ScreenshotDestination.None }
+}
+
+pub fn ScreenshotDestination.slug(d: ScreenshotDestination) -> str {
+    match d {
+        ScreenshotDestination.None => "none"
+        ScreenshotDestination.Markup => "markup"
+        ScreenshotDestination.Pin => "pin"
+    }
+}
+
+pub fn ScreenshotDestination.try_from_slug(raw: str) -> Option<ScreenshotDestination> {
+    match std.text.lower(raw.trim()) {
+        "none" => .Some(ScreenshotDestination.None)
+        "markup" => .Some(ScreenshotDestination.Markup)
+        "pin" => .Some(ScreenshotDestination.Pin)
+        _ => .None
+    }
+}
+
+pub fn ScreenshotDestination.from_slug(raw: str) -> ScreenshotDestination {
+    ScreenshotDestination.try_from_slug(raw) ?? ScreenshotDestination.None
+}
+
+@derive(Copy, Eq, Show)
+pub enum ExportSize {
+    Original
+    P1080
+    P720
+}
+
+pub fn ExportSize.code(e: ExportSize) -> u64 {
+    match e {
+        ExportSize.Original => 0
+        ExportSize.P1080 => 1
+        ExportSize.P720 => 2
+    }
+}
+
+pub fn ExportSize.from_code(code: u64) -> ExportSize {
+    if code == 1 { ExportSize.P1080 }
+    else if code == 2 { ExportSize.P720 }
+    else { ExportSize.Original }
+}
+
+pub fn ExportSize.slug(e: ExportSize) -> str {
+    match e {
+        ExportSize.Original => "original"
+        ExportSize.P1080 => "1080p"
+        ExportSize.P720 => "720p"
+    }
+}
+
+pub fn ExportSize.try_from_slug(raw: str) -> Option<ExportSize> {
+    match std.text.lower(raw.trim()) {
+        "original" => .Some(ExportSize.Original)
+        "1080p" => .Some(ExportSize.P1080)
+        "720p" => .Some(ExportSize.P720)
+        _ => .None
+    }
+}
+
+pub fn ExportSize.from_slug(raw: str) -> ExportSize {
+    ExportSize.try_from_slug(raw) ?? ExportSize.Original
+}
+
+/// Effective still outputs: legacy `copy_only` forces clipboard-only delivery
+/// (no file, card, history, or automatic destination), matching Rust Hex's
+/// `StillPlan::from_settings`.
+@budget(max_heap_allocs: 0)
+priv fn cap_still_save_file(s: CaptureSettings) -> bool {
+    !s.copy_only && s.save_file
+}
+
+@budget(max_heap_allocs: 0)
+priv fn cap_still_copy_file(s: CaptureSettings) -> bool {
+    s.copy_only || s.copy_file
+}
+
+@budget(max_heap_allocs: 0)
+priv fn cap_still_quick_access(s: CaptureSettings) -> bool {
+    !s.copy_only && s.quick_access
+}
+
+@budget(max_heap_allocs: 0)
+priv fn cap_still_destination(s: CaptureSettings) -> ScreenshotDestination {
+    if s.copy_only { ScreenshotDestination.None } else { s.destination }
+}
+
+/// Canonical persisted export folder: empty/`none`/`default` means unset.
+priv fn cap_parse_export_folder(raw: str) -> str {
+    let t = raw.trim()
+    if t.len() == 0 { return "" }
+    return match capture_validate_folder(t) {
+        .Some(clean) => clean
+        .None => ""
+    }
+}
+
+priv fn cap_load_extra_settings(mut s: CaptureSettings, mut db: bsqlite.Database) needs { std.sys.Fs } {
+    s.copy_only = cap_load_bool(mut db, "capture_copy_only", false)
+    s.image_1x = cap_load_bool(mut db, "capture_image_1x", false)
+    s.destination = ScreenshotDestination.from_slug(load_text_setting(mut db, "capture_destination") ?? "")
+    s.record_open_editor = cap_load_bool(mut db, "capture_record_open_editor", false)
+    s.export_size = ExportSize.from_slug(load_text_setting(mut db, "capture_export_size") ?? "")
+    s.export_folder = cap_parse_export_folder(load_text_setting(mut db, "capture_export_folder") ?? "")
+}
+
+priv fn cap_save_settings_extra(mut db: bsqlite.Database, s: CaptureSettings) needs { std.sys.Fs } fails { bsqlite.Error } {
+    history_set_setting(mut db, "capture_copy_only", cap_bool_setting_str(s.copy_only))?
+    history_set_setting(mut db, "capture_image_1x", cap_bool_setting_str(s.image_1x))?
+    history_set_setting(mut db, "capture_destination", s.destination.slug())?
+    history_set_setting(mut db, "capture_record_open_editor", cap_bool_setting_str(s.record_open_editor))?
+    history_set_setting(mut db, "capture_export_size", s.export_size.slug())?
+    history_set_setting(mut db, "capture_export_folder", cap_parse_export_folder(s.export_folder))?
+}

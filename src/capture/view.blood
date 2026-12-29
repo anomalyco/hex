@@ -79,6 +79,7 @@ priv struct CapturesUiState {
     search_focus: bool = false
     ax_active: bool = false
     pending_removal: Option<CapturePendingRemoval> = .None
+    confirm_trash_path: str = ""
     undo_shown_sec: u64 = 0
     thumbs: Vec<CaptureThumbEntry> = []
     thumb_failed: Vec<CaptureThumbFail> = []
@@ -101,6 +102,7 @@ priv enum CapturesUiAction {
     CopyRow { index: u64 }
     PinRow { index: u64 }
     TrashRow { index: u64 }
+    CancelTrash
     UndoTrash
     ClearSearch
     SearchChanged
@@ -389,6 +391,7 @@ priv fn capv_draw_row(
     thumb: PastePickerThumb,
     idx: u64,
     selected_idx: u64,
+    confirming: bool,
     ptr: Pointer,
     clip: ui.Rect,
     pal: Palette,
@@ -408,11 +411,12 @@ priv fn capv_draw_row(
     let can_pin = item.kind is CaptureKind.Screenshot && host_overlays_supported()
     let first_k = if is_annot || can_pin { 3u64 } else { 0u64 }
     let first_act_x = captures_row_action_rect(row, first_k).x
-    let has_age = item.age.len() > 0
+    let has_age = item.age.len() > 0 && !confirming
     let show_actions = hot || selected
     let age_w = if has_age { approx_text_w(item.age, DS_FONT_CAPTION) * 1.1 + 2.0 } else { 0.0 }
-    let title_right = if has_age { row.x + row.w - age_w - DS_SPACE_3 } else { row.x + row.w }
-    let detail_right = if show_actions { first_act_x - DS_SPACE_3 } else { row.x + row.w }
+    let (cancel_r, _) = captures_row_confirm_rects(row)
+    let title_right = if confirming { cancel_r.x - DS_SPACE_3 } else if has_age { row.x + row.w - age_w - DS_SPACE_3 } else { row.x + row.w }
+    let detail_right = if confirming { cancel_r.x - DS_SPACE_3 } else if show_actions { first_act_x - DS_SPACE_3 } else { row.x + row.w }
     let tx = row.x + capv_thumb_w + capv_thumb_gap
     let tw = hex_dsp.f32_max(title_right - tx, 40.0)
     let dw = hex_dsp.f32_max(detail_right - tx, 40.0)
@@ -424,7 +428,9 @@ priv fn capv_draw_row(
         let age_ink = if selected { pal.label_secondary } else { pal.label_tertiary }
         push_text(mut fb, mut tb, ui.Rect.new(row.x + row.w - age_w, top + 2.0, age_w, 16.0), clip, item.age, DS_FONT_CAPTION, ui.FACE_TABULAR_MONO, TEXT_ALIGN_RIGHT, age_ink)
     }
-    if show_actions {
+    if confirming {
+        capv_draw_row_confirm(mut fb, mut tb, row, ptr, clip, pal)
+    } else if show_actions {
         let rest = pal.label_secondary
         if is_annot {
             let send_r = captures_row_action_rect(row, 3)
@@ -594,7 +600,8 @@ priv fn draw_captures_pane_focused(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u
         if row.y + row.h < list_clip.y { continue }
         if row.y > list_clip.y + list_clip.h { break }
         let item = cs.rows[sl.row_idx]
-        capv_draw_row(mut fb, mut tb, row, item, captures_thumb_for(cs, item), sl.row_idx, cs.selected_idx, ptr, list_clip, pal)
+        let confirming = captures_is_confirming_trash(cs, item.path)
+        capv_draw_row(mut fb, mut tb, row, item, captures_thumb_for(cs, item), sl.row_idx, cs.selected_idx, confirming, ptr, list_clip, pal)
     }
 }
 
@@ -681,6 +688,12 @@ priv fn captures_pane_click(width: f32, height: f32, scroll_y: f32, cs: Captures
     let .Some(sl) = hit_slot else { return .None }
     let row = ui.Rect.new(area.x, area.y + sl.y, area.w, sl.h)
     let idx = sl.row_idx
+    if captures_is_confirming_trash(cs, cs.rows[idx].path) {
+        let (cancel_r, confirm_r) = captures_row_confirm_rects(row)
+        if rect_contains(slop(cancel_r, 2.0), x, y) { return .Some(.CancelTrash) }
+        if rect_contains(slop(confirm_r, 2.0), x, y) { return .Some(.TrashRow { index: idx }) }
+        return .Some(.CancelTrash)
+    }
     if cs.rows[idx].kind is CaptureKind.Annotation && rect_contains(captures_row_action_rect(row, 3), x, y) {
         return .Some(.RouteRow { index: idx })
     }
@@ -697,6 +710,7 @@ priv fn captures_pane_click(width: f32, height: f32, scroll_y: f32, cs: Captures
 
 priv fn captures_reconcile_selection(mut cs: CapturesUiState) {
     let idxs = captures_filtered_indices(cs)
+    captures_reconcile_confirm_trash(mut cs, idxs.view_of())
     if idxs.len() == 0 {
         cs.selected_idx = 0u64
         return
@@ -730,6 +744,10 @@ priv fn captures_scroll_for_selection(cs: CapturesUiState, scroll_y: f32, view_h
 priv fn captures_pane_key(mut cs: CapturesUiState, code: i32, has_cmd: bool) -> Option<CapturesUiAction> {
     if cs.settings_open || capture_intro_shown(cs) { return .None }
     if has_cmd && (code == 122i32 || code == 90i32) && cs.pending_removal is .Some { return .Some(.UndoTrash) } // Cmd+Z
+    if code == 27i32 && cs.confirm_trash_path.len() > 0 {
+        cs.confirm_trash_path = ""
+        if cs.settings_data.confirm_delete { return .Some(.CancelTrash) }
+    }
     if code == 27i32 && (cs.search.value.len() > 0 || cs.search_focus) { return .Some(.ClearSearch) } // Esc
     if code == 27i32 && cs.inspector_open { return .Some(.ToggleInspector) } // Esc closes inspector
     let idxs = captures_filtered_indices(cs)
@@ -743,13 +761,17 @@ priv fn captures_pane_key(mut cs: CapturesUiState, code: i32, has_cmd: bool) -> 
         }
     }
     if code == 63232i32 { // Up arrow
+        let prev = cs.selected_idx
         if pos == n { cs.selected_idx = idxs[n - 1] }
         else if pos > 0 { cs.selected_idx = idxs[pos - 1] }
+        if cs.selected_idx != prev { cs.confirm_trash_path = "" }
         return .None
     }
     if code == 63233i32 { // Down arrow
+        let prev = cs.selected_idx
         if pos == n { cs.selected_idx = idxs[0] }
         else if pos + 1 < n { cs.selected_idx = idxs[pos + 1] }
+        if cs.selected_idx != prev { cs.confirm_trash_path = "" }
         return .None
     }
     if pos == n { return .None }

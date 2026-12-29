@@ -209,6 +209,12 @@ priv fn capture_setting_db_key(key: str) -> Option<str> {
     else if k == "screenshots.record_save_file" { "capture_record_save_file" }
     else if k == "screenshots.record_quick_access" { "capture_record_quick_access" }
     else if k == "screenshots.record_copy_file" { "capture_record_copy_file" }
+    else if k == "screenshots.record_open_editor" { "capture_record_open_editor" }
+    else if k == "screenshots.destination" { "capture_destination" }
+    else if k == "screenshots.image_1x" { "capture_image_1x" }
+    else if k == "screenshots.copy_only" { "capture_copy_only" }
+    else if k == "screenshots.export_size" { "capture_export_size" }
+    else if k == "screenshots.export_folder" { "capture_export_folder" }
     else if k == "capture.show_overlays_in_recordings" { "capture_show_overlays_in_recordings" }
     else if k.starts_with("capture_") || k == "screenshot_auto_close" || k == "confirm_quick_access_delete" { k }
     else { "" }
@@ -233,6 +239,8 @@ priv fn cap_db_key_known(db: str) -> bool {
     if db == "capture_intro_seen" || db == "capture_folder" || db == "capture_history_enabled" { return true }
     if db == "capture_history_days" || db == "capture_record_kind" || db == "capture_record_camera" { return true }
     if db == "capture_record_camera_frame" || db == "capture_show_clicks" || db == "capture_show_shortcuts" { return true }
+    if db == "capture_record_open_editor" || db == "capture_destination" || db == "capture_image_1x" { return true }
+    if db == "capture_copy_only" || db == "capture_export_size" || db == "capture_export_folder" { return true }
     if db == "screenshot_auto_close" || db == "confirm_quick_access_delete" { return true }
     false
 }
@@ -246,6 +254,7 @@ priv fn cap_is_bool_db_key(db: str) -> bool {
     if db == "capture_record_save_file" || db == "capture_record_quick_access" { return true }
     if db == "capture_show_overlays_in_recordings" || db == "capture_intro_seen" { return true }
     if db == "capture_history_enabled" || db == "capture_show_clicks" || db == "capture_show_shortcuts" { return true }
+    if db == "capture_record_open_editor" || db == "capture_image_1x" || db == "capture_copy_only" { return true }
     if db == "screenshot_auto_close" || db == "confirm_quick_access_delete" { return true }
     false
 }
@@ -384,7 +393,19 @@ priv fn cap_validate_db_kv(db: str, v: str) -> Result<str, str> {
             .None => .Err("expected newest_first|oldest_first")
         }
     }
-    if db == "capture_folder" {
+    if db == "capture_destination" {
+        return match ScreenshotDestination.try_from_slug(v) {
+            .Some(d) => .Ok(d.slug())
+            .None => .Err("expected none|markup|pin")
+        }
+    }
+    if db == "capture_export_size" {
+        return match ExportSize.try_from_slug(v) {
+            .Some(e) => .Ok(e.slug())
+            .None => .Err("expected original|1080p|720p")
+        }
+    }
+    if db == "capture_folder" || db == "capture_export_folder" {
         let low = std.text.lower(v)
         if low.len() == 0 || low == "none" || low == "default" { return .Ok("") }
         return match capture_validate_folder(v) {
@@ -462,6 +483,12 @@ priv fn capture_get_setting(app: LiveRuntime, key: str) -> Option<str> {
     if db == "capture_record_camera_frame" { return .Some(app.capture.settings.record_camera_frame.slug()) }
     if db == "capture_show_clicks" { return .Some(cap_bool_setting_str(app.capture.settings.show_clicks)) }
     if db == "capture_show_shortcuts" { return .Some(cap_bool_setting_str(app.capture.settings.show_shortcuts)) }
+    if db == "capture_record_open_editor" { return .Some(cap_bool_setting_str(app.capture.settings.record_open_editor)) }
+    if db == "capture_destination" { return .Some(app.capture.settings.destination.slug()) }
+    if db == "capture_image_1x" { return .Some(cap_bool_setting_str(app.capture.settings.image_1x)) }
+    if db == "capture_copy_only" { return .Some(cap_bool_setting_str(app.capture.settings.copy_only)) }
+    if db == "capture_export_size" { return .Some(app.capture.settings.export_size.slug()) }
+    if db == "capture_export_folder" { return .Some(app.capture.settings.export_folder.clone()) }
     .None
 }
 
@@ -621,6 +648,18 @@ priv fn capture_apply_live_setting(mut app: LiveRuntime, key: str, canon: str) -
         app.capture.settings.show_shortcuts = b
         if !b { app.capture.rec_hud_keys_on = false }
         app.capture.rec_hud_last_flags = std.u64.MAX
+    } else if db == "capture_record_open_editor" {
+        app.capture.settings.record_open_editor = b
+    } else if db == "capture_destination" {
+        app.capture.settings.destination = ScreenshotDestination.from_slug(canon)
+    } else if db == "capture_image_1x" {
+        app.capture.settings.image_1x = b
+    } else if db == "capture_copy_only" {
+        app.capture.settings.copy_only = b
+    } else if db == "capture_export_size" {
+        app.capture.settings.export_size = ExportSize.from_slug(canon)
+    } else if db == "capture_export_folder" {
+        app.capture.settings.export_folder = cap_parse_export_folder(canon)
     }
     sync_captures_panel_mem(mut app)
     app.history.dirty = true
@@ -643,5 +682,5 @@ priv fn cap_record_quality_json_id(q: u64) -> str {
 /// appended inside `format_settings_json`.
 priv fn capture_format_json_fragment(s: CaptureSettings, confirm_delete: bool) -> str {
     let rec_mic = if s.record_mic { "default" } else { "none" }
-    ",\"screenshots.hotkey\":\"${json_escape_str(format_paste_last_setting(s.toolbar_hotkey))}\",\"screenshots.record_hotkey\":\"${json_escape_str(format_paste_last_setting(s.record_hotkey))}\",\"screenshots.text_hotkey\":\"${json_escape_str(format_paste_last_setting(s.text_hotkey))}\",\"screenshots.area_hotkey\":\"${json_escape_str(format_paste_last_setting(s.area_hotkey))}\",\"screenshots.window_hotkey\":\"${json_escape_str(format_paste_last_setting(s.window_hotkey))}\",\"screenshots.screen_hotkey\":\"${json_escape_str(format_paste_last_setting(s.screen_hotkey))}\",\"screenshots.history_hotkey\":\"${json_escape_str(format_paste_last_setting(s.history_hotkey))}\",\"screenshots.folder\":\"${json_escape_str(s.folder)}\",\"screenshots.format\":\"${s.format.slug()}\",\"screenshots.jpeg_quality\":${s.jpeg_quality},\"screenshots.freeze_screen\":${cap_json_bool(s.freeze_screen)},\"screenshots.timer_seconds\":${cap_normalize_timer_seconds(s.timer_seconds)},\"screenshots.scale_to_1x\":${cap_json_bool(s.scale_1x)},\"screenshots.save_file\":${cap_json_bool(s.save_file)},\"screenshots.copy_file\":${cap_json_bool(s.copy_file)},\"screenshots.quick_access\":${cap_json_bool(s.quick_access)},\"screenshots.copy_closes\":${cap_json_bool(s.copy_closes)},\"screenshots.stack_corner\":\"${s.stack_corner.slug()}\",\"screenshots.stack_order\":\"${s.stack_order.slug()}\",\"screenshots.auto_close\":${cap_json_bool(s.auto_close)},\"screenshots.confirm_delete\":${cap_json_bool(confirm_delete)},\"screenshots.dismiss_hint_shown\":${cap_json_bool(s.dismiss_hint_shown)},\"screenshots.intro_seen\":${cap_json_bool(s.intro_seen)},\"screenshots.cursor_info\":${cap_json_bool(s.cursor_info)},\"screenshots.hide_desktop_icons\":${cap_json_bool(s.hide_desktop_icons)},\"screenshots.toolbar_position\":\"${s.toolbar_position.slug()}\",\"screenshots.window_wallpaper\":${cap_json_bool(s.window_wallpaper)},\"screenshots.window_padding\":${cap_normalize_window_padding(s.window_padding)},\"screenshots.window_shadow\":${cap_json_bool(s.window_shadow)},\"screenshots.max_resolution\":\"${cap_max_resolution_json_id(s.max_resolution)}\",\"screenshots.frame_rate\":${s.frame_rate},\"screenshots.quality\":\"${cap_record_quality_json_id(s.record_quality)}\",\"screenshots.record_codec\":\"${s.record_codec.slug()}\",\"screenshots.record_kind\":\"${s.record_kind.slug()}\",\"screenshots.record_microphone\":\"${rec_mic}\",\"screenshots.record_camera\":\"${json_escape_str(cap_normalize_record_camera(s.record_camera))}\",\"screenshots.record_camera_frame\":\"${s.record_camera_frame.slug()}\",\"screenshots.record_system_audio\":${cap_json_bool(s.record_sys_audio)},\"screenshots.record_save_file\":${cap_json_bool(s.record_save_file)},\"screenshots.record_quick_access\":${cap_json_bool(s.record_quick_access)},\"screenshots.record_copy_file\":${cap_json_bool(s.record_copy_file)},\"screenshots.show_clicks\":${cap_json_bool(s.show_clicks)},\"screenshots.show_shortcuts\":${cap_json_bool(s.show_shortcuts)},\"screenshots.history_enabled\":${cap_json_bool(s.history_enabled)},\"screenshots.history_days\":${capture_normalize_history_days(s.history_days)}"
+    ",\"screenshots.hotkey\":\"${json_escape_str(format_paste_last_setting(s.toolbar_hotkey))}\",\"screenshots.record_hotkey\":\"${json_escape_str(format_paste_last_setting(s.record_hotkey))}\",\"screenshots.text_hotkey\":\"${json_escape_str(format_paste_last_setting(s.text_hotkey))}\",\"screenshots.area_hotkey\":\"${json_escape_str(format_paste_last_setting(s.area_hotkey))}\",\"screenshots.window_hotkey\":\"${json_escape_str(format_paste_last_setting(s.window_hotkey))}\",\"screenshots.screen_hotkey\":\"${json_escape_str(format_paste_last_setting(s.screen_hotkey))}\",\"screenshots.history_hotkey\":\"${json_escape_str(format_paste_last_setting(s.history_hotkey))}\",\"screenshots.folder\":\"${json_escape_str(s.folder)}\",\"screenshots.format\":\"${s.format.slug()}\",\"screenshots.jpeg_quality\":${s.jpeg_quality},\"screenshots.freeze_screen\":${cap_json_bool(s.freeze_screen)},\"screenshots.timer_seconds\":${cap_normalize_timer_seconds(s.timer_seconds)},\"screenshots.scale_to_1x\":${cap_json_bool(s.scale_1x)},\"screenshots.save_file\":${cap_json_bool(s.save_file)},\"screenshots.copy_file\":${cap_json_bool(s.copy_file)},\"screenshots.quick_access\":${cap_json_bool(s.quick_access)},\"screenshots.copy_closes\":${cap_json_bool(s.copy_closes)},\"screenshots.stack_corner\":\"${s.stack_corner.slug()}\",\"screenshots.stack_order\":\"${s.stack_order.slug()}\",\"screenshots.auto_close\":${cap_json_bool(s.auto_close)},\"screenshots.confirm_delete\":${cap_json_bool(confirm_delete)},\"screenshots.dismiss_hint_shown\":${cap_json_bool(s.dismiss_hint_shown)},\"screenshots.intro_seen\":${cap_json_bool(s.intro_seen)},\"screenshots.cursor_info\":${cap_json_bool(s.cursor_info)},\"screenshots.hide_desktop_icons\":${cap_json_bool(s.hide_desktop_icons)},\"screenshots.toolbar_position\":\"${s.toolbar_position.slug()}\",\"screenshots.window_wallpaper\":${cap_json_bool(s.window_wallpaper)},\"screenshots.window_padding\":${cap_normalize_window_padding(s.window_padding)},\"screenshots.window_shadow\":${cap_json_bool(s.window_shadow)},\"screenshots.max_resolution\":\"${cap_max_resolution_json_id(s.max_resolution)}\",\"screenshots.frame_rate\":${s.frame_rate},\"screenshots.quality\":\"${cap_record_quality_json_id(s.record_quality)}\",\"screenshots.record_codec\":\"${s.record_codec.slug()}\",\"screenshots.record_kind\":\"${s.record_kind.slug()}\",\"screenshots.record_microphone\":\"${rec_mic}\",\"screenshots.record_camera\":\"${json_escape_str(cap_normalize_record_camera(s.record_camera))}\",\"screenshots.record_camera_frame\":\"${s.record_camera_frame.slug()}\",\"screenshots.record_system_audio\":${cap_json_bool(s.record_sys_audio)},\"screenshots.record_save_file\":${cap_json_bool(s.record_save_file)},\"screenshots.record_quick_access\":${cap_json_bool(s.record_quick_access)},\"screenshots.record_copy_file\":${cap_json_bool(s.record_copy_file)},\"screenshots.record_open_editor\":${cap_json_bool(s.record_open_editor)},\"screenshots.destination\":\"${s.destination.slug()}\",\"screenshots.image_1x\":${cap_json_bool(s.image_1x)},\"screenshots.copy_only\":${cap_json_bool(s.copy_only)},\"screenshots.export_size\":\"${s.export_size.slug()}\",\"screenshots.export_folder\":\"${json_escape_str(s.export_folder)}\",\"screenshots.show_clicks\":${cap_json_bool(s.show_clicks)},\"screenshots.show_shortcuts\":${cap_json_bool(s.show_shortcuts)},\"screenshots.history_enabled\":${cap_json_bool(s.history_enabled)},\"screenshots.history_days\":${capture_normalize_history_days(s.history_days)}"
 }

@@ -76,6 +76,86 @@ priv fn capv_draw_thumb(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, row: ui
 }
 
 // ---------------------------------------------------------------------------
+// Inline two-step delete confirmation (#4261)
+// ---------------------------------------------------------------------------
+
+@budget(max_heap_allocs: 0)
+priv fn captures_is_confirming_trash(cs: CapturesUiState, path: str) -> bool {
+    cs.settings_data.confirm_delete && path.len() > 0 && cs.confirm_trash_path == path
+}
+
+/// Clears a pending delete confirmation once its row is no longer visible (or the setting is off).
+priv fn captures_reconcile_confirm_trash(mut cs: CapturesUiState, idxs: [u64]) {
+    if cs.confirm_trash_path.is_empty() { return }
+    if !cs.settings_data.confirm_delete {
+        cs.confirm_trash_path = ""
+        return
+    }
+    for i in 0..idxs.len() {
+        if cs.rows[idxs[i]].path == cs.confirm_trash_path { return }
+    }
+    cs.confirm_trash_path = ""
+}
+
+/// Right-aligned `Cancel` and `Delete` button rects for an armed Captures list row.
+priv fn captures_row_confirm_rects(row: ui.Rect) -> (ui.Rect, ui.Rect) {
+    let by = row.y + (row.h - DS_SEG_H) * 0.5
+    let del_w = push_button_w("", "Delete")
+    let can_w = push_button_w("", "Cancel")
+    let confirm_r = ui.Rect.new(row.x + row.w - del_w, by, del_w, DS_SEG_H)
+    let cancel_r = ui.Rect.new(confirm_r.x - DS_SPACE_1 - can_w, by, can_w, DS_SEG_H)
+    (cancel_r, confirm_r)
+}
+
+priv fn capv_draw_row_confirm(
+    mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, row: ui.Rect,
+    ptr: Pointer, clip: ui.Rect, pal: Palette,
+) {
+    let (cancel_r, confirm_r) = captures_row_confirm_rects(row)
+    draw_push_button(mut fb, mut tb, cancel_r, clip, "", "Cancel", ButtonTone.Plain, ptr.on(cancel_r), pal)
+    draw_push_button(mut fb, mut tb, confirm_r, clip, "", "Delete", ButtonTone.Danger, ptr.on(confirm_r), pal)
+}
+
+/// Right-aligned `Cancel` and `Delete` button rects inside the inspector's bottom action bar.
+priv fn captures_inspector_confirm_rects(card: ui.Rect) -> (ui.Rect, ui.Rect) {
+    let right = card.x + card.w - CAP_INSP_PAD
+    let by = card.y + card.h - CAP_INSP_PAD - DS_BUTTON_H
+    let del_w = push_button_w("", "Delete")
+    let can_w = push_button_w("", "Cancel")
+    let confirm_r = ui.Rect.new(right - del_w, by, del_w, DS_BUTTON_H)
+    let cancel_r = ui.Rect.new(confirm_r.x - DS_SPACE_1 - can_w, by, can_w, DS_BUTTON_H)
+    (cancel_r, confirm_r)
+}
+
+/// Handles a Captures row or inspector delete request (#4261).
+/// When `confirm_quick_access_delete` is on, the first request arms inline two-step confirmation
+/// for that row's path; the confirming request stages the 9 s Undo removal. When off, removal is
+/// staged immediately with the existing 9 s Undo banner.
+priv fn captures_request_trash_row(mut app: LiveRuntime, index: u64, now_ms: u64)
+    needs { std.sys.Fs, hex_host.PasteHost }
+{
+    if index >= app.history.captures.rows.len() {
+        app.history.captures.confirm_trash_path = ""
+        return
+    }
+    let path = app.history.captures.rows[index].path.clone()
+    if captures_is_pending_path(app.history.captures, path) {
+        app.history.captures.confirm_trash_path = ""
+        return
+    }
+    let need_confirm = app.settings.labs.confirm_quick_access_delete
+    app.history.captures.settings_data.confirm_delete = need_confirm
+    if need_confirm && app.history.captures.confirm_trash_path != path {
+        app.history.captures.confirm_trash_path = path
+        app.history.captures.selected_idx = index
+        app.history.dirty = true
+        return
+    }
+    app.history.captures.confirm_trash_path = ""
+    captures_stage_trash_row(mut app, index, now_ms)
+}
+
+// ---------------------------------------------------------------------------
 // Inline selected-item inspector card
 // ---------------------------------------------------------------------------
 
@@ -297,6 +377,18 @@ priv fn draw_captures_inspector(
         push_text(mut fb, mut tb, ui.Rect.new(val_x, my, val_w, 16.0), clip, meeting_truncate_w(mv, val_w, DS_FONT_CAPTION, 1.0), DS_FONT_CAPTION, ui.FACE_TABULAR_MONO, TEXT_ALIGN_LEFT, pal.label_secondary)
     }
 
+    if captures_is_confirming_trash(cs, item.path) {
+        let (cancel_r, confirm_r) = captures_inspector_confirm_rects(card)
+        let prompt_w = cancel_r.x - DS_SPACE_2 - rx
+        if prompt_w >= 60.0 {
+            let prompt = if std.os.windows() { "Move to Recycle Bin?" } else { "Move to Trash?" }
+            push_text(mut fb, mut tb, ui.Rect.new(rx, text_top(cancel_r.y, cancel_r.h, DS_FONT_CAPTION), prompt_w, 16.0), clip, meeting_truncate_w(prompt, prompt_w, DS_FONT_CAPTION, 1.0), DS_FONT_CAPTION, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, pal.label_secondary)
+        }
+        draw_push_button(mut fb, mut tb, cancel_r, clip, "", "Cancel", ButtonTone.OnCard, ptr.on(cancel_r), pal)
+        draw_push_button(mut fb, mut tb, confirm_r, clip, "", "Delete", ButtonTone.Danger, ptr.on(confirm_r), pal)
+        return
+    }
+
     let btns = captures_inspector_buttons(card, item.kind)
     let (psym, plbl) = capv_insp_primary_spec(item.kind)
     draw_push_button(mut fb, mut tb, btns.primary, clip, psym, plbl, ButtonTone.Accent, ptr.on(btns.primary), pal)
@@ -323,6 +415,12 @@ priv fn captures_inspector_click(width: f32, scroll_y: f32, cs: CapturesUiState,
     if !rect_contains(card, x, y) { return .None }
     if rect_contains(slop(captures_inspector_close_rect(card), 2.0), x, y) {
         return .Some(.ToggleInspector)
+    }
+    if captures_is_confirming_trash(cs, cs.rows[idx].path) {
+        let (cancel_r, confirm_r) = captures_inspector_confirm_rects(card)
+        if rect_contains(slop(cancel_r, 2.0), x, y) { return .Some(.CancelTrash) }
+        if rect_contains(slop(confirm_r, 2.0), x, y) { return .Some(.TrashRow { index: idx }) }
+        return .None
     }
     let kind = cs.rows[idx].kind
     let primary_act = if kind is CaptureKind.Recording {
