@@ -493,7 +493,7 @@ static inline float ac_view_layout(AcView *cv, HgGfx *g, float max_w, bool anim)
     }
     cv->laid_mode = cv->mode; cv->drop_max = max_w;
     if (anim) cv->stage.w.to = W;
-    else cv->stage.w = (entering && !cv->stage.reduced) ? hg_from(W * AC_SEED, W) : hg_at(W);
+    else cv->stage.w = (entering && !cv->stage.reduced) ? hg_from(ac_seed(W), W) : hg_at(W);
     ac_fit_sheet_gfx(cv, g);
     if (!anim) cv->stage.h = hg_at(cv->stage.h.to);
     return W;
