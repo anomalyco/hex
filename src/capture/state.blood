@@ -143,6 +143,7 @@ priv struct CaptureSettings {
     text_hotkey: Option<HotkeyBinding> = .None
     record_hotkey: Option<HotkeyBinding> = .None
     annotate_hotkey: Option<HotkeyBinding> = .None
+    intro_seen: bool = false
     folder: str = ""
 }
 
@@ -219,6 +220,7 @@ priv fn load_capture_settings(mut db: bsqlite.Database) -> CaptureSettings needs
         text_hotkey: cap_load_hotkey(mut db, "capture_text_hotkey"),
         record_hotkey: cap_load_hotkey(mut db, "capture_record_hotkey"),
         annotate_hotkey: cap_load_hotkey(mut db, "capture_annotate_hotkey"),
+        intro_seen: cap_load_bool(mut db, "capture_intro_seen", false),
         folder,
     }
 }
@@ -247,6 +249,7 @@ priv fn save_capture_settings(mut db: bsqlite.Database, s: CaptureSettings) need
     history_set_setting(mut db, "capture_text_hotkey", format_paste_last_setting(s.text_hotkey))?
     history_set_setting(mut db, "capture_record_hotkey", format_paste_last_setting(s.record_hotkey))?
     history_set_setting(mut db, "capture_annotate_hotkey", format_paste_last_setting(s.annotate_hotkey))?
+    history_set_setting(mut db, "capture_intro_seen", cap_bool_setting_str(s.intro_seen))?
     history_set_setting(mut db, "capture_folder", s.folder)?
 }
 
@@ -694,6 +697,7 @@ priv struct LiveCaptureRuntime {
     use_blood_shot_editor: bool = false
     shot_editor_allow_window: bool = false
     pending_editor_path: str = ""
+    intro_seen_dirty: bool = false
     shot_editor: Option<ShotEditorWin> = .None
 }
 

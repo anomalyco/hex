@@ -338,6 +338,7 @@ priv fn cap_shoot_still_with(mut app: LiveRuntime, shot: CaptureShotTarget, now_
         copy_clip: app.capture.settings.copy_file,
     }
     let ok = host_screen_capture_png(native_mode, shot.target_id, shot.x, shot.y, shot.w, shot.h, opts, out_path)
+    if ok { capture_mark_intro_seen_mem(mut app) }
     if ok && out_path.len() > 0 {
         app.capture.disk_cache.invalidate()
         app.history.captures.needs_refresh = true
@@ -451,6 +452,7 @@ priv fn step_live_capture(mut app: LiveRuntime, now_ms: u64)
                 let (ocr_st, text) = host_screen_ocr_area(tid, x, y, w, h)
                 if (ocr_st == OCR_STATUS_OK || ocr_st == OCR_STATUS_TRUNCATED) && text.len() > 0 {
                     if host_paste_copy_user(text) {
+                        capture_mark_intro_seen_mem(mut app)
                         app.capture.last_error = ""
                         app.history.status_note = ocr_status_message(ocr_st, utf8_char_count(text))
                     } else {
@@ -563,6 +565,7 @@ priv fn step_live_capture(mut app: LiveRuntime, now_ms: u64)
                     dst.len > 0
                 } catch { std.sys.IoError { .. } => false }
                 if ready {
+                    capture_mark_intro_seen_mem(mut app)
                     app.capture.disk_cache.invalidate()
                     app.history.captures.needs_refresh = true
                     if app.capture.settings.record_copy_file { let _ = host_pb_write_file(done_path) }
@@ -661,7 +664,7 @@ priv fn refresh_captures_ui_at(mut app: LiveRuntime, now_ms: u64) needs { std.sy
     app.history.captures.selected_idx = found_idx
     captures_reconcile_selection(mut app.history.captures)
     sync_captures_panel_data(mut app)
-    if !app.history.captures.settings_open {
+    if !app.history.captures.settings_open && !capture_intro_shown(app.history.captures) {
         app.history.page_scroll = captures_scroll_for_selection(app.history.captures, app.history.page_scroll, app.history.height)
     }
     clamp_scroll_bottom(mut app.history, captures_page_content_bottom(app.history.captures))
@@ -743,6 +746,7 @@ priv fn apply_captures_ui_action(mut app: LiveRuntime, act: CapturesUiAction, no
             refresh_captures_ui_at(mut app, now_ms)
         }
         CapturesUiAction.ToggleSettings => {
+            app.history.captures.intro.reopened = false
             app.history.captures.settings_open = !app.history.captures.settings_open
             if app.history.captures.settings_open { sync_captures_panel_data(mut app) } else { cancel_hidden_hotkey_recording(mut app) }
             app.history.page_scroll = 0.0
@@ -761,10 +765,12 @@ priv fn apply_captures_ui_action(mut app: LiveRuntime, act: CapturesUiAction, no
             // open_settings_pane(4) maps directly to Privacy_ScreenCapture (host_open_url only allows http/https).
             // Request here rather than in open_settings_pane(4), which Meetings shares for system audio.
             if host_overlays_supported() {
+                app.history.captures.intro.perm_asked = true
                 if !host_screen_cap_auth() { let _ = host_screen_cap_request_auth() }
                 let _ = host_open_system_audio_settings()
             }
         }
+        CapturesUiAction.DismissIntro => dismiss_capture_intro(mut app, mut db)
     }
 }
 

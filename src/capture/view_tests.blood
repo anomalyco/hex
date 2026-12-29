@@ -51,6 +51,7 @@ test "captures_view: keyboard navigation and safe annotation trash guard" {
         CapturesUiRow { kind: CaptureKind.Annotation, name: "Note", path: "/tmp/n.hexannotation", detail: "" },
     ]
     let st = CapturesUiState { rows }
+    st.settings_data.cfg.intro_seen = true
     assert captures_pane_key(mut st, 63233i32, false) is .None && st.selected_idx == 1
     assert captures_pane_key(mut st, 13i32, false) == .Some(.OpenRow { index: 1 })
     assert captures_pane_key(mut st, 99i32, true) == .Some(.CopyRow { index: 1 })
@@ -92,6 +93,7 @@ test "captures pane header switcher, underline rail, actions and row hit-testing
     let w = DS_WINDOW_W
     let h = DS_WINDOW_H
     let cs = CapturesUiState { rows: sample_captures_rows() }
+    cs.settings_data.cfg.intro_seen = true
     assert cs.rows.len() == 4
     let seg = captures_mode_seg_rect(w)
     assert captures_pane_click(w, h, 0.0, cs, seg.x + 12.0, seg.y + seg.h * 0.5) is .None
@@ -145,6 +147,7 @@ test "captures pane header switcher, underline rail, actions and row hit-testing
 
 test "captures pane shows Screen Recording banner and empty state CTAs" {
     let cs = CapturesUiState {}
+    cs.settings_data.cfg.intro_seen = true
     let overlays = host_overlays_supported()
     let (e0x, e0y) = capvt_mid(captures_empty_btn_rect(DS_WINDOW_W, 0.0, cs, 0))
     let (e1x, e1y) = capvt_mid(captures_empty_btn_rect(DS_WINDOW_W, 0.0, cs, 1))
