@@ -73,8 +73,7 @@ test "updater menu item, Settings Updates row, and status menu TSV stay hidden w
 
     let msnap = StatusMenuSnapshot {
         status_line: "Ready", is_dictating: false, has_last_transcript: false,
-        hotkey_label: "Hold ⌥", cleanup_enabled: false, sfx_enabled: false, launch_at_login: false,
-        recents: [], model_names: [], active_model_idx: .None, mic_names: [], active_mic_idx: .None,
+        model_names: [], active_model_idx: .None,
     }
     assert !build_status_menu_spec(msnap).contains("I\t24\t")
     msnap.update_item_label = "Check for Updates…"

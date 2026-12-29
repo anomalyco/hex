@@ -14,6 +14,7 @@
 #define STATUS_RING_MASK (STATUS_RING_CAP - 1u)
 
 static const CGFloat kRowW = 272.0, kRowH = 40.0, kPillX = 6.0;
+static const CGFloat kMenuMinW = 312.0, kSubmenuMinW = 252.0;
 static const CGFloat kThumbW = 36.0, kThumbH = 24.0, kBtnSize = 22.0;
 
 @interface HexStatusCtrl : NSObject <NSMenuDelegate> {
@@ -389,17 +390,11 @@ static NSMenu *build_default_menu(HexStatusCtrl *ctrl) {
     NSString *appName = hex_status_app_name();
     NSMenu *menu = [[NSMenu alloc] initWithTitle:appName];
     menu.autoenablesItems = NO;
+    menu.minimumWidth = kMenuMinW;
     menu.delegate = ctrl;
-    [menu addItem:make_item(ctrl, @"Toggle Dictation", 1, @"", 0, YES, NO)];
+    [menu addItem:make_item(ctrl, @"Paste Last", 5, @"v", NSEventModifierFlagOption | NSEventModifierFlagShift, YES, NO)];
     [menu addItem:[NSMenuItem separatorItem]];
-    [menu addItem:make_item(ctrl, @"Paste Last Transcript", 5, @"V", NSEventModifierFlagOption | NSEventModifierFlagShift, YES, NO)];
-    [menu addItem:make_item(ctrl, @"Copy Last Transcript", 6, @"", 0, YES, NO)];
-    [menu addItem:[NSMenuItem separatorItem]];
-    [menu addItem:make_item(ctrl, @"History", 2, @"", 0, YES, NO)];
-    [menu addItem:make_item(ctrl, @"Vocabulary", 7, @"", 0, YES, NO)];
-    [menu addItem:make_item(ctrl, @"Appearance", 8, @"", 0, YES, NO)];
     [menu addItem:make_item(ctrl, @"Settings…", 3, @",", NSEventModifierFlagCommand, YES, NO)];
-    [menu addItem:[NSMenuItem separatorItem]];
     [menu addItem:make_item(ctrl, [@"Quit " stringByAppendingString:appName], 4, @"q", NSEventModifierFlagCommand, YES, NO)];
     return menu;
 }
@@ -614,6 +609,7 @@ uint64_t hex_mac_status_set_menu(uint64_t handle, const uint8_t *spec, uint64_t 
         if (!text) return 0;
         NSMenu *root = [[NSMenu alloc] initWithTitle:hex_status_app_name()];
         root.autoenablesItems = NO;
+        root.minimumWidth = kMenuMinW;
         root.delegate = ctrl;
         NSMenu *cur = root;
 
@@ -630,6 +626,7 @@ uint64_t hex_mac_status_set_menu(uint64_t handle, const uint8_t *spec, uint64_t 
                 if (cols.count >= 3) apply_menu_symbol(parent, cols[2], cols.count >= 4 ? cols[3] : nil);
                 NSMenu *sub = [[NSMenu alloc] initWithTitle:cols[1]];
                 sub.autoenablesItems = NO;
+                sub.minimumWidth = kSubmenuMinW;
                 parent.submenu = sub;
                 [cur addItem:parent];
                 cur = sub;

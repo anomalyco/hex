@@ -1,0 +1,132 @@
+/// Pure planning tests for the live status menu sync (no I/O during Listening/Processing).
+namespace hex
+
+priv fn smp_plan(
+    mode_kind: u8,
+    last_mode_kind: u8,
+    state_changed: bool,
+    recents_dirty: bool,
+    captures_dirty: bool,
+    hk_changed: bool,
+    timer_ticked: bool,
+    has_active_timer: bool,
+    last_refresh_ns: u64,
+    now_ns: u64,
+) -> StatusMenuRefreshPlan {
+    status_menu_refresh_plan(
+        mode_kind,
+        last_mode_kind,
+        state_changed,
+        hk_changed,
+        false,
+        recents_dirty,
+        captures_dirty,
+        timer_ticked,
+        has_active_timer,
+        last_refresh_ns,
+        now_ns,
+    )
+}
+
+test "status_menu_mode_kind maps each HUD mode to its sync category" {
+    assert status_menu_mode_kind(HudMode.Hidden) == 0u8
+    assert status_menu_mode_kind(HudMode.Listening) == 1u8
+    assert status_menu_mode_kind(HudMode.Processing) == 2u8
+    assert status_menu_mode_kind(HudMode.Error) == 3u8
+}
+
+test "idle first tick performs a full refresh, loads recents, rebuilds, and clears dirty flags" {
+    let p = smp_plan(0, 0, false, false, false, false, false, false, 0, 1_000)
+    assert p.full_refresh
+    assert p.reload_db_recents
+    assert p.need_rebuild
+    assert p.clear_dirty
+}
+
+test "idle steady state under 30 seconds skips rebuild and all I/O" {
+    let p = smp_plan(0, 0, false, false, false, false, false, false, 10_000, 20_000)
+    assert !p.full_refresh
+    assert !p.reload_db_recents
+    assert !p.need_rebuild
+    assert p.clear_dirty
+}
+
+test "idle tick after 30 seconds performs a full refresh and reloads recents" {
+    let p = smp_plan(0, 0, false, false, false, false, false, false, 10_000, 30_010_000_000)
+    assert p.full_refresh
+    assert p.reload_db_recents
+    assert p.need_rebuild
+    assert p.clear_dirty
+}
+
+test "Hidden to Listening rebuilds from cached state with zero I/O regardless of dirty flags or timers" {
+    let first = smp_plan(1, 0, false, true, true, true, false, false, 0, 1_000)
+    assert !first.full_refresh
+    assert !first.reload_db_recents
+    assert first.need_rebuild
+    assert !first.clear_dirty
+
+    let stale = smp_plan(1, 0, true, true, true, true, false, false, 10_000, 40_000_000_000)
+    assert !stale.full_refresh
+    assert !stale.reload_db_recents
+    assert stale.need_rebuild
+    assert !stale.clear_dirty
+}
+
+test "steady Listening skips rebuild, I/O, and dirty clearing even past 30 seconds" {
+    let p = smp_plan(1, 1, false, true, true, true, false, false, 0, 90_000_000_000)
+    assert !p.full_refresh
+    assert !p.reload_db_recents
+    assert !p.need_rebuild
+    assert !p.clear_dirty
+}
+
+test "Listening to Processing rebuilds the menu with zero I/O" {
+    let p = smp_plan(2, 1, false, true, false, false, false, false, 0, 90_000_000_000)
+    assert !p.full_refresh
+    assert !p.reload_db_recents
+    assert p.need_rebuild
+    assert !p.clear_dirty
+}
+
+test "Processing to Hidden flushes preserved recents dirtiness once idle" {
+    let p = smp_plan(0, 2, false, true, false, false, false, false, 10_000, 20_000)
+    assert !p.full_refresh
+    assert p.reload_db_recents
+    assert p.need_rebuild
+    assert p.clear_dirty
+}
+
+test "Listening rebuilds on active recording timer ticks only" {
+    let tick = smp_plan(1, 1, false, false, false, false, true, true, 10_000, 20_000)
+    assert tick.need_rebuild
+    assert !tick.full_refresh
+    assert !tick.reload_db_recents
+    assert !tick.clear_dirty
+
+    let idle_tick = smp_plan(1, 1, false, false, false, false, true, false, 10_000, 20_000)
+    assert !idle_tick.need_rebuild
+    assert !idle_tick.full_refresh
+    assert !idle_tick.reload_db_recents
+    assert !idle_tick.clear_dirty
+}
+
+test "state change while idle triggers full refresh and rebuild" {
+    let p = smp_plan(0, 0, true, false, false, false, false, false, 10_000, 20_000)
+    assert p.full_refresh
+    assert p.reload_db_recents
+    assert p.need_rebuild
+    assert p.clear_dirty
+}
+
+test "Error mode is not busy and rebuilds only through idle change rules" {
+    let steady = smp_plan(3, 3, false, false, false, false, false, false, 10_000, 20_000)
+    assert !steady.full_refresh
+    assert !steady.reload_db_recents
+    assert !steady.need_rebuild
+    assert steady.clear_dirty
+
+    let entered = smp_plan(3, 0, false, false, false, false, false, false, 10_000, 20_000)
+    assert !entered.full_refresh
+    assert entered.need_rebuild
+}

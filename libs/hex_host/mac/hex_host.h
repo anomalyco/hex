@@ -165,7 +165,7 @@ uint64_t hex_mac_login_item_set(uint64_t enable);
 uint64_t hex_mac_write_file_async(const uint8_t *path, uint64_t path_len, const uint8_t *bytes, uint64_t len);
 
 // ---- NSStatusBar menu bar item (SF Symbol "waveform", never sparkles) ----
-// Command codes: 1=ToggleDictate, 2=OpenHistory, 3=OpenSettings, 4=Quit, 5=PasteLast, 6=CopyLast, 7=OpenVocab, 8=OpenScope
+// Command tags: see MENU_TAG_* in src/status_menu.blood (1-31 plus dynamic bases 1000/2000/2999/3000/4000/5000-5215).
 uint64_t hex_mac_status_open(void);
 uint64_t hex_mac_icon_rgba(const uint8_t *name, uint64_t len, uint64_t side, uint8_t *out, uint64_t cap);
 uint64_t hex_mac_status_set_icon(uint64_t handle, const uint8_t *name, uint64_t len);
