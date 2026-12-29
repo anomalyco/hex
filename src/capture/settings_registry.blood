@@ -1,0 +1,647 @@
+/// Rust Hex `screenshots.*` settings registry (#4051): recording/HUD enums, camera and
+/// frame canonicalization, CLI/registry validation, live getter/setter, and JSON listing
+/// fragment. Zero `hex_host` imports; sync helpers call `host_*` wrappers only.
+namespace hex
+
+@derive(Copy, Eq, Show)
+pub enum RecordKind {
+    Area
+    Window
+    Screen
+}
+
+pub fn RecordKind.code(k: RecordKind) -> u64 {
+    match k {
+        RecordKind.Area => 0
+        RecordKind.Window => 1
+        RecordKind.Screen => 2
+    }
+}
+
+pub fn RecordKind.from_code(code: u64) -> RecordKind {
+    if code == 1 { RecordKind.Window }
+    else if code == 2 { RecordKind.Screen }
+    else { RecordKind.Area }
+}
+
+pub fn RecordKind.slug(k: RecordKind) -> str {
+    match k {
+        RecordKind.Area => "area"
+        RecordKind.Window => "window"
+        RecordKind.Screen => "screen"
+    }
+}
+
+pub fn RecordKind.try_from_slug(raw: str) -> Option<RecordKind> {
+    let t = std.text.lower(raw.trim())
+    if t == "area" { .Some(RecordKind.Area) }
+    else if t == "window" { .Some(RecordKind.Window) }
+    else if t == "screen" { .Some(RecordKind.Screen) }
+    else { .None }
+}
+
+pub fn RecordKind.from_slug(raw: str) -> RecordKind {
+    RecordKind.try_from_slug(raw) ?? RecordKind.Area
+}
+
+@derive(Copy, Eq, Show)
+pub enum RecordCameraFrame {
+    Circle
+    Square
+    Portrait
+}
+
+pub fn RecordCameraFrame.code(f: RecordCameraFrame) -> u64 {
+    match f {
+        RecordCameraFrame.Circle => 0
+        RecordCameraFrame.Square => 1
+        RecordCameraFrame.Portrait => 2
+    }
+}
+
+pub fn RecordCameraFrame.from_code(code: u64) -> RecordCameraFrame {
+    if code == 1 { RecordCameraFrame.Square }
+    else if code == 2 { RecordCameraFrame.Portrait }
+    else { RecordCameraFrame.Circle }
+}
+
+pub fn RecordCameraFrame.slug(f: RecordCameraFrame) -> str {
+    match f {
+        RecordCameraFrame.Circle => "circle"
+        RecordCameraFrame.Square => "square"
+        RecordCameraFrame.Portrait => "portrait"
+    }
+}
+
+pub fn RecordCameraFrame.try_from_slug(raw: str) -> Option<RecordCameraFrame> {
+    let t = std.text.lower(raw.trim())
+    if t == "circle" { .Some(RecordCameraFrame.Circle) }
+    else if t == "square" { .Some(RecordCameraFrame.Square) }
+    else if t == "portrait" { .Some(RecordCameraFrame.Portrait) }
+    else { .None }
+}
+
+pub fn RecordCameraFrame.from_slug(raw: str) -> RecordCameraFrame {
+    RecordCameraFrame.try_from_slug(raw) ?? RecordCameraFrame.Circle
+}
+
+priv const CAP_RECORD_CAMERA_DEFAULT: str = "default"
+priv const CAP_RECORD_CAMERA_MAX_BYTES: u64 = 256
+
+priv fn cap_has_ascii_ctrl(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 0x20u8 || b == 0x7fu8 { return true }
+    }
+    false
+}
+
+/// Rust Hex `screenshots.record_camera`: `default` or a stable camera ID (<= 256 bytes, no
+/// control characters). On/off words are per-take choices, never persisted camera selections.
+priv fn cap_canonical_record_camera(raw: str) -> Option<str> {
+    let t = raw.trim()
+    if t.len() == 0 || t.len() > CAP_RECORD_CAMERA_MAX_BYTES || cap_has_ascii_ctrl(t) { return .None }
+    let low = std.text.lower(t)
+    if low == "default" { return .Some(CAP_RECORD_CAMERA_DEFAULT.clone()) }
+    if low == "none" || low == "on" || low == "off" || low == "true" || low == "false" { return .None }
+    .Some(t.clone())
+}
+
+priv fn cap_normalize_record_camera(raw: str) -> str {
+    cap_canonical_record_camera(raw) ?? CAP_RECORD_CAMERA_DEFAULT.clone()
+}
+
+/// Maps a persisted camera selection to the host device UID (`""` selects the system default).
+priv fn cap_record_camera_uid(sel: str) -> str {
+    let canonical = cap_normalize_record_camera(sel)
+    if canonical == CAP_RECORD_CAMERA_DEFAULT { "" } else { canonical }
+}
+
+/// Maps a host device UID back to the persisted camera selection.
+priv fn cap_record_camera_from_uid(uid: str) -> str {
+    let t = uid.trim()
+    if t.len() == 0 { CAP_RECORD_CAMERA_DEFAULT.clone() } else { cap_normalize_record_camera(t) }
+}
+
+priv fn cap_try_parse_toolbar_position(raw: str) -> Option<CaptureToolbarPos> {
+    let t = std.text.lower(raw.trim())
+    if t == "top" { return .Some(CaptureToolbarPos.Top) }
+    if t == "bottom" { return .Some(CaptureToolbarPos.Bottom) }
+    if t == "center" { return .Some(CaptureToolbarPos.Center) }
+    if t.starts_with("custom:") {
+        let rest = t[7..t.len()]
+        let comma = rest.find(",") ?? rest.len()
+        if comma < rest.len() {
+            let xs = rest[0..comma].trim()
+            let ys = rest[(comma + 1)..rest.len()].trim()
+            if parse_u64_opt(xs) is .Some(x) && parse_u64_opt(ys) is .Some(y) && x <= 10_000 && y <= 10_000 {
+                return .Some(CaptureToolbarPos.Custom { x, y })
+            }
+        }
+    }
+    .None
+}
+
+priv fn cap_try_parse_stack_corner(raw: str) -> Option<CapsuleCorner> {
+    match std.text.lower(raw.trim()) {
+        "bottom_left" | "bottom-left" => .Some(CapsuleCorner.BottomLeft)
+        "bottom_right" | "bottom-right" => .Some(CapsuleCorner.BottomRight)
+        "top_left" | "top-left" => .Some(CapsuleCorner.TopLeft)
+        "top_right" | "top-right" => .Some(CapsuleCorner.TopRight)
+        _ => .None
+    }
+}
+
+priv fn cap_try_parse_stack_order(raw: str) -> Option<CaptureStackOrder> {
+    match std.text.lower(raw.trim()) {
+        "newest_first" | "newest-first" => .Some(CaptureStackOrder.NewestFirst)
+        "oldest_first" | "oldest-first" => .Some(CaptureStackOrder.OldestFirst)
+        _ => .None
+    }
+}
+
+/// Maps a Rust Hex `screenshots.<key>` or legacy `capture_*`/compatibility key to its
+/// canonical SQLite `settings` table key.
+priv fn capture_setting_db_key(key: str) -> Option<str> {
+    let k = key.trim()
+    let mapped = if k == "screenshots.hotkey" { "capture_toolbar_hotkey" }
+    else if k == "screenshots.record_hotkey" { "capture_record_hotkey" }
+    else if k == "screenshots.text_hotkey" { "capture_text_hotkey" }
+    else if k == "screenshots.area_hotkey" { "capture_area_hotkey" }
+    else if k == "screenshots.window_hotkey" { "capture_window_hotkey" }
+    else if k == "screenshots.screen_hotkey" { "capture_screen_hotkey" }
+    else if k == "screenshots.history_hotkey" { "capture_history_hotkey" }
+    else if k == "screenshots.folder" { "capture_folder" }
+    else if k == "screenshots.scale_to_1x" { "capture_scale_1x" }
+    else if k == "screenshots.max_resolution" { "capture_max_resolution" }
+    else if k == "screenshots.frame_rate" { "capture_frame_rate" }
+    else if k == "screenshots.quality" { "capture_record_quality" }
+    else if k == "screenshots.record_codec" { "capture_record_codec" }
+    else if k == "screenshots.record_kind" { "capture_record_kind" }
+    else if k == "screenshots.record_microphone" { "capture_record_mic" }
+    else if k == "screenshots.record_camera" { "capture_record_camera" }
+    else if k == "screenshots.record_camera_frame" { "capture_record_camera_frame" }
+    else if k == "screenshots.record_system_audio" { "capture_record_sys_audio" }
+    else if k == "screenshots.show_clicks" { "capture_show_clicks" }
+    else if k == "screenshots.show_shortcuts" { "capture_show_shortcuts" }
+    else if k == "screenshots.format" { "capture_format" }
+    else if k == "screenshots.jpeg_quality" { "capture_jpeg_quality" }
+    else if k == "screenshots.freeze_screen" { "capture_freeze_screen" }
+    else if k == "screenshots.timer_seconds" { "capture_timer_seconds" }
+    else if k == "screenshots.window_wallpaper" { "capture_window_wallpaper" }
+    else if k == "screenshots.window_padding" { "capture_window_padding" }
+    else if k == "screenshots.window_shadow" { "capture_window_shadow" }
+    else if k == "screenshots.history_enabled" { "capture_history_enabled" }
+    else if k == "screenshots.history_days" { "capture_history_days" }
+    else if k == "screenshots.cursor_info" { "capture_cursor_info" }
+    else if k == "screenshots.hide_desktop_icons" { "capture_hide_desktop_icons" }
+    else if k == "screenshots.toolbar_position" { "capture_toolbar_position" }
+    else if k == "screenshots.stack_corner" { "capture_stack_corner" }
+    else if k == "screenshots.stack_order" { "capture_stack_order" }
+    else if k == "screenshots.save_file" { "capture_save_file" }
+    else if k == "screenshots.copy_file" { "capture_copy_file" }
+    else if k == "screenshots.quick_access" { "capture_quick_access" }
+    else if k == "screenshots.auto_close" { "screenshot_auto_close" }
+    else if k == "screenshots.copy_closes" { "capture_copy_closes" }
+    else if k == "screenshots.confirm_delete" { "confirm_quick_access_delete" }
+    else if k == "screenshots.dismiss_hint_shown" { "capture_dismiss_hint_shown" }
+    else if k == "screenshots.intro_seen" { "capture_intro_seen" }
+    else if k == "screenshots.record_save_file" { "capture_record_save_file" }
+    else if k == "screenshots.record_quick_access" { "capture_record_quick_access" }
+    else if k == "screenshots.record_copy_file" { "capture_record_copy_file" }
+    else if k == "capture.show_overlays_in_recordings" { "capture_show_overlays_in_recordings" }
+    else if k.starts_with("capture_") || k == "screenshot_auto_close" || k == "confirm_quick_access_delete" { k }
+    else { "" }
+    if mapped.len() == 0 || !cap_db_key_known(mapped) { return .None }
+    .Some(mapped.clone())
+}
+
+priv fn cap_db_key_known(db: str) -> bool {
+    if db == "capture_enabled" || db == "capture_format" || db == "capture_jpeg_quality" { return true }
+    if db == "capture_scale_1x" || db == "capture_copy_file" || db == "capture_copy_closes" { return true }
+    if db == "capture_save_file" || db == "capture_quick_access" || db == "capture_stack_corner" { return true }
+    if db == "capture_stack_order" || db == "capture_dismiss_hint_shown" || db == "capture_freeze_screen" { return true }
+    if db == "capture_timer_seconds" || db == "capture_cursor_info" || db == "capture_hide_desktop_icons" { return true }
+    if db == "capture_toolbar_position" || db == "capture_window_wallpaper" || db == "capture_window_padding" { return true }
+    if db == "capture_window_shadow" || db == "capture_frame_rate" || db == "capture_max_resolution" { return true }
+    if db == "capture_record_codec" || db == "capture_record_quality" || db == "capture_record_mic" { return true }
+    if db == "capture_record_sys_audio" || db == "capture_record_copy_file" || db == "capture_record_save_file" { return true }
+    if db == "capture_record_quick_access" || db == "capture_show_overlays_in_recordings" { return true }
+    if db == "capture_toolbar_hotkey" || db == "capture_area_hotkey" || db == "capture_window_hotkey" { return true }
+    if db == "capture_screen_hotkey" || db == "capture_text_hotkey" || db == "capture_history_hotkey" { return true }
+    if db == "capture_repeat_area_hotkey" || db == "capture_record_hotkey" || db == "capture_annotate_hotkey" { return true }
+    if db == "capture_intro_seen" || db == "capture_folder" || db == "capture_history_enabled" { return true }
+    if db == "capture_history_days" || db == "capture_record_kind" || db == "capture_record_camera" { return true }
+    if db == "capture_record_camera_frame" || db == "capture_show_clicks" || db == "capture_show_shortcuts" { return true }
+    if db == "screenshot_auto_close" || db == "confirm_quick_access_delete" { return true }
+    false
+}
+
+priv fn cap_is_bool_db_key(db: str) -> bool {
+    if db == "capture_enabled" || db == "capture_scale_1x" || db == "capture_copy_file" { return true }
+    if db == "capture_copy_closes" || db == "capture_save_file" || db == "capture_quick_access" { return true }
+    if db == "capture_dismiss_hint_shown" || db == "capture_freeze_screen" || db == "capture_cursor_info" { return true }
+    if db == "capture_hide_desktop_icons" || db == "capture_window_wallpaper" || db == "capture_window_shadow" { return true }
+    if db == "capture_record_sys_audio" || db == "capture_record_copy_file" { return true }
+    if db == "capture_record_save_file" || db == "capture_record_quick_access" { return true }
+    if db == "capture_show_overlays_in_recordings" || db == "capture_intro_seen" { return true }
+    if db == "capture_history_enabled" || db == "capture_show_clicks" || db == "capture_show_shortcuts" { return true }
+    if db == "screenshot_auto_close" || db == "confirm_quick_access_delete" { return true }
+    false
+}
+
+priv fn cap_is_hotkey_db_key(db: str) -> bool {
+    if db == "capture_toolbar_hotkey" || db == "capture_area_hotkey" || db == "capture_window_hotkey" { return true }
+    if db == "capture_screen_hotkey" || db == "capture_text_hotkey" || db == "capture_history_hotkey" { return true }
+    if db == "capture_repeat_area_hotkey" || db == "capture_record_hotkey" || db == "capture_annotate_hotkey" { return true }
+    false
+}
+
+priv fn cap_validate_bool(v: str) -> Result<str, str> {
+    match parse_bool_flag(v) {
+        .Some(b) => .Ok(if b { "1" } else { "0" })
+        .None => .Err("expected true|false|1|0")
+    }
+}
+
+priv fn cap_validate_db_kv(db: str, v: str) -> Result<str, str> {
+    if cap_is_bool_db_key(db) {
+        return cap_validate_bool(v)
+    }
+    if db == "capture_timer_seconds" {
+        return match parse_u64_opt(v) {
+            .Some(n) if n <= 60 => .Ok("${n}")
+            _ => .Err("expected integer 0..60")
+        }
+    }
+    if db == "capture_jpeg_quality" {
+        return match parse_u64_opt(v) {
+            .Some(n) if n >= 1 && n <= 100 => .Ok("${n}")
+            _ => .Err("expected integer 1..100")
+        }
+    }
+    if db == "capture_window_padding" {
+        return match parse_u64_opt(v) {
+            .Some(n) if n <= 128 => .Ok("${n}")
+            _ => .Err("expected integer 0..128")
+        }
+    }
+    if db == "capture_history_days" {
+        return match parse_u64_opt(v) {
+            .Some(1) => .Ok("1")
+            .Some(3) => .Ok("3")
+            .Some(7) => .Ok("7")
+            .Some(30) => .Ok("30")
+            _ => .Err("expected 1|3|7|30")
+        }
+    }
+    if db == "capture_format" {
+        let t = std.text.lower(v)
+        if t == "png" { return .Ok("png") }
+        if t == "jpeg" || t == "jpg" { return .Ok("jpeg") }
+        return .Err("expected png|jpeg")
+    }
+    if db == "capture_record_codec" {
+        let t = std.text.lower(v)
+        if t == "h264" { return .Ok("h264") }
+        if t == "hevc" { return .Ok("hevc") }
+        return .Err("expected h264|hevc")
+    }
+    if db == "capture_record_kind" {
+        return match RecordKind.try_from_slug(v) {
+            .Some(k) => .Ok(k.slug())
+            .None => .Err("expected area|window|screen")
+        }
+    }
+    if db == "capture_record_camera_frame" {
+        return match RecordCameraFrame.try_from_slug(v) {
+            .Some(f) => .Ok(f.slug())
+            .None => .Err("expected circle|square|portrait")
+        }
+    }
+    if db == "capture_record_camera" {
+        return match cap_canonical_record_camera(v) {
+            .Some(c) => .Ok(c)
+            .None => .Err("expected default or camera ID")
+        }
+    }
+    if db == "capture_record_mic" {
+        let low = std.text.lower(v)
+        if low == "none" { return .Ok("0") }
+        if low == "default" { return .Ok("1") }
+        if parse_bool_flag(v) is .Some(b) { return .Ok(if b { "1" } else { "0" }) }
+        if v.len() > 0 && v.len() <= 256 && !cap_has_ascii_ctrl(v) { return .Ok("1") }
+        return .Err("expected none|default|device name")
+    }
+    if db == "capture_max_resolution" {
+        let low = std.text.lower(v)
+        if low == "original" { return .Ok("0") }
+        if low == "720p" { return .Ok("720") }
+        if low == "1080p" { return .Ok("1080") }
+        if low == "1440p" { return .Ok("1440") }
+        if low == "2160p" || low == "4k" { return .Ok("2160") }
+        return match parse_u64_opt(v) {
+            .Some(0) => .Ok("0")
+            .Some(720) => .Ok("720")
+            .Some(1080) => .Ok("1080")
+            .Some(1440) => .Ok("1440")
+            .Some(2160) => .Ok("2160")
+            _ => .Err("expected original|1440p|1080p|720p|2160p")
+        }
+    }
+    if db == "capture_frame_rate" {
+        return match parse_u64_opt(v) {
+            .Some(24) => .Ok("24")
+            .Some(30) => .Ok("30")
+            .Some(60) => .Ok("60")
+            _ => .Err("expected 24|30|60")
+        }
+    }
+    if db == "capture_record_quality" {
+        let low = std.text.lower(v)
+        if low == "high" { return .Ok("1") }
+        if low == "medium" || low == "low" { return .Ok("0") }
+        return match parse_u64_opt(v) {
+            .Some(n) if n <= 2 => .Ok("${n}")
+            _ => .Err("expected high|medium|low")
+        }
+    }
+    if db == "capture_toolbar_position" {
+        return match cap_try_parse_toolbar_position(v) {
+            .Some(p) => .Ok(p.slug())
+            .None => .Err("expected top|bottom|center|custom:x,y")
+        }
+    }
+    if db == "capture_stack_corner" {
+        return match cap_try_parse_stack_corner(v) {
+            .Some(c) => .Ok(c.slug())
+            .None => .Err("expected bottom_left|bottom_right|top_left|top_right")
+        }
+    }
+    if db == "capture_stack_order" {
+        return match cap_try_parse_stack_order(v) {
+            .Some(o) => .Ok(o.slug())
+            .None => .Err("expected newest_first|oldest_first")
+        }
+    }
+    if db == "capture_folder" {
+        let low = std.text.lower(v)
+        if low.len() == 0 || low == "none" || low == "default" { return .Ok("") }
+        return match capture_validate_folder(v) {
+            .Some(clean) => .Ok(clean)
+            .None => .Err("expected absolute folder path")
+        }
+    }
+    if cap_is_hotkey_db_key(db) {
+        let low = std.text.lower(v)
+        if low.len() == 0 || low == "none" || low == "off" || low == "disabled" { return .Ok("none") }
+        return match parse_optional_hotkey_setting(v) {
+            .Some(b) => .Ok(b.slug())
+            .None => .Err("invalid hotkey binding")
+        }
+    }
+    .Err("unknown setting key")
+}
+
+/// Validates a `screenshots.*` or legacy capture `(key, value)` pair. Returns `.None` when
+/// `key` is not a capture setting, `.Some(result)` with the canonical persisted value otherwise.
+priv fn capture_validate_setting_kv(key: str, val: str) -> Option<Result<str, str>> {
+    let .Some(db) = capture_setting_db_key(key) else { return .None }
+    .Some(cap_validate_db_kv(db, val.trim()))
+}
+
+/// Reads a `screenshots.*` or legacy capture key from live runtime state.
+priv fn capture_get_setting(app: LiveRuntime, key: str) -> Option<str> {
+    let .Some(db) = capture_setting_db_key(key) else { return .None }
+    if db == "capture_enabled" { return .Some(cap_bool_setting_str(app.capture.settings.enabled)) }
+    if db == "capture_format" { return .Some(app.capture.settings.format.slug()) }
+    if db == "capture_jpeg_quality" { return .Some("${app.capture.settings.jpeg_quality}") }
+    if db == "capture_scale_1x" { return .Some(cap_bool_setting_str(app.capture.settings.scale_1x)) }
+    if db == "capture_copy_file" { return .Some(cap_bool_setting_str(app.capture.settings.copy_file)) }
+    if db == "capture_copy_closes" { return .Some(cap_bool_setting_str(app.capture.settings.copy_closes)) }
+    if db == "capture_save_file" { return .Some(cap_bool_setting_str(app.capture.settings.save_file)) }
+    if db == "capture_quick_access" { return .Some(cap_bool_setting_str(app.capture.settings.quick_access)) }
+    if db == "capture_stack_corner" { return .Some(app.capture.settings.stack_corner.slug()) }
+    if db == "capture_stack_order" { return .Some(app.capture.settings.stack_order.slug()) }
+    if db == "screenshot_auto_close" { return .Some(cap_bool_setting_str(app.capture.settings.auto_close)) }
+    if db == "confirm_quick_access_delete" { return .Some(cap_bool_setting_str(app.settings.labs.confirm_quick_access_delete)) }
+    if db == "capture_dismiss_hint_shown" { return .Some(cap_bool_setting_str(app.capture.settings.dismiss_hint_shown)) }
+    if db == "capture_freeze_screen" { return .Some(cap_bool_setting_str(app.capture.settings.freeze_screen)) }
+    if db == "capture_timer_seconds" { return .Some("${cap_normalize_timer_seconds(app.capture.settings.timer_seconds)}") }
+    if db == "capture_cursor_info" { return .Some(cap_bool_setting_str(app.capture.settings.cursor_info)) }
+    if db == "capture_hide_desktop_icons" { return .Some(cap_bool_setting_str(app.capture.settings.hide_desktop_icons)) }
+    if db == "capture_toolbar_position" { return .Some(app.capture.settings.toolbar_position.slug()) }
+    if db == "capture_window_wallpaper" { return .Some(cap_bool_setting_str(app.capture.settings.window_wallpaper)) }
+    if db == "capture_window_padding" { return .Some("${cap_normalize_window_padding(app.capture.settings.window_padding)}") }
+    if db == "capture_window_shadow" { return .Some(cap_bool_setting_str(app.capture.settings.window_shadow)) }
+    if db == "capture_frame_rate" { return .Some("${app.capture.settings.frame_rate}") }
+    if db == "capture_max_resolution" { return .Some("${app.capture.settings.max_resolution}") }
+    if db == "capture_record_codec" { return .Some(app.capture.settings.record_codec.slug()) }
+    if db == "capture_record_quality" { return .Some("${cap_clamp_record_quality(app.capture.settings.record_quality)}") }
+    if db == "capture_record_mic" { return .Some(cap_bool_setting_str(app.capture.settings.record_mic)) }
+    if db == "capture_record_sys_audio" { return .Some(cap_bool_setting_str(app.capture.settings.record_sys_audio)) }
+    if db == "capture_record_copy_file" { return .Some(cap_bool_setting_str(app.capture.settings.record_copy_file)) }
+    if db == "capture_record_save_file" { return .Some(cap_bool_setting_str(app.capture.settings.record_save_file)) }
+    if db == "capture_record_quick_access" { return .Some(cap_bool_setting_str(app.capture.settings.record_quick_access)) }
+    if db == "capture_show_overlays_in_recordings" { return .Some(cap_bool_setting_str(app.capture.settings.show_overlays_in_recordings)) }
+    if db == "capture_toolbar_hotkey" { return .Some(format_paste_last_setting(app.capture.settings.toolbar_hotkey)) }
+    if db == "capture_area_hotkey" { return .Some(format_paste_last_setting(app.capture.settings.area_hotkey)) }
+    if db == "capture_window_hotkey" { return .Some(format_paste_last_setting(app.capture.settings.window_hotkey)) }
+    if db == "capture_screen_hotkey" { return .Some(format_paste_last_setting(app.capture.settings.screen_hotkey)) }
+    if db == "capture_text_hotkey" { return .Some(format_paste_last_setting(app.capture.settings.text_hotkey)) }
+    if db == "capture_history_hotkey" { return .Some(format_paste_last_setting(app.capture.settings.history_hotkey)) }
+    if db == "capture_repeat_area_hotkey" { return .Some(format_paste_last_setting(app.capture.settings.repeat_area_hotkey)) }
+    if db == "capture_record_hotkey" { return .Some(format_paste_last_setting(app.capture.settings.record_hotkey)) }
+    if db == "capture_annotate_hotkey" { return .Some(format_paste_last_setting(app.capture.settings.annotate_hotkey)) }
+    if db == "capture_intro_seen" { return .Some(cap_bool_setting_str(app.capture.settings.intro_seen)) }
+    if db == "capture_folder" { return .Some(app.capture.settings.folder.clone()) }
+    if db == "capture_history_enabled" { return .Some(cap_bool_setting_str(app.capture.settings.history_enabled)) }
+    if db == "capture_history_days" { return .Some("${capture_normalize_history_days(app.capture.settings.history_days)}") }
+    if db == "capture_record_kind" { return .Some(app.capture.settings.record_kind.slug()) }
+    if db == "capture_record_camera" { return .Some(cap_normalize_record_camera(app.capture.settings.record_camera)) }
+    if db == "capture_record_camera_frame" { return .Some(app.capture.settings.record_camera_frame.slug()) }
+    if db == "capture_show_clicks" { return .Some(cap_bool_setting_str(app.capture.settings.show_clicks)) }
+    if db == "capture_show_shortcuts" { return .Some(cap_bool_setting_str(app.capture.settings.show_shortcuts)) }
+    .None
+}
+
+priv fn cap_apply_opt_hotkey(canon: str, mut slot: Option<HotkeyBinding>) {
+    if canon == "none" {
+        slot = .None
+    } else if parse_optional_hotkey_setting(canon) is .Some(b) {
+        slot = .Some(b)
+    }
+}
+
+/// Applies a validated capture setting value to live runtime state and syncs host/UI mirrors.
+/// Returns `false` when `key` is not a capture setting.
+priv fn capture_apply_live_setting(mut app: LiveRuntime, key: str, canon: str) -> bool needs { hex_host.StatusHost } {
+    let .Some(db) = capture_setting_db_key(key) else { return false }
+    let b = canon == "1"
+    if db == "capture_enabled" {
+        app.capture.settings.enabled = b
+        if b { let _ = capture_clear_record_hotkey_clash(mut app.capture.settings) }
+        app.menu.captures_dirty = true
+    } else if db == "capture_format" {
+        app.capture.settings.format = CaptureFormat.from_slug(canon)
+    } else if db == "capture_jpeg_quality" {
+        app.capture.settings.jpeg_quality = parse_u64_opt(canon) ?? 90
+    } else if db == "capture_scale_1x" {
+        app.capture.settings.scale_1x = b
+    } else if db == "capture_copy_file" {
+        app.capture.settings.copy_file = b
+    } else if db == "capture_copy_closes" {
+        app.capture.settings.copy_closes = b
+    } else if db == "capture_save_file" {
+        app.capture.settings.save_file = b
+    } else if db == "capture_quick_access" {
+        app.capture.settings.quick_access = b
+    } else if db == "capture_stack_corner" {
+        app.capture.settings.stack_corner = CapsuleCorner.from_slug(canon)
+    } else if db == "capture_stack_order" {
+        app.capture.settings.stack_order = CaptureStackOrder.from_slug(canon)
+        qa_sync_thumb_settings(app.capture.settings)
+    } else if db == "screenshot_auto_close" {
+        app.capture.settings.auto_close = b
+        qa_sync_thumb_settings(app.capture.settings)
+    } else if db == "confirm_quick_access_delete" {
+        app.settings.labs.confirm_quick_access_delete = b
+        labs_sync_runtime(mut app)
+        app.history.dirty = true
+        return true
+    } else if db == "capture_dismiss_hint_shown" {
+        app.capture.settings.dismiss_hint_shown = b
+    } else if db == "capture_freeze_screen" {
+        app.capture.settings.freeze_screen = b
+    } else if db == "capture_timer_seconds" {
+        app.capture.settings.timer_seconds = parse_u64_opt(canon) ?? 0
+    } else if db == "capture_cursor_info" {
+        app.capture.settings.cursor_info = b
+    } else if db == "capture_hide_desktop_icons" {
+        app.capture.settings.hide_desktop_icons = b
+    } else if db == "capture_toolbar_position" {
+        app.capture.settings.toolbar_position = cap_try_parse_toolbar_position(canon) ?? CaptureToolbarPos.Top
+    } else if db == "capture_window_wallpaper" {
+        app.capture.settings.window_wallpaper = b
+    } else if db == "capture_window_padding" {
+        app.capture.settings.window_padding = cap_normalize_window_padding(parse_u64_opt(canon) ?? 0)
+    } else if db == "capture_window_shadow" {
+        app.capture.settings.window_shadow = b
+    } else if db == "capture_frame_rate" {
+        app.capture.settings.frame_rate = parse_u64_opt(canon) ?? 60
+    } else if db == "capture_max_resolution" {
+        app.capture.settings.max_resolution = parse_u64_opt(canon) ?? 0
+    } else if db == "capture_record_codec" {
+        app.capture.settings.record_codec = RecordCodec.from_slug(canon)
+    } else if db == "capture_record_quality" {
+        app.capture.settings.record_quality = cap_clamp_record_quality(parse_u64_opt(canon) ?? 1)
+    } else if db == "capture_record_mic" {
+        app.capture.settings.record_mic = b
+    } else if db == "capture_record_sys_audio" {
+        app.capture.settings.record_sys_audio = b
+    } else if db == "capture_record_copy_file" {
+        app.capture.settings.record_copy_file = b
+    } else if db == "capture_record_save_file" {
+        app.capture.settings.record_save_file = b
+    } else if db == "capture_record_quick_access" {
+        app.capture.settings.record_quick_access = b
+    } else if db == "capture_show_overlays_in_recordings" {
+        app.capture.settings.show_overlays_in_recordings = b
+        host_overlays_set_show_in_recordings(b)
+    } else if db == "capture_toolbar_hotkey" {
+        cap_apply_opt_hotkey(canon, mut app.capture.settings.toolbar_hotkey)
+        let _ = capture_clear_record_hotkey_clash(mut app.capture.settings)
+        app.menu.captures_dirty = true
+    } else if db == "capture_area_hotkey" {
+        cap_apply_opt_hotkey(canon, mut app.capture.settings.area_hotkey)
+        let _ = capture_clear_record_hotkey_clash(mut app.capture.settings)
+        app.menu.captures_dirty = true
+    } else if db == "capture_window_hotkey" {
+        cap_apply_opt_hotkey(canon, mut app.capture.settings.window_hotkey)
+        let _ = capture_clear_record_hotkey_clash(mut app.capture.settings)
+        app.menu.captures_dirty = true
+    } else if db == "capture_screen_hotkey" {
+        cap_apply_opt_hotkey(canon, mut app.capture.settings.screen_hotkey)
+        let _ = capture_clear_record_hotkey_clash(mut app.capture.settings)
+        app.menu.captures_dirty = true
+    } else if db == "capture_text_hotkey" {
+        cap_apply_opt_hotkey(canon, mut app.capture.settings.text_hotkey)
+        app.menu.captures_dirty = true
+    } else if db == "capture_history_hotkey" {
+        cap_apply_opt_hotkey(canon, mut app.capture.settings.history_hotkey)
+        let _ = capture_clear_record_hotkey_clash(mut app.capture.settings)
+        app.menu.captures_dirty = true
+    } else if db == "capture_repeat_area_hotkey" {
+        cap_apply_opt_hotkey(canon, mut app.capture.settings.repeat_area_hotkey)
+        let _ = capture_clear_record_hotkey_clash(mut app.capture.settings)
+        app.menu.captures_dirty = true
+    } else if db == "capture_record_hotkey" {
+        cap_apply_opt_hotkey(canon, mut app.capture.settings.record_hotkey)
+        app.menu.captures_dirty = true
+    } else if db == "capture_annotate_hotkey" {
+        cap_apply_opt_hotkey(canon, mut app.capture.settings.annotate_hotkey)
+        let _ = capture_clear_record_hotkey_clash(mut app.capture.settings)
+        app.menu.captures_dirty = true
+    } else if db == "capture_intro_seen" {
+        app.capture.settings.intro_seen = b
+        if b { app.capture.intro_seen_dirty = false }
+    } else if db == "capture_folder" {
+        app.capture.settings.folder = canon.clone()
+        app.capture.disk_cache.invalidate()
+        app.history.captures.needs_refresh = true
+    } else if db == "capture_history_enabled" {
+        app.capture.settings.history_enabled = b
+    } else if db == "capture_history_days" {
+        app.capture.settings.history_days = capture_normalize_history_days(parse_u64_opt(canon) ?? CAP_HISTORY_DEFAULT_DAYS)
+    } else if db == "capture_record_kind" {
+        let kind = RecordKind.from_slug(canon)
+        app.capture.settings.record_kind = kind
+        app.capture.rec_hud_mode = kind.code()
+        app.capture.rec_hud_last_flags = std.u64.MAX
+    } else if db == "capture_record_camera" {
+        app.capture.settings.record_camera = cap_normalize_record_camera(canon)
+        let uid = cap_record_camera_uid(canon)
+        app.capture.rec_hud.cam_uid = uid.clone()
+        let _ = host_cam_pip_set_device_uid(uid)
+        app.capture.rec_hud_last_flags = std.u64.MAX
+    } else if db == "capture_record_camera_frame" {
+        let frame = RecordCameraFrame.from_slug(canon)
+        app.capture.settings.record_camera_frame = frame
+        app.capture.rec_hud_cam_frame = frame.code()
+        if app.capture.rec_hud_cam_on {
+            let io = RecHudIo {}
+            let _ = cap_cam_pip_set_io(mut io, true, frame.code())
+        }
+        app.capture.rec_hud_last_flags = std.u64.MAX
+    } else if db == "capture_show_clicks" {
+        app.capture.settings.show_clicks = b
+        if !b { app.capture.rec_hud_clicks_on = false }
+        app.capture.rec_hud_last_flags = std.u64.MAX
+    } else if db == "capture_show_shortcuts" {
+        app.capture.settings.show_shortcuts = b
+        if !b { app.capture.rec_hud_keys_on = false }
+        app.capture.rec_hud_last_flags = std.u64.MAX
+    }
+    sync_captures_panel_mem(mut app)
+    app.history.dirty = true
+    true
+}
+
+priv fn cap_json_bool(b: bool) -> str {
+    if b { "true" } else { "false" }
+}
+
+priv fn cap_max_resolution_json_id(res: u64) -> str {
+    if res == 720 { "720p" } else if res == 1080 { "1080p" } else if res == 1440 { "1440p" } else if res == 2160 { "2160p" } else { "original" }
+}
+
+priv fn cap_record_quality_json_id(q: u64) -> str {
+    if cap_clamp_record_quality(q) == 0 { "medium" } else { "high" }
+}
+
+/// Returns a leading-comma JSON fragment listing the mapped Rust Hex `screenshots.*` keys,
+/// appended inside `format_settings_json`.
+priv fn capture_format_json_fragment(s: CaptureSettings, confirm_delete: bool) -> str {
+    let rec_mic = if s.record_mic { "default" } else { "none" }
+    ",\"screenshots.hotkey\":\"${json_escape_str(format_paste_last_setting(s.toolbar_hotkey))}\",\"screenshots.record_hotkey\":\"${json_escape_str(format_paste_last_setting(s.record_hotkey))}\",\"screenshots.text_hotkey\":\"${json_escape_str(format_paste_last_setting(s.text_hotkey))}\",\"screenshots.area_hotkey\":\"${json_escape_str(format_paste_last_setting(s.area_hotkey))}\",\"screenshots.window_hotkey\":\"${json_escape_str(format_paste_last_setting(s.window_hotkey))}\",\"screenshots.screen_hotkey\":\"${json_escape_str(format_paste_last_setting(s.screen_hotkey))}\",\"screenshots.history_hotkey\":\"${json_escape_str(format_paste_last_setting(s.history_hotkey))}\",\"screenshots.folder\":\"${json_escape_str(s.folder)}\",\"screenshots.format\":\"${s.format.slug()}\",\"screenshots.jpeg_quality\":${s.jpeg_quality},\"screenshots.freeze_screen\":${cap_json_bool(s.freeze_screen)},\"screenshots.timer_seconds\":${cap_normalize_timer_seconds(s.timer_seconds)},\"screenshots.scale_to_1x\":${cap_json_bool(s.scale_1x)},\"screenshots.save_file\":${cap_json_bool(s.save_file)},\"screenshots.copy_file\":${cap_json_bool(s.copy_file)},\"screenshots.quick_access\":${cap_json_bool(s.quick_access)},\"screenshots.copy_closes\":${cap_json_bool(s.copy_closes)},\"screenshots.stack_corner\":\"${s.stack_corner.slug()}\",\"screenshots.stack_order\":\"${s.stack_order.slug()}\",\"screenshots.auto_close\":${cap_json_bool(s.auto_close)},\"screenshots.confirm_delete\":${cap_json_bool(confirm_delete)},\"screenshots.dismiss_hint_shown\":${cap_json_bool(s.dismiss_hint_shown)},\"screenshots.intro_seen\":${cap_json_bool(s.intro_seen)},\"screenshots.cursor_info\":${cap_json_bool(s.cursor_info)},\"screenshots.hide_desktop_icons\":${cap_json_bool(s.hide_desktop_icons)},\"screenshots.toolbar_position\":\"${s.toolbar_position.slug()}\",\"screenshots.window_wallpaper\":${cap_json_bool(s.window_wallpaper)},\"screenshots.window_padding\":${cap_normalize_window_padding(s.window_padding)},\"screenshots.window_shadow\":${cap_json_bool(s.window_shadow)},\"screenshots.max_resolution\":\"${cap_max_resolution_json_id(s.max_resolution)}\",\"screenshots.frame_rate\":${s.frame_rate},\"screenshots.quality\":\"${cap_record_quality_json_id(s.record_quality)}\",\"screenshots.record_codec\":\"${s.record_codec.slug()}\",\"screenshots.record_kind\":\"${s.record_kind.slug()}\",\"screenshots.record_microphone\":\"${rec_mic}\",\"screenshots.record_camera\":\"${json_escape_str(cap_normalize_record_camera(s.record_camera))}\",\"screenshots.record_camera_frame\":\"${s.record_camera_frame.slug()}\",\"screenshots.record_system_audio\":${cap_json_bool(s.record_sys_audio)},\"screenshots.record_save_file\":${cap_json_bool(s.record_save_file)},\"screenshots.record_quick_access\":${cap_json_bool(s.record_quick_access)},\"screenshots.record_copy_file\":${cap_json_bool(s.record_copy_file)},\"screenshots.show_clicks\":${cap_json_bool(s.show_clicks)},\"screenshots.show_shortcuts\":${cap_json_bool(s.show_shortcuts)},\"screenshots.history_enabled\":${cap_json_bool(s.history_enabled)},\"screenshots.history_days\":${capture_normalize_history_days(s.history_days)}"
+}

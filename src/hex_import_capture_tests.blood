@@ -3,7 +3,7 @@
 namespace hex
 
 test "hex import: parses and persists all mapped screenshots.* and show_overlays_in_recordings" {
-    let json = "{\"capture\":{\"routing\":{\"autoSend\":\"rules\",\"apps\":{\"Terminal\":\"/tmp/proj\"}},\"show_overlays_in_recordings\":true},\"screenshots\":{\"format\":\"jpeg\",\"jpeg_quality\":82,\"freeze_screen\":false,\"timer_seconds\":5,\"scale_to_1x\":true,\"save_file\":false,\"copy_file\":false,\"quick_access\":false,\"folder\":\"/tmp/hex-shots///\",\"stack_corner\":\"top_right\",\"auto_close\":true,\"confirm_delete\":true,\"record_microphone\":\"none\",\"record_system_audio\":true,\"record_codec\":\"hevc\",\"frame_rate\":30,\"max_resolution\":\"1080p\",\"record_save_file\":false,\"record_copy_file\":true,\"record_quick_access\":false,\"area_hotkey\":{\"keys\":[{\"modifier\":\"command\",\"side\":\"any\"},{\"modifier\":\"shift\",\"side\":\"any\"},{\"code\":19,\"label\":\"2\"}]},\"window_hotkey\":{\"modifiers\":{\"control\":\"either\",\"option\":\"either\",\"command\":\"either\"},\"key\":{\"code\":21,\"label\":\"4\"}},\"screen_hotkey\":null,\"text_hotkey\":{\"keys\":[{\"modifier\":\"control\"},{\"modifier\":\"shift\"},{\"code\":20,\"label\":\"3\"}]},\"record_hotkey\":{\"keys\":[{\"modifier\":\"control\"},{\"modifier\":\"option\"},{\"code\":26,\"label\":\"7\"}]},\"unknown_future_key\":{\"nested\":123},\"quality\":\"low\",\"copy_closes\":false}}"
+    let json = "{\"capture\":{\"routing\":{\"autoSend\":\"rules\",\"apps\":{\"Terminal\":\"/tmp/proj\"}},\"show_overlays_in_recordings\":true},\"screenshots\":{\"format\":\"jpeg\",\"jpeg_quality\":82,\"freeze_screen\":false,\"timer_seconds\":5,\"scale_to_1x\":true,\"save_file\":false,\"copy_file\":false,\"quick_access\":false,\"folder\":\"/tmp/hex-shots///\",\"stack_corner\":\"top_right\",\"auto_close\":true,\"confirm_delete\":true,\"record_microphone\":\"none\",\"record_system_audio\":true,\"record_codec\":\"hevc\",\"frame_rate\":30,\"max_resolution\":\"1080p\",\"record_save_file\":false,\"record_copy_file\":true,\"record_quick_access\":false,\"area_hotkey\":{\"keys\":[{\"modifier\":\"command\",\"side\":\"any\"},{\"modifier\":\"shift\",\"side\":\"any\"},{\"code\":19,\"label\":\"2\"}]},\"window_hotkey\":{\"modifiers\":{\"control\":\"either\",\"option\":\"either\",\"command\":\"either\"},\"key\":{\"code\":21,\"label\":\"4\"}},\"screen_hotkey\":null,\"text_hotkey\":{\"keys\":[{\"modifier\":\"control\"},{\"modifier\":\"shift\"},{\"code\":20,\"label\":\"3\"}]},\"record_hotkey\":{\"keys\":[{\"modifier\":\"control\"},{\"modifier\":\"option\"},{\"code\":26,\"label\":\"7\"}]},\"unknown_future_key\":{\"nested\":123},\"quality\":\"low\",\"copy_closes\":false,\"hotkey\":{\"keys\":[{\"modifier\":\"control\"},{\"modifier\":\"option\"},{\"modifier\":\"command\"},{\"code\":18,\"label\":\"1\"}]},\"history_hotkey\":{\"keys\":[{\"modifier\":\"control\"},{\"modifier\":\"option\"},{\"modifier\":\"command\"},{\"code\":22,\"label\":\"6\"}]},\"window_wallpaper\":true,\"window_padding\":24,\"window_shadow\":true,\"cursor_info\":true,\"hide_desktop_icons\":true,\"toolbar_position\":\"bottom\",\"stack_order\":\"oldest_first\",\"history_enabled\":true,\"history_days\":30,\"dismiss_hint_shown\":true,\"intro_seen\":true,\"record_kind\":\"window\",\"record_camera\":\" camera-2 \",\"record_camera_frame\":\"SQUARE\",\"show_clicks\":false,\"show_shortcuts\":false}}"
     let p = parse_hex_settings_json(json)
     assert p.routing.present
     assert p.routing.apps.len() == 1
@@ -31,6 +31,26 @@ test "hex import: parses and persists all mapped screenshots.* and show_overlays
     assert c.record_save_file == .Some(false)
     assert c.record_copy_file == .Some(true)
     assert c.record_quick_access == .Some(false)
+    assert c.record_quality == .Some(0u64)
+    assert c.copy_closes == .Some(false)
+    assert c.window_wallpaper == .Some(true)
+    assert c.window_padding == .Some(24u64)
+    assert c.window_shadow == .Some(true)
+    assert c.cursor_info == .Some(true)
+    assert c.hide_desktop_icons == .Some(true)
+    assert c.toolbar_position == .Some(CaptureToolbarPos.Bottom)
+    assert c.stack_order == .Some(CaptureStackOrder.OldestFirst)
+    assert c.history_enabled == .Some(true)
+    assert c.history_days == .Some(30u64)
+    assert c.dismiss_hint_shown == .Some(true)
+    assert c.intro_seen == .Some(true)
+    assert c.record_kind == .Some(RecordKind.Window)
+    assert c.record_camera == .Some("camera-2")
+    assert c.record_camera_frame == .Some(RecordCameraFrame.Square)
+    assert c.show_clicks == .Some(false)
+    assert c.show_shortcuts == .Some(false)
+    assert c.toolbar_hotkey is .Bound
+    assert c.history_hotkey is .Bound
     assert c.area_hotkey is .Bound
     assert c.window_hotkey is .Bound
     assert c.screen_hotkey is .Disabled
@@ -44,7 +64,7 @@ test "hex import: parses and persists all mapped screenshots.* and show_overlays
         // Pre-seed screen_hotkey so explicit null proves it gets cleared.
         history_set_setting(mut db, "capture_screen_hotkey", HotkeyBinding.paste_last_default().slug())?
         let applied = apply_hex_import_preview(p, mut db)?
-        assert applied.settings_applied == 26
+        assert applied.settings_applied == 46
         assert applied.skipped.len() == 0
 
         let loaded = load_capture_settings(mut db)
@@ -62,7 +82,21 @@ test "hex import: parses and persists all mapped screenshots.* and show_overlays
         assert loaded.frame_rate == 30
         assert loaded.max_resolution == 1080
         assert !loaded.record_save_file && loaded.record_copy_file && !loaded.record_quick_access
+        assert loaded.record_quality == 0
+        assert !loaded.copy_closes
+        assert loaded.window_wallpaper && loaded.window_shadow && loaded.cursor_info && loaded.hide_desktop_icons
+        assert loaded.window_padding == 24
+        assert loaded.toolbar_position == CaptureToolbarPos.Bottom
+        assert loaded.stack_order == CaptureStackOrder.OldestFirst
+        assert loaded.history_enabled && loaded.history_days == 30
+        assert loaded.dismiss_hint_shown && loaded.intro_seen
+        assert loaded.record_kind == RecordKind.Window
+        assert loaded.record_camera == "camera-2"
+        assert loaded.record_camera_frame == RecordCameraFrame.Square
+        assert !loaded.show_clicks && !loaded.show_shortcuts
         assert loaded.show_overlays_in_recordings
+        assert loaded.toolbar_hotkey is .Some
+        assert loaded.history_hotkey is .Some
         assert loaded.area_hotkey is .Some
         assert loaded.window_hotkey is .Some
         assert loaded.screen_hotkey is .None
@@ -120,10 +154,26 @@ test "hex import: screenshots.* clamps jpeg_quality and maps enum variants and m
 
     let empty_folder = parse_hex_settings_json("{\"screenshots\":{\"folder\":\"   \"}}")
     assert empty_folder.capture.folder == HexImportedFolder.Default
+
+    let newer = parse_hex_settings_json("{\"screenshots\":{\"quality\":\"high\",\"window_padding\":200,\"toolbar_position\":\"CENTER\",\"stack_order\":\"newest_first\",\"history_days\":3,\"record_kind\":\"screen\",\"record_camera\":\"DEFAULT\",\"record_camera_frame\":\"portrait\"}}")
+    assert newer.capture.record_quality == .Some(1u64)
+    assert newer.capture.window_padding == .Some(128u64)
+    assert newer.capture.toolbar_position == .Some(CaptureToolbarPos.Center)
+    assert newer.capture.stack_order == .Some(CaptureStackOrder.NewestFirst)
+    assert newer.capture.history_days == .Some(3u64)
+    assert newer.capture.record_kind == .Some(RecordKind.Screen)
+    assert newer.capture.record_camera == .Some("default")
+    assert newer.capture.record_camera_frame == .Some(RecordCameraFrame.Portrait)
+
+    let medium = parse_hex_settings_json("{\"screenshots\":{\"quality\":\"medium\"}}")
+    assert medium.capture.record_quality == .Some(0u64)
+    let long_cam = std.text.repeat("c", 257)
+    let too_long = parse_hex_settings_json("{\"screenshots\":{\"record_camera\":\"${long_cam}\"}}")
+    assert too_long.capture.record_camera is .None
 }
 
 test "hex import: screenshots.* rejects invalid, out-of-range, and NUL values safely" {
-    let bad = parse_hex_settings_json("{\"capture\":{\"show_overlays_in_recordings\":\"yes\"},\"screenshots\":{\"format\":\"webp\",\"jpeg_quality\":-5,\"freeze_screen\":\"no\",\"timer_seconds\":7,\"scale_to_1x\":1,\"save_file\":null,\"copy_file\":[],\"quick_access\":{},\"folder\":\"relative/dir\",\"stack_corner\":\"somewhere\",\"auto_close\":\"true\",\"confirm_delete\":0,\"record_microphone\":\"\",\"record_system_audio\":\"false\",\"record_codec\":\"av1\",\"frame_rate\":120,\"max_resolution\":\"4k\",\"record_save_file\":2,\"record_copy_file\":\"no\",\"record_quick_access\":null,\"area_hotkey\":{\"keys\":[{\"code\":9999,\"label\":\"Mouse\"}]}}}")
+    let bad = parse_hex_settings_json("{\"capture\":{\"show_overlays_in_recordings\":\"yes\"},\"screenshots\":{\"format\":\"webp\",\"jpeg_quality\":-5,\"freeze_screen\":\"no\",\"timer_seconds\":7,\"scale_to_1x\":1,\"save_file\":null,\"copy_file\":[],\"quick_access\":{},\"folder\":\"relative/dir\",\"stack_corner\":\"somewhere\",\"auto_close\":\"true\",\"confirm_delete\":0,\"record_microphone\":\"\",\"record_system_audio\":\"false\",\"record_codec\":\"av1\",\"frame_rate\":120,\"max_resolution\":\"4k\",\"record_save_file\":2,\"record_copy_file\":\"no\",\"record_quick_access\":null,\"area_hotkey\":{\"keys\":[{\"code\":9999,\"label\":\"Mouse\"}]},\"hotkey\":null,\"history_hotkey\":{\"keys\":[{\"code\":9999,\"label\":\"Mouse\"}]},\"quality\":\"ultra\",\"window_wallpaper\":\"yes\",\"window_padding\":\"big\",\"window_shadow\":1,\"cursor_info\":null,\"hide_desktop_icons\":[1],\"toolbar_position\":\"none\",\"stack_order\":\"random\",\"copy_closes\":0,\"history_enabled\":\"false\",\"history_days\":14,\"dismiss_hint_shown\":\"true\",\"intro_seen\":{},\"record_kind\":\"video\",\"record_camera\":\"none\",\"record_camera_frame\":\"round\",\"show_clicks\":1,\"show_shortcuts\":null}}")
     let c = bad.capture
     assert c.show_overlays_in_recordings is .None
     assert c.format is .None
@@ -146,8 +196,30 @@ test "hex import: screenshots.* rejects invalid, out-of-range, and NUL values sa
     assert c.record_save_file is .None
     assert c.record_copy_file is .None
     assert c.record_quick_access is .None
+    assert c.record_quality is .None
+    assert c.copy_closes is .None
+    assert c.window_wallpaper is .None
+    assert c.window_padding is .None
+    assert c.window_shadow is .None
+    assert c.cursor_info is .None
+    assert c.hide_desktop_icons is .None
+    assert c.toolbar_position is .None
+    assert c.stack_order is .None
+    assert c.history_enabled is .None
+    assert c.history_days is .None
+    assert c.dismiss_hint_shown is .None
+    assert c.intro_seen is .None
+    assert c.record_kind is .None
+    assert c.record_camera is .None
+    assert c.record_camera_frame is .None
+    assert c.show_clicks is .None
+    assert c.show_shortcuts is .None
+    assert c.toolbar_hotkey is .Absent
+    assert c.history_hotkey is .Absent
     assert c.area_hotkey is .Absent
     assert bad.skipped.contains("screenshots.area_hotkey")
+    assert bad.skipped.contains("screenshots.history_hotkey")
+    assert !bad.skipped.contains("screenshots.hotkey")
 
     let nul_folder = parse_hex_settings_json("{\"screenshots\":{\"folder\":\"/tmp/a\\u0000b\",\"record_microphone\":\"mic\\nbad\",\"jpeg_quality\":\"90\",\"timer_seconds\":999,\"frame_rate\":0}}")
     assert nul_folder.capture.folder == HexImportedFolder.Absent
@@ -162,6 +234,25 @@ test "hex import: screenshots.* rejects invalid, out-of-range, and NUL values sa
 
     let non_obj = parse_hex_settings_json("{\"screenshots\":[\"not\",\"an\",\"object\"]}")
     assert non_obj.capture.format is .None
+
+    let ctrl_cam = parse_hex_settings_json("{\"screenshots\":{\"record_camera\":\"cam\\n1\",\"record_camera_frame\":\"circle\",\"record_kind\":\"area\"}}")
+    assert ctrl_cam.capture.record_camera is .None
+    assert ctrl_cam.capture.record_camera_frame == .Some(RecordCameraFrame.Circle)
+    assert ctrl_cam.capture.record_kind == .Some(RecordKind.Area)
+
+    let missing_new = parse_hex_settings_json("{\"screenshots\":{\"record_kind\":\"window\"}}")
+    assert missing_new.capture.record_kind == .Some(RecordKind.Window)
+    assert missing_new.capture.record_camera is .None
+    assert missing_new.capture.record_camera_frame is .None
+    assert missing_new.capture.show_clicks is .None
+    assert missing_new.capture.show_shortcuts is .None
+    assert missing_new.capture.record_quality is .None
+    assert missing_new.capture.window_padding is .None
+    assert missing_new.capture.history_days is .None
+    assert missing_new.capture.toolbar_position is .None
+    assert missing_new.capture.stack_order is .None
+    assert missing_new.capture.toolbar_hotkey is .Absent
+    assert missing_new.capture.history_hotkey is .Absent
 }
 
 test "hex import: missing keys preserve existing capture settings, null folder resets, and first-seen wins" {
@@ -187,6 +278,11 @@ test "hex import: missing keys preserve existing capture settings, null folder r
             format: CaptureFormat.Jpeg,
             jpeg_quality: 77,
             record_quick_access: false,
+            record_kind: RecordKind.Screen,
+            record_camera: "cam-x",
+            record_camera_frame: RecordCameraFrame.Portrait,
+            show_clicks: false,
+            show_shortcuts: false,
             show_overlays_in_recordings: true,
             folder: "/tmp/keep-me",
         }
@@ -199,6 +295,10 @@ test "hex import: missing keys preserve existing capture settings, null folder r
         assert kept.format == CaptureFormat.Jpeg
         assert kept.jpeg_quality == 77
         assert !kept.record_quick_access
+        assert kept.record_kind == RecordKind.Screen
+        assert kept.record_camera == "cam-x"
+        assert kept.record_camera_frame == RecordCameraFrame.Portrait
+        assert !kept.show_clicks && !kept.show_shortcuts
         assert kept.show_overlays_in_recordings
         assert kept.folder == "/tmp/keep-me"
 

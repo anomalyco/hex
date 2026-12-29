@@ -112,6 +112,7 @@ priv fn cap_enter_rec_setup_with(
     app.capture.rec_hud_last_flags = std.u64.MAX
     app.capture.last_error = ""
     app.capture.phase = .RecSetup
+    cap_sync_rec_kind_setting(mut app.capture)
 }
 
 priv fn cap_reopen_rec_picker_with(mut app: LiveRuntime, want_window: bool, mut io: RecHudIo) -> bool
@@ -165,6 +166,7 @@ priv fn cap_set_rec_setup_mode_with(mut app: LiveRuntime, next_mode: u64, mut io
     app.capture.rec_hud_rect_h = 0.0
     cap_rec_hud_set_rect_io(mut io, 0.0, 0.0, 0.0, 0.0)
     app.capture.rec_hud_mode = next_mode
+    cap_sync_rec_kind_setting(mut app.capture)
     app.capture.rec_hud_last_flags = std.u64.MAX
     if next_mode == RH_MODE_SCREEN {
         let did = app.capture.rec_hud_display_id
@@ -457,14 +459,27 @@ priv fn cap_apply_rec_hud_action_with(mut app: LiveRuntime, act: u64, arg: u64, 
         app.capture.rec_hud_last_flags = std.u64.MAX
     } else if act == RH_ACT_TOGGLE_CLICKS {
         app.capture.rec_hud_clicks_on = !app.capture.rec_hud_clicks_on
+        if app.capture.rec_hud_clicks_on && !app.capture.settings.show_clicks {
+            app.capture.settings.show_clicks = true
+            app.capture.settings_dirty = true
+        }
         cap_set_effects_io(mut io, cap_rec_effects_flags(app.capture))
         app.capture.rec_hud_last_flags = std.u64.MAX
     } else if act == RH_ACT_TOGGLE_KEYS {
         app.capture.rec_hud_keys_on = !app.capture.rec_hud_keys_on
+        if app.capture.rec_hud_keys_on && !app.capture.settings.show_shortcuts {
+            app.capture.settings.show_shortcuts = true
+            app.capture.settings_dirty = true
+        }
         cap_set_effects_io(mut io, cap_rec_effects_flags(app.capture))
         app.capture.rec_hud_last_flags = std.u64.MAX
     } else if act == RH_ACT_SET_CAM_FRAME {
         app.capture.rec_hud_cam_frame = arg % 3u64
+        let frame = RecordCameraFrame.from_code(app.capture.rec_hud_cam_frame)
+        if app.capture.settings.record_camera_frame != frame {
+            app.capture.settings.record_camera_frame = frame
+            app.capture.settings_dirty = true
+        }
         if app.capture.rec_hud_cam_on {
             app.capture.rec_hud_cam_on = cap_cam_pip_set_io(mut io, true, app.capture.rec_hud_cam_frame)
         }
@@ -475,6 +490,7 @@ priv fn cap_apply_rec_hud_action_with(mut app: LiveRuntime, act: u64, arg: u64, 
         app.capture.settings.record_codec = .H264
         app.capture.settings.scale_1x = false
         app.capture.settings.record_quality = 1u64
+        app.capture.settings.record_camera_frame = RecordCameraFrame.Circle
         app.capture.rec_hud_clicks_on = false
         app.capture.rec_hud_keys_on = false
         app.capture.rec_hud_cam_frame = 0u64
@@ -514,7 +530,14 @@ priv fn cap_apply_rec_hud_action_with(mut app: LiveRuntime, act: u64, arg: u64, 
         } else {
             host_cam_pip_set_device_uid(want_uid) || want_uid.len() == 0
         }
-        app.capture.rec_hud.cam_uid = if applied { want_uid } else { "" }
+        app.capture.rec_hud.cam_uid = if applied { want_uid.clone() } else { "" }
+        if applied {
+            let sel = cap_record_camera_from_uid(want_uid)
+            if app.capture.settings.record_camera != sel {
+                app.capture.settings.record_camera = sel
+                app.capture.settings_dirty = true
+            }
+        }
         app.capture.rec_hud_last_flags = std.u64.MAX
     } else if act == RH_ACT_TOGGLE_PAUSE {
         let want_pause = app.capture.phase is .Recording

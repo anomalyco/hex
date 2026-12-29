@@ -1,0 +1,175 @@
+/// Pure-Blood unit tests for persisting the Recording HUD settings
+/// (`record_kind`, `record_camera`, `record_camera_frame`, `show_clicks`, `show_shortcuts`)
+/// and seeding live Recording HUD runtime state from SQLite.
+namespace hex
+
+test "capture settings: recording HUD fields default, persist under SQLite keys, and normalize" {
+    let def = CaptureSettings {}
+    assert def.record_kind == RecordKind.Area
+    assert def.record_camera == "default"
+    assert def.record_camera_frame == RecordCameraFrame.Circle
+    assert def.show_clicks && def.show_shortcuts
+
+    assert RecordKind.Area.slug() == "area" && RecordKind.Window.slug() == "window" && RecordKind.Screen.slug() == "screen"
+    assert RecordKind.from_code(1) == RecordKind.Window && RecordKind.from_code(9) == RecordKind.Area
+    assert RecordCameraFrame.Circle.slug() == "circle" && RecordCameraFrame.Square.slug() == "square" && RecordCameraFrame.Portrait.slug() == "portrait"
+    assert RecordCameraFrame.from_code(2) == RecordCameraFrame.Portrait && RecordCameraFrame.from_code(7) == RecordCameraFrame.Circle
+    assert cap_normalize_record_camera("  Camera-2 ") == "Camera-2"
+    assert cap_normalize_record_camera("DEFAULT") == "default"
+    assert cap_normalize_record_camera("none") == "default"
+    assert cap_record_camera_uid("default") == ""
+    assert cap_record_camera_uid("cam-7") == "cam-7"
+    assert cap_record_camera_from_uid("") == "default"
+    assert cap_record_camera_from_uid("cam-7") == "cam-7"
+
+    provide { std.sys.Host } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+
+        let loaded = load_capture_settings(mut db)
+        assert loaded.record_kind == RecordKind.Area
+        assert loaded.record_camera == "default"
+        assert loaded.record_camera_frame == RecordCameraFrame.Circle
+        assert loaded.show_clicks && loaded.show_shortcuts
+
+        let saved = CaptureSettings {
+            record_kind: .Window,
+            record_camera: " Camera-Studio ",
+            record_camera_frame: .Portrait,
+            show_clicks: false,
+            show_shortcuts: false,
+        }
+        save_capture_settings(mut db, saved)?
+        assert history_get_setting(mut db, "capture_record_kind")? == .Some("window")
+        assert history_get_setting(mut db, "capture_record_camera")? == .Some("Camera-Studio")
+        assert history_get_setting(mut db, "capture_record_camera_frame")? == .Some("portrait")
+        assert history_get_setting(mut db, "capture_show_clicks")? == .Some("0")
+        assert history_get_setting(mut db, "capture_show_shortcuts")? == .Some("0")
+
+        let round = load_capture_settings(mut db)
+        assert round.record_kind == RecordKind.Window
+        assert round.record_camera == "Camera-Studio"
+        assert round.record_camera_frame == RecordCameraFrame.Portrait
+        assert !round.show_clicks && !round.show_shortcuts
+
+        // Stale or malformed rows normalize safely on load.
+        history_set_setting(mut db, "capture_record_kind", "bogus")?
+        history_set_setting(mut db, "capture_record_camera", "off")?
+        history_set_setting(mut db, "capture_record_camera_frame", "round")?
+        history_set_setting(mut db, "capture_show_clicks", "maybe")?
+        let norm = load_capture_settings(mut db)
+        assert norm.record_kind == RecordKind.Area
+        assert norm.record_camera == "default"
+        assert norm.record_camera_frame == RecordCameraFrame.Circle
+        assert norm.show_clicks
+        assert !norm.show_shortcuts
+
+        // Switching back to defaults saves the canonical slugs and flags.
+        save_capture_settings(mut db, CaptureSettings {})?
+        assert history_get_setting(mut db, "capture_record_kind")? == .Some("area")
+        assert history_get_setting(mut db, "capture_record_camera")? == .Some("default")
+        assert history_get_setting(mut db, "capture_record_camera_frame")? == .Some("circle")
+        assert history_get_setting(mut db, "capture_show_clicks")? == .Some("1")
+        assert history_get_setting(mut db, "capture_show_shortcuts")? == .Some("1")
+    }
+}
+
+test "capture settings: init_live_capture seeds Recording HUD runtime from persisted settings" {
+    provide { std.sys.Host } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        save_capture_settings(mut db, CaptureSettings {
+            record_kind: .Screen,
+            record_camera: "cam-9",
+            record_camera_frame: .Square,
+            show_clicks: false,
+            show_shortcuts: false,
+        })?
+
+        let rt = init_live_capture_for(mut db, "/tmp/base/history.sqlite", false)
+        assert rt.settings.record_kind == RecordKind.Screen
+        assert rt.settings.record_camera == "cam-9"
+        assert rt.settings.record_camera_frame == RecordCameraFrame.Square
+        assert !rt.settings.show_clicks && !rt.settings.show_shortcuts
+        assert rt.rec_hud_mode == RH_MODE_SCREEN
+        assert rt.rec_hud_cam_frame == 1
+        assert rt.rec_hud.cam_uid == "cam-9"
+
+        save_capture_settings(mut db, CaptureSettings {})?
+        let defaults = init_live_capture_for(mut db, "/tmp/base/history.sqlite", false)
+        assert defaults.rec_hud_mode == RH_MODE_AREA
+        assert defaults.rec_hud_cam_frame == 0
+        assert defaults.rec_hud.cam_uid == ""
+    }
+}
+
+test "rec hud: mode, camera, camera frame, and tile visibility toggles persist" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-rh-persist-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        app.audio.device_uid = "dict-mic"
+        let io = RecHudIo {
+            in_memory: true,
+            disp_id: 4,
+            disp_w: 1440.0,
+            disp_h: 900.0,
+            fake_mic_uids: ["uid-a"],
+            fake_mic_names: ["Mic A"],
+            fake_cam_tsv: "cam-a\tCam A\n",
+        }
+
+        // Entering RecSetup persists the chosen recording kind and restores camera/frame.
+        let _ = cap_handle_picked_record_with(mut app, 4, 10.0, 20.0, 300.0, 200.0, 1u64, false, 1_000, mut io)
+        assert app.capture.settings.record_kind == RecordKind.Area
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_SET_MODE, RH_MODE_SCREEN, 1_100, mut io)
+        assert app.capture.settings.record_kind == RecordKind.Screen
+        assert app.capture.settings_dirty
+
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_SET_CAM_FRAME, 2, 1_200, mut io)
+        assert app.capture.settings.record_camera_frame == RecordCameraFrame.Portrait
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_SELECT_CAM, 1, 1_300, mut io)
+        assert app.capture.settings.record_camera == "cam-a"
+        assert app.capture.rec_hud.cam_uid == "cam-a"
+
+        // Toggling an effect on from a hidden tile also saves showing that tile.
+        app.capture.settings.show_clicks = false
+        app.capture.settings.show_shortcuts = false
+        let hidden_flags = cap_rec_hud_flags(app.capture)
+        assert (hidden_flags & RH_FLAG_SHOW_KEYS_TILE) == 0
+        app.capture.rec_hud_clicks_on = true
+        app.capture.rec_hud_keys_on = true
+        assert cap_rec_effects_flags(app.capture) == 0
+        assert (cap_rec_hud_flags(app.capture) & RH_FLAG_CLICKS_ON) == 0
+        assert (cap_rec_hud_flags(app.capture) & RH_FLAG_KEYS_ON) == 0
+        app.capture.rec_hud_clicks_on = false
+        app.capture.rec_hud_keys_on = false
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_TOGGLE_CLICKS, 0, 1_400, mut io)
+        assert app.capture.settings.show_clicks && app.capture.rec_hud_clicks_on
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_TOGGLE_KEYS, 0, 1_500, mut io)
+        assert app.capture.settings.show_shortcuts && app.capture.rec_hud_keys_on
+        assert (cap_rec_hud_flags(app.capture) & RH_FLAG_SHOW_KEYS_TILE) != 0
+
+        assert persist_live_capture_settings(mut app, mut db)
+        let reloaded = load_capture_settings(mut db)
+        assert reloaded.record_kind == RecordKind.Screen
+        assert reloaded.record_camera == "cam-a"
+        assert reloaded.record_camera_frame == RecordCameraFrame.Portrait
+        assert reloaded.show_clicks && reloaded.show_shortcuts
+
+        // Reset controls restores the saved camera/frame rather than dropping them.
+        cap_reset_rec_controls_with(mut app.capture, mut io)
+        assert app.capture.rec_hud_cam_frame == 2
+        assert app.capture.rec_hud.cam_uid == "cam-a"
+        assert io.last_cam_uid == "cam-a"
+
+        // Explicitly selecting the default camera persists the Rust-compatible "default" value.
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_SELECT_CAM, 0, 1_600, mut io)
+        assert app.capture.settings.record_camera == "default"
+        assert app.capture.rec_hud.cam_uid == ""
+        assert persist_live_capture_settings(mut app, mut db)
+        assert load_capture_settings(mut db).record_camera == "default"
+    }
+}

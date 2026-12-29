@@ -1,0 +1,278 @@
+/// Pure-Blood unit tests for Rust Hex `screenshots.*` CLI/registry validation,
+/// canonicalization, live get/set, JSON listing, and offline `--setting` mapping (#4051).
+namespace hex
+
+test "screenshot registry validates keys, canonicalizes values, and maps SQLite keys" {
+    assert validate_setting_kv("screenshots.format", "JPEG") == .Ok("jpeg")
+    assert validate_setting_kv("screenshots.format", "jpg") == .Ok("jpeg")
+    assert validate_setting_kv("screenshots.format", "webp") == .Err("expected png|jpeg")
+    assert validate_setting_kv("screenshots.jpeg_quality", "82") == .Ok("82")
+    assert validate_setting_kv("screenshots.jpeg_quality", " 1 ") == .Ok("1")
+    assert validate_setting_kv("screenshots.jpeg_quality", "100") == .Ok("100")
+    assert validate_setting_kv("screenshots.jpeg_quality", "0") == .Err("expected integer 1..100")
+    assert validate_setting_kv("screenshots.jpeg_quality", "101") == .Err("expected integer 1..100")
+    assert validate_setting_kv("screenshots.timer_seconds", " 05 ") == .Ok("5")
+    assert validate_setting_kv("screenshots.timer_seconds", "60") == .Ok("60")
+    assert validate_setting_kv("screenshots.timer_seconds", "61") == .Err("expected integer 0..60")
+    assert validate_setting_kv("capture_timer_seconds", "5") == .Ok("5")
+    assert validate_setting_kv("capture_timer_seconds", "61") == .Err("expected integer 0..60")
+
+    for key in [
+        "screenshots.scale_to_1x",
+        "screenshots.save_file",
+        "screenshots.copy_file",
+        "screenshots.quick_access",
+        "screenshots.freeze_screen",
+        "screenshots.window_wallpaper",
+        "screenshots.window_shadow",
+        "screenshots.cursor_info",
+        "screenshots.hide_desktop_icons",
+        "screenshots.auto_close",
+        "screenshots.copy_closes",
+        "screenshots.confirm_delete",
+        "screenshots.dismiss_hint_shown",
+        "screenshots.intro_seen",
+        "screenshots.history_enabled",
+        "screenshots.record_system_audio",
+        "screenshots.record_save_file",
+        "screenshots.record_copy_file",
+        "screenshots.record_quick_access",
+        "screenshots.show_clicks",
+        "screenshots.show_shortcuts",
+        "screenshot_auto_close",
+        "capture_show_clicks",
+    ] {
+        assert validate_setting_kv(key, "true") == .Ok("1")
+        assert validate_setting_kv(key, "off") == .Ok("0")
+        assert validate_setting_kv(key, "maybe") == .Err("expected true|false|1|0")
+    }
+
+    assert validate_setting_kv("screenshots.window_padding", "0") == .Ok("0")
+    assert validate_setting_kv("screenshots.window_padding", "128") == .Ok("128")
+    assert validate_setting_kv("screenshots.window_padding", "129") == .Err("expected integer 0..128")
+    assert validate_setting_kv("screenshots.window_padding", "-1") is .Err
+    assert validate_setting_kv("screenshots.history_days", "1") == .Ok("1")
+    assert validate_setting_kv("screenshots.history_days", "30") == .Ok("30")
+    assert validate_setting_kv("screenshots.history_days", "14") == .Err("expected 1|3|7|30")
+
+    assert validate_setting_kv("screenshots.stack_corner", "TOP_RIGHT") == .Ok("top_right")
+    assert validate_setting_kv("screenshots.stack_corner", "bottom-left") == .Ok("bottom_left")
+    assert validate_setting_kv("screenshots.stack_corner", "somewhere") is .Err
+    assert validate_setting_kv("screenshots.stack_order", "oldest_first") == .Ok("oldest_first")
+    assert validate_setting_kv("screenshots.stack_order", "newest-first") == .Ok("newest_first")
+    assert validate_setting_kv("screenshots.stack_order", "random") is .Err
+    assert validate_setting_kv("screenshots.toolbar_position", "Center") == .Ok("center")
+    assert validate_setting_kv("screenshots.toolbar_position", "custom:2500,7500") == .Ok("custom:2500,7500")
+    assert validate_setting_kv("screenshots.toolbar_position", "none") is .Err
+    assert validate_setting_kv("screenshots.toolbar_position", "custom:bad") is .Err
+
+    assert validate_setting_kv("screenshots.record_codec", "HEVC") == .Ok("hevc")
+    assert validate_setting_kv("screenshots.record_codec", "av1") == .Err("expected h264|hevc")
+    assert validate_setting_kv("screenshots.record_kind", "Window") == .Ok("window")
+    assert validate_setting_kv("screenshots.record_kind", "screen") == .Ok("screen")
+    assert validate_setting_kv("screenshots.record_kind", "video") == .Err("expected area|window|screen")
+    assert validate_setting_kv("capture_record_kind", "area") == .Ok("area")
+
+    assert validate_setting_kv("screenshots.record_camera", "DEFAULT") == .Ok("default")
+    assert validate_setting_kv("screenshots.record_camera", " camera-1 ") == .Ok("camera-1")
+    for bad in ["", "   ", "none", "on", "off", "true", "false", "camera\n1"] {
+        assert validate_setting_kv("screenshots.record_camera", bad) == .Err("expected default or camera ID")
+    }
+    let long_cam = std.text.repeat("c", 257)
+    assert validate_setting_kv("screenshots.record_camera", long_cam) is .Err
+    assert validate_setting_kv("screenshots.record_camera_frame", "SQUARE") == .Ok("square")
+    assert validate_setting_kv("screenshots.record_camera_frame", "portrait") == .Ok("portrait")
+    assert validate_setting_kv("screenshots.record_camera_frame", "round") == .Err("expected circle|square|portrait")
+
+    assert validate_setting_kv("screenshots.quality", "high") == .Ok("1")
+    assert validate_setting_kv("screenshots.quality", "medium") == .Ok("0")
+    assert validate_setting_kv("screenshots.quality", "low") == .Ok("0")
+    assert validate_setting_kv("screenshots.quality", "1") == .Ok("1")
+    assert validate_setting_kv("screenshots.quality", "2") == .Ok("2")
+    assert validate_setting_kv("screenshots.quality", "ultra") == .Err("expected high|medium|low")
+    assert validate_setting_kv("screenshots.max_resolution", "original") == .Ok("0")
+    assert validate_setting_kv("screenshots.max_resolution", "720p") == .Ok("720")
+    assert validate_setting_kv("screenshots.max_resolution", "1080p") == .Ok("1080")
+    assert validate_setting_kv("screenshots.max_resolution", "1440p") == .Ok("1440")
+    assert validate_setting_kv("screenshots.max_resolution", "2160p") == .Ok("2160")
+    assert validate_setting_kv("screenshots.max_resolution", "900") is .Err
+    assert validate_setting_kv("screenshots.frame_rate", "60") == .Ok("60")
+    assert validate_setting_kv("screenshots.frame_rate", "30") == .Ok("30")
+    assert validate_setting_kv("screenshots.frame_rate", "24") == .Ok("24")
+    assert validate_setting_kv("screenshots.frame_rate", "120") is .Err
+
+    assert validate_setting_kv("screenshots.folder", "/tmp/shots///") == .Ok("/tmp/shots")
+    assert validate_setting_kv("screenshots.folder", "") == .Ok("")
+    assert validate_setting_kv("screenshots.folder", "none") == .Ok("")
+    assert validate_setting_kv("screenshots.folder", "relative/dir") == .Err("expected absolute folder path")
+    assert validate_setting_kv("screenshots.folder", "/") is .Err
+
+    assert validate_setting_kv("screenshots.record_microphone", "none") == .Ok("0")
+    assert validate_setting_kv("screenshots.record_microphone", "default") == .Ok("1")
+    assert validate_setting_kv("screenshots.record_microphone", "USB Condenser") == .Ok("1")
+    assert validate_setting_kv("screenshots.record_microphone", "false") == .Ok("0")
+    assert validate_setting_kv("screenshots.record_microphone", "") is .Err
+    assert validate_setting_kv("screenshots.record_microphone", "mic\nbad") is .Err
+
+    assert validate_setting_kv("screenshots.area_hotkey", "custom:tap:cmd+shift+I") == .Ok("custom:tap:shift+cmd+I")
+    assert validate_setting_kv("screenshots.area_hotkey", "none") == .Ok("none")
+    assert validate_setting_kv("screenshots.area_hotkey", "") == .Ok("none")
+    assert validate_setting_kv("screenshots.area_hotkey", "bogus-chord") == .Err("invalid hotkey binding")
+    assert validate_setting_kv("screenshots.hotkey", "custom:tap:cmd+shift+I") == .Ok("custom:tap:shift+cmd+I")
+
+    // Intentionally unmapped Rust keys stay unknown rather than aliasing something else.
+    assert validate_setting_kv("screenshots.copy_only", "1") is .Err
+    assert validate_setting_kv("screenshots.destination", "pin") is .Err
+    assert validate_setting_kv("screenshots.export_size", "1080p") is .Err
+    assert validate_setting_kv("screenshots.image_1x", "1") is .Err
+    assert validate_setting_kv("screenshots.record_open_editor", "1") is .Err
+
+    assert setting_db_key("screenshots.format") == "capture_format"
+    assert setting_db_key("screenshots.hotkey") == "capture_toolbar_hotkey"
+    assert setting_db_key("screenshots.quality") == "capture_record_quality"
+    assert setting_db_key("screenshots.auto_close") == "screenshot_auto_close"
+    assert setting_db_key("screenshots.confirm_delete") == "confirm_quick_access_delete"
+    assert setting_db_key("screenshots.record_kind") == "capture_record_kind"
+    assert setting_db_key("screenshots.record_camera") == "capture_record_camera"
+    assert setting_db_key("screenshots.record_camera_frame") == "capture_record_camera_frame"
+    assert setting_db_key("screenshots.show_clicks") == "capture_show_clicks"
+    assert setting_db_key("screenshots.show_shortcuts") == "capture_show_shortcuts"
+    assert validate_cli_setting_kv("screenshots.format", "jpeg") == .Ok(("capture_format", "jpeg"))
+    assert validate_cli_setting_kv("screenshots.record_kind", "window") == .Ok(("capture_record_kind", "window"))
+    assert validate_cli_setting_kv("screenshots.record_camera_frame", "square") == .Ok(("capture_record_camera_frame", "square"))
+    assert validate_cli_setting_kv("screenshots.unknown", "1") is .Err
+}
+
+test "ctl get/set screenshots.* validates, persists, live-applies, and lists in JSON" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-cap-reg-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        let reload = false
+
+        assert ctl_get_setting(app, "screenshots.format", mut db) == "png\n"
+        assert ctl_get_setting(app, "screenshots.record_kind", mut db) == "area\n"
+        assert ctl_get_setting(app, "screenshots.record_camera", mut db) == "default\n"
+        assert ctl_get_setting(app, "screenshots.record_camera_frame", mut db) == "circle\n"
+        assert ctl_get_setting(app, "screenshots.show_clicks", mut db) == "1\n"
+        assert ctl_get_setting(app, "screenshots.show_shortcuts", mut db) == "1\n"
+        assert ctl_get_setting(app, "screenshots.auto_close", mut db) == "1\n"
+        assert ctl_get_setting(app, "screenshots.confirm_delete", mut db) == "0\n"
+        assert ctl_get_setting(app, "screenshots.timer_seconds", mut db) == "0\n"
+
+        assert ctl_set_setting(mut app, "screenshots.record_kind", "window", false, 0, mut db, mut reload) == "ok screenshots.record_kind=window\n"
+        assert app.capture.settings.record_kind == RecordKind.Window
+        assert app.capture.rec_hud_mode == RH_MODE_WINDOW
+        assert load_capture_settings(mut db).record_kind == RecordKind.Window
+        assert ctl_get_setting(app, "screenshots.record_kind", mut db) == "window\n"
+
+        assert ctl_set_setting(mut app, "screenshots.record_camera", " cam-1 ", false, 0, mut db, mut reload) == "ok screenshots.record_camera=cam-1\n"
+        assert app.capture.settings.record_camera == "cam-1"
+        assert app.capture.rec_hud.cam_uid == "cam-1"
+        assert load_capture_settings(mut db).record_camera == "cam-1"
+        assert ctl_get_setting(app, "screenshots.record_camera", mut db) == "cam-1\n"
+        assert ctl_set_setting(mut app, "screenshots.record_camera", "none", false, 0, mut db, mut reload) == "err expected default or camera ID\n"
+
+        assert ctl_set_setting(mut app, "screenshots.record_camera_frame", "SQUARE", false, 0, mut db, mut reload) == "ok screenshots.record_camera_frame=square\n"
+        assert app.capture.settings.record_camera_frame == RecordCameraFrame.Square
+        assert app.capture.rec_hud_cam_frame == 1
+        assert load_capture_settings(mut db).record_camera_frame == RecordCameraFrame.Square
+
+        assert ctl_set_setting(mut app, "screenshots.show_clicks", "off", false, 0, mut db, mut reload) == "ok screenshots.show_clicks=0\n"
+        assert !app.capture.settings.show_clicks
+        assert load_capture_settings(mut db).show_clicks == false
+        assert ctl_set_setting(mut app, "screenshots.show_shortcuts", "false", false, 0, mut db, mut reload) == "ok screenshots.show_shortcuts=0\n"
+        assert !app.capture.settings.show_shortcuts
+        assert (cap_rec_hud_flags(app.capture) & RH_FLAG_SHOW_KEYS_TILE) == 0
+        assert load_capture_settings(mut db).show_shortcuts == false
+
+        assert ctl_set_setting(mut app, "screenshots.quality", "high", false, 0, mut db, mut reload) == "ok screenshots.quality=1\n"
+        assert app.capture.settings.record_quality == 1
+        assert ctl_set_setting(mut app, "screenshots.max_resolution", "1080p", false, 0, mut db, mut reload) == "ok screenshots.max_resolution=1080\n"
+        assert app.capture.settings.max_resolution == 1080
+        assert load_capture_settings(mut db).max_resolution == 1080
+        assert ctl_set_setting(mut app, "screenshots.frame_rate", "30", false, 0, mut db, mut reload) == "ok screenshots.frame_rate=30\n"
+        assert app.capture.settings.frame_rate == 30
+        assert ctl_set_setting(mut app, "screenshots.window_padding", "16", false, 0, mut db, mut reload) == "ok screenshots.window_padding=16\n"
+        assert app.capture.settings.window_padding == 16
+        assert ctl_set_setting(mut app, "screenshots.history_days", "30", false, 0, mut db, mut reload) == "ok screenshots.history_days=30\n"
+        assert app.capture.settings.history_days == 30
+        assert load_capture_settings(mut db).history_days == 30
+        assert ctl_set_setting(mut app, "screenshots.toolbar_position", "bottom", false, 0, mut db, mut reload) == "ok screenshots.toolbar_position=bottom\n"
+        assert app.capture.settings.toolbar_position == CaptureToolbarPos.Bottom
+        assert ctl_set_setting(mut app, "screenshots.stack_corner", "top_right", false, 0, mut db, mut reload) == "ok screenshots.stack_corner=top_right\n"
+        assert app.capture.settings.stack_corner == CapsuleCorner.TopRight
+        assert ctl_set_setting(mut app, "screenshots.stack_order", "oldest_first", false, 0, mut db, mut reload) == "ok screenshots.stack_order=oldest_first\n"
+        assert app.capture.settings.stack_order == CaptureStackOrder.OldestFirst
+        assert ctl_set_setting(mut app, "screenshots.folder", "/tmp/hex-cap///", false, 0, mut db, mut reload) == "ok screenshots.folder=/tmp/hex-cap\n"
+        assert app.capture.settings.folder == "/tmp/hex-cap"
+        assert load_capture_settings(mut db).folder == "/tmp/hex-cap"
+        assert ctl_set_setting(mut app, "screenshots.auto_close", "off", false, 0, mut db, mut reload) == "ok screenshots.auto_close=0\n"
+        assert !app.capture.settings.auto_close
+        assert !load_capture_settings(mut db).auto_close
+        assert ctl_set_setting(mut app, "screenshots.confirm_delete", "on", false, 0, mut db, mut reload) == "ok screenshots.confirm_delete=1\n"
+        assert app.settings.labs.confirm_quick_access_delete
+        let (labs, _) = load_labs_settings(mut db)
+        assert labs.confirm_quick_access_delete
+        assert app.history.captures.settings_data.confirm_delete
+
+        assert ctl_set_setting(mut app, "screenshots.area_hotkey", "custom:tap:cmd+shift+I", false, 0, mut db, mut reload) == "ok screenshots.area_hotkey=custom:tap:shift+cmd+I\n"
+        assert app.capture.settings.area_hotkey is .Some
+        assert app.menu.captures_dirty
+        assert ctl_set_setting(mut app, "screenshots.timer_seconds", "61", false, 0, mut db, mut reload) == "err expected integer 0..60\n"
+        assert app.capture.settings.timer_seconds == 0
+
+        // Legacy keys keep working and read through the `screenshots.*` aliases.
+        assert ctl_set_setting(mut app, "capture_timer_seconds", "5", false, 0, mut db, mut reload) == "ok capture_timer_seconds=5\n"
+        assert ctl_get_setting(app, "screenshots.timer_seconds", mut db) == "5\n"
+        assert ctl_set_setting(mut app, "screenshot_auto_close", "1", false, 0, mut db, mut reload) == "ok screenshot_auto_close=1\n"
+        assert ctl_get_setting(app, "screenshots.auto_close", mut db) == "1\n"
+        assert ctl_set_setting(mut app, "capture_record_kind", "screen", false, 0, mut db, mut reload) == "ok capture_record_kind=screen\n"
+        assert ctl_get_setting(app, "screenshots.record_kind", mut db) == "screen\n"
+
+        let js = ctl_format_state_or_settings_json(app, 0, 48_000, false)
+        assert js.contains("\"capture_timer_seconds\":5")
+        assert js.contains("\"screenshots.format\":\"png\"")
+        assert js.contains("\"screenshots.record_kind\":\"screen\"")
+        assert js.contains("\"screenshots.record_camera\":\"cam-1\"")
+        assert js.contains("\"screenshots.record_camera_frame\":\"square\"")
+        assert js.contains("\"screenshots.show_clicks\":false")
+        assert js.contains("\"screenshots.show_shortcuts\":false")
+        assert js.contains("\"screenshots.max_resolution\":\"1080p\"")
+        assert js.contains("\"screenshots.quality\":\"high\"")
+        assert js.contains("\"screenshots.auto_close\":true")
+        assert js.contains("\"screenshots.confirm_delete\":true")
+        assert js.contains("\"screenshots.history_days\":30")
+    }
+}
+
+test "offline --setting maps screenshots.* keys to canonical SQLite keys" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-cap-cli-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db_path = "${tmp.path()}/history.sqlite"
+
+        assert cmd_setting(db_path, "screenshots.record_kind", .Some("window")) == 0u8
+        assert cmd_setting(db_path, "screenshots.record_camera", .Some("cam-cli")) == 0u8
+        assert cmd_setting(db_path, "screenshots.record_camera_frame", .Some("portrait")) == 0u8
+        assert cmd_setting(db_path, "screenshots.show_clicks", .Some("false")) == 0u8
+        assert cmd_setting(db_path, "screenshots.show_shortcuts", .Some("off")) == 0u8
+        assert cmd_setting(db_path, "screenshots.jpeg_quality", .Some("101")) == 1u8
+        assert cmd_setting(db_path, "screenshots.copy_only", .Some("1")) == 1u8
+
+        {
+            let db = history_open(db_path)?
+            defer { bsqlite.Database.close(move db) }
+            assert history_get_setting(mut db, "capture_record_kind")? == .Some("window")
+            assert history_get_setting(mut db, "capture_record_camera")? == .Some("cam-cli")
+            assert history_get_setting(mut db, "capture_record_camera_frame")? == .Some("portrait")
+            assert history_get_setting(mut db, "capture_show_clicks")? == .Some("0")
+            assert history_get_setting(mut db, "capture_show_shortcuts")? == .Some("0")
+            assert history_get_setting(mut db, "capture_jpeg_quality")? is .None
+        }
+        assert cmd_setting(db_path, "screenshots.record_kind", .None) == 0u8
+        assert cmd_setting(db_path, "screenshots.record_camera_frame", .None) == 0u8
+    }
+}

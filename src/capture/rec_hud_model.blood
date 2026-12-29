@@ -133,7 +133,24 @@ priv fn cap_clamp_record_quality(q: u64) -> u64 {
 
 @budget(max_heap_allocs: 0)
 priv fn cap_rec_effects_flags(rt: LiveCaptureRuntime) -> u64 {
-    (if rt.rec_hud_clicks_on { 1u64 } else { 0u64 }) | (if rt.rec_hud_keys_on { 2u64 } else { 0u64 })
+    (if rt.settings.show_clicks && rt.rec_hud_clicks_on { 1u64 } else { 0u64 })
+        | (if rt.settings.show_shortcuts && rt.rec_hud_keys_on { 2u64 } else { 0u64 })
+}
+
+/// Seeds runtime Recording HUD state (mode, camera selection, camera frame) from persisted settings.
+priv fn cap_init_rec_hud_from_settings(mut rt: LiveCaptureRuntime) {
+    rt.rec_hud_mode = rt.settings.record_kind.code()
+    rt.rec_hud_cam_frame = rt.settings.record_camera_frame.code()
+    rt.rec_hud.cam_uid = cap_record_camera_uid(rt.settings.record_camera)
+}
+
+/// Mirrors a Recording HUD mode change into `record_kind`, marking settings dirty only on edit.
+priv fn cap_sync_rec_kind_setting(mut rt: LiveCaptureRuntime) {
+    let kind = RecordKind.from_code(rt.rec_hud_mode)
+    if rt.settings.record_kind != kind {
+        rt.settings.record_kind = kind
+        rt.settings_dirty = true
+    }
 }
 
 priv fn cap_effective_rec_mic_uid(app: LiveRuntime) -> str {
@@ -289,7 +306,7 @@ priv fn cap_reset_rec_controls_with(mut rt: LiveCaptureRuntime, mut io: RecHudIo
         cap_set_effects_io(mut io, 0u64)
     }
     rt.rec_hud_cam_on = false
-    rt.rec_hud_cam_frame = 0
+    rt.rec_hud_cam_frame = rt.settings.record_camera_frame.code()
     rt.rec_hud_annot_on = false
     rt.rec_hud_clicks_on = false
     rt.rec_hud_keys_on = false
@@ -302,8 +319,9 @@ priv fn cap_reset_rec_controls_with(mut rt: LiveCaptureRuntime, mut io: RecHudIo
     rt.rec_hud.disp_y = 0.0
     rt.rec_hud.pick_for_setup = false
     rt.rec_hud.mic_uid = ""
-    rt.rec_hud.cam_uid = ""
-    if io.in_memory { io.last_cam_uid = "" } else { let _ = host_cam_pip_set_device_uid("") }
+    let cam_uid = cap_record_camera_uid(rt.settings.record_camera)
+    rt.rec_hud.cam_uid = cam_uid.clone()
+    if io.in_memory { io.last_cam_uid = cam_uid } else { let _ = host_cam_pip_set_device_uid(cam_uid) }
     cap_rec_hud_set_rect_io(mut io, 0.0, 0.0, 0.0, 0.0)
 }
 
@@ -325,12 +343,12 @@ priv fn cap_rec_hud_flags(rt: LiveCaptureRuntime) -> u64 {
     let qual = cap_clamp_record_quality(rt.settings.record_quality)
     let flags = ((rt.rec_hud_cam_frame % 3u64) << RH_FLAG_CAM_FRAME_SHIFT)
         | (qual << RH_FLAG_QUALITY_SHIFT)
-        | RH_FLAG_SHOW_KEYS_TILE
+    if rt.settings.show_shortcuts { flags = flags | RH_FLAG_SHOW_KEYS_TILE }
     if rt.rec_hud_mic_on && !rt.rec_hud_mic_muted { flags = flags | RH_FLAG_MIC_ON }
     if rt.rec_hud_sys_on && !rt.rec_hud_sys_muted { flags = flags | RH_FLAG_SYS_ON }
     if rt.rec_hud_cam_on { flags = flags | RH_FLAG_CAM_ON }
-    if rt.rec_hud_clicks_on { flags = flags | RH_FLAG_CLICKS_ON }
-    if rt.rec_hud_keys_on { flags = flags | RH_FLAG_KEYS_ON }
+    if rt.settings.show_clicks && rt.rec_hud_clicks_on { flags = flags | RH_FLAG_CLICKS_ON }
+    if rt.settings.show_shortcuts && rt.rec_hud_keys_on { flags = flags | RH_FLAG_KEYS_ON }
     if rt.rec_hud_annot_on { flags = flags | RH_FLAG_ANNOT_ON }
     if rt.settings.record_codec is .Hevc { flags = flags | RH_FLAG_HEVC }
     if !rt.settings.scale_1x { flags = flags | RH_FLAG_RECORD_2X }
