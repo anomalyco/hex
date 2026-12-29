@@ -215,6 +215,89 @@ static void test_zoom_and_pan(void) {
     assert(se_near(pNeg.x, -maxX, 0.5) && se_near(pNeg.y, -maxY, 0.5));
 }
 
+// 3b. Dynamic initial Shot Editor window sizing (Hex #4267).
+static void test_initial_window_frame(void) {
+    const CGRect vfStd = CGRectMake(0.0, 0.0, 1440.0, 900.0);
+    const CGRect vfSmall = CGRectMake(0.0, 0.0, 800.0, 600.0);
+    const CGRect vfNeg = CGRectMake(-1920.0, -120.0, 1440.0, 900.0);
+    const CGRect vfOff = CGRectMake(1440.0, 40.0, 1440.0, 900.0);
+    const CGFloat singleRowW = se_single_row_min_w();
+    assert(singleRowW >= SE_MIN_W && singleRowW <= SE_MARKUP_W);
+
+    const struct { CGSize px; CGFloat scale; } shots[] = {
+        { { 440.0, 280.0 }, 2.0 },   // tiny: 220x140 pt (targets 2x = 440x280)
+        { { 1520.0, 1040.0 }, 2.0 }, // standard: 760x520 pt
+        { { 1920.0, 600.0 }, 1.0 },  // wide: 1920x600 pt
+        { { 400.0, 1400.0 }, 1.0 },  // tall: 400x1400 pt
+        { { 3840.0, 2160.0 }, 2.0 }, // huge: 1920x1080 pt (4K @ 2x)
+        { { 3840.0, 2160.0 }, 1.0 }, // huge: 3840x2160 pt (4K @ 1x)
+    };
+    const CGRect vfs[] = { vfStd, vfSmall, vfNeg, vfOff };
+    for (size_t vi = 0; vi < sizeof vfs / sizeof *vfs; vi++) {
+        CGRect vf = vfs[vi];
+        CGFloat mx = vf.size.width < 1024.0 ? 24.0 : SE_MARGIN;
+        CGFloat my = vf.size.height < 700.0 ? 24.0 : SE_MARGIN;
+        for (size_t si = 0; si < sizeof shots / sizeof *shots; si++) {
+            CGRect f = se_initial_window_frame(shots[si].px, shots[si].scale, vf);
+            assert(CGRectContainsRect(vf, f));
+            assert(f.size.width >= fmin(SE_MIN_W, vf.size.width - 2.0 * mx));
+            assert(f.size.width <= vf.size.width - 2.0 * mx + 0.5);
+            assert(f.size.height >= fmin(SE_MIN_H, vf.size.height - 2.0 * my));
+            assert(f.size.height <= vf.size.height - 2.0 * my + 0.5);
+            assert(se_near(CGRectGetMidX(f), CGRectGetMidX(vf), 1.0));
+            assert(se_near(CGRectGetMidY(f), CGRectGetMidY(vf), 1.0));
+        }
+    }
+
+    // Tiny (220x140 pt @ 2x) fits at 200% in a compact single-row window (no 640 pt dead space).
+    CGRect tiny = se_initial_window_frame(CGSizeMake(440.0, 280.0), 2.0, vfStd);
+    assert(se_near(tiny.size.width, singleRowW, 0.5));
+    assert(se_near(tiny.size.height, 280.0 + 2.0 * (SE_PAD + SE_TOOLS_H + SE_GAP), 0.5));
+    SeState st = make_state();
+    st.tool = SE_TOOL_ARROW;
+    SeLayout tinyL = se_compute_layout(&st, @[], tiny.size, CGSizeMake(440.0, 280.0));
+    assert(!tinyL.optionsWrapped && tinyL.fitPct == 200);
+
+    // Standard (760x520 pt) opens at 100% with single-row toolbar and tight height.
+    CGRect stdF = se_initial_window_frame(CGSizeMake(1520.0, 1040.0), 2.0, vfStd);
+    assert(se_near(stdF.size.height, 520.0 + 2.0 * (SE_PAD + SE_TOOLS_H + SE_GAP), 0.5));
+    SeLayout stdL = se_compute_layout(&st, @[], stdF.size, CGSizeMake(1520.0, 1040.0));
+    assert(!stdL.optionsWrapped && stdL.fitPct == 100);
+
+    // Wide (1920x600) uses full available width and stays shorter than 640 pt.
+    CGRect wide = se_initial_window_frame(CGSizeMake(1920.0, 600.0), 1.0, vfStd);
+    assert(se_near(wide.size.width, 1440.0 - 2.0 * SE_MARGIN, 0.5));
+    assert(wide.size.height < 560.0 && wide.size.height >= SE_MIN_H);
+
+    // Tall (400x1400) uses full available height while keeping single-row toolbar width.
+    CGRect tall = se_initial_window_frame(CGSizeMake(400.0, 1400.0), 1.0, vfStd);
+    assert(se_near(tall.size.height, 900.0 - 2.0 * SE_MARGIN, 0.5));
+    assert(se_near(tall.size.width, singleRowW, 0.5));
+
+    // Huge (3840x2160) fills available height and preserves 16:9 stage width.
+    CGRect huge = se_initial_window_frame(CGSizeMake(3840.0, 2160.0), 2.0, vfStd);
+    assert(se_near(huge.size.height, 900.0 - 2.0 * SE_MARGIN, 0.5));
+    assert(huge.size.width > 1200.0 && huge.size.width <= 1440.0 - 2.0 * SE_MARGIN);
+
+    // Small 800x600 display wraps options cleanly and reserves the extra subrow height.
+    CGRect tinySm = se_initial_window_frame(CGSizeMake(440.0, 280.0), 2.0, vfSmall);
+    SeLayout tinySmL = se_compute_layout(&st, @[], tinySm.size, CGSizeMake(440.0, 280.0));
+    assert(tinySmL.optionsWrapped && tinySmL.fitPct == 200);
+    assert(se_near(tinySm.size.height, 280.0 + 2.0 * (SE_PAD + SE_TOOLS_H + SE_GAP) + SE_SUBROW_GAP + SE_TOOLS_H, 0.5));
+
+    // Secondary display origin shifts frame identically without altering size.
+    CGRect neg = se_initial_window_frame(CGSizeMake(1520.0, 1040.0), 2.0, vfNeg);
+    assert(CGSizeEqualToSize(neg.size, stdF.size));
+    assert(se_near(neg.origin.x, stdF.origin.x - 1920.0, 0.5));
+    assert(se_near(neg.origin.y, stdF.origin.y - 120.0, 0.5));
+
+    // Degenerate / non-finite inputs never produce NaN or exceed tiny visibleFrames.
+    CGRect bad = se_initial_window_frame(CGSizeMake(NAN, -5.0), 0.0, CGRectZero);
+    assert(CGRectEqualToRect(bad, CGRectMake(0.0, 0.0, 960.0, 640.0)));
+    CGRect micro = se_initial_window_frame(CGSizeMake(1000.0, 800.0), 1.0, CGRectMake(10.0, 20.0, 400.0, 300.0));
+    assert(CGRectContainsRect(CGRectMake(10.0, 20.0, 400.0, 300.0), micro));
+}
+
 // 4. DPI pHYs clamp (1..=8) and export metadata.
 static void test_dpi_clamp_and_export(const char *dir) {
     assert(se_near(se_clamp_dpi_scale(0.0), 2.0, 0.001));
@@ -496,6 +579,7 @@ int main(void) {
         test_panes_bounds();
         test_layout_sweep();
         test_zoom_and_pan();
+        test_initial_window_frame();
         test_dpi_clamp_and_export(tmp);
         test_merged_spotlight();
         test_live_redact_over_prior_mark();

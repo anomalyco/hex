@@ -88,10 +88,10 @@ $(cache)/screen_ocr_tests: $(mac)/tests/screen_ocr_tests.m $(mac)/screen_ocr_mac
 $(cache)/paste_picker_tests: $(mac)/tests/paste_picker_tests.m $(mac)/paste_picker_mac.m $(mac)/paste_picker_glass.h $(glass) $(mac)/hex_host.h | $(cache)
 	clang $(flags) -mmacosx-version-min=15.0 $(mac)/tests/paste_picker_tests.m -framework AppKit -framework AVFoundation -framework CoreGraphics -framework CoreMedia -framework CoreText -framework Foundation -framework QuartzCore -o $@
 
-$(cache)/thumb_stack_tests: $(mac)/tests/thumb_stack_tests.m $(mac)/thumb_stack_mac.m $(mac)/thumb_stack_geom.h $(mac)/thumb_stack_views.h $(mac)/thumb_stack_display.h $(mac)/overlay_sharing_mac.m $(glass) $(mac)/hex_host.h | $(cache)
+$(cache)/thumb_stack_tests: $(mac)/tests/thumb_stack_tests.m $(mac)/thumb_stack_mac.m $(mac)/thumb_stack_geom.h $(mac)/thumb_stack_views.h $(mac)/thumb_stack_display.h $(mac)/thumb_stack_flight.h $(mac)/overlay_sharing_mac.m $(glass) $(mac)/hex_host.h | $(cache)
 	clang $(flags) -mmacosx-version-min=15.0 $(mac)/tests/thumb_stack_tests.m $(mac)/overlay_sharing_mac.m -framework AppKit -framework AVFoundation -framework CoreGraphics -framework CoreImage -framework CoreMedia -framework CoreText -framework Foundation -framework ImageIO -framework QuartzCore -o $@
 
-$(cache)/thumb_display_tests: $(mac)/tests/thumb_display_tests.m $(mac)/thumb_stack_mac.m $(mac)/thumb_stack_geom.h $(mac)/thumb_stack_views.h $(mac)/thumb_stack_display.h $(mac)/overlay_sharing_mac.m $(glass) $(mac)/hex_host.h | $(cache)
+$(cache)/thumb_display_tests: $(mac)/tests/thumb_display_tests.m $(mac)/thumb_stack_mac.m $(mac)/thumb_stack_geom.h $(mac)/thumb_stack_views.h $(mac)/thumb_stack_display.h $(mac)/thumb_stack_flight.h $(mac)/overlay_sharing_mac.m $(glass) $(mac)/hex_host.h | $(cache)
 	clang $(flags) -mmacosx-version-min=15.0 $(mac)/tests/thumb_display_tests.m $(mac)/overlay_sharing_mac.m -framework AppKit -framework AVFoundation -framework CoreGraphics -framework CoreImage -framework CoreMedia -framework CoreText -framework Foundation -framework ImageIO -framework QuartzCore -o $@
 
 $(cache)/shot_pin_tests: $(mac)/tests/shot_pin_tests.m $(mac)/shot_pin_mac.m $(mac)/overlay_sharing_mac.m $(glass) $(mac)/hex_host.h | $(cache)

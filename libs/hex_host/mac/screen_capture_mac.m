@@ -8,6 +8,7 @@
 #import <ImageIO/ImageIO.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <CoreGraphics/CoreGraphics.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
@@ -190,8 +191,10 @@ static CGImageRef hex_screen_capture_modern(SCContentFilter *filter, size_t widt
 
 static CGImageRef hex_screen_capture_image(uint64_t mode, uint64_t display_or_wid,
                                            double x, double y, double w, double h,
-                                           uint64_t scale_1x, BOOL apply_style, double *out_scale) {
+                                           uint64_t scale_1x, BOOL apply_style,
+                                           double *out_scale, CGRect *out_rect) {
     if (out_scale) *out_scale = 1.0;
+    if (out_rect) *out_rect = CGRectZero;
     if (mode > 2) return NULL;
     if (mode == 1) {
         hex_mac_picker_discard_frozen_images();
@@ -203,8 +206,8 @@ static CGImageRef hex_screen_capture_image(uint64_t mode, uint64_t display_or_wi
         CGRect req_rect = (mode == 2) ? CGRectMake(x, y, w, h) : CGRectZero;
         CGImageRef frozen = hex_mac_picker_take_frozen_image(mode, display_or_wid, req_rect, scale_1x);
         if (frozen) {
+            CGDirectDisplayID did = (display_or_wid != 0) ? (CGDirectDisplayID)display_or_wid : CGMainDisplayID();
             if (out_scale && !scale_1x) {
-                CGDirectDisplayID did = (display_or_wid != 0) ? (CGDirectDisplayID)display_or_wid : CGMainDisplayID();
                 if (display_or_wid == 0 && mode == 2) {
                     CGDirectDisplayID hit = 0;
                     uint32_t cnt = 0;
@@ -212,6 +215,7 @@ static CGImageRef hex_screen_capture_image(uint64_t mode, uint64_t display_or_wi
                 }
                 *out_scale = (double)hex_screen_display_scale(did).width;
             }
+            if (out_rect) *out_rect = (mode == 2) ? req_rect : CGDisplayBounds(did);
             return frozen;
         }
     }
@@ -246,6 +250,7 @@ static CGImageRef hex_screen_capture_image(uint64_t mode, uint64_t display_or_wi
         CGSize scale = host ? hex_screen_display_scale(host.displayID) : CGSizeMake(1.0, 1.0);
         win_scale = scale_1x ? 1.0 : (double)scale.width;
         if (out_scale) *out_scale = win_scale;
+        if (out_rect) *out_rect = target.frame;
         config.width = hex_screen_capture_dim((double)target.frame.size.width, scale_1x ? 1.0 : scale.width);
         config.height = hex_screen_capture_dim((double)target.frame.size.height, scale_1x ? 1.0 : scale.height);
         // Keep single-window stills pixel-exact 1:1 with window.frame (Hex #4126).
@@ -270,9 +275,11 @@ static CGImageRef hex_screen_capture_image(uint64_t mode, uint64_t display_or_wi
             config.sourceRect = clipped;
             source_rect = clipped;
             has_source_rect = YES;
+            if (out_rect) *out_rect = CGRectOffset(clipped, display.frame.origin.x, display.frame.origin.y);
             config.width = hex_screen_capture_dim((double)clipped.size.width, mul_x);
             config.height = hex_screen_capture_dim((double)clipped.size.height, mul_y);
         } else {
+            if (out_rect) *out_rect = display.frame;
             config.width = hex_screen_capture_dim((double)display.width, mul_x);
             config.height = hex_screen_capture_dim((double)display.height, mul_y);
         }
@@ -715,8 +722,12 @@ uint64_t hex_mac_screen_capture_png(uint64_t mode, uint64_t display_or_wid,
         BOOL jpeg = (format_jpeg != 0);
         double quality = (double)jpeg_quality / 100.0;
         double cap_scale = 1.0;
-        CGImageRef image = hex_screen_capture_image(mode, display_or_wid, x, y, w, h, scale_1x, YES, &cap_scale);
+        CGRect cap_rect = CGRectZero;
+        CGImageRef image = hex_screen_capture_image(mode, display_or_wid, x, y, w, h, scale_1x, YES, &cap_scale, &cap_rect);
         if (!image) return 0;
+        typedef void (*TsfNoteFn)(const char *, CGRect, int);
+        TsfNoteFn note_fn = (TsfNoteFn)dlsym(RTLD_DEFAULT, "tsf_note_captured_rect");
+        if (note_fn) note_fn(NULL, cap_rect, 1);
         NSMutableData *encoded = [NSMutableData data];
         BOOL encoded_ok = hex_screen_encode_image(image, jpeg, quality, encoded,
                                                   hex_screen_dpi_for_scale(cap_scale, scale_1x));
@@ -725,6 +736,7 @@ uint64_t hex_mac_screen_capture_png(uint64_t mode, uint64_t display_or_wid,
         NSURL *saved_url = nil;
         if (path) {
             if (!hex_screen_write_atomic(path, encoded)) return 0;
+            if (note_fn) note_fn(path.UTF8String, cap_rect, 0);
             saved_url = [NSURL fileURLWithPath:path];
         }
         if (copy_clip && !hex_screen_set_clipboard(encoded, jpeg, saved_url)) return 0;
@@ -734,7 +746,7 @@ uint64_t hex_mac_screen_capture_png(uint64_t mode, uint64_t display_or_wid,
 
 CGImageRef hex_screen_capture_image_for_ocr(uint64_t mode, uint64_t display_or_wid,
                                             double x, double y, double w, double h) {
-    return hex_screen_capture_image(mode, display_or_wid, x, y, w, h, 0u, NO, NULL);
+    return hex_screen_capture_image(mode, display_or_wid, x, y, w, h, 0u, NO, NULL, NULL);
 }
 
 uint64_t hex_mac_pb_write_file(const uint8_t *path, uint64_t len) {
