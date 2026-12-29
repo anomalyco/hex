@@ -8,6 +8,7 @@
 #import "screen_picker_geom.h"
 #import <AppKit/AppKit.h>
 #import <CoreGraphics/CoreGraphics.h>
+#import <QuartzCore/QuartzCore.h>
 #include <math.h>
 #include <stdint.h>
 
@@ -251,18 +252,28 @@ static inline void hex_rt_draw_badge(CGContextRef ctx, NSString *text, CGRect ta
 // The veil, the hole in it, and a line round the hole: white with a dark edge, so it shows on any picture. An
 // area gets corner brackets; a window (`rad` over 0) is outlined along its own round corners.
 static inline void hex_rt_draw_selection_chrome(CGContextRef ctx, CGRect bounds, BOOL has_cut, CGRect cut,
-                                                CGRect stroke, CGFloat veil_alpha, CGFloat rad, CGFloat scale) {
-    CGMutablePathRef path = CGPathCreateMutable();
-    CGPathAddRect(path, NULL, bounds);
-    if (has_cut) {
-        CGPathRef hole = hg_squircle(cut, rad);
-        CGPathAddPath(path, NULL, hole);
-        CGPathRelease(hole);
+                                                CGRect stroke, CGFloat veil_alpha, BOOL over_clear,
+                                                CGFloat rad, CGFloat scale) {
+    if (veil_alpha > 0.0) {
+        CGContextSaveGState(ctx);
+        // Over a freshly cleared transparent backing store, copy produces the exact same
+        // premultiplied pixels as source-over without reading back 14.7 MP to alpha-blend.
+        if (over_clear) CGContextSetBlendMode(ctx, kCGBlendModeCopy);
+        CGContextSetRGBFillColor(ctx, 0.0, 0.0, 0.0, veil_alpha);
+        if (!has_cut) {
+            CGContextFillRect(ctx, bounds);
+        } else {
+            CGMutablePathRef path = CGPathCreateMutable();
+            CGPathAddRect(path, NULL, bounds);
+            CGPathRef hole = hg_squircle(cut, rad);
+            CGPathAddPath(path, NULL, hole);
+            CGPathRelease(hole);
+            CGContextAddPath(ctx, path);
+            CGContextEOFillPath(ctx);
+            CGPathRelease(path);
+        }
+        CGContextRestoreGState(ctx);
     }
-    CGContextAddPath(ctx, path);
-    CGContextSetRGBFillColor(ctx, 0.0, 0.0, 0.0, veil_alpha);
-    CGContextEOFillPath(ctx);
-    CGPathRelease(path);
     if (CGRectIsNull(stroke)) return;
     CGFloat hair = hex_rt_hair(scale);
     if (rad > 0.0) {
@@ -322,11 +333,13 @@ static inline CGImageRef hex_rt_loupe_image(uint64_t mode, CGSize screen, CGImag
     return (show_loupe && mode == 0 && screen.width > HEX_RT_LOUPE * 4.0) ? frozen : NULL;
 }
 
-static inline void hex_rt_draw_overlay(CGContextRef ctx, uint64_t mode, CGRect bounds, CGFloat veil_alpha,
-                                       BOOL has_cut, CGRect cut, CGRect stroke, CGRect anchor_ak, NSString *badge,
-                                       BOOL area_drag, BOOL dragging, BOOL has_cursor, BOOL over_toolbar,
-                                       NSPoint cursor_ak, CGFloat scale, CGImageRef frozen, BOOL show_loupe) {
-    hex_rt_draw_selection_chrome(ctx, bounds, has_cut, cut, stroke, veil_alpha, mode == 1 ? 12.0 : mode == 2 ? 10.0 : 0.0, scale);
+static inline void hex_rt_draw_overlay_ex(CGContextRef ctx, uint64_t mode, CGRect bounds, CGFloat veil_alpha,
+                                          BOOL over_clear, BOOL has_cut, CGRect cut, CGRect stroke, CGRect anchor_ak,
+                                          NSString *badge, BOOL area_drag, BOOL dragging, BOOL has_cursor,
+                                          BOOL over_toolbar, NSPoint cursor_ak, CGFloat scale,
+                                          CGImageRef frozen, BOOL show_loupe) {
+    hex_rt_draw_selection_chrome(ctx, bounds, has_cut, cut, stroke, veil_alpha, over_clear,
+                                 mode == 1 ? 12.0 : mode == 2 ? 10.0 : 0.0, scale);
     CGSize screen = bounds.size;
     CGPoint ptr_tl = CGPointMake(cursor_ak.x - bounds.origin.x, screen.height - (cursor_ak.y - bounds.origin.y));
     BOOL is_area_mode = (mode == 0 || mode == 3 || mode == 4);
@@ -359,6 +372,125 @@ static inline void hex_rt_draw_overlay(CGContextRef ctx, uint64_t mode, CGRect b
         hg_text(ctx, hint, HG_F_LEAD, pill.origin.x + px, CGRectGetMidY(pill), tw + 0.5, -1, hg_white(0.88));
     }
 #endif
+}
+
+static inline void hex_rt_draw_overlay(CGContextRef ctx, uint64_t mode, CGRect bounds, CGFloat veil_alpha,
+                                       BOOL has_cut, CGRect cut, CGRect stroke, CGRect anchor_ak, NSString *badge,
+                                       BOOL area_drag, BOOL dragging, BOOL has_cursor, BOOL over_toolbar,
+                                       NSPoint cursor_ak, CGFloat scale, CGImageRef frozen, BOOL show_loupe) {
+    hex_rt_draw_overlay_ex(ctx, mode, bounds, veil_alpha, NO, has_cut, cut, stroke, anchor_ak, badge,
+                           area_drag, dragging, has_cursor, over_toolbar, cursor_ak, scale, frozen, show_loupe);
+}
+
+static inline BOOL hex_rt_show_frozen(uint64_t mode) {
+    return mode == 0 || mode == 2 || mode == 4;
+}
+
+// Places a dedicated layer-hosting backdrop view behind `overlay` so Core Animation composites the
+// frozen screenshot on the GPU once instead of re-blitting it in `drawRect:` on every pointer event.
+static inline NSView *hex_rt_make_frozen_host(NSView *overlay, CALayer * __strong *out_layer) {
+    NSView *root = [[NSView alloc] initWithFrame:overlay.frame];
+    root.wantsLayer = YES;
+    root.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    root.layer.opaque = NO;
+    root.layer.backgroundColor = NSColor.clearColor.CGColor;
+
+    NSView *frozen = [[NSView alloc] initWithFrame:root.bounds];
+    frozen.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    CALayer *layer = [CALayer layer];
+    frozen.layer = layer;
+    frozen.wantsLayer = YES;
+    layer.contentsGravity = kCAGravityResize;
+    layer.magnificationFilter = kCAFilterNearest;
+    layer.minificationFilter = kCAFilterNearest;
+    layer.opaque = NO;
+    layer.hidden = YES;
+    layer.actions = @{
+        @"contents": [NSNull null],
+        @"hidden": [NSNull null],
+        @"bounds": [NSNull null],
+        @"position": [NSNull null],
+    };
+    [root addSubview:frozen];
+
+    overlay.frame = root.bounds;
+    overlay.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    [root addSubview:overlay];
+
+    if (out_layer) *out_layer = layer;
+    return root;
+}
+
+static inline void hex_rt_sync_frozen_layer(CALayer *layer, CGImageRef img, BOOL show) {
+    if (!layer) return;
+    id want = (show && img) ? (__bridge id)img : nil;
+    if (layer.contents != want) layer.contents = want;
+    BOOL hide = (want == nil);
+    if (layer.hidden != hide) layer.hidden = hide;
+}
+
+static inline void hex_rt_release_frozen(CGImageRef *img, CALayer * __strong *layer, BOOL detach_layer) {
+    if (img && *img) {
+        CGImageRelease(*img);
+        *img = NULL;
+    }
+    if (layer && *layer) {
+        hex_rt_sync_frozen_layer(*layer, NULL, NO);
+        if (detach_layer) *layer = nil;
+    }
+}
+
+// Bounding rect (AppKit bottom-left, clamped to `bounds`) covering the local reticle or window
+// pointer, OCR tag, quadrant-flipped coordinate/size readout, optional loupe, and their shadows.
+static inline CGRect hex_rt_cursor_dirty_rect(CGRect bounds, NSPoint cursor_ak, BOOL with_loupe) {
+    CGFloat pad = with_loupe ? 40.0 : 28.0;
+    CGFloat rx = HEX_RT_READOUT_GAP + 160.0 + pad;
+    CGFloat body_h = with_loupe ? (HEX_RT_LOUPE + 8.0 + HEX_RT_READOUT_H) : HEX_RT_READOUT_H;
+    CGFloat ry = HEX_RT_READOUT_GAP + body_h + pad;
+    CGRect r = CGRectMake(cursor_ak.x - rx, cursor_ak.y - ry, rx * 2.0, ry * 2.0);
+    return CGRectIntersection(CGRectIntegral(r), bounds);
+}
+
+static inline CGRect hex_rt_drag_dirty_rect(CGRect bounds, BOOL old_has, CGRect old_sel, NSPoint old_pt,
+                                            BOOL new_has, CGRect new_sel, NSPoint new_pt, BOOL with_loupe) {
+    CGRect dirty = CGRectUnion(hex_rt_cursor_dirty_rect(bounds, old_pt, with_loupe),
+                               hex_rt_cursor_dirty_rect(bounds, new_pt, with_loupe));
+    if (old_has) dirty = CGRectUnion(dirty, CGRectInset(old_sel, -8.0, -8.0));
+    if (new_has) dirty = CGRectUnion(dirty, CGRectInset(new_sel, -8.0, -8.0));
+    return CGRectIntersection(CGRectIntegral(dirty), bounds);
+}
+
+static inline void hex_rt_invalidate_cursor_move(NSView *view, BOOL old_has, BOOL old_over, NSPoint old_pt,
+                                                 BOOL new_has, BOOL new_over, NSPoint new_pt, BOOL with_loupe) {
+    // Full redraw on visibility or toolbar transitions so the mode-3 hint pill stays in sync.
+    if (old_has != new_has || old_over != new_over) {
+        [view setNeedsDisplay:YES];
+        return;
+    }
+    if (!new_has || new_over) return;
+    CGRect b = NSRectToCGRect(view.bounds);
+    CGRect dirty = CGRectUnion(hex_rt_cursor_dirty_rect(b, old_pt, with_loupe),
+                               hex_rt_cursor_dirty_rect(b, new_pt, with_loupe));
+    if (!CGRectIsEmpty(dirty)) [view setNeedsDisplayInRect:NSRectFromCGRect(dirty)];
+}
+
+static inline void hex_rt_apply_drag(NSView *view, NSPoint start, NSPoint old_pt, NSPoint cur,
+                                     BOOL is_rec, BOOL with_loupe, NSRect *sel, BOOL *has_sel) {
+    CGRect b = NSRectToCGRect(view.bounds);
+    BOOL old_has = *has_sel;
+    CGRect old_sel = NSRectToCGRect(*sel);
+    double rx = 0.0, ry = 0.0, rw = 0.0, rh = 0.0;
+    if (hex_picker_finalize_rect(start.x, start.y, cur.x, cur.y, b.size.width, b.size.height,
+                                 is_rec ? 1 : 0, &rx, &ry, &rw, &rh)) {
+        *sel = NSMakeRect(rx, ry, rw, rh);
+        *has_sel = YES;
+    } else {
+        *sel = NSZeroRect;
+        *has_sel = NO;
+    }
+    CGRect dirty = hex_rt_drag_dirty_rect(b, old_has, old_sel, old_pt,
+                                          *has_sel, NSRectToCGRect(*sel), cur, with_loupe);
+    if (!CGRectIsEmpty(dirty)) [view setNeedsDisplayInRect:NSRectFromCGRect(dirty)];
 }
 
 static inline void hex_rt_draw_bg(CGContextRef ctx, CGRect b, CGImageRef frozen, BOOL show_frozen) {
