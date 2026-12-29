@@ -43,12 +43,12 @@ test "rec hud: picker enters RecSetup for Area, Screen, and Window (flag 4) and 
             fake_cam_tsv: "cam-1\tFaceTime\n",
         }
 
-        // Area drag opens SELECTION (5) with display-local rect, not starting immediately.
+        // Area drag opens SELECTION (5) with CG global rect (macOS contract), not starting immediately.
         let started = cap_handle_picked_record_with(mut app, 7, 220.0, 150.0, 400.0, 300.0, 1u64, false, 1_000, mut io)
         assert !started && app.capture.phase == .RecSetup && capture_phase_slug(app.capture.phase) == "setup"
         assert app.capture.rec_hud_mode == RH_MODE_AREA
         assert cap_rec_hud_want_kind(app.capture) == RH_KIND_SELECTION
-        assert io.hud_rect_valid && io.hud_rx == 120.0 && io.hud_ry == 100.0 && io.hud_rw == 400.0 && io.hud_rh == 300.0
+        assert io.hud_rect_valid && io.hud_rx == 220.0 && io.hud_ry == 150.0 && io.hud_rw == 400.0 && io.hud_rh == 300.0
         assert io.hud_display_id == 7
         assert io.starts.len() == 0
 
@@ -59,9 +59,9 @@ test "rec hud: picker enters RecSetup for Area, Screen, and Window (flag 4) and 
         assert (fl & RH_FLAG_MIC_UNAVAIL) == 0 && (fl & RH_FLAG_SYS_UNAVAIL) == 0
         assert (fl & RH_FLAG_CLICKS_ON) == 0 && (fl & RH_FLAG_KEYS_ON) == 0
 
-        // Simulated user resize/move in SELECTION is converted back to global CG coords on START_RECORD (7).
-        io.hud_rx = 200.0
-        io.hud_ry = 120.0
+        // Simulated user resize/move in SELECTION stays in CG global coords on START_RECORD (7).
+        io.hud_rx = 300.0
+        io.hud_ry = 170.0
         io.hud_rw = 500.0
         io.hud_rh = 360.0
         cap_apply_rec_hud_action_with(mut app, RH_ACT_START_RECORD, 0, 2_000, mut io)
@@ -79,16 +79,17 @@ test "rec hud: picker enters RecSetup for Area, Screen, and Window (flag 4) and 
         assert cap_rec_hud_want_kind(app.capture) == RH_KIND_PROCESSING
         app.capture.phase = .Idle
 
-        // Window pick (flags = mic | sys | 4 = 7) keeps window_id (999) separate from display_id (7).
+        // Window pick (flags = mic | sys | 4 = 7) keeps window_id (999) separate from display_id (7),
+        // passes CG global window bounds and display 0 so the HUD anchors to the window's screen.
         let w_started = cap_handle_picked_record_with(mut app, 999, 40.0, 60.0, 800.0, 600.0, 7u64, false, 4_000, mut io)
         assert !w_started && app.capture.phase == .RecSetup
         assert app.capture.rec_hud_mode == RH_MODE_WINDOW
         assert app.capture.rec_hud.window_id == 999
-        assert app.capture.rec_hud_display_id == 7 && io.hud_display_id == 7
+        assert app.capture.rec_hud_display_id == 7 && io.hud_display_id == 0
         assert cap_rec_hud_want_kind(app.capture) == RH_KIND_SETUP
-        assert !io.hud_rect_valid
+        assert io.hud_rect_valid && io.hud_rx == 40.0 && io.hud_ry == 60.0 && io.hud_rw == 800.0 && io.hud_rh == 600.0
         cap_apply_rec_hud_action_with(mut app, RH_ACT_START_RECORD, 0, 5_000, mut io)
-        assert app.capture.phase == .Recording && io.starts.len() == 2
+        assert app.capture.phase == .Recording && io.starts.len() == 2 && io.hud_display_id == 0
         assert io.starts[1].native_mode == 1 && io.starts[1].target_id == 999
         assert io.starts[1].w == 800.0 && io.starts[1].h == 600.0
         assert io.starts[1].cap_mic && io.starts[1].cap_sys
@@ -112,6 +113,19 @@ test "rec hud: picker enters RecSetup for Area, Screen, and Window (flag 4) and 
         let direct = cap_handle_picked_record_with(mut app, 7, 0.0, 0.0, 0.0, 0.0, 1u64, false, 8_000, mut io)
         assert direct && app.capture.phase == .Recording && io.starts.len() == 3
         assert io.starts[2].native_mode == 0 && io.starts[2].target_id == 7
+
+        // Monitor-local HUD hosts (Windows rec_hud_win.c) offset by display origin on set/get_rect.
+        app.capture.phase = .Idle
+        io.overlays_ok = true
+        io.global_rect = false
+        let _ = cap_handle_picked_record_with(mut app, 7, 220.0, 150.0, 400.0, 300.0, 1u64, false, 9_000, mut io)
+        assert io.hud_rect_valid && io.hud_rx == 120.0 && io.hud_ry == 100.0 && io.hud_rw == 400.0 && io.hud_rh == 300.0
+        io.hud_rx = 200.0
+        io.hud_ry = 120.0
+        io.hud_rw = 500.0
+        io.hud_rh = 360.0
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_START_RECORD, 0, 10_000, mut io)
+        assert io.starts.len() == 4 && io.starts[3].x == 300.0 && io.starts[3].y == 170.0
     }
 }
 

@@ -52,6 +52,7 @@ priv fn cap_enter_rec_setup_with(
     }
     app.capture.rec_hud_mic_on = (flags & 1u64) != 0
     app.capture.rec_hud_sys_on = (flags & 2u64) != 0
+    let global_rect = cap_rec_hud_global_rect(io)
     let is_win = (flags & PICKER_FLAG_WINDOW) != 0 && tid != 0
     if is_win {
         app.capture.rec_hud_mode = RH_MODE_WINDOW
@@ -69,7 +70,11 @@ priv fn cap_enter_rec_setup_with(
         app.capture.rec_hud_rect_h = h
         app.capture.rec_hud.disp_x = 0.0
         app.capture.rec_hud.disp_y = 0.0
-        cap_rec_hud_set_rect_io(mut io, 0.0, 0.0, 0.0, 0.0)
+        if global_rect {
+            cap_rec_hud_set_rect_io(mut io, x, y, w, h)
+        } else {
+            cap_rec_hud_set_rect_io(mut io, 0.0, 0.0, 0.0, 0.0)
+        }
     } else if w > 0.0 && h > 0.0 {
         app.capture.rec_hud_mode = RH_MODE_AREA
         app.capture.rec_hud.window_id = 0
@@ -81,7 +86,11 @@ priv fn cap_enter_rec_setup_with(
         let (ok_r, dx, dy, _, _) = cap_display_rect_io(io, tid)
         app.capture.rec_hud.disp_x = if ok_r { dx } else { 0.0 }
         app.capture.rec_hud.disp_y = if ok_r { dy } else { 0.0 }
-        cap_rec_hud_set_rect_io(mut io, x - app.capture.rec_hud.disp_x, y - app.capture.rec_hud.disp_y, w, h)
+        if global_rect {
+            cap_rec_hud_set_rect_io(mut io, x, y, w, h)
+        } else {
+            cap_rec_hud_set_rect_io(mut io, x - app.capture.rec_hud.disp_x, y - app.capture.rec_hud.disp_y, w, h)
+        }
     } else {
         app.capture.rec_hud_mode = RH_MODE_SCREEN
         app.capture.rec_hud.window_id = 0
@@ -95,7 +104,8 @@ priv fn cap_enter_rec_setup_with(
         app.capture.rec_hud.disp_y = if ok_r { dy } else { 0.0 }
         cap_rec_hud_set_rect_io(mut io, 0.0, 0.0, 0.0, 0.0)
     }
-    cap_rec_hud_set_display_io(mut io, app.capture.rec_hud_display_id)
+    let hud_did = if is_win && global_rect { 0u64 } else { app.capture.rec_hud_display_id }
+    cap_rec_hud_set_display_io(mut io, hud_did)
     cap_refresh_rec_hud_devices_with(mut app.capture, io)
     app.capture.rec_hud.pick_for_setup = false
     app.capture.rec_hud_cancelled = false
@@ -212,8 +222,13 @@ priv fn cap_start_rec_from_setup_with(mut app: LiveRuntime, now_ms: u64, mut io:
     } else if mode == RH_MODE_AREA {
         let (has_r, lx, ly, lw, lh) = cap_rec_hud_get_rect_io(io)
         if has_r && lw > 0.0 && lh > 0.0 {
-            app.capture.rec_hud_rect_x = lx + app.capture.rec_hud.disp_x
-            app.capture.rec_hud_rect_y = ly + app.capture.rec_hud.disp_y
+            if cap_rec_hud_global_rect(io) {
+                app.capture.rec_hud_rect_x = lx
+                app.capture.rec_hud_rect_y = ly
+            } else {
+                app.capture.rec_hud_rect_x = lx + app.capture.rec_hud.disp_x
+                app.capture.rec_hud_rect_y = ly + app.capture.rec_hud.disp_y
+            }
             app.capture.rec_hud_rect_w = lw
             app.capture.rec_hud_rect_h = lh
         }
@@ -291,7 +306,8 @@ priv fn cap_start_rec_from_setup_with(mut app: LiveRuntime, now_ms: u64, mut io:
     app.capture.rec_hud_sys_muted = false
     app.capture.rec_hud_cancelled = false
     app.capture.rec_hud_last_flags = std.u64.MAX
-    cap_rec_hud_set_display_io(mut io, app.capture.rec_hud_display_id)
+    let hud_did = if native_mode == 1u64 && cap_rec_hud_global_rect(io) { 0u64 } else { app.capture.rec_hud_display_id }
+    cap_rec_hud_set_display_io(mut io, hud_did)
     app.menu.last_refresh_ns = 0
     true
 }

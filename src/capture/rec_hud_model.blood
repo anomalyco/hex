@@ -86,6 +86,7 @@ priv struct RecHudStartCall {
 priv struct RecHudIo {
     in_memory: bool = false
     overlays_ok: bool = true
+    global_rect: bool = true
     picker_open_ok: bool = true
     start_ok: bool = true
     start_status: u64 = 2
@@ -189,6 +190,12 @@ priv fn cap_rec_hud_build_meta_tsv(meta: RecHudMeta) -> str {
         out.push("cam\t${name}\t${sel}\n")
     }
     out
+}
+
+/// macOS `rec_hud_mac.m` expects CG global rects (and `did = 0` for window targets so it picks the
+/// window's screen). Windows `rec_hud_win.c` still stores/draws `sel_rect` in monitor-local DIPs.
+priv fn cap_rec_hud_global_rect(io: RecHudIo) -> bool {
+    if io.in_memory { io.global_rect } else { !std.os.windows() }
 }
 
 priv fn cap_rec_hud_set_rect_io(mut io: RecHudIo, x: f64, y: f64, w: f64, h: f64) needs { hex_host.StatusHost } {
