@@ -61,7 +61,9 @@ const MIN_CHANGED: usize = 3;
 /// A hunk is read when its added words include a name-like word, in the
 /// `edited` field's context:
 ///
-/// - all alphabetics uppercase and at least two letters, like HEX;
+/// - all alphabetics uppercase and at least two letters, like HEX, unless
+///   it is one of more than [`MAX_PHRASE_WORDS`] all-capitals words in a row
+///   in the `edited` field (I AM FINE WITH), where capitals are emphasis;
 /// - uppercase after the first letter, like iPhone or OpenCode;
 /// - letters mixed with digits, like GPT4 or B2B;
 /// - capitalized and not at the start of a sentence, like Raunak.
@@ -249,6 +251,10 @@ struct Token<'a> {
     /// exclamation mark, or question mark. A capitalized word there is
     /// ordinary, so it is not name-like.
     sentence_start: bool,
+    /// Whether the token is in a run of more than [`MAX_PHRASE_WORDS`]
+    /// all-capitals tokens in its field, so its capitals are emphasis (I AM
+    /// FINE WITH THAT) rather than a spelling (NVIDIA RTX GPU).
+    shouted: bool,
 }
 
 /// One gap between two matched words of the word diff.
@@ -275,7 +281,36 @@ fn tokenize(text: &str) -> Vec<Token<'_>> {
     if let Some(start) = start {
         push_token(&mut tokens, text, start, text.len());
     }
+    mark_shouting(&mut tokens);
     tokens
+}
+
+/// Marks every token of each run of more than [`MAX_PHRASE_WORDS`]
+/// consecutive all-capitals tokens as shouted. A lone I or A counts toward
+/// a run; a token without letters ends it.
+fn mark_shouting(tokens: &mut [Token<'_>]) {
+    let mut run_start = 0;
+    for index in 0..=tokens.len() {
+        if index < tokens.len() && all_capitals(tokens[index].word) {
+            continue;
+        }
+        if index - run_start > MAX_PHRASE_WORDS {
+            for token in &mut tokens[run_start..index] {
+                token.shouted = true;
+            }
+        }
+        run_start = index + 1;
+    }
+}
+
+/// Whether `word` has letters and every one of them is uppercase.
+fn all_capitals(word: &str) -> bool {
+    let mut letters = word.chars().filter(|character| character.is_alphabetic());
+    let mut any = false;
+    letters.all(|character| {
+        any = true;
+        character.is_uppercase()
+    }) && any
 }
 
 /// Whether `character` is a token on its own: Chinese and Japanese write
@@ -309,6 +344,7 @@ fn push_token<'a>(tokens: &mut Vec<Token<'a>>, text: &'a str, start: usize, end:
         start,
         end,
         sentence_start,
+        shouted: false,
     });
 }
 
@@ -463,7 +499,8 @@ fn phrases<'a>(tokens: &[Token<'a>], added: &Range<usize>) -> Vec<String> {
     phrases
 }
 
-/// Whether an added word can be a vocabulary term: all capitals, mixed case
+/// Whether an added word can be a vocabulary term: all capitals outside a
+/// shouted run, mixed case
 /// after the first letter, letters with digits, or capitalized away from a
 /// sentence start. Plain lowercase and letterless words never are.
 fn name_like(token: &Token<'_>) -> bool {
@@ -487,7 +524,8 @@ fn name_like(token: &Token<'_>) -> bool {
     let lowercase = letters.iter().any(|character| character.is_lowercase());
     let uppercase = letters.iter().any(|character| character.is_uppercase());
     if uppercase && !lowercase {
-        return true;
+        // Letters with digits (GPT4) stay distinctive even when shouted.
+        return !token.shouted || word.chars().any(|character| character.is_ascii_digit());
     }
     if uppercase
         && lowercase
@@ -600,6 +638,33 @@ mod tests {
                 "we use OpenCode daily, GPT4 now, iPhone here, and NASA too",
             ),
             ["OpenCode", "GPT4", "iPhone", "NASA"]
+        );
+    }
+
+    #[test]
+    fn ignores_words_retyped_in_capitals_for_emphasis() {
+        let pasted = "yes i am fine with that plan for now";
+        assert_eq!(
+            learned(pasted, pasted, "yes I AM FINE WITH that plan for now"),
+            Vec::<String>::new()
+        );
+        // Capitals already around the fix make it part of the shouted run.
+        assert_eq!(
+            learned("DO NOT brake IT", "brake", "DO NOT BREAK IT"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            learned_confusion_pairs("DO NOT brake IT", "brake", "DO NOT BREAK IT", &[]),
+            Vec::new()
+        );
+    }
+
+    #[test]
+    fn learns_up_to_three_capitalized_words_in_a_row() {
+        let pasted = "we need an nvidia rtx gpu for this";
+        assert_eq!(
+            learned(pasted, pasted, "we need an NVIDIA RTX GPU for this"),
+            ["NVIDIA RTX GPU"]
         );
     }
 
