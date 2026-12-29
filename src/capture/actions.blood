@@ -613,19 +613,27 @@ priv fn step_live_capture(mut app: LiveRuntime, now_ms: u64)
         } else if act == 5 {
             let _ = host_reveal_path(path, true)
         } else if act == 4 {
-            let root = capture_root_dir(app.capture)
-            if capture_can_trash_path(root, app.capture.base_dir, path) || capture_can_trash_annotation(root, app.capture.base_dir, path) {
-                if labs_confirm_thumb_delete(mut app, path, now_ms) {
-                    let _ = host_trash_path(path)
-                    app.capture.disk_cache.invalidate()
-                    app.history.captures.needs_refresh = true
-                }
-            }
+            let _ = cap_trash_thumb_path(mut app, path)
         }
     }
     if app.history_open && (app.history.tab is .Captures) && app.history.captures.needs_refresh && !app.history.dirty {
         refresh_captures_ui_at(mut app, now_ms)
     }
+}
+
+priv fn cap_trash_thumb_path(mut app: LiveRuntime, path: str) -> bool needs { std.sys.Fs, hex_host.PasteHost, hex_host.StatusHost } {
+    let root = capture_root_dir(app.capture)
+    let allowed = capture_can_trash_path(root, app.capture.base_dir, path) || capture_can_trash_annotation(root, app.capture.base_dir, path)
+    if allowed && host_trash_path(path) {
+        host_thumb_resolve_delete(path, true)
+        app.capture.disk_cache.invalidate()
+        app.history.captures.needs_refresh = true
+        return true
+    }
+    host_thumb_resolve_delete(path, false)
+    let msg = if std.os.windows() { "Couldn’t move to Recycle Bin" } else { "Couldn’t move to Trash" }
+    cap_report_error(mut app, msg, true)
+    false
 }
 
 priv fn refresh_captures_ui(mut app: LiveRuntime) needs { std.sys.Fs, hex_host.PasteHost } {

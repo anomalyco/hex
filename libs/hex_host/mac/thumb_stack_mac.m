@@ -10,6 +10,7 @@
 #import <os/lock.h>
 #include <math.h>
 #include <stdatomic.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 
@@ -28,6 +29,38 @@ static uint32_t gHead, gTail, gCount;
 static os_unfair_lock gLock = OS_UNFAIR_LOCK_INIT;
 static uint64_t gSeq, gClearSeq;
 static atomic_bool gThumbAutoClose = false;
+static atomic_bool gThumbConfirmDelete = false;
+#ifdef HEX_THUMB_TEST
+static BOOL (*gThumbConfirmHook)(NSString *path) = NULL;
+#endif
+static NSString *thumbDeleteLabel(void) {
+    return atomic_load_explicit(&gThumbConfirmDelete, memory_order_acquire) ? @"Move to Trash…" : @"Move to Trash";
+}
+static NSAlert *makeDeleteConfirmAlert(NSString *path) {
+    NSAlert *alert = [[NSAlert alloc] init];
+    alert.alertStyle = NSAlertStyleWarning;
+    alert.messageText = @"Move this file to Trash?";
+    alert.informativeText = path.lastPathComponent ?: @"";
+    NSButton *trashBtn = [alert addButtonWithTitle:@"Move to Trash"];
+    trashBtn.hasDestructiveAction = YES;
+    trashBtn.keyEquivalent = @"";
+    NSButton *cancelBtn = [alert addButtonWithTitle:@"Cancel"];
+    cancelBtn.keyEquivalent = @"\033";
+    alert.window.initialFirstResponder = cancelBtn;
+    return alert;
+}
+static BOOL confirmThumbDelete(NSString *path) {
+#ifdef HEX_THUMB_TEST
+    if (gThumbConfirmHook) return gThumbConfirmHook(path);
+#endif
+    if (!NSApp) return NO;
+    const char *noDlg = getenv("BLOOD_HEX_NO_DIALOG");
+    if (noDlg && strcmp(noDlg, "1") == 0) return NO;
+    NSAlert *alert = makeDeleteConfirmAlert(path);
+    alert.window.level = NSModalPanelWindowLevel;
+    [NSApp activate];
+    return [alert runModal] == NSAlertFirstButtonReturn;
+}
 static void thumbEnqueue(uint64_t action, NSString *path, uint64_t token) {
     if (token == 0 || path.length == 0) return;
     const char *utf8 = path.UTF8String;
@@ -165,7 +198,7 @@ static void addMenuItem(NSMenu *m, NSString *t, SEL s, id tgt) { [[m addItemWith
 @property (nonatomic, copy) NSString *filePath;
 @property (nonatomic, assign) uint64_t kind, token, imageGeneration, fileBytes;
 @property (nonatomic, assign) double durationSec;
-@property (nonatomic, assign) BOOL hasAudio, hasDuration, hovered, copied, menuOpen, dragStarted, snapshotMode, forceDark;
+@property (nonatomic, assign) BOOL hasAudio, hasDuration, hovered, copied, menuOpen, dragStarted, deletePending, snapshotMode, forceDark;
 @property (nonatomic, assign) NSPoint mouseDownPoint;
 @property (nonatomic, weak, nullable) NSPanel *panel;
 @property (nonatomic, copy, nullable) void (^onAction)(ThumbCardView *, uint64_t);
@@ -234,7 +267,7 @@ static void addMenuItem(NSMenu *m, NSString *t, SEL s, id tgt) { [[m addItemWith
     self.btnCopy = [self makeHitButton:NSMakeRect((kCardW - kCopyW) * 0.5, copyY, kCopyW, kTarget) label:@"Copy" action:@selector(copyClicked:)];
     self.btnEdit = [self makeHitButton:NSMakeRect((kCardW - kTarget) * 0.5, copyY + kTarget, kTarget, kTarget)
                                  label:(rec ? @"Open video editor" : @"Annotate") action:@selector(openClicked:)];
-    self.btnTrash = [self makeHitButton:NSMakeRect(kCorner, bottom, kTarget, kTarget) label:@"Move to Trash" action:@selector(trashClicked:)];
+    self.btnTrash = [self makeHitButton:NSMakeRect(kCorner, bottom, kTarget, kTarget) label:thumbDeleteLabel() action:@selector(trashClicked:)];
     self.btnTrailing = [self makeHitButton:NSMakeRect(right, bottom, kTarget, kTarget)
                                      label:(rec ? @"Reveal in Finder" : @"More")
                                     action:(rec ? @selector(revealClicked:) : @selector(moreClicked:))];
@@ -246,13 +279,17 @@ static void addMenuItem(NSMenu *m, NSString *t, SEL s, id tgt) { [[m addItemWith
     self.btnDismiss.hidden = !show; self.btnPin.hidden = !show || rec;
     self.btnCopy.hidden = !show; self.btnEdit.hidden = !show;
     self.btnTrash.hidden = !show; self.btnTrailing.hidden = !show;
+    self.btnDismiss.enabled = !self.deletePending;
+    self.btnTrash.enabled = !self.deletePending;
     NSString *lbl = self.copied ? @"Copied" : @"Copy";
     self.btnCopy.toolTip = lbl; [self.btnCopy setAccessibilityLabel:lbl];
+    NSString *dlbl = thumbDeleteLabel();
+    self.btnTrash.toolTip = dlbl; [self.btnTrash setAccessibilityLabel:dlbl];
 }
 - (void)updateIdleTimer {
     if (self.snapshotMode) return;
     BOOL on = atomic_load_explicit(&gThumbAutoClose, memory_order_acquire);
-    if (!on || self.hovered || self.menuOpen || self.dragStarted || self.copied) {
+    if (!on || self.hovered || self.menuOpen || self.dragStarted || self.copied || self.deletePending) {
         [self.idleTimer invalidate]; self.idleTimer = nil; return;
     }
     if (self.idleTimer) return;
@@ -261,7 +298,7 @@ static void addMenuItem(NSMenu *m, NSString *t, SEL s, id tgt) { [[m addItemWith
         (void)t; ThumbCardView *s = ws; if (!s) return;
         s.idleTimer = nil;
         if (!atomic_load_explicit(&gThumbAutoClose, memory_order_acquire)) return;
-        if (!s.hovered && !s.menuOpen && !s.dragStarted && !s.copied && s.onDismiss) s.onDismiss(s);
+        if (!s.hovered && !s.menuOpen && !s.dragStarted && !s.copied && !s.deletePending && s.onDismiss) s.onDismiss(s);
     }];
     [[NSRunLoop mainRunLoop] addTimer:self.idleTimer forMode:NSRunLoopCommonModes];
 }
@@ -297,7 +334,7 @@ static void addMenuItem(NSMenu *m, NSString *t, SEL s, id tgt) { [[m addItemWith
 - (BOOL)acceptsFirstMouse:(NSEvent *)e { (void)e; return YES; }
 - (void)mouseDown:(NSEvent *)e { self.mouseDownPoint = [self convertPoint:e.locationInWindow fromView:nil]; self.dragStarted = NO; }
 - (void)mouseDragged:(NSEvent *)e {
-    if (self.dragStarted || self.filePath.length == 0) return;
+    if (self.dragStarted || self.deletePending || self.filePath.length == 0) return;
     NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
     CGFloat dx = p.x - self.mouseDownPoint.x, dy = p.y - self.mouseDownPoint.y;
     if (dx * dx + dy * dy < 9.0) return;
@@ -320,7 +357,7 @@ static void addMenuItem(NSMenu *m, NSString *t, SEL s, id tgt) { [[m addItemWith
 }
 - (NSMenu *)buildMenuFull:(BOOL)full {
     BOOL rec = (self.kind == 1);
-    NSMenu *m = [[NSMenu alloc] initWithTitle:@""]; m.delegate = self;
+    NSMenu *m = [[NSMenu alloc] initWithTitle:@""]; m.delegate = self; m.autoenablesItems = NO;
     if (!full) {
         addMenuItem(m, @"Copy Image", @selector(copyClicked:), self);
         addMenuItem(m, @"Open in Editor", @selector(openClicked:), self);
@@ -333,8 +370,12 @@ static void addMenuItem(NSMenu *m, NSString *t, SEL s, id tgt) { [[m addItemWith
         addMenuItem(m, @"Reveal in Finder", @selector(revealClicked:), self);
     }
     [m addItem:[NSMenuItem separatorItem]];
-    if (full) addMenuItem(m, @"Dismiss", @selector(dismissClicked:), self);
-    addMenuItem(m, @"Move to Trash", @selector(trashClicked:), self);
+    if (full) {
+        NSMenuItem *di = [m addItemWithTitle:@"Dismiss" action:@selector(dismissClicked:) keyEquivalent:@""];
+        di.target = self; di.enabled = !self.deletePending;
+    }
+    NSMenuItem *ti = [m addItemWithTitle:thumbDeleteLabel() action:@selector(trashClicked:) keyEquivalent:@""];
+    ti.target = self; ti.enabled = !self.deletePending;
     return m;
 }
 - (NSMenu *)menuForEvent:(NSEvent *)e { (void)e; return [self buildMenuFull:YES]; }
@@ -465,9 +506,9 @@ static void addMenuItem(NSMenu *m, NSString *t, SEL s, id tgt) { [[m addItemWith
 - (void)openClicked:(id)s { (void)s; [self emit:1]; }
 - (void)copyClicked:(id)s { (void)s; [self flashCopied]; [self emit:2]; }
 - (void)pinClicked:(id)s { (void)s; [self emit:3]; }
-- (void)trashClicked:(id)s { (void)s; [self emit:4]; }
+- (void)trashClicked:(id)s { (void)s; if (self.deletePending) return; [self emit:4]; }
 - (void)revealClicked:(id)s { (void)s; [self emit:5]; }
-- (void)dismissClicked:(id)s { (void)s; if (self.onDismiss) self.onDismiss(self); }
+- (void)dismissClicked:(id)s { (void)s; if (self.deletePending) return; if (self.onDismiss) self.onDismiss(self); }
 - (void)moreClicked:(id)s {
     (void)s;
     NSPoint pt = NSMakePoint(self.btnTrailing.frame.origin.x + 8.0, NSMaxY(self.btnTrailing.frame) - 8.0);
@@ -491,9 +532,11 @@ static NSPanel *makeThumbPanel(ThumbCardView *card) {
 @interface ThumbStackManager : NSObject
 @property (nonatomic, strong) NSMutableArray<ThumbCardView *> *cards;
 @property (nonatomic, assign) uint64_t corner;
+@property (nonatomic, assign) BOOL confirmingDelete;
 + (instancetype)shared;
 - (void)pushPath:(NSString *)path kind:(uint64_t)kind corner:(uint64_t)corner token:(uint64_t)token;
-- (void)clearUpTo:(uint64_t)clearSeq; - (void)syncAutoClose;
+- (void)clearUpTo:(uint64_t)clearSeq; - (void)syncAutoClose; - (void)syncConfirmDelete;
+- (void)resolveDeleteForPath:(NSString *)path deleted:(BOOL)deleted;
 @end
 
 @implementation ThumbStackManager
@@ -559,10 +602,54 @@ static NSPanel *makeThumbPanel(ThumbCardView *card) {
         for (NSUInteger i = 0; i < all.count; i++) [all[i].panel.animator setFrame:[self frameForIndex:i] display:YES];
     } completionHandler:nil];
 }
+- (BOOL)isCardLive:(ThumbCardView *)card token:(uint64_t)tok {
+    os_unfair_lock_lock(&gLock); uint64_t cseq = gClearSeq; os_unfair_lock_unlock(&gLock);
+    return tok > cseq && card.token == tok && [self.cards indexOfObjectIdenticalTo:card] != (NSUInteger)NSNotFound;
+}
+- (void)restorePendingCard:(ThumbCardView *)card {
+    card.deletePending = NO;
+    [card syncButtons];
+    [card setNeedsDisplay:YES];
+    [card updateIdleTimer];
+}
+- (void)finishConfirmDeleteForCard:(ThumbCardView *)card path:(NSString *)path token:(uint64_t)tok {
+    if (![self isCardLive:card token:tok]) { self.confirmingDelete = NO; return; }
+    BOOL confirmed = confirmThumbDelete(path);
+    self.confirmingDelete = NO;
+    if (![self isCardLive:card token:tok]) return;
+    if (confirmed) thumbEnqueue(4, path, tok);
+    else [self restorePendingCard:card];
+}
 - (void)handleAction:(uint64_t)action card:(ThumbCardView *)card {
     NSString *path = card.filePath; uint64_t tok = card.token;
-    if (action == 4) [self dismissCard:card animated:YES];
+    if (action == 4) {
+        if (card.deletePending || self.confirmingDelete || path.length == 0) return;
+        card.deletePending = YES;
+        [card syncButtons];
+        [card setNeedsDisplay:YES];
+        [card updateIdleTimer];
+        if (atomic_load_explicit(&gThumbConfirmDelete, memory_order_acquire)) {
+            self.confirmingDelete = YES;
+            __weak ThumbStackManager *ws = self;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [ws finishConfirmDeleteForCard:card path:path token:tok];
+            });
+            return;
+        }
+        thumbEnqueue(4, path, tok);
+        return;
+    }
     thumbEnqueue(action, path, tok);
+}
+- (void)resolveDeleteForPath:(NSString *)path deleted:(BOOL)deleted {
+    if (path.length == 0) return;
+    for (ThumbCardView *c in self.cards) {
+        if (c.deletePending && [c.filePath isEqualToString:path]) {
+            if (deleted) [self dismissCard:c animated:YES];
+            else [self restorePendingCard:c];
+            return;
+        }
+    }
 }
 - (void)clearUpTo:(uint64_t)clearSeq {
     NSMutableArray<ThumbCardView *> *keep = [NSMutableArray array];
@@ -570,6 +657,7 @@ static NSPanel *makeThumbPanel(ThumbCardView *card) {
     self.cards = keep; [self reflowAnimated:NO];
 }
 - (void)syncAutoClose { for (ThumbCardView *c in self.cards) [c updateIdleTimer]; }
+- (void)syncConfirmDelete { for (ThumbCardView *c in self.cards) [c syncButtons]; }
 @end
 static void runOnMain(dispatch_block_t blk) {
     if ([NSThread isMainThread]) blk(); else dispatch_async(dispatch_get_main_queue(), blk);
@@ -598,6 +686,19 @@ uint64_t hex_mac_thumb_poll(uint64_t *out_action, uint64_t action_cap, uint8_t *
 uint64_t hex_mac_thumb_set_auto_close(uint64_t enabled) {
     atomic_store_explicit(&gThumbAutoClose, enabled != 0, memory_order_release);
     if (NSApp) runOnMain(^{ [[ThumbStackManager shared] syncAutoClose]; });
+    return 1;
+}
+uint64_t hex_mac_thumb_set_confirm_delete(uint64_t enabled) {
+    atomic_store_explicit(&gThumbConfirmDelete, enabled != 0, memory_order_release);
+    if (NSApp) runOnMain(^{ [[ThumbStackManager shared] syncConfirmDelete]; });
+    return 1;
+}
+uint64_t hex_mac_thumb_resolve_delete(const uint8_t *path, uint64_t path_len, uint64_t deleted) {
+    if (!NSApp || !path || path_len == 0 || path_len > kPathCap || memchr(path, 0, (size_t)path_len) != NULL) return 0;
+    NSString *ps = [[NSString alloc] initWithBytes:path length:(NSUInteger)path_len encoding:NSUTF8StringEncoding];
+    if (!ps) return 0;
+    BOOL ok = (deleted != 0);
+    runOnMain(^{ [[ThumbStackManager shared] resolveDeleteForPath:ps deleted:ok]; });
     return 1;
 }
 uint64_t hex_mac_thumb_clear(void) {

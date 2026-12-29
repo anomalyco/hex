@@ -665,8 +665,6 @@ priv struct LiveCaptureRuntime {
     phase: CapturePhase = CapturePhase.Idle
     active_rec_path: str = ""
     last_error: str = ""
-    pending_trash_path: str = ""
-    pending_trash_until_ms: u64 = 0
     rec_hud_shown_kind: u64 = 0
     rec_hud_last_sec: u64 = 0
     rec_hud_last_flags: u64 = 0

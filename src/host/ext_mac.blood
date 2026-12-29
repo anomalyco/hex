@@ -652,6 +652,15 @@ priv fn host_thumb_set_auto_close(enabled: bool) needs { hex_host.StatusHost } {
     let _ = hex_host.StatusHost.thumb_set_auto_close(if enabled { 1u64 } else { 0u64 })
 }
 
+priv fn host_thumb_set_confirm_delete(enabled: bool) needs { hex_host.StatusHost } {
+    let _ = hex_host.StatusHost.thumb_set_confirm_delete(if enabled { 1u64 } else { 0u64 })
+}
+
+priv fn host_thumb_resolve_delete(path: str, deleted: bool) needs { hex_host.StatusHost } {
+    let pb = std.bytes.of_str(path)
+    let _ = hex_host.StatusHost.thumb_resolve_delete(pb.view_of(), if deleted { 1u64 } else { 0u64 })
+}
+
 priv fn host_pin_open(path: str) -> bool needs { hex_host.StatusHost } {
     let pb = std.bytes.of_str(path)
     hex_host.StatusHost.pin_open(pb.view_of()) != 0

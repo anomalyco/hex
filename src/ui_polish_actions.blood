@@ -155,6 +155,8 @@ priv fn sync_captures_panel_mem(mut app: LiveRuntime) {
     let root = capture_root_dir(app.capture)
     let folder = if app.capture.settings.folder.trim().len() > 0 { app.capture.settings.folder.trim().clone() } else { root.clone() }
     app.history.captures.settings_data.cfg = app.capture.settings.clone()
+    app.history.captures.settings_data.auto_close = app.settings.labs.screenshot_auto_close
+    app.history.captures.settings_data.confirm_delete = app.settings.labs.confirm_quick_access_delete
     app.history.captures.settings_data.folder_label = format_single_line(folder, 34)
     app.history.captures.settings_data.recording_hotkey = app.settings.recorder.active
     app.history.captures.settings_data.recording_slot = app.settings.recording_slot
@@ -515,6 +517,14 @@ priv fn apply_capture_setting_action(mut app: LiveRuntime, act: CaptureSettingAc
         CaptureSettingAction.CycleCorner => {
             app.capture.settings.stack_corner = csv_next_corner(app.capture.settings.stack_corner)
             save_cap = true
+        }
+        CaptureSettingAction.ToggleAutoClose => {
+            let _ = la_toggle_bool(mut app.settings.labs, mut app.settings.labs_texts, mut db, "screenshot_auto_close")
+            labs_sync_runtime(mut app)
+        }
+        CaptureSettingAction.ToggleConfirmDelete => {
+            let _ = la_toggle_bool(mut app.settings.labs, mut app.settings.labs_texts, mut db, "confirm_quick_access_delete")
+            labs_sync_runtime(mut app)
         }
         CaptureSettingAction.ToggleFreeze => {
             app.capture.settings.freeze_screen = !app.capture.settings.freeze_screen

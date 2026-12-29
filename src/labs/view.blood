@@ -143,11 +143,11 @@ priv fn lv_layout_for(w_pt: f32, scroll_y: f32, snap: SettingsSnap, flags: LabsP
     }
 }
 
-/// Section 3 omits the meeting tray indicator and quick-access card rows on Linux, where the
-/// StatusNotifierItem mode and floating thumbnail stack are not rendered yet.
+/// Section 3 omits the meeting tray indicator row on Linux, where the StatusNotifierItem mode
+/// is not rendered yet. Quick-access card toggles live in Capture settings.
 @budget(max_heap_allocs: 0)
 priv fn lv_c3_row_count() -> u64 {
-    if host_overlays_supported() { 5 } else { 2 }
+    if host_overlays_supported() { 3 } else { 2 }
 }
 
 @budget(max_heap_allocs: 0)
@@ -328,13 +328,11 @@ priv fn labs_pane_click_for(mut st: HistoryUiState, snap: SettingsSnap, x: f32, 
     }
     if lv_row_hit_toggle(group_row_rect(lay.c2, lay.r_clip, lv_row_h), x, y) { return .Some(.ToggleClipboardPhrase) }
 
-    // Section 3: History, Meetings & Captures
+    // Section 3: History & Meetings
     if lv_row_hit_toggle(group_row_rect(lay.c3, 0, lv_row_h), x, y) { return .Some(.ToggleHistoryStatsStrip) }
     if lv_row_hit_toggle(group_row_rect(lay.c3, 1, lv_row_h), x, y) { return .Some(.ToggleMeetingExcludeDictation) }
     if host_overlays_supported() {
         if lv_row_hit_toggle(group_row_rect(lay.c3, 2, lv_row_h), x, y) { return .Some(.ToggleHideMeetingMenuBarTimer) }
-        if lv_row_hit_toggle(group_row_rect(lay.c3, 3, lv_row_h), x, y) { return .Some(.ToggleScreenshotAutoClose) }
-        if lv_row_hit_toggle(group_row_rect(lay.c3, 4, lv_row_h), x, y) { return .Some(.ToggleConfirmQuickAccessDelete) }
     }
     if had_focus { return .Some(.SaveTexts) }
     .None
@@ -540,9 +538,8 @@ priv fn draw_labs_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Hist
         lv_draw_field_row(mut fb, mut tb, lay.c2, lay.r_clip_text.to_u64(), clip, "text.quote", "Trigger phrase", "At least two words (e.g. paste clipboard)", st.labs_ui.clip_field, LABS_DEFAULT_CLIP_PHRASE, st.labs_ui.focus_slot == 2u8, st, ptr, pal)
     }
 
-    // Section 3: History, Meetings & Captures
-    let c3_title = if host_overlays_supported() { "History, Meetings & Captures" } else { "History & Meetings" }
-    draw_section_label(mut fb, mut tb, lay.c3, clip, c3_title, pal)
+    // Section 3: History & Meetings
+    draw_section_label(mut fb, mut tb, lay.c3, clip, "History & Meetings", pal)
     draw_group(mut fb, lay.c3, clip, pal)
     draw_group_separators(mut fb, lay.c3, lv_c3_row_count(), lv_row_h, clip, pal)
     lv_draw_toggle(mut fb, mut tb, lay.c3, 0, clip, "chart.bar", "History stats strip", "Show transcript count, word total, and WPM in History", l.history_stats_strip, ptr, pal)
@@ -550,10 +547,7 @@ priv fn draw_labs_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Hist
     if host_overlays_supported() {
         let tray_title = if std.os.macos() { "Hide meeting menu bar indicator" } else { "Hide meeting tray indicator" }
         let tray_sub = if std.os.macos() { "Suppress the red recording icon in the menu bar" } else { "Suppress the red recording icon in the system tray" }
-        let del_sub = if std.os.windows() { "Require a second click within 4 s before deleting a card" } else { "Require a second click within 4 s before trashing a card" }
         lv_draw_toggle(mut fb, mut tb, lay.c3, 2, clip, "menubar.rectangle", tray_title, tray_sub, l.hide_meeting_menu_bar_timer, ptr, pal)
-        lv_draw_toggle(mut fb, mut tb, lay.c3, 3, clip, "rectangle.stack.badge.minus", "Auto-close quick access cards", "Dismiss floating capture cards after opening or copying", l.screenshot_auto_close, ptr, pal)
-        lv_draw_toggle(mut fb, mut tb, lay.c3, 4, clip, "trash", "Confirm quick access delete", del_sub, l.confirm_quick_access_delete, ptr, pal)
     }
 
     if st.status_note.len() > 0 {

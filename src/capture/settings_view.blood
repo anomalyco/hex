@@ -13,6 +13,8 @@ priv enum CaptureSettingAction {
     ToggleSaveFile
     ToggleQuickAccess
     CycleCorner
+    ToggleAutoClose
+    ToggleConfirmDelete
     ToggleFreeze
     CycleTimer
     CycleFps
@@ -75,6 +77,8 @@ priv fn csv_res_label(r: u64) -> str {
 
 priv struct CaptureSettingsPanelData {
     cfg: CaptureSettings = CaptureSettings {}
+    auto_close: bool = true
+    confirm_delete: bool = false
     router_enabled: bool = false
     router_retries: u64 = 0
     folder_label: str = "Captures"
@@ -100,6 +104,8 @@ priv enum CsvShotRow {
     SaveFile
     QuickAccess
     Corner
+    AutoClose
+    ConfirmDelete
     Freeze
     Timer
 }
@@ -115,6 +121,8 @@ priv fn csv_shot_rows(format: CaptureFormat) -> Vec<CsvShotRow> {
     if host_overlays_supported() {
         rows.push(.QuickAccess)
         rows.push(.Corner)
+        rows.push(.AutoClose)
+        rows.push(.ConfirmDelete)
         rows.push(.Freeze)
     }
     rows.push(.Timer)
@@ -191,9 +199,16 @@ priv fn csv_draw_switch_row(
     mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, row: ui.Rect, title: str,
     on: bool, p: Pointer, clip: ui.Rect, pal: Palette,
 ) {
+    csv_draw_switch_detail_row(mut fb, mut tb, row, title, "", on, p, clip, pal)
+}
+
+priv fn csv_draw_switch_detail_row(
+    mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, row: ui.Rect, title: str, detail: str,
+    on: bool, p: Pointer, clip: ui.Rect, pal: Palette,
+) {
     let sw = row_switch_rect(row)
     let tw = hex_dsp.f32_max(row.w - DS_ROW_PX * 3.0 - DS_SWITCH_W, 40.0)
-    draw_row_text(mut fb, mut tb, row, tw, clip, title, "", pal)
+    draw_row_text(mut fb, mut tb, row, tw, clip, title, detail, pal)
     let t: f32 = if on { 1.0 } else { 0.0 }
     draw_switch(mut fb, sw, clip, t, 0.0, p.on(slop(sw, 6.0)), pal)
 }
@@ -270,6 +285,11 @@ priv fn draw_capture_settings_panel(
             CsvShotRow.SaveFile => csv_draw_switch_row(mut fb, mut tb, row, "Save to disk", data.cfg.save_file, p, clip, pal)
             CsvShotRow.QuickAccess => csv_draw_switch_row(mut fb, mut tb, row, "Quick-access preview", data.cfg.quick_access, p, clip, pal)
             CsvShotRow.Corner => csv_draw_button_row(mut fb, mut tb, row, "Preview corner", "", csv_corner_label(data.cfg.stack_corner), p, clip, pal)
+            CsvShotRow.AutoClose => csv_draw_switch_detail_row(mut fb, mut tb, row, "Auto-close quick-access cards", "Close after 30 s when idle; pauses while hovering", data.auto_close, p, clip, pal)
+            CsvShotRow.ConfirmDelete => {
+                let del_sub = if std.os.windows() { "Ask before moving a card’s file to Recycle Bin" } else { "Ask before moving a card’s file to Trash" }
+                csv_draw_switch_detail_row(mut fb, mut tb, row, "Confirm before deleting", del_sub, data.confirm_delete, p, clip, pal)
+            }
             CsvShotRow.Freeze => csv_draw_switch_row(mut fb, mut tb, row, "Freeze screen", data.cfg.freeze_screen, p, clip, pal)
             CsvShotRow.Timer => csv_draw_button_row(mut fb, mut tb, row, "Countdown timer", "", csv_timer_label(data.cfg.timer_seconds), p, clip, pal)
         }
@@ -354,6 +374,8 @@ priv fn capture_settings_panel_click(
             CsvShotRow.SaveFile => if csv_switch_hit(row, x, y) { return .Some(CaptureSettingAction.ToggleSaveFile) }
             CsvShotRow.QuickAccess => if csv_switch_hit(row, x, y) { return .Some(CaptureSettingAction.ToggleQuickAccess) }
             CsvShotRow.Corner => if csv_button_hit(row, "", csv_corner_label(data.cfg.stack_corner), x, y) { return .Some(CaptureSettingAction.CycleCorner) }
+            CsvShotRow.AutoClose => if csv_switch_hit(row, x, y) { return .Some(CaptureSettingAction.ToggleAutoClose) }
+            CsvShotRow.ConfirmDelete => if csv_switch_hit(row, x, y) { return .Some(CaptureSettingAction.ToggleConfirmDelete) }
             CsvShotRow.Freeze => if csv_switch_hit(row, x, y) { return .Some(CaptureSettingAction.ToggleFreeze) }
             CsvShotRow.Timer => if csv_button_hit(row, "", csv_timer_label(data.cfg.timer_seconds), x, y) { return .Some(CaptureSettingAction.CycleTimer) }
         }

@@ -637,6 +637,8 @@ test "Quick Find subtitle truncation strips trailing separators before the ellip
 test "Quick Find omits interactive capture and annotate on Linux while keeping Paste Last Picker" {
     let st = HistoryUiState.new()
     let queries = [
+        "Auto-close quick-access cards",
+        "Confirm before deleting",
         "Capture Area Screenshot",
         "Capture Window Screenshot",
         "Record Screen",

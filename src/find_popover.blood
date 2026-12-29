@@ -177,6 +177,8 @@ priv fn find_build_entries_for(st: HistoryUiState, p: KeycapPlatform) -> Vec<Fin
     fp_push_kw(mut out, q_low, 3u64, "sun.max", "Rim", "Appearance", .SwitchTab { tab: .AppIcon }, "sanguine garnet flare pearl prism split crimson blood red glow")
 
     if !(p is .Linux) {
+        fp_push_kw(mut out, q_low, 3u64, "rectangle.stack.badge.minus", "Auto-close quick-access cards", "Captures", .SwitchTab { tab: .Captures }, "dismiss close thumbnail auto close 30 seconds screenshot")
+        fp_push_kw(mut out, q_low, 3u64, "trash", "Confirm before deleting", "Captures", .SwitchTab { tab: .Captures }, "trash delete confirmation quick access screenshot recycle bin")
         fp_push_kw(mut out, q_low, 3u64, "camera", "Capture Area Screenshot", "Action", .TriggerCapture { mode: .Area }, "screenshot")
         fp_push_kw(mut out, q_low, 3u64, "macwindow", "Capture Window Screenshot", "Action", .TriggerCapture { mode: .Window }, "screenshot")
         fp_push_kw(mut out, q_low, 3u64, "record.circle", "Record Screen", "Action", .TriggerCapture { mode: .Record }, "video")
