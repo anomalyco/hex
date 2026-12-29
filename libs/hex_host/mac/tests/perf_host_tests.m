@@ -742,9 +742,8 @@ int main(void) {
             else unsetenv("BLOOD_HEX_DSP_DYLIB");
         }
 
-        // Synthetic keystrokes (Cmd+V, Cmd+Z, Return) post at kCGSessionEventTap (#4849, still
-        // reaching nonactivating NSPanels for #4583), while the 0x44 chord-breaker stays at
-        // kCGHIDEventTap. Both carry HEX_SYNTHETIC_EVENT_TAG and bypass on_cg_event queueing.
+        // Synthetic keystrokes post at kCGSessionEventTap (#4849/#4583); 0x44 chord-breaker stays
+        // at kCGHIDEventTap. Both carry HEX_SYNTHETIC_EVENT_TAG and bypass on_cg_event queueing.
         {
             g_test_ax_trusted = true;
             g_test_posted_n = 0;
@@ -760,9 +759,7 @@ int main(void) {
             assert(hex_mac_hotkey_post_chord_breaker(0u) == 1u);
             assert(g_test_posted_n == 2u);
             for (size_t i = 0; i < 2u; i++) {
-                assert(g_test_posted_loc[i] == kCGHIDEventTap);
-                assert(g_test_posted_tag[i] == HEX_SYNTHETIC_EVENT_TAG);
-                assert(g_test_posted_kc[i] == HK_KEY_CHORD_BREAKER);
+                assert(g_test_posted_loc[i] == kCGHIDEventTap && g_test_posted_tag[i] == HEX_SYNTHETIC_EVENT_TAG && g_test_posted_kc[i] == HK_KEY_CHORD_BREAKER);
             }
             g_test_ax_trusted = false;
 
