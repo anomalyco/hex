@@ -42,6 +42,8 @@ addEventListener("pagereveal", (event) => {
 <link rel="stylesheet" href="/hex/brand/anomaly-nav/anomaly-nav.css">
 <script src="/hex/brand/anomaly-nav/anomaly-nav.js" defer></script>
 <script src="/hex/brand/anomaly-nav/anomaly-brand-menu.js" defer data-manifest="brand-menu-hex.json"></script>
+<!-- The phone picker's script: blocking, so has-section-picker is on <html> before the first paint. -->
+<script src="/hex/switch.js"></script>
 <style>
 /* Cross-document: one page changes into the next (the site's switch.css has what moves and how). The opt-in is here, in
    the page itself, so it is known before the first frame whatever the stylesheets' timing. */
@@ -87,9 +89,15 @@ html .anomaly-brand-menu { --bg: #151516; --fg: #f4f2ec; --soft: #a3a09a; --line
     </div>
     <nav class="install__os section-switch" aria-label="Hex" data-at="meetings" onkeydown="if(event.key==='ArrowLeft'||event.key==='ArrowRight'){const a=[...this.querySelectorAll('a')],i=a.indexOf(document.activeElement);if(i>=0){a[(i+(event.key==='ArrowRight'?1:a.length-1))%a.length].focus();event.preventDefault()}}">
       <i class="section-switch__pill" aria-hidden="true"></i>
-      <a href="/hex/">Dictation</a>
-      <a href="/hex/meetings/" aria-current="page">Meetings</a>
-      <a href="/hex/annotate/">Annotate</a>
+      <button type="button" class="section-switch__trigger" aria-expanded="false" aria-controls="section-switch-menu" aria-label="Section: Meetings">
+        <span class="section-switch__current" aria-hidden="true">Meetings</span>
+        <svg class="section-switch__chevron" viewBox="0 0 12 12" aria-hidden="true" focusable="false"><path d="M2.5 4.25 6 7.75l3.5-3.5"/></svg>
+      </button>
+      <div class="section-switch__menu" id="section-switch-menu">
+        <a href="/hex/">Dictation</a>
+        <a href="/hex/meetings/" aria-current="page">Meetings</a>
+        <a href="/hex/annotate/">Annotate</a>
+      </div>
     </nav>
   </header>
 

@@ -1677,6 +1677,27 @@ button.download:hover {
   }
 }
 
+/* Enlarged text on the download OS tabs (row layout, 385-576 px): the tab list is a size container, so its own width
+   in em (its font size follows the root) decides when the four tabs are too tight for their icons and side padding.
+   At normal text the list is wider than 20em (390 px is 21.9em), so nothing changes; at 125 % and 150 % (390-520 px)
+   the decorative marks step out and the side padding eases, so all four labels keep one legible, tappable row. */
+@media (min-width: 24.0625rem) and (max-width: 36rem) {
+  .install--a .install__os {
+    container-type: inline-size;
+    container-name: os-tabs;
+  }
+}
+
+@container os-tabs (max-width: 20em) {
+  .install--a .install__os button > .mark {
+    display: none;
+  }
+
+  .install--a .install__os button {
+    padding: 0 0.25rem;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .install--a[data-animate] .install__panel,
   .install--a[data-animate] .install__stacks,

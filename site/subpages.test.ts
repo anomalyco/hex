@@ -110,7 +110,8 @@ test("every generated page carries the shared header and footer exactly once", (
     }
     expect(nav.match(/aria-current="page"/g)?.length).toBe(1)
     expect(nav).toContain(current)
-    expect(nav.match(/>Annotate</g)?.length).toBe(1)
+    // One Annotate link in the switch: the phone picker's trigger names the section too, not as a link.
+    expect(nav.match(/>Annotate<\/a>/g)?.length).toBe(1)
   }
 })
 

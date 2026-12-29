@@ -23,6 +23,8 @@
 <script src="/hex/brand/anomaly-nav/anomaly-brand-menu.js" defer data-manifest="brand-menu-hex.json"></script>
 <link rel="stylesheet" href="/hex/switch.css">
 <link rel="stylesheet" href="shell.css?v=1">
+<!-- The phone picker's script: blocking, so has-section-picker is on <html> before the first paint. -->
+<script src="/hex/switch.js"></script>
 <script>
 addEventListener("pagereveal", (event) => {
   const change = event.viewTransition
@@ -58,9 +60,15 @@ addEventListener("pagereveal", (event) => {
     </div>
     <nav class="install__os section-switch" aria-label="Hex" data-at="annotate" onkeydown="if(event.key==='ArrowLeft'||event.key==='ArrowRight'){const a=[...this.querySelectorAll('a')],i=a.indexOf(document.activeElement);if(i>=0){a[(i+(event.key==='ArrowRight'?1:a.length-1))%a.length].focus();event.preventDefault()}}">
       <i class="section-switch__pill" aria-hidden="true"></i>
-      <a href="/hex/">Dictation</a>
-      <a href="/hex/meetings/">Meetings</a>
-      <a href="/hex/annotate/" aria-current="page">Annotate</a>
+      <button type="button" class="section-switch__trigger" aria-expanded="false" aria-controls="section-switch-menu" aria-label="Section: Annotate">
+        <span class="section-switch__current" aria-hidden="true">Annotate</span>
+        <svg class="section-switch__chevron" viewBox="0 0 12 12" aria-hidden="true" focusable="false"><path d="M2.5 4.25 6 7.75l3.5-3.5"/></svg>
+      </button>
+      <div class="section-switch__menu" id="section-switch-menu">
+        <a href="/hex/">Dictation</a>
+        <a href="/hex/meetings/">Meetings</a>
+        <a href="/hex/annotate/" aria-current="page">Annotate</a>
+      </div>
     </nav>
   </header>
 <svg aria-hidden="true" width="0" height="0" style="position:absolute">

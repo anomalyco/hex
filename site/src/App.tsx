@@ -97,11 +97,31 @@ export default function App() {
             }}
           >
             <i className="section-switch__pill" aria-hidden="true" />
-            <a href={import.meta.env.BASE_URL} aria-current="page">
-              Dictation
-            </a>
-            <a href={`${import.meta.env.BASE_URL}meetings/`}>Meetings</a>
-            <a href={`${import.meta.env.BASE_URL}annotate/`}>Annotate</a>
+            {/* (Below 400 px, or when enlarged text leaves the tabs too little room on the header row,
+                public/switch.css and public/switch.js make this the phone picker: the trigger names the current
+                section and the three real links open in a popover under it. Without scripts the trigger is hidden,
+                the wrapper is display: contents, and the links are the tabs.) */}
+            <button
+              type="button"
+              className="section-switch__trigger"
+              aria-expanded="false"
+              aria-controls="section-switch-menu"
+              aria-label="Section: Dictation"
+            >
+              <span className="section-switch__current" aria-hidden="true">
+                Dictation
+              </span>
+              <svg className="section-switch__chevron" viewBox="0 0 12 12" aria-hidden="true" focusable="false">
+                <path d="M2.5 4.25 6 7.75l3.5-3.5" />
+              </svg>
+            </button>
+            <div className="section-switch__menu" id="section-switch-menu">
+              <a href={import.meta.env.BASE_URL} aria-current="page">
+                Dictation
+              </a>
+              <a href={`${import.meta.env.BASE_URL}meetings/`}>Meetings</a>
+              <a href={`${import.meta.env.BASE_URL}annotate/`}>Annotate</a>
+            </div>
           </nav>
         </header>
 

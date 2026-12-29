@@ -464,6 +464,15 @@ main#page > #stage {
      is where that starts, from the right edge: the GitHub mark, 48 px; a button beside it, the show's mute button or
      the Annotate demo's, 88 px.) */
   html .install__os.section-switch {
+    /* (The tabs' own measures, in rem: font size, column gap, frame padding, border and link side padding. These
+       match the tab rules in this block and the two below; public/switch.js reads them to tell whether the three
+       labels still fit between the lockup and the right-hand control when the root text is enlarged. Unitless, so
+       they scale with the root font size when resolved.) */
+    --sw-tab-font: 0.875;
+    --sw-tab-gap: 0.125;
+    --sw-tab-frame: 0.1875;
+    --sw-tab-edge: 0.0625;
+    --sw-tab-pad: 0;
     --sw-right: 48px;
     --sw-most: 15.375rem;
     --sw: min(var(--sw-most), calc(100vw - var(--lockup-end) - 12px - var(--sw-right) - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)));
@@ -531,6 +540,7 @@ main#page > #stage {
 @media (max-width: 26.875rem) {
   html .install__os.section-switch {
     --sw-most: 13.5rem;
+    --sw-tab-font: 0.8125;
     border-radius: 0.6rem;
   }
 
@@ -565,7 +575,275 @@ main#page > #stage {
 /* 374 px and narrower: three labels and a button beside the GitHub mark leave each tab about 58 px, so the type is
    12 px (always, so that it does not change when the show starts). */
 @media (max-width: 23.375rem) {
+  html .install__os.section-switch {
+    --sw-tab-font: 0.75;
+  }
+
   html .install__os.section-switch a {
     font-size: 0.75rem;
+  }
+}
+
+/* Below 400 px, or when enlarged text leaves the three tabs too little room on the header row (How the fit is
+   measured: see --sw-tab-* above), the switch is the phone picker: one charcoal control naming the current section,
+   with a small down chevron, and the same three links open in a popover under it. switch.js puts has-section-picker
+   on html before the first paint and sets data-picker="popover" when the picker applies. With scripts off, or at
+   400 px and wider when the tabs fit, data-picker is absent: the trigger is hidden and .section-switch__menu is
+   display: contents, so the links are the three tabs again. */
+html .section-switch .section-switch__trigger {
+  display: none;
+}
+
+html .section-switch .section-switch__menu {
+  display: contents;
+}
+
+/* (The chevron's stroke: Annotate's Kit page draws every SVG without a width as a line icon, and its shell strips
+   strokes from the header's marks; this keeps the chevron a small line at every width.) */
+html .section-switch .section-switch__chevron path {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* (The nav is now the trigger's own box, centred where the switch was, on the row's centre line. Its --sw
+   place and width above are for three tabs; one control fits at every width here without moving over.) */
+html.has-section-picker[data-picker="popover"] .install__os.section-switch {
+  --picker-ease: cubic-bezier(0.23, 1, 0.32, 1);
+  --picker-time: 180ms;
+  top: calc(28px + env(safe-area-inset-top, 0px));
+  left: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: max-content;
+  max-width: none;
+  gap: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  transform: translate(-50%, -50%);
+}
+
+html.has-section-picker[data-picker="popover"] .section-switch .section-switch__pill {
+  display: none;
+}
+
+/* The trigger: the pill's charcoal on a thin cool edge, 32 px drawn and 44 px to tap (::before). */
+html.has-section-picker[data-picker="popover"] .section-switch .section-switch__trigger {
+  position: relative;
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  gap: 0.3125rem;
+  min-height: 2rem;
+  padding: 0 0.5625rem 0 0.75rem;
+  border: 1px solid rgba(227, 236, 255, 0.125);
+  border-radius: 0.7rem;
+  background: rgba(227, 236, 255, 0.08);
+  color: #f2f2ef;
+  font: inherit;
+  font-size: 0.8125rem;
+  font-weight: 540;
+  letter-spacing: 0;
+  line-height: 1;
+  cursor: pointer;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.045), 0 8px 20px -12px rgba(0, 0, 0, 0.8);
+  -webkit-tap-highlight-color: transparent;
+  -webkit-user-select: none;
+  user-select: none;
+  touch-action: manipulation;
+  transition: background-color 140ms ease, transform 120ms var(--picker-ease);
+}
+
+/* (The trigger's border box is 32 px: 7 px past its 1 px border, up and down, is 44 px to tap; 6 px above and
+   below the drawn control.) */
+html.has-section-picker[data-picker="popover"] .section-switch .section-switch__trigger::before {
+  position: absolute;
+  inset: -7px -10px;
+  content: "";
+}
+
+html.has-section-picker[data-picker="popover"] .section-switch[data-open] .section-switch__trigger {
+  background: rgba(227, 236, 255, 0.1059);
+}
+
+html.has-section-picker[data-picker="popover"] .section-switch .section-switch__trigger:active {
+  transform: scale(0.97);
+}
+
+html.has-section-picker[data-picker="popover"] .section-switch .section-switch__trigger:focus-visible {
+  outline: 2px solid #f2f2ef;
+  outline-offset: 2px;
+}
+
+html.has-section-picker[data-picker="popover"] .section-switch .section-switch__chevron {
+  width: 0.625rem;
+  height: 0.625rem;
+  flex: none;
+  color: #a9abb1;
+  transform: rotate(0deg);
+  transform-origin: 50% 50%;
+  transition: transform var(--picker-time) var(--picker-ease), color 140ms ease;
+}
+
+html.has-section-picker[data-picker="popover"] .section-switch[data-open] .section-switch__chevron {
+  color: #d6d7db;
+  transform: rotate(180deg);
+}
+
+/* The popover: a dark charcoal card under the trigger, growing out of its top edge (transform-origin 50% 0):
+   opacity, 6 px up, and 96 % to 100 % in 180 ms on an ease-out that arrives quickly. Closed it keeps its place
+   in the layout (absolute, out of flow: nothing on the page moves) and is hidden from pointers, Tab and readers;
+   opening and closing retarget the same transitions, so a click in the middle reverses from where it is. */
+html.has-section-picker[data-picker="popover"] .section-switch .section-switch__menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 50%;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: min(14rem, calc(100vw - 2rem));
+  padding: 0.375rem;
+  border: 1px solid rgba(227, 236, 255, 0.14);
+  border-radius: 0.9rem;
+  background: #151619;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 2px 6px rgba(0, 0, 0, 0.35), 0 18px 40px -14px rgba(0, 0, 0, 0.75);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translate(-50%, -6px) scale(0.96);
+  transform-origin: 50% 0;
+  transition: opacity var(--picker-time) var(--picker-ease), transform var(--picker-time) var(--picker-ease),
+    visibility 0s linear var(--picker-time);
+}
+
+html.has-section-picker[data-picker="popover"] .section-switch[data-open] .section-switch__menu {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translate(-50%, 0) scale(1);
+  transition: opacity var(--picker-time) var(--picker-ease), transform var(--picker-time) var(--picker-ease),
+    visibility 0s linear 0s;
+}
+
+/* (The three links: real anchors, each 44 px high, with room for the check beside the current one.) */
+html.has-section-picker[data-picker="popover"] .section-switch .section-switch__menu a {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 0;
+  width: 100%;
+  min-height: 44px;
+  padding: 0 2.5rem 0 0.875rem;
+  border: 0;
+  border-radius: 0.6rem;
+  color: #b9bbc1;
+  background: transparent;
+  font: inherit;
+  font-size: 0.9375rem;
+  font-weight: 540;
+  letter-spacing: 0.005em;
+  line-height: 1.2;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+  touch-action: manipulation;
+  transition: color 140ms ease, background-color 140ms ease;
+}
+
+html.has-section-picker[data-picker="popover"] .section-switch .section-switch__menu a::after {
+  content: none;
+}
+
+html.has-section-picker[data-picker="popover"] .section-switch .section-switch__menu a:focus-visible {
+  outline: 2px solid #f2f2ef;
+  outline-offset: -2px;
+  background: rgba(227, 236, 255, 0.06);
+  box-shadow: none;
+  color: #f2f2ef;
+}
+
+html.has-section-picker[data-picker="popover"] .section-switch .section-switch__menu a[aria-current="page"] {
+  color: #f2f2ef;
+  background: rgba(227, 236, 255, 0.1059);
+}
+
+/* (The check: a small tick drawn in the link's own text colour, at the right, beside the current section.) */
+html.has-section-picker[data-picker="popover"] .section-switch .section-switch__menu a[aria-current="page"]::after {
+  position: absolute;
+  top: 50%;
+  right: 1.125rem;
+  bottom: auto;
+  left: auto;
+  width: 0.3125rem;
+  height: 0.5625rem;
+  border-right: 1.6px solid currentColor;
+  border-bottom: 1.6px solid currentColor;
+  content: "";
+  transform: translateY(-62%) rotate(42deg);
+}
+
+html.has-section-picker[data-picker="popover"] .section-switch .section-switch__menu a:active {
+  background: rgba(227, 236, 255, 0.15);
+}
+
+/* (Resizing across the boundary, history and a followed link close at once: no closing animation to sit through
+   or to leave in a Back snapshot.) */
+html.has-section-picker[data-picker="popover"] .section-switch[data-instant] .section-switch__menu,
+html.has-section-picker[data-picker="popover"] .section-switch[data-instant] .section-switch__chevron {
+  transition: none;
+}
+
+/* (Hover only where a mouse can hover.) */
+@media (hover: hover) and (pointer: fine) {
+  html.has-section-picker[data-picker="popover"] .section-switch .section-switch__trigger:hover {
+    background: rgba(227, 236, 255, 0.12);
+  }
+
+  html.has-section-picker[data-picker="popover"] .section-switch[data-open] .section-switch__trigger:hover {
+    background: rgba(227, 236, 255, 0.14);
+  }
+
+  html.has-section-picker[data-picker="popover"] .section-switch .section-switch__menu a:hover {
+    background: rgba(227, 236, 255, 0.06);
+    color: #f2f2ef;
+  }
+
+  html.has-section-picker[data-picker="popover"] .section-switch .section-switch__menu a[aria-current="page"]:hover {
+    background: rgba(227, 236, 255, 0.1059);
+  }
+}
+
+/* (Less motion: the popover still fades, gently and without travel or scaling; the chevron turns at once, and the
+   trigger does not press in.) */
+@media (prefers-reduced-motion: reduce) {
+  html.has-section-picker[data-picker="popover"] .section-switch .section-switch__trigger,
+  html.has-section-picker[data-picker="popover"] .section-switch .section-switch__chevron {
+    transition: none;
+  }
+
+  html.has-section-picker[data-picker="popover"] .section-switch .section-switch__trigger:active {
+    transform: none;
+  }
+
+  html.has-section-picker[data-picker="popover"] .section-switch .section-switch__menu {
+    transform: translate(-50%, 0);
+    transition: opacity 120ms linear, visibility 0s linear 120ms;
+  }
+
+  html.has-section-picker[data-picker="popover"] .section-switch[data-open] .section-switch__menu {
+    transform: translate(-50%, 0);
+    transition: opacity 120ms linear, visibility 0s linear 0s;
   }
 }

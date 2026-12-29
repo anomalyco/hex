@@ -10,7 +10,8 @@
   --cue-gap: calc((var(--inset) - var(--cue-stroke)) / 2);
   position: relative;
   display: grid;
-  grid-template-rows: var(--bar-size);
+  container-type: inline-size;
+  grid-template-rows: auto;
   grid-template-columns: minmax(0, 1fr);
   z-index: 5;
   margin: 0 auto max(1.5rem, 8.5svh, env(safe-area-inset-bottom));
@@ -477,3 +478,16 @@
   margin: 0;
 }
 #dispatch[hidden]:has([data-leaving]) { display: contents !important; }
+
+/* Enlarged text on a phone: when the bar is narrower than 18 em in its own
+   text (the default 16 px layout at 320 px is exactly 18 em, so it never
+   matches), the caption takes a full-width line under the controls instead of
+   being squeezed between the waveform and the buttons. The tools box stays at
+   the bottom of the page; the bar grows up into the empty space below it, and
+   the more menu, sheets and capture sheet stay anchored above it. */
+@container (width < 18em) {
+  #bar { flex-wrap: wrap; justify-content: space-between; row-gap: .0625rem; padding-block: .1875rem; margin-top: -1.375rem; --control-size: 2.25rem; }
+  #message, [data-phase="offer"] #message { order: 10; flex: 1 1 100%; margin-left: 0; }
+  #options, #tools dialog { bottom: calc(100% + var(--inset) + 1.375rem); }
+  #tools dialog[data-sheet="capture"] { bottom: calc(100% - var(--corner) + 1.375rem); }
+}
