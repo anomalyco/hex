@@ -240,6 +240,101 @@ static void test_abi_guards_without_nsapp(void) {
     }
 }
 
+static void test_editor_open_abi_guards(void) {
+    assert(NSApp == nil);
+    const uint8_t nul[3] = { 'a', 0, 'b' };
+    const uint8_t bad[2] = { 0xFF, 0xFE };
+    const uint8_t *p = (const uint8_t *)"/tmp/captures/a.png";
+    assert(hex_mac_thumb_set_editor_open(NULL, 0, 0) == 0);
+    assert(hex_mac_thumb_set_editor_open(NULL, 5, 1) == 0);
+    assert(hex_mac_thumb_set_editor_open(p, strlen((const char *)p), 1) == 0);
+    assert(hex_mac_thumb_set_editor_open(nul, 3, 1) == 0);
+    assert(hex_mac_thumb_set_editor_open((const uint8_t *)"", 0, 1) == 0);
+    assert(hex_mac_thumb_set_editor_open(bad, 2, 0) == 0);
+    assert(hex_mac_thumb_set_editor_open(p, kPathCap + 1, 0) == 0);
+}
+
+static void test_editor_open_pauses_auto_close(void) {
+    @autoreleasepool {
+        reset_stack();
+        ThumbStackManager *mgr = [ThumbStackManager shared];
+        assert(hex_mac_thumb_set_auto_close(1) == 1);
+        ThumbCardView *a = add_headless_card(@"/tmp/captures/editor-a.png", 0);
+        ThumbCardView *b = add_headless_card(@"/tmp/captures/editor-b.png", 0);
+        assert(a.idleTimer != nil && b.idleTimer != nil);
+        [mgr setEditorOpen:YES forPath:@"/tmp/captures/editor-a.png"];
+        assert(a.editorOpen == YES && a.idleTimer == nil);
+        assert(b.editorOpen == NO && b.idleTimer != nil);
+        [mgr setEditorOpen:NO forPath:@"/tmp/captures/editor-a.png"];
+        assert(a.editorOpen == NO && a.idleTimer != nil);
+        [mgr setEditorOpen:YES forPath:@"/tmp/captures/editor-a.png"];
+        [mgr setEditorOpen:YES forPath:@"/tmp/captures/editor-b.png"];
+        [mgr setEditorOpen:NO forPath:@""];
+        assert(!a.editorOpen && !b.editorOpen && a.idleTimer != nil && b.idleTimer != nil);
+
+        // trimToFit skips editor-open cards and evicts an idle sibling next.
+        [mgr setEditorOpen:YES forPath:@"/tmp/captures/editor-a.png"];
+        [mgr.cards removeObjectIdenticalTo:a];
+        [mgr.cards addObject:a];
+        assert([mgr.cards lastObject] == a);
+        for (NSUInteger i = 0; i < kMaxCardsCap; i++) {
+            add_headless_card([NSString stringWithFormat:@"/tmp/captures/editor-c%lu.png", (unsigned long)i], 0);
+        }
+        [mgr trimToFit];
+        assert([mgr.cards indexOfObjectIdenticalTo:a] != (NSUInteger)NSNotFound);
+        assert([mgr.cards indexOfObjectIdenticalTo:b] == (NSUInteger)NSNotFound);
+        reset_stack();
+    }
+}
+
+static void test_keyboard_focus_pauses_auto_close(void) {
+    @autoreleasepool {
+        reset_stack();
+        assert(hex_mac_thumb_set_auto_close(1) == 1);
+        ThumbCardView *c = add_headless_card(@"/tmp/captures/focus.png", 0);
+        assert(c.idleTimer != nil && c.focused == NO);
+        c.focused = YES;
+        assert(c.idleTimer == nil);
+        c.focused = NO;
+        assert(c.idleTimer != nil);
+        assert([c becomeFirstResponder]);
+        assert(c.focused == YES && c.idleTimer == nil);
+        assert([c resignFirstResponder]);
+        assert(c.focused == NO && c.idleTimer != nil);
+        assert([c.btnCopy becomeFirstResponder]);
+        assert(c.focused == YES && c.idleTimer == nil);
+        assert([c.btnCopy resignFirstResponder]);
+        assert(c.focused == NO && c.idleTimer != nil);
+        reset_stack();
+    }
+}
+
+static void test_temp_lease_recording_card(void) {
+    @autoreleasepool {
+        reset_stack();
+        assert(hex_mac_thumb_set_auto_close(1) == 1);
+        ThumbStackManager *mgr = [ThumbStackManager shared];
+        ThumbCardView *rec = add_headless_card(@"/tmp/captures/tmp-recordings/clip.mp4", 1 | kThumbKindFlagTempLease);
+        assert(rec.kind == 1 && rec.tempLease == YES);
+        assert(rec.idleTimer == nil);
+        assert([rec.btnDismiss.toolTip isEqualToString:@"Dismiss · Not saved"]);
+        char buf[256];
+        [mgr dismissPath:@"/tmp/captures/tmp-recordings/clip.mp4"];
+        assert(poll_one(buf, sizeof(buf)) == kThumbActDismiss && strcmp(buf, "/tmp/captures/tmp-recordings/clip.mp4") == 0);
+
+        // Eviction also emits kThumbActDismiss for temp-lease cards.
+        ThumbCardView *oldest = add_headless_card(@"/tmp/captures/tmp-recordings/evict.mp4", 1 | kThumbKindFlagTempLease);
+        add_headless_card(@"/tmp/captures/keep.png", 0);
+        for (NSUInteger i = 0; i < kMaxCardsCap; i++) {
+            add_headless_card([NSString stringWithFormat:@"/tmp/captures/fill%lu.png", (unsigned long)i], 0);
+        }
+        [mgr trimToFit];
+        assert([mgr.cards indexOfObjectIdenticalTo:oldest] == (NSUInteger)NSNotFound);
+        assert(poll_one(buf, sizeof(buf)) == kThumbActDismiss && strcmp(buf, "/tmp/captures/tmp-recordings/evict.mp4") == 0);
+        reset_stack();
+    }
+}
+
 static BOOL near(CGFloat a, CGFloat b) { return fabs(a - b) < 1e-4; }
 
 static void test_drag_threshold(void) {
@@ -540,6 +635,10 @@ static void test_delete_pending_blocks_drag_swipe_and_eviction(void) {
 int main(void) {
     test_abi_before_nsapp();
     test_abi_guards_without_nsapp();
+    test_editor_open_abi_guards();
+    test_editor_open_pauses_auto_close();
+    test_keyboard_focus_pauses_auto_close();
+    test_temp_lease_recording_card();
     test_alert_copy_and_buttons();
     test_direct_delete_waits_for_resolve_and_restores_on_failure();
     test_confirm_delete_cancel_and_accept();

@@ -1,7 +1,7 @@
 // Windows 11 floating quick-access capture thumbnail stack (Direct2D + DirectWrite + WIC + OLE drag).
 // Mirrors mac/thumb_stack_mac.m: non-activating layered cards in any CapsuleCorner, blurred cover &
 // hover variants, hover action pucks + Copy pill, auto-dismiss paused on hover, and CF_HDROP drag.
-// Exports exact 9 ABI symbols: hex_mac_thumb_{push,poll,clear,set_auto_close,set_confirm_delete,resolve_delete,set_stack_order,show_hint,set_display}.
+// Exports exact 10 ABI symbols: hex_mac_thumb_{push,poll,clear,set_auto_close,set_confirm_delete,resolve_delete,set_stack_order,show_hint,set_display,set_editor_open}.
 #include "glass_win.h"
 #include "drag_drop_win.h"
 #include <windowsx.h>
@@ -18,11 +18,12 @@ static const float TS_W = 204.0f, TS_H = 144.0f, TS_R = 16.0f, TS_INSET = 24.0f,
 static const float TS_PAD = 18.0f, TS_TGT = 44.0f, TS_CORNER = 2.0f, TS_CFACE = 28.0f, TS_EFACE = 32.0f;
 static const float TS_COPY_W = 96.0f, TS_COPY_H = 36.0f;
 static const double TS_AUTO_CLOSE_SEC = 30.0, TS_COPIED_SEC = 1.6;
+static const uint64_t TS_KIND_FLAG_TEMP_LEASE = 1ull << 8;
 
 enum { TS_ACT_OPEN = 1, TS_ACT_COPY = 2, TS_ACT_PIN = 3, TS_ACT_TRASH = 4, TS_ACT_REVEAL = 5 };
 enum { TS_HIT_NONE = 0, TS_HIT_DISMISS, TS_HIT_PIN, TS_HIT_COPY, TS_HIT_EDIT, TS_HIT_TRASH, TS_HIT_TRAIL };
 enum { TS_TMR_ANIM = 1, TS_TMR_IDLE = 2, TS_TMR_COPY = 3 };
-enum { TS_WM_PUSH = WM_APP + 80, TS_WM_CLEAR, TS_WM_SYNC_AUTO, TS_WM_RESOLVE_DEL };
+enum { TS_WM_PUSH = WM_APP + 80, TS_WM_CLEAR, TS_WM_SYNC_AUTO, TS_WM_RESOLVE_DEL, TS_WM_SET_EDITOR };
 enum { TS_CMD_OPEN = 1, TS_CMD_COPY, TS_CMD_PIN, TS_CMD_REVEAL, TS_CMD_DISMISS, TS_CMD_TRASH };
 
 typedef struct { uint64_t action; uint32_t len; char path[TS_PATH_CAP]; } TsSlot;
@@ -31,12 +32,14 @@ typedef struct {
     uint64_t kind, token, file_bytes;
     double duration_sec, stay_left, stay_t0, last_anim;
     bool has_audio, has_duration, stay_run, dark, hovered, menu_open, dragging, copied, delete_pending, tracking, down;
+    bool temp_lease, editor_open, focused;
     int hov_hit, prs_hit, win_x, win_y; POINT down_pt; float dpi; HgTrack ax, ay, aa;
     uint8_t *src_px, *cov_px, *hov_px; uint32_t sw, sh, cw, ch, hw, hh;
 } TsCard;
 
 typedef struct { char *u8; wchar_t *w; uint64_t kind, corner, token; } TsPushMsg;
 typedef struct { char *u8; bool deleted; } TsResolveMsg;
+typedef struct { char *u8; bool open; } TsEditorMsg;
 
 static SRWLOCK g_ts_lock = SRWLOCK_INIT;
 static TsSlot g_ts_ring[TS_RING_N];
@@ -56,6 +59,8 @@ static inline bool ts_headless(void) { return g_ts_test_headless; }
 static inline bool ts_headless(void) { return false; }
 #endif
 
+#include "thumb_stack_win_helpers.h"
+
 static void ts_enqueue(uint64_t action, const char *u8, uint64_t token) {
     if (!token || !u8 || !u8[0]) return;
     uint64_t n = hex_utf8_safe_prefix(u8, (uint64_t)strlen(u8), TS_PATH_CAP);
@@ -69,56 +74,6 @@ static void ts_enqueue(uint64_t action, const char *u8, uint64_t token) {
     g_ts_tail = (g_ts_tail + 1u) % TS_RING_N; g_ts_cnt++;
     ReleaseSRWLockExclusive(&g_ts_lock);
     hex_mac_wake_ui();
-}
-
-// ---- Fast 3-pass separable box blur for cover & hover variants (PBGRA) ----
-static void ts_blur_pass(const uint8_t *src, uint8_t *dst, int w, int h, int r, bool horiz) {
-    int outer = horiz ? h : w, inner = horiz ? w : h, div = 2 * r + 1;
-    for (int o = 0; o < outer; o++) {
-        int sum[4] = { 0, 0, 0, 0 };
-        for (int k = -r; k <= r; k++) {
-            int i = k < 0 ? 0 : (k >= inner ? inner - 1 : k);
-            const uint8_t *p = src + ((size_t)(horiz ? o * w + i : i * w + o)) * 4u;
-            sum[0] += p[0]; sum[1] += p[1]; sum[2] += p[2]; sum[3] += p[3];
-        }
-        for (int i = 0; i < inner; i++) {
-            uint8_t *d = dst + ((size_t)(horiz ? o * w + i : i * w + o)) * 4u;
-            d[0] = (uint8_t)(sum[0] / div); d[1] = (uint8_t)(sum[1] / div);
-            d[2] = (uint8_t)(sum[2] / div); d[3] = (uint8_t)(sum[3] / div);
-            int i0 = i - r; if (i0 < 0) i0 = 0;
-            int i1 = i + r + 1; if (i1 >= inner) i1 = inner - 1;
-            const uint8_t *p0 = src + ((size_t)(horiz ? o * w + i0 : i0 * w + o)) * 4u;
-            const uint8_t *p1 = src + ((size_t)(horiz ? o * w + i1 : i1 * w + o)) * 4u;
-            for (int c = 0; c < 4; c++) sum[c] += (int)p1[c] - (int)p0[c];
-        }
-    }
-}
-
-static uint8_t *ts_make_blurred(const uint8_t *src, uint32_t sw, uint32_t sh,
-                                uint32_t dw, uint32_t dh, float zoom, int rad) {
-    size_t sz = (size_t)dw * dh * 4u;
-    uint8_t *a = (uint8_t *)malloc(sz), *b = (uint8_t *)malloc(sz);
-    if (!a || !b) { free(a); free(b); return NULL; }
-    float sc = zoom > 1.0f ? fmaxf((float)dw * zoom / (float)sw, (float)dh * zoom / (float)sh)
-                           : fminf((float)dw / (float)sw, (float)dh / (float)sh);
-    float ox = ((float)sw - (float)dw / sc) * 0.5f, oy = ((float)sh - (float)dh / sc) * 0.5f;
-    for (uint32_t y = 0; y < dh; y++) {
-        int sy = (int)hg_clampf(oy + ((float)y + 0.5f) / sc, 0.0f, (float)(sh - 1u));
-        for (uint32_t x = 0; x < dw; x++) {
-            int sx = (int)hg_clampf(ox + ((float)x + 0.5f) / sc, 0.0f, (float)(sw - 1u));
-            memcpy(a + ((size_t)y * dw + x) * 4u, src + ((size_t)sy * sw + sx) * 4u, 4u);
-        }
-    }
-    for (int p = 0; p < 3; p++) { ts_blur_pass(a, b, (int)dw, (int)dh, rad, true); ts_blur_pass(b, a, (int)dw, (int)dh, rad, false); }
-    free(b); return a;
-}
-
-static HgRect ts_fit_rect(uint32_t sw, uint32_t sh, HgRect box) {
-    float bw = hg_rw(box), bh = hg_rh(box);
-    if (!sw || !sh || bw <= 0 || bh <= 0) return hg_rc(0, 0, 0, 0);
-    float sc = fminf(bw / (float)sw, bh / (float)sh);
-    float fw = (float)sw * sc, fh = (float)sh * sc;
-    return hg_rc(box.l + (bw - fw) * 0.5f, box.t + (bh - fh) * 0.5f, fw, fh);
 }
 
 static void ts_build_variants(TsCard *c) {
@@ -204,21 +159,6 @@ static int ts_hit_test(const TsCard *c, float dx, float dy) {
         if (hg_pt_in(ts_hit_rect(id), dx, dy)) return id;
     }
     return TS_HIT_NONE;
-}
-
-static void ts_fmt_dur(double sec, wchar_t *out, size_t cap) {
-    uint64_t ms = sec > 0.0 ? (uint64_t)llround(sec * 1000.0) : 0u;
-    uint64_t s = (ms + 999u) / 1000u;
-    _snwprintf(out, cap, L"%llu:%02llu", (unsigned long long)(s / 60u), (unsigned long long)(s % 60u));
-    out[cap - 1] = 0;
-}
-
-static void ts_fmt_size(uint64_t bytes, wchar_t *out, size_t cap) {
-    double mb = (double)bytes / 1000000.0;
-    if (mb < 1.0) _snwprintf(out, cap, L"%.0f KB", fmax(1.0, ceil((double)bytes / 1000.0)));
-    else if (mb < 1000.0) _snwprintf(out, cap, L"%.0f MB", round(mb));
-    else _snwprintf(out, cap, L"%.1f GB", mb / 1000.0);
-    out[cap - 1] = 0;
 }
 
 static void ts_draw_badge(const TsCard *c, HgGfx *g, HgRect card) {
@@ -363,7 +303,7 @@ static void ts_present(TsCard *c, bool redraw) {
     if (redraw || c->surf.w != sw || c->surf.h != sh) {
         if (!hg_surf_ensure(&c->surf, sw, sh)) return;
         bool ac = atomic_load_explicit(&g_ts_auto_close, memory_order_acquire);
-        float frac = ac ? (float)(ts_remaining(c, hg_now_sec()) / TS_AUTO_CLOSE_SEC) : 1.0f;
+        float frac = (ac && !c->temp_lease) ? (float)(ts_remaining(c, hg_now_sec()) / TS_AUTO_CLOSE_SEC) : 1.0f;
         for (int tries = 0; tries < 2; tries++) {
             if (!hg_gfx_begin(&g_ts_gfx, &c->surf, c->dpi)) return;
             ts_draw_card(c, &g_ts_gfx, c->dpi, frac);
@@ -376,10 +316,10 @@ static void ts_present(TsCard *c, bool redraw) {
 
 static void ts_sync_idle(TsCard *c, double now) {
     bool on = atomic_load_explicit(&g_ts_auto_close, memory_order_acquire);
-    bool want = on && !c->hovered && !c->menu_open && !c->dragging && !c->copied && !c->delete_pending;
+    bool want = on && !c->temp_lease && !c->hovered && !c->focused && !c->editor_open &&
+                !c->menu_open && !c->dragging && !c->copied && !c->delete_pending;
     if (!want) {
-        if (c->stay_run) { c->stay_left = ts_remaining(c, now); c->stay_run = false; }
-        if (!on) c->stay_left = TS_AUTO_CLOSE_SEC;
+        c->stay_run = false; c->stay_left = TS_AUTO_CLOSE_SEC;
         if (c->hwnd) KillTimer(c->hwnd, TS_TMR_IDLE);
         return;
     }
@@ -415,31 +355,6 @@ static void ts_destroy_card(TsCard *c, bool reflow) {
     else if (reflow) ts_reflow(true);
 }
 
-static bool ts_confirm_delete(const TsCard *c) {
-#ifdef HEX_WIN_OVERLAY_TEST
-    if (ts_headless()) return g_ts_test_confirm_rc;
-#endif
-    wchar_t no_dlg[8];
-    DWORD env_len = GetEnvironmentVariableW(L"BLOOD_HEX_NO_DIALOG", no_dlg, 8u);
-    if (env_len == 1u && no_dlg[0] == L'1') return false;
-    HWINSTA winsta = GetProcessWindowStation();
-    USEROBJECTFLAGS uoi;
-    memset(&uoi, 0, sizeof(uoi));
-    if (!winsta || !GetUserObjectInformationW(winsta, UOI_FLAGS, &uoi, (DWORD)sizeof(uoi), NULL)) return false;
-    if ((uoi.dwFlags & WSF_VISIBLE) == 0) return false;
-    const wchar_t *name = (c && c->path_w) ? c->path_w : L"";
-    for (const wchar_t *p = name; *p; p++) {
-        if (*p == L'\\' || *p == L'/') name = p + 1;
-    }
-    wchar_t body[512];
-    if (name[0]) _snwprintf(body, 512, L"Move this file to the Recycle Bin?\n\n%ls", name);
-    else _snwprintf(body, 512, L"Move this file to the Recycle Bin?");
-    body[511] = 0;
-    int rc = MessageBoxW(NULL, body, L"Move to Recycle Bin",
-                         MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND | MB_TOPMOST);
-    return rc == IDOK;
-}
-
 static void ts_resolve_delete_ui(const char *u8, bool deleted) {
     if (!u8 || !u8[0]) return;
     for (int i = 0; i < g_ts_n; i++) {
@@ -449,6 +364,18 @@ static void ts_resolve_delete_ui(const char *u8, bool deleted) {
             else { c->delete_pending = false; ts_sync_idle(c, hg_now_sec()); ts_present(c, true); }
             return;
         }
+    }
+}
+
+static void ts_set_editor_open_ui(const char *u8, bool open) {
+    bool all = !u8 || !u8[0];
+    double now = hg_now_sec();
+    for (int i = 0; i < g_ts_n; i++) {
+        TsCard *c = g_ts_cards[i];
+        if (!c || (!all && (!c->path_u8 || strcmp(c->path_u8, u8) != 0))) continue;
+        c->editor_open = open;
+        ts_sync_idle(c, now);
+        ts_present(c, true);
     }
 }
 
@@ -530,6 +457,7 @@ static LRESULT CALLBACK ts_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == TS_WM_CLEAR) { ts_clear_ui((uint64_t)wp); return 0; }
     if (msg == TS_WM_SYNC_AUTO) { double now = hg_now_sec(); for (int i = 0; i < g_ts_n; i++) { ts_sync_idle(g_ts_cards[i], now); ts_present(g_ts_cards[i], true); } return 0; }
     if (msg == TS_WM_RESOLVE_DEL) { TsResolveMsg *m = (TsResolveMsg *)lp; if (m) { ts_resolve_delete_ui(m->u8, m->deleted); free(m->u8); free(m); } return 0; }
+    if (msg == TS_WM_SET_EDITOR) { TsEditorMsg *m = (TsEditorMsg *)lp; if (m) { ts_set_editor_open_ui(m->u8, m->open); free(m->u8); free(m); } return 0; }
     if (msg == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
     if (msg == WM_NCDESTROY) {
         RemovePropW(hwnd, L"NonRudeHWND");
@@ -584,6 +512,10 @@ static LRESULT CALLBACK ts_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         c->tracking = false;
         if (c->hovered || c->hov_hit) { c->hovered = false; c->hov_hit = TS_HIT_NONE; ts_sync_idle(c, hg_now_sec()); ts_present(c, true); }
         return 0;
+    case WM_SETFOCUS:
+        c->focused = true; ts_sync_idle(c, hg_now_sec()); ts_present(c, true); return 0;
+    case WM_KILLFOCUS:
+        c->focused = false; ts_sync_idle(c, hg_now_sec()); ts_present(c, true); return 0;
     case WM_LBUTTONDOWN: {
         int px = GET_X_LPARAM(lp), py = GET_Y_LPARAM(lp);
         c->hovered = true; c->down = true; c->down_pt = (POINT){ px, py };
@@ -634,7 +566,8 @@ static LRESULT CALLBACK ts_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         if (wp == TS_TMR_IDLE) {
             double now = hg_now_sec();
-            if (!atomic_load_explicit(&g_ts_auto_close, memory_order_acquire)) { ts_sync_idle(c, now); return 0; }
+            ts_sync_idle(c, now);
+            if (!c->stay_run) { ts_present(c, true); return 0; }
             if (ts_remaining(c, now) <= 0.0) { ts_destroy_card(c, true); return 0; }
             ts_present(c, true);
             return 0;
@@ -671,7 +604,8 @@ static void ts_push_ui(TsPushMsg *m) {
     TsCard *c = h ? (TsCard *)calloc(1, sizeof(*c)) : NULL;
     if (!h || !c) { if (h) DestroyWindow(h); free(c); free(m->u8); free(m->w); free(m); return; }
     hg_win_apply_layered(h, true);
-    c->hwnd = h; c->path_u8 = m->u8; c->path_w = m->w; c->kind = m->kind; c->token = m->token;
+    c->hwnd = h; c->path_u8 = m->u8; c->path_w = m->w; c->kind = m->kind & 0xffu; c->token = m->token;
+    c->temp_lease = (m->kind & TS_KIND_FLAG_TEMP_LEASE) != 0u;
     c->dpi = hg_win_dpi(h); c->dark = hx_win_apps_use_dark_theme(); c->stay_left = TS_AUTO_CLOSE_SEC;
     free(m); ts_load_media(c);
     SetWindowLongPtrW(h, GWLP_USERDATA, (LONG_PTR)c);
@@ -699,7 +633,7 @@ static void ts_push_ui(TsPushMsg *m) {
     ts_sync_idle(c, hg_now_sec());
 }
 
-// ---- Exported C ABI (exact 9 symbols) ----
+// ---- Exported C ABI (exact 10 symbols) ----
 uint64_t hex_mac_thumb_push(const uint8_t *path, uint64_t path_len, uint64_t kind, uint64_t corner) {
     if (!path || path_len == 0 || path_len > TS_PATH_CAP || memchr(path, 0, (size_t)path_len)) return 0u;
     wchar_t *wp = hx_utf8_to_wide(path, path_len);
@@ -766,6 +700,34 @@ uint64_t hex_mac_thumb_resolve_delete(const uint8_t *path, uint64_t path_len, ui
         return 1u;
     }
     ts_resolve_delete_ui(u8, ok);
+    free(u8);
+    return 1u;
+}
+
+uint64_t hex_mac_thumb_set_editor_open(const uint8_t *path, uint64_t path_len, uint64_t open) {
+    if ((!path && path_len > 0u) || path_len > TS_PATH_CAP ||
+        (path_len > 0u && memchr(path, 0, (size_t)path_len)) ||
+        (path_len == 0u && open != 0u)) return 0u;
+    char *u8 = NULL;
+    if (path_len > 0u) {
+        wchar_t *wp = hx_utf8_to_wide(path, path_len);
+        if (!wp || !wp[0]) { free(wp); return 0u; }
+        free(wp);
+        u8 = (char *)malloc((size_t)path_len + 1u);
+        if (!u8) return 0u;
+        memcpy(u8, path, (size_t)path_len); u8[path_len] = '\0';
+    }
+    bool is_open = (open != 0u);
+    AcquireSRWLockShared(&g_ts_lock); HWND anchor = g_ts_any_hwnd; DWORD tid = g_ts_tid; ReleaseSRWLockShared(&g_ts_lock);
+    if (!anchor) { free(u8); return 1u; }
+    if (tid && tid != GetCurrentThreadId()) {
+        TsEditorMsg *m = (TsEditorMsg *)calloc(1, sizeof(*m));
+        if (!m) { free(u8); return 0u; }
+        m->u8 = u8; m->open = is_open;
+        if (!PostMessageW(anchor, TS_WM_SET_EDITOR, 0, (LPARAM)m)) { free(u8); free(m); return 0u; }
+        return 1u;
+    }
+    ts_set_editor_open_ui(u8, is_open);
     free(u8);
     return 1u;
 }

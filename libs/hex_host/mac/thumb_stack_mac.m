@@ -18,59 +18,14 @@
 #include <sys/stat.h>
 
 // Rust Hex's card and targets (screenshot_thumbnail.rs, controls.rs, card/*.rs), with the shared glass's controls.
-#define kRingN 32
-#define kPathCap 4096
-#define kHintCap 512
-typedef struct { uint64_t action; uint32_t len; char path[kPathCap]; } ThumbActionSlot;
-static ThumbActionSlot gRing[kRingN];
-static uint32_t gHead, gTail, gCount;
-static os_unfair_lock gLock = OS_UNFAIR_LOCK_INIT;
-static uint64_t gSeq, gClearSeq;
-static atomic_bool gThumbAutoClose = false;
-static atomic_bool gThumbConfirmDelete = false;
-static atomic_uint_fast64_t gThumbStackOrder = 0;
-static _Atomic uint64_t gThumbTargetDid = 0;
+// Action ring, delete confirmation, and headless test hook live in thumb_stack_views.h.
 static BOOL gSwallowSwipeMomentum = NO;
-#ifdef HEX_THUMB_TEST
-static BOOL (*gThumbConfirmHook)(NSString *path) = NULL;
-#endif
-static NSString *thumbDeleteLabel(void) {
-    return atomic_load_explicit(&gThumbConfirmDelete, memory_order_acquire) ? @"Move to Trash…" : @"Move to Trash";
-}
-static BOOL confirmThumbDelete(NSString *path) {
-#ifdef HEX_THUMB_TEST
-    if (gThumbConfirmHook) return gThumbConfirmHook(path);
-#endif
-    if (!NSApp) return NO;
-    const char *noDlg = getenv("BLOOD_HEX_NO_DIALOG");
-    if (noDlg && strcmp(noDlg, "1") == 0) return NO;
-    NSAlert *alert = makeDeleteConfirmAlert(path);
-    alert.window.level = NSModalPanelWindowLevel;
-    [NSApp activate];
-    return [alert runModal] == NSAlertFirstButtonReturn;
-}
-static void thumbEnqueue(uint64_t action, NSString *path, uint64_t token) {
-    if (token == 0 || path.length == 0) return;
-    const char *utf8 = path.UTF8String;
-    NSUInteger byteLen = [path lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
-    if (!utf8 || byteLen == 0) return;
-    uint64_t n = hex_utf8_safe_prefix(utf8, (uint64_t)byteLen, kPathCap);
-    os_unfair_lock_lock(&gLock);
-    if (token <= gClearSeq) { os_unfair_lock_unlock(&gLock); return; }
-    if (gCount >= kRingN) { gHead = (gHead + 1u) % kRingN; gCount--; }
-    ThumbActionSlot *slot = &gRing[gTail];
-    slot->action = action; slot->len = (uint32_t)n;
-    if (n > 0) memcpy(slot->path, utf8, (size_t)n);
-    gTail = (gTail + 1u) % kRingN; gCount++;
-    os_unfair_lock_unlock(&gLock);
-    hex_mac_wake_ui();
-}
 
 @interface ThumbCardView : NSView <NSDraggingSource, NSMenuDelegate>
 @property (nonatomic, copy) NSString *filePath;
 @property (nonatomic, assign) uint64_t kind, token, imageGeneration, fileBytes, corner;
 @property (nonatomic, assign) double durationSec;
-@property (nonatomic, assign) BOOL hasAudio, hasDuration, hovered, copied, menuOpen, dragStarted, deletePending, swipeActive, snapshotMode, forceDark, tempLease;
+@property (nonatomic, assign) BOOL hasAudio, hasDuration, hovered, copied, menuOpen, dragStarted, deletePending, swipeActive, snapshotMode, forceDark, tempLease, editorOpen, focused;
 @property (nonatomic, assign) CGFloat swipeOffset;
 @property (nonatomic, assign) NSPoint mouseDownPoint;
 @property (nonatomic, assign) NSRect restFrame;
@@ -105,6 +60,7 @@ static void thumbEnqueue(uint64_t action, NSString *path, uint64_t token) {
     return self;
 }
 - (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
     [_idleTimer invalidate]; [_copiedTimer invalidate];
     if (_srcImage) CGImageRelease(_srcImage);
     if (_coverImage) CGImageRelease(_coverImage);
@@ -135,6 +91,7 @@ static void thumbEnqueue(uint64_t action, NSString *path, uint64_t token) {
     __weak ThumbCardView *ws = self;
     b.onStateChange = ^{ [ws setNeedsDisplay:YES]; };
     b.onBeginDrag = ^(NSEvent *ev) { [ws beginFileDragWithEvent:ev]; };
+    b.onFocusChange = ^(BOOL focused) { ws.focused = focused; };
     [self addSubview:b];
     return b;
 }
@@ -175,11 +132,33 @@ static void thumbEnqueue(uint64_t action, NSString *path, uint64_t token) {
     NSString *dlbl = thumbDeleteLabel();
     self.btnTrash.toolTip = dlbl; [self.btnTrash setAccessibilityLabel:dlbl];
 }
+- (void)setEditorOpen:(BOOL)v { if (_editorOpen == v) return; _editorOpen = v; [self updateIdleTimer]; }
+- (void)setFocused:(BOOL)v { if (_focused == v) return; _focused = v; [self updateIdleTimer]; }
+- (BOOL)acceptsFirstResponder { return YES; }
+- (BOOL)becomeFirstResponder { BOOL ok = [super becomeFirstResponder]; if (ok) self.focused = YES; return ok; }
+- (BOOL)resignFirstResponder { BOOL ok = [super resignFirstResponder]; if (ok) self.focused = NO; return ok; }
+- (BOOL)isFocusOwner {
+    NSWindow *w = self.window; NSResponder *r = w.firstResponder;
+    if (!w || !w.isKeyWindow || !r) return NO;
+    return r == self || ([r isKindOfClass:[NSView class]] && [(NSView *)r isDescendantOf:self]);
+}
+- (void)syncFocus { self.focused = [self isFocusOwner]; }
+- (void)windowFocusChanged:(NSNotification *)n { (void)n; [self syncFocus]; }
+- (void)viewDidMoveToWindow {
+    [super viewDidMoveToWindow];
+    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter]; [nc removeObserver:self];
+    NSWindow *w = self.window;
+    if (w && !self.snapshotMode) {
+        for (NSNotificationName name in @[NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification])
+            [nc addObserver:self selector:@selector(windowFocusChanged:) name:name object:w];
+    }
+    if (!self.snapshotMode) [self syncFocus];
+}
 - (void)updateIdleTimer {
     if (self.snapshotMode) return;
     BOOL on = atomic_load_explicit(&gThumbAutoClose, memory_order_acquire);
-    // Skip auto-close for non-restorable temporary-lease cards (Hex #4319).
-    if (!on || self.tempLease || self.hovered || self.menuOpen || self.dragStarted || self.copied || self.deletePending || self.swipeActive || fabs(self.swipeOffset) > 0.0) {
+    // Skip auto-close for non-restorable temporary-lease cards (Hex #4319), editor-open cards, and keyboard focus.
+    if (!on || self.tempLease || self.editorOpen || self.focused || self.hovered || self.menuOpen || self.dragStarted || self.copied || self.deletePending || self.swipeActive || fabs(self.swipeOffset) > 0.0) {
         [self.idleTimer invalidate]; self.idleTimer = nil; return;
     }
     if (self.idleTimer) return;
@@ -188,7 +167,7 @@ static void thumbEnqueue(uint64_t action, NSString *path, uint64_t token) {
         (void)t; ThumbCardView *s = ws; if (!s) return;
         s.idleTimer = nil;
         if (!atomic_load_explicit(&gThumbAutoClose, memory_order_acquire)) return;
-        if (!s.tempLease && !s.hovered && !s.menuOpen && !s.dragStarted && !s.copied && !s.deletePending && !s.swipeActive && fabs(s.swipeOffset) == 0.0 && s.onDismiss) s.onDismiss(s);
+        if (!s.tempLease && !s.editorOpen && !s.focused && !s.hovered && !s.menuOpen && !s.dragStarted && !s.copied && !s.deletePending && !s.swipeActive && fabs(s.swipeOffset) == 0.0 && s.onDismiss) s.onDismiss(s);
     }];
     [[NSRunLoop mainRunLoop] addTimer:self.idleTimer forMode:NSRunLoopCommonModes];
 }
@@ -468,6 +447,7 @@ static void thumbEnqueue(uint64_t action, NSString *path, uint64_t token) {
 - (void)clearUpTo:(uint64_t)clearSeq; - (void)syncAutoClose; - (void)syncConfirmDelete;
 - (void)resolveDeleteForPath:(NSString *)path deleted:(BOOL)deleted;
 - (void)dismissPath:(NSString *)path;
+- (void)setEditorOpen:(BOOL)open forPath:(NSString *)path;
 - (void)syncStackOrder; - (void)showHint:(NSString *)text;
 @end
 
@@ -521,7 +501,7 @@ static void thumbEnqueue(uint64_t action, NSString *path, uint64_t token) {
         NSUInteger evict = self.cards.count - 1u;
         for (NSUInteger k = self.cards.count; k > 0; k--) {
             ThumbCardView *c = self.cards[k - 1u];
-            if (!c.dragStarted && !c.menuOpen && !c.swipeActive && !c.deletePending) { evict = k - 1u; break; }
+            if (!c.dragStarted && !c.menuOpen && !c.swipeActive && !c.deletePending && !c.editorOpen && !c.focused) { evict = k - 1u; break; }
         }
         ThumbCardView *evicted = self.cards[evict];
         if (evicted.tempLease) thumbEnqueue(kThumbActDismiss, evicted.filePath, evicted.token);
@@ -687,6 +667,14 @@ static void thumbEnqueue(uint64_t action, NSString *path, uint64_t token) {
         if (leased) thumbEnqueue(kThumbActDismiss, cp, tok);
     }
 }
+- (void)setEditorOpen:(BOOL)open forPath:(NSString *)path {
+    BOOL all = (path.length == 0);
+    for (ThumbCardView *c in self.cards) {
+        if (!all && ![c.filePath isEqualToString:path]) continue;
+        c.editorOpen = open;
+        [c updateIdleTimer];
+    }
+}
 - (void)syncAutoClose { for (ThumbCardView *c in self.cards) [c updateIdleTimer]; }
 - (void)syncConfirmDelete { for (ThumbCardView *c in self.cards) [c syncButtons]; }
 - (void)syncStackOrder {
@@ -697,9 +685,6 @@ static void thumbEnqueue(uint64_t action, NSString *path, uint64_t token) {
     [self reflowAnimated:YES];
 }
 @end
-static void runOnMain(dispatch_block_t blk) {
-    if ([NSThread isMainThread]) blk(); else dispatch_async(dispatch_get_main_queue(), blk);
-}
 
 uint64_t hex_mac_thumb_push(const uint8_t *path, uint64_t path_len, uint64_t kind, uint64_t corner) {
     if (!NSApp || !path || path_len == 0 || path_len > kPathCap || memchr(path, 0, (size_t)path_len) != NULL) return 0;
@@ -755,6 +740,15 @@ uint64_t hex_mac_thumb_show_hint(const uint8_t *text, uint64_t text_len) {
 uint64_t hex_mac_thumb_set_display(uint64_t did) {
     atomic_store_explicit(&gThumbTargetDid, did, memory_order_release);
     if (NSApp) runOnMain(^{ [[ThumbStackManager shared] setTargetDisplay:did]; });
+    return 1;
+}
+uint64_t hex_mac_thumb_set_editor_open(const uint8_t *path, uint64_t path_len, uint64_t open) {
+    if (!NSApp || (!path && path_len > 0) || path_len > kPathCap || (path_len > 0 && memchr(path, 0, (size_t)path_len) != NULL) || (path_len == 0 && open != 0)) return 0;
+    if (path_len == 0) { runOnMain(^{ [[ThumbStackManager shared] setEditorOpen:NO forPath:@""]; }); return 1; }
+    NSString *ps = [[NSString alloc] initWithBytes:path length:(NSUInteger)path_len encoding:NSUTF8StringEncoding];
+    if (!ps) return 0;
+    BOOL isOpen = (open != 0);
+    runOnMain(^{ [[ThumbStackManager shared] setEditorOpen:isOpen forPath:ps]; });
     return 1;
 }
 uint64_t hex_mac_thumb_clear(void) {

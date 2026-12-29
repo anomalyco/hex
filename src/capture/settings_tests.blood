@@ -338,6 +338,25 @@ test "capture settings clicks card 4 reveal, private history, router toggle and 
     assert capture_settings_panel_click(width, top_y, hdata, hrx, hry) == .Some(CaptureSettingAction.RouterRetryAll)
 }
 
+test "capture auto_close defaults true, persists under screenshot_auto_close, and stays out of Labs" {
+    assert (CaptureSettings {}).auto_close
+    assert labs_default_value("screenshot_auto_close") is .None
+
+    provide { std.sys.Host } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        assert load_capture_settings(mut db).auto_close
+
+        save_capture_settings(mut db, CaptureSettings { auto_close: false })?
+        assert !load_capture_settings(mut db).auto_close
+        assert history_get_setting(mut db, "screenshot_auto_close")? == .Some("0")
+
+        save_capture_settings(mut db, CaptureSettings { auto_close: true })?
+        assert load_capture_settings(mut db).auto_close
+        assert history_get_setting(mut db, "screenshot_auto_close")? == .Some("1")
+    }
+}
+
 test "capture copy_closes defaults true, appears in shot rows, round-trips and toggles" {
     let def_cfg = CaptureSettings {}
     assert def_cfg.copy_closes

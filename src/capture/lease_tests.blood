@@ -23,11 +23,22 @@ test "still lease gating and thumb kind flag packing" {
     assert THUMB_ACT_DISMISS == 7u64
     assert cap_thumb_kind_code(.Screenshot, false) == 0u64
     assert cap_thumb_kind_code(.Recording, false) == 1u64
-    if std.os.macos() {
+    if std.os.macos() || std.os.windows() {
         assert cap_thumb_kind_code(.Screenshot, true) == THUMB_KIND_FLAG_TEMP_LEASE
+        assert cap_thumb_kind_code(.Recording, true) == (CaptureKind.Recording.code() | THUMB_KIND_FLAG_TEMP_LEASE)
     } else {
         assert cap_thumb_kind_code(.Screenshot, true) == 0u64
+        assert cap_thumb_kind_code(.Recording, true) == 1u64
     }
+}
+
+test "temp recording path detection covers tmp-recordings only" {
+    assert cap_is_temp_recording_path("/app/hex", "/app/hex/tmp-recordings/rec.mp4")
+    assert cap_is_temp_recording_path("/app/hex", "/other/tmp-recordings/rec.mov")
+    assert !cap_is_temp_recording_path("/app/hex", "/app/hex/screen-recordings/rec.mp4")
+    assert !cap_is_temp_recording_path("/app/hex", "/app/hex/tmp-stills/shot.png")
+    assert !cap_is_temp_recording_path("/app/hex", "")
+    assert !cap_is_temp_recording_path("", "rec.mp4")
 }
 
 test "still lease dir is owner-only 0700, outside saved folder, and refuses symlinks and root" {
@@ -134,6 +145,17 @@ test "still lease lifecycle: clipboard hold, dismiss, editor hold, discard, and 
         assert cap_discard_still_lease(mut rt, p_new)
         assert !cap_path_exists(p_new)
         assert !cap_has_still_lease(rt, p_new)
+
+        // 4b. Closing the editor releases the hold and removes a dismissed lease with no clipboard hold.
+        let p_rel = cap_prepare_still_lease_path(base, .Png, epoch + 4_500, epoch)
+        std.sys.Fs.write(p_rel, [7u8])?
+        cap_register_still_lease(mut rt, p_rel.clone(), true, .None)
+        cap_mark_still_lease_editor(mut rt, p_rel)
+        cap_dismiss_still_lease(mut rt, p_rel, 53)
+        assert cap_path_exists(p_rel)
+        cap_release_still_lease_editor(mut rt, p_rel, 54)
+        assert !cap_path_exists(p_rel)
+        assert !cap_has_still_lease(rt, p_rel)
 
         // 5. Failed card push with no clipboard hold deletes immediately.
         let p_drop = cap_prepare_still_lease_path(base, .Png, epoch + 4_000, epoch)

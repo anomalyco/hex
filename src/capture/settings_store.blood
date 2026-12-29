@@ -64,6 +64,7 @@ priv fn load_capture_settings_for(mut db: bsqlite.Database, use_macos_defaults: 
         quick_access: cap_load_bool(mut db, "capture_quick_access", true),
         stack_corner,
         stack_order,
+        auto_close: cap_load_bool(mut db, "screenshot_auto_close", true),
         dismiss_hint_shown: cap_load_bool(mut db, "capture_dismiss_hint_shown", false),
         freeze_screen: cap_load_bool(mut db, "capture_freeze_screen", true),
         timer_seconds: cap_normalize_timer_seconds(cap_load_u64(mut db, "capture_timer_seconds", 0)),
@@ -111,6 +112,7 @@ priv fn save_capture_settings(mut db: bsqlite.Database, s: CaptureSettings) need
     history_set_setting(mut db, "capture_quick_access", cap_bool_setting_str(s.quick_access))?
     history_set_setting(mut db, "capture_stack_corner", s.stack_corner.slug())?
     history_set_setting(mut db, "capture_stack_order", s.stack_order.slug())?
+    history_set_setting(mut db, "screenshot_auto_close", cap_bool_setting_str(s.auto_close))?
     history_set_setting(mut db, "capture_dismiss_hint_shown", cap_bool_setting_str(s.dismiss_hint_shown))?
     history_set_setting(mut db, "capture_freeze_screen", cap_bool_setting_str(s.freeze_screen))?
     history_set_setting(mut db, "capture_timer_seconds", "${cap_normalize_timer_seconds(s.timer_seconds)}")?

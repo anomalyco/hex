@@ -312,10 +312,13 @@ priv fn himp_sync_live_capture(mut app: LiveRuntime, c: HexImportedCapture) need
     }
     if c.stack_corner is .Some(v) { app.capture.settings.stack_corner = v }
     if c.auto_close is .Some(v) {
-        app.settings.labs.screenshot_auto_close = v
+        app.capture.settings.auto_close = v
         host_thumb_set_auto_close(v)
     }
-    if c.confirm_delete is .Some(v) { app.settings.labs.confirm_quick_access_delete = v }
+    if c.confirm_delete is .Some(v) {
+        app.settings.labs.confirm_quick_access_delete = v
+        host_thumb_set_confirm_delete(v)
+    }
     if c.record_mic is .Some(v) { app.capture.settings.record_mic = v }
     if c.record_sys_audio is .Some(v) { app.capture.settings.record_sys_audio = v }
     if c.record_codec is .Some(v) { app.capture.settings.record_codec = v }

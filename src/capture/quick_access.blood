@@ -177,8 +177,82 @@ priv fn qa_take_dismiss_hint(mut settings: CaptureSettings, path: str, base_dir:
     .Some("Saved in ${qa_folder_display_name(path)} · also in Captures")
 }
 
+/// Classifies a path into its Quick Access editor-hold slot: `.Some(true)` for a still
+/// image, `.Some(false)` for a recording, or `.None` when it never opens in an editor.
+priv fn qa_thumb_editor_slot(path: str) -> Option<bool> {
+    let p = path.trim()
+    if p.len() == 0 { return .None }
+    if p.contains(".hexannotation/") && p.ends_with("/contact-sheet.png") { return .None }
+    if is_editable_video_path(p) { return .Some(false) }
+    if is_editable_image_path(p) { return .Some(true) }
+    .None
+}
+
+/// Pure slot update for a Quick Access editor open; returns `.Some((is_still, previous_path))`
+/// where `previous_path` is the replaced path that must be released (or `""`).
+priv fn qa_step_thumb_editor_mark(mut rt: LiveCaptureRuntime, path: str) -> Option<(bool, str)> {
+    let .Some(is_still) = qa_thumb_editor_slot(path) else { return .None }
+    let p = path.trim()
+    let prev = ""
+    if is_still {
+        prev = rt.thumb_open_shot_path.clone()
+        rt.thumb_open_shot_path = p.clone()
+    } else {
+        prev = rt.thumb_open_rec_path.clone()
+        rt.thumb_open_rec_path = p.clone()
+    }
+    if prev.len() > 0 && !path_eq(prev, p) {
+        return .Some((is_still, prev))
+    }
+    .Some((is_still, ""))
+}
+
+/// Marks `path` as open in its editor so its Quick Access card pauses auto-close.
+priv fn qa_mark_thumb_editor_open(mut rt: LiveCaptureRuntime, path: str) needs { hex_host.StatusHost } {
+    let .Some((_, prev)) = qa_step_thumb_editor_mark(mut rt, path) else { return }
+    if prev.len() > 0 { host_thumb_set_editor_open(prev, false) }
+    host_thumb_set_editor_open(path.trim(), true)
+}
+
+/// Pure editor-open poll: returns `(released_shot_path, released_rec_path)` for closed editors.
+priv fn qa_step_thumb_editor_open(mut rt: LiveCaptureRuntime, shot_open: bool, rec_open: bool) -> (str, str) {
+    let released_shot = ""
+    let released_rec = ""
+    if rt.thumb_open_shot_path.len() > 0 && !shot_open {
+        released_shot = rt.thumb_open_shot_path.clone()
+        rt.thumb_open_shot_path = ""
+    }
+    if rt.thumb_open_rec_path.len() > 0 && !rec_open {
+        released_rec = rt.thumb_open_rec_path.clone()
+        rt.thumb_open_rec_path = ""
+    }
+    (released_shot, released_rec)
+}
+
+/// Releases Quick Access editor-open holds once their editor closes. Zero host calls while idle.
+priv fn qa_poll_thumb_editor_open(mut rt: LiveCaptureRuntime)
+    needs { hex_host.StatusHost, hex_host.PasteHost, std.sys.Fs }
+{
+    if rt.thumb_open_shot_path.len() == 0 && rt.thumb_open_rec_path.len() == 0 { return }
+    let shot_open = if rt.thumb_open_shot_path.len() > 0 {
+        host_shot_editor_is_open() || rt.shot_editor is .Some || rt.pending_editor_path.len() > 0
+    } else { false }
+    let rec_open = if rt.thumb_open_rec_path.len() > 0 { host_rec_editor_is_open() } else { false }
+    let (released_shot, released_rec) = qa_step_thumb_editor_open(mut rt, shot_open, rec_open)
+    if released_shot.len() > 0 {
+        host_thumb_set_editor_open(released_shot, false)
+        if cap_has_still_lease(rt, released_shot) {
+            cap_release_still_lease_editor(mut rt, released_shot, host_paste_change_count())
+        }
+    }
+    if released_rec.len() > 0 {
+        host_thumb_set_editor_open(released_rec, false)
+    }
+}
+
 priv fn qa_sync_thumb_settings(settings: CaptureSettings) needs { hex_host.StatusHost } {
     host_thumb_set_stack_order(settings.stack_order.code())
+    host_thumb_set_auto_close(settings.auto_close)
 }
 
 priv fn qa_handle_thumb_extra_action(mut app: LiveRuntime, act: u64, path: str)

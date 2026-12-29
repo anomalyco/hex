@@ -35,7 +35,6 @@ priv struct LabsSettings {
     history_stats_strip: bool = true
     meeting_exclude_dictation: bool = false
     hide_meeting_menu_bar_timer: bool = false
-    screenshot_auto_close: bool = true
     confirm_quick_access_delete: bool = false
 }
 
@@ -91,7 +90,6 @@ priv enum LabsAction {
     ToggleHistoryStatsStrip
     ToggleMeetingExcludeDictation
     ToggleHideMeetingMenuBarTimer
-    ToggleScreenshotAutoClose
     ToggleConfirmQuickAccessDelete
     ResetDefaults
 }
@@ -211,11 +209,11 @@ priv fn labs_parse_hud_bottom_gap(raw: str) -> Option<u32> {
     if v <= HUD_BOTTOM_GAP_MAX.to_u64() { .Some(v.to_u32()) } else { .None }
 }
 
-/// Canonical spec table for all 26 persisted keys owned by `LabsSettings` and `LabsTexts`.
+/// Canonical spec table for all 25 persisted keys owned by `LabsSettings` and `LabsTexts`.
 /// The order matches the legacy `labs_format_json_fragment` wire order.
 /// Three additional toggles rendered in the Labs tab (`spoken_symbols_enabled`,
 /// `stop_phrase_enabled`, `stop_phrase_text`) live on `LiveSettings` and are reset alongside
-/// these 26 keys in `labs_actions.blood`.
+/// these 25 keys in `labs_actions.blood`.
 priv fn labs_key_specs() -> Vec<LabsKeySpec> {
     [
         LabsKeySpec { key: "keep_on_clipboard", kind: LabsKeyKind.Bool, default_val: "0" },
@@ -238,7 +236,6 @@ priv fn labs_key_specs() -> Vec<LabsKeySpec> {
         LabsKeySpec { key: "history_stats_strip", kind: LabsKeyKind.Bool, default_val: "1" },
         LabsKeySpec { key: "meeting_exclude_dictation", kind: LabsKeyKind.Bool, default_val: "0" },
         LabsKeySpec { key: "hide_meeting_menu_bar_timer", kind: LabsKeyKind.Bool, default_val: "0" },
-        LabsKeySpec { key: "screenshot_auto_close", kind: LabsKeyKind.Bool, default_val: "1" },
         LabsKeySpec { key: "confirm_quick_access_delete", kind: LabsKeyKind.Bool, default_val: "0" },
         LabsKeySpec { key: "hide_menu_bar_icon", kind: LabsKeyKind.Bool, default_val: "0" },
         // Distinct from `hud_height` (pill thickness: 26|28|30 pt).
@@ -280,7 +277,6 @@ priv fn labs_get_setting(l: LabsSettings, t: LabsTexts, key: str) -> Option<str>
     if key == "history_stats_strip" { return .Some(labs_bool_str(l.history_stats_strip)) }
     if key == "meeting_exclude_dictation" { return .Some(labs_bool_str(l.meeting_exclude_dictation)) }
     if key == "hide_meeting_menu_bar_timer" { return .Some(labs_bool_str(l.hide_meeting_menu_bar_timer)) }
-    if key == "screenshot_auto_close" { return .Some(labs_bool_str(l.screenshot_auto_close)) }
     if key == "confirm_quick_access_delete" { return .Some(labs_bool_str(l.confirm_quick_access_delete)) }
     if key == "hide_menu_bar_icon" { return .Some(labs_bool_str(l.hide_menu_bar_icon)) }
     if key == "labs_hud_height" { return .Some(labs_bool_str(l.hud_height)) }
@@ -373,10 +369,6 @@ priv fn labs_set_setting(mut l: LabsSettings, mut t: LabsTexts, key: str, canon:
     }
     if key == "hide_meeting_menu_bar_timer" {
         l.hide_meeting_menu_bar_timer = b
-        return true
-    }
-    if key == "screenshot_auto_close" {
-        l.screenshot_auto_close = b
         return true
     }
     if key == "confirm_quick_access_delete" {

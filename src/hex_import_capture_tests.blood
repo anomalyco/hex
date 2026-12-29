@@ -70,7 +70,24 @@ test "hex import: parses and persists all mapped screenshots.* and show_overlays
         assert loaded.record_hotkey is .Some
 
         let (labs, _) = load_labs_settings(mut db)
-        assert labs.screenshot_auto_close
+        assert loaded.auto_close
+        assert labs.confirm_quick_access_delete
+    }
+}
+
+test "hex import: auto_close persists under the Capture settings key" {
+    provide { std.sys.Host } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        assert load_capture_settings(mut db).auto_close
+
+        let p = parse_hex_settings_json("{\"screenshots\":{\"auto_close\":false,\"confirm_delete\":true}}")
+        let applied = apply_hex_import_preview(p, mut db)?
+        assert applied.settings_applied == 2
+        let loaded = load_capture_settings(mut db)
+        assert !loaded.auto_close
+        assert history_get_setting(mut db, "screenshot_auto_close")? == .Some("0")
+        let (labs, _) = load_labs_settings(mut db)
         assert labs.confirm_quick_access_delete
     }
 }
