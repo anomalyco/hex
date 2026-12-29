@@ -10,6 +10,7 @@
 #import <os/lock.h>
 #include <math.h>
 #include <stdatomic.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 
@@ -28,6 +29,7 @@ static uint32_t gHead, gTail, gCount;
 static os_unfair_lock gLock = OS_UNFAIR_LOCK_INIT;
 static uint64_t gSeq, gClearSeq;
 static atomic_bool gThumbAutoClose = false;
+static _Atomic uint64_t gThumbTargetDid = 0;
 static void thumbEnqueue(uint64_t action, NSString *path, uint64_t token) {
     if (token == 0 || path.length == 0) return;
     const char *utf8 = path.UTF8String;
@@ -488,31 +490,126 @@ static NSPanel *makeThumbPanel(ThumbCardView *card) {
     return p;
 }
 
+typedef struct {
+    uint64_t did;
+    NSRect frame;
+    NSRect visibleFrame;
+} ThumbScreenInfo;
+
+static uint64_t thumbScreenDid(NSScreen *s) {
+    NSNumber *n = s.deviceDescription[@"NSScreenNumber"];
+    return n ? (uint64_t)n.unsignedIntValue : 0u;
+}
+
+// Picks the exact display when targetDid != 0, the screen under the pointer when targetDid == 0,
+// and otherwise falls back to mainScreen (mainIdx) or the first screen.
+static NSUInteger thumbPickScreenIndex(const ThumbScreenInfo *screens, NSUInteger count,
+                                      uint64_t targetDid, BOOL hasPointer, NSPoint pointer,
+                                      NSUInteger mainIdx) {
+    if (!screens || count == 0) return (NSUInteger)NSNotFound;
+    if (targetDid != 0u) {
+        for (NSUInteger i = 0; i < count; i++) {
+            if (screens[i].did == targetDid) return i;
+        }
+    } else if (hasPointer) {
+        for (NSUInteger i = 0; i < count; i++) {
+            if (NSMouseInRect(pointer, screens[i].frame, NO)) return i;
+        }
+    }
+    return mainIdx < count ? mainIdx : 0u;
+}
+
+static NSScreen *thumbResolveScreen(uint64_t targetDid, BOOL allowPointer) {
+    NSArray<NSScreen *> *screens = NSScreen.screens;
+    NSUInteger count = screens.count;
+    if (count == 0) return [NSScreen mainScreen];
+    ThumbScreenInfo stackBuf[16];
+    ThumbScreenInfo *infos = count <= 16 ? stackBuf : (ThumbScreenInfo *)calloc(count, sizeof(ThumbScreenInfo));
+    NSScreen *mainScr = [NSScreen mainScreen];
+    if (!infos) return mainScr ?: screens.firstObject;
+    NSUInteger mainIdx = (NSUInteger)NSNotFound;
+    for (NSUInteger i = 0; i < count; i++) {
+        NSScreen *s = screens[i];
+        infos[i] = (ThumbScreenInfo){ thumbScreenDid(s), s.frame, s.visibleFrame };
+        if (s == mainScr) mainIdx = i;
+    }
+    NSPoint ptr = (targetDid == 0u && allowPointer) ? [NSEvent mouseLocation] : NSZeroPoint;
+    NSUInteger idx = thumbPickScreenIndex(infos, count, targetDid, allowPointer, ptr, mainIdx);
+    if (infos != stackBuf) free(infos);
+    return idx < count ? screens[idx] : (mainScr ?: screens.firstObject);
+}
+
+// Preserves Blood Hex CapsuleCorner.code(): 0=TopLeft, 1=TopRight, 2=BottomLeft, 3=BottomRight.
+static NSRect thumbFrameForIndex(NSRect vf, uint64_t corner, NSUInteger i) {
+    BOOL left = (corner == 0 || corner == 2), top = (corner == 0 || corner == 1);
+    CGFloat x = left ? NSMinX(vf) + kInset : NSMaxX(vf) - kInset - kCardW;
+    CGFloat y = top ? NSMaxY(vf) - kInset - kCardH - (CGFloat)i * (kCardH + kGap)
+                    : NSMinY(vf) + kInset + (CGFloat)i * (kCardH + kGap);
+    return NSMakeRect(round(x), round(y), kCardW, kCardH);
+}
+
+static NSUInteger thumbMaxFitForHeight(CGFloat visibleHeight) {
+    CGFloat room = visibleHeight - 2.0 * kInset;
+    NSUInteger maxFit = room >= kCardH ? (NSUInteger)floor((room + kGap) / (kCardH + kGap)) : 1;
+    if (maxFit > kMaxCardsCap) maxFit = kMaxCardsCap;
+    if (maxFit < 1) maxFit = 1;
+    return maxFit;
+}
+
 @interface ThumbStackManager : NSObject
 @property (nonatomic, strong) NSMutableArray<ThumbCardView *> *cards;
 @property (nonatomic, assign) uint64_t corner;
+@property (nonatomic, assign) uint64_t displayID;
 + (instancetype)shared;
 - (void)pushPath:(NSString *)path kind:(uint64_t)kind corner:(uint64_t)corner token:(uint64_t)token;
+- (void)setTargetDisplay:(uint64_t)did;
 - (void)clearUpTo:(uint64_t)clearSeq; - (void)syncAutoClose;
 @end
 
 @implementation ThumbStackManager
 + (instancetype)shared { static ThumbStackManager *s; static dispatch_once_t o; dispatch_once(&o, ^{ s = [self new]; }); return s; }
-- (instancetype)init { if ((self = [super init])) _cards = [NSMutableArray array]; return self; }
-- (NSRect)visibleFrame { NSScreen *s = [NSScreen mainScreen] ?: NSScreen.screens.firstObject; return s ? s.visibleFrame : NSMakeRect(0, 0, 1280, 800); }
-// Preserves Blood Hex CapsuleCorner.code(): 0=TopLeft, 1=TopRight, 2=BottomLeft, 3=BottomRight.
+- (instancetype)init {
+    if ((self = [super init])) {
+        _cards = [NSMutableArray array];
+        _displayID = atomic_load_explicit(&gThumbTargetDid, memory_order_acquire);
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(screensDidChange:)
+                                                     name:NSApplicationDidChangeScreenParametersNotification
+                                                   object:nil];
+    }
+    return self;
+}
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+- (void)screensDidChange:(NSNotification *)note {
+    (void)note;
+    if (self.cards.count == 0) return;
+    [self trimToFit];
+    [self reflowAnimated:NO];
+}
+- (void)setTargetDisplay:(uint64_t)did {
+    uint64_t resolved = did;
+    if (resolved == 0u) {
+        NSScreen *s = thumbResolveScreen(0u, YES);
+        resolved = s ? thumbScreenDid(s) : 0u;
+    }
+    if (self.displayID == resolved) return;
+    self.displayID = resolved;
+    if (self.cards.count > 0) {
+        [self trimToFit];
+        [self reflowAnimated:NO];
+    }
+}
+- (NSRect)visibleFrame {
+    NSScreen *s = thumbResolveScreen(self.displayID, self.displayID == 0u);
+    return s ? s.visibleFrame : NSMakeRect(0, 0, 1280, 800);
+}
 - (NSRect)frameForIndex:(NSUInteger)i {
-    NSRect vf = [self visibleFrame];
-    BOOL left = (self.corner == 0 || self.corner == 2), top = (self.corner == 0 || self.corner == 1);
-    CGFloat x = left ? NSMinX(vf) + kInset : NSMaxX(vf) - kInset - kCardW;
-    CGFloat y = top ? NSMaxY(vf) - kInset - kCardH - (CGFloat)i * (kCardH + kGap) : NSMinY(vf) + kInset + (CGFloat)i * (kCardH + kGap);
-    return NSMakeRect(round(x), round(y), kCardW, kCardH);
+    return thumbFrameForIndex([self visibleFrame], self.corner, i);
 }
 - (void)trimToFit {
-    CGFloat room = NSHeight([self visibleFrame]) - 2.0 * kInset;
-    NSUInteger maxFit = room >= kCardH ? (NSUInteger)floor((room + kGap) / (kCardH + kGap)) : 1;
-    if (maxFit > kMaxCardsCap) maxFit = kMaxCardsCap;
-    if (maxFit < 1) maxFit = 1;
+    NSUInteger maxFit = thumbMaxFitForHeight(NSHeight([self visibleFrame]));
     while (self.cards.count > maxFit) { [self destroyCard:self.cards.lastObject]; [self.cards removeLastObject]; }
 }
 - (void)pushPath:(NSString *)path kind:(uint64_t)kind corner:(uint64_t)corner token:(uint64_t)token {
@@ -598,6 +695,11 @@ uint64_t hex_mac_thumb_poll(uint64_t *out_action, uint64_t action_cap, uint8_t *
 uint64_t hex_mac_thumb_set_auto_close(uint64_t enabled) {
     atomic_store_explicit(&gThumbAutoClose, enabled != 0, memory_order_release);
     if (NSApp) runOnMain(^{ [[ThumbStackManager shared] syncAutoClose]; });
+    return 1;
+}
+uint64_t hex_mac_thumb_set_display(uint64_t did) {
+    atomic_store_explicit(&gThumbTargetDid, did, memory_order_release);
+    if (NSApp) runOnMain(^{ [[ThumbStackManager shared] setTargetDisplay:did]; });
     return 1;
 }
 uint64_t hex_mac_thumb_clear(void) {
