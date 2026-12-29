@@ -18,6 +18,10 @@ priv const LIVE_FEED_WINDOW_SAMPLES: u64 = 16_000    // 1.0 s windows: at most o
 priv const SILENCE_MIN_SPEECH_FRAMES: u64 = 4        // 80 ms of framed speech above adaptive floor (catches short "ok"/"yeah")
 priv const SILENCE_LOUD_PEAK_MIN: f32 = 0.014f32     // ~-37 dBFS short utterance override
 priv const SILENCE_FLOOR_PEAK_MIN: f32 = 0.003f32    // ~-50 dBFS minimum signal peak
+/// Offline-file silence gate: ~-69.9 dBFS (~10.5 PCM16 LSBs) DC-removed 20 ms frame peak.
+/// Skips digital silence, pure DC offset, and <= -70 dBFS dither while keeping quiet clean
+/// speech (e.g. -40 to -50 dBFS peak) past the 60 s single-shot cutoff (Hex #4830).
+priv const OFFLINE_SILENCE_PEAK_MIN: f32 = 0.00032f32
 
 @derive(Copy, Eq, Show)
 priv struct AudioChunkSpan {
@@ -134,11 +138,52 @@ priv fn is_silence_hallucination(text: str) -> bool {
     false
 }
 
+/// First and last 20 ms frames whose DC-removed peak reaches `OFFLINE_SILENCE_PEAK_MIN`.
+/// Unlike `speech_sample_span`, this has no live-mic adaptive floor so quiet clean offline
+/// recordings are not discarded when chunked past 60 s (Hex #4830).
+@budget(max_heap_allocs: 0)
+priv fn offline_signal_span(pcm: [f32]) -> Option<AudioChunkSpan> {
+    let frame_len = hex_dsp.FRAME_SAMPLES
+    if pcm.len() < frame_len { return .None }
+    let n_frames = pcm.len() / frame_len
+    let first_idx = n_frames
+    for i in 0..n_frames {
+        let off = i * frame_len
+        if hex_dsp.measure_chunk(pcm[off..(off + frame_len)]).peak >= OFFLINE_SILENCE_PEAK_MIN {
+            first_idx = i
+            break
+        }
+    }
+    if first_idx == n_frames { return .None }
+    let last_idx = first_idx
+    let j = n_frames
+    while j > first_idx + 1 {
+        j -= 1
+        let off = j * frame_len
+        if hex_dsp.measure_chunk(pcm[off..(off + frame_len)]).peak >= OFFLINE_SILENCE_PEAK_MIN {
+            last_idx = j
+            break
+        }
+    }
+    .Some(AudioChunkSpan {
+        start: first_idx * frame_len,
+        end: (last_idx + 1) * frame_len,
+    })
+}
+
 /// Drops a stock silence phrase decoded from a clip the speech detector heard nothing in. Real
 /// speech that says the same words is kept (Hex `subtitle_credits::is_silence_phrase`, #3575).
 priv fn filter_quiet_hallucination(pcm: [f32], text: str) -> str {
     // Only a stock phrase can be suppressed. Avoid scanning the entire recording for ordinary text.
     if is_silence_hallucination(text) && !audio_has_speech(pcm) { return "" }
+    text.clone()
+}
+
+/// Offline-file counterpart to `filter_quiet_hallucination`: suppresses a stock silence phrase
+/// only when the chunk stays below `OFFLINE_SILENCE_PEAK_MIN`, keeping quiet real speech such
+/// as "Thank you." or "Okay." past the 60 s cutoff (Hex #4830).
+priv fn filter_offline_quiet_hallucination(pcm: [f32], text: str) -> str {
+    if is_silence_hallucination(text) && offline_signal_span(pcm) is .None { return "" }
     text.clone()
 }
 
