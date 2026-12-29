@@ -432,15 +432,16 @@ static void test_thumb_contract(const char *png_u8, const char *wide_u8) {
     CHECK(SendMessageW(g_ts_cards[0]->hwnd, WM_NCHITTEST, 0, MAKELPARAM(p_pad.x, p_pad.y)) == HTTRANSPARENT);
     CHECK(SendMessageW(g_ts_cards[0]->hwnd, WM_NCHITTEST, 0, MAKELPARAM(p_in.x, p_in.y)) == HTCLIENT);
 
-    // Auto-close pauses on hover and resumes on leave.
+    // Auto-close pauses on hover with a full 30 s reset, then restarts at 30 s on leave.
     TsCard *c = g_ts_cards[0];
     CHECK(hex_mac_thumb_set_auto_close(1) == 1 && c->stay_run);
     c->stay_left = 30.0; c->stay_t0 = 100.0;
     c->hovered = true; ts_sync_idle(c, 110.0);
-    CHECK(!c->stay_run && fabs(c->stay_left - 20.0) < 0.01);
-    CHECK(fabs(ts_remaining(c, 150.0) - 20.0) < 0.01); // stayed paused!
+    CHECK(!c->stay_run && c->stay_left == TS_AUTO_CLOSE_SEC);
+    CHECK(fabs(ts_remaining(c, 150.0) - TS_AUTO_CLOSE_SEC) < 0.01); // stayed paused at full 30 s
     c->hovered = false; ts_sync_idle(c, 150.0);
-    CHECK(c->stay_run && fabs(ts_remaining(c, 162.0) - 8.0) < 0.01);
+    CHECK(c->stay_run && fabs(ts_remaining(c, 150.0) - TS_AUTO_CLOSE_SEC) < 0.01);
+    CHECK(fabs(ts_remaining(c, 162.0) - 18.0) < 0.01);
     CHECK(hex_mac_thumb_set_auto_close(0) == 1 && !c->stay_run && c->stay_left == TS_AUTO_CLOSE_SEC);
 
     // Action codes 1..5; trash waits for resolve_delete; ring overflow keeps newest 32; clear rejects stale token.
@@ -473,6 +474,44 @@ static void test_thumb_contract(const char *png_u8, const char *wide_u8) {
     CHECK(hex_mac_thumb_clear() == 1 && g_ts_n == 0 && g_ts_cnt == 0);
     ts_enqueue(TS_ACT_COPY, "stale.png", t1);
     CHECK(hex_mac_thumb_poll(&act, 1, buf, sizeof(buf)) == 0 && act == 0);
+
+    // Temp-lease cards skip auto-close and keep kind masked; focus/editor-open pause and reset the timer.
+    CHECK(hex_mac_thumb_set_auto_close(1) == 1);
+    uint64_t t_lease = hex_mac_thumb_push((const uint8_t *)png_u8, strlen(png_u8), 0ull | (1ull << 8), 3);
+    CHECK(t_lease > 0 && g_ts_n == 1 && g_ts_cards[0]->kind == 0u && g_ts_cards[0]->temp_lease);
+    CHECK(!g_ts_cards[0]->stay_run && g_ts_cards[0]->stay_left == TS_AUTO_CLOSE_SEC);
+    CHECK(fabs(ts_remaining(g_ts_cards[0], 999.0) - TS_AUTO_CLOSE_SEC) < 0.01);
+    uint64_t t_reclease = hex_mac_thumb_push((const uint8_t *)wide_u8, strlen(wide_u8), 1ull | (1ull << 8), 3);
+    CHECK(t_reclease > t_lease && g_ts_n == 2 && g_ts_cards[0]->kind == 1u && g_ts_cards[0]->temp_lease);
+    CHECK(!g_ts_cards[0]->stay_run && g_ts_cards[1]->kind == 0u && g_ts_cards[1]->temp_lease);
+    CHECK(hex_mac_thumb_clear() == 1 && g_ts_n == 0);
+
+    CHECK(hex_mac_thumb_push((const uint8_t *)png_u8, strlen(png_u8), 0, 3) > 0 && g_ts_n == 1);
+    TsCard *fc = g_ts_cards[0];
+    CHECK(fc->kind == 0u && !fc->temp_lease && fc->stay_run);
+    fc->stay_left = 30.0; fc->stay_t0 = 200.0;
+    SendMessageW(fc->hwnd, WM_SETFOCUS, 0, 0);
+    CHECK(fc->focused && !fc->stay_run && fc->stay_left == TS_AUTO_CLOSE_SEC);
+    CHECK(fabs(ts_remaining(fc, 260.0) - TS_AUTO_CLOSE_SEC) < 0.01);
+    SendMessageW(fc->hwnd, WM_KILLFOCUS, 0, 0);
+    CHECK(!fc->focused && fc->stay_run && fabs(ts_remaining(fc, fc->stay_t0) - TS_AUTO_CLOSE_SEC) < 0.01);
+
+    CHECK(hex_mac_thumb_set_editor_open((const uint8_t *)wide_u8, strlen(wide_u8), 1) == 1);
+    CHECK(fc->stay_run && !fc->editor_open);
+    CHECK(hex_mac_thumb_set_editor_open((const uint8_t *)png_u8, strlen(png_u8), 1) == 1);
+    CHECK(fc->editor_open && !fc->stay_run && fc->stay_left == TS_AUTO_CLOSE_SEC);
+    CHECK(hex_mac_thumb_set_editor_open((const uint8_t *)png_u8, strlen(png_u8), 0) == 1);
+    CHECK(!fc->editor_open && fc->stay_run && fabs(ts_remaining(fc, fc->stay_t0) - TS_AUTO_CLOSE_SEC) < 0.01);
+    CHECK(hex_mac_thumb_set_editor_open((const uint8_t *)png_u8, strlen(png_u8), 1) == 1 && fc->editor_open && !fc->stay_run);
+    CHECK(hex_mac_thumb_set_editor_open((const uint8_t *)"", 0, 0) == 1 && !fc->editor_open && fc->stay_run);
+    CHECK(hex_mac_thumb_set_editor_open(NULL, 0, 0) == 1);
+    CHECK(hex_mac_thumb_set_editor_open(NULL, 0, 1) == 0);
+    CHECK(hex_mac_thumb_set_editor_open(NULL, 1, 0) == 0);
+    CHECK(hex_mac_thumb_set_editor_open(nul, 3, 0) == 0);
+    CHECK(hex_mac_thumb_set_editor_open(bad, 2, 0) == 0);
+    CHECK(hex_mac_thumb_set_editor_open((const uint8_t *)"x", 5000, 0) == 0);
+    CHECK(hex_mac_thumb_set_auto_close(0) == 1);
+    CHECK(hex_mac_thumb_clear() == 1 && g_ts_n == 0);
 }
 
 // ---- 4. Shot pin contract tests ----

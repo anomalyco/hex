@@ -79,6 +79,7 @@ priv fn ctl_get_setting(app: LiveRuntime, key: str, mut db: bsqlite.Database) ->
         else if key == "live_words_max_width" { "${app.hud.live_words_max_width}" }
         else if key == "live_words_rim" { app.settings.live_words_rim.slug() }
         else if key == "capture_timer_seconds" { "${app.capture.settings.timer_seconds}" }
+        else if key == "screenshot_auto_close" { cap_bool_setting_str(app.capture.settings.auto_close) }
         else if key == "appearance" { app.history.theme_mode.slug() }
         else { labs_get_setting(app.settings.labs, app.settings.labs_texts, key) ?? (load_text_setting(mut db, key) ?? "") }
     "${v}\n"
@@ -160,6 +161,10 @@ priv fn ctl_set_setting(
         app.settings.stop_phrase_text = canon.clone()
         app.history.stop_phrase_text = canon.clone()
         app.settings.stop_detector.reset()
+    } else if key == "screenshot_auto_close" {
+        app.capture.settings.auto_close = canon == "1"
+        qa_sync_thumb_settings(app.capture.settings)
+        sync_captures_panel_mem(mut app)
     } else if labs_set_setting_runtime(mut app, key, canon) {
         ()
     } else if key == "history_retention" {

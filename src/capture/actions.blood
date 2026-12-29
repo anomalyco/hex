@@ -44,6 +44,8 @@ priv fn close_live_capture(mut rt: LiveCaptureRuntime) needs { ui.WindowHost, he
     cap_hide_countdown_pill_with(mut rt, mut picker)
     rt.pending_shot = .None
     rt.active_rec_path = ""
+    rt.thumb_open_shot_path = ""
+    rt.thumb_open_rec_path = ""
     rt.phase = .Idle
 }
 
@@ -385,7 +387,8 @@ priv fn step_live_capture(mut app: LiveRuntime, now_ms: u64)
                     if app.capture.settings.record_copy_file { let _ = host_pb_write_file(done_path) }
                     if app.capture.settings.record_quick_access {
                         host_thumb_set_display(done_did)
-                        let _ = host_thumb_push(done_path, CaptureKind.Recording.code(), app.capture.settings.stack_corner.code())
+                        let is_temp = cap_is_temp_recording_path(app.capture.base_dir, done_path)
+                        let _ = host_thumb_push(done_path, cap_thumb_kind_code(.Recording, is_temp), app.capture.settings.stack_corner.code())
                     }
                 } else {
                     cap_report_error(mut app, cap_rec_error_msg("Screen recording produced no file."), true)
@@ -424,6 +427,7 @@ priv fn step_live_capture(mut app: LiveRuntime, now_ms: u64)
         if path.len() == 0 { continue }
         cap_handle_thumb_action(mut app, act, path)
     }
+    qa_poll_thumb_editor_open(mut app.capture)
     cap_poll_still_leases(mut app.capture, now_ms)
     cap_poll_pin_actions(mut app)
     if app.history_open && (app.history.tab is .Captures) && app.history.captures.needs_refresh && !app.history.dirty {

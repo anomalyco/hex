@@ -21,11 +21,20 @@ priv fn cap_needs_still_lease(s: CaptureSettings) -> bool {
     !s.save_file && s.copy_file && s.quick_access
 }
 
-/// Packs the temporary-lease flag into `hex_mac_thumb_push`'s `kind` word on macOS
+/// Packs the temporary-lease flag into `hex_mac_thumb_push`'s `kind` word on macOS and Windows
 /// so non-restorable lease cards skip auto-close and report dismissal without an ABI change.
 @budget(max_heap_allocs: 0)
 priv fn cap_thumb_kind_code(kind: CaptureKind, is_lease: bool) -> u64 {
-    if is_lease && std.os.macos() { kind.code() | THUMB_KIND_FLAG_TEMP_LEASE } else { kind.code() }
+    if is_lease && (std.os.macos() || std.os.windows()) { kind.code() | THUMB_KIND_FLAG_TEMP_LEASE } else { kind.code() }
+}
+
+/// True when `path` is a recording inside a temporary `tmp-recordings` directory.
+priv fn cap_is_temp_recording_path(base_dir: str, path: str) -> bool {
+    let parent = qa_parent_dir(path)
+    if parent.len() == 0 { return false }
+    if qa_leaf_name(parent) == "tmp-recordings" { return true }
+    let clean = capture_strip_trailing_slashes(base_dir.trim())
+    clean.len() > 0 && qa_has_dir_prefix(parent, capture_temp_dir(clean))
 }
 
 priv fn cap_is_symlink(path: str) -> bool needs { std.sys.Fs } {
@@ -140,6 +149,20 @@ priv fn cap_mark_still_lease_editor(mut rt: LiveCaptureRuntime, path: str) {
         if path_eq(rt.still_leases[i].path, path) {
             rt.still_leases[i].editor_open = true
         }
+    }
+}
+
+/// Clears a still lease's editor hold once its editor closes and releases any lease with no holder.
+priv fn cap_release_still_lease_editor(mut rt: LiveCaptureRuntime, path: str, cur_cc: i64) needs { std.sys.Fs } {
+    let matched = false
+    for i in 0..rt.still_leases.len() {
+        if path_eq(rt.still_leases[i].path, path) && rt.still_leases[i].editor_open {
+            rt.still_leases[i].editor_open = false
+            matched = true
+        }
+    }
+    if matched {
+        cap_reconcile_still_leases(mut rt, cur_cc)
     }
 }
 

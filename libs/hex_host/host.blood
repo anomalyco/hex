@@ -233,6 +233,7 @@ pub extern service StatusHost {
     fn thumb_set_stack_order(order: u64) -> u64 = "hex_mac_thumb_set_stack_order"
     fn thumb_show_hint(text: [u8]) -> u64 = "hex_mac_thumb_show_hint"
     fn thumb_set_display(did: u64) -> u64 = "hex_mac_thumb_set_display"
+    fn thumb_set_editor_open(path: [u8], open: u64) -> u64 = "hex_mac_thumb_set_editor_open"
     fn overlays_set_show_in_recordings(show: u64) -> u64 = "hex_mac_overlays_set_show_in_recordings"
     fn pin_open(path: [u8]) -> u64 = "hex_mac_pin_open"
     fn pin_poll(mut out_action: [u64], mut out_path: [u8]) -> u64 = "hex_mac_pin_poll"

@@ -137,7 +137,7 @@ priv fn validate_setting_kv(key: str, val: str) -> Result<str, str> {
         return validate_dictation_transform_setting(v)
     }
     if labs_validate_extra_kv(k, v) is .Some(lr) { return lr }
-    if k == "streaming" || k == "live_preview" || k == "hud_visible" || k == "cleanup_enabled" || k == "commands_enabled" || k == "spoken_symbols_enabled" || k == "stop_phrase_enabled" || k == "caps_lock_dictation" || k == "middle_mouse_dictation" || k == "ax_continuation_enabled" || k == "save_audio" || k == "avoid_bt_hfp" || k == "keep_mic_open" || k == "show_dock_icon" || k == "screen_vocab_enabled" || k == "app_modes_enabled" || k == "meetings_enabled" || k == "meetings_indicator" || k == "meetings_stop_on_end" || k == "meetings_speaker_names" || k == "meetings_descriptive_filenames" || labs_is_bool_key(k) {
+    if k == "streaming" || k == "live_preview" || k == "hud_visible" || k == "cleanup_enabled" || k == "commands_enabled" || k == "spoken_symbols_enabled" || k == "stop_phrase_enabled" || k == "caps_lock_dictation" || k == "middle_mouse_dictation" || k == "ax_continuation_enabled" || k == "save_audio" || k == "avoid_bt_hfp" || k == "keep_mic_open" || k == "show_dock_icon" || k == "screen_vocab_enabled" || k == "app_modes_enabled" || k == "meetings_enabled" || k == "meetings_indicator" || k == "meetings_stop_on_end" || k == "meetings_speaker_names" || k == "meetings_descriptive_filenames" || k == "screenshot_auto_close" || labs_is_bool_key(k) {
         return match parse_bool_flag(v) {
             .Some(b) => .Ok(if b { "1" } else { "0" })
             .None => .Err("expected true|false|1|0")

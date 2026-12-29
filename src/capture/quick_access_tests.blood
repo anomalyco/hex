@@ -77,6 +77,47 @@ test "qa_folder_display_name and qa_dismiss_tooltip format saved and temp paths"
     assert qa_dismiss_tooltip("/private/var/folders/aa/bb/T/shot.png", base) == "Dismiss · Not saved"
 }
 
+test "qa thumb editor tracking marks, replaces, isolates slots, and clears on close" {
+    assert qa_thumb_editor_slot("/data/screenshots/a.png") == .Some(true)
+    assert qa_thumb_editor_slot("/data/screenshots/a.jpg") == .Some(true)
+    assert qa_thumb_editor_slot("/data/screen-recordings/clip.mp4") == .Some(false)
+    assert qa_thumb_editor_slot("/data/screen-recordings/clip.MOV") == .Some(false)
+    assert qa_thumb_editor_slot("/data/notes.hexannotation/contact-sheet.png") == .None
+    assert qa_thumb_editor_slot("/data/notes.txt") == .None
+    assert qa_thumb_editor_slot("") == .None
+
+    let rt = LiveCaptureRuntime {}
+    assert qa_step_thumb_editor_mark(mut rt, "/data/screenshots/a.png") == .Some((true, ""))
+    assert rt.thumb_open_shot_path == "/data/screenshots/a.png" && rt.thumb_open_rec_path == ""
+
+    // Recording slot is independent of the still slot.
+    assert qa_step_thumb_editor_mark(mut rt, "/data/screen-recordings/r.mp4") == .Some((false, ""))
+    assert rt.thumb_open_shot_path == "/data/screenshots/a.png" && rt.thumb_open_rec_path == "/data/screen-recordings/r.mp4"
+
+    // Replacing a still path returns the previous path for release; same path does not re-release.
+    assert qa_step_thumb_editor_mark(mut rt, "/data/screenshots/b.png") == .Some((true, "/data/screenshots/a.png"))
+    assert rt.thumb_open_shot_path == "/data/screenshots/b.png"
+    assert qa_step_thumb_editor_mark(mut rt, "/data/screenshots/b.png") == .Some((true, ""))
+
+    // Non-editor paths never enter a slot.
+    assert qa_step_thumb_editor_mark(mut rt, "/data/notes.hexannotation/contact-sheet.png") is .None
+    assert rt.thumb_open_shot_path == "/data/screenshots/b.png"
+
+    // While the still editor stays open the recording hold clears independently.
+    let (s_open, r_closed) = qa_step_thumb_editor_open(mut rt, true, false)
+    assert s_open == "" && r_closed == "/data/screen-recordings/r.mp4"
+    assert rt.thumb_open_shot_path == "/data/screenshots/b.png" && rt.thumb_open_rec_path == ""
+
+    // Closing the still editor releases its hold too.
+    let (s_closed, r_none) = qa_step_thumb_editor_open(mut rt, false, false)
+    assert s_closed == "/data/screenshots/b.png" && r_none == ""
+    assert rt.thumb_open_shot_path == "" && rt.thumb_open_rec_path == ""
+
+    // Nothing tracked is a no-op.
+    let (again_s, again_r) = qa_step_thumb_editor_open(mut rt, false, false)
+    assert again_s == "" && again_r == ""
+}
+
 test "qa_take_dismiss_hint fires once for saved captures and skips temp files" {
     let base = "/app/hex"
     let s = CaptureSettings {}

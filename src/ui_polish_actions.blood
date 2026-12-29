@@ -17,14 +17,15 @@ priv fn is_blood_editable_image_path(path: str) -> bool {
     low.ends_with(".png") || low.ends_with(".jpg") || low.ends_with(".jpeg")
 }
 
-priv fn open_capture_or_editor(path: str) needs { hex_host.StatusHost, hex_host.PasteHost } {
+priv fn open_capture_or_editor(path: str) -> bool needs { hex_host.StatusHost, hex_host.PasteHost } {
     if path.contains(".hexannotation/") && path.ends_with("/contact-sheet.png") {
         let _ = host_reveal_path(path, true)
-        return
+        return false
     }
-    if is_editable_image_path(path) && host_shot_editor_open(path) { return }
-    if is_editable_video_path(path) && host_rec_editor_open(path) { return }
+    if is_editable_image_path(path) && host_shot_editor_open(path) { return true }
+    if is_editable_video_path(path) && host_rec_editor_open(path) { return true }
     let _ = host_reveal_path(path, true)
+    false
 }
 
 /// Opens an image in the pure-Blood Shot Editor when enabled, falling back to the native
@@ -37,9 +38,10 @@ priv fn open_live_capture_or_editor(mut app: LiveRuntime, path: str)
         return
     }
     if app.capture.use_blood_shot_editor && is_blood_editable_image_path(path) && open_blood_shot_editor(mut app, path) {
+        qa_mark_thumb_editor_open(mut app.capture, path)
         return
     }
-    open_capture_or_editor(path)
+    if open_capture_or_editor(path) { qa_mark_thumb_editor_open(mut app.capture, path) }
 }
 
 /// Queues a Blood Shot Editor open for `step_blood_shot_editor` so `step_live_capture`
@@ -52,7 +54,7 @@ priv fn queue_or_open_capture(mut app: LiveRuntime, path: str)
         app.capture.pending_editor_path = path.clone()
         return
     }
-    open_capture_or_editor(path)
+    if open_capture_or_editor(path) { qa_mark_thumb_editor_open(mut app.capture, path) }
 }
 
 priv const PIN_ACTION_EDIT: u64 = 1
@@ -179,7 +181,7 @@ priv fn sync_captures_panel_mem(mut app: LiveRuntime) {
     let root = capture_root_dir(app.capture)
     let folder = if app.capture.settings.folder.trim().len() > 0 { app.capture.settings.folder.trim().clone() } else { root.clone() }
     app.history.captures.settings_data.cfg = app.capture.settings.clone()
-    app.history.captures.settings_data.auto_close = app.settings.labs.screenshot_auto_close
+    app.history.captures.settings_data.auto_close = app.capture.settings.auto_close
     app.history.captures.settings_data.confirm_delete = app.settings.labs.confirm_quick_access_delete
     app.history.captures.settings_data.folder_label = format_single_line(folder, 34)
     app.history.captures.settings_data.recording_hotkey = app.settings.recorder.active
@@ -575,8 +577,9 @@ priv fn apply_capture_setting_action(mut app: LiveRuntime, act: CaptureSettingAc
             save_cap = true
         }
         CaptureSettingAction.ToggleAutoClose => {
-            let _ = la_toggle_bool(mut app.settings.labs, mut app.settings.labs_texts, mut db, "screenshot_auto_close")
-            labs_sync_runtime(mut app)
+            app.capture.settings.auto_close = !app.capture.settings.auto_close
+            qa_sync_thumb_settings(app.capture.settings)
+            save_cap = true
         }
         CaptureSettingAction.ToggleConfirmDelete => {
             let _ = la_toggle_bool(mut app.settings.labs, mut app.settings.labs_texts, mut db, "confirm_quick_access_delete")

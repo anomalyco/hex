@@ -271,6 +271,10 @@ pub fn linux_thumb_show_hint(_text: [u8]) -> u64 { 0 }
 pub fn linux_thumb_set_display(_did: u64) -> u64 { 1 }
 
 @target(os: "linux")
+@export("hex_mac_thumb_set_editor_open")
+pub fn linux_thumb_set_editor_open(_path: [u8], _open: u64) -> u64 { 0 }
+
+@target(os: "linux")
 @export("hex_mac_overlays_set_show_in_recordings")
 pub fn linux_overlays_set_show_in_recordings(_show: u64) -> u64 { 0 }
 

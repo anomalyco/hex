@@ -130,6 +130,7 @@ priv struct CaptureSettings {
     quick_access: bool = true
     stack_corner: CapsuleCorner = CapsuleCorner.BottomLeft
     stack_order: CaptureStackOrder = CaptureStackOrder.NewestFirst
+    auto_close: bool = true
     dismiss_hint_shown: bool = false
     freeze_screen: bool = true
     timer_seconds: u64 = 0
@@ -650,6 +651,8 @@ priv struct LiveCaptureRuntime {
     use_blood_shot_editor: bool = false
     shot_editor_allow_window: bool = false
     pending_editor_path: str = ""
+    thumb_open_shot_path: str = ""
+    thumb_open_rec_path: str = ""
     intro_seen_dirty: bool = false
     shot_editor: Option<ShotEditorWin> = .None
     native_editor: ShotEditorBridge = ShotEditorBridge {}

@@ -9,8 +9,13 @@
 #import <CoreImage/CoreImage.h>
 #import <ImageIO/ImageIO.h>
 #import "hex_glass_kit.h"
+#import "hex_host.h"
 #import "hex_overlay_sharing.h"
 #import "thumb_stack_geom.h"
+#include <os/lock.h>
+#include <stdatomic.h>
+#include <stdlib.h>
+#include <string.h>
 
 static inline CIContext *sharedCIContext(void) {
     static CIContext *ctx; static dispatch_once_t once;
@@ -76,6 +81,9 @@ static inline void drawCGImageFlipped(CGContextRef cg, CGImageRef img, CGRect r)
     CGContextDrawImage(cg, CGRectMake(0, 0, r.size.width, r.size.height), img);
     CGContextRestoreGState(cg);
 }
+static inline void runOnMain(dispatch_block_t blk) {
+    if ([NSThread isMainThread]) blk(); else dispatch_async(dispatch_get_main_queue(), blk);
+}
 static inline NSString *formatDurationLabel(double seconds) {
     uint64_t ms = seconds > 0.0 ? (uint64_t)llround(seconds * 1000.0) : 0u;
     uint64_t secs = (ms + 999u) / 1000u;
@@ -118,6 +126,7 @@ static inline ThumbSwipePhase thumbMapEventPhase(NSEventPhase p) {
 @interface ThumbHitButton : NSButton
 @property (nonatomic, copy) void (^onStateChange)(void);
 @property (nonatomic, copy) void (^onBeginDrag)(NSEvent *event);
+@property (nonatomic, copy) void (^onFocusChange)(BOOL focused);
 @property (nonatomic, assign) BOOL pointerInside;
 @property (nonatomic, assign) BOOL trackingPress;
 @property (nonatomic, assign) BOOL forwardedDrag;
@@ -127,6 +136,17 @@ static inline ThumbSwipePhase thumbMapEventPhase(NSEventPhase p) {
 
 @implementation ThumbHitButton
 - (BOOL)acceptsFirstMouse:(NSEvent *)e { (void)e; return YES; }
+- (BOOL)acceptsFirstResponder { return YES; }
+- (BOOL)becomeFirstResponder {
+    BOOL ok = [super becomeFirstResponder];
+    if (ok && self.onFocusChange) self.onFocusChange(YES);
+    return ok;
+}
+- (BOOL)resignFirstResponder {
+    BOOL ok = [super resignFirstResponder];
+    if (ok && self.onFocusChange) self.onFocusChange(NO);
+    return ok;
+}
 - (void)drawRect:(NSRect)dirty { (void)dirty; }
 - (void)updateTrackingAreas {
     [super updateTrackingAreas];
@@ -261,6 +281,53 @@ static inline NSAlert *makeDeleteConfirmAlert(NSString *path) {
     cancelBtn.keyEquivalent = @"\033";
     alert.window.initialFirstResponder = cancelBtn;
     return alert;
+}
+
+#define kRingN 32
+#define kPathCap 4096
+#define kHintCap 512
+typedef struct { uint64_t action; uint32_t len; char path[kPathCap]; } ThumbActionSlot;
+static ThumbActionSlot gRing[kRingN];
+static uint32_t gHead, gTail, gCount;
+static os_unfair_lock gLock = OS_UNFAIR_LOCK_INIT;
+static uint64_t gSeq, gClearSeq;
+static atomic_bool gThumbAutoClose = false;
+static atomic_bool gThumbConfirmDelete = false;
+static atomic_uint_fast64_t gThumbStackOrder = 0;
+static _Atomic uint64_t gThumbTargetDid = 0;
+#ifdef HEX_THUMB_TEST
+static BOOL (*gThumbConfirmHook)(NSString *path) = NULL;
+#endif
+static inline NSString *thumbDeleteLabel(void) {
+    return atomic_load_explicit(&gThumbConfirmDelete, memory_order_acquire) ? @"Move to Trash…" : @"Move to Trash";
+}
+static inline void thumbEnqueue(uint64_t action, NSString *path, uint64_t token) {
+    if (token == 0 || path.length == 0) return;
+    const char *utf8 = path.UTF8String;
+    NSUInteger byteLen = [path lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+    if (!utf8 || byteLen == 0) return;
+    uint64_t n = hex_utf8_safe_prefix(utf8, (uint64_t)byteLen, kPathCap);
+    os_unfair_lock_lock(&gLock);
+    if (token <= gClearSeq) { os_unfair_lock_unlock(&gLock); return; }
+    if (gCount >= kRingN) { gHead = (gHead + 1u) % kRingN; gCount--; }
+    ThumbActionSlot *slot = &gRing[gTail];
+    slot->action = action; slot->len = (uint32_t)n;
+    if (n > 0) memcpy(slot->path, utf8, (size_t)n);
+    gTail = (gTail + 1u) % kRingN; gCount++;
+    os_unfair_lock_unlock(&gLock);
+    hex_mac_wake_ui();
+}
+static inline BOOL confirmThumbDelete(NSString *path) {
+#ifdef HEX_THUMB_TEST
+    if (gThumbConfirmHook) return gThumbConfirmHook(path);
+#endif
+    if (!NSApp) return NO;
+    const char *noDlg = getenv("BLOOD_HEX_NO_DIALOG");
+    if (noDlg && strcmp(noDlg, "1") == 0) return NO;
+    NSAlert *alert = makeDeleteConfirmAlert(path);
+    alert.window.level = NSModalPanelWindowLevel;
+    [NSApp activate];
+    return [alert runModal] == NSAlertFirstButtonReturn;
 }
 
 static inline void thumbDrawBadge(CGContextRef cg, uint64_t kind, BOOL hasDuration, double durationSec,

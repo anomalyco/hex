@@ -135,7 +135,7 @@ test "shortcuts sheet generated from single table, opens on Cmd+/, filters, and 
 }
 test "labs key spec table is complete, unique, and round-trips through get/set and JSON" {
     let specs = labs_key_specs()
-    assert specs.len() == 26
+    assert specs.len() == 25
     for i in 0..specs.len() {
         for j in (i + 1)..specs.len() {
             assert specs[i].key != specs[j].key
@@ -510,7 +510,6 @@ test "apply_labs_action flips and persists every boolean toggle and keeps side e
         (.ToggleHudHeight, "labs_hud_height"),
         (.ToggleShareDictationShortcut, "share_dictation_shortcut"),
         (.ToggleHideMeetingMenuBarTimer, "hide_meeting_menu_bar_timer"),
-        (.ToggleScreenshotAutoClose, "screenshot_auto_close"),
         (.ToggleConfirmQuickAccessDelete, "confirm_quick_access_delete"),
     ]
     let bool_specs: u64 = 0
@@ -641,10 +640,11 @@ test "share_dictation_shortcut defaults false, gates to Windows, persists, and i
 }
 
 test "quick-access auto_close and confirm_delete defaults, Capture settings wiring, and trash failure" {
-    assert (LabsSettings {}).screenshot_auto_close
+    assert (CaptureSettings {}).auto_close
     assert !(LabsSettings {}).confirm_quick_access_delete
-    assert labs_default_value("screenshot_auto_close") == .Some("1")
+    assert labs_default_value("screenshot_auto_close") is .None
     assert labs_default_value("confirm_quick_access_delete") == .Some("0")
+    assert validate_setting_kv("screenshot_auto_close", "false") == .Ok("0")
 
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-qa-settings-")?
@@ -652,23 +652,52 @@ test "quick-access auto_close and confirm_delete defaults, Capture settings wiri
         let db = history_open_memory()?
         defer { bsqlite.Database.close(move db) }
         let app = lapi_new_live_app(mut db, tmp.path())
+        assert app.capture.settings.auto_close
         assert app.history.captures.settings_data.auto_close
+        assert !app.settings.labs.confirm_quick_access_delete
         assert !app.history.captures.settings_data.confirm_delete
 
         // Toggling from Capture settings persists under the existing SQLite keys and syncs panel data.
         apply_capture_setting_action(mut app, .ToggleAutoClose, 1000, mut db)
-        assert !app.settings.labs.screenshot_auto_close
+        assert !app.capture.settings.auto_close
         assert !app.history.captures.settings_data.auto_close
         assert history_get_setting(mut db, "screenshot_auto_close")? == .Some("0")
+        assert !load_capture_settings(mut db).auto_close
 
         apply_capture_setting_action(mut app, .ToggleConfirmDelete, 1000, mut db)
         assert app.settings.labs.confirm_quick_access_delete
         assert app.history.captures.settings_data.confirm_delete
         assert history_get_setting(mut db, "confirm_quick_access_delete")? == .Some("1")
 
-        // Updating via control-socket key also syncs Capture settings panel data.
+        // Control-socket get/set stays backward-compatible for both keys.
         let reload = false
+        assert ctl_set_setting(mut app, "screenshot_auto_close", "1", false, 0, mut db, mut reload) == "ok screenshot_auto_close=1\n"
+        assert app.capture.settings.auto_close
+        assert app.history.captures.settings_data.auto_close
+        assert ctl_get_setting(app, "screenshot_auto_close", mut db) == "1\n"
+        assert ctl_set_setting(mut app, "screenshot_auto_close", "0", false, 0, mut db, mut reload) == "ok screenshot_auto_close=0\n"
+        assert !app.capture.settings.auto_close
         assert ctl_set_setting(mut app, "confirm_quick_access_delete", "0", false, 0, mut db, mut reload) == "ok confirm_quick_access_delete=0\n"
+        assert !app.history.captures.settings_data.confirm_delete
+
+        // Labs Reset Defaults preserves both Capture-pane quick-access toggles.
+        apply_capture_setting_action(mut app, .ToggleConfirmDelete, 2000, mut db)
+        assert app.settings.labs.confirm_quick_access_delete && app.history.captures.settings_data.confirm_delete
+        apply_labs_action(mut app, .ResetDefaults, 3000, mut db)
+        assert !app.capture.settings.auto_close
+        assert !app.history.captures.settings_data.auto_close
+        assert history_get_setting(mut db, "screenshot_auto_close")? == .Some("0")
+        assert app.settings.labs.confirm_quick_access_delete
+        assert app.history.captures.settings_data.confirm_delete
+        assert history_get_setting(mut db, "confirm_quick_access_delete")? == .Some("1")
+
+        // Hex 3 import applies auto_close to Capture settings and confirm_delete to host/panel.
+        let p_imp = parse_hex_settings_json("{\"screenshots\":{\"auto_close\":true,\"confirm_delete\":false}}")
+        let applied = apply_hex_import_preview(p_imp, mut db)?
+        let _ = sync_live_hex_import_preview(mut app, p_imp, applied, mut db)
+        assert app.capture.settings.auto_close
+        assert app.history.captures.settings_data.auto_close
+        assert !app.settings.labs.confirm_quick_access_delete
         assert !app.history.captures.settings_data.confirm_delete
 
         // Disallowed path is rejected cleanly without touching Trash and reports the failure note.

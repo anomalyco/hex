@@ -292,6 +292,7 @@ uint64_t hex_mac_thumb_resolve_delete(const uint8_t *path, uint64_t path_len, ui
 uint64_t hex_mac_thumb_set_stack_order(uint64_t order);
 uint64_t hex_mac_thumb_show_hint(const uint8_t *text, uint64_t text_len);
 uint64_t hex_mac_thumb_set_display(uint64_t did);
+uint64_t hex_mac_thumb_set_editor_open(const uint8_t *path, uint64_t path_len, uint64_t open);
 uint64_t hex_mac_overlays_set_show_in_recordings(uint64_t show);
 uint64_t hex_mac_pin_open(const uint8_t *path, uint64_t path_len);
 uint64_t hex_mac_pin_poll(uint64_t *out_action, uint64_t action_cap, uint8_t *out_path, uint64_t out_cap);

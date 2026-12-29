@@ -29,6 +29,11 @@ priv fn host_thumb_set_confirm_delete(enabled: bool) needs { hex_host.StatusHost
     let _ = hex_host.StatusHost.thumb_set_confirm_delete(if enabled { 1u64 } else { 0u64 })
 }
 
+priv fn host_thumb_set_editor_open(path: str, open: bool) needs { hex_host.StatusHost } {
+    let pb = std.bytes.of_str(path)
+    let _ = hex_host.StatusHost.thumb_set_editor_open(pb.view_of(), if open { 1u64 } else { 0u64 })
+}
+
 priv fn host_thumb_resolve_delete(path: str, deleted: bool) needs { hex_host.StatusHost } {
     let pb = std.bytes.of_str(path)
     let _ = hex_host.StatusHost.thumb_resolve_delete(pb.view_of(), if deleted { 1u64 } else { 0u64 })
