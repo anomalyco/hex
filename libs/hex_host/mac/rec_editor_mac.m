@@ -1,5 +1,5 @@
 // Native macOS Recording Editor v15 (#4177, #4241, #4247).
-// C-ABI: hex_mac_rec_editor_{open,is_open,close}.
+// C-ABI: hex_mac_rec_editor_{open,is_open,close,poll,set_sessions,set_send_status}.
 #import "hex_host.h"
 #import "rec_editor_media.h"
 #import "rec_editor_popups.h"
@@ -144,25 +144,22 @@ typedef enum {
     if (_player && _timeObserver) { [_player removeTimeObserver:_timeObserver]; _timeObserver = nil; }
     if (_player) { [_player pause]; _player = nil; }
     _playerLayer.player = nil; _asset = nil; _audioTracks = nil; _layerEvents = @[]; _layerRefSize = CGSizeZero;
-    _st.playing = NO; _st.exporting = NO;
+    _st.playing = NO; _st.exporting = NO; _st.sending = NO;
     [self dismissRename:NO]; [self dismissSendField];
 }
-- (void)rebuildLiveSendItems {
-    self.sendItems = @[ @{ @"id": @"finder", @"name": @"Reveal in Finder", @"folder": @"" },
-                        @{ @"id": @"saveas", @"name": @"Save As…", @"folder": @"" },
-                        @{ @"id": @"quicktime", @"name": @"Open in QuickTime Player", @"folder": @"" } ];
-}
+- (void)resetSendItems { self.sendItems = @[]; _st.sendState = RE_SEND_IDLE; _st.sendSelected = 0; _st.sendScroll = 0.0; }
 - (NSArray<NSDictionary<NSString *, NSString *> *> *)filteredSendItems {
-    if (_st.snapshotMode || !_sendQuery.length) return _sendItems;
-    NSString *q = [[_sendQuery stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] lowercaseString];
-    if (!q.length) return _sendItems;
-    NSMutableArray *out = [NSMutableArray array];
-    for (NSDictionary<NSString *, NSString *> *d in _sendItems) {
-        NSString *n = [d[@"name"] lowercaseString] ?: @"";
-        NSString *f = [d[@"folder"] lowercaseString] ?: @"";
-        if ([n containsString:q] || [f containsString:q]) [out addObject:d];
-    }
-    return out;
+    return re_filter_send_items(_sendItems, _sendQuery, _st.snapshotMode);
+}
+- (void)applySendSessions:(NSArray<NSDictionary<NSString *, NSString *> *> *)items state:(int)state {
+    _st.sendState = state; self.sendItems = items ?: @[];
+    re_send_clamp_selection(&_st, [self filteredSendItems].count); [self redrawAll];
+}
+- (void)applySendStatus:(int)kind message:(NSString *)msg {
+    if (kind == RE_SEND_STATUS_SENDING) { _st.sending = YES; self.statusNote = msg.length ? msg : @"Sending…"; [self redrawAll]; return; }
+    _st.sending = NO;
+    NSString *fb = (kind == RE_SEND_STATUS_SENT) ? @"Sent" : @"Couldn't send";
+    [self flashNote:(msg.length ? msg : fb) isCopied:NO];
 }
 - (void)loadVideoAtPath:(NSString *)path bytes:(uint64_t)bytes {
     [self teardownMedia];
@@ -179,7 +176,7 @@ typedef enum {
     NSArray<HexReLayerEvent *> *evts = nil; CGSize refSz = CGSizeZero;
     _st.layers = re_load_layers_sidecar_events(path, &evts, &refSz);
     _layerEvents = evts ?: @[]; _layerRefSize = refSz;
-    [self rebuildLiveSendItems];
+    [self resetSendItems];
 
     AVURLAsset *asset = [AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:path] options:@{ AVURLAssetPreferPreciseDurationAndTimingKey: @YES }];
     self.asset = asset;
@@ -310,17 +307,14 @@ typedef enum {
 - (void)openSendField {
     if (_st.snapshotMode) return;
     [self dismissSendField];
-    self.sendQuery = @""; _st.sendSelected = 0;
-    NSTextField *tf = [[NSTextField alloc] initWithFrame:NSZeroRect];
-    tf.bordered = NO; tf.drawsBackground = NO; tf.focusRingType = NSFocusRingTypeNone; tf.font = re_font(13.0, NSFontWeightRegular, NO);
-    tf.textColor = re_col(re_palette([self isDarkEffective]).textBase); tf.placeholderString = @"Search sessions";
-    tf.delegate = self; tf.cell.wraps = NO; tf.cell.scrollable = YES;
-    self.sendField = tf; [self addSubview:tf]; [self redrawAll];
+    self.sendQuery = @""; _st.sendSelected = 0; _st.sendScroll = 0.0;
+    _st.sendState = RE_SEND_LOADING; self.sendItems = @[]; re_send_queue_refresh();
+    self.sendField = re_send_make_field(self, [self isDarkEffective]); [self addSubview:_sendField]; [self redrawAll];
     __weak typeof(self) ws = self;
     dispatch_async(dispatch_get_main_queue(), ^{ [ws syncStageAndFields]; [ws.window makeFirstResponder:ws.sendField]; });
 }
 - (void)dismissSendField { if (_sendField) { [_sendField removeFromSuperview]; self.sendField = nil; } self.sendQuery = @""; }
-- (void)controlTextDidChange:(NSNotification *)n { if (n.object == _sendField) { self.sendQuery = _sendField.stringValue ?: @""; _st.sendSelected = 0; [self redrawAll]; } }
+- (void)controlTextDidChange:(NSNotification *)n { if (n.object == _sendField) { self.sendQuery = _sendField.stringValue ?: @""; _st.sendSelected = 0; _st.sendScroll = 0.0; [self redrawAll]; } }
 - (void)controlTextDidEndEditing:(NSNotification *)n { if (n.object == _renameField) [self dismissRename:YES]; }
 - (BOOL)control:(NSControl *)c textView:(NSTextView *)tv doCommandBySelector:(SEL)sel {
     (void)tv;
@@ -330,8 +324,8 @@ typedef enum {
     } else if (c == _sendField) {
         NSArray *rows = [self filteredSendItems];
         if (sel == @selector(cancelOperation:)) { _st.openPop = RE_POP_NONE; [self dismissSendField]; [self.window makeFirstResponder:self]; [self redrawAll]; return YES; }
-        if (sel == @selector(moveDown:) && rows.count) { _st.sendSelected = (_st.sendSelected + 1) % (int)rows.count; [self redrawAll]; return YES; }
-        if (sel == @selector(moveUp:) && rows.count) { _st.sendSelected = (_st.sendSelected + (int)rows.count - 1) % (int)rows.count; [self redrawAll]; return YES; }
+        if (sel == @selector(moveDown:) && rows.count) { _st.sendSelected = (_st.sendSelected + 1) % (int)rows.count; _st.sendScroll = re_send_scroll_to_row(_st.sendScroll, _st.sendSelected, rows.count); [self redrawAll]; return YES; }
+        if (sel == @selector(moveUp:) && rows.count) { _st.sendSelected = (_st.sendSelected + (int)rows.count - 1) % (int)rows.count; _st.sendScroll = re_send_scroll_to_row(_st.sendScroll, _st.sendSelected, rows.count); [self redrawAll]; return YES; }
         if (sel == @selector(insertNewline:) && rows.count && _st.sendSelected < (int)rows.count) { [self runSendAction:rows[(NSUInteger)_st.sendSelected][@"id"]]; return YES; }
     }
     return NO;
@@ -361,17 +355,29 @@ typedef enum {
         else [ss flashNote:(err ?: @"Copy failed") isCopied:NO];
     });
 }
-- (void)runSendAction:(NSString *)actId {
+- (void)enqueueSend:(NSString *)sid durMs:(uint64_t)durMs path:(NSString *)path sheet:(NSString *)sheet {
+    if (re_send_queue_delivery(sid, durMs, path, sheet)) { _st.sending = YES; self.statusNote = @"Sending…"; [self redrawAll]; }
+    else { re_send_remove_file(sheet); [self flashNote:@"Couldn't send" isCopied:NO]; }
+}
+- (void)runSendAction:(NSString *)sessionId {
     _st.openPop = RE_POP_NONE; [self dismissSendField]; [self.window makeFirstResponder:self]; [self redrawAll];
-    if (!_filePath.length) return;
-    NSURL *url = [NSURL fileURLWithPath:_filePath];
-    if ([actId isEqualToString:@"finder"]) [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[url]];
-    else if ([actId isEqualToString:@"saveas"]) { _st.expMicOn = _st.micOn; _st.expSysOn = _st.sysOn; [self promptAndExport]; }
-    else if ([actId isEqualToString:@"quicktime"]) {
-        NSURL *qt = [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:@"com.apple.QuickTimePlayerX"];
-        if (qt) [NSWorkspace.sharedWorkspace openURLs:@[url] withApplicationAtURL:qt configuration:[NSWorkspaceOpenConfiguration configuration] completionHandler:nil];
-        else [NSWorkspace.sharedWorkspace openURL:url];
-    }
+    if (!_filePath.length || !sessionId.length || _st.exporting || _st.sending) return;
+    uint64_t durMs = (uint64_t)llround(fmax(0.0, _st.trimEndSec - _st.trimStartSec) * 1000.0);
+    NSString *sheet = re_write_contact_sheet_png(_frames, _st.trimStartSec, _st.trimEndSec);
+    if (!re_is_modified(&_st)) { [self enqueueSend:sessionId durMs:durMs path:_filePath sheet:sheet]; return; }
+    if (!_asset) { re_send_remove_file(sheet); [self flashNote:@"Couldn't send" isCopied:NO]; return; }
+    uint64_t mgen = _mediaGen, egen = ++_exportGen;
+    _st.exporting = YES; _st.exportProgress = 0; self.statusNote = @"Preparing…"; [self redrawAll];
+    __weak typeof(self) ws = self;
+    _exportSess = re_send_export_temp_async(_asset, _audioTracks, _micIdx, _sysIdx, &_st, _stem,
+        ^(float p) { HexRecEditorView *ss = ws; if (ss && ss.mediaGen == mgen && ss.exportGen == egen) { ss->_st.exportProgress = p; [ss redrawAll]; } },
+        ^(BOOL ok, NSString *outPath, NSString *err) {
+            HexRecEditorView *ss = ws;
+            if (!ss || ss.mediaGen != mgen || ss.exportGen != egen) { re_send_remove_file(sheet); if (outPath.length) re_send_remove_file(outPath.stringByDeletingLastPathComponent); return; }
+            ss->_st.exporting = NO; ss.exportSess = nil;
+            if (ok && outPath.length) [ss enqueueSend:sessionId durMs:durMs path:outPath sheet:sheet];
+            else { re_send_remove_file(sheet); [ss flashNote:(err ?: @"Couldn't send") isCopied:NO]; }
+        });
 }
 - (void)promptAndExport {
     if (!_asset || _st.exporting) return;
@@ -488,8 +494,10 @@ typedef enum {
 }
 - (void)mouseExited:(NSEvent *)ev { (void)ev; _st.hoverTag = RE_HIT_NONE; _st.hoveringTimeline = NO; [self redrawAll]; }
 - (void)scrollWheel:(NSEvent *)ev {
-    if (_st.zoom <= 1.001 || _st.durationSec <= 0.0) return;
     CGPoint pt = [self convertPoint:ev.locationInWindow fromView:nil];
+    BOOL sdirty = NO;
+    if (re_send_scroll_wheel(&_st, ev, pt, [self filteredSendItems].count, &sdirty)) { if (sdirty) [self redrawAll]; return; }
+    if (_st.zoom <= 1.001 || _st.durationSec <= 0.0) return;
     if (!CGRectContainsPoint(_ly.timeline, pt)) return;
     CGFloat d = fabs(ev.scrollingDeltaX) > fabs(ev.scrollingDeltaY) ? ev.scrollingDeltaX : ev.scrollingDeltaY;
     double span = re_visible_span(&_st);
@@ -646,7 +654,8 @@ typedef enum {
         double fps = fmax(1.0, _st.fps); int ci = (int)llround(_st.playheadSec * fps);
         [self seekTo:(double)(ci + (tag - RE_HIT_PREC_FRAME_BASE) - 3) / fps precise:YES]; return;
     }
-    if (tag >= RE_HIT_SEND_ROW_BASE && tag < RE_HIT_SEND_ROW_BASE + 20) {
+    if (tag == RE_HIT_SEND_SEARCH) { if (_sendField) [self.window makeFirstResponder:_sendField]; return; }
+    if (tag >= RE_HIT_SEND_ROW_BASE && tag < RE_HIT_SEND_ROW_BASE + RE_SEND_MAX_SESSIONS) {
         NSArray *rows = [self filteredSendItems]; int i = tag - RE_HIT_SEND_ROW_BASE;
         if (i >= 0 && (NSUInteger)i < rows.count) [self runSendAction:rows[(NSUInteger)i][@"id"]]; return;
     }
@@ -723,7 +732,7 @@ typedef enum {
     if (!_window.isVisible) { [_window setContentSize:NSMakeSize(RE_WIN_W, RE_WIN_H)]; [_window center]; }
     [_window makeKeyAndOrderFront:nil]; [_window makeFirstResponder:_view]; [NSApp activate];
 }
-- (void)closeAndNotify { uint64_t g = _activeGen; [self closeEditor]; re_set_open_if_gen(g, 0); }
+- (void)closeAndNotify { uint64_t g = _activeGen; re_send_queue_clear(); [self closeEditor]; re_set_open_if_gen(g, 0); }
 - (void)closeEditor { [_view teardownMedia]; if (_window.isVisible) [_window orderOut:nil]; }
 - (void)windowWillClose:(NSNotification *)n { (void)n; [self closeAndNotify]; }
 @end
@@ -736,18 +745,30 @@ uint64_t hex_mac_rec_editor_open(const uint8_t *path, uint64_t path_len) {
     NSString *nsPath = nil;
     @autoreleasepool { nsPath = [[NSString alloc] initWithBytes:copy length:(NSUInteger)path_len encoding:NSUTF8StringEncoding]; }
     if (!nsPath.length) return 0;
+    re_send_queue_clear();
     pthread_mutex_lock(&g_re_lock); uint64_t gen = ++g_re_gen; g_re_open = 1; pthread_mutex_unlock(&g_re_lock);
-    void (^show)(void) = ^{ @autoreleasepool { if (re_gen_now() != gen) return; if (!g_re_ctrl) g_re_ctrl = [[HexRecEditorController alloc] init]; [g_re_ctrl presentPath:nsPath bytes:bytes gen:gen]; } };
-    if ([NSThread isMainThread]) show(); else dispatch_async(dispatch_get_main_queue(), show);
+    re_send_on_main(^{ @autoreleasepool { if (re_gen_now() != gen) return; if (!g_re_ctrl) g_re_ctrl = [[HexRecEditorController alloc] init]; [g_re_ctrl presentPath:nsPath bytes:bytes gen:gen]; } });
     return 1;
 }
 
 uint64_t hex_mac_rec_editor_is_open(void) { pthread_mutex_lock(&g_re_lock); uint64_t v = (uint64_t)g_re_open; pthread_mutex_unlock(&g_re_lock); return v; }
 
 void hex_mac_rec_editor_close(void) {
+    re_send_queue_clear();
     pthread_mutex_lock(&g_re_lock); uint64_t gen = ++g_re_gen; g_re_open = 0; pthread_mutex_unlock(&g_re_lock);
-    void (^hide)(void) = ^{ @autoreleasepool { if (re_gen_now() == gen && g_re_ctrl) [g_re_ctrl closeEditor]; } };
-    if ([NSThread isMainThread]) hide(); else dispatch_async(dispatch_get_main_queue(), hide);
+    re_send_on_main(^{ @autoreleasepool { if (re_gen_now() == gen && g_re_ctrl) [g_re_ctrl closeEditor]; } });
+}
+
+uint64_t hex_mac_rec_editor_poll(uint8_t *out, uint64_t cap) { return re_send_queue_poll(out, cap); }
+
+void hex_mac_rec_editor_set_sessions(uint64_t state, const uint8_t *sessions_tsv, uint64_t len) {
+    int st = RE_SEND_FAILED; uint64_t gen = re_gen_now();
+    NSArray<NSDictionary<NSString *, NSString *> *> *items = re_send_decode_sessions(state, sessions_tsv, len, &st);
+    re_send_on_main(^{ @autoreleasepool { if (re_gen_now() == gen && g_re_ctrl && hex_mac_rec_editor_is_open()) [g_re_ctrl.view applySendSessions:items state:st]; } });
+}
+void hex_mac_rec_editor_set_send_status(uint64_t kind, const uint8_t *msg, uint64_t len) {
+    NSString *text = re_send_decode_message(msg, len); uint64_t gen = re_gen_now(); int k = (int)kind;
+    re_send_on_main(^{ @autoreleasepool { if (re_gen_now() == gen && g_re_ctrl && hex_mac_rec_editor_is_open()) [g_re_ctrl.view applySendStatus:k message:text]; } });
 }
 
 #ifdef HEX_PARITY_SNAPSHOT
@@ -760,14 +781,10 @@ NSView *hex_snap_rec_editor(NSString *scene, BOOL dark) {
     v->_forceDarkSet = YES; v->_forceDark = dark;
     v.appearance = [NSAppearance appearanceNamed:(dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua)];
     v.layer.contentsScale = 2.0; v.layer.opaque = YES;
-    v->_st.snapshotMode = YES; v->_st.width = 880; v->_st.height = 462; v->_st.fps = 60.0;
-    v->_st.durationSec = 4.5; v->_st.trimStartSec = 0.0; v->_st.trimEndSec = 4.5; v->_st.playheadSec = 0.0;
-    v->_st.fileBytes = 1230000; v->_st.hasMic = YES; v->_st.hasSys = YES;
-    v->_st.micOn = YES; v->_st.sysOn = YES; v->_st.micPct = 100; v->_st.sysPct = 100;
-    v->_st.expMicOn = YES; v->_st.expSysOn = YES; v->_st.expQualityIdx = 3;
     v.stem = @"Hex Recording 2026-12-18 at 16.19.04";
-    re_populate_resolutions(&v->_st);
-
+    NSArray<NSDictionary<NSString *, NSString *> *> *snapSend = nil;
+    re_snap_apply_scene(&v->_st, sc, &snapSend);
+    if (snapSend) v.sendItems = snapSend;
     v.micPeaks = re_snap_peaks(0); v.sysPeaks = re_snap_peaks(1);
     CGImageRef logo = re_make_hex_logo_image();
     v.frames = re_snap_frames(logo);
@@ -775,22 +792,6 @@ NSView *hex_snap_rec_editor(NSString *scene, BOOL dark) {
     CGImageRef poster = re_make_synthetic_frame(posterIdx, 880, 462, logo);
     if (poster) { [v setPosterCGImage:poster]; CGImageRelease(poster); }
     if (logo) CGImageRelease(logo);
-
-    if ([sc isEqualToString:@"audio"] || [sc isEqualToString:@"export"]) { v->_st.micPct = 85; v->_st.sysPct = 45; }
-    if ([sc isEqualToString:@"trimmed"] || [sc isEqualToString:@"trimmed_hover"] || [sc isEqualToString:@"precision"]) { v->_st.trimStartSec = 0.9; v->_st.trimEndSec = 3.6; v->_st.playheadSec = 2.25; }
-    if ([sc isEqualToString:@"trimmed_hover"]) { v->_st.hoveringTimeline = YES; v->_st.hoverSec = 2.916667; }
-    if ([sc isEqualToString:@"precision"]) v->_st.precision = YES;
-    if ([sc isEqualToString:@"audio"]) v->_st.openPop = RE_POP_AUDIO;
-    else if ([sc isEqualToString:@"layers"]) { v->_st.openPop = RE_POP_LAYERS; v->_st.layers = (ReLayerMask){ YES, NO, YES, YES, YES, NO, YES, YES, YES }; }
-    else if ([sc isEqualToString:@"baked_only"]) v->_st.openPop = RE_POP_LAYERS;
-    else if ([sc isEqualToString:@"shortcuts"]) v->_st.openPop = RE_POP_SHORTCUTS;
-    else if ([sc isEqualToString:@"export"]) v->_st.openPop = RE_POP_EXPORT;
-    else if ([sc isEqualToString:@"send_to"]) {
-        v->_st.openPop = RE_POP_SEND;
-        v.sendItems = @[ @{@"id":@"f0",@"name":@"Hex editor",@"folder":@"hex"}, @{@"id":@"f1",@"name":@"Fix the picker crosshair",@"folder":@"hex"},
-                         @{@"id":@"f2",@"name":@"Review audio levels",@"folder":@"hex"}, @{@"id":@"f3",@"name":@"Timeline interactions",@"folder":@"design"},
-                         @{@"id":@"f4",@"name":@"Release notes",@"folder":@"desktop"} ];
-    }
     [v syncStageAndFields]; v.needsDisplay = YES;
     return v;
 }
