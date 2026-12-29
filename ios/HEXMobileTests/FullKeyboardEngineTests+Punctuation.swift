@@ -59,6 +59,12 @@ extension FullKeyboardEngineTests {
         plane.moved(id: 1, sample: deleteSample(keys, dx: -step * 2.2))
         XCTAssertEqual(field.text, "one two, ")
         XCTAssertEqual(crossedOut.last, ["four", "three. "])
+        let q = keys.layout.key(.character("q"))!.frame
+        let other = TypingLogTouchSample(point: CGPoint(x: q.midX, y: q.midY), timestamp: 0)
+        plane.began(id: 2, sample: other)
+        plane.moved(id: 2, sample: other)
+        plane.ended(id: 2, sample: other)
+        XCTAssertEqual(field.text, "one two, ", "another finger mid-slide types nothing")
         plane.moved(id: 1, sample: deleteSample(keys, dx: 0))
         XCTAssertEqual(field.text, "one two, three. four")
 

@@ -1419,6 +1419,7 @@ default) shows it as it happens. Off, the slide works and looks as before.
 - **All the way back is as it was:** pressing delete takes a letter at once, and holding takes more;
   the slider first types those back, then takes whole words. It starts a third of a key width in,
   where hold-to-repeat stops; without it that is a whole key width.
+- **Other fingers** type nothing while the ruler is up.
 
 Scenes: `full-keyboard-delete-slider` and `-delete-slider-sequence` (three words out, back to one,
 let go), with `--experiment-delete-slider`.

@@ -737,6 +737,8 @@ final class KeyboardKeyPlaneView: UIView {
     // and after a move, so the line names the key the finger slid onto.
 
     func began(id: Int, sample: TypingLogTouchSample) {
+        // Another finger mid-slide types nothing: the words slid back would land after its letter.
+        if deleteSlider != nil { return }
         finishClosingDeleteSlider()
         // A second finger on the trackpad: Two-thumb selection takes it, or it's ignored as
         // before (no click, no key). While its actions show, a touch only dismisses them.
