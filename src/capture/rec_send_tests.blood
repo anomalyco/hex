@@ -108,7 +108,10 @@ test "rec_send_prepare_delivery validates inputs and cleans up only temp sheets"
         let keep_sheet = "${dir}/keep.png"
         std.sys.write_text(video, "ftypmp42")?
         std.sys.write_text(empty, "")?
-        std.sys.Fs.symlink(video, link)?
+        // std.sys.Fs.symlink returns ENOSYS on Windows.
+        if !std.os.windows() {
+            std.sys.Fs.symlink(video, link)?
+        }
         let png_hdr: Vec<u8> = [0x89u8, 'P', 'N', 'G', 0x0du8, 0x0au8, 0x1au8, 0x0au8]
         std.sys.Fs.write(temp_sheet, png_hdr)?
         std.sys.Fs.write(keep_sheet, png_hdr)?
@@ -122,7 +125,9 @@ test "rec_send_prepare_delivery validates inputs and cleans up only temp sheets"
         assert rec_send_prepare_delivery(ep, "bad/id", 1000, video, "", false) is .Err
         assert rec_send_prepare_delivery(ep, "ses_1", 1000, "${dir}/missing.mp4", "", false) is .Err
         assert rec_send_prepare_delivery(ep, "ses_1", 1000, empty, "", false) is .Err
-        assert rec_send_prepare_delivery(ep, "ses_1", 1000, link, "", false) is .Err
+        if !std.os.windows() {
+            assert rec_send_prepare_delivery(ep, "ses_1", 1000, link, "", false) is .Err
+        }
         assert rec_send_prepare_delivery(ep, "ses_1", 1000, dir, "", false) is .Err
 
         let prep = match rec_send_prepare_delivery(ep, "ses_ok", 3100, video, temp_sheet, true) {
