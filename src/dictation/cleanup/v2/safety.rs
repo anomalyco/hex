@@ -2,7 +2,8 @@
 //! seam repair, paired-filler guesses or punctuation rescue belongs here.
 //! Only vetoes belong here: a word the model would delete stays when its
 //! immediate context makes it the clause's own words, never a filler (the
-//! quotative "like", and "I mean" right after a subordinator).
+//! quotative "like", "like" the word or the comparison, and "I mean" right
+//! after a subordinator).
 use super::super::guard::ProtectedTerms;
 use super::decode::Action;
 use super::itn::norm;
@@ -216,6 +217,88 @@ fn grammatical_verb_like(words: &[&str], i: usize) -> bool {
         }
         _ => false,
     }
+}
+
+/// A filler-tagged "like" that is the word itself ("the word like") or a
+/// comparison ("behave like that", "like on the screenshot"), never a filler.
+/// A comma before or after it ("it looks, like, fine") leaves it a filler,
+/// except right after "word", where the comma is the sentence's own.
+fn content_like(words: &[&str], actions: &[Action], i: usize) -> bool {
+    if i == 0
+        || !matches!(actions[i], Action::DeleteFiller | Action::DeleteOpener)
+        || norm(words[i]) != "like"
+    {
+        return false;
+    }
+    let left = norm(words[i - 1]);
+    let follows_on = words[i - 1].ends_with(char::is_alphanumeric);
+    if follows_on && left == "word" {
+        return true;
+    }
+    if i + 1 == words.len() || !words[i].ends_with(char::is_alphanumeric) {
+        return false;
+    }
+    let right = norm(words[i + 1]);
+    let demonstrative = matches!(right.as_str(), "this" | "that" | "these" | "those");
+    // "Add padding. Like the white padding": a comparison to what was just
+    // said. A filler opening a sentence is usually written "Like, the".
+    if ends_terminal(words[i - 1]) {
+        return demonstrative || right == "the";
+    }
+    if !follows_on {
+        return false;
+    }
+    // "do it like this.": nothing is left for a filler to lead into.
+    let closes_clause =
+        i + 2 == words.len() || !words[i + 1].ends_with(|c: char| c.is_alphanumeric());
+    demonstrative && closes_clause
+        || comparison_verb(&left) && !is_intensifier(&right)
+        || points_at_reference(&words[i + 1..])
+}
+
+#[rustfmt::skip]
+fn comparison_verb(bare: &str) -> bool {
+    matches!(
+        bare,
+        "behave" | "behaves" | "behaved" | "behaving"
+            | "look" | "looks" | "looked" | "looking"
+            | "sound" | "sounds" | "sounded" | "sounding"
+            | "feel" | "feels" | "felt" | "feeling"
+            | "seem" | "seems" | "seemed"
+            | "act" | "acts" | "acted" | "acting"
+    )
+}
+
+/// What a filler "like" leads into after those verbs ("it looks like super bad").
+fn is_intensifier(bare: &str) -> bool {
+    matches!(
+        bare,
+        "super" | "really" | "very" | "so" | "pretty" | "totally" | "literally" | "kinda" | "kind"
+    )
+}
+
+/// "on the screenshot", "in this example": something to compare with, unlike
+/// "on the table", which a filler "like" often leads into.
+fn points_at_reference(right: &[&str]) -> bool {
+    let [preposition, determiner, noun, ..] = right else {
+        return false;
+    };
+    matches!(norm(preposition).as_str(), "on" | "in")
+        && matches!(
+            norm(determiner).as_str(),
+            "the" | "this" | "that" | "my" | "your" | "our"
+        )
+        && matches!(
+            norm(noun).as_str(),
+            "screenshot"
+                | "screenshots"
+                | "picture"
+                | "image"
+                | "photo"
+                | "mockup"
+                | "diagram"
+                | "example"
+        )
 }
 
 fn idiomatic_la_la(words: &[&str], i: usize) -> bool {
@@ -491,8 +574,12 @@ pub(super) fn enforce(
             actions[start..end].fill(Action::Keep);
             restored += len;
         } else {
-            // Only the two words return; other fillers in the run still go.
+            // Only the clause's own words return; other fillers in the run still go.
             for i in start..end {
+                if content_like(words, actions, i) {
+                    actions[i] = Action::Keep;
+                    restored += 1;
+                }
                 if subordinate_i_mean(words, actions, i) {
                     actions[i..i + 2].fill(Action::Keep);
                     restored += 2;
@@ -624,6 +711,35 @@ mod tests {
             let deleted = enforced(text, &[(at, f), (at + 1, f)]);
             assert!(deleted[at] && deleted[at + 1], "{text}");
         }
+    }
+
+    #[test]
+    fn like_as_a_word_or_a_comparison_is_not_a_filler() {
+        let f = Action::DeleteFiller;
+        for (text, at, keep) in [
+            ("that button is grayed out like on the screenshot.", 5, true),
+            ("Stop suppressing the word like.", 4, true),
+            ("I had to retype the word like, which you ate", 6, true),
+            ("behave like that C more", 1, true),
+            ("Add padding. like the white padding", 2, true),
+            ("it looks like it works", 2, true),
+            ("please do it like this.", 3, true),
+            ("say the word, like, twice", 3, false),
+            ("it looks like super bad", 2, false),
+            ("it looks like, fine", 2, false),
+            ("I put it like on the table", 3, false),
+            ("We left. Like, the car broke", 2, false),
+            ("he was like this tall guy", 2, false),
+        ] {
+            assert_eq!(!enforced(text, &[(at, f)])[at], keep, "{text}");
+        }
+        // Only "like" returns; a filler in the same run still goes.
+        let deleted = enforced("the word like uh again", &[(2, f), (3, f)]);
+        assert_eq!(deleted, [false, false, false, true, false]);
+        // A repeated comparison is still a stutter.
+        let r = Action::DeleteRestart;
+        let deleted = enforced("behave like that like that", &[(1, r), (2, r)]);
+        assert_eq!(deleted, [false, true, true, false, false]);
     }
 
     #[test]

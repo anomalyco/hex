@@ -231,7 +231,8 @@ code-like surfaces, CJK, and negations (exempting closed-set hyphenated vocal
 backchannels `uh-huh`, `mm-hmm`, `uh-uh`), mid-sentence deletions crossing a
 sentence terminal (`.`, `?`, `!`) without an exact lexical repeat, clause-final
 `[X, "actually."]` corrections, and context vetoes for quotative or grammatical
-verb `like`, `I mean` right after an unpunctuated subordinator (`when`,
+verb `like`, `like` as a mentioned word or a comparison (`the word like`,
+`behave like that`, `like on the screenshot`), `I mean` right after an unpunctuated subordinator (`when`,
 `whenever`, `what`, `whatever`, `if`), idiomatic `la la`, and comma-separated
 `[object, subject]` pronoun clause boundaries. Leading fillers unmerge from
 adjacent restarts, and stacked/suffix exact repeats (including filler bridges)
