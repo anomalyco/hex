@@ -88,6 +88,27 @@ pub fn ExportSize.from_slug(raw: str) -> ExportSize {
     ExportSize.try_from_slug(raw) ?? ExportSize.Original
 }
 
+/// Long-edge cap sent to the native Recording Editor export menu (`0` keeps Original).
+pub fn ExportSize.size_cap(e: ExportSize) -> u64 {
+    match e {
+        ExportSize.Original => 0u64
+        ExportSize.P1080 => 1080u64
+        ExportSize.P720 => 720u64
+    }
+}
+
+pub fn ExportSize.from_size_cap(cap: u64) -> Option<ExportSize> {
+    if cap == 1080 { .Some(ExportSize.P1080) }
+    else if cap == 720 { .Some(ExportSize.P720) }
+    else if cap == 0 { .Some(ExportSize.Original) }
+    else { .None }
+}
+
+/// Pushes editor export defaults (preferred resolution cap + folder) to the native host.
+priv fn cap_sync_rec_editor_export_defaults(s: CaptureSettings) needs { hex_host.StatusHost } {
+    let _ = host_rec_editor_set_export_defaults(s.export_size.size_cap(), s.export_folder)
+}
+
 /// Effective still outputs: legacy `copy_only` forces clipboard-only delivery
 /// (no file, card, history, or automatic destination), matching Rust Hex's
 /// `StillPlan::from_settings`.

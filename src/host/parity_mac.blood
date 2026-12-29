@@ -453,6 +453,11 @@ priv fn host_rec_editor_set_send_status(kind: u64, msg: str) needs { hex_host.St
     hex_host.StatusHost.rec_editor_set_send_status(kind, mb.view_of())
 }
 
+priv fn host_rec_editor_set_export_defaults(size_cap: u64, folder: str) -> bool needs { hex_host.StatusHost } {
+    let fb = std.bytes.of_str(folder)
+    hex_host.StatusHost.rec_editor_set_export_defaults(size_cap, fb.view_of()) != 0
+}
+
 priv fn host_browser_call_pages_tsv(bundle: str) -> str needs { hex_host.AudioHost } {
     if bundle.len() == 0 { return "" }
     provide { Arena } {

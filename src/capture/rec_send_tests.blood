@@ -52,6 +52,72 @@ test "rec_send_parse_event decodes refresh and send and rejects malformed lines"
     }
 }
 
+test "rec_send_parse_event decodes export preferences and rejects invalid values" {
+    assert ExportSize.Original.size_cap() == 0
+    assert ExportSize.P1080.size_cap() == 1080
+    assert ExportSize.P720.size_cap() == 720
+    assert ExportSize.from_size_cap(0) == .Some(ExportSize.Original)
+    assert ExportSize.from_size_cap(1080) == .Some(ExportSize.P1080)
+    assert ExportSize.from_size_cap(720) == .Some(ExportSize.P720)
+    assert ExportSize.from_size_cap(480) is .None
+
+    assert rec_send_parse_event("pref\t1080") is .None
+    assert rec_send_parse_event("pref\t1080\t/tmp/out\textra") is .None
+    assert rec_send_parse_event("pref\tnotnum\t/tmp/out") is .None
+    assert rec_send_parse_event("pref\t999\t/tmp/out") is .None
+    assert rec_send_parse_event("pref\t1080\trelative/dir") is .None
+    assert rec_send_parse_event("pref\t1080\t/") is .None
+    assert rec_send_parse_event("pref\t1080\t/tmp/a\nb") is .None
+
+    match rec_send_parse_event("pref\t1080\t/tmp/hex-export///") {
+        .Some(RecEditorEvent.ExportPref { size_cap, folder }) => {
+            assert size_cap == 1080
+            assert folder == "/tmp/hex-export"
+        }
+        _ => assert false
+    }
+    match rec_send_parse_event("pref\t720\t") {
+        .Some(RecEditorEvent.ExportPref { size_cap, folder }) => {
+            assert size_cap == 720
+            assert folder == ""
+        }
+        _ => assert false
+    }
+}
+
+test "rec_send_apply_export_pref updates settings, validates folder/size, and marks dirty" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-rec-pref-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        app.capture.settings.export_size = ExportSize.Original
+        app.capture.settings.export_folder = ""
+        app.capture.settings_dirty = false
+
+        assert rec_send_apply_export_pref(mut app, 1080, "/tmp/hex-export")
+        assert app.capture.settings.export_size == ExportSize.P1080
+        assert app.capture.settings.export_folder == "/tmp/hex-export"
+        assert app.capture.settings_dirty
+
+        app.capture.settings_dirty = false
+        assert rec_send_apply_export_pref(mut app, 720, "")
+        assert app.capture.settings.export_size == ExportSize.P720
+        assert app.capture.settings.export_folder == ""
+        assert app.capture.settings_dirty
+
+        app.capture.settings_dirty = false
+        assert !rec_send_apply_export_pref(mut app, 999, "/tmp/other")
+        assert !rec_send_apply_export_pref(mut app, 1080, "relative/dir")
+        assert !rec_send_apply_export_pref(mut app, 1080, "/")
+        assert !rec_send_apply_export_pref(mut app, 1080, "/tmp/a\nb")
+        assert app.capture.settings.export_size == ExportSize.P720
+        assert app.capture.settings.export_folder == ""
+        assert !app.capture.settings_dirty
+    }
+}
+
 test "rec_send_format_prompt_body formats text, optional sheet, and delivery mode" {
     let plain = rec_send_format_prompt_body("/tmp/my \"clip\".mp4", 4500, "", "", false)
     assert plain == "{\"text\":\"Screen recording (0:05): /tmp/my \\\"clip\\\".mp4\",\"files\":[],\"delivery\":\"steer\"}"

@@ -376,42 +376,7 @@ priv fn step_live_capture(mut app: LiveRuntime, now_ms: u64)
     if !just_started_rec && cap_phase_rec_active(app.capture.phase) {
         let rst = host_screen_rec_status()
         if rst == 0 || rst == 5 {
-            let done_path = app.capture.active_rec_path.clone()
-            let done_did = app.capture.rec_hud_display_id
-            app.capture.active_rec_path = ""
-            app.capture.rec_hud_display_id = 0
-            app.capture.phase = .Idle
-            cap_reset_rec_controls(mut app.capture)
-            app.capture.rec_hud_cancelled = false
-            cap_rec_hud_close_if_open(mut app.capture)
-            app.menu.last_refresh_ns = 0
-            if rst == 0 && done_path.len() > 0 {
-                let ready: bool = try {
-                    let dst = std.sys.Fs.stat(done_path)?
-                    dst.len > 0
-                } catch { std.sys.IoError { .. } => false }
-                if ready {
-                    capture_mark_intro_seen_mem(mut app)
-                    app.capture.disk_cache.invalidate()
-                    app.history.captures.needs_refresh = true
-                    if app.capture.settings.record_copy_file {
-                        if !host_pb_write_file(done_path) { app.capture.delivery_error_cue = true }
-                    }
-                    if app.capture.settings.record_quick_access {
-                        host_thumb_set_display(done_did)
-                        let is_temp = cap_is_temp_recording_path(app.capture.base_dir, done_path)
-                        let pushed = host_thumb_push(done_path, cap_thumb_kind_code(.Recording, is_temp), app.capture.settings.stack_corner.code())
-                        if pushed == 0 { app.capture.delivery_error_cue = true }
-                    }
-                    if app.capture.settings.record_open_editor && is_editable_video_path(done_path) && host_rec_editor_open(done_path) {
-                        qa_mark_thumb_editor_open(mut app.capture, done_path)
-                    }
-                } else {
-                    cap_report_error(mut app, cap_rec_error_msg("Screen recording produced no file."), true)
-                }
-            } else if rst == 5 {
-                cap_report_error(mut app, cap_rec_error_msg("Screen recording failed."), true)
-            }
+            cap_finish_recording_stop(mut app, rst)
         } else if !(app.capture.phase is .Stopping) {
             if rst == 3 && !(app.capture.phase is .Paused) {
                 app.capture.phase = .Paused
@@ -651,9 +616,12 @@ priv fn captures_play_row(mut app: LiveRuntime, index: u64) needs { hex_host.Sta
     if captures_is_pending_path(app.history.captures, row.path) { return }
     let path = row.path.clone()
     app.history.captures.selected_idx = index
-    if is_editable_video_path(path) && host_rec_editor_open(path) {
-        app.history.dirty = true
-        return
+    if is_editable_video_path(path) {
+        cap_sync_rec_editor_export_defaults(app.capture.settings)
+        if host_rec_editor_open(path) {
+            app.history.dirty = true
+            return
+        }
     }
     let _ = host_reveal_path(path, false)
     app.history.dirty = true

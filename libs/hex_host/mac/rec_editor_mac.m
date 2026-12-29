@@ -1,10 +1,8 @@
-// Native macOS Recording Editor v15 (#4177, #4241, #4247).
-// C-ABI: hex_mac_rec_editor_{open,is_open,close,poll,set_sessions,set_send_status}.
+// Native macOS Recording Editor v15 (#4177, #4241, #4247, #4281).
+// C-ABI: hex_mac_rec_editor_{open,is_open,close,poll,set_sessions,set_send_status,set_export_defaults}.
 #import "hex_host.h"
-#import "rec_editor_media.h"
-#import "rec_editor_popups.h"
-#import "rec_editor_views.h"
-#import <QuartzCore/QuartzCore.h>
+#import "rec_editor_player.h"
+#import "rec_editor_abi.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -13,69 +11,21 @@
 NSView *hex_snap_rec_editor(NSString *scene, BOOL dark);
 #endif
 
-static pthread_mutex_t g_re_lock = PTHREAD_MUTEX_INITIALIZER;
-static uint64_t g_re_gen = 0; static int g_re_open = 0;
-
-static uint64_t re_gen_now(void) { pthread_mutex_lock(&g_re_lock); uint64_t g = g_re_gen; pthread_mutex_unlock(&g_re_lock); return g; }
-static void re_set_open_if_gen(uint64_t gen, int val) {
-    BOOL wake = NO; pthread_mutex_lock(&g_re_lock);
-    if (g_re_gen == gen && g_re_open != val) { g_re_open = val; wake = YES; }
-    pthread_mutex_unlock(&g_re_lock);
-#ifndef HEX_PARITY_SNAPSHOT
-    if (wake) hex_mac_wake_ui();
-#else
-    (void)wake;
-#endif
-}
-
-typedef enum {
-    RE_DRAG_NONE = 0, RE_DRAG_WINDOW, RE_DRAG_RESIZE,
-    RE_DRAG_PLAYHEAD, RE_DRAG_TRIM_START, RE_DRAG_TRIM_END,
-    RE_DRAG_ZOOM, RE_DRAG_MIC, RE_DRAG_SYS,
-} ReDragKind;
-
-@interface HexRecEditorView : NSView <NSTextFieldDelegate> {
-@public
-    ReState _st; ReLayout _ly; ReHitList _hits;
-    BOOL _forceDarkSet, _forceDark; CGImageRef _posterImg;
-}
-@property (nonatomic, copy) NSString *filePath, *stem, *statusNote, *sendQuery;
-@property (nonatomic, strong) NSArray<NSDictionary<NSString *, NSString *> *> *sendItems;
-@property (nonatomic, strong) NSArray<HexReFilmFrame *> *frames;
-@property (nonatomic, strong) NSArray<NSNumber *> *micPeaks, *sysPeaks;
-@property (nonatomic, strong) AVURLAsset *asset;
-@property (nonatomic, strong) AVPlayer *player;
-@property (nonatomic, strong) AVPlayerLayer *playerLayer;
-@property (nonatomic, strong) NSArray<AVAssetTrack *> *audioTracks;
-@property (nonatomic, assign) NSInteger micIdx, sysIdx;
-@property (nonatomic, strong) id timeObserver, endObserver;
-@property (nonatomic, strong) AVAssetImageGenerator *filmGen;
-@property (nonatomic, strong) AVAssetExportSession *exportSess;
-@property (nonatomic, strong) NSView *stageView;
-@property (nonatomic, strong) HexReOverlayView *overlayView;
-@property (nonatomic, strong) HexRePanes *panes;
-@property (nonatomic, strong) NSTextField *renameField, *sendField;
-@property (nonatomic, strong) NSTrackingArea *trackArea;
-@property (nonatomic, assign) ReDragKind dragKind;
-@property (nonatomic, assign) int resizeDx, resizeDy, lastFilmCount;
-@property (nonatomic, assign) NSPoint dragScreenStart;
-@property (nonatomic, assign) NSRect dragWinStart;
-@property (nonatomic, assign) CGFloat dragGrabOffsetX;
-@property (nonatomic, assign) BOOL wasPlayingBeforeDrag;
-@property (nonatomic, strong) NSArray<HexReLayerEvent *> *layerEvents;
-@property (nonatomic, assign) CGSize layerRefSize;
-@property (nonatomic, assign) uint64_t flashSeq, mediaGen, exportGen;
-@property (nonatomic, copy) void (^onRequestClose)(void);
-@property (nonatomic, copy) void (^onDelivered)(void);
-@property (nonatomic, assign) uint64_t openGen, pendingCloseGen;
-- (void)loadVideoAtPath:(NSString *)path bytes:(uint64_t)bytes;
-- (void)teardownMedia;
-- (BOOL)handleKeyEvent:(NSEvent *)ev;
-- (void)setPosterCGImage:(CGImageRef)img;
-- (void)syncStageAndFields;
-@end
+static char kReReadyCtx;
 
 @implementation HexRecEditorView
+- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(NSDictionary<NSKeyValueChangeKey, id> *)change context:(void *)context {
+    if (context == &kReReadyCtx) {
+        (void)keyPath; (void)object; (void)change;
+        __weak typeof(self) ws = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            HexRecEditorView *ss = ws; if (!ss) return;
+            if (ss.playerLayer.readyForDisplay) [ss clearPosterLayer];
+        });
+        return;
+    }
+    [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
+}
 - (instancetype)initWithFrame:(NSRect)frame {
     if ((self = [super initWithFrame:frame])) {
         self.wantsLayer = YES;
@@ -86,6 +36,7 @@ typedef enum {
         _st.expQualityIdx = 3; _st.expMicOn = YES; _st.expSysOn = YES;
         _micIdx = -1; _sysIdx = -1;
         re_populate_resolutions(&_st);
+        _st.expResIdx = re_pick_default_res_idx(&_st, re_export_default_size_cap());
         _stem = @"Hex Recording"; _sendQuery = @"";
         _frames = @[]; _micPeaks = @[]; _sysPeaks = @[]; _sendItems = @[];
 
@@ -93,7 +44,8 @@ typedef enum {
         _stageView.wantsLayer = YES; _stageView.layer.backgroundColor = [NSColor colorWithSRGBRed:0 green:0 blue:0 alpha:1].CGColor;
         _stageView.layer.cornerRadius = RE_WELL_R; _stageView.layer.cornerCurve = kCACornerCurveContinuous; _stageView.layer.masksToBounds = YES;
         _playerLayer = [AVPlayerLayer layer]; _playerLayer.videoGravity = AVLayerVideoGravityResizeAspect;
-        [_stageView.layer addSublayer:_playerLayer]; [self addSubview:_stageView];
+        _posterLayer = [CALayer layer]; _posterLayer.contentsGravity = kCAGravityResizeAspect; _posterLayer.hidden = YES;
+        [_stageView.layer addSublayer:_playerLayer]; [_stageView.layer addSublayer:_posterLayer]; [self addSubview:_stageView];
 
         _overlayView = [[HexReOverlayView alloc] initWithFrame:frame];
         _overlayView.wantsLayer = YES; _overlayView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
@@ -103,7 +55,11 @@ typedef enum {
     }
     return self;
 }
-- (void)dealloc { [self teardownMedia]; if (_posterImg) { CGImageRelease(_posterImg); _posterImg = NULL; } }
+- (void)dealloc {
+    [self teardownMedia];
+    if (_posterImg) { CGImageRelease(_posterImg); _posterImg = NULL; }
+    if (_posterLayerImg) { CGImageRelease(_posterLayerImg); _posterLayerImg = NULL; }
+}
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstResponder { return YES; }
 - (void)setPosterCGImage:(CGImageRef)img { if (_posterImg) CGImageRelease(_posterImg); _posterImg = img ? CGImageRetain(img) : NULL; }
@@ -125,7 +81,7 @@ typedef enum {
     _overlayView.hidden = _st.snapshotMode;
     if (!_st.snapshotMode) {
         [CATransaction begin]; [CATransaction setDisableActions:YES];
-        _stageView.frame = _ly.preview; _playerLayer.frame = _stageView.bounds;
+        _stageView.frame = _ly.preview; _playerLayer.frame = _stageView.bounds; _posterLayer.frame = _stageView.bounds;
         [CATransaction commit];
         _overlayView.frame = self.bounds;
     }
@@ -141,6 +97,9 @@ typedef enum {
 - (void)teardownMedia {
     _mediaGen++; _exportGen++;
     if (_filmGen) { [_filmGen cancelAllCGImageGeneration]; _filmGen = nil; }
+    if (_posterGen) { [_posterGen cancelAllCGImageGeneration]; _posterGen = nil; }
+    if (_observingReady) { [_playerLayer removeObserver:self forKeyPath:@"readyForDisplay"]; _observingReady = NO; }
+    [self clearPosterLayer];
     if (_exportSess) { [_exportSess cancelExport]; _exportSess = nil; }
     if (_endObserver) { [[NSNotificationCenter defaultCenter] removeObserver:_endObserver]; _endObserver = nil; }
     if (_player && _timeObserver) { [_player removeTimeObserver:_timeObserver]; _timeObserver = nil; }
@@ -148,6 +107,18 @@ typedef enum {
     _playerLayer.player = nil; _asset = nil; _audioTracks = nil; _layerEvents = @[]; _layerRefSize = CGSizeZero;
     _st.playing = NO; _st.exporting = NO; _st.sending = NO;
     [self dismissRename:NO]; [self dismissSendField];
+}
+- (void)clearPosterLayer {
+    _posterLayer.contents = nil;
+    _posterLayer.hidden = YES;
+    if (_posterLayerImg) { CGImageRelease(_posterLayerImg); _posterLayerImg = NULL; }
+}
+- (void)applyPosterLayerCGImage:(CGImageRef)img {
+    if (!img || _playerLayer.readyForDisplay) { [self clearPosterLayer]; return; }
+    if (_posterLayerImg) CGImageRelease(_posterLayerImg);
+    _posterLayerImg = CGImageRetain(img);
+    _posterLayer.contents = (__bridge id)_posterLayerImg;
+    _posterLayer.hidden = NO;
 }
 - (void)resetSendItems { self.sendItems = @[]; _st.sendState = RE_SEND_IDLE; _st.sendSelected = 0; _st.sendScroll = 0.0; }
 - (NSArray<NSDictionary<NSString *, NSString *> *> *)filteredSendItems {
@@ -189,6 +160,23 @@ typedef enum {
     self.player = player; _playerLayer.player = player;
 
     __weak typeof(self) ws = self;
+    [self clearPosterLayer];
+    [_playerLayer addObserver:self forKeyPath:@"readyForDisplay" options:NSKeyValueObservingOptionNew context:&kReReadyCtx];
+    _observingReady = YES;
+    AVAssetImageGenerator *pgen = re_make_poster_gen(asset);
+    _posterGen = pgen;
+    [pgen generateCGImagesAsynchronouslyForTimes:@[[NSValue valueWithCMTime:kCMTimeZero]] completionHandler:^(CMTime req, CGImageRef img, CMTime act, AVAssetImageGeneratorResult r, NSError *e) {
+        (void)req; (void)act; (void)e;
+        if (r != AVAssetImageGeneratorSucceeded || !img) return;
+        CGImageRef keep = CGImageRetain(img);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            HexRecEditorView *ss = ws;
+            if (!ss || ss.mediaGen != seq) { CGImageRelease(keep); return; }
+            [ss applyPosterLayerCGImage:keep];
+            CGImageRelease(keep);
+        });
+    }];
+
     _timeObserver = [player addPeriodicTimeObserverForInterval:CMTimeMake(1, 60) queue:dispatch_get_main_queue() usingBlock:^(CMTime t) {
         HexRecEditorView *ss = ws;
         if (!ss || ss->_dragKind == RE_DRAG_PLAYHEAD || !ss->_st.playing) return;
@@ -212,7 +200,9 @@ typedef enum {
         ss->_st.hasMic = meta.hasMic; ss->_st.hasSys = meta.hasSys;
         ss->_st.expMicOn = meta.hasMic; ss->_st.expSysOn = meta.hasSys;
         ss.audioTracks = atracks; ss.micIdx = meta.micTrackIdx; ss.sysIdx = meta.sysTrackIdx;
-        re_populate_resolutions(&ss->_st); [ss applyAudioMix]; [ss syncStageAndFields]; [ss redrawAll]; [ss refreshFilmstrip];
+        re_populate_resolutions(&ss->_st);
+        ss->_st.expResIdx = re_pick_default_res_idx(&ss->_st, re_export_default_size_cap());
+        [ss applyAudioMix]; [ss syncStageAndFields]; [ss redrawAll]; [ss refreshFilmstrip];
         if (meta.hasMic || meta.hasSys) {
             re_extract_peaks_async(asset, atracks, meta.micTrackIdx, meta.sysTrackIdx, ^(NSArray<NSNumber *> *mic, NSArray<NSNumber *> *sys) {
                 HexRecEditorView *s2 = ws; if (!s2 || s2.mediaGen != seq) return;
@@ -394,7 +384,8 @@ typedef enum {
     if (!_asset || _st.exporting) return;
     NSSavePanel *sp = [NSSavePanel savePanel]; sp.allowedContentTypes = @[UTTypeMPEG4Movie];
     sp.nameFieldStringValue = [NSString stringWithFormat:@"%@.mp4", _stem.length ? _stem : @"Hex Recording"];
-    if (_filePath.length) sp.directoryURL = [NSURL fileURLWithPath:_filePath.stringByDeletingLastPathComponent];
+    NSString *dir = re_resolve_export_dir(re_export_default_folder(), _filePath);
+    if (dir.length) sp.directoryURL = [NSURL fileURLWithPath:dir];
     uint64_t mgen = _mediaGen;
     __weak typeof(self) ws = self;
     [sp beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse r) {
@@ -402,6 +393,8 @@ typedef enum {
         uint64_t egen = ++ss->_exportGen;
         ss->_st.exporting = YES; ss->_st.exportProgress = 0; [ss redrawAll];
         int le = (ss->_st.expResIdx >= 0 && ss->_st.expResIdx < ss->_st.resCount) ? ss->_st.resLongEdges[ss->_st.expResIdx] : 0;
+        uint64_t prefCap = re_pref_size_cap(le);
+        NSString *outDir = sp.URL.path.stringByDeletingLastPathComponent ?: @"";
         ss.exportSess = re_export_recording_with_layers_async(ss.asset, ss.audioTracks ?: @[], ss.micIdx, ss->_st.expMicOn, ss->_st.micPct,
                                                               ss.sysIdx, ss->_st.expSysOn, ss->_st.sysPct, ss->_st.trimStartSec, ss->_st.trimEndSec,
                                                               le, ss->_st.expQualityIdx, ss->_st.layers, ss.layerEvents, ss.layerRefSize, sp.URL,
@@ -409,8 +402,11 @@ typedef enum {
                                                   ^(BOOL ok, NSString *err) {
             HexRecEditorView *s2 = ws; if (!s2 || s2.mediaGen != mgen || s2.exportGen != egen) return;
             s2->_st.exporting = NO; s2.exportSess = nil;
-            if (ok) { s2->_st.openPop = RE_POP_NONE; [s2 flashNote:@"Exported" isCopied:NO closeAfter:YES]; }
-            else { if (err) [s2 flashNote:err isCopied:NO closeAfter:NO]; [s2 redrawAll]; }
+            if (ok) {
+                s2->_st.openPop = RE_POP_NONE;
+                (void)re_send_queue_export_pref(prefCap, outDir);
+                [s2 flashNote:@"Exported" isCopied:NO closeAfter:YES];
+            } else { if (err) [s2 flashNote:err isCopied:NO closeAfter:NO]; [s2 redrawAll]; }
         });
     }];
 }
@@ -706,81 +702,5 @@ typedef enum {
     return NO;
 }
 @end
-
-// ---- Borderless resizable rounded window & controller ----
-@interface HexRecEditorWindow : NSWindow
-@property (nonatomic, weak) HexRecEditorView *editorView;
-@end
-@implementation HexRecEditorWindow
-- (BOOL)canBecomeKeyWindow { return YES; } - (BOOL)canBecomeMainWindow { return YES; }
-- (void)keyDown:(NSEvent *)ev { if (![self.editorView handleKeyEvent:ev]) [super keyDown:ev]; }
-@end
-
-@interface HexRecEditorController : NSObject <NSWindowDelegate>
-@property (nonatomic, strong) HexRecEditorWindow *window;
-@property (nonatomic, strong) HexRecEditorView *view;
-@property (nonatomic, assign) uint64_t activeGen;
-@end
-@implementation HexRecEditorController
-- (instancetype)init {
-    if ((self = [super init])) {
-        _window = [[HexRecEditorWindow alloc] initWithContentRect:NSMakeRect(0, 0, RE_WIN_W, RE_WIN_H) styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskResizable backing:NSBackingStoreBuffered defer:NO];
-        _window.opaque = NO; _window.backgroundColor = NSColor.clearColor; _window.hasShadow = YES; _window.releasedWhenClosed = NO;
-        _window.minSize = NSMakeSize(RE_MIN_W, RE_MIN_H); _window.delegate = self;
-        _view = [[HexRecEditorView alloc] initWithFrame:NSMakeRect(0, 0, RE_WIN_W, RE_WIN_H)];
-        _view.layer.cornerRadius = RE_PANEL_R; _view.layer.masksToBounds = YES;
-        _view.layer.cornerCurve = kCACornerCurveContinuous;
-        __weak typeof(self) ws = self;
-        _view.onRequestClose = ^{ [ws closeAndNotify]; };
-        _view.onDelivered = ^{ [ws closeAndNotify]; };
-        _window.editorView = _view; _window.contentView = _view;
-    }
-    return self;
-}
-- (void)presentPath:(NSString *)path bytes:(uint64_t)bytes gen:(uint64_t)gen {
-    if (re_gen_now() != gen) return;
-    _activeGen = gen; _view.openGen = gen;
-    [_view loadVideoAtPath:path bytes:bytes];
-    if (!_window.isVisible) { [_window setContentSize:NSMakeSize(RE_WIN_W, RE_WIN_H)]; [_window center]; }
-    [_window makeKeyAndOrderFront:nil]; [_window makeFirstResponder:_view]; [NSApp activate];
-}
-- (void)closeAndNotify { uint64_t g = _activeGen; re_send_queue_clear(); [self closeEditor]; re_set_open_if_gen(g, 0); }
-- (void)closeEditor { [_view teardownMedia]; if (_window.isVisible) [_window orderOut:nil]; }
-- (void)windowWillClose:(NSNotification *)n { (void)n; [self closeAndNotify]; }
-@end
-
-static HexRecEditorController *g_re_ctrl = nil;
-
-uint64_t hex_mac_rec_editor_open(const uint8_t *path, uint64_t path_len) {
-    char copy[RE_PATH_MAX]; uint64_t bytes = 0;
-    if (!re_validate_video_path_bytes(path, path_len, copy, &bytes)) return 0;
-    NSString *nsPath = nil;
-    @autoreleasepool { nsPath = [[NSString alloc] initWithBytes:copy length:(NSUInteger)path_len encoding:NSUTF8StringEncoding]; }
-    if (!nsPath.length) return 0;
-    re_send_queue_clear();
-    pthread_mutex_lock(&g_re_lock); uint64_t gen = ++g_re_gen; g_re_open = 1; pthread_mutex_unlock(&g_re_lock);
-    re_send_on_main(^{ @autoreleasepool { if (re_gen_now() != gen) return; if (!g_re_ctrl) g_re_ctrl = [[HexRecEditorController alloc] init]; [g_re_ctrl presentPath:nsPath bytes:bytes gen:gen]; } });
-    return 1;
-}
-
-uint64_t hex_mac_rec_editor_is_open(void) { pthread_mutex_lock(&g_re_lock); uint64_t v = (uint64_t)g_re_open; pthread_mutex_unlock(&g_re_lock); return v; }
-
-void hex_mac_rec_editor_close(void) {
-    re_send_queue_clear();
-    pthread_mutex_lock(&g_re_lock); uint64_t gen = ++g_re_gen; g_re_open = 0; pthread_mutex_unlock(&g_re_lock);
-    re_send_on_main(^{ @autoreleasepool { if (re_gen_now() == gen && g_re_ctrl) [g_re_ctrl closeEditor]; } });
-}
-
-uint64_t hex_mac_rec_editor_poll(uint8_t *out, uint64_t cap) { return re_send_queue_poll(out, cap); }
-
-void hex_mac_rec_editor_set_sessions(uint64_t state, const uint8_t *sessions_tsv, uint64_t len) {
-    int st = RE_SEND_FAILED; uint64_t gen = re_gen_now();
-    NSArray<NSDictionary<NSString *, NSString *> *> *items = re_send_decode_sessions(state, sessions_tsv, len, &st);
-    re_send_on_main(^{ @autoreleasepool { if (re_gen_now() == gen && g_re_ctrl && hex_mac_rec_editor_is_open()) [g_re_ctrl.view applySendSessions:items state:st]; } });
-}
-void hex_mac_rec_editor_set_send_status(uint64_t kind, const uint8_t *msg, uint64_t len) {
-    NSString *text = re_send_decode_message(msg, len); uint64_t gen = re_gen_now(); int k = (int)kind;
-    re_send_on_main(^{ @autoreleasepool { if (re_gen_now() == gen && g_re_ctrl && hex_mac_rec_editor_is_open()) [g_re_ctrl.view applySendStatus:k message:text]; } });
-}
 
 #include "rec_editor_snapshot.h"
