@@ -53,6 +53,8 @@ priv enum ExtraSettingsAction {
     ResetPasteLast
     ResetCancel
     RunOnboarding
+    OpenAgentSetup
+    CopyAgentSnippet { tab: AgentMcpTab }
     CopyAgentPrompt
     ImportFromHex
 }
@@ -142,7 +144,7 @@ priv fn extra_settings_setup_button(anchor: ui.Rect) -> ui.Rect {
 @budget(max_heap_allocs: 0)
 priv fn extra_settings_agent_prompt_button_for(anchor: ui.Rect, extra_count: u64) -> ui.Rect {
     let row = group_row_rect(extra_settings_setup_card_for(anchor, false, extra_count), 1, DS_DESC_ROW_H)
-    let bw = push_button_w("", "Copy prompt")
+    let bw = push_button_w("", "Set up…")
     ui.Rect.new(row.x + row.w - DS_ROW_PX - bw, row.y + (row.h - DS_SEG_H) * 0.5, bw, DS_SEG_H)
 }
 
@@ -172,14 +174,8 @@ priv fn agent_setup_prompt() -> str {
     } else {
         "Use `blood-hex` on PATH."
     }
-    let bin = if std.os.macos() {
-        "/Applications/Hex.app/Contents/MacOS/hex"
-    } else if std.os.windows() {
-        "blood-hex.com"
-    } else {
-        "blood-hex"
-    }
-    let out = "You can read my local Hex dictation history and meeting transcripts.\n"
+    let bin = agent_setup_bin()
+    let out = "You can read my local Hex dictation history, meeting transcripts, and annotations.\n"
     out.push("${bin_hint}\n\n")
     out.push("CLI commands (read-only queries):\n")
     out.push("- `${bin} --history [QUERY]` — search or list recent dictation history\n")
@@ -187,10 +183,12 @@ priv fn agent_setup_prompt() -> str {
     out.push("- `${bin} --meetings show [ID|latest]` — read a meeting transcript\n")
     out.push("- `${bin} --meetings search \"<query>\"` — search across meeting transcripts\n")
     out.push("- `${bin} --meetings prompt [ID|latest]` — print a focused prompt for one meeting\n")
+    out.push("- `${bin} annotate list` — list saved screen annotations\n")
+    out.push("- `${bin} annotate summary <ID>` — read one annotation summary and keyframe paths\n")
     out.push("- `${bin} --help` — show all CLI commands and options\n\n")
-    out.push("Meetings MCP server (stdio, read-only):\n")
-    out.push("- Run `${bin} mcp` (optional `--meetings-dir PATH` or `--db P`).\n")
-    out.push("- Tools: list_meetings, search_transcripts, get_transcript, get_meeting_notes, get_chapters.\n")
+    out.push("MCP server (stdio, read-only):\n")
+    out.push("- Run `${bin} mcp` (optional `--meetings-dir PATH`, `--annotations-dir PATH`, or `--db P`).\n")
+    out.push("- Tools: list_meetings, search_transcripts, get_transcript, get_meeting_notes, get_chapters, list_annotations, get_annotation.\n")
     out
 }
 
@@ -310,7 +308,7 @@ priv fn extra_settings_click(
     if extra_hotkeys_click(anchor, snap, x, y) is .Some(ea) { return .Some(ea) }
     let en = snap.extra_hotkeys.len()
     if rect_contains(slop(extra_settings_setup_button_for(anchor, en), 2.0), x, y) { return .Some(.RunOnboarding) }
-    if rect_contains(slop(extra_settings_agent_prompt_button_for(anchor, en), 2.0), x, y) { return .Some(.CopyAgentPrompt) }
+    if rect_contains(slop(extra_settings_agent_prompt_button_for(anchor, en), 2.0), x, y) { return .Some(.OpenAgentSetup) }
     if snap.hex_import_available && rect_contains(slop(extra_settings_import_button_for(anchor, en), 2.0), x, y) { return .Some(.ImportFromHex) }
     .None
 }
@@ -417,8 +415,8 @@ priv fn draw_extra_settings(
     let arow = group_row_rect(setup, 1, DS_DESC_ROW_H)
     let abtn = extra_settings_agent_prompt_button_for(anchor, en)
     let atw = hex_dsp.f32_max(abtn.x - DS_SPACE_2 - arow.x - DS_ROW_PX, 40.0)
-    draw_row_icon_text(mut fb, mut tb, arow, atw, clip, "terminal", "Use Hex from your coding agent", "Lets your agent read history, meetings, and settings", pal)
-    draw_push_button(mut fb, mut tb, abtn, clip, "", "Copy prompt", ButtonTone.Plain, ptr.on(abtn), pal)
+    draw_row_icon_text(mut fb, mut tb, arow, atw, clip, "terminal", "Agent setup", "Connect OpenCode, MCP clients, and CLI", pal)
+    draw_push_button(mut fb, mut tb, abtn, clip, "", "Set up…", ButtonTone.Plain, ptr.on(abtn), pal)
     if snap.hex_import_available {
         let irow = group_row_rect(setup, 2, DS_DESC_ROW_H)
         let ibtn = extra_settings_import_button_for(anchor, en)

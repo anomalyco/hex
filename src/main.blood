@@ -168,6 +168,7 @@ priv struct CliOptions {
     import_hex_dir: Option<str> = Option<str>.None
     run_mcp: bool = false
     mcp_meetings_dir: Option<str> = Option<str>.None
+    mcp_annotations_dir: Option<str> = Option<str>.None
     run_annotate_cli: bool = false
     annotate_args: Vec<str> = []
     run_router_cli: bool = false
@@ -253,11 +254,14 @@ priv fn parse_cli_args(args: Vec<str>) -> Result<CliOptions, str> {
                 if ma == "--meetings-dir" {
                     let v = need_arg(args, mut k, ma)?
                     o.mcp_meetings_dir = .Some(v)
+                } else if ma == "--annotations-dir" {
+                    let v = need_arg(args, mut k, ma)?
+                    o.mcp_annotations_dir = .Some(v)
                 } else if ma == "--db" {
                     let v = need_arg(args, mut k, ma)?
                     o.explicit_db = .Some(v)
                 } else {
-                    return .Err("unknown mcp argument '${ma}' (expected --meetings-dir PATH | --db PATH)")
+                    return .Err("unknown mcp argument '${ma}' (expected --meetings-dir PATH | --annotations-dir PATH | --db PATH)")
                 }
                 k += 1
             }
@@ -533,7 +537,8 @@ pub fn run_main() -> u8
         cmd_vocab_modes_cli(opts.vocab_args.view_of(), db_path, opts.run_vocab_cli == 2u8)
     } else if opts.run_mcp {
         let mroot = opts.mcp_meetings_dir ?? default_meetings_root_for_db(db_path)
-        cmd_meeting_mcp_stdio(mroot)
+        let aroot = opts.mcp_annotations_dir ?? acli_default_root(db_path)
+        cmd_meeting_mcp_stdio(mroot, aroot)
     } else if opts.run_commands_cli {
         cmd_commands_cli(opts.commands_args.view_of(), db_path, std.sys.home_dir() ?? "", env_or("HEX_CONFIG_DIR", ""))
     } else if opts.run_meetings_cli {

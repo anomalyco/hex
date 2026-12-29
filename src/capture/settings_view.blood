@@ -50,6 +50,7 @@ priv enum CaptureSettingAction {
     ConfirmClearPrivate
     ToggleRouterAuto
     RouterRetryAll
+    OpenAgentSetup
     ShowIntro
 }
 
@@ -209,7 +210,7 @@ priv fn csv_show_clear_private(data: CaptureSettingsPanelData) -> bool {
 }
 
 priv fn csv_card4_rows_for(history_enabled: bool, show_clear: bool) -> u64 {
-    let n: u64 = 4
+    let n: u64 = 5
     if history_enabled { n += 1 }
     if show_clear { n += 1 }
     n
@@ -575,6 +576,11 @@ priv fn draw_capture_settings_panel(
     let retries = data.router_retries
     draw_row_text(mut fb, mut tb, r2, tw2, clip, "Failed deliveries", "${retries} queued", pal)
     draw_push_button(mut fb, mut tb, retry, clip, "arrow.clockwise", "Retry", ButtonTone.Plain, p.on(retry), pal)
+    let r3 = csv_row(lay.card4, router_i + 2)
+    let setup_btn = csv_button_rect(r3, "", "Set up…")
+    let tw3 = hex_dsp.f32_max(r3.w - DS_ROW_PX * 3.0 - setup_btn.w, 40.0)
+    draw_row_text(mut fb, mut tb, r3, tw3, clip, "Agent setup", "OpenCode, MCP server, and CLI", pal)
+    draw_push_button(mut fb, mut tb, setup_btn, clip, "", "Set up…", ButtonTone.Plain, p.on(setup_btn), pal)
 }
 
 priv fn capture_settings_panel_click(
@@ -658,5 +664,6 @@ priv fn capture_settings_panel_click(
     }
     if csv_switch_hit(csv_row(lay.card4, router_i), x, y) { return .Some(CaptureSettingAction.ToggleRouterAuto) }
     if csv_button_hit(csv_row(lay.card4, router_i + 1), "arrow.clockwise", "Retry", x, y) { return .Some(CaptureSettingAction.RouterRetryAll) }
+    if csv_button_hit(csv_row(lay.card4, router_i + 2), "", "Set up…", x, y) { return .Some(CaptureSettingAction.OpenAgentSetup) }
     Option<CaptureSettingAction>.None
 }

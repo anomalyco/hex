@@ -15,6 +15,7 @@ priv fn mmcp_tools_json() -> str {
     s.push(",{\"name\":\"get_transcript\",\"description\":\"Read a meeting transcript as merged You/Them turns with mm:ss offsets. Optionally limit to a time range or one speaker. Long results stop at max_chars and return next_cursor.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"meeting_id\"],\"properties\":{\"meeting_id\":{\"type\":\"string\"},\"start\":{\"anyOf\":[{\"type\":\"number\"},{\"type\":\"string\"}]},\"end\":{\"anyOf\":[{\"type\":\"number\"},{\"type\":\"string\"}]},\"from\":{\"anyOf\":[{\"type\":\"number\"},{\"type\":\"string\"}]},\"to\":{\"anyOf\":[{\"type\":\"number\"},{\"type\":\"string\"}]},\"speaker\":{\"type\":\"string\"},\"max_chars\":{\"type\":\"integer\"},\"cursor\":{\"type\":\"string\"}}},\"annotations\":{\"readOnlyHint\":true,\"openWorldHint\":false}}")
     s.push(",{\"name\":\"get_meeting_notes\",\"description\":\"The stored title and summary for a meeting. Only a short overview; read the transcript for details. Never generates notes.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"meeting_id\"],\"properties\":{\"meeting_id\":{\"type\":\"string\"}}},\"annotations\":{\"readOnlyHint\":true,\"openWorldHint\":false}}")
     s.push(",{\"name\":\"get_chapters\",\"description\":\"A meeting's chapters: the topics it moved through, each with its name, summary, and mm:ss span. Never generates chapters.\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"meeting_id\"],\"properties\":{\"meeting_id\":{\"type\":\"string\"}}},\"annotations\":{\"readOnlyHint\":true,\"openWorldHint\":false}}")
+    s.push(",${amcp_tools_json_items()}")
     s.push("]}")
     s
 }
@@ -391,6 +392,9 @@ priv fn mmcp_resource_read_md(root: str, uri: str, id_part: str, tz_at: u64 -> i
     }
 }
 priv fn meeting_mcp_handle_line_tz(line: str, meetings_root: str, now_ms: u64, tz_at: u64 -> i64) -> Option<str> needs { std.sys.Fs } {
+    hex_mcp_handle_line_tz(line, meetings_root, "", now_ms, tz_at)
+}
+priv fn hex_mcp_handle_line_tz(line: str, meetings_root: str, annotations_root: str, now_ms: u64, tz_at: u64 -> i64) -> Option<str> needs { std.sys.Fs } {
     let trimmed = line.trim()
     if trimmed.len() == 0 { return .None }
     let src = trimmed.clone()
@@ -433,7 +437,7 @@ priv fn meeting_mcp_handle_line_tz(line: str, meetings_root: str, now_ms: u64, t
     if !has_id { return .None }
     if method == "initialize" {
         let proto = match mmcp_param_string(root, "protocolVersion") { .Some(v) => if v.len() > 0 { v } else { mmcp_DEFAULT_PROTOCOL.clone() }, .None => mmcp_DEFAULT_PROTOCOL.clone() }
-        let result = "{\"protocolVersion\":\"${json_escape_str(proto)}\",\"capabilities\":{\"tools\":{},\"resources\":{}},\"serverInfo\":{\"name\":\"hex-meetings\",\"version\":\"0.1.0-blood\",\"title\":\"Hex Meetings\"}}"
+        let result = "{\"protocolVersion\":\"${json_escape_str(proto)}\",\"capabilities\":{\"tools\":{},\"resources\":{}},\"serverInfo\":{\"name\":\"hex-meetings\",\"version\":\"0.1.0-blood\",\"title\":\"Hex\"}}"
         return .Some(mmcp_resp_ok(id_raw, result))
     }
     if method == "ping" { return .Some(mmcp_resp_ok(id_raw, "{}")) }
@@ -453,11 +457,14 @@ priv fn meeting_mcp_handle_line_tz(line: str, meetings_root: str, now_ms: u64, t
                 .Bool | .Number | .Str | .Array => return .Some(mmcp_resp_err(id_raw, -32602, "Invalid params: arguments must be an object"))
             }
         }
+        if amcp_call_tool(name, args, annotations_root) is .Some(ares) {
+            return match ares { .Ok(result) => .Some(mmcp_resp_ok(id_raw, result)), .Err(msg) => .Some(mmcp_resp_err(id_raw, -32602, msg)) }
+        }
         return match mmcp_call_tool(name, args, meetings_root, now_ms, tz_at) { .Ok(result) => .Some(mmcp_resp_ok(id_raw, result)), .Err(msg) => .Some(mmcp_resp_err(id_raw, -32602, msg)) }
     }
     if method == "resources/list" { return .Some(mmcp_resp_ok(id_raw, mmcp_resources_list_json(meetings_root, tz_at))) }
     if method == "resources/templates/list" {
-        let result = "{\"resourceTemplates\":[{\"uriTemplate\":\"hex-meeting://{meeting_id}\",\"name\":\"meeting\",\"title\":\"Meeting Markdown\",\"description\":\"A meeting's metadata, stored notes, and transcript\",\"mimeType\":\"text/markdown\"}]}"
+        let result = "{\"resourceTemplates\":[{\"uriTemplate\":\"hex-meeting://{meeting_id}\",\"name\":\"meeting\",\"title\":\"Meeting Markdown\",\"description\":\"A meeting's metadata, stored notes, and transcript\",\"mimeType\":\"text/markdown\"},${amcp_resource_template_json()}]}"
         return .Some(mmcp_resp_ok(id_raw, result))
     }
     if method == "resources/read" {
@@ -465,6 +472,14 @@ priv fn meeting_mcp_handle_line_tz(line: str, meetings_root: str, now_ms: u64, t
         let .Some(params) = params_opt else { return .Some(mmcp_resp_err(id_raw, -32602, "Invalid params: missing params")) }
         if !(mmcp_kind(params) is .Some(.Object)) { return .Some(mmcp_resp_err(id_raw, -32602, "Invalid params: params must be an object")) }
         let .Some(uri) = mmcp_obj_string_field(params, "uri") else { return .Some(mmcp_resp_err(id_raw, -32602, "Invalid params: missing uri")) }
+        if uri.starts_with(amcp_RESOURCE_SCHEME) {
+            let aplen = amcp_RESOURCE_SCHEME.len()
+            let aid_end = uri.len()
+            while aid_end > aplen && uri.byte(aid_end - 1) == '/' { aid_end -= 1 }
+            let aid_part = uri[aplen..aid_end].trim()
+            if aid_part.len() == 0 { return .Some(mmcp_resp_err(id_raw, -32002, "unknown resource ${uri}")) }
+            return match amcp_resource_read_md(annotations_root, uri, aid_part) { .Ok(md) => .Some(mmcp_resp_ok(id_raw, md)), .Err(e) => .Some(mmcp_resp_err(id_raw, -32002, e)) }
+        }
         if !uri.starts_with(mmcp_RESOURCE_SCHEME) { return .Some(mmcp_resp_err(id_raw, -32002, "unknown resource ${uri}")) }
         let plen: u64 = 14
         let id_end = uri.len()
@@ -547,18 +562,22 @@ pub fn MmcpLineFramer.finish(mut f: MmcpLineFramer) -> Option<MmcpFrame> {
     .Some(mmcp_take_line_frame(mut f))
 }
 
-priv fn mmcp_handle_frame_tz(frame: MmcpFrame, meetings_root: str, now_ms: u64, tz_at: u64 -> i64) -> Option<str> needs { std.sys.Fs } {
+priv fn hex_mcp_handle_frame_tz(frame: MmcpFrame, meetings_root: str, annotations_root: str, now_ms: u64, tz_at: u64 -> i64) -> Option<str> needs { std.sys.Fs } {
     match frame {
         .TooLong => .Some(mmcp_resp_err("null", -32700, "Parse error: line too long"))
         .InvalidUtf8 => .Some(mmcp_resp_err("null", -32700, "Parse error"))
-        .Line { text } => meeting_mcp_handle_line_tz(text, meetings_root, now_ms, tz_at)
+        .Line { text } => hex_mcp_handle_line_tz(text, meetings_root, annotations_root, now_ms, tz_at)
     }
 }
 
-priv fn meeting_mcp_handle_line_live(line: str, meetings_root: str, now_ms: u64) -> Option<str> needs { std.sys.Fs, hex_host.AsrHost } {
-    meeting_mcp_handle_line_tz(line, meetings_root, now_ms, { ms => host_local_tz_offset_secs(ms) })
+priv fn mmcp_handle_frame_tz(frame: MmcpFrame, meetings_root: str, now_ms: u64, tz_at: u64 -> i64) -> Option<str> needs { std.sys.Fs } {
+    hex_mcp_handle_frame_tz(frame, meetings_root, "", now_ms, tz_at)
 }
 
-priv fn mmcp_handle_frame_live(frame: MmcpFrame, meetings_root: str, now_ms: u64) -> Option<str> needs { std.sys.Fs, hex_host.AsrHost } {
-    mmcp_handle_frame_tz(frame, meetings_root, now_ms, { ms => host_local_tz_offset_secs(ms) })
+priv fn hex_mcp_handle_line_live(line: str, meetings_root: str, annotations_root: str, now_ms: u64) -> Option<str> needs { std.sys.Fs, hex_host.AsrHost } {
+    hex_mcp_handle_line_tz(line, meetings_root, annotations_root, now_ms, { ms => host_local_tz_offset_secs(ms) })
+}
+
+priv fn hex_mcp_handle_frame_live(frame: MmcpFrame, meetings_root: str, annotations_root: str, now_ms: u64) -> Option<str> needs { std.sys.Fs, hex_host.AsrHost } {
+    hex_mcp_handle_frame_tz(frame, meetings_root, annotations_root, now_ms, { ms => host_local_tz_offset_secs(ms) })
 }

@@ -169,8 +169,8 @@ priv fn mcli_write_mcp_line(text: str) -> bool needs { std.sys.Stdio } {
     } catch { std.sys.IoError { .. } => false }
 }
 
-/// Runs the read-only Meetings MCP JSON-RPC 2.0 server over stdio with a live clock per request.
-priv fn cmd_meeting_mcp_stdio(meetings_root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, hex_host.AsrHost } {
+/// Runs the read-only Hex MCP JSON-RPC 2.0 server over stdio with a live clock per request.
+priv fn cmd_meeting_mcp_stdio(meetings_root: str, annotations_root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, hex_host.AsrHost } {
     let input = std.bytes.Bytes.new()
     let framer = MmcpLineFramer.new(MMCP_MAX_LINE_BYTES)
     let frames: Vec<MmcpFrame> = []
@@ -185,14 +185,14 @@ priv fn cmd_meeting_mcp_stdio(meetings_root: str) -> u8 needs { std.sys.Fs, std.
         frames.clear()
         framer.feed(input.view_of(), mut frames)
         for frame in frames {
-            if mmcp_handle_frame_live(frame, meetings_root, host_epoch_ms().to_u64()) is .Some(resp) {
+            if hex_mcp_handle_frame_live(frame, meetings_root, annotations_root, host_epoch_ms().to_u64()) is .Some(resp) {
                 if !mcli_write_mcp_line(resp) { return 1u8 }
             }
         }
     }
     if framer.finish() is .Some(frame) {
         if frame is MmcpFrame.Line { text } {
-            if meeting_mcp_handle_line_live(text, meetings_root, host_epoch_ms().to_u64()) is .Some(resp) {
+            if hex_mcp_handle_line_live(text, meetings_root, annotations_root, host_epoch_ms().to_u64()) is .Some(resp) {
                 let _ = mcli_write_mcp_line(resp)
             }
         }
@@ -481,7 +481,7 @@ priv fn cmd_meetings_cli(
     }
 
     if sub == "mcp" {
-        return cmd_meeting_mcp_stdio(meetings_dir)
+        return cmd_meeting_mcp_stdio(meetings_dir, acli_default_root(db_path))
     }
     if sub == "import-hex" {
         let src = if positionals.len() > 0 {

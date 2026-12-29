@@ -1,0 +1,188 @@
+/// Read-only MCP tools and resources for Hex Annotation bundles.
+namespace hex
+
+priv const amcp_RESOURCE_SCHEME: str = "hex-annotation://"
+priv const amcp_MAX_IMAGE_BYTES: u64 = 4_194_304
+
+priv fn amcp_tools_json_items() -> str {
+    let s = "{\"name\":\"list_annotations\",\"description\":\"List recorded screen annotations, newest first: id, duration, summary, bundle directory, and contact sheet path.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"limit\":{\"type\":\"integer\"}}},\"annotations\":{\"readOnlyHint\":true,\"openWorldHint\":false}}"
+    s.push(",{\"name\":\"get_annotation\",\"description\":\"Read an annotation bundle's Markdown summary and file paths (contact sheet, frames, manifest). Pass id: \\\"latest\\\" or omit id for the most recent annotation; set include_image: true to attach contact-sheet.png inline (up to 4 MiB).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"include_image\":{\"type\":\"boolean\"}}},\"annotations\":{\"readOnlyHint\":true,\"openWorldHint\":false}}")
+    s
+}
+
+priv fn amcp_resource_template_json() -> str {
+    "{\"uriTemplate\":\"hex-annotation://{annotation_id}\",\"name\":\"annotation\",\"title\":\"Annotation Markdown\",\"description\":\"An annotation bundle's Markdown summary and file paths\",\"mimeType\":\"text/markdown\"}"
+}
+
+priv fn amcp_image_mime(path: str) -> str {
+    let low = std.text.lower(path)
+    if low.ends_with(".jpg") || low.ends_with(".jpeg") { return "image/jpeg" }
+    "image/png"
+}
+
+priv fn amcp_contact_sheet_path(dir: str, rel: str) -> str {
+    if rel.len() > 0 && annot_is_safe_rel_path(rel) {
+        return path_join(dir, rel)
+    }
+    ""
+}
+
+priv fn amcp_matches_query(it: DiscoveredAnnotation, q_low: str) -> bool {
+    if q_low.len() == 0 { return true }
+    std.text.lower(it.id).contains(q_low) ||
+        std.text.lower(it.summary).contains(q_low) ||
+        std.text.lower(it.destination_title).contains(q_low)
+}
+
+priv fn amcp_query_list(args: Option<std.json.Cursor>, annotations_root: str) -> Result<str, str> needs { std.sys.Fs } {
+    let q_low = match mmcp_arg_string(args, "query") {
+        .Some(q) => std.text.lower(q.trim())
+        .None => ""
+    }
+    let lim: u64 = match mmcp_arg_u64(args, "limit") {
+        .Some(v) => v
+        .None => 20
+    }
+    if lim < 1 { lim = 1 }
+    if lim > 100 { lim = 100 }
+    let roots: Vec<str> = [annotations_root.clone()]
+    let items = annot_discover(roots.view_of())
+    if items.len() == 0 {
+        return .Ok("No annotations found.")
+    }
+    let keep: Vec<u64> = []
+    for i in 0..items.len() {
+        if amcp_matches_query(items[i], q_low) {
+            keep.push(i)
+        }
+    }
+    let total = keep.len()
+    if total == 0 {
+        return .Ok("No annotations match.")
+    }
+    let take = if total < lim { total } else { lim }
+    let out = "${take} of ${total} annotations, newest first:\n"
+    for k in 0..take {
+        let it = items[keep[k]]
+        let len_s = annot_format_length(it.duration_ms)
+        let vid = if it.has_video { "yes" } else { "no" }
+        let aud = if it.has_audio { "yes" } else { "no" }
+        let summary = if it.summary.len() > 0 { it.summary.clone() } else { "(no summary)" }
+        out.push("- ${it.id} · ${len_s} · created_at_ms=${it.created_at_ms} · \"${summary}\" · video: ${vid} · audio: ${aud}\n")
+        out.push("  dir: ${it.dir}\n")
+        let cs = amcp_contact_sheet_path(it.dir, it.contact_sheet)
+        if cs.len() > 0 {
+            out.push("  contact_sheet: ${cs}\n")
+        }
+    }
+    .Ok(out)
+}
+
+priv fn amcp_resolve_item(annotations_root: str, raw_spec: str) -> Result<DiscoveredAnnotation, str> needs { std.sys.Fs } {
+    let spec_t = raw_spec.trim()
+    let spec: str = if spec_t.len() == 0 { "latest" } else { spec_t.clone() }
+    let roots: Vec<str> = [annotations_root.clone()]
+    let items = annot_discover(roots.view_of())
+    let idx_opt: Option<u64> = if spec == "latest" {
+        if items.len() > 0 { .Some(0u64) } else { .None }
+    } else {
+        annot_resolve_id(items.view_of(), spec)
+    }
+    let .Some(idx) = idx_opt else {
+        return .Err("Annotation not found: ${spec}")
+    }
+    .Ok(items[idx].clone())
+}
+
+priv fn amcp_render_bundle_md(it: DiscoveredAnnotation, pkg: AnnotationPackage) -> (str, str) {
+    let ndir = ast_strip_trailing(it.dir)
+    let md = annot_render_summary_md(pkg.annotation, ndir)
+    if md.len() > 0 && !md.ends_with("\n") {
+        md.push("\n")
+    }
+    md.push("\nFiles:\n")
+    md.push("- bundle: ${ndir}\n")
+    md.push("- manifest: ${it.manifest_path}\n")
+    let cs_path = amcp_contact_sheet_path(ndir, pkg.annotation.contact_sheet)
+    if cs_path.len() > 0 {
+        md.push("- contact_sheet: ${cs_path}\n")
+    }
+    (md, cs_path)
+}
+
+priv fn amcp_tool_result_with_image(text: str, b64: str, mime: str) -> str {
+    let esc = json_escape_str(text)
+    let mime_esc = json_escape_str(mime)
+    "{\"content\":[{\"type\":\"text\",\"text\":\"${esc}\"},{\"type\":\"image\",\"data\":\"${b64}\",\"mimeType\":\"${mime_esc}\"}]}"
+}
+
+priv fn amcp_call_get(args: Option<std.json.Cursor>, annotations_root: str) -> Result<str, str> needs { std.sys.Fs } {
+    let raw_id = mmcp_arg_string(args, "id") ?? "latest"
+    let include_image = mmcp_arg_bool(args, "include_image") ?? false
+    let it = match amcp_resolve_item(annotations_root, raw_id) {
+        .Ok(v) => v
+        .Err(e) => return mmcp_tool_finish(.Err(e))
+    }
+    let (pkg, _) = match annot_read_dir(it.dir) {
+        .Ok(v) => v
+        .Err(e) => return mmcp_tool_finish(.Err(e))
+    }
+    let (md, cs_path) = amcp_render_bundle_md(it, pkg)
+    if include_image && cs_path.len() > 0 {
+        let is_link = (try std.sys.Fs.read_link(cs_path)).is_ok()
+        if !is_link {
+            let st_opt: Option<std.sys.Stat> = try {
+                .Some(std.sys.Fs.stat(cs_path)?)
+            } catch {
+                std.sys.IoError { .. } => .None
+            }
+            if st_opt is .Some(st) && st.kind is std.sys.FileKind.File {
+                if st.len > amcp_MAX_IMAGE_BYTES {
+                    md.push("\nNote: contact sheet exceeded 4 MiB (${st.len} bytes); read it from ${cs_path}\n")
+                } else if st.len > 0 {
+                    let bytes_opt: Option<Vec<u8>> = try {
+                        .Some(std.sys.Fs.read(cs_path)?)
+                    } catch {
+                        std.sys.IoError { .. } => .None
+                    }
+                    if bytes_opt is .Some(bytes) {
+                        if bytes.len() > amcp_MAX_IMAGE_BYTES {
+                            md.push("\nNote: contact sheet exceeded 4 MiB (${bytes.len()} bytes); read it from ${cs_path}\n")
+                        } else if bytes.len() > 0 {
+                            let b64 = std.enc.base64_str(bytes.view_of(), std.enc.Base64.Standard)
+                            let mime = amcp_image_mime(cs_path)
+                            return .Ok(amcp_tool_result_with_image(md, b64, mime))
+                        }
+                    }
+                }
+            }
+        }
+    }
+    mmcp_tool_finish(.Ok(md))
+}
+
+priv fn amcp_call_tool(name: str, args: Option<std.json.Cursor>, annotations_root: str) -> Option<Result<str, str>> needs { std.sys.Fs } {
+    if name == "list_annotations" {
+        if annotations_root.trim().len() == 0 {
+            return .Some(mmcp_tool_finish(.Ok("No annotations found.")))
+        }
+        return .Some(mmcp_tool_finish(amcp_query_list(args, annotations_root)))
+    }
+    if name == "get_annotation" {
+        if annotations_root.trim().len() == 0 {
+            return .Some(mmcp_tool_finish(.Err("No annotations directory configured.")))
+        }
+        return .Some(amcp_call_get(args, annotations_root))
+    }
+    .None
+}
+
+priv fn amcp_resource_read_md(annotations_root: str, uri: str, id_part: str) -> Result<str, str> needs { std.sys.Fs } {
+    if annotations_root.trim().len() == 0 {
+        return .Err("No annotations directory configured.")
+    }
+    let it = amcp_resolve_item(annotations_root, id_part)?
+    let (pkg, _) = annot_read_dir(it.dir)?
+    let (md, _) = amcp_render_bundle_md(it, pkg)
+    .Ok("{\"contents\":[{\"uri\":\"${json_escape_str(uri)}\",\"mimeType\":\"text/markdown\",\"text\":\"${json_escape_str(md)}\"}]}")
+}

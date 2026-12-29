@@ -463,10 +463,9 @@ priv fn apply_extra_settings_action(mut app: LiveRuntime, act: ExtraSettingsActi
         ExtraSettingsAction.RunOnboarding => {
             start_live_onboarding_in_window(mut app, true, mut db)
         }
-        ExtraSettingsAction.CopyAgentPrompt => {
-            let ok = host_paste_copy_user(agent_setup_prompt())
-            app.history.status_note = if ok { "Copied agent prompt" } else { "Copy failed" }
-        }
+        ExtraSettingsAction.OpenAgentSetup => open_agent_setup_sheet_with(mut app, false)
+        ExtraSettingsAction.CopyAgentSnippet { tab } => copy_agent_setup_snippet(mut app, tab)
+        ExtraSettingsAction.CopyAgentPrompt => copy_agent_setup_prompt(mut app)
         ExtraSettingsAction.ImportFromHex => run_ui_import_from_hex(mut app, mut db)
     }
     if app.hud.haptics_enabled { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
@@ -773,6 +772,7 @@ priv fn apply_capture_setting_action(mut app: LiveRuntime, act: CaptureSettingAc
                 haptic_ok = false
             }
         }
+        CaptureSettingAction.OpenAgentSetup => open_agent_setup_sheet(mut app)
         CaptureSettingAction.ShowIntro => reopen_capture_intro(mut app)
     }
     if save_cap && !persist_live_capture_settings(mut app, mut db) {

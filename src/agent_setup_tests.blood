@@ -1,0 +1,246 @@
+/// Unit tests for the Agent setup modal sheet: geometry, JSON/CLI snippets, dispatch,
+/// Dark/Light rendering across all tabs, and `--demo` token parsing.
+namespace hex
+
+priv fn as_test_down(x: f32, y: f32) -> ui.engine.HostEvent {
+    ui.engine.HostEvent {
+        kind: ui.engine.EV_DOWN,
+        mods: 0u32,
+        a: (x * 16.0).to_i32(),
+        b: (y * 16.0).to_i32(),
+        t_ns: 0u64,
+    }
+}
+
+priv fn as_test_down_rect(r: ui.Rect) -> ui.engine.HostEvent {
+    as_test_down(r.x + r.w * 0.5, r.y + r.h * 0.5)
+}
+
+priv fn as_test_key(code: i32, mods: u32) -> ui.engine.HostEvent {
+    ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods, a: code, b: 0i32, t_ns: 0u64 }
+}
+
+priv fn as_test_parse_mcp_json(raw: str, root_key: str, want_bin: str) -> bool fails { std.json.Bad } {
+    let src = raw.clone()
+    let bytes: [u8] = src
+    let scan = std.json.Cursor.new(bytes)
+    let is_obj = match scan.next_doc()? {
+        .Some(doc) => doc.kind()? is .Object
+        .None => false
+    }
+    if !is_obj || !scan.at_end() { return false }
+    let root = std.json.Cursor.new(bytes)
+    let .Some(servers) = root.get_field(root_key)? else { return false }
+    let .Some(hex_obj) = servers.get_field("hex")? else { return false }
+    let .Some(cmd_cur) = hex_obj.get_field("command")? else { return false }
+    let cmd = cmd_cur.as_str()?
+    let .Some(args_cur) = hex_obj.get_field("args")? else { return false }
+    let it = args_cur
+    let .Some(first) = it.next_elem()? else { return false }
+    let arg0 = first.as_str()?
+    let extra = it.next_elem()?
+    cmd == want_bin && arg0 == "mcp" && extra is .None
+}
+
+priv fn as_test_check_mcp_json(raw: str, root_key: str, want_bin: str) -> bool {
+    try { as_test_parse_mcp_json(raw, root_key, want_bin)? } catch { std.json.Bad { .. } => false }
+}
+
+test "agent setup card fits 660x560 and 880x660 with fixed height and zero scroll" {
+    let s = AgentSetupState {}
+    s.open_reset(true)
+
+    let lay_sm = agent_setup_layout(660.0, 560.0, s)
+    assert lay_sm.card.x >= 0.0 && lay_sm.card.y >= 0.0
+    assert lay_sm.card.x + lay_sm.card.w <= 660.0
+    assert lay_sm.card.y + lay_sm.card.h <= 560.0
+    if !std.os.windows() {
+        assert lay_sm.content_h <= lay_sm.body_clip.h
+        assert lay_sm.max_scroll == 0.0
+    }
+
+    let lay_lg = agent_setup_layout(880.0, 660.0, s)
+    assert lay_lg.card.x >= 0.0 && lay_lg.card.y >= 0.0
+    assert lay_lg.card.x + lay_lg.card.w <= 880.0
+    assert lay_lg.card.y + lay_lg.card.h <= 660.0
+    assert lay_lg.content_h <= lay_lg.body_clip.h
+    assert lay_lg.max_scroll == 0.0
+
+    // Card height stays identical across all 4 tabs and both copied states.
+    for tab in [AgentMcpTab.Json, AgentMcpTab.Command, AgentMcpTab.Codex, AgentMcpTab.Zed] {
+        s.tab = tab
+        let lt = agent_setup_layout(880.0, 660.0, s)
+        assert lt.card.h == lay_lg.card.h && lt.mcp_card.h == lay_lg.mcp_card.h
+        assert lt.seg.x + lt.seg.w < lt.copy_btn.x
+    }
+}
+
+test "agent setup snippets are valid JSON for Json/Zed and include mcp for Command/Codex" {
+    let bin = agent_setup_bin()
+    let js = AgentMcpTab.Json.snippet(bin)
+    let zs = AgentMcpTab.Zed.snippet(bin)
+    assert js.lines().len() == 8 && zs.lines().len() == 8
+    assert as_test_check_mcp_json(js, "mcpServers", bin)
+    assert as_test_check_mcp_json(zs, "context_servers", bin)
+
+    // Escaping preserves backslashes and quotes in custom binary paths.
+    let weird = "C:\\Program Files\\Hex \"App\"\\blood-hex.com"
+    assert as_test_check_mcp_json(AgentMcpTab.Json.snippet(weird), "mcpServers", weird)
+    assert as_test_check_mcp_json(AgentMcpTab.Zed.snippet(weird), "context_servers", weird)
+
+    let cmd = AgentMcpTab.Command.snippet(bin)
+    let cdx = AgentMcpTab.Codex.snippet(bin)
+    assert cmd == "${bin} mcp" && cmd.lines().len() == 1
+    assert cdx == "codex mcp add hex -- ${bin} mcp" && cdx.lines().len() == 1
+    assert !cdx.starts_with("$")
+
+    assert AgentMcpTab.Json.copy_note() == "Copied MCP config"
+    assert AgentMcpTab.Zed.copy_note() == "Copied MCP config"
+    assert AgentMcpTab.Command.copy_note() == "Copied MCP command"
+    assert AgentMcpTab.Codex.copy_note() == "Copied MCP command"
+}
+
+test "agent setup dispatch handles tabs, copy feedback, scroll, and dismissal" {
+    let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.right_option())
+    let st = HistoryUiState.new()
+    st.width = 880.0
+    st.height = 660.0
+    st.agent_setup.open_reset(true)
+
+    provide { ui.WindowHost } {
+        let lay = agent_setup_layout(st.width, st.height, st.agent_setup)
+        // Copy snippet on JSON tab.
+        assert companion_dispatch(mut st, 0, snap, as_test_down_rect(lay.copy_btn)) == .ExtraSettings { act: .CopyAgentSnippet { tab: .Json } }
+        assert st.agent_setup.copied is .Snippet
+
+        // Switching to Codex tab resets .Snippet copied state.
+        let labels = agent_setup_tab_labels()
+        let codex_x = segment_x(lay.seg, labels, 2u64) + segment_w(labels[2]) * 0.5
+        let seg_y = lay.seg.y + lay.seg.h * 0.5
+        assert companion_dispatch(mut st, 0, snap, as_test_down(codex_x, seg_y)) == .None
+        assert st.agent_setup.tab is .Codex
+        assert st.agent_setup.copied is .None
+
+        // Copy snippet on Codex tab returns Codex.
+        let lay2 = agent_setup_layout(st.width, st.height, st.agent_setup)
+        assert companion_dispatch(mut st, 0, snap, as_test_down_rect(lay2.copy_btn)) == .ExtraSettings { act: .CopyAgentSnippet { tab: .Codex } }
+        assert st.agent_setup.copied is .Snippet
+
+        // Copy prompt returns CopyAgentPrompt and persists across tab switch.
+        assert companion_dispatch(mut st, 0, snap, as_test_down_rect(lay2.prompt_btn)) == .ExtraSettings { act: .CopyAgentPrompt }
+        assert st.agent_setup.copied is .Prompt
+        let zed_x = segment_x(lay2.seg, labels, 3u64) + segment_w(labels[3]) * 0.5
+        assert companion_dispatch(mut st, 0, snap, as_test_down(zed_x, seg_y)) == .None
+        assert st.agent_setup.tab is .Zed
+        assert st.agent_setup.copied is .Prompt
+
+        // Esc closes.
+        assert companion_dispatch(mut st, 0, snap, as_test_key(27i32, 0u32)) == .None
+        assert !st.agent_setup.open && st.agent_setup.copied is .None
+
+        // Return closes.
+        st.agent_setup.open_reset(false)
+        assert companion_dispatch(mut st, 0, snap, as_test_key(13i32, 0u32)) == .None
+        assert !st.agent_setup.open
+
+        // Done button closes.
+        st.agent_setup.open_reset(false)
+        let lay3 = agent_setup_layout(st.width, st.height, st.agent_setup)
+        assert companion_dispatch(mut st, 0, snap, as_test_down_rect(lay3.done_btn)) == .None
+        assert !st.agent_setup.open
+
+        // Esc chip closes.
+        st.agent_setup.open_reset(false)
+        assert companion_dispatch(mut st, 0, snap, as_test_down_rect(lay3.esc_chip)) == .None
+        assert !st.agent_setup.open
+
+        // Backdrop click closes; inside-card blank click keeps open.
+        st.agent_setup.open_reset(true)
+        assert companion_dispatch(mut st, 0, snap, as_test_down(lay3.card.x + 8.0, lay3.card.y + 8.0)) == .None
+        assert st.agent_setup.open
+        assert companion_dispatch(mut st, 0, snap, as_test_down(4.0, 4.0)) == .None
+        assert !st.agent_setup.open
+
+        // Opening shortcuts (Cmd+/) or Quick Find (Cmd+K) closes agent setup.
+        st.agent_setup.open_reset(true)
+        assert companion_dispatch(mut st, 0, snap, as_test_key(47i32, 1u32)) == .None
+        assert !st.agent_setup.open && st.shortcuts.open
+        st.shortcuts.close()
+        st.agent_setup.open_reset(true)
+        assert companion_dispatch(mut st, 0, snap, as_test_key(107i32, 1u32)) == .FindOpened
+        assert !st.agent_setup.open && st.find.open
+        st.find.close()
+
+        // Tiny window scrolls and clamps within 0..max_scroll.
+        st.height = 380.0
+        st.agent_setup.open_reset(true)
+        let tiny = agent_setup_layout(st.width, st.height, st.agent_setup)
+        assert tiny.max_scroll > 0.0
+        let sc_down = ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: 0u32, a: 0i32, b: -12800i32, t_ns: 0u64 }
+        assert companion_dispatch(mut st, 0, snap, sc_down) == .None
+        assert st.agent_setup.scroll_y == tiny.max_scroll
+        let sc_up = ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: 0u32, a: 0i32, b: 12800i32, t_ns: 0u64 }
+        assert companion_dispatch(mut st, 0, snap, sc_up) == .None
+        assert st.agent_setup.scroll_y == 0.0
+
+        // EV_QUIT returns .Close.
+        let quit = ui.engine.HostEvent { kind: ui.engine.EV_QUIT, mods: 0u32, a: 0i32, b: 0i32, t_ns: 0u64 }
+        assert companion_dispatch(mut st, 0, snap, quit) == .Close
+    }
+}
+
+test "draw_agent_setup_sheet renders all 4 tabs in dark and light palettes" {
+    let full = ui.Rect.new(0.0, 0.0, 880.0, 660.0)
+    let st = HistoryUiState.new()
+    st.width = 880.0
+    st.height = 660.0
+    for is_light in [false, true] {
+        let pal = if is_light { Palette.light() } else { Palette.dark() }
+        for tab in [AgentMcpTab.Json, AgentMcpTab.Command, AgentMcpTab.Codex, AgentMcpTab.Zed] {
+            let running = !(tab is .Zed)
+            st.agent_setup.open_reset(running)
+            st.agent_setup.tab = tab
+            if tab is .Codex { st.agent_setup.copied = .Snippet }
+            let fb = ui.engine.FrameBuffers.new()
+            let tb: Vec<u8> = []
+            draw_agent_setup_sheet(mut fb, mut tb, st, full, pal)
+            let drawn = std.text.from_utf8(tb) ?? ""
+            assert fb.quads.len() > 0 && fb.runs.len() > 0
+            assert drawn.contains("Agent setup") && drawn.contains("Direct delivery")
+            assert drawn.contains("OpenCode") && drawn.contains("MCP server")
+            assert drawn.contains("7 read-only tools") && drawn.contains("Any other agent")
+            assert drawn.contains("Setup prompt") && drawn.contains("Done")
+            assert drawn.contains("Local stdio only · nothing leaves this device")
+            assert drawn.contains(if running { "Connected" } else { "Auto-detected" })
+            assert drawn.contains(tab.hint())
+            if tab is .Codex {
+                assert drawn.contains("Copied") && drawn.contains("$ ")
+            } else {
+                assert drawn.contains("Copy")
+            }
+        }
+    }
+}
+
+test "CompanionDemo parses and applies all agent-setup tokens" {
+    let d1 = CompanionDemo.parse("agent-setup").ok() ?? CompanionDemo {}
+    let d2 = CompanionDemo.parse("agent-setup-cmd").ok() ?? CompanionDemo {}
+    let d3 = CompanionDemo.parse("agent-setup-codex").ok() ?? CompanionDemo {}
+    let d4 = CompanionDemo.parse("agent-setup-zed,light").ok() ?? CompanionDemo {}
+    assert d1.agent_setup == 1u8 && d2.agent_setup == 2u8 && d3.agent_setup == 3u8 && d4.agent_setup == 4u8 && d4.light
+    assert CompanionDemo.parse("agent-setup-bogus") is .Err
+
+    let st = HistoryUiState.new()
+    let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.right_option())
+    apply_companion_demo(mut st, mut snap, d1, "Parakeet", 1_000_000)
+    assert st.agent_setup.open && st.agent_setup.tab is .Json && st.agent_setup.opencode_running && st.agent_setup.copied is .None
+
+    apply_companion_demo(mut st, mut snap, d2, "Parakeet", 1_000_000)
+    assert st.agent_setup.open && st.agent_setup.tab is .Command && st.agent_setup.opencode_running
+
+    apply_companion_demo(mut st, mut snap, d3, "Parakeet", 1_000_000)
+    assert st.agent_setup.open && st.agent_setup.tab is .Codex && st.agent_setup.opencode_running && st.agent_setup.copied is .Snippet
+
+    apply_companion_demo(mut st, mut snap, d4, "Parakeet", 1_000_000)
+    assert st.agent_setup.open && st.agent_setup.tab is .Zed && !st.agent_setup.opencode_running && st.agent_setup.copied is .None
+}

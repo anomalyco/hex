@@ -147,6 +147,7 @@ pub struct HistoryUiState {
     priv modes: ModesUiState = ModesUiState {}
     priv find: FindPopoverState = FindPopoverState {}
     priv shortcuts: ShortcutsSheetState = ShortcutsSheetState {}
+    priv agent_setup: AgentSetupState = AgentSetupState {}
     priv labs_ui: LabsUiState = LabsUiState {}
     priv onboarding: OnboardingState = OnboardingState {}
     priv stop_phrase_text: str = DEFAULT_STOP_PHRASE
@@ -334,6 +335,7 @@ priv fn companion_apply_resize(mut st: HistoryUiState, snap: SettingsSnap, a: i3
         clamp_meetings_list_scroll(mut st)
         clamp_meeting_detail_scroll(mut st)
         clamp_page_scroll(mut st, snap)
+        agent_setup_clamp_scroll(mut st.agent_setup, nw, nh)
         st.dirty = true
     }
 }
@@ -367,6 +369,7 @@ priv fn companion_dispatch(mut st: HistoryUiState, host: u64, snap: SettingsSnap
             return .None
         }
         st.find.close()
+        st.agent_setup.close()
         st.blur_fields()
         st.shortcuts.open_reset()
         st.dirty = true
@@ -381,6 +384,7 @@ priv fn companion_dispatch(mut st: HistoryUiState, host: u64, snap: SettingsSnap
             st.dirty = true
             return .None
         }
+        st.agent_setup.close()
         st.blur_fields()
         st.find.open_reset()
         st.dirty = true
@@ -388,6 +392,9 @@ priv fn companion_dispatch(mut st: HistoryUiState, host: u64, snap: SettingsSnap
     }
     if st.find.open && ev.kind != ui.engine.EV_RESIZE {
         return find_popover_dispatch(mut st, host, ev)
+    }
+    if st.agent_setup.open && ev.kind != ui.engine.EV_RESIZE {
+        return agent_setup_dispatch(mut st, ev)
     }
     if labs_pane_field_event(mut st, host, ev) is .Some(action) { return action }
     if st.field_event(host, ev) is .Some(action) { return action }

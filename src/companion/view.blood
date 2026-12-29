@@ -384,6 +384,8 @@ priv fn build_companion_frame(
         draw_drop_overlay(mut fb, mut tb, st.width, st.height, pal)
     } else if st.shortcuts.open {
         draw_shortcuts_sheet(mut fb, mut tb, st, snap, full, pal)
+    } else if st.agent_setup.open {
+        draw_agent_setup_sheet(mut fb, mut tb, st, full, pal)
     } else {
         draw_find_popover(mut fb, mut tb, st, full, pal)
     }
