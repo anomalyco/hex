@@ -135,6 +135,14 @@ static inline NSRect thumbFrameForSlot(NSRect vf, uint64_t corner, NSUInteger sl
     return NSMakeRect(round(x), round(y), kCardW, kCardH);
 }
 
+static inline NSUInteger thumbMaxFitForHeight(CGFloat visibleHeight) {
+    CGFloat room = visibleHeight - 2.0 * kInset;
+    NSUInteger maxFit = room >= kCardH ? (NSUInteger)floor((room + kGap) / (kCardH + kGap)) : 1;
+    if (maxFit > kMaxCardsCap) maxFit = kMaxCardsCap;
+    if (maxFit < 1) maxFit = 1;
+    return maxFit;
+}
+
 static inline NSRect thumbHintFrame(NSRect vf, uint64_t corner, CGFloat w, CGFloat h) {
     BOOL left = (corner == 0 || corner == 2);
     BOOL top = (corner == 0 || corner == 1);

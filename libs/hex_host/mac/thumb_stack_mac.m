@@ -7,6 +7,7 @@
 #import "hex_glass_kit.h"
 #import "hex_host.h"
 #import "thumb_stack_geom.h"
+#import "thumb_stack_display.h"
 #import "thumb_stack_views.h"
 #import <dispatch/dispatch.h>
 #import <os/lock.h>
@@ -28,6 +29,7 @@ static uint64_t gSeq, gClearSeq;
 static atomic_bool gThumbAutoClose = false;
 static atomic_bool gThumbConfirmDelete = false;
 static atomic_uint_fast64_t gThumbStackOrder = 0;
+static _Atomic uint64_t gThumbTargetDid = 0;
 static BOOL gSwallowSwipeMomentum = NO;
 #ifdef HEX_THUMB_TEST
 static BOOL (*gThumbConfirmHook)(NSString *path) = NULL;
@@ -343,31 +345,6 @@ static void thumbEnqueue(uint64_t action, NSString *path, uint64_t token) {
 - (NSMenu *)menuForEvent:(NSEvent *)e { (void)e; return [self buildMenuFull:YES]; }
 - (void)menuWillOpen:(NSMenu *)m { (void)m; self.menuOpen = YES; [self syncButtons]; [self setNeedsDisplay:YES]; [self updateIdleTimer]; }
 - (void)menuDidClose:(NSMenu *)m { (void)m; self.menuOpen = NO; [self syncButtons]; [self setNeedsDisplay:YES]; [self updateIdleTimer]; }
-- (void)drawCircle:(CGContextRef)cg at:(CGPoint)c side:(CGFloat)side glyph:(ThumbGlyph)g btn:(ThumbHitButton *)btn {
-    CGFloat pt = g == ThumbGlyphClose ? 10.5 : g == ThumbGlyphDots ? 13.0 : 12.0;
-    hg_draw_puck(cg, c, side, thumbSymbol(g), pt, g == ThumbGlyphClose ? NSFontWeightSemibold : NSFontWeightMedium,
-                 (HgTouch){ btn.pointerInside, btn.isHighlighted, 0.0 }, g == ThumbGlyphTrash);
-}
-- (void)drawCopyPill:(CGContextRef)cg face:(CGRect)face {
-    HgTouch at = { self.btnCopy.pointerInside, self.btnCopy.isHighlighted, 0.0 };
-    CGFloat k = hg_press_scale(at.press), midX = CGRectGetMidX(face), midY = CGRectGetMidY(face);
-    CGRect r = CGRectMake(midX - face.size.width * k * 0.5, midY - face.size.height * k * 0.5, face.size.width * k, face.size.height * k);
-    hg_draw_control(cg, r, r.size.height * 0.5, HG_SOLID, at, YES);
-    NSColor *ink = hg_control_ink(HG_SOLID, at, NO, YES);
-    NSString *label = self.copied ? @"Copied" : @"Copy";
-    CGFloat iconW = 14.0, gap = 8.0, lw = hg_text_w(label, HG_F_STRONG);
-    CGFloat x = round(midX - (iconW + gap + lw) * 0.5);
-    hg_draw_symbol(cg, thumbSymbol(self.copied ? ThumbGlyphCheck : ThumbGlyphCopy), 12.0, NSFontWeightSemibold, x + iconW * 0.5, midY, self.copied ? hg_rgba(0x1B8F45, 1.0) : ink);
-    hg_text(cg, label, HG_F_STRONG, x + iconW + gap, midY, lw + 1.0, -1, ink);
-}
-- (void)drawEditCircle:(CGContextRef)cg at:(CGPoint)c glyph:(ThumbGlyph)g {
-    HgTouch at = { self.btnEdit.pointerInside, self.btnEdit.isHighlighted, 0.0 };
-    CGFloat s = kEditFace * hg_press_scale(at.press);
-    CGRect r = CGRectMake(c.x - s * 0.5, c.y - s * 0.5, s, s);
-    hg_draw_control(cg, r, s * 0.5, HG_SOLID, at, YES);
-    NSColor *ink = hg_control_ink(HG_SOLID, at, NO, YES);
-    hg_draw_symbol(cg, thumbSymbol(g), 12.5, NSFontWeightMedium, c.x, c.y, ink);
-}
 - (void)drawRect:(NSRect)dirtyRect {
     (void)dirtyRect;
     CGContextRef cg = [[NSGraphicsContext currentContext] CGContext];
@@ -398,12 +375,12 @@ static void thumbEnqueue(uint64_t action, NSString *path, uint64_t token) {
         BOOL rec = (self.kind == 1);
         ThumbCardLayout lay = thumbCardLayout(kCardW, kCardH);
         CGFloat lC = kCorner + kTarget * 0.5, rC = kCardW - lC, tC = lC, bC = kCardH - lC;
-        [self drawCircle:cg at:CGPointMake(lC, tC) side:kCornerFace glyph:ThumbGlyphClose btn:self.btnDismiss];
-        [self drawCircle:cg at:CGPointMake(rC, tC) side:kCornerFace glyph:(rec ? ThumbGlyphPlay : ThumbGlyphPin) btn:self.btnTopRight];
-        [self drawCopyPill:cg face:lay.copyFace];
-        [self drawEditCircle:cg at:lay.editCenter glyph:(rec ? ThumbGlyphScissors : ThumbGlyphPencil)];
-        [self drawCircle:cg at:CGPointMake(lC, bC) side:kCornerFace glyph:ThumbGlyphTrash btn:self.btnTrash];
-        [self drawCircle:cg at:CGPointMake(rC, bC) side:kCornerFace glyph:rec ? ThumbGlyphFolder : ThumbGlyphDots btn:self.btnTrailing];
+        thumbDrawCircle(cg, CGPointMake(lC, tC), kCornerFace, ThumbGlyphClose, self.btnDismiss);
+        thumbDrawCircle(cg, CGPointMake(rC, tC), kCornerFace, rec ? ThumbGlyphPlay : ThumbGlyphPin, self.btnTopRight);
+        thumbDrawCopyPill(cg, lay.copyFace, self.btnCopy, self.copied);
+        thumbDrawEditCircle(cg, lay.editCenter, rec ? ThumbGlyphScissors : ThumbGlyphPencil, self.btnEdit);
+        thumbDrawCircle(cg, CGPointMake(lC, bC), kCornerFace, ThumbGlyphTrash, self.btnTrash);
+        thumbDrawCircle(cg, CGPointMake(rC, bC), kCornerFace, rec ? ThumbGlyphFolder : ThumbGlyphDots, self.btnTrailing);
     }
     CGContextRestoreGState(cg);
 }
@@ -481,12 +458,13 @@ static void thumbEnqueue(uint64_t action, NSString *path, uint64_t token) {
 @end
 @interface ThumbStackManager : NSObject
 @property (nonatomic, strong) NSMutableArray<ThumbCardView *> *cards;
-@property (nonatomic, assign) uint64_t corner, stackOrder;
+@property (nonatomic, assign) uint64_t corner, stackOrder, displayID;
 @property (nonatomic, assign) BOOL confirmingDelete;
 @property (nonatomic, strong, nullable) NSPanel *hintPanel;
 @property (nonatomic, strong, nullable) NSTimer *hintTimer;
 + (instancetype)shared;
 - (void)pushPath:(NSString *)path kind:(uint64_t)kind corner:(uint64_t)corner token:(uint64_t)token;
+- (void)setTargetDisplay:(uint64_t)did;
 - (void)clearUpTo:(uint64_t)clearSeq; - (void)syncAutoClose; - (void)syncConfirmDelete;
 - (void)resolveDeleteForPath:(NSString *)path deleted:(BOOL)deleted;
 - (void)syncStackOrder; - (void)showHint:(NSString *)text;
@@ -498,19 +476,46 @@ static void thumbEnqueue(uint64_t action, NSString *path, uint64_t token) {
     if ((self = [super init])) {
         _cards = [NSMutableArray array];
         _stackOrder = atomic_load_explicit(&gThumbStackOrder, memory_order_acquire);
+        _displayID = atomic_load_explicit(&gThumbTargetDid, memory_order_acquire);
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(screensDidChange:)
+                                                     name:NSApplicationDidChangeScreenParametersNotification
+                                                   object:nil];
     }
     return self;
 }
-- (NSRect)visibleFrame { NSScreen *s = [NSScreen mainScreen] ?: NSScreen.screens.firstObject; return s ? s.visibleFrame : NSMakeRect(0, 0, 1280, 800); }
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+- (void)screensDidChange:(NSNotification *)note {
+    (void)note;
+    if (self.cards.count == 0) return;
+    [self trimToFit];
+    [self reflowAnimated:NO];
+}
+- (void)setTargetDisplay:(uint64_t)did {
+    uint64_t resolved = did;
+    if (resolved == 0u) {
+        NSScreen *s = thumbResolveScreen(0u, YES);
+        resolved = s ? thumbScreenDid(s) : 0u;
+    }
+    if (self.displayID == resolved) return;
+    self.displayID = resolved;
+    if (self.cards.count > 0) {
+        [self trimToFit];
+        [self reflowAnimated:NO];
+    }
+}
+- (NSRect)visibleFrame {
+    NSScreen *s = thumbResolveScreen(self.displayID, self.displayID == 0u);
+    return s ? s.visibleFrame : NSMakeRect(0, 0, 1280, 800);
+}
 - (NSRect)frameForIndex:(NSUInteger)i {
     NSUInteger slot = thumbSlotIndex(i, self.cards.count, self.stackOrder);
     return thumbFrameForSlot([self visibleFrame], self.corner, slot);
 }
 - (void)trimToFit {
-    CGFloat room = NSHeight([self visibleFrame]) - 2.0 * kInset;
-    NSUInteger maxFit = room >= kCardH ? (NSUInteger)floor((room + kGap) / (kCardH + kGap)) : 1;
-    if (maxFit > kMaxCardsCap) maxFit = kMaxCardsCap;
-    if (maxFit < 1) maxFit = 1;
+    NSUInteger maxFit = thumbMaxFitForHeight(NSHeight([self visibleFrame]));
     while (self.cards.count > maxFit) {
         NSUInteger evict = self.cards.count - 1u;
         for (NSUInteger k = self.cards.count; k > 0; k--) {
@@ -738,6 +743,11 @@ uint64_t hex_mac_thumb_show_hint(const uint8_t *text, uint64_t text_len) {
     runOnMain(^{ [[ThumbStackManager shared] showHint:msg]; });
     return 1;
 }
+uint64_t hex_mac_thumb_set_display(uint64_t did) {
+    atomic_store_explicit(&gThumbTargetDid, did, memory_order_release);
+    if (NSApp) runOnMain(^{ [[ThumbStackManager shared] setTargetDisplay:did]; });
+    return 1;
+}
 uint64_t hex_mac_thumb_clear(void) {
     if (!NSApp) return 0;
     os_unfair_lock_lock(&gLock); gHead = gTail = gCount = 0; uint64_t cseq = ++gSeq; gClearSeq = cseq; os_unfair_lock_unlock(&gLock);
@@ -746,13 +756,7 @@ uint64_t hex_mac_thumb_clear(void) {
 }
 
 #ifdef HEX_PARITY_SNAPSHOT
-@interface ThumbSnapStackView : NSView
-@end
-@implementation ThumbSnapStackView
-- (BOOL)isFlipped { return YES; }
-@end
 NSView *hex_snap_thumb_card(NSImage *image, BOOL is_recording, BOOL has_audio, double duration_sec, uint64_t file_bytes, BOOL hovered, BOOL copied, BOOL dark);
-NSView *hex_snap_thumb_stack(NSArray<NSView *> *cards);
 NSView *hex_snap_thumb_card(NSImage *image, BOOL is_recording, BOOL has_audio, double duration_sec, uint64_t file_bytes, BOOL hovered, BOOL copied, BOOL dark) {
     ThumbCardView *v = [[ThumbCardView alloc] initWithPath:@"" kind:(is_recording ? 1u : 0u) snapshot:YES];
     v.forceDark = dark; v.hasAudio = has_audio; v.hasDuration = is_recording;
@@ -768,21 +772,5 @@ NSView *hex_snap_thumb_card(NSImage *image, BOOL is_recording, BOOL has_audio, d
     }
     [v setNeedsDisplay:YES];
     return v;
-}
-NSView *hex_snap_thumb_stack(NSArray<NSView *> *cards) {
-    if (cards.count == 0) return [[ThumbSnapStackView alloc] initWithFrame:NSZeroRect];
-    CGFloat maxW = kCardW, totalH = 0.0;
-    for (NSUInteger i = 0; i < cards.count; i++) {
-        maxW = MAX(maxW, cards[i].frame.size.width);
-        totalH += cards[i].frame.size.height + (i > 0 ? kGap : 0.0);
-    }
-    ThumbSnapStackView *root = [[ThumbSnapStackView alloc] initWithFrame:NSMakeRect(0, 0, maxW, totalH)];
-    root.wantsLayer = YES;
-    CGFloat y = 0.0;
-    for (NSView *c in cards) {
-        c.frame = NSMakeRect(maxW - c.frame.size.width, y, c.frame.size.width, c.frame.size.height);
-        [root addSubview:c]; y += c.frame.size.height + kGap;
-    }
-    return root;
 }
 #endif

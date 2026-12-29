@@ -290,4 +290,57 @@ static inline void thumbDrawBadge(CGContextRef cg, uint64_t kind, BOOL hasDurati
     }
 }
 
+static inline void thumbDrawCircle(CGContextRef cg, CGPoint c, CGFloat side, ThumbGlyph g, ThumbHitButton *btn) {
+    CGFloat pt = g == ThumbGlyphClose ? 10.5 : g == ThumbGlyphDots ? 13.0 : 12.0;
+    hg_draw_puck(cg, c, side, thumbSymbol(g), pt, g == ThumbGlyphClose ? NSFontWeightSemibold : NSFontWeightMedium,
+                 (HgTouch){ btn.pointerInside, btn.isHighlighted, 0.0 }, g == ThumbGlyphTrash);
+}
+
+static inline void thumbDrawCopyPill(CGContextRef cg, CGRect face, ThumbHitButton *btn, BOOL copied) {
+    HgTouch at = { btn.pointerInside, btn.isHighlighted, 0.0 };
+    CGFloat k = hg_press_scale(at.press), midX = CGRectGetMidX(face), midY = CGRectGetMidY(face);
+    CGRect r = CGRectMake(midX - face.size.width * k * 0.5, midY - face.size.height * k * 0.5, face.size.width * k, face.size.height * k);
+    hg_draw_control(cg, r, r.size.height * 0.5, HG_SOLID, at, YES);
+    NSColor *ink = hg_control_ink(HG_SOLID, at, NO, YES);
+    NSString *label = copied ? @"Copied" : @"Copy";
+    CGFloat iconW = 14.0, gap = 8.0, lw = hg_text_w(label, HG_F_STRONG);
+    CGFloat x = round(midX - (iconW + gap + lw) * 0.5);
+    hg_draw_symbol(cg, thumbSymbol(copied ? ThumbGlyphCheck : ThumbGlyphCopy), 12.0, NSFontWeightSemibold, x + iconW * 0.5, midY, copied ? hg_rgba(0x1B8F45, 1.0) : ink);
+    hg_text(cg, label, HG_F_STRONG, x + iconW + gap, midY, lw + 1.0, -1, ink);
+}
+
+static inline void thumbDrawEditCircle(CGContextRef cg, CGPoint c, ThumbGlyph g, ThumbHitButton *btn) {
+    HgTouch at = { btn.pointerInside, btn.isHighlighted, 0.0 };
+    CGFloat s = kEditFace * hg_press_scale(at.press);
+    CGRect r = CGRectMake(c.x - s * 0.5, c.y - s * 0.5, s, s);
+    hg_draw_control(cg, r, s * 0.5, HG_SOLID, at, YES);
+    NSColor *ink = hg_control_ink(HG_SOLID, at, NO, YES);
+    hg_draw_symbol(cg, thumbSymbol(g), 12.5, NSFontWeightMedium, c.x, c.y, ink);
+}
+
+#ifdef HEX_PARITY_SNAPSHOT
+@interface ThumbSnapStackView : NSView
+@end
+@implementation ThumbSnapStackView
+- (BOOL)isFlipped { return YES; }
+@end
+NSView *hex_snap_thumb_stack(NSArray<NSView *> *cards);
+NSView *hex_snap_thumb_stack(NSArray<NSView *> *cards) {
+    if (cards.count == 0) return [[ThumbSnapStackView alloc] initWithFrame:NSZeroRect];
+    CGFloat maxW = kCardW, totalH = 0.0;
+    for (NSUInteger i = 0; i < cards.count; i++) {
+        maxW = MAX(maxW, cards[i].frame.size.width);
+        totalH += cards[i].frame.size.height + (i > 0 ? kGap : 0.0);
+    }
+    ThumbSnapStackView *root = [[ThumbSnapStackView alloc] initWithFrame:NSMakeRect(0, 0, maxW, totalH)];
+    root.wantsLayer = YES;
+    CGFloat y = 0.0;
+    for (NSView *c in cards) {
+        c.frame = NSMakeRect(maxW - c.frame.size.width, y, c.frame.size.width, c.frame.size.height);
+        [root addSubview:c]; y += c.frame.size.height + kGap;
+    }
+    return root;
+}
+#endif
+
 #endif

@@ -247,6 +247,10 @@ pub fn linux_thumb_set_stack_order(_order: u64) -> u64 { 1 }
 pub fn linux_thumb_show_hint(_text: [u8]) -> u64 { 0 }
 
 @target(os: "linux")
+@export("hex_mac_thumb_set_display")
+pub fn linux_thumb_set_display(_did: u64) -> u64 { 1 }
+
+@target(os: "linux")
 @export("hex_mac_pin_open")
 pub fn linux_pin_open(_path: [u8]) -> u64 { 0 }
 

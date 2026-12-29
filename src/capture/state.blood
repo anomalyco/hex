@@ -601,10 +601,18 @@ priv fn capture_phase_slug(phase: CapturePhase) -> str {
 priv struct CaptureShotTarget {
     mode: CaptureMode
     target_id: u64 = 0
+    display_id: u64 = 0
     x: f64 = 0.0
     y: f64 = 0.0
     w: f64 = 0.0
     h: f64 = 0.0
+}
+
+/// Resolves the Quick Access anchor display for a still shot without forwarding a window ID.
+@budget(max_heap_allocs: 0)
+priv fn capture_shot_display_id(shot: CaptureShotTarget) -> u64 {
+    if shot.display_id != 0 { return shot.display_id }
+    if shot.mode is .Window { 0u64 } else { shot.target_id }
 }
 
 @budget(max_heap_allocs: 0)

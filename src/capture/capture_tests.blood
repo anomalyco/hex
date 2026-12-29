@@ -444,3 +444,11 @@ test "capture trigger reports honest errors when picker fails, auth lacks, or ov
         }
     }
 }
+
+test "capture_shot_display_id never forwards a window ID" {
+    assert capture_shot_display_id(CaptureShotTarget { mode: .Area, target_id: 42 }) == 42
+    assert capture_shot_display_id(CaptureShotTarget { mode: .Screen, target_id: 9 }) == 9
+    assert capture_shot_display_id(CaptureShotTarget { mode: .Window, target_id: 77 }) == 0
+    assert capture_shot_display_id(CaptureShotTarget { mode: .Window, target_id: 77, display_id: 3 }) == 3
+    assert capture_shot_display_id(CaptureShotTarget { mode: .Area, target_id: 42, display_id: 5 }) == 5
+}

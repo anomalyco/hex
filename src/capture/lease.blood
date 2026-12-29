@@ -202,7 +202,7 @@ priv fn cap_poll_still_leases(mut rt: LiveCaptureRuntime, now_ms: u64) needs { h
     cap_reconcile_still_leases(mut rt, host_paste_change_count())
 }
 
-priv fn cap_finish_still_capture(mut app: LiveRuntime, ok: bool, out_path: str, leased: bool)
+priv fn cap_finish_still_capture(mut app: LiveRuntime, ok: bool, out_path: str, leased: bool, display_id: u64)
     needs { hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs }
 {
     if !ok {
@@ -216,6 +216,7 @@ priv fn cap_finish_still_capture(mut app: LiveRuntime, ok: bool, out_path: str, 
         let cur_cc = host_paste_change_count()
         cap_reconcile_still_leases(mut app.capture, cur_cc)
         let tok = if app.capture.settings.quick_access {
+            host_thumb_set_display(display_id)
             host_thumb_push(out_path, cap_thumb_kind_code(.Screenshot, true), app.capture.settings.stack_corner.code())
         } else { 0u64 }
         let clip_cc: Option<i64> = if app.capture.settings.copy_file { .Some(cur_cc) } else { .None }
@@ -225,6 +226,7 @@ priv fn cap_finish_still_capture(mut app: LiveRuntime, ok: bool, out_path: str, 
     app.capture.disk_cache.invalidate()
     app.history.captures.needs_refresh = true
     if app.capture.settings.quick_access {
+        host_thumb_set_display(display_id)
         let _ = host_thumb_push(out_path, CaptureKind.Screenshot.code(), app.capture.settings.stack_corner.code())
     }
 }
