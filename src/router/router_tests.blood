@@ -444,6 +444,22 @@ test "router_endpoint_from_service_json parses loopback URLs and Basic auth" {
         }
         .None => { assert false }
     }
+    match router_endpoint_from_service_json("{\"url\":\"http://0.0.0.0:49374\",\"password\":\"secret\"}") {
+        .Some(ep) => {
+            assert ep.host == "127.0.0.1"
+            assert ep.port == 49374
+            assert ep.auth == "Basic b3BlbmNvZGU6c2VjcmV0"
+        }
+        .None => { assert false }
+    }
+    match router_endpoint_from_service_json("{\"url\":\"http://[::]:49375/\",\"password\":\"secret\"}") {
+        .Some(ep) => {
+            assert ep.host == "::1"
+            assert ep.port == 49375
+            assert ep.auth == "Basic b3BlbmNvZGU6c2VjcmV0"
+        }
+        .None => { assert false }
+    }
     match router_endpoint_from_service_json("{\"url\":\"http://127.0.0.1:1\"}") {
         .Some(ep) => {
             assert ep.host == "127.0.0.1"
@@ -454,6 +470,10 @@ test "router_endpoint_from_service_json parses loopback URLs and Basic auth" {
     }
     assert router_endpoint_from_service_json("{\"url\":\"https://127.0.0.1:4096\"}") is .None
     assert router_endpoint_from_service_json("{\"url\":\"http://example.com:4096\"}") is .None
+    assert router_endpoint_from_service_json("{\"url\":\"http://0.0.0.0.example.com:4096\"}") is .None
+    assert router_endpoint_from_service_json("{\"url\":\"http://0.0.0.0:0\"}") is .None
+    assert router_endpoint_from_service_json("{\"url\":\"http://[::]:0\"}") is .None
+    assert router_endpoint_from_service_json("{\"url\":\"http://192.168.1.10:4096\"}") is .None
     assert router_endpoint_from_service_json("{\"url\":\"http://127.0.0.1:0\"}") is .None
     assert router_endpoint_from_service_json("{\"url\":\"http://127.0.0.1:65536\"}") is .None
     assert router_endpoint_from_service_json("{\"url\":\"http://127.0.0.1\"}") is .None

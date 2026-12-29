@@ -664,8 +664,13 @@ priv fn rst_parse_loopback_url(url: str) -> Option<(str, u64)> {
         ("127.0.0.1", trimmed[10..trimmed.len()].clone())
     } else if trimmed.starts_with("localhost:") {
         ("localhost", trimmed[10..trimmed.len()].clone())
+    } else if trimmed.starts_with("0.0.0.0:") {
+        // A local service bound to all interfaces is reached via loopback (Hex #1211, #4842).
+        ("127.0.0.1", trimmed[8..trimmed.len()].clone())
     } else if trimmed.starts_with("[::1]:") {
         ("::1", trimmed[6..trimmed.len()].clone())
+    } else if trimmed.starts_with("[::]:") {
+        ("::1", trimmed[5..trimmed.len()].clone())
     } else {
         return .None
     }
