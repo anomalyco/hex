@@ -21,8 +21,29 @@ use crate::dictation::processor::ProcessingObservation;
 #[cfg(target_os = "macos")]
 pub(crate) mod warmth;
 
-/// How long the model gets before the corrected transcript is pasted.
-pub(crate) const TIME_BUDGET: Duration = Duration::from_secs(2);
+/// The least time the model gets before the corrected transcript is pasted:
+/// a short dictation waits no longer than this.
+const BASE_BUDGET: Duration = Duration::from_secs(2);
+
+/// The extra time each word past [`BUDGET_FREE_WORDS`] earns. The model
+/// writes the whole transcript back, so its time grows with the words: on an
+/// M5, 71 words took about 1.3 s, and 149 words ran past a fixed 2 s.
+const BUDGET_PER_WORD: Duration = Duration::from_millis(25);
+
+/// The words the base budget already covers.
+const BUDGET_FREE_WORDS: u32 = 60;
+
+/// The most time any dictation waits for the model, however long it is.
+const MAX_BUDGET: Duration = Duration::from_secs(8);
+
+/// How long the model gets for `text` before the corrected transcript is
+/// pasted: the base budget, plus a little per word for longer dictations, up
+/// to a cap.
+pub(crate) fn time_budget(text: &str) -> Duration {
+    let words = u32::try_from(words(text).len()).unwrap_or(u32::MAX);
+    let extra = BUDGET_PER_WORD.saturating_mul(words.saturating_sub(BUDGET_FREE_WORDS));
+    BASE_BUDGET.saturating_add(extra).min(MAX_BUDGET)
+}
 
 /// The stage's name in History and the live log.
 const PROFILE: &str = "Clean up with Apple Intelligence";
@@ -145,7 +166,8 @@ pub(crate) fn observation(
 #[cfg(target_os = "macos")]
 fn clean(text: &str) -> (String, Option<ProcessingObservation>) {
     let started = Instant::now();
-    let outcome = crate::apple_intelligence::generate_text(INSTRUCTIONS, text, 0.2, TIME_BUDGET);
+    let budget = time_budget(text);
+    let outcome = crate::apple_intelligence::generate_text(INSTRUCTIONS, text, 0.2, budget);
     let latency_ms = started.elapsed().as_millis() as u64;
     match outcome {
         Ok(answer) => {
@@ -1191,6 +1213,20 @@ mod tests {
         let (text, observation) = stage("ship it", false, &cancelled);
         assert_eq!(text, "ship it");
         assert!(observation.is_none());
+    }
+
+    /// A short dictation keeps the base budget; a longer one earns time per
+    /// word, so the reported 149-word dictation gets well past 2 s, and no
+    /// dictation waits past the cap.
+    #[test]
+    fn the_time_budget_grows_with_the_words_up_to_a_cap() {
+        let dictation = |count: usize| vec!["word"; count].join(" ");
+        assert_eq!(time_budget(""), BASE_BUDGET);
+        assert_eq!(time_budget(&dictation(10)), BASE_BUDGET);
+        assert_eq!(time_budget(&dictation(60)), BASE_BUDGET);
+        assert!(time_budget(&dictation(149)) >= Duration::from_secs(4));
+        assert!(time_budget(&dictation(149)) > time_budget(&dictation(100)));
+        assert_eq!(time_budget(&dictation(2_000)), MAX_BUDGET);
     }
 
     /// A short answer wrapped in quotes loses one pair; a transcript that
