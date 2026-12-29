@@ -66,6 +66,8 @@ typedef enum {
 @property (nonatomic, assign) CGSize layerRefSize;
 @property (nonatomic, assign) uint64_t flashSeq, mediaGen, exportGen;
 @property (nonatomic, copy) void (^onRequestClose)(void);
+@property (nonatomic, copy) void (^onDelivered)(void);
+@property (nonatomic, assign) uint64_t openGen, pendingCloseGen;
 - (void)loadVideoAtPath:(NSString *)path bytes:(uint64_t)bytes;
 - (void)teardownMedia;
 - (BOOL)handleKeyEvent:(NSEvent *)ev;
@@ -158,8 +160,9 @@ typedef enum {
 - (void)applySendStatus:(int)kind message:(NSString *)msg {
     if (kind == RE_SEND_STATUS_SENDING) { _st.sending = YES; self.statusNote = msg.length ? msg : @"Sending…"; [self redrawAll]; return; }
     _st.sending = NO;
-    NSString *fb = (kind == RE_SEND_STATUS_SENT) ? @"Sent" : @"Couldn't send";
-    [self flashNote:(msg.length ? msg : fb) isCopied:NO];
+    BOOL sent = (kind == RE_SEND_STATUS_SENT);
+    NSString *fb = sent ? @"Sent" : @"Couldn't send";
+    [self flashNote:(msg.length ? msg : fb) isCopied:NO closeAfter:sent];
 }
 - (void)loadVideoAtPath:(NSString *)path bytes:(uint64_t)bytes {
     [self teardownMedia];
@@ -255,10 +258,18 @@ typedef enum {
     _st.panSec = fmax(0.0, fmin(_st.durationSec - span, _st.playheadSec - span * 0.5));
     [self refreshFilmstrip]; [self redrawAll];
 }
-- (void)flashNote:(NSString *)note isCopied:(BOOL)copied {
+- (void)flashNote:(NSString *)note isCopied:(BOOL)copied closeAfter:(BOOL)close {
     uint64_t s = ++_flashSeq;
     self.statusNote = note; _st.copiedFlash = copied; [self redrawAll];
     __weak typeof(self) ws = self;
+    if (close) {
+        uint64_t gen = _openGen; _pendingCloseGen = gen;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            HexRecEditorView *ss = ws;
+            if (!ss || !re_close_gen_matches(gen, re_gen_now(), ss.openGen) || !ss.window.isVisible) return;
+            ss.pendingCloseGen = 0; if (ss.onDelivered) ss.onDelivered();
+        });
+    }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         HexRecEditorView *ss = ws; if (!ss || ss.flashSeq != s) return;
         ss.statusNote = nil; ss->_st.copiedFlash = NO; [ss redrawAll];
@@ -293,12 +304,12 @@ typedef enum {
             struct stat st, sideSt, dstSideSt;
             BOOL hasSide = (lstat(oldSide.fileSystemRepresentation, &sideSt) == 0 && S_ISREG(sideSt.st_mode));
             if (lstat(dst.fileSystemRepresentation, &st) == 0 || (hasSide && lstat(dstSide.fileSystemRepresentation, &dstSideSt) == 0)) {
-                [self flashNote:@"Name already exists" isCopied:NO];
+                [self flashNote:@"Name already exists" isCopied:NO closeAfter:NO];
             } else if (rename(oldPath.fileSystemRepresentation, dst.fileSystemRepresentation) != 0) {
-                [self flashNote:@"Rename failed" isCopied:NO];
+                [self flashNote:@"Rename failed" isCopied:NO closeAfter:NO];
             } else if (hasSide && rename(oldSide.fileSystemRepresentation, dstSide.fileSystemRepresentation) != 0) {
                 (void)rename(dst.fileSystemRepresentation, oldPath.fileSystemRepresentation);
-                [self flashNote:@"Rename failed" isCopied:NO];
+                [self flashNote:@"Rename failed" isCopied:NO closeAfter:NO];
             } else { self.filePath = dst; self.stem = t; }
         }
     }
@@ -337,7 +348,7 @@ typedef enum {
     if (!re_is_modified(&_st) && !re_has_export_layer_events(_layerEvents, _st.layers, _st.trimStartSec, _st.trimEndSec)) {
         NSPasteboard *pb = NSPasteboard.generalPasteboard;
         [pb clearContents]; [pb writeObjects:@[[NSURL fileURLWithPath:_filePath]]];
-        [self flashNote:@"Copied" isCopied:YES]; return;
+        [self flashNote:@"Copied" isCopied:YES closeAfter:YES]; return;
     }
     if (!_asset || _st.exporting) return;
     NSURL *tmp = [NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES];
@@ -351,13 +362,13 @@ typedef enum {
                                             ^(BOOL ok, NSString *err) {
         HexRecEditorView *ss = ws; if (!ss || ss.mediaGen != mgen || ss.exportGen != egen) return;
         ss->_st.exporting = NO; ss.exportSess = nil;
-        if (ok) { NSPasteboard *pb = NSPasteboard.generalPasteboard; [pb clearContents]; [pb writeObjects:@[dst]]; [ss flashNote:@"Copied" isCopied:YES]; }
-        else [ss flashNote:(err ?: @"Copy failed") isCopied:NO];
+        if (ok) { NSPasteboard *pb = NSPasteboard.generalPasteboard; [pb clearContents]; [pb writeObjects:@[dst]]; [ss flashNote:@"Copied" isCopied:YES closeAfter:YES]; }
+        else [ss flashNote:(err ?: @"Copy failed") isCopied:NO closeAfter:NO];
     });
 }
 - (void)enqueueSend:(NSString *)sid durMs:(uint64_t)durMs path:(NSString *)path sheet:(NSString *)sheet {
     if (re_send_queue_delivery(sid, durMs, path, sheet)) { _st.sending = YES; self.statusNote = @"Sending…"; [self redrawAll]; }
-    else { re_send_remove_file(sheet); [self flashNote:@"Couldn't send" isCopied:NO]; }
+    else { re_send_remove_file(sheet); [self flashNote:@"Couldn't send" isCopied:NO closeAfter:NO]; }
 }
 - (void)runSendAction:(NSString *)sessionId {
     _st.openPop = RE_POP_NONE; [self dismissSendField]; [self.window makeFirstResponder:self]; [self redrawAll];
@@ -365,7 +376,7 @@ typedef enum {
     uint64_t durMs = (uint64_t)llround(fmax(0.0, _st.trimEndSec - _st.trimStartSec) * 1000.0);
     NSString *sheet = re_write_contact_sheet_png(_frames, _st.trimStartSec, _st.trimEndSec);
     if (!re_is_modified(&_st) && !re_has_export_layer_events(_layerEvents, _st.layers, _st.trimStartSec, _st.trimEndSec)) { [self enqueueSend:sessionId durMs:durMs path:_filePath sheet:sheet]; return; }
-    if (!_asset) { re_send_remove_file(sheet); [self flashNote:@"Couldn't send" isCopied:NO]; return; }
+    if (!_asset) { re_send_remove_file(sheet); [self flashNote:@"Couldn't send" isCopied:NO closeAfter:NO]; return; }
     uint64_t mgen = _mediaGen, egen = ++_exportGen;
     _st.exporting = YES; _st.exportProgress = 0; self.statusNote = @"Preparing…"; [self redrawAll];
     __weak typeof(self) ws = self;
@@ -376,7 +387,7 @@ typedef enum {
             if (!ss || ss.mediaGen != mgen || ss.exportGen != egen) { re_send_remove_file(sheet); if (outPath.length) re_send_remove_file(outPath.stringByDeletingLastPathComponent); return; }
             ss->_st.exporting = NO; ss.exportSess = nil;
             if (ok && outPath.length) [ss enqueueSend:sessionId durMs:durMs path:outPath sheet:sheet];
-            else { re_send_remove_file(sheet); [ss flashNote:(err ?: @"Couldn't send") isCopied:NO]; }
+            else { re_send_remove_file(sheet); [ss flashNote:(err ?: @"Couldn't send") isCopied:NO closeAfter:NO]; }
         });
 }
 - (void)promptAndExport {
@@ -398,8 +409,8 @@ typedef enum {
                                                   ^(BOOL ok, NSString *err) {
             HexRecEditorView *s2 = ws; if (!s2 || s2.mediaGen != mgen || s2.exportGen != egen) return;
             s2->_st.exporting = NO; s2.exportSess = nil;
-            if (ok) { s2->_st.openPop = RE_POP_NONE; [s2 flashNote:@"Exported" isCopied:NO]; }
-            else { if (err) [s2 flashNote:err isCopied:NO]; [s2 redrawAll]; }
+            if (ok) { s2->_st.openPop = RE_POP_NONE; [s2 flashNote:@"Exported" isCopied:NO closeAfter:YES]; }
+            else { if (err) [s2 flashNote:err isCopied:NO closeAfter:NO]; [s2 redrawAll]; }
         });
     }];
 }
@@ -721,13 +732,14 @@ typedef enum {
         _view.layer.cornerCurve = kCACornerCurveContinuous;
         __weak typeof(self) ws = self;
         _view.onRequestClose = ^{ [ws closeAndNotify]; };
+        _view.onDelivered = ^{ [ws closeAndNotify]; };
         _window.editorView = _view; _window.contentView = _view;
     }
     return self;
 }
 - (void)presentPath:(NSString *)path bytes:(uint64_t)bytes gen:(uint64_t)gen {
     if (re_gen_now() != gen) return;
-    _activeGen = gen;
+    _activeGen = gen; _view.openGen = gen;
     [_view loadVideoAtPath:path bytes:bytes];
     if (!_window.isVisible) { [_window setContentSize:NSMakeSize(RE_WIN_W, RE_WIN_H)]; [_window center]; }
     [_window makeKeyAndOrderFront:nil]; [_window makeFirstResponder:_view]; [NSApp activate];
@@ -771,28 +783,4 @@ void hex_mac_rec_editor_set_send_status(uint64_t kind, const uint8_t *msg, uint6
     re_send_on_main(^{ @autoreleasepool { if (re_gen_now() == gen && g_re_ctrl && hex_mac_rec_editor_is_open()) [g_re_ctrl.view applySendStatus:k message:text]; } });
 }
 
-#ifdef HEX_PARITY_SNAPSHOT
-NSView *hex_snap_rec_editor(NSString *scene, BOOL dark) {
-    NSString *sc = [(scene ?: @"default") stringByReplacingOccurrencesOfString:@"-" withString:@"_"];
-    CGFloat w = 1024.0, h = 679.0;
-    if ([sc isEqualToString:@"narrow"]) { w = 389.0; h = 548.0; }
-    else if ([sc isEqualToString:@"precision"]) { w = 1024.0; h = 784.5; }
-    HexRecEditorView *v = [[HexRecEditorView alloc] initWithFrame:NSMakeRect(0, 0, w, h)];
-    v->_forceDarkSet = YES; v->_forceDark = dark;
-    v.appearance = [NSAppearance appearanceNamed:(dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua)];
-    v.layer.contentsScale = 2.0; v.layer.opaque = YES;
-    v.stem = @"Hex Recording 2026-12-18 at 16.19.04";
-    NSArray<NSDictionary<NSString *, NSString *> *> *snapSend = nil;
-    re_snap_apply_scene(&v->_st, sc, &snapSend);
-    if (snapSend) v.sendItems = snapSend;
-    v.micPeaks = re_snap_peaks(0); v.sysPeaks = re_snap_peaks(1);
-    CGImageRef logo = re_make_hex_logo_image();
-    v.frames = re_snap_frames(logo);
-    int posterIdx = ([sc isEqualToString:@"trimmed"] || [sc isEqualToString:@"trimmed_hover"] || [sc isEqualToString:@"precision"]) ? 135 : 0;
-    CGImageRef poster = re_make_synthetic_frame(posterIdx, 880, 462, logo);
-    if (poster) { [v setPosterCGImage:poster]; CGImageRelease(poster); }
-    if (logo) CGImageRelease(logo);
-    [v syncStageAndFields]; v.needsDisplay = YES;
-    return v;
-}
-#endif
+#include "rec_editor_snapshot.h"

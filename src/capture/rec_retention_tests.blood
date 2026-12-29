@@ -1,0 +1,128 @@
+/// Unit tests for private temporary recording retention (#4177): 500 entries,
+/// 512 MiB, oldest-first, active recording protection, and user-file safety.
+namespace hex
+
+priv fn rect_item(name: str, modified_ms: u64, size_bytes: u64) -> RecTempEntry {
+    RecTempEntry { name: name.clone(), path: "/tmp-recordings/${name}", size_bytes, modified_ms }
+}
+
+priv fn rect_name3(i: u64) -> str {
+    if i < 10u64 { "00${i}" } else if i < 100u64 { "0${i}" } else { "${i}" }
+}
+
+test "rec_retention planner enforces age, 500-entry, and 512 MiB caps oldest-first" {
+    let now: u64 = 1_700_000_000_000
+    let day: u64 = 86_400_000
+
+    let empty: Vec<RecTempEntry> = []
+    assert cap_rec_temp_retention_plan(empty.view_of(), now, REC_TEMP_MAX_ENTRIES, REC_TEMP_MAX_BYTES, "").len() == 0
+
+    // 24 h age: expired entries are evicted oldest-first, fresh entries stay.
+    let aged: Vec<RecTempEntry> = [
+        rect_item("oldest.mp4", now - 3u64 * day, 10),
+        rect_item("older.mp4", now - 2u64 * day, 10),
+        rect_item("stale.mp4", now - day, 10),
+        rect_item("fresh.mp4", now - day + 1u64, 10),
+    ]
+    let ev_aged = cap_rec_temp_retention_plan(aged.view_of(), now, REC_TEMP_MAX_ENTRIES, REC_TEMP_MAX_BYTES, "")
+    assert ev_aged.len() == 3
+    assert ev_aged[0] == "/tmp-recordings/oldest.mp4"
+    assert ev_aged[1] == "/tmp-recordings/older.mp4"
+    assert ev_aged[2] == "/tmp-recordings/stale.mp4"
+
+    // 500 entries: the 3 oldest (ties break by name) are evicted oldest-first.
+    let many: Vec<RecTempEntry> = []
+    for i in 0..503u64 {
+        many.push(rect_item("clip-${i}.mp4", now - (503u64 - i), 64))
+    }
+    let ev_many = cap_rec_temp_retention_plan(many.view_of(), now, REC_TEMP_MAX_ENTRIES, REC_TEMP_MAX_BYTES, "")
+    assert ev_many.len() == 3
+    assert ev_many[0] == "/tmp-recordings/clip-0.mp4"
+    assert ev_many[1] == "/tmp-recordings/clip-1.mp4"
+    assert ev_many[2] == "/tmp-recordings/clip-2.mp4"
+    assert REC_TEMP_MAX_ENTRIES == 500u64
+
+    // 512 MiB: four 200 MiB recordings keep the two newest; the two oldest are evicted oldest-first.
+    let big: Vec<RecTempEntry> = [
+        rect_item("a.mp4", now - 4000, 200u64 * 1024u64 * 1024u64),
+        rect_item("b.mp4", now - 3000, 200u64 * 1024u64 * 1024u64),
+        rect_item("c.mp4", now - 2000, 200u64 * 1024u64 * 1024u64),
+        rect_item("d.mp4", now - 1000, 200u64 * 1024u64 * 1024u64),
+    ]
+    let ev_big = cap_rec_temp_retention_plan(big.view_of(), now, REC_TEMP_MAX_ENTRIES, REC_TEMP_MAX_BYTES, "")
+    assert ev_big.len() == 2
+    assert ev_big[0] == "/tmp-recordings/a.mp4"
+    assert ev_big[1] == "/tmp-recordings/b.mp4"
+    assert REC_TEMP_MAX_BYTES == 512u64 * 1024u64 * 1024u64
+
+    // A single file over the byte cap is evicted unless protected; the protected active
+    // recording survives age/count/byte limits and still counts toward the caps.
+    let one: Vec<RecTempEntry> = [rect_item("huge.mp4", now - day, REC_TEMP_MAX_BYTES + 1u64)]
+    assert cap_rec_temp_retention_plan(one.view_of(), now, REC_TEMP_MAX_ENTRIES, REC_TEMP_MAX_BYTES, "").len() == 1
+    assert cap_rec_temp_retention_plan(one.view_of(), now, REC_TEMP_MAX_ENTRIES, REC_TEMP_MAX_BYTES, "/tmp-recordings/huge.mp4").len() == 0
+    let ev_protected = cap_rec_temp_retention_plan(big.view_of(), now, REC_TEMP_MAX_ENTRIES, REC_TEMP_MAX_BYTES, "/tmp-recordings/a.mp4")
+    assert ev_protected.len() == 1 && ev_protected[0] == "/tmp-recordings/b.mp4"
+}
+
+test "rec_retention temp sweep caps tmp-recordings, keeps active and saved files, refuses symlinks" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-rec-retention-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let base = tmp.path()
+        let temp_dir = capture_temp_dir(base)
+        let saved_dir = capture_default_dir(base, .Recording)
+        std.sys.Fs.make_dir_all(temp_dir)?
+        std.sys.Fs.make_dir_all(saved_dir)?
+        let saved = "${saved_dir}/keep.mp4"
+        std.sys.Fs.write(saved, [1u8, 2u8, 3u8])?
+
+        // Root/empty base is refused without touching anything.
+        assert cap_sweep_temp_recordings_protected("", 0, "") == 0u64
+        assert cap_sweep_temp_recordings_protected("/", 0, "") == 0u64
+
+        // 503 fresh temp files with now_ms = 0 (no age expiry): cap at 500, oldest-first by name.
+        for i in 0..503u64 {
+            std.sys.Fs.write("${temp_dir}/clip-${rect_name3(i)}.mp4", [1u8])?
+        }
+        let removed = cap_sweep_temp_recordings_protected(base, 0, "${temp_dir}/clip-000.mp4")
+        assert removed == 2u64
+        assert cap_path_exists("${temp_dir}/clip-000.mp4")
+        assert cap_path_exists("${temp_dir}/clip-003.mp4")
+        assert !cap_path_exists("${temp_dir}/clip-002.mp4")
+        assert !cap_path_exists("${temp_dir}/clip-001.mp4")
+        // 501 remain (protected active + 500 newest); the next unprotected sweep evicts the active one.
+        let removed2 = cap_sweep_temp_recordings_protected(base, 0, "")
+        assert removed2 == 1u64
+        assert !cap_path_exists("${temp_dir}/clip-000.mp4")
+        assert cap_path_exists("${temp_dir}/clip-502.mp4")
+
+        // User-saved recordings and symlinks inside temp are never swept or followed.
+        assert cap_path_exists(saved)
+        if !std.os.windows() {
+            let link = "${temp_dir}/link.mp4"
+            std.sys.Fs.symlink(saved, link)?
+            assert !cap_is_temp_recording_file(temp_dir, link)
+            assert cap_sweep_temp_recordings_protected(base, 0, "") == 0u64
+            assert cap_path_exists(saved)
+            assert cap_path_exists(link)
+        }
+
+        // 24 h sweep still removes a stale temp recording and keeps a fresh one.
+        let tmp2 = std.r#test.TempDir.with_prefix("bh-rec-age-")?
+        defer std.r#test.TempDir.close_quiet(move tmp2)
+        let base2 = tmp2.path()
+        let temp2 = capture_temp_dir(base2)
+        std.sys.Fs.make_dir_all(temp2)?
+        let stale = "${temp2}/stale.mp4"
+        std.sys.Fs.write(stale, [4u8])?
+        let st = std.sys.Fs.stat(stale)?
+        let mtime_ms: u64 = if st.modified.ns > 0 { (st.modified.ns / 1_000_000).to_u64() } else { 0 }
+        if mtime_ms > 0 {
+            assert cap_sweep_temp_recordings_protected(base2, mtime_ms + 86_399_000u64, "") == 0u64
+            assert cap_path_exists(stale)
+            assert cap_sweep_temp_recordings_protected(base2, mtime_ms + 86_400_000u64, "") >= 1u64
+            assert !cap_path_exists(stale)
+        }
+        assert cap_path_exists(saved)
+    }
+}

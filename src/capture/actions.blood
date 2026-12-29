@@ -9,6 +9,7 @@ priv fn cap_report_error(mut app: LiveRuntime, msg: str, show_toast: bool) needs
     app.history.dirty = true
     if show_toast {
         host_annot_capsule_set_result(HostAnnotResult { kind: 5u64, title: msg.clone() })
+        app.capture.delivery_error_cue = true
     }
 }
 
@@ -211,7 +212,15 @@ priv fn cap_shoot_still_with(mut app: LiveRuntime, shot: CaptureShotTarget, now_
         copy_clip: app.capture.settings.copy_file,
     }
     cap_push_capture_style(app.capture.settings)
-    let ok = host_screen_capture_png(native_mode, shot.target_id, shot.x, shot.y, shot.w, shot.h, opts, out_path)
+    let captured = host_screen_capture_png(native_mode, shot.target_id, shot.x, shot.y, shot.w, shot.h, opts, out_path)
+    let saved_ok = if captured || out_path.len() == 0 || !(save_user || save_priv) { false } else {
+        try {
+            let st = std.sys.Fs.stat(out_path)?
+            st.kind is std.sys.FileKind.File && st.len > 0
+        } catch { std.sys.IoError { .. } => false }
+    }
+    if saved_ok { app.capture.delivery_error_cue = true }
+    let ok = captured || saved_ok
     if ok { cap_record_last_area(mut app, shot) }
     if ok { capture_mark_intro_seen_mem(mut app) }
     if ok && save_priv && out_path.len() > 0 {
@@ -385,11 +394,14 @@ priv fn step_live_capture(mut app: LiveRuntime, now_ms: u64)
                     capture_mark_intro_seen_mem(mut app)
                     app.capture.disk_cache.invalidate()
                     app.history.captures.needs_refresh = true
-                    if app.capture.settings.record_copy_file { let _ = host_pb_write_file(done_path) }
+                    if app.capture.settings.record_copy_file {
+                        if !host_pb_write_file(done_path) { app.capture.delivery_error_cue = true }
+                    }
                     if app.capture.settings.record_quick_access {
                         host_thumb_set_display(done_did)
                         let is_temp = cap_is_temp_recording_path(app.capture.base_dir, done_path)
-                        let _ = host_thumb_push(done_path, cap_thumb_kind_code(.Recording, is_temp), app.capture.settings.stack_corner.code())
+                        let pushed = host_thumb_push(done_path, cap_thumb_kind_code(.Recording, is_temp), app.capture.settings.stack_corner.code())
+                        if pushed == 0 { app.capture.delivery_error_cue = true }
                     }
                 } else {
                     cap_report_error(mut app, cap_rec_error_msg("Screen recording produced no file."), true)
@@ -544,6 +556,7 @@ priv fn apply_captures_ui_action(mut app: LiveRuntime, act: CapturesUiAction, no
                     host_pb_write_file(path)
                 }
                 app.history.status_note = if ok { "Copied capture to clipboard" } else { "Could not copy capture to clipboard" }
+                if !ok { app.capture.delivery_error_cue = true }
                 app.history.dirty = true
             }
         }

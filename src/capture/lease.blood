@@ -240,7 +240,9 @@ priv fn cap_finish_still_capture(mut app: LiveRuntime, ok: bool, out_path: str, 
         cap_reconcile_still_leases(mut app.capture, cur_cc)
         let tok = if app.capture.settings.quick_access {
             host_thumb_set_display(display_id)
-            host_thumb_push(out_path, cap_thumb_kind_code(.Screenshot, true), app.capture.settings.stack_corner.code())
+            let pushed = host_thumb_push(out_path, cap_thumb_kind_code(.Screenshot, true), app.capture.settings.stack_corner.code())
+            if pushed == 0 { app.capture.delivery_error_cue = true }
+            pushed
         } else { 0u64 }
         let clip_cc: Option<i64> = if app.capture.settings.copy_file { .Some(cur_cc) } else { .None }
         cap_register_still_lease(mut app.capture, out_path, tok != 0, clip_cc)
@@ -250,7 +252,9 @@ priv fn cap_finish_still_capture(mut app: LiveRuntime, ok: bool, out_path: str, 
     app.history.captures.needs_refresh = true
     if app.capture.settings.quick_access {
         host_thumb_set_display(display_id)
-        let _ = host_thumb_push(out_path, CaptureKind.Screenshot.code(), app.capture.settings.stack_corner.code())
+        if host_thumb_push(out_path, CaptureKind.Screenshot.code(), app.capture.settings.stack_corner.code()) == 0 {
+            app.capture.delivery_error_cue = true
+        }
     }
 }
 
@@ -261,7 +265,9 @@ priv fn cap_handle_thumb_action(mut app: LiveRuntime, act: u64, path: str)
         cap_mark_still_lease_editor(mut app.capture, path)
         queue_or_open_capture(mut app, path)
     } else if act == 2 {
-        if host_pb_write_file(path) && cap_has_still_lease(app.capture, path) {
+        if !host_pb_write_file(path) {
+            app.capture.delivery_error_cue = true
+        } else if cap_has_still_lease(app.capture, path) {
             cap_hold_still_lease_clipboard(mut app.capture, path, host_paste_change_count())
         }
     } else if act == 3 {

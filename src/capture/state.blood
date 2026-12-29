@@ -622,6 +622,7 @@ priv struct LiveCaptureRuntime {
     phase: CapturePhase = CapturePhase.Idle
     active_rec_path: str = ""
     last_error: str = ""
+    delivery_error_cue: bool = false
     dismiss_hint_dirty: bool = false
     rec_hud_shown_kind: u64 = 0
     rec_hud_last_sec: u64 = 0
@@ -683,6 +684,13 @@ priv fn cap_phase_rec_active(phase: CapturePhase) -> bool {
     phase is .Starting || phase is .Recording || phase is .Paused || phase is .Stopping
 }
 
+/// Consumes the pending partial-delivery error cue once per failure (mirrors `ocr_take_busy_cue`).
+priv fn cap_take_delivery_error_cue(mut rt: LiveCaptureRuntime) -> bool {
+    let had = rt.delivery_error_cue
+    rt.delivery_error_cue = false
+    had
+}
+
 priv fn capture_format_list(root: str) -> str needs { std.sys.Fs } {
     let items = capture_list_files(capture_default_dir(root, .Screenshot), capture_default_dir(root, .Recording), 50)
     if items.len() == 0 { return "none\n" }
@@ -724,9 +732,6 @@ priv fn cap_sweep_temp_dir(tdir: str, now_ms: u64) needs { std.sys.Fs } {
 }
 
 priv fn cap_sweep_temp_recordings(base_dir: str, now_ms: u64) needs { std.sys.Fs } {
-    let clean = capture_strip_trailing_slashes(base_dir.trim())
-    if clean.len() == 0 || path_is_root(clean) { return }
-    cap_sweep_temp_dir(capture_temp_dir(clean), now_ms)
-    cap_sweep_temp_dir(capture_still_lease_dir(clean), now_ms)
+    let _ = cap_sweep_temp_recordings_protected(base_dir, now_ms, "")
 }
 

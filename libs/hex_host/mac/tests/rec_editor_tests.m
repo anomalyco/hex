@@ -217,6 +217,29 @@ static void test_contact_sheet_and_offscreen_view(void) {
     }
 }
 
+static void test_delivery_auto_close_state(void) {
+    @autoreleasepool {
+        assert(!re_close_gen_matches(0, 0, 0));
+        assert(!re_close_gen_matches(1, 2, 1));
+        assert(!re_close_gen_matches(1, 1, 2));
+        assert(re_close_gen_matches(1, 1, 1));
+        assert(!re_close_gen_matches(1, 2, 2));
+
+        HexRecEditorView *v = [[HexRecEditorView alloc] initWithFrame:NSMakeRect(0, 0, 1024, 679)];
+        v.openGen = 7;
+        __block int delivered = 0;
+        v.onDelivered = ^{ delivered++; };
+        [v applySendStatus:RE_SEND_STATUS_SENDING message:@"Sending…"];
+        assert(v.pendingCloseGen == 0 && delivered == 0);
+        [v applySendStatus:RE_SEND_STATUS_FAILED message:@"Couldn't reach OpenCode"];
+        assert(v.pendingCloseGen == 0 && delivered == 0);
+        [v applySendStatus:RE_SEND_STATUS_SENT message:@"Sent to Alpha"];
+        assert(v.pendingCloseGen == 7 && delivered == 0);
+        // Opening a new recording bumps the live generation; the old pending close must not match.
+        assert(!re_close_gen_matches(v.pendingCloseGen, 8, v.openGen));
+    }
+}
+
 int main(void) {
     @autoreleasepool {
         test_parse_and_filter_sessions();
@@ -224,6 +247,7 @@ int main(void) {
         test_popover_anchor_and_scroll_hits();
         test_event_queue_and_poll();
         test_contact_sheet_and_offscreen_view();
+        test_delivery_auto_close_state();
         printf("ok: rec_editor_tests\n");
     }
     return 0;

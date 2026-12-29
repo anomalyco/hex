@@ -14,6 +14,7 @@
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -395,10 +396,17 @@ static inline AVAssetExportSession * re_export_recording_with_layers_async(
                                         CMTimeMakeWithSeconds(clipDur, 600));
     NSArray<HexReLayerEvent *> *fxEvents = re_filter_layer_events_for_export(layerEvents, layers, s0, s0 + clipDur);
     AVAssetTrack *vt = [asset tracksWithMediaType:AVMediaTypeVideo].firstObject;
+    if (!vt) {
+        if (onDone) onDone(NO, @"Could not compose video track");
+        return nil;
+    }
     AVMutableVideoComposition *vcomp = nil;
-    if (vt) {
+    {
         AVMutableCompositionTrack *cv = [comp addMutableTrackWithMediaType:AVMediaTypeVideo preferredTrackID:kCMPersistentTrackID_Invalid];
-        if (![cv insertTimeRange:range ofTrack:vt atTime:kCMTimeZero error:nil]) {
+        NSError *vErr = nil;
+        if (!cv || ![cv insertTimeRange:range ofTrack:vt atTime:kCMTimeZero error:&vErr]) {
+            fprintf(stderr, "[blood-hex] rec_editor: could not compose video track: %s\n",
+                    (vErr.localizedDescription ?: @"insert failed").UTF8String ?: "insert failed");
             if (onDone) onDone(NO, @"Could not compose video track");
             return nil;
         }
@@ -460,12 +468,27 @@ static inline AVAssetExportSession * re_export_recording_with_layers_async(
         else if ((NSInteger)i == sysIdx) { inc = sysOn && sysPct > 0; vol = (float)sysPct / 100.0f; }
         if (!inc) { audioModified = YES; continue; }
         if (fabsf(vol - 1.0f) > 0.001f) audioModified = YES;
-        AVMutableCompositionTrack *ca = [comp addMutableTrackWithMediaType:AVMediaTypeAudio preferredTrackID:kCMPersistentTrackID_Invalid];
-        if ([ca insertTimeRange:range ofTrack:audioTracks[i] atTime:kCMTimeZero error:nil]) {
-            AVMutableAudioMixInputParameters *p = [AVMutableAudioMixInputParameters audioMixInputParametersWithTrack:ca];
-            [p setVolume:vol atTime:kCMTimeZero];
-            [mixP addObject:p];
+        AVAssetTrack *srcAudio = audioTracks[i];
+        CMTimeRange available = CMTIMERANGE_IS_VALID(srcAudio.timeRange) ? srcAudio.timeRange : kCMTimeRangeInvalid;
+        CMTimeRange overlap = CMTIMERANGE_IS_VALID(available) ? CMTimeRangeGetIntersection(available, range) : kCMTimeRangeInvalid;
+        BOOL usable = CMTIME_IS_NUMERIC(overlap.duration) && CMTimeGetSeconds(overlap.duration) > 0.001;
+        if (!usable) {
+            fprintf(stderr, "[blood-hex] rec_editor: skipping empty/unreadable optional audio track %lu\n", (unsigned long)i);
+            continue;
         }
+        CMTime at = CMTimeSubtract(overlap.start, range.start);
+        if (!CMTIME_IS_NUMERIC(at) || CMTimeCompare(at, kCMTimeZero) < 0) at = kCMTimeZero;
+        AVMutableCompositionTrack *ca = [comp addMutableTrackWithMediaType:AVMediaTypeAudio preferredTrackID:kCMPersistentTrackID_Invalid];
+        NSError *aErr = nil;
+        if (!ca || ![ca insertTimeRange:overlap ofTrack:srcAudio atTime:at error:&aErr]) {
+            fprintf(stderr, "[blood-hex] rec_editor: skipping optional audio track %lu: %s\n",
+                    (unsigned long)i, (aErr.localizedDescription ?: @"insert failed").UTF8String ?: "insert failed");
+            if (ca) [comp removeTrack:ca];
+            continue;
+        }
+        AVMutableAudioMixInputParameters *p = [AVMutableAudioMixInputParameters audioMixInputParametersWithTrack:ca];
+        [p setVolume:vol atTime:kCMTimeZero];
+        [mixP addObject:p];
     }
     double origDur = CMTimeGetSeconds(asset.duration);
     if (!isfinite(origDur) || origDur <= 0.0) origDur = vt ? CMTimeGetSeconds(vt.timeRange.duration) : 0.0;

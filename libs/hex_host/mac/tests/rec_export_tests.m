@@ -302,6 +302,34 @@ static void test_cam_pip_placement_and_auth(void) {
     assert(!g_cam_want_visible);
 }
 
+static BOOL write_silent_wav(NSURL *url, double seconds) {
+    uint32_t sr = 48000, frames = (uint32_t)llround(seconds * (double)sr), dataBytes = frames * 2u;
+    uint8_t *buf = (uint8_t *)calloc(44u + dataBytes, 1u);
+    if (!buf) return NO;
+    memcpy(buf + 0, "RIFF", 4); uint32_t riff = 36u + dataBytes; memcpy(buf + 4, &riff, 4);
+    memcpy(buf + 8, "WAVEfmt ", 8); uint32_t fmtSize = 16u; memcpy(buf + 16, &fmtSize, 4);
+    uint16_t pcm = 1u, ch = 1u, bits = 16u; uint32_t byteRate = sr * 2u;
+    memcpy(buf + 20, &pcm, 2); memcpy(buf + 22, &ch, 2); memcpy(buf + 24, &sr, 4);
+    memcpy(buf + 28, &byteRate, 4); memcpy(buf + 32, &ch, 2); memcpy(buf + 34, &bits, 2);
+    memcpy(buf + 36, "data", 4); memcpy(buf + 40, &dataBytes, 4);
+    NSData *d = [NSData dataWithBytes:buf length:(NSUInteger)(44u + dataBytes)];
+    free(buf);
+    return [d writeToURL:url atomically:YES];
+}
+
+static AVAssetTrack *load_first_audio_track(NSURL *url, double *outDurationSec) {
+    AVURLAsset *a = [AVURLAsset URLAssetWithURL:url options:@{ AVURLAssetPreferPreciseDurationAndTimingKey: @YES }];
+    __block NSArray<AVAssetTrack *> *tracks = @[];
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    [a loadTracksWithMediaType:AVMediaTypeAudio completionHandler:^(NSArray<AVAssetTrack *> *tr, NSError *e) {
+        (void)e; if (tr) tracks = tr; dispatch_semaphore_signal(sem);
+    }];
+    if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) != 0) return nil;
+    if (tracks.count == 0) return nil;
+    if (outDurationSec) *outDurationSec = CMTimeGetSeconds(tracks.firstObject.timeRange.duration);
+    return tracks.firstObject;
+}
+
 static BOOL write_black_mp4(NSURL *url, int w, int h, int fps, int frames) {
     NSError *err = nil;
     AVAssetWriter *wr = [[AVAssetWriter alloc] initWithURL:url fileType:AVFileTypeMPEG4 error:&err];
@@ -392,6 +420,27 @@ static uint8_t max_luma_in_rect(NSURL *url, double sec, int rx, int ry, int rw, 
     return mx;
 }
 #pragma clang diagnostic pop
+
+static BOOL run_export_with_tracks_sync(AVAsset *asset, NSArray<AVAssetTrack *> *audio, double s0, double s1,
+                                        int targetLongEdge, int qIdx, NSURL *dst, NSString * __autoreleasing *outErr) {
+    __block BOOL finished = NO, ok = NO;
+    __block NSString *errMsg = nil;
+    ReLayerMask none; memset(&none, 0, sizeof(none));
+    re_export_recording_with_layers_async(
+        asset, audio ?: @[], -1, NO, 100, -1, NO, 100, s0, s1, targetLongEdge, qIdx, none, @[], CGSizeZero, dst, nil,
+        ^(BOOL success, NSString *err) {
+            ok = success;
+            errMsg = err;
+            finished = YES;
+        });
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:15.0];
+    while (!finished && [deadline timeIntervalSinceNow] > 0.0) {
+        [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+                                 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+    }
+    if (outErr) *outErr = errMsg;
+    return finished && ok;
+}
 
 static BOOL run_export_sync(AVAsset *asset, double s0, double s1, int targetLongEdge, int qIdx,
                             ReLayerMask layers, NSArray<HexReLayerEvent *> *ev, CGSize ref,
@@ -489,6 +538,49 @@ static void test_synthetic_export_burns_effects_and_cleans_partial(void) {
     [[NSFileManager defaultManager] removeItemAtPath:dir error:nil];
 }
 
+static void test_optional_audio_tracks_skip_broken_and_keep_valid(void) {
+    NSString *dir = make_temp_dir();
+    NSURL *src = [NSURL fileURLWithPath:[dir stringByAppendingPathComponent:@"video-only.mp4"] isDirectory:NO];
+    assert(write_black_mp4(src, 320, 180, 10, 10)); // 1.0s video, no audio
+    AVURLAsset *asset = [AVURLAsset URLAssetWithURL:src options:@{ AVURLAssetPreferPreciseDurationAndTimingKey: @YES }];
+
+    NSURL *shortWav = [NSURL fileURLWithPath:[dir stringByAppendingPathComponent:@"short.wav"] isDirectory:NO];
+    NSURL *longWav = [NSURL fileURLWithPath:[dir stringByAppendingPathComponent:@"long.wav"] isDirectory:NO];
+    assert(write_silent_wav(shortWav, 0.15));
+    assert(write_silent_wav(longWav, 1.2));
+    double shortDur = 0.0, longDur = 0.0;
+    AVAssetTrack *shortTrack = load_first_audio_track(shortWav, &shortDur);
+    AVAssetTrack *longTrack = load_first_audio_track(longWav, &longDur);
+    assert(shortTrack != nil && longTrack != nil);
+    assert(shortDur > 0.05 && shortDur < 0.5 && longDur > 1.0);
+
+    // Export range [0.5, 1.0] does not overlap the 0.15 s optional track (skip it) but does
+    // overlap the 1.2 s track (keep it). The broken optional track must not fail the video export.
+    NSURL *out = [NSURL fileURLWithPath:[dir stringByAppendingPathComponent:@"mixed.mp4"] isDirectory:NO];
+    NSString *err = nil;
+    assert(run_export_with_tracks_sync(asset, @[shortTrack, longTrack], 0.5, 1.0, 160, 3, out, &err));
+    AVURLAsset *exported = [AVURLAsset URLAssetWithURL:out options:@{ AVURLAssetPreferPreciseDurationAndTimingKey: @YES }];
+    __block NSArray<AVAssetTrack *> *vtr = @[], *atr = @[];
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    [exported loadTracksWithMediaType:AVMediaTypeVideo completionHandler:^(NSArray<AVAssetTrack *> *tr, NSError *e) { (void)e; if (tr) vtr = tr; dispatch_semaphore_signal(sem); }];
+    assert(dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) == 0);
+    [exported loadTracksWithMediaType:AVMediaTypeAudio completionHandler:^(NSArray<AVAssetTrack *> *tr, NSError *e) { (void)e; if (tr) atr = tr; dispatch_semaphore_signal(sem); }];
+    assert(dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) == 0);
+    assert(vtr.count == 1);
+    assert(atr.count == 1);
+    assert_no_partial_files(dir);
+
+    // The primary video track failing still fails the export (audio-only asset has no video track).
+    AVURLAsset *audioOnly = [AVURLAsset URLAssetWithURL:longWav options:@{ AVURLAssetPreferPreciseDurationAndTimingKey: @YES }];
+    NSURL *badOut = [NSURL fileURLWithPath:[dir stringByAppendingPathComponent:@"bad.mp4"] isDirectory:NO];
+    NSString *badErr = nil;
+    assert(!run_export_with_tracks_sync(audioOnly, @[], 0.0, 0.5, 0, 3, badOut, &badErr));
+    assert(badErr != nil && [badErr isEqualToString:@"Could not compose video track"]);
+    assert_no_partial_files(dir);
+
+    [[NSFileManager defaultManager] removeItemAtPath:dir error:nil];
+}
+
 int main(void) {
     @autoreleasepool {
         test_quality_preset_mapping();
@@ -497,7 +589,8 @@ int main(void) {
         test_partial_mp4_helpers();
         test_cam_pip_placement_and_auth();
         test_synthetic_export_burns_effects_and_cleans_partial();
-        printf("rec_export_tests: ok (6 suites)\n");
+        test_optional_audio_tracks_skip_broken_and_keep_valid();
+        printf("rec_export_tests: ok (7 suites)\n");
     }
     return 0;
 }
