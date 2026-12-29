@@ -6,6 +6,9 @@
 #define HEX_WIN_OVERLAY_TEST 1
 #include "../paste_picker_win.c"
 #include "../meeting_capsule_win.c"
+static inline void mc_draw(McState *st, HgGfx *g, float win_w, float win_h, float dpi, bool shadow) {
+    mc_draw_ex(st, g, win_w, win_h, dpi, shadow, false, false);
+}
 
 #include <assert.h>
 #include <limits.h>

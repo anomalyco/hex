@@ -390,9 +390,6 @@ static void mc_draw_ex(McState *st, HgGfx *g, float win_w, float win_h, float dp
     if (!(skip_pill && settled_rec)) hg_draw_glass_rim(g, pr, rad, dark, hair);
     hg_set_transform(g, &k_hg_ident);
 }
-static inline void mc_draw(McState *st, HgGfx *g, float win_w, float win_h, float dpi, bool shadow) {
-    mc_draw_ex(st, g, win_w, win_h, dpi, shadow, false, false);
-}
 
 // ---- Stage sync, rendering, timer & interaction ----
 static uint64_t mc_cur_el(const McState *st, double now) {
@@ -489,6 +486,7 @@ static bool mc_render(McState *st, HgGfx *g, HgSurface *s, float ww, float wh, f
             hg_draw_glass_pill(g, pr, rad, st->dark, shadow, lift);
             if (settled) hg_draw_glass_rim(g, pr, rad, st->dark, dpi >= 144.0f ? (96.0f / dpi) : 1.0f);
             if (!hg_gfx_end(g)) return false;
+            GdiFlush();
             st->bg.bmp = hg_bmp_create(g, s->bits, (UINT32)pw, (UINT32)ph);
             if (st->bg.bmp) {
                 st->bg.key = key;
