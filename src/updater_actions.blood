@@ -18,6 +18,7 @@ priv struct UpdaterRuntime {
     child_mode: u8 = UPD_CHILD_NONE
     manual_check: bool = false
     pending_cmd: UpdaterCmd = UpdaterCmd.None
+    pending_version: str = ""
     staged: bool = false
     applying: bool = false
     apply_start_ns: u64 = 0
@@ -45,14 +46,24 @@ priv fn init_updater(mut app: LiveRuntime, mut db: bsqlite.Database, db_path: st
     let exe = host_bundle_executable_path()
     let ver = host_app_version()
     let rep = bpath.len() > 0 && host_bundle_replaceable(bpath)
-    let ok = exe.len() > 0 && updater_is_eligible(bid, bpath, ver, rep)
+    let is_win = std.os.windows()
+    let is_lin = std.os.linux()
+    let eligible = if is_win {
+        updater_is_eligible_win(bpath, exe, ver, rep)
+    } else if is_lin {
+        updater_is_eligible_linux(bpath, exe, ver, rep)
+    } else {
+        updater_is_eligible(bid, bpath, ver, rep)
+    }
+    let ok = exe.len() > 0 && eligible
     if !ok { return }
+    if is_win || is_lin { host_updater_cleanup(bpath) }
     let bucket = updater_load_bucket(mut db)
     app.updater.enabled = true
     app.updater.bundle_path = bpath
     app.updater.exe_path = exe
     app.updater.version = ver.clone()
-    app.updater.scratch_dir = "${path_dirname(db_path)}/updates"
+    app.updater.scratch_dir = path_join(path_dirname(db_path), "updates")
     app.updater.rollout_bucket = bucket
     app.updater.next_check_ns = now_ns + UPDATER_STARTUP_DELAY_NS
     app.settings.updater = UpdaterSnap {
@@ -65,6 +76,9 @@ priv fn init_updater(mut app: LiveRuntime, mut db: bsqlite.Database, db_path: st
 priv fn request_updater_action(mut app: LiveRuntime) {
     let cmd = updater_next_cmd(app.settings.updater)
     if cmd is .None { return }
+    if cmd is .Install {
+        app.updater.pending_version = app.settings.updater.available_version.clone()
+    }
     app.updater.pending_cmd = cmd
     app.updater.manual_check = true
 }
@@ -347,14 +361,21 @@ priv fn step_updater(mut app: LiveRuntime, move child_in: Option<std.sys.IoChild
             updater_spawn(mut app, move child, UPD_CHILD_CHECK, move args, now_ns)
         }
         UpdaterCmd.Install => {
-            let args: Vec<str> = [
-                "--internal-update-stage",
-                app.updater.version.clone(),
-                "${app.updater.rollout_bucket}",
-                app.updater.bundle_path.clone(),
-                app.updater.scratch_dir.clone(),
-            ]
-            updater_spawn(mut app, move child, UPD_CHILD_STAGE, move args, now_ns)
+            let pinned = app.updater.pending_version.clone()
+            app.updater.pending_version = ""
+            if pinned.is_empty() {
+                move child
+            } else {
+                let args: Vec<str> = [
+                    "--internal-update-stage",
+                    app.updater.version.clone(),
+                    "${app.updater.rollout_bucket}",
+                    app.updater.bundle_path.clone(),
+                    app.updater.scratch_dir.clone(),
+                    pinned,
+                ]
+                updater_spawn(mut app, move child, UPD_CHILD_STAGE, move args, now_ns)
+            }
         }
         UpdaterCmd.Restart => {
             if app.updater.staged && !app.updater.applying {
@@ -391,32 +412,24 @@ priv fn step_updater(mut app: LiveRuntime, move child_in: Option<std.sys.IoChild
     }
     child
 }
-/// Applies a staged update on graceful quit (when idle) and consumes the linear child handle.
+/// Discards any unapplied staged update on normal quit and consumes the linear child handle.
+/// Installing an update always requires an explicit user click on Restart to Update.
 priv fn finish_updater_on_exit(mut app: LiveRuntime, move child: Option<std.sys.IoChild>)
     needs { hex_host.PasteHost, std.sys.Process }
 {
     if move child is .Some(ch) {
-        if app.updater.staged && !app.updater.applying && app.quit_requested && updater_is_idle_for_apply(app) {
-            let sent = try {
-                ch.write_all(b"APPLY\n")?
-                true
-            } catch { std.sys.IoError { .. } => false }
-            ch.close_stdin()
-            if sent {
-                let done = try { ch.wait_within(15_000_000_000u64)? } catch { std.sys.IoError { .. } => .None }
-                if done is .Some {
-                    let _reaped = try {
-                        let _ = ch.close_exit()?
-                        true
-                    } catch { std.sys.IoError { .. } => false }
-                } else {
-                    ch.abort()
-                }
+        ch.close_stdin()
+        if app.updater.staged && !app.updater.applying {
+            let done = try { ch.wait_within(2_000_000_000u64)? } catch { std.sys.IoError { .. } => .None }
+            if done is .Some {
+                let _reaped = try {
+                    let _ = ch.close_exit()?
+                    true
+                } catch { std.sys.IoError { .. } => false }
             } else {
                 ch.abort()
             }
         } else {
-            ch.close_stdin()
             ch.abort()
         }
     }
@@ -442,4 +455,4 @@ priv fn sanitize_upd_msg(s: str) -> str {
     std.text.from_utf8(out) ?? "Update failed"
 }
 
-// `cmd_updater_internal` (using `std.os.Libc` and `release.Darwin`) lives in `src/host/parity_mac.blood`.
+// `cmd_updater_internal` and `cmd_updater_internal_pkg` live in `src/host/updater_host.blood`.

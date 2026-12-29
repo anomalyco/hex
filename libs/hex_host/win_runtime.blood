@@ -163,14 +163,24 @@ pub fn win_bundle_short_version(mut out: [u8]) -> u64 {
     }
 }
 
-// Keep bundle_id and bundle_path at 0 so the macOS .app updater stays cleanly ineligible.
+// Keep bundle_id at 0 so Windows keeps its "Blood Hex" display name and macOS-only bundle checks stay off.
 @target(os: "windows")
 @export("hex_mac_bundle_id")
 pub fn win_bundle_id(mut _out: [u8]) -> u64 { 0 }
 
+/// Returns the directory containing `blood-hex.exe` for the Windows in-app updater.
 @target(os: "windows")
 @export("hex_mac_bundle_path")
-pub fn win_bundle_path(mut _out: [u8]) -> u64 { 0 }
+pub fn win_bundle_path(mut out: [u8]) -> u64 {
+    if out.is_empty() { return 0 }
+    provide { WinShim } {
+        let .Some(exe) = win_self_exe() else { return 0 }
+        let .Some((dir, leaf)) = win_split_parent_leaf(exe) else { return 0 }
+        if std.text.lower(leaf) != "blood-hex.exe" { return 0 }
+        if dir.is_empty() || dir.len() > out.len() { return 0 }
+        win_write_utf8(dir, mut out)
+    }
+}
 
 @target(os: "windows")
 @export("hex_mac_bundle_executable_path")
@@ -185,11 +195,21 @@ pub fn win_bundle_executable_path(mut out: [u8]) -> u64 {
 
 @target(os: "windows")
 @export("hex_mac_bundle_replaceable")
-pub fn win_bundle_replaceable(_path: [u8]) -> u64 { 0 }
+pub fn win_bundle_replaceable(path: [u8]) -> u64 {
+    if path.is_empty() { return 0 }
+    provide { WinShim } {
+        WinShim.dir_replaceable(path)
+    }
+}
 
 @target(os: "windows")
 @export("hex_mac_relaunch_bundle")
-pub fn win_relaunch_bundle(_path: [u8]) -> u64 { 0 }
+pub fn win_relaunch_bundle(path: [u8]) -> u64 {
+    if path.is_empty() { return 0 }
+    provide { WinShim } {
+        WinShim.relaunch_dir(path)
+    }
+}
 
 // ---- Foreground app & activation ----
 

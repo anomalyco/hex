@@ -1,0 +1,392 @@
+/// Host-boundary updater helpers: spawns `--internal-update-{check,stage}` and runs
+/// the macOS (`vendor/release`) and Windows (WinHTTP + `release.decide_with` +
+/// Authenticode-verified rename-aside swap) helper entrypoints.
+namespace hex
+
+priv fn host_updater_cleanup(install_dir: str) needs { hex_host.PasteHost } {
+    if install_dir.is_empty() { return }
+    let _ = hex_host.PasteHost.updater_cleanup(install_dir)
+}
+
+/// Spawns the updater helper subprocess with piped stdio.
+/// macOS uses a minimal POSIX environment; Windows inherits `SystemRoot`/profile/proxy
+/// env required by WinHTTP and WinVerifyTrust (and never resolves tools via `PATH`).
+priv fn host_spawn_updater_helper(exe_path: str, move args: Vec<str>) -> Option<std.sys.IoChild>
+    needs { std.sys.Process }
+{
+    if (!std.os.macos() && !std.os.windows() && !std.os.linux()) || exe_path.is_empty() { return .None }
+    let cmd = std.sys.command(exe_path)
+    cmd.args = move args
+    if !std.os.windows() {
+        cmd.env = .Some(["PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL=C"])
+    }
+    try {
+        .Some(std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+}
+
+priv fn updater_read_apply_cmd() -> bool needs { std.sys.Stdio } {
+    let cmd_bytes = try {
+        std.sys.Stdio.read_all_bytes(64u64)?
+    } catch {
+        std.sys.IoError { .. } => std.bytes.Bytes.new()
+    }
+    let cmd_str = (try cmd_bytes.to_str()).ok() ?? ""
+    cmd_str.trim() == "APPLY"
+}
+
+/// Hidden macOS helper subprocess: runs `release.fetch_decision` or `download_and_stage` + `apply`.
+/// `--internal-update-check <version> <bucket> <scratch>`
+/// `--internal-update-stage <version> <bucket> <bundle_path> <scratch> <expected_version>`
+priv fn cmd_updater_internal(is_stage: bool, args: [str]) -> u8
+    needs { std.sys.Fs, std.sys.FsSys, std.sys.Random, std.os.Libc, std.sys.Process, std.sys.Stdio, release.Darwin }
+{
+    let need = if is_stage { 5u64 } else { 3u64 }
+    if args.len() != need {
+        write_upd_line("ERROR\tInvalid updater arguments")
+        return 2u8
+    }
+    let version = args[0]
+    let .Some(bucket_u64) = parse_u64_opt(args[1]) else {
+        write_upd_line("ERROR\tInvalid rollout bucket")
+        return 2u8
+    }
+    if bucket_u64 >= 100 || !release.is_version(version) {
+        write_upd_line("ERROR\tInvalid updater version or bucket")
+        return 2u8
+    }
+    let bundle_path = if is_stage { args[2] } else { "" }
+    let scratch = if is_stage { args[3] } else { args[2] }
+    let expected_ver = if is_stage { args[4] } else { "" }
+    if !scratch.starts_with("/") {
+        write_upd_line("ERROR\tInvalid scratch path")
+        return 2u8
+    }
+    if is_stage && (!release.is_version(expected_ver) || !updater_is_eligible(UPDATER_BUNDLE_ID, bundle_path, version, true)) {
+        write_upd_line("ERROR\tBundle not eligible for update")
+        return 2u8
+    }
+    let cfg = updater_config(version)
+    let install = cfg.install("direct", bucket_u64.to_u8())
+    let decision = try {
+        release.fetch_decision(cfg, install, scratch)?
+    } catch {
+        e => {
+            write_upd_line("ERROR\t${sanitize_upd_msg(e.message())}")
+            return 1u8
+        }
+    }
+    match decision {
+        release.Decision.None => {
+            write_upd_line("UP_TO_DATE")
+            return 0u8
+        }
+        release.Decision.Reject { reason } => {
+            write_upd_line("ERROR\t${sanitize_upd_msg(reason)}")
+            return 1u8
+        }
+        release.Decision.Notify { version: nver, .. } => {
+            write_upd_line("ERROR\tUpdate ${sanitize_upd_msg(nver)} requires manual install")
+            return 1u8
+        }
+        release.Decision.Install { reason, download } => {
+            if reason is .Switch {
+                write_upd_line("SWITCH\t${download.channel()}")
+                return 0u8
+            }
+            let ver = download.version()
+            if !is_stage {
+                write_upd_line("AVAILABLE\t${ver}")
+                return 0u8
+            }
+            if !updater_version_matches_pin(ver, expected_ver) {
+                write_upd_line("ERROR\tUpdate changed to ${sanitize_upd_msg(ver)}; check again")
+                return 1u8
+            }
+            let stage = try {
+                release.download_and_stage(cfg, download, bundle_path, scratch)?
+            } catch {
+                e => {
+                    write_upd_line("ERROR\t${sanitize_upd_msg(e.message())}")
+                    return 1u8
+                }
+            }
+            write_upd_line("STAGED\t${ver}")
+            if !updater_read_apply_cmd() {
+                let _ = try {
+                    release.discard(move stage)?
+                    true
+                } catch {
+                    e => {
+                        std.sys.Stdio.eprintln("warning: updater discard: ${e.message()}")
+                        false
+                    }
+                }
+                return 0u8
+            }
+            let promo: Option<release.Promotion> = try {
+                .Some(release.apply(mut stage)?)
+            } catch {
+                e => {
+                    if e is .Rollback {
+                        write_upd_line("ROLLBACK\t${stage.stage_dir()}")
+                    } else {
+                        write_upd_line("ERROR\t${sanitize_upd_msg(e.message())}")
+                    }
+                    let _ = try {
+                        release.discard(move stage)?
+                        true
+                    } catch {
+                        e => {
+                            std.sys.Stdio.eprintln("warning: updater discard: ${e.message()}")
+                            false
+                        }
+                    }
+                    return 1u8
+                }
+            }
+            let _ = try {
+                release.discard(move stage)?
+                true
+            } catch {
+                e => {
+                    std.sys.Stdio.eprintln("warning: updater discard: ${e.message()}")
+                    false
+                }
+            }
+            match promo {
+                .Some(release.Promotion.Applied) => {
+                    write_upd_line("APPLIED\t${ver}")
+                    0u8
+                }
+                .Some(release.Promotion.Deferred) => {
+                    write_upd_line("ERROR\tUpdate deferred")
+                    1u8
+                }
+                .Some(release.Promotion.RolledBack { cause }) => {
+                    write_upd_line("ERROR\t${sanitize_upd_msg(cause.message())}")
+                    1u8
+                }
+                .None => 1u8
+            }
+        }
+    }
+}
+
+priv fn updater_win_temp_path(scratch: str, prefix: str, suffix: str) -> Option<str>
+    needs { std.sys.Random }
+{
+    let raw = std.sys.Random.bytes(8) ?? return .None
+    if raw.len() != 8 { return .None }
+    let hex = std.text.to_hex(raw)
+    .Some(path_join(scratch, "${prefix}${hex}${suffix}"))
+}
+
+priv fn updater_remove_quiet(path: str) needs { std.sys.Fs } {
+    if path.is_empty() { return }
+    let _ = try {
+        std.sys.Fs.remove(path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+priv fn host_updater_stage_win(
+    zip_path: str, install_dir: str, sha256_hex: str, expected_size: u64, expected_ver: str,
+) -> Result<str, str> needs { hex_host.PasteHost } {
+    provide { std.mem.Arena } {
+        let buf: [u8] = std.slice.new<u8>(4096u64, 0u8)
+        let rc = hex_host.PasteHost.updater_stage(zip_path, install_dir, sha256_hex, expected_size, expected_ver, mut buf)
+        if rc > 0 {
+            let n = rc.to_u64()
+            let .Some(dir) = hex_host.slice_to_str_exact(buf, n) else { return .Err("Invalid staging path") }
+            return .Ok(dir)
+        }
+        let en = if rc < 0 { (-rc).to_u64() } else { 0u64 }
+        let msg = if en > 0 && en <= 4096 { hex_host.slice_to_str_exact(buf, en) ?? "Update staging failed" } else { "Update staging failed" }
+        .Err(msg)
+    }
+}
+
+/// Returns `(0, "")` on success, `(2, backup_dir)` on rollback failure, `(1, err)` on clean failure.
+priv fn host_updater_apply_win(stage_dir: str, install_dir: str) -> (u8, str) needs { hex_host.PasteHost } {
+    provide { std.mem.Arena } {
+        let buf: [u8] = std.slice.new<u8>(4096u64, 0u8)
+        let rc = hex_host.PasteHost.updater_apply(stage_dir, install_dir, mut buf)
+        if rc == 0 { return (0u8, "") }
+        if rc > 0 {
+            let n = rc.to_u64()
+            let dir = if n <= 4096 { hex_host.slice_to_str_exact(buf, n) ?? stage_dir.clone() } else { stage_dir.clone() }
+            return (2u8, dir)
+        }
+        let en = (-rc).to_u64()
+        let msg = if en > 0 && en <= 4096 { hex_host.slice_to_str_exact(buf, en) ?? "Could not apply update" } else { "Could not apply update" }
+        (1u8, msg)
+    }
+}
+
+/// Hidden Windows/Linux helper subprocess for `windows-x64-zip` and `linux-{x64,arm64}-tar`
+/// releases on `hex/desktop` `beta`. Reuses `vendor/release` for manifest URL validation,
+/// SemVer comparison, rollout, and revocation.
+/// `--internal-update-check <version> <bucket> <scratch>`
+/// `--internal-update-stage <version> <bucket> <install_dir> <scratch> <expected_version>`
+priv fn cmd_updater_internal_pkg(is_stage: bool, args: [str]) -> u8
+    needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, hex_host.PasteHost }
+{
+    let is_win = std.os.windows()
+    let need = if is_stage { 5u64 } else { 3u64 }
+    if args.len() != need {
+        write_upd_line("ERROR\tInvalid updater arguments")
+        return 2u8
+    }
+    let version = args[0]
+    let .Some(bucket_u64) = parse_u64_opt(args[1]) else {
+        write_upd_line("ERROR\tInvalid rollout bucket")
+        return 2u8
+    }
+    if bucket_u64 >= 100 || !release.is_version(version) {
+        write_upd_line("ERROR\tInvalid updater version or bucket")
+        return 2u8
+    }
+    let install_dir = if is_stage { args[2] } else { "" }
+    let scratch = if is_stage { args[3] } else { args[2] }
+    let expected_ver = if is_stage { args[4] } else { "" }
+    let scratch_ok = if is_win { updater_is_win_abs_dir(scratch) } else { updater_is_linux_abs_dir(scratch) }
+    if !scratch_ok {
+        write_upd_line("ERROR\tInvalid scratch path")
+        return 2u8
+    }
+    if is_stage {
+        let dir_ok = if is_win {
+            updater_is_eligible_win(install_dir, path_join(install_dir, "blood-hex.exe"), version, true)
+        } else {
+            updater_is_eligible_linux(install_dir, "${install_dir}/bin/blood-hex", version, true)
+        }
+        if !release.is_version(expected_ver) || !dir_ok {
+            write_upd_line("ERROR\tInstall folder not eligible for update")
+            return 2u8
+        }
+    }
+    let target = if is_win { UPDATER_WIN_TARGET } else { updater_linux_target() }
+    let cfg = updater_config_for_target(version, target, "")
+    let murl = try {
+        release.manifest_url(cfg)?
+    } catch {
+        e => {
+            write_upd_line("ERROR\t${sanitize_upd_msg(e.message())}")
+            return 1u8
+        }
+    }
+    let .Some(mpath) = updater_win_temp_path(scratch, ".hex-manifest-", ".json") else {
+        write_upd_line("ERROR\tCould not create temp file")
+        return 1u8
+    }
+    let ua = cfg.user_agent()
+    if hex_host.PasteHost.updater_fetch(murl, ua, mpath, release.MAX_MANIFEST_BYTES, 60u64) == 0 {
+        updater_remove_quiet(mpath)
+        write_upd_line("ERROR\tCould not reach update server")
+        return 1u8
+    }
+    let source = try {
+        std.sys.Fs.read_text(mpath)?
+    } catch {
+        std.sys.IoError { .. } => {
+            updater_remove_quiet(mpath)
+            write_upd_line("ERROR\tCould not read update manifest")
+            return 1u8
+        }
+        std.Malformed { .. } => {
+            updater_remove_quiet(mpath)
+            write_upd_line("ERROR\tInvalid update manifest")
+            return 1u8
+        }
+    }
+    updater_remove_quiet(mpath)
+    if source.is_empty() {
+        write_upd_line("ERROR\tInvalid update manifest")
+        return 1u8
+    }
+    let install = cfg.install("direct", bucket_u64.to_u8())
+    let decision = release.decide_with(cfg, source, install)
+    match decision {
+        release.Decision.None => {
+            write_upd_line("UP_TO_DATE")
+            0u8
+        }
+        release.Decision.Reject { reason } => {
+            write_upd_line("ERROR\t${sanitize_upd_msg(reason)}")
+            1u8
+        }
+        release.Decision.Notify { version: nver, .. } => {
+            write_upd_line("ERROR\tUpdate ${sanitize_upd_msg(nver)} requires manual install")
+            1u8
+        }
+        release.Decision.Install { reason, download } => {
+            if reason is .Switch {
+                write_upd_line("SWITCH\t${download.channel()}")
+                return 0u8
+            }
+            let ver = download.version()
+            if !is_stage {
+                write_upd_line("AVAILABLE\t${ver}")
+                return 0u8
+            }
+            if !updater_version_matches_pin(ver, expected_ver) {
+                write_upd_line("ERROR\tUpdate changed to ${sanitize_upd_msg(ver)}; check again")
+                return 1u8
+            }
+            let durl = try {
+                download.url(cfg)?
+            } catch {
+                e => {
+                    write_upd_line("ERROR\t${sanitize_upd_msg(e.message())}")
+                    return 1u8
+                }
+            }
+            let tgt = download.target()
+            if tgt.size < 22 || tgt.size > release.MAX_ARCHIVE_BYTES {
+                write_upd_line("ERROR\tInvalid update archive size")
+                return 1u8
+            }
+            let .Some(zpath) = updater_win_temp_path(scratch, ".hex-update-", if is_win { ".zip" } else { ".tar.gz" }) else {
+                write_upd_line("ERROR\tCould not create download file")
+                return 1u8
+            }
+            let fetched = hex_host.PasteHost.updater_fetch(durl, ua, zpath, tgt.size, 300u64) != 0
+            if !fetched {
+                updater_remove_quiet(zpath)
+                write_upd_line("ERROR\tUpdate download failed")
+                return 1u8
+            }
+            let staged = host_updater_stage_win(zpath, install_dir, tgt.sha256, tgt.size, ver)
+            updater_remove_quiet(zpath)
+            let stage_dir = match staged {
+                .Ok(d) => d
+                .Err(msg) => {
+                    write_upd_line("ERROR\t${sanitize_upd_msg(msg)}")
+                    return 1u8
+                }
+            }
+            write_upd_line("STAGED\t${ver}")
+            if !updater_read_apply_cmd() {
+                let _ = hex_host.PasteHost.updater_discard(stage_dir)
+                return 0u8
+            }
+            let (code, detail) = host_updater_apply_win(stage_dir, install_dir)
+            if code == 0u8 {
+                write_upd_line("APPLIED\t${ver}")
+                return 0u8
+            }
+            if code == 2u8 {
+                write_upd_line("ROLLBACK\t${sanitize_upd_msg(detail)}")
+                return 1u8
+            }
+            let _ = hex_host.PasteHost.updater_discard(stage_dir)
+            write_upd_line("ERROR\t${sanitize_upd_msg(detail)}")
+            1u8
+        }
+    }
+}

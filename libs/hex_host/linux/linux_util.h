@@ -40,6 +40,8 @@ uint64_t hex_mac_linux_portal_paste_available(void);
 // Returns 0 = not sent (safe to fall back), 1 = sent, 2 = ambiguous (may have been sent).
 uint64_t hex_mac_linux_portal_chord(uint64_t ctrl, uint64_t shift, uint64_t evdev_code, uint64_t keysym);
 uint64_t hex_mac_linux_wayland_output_index(const uint8_t *name, uint64_t name_len);
+uint64_t hex_mac_linux_dir_replaceable(const uint8_t *path, uint64_t len);
+uint64_t hex_mac_linux_relaunch_dir(const uint8_t *install_dir, uint64_t dir_len);
 
 // Pure hotkey helpers exposed for unit tests.
 // Matches mac/hotkey_mac.m: emit MiddleDrag (1) once when dx^2 + dy^2 >= 16 while held.

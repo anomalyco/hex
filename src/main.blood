@@ -473,7 +473,10 @@ pub fn run_main() -> u8
         if std.os.target_os() == 1u8 {
             return cmd_updater_internal(opts.run_updater_cli == 2u8, opts.updater_args.view_of())
         }
-        write_upd_line("ERROR\tIn-app updater is only supported on macOS")
+        if std.os.windows() || std.os.linux() {
+            return cmd_updater_internal_pkg(opts.run_updater_cli == 2u8, opts.updater_args.view_of())
+        }
+        write_upd_line("ERROR\tIn-app updater is not supported on this platform")
         return 1u8
     }
 

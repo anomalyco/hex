@@ -37,6 +37,8 @@ priv shareable extern service LinuxShim {
     fn wayland_output_index(name: [u8]) -> u64 = "hex_mac_linux_wayland_output_index"
     fn now_ns() -> u64 = "hex_mac_now_ns"
     fn wake_ui() = "hex_mac_wake_ui"
+    fn dir_replaceable(path: [u8]) -> u64 = "hex_mac_linux_dir_replaceable"
+    fn relaunch_dir(install_dir: [u8]) -> u64 = "hex_mac_linux_relaunch_dir"
 }
 
 // ---- Process-lifetime state (anchored in a `std.hot` shared box, matching `asr_bridge.blood`) ----

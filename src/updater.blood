@@ -11,6 +11,7 @@ priv const UPDATER_CHANNEL: str = "beta"
 priv const UPDATER_BUNDLE_NAME: str = "Hex.app"
 priv const UPDATER_BUNDLE_ID: str = "anomaly.hex"
 priv const UPDATER_TEAM_ID: str = "5NZ4Q7NXJ4"
+priv const UPDATER_WIN_TARGET: str = "windows-x64-zip"
 
 priv const UPDATER_STARTUP_DELAY_NS: u64 = 20_000_000_000
 priv const UPDATER_CHECK_INTERVAL_NS: u64 = 21_600_000_000_000
@@ -79,22 +80,122 @@ priv fn updater_is_eligible(bundle_id: str, bundle_path: str, version: str, repl
     release.is_version(version)
 }
 
+/// Returns `true` for a non-root drive-qualified Windows directory path without `..`,
+/// `.build` segments, quotes, or control bytes (mirrors `updater_win.c`).
+priv fn updater_is_win_abs_dir(path: str) -> bool {
+    let n = path.len()
+    if n < 4 || n >= 4096 { return false }
+    let d = path.byte(0)
+    let is_drive = (d >= 'A' && d <= 'Z') || (d >= 'a' && d <= 'z')
+    if !is_drive || path.byte(1) != ':' { return false }
+    let s2 = path.byte(2)
+    if s2 != '\\' && s2 != '/' { return false }
+    let has_seg = false
+    let seg: u64 = 3
+    let i: u64 = 3
+    while i <= n {
+        let at_end = i == n
+        let b: u8 = if at_end { '\\' } else { path.byte(i) }
+        if !at_end && (b < 0x20u8 || b == '"') { return false }
+        if b == '\\' || b == '/' {
+            if i > seg {
+                has_seg = true
+                let part = std.text.lower(path[seg..i])
+                if part == ".." || part == ".build" { return false }
+            }
+            seg = i + 1
+        }
+        i += 1
+    }
+    has_seg
+}
+
+/// Returns `true` only for replaceable, packaged Windows `blood-hex.exe` installs
+/// carrying a valid non-dev Release v1 SemVer version string.
+priv fn updater_is_eligible_win(install_dir: str, exe_path: str, version: str, replaceable: bool) -> bool {
+    if !replaceable { return false }
+    if !updater_is_win_abs_dir(install_dir) { return false }
+    let low_dir = std.text.lower(install_dir)
+    if low_dir == "c:\\windows" || low_dir.starts_with("c:\\windows\\") || low_dir.starts_with("c:/windows/") {
+        return false
+    }
+    let low_exe = std.text.lower(exe_path)
+    if !low_exe.ends_with("\\blood-hex.exe") && !low_exe.ends_with("/blood-hex.exe") { return false }
+    if version.starts_with("0.0.0-dev") { return false }
+    release.is_version(version)
+}
+
+
+/// Returns `true` for a non-root absolute POSIX directory path without `..`,
+/// `.build` segments, or control bytes (mirrors `updater_linux.c`).
+priv fn updater_is_linux_abs_dir(path: str) -> bool {
+    let n = path.len()
+    if n < 2 || n >= 4096 || path.byte(0) != '/' { return false }
+    let has_seg = false
+    let seg: u64 = 1
+    let i: u64 = 1
+    while i <= n {
+        let at_end = i == n
+        let b: u8 = if at_end { '/' } else { path.byte(i) }
+        if !at_end && (b < 0x20u8 || b == 0x7Fu8) { return false }
+        if b == '/' {
+            if i > seg {
+                has_seg = true
+                let part = path[seg..i]
+                if part == ".." || part == ".build" { return false }
+            }
+            seg = i + 1
+        }
+        i += 1
+    }
+    has_seg
+}
+
+/// Returns `true` only for replaceable, user-writable Linux tarball prefix installs
+/// (`<prefix>/bin/blood-hex`) carrying a valid non-dev Release v1 SemVer version string.
+priv fn updater_is_eligible_linux(prefix: str, exe_path: str, version: str, replaceable: bool) -> bool {
+    if !replaceable || !updater_is_linux_abs_dir(prefix) { return false }
+    let sys: [str; 13] = ["/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/var", "/sys", "/proc", "/dev", "/boot", "/nix", "/snap"]
+    for s in sys {
+        if prefix == s || prefix.starts_with("${s}/") { return false }
+    }
+    if !exe_path.ends_with("/bin/blood-hex") { return false }
+    if version.starts_with("0.0.0-dev") { return false }
+    release.is_version(version)
+}
+
+priv fn updater_linux_target() -> str {
+    match std.os.host_cpu() {
+        .Aarch64 => "linux-arm64-tar"
+        .X86_64 => "linux-x64-tar"
+    }
+}
+
+/// Ensures a user-initiated download only fetches the exact version shown when clicked.
+priv fn updater_version_matches_pin(offered: str, pinned: str) -> bool {
+    !pinned.is_empty() && release.is_version(pinned) && offered == pinned
+}
+
 /// Builds the hardcoded Release v1 configuration for `hex/desktop` on `beta`.
-priv fn updater_config(version: str) -> release.Config {
+priv fn updater_config_for_target(version: str, target: str, bundle_name: str) -> release.Config {
     release.Config {
         base_url: UPDATER_BASE_URL,
         app: UPDATER_APP,
         artifact: UPDATER_ARTIFACT,
         channel: UPDATER_CHANNEL,
         version: version.clone(),
-        target: release.current_target(),
-        bundle_name: UPDATER_BUNDLE_NAME,
+        target: target.clone(),
+        bundle_name: bundle_name.clone(),
         signing: release.SigningPolicy.Notarized {
             bundle_id: UPDATER_BUNDLE_ID,
             team_id: UPDATER_TEAM_ID,
         },
         allow_insecure_loopback: false,
     }
+}
+
+priv fn updater_config(version: str) -> release.Config {
+    updater_config_for_target(version, release.current_target(), UPDATER_BUNDLE_NAME)
 }
 
 /// Parses one newline-stripped event emitted by `--internal-update-{check,stage}`.

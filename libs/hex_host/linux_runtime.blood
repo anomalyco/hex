@@ -174,17 +174,7 @@ pub fn linux_bundle_short_version(mut out: [u8]) -> u64 {
 @export("hex_mac_bundle_id")
 pub fn linux_bundle_id(mut _out: [u8]) -> u64 { 0 }
 
-@target(os: "linux")
-@export("hex_mac_bundle_path")
-pub fn linux_bundle_path(mut _out: [u8]) -> u64 { 0 }
-
-@target(os: "linux")
-@export("hex_mac_bundle_replaceable")
-pub fn linux_bundle_replaceable(_path: [u8]) -> u64 { 0 }
-
-@target(os: "linux")
-@export("hex_mac_relaunch_bundle")
-pub fn linux_relaunch_bundle(_path: [u8]) -> u64 { 0 }
+// bundle_path, bundle_replaceable, and relaunch_bundle live in linux_updater.blood.
 
 // ---- XDG autostart (~/.config/autostart/hex.desktop, X-Hex-Managed=true) ----
 

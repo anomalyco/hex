@@ -33,6 +33,22 @@ static INIT_ONCE g_init_once = INIT_ONCE_STATIC_INIT;
 static BOOL CALLBACK init_once_cb(PINIT_ONCE once, PVOID param, PVOID *ctx) {
     (void)once; (void)param; (void)ctx;
     (void)SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_APPLICATION_DIR);
+    // When relaunched after an in-app update, wait briefly for the exiting instance
+    // to release its DB, control socket, hotkeys, and renamed-aside .hex-old-* binaries.
+    wchar_t pid_buf[32] = { 0 };
+    DWORD pn = GetEnvironmentVariableW(L"HEX_RELAUNCH_WAIT_PID", pid_buf, 32u);
+    if (pn > 0 && pn < 32u) {
+        (void)SetEnvironmentVariableW(L"HEX_RELAUNCH_WAIT_PID", NULL);
+        wchar_t *end = NULL;
+        unsigned long pid = wcstoul(pid_buf, &end, 10);
+        if (end && *end == L'\0' && pid > 0 && pid != (unsigned long)GetCurrentProcessId()) {
+            HANDLE hp = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)pid);
+            if (hp) {
+                (void)WaitForSingleObject(hp, 15000u);
+                CloseHandle(hp);
+            }
+        }
+    }
     return TRUE;
 }
 
