@@ -99,11 +99,15 @@ priv fn refresh_history_state(mut st: HistoryUiState, mut db: bsqlite.Database, 
     }
 }
 
-priv fn prune_history(mut db: bsqlite.Database, r: HistoryRetention, recordings_dir: str) needs { hex_host.AsrHost, std.sys.Fs, std.sys.Stdio } {
-    let _pruned: i64 = try { history_prune_before_audio(mut db, r.cutoff_ms(host_epoch_ms()), recordings_dir)? } catch {
+priv fn prune_history(mut db: bsqlite.Database, r: HistoryRetention, recordings_dir: str) -> Option<str> needs { hex_host.AsrHost, std.sys.Fs, std.sys.Stdio } {
+    try {
+        let _ = history_prune_before_audio(mut db, r.cutoff_ms(host_epoch_ms()), recordings_dir)?
+        .None
+    } catch {
         err => {
-            std.sys.Stdio.eprintln("warning: history prune failed: ${bsqlite.error_text(err)}")
-            0
+            let msg = bsqlite.error_text(err)
+            std.sys.Stdio.eprintln("warning: history prune failed: ${msg}")
+            .Some(msg)
         }
     }
 }

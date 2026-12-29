@@ -343,9 +343,13 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         open_companion_window(mut app, .General, mut db)
         if first_launch { save_setting_quiet(mut db, "first_launch_done", "1") }
     }
+    surface_startup_prune_error(mut app)
     sync_live_dock_icon(mut app)
 
     while app.running {
+        if app.history_open && app.history.tab is .History && app.settings.startup_prune_error is .Some {
+            surface_startup_prune_error(mut app)
+        }
         let pre_ns = host_now_ns()
         let is_act = app.machine.is_active()
         let hts = ensure_hotkey_running(HotkeyTapState { handle: hk, swallow_active: last_hk_active }, mut app.settings, pre_ns, is_act)
