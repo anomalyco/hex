@@ -1446,6 +1446,26 @@
         }
       }
     },
+    "Delete slider" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "删除滑块"
+          }
+        }
+      }
+    },
+    "Hold delete and slide left to cross out words, or back to keep them" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "按住删除键向左滑动可划掉单词，滑回则保留"
+          }
+        }
+      }
+    },
     "Hide tools" : {
       "localizations" : {
         "zh-Hans" : {

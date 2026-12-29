@@ -37,6 +37,57 @@ extension FullKeyboardEngineTests {
         XCTAssertEqual(field.text, "one two, three.", "a tap after it deletes one character")
     }
 
+    /// Settings › Labs › Delete slider: the press's own letter comes back too, so all the way back
+    /// is the text as it was, and the row's keys give way to the ruler until the finger lifts.
+    func testTheDeleteSliderGivesBackEverythingAllTheWayBack() {
+        let (field, keys) = swipeEngine("one two, three. four")
+        let plane = KeyboardKeyPlaneView(engine: keys)
+        plane.deleteSliderEnabled = true
+        var crossedOut: [[String]?] = []
+        plane.onDeleteSlide = { crossedOut.append($0) }
+        let step = keys.layout.letterWidth
+
+        plane.began(id: 1, sample: deleteSample(keys))
+        XCTAssertEqual(field.text, "one two, three. fou")
+        plane.moved(id: 1, sample: deleteSample(keys, dx: -step * 0.2))
+        XCTAssertNil(plane.deleteSlider, "a finger's jitter is still a held delete")
+        plane.moved(id: 1, sample: deleteSample(keys, dx: -step * 0.5))
+        XCTAssertNotNil(plane.deleteSlider)
+        XCTAssertEqual(field.text, "one two, three. four")
+        XCTAssertEqual(plane.deleteSliderKeys.count, 9, "shift, z to m and delete")
+
+        plane.moved(id: 1, sample: deleteSample(keys, dx: -step * 2.2))
+        XCTAssertEqual(field.text, "one two, ")
+        XCTAssertEqual(crossedOut.last, ["four", "three. "])
+        let q = keys.layout.key(.character("q"))!.frame
+        let other = TypingLogTouchSample(point: CGPoint(x: q.midX, y: q.midY), timestamp: 0)
+        plane.began(id: 2, sample: other)
+        plane.moved(id: 2, sample: other)
+        plane.ended(id: 2, sample: other)
+        XCTAssertEqual(field.text, "one two, ", "another finger mid-slide types nothing")
+        plane.moved(id: 1, sample: deleteSample(keys, dx: 0))
+        XCTAssertEqual(field.text, "one two, three. four")
+
+        plane.moved(id: 1, sample: deleteSample(keys, dx: -step * 1.2))
+        plane.ended(id: 1, sample: deleteSample(keys, dx: -step * 1.2))
+        XCTAssertEqual(field.text, "one two, three. ")
+        XCTAssertNil(plane.deleteSlider)
+        XCTAssertTrue(plane.deleteSliderKeys.isEmpty)
+        XCTAssertEqual(crossedOut.last, .some(nil))
+    }
+
+    /// The slider covers the keys running on from delete: its half of the Duo's split keyboard, and
+    /// on a docked iPad the first row, which delete ends.
+    func testTheDeleteSliderCoversDeletesOwnRow() throws {
+        let split = KeyboardLayout(width: 801, posture: .unfoldedWide, windowInset: 75)
+        let half = try XCTUnwrap(split.deleteSliderKeys)
+        XCTAssertEqual(half.first?.kind, .delete)
+        XCTAssertTrue(half.allSatisfy { $0.frame.minX > split.width / 2 }, "not the other half's keys")
+        XCTAssertGreaterThan(half.count, 3)
+        let phone = try XCTUnwrap(KeyboardLayout(width: 402).deleteSliderKeys)
+        XCTAssertEqual(phone.last?.kind, .shift)
+    }
+
     func testDeleteSwipeStopsAtTheStartAndRestoresOnlyItsWords() {
         let (field, keys) = swipeEngine("hi there")
         let plane = KeyboardKeyPlaneView(engine: keys)

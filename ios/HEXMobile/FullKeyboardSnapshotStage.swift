@@ -245,6 +245,7 @@ struct FullKeyboardSnapshotStage: View {
         case "inserted": "Running 10 min late, should be home by 7:30. Start without me."
         case "numbers": "Running 10 min late, home by 7:3"
         case "shift": "Running 10 min late. "
+        case "delete-slider", "delete-slider-sequence": "See you Friday after work"
         case "typing": "Running 10 min teh"
         case "accents": "Caf"
         default: "Running 10 min late, "
@@ -478,6 +479,12 @@ private struct FullKeyboardFixture: UIViewRepresentable {
                 if state != "strip-tools-closed" { view.debugToggleTools() }
                 if state == "strip-tools-style" { view.debugUse(.style) }
                 if state == "strip-tools-translation" { view.debugUse(.translate) }
+            case "delete-slider":
+                // Delete held and slid two words left (with `--experiment-delete-slider`).
+                view.debugSlideDelete([(0, 2.4)])
+            case "delete-slider-sequence":
+                // Three words out, back to one, and let go.
+                view.debugSlideDelete([(3.5, 0), (4.9, 3.4), (5.3, 3.4), (6.3, 1.3), (6.8, 1.3)], lifts: true)
             case "tools-sequence":
                 // The rail opening and closing, then turned back midway each way.
                 let slow = MotionDebug.slow

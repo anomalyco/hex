@@ -75,6 +75,8 @@ struct FullKeyboardSettings {
     static let noCommaKeyLaunchArgument = "--experiment-no-comma-key"
     /// Simulator scenes pass `--experiment-bar-tools` for Settings › Labs › Tools in the bar.
     static let barToolsLaunchArgument = "--experiment-bar-tools"
+    /// Simulator scenes pass `--experiment-delete-slider` for Settings › Labs › Delete slider.
+    static let deleteSliderLaunchArgument = "--experiment-delete-slider"
     /// Simulator scenes pass `--experiment-live-words` for Settings › Labs › Words fix
     /// themselves as you type.
     static let liveWordsLaunchArgument = "--experiment-live-words"
@@ -131,6 +133,7 @@ struct FullKeyboardSettings {
         static let commaPeriodKeys = "experiments.commaPeriodKeys"
         static let noCommaKey = "experiments.noCommaKey"
         static let barTools = "experiments.barTools"
+        static let deleteSlider = "experiments.deleteSlider"
         static let liveWords = "experiments.liveWords"
         static let periodPunctuation = "experiments.periodPunctuation"
         static let emojiFavourites = "experiments.emojiFavourites"
@@ -471,6 +474,14 @@ struct FullKeyboardSettings {
         nonmutating set { defaults?.set(newValue, forKey: Key.barTools) }
     }
 
+    /// Settings › Labs › Delete slider (off by default): held and slid left, delete's row turns into
+    /// a ruler and the strip crosses out the words it takes (`DeleteSliderView`). Stored as
+    /// `experiments.deleteSlider`.
+    var deleteSlider: Bool {
+        get { defaults?.bool(forKey: Key.deleteSlider) ?? false }
+        nonmutating set { defaults?.set(newValue, forKey: Key.deleteSlider) }
+    }
+
     /// Settings › Labs › Words fix themselves as you type: the word being typed is read again
     /// as a whole after every letter, so a slip corrects itself before space
     /// (`FullKeyboardEngine+LiveWords`). Off by default; it reads taps with Spatial autocorrect's
@@ -609,6 +620,9 @@ struct FullKeyboardSettings {
         }
         if arguments.contains(Self.barToolsLaunchArgument) {
             barTools = true
+        }
+        if arguments.contains(Self.deleteSliderLaunchArgument) {
+            deleteSlider = true
         }
         if arguments.contains(Self.liveWordsLaunchArgument) {
             liveWords = true

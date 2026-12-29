@@ -31,7 +31,19 @@ final class KeyboardKeyPlaneView: UIView {
     private var deleteTimer: Timer?
     private var deleteStartedAt: TimeInterval = 0
     /// Hold delete and slide left to delete word by word (`DeleteWordSwipe`).
-    private(set) var deleteSwipe: DeleteWordSwipe?
+    private(set) var deleteSwipe: DeleteWordSwipe? {
+        didSet { if deleteSwipe !== oldValue { endDeleteSlider() } }
+    }
+    /// Settings › Labs › Delete slider: the slide turns delete's row into a ruler (`DeleteSlider`).
+    var deleteSliderEnabled = false
+    var deleteSlider: DeleteSliderView?
+    /// The slider on its way back to the row of keys.
+    var closingDeleteSlider: DeleteSliderView?
+    private var drawsDeleteLifted = false
+    /// Where the keys under the slider are, left out while it's up.
+    var deleteSliderKeys: [CGRect] = []
+    /// The words the slide has deleted so far, for the strip to cross out; nil as it ends.
+    var onDeleteSlide: (([String]?) -> Void)?
     /// Each held key's pending hold: a letter's accents, or the space bar's trackpad.
     private var accentHoldWork: [Int: DispatchWorkItem] = [:]
     /// Function keys just tapped, still drawn shaded (`functionLinger`).
@@ -105,6 +117,7 @@ final class KeyboardKeyPlaneView: UIView {
         var pressed = engine.pressedKinds
         if let lingeringKind { pressed.insert(lingeringKind) }
         pressed.formUnion(lingeringFunctionKinds)
+        if drawsDeleteLifted { pressed.remove(.delete) }
         // Like Apple's spacebar trackpad, key glyphs fade out while sliding the cursor, and the
         // keycaps fade most of the way to blank (`trackpadKeycapAlpha`).
         let hideGlyphs = engine.isTrackpadActive || (engine.isSelectionActive && !engine.selectionActionsShown)
@@ -122,7 +135,7 @@ final class KeyboardKeyPlaneView: UIView {
         }
 
         for key in layout.keys {
-            guard key.frame.intersects(rect) else { continue }
+            guard key.frame.intersects(rect), !deleteSliderKeys.contains(key.frame) else { continue }
             context.setAlpha(keycapAlpha)
             // Keycaps on whole device pixels, as Apple draws them: crisp edges, not half-covered ones.
             let frame = pixelAligned(key.frame)
@@ -303,7 +316,7 @@ final class KeyboardKeyPlaneView: UIView {
     }
 
     /// `rect` with its edges on this screen's pixel grid.
-    private func pixelAligned(_ rect: CGRect) -> CGRect {
+    func pixelAligned(_ rect: CGRect) -> CGRect {
         let scale = max(1, traitCollection.displayScale)
         let x0 = (rect.minX * scale).rounded() / scale
         let x1 = (rect.maxX * scale).rounded() / scale
@@ -500,6 +513,37 @@ final class KeyboardKeyPlaneView: UIView {
         symbolCache.removeAll()
     }
 
+    /// Delete's row as the keys draw it, for the slider to take apart and put back;
+    /// `deleteLifted` draws delete as it will be once the finger is up.
+    func rowImage(_ rect: CGRect, deleteLifted: Bool) -> UIImage {
+        let hidden = deleteSliderKeys
+        deleteSliderKeys = []
+        drawsDeleteLifted = deleteLifted
+        defer {
+            deleteSliderKeys = hidden
+            drawsDeleteLifted = false
+        }
+        return sliderImage(rect) { self.draw(rect) }
+    }
+
+    /// The delete key in the action blue, its symbol where the key's own is.
+    func deleteSliderKnobImage(_ frame: CGRect) -> UIImage {
+        let layout = engine.layout
+        let isLandscape = layout.orientation == .landscape && layout.metrics.pad == nil
+        return sliderImage(frame) {
+            UIGraphicsGetCurrentContext()?.fillKeycap(frame, fill: self.palette.actionFill, radius: layout.metrics.cornerRadius)
+            self.drawSymbol("delete.left.fill", in: frame, color: .white, pointSize: isLandscape ? 18.5 : 19, yOffset: isLandscape ? -0.16 : 0.33)
+        }
+    }
+
+    private func sliderImage(_ rect: CGRect, _ draw: () -> Void) -> UIImage {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = max(1, traitCollection.displayScale)
+        format.opaque = false
+        format.preferredRange = .standard
+        return UIGraphicsImageRenderer(bounds: rect, format: format).image { _ in draw() }
+    }
+
     private func drawSymbol(
         _ name: String,
         in frame: CGRect,
@@ -693,6 +737,9 @@ final class KeyboardKeyPlaneView: UIView {
     // and after a move, so the line names the key the finger slid onto.
 
     func began(id: Int, sample: TypingLogTouchSample) {
+        // Another finger mid-slide types nothing: the words slid back would land after its letter.
+        if deleteSlider != nil { return }
+        finishClosingDeleteSlider()
         // A second finger on the trackpad: Two-thumb selection takes it, or it's ignored as
         // before (no click, no key). While its actions show, a touch only dismisses them.
         if engine.selectionActionsShown {
@@ -717,6 +764,7 @@ final class KeyboardKeyPlaneView: UIView {
         if let log = typingLog {
             log.touch(.began, id: id, sample: sample, key: engine.key(at: sample.point), under: engine.layout.hitTest(sample.point))
         }
+        let textBeforePress = deleteSliderEnabled ? engine.target.documentContextBeforeInput : nil
         engine.touchBegan(id: id, at: sample.point)
         if var active = engine.touches[id] {
             active.downTime = sample.timestamp
@@ -725,7 +773,10 @@ final class KeyboardKeyPlaneView: UIView {
             if kind == .delete {
                 startDeleteRepeat()
                 deleteSwipe?.finish()
-                deleteSwipe = DeleteWordSwipe(engine: engine, touchID: id, startX: sample.point.x)
+                deleteSwipe = DeleteWordSwipe(
+                    engine: engine, touchID: id, startX: sample.point.x,
+                    showsSlider: deleteSliderEnabled && engine.layout.deleteSliderKeys != nil, textBeforePress: textBeforePress
+                )
             }
             if case .character = kind { armAccentTimer(for: id) }
             if kind == .space { armTrackpadHold(for: id) }
@@ -767,6 +818,7 @@ final class KeyboardKeyPlaneView: UIView {
         }
         if let swipe = deleteSwipe, swipe.touchID == id, swipe.move(to: sample.point.x) {
             stopDeleteRepeat()
+            updateDeleteSlider(for: swipe)
         }
     }
 
