@@ -316,7 +316,7 @@ priv fn cmd_headless_daemon(
                         }
                     }
                     CtlCommand.History { query } => format_history_ctl(mut db, query)
-                    CtlCommand.Delete { id } => delete_history_ctl(mut db, id, recordings_dir_for_db(db_path))
+                    CtlCommand.Delete { id } => delete_history_ctl(mut db, id, resolve_recordings_dir_for_db(db_path))
                     CtlCommand.ReloadShaders { path } => {
                         let resources = host_bundle_resources_dir() ?? ""
                         let ok = reload_hud_shader(mut sh, path, resources)

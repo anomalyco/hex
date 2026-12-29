@@ -294,15 +294,26 @@ priv fn cmd_history(db_path: str, query: str, delete_id: Option<i64>) -> u8 need
     try {
         let db = history_open(db_path)?
         defer { bsqlite.Database.close(move db) }
+        let rec_dir = resolve_recordings_dir_for_db(db_path)
         if delete_id is .Some(id) {
-            if history_remove_audio(mut db, id, recordings_dir_for_db(db_path))? {
-                println("deleted #${id}")
-            } else {
+            let outcome = history_remove_audio_checked(mut db, id, rec_dir)?
+            if !outcome.removed {
                 eprintln("error: transcript #${id} not found")
                 return 1u8
             }
+            if outcome.cleanup.failed.len() > 0 || outcome.cleanup.skipped.len() > 0 {
+                for p in outcome.cleanup.failed {
+                    eprintln("warning: deleted #${id}, but could not remove archived audio: ${p} (queued for retry)")
+                }
+                for p in outcome.cleanup.skipped {
+                    eprintln("warning: deleted #${id}, but skipped archived audio outside recordings directory: ${p}")
+                }
+                return 1u8
+            }
+            println("deleted #${id}")
             return 0u8
         }
+        let _ = drain_pending_audio_deletes(mut db, rec_dir)
         let rows = history_search(mut db, query, 25)?
         let st = history_stats(mut db)?
         println("Blood Hex history: ${st.0} dictations, ${st.1} words (${db_path})")
