@@ -22,6 +22,8 @@ priv fn stage_model_swap(path: str, mut swap: WarmModelPool, mut ls: LiveSetting
     swap.staging_family = model_family_from_meta(meta, path)
     swap.staging_streams = model_streams_from_meta(meta, path)
     if superseded != 0 { host_asr_free(superseded) }
+    hist_st.confirm_delete_model_path = ""
+    sync_installed_model_deletable(mut hist_st, ls, swap)
     hist_st.status_note = "Warming ${model_display_name_from_meta(meta, path)}…"
     hist_st.dirty = true
     true
@@ -63,6 +65,7 @@ priv fn poll_model_swap(mut app: LiveRuntime, mut db: bsqlite.Database) needs { 
             sync_live_preview_mode(mut app)
             save_setting_quiet(mut db, "model_path", app.settings.model_path)
             app.history.models = discover_models_in(app.settings.model_path, live_hex_models_dir(app.settings), app.settings.blood_hex_home)
+            sync_installed_model_deletable(mut app.history, app.settings, app.models)
             if app.history.picker is .Language && !model_shows_language_picker(app.settings.model_path) {
                 app.history.picker = .Closed
             }
@@ -82,6 +85,7 @@ priv fn poll_model_swap(mut app: LiveRuntime, mut db: bsqlite.Database) needs { 
                 app.history.status_note = "Retrying ${model_display_name(app.models.staging_path)} on CPU…"
             } else {
                 let _ = app.models.clear_staging()
+                sync_installed_model_deletable(mut app.history, app.settings, app.models)
                 app.history.status_note = "Model load failed"
             }
             app.history.dirty = true
@@ -89,6 +93,7 @@ priv fn poll_model_swap(mut app: LiveRuntime, mut db: bsqlite.Database) needs { 
         SwapOutcome.Failed => {
             let dead = app.models.clear_staging()
             if dead != 0 { host_asr_free(dead) }
+            sync_installed_model_deletable(mut app.history, app.settings, app.models)
             std.sys.Stdio.eprintln("error: warm model swap failed: ${app.models.last_error}")
             app.history.status_note = "Model load failed"
             app.history.dirty = true
@@ -181,6 +186,85 @@ priv fn dl_finalize(
     true
 }
 
+/// Builds the live deletion-eligibility context from persisted settings and the warm ASR pool.
+priv fn live_model_delete_ctx(ls: LiveSettings, pool: WarmModelPool) -> ModelDeleteCtx {
+    let hex_dir = live_hex_models_dir(ls)
+    let active = if pool.active_path.len() > 0 { pool.active_path.clone() } else { ls.model_path.clone() }
+    let staging = if pool.is_warming() || pool.staging_path.len() > 0 { pool.staging_path.clone() } else { "" }
+    let draft = if pool.draft_handle != 0 { pool.draft_path.clone() } else { "" }
+    ModelDeleteCtx {
+        active_path: active,
+        staging_path: staging,
+        draft_path: draft,
+        downloading_path: active_download_target_path(ls.download, hex_dir),
+        blood_hex_home: ls.blood_hex_home.clone(),
+        hex_models_dir: hex_dir,
+    }
+}
+
+/// Refreshes cached `InstalledModel.deletable` flags outside draw/click and drops stale confirms.
+priv fn sync_installed_model_deletable(mut hist_st: HistoryUiState, ls: LiveSettings, pool: WarmModelPool) needs { std.sys.Fs } {
+    let ctx = live_model_delete_ctx(ls, pool)
+    let keep_confirm = false
+    for i in 0..hist_st.models.len() {
+        let is_cfg_active = ls.model_path.len() > 0 && path_eq(hist_st.models[i].path, ls.model_path)
+        let ok = !is_cfg_active && can_delete_installed_model(hist_st.models[i], ctx)
+        hist_st.models[i].deletable = ok
+        if ok && hist_st.confirm_delete_model_path.len() > 0 && path_eq(hist_st.confirm_delete_model_path, hist_st.models[i].path) {
+            keep_confirm = true
+        }
+    }
+    if !keep_confirm {
+        hist_st.confirm_delete_model_path = ""
+    }
+}
+
+priv fn installed_model_label_for(models: [InstalledModel], path: str) -> str {
+    for m in models {
+        if path_eq(m.path, path) && m.display_name.len() > 0 {
+            return m.display_name.clone()
+        }
+    }
+    model_display_name(path)
+}
+
+/// Re-verifies eligibility and moves an unused catalog speech model in `blood_hex_home/models` or
+/// `hex_models_dir` to Trash / Recycle Bin.
+priv fn apply_model_delete_action(mut app: LiveRuntime, path: str)
+    needs { hex_host.PasteHost, std.sys.Fs, std.sys.Stdio }
+{
+    app.history.confirm_delete_model_path = ""
+    let bin = if std.os.windows() { "Recycle Bin" } else { "Trash" }
+    let ctx = live_model_delete_ctx(app.settings, app.models)
+    let is_cfg_active = app.settings.model_path.len() > 0 && path_eq(path, app.settings.model_path)
+    let leaf = path_basename(path)
+    let cand = InstalledModel {
+        path: path.clone(),
+        filename: leaf.clone(),
+        display_name: "",
+        size_mb: 0,
+        active: is_cfg_active,
+    }
+    if is_cfg_active || !can_delete_installed_model(cand, ctx) {
+        sync_installed_model_deletable(mut app.history, app.settings, app.models)
+        app.history.status_note = "Could not move model to ${bin}"
+        app.history.dirty = true
+        return
+    }
+    let name = installed_model_label_for(app.history.models.view_of(), path)
+    if host_trash_path(path) {
+        app.history.models = discover_models_in(app.settings.model_path, ctx.hex_models_dir, app.settings.blood_hex_home)
+        sync_installed_model_deletable(mut app.history, app.settings, app.models)
+        app.menu.last_refresh_ns = 0
+        app.history.status_note = "Moved ${name} to ${bin}"
+        std.sys.Stdio.eprintln("[blood-hex] model_trashed file=${leaf}")
+    } else {
+        app.history.status_note = "Could not move model to ${bin}"
+        std.sys.Stdio.eprintln("[blood-hex] model_trash_failed file=${leaf}")
+    }
+    app.history.dirty = true
+}
+
 priv fn apply_model_download_action(mut app: LiveRuntime, act: ModelDownloadAction)
     needs { hex_host.StatusHost, hex_host.PasteHost, std.sys.Env, std.sys.Stdio }
 {
@@ -243,6 +327,7 @@ priv fn step_model_downloads(mut app: LiveRuntime)
                 if m.kind == DL_KIND_GGUF {
                     let models_dir = live_hex_models_dir(app.settings)
                     app.history.models = discover_models_in(app.settings.model_path, models_dir, app.settings.blood_hex_home)
+                    sync_installed_model_deletable(mut app.history, app.settings, app.models)
                     app.menu.last_refresh_ns = 0
                     let dest = path_join(models_dir, m.filename)
                     if app.models.active_handle == 0 && !app.models.is_warming() {

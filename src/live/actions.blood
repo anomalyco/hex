@@ -374,10 +374,11 @@ priv fn apply_history_action(mut app: LiveRuntime, act: HistoryUiAction, now_ns:
             app.settings.perms_checked_ns = 0
         }
         HistoryUiAction.OpenOpenCode => { let _ = host_open_opencode_site() }
-        HistoryUiAction.RefreshDevices => refresh_devices(mut app.history, app.settings, app.audio)
+        HistoryUiAction.RefreshDevices => refresh_devices(mut app.history, app.settings, app.audio, app.models)
         HistoryUiAction.SelectModel { path } => {
             let _ = stage_model_swap(path, mut app.models, mut app.settings, mut app.history)
         }
+        HistoryUiAction.DeleteModel { path } => apply_model_delete_action(mut app, path)
         HistoryUiAction.SetModelLang { lang } => {
             apply_live_model_lang(mut app, lang, app.models.active_handle, true, mut db)
             if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
@@ -558,12 +559,16 @@ priv fn sync_live_preview_mode(mut app: LiveRuntime) needs { hex_host.AsrHost, s
     }
     if !app.settings.hud_visible || !app.settings.live_preview {
         let old_draft = app.models.take_draft_handle()
-        if old_draft != 0 { host_asr_free(old_draft) }
+        if old_draft != 0 {
+            host_asr_free(old_draft)
+            sync_installed_model_deletable(mut app.history, app.settings, app.models)
+        }
         let caps = host_asr_get_caps(app.models.active_handle)
         let allow = app.settings.user_streaming && caps.supports_streaming && app.models.active_family.allows_live_stream()
         app.machine.set_stream_mode(if allow { StreamMode.Authoritative } else { StreamMode.Off })
         return
     }
+    let prev_draft = app.models.draft_handle
     let draft_lang = resolve_draft_language(app.models.active_path, app.settings.model_lang)
     if app.models.active_streams {
         let old_draft = app.models.take_draft_handle()
@@ -599,6 +604,9 @@ priv fn sync_live_preview_mode(mut app: LiveRuntime) needs { hex_host.AsrHost, s
         app.settings.live_words_available = avail
         app.settings.live_words_note = note
         app.history.dirty = true
+    }
+    if app.models.draft_handle != prev_draft {
+        sync_installed_model_deletable(mut app.history, app.settings, app.models)
     }
     app.machine.set_stream_mode(mode)
 }
