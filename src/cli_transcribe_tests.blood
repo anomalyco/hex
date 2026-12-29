@@ -6,6 +6,9 @@ priv struct FakeOfflineAsrState {
     chunk_lens: Vec<u64> = []
     chunk_overlapped: Vec<bool> = []
     chunk_had_speech: Vec<bool> = []
+    chunk_peaks: Vec<f32> = []
+    chunk_nonzero: Vec<u64> = []
+    chunk_replies: Vec<str> = []
     single_reply: str = "single shot"
     single_err: Option<str> = Option<str>.None
     fail_chunk_idx: Option<u64> = Option<u64>.None
@@ -33,16 +36,26 @@ priv layer FakeOfflineAsrIo(move st: std.sync.Shared<std.sync.Mutex<FakeOfflineA
     fn decode_chunk(_asr: u64, ch: PendingMeetingChunk) -> Result<str, str> {
         let n = ch.samples.len()
         let ov = ch.overlapped
-        let has_speech = speech_sample_span(ch.samples.view_of()) is .Some
+        let view = ch.samples.view_of()
+        let has_speech = speech_sample_span(view) is .Some
+        let peak = hex_dsp.measure_chunk(view).peak
+        let nz: u64 = 0
+        for i in 0..n {
+            if view[i] != 0.0 { nz += 1 }
+        }
         std.sync.Shared.with_mutex(st) { mut s =>
             let idx = s.chunk_lens.len()
             s.chunk_lens.push(n)
             s.chunk_overlapped.push(ov)
             s.chunk_had_speech.push(has_speech)
+            s.chunk_peaks.push(peak)
+            s.chunk_nonzero.push(nz)
             if s.fail_chunk_idx is .Some(bad) && idx == bad {
                 return .Err(s.fail_chunk_err.clone())
             }
-            if s.overlap_phrases {
+            if idx < s.chunk_replies.len() {
+                .Ok(s.chunk_replies[idx].clone())
+            } else if s.overlap_phrases {
                 if idx == 0 {
                     .Ok("alpha bravo seam0 tail0")
                 } else {
@@ -343,4 +356,188 @@ test "offline transcribe: chunk errors stop immediately and replace blank reason
     }
     let blank_called = std.sync.Shared.with_mutex(blank_st) { s => s.chunk_lens.len() }
     assert blank_called == 1
+}
+
+/// Zero-mean sparse pulse train with exact `peak` and a 12 dB crest factor (`rms = peak / 4`),
+/// matching realistic quiet speech that falls below the live-mic `speech_sample_span` gate.
+priv fn push_crested_speech(mut dst: Vec<f32>, count: u64, peak: f32) -> u64 {
+    let nz: u64 = 0
+    for i in 0..count {
+        let phase = i & 31
+        if phase == 0 {
+            dst.push(peak)
+            nz += 1
+        } else if phase == 16 {
+            dst.push(-peak)
+            nz += 1
+        } else {
+            dst.push(0.0)
+        }
+    }
+    nz
+}
+
+test "offline transcribe: quiet -40.2 dBFS speech survives 960_000 -> 960_001 boundary (#4830)" {
+    // 8 x (6.6 s quiet speech at peak 320/32768 + 0.5 s silence) = 56.8 s, zero-padded to 60 s.
+    let quiet_peak: f32 = 320.0f32 / 32768.0f32
+    let pcm = Vec.with_capacity<f32>(OFFLINE_SINGLE_SHOT_MAX_SAMPLES + 1)
+    let expected_nz: u64 = 0
+    for _i in 0..8 {
+        expected_nz += push_crested_speech(mut pcm, 105_600, quiet_peak)
+        push_silence(mut pcm, 8_000)
+    }
+    let pad_60 = OFFLINE_SINGLE_SHOT_MAX_SAMPLES - pcm.len()
+    push_silence(mut pcm, pad_60)
+    assert pcm.len() == OFFLINE_SINGLE_SHOT_MAX_SAMPLES
+    // Confirm the live-mic gate rejects this clip (the pre-fix #4830 regression).
+    assert speech_sample_span(pcm.view_of()) is .None
+
+    let st_60 = std.sync.Shared.new_mutex(FakeOfflineAsrState { single_reply: "eight phrases" })
+    defer release_fake_offline_asr(move st_60)
+    provide { FakeOfflineAsrIo(st_60.share()) } {
+        let r = transcribe_offline_pcm_io(1, pcm.view_of())
+        assert r is .Ok(t) && t == "eight phrases"
+    }
+    let (s60, c60) = std.sync.Shared.with_mutex(st_60) { s => (s.single_lens.len(), s.chunk_lens.len()) }
+    assert s60 == 1 && c60 == 0
+
+    // Add one trailing silent sample to cross into the chunked offline path.
+    pcm.push(0.0)
+    assert pcm.len() == OFFLINE_SINGLE_SHOT_MAX_SAMPLES + 1
+    let st_61 = std.sync.Shared.new_mutex(FakeOfflineAsrState {})
+    defer release_fake_offline_asr(move st_61)
+    let text = provide { FakeOfflineAsrIo(st_61.share()) } {
+        let .Ok(t) = transcribe_offline_pcm_io(1, pcm.view_of()) else {
+            assert false
+            return
+        }
+        t
+    }
+    let (s61, lens, peaks, nzs) = std.sync.Shared.with_mutex(st_61) { s =>
+        (s.single_lens.len(), s.chunk_lens.clone(), s.chunk_peaks.clone(), s.chunk_nonzero.clone())
+    }
+    assert s61 == 0
+    assert lens.len() >= 1
+    assert text.len() > 0
+    let max_padded = OFFLINE_CHUNK_MAX_SAMPLES + OFFLINE_TRAILING_SILENCE_SAMPLES
+    let seen_nz: u64 = 0
+    for i in 0..lens.len() {
+        assert lens[i] > 0 && lens[i] <= OFFLINE_CHUNK_MAX_SAMPLES
+        assert offline_padded_len(lens[i]) <= max_padded
+        assert peaks[i] >= quiet_peak * 0.95
+        seen_nz += nzs[i]
+    }
+    // Every repetition's speech samples reach decode_chunk; no silent trailing chunk is decoded.
+    assert seen_nz >= expected_nz
+}
+
+test "offline transcribe: -50.3 dBFS speech and 67.6 s mixed loud+quiet clips keep both phrases (#4830)" {
+    let very_quiet_peak: f32 = 100.0f32 / 32768.0f32
+    let quiet_peak: f32 = 320.0f32 / 32768.0f32
+    let normal_peak: f32 = 9000.0f32 / 32768.0f32
+
+    // Even quieter (-50.3 dBFS peak, ~-62.3 dBFS RMS) clip past 60 s keeps stock phrases too.
+    let vq = Vec.with_capacity<f32>(OFFLINE_SINGLE_SHOT_MAX_SAMPLES + 1)
+    let vq_nz = push_crested_speech(mut vq, 105_600, very_quiet_peak)
+    let vq_pad = OFFLINE_SINGLE_SHOT_MAX_SAMPLES + 1 - vq.len()
+    push_silence(mut vq, vq_pad)
+    assert speech_sample_span(vq.view_of()) is .None
+
+    let vq_st = std.sync.Shared.new_mutex(FakeOfflineAsrState { chunk_replies: ["Thank you."] })
+    defer release_fake_offline_asr(move vq_st)
+    provide { FakeOfflineAsrIo(vq_st.share()) } {
+        let r = transcribe_offline_pcm_io(1, vq.view_of())
+        assert r is .Ok(t) && t == "Thank you."
+    }
+    let (vq_lens, vq_nzs) = std.sync.Shared.with_mutex(vq_st) { s => (s.chunk_lens.clone(), s.chunk_nonzero.clone()) }
+    assert vq_lens.len() == 1 && vq_lens[0] <= OFFLINE_CHUNK_MAX_SAMPLES
+    assert vq_nzs[0] == vq_nz
+
+    // 67.6 s mixed clip: normal first phrase (0..6.6 s), silence, quiet second phrase (61.0..67.6 s).
+    let total_67_6: u64 = 1_081_600
+    let mixed = Vec.with_capacity<f32>(total_67_6)
+    let loud_nz = push_crested_speech(mut mixed, 105_600, normal_peak)
+    let mix_gap = 61 * 16_000 - mixed.len()
+    push_silence(mut mixed, mix_gap)
+    let soft_nz = push_crested_speech(mut mixed, 105_600, quiet_peak)
+    assert mixed.len() == total_67_6
+
+    let mix_st = std.sync.Shared.new_mutex(FakeOfflineAsrState { chunk_replies: ["first phrase", "Okay."] })
+    defer release_fake_offline_asr(move mix_st)
+    provide { FakeOfflineAsrIo(mix_st.share()) } {
+        let r = transcribe_offline_pcm_io(1, mixed.view_of())
+        assert r is .Ok(t) && t == "first phrase Okay."
+    }
+    let (m_lens, m_peaks, m_nzs) = std.sync.Shared.with_mutex(mix_st) { s =>
+        (s.chunk_lens.clone(), s.chunk_peaks.clone(), s.chunk_nonzero.clone())
+    }
+    assert m_lens.len() == 2
+    assert m_lens[0] <= OFFLINE_CHUNK_MAX_SAMPLES && m_lens[1] <= OFFLINE_CHUNK_MAX_SAMPLES
+    assert m_peaks[0] >= normal_peak * 0.95 && m_nzs[0] == loud_nz
+    assert m_peaks[1] >= quiet_peak * 0.95 && m_peaks[1] < 0.02 && m_nzs[1] == soft_nz
+
+    // Same-chunk loud + very-quiet phrase is not trimmed; trailing silent tail is skipped.
+    let same = Vec.with_capacity<f32>(total_67_6)
+    let s_loud_nz = push_crested_speech(mut same, 105_600, normal_peak)
+    push_silence(mut same, 16_000)
+    let s_soft_nz = push_crested_speech(mut same, 105_600, very_quiet_peak)
+    let same_pad = total_67_6 - same.len()
+    push_silence(mut same, same_pad)
+    let same_st = std.sync.Shared.new_mutex(FakeOfflineAsrState {})
+    defer release_fake_offline_asr(move same_st)
+    provide { FakeOfflineAsrIo(same_st.share()) } {
+        let r = transcribe_offline_pcm_io(1, same.view_of())
+        assert r is .Ok(t) && t == "part0"
+    }
+    let same_nzs = std.sync.Shared.with_mutex(same_st) { s => s.chunk_nonzero.clone() }
+    assert same_nzs.len() == 1 && same_nzs[0] == s_loud_nz + s_soft_nz
+
+    // Stock silence phrases are still dropped on truly silent and pure-DC slices.
+    let zeros = Vec.filled<f32>(16_000, 0.0)
+    let dc = Vec.filled<f32>(16_000, 0.25)
+    let out = ""
+    let prev = ""
+    append_offline_chunk_text(mut out, mut prev, zeros.view_of(), false, "Thank you.")
+    append_offline_chunk_text(mut out, mut prev, dc.view_of(), false, "Okay.")
+    assert out == "" && prev == ""
+}
+
+test "offline transcribe: zero, pure-DC, sub -70 dBFS, and silent overlap tails skip ASR (#4830)" {
+    let n = OFFLINE_SINGLE_SHOT_MAX_SAMPLES + 1
+    let st = std.sync.Shared.new_mutex(FakeOfflineAsrState {})
+    defer release_fake_offline_asr(move st)
+    provide { FakeOfflineAsrIo(st.share()) } {
+        let zeros = Vec.filled<f32>(n, 0.0)
+        assert transcribe_offline_pcm_io(1, zeros.view_of()) is .Ok(t0) && t0 == ""
+
+        let dc = Vec.filled<f32>(n, 0.42)
+        assert transcribe_offline_pcm_io(1, dc.view_of()) is .Ok(t1) && t1 == ""
+
+        let dither = Vec.with_capacity<f32>(n)
+        push_square_tone(mut dither, n, 0.0003)
+        assert transcribe_offline_pcm_io(1, dither.view_of()) is .Ok(t2) && t2 == ""
+    }
+    let (sc, cc) = std.sync.Shared.with_mutex(st) { s => (s.single_lens.len(), s.chunk_lens.len()) }
+    assert sc == 0 && cc == 0
+
+    // 60 s continuous speech + 1 silent sample (and + 5 s trailing silence): only chunk 0 decodes;
+    // the overlapped tail whose only signal lives inside the 2 s overlap prefix is skipped.
+    let tail_pcm = Vec.with_capacity<f32>(65 * 16_000)
+    push_square_tone(mut tail_pcm, OFFLINE_SINGLE_SHOT_MAX_SAMPLES, 0.25)
+    tail_pcm.push(0.0)
+    let st_one = std.sync.Shared.new_mutex(FakeOfflineAsrState {})
+    defer release_fake_offline_asr(move st_one)
+    provide { FakeOfflineAsrIo(st_one.share()) } {
+        assert transcribe_offline_pcm_io(1, tail_pcm.view_of()) is .Ok(t) && t == "part0"
+    }
+    assert std.sync.Shared.with_mutex(st_one) { s => s.chunk_lens.len() } == 1
+
+    let tail_pad = 65 * 16_000 - tail_pcm.len()
+    push_silence(mut tail_pcm, tail_pad)
+    let st_five = std.sync.Shared.new_mutex(FakeOfflineAsrState {})
+    defer release_fake_offline_asr(move st_five)
+    provide { FakeOfflineAsrIo(st_five.share()) } {
+        assert transcribe_offline_pcm_io(1, tail_pcm.view_of()) is .Ok(t) && t == "part0"
+    }
+    assert std.sync.Shared.with_mutex(st_five) { s => s.chunk_lens.len() } == 1
 }

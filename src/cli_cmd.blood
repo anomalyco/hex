@@ -77,7 +77,7 @@ priv fn append_offline_chunk_text(
     overlapped: bool,
     raw_text: str,
 ) {
-    let filtered = filter_quiet_hallucination(samples, raw_text)
+    let filtered = filter_offline_quiet_hallucination(samples, raw_text)
     let filtered_trim = filtered.trim()
     let piece = if overlapped {
         dedupe_overlapped_chunk_text(prev_raw, filtered_trim)
@@ -94,13 +94,31 @@ priv fn append_offline_chunk_text(
     }
 }
 
+/// Keeps the full offline chunk (including any hard-cut overlap) for ASR whenever the newly
+/// added region past `overlap_samples` rises above near-digital silence, so quiet clean files
+/// are not dropped past the 60 s single-shot cutoff (#4830).
+priv fn offline_speech_chunk(ch: MeetingChunk) -> Option<PendingMeetingChunk> {
+    let view = ch.samples.view_of()
+    if view.len() <= ch.overlap_samples { return .None }
+    let .Some(span) = offline_signal_span(view[ch.overlap_samples..view.len()]) else { return .None }
+    let start = ch.overlap_samples + span.start
+    let end = ch.overlap_samples + span.end
+    .Some(PendingMeetingChunk {
+        source: .Microphone,
+        start_ms: meeting_samples_to_ms(ch.start_sample + start),
+        end_ms: meeting_samples_to_ms(ch.start_sample + end),
+        overlapped: ch.overlap_samples > 0,
+        samples: ch.samples.clone(),
+    })
+}
+
 priv fn decode_and_append_offline_chunk(
     asr: u64,
     ch: MeetingChunk,
     mut out: str,
     mut prev_raw: str,
 ) -> Result<bool, str> needs { OfflineAsrIo } {
-    let .Some(speech) = meeting_speech_chunk(.Microphone, 0, ch) else { return .Ok(false) }
+    let .Some(speech) = offline_speech_chunk(ch) else { return .Ok(false) }
     let raw = match OfflineAsrIo.decode_chunk(asr, speech) {
         .Ok(t) => t
         .Err(e) => return .Err(normalize_transcribe_err(e, "offline transcription failed"))
