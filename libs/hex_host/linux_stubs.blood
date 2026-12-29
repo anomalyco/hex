@@ -52,6 +52,10 @@ pub fn linux_screen_rec_levels(mut _out: [f32]) -> u64 { 0 }
 pub fn linux_screen_rec_set_mic_uid(_uid: [u8]) -> u64 { 0 }
 
 @target(os: "linux")
+@export("hex_mac_screen_rec_set_quality")
+pub fn linux_screen_rec_set_quality(_quality: u64) -> u64 { 0 }
+
+@target(os: "linux")
 @export("hex_mac_screen_rec_video_offset_ms")
 pub fn linux_screen_rec_video_offset_ms() -> u64 { 0 }
 
@@ -378,6 +382,14 @@ pub fn linux_rec_editor_close() {}
 @target(os: "linux")
 @export("hex_mac_cam_pip_set")
 pub fn linux_cam_pip_set(_visible: u64, _frame_shape: u64, _anchor_x: f64, _anchor_y: f64, _size_pt: f64) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_cam_pip_list_tsv")
+pub fn linux_cam_pip_list_tsv(mut _out: [u8]) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_cam_pip_set_device_uid")
+pub fn linux_cam_pip_set_device_uid(_uid: [u8]) -> u64 { 0 }
 
 @target(os: "linux")
 @export("hex_mac_file_drop_attach")

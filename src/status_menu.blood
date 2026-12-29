@@ -45,6 +45,7 @@ priv const MENU_TAG_STOP_SCREEN_REC: u64 = 26
 priv const MENU_TAG_RESTORE_CAPTURE: u64 = 27
 priv const MENU_TAG_OPEN_SHOTS_DIR: u64 = 28
 priv const MENU_TAG_OPEN_RECS_DIR: u64 = 29
+priv const MENU_TAG_PAUSE_SCREEN_REC: u64 = 30
 priv const MENU_TAG_RECENT_BASE: u64 = 1_000
 priv const MENU_TAG_MODEL_BASE: u64 = 2_000
 priv const MENU_TAG_MIC_DEFAULT: u64 = 2_999
@@ -71,6 +72,7 @@ priv enum MenuBarAction {
     StopMeeting
     TakeScreenshot
     StopScreenRecording
+    TogglePauseScreenRecording
     CaptureArea
     CaptureWindow
     CaptureScreen
@@ -108,6 +110,7 @@ priv fn decode_menu_bar_tag(tag: u64) -> MenuBarAction {
     if tag == MENU_TAG_MEETING_STOP { return .StopMeeting }
     if tag == MENU_TAG_TAKE_SCREENSHOT { return .TakeScreenshot }
     if tag == MENU_TAG_STOP_SCREEN_REC { return .StopScreenRecording }
+    if tag == MENU_TAG_PAUSE_SCREEN_REC { return .TogglePauseScreenRecording }
     if tag == MENU_TAG_CAP_AREA { return .CaptureArea }
     if tag == MENU_TAG_CAP_WINDOW { return .CaptureWindow }
     if tag == MENU_TAG_CAP_SCREEN { return .CaptureScreen }
@@ -182,6 +185,8 @@ priv struct StatusMenuSnapshot {
     active_mic_idx: Option<u64>
     upcoming_meetings: Vec<str> = []
     recording_screen: bool = false
+    recording_screen_paused: bool = false
+    recording_screen_can_pause: bool = false
     recording_screen_elapsed: str = ""
     capture_enabled: bool = true
     can_restore_capture: bool = false
@@ -302,7 +307,13 @@ priv fn build_status_menu_spec(snap: StatusMenuSnapshot) -> str {
         } else {
             "00:00"
         }
-        out.push("H\tRecording screen · ${elapsed}\n")
+        let hdr_prefix = if snap.recording_screen_paused { "Recording paused" } else { "Recording screen" }
+        out.push("H\t${hdr_prefix} · ${elapsed}\n")
+        if snap.recording_screen_can_pause {
+            let p_lbl = if snap.recording_screen_paused { "Resume Recording" } else { "Pause Recording" }
+            let p_sym = if snap.recording_screen_paused { "play.circle" } else { "pause.circle" }
+            out.push("I\t${MENU_TAG_PAUSE_SCREEN_REC}\t0\t1\t\t\t${p_lbl}\t${p_sym}\n")
+        }
         out.push("I\t${MENU_TAG_STOP_SCREEN_REC}\t0\t1\t\t\tStop Screen Recording\tstop.circle.fill\tred\n")
         out.push("S\n")
     }

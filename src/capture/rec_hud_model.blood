@@ -1,0 +1,354 @@
+/// Screen recording HUD constants, metadata model, TSV helpers, and host I/O adapter.
+/// Calls `host_*` wrappers only.
+namespace hex
+
+priv const RH_KIND_HIDDEN: u64 = 0
+priv const RH_KIND_SETUP: u64 = 2
+priv const RH_KIND_LIVE: u64 = 3
+priv const RH_KIND_PROCESSING: u64 = 4
+priv const RH_KIND_SELECTION: u64 = 5
+
+priv const RH_MODE_AREA: u64 = 0
+priv const RH_MODE_WINDOW: u64 = 1
+priv const RH_MODE_SCREEN: u64 = 2
+
+priv const RH_FLAG_MIC_ON: u64 = 1u64 << 0u64
+priv const RH_FLAG_SYS_ON: u64 = 1u64 << 1u64
+priv const RH_FLAG_CAM_ON: u64 = 1u64 << 2u64
+priv const RH_FLAG_CLICKS_ON: u64 = 1u64 << 3u64
+priv const RH_FLAG_KEYS_ON: u64 = 1u64 << 4u64
+priv const RH_FLAG_ANNOT_ON: u64 = 1u64 << 5u64
+priv const RH_FLAG_HEVC: u64 = 1u64 << 6u64
+priv const RH_FLAG_RECORD_2X: u64 = 1u64 << 7u64
+priv const RH_FLAG_QUALITY_SHIFT: u64 = 9
+priv const RH_FLAG_CAM_FRAME_SHIFT: u64 = 11
+priv const RH_FLAG_SHOW_KEYS_TILE: u64 = 1u64 << 13u64
+priv const RH_FLAG_MIC_UNAVAIL: u64 = 1u64 << 15u64
+priv const RH_FLAG_SYS_UNAVAIL: u64 = 1u64 << 16u64
+priv const RH_FLAG_PAUSED: u64 = 1u64 << 17u64
+
+priv const RH_ACT_STOP: u64 = 1
+priv const RH_ACT_DISCARD: u64 = 2
+priv const RH_ACT_TOGGLE_MIC: u64 = 3
+priv const RH_ACT_TOGGLE_SYS: u64 = 4
+priv const RH_ACT_TOGGLE_CAM: u64 = 5
+priv const RH_ACT_TOGGLE_ANNOT: u64 = 6
+priv const RH_ACT_START_RECORD: u64 = 7
+priv const RH_ACT_CANCEL: u64 = 8
+priv const RH_ACT_SET_MODE: u64 = 9
+priv const RH_ACT_SET_FPS: u64 = 10
+priv const RH_ACT_SET_MAX_H: u64 = 11
+priv const RH_ACT_TOGGLE_HEVC: u64 = 12
+priv const RH_ACT_TOGGLE_2X: u64 = 13
+priv const RH_ACT_TOGGLE_CLICKS: u64 = 14
+priv const RH_ACT_TOGGLE_KEYS: u64 = 15
+priv const RH_ACT_SET_CAM_FRAME: u64 = 16
+priv const RH_ACT_RESTORE_DEFAULTS: u64 = 17
+priv const RH_ACT_SET_QUALITY: u64 = 18
+priv const RH_ACT_SELECT_MIC: u64 = 19
+priv const RH_ACT_SELECT_CAM: u64 = 20
+priv const RH_ACT_TOGGLE_PAUSE: u64 = 21
+
+priv const PICKER_MODE_RECORD_WINDOW: u64 = 5
+priv const PICKER_FLAG_WINDOW: u64 = 4
+
+priv struct RecHudMeta {
+    window_id: u64 = 0
+    disp_x: f64 = 0.0
+    disp_y: f64 = 0.0
+    pick_for_setup: bool = false
+    last_mode: u64 = 0
+    mic_uid: str = ""
+    cam_uid: str = ""
+    mic_names: Vec<str> = []
+    mic_uids: Vec<str> = []
+    cam_names: Vec<str> = []
+    cam_uids: Vec<str> = []
+}
+
+@derive(Show)
+priv struct RecHudStartCall {
+    native_mode: u64 = 0
+    target_id: u64 = 0
+    x: f64 = 0.0
+    y: f64 = 0.0
+    w: f64 = 0.0
+    h: f64 = 0.0
+    fps: u64 = 60
+    codec_hevc: bool = false
+    max_height: u64 = 0
+    scale_1x: bool = false
+    cap_sys: bool = false
+    cap_mic: bool = false
+}
+
+/// Host adapter shared by live recording HUD coordination and deterministic unit tests.
+priv struct RecHudIo {
+    in_memory: bool = false
+    overlays_ok: bool = true
+    picker_open_ok: bool = true
+    start_ok: bool = true
+    start_status: u64 = 2
+    stop_ok: bool = true
+    pause_ok: bool = true
+    cam_ok: bool = true
+    cam_uid_ok: bool = true
+    annot_ok: bool = true
+    disp_ok: bool = true
+    disp_id: u64 = 1
+    disp_x: f64 = 0.0
+    disp_y: f64 = 0.0
+    disp_w: f64 = 1440.0
+    disp_h: f64 = 900.0
+    hud_rect_valid: bool = false
+    hud_rx: f64 = 0.0
+    hud_ry: f64 = 0.0
+    hud_rw: f64 = 0.0
+    hud_rh: f64 = 0.0
+    hud_display_id: u64 = 0
+    hud_closes: u64 = 0
+    last_mic_uid: str = ""
+    last_cam_uid: str = ""
+    last_quality: u64 = 1
+    last_effects: u64 = 0
+    last_mute_mic: bool = false
+    last_mute_sys: bool = false
+    last_cam_visible: bool = false
+    last_cam_frame: u64 = 0
+    last_annot_open: bool = false
+    opened_picker_modes: Vec<u64> = []
+    starts: Vec<RecHudStartCall> = []
+    stops: Vec<bool> = []
+    pauses: Vec<bool> = []
+    fake_mic_names: Vec<str> = []
+    fake_mic_uids: Vec<str> = []
+    fake_cam_tsv: str = ""
+}
+
+@budget(max_heap_allocs: 0)
+priv fn cap_clamp_record_quality(q: u64) -> u64 {
+    if q <= 2u64 { q } else { 1u64 }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn cap_rec_effects_flags(rt: LiveCaptureRuntime) -> u64 {
+    (if rt.rec_hud_clicks_on { 1u64 } else { 0u64 }) | (if rt.rec_hud_keys_on { 2u64 } else { 0u64 })
+}
+
+priv fn cap_effective_rec_mic_uid(app: LiveRuntime) -> str {
+    if app.capture.rec_hud.mic_uid.len() > 0 {
+        app.capture.rec_hud.mic_uid.clone()
+    } else {
+        app.audio.device_uid.clone()
+    }
+}
+
+priv fn cap_sanitize_hud_tsv_field(s: str) -> str {
+    let t = s.trim()
+    let out = Vec.with_capacity<u8>(t.len())
+    for i in 0..t.len() {
+        let b = t.byte(i)
+        out.push(if b == '\t' || b == '\n' || b == '\r' || b == 0u8 { ' ' } else { b })
+    }
+    try { std.text.from_utf8(out)? } catch { Malformed { .. } => "Device" }
+}
+
+/// Parses `uid\tname\n` rows from `host_cam_pip_list_tsv`.
+priv fn cap_parse_cam_list_tsv(tsv: str, mut uids: Vec<str>, mut names: Vec<str>) {
+    uids.clear()
+    names.clear()
+    if tsv.len() == 0 { return }
+    for raw in tsv.lines() {
+        let line = raw.trim()
+        if line.len() == 0 { continue }
+        let tab = line.find("\t") ?? line.len()
+        if tab >= line.len() { continue }
+        let uid = line[0..tab].trim()
+        let name = cap_sanitize_hud_tsv_field(line[(tab + 1)..line.len()])
+        if uid.len() == 0 || name.len() == 0 { continue }
+        uids.push(uid.clone())
+        names.push(name)
+    }
+}
+
+/// Serializes `mic\t<name>\t<0|1>` and `cam\t<name>\t<0|1>` rows for `hex_mac_rec_hud_update`.
+priv fn cap_rec_hud_build_meta_tsv(meta: RecHudMeta) -> str {
+    let out = ""
+    let mn = if meta.mic_names.len() < meta.mic_uids.len() { meta.mic_names.len() } else { meta.mic_uids.len() }
+    for i in 0..mn {
+        let name = cap_sanitize_hud_tsv_field(meta.mic_names[i])
+        if name.len() == 0 { continue }
+        let sel = if meta.mic_uid.len() > 0 && meta.mic_uids[i] == meta.mic_uid { "1" } else { "0" }
+        out.push("mic\t${name}\t${sel}\n")
+    }
+    let cn = if meta.cam_names.len() < meta.cam_uids.len() { meta.cam_names.len() } else { meta.cam_uids.len() }
+    for i in 0..cn {
+        let name = cap_sanitize_hud_tsv_field(meta.cam_names[i])
+        if name.len() == 0 { continue }
+        let sel = if meta.cam_uid.len() > 0 && meta.cam_uids[i] == meta.cam_uid { "1" } else { "0" }
+        out.push("cam\t${name}\t${sel}\n")
+    }
+    out
+}
+
+priv fn cap_rec_hud_set_rect_io(mut io: RecHudIo, x: f64, y: f64, w: f64, h: f64) needs { hex_host.StatusHost } {
+    if io.in_memory {
+        io.hud_rx = x
+        io.hud_ry = y
+        io.hud_rw = w
+        io.hud_rh = h
+        io.hud_rect_valid = w > 0.0 && h > 0.0
+    } else {
+        let _ = host_rec_hud_set_rect(x, y, w, h)
+    }
+}
+
+priv fn cap_rec_hud_get_rect_io(io: RecHudIo) -> (bool, f64, f64, f64, f64) needs { hex_host.StatusHost } {
+    if io.in_memory {
+        (io.hud_rect_valid, io.hud_rx, io.hud_ry, io.hud_rw, io.hud_rh)
+    } else {
+        host_rec_hud_get_rect()
+    }
+}
+
+priv fn cap_rec_hud_set_display_io(mut io: RecHudIo, did: u64) needs { hex_host.StatusHost } {
+    if io.in_memory { io.hud_display_id = did } else { host_rec_hud_set_display(did) }
+}
+
+priv fn cap_display_rect_io(io: RecHudIo, did: u64) -> (bool, f64, f64, f64, f64) needs { hex_host.StatusHost } {
+    if io.in_memory {
+        (io.disp_ok && did != 0, io.disp_x, io.disp_y, io.disp_w, io.disp_h)
+    } else {
+        host_display_rect(did)
+    }
+}
+
+priv fn cap_cursor_display_rect_io(io: RecHudIo) -> (u64, f64, f64, f64, f64) needs { hex_host.StatusHost } {
+    if io.in_memory {
+        if io.disp_ok { (io.disp_id, io.disp_x, io.disp_y, io.disp_w, io.disp_h) } else { (0u64, 0.0, 0.0, 0.0, 0.0) }
+    } else {
+        host_cursor_display_rect()
+    }
+}
+
+priv fn cap_cam_pip_set_io(mut io: RecHudIo, visible: bool, frame: u64) -> bool needs { hex_host.StatusHost } {
+    if io.in_memory {
+        if !visible {
+            io.last_cam_visible = false
+            return true
+        }
+        if io.cam_ok {
+            io.last_cam_visible = true
+            io.last_cam_frame = frame % 3u64
+        }
+        return io.cam_ok
+    }
+    if visible {
+        host_cam_pip_set(true, frame, 48.0, 48.0, 180.0)
+    } else {
+        host_cam_pip_set(false, 0u64, 0.0, 0.0, 0.0)
+    }
+}
+
+priv fn cap_set_effects_io(mut io: RecHudIo, flags: u64) needs { hex_host.StatusHost } {
+    if io.in_memory { io.last_effects = flags } else { host_screen_rec_set_effects_flags(flags) }
+}
+
+priv fn cap_rec_hud_close_if_open_with(mut rt: LiveCaptureRuntime, mut io: RecHudIo) needs { hex_host.StatusHost } {
+    if rt.rec_hud_shown_kind != 0 {
+        if io.in_memory { io.hud_closes += 1 } else { host_rec_hud_close() }
+        rt.rec_hud_shown_kind = 0
+        rt.rec_hud_last_sec = 0
+        rt.rec_hud_last_flags = 0
+        rt.rec_hud_last_lvl_ms = 0
+    }
+}
+
+priv fn cap_rec_hud_close_if_open(mut rt: LiveCaptureRuntime) needs { hex_host.StatusHost } {
+    let io = RecHudIo {}
+    cap_rec_hud_close_if_open_with(mut rt, mut io)
+}
+
+priv fn cap_reset_rec_controls_with(mut rt: LiveCaptureRuntime, mut io: RecHudIo) needs { hex_host.StatusHost } {
+    rt.rec_hud_mic_muted = false
+    rt.rec_hud_sys_muted = false
+    if rt.rec_hud_cam_on {
+        let _ = cap_cam_pip_set_io(mut io, false, 0u64)
+    }
+    if rt.rec_hud_annot_on {
+        if io.in_memory { io.last_annot_open = false } else { host_annot_overlay_close() }
+    }
+    if rt.rec_hud_clicks_on || rt.rec_hud_keys_on {
+        cap_set_effects_io(mut io, 0u64)
+    }
+    rt.rec_hud_cam_on = false
+    rt.rec_hud_cam_frame = 0
+    rt.rec_hud_annot_on = false
+    rt.rec_hud_clicks_on = false
+    rt.rec_hud_keys_on = false
+    rt.rec_hud_rect_x = 0.0
+    rt.rec_hud_rect_y = 0.0
+    rt.rec_hud_rect_w = 0.0
+    rt.rec_hud_rect_h = 0.0
+    rt.rec_hud_display_id = 0
+    rt.rec_hud.window_id = 0
+    rt.rec_hud.disp_x = 0.0
+    rt.rec_hud.disp_y = 0.0
+    rt.rec_hud.pick_for_setup = false
+    rt.rec_hud.mic_uid = ""
+    rt.rec_hud.cam_uid = ""
+    if io.in_memory { io.last_cam_uid = "" } else { let _ = host_cam_pip_set_device_uid("") }
+    cap_rec_hud_set_rect_io(mut io, 0.0, 0.0, 0.0, 0.0)
+}
+
+priv fn cap_reset_rec_controls(mut rt: LiveCaptureRuntime) needs { hex_host.StatusHost } {
+    let io = RecHudIo {}
+    cap_reset_rec_controls_with(mut rt, mut io)
+}
+
+priv fn cap_cancel_rec_setup_with(mut rt: LiveCaptureRuntime, mut io: RecHudIo) needs { hex_host.StatusHost } {
+    cap_reset_rec_controls_with(mut rt, mut io)
+    cap_rec_hud_close_if_open_with(mut rt, mut io)
+    rt.rec_hud_cancelled = false
+    rt.phase = .Idle
+}
+
+@budget(max_heap_allocs: 0)
+priv fn cap_rec_hud_flags(rt: LiveCaptureRuntime) -> u64 {
+    let qual = cap_clamp_record_quality(rt.settings.record_quality)
+    let flags = ((rt.rec_hud_cam_frame % 3u64) << RH_FLAG_CAM_FRAME_SHIFT)
+        | (qual << RH_FLAG_QUALITY_SHIFT)
+        | RH_FLAG_SHOW_KEYS_TILE
+    if rt.rec_hud_mic_on && !rt.rec_hud_mic_muted { flags = flags | RH_FLAG_MIC_ON }
+    if rt.rec_hud_sys_on && !rt.rec_hud_sys_muted { flags = flags | RH_FLAG_SYS_ON }
+    if rt.rec_hud_cam_on { flags = flags | RH_FLAG_CAM_ON }
+    if rt.rec_hud_clicks_on { flags = flags | RH_FLAG_CLICKS_ON }
+    if rt.rec_hud_keys_on { flags = flags | RH_FLAG_KEYS_ON }
+    if rt.rec_hud_annot_on { flags = flags | RH_FLAG_ANNOT_ON }
+    if rt.settings.record_codec is .Hevc { flags = flags | RH_FLAG_HEVC }
+    if !rt.settings.scale_1x { flags = flags | RH_FLAG_RECORD_2X }
+    // Only mark mic/sys unavailable during an active take when that track was not opened;
+    // in RecSetup the user is free to toggle both before starting.
+    if cap_phase_rec_active(rt.phase) {
+        if !rt.rec_hud_mic_on { flags = flags | RH_FLAG_MIC_UNAVAIL }
+        if !rt.rec_hud_sys_on { flags = flags | RH_FLAG_SYS_UNAVAIL }
+    }
+    if rt.phase is .Paused { flags = flags | RH_FLAG_PAUSED }
+    flags
+}
+
+@budget(max_heap_allocs: 0)
+priv fn cap_rec_hud_want_kind(rt: LiveCaptureRuntime) -> u64 {
+    match rt.phase {
+        CapturePhase.RecSetup => {
+            if rt.rec_hud_mode == RH_MODE_AREA && rt.rec_hud_rect_w > 0.0 && rt.rec_hud_rect_h > 0.0 {
+                RH_KIND_SELECTION
+            } else {
+                RH_KIND_SETUP
+            }
+        }
+        CapturePhase.Starting | CapturePhase.Recording | CapturePhase.Paused => RH_KIND_LIVE
+        CapturePhase.Stopping => if rt.rec_hud_cancelled { RH_KIND_HIDDEN } else { RH_KIND_PROCESSING }
+        _ => RH_KIND_HIDDEN
+    }
+}

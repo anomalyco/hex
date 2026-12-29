@@ -133,6 +133,7 @@ priv struct CaptureSettings {
     frame_rate: u64 = 60
     max_resolution: u64 = 0
     record_codec: RecordCodec = RecordCodec.H264
+    record_quality: u64 = 1
     record_mic: bool = true
     record_sys_audio: bool = false
     record_copy_file: bool = false
@@ -209,6 +210,7 @@ priv fn load_capture_settings(mut db: bsqlite.Database) -> CaptureSettings needs
         frame_rate: cap_load_u64(mut db, "capture_frame_rate", 60),
         max_resolution: cap_load_u64(mut db, "capture_max_resolution", 0),
         record_codec,
+        record_quality: cap_clamp_record_quality(cap_load_u64(mut db, "capture_record_quality", 1)),
         record_mic: cap_load_bool(mut db, "capture_record_mic", true),
         record_sys_audio: cap_load_bool(mut db, "capture_record_sys_audio", false),
         record_copy_file: cap_load_bool(mut db, "capture_record_copy_file", false),
@@ -237,6 +239,7 @@ priv fn save_capture_settings(mut db: bsqlite.Database, s: CaptureSettings) need
     history_set_setting(mut db, "capture_frame_rate", "${s.frame_rate}")?
     history_set_setting(mut db, "capture_max_resolution", "${s.max_resolution}")?
     history_set_setting(mut db, "capture_record_codec", s.record_codec.slug())?
+    history_set_setting(mut db, "capture_record_quality", "${cap_clamp_record_quality(s.record_quality)}")?
     history_set_setting(mut db, "capture_record_mic", cap_bool_setting_str(s.record_mic))?
     history_set_setting(mut db, "capture_record_sys_audio", cap_bool_setting_str(s.record_sys_audio))?
     history_set_setting(mut db, "capture_record_copy_file", cap_bool_setting_str(s.record_copy_file))?
@@ -569,6 +572,7 @@ priv fn capture_format_elapsed(ms: u64) -> str {
 priv enum CapturePhase {
     Idle
     Picking
+    RecSetup
     Countdown { due_ms: u64, mode: CaptureMode, target_id: u64 }
     Starting
     Recording
@@ -581,6 +585,7 @@ priv fn capture_phase_slug(phase: CapturePhase) -> str {
     match phase {
         CapturePhase.Idle => "idle"
         CapturePhase.Picking => "picking"
+        CapturePhase.RecSetup => "setup"
         CapturePhase.Countdown => "countdown"
         CapturePhase.Starting => "starting"
         CapturePhase.Recording => "recording"
@@ -685,6 +690,8 @@ priv struct LiveCaptureRuntime {
     rec_hud_rect_w: f64 = 0.0
     rec_hud_rect_h: f64 = 0.0
     rec_hud_cancelled: bool = false
+    rec_hud: RecHudMeta = RecHudMeta {}
+    settings_dirty: bool = false
     pending_shot: Option<CaptureShotTarget> = .None
     countdown_shown_sec: u64 = 0
     ocr: LiveOcrState = LiveOcrState {}

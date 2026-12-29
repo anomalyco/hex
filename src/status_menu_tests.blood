@@ -147,6 +147,16 @@ test "status menu hoists screen recording header and red stop action and omits R
     assert spec.starts_with("H\tRecording screen · 01:23\nI\t26\t0\t1\t\t\tStop Screen Recording\tstop.circle.fill\tred\nS\n")
     assert !spec.contains("Record Screen\tvideo\n")
     assert decode_menu_bar_tag(MENU_TAG_STOP_SCREEN_REC) == .StopScreenRecording
+    assert decode_menu_bar_tag(MENU_TAG_PAUSE_SCREEN_REC) == .TogglePauseScreenRecording
+
+    // Pause/Resume appears for active screen recordings (omitted for non-pausable Annotate above).
+    snap.recording_screen_can_pause = true
+    let pausable = build_status_menu_spec(snap)
+    assert pausable.starts_with("H\tRecording screen · 01:23\nI\t30\t0\t1\t\t\tPause Recording\tpause.circle\nI\t26\t0\t1\t\t\tStop Screen Recording\tstop.circle.fill\tred\nS\n")
+
+    snap.recording_screen_paused = true
+    let paused_spec = build_status_menu_spec(snap)
+    assert paused_spec.starts_with("H\tRecording paused · 01:23\nI\t30\t0\t1\t\t\tResume Recording\tplay.circle\nI\t26\t0\t1\t\t\tStop Screen Recording\tstop.circle.fill\tred\nS\n")
 }
 
 test "status menu recent captures strip prefixes, sanitize tabs and newlines, and cap at 3 rows" {

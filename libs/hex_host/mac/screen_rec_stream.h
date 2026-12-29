@@ -121,9 +121,13 @@
     }
     writer.shouldOptimizeForNetworkUse = YES;
     _writer = writer;
-    double factor = _hevc ? 0.10 : 0.16;
+    uint32_t qual = atomic_load_explicit(&g_rec_quality, memory_order_acquire);
+    double qScale = (qual == 0u) ? 0.6 : ((qual == 2u) ? 1.6 : 1.0);
+    int64_t maxBitrate = (qual == 2u) ? 60000000 : ((qual == 0u) ? 25000000 : 40000000);
+    double factor = (_hevc ? 0.10 : 0.16) * qScale;
     int64_t bitrate = (int64_t)llround((double)outW * (double)outH * (double)fpsInt * factor);
-    if (bitrate < 2000000) bitrate = 2000000; if (bitrate > 40000000) bitrate = 40000000;
+    if (bitrate < 2000000) bitrate = 2000000;
+    if (bitrate > maxBitrate) bitrate = maxBitrate;
     NSMutableDictionary *comp = [@{
         AVVideoAverageBitRateKey: @(bitrate),
         AVVideoExpectedSourceFrameRateKey: @(fpsInt),

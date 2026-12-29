@@ -140,6 +140,7 @@ static const HgPaneSpec RH_PANES[RH_PANE_COUNT] = { { HG_CLEAR, HG_TINT_PILL }, 
     return self;
 }
 - (BOOL)isFlipped { return YES; }
+- (BOOL)acceptsFirstResponder { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { (void)event; return YES; }
 
 // As dark as the capture toolbar that opens it and the Annotate island beside it, whatever the Mac's appearance:
@@ -433,6 +434,7 @@ static const HgPaneSpec RH_PANES[RH_PANE_COUNT] = { { HG_CLEAR, HG_TINT_PILL }, 
 
     if (dk == RH_DRAG_WINDOW && !moved) {
         if (tag == RH_HIT_LIVE_STOP) rh_push_action(RH_ACT_STOP, 0);
+        else if (tag == RH_HIT_LIVE_PAUSE) rh_push_action(RH_ACT_TOGGLE_PAUSE, 0);
         else if (tag == RH_HIT_LIVE_MIC && !(_st.flags & RH_FLAG_MIC_UNAVAIL)) { _st.flags ^= RH_FLAG_MIC_ON; rh_push_action(RH_ACT_TOGGLE_MIC, 0); }
         else if (tag == RH_HIT_LIVE_SYS && !(_st.flags & RH_FLAG_SYS_UNAVAIL)) { _st.flags ^= RH_FLAG_SYS_ON; rh_push_action(RH_ACT_TOGGLE_SYS, 0); }
         else if (tag == RH_HIT_LIVE_CAM && !(_st.flags & RH_FLAG_CAM_UNAVAILABLE)) { _st.flags ^= RH_FLAG_CAM_ON; rh_push_action(RH_ACT_TOGGLE_CAM, 0); }
@@ -440,8 +442,8 @@ static const HgPaneSpec RH_PANES[RH_PANE_COUNT] = { { HG_CLEAR, HG_TINT_PILL }, 
         else if (tag == RH_HIT_LIVE_ASK_DISCARD) { _st.discardConfirmLocal = YES; if (self.onDiscardConfirmChanged) self.onDiscardConfirmChanged(YES); }
         else if (tag == RH_HIT_LIVE_DISCARD) { _st.discardConfirmLocal = NO; if (self.onDiscardConfirmChanged) self.onDiscardConfirmChanged(NO); rh_push_action(RH_ACT_DISCARD, 0); }
         else if (tag == RH_HIT_LIVE_KEEP) { _st.discardConfirmLocal = NO; if (self.onDiscardConfirmChanged) self.onDiscardConfirmChanged(NO); }
-    } else if ((dk == RH_DRAG_SEL_NEW || dk == RH_DRAG_SEL_MOVE || dk == RH_DRAG_SEL_RESIZE) && moved) {
-        if (_st.selRect.size.width >= RH_MIN_SEL_SIDE && _st.selRect.size.height >= RH_MIN_SEL_SIDE) {
+    } else if (dk == RH_DRAG_SEL_NEW || dk == RH_DRAG_SEL_MOVE || dk == RH_DRAG_SEL_RESIZE) {
+        if (moved && _st.selRect.size.width >= RH_MIN_SEL_SIDE && _st.selRect.size.height >= RH_MIN_SEL_SIDE) {
             _st.hasSelRect = YES; _st.cropMode = NO;
             rh_store_rect(_st.selRect.origin.x, _st.selRect.origin.y, _st.selRect.size.width, _st.selRect.size.height);
             if (_st.kind == RH_KIND_PROMPT) _st.kind = RH_KIND_SELECTION;
@@ -604,6 +606,7 @@ static HexRecHudCtrl *g_rh_ctrl = nil;
     }
     CGRect sr;
     if (rh_load_rect(&sr)) { v->_st.selRect = sr; v->_st.hasSelRect = YES; }
+    else { v->_st.selRect = CGRectZero; v->_st.hasSelRect = NO; }
     if (kind != RH_KIND_LIVE) { v->_st.discardConfirmLocal = NO; [self.confirmTimer invalidate]; self.confirmTimer = nil; }
     if (kind != RH_KIND_SETUP && kind != RH_KIND_SELECTION) { v->_st.openMenu = RH_MENU_NONE; v->_st.optionsPage = RH_PAGE_ROOT; }
     if ((flags & RH_FLAG_CAM_UNAVAILABLE) && v->_st.openMenu == RH_MENU_CAM) v->_st.openMenu = RH_MENU_NONE;
@@ -627,6 +630,10 @@ static HexRecHudCtrl *g_rh_ctrl = nil;
     self.lastKind = kind;
     if (kindChanged) [self layoutWindow];
     [self.panel orderFrontRegardless];
+    if (kindChanged && (kind == RH_KIND_SETUP || kind == RH_KIND_SELECTION || kind == RH_KIND_PROMPT)) {
+        [self.panel makeKeyWindow];
+        [self.panel makeFirstResponder:v];
+    }
     v.needsDisplay = YES;
 }
 
@@ -725,7 +732,8 @@ NSView *hex_snap_rec_hud(NSString *scene, BOOL dark) {
     if ([sc isEqualToString:@"options"] || [sc isEqualToString:@"camera_frame"]) { w = RH_SETUP_W + RH_MENU_GAP + RH_OPT_W + 48.0; h = RH_OPT_H_TOTAL + 48.0; }
     else if ([sc isEqualToString:@"mic_menu"] || [sc isEqualToString:@"camera_menu"]) { w = RH_SETUP_W + RH_MENU_GAP + RH_DEV_W + 48.0; h = RH_SETUP_H + 48.0; }
     else if ([sc isEqualToString:@"prompt"] || [sc isEqualToString:@"selection"]) { w = 480.0; h = 360.0; }
-    else if ([sc isEqualToString:@"live"] || [sc isEqualToString:@"discard"] || [sc isEqualToString:@"processing"]) { w = 400.0; h = 124.0; }
+    else if ([sc isEqualToString:@"live"] || [sc isEqualToString:@"discard"]) { w = 434.0; h = 124.0; }
+    else if ([sc isEqualToString:@"processing"]) { w = 400.0; h = 124.0; }
 
     HexRecHudView *v = [[HexRecHudView alloc] initWithFrame:NSMakeRect(0, 0, w, h)];
     v->_forceDarkSet = YES; v->_forceDark = dark;

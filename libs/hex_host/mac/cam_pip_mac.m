@@ -12,6 +12,7 @@
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <string.h>
 
 static NSString *const kHexCamPipTitle = @"HexCameraPiP";
 static const double kHexCamMin = 64.0, kHexCamMax = 600.0, kHexCamDef = 180.0, kHexCamInset = 48.0;
@@ -19,6 +20,7 @@ static const double kHexCamMin = 64.0, kHexCamMax = 600.0, kHexCamDef = 180.0, k
 static pthread_mutex_t g_cam_mu = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t g_cam_gen = 0;
 static bool g_cam_want_visible = false;
+static char g_cam_uid[256];
 static atomic_bool g_cam_auth_requested = false;
 
 // Owned strictly by hex_cam_session_queue().
@@ -222,7 +224,18 @@ static void hex_cam_start_session_async(uint64_t gen) {
             return;
         }
         hex_cam_stop_session_locked_q();
-        AVCaptureDevice *dev = [AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeVideo];
+        char uidBuf[256];
+        pthread_mutex_lock(&g_cam_mu);
+        memcpy(uidBuf, g_cam_uid, sizeof(uidBuf));
+        pthread_mutex_unlock(&g_cam_mu);
+        uidBuf[sizeof(uidBuf) - 1u] = '\0';
+        AVCaptureDevice *dev = nil;
+        if (uidBuf[0] != '\0') {
+            NSString *uidStr = [NSString stringWithUTF8String:uidBuf];
+            AVCaptureDevice *cand = uidStr.length ? [AVCaptureDevice deviceWithUniqueID:uidStr] : nil;
+            if (cand && [cand hasMediaType:AVMediaTypeVideo]) dev = cand;
+        }
+        if (!dev) dev = [AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeVideo];
         NSError *err = nil;
         AVCaptureDeviceInput *input = dev ? [AVCaptureDeviceInput deviceInputWithDevice:dev error:&err] : nil;
         AVCaptureSession *sess = [[AVCaptureSession alloc] init];
@@ -275,5 +288,69 @@ uint64_t hex_mac_cam_pip_set(uint64_t visible, uint64_t frame_shape, double anch
         if (hex_cam_gen_matches(gen)) hex_cam_apply_layout_main(frame_shape, anchor_x, anchor_y, size_pt);
     });
     hex_cam_start_session_async(gen);
+    return 1u;
+}
+
+static NSString *hex_cam_sanitize_field(NSString *raw) {
+    NSString *t = [raw stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (!t.length) return @"";
+    NSCharacterSet *bad = [NSCharacterSet characterSetWithCharactersInString:@"\t\r\n"];
+    return [[t componentsSeparatedByCharactersInSet:bad] componentsJoinedByString:@" "];
+}
+
+uint64_t hex_mac_cam_pip_list_tsv(uint8_t *out, uint64_t cap) {
+    if (!out || cap == 0u || !hex_cam_has_usage_description()) return 0u;
+    @autoreleasepool {
+        AVAuthorizationStatus st = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo];
+        if (st == AVAuthorizationStatusDenied || st == AVAuthorizationStatusRestricted) return 0u;
+        NSMutableArray<AVCaptureDeviceType> *types = [NSMutableArray arrayWithObject:AVCaptureDeviceTypeBuiltInWideAngleCamera];
+#if defined(__MAC_14_0)
+        if (@available(macOS 14.0, *)) {
+            [types addObject:AVCaptureDeviceTypeExternal];
+            [types addObject:AVCaptureDeviceTypeContinuityCamera];
+        }
+#endif
+        AVCaptureDeviceDiscoverySession *sess = [AVCaptureDeviceDiscoverySession
+            discoverySessionWithDeviceTypes:types mediaType:AVMediaTypeVideo position:AVCaptureDevicePositionUnspecified];
+        NSMutableString *tsv = [NSMutableString string];
+        NSMutableSet<NSString *> *seen = [NSMutableSet set];
+        for (AVCaptureDevice *d in sess.devices) {
+            NSString *uid = hex_cam_sanitize_field(d.uniqueID ?: @"");
+            NSString *name = hex_cam_sanitize_field(d.localizedName ?: @"");
+            if (!uid.length || !name.length || [seen containsObject:uid]) continue;
+            [seen addObject:uid];
+            [tsv appendFormat:@"%@\t%@\n", uid, name];
+        }
+        const char *utf8 = tsv.UTF8String;
+        if (!utf8) return 0u;
+        uint64_t len = (uint64_t)strlen(utf8);
+        uint64_t n = hex_utf8_safe_prefix(utf8, len, cap);
+        if (n > 0u) memcpy(out, utf8, (size_t)n);
+        return n;
+    }
+}
+
+uint64_t hex_mac_cam_pip_set_device_uid(const uint8_t *uid, uint64_t len) {
+    if (!uid && len > 0u) return 0u;
+    if (len > 0u && memchr(uid, 0, (size_t)len) != NULL) return 0u;
+    char next[sizeof(g_cam_uid)];
+    memset(next, 0, sizeof(next));
+    if (len > 0u) {
+        uint64_t n = hex_utf8_safe_prefix((const char *)uid, len, sizeof(next) - 1u);
+        if (n > 0u) memcpy(next, uid, (size_t)n);
+        next[n] = '\0';
+    }
+    bool restart = false;
+    uint64_t gen = 0u;
+    pthread_mutex_lock(&g_cam_mu);
+    if (strcmp(g_cam_uid, next) != 0) {
+        memcpy(g_cam_uid, next, sizeof(g_cam_uid));
+        if (g_cam_want_visible) {
+            gen = ++g_cam_gen;
+            restart = true;
+        }
+    }
+    pthread_mutex_unlock(&g_cam_mu);
+    if (restart) hex_cam_start_session_async(gen);
     return 1u;
 }

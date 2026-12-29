@@ -265,7 +265,7 @@ static BOOL picker_space_unmodified(NSEvent *e) { return !e.isARepeat && (e.modi
 @interface HexPickerController : NSObject {
 @public
     uint64_t openSeq, mode, hoverTarget;
-    BOOL recMic, recSys, hasHover, completed, showLoupe;
+    BOOL recMic, recSys, recWindow, hasHover, completed, showLoupe;
     id flagsGlobalMon;
     CGRect hoverRectCG; NSString *hoverTitle;
     NSMutableArray<HexPickerPanel *> *panels; NSMutableArray<HexPickerView *> *views;
@@ -442,7 +442,8 @@ static void apply_hover(HexPickerController *c, BOOL has, uint64_t target, CGRec
 @implementation HexPickerController
 - (instancetype)initWithMode:(uint64_t)m mic:(BOOL)mic sys:(BOOL)sys frozen:(NSDictionary<NSNumber *, HexFrozenImage *> *)frozen {
     if ((self = [super init])) {
-        mode = m <= 4 ? m : 0; recMic = mic; recSys = sys;
+        recWindow = (m == HEX_PICKER_MODE_RECORD_WINDOW);
+        mode = recWindow ? 1 : (m <= 4 ? m : 0); recMic = mic; recSys = sys;
         frozenFrames = frozen;
         panels = [NSMutableArray array]; views = [NSMutableArray array];
         windowList = mode == 1 ? copy_windows() : @[];
@@ -556,8 +557,8 @@ static void apply_hover(HexPickerController *c, BOOL has, uint64_t target, CGRec
 }
 - (void)setMode:(uint64_t)m {
     if (m > 4) m = 0;
-    if (mode == m) return;
-    mode = m;
+    if (mode == m && !recWindow) return;
+    recWindow = NO; mode = m;
     if (m == 1) windowList = copy_windows();
     if (m == 1 || m == 3) { [self discardActiveFrozen]; hex_mac_picker_discard_frozen_images(); }
     for (HexPickerView *v in views) hex_rt_sync_frozen_layer(v->frozenLayer, v->frozenImage, hex_rt_show_frozen(m));
@@ -623,7 +624,8 @@ static void apply_hover(HexPickerController *c, BOOL has, uint64_t target, CGRec
 - (void)handleSpace {
     if (completed) return;
     for (HexPickerView *v in views) { if (v->dragging) return; }
-    if (mode <= 1) [self setMode:1 - mode];
+    if (recWindow) [self setMode:3];
+    else if (mode <= 1) [self setMode:1 - mode];
     else if (mode == 3) [self confirmFullscreenRecord];
 }
 - (void)confirmFullscreenRecord {
@@ -647,11 +649,12 @@ static void apply_hover(HexPickerController *c, BOOL has, uint64_t target, CGRec
     if (completed) return;
     __attribute__((objc_precise_lifetime)) HexPickerController *keep = self; (void)keep;
     completed = YES;
-    BOOL staged = (m == 0 || m == 2 || m == 4) && [self stageFrozenForCommit];
+    uint64_t outMode = m;
+    uint64_t flags = hex_picker_record_confirm(m, recWindow ? 1 : 0, recMic ? 1 : 0, recSys ? 1 : 0, &outMode);
+    BOOL staged = (outMode == 0 || outMode == 2 || outMode == 4) && [self stageFrozenForCommit];
     if (!staged) hex_mac_picker_discard_frozen_images();
     double r4[4] = { r.origin.x, r.origin.y, r.size.width, r.size.height };
-    uint64_t flags = (m == 3) ? ((recMic ? 1u : 0u) | (recSys ? 2u : 0u)) : 0;
-    if (!post_result(self->openSeq, 1, m, t, r4, flags) && staged) hex_mac_picker_discard_frozen_images();
+    if (!post_result(self->openSeq, 1, outMode, t, r4, flags) && staged) hex_mac_picker_discard_frozen_images();
     teardown_main();
 }
 - (void)cancel {
@@ -709,7 +712,7 @@ uint64_t hex_mac_picker_open(uint64_t initial_mode, uint64_t rec_mic, uint64_t r
     if (!NSApp) return 0;
     static dispatch_once_t tapOnce;
     dispatch_once(&tapOnce, ^{ hex_mac_hotkey_set_picker_intercept(picker_tap_intercept); });
-    uint64_t clamped_mode = initial_mode <= 4 ? initial_mode : 0;
+    uint64_t clamped_mode = initial_mode <= HEX_PICKER_MODE_RECORD_WINDOW ? initial_mode : 0;
     BOOL want_freeze = (freeze_screen != 0) && (clamped_mode == 0 || clamped_mode == 2 || clamped_mode == 4);
     pthread_mutex_lock(&g_picker_mu);
     uint64_t seq = ++g_picker_seq;

@@ -586,6 +586,10 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         router_poll_pending(mut app, now_ns)
         step_live_capture(mut app, cap_now_ms)
         if ocr_take_busy_cue(mut app.capture.ocr) { let _ = app.settings.sfx.play(.Error) }
+        if app.capture.settings_dirty {
+            app.capture.settings_dirty = false
+            let _ = persist_live_capture_settings(mut app, mut db)
+        }
         step_blood_shot_editor(mut app, cap_now_ms)
         step_live_paste_picker(mut app, mut db, now_ns, cap_now_ms.to_i64())
         step_model_downloads(mut app)
@@ -626,7 +630,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         }
 
         if app.quit_requested {
-            if app.capture.phase is .Countdown {
+            if app.capture.phase is .Countdown || app.capture.phase is .RecSetup {
                 let _ = cancel_live_capture(mut app)
             } else if app.capture.phase is .Starting || app.capture.phase is .Recording || app.capture.phase is .Paused {
                 let _ = stop_live_screen_recording(mut app, false)

@@ -1,6 +1,7 @@
 /// Honest capability-gated Windows stubs for macOS-only CoreML cleanup v3 (12),
 /// Slack AX speakers (3), EventKit calendar (4), dual-channel meeting capsule levels (1),
-/// async Vision OCR/prewarm (5), and Linux-only Wayland output probe (1) (26 exports).
+/// async Vision OCR/prewarm (5), recording quality & camera PiP device selection (3),
+/// and Linux-only Wayland output probe (1) (29 exports).
 ///
 /// All 41 floating-overlay, annotation-renderer, and editor symbols are wired to native
 /// C11 implementations under `libs/hex_host/windows/`. Every remaining entry matches
@@ -101,6 +102,18 @@ pub fn win_calendar_events(_from_ms: i64, _to_ms: i64, mut _out: [u8]) -> u64 { 
 @target(os: "windows")
 @export("hex_mac_meeting_capsule_levels")
 pub fn win_meeting_capsule_levels(_mic: f32, _sys: f32) -> u64 { 0 }
+
+@target(os: "windows")
+@export("hex_mac_screen_rec_set_quality")
+pub fn win_screen_rec_set_quality(_quality: u64) -> u64 { 0 }
+
+@target(os: "windows")
+@export("hex_mac_cam_pip_list_tsv")
+pub fn win_cam_pip_list_tsv(mut _out: [u8]) -> u64 { 0 }
+
+@target(os: "windows")
+@export("hex_mac_cam_pip_set_device_uid")
+pub fn win_cam_pip_set_device_uid(_uid: [u8]) -> u64 { 0 }
 
 @target(os: "windows")
 @export("hex_mac_wayland_focused_output")

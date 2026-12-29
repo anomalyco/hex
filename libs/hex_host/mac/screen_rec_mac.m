@@ -116,6 +116,7 @@ static _Atomic uint32_t g_sys_muted = 0;
 static _Atomic uint32_t g_mic_level_bits = 0;
 static _Atomic uint32_t g_sys_level_bits = 0;
 static _Atomic uint64_t g_video_offset_ms = 0;
+static _Atomic uint32_t g_rec_quality = 1;
 static char g_last_error[512];
 static char g_mic_uid[256];
 static HexScreenRecorder *g_rec = nil;
@@ -741,6 +742,10 @@ uint64_t hex_mac_screen_rec_set_mic_uid(const uint8_t *uid, uint64_t len) {
         g_mic_uid[n] = '\0';
     }
     pthread_mutex_unlock(&g_rec_mu);
+    return 1u;
+}
+uint64_t hex_mac_screen_rec_set_quality(uint64_t quality) {
+    atomic_store_explicit(&g_rec_quality, (uint32_t)(quality <= 2u ? quality : 1u), memory_order_release);
     return 1u;
 }
 uint64_t hex_mac_screen_rec_video_offset_ms(void) {

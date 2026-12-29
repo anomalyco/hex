@@ -1,0 +1,580 @@
+/// Screen recording HUD coordinator: `SETUP` / `SELECTION` / `LIVE` / `PROCESSING` sync,
+/// all `RH_ACT_*` actions (1..21), target mode switching, and window-target recording (#4247, #4268).
+/// Calls `host_*` wrappers only.
+namespace hex
+
+priv fn cap_refresh_rec_hud_devices_with(mut rt: LiveCaptureRuntime, io: RecHudIo)
+    needs { hex_host.AudioHost, hex_host.StatusHost }
+{
+    rt.rec_hud.mic_names.clear()
+    rt.rec_hud.mic_uids.clear()
+    if io.in_memory {
+        let n = if io.fake_mic_names.len() < io.fake_mic_uids.len() { io.fake_mic_names.len() } else { io.fake_mic_uids.len() }
+        for i in 0..n {
+            let nm = cap_sanitize_hud_tsv_field(io.fake_mic_names[i])
+            if nm.len() == 0 || io.fake_mic_uids[i].len() == 0 { continue }
+            rt.rec_hud.mic_names.push(nm)
+            rt.rec_hud.mic_uids.push(io.fake_mic_uids[i].clone())
+        }
+        cap_parse_cam_list_tsv(io.fake_cam_tsv, mut rt.rec_hud.cam_uids, mut rt.rec_hud.cam_names)
+        return
+    }
+    let mics = host_audio_list_inputs()
+    for m in mics {
+        let nm = cap_sanitize_hud_tsv_field(m.name)
+        if nm.len() == 0 || m.uid.len() == 0 { continue }
+        rt.rec_hud.mic_names.push(nm)
+        rt.rec_hud.mic_uids.push(m.uid.clone())
+    }
+    let cam_tsv = host_cam_pip_list_tsv()
+    cap_parse_cam_list_tsv(cam_tsv, mut rt.rec_hud.cam_uids, mut rt.rec_hud.cam_names)
+}
+
+/// Populates `RecSetup` from a confirmed picker target (Area drag, `Space` full display, or Window).
+/// Bit 2 (`PICKER_FLAG_WINDOW = 4`) distinguishes a window ID from a display ID.
+priv fn cap_enter_rec_setup_with(
+    mut app: LiveRuntime,
+    tid: u64,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    flags: u64,
+    preserve_controls: bool,
+    mut io: RecHudIo,
+) needs { hex_host.AudioHost, hex_host.StatusHost } {
+    let prev_did = app.capture.rec_hud_display_id
+    if !preserve_controls {
+        cap_reset_rec_controls_with(mut app.capture, mut io)
+    } else {
+        app.capture.rec_hud_mic_muted = false
+        app.capture.rec_hud_sys_muted = false
+    }
+    app.capture.rec_hud_mic_on = (flags & 1u64) != 0
+    app.capture.rec_hud_sys_on = (flags & 2u64) != 0
+    let is_win = (flags & PICKER_FLAG_WINDOW) != 0 && tid != 0
+    if is_win {
+        app.capture.rec_hud_mode = RH_MODE_WINDOW
+        app.capture.rec_hud.window_id = tid
+        let did = if prev_did != 0 {
+            prev_did
+        } else {
+            let (cdid, _, _, _, _) = cap_cursor_display_rect_io(io)
+            cdid
+        }
+        app.capture.rec_hud_display_id = did
+        app.capture.rec_hud_rect_x = x
+        app.capture.rec_hud_rect_y = y
+        app.capture.rec_hud_rect_w = w
+        app.capture.rec_hud_rect_h = h
+        app.capture.rec_hud.disp_x = 0.0
+        app.capture.rec_hud.disp_y = 0.0
+        cap_rec_hud_set_rect_io(mut io, 0.0, 0.0, 0.0, 0.0)
+    } else if w > 0.0 && h > 0.0 {
+        app.capture.rec_hud_mode = RH_MODE_AREA
+        app.capture.rec_hud.window_id = 0
+        app.capture.rec_hud_display_id = tid
+        app.capture.rec_hud_rect_x = x
+        app.capture.rec_hud_rect_y = y
+        app.capture.rec_hud_rect_w = w
+        app.capture.rec_hud_rect_h = h
+        let (ok_r, dx, dy, _, _) = cap_display_rect_io(io, tid)
+        app.capture.rec_hud.disp_x = if ok_r { dx } else { 0.0 }
+        app.capture.rec_hud.disp_y = if ok_r { dy } else { 0.0 }
+        cap_rec_hud_set_rect_io(mut io, x - app.capture.rec_hud.disp_x, y - app.capture.rec_hud.disp_y, w, h)
+    } else {
+        app.capture.rec_hud_mode = RH_MODE_SCREEN
+        app.capture.rec_hud.window_id = 0
+        app.capture.rec_hud_display_id = tid
+        let (ok_r, dx, dy, dw, dh) = cap_display_rect_io(io, tid)
+        app.capture.rec_hud_rect_x = if ok_r { dx } else { 0.0 }
+        app.capture.rec_hud_rect_y = if ok_r { dy } else { 0.0 }
+        app.capture.rec_hud_rect_w = if ok_r { dw } else { 0.0 }
+        app.capture.rec_hud_rect_h = if ok_r { dh } else { 0.0 }
+        app.capture.rec_hud.disp_x = if ok_r { dx } else { 0.0 }
+        app.capture.rec_hud.disp_y = if ok_r { dy } else { 0.0 }
+        cap_rec_hud_set_rect_io(mut io, 0.0, 0.0, 0.0, 0.0)
+    }
+    cap_rec_hud_set_display_io(mut io, app.capture.rec_hud_display_id)
+    cap_refresh_rec_hud_devices_with(mut app.capture, io)
+    app.capture.rec_hud.pick_for_setup = false
+    app.capture.rec_hud_cancelled = false
+    app.capture.rec_hud_last_flags = std.u64.MAX
+    app.capture.last_error = ""
+    app.capture.phase = .RecSetup
+}
+
+priv fn cap_reopen_rec_picker_with(mut app: LiveRuntime, want_window: bool, mut io: RecHudIo) -> bool
+    needs { hex_host.StatusHost }
+{
+    let pmode = if want_window {
+        if std.os.macos() || io.in_memory { PICKER_MODE_RECORD_WINDOW } else { CaptureMode.Window.code() }
+    } else {
+        CaptureMode.Record.code()
+    }
+    cap_rec_hud_close_if_open_with(mut app.capture, mut io)
+    let ok = if io.in_memory {
+        if io.picker_open_ok { io.opened_picker_modes.push(pmode) }
+        io.picker_open_ok
+    } else {
+        let opts = HostPickerOptions {
+            rec_mic: app.capture.rec_hud_mic_on,
+            rec_sys: app.capture.rec_hud_sys_on,
+            freeze_screen: false,
+        }
+        host_picker_open(pmode, opts)
+    }
+    if ok {
+        app.capture.rec_hud.pick_for_setup = true
+        app.capture.phase = .Picking
+        app.capture.last_error = ""
+    } else {
+        cap_cancel_rec_setup_with(mut app.capture, mut io)
+        cap_report_error(mut app, "Could not open screen picker.", false)
+    }
+    ok
+}
+
+/// Switches recording target mode during `RecSetup`, clearing any stale rect/window ID
+/// across Area/Window transitions while carrying the display and configured controls.
+priv fn cap_set_rec_setup_mode_with(mut app: LiveRuntime, next_mode: u64, mut io: RecHudIo)
+    needs { hex_host.StatusHost }
+{
+    if next_mode > RH_MODE_SCREEN { return }
+    if next_mode == app.capture.rec_hud_mode {
+        if next_mode == RH_MODE_WINDOW && app.capture.rec_hud.window_id == 0 {
+            let _ = cap_reopen_rec_picker_with(mut app, true, mut io)
+        }
+        return
+    }
+    app.capture.rec_hud.window_id = 0
+    app.capture.rec_hud_rect_x = 0.0
+    app.capture.rec_hud_rect_y = 0.0
+    app.capture.rec_hud_rect_w = 0.0
+    app.capture.rec_hud_rect_h = 0.0
+    cap_rec_hud_set_rect_io(mut io, 0.0, 0.0, 0.0, 0.0)
+    app.capture.rec_hud_mode = next_mode
+    app.capture.rec_hud_last_flags = std.u64.MAX
+    if next_mode == RH_MODE_SCREEN {
+        let did = app.capture.rec_hud_display_id
+        if did != 0 {
+            let (ok_r, dx, dy, dw, dh) = cap_display_rect_io(io, did)
+            if ok_r {
+                app.capture.rec_hud_rect_x = dx
+                app.capture.rec_hud_rect_y = dy
+                app.capture.rec_hud_rect_w = dw
+                app.capture.rec_hud_rect_h = dh
+                app.capture.rec_hud.disp_x = dx
+                app.capture.rec_hud.disp_y = dy
+            }
+        } else {
+            let (cdid, dx, dy, dw, dh) = cap_cursor_display_rect_io(io)
+            app.capture.rec_hud_display_id = cdid
+            app.capture.rec_hud_rect_x = dx
+            app.capture.rec_hud_rect_y = dy
+            app.capture.rec_hud_rect_w = dw
+            app.capture.rec_hud_rect_h = dh
+            app.capture.rec_hud.disp_x = dx
+            app.capture.rec_hud.disp_y = dy
+            cap_rec_hud_set_display_io(mut io, cdid)
+        }
+        return
+    }
+    let _ = cap_reopen_rec_picker_with(mut app, next_mode == RH_MODE_WINDOW, mut io)
+}
+
+priv fn cap_start_rec_from_setup_with(mut app: LiveRuntime, now_ms: u64, mut io: RecHudIo) -> bool
+    needs { hex_host.AsrHost, hex_host.StatusHost, std.sys.Fs }
+{
+    let want_tmp = !app.capture.settings.record_save_file
+    if want_tmp && !app.capture.settings.record_copy_file && !app.capture.settings.quick_access {
+        cap_report_error(mut app, "Enable Save, Copy, or Quick Access to record screen.", !io.in_memory)
+        return false
+    }
+    let mode = app.capture.rec_hud_mode
+    let native_mode: u64 = 0u64
+    let target_id: u64 = app.capture.rec_hud_display_id
+    let rx: f64 = 0.0
+    let ry: f64 = 0.0
+    let rw: f64 = 0.0
+    let rh: f64 = 0.0
+    if mode == RH_MODE_WINDOW {
+        if app.capture.rec_hud.window_id == 0 {
+            let _ = cap_reopen_rec_picker_with(mut app, true, mut io)
+            return false
+        }
+        native_mode = 1u64
+        target_id = app.capture.rec_hud.window_id
+        rx = app.capture.rec_hud_rect_x
+        ry = app.capture.rec_hud_rect_y
+        rw = app.capture.rec_hud_rect_w
+        rh = app.capture.rec_hud_rect_h
+    } else if mode == RH_MODE_AREA {
+        let (has_r, lx, ly, lw, lh) = cap_rec_hud_get_rect_io(io)
+        if has_r && lw > 0.0 && lh > 0.0 {
+            app.capture.rec_hud_rect_x = lx + app.capture.rec_hud.disp_x
+            app.capture.rec_hud_rect_y = ly + app.capture.rec_hud.disp_y
+            app.capture.rec_hud_rect_w = lw
+            app.capture.rec_hud_rect_h = lh
+        }
+        if app.capture.rec_hud_rect_w <= 0.0 || app.capture.rec_hud_rect_h <= 0.0 {
+            let _ = cap_reopen_rec_picker_with(mut app, false, mut io)
+            return false
+        }
+        native_mode = 2u64
+        rx = app.capture.rec_hud_rect_x
+        ry = app.capture.rec_hud_rect_y
+        rw = app.capture.rec_hud_rect_w
+        rh = app.capture.rec_hud_rect_h
+    }
+    let mic_uid = cap_effective_rec_mic_uid(app)
+    let qual = cap_clamp_record_quality(app.capture.settings.record_quality)
+    let fx = cap_rec_effects_flags(app.capture)
+    let fps = app.capture.settings.frame_rate
+    let hevc = app.capture.settings.record_codec is .Hevc
+    let max_h = app.capture.settings.max_resolution
+    let scale_1x = app.capture.settings.scale_1x
+    let rec_sys = app.capture.rec_hud_sys_on
+    let rec_mic = app.capture.rec_hud_mic_on
+    let out_path = ""
+    let ok = false
+    if io.in_memory {
+        io.last_mic_uid = mic_uid
+        io.last_quality = qual
+        io.last_effects = fx
+        out_path = "${app.capture.base_dir}/screen-recordings/test.mp4"
+        if io.start_ok {
+            io.starts.push(RecHudStartCall {
+                native_mode,
+                target_id,
+                x: rx,
+                y: ry,
+                w: rw,
+                h: rh,
+                fps,
+                codec_hevc: hevc,
+                max_height: max_h,
+                scale_1x,
+                cap_sys: rec_sys,
+                cap_mic: rec_mic,
+            })
+        }
+        ok = io.start_ok
+    } else {
+        let root = capture_root_dir(app.capture)
+        if want_tmp { cap_sweep_temp_recordings(app.capture.base_dir, now_ms) }
+        let dir = if want_tmp { capture_temp_dir(app.capture.base_dir) } else { capture_default_dir(root, .Recording) }
+        let _ = try {
+            std.sys.Fs.make_dir_all(dir)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        let local_ms = capture_local_epoch_ms(now_ms, host_local_tz_offset_secs(now_ms))
+        out_path = capture_unique_path(dir, .Recording, .Png, local_ms)
+        host_screen_rec_set_mic_uid(mic_uid)
+        host_screen_rec_set_quality(qual)
+        host_screen_rec_set_effects_flags(fx)
+        ok = host_screen_rec_start(
+            native_mode, target_id, rx, ry, rw, rh,
+            HostScreenRecOptions { fps, codec_hevc: hevc, max_height: max_h, scale_1x, cap_sys: rec_sys, cap_mic: rec_mic },
+            out_path,
+        )
+    }
+    if !ok {
+        let msg = if io.in_memory { "Could not start screen recording." } else { cap_rec_error_msg("Could not start screen recording.") }
+        cap_report_error(mut app, msg, !io.in_memory)
+        return false
+    }
+    let rst = if io.in_memory { io.start_status } else { host_screen_rec_status() }
+    app.capture.phase = if rst == 2 { .Recording } else { .Starting }
+    app.capture.active_rec_path = out_path
+    app.capture.rec_hud_mic_muted = false
+    app.capture.rec_hud_sys_muted = false
+    app.capture.rec_hud_cancelled = false
+    app.capture.rec_hud_last_flags = std.u64.MAX
+    cap_rec_hud_set_display_io(mut io, app.capture.rec_hud_display_id)
+    app.menu.last_refresh_ns = 0
+    true
+}
+
+/// Handles a confirmed `CaptureMode.Record` picker result: opens `RecSetup` on hosts with
+/// overlay HUD support (macOS & Windows), or starts immediately otherwise.
+/// Returns `true` only when a recording was started on this tick.
+priv fn cap_handle_picked_record_with(
+    mut app: LiveRuntime,
+    tid: u64,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    flags: u64,
+    preserve_controls: bool,
+    now_ms: u64,
+    mut io: RecHudIo,
+) -> bool needs { hex_host.AsrHost, hex_host.AudioHost, hex_host.StatusHost, std.sys.Fs } {
+    cap_enter_rec_setup_with(mut app, tid, x, y, w, h, flags, preserve_controls, mut io)
+    let has_hud = if io.in_memory { io.overlays_ok } else { host_overlays_supported() }
+    if has_hud { return false }
+    let started = cap_start_rec_from_setup_with(mut app, now_ms, mut io)
+    if !started {
+        cap_cancel_rec_setup_with(mut app.capture, mut io)
+    }
+    started
+}
+
+priv fn cap_apply_rec_hud_action_with(mut app: LiveRuntime, act: u64, arg: u64, now_ms: u64, mut io: RecHudIo)
+    needs { hex_host.AsrHost, hex_host.StatusHost, std.sys.Fs }
+{
+    let in_setup = app.capture.phase is .RecSetup
+    if act == RH_ACT_STOP || act == RH_ACT_DISCARD {
+        let cancel = act == RH_ACT_DISCARD
+        if io.in_memory {
+            if cap_phase_rec_active(app.capture.phase) && io.stop_ok {
+                io.stops.push(cancel)
+                cap_reset_rec_controls_with(mut app.capture, mut io)
+                app.capture.rec_hud_cancelled = cancel
+                if cancel {
+                    app.capture.active_rec_path = ""
+                    cap_rec_hud_close_if_open_with(mut app.capture, mut io)
+                }
+                app.capture.phase = .Stopping
+                app.menu.last_refresh_ns = 0
+            }
+        } else {
+            let _ = stop_live_screen_recording(mut app, cancel)
+        }
+    } else if act == RH_ACT_TOGGLE_MIC {
+        if in_setup {
+            app.capture.rec_hud_mic_on = !app.capture.rec_hud_mic_on
+            app.capture.rec_hud_mic_muted = false
+            app.capture.settings.record_mic = app.capture.rec_hud_mic_on
+            app.capture.settings_dirty = true
+        } else if app.capture.rec_hud_mic_on {
+            app.capture.rec_hud_mic_muted = !app.capture.rec_hud_mic_muted
+            if io.in_memory {
+                io.last_mute_mic = app.capture.rec_hud_mic_muted
+                io.last_mute_sys = app.capture.rec_hud_sys_muted
+            } else {
+                host_screen_rec_set_audio_mute(HostRecAudioMute { mic: app.capture.rec_hud_mic_muted, sys: app.capture.rec_hud_sys_muted })
+            }
+        }
+        app.capture.rec_hud_last_flags = std.u64.MAX
+    } else if act == RH_ACT_TOGGLE_SYS {
+        if in_setup {
+            app.capture.rec_hud_sys_on = !app.capture.rec_hud_sys_on
+            app.capture.rec_hud_sys_muted = false
+            app.capture.settings.record_sys_audio = app.capture.rec_hud_sys_on
+            app.capture.settings_dirty = true
+        } else if app.capture.rec_hud_sys_on {
+            app.capture.rec_hud_sys_muted = !app.capture.rec_hud_sys_muted
+            if io.in_memory {
+                io.last_mute_mic = app.capture.rec_hud_mic_muted
+                io.last_mute_sys = app.capture.rec_hud_sys_muted
+            } else {
+                host_screen_rec_set_audio_mute(HostRecAudioMute { mic: app.capture.rec_hud_mic_muted, sys: app.capture.rec_hud_sys_muted })
+            }
+        }
+        app.capture.rec_hud_last_flags = std.u64.MAX
+    } else if act == RH_ACT_TOGGLE_CAM {
+        if !app.capture.rec_hud_cam_on {
+            app.capture.rec_hud_cam_on = cap_cam_pip_set_io(mut io, true, app.capture.rec_hud_cam_frame)
+        } else {
+            let _ = cap_cam_pip_set_io(mut io, false, 0u64)
+            app.capture.rec_hud_cam_on = false
+        }
+        app.capture.rec_hud_last_flags = std.u64.MAX
+    } else if act == RH_ACT_TOGGLE_ANNOT {
+        if !app.capture.rec_hud_annot_on {
+            if app.annot.result_open {
+                app.annot.result_open = false
+                app.annot.result_probe_tok = 0
+                app.annot.result_fetch_tok = 0
+            }
+            if io.in_memory {
+                app.capture.rec_hud_annot_on = io.annot_ok
+                io.last_annot_open = io.annot_ok
+            } else {
+                let has_rect = app.capture.rec_hud_rect_w > 0.0 && app.capture.rec_hud_rect_h > 0.0
+                let ax = if has_rect { app.capture.rec_hud_rect_x } else { 0.0 }
+                let ay = if has_rect { app.capture.rec_hud_rect_y } else { 0.0 }
+                let aw = if has_rect { app.capture.rec_hud_rect_w } else { 0.0 }
+                let ah = if has_rect { app.capture.rec_hud_rect_h } else { 0.0 }
+                app.capture.rec_hud_annot_on = host_annot_overlay_open_flags(ax, ay, aw, ah, 4u64)
+            }
+        } else {
+            if io.in_memory { io.last_annot_open = false } else { host_annot_overlay_close() }
+            app.capture.rec_hud_annot_on = false
+        }
+        app.capture.rec_hud_last_flags = std.u64.MAX
+    } else if act == RH_ACT_START_RECORD {
+        if in_setup {
+            let _ = cap_start_rec_from_setup_with(mut app, now_ms, mut io)
+        }
+    } else if act == RH_ACT_CANCEL {
+        if in_setup {
+            cap_cancel_rec_setup_with(mut app.capture, mut io)
+        }
+    } else if act == RH_ACT_SET_MODE {
+        if in_setup {
+            cap_set_rec_setup_mode_with(mut app, arg, mut io)
+        }
+    } else if act == RH_ACT_SET_FPS {
+        let fps = if arg == 30u64 { 30u64 } else if arg == 24u64 { 24u64 } else { 60u64 }
+        app.capture.settings.frame_rate = fps
+        app.capture.settings_dirty = true
+        app.capture.rec_hud_last_flags = std.u64.MAX
+    } else if act == RH_ACT_SET_MAX_H {
+        let mh = if arg == 720u64 || arg == 1080u64 || arg == 1440u64 { arg } else { 0u64 }
+        app.capture.settings.max_resolution = mh
+        app.capture.settings_dirty = true
+        app.capture.rec_hud_last_flags = std.u64.MAX
+    } else if act == RH_ACT_TOGGLE_HEVC {
+        app.capture.settings.record_codec = if app.capture.settings.record_codec is .Hevc { .H264 } else { .Hevc }
+        app.capture.settings_dirty = true
+        app.capture.rec_hud_last_flags = std.u64.MAX
+    } else if act == RH_ACT_TOGGLE_2X {
+        app.capture.settings.scale_1x = !app.capture.settings.scale_1x
+        app.capture.settings_dirty = true
+        app.capture.rec_hud_last_flags = std.u64.MAX
+    } else if act == RH_ACT_TOGGLE_CLICKS {
+        app.capture.rec_hud_clicks_on = !app.capture.rec_hud_clicks_on
+        cap_set_effects_io(mut io, cap_rec_effects_flags(app.capture))
+        app.capture.rec_hud_last_flags = std.u64.MAX
+    } else if act == RH_ACT_TOGGLE_KEYS {
+        app.capture.rec_hud_keys_on = !app.capture.rec_hud_keys_on
+        cap_set_effects_io(mut io, cap_rec_effects_flags(app.capture))
+        app.capture.rec_hud_last_flags = std.u64.MAX
+    } else if act == RH_ACT_SET_CAM_FRAME {
+        app.capture.rec_hud_cam_frame = arg % 3u64
+        if app.capture.rec_hud_cam_on {
+            app.capture.rec_hud_cam_on = cap_cam_pip_set_io(mut io, true, app.capture.rec_hud_cam_frame)
+        }
+        app.capture.rec_hud_last_flags = std.u64.MAX
+    } else if act == RH_ACT_RESTORE_DEFAULTS {
+        app.capture.settings.frame_rate = 60u64
+        app.capture.settings.max_resolution = 0u64
+        app.capture.settings.record_codec = .H264
+        app.capture.settings.scale_1x = false
+        app.capture.settings.record_quality = 1u64
+        app.capture.rec_hud_clicks_on = false
+        app.capture.rec_hud_keys_on = false
+        app.capture.rec_hud_cam_frame = 0u64
+        cap_set_effects_io(mut io, 0u64)
+        if io.in_memory { io.last_quality = 1u64 } else { host_screen_rec_set_quality(1u64) }
+        if app.capture.rec_hud_cam_on {
+            app.capture.rec_hud_cam_on = cap_cam_pip_set_io(mut io, true, 0u64)
+        }
+        app.capture.settings_dirty = true
+        app.capture.rec_hud_last_flags = std.u64.MAX
+    } else if act == RH_ACT_SET_QUALITY {
+        let q = cap_clamp_record_quality(arg)
+        app.capture.settings.record_quality = q
+        if io.in_memory { io.last_quality = q } else { host_screen_rec_set_quality(q) }
+        app.capture.settings_dirty = true
+        app.capture.rec_hud_last_flags = std.u64.MAX
+    } else if act == RH_ACT_SELECT_MIC {
+        if arg == 0u64 {
+            app.capture.rec_hud.mic_uid = ""
+        } else if (arg - 1u64) < app.capture.rec_hud.mic_uids.len() {
+            app.capture.rec_hud.mic_uid = app.capture.rec_hud.mic_uids[arg - 1u64].clone()
+        }
+        let uid = cap_effective_rec_mic_uid(app)
+        if io.in_memory { io.last_mic_uid = uid } else { host_screen_rec_set_mic_uid(uid) }
+        app.capture.rec_hud_last_flags = std.u64.MAX
+    } else if act == RH_ACT_SELECT_CAM {
+        let want_uid = if arg == 0u64 {
+            ""
+        } else if (arg - 1u64) < app.capture.rec_hud.cam_uids.len() {
+            app.capture.rec_hud.cam_uids[arg - 1u64].clone()
+        } else {
+            ""
+        }
+        let applied = if io.in_memory {
+            if io.cam_uid_ok || want_uid.len() == 0 { io.last_cam_uid = want_uid.clone() }
+            io.cam_uid_ok || want_uid.len() == 0
+        } else {
+            host_cam_pip_set_device_uid(want_uid) || want_uid.len() == 0
+        }
+        app.capture.rec_hud.cam_uid = if applied { want_uid } else { "" }
+        app.capture.rec_hud_last_flags = std.u64.MAX
+    } else if act == RH_ACT_TOGGLE_PAUSE {
+        let want_pause = app.capture.phase is .Recording
+        let can_toggle = want_pause || app.capture.phase is .Paused
+        if can_toggle {
+            if io.in_memory {
+                if io.pause_ok {
+                    io.pauses.push(want_pause)
+                    app.capture.phase = if want_pause { .Paused } else { .Recording }
+                    app.menu.last_refresh_ns = 0
+                }
+            } else {
+                let _ = pause_live_screen_recording(mut app, want_pause)
+            }
+        }
+        app.capture.rec_hud_last_flags = std.u64.MAX
+    }
+}
+
+priv fn cap_sync_rec_hud(mut app: LiveRuntime, now_ms: u64) needs { hex_host.StatusHost } {
+    let want_kind = cap_rec_hud_want_kind(app.capture)
+    if want_kind == RH_KIND_HIDDEN {
+        cap_rec_hud_close_if_open(mut app.capture)
+        return
+    }
+    let is_live = want_kind == RH_KIND_LIVE
+    let is_paused = app.capture.phase is .Paused
+    let elapsed_ms = if is_live { host_screen_rec_elapsed_ms() } else { 0u64 }
+    let sec = elapsed_ms / 1000u64
+    let flags = cap_rec_hud_flags(app.capture)
+    let (mic_lv, sys_lv) = if is_live && !is_paused { host_screen_rec_levels() } else { (0.0f32, 0.0f32) }
+    let state_changed = app.capture.rec_hud_shown_kind != want_kind
+        || app.capture.rec_hud.last_mode != app.capture.rec_hud_mode
+        || app.capture.rec_hud_last_sec != sec
+        || app.capture.rec_hud_last_flags != flags
+    let lvl_due = is_live
+        && !is_paused
+        && now_ms >= app.capture.rec_hud_last_lvl_ms + 66u64
+        && (mic_lv > 0.01f32 || sys_lv > 0.01f32)
+    if !state_changed && !lvl_due {
+        return
+    }
+    let fps = if app.capture.settings.frame_rate > 0 { app.capture.settings.frame_rate } else { 60u64 }
+    let meta_tsv = if want_kind == RH_KIND_SETUP || want_kind == RH_KIND_SELECTION {
+        cap_rec_hud_build_meta_tsv(app.capture.rec_hud)
+    } else {
+        ""
+    }
+    let updated = host_rec_hud_update(HostRecHudState {
+        kind: want_kind,
+        mode: app.capture.rec_hud_mode,
+        flags: flags,
+        elapsed_ms: elapsed_ms,
+        fps: fps,
+        max_height: app.capture.settings.max_resolution,
+        mic_level: mic_lv,
+        sys_level: sys_lv,
+        meta_tsv: meta_tsv,
+    })
+    if updated {
+        app.capture.rec_hud_shown_kind = want_kind
+        app.capture.rec_hud.last_mode = app.capture.rec_hud_mode
+        app.capture.rec_hud_last_sec = sec
+        app.capture.rec_hud_last_flags = flags
+        app.capture.rec_hud_last_lvl_ms = now_ms
+    }
+}
+
+priv fn cap_poll_rec_hud(mut app: LiveRuntime, now_ms: u64)
+    needs { hex_host.AsrHost, hex_host.StatusHost, std.sys.Fs }
+{
+    if app.capture.rec_hud_shown_kind == 0 && !(app.capture.phase is .RecSetup) && !cap_phase_rec_active(app.capture.phase) {
+        return
+    }
+    let io = RecHudIo {}
+    loop {
+        let (act, arg) = host_rec_hud_poll()
+        if act == 0 {
+            break
+        }
+        cap_apply_rec_hud_action_with(mut app, act, arg, now_ms, mut io)
+    }
+}
