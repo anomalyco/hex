@@ -1885,6 +1885,192 @@ fn native_window_bounds_popups_to_window_and_uses_initial_chrome_insets() {
     );
 }
 
+#[test]
+fn toolbar_keeps_chrome_insets_during_canvas_drags() {
+    let open = |insets: rune::ChromeInsets| {
+        // Narrow shot on a wide screen so panel width clamps to MARKUP_W + chrome_extra.
+        let mut editor = Editor::still(shot([600, 400], 2.0), [1600.0, 1000.0]);
+        let (_, window) = rune::App::new(rune::AppSpec::new(
+            "test",
+            (100.0, 100.0),
+            || (),
+            |_, _| rune::el(),
+        ))
+        .window(rune::WindowSpec::new(
+            "test-editor",
+            rune::AppSpec::new("test", (100.0, 100.0), Editor::default, view::view),
+        ));
+        editor.window = Some(window);
+        editor.pick(Tool::Arrow);
+        let layout = editor.layout_with(insets);
+        let mut rt = runtime(editor, [layout.panel[2], layout.panel[3]]);
+        rt.set_chrome_insets(insets);
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        rt
+    };
+    let shot_point = |rt: &rune::Runtime<Editor>, insets: rune::ChromeInsets, pt: [f32; 2]| {
+        let layout = rt.state.layout_with(insets);
+        let [vx, vy, ..] = rt.state.viewport();
+        [
+            layout.panel[0] + layout.image[0] + (pt[0] - vx) * layout.fit,
+            layout.panel[1] + layout.image[1] + (pt[1] - vy) * layout.fit,
+        ]
+    };
+
+    // Leading inset (macOS traffic lights).
+    let mut mac = rune::ChromeInsets::default();
+    mac.leading = 78.0;
+    mac.height = TOOLS_H;
+    let expected_left = mac.leading + topbar::CHROME_GAP;
+    let mut rt = open(mac);
+    let idle_panel = element_rect(&rt, "panel").expect("panel");
+    let idle_tools = element_rect(&rt, "markup-tools").expect("markup-tools");
+    let idle_options = element_rect(&rt, "annotation-options").expect("annotation-options");
+    assert_eq!(idle_panel[2], MARKUP_W + (expected_left - PAD));
+
+    let assert_leading = |rt: &rune::Runtime<Editor>, stage: &str| {
+        let panel = element_rect(rt, "panel").expect("panel");
+        let tools = element_rect(rt, "markup-tools").expect("markup-tools");
+        assert!(
+            tools[0] >= expected_left,
+            "{stage}: markup-tools x={} overlaps leading inset {expected_left}",
+            tools[0]
+        );
+        assert_eq!(tools[0], idle_tools[0], "{stage}: markup-tools shifted");
+        assert_eq!(panel[2], idle_panel[2], "{stage}: panel width changed");
+        if let Some(options) = element_rect(rt, "annotation-options") {
+            assert!(
+                options[0] >= expected_left,
+                "{stage}: annotation-options x={} overlaps leading inset {expected_left}",
+                options[0]
+            );
+            assert_eq!(
+                options[0], idle_options[0],
+                "{stage}: annotation-options shifted"
+            );
+        }
+        assert_eq!(
+            rt.state.layout().bar_left,
+            expected_left,
+            "{stage}: layout().bar_left dropped chrome inset"
+        );
+    };
+
+    assert_leading(&rt, "idle");
+
+    // Mid-drag drawing an arrow.
+    let arrow_from = shot_point(&rt, mac, [100.0, 100.0]);
+    let arrow_to = shot_point(&rt, mac, [400.0, 260.0]);
+    rt.pointer_move(arrow_from[0], arrow_from[1]);
+    rt.frame(0.0);
+    rt.pointer_down(arrow_from[0], arrow_from[1]);
+    rt.frame(0.0);
+    rt.pointer_move(arrow_to[0], arrow_to[1]);
+    rt.frame(0.0);
+    assert!(rt.state.gesture.is_some(), "arrow drag should be active");
+    assert_leading(&rt, "arrow mid-drag");
+
+    // Calling layout_with with different insets mid-drag must not reuse or
+    // poison the cached layout for the next frame's chrome insets.
+    assert_eq!(
+        rt.state.layout_with(rune::ChromeInsets::default()).bar_left,
+        PAD
+    );
+    rt.update(|_, _| {});
+    rt.frame(0.0);
+    assert_leading(&rt, "arrow mid-drag after zero-inset query");
+
+    // After pointer up.
+    rt.pointer_up(arrow_to[0], arrow_to[1]);
+    rt.frame(0.0);
+    assert!(rt.state.gesture.is_none(), "arrow drag should finish");
+    assert_eq!(rt.state.marks.len(), 1, "arrow should be committed");
+    assert_leading(&rt, "after arrow up");
+
+    // Mid-drag moving the arrow's tip handle in Select.
+    rt.update(|s: &mut Editor, _| {
+        s.pick(Tool::Select);
+        s.select_mark(Some(0));
+    });
+    rt.frame(0.0);
+    let tip = shot_point(&rt, mac, [400.0, 260.0]);
+    let tip_to = shot_point(&rt, mac, [460.0, 200.0]);
+    rt.pointer_move(tip[0], tip[1]);
+    rt.frame(0.0);
+    rt.pointer_down(tip[0], tip[1]);
+    rt.frame(0.0);
+    rt.pointer_move(tip_to[0], tip_to[1]);
+    rt.frame(0.0);
+    assert!(
+        matches!(rt.state.gesture, Some(input::Gesture::ArrowHandle { .. })),
+        "expected arrow tip handle drag, got {:?}",
+        rt.state.gesture
+    );
+    assert_leading(&rt, "arrow tip mid-drag");
+    rt.pointer_up(tip_to[0], tip_to[1]);
+    rt.frame(0.0);
+    assert!(rt.state.gesture.is_none());
+
+    // Mid-drag drawing a rectangle.
+    rt.update(|s: &mut Editor, _| s.pick(Tool::Box));
+    rt.frame(0.0);
+    let box_from = shot_point(&rt, mac, [120.0, 220.0]);
+    let box_to = shot_point(&rt, mac, [340.0, 340.0]);
+    rt.pointer_move(box_from[0], box_from[1]);
+    rt.frame(0.0);
+    rt.pointer_down(box_from[0], box_from[1]);
+    rt.frame(0.0);
+    rt.pointer_move(box_to[0], box_to[1]);
+    rt.frame(0.0);
+    assert!(rt.state.gesture.is_some(), "box drag should be active");
+    assert_leading(&rt, "box mid-drag");
+    rt.pointer_up(box_to[0], box_to[1]);
+    rt.frame(0.0);
+
+    // Trailing inset (Windows/Linux caption buttons).
+    let mut win = rune::ChromeInsets::default();
+    win.trailing = 138.0;
+    win.height = TOOLS_H;
+    let expected_right = win.trailing + topbar::CHROME_GAP;
+    let mut rt = open(win);
+    let idle_panel = element_rect(&rt, "panel").expect("panel");
+    let idle_actions = element_rect(&rt, "markup-actions").expect("markup-actions");
+    assert_eq!(idle_panel[2], MARKUP_W + (expected_right - PAD));
+    assert!(
+        idle_actions[0] + idle_actions[2] <= idle_panel[2] - expected_right + 0.5,
+        "idle markup-actions {idle_actions:?} overlaps trailing inset {expected_right} in panel {}",
+        idle_panel[2]
+    );
+
+    let from = shot_point(&rt, win, [100.0, 100.0]);
+    let to = shot_point(&rt, win, [380.0, 260.0]);
+    rt.pointer_move(from[0], from[1]);
+    rt.frame(0.0);
+    rt.pointer_down(from[0], from[1]);
+    rt.frame(0.0);
+    rt.pointer_move(to[0], to[1]);
+    rt.frame(0.0);
+    assert!(rt.state.gesture.is_some(), "trailing drag should be active");
+    let panel = element_rect(&rt, "panel").expect("panel");
+    let actions = element_rect(&rt, "markup-actions").expect("markup-actions");
+    assert_eq!(panel[2], idle_panel[2], "trailing panel width changed");
+    assert_eq!(
+        actions[0] + actions[2],
+        idle_actions[0] + idle_actions[2],
+        "trailing markup-actions right edge shifted mid-drag"
+    );
+    assert!(
+        actions[0] + actions[2] <= panel[2] - expected_right + 0.5,
+        "mid-drag markup-actions {actions:?} overlaps trailing inset {expected_right} in panel {}",
+        panel[2]
+    );
+    assert_eq!(rt.state.layout().bar_right, expected_right);
+    rt.pointer_up(to[0], to[1]);
+    rt.frame(0.0);
+}
+
 fn key(key: Key) -> KeyEvent {
     KeyEvent {
         key,
