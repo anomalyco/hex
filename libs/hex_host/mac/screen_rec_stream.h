@@ -77,14 +77,12 @@ static CMSampleBufferRef hex_rec_copy_shifted_buffer(CMSampleBufferRef sbuf, dou
         if (!display) { hex_rec_set_error("Target display not found", NO); [self abortStartupWithFailed:YES]; return; }
         _captureRect = hasSourceRect ? CGRectOffset(localRect, display.frame.origin.x, display.frame.origin.y) : display.frame;
         NSMutableArray<SCWindow *> *excluded = [NSMutableArray array];
-        if (!hg_overlay_show_in_recordings()) {
-            for (SCWindow *win in content.windows) {
-                if (win.owningApplication.processID == selfPid &&
-                    !ssf_is_capturable_self_window((uint32_t)win.windowID, allowedSelf) &&
-                    ![win.title isEqualToString:@"HexCameraPiP"] &&
-                    ![win.title isEqualToString:@"HexAnnotCanvas"]) {
-                    [excluded addObject:win];
-                }
+        BOOL showOverlays = hg_overlay_show_in_recordings();
+        for (SCWindow *win in content.windows) {
+            BOOL capSelf = ssf_is_capturable_self_window((uint32_t)win.windowID, allowedSelf);
+            if (hex_screen_rec_should_exclude_window(win.owningApplication.processID, selfPid,
+                                                     capSelf, win.title, showOverlays)) {
+                [excluded addObject:win];
             }
         }
         filter = [[SCContentFilter alloc] initWithDisplay:display excludingWindows:excluded];
@@ -490,9 +488,27 @@ static CMSampleBufferRef hex_rec_copy_shifted_buffer(CMSampleBufferRef sbuf, dou
                     } else {
                         hex_rec_set_error_ns([NSString stringWithFormat:@"Failed to save recording: %s", strerror(pubErr)], NO);
                     }
-                    if (ok && keep->_effectsStarted) {
-                        hex_rec_effects_finish(dst, true);
-                        keep->_effectsStarted = NO;
+                    if (ok && (keep->_effectsStarted || keep->_camTrackStarted)) {
+                        double stopSec = -1.0;
+                        @synchronized(keep) { stopSec = keep->_stopHostSec; }
+                        HexCamSpan *camSpans = NULL;
+                        uint32_t camCount = 0u;
+                        int camMirrored = 0;
+                        int camOk = 0;
+                        if (keep->_camTrackStarted) {
+                            camSpans = (HexCamSpan *)malloc(HEX_REC_MAX_CAM_SPANS * sizeof(HexCamSpan));
+                            camOk = hex_ctw_finish(dst, camSpans != NULL, stopSec,
+                                                   camSpans, camSpans ? HEX_REC_MAX_CAM_SPANS : 0u,
+                                                   &camCount, &camMirrored);
+                            keep->_camTrackStarted = NO;
+                        }
+                        if (keep->_effectsStarted) {
+                            hex_rec_effects_finish_with_cam(dst, true, stopSec,
+                                                            camOk != 0, camMirrored != 0,
+                                                            camSpans, camCount);
+                            keep->_effectsStarted = NO;
+                        }
+                        free(camSpans);
                     }
                 } else if (!c) {
                     if (wErr) hex_rec_fmt_error("Failed to finalize recording", wErr, NO);
@@ -526,11 +542,13 @@ static CMSampleBufferRef hex_rec_copy_shifted_buffer(CMSampleBufferRef sbuf, dou
 }
 - (BOOL)setUserPaused:(BOOL)wantPaused {
     BOOL toggled = NO;
+    double edgeSec = -1.0;
     @synchronized(self) {
         pthread_mutex_lock(&g_rec_mu);
         if (g_rec == self) {
             if (wantPaused && g_state == HEX_REC_RECORDING) {
-                _pauseStart = hex_host_seconds();
+                edgeSec = hex_host_seconds();
+                _pauseStart = edgeSec;
                 atomic_store(&_accepting, false);
                 atomic_store_explicit(&g_mic_level_bits, 0u, memory_order_relaxed);
                 atomic_store_explicit(&g_sys_level_bits, 0u, memory_order_relaxed);
@@ -539,9 +557,9 @@ static CMSampleBufferRef hex_rec_copy_shifted_buffer(CMSampleBufferRef sbuf, dou
                 if (now > g_run_since_ms) g_elapsed_ms += now - g_run_since_ms;
                 toggled = YES;
             } else if (!wantPaused && g_state == HEX_REC_PAUSED) {
-                double end = hex_host_seconds();
-                if (_pauseStart >= 0.0 && end > _pauseStart) {
-                    HexPauseInterval iv = { _pauseStart, end };
+                edgeSec = hex_host_seconds();
+                if (_pauseStart >= 0.0 && edgeSec > _pauseStart) {
+                    HexPauseInterval iv = { _pauseStart, edgeSec };
                     [_pauses addObject:[NSData dataWithBytes:&iv length:sizeof(iv)]];
                 }
                 _pauseStart = -1.0;
@@ -552,6 +570,10 @@ static CMSampleBufferRef hex_rec_copy_shifted_buffer(CMSampleBufferRef sbuf, dou
             }
         }
         pthread_mutex_unlock(&g_rec_mu);
+    }
+    if (toggled && edgeSec >= 0.0) {
+        hex_rec_effects_set_paused(wantPaused, edgeSec);
+        hex_ctw_set_paused(wantPaused, edgeSec);
     }
     return toggled;
 }
@@ -661,6 +683,9 @@ static CMSampleBufferRef hex_rec_copy_shifted_buffer(CMSampleBufferRef sbuf, dou
                 _lastVideoPTS = startPTS;
                 _hasLastVideoPTS = YES;
                 _sessionStarted = YES;
+                double anchorSec = CMTimeGetSeconds(startPTS);
+                hex_rec_effects_anchor_frame(anchorSec);
+                hex_ctw_anchor_frame(anchorSec);
                 uint64_t nowMs = hex_now_ms();
                 atomic_store_explicit(&g_video_offset_ms, (nowMs > _startReqMs) ? (nowMs - _startReqMs) : 0u, memory_order_release);
                 CFRelease(retimed);

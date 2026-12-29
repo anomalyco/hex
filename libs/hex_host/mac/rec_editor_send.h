@@ -360,8 +360,9 @@ static inline void re_send_on_main(void (^block)(void)) {
 static inline AVAssetExportSession *re_send_export_temp_async(
     AVAsset *asset, NSArray<AVAssetTrack *> *audioTracks,
     NSInteger micIdx, NSInteger sysIdx, const ReState *st,
-    NSArray<HexReLayerEvent *> *layerEvents, CGSize layerRefSize,
-    NSString *stem, void (^onProgress)(float p),
+    NSArray<HexReLayerEvent *> *layerEvents, NSArray<HexReStroke *> *layerStrokes,
+    NSArray<HexReCamSpan *> *camSpans, NSString *camPath, BOOL camMirrored,
+    CGSize layerRefSize, NSString *stem, void (^onProgress)(float p),
     void (^onDone)(BOOL ok, NSString *path, NSString *err)
 ) {
     NSURL *dst = re_send_temp_mp4_url(stem);
@@ -369,10 +370,11 @@ static inline AVAssetExportSession *re_send_export_temp_async(
         if (onDone) onDone(NO, nil, @"Couldn't create temp file");
         return nil;
     }
-    return re_export_recording_with_layers_async(
+    return re_export_recording_with_sidecar_async(
         asset, audioTracks ?: @[], micIdx, st->micOn, st->micPct,
         sysIdx, st->sysOn, st->sysPct, st->trimStartSec, st->trimEndSec,
-        0, 3, st->layers, layerEvents, layerRefSize, dst, onProgress, ^(BOOL ok, NSString *err) {
+        0, 3, st->layers, layerEvents, layerStrokes, camSpans, camPath, camMirrored,
+        layerRefSize, dst, onProgress, ^(BOOL ok, NSString *err) {
             if (!ok) [[NSFileManager defaultManager] removeItemAtURL:dst.URLByDeletingLastPathComponent error:nil];
             if (onDone) onDone(ok, ok ? dst.path : nil, err);
         }

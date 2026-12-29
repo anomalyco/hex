@@ -73,26 +73,77 @@ static inline BOOL re_validate_video_path_bytes(const uint8_t *path, uint64_t le
     return YES;
 }
 
-static inline ReLayerMask re_load_layers_sidecar_events(NSString *videoPath,
-                                                        NSArray<HexReLayerEvent *> * __autoreleasing *outEvents,
-                                                        CGSize *outRefSize) {
+static inline ReLayerMask re_load_layers_sidecar_full(
+    NSString *videoPath,
+    NSArray<HexReLayerEvent *> * __autoreleasing *outEvents,
+    NSArray<HexReStroke *> * __autoreleasing *outStrokes,
+    NSArray<HexReCamSpan *> * __autoreleasing *outCamSpans,
+    NSString * __autoreleasing *outCamPath,
+    BOOL *outCamMirrored,
+    CGSize *outRefSize) {
     ReLayerMask m; memset(&m, 0, sizeof(m));
     if (outEvents) *outEvents = @[];
+    if (outStrokes) *outStrokes = @[];
+    if (outCamSpans) *outCamSpans = @[];
+    if (outCamPath) *outCamPath = @"";
+    if (outCamMirrored) *outCamMirrored = NO;
     if (outRefSize) *outRefSize = CGSizeZero;
     if (!videoPath.length) return m;
-    NSString *side = [videoPath stringByAppendingString:@".hex-layers.json"];
+    NSString *side = re_layers_sidecar_path(videoPath);
     uint64_t sz = 0;
     int fd = re_open_regular_fd(side.fileSystemRepresentation, RE_MAX_SIDECAR_BYTES, &sz);
     if (fd < 0) return m;
     NSMutableData *buf = [NSMutableData dataWithLength:(NSUInteger)sz];
-    ssize_t n = read(fd, buf.mutableBytes, (size_t)sz);
+    size_t got = 0;
+    while (got < (size_t)sz) {
+        ssize_t n = read(fd, (uint8_t *)buf.mutableBytes + got, (size_t)sz - got);
+        if (n > 0) got += (size_t)n;
+        else if (n < 0 && errno == EINTR) continue;
+        else break;
+    }
     close(fd);
-    if (n <= 0) return m;
-    return re_parse_layers_sidecar_data([buf subdataWithRange:NSMakeRange(0, (NSUInteger)n)], outEvents, outRefSize);
+    if (got == 0) return m;
+    NSArray<HexReCamSpan *> *spans = @[];
+    BOOL mirrored = NO;
+    m = re_parse_layers_sidecar_data_ex([buf subdataWithRange:NSMakeRange(0, (NSUInteger)got)],
+                                        outEvents, outStrokes, &spans, &mirrored, outRefSize);
+    NSString *camPath = re_camera_sidecar_path(videoPath);
+    if (m.capCam && spans.count > 0 && re_is_regular_nonempty_file(camPath)) {
+        if (outCamSpans) *outCamSpans = spans;
+        if (outCamPath) *outCamPath = camPath;
+        if (outCamMirrored) *outCamMirrored = mirrored;
+    } else {
+        m.capCam = NO;
+        m.visCam = NO;
+    }
+    return m;
+}
+
+static inline ReLayerMask re_load_layers_sidecar_events(NSString *videoPath,
+                                                        NSArray<HexReLayerEvent *> * __autoreleasing *outEvents,
+                                                        CGSize *outRefSize) {
+    return re_load_layers_sidecar_full(videoPath, outEvents, NULL, NULL, NULL, NULL, outRefSize);
 }
 
 static inline ReLayerMask re_load_layers_sidecar(NSString *videoPath) {
     return re_load_layers_sidecar_events(videoPath, NULL, NULL);
+}
+
+static inline void re_draw_layer_strokes(CGContextRef ctx, CGRect previewRect, int videoW, int videoH,
+                                         CGSize refSize, double curSec, ReLayerMask layers,
+                                         NSArray<HexReStroke *> *strokes) {
+    if (!ctx || !strokes.count || !layers.hasSidecar || !layers.visDraw) return;
+    if (previewRect.size.width <= 2.0 || previewRect.size.height <= 2.0) return;
+    CGRect vrect = re_video_fit_rect(previewRect, videoW, videoH);
+    CGSize ref = (refSize.width > 0.0 && refSize.height > 0.0)
+        ? refSize : CGSizeMake(fmax(1.0, (CGFloat)videoW), fmax(1.0, (CGFloat)videoH));
+    CGFloat sc = fmin(vrect.size.width / ref.width, vrect.size.height / ref.height);
+    CGContextSaveGState(ctx);
+    CGFloat cr = fmin(8.0, fmin(previewRect.size.width, previewRect.size.height) * 0.5);
+    CGPathRef clip = CGPathCreateWithRoundedRect(previewRect, cr, cr, NULL);
+    CGContextAddPath(ctx, clip); CGContextClip(ctx); CGPathRelease(clip);
+    re_draw_strokes_top_left(ctx, vrect, ref, sc, curSec, strokes);
+    CGContextRestoreGState(ctx);
 }
 
 static inline void re_draw_layer_events(CGContextRef ctx, CGRect previewRect, int videoW, int videoH,
@@ -382,11 +433,65 @@ static inline NSString *re_export_preset(int qualityIdx, BOOL passthrough) {
     return AVAssetExportPresetHEVCHighestQuality;
 }
 
-static inline AVAssetExportSession * re_export_recording_with_layers_async(
+// Inserts overlapping camera-sidecar spans into `comp` as an optional second video track.
+// Never fails the primary export: returns kCMPersistentTrackID_Invalid on any error (#4260, #4319).
+static inline CMPersistentTrackID re_attach_optional_cam_track(
+    AVMutableComposition *comp, NSString *camPath, NSArray<HexReCamSpan *> *spans, double maxDurSec) {
+    if (!comp || !camPath.length || spans.count == 0 || !re_is_regular_nonempty_file(camPath)) {
+        return kCMPersistentTrackID_Invalid;
+    }
+    AVURLAsset *camAsset = [AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:camPath isDirectory:NO]
+                                               options:@{ AVURLAssetPreferPreciseDurationAndTimingKey: @YES }];
+    AVAssetTrack *ct = [camAsset tracksWithMediaType:AVMediaTypeVideo].firstObject;
+    if (!ct || !ct.isPlayable || !CMTIMERANGE_IS_VALID(ct.timeRange) ||
+        !(CMTimeGetSeconds(ct.timeRange.duration) > 0.001)) {
+        fprintf(stderr, "[blood-hex] rec_editor: skipping unreadable optional camera track\n");
+        return kCMPersistentTrackID_Invalid;
+    }
+    AVMutableCompositionTrack *cc = [comp addMutableTrackWithMediaType:AVMediaTypeVideo
+                                                      preferredTrackID:kCMPersistentTrackID_Invalid];
+    if (!cc) return kCMPersistentTrackID_Invalid;
+    NSUInteger inserted = 0;
+    CMTime cursor = kCMTimeZero;
+    for (HexReCamSpan *sp in spans) {
+        double endS = (isfinite(maxDurSec) && maxDurSec > 0.0) ? fmin(sp.endSec, maxDurSec) : sp.endSec;
+        double durS = endS - sp.startSec;
+        if (durS <= 0.001) continue;
+        CMTime at = CMTimeMakeWithSeconds(sp.startSec, 600);
+        double bumpS = 0.0;
+        if (CMTimeCompare(at, cursor) < 0) {
+            bumpS = CMTimeGetSeconds(CMTimeSubtract(cursor, at));
+            at = cursor;
+            durS -= bumpS;
+            if (durS <= 0.001) continue;
+        }
+        CMTimeRange want = CMTimeRangeMake(CMTimeMakeWithSeconds(sp.camStartSec + bumpS, 600),
+                                           CMTimeMakeWithSeconds(durS, 600));
+        CMTimeRange src = CMTimeRangeGetIntersection(ct.timeRange, want);
+        if (!CMTIME_IS_NUMERIC(src.duration) || CMTimeGetSeconds(src.duration) <= 0.001) continue;
+        NSError *cErr = nil;
+        if ([cc insertTimeRange:src ofTrack:ct atTime:at error:&cErr]) {
+            inserted++;
+            cursor = CMTimeAdd(at, src.duration);
+        } else {
+            fprintf(stderr, "[blood-hex] rec_editor: skipping optional camera span: %s\n",
+                    (cErr.localizedDescription ?: @"insert failed").UTF8String ?: "insert failed");
+        }
+    }
+    if (inserted == 0) {
+        [comp removeTrack:cc];
+        return kCMPersistentTrackID_Invalid;
+    }
+    return cc.trackID;
+}
+
+static inline AVAssetExportSession * re_export_recording_with_sidecar_async(
     AVAsset *asset, NSArray<AVAssetTrack *> *audioTracks,
     NSInteger micIdx, BOOL micOn, int micPct, NSInteger sysIdx, BOOL sysOn, int sysPct,
     double startSec, double endSec, int targetLongEdge, int qualityIdx,
-    ReLayerMask layers, NSArray<HexReLayerEvent *> *layerEvents, CGSize layerRefSize,
+    ReLayerMask layers, NSArray<HexReLayerEvent *> *layerEvents,
+    NSArray<HexReStroke *> *layerStrokes, NSArray<HexReCamSpan *> *camSpans,
+    NSString *camPath, BOOL camMirrored, CGSize layerRefSize,
     NSURL *destURL, void (^onProgress)(float progress), void (^onDone)(BOOL ok, NSString * errMsg)) {
 
     AVMutableComposition *comp = [AVMutableComposition composition];
@@ -395,6 +500,10 @@ static inline AVAssetExportSession * re_export_recording_with_layers_async(
     CMTimeRange range = CMTimeRangeMake(CMTimeMakeWithSeconds(s0, 600),
                                         CMTimeMakeWithSeconds(clipDur, 600));
     NSArray<HexReLayerEvent *> *fxEvents = re_filter_layer_events_for_export(layerEvents, layers, s0, s0 + clipDur);
+    NSArray<HexReStroke *> *fxStrokes = re_filter_strokes_for_export(
+        layerStrokes, layers.hasSidecar && layers.visDraw, s0, s0 + clipDur);
+    NSArray<HexReCamSpan *> *fxCamSpans = re_filter_cam_spans_for_export(
+        camSpans, layers.hasSidecar && layers.visCam, s0, s0 + clipDur);
     AVAssetTrack *vt = [asset tracksWithMediaType:AVMediaTypeVideo].firstObject;
     if (!vt) {
         if (onDone) onDone(NO, @"Could not compose video track");
@@ -428,12 +537,19 @@ static inline AVAssetExportSession * re_export_recording_with_layers_async(
             CGSize renderSz = CGSizeMake((CGFloat)tgtW, (CGFloat)tgtH);
             CGAffineTransform norm = CGAffineTransformConcat(vt.preferredTransform, CGAffineTransformMakeTranslation(-oriented.origin.x, -oriented.origin.y));
             CGAffineTransform xf = CGAffineTransformConcat(norm, CGAffineTransformMakeScale((CGFloat)tgtW / (CGFloat)natW, (CGFloat)tgtH / (CGFloat)natH));
+            double vidDurSec = (CMTIME_IS_NUMERIC(cv.timeRange.duration) && CMTimeGetSeconds(cv.timeRange.duration) > 0.0)
+                ? CMTimeGetSeconds(cv.timeRange.duration) : clipDur;
+            CMPersistentTrackID camTrackID = kCMPersistentTrackID_Invalid;
+            if (fxCamSpans.count > 0 && camPath.length > 0) {
+                camTrackID = re_attach_optional_cam_track(comp, camPath, fxCamSpans, vidDurSec);
+            }
             CMTime cDur = (CMTIME_IS_NUMERIC(comp.duration) && CMTimeGetSeconds(comp.duration) > 0.0) ? comp.duration : range.duration;
             CMTimeRange instRange = CMTimeRangeMake(kCMTimeZero, cDur);
             HexReEffectsInstruction *fxInst = nil;
-            if (fxEvents.count > 0) {
-                fxInst = re_build_effects_instruction(cv.trackID, instRange, xf, fxEvents, renderSz,
-                                                      CGSizeMake((CGFloat)natW, (CGFloat)natH), layerRefSize);
+            if (fxEvents.count > 0 || fxStrokes.count > 0 || camTrackID != kCMPersistentTrackID_Invalid) {
+                fxInst = re_build_effects_instruction_ex(cv.trackID, camTrackID, camMirrored,
+                                                         instRange, xf, fxEvents, fxStrokes, fxCamSpans,
+                                                         renderSz, CGSizeMake((CGFloat)natW, (CGFloat)natH), layerRefSize);
             }
             if (needScale || fxInst) {
                 AVMutableVideoComposition *vc = [AVMutableVideoComposition videoComposition];
@@ -538,6 +654,18 @@ static inline AVAssetExportSession * re_export_recording_with_layers_async(
     return sess;
 }
 
+static inline AVAssetExportSession * re_export_recording_with_layers_async(
+    AVAsset *asset, NSArray<AVAssetTrack *> *audioTracks,
+    NSInteger micIdx, BOOL micOn, int micPct, NSInteger sysIdx, BOOL sysOn, int sysPct,
+    double startSec, double endSec, int targetLongEdge, int qualityIdx,
+    ReLayerMask layers, NSArray<HexReLayerEvent *> *layerEvents, CGSize layerRefSize,
+    NSURL *destURL, void (^onProgress)(float progress), void (^onDone)(BOOL ok, NSString * errMsg)) {
+    return re_export_recording_with_sidecar_async(asset, audioTracks, micIdx, micOn, micPct, sysIdx, sysOn, sysPct,
+                                                  startSec, endSec, targetLongEdge, qualityIdx,
+                                                  layers, layerEvents, nil, nil, nil, NO, layerRefSize,
+                                                  destURL, onProgress, onDone);
+}
+
 static inline AVAssetExportSession * re_export_recording_async(
     AVAsset *asset, NSArray<AVAssetTrack *> *audioTracks,
     NSInteger micIdx, BOOL micOn, int micPct, NSInteger sysIdx, BOOL sysOn, int sysPct,
@@ -545,14 +673,21 @@ static inline AVAssetExportSession * re_export_recording_async(
     void (^onProgress)(float progress), void (^onDone)(BOOL ok, NSString * errMsg)) {
     ReLayerMask layers; memset(&layers, 0, sizeof(layers));
     NSArray<HexReLayerEvent *> *evts = @[];
+    NSArray<HexReStroke *> *strokes = @[];
+    NSArray<HexReCamSpan *> *spans = @[];
+    NSString *camPath = @"";
+    BOOL camMirrored = NO;
     CGSize refSz = CGSizeZero;
     if ([asset isKindOfClass:[AVURLAsset class]]) {
         NSURL *u = [(AVURLAsset *)asset URL];
-        if (u.isFileURL) layers = re_load_layers_sidecar_events(u.path, &evts, &refSz);
+        if (u.isFileURL) {
+            layers = re_load_layers_sidecar_full(u.path, &evts, &strokes, &spans, &camPath, &camMirrored, &refSz);
+        }
     }
-    return re_export_recording_with_layers_async(asset, audioTracks, micIdx, micOn, micPct, sysIdx, sysOn, sysPct,
-                                                 startSec, endSec, targetLongEdge, qualityIdx,
-                                                 layers, evts, refSz, destURL, onProgress, onDone);
+    return re_export_recording_with_sidecar_async(asset, audioTracks, micIdx, micOn, micPct, sysIdx, sysOn, sysPct,
+                                                  startSec, endSec, targetLongEdge, qualityIdx,
+                                                  layers, evts, strokes, spans, camPath, camMirrored, refSz,
+                                                  destURL, onProgress, onDone);
 }
 
 #pragma clang diagnostic pop

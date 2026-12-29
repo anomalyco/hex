@@ -519,3 +519,44 @@ test "capture_history: private copy count, is_private flag, status notes, and cl
         assert cap_path_exists(hp) && cap_path_exists(sp)
     }
 }
+
+test "capture_history: excludes .hex-camera.mp4 and .partial.mp4 sidecars and protects active sidecars" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-caph-cam-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let base = "${tmp.path()}/app"
+        let sdir = capture_default_dir(base, .Screenshot)
+        let rdir = capture_default_dir(base, .Recording)
+        std.sys.Fs.make_dir_all(sdir)?
+        std.sys.Fs.make_dir_all(rdir)?
+
+        let main_rec = "${rdir}/foo.mp4"
+        let cam_side = "${rdir}/foo.mp4.hex-camera.mp4"
+        let cam_upper = "${rdir}/bar.mp4.HEX-CAMERA.MP4"
+        let layers_side = "${rdir}/foo.mp4.hex-layers.json"
+        let partial = "${rdir}/.hex-cam-1-0-deadbeef.partial.mp4"
+        std.sys.write_text(main_rec, "video")?
+        std.sys.write_text(cam_side, "cam")?
+        std.sys.write_text(cam_upper, "cam2")?
+        std.sys.write_text(layers_side, "{}")?
+        std.sys.write_text(partial, "part")?
+
+        let items = capture_list_files(sdir, rdir, 50)
+        assert items.len() == 1
+        assert items[0].name == "foo.mp4"
+        assert capture_can_trash_path(base, base, cam_side)
+        assert capture_can_trash_path(base, base, layers_side)
+    }
+
+    let now: u64 = 10u64 * REC_TEMP_MAX_AGE_MS
+    let old: u64 = now - 2u64 * REC_TEMP_MAX_AGE_MS
+    let entries: Vec<RecTempEntry> = [
+        RecTempEntry { name: "active.mp4", path: "/t/active.mp4", size_bytes: 10, modified_ms: old },
+        RecTempEntry { name: "active.mp4.hex-camera.mp4", path: "/t/active.mp4.hex-camera.mp4", size_bytes: 10, modified_ms: old },
+        RecTempEntry { name: "active.mp4.hex-layers.json", path: "/t/active.mp4.hex-layers.json", size_bytes: 10, modified_ms: old },
+        RecTempEntry { name: "stale.mp4.hex-camera.mp4", path: "/t/stale.mp4.hex-camera.mp4", size_bytes: 10, modified_ms: old },
+    ]
+    let evict = cap_rec_temp_retention_plan(entries.view_of(), now, 500, 1024 * 1024, "/t/active.mp4")
+    assert evict.len() == 1
+    assert evict[0] == "/t/stale.mp4.hex-camera.mp4"
+}

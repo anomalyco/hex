@@ -24,9 +24,9 @@ typedef enum {
 @property (nonatomic, strong) NSArray<HexReFilmFrame *> *frames;
 @property (nonatomic, strong) NSArray<NSNumber *> *micPeaks, *sysPeaks;
 @property (nonatomic, strong) AVURLAsset *asset;
-@property (nonatomic, strong) AVPlayer *player;
-@property (nonatomic, strong) AVPlayerLayer *playerLayer;
-@property (nonatomic, strong) CALayer *posterLayer;
+@property (nonatomic, strong) AVPlayer *player, *camPlayer;
+@property (nonatomic, strong) AVPlayerLayer *playerLayer, *camPlayerLayer;
+@property (nonatomic, strong) CALayer *posterLayer, *camShadowLayer, *camClipLayer;
 @property (nonatomic, strong) NSArray<AVAssetTrack *> *audioTracks;
 @property (nonatomic, assign) NSInteger micIdx, sysIdx;
 @property (nonatomic, strong) id timeObserver, endObserver;
@@ -44,6 +44,10 @@ typedef enum {
 @property (nonatomic, assign) CGFloat dragGrabOffsetX;
 @property (nonatomic, assign) BOOL wasPlayingBeforeDrag;
 @property (nonatomic, strong) NSArray<HexReLayerEvent *> *layerEvents;
+@property (nonatomic, strong) NSArray<HexReStroke *> *layerStrokes;
+@property (nonatomic, strong) NSArray<HexReCamSpan *> *camSpans;
+@property (nonatomic, copy) NSString *camPath;
+@property (nonatomic, assign) BOOL camMirrored;
 @property (nonatomic, assign) CGSize layerRefSize;
 @property (nonatomic, assign) uint64_t flashSeq, mediaGen, exportGen;
 @property (nonatomic, copy) void (^onRequestClose)(void);

@@ -381,7 +381,7 @@ priv fn cap_collect_files(dir: str, kind: CaptureKind, mut out: Vec<CaptureFileI
         if low.ends_with(".tmp") || low.contains(".tmp") { continue }
         let accepted: bool = match kind {
             CaptureKind.Screenshot => low.ends_with(".png") || low.ends_with(".jpg") || low.ends_with(".jpeg")
-            CaptureKind.Recording => low.ends_with(".mp4") || low.ends_with(".mov")
+            CaptureKind.Recording => (low.ends_with(".mp4") || low.ends_with(".mov")) && !low.ends_with(".hex-camera.mp4") && !low.ends_with(".partial.mp4")
             CaptureKind.Annotation => false
         }
         if !accepted { continue }

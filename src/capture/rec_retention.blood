@@ -42,7 +42,11 @@ priv fn cap_rec_temp_retention_plan(
     let evict: Vec<str> = []
     for idx in order {
         let it = items[idx]
-        let protected = protected_path.len() > 0 && path_eq(it.path, protected_path)
+        let protected = protected_path.len() > 0 && (
+            path_eq(it.path, protected_path)
+            || path_eq(it.path, "${protected_path}.hex-layers.json")
+            || path_eq(it.path, "${protected_path}.hex-camera.mp4")
+        )
         let expired = now_ms > 0 && it.modified_ms > 0 && now_ms > it.modified_ms && (now_ms - it.modified_ms) >= REC_TEMP_MAX_AGE_MS
         let over_count = kept_count >= max_entries
         let over_bytes = if it.size_bytes > max_bytes { true } else { kept_bytes > max_bytes - it.size_bytes }

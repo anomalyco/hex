@@ -80,6 +80,7 @@ static void hex_screen_rec_cap_codec(uint32_t w, uint32_t h, int hevc, uint32_t 
 #ifndef HEX_TEST_SCREEN_REC_FIT_ONLY
 #import "hex_host.h"
 #import "rec_partial_path.h"
+#import "screen_rec_audio_level.h"
 #import "screen_rec_effects.h"
 #import <Foundation/Foundation.h>
 #import <AppKit/AppKit.h>
@@ -89,6 +90,7 @@ static void hex_screen_rec_cap_codec(uint32_t w, uint32_t h, int hevc, uint32_t 
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
 #import <CoreAudio/CoreAudio.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <math.h>
 #include <pthread.h>
@@ -167,78 +169,23 @@ static void hex_rec_fmt_error(const char *ctx, NSError *err, BOOL force) {
 }
 static inline uint64_t hex_now_ms(void) { return (uint64_t)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000000ULL); }
 static inline double hex_host_seconds(void) { return CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock())); }
-static void hex_set_track_name(AVAssetWriterInput *input, NSString *name) {
-    AVMutableMetadataItem *item = [AVMutableMetadataItem metadataItem];
-    item.keySpace = AVMetadataKeySpaceQuickTimeUserData;
-    item.key = AVMetadataQuickTimeUserDataKeyTrackName;
-    item.value = name;
-    input.metadata = @[item];
+
+static inline void hex_ctw_begin(const char *video_path, CGRect rect, double start_sec) {
+    HexCtwRecBeginFn fn = (HexCtwRecBeginFn)dlsym(RTLD_DEFAULT, "ctw_rec_begin");
+    if (fn) fn(video_path, rect, start_sec);
 }
-static void hex_rec_update_audio_level(CMSampleBufferRef sbuf, _Atomic uint32_t *slot) {
-    CMAudioFormatDescriptionRef fmt = CMSampleBufferGetFormatDescription(sbuf);
-    const AudioStreamBasicDescription *asbd = fmt ? CMAudioFormatDescriptionGetStreamBasicDescription(fmt) : NULL;
-    if (!asbd || asbd->mFormatID != kAudioFormatLinearPCM || asbd->mChannelsPerFrame == 0u) return;
-    if ((asbd->mFormatFlags & kAudioFormatFlagIsBigEndian) != 0u) return;
-    BOOL isFloat32 = ((asbd->mFormatFlags & kAudioFormatFlagIsFloat) != 0u && asbd->mBitsPerChannel == 32u);
-    BOOL isInt16 = ((asbd->mFormatFlags & kAudioFormatFlagIsSignedInteger) != 0u && asbd->mBitsPerChannel == 16u);
-    if (!isFloat32 && !isInt16) return;
-
-    size_t needed = 0;
-    OSStatus st = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
-        sbuf, &needed, NULL, 0, NULL, NULL, 0, NULL);
-    if (st != noErr || needed == 0 || needed > 65536u) return;
-
-    uint8_t stackBuf[512] __attribute__((aligned(16)));
-    AudioBufferList *heapAbl = NULL;
-    AudioBufferList *abl = NULL;
-    if (needed <= sizeof(stackBuf)) {
-        abl = (AudioBufferList *)stackBuf;
-    } else {
-        heapAbl = (AudioBufferList *)malloc(needed);
-        if (!heapAbl) return;
-        abl = heapAbl;
-    }
-    CMBlockBufferRef blockBuf = NULL;
-    st = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
-        sbuf, NULL, abl, needed, kCFAllocatorDefault, kCFAllocatorDefault, 0, &blockBuf);
-    if (st == noErr) {
-        float peak = 0.0f;
-        for (UInt32 bi = 0; bi < abl->mNumberBuffers; bi++) {
-            const uint8_t *data = (const uint8_t *)abl->mBuffers[bi].mData;
-            UInt32 bytes = abl->mBuffers[bi].mDataByteSize;
-            if (!data || bytes == 0u) continue;
-            if (isFloat32) {
-                UInt32 count = bytes / (UInt32)sizeof(float);
-                for (UInt32 i = 0; i < count; i++) {
-                    float v = 0.0f;
-                    memcpy(&v, data + (size_t)i * sizeof(float), sizeof(v));
-                    if (isfinite(v)) {
-                        float a = fabsf(v);
-                        if (a > peak) peak = a;
-                    }
-                }
-            } else {
-                UInt32 count = bytes / (UInt32)sizeof(int16_t);
-                for (UInt32 i = 0; i < count; i++) {
-                    int16_t v = 0;
-                    memcpy(&v, data + (size_t)i * sizeof(int16_t), sizeof(v));
-                    float a = fabsf((float)v / 32768.0f);
-                    if (a > peak) peak = a;
-                }
-            }
-        }
-        float boosted = fminf(1.0f, fmaxf(0.0f, peak * 2.5f));
-        uint32_t prevBits = atomic_load_explicit(slot, memory_order_relaxed);
-        float prev = 0.0f;
-        memcpy(&prev, &prevBits, sizeof(prev));
-        if (!isfinite(prev) || prev < 0.0f || prev > 1.0f) prev = 0.0f;
-        float smoothed = fminf(1.0f, fmaxf(0.0f, prev * 0.55f + boosted * 0.45f));
-        uint32_t nextBits = 0u;
-        memcpy(&nextBits, &smoothed, sizeof(nextBits));
-        atomic_store_explicit(slot, nextBits, memory_order_relaxed);
-    }
-    if (blockBuf) CFRelease(blockBuf);
-    free(heapAbl);
+static inline void hex_ctw_anchor_frame(double frame_retimed_sec) {
+    HexCtwRecAnchorFn fn = (HexCtwRecAnchorFn)dlsym(RTLD_DEFAULT, "ctw_rec_anchor_frame");
+    if (fn) fn(frame_retimed_sec);
+}
+static inline void hex_ctw_set_paused(bool paused, double host_sec) {
+    HexCtwRecSetPausedFn fn = (HexCtwRecSetPausedFn)dlsym(RTLD_DEFAULT, "ctw_rec_set_paused");
+    if (fn) fn(paused ? 1 : 0, host_sec);
+}
+static inline int hex_ctw_finish(const char *final_path, bool save, double stop_sec,
+                                 HexCamSpan *spans, uint32_t max_spans, uint32_t *out_n, int *out_mirrored) {
+    HexCtwRecFinishFn fn = (HexCtwRecFinishFn)dlsym(RTLD_DEFAULT, "ctw_rec_finish");
+    return fn ? fn(final_path, save ? 1 : 0, stop_sec, spans, max_spans, out_n, out_mirrored) : 0;
 }
 
 @interface HexScreenRecorder : NSObject {
@@ -280,6 +227,7 @@ static void hex_rec_update_audio_level(CMSampleBufferRef sbuf, _Atomic uint32_t 
     double _ax, _ay, _aw, _ah;
     CGRect _captureRect;
     BOOL _effectsStarted;
+    BOOL _camTrackStarted;
     BOOL _hevc, _scale1x;
     NSURL *_finalURL, *_tempURL;
     dispatch_queue_t _outputQueue;
@@ -370,6 +318,7 @@ static void hex_rec_update_audio_level(CMSampleBufferRef sbuf, _Atomic uint32_t 
     atomic_store(&_accepting, false);
     [self cancelStopTimerOnCtrl];
     [self cancelFinishTimerOnCtrl];
+    if (_camTrackStarted) { (void)hex_ctw_finish(NULL, false, -1.0, NULL, 0u, NULL, NULL); _camTrackStarted = NO; }
     if (_effectsStarted) { hex_rec_effects_finish(NULL, false); _effectsStarted = NO; }
     [self detachStreamOutputs:_stream];
     _stream = nil;
@@ -408,6 +357,7 @@ static void hex_rec_update_audio_level(CMSampleBufferRef sbuf, _Atomic uint32_t 
     if (!owner) {
         [self cancelStopTimerOnCtrl];
         [self cancelFinishTimerOnCtrl];
+        if (_camTrackStarted) { (void)hex_ctw_finish(NULL, false, -1.0, NULL, 0u, NULL, NULL); _camTrackStarted = NO; }
         if (_effectsStarted) { hex_rec_effects_finish(NULL, false); _effectsStarted = NO; }
         [self detachStreamOutputs:_stream];
         _stream = nil;
@@ -476,7 +426,6 @@ static void hex_rec_update_audio_level(CMSampleBufferRef sbuf, _Atomic uint32_t 
     pthread_mutex_lock(&g_rec_mu);
     if (g_rec == self && g_state == HEX_REC_STARTING && !g_cancel_latched && !_failed) {
         hex_state_set_locked(HEX_REC_RECORDING);
-        atomic_store(&_accepting, true);
         g_run_since_ms = hex_now_ms();
         g_elapsed_ms = 0;
     } else {
@@ -486,29 +435,42 @@ static void hex_rec_update_audio_level(CMSampleBufferRef sbuf, _Atomic uint32_t 
     if (shouldStop) {
         [self stopCaptureNowOnCtrl];
     } else {
+        double startSec = hex_host_seconds();
         uint64_t fx = hex_rec_effects_get_flags();
-        if (fx != 0u) {
-            hex_rec_effects_start(_captureRect, (fx & HEX_REC_FX_CLICKS) != 0u, (fx & HEX_REC_FX_KEYS) != 0u);
-            _effectsStarted = YES;
+        // Always open the sidecar session before enabling `_accepting` so the first
+        // video frame's anchor_frame call is never dropped. No NSEvent monitor is
+        // installed when fx == 0.
+        hex_rec_effects_start_at(_captureRect, (fx & HEX_REC_FX_CLICKS) != 0u, (fx & HEX_REC_FX_KEYS) != 0u, startSec);
+        _effectsStarted = YES;
+        const char *dstFs = _finalURL.path.fileSystemRepresentation;
+        if (dstFs && dstFs[0] != '\0') {
+            hex_ctw_begin(dstFs, _captureRect, startSec);
+            _camTrackStarted = YES;
         }
+        pthread_mutex_lock(&g_rec_mu);
+        if (g_rec == self && g_state == HEX_REC_RECORDING && !g_cancel_latched && !_failed) {
+            atomic_store(&_accepting, true);
+        }
+        pthread_mutex_unlock(&g_rec_mu);
         hex_mac_wake_ui();
     }
 }
 - (void)updateEffectsLiveOnCtrl:(uint64_t)flags {
     if (_finishInitiated) return;
-    uint64_t originMs = 0;
+    double fallbackAnchor = 0.0;
     pthread_mutex_lock(&g_rec_mu);
     BOOL active = (g_rec == self && (g_state == HEX_REC_RECORDING || g_state == HEX_REC_PAUSED));
     if (active) {
         uint64_t now = hex_now_ms();
         uint64_t el = g_elapsed_ms + (g_state == HEX_REC_RECORDING && now > g_run_since_ms ? (now - g_run_since_ms) : 0u);
-        originMs = (now > el) ? (now - el) : 0u;
+        double nowSec = hex_host_seconds();
+        fallbackAnchor = fmax(0.0, nowSec - (double)el / 1000.0);
     }
     pthread_mutex_unlock(&g_rec_mu);
     if (!active) return;
     uint64_t masked = flags & (HEX_REC_FX_CLICKS | HEX_REC_FX_KEYS);
     if (!_effectsStarted && masked == 0u) return;
-    hex_rec_effects_update_live(_captureRect, masked, originMs);
+    hex_rec_effects_update_live(_captureRect, masked, fallbackAnchor);
     if (masked != 0u) _effectsStarted = YES;
 }
 - (void)setStopHostSeconds:(double)sec {

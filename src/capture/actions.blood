@@ -416,12 +416,27 @@ priv fn step_live_capture(mut app: LiveRuntime, now_ms: u64)
     }
 }
 
+/// Moves a trashed recording's sibling `.hex-layers.json` and `.hex-camera.mp4` sidecars
+/// to the OS Trash when present and passing the same resolved-parent regular-file guard.
+priv fn capture_trash_recording_sidecars(root: str, base_dir: str, video_path: str) needs { std.sys.Fs, hex_host.PasteHost } {
+    if video_path.is_empty() { return }
+    let layers = "${video_path}.hex-layers.json"
+    if capture_can_trash_path(root, base_dir, layers) {
+        let _ = host_trash_path(layers)
+    }
+    let cam = "${video_path}.hex-camera.mp4"
+    if capture_can_trash_path(root, base_dir, cam) {
+        let _ = host_trash_path(cam)
+    }
+}
+
 priv fn cap_trash_thumb_path(mut app: LiveRuntime, path: str) -> bool needs { std.sys.Fs, hex_host.PasteHost, hex_host.StatusHost } {
     let root = capture_root_dir(app.capture)
     let allowed = capture_can_trash_path(root, app.capture.base_dir, path) || capture_can_trash_annotation(root, app.capture.base_dir, path)
     if allowed && host_trash_path(path) {
         if is_editable_video_path(path) {
             let _ = capture_remove_posters_for(app.capture.base_dir, path)
+            capture_trash_recording_sidecars(root, app.capture.base_dir, path)
         }
         host_thumb_resolve_delete(path, true)
         app.capture.disk_cache.invalidate()

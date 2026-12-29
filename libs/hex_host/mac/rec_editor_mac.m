@@ -45,7 +45,17 @@ static char kReReadyCtx;
         _stageView.layer.cornerRadius = RE_WELL_R; _stageView.layer.cornerCurve = kCACornerCurveContinuous; _stageView.layer.masksToBounds = YES;
         _playerLayer = [AVPlayerLayer layer]; _playerLayer.videoGravity = AVLayerVideoGravityResizeAspect;
         _posterLayer = [CALayer layer]; _posterLayer.contentsGravity = kCAGravityResizeAspect; _posterLayer.hidden = YES;
-        [_stageView.layer addSublayer:_playerLayer]; [_stageView.layer addSublayer:_posterLayer]; [self addSubview:_stageView];
+        _camShadowLayer = [CALayer layer]; _camShadowLayer.hidden = YES;
+        _camShadowLayer.backgroundColor = [NSColor colorWithSRGBRed:0.08 green:0.08 blue:0.09 alpha:1.0].CGColor;
+        _camShadowLayer.shadowColor = NSColor.blackColor.CGColor; _camShadowLayer.shadowOpacity = 0.34f;
+        _camShadowLayer.shadowOffset = CGSizeMake(0, -4); _camShadowLayer.shadowRadius = 12.0;
+        _camClipLayer = [CALayer layer]; _camClipLayer.masksToBounds = YES;
+        _camClipLayer.borderWidth = 0.5; _camClipLayer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.30].CGColor;
+        _camPlayerLayer = [AVPlayerLayer layer]; _camPlayerLayer.videoGravity = AVLayerVideoGravityResizeAspectFill;
+        _camPlayerLayer.anchorPoint = CGPointMake(0.5, 0.5);
+        [_camClipLayer addSublayer:_camPlayerLayer]; [_camShadowLayer addSublayer:_camClipLayer];
+        [_stageView.layer addSublayer:_playerLayer]; [_stageView.layer addSublayer:_posterLayer];
+        [_stageView.layer addSublayer:_camShadowLayer]; [self addSubview:_stageView];
 
         _overlayView = [[HexReOverlayView alloc] initWithFrame:frame];
         _overlayView.wantsLayer = YES; _overlayView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
@@ -75,6 +85,13 @@ static char kReReadyCtx;
 }
 - (void)setFrameSize:(NSSize)newSize { [super setFrameSize:newSize]; [self syncStageAndFields]; [self redrawAll]; }
 - (void)redrawAll { self.needsDisplay = YES; _overlayView.needsDisplay = YES; }
+- (void)syncCamPreview:(BOOL)forceSeek precise:(BOOL)precise {
+    if (_st.snapshotMode) return;
+    re_sync_cam_preview(_camShadowLayer, _camClipLayer, _camPlayerLayer, _camPlayer,
+                        _stageView.bounds, _st.width, _st.height, _layerRefSize,
+                        _camSpans, _st.layers.hasSidecar && _st.layers.visCam, _camMirrored,
+                        _st.playheadSec, _st.playing, _st.rate, forceSeek, precise);
+}
 - (void)syncStageAndFields {
     _ly = re_compute_layout(self.bounds, &_st);
     _stageView.hidden = _st.snapshotMode;
@@ -83,6 +100,7 @@ static char kReReadyCtx;
         [CATransaction begin]; [CATransaction setDisableActions:YES];
         _stageView.frame = _ly.preview; _playerLayer.frame = _stageView.bounds; _posterLayer.frame = _stageView.bounds;
         [CATransaction commit];
+        [self syncCamPreview:NO precise:NO];
         _overlayView.frame = self.bounds;
     }
     [self placeFields];
@@ -104,7 +122,10 @@ static char kReReadyCtx;
     if (_endObserver) { [[NSNotificationCenter defaultCenter] removeObserver:_endObserver]; _endObserver = nil; }
     if (_player && _timeObserver) { [_player removeTimeObserver:_timeObserver]; _timeObserver = nil; }
     if (_player) { [_player pause]; _player = nil; }
-    _playerLayer.player = nil; _asset = nil; _audioTracks = nil; _layerEvents = @[]; _layerRefSize = CGSizeZero;
+    if (_camPlayer) { [_camPlayer pause]; _camPlayer = nil; }
+    _camPlayerLayer.player = nil; _camShadowLayer.hidden = YES;
+    _playerLayer.player = nil; _asset = nil; _audioTracks = nil;
+    _layerEvents = @[]; _layerStrokes = @[]; _camSpans = @[]; _camPath = @""; _camMirrored = NO; _layerRefSize = CGSizeZero;
     _st.playing = NO; _st.exporting = NO; _st.sending = NO;
     [self dismissRename:NO]; [self dismissSendField];
 }
@@ -147,9 +168,18 @@ static char kReReadyCtx;
     _st.micOn = YES; _st.sysOn = YES; _st.micPct = 100; _st.sysPct = 100;
     _st.hasMic = NO; _st.hasSys = NO; _st.openPop = RE_POP_NONE; _st.resMenuOpen = NO;
     _st.expResIdx = 0; _st.expQualityIdx = 3; _st.expMicOn = YES; _st.expSysOn = YES;
-    NSArray<HexReLayerEvent *> *evts = nil; CGSize refSz = CGSizeZero;
-    _st.layers = re_load_layers_sidecar_events(path, &evts, &refSz);
-    _layerEvents = evts ?: @[]; _layerRefSize = refSz;
+    NSArray<HexReLayerEvent *> *evts = nil; NSArray<HexReStroke *> *strokes = nil;
+    NSArray<HexReCamSpan *> *spans = nil; NSString *cpath = @""; BOOL cmir = NO; CGSize refSz = CGSizeZero;
+    _st.layers = re_load_layers_sidecar_full(path, &evts, &strokes, &spans, &cpath, &cmir, &refSz);
+    _layerEvents = evts ?: @[]; _layerStrokes = strokes ?: @[]; _camSpans = spans ?: @[];
+    _camPath = cpath ?: @""; _camMirrored = cmir; _layerRefSize = refSz;
+    if (_st.layers.capCam && _camPath.length > 0) {
+        AVURLAsset *ca = [AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:_camPath isDirectory:NO]
+                                             options:@{ AVURLAssetPreferPreciseDurationAndTimingKey: @YES }];
+        AVPlayer *cp = [AVPlayer playerWithPlayerItem:[AVPlayerItem playerItemWithAsset:ca]];
+        cp.muted = YES; cp.actionAtItemEnd = AVPlayerActionAtItemEndPause;
+        self.camPlayer = cp; _camPlayerLayer.player = cp;
+    }
     [self resetSendItems];
 
     AVURLAsset *asset = [AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:path] options:@{ AVURLAssetPreferPreciseDurationAndTimingKey: @YES }];
@@ -185,18 +215,23 @@ static char kReReadyCtx;
             if (ss->_st.looping) { [ss seekTo:ss->_st.trimStartSec precise:YES]; [ss.player playImmediatelyAtRate:(float)ss->_st.rate]; }
             else { ss->_st.playheadSec = ss->_st.trimEndSec; ss->_st.playing = NO; [ss.player pause]; }
         } else ss->_st.playheadSec = fmax(ss->_st.trimStartSec, s);
+        [ss syncCamPreview:NO precise:NO];
         [ss redrawAll];
     }];
     _endObserver = [[NSNotificationCenter defaultCenter] addObserverForName:AVPlayerItemDidPlayToEndTimeNotification
                                                                      object:item queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
         (void)n; HexRecEditorView *ss = ws; if (!ss) return;
         if (ss->_st.looping && ss->_st.playing) { [ss seekTo:ss->_st.trimStartSec precise:YES]; [ss.player playImmediatelyAtRate:(float)ss->_st.rate]; }
-        else { ss->_st.playing = NO; [ss redrawAll]; }
+        else { ss->_st.playing = NO; [ss syncCamPreview:NO precise:NO]; [ss redrawAll]; }
     }];
     re_probe_asset_async(asset, bytes, ^(ReMediaMeta meta, NSArray<AVAssetTrack *> *atracks) {
         HexRecEditorView *ss = ws; if (!ss || ss.mediaGen != seq) return;
         ss->_st.width = meta.width; ss->_st.height = meta.height; ss->_st.durationSec = meta.durationSec;
         ss->_st.fps = meta.fps; ss->_st.trimStartSec = 0; ss->_st.trimEndSec = meta.durationSec; ss->_st.playheadSec = 0;
+        if (ss->_st.layers.capCam && !re_cam_spans_overlap_duration(ss.camSpans, meta.durationSec)) {
+            ss->_st.layers.capCam = NO; ss->_st.layers.visCam = NO;
+            [ss.camPlayer pause]; ss.camPlayer = nil; ss.camPlayerLayer.player = nil;
+        }
         ss->_st.hasMic = meta.hasMic; ss->_st.hasSys = meta.hasSys;
         ss->_st.expMicOn = meta.hasMic; ss->_st.expSysOn = meta.hasSys;
         ss.audioTracks = atracks; ss.micIdx = meta.micTrackIdx; ss.sysIdx = meta.sysTrackIdx;
@@ -234,11 +269,13 @@ static char kReReadyCtx;
         CMTime tol = precise ? kCMTimeZero : CMTimeMakeWithSeconds(0.03, 600);
         [_player seekToTime:CMTimeMakeWithSeconds(_st.playheadSec, 600) toleranceBefore:tol toleranceAfter:tol];
     }
+    [self syncCamPreview:YES precise:precise];
 }
 - (void)togglePlay {
     if (_st.durationSec <= 0.0 || !_player) return;
     if (_st.playing) { [_player pause]; _st.playing = NO; }
     else { if (_st.playheadSec >= _st.trimEndSec - 0.01) [self seekTo:_st.trimStartSec precise:YES]; [_player playImmediatelyAtRate:(float)_st.rate]; _st.playing = YES; }
+    [self syncCamPreview:NO precise:NO];
     [self redrawAll];
 }
 - (void)setZoom:(double)z {
@@ -289,18 +326,13 @@ static char kReReadyCtx;
         if (re_valid_stem(t) && ![t isEqualToString:_stem]) {
             NSString *oldPath = _filePath;
             NSString *dst = [oldPath.stringByDeletingLastPathComponent stringByAppendingPathComponent:[t stringByAppendingString:@".mp4"]];
-            NSString *oldSide = [oldPath stringByAppendingString:@".hex-layers.json"];
-            NSString *dstSide = [dst stringByAppendingString:@".hex-layers.json"];
-            struct stat st, sideSt, dstSideSt;
-            BOOL hasSide = (lstat(oldSide.fileSystemRepresentation, &sideSt) == 0 && S_ISREG(sideSt.st_mode));
-            if (lstat(dst.fileSystemRepresentation, &st) == 0 || (hasSide && lstat(dstSide.fileSystemRepresentation, &dstSideSt) == 0)) {
-                [self flashNote:@"Name already exists" isCopied:NO closeAfter:NO];
-            } else if (rename(oldPath.fileSystemRepresentation, dst.fileSystemRepresentation) != 0) {
-                [self flashNote:@"Rename failed" isCopied:NO closeAfter:NO];
-            } else if (hasSide && rename(oldSide.fileSystemRepresentation, dstSide.fileSystemRepresentation) != 0) {
-                (void)rename(dst.fileSystemRepresentation, oldPath.fileSystemRepresentation);
-                [self flashNote:@"Rename failed" isCopied:NO closeAfter:NO];
-            } else { self.filePath = dst; self.stem = t; }
+            BOOL exists = NO;
+            if (!re_rename_recording_with_sidecars(oldPath, dst, &exists)) {
+                [self flashNote:(exists ? @"Name already exists" : @"Rename failed") isCopied:NO closeAfter:NO];
+            } else {
+                self.filePath = dst; self.stem = t;
+                if (_camPath.length > 0) self.camPath = re_camera_sidecar_path(dst);
+            }
         }
     }
     [self redrawAll];
@@ -335,7 +367,7 @@ static char kReReadyCtx;
 // ---- Actions: Copy, Send, Export ----
 - (void)copyRecordingToPasteboard {
     if (!_filePath.length) return;
-    if (!re_is_modified(&_st) && !re_has_export_layer_events(_layerEvents, _st.layers, _st.trimStartSec, _st.trimEndSec)) {
+    if (!re_is_modified(&_st) && !re_has_export_layers(_layerEvents, _layerStrokes, _camSpans, _st.layers, _st.trimStartSec, _st.trimEndSec)) {
         NSPasteboard *pb = NSPasteboard.generalPasteboard;
         [pb clearContents]; [pb writeObjects:@[[NSURL fileURLWithPath:_filePath]]];
         [self flashNote:@"Copied" isCopied:YES closeAfter:YES]; return;
@@ -346,8 +378,9 @@ static char kReReadyCtx;
     uint64_t mgen = _mediaGen, egen = ++_exportGen;
     _st.exporting = YES; _st.exportProgress = 0; self.statusNote = @"Copying…"; [self redrawAll];
     __weak typeof(self) ws = self;
-    _exportSess = re_export_recording_with_layers_async(_asset, _audioTracks ?: @[], _micIdx, _st.micOn, _st.micPct, _sysIdx, _st.sysOn, _st.sysPct,
-                                                        _st.trimStartSec, _st.trimEndSec, 0, 3, _st.layers, _layerEvents, _layerRefSize, dst,
+    _exportSess = re_export_recording_with_sidecar_async(_asset, _audioTracks ?: @[], _micIdx, _st.micOn, _st.micPct, _sysIdx, _st.sysOn, _st.sysPct,
+                                                         _st.trimStartSec, _st.trimEndSec, 0, 3, _st.layers, _layerEvents,
+                                                         _layerStrokes, _camSpans, _camPath, _camMirrored, _layerRefSize, dst,
                                             ^(float p) { HexRecEditorView *ss = ws; if (ss && ss.mediaGen == mgen && ss.exportGen == egen) { ss->_st.exportProgress = p; [ss redrawAll]; } },
                                             ^(BOOL ok, NSString *err) {
         HexRecEditorView *ss = ws; if (!ss || ss.mediaGen != mgen || ss.exportGen != egen) return;
@@ -365,12 +398,13 @@ static char kReReadyCtx;
     if (!_filePath.length || !sessionId.length || _st.exporting || _st.sending) return;
     uint64_t durMs = (uint64_t)llround(fmax(0.0, _st.trimEndSec - _st.trimStartSec) * 1000.0);
     NSString *sheet = re_write_contact_sheet_png(_frames, _st.trimStartSec, _st.trimEndSec);
-    if (!re_is_modified(&_st) && !re_has_export_layer_events(_layerEvents, _st.layers, _st.trimStartSec, _st.trimEndSec)) { [self enqueueSend:sessionId durMs:durMs path:_filePath sheet:sheet]; return; }
+    if (!re_is_modified(&_st) && !re_has_export_layers(_layerEvents, _layerStrokes, _camSpans, _st.layers, _st.trimStartSec, _st.trimEndSec)) { [self enqueueSend:sessionId durMs:durMs path:_filePath sheet:sheet]; return; }
     if (!_asset) { re_send_remove_file(sheet); [self flashNote:@"Couldn't send" isCopied:NO closeAfter:NO]; return; }
     uint64_t mgen = _mediaGen, egen = ++_exportGen;
     _st.exporting = YES; _st.exportProgress = 0; self.statusNote = @"Preparing…"; [self redrawAll];
     __weak typeof(self) ws = self;
-    _exportSess = re_send_export_temp_async(_asset, _audioTracks, _micIdx, _sysIdx, &_st, _layerEvents, _layerRefSize, _stem,
+    _exportSess = re_send_export_temp_async(_asset, _audioTracks, _micIdx, _sysIdx, &_st, _layerEvents,
+                                            _layerStrokes, _camSpans, _camPath, _camMirrored, _layerRefSize, _stem,
         ^(float p) { HexRecEditorView *ss = ws; if (ss && ss.mediaGen == mgen && ss.exportGen == egen) { ss->_st.exportProgress = p; [ss redrawAll]; } },
         ^(BOOL ok, NSString *outPath, NSString *err) {
             HexRecEditorView *ss = ws;
@@ -395,9 +429,10 @@ static char kReReadyCtx;
         int le = (ss->_st.expResIdx >= 0 && ss->_st.expResIdx < ss->_st.resCount) ? ss->_st.resLongEdges[ss->_st.expResIdx] : 0;
         uint64_t prefCap = re_pref_size_cap(le);
         NSString *outDir = sp.URL.path.stringByDeletingLastPathComponent ?: @"";
-        ss.exportSess = re_export_recording_with_layers_async(ss.asset, ss.audioTracks ?: @[], ss.micIdx, ss->_st.expMicOn, ss->_st.micPct,
-                                                              ss.sysIdx, ss->_st.expSysOn, ss->_st.sysPct, ss->_st.trimStartSec, ss->_st.trimEndSec,
-                                                              le, ss->_st.expQualityIdx, ss->_st.layers, ss.layerEvents, ss.layerRefSize, sp.URL,
+        ss.exportSess = re_export_recording_with_sidecar_async(ss.asset, ss.audioTracks ?: @[], ss.micIdx, ss->_st.expMicOn, ss->_st.micPct,
+                                                               ss.sysIdx, ss->_st.expSysOn, ss->_st.sysPct, ss->_st.trimStartSec, ss->_st.trimEndSec,
+                                                               le, ss->_st.expQualityIdx, ss->_st.layers, ss.layerEvents,
+                                                               ss.layerStrokes, ss.camSpans, ss.camPath, ss.camMirrored, ss.layerRefSize, sp.URL,
                                                   ^(float p) { HexRecEditorView *s2 = ws; if (s2 && s2.mediaGen == mgen && s2.exportGen == egen) { s2->_st.exportProgress = p; [s2 redrawAll]; } },
                                                   ^(BOOL ok, NSString *err) {
             HexRecEditorView *s2 = ws; if (!s2 || s2.mediaGen != mgen || s2.exportGen != egen) return;
@@ -413,7 +448,7 @@ static char kReReadyCtx;
 - (void)resetEdits {
     _st.trimStartSec = 0; _st.trimEndSec = _st.durationSec; _st.micOn = _st.hasMic; _st.sysOn = _st.hasSys; _st.micPct = _st.sysPct = 100;
     _st.layers.visCam = _st.layers.capCam; _st.layers.visDraw = _st.layers.capDraw; _st.layers.visClicks = _st.layers.capClicks; _st.layers.visKeys = _st.layers.capKeys;
-    [self applyAudioMix]; [self redrawAll];
+    [self applyAudioMix]; [self syncCamPreview:YES precise:YES]; [self redrawAll];
 }
 
 // ---- Drawing. Popovers are on glass over the picture; the rest is this view's ----
@@ -475,6 +510,9 @@ static char kReReadyCtx;
 // Over the video, which has a layer of its own: what was drawn on the recording, the frame under the pointer, and
 // the shade behind the Export sheet.
 - (void)drawOverlay:(CGContextRef)ctx {
+    if (!_st.snapshotMode && _layerStrokes.count > 0) {
+        re_draw_layer_strokes(ctx, _ly.preview, _st.width, _st.height, _layerRefSize, _st.playheadSec, _st.layers, _layerStrokes);
+    }
     if (!_st.snapshotMode && _layerEvents.count > 0) {
         CGFloat sc = self.window.backingScaleFactor > 0.0 ? self.window.backingScaleFactor : (NSScreen.mainScreen.backingScaleFactor > 0.0 ? NSScreen.mainScreen.backingScaleFactor : 1.0);
         re_draw_layer_events(ctx, _ly.preview, _st.width, _st.height, _layerRefSize, sc, _st.playheadSec, _st.layers, _layerEvents);
@@ -544,7 +582,7 @@ static char kReReadyCtx;
     }
     if (tag == RE_HIT_HEADER_DRAG) { _dragKind = RE_DRAG_WINDOW; _dragScreenStart = NSEvent.mouseLocation; _dragWinStart = self.window.frame; return; }
     if (tag == RE_HIT_TIMELINE) {
-        _wasPlayingBeforeDrag = _st.playing; if (_st.playing) { [_player pause]; _st.playing = NO; }
+        _wasPlayingBeforeDrag = _st.playing; if (_st.playing) { [_player pause]; _st.playing = NO; [self syncCamPreview:NO precise:NO]; }
         _st.showGrips = YES;
         CGFloat ax = re_time_to_x(&_ly, &_st, _st.trimStartSec), bx = re_time_to_x(&_ly, &_st, _st.trimEndSec);
         if (pt.y >= _ly.wellTracks.origin.y && fmin(fabs(pt.x - ax), fabs(pt.x - bx)) <= RE_HANDLE_REACH) {
@@ -610,7 +648,7 @@ static char kReReadyCtx;
         ReDragKind k = _dragKind; _dragKind = RE_DRAG_NONE;
         if (k == RE_DRAG_PLAYHEAD || k == RE_DRAG_TRIM_START || k == RE_DRAG_TRIM_END) {
             [self seekTo:_st.playheadSec precise:YES]; _st.showGrips = NO;
-            if (_wasPlayingBeforeDrag) { _st.playing = YES; [_player playImmediatelyAtRate:(float)_st.rate]; }
+            if (_wasPlayingBeforeDrag) { _st.playing = YES; [_player playImmediatelyAtRate:(float)_st.rate]; [self syncCamPreview:NO precise:NO]; }
             [self redrawAll];
         }
         return;
@@ -650,12 +688,14 @@ static char kReReadyCtx;
     if (tag == RE_HIT_SPEED) {
         static const double kR[4] = { 0.5, 1.0, 1.5, 2.0 }; int idx = 1;
         for (int i = 0; i < 4; i++) if (fabs(_st.rate - kR[i]) < 0.05) { idx = i; break; }
-        _st.rate = kR[(idx + 1) % 4]; if (_st.playing) _player.rate = (float)_st.rate; return;
+        _st.rate = kR[(idx + 1) % 4]; if (_st.playing) { _player.rate = (float)_st.rate; [self syncCamPreview:NO precise:NO]; } return;
     }
     if (tag >= RE_HIT_LAYER_BASE && tag < RE_HIT_LAYER_BASE + 4) {
         BOOL cap[4] = { _st.layers.capCam, _st.layers.capDraw, _st.layers.capClicks, _st.layers.capKeys };
         BOOL *v[4] = { &_st.layers.visCam, &_st.layers.visDraw, &_st.layers.visClicks, &_st.layers.visKeys };
-        int li = tag - RE_HIT_LAYER_BASE; if (_st.layers.hasSidecar && cap[li]) *(v[li]) = !*(v[li]); return;
+        int li = tag - RE_HIT_LAYER_BASE;
+        if (_st.layers.hasSidecar && cap[li]) { *(v[li]) = !*(v[li]); if (li == 0) [self syncCamPreview:YES precise:YES]; }
+        return;
     }
     if (tag >= RE_HIT_PREC_FRAME_BASE && tag < RE_HIT_PREC_FRAME_BASE + 7) {
         double fps = fmax(1.0, _st.fps); int ci = (int)llround(_st.playheadSec * fps);

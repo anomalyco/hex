@@ -22,7 +22,7 @@ static void annot_push_line_for(uint64_t seq, HexAnnotTSVLine *line) {
 
 @interface HexAnnotStroke : NSObject {
 @public
-    uint64_t t0, t1, liftAt;
+    uint64_t strokeId, t0, t1, liftAt;
     BOOL laser;
     NSRect bbox;
     CALayer *beam; // a laser's own layers over the canvas
