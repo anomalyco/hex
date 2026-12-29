@@ -1396,6 +1396,33 @@ Scenes: `full-keyboard-strip-tools`, `-strip-tools-closed`, `-strip-tools-style`
 `--motion-trace`), each with `--experiment-bar-tools`; `full-keyboard-morph` starts dictating from
 the open tools with it on.
 
+## Hold delete and slide (full keyboard)
+
+Hold delete and slide left: each key width deletes one more word, as Option-Delete counts words,
+sliding back types them back, and lifting keeps what is gone (`DeleteWordSwipe`). On for everyone.
+
+**Settings › Labs › Delete slider** (`experiments.deleteSlider`, `--experiment-delete-slider`, off by
+default) shows it as it happens. Off, the slide works and looks as before.
+
+- **The ruler** (`DeleteSliderView`): delete's row turns into a ruler with a tall mark where each
+  word goes, and the delete key, blue, follows the finger along it, leaving light blue behind it.
+  It covers the keys running on from delete: the whole row, its half of a split keyboard, or an
+  iPad's first row. The number pad has none.
+- **Opening and closing:** the keys dissolve away from delete as the ruler opens, and its marks
+  come in once they have gone. As the finger lifts the key glides home, the ruler closing behind it
+  and each key coming back once the ruler's end has cleared it. The next touch ends that at once.
+  With Reduce Motion, or Animate suggestions off, the row just changes.
+- **Crossed out** (`DeletedWordsView`): the suggestions give way to the words deleted, struck
+  through and in the field's order. They end at the bar's end, so a word joins on the left without
+  moving the rest; when they don't all fit the oldest run out under the bar's end. A keyboard can't
+  mark text in the app's own field. Password fields show none.
+- **All the way back is as it was:** pressing delete takes a letter at once, and holding takes more;
+  the slider first types those back, then takes whole words. It starts a third of a key width in,
+  where hold-to-repeat stops; without it that is a whole key width.
+
+Scenes: `full-keyboard-delete-slider` and `-delete-slider-sequence` (three words out, back to one,
+let go), with `--experiment-delete-slider`.
+
 ## Background (full keyboard and dictation bar)
 
 Hex draws nothing behind its keys, so

@@ -82,6 +82,12 @@ final class KeyboardStripView: UIView {
     let words: UIView = StripWordsView()
     /// Settings › Labs › Tools in the bar: the arrow and its tools; nil while it's off.
     private(set) var tools: StripToolsView?
+    /// What a slide on delete has taken, crossed out (`showDeletedWords`).
+    let deletedWords = DeletedWordsView()
+    var showsDeletedWords = false
+    /// Counts the swaps between the two, so only the last one tidies up.
+    var deletedWordsSwaps = 0
+    var hidesTools: Bool { showsFullAccessHint || notice != nil }
     private let statusLabel = UILabel()
     private let undoChip = UIButton(type: .custom)
     private let slotButtons: [SlotButton] = [SlotButton(), SlotButton(), SlotButton()]
@@ -224,6 +230,8 @@ final class KeyboardStripView: UIView {
             button.addGestureRecognizer(UILongPressGestureRecognizer(target: self, action: #selector(handleSlotHold(_:))))
             words.addSubview(button)
         }
+        deletedWords.isHidden = true
+        addSubview(deletedWords)
         applyPalette()
     }
 
@@ -278,7 +286,7 @@ final class KeyboardStripView: UIView {
         if let tools {
             // A hint or notice takes the whole bar.
             if showsHint { setToolsOpen(false) }
-            show(tools, !showsHint)
+            show(tools, !showsHint && !showsDeletedWords)
         }
         show(undoChip, showsUndo && !showsHint)
         let showsClipboard = showsClipboard
@@ -338,7 +346,7 @@ final class KeyboardStripView: UIView {
     /// Shows or hides a chip in place, on the same frame the words roll out or in: it grows
     /// from 0.96 as it fades in on the settle spring and goes back to 0.96 a fifth quicker. At
     /// first paint it just shows; with Reduce Motion it only fades.
-    private func show(_ view: UIView, _ shown: Bool) {
+    func show(_ view: UIView, _ shown: Bool) {
         let target: CGFloat = shown ? 1 : 0
         guard view.isHidden == shown || view.alpha != target else { return }
         guard animates else {
@@ -414,7 +422,7 @@ final class KeyboardStripView: UIView {
             view.mirrored = hexOnLeading
             addSubview(view)
             tools = view
-            view.isHidden = showsFullAccessHint || notice != nil
+            view.isHidden = hidesTools
         } else {
             tools?.setOpen(false, animated: false)
             tools?.removeFromSuperview()
@@ -525,6 +533,7 @@ final class KeyboardStripView: UIView {
             tools.centerY = midY
             tools.pillHeight = chipHeight ?? bounds.height - 2 * pillInset
         }
+        place(deletedWords, CGRect(x: 16, y: max(0, midY - 12), width: max(0, bounds.width - 32), height: 24))
         let range = wordsRange
         place(statusLabel, CGRect(x: range.lowerBound + 16, y: max(0, midY - 12), width: max(0, range.upperBound - range.lowerBound - 32), height: 24))
         let chipH = min(34, max(18, min(bounds.height - 2 * pillInset, chipHeight ?? .infinity)))

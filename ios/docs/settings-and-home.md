@@ -89,7 +89,7 @@ each page's title lined up with its cards' leading edge. An iPhone (compact widt
   with "Needs an iPhone with 6 GB of memory", where it can't run), Adaptive touch (on until
   turned off; below it while it is on, its status, Shift key targets — on until turned off —
   and Reset touch learning), Two-thumb selection, Trackpad haptics (on until turned off),
-  Steadier key haptics (on until turned off), Delete swiped words letter by letter, Hide word
+  Steadier key haptics (on until turned off), Delete slider, Delete swiped words letter by letter, Hide word
   suggestions, Emoji shortcodes and Learn each language separately. Six Labs switches are on
   until turned off for new/unset users while preserving any explicit stored off choice:
   Adaptive touch, Shift key targets, Smart context autocorrect, Swipe typing in more
