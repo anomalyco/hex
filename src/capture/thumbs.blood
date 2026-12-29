@@ -1,13 +1,22 @@
-/// Bounded LRU thumbnail cache for the companion `Captures` tab.
+/// Bounded LRU thumbnail cache and video poster cache for the companion `Captures` tab.
 /// Reuses Paste Picker's bounded, non-symlink PNG/JPEG decoder (`ppw_decode_thumb_file`) and
 /// downscales further to `CAP_THUMB_MAX_EDGE` (256 px) so 64x40 pt tiles stay crisp on Retina
-/// with minimal GPU memory. Zero `hex_host` references.
+/// with minimal GPU memory. Recording posters are extracted via `host_annot_extract_frame`
+/// (at most 1 per tick) into `<base_dir>/capture-posters` (64 files / 32 MiB cap).
+/// Calls `host_*` wrappers only; zero direct `hex_host.*` calls.
 namespace hex
 
 priv const CAP_THUMB_MAX_EDGE: u32 = 256
 priv const CAP_THUMB_CACHE_MAX: u64 = 32
 priv const CAP_THUMB_FAILED_MAX: u64 = 128
 priv const CAP_THUMB_DECODES_PER_TICK: u64 = 2
+
+priv const CAP_POSTER_SEEK_MS: u64 = 0
+priv const CAP_POSTER_MAX_WIDTH: u64 = 480
+priv const CAP_POSTER_MAX_FILES: u64 = 64
+priv const CAP_POSTER_MAX_BYTES: u64 = 32 * 1024 * 1024
+priv const CAP_POSTER_EXTRACTS_PER_TICK: u64 = 1
+priv const CAP_POSTER_FAILED_MAX: u64 = 128
 
 priv struct CaptureThumbEntry {
     path: str
@@ -77,6 +86,10 @@ priv fn captures_decode_thumb_file(path: str) -> Option<PastePickerDecodedThumb>
 priv fn captures_thumb_candidates(cs: CapturesUiState, scroll_y: f32, view_h: f32) -> Vec<u64> {
     let out: Vec<u64> = []
     if cs.settings_open || cs.rows.is_empty() { return out }
+    let sel_opt: Option<u64> = if cs.inspector_open { captures_selected_visible_idx(cs) } else { .None }
+    if sel_opt is .Some(si) && captures_row_wants_thumb(cs.rows[si]) {
+        out.push(si)
+    }
     let plan = captures_build_list_plan(cs)
     let list_top = capv_body_top + capv_list_offset(cs) - scroll_y
     let vis_top = DS_PAGE_CLIP_Y - capv_row_h
@@ -85,6 +98,7 @@ priv fn captures_thumb_candidates(cs: CapturesUiState, scroll_y: f32, view_h: f3
         let ry = list_top + sl.y
         if ry + sl.h < vis_top { continue }
         if ry > vis_bot { break }
+        if sel_opt is .Some(si) && sl.row_idx == si { continue }
         if captures_row_wants_thumb(cs.rows[sl.row_idx]) { out.push(sl.row_idx) }
     }
     out
@@ -122,6 +136,7 @@ priv fn captures_release_thumbs(mut cs: CapturesUiState, mut sh: ui.Window) -> u
     }
     cs.thumbs.clear()
     cs.thumb_failed.clear()
+    cs.poster_failed.clear()
     cs.thumbs_pending = false
     released
 }
@@ -129,7 +144,40 @@ priv fn captures_release_thumbs(mut cs: CapturesUiState, mut sh: ui.Window) -> u
 priv fn captures_reset_thumbs_untracked(mut cs: CapturesUiState) {
     cs.thumbs.clear()
     cs.thumb_failed.clear()
+    cs.poster_failed.clear()
     cs.thumbs_pending = false
+}
+
+/// Releases and removes cached thumbnail entries whose `path` matches any item in `paths`.
+priv fn captures_evict_thumb_paths(mut cs: CapturesUiState, mut sh: ui.Window, paths: [str]) -> u64 needs { ui.WindowHost } {
+    if paths.is_empty() || cs.thumbs.is_empty() { return 0u64 }
+    let can_release = sh.is_open()
+    let removed: u64 = 0
+    let i: u64 = 0
+    while i < cs.thumbs.len() {
+        let hit = for p in paths {
+            if cs.thumbs[i].path == p { break true }
+        } else { false }
+        if hit {
+            let tex = cs.thumbs[i].thumb.tex
+            let last = cs.thumbs.len() - 1
+            if i != last {
+                let tail = CaptureThumbEntry {
+                    path: cs.thumbs[last].path.clone(),
+                    at_ms: cs.thumbs[last].at_ms,
+                    thumb: cs.thumbs[last].thumb,
+                    last_use: cs.thumbs[last].last_use,
+                }
+                cs.thumbs[i] = tail
+            }
+            cs.thumbs.truncate(last)
+            if can_release && !tex.is_none() { sh.release_image(tex) }
+            removed += 1
+        } else {
+            i += 1
+        }
+    }
+    removed
 }
 
 priv fn caph_record_thumb_fail(mut cs: CapturesUiState, path: str, at_ms: u64) {
@@ -186,12 +234,204 @@ priv fn captures_sync_thumbs(mut cs: CapturesUiState, mut sh: ui.Window, scroll_
     changed
 }
 
-priv fn step_live_capture_thumbs(mut app: LiveRuntime) needs { ui.WindowHost, std.sys.Fs } {
+// ---------------------------------------------------------------------------
+// Bounded on-disk video poster cache (<base_dir>/capture-posters)
+// ---------------------------------------------------------------------------
+
+priv fn capture_posters_dir(base_dir: str) -> str {
+    "${capture_strip_trailing_slashes(base_dir)}/capture-posters"
+}
+
+priv fn caph_hex_u64(v: u64) -> str {
+    let digits = "0123456789abcdef"
+    let out: Vec<u8> = Vec.with_capacity(16)
+    for k in 0..16u64 {
+        let shift = (15u64 - k) * 4u64
+        let nib = (v >> shift) & 0xfu64
+        out.push(digits.byte(nib))
+    }
+    std.text.from_utf8(out) ?? "${v}"
+}
+
+priv fn capture_poster_hash(video_path: str) -> str {
+    let h = fnv1a_update_str_range(FNV1A_OFFSET, video_path, 0, video_path.len())
+    caph_hex_u64(h)
+}
+
+priv fn capture_poster_filename(video_path: str, size_bytes: u64, mtime_ms: u64) -> str {
+    "${capture_poster_hash(video_path)}-${size_bytes}-${mtime_ms}.png"
+}
+
+priv fn capture_poster_path(base_dir: str, video_path: str, size_bytes: u64, mtime_ms: u64) -> str {
+    "${capture_posters_dir(base_dir)}/${capture_poster_filename(video_path, size_bytes, mtime_ms)}"
+}
+
+priv fn caph_is_symlink(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        let _ = std.sys.Fs.read_link(path)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn caph_is_regular_nonlink(path: str) -> bool needs { std.sys.Fs } {
+    if path.is_empty() || path.len() > 4096 || cap_has_nul(path) || caph_is_symlink(path) { return false }
+    try {
+        let st = std.sys.Fs.stat(path)?
+        st.kind is std.sys.FileKind.File && st.len > 0
+    } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn caph_ensure_posters_dir(base_dir: str) -> bool needs { std.sys.Fs } {
+    let clean = capture_strip_trailing_slashes(base_dir.trim())
+    if clean.is_empty() || path_is_root(clean) { return false }
+    let dir = capture_posters_dir(clean)
+    if caph_is_symlink(dir) { return false }
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn caph_list_poster_files(base_dir: str) -> Vec<CaptureFileItem> needs { std.sys.Fs } {
+    let out: Vec<CaptureFileItem> = []
+    let clean = capture_strip_trailing_slashes(base_dir.trim())
+    if clean.is_empty() || path_is_root(clean) { return out }
+    let dir = capture_posters_dir(clean)
+    if caph_is_symlink(dir) { return out }
+    let entries: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return out }
+    for e in entries {
+        if !(e.kind is std.sys.FileKind.File) || !e.name.ends_with(".png") { continue }
+        let full = "${dir}/${e.name}"
+        if caph_is_symlink(full) { continue }
+        let st = try { std.sys.Fs.stat(full)? } catch { std.sys.IoError { .. } => continue }
+        if !(st.kind is std.sys.FileKind.File) { continue }
+        let mtime_ms: u64 = if st.modified.ns > 0 { (st.modified.ns / 1_000_000).to_u64() } else { 0u64 }
+        out.push(CaptureFileItem { name: e.name.clone(), path: full, kind: .Screenshot, size_bytes: st.len, modified_ms: mtime_ms })
+    }
+    out
+}
+
+/// Removes cached poster PNGs belonging to `video_path` (all size/mtime variants).
+priv fn capture_remove_posters_for(base_dir: str, video_path: str) -> u64 needs { std.sys.Fs } {
+    if video_path.is_empty() { return 0u64 }
+    let prefix = "${capture_poster_hash(video_path)}-"
+    let files = caph_list_poster_files(base_dir)
+    let removed: u64 = 0
+    for f in files {
+        if !f.name.starts_with(prefix) { continue }
+        let ok: bool = try {
+            std.sys.Fs.remove(f.path)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        if ok { removed += 1 }
+    }
+    removed
+}
+
+/// Enforces `max_files` and `max_bytes` on `<base_dir>/capture-posters`, keeping newest files first.
+priv fn capture_prune_posters(base_dir: str, max_files: u64, max_bytes: u64) -> u64 needs { std.sys.Fs } {
+    let files = caph_list_poster_files(base_dir)
+    if files.is_empty() { return 0u64 }
+    // Pass `now_ms = 0` to reuse the overflow-safe count/byte eviction planner with no age cutoff.
+    let evict = capture_retention_plan(files.view_of(), 30, 0, max_files, max_bytes)
+    let removed: u64 = 0
+    for p in evict {
+        if caph_is_symlink(p) { continue }
+        let ok: bool = try {
+            std.sys.Fs.remove(p)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        if ok { removed += 1 }
+    }
+    removed
+}
+
+priv fn captures_row_wants_poster(row: CapturesUiRow) -> bool {
+    row.kind is CaptureKind.Recording && row.preview_path.is_empty() && is_editable_video_path(row.path)
+}
+
+priv fn captures_poster_candidates(cs: CapturesUiState, scroll_y: f32, view_h: f32) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if cs.settings_open || cs.rows.is_empty() { return out }
+    let sel_opt: Option<u64> = if cs.inspector_open { captures_selected_visible_idx(cs) } else { .None }
+    if sel_opt is .Some(si) && captures_row_wants_poster(cs.rows[si]) {
+        out.push(si)
+    }
+    let plan = captures_build_list_plan(cs)
+    let list_top = capv_body_top + capv_list_offset(cs) - scroll_y
+    let vis_top = DS_PAGE_CLIP_Y - capv_row_h
+    let vis_bot = view_h + capv_row_h
+    for sl in plan.rows {
+        let ry = list_top + sl.y
+        if ry + sl.h < vis_top { continue }
+        if ry > vis_bot { break }
+        if sel_opt is .Some(si) && sl.row_idx == si { continue }
+        if captures_row_wants_poster(cs.rows[sl.row_idx]) { out.push(sl.row_idx) }
+    }
+    out
+}
+
+priv fn caph_record_poster_fail(mut cs: CapturesUiState, path: str, at_ms: u64) {
+    if cs.poster_failed.len() >= CAP_POSTER_FAILED_MAX {
+        cs.poster_failed.clear()
+    }
+    cs.poster_failed.push(CaptureThumbFail { path: path.clone(), at_ms })
+}
+
+/// Attaches cached poster PNGs for visible recording rows and extracts at most `budget` missing
+/// posters via `host_annot_extract_frame`. Returns `true` if more visible recordings still wait.
+priv fn captures_sync_posters(mut cs: CapturesUiState, base_dir: str, scroll_y: f32, view_h: f32, budget: u64) -> bool
+    needs { std.sys.Fs, hex_host.StatusHost }
+{
+    let clean = capture_strip_trailing_slashes(base_dir.trim())
+    if cs.settings_open || clean.is_empty() || path_is_root(clean) { return false }
+    let cands = captures_poster_candidates(cs, scroll_y, view_h)
+    let extracted: u64 = 0
+    let more = false
+    for ri in cands {
+        let vpath = cs.rows[ri].path.clone()
+        let at_ms = cs.rows[ri].at_ms
+        let sz = cs.rows[ri].size_bytes
+        if caph_thumb_is_failed(cs.poster_failed.view_of(), vpath, at_ms) { continue }
+        let poster_p = capture_poster_path(clean, vpath, sz, at_ms)
+        if caph_is_regular_nonlink(poster_p) {
+            cs.rows[ri].preview_path = poster_p
+            continue
+        }
+        if extracted >= budget {
+            more = true
+            continue
+        }
+        extracted += 1
+        if !caph_is_regular_nonlink(vpath) || !caph_ensure_posters_dir(clean) {
+            caph_record_poster_fail(mut cs, vpath, at_ms)
+            continue
+        }
+        let ok = host_annot_extract_frame(vpath, CAP_POSTER_SEEK_MS, CAP_POSTER_MAX_WIDTH, poster_p)
+        if ok && caph_is_regular_nonlink(poster_p) {
+            cs.rows[ri].preview_path = poster_p
+            let _ = capture_prune_posters(clean, CAP_POSTER_MAX_FILES, CAP_POSTER_MAX_BYTES)
+        } else {
+            if !caph_is_symlink(poster_p) {
+                let _ = try {
+                    std.sys.Fs.remove(poster_p)?
+                    true
+                } catch { std.sys.IoError { .. } => false }
+            }
+            caph_record_poster_fail(mut cs, vpath, at_ms)
+        }
+    }
+    more
+}
+
+priv fn step_live_capture_thumbs(mut app: LiveRuntime) needs { ui.WindowHost, std.sys.Fs, hex_host.StatusHost } {
     if !app.history_open || !(app.history.tab is .Captures) || app.history.captures.settings_open || capture_intro_shown(app.history.captures) || app.history.onboarding.active {
         app.history.captures.thumbs_pending = false
         return
     }
+    let poster_more = captures_sync_posters(mut app.history.captures, app.capture.base_dir, app.history.page_scroll, app.history.height, CAP_POSTER_EXTRACTS_PER_TICK)
     if captures_sync_thumbs(mut app.history.captures, mut app.companion, app.history.page_scroll, app.history.height, CAP_THUMB_DECODES_PER_TICK) {
         app.history.dirty = true
     }
+    if poster_more { app.history.captures.thumbs_pending = true }
 }

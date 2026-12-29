@@ -190,3 +190,84 @@ test "captures pane settings_open ignores keyboard list shortcuts" {
     assert captures_pane_key(mut cs, 13i32, false) == .None
     assert captures_pane_key(mut cs, 127i32, true) == .None
 }
+
+test "captures_view: inline inspector toggle, Space/Esc, row selection, actions, and poster badge" {
+    let w = DS_WINDOW_W
+    let h = DS_WINDOW_H
+    let cs = CapturesUiState { rows: sample_captures_rows() }
+    cs.settings_data.cfg.intro_seen = true
+    assert !captures_inspector_visible(cs)
+    let closed_bot = captures_page_content_bottom(cs)
+
+    // Rail info button (k = 4) and Space toggle the inspector.
+    let (ix, iy) = capvt_mid(captures_rail_action_rect(w, 0.0, cs, 4))
+    assert captures_pane_click(w, h, 0.0, cs, ix, iy) == .Some(.ToggleInspector)
+    assert captures_pane_key(mut cs, 32i32, false) == .Some(.ToggleInspector)
+
+    cs.inspector_open = true
+    assert captures_inspector_visible(cs)
+    assert captures_page_content_bottom(cs) > closed_bot + 200.0
+    assert captures_pane_key(mut cs, 27i32, false) == .Some(.ToggleInspector)
+
+    // Clicking a different row while inspecting selects it; clicking the selected row opens it.
+    let row2 = captures_row_rect(w, 0.0, cs, 2)
+    assert captures_pane_click(w, h, 0.0, cs, row2.x + 120.0, row2.y + 20.0) == .Some(.SelectRow { index: 2 })
+    let row0 = captures_row_rect(w, 0.0, cs, 0)
+    assert captures_pane_click(w, h, 0.0, cs, row0.x + 120.0, row0.y + 20.0) == .Some(.OpenRow { index: 0 })
+
+    // Screenshot inspector buttons: Edit, Copy, Pin (when overlays), Reveal, Trash, Close.
+    let card = captures_inspector_rect(w, 0.0, cs)
+    let sbtns = captures_inspector_buttons(card, .Screenshot)
+    let (px, py) = capvt_mid(sbtns.primary)
+    let (cx, cy) = capvt_mid(sbtns.copy)
+    let (rvx, rvy) = capvt_mid(sbtns.reveal)
+    let (trx, try_y) = capvt_mid(sbtns.trash)
+    let (clx, cly) = capvt_mid(captures_inspector_close_rect(card))
+    assert captures_pane_click(w, h, 0.0, cs, px, py) == .Some(.OpenRow { index: 0 })
+    assert captures_pane_click(w, h, 0.0, cs, cx, cy) == .Some(.CopyRow { index: 0 })
+    assert captures_pane_click(w, h, 0.0, cs, rvx, rvy) == .Some(.RevealRow { index: 0 })
+    assert captures_pane_click(w, h, 0.0, cs, trx, try_y) == .Some(.TrashRow { index: 0 })
+    assert captures_pane_click(w, h, 0.0, cs, clx, cly) == .Some(.ToggleInspector)
+    if host_overlays_supported() {
+        let .Some(er) = sbtns.extra else { assert false }
+        let (ex, ey) = capvt_mid(er)
+        assert captures_pane_click(w, h, 0.0, cs, ex, ey) == .Some(.PinRow { index: 0 })
+    }
+
+    // Recording inspector: Play button, preview click, and Space all dispatch PlayRow;
+    // poster renders in both inspector and row tile with band-1 play badges.
+    cs.selected_idx = 2
+    cs.rows[2].preview_path = "/demo/posters/rec-2.png"
+    cs.thumbs.push(CaptureThumbEntry {
+        path: "/demo/posters/rec-2.png",
+        at_ms: 0,
+        thumb: PastePickerThumb { tex: ui.ImageId { raw: 33u32 }, orig_w: 480, orig_h: 300, tex_w: 256, tex_h: 160 },
+        last_use: 1,
+    })
+    let rbtns = captures_inspector_buttons(card, .Recording)
+    assert rbtns.extra is .None
+    let (rpx, rpy) = capvt_mid(rbtns.primary)
+    let (pvx, pvy) = capvt_mid(captures_inspector_preview_rect(card))
+    assert captures_pane_click(w, h, 0.0, cs, rpx, rpy) == .Some(.PlayRow { index: 2 })
+    assert captures_pane_click(w, h, 0.0, cs, pvx, pvy) == .Some(.PlayRow { index: 2 })
+    assert captures_pane_key(mut cs, 32i32, false) == .Some(.PlayRow { index: 2 })
+
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+    draw_captures_pane(mut fb, mut tb, w, 0.0, Pointer {}, cs, page_clip(w, h), Palette.dark())
+    let drawn = std.text.from_utf8(tb) ?? ""
+    assert drawn.contains("Play") && drawn.contains("Duration") && drawn.contains("0:42")
+    assert !drawn.contains("480 × 300") // poster size must not masquerade as native video resolution
+    assert fb.images.len() == 2
+
+    // Bare Space EV_TEXT while search is unfocused must not focus Captures search.
+    provide { ui.WindowHost } {
+        let st = HistoryUiState.new()
+        st.window_active = true
+        st.tab = .Captures
+        st.captures.settings_data.cfg.intro_seen = true
+        let sp_ev = ui.engine.HostEvent { kind: ui.engine.EV_TEXT, a: 0, b: 32i32, mods: 0u32, t_ns: 0 }
+        assert st.field_event(0, sp_ev) is .None
+        assert !st.captures.search_focus
+    }
+}

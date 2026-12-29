@@ -391,3 +391,131 @@ test "capture_history: thumbnail decode, preview_path safety, render, and LRU re
         assert cs.thumbs.is_empty()
     }
 }
+
+test "capture_history: video poster cache naming, pruning, removal, cache hit, and fail guard" {
+    assert CAP_POSTER_MAX_FILES == 64
+    assert CAP_POSTER_MAX_BYTES == 32 * 1024 * 1024
+    assert CAP_POSTER_EXTRACTS_PER_TICK == 1
+    let fn1 = capture_poster_filename("/recs/demo.mp4", 1024, 5000)
+    let fn2 = capture_poster_filename("/recs/demo.mp4", 2048, 5000)
+    let fn3 = capture_poster_filename("/recs/other.mp4", 1024, 5000)
+    assert fn1.ends_with("-1024-5000.png")
+    assert fn1 != fn2 && fn1 != fn3
+    assert capture_poster_hash("/recs/demo.mp4").len() == 16
+
+    provide { std.sys.SystemFs, std.sys.SystemEnv, hex_host.StatusHost, ui.WindowHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-caph-poster-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let base = "${tmp.path()}/app"
+        let pdir = capture_posters_dir(base)
+        std.sys.Fs.make_dir_all(pdir)?
+
+        // Pre-cached poster attaches without calling extraction; missing/broken videos are bounded
+        // to 1 extraction per tick and recorded in `poster_failed` so they are not retried.
+        let v_hit = "${tmp.path()}/hit.mp4"
+        let v_bad1 = "${tmp.path()}/bad1.mp4"
+        let v_bad2 = "${tmp.path()}/bad2.mp4"
+        let hit_poster = capture_poster_path(base, v_hit, 100, 300)
+        std.sys.write_text(hit_poster, "cached-png")?
+        std.sys.write_text(v_bad1, "not-a-real-video")?
+        std.sys.write_text(v_bad2, "not-a-real-video")?
+
+        let cs = CapturesUiState {
+            rows: [
+                CapturesUiRow { kind: .Recording, name: "hit.mp4", path: v_hit.clone(), detail: "", at_ms: 300, size_bytes: 100 },
+                CapturesUiRow { kind: .Recording, name: "bad1.mp4", path: v_bad1.clone(), detail: "", at_ms: 200, size_bytes: 16 },
+                CapturesUiRow { kind: .Recording, name: "bad2.mp4", path: v_bad2.clone(), detail: "", at_ms: 100, size_bytes: 16 },
+            ],
+        }
+        cs.settings_data.cfg.intro_seen = true
+        let more1 = captures_sync_posters(mut cs, base, 0.0, DS_WINDOW_H, 1)
+        assert cs.rows[0].preview_path == hit_poster
+        assert cs.rows[1].preview_path == ""
+        assert cs.poster_failed.len() == 1 && cs.poster_failed[0].path == v_bad1
+        assert more1
+
+        let more2 = captures_sync_posters(mut cs, base, 0.0, DS_WINDOW_H, 1)
+        assert cs.poster_failed.len() == 2 && cs.poster_failed[1].path == v_bad2
+        assert !more2
+
+        // Third tick skips both failed paths without retrying or growing `poster_failed`.
+        assert !captures_sync_posters(mut cs, base, 0.0, DS_WINDOW_H, 1)
+        assert cs.poster_failed.len() == 2
+
+        // Poster removal deletes only variants matching the trashed video path.
+        let hit_old = capture_poster_path(base, v_hit, 50, 100)
+        let keep_p = capture_poster_path(base, "${tmp.path()}/keep.mp4", 99, 400)
+        std.sys.write_text(hit_old, "old")?
+        std.sys.write_text(keep_p, "keep")?
+        assert capture_remove_posters_for(base, v_hit) == 2
+        assert !cap_path_exists(hit_poster) && !cap_path_exists(hit_old)
+        assert cap_path_exists(keep_p)
+
+        // Pruning enforces file-count and byte caps.
+        std.sys.write_text("${pdir}/a.png", "1234567890")?
+        std.sys.write_text("${pdir}/b.png", "1234567890")?
+        assert capture_prune_posters(base, 2, 10_000) == 1
+        assert caph_list_poster_files(base).len() == 2
+        assert capture_prune_posters(base, 10, 5) >= 1
+
+        // Targeted thumb eviction drops only matching paths.
+        let sh = ui.Window.headless(.Dark)
+        cs.thumbs.push(CaptureThumbEntry { path: "/h/a.png", at_ms: 1, thumb: PastePickerThumb { tex: ui.ImageId { raw: 21u32 }, orig_w: 10, orig_h: 10, tex_w: 10, tex_h: 10 }, last_use: 1 })
+        cs.thumbs.push(CaptureThumbEntry { path: "/s/b.png", at_ms: 2, thumb: PastePickerThumb { tex: ui.ImageId { raw: 22u32 }, orig_w: 10, orig_h: 10, tex_w: 10, tex_h: 10 }, last_use: 2 })
+        let drop: Vec<str> = ["/h/a.png"]
+        assert captures_evict_thumb_paths(mut cs, mut sh, drop.view_of()) == 1
+        assert cs.thumbs.len() == 1 && cs.thumbs[0].path == "/s/b.png"
+    }
+}
+
+test "capture_history: private copy count, is_private flag, status notes, and clear guard" {
+    assert capture_clear_private_note(0, 0) == "Cleared 0 private copies"
+    assert capture_clear_private_note(1, 0) == "Cleared 1 private copy"
+    assert capture_clear_private_note(4, 0) == "Cleared 4 private copies"
+    assert capture_clear_private_note(0, 2) == "Couldn’t clear private copies"
+    assert capture_clear_private_note(3, 1) == "Cleared 3 private copies (1 failed)"
+
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-caph-clr-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        let base = "${tmp.path()}/app"
+        app.capture.base_dir = base.clone()
+        let hdir = capture_history_dir(base)
+        let sdir = capture_default_dir(base, .Screenshot)
+        std.sys.Fs.make_dir_all(hdir)?
+        std.sys.Fs.make_dir_all(sdir)?
+        let sp = "${sdir}/saved.png"
+        std.sys.write_text(sp, "saved")?
+
+        // Empty private history: prompt is a no-op and clear leaves user-saved files untouched.
+        assert capture_history_private_count(base) == 0
+        assert !capture_apply_clear_private_action(mut app, .PromptClearPrivate, 100)
+        assert !app.capture.clear_private_confirm
+        let (m0, f0, r0) = capture_history_clear_private(base)
+        assert m0 == 0 && f0 == 0 && r0.is_empty()
+        assert cap_path_exists(sp)
+
+        // Adding a private copy counts it, sets `is_private`, and exercises Prompt/Cancel and
+        // unconfirmed Confirm rejection (without moving test files into the user's real Trash).
+        let hp = "${hdir}/priv.png"
+        std.sys.write_text(hp, "priv")?
+        assert capture_history_private_count(base) == 1
+        app.capture.settings.history_enabled = true
+        let _ = capture_disk_cache_sync(mut app.capture.disk_cache, base)
+        let rows = capture_collect_ui_rows(app.capture, 0)
+        assert rows.len() == 2
+        let priv_n: u64 = 0
+        for r in rows { if r.is_private { priv_n += 1 } }
+        assert priv_n == 1
+        assert !capture_apply_clear_private_action(mut app, .ConfirmClearPrivate, 200)
+        assert cap_path_exists(hp)
+        assert capture_apply_clear_private_action(mut app, .PromptClearPrivate, 200)
+        assert app.capture.clear_private_confirm
+        assert capture_apply_clear_private_action(mut app, .CancelClearPrivate, 300)
+        assert !app.capture.clear_private_confirm
+        assert cap_path_exists(hp) && cap_path_exists(sp)
+    }
+}

@@ -64,7 +64,7 @@ test "capture settings panel height grows for JPEG and clears its top" {
     let base_bottom = 100.0 + total_rows * DS_ROW_H + 3.0 * DS_SECTION_GAP + DS_SPACE_2
     assert png_bottom == base_bottom
     assert jpeg_bottom == base_bottom + DS_ROW_H
-    assert hist_bottom == base_bottom + DS_ROW_H
+    assert hist_bottom == base_bottom + DS_ROW_H * 2.0
     assert png_bottom > 100.0
     assert jpeg_bottom > png_bottom
 }
@@ -339,15 +339,33 @@ test "capture settings clicks card 4 reveal, private history, router toggle and 
     assert capture_settings_panel_click(width, top_y, data, rtx, rty) == .Some(CaptureSettingAction.RouterRetryAll)
     assert capture_settings_panel_click(width, top_y, data, card4.x + 4.0, card4.y + 4.0) is .None
 
-    // Enabling private history inserts the retention-days row at index 2 and shifts router rows down.
+    // Enabling private history inserts retention-days (2) and Clear private copies (3), shifting router rows down.
     let hdata = CaptureSettingsPanelData { cfg: CaptureSettings { history_enabled: true, history_days: 7 }, router_enabled: false, router_retries: 0, folder_label: "Pictures" }
     let hcard4 = csv_layout_for(width, top_y, CaptureFormat.Png, false, true).card4
     let (dx, dy) = csv_test_center(csv_button_rect(csv_row(hcard4, 2), "", "7 days"))
     assert capture_settings_panel_click(width, top_y, hdata, dx, dy) == .Some(CaptureSettingAction.CycleHistoryDays)
-    let (htx, hty) = csv_test_center(row_switch_rect(csv_row(hcard4, 3)))
+    // 0 private copies: Clear button is disabled (returns .None).
+    let (zclx, zcly) = csv_test_center(csv_button_rect(csv_row(hcard4, 3), "", "Clear"))
+    assert capture_settings_panel_click(width, top_y, hdata, zclx, zcly) is .None
+    // Non-zero private copies: 2-step Clear… -> Cancel / Confirm clear.
+    let pdata = CaptureSettingsPanelData { cfg: CaptureSettings { history_enabled: true, history_days: 7 }, private_count: 3, folder_label: "Pictures" }
+    let (pclx, pcly) = csv_test_center(csv_button_rect(csv_row(hcard4, 3), "", "Clear…"))
+    assert capture_settings_panel_click(width, top_y, pdata, pclx, pcly) == .Some(CaptureSettingAction.PromptClearPrivate)
+    let cdata = CaptureSettingsPanelData { cfg: CaptureSettings { history_enabled: true, history_days: 7 }, private_count: 3, clear_private_confirm: true, folder_label: "Pictures" }
+    let (can_r, conf_r) = csv_sym_confirm_rects(csv_row(hcard4, 3), "Confirm clear")
+    let (canx, cany) = csv_test_center(can_r)
+    let (confx, confy) = csv_test_center(conf_r)
+    assert capture_settings_panel_click(width, top_y, cdata, canx, cany) == .Some(CaptureSettingAction.CancelClearPrivate)
+    assert capture_settings_panel_click(width, top_y, cdata, confx, confy) == .Some(CaptureSettingAction.ConfirmClearPrivate)
+    let (htx, hty) = csv_test_center(row_switch_rect(csv_row(hcard4, 4)))
     assert capture_settings_panel_click(width, top_y, hdata, htx, hty) == .Some(CaptureSettingAction.ToggleRouterAuto)
-    let (hrx, hry) = csv_test_center(csv_button_rect(csv_row(hcard4, 4), "arrow.clockwise", "Retry"))
+    let (hrx, hry) = csv_test_center(csv_button_rect(csv_row(hcard4, 5), "arrow.clockwise", "Retry"))
     assert capture_settings_panel_click(width, top_y, hdata, hrx, hry) == .Some(CaptureSettingAction.RouterRetryAll)
+    // Leftover private copies stay clearable even after turning Keep private history off.
+    let ldata = CaptureSettingsPanelData { private_count: 2, folder_label: "Pictures" }
+    let lcard4 = csv_layout_data(width, top_y, ldata).card4
+    let (lclx, lcly) = csv_test_center(csv_button_rect(csv_row(lcard4, 2), "", "Clear…"))
+    assert capture_settings_panel_click(width, top_y, ldata, lclx, lcly) == .Some(CaptureSettingAction.PromptClearPrivate)
 }
 
 test "capture auto_close defaults true, persists under screenshot_auto_close, and stays out of Labs" {

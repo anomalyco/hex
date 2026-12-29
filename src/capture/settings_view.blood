@@ -44,6 +44,9 @@ priv enum CaptureSettingAction {
     RevealFolder
     ToggleHistoryEnabled
     CycleHistoryDays
+    PromptClearPrivate
+    CancelClearPrivate
+    ConfirmClearPrivate
     ToggleRouterAuto
     RouterRetryAll
     ShowIntro
@@ -106,6 +109,8 @@ priv struct CaptureSettingsPanelData {
     sym_hotkeys_has_backup: bool = false
     sym_hotkeys_confirm: SymHotkeysConfirm = SymHotkeysConfirm.None
     sym_hotkeys_failed: bool = false
+    private_count: u64 = 0
+    clear_private_confirm: bool = false
 }
 
 priv struct CsvPanelLayout {
@@ -203,22 +208,42 @@ priv fn csv_shortcut_row_count(show_sym: bool) -> u64 {
     if show_sym { CSV_SHORTCUT_BASE_ROWS + 1 } else { CSV_SHORTCUT_BASE_ROWS }
 }
 
-priv fn csv_card4_rows(history_enabled: bool) -> u64 {
-    if history_enabled { 5u64 } else { 4u64 }
+@budget(max_heap_allocs: 0)
+priv fn csv_show_clear_private(data: CaptureSettingsPanelData) -> bool {
+    data.cfg.history_enabled || data.private_count > 0
 }
 
-priv fn csv_layout_for(width: f32, top_y: f32, format: CaptureFormat, show_sym: bool, history_enabled: bool) -> CsvPanelLayout {
+priv fn csv_card4_rows_for(history_enabled: bool, show_clear: bool) -> u64 {
+    let n: u64 = 4
+    if history_enabled { n += 1 }
+    if show_clear { n += 1 }
+    n
+}
+
+priv fn csv_card4_rows(history_enabled: bool) -> u64 {
+    csv_card4_rows_for(history_enabled, history_enabled)
+}
+
+priv fn csv_layout_with_clear(width: f32, top_y: f32, format: CaptureFormat, show_sym: bool, history_enabled: bool, show_clear: bool) -> CsvPanelLayout {
     let x = pane_content_x(width)
     let w = pane_content_w(width)
     let n1 = csv_shot_rows(format).len()
     let n2 = csv_rec_rows().len()
     let n3 = csv_shortcut_row_count(show_sym)
-    let n4 = csv_card4_rows(history_enabled)
+    let n4 = csv_card4_rows_for(history_enabled, show_clear)
     let c1 = ui.Rect.new(x, top_y, w, n1.to_f32() * DS_ROW_H)
     let c2 = ui.Rect.new(x, c1.y + c1.h + DS_SECTION_GAP, w, n2.to_f32() * DS_ROW_H)
     let c3 = ui.Rect.new(x, c2.y + c2.h + DS_SECTION_GAP, w, n3.to_f32() * DS_ROW_H)
     let c4 = ui.Rect.new(x, c3.y + c3.h + DS_SECTION_GAP, w, n4.to_f32() * DS_ROW_H)
     CsvPanelLayout { card1: c1, card2: c2, card3: c3, card4: c4, bottom: c4.y + c4.h + DS_SPACE_2 }
+}
+
+priv fn csv_layout_for(width: f32, top_y: f32, format: CaptureFormat, show_sym: bool, history_enabled: bool) -> CsvPanelLayout {
+    csv_layout_with_clear(width, top_y, format, show_sym, history_enabled, history_enabled)
+}
+
+priv fn csv_layout_data(width: f32, top_y: f32, data: CaptureSettingsPanelData) -> CsvPanelLayout {
+    csv_layout_with_clear(width, top_y, data.cfg.format, csv_show_sym_hotkeys(data), data.cfg.history_enabled, csv_show_clear_private(data))
 }
 
 priv fn csv_layout(width: f32, top_y: f32, format: CaptureFormat) -> CsvPanelLayout {
@@ -447,7 +472,57 @@ priv fn capture_settings_panel_bottom(top_y: f32, cfg: CaptureSettings) -> f32 {
 }
 
 priv fn capture_settings_panel_bottom_for(top_y: f32, data: CaptureSettingsPanelData) -> f32 {
-    csv_layout_for(0.0, top_y, data.cfg.format, csv_show_sym_hotkeys(data), data.cfg.history_enabled).bottom
+    csv_layout_data(0.0, top_y, data).bottom
+}
+
+priv fn csv_clear_private_subtitle(data: CaptureSettingsPanelData) -> str {
+    let n = data.private_count
+    if n == 0 { return "No private copies stored" }
+    let noun = if n == 1 { "copy" } else { "copies" }
+    if data.clear_private_confirm {
+        let bin = if std.os.windows() { "Recycle Bin" } else { "Trash" }
+        return "Move ${n} private ${noun} to ${bin}? Saved files stay."
+    }
+    "${n} private ${noun} · saved files stay in place"
+}
+
+priv fn csv_draw_clear_private_row(
+    mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, row: ui.Rect,
+    data: CaptureSettingsPanelData, p: Pointer, clip: ui.Rect, pal: Palette,
+) {
+    let title = "Clear private copies"
+    let sub = csv_clear_private_subtitle(data)
+    if data.private_count == 0 {
+        let br = csv_button_rect(row, "", "Clear")
+        let tw = hex_dsp.f32_max(row.w - DS_ROW_PX * 3.0 - br.w, 40.0)
+        draw_row_text(mut fb, mut tb, row, tw, clip, title, sub, pal)
+        fb.quads.push(ui.engine.quad(br, clip, ui.engine.QUAD_RECT, 0u32, DS_R_CONTROL, 0.5, color_with_alpha(pal.button_fill, 0.45), color_with_alpha(pal.group_border, 0.6), 0.0, 0.0, 0.0, 1.0))
+        push_text(mut fb, mut tb, ui.Rect.new(br.x, text_top(br.y, br.h, DS_FONT_CONTROL), br.w, 17.0), clip, "Clear", DS_FONT_CONTROL, ui.FACE_MEDIUM, TEXT_ALIGN_CENTER, pal.label_tertiary)
+    } else if data.clear_private_confirm {
+        let (cancel_r, confirm_r) = csv_sym_confirm_rects(row, "Confirm clear")
+        let controls_w = (confirm_r.x + confirm_r.w) - cancel_r.x
+        let tw = hex_dsp.f32_max(row.w - DS_ROW_PX * 3.0 - controls_w, 40.0)
+        draw_row_text(mut fb, mut tb, row, tw, clip, title, sub, pal)
+        draw_push_button(mut fb, mut tb, cancel_r, clip, "", "Cancel", ButtonTone.Plain, p.on(cancel_r), pal)
+        draw_push_button(mut fb, mut tb, confirm_r, clip, "", "Confirm clear", ButtonTone.Danger, p.on(confirm_r), pal)
+    } else {
+        let br = csv_button_rect(row, "", "Clear…")
+        let tw = hex_dsp.f32_max(row.w - DS_ROW_PX * 3.0 - br.w, 40.0)
+        draw_row_text(mut fb, mut tb, row, tw, clip, title, sub, pal)
+        draw_push_button(mut fb, mut tb, br, clip, "", "Clear…", ButtonTone.Plain, p.on(br), pal)
+    }
+}
+
+priv fn csv_click_clear_private(row: ui.Rect, data: CaptureSettingsPanelData, x: f32, y: f32) -> Option<CaptureSettingAction> {
+    if data.private_count == 0 { return .None }
+    if data.clear_private_confirm {
+        let (cancel_r, confirm_r) = csv_sym_confirm_rects(row, "Confirm clear")
+        if rect_contains(slop(cancel_r, 2.0), x, y) { return .Some(CaptureSettingAction.CancelClearPrivate) }
+        if rect_contains(slop(confirm_r, 2.0), x, y) { return .Some(CaptureSettingAction.ConfirmClearPrivate) }
+        return .None
+    }
+    if csv_button_hit(row, "", "Clear…", x, y) { return .Some(CaptureSettingAction.PromptClearPrivate) }
+    .None
 }
 
 priv fn draw_capture_settings_panel(
@@ -455,7 +530,7 @@ priv fn draw_capture_settings_panel(
     data: CaptureSettingsPanelData, ptr: Pointer, clip: ui.Rect, pal: Palette,
 ) {
     let show_sym = csv_show_sym_hotkeys(data)
-    let lay = csv_layout_for(width, top_y, data.cfg.format, show_sym, data.cfg.history_enabled)
+    let lay = csv_layout_data(width, top_y, data)
     let p = if ptr.pointer_inside && rect_contains(clip, ptr.hover_x, ptr.hover_y) { ptr } else { Pointer {} }
     let shot_rows = csv_shot_rows(data.cfg.format)
 
@@ -541,7 +616,8 @@ priv fn draw_capture_settings_panel(
         csv_draw_sym_hotkeys_row(mut fb, mut tb, csv_row(lay.card3, 9), data, p, clip, pal)
     }
 
-    let n4 = csv_card4_rows(data.cfg.history_enabled)
+    let show_clear = csv_show_clear_private(data)
+    let n4 = csv_card4_rows_for(data.cfg.history_enabled, show_clear)
     draw_section_label(mut fb, mut tb, lay.card4, clip, "Storage & Router", pal)
     draw_group(mut fb, lay.card4, clip, pal)
     draw_group_separators(mut fb, lay.card4, n4, DS_ROW_H, clip, pal)
@@ -557,10 +633,15 @@ priv fn draw_capture_settings_panel(
     }
     draw_push_button(mut fb, mut tb, fbtns.reveal, clip, "folder", "Reveal", ButtonTone.Plain, p.on(fbtns.reveal), pal)
     csv_draw_switch_row(mut fb, mut tb, csv_row(lay.card4, 1), "Keep private history", data.cfg.history_enabled, p, clip, pal)
-    let router_i: u64 = if data.cfg.history_enabled {
-        csv_draw_button_row(mut fb, mut tb, csv_row(lay.card4, 2), "Keep private copies", "", capture_history_days_label(data.cfg.history_days), p, clip, pal)
-        3u64
-    } else { 2u64 }
+    let router_i: u64 = 2
+    if data.cfg.history_enabled {
+        csv_draw_button_row(mut fb, mut tb, csv_row(lay.card4, router_i), "Keep private copies", "", capture_history_days_label(data.cfg.history_days), p, clip, pal)
+        router_i += 1
+    }
+    if show_clear {
+        csv_draw_clear_private_row(mut fb, mut tb, csv_row(lay.card4, router_i), data, p, clip, pal)
+        router_i += 1
+    }
     csv_draw_switch_row(mut fb, mut tb, csv_row(lay.card4, router_i), "Auto-deliver annotations", data.router_enabled, p, clip, pal)
     let r2 = csv_row(lay.card4, router_i + 1)
     let retry = csv_button_rect(r2, "arrow.clockwise", "Retry")
@@ -589,7 +670,7 @@ priv fn capture_settings_panel_click(
     width: f32, top_y: f32, data: CaptureSettingsPanelData, x: f32, y: f32,
 ) -> Option<CaptureSettingAction> {
     let show_sym = csv_show_sym_hotkeys(data)
-    let lay = csv_layout_for(width, top_y, data.cfg.format, show_sym, data.cfg.history_enabled)
+    let lay = csv_layout_data(width, top_y, data)
     if capture_show_intro_btn_hit(lay.card1, data.cfg.enabled, x, y) { return .Some(CaptureSettingAction.ShowIntro) }
     let shot_rows = csv_shot_rows(data.cfg.format)
     for i in 0..shot_rows.len() {
@@ -665,12 +746,17 @@ priv fn capture_settings_panel_click(
     if fbtns.choose is .Some(cr) && rect_contains(slop(cr, 2.0), x, y) { return .Some(CaptureSettingAction.ChooseFolder) }
     if fbtns.reset is .Some(rr) && rect_contains(slop(rr, 2.0), x, y) { return .Some(CaptureSettingAction.ResetFolder) }
     if csv_switch_hit(csv_row(lay.card4, 1), x, y) { return .Some(CaptureSettingAction.ToggleHistoryEnabled) }
-    let router_i: u64 = if data.cfg.history_enabled {
-        if csv_button_hit(csv_row(lay.card4, 2), "", capture_history_days_label(data.cfg.history_days), x, y) {
+    let router_i: u64 = 2
+    if data.cfg.history_enabled {
+        if csv_button_hit(csv_row(lay.card4, router_i), "", capture_history_days_label(data.cfg.history_days), x, y) {
             return .Some(CaptureSettingAction.CycleHistoryDays)
         }
-        3u64
-    } else { 2u64 }
+        router_i += 1
+    }
+    if csv_show_clear_private(data) {
+        if csv_click_clear_private(csv_row(lay.card4, router_i), data, x, y) is .Some(a) { return .Some(a) }
+        router_i += 1
+    }
     if csv_switch_hit(csv_row(lay.card4, router_i), x, y) { return .Some(CaptureSettingAction.ToggleRouterAuto) }
     if csv_button_hit(csv_row(lay.card4, router_i + 1), "arrow.clockwise", "Retry", x, y) { return .Some(CaptureSettingAction.RouterRetryAll) }
     Option<CaptureSettingAction>.None

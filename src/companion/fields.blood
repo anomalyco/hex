@@ -256,7 +256,8 @@ pub fn HistoryUiState.field_event(mut st: HistoryUiState, host: u64, ev: ui.engi
             st.captures.search.select_all()
             return .Some(.None)
         }
-        if ev.kind == ui.engine.EV_TEXT || (ev.kind == ui.engine.EV_KEY && cmd && ev.a == 'v') {
+        let bare_space = !st.captures.search_focus && ev.kind == ui.engine.EV_TEXT && ev.b == 32i32
+        if !bare_space && (ev.kind == ui.engine.EV_TEXT || (ev.kind == ui.engine.EV_KEY && cmd && ev.a == 'v')) {
             st.focus_captures_search(true)
         }
     }

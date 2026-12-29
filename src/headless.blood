@@ -98,6 +98,9 @@ priv fn cmd_headless_render(
         if pane is .Meetings {
             sync_meetings_ui_tz(mut st.meetings, if now_ms > 0 { now_ms.to_u64() } else { 0u64 })
         }
+        if pane is .Captures && !demo.empty {
+            seed_captures_demo_thumbs(mut st.captures, mut sh, demo.light)
+        }
         let psc = seed_demo_scope(.Listening, true)
         if pane is .AppIcon {
             snap.live_preview = !demo.waveform

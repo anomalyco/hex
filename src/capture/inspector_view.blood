@@ -1,0 +1,350 @@
+/// Shared preview-tile rendering (including recording poster play badges) and the collapsible
+/// inline selected-item inspector card for the companion `Captures` tab.
+/// Semantic `Palette` tokens and `DS_*` geometry only; zero `hex_host` imports.
+namespace hex
+
+priv const CAP_INSP_H: f32 = 212.0
+priv const CAP_INSP_PAD: f32 = DS_SPACE_4
+priv const CAP_INSP_PREVIEW_MAX_W: f32 = 276.0
+priv const CAP_INSP_CLOSE_SZ: f32 = 24.0
+priv const CAP_INSP_META_LABEL_W: f32 = 76.0
+priv const CAP_INSP_META_ROW_H: f32 = 19.0
+
+priv fn capv_empty_spec(filter: CapturesFilter) -> (str, str, str) {
+    let (sym, headline, sub) = if filter is .Screenshots {
+        ("photo", "No screenshots yet", "Capture an area, window, or full screen.")
+    } else if filter is .Recordings {
+        ("video", "No recordings yet", "Record your screen to find it here.")
+    } else if filter is .Annotations {
+        ("pencil.tip.crop.circle", "No annotations yet", "Mark up a capture to find it here.")
+    } else {
+        ("camera.viewfinder", "No captures yet", "Screenshots, recordings, and annotations appear here.")
+    }
+    if !host_overlays_supported() { (sym, headline, "Interactive screen capture is not yet supported on Linux.") } else { (sym, headline, sub) }
+}
+
+priv fn capv_thumb_tint(kind: CaptureKind, pal: Palette) -> ui.Color {
+    if kind is CaptureKind.Annotation {
+        pal.tile_amber
+    } else if kind is CaptureKind.Recording {
+        pal.tile_indigo
+    } else {
+        pal.tile_blue
+    }
+}
+
+/// Draws a subtle circular play badge on draw band 1 so it stays crisp above raster poster pixels.
+priv fn capv_draw_play_badge(
+    mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, box: ui.Rect,
+    diam: f32, sym_pt: f32, clip: ui.Rect, pal: Palette,
+) {
+    let vis = rect_intersect(box, clip)
+    if vis.w <= 1.0 || vis.h <= 1.0 { return }
+    let d = min_f32(diam, min_f32(box.w, box.h) - 4.0)
+    if d < 10.0 { return }
+    let r = ui.Rect.new(box.x + (box.w - d) * 0.5, box.y + (box.h - d) * 0.5, d, d)
+    let mk = se_fb_mark(fb)
+    let bg = color_with_alpha(pal.modal_scrim, 0.62)
+    let rim = color_with_alpha(pal.knob, 0.24)
+    fb.quads.push(ui.engine.quad(r, vis, ui.engine.QUAD_RECT, 0u32, d * 0.5, 0.75, bg, rim, 0.0, 0.0, 0.0, 1.0))
+    let isz = sym_pt + 2.0
+    // Nudge 0.5–1 pt right for optical centering of the play triangle.
+    let nudge = if d >= 30.0 { 1.0 } else { 0.5 }
+    push_symbol(mut fb, mut tb, ui.Rect.new(r.x + (d - isz) * 0.5 + nudge, r.y + (d - isz) * 0.5, isz, isz), vis, "play.fill", sym_pt, ICON_WEIGHT_MEDIUM, pal.knob)
+    se_stamp_band(mut fb, mk, 1u32)
+}
+
+/// Preview tile: decoded aspect-fill thumbnail (with play badge on recording posters) when ready,
+/// else a quiet kind-tinted icon tile.
+priv fn capv_draw_thumb(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, row: ui.Rect, kind: CaptureKind, thumb: PastePickerThumb, clip: ui.Rect, pal: Palette) {
+    let t = ui.Rect.new(row.x, row.y + (row.h - capv_thumb_h) * 0.5, capv_thumb_w, capv_thumb_h)
+    let rad = capv_row_radius - capv_row_overhang
+    if ppv_thumb_ready(thumb) {
+        let light = pal_is_light(pal)
+        fill_rect(mut fb, t, clip, rad, if light { pal.page_bg } else { pal.control_well })
+        let rim = color_with_alpha(pal.label_primary, if light { 0.12 } else { 0.14 })
+        ppv_push_clipped_image(mut fb, t, t, clip, rad, thumb.tex, ppv_aspect_fill_uv(t, thumb.tex_w, thumb.tex_h), rim)
+        if kind is CaptureKind.Recording {
+            capv_draw_play_badge(mut fb, mut tb, t, 20.0, 8.5, clip, pal)
+        }
+        return
+    }
+    let tint = capv_thumb_tint(kind, pal)
+    fb.quads.push(ui.engine.quad(t, clip, ui.engine.QUAD_RECT, 0u32, rad, 1.0, color_lerp(pal.group_bg, tint, 0.10), color_lerp(pal.group_border, tint, 0.18), 0.0, 0.0, 0.0, 1.0))
+    let sym = if kind is CaptureKind.Recording { "play.fill" } else if kind is CaptureKind.Annotation { "pencil.tip" } else { "photo" }
+    push_symbol(mut fb, mut tb, ui.Rect.new(t.x + (t.w - 18.0) * 0.5, t.y + (t.h - 18.0) * 0.5, 18.0, 18.0), clip, sym, DS_FONT_EMPTY, ICON_WEIGHT_MEDIUM, tint)
+}
+
+// ---------------------------------------------------------------------------
+// Inline selected-item inspector card
+// ---------------------------------------------------------------------------
+
+priv fn captures_selected_visible_idx(cs: CapturesUiState) -> Option<u64> {
+    let idxs = captures_filtered_indices(cs)
+    if idxs.is_empty() { return .None }
+    for i in 0..idxs.len() {
+        if idxs[i] == cs.selected_idx { return .Some(idxs[i]) }
+    }
+    .Some(idxs[0])
+}
+
+priv fn captures_inspector_visible(cs: CapturesUiState) -> bool {
+    cs.inspector_open && !cs.settings_open && !capture_intro_shown(cs) && captures_selected_visible_idx(cs) is .Some
+}
+
+priv fn captures_inspector_offset(cs: CapturesUiState) -> f32 {
+    if captures_inspector_visible(cs) { CAP_INSP_H + DS_SPACE_4 } else { 0.0 }
+}
+
+priv fn captures_inspector_top(scroll_y: f32, cs: CapturesUiState) -> f32 {
+    let off = capv_banner_offset(cs) + capv_undo_offset(cs)
+    if cs.router_ask.active {
+        let h = router_picker_card_height(cs.router_ask)
+        if h > 0.0 { off += h + DS_SPACE_4 }
+    }
+    capv_body_top - scroll_y + off
+}
+
+priv fn captures_inspector_rect(width: f32, scroll_y: f32, cs: CapturesUiState) -> ui.Rect {
+    ui.Rect.new(pane_content_x(width), captures_inspector_top(scroll_y, cs), pane_content_w(width), CAP_INSP_H)
+}
+
+priv fn captures_inspector_preview_rect(card: ui.Rect) -> ui.Rect {
+    let pw = hex_dsp.f32_clamp(card.w * 0.44, 120.0, CAP_INSP_PREVIEW_MAX_W)
+    ui.Rect.new(card.x + CAP_INSP_PAD, card.y + CAP_INSP_PAD, pw, card.h - CAP_INSP_PAD * 2.0)
+}
+
+priv fn captures_inspector_close_rect(card: ui.Rect) -> ui.Rect {
+    ui.Rect.new(card.x + card.w - DS_SPACE_3 - CAP_INSP_CLOSE_SZ, card.y + DS_SPACE_3, CAP_INSP_CLOSE_SZ, CAP_INSP_CLOSE_SZ)
+}
+
+priv struct CapInspButtons {
+    primary: ui.Rect
+    copy: ui.Rect
+    extra: Option<ui.Rect>
+    reveal: ui.Rect
+    trash: ui.Rect
+}
+
+priv fn capv_insp_primary_spec(kind: CaptureKind) -> (str, str) {
+    if kind is CaptureKind.Recording {
+        ("play.fill", "Play")
+    } else if kind is CaptureKind.Screenshot {
+        ("pencil", "Edit")
+    } else {
+        ("arrow.up.right.square", "Open")
+    }
+}
+
+priv fn captures_inspector_buttons(card: ui.Rect, kind: CaptureKind) -> CapInspButtons {
+    let prev = captures_inspector_preview_rect(card)
+    let rx = prev.x + prev.w + CAP_INSP_PAD
+    let right = card.x + card.w - CAP_INSP_PAD
+    let by = card.y + card.h - CAP_INSP_PAD - DS_BUTTON_H
+    let (psym, plbl) = capv_insp_primary_spec(kind)
+    let pw = push_button_w(psym, plbl)
+    let cw = push_button_w("doc.on.doc", "Copy")
+    let primary = ui.Rect.new(rx, by, pw, DS_BUTTON_H)
+    let copy = ui.Rect.new(primary.x + primary.w + DS_SPACE_2, by, cw, DS_BUTTON_H)
+    let trash = ui.Rect.new(right - DS_ICON_HIT, by, DS_ICON_HIT, DS_BUTTON_H)
+    let reveal = ui.Rect.new(trash.x - DS_SPACE_1 - DS_ICON_HIT, by, DS_ICON_HIT, DS_BUTTON_H)
+    let has_extra = kind is CaptureKind.Annotation || (kind is CaptureKind.Screenshot && host_overlays_supported())
+    let extra: Option<ui.Rect> = if has_extra {
+        .Some(ui.Rect.new(reveal.x - DS_SPACE_1 - DS_ICON_HIT, by, DS_ICON_HIT, DS_BUTTON_H))
+    } else {
+        .None
+    }
+    CapInspButtons { primary, copy, extra, reveal, trash }
+}
+
+priv fn capv_format_ext(path: str, kind: CaptureKind) -> str {
+    if kind is CaptureKind.Annotation { return "Annotation bundle" }
+    let low = std.text.lower(path.trim())
+    if low.ends_with(".png") { "PNG" }
+    else if low.ends_with(".jpg") || low.ends_with(".jpeg") { "JPEG" }
+    else if low.ends_with(".mp4") { "MP4" }
+    else if low.ends_with(".mov") { "MOV" }
+    else if low.ends_with(".m4v") { "M4V" }
+    else { "File" }
+}
+
+priv fn capv_wrap_two_lines(text: str, max_w: f32, font_sz: f32) -> (str, str) {
+    let clean = text.trim()
+    if clean.is_empty() { return ("", "") }
+    if approx_text_w(clean, font_sz) * 1.05 <= max_w {
+        return (clean.clone(), "")
+    }
+    let best_sp: u64 = 0
+    for i in 0..clean.len() {
+        if clean.byte(i) == ' ' {
+            let head = clean[0..i]
+            if approx_text_w(head, font_sz) * 1.05 <= max_w {
+                best_sp = i
+            } else {
+                break
+            }
+        }
+    }
+    if best_sp == 0 {
+        return (meeting_truncate_w(clean, max_w, font_sz, 1.05), "")
+    }
+    let l1 = clean[0..best_sp].trim().clone()
+    let rest = clean[(best_sp + 1)..clean.len()].trim()
+    let l2 = meeting_truncate_w(rest, max_w, font_sz, 1.05)
+    (l1, l2)
+}
+
+priv fn capv_inspector_meta(item: CapturesUiRow, thumb: PastePickerThumb, cs: CapturesUiState) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let when_s = if item.at_ms > 0 {
+        let day = captures_day_label(item.at_ms, cs.now_ms, cs.tz_offset_secs)
+        let clk = format_meeting_clock_12h_offset(item.at_ms, cs.tz_offset_secs)
+        "${day} · ${clk}"
+    } else if item.age.len() > 0 {
+        item.age.clone()
+    } else {
+        "—"
+    }
+    out.push(("Captured", when_s))
+    let fmt = capv_format_ext(item.path, item.kind)
+    if item.kind is CaptureKind.Screenshot {
+        // Only show decoded `orig_w/h` for stills; recording posters are pre-scaled to CAP_POSTER_MAX_WIDTH.
+        if thumb.orig_w > 0 && thumb.orig_h > 0 {
+            out.push(("Dimensions", "${thumb.orig_w} × ${thumb.orig_h}"))
+        }
+        let sz = if item.size_bytes > 0 { "${capture_format_bytes(item.size_bytes)} · ${fmt}" } else { fmt }
+        out.push(("Size", sz))
+    } else if item.kind is CaptureKind.Recording {
+        if item.duration_ms > 0 {
+            out.push(("Duration", annot_format_length(item.duration_ms)))
+        }
+        let sz = if item.size_bytes > 0 { "${capture_format_bytes(item.size_bytes)} · ${fmt}" } else { fmt }
+        out.push(("Size", sz))
+        if out.len() < 3 {
+            let pb = if host_overlays_supported() { "Recording Editor" } else { "Default player" }
+            out.push(("Playback", pb))
+        }
+    } else {
+        if item.duration_ms > 0 {
+            out.push(("Duration", annot_format_length(item.duration_ms)))
+        }
+        out.push(("Format", fmt))
+    }
+    out
+}
+
+priv fn draw_captures_inspector(
+    mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, width: f32, scroll_y: f32,
+    ptr: Pointer, cs: CapturesUiState, clip: ui.Rect, pal: Palette,
+) {
+    let .Some(idx) = captures_selected_visible_idx(cs) else { return }
+    let item = cs.rows[idx]
+    let thumb = captures_thumb_for(cs, item)
+    let card = captures_inspector_rect(width, scroll_y, cs)
+    let vis = rect_intersect(card, clip)
+    if vis.w <= 1.0 || vis.h <= 1.0 { return }
+
+    draw_group(mut fb, card, clip, pal)
+
+    // Left preview stage.
+    let prev = captures_inspector_preview_rect(card)
+    let light = pal_is_light(pal)
+    let well = if light { pal.page_bg } else { pal.control_well }
+    if ppv_thumb_ready(thumb) {
+        fill_rect(mut fb, prev, clip, DS_R_CONTROL, well)
+        let fit = ppv_aspect_fit(prev, thumb.tex_w, thumb.tex_h)
+        let rim = color_with_alpha(pal.label_primary, if light { 0.12 } else { 0.14 })
+        ppv_push_clipped_image(mut fb, fit, fit, clip, DS_R_CONTROL, thumb.tex, [0.0, 0.0, 1.0, 1.0], rim)
+        if item.kind is CaptureKind.Recording {
+            capv_draw_play_badge(mut fb, mut tb, fit, 38.0, 14.0, clip, pal)
+        }
+    } else {
+        let tint = capv_thumb_tint(item.kind, pal)
+        fb.quads.push(ui.engine.quad(prev, clip, ui.engine.QUAD_RECT, 0u32, DS_R_CONTROL, 1.0, color_lerp(well, tint, 0.09), color_lerp(pal.group_border, tint, 0.18), 0.0, 0.0, 0.0, 1.0))
+        let sym = if item.kind is CaptureKind.Recording { "play.fill" } else if item.kind is CaptureKind.Annotation { "pencil.tip" } else { "photo" }
+        push_symbol(mut fb, mut tb, ui.Rect.new(prev.x + (prev.w - 30.0) * 0.5, prev.y + (prev.h - 30.0) * 0.5, 30.0, 30.0), clip, sym, 24.0, ICON_WEIGHT_MEDIUM, tint)
+    }
+
+    // Right metadata & actions column.
+    let close_r = captures_inspector_close_rect(card)
+    draw_icon_action(mut fb, mut tb, close_r, clip, "xmark", ptr.on(close_r), pal.label_tertiary, pal)
+
+    let rx = prev.x + prev.w + CAP_INSP_PAD
+    let rw = hex_dsp.f32_max(card.x + card.w - CAP_INSP_PAD - rx, 80.0)
+    let eye_w = hex_dsp.f32_max(close_r.x - DS_SPACE_2 - rx, 40.0)
+    let kind_s = capv_kind_label(item.kind)
+    let eyebrow = if item.is_private { "${kind_s} · Private copy" } else { kind_s }
+    push_text(mut fb, mut tb, ui.Rect.new(rx, prev.y, eye_w, 15.0), clip, meeting_truncate_w(eyebrow, eye_w, DS_FONT_CAPTION, 1.0), DS_FONT_CAPTION, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, pal.label_secondary)
+
+    let title = capv_strip_ext(item.name)
+    let (l1, l2) = capv_wrap_two_lines(title, rw, 14.0)
+    let ty = prev.y + 20.0
+    push_text(mut fb, mut tb, ui.Rect.new(rx, ty, rw, 19.0), clip, l1, 14.0, ui.FACE_SEMIBOLD, TEXT_ALIGN_LEFT, pal.label_primary)
+    let meta_y = if l2.len() > 0 {
+        push_text(mut fb, mut tb, ui.Rect.new(rx, ty + 19.0, rw, 19.0), clip, l2, 14.0, ui.FACE_SEMIBOLD, TEXT_ALIGN_LEFT, pal.label_primary)
+        ty + 48.0
+    } else {
+        ty + 30.0
+    }
+
+    let meta = capv_inspector_meta(item, thumb, cs)
+    let val_x = rx + CAP_INSP_META_LABEL_W
+    let val_w = hex_dsp.f32_max(rw - CAP_INSP_META_LABEL_W, 40.0)
+    for i in 0..meta.len() {
+        let (mk, mv) = meta[i]
+        let my = meta_y + i.to_f32() * CAP_INSP_META_ROW_H
+        push_text(mut fb, mut tb, ui.Rect.new(rx, my, CAP_INSP_META_LABEL_W - 6.0, 16.0), clip, mk, DS_FONT_CAPTION, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_tertiary)
+        push_text(mut fb, mut tb, ui.Rect.new(val_x, my, val_w, 16.0), clip, meeting_truncate_w(mv, val_w, DS_FONT_CAPTION, 1.0), DS_FONT_CAPTION, ui.FACE_TABULAR_MONO, TEXT_ALIGN_LEFT, pal.label_secondary)
+    }
+
+    let btns = captures_inspector_buttons(card, item.kind)
+    let (psym, plbl) = capv_insp_primary_spec(item.kind)
+    draw_push_button(mut fb, mut tb, btns.primary, clip, psym, plbl, ButtonTone.Accent, ptr.on(btns.primary), pal)
+    draw_push_button(mut fb, mut tb, btns.copy, clip, "doc.on.doc", "Copy", ButtonTone.OnCard, ptr.on(btns.copy), pal)
+    let rest = pal.label_secondary
+    if btns.extra is .Some(er) && er.x >= btns.copy.x + btns.copy.w + DS_SPACE_1 {
+        let esym = if item.kind is CaptureKind.Annotation { "paperplane" } else { "pin" }
+        draw_icon_action(mut fb, mut tb, er, clip, esym, ptr.on(er), rest, pal)
+    }
+    if btns.reveal.x >= btns.copy.x + btns.copy.w + DS_SPACE_1 {
+        draw_icon_action(mut fb, mut tb, btns.reveal, clip, "folder", ptr.on(btns.reveal), rest, pal)
+    }
+    if btns.trash.x >= btns.copy.x + btns.copy.w + DS_SPACE_1 {
+        let tfx = ptr.on(btns.trash)
+        let tink = if tfx is .Idle { rest } else { pal.danger }
+        draw_icon_action(mut fb, mut tb, btns.trash, clip, "trash", tfx, tink, pal)
+    }
+}
+
+priv fn captures_inspector_click(width: f32, scroll_y: f32, cs: CapturesUiState, x: f32, y: f32) -> Option<CapturesUiAction> {
+    if !captures_inspector_visible(cs) { return .None }
+    let .Some(idx) = captures_selected_visible_idx(cs) else { return .None }
+    let card = captures_inspector_rect(width, scroll_y, cs)
+    if !rect_contains(card, x, y) { return .None }
+    if rect_contains(slop(captures_inspector_close_rect(card), 2.0), x, y) {
+        return .Some(.ToggleInspector)
+    }
+    let kind = cs.rows[idx].kind
+    let primary_act = if kind is CaptureKind.Recording {
+        CapturesUiAction.PlayRow { index: idx }
+    } else {
+        CapturesUiAction.OpenRow { index: idx }
+    }
+    if rect_contains(captures_inspector_preview_rect(card), x, y) {
+        return .Some(primary_act)
+    }
+    let btns = captures_inspector_buttons(card, kind)
+    if rect_contains(slop(btns.primary, 2.0), x, y) { return .Some(primary_act) }
+    if rect_contains(slop(btns.copy, 2.0), x, y) { return .Some(.CopyRow { index: idx }) }
+    if btns.extra is .Some(er) && er.x >= btns.copy.x + btns.copy.w + DS_SPACE_1 && rect_contains(slop(er, 1.0), x, y) {
+        if kind is CaptureKind.Annotation { return .Some(.RouteRow { index: idx }) }
+        return .Some(.PinRow { index: idx })
+    }
+    if btns.reveal.x >= btns.copy.x + btns.copy.w + DS_SPACE_1 && rect_contains(slop(btns.reveal, 1.0), x, y) {
+        return .Some(.RevealRow { index: idx })
+    }
+    if btns.trash.x >= btns.copy.x + btns.copy.w + DS_SPACE_1 && rect_contains(slop(btns.trash, 1.0), x, y) {
+        return .Some(.TrashRow { index: idx })
+    }
+    .None
+}
