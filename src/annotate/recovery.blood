@@ -1,0 +1,189 @@
+/// Failure recovery for live Hex Annotation sessions: preserves captured narration audio,
+/// strokes/events, transcript, or non-empty video when recording fails without an explicit
+/// user cancel, and never unlinks a bundle directory while the native recorder is still active.
+namespace hex
+
+priv const ANNOT_MIN_AUDIO_SAMPLES: u64 = 1600
+// Exceeds native macOS stopCapture (6 s) + finishWriting (20 s) timeouts so the host
+// recorder finishes or cancels cleanly before the coordinator times out.
+priv const ANNOT_FINALIZE_TIMEOUT_MS: u64 = 35_000
+
+@derive(Eq, Show)
+priv enum AnnotFailureOutcome {
+    Recovered {
+        bundle_dir: str
+        has_video: bool
+        has_audio: bool
+        has_notes: bool
+        manifest_ok: bool
+    }
+    Removed
+    DeferredRemove
+}
+
+priv fn annot_rec_status_terminal(rst: u64) -> bool {
+    rst == 0 || rst == 5
+}
+
+priv fn annot_file_nonempty(path: str) -> bool needs { std.sys.Fs } {
+    if path.len() == 0 { return false }
+    try { std.sys.Fs.stat(path)?.len > 0 } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn annot_compute_duration_ms(clk: AnnotAudioClock, created_at_ms: u64, stopped_at_ms: u64, now_ms: u64) -> u64 {
+    let end_ms = if stopped_at_ms > 0 { stopped_at_ms } else { now_ms }
+    if clk.cap_start_ns > 0 && clk.cap_stop_ns > clk.cap_start_ns {
+        (clk.cap_stop_ns - clk.cap_start_ns) / 1_000_000
+    } else if end_ms > created_at_ms {
+        end_ms - created_at_ms
+    } else {
+        0u64
+    }
+}
+
+priv fn arec_write_bytes_atomic(path: str, data: Vec<u8>) -> bool needs { std.sys.Fs } {
+    let (pid, nonce) = std.sys.Fs.temp_seed("audio.wav")
+    let tmp = "${path}.${pid}.${nonce}.tmp"
+    if !(try std.sys.Fs.write(tmp, data)).is_ok() {
+        let _ = (try std.sys.Fs.remove(tmp)).is_ok()
+        return false
+    }
+    if !(try std.sys.Fs.rename(tmp, path)).is_ok() {
+        let _ = (try std.sys.Fs.remove(tmp)).is_ok()
+        return false
+    }
+    true
+}
+
+priv fn arec_preserved_label(has_video: bool, has_audio: bool, has_notes: bool) -> str {
+    if has_audio && has_notes {
+        "audio & notes"
+    } else if has_audio {
+        "audio"
+    } else if has_notes {
+        "notes"
+    } else if has_video {
+        "recording"
+    } else {
+        "bundle"
+    }
+}
+
+priv fn arec_build_transcript(rt: LiveAnnotRuntime) -> Option<AnnotationTranscript> {
+    if rt.transcript.trim().len() > 0 || rt.clock.asr_words.len() > 0 || rt.clock.asr_segments.len() > 0 {
+        .Some(AnnotationTranscript {
+            source: "hex",
+            text: rt.transcript.clone(),
+            segments: rt.clock.asr_segments.clone(),
+            words: rt.clock.asr_words.clone(),
+            estimated: rt.clock.asr_estimated,
+        })
+    } else {
+        .None
+    }
+}
+
+/// Saves a recovery bundle (`audio.wav`, `summary.md`, `annotation.json`) when a non-cancelled
+/// session has recoverable user work; otherwise removes `bundle_dir` only once `rec_status` is
+/// terminal, or transitions `rt` to `.Cancelling` to defer removal until the recorder exits.
+priv fn annot_handle_failure_rt(
+    mut rt: LiveAnnotRuntime,
+    reason: str,
+    now_ms: u64,
+    rec_status: u64,
+) -> AnnotFailureOutcome needs { std.sys.Fs } {
+    let bdir = rt.bundle_dir.clone()
+    let has_video = !rt.discard_on_finish && annot_file_nonempty(rt.video_path)
+    let has_pcm = rt.pcm_16k.len() >= ANNOT_MIN_AUDIO_SAMPLES
+    let transcript_data = arec_build_transcript(rt)
+    let has_transcript = transcript_data is .Some
+    let dur = annot_compute_duration_ms(rt.clock, rt.created_at_ms, rt.stopped_at_ms, now_ms)
+    let leaf = apip_path_leaf(ast_strip_trailing(bdir))
+    let id = if rt.id.trim().len() > 0 {
+        rt.id.clone()
+    } else if leaf.len() > 0 {
+        leaf.clone()
+    } else {
+        "recovered-${now_ms}"
+    }
+    let plan_opt: Option<AnnotExportBatch> = if !rt.discard_on_finish && bdir.len() > 0 && (has_video || has_pcm || has_transcript || rt.strokes_tsv.trim().len() > 0) {
+        .Some(annot_build_pipeline_plan(AnnotPlanInput {
+            id,
+            created_at_ms: rt.created_at_ms,
+            duration_ms: dur,
+            frame_w: rt.frame_w,
+            frame_h: rt.frame_h,
+            transcript: rt.transcript.clone(),
+            app_name: rt.app_name.clone(),
+            window_title: rt.window_title.clone(),
+            page_url: rt.page_url.clone(),
+            strokes_tsv: rt.strokes_tsv.clone(),
+            bundle_dir: bdir.clone(),
+            transcript_data,
+        }))
+    } else {
+        .None
+    }
+    if plan_opt is .Some(built) {
+        let plan = built.clone()
+        let has_ink = plan.bundle.annotation.strokes.len() > 0 || plan.bundle.annotation.events.len() > 0
+        let has_notes = has_ink || has_transcript
+        if has_video || has_pcm || has_notes {
+            let dir_ok = (try std.sys.Fs.make_dir_all(bdir)).is_ok()
+            let has_audio = false
+            if dir_ok && has_pcm {
+                let wav = annot_encode_wav_with_lead(rt.pcm_16k.view_of(), rt.clock.audio_start_offset_ms)
+                has_audio = arec_write_bytes_atomic(path_join(bdir, ANNOT_AUDIO_FILE), wav)
+            }
+            let no_ok: Vec<bool> = []
+            annot_retain_rendered_keyframes(mut plan, no_ok.view_of())
+            plan.bundle.annotation.contact_sheet = ""
+            plan.bundle.annotation.target.bundle_id = rt.bundle_id.clone()
+            plan.bundle.annotation.video = if has_video { ANNOT_VIDEO_FILE } else { "" }
+            plan.bundle.annotation.audio = if has_audio { ANNOT_AUDIO_FILE } else { "" }
+            plan.bundle.annotation.audio_stopped_at_ms = annot_resolve_audio_stopped_ms(rt.clock, rt.pcm_16k.len(), dur)
+            let summary_md = annot_render_summary_md(plan.bundle.annotation, bdir)
+            let clean_reason = ahf_clean_line(reason.trim())
+            let what = arec_preserved_label(has_video, has_audio, has_notes)
+            summary_md.push("\nRecovery note: video recording did not finish cleanly")
+            if clean_reason.len() > 0 {
+                summary_md.push(" (${clean_reason})")
+            }
+            summary_md.push(". Preserved ${what}.\n")
+            let summary_ok = dir_ok && aact_write_text_atomic(path_join(bdir, "summary.md"), summary_md)
+            let manifest_ok = dir_ok && summary_ok && (annot_publish_manifest(bdir, plan.bundle) is .Ok)
+            aact_reset(mut rt)
+            rt.last_bundle_dir = bdir.clone()
+            return .Recovered { bundle_dir: bdir, has_video, has_audio, has_notes, manifest_ok }
+        }
+    }
+    if annot_rec_status_terminal(rec_status) {
+        aact_reset(mut rt)
+        aact_remove_dir_safe(bdir)
+        .Removed
+    } else {
+        rt.phase = .Cancelling
+        rt.discard_on_finish = true
+        rt.pending_stop = false
+        rt.pcm_16k = []
+        rt.strokes_tsv = ""
+        .DeferredRemove
+    }
+}
+
+priv fn annot_format_failure_message(reason: str, outcome: AnnotFailureOutcome) -> str {
+    match outcome {
+        .Recovered { bundle_dir, has_video, has_audio, has_notes, manifest_ok } => {
+            let leaf = apip_path_leaf(ast_strip_trailing(bundle_dir))
+            let label = if leaf.len() > 0 { leaf } else { bundle_dir.clone() }
+            let what = arec_preserved_label(has_video, has_audio, has_notes)
+            if manifest_ok {
+                "Video failed (${reason}). Saved ${what} to ${label}."
+            } else {
+                "Video failed (${reason}). Kept partial files in ${label}."
+            }
+        }
+        .Removed => reason.clone()
+        .DeferredRemove => reason.clone()
+    }
+}

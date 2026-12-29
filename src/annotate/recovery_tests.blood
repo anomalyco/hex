@@ -1,0 +1,180 @@
+/// Regression tests for Annotate failure recovery and deferred bundle removal (#4809).
+namespace hex
+
+priv fn art_make_rt(bdir: str, id: str, phase: AnnotPhase) -> LiveAnnotRuntime {
+    LiveAnnotRuntime {
+        phase,
+        id: id.clone(),
+        bundle_dir: bdir.clone(),
+        video_path: path_join(bdir, ANNOT_VIDEO_FILE),
+        created_at_ms: 1_700_000_000_000u64,
+        stopped_at_ms: 1_700_000_150_000u64,
+        app_name: "Example",
+        bundle_id: "com.example.app",
+        window_title: "Demo Window",
+        frame_w: 1280,
+        frame_h: 720,
+    }
+}
+
+priv fn art_sample_stroke_tsv() -> str {
+    "500\t900\t1280\t720\tink\t#ff3b30\t4.0\t1000,2000,0,5000,2000,400\n"
+}
+
+test "annot recovery preserves audio, strokes, summary, and decodable manifest on failure" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-annot-rec-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let bdir = path_join(root, "1700000000000-00000000000000010000000000000002.hexannotation")
+        assert atst_mkdir(bdir)
+
+        let rt = art_make_rt(bdir, "rec-audio-ink", .Finalizing)
+        rt.pcm_16k = Vec.filled<f32>(3200, 0.05f32)
+        rt.clock.audio_started = true
+        rt.clock.audio_start_offset_ms = 20
+        rt.strokes_tsv = art_sample_stroke_tsv()
+
+        let outcome = annot_handle_failure_rt(mut rt, "Timed out finalizing recording", 1_700_000_185_000u64, 5u64)
+        assert outcome is .Recovered { has_video: false, has_audio: true, has_notes: true, manifest_ok: true, .. }
+        assert rt.phase is .Idle
+        assert rt.last_bundle_dir == bdir
+        assert rt.pcm_16k.len() == 0
+
+        let msg = annot_format_failure_message("Timed out finalizing recording", outcome)
+        assert msg.contains("Video failed (Timed out finalizing recording).")
+        assert msg.contains("Saved audio & notes to 1700000000000-00000000000000010000000000000002.hexannotation.")
+
+        assert annot_file_nonempty(path_join(bdir, ANNOT_AUDIO_FILE))
+        assert annot_file_nonempty(path_join(bdir, "summary.md"))
+        assert annot_file_nonempty(path_join(bdir, "annotation.json"))
+
+        let summary = std.sys.Fs.read_text(path_join(bdir, "summary.md"))?
+        assert summary.contains("Recovery note: video recording did not finish cleanly (Timed out finalizing recording).")
+        assert summary.contains("Preserved audio & notes.")
+
+        let (pkg, is_legacy) = match annot_read_dir(bdir) {
+            .Ok(v) => v
+            .Err(e) => {
+                assert e == ""
+                (AnnotationPackage {}, false)
+            }
+        }
+        assert !is_legacy
+        assert pkg.annotation.id == "rec-audio-ink"
+        assert pkg.annotation.video == ""
+        assert pkg.annotation.audio == ANNOT_AUDIO_FILE
+        assert pkg.annotation.contact_sheet == ""
+        assert pkg.annotation.keyframes.len() == 0
+        assert pkg.annotation.strokes.len() == 1
+        assert pkg.annotation.marks.len() == 1
+        assert pkg.annotation.marks[0].frame == ""
+        assert pkg.annotation.target.bundle_id == "com.example.app"
+
+        let roots: Vec<str> = [root.clone()]
+        let found = annot_discover(roots.view_of())
+        assert found.len() == 1
+        assert found[0].id == "rec-audio-ink"
+        assert !found[0].has_video
+        assert found[0].has_audio
+    }
+}
+
+test "annot recovery preserves strokes-only and audio-only bundles and keeps non-empty video" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-annot-rec2-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+
+        // Strokes only during .Recording failure (rst == 0)
+        let ink_dir = path_join(root, "ink.hexannotation")
+        assert atst_mkdir(ink_dir)
+        let rt_ink = art_make_rt(ink_dir, "rec-ink", .Recording)
+        rt_ink.strokes_tsv = art_sample_stroke_tsv()
+        let out_ink = annot_handle_failure_rt(mut rt_ink, "Screen capture stopped unexpectedly", 1_700_000_150_000u64, 0u64)
+        assert out_ink is .Recovered { has_video: false, has_audio: false, has_notes: true, manifest_ok: true, .. }
+        assert !annot_file_nonempty(path_join(ink_dir, ANNOT_AUDIO_FILE))
+        assert annot_read_dir(ink_dir) is .Ok
+        assert annot_format_failure_message("err", out_ink) == "Video failed (err). Saved notes to ink.hexannotation."
+
+        // Audio only during .Finalizing timeout while recorder is still non-terminal (rst == 4)
+        let aud_dir = path_join(root, "aud.hexannotation")
+        assert atst_mkdir(aud_dir)
+        let rt_aud = art_make_rt(aud_dir, "rec-aud", .Finalizing)
+        rt_aud.pcm_16k = Vec.filled<f32>(ANNOT_MIN_AUDIO_SAMPLES, 0.01f32)
+        let out_aud = annot_handle_failure_rt(mut rt_aud, "Annotation recording timed out while finishing.", 1_700_000_185_000u64, 4u64)
+        assert out_aud is .Recovered { has_video: false, has_audio: true, has_notes: false, manifest_ok: true, .. }
+        assert rt_aud.phase is .Idle
+        assert annot_file_nonempty(path_join(aud_dir, ANNOT_AUDIO_FILE))
+        assert annot_read_dir(aud_dir) is .Ok
+
+        // Non-empty recording.mp4 kept with video == "recording.mp4"
+        let vid_dir = path_join(root, "vid.hexannotation")
+        assert atst_mkdir(vid_dir)
+        assert atst_write(path_join(vid_dir, ANNOT_VIDEO_FILE), "mp4-bytes")
+        let rt_vid = art_make_rt(vid_dir, "rec-vid", .Finalizing)
+        let out_vid = annot_handle_failure_rt(mut rt_vid, "Annotation recording failed.", 1_700_000_150_000u64, 5u64)
+        assert out_vid is .Recovered { has_video: true, has_audio: false, has_notes: false, manifest_ok: true, .. }
+        let (vpkg, _) = match annot_read_dir(vid_dir) {
+            .Ok(v) => v
+            .Err(_) => (AnnotationPackage {}, false)
+        }
+        assert vpkg.annotation.video == ANNOT_VIDEO_FILE
+    }
+}
+
+test "annot recovery removes empty bundle only when terminal and always discards explicit cancel" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-annot-rec3-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+
+        // Empty failure while recorder is still stopping (rst == 4): MUST NOT unlink bundle_dir.
+        let busy_dir = path_join(root, "busy.hexannotation")
+        assert atst_mkdir(busy_dir)
+        assert atst_mkdir(path_join(busy_dir, ".hex-rec-abc123"))
+        let rt_busy = art_make_rt(busy_dir, "rec-busy", .Finalizing)
+        rt_busy.pcm_16k = Vec.filled<f32>(100, 0.0f32)
+        let out_busy = annot_handle_failure_rt(mut rt_busy, "Timed out", 1_700_000_185_000u64, 4u64)
+        assert out_busy is .DeferredRemove
+        assert rt_busy.phase is .Cancelling
+        assert rt_busy.discard_on_finish
+        assert rt_busy.bundle_dir == busy_dir
+        assert std.sys.Fs.exists(busy_dir)?
+        assert annot_format_failure_message("Timed out", out_busy) == "Timed out"
+
+        // Once recorder becomes terminal (rst == 5), empty bundle is cleaned up.
+        let out_done = annot_handle_failure_rt(mut rt_busy, "Timed out", 1_700_000_186_000u64, 5u64)
+        assert out_done is .Removed
+        assert rt_busy.phase is .Idle
+        assert !(std.sys.Fs.exists(busy_dir)?)
+
+        // Cleared strokes with no audio count as empty.
+        let clr_dir = path_join(root, "cleared.hexannotation")
+        assert atst_mkdir(clr_dir)
+        let rt_clr = art_make_rt(clr_dir, "rec-clr", .Finalizing)
+        let clr_tsv = art_sample_stroke_tsv()
+        clr_tsv.push("1000\t1000\t1280\t720\tclear\t#000000\t1.0\t0,0,0\n")
+        rt_clr.strokes_tsv = clr_tsv
+        let out_clr = annot_handle_failure_rt(mut rt_clr, "No video", 1_700_000_150_000u64, 0u64)
+        assert out_clr is .Removed
+        assert !(std.sys.Fs.exists(clr_dir)?)
+
+        // Explicit user cancel deletes bundle even when audio and strokes are present (once terminal).
+        let can_dir = path_join(root, "cancel.hexannotation")
+        assert atst_mkdir(can_dir)
+        let rt_can = art_make_rt(can_dir, "rec-can", .Recording)
+        rt_can.discard_on_finish = true
+        rt_can.pcm_16k = Vec.filled<f32>(4000, 0.1f32)
+        rt_can.strokes_tsv = art_sample_stroke_tsv()
+        let out_can_busy = annot_handle_failure_rt(mut rt_can, "Cancelled", 1_700_000_150_000u64, 4u64)
+        assert out_can_busy is .DeferredRemove
+        assert std.sys.Fs.exists(can_dir)?
+        let out_can = annot_handle_failure_rt(mut rt_can, "Cancelled", 1_700_000_151_000u64, 0u64)
+        assert out_can is .Removed
+        assert !(std.sys.Fs.exists(can_dir)?)
+
+        // Finalize timeout leaves headroom above native stopCapture (6 s) + finishWriting (20 s).
+        assert ANNOT_FINALIZE_TIMEOUT_MS > 26_000u64
+    }
+}

@@ -138,6 +138,21 @@ priv fn aact_report_error(mut app: LiveRuntime, msg: str, show_toast: bool) need
     }
 }
 
+priv fn aact_fail_or_recover(mut app: LiveRuntime, reason: str, now_ms: u64, rec_status: u64, close_overlay: bool)
+    needs { hex_host.StatusHost, std.sys.Fs }
+{
+    aact_drain_strokes(mut app.annot)
+    if close_overlay { host_annot_overlay_close() }
+    let outcome = annot_handle_failure_rt(mut app.annot, reason, now_ms, rec_status)
+    if outcome is .Recovered { .. } {
+        app.capture.disk_cache.invalidate()
+        app.history.captures.needs_refresh = true
+    }
+    let msg = annot_format_failure_message(reason, outcome)
+    aact_report_error(mut app, msg, true)
+    app.menu.last_refresh_ns = 0
+}
+
 priv fn aact_remove_dir_safe(dir: str) needs { std.sys.Fs } {
     if dir.len() == 0 || dir == "/" || !dir.ends_with(".hexannotation") { return }
     if (try std.sys.Fs.read_link(dir)).is_ok() { return }
@@ -361,25 +376,6 @@ priv fn aact_publish_bundle(
 priv fn aact_finalize_bundle(mut app: LiveRuntime, now_ms: u64, now_ns: u64)
     needs { hex_host.PasteHost, hex_host.StatusHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs }
 {
-    let from_transcribing = app.annot.phase is .Transcribing
-    let bdir = app.annot.bundle_dir.clone()
-    let vpath = app.annot.video_path.clone()
-    let id = app.annot.id.clone()
-    let created = app.annot.created_at_ms
-    let clk = std.mem.replace(mut app.annot.clock, AnnotAudioClock {})
-    let end_ms = if app.annot.stopped_at_ms > 0 { app.annot.stopped_at_ms } else { now_ms }
-    let dur = if clk.cap_start_ns > 0 && clk.cap_stop_ns > clk.cap_start_ns {
-        (clk.cap_stop_ns - clk.cap_start_ns) / 1_000_000
-    } else if end_ms > created {
-        end_ms - created
-    } else {
-        0u64
-    }
-    let tsv = app.annot.strokes_tsv.clone()
-    let transcript = app.annot.transcript.clone()
-    let fw = app.annot.frame_w
-    let fh = app.annot.frame_h
-    let video_offset = akf_sat_add(host_screen_rec_video_offset_ms(), clk.rec_start_lag_ms).to_i64()
     if app.annot.title_tok != 0 {
         if host_ax_title_poll(app.annot.title_tok) is .Some(t) {
             app.annot.window_title = t
@@ -392,21 +388,30 @@ priv fn aact_finalize_bundle(mut app: LiveRuntime, now_ms: u64, now_ns: u64)
             app.annot.url_tok = 0
         }
     }
+    let vpath = app.annot.video_path.clone()
+    if !annot_file_nonempty(vpath) {
+        aact_fail_or_recover(mut app, "Annotation recording produced no video.", now_ms, host_screen_rec_status(), false)
+        return
+    }
+    let from_transcribing = app.annot.phase is .Transcribing
+    let bdir = app.annot.bundle_dir.clone()
+    let id = app.annot.id.clone()
+    let created = app.annot.created_at_ms
+    let clk = std.mem.replace(mut app.annot.clock, AnnotAudioClock {})
+    let dur = annot_compute_duration_ms(clk, created, app.annot.stopped_at_ms, now_ms)
+    let tsv = app.annot.strokes_tsv.clone()
+    let transcript = app.annot.transcript.clone()
+    let fw = app.annot.frame_w
+    let fh = app.annot.frame_h
+    let video_offset = akf_sat_add(host_screen_rec_video_offset_ms(), clk.rec_start_lag_ms).to_i64()
     let app_name = app.annot.app_name.clone()
     let bundle_id = app.annot.bundle_id.clone()
     let window_title = app.annot.window_title.clone()
     let page_url = app.annot.page_url.clone()
-    let has_video: bool = try { std.sys.Fs.stat(vpath)?.len > 0 } catch { std.sys.IoError { .. } => false }
-    if !has_video {
-        aact_reset(mut app.annot)
-        aact_remove_dir_safe(bdir)
-        aact_report_error(mut app, "Annotation recording produced no video.", true)
-        return
-    }
     let pcm_len = app.annot.pcm_16k.len()
     let audio_stopped_ms = annot_resolve_audio_stopped_ms(clk, pcm_len, dur)
     let has_audio = false
-    if pcm_len >= 1600u64 {
+    if pcm_len >= ANNOT_MIN_AUDIO_SAMPLES {
         let wav = annot_encode_wav_with_lead(app.annot.pcm_16k.view_of(), clk.audio_start_offset_ms)
         has_audio = try {
             std.sys.Fs.write("${bdir}/audio.wav", wav)?
@@ -524,15 +529,10 @@ priv fn step_live_annotate(mut app: LiveRuntime, now_ms: u64, now_ns: u64, mic_l
         }
         if !skip_rec_poll {
             let rst = host_screen_rec_status()
-            if rst == 0 || rst == 5 {
-                let bdir = app.annot.bundle_dir.clone()
+            if annot_rec_status_terminal(rst) {
                 let err = host_screen_rec_last_error()
-                host_annot_overlay_close()
-                aact_reset(mut app.annot)
-                aact_remove_dir_safe(bdir)
                 let msg = if err.len() > 0 { err } else if rst == 0 { "Annotation recording stopped unexpectedly." } else { "Annotation recording failed." }
-                aact_report_error(mut app, msg, true)
-                app.menu.last_refresh_ns = 0
+                aact_fail_or_recover(mut app, msg, now_ms, rst, true)
             }
         }
         return
@@ -616,20 +616,13 @@ priv fn step_live_annotate(mut app: LiveRuntime, now_ms: u64, now_ns: u64, mic_l
                 app.menu.last_refresh_ns = 0
             }
         } else if rst == 5 {
-            let bdir = app.annot.bundle_dir.clone()
             let err = host_screen_rec_last_error()
-            aact_reset(mut app.annot)
-            aact_remove_dir_safe(bdir)
             let msg = if err.len() > 0 { err } else { "Annotation recording failed." }
-            aact_report_error(mut app, msg, true)
-            app.menu.last_refresh_ns = 0
-        } else if app.annot.stopped_at_ms > 0 && now_ms > app.annot.stopped_at_ms && (now_ms - app.annot.stopped_at_ms) >= 30_000u64 {
+            aact_fail_or_recover(mut app, msg, now_ms, rst, false)
+        } else if app.annot.stopped_at_ms > 0 && now_ms > app.annot.stopped_at_ms && (now_ms - app.annot.stopped_at_ms) >= ANNOT_FINALIZE_TIMEOUT_MS {
             let _ = host_screen_rec_stop(true)
-            let bdir = app.annot.bundle_dir.clone()
-            aact_reset(mut app.annot)
-            aact_remove_dir_safe(bdir)
-            aact_report_error(mut app, "Annotation recording timed out while finishing.", true)
-            app.menu.last_refresh_ns = 0
+            let rst_after = host_screen_rec_status()
+            aact_fail_or_recover(mut app, "Annotation recording timed out while finishing.", now_ms, rst_after, false)
         }
         return
     }
