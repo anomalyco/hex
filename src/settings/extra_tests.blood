@@ -327,7 +327,10 @@ test "hud_visible defaults true, Off collapses Appearance and preserves live_pre
     let st = HistoryUiState.new()
     st.tab = .AppIcon
     assert !appearance_scope_visible(st, false, true) && !appearance_scope_visible(st, false, false)
-    assert appearance_scope_visible(st, true, true)
+    assert st.window_active && appearance_scope_visible(st, true, true)
+    st.window_active = false
+    assert !appearance_scope_visible(st, true, true) && !appearance_scope_visible(st, true, false)
+    st.window_active = true
     assert theme_row(st, off).y == appearance_controls_rect(st.width, appearance_scope_top(st), off).y + DS_ROW_H + DS_SECTION_GAP
 
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
@@ -347,6 +350,31 @@ test "hud_visible defaults true, Off collapses Appearance and preserves live_pre
         let reload = false
         assert ctl_set_setting(mut app, "hud_visible", "1", false, 0, mut db, mut reload) == "ok hud_visible=1\n"
         assert app.settings.hud_visible && app.settings.live_preview
+    }
+}
+
+test "Appearance live preview pauses on EV_BLUR and resumes on EV_FOCUS" {
+    provide { ui.WindowHost } {
+        let st = HistoryUiState.new()
+        let snap = SettingsSnap {}
+        st.tab = .AppIcon
+        st.window_active = true
+        st.dirty = false
+        assert appearance_scope_visible(st, true, true)
+        assert appearance_scope_visible(st, true, false)
+
+        let blur = ui.engine.HostEvent { kind: ui.engine.EV_BLUR, mods: 0, a: 0, b: 0, t_ns: 0 }
+        assert companion_handle_event(mut st, snap, blur) == .None
+        assert !st.window_active && st.dirty
+        assert !appearance_scope_visible(st, true, true)
+        assert !appearance_scope_visible(st, true, false)
+
+        st.dirty = false
+        let focus = ui.engine.HostEvent { kind: ui.engine.EV_FOCUS, mods: 0, a: 0, b: 0, t_ns: 0 }
+        assert companion_handle_event(mut st, snap, focus) == .None
+        assert st.window_active && st.dirty
+        assert appearance_scope_visible(st, true, true)
+        assert appearance_scope_visible(st, true, false)
     }
 }
 

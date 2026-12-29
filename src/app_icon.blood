@@ -67,11 +67,12 @@ priv fn appearance_scope_top(st: HistoryUiState) -> f32 {
     DS_HEADER_H - st.page_scroll
 }
 
-/// True while a live preview is scrolled into view: the stage with Live Words, the stage or any
-/// style row with the waveform (no idle 120 Hz ticks when Off or scrolled past).
+/// True while the window is active and a live preview is scrolled into view: the stage with Live
+/// Words, or the stage/style rows with the waveform (no 120 Hz ticks when Off, unfocused/minimized,
+/// or scrolled past).
 @budget(max_heap_allocs: 0)
 priv fn appearance_scope_visible(st: HistoryUiState, hud_visible: bool, live_preview: bool) -> bool {
-    if !hud_visible || !(st.tab is .AppIcon) { return false }
+    if !hud_visible || !st.window_active || !(st.tab is .AppIcon) { return false }
     let top = appearance_scope_top(st)
     let bottom = if live_preview {
         top + appearance_stage_h(true)
