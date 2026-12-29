@@ -13,6 +13,7 @@ priv enum CaptureSettingAction {
     ToggleSaveFile
     ToggleQuickAccess
     CycleCorner
+    CycleStackOrder
     ToggleAutoClose
     ToggleConfirmDelete
     ToggleFreeze
@@ -104,6 +105,7 @@ priv enum CsvShotRow {
     SaveFile
     QuickAccess
     Corner
+    StackOrder
     AutoClose
     ConfirmDelete
     Freeze
@@ -121,6 +123,7 @@ priv fn csv_shot_rows(format: CaptureFormat) -> Vec<CsvShotRow> {
     if host_overlays_supported() {
         rows.push(.QuickAccess)
         rows.push(.Corner)
+        rows.push(.StackOrder)
         rows.push(.AutoClose)
         rows.push(.ConfirmDelete)
         rows.push(.Freeze)
@@ -285,6 +288,7 @@ priv fn draw_capture_settings_panel(
             CsvShotRow.SaveFile => csv_draw_switch_row(mut fb, mut tb, row, "Save to disk", data.cfg.save_file, p, clip, pal)
             CsvShotRow.QuickAccess => csv_draw_switch_row(mut fb, mut tb, row, "Quick-access preview", data.cfg.quick_access, p, clip, pal)
             CsvShotRow.Corner => csv_draw_button_row(mut fb, mut tb, row, "Preview corner", "", csv_corner_label(data.cfg.stack_corner), p, clip, pal)
+            CsvShotRow.StackOrder => csv_draw_button_row(mut fb, mut tb, row, "Stack order", "", data.cfg.stack_order.label_for_corner(data.cfg.stack_corner), p, clip, pal)
             CsvShotRow.AutoClose => csv_draw_switch_detail_row(mut fb, mut tb, row, "Auto-close quick-access cards", "Close after 30 s when idle; pauses while hovering", data.auto_close, p, clip, pal)
             CsvShotRow.ConfirmDelete => {
                 let del_sub = if std.os.windows() { "Ask before moving a card’s file to Recycle Bin" } else { "Ask before moving a card’s file to Trash" }
@@ -374,6 +378,7 @@ priv fn capture_settings_panel_click(
             CsvShotRow.SaveFile => if csv_switch_hit(row, x, y) { return .Some(CaptureSettingAction.ToggleSaveFile) }
             CsvShotRow.QuickAccess => if csv_switch_hit(row, x, y) { return .Some(CaptureSettingAction.ToggleQuickAccess) }
             CsvShotRow.Corner => if csv_button_hit(row, "", csv_corner_label(data.cfg.stack_corner), x, y) { return .Some(CaptureSettingAction.CycleCorner) }
+            CsvShotRow.StackOrder => if csv_button_hit(row, "", data.cfg.stack_order.label_for_corner(data.cfg.stack_corner), x, y) { return .Some(CaptureSettingAction.CycleStackOrder) }
             CsvShotRow.AutoClose => if csv_switch_hit(row, x, y) { return .Some(CaptureSettingAction.ToggleAutoClose) }
             CsvShotRow.ConfirmDelete => if csv_switch_hit(row, x, y) { return .Some(CaptureSettingAction.ToggleConfirmDelete) }
             CsvShotRow.Freeze => if csv_switch_hit(row, x, y) { return .Some(CaptureSettingAction.ToggleFreeze) }

@@ -61,7 +61,7 @@ $(cache)/screen_ocr_tests: $(mac)/tests/screen_ocr_tests.m $(mac)/screen_ocr_mac
 $(cache)/paste_picker_tests: $(mac)/tests/paste_picker_tests.m $(mac)/paste_picker_mac.m $(mac)/paste_picker_glass.h $(glass) $(mac)/hex_host.h | $(cache)
 	clang $(flags) -mmacosx-version-min=15.0 $(mac)/tests/paste_picker_tests.m -framework AppKit -framework AVFoundation -framework CoreGraphics -framework CoreMedia -framework CoreText -framework Foundation -framework QuartzCore -o $@
 
-$(cache)/thumb_stack_tests: $(mac)/tests/thumb_stack_tests.m $(mac)/thumb_stack_mac.m $(glass) $(mac)/hex_host.h | $(cache)
+$(cache)/thumb_stack_tests: $(mac)/tests/thumb_stack_tests.m $(mac)/thumb_stack_mac.m $(mac)/thumb_stack_geom.h $(mac)/thumb_stack_views.h $(glass) $(mac)/hex_host.h | $(cache)
 	clang $(flags) -mmacosx-version-min=15.0 $(mac)/tests/thumb_stack_tests.m -framework AppKit -framework AVFoundation -framework CoreGraphics -framework CoreImage -framework CoreMedia -framework CoreText -framework Foundation -framework ImageIO -framework QuartzCore -o $@
 
 $(cache)/download_host_tests: $(mac)/tests/download_host_tests.m $(mac)/download_mac.m $(mac)/hex_host.h | $(cache)

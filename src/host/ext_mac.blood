@@ -692,6 +692,15 @@ priv fn host_thumb_resolve_delete(path: str, deleted: bool) needs { hex_host.Sta
     let _ = hex_host.StatusHost.thumb_resolve_delete(pb.view_of(), if deleted { 1u64 } else { 0u64 })
 }
 
+priv fn host_thumb_set_stack_order(order: u64) needs { hex_host.StatusHost } {
+    let _ = hex_host.StatusHost.thumb_set_stack_order(order)
+}
+
+priv fn host_thumb_show_hint(text: str) needs { hex_host.StatusHost } {
+    let tb = std.bytes.of_str(text)
+    let _ = hex_host.StatusHost.thumb_show_hint(tb.view_of())
+}
+
 priv fn host_pin_open(path: str) -> bool needs { hex_host.StatusHost } {
     let pb = std.bytes.of_str(path)
     hex_host.StatusHost.pin_open(pb.view_of()) != 0

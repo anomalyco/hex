@@ -600,6 +600,8 @@ priv fn step_live_capture(mut app: LiveRuntime, now_ms: u64)
             let _ = host_pin_open(path)
         } else if act == 5 {
             let _ = host_reveal_path(path, true)
+        } else if act == THUMB_ACT_PLAY || act == THUMB_ACT_DISMISS {
+            qa_handle_thumb_extra_action(mut app, act, path)
         } else if act == 4 {
             let _ = cap_trash_thumb_path(mut app, path)
         }
