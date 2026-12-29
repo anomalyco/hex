@@ -442,6 +442,16 @@ pub fn win_pick_open_file(title: [u8], exts_csv: [u8], mut out: [u8]) -> u64 {
 }
 
 @target(os: "windows")
+@export("hex_mac_pick_folder")
+pub fn win_pick_folder(title: [u8], mut out: [u8]) -> u64 {
+    if out.len() < 2 { return 0 }
+    let empty: [u8] = []
+    provide { WinShim } {
+        WinShim.file_dialog(1, title, empty, empty, mut out)
+    }
+}
+
+@target(os: "windows")
 @export("hex_mac_pick_save_file")
 pub fn win_pick_save_file(title: [u8], default_name: [u8], exts_csv: [u8], mut out: [u8]) -> u64 {
     if out.len() < 2 { return 0 }

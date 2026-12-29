@@ -764,8 +764,10 @@ static void test_hud_glass_slots(void) {
     hud_glass[0] = (HexGlassSlot){ 0 };
 }
 #import "picker_ocr_tests.h"
+#import "overlay_sharing_tests.h"
 int main(void) {
     @autoreleasepool {
+        test_overlay_sharing();
         test_voice();
         test_glass();
         test_hud_glass_slots();

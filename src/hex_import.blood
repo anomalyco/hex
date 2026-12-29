@@ -33,6 +33,7 @@ priv struct HexImportPreview {
     saw_extra_hotkeys: bool = false
     skipped: Vec<str> = []
     routing: HexImportedRouting = HexImportedRouting {}
+    capture: HexImportedCapture = HexImportedCapture {}
 }
 
 /// Allowlisted subset of Rust Hex's `capture.routing` (never copies `jevApiKey` or secrets).
@@ -131,6 +132,12 @@ priv fn himp_walk_object(val: std.json.Cursor, mut p: HexImportPreview, mut st: 
                     himp_handle_modes_hotkey_field(f.key_str()?, f.value, mut p, mut st)?
                     continue
                 }
+                if is_root && f.key_eq("screenshots") {
+                    if himp_take_bit(mut st, HIMP_BIT_SCREENSHOTS) {
+                        himp_parse_screenshots_obj(f.value, mut p.capture, mut p.skipped)?
+                    }
+                    continue
+                }
                 if is_root && f.key_eq("labs") { himp_scan_labs_more_dictation_shortcuts(f.value, mut st)? }
                 if f.key_eq("clean_up_what_i_say") {
                     if himp_take_bit(mut st, HIMP_BIT_CLEANUP_ENABLED) { p.cleanup_enabled = himp_as_bool(f.value) }
@@ -157,7 +164,7 @@ priv fn himp_walk_object(val: std.json.Cursor, mut p: HexImportPreview, mut st: 
                 } else if f.key_eq("vocabulary") {
                     if himp_take_bit(mut st, HIMP_BIT_VOCABULARY) { himp_parse_vocab_terms(f.value, mut st.vocab_terms)? }
                 } else if f.key_eq("capture") {
-                    if himp_take_bit(mut st, HIMP_BIT_CAPTURE) { himp_parse_capture_routing(f.value, mut p.routing)? }
+                    if himp_take_bit(mut st, HIMP_BIT_CAPTURE) { himp_parse_capture_obj(f.value, mut p.routing, mut p.capture)? }
                 } else if f.key_eq("release_microphone_while_idle") {
                     if himp_take_bit(mut st, HIMP_BIT_RELEASE_MIC_IDLE) {
                         if himp_as_bool(f.value) is .Some(v) { p.keep_mic_open = .Some(!v) }
@@ -432,15 +439,20 @@ priv fn himp_parse_routing_obj(val: std.json.Cursor, mut out: HexImportedRouting
     }
 }
 
-priv fn himp_parse_capture_routing(val: std.json.Cursor, mut out: HexImportedRouting) fails { std.json.Bad } {
+priv fn himp_parse_capture_obj(val: std.json.Cursor, mut routing: HexImportedRouting, mut cap: HexImportedCapture) fails { std.json.Bad } {
     if !(val.kind()? is .Object) { return }
     let cur = val
+    let saw_routing = false
+    let saw_show_overlays = false
     loop {
         match cur.next_field()? {
             .Some(f) => {
-                if f.key_eq("routing") {
-                    himp_parse_routing_obj(f.value, mut out)?
-                    return
+                if !saw_routing && f.key_eq("routing") {
+                    saw_routing = true
+                    himp_parse_routing_obj(f.value, mut routing)?
+                } else if !saw_show_overlays && f.key_eq("show_overlays_in_recordings") {
+                    saw_show_overlays = true
+                    cap.show_overlays_in_recordings = himp_as_bool(f.value)
                 }
             }
             .None => break

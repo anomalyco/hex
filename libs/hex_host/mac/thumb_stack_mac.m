@@ -519,7 +519,7 @@ static NSPanel *makeThumbPanel(ThumbCardView *card) {
     NSRect f = NSMakeRect(0, 0, kCardW, kCardH);
     NSPanel *p = [[NSPanel alloc] initWithContentRect:f styleMask:(NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel)
                                               backing:NSBackingStoreBuffered defer:NO];
-    p.level = NSFloatingWindowLevel; p.sharingType = NSWindowSharingNone;
+    p.level = NSFloatingWindowLevel; hg_overlay_apply_sharing(p);
     p.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorStationary |
                            NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorIgnoresCycle;
     p.opaque = NO; p.backgroundColor = [NSColor clearColor]; p.hasShadow = YES; p.hidesOnDeactivate = NO;

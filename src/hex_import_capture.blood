@@ -1,0 +1,337 @@
+/// Read-only Rust Hex `settings.json` importer for `screenshots.*` and
+/// `capture.show_overlays_in_recordings`. Validates/clamps untrusted values,
+/// ignores unknown or missing keys, and uses first-seen semantics per key.
+namespace hex
+
+@derive(Eq, Show)
+priv enum HexImportedFolder {
+    Absent
+    Default
+    Custom(str)
+}
+
+priv struct HexImportedCapture {
+    format: Option<CaptureFormat> = .None
+    jpeg_quality: Option<u64> = .None
+    freeze_screen: Option<bool> = .None
+    timer_seconds: Option<u64> = .None
+    scale_1x: Option<bool> = .None
+    save_file: Option<bool> = .None
+    copy_file: Option<bool> = .None
+    quick_access: Option<bool> = .None
+    folder: HexImportedFolder = .Absent
+    stack_corner: Option<CapsuleCorner> = .None
+    auto_close: Option<bool> = .None
+    confirm_delete: Option<bool> = .None
+    record_mic: Option<bool> = .None
+    record_sys_audio: Option<bool> = .None
+    record_codec: Option<RecordCodec> = .None
+    frame_rate: Option<u64> = .None
+    max_resolution: Option<u64> = .None
+    record_save_file: Option<bool> = .None
+    record_copy_file: Option<bool> = .None
+    record_quick_access: Option<bool> = .None
+    show_overlays_in_recordings: Option<bool> = .None
+    area_hotkey: HexImportedOptionalHotkey = .Absent
+    window_hotkey: HexImportedOptionalHotkey = .Absent
+    screen_hotkey: HexImportedOptionalHotkey = .Absent
+    text_hotkey: HexImportedOptionalHotkey = .Absent
+    record_hotkey: HexImportedOptionalHotkey = .Absent
+}
+
+priv fn himp_cap_take(mut mask: u64, bit: u64) -> bool {
+    let flag = 1u64 << bit
+    if (mask & flag) != 0 { return false }
+    mask = mask | flag
+    true
+}
+
+priv fn himp_as_u64(val: std.json.Cursor) -> Option<u64> {
+    try {
+        .Some(val.as_u64()?)
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+}
+
+priv fn himp_parse_cap_format(val: std.json.Cursor) -> Option<CaptureFormat> {
+    let .Some(s) = himp_as_str(val) else { return .None }
+    match std.text.lower(s.trim()) {
+        "png" => .Some(.Png)
+        "jpeg" | "jpg" => .Some(.Jpeg)
+        _ => .None
+    }
+}
+
+priv fn himp_parse_cap_codec(val: std.json.Cursor) -> Option<RecordCodec> {
+    let .Some(s) = himp_as_str(val) else { return .None }
+    match std.text.lower(s.trim()) {
+        "h264" => .Some(.H264)
+        "hevc" => .Some(.Hevc)
+        _ => .None
+    }
+}
+
+priv fn himp_parse_cap_corner(val: std.json.Cursor) -> Option<CapsuleCorner> {
+    let .Some(s) = himp_as_str(val) else { return .None }
+    match std.text.lower(s.trim()) {
+        "bottom_left" | "bottom-left" => .Some(.BottomLeft)
+        "bottom_right" | "bottom-right" => .Some(.BottomRight)
+        "top_left" | "top-left" => .Some(.TopLeft)
+        "top_right" | "top-right" => .Some(.TopRight)
+        _ => .None
+    }
+}
+
+priv fn himp_parse_cap_max_res(val: std.json.Cursor) -> Option<u64> {
+    let .Some(s) = himp_as_str(val) else { return .None }
+    match std.text.lower(s.trim()) {
+        "original" => .Some(0u64)
+        "720p" => .Some(720u64)
+        "1080p" => .Some(1080u64)
+        "1440p" => .Some(1440u64)
+        _ => .None
+    }
+}
+
+priv fn himp_parse_cap_jpeg_quality(val: std.json.Cursor) -> Option<u64> {
+    let .Some(v) = himp_as_u64(val) else { return .None }
+    if v < 1u64 { .Some(1u64) }
+    else if v > 100u64 { .Some(100u64) }
+    else { .Some(v) }
+}
+
+priv fn himp_parse_cap_timer(val: std.json.Cursor) -> Option<u64> {
+    let .Some(v) = himp_as_u64(val) else { return .None }
+    match v {
+        0 | 2 | 3 | 5 | 10 => .Some(v)
+        _ => .None
+    }
+}
+
+priv fn himp_parse_cap_fps(val: std.json.Cursor) -> Option<u64> {
+    let .Some(v) = himp_as_u64(val) else { return .None }
+    match v {
+        24 | 30 | 60 => .Some(v)
+        _ => .None
+    }
+}
+
+priv fn himp_has_ascii_ctrl(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 0x20u8 || b == 0x7fu8 { return true }
+    }
+    false
+}
+
+/// Rust Hex stores `screenshots.record_microphone` as `"none"`, `"default"`, or an input device name.
+priv fn himp_parse_cap_record_mic(val: std.json.Cursor) -> Option<bool> {
+    let .Some(s) = himp_as_str(val) else { return .None }
+    let t = s.trim()
+    if t.len() == 0 || t.len() > 256 || himp_has_ascii_ctrl(t) { return .None }
+    if std.text.lower(t) == "none" { .Some(false) } else { .Some(true) }
+}
+
+priv fn himp_parse_cap_folder(val: std.json.Cursor) -> HexImportedFolder fails { std.json.Bad } {
+    if val.kind()? is .Null { return .Default }
+    let .Some(s) = himp_as_str(val) else { return .Absent }
+    if s.trim().len() == 0 { return .Default }
+    match capture_validate_folder(s) {
+        .Some(clean) => .Custom(clean)
+        .None => .Absent
+    }
+}
+
+priv fn himp_parse_cap_hotkey(val: std.json.Cursor, label: str, mut skipped: Vec<str>) -> HexImportedOptionalHotkey fails { std.json.Bad } {
+    if val.kind()? is .Null { return .Disabled }
+    if himp_parse_hotkey_binding(val)? is .Some(raw_b) {
+        let cand = raw_b
+        cand.mode = .Tap
+        if parse_optional_hotkey_setting(cand.slug()) is .Some(valid) {
+            return .Bound(valid)
+        }
+    }
+    himp_push_skipped(mut skipped, label)
+    .Absent
+}
+
+priv fn himp_parse_screenshots_obj(val: std.json.Cursor, mut out: HexImportedCapture, mut skipped: Vec<str>) fails { std.json.Bad } {
+    if !(val.kind()? is .Object) { return }
+    let cur = val
+    let seen: u64 = 0
+    loop {
+        let .Some(f) = cur.next_field()? else { break }
+        if f.key_eq("format") {
+            if himp_cap_take(mut seen, 0) { out.format = himp_parse_cap_format(f.value) }
+        } else if f.key_eq("jpeg_quality") {
+            if himp_cap_take(mut seen, 1) { out.jpeg_quality = himp_parse_cap_jpeg_quality(f.value) }
+        } else if f.key_eq("freeze_screen") {
+            if himp_cap_take(mut seen, 2) { out.freeze_screen = himp_as_bool(f.value) }
+        } else if f.key_eq("timer_seconds") {
+            if himp_cap_take(mut seen, 3) { out.timer_seconds = himp_parse_cap_timer(f.value) }
+        } else if f.key_eq("scale_to_1x") {
+            if himp_cap_take(mut seen, 4) { out.scale_1x = himp_as_bool(f.value) }
+        } else if f.key_eq("save_file") {
+            if himp_cap_take(mut seen, 5) { out.save_file = himp_as_bool(f.value) }
+        } else if f.key_eq("copy_file") {
+            if himp_cap_take(mut seen, 6) { out.copy_file = himp_as_bool(f.value) }
+        } else if f.key_eq("quick_access") {
+            if himp_cap_take(mut seen, 7) { out.quick_access = himp_as_bool(f.value) }
+        } else if f.key_eq("folder") {
+            if himp_cap_take(mut seen, 8) { out.folder = himp_parse_cap_folder(f.value)? }
+        } else if f.key_eq("stack_corner") {
+            if himp_cap_take(mut seen, 9) { out.stack_corner = himp_parse_cap_corner(f.value) }
+        } else if f.key_eq("auto_close") {
+            if himp_cap_take(mut seen, 10) { out.auto_close = himp_as_bool(f.value) }
+        } else if f.key_eq("confirm_delete") {
+            if himp_cap_take(mut seen, 11) { out.confirm_delete = himp_as_bool(f.value) }
+        } else if f.key_eq("record_microphone") {
+            if himp_cap_take(mut seen, 12) { out.record_mic = himp_parse_cap_record_mic(f.value) }
+        } else if f.key_eq("record_system_audio") {
+            if himp_cap_take(mut seen, 13) { out.record_sys_audio = himp_as_bool(f.value) }
+        } else if f.key_eq("record_codec") {
+            if himp_cap_take(mut seen, 14) { out.record_codec = himp_parse_cap_codec(f.value) }
+        } else if f.key_eq("frame_rate") {
+            if himp_cap_take(mut seen, 15) { out.frame_rate = himp_parse_cap_fps(f.value) }
+        } else if f.key_eq("max_resolution") {
+            if himp_cap_take(mut seen, 16) { out.max_resolution = himp_parse_cap_max_res(f.value) }
+        } else if f.key_eq("record_save_file") {
+            if himp_cap_take(mut seen, 17) { out.record_save_file = himp_as_bool(f.value) }
+        } else if f.key_eq("record_copy_file") {
+            if himp_cap_take(mut seen, 18) { out.record_copy_file = himp_as_bool(f.value) }
+        } else if f.key_eq("record_quick_access") {
+            if himp_cap_take(mut seen, 19) { out.record_quick_access = himp_as_bool(f.value) }
+        } else if f.key_eq("area_hotkey") {
+            if himp_cap_take(mut seen, 20) { out.area_hotkey = himp_parse_cap_hotkey(f.value, "screenshots.area_hotkey", mut skipped)? }
+        } else if f.key_eq("window_hotkey") {
+            if himp_cap_take(mut seen, 21) { out.window_hotkey = himp_parse_cap_hotkey(f.value, "screenshots.window_hotkey", mut skipped)? }
+        } else if f.key_eq("screen_hotkey") {
+            if himp_cap_take(mut seen, 22) { out.screen_hotkey = himp_parse_cap_hotkey(f.value, "screenshots.screen_hotkey", mut skipped)? }
+        } else if f.key_eq("text_hotkey") {
+            if himp_cap_take(mut seen, 23) { out.text_hotkey = himp_parse_cap_hotkey(f.value, "screenshots.text_hotkey", mut skipped)? }
+        } else if f.key_eq("record_hotkey") {
+            if himp_cap_take(mut seen, 24) { out.record_hotkey = himp_parse_cap_hotkey(f.value, "screenshots.record_hotkey", mut skipped)? }
+        }
+    }
+}
+
+priv fn himp_apply_opt_hotkey(
+    hk: HexImportedOptionalHotkey,
+    key: str,
+    mut db: bsqlite.Database,
+    mut res: HexImportApplied,
+) needs { std.sys.Fs } fails { bsqlite.Error } {
+    match hk {
+        .Absent => ()
+        .Disabled => himp_set_setting(mut db, mut res, key, "none")?
+        .Bound(b) => {
+            if parse_optional_hotkey_setting(b.slug()) is .Some(valid) {
+                himp_set_setting(mut db, mut res, key, valid.slug())?
+            }
+        }
+    }
+}
+
+priv fn himp_apply_capture(
+    c: HexImportedCapture,
+    mut db: bsqlite.Database,
+    mut res: HexImportApplied,
+) needs { std.sys.Fs } fails { bsqlite.Error } {
+    if c.format is .Some(v) { himp_set_setting(mut db, mut res, "capture_format", v.slug())? }
+    if c.jpeg_quality is .Some(v) { himp_set_setting(mut db, mut res, "capture_jpeg_quality", "${v}")? }
+    if c.freeze_screen is .Some(v) { himp_set_setting(mut db, mut res, "capture_freeze_screen", cap_bool_setting_str(v))? }
+    if c.timer_seconds is .Some(v) { himp_set_setting(mut db, mut res, "capture_timer_seconds", "${v}")? }
+    if c.scale_1x is .Some(v) { himp_set_setting(mut db, mut res, "capture_scale_1x", cap_bool_setting_str(v))? }
+    if c.save_file is .Some(v) { himp_set_setting(mut db, mut res, "capture_save_file", cap_bool_setting_str(v))? }
+    if c.copy_file is .Some(v) { himp_set_setting(mut db, mut res, "capture_copy_file", cap_bool_setting_str(v))? }
+    if c.quick_access is .Some(v) { himp_set_setting(mut db, mut res, "capture_quick_access", cap_bool_setting_str(v))? }
+    match c.folder {
+        .Absent => ()
+        .Default => himp_set_setting(mut db, mut res, "capture_folder", "")?
+        .Custom(path) => {
+            if capture_validate_folder(path) is .Some(clean) {
+                himp_set_setting(mut db, mut res, "capture_folder", clean)?
+            }
+        }
+    }
+    if c.stack_corner is .Some(v) { himp_set_setting(mut db, mut res, "capture_stack_corner", v.slug())? }
+    if c.auto_close is .Some(v) { himp_set_setting(mut db, mut res, "screenshot_auto_close", bool_setting_val(v))? }
+    if c.confirm_delete is .Some(v) { himp_set_setting(mut db, mut res, "confirm_quick_access_delete", bool_setting_val(v))? }
+    if c.record_mic is .Some(v) { himp_set_setting(mut db, mut res, "capture_record_mic", cap_bool_setting_str(v))? }
+    if c.record_sys_audio is .Some(v) { himp_set_setting(mut db, mut res, "capture_record_sys_audio", cap_bool_setting_str(v))? }
+    if c.record_codec is .Some(v) { himp_set_setting(mut db, mut res, "capture_record_codec", v.slug())? }
+    if c.frame_rate is .Some(v) { himp_set_setting(mut db, mut res, "capture_frame_rate", "${v}")? }
+    if c.max_resolution is .Some(v) { himp_set_setting(mut db, mut res, "capture_max_resolution", "${v}")? }
+    if c.record_save_file is .Some(v) { himp_set_setting(mut db, mut res, "capture_record_save_file", cap_bool_setting_str(v))? }
+    if c.record_copy_file is .Some(v) { himp_set_setting(mut db, mut res, "capture_record_copy_file", cap_bool_setting_str(v))? }
+    if c.record_quick_access is .Some(v) { himp_set_setting(mut db, mut res, "capture_record_quick_access", cap_bool_setting_str(v))? }
+    if c.show_overlays_in_recordings is .Some(v) { himp_set_setting(mut db, mut res, "capture_show_overlays_in_recordings", cap_bool_setting_str(v))? }
+    himp_apply_opt_hotkey(c.area_hotkey, "capture_area_hotkey", mut db, mut res)?
+    himp_apply_opt_hotkey(c.window_hotkey, "capture_window_hotkey", mut db, mut res)?
+    himp_apply_opt_hotkey(c.screen_hotkey, "capture_screen_hotkey", mut db, mut res)?
+    himp_apply_opt_hotkey(c.text_hotkey, "capture_text_hotkey", mut db, mut res)?
+    himp_apply_opt_hotkey(c.record_hotkey, "capture_record_hotkey", mut db, mut res)?
+}
+
+priv fn himp_sync_opt_hotkey(hk: HexImportedOptionalHotkey, mut slot: Option<HotkeyBinding>) {
+    match hk {
+        .Absent => ()
+        .Disabled => { slot = .None }
+        .Bound(b) => {
+            if parse_optional_hotkey_setting(b.slug()) is .Some(valid) {
+                slot = .Some(valid)
+            }
+        }
+    }
+}
+
+priv fn himp_sync_live_capture(mut app: LiveRuntime, c: HexImportedCapture) needs { hex_host.StatusHost } {
+    if c.format is .Some(v) { app.capture.settings.format = v }
+    if c.jpeg_quality is .Some(v) { app.capture.settings.jpeg_quality = v }
+    if c.freeze_screen is .Some(v) { app.capture.settings.freeze_screen = v }
+    if c.timer_seconds is .Some(v) { app.capture.settings.timer_seconds = v }
+    if c.scale_1x is .Some(v) { app.capture.settings.scale_1x = v }
+    if c.save_file is .Some(v) { app.capture.settings.save_file = v }
+    if c.copy_file is .Some(v) { app.capture.settings.copy_file = v }
+    if c.quick_access is .Some(v) { app.capture.settings.quick_access = v }
+    match c.folder {
+        .Absent => ()
+        .Default => {
+            app.capture.settings.folder = ""
+            app.capture.disk_cache.invalidate()
+            app.history.captures.needs_refresh = true
+        }
+        .Custom(path) => {
+            if capture_validate_folder(path) is .Some(clean) {
+                app.capture.settings.folder = clean
+                app.capture.disk_cache.invalidate()
+                app.history.captures.needs_refresh = true
+            }
+        }
+    }
+    if c.stack_corner is .Some(v) { app.capture.settings.stack_corner = v }
+    if c.auto_close is .Some(v) {
+        app.settings.labs.screenshot_auto_close = v
+        host_thumb_set_auto_close(v)
+    }
+    if c.confirm_delete is .Some(v) { app.settings.labs.confirm_quick_access_delete = v }
+    if c.record_mic is .Some(v) { app.capture.settings.record_mic = v }
+    if c.record_sys_audio is .Some(v) { app.capture.settings.record_sys_audio = v }
+    if c.record_codec is .Some(v) { app.capture.settings.record_codec = v }
+    if c.frame_rate is .Some(v) { app.capture.settings.frame_rate = v }
+    if c.max_resolution is .Some(v) { app.capture.settings.max_resolution = v }
+    if c.record_save_file is .Some(v) { app.capture.settings.record_save_file = v }
+    if c.record_copy_file is .Some(v) { app.capture.settings.record_copy_file = v }
+    if c.record_quick_access is .Some(v) { app.capture.settings.record_quick_access = v }
+    if c.show_overlays_in_recordings is .Some(v) {
+        app.capture.settings.show_overlays_in_recordings = v
+        host_overlays_set_show_in_recordings(v)
+    }
+    himp_sync_opt_hotkey(c.area_hotkey, mut app.capture.settings.area_hotkey)
+    himp_sync_opt_hotkey(c.window_hotkey, mut app.capture.settings.window_hotkey)
+    himp_sync_opt_hotkey(c.screen_hotkey, mut app.capture.settings.screen_hotkey)
+    himp_sync_opt_hotkey(c.text_hotkey, mut app.capture.settings.text_hotkey)
+    himp_sync_opt_hotkey(c.record_hotkey, mut app.capture.settings.record_hotkey)
+    sync_captures_panel_mem(mut app)
+}

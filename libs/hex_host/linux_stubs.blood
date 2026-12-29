@@ -243,6 +243,10 @@ pub fn linux_thumb_set_confirm_delete(_enabled: u64) -> u64 { 1 }
 pub fn linux_thumb_resolve_delete(_path: [u8], _deleted: u64) -> u64 { 0 }
 
 @target(os: "linux")
+@export("hex_mac_overlays_set_show_in_recordings")
+pub fn linux_overlays_set_show_in_recordings(_show: u64) -> u64 { 0 }
+
+@target(os: "linux")
 @export("hex_mac_pin_open")
 pub fn linux_pin_open(_path: [u8]) -> u64 { 0 }
 

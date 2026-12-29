@@ -109,7 +109,8 @@ test "capture settings load defaults and save/load round-trip in sqlite" {
         assert defaults.timer_seconds == 0 && defaults.frame_rate == 60 && defaults.max_resolution == 0
         assert defaults.record_codec == RecordCodec.H264
         assert defaults.record_mic && !defaults.record_sys_audio
-        assert !defaults.record_copy_file && defaults.record_save_file
+        assert !defaults.record_copy_file && defaults.record_save_file && defaults.record_quick_access
+        assert !defaults.show_overlays_in_recordings
         assert defaults.area_hotkey is .None
         assert defaults.window_hotkey is .None
         assert defaults.folder == ""
@@ -132,6 +133,8 @@ test "capture settings load defaults and save/load round-trip in sqlite" {
             record_sys_audio: true,
             record_copy_file: true,
             record_save_file: false,
+            record_quick_access: false,
+            show_overlays_in_recordings: true,
             area_hotkey: .Some(HotkeyBinding.paste_last_default()),
             folder: "/tmp/capt-fold",
             history_enabled: true,
@@ -151,7 +154,8 @@ test "capture settings load defaults and save/load round-trip in sqlite" {
         assert loaded.timer_seconds == 5 && loaded.frame_rate == 30 && loaded.max_resolution == 1920
         assert loaded.record_codec == RecordCodec.Hevc
         assert !loaded.record_mic && loaded.record_sys_audio
-        assert loaded.record_copy_file && !loaded.record_save_file
+        assert loaded.record_copy_file && !loaded.record_save_file && !loaded.record_quick_access
+        assert loaded.show_overlays_in_recordings
         assert loaded.area_hotkey == .Some(HotkeyBinding.paste_last_default())
         assert loaded.window_hotkey is .None && loaded.screen_hotkey is .None
         assert loaded.text_hotkey is .None && loaded.record_hotkey is .None && loaded.annotate_hotkey is .None
@@ -161,7 +165,53 @@ test "capture settings load defaults and save/load round-trip in sqlite" {
 
         history_set_setting(mut db, "capture_history_days", "14")?
         assert load_capture_settings(mut db).history_days == 7
+
+        let reset = loaded.clone()
+        reset.folder = ""
+        save_capture_settings(mut db, reset)?
+        assert load_capture_settings(mut db).folder == ""
     }
+}
+
+test "capture folder validation and separate record_quick_access destination" {
+    assert capture_validate_folder("") is .None
+    assert capture_validate_folder("   ") is .None
+    assert capture_validate_folder("relative/path") is .None
+    assert capture_validate_folder("/") is .None
+    assert capture_validate_folder("///") is .None
+    assert capture_validate_folder("/tmp/has\0nul") is .None
+    assert capture_validate_folder("  /tmp/hex-caps///  ") == .Some("/tmp/hex-caps")
+    let too_long = "/"
+    for _ in 0..4100 { too_long.push("a") }
+    assert capture_validate_folder(too_long) is .None
+
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-capt-folder-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+        assert capture_validate_existing_folder("${dir}/") == .Some(capture_strip_trailing_slashes(dir))
+        assert capture_validate_existing_folder("${dir}/missing") is .None
+        let file_path = "${dir}/not-a-dir.txt"
+        std.sys.Fs.write(file_path, [1u8])?
+        assert capture_validate_existing_folder(file_path) is .None
+        assert capture_validate_existing_folder("${dir}\0bad") is .None
+    }
+
+    // Recording destination check uses record_quick_access, never still-screenshot quick_access.
+    let still_only = CaptureSettings {
+        quick_access: true,
+        record_save_file: false,
+        record_copy_file: false,
+        record_quick_access: false,
+    }
+    assert !capture_record_has_destination(still_only)
+    let rec_qa_only = CaptureSettings {
+        quick_access: false,
+        record_save_file: false,
+        record_copy_file: false,
+        record_quick_access: true,
+    }
+    assert capture_record_has_destination(rec_qa_only)
 }
 
 test "capture_list_files lists png/mp4, skips .tmp and enforces max_items" {

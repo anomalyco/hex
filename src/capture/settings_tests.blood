@@ -56,7 +56,9 @@ test "capture settings panel height grows for JPEG and clears its top" {
     let png_bottom = capture_settings_panel_bottom(100.0, CaptureSettings {})
     let jpeg_bottom = capture_settings_panel_bottom(100.0, CaptureSettings { format: CaptureFormat.Jpeg })
     let hist_bottom = capture_settings_panel_bottom(100.0, CaptureSettings { history_enabled: true })
-    let total_rows: f32 = if host_overlays_supported() { 29.0 } else { 24.0 }
+    let total_rows: f32 = 24.0
+        + (if host_overlays_supported() { 6.0 } else { 0.0 })
+        + (if host_overlay_sharing_supported() { 1.0 } else { 0.0 })
     let base_bottom = 100.0 + total_rows * DS_ROW_H + 3.0 * DS_SECTION_GAP + DS_SPACE_2
     assert png_bottom == base_bottom
     assert jpeg_bottom == base_bottom + DS_ROW_H
@@ -164,6 +166,22 @@ test "capture settings clicks card 2 recording controls" {
     assert capture_settings_panel_click(width, top_y, data, ccx, ccy) == .Some(CaptureSettingAction.ToggleRecordCopy)
     let (rsx, rsy) = csv_test_center(row_switch_rect(csv_row(card2, 6)))
     assert capture_settings_panel_click(width, top_y, data, rsx, rsy) == .Some(CaptureSettingAction.ToggleRecordSave)
+    let next_idx: u64 = 7
+    if host_overlays_supported() {
+        let (rqx, rqy) = csv_test_center(row_switch_rect(csv_row(card2, next_idx)))
+        assert capture_settings_panel_click(width, top_y, data, rqx, rqy) == .Some(CaptureSettingAction.ToggleRecordQuickAccess)
+        next_idx += 1
+    }
+    if host_overlay_sharing_supported() {
+        let (sox, soy) = csv_test_center(row_switch_rect(csv_row(card2, next_idx)))
+        assert capture_settings_panel_click(width, top_y, data, sox, soy) == .Some(CaptureSettingAction.ToggleShowOverlaysInRecordings)
+    }
+
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+    draw_capture_settings_panel(mut fb, mut tb, width, top_y, data, Pointer {}, ui.Rect.new(0.0, 0.0, width, 1800.0), Palette.dark())
+    let drawn = std.text.from_utf8(tb) ?? ""
+    assert drawn.contains("Show overlays in recordings") == host_overlay_sharing_supported()
 }
 
 test "capture settings clicks card 3 shortcut record and clear" {
@@ -205,8 +223,34 @@ test "capture settings clicks card 4 reveal, private history, router toggle and 
     let data = CaptureSettingsPanelData { router_enabled: true, router_retries: 4, folder_label: "Pictures" }
 
     let folder_row = csv_row(card4, 0)
-    let (rvx, rvy) = csv_test_center(csv_button_rect(folder_row, "folder", "Reveal"))
+    let fbtns = csv_folder_buttons(folder_row, false)
+    assert fbtns.reset is .None
+    let (rvx, rvy) = csv_test_center(fbtns.reveal)
     assert capture_settings_panel_click(width, top_y, data, rvx, rvy) == .Some(CaptureSettingAction.RevealFolder)
+    if host_folder_picker_supported() {
+        let .Some(cr) = fbtns.choose else {
+            assert false
+            return
+        }
+        assert cr.x + cr.w <= fbtns.reveal.x
+        let (chx, chy) = csv_test_center(cr)
+        assert capture_settings_panel_click(width, top_y, data, chx, chy) == .Some(CaptureSettingAction.ChooseFolder)
+    } else {
+        assert fbtns.choose is .None
+    }
+
+    let custom_data = CaptureSettingsPanelData {
+        cfg: CaptureSettings { folder: "/tmp/custom-captures" },
+        folder_label: "/tmp/custom-captures",
+    }
+    let cbtns = csv_folder_buttons(folder_row, true)
+    let .Some(rr) = cbtns.reset else {
+        assert false
+        return
+    }
+    let (rsx, rsy) = csv_test_center(rr)
+    assert capture_settings_panel_click(width, top_y, custom_data, rsx, rsy) == .Some(CaptureSettingAction.ResetFolder)
+    assert capture_settings_panel_click(width, top_y, data, rsx, rsy) is .None
 
     let (hx, hy) = csv_test_center(row_switch_rect(csv_row(card4, 1)))
     assert capture_settings_panel_click(width, top_y, data, hx, hy) == .Some(CaptureSettingAction.ToggleHistoryEnabled)

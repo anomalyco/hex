@@ -10,11 +10,18 @@ priv const DIALOG_MAX_STR_BYTES: u64 = 4096
 
 // ---- Pilot #1: NSOpenPanel / NSSavePanel (`file_dialog_mac.m`) ----
 
+@derive(Copy, Eq)
+priv enum DialogKind {
+    OpenFile
+    OpenFolder
+    SaveFile
+}
+
 priv struct DialogReq {
     title: str
     default_name: str
     exts_csv: str
-    is_save: bool
+    kind: DialogKind
     result: Option<str>
 }
 
@@ -61,8 +68,9 @@ priv fn fd_url_fs_path(u: objc.Id<objc.AnyObj>, resolve: bool) -> Option<str> ne
     MacObjc.fs_rep(p)
 }
 
-priv fn fd_run_panel_on_main(title: str, default_name: str, exts_csv: str, is_save: bool) -> Option<str> needs { std.Unsafe, MacObjc, objc.AutoreleasePool } {
+priv fn fd_run_panel_on_main(title: str, default_name: str, exts_csv: str, kind: DialogKind) -> Option<str> needs { std.Unsafe, MacObjc, objc.AutoreleasePool } {
     if MacObjc.ns_app_slot().read() == 0 { return .None }
+    let is_save = kind is .SaveFile
     let panel_opt = if is_save {
         MacObjc.save_panel(MacObjc.cls_save_panel())
     } else {
@@ -76,23 +84,35 @@ priv fn fd_run_panel_on_main(title: str, default_name: str, exts_csv: str, is_sa
             MacObjc.set_title(panel, ns_t)
         }
     }
-    if is_save {
-        if !default_name.is_empty() {
-            if mac_nsstring(default_name) is .Some(ns_n) {
-                defer objc.end_autoreleased(move ns_n)
-                MacObjc.set_name_field(panel, ns_n)
+    match kind {
+        .SaveFile => {
+            if !default_name.is_empty() {
+                if mac_nsstring(default_name) is .Some(ns_n) {
+                    defer objc.end_autoreleased(move ns_n)
+                    MacObjc.set_name_field(panel, ns_n)
+                }
             }
+            MacObjc.set_can_create_dirs(panel, 1u8)
         }
-        MacObjc.set_can_create_dirs(panel, 1u8)
-    } else {
-        MacObjc.set_can_choose_files(panel, 1u8)
-        MacObjc.set_can_choose_dirs(panel, 0u8)
-        MacObjc.set_allows_multi(panel, 0u8)
-        MacObjc.set_resolves_aliases(panel, 1u8)
+        .OpenFolder => {
+            MacObjc.set_can_choose_files(panel, 0u8)
+            MacObjc.set_can_choose_dirs(panel, 1u8)
+            MacObjc.set_can_create_dirs(panel, 1u8)
+            MacObjc.set_allows_multi(panel, 0u8)
+            MacObjc.set_resolves_aliases(panel, 1u8)
+        }
+        .OpenFile => {
+            MacObjc.set_can_choose_files(panel, 1u8)
+            MacObjc.set_can_choose_dirs(panel, 0u8)
+            MacObjc.set_allows_multi(panel, 0u8)
+            MacObjc.set_resolves_aliases(panel, 1u8)
+        }
     }
-    if fd_build_types(exts_csv) is .Some(types) {
-        defer objc.end_autoreleased(move types)
-        MacObjc.set_allowed_types(panel, types)
+    if !(kind is .OpenFolder) {
+        if fd_build_types(exts_csv) is .Some(types) {
+            defer objc.end_autoreleased(move types)
+            MacObjc.set_allowed_types(panel, types)
+        }
     }
     if MacObjc.run_modal(panel) != NS_MODAL_RESPONSE_OK { return .None }
     let .Some(u) = MacObjc.url(panel) else { return .None }
@@ -109,26 +129,26 @@ pub fn mac_objc_dialog_main(ctx: Option<std.ffi.Ptr<u8>>) {
         let req = std.hot.box_take<DialogReq>(id)
         defer std.hot.box_put<DialogReq>(id, move req)
         req.result = objc.with_autorelease_pool<Option<str>>() {
-            fd_run_panel_on_main(req.title, req.default_name, req.exts_csv, req.is_save)
+            fd_run_panel_on_main(req.title, req.default_name, req.exts_csv, req.kind)
         }
     }
 }
 
-priv fn fd_pick(title: [u8], default_name: [u8], exts_csv: [u8], is_save: bool, mut out: [u8]) -> u64 needs { std.Unsafe, MacObjc, objc.AutoreleasePool, objc.MainThreadSys, objc.MainQueueSys } {
+priv fn fd_pick(title: [u8], default_name: [u8], exts_csv: [u8], kind: DialogKind, mut out: [u8]) -> u64 needs { std.Unsafe, MacObjc, objc.AutoreleasePool, objc.MainThreadSys, objc.MainQueueSys } {
     if out.len() < 2 { return 0 }
     let t = fd_decode_arg(title)
     let n = fd_decode_arg(default_name)
     let e = fd_decode_arg(exts_csv)
     let chosen: Option<str> = if objc.MainThreadSys.pthread_main_np() != 0i32 {
         objc.with_autorelease_pool<Option<str>>() {
-            fd_run_panel_on_main(t, n, e, is_save)
+            fd_run_panel_on_main(t, n, e, kind)
         }
     } else {
         let box_id = std.hot.box_new_shared<DialogReq>(move DialogReq {
             title: t,
             default_name: n,
             exts_csv: e,
-            is_save,
+            kind,
             result: .None,
         })
         mac_dispatch_sync_main(box_id, MacObjc.dialog_main_cb())
@@ -137,6 +157,8 @@ priv fn fd_pick(title: [u8], default_name: [u8], exts_csv: [u8], is_save: bool, 
     let .Some(path) = chosen else { return 0 }
     let plen = path.len()
     if plen == 0 || plen >= out.len() { return 0 }
+    let pbytes: [u8] = path
+    if has_nul_byte(pbytes) { return 0 }
     for i in 0..plen {
         out[i] = path.byte(i)
     }
@@ -149,7 +171,16 @@ priv fn fd_pick(title: [u8], default_name: [u8], exts_csv: [u8], is_save: bool, 
 pub fn mac_pick_open_file(title: [u8], exts_csv: [u8], mut out: [u8]) -> u64 {
     provide { std.Unsafe, MacObjc, objc.Runtime, objc.DarwinAutoreleasePool, objc.MainThreadSys, objc.MainQueueSys } {
         let empty: [u8] = []
-        fd_pick(title, empty, exts_csv, false, mut out)
+        fd_pick(title, empty, exts_csv, .OpenFile, mut out)
+    }
+}
+
+@target(os: "macos")
+@export("hex_mac_pick_folder")
+pub fn mac_pick_folder(title: [u8], mut out: [u8]) -> u64 {
+    provide { std.Unsafe, MacObjc, objc.Runtime, objc.DarwinAutoreleasePool, objc.MainThreadSys, objc.MainQueueSys } {
+        let empty: [u8] = []
+        fd_pick(title, empty, empty, .OpenFolder, mut out)
     }
 }
 
@@ -157,6 +188,6 @@ pub fn mac_pick_open_file(title: [u8], exts_csv: [u8], mut out: [u8]) -> u64 {
 @export("hex_mac_pick_save_file")
 pub fn mac_pick_save_file(title: [u8], default_name: [u8], exts_csv: [u8], mut out: [u8]) -> u64 {
     provide { std.Unsafe, MacObjc, objc.Runtime, objc.DarwinAutoreleasePool, objc.MainThreadSys, objc.MainQueueSys } {
-        fd_pick(title, default_name, exts_csv, true, mut out)
+        fd_pick(title, default_name, exts_csv, .SaveFile, mut out)
     }
 }

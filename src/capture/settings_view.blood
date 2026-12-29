@@ -25,8 +25,12 @@ priv enum CaptureSettingAction {
     ToggleRecordSysAudio
     ToggleRecordCopy
     ToggleRecordSave
+    ToggleRecordQuickAccess
+    ToggleShowOverlaysInRecordings
     RecordShortcut { slot: ShortcutSlot }
     ClearShortcut { slot: ShortcutSlot }
+    ChooseFolder
+    ResetFolder
     RevealFolder
     ToggleHistoryEnabled
     CycleHistoryDays
@@ -135,6 +139,28 @@ priv fn csv_shot_rows(format: CaptureFormat) -> Vec<CsvShotRow> {
     rows
 }
 
+@derive(Copy, Eq)
+priv enum CsvRecRow {
+    Fps
+    MaxRes
+    Codec
+    Mic
+    SysAudio
+    Copy
+    Save
+    QuickAccess
+    ShowOverlays
+}
+
+/// Shared row list for the Screen Recording card (layout, drawing, and hit-testing).
+/// Overlay-dependent rows are omitted where the host does not support them.
+priv fn csv_rec_rows() -> Vec<CsvRecRow> {
+    let rows: Vec<CsvRecRow> = [.Fps, .MaxRes, .Codec, .Mic, .SysAudio, .Copy, .Save]
+    if host_overlays_supported() { rows.push(.QuickAccess) }
+    if host_overlay_sharing_supported() { rows.push(.ShowOverlays) }
+    rows
+}
+
 priv fn csv_card4_rows(history_enabled: bool) -> u64 {
     if history_enabled { 5u64 } else { 4u64 }
 }
@@ -143,9 +169,10 @@ priv fn csv_layout_for(width: f32, top_y: f32, format: CaptureFormat, history_en
     let x = pane_content_x(width)
     let w = pane_content_w(width)
     let n1 = csv_shot_rows(format).len()
+    let n2 = csv_rec_rows().len()
     let n4 = csv_card4_rows(history_enabled)
     let c1 = ui.Rect.new(x, top_y, w, n1.to_f32() * DS_ROW_H)
-    let c2 = ui.Rect.new(x, c1.y + c1.h + DS_SECTION_GAP, w, 7.0 * DS_ROW_H)
+    let c2 = ui.Rect.new(x, c1.y + c1.h + DS_SECTION_GAP, w, n2.to_f32() * DS_ROW_H)
     let c3 = ui.Rect.new(x, c2.y + c2.h + DS_SECTION_GAP, w, 6.0 * DS_ROW_H)
     let c4 = ui.Rect.new(x, c3.y + c3.h + DS_SECTION_GAP, w, n4.to_f32() * DS_ROW_H)
     CsvPanelLayout { card1: c1, card2: c2, card3: c3, card4: c4, bottom: c4.y + c4.h + DS_SPACE_2 }
@@ -181,6 +208,37 @@ priv fn csv_shortcut_label(
 priv fn csv_button_rect(row: ui.Rect, symbol: str, label: str) -> ui.Rect {
     let bw = push_button_w(symbol, label)
     ui.Rect.new(row.x + row.w - DS_ROW_PX - bw, row.y + (row.h - DS_SEG_H) * 0.5, bw, DS_SEG_H)
+}
+
+@derive(Copy)
+priv struct CsvFolderButtons {
+    reveal: ui.Rect
+    choose: Option<ui.Rect>
+    reset: Option<ui.Rect>
+    left_x: f32
+}
+
+priv fn csv_folder_buttons(row: ui.Rect, has_custom: bool) -> CsvFolderButtons {
+    let by = row.y + (row.h - DS_SEG_H) * 0.5
+    let reveal = csv_button_rect(row, "folder", "Reveal")
+    let left_x = reveal.x
+    let choose: Option<ui.Rect> = if host_folder_picker_supported() {
+        let cw = push_button_w("", "Choose…")
+        let cr = ui.Rect.new(left_x - DS_SPACE_1 - cw, by, cw, DS_SEG_H)
+        left_x = cr.x
+        .Some(cr)
+    } else {
+        .None
+    }
+    let reset: Option<ui.Rect> = if has_custom {
+        let rw = push_button_w("", "Reset")
+        let rr = ui.Rect.new(left_x - DS_SPACE_1 - rw, by, rw, DS_SEG_H)
+        left_x = rr.x
+        .Some(rr)
+    } else {
+        .None
+    }
+    CsvFolderButtons { reveal, choose, reset, left_x }
 }
 
 priv fn csv_shortcut_clear_rect(row: ui.Rect) -> ui.Rect {
@@ -312,18 +370,30 @@ priv fn draw_capture_settings_panel(
         }
     }
 
+    let rec_rows = csv_rec_rows()
     draw_section_label(mut fb, mut tb, lay.card2, clip, "Screen Recording", pal)
     draw_group(mut fb, lay.card2, clip, pal)
-    draw_group_separators(mut fb, lay.card2, 7, DS_ROW_H, clip, pal)
-    let fps = data.cfg.frame_rate
-    csv_draw_button_row(mut fb, mut tb, csv_row(lay.card2, 0), "Frame rate", "", "${fps} fps", p, clip, pal)
-    csv_draw_button_row(mut fb, mut tb, csv_row(lay.card2, 1), "Max resolution", "", csv_res_label(data.cfg.max_resolution), p, clip, pal)
-    let codec_pos: f32 = if data.cfg.record_codec is RecordCodec.Hevc { 1.0 } else { 0.0 }
-    csv_draw_segmented_row(mut fb, mut tb, csv_row(lay.card2, 2), "Video codec", 1, codec_pos, p, clip, pal)
-    csv_draw_switch_row(mut fb, mut tb, csv_row(lay.card2, 3), "Record microphone", data.cfg.record_mic, p, clip, pal)
-    csv_draw_switch_row(mut fb, mut tb, csv_row(lay.card2, 4), "Record system audio", data.cfg.record_sys_audio, p, clip, pal)
-    csv_draw_switch_row(mut fb, mut tb, csv_row(lay.card2, 5), "Copy recording file", data.cfg.record_copy_file, p, clip, pal)
-    csv_draw_switch_row(mut fb, mut tb, csv_row(lay.card2, 6), "Save recording file", data.cfg.record_save_file, p, clip, pal)
+    draw_group_separators(mut fb, lay.card2, rec_rows.len(), DS_ROW_H, clip, pal)
+    for i in 0..rec_rows.len() {
+        let row = csv_row(lay.card2, i)
+        match rec_rows[i] {
+            CsvRecRow.Fps => {
+                let fps = data.cfg.frame_rate
+                csv_draw_button_row(mut fb, mut tb, row, "Frame rate", "", "${fps} fps", p, clip, pal)
+            }
+            CsvRecRow.MaxRes => csv_draw_button_row(mut fb, mut tb, row, "Max resolution", "", csv_res_label(data.cfg.max_resolution), p, clip, pal)
+            CsvRecRow.Codec => {
+                let codec_pos: f32 = if data.cfg.record_codec is RecordCodec.Hevc { 1.0 } else { 0.0 }
+                csv_draw_segmented_row(mut fb, mut tb, row, "Video codec", 1, codec_pos, p, clip, pal)
+            }
+            CsvRecRow.Mic => csv_draw_switch_row(mut fb, mut tb, row, "Record microphone", data.cfg.record_mic, p, clip, pal)
+            CsvRecRow.SysAudio => csv_draw_switch_row(mut fb, mut tb, row, "Record system audio", data.cfg.record_sys_audio, p, clip, pal)
+            CsvRecRow.Copy => csv_draw_switch_row(mut fb, mut tb, row, "Copy recording file", data.cfg.record_copy_file, p, clip, pal)
+            CsvRecRow.Save => csv_draw_switch_row(mut fb, mut tb, row, "Save recording file", data.cfg.record_save_file, p, clip, pal)
+            CsvRecRow.QuickAccess => csv_draw_switch_row(mut fb, mut tb, row, "Quick-access preview", data.cfg.record_quick_access, p, clip, pal)
+            CsvRecRow.ShowOverlays => csv_draw_switch_row(mut fb, mut tb, row, "Show overlays in recordings", data.cfg.show_overlays_in_recordings, p, clip, pal)
+        }
+    }
 
     draw_section_label(mut fb, mut tb, lay.card3, clip, "Capture Shortcuts", pal)
     draw_group(mut fb, lay.card3, clip, pal)
@@ -342,10 +412,16 @@ priv fn draw_capture_settings_panel(
     draw_group(mut fb, lay.card4, clip, pal)
     draw_group_separators(mut fb, lay.card4, n4, DS_ROW_H, clip, pal)
     let r0 = csv_row(lay.card4, 0)
-    let reveal = csv_button_rect(r0, "folder", "Reveal")
-    let tw0 = hex_dsp.f32_max(r0.w - DS_ROW_PX * 3.0 - reveal.w, 40.0)
+    let fbtns = csv_folder_buttons(r0, data.cfg.folder.trim().len() > 0)
+    let tw0 = hex_dsp.f32_max(fbtns.left_x - r0.x - DS_ROW_PX * 2.0, 40.0)
     draw_row_text(mut fb, mut tb, r0, tw0, clip, "Save folder", format_single_line(data.folder_label, 42), pal)
-    draw_push_button(mut fb, mut tb, reveal, clip, "folder", "Reveal", ButtonTone.Plain, p.on(reveal), pal)
+    if fbtns.reset is .Some(rr) {
+        draw_push_button(mut fb, mut tb, rr, clip, "", "Reset", ButtonTone.Plain, p.on(rr), pal)
+    }
+    if fbtns.choose is .Some(cr) {
+        draw_push_button(mut fb, mut tb, cr, clip, "", "Choose…", ButtonTone.Plain, p.on(cr), pal)
+    }
+    draw_push_button(mut fb, mut tb, fbtns.reveal, clip, "folder", "Reveal", ButtonTone.Plain, p.on(fbtns.reveal), pal)
     csv_draw_switch_row(mut fb, mut tb, csv_row(lay.card4, 1), "Keep private history", data.cfg.history_enabled, p, clip, pal)
     let router_i: u64 = if data.cfg.history_enabled {
         csv_draw_button_row(mut fb, mut tb, csv_row(lay.card4, 2), "Keep private copies", "", capture_history_days_label(data.cfg.history_days), p, clip, pal)
@@ -406,17 +482,27 @@ priv fn capture_settings_panel_click(
         }
     }
 
-    let fps = data.cfg.frame_rate
-    if csv_button_hit(csv_row(lay.card2, 0), "", "${fps} fps", x, y) { return .Some(CaptureSettingAction.CycleFps) }
-    if csv_button_hit(csv_row(lay.card2, 1), "", csv_res_label(data.cfg.max_resolution), x, y) { return .Some(CaptureSettingAction.CycleMaxRes) }
-    if csv_seg_hit(csv_row(lay.card2, 2), 1, x, y) is .Some(i) {
-        let codec = if i == 0 { RecordCodec.H264 } else { RecordCodec.Hevc }
-        return .Some(CaptureSettingAction.SetCodec { codec })
+    let rec_rows = csv_rec_rows()
+    for i in 0..rec_rows.len() {
+        let row = csv_row(lay.card2, i)
+        match rec_rows[i] {
+            CsvRecRow.Fps => {
+                let fps = data.cfg.frame_rate
+                if csv_button_hit(row, "", "${fps} fps", x, y) { return .Some(CaptureSettingAction.CycleFps) }
+            }
+            CsvRecRow.MaxRes => if csv_button_hit(row, "", csv_res_label(data.cfg.max_resolution), x, y) { return .Some(CaptureSettingAction.CycleMaxRes) }
+            CsvRecRow.Codec => if csv_seg_hit(row, 1, x, y) is .Some(si) {
+                let codec = if si == 0 { RecordCodec.H264 } else { RecordCodec.Hevc }
+                return .Some(CaptureSettingAction.SetCodec { codec })
+            }
+            CsvRecRow.Mic => if csv_switch_hit(row, x, y) { return .Some(CaptureSettingAction.ToggleRecordMic) }
+            CsvRecRow.SysAudio => if csv_switch_hit(row, x, y) { return .Some(CaptureSettingAction.ToggleRecordSysAudio) }
+            CsvRecRow.Copy => if csv_switch_hit(row, x, y) { return .Some(CaptureSettingAction.ToggleRecordCopy) }
+            CsvRecRow.Save => if csv_switch_hit(row, x, y) { return .Some(CaptureSettingAction.ToggleRecordSave) }
+            CsvRecRow.QuickAccess => if csv_switch_hit(row, x, y) { return .Some(CaptureSettingAction.ToggleRecordQuickAccess) }
+            CsvRecRow.ShowOverlays => if csv_switch_hit(row, x, y) { return .Some(CaptureSettingAction.ToggleShowOverlaysInRecordings) }
+        }
     }
-    if csv_switch_hit(csv_row(lay.card2, 3), x, y) { return .Some(CaptureSettingAction.ToggleRecordMic) }
-    if csv_switch_hit(csv_row(lay.card2, 4), x, y) { return .Some(CaptureSettingAction.ToggleRecordSysAudio) }
-    if csv_switch_hit(csv_row(lay.card2, 5), x, y) { return .Some(CaptureSettingAction.ToggleRecordCopy) }
-    if csv_switch_hit(csv_row(lay.card2, 6), x, y) { return .Some(CaptureSettingAction.ToggleRecordSave) }
 
     let c3 = lay.card3
     let rh = data.recording_hotkey
@@ -428,7 +514,10 @@ priv fn capture_settings_panel_click(
     if csv_click_shortcut(csv_row(c3, 4), ShortcutSlot.CapRecord, data.cfg.record_hotkey, rh, rs, x, y) is .Some(a) { return .Some(a) }
     if csv_click_shortcut(csv_row(c3, 5), ShortcutSlot.CapAnnotate, data.cfg.annotate_hotkey, rh, rs, x, y) is .Some(a) { return .Some(a) }
 
-    if csv_button_hit(csv_row(lay.card4, 0), "folder", "Reveal", x, y) { return .Some(CaptureSettingAction.RevealFolder) }
+    let fbtns = csv_folder_buttons(csv_row(lay.card4, 0), data.cfg.folder.trim().len() > 0)
+    if rect_contains(slop(fbtns.reveal, 2.0), x, y) { return .Some(CaptureSettingAction.RevealFolder) }
+    if fbtns.choose is .Some(cr) && rect_contains(slop(cr, 2.0), x, y) { return .Some(CaptureSettingAction.ChooseFolder) }
+    if fbtns.reset is .Some(rr) && rect_contains(slop(rr, 2.0), x, y) { return .Some(CaptureSettingAction.ResetFolder) }
     if csv_switch_hit(csv_row(lay.card4, 1), x, y) { return .Some(CaptureSettingAction.ToggleHistoryEnabled) }
     let router_i: u64 = if data.cfg.history_enabled {
         if csv_button_hit(csv_row(lay.card4, 2), "", capture_history_days_label(data.cfg.history_days), x, y) {

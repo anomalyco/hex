@@ -138,6 +138,8 @@ priv struct CaptureSettings {
     record_sys_audio: bool = false
     record_copy_file: bool = false
     record_save_file: bool = true
+    record_quick_access: bool = true
+    show_overlays_in_recordings: bool = false
     area_hotkey: Option<HotkeyBinding> = .None
     window_hotkey: Option<HotkeyBinding> = .None
     screen_hotkey: Option<HotkeyBinding> = .None
@@ -218,6 +220,8 @@ priv fn load_capture_settings(mut db: bsqlite.Database) -> CaptureSettings needs
         record_sys_audio: cap_load_bool(mut db, "capture_record_sys_audio", false),
         record_copy_file: cap_load_bool(mut db, "capture_record_copy_file", false),
         record_save_file: cap_load_bool(mut db, "capture_record_save_file", true),
+        record_quick_access: cap_load_bool(mut db, "capture_record_quick_access", true),
+        show_overlays_in_recordings: cap_load_bool(mut db, "capture_show_overlays_in_recordings", false),
         area_hotkey: cap_load_hotkey(mut db, "capture_area_hotkey"),
         window_hotkey: cap_load_hotkey(mut db, "capture_window_hotkey"),
         screen_hotkey: cap_load_hotkey(mut db, "capture_screen_hotkey"),
@@ -250,6 +254,8 @@ priv fn save_capture_settings(mut db: bsqlite.Database, s: CaptureSettings) need
     history_set_setting(mut db, "capture_record_sys_audio", cap_bool_setting_str(s.record_sys_audio))?
     history_set_setting(mut db, "capture_record_copy_file", cap_bool_setting_str(s.record_copy_file))?
     history_set_setting(mut db, "capture_record_save_file", cap_bool_setting_str(s.record_save_file))?
+    history_set_setting(mut db, "capture_record_quick_access", cap_bool_setting_str(s.record_quick_access))?
+    history_set_setting(mut db, "capture_show_overlays_in_recordings", cap_bool_setting_str(s.show_overlays_in_recordings))?
     history_set_setting(mut db, "capture_area_hotkey", format_paste_last_setting(s.area_hotkey))?
     history_set_setting(mut db, "capture_window_hotkey", format_paste_last_setting(s.window_hotkey))?
     history_set_setting(mut db, "capture_screen_hotkey", format_paste_last_setting(s.screen_hotkey))?
@@ -355,6 +361,29 @@ priv fn cap_has_nul(s: str) -> bool {
         if s.byte(i) == 0u8 { return true }
     }
     false
+}
+
+/// Validates a custom capture save folder: non-empty, <= 4096 bytes, no NUL bytes,
+/// absolute, and not a filesystem root. Strips trailing directory separators.
+priv fn capture_validate_folder(raw: str) -> Option<str> {
+    let t = raw.trim()
+    if t.len() == 0 || t.len() > 4096 || cap_has_nul(t) { return .None }
+    if !path_is_any_abs(t) { return .None }
+    let clean = capture_strip_trailing_slashes(t)
+    if clean.len() == 0 || path_is_root(clean) { return .None }
+    .Some(clean)
+}
+
+/// Validates a user-chosen capture folder and confirms it currently resolves to a directory.
+priv fn capture_validate_existing_folder(raw: str) -> Option<str> needs { std.sys.Fs } {
+    let .Some(clean) = capture_validate_folder(raw) else { return .None }
+    let is_dir: bool = try { std.sys.Fs.stat(clean)?.kind is std.sys.FileKind.Dir } catch { std.sys.IoError { .. } => false }
+    if is_dir { .Some(clean) } else { .None }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn capture_record_has_destination(s: CaptureSettings) -> bool {
+    s.record_save_file || s.record_copy_file || s.record_quick_access
 }
 
 priv fn cap_matches_resolved_dir(resolved_parent: str, dir: str) -> bool needs { std.sys.Fs } {

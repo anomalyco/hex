@@ -298,6 +298,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
     app.history.model_lang = app.settings.model_lang.clone()
     load_appearance(mut app.history, status, mut db)
     labs_sync_runtime(mut app)
+    host_overlays_set_show_in_recordings(app.capture.settings.show_overlays_in_recordings)
     init_updater(mut app, mut db, db_path, host_now_ns())
     app.scripting = init_live_scripting(launch.home_dir, db_path, env_or("HEX_CONFIG_DIR", ""))
     let upd_child: Option<std.sys.IoChild> = .None
