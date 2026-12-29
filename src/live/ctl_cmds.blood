@@ -53,6 +53,8 @@ priv fn ctl_format_state_or_settings_json(app: LiveRuntime, asr: u64, audio_sr: 
         screen_vocab_enabled: app.settings.screen_vocab_enabled,
         app_modes_enabled: app.settings.app_modes_enabled,
         capture_timer_seconds: app.capture.settings.timer_seconds,
+        capture: app.capture.settings.clone(),
+        capture_confirm_delete: app.settings.labs.confirm_quick_access_delete,
         labs: app.settings.labs,
         signature_text: app.settings.labs_texts.signature_text.clone(),
         clipboard_phrase_text: app.settings.labs_texts.clipboard_phrase_text.clone(),
@@ -78,8 +80,7 @@ priv fn ctl_get_setting(app: LiveRuntime, key: str, mut db: bsqlite.Database) ->
         else if key == "hud_height" { "${app.hud.pill_height_pt.to_i64()}" }
         else if key == "live_words_max_width" { "${app.hud.live_words_max_width}" }
         else if key == "live_words_rim" { app.settings.live_words_rim.slug() }
-        else if key == "capture_timer_seconds" { "${app.capture.settings.timer_seconds}" }
-        else if key == "screenshot_auto_close" { cap_bool_setting_str(app.capture.settings.auto_close) }
+        else if capture_get_setting(app, key) is .Some(cap_val) { cap_val }
         else if key == "appearance" { app.history.theme_mode.slug() }
         else { labs_get_setting(app.settings.labs, app.settings.labs_texts, key) ?? (load_text_setting(mut db, key) ?? "") }
     "${v}\n"
@@ -161,10 +162,8 @@ priv fn ctl_set_setting(
         app.settings.stop_phrase_text = canon.clone()
         app.history.stop_phrase_text = canon.clone()
         app.settings.stop_detector.reset()
-    } else if key == "screenshot_auto_close" {
-        app.capture.settings.auto_close = canon == "1"
-        qa_sync_thumb_settings(app.capture.settings)
-        sync_captures_panel_mem(mut app)
+    } else if capture_apply_live_setting(mut app, key, canon) {
+        ()
     } else if labs_set_setting_runtime(mut app, key, canon) {
         ()
     } else if key == "history_retention" {
@@ -179,11 +178,6 @@ priv fn ctl_set_setting(
         if parse_live_words_width(canon) is .Some(w) { app.hud.live_words_max_width = w }
     } else if key == "live_words_rim" {
         if LiveWordsRim.from_slug(canon) is .Some(r) { apply_live_words_rim(mut app, r, false, mut db) }
-    } else if key == "capture_timer_seconds" {
-        if parse_u64_opt(canon) is .Some(secs) {
-            app.capture.settings.timer_seconds = secs
-            sync_captures_panel_mem(mut app)
-        }
     } else if key == "snippets" {
         app.settings.snippets = parse_snippets_setting(canon)
         app.history.snippets = parse_snippets_setting(canon)

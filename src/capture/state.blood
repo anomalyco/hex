@@ -149,6 +149,11 @@ priv struct CaptureSettings {
     record_copy_file: bool = false
     record_save_file: bool = true
     record_quick_access: bool = true
+    record_kind: RecordKind = RecordKind.Area
+    record_camera: str = "default"
+    record_camera_frame: RecordCameraFrame = RecordCameraFrame.Circle
+    show_clicks: bool = true
+    show_shortcuts: bool = true
     show_overlays_in_recordings: bool = false
     toolbar_hotkey: Option<HotkeyBinding> = .None
     area_hotkey: Option<HotkeyBinding> = .None
@@ -673,10 +678,12 @@ priv fn init_live_capture(mut db: bsqlite.Database, db_path: str) -> LiveCapture
 }
 
 priv fn init_live_capture_for(mut db: bsqlite.Database, db_path: str, use_macos_defaults: bool) -> LiveCaptureRuntime needs { std.sys.Fs } {
-    LiveCaptureRuntime {
+    let rt = LiveCaptureRuntime {
         settings: load_capture_settings_for(mut db, use_macos_defaults),
         base_dir: path_dirname(db_path),
     }
+    cap_init_rec_hud_from_settings(mut rt)
+    rt
 }
 
 priv fn cap_phase_rec_active(phase: CapturePhase) -> bool {

@@ -52,6 +52,9 @@ priv fn load_capture_settings_for(mut db: bsqlite.Database, use_macos_defaults: 
     }
     let stack_order = CaptureStackOrder.from_slug(load_text_setting(mut db, "capture_stack_order") ?? "")
     let record_codec = RecordCodec.from_slug(load_text_setting(mut db, "capture_record_codec") ?? "")
+    let record_kind = RecordKind.from_slug(load_text_setting(mut db, "capture_record_kind") ?? "")
+    let record_camera = cap_normalize_record_camera(load_text_setting(mut db, "capture_record_camera") ?? "")
+    let record_camera_frame = RecordCameraFrame.from_slug(load_text_setting(mut db, "capture_record_camera_frame") ?? "")
     let folder = load_text_setting(mut db, "capture_folder") ?? ""
     let s = CaptureSettings {
         enabled: cap_load_bool(mut db, "capture_enabled", true),
@@ -83,6 +86,11 @@ priv fn load_capture_settings_for(mut db: bsqlite.Database, use_macos_defaults: 
         record_copy_file: cap_load_bool(mut db, "capture_record_copy_file", false),
         record_save_file: cap_load_bool(mut db, "capture_record_save_file", true),
         record_quick_access: cap_load_bool(mut db, "capture_record_quick_access", true),
+        record_kind,
+        record_camera,
+        record_camera_frame,
+        show_clicks: cap_load_bool(mut db, "capture_show_clicks", true),
+        show_shortcuts: cap_load_bool(mut db, "capture_show_shortcuts", true),
         show_overlays_in_recordings: cap_load_bool(mut db, "capture_show_overlays_in_recordings", false),
         toolbar_hotkey: cap_load_hotkey(mut db, "capture_toolbar_hotkey"),
         area_hotkey: cap_load_hotkey(mut db, "capture_area_hotkey"),
@@ -127,6 +135,11 @@ priv fn save_capture_settings(mut db: bsqlite.Database, s: CaptureSettings) need
     history_set_setting(mut db, "capture_record_copy_file", cap_bool_setting_str(s.record_copy_file))?
     history_set_setting(mut db, "capture_record_save_file", cap_bool_setting_str(s.record_save_file))?
     history_set_setting(mut db, "capture_record_quick_access", cap_bool_setting_str(s.record_quick_access))?
+    history_set_setting(mut db, "capture_record_kind", s.record_kind.slug())?
+    history_set_setting(mut db, "capture_record_camera", cap_normalize_record_camera(s.record_camera))?
+    history_set_setting(mut db, "capture_record_camera_frame", s.record_camera_frame.slug())?
+    history_set_setting(mut db, "capture_show_clicks", cap_bool_setting_str(s.show_clicks))?
+    history_set_setting(mut db, "capture_show_shortcuts", cap_bool_setting_str(s.show_shortcuts))?
     history_set_setting(mut db, "capture_show_overlays_in_recordings", cap_bool_setting_str(s.show_overlays_in_recordings))?
     history_set_setting(mut db, "capture_toolbar_hotkey", format_paste_last_setting(s.toolbar_hotkey))?
     history_set_setting(mut db, "capture_area_hotkey", format_paste_last_setting(s.area_hotkey))?
