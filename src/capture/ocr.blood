@@ -211,6 +211,7 @@ priv fn cap_ocr_finish_with(
             return
         }
         if ocr_io_copy_user(mut io, text) {
+            capture_mark_intro_seen_mem(mut app)
             app.capture.ocr.clear_recovery()
             app.capture.last_error = ""
             app.history.status_note = ocr_notice_text(.Copied, "")
@@ -336,6 +337,7 @@ priv fn cap_ocr_try_recover_with(mut app: LiveRuntime, now_ms: u64, mut io: OcrI
     }
     let text = app.capture.ocr.recovery_text.clone()
     if ocr_io_copy_user(mut io, text) {
+        capture_mark_intro_seen_mem(mut app)
         app.capture.ocr.clear_recovery()
         app.capture.last_error = ""
         app.history.status_note = ocr_notice_text(.Copied, "")

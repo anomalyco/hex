@@ -32,6 +32,7 @@ priv enum CaptureSettingAction {
     CycleHistoryDays
     ToggleRouterAuto
     RouterRetryAll
+    ShowIntro
 }
 
 priv fn csv_next_jpeg_quality(q: u64) -> u64 {
@@ -280,6 +281,7 @@ priv fn draw_capture_settings_panel(
     let shot_rows = csv_shot_rows(data.cfg.format)
 
     draw_section_label(mut fb, mut tb, lay.card1, clip, "Screenshots", pal)
+    draw_capture_show_intro_btn(mut fb, mut tb, lay.card1, data.cfg.enabled, p, clip, pal)
     draw_group(mut fb, lay.card1, clip, pal)
     draw_group_separators(mut fb, lay.card1, shot_rows.len(), DS_ROW_H, clip, pal)
     for i in 0..shot_rows.len() {
@@ -377,6 +379,7 @@ priv fn capture_settings_panel_click(
     width: f32, top_y: f32, data: CaptureSettingsPanelData, x: f32, y: f32,
 ) -> Option<CaptureSettingAction> {
     let lay = csv_layout_for(width, top_y, data.cfg.format, data.cfg.history_enabled)
+    if capture_show_intro_btn_hit(lay.card1, data.cfg.enabled, x, y) { return .Some(CaptureSettingAction.ShowIntro) }
     let shot_rows = csv_shot_rows(data.cfg.format)
     for i in 0..shot_rows.len() {
         let row = csv_row(lay.card1, i)

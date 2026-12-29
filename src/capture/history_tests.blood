@@ -177,6 +177,7 @@ test "capture_history: burst grouping and same-day small-group merging (#4214/#4
             capht_row(.Recording, "y1.mp4", "/x/y1.mp4", yest),
         ],
     }
+    cs.settings_data.cfg.intro_seen = true
     let plan = captures_build_list_plan(cs)
     assert plan.headers.len() == 3
     assert plan.headers[0].label == "Today · 10:00 AM" && plan.headers[0].count == 3
@@ -199,6 +200,7 @@ test "capture_history: search filtering, tab counts, clear button, Esc, and Cmd+
             capht_row(.Annotation, "Fix sidebar padding", "/x/3.hexannotation", 0),
         ],
     }
+    cs.settings_data.cfg.intro_seen = true
     cs.search.set("login")
     assert capv_tab_count(cs, 0) == 2
     assert capv_tab_count(cs, 1) == 1
@@ -231,6 +233,10 @@ test "capture_history: search filtering, tab counts, clear button, Esc, and Cmd+
         st.window_active = true
         st.tab = .Captures
         let ev = ui.engine.HostEvent { kind: ui.engine.EV_KEY, a: 'f', b: 0, mods: 1u32, t_ns: 0 }
+        // While the first-visit intro is shown, Cmd+F must not hijack into search.
+        assert st.field_event(0, ev) is .None
+        assert !st.captures.search_focus
+        st.captures.settings_data.cfg.intro_seen = true
         assert st.field_event(0, ev) is .Some
         assert st.captures.search_focus && st.editing()
         captures_clear_search(mut st)
@@ -255,6 +261,8 @@ test "capture_history: 9 s deferred removal, Undo banner, Cmd+Z, guard, and wait
         std.sys.write_text(p2, "2")?
         std.sys.write_text(outside, "x")?
 
+        app.capture.settings.intro_seen = true
+        app.history.captures.settings_data.cfg.intro_seen = true
         app.history.captures.rows = [
             capht_row(.Screenshot, "one.png", p1, 0),
             capht_row(.Screenshot, "two.png", p2, 0),
@@ -337,6 +345,7 @@ test "capture_history: thumbnail decode, preview_path safety, render, and LRU re
 
     // Cached thumbnail renders into fb.images; uncached/video rows keep icon fallback.
     let cs = CapturesUiState { rows }
+    cs.settings_data.cfg.intro_seen = true
     cs.thumbs.push(CaptureThumbEntry {
         path: "/x/s.png",
         at_ms: 300,

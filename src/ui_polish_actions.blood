@@ -160,6 +160,7 @@ priv fn sync_captures_panel_mem(mut app: LiveRuntime) {
     app.history.captures.settings_data.folder_label = format_single_line(folder, 34)
     app.history.captures.settings_data.recording_hotkey = app.settings.recorder.active
     app.history.captures.settings_data.recording_slot = app.settings.recording_slot
+    sync_capture_intro_mem(mut app, folder)
 }
 
 /// Refreshes both in-memory capture settings and on-disk annotation router summary.
@@ -650,6 +651,7 @@ priv fn apply_capture_setting_action(mut app: LiveRuntime, act: CaptureSettingAc
                 haptic_ok = false
             }
         }
+        CaptureSettingAction.ShowIntro => reopen_capture_intro(mut app)
     }
     if save_cap && !persist_live_capture_settings(mut app, mut db) {
         app.history.status_note = "Could not save capture settings (active until restart)"

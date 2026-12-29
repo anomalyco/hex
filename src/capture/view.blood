@@ -81,6 +81,7 @@ priv struct CapturesUiState {
     thumb_clock: u64 = 0
     thumbs_pending: bool = false
     settings_data: CaptureSettingsPanelData = CaptureSettingsPanelData {}
+    intro: CaptureIntroUiState = CaptureIntroUiState {}
     router_ask: RouterPickerState = RouterPickerState {}
 }
 
@@ -103,6 +104,7 @@ priv enum CapturesUiAction {
     RouteRow { index: u64 }
     Router { act: RouterPickerAction }
     OpenScreenRecordingSettings
+    DismissIntro
 }
 
 priv const capv_seg_offset_x: f32 = 88.0
@@ -349,6 +351,7 @@ priv fn captures_empty_btn_rect(width: f32, scroll_y: f32, cs: CapturesUiState, 
 }
 
 priv fn captures_page_content_bottom(cs: CapturesUiState) -> f32 {
+    if capture_intro_shown(cs) { return capture_intro_content_bottom(cs) }
     if cs.settings_open {
         return capture_settings_panel_bottom(capv_settings_base_y, cs.settings_data.cfg)
     }
@@ -549,6 +552,10 @@ priv fn draw_captures_pane_focused(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u
     pointer: Pointer, cs: CapturesUiState, search_focus: ui.FieldFocus, clip: ui.Rect, pal: Palette) {
     capv_draw_header(mut fb, mut tb, width, pointer, cs, pal)
     let ptr = if pointer.pointer_inside && rect_contains(clip, pointer.hover_x, pointer.hover_y) { pointer } else { Pointer {} }
+    if capture_intro_shown(cs) {
+        draw_capture_intro(mut fb, mut tb, width, scroll_y, ptr, cs, clip, pal)
+        return
+    }
     if cs.settings_open {
         draw_capture_settings_panel(mut fb, mut tb, width, capv_settings_top(scroll_y), cs.settings_data, ptr, clip, pal)
         return
@@ -639,6 +646,7 @@ priv fn captures_pane_click(width: f32, height: f32, scroll_y: f32, cs: Captures
         return .None
     }
     if !rect_contains(page_clip(width, height), x, y) { return .None }
+    if capture_intro_shown(cs) { return capture_intro_click(width, height, scroll_y, cs, x, y) }
     if cs.settings_open {
         return match capture_settings_panel_click(width, capv_settings_top(scroll_y), cs.settings_data, x, y) {
             .Some(sa) => .Some(.Setting { act: sa })
@@ -744,7 +752,7 @@ priv fn captures_scroll_for_selection(cs: CapturesUiState, scroll_y: f32, view_h
 }
 
 priv fn captures_pane_key(mut cs: CapturesUiState, code: i32, has_cmd: bool) -> Option<CapturesUiAction> {
-    if cs.settings_open { return .None }
+    if cs.settings_open || capture_intro_shown(cs) { return .None }
     if has_cmd && (code == 122i32 || code == 90i32) && cs.pending_removal is .Some { return .Some(.UndoTrash) } // Cmd+Z
     if code == 27i32 && (cs.search.value.len() > 0 || cs.search_focus) { return .Some(.ClearSearch) } // Esc
     let idxs = captures_filtered_indices(cs)

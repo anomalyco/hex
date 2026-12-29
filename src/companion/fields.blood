@@ -113,7 +113,7 @@ priv fn meetings_rename_active(st: HistoryUiState) -> bool {
 }
 
 priv fn captures_search_available(st: HistoryUiState) -> bool {
-    st.tab is .Captures && !st.captures.settings_open
+    st.tab is .Captures && !st.captures.settings_open && !capture_intro_shown(st.captures)
 }
 
 pub fn HistoryUiState.editing(st: HistoryUiState) -> bool {

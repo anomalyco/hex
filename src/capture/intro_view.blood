@@ -1,0 +1,769 @@
+/// Non-blocking first-visit Capture intro screen (ported from Rust Hex PR #4474).
+/// Shown until dismissed or a first capture completes, and reopenable from Capture settings
+/// via transient UI state (`reopened`) so it does not stick across restarts.
+/// Pure `pkg/ui` + `design_system.blood` + semantic `Palette` tokens; zero `hex_host` imports.
+namespace hex
+
+priv const CAPI_MAX_COL_W: f32 = 560.0
+priv const CAPI_PORTABLE_COL_W: f32 = 460.0
+priv const CAPI_NARROW_W: f32 = 680.0
+priv const CAPI_THUMB_W: f32 = 136.0
+priv const CAPI_THUMB_H: f32 = 82.0
+priv const CAPI_STACKED_ART_H: f32 = 104.0
+priv const CAPI_BANNER_H: f32 = 136.0
+priv const CAPI_ICON_BOX: f32 = 36.0
+priv const CAPI_KEY_H: f32 = 20.0
+priv const CAPI_KEY_GAP: f32 = 3.0
+priv const CAPI_TRAY_PAD: f32 = 2.0
+priv const CAPI_PAIR_H: f32 = CAPI_KEY_H + CAPI_TRAY_PAD * 2.0
+priv const CAPI_PAIR_GAP_X: f32 = 12.0
+priv const CAPI_PAIR_GAP_Y: f32 = 6.0
+priv const CAPI_CARD_GAP: f32 = DS_SPACE_3
+priv const CAPI_SECTION_GAP: f32 = DS_SPACE_5
+priv const CAPI_DESC_LH: f32 = 16.0
+priv const CAPI_WARN_LH: f32 = 15.0
+priv const CAPI_FOLDER_MAX_CHARS: u64 = 32
+priv const CAPI_KEY_3_ANSI: u16 = 20
+priv const CAPI_KEY_4_ANSI: u16 = 21
+priv const CAPI_KEY_5_ANSI: u16 = 23
+
+/// Transient UI state for the Capture intro pane, kept inside `CapturesUiState`.
+priv struct CaptureIntroUiState {
+    reopened: bool = false
+    perm_asked: bool = false
+    rec_active: bool = false
+    still_conflict: str = ""
+    record_conflict: str = ""
+    mac_takes_shortcut: bool = false
+    folder_full: str = ""
+}
+
+/// Pure conflict-check summary for the Capture intro cards.
+priv struct CaptureIntroConflicts {
+    area: str = ""
+    text: str = ""
+    still: str = ""
+    record: str = ""
+    mac_takes: bool = false
+}
+
+/// Whether the Captures pane displays its non-blocking intro screen instead of the list.
+/// Switching to `Settings` or using header capture buttons / global shortcuts stays unblocked.
+@budget(max_heap_allocs: 0)
+priv fn capture_intro_shown(cs: CapturesUiState) -> bool {
+    cs.settings_data.cfg.enabled && !cs.settings_open && (!cs.settings_data.cfg.intro_seen || cs.intro.reopened)
+}
+
+/// Marks the Capture intro seen in memory after a completed capture; `flush_capture_intro_seen`
+/// persists it once on the main loop where the SQLite handle is available.
+priv fn capture_mark_intro_seen_mem(mut app: LiveRuntime) {
+    if !app.capture.settings.intro_seen {
+        app.capture.settings.intro_seen = true
+        app.capture.intro_seen_dirty = true
+        app.history.captures.settings_data.cfg.intro_seen = true
+        app.history.dirty = true
+    }
+    if app.history.captures.intro.reopened {
+        app.history.captures.intro.reopened = false
+        app.history.dirty = true
+    }
+}
+
+/// Persists a pending `capture_intro_seen` flag and mirrors active screen-recording state.
+priv fn flush_capture_intro_seen(mut app: LiveRuntime, mut db: bsqlite.Database) needs { std.sys.Fs } {
+    if app.capture.intro_seen_dirty {
+        if try_set_setting(mut db, "capture_intro_seen", "1") {
+            app.capture.intro_seen_dirty = false
+        }
+    }
+    let active = cap_phase_rec_active(app.capture.phase)
+    if app.history.captures.intro.rec_active != active {
+        app.history.captures.intro.rec_active = active
+        if app.history.tab is .Captures {
+            app.history.dirty = true
+        }
+    }
+}
+
+/// Dismisses the Capture intro, persists `capture_intro_seen = 1` on first dismiss, and returns
+/// to the normal Captures view.
+priv fn dismiss_capture_intro(mut app: LiveRuntime, mut db: bsqlite.Database) needs { std.sys.Fs } {
+    app.history.captures.intro.reopened = false
+    app.history.captures.settings_open = false
+    if !app.capture.settings.intro_seen || app.capture.intro_seen_dirty {
+        app.capture.settings.intro_seen = true
+        app.capture.intro_seen_dirty = false
+        if !try_set_setting(mut db, "capture_intro_seen", "1") {
+            app.history.status_note = "Could not save capture intro state (active until restart)"
+        }
+    }
+    sync_captures_panel_mem(mut app)
+    app.history.page_scroll = 0.0
+    clamp_scroll_bottom(mut app.history, captures_page_content_bottom(app.history.captures))
+    app.history.fields_dirty = true
+    app.history.dirty = true
+}
+
+/// Reopens the Capture intro via transient UI state without resetting persisted `intro_seen`.
+priv fn reopen_capture_intro(mut app: LiveRuntime) {
+    app.history.captures.settings_open = false
+    app.history.captures.intro.reopened = true
+    app.history.captures.search_focus = false
+    app.history.captures.search.blur()
+    app.history.fields_dirty = true
+    cancel_hidden_hotkey_recording(mut app)
+    app.history.page_scroll = 0.0
+}
+
+/// True when `b` matches one of macOS's default system screenshot chords (`⇧⌘3`, `⇧⌘4`, `⇧⌘5`).
+@budget(max_heap_allocs: 0)
+priv fn capture_is_macos_system_screenshot_chord(b: HotkeyBinding) -> bool {
+    if b.fn_key || !(b.ctrl is .Off) || !(b.opt is .Off) { return false }
+    if b.cmd is .Off || b.shift is .Off { return false }
+    match b.key_code {
+        .Some(kc) => kc == CAPI_KEY_3_ANSI || kc == CAPI_KEY_4_ANSI || kc == CAPI_KEY_5_ANSI
+        .None => false
+    }
+}
+
+priv fn capi_check_opt(slot: ShortcutSlot, other_slot: ShortcutSlot, cand: HotkeyBinding, other: Option<HotkeyBinding>) -> Option<str> {
+    if slot != other_slot && other is .Some(b) && hotkey_chords_conflict(cand, b) {
+        return .Some(other_slot.label())
+    }
+    .None
+}
+
+/// Returns the label of another configured shortcut that conflicts with `cand` in `slot`, or `.None`.
+priv fn capture_slot_conflict_in(
+    slot: ShortcutSlot, cand: HotkeyBinding, primary: HotkeyBinding, extras: [HotkeyBinding],
+    paste_last: Option<HotkeyBinding>, cancel: Option<HotkeyBinding>, cap_cfg: CaptureSettings,
+) -> Option<str> {
+    if hotkey_chords_conflict(cand, primary) { return .Some(ShortcutSlot.Primary.label()) }
+    for i in 0..extras.len() {
+        if hotkey_chords_conflict(cand, extras[i]) {
+            return .Some(ShortcutSlot.Extra { index: i.to_u8() }.label())
+        }
+    }
+    if paste_last is .Some(b) && hotkey_chords_conflict(cand, b) { return .Some(ShortcutSlot.PasteLast.label()) }
+    if cancel is .Some(b) && hotkey_chords_conflict(cand, b) { return .Some(ShortcutSlot.Cancel.label()) }
+    if capi_check_opt(slot, ShortcutSlot.CapArea, cand, cap_cfg.area_hotkey) is .Some(w) { return .Some(w) }
+    if capi_check_opt(slot, ShortcutSlot.CapWindow, cand, cap_cfg.window_hotkey) is .Some(w) { return .Some(w) }
+    if capi_check_opt(slot, ShortcutSlot.CapScreen, cand, cap_cfg.screen_hotkey) is .Some(w) { return .Some(w) }
+    if capi_check_opt(slot, ShortcutSlot.CapOcr, cand, cap_cfg.text_hotkey) is .Some(w) { return .Some(w) }
+    if capi_check_opt(slot, ShortcutSlot.CapRecord, cand, cap_cfg.record_hotkey) is .Some(w) { return .Some(w) }
+    if capi_check_opt(slot, ShortcutSlot.CapAnnotate, cand, cap_cfg.annotate_hotkey) is .Some(w) { return .Some(w) }
+    .None
+}
+
+priv fn capi_opt_conflict(
+    slot: ShortcutSlot, binding: Option<HotkeyBinding>, primary: HotkeyBinding, extras: [HotkeyBinding],
+    paste_last: Option<HotkeyBinding>, cancel: Option<HotkeyBinding>, cap_cfg: CaptureSettings,
+) -> str {
+    match binding {
+        .Some(b) => capture_slot_conflict_in(slot, b, primary, extras, paste_last, cancel, cap_cfg) ?? ""
+        .None => ""
+    }
+}
+
+priv fn capi_opt_is_mac_sys(binding: Option<HotkeyBinding>) -> bool {
+    match binding { .Some(b) => capture_is_macos_system_screenshot_chord(b), .None => false }
+}
+
+/// Computes all shortcut conflict notices surfaced on the Capture intro screen.
+priv fn capture_intro_conflicts(
+    primary: HotkeyBinding, extras: [HotkeyBinding], paste_last: Option<HotkeyBinding>,
+    cancel: Option<HotkeyBinding>, cap_cfg: CaptureSettings, is_macos: bool,
+) -> CaptureIntroConflicts {
+    let area = capi_opt_conflict(ShortcutSlot.CapArea, cap_cfg.area_hotkey, primary, extras, paste_last, cancel, cap_cfg)
+    let text = capi_opt_conflict(ShortcutSlot.CapOcr, cap_cfg.text_hotkey, primary, extras, paste_last, cancel, cap_cfg)
+    let win = capi_opt_conflict(ShortcutSlot.CapWindow, cap_cfg.window_hotkey, primary, extras, paste_last, cancel, cap_cfg)
+    let scr = capi_opt_conflict(ShortcutSlot.CapScreen, cap_cfg.screen_hotkey, primary, extras, paste_last, cancel, cap_cfg)
+    let still = if area.len() > 0 { area.clone() } else if text.len() > 0 { text.clone() } else if win.len() > 0 { win } else { scr }
+    let record = capi_opt_conflict(ShortcutSlot.CapRecord, cap_cfg.record_hotkey, primary, extras, paste_last, cancel, cap_cfg)
+    let mac_takes = is_macos && (capi_opt_is_mac_sys(cap_cfg.area_hotkey) || capi_opt_is_mac_sys(cap_cfg.window_hotkey)
+        || capi_opt_is_mac_sys(cap_cfg.screen_hotkey) || capi_opt_is_mac_sys(cap_cfg.text_hotkey))
+    CaptureIntroConflicts { area, text, still, record, mac_takes }
+}
+
+/// Refreshes in-memory Capture intro metadata from `app` with zero filesystem I/O.
+priv fn sync_capture_intro_mem(mut app: LiveRuntime, folder: str) {
+    let extras = app.settings.extra_hotkeys.bindings()
+    let c = capture_intro_conflicts(app.settings.binding, extras.view_of(), app.settings.paste_last_binding, app.settings.cancel_binding, app.capture.settings, std.os.macos())
+    app.history.captures.intro.rec_active = cap_phase_rec_active(app.capture.phase)
+    app.history.captures.intro.still_conflict = c.still
+    app.history.captures.intro.record_conflict = c.record
+    app.history.captures.intro.mac_takes_shortcut = c.mac_takes
+    app.history.captures.intro.folder_full = folder.clone()
+}
+
+/// Shortens `value` to at most `max_chars` UTF-8 scalar values around `…`.
+priv fn capture_middle_truncate(value: str, max_chars: u64) -> str {
+    let count = glyph_count(value)
+    if count <= max_chars { return value.clone() }
+    if max_chars == 0 { return "" }
+    if max_chars == 1 { return "…" }
+    let head = (max_chars - 1) / 2
+    let tail = (max_chars - 1) - head
+    let skip = count - tail
+    let head_end: u64 = value.len()
+    let tail_start: u64 = value.len()
+    let seen: u64 = 0
+    for i in 0..value.len() {
+        if (value.byte(i) & 0xC0u8) != 0x80u8 {
+            if seen == head { head_end = i }
+            if seen == skip {
+                tail_start = i
+                break
+            }
+            seen += 1
+        }
+    }
+    "${value[0..head_end]}…${value[tail_start..value.len()]}"
+}
+
+/// Trailing `Show intro` button positioned on the first section-label rail of Capture settings.
+priv fn capture_show_intro_btn_rect(first_card: ui.Rect) -> ui.Rect {
+    let bw = push_button_w("", "Show intro")
+    let h = DS_SEG_COMPACT_H
+    let cy = first_card.y - DS_SECTION_DY
+    ui.Rect.new(first_card.x + first_card.w - bw, cy - h * 0.5, bw, h)
+}
+
+priv fn draw_capture_show_intro_btn(
+    mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, first_card: ui.Rect,
+    enabled: bool, ptr: Pointer, clip: ui.Rect, pal: Palette,
+) {
+    if !enabled { return }
+    let r = capture_show_intro_btn_rect(first_card)
+    draw_push_button(mut fb, mut tb, r, clip, "", "Show intro", ButtonTone.Plain, ptr.on(r), pal)
+}
+
+priv fn capture_show_intro_btn_hit(first_card: ui.Rect, enabled: bool, x: f32, y: f32) -> bool {
+    enabled && rect_contains(slop(capture_show_intro_btn_rect(first_card), 2.0), x, y)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn capture_intro_cta_tone(needs_perm: bool, overlays: bool) -> ButtonTone {
+    if needs_perm && overlays { ButtonTone.Plain } else { ButtonTone.Accent }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn capi_cta_label(just_granted: bool) -> str {
+    if just_granted { "Start capturing" } else { "Get started" }
+}
+
+priv fn capi_cap_w(label: str) -> f32 {
+    let n = glyph_count(label)
+    if n <= 1 { return 20.0 }
+    hex_dsp.f32_max(approx_text_w(label, DS_FONT_MICRO) * 1.08 + 10.0, 22.0)
+}
+
+priv fn capi_keys_w(binding: Option<HotkeyBinding>) -> f32 {
+    let unset_w = hex_dsp.f32_max(approx_text_w("Not set", DS_FONT_MICRO) + 14.0, 48.0)
+    let .Some(b) = binding else { return unset_w }
+    let caps = hotkey_keycaps(b)
+    if caps.len() == 0 { return unset_w }
+    let w: f32 = CAPI_TRAY_PAD * 2.0
+    for i in 0..caps.len() {
+        if i > 0 { w += CAPI_KEY_GAP }
+        w += capi_cap_w(caps[i].label)
+    }
+    w
+}
+
+priv fn capi_pair_w(binding: Option<HotkeyBinding>, name: str) -> f32 {
+    capi_keys_w(binding) + 6.0 + approx_text_w(name, DS_FONT_SUB) * 1.05
+}
+
+priv fn capi_shots_desc() -> str {
+    "Snap an area, window, or text. It copies right away and rests in the corner."
+}
+
+priv fn capi_rec_desc(two_mode: bool) -> str {
+    if two_mode {
+        "Record your screen with your mic or computer audio. Saved clips open in History."
+    } else {
+        "Record your screen with your microphone. Saved clips open in History."
+    }
+}
+
+priv fn capi_header_copy(two_mode: bool) -> (str, str) {
+    if two_mode {
+        ("Capture your screen", "Screenshots and recordings stay local. Your shortcuts already work.")
+    } else {
+        ("Record your screen", "Recordings stay local and appear in History.")
+    }
+}
+
+priv fn capi_folder_note(cs: CapturesUiState) -> str {
+    let raw = if cs.intro.folder_full.trim().len() > 0 {
+        cs.intro.folder_full.trim()
+    } else if cs.settings_data.folder_label.trim().len() > 0 {
+        cs.settings_data.folder_label.trim()
+    } else {
+        "Captures"
+    }
+    let shown = capture_middle_truncate(raw, CAPI_FOLDER_MAX_CHARS)
+    "Saves to ${shown} and History. Nothing uploads."
+}
+
+priv struct CaptureIntroLayout {
+    col_x: f32
+    col_w: f32
+    two_mode: bool
+    narrow: bool
+    overlays: bool
+    needs_perm: bool
+    just_granted: bool
+    icon_box: ui.Rect
+    title_y: f32
+    sub_y: f32
+    sub_lines: Vec<str>
+    perm_card: Option<ui.Rect>
+    perm_btn: Option<ui.Rect>
+    shots_card: Option<ui.Rect>
+    shots_art: ui.Rect
+    shots_copy_x: f32
+    shots_copy_y: f32
+    shots_copy_w: f32
+    shots_desc_lines: Vec<str>
+    shots_pairs_wrap: bool
+    rec_card: ui.Rect
+    rec_art: ui.Rect
+    rec_copy_x: f32
+    rec_copy_y: f32
+    rec_copy_w: f32
+    rec_desc_lines: Vec<str>
+    rec_stop_btn: Option<ui.Rect>
+    cta_btn: ui.Rect
+    note_y: f32
+    /// Unscrolled bottom coordinate (relative to window top, matching `captures_page_content_bottom`).
+    bottom: f32
+}
+
+priv fn capi_zero_rect() -> ui.Rect {
+    ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+}
+
+priv fn capture_intro_layout_for(
+    width: f32, clip: ui.Rect, scroll_y: f32, cs: CapturesUiState,
+    two_mode: bool, overlays: bool,
+) -> CaptureIntroLayout {
+    let avail_w = hex_dsp.f32_max(pane_content_w(width), 200.0)
+    let max_w = if two_mode { CAPI_MAX_COL_W } else { CAPI_PORTABLE_COL_W }
+    let col_w = min_f32(avail_w, max_w)
+    let col_x = pane_content_x(width) + (avail_w - col_w) * 0.5
+    let narrow = width > 0.0 && width < CAPI_NARROW_W
+    let needs_perm = cs.screen_rec_missing
+    let just_granted = !needs_perm && cs.intro.perm_asked
+    let has_perm = needs_perm || just_granted
+
+    let (_, sub_text) = capi_header_copy(two_mode)
+    let sub_lines = hist_wrap_lines(sub_text, col_w, DS_FONT_BODY)
+    let sub_h = hex_dsp.f32_max(sub_lines.len().to_f32(), 1.0) * 18.0
+    let header_h = CAPI_ICON_BOX + DS_SPACE_3 + 22.0 + DS_SPACE_1 + sub_h
+
+    let perm_h: f32 = if has_perm { DS_BANNER_H } else { 0.0 }
+    let pad = DS_ROW_PX
+    let cfg = cs.settings_data.cfg
+
+    // Screenshots card metrics (two-mode only).
+    let shots_stacked = narrow
+    let shots_copy_w = hex_dsp.f32_max(if shots_stacked { col_w - pad * 2.0 } else { col_w - pad * 3.0 - CAPI_THUMB_W }, 80.0)
+    let shots_desc_lines = if two_mode { hist_wrap_lines(capi_shots_desc(), shots_copy_w, DS_FONT_SUB) } else { [] }
+    let shots_pairs_wrap = capi_pair_w(cfg.area_hotkey, "Area") + CAPI_PAIR_GAP_X + capi_pair_w(cfg.text_hotkey, "Copy text") > shots_copy_w
+    let pairs_h = if shots_pairs_wrap { CAPI_PAIR_H * 2.0 + CAPI_PAIR_GAP_Y } else { CAPI_PAIR_H }
+    let shots_warn_n: u64 = (if cs.intro.still_conflict.len() > 0 { 1u64 } else { 0u64 }) + (if cs.intro.mac_takes_shortcut { 1u64 } else { 0u64 })
+    let shots_warn_h = if shots_warn_n > 0 { DS_SPACE_2 + shots_warn_n.to_f32() * CAPI_WARN_LH + (shots_warn_n - 1).to_f32() * 2.0 } else { 0.0 }
+    let shots_copy_h = 18.0 + DS_SPACE_1 + shots_desc_lines.len().to_f32() * CAPI_DESC_LH + DS_SPACE_2 + pairs_h + shots_warn_h
+    let shots_h: f32 = if !two_mode { 0.0 } else if shots_stacked { pad * 2.0 + CAPI_STACKED_ART_H + DS_SPACE_3 + shots_copy_h } else { pad * 2.0 + hex_dsp.f32_max(CAPI_THUMB_H, shots_copy_h) }
+
+    // Recording card metrics.
+    let rec_stacked = !two_mode || narrow
+    let rec_art_h = if !two_mode { CAPI_BANNER_H } else if narrow { CAPI_STACKED_ART_H } else { CAPI_THUMB_H }
+    let rec_copy_w = hex_dsp.f32_max(if rec_stacked { col_w - pad * 2.0 } else { col_w - pad * 3.0 - CAPI_THUMB_W }, 80.0)
+    let rec_desc_lines = hist_wrap_lines(capi_rec_desc(two_mode), rec_copy_w, DS_FONT_SUB)
+    let rec_ctrl_h = if cs.intro.rec_active { DS_BUTTON_H } else { CAPI_PAIR_H }
+    let rec_warn_h = if !cs.intro.rec_active && cs.intro.record_conflict.len() > 0 { DS_SPACE_2 + CAPI_WARN_LH } else { 0.0 }
+    let rec_copy_h = 18.0 + DS_SPACE_1 + rec_desc_lines.len().to_f32() * CAPI_DESC_LH + DS_SPACE_2 + rec_ctrl_h + rec_warn_h
+    let rec_h = if rec_stacked { pad * 2.0 + rec_art_h + DS_SPACE_3 + rec_copy_h } else { pad * 2.0 + hex_dsp.f32_max(rec_art_h, rec_copy_h) }
+
+    let cards_h = rec_h + (if two_mode { shots_h + CAPI_CARD_GAP } else { 0.0 }) + (if has_perm { perm_h + CAPI_CARD_GAP } else { 0.0 })
+    let cta_h: f32 = 28.0
+    let foot_h = cta_h + DS_SPACE_3 + 16.0
+    let total_h = header_h + CAPI_SECTION_GAP + cards_h + CAPI_SECTION_GAP + foot_h
+
+    let base_top = DS_PAGE_CLIP_Y + DS_SPACE_5
+    let extra_y = if clip.h > total_h + DS_SPACE_5 * 2.0 { std.f32.floor((clip.h - total_h) * 0.5) - DS_SPACE_5 } else { 0.0 }
+    let y = base_top + hex_dsp.f32_max(extra_y, 0.0) - scroll_y
+
+    let icon_box = ui.Rect.new(col_x + (col_w - CAPI_ICON_BOX) * 0.5, y, CAPI_ICON_BOX, CAPI_ICON_BOX)
+    let title_y = y + CAPI_ICON_BOX + DS_SPACE_3
+    let sub_y = title_y + 22.0 + DS_SPACE_1
+    y += header_h + CAPI_SECTION_GAP
+
+    let perm_card: Option<ui.Rect> = .None
+    let perm_btn: Option<ui.Rect> = .None
+    if has_perm {
+        let pr = ui.Rect.new(col_x, y, col_w, perm_h)
+        perm_card = .Some(pr)
+        if needs_perm && overlays {
+            let bw = push_button_w("", "Allow")
+            perm_btn = .Some(ui.Rect.new(pr.x + pr.w - pad - bw, pr.y + (pr.h - DS_BUTTON_H) * 0.5, bw, DS_BUTTON_H))
+        }
+        y += perm_h + CAPI_CARD_GAP
+    }
+
+    let shots_card: Option<ui.Rect> = .None
+    let shots_art = capi_zero_rect()
+    let shots_copy_x = col_x + pad
+    let shots_copy_y = y + pad
+    if two_mode {
+        let sr = ui.Rect.new(col_x, y, col_w, shots_h)
+        shots_card = .Some(sr)
+        if shots_stacked {
+            shots_art = ui.Rect.new(sr.x + pad, sr.y + pad, col_w - pad * 2.0, CAPI_STACKED_ART_H)
+            shots_copy_x = sr.x + pad
+            shots_copy_y = shots_art.y + shots_art.h + DS_SPACE_3
+        } else {
+            shots_art = ui.Rect.new(sr.x + pad, sr.y + pad, CAPI_THUMB_W, CAPI_THUMB_H)
+            shots_copy_x = shots_art.x + shots_art.w + pad
+            shots_copy_y = sr.y + pad
+        }
+        y += shots_h + CAPI_CARD_GAP
+    }
+
+    let rec_card = ui.Rect.new(col_x, y, col_w, rec_h)
+    let rec_art = if rec_stacked {
+        ui.Rect.new(rec_card.x + pad, rec_card.y + pad, col_w - pad * 2.0, rec_art_h)
+    } else {
+        ui.Rect.new(rec_card.x + pad, rec_card.y + pad, CAPI_THUMB_W, rec_art_h)
+    }
+    let rec_copy_x = if rec_stacked { rec_card.x + pad } else { rec_art.x + rec_art.w + pad }
+    let rec_copy_y = if rec_stacked { rec_art.y + rec_art.h + DS_SPACE_3 } else { rec_card.y + pad }
+    let rec_ctrl_y = rec_copy_y + 18.0 + DS_SPACE_1 + rec_desc_lines.len().to_f32() * CAPI_DESC_LH + DS_SPACE_2
+    let rec_stop_btn: Option<ui.Rect> = if cs.intro.rec_active {
+        let sw = push_button_w("", "Stop recording")
+        .Some(ui.Rect.new(rec_copy_x + DS_DOT + DS_SPACE_2, rec_ctrl_y, sw, DS_BUTTON_H))
+    } else {
+        .None
+    }
+    y += rec_h + CAPI_SECTION_GAP
+
+    let cta_lbl = capi_cta_label(just_granted)
+    let cta_w = hex_dsp.f32_max(push_button_w("", cta_lbl) + DS_SPACE_3, 120.0)
+    let cta_btn = ui.Rect.new(col_x + (col_w - cta_w) * 0.5, y, cta_w, cta_h)
+    let note_y = y + cta_h + DS_SPACE_3
+
+    CaptureIntroLayout {
+        col_x, col_w, two_mode, narrow, overlays, needs_perm, just_granted,
+        icon_box, title_y, sub_y, sub_lines,
+        perm_card, perm_btn,
+        shots_card, shots_art, shots_copy_x, shots_copy_y, shots_copy_w, shots_desc_lines, shots_pairs_wrap,
+        rec_card, rec_art, rec_copy_x, rec_copy_y, rec_copy_w, rec_desc_lines, rec_stop_btn,
+        cta_btn, note_y,
+        bottom: base_top + total_h + DS_SPACE_4,
+    }
+}
+
+priv fn capture_intro_layout(width: f32, clip: ui.Rect, scroll_y: f32, cs: CapturesUiState) -> CaptureIntroLayout {
+    let overlays = host_overlays_supported()
+    capture_intro_layout_for(width, clip, scroll_y, cs, overlays, overlays)
+}
+
+priv fn capture_intro_content_bottom_for(cs: CapturesUiState, width: f32) -> f32 {
+    capture_intro_layout(width, capi_zero_rect(), 0.0, cs).bottom
+}
+
+priv fn capture_intro_content_bottom(cs: CapturesUiState) -> f32 {
+    capture_intro_content_bottom_for(cs, DS_WINDOW_W)
+}
+
+priv fn capi_draw_mini_window(mut fb: ui.engine.FrameBuffers, r: ui.Rect, banner: bool, clip: ui.Rect, pal: Palette) {
+    let wc = rect_intersect(r, clip)
+    if wc.w <= 0.0 || wc.h <= 0.0 { return }
+    let bar_h: f32 = if banner { 15.0 } else { 10.0 }
+    let dot: f32 = if banner { 3.0 } else { 2.0 }
+    let pad: f32 = if banner { 10.0 } else { 6.0 }
+    let gap: f32 = if banner { 6.0 } else { 4.0 }
+    let lh: f32 = if banner { 4.0 } else { 2.0 }
+    fb.quads.push(ui.engine.quad(r, clip, ui.engine.QUAD_RECT, 0u32, 4.0, 0.75, pal.group_bg, pal.group_border, 0.0, 0.0, 0.0, 1.0))
+    fill_rect(mut fb, ui.Rect.new(r.x + 1.0, r.y + 1.0, hex_dsp.f32_max(r.w - 2.0, 0.0), bar_h), wc, 3.0, pal.button_card_fill)
+    for i in 0..3u64 {
+        let dx = r.x + gap + i.to_f32() * (dot + 2.5)
+        let dy = r.y + 1.0 + (bar_h - dot) * 0.5
+        fill_rect(mut fb, ui.Rect.new(dx, dy, dot, dot), wc, dot * 0.5, pal.label_tertiary)
+    }
+    let line_col = color_with_alpha(pal.meter_off, 0.75)
+    let by = r.y + bar_h + pad
+    let max_lw = hex_dsp.f32_max(r.w - pad * 2.0, 8.0)
+    if banner {
+        fill_rect(mut fb, ui.Rect.new(r.x + pad, by, min_f32(120.0, max_lw), lh), wc, lh * 0.5, line_col)
+        fill_rect(mut fb, ui.Rect.new(r.x + pad, by + lh + gap, min_f32(84.0, max_lw), lh), wc, lh * 0.5, line_col)
+        fill_rect(mut fb, ui.Rect.new(r.x + pad, by + (lh + gap) * 2.0, min_f32(96.0, max_lw), lh), wc, lh * 0.5, line_col)
+    } else {
+        fill_rect(mut fb, ui.Rect.new(r.x + pad, by, min_f32(44.0, max_lw), lh), wc, lh * 0.5, line_col)
+        fill_rect(mut fb, ui.Rect.new(r.x + pad, by + lh + gap, min_f32(28.0, max_lw), lh), wc, lh * 0.5, line_col)
+    }
+}
+
+priv fn capi_draw_screenshot_schematic(
+    mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, r: ui.Rect,
+    stacked: bool, corner: CapsuleCorner, clip: ui.Rect, pal: Palette,
+) {
+    let sc = rect_intersect(r, clip)
+    if sc.w <= 0.0 || sc.h <= 0.0 { return }
+    fill_rect(mut fb, r, clip, DS_R_CONTROL, pal.control_well)
+    let win = ui.Rect.new(r.x + 12.0, r.y + 10.0, hex_dsp.f32_max(r.w - 40.0, 24.0), hex_dsp.f32_max(r.h - 26.0, 20.0))
+    capi_draw_mini_window(mut fb, win, false, sc, pal)
+
+    let mq = if stacked {
+        ui.Rect.new(r.x + 48.0, r.y + 14.0, hex_dsp.f32_max(r.w - 96.0, 60.0), hex_dsp.f32_max(r.h - 38.0, 32.0))
+    } else {
+        ui.Rect.new(r.x + 42.0, r.y + 12.0, min_f32(82.0, hex_dsp.f32_max(r.w - 50.0, 40.0)), 44.0)
+    }
+    let light = pal_is_light(pal)
+    let outer_rim = color_with_alpha(pal.key_rim, 0.55)
+    let inner_fill = color_with_alpha(pal.knob, if light { 0.22 } else { 0.08 })
+    let inner_rim = if light { pal.knob } else { pal.label_primary }
+    fb.quads.push(ui.engine.quad(mq, sc, ui.engine.QUAD_RECT, 0u32, 3.0, 1.0, ui.Color.clear(), outer_rim, 0.0, 0.0, 0.0, 1.0))
+    let inner = ui.Rect.new(mq.x + 1.0, mq.y + 1.0, hex_dsp.f32_max(mq.w - 2.0, 0.0), hex_dsp.f32_max(mq.h - 2.0, 0.0))
+    fb.quads.push(ui.engine.quad(inner, sc, ui.engine.QUAD_RECT, 0u32, 2.0, 1.0, inner_fill, inner_rim, 0.0, 0.0, 0.0, 1.0))
+
+    let dim_txt = "340 × 180"
+    let rw = approx_text_w(dim_txt, 8.5) + 8.0
+    let rh: f32 = 13.0
+    let readout = ui.Rect.new(mq.x + mq.w - rw - 4.0, mq.y + mq.h - rh - 4.0, rw, rh)
+    fill_rect(mut fb, readout, sc, 2.5, color_with_alpha(pal.pill_fill, 0.82))
+    push_text(mut fb, mut tb, text_line(readout.x, readout.y + rh * 0.5, rw, 8.5), sc, dim_txt, 8.5, ui.FACE_TABULAR_MONO, TEXT_ALIGN_CENTER, pal.knob)
+
+    // Live quick-access thumbnail in the user's configured `stack_corner`.
+    let tw: f32 = 34.0
+    let th: f32 = 20.0
+    let tx = if corner is .TopRight || corner is .BottomRight { r.x + r.w - tw - 6.0 } else { r.x + 6.0 }
+    let ty = if corner is .TopLeft || corner is .TopRight { r.y + 6.0 } else { r.y + r.h - th - 6.0 }
+    let thumb = ui.Rect.new(tx, ty, tw, th)
+    fb.quads.push(ui.engine.quad(thumb, sc, ui.engine.QUAD_RECT, 0u32, 3.0, 1.0, pal.button_card_fill, pal.group_border, 0.0, 0.0, 0.0, 1.0))
+    fill_rect(mut fb, ui.Rect.new(tx + 4.0, ty + 4.0, tw - 12.0, th - 9.0), sc, 1.0, color_with_alpha(pal.meter_off, 0.85))
+    fb.quads.push(ui.engine.quad(r, clip, ui.engine.QUAD_RECT, 0u32, DS_R_CONTROL, 0.75, ui.Color.clear(), pal.group_border, 0.0, 0.0, 0.0, 1.0))
+}
+
+priv fn capi_draw_recording_schematic(
+    mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, r: ui.Rect,
+    banner: bool, active: bool, clip: ui.Rect, pal: Palette,
+) {
+    let sc = rect_intersect(r, clip)
+    if sc.w <= 0.0 || sc.h <= 0.0 { return }
+    fill_rect(mut fb, r, clip, DS_R_CONTROL, pal.control_well)
+    let ix: f32 = if banner { 48.0 } else { 16.0 }
+    let it: f32 = if banner { 14.0 } else { 10.0 }
+    let ib: f32 = if banner { 22.0 } else { 18.0 }
+    let pb: f32 = if banner { 12.0 } else { 8.0 }
+    let win = ui.Rect.new(r.x + ix, r.y + it, hex_dsp.f32_max(r.w - ix * 2.0, 40.0), hex_dsp.f32_max(r.h - it - ib, 24.0))
+    capi_draw_mini_window(mut fb, win, banner, sc, pal)
+
+    let pill_h: f32 = if banner { 24.0 } else { 20.0 }
+    let trail_w: f32 = if active { 6.0 } else { 14.0 }
+    let clock_w: f32 = 24.0
+    let pill_w = 8.0 + 6.0 + 5.0 + clock_w + 5.0 + trail_w + 8.0
+    let pill = ui.Rect.new(r.x + (r.w - pill_w) * 0.5, r.y + r.h - pb - pill_h, pill_w, pill_h)
+    let pill_bg = if pal_is_light(pal) { pal.page_bg } else { pal.button_card_fill }
+    fb.quads.push(ui.engine.quad(pill, sc, ui.engine.QUAD_RECT, 0u32, pill_h * 0.5, 0.75, pill_bg, pal.group_border, 0.0, 0.0, 0.0, 1.0))
+    let pcy = pill.y + pill_h * 0.5
+    draw_status_dot(mut fb, pill.x + 11.0, pcy, sc, pal.danger)
+    push_text(mut fb, mut tb, text_line(pill.x + 19.0, pcy, clock_w + 2.0, 9.5), sc, "0:12", 9.5, ui.FACE_TABULAR_MONO, TEXT_ALIGN_LEFT, pal.label_primary)
+    let tx = pill.x + 19.0 + clock_w + 5.0
+    if active {
+        fill_rect(mut fb, ui.Rect.new(tx, pcy - 2.5, 5.0, 5.0), sc, 1.0, pal.label_primary)
+    } else {
+        let bars: Vec<f32> = [4.0, 8.0, 6.0, 4.0]
+        for i in 0..bars.len() {
+            let bh = bars[i]
+            fill_rect(mut fb, ui.Rect.new(tx + i.to_f32() * 4.0, pcy - bh * 0.5, 2.0, bh), sc, 1.0, pal.label_tertiary)
+        }
+    }
+    fb.quads.push(ui.engine.quad(r, clip, ui.engine.QUAD_RECT, 0u32, DS_R_CONTROL, 0.75, ui.Color.clear(), pal.group_border, 0.0, 0.0, 0.0, 1.0))
+}
+
+priv fn capi_draw_binding_pair(
+    mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, x: f32, y: f32,
+    binding: Option<HotkeyBinding>, name: str, clip: ui.Rect, pal: Palette,
+) -> f32 {
+    let cy = y + CAPI_PAIR_H * 0.5
+    let caps: Vec<KeyToken> = match binding {
+        .Some(b) => hotkey_keycaps(b)
+        .None => []
+    }
+    let kw = capi_keys_w(binding)
+    if caps.len() == 0 {
+        let pill = ui.Rect.new(x, y, kw, CAPI_PAIR_H)
+        fb.quads.push(ui.engine.quad(pill, clip, ui.engine.QUAD_RECT, 0u32, 5.0, 0.75, color_with_alpha(pal.control_well, 0.65), pal.group_border, 0.0, 0.0, 0.0, 1.0))
+        push_text(mut fb, mut tb, text_line(pill.x, cy, pill.w, DS_FONT_MICRO), clip, "Not set", DS_FONT_MICRO, ui.FACE_REGULAR, TEXT_ALIGN_CENTER, pal.label_tertiary)
+    } else {
+        let tray = ui.Rect.new(x, y, kw, CAPI_PAIR_H)
+        fb.quads.push(ui.engine.quad(tray, clip, ui.engine.QUAD_RECT, 0u32, 6.0, 0.75, pal.control_well, pal.group_border, 0.0, 0.0, 0.0, 1.0))
+        let kx = x + CAPI_TRAY_PAD
+        for cap in caps {
+            let cw = capi_cap_w(cap.label)
+            let cr = ui.Rect.new(kx, y + CAPI_TRAY_PAD, cw, CAPI_KEY_H)
+            fb.quads.push(ui.engine.quad(cr, clip, ui.engine.QUAD_RECT, 0u32, 4.0, 0.75, pal.button_card_fill, pal.group_border, 0.0, 0.0, 0.0, 1.0))
+            push_text(mut fb, mut tb, text_line(cr.x, cy, cr.w, DS_FONT_MICRO), clip, cap.label, DS_FONT_MICRO, ui.FACE_MEDIUM, TEXT_ALIGN_CENTER, pal.label_primary)
+            kx += cw + CAPI_KEY_GAP
+        }
+    }
+    let nw = approx_text_w(name, DS_FONT_SUB) * 1.05
+    push_text(mut fb, mut tb, text_line(x + kw + 6.0, cy, nw + 6.0, DS_FONT_SUB), clip, name, DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_secondary)
+    kw + 6.0 + nw
+}
+
+priv fn capi_draw_perm_card(
+    mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, lay: CaptureIntroLayout,
+    ptr: Pointer, clip: ui.Rect, pal: Palette,
+) {
+    let .Some(pr) = lay.perm_card else { return }
+    let cy = pr.y + pr.h * 0.5
+    if lay.needs_perm {
+        fb.quads.push(ui.engine.quad(pr, clip, ui.engine.QUAD_RECT, 0u32, DS_R_CARD, 1.0, pal.warning_surface, pal.warning_border, 0.0, 0.0, 0.0, 1.0))
+        push_symbol(mut fb, mut tb, ui.Rect.new(pr.x + DS_ROW_PX, cy - 9.0, 18.0, 18.0), clip, "exclamationmark.triangle.fill", DS_FONT_TITLE, ICON_WEIGHT_MEDIUM, pal.warning)
+        let tx = pr.x + DS_ROW_PX + 18.0 + DS_SPACE_3
+        let right = match lay.perm_btn { .Some(b) => b.x - DS_SPACE_3, .None => pr.x + pr.w - DS_ROW_PX }
+        let tw = hex_dsp.f32_max(right - tx, 40.0)
+        let title = if std.os.macos() { "Screen Recording" } else if lay.overlays { "Screen capture" } else { "Screen capture unavailable on Linux" }
+        let sub = if lay.overlays { "Hex can't see your screen yet." } else { "Missing grim (Wayland) or maim/scrot (X11). Overlays not yet supported." }
+        let top = pr.y + (pr.h - 33.0) * 0.5
+        push_text(mut fb, mut tb, ui.Rect.new(tx, top, tw, 18.0), clip, title, DS_FONT_BODY, ui.FACE_SEMIBOLD, TEXT_ALIGN_LEFT, pal.label_primary)
+        push_text(mut fb, mut tb, ui.Rect.new(tx, top + 18.0, tw, 15.0), clip, sub, DS_FONT_MICRO, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_secondary)
+        if lay.perm_btn is .Some(btn) {
+            // Sole primary accent button while Screen Recording permission is missing.
+            draw_push_button(mut fb, mut tb, btn, clip, "", "Allow", ButtonTone.Accent, ptr.on(btn), pal)
+        }
+        return
+    }
+    draw_group(mut fb, pr, clip, pal)
+    push_symbol(mut fb, mut tb, ui.Rect.new(pr.x + DS_ROW_PX, cy - 9.0, 18.0, 18.0), clip, "checkmark.circle.fill", DS_FONT_EMPTY, ICON_WEIGHT_MEDIUM, pal.status_ok)
+    let badge_w = approx_text_w("Allowed", DS_FONT_MICRO) + 16.0
+    let badge = ui.Rect.new(pr.x + pr.w - DS_ROW_PX - badge_w, cy - 10.0, badge_w, 20.0)
+    fill_rect(mut fb, badge, clip, DS_R_BADGE, pal.diff_added_fill)
+    push_text(mut fb, mut tb, text_line(badge.x, cy, badge.w, DS_FONT_MICRO), clip, "Allowed", DS_FONT_MICRO, ui.FACE_MEDIUM, TEXT_ALIGN_CENTER, pal.diff_added_ink)
+    let tx = pr.x + DS_ROW_PX + 18.0 + DS_SPACE_3
+    let tw = hex_dsp.f32_max(badge.x - DS_SPACE_3 - tx, 40.0)
+    let top = pr.y + (pr.h - 33.0) * 0.5
+    push_text(mut fb, mut tb, ui.Rect.new(tx, top, tw, 18.0), clip, "Screen Recording is on", DS_FONT_BODY, ui.FACE_SEMIBOLD, TEXT_ALIGN_LEFT, pal.label_primary)
+    push_text(mut fb, mut tb, ui.Rect.new(tx, top + 18.0, tw, 15.0), clip, "You're ready to capture any window.", DS_FONT_MICRO, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_secondary)
+}
+
+priv fn capi_draw_lines(
+    mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, lines: [str],
+    x: f32, y: f32, w: f32, lh: f32, font_pt: f32, align: u8, col: ui.Color, clip: ui.Rect,
+) -> f32 {
+    let cy = y
+    for line in lines {
+        push_text(mut fb, mut tb, ui.Rect.new(x, cy, w, lh + 1.0), clip, line, font_pt, ui.FACE_REGULAR, align, col)
+        cy += lh
+    }
+    cy
+}
+
+priv fn draw_capture_intro_for(
+    mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, width: f32, scroll_y: f32,
+    ptr: Pointer, cs: CapturesUiState, clip: ui.Rect, pal: Palette,
+    two_mode: bool, overlays: bool,
+) {
+    let lay = capture_intro_layout_for(width, clip, scroll_y, cs, two_mode, overlays)
+    let cfg = cs.settings_data.cfg
+
+    // Centered header.
+    draw_group(mut fb, lay.icon_box, clip, pal)
+    push_symbol(mut fb, mut tb, ui.Rect.new(lay.icon_box.x + 9.0, lay.icon_box.y + 9.0, 18.0, 18.0), clip, "camera.viewfinder", DS_FONT_TITLE, ICON_WEIGHT_MEDIUM, pal.label_primary)
+    let (title, _) = capi_header_copy(lay.two_mode)
+    push_text(mut fb, mut tb, ui.Rect.new(lay.col_x, lay.title_y, lay.col_w, 22.0), clip, title, DS_FONT_TITLE, ui.FACE_SEMIBOLD, TEXT_ALIGN_CENTER, pal.label_primary)
+    let _ = capi_draw_lines(mut fb, mut tb, lay.sub_lines.view_of(), lay.col_x, lay.sub_y, lay.col_w, 18.0, DS_FONT_BODY, TEXT_ALIGN_CENTER, pal.label_secondary, clip)
+
+    // Optional Screen Recording permission card (never prompts on render).
+    capi_draw_perm_card(mut fb, mut tb, lay, ptr, clip, pal)
+
+    // Screenshots & copy text card (two-mode).
+    if lay.shots_card is .Some(sr) {
+        draw_group(mut fb, sr, clip, pal)
+        capi_draw_screenshot_schematic(mut fb, mut tb, lay.shots_art, lay.narrow, cfg.stack_corner, clip, pal)
+        push_text(mut fb, mut tb, ui.Rect.new(lay.shots_copy_x, lay.shots_copy_y, lay.shots_copy_w, 18.0), clip, "Screenshots & copy text", DS_FONT_BODY, ui.FACE_SEMIBOLD, TEXT_ALIGN_LEFT, pal.label_primary)
+        let dy = capi_draw_lines(mut fb, mut tb, lay.shots_desc_lines.view_of(), lay.shots_copy_x, lay.shots_copy_y + 18.0 + DS_SPACE_1, lay.shots_copy_w, CAPI_DESC_LH, DS_FONT_SUB, TEXT_ALIGN_LEFT, pal.label_secondary, clip)
+        let py = dy + DS_SPACE_2
+        let aw = capi_draw_binding_pair(mut fb, mut tb, lay.shots_copy_x, py, cfg.area_hotkey, "Area", clip, pal)
+        let wy = if lay.shots_pairs_wrap {
+            let py2 = py + CAPI_PAIR_H + CAPI_PAIR_GAP_Y
+            let _ = capi_draw_binding_pair(mut fb, mut tb, lay.shots_copy_x, py2, cfg.text_hotkey, "Copy text", clip, pal)
+            py2 + CAPI_PAIR_H + DS_SPACE_2
+        } else {
+            let _ = capi_draw_binding_pair(mut fb, mut tb, lay.shots_copy_x + aw + CAPI_PAIR_GAP_X, py, cfg.text_hotkey, "Copy text", clip, pal)
+            py + CAPI_PAIR_H + DS_SPACE_2
+        }
+        if cs.intro.still_conflict.len() > 0 {
+            let msg = "Already in use · ${cs.intro.still_conflict}"
+            push_text(mut fb, mut tb, ui.Rect.new(lay.shots_copy_x, wy, lay.shots_copy_w, CAPI_WARN_LH), clip, msg, DS_FONT_CAPTION, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.danger)
+            wy += CAPI_WARN_LH + 2.0
+        }
+        if cs.intro.mac_takes_shortcut {
+            push_text(mut fb, mut tb, ui.Rect.new(lay.shots_copy_x, wy, lay.shots_copy_w, CAPI_WARN_LH), clip, "macOS takes this first", DS_FONT_CAPTION, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.warning)
+        }
+    }
+
+    // Screen recording card.
+    draw_group(mut fb, lay.rec_card, clip, pal)
+    capi_draw_recording_schematic(mut fb, mut tb, lay.rec_art, !lay.two_mode || lay.narrow, cs.intro.rec_active, clip, pal)
+    push_text(mut fb, mut tb, ui.Rect.new(lay.rec_copy_x, lay.rec_copy_y, lay.rec_copy_w, 18.0), clip, "Screen recording", DS_FONT_BODY, ui.FACE_SEMIBOLD, TEXT_ALIGN_LEFT, pal.label_primary)
+    let rdy = capi_draw_lines(mut fb, mut tb, lay.rec_desc_lines.view_of(), lay.rec_copy_x, lay.rec_copy_y + 18.0 + DS_SPACE_1, lay.rec_copy_w, CAPI_DESC_LH, DS_FONT_SUB, TEXT_ALIGN_LEFT, pal.label_secondary, clip)
+    let rcy = rdy + DS_SPACE_2
+    if lay.rec_stop_btn is .Some(stop_r) {
+        draw_status_dot(mut fb, lay.rec_copy_x + DS_DOT * 0.5, stop_r.y + stop_r.h * 0.5, clip, pal.danger)
+        draw_push_button(mut fb, mut tb, stop_r, clip, "", "Stop recording", ButtonTone.OnCard, ptr.on(stop_r), pal)
+    } else {
+        let _ = capi_draw_binding_pair(mut fb, mut tb, lay.rec_copy_x, rcy, cfg.record_hotkey, "Record", clip, pal)
+        if cs.intro.record_conflict.len() > 0 {
+            let msg = "Already in use · ${cs.intro.record_conflict}"
+            push_text(mut fb, mut tb, ui.Rect.new(lay.rec_copy_x, rcy + CAPI_PAIR_H + DS_SPACE_2, lay.rec_copy_w, CAPI_WARN_LH), clip, msg, DS_FONT_CAPTION, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.danger)
+        }
+    }
+
+    // Footer CTA + local-only save folder note.
+    let tone = capture_intro_cta_tone(lay.needs_perm, lay.overlays)
+    draw_push_button(mut fb, mut tb, lay.cta_btn, clip, "", capi_cta_label(lay.just_granted), tone, ptr.on(lay.cta_btn), pal)
+    let note = capi_folder_note(cs)
+    let nw = min_f32(approx_text_w(note, DS_FONT_CAPTION), hex_dsp.f32_max(lay.col_w - 18.0, 40.0))
+    let total_nw = 16.0 + nw
+    let nx = lay.col_x + (lay.col_w - total_nw) * 0.5
+    push_symbol(mut fb, mut tb, ui.Rect.new(nx, lay.note_y + 1.5, 12.0, 12.0), clip, "lock", 10.5, ICON_WEIGHT_REGULAR, pal.label_tertiary)
+    push_text(mut fb, mut tb, ui.Rect.new(nx + 16.0, lay.note_y, nw + 8.0, 16.0), clip, note, DS_FONT_CAPTION, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_tertiary)
+}
+
+priv fn draw_capture_intro(
+    mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, width: f32, scroll_y: f32,
+    ptr: Pointer, cs: CapturesUiState, clip: ui.Rect, pal: Palette,
+) {
+    let overlays = host_overlays_supported()
+    draw_capture_intro_for(mut fb, mut tb, width, scroll_y, ptr, cs, clip, pal, overlays, overlays)
+}
+
+priv fn capture_intro_click_for(
+    width: f32, clip: ui.Rect, scroll_y: f32, cs: CapturesUiState,
+    x: f32, y: f32, two_mode: bool, overlays: bool,
+) -> Option<CapturesUiAction> {
+    let lay = capture_intro_layout_for(width, clip, scroll_y, cs, two_mode, overlays)
+    if lay.perm_btn is .Some(pb) && rect_contains(slop(pb, 2.0), x, y) {
+        return .Some(.OpenScreenRecordingSettings)
+    }
+    if lay.rec_stop_btn is .Some(sb) && rect_contains(slop(sb, 2.0), x, y) {
+        return .Some(.Trigger { mode: CaptureMode.Record })
+    }
+    if rect_contains(slop(lay.cta_btn, 2.0), x, y) {
+        return .Some(.DismissIntro)
+    }
+    .None
+}
+
+priv fn capture_intro_click(
+    width: f32, height: f32, scroll_y: f32, cs: CapturesUiState, x: f32, y: f32,
+) -> Option<CapturesUiAction> {
+    let overlays = host_overlays_supported()
+    capture_intro_click_for(width, page_clip(width, height), scroll_y, cs, x, y, overlays, overlays)
+}

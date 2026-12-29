@@ -187,7 +187,7 @@ priv fn captures_sync_thumbs(mut cs: CapturesUiState, mut sh: ui.Window, scroll_
 }
 
 priv fn step_live_capture_thumbs(mut app: LiveRuntime) needs { ui.WindowHost, std.sys.Fs } {
-    if !app.history_open || !(app.history.tab is .Captures) || app.history.captures.settings_open || app.history.onboarding.active {
+    if !app.history_open || !(app.history.tab is .Captures) || app.history.captures.settings_open || capture_intro_shown(app.history.captures) || app.history.onboarding.active {
         app.history.captures.thumbs_pending = false
         return
     }
