@@ -534,10 +534,10 @@ priv fn drain_status_menu_events(mut app: LiveRuntime, now_ns: u64, mut db: bsql
                     let _ = stop_live_screen_recording(mut app, false)
                 }
             }
-            MenuBarAction.CaptureArea => { let _ = trigger_live_capture(mut app, .Area) }
-            MenuBarAction.CaptureWindow => { let _ = trigger_live_capture(mut app, .Window) }
-            MenuBarAction.CaptureScreen => { let _ = trigger_live_capture(mut app, .Screen) }
-            MenuBarAction.CaptureOcr => { let _ = trigger_live_capture(mut app, .OcrText) }
+            MenuBarAction.CaptureArea => { let _ = trigger_live_capture_direct(mut app, .Area, host_epoch_ms().to_u64()) }
+            MenuBarAction.CaptureWindow => { let _ = trigger_live_capture_direct(mut app, .Window, host_epoch_ms().to_u64()) }
+            MenuBarAction.CaptureScreen => { let _ = trigger_live_capture_direct(mut app, .Screen, host_epoch_ms().to_u64()) }
+            MenuBarAction.CaptureOcr => { let _ = trigger_live_capture_direct(mut app, .OcrText, host_epoch_ms().to_u64()) }
             MenuBarAction.CaptureRecord => {
                 if app.annot.phase is .Recording {
                     let _ = finish_live_annotate(mut app, false, host_epoch_ms().to_u64())

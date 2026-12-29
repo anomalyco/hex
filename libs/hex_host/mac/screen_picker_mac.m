@@ -137,7 +137,7 @@ static BOOL picker_space_unmodified(NSEvent *e) { return !e.isARepeat && (e.modi
 @interface HexPickerController : NSObject {
 @public
     uint64_t openSeq, mode, hoverTarget;
-    BOOL recMic, recSys, hasHover, completed, showLoupe;
+    BOOL recMic, recSys, hasHover, completed, showLoupe, hideToolbar;
     id flagsGlobalMon;
     CGRect hoverRectCG; NSString *hoverTitle;
     NSMutableArray<HexPickerPanel *> *panels; NSMutableArray<HexPickerView *> *views;
@@ -323,6 +323,7 @@ static void apply_hover(HexPickerController *c, BOOL has, uint64_t target, CGRec
     return self;
 }
 - (void)updateToolbar {
+    if (hideToolbar || !bar) return;
     HexPickerView *host = toolbarHost;
     HexPickerOptsSnapshot snap = hex_po_snapshot();
     [bar overPicture:host != nil && host->frozenImage != NULL && (mode == 0 || mode == 2 || mode == 4)];
@@ -332,6 +333,7 @@ static void apply_hover(HexPickerController *c, BOOL has, uint64_t target, CGRec
     if (host) [host.window invalidateCursorRectsForView:host];
 }
 - (void)buildToolbarInView:(HexPickerView *)host {
+    if (hideToolbar || !host) return;
     bar = [[HexPickerBar alloc] initOn:host target:self modeAction:@selector(onModeButton:) mic:@selector(onMicButton:)
                                  audio:@selector(onAudioButton:) start:@selector(onStartRecButton:) cancel:@selector(onCancelButton:)];
     if (host && host->screen) {
@@ -504,12 +506,12 @@ static void apply_hover(HexPickerController *c, BOOL has, uint64_t target, CGRec
         [weakSelf updateLoupeFromFlags:e.modifierFlags];
     }];
     if (!keyPanel) { keyPanel = panels.firstObject; keyView = views.firstObject; }
-    toolbarHost = keyView;
-    [self buildToolbarInView:keyView];
-    [self updateToolbar];
+    if (!hideToolbar) {
+        toolbarHost = keyView; [self buildToolbarInView:keyView]; [self updateToolbar];
+    }
     // Non-activating presentation preserves open menus and tooltips (no [NSApp activate], Hex #4076).
     for (HexPickerPanel *p in panels) [p orderFrontRegardless];
-    [bar enter];
+    if (bar) [bar enter];
     [keyPanel makeKeyWindow];
     [keyPanel makeFirstResponder:keyView];
     [self mouseMovedAtAppKitPoint:[NSEvent mouseLocation]];
@@ -577,7 +579,7 @@ static void close_main(uint64_t close_seq) {
     g_picker->completed = YES; hex_mac_picker_discard_frozen_images(); teardown_main();
 }
 static uint64_t open_main(uint64_t seq, uint64_t initial_mode, uint64_t rec_mic, uint64_t rec_sys,
-                          NSDictionary<NSNumber *, HexFrozenImage *> *frozen) {
+                          BOOL hide_toolbar, NSDictionary<NSNumber *, HexFrozenImage *> *frozen) {
     @autoreleasepool {
         if (!NSApp) return 0;
         pthread_mutex_lock(&g_picker_mu);
@@ -587,7 +589,7 @@ static uint64_t open_main(uint64_t seq, uint64_t initial_mode, uint64_t rec_mic,
         hex_mac_picker_discard_frozen_images();
         if (g_picker) { HexPickerController *old = g_picker; old->completed = YES; g_picker = nil; [old teardown]; }
         HexPickerController *ctrl = [[HexPickerController alloc] initWithMode:initial_mode mic:(rec_mic != 0) sys:(rec_sys != 0) frozen:frozen];
-        ctrl->openSeq = seq; g_picker = ctrl;
+        ctrl->hideToolbar = hide_toolbar; ctrl->openSeq = seq; g_picker = ctrl;
         if (![ctrl present]) {
             ctrl->completed = YES; g_picker = nil; hex_mac_picker_discard_frozen_images(); [ctrl teardown];
             pthread_mutex_lock(&g_picker_mu); if (seq == g_open_seq) picker_tap_sync_locked(0u); pthread_mutex_unlock(&g_picker_mu);
@@ -606,7 +608,8 @@ uint64_t hex_mac_picker_open(uint64_t initial_mode, uint64_t rec_mic, uint64_t r
     static dispatch_once_t tapOnce;
     dispatch_once(&tapOnce, ^{ hex_mac_hotkey_set_picker_intercept(picker_tap_intercept); });
     uint64_t clamped_mode = initial_mode <= 4 ? initial_mode : 0;
-    BOOL want_freeze = (freeze_screen != 0) && (clamped_mode == 0 || clamped_mode == 2 || clamped_mode == 4);
+    BOOL want_freeze = ((freeze_screen & 1u) != 0) && (clamped_mode == 0 || clamped_mode == 2 || clamped_mode == 4);
+    BOOL hide_toolbar = (freeze_screen & 2u) != 0;
     pthread_mutex_lock(&g_picker_mu);
     uint64_t seq = ++g_picker_seq;
     g_open_seq = seq; g_pending_space_seq = 0u;
@@ -621,7 +624,7 @@ uint64_t hex_mac_picker_open(uint64_t initial_mode, uint64_t rec_mic, uint64_t r
         // present the picker immediately and attach frozen frames when they arrive (never stall 2 s).
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(120ull * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
             if (!picker_seq_current(seq) || (g_picker && g_picker->openSeq == seq)) return;
-            if (!open_main(seq, clamped_mode, rec_mic, rec_sys, nil)) { double z[4] = {0}; post_result(seq, 2, 0, 0, z, 0); }
+            if (!open_main(seq, clamped_mode, rec_mic, rec_sys, hide_toolbar, nil)) { double z[4] = {0}; post_result(seq, 2, 0, 0, z, 0); }
         });
         BOOL hide_icons = hex_po_hide_desktop_icons();
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
@@ -630,7 +633,7 @@ uint64_t hex_mac_picker_open(uint64_t initial_mode, uint64_t rec_mic, uint64_t r
                 dispatch_async(dispatch_get_main_queue(), ^{
                     if (!picker_seq_current(seq)) return;
                     if (g_picker && g_picker->openSeq == seq) { [g_picker attachFrozen:frozen]; return; }
-                    if (!open_main(seq, clamped_mode, rec_mic, rec_sys, frozen)) { double z[4] = {0}; post_result(seq, 2, 0, 0, z, 0); }
+                    if (!open_main(seq, clamped_mode, rec_mic, rec_sys, hide_toolbar, frozen)) { double z[4] = {0}; post_result(seq, 2, 0, 0, z, 0); }
                 });
             }
         });
@@ -638,14 +641,14 @@ uint64_t hex_mac_picker_open(uint64_t initial_mode, uint64_t rec_mic, uint64_t r
     }
     if (![NSThread isMainThread]) {
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (!open_main(seq, clamped_mode, rec_mic, rec_sys, nil)) {
+            if (!open_main(seq, clamped_mode, rec_mic, rec_sys, hide_toolbar, nil)) {
                 double z[4] = {0};
                 post_result(seq, 2, 0, 0, z, 0);
             }
         });
         return 1;
     }
-    return open_main(seq, clamped_mode, rec_mic, rec_sys, nil);
+    return open_main(seq, clamped_mode, rec_mic, rec_sys, hide_toolbar, nil);
 }
 uint64_t hex_mac_picker_close(void) {
     if (!NSApp) return 0;

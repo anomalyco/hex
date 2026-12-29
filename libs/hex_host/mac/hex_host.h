@@ -114,7 +114,7 @@ uint64_t hex_mac_hotkey_set_wake_filter(
 uint64_t hex_mac_hotkey_set_swallow_chords(
     uint64_t handle,
     uint64_t c0, uint64_t c1, uint64_t c2, uint64_t c3, uint64_t c4, uint64_t c5, uint64_t c6, uint64_t c7,
-    uint64_t c8, uint64_t c9, uint64_t c10, uint64_t c11
+    uint64_t c8, uint64_t c9, uint64_t c10, uint64_t c11, uint64_t c12, uint64_t c13
 );
 uint64_t hex_mac_hotkey_reset_caps_lock(uint64_t handle);
 uint64_t hex_mac_hotkey_post_chord_breaker(uint64_t mod_bits);
@@ -257,11 +257,17 @@ uint64_t hex_mac_screen_ocr_cancel(uint64_t job_id);
 uint64_t hex_mac_screen_ocr_prewarm(void);
 uint64_t hex_mac_screen_ocr_is_cold(void);
 uint64_t hex_mac_pb_write_file(const uint8_t *path, uint64_t len);
+// freeze_screen is a bitmask: bit 0 (1) = freeze screen, bit 1 (2) = hide toolbar (direct capture).
 uint64_t hex_mac_picker_open(uint64_t initial_mode, uint64_t rec_mic, uint64_t rec_sys, uint64_t freeze_screen);
 uint64_t hex_mac_picker_close(void);
 uint64_t hex_mac_picker_poll(uint64_t *out_words, uint64_t words_cap, double *out_rect, uint64_t rect_cap);
 uint64_t hex_mac_picker_set_options(uint64_t timer_seconds, uint64_t flags, uint64_t pos_kind, double pos_x, double pos_y);
 uint64_t hex_mac_picker_poll_options(uint64_t *out_words, uint64_t words_cap, double *out_pos, uint64_t pos_cap);
+// ---- Opt-in macOS screenshot shortcut replacement (com.apple.symbolichotkeys, macOS-only) ----
+uint64_t hex_mac_sym_hotkeys_available(void);
+uint64_t hex_mac_sym_hotkeys_replace(const uint8_t *backup_path, uint64_t backup_len, const uint8_t *hex_before, uint64_t hex_len);
+uint64_t hex_mac_sym_hotkeys_read_backup(const uint8_t *backup_path, uint64_t backup_len, uint8_t *out_hex_before, uint64_t out_cap);
+uint64_t hex_mac_sym_hotkeys_restore(const uint8_t *backup_path, uint64_t backup_len);
 uint64_t hex_mac_screen_rec_start(uint64_t mode, uint64_t display_or_wid, double x, double y, double w, double h, uint64_t fps, uint64_t codec_hevc, uint64_t max_height, uint64_t scale_1x, uint64_t cap_system_audio, uint64_t cap_mic, const uint8_t *out_path, uint64_t out_len);
 uint64_t hex_mac_screen_rec_pause(uint64_t paused);
 uint64_t hex_mac_screen_rec_set_audio_mute(uint64_t mic_muted, uint64_t sys_muted);

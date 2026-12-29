@@ -1,7 +1,7 @@
 /// Honest capability-gated Windows stubs for macOS-only CoreML cleanup v3 (12),
 /// Slack AX speakers (3), EventKit calendar (4), dual-channel meeting capsule levels (1),
 /// async Vision OCR/prewarm (5), picker options & window framing style (3),
-/// and Linux-only Wayland output probe (1) (29 exports).
+/// symbolic screenshot shortcut replacement (4), and Linux-only Wayland output probe (1) (33 exports).
 ///
 /// All 41 floating-overlay, annotation-renderer, and editor symbols are wired to native
 /// C11 implementations under `libs/hex_host/windows/`. Every remaining entry matches
@@ -148,3 +148,21 @@ pub fn win_picker_poll_options(mut _out_words: [u64], mut _out_pos: [f64]) -> u6
 @target(os: "windows")
 @export("hex_mac_screen_capture_set_style")
 pub fn win_screen_capture_set_style(_hide_desktop_icons: u64, _window_wallpaper: u64, _window_padding: u64, _window_shadow: u64) -> u64 { 0 }
+
+// ---- macOS-only symbolic screenshot shortcut replacement (4) ----
+
+@target(os: "windows")
+@export("hex_mac_sym_hotkeys_available")
+pub fn win_sym_hotkeys_available() -> u64 { 0 }
+
+@target(os: "windows")
+@export("hex_mac_sym_hotkeys_replace")
+pub fn win_sym_hotkeys_replace(_backup_path: [u8], _hex_before: [u8]) -> u64 { 0 }
+
+@target(os: "windows")
+@export("hex_mac_sym_hotkeys_read_backup")
+pub fn win_sym_hotkeys_read_backup(_backup_path: [u8], mut _out_hex_before: [u8]) -> u64 { 0 }
+
+@target(os: "windows")
+@export("hex_mac_sym_hotkeys_restore")
+pub fn win_sym_hotkeys_restore(_backup_path: [u8]) -> u64 { 0 }

@@ -406,3 +406,21 @@ pub fn linux_file_drop_is_hovering() -> u64 { 0 }
 @target(os: "linux")
 @export("hex_mac_file_drop_poll")
 pub fn linux_file_drop_poll(mut _out: [u8]) -> u64 { 0 }
+
+// ---- macOS-only symbolic screenshot shortcut replacement ----
+
+@target(os: "linux")
+@export("hex_mac_sym_hotkeys_available")
+pub fn linux_sym_hotkeys_available() -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_sym_hotkeys_replace")
+pub fn linux_sym_hotkeys_replace(_backup_path: [u8], _hex_before: [u8]) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_sym_hotkeys_read_backup")
+pub fn linux_sym_hotkeys_read_backup(_backup_path: [u8], mut _out_hex_before: [u8]) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_sym_hotkeys_restore")
+pub fn linux_sym_hotkeys_restore(_backup_path: [u8]) -> u64 { 0 }
