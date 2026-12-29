@@ -738,11 +738,12 @@ priv fn step_live_commands(mut app: LiveRuntime, event: Event, now_ns: u64, mut 
                                 }
                             }
                         }
+                        clear_pending_history_save_error(mut app)
                         app.menu.recents_dirty = true
                         true
                     } catch {
                         err => {
-                            std.sys.Stdio.eprintln("warning: failed to save transcript: ${bsqlite.error_text(err)}")
+                            record_history_save_error(mut app, err)
                             false
                         }
                     }
