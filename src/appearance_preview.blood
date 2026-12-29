@@ -13,7 +13,7 @@ priv const APPEARANCE_REPLAY_END_S: f32 = 1.10
 /// One loop: 1.0 s orb, words stream in, the sentence holds, then it tucks back into the orb.
 priv const APPEARANCE_CYCLE_S: f32 = 8.4
 priv const APPEARANCE_WORD_S: f32 = 0.28
-priv const APPEARANCE_SAMPLE: str = "Let's ship the beta right after lunch and share a quick note with the team."
+priv const APPEARANCE_SAMPLE: str = "Let’s ship the beta right after lunch and share a quick note with the team."
 /// Live open starts mid-sentence; headless renders show nearly the whole phrase.
 priv const APPEARANCE_OPEN_CLOCK_S: f32 = 2.6
 priv const APPEARANCE_RENDER_CLOCK_S: f32 = 4.6

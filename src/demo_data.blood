@@ -35,6 +35,7 @@ priv struct CompanionDemo {
     no_stream: bool = false
     hex_import: bool = false
     shortcut_reset: bool = false
+    labs_reset: bool = false
     scroll_end: bool = false
     preview_state: u64 = 0
     pointer: Pointer = Pointer {}
@@ -73,9 +74,10 @@ pub fn CompanionDemo.parse(spec: str) -> Result<CompanionDemo, str> {
             else if tok == "no-stream" { d.no_stream = true }
             else if tok == "hex-import" { d.hex_import = true }
             else if tok == "shortcut-reset" { d.shortcut_reset = true }
+            else if tok == "labs-reset" { d.labs_reset = true }
             else if tok == "bottom" { d.scroll_end = true }
             else if tok == "processing" { d.preview_state = 1 }
-            else if tok.len() > 0 { return .Err("unknown --demo state '${tok}' (model|mic|banner|recording|blood|light|release|still|custom|confirm|field|edit|empty|loading|shortcuts|find|find-hotkey|diff|onboarding[-PAGE[-TWIST]][@SECONDS]|meeting-capsule-STATE|waveform|hud-off|no-stream|hex-import|shortcut-reset|bottom|processing)") }
+            else if tok.len() > 0 { return .Err("unknown --demo state '${tok}' (model|mic|banner|recording|blood|light|release|still|custom|confirm|field|edit|empty|loading|shortcuts|find|find-hotkey|diff|onboarding[-PAGE[-TWIST]][@SECONDS]|meeting-capsule-STATE|waveform|hud-off|no-stream|hex-import|shortcut-reset|labs-reset|bottom|processing)") }
             start = i + 1
         }
     }
@@ -198,6 +200,7 @@ priv fn apply_companion_demo(mut st: HistoryUiState, mut snap: SettingsSnap, dem
         snap.labs.signature_enabled = true
         st.labs_ui.sig_field.set("— sent with Blood Hex")
     }
+    if demo.labs_reset { st.labs_ui.reset_confirm = true }
     if demo.shortcuts { st.shortcuts.open_reset() }
     if demo.find > 0 {
         st.find.open_reset()

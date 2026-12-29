@@ -64,7 +64,7 @@ test "Appearance segmented row fits inside default window and returns SetThemeMo
     assert theme_row(st, wave).y == tr.y + extra
     st.find.field.set("keep mic ready")
     let km = find_build_entries(st)
-    assert km.len() >= 1 && km[0].title == "Keep mic ready" && km[0].action == .SwitchTab { tab: .General }
+    assert km.len() >= 1 && km[0].title == "Keep the mic ready" && km[0].action == .SwitchTab { tab: .General }
     st.find.field.set("import from hex")
     let k0 = fp_source_key(st)
     assert find_build_entries(st).len() == 0
@@ -461,7 +461,7 @@ test "Shortcuts sheet clicks configurable rows (set, unset, scrolled, filtered) 
         assert st.shortcuts.open
 
         // Clicking an unset row (Capture area) starts recording that slot in place.
-        let a_idx = sc_test_find_row(rows.view_of(), "Capture area screenshot")
+        let a_idx = sc_test_find_row(rows.view_of(), "Capture area")
         assert !rows[a_idx].is_set
         let a_rect = sc_entry_rect(card, rows.view_of(), 0.0, a_idx) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
         assert companion_dispatch(mut st, 0, snap, sc_test_down(a_rect.x + a_rect.w - 20.0, a_rect.y + a_rect.h * 0.5)) == .ExtraSettings { act: .BeginRecordSlot { slot: .CapArea } }
@@ -479,7 +479,7 @@ test "Shortcuts sheet clicks configurable rows (set, unset, scrolled, filtered) 
         assert p_scrolled.y + p_scrolled.h * 0.5 < clip.y
         assert companion_dispatch(mut st, 0, snap, sc_test_down(p_scrolled.x + 20.0, card.y + 24.0)) == .None
         assert companion_dispatch(mut st, 0, snap, sc_test_down(card.x + 40.0, card.y + card.h - 10.0)) == .None
-        let o_idx = sc_test_find_row(rows.view_of(), "Copy text from screen")
+        let o_idx = sc_test_find_row(rows.view_of(), "Copy text")
         let o_rect = sc_entry_rect(card, rows.view_of(), st.shortcuts.scroll_y, o_idx) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
         assert companion_dispatch(mut st, 0, snap, sc_test_down(o_rect.x + 20.0, o_rect.y + o_rect.h * 0.5)) == .ExtraSettings { act: .BeginRecordSlot { slot: .CapOcr } }
 
@@ -496,7 +496,7 @@ test "Shortcuts sheet clicks configurable rows (set, unset, scrolled, filtered) 
         st.shortcuts.scroll_y = 0.0
         st.shortcuts.field.set("annotate")
         let filt = shortcuts_build_entries(snap, st.captures.settings_data.cfg, "annotate")
-        let an_idx = sc_test_find_row(filt.view_of(), "Annotate screen")
+        let an_idx = sc_test_find_row(filt.view_of(), "Annotate")
         let an_rect = sc_entry_rect(card, filt.view_of(), 0.0, an_idx) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
         assert companion_dispatch(mut st, 0, snap, sc_test_down(an_rect.x + 20.0, an_rect.y + an_rect.h * 0.5)) == .ExtraSettings { act: .BeginRecordSlot { slot: .CapAnnotate } }
     }
@@ -554,53 +554,53 @@ test "Quick Find matches hidden synonyms (hotkey, mic, dark, whisper) without cl
     st.find.field.set("hotkey")
     let hits = find_build_entries(st)
     assert hits.len() >= 3
-    assert hits[0].title == "Dictation Shortcut" && hits[0].action == .SwitchTab { tab: .General }
-    assert hits[1].title == "Shortcut Mode" && hits[1].action == .SwitchTab { tab: .General }
-    assert hits[2].title == "Keyboard Shortcuts" && hits[2].action == .OpenShortcuts
+    assert hits[0].title == "Dictation shortcut" && hits[0].action == .SwitchTab { tab: .General }
+    assert hits[1].title == "Shortcut behavior" && hits[1].action == .SwitchTab { tab: .General }
+    assert hits[2].title == "Keyboard shortcuts" && hits[2].action == .OpenShortcuts
     assert hits[0].subtitle == "General" && !hits[0].subtitle.contains("hotkey")
     assert !hits[2].subtitle.contains("hotkey")
     let win_hits = find_build_entries_for(st, .Windows)
-    assert win_hits.len() >= 3 && win_hits[0].title == "Dictation Shortcut" && win_hits[1].title == "Shortcut Mode" && win_hits[2].title == "Keyboard Shortcuts"
+    assert win_hits.len() >= 3 && win_hits[0].title == "Dictation shortcut" && win_hits[1].title == "Shortcut behavior" && win_hits[2].title == "Keyboard shortcuts"
     st.find.field.set("hotkeys")
     let hks = find_build_entries(st)
-    assert hks.len() >= 1 && hks[0].title == "Keyboard Shortcuts" && hks[0].action == .OpenShortcuts
+    assert hks.len() >= 1 && hks[0].title == "Keyboard shortcuts" && hks[0].action == .OpenShortcuts
     for q in ["keybind", "trigger"] {
         st.find.field.set(q)
         let kh = find_build_entries(st)
-        assert kh.len() >= 1 && kh[0].title == "Dictation Shortcut"
+        assert kh.len() >= 1 && kh[0].title == "Dictation shortcut"
     }
     st.find.field.set("mic")
     let mh = find_build_entries(st)
     assert mh.len() >= 1 && mh[0].title == "Microphone"
     st.find.field.set("whisper")
     let wh = find_build_entries(st)
-    assert wh.len() >= 1 && wh[0].title == "Speech Model"
+    assert wh.len() >= 1 && wh[0].title == "Speech model"
     st.find.field.set("dark")
     let dh = find_build_entries(st)
     assert dh.len() >= 1 && (dh[0].action == .SwitchTab { tab: .AppIcon } || dh[0].action == .CycleAppearance)
     // Shortcut badges use platform glyphs, never ASCII `Cmd+`.
     st.find.field.set("keyboard shortcuts")
     let ks = find_build_entries_for(st, .Mac)
-    assert ks.len() >= 1 && ks[0].subtitle == "Action  ⌘/"
+    assert ks.len() >= 1 && ks[0].subtitle == "Action · ⌘/"
     let kw = find_build_entries_for(st, .Windows)
-    assert kw.len() >= 1 && kw[0].subtitle == "Action  Ctrl+/"
+    assert kw.len() >= 1 && kw[0].subtitle == "Action · Ctrl+/"
 }
 
 test "Quick Find rows give the subtitle its full width when the row has room" {
-    let (tw, sw) = fp_row_split(452.0, "Shortcut Mode", "General  hold tap double-tap")
-    assert sw >= approx_text_w("General  hold tap double-tap", 11.0) && tw >= approx_text_w("Shortcut Mode", 13.0)
+    let (tw, sw) = fp_row_split(452.0, "Shortcut behavior", "General  hold tap double-tap")
+    assert sw >= approx_text_w("General  hold tap double-tap", 11.0) && tw >= approx_text_w("Shortcut behavior", 13.0)
     // A long title still keeps a readable subtitle floor and never overlaps it.
     let long_t = "Here the deploy button stays grey after the build finishes again"
-    let (tw2, sw2) = fp_row_split(452.0, long_t, "Capture  Screen recording · 2m")
+    let (tw2, sw2) = fp_row_split(452.0, long_t, "Capture · Screen recording · 2m")
     assert sw2 >= 120.0 && tw2 + sw2 + 16.0 <= 452.0 - 44.0 + 0.01
 }
 
 test "Quick Find subtitle truncation strips trailing separators before the ellipsis" {
     let cases = [
-        "Capture  Screenshot · 2880 × 1800",
-        "Capture  Screen recording · 0:42",
-        "Capture  Annotation - 0:18",
-        "Capture  Note | 2m",
+        "Capture · Screenshot · 2880 × 1800",
+        "Capture · Screen recording · 0:42",
+        "Capture · Annotation - 0:18",
+        "Capture · Note | 2m",
         "Alpha · - | \t Beta",
     ]
     for s in cases {
@@ -610,10 +610,10 @@ test "Quick Find subtitle truncation strips trailing separators before the ellip
             assert !fitted.ends_with("-…") && !fitted.ends_with("|…")
         }
     }
-    let shot_sub = "Capture  Screenshot · 2880 × 1800"
+    let shot_sub = "Capture · Screenshot · 2880 × 1800"
     let (_, sw) = fp_row_split(452.0, "Hex Screenshot 2026-11-08 at 14.03.22", shot_sub)
-    assert fp_fit_subtitle(shot_sub, sw) == "Capture  Screenshot…"
-    assert fp_fit_subtitle("Action  ⌘/", 132.0) == "Action  ⌘/"
+    assert fp_fit_subtitle(shot_sub, sw) == "Capture · Screenshot…"
+    assert fp_fit_subtitle("Action · ⌘/", 132.0) == "Action · ⌘/"
     assert fp_fit_subtitle(shot_sub, 300.0) == shot_sub
     assert fp_fit_subtitle(shot_sub, 0.0) == ""
 
@@ -631,7 +631,7 @@ test "Quick Find subtitle truncation strips trailing separators before the ellip
         let from = run.byte_off.to_u64()
         let txt = std.text.from_utf8_slice(tb[from..(from + run.byte_len.to_u64())]) ?? ""
         assert !txt.ends_with("·…") && !txt.ends_with(" …")
-        if txt == "Capture  Screenshot…" { saw_clean = true }
+        if txt == "Capture · Screenshot…" { saw_clean = true }
     }
     assert saw_clean
 }
@@ -639,13 +639,13 @@ test "Quick Find subtitle truncation strips trailing separators before the ellip
 test "Quick Find omits interactive capture and annotate on Linux while keeping Paste Last Picker" {
     let st = HistoryUiState.new()
     let queries = [
-        "Auto-close quick-access cards",
+        "Auto-close screenshot cards",
         "Confirm before deleting",
-        "Capture Area Screenshot",
-        "Capture Window Screenshot",
-        "Record Screen",
-        "Copy Text from Screen (OCR)",
-        "Annotate Screen",
+        "Capture area",
+        "Capture window",
+        "Record screen",
+        "Copy text",
+        "Annotate",
     ]
     for q in queries {
         st.find.field.set(q)
@@ -655,11 +655,11 @@ test "Quick Find omits interactive capture and annotate on Linux while keeping P
         let cur = find_build_entries(st)
         assert cur.len() == (if std.os.linux() { 0u64 } else { 1u64 })
     }
-    st.find.field.set("Open Paste Last Picker")
+    st.find.field.set("Open paste last picker")
     assert find_build_entries_for(st, .Linux).len() == 1
     assert find_build_entries_for(st, .Mac).len() == 1
     assert find_build_entries_for(st, .Windows).len() == 1
     assert find_build_entries(st).len() == 1
-    st.find.field.set("Switch Light / Dark Appearance")
+    st.find.field.set("Switch light / dark appearance")
     assert find_build_entries_for(st, .Linux).len() == 1
 }

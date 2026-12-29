@@ -59,9 +59,9 @@ priv fn vocab_join_sounds_like(sounds: [str]) -> str {
 priv fn vocab_v2_toolbar_rects(list: ui.Rect, page_scroll: f32) -> (ui.Rect, ui.Rect, ui.Rect) {
     let y = list.y + page_scroll - DS_SEG_H - DS_SPACE_2
     let right = list.x + list.w
-    let import_w = push_button_w("square.and.arrow.down", "Import")
-    let csv_w = push_button_w("square.and.arrow.up", "CSV")
-    let hw_w = push_button_w("square.and.arrow.up", ".hexwords")
+    let import_w = push_button_w("square.and.arrow.down", "Import…")
+    let csv_w = push_button_w("square.and.arrow.up", "Export CSV…")
+    let hw_w = push_button_w("square.and.arrow.up", "Export .hexwords…")
     let hw_r = ui.Rect.new(right - hw_w, y, hw_w, DS_SEG_H)
     let csv_r = ui.Rect.new(hw_r.x - DS_SPACE_1 - csv_w, y, csv_w, DS_SEG_H)
     let import_r = ui.Rect.new(csv_r.x - DS_SPACE_1 - import_w, y, import_w, DS_SEG_H)
@@ -71,11 +71,11 @@ priv fn vocab_v2_toolbar_rects(list: ui.Rect, page_scroll: f32) -> (ui.Rect, ui.
 priv fn draw_vocab_v2_toolbar(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, list: ui.Rect,
     page_scroll: f32, ptr: Pointer, clip: ui.Rect, pal: Palette) {
     let (import_r, csv_r, hw_r) = vocab_v2_toolbar_rects(list, page_scroll)
-    draw_push_button(mut fb, mut tb, import_r, clip, "square.and.arrow.down", "Import",
+    draw_push_button(mut fb, mut tb, import_r, clip, "square.and.arrow.down", "Import…",
         ButtonTone.Plain, ptr.on(import_r), pal)
-    draw_push_button(mut fb, mut tb, csv_r, clip, "square.and.arrow.up", "CSV",
+    draw_push_button(mut fb, mut tb, csv_r, clip, "square.and.arrow.up", "Export CSV…",
         ButtonTone.Plain, ptr.on(csv_r), pal)
-    draw_push_button(mut fb, mut tb, hw_r, clip, "square.and.arrow.up", ".hexwords",
+    draw_push_button(mut fb, mut tb, hw_r, clip, "square.and.arrow.up", "Export .hexwords…",
         ButtonTone.Plain, ptr.on(hw_r), pal)
 }
 

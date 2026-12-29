@@ -102,7 +102,7 @@ priv fn appearance_words_note_text(pm: AppearancePillMode) -> str {
         if pm.live_words_note is .UnavailableForLanguage {
             return "Live Words is unavailable for non-English with this model. Showing the waveform."
         }
-        return "Live Words requires Parakeet 0.6B (English) installed. Showing the waveform for now."
+        return "Live Words requires Parakeet 0.6B (English) installed. Showing the waveform."
     }
     "Live preview uses an English-only draft model."
 }
@@ -120,7 +120,7 @@ priv fn appearance_stage_rect(w_pt: f32, top: f32, pm: AppearancePillMode) -> ui
 priv fn appearance_controls_rect(w_pt: f32, top: f32, pm: AppearancePillMode) -> ui.Rect {
     let s = appearance_stage_rect(w_pt, top, pm)
     let rows: f32 = if !pm.visible { 1.0 } else if pm.live_preview { 3.0 } else { 4.0 }
-    ui.Rect.new(s.x, s.y + s.h + DS_SPACE_4, s.w, DS_ROW_H * rows)
+    ui.Rect.new(s.x, s.y + s.h + DS_SECTION_GAP, s.w, DS_ROW_H * rows)
 }
 
 /// The three waveform style rows (shown only in Waveform mode).
@@ -158,7 +158,7 @@ priv fn style_labels() -> Vec<str> {
 
 /// The only pill heights `clamp_pill_height` produces (26 / 28 / 30 pt), in order.
 priv fn scope_height_labels() -> Vec<str> {
-    ["26", "28", "30"]
+    ["26 pt", "28 pt", "30 pt"]
 }
 
 @budget(max_heap_allocs: 0)
@@ -346,6 +346,7 @@ priv fn draw_scope_section(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: 
 
     let c = appearance_controls_rect(w_pt, top, pm)
     let rows: u64 = if !pm.visible { 1 } else if pm.live_preview { 3 } else { 4 }
+    draw_section_label(mut fb, mut tb, c, clip, "Recording indicator", pal)
     draw_group(mut fb, c, clip, pal)
     draw_group_separators(mut fb, c, rows, DS_ROW_H, clip, pal)
     let style_sym = if !pm.visible { "eye.slash" } else if pm.live_preview { "captions.bubble" } else { "waveform" }

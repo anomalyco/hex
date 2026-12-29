@@ -1,4 +1,4 @@
-/// Searchable Keyboard Shortcuts modal sheet (`Cmd+/`).
+/// Searchable Keyboard shortcuts modal sheet (`Cmd+/`).
 /// Generated from a single table combining live configured global hotkeys (`SettingsSnap` +
 /// `CaptureSettings`), `WindowTab` navigation, and per-pane shortcuts.
 /// Mirrors `find_popover.blood` overlay chrome. Zero hex_host imports.
@@ -60,7 +60,7 @@ priv fn sc_bare_keys(hk: HotkeyBinding, p: KeycapPlatform) -> str {
     let prefix = match hk.mode {
         .Hold => "Hold "
         .Tap => "Tap "
-        .HoldOrDoubleTap => "Hold / 2x "
+        .HoldOrDoubleTap => "Hold / 2× "
         .DoubleTap => "Double-tap "
     }
     keys.strip_prefix(prefix) ?? keys
@@ -71,7 +71,7 @@ priv fn sc_mode_word(m: HotkeyMode) -> str {
         .Hold => "hold"
         .Tap => "tap"
         .DoubleTap => "double-tap"
-        .HoldOrDoubleTap => "auto"
+        .HoldOrDoubleTap => "hold or 2×"
     }
 }
 
@@ -125,22 +125,22 @@ priv fn shortcuts_build_entries_for(snap: SettingsSnap, cap_cfg: CaptureSettings
         ("Paste last transcript (hold for picker)", sc_binding_keys(snap.paste_last_hotkey, p), .Some(.PasteLast)),
         ("Cancel active dictation", if snap.cancel_hotkey is .Some { sc_binding_keys(snap.cancel_hotkey, p) } else if snap.cancel_uses_escape { "Esc" } else { sc_binding_keys(.None, p) }, .Some(.Cancel)),
         ("Open capture toolbar", sc_binding_keys(cap_cfg.toolbar_hotkey, p), .Some(.CapToolbar)),
-        ("Capture area screenshot", sc_binding_keys(cap_cfg.area_hotkey, p), .Some(.CapArea)),
+        ("Capture area", sc_binding_keys(cap_cfg.area_hotkey, p), .Some(.CapArea)),
         ("Capture previous area", sc_binding_keys(cap_cfg.repeat_area_hotkey, p), .Some(.CapRepeatArea)),
-        ("Capture window screenshot", sc_binding_keys(cap_cfg.window_hotkey, p), .Some(.CapWindow)),
+        ("Capture window", sc_binding_keys(cap_cfg.window_hotkey, p), .Some(.CapWindow)),
         ("Capture full screen", sc_binding_keys(cap_cfg.screen_hotkey, p), .Some(.CapScreen)),
-        ("Copy text from screen (OCR)", sc_binding_keys(cap_cfg.text_hotkey, p), .Some(.CapOcr)),
-        ("Capture history", sc_binding_keys(cap_cfg.history_hotkey, p), .Some(.CapHistory)),
+        ("Copy text", sc_binding_keys(cap_cfg.text_hotkey, p), .Some(.CapOcr)),
+        ("Show capture history", sc_binding_keys(cap_cfg.history_hotkey, p), .Some(.CapHistory)),
         ("Record screen", sc_binding_keys(cap_cfg.record_hotkey, p), .Some(.CapRecord)),
-        ("Annotate screen", sc_binding_keys(cap_cfg.annotate_hotkey, p), .Some(.CapAnnotate)),
+        ("Annotate", sc_binding_keys(cap_cfg.annotate_hotkey, p), .Some(.CapAnnotate)),
         ("Quit ${snap.app_name}", p.primary_chord("Q"), .None),
     ]
     for (t, k, s) in rest_global { global.push((t.clone(), k.clone(), s)) }
     sc_add_section_slots(mut out, q_low, "Global", global)
 
     let nav: Vec<(str, str)> = [
-        ("Quick Find", p.primary_chord("K")),
-        ("Keyboard Shortcuts", p.primary_chord("/")),
+        ("Quick find", p.primary_chord("K")),
+        ("Keyboard shortcuts", p.primary_chord("/")),
         ("Search pane or Find", p.primary_chord("F")),
         ("Open General settings", p.primary_chord(",")),
         ("Close window", p.primary_chord("W")),
@@ -156,7 +156,7 @@ priv fn shortcuts_build_entries_for(snap: SettingsSnap, cap_cfg: CaptureSettings
         ("Copy selected (quick)", ret.clone()),
         ("Cycle Final / Raw / Diff", p.primary_chord("D")),
         ("Play or stop recording", "Space"),
-        ("Re-transcribe recording", p.primary_chord("R")),
+        ("Transcribe again", p.primary_chord("R")),
         ("Undo re-transcription", p.primary_chord("Z")),
         ("Delete transcript", del.clone()),
         ("Move selection", "↑ / ↓"),
@@ -178,9 +178,9 @@ priv fn shortcuts_build_entries_for(snap: SettingsSnap, cap_cfg: CaptureSettings
         ("Vocabulary & Modes: next field", "Tab"),
         ("Vocabulary & Modes: add entry", ret),
         ("Vocabulary & Modes: clear / blur", "Esc"),
-        ("Quick Find / Shortcuts: close", "Esc"),
+        ("Quick find / Shortcuts: close", "Esc"),
     ]
-    sc_add_section(mut out, q_low, "Other Panes", other)
+    sc_add_section(mut out, q_low, "Other panes", other)
     out
 }
 
@@ -294,9 +294,17 @@ priv fn shortcuts_sheet_dispatch(mut st: HistoryUiState, host: u64, snap: Settin
         return if snap.recording_hotkey { .CancelRecordHotkey } else { .None }
     }
     if ev.kind == ui.engine.EV_DOWN {
-        let hit = sc_hit_configurable_row(card, entries.view_of(), st.shortcuts.scroll_y, ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0)
+        let x = ev.a.to_f32() / 16.0
+        let y = ev.b.to_f32() / 16.0
+        let hit = sc_hit_configurable_row(card, entries.view_of(), st.shortcuts.scroll_y, x, y)
         if hit >= 0 && entries[hit.to_u64()].slot is .Some(slot) {
             return sc_record_action(slot)
+        }
+        if entries.len() == 0 && st.shortcuts.field.value.len() > 0 && rect_contains(slop(sc_clear_search_rect(card, sc_list_clip(card)), 2.0), x, y) {
+            st.shortcuts.field.set("")
+            st.shortcuts.scroll_y = 0.0
+            st.shortcuts.hover_idx = -1
+            st.dirty = true
         }
         return .None
     }
@@ -348,6 +356,11 @@ priv fn shortcuts_sheet_dispatch(mut st: HistoryUiState, host: u64, snap: Settin
     .None
 }
 
+priv fn sc_clear_search_rect(card: ui.Rect, list_clip: ui.Rect) -> ui.Rect {
+    let w = push_button_w("", "Clear search")
+    ui.Rect.new(card.x + (card.w - w) * 0.5, list_clip.y + list_clip.h * 0.42 + 28.0, w, DS_SEG_H)
+}
+
 priv fn sc_draw_keycap(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, right_x: f32, cy: f32, e: ShortcutEntry, is_rec: bool, is_hov: bool, clip: ui.Rect, pal: Palette) -> f32 {
     let pad_x: f32 = 8.0
     let h: f32 = 22.0
@@ -388,12 +401,16 @@ priv fn draw_shortcuts_sheet(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st
 
     let q = st.shortcuts.field.value
     let focus = st.blink.focus(st.window_active && !snap.recording_hotkey)
-    draw_modal_header(mut fb, mut tb, card, "keyboard", st.shortcuts.field, focus, "Filter keyboard shortcuts…", pal.label_secondary, pal)
+    draw_modal_header(mut fb, mut tb, card, "keyboard", st.shortcuts.field, focus, "Search shortcuts", pal.label_secondary, pal)
 
     let entries = shortcuts_build_entries(snap, st.captures.settings_data.cfg, q)
     let list_clip = sc_list_clip(card)
     if entries.len() == 0 {
-        push_text(mut fb, mut tb, ui.Rect.new(card.x, list_clip.y + list_clip.h * 0.42, card.w, 20.0), list_clip, "No matching shortcuts", 13.0, ui.FACE_REGULAR, TEXT_ALIGN_CENTER, pal.label_tertiary)
+        push_text(mut fb, mut tb, ui.Rect.new(card.x, list_clip.y + list_clip.h * 0.42, card.w, 20.0), list_clip, "No shortcuts found", 13.0, ui.FACE_REGULAR, TEXT_ALIGN_CENTER, pal.label_tertiary)
+        if q.trim().len() > 0 {
+            let cr = sc_clear_search_rect(card, list_clip)
+            draw_push_button(mut fb, mut tb, cr, list_clip, "", "Clear search", ButtonTone.Plain, Interact.Idle, pal)
+        }
     } else {
         let top_y = sc_list_top(card, st.shortcuts.scroll_y)
         let y = top_y

@@ -93,7 +93,7 @@ priv fn modes_scope_summary(m: DictationMode) -> str {
         out.push(m.hosts[i].clone())
         first = false
     }
-    if first { out.push("Unscoped") }
+    if first { out.push("No apps or sites yet") }
     if m.lang_override.len() > 0 {
         out.push(" · ")
         out.push(m.lang_override)
@@ -136,8 +136,8 @@ priv fn mdv_header_seg_rect(width: f32) -> ui.Rect {
     pane_header_accessory_rect(width, segmented_w(mdv_subtab_labels()), DS_SEG_H)
 }
 priv fn mdv_toggles_w() -> f32 {
-    let base = push_button_w("", "CJK") + push_button_w("", "Send") + DS_SPACE_1
-    if cleanup_model_download_supported() { base + push_button_w("", "Clean") + DS_SPACE_1 } else { base }
+    let base = push_button_w("", "CJK spacing") + push_button_w("", "Auto-submit") + DS_SPACE_1
+    if cleanup_model_download_supported() { base + push_button_w("", "Clean up") + DS_SPACE_1 } else { base }
 }
 priv fn mdv_card_wraps(card_w: f32) -> bool {
     segmented_w(mdv_style_labels()) + mdv_toggles_w() + DS_ROW_PX * 2.0 + DS_SPACE_2 > card_w
@@ -162,9 +162,9 @@ priv fn mdv_toggle_rects(card: ui.Rect) -> (ui.Rect, ui.Rect, ui.Rect) {
     let has_clean = cleanup_model_download_supported()
     let row = group_row_rect(card, if wraps { 2 } else { 1 }, DS_ROW_H)
     let y = row.y + (row.h - DS_BUTTON_H) * 0.5
-    let w_cjk = push_button_w("", "CJK")
-    let w_send = push_button_w("", "Send")
-    let w_clean = push_button_w("", "Clean")
+    let w_cjk = push_button_w("", "CJK spacing")
+    let w_send = push_button_w("", "Auto-submit")
+    let w_clean = push_button_w("", "Clean up")
     if wraps {
         let cjk = ui.Rect.new(card.x + DS_ROW_PX, y, w_cjk, DS_BUTTON_H)
         let send = ui.Rect.new(cjk.x + w_cjk + DS_SPACE_1, y, w_send, DS_BUTTON_H)
@@ -231,11 +231,11 @@ priv fn mdv_draw_mode_card(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, card
     let seg_hov: Option<u64> = if pointer.on(seg) is .Idle { .None } else { segment_at(seg, mdv_style_labels(), pointer.hover_x, pointer.hover_y) }
     draw_segmented(mut fb, mut tb, seg, clip, mdv_style_labels(), style_i.to_f32(), Option<u64>.None, seg_hov, pal.control_well, pal)
     let (cjk, send, clean) = mdv_toggle_rects(card)
-    mdv_draw_chip(mut fb, mut tb, cjk, clip, "CJK", if cjk_on { 1u8 } else { 0u8 }, pointer.on(cjk), pal)
-    mdv_draw_chip(mut fb, mut tb, send, clip, "Send", if auto_on { 1u8 } else { 0u8 }, pointer.on(send), pal)
+    mdv_draw_chip(mut fb, mut tb, cjk, clip, "CJK spacing", if cjk_on { 1u8 } else { 0u8 }, pointer.on(cjk), pal)
+    mdv_draw_chip(mut fb, mut tb, send, clip, "Auto-submit", if auto_on { 1u8 } else { 0u8 }, pointer.on(send), pal)
     if cleanup_model_download_supported() {
         let clean_st: u8 = if m.style is .Verbatim { 2u8 } else if clean_on { 1u8 } else { 0u8 }
-        mdv_draw_chip(mut fb, mut tb, clean, clip, "Clean", clean_st, pointer.on(clean), pal)
+        mdv_draw_chip(mut fb, mut tb, clean, clip, "Clean up", clean_st, pointer.on(clean), pal)
     }
 }
 /// Calm toggle chip (state: 0 = off, 1 = active tinted rim, 2 = disabled/dimmed).

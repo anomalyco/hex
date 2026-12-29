@@ -30,10 +30,10 @@ pub fn ShortcutSlot.label(s: ShortcutSlot) -> str {
         ShortcutSlot.CapRepeatArea => "Capture previous area"
         ShortcutSlot.CapWindow => "Capture window"
         ShortcutSlot.CapScreen => "Capture screen"
-        ShortcutSlot.CapOcr => "Capture OCR"
-        ShortcutSlot.CapHistory => "Capture history"
+        ShortcutSlot.CapOcr => "Copy text"
+        ShortcutSlot.CapHistory => "Show capture history"
         ShortcutSlot.CapRecord => "Capture recording"
-        ShortcutSlot.CapAnnotate => "Annotate capture"
+        ShortcutSlot.CapAnnotate => "Annotate"
     }
 }
 
@@ -192,6 +192,31 @@ priv fn agent_setup_prompt() -> str {
     out.push("- Run `${bin} mcp` (optional `--meetings-dir PATH` or `--db P`).\n")
     out.push("- Tools: list_meetings, search_transcripts, get_transcript, get_meeting_notes, get_chapters.\n")
     out
+}
+
+/// Height of one General preference row; rows with a subtitle (Bluetooth, Keep recordings) use the taller row.
+@budget(max_heap_allocs: 0)
+priv fn general_pref_h(kind: PrefRow) -> f32 {
+    match kind {
+        PrefRow.AvoidBluetooth | PrefRow.KeepAudio => DS_DESC_ROW_H
+        _ => DS_ROW_H
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn general_pref_total_h(snap: SettingsSnap) -> f32 {
+    let h: f32 = 0.0
+    for i in 0..general_pref_count(snap) { h += general_pref_h(general_pref_kind_for(snap, i)) }
+    h
+}
+
+priv fn draw_pref_separators(mut fb: ui.engine.FrameBuffers, options: ui.Rect, snap: SettingsSnap, clip: ui.Rect, pal: Palette) {
+    let n = general_pref_count(snap)
+    let y = options.y
+    for i in 0..n {
+        y += general_pref_h(general_pref_kind_for(snap, i))
+        if i + 1 < n { draw_hairline(mut fb, options.x + 1.0, y, options.w - 2.0, clip, pal.row_sep) }
+    }
 }
 
 @budget(max_heap_allocs: 0)
@@ -359,16 +384,16 @@ priv fn draw_extra_settings(
     for i in 0..out_n {
         let row = group_row_rect(out, i, DS_DESC_ROW_H)
         match extra_settings_output_row_action(i) {
-            .Some(.ToggleCommands) => sex_draw_toggle_row(mut fb, mut tb, row, clip, "command", "Spoken commands", "Say \"new line\", \"scratch that\", or \"send\"", anim.commands, ptr, pal)
+            .Some(.ToggleCommands) => sex_draw_toggle_row(mut fb, mut tb, row, clip, "command", "Spoken commands", "Say “new line”, “scratch that”, or “send”", anim.commands, ptr, pal)
             .Some(.ToggleContinuation) => sex_draw_toggle_row(mut fb, mut tb, row, clip, "text.append", "Smart continuation", "Match spacing and capitalization at the cursor", anim.continuation, ptr, pal)
-            .Some(.ToggleScreenVocab) => sex_draw_toggle_row(mut fb, mut tb, row, clip, "eye", "Screen vocabulary", "Favor names and terms currently visible on screen", anim.screen_vocab, ptr, pal)
-            .Some(.ToggleAppModes) => sex_draw_toggle_row(mut fb, mut tb, row, clip, "slider.horizontal.3", "App-specific modes", "Switch writing style automatically by active app", anim.app_modes, ptr, pal)
+            .Some(.ToggleScreenVocab) => sex_draw_toggle_row(mut fb, mut tb, row, clip, "eye", "Use names on screen", "Spells names from the window you’re dictating into. Never saved", anim.screen_vocab, ptr, pal)
+            .Some(.ToggleAppModes) => sex_draw_toggle_row(mut fb, mut tb, row, clip, "slider.horizontal.3", "App-specific modes", "Switch style and output rules by active app", anim.app_modes, ptr, pal)
             .Some(.ToggleShortcutsPaused) => sex_draw_toggle_row(mut fb, mut tb, row, clip, "pause.circle", "Pause shortcuts", "Temporarily ignore all dictation shortcuts", anim.shortcuts_paused, ptr, pal)
             _ => {}
         }
     }
 
-    draw_section_label(mut fb, mut tb, sc, clip, "More Shortcuts", pal)
+    draw_section_label(mut fb, mut tb, sc, clip, "More shortcuts", pal)
     draw_group(mut fb, sc, clip, pal)
     draw_group_separators(mut fb, sc, 4u64, DS_DESC_ROW_H, clip, pal)
     sex_draw_shortcut_row(mut fb, mut tb, sc, 0, ShortcutSlot.PasteLast, "doc.on.clipboard", "Paste last", "Paste your most recent transcript again", snap, ptr, clip, pal)
@@ -392,13 +417,13 @@ priv fn draw_extra_settings(
     let arow = group_row_rect(setup, 1, DS_DESC_ROW_H)
     let abtn = extra_settings_agent_prompt_button_for(anchor, en)
     let atw = hex_dsp.f32_max(abtn.x - DS_SPACE_2 - arow.x - DS_ROW_PX, 40.0)
-    draw_row_icon_text(mut fb, mut tb, arow, atw, clip, "terminal", "Agent setup", "Copy a prompt for CLI and MCP access", pal)
+    draw_row_icon_text(mut fb, mut tb, arow, atw, clip, "terminal", "Use Hex from your coding agent", "Lets your agent read history, meetings, and settings", pal)
     draw_push_button(mut fb, mut tb, abtn, clip, "", "Copy prompt", ButtonTone.Plain, ptr.on(abtn), pal)
     if snap.hex_import_available {
         let irow = group_row_rect(setup, 2, DS_DESC_ROW_H)
         let ibtn = extra_settings_import_button_for(anchor, en)
         let itw = hex_dsp.f32_max(ibtn.x - DS_SPACE_2 - irow.x - DS_ROW_PX, 40.0)
-        draw_row_icon_text(mut fb, mut tb, irow, itw, clip, "square.and.arrow.down", "Import from Hex 3", "Copy history, settings, vocabulary, and routing (read-only)", pal)
+        draw_row_icon_text(mut fb, mut tb, irow, itw, clip, "square.and.arrow.down", "Import from Hex 3", "Copy history, settings, vocabulary, and modes. Hex 3 stays untouched", pal)
         draw_push_button(mut fb, mut tb, ibtn, clip, "", "Import", ButtonTone.Plain, ptr.on(ibtn), pal)
     }
     if status_note.len() > 0 && !snap.recording_hotkey {

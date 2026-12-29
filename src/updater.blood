@@ -118,7 +118,7 @@ priv fn updater_parse_event(line: str) -> Option<UpdaterEvent> {
 /// Returns `(label, enabled)` for the menu bar item; empty label omits the item.
 priv fn updater_menu_item(snap: UpdaterSnap) -> (str, bool) {
     if !snap.enabled { return ("", false) }
-    if snap.pending_restart { return ("Restarting to Update…", false) }
+    if snap.pending_restart { return ("Restarting to update…", false) }
     match snap.phase {
         UpdaterPhase.Idle => ("Check for Updates…", true)
         UpdaterPhase.Checking => ("Checking for Updates…", false)
@@ -160,10 +160,19 @@ priv fn updater_button_label(snap: UpdaterSnap) -> str {
     }
 }
 
+priv fn updater_is_beta_version(v: str) -> bool {
+    std.text.lower(v).contains("-beta")
+}
+
+priv fn updater_idle_note(v: str) -> str {
+    if v.len() == 0 { return "" }
+    if updater_is_beta_version(v) { "${v} · Beta" } else { v.clone() }
+}
+
 priv fn updater_note_text(snap: UpdaterSnap) -> str {
     if snap.pending_restart { return "Waiting for idle…" }
     match snap.phase {
-        UpdaterPhase.Idle => if snap.current_version.len() > 0 { "${snap.current_version} · Beta" } else { "Beta" }
+        UpdaterPhase.Idle => updater_idle_note(snap.current_version)
         UpdaterPhase.Checking => "Checking…"
         UpdaterPhase.UpToDate => if snap.current_version.len() > 0 { "Up to date · ${snap.current_version}" } else { "Up to date" }
         UpdaterPhase.Available => "${snap.available_version} available"

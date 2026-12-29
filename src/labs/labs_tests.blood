@@ -97,7 +97,12 @@ test "labs pane layout expands for conditional rows and hits Reset & switches in
     assert labs_content_bottom(st.width, snap) > base_b + 150.0
 
     let rr = labs_reset_rect(st.width)
-    assert labs_pane_click(mut st, snap, rr.x + 8.0, rr.y + 8.0) == .Some(.ResetDefaults)
+    assert labs_pane_click(mut st, snap, rr.x + 8.0, rr.y + 8.0) == .None && st.labs_ui.reset_confirm
+    let (cancel_r, reset_r) = labs_reset_confirm_rects(st.width)
+    assert labs_pane_click(mut st, snap, cancel_r.x + 4.0, cancel_r.y + 4.0) == .None && !st.labs_ui.reset_confirm
+    assert labs_pane_click(mut st, snap, rr.x + 8.0, rr.y + 8.0) == .None && st.labs_ui.reset_confirm
+    assert labs_pane_click(mut st, snap, reset_r.x + 8.0, reset_r.y + 8.0) == .Some(.ResetDefaults)
+    assert !st.labs_ui.reset_confirm
     // Click above page clip (other than Reset) is ignored.
     assert labs_pane_click(mut st, snap, DS_SIDEBAR_W + 40.0, 20.0) is .None
     // First row in Section 1 toggles keep_on_clipboard.
@@ -415,12 +420,12 @@ test "labs HUD height: toggle, nudge, slider clamp, DB/ctl round-trip, Hex 3 imp
     let tb: Vec<u8> = []
     lv_draw_hud_gap_row(mut fb, mut tb, gap_row, ui.Rect.new(0.0, 0.0, ui_st.width, ui_st.height), 24u32, Pointer {}, Palette.dark())
     let drawn = std.text.from_utf8(tb) ?? ""
-    assert drawn.contains("Height") && drawn.contains("24 pt") && drawn.contains("-") && drawn.contains("+")
+    assert drawn.contains("Height") && drawn.contains("24 pt") && drawn.contains("−") && drawn.contains("+")
 
-    // Find popover exposes HUD height only on macOS.
-    ui_st.find.field.set("hud height")
+    // Find popover exposes Indicator height only on macOS.
+    ui_st.find.field.set("indicator height")
     let fp_mac = find_build_entries_for(ui_st, .Mac)
-    assert fp_mac.len() >= 1 && fp_mac[0].title == "HUD height"
+    assert fp_mac.len() >= 1 && fp_mac[0].title == "Indicator height"
     assert find_build_entries_for(ui_st, .Linux).is_empty()
     assert find_build_entries_for(ui_st, .Windows).is_empty()
 

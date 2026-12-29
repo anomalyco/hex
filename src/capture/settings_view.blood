@@ -1,5 +1,5 @@
-/// Native macOS Capture settings panel: four inset cards (Screenshots, Screen Recording,
-/// Capture Shortcuts, Storage & Router) with pure geometry shared by drawing and hit-testing.
+/// Native macOS Capture settings panel: four inset cards (Screenshots, Screen recording,
+/// Shortcuts, Storage & delivery) with pure geometry shared by drawing and hit-testing.
 /// Semantic Palette tokens only; zero hex_host imports.
 namespace hex
 
@@ -80,10 +80,10 @@ priv fn csv_next_corner(c: CapsuleCorner) -> CapsuleCorner {
 
 priv fn csv_corner_label(c: CapsuleCorner) -> str {
     match c {
-        CapsuleCorner.TopLeft => "Top Left"
-        CapsuleCorner.TopRight => "Top Right"
-        CapsuleCorner.BottomLeft => "Bottom Left"
-        CapsuleCorner.BottomRight => "Bottom Right"
+        CapsuleCorner.TopLeft => "Top left"
+        CapsuleCorner.TopRight => "Top right"
+        CapsuleCorner.BottomLeft => "Bottom left"
+        CapsuleCorner.BottomRight => "Bottom right"
     }
 }
 
@@ -222,13 +222,10 @@ priv fn csv_card4_rows(history_enabled: bool) -> u64 {
 priv fn csv_layout_with_clear(width: f32, top_y: f32, format: CaptureFormat, show_sym: bool, history_enabled: bool, show_clear: bool) -> CsvPanelLayout {
     let x = pane_content_x(width)
     let w = pane_content_w(width)
-    let n1 = csv_shot_rows(format).len()
-    let n2 = csv_rec_rows().len()
-    let n3 = csv_shortcut_row_count(show_sym)
     let n4 = csv_card4_rows_for(history_enabled, show_clear)
-    let c1 = ui.Rect.new(x, top_y, w, n1.to_f32() * DS_ROW_H)
-    let c2 = ui.Rect.new(x, c1.y + c1.h + DS_SECTION_GAP, w, n2.to_f32() * DS_ROW_H)
-    let c3 = ui.Rect.new(x, c2.y + c2.h + DS_SECTION_GAP, w, n3.to_f32() * DS_ROW_H)
+    let c1 = ui.Rect.new(x, top_y, w, csv_shot_card_h(format))
+    let c2 = ui.Rect.new(x, c1.y + c1.h + DS_SECTION_GAP, w, csv_rec_card_h())
+    let c3 = ui.Rect.new(x, c2.y + c2.h + DS_SECTION_GAP, w, csv_shortcut_card_h(show_sym))
     let c4 = ui.Rect.new(x, c3.y + c3.h + DS_SECTION_GAP, w, n4.to_f32() * DS_ROW_H)
     CsvPanelLayout { card1: c1, card2: c2, card3: c3, card4: c4, bottom: c4.y + c4.h + DS_SPACE_2 }
 }
@@ -247,6 +244,62 @@ priv fn csv_layout(width: f32, top_y: f32, format: CaptureFormat) -> CsvPanelLay
 
 priv fn csv_row(card: ui.Rect, i: u64) -> ui.Rect {
     group_row_rect(card, i, DS_ROW_H)
+}
+
+priv fn csv_shot_row_h(r: CsvShotRow) -> f32 {
+    if r == CsvShotRow.Scale1x { DS_DESC_ROW_H } else { DS_ROW_H }
+}
+
+priv fn csv_rec_row_h(r: CsvRecRow) -> f32 {
+    if r == CsvRecRow.ShowOverlays { DS_DESC_ROW_H } else { DS_ROW_H }
+}
+
+priv fn csv_shortcut_row_h(i: u64) -> f32 {
+    if i == 5u64 { DS_DESC_ROW_H } else { DS_ROW_H }
+}
+
+priv fn csv_shot_card_h(format: CaptureFormat) -> f32 {
+    let h: f32 = 0.0
+    for r in csv_shot_rows(format) { h += csv_shot_row_h(r) }
+    h
+}
+
+priv fn csv_rec_card_h() -> f32 {
+    let h: f32 = 0.0
+    for r in csv_rec_rows() { h += csv_rec_row_h(r) }
+    h
+}
+
+priv fn csv_shortcut_card_h(show_sym: bool) -> f32 {
+    let h: f32 = 0.0
+    for i in 0..csv_shortcut_row_count(show_sym) { h += csv_shortcut_row_h(i) }
+    h
+}
+
+priv fn csv_shot_row_rect(card: ui.Rect, format: CaptureFormat, idx: u64) -> ui.Rect {
+    let rows = csv_shot_rows(format)
+    let y = card.y
+    for k in 0..idx {
+        if k < rows.len() { y += csv_shot_row_h(rows[k]) }
+    }
+    let h = if idx < rows.len() { csv_shot_row_h(rows[idx]) } else { DS_ROW_H }
+    ui.Rect.new(card.x, y, card.w, h)
+}
+
+priv fn csv_rec_row_rect(card: ui.Rect, idx: u64) -> ui.Rect {
+    let rows = csv_rec_rows()
+    let y = card.y
+    for k in 0..idx {
+        if k < rows.len() { y += csv_rec_row_h(rows[k]) }
+    }
+    let h = if idx < rows.len() { csv_rec_row_h(rows[idx]) } else { DS_ROW_H }
+    ui.Rect.new(card.x, y, card.w, h)
+}
+
+priv fn csv_shortcut_row_rect(card: ui.Rect, idx: u64) -> ui.Rect {
+    let y = card.y
+    for k in 0..idx { y += csv_shortcut_row_h(k) }
+    ui.Rect.new(card.x, y, card.w, csv_shortcut_row_h(idx))
 }
 
 priv fn csv_seg_labels(which: u64) -> Vec<str> {
@@ -353,6 +406,10 @@ priv fn capture_settings_panel_bottom_for(top_y: f32, data: CaptureSettingsPanel
     csv_layout_data(0.0, top_y, data).bottom
 }
 
+priv fn csv_clear_confirm_label() -> str {
+    if std.os.windows() { "Move to Recycle Bin" } else { "Move to Trash" }
+}
+
 priv fn csv_clear_private_subtitle(data: CaptureSettingsPanelData) -> str {
     let n = data.private_count
     if n == 0 { return "No private copies stored" }
@@ -371,18 +428,19 @@ priv fn csv_draw_clear_private_row(
     let title = "Clear private copies"
     let sub = csv_clear_private_subtitle(data)
     if data.private_count == 0 {
-        let br = csv_button_rect(row, "", "Clear")
+        let br = csv_button_rect(row, "", "Clear…")
         let tw = hex_dsp.f32_max(row.w - DS_ROW_PX * 3.0 - br.w, 40.0)
         draw_row_text(mut fb, mut tb, row, tw, clip, title, sub, pal)
         fb.quads.push(ui.engine.quad(br, clip, ui.engine.QUAD_RECT, 0u32, DS_R_CONTROL, 0.5, color_with_alpha(pal.button_fill, 0.45), color_with_alpha(pal.group_border, 0.6), 0.0, 0.0, 0.0, 1.0))
-        push_text(mut fb, mut tb, ui.Rect.new(br.x, text_top(br.y, br.h, DS_FONT_CONTROL), br.w, 17.0), clip, "Clear", DS_FONT_CONTROL, ui.FACE_MEDIUM, TEXT_ALIGN_CENTER, pal.label_tertiary)
+        push_text(mut fb, mut tb, ui.Rect.new(br.x, text_top(br.y, br.h, DS_FONT_CONTROL), br.w, 17.0), clip, "Clear…", DS_FONT_CONTROL, ui.FACE_MEDIUM, TEXT_ALIGN_CENTER, pal.label_tertiary)
     } else if data.clear_private_confirm {
-        let (cancel_r, confirm_r) = csv_sym_confirm_rects(row, "Confirm clear")
+        let clabel = csv_clear_confirm_label()
+        let (cancel_r, confirm_r) = csv_sym_confirm_rects(row, clabel)
         let controls_w = (confirm_r.x + confirm_r.w) - cancel_r.x
         let tw = hex_dsp.f32_max(row.w - DS_ROW_PX * 3.0 - controls_w, 40.0)
         draw_row_text(mut fb, mut tb, row, tw, clip, title, sub, pal)
         draw_push_button(mut fb, mut tb, cancel_r, clip, "", "Cancel", ButtonTone.Plain, p.on(cancel_r), pal)
-        draw_push_button(mut fb, mut tb, confirm_r, clip, "", "Confirm clear", ButtonTone.Danger, p.on(confirm_r), pal)
+        draw_push_button(mut fb, mut tb, confirm_r, clip, "", clabel, ButtonTone.Danger, p.on(confirm_r), pal)
     } else {
         let br = csv_button_rect(row, "", "Clear…")
         let tw = hex_dsp.f32_max(row.w - DS_ROW_PX * 3.0 - br.w, 40.0)
@@ -394,7 +452,7 @@ priv fn csv_draw_clear_private_row(
 priv fn csv_click_clear_private(row: ui.Rect, data: CaptureSettingsPanelData, x: f32, y: f32) -> Option<CaptureSettingAction> {
     if data.private_count == 0 { return .None }
     if data.clear_private_confirm {
-        let (cancel_r, confirm_r) = csv_sym_confirm_rects(row, "Confirm clear")
+        let (cancel_r, confirm_r) = csv_sym_confirm_rects(row, csv_clear_confirm_label())
         if rect_contains(slop(cancel_r, 2.0), x, y) { return .Some(CaptureSettingAction.CancelClearPrivate) }
         if rect_contains(slop(confirm_r, 2.0), x, y) { return .Some(CaptureSettingAction.ConfirmClearPrivate) }
         return .None
@@ -415,48 +473,54 @@ priv fn draw_capture_settings_panel(
     draw_section_label(mut fb, mut tb, lay.card1, clip, "Screenshots", pal)
     draw_capture_show_intro_btn(mut fb, mut tb, lay.card1, data.cfg.enabled, p, clip, pal)
     draw_group(mut fb, lay.card1, clip, pal)
-    draw_group_separators(mut fb, lay.card1, shot_rows.len(), DS_ROW_H, clip, pal)
+    for i in 1..shot_rows.len() {
+        let sep = csv_shot_row_rect(lay.card1, data.cfg.format, i)
+        draw_hairline(mut fb, lay.card1.x + 1.0, sep.y, lay.card1.w - 2.0, clip, pal.row_sep)
+    }
     for i in 0..shot_rows.len() {
-        let row = csv_row(lay.card1, i)
+        let row = csv_shot_row_rect(lay.card1, data.cfg.format, i)
         match shot_rows[i] {
-            CsvShotRow.Enabled => csv_draw_switch_row(mut fb, mut tb, row, "Enable captures", data.cfg.enabled, p, clip, pal)
+            CsvShotRow.Enabled => csv_draw_switch_row(mut fb, mut tb, row, "Captures", data.cfg.enabled, p, clip, pal)
             CsvShotRow.Format => {
                 let fmt_pos: f32 = if data.cfg.format is CaptureFormat.Jpeg { 1.0 } else { 0.0 }
-                csv_draw_segmented_row(mut fb, mut tb, row, "Image format", 0, fmt_pos, p, clip, pal)
+                csv_draw_segmented_row(mut fb, mut tb, row, "Format", 0, fmt_pos, p, clip, pal)
             }
             CsvShotRow.JpegQuality => {
                 let q = data.cfg.jpeg_quality
-                csv_draw_button_row(mut fb, mut tb, row, "JPEG quality", "", "${q}%", p, clip, pal)
+                csv_draw_button_row(mut fb, mut tb, row, "Quality", "", "${q}%", p, clip, pal)
             }
-            CsvShotRow.Scale1x => csv_draw_switch_row(mut fb, mut tb, row, "Scale captures to 1x", data.cfg.image_1x, p, clip, pal)
-            CsvShotRow.CopyFile => csv_draw_switch_row(mut fb, mut tb, row, "Copy to clipboard", data.cfg.copy_file, p, clip, pal)
+            CsvShotRow.Scale1x => csv_draw_switch_detail_row(mut fb, mut tb, row, "Scale Retina to 1×", "Quarter the pixels on Retina displays", data.cfg.image_1x, p, clip, pal)
+            CsvShotRow.CopyFile => csv_draw_switch_row(mut fb, mut tb, row, "Copy file", data.cfg.copy_file, p, clip, pal)
             CsvShotRow.CopyCloses => csv_draw_switch_detail_row(mut fb, mut tb, row, "Close editor after copy", "Close the screenshot editor and dismiss its card when you copy", data.cfg.copy_closes, p, clip, pal)
-            CsvShotRow.SaveFile => csv_draw_switch_row(mut fb, mut tb, row, "Save to disk", data.cfg.save_file, p, clip, pal)
-            CsvShotRow.QuickAccess => csv_draw_switch_row(mut fb, mut tb, row, "Quick-access preview", data.cfg.quick_access, p, clip, pal)
-            CsvShotRow.Corner => csv_draw_button_row(mut fb, mut tb, row, "Preview corner", "", csv_corner_label(data.cfg.stack_corner), p, clip, pal)
+            CsvShotRow.SaveFile => csv_draw_switch_row(mut fb, mut tb, row, "Save file", data.cfg.save_file, p, clip, pal)
+            CsvShotRow.QuickAccess => csv_draw_switch_row(mut fb, mut tb, row, "Show quick-access card", data.cfg.quick_access, p, clip, pal)
+            CsvShotRow.Corner => csv_draw_button_row(mut fb, mut tb, row, "Quick-access corner", "", csv_corner_label(data.cfg.stack_corner), p, clip, pal)
             CsvShotRow.StackOrder => csv_draw_button_row(mut fb, mut tb, row, "Stack order", "", data.cfg.stack_order.label_for_corner(data.cfg.stack_corner), p, clip, pal)
-            CsvShotRow.AutoClose => csv_draw_switch_detail_row(mut fb, mut tb, row, "Auto-close quick-access cards", "Close after 30 s when idle; pauses while hovering", data.auto_close, p, clip, pal)
+            CsvShotRow.AutoClose => csv_draw_switch_detail_row(mut fb, mut tb, row, "Auto-close screenshot cards", "Closes after 30 s unless your pointer is on it", data.auto_close, p, clip, pal)
             CsvShotRow.ConfirmDelete => {
                 let del_sub = if std.os.windows() { "Ask before moving a capture to Recycle Bin" } else { "Ask before moving a capture to Trash" }
                 csv_draw_switch_detail_row(mut fb, mut tb, row, "Confirm before deleting", del_sub, data.confirm_delete, p, clip, pal)
             }
             CsvShotRow.Freeze => csv_draw_switch_row(mut fb, mut tb, row, "Freeze screen", data.cfg.freeze_screen, p, clip, pal)
-            CsvShotRow.Timer => csv_draw_button_row(mut fb, mut tb, row, "Countdown timer", "", csv_timer_label(data.cfg.timer_seconds), p, clip, pal)
+            CsvShotRow.Timer => csv_draw_button_row(mut fb, mut tb, row, "Timer delay", "", csv_timer_label(data.cfg.timer_seconds), p, clip, pal)
             CsvShotRow.CursorInfo => csv_draw_switch_row(mut fb, mut tb, row, "Show cursor coordinates", data.cfg.cursor_info, p, clip, pal)
             CsvShotRow.HideDesktopIcons => csv_draw_switch_row(mut fb, mut tb, row, "Hide desktop icons", data.cfg.hide_desktop_icons, p, clip, pal)
             CsvShotRow.ToolbarPosition => csv_draw_button_row(mut fb, mut tb, row, "Toolbar position", "", data.cfg.toolbar_position.label(), p, clip, pal)
-            CsvShotRow.WindowWallpaper => csv_draw_switch_row(mut fb, mut tb, row, "Window wallpaper", data.cfg.window_wallpaper, p, clip, pal)
-            CsvShotRow.WindowPadding => csv_draw_button_row(mut fb, mut tb, row, "Window padding", "", csv_window_padding_label(data.cfg.window_padding), p, clip, pal)
+            CsvShotRow.WindowWallpaper => csv_draw_switch_row(mut fb, mut tb, row, "Background", data.cfg.window_wallpaper, p, clip, pal)
+            CsvShotRow.WindowPadding => csv_draw_button_row(mut fb, mut tb, row, "Padding", "", csv_window_padding_label(data.cfg.window_padding), p, clip, pal)
             CsvShotRow.WindowShadow => csv_draw_switch_row(mut fb, mut tb, row, "Window shadow", data.cfg.window_shadow, p, clip, pal)
         }
     }
 
     let rec_rows = csv_rec_rows()
-    draw_section_label(mut fb, mut tb, lay.card2, clip, "Screen Recording", pal)
+    draw_section_label(mut fb, mut tb, lay.card2, clip, "Screen recording", pal)
     draw_group(mut fb, lay.card2, clip, pal)
-    draw_group_separators(mut fb, lay.card2, rec_rows.len(), DS_ROW_H, clip, pal)
+    for i in 1..rec_rows.len() {
+        let sep = csv_rec_row_rect(lay.card2, i)
+        draw_hairline(mut fb, lay.card2.x + 1.0, sep.y, lay.card2.w - 2.0, clip, pal.row_sep)
+    }
     for i in 0..rec_rows.len() {
-        let row = csv_row(lay.card2, i)
+        let row = csv_rec_row_rect(lay.card2, i)
         match rec_rows[i] {
             CsvRecRow.Fps => {
                 let fps = data.cfg.frame_rate
@@ -465,14 +529,14 @@ priv fn draw_capture_settings_panel(
             CsvRecRow.MaxRes => csv_draw_button_row(mut fb, mut tb, row, "Max resolution", "", csv_res_label(data.cfg.max_resolution), p, clip, pal)
             CsvRecRow.Codec => {
                 let codec_pos: f32 = if data.cfg.record_codec is RecordCodec.Hevc { 1.0 } else { 0.0 }
-                csv_draw_segmented_row(mut fb, mut tb, row, "Video codec", 1, codec_pos, p, clip, pal)
+                csv_draw_segmented_row(mut fb, mut tb, row, "Codec", 1, codec_pos, p, clip, pal)
             }
             CsvRecRow.Mic => csv_draw_switch_row(mut fb, mut tb, row, "Record microphone", data.cfg.record_mic, p, clip, pal)
-            CsvRecRow.SysAudio => csv_draw_switch_row(mut fb, mut tb, row, "Record system audio", data.cfg.record_sys_audio, p, clip, pal)
+            CsvRecRow.SysAudio => csv_draw_switch_row(mut fb, mut tb, row, "Record computer audio", data.cfg.record_sys_audio, p, clip, pal)
             CsvRecRow.Copy => csv_draw_switch_row(mut fb, mut tb, row, "Copy recording file", data.cfg.record_copy_file, p, clip, pal)
             CsvRecRow.Save => csv_draw_switch_row(mut fb, mut tb, row, "Save recording file", data.cfg.record_save_file, p, clip, pal)
-            CsvRecRow.QuickAccess => csv_draw_switch_row(mut fb, mut tb, row, "Quick-access preview", data.cfg.record_quick_access, p, clip, pal)
-            CsvRecRow.ShowOverlays => csv_draw_switch_row(mut fb, mut tb, row, "Show overlays in recordings", data.cfg.show_overlays_in_recordings, p, clip, pal)
+            CsvRecRow.QuickAccess => csv_draw_switch_row(mut fb, mut tb, row, "Show quick-access card", data.cfg.record_quick_access, p, clip, pal)
+            CsvRecRow.ShowOverlays => csv_draw_switch_detail_row(mut fb, mut tb, row, "Show Hex in screen recordings", "Include the capsule, ink, and indicator", data.cfg.show_overlays_in_recordings, p, clip, pal)
         }
     }
 
@@ -480,13 +544,13 @@ priv fn draw_capture_settings_panel(
 
     let show_clear = csv_show_clear_private(data)
     let n4 = csv_card4_rows_for(data.cfg.history_enabled, show_clear)
-    draw_section_label(mut fb, mut tb, lay.card4, clip, "Storage & Router", pal)
+    draw_section_label(mut fb, mut tb, lay.card4, clip, "Storage & delivery", pal)
     draw_group(mut fb, lay.card4, clip, pal)
     draw_group_separators(mut fb, lay.card4, n4, DS_ROW_H, clip, pal)
     let r0 = csv_row(lay.card4, 0)
     let fbtns = csv_folder_buttons(r0, data.cfg.folder.trim().len() > 0)
     let tw0 = hex_dsp.f32_max(fbtns.left_x - r0.x - DS_ROW_PX * 2.0, 40.0)
-    draw_row_text(mut fb, mut tb, r0, tw0, clip, "Save folder", format_single_line(data.folder_label, 42), pal)
+    draw_row_text(mut fb, mut tb, r0, tw0, clip, "Saves to", format_single_line(data.folder_label, 42), pal)
     if fbtns.reset is .Some(rr) {
         draw_push_button(mut fb, mut tb, rr, clip, "", "Reset", ButtonTone.Plain, p.on(rr), pal)
     }
@@ -494,17 +558,17 @@ priv fn draw_capture_settings_panel(
         draw_push_button(mut fb, mut tb, cr, clip, "", "Choose…", ButtonTone.Plain, p.on(cr), pal)
     }
     draw_push_button(mut fb, mut tb, fbtns.reveal, clip, "folder", "Reveal", ButtonTone.Plain, p.on(fbtns.reveal), pal)
-    csv_draw_switch_row(mut fb, mut tb, csv_row(lay.card4, 1), "Keep private history", data.cfg.history_enabled, p, clip, pal)
+    csv_draw_switch_row(mut fb, mut tb, csv_row(lay.card4, 1), "Keep capture history", data.cfg.history_enabled, p, clip, pal)
     let router_i: u64 = 2
     if data.cfg.history_enabled {
-        csv_draw_button_row(mut fb, mut tb, csv_row(lay.card4, router_i), "Keep private copies", "", capture_history_days_label(data.cfg.history_days), p, clip, pal)
+        csv_draw_button_row(mut fb, mut tb, csv_row(lay.card4, router_i), "Keep for", "", capture_history_days_label(data.cfg.history_days), p, clip, pal)
         router_i += 1
     }
     if show_clear {
         csv_draw_clear_private_row(mut fb, mut tb, csv_row(lay.card4, router_i), data, p, clip, pal)
         router_i += 1
     }
-    csv_draw_switch_row(mut fb, mut tb, csv_row(lay.card4, router_i), "Auto-deliver annotations", data.router_enabled, p, clip, pal)
+    csv_draw_switch_row(mut fb, mut tb, csv_row(lay.card4, router_i), "Auto-send annotations", data.router_enabled, p, clip, pal)
     let r2 = csv_row(lay.card4, router_i + 1)
     let retry = csv_button_rect(r2, "arrow.clockwise", "Retry")
     let tw2 = hex_dsp.f32_max(r2.w - DS_ROW_PX * 3.0 - retry.w, 40.0)
@@ -521,7 +585,7 @@ priv fn capture_settings_panel_click(
     if capture_show_intro_btn_hit(lay.card1, data.cfg.enabled, x, y) { return .Some(CaptureSettingAction.ShowIntro) }
     let shot_rows = csv_shot_rows(data.cfg.format)
     for i in 0..shot_rows.len() {
-        let row = csv_row(lay.card1, i)
+        let row = csv_shot_row_rect(lay.card1, data.cfg.format, i)
         match shot_rows[i] {
             CsvShotRow.Enabled => if csv_switch_hit(row, x, y) { return .Some(CaptureSettingAction.ToggleEnabled) }
             CsvShotRow.Format => if csv_seg_hit(row, 0, x, y) is .Some(si) {
@@ -554,7 +618,7 @@ priv fn capture_settings_panel_click(
 
     let rec_rows = csv_rec_rows()
     for i in 0..rec_rows.len() {
-        let row = csv_row(lay.card2, i)
+        let row = csv_rec_row_rect(lay.card2, i)
         match rec_rows[i] {
             CsvRecRow.Fps => {
                 let fps = data.cfg.frame_rate

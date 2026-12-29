@@ -1,4 +1,4 @@
-/// General-pane "Extra Dictation Shortcuts" card (up to 4 simultaneous bindings, each with its
+/// General-pane "Extra dictation shortcuts" card (up to 4 simultaneous bindings, each with its
 /// own shortcut recorder, activation-mode segmented picker, and remove button).
 /// Pure cross-platform view + hit-testing; zero hex_host imports.
 namespace hex
@@ -15,7 +15,7 @@ priv fn extra_hotkeys_card_h(extra_count: u64) -> f32 {
     n.to_f32() * EHK_ENTRY_H + add_h
 }
 
-/// Card positioned directly beneath "More Shortcuts" in the General pane.
+/// Card positioned directly beneath "More shortcuts" in the General pane.
 @budget(max_heap_allocs: 0)
 priv fn extra_hotkeys_card(anchor: ui.Rect, extra_count: u64) -> ui.Rect {
     let sc = extra_settings_shortcuts_card(anchor)
@@ -105,7 +105,7 @@ priv fn draw_extra_hotkeys_card(
     let card = extra_hotkeys_card(anchor, n)
     let has_add = n < EXTRA_DICTATION_HOTKEYS_MAX
     let total_rows = n * 2u64 + (if has_add { 1u64 } else { 0u64 })
-    draw_section_label(mut fb, mut tb, card, clip, "Extra Dictation Shortcuts", pal)
+    draw_section_label(mut fb, mut tb, card, clip, "Extra dictation shortcuts", pal)
     draw_group(mut fb, card, clip, pal)
     draw_group_separators(mut fb, card, total_rows, DS_DESC_ROW_H, clip, pal)
 
@@ -128,7 +128,7 @@ priv fn draw_extra_hotkeys_card(
         let mrow = ehk_mode_row(card, i)
         let mrect = ehk_mode_rect(mrow)
         let mtw = hex_dsp.f32_max(mrect.x - DS_SPACE_2 - mrow.x - DS_ROW_PX, 40.0)
-        draw_row_icon_text(mut fb, mut tb, mrow, mtw, clip, "hand.tap", "Shortcut mode", hotkey_mode_detail(b), pal)
+        draw_row_icon_text(mut fb, mut tb, mrow, mtw, clip, "hand.tap", "Shortcut behavior", hotkey_mode_detail(b), pal)
         let hov: Option<u64> = if !(ptr.on(mrect) is .Idle) { segment_at(mrect, labels, ptr.hover_x, ptr.hover_y) } else { .None }
         draw_segmented(mut fb, mut tb, mrect, clip, labels, hotkey_mode_index(b.mode).to_f32(), .None, hov, pal.control_well, pal)
     }

@@ -38,9 +38,9 @@ priv fn mdv_test_style_click(card: ui.Rect, idx: u64) -> (f32, f32) {
 priv fn mdv_test_toggle_click(card: ui.Rect, which: u64) -> (f32, f32) {
     let y = card.y + DS_ROW_H + (DS_ROW_H - DS_BUTTON_H) * 0.5
     let right = card.x + card.w - DS_ROW_PX
-    let w_cjk = push_button_w("", "CJK")
-    let w_send = push_button_w("", "Send")
-    let w_clean = push_button_w("", "Clean")
+    let w_cjk = push_button_w("", "CJK spacing")
+    let w_send = push_button_w("", "Auto-submit")
+    let w_clean = push_button_w("", "Clean up")
     let has_clean = cleanup_model_download_supported()
     let clean = ui.Rect.new(right - w_clean, y, w_clean, DS_BUTTON_H)
     let send_right = if has_clean { clean.x - DS_SPACE_1 } else { right }
@@ -74,7 +74,7 @@ test "modes scope summary reports global, unscoped, apps and hosts, language and
     greps.push(Replacement { find: "a", replace: "b", whole_word: false })
     let g = DictationMode { id: "global", name: "Global", is_global: true, apps: ["Slack"], hosts: ["docs.example.com"], lang_override: "ja-JP", replacements: greps }
     assert modes_scope_summary(g) == "Default for all apps"
-    assert modes_scope_summary(DictationMode { id: "m", name: "M" }) == "Unscoped"
+    assert modes_scope_summary(DictationMode { id: "m", name: "M" }) == "No apps or sites yet"
     assert modes_scope_summary(DictationMode { id: "m", name: "M", hosts: [".example.org"] }) == ".example.org"
     assert modes_scope_summary(DictationMode { id: "m", name: "M", apps: ["Slack"], lang_override: "ja-JP" }) == "Slack · ja-JP"
     let reps: Vec<Replacement> = []
@@ -84,7 +84,7 @@ test "modes scope summary reports global, unscoped, apps and hosts, language and
     assert modes_scope_summary(rich) == "Slack, Notes, docs.example.com · en-US · 2 rules"
     let one_rep: Vec<Replacement> = []
     one_rep.push(Replacement { find: "x", replace: "y", whole_word: true })
-    assert modes_scope_summary(DictationMode { id: "m", name: "M", replacements: one_rep }) == "Unscoped · 1 rules"
+    assert modes_scope_summary(DictationMode { id: "m", name: "M", replacements: one_rep }) == "No apps or sites yet · 1 rules"
 }
 
 test "modes add layout matches the vocabulary bar geometry with two equal fields" {
@@ -194,7 +194,7 @@ test "modes card clicks set style, toggle options, delete custom modes, and guar
     let tb: Vec<u8> = []
     draw_modes_pane(mut fb, mut tb, w, h, 0.0, true, ui.FieldBlink {}, Pointer {}, "", ms, ui.Rect.new(0.0, 0.0, w, h), Palette.dark())
     let drawn = std.text.from_utf8(tb) ?? ""
-    assert drawn.contains("Clean") == cleanup_model_download_supported()
+    assert drawn.contains("Clean up") == cleanup_model_download_supported()
 }
 
 test "command clicks toggle enabled, delete rows, and ignore empty rows" {

@@ -575,7 +575,7 @@ test "default dictation hotkey is either Option (hold or double-tap), saved sett
     let want_slug = if std.os.windows() { "custom:auto:lopt" } else { "option-auto" }
     let want_mask = if std.os.windows() { MOD_L_OPT } else { MOD_L_OPT | MOD_R_OPT }
     let kp = KeycapPlatform.current()
-    let want_verb = if std.os.windows() { "Hold / 2x Left ${kp.opt()}" } else { "Hold / 2x ${kp.opt()}" }
+    let want_verb = if std.os.windows() { "Hold / 2× Left ${kp.opt()}" } else { "Hold / 2× ${kp.opt()}" }
     assert def == HotkeyBinding { opt: want_side, mode: .HoldOrDoubleTap }
     assert def.slug() == want_slug
     assert HotkeyBinding.from_preset("option-auto") == .Some(any_opt)
@@ -585,9 +585,9 @@ test "default dictation hotkey is either Option (hold or double-tap), saved sett
     assert !hotkey_reset_visible(SettingsSnap {})
     assert hotkey_default_like(HotkeyBinding.cmd_shift()) == HotkeyBinding { opt: want_side, mode: .Hold }
     assert hotkey_verb_keys(def) == want_verb
-    assert hotkey_verb_keys_for(any_opt, .Mac) == "Hold / 2x ⌥"
-    assert hotkey_verb_keys_for(any_opt, .Linux) == "Hold / 2x Alt"
-    assert hotkey_verb_keys_for(HotkeyBinding { opt: .Left, mode: .HoldOrDoubleTap }, .Windows) == "Hold / 2x Left Alt"
+    assert hotkey_verb_keys_for(any_opt, .Mac) == "Hold / 2× ⌥"
+    assert hotkey_verb_keys_for(any_opt, .Linux) == "Hold / 2× Alt"
+    assert hotkey_verb_keys_for(HotkeyBinding { opt: .Left, mode: .HoldOrDoubleTap }, .Windows) == "Hold / 2× Left Alt"
     let caps = hotkey_keycaps(def)
     assert caps.len() == 1 && caps[0].label == kp.opt() && caps[0].side == want_side && caps[0].mask == want_mask
 

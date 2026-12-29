@@ -97,7 +97,7 @@ priv fn mcap_compute_size(kind: u64, expanded: bool, flags: u64, elapsed_sec: u6
         let prov_c = if !subtitle.is_empty() { m.subtitle_w } else { m.title_w }
         let text_w = hex_dsp.f32_clamp(hex_dsp.f32_max(mcap_est_w(prov, DS_FONT_BODY, prov_c, sc), mcap_est_w("Change anytime in Settings", DS_FONT_MICRO, m.rules_hint_w, sc)) + 2.0, 60.0, 280.0)
         let always_w = if (flags & CAP_FLAG_OFFER_CAN_ALWAYS) != 0 { MCAP_OFFER_GAP + mcap_btn_w("Always record", m.btn_always_w, 22.0, sc) } else { 0.0 }
-        let act_w = mcap_btn_w("Cancel", m.btn_cancel_w, 22.0, sc) + MCAP_OFFER_GAP + mcap_btn_w("Don't offer", m.btn_never_w, 22.0, sc) + always_w
+        let act_w = mcap_btn_w("Cancel", m.btn_cancel_w, 22.0, sc) + MCAP_OFFER_GAP + mcap_btn_w("Don’t offer", m.btn_never_w, 22.0, sc) + always_w
         return (std.f32.ceil(lead + text_w + MCAP_OFFER_GROUP_GAP + act_w + MCAP_OFFER_PR), MCAP_BANNER_H)
     }
     if kind == MCAP_KIND_CALL_ENDED {

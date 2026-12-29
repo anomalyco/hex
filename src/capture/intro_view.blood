@@ -249,8 +249,8 @@ priv fn capture_intro_cta_tone(needs_perm: bool, overlays: bool) -> ButtonTone {
 }
 
 @budget(max_heap_allocs: 0)
-priv fn capi_cta_label(just_granted: bool) -> str {
-    if just_granted { "Start capturing" } else { "Get started" }
+priv fn capi_cta_label(_just_granted: bool) -> str {
+    "Start capturing"
 }
 
 priv fn capi_cap_w(label: str) -> f32 {
@@ -282,9 +282,9 @@ priv fn capi_shots_desc() -> str {
 
 priv fn capi_rec_desc(two_mode: bool) -> str {
     if two_mode {
-        "Record your screen with your mic or computer audio. Saved clips open in History."
+        "Record your screen with your mic or computer audio. Saved clips open in Captures."
     } else {
-        "Record your screen with your microphone. Saved clips open in History."
+        "Record your screen with your microphone. Saved clips open in Captures."
     }
 }
 
@@ -292,7 +292,7 @@ priv fn capi_header_copy(two_mode: bool) -> (str, str) {
     if two_mode {
         ("Capture your screen", "Screenshots and recordings stay local. Your shortcuts already work.")
     } else {
-        ("Record your screen", "Recordings stay local and appear in History.")
+        ("Record your screen", "Recordings stay local and appear in Captures.")
     }
 }
 
@@ -305,7 +305,7 @@ priv fn capi_folder_note(cs: CapturesUiState) -> str {
         "Captures"
     }
     let shown = capture_middle_truncate(raw, CAPI_FOLDER_MAX_CHARS)
-    "Saves to ${shown} and History. Nothing uploads."
+    "Saves to ${shown} and Captures. Nothing uploads."
 }
 
 priv struct CaptureIntroLayout {
@@ -630,7 +630,7 @@ priv fn capi_draw_perm_card(
         let right = match lay.perm_btn { .Some(b) => b.x - DS_SPACE_3, .None => pr.x + pr.w - DS_ROW_PX }
         let tw = hex_dsp.f32_max(right - tx, 40.0)
         let title = if std.os.macos() { "Screen Recording" } else if lay.overlays { "Screen capture" } else { "Screen capture unavailable on Linux" }
-        let sub = if lay.overlays { "Hex can't see your screen yet." } else { "Missing grim (Wayland) or maim/scrot (X11). Overlays not yet supported." }
+        let sub = if lay.overlays { "Hex can’t see your screen yet." } else { "Missing grim (Wayland) or maim/scrot (X11). Overlays not yet supported." }
         let top = pr.y + (pr.h - 33.0) * 0.5
         push_text(mut fb, mut tb, ui.Rect.new(tx, top, tw, 18.0), clip, title, DS_FONT_BODY, ui.FACE_SEMIBOLD, TEXT_ALIGN_LEFT, pal.label_primary)
         push_text(mut fb, mut tb, ui.Rect.new(tx, top + 18.0, tw, 15.0), clip, sub, DS_FONT_MICRO, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_secondary)
@@ -650,7 +650,7 @@ priv fn capi_draw_perm_card(
     let tw = hex_dsp.f32_max(badge.x - DS_SPACE_3 - tx, 40.0)
     let top = pr.y + (pr.h - 33.0) * 0.5
     push_text(mut fb, mut tb, ui.Rect.new(tx, top, tw, 18.0), clip, "Screen Recording is on", DS_FONT_BODY, ui.FACE_SEMIBOLD, TEXT_ALIGN_LEFT, pal.label_primary)
-    push_text(mut fb, mut tb, ui.Rect.new(tx, top + 18.0, tw, 15.0), clip, "You're ready to capture any window.", DS_FONT_MICRO, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_secondary)
+    push_text(mut fb, mut tb, ui.Rect.new(tx, top + 18.0, tw, 15.0), clip, "You’re ready to capture any window.", DS_FONT_MICRO, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_secondary)
 }
 
 priv fn capi_draw_lines(

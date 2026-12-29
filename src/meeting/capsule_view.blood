@@ -135,7 +135,7 @@ priv fn mcap_collect_hits(st: MeetingCapsuleState, bw: f32, bh: f32, centered: b
             if (st.flags & CAP_FLAG_OFFER_CAN_ALWAYS) != 0 {
                 hits.push(CapHit { rect: mcap_take_right(mut rx, by, mcap_btn_w("Always record", m.btn_always_w, 22.0, sc), MCAP_OFFER_BTN_H, MCAP_OFFER_GAP), tag: MCAP_TAG_ALWAYS })
             }
-            hits.push(CapHit { rect: mcap_take_right(mut rx, by, mcap_btn_w("Don't offer", m.btn_never_w, 22.0, sc), MCAP_OFFER_BTN_H, MCAP_OFFER_GAP), tag: MCAP_TAG_NEVER })
+            hits.push(CapHit { rect: mcap_take_right(mut rx, by, mcap_btn_w("Don’t offer", m.btn_never_w, 22.0, sc), MCAP_OFFER_BTN_H, MCAP_OFFER_GAP), tag: MCAP_TAG_NEVER })
             hits.push(CapHit { rect: mcap_take_right(mut rx, by, mcap_btn_w("Cancel", m.btn_cancel_w, 22.0, sc), MCAP_OFFER_BTN_H, MCAP_OFFER_GAP), tag: MCAP_TAG_OFFER_CANCEL })
         }
     } else if st.kind == MCAP_KIND_CALL_ENDED {
@@ -687,8 +687,8 @@ priv fn mcap_paint_body(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Mee
                     let ar = mcap_take_right(mut rx, by, mcap_btn_w("Always record", m.btn_always_w, 22.0, sc), MCAP_OFFER_BTN_H, MCAP_OFFER_GAP)
                     mcap_draw_btn(mut fb, mut tb, ar, pclip, "Always record", 6.0, .Contrast, dark, MCAP_TAG_ALWAYS, st, pal, oa)
                 }
-                let dr = mcap_take_right(mut rx, by, mcap_btn_w("Don't offer", m.btn_never_w, 22.0, sc), MCAP_OFFER_BTN_H, MCAP_OFFER_GAP)
-                mcap_draw_btn(mut fb, mut tb, dr, pclip, "Don't offer", 6.0, .Neutral, dark, MCAP_TAG_NEVER, st, pal, oa)
+                let dr = mcap_take_right(mut rx, by, mcap_btn_w("Don’t offer", m.btn_never_w, 22.0, sc), MCAP_OFFER_BTN_H, MCAP_OFFER_GAP)
+                mcap_draw_btn(mut fb, mut tb, dr, pclip, "Don’t offer", 6.0, .Neutral, dark, MCAP_TAG_NEVER, st, pal, oa)
                 let cr = mcap_take_right(mut rx, by, mcap_btn_w("Cancel", m.btn_cancel_w, 22.0, sc), MCAP_OFFER_BTN_H, MCAP_OFFER_GAP)
                 mcap_draw_btn(mut fb, mut tb, cr, pclip, "Cancel", 6.0, .Neutral, dark, MCAP_TAG_OFFER_CANCEL, st, pal, oa)
                 let lw = hex_dsp.f32_max(20.0, rx + MCAP_OFFER_GAP - MCAP_OFFER_GROUP_GAP - lx)

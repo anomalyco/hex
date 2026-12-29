@@ -290,13 +290,13 @@ test "extra dictation shortcuts UI, Shortcuts sheet, recorder, ctl, and drain_ho
     let tb: Vec<u8> = []
     draw_extra_hotkeys_card(mut fb, mut tb, anchor, snap, Pointer {}, ui.Rect.new(0.0, 0.0, 700.0, 1400.0), Palette.dark())
     let drawn = std.text.from_utf8(tb) ?? ""
-    assert fb.quads.len() > 0 && drawn.contains("Extra Dictation Shortcuts") && drawn.contains("Extra shortcut 1") && drawn.contains("End")
+    assert fb.quads.len() > 0 && drawn.contains("Extra dictation shortcuts") && drawn.contains("Extra shortcut 1") && drawn.contains("End")
     assert extra_hotkeys_card_h(4) == 4.0 * EHK_ENTRY_H
     assert extra_hotkeys_card_h(5) == 4.0 * EHK_ENTRY_H
 
     // Shortcuts sheet lists the configured extra shortcut with its slot.
     let sc_rows = shortcuts_build_entries_for(snap, CaptureSettings {}, "Dictate extra", .Mac)
-    assert sc_rows.len() == 2 && sc_rows[1].title == "Dictate extra 1 (auto)" && sc_rows[1].keys == "End"
+    assert sc_rows.len() == 2 && sc_rows[1].title == "Dictate extra 1 (hold or 2×)" && sc_rows[1].keys == "End"
     assert sc_rows[1].slot == .Some(.Extra { index: 0u8 })
 
     // Live actions, recorder, ctl get/set, reload, and drain_hotkeys_with (is_tap_mode + custom cancel).

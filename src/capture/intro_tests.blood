@@ -207,7 +207,7 @@ test "capture intro: rendering smoke, primary-button rule, hit-testing, and Show
     assert drawn.contains("Screenshots & copy text")
     assert drawn.contains("Screen recording")
     assert drawn.contains("Not set")
-    assert drawn.contains("Get started")
+    assert drawn.contains("Start capturing")
     assert drawn.contains("Nothing uploads.")
     assert drawn.contains("…")
     assert !drawn.contains("Allow")
