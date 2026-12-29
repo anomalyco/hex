@@ -176,33 +176,6 @@ priv fn upa_slot_visible(st: HistoryUiState, slot: ShortcutSlot) -> bool {
     }
 }
 
-/// Updates in-memory capture settings fields with zero filesystem I/O.
-priv fn sync_captures_panel_mem(mut app: LiveRuntime) {
-    let root = capture_root_dir(app.capture)
-    let folder = if app.capture.settings.folder.trim().len() > 0 { app.capture.settings.folder.trim().clone() } else { root.clone() }
-    app.history.captures.settings_data.cfg = app.capture.settings.clone()
-    app.history.captures.settings_data.auto_close = app.capture.settings.auto_close
-    app.history.captures.settings_data.confirm_delete = app.settings.labs.confirm_quick_access_delete
-    app.history.captures.settings_data.folder_label = format_single_line(folder, 34)
-    app.history.captures.settings_data.recording_hotkey = app.settings.recorder.active
-    app.history.captures.settings_data.recording_slot = app.settings.recording_slot
-    app.history.captures.settings_data.sym_hotkeys_available = app.capture.sym_hotkeys_available
-    app.history.captures.settings_data.sym_hotkeys_confirm = app.capture.sym_hotkeys_confirm
-    app.history.captures.settings_data.sym_hotkeys_failed = app.capture.sym_hotkeys_failed
-    sync_capture_intro_mem(mut app, folder)
-}
-
-/// Refreshes both in-memory capture settings and on-disk annotation router summary.
-priv fn sync_captures_panel_data(mut app: LiveRuntime) needs { std.sys.Fs } {
-    sync_captures_panel_mem(mut app)
-    app.history.captures.settings_data.sym_hotkeys_has_backup = sym_hotkeys_has_backup(app.capture.base_dir)
-    let rdir = router_dir_for_root(capture_root_dir(app.capture))
-    let cfg = router_load_config(rdir)
-    let retries = router_list_retries(rdir)
-    app.history.captures.settings_data.router_enabled = cfg.send_captures && !(cfg.auto_send is .Never)
-    app.history.captures.settings_data.router_retries = retries.len()
-}
-
 priv fn cancel_hotkey_recording(mut app: LiveRuntime) {
     app.settings.recorder.cancel()
     app.settings.recording_slot = .Primary
@@ -722,13 +695,16 @@ priv fn apply_capture_setting_action(mut app: LiveRuntime, act: CaptureSettingAc
                 capture_maybe_sweep_history(mut app, now_ms, true)
             }
             app.history.captures.needs_refresh = true
+            refresh_router = true
             save_cap = true
         }
         CaptureSettingAction.CycleHistoryDays => {
             app.capture.settings.history_days = capture_next_history_days(app.capture.settings.history_days)
             capture_maybe_sweep_history(mut app, now_ms, true)
+            refresh_router = true
             save_cap = true
         }
+        CaptureSettingAction.PromptClearPrivate | CaptureSettingAction.CancelClearPrivate | CaptureSettingAction.ConfirmClearPrivate => haptic_ok = capture_apply_clear_private_action(mut app, act, now_ms)
         CaptureSettingAction.ToggleRouterAuto => {
             let rdir = router_dir_for_root(capture_root_dir(app.capture))
             let cfg = router_load_config(rdir)

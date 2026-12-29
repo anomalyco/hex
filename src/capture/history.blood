@@ -219,6 +219,42 @@ priv fn capture_maybe_sweep_history(mut app: LiveRuntime, now_ms: u64, force: bo
     }
 }
 
+/// Counts retained files directly inside `<base_dir>/capture-history`.
+priv fn capture_history_private_count(base_dir: str) -> u64 needs { std.sys.Fs } {
+    capture_list_private_history(base_dir, std.u64.MAX).len()
+}
+
+/// Moves every retained file directly inside `<base_dir>/capture-history` to the OS Trash,
+/// matching `capture_sweep_history`. Never touches user-saved folders or `settings.folder`.
+/// Returns `(moved, failed, removed_paths)`.
+priv fn capture_history_clear_private(base_dir: str) -> (u64, u64, Vec<str>) needs { std.sys.Fs, hex_host.PasteHost } {
+    let items = capture_list_private_history(base_dir, std.u64.MAX)
+    let moved: u64 = 0
+    let failed: u64 = 0
+    let removed: Vec<str> = []
+    for it in items {
+        if capture_can_trash_history_path(base_dir, it.path) && host_trash_path(it.path) {
+            moved += 1
+            removed.push(it.path.clone())
+        } else {
+            failed += 1
+        }
+    }
+    (moved, failed, removed)
+}
+
+priv fn capture_clear_private_note(moved: u64, failed: u64) -> str {
+    if failed > 0 && moved == 0 {
+        "Couldn’t clear private copies"
+    } else if failed > 0 {
+        "Cleared ${moved} private copies (${failed} failed)"
+    } else if moved == 1 {
+        "Cleared 1 private copy"
+    } else {
+        "Cleared ${moved} private copies"
+    }
+}
+
 priv fn capture_collect_ui_rows(rt: LiveCaptureRuntime, now_ms: u64) -> Vec<CapturesUiRow> needs { std.sys.Fs } {
     if !rt.settings.history_enabled {
         return build_captures_ui_rows(rt.disk_cache.files.view_of(), rt.disk_cache.annots.view_of(), now_ms)
@@ -231,15 +267,24 @@ priv fn capture_collect_ui_rows(rt: LiveCaptureRuntime, now_ms: u64) -> Vec<Capt
     for f in rt.disk_cache.files {
         merged.push(CaptureFileItem { name: f.name.clone(), path: f.path.clone(), kind: f.kind, size_bytes: f.size_bytes, modified_ms: f.modified_ms })
     }
+    let priv_paths: Vec<str> = []
     for pf in priv_items {
         let dup = for f in rt.disk_cache.files {
             if f.path == pf.path { break true }
         } else { false }
         if !dup {
+            priv_paths.push(pf.path.clone())
             merged.push(CaptureFileItem { name: pf.name.clone(), path: pf.path.clone(), kind: pf.kind, size_bytes: pf.size_bytes, modified_ms: pf.modified_ms })
         }
     }
-    build_captures_ui_rows(merged.view_of(), rt.disk_cache.annots.view_of(), now_ms)
+    let rows = build_captures_ui_rows(merged.view_of(), rt.disk_cache.annots.view_of(), now_ms)
+    for i in 0..rows.len() {
+        let is_priv = for pp in priv_paths {
+            if rows[i].path == pp { break true }
+        } else { false }
+        if is_priv { rows[i].is_private = true }
+    }
+    rows
 }
 
 // ---------------------------------------------------------------------------
@@ -260,6 +305,7 @@ priv fn build_captures_ui_rows(files: [CaptureFileItem], annots: [DiscoveredAnno
             age: capv_format_age(f.modified_ms, now_ms),
             at_ms: f.modified_ms,
             preview_path: preview,
+            size_bytes: f.size_bytes,
         })
     }
     for a in annots {
@@ -292,6 +338,7 @@ priv fn build_captures_ui_rows(files: [CaptureFileItem], annots: [DiscoveredAnno
             age: capv_format_age(a.created_at_ms, now_ms),
             at_ms: a.created_at_ms,
             preview_path: preview,
+            duration_ms: a.duration_ms,
         })
     }
     rows.sort_by { a, b =>
@@ -619,6 +666,9 @@ priv fn caph_can_trash(rt: LiveCaptureRuntime, path: str, is_annot: bool) -> boo
 priv fn captures_commit_removal(mut app: LiveRuntime, pr: CapturePendingRemoval) -> bool needs { std.sys.Fs, hex_host.PasteHost } {
     let bin = if std.os.windows() { "Recycle Bin" } else { "Trash" }
     if caph_can_trash(app.capture, pr.path, pr.is_annotation) && host_trash_path(pr.path) {
+        if !pr.is_annotation && is_editable_video_path(pr.path) {
+            let _ = capture_remove_posters_for(app.capture.base_dir, pr.path)
+        }
         app.capture.disk_cache.invalidate()
         app.history.captures.needs_refresh = true
         app.history.status_note = "Moved capture to ${bin}"

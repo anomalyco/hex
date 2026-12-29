@@ -57,6 +57,9 @@ priv struct CapturesUiRow {
     age: str = ""
     at_ms: u64 = 0
     preview_path: str = ""
+    size_bytes: u64 = 0
+    duration_ms: u64 = 0
+    is_private: bool = false
 }
 
 priv struct CapturesUiState {
@@ -68,6 +71,7 @@ priv struct CapturesUiState {
     /// True once the folders have been scanned (tab switches reuse the rows).
     loaded_once: bool = false
     settings_open: bool = false
+    inspector_open: bool = false
     screen_rec_missing: bool = false
     now_ms: u64 = 0
     tz_offset_secs: i64 = 0
@@ -78,6 +82,7 @@ priv struct CapturesUiState {
     undo_shown_sec: u64 = 0
     thumbs: Vec<CaptureThumbEntry> = []
     thumb_failed: Vec<CaptureThumbFail> = []
+    poster_failed: Vec<CaptureThumbFail> = []
     thumb_clock: u64 = 0
     thumbs_pending: bool = false
     settings_data: CaptureSettingsPanelData = CaptureSettingsPanelData {}
@@ -89,7 +94,9 @@ priv struct CapturesUiState {
 priv enum CapturesUiAction {
     SetFilter { filter: CapturesFilter }
     Trigger { mode: CaptureMode }
+    SelectRow { index: u64 }
     OpenRow { index: u64 }
+    PlayRow { index: u64 }
     RevealRow { index: u64 }
     CopyRow { index: u64 }
     PinRow { index: u64 }
@@ -98,6 +105,7 @@ priv enum CapturesUiAction {
     ClearSearch
     SearchChanged
     Refresh
+    ToggleInspector
     ToggleSettings
     TriggerAnnotate
     Setting { act: CaptureSettingAction }
@@ -154,8 +162,10 @@ priv fn capv_rail_action_spec(k: u64) -> (str, str) {
         ("display", "Screen")
     } else if k == 2 {
         ("pencil.tip.crop.circle", "Annotate")
-    } else {
+    } else if k == 3 {
         ("arrow.clockwise", "")
+    } else {
+        ("info.circle", "")
     }
 }
 
@@ -241,36 +251,34 @@ priv fn capv_rail_end_x(width: f32, cs: CapturesUiState) -> f32 {
 }
 
 priv fn capv_rail_action_w_full(k: u64) -> f32 {
-    if k == 3 { return DS_ICON_HIT }
+    if k >= 3 { return DS_ICON_HIT }
     let (_, lbl) = capv_rail_action_spec(k)
     14.0 + approx_text_w(lbl, DS_FONT_CAPTION) * 1.07 + 12.0
 }
 
 priv fn capv_rail_labels_fit(width: f32, cs: CapturesUiState) -> bool {
     let right = pane_content_x(width) + pane_content_w(width)
-    let total = capv_rail_action_w_full(0) + capv_rail_action_w_full(1) + capv_rail_action_w_full(2) + capv_rail_action_w_full(3) + 6.0
+    let total = capv_rail_action_w_full(0) + capv_rail_action_w_full(1) + capv_rail_action_w_full(2) + DS_ICON_HIT * 2.0 + 8.0
     right - (capv_rail_end_x(width, cs) + DS_SPACE_3) >= total
 }
 
-/// Secondary quiet action `k` on the filter rail (0 = Window, 1 = Screen, 2 = Annotate, 3 = Refresh).
+/// Secondary quiet action `k` on the filter rail (0 = Window, 1 = Screen, 2 = Annotate, 3 = Refresh, 4 = Inspector).
 priv fn captures_rail_action_rect(width: f32, scroll_y: f32, cs: CapturesUiState, k: u64) -> ui.Rect {
     let labeled = capv_rail_labels_fit(width, cs)
     let w0 = if labeled { capv_rail_action_w_full(0) } else { DS_ICON_HIT }
     let w1 = if labeled { capv_rail_action_w_full(1) } else { DS_ICON_HIT }
     let w2 = if labeled { capv_rail_action_w_full(2) } else { DS_ICON_HIT }
-    let w3 = DS_ICON_HIT
+    let wi = DS_ICON_HIT
     let gap: f32 = 2.0
     let right = pane_content_x(width) + pane_content_w(width)
     let y = capv_rail_y - scroll_y + (capv_rail_h - DS_ICON_HIT) * 0.5 - 1.0
-    if k == 3 {
-        ui.Rect.new(right - w3, y, w3, DS_ICON_HIT)
-    } else if k == 2 {
-        ui.Rect.new(right - w3 - gap - w2, y, w2, DS_ICON_HIT)
-    } else if k == 1 {
-        ui.Rect.new(right - w3 - gap - w2 - gap - w1, y, w1, DS_ICON_HIT)
-    } else {
-        ui.Rect.new(right - w3 - gap - w2 - gap - w1 - gap - w0, y, w0, DS_ICON_HIT)
-    }
+    let x3 = right - wi
+    let x4 = x3 - gap - wi
+    if k == 3 { ui.Rect.new(x3, y, wi, DS_ICON_HIT) }
+    else if k == 4 { ui.Rect.new(x4, y, wi, DS_ICON_HIT) }
+    else if k == 2 { ui.Rect.new(x4 - gap - w2, y, w2, DS_ICON_HIT) }
+    else if k == 1 { ui.Rect.new(x4 - gap - w2 - gap - w1, y, w1, DS_ICON_HIT) }
+    else { ui.Rect.new(x4 - gap - w2 - gap - w1 - gap - w0, y, w0, DS_ICON_HIT) }
 }
 
 priv fn capv_settings_top(scroll_y: f32) -> f32 {
@@ -302,7 +310,7 @@ priv fn capv_list_offset(cs: CapturesUiState) -> f32 {
         let h = router_picker_card_height(cs.router_ask)
         if h > 0.0 { off += h + DS_SPACE_4 }
     }
-    off
+    off + captures_inspector_offset(cs)
 }
 
 priv fn capv_list_rect_h(width: f32, scroll_y: f32, total_h: f32, offset: f32) -> ui.Rect {
@@ -373,46 +381,6 @@ priv fn capv_strip_ext(name: str) -> str {
     name.clone()
 }
 
-priv fn capv_empty_spec(filter: CapturesFilter) -> (str, str, str) {
-    let (sym, headline, sub) = if filter is .Screenshots {
-        ("photo", "No screenshots yet", "Capture an area, window, or full screen.")
-    } else if filter is .Recordings {
-        ("video", "No recordings yet", "Record your screen to find it here.")
-    } else if filter is .Annotations {
-        ("pencil.tip.crop.circle", "No annotations yet", "Mark up a capture to find it here.")
-    } else {
-        ("camera.viewfinder", "No captures yet", "Screenshots, recordings, and annotations appear here.")
-    }
-    if !host_overlays_supported() { (sym, headline, "Interactive screen capture is not yet supported on Linux.") } else { (sym, headline, sub) }
-}
-
-priv fn capv_thumb_tint(kind: CaptureKind, pal: Palette) -> ui.Color {
-    if kind is CaptureKind.Annotation {
-        pal.tile_amber
-    } else if kind is CaptureKind.Recording {
-        pal.tile_indigo
-    } else {
-        pal.tile_blue
-    }
-}
-
-/// Preview tile: decoded aspect-fill thumbnail when ready, else a quiet kind-tinted icon tile.
-priv fn capv_draw_thumb(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, row: ui.Rect, kind: CaptureKind, thumb: PastePickerThumb, clip: ui.Rect, pal: Palette) {
-    let t = ui.Rect.new(row.x, row.y + (row.h - capv_thumb_h) * 0.5, capv_thumb_w, capv_thumb_h)
-    let rad = capv_row_radius - capv_row_overhang
-    if ppv_thumb_ready(thumb) {
-        let light = pal_is_light(pal)
-        fill_rect(mut fb, t, clip, rad, if light { pal.page_bg } else { pal.control_well })
-        let rim = color_with_alpha(pal.label_primary, if light { 0.12 } else { 0.14 })
-        ppv_push_clipped_image(mut fb, t, t, clip, rad, thumb.tex, ppv_aspect_fill_uv(t, thumb.tex_w, thumb.tex_h), rim)
-        return
-    }
-    let tint = capv_thumb_tint(kind, pal)
-    fb.quads.push(ui.engine.quad(t, clip, ui.engine.QUAD_RECT, 0u32, rad, 1.0, color_lerp(pal.group_bg, tint, 0.10), color_lerp(pal.group_border, tint, 0.18), 0.0, 0.0, 0.0, 1.0))
-    let sym = if kind is CaptureKind.Recording { "play.fill" } else if kind is CaptureKind.Annotation { "pencil.tip" } else { "photo" }
-    push_symbol(mut fb, mut tb, ui.Rect.new(t.x + (t.w - 18.0) * 0.5, t.y + (t.h - 18.0) * 0.5, 18.0, 18.0), clip, sym, DS_FONT_EMPTY, ICON_WEIGHT_MEDIUM, tint)
-}
-
 priv fn capv_draw_row(
     mut fb: ui.engine.FrameBuffers,
     mut tb: Vec<u8>,
@@ -469,8 +437,9 @@ priv fn capv_draw_row(
         let edit_r = captures_row_action_rect(row, 4)
         let reveal_r = captures_row_action_rect(row, 1)
         let trash_r = captures_row_action_rect(row, 2)
+        let open_sym = if item.kind is CaptureKind.Recording { "play.fill" } else { "pencil" }
         draw_icon_action(mut fb, mut tb, copy_r, clip, "doc.on.doc", ptr.on(copy_r), rest, pal)
-        draw_icon_action(mut fb, mut tb, edit_r, clip, "pencil", ptr.on(edit_r), rest, pal)
+        draw_icon_action(mut fb, mut tb, edit_r, clip, open_sym, ptr.on(edit_r), rest, pal)
         draw_icon_action(mut fb, mut tb, reveal_r, clip, "folder", ptr.on(reveal_r), rest, pal)
         draw_icon_action(mut fb, mut tb, trash_r, clip, "trash", ptr.on(trash_r), rest, pal)
     }
@@ -522,19 +491,20 @@ priv fn capv_draw_filter_rail(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, w
     }
     let rail_end = capv_rail_end_x(width, cs)
     let labeled = capv_rail_labels_fit(width, cs)
-    for k in 0..4u64 {
+    for k in 0..5u64 {
         if k < 3 && !host_overlays_supported() { continue }
         let ar = captures_rail_action_rect(width, scroll_y, cs, k)
         if ar.x < rail_end + DS_SPACE_2 { continue }
         let fx = ptr.on(ar)
         let hot = !(fx is .Idle)
-        if hot {
-            let fill = if fx is .Press { pal.button_press } else { pal.row_hover }
+        let active_btn = k == 4 && cs.inspector_open
+        if hot || active_btn {
+            let fill = if fx is .Press { pal.button_press } else if active_btn { pal.list_sel } else { pal.row_hover }
             fill_rect(mut fb, ar, clip, DS_R_CONTROL, fill)
         }
-        let ink = if hot { pal.label_primary } else { pal.label_secondary }
+        let ink = if active_btn { pal.accent_ink } else if hot { pal.label_primary } else { pal.label_secondary }
         let (sym, full_lbl) = capv_rail_action_spec(k)
-        if k == 3 || !labeled {
+        if k >= 3 || !labeled {
             push_symbol(mut fb, mut tb, ui.Rect.new(ar.x + (ar.w - 13.0) * 0.5, ar.y + (ar.h - 13.0) * 0.5, 13.0, 13.0), clip, sym, DS_FONT_MICRO, ICON_WEIGHT_REGULAR, ink)
         } else {
             push_symbol(mut fb, mut tb, ui.Rect.new(ar.x + 6.0, ar.y + (ar.h - 12.0) * 0.5, 12.0, 12.0), clip, sym, 10.5, ICON_WEIGHT_REGULAR, ink)
@@ -586,6 +556,9 @@ priv fn draw_captures_pane_focused(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u
     let picker_top = capv_body_top - scroll_y + capv_banner_offset(cs) + capv_undo_offset(cs)
     if cs.router_ask.active {
         draw_router_picker_card(mut fb, mut tb, width, picker_top, cs.router_ask, ptr, clip, pal)
+    }
+    if captures_inspector_visible(cs) {
+        draw_captures_inspector(mut fb, mut tb, width, scroll_y, ptr, cs, clip, pal)
     }
     let plan = captures_build_list_plan(cs)
     let area = capv_list_rect_h(width, scroll_y, plan.total_h, capv_list_offset(cs))
@@ -662,13 +635,14 @@ priv fn captures_pane_click(width: f32, height: f32, scroll_y: f32, cs: Captures
         }
     }
     let rail_end = capv_rail_end_x(width, cs)
-    for k in 0..4u64 {
+    for k in 0..5u64 {
         if k < 3 && !host_overlays_supported() { continue }
         let ar = captures_rail_action_rect(width, scroll_y, cs, k)
         if ar.x >= rail_end + DS_SPACE_2 && rect_contains(slop(ar, 1.0), x, y) {
             if k == 0 { return .Some(.Trigger { mode: CaptureMode.Window }) }
             if k == 1 { return .Some(.Trigger { mode: CaptureMode.Screen }) }
             if k == 2 { return .Some(.TriggerAnnotate) }
+            if k == 4 { return .Some(.ToggleInspector) }
             return .Some(.Refresh)
         }
     }
@@ -684,6 +658,7 @@ priv fn captures_pane_click(width: f32, height: f32, scroll_y: f32, cs: Captures
             return .Some(.Router { act: ra })
         }
     }
+    if captures_inspector_click(width, scroll_y, cs, x, y) is .Some(ia) { return .Some(ia) }
     let plan = captures_build_list_plan(cs)
     if plan.rows.is_empty() {
         if cs.search.value.trim().is_empty() && host_overlays_supported() {
@@ -716,6 +691,7 @@ priv fn captures_pane_click(width: f32, height: f32, scroll_y: f32, cs: Captures
     if rect_contains(captures_row_action_rect(row, 0), x, y) { return .Some(.CopyRow { index: idx }) }
     if rect_contains(captures_row_action_rect(row, 4), x, y) { return .Some(.OpenRow { index: idx }) }
     if rect_contains(captures_row_action_rect(row, 1), x, y) { return .Some(.RevealRow { index: idx }) }
+    if cs.inspector_open && idx != cs.selected_idx { return .Some(.SelectRow { index: idx }) }
     .Some(.OpenRow { index: idx })
 }
 
@@ -755,6 +731,7 @@ priv fn captures_pane_key(mut cs: CapturesUiState, code: i32, has_cmd: bool) -> 
     if cs.settings_open || capture_intro_shown(cs) { return .None }
     if has_cmd && (code == 122i32 || code == 90i32) && cs.pending_removal is .Some { return .Some(.UndoTrash) } // Cmd+Z
     if code == 27i32 && (cs.search.value.len() > 0 || cs.search_focus) { return .Some(.ClearSearch) } // Esc
+    if code == 27i32 && cs.inspector_open { return .Some(.ToggleInspector) } // Esc closes inspector
     let idxs = captures_filtered_indices(cs)
     let n = idxs.len()
     if n == 0 { return .None }
@@ -776,6 +753,12 @@ priv fn captures_pane_key(mut cs: CapturesUiState, code: i32, has_cmd: bool) -> 
         return .None
     }
     if pos == n { return .None }
+    if !has_cmd && code == 32i32 && !cs.search_focus && cs.search.value.is_empty() { // Space
+        if cs.inspector_open && cs.rows[cs.selected_idx].kind is .Recording {
+            return .Some(.PlayRow { index: cs.selected_idx })
+        }
+        return .Some(.ToggleInspector)
+    }
     if code == 13i32 { return .Some(.OpenRow { index: cs.selected_idx }) } // Return
     if has_cmd && (code == 99i32 || code == 67i32) { return .Some(.CopyRow { index: cs.selected_idx }) } // Cmd+C
     if has_cmd && (code == 127i32 || code == 63272i32 || code == 8i32) { return .Some(.TrashRow { index: cs.selected_idx }) } // Cmd+Delete / Cmd+ForwardDelete

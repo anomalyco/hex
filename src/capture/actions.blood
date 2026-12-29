@@ -439,6 +439,9 @@ priv fn cap_trash_thumb_path(mut app: LiveRuntime, path: str) -> bool needs { st
     let root = capture_root_dir(app.capture)
     let allowed = capture_can_trash_path(root, app.capture.base_dir, path) || capture_can_trash_annotation(root, app.capture.base_dir, path)
     if allowed && host_trash_path(path) {
+        if is_editable_video_path(path) {
+            let _ = capture_remove_posters_for(app.capture.base_dir, path)
+        }
         host_thumb_resolve_delete(path, true)
         app.capture.disk_cache.invalidate()
         app.history.captures.needs_refresh = true
@@ -513,6 +516,22 @@ priv fn apply_captures_ui_action(mut app: LiveRuntime, act: CapturesUiAction, no
         CapturesUiAction.Trigger { mode } => {
             let _ = trigger_live_capture(mut app, mode)
         }
+        CapturesUiAction.SelectRow { index } => {
+            if index < app.history.captures.rows.len() && !captures_is_pending_path(app.history.captures, app.history.captures.rows[index].path) {
+                app.history.captures.selected_idx = index
+                app.history.dirty = true
+            }
+        }
+        CapturesUiAction.PlayRow { index } => captures_play_row(mut app, index)
+        CapturesUiAction.ToggleInspector => {
+            app.history.captures.inspector_open = !app.history.captures.inspector_open
+            if app.history.captures.inspector_open {
+                captures_reconcile_selection(mut app.history.captures)
+                app.history.page_scroll = 0.0
+            }
+            clamp_scroll_bottom(mut app.history, captures_page_content_bottom(app.history.captures))
+            app.history.dirty = true
+        }
         CapturesUiAction.OpenRow { index } => {
             if index < app.history.captures.rows.len() && !captures_is_pending_path(app.history.captures, app.history.captures.rows[index].path) {
                 app.history.captures.selected_idx = index
@@ -552,6 +571,7 @@ priv fn apply_captures_ui_action(mut app: LiveRuntime, act: CapturesUiAction, no
         CapturesUiAction.ClearSearch => captures_clear_search(mut app.history)
         CapturesUiAction.SearchChanged => captures_apply_search_changed(mut app.history)
         CapturesUiAction.Refresh => {
+            app.history.captures.poster_failed.clear()
             app.capture.disk_cache.invalidate()
             refresh_captures_ui_at(mut app, now_ms)
         }
@@ -559,6 +579,7 @@ priv fn apply_captures_ui_action(mut app: LiveRuntime, act: CapturesUiAction, no
             app.history.captures.intro.reopened = false
             app.history.captures.settings_open = !app.history.captures.settings_open
             app.capture.sym_hotkeys_confirm = .None
+            app.capture.clear_private_confirm = false
             if app.history.captures.settings_open {
                 app.history.focus_captures_search(false)
                 sync_captures_panel_data(mut app)
@@ -598,6 +619,90 @@ priv fn format_live_capture_list(rt: LiveCaptureRuntime) -> str needs { std.sys.
     capture_format_list(capture_root_dir(rt))
 }
 
+/// Plays a recording in the native Recording Editor (AVPlayer on macOS), falling back to opening
+/// it with the OS default player (matching Quick Access `Play`). `pkg/ui` has no embedded video surface.
+priv fn captures_play_row(mut app: LiveRuntime, index: u64) needs { hex_host.StatusHost, hex_host.PasteHost } {
+    if index >= app.history.captures.rows.len() { return }
+    let row = app.history.captures.rows[index]
+    if captures_is_pending_path(app.history.captures, row.path) { return }
+    let path = row.path.clone()
+    app.history.captures.selected_idx = index
+    if is_editable_video_path(path) && host_rec_editor_open(path) {
+        app.history.dirty = true
+        return
+    }
+    let _ = host_reveal_path(path, false)
+    app.history.dirty = true
+}
+
+/// Handles the 2-step `Clear private copies` setting actions. Returns `true` when haptic should fire.
+priv fn capture_apply_clear_private_action(mut app: LiveRuntime, act: CaptureSettingAction, now_ms: u64) -> bool
+    needs { ui.WindowHost, std.sys.Fs, hex_host.PasteHost }
+{
+    match act {
+        CaptureSettingAction.PromptClearPrivate => {
+            if capture_history_private_count(app.capture.base_dir) == 0 { return false }
+            app.capture.clear_private_confirm = true
+            true
+        }
+        CaptureSettingAction.CancelClearPrivate => {
+            app.capture.clear_private_confirm = false
+            true
+        }
+        CaptureSettingAction.ConfirmClearPrivate => {
+            if !app.capture.clear_private_confirm { return false }
+            app.capture.clear_private_confirm = false
+            let (moved, failed, removed) = capture_history_clear_private(app.capture.base_dir)
+            if !removed.is_empty() {
+                if app.history.captures.pending_removal is .Some(pr) {
+                    let was_cleared = for rp in removed {
+                        if rp == pr.path { break true }
+                    } else { false }
+                    if was_cleared {
+                        app.history.captures.pending_removal = .None
+                        app.history.captures.undo_shown_sec = 0
+                    }
+                }
+                let _ = captures_evict_thumb_paths(mut app.history.captures, mut app.companion, removed.view_of())
+            }
+            app.history.captures.needs_refresh = true
+            refresh_captures_ui_at(mut app, now_ms)
+            app.history.status_note = capture_clear_private_note(moved, failed)
+            failed == 0
+        }
+        _ => false
+    }
+}
+
 priv fn persist_live_capture_settings(mut app: LiveRuntime, mut db: bsqlite.Database) -> bool needs { std.sys.Fs } {
     match (try save_capture_settings(mut db, app.capture.settings)) { .Ok(_) => true, .Err(_) => false }
+}
+
+/// Updates in-memory capture settings fields with zero filesystem I/O.
+priv fn sync_captures_panel_mem(mut app: LiveRuntime) {
+    let root = capture_root_dir(app.capture)
+    let folder = if app.capture.settings.folder.trim().len() > 0 { app.capture.settings.folder.trim().clone() } else { root.clone() }
+    app.history.captures.settings_data.cfg = app.capture.settings.clone()
+    app.history.captures.settings_data.auto_close = app.capture.settings.auto_close
+    app.history.captures.settings_data.confirm_delete = app.settings.labs.confirm_quick_access_delete
+    app.history.captures.settings_data.folder_label = format_single_line(folder, 34)
+    app.history.captures.settings_data.recording_hotkey = app.settings.recorder.active
+    app.history.captures.settings_data.recording_slot = app.settings.recording_slot
+    app.history.captures.settings_data.sym_hotkeys_available = app.capture.sym_hotkeys_available
+    app.history.captures.settings_data.sym_hotkeys_confirm = app.capture.sym_hotkeys_confirm
+    app.history.captures.settings_data.sym_hotkeys_failed = app.capture.sym_hotkeys_failed
+    app.history.captures.settings_data.clear_private_confirm = app.capture.clear_private_confirm
+    sync_capture_intro_mem(mut app, folder)
+}
+
+/// Refreshes both in-memory capture settings and on-disk annotation router summary.
+priv fn sync_captures_panel_data(mut app: LiveRuntime) needs { std.sys.Fs } {
+    sync_captures_panel_mem(mut app)
+    app.history.captures.settings_data.sym_hotkeys_has_backup = sym_hotkeys_has_backup(app.capture.base_dir)
+    app.history.captures.settings_data.private_count = capture_history_private_count(app.capture.base_dir)
+    let rdir = router_dir_for_root(capture_root_dir(app.capture))
+    let cfg = router_load_config(rdir)
+    let retries = router_list_retries(rdir)
+    app.history.captures.settings_data.router_enabled = cfg.send_captures && !(cfg.auto_send is .Never)
+    app.history.captures.settings_data.router_retries = retries.len()
 }

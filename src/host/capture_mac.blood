@@ -75,3 +75,11 @@ priv fn host_pin_poll() -> (u64, str) needs { hex_host.StatusHost } {
 priv fn host_pin_close_all() needs { hex_host.StatusHost } {
     let _ = hex_host.StatusHost.pin_close_all()
 }
+
+/// Extracts a single PNG frame from `video_path` at `seek_ms`, scaled to `max_width`.
+/// Reuses the existing 3-OS `hex_mac_annot_extract_frame` ABI.
+priv fn host_annot_extract_frame(video_path: str, seek_ms: u64, max_width: u64, out_png: str) -> bool needs { hex_host.StatusHost } {
+    let vb = std.bytes.of_str(video_path)
+    let ob = std.bytes.of_str(out_png)
+    hex_host.StatusHost.annot_extract_frame(vb.view_of(), seek_ms, max_width, ob.view_of()) != 0
+}

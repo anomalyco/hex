@@ -659,6 +659,7 @@ priv struct LiveCaptureRuntime {
     sym_hotkeys_available: bool = false
     sym_hotkeys_confirm: SymHotkeysConfirm = SymHotkeysConfirm.None
     sym_hotkeys_failed: bool = false
+    clear_private_confirm: bool = false
 }
 
 priv fn init_live_capture(mut db: bsqlite.Database, db_path: str) -> LiveCaptureRuntime needs { std.sys.Fs } {

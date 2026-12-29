@@ -184,7 +184,7 @@ priv fn apply_companion_demo(mut st: HistoryUiState, mut snap: SettingsSnap, dem
     if demo.custom || demo.recording {
         snap.hotkey = HotkeyBinding.from_preset("custom:ctrl+opt+K") ?? snap.hotkey
     }
-    if demo.recording && !(st.tab is .Meetings) {
+    if demo.recording && !(st.tab is .Meetings) && !(st.tab is .Captures) {
         snap.recording_hotkey = true
         snap.recorder_mask = MOD_L_CTRL | MOD_L_OPT
     }
@@ -218,6 +218,8 @@ priv fn sample_captures_rows() -> Vec<CapturesUiRow> {
             path: "/demo/captures/shot-1.png",
             detail: "Screenshot · 2880 × 1800",
             age: "2m ago",
+            size_bytes: 1_468_006,
+            is_private: true,
         },
         CapturesUiRow {
             kind: CaptureKind.Annotation,
@@ -225,6 +227,7 @@ priv fn sample_captures_rows() -> Vec<CapturesUiRow> {
             path: "/demo/captures/annot-1.hexannotation",
             detail: "Annotation · 0:18",
             age: "20m ago",
+            duration_ms: 18_000,
         },
         CapturesUiRow {
             kind: CaptureKind.Recording,
@@ -232,6 +235,8 @@ priv fn sample_captures_rows() -> Vec<CapturesUiRow> {
             path: "/demo/captures/rec-1.mp4",
             detail: "Screen recording · 0:42",
             age: "48m ago",
+            size_bytes: 12_897_484,
+            duration_ms: 42_000,
         },
         CapturesUiRow {
             kind: CaptureKind.Screenshot,
@@ -239,6 +244,7 @@ priv fn sample_captures_rows() -> Vec<CapturesUiRow> {
             path: "/demo/captures/shot-2.png",
             detail: "Screenshot · 2880 × 1800",
             age: "1d ago",
+            size_bytes: 982_400,
         },
     ]
 }
@@ -246,13 +252,79 @@ priv fn sample_captures_rows() -> Vec<CapturesUiRow> {
 priv fn apply_captures_demo(mut st: HistoryUiState, demo: CompanionDemo) {
     st.captures.settings_data.cfg.intro_seen = true
     if demo.banner && st.tab is .Captures { st.captures.screen_rec_missing = true }
-    if demo.custom && st.tab is .Captures { st.captures.settings_open = true }
+    if demo.custom && st.tab is .Captures {
+        st.captures.settings_open = true
+        if demo.edit || demo.confirm {
+            st.captures.settings_data.cfg.history_enabled = true
+            st.captures.settings_data.private_count = if demo.empty { 0u64 } else { 3u64 }
+            st.captures.settings_data.clear_private_confirm = demo.confirm && !demo.empty
+        }
+    } else if demo.edit && st.tab is .Captures {
+        st.captures.inspector_open = true
+    }
     if demo.empty || st.captures.rows.len() > 0 { return }
     st.captures.rows = sample_captures_rows()
     st.captures.rows_rev += 1
-    st.captures.selected_idx = 0
+    st.captures.selected_idx = if demo.recording && st.tab is .Captures { 2u64 } else { 0u64 }
     st.captures.loaded_once = true
     st.captures.needs_refresh = false
+}
+
+priv fn demo_chan_u8(v: f32) -> u8 {
+    (hex_dsp.f32_clamp(v, 0.0, 1.0) * 255.0).to_u8()
+}
+
+/// Uploads deterministic synthetic preview textures (derived from `Palette` tokens) for offscreen
+/// `--captures-view` renders so screenshot thumbnails and recording poster overlays are inspectable.
+priv fn seed_captures_demo_thumbs(mut cs: CapturesUiState, mut sh: ui.Window, light: bool) needs { ui.WindowHost } {
+    if !sh.is_open() || cs.settings_open || cs.rows.is_empty() { return }
+    let pal = if light { Palette.light() } else { Palette.dark() }
+    let w: u32 = 256
+    let h: u32 = 160
+    for i in 0..cs.rows.len() {
+        let kind = cs.rows[i].kind
+        if kind is CaptureKind.Annotation { continue }
+        let tint = capv_thumb_tint(kind, pal)
+        let base = if light { color_lerp(pal.group_bg, tint, 0.22) } else { color_lerp(pal.control_well, tint, 0.30) }
+        let hi = color_lerp(base, tint, 0.45)
+        let card_c = if light { pal.group_bg } else { color_lerp(pal.group_bg, pal.label_primary, 0.08) }
+        let bar_c = color_lerp(card_c, tint, 0.35)
+        let px: Vec<u8> = Vec.with_capacity(w.to_u64() * h.to_u64() * 4)
+        for y in 0..h {
+            let fy = y.to_f32() / h.to_f32()
+            for x in 0..w {
+                let fx = x.to_f32() / w.to_f32()
+                let in_win = x >= 24 && x < w - 24 && y >= 18 && y < h - 18
+                let in_bar = in_win && y < 34
+                let in_side = in_win && !in_bar && x < 72
+                let c = if in_bar {
+                    bar_c
+                } else if in_side {
+                    color_lerp(card_c, base, 0.35)
+                } else if in_win {
+                    card_c
+                } else {
+                    color_lerp(base, hi, fx * 0.6 + fy * 0.4)
+                }
+                px.push(demo_chan_u8(c.r))
+                px.push(demo_chan_u8(c.g))
+                px.push(demo_chan_u8(c.b))
+                px.push(255u8)
+            }
+        }
+        let tex = sh.upload_image(px.view_of(), w.to_u64(), h.to_u64())
+        if tex.is_none() { continue }
+        let key = if kind is CaptureKind.Recording { "/demo/posters/rec-${i}.png" } else { cs.rows[i].path.clone() }
+        cs.rows[i].preview_path = key.clone()
+        let (ow, oh) = if kind is CaptureKind.Screenshot { (2880u32, 1800u32) } else { (480u32, 300u32) }
+        cs.thumb_clock += 1
+        cs.thumbs.push(CaptureThumbEntry {
+            path: key,
+            at_ms: cs.rows[i].at_ms,
+            thumb: PastePickerThumb { tex, orig_w: ow, orig_h: oh, tex_w: w, tex_h: h },
+            last_use: cs.thumb_clock,
+        })
+    }
 }
 
 priv fn sample_meetings_library(now_ms: i64) -> Vec<LoadedMeeting> {
