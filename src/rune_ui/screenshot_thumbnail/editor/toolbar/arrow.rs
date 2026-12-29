@@ -74,7 +74,7 @@ pub(super) fn kind_icon(kind: ArrowKind) -> &'static Icon {
     static CURVED: Icon = Icon {
         name: "annotation-arrow-curved",
         view: 24.0,
-        body: r#"<path d="M4 16Q12 5 20 12M15 8l5 4-4 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+        body: r#"<path d="M4 17Q12 2 20 14M20 8v6h-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
     };
     static ELBOW: Icon = Icon {
         name: "annotation-arrow-elbow",
