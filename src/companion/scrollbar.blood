@@ -156,6 +156,7 @@ priv fn scrollbar_geom_for(st: HistoryUiState, target: ScrollDragTarget) -> Opti
 }
 
 priv fn companion_scrollbar_apply(mut st: HistoryUiState, target: ScrollDragTarget, scroll_y: f32) {
+    wheel_cancel_all(mut st.wheel)
     match target {
         ScrollDragTarget.None => {}
         ScrollDragTarget.MeetingsList => {

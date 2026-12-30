@@ -3,7 +3,7 @@
 # (macOS arm64, Linux x86_64, Linux arm64, Windows x86_64):
 #   - pinned Blood 0.0.26 compiler + bundled std-store from public anomalyco/blood (v0.0.26)
 #   - pinned upstream pkg/{abi,objc,ui,bsqlite,verify,color,gpu,motion,image} from public anomalyco/blood
-#     (934e3a197ff49a8fac98aff9db7e2b5ff3823343), verified against pinned SHA-256 tree digests
+#     (c816a996a088017dea12f3ccbfe1c4534d9037bd), verified against pinned SHA-256 tree digests
 #     (no GH_TOKEN required)
 #   - (on macOS arm64 and Windows x86_64) pinned transcribe.cpp sidecar static libs, downloaded
 #     and SHA-256-verified from BLOOD_HEX_TOOLCHAIN_URL or BLOOD_HEX_TOOLCHAIN_REPO
@@ -12,7 +12,7 @@
 #     VULKAN_SDK and cmake are available (skip with BLOOD_HEX_SKIP_TRANSCRIBE=1)
 #   - (on Linux) pinned wgpu-native v29.0.1.1 headers + lib from gfx-rs/wgpu-native (skip with
 #     BLOOD_HEX_SKIP_WGPU=1) into .toolchain/wgpu-native-v29.0.1.1/
-# into .toolchain/live-934e3a197/ and (on macOS arm64 and Windows x86_64) libs/hex_host/vendor/transcribe/.
+# into .toolchain/live-c816a996a/ and (on macOS arm64 and Windows x86_64) libs/hex_host/vendor/transcribe/.
 # The `release` auto-updater package is vendored directly in vendor/release/.
 #
 # Usage:
@@ -21,15 +21,15 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BLOOD_VER="0.0.26"
-REV="934e3a197"
+REV="c816a996a"
 BLOOD_REPO="anomalyco/blood"
 BLOOD_GIT_URL="${BLOOD_GIT_URL:-https://github.com/${BLOOD_REPO}.git}"
 BLOOD_TAG="v${BLOOD_VER}"
 
 # Pinned public anomalyco/blood commit + deterministic SHA-256 tree digests.
-BLOOD_PKG_COMMIT="934e3a197ff49a8fac98aff9db7e2b5ff3823343"
-PKG_TREE_SHA256="668ccd29f933d4a405101004b38a7f256e323243ed497b22325be33a327878f9"
-IMAGE_TREE_SHA256="139d1f88b965a88509cb9639785cc8184657c248e6eb34eab2e6de6541624de9"
+BLOOD_PKG_COMMIT="c816a996a088017dea12f3ccbfe1c4534d9037bd"
+PKG_TREE_SHA256="256700abbfd921135880fc5234a5e5e35f2dee117c054addaaf0310c84d0ec27"
+IMAGE_TREE_SHA256="0d83675981d46edb7e17a044a049739e587a789d70c78e747b2deac888c7854c"
 
 # Prebuilt transcribe.cpp tarball source (defaults to the public anomalyco/transcribe.cpp release).
 # Override with BLOOD_HEX_TOOLCHAIN_URL (base URL) or BLOOD_HEX_TOOLCHAIN_REPO + BLOOD_HEX_TOOLCHAIN_TAG.

@@ -1,0 +1,96 @@
+/// Tests for `src/companion/wheel_scroll.blood` (discrete-wheel easing, 0.5 s touchpad latch,
+/// fractional-DPI whole-device-pixel snapping, reduced motion, and external-jump cancellation).
+namespace hex
+
+priv fn ws_ev(dy_pt: f32, mods: u32, t_ns: u64) -> ui.engine.HostEvent {
+    ui.engine.HostEvent {
+        kind: ui.engine.EV_SCROLL,
+        mods,
+        a: 0,
+        b: std.f32.round(dy_pt * 16.0).to_i32(),
+        t_ns,
+    }
+}
+
+test "notched wheel eases smoothly on whole device pixels and settles at target" {
+    let slot = WheelSlot {}
+    let kind = motion.WheelDeltaKind.new()
+    let y: f32 = 0.0
+    let scale: f32 = 1.5
+    let started = wheel_apply_event(mut slot, mut kind, mut y, ws_ev(-100.0, ui.engine.WHEEL_NOTCH, 1_000_000_000u64), 100.0, 500.0, 400.0, 600.0, scale, false)
+    assert started
+    assert slot.ease is .Some
+    assert y == 0.0
+
+    // First frame anchors the fresh Bezier; subsequent 60 Hz frames ease smoothly to 100.0.
+    let (_, act0) = wheel_step_slot(mut slot, mut y, 500.0, 1.0 / 60.0, scale, false)
+    assert act0
+    let saw_mid = false
+    let prev = y
+    let i: u64 = 0
+    while i < 30 && slot.ease is .Some {
+        let (_, _) = wheel_step_slot(mut slot, mut y, 500.0, 1.0 / 60.0, scale, false)
+        assert y >= prev
+        // Every intermediate offset sits on an exact 1.5x device-pixel boundary.
+        let px = y.to_f64() * 1.5
+        assert (px - std.f64.round(px)).abs() < 1.0e-4
+        if y > 1.0 && y < 99.0 { saw_mid = true }
+        prev = y
+        i += 1
+    }
+    assert saw_mid
+    assert slot.ease is .None
+    assert std.f32.abs(y - 100.0) < 0.01
+}
+
+test "precision touchpad cancels active glide and 0.5 s latch keeps mid-run notch direct" {
+    let slot = WheelSlot {}
+    let kind = motion.WheelDeltaKind.new()
+    let y: f32 = 0.0
+    let _ = wheel_apply_event(mut slot, mut kind, mut y, ws_ev(-100.0, ui.engine.WHEEL_NOTCH, 1_000_000_000u64), 100.0, 500.0, 400.0, 600.0, 1.0, false)
+    assert slot.ease is .Some
+
+    // Fractional touchpad event cancels the glide and moves 1:1.
+    let _ = wheel_apply_event(mut slot, mut kind, mut y, ws_ev(-12.5, ui.engine.WHEEL_PRECISE, 1_050_000_000u64), 12.5, 500.0, 400.0, 600.0, 1.0, false)
+    assert slot.ease is .None
+    assert y == 12.5
+
+    // A whole-notch delta 100 ms later stays direct inside the 0.5 s latch.
+    let _ = wheel_apply_event(mut slot, mut kind, mut y, ws_ev(-100.0, ui.engine.WHEEL_NOTCH, 1_150_000_000u64), 100.0, 500.0, 400.0, 600.0, 1.0, false)
+    assert slot.ease is .None
+    assert y == 112.5
+
+    // After > 0.5 s idle, a notched wheel starts easing again.
+    let _ = wheel_apply_event(mut slot, mut kind, mut y, ws_ev(-100.0, ui.engine.WHEEL_NOTCH, 1_800_000_000u64), 100.0, 500.0, 400.0, 600.0, 1.0, false)
+    assert slot.ease is .Some
+}
+
+test "reduced motion and external offset jumps avoid fighting the user" {
+    let slot = WheelSlot {}
+    let kind = motion.WheelDeltaKind.new()
+    let y: f32 = 0.0
+    let _ = wheel_apply_event(mut slot, mut kind, mut y, ws_ev(-100.0, ui.engine.WHEEL_NOTCH, 1_000_000_000u64), 100.0, 500.0, 400.0, 600.0, 1.0, true)
+    assert slot.ease is .None
+    assert y == 100.0
+
+    // Start an ease, then simulate a scrollbar drag or programmatic reset.
+    let _ = wheel_apply_event(mut slot, mut kind, mut y, ws_ev(-100.0, ui.engine.WHEEL_NOTCH, 2_000_000_000u64), 100.0, 500.0, 400.0, 600.0, 1.0, false)
+    assert slot.ease is .Some
+    y = 0.0
+    let (ch, act) = wheel_step_slot(mut slot, mut y, 500.0, 1.0 / 60.0, 1.0, false)
+    assert !ch && !act && slot.ease is .None && y == 0.0
+
+    // Toggling reduced motion mid-ease lands immediately at the target.
+    let _ = wheel_apply_event(mut slot, mut kind, mut y, ws_ev(-100.0, ui.engine.WHEEL_NOTCH, 3_000_000_000u64), 100.0, 500.0, 400.0, 600.0, 1.0, false)
+    let (ch2, act2) = wheel_step_slot(mut slot, mut y, 500.0, 1.0 / 60.0, 1.0, true)
+    assert ch2 && !act2 && slot.ease is .None && y == 100.0
+}
+
+test "page-granularity wheel scales down to nested scroller height" {
+    let slot = WheelSlot {}
+    let kind = motion.WheelDeltaKind.new()
+    let y: f32 = 0.0
+    let _ = wheel_apply_event(mut slot, mut kind, mut y, ws_ev(-600.0, ui.engine.WHEEL_PAGE, 1_000_000_000u64), 600.0, 1000.0, 300.0, 600.0, 1.0, false)
+    assert slot.ease is .None
+    assert std.f32.abs(y - 300.0) < 0.01
+}

@@ -201,9 +201,10 @@ priv fn onboarding_answer(mut st: HistoryUiState, ev: ui.engine.HostEvent) -> bo
     if !(st.onboarding.stage.page is .Game) { return false }
     let now = st.onboarding.stage.now()
     if ev.kind == ui.engine.EV_SCROLL {
-        let game = st.onboarding.stage.game
-        if game.playing() { return false }
-        st.onboarding.stage.game.scroll = hex_dsp.f32_clamp(game.scroll - ev.b.to_f32() / 16.0, 0.0, game.scroll_room())
+        if st.onboarding.stage.game.playing() { return false }
+        let dy_down = 0.0 - (ev.b.to_f32() / 16.0)
+        let max_s = st.onboarding.stage.game.scroll_room()
+        let _ = wheel_apply_event(mut st.wheel.onboarding, mut st.wheel.kind, mut st.onboarding.stage.game.scroll, ev, dy_down, max_s, st.height, st.height, st.wheel.scale, st.wheel.reduce_motion)
         return true
     }
     if (ev.mods & 15u32 & ~2u32) != 0u32 { return false }

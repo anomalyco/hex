@@ -363,6 +363,7 @@ uint64_t hex_mac_cam_pip_list_tsv(uint8_t *out, uint64_t cap);
 uint64_t hex_mac_cam_pip_set_device_uid(const uint8_t *uid, uint64_t len);
 uint64_t hex_mac_system_is_dark(void);
 uint64_t hex_mac_system_has_backdrop(void);
+uint64_t hex_mac_system_reduce_motion(void);
 uint64_t hex_mac_wayland_focused_output(uint8_t *out_name, uint64_t name_cap, uint64_t *out_idx, uint64_t idx_cap);
 uint64_t hex_mac_pick_open_file(const uint8_t *title, uint64_t title_len, const uint8_t *exts_csv, uint64_t exts_len, uint8_t *out, uint64_t cap);
 uint64_t hex_mac_pick_folder(const uint8_t *title, uint64_t title_len, uint8_t *out, uint64_t cap);

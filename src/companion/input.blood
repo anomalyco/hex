@@ -91,6 +91,7 @@ pub struct HistoryUiState {
     priv detail_scroll_y: f32 = 0.0
     priv page_scroll: f32 = 0.0
     priv scroll_drag: ScrollDragState = ScrollDragState {}
+    priv wheel: WheelScrollState = WheelScrollState {}
     priv hist_detail_focus: bool = false
     priv mtg_detail_focus: bool = false
     priv cached_diff_id: i64 = -1
@@ -269,6 +270,7 @@ priv fn set_tab(mut st: HistoryUiState, tab: WindowTab) -> HistoryUiAction {
         st.meetings.trash_confirm = false
         st.gallery = IconGallery {}
         st.page_scroll = 0.0
+        wheel_cancel_all(mut st.wheel)
         st.clear_confirm = false
         st.confirm_delete_model_path = ""
         st.labs_ui.dragging_hud_gap = false
@@ -421,31 +423,7 @@ priv fn companion_dispatch(mut st: HistoryUiState, host: u64, snap: SettingsSnap
         return .None
     }
     if ev.kind == ui.engine.EV_SCROLL {
-        st.fields_dirty = true
-        let dy = ev.b.to_f32() / 16.0
-        if st.tab is .History {
-            if hist_is_split(st.width) && st.pointer.hover_x >= hist_divider_x(st.width) && st.pointer.hover_y >= DS_PAGE_CLIP_Y {
-                st.detail_scroll_y = st.detail_scroll_y - dy
-                clamp_history_detail_scroll(mut st)
-                st.hist_detail_focus = true
-            } else {
-                st.scroll_y = st.scroll_y - dy
-                clamp_history_scroll(mut st)
-                st.hist_detail_focus = false
-            }
-        } else if st.tab is .Meetings && meeting_split_active(st) && st.pointer.hover_x >= meeting_divider_x(st.width) && st.pointer.hover_y >= MEETING_SEARCH_Y - 2.0 {
-            st.meetings.detail_scroll_y = st.meetings.detail_scroll_y - dy
-            clamp_meeting_detail_scroll(mut st)
-            st.mtg_detail_focus = true
-        } else if st.tab is .Meetings && meetings_uses_list_scroll(st) {
-            st.meetings.list_scroll_y = st.meetings.list_scroll_y - dy
-            clamp_meetings_list_scroll(mut st)
-            st.mtg_detail_focus = false
-        } else {
-            st.page_scroll = st.page_scroll - dy
-            clamp_page_scroll(mut st, snap)
-        }
-        st.dirty = true
+        companion_handle_wheel(mut st, snap, ev)
         return .None
     }
     if ev.kind == ui.engine.EV_DOWN {

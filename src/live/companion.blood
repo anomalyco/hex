@@ -338,11 +338,13 @@ priv fn companion_display_scale(sh: ui.Window) -> f32 needs { ui.WindowHost } {
     if sh.window_display() is .Some(dm) { dm.scale } else { 0.0 }
 }
 
-/// Refreshes `app.history.opaque_sidebar` from the live Windows backdrop state and companion
-/// monitor DPI scale, marking the window dirty on change. No-op off Windows.
+/// Refreshes companion monitor DPI scale, OS reduced-motion preference (for smooth wheel
+/// scrolling), and `app.history.opaque_sidebar` from the live Windows backdrop state.
 priv fn sync_companion_opaque_sidebar(mut app: LiveRuntime) needs { ui.WindowHost, hex_host.StatusHost } {
-    if !std.os.windows() { return }
     let scale = if app.history_open { companion_display_scale(app.companion) } else { 0.0 }
+    if std.f32.is_finite(scale) && scale > 0.0 { app.history.wheel.scale = scale }
+    app.history.wheel.reduce_motion = host_system_reduce_motion()
+    if !std.os.windows() { return }
     let has_backdrop = scale >= WIN_MICA_MIN_SCALE && host_system_has_backdrop()
     let op = companion_uses_opaque_sidebar(true, has_backdrop, scale)
     if op != app.history.opaque_sidebar {

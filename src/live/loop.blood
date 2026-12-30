@@ -613,7 +613,7 @@ priv fn live_step_companion(mut app: LiveRuntime, mut st: LiveLoopState, idle: b
         app.history.dirty = true
     }
     if idle && refresh_companion_perms(mut app, now_ns) { app.history.dirty = true }
-    if idle && ((app.history.theme_mode is .System) || std.os.windows()) && (st.last_theme_poll_ns == 0 || now_ns >= st.last_theme_poll_ns + 2_000_000_000u64) {
+    if idle && (st.last_theme_poll_ns == 0 || now_ns >= st.last_theme_poll_ns + 2_000_000_000u64) {
         st.last_theme_poll_ns = now_ns
         if app.history.theme_mode is .System {
             let sd = host_system_is_dark()

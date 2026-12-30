@@ -457,6 +457,10 @@ bool hx_win_supports_mica(uint32_t major, uint32_t build, bool dwm_enabled,
     return os_ok && dwm_enabled && transparency_enabled && !high_contrast;
 }
 
+uint64_t hex_mac_system_reduce_motion(void) {
+    return hex_mac_win_reduce_motion();
+}
+
 uint64_t hex_mac_system_has_backdrop(void) {
     typedef LONG (WINAPI *HxRtlGetVersionFn)(OSVERSIONINFOW *);
     HMODULE nt = GetModuleHandleW(L"ntdll.dll");
