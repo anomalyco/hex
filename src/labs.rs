@@ -1390,15 +1390,18 @@ mod tests {
     fn screenshot_companion_gates_need_capture() {
         let base = LabsSettings {
             recording_shift_ink: true,
+            remember_redaction: true,
             ..LabsSettings::default()
         };
         apply(&base);
         assert!(!recording_shift_ink());
+        assert!(!remember_redaction());
         apply(&LabsSettings {
             capture: true,
             ..base
         });
         assert_eq!(recording_shift_ink(), cfg!(hex_capture));
+        assert_eq!(remember_redaction(), cfg!(hex_capture));
         apply(&LabsSettings::default());
     }
 

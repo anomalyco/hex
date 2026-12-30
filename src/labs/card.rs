@@ -107,6 +107,7 @@ impl Feature {
             Self::MeetingAudioSource => "Choose meeting audio",
             Self::MiddleMouseDictation => "Middle mouse dictation",
             Self::RecordingShiftInk => "Draw with Shift alone",
+            Self::RememberRedaction => "Remember redaction style",
             Self::HideMeetingMenuBarTimer => "Hide meeting timer in menu bar",
             Self::DictationMenu => "Dictate from menu bar",
             Self::LiquidGlassHud => "Liquid Glass HUD",
@@ -446,6 +447,9 @@ impl Feature {
             }
             Self::RecordingShiftInk => {
                 "While recording the screen, hold Shift and move the pointer to draw quick ink, without clicking"
+            }
+            Self::RememberRedaction => {
+                "With Capture on, Redact in the screenshot editor starts with the style and intensity you last chose"
             }
             Self::HideMeetingMenuBarTimer => {
                 "Show only Hex's recording icon in the menu bar while a meeting records, without the elapsed time beside it"

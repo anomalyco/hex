@@ -371,6 +371,11 @@ impl Editor {
             ..Self::default()
         };
         self.markup_active = self.v11();
+        if crate::labs::remember_redaction() {
+            let saved = crate::app_settings::screenshot_settings();
+            self.model
+                .restore_redaction(saved.redaction_style, saved.redaction_strength);
+        }
         self.tool = if self.markup_active {
             Tool::Arrow
         } else {

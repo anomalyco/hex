@@ -293,6 +293,7 @@ define_features! {
     MeetingApiStatus => labs(meeting_api_status), "meeting-api-status", Meetings, Everyone, EVERY, 20261204;
     MiddleMouseDictation => labs(middle_mouse_dictation), "middle-mouse-dictation", Shortcuts, Everyone, MACOS, 20261125;
     RecordingShiftInk => labs(recording_shift_ink), "recording-shift-ink", Annotate, Everyone, MACOS, 20261223;
+    RememberRedaction => labs(remember_redaction), "remember-redaction", Annotate, Everyone, MACOS, 20261230, extra: ["screenshots.redaction_style", "screenshots.redaction_strength"];
     HideMeetingMenuBarTimer => labs(hide_meeting_menu_bar_timer), "hide-meeting-menu-bar-timer", Meetings, Everyone, MACOS, 20261130;
     DictationMenu => labs(dictation_menu), "dictation-menu", Shortcuts, Everyone, MACOS, 20261130;
     LiquidGlassHud => labs(liquid_glass_hud), "liquid-glass-hud", Dictation, Everyone, MACOS, 20261130;

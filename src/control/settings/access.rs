@@ -212,6 +212,8 @@ mod tests {
                 "screenshots.quick_access",
                 "screenshots.confirm_delete",
                 "screenshots.copy_closes",
+                "screenshots.redaction_style",
+                "screenshots.redaction_strength",
                 "screenshots.dismiss_hint_shown",
                 "screenshots.destination",
                 "screenshots.record_save_file",
@@ -508,6 +510,8 @@ mod tests {
                     "screenshots.quick_access",
                     "screenshots.confirm_delete",
                     "screenshots.copy_closes",
+                    "screenshots.redaction_style",
+                    "screenshots.redaction_strength",
                     "screenshots.destination",
                     "screenshots.history_enabled",
                 ] {

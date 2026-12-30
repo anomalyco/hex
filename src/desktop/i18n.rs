@@ -72,6 +72,7 @@ mod portuguese;
 mod recording_editor;
 mod recording_hud;
 mod recording_shift_ink;
+mod remember_redaction;
 mod remote_transcription;
 mod rise_and_fall;
 mod routing;
@@ -438,6 +439,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         screenshot_arrows::TRANSLATIONS,
         screenshot_copy_closes::TRANSLATIONS,
         recording_shift_ink::TRANSLATIONS,
+        remember_redaction::TRANSLATIONS,
         shortcuts::TRANSLATIONS,
         compositor_shortcuts::TRANSLATIONS,
         history_actions::TRANSLATIONS,

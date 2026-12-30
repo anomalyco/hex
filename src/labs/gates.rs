@@ -664,6 +664,14 @@ pub fn recording_shift_ink() -> bool {
     capture() && feature_on(Feature::RecordingShiftInk)
 }
 
+/// Labs › Remember redaction style: Redact starts with the style and strength
+/// last chosen (macOS; read as the screenshot editor opens a still and as a
+/// choice is saved).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn remember_redaction() -> bool {
+    capture() && feature_on(Feature::RememberRedaction)
+}
+
 /// Annotate's rolling 15 s display replay buffer (`SCClipBufferingOutput`,
 /// macOS 27+; read where the replay worker starts and on each `hex capture
 /// replay`).

@@ -306,6 +306,9 @@ impl Feature {
             Self::RecordingShiftInk => {
                 "With Screenshots on, holding Shift by itself during a screen recording draws short-lived ink wherever the pointer moves over the recorded area, as Annotate does, with no click needed. Releasing Shift ends the line, which fades shortly after. Shift with a click and drag and the Draw button work as before. Off, Shift ink needs a click and drag (macOS)"
             }
+            Self::RememberRedaction => {
+                "With Capture on, Redact in the screenshot editor starts with the style and intensity you last chose there, for the next screenshot and after a restart (screenshots.redaction_style, screenshots.redaction_strength). It starts at Black Out until you choose another. Off, every screenshot starts at Black Out (macOS)"
+            }
             Self::HideMeetingMenuBarTimer => {
                 "Show only Hex's recording icon in the menu bar while a meeting records, without the elapsed time beside it; the menu still shows the elapsed time (macOS)"
             }

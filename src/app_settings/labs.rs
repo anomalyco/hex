@@ -539,6 +539,11 @@ pub struct LabsSettings {
     /// ink as the pointer moves over the recorded area, without a click
     /// (macOS; Labs › Draw with Shift alone).
     pub recording_shift_ink: bool,
+    /// Redact in the screenshot editor starts with the style and strength
+    /// last chosen, kept in `screenshots.redaction_style` and
+    /// `screenshots.redaction_strength` (macOS; Labs › Remember redaction
+    /// style).
+    pub remember_redaction: bool,
     /// The local API's `process=global` returns transcripts after Global
     /// mode's output processing.
     pub api_processing: bool,
@@ -893,6 +898,7 @@ impl Default for LabsSettings {
             annotate_repeat_send: false,
             annotate_arrow_suggestions: false,
             recording_shift_ink: false,
+            remember_redaction: false,
             api_processing: false,
             api_timestamps: false,
             speakers_only: false,

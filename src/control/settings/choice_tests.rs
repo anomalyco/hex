@@ -13,8 +13,8 @@ use crate::app_settings::{
     MeetingRetention, MeetingSummaries, RECORD_CAMERA_FRAME_CHOICES, RecordingAudioBehavior,
     RecordingCodec, RecordingQuality, RemoteTranscriptionBackend, SCREENSHOT_FRAME_RATES,
     SCREENSHOT_HISTORY_DAYS, SCREENSHOT_TIMER_SECONDS, ScreenshotCorner, ScreenshotDestination,
-    ScreenshotFormat, ScreenshotStackOrder, ScreenshotToolbar, TranscriptionDevice,
-    UNLOAD_IDLE_MINUTES, UpdateChannel,
+    ScreenshotFormat, ScreenshotRedaction, ScreenshotStackOrder, ScreenshotToolbar,
+    TranscriptionDevice, UNLOAD_IDLE_MINUTES, UpdateChannel,
 };
 use crate::console::RemoteModelApi;
 
@@ -127,6 +127,7 @@ fn every_choice_key_matches_its_enum_serde_names() {
             "screenshots.toolbar_position" => serde_names(&ScreenshotToolbar::ALL),
             "screenshots.stack_corner" => serde_names(&ScreenshotCorner::ALL),
             "screenshots.stack_order" => serde_names(&ScreenshotStackOrder::ALL),
+            "screenshots.redaction_style" => serde_names(&ScreenshotRedaction::ALL),
             "screenshots.destination" => serde_names(&ScreenshotDestination::ALL),
             "vocabulary_boost" => serde_names(&crate::dictation::vocabulary::VocabularyBoost::ALL),
             "history_retention" => serde_names(&crate::history::HistoryRetention::ALL),

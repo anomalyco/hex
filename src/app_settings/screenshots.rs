@@ -10,8 +10,10 @@ mod camera_tests;
 mod default_tests;
 #[cfg(test)]
 mod recording_hud_tests;
+mod redaction;
 mod workflow;
 
+pub use redaction::{DEFAULT_REDACTION_STRENGTH, ScreenshotRedaction};
 #[allow(unused_imports)]
 #[cfg(test)]
 pub use workflow::SCREENSHOT_HISTORY_DAYS;
@@ -148,6 +150,12 @@ pub struct ScreenshotSettings {
     pub copy_closes: bool,
     /// Asks before moving a quick-access card's file to Trash (off by default).
     pub confirm_delete: bool,
+    /// The redaction style last chosen in the editor, which the next
+    /// screenshot starts with (Labs › Remember redaction style; macOS).
+    pub redaction_style: ScreenshotRedaction,
+    /// The strength last chosen for a redaction, 1 to 100 (Labs › Remember
+    /// redaction style; macOS).
+    pub redaction_strength: u8,
     /// Shows the one-time notice when a saved quick-access card is first
     /// dismissed (off until it has been shown).
     #[serde(default)]
@@ -286,6 +294,8 @@ impl ScreenshotSettings {
             auto_close: true,
             copy_closes: true,
             confirm_delete: false,
+            redaction_style: ScreenshotRedaction::Black,
+            redaction_strength: DEFAULT_REDACTION_STRENGTH,
             dismiss_hint_shown: false,
             intro_seen: false,
             destination: ScreenshotDestination::None,
