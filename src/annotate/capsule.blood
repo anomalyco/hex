@@ -248,6 +248,7 @@ priv fn aact_deliver_capsule(
             app.annot.result_open = true
             app.annot.result_probe_tok = 0
             app.annot.result_fetch_tok = 0
+            app.annot.result_reveal_at_ms = 0
             app.annot.result_ctx = aact_clone_ctx(ctx)
             let raw_dir = dst.session_dir.trim()
             let sdir = if raw_dir.len() > 0 { raw_dir.clone() } else { aact_find_session_dir(app.annot.result_sessions.view_of(), dst.session) }
@@ -422,6 +423,7 @@ priv fn aact_prepare_repick(mut rt: LiveAnnotRuntime) -> bool {
     rt.result_skip_auto = true
     rt.result_probe_tok = 0
     rt.result_fetch_tok = 0
+    rt.result_reveal_at_ms = 0
     true
 }
 
@@ -460,7 +462,7 @@ priv fn aact_reopen_after_undo(mut app: LiveRuntime, action: str, detail: str, n
         let scope = router_scope_label(ctx, app.settings.home_dir)
         let sk = router_scope_kind_slug(ctx, app.settings.home_dir)
         let tsv = annot_format_capsule_sessions_tsv_with_kind(app.annot.result_sessions.view_of(), suggested, reason, scope, sk)
-        aact_show_saved(app.annot, "", tsv)
+        aact_show_saved(mut app.annot, "", tsv)
         return
     }
     let ep = router_discover_endpoint()
@@ -469,7 +471,7 @@ priv fn aact_reopen_after_undo(mut app: LiveRuntime, action: str, detail: str, n
         ROUTER_SESSIONS_QUERY_PATH, ep.auth, "", ROUTER_SESSIONS_TIMEOUT_MS,
     )
     app.annot.result_fetch_tok = ftok
-    aact_show_saved(app.annot, if ftok != 0 { "Checking OpenCode…" } else { "OpenCode offline" }, "")
+    aact_show_saved(mut app.annot, if ftok != 0 { "Checking OpenCode…" } else { "OpenCode offline" }, "")
 }
 
 /// The moment an Undo click at `now_ms` counts as made.
@@ -618,9 +620,9 @@ priv fn aact_step_result(mut app: LiveRuntime, now_ms: u64)
                     ROUTER_SESSIONS_QUERY_PATH, ep.auth, "", ROUTER_SESSIONS_TIMEOUT_MS,
                 )
                 app.annot.result_fetch_tok = ftok
-                if ftok == 0 { aact_show_saved(app.annot, "OpenCode offline", "") }
+                if ftok == 0 { aact_show_saved(mut app.annot, "OpenCode offline", "") }
             } else {
-                aact_show_saved(app.annot, "OpenCode offline", "")
+                aact_show_saved(mut app.annot, "OpenCode offline", "")
             }
         }
     }
@@ -633,7 +635,7 @@ priv fn aact_step_result(mut app: LiveRuntime, now_ms: u64)
                 AsyncHttpPoll.Done { status, body } => if status >= 200 && status < 300 { .Some(body) } else { .None }
                 AsyncHttpPoll.Pending | AsyncHttpPoll.Failed => .None
             }
-            if fetch_body is .None { aact_show_saved(app.annot, "OpenCode offline", "") }
+            if fetch_body is .None { aact_show_saved(mut app.annot, "OpenCode offline", "") }
         }
         if fetch_body is .Some(body) {
             let sessions = router_parse_opencode_sessions_json(body)
@@ -667,8 +669,11 @@ priv fn aact_step_result(mut app: LiveRuntime, now_ms: u64)
             let tsv = annot_format_capsule_sessions_tsv_with_kind(rank.view_of(), suggested, reason, scope, sk)
             let detail = if rank.len() == 0 { "No open sessions" } else { "" }
             app.annot.result_sessions = move rank
-            aact_show_saved(app.annot, detail, tsv)
+            aact_show_saved(mut app.annot, detail, tsv)
         }
+    }
+    if annot_should_reveal_pending_saved(app.annot, now_ms) {
+        aact_show_saved(mut app.annot, "Checking OpenCode…", "")
     }
     let iters: u64 = 0
     while app.annot.result_open && !app.capture.rec_hud_annot_on && iters < 16 {
@@ -743,11 +748,12 @@ test "Undo repick keeps the saved capture and blocks auto-resend" {
         result_sessions: [OpenCodeSession { id: "ses_1", title: "Docs" }],
         result_probe_tok: 7,
         result_fetch_tok: 8,
+        result_reveal_at_ms: 1_234,
         sent: AnnotSentState { active: true, session: "ses_1", undo_stage: 3 },
     }
     assert aact_prepare_repick(mut rt)
     assert rt.result_open && rt.result_skip_auto && !rt.sent.active && rt.sent.undo_stage == 0
-    assert rt.result_probe_tok == 0 && rt.result_fetch_tok == 0
+    assert rt.result_probe_tok == 0 && rt.result_fetch_tok == 0 && rt.result_reveal_at_ms == 0
     assert rt.result_bundle_dir == "/tmp/cap.hexannotation" && rt.result_sessions.len() == 1
     let empty = LiveAnnotRuntime {}
     assert !aact_prepare_repick(mut empty)
