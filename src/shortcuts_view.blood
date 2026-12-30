@@ -281,8 +281,10 @@ priv fn shortcuts_sheet_dispatch(mut st: HistoryUiState, host: u64, snap: Settin
         return .None
     }
     if ev.kind == ui.engine.EV_SCROLL {
-        let dy = ev.b.to_f32() / 16.0
-        st.shortcuts.scroll_y = st.shortcuts.scroll_y - dy
+        let dy_down = 0.0 - (ev.b.to_f32() / 16.0)
+        let view_h = hex_dsp.f32_max(card.h - DS_MODAL_HEADER_H - DS_MODAL_FOOTER_H, 40.0)
+        let max_s = hex_dsp.f32_max(sc_total_height(entries.view_of()) - view_h, 0.0)
+        let _ = wheel_apply_event(mut st.wheel.shortcuts, mut st.wheel.kind, mut st.shortcuts.scroll_y, ev, dy_down, max_s, view_h, st.height, st.wheel.scale, st.wheel.reduce_motion)
         sc_clamp_scroll(mut st.shortcuts, card, entries.view_of())
         st.shortcuts.hover_idx = -1
         st.dirty = true

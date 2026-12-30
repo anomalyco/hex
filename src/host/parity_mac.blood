@@ -180,6 +180,10 @@ priv fn host_system_has_backdrop() -> bool needs { hex_host.StatusHost } {
     hex_host.StatusHost.system_has_backdrop() != 0
 }
 
+priv fn host_system_reduce_motion() -> bool needs { hex_host.StatusHost } {
+    hex_host.StatusHost.system_reduce_motion() != 0
+}
+
 priv fn host_wayland_focused_output() -> (str, Option<u32>) needs { hex_host.StatusHost } {
     provide { Arena } {
         let name_buf: [u8] = std.slice.new<u8>(128u64, 0u8)

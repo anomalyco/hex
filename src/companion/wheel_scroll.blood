@@ -1,0 +1,314 @@
+/// Discrete mouse-wheel smooth scrolling for Blood Hex's raw `EV_SCROLL` panes.
+///
+/// Wraps `pkg/motion`'s `WheelEase` (Chromium 152 `kInverseDelta`, 100-200 ms,
+/// zero heap allocations), `WheelDeltaKind` (0.5 s precision-touchpad latch),
+/// and `on_grid_or_end` (whole-device-pixel snapping so Windows ClearType stays
+/// active mid-scroll). Precision touchpads, momentum flings, synthetic `mods: 0`
+/// events, and reduced-motion sessions move 1:1 immediately and cancel any glide.
+namespace hex
+
+/// One scrollable surface's active discrete-wheel ease.
+priv struct WheelSlot {
+    priv ease: Option<motion.WheelEase> = .None
+    priv max_scroll: f32 = 0.0
+    priv last_applied: f32 = 0.0
+}
+
+/// Shared wheel-run latch, display scale, and per-pane ease slots for the companion window.
+priv struct WheelScrollState {
+    priv kind: motion.WheelDeltaKind = motion.WheelDeltaKind.Idle
+    priv scale: f32 = 1.0
+    priv reduce_motion: bool = false
+    priv hist_list: WheelSlot = WheelSlot {}
+    priv hist_detail: WheelSlot = WheelSlot {}
+    priv mtg_list: WheelSlot = WheelSlot {}
+    priv mtg_detail: WheelSlot = WheelSlot {}
+    priv page: WheelSlot = WheelSlot {}
+    priv shortcuts: WheelSlot = WheelSlot {}
+    priv onboarding: WheelSlot = WheelSlot {}
+}
+
+@budget(max_heap_allocs: 0)
+priv fn WheelSlot.cancel(mut s: WheelSlot) {
+    s.ease = .None
+    s.max_scroll = 0.0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn wheel_cancel_all(mut w: WheelScrollState) {
+    w.hist_list.cancel()
+    w.hist_detail.cancel()
+    w.mtg_list.cancel()
+    w.mtg_detail.cancel()
+    w.page.cancel()
+    w.shortcuts.cancel()
+    w.onboarding.cancel()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn WheelScrollState.is_active(w: WheelScrollState) -> bool {
+    w.hist_list.ease is .Some
+        || w.hist_detail.ease is .Some
+        || w.mtg_list.ease is .Some
+        || w.mtg_detail.ease is .Some
+        || w.page.ease is .Some
+        || w.shortcuts.ease is .Some
+        || w.onboarding.ease is .Some
+}
+
+@budget(max_heap_allocs: 0)
+priv fn wheel_safe_scale(scale: f32) -> f64 {
+    if std.f32.is_finite(scale) && scale > 0.0 { scale.to_f64() } else { 1.0 }
+}
+
+/// Scales a `WHEEL_PAGESCROLL` delta from window height down to a shorter nested scroller,
+/// matching `pkg/ui`'s `scale_page_wheel_dy`.
+@budget(max_heap_allocs: 0)
+priv fn wheel_scale_page_dy(dy: f32, scroller_h: f32, window_h: f32) -> f32 {
+    if !(scroller_h > 0.0) || !(window_h > 0.0) || scroller_h >= window_h { return dy }
+    let scaled = dy * (scroller_h / window_h)
+    if scaled > 0.0 && scaled < 1.0 { 1.0 }
+    else if scaled < 0.0 && scaled > -1.0 { -1.0 }
+    else { scaled }
+}
+
+/// Applies one `EV_SCROLL` event to `offset` (where `dy_down` > 0 scrolls toward `max_scroll`).
+/// Returns `true` when `offset` changed immediately or a smooth ease is now running.
+@budget(max_heap_allocs: 0)
+priv fn wheel_apply_event(
+    mut slot: WheelSlot,
+    mut kind: motion.WheelDeltaKind,
+    mut offset: f32,
+    ev: ui.engine.HostEvent,
+    dy_down: f32,
+    max_scroll: f32,
+    scroller_h: f32,
+    window_h: f32,
+    scale: f32,
+    reduce_motion: bool,
+) -> bool {
+    let max_s = if std.f32.is_finite(max_scroll) && max_scroll > 0.0 { max_scroll } else { 0.0 }
+    if !std.f32.is_finite(dy_down) || dy_down == 0.0 {
+        if ui.engine.wheel_precise(ev.mods) { slot.cancel() }
+        return false
+    }
+    let step_dy = if ui.engine.wheel_page(ev.mods) {
+        wheel_scale_page_dy(dy_down, scroller_h, window_h)
+    } else {
+        dy_down
+    }
+    let notch = ui.engine.wheel_notch(ev.mods)
+    let precise = ui.engine.wheel_precise(ev.mods)
+    let is_fling = !(ui.engine.wheel_momentum_phase(ev.mods) is .None)
+    let now_s = ev.t_ns.to_f64() / 1_000_000_000.0
+    let is_notched = kind.step(now_s, notch && !precise && !is_fling)
+    if is_notched && !reduce_motion && max_s > 0.0 {
+        let sc = wheel_safe_scale(scale)
+        let cur = hex_dsp.f32_clamp(offset, 0.0, max_s)
+        let cur64 = cur.to_f64()
+        let max64 = max_s.to_f64()
+        let curve = if slot.ease is .Some(c) && std.f32.abs(offset - slot.last_applied) <= 0.5 {
+            c
+        } else {
+            motion.WheelEase.still(cur64, .Chromium)
+        }
+        curve.follow(cur64)
+        let raw_to = curve.target() + step_dy.to_f64()
+        let to = if raw_to < 0.0 { 0.0 } else if raw_to > max64 { max64 } else { raw_to }
+        let moving = curve.retarget_with(to, sc, .Chromium)
+        curve.aimed_at_end(to >= max64)
+        if moving {
+            offset = cur
+            slot.ease = .Some(curve)
+            slot.max_scroll = max_s
+            slot.last_applied = cur
+            return true
+        }
+        slot.cancel()
+        return false
+    }
+    slot.cancel()
+    let nxt = hex_dsp.f32_clamp(offset + step_dy, 0.0, max_s)
+    let changed = nxt != offset
+    offset = nxt
+    slot.last_applied = nxt
+    changed
+}
+
+/// Advances one `WheelSlot` by `dt_s` seconds (or lands immediately when `land` is true).
+/// Cancels automatically if `offset` moved externally (scrollbar drag, keyboard nav, or reset).
+/// Returns `(changed, still_active)`.
+@budget(max_heap_allocs: 0)
+priv fn wheel_step_slot(
+    mut slot: WheelSlot,
+    mut offset: f32,
+    max_scroll: f32,
+    dt_s: f32,
+    scale: f32,
+    land: bool,
+) -> (bool, bool) {
+    let .Some(curve) = slot.ease else { return (false, false) }
+    if std.f32.abs(offset - slot.last_applied) > 0.5 {
+        slot.cancel()
+        return (false, false)
+    }
+    let max_s = if std.f32.is_finite(max_scroll) && max_scroll > 0.0 { max_scroll } else { 0.0 }
+    let max64 = max_s.to_f64()
+    let sc = wheel_safe_scale(scale)
+    let c = curve
+    c.follow(offset.to_f64())
+    if c.target() > max64 {
+        let _ = c.retarget(max64, sc)
+    }
+    if land {
+        c.advance(std.f64.INFINITY, false)
+    } else {
+        c.advance(dt_s.to_f64(), false)
+    }
+    let nxt = motion.on_grid_or_end(c.value(), max64, sc).to_f32()
+    c.applied(nxt.to_f64())
+    let changed = nxt != offset
+    offset = nxt
+    slot.last_applied = nxt
+    slot.max_scroll = max_s
+    if c.done() {
+        slot.cancel()
+        return (changed, false)
+    }
+    slot.ease = .Some(c)
+    (changed, true)
+}
+
+priv fn companion_hist_detail_bounds(st: HistoryUiState) -> (f32, f32) {
+    if !hist_is_split(st.width) || st.entries.len() == 0 || st.selected_idx >= st.entries.len() {
+        return (0.0, 0.0)
+    }
+    let dr = hist_detail_rect(st)
+    let body_h = hex_dsp.f32_max(dr.h - HD_HEADER_H, 40.0)
+    let total = hd_content_height(st, st.entries[st.selected_idx], dr.w)
+    (hex_dsp.f32_max(total - body_h, 0.0), body_h)
+}
+
+priv fn companion_mtg_detail_bounds(st: HistoryUiState) -> (f32, f32) {
+    if !meeting_detail_visible(st) || !meeting_split_active(st) || meeting_active_item_index(st) is .None {
+        return (0.0, 0.0)
+    }
+    let body_h = hex_dsp.f32_max(meeting_detail_body_clip(st).h, 40.0)
+    (hex_dsp.f32_max(meeting_detail_content_height(st) - body_h, 0.0), body_h)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn companion_mtg_list_bounds(st: HistoryUiState) -> (f32, f32) {
+    let vp_h = meeting_list_viewport_h(st)
+    let over = meeting_list_content_h(st) - vp_h
+    (if over > 0.0 { over } else { 0.0 }, vp_h)
+}
+
+priv fn companion_page_max_scroll(st: HistoryUiState, snap: SettingsSnap) -> f32 {
+    let over = page_content_bottom(st, snap) + DS_BOTTOM_MARGIN - st.height
+    hex_dsp.f32_max(over, 0.0)
+}
+
+/// Routes a companion-window `EV_SCROLL` event through `WheelScrollState`.
+priv fn companion_handle_wheel(mut st: HistoryUiState, snap: SettingsSnap, ev: ui.engine.HostEvent) {
+    st.fields_dirty = true
+    let dy_down = 0.0 - (ev.b.to_f32() / 16.0)
+    let sc = st.wheel.scale
+    let rm = st.wheel.reduce_motion
+    let wh = st.height
+    if st.tab is .History {
+        if hist_is_split(st.width) && st.pointer.hover_x >= hist_divider_x(st.width) && st.pointer.hover_y >= DS_PAGE_CLIP_Y {
+            let (max_s, vp_h) = companion_hist_detail_bounds(st)
+            let _ = wheel_apply_event(mut st.wheel.hist_detail, mut st.wheel.kind, mut st.detail_scroll_y, ev, dy_down, max_s, vp_h, wh, sc, rm)
+            clamp_history_detail_scroll(mut st)
+            st.hist_detail_focus = true
+        } else {
+            let max_s = max_scroll_y(st)
+            let vp_h = list_viewport_h(st)
+            let _ = wheel_apply_event(mut st.wheel.hist_list, mut st.wheel.kind, mut st.scroll_y, ev, dy_down, max_s, vp_h, wh, sc, rm)
+            clamp_history_scroll(mut st)
+            st.hist_detail_focus = false
+        }
+    } else if st.tab is .Meetings && meeting_split_active(st) && st.pointer.hover_x >= meeting_divider_x(st.width) && st.pointer.hover_y >= MEETING_SEARCH_Y - 2.0 {
+        let (max_s, vp_h) = companion_mtg_detail_bounds(st)
+        let _ = wheel_apply_event(mut st.wheel.mtg_detail, mut st.wheel.kind, mut st.meetings.detail_scroll_y, ev, dy_down, max_s, vp_h, wh, sc, rm)
+        clamp_meeting_detail_scroll(mut st)
+        st.mtg_detail_focus = true
+    } else if st.tab is .Meetings && meetings_uses_list_scroll(st) {
+        let (max_s, vp_h) = companion_mtg_list_bounds(st)
+        let _ = wheel_apply_event(mut st.wheel.mtg_list, mut st.wheel.kind, mut st.meetings.list_scroll_y, ev, dy_down, max_s, vp_h, wh, sc, rm)
+        clamp_meetings_list_scroll(mut st)
+        st.mtg_detail_focus = false
+    } else {
+        let max_s = companion_page_max_scroll(st, snap)
+        let vp_h = hex_dsp.f32_max(wh - DS_PAGE_CLIP_Y, 40.0)
+        let _ = wheel_apply_event(mut st.wheel.page, mut st.wheel.kind, mut st.page_scroll, ev, dy_down, max_s, vp_h, wh, sc, rm)
+        clamp_page_scroll(mut st, snap)
+    }
+    st.dirty = true
+}
+
+/// Steps all active companion-window wheel eases. Returns `true` while any ease remains active
+/// (keeping the 120 Hz display link awake).
+priv fn companion_step_wheel_scroll(mut st: HistoryUiState, dt_s: f32, snap: SettingsSnap) -> bool {
+    if !st.wheel.is_active() { return false }
+    let wdt = if std.f32.is_finite(dt_s) && dt_s > 0.0 { hex_dsp.f32_clamp(dt_s, 0.0, 0.25) } else { 0.0 }
+    let sc = st.wheel.scale
+    let land = st.wheel.reduce_motion
+    let live = false
+    let moved = false
+    if st.wheel.hist_list.ease is .Some {
+        let (ch, act) = wheel_step_slot(mut st.wheel.hist_list, mut st.scroll_y, max_scroll_y(st), wdt, sc, land)
+        if ch { moved = true }
+        if act { live = true }
+    }
+    if st.wheel.hist_detail.ease is .Some {
+        let (max_s, _) = companion_hist_detail_bounds(st)
+        let (ch, act) = wheel_step_slot(mut st.wheel.hist_detail, mut st.detail_scroll_y, max_s, wdt, sc, land)
+        if ch { moved = true }
+        if act { live = true }
+    }
+    if st.wheel.mtg_list.ease is .Some {
+        let (max_s, _) = companion_mtg_list_bounds(st)
+        let (ch, act) = wheel_step_slot(mut st.wheel.mtg_list, mut st.meetings.list_scroll_y, max_s, wdt, sc, land)
+        if ch { moved = true }
+        if act { live = true }
+    }
+    if st.wheel.mtg_detail.ease is .Some {
+        let (max_s, _) = companion_mtg_detail_bounds(st)
+        let (ch, act) = wheel_step_slot(mut st.wheel.mtg_detail, mut st.meetings.detail_scroll_y, max_s, wdt, sc, land)
+        if ch { moved = true }
+        if act { live = true }
+    }
+    if st.wheel.page.ease is .Some {
+        let max_s = companion_page_max_scroll(st, snap)
+        let (ch, act) = wheel_step_slot(mut st.wheel.page, mut st.page_scroll, max_s, wdt, sc, land)
+        if ch { moved = true }
+        if act { live = true }
+    }
+    if st.wheel.shortcuts.ease is .Some {
+        if !st.shortcuts.open {
+            st.wheel.shortcuts.cancel()
+        } else {
+            let max_s = st.wheel.shortcuts.max_scroll
+            let (ch, act) = wheel_step_slot(mut st.wheel.shortcuts, mut st.shortcuts.scroll_y, max_s, wdt, sc, land)
+            if ch { moved = true }
+            if act { live = true }
+        }
+    }
+    if st.wheel.onboarding.ease is .Some {
+        if !st.onboarding.active || !(st.onboarding.stage.page is .Game) || st.onboarding.stage.game.playing() {
+            st.wheel.onboarding.cancel()
+        } else {
+            let max_s = st.onboarding.stage.game.scroll_room()
+            let (ch, act) = wheel_step_slot(mut st.wheel.onboarding, mut st.onboarding.stage.game.scroll, max_s, wdt, sc, land)
+            if ch { moved = true }
+            if act { live = true }
+        }
+    }
+    if moved {
+        st.dirty = true
+        st.fields_dirty = true
+    }
+    live
+}
