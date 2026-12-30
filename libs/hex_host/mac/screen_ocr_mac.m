@@ -416,10 +416,12 @@ uint64_t hex_mac_screen_ocr_prewarm(void) {
 }
 
 // Claims the single OCR slot shared by screen and file jobs. Returns 0 when busy.
-static uint64_t hex_ocr_claim_slot(uint64_t *deadline_out, bool *cold_out) {
+// File OCR passes a lower `max_in_flight` so one worker stays reserved for live screen OCR
+// while a cancelled file job is still finishing inside Vision.
+static uint64_t hex_ocr_claim_slot(uint32_t max_in_flight, uint64_t *deadline_out, bool *cold_out) {
     uint64_t now = hex_mac_now_ns();
     pthread_mutex_lock(&g_ocr_mu);
-    if (!hex_ocr_can_start_locked()) {
+    if (!hex_ocr_can_start_locked() || g_ocr.in_flight >= max_in_flight) {
         pthread_mutex_unlock(&g_ocr_mu);
         return 0u;
     }
@@ -487,7 +489,7 @@ uint64_t hex_mac_screen_ocr_start(uint64_t display_or_wid,
     uint64_t mode = (w > 0.0 && h > 0.0) ? 2u : 0u;
     uint64_t deadline_ns = 0;
     bool cold = false;
-    uint64_t job_id = hex_ocr_claim_slot(&deadline_ns, &cold);
+    uint64_t job_id = hex_ocr_claim_slot(HEX_OCR_MAX_WORKERS, &deadline_ns, &cold);
     if (job_id == 0u) {
         hex_mac_picker_discard_frozen_images();
         fprintf(stderr, "[blood-hex] ocr: WARN request refused (busy)\n");
@@ -557,7 +559,8 @@ uint64_t hex_mac_image_ocr_start(const uint8_t *path, uint64_t path_len) {
 
     uint64_t deadline_ns = 0;
     bool cold = false;
-    uint64_t job_id = hex_ocr_claim_slot(&deadline_ns, &cold);
+    uint32_t file_cap = HEX_OCR_MAX_WORKERS > 1u ? HEX_OCR_MAX_WORKERS - 1u : 1u;
+    uint64_t job_id = hex_ocr_claim_slot(file_cap, &deadline_ns, &cold);
     if (job_id == 0u) return 0u;
 
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{

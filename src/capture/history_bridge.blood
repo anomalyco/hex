@@ -112,7 +112,6 @@ priv fn ch_clear_ocr_job(mut br: CaptureHistoryBridge) {
     br.ocr_job_persist = false
     br.ocr_job_bg = false
     br.ocr_job_deadline_ms = 0
-    br.dirty = true
 }
 
 priv fn ch_cancel_ocr_job(mut br: CaptureHistoryBridge) needs { hex_host.PasteHost } {
@@ -179,7 +178,6 @@ priv fn ch_start_ocr(mut br: CaptureHistoryBridge, row: CapturesUiRow, persist: 
     br.ocr_job_size = row.size_bytes
     br.ocr_job_persist = persist
     br.ocr_job_deadline_ms = now_ms + limit
-    br.dirty = true
     true
 }
 
@@ -218,6 +216,7 @@ priv fn ch_request_ocr(mut br: CaptureHistoryBridge, mut db: bsqlite.Database, r
         return
     }
     br.ocr_job_copy = copy
+    if br.open { ch_state(CH_STATE_OCR_RESULT, 2, row.path) }
 }
 
 /// Stores a finished job's result, or records its failure. Returns `(ok, text)`.
@@ -295,7 +294,7 @@ priv fn ch_step_indexer(mut br: CaptureHistoryBridge, cs: CapturesUiState, mut d
         if !cap_ocr_cache_upsert(mut db, e.path, e.mtime_ms, e.size_bytes, e.text, now_ms) { kept.push(e.clone()) }
     }
     br.ocr_mem = kept
-    let cache = cap_ocr_cache_list(mut db)
+    let cache = cap_ocr_cache_meta(mut db)
     let .Some(idx) = ch_next_index_row(br, cs, cache.view_of()) else {
         br.ocr_index_pending = false
         return
@@ -671,8 +670,6 @@ priv fn ch_file_event(mut app: LiveRuntime, mut db: bsqlite.Database, evt: u64, 
         }
     } else if evt == CH_EVT_REVEAL {
         let _ = host_reveal_path(row.path, true)
-    } else if evt == CH_EVT_SAVE_AS {
-        if row.kind is .Annotation { let _ = host_reveal_path(row.path, true) } else { ch_save_as_file(row) }
     }
 }
 
@@ -725,11 +722,10 @@ priv fn ch_handle_event(mut app: LiveRuntime, mut db: bsqlite.Database, evt: u64
             .Some(item) => {
                 if evt == CH_EVT_COPY { ch_copy_done(host_paste_copy_user(item.text), id) }
                 else if evt == CH_EVT_COPY_OCR || evt == CH_EVT_EXTRACT_OCR { ch_deliver_ocr(id, item.text, evt == CH_EVT_COPY_OCR) }
-                else if evt == CH_EVT_SAVE_AS { ch_save_as_text(item, app.capture.tz_offset_secs) }
             }
             .None => ch_missing(mut app.capture.history_bridge, evt, id)
         }
-    } else if evt >= CH_EVT_COPY && evt <= CH_EVT_SAVE_AS {
+    } else if evt >= CH_EVT_COPY && evt <= CH_EVT_REVEAL {
         match ch_find_row(app.history.captures, id) {
             .Some(idx) => ch_file_event(mut app, mut db, evt, idx, now_ms)
             .None => ch_missing(mut app.capture.history_bridge, evt, id)

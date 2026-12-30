@@ -341,9 +341,16 @@ static void test_image_ocr_rejects_invalid_paths_and_busy(void) {
         assert_picker_and_permission_untouched();
     }
 
-    // Worker cap refuses too.
+    // File OCR reserves one worker slot for live screen OCR while a cancelled job unwinds.
     pthread_mutex_lock(&g_ocr_mu);
     hex_ocr_clear_slot_locked();
+    g_ocr.in_flight = HEX_OCR_MAX_WORKERS - 1u;
+    assert(hex_ocr_can_start_locked());
+    pthread_mutex_unlock(&g_ocr_mu);
+    assert(hex_mac_image_ocr_start((const uint8_t *)valid, valid_len) == 0u);
+
+    // Full worker cap refuses too.
+    pthread_mutex_lock(&g_ocr_mu);
     g_ocr.in_flight = HEX_OCR_MAX_WORKERS;
     pthread_mutex_unlock(&g_ocr_mu);
     assert(hex_mac_image_ocr_start((const uint8_t *)valid, valid_len) == 0u);

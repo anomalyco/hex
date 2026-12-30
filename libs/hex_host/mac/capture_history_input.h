@@ -146,9 +146,10 @@ static inline void ch_apply_state(HexChView *v, uint64_t kind, uint64_t code, NS
             NSRange nl = [s rangeOfString:@"\n"];
             ChItem *it = ch_find(v, nl.location == NSNotFound ? s : [s substringToIndex:nl.location]);
             if (!it) return;
-            if (code) { it->ocr = nl.location == NSNotFound ? @"" : [s substringFromIndex:NSMaxRange(nl)]; it->ocrState = CH_OCR_DONE; it->ocrFailed = NO; ch_item_refresh(it); }
+            if (code == 2) { it->ocrState = CH_OCR_PENDING; it->ocrFailed = NO; }
+            else if (code == 1) { it->ocr = nl.location == NSNotFound ? @"" : [s substringFromIndex:NSMaxRange(nl)]; it->ocrState = CH_OCR_DONE; it->ocrFailed = NO; ch_item_refresh(it); }
             else { it->ocrState = it->ocr.length ? CH_OCR_DONE : CH_OCR_IDLE; it->ocrFailed = YES; }
-                    ch_refilter(v);
+            ch_refilter(v);
             break;
         }
     }

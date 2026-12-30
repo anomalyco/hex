@@ -188,6 +188,11 @@ priv fn cap_ocr_cache_list(mut db: bsqlite.Database) -> Vec<CaptureOcrCacheEntry
     cap_ocr_select_cache(mut db, "SELECT ${CAP_OCR_CACHE_COLS} FROM capture_ocr_cache ORDER BY path ASC", []) ?? []
 }
 
+/// Lists indexed entries without loading their text bodies (for freshness checks).
+priv fn cap_ocr_cache_meta(mut db: bsqlite.Database) -> Vec<CaptureOcrCacheEntry> needs { std.sys.Fs } {
+    cap_ocr_select_cache(mut db, "SELECT path, mtime_ms, size_bytes, '' FROM capture_ocr_cache ORDER BY path ASC", []) ?? []
+}
+
 /// Lists indexed paths without loading their text.
 priv fn cap_ocr_cache_paths(mut db: bsqlite.Database) -> Vec<str> needs { std.sys.Fs } {
     select_audio_paths(mut db, "SELECT path FROM capture_ocr_cache", 0, false) ?? []
@@ -572,40 +577,6 @@ priv fn ch_http_body(res: AsyncHttpPoll) -> Option<str> {
         AsyncHttpPoll.Done { status, body } => if status >= 200 && status < 300 { .Some(body.clone()) } else { .None }
         AsyncHttpPoll.Pending | AsyncHttpPoll.Failed => .None
     }
-}
-
-/// Saves a copy of `src` to `dst` through a sibling temp file so a failed write keeps `dst` intact.
-priv fn ch_copy_file(src: str, dst: str) -> bool needs { std.sys.Fs } {
-    if path_eq(src, dst) { return true }
-    if rst_is_symlink(dst) || !caph_is_regular_nonlink(src) { return false }
-    let (pid, nonce) = std.sys.Fs.temp_seed("capture-export")
-    let tmp = "${dst}.${pid}.${nonce}.tmp"
-    let ok: bool = try {
-        let bytes: Vec<u8> = std.sys.Fs.read(src)?
-        std.sys.Fs.write(tmp, bytes)?
-        std.sys.Fs.rename(tmp, dst)?
-        true
-    } catch { std.sys.IoError { .. } => false }
-    if !ok { let _ = (try std.sys.Fs.remove(tmp)).is_ok() }
-    ok
-}
-
-priv fn ch_save_report(ok: bool) needs { hex_host.StatusHost } {
-    if ok { ch_toast(CH_TOAST_OK, "Saved") } else { ch_toast(CH_TOAST_ERR, "Couldn't save") }
-}
-
-/// Fallback Save As for when the native window does not run its own save panel.
-priv fn ch_save_as_file(row: CapturesUiRow) needs { hex_host.StatusHost, std.sys.Fs } {
-    let base = path_basename(row.path)
-    let parts = base.split(".")
-    let ext = if parts.len() > 1 { std.text.lower(parts[parts.len() - 1]) } else { "" }
-    let .Some(dst) = host_pick_save_file("Save As", base, ext) else { return }
-    ch_save_report(ch_copy_file(row.path, dst))
-}
-
-priv fn ch_save_as_text(item: CaptureOcrItem, tz: i64) needs { hex_host.StatusHost, std.sys.Fs } {
-    let .Some(dst) = host_pick_save_file("Save Text", "${ch_ocr_item_name(item, tz)}.txt", "txt") else { return }
-    ch_save_report(rst_write_atomic(dst, item.text))
 }
 
 // ---------------------------------------------------------------------------
