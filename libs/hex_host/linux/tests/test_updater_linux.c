@@ -56,7 +56,7 @@ int main(void) {
     assert(mkdtemp(dir) != NULL);
     assert(hex_mac_linux_dir_replaceable((const uint8_t *)dir, strlen(dir)) == 0);
 
-    char p[512];
+    char p[1024];
     snprintf(p, sizeof(p), "%s/bin", dir); assert(mkdir(p, 0755) == 0);
     snprintf(p, sizeof(p), "%s/lib", dir); assert(mkdir(p, 0755) == 0);
     snprintf(p, sizeof(p), "%s/share", dir); assert(mkdir(p, 0755) == 0);
@@ -81,7 +81,7 @@ int main(void) {
     snprintf(p, sizeof(p), "%s/%s/share/blood-hex/VERSION", stg, TOP_DIR); write_f(p, "4.0.0-beta.28\n", 0644);
 
     // Rollback test: symlink at staged lib/libwgpu_native.so forces rollback.
-    char sym[512];
+    char sym[1024];
     snprintf(sym, sizeof(sym), "%s/%s/lib/libwgpu_native.so", stg, TOP_DIR);
     assert(symlink("/etc/hosts", sym) == 0);
     uint8_t out[512] = { 0 };

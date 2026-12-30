@@ -149,8 +149,9 @@ elif [ "$(uname -s)" = Linux ]; then
   "$LIN_TEST_DIR/test_portal_linux"
   "$CC" "${LIN_CFLAGS[@]}" ${LIN_SAN_FLAGS[@]+"${LIN_SAN_FLAGS[@]}"} \
     libs/hex_host/linux/updater_linux.c libs/hex_host/linux/util_linux.c \
+    libs/hex_host/linux/runtime_linux.c \
     libs/hex_host/linux/tests/test_updater_linux.c \
-    -o "$LIN_TEST_DIR/test_updater_linux"
+    -lm -ldl -o "$LIN_TEST_DIR/test_updater_linux"
   "$LIN_TEST_DIR/test_updater_linux"
   "$CC" "${LIN_CFLAGS[@]}" -DHX_EVDEV_DIR='""' ${LIN_SAN_FLAGS[@]+"${LIN_SAN_FLAGS[@]}"} \
     libs/hex_host/linux/util_linux.c libs/hex_host/linux/runtime_linux.c \
@@ -275,6 +276,6 @@ elif hex_is_windows; then
     echo "test.sh: Windows C11 host test suite(s) failed: ${WIN_FAILED[*]}" >&2
     exit 1
   fi
-  echo "test.sh: all 12 Windows C11 host test suites passed."
+  echo "test.sh: all 13 Windows C11 host test suites passed."
 fi
 
