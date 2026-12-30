@@ -4,7 +4,8 @@
 // CHECKED. Keep to what those pages say, and update the date with the facts.
 // scripts/pages.ts writes the pages and their cards at build.
 import { withBase } from "./base"
-import { about, breadcrumbs, faqPage, GET_HEX, hexApp, questions, STYLE, type Question } from "./intent"
+import { nextComparison } from "./footer"
+import { breadcrumbs, faqPage, GET_HEX, hexApp, questions, STYLE, type Question } from "./intent"
 import { escape, MARK, shell } from "./labs"
 
 export const CHECKED = "November 28, 2026"
@@ -95,7 +96,9 @@ export const SUPERWHISPER: Comparison = {
   title: "Hex vs Superwhisper: a free, open-source alternative",
   description:
     "Hex and Superwhisper both run speech models on your computer. Hex is free and open source, with Parakeet included, meetings on Mac, Windows, and Linux, and X11 support on Linux.",
-  lede: "Both run a speech model on your computer and type into any app. Hex is free and open source, with nothing behind a paywall. Superwhisper is free with local Whisper models, and Pro adds Parakeet, cloud models, and AI modes.",
+  // (Three lines at the desktop sizes, as the other two comparisons' are: clicking the name in the headline goes from one
+  // comparison to the next, and what is under this paragraph must not jump.)
+  lede: "Both run a speech model on your computer and type into any app. Hex is free and open source, with no paywall. Superwhisper is free with local Whisper models. Pro adds Parakeet, cloud models, and AI modes.",
   rows: [
     ["Source code", "Open source (MIT)", "Closed"],
     ["Price", "Free, everything included", "Free with local Whisper models. Pro is $8.49 a month, $84.99 a year, or $249.99 once"],
@@ -225,10 +228,17 @@ export function renderComparison(comparison: Comparison, origin: string): string
     ? `<figure class="vs__art"><img src="${escape(comparison.art.src)}" alt="${escape(comparison.art.alt)}" width="${comparison.art.width}" height="${comparison.art.height}" fetchpriority="high"></figure>\n`
     : ""
 
+  // The other product's name in the headline is a link to the next comparison, in the footer's order and round again:
+  // click it and the name changes in place (the pages cross-fade, and the headline stands at the same place on each).
+  const next = nextComparison(comparison.path)
+  const other = next
+    ? `<a class="vs__next" href="${next.href}" title="Next comparison: ${escape(next.label)}" aria-label="${name}. Next comparison: ${escape(next.label)}">${name}</a>`
+    : name
+
   const body = `<div class="intent">
 <div class="vs">
 ${art}<p class="eyebrow">Compare</p>
-<h1 class="vs__title">Hex <span class="vs__vs">vs</span> ${name}</h1>
+<h1 class="vs__title">Hex <span class="vs__vs">vs</span> ${other}</h1>
 <p class="lede">${comparison.lede}</p>
 ${GET_HEX}
 </div>
@@ -250,7 +260,6 @@ ${fits}
 
 ${questions(comparison.questions)}
 
-${about(comparison.path)}
 </div>`
 
   return shell(
@@ -272,6 +281,6 @@ ${about(comparison.path)}
       },
     },
     body,
-    { crumb: { href: comparison.path, label: `vs ${comparison.name}` }, style: STYLE },
+    { style: STYLE },
   )
 }

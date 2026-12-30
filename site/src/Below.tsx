@@ -4,7 +4,7 @@
 // index.html's FAQPage carries the same questions and answers (seo.test.ts).
 import type { ReactNode } from "react"
 import { withBase } from "./base"
-import signature from "./footer-signature.svg"
+import { siteFooter } from "./footer"
 
 const FACTS = [
   { term: "Open source", detail: "MIT licensed" },
@@ -72,10 +72,13 @@ const QUESTIONS: { question: string; answer: ReactNode }[] = [
   },
 ]
 
+// A plus of two bars. When its question opens, the upright bar draws in to its middle and the plus is a minus
+// (styles.css, .faq__upright), as on the OpenCode site: two hairlines with square ends.
 function PlusIcon() {
   return (
-    <svg aria-hidden="true" className="faq__mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round">
-      <path d="M12 5.5v13M5.5 12h13" />
+    <svg aria-hidden="true" className="faq__mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.5} shapeRendering="crispEdges">
+      <path d="M4.5 12h15" />
+      <path className="faq__upright" d="M12 4.5v15" />
     </svg>
   )
 }
@@ -124,31 +127,7 @@ export default function Below() {
         </section>
       </section>
 
-      <footer className="site-footer">
-        <nav className="site-footer__links" aria-label="More about Hex">
-          <a href={withBase("/changelog")}>Changelog</a>
-          <a href={withBase("/meetings/")}>Meetings</a>
-          <a href={withBase("/mcp")}>MCP</a>
-          <a href={withBase("/mac")}>Mac</a>
-          <a href={withBase("/windows")}>Windows</a>
-          <a href={withBase("/linux")}>Linux</a>
-          <a href={withBase("/iphone")}>iOS</a>
-          <a href={withBase("/android")}>Android</a>
-          <a href="https://github.com/anomalyco/hex">GitHub</a>
-          <a href={withBase("/llms.txt")}>llms.txt</a>
-        </nav>
-        <nav className="site-footer__links site-footer__links--compare" aria-label="Compare Hex">
-          <a href={withBase("/vs-wispr-flow")}>Hex vs Wispr Flow</a>
-          <a href={withBase("/vs-superwhisper")}>Hex vs Superwhisper</a>
-          <a href={withBase("/vs-granola")}>Hex vs Granola</a>
-        </nav>
-        <div className="copyright">
-          <img src={signature} alt="" aria-hidden="true" width={163} height={64} />
-          <p>
-            ©2026 <a href="https://anoma.ly">Anomaly</a>. All rights reserved.
-          </p>
-        </div>
-      </footer>
+      <div className="site-footer-host" dangerouslySetInnerHTML={{ __html: siteFooter() }} />
     </>
   )
 }

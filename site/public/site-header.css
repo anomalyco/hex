@@ -1,0 +1,15 @@
+/* The kit fixes each mark to the viewport. Add equal outer margins on wide
+   screens, keeping its safe-area padding and full-width scroll backdrop. */
+:root {
+  --hex-nav-width: 1920px;
+  --hex-nav-inset: max(0px, (100% - var(--hex-nav-width)) / 2);
+}
+
+.anomaly-nav {
+  margin-left: var(--hex-nav-inset);
+}
+
+.anomaly-github,
+.header .sound {
+  margin-right: var(--hex-nav-inset);
+}

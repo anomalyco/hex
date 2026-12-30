@@ -27,10 +27,16 @@ const oval = (c, x, y, rx, ry, a = 0) => { c.beginPath(); c.ellipse(x, y, rx, ry
 const disc = (c, x, y, r) => { c.beginPath(); c.arc(x, y, r, 0, TAU) }
 const stops = (g, ...s) => { for (let i = 0; i < s.length; i += 2) g.addColorStop(s[i], s[i + 1]); return g }
 const MINT = [0.2, 0.95, 0.56]
+// The softbox's window (the HEADS shader has the same four): how far out its middle is (1 the head's edge), half its
+// thickness, where it is round the head (radians from straight up, toward the left) and half its length.
+const SHINE = [0.9, 0.034, 0.576, 0.24]
 // Where the softbox hangs, as an angle on the egg (upper left).
-const SOFTBOX = Math.atan2(-0.748, -0.664)
+const SOFTBOX = -Math.PI / 2 - SHINE[2]
 // Scratch for every outline (eggs, lids, mouths, filaments, swollen boxes): allocated once.
 const PX = new Float32Array(512), PY = new Float32Array(512)
+// The brow's shape, a gentle taper (heads.wgsl has the same numbers as BROW_...): it is as thick as the head's own brow
+// weight times w from its inner end to `from` of the way along, and from there eases down to `out` of that at its outer end.
+const BROW = { w: 1.04, from: 0.2, out: 0.6 }
 const EGG = 48
 // A polyline through the scratch points from..to (exclusive), optionally shifted.
 function line(c, from, to, dy = 0) {
@@ -397,9 +403,10 @@ export class Canvas2DRenderer {
       c.scale(rx, ry)
       c.lineCap = 'round'
       c.globalAlpha = ga * sb * 0.1
-      c.beginPath(); c.arc(0, 0, 0.8, a0 - 0.24, a0 + 0.24); stroke(c, '#f2f6ff', 0.2)
+      const reach = (SHINE[3] - 0.75 * SHINE[1]) / SHINE[0]
+      c.beginPath(); c.arc(0, 0, SHINE[0], a0 - reach - 0.03, a0 + reach + 0.03); stroke(c, '#f2f6ff', 4 * SHINE[1])
       c.globalAlpha = ga * sb * 0.9
-      c.beginPath(); c.arc(0, 0, 0.8, a0 - 0.23, a0 + 0.2); stroke(c, '#f2f6ff', 0.075)
+      c.beginPath(); c.arc(0, 0, SHINE[0], a0 - reach - 0.02, a0 + reach - 0.01); stroke(c, '#f2f6ff', 1.5 * SHINE[1])
       c.globalAlpha = ga * sb * 0.4
       oval(c, Math.cos(a1) * 0.83, Math.sin(a1) * 0.83, 0.075, 0.04, a1 + Math.PI / 2); fill(c, '#c8ccd6')
       c.restore()
@@ -544,33 +551,44 @@ export class Canvas2DRenderer {
     c.restore()
   }
 
-  // A brow: an arched, tapered tube (thinner at its outer end), with its shadow on the forehead.
+  // A brow: one smooth stroke, a gentle taper, with its shadow on the forehead. Its centre line is a single arc (from
+  // its inner end over its crest to its outer end); each end is a half circle as thick as the brow is there
+  // (heads.wgsl: browAt, and BROW above).
   brow(o, side, sp, keyK) {
     const c = this.ctx, f = this.f, ga = c.globalAlpha, right = side > 0, browK = f[o + F.BROWS]
-    const up = f[o + (right ? F.UPR : F.UPL)], a = f[o + (right ? F.ANGR : F.ANGL)] * 0.62, arch = f[o + (right ? F.ARCHR : F.ARCHL)]
+    const up = f[o + (right ? F.UPR : F.UPL)], a = f[o + (right ? F.ANGR : F.ANGL)] * 0.62, arch = Math.max(f[o + (right ? F.ARCHR : F.ARCHL)], 0.03)
     const size = f[o + F.EYE] * (1 + side * f[o + F.UNEVEN]), Xx = side * Math.cos(a), Xy = -Math.sin(a), Yx = side * Math.sin(a), Yy = Math.cos(a)
-    const bx = side * (sp + 0.012), by = -0.105 - 0.29 * size - 0.05 - up * 0.12, L = 0.172, T = 0.05 * f[o + F.WEIGHT]
-    // Upper edge out, lower edge back; the stroke's round joins make the round ends.
-    for (let n = 0; n < 22; n++) {
-      const pass = n > 10 ? 1 : 0, x = pass ? 1 - (n - 11) / 5 : -1 + n / 5
-      const yc = -arch * L * (1 - x * x), th = T * 0.55 * mix(1, 0.62, sstep(-0.3, 1, x)) * (pass ? 1 : -1)
-      PX[n] = bx + Xx * x * L + Yx * (yc + th)
-      PY[n] = by + Xy * x * L + Yy * (yc + th)
+    const bx = side * (sp + 0.012), by = -0.105 - 0.29 * size - 0.05 - up * 0.12, L = 0.172, T = 0.05 * f[o + F.WEIGHT] * BROW.w
+    // The upper edge out (0..20), round the outer end, the lower edge back, round the inner end. In the brow's own
+    // axes (u along it, v down across it), then onto the face.
+    let n = 0
+    const put = (u, v) => { PX[n] = bx + Xx * u + Yx * v; PY[n++] = by + Xy * u + Yy * v }
+    const at = (t) => {
+      const k = 1 - t, u = -L * k * k + 0.12 * L * k * t + L * t * t, v = -4 * arch * L * k * t
+      const tu = 2.12 * L * k + 1.88 * L * t, tv = -4 * arch * L * (k - t), len = Math.hypot(tu, tv)
+      return [u, v, -tv / len, tu / len, T * mix(1, BROW.out, sstep(BROW.from, 1, t))]
     }
-    c.lineJoin = 'round'
+    for (let i = 0; i <= 20; i++) { const [u, v, nu, nv, w] = at(i / 20); put(u - nu * w, v - nv * w) }
+    for (let end = 1; end >= 0; end--) {
+      const [u, v, nu, nv, w] = at(end), a0 = Math.atan2(nv, nu) + (end ? -Math.PI : 0)
+      for (let j = 1; j < 8; j++) put(u + Math.cos(a0 + (j / 8) * Math.PI) * w, v + Math.sin(a0 + (j / 8) * Math.PI) * w)
+      if (end) for (let i = 20; i >= 0; i--) { const [u2, v2, nu2, nv2, w2] = at(i / 20); put(u2 + nu2 * w2, v2 + nv2 * w2) }
+    }
     for (let k = 0; k < 2; k++) {
       c.save()
       if (!k) c.translate(0.016, 0.04)
-      line(c, 0, 22)
+      line(c, 0, n)
       c.closePath()
       c.globalAlpha = ga * browK * (k ? 1 : 0.55)
-      const col = k ? rgba(0.84 * keyK, 0.83 * keyK, 0.79 * keyK) : '#000'
-      fill(c, col)
-      stroke(c, col, T * 0.9)
+      fill(c, k ? rgba(0.84 * keyK, 0.83 * keyK, 0.79 * keyK) : '#000')
       c.restore()
     }
     c.globalAlpha = ga * browK
-    line(c, 1, 10); stroke(c, rgba(1, 1, 1, 0.3 * keyK), T * 0.4) // lit along its top
+    // (Lit along its top: a line a little inside the upper edge.)
+    n = 0
+    for (let i = 3; i <= 17; i++) { const [u, v, nu, nv, w] = at(i / 20); put(u - nu * w * 0.5, v - nv * w * 0.5) }
+    c.lineCap = 'round'
+    line(c, 0, n); stroke(c, rgba(1, 1, 1, 0.3 * keyK), T * 0.36)
     c.globalAlpha = ga
   }
 

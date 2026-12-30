@@ -7,8 +7,8 @@
 }
 
 :root {
-  color-scheme: dark;
-  --bg: #101011;
+  color-scheme: only dark;
+  --bg: #070707;
   --paper: #f2f1ed;
   --muted: #adadb1;
   --rule: #ffffff18;
@@ -62,7 +62,8 @@ kbd { font: 530 .82em/1 "Inter Variable", system-ui, sans-serif; display: inline
   display: grid;
   grid-template-rows: auto 1fr auto;
   min-height: 100svh;
-  background: radial-gradient(ellipse 46% 56% at 73% 45%, #1d1c1b 0%, #111112 54%, #0c0c0d 100%);
+  /* The stage light sits on the site's #070707 ground, as on Dictation and Meetings. */
+  background: radial-gradient(ellipse 46% 56% at 73% 45%, #141413 0%, #080808 54%, #070707 100%);
   user-select: none;
   -webkit-user-select: none;
 }

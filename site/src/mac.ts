@@ -3,7 +3,7 @@
 // shortcut, Meetings, Annotate, and the iPhone keyboard. Every claim is checked
 // against docs/ and the iPhone page (src/iphone.ts).
 import { IOS_PATH, withBase } from "./base"
-import { about, breadcrumbs, download, faqPage, hexApp, questions, STYLE, type Question } from "./intent"
+import { breadcrumbs, download, faqPage, hexApp, questions, STYLE, type Question } from "./intent"
 import { escape, shell } from "./labs"
 import { copy, COPY_SCRIPT } from "./mcp"
 
@@ -110,7 +110,6 @@ hex mcp                         <span class="dim"># meetings for your coding age
 
 ${questions(QUESTIONS)}
 
-${about(MAC_PATH)}
 </div>
 ${COPY_SCRIPT}`
 
@@ -140,6 +139,6 @@ ${COPY_SCRIPT}`
       },
     },
     body,
-    { crumb: { href: MAC_PATH, label: "Mac" }, style: STYLE },
+    { style: STYLE },
   )
 }

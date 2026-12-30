@@ -21,7 +21,7 @@ export const F = {
   OPEN: 32, WIDE: 33, ROUND: 34, SMILE: 35, SMIRK: 36, TONGUE: 37, JAW: 38, RIMR: 40, RIMG: 41, RIMB: 42, RIMS: 43, GLASSES: 44, GLOSS: 45, EMERALD: 46, ALPHA: 47,
   RX: 48, RY: 49, STRETCH: 50, RIMANG: 51, VX: 52, VY: 53, VGROW: 54, TVX: 56, TVY: 57, TVW: 58, TVH: 59, SEED: 60, TIME: 61, KEY: 62, WARM: 63,
   FLESH: 64, BREATH: 65, BEAT: 66, LIQUID: 67, THIRD: 69, SURGE: 71, ENTRYX: 72, ENTRYY: 73, FUSE: 74, SEAMSIDE: 75, SEAMY: 76, HAT: 77, TAPER: 78, INMASS: 79,
-  META: 80, CHIMERA: 81, PANIC: 82, DRIP: 83, XEYES: 84, BROWS: 85, REAL: 86, CROOK: 87, PODS: 88, PODA: 89, SUNK: 90, UNEVEN: 92, CRACK: 93, HUE: 94,
+  META: 80, CHIMERA: 81, PANIC: 82, DRIP: 83, XEYES: 84, BROWS: 85, REAL: 86, CROOK: 87, PODS: 88, PODA: 89, SUNK: 90, UNEVEN: 92, CRACK: 93, HUE: 94, NEUTRAL: 95,
 }
 
 const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v)
@@ -713,6 +713,8 @@ export class Stage {
       // No two eyes in it are the same size.
       frame[o + F.UNEVEN] = isMe ? 0 : [0.16, -0.2, 0.1, -0.13][i] * smooth(mt * 1.4) + (Cst.lid ? 0.03 : 0)
       frame[o + F.HUE] = i
+      // (The hero's studio is neutral: white whites and no warm grade. The four on the call keep the show's light.)
+      frame[o + F.NEUTRAL] = Cst.neutral ? 1 : 0
       // The headphones: lowered onto his head, settling with a little overshoot.
       frame[o + F.PODS] = isMe ? seat(phones) : 0
       frame[o + F.PODA] = isMe ? clamp(phones * 3) : 0

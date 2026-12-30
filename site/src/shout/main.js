@@ -11,7 +11,6 @@ import { GpuRenderer } from "./gpu.js"
 import { Words } from "./words.js"
 import { AudioEngine } from "./audio.js"
 import { ScreenBreak } from "./screen-break.js"
-import { setGlow } from "../glow.ts"
 
 const CAPTURE = import.meta.env.VITE_SHOUT_CAPTURE === "1"
 // The poster box is this many head radii wide (head, hair, and halo).
@@ -57,7 +56,8 @@ const v = {
   dprCap: 2,
 }
 
-await Promise.all(['600 26px "Inter Variable"', '800 26px "Inter Variable"', '400 13px "Inter Variable"'].map((f) => document.fonts.load(f)))
+// (The cards' canvas draws with these: Inter, and OpenMono for a card's number, its diff counts and its path.)
+await Promise.all(['600 26px "Inter Variable"', '800 26px "Inter Variable"', '400 13px "Inter Variable"', '500 12.5px "OpenMono"', '400 11px "OpenMono"'].map((f) => document.fonts.load(f)))
 let manifest = null
 let rtime = 0 // real seconds since mount (voice clips and their words run on this clock)
 const audio = new AudioEngine({ clock: () => rtime })
@@ -76,6 +76,9 @@ let W = 0
 let H = 0
 let copyRects = []
 let slot = { x: 0, y: 0, R: 60 }
+// What the burning head must keep between: the switch over it and the headline under it, or, when the show has
+// knocked the headline's words down, the paragraph under that.
+let room = { top: 0, line: 1e9, bottom: 1e9 }
 const titleWords = [...root.querySelectorAll("[data-title-word]")].map((el, idx) => ({
   el,
   idx,
@@ -122,6 +125,16 @@ function measureAvoid() {
   H = r.height
   // Temporarily clear transforms on title words so resting geometry and [data-avoid] rects are exact.
   for (const w of titleWords) if (w.state !== "rest") w.el.style.transform = ""
+
+  const over = (root.querySelector(".section-switch") ?? root.querySelector(".header"))?.getBoundingClientRect()
+  const title = root.querySelector(".hero h1")?.getBoundingClientRect()
+  const under = [...root.querySelectorAll(".hero__copy p")].find((p) => p.offsetHeight > 0)?.getBoundingClientRect()
+  // (The capitals start a fifth of the way down a line of the headline.)
+  room = {
+    top: over ? over.bottom - r.top : 0,
+    line: title ? title.top + Math.min(title.height, 120) * 0.2 - r.top : H,
+    bottom: under ? under.top - r.top : H,
+  }
 
   const rects = []
   let heroL = Infinity
@@ -189,13 +202,21 @@ function resize() {
 }
 const cardScale = () => clamp(W / 1500, 0.56, 1)
 let fourthZoom = { x: 1, v: 0 }
-const headR = () => slot.R * fourthZoom.x
+// The fire of the powered-up head reaches 2.2 radii over its centre and 1.3 under it. A head too large to burn
+// between the switch and the headline is drawn smaller while it burns, by as much as makes it fit.
+const burn = () => lerp(1, clamp((room.line - room.top) / (3.5 * slot.R), 0.6, 1), saiyan)
+const headR = () => slot.R * fourthZoom.x * burn()
 // Phones have no room beside the head, so once the show starts it slides right and the
 // OpenCode window takes the left.
 const narrow = () => W < 640
 let baseShift = 0
 const shiftTarget = () => (narrow() && started ? Math.max(0, W - headR() * 1.45 - 8 - slot.x) : 0)
-const headBase = () => ({ x: slot.x + baseShift, y: slot.y + (fourthZoom.x - 1) * slot.R * 0.22 })
+// Where the head stands nearer the switch than its fire is tall, it sinks by the difference while it burns, and
+// comes back up when the fire is out.
+const headBase = () => {
+  const y = slot.y + (fourthZoom.x - 1) * slot.R * 0.22
+  return { x: slot.x + baseShift, y: y + Math.max(0, room.top + 2.2 * headR() - y) * saiyan }
+}
 
 // Only during the Tommy-gun spin / screen-break finale may cards or debris overlap the hero copy;
 // at all other times (and again in "after" / reset) the hero copy + download stack is a hard exclusion zone.
@@ -437,7 +458,8 @@ function freeSpot(c, want) {
     }
     const dx = Math.max(Math.abs(x - hp.x) - hw, 0)
     const dy = Math.max(Math.abs(y - hp.y) - hh, 0)
-    const core = R * lerp(1.9, 1.15, overlap)
+    // Clear of the head by the same distance as when the head was half this size (then 1.9 to 1.15 radii).
+    const core = R * lerp(1.35, 1, overlap)
     if (Math.hypot(dx, dy) < core) continue
     if (overlapsAvoid(x, y, hw, hh)) continue
     let hits = 0
@@ -788,14 +810,14 @@ function explodeKeycap(rect, key = "option") {
   const hp = headPos()
   const kx = rect && rect.width > 0 ? rect.left - r.left + rect.width / 2 : hp.x
   const ky = rect && rect.height > 0 ? rect.top - r.top + rect.height / 2 : hp.y + headR() * 1.55
-  const kw = rect && rect.width > 0 ? rect.width : 124
-  const kh = rect && rect.height > 0 ? rect.height : 102
+  const kw = rect && rect.width > 0 ? rect.width : 110
+  const kh = rect && rect.height > 0 ? rect.height : 110
 
   // 1. Textured keycap atlas slot fractured into Voronoi chunks (cap face with the
   // selected OS's legend, bevels, amber LED)
   const kc = cards.makeKeycap(key)
   if (kc) {
-    const cols = 6
+    const cols = 5
     const rows = 4
     const ew = kc.sw
     const eh = kc.sh
@@ -919,14 +941,14 @@ function explodeKeycap(rect, key = "option") {
   head.blink = 1
 }
 
-// ─── Title ("Speak. It appears.") Physics Destruction & Recovery ───────────────
+// ─── Title (the h1's words) Physics Destruction & Recovery ─────────────────────
 function joltTitleWords() {
   if (reduced) return
   measureAvoid()
   for (const w of titleWords) {
     if (w.state !== "rest") continue
     w.state = "jolted"
-    const side = w.idx === 0 ? -1 : w.idx === 2 ? 1 : 0.35
+    const side = w.idx === 0 ? -1 : w.idx === titleWords.length - 1 ? 1 : 0.35
     w.vx = side * rnd(24, 52)
     w.vy = -rnd(42, 78)
     w.vrot = side * rnd(0.28, 0.55)
@@ -946,7 +968,7 @@ function knockTitleWord(idx) {
   w.state = "falling"
   w.bounces = 0
   w.heat = 1.0
-  const dirX = idx === 0 ? -1 : idx === 2 ? 1 : rnd(-0.45, 0.45)
+  const dirX = idx === 0 ? -1 : idx === titleWords.length - 1 ? 1 : rnd(-0.45, 0.45)
   w.vx = dirX * rnd(105, 220)
   w.vy = -rnd(260, 410)
   w.vrot = (dirX >= 0 ? 1 : -1) * rnd(2.2, 4.6)
@@ -1547,18 +1569,29 @@ function updateHead(dt) {
     wobble = (1 - smooth(0, 3.4, k)) * (reduced ? 0 : 1)
   }
 
-  const zoomTarget =
-    blastStage === "stare"
-      ? 1.26
-      : blastStage === "cracking"
-        ? 1.34
-        : blastStage === "shattered"
-          ? 1.28
-          : 1.0
+  // The stare brings the head forward. A large head has less room over and under it, so it comes forward by the
+  // distance a head of 70 px radius did (26 to 34 % of that), not by the same share of its own size, and no
+  // further than fits, fire and all (4 radii), between the switch and the paragraph.
+  const zoomBy = clamp(70 / slot.R, 0.4, 1)
+  const zoomTarget = Math.min(
+    Math.max(1, (room.bottom - room.top) / (4 * slot.R * burn())),
+    1 +
+      zoomBy *
+        (blastStage === "stare"
+          ? 0.26
+          : blastStage === "cracking"
+            ? 0.34
+            : blastStage === "shattered"
+              ? 0.28
+              : 0),
+  )
   spring(fourthZoom, zoomTarget, 2.2, 0.78, dt)
 
   const fast = blastStage ? 1.6 : 1
-  const d = head.dir
+  // At rest the head starts as its still has it, looking straight ahead, and holds that while the still fades out over
+  // it (240 ms); then it turns to what it looks at. So the change from the picture to the live head shows nothing.
+  const wake = started ? 1 : smooth(0.3, 0.9, time)
+  const d = { x: head.dir.x * wake, y: head.dir.y * wake }
   spring(head.anger, anger, 1.6 * fast, 1, dt)
   spring(head.stretch, stretch, 4.2, 0.38, dt)
   spring(head.mouth, mouth, 9, 0.55, dt)
@@ -1829,12 +1862,15 @@ function startFire() {
     for (const w of take.words) setTimeout0(start + w.t, () => fireWord(w.text))
     at += take.dur + 0.05
   }
-  // Knock the three h1 title words ("Speak.", "It", "appears.") loose during the Tommy-gun barrage
-  ;[
-    { idx: 0, delay: 2.1, word: "SPEAK!" },
-    { idx: 1, delay: 4.6, word: "IT!" },
-    { idx: 2, delay: 7.1, word: "BOOM!" },
-  ].forEach(({ idx, delay, word }) => {
+  // Knock the h1's title words loose one by one during the Tommy-gun barrage, from 2.1 s to 7.1 s: each is hit by
+  // its own word shouted back ("YOU!", "SPEAK!", "IT!"), the last by "BOOM!".
+  titleWords
+    .map((tw, idx, all) => ({
+      idx,
+      delay: all.length > 1 ? 2.1 + (5 * idx) / (all.length - 1) : 2.1,
+      word: idx === all.length - 1 ? "BOOM!" : `${(tw.el.textContent || "").replace(/[^\p{L}\p{N}' ]/gu, "").trim().toUpperCase()}!`,
+    }))
+    .forEach(({ idx, delay, word }) => {
     setTimeout0(delay, () => {
       if (reduced || !titleWords[idx]) return
       measureAvoid()
@@ -1848,7 +1884,7 @@ function startFire() {
         onPop: () => knockTitleWord(idx),
       })
     })
-  })
+    })
   setTimeout0(Math.max(at, F.end - F.fire), finalBlast)
 }
 
@@ -2439,7 +2475,6 @@ on(root, "pointerdown", (e) => {
 let last = performance.now()
 let raf = 0
 let idleTimer = 0
-const keycap = root.querySelector(".keycap")
 let visible = true
 let idleAcc = 0
 const IDLE_STEP = 1 / 31
@@ -2455,8 +2490,6 @@ const frame = (now) => {
     if (idleAcc >= IDLE_STEP) {
       step(idleAcc)
       idleAcc = 0
-      // The key's glow pulse moves in the head's frame (../glow.ts).
-      if (keycap) setGlow(keycap, now)
     }
   }
   if (!visible || document.hidden || (reduced && !started)) return
@@ -2494,6 +2527,10 @@ const ro = new ResizeObserver(() => {
 })
 ro.observe(root)
 for (const el of root.querySelectorAll(".hero, .hero__copy, .hero__action")) ro.observe(el)
+// The headline gets shorter inside an unchanged hero when the key leaves it on a phone: only what the cards
+// avoid changes then.
+const roLine = new ResizeObserver(() => measureAvoid())
+for (const el of root.querySelectorAll(".hero h1")) roLine.observe(el)
 resize()
 if (reduced) head.smile.x = 1
 step(0)
@@ -2583,6 +2620,7 @@ return {
     off.abort()
     io.disconnect()
     ro.disconnect()
+    roLine.disconnect()
     screenBreak.destroy()
     if (raf) cancelAnimationFrame(raf)
     raf = 0
