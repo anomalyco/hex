@@ -42,6 +42,9 @@ priv fn close_live_capture(mut rt: LiveCaptureRuntime) needs { ui.WindowHost, he
     close_blood_shot_editor(mut rt)
     host_shot_editor_close()
     host_rec_editor_close()
+    if rt.history_bridge.open { host_capture_history_close() }
+    rt.history_bridge.open = false
+    rt.history_bridge.pinned_paths.clear()
     host_pin_close_all()
     host_thumb_clear()
     let picker = CapturePicker {}
@@ -734,6 +737,7 @@ priv fn capture_apply_clear_private_action(mut app: LiveRuntime, act: CaptureSet
                 }
                 let _ = captures_evict_thumb_paths(mut app.history.captures, mut app.companion, removed.view_of())
             }
+            app.capture.history_bridge.clear_cache_pending = true
             app.history.captures.needs_refresh = true
             refresh_captures_ui_at(mut app, now_ms)
             app.history.status_note = capture_clear_private_note(moved, failed)

@@ -124,6 +124,7 @@ priv fn init_schema(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqli
         if seeded.len() == 0 {
             let _ = db.exec("INSERT OR IGNORE INTO transcript_stats (id, total_dictations, total_words, total_audio_ms, total_audio_bytes) SELECT 1, COUNT(*), COALESCE(SUM(word_count), 0), COALESCE(SUM(duration_ms), 0), COALESCE(SUM(audio_bytes), 0) FROM transcripts")?
         }
+        cap_ocr_init_schema(mut db)?
         let _ = db.exec("COMMIT")?
         .None
     } catch {
