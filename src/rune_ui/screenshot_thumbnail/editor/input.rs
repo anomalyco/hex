@@ -293,6 +293,23 @@ impl Editor {
                 self.draft = Some(Mark::Ink(Ink::new(Tool::Pen, at, style)));
                 self.gesture = Some(Gesture::Pen);
             }
+            Tool::Step => {
+                // Pressing a marker moves it rather than stacking another.
+                if let Some(Hit::Ink(index)) = stack::hit(self, at, scale)
+                    && self.is_step_mark(index)
+                {
+                    self.begin_mark_move(index, at);
+                    return;
+                }
+                self.select_mark(None);
+                self.draft = Some(self.next_step(at));
+                self.gesture = Some(Gesture::Draw {
+                    tool: Tool::Step,
+                    start: at,
+                    pointer: at,
+                    shift: false,
+                });
+            }
             tool @ (Tool::Line
             | Tool::Arrow
             | Tool::Box
@@ -691,7 +708,10 @@ impl Editor {
             }
         }
         if let Some(Mark::Ink(ink)) = &mut self.draft {
-            if ink.points.len() >= 2 {
+            if tool == Tool::Step {
+                // The marker follows the pointer until it is let go.
+                ink.points = vec![end];
+            } else if ink.points.len() >= 2 {
                 ink.points[1] = end;
             } else if ink.points.len() == 1 {
                 ink.points.push(end);

@@ -30,6 +30,7 @@ mod recording;
 mod render;
 mod shortcuts;
 mod stack;
+mod step;
 mod style;
 mod text;
 mod toolbar;
@@ -202,6 +203,8 @@ pub(crate) struct Editor {
     tool: Tool,
     #[cfg(test)]
     v11_override: Option<bool>,
+    #[cfg(test)]
+    steps_override: bool,
     /// Last applied tool set, so a live Lab change can dismiss hidden fields.
     markup_active: bool,
     /// Keep the last idle canvas geometry while selection changes on pointer down.
@@ -352,6 +355,8 @@ impl Editor {
         self.release_previous();
         #[cfg(test)]
         let v11_override = self.v11_override;
+        #[cfg(test)]
+        let steps_override = self.steps_override;
         let app = self.app.take();
         let window = self.window.take();
         let images = self.images.take();
@@ -360,6 +365,8 @@ impl Editor {
         *self = Self {
             #[cfg(test)]
             v11_override,
+            #[cfg(test)]
+            steps_override,
             shot: Some(shot),
             screen,
             on: true,
@@ -503,6 +510,7 @@ impl Editor {
             || self.gesture.is_some()
             || self.image_drag.is_some()
             || (!self.v11() && !LEGACY_TOOLS.contains(&tool))
+            || (tool == Tool::Step && !self.steps())
         {
             return;
         }
@@ -1135,6 +1143,11 @@ fn poll(s: &mut Editor, now: f64, tx: &mut Tx) -> bool {
             s.select_mark(None);
         }
         s.tool = if markup { Tool::Arrow } else { Tool::Pen };
+        moved = true;
+    }
+    // Turning the Lab off puts its tool away; placed markers stay.
+    if s.tool == Tool::Step && !s.steps() && s.gesture.is_none() {
+        s.pick(Tool::Arrow);
         moved = true;
     }
     if let Some(at) = s.leaving {

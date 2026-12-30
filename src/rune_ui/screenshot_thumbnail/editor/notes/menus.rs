@@ -233,7 +233,7 @@ fn mark_label(i: usize, mark: &Mark) -> String {
         Mark::Ink(ink) => {
             let detail = match ink.tool {
                 Tool::Arrow => ink.comment.as_str(),
-                Tool::Text => ink.text.as_str(),
+                Tool::Text | Tool::Step => ink.text.as_str(),
                 Tool::Box | Tool::Spotlight => tr(ink.style.shape.name()),
                 Tool::Redact => tr(ink.style.redaction.name()),
                 _ => "",
@@ -391,8 +391,9 @@ pub(super) fn help(p: Paint, s: &Editor, l: &Layout) -> El {
         (if mac { "⌘Z" } else { "Ctrl+Z" }, tr("Undo")),
         (if mac { "⇧⌘Z" } else { "Ctrl+Shift+Z" }, tr("Redo")),
     ];
-    for (key, action) in Tool::ALL
-        .into_iter()
+    for (key, action) in s
+        .tools()
+        .iter()
         .map(|tool| (tool.shortcut(), tr(tool.name())))
         .chain(shortcuts)
     {

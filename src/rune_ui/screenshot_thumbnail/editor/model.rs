@@ -24,8 +24,12 @@ pub(crate) struct Model {
     pub(crate) selected: Option<usize>,
     /// How much the area outside Spotlight openings is dimmed.
     pub(crate) dim: u8,
+    /// The number the first step marker gets.
+    pub(super) first_step: u16,
+    /// The last history step is a first-number change more can join.
+    pub(super) first_step_changing: bool,
     /// Remembered drawing options for each tool during this editor session.
-    styles: [Style; Tool::ALL.len()],
+    styles: [Style; Tool::WITH_STEPS.len()],
     /// Whether drawing an arrow opens its comment field automatically.
     arrow_comment: bool,
     /// Slider adjustments coalesce into one history step from press to release.
@@ -38,13 +42,15 @@ pub(crate) struct Model {
 
 impl Default for Model {
     fn default() -> Self {
-        let mut styles = [Style::default(); Tool::ALL.len()];
-        for (slot, tool) in styles.iter_mut().zip(Tool::ALL) {
+        let mut styles = [Style::default(); Tool::WITH_STEPS.len()];
+        for (slot, tool) in styles.iter_mut().zip(Tool::WITH_STEPS) {
             *slot = default_style(tool);
         }
         Self {
             selected: None,
             dim: DEFAULT_DIM,
+            first_step: 1,
+            first_step_changing: false,
             styles,
             arrow_comment: false,
             adjusting: false,
@@ -57,13 +63,13 @@ impl Default for Model {
 fn default_style(tool: Tool) -> Style {
     match tool {
         Tool::Highlight => Style::highlight(),
-        Tool::Text => Style::text(),
+        Tool::Text | Tool::Step => Style::text(),
         _ => Style::default(),
     }
 }
 
 fn slot(tool: Tool) -> usize {
-    Tool::ALL
+    Tool::WITH_STEPS
         .iter()
         .position(|&candidate| candidate == tool)
         .unwrap_or(0)
@@ -102,6 +108,7 @@ impl Model {
     }
 
     pub(super) fn cancel_adjust(&mut self) {
+        self.first_step_changing = false;
         self.adjusting = false;
         self.adjust_before = None;
     }
@@ -113,6 +120,7 @@ impl Editor {
             marks: self.marks.clone(),
             crop: self.crop,
             dim: self.model.dim,
+            first_step: self.model.first_step,
             selected_image: self.selected_image,
         }
     }
@@ -141,6 +149,7 @@ impl Editor {
         self.marks = snap.marks;
         self.crop = snap.crop;
         self.model.dim = snap.dim;
+        self.model.first_step = snap.first_step;
         // Index selection cannot survive restoring or reordering marks; the
         // image layer keeps its stable selection id as before.
         self.model.selected = None;
@@ -405,6 +414,7 @@ impl Editor {
         }
         let before = self.snapshot();
         self.marks.remove(index);
+        self.renumber_steps();
         self.select_mark(None);
         self.image_drag = None;
         self.pending_image_click = None;

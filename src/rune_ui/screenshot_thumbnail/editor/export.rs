@@ -1290,6 +1290,27 @@ mod tests {
     }
 
     #[test]
+    fn a_step_marker_exports_as_a_filled_circle_with_its_number() {
+        if !gpu_available() {
+            return;
+        }
+        let style = Style {
+            color: [36, 119, 237],
+            size: 24,
+            ..Style::text()
+        };
+        let mut ink = Ink::new(Tool::Step, [30.0, 30.0], style);
+        ink.text = "1".into();
+        let rgba = solid_export([60, 60], [200, 200, 200, 255], vec![Mark::Ink(ink)], 0)
+            .render([0, 0, 60, 60])
+            .unwrap();
+        assert_eq!(pixel_at(&rgba, 60, 15, 30), [36, 119, 237, 255]);
+        assert_eq!(pixel_at(&rgba, 60, 13, 13), [200, 200, 200, 255]);
+        let white = (20..40).any(|y| pixel_at(&rgba, 60, 31, y) == [255, 255, 255, 255]);
+        assert!(white, "the number reads on the fill");
+    }
+
+    #[test]
     fn a_highlight_after_a_box_exports_over_the_box() {
         if !gpu_available() {
             return;

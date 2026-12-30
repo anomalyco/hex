@@ -22,10 +22,12 @@ pub(crate) enum Tool {
     Spotlight,
     Redact,
     Text,
+    Step,
     Crop,
 }
 
 impl Tool {
+    /// Every tool but Step, which its Lab adds ([`Self::WITH_STEPS`]).
     pub(crate) const ALL: [Tool; 10] = [
         Tool::Select,
         Tool::Pen,
@@ -36,6 +38,21 @@ impl Tool {
         Tool::Spotlight,
         Tool::Redact,
         Tool::Text,
+        Tool::Crop,
+    ];
+
+    /// [`Self::ALL`] with Step after Text.
+    pub(crate) const WITH_STEPS: [Tool; 11] = [
+        Tool::Select,
+        Tool::Pen,
+        Tool::Line,
+        Tool::Arrow,
+        Tool::Box,
+        Tool::Highlight,
+        Tool::Spotlight,
+        Tool::Redact,
+        Tool::Text,
+        Tool::Step,
         Tool::Crop,
     ];
 
@@ -50,6 +67,7 @@ impl Tool {
             Self::Spotlight => "S",
             Self::Redact => "R",
             Self::Text => "T",
+            Self::Step => "N",
             Self::Crop => "C",
         }
     }
@@ -65,6 +83,7 @@ impl Tool {
             Self::Spotlight => "Spotlight",
             Self::Redact => "Redact",
             Self::Text => "Text",
+            Self::Step => "Step marker",
             Self::Crop => "Crop",
         }
     }
@@ -86,6 +105,7 @@ pub(crate) struct Ink {
     /// Optional dimensionless chord-local `(u, v)` bend for curved arrows.
     pub(crate) bend: Option<[f32; 2]>,
     pub(crate) style: Style,
+    /// What a text mark says, or a step marker's number.
     pub(crate) text: String,
     pub(crate) comment: String,
     /// Optional soft-wrap column width for `Tool::Text`, in shot pixels.
@@ -116,7 +136,7 @@ fn chosen_pt(size: u16, fallback: f32) -> f32 {
 impl Ink {
     pub(crate) fn new(tool: Tool, at: [f32; 2], style: Style) -> Self {
         let points = match tool {
-            Tool::Pen | Tool::Text => vec![at],
+            Tool::Pen | Tool::Text | Tool::Step => vec![at],
             _ => vec![at, at],
         };
         Self {
@@ -149,6 +169,9 @@ impl Ink {
                 self.max_width,
                 scale,
             );
+        }
+        if self.tool == Tool::Step {
+            return super::step::bounds(self.points[0], self.style, scale);
         }
         if self.tool == Tool::Pen {
             let mut x0 = f32::INFINITY;
@@ -209,6 +232,10 @@ impl Ink {
                 shape_contains(self.style.shape, normalized_rect(a, b), at, scale)
             }
             Tool::Box | Tool::Highlight | Tool::Redact | Tool::Text => true,
+            Tool::Step => {
+                let reach = super::step::radius(self.style, scale).max(HIT_PAD_PT * scale);
+                distance(self.points[0], at) <= reach
+            }
             Tool::Spotlight => {
                 let Some((a, b)) = self.endpoints() else {
                     return false;
@@ -262,6 +289,7 @@ impl Ink {
             | Tool::Spotlight
             | Tool::Redact
             | Tool::Text
+            | Tool::Step
             | Tool::Select
             | Tool::Crop => Vec::new(),
         }
@@ -414,7 +442,7 @@ impl Mark {
                 };
                 match ink.tool {
                     Tool::Select | Tool::Crop => false,
-                    Tool::Pen => !ink.points.is_empty(),
+                    Tool::Pen | Tool::Step => !ink.points.is_empty(),
                     Tool::Text => !ink.text.trim().is_empty(),
                     Tool::Line | Tool::Arrow => ink.endpoints().is_some_and(|(a, b)| far(a, b)),
                     Tool::Box | Tool::Highlight | Tool::Spotlight | Tool::Redact => {

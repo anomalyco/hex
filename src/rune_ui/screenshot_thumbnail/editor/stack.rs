@@ -40,6 +40,7 @@ pub(super) fn layer_kind(mark: &Mark) -> LayerKind {
             | Tool::Arrow
             | Tool::Box
             | Tool::Text
+            | Tool::Step
             | Tool::Select
             | Tool::Crop => LayerKind::Vector,
         },

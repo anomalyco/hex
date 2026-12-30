@@ -544,6 +544,9 @@ pub struct LabsSettings {
     /// `screenshots.redaction_strength` (macOS; Labs › Remember redaction
     /// style).
     pub remember_redaction: bool,
+    /// The screenshot editor offers a tool that places numbered markers
+    /// (macOS; Labs › Numbered step markers).
+    pub step_markers: bool,
     /// The local API's `process=global` returns transcripts after Global
     /// mode's output processing.
     pub api_processing: bool,
@@ -899,6 +902,7 @@ impl Default for LabsSettings {
             annotate_arrow_suggestions: false,
             recording_shift_ink: false,
             remember_redaction: false,
+            step_markers: false,
             api_processing: false,
             api_timestamps: false,
             speakers_only: false,

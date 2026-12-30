@@ -785,3 +785,43 @@ fn arrow_picker_stays_open_updates_defaults_and_selected_arrow_and_navigates() {
     set_tool(&mut rt, Tool::Line);
     assert!(rt.find(Picker::Arrow.key()).is_none());
 }
+
+#[test]
+fn step_tool_places_markers_and_its_buttons_set_the_first_number() {
+    let mut s = Editor::still(shot([1440, 500], 1.0), [1680.0, 900.0]);
+    s.steps_override = true;
+    let mut rt = runtime(s);
+    click(&mut rt, "tool-N");
+    assert_eq!(rt.state.active_tool(), Tool::Step);
+    rt.settle_all();
+    rt.frame(0.0);
+    for x in [0.25, 0.5] {
+        let [ix, iy, iw, ih] = rect(&rt, "shot");
+        rt.pointer_down(ix + iw * x, iy + ih * 0.5);
+        rt.frame(0.0);
+        rt.pointer_up(ix + iw * x, iy + ih * 0.5);
+        rt.frame(0.0);
+    }
+    for _ in 0..3 {
+        click(&mut rt, "annotation-first-step-up");
+    }
+    click(&mut rt, "annotation-first-step-down");
+    let numbers: Vec<_> = rt
+        .state
+        .marks
+        .iter()
+        .map(|mark| match mark {
+            super::super::marks::Mark::Ink(ink) => ink.text.as_str(),
+            super::super::marks::Mark::Image(_) => "image",
+        })
+        .collect();
+    assert_eq!(numbers, ["3", "4"]);
+    rt.settle_all();
+    rt.frame(0.0);
+    let [gx, _, gw, _] = rect(&rt, "annotation-options");
+    let [x, _, w, _] = rect(&rt, "annotation-first-step-group");
+    assert!(
+        (x + w - gx - gw).abs() <= 1.0,
+        "the strip fits its controls"
+    );
+}

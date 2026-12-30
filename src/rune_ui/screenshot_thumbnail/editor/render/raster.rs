@@ -17,7 +17,7 @@ use super::super::{Editor, Shot};
 pub(crate) fn is_gpu_ink(ink: &Ink) -> bool {
     matches!(
         ink.tool,
-        Tool::Pen | Tool::Line | Tool::Arrow | Tool::Box | Tool::Text
+        Tool::Pen | Tool::Line | Tool::Arrow | Tool::Box | Tool::Text | Tool::Step
     )
 }
 

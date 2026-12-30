@@ -867,6 +867,9 @@ fn rows(ui: &Ui) -> Vec<Row> {
             // The screenshot editor opens stills only on macOS.
             #[cfg(hex_capture)]
             rows.push(row(Feature::RememberRedaction, Some(&CAMERA)));
+            // Screenshots, and so their editor, are macOS only.
+            #[cfg(hex_capture)]
+            rows.push(row(Feature::StepMarkers, Some(&CAMERA)));
             // macOS 27's SCClipBufferingOutput keeps a rolling 15 s display ring in replayd.
             #[cfg(hex_capture)]
             if Feature::AnnotateReplay.on_this_os() {

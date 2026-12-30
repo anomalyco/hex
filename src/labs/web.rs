@@ -25,6 +25,7 @@ impl Feature {
                     | Self::AnnotateArrowSuggestions
                     | Self::RecordingShiftInk
                     | Self::RememberRedaction
+                    | Self::StepMarkers
             )
     }
 
@@ -144,6 +145,7 @@ mod tests {
             Feature::AnnotateArrowSuggestions,
             Feature::RecordingShiftInk,
             Feature::RememberRedaction,
+            Feature::StepMarkers,
         ] {
             assert!(!feature.on_the_web(), "{}", feature.name());
         }

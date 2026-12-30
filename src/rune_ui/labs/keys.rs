@@ -113,6 +113,7 @@ pub(super) fn row_key(lab: super::Lab) -> &'static str {
         Feature::MiddleMouseDictation => "lab-middle-mouse-dictation",
         Feature::RecordingShiftInk => "lab-recording-shift-ink",
         Feature::RememberRedaction => "lab-remember-redaction",
+        Feature::StepMarkers => "lab-step-markers",
         Feature::HideMeetingMenuBarTimer => "lab-hide-meeting-menu-bar-timer",
         Feature::DictationMenu => "lab-dictation-menu",
         Feature::LiquidGlassHud => "lab-liquid-glass-hud",

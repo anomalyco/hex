@@ -92,9 +92,10 @@ impl Editor {
         };
         let chrome_extra = (bar_left + bar_right - 2.0 * PAD).max(0.0);
         let room_w = (sw - 2.0 * (MARGIN + PAD)).max(1.0);
+        let markup_w = MARKUP_W + topbar::extra_width(self);
         let min_panel = if markup {
             (sw - 2.0 * PAD)
-                .clamp(MIN_W + chrome_extra, MARKUP_W + chrome_extra)
+                .clamp(MIN_W + chrome_extra, markup_w + chrome_extra)
                 .min(sw)
         } else {
             (MIN_W + chrome_extra).min(sw.max(MIN_W))

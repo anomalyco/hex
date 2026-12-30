@@ -101,6 +101,7 @@ pub(super) struct Snapshot {
     pub(super) marks: Vec<Mark>,
     pub(super) crop: Option<Rect>,
     pub(super) dim: u8,
+    pub(super) first_step: u16,
     pub(super) selected_image: Option<u64>,
 }
 

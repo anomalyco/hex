@@ -35,6 +35,7 @@ pub(super) fn controls(tool: Tool, style: Style) -> &'static [Picker] {
         Tool::Redact => &[Mask],
         Tool::Text if style.text.backed() => &[Color, Font, Text, Background],
         Tool::Text => &[Color, Font, Text],
+        Tool::Step => &[Color, Font],
     }
 }
 
