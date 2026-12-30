@@ -41,6 +41,7 @@ pub(super) fn ink_el(ink: &Ink, fit: f32, scale: f32) -> El {
     let color = Color::srgb_u8(ink.style.color[0], ink.style.color[1], ink.style.color[2]);
     match ink.tool {
         Tool::Text => super::text::label(ink, fit, scale),
+        Tool::Step => super::step::marker(ink, fit, scale),
         Tool::Box if ink.style.filled => filled_shape_el(ink, fit, scale),
         Tool::Arrow if !super::arrow::is_default_straight(ink.style) => {
             super::arrow::render(ink, fit, scale, color)

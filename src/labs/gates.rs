@@ -678,6 +678,13 @@ pub fn remember_redaction() -> bool {
     capture() && feature_on(Feature::RememberRedaction)
 }
 
+/// Labs › Numbered step markers: the screenshot editor offers the Step marker
+/// tool (macOS; read as the editor lists, picks, and polls its tools).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn step_markers() -> bool {
+    capture() && feature_on(Feature::StepMarkers)
+}
+
 /// Annotate's rolling 15 s display replay buffer (`SCClipBufferingOutput`,
 /// macOS 27+; read where the replay worker starts and on each `hex capture
 /// replay`).

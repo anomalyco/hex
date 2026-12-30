@@ -311,8 +311,10 @@ impl Editor {
             && self.cropping.is_none()
             && self.image_drag.is_none()
             && self.pending_image_click.is_none()
-            && let Some(tool) = Tool::ALL
-                .into_iter()
+            && let Some(tool) = self
+                .tools()
+                .iter()
+                .copied()
                 .find(|tool| text.eq_ignore_ascii_case(tool.shortcut()))
         {
             self.pick(tool);
@@ -329,7 +331,7 @@ impl Editor {
             let tool = self.active_tool();
             if matches!(
                 tool,
-                Tool::Pen | Tool::Line | Tool::Arrow | Tool::Box | Tool::Text
+                Tool::Pen | Tool::Line | Tool::Arrow | Tool::Box | Tool::Text | Tool::Step
             ) {
                 let style = self.active_style();
 
@@ -380,7 +382,7 @@ fn is_close_shortcut(key: &KeyEvent) -> bool {
 }
 
 fn next_size(tool: Tool, current: u16, delta: i32) -> u16 {
-    let sizes: &[u16] = if tool == Tool::Text {
+    let sizes: &[u16] = if matches!(tool, Tool::Text | Tool::Step) {
         &FONT_SIZES
     } else {
         &WIDTHS

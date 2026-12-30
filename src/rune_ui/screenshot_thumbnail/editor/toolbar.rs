@@ -1,6 +1,7 @@
 //! Contextual controls for the current annotation or drawing defaults.
 
 mod arrow;
+mod first_step;
 mod picker;
 mod preview;
 mod slider;
@@ -241,10 +242,10 @@ fn crop_options_width() -> f32 {
 
 fn trigger_extent(tool: Tool, style: Style, p: Paint) -> f32 {
     let controls = picker::controls(tool, style);
-    let toggle = if matches!(tool, Tool::Arrow | Tool::Box) {
-        GAP + PILL_HEIGHT
-    } else {
-        0.0
+    let toggle = match tool {
+        Tool::Arrow | Tool::Box => GAP + PILL_HEIGHT,
+        Tool::Step => GAP + first_step::width(p),
+        _ => 0.0,
     };
     controls
         .iter()
@@ -540,6 +541,9 @@ pub(super) fn options(s: &Editor, l: &Layout) -> El {
     }
     if tool == Tool::Arrow {
         bar = bar.child(arrow_comment_toggle(p, s.arrow_comment()));
+    }
+    if tool == Tool::Step {
+        bar = bar.child(first_step::control(p, s));
     }
     bar
 }
@@ -871,7 +875,8 @@ mod tests {
             redaction: Redaction::Smooth,
             ..default
         };
-        for tool in Tool::ALL {
+        // Step isn't in the budget itself; it must fit in it.
+        for tool in Tool::WITH_STEPS {
             for style in [default, text, backed, redacted] {
                 assert!(
                     content_width(tool, style, p) <= max,

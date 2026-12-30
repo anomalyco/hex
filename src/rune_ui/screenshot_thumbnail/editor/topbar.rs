@@ -17,6 +17,21 @@ const DIVIDER_H: f32 = METRICS.icon;
 pub(super) const TOOLS_W: f32 =
     Tool::ALL.len() as f32 * METRICS.row_h_compact + CLUSTER_DIVIDERS as f32 * GROUP_DIVIDER_W;
 const DIVIDER_W: f32 = 2.0 * space::S2;
+
+/// The width of the tools `s` offers: Step's button joins them with its Lab.
+fn tools_width(s: &Editor) -> f32 {
+    TOOLS_W + extra_width(s)
+}
+
+/// What Step's button adds to the row, so the panel can grow by as much.
+pub(super) fn extra_width(s: &Editor) -> f32 {
+    if s.steps() {
+        METRICS.row_h_compact
+    } else {
+        0.0
+    }
+}
+
 pub(super) const ACTION_GAP: f32 = space::S1;
 /// Clearance kept between OS window controls (macOS traffic lights or
 /// Windows/Linux caption buttons) and row 1 topbar controls.
@@ -130,7 +145,7 @@ pub(super) fn rows(s: &Editor, panel_w: f32, insets: rune::ChromeInsets) -> Rows
     let no_narrate_w = right_width(retry, true, false, false, copy_width);
     let minimal_w = right_width(retry, false, false, false, copy_width);
     let budget_opt = toolbar::max_options_width(s.format.paint());
-    let avail_right = row1_w - TOOLS_W - DIVIDER_W - budget_opt - STATUS_MIN_GAP;
+    let avail_right = row1_w - tools_width(s) - DIVIDER_W - budget_opt - STATUS_MIN_GAP;
     let (show_history, show_narrate, compact_copy) = if avail_right >= full_right_w {
         (true, can_narrate, false)
     } else if avail_right >= no_narrate_w {
@@ -141,7 +156,7 @@ pub(super) fn rows(s: &Editor, panel_w: f32, insets: rune::ChromeInsets) -> Rows
         (false, false, true)
     };
     let right_w = right_width(retry, show_history, show_narrate, compact_copy, copy_width);
-    let opt_x = left + TOOLS_W + DIVIDER_W;
+    let opt_x = left + tools_width(s) + DIVIDER_W;
     let width = toolbar::options_width(s);
     let opt_avail = (panel_w - right - right_w - opt_x - STATUS_MIN_GAP).max(0.0);
     let options = if width > 0.0 {
@@ -208,11 +223,12 @@ fn vertical_rule(p: Paint, width: f32, height: f32) -> El {
 }
 
 pub(super) fn tools(p: Paint, s: &Editor, inner: f32, inline: bool) -> El {
+    let tools_w = tools_width(s);
     let mut group = row()
         .key("markup-tools")
         .center_y()
-        .size(TOOLS_W.min(inner), TOOLS_H);
-    for tool in Tool::ALL {
+        .size(tools_w.min(inner), TOOLS_H);
+    for &tool in s.tools() {
         if starts_cluster(tool) {
             group = group.child(vertical_rule(p, GROUP_DIVIDER_W, TOOLS_H));
         }
@@ -232,13 +248,13 @@ pub(super) fn tools(p: Paint, s: &Editor, inner: f32, inline: bool) -> El {
     }
     if inline {
         group = group.child(
-            el().absolute(TOOLS_W + DIVIDER_W * 0.5, (TOOLS_H - DIVIDER_H) * 0.5)
+            el().absolute(tools_w + DIVIDER_W * 0.5, (TOOLS_H - DIVIDER_H) * 0.5)
                 .size(p.hair, DIVIDER_H)
                 .fill(p.k.c.border_muted)
                 .a11y_hidden(),
         );
     }
-    if inner < TOOLS_W {
+    if inner < tools_w {
         group.scroll_x()
     } else {
         group
@@ -395,6 +411,7 @@ fn icon(tool: Tool) -> &'static Icon {
         Tool::Highlight => &HIGHLIGHT,
         Tool::Spotlight => &SPOTLIGHT,
         Tool::Text => &TEXT_TOOL,
+        Tool::Step => &STEP,
         Tool::Redact => &REDACT_TOOL,
         Tool::Crop => &CROP_TOOL,
     }
@@ -419,6 +436,11 @@ static SPOTLIGHT: Icon = Icon {
     name: "hex-markup-spotlight",
     view: 24.0,
     body: r#"<path d="M2 4h20v16H2ZM6 8h12v8H6Z" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"/>"#,
+};
+static STEP: Icon = Icon {
+    name: "hex-markup-step",
+    view: 24.0,
+    body: r#"<circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.75"/><path d="M10 9.5 12.5 8v8" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"/>"#,
 };
 pub(super) static SEND_ICON: Icon = Icon {
     name: "hex-markup-send",

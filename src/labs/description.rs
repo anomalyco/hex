@@ -312,6 +312,9 @@ impl Feature {
             Self::RememberRedaction => {
                 "With Capture on, Redact in the screenshot editor starts with the style and intensity you last chose there, for the next screenshot and after a restart (screenshots.redaction_style, screenshots.redaction_strength). It starts at Black Out until you choose another. Off, every screenshot starts at Black Out (macOS)"
             }
+            Self::StepMarkers => {
+                "With Capture on, the screenshot editor gains a Step marker tool (N): each click places the next number in a filled circle, dragging a marker moves it, and deleting one renumbers the rest. Markers use the color and size controls, and First number sets where they start (macOS)"
+            }
             Self::HideMeetingMenuBarTimer => {
                 "Show only Hex's recording icon in the menu bar while a meeting records, without the elapsed time beside it; the menu still shows the elapsed time (macOS)"
             }

@@ -1106,6 +1106,8 @@ support this lab.
   last redaction choice in `screenshots.redaction_style` (`pixelate`,
   `secure`, `smooth`, or `black` (default)) and
   `screenshots.redaction_strength` (1 to 100; 40 by default).
+  Labs › Numbered step markers (`labs.step_markers`, macOS, off by default)
+  adds the editor's Step marker tool.
   `screenshots.stack_corner`
   places quick-access cards at `bottom_left` (default), `bottom_right`,
   `top_left`, or `top_right`. Its opt-in private history is

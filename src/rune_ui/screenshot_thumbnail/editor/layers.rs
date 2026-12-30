@@ -250,8 +250,9 @@ impl Editor {
                         return;
                     }
                     // Drawing over an image works; a click without drag picks
-                    // the image on release instead of leaving stray ink.
-                    if tool != Tool::Crop && tool != Tool::Text {
+                    // the image on release instead of leaving stray ink. A
+                    // step marker is placed by that click.
+                    if !matches!(tool, Tool::Crop | Tool::Text | Tool::Step) {
                         self.pending_image_click = Some((id, clamped));
                     }
                 }

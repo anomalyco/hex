@@ -1391,17 +1391,20 @@ mod tests {
         let base = LabsSettings {
             recording_shift_ink: true,
             remember_redaction: true,
+            step_markers: true,
             ..LabsSettings::default()
         };
         apply(&base);
         assert!(!recording_shift_ink());
         assert!(!remember_redaction());
+        assert!(!step_markers());
         apply(&LabsSettings {
             capture: true,
             ..base
         });
         assert_eq!(recording_shift_ink(), cfg!(hex_capture));
         assert_eq!(remember_redaction(), cfg!(hex_capture));
+        assert_eq!(step_markers(), cfg!(hex_capture));
         apply(&LabsSettings::default());
     }
 

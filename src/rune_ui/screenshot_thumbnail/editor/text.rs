@@ -503,7 +503,8 @@ fn color([r, g, b]: [u8; 3]) -> Color {
     Color::srgb_u8(r, g, b)
 }
 
-fn lettering([r, g, b]: [u8; 3]) -> Color {
+/// Black or white, whichever reads on a mark filled with this color.
+pub(super) fn lettering([r, g, b]: [u8; 3]) -> Color {
     if 30 * u16::from(r) + 59 * u16::from(g) + 11 * u16::from(b) > 15000 {
         color(PALETTE[0].1)
     } else {

@@ -8,7 +8,8 @@ use super::{WORDS, ink, shot, text_ink};
 /// The editor over a 960 × 640 display: a 1440 × 900 shot at 2× with an
 /// arrow, a box, text, and a crop, then with the Send to… list open, then
 /// with words said over it while a dictation still records, then a tiny
-/// 60 × 30 crop grown to twice its points and a one-pixel strip, against
+/// 60 × 30 crop grown to twice its points, a one-pixel strip, and step
+/// markers with their Lab on, against
 /// `tests/golden/screenshot-editor-*.png`. `HEX_UPDATE_GOLDENS=1` rewrites
 /// them and `HEX_GOLDEN_RENDERS` also writes them there. Without a GPU
 /// adapter it skips. Checked on Linux only, like every golden.
@@ -31,6 +32,7 @@ fn editor_goldens() {
         ("failed", false, false, false),
         ("small", false, false, false),
         ("strip", false, false, false),
+        ("steps", false, false, false),
     ] {
         for dark in [false, true] {
             let theme = if dark { "dark" } else { "light" };
@@ -94,6 +96,30 @@ fn editor_goldens() {
                 // lights and Redo stays grey.
                 let before = editor.snapshot();
                 editor.push_undo(before);
+            }
+            // Labs › Numbered step markers: its tool and first number, small,
+            // large and multi-digit markers, on light and dark fills.
+            if name.starts_with("screenshot-editor-steps") {
+                editor.marks.clear();
+                editor.steps_override = true;
+                editor.pick(Tool::Step);
+                editor.set_first_step(8);
+                for (at, size, color) in [
+                    ([320.0, 240.0], 24, [0xed, 0x38, 0x38]),
+                    ([560.0, 240.0], 48, [0xff, 0xdc, 0x00]),
+                    ([860.0, 240.0], 48, [0x24, 0x77, 0xed]),
+                    ([1120.0, 240.0], 14, [0x17, 0x17, 0x17]),
+                ] {
+                    editor.set_style(Style {
+                        size,
+                        color,
+                        ..Style::text()
+                    });
+                    editor.select_mark(None);
+                    let mark = editor.next_step(at);
+                    editor.commit_mark(mark);
+                    editor.select_mark(None);
+                }
             }
             if words {
                 editor.words = WORDS.into();

@@ -109,6 +109,7 @@ impl Feature {
             Self::MiddleMouseDictation => "Middle mouse dictation",
             Self::RecordingShiftInk => "Draw with Shift alone",
             Self::RememberRedaction => "Remember redaction style",
+            Self::StepMarkers => "Numbered step markers",
             Self::HideMeetingMenuBarTimer => "Hide meeting timer in menu bar",
             Self::DictationMenu => "Dictate from menu bar",
             Self::LiquidGlassHud => "Liquid Glass HUD",
@@ -454,6 +455,9 @@ impl Feature {
             }
             Self::RememberRedaction => {
                 "With Capture on, Redact in the screenshot editor starts with the style and intensity you last chose"
+            }
+            Self::StepMarkers => {
+                "Click a screenshot in the editor to place 1, 2, 3 in filled circles. Needs Capture."
             }
             Self::HideMeetingMenuBarTimer => {
                 "Show only Hex's recording icon in the menu bar while a meeting records, without the elapsed time beside it"
