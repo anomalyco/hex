@@ -522,6 +522,9 @@ impl Capsule {
 /// Linux: lets the capsule's next show float on XWayland where Wayland has
 /// no layer-shell, only by Labs › Call recording controls on GNOME (#1274).
 /// Off, Rune can't open it there and the Meetings pane stands in (#1271).
+/// Call it before the update that gives the capsule something to show: that
+/// update's next frame asks for the window itself (`step_surface`), and a
+/// window made before this is a native one that ignores text scaling (#4935).
 fn float_on_xwayland(capsule: &OverlayHandle<Capsule>) {
     #[cfg(target_os = "linux")]
     capsule.set_xwayland_input(crate::linux::meeting_capsules::on_xwayland());
@@ -629,12 +632,12 @@ impl Pill {
             .resize(recording_window_size(None, Some(&recording)));
         #[cfg(target_os = "windows")]
         self.handle.set_input(rune::OverlayInput::All);
+        float_on_xwayland(&self.handle);
         self.handle.update(move |capsule, tx| {
             capsule.presentation = Default::default();
             capsule.stage = Default::default();
             capsule.start_recording(recording, anchor, tx);
         });
-        float_on_xwayland(&self.handle);
         self.handle.show();
         Some(id)
     }
@@ -1028,8 +1031,8 @@ impl MeetingCapsules {
         let rearm = offer_id
             .is_some()
             .then(|| offer::timer(panel.clone(), self.generation.clone(), generation));
-        panel.update(move |capsule, tx| capsule.show(kind, presentation, anchor, rearm, tx));
         float_on_xwayland(&panel);
+        panel.update(move |capsule, tx| capsule.show(kind, presentation, anchor, rearm, tx));
         panel.show();
         if let Some(id) = offer_id {
             offer_surface::load_icon(panel.clone(), id);
