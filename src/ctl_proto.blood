@@ -3,12 +3,13 @@
 /// string slicing or silently replies `"ok"` to unsupported commands.
 namespace hex
 
-priv const CTL_HELP_ERR: str = "err unknown command (state|mode|level|scope|settings|appearance|window|onboarding|preview|screenshot|transcribe|history|delete|clear-history|start|stop|toggle|cancel|reload-shaders|shader-status|quit)\n"
+priv const CTL_HELP_ERR: str = "err unknown command (state|permissions|mode|level|scope|settings|appearance|window|onboarding|preview|screenshot|transcribe|history|delete|clear-history|start|stop|toggle|cancel|reload-shaders|shader-status|quit)\n"
 
 priv enum CtlCommand {
     Quit
     State
     StateJson
+    Permissions
     SettingsJson
     GetSetting { key: str }
     SetSetting { key: str, val: str }
@@ -202,6 +203,7 @@ priv fn parse_ctl_command(raw: str) -> CtlCommand {
     if req == "quit" { return .Quit }
     if req == "state" || req == "inspect" { return .State }
     if req == "state --json" || req == "state json" { return .StateJson }
+    if req == "permissions" { return .Permissions }
     if req == "settings --json" || req == "settings json" { return .SettingsJson }
     if req.starts_with("get ") {
         let k = req[4..req.len()].trim()

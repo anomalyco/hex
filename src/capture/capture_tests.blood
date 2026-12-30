@@ -477,11 +477,24 @@ test "capture trigger reports honest errors when picker fails, auth lacks, or ov
         assert app.capture.phase == .Idle
         assert app.capture.last_error == "Could not open screen picker."
         assert app.history.status_note == "Could not open screen picker."
+        assert !app.capture.delivery_error_cue
+        assert cap_take_error_log(mut app.capture) == .Some("Could not open screen picker.")
+        assert cap_take_error_log(mut app.capture) is .None
 
+        app.capture.last_error = ""
+        app.history.status_note = ""
         let no_auth = CapturePicker { in_memory: true, auth_ok: false, open_ok: true }
         assert !trigger_live_capture_with(mut app, .Area, mut no_auth)
         assert app.history.captures.screen_rec_missing
-        if std.os.linux() {
+        assert !app.capture.last_error.is_empty()
+        assert app.history.status_note == app.capture.last_error
+        assert !app.capture.delivery_error_cue
+        assert cap_take_error_log(mut app.capture) == .Some(app.capture.last_error.clone())
+        if std.os.macos() {
+            assert app.capture.last_error.contains("Screen Recording")
+        } else if std.os.windows() {
+            assert app.capture.last_error.contains("Windows Settings")
+        } else if std.os.linux() {
             assert !app.capture.last_error.contains("permission")
             assert app.capture.last_error.contains("grim")
         }
@@ -591,6 +604,18 @@ test "still capture and OCR work during active screen recording and annotate" {
         assert !cap_apply_picker_result_with(mut app, (2u64, 0u64, 0u64, 0.0, 0.0, 0.0, 0.0, 0u64, 0u64), 4_000, mut picker)
         assert app.capture.phase == .Recording && !app.capture.still_picking
 
+        // Status 3 (async picker open failed) clears picking state and reports an error (unlike cancel).
+        app.capture.last_error = ""
+        app.capture.still_picking = true
+        assert !cap_apply_picker_result_with(mut app, (3u64, 0u64, 0u64, 0.0, 0.0, 0.0, 0.0, 0u64, 0u64), 4_020, mut picker)
+        assert app.capture.phase == .Recording && !app.capture.still_picking
+        assert app.capture.last_error == "Could not open screen picker." && !app.capture.delivery_error_cue
+        assert cap_take_error_log(mut app.capture) == .Some("Could not open screen picker.")
+        // Stale status 3 when not picking is ignored.
+        app.capture.last_error = ""
+        assert !cap_apply_picker_result_with(mut app, (3u64, 0u64, 0u64, 0.0, 0.0, 0.0, 0.0, 0u64, 0u64), 4_025, mut picker)
+        assert app.capture.last_error.is_empty()
+
         assert !cap_apply_picker_result_with(mut app, (1u64, CaptureMode.Area.code(), 12u64, 0.0, 0.0, 50.0, 50.0, 0u64, 0u64), 4_050, mut picker)
         assert app.capture.phase == .Recording && picker.shots.len() == 2
 
@@ -633,5 +658,14 @@ test "still capture and OCR work during active screen recording and annotate" {
 
         cap_report_error(mut app, "shot failed", true)
         assert app.capture.last_error == "shot failed" && app.capture.delivery_error_cue
+        assert cap_take_error_log(mut app.capture) == .Some("shot failed")
+
+        // Async picker open failure (status 3) while .Picking resets to .Idle and reports error.
+        app.capture.phase = .Picking
+        app.capture.last_error = ""
+        app.capture.delivery_error_cue = false
+        assert !cap_apply_picker_result_with(mut app, (3u64, 0u64, 0u64, 0.0, 0.0, 0.0, 0.0, 0u64, 0u64), 5_300, mut picker)
+        assert app.capture.phase == .Idle && app.capture.last_error == "Could not open screen picker."
+        assert !app.capture.delivery_error_cue && cap_take_error_log(mut app.capture) == .Some("Could not open screen picker.")
     }
 }

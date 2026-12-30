@@ -142,7 +142,7 @@ priv fn cap_reopen_rec_picker_with(mut app: LiveRuntime, want_window: bool, mut 
         app.capture.last_error = ""
     } else {
         cap_cancel_rec_setup_with(mut app.capture, mut io)
-        cap_report_error(mut app, "Could not open screen picker.", false)
+        cap_report_error(mut app, "Could not open screen picker.", !io.in_memory)
     }
     ok
 }

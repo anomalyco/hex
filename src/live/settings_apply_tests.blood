@@ -29,6 +29,8 @@ test "scope, motion, and height share canonical DB keys, state, and dirty flag a
         let reload = false
 
         // Scope: ctl `scope`, ctl `set scope_style`, and UI `SetScope` all persist under `scope`.
+        let perm_line = eval_live_ctl_raw(mut a_cmd, "permissions\n", 0, 1, mut db_cmd, mut evs) ?? ""
+        assert perm_line.starts_with("mic=") && perm_line.contains(" ax=") && perm_line.contains(" listen=") && perm_line.contains(" screen=") && perm_line.contains(" hotkey_tap=none ") && perm_line.contains(" secure_input=")
         assert eval_live_ctl_raw(mut a_cmd, "scope ghost-matrix\n", 0, 1, mut db_cmd, mut evs) == .Some("ok scope=ghost-matrix\n")
         assert ctl_set_setting(mut a_set, "scope_style", "ghost-matrix", false, 0, mut db_set, mut reload) == "ok scope_style=ghost-matrix\n"
         apply_history_action(mut a_ui, .SetScope { style: .GhostMatrix }, 1, mut db_ui, mut evs)

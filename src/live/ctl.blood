@@ -260,6 +260,7 @@ priv fn eval_live_ctl_outcome(
         CtlCommand.Quit => ctl_quit_reply(!request_live_quit(mut app, events.view_of()))
         CtlCommand.State => ctl_format_state_line(app, asr, audio_sr)
         CtlCommand.StateJson => ctl_format_state_or_settings_json(app, asr, audio_sr, true)
+        CtlCommand.Permissions => ctl_format_permissions_line(app)
         CtlCommand.SettingsJson => ctl_format_state_or_settings_json(app, asr, audio_sr, false)
         CtlCommand.GetSetting { key } => {
             reply_raw_ok = true

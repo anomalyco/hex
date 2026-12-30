@@ -102,6 +102,7 @@ uint64_t hex_mac_media_resume(void);
 // Packed into 4 u64 words per event: [kind, key_code, mod_bits, t_ns].
 // kind: 1=KeyDown, 2=KeyUp, 3=FlagsChanged, 4=KeyDown(repeat), 5=PointerDown, 6=Drag, 7=Click, 8=CapsLock, 9=MiddleMouse, 10=Reset
 uint64_t hex_mac_hotkey_trusted(void);
+uint64_t hex_mac_hotkey_listen_access(void);
 uint64_t hex_mac_hotkey_is_active(uint64_t handle);
 uint64_t hex_mac_hotkey_start(void);
 uint64_t hex_mac_hotkey_stop(uint64_t handle);
@@ -332,6 +333,7 @@ uint64_t hex_mac_annot_batch_cancel(uint64_t token, uint64_t mode);
 // ---- POSIX file & randomness helpers ----
 uint64_t hex_mac_file_stat_dev_ino(const uint8_t *path, uint64_t path_len, uint64_t *out_words, uint64_t cap);
 uint64_t hex_mac_chmod_private(const uint8_t *path, uint64_t path_len, uint64_t is_dir);
+uint64_t hex_mac_redirect_stderr_if_null(const uint8_t *path, uint64_t path_len);
 uint64_t hex_mac_realpath(const uint8_t *path, uint64_t path_len, uint8_t *out, uint64_t out_cap);
 uint64_t hex_mac_random_u64(void);
 uint64_t hex_mac_write_file_private(const uint8_t *path, uint64_t path_len, const uint8_t *data, uint64_t data_len);

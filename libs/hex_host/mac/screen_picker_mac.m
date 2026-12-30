@@ -690,7 +690,7 @@ uint64_t hex_mac_picker_open(uint64_t initial_mode, uint64_t rec_mic, uint64_t r
         // present the picker immediately and attach frozen frames when they arrive (never stall 2 s).
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(120ull * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
             if (!picker_seq_current(seq) || (g_picker && g_picker->openSeq == seq)) return;
-            if (!open_main(seq, clamped_mode, rec_mic, rec_sys, hide_toolbar, nil)) { double z[4] = {0}; post_result(seq, 2, 0, 0, z, 0); }
+            if (!open_main(seq, clamped_mode, rec_mic, rec_sys, hide_toolbar, nil)) { double z[4] = {0}; post_result(seq, 3, 0, 0, z, 0); }
         });
         BOOL hide_icons = hex_po_hide_desktop_icons();
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
@@ -699,7 +699,7 @@ uint64_t hex_mac_picker_open(uint64_t initial_mode, uint64_t rec_mic, uint64_t r
                 dispatch_async(dispatch_get_main_queue(), ^{
                     if (!picker_seq_current(seq)) return;
                     if (g_picker && g_picker->openSeq == seq) { [g_picker attachFrozen:frozen]; return; }
-                    if (!open_main(seq, clamped_mode, rec_mic, rec_sys, hide_toolbar, frozen)) { double z[4] = {0}; post_result(seq, 2, 0, 0, z, 0); }
+                    if (!open_main(seq, clamped_mode, rec_mic, rec_sys, hide_toolbar, frozen)) { double z[4] = {0}; post_result(seq, 3, 0, 0, z, 0); }
                 });
             }
         });
@@ -709,7 +709,7 @@ uint64_t hex_mac_picker_open(uint64_t initial_mode, uint64_t rec_mic, uint64_t r
         dispatch_async(dispatch_get_main_queue(), ^{
             if (!open_main(seq, clamped_mode, rec_mic, rec_sys, hide_toolbar, nil)) {
                 double z[4] = {0};
-                post_result(seq, 2, 0, 0, z, 0);
+                post_result(seq, 3, 0, 0, z, 0);
             }
         });
         return 1;

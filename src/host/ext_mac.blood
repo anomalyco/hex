@@ -612,7 +612,7 @@ priv fn host_picker_close() needs { hex_host.StatusHost } {
 }
 
 /// Polls interactive picker result: returns `(status, mode, target_id, x, y, w, h, flags, timer_word)`.
-/// `status`: 0 = none, 1 = confirmed, 2 = cancelled.
+/// `status`: 0 = none, 1 = confirmed, 2 = cancelled, 3 = open failed.
 /// `timer_word`: 0 = unset (use sticky setting), else `1 | (seconds << 1)`.
 priv fn host_picker_poll() -> (u64, u64, u64, f64, f64, f64, f64, u64, u64) needs { hex_host.StatusHost } {
     provide { Arena } {

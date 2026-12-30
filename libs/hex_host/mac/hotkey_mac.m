@@ -11,6 +11,7 @@
 #import <pthread.h>
 #import <stdatomic.h>
 #import <stdbool.h>
+#import <stdio.h>
 #import <stdlib.h>
 #import <string.h>
 
@@ -397,6 +398,9 @@ static CGEventRef on_cg_event(CGEventTapProxy proxy, CGEventType type, CGEventRe
     if (!h) return ev;
 
     if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
+        static atomic_uint_fast64_t last_to_ns = 0;
+        uint64_t now_to = hex_mac_now_ns(), prev_to = atomic_load_explicit(&last_to_ns, memory_order_relaxed);
+        if (type == kCGEventTapDisabledByTimeout && (prev_to == 0 || (now_to >= prev_to && now_to - prev_to >= 5000000000uLL)) && atomic_compare_exchange_weak_explicit(&last_to_ns, &prev_to, now_to, memory_order_relaxed, memory_order_relaxed)) fprintf(stderr, "[blood-hex] hotkey_tap: disabled by timeout; re-enabling\n");
         memset(h->buttons, 0, sizeof(h->buttons));
         memset(h->pressed_map, 0, sizeof(h->pressed_map));
         memset(h->chord_swallowed, 0, sizeof(h->chord_swallowed));
@@ -517,20 +521,17 @@ static void *hk_thread_main(void *arg) {
                      | CGEventMaskBit(kCGEventRightMouseUp)
                      | CGEventMaskBit(kCGEventOtherMouseUp);
 
-    bool active = false;
-    CFMachPortRef tap = NULL;
-    if (AXIsProcessTrusted()) {
-        tap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault, mask, on_cg_event, h);
-        active = (tap != NULL);
-    }
+    bool ax = AXIsProcessTrusted();
+    CFMachPortRef tap = ax ? CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault, mask, on_cg_event, h) : NULL;
+    bool active = (tap != NULL);
     if (!tap) {
         tap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionListenOnly, mask, on_cg_event, h);
-        active = false;
+        if (tap && ax) fprintf(stderr, "[blood-hex] hotkey_tap: default failed, fell back to listen_only\n");
     }
     if (!tap) {
+        fprintf(stderr, "[blood-hex] hotkey_tap: create failed (ax=%d listen=%d)\n", ax ? 1 : 0, CGPreflightListenEventAccess() ? 1 : 0);
         pthread_mutex_lock(&h->mu);
-        h->ok = false;
-        h->ready = true;
+        h->ok = false; h->ready = true;
         pthread_cond_broadcast(&h->cv);
         pthread_mutex_unlock(&h->mu);
         return NULL;

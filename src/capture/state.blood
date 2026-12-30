@@ -636,6 +636,7 @@ priv struct LiveCaptureRuntime {
     active_rec_path: str = ""
     last_error: str = ""
     delivery_error_cue: bool = false
+    error_log_pending: bool = false
     dismiss_hint_dirty: bool = false
     rec_hud_shown_kind: u64 = 0
     rec_hud_last_sec: u64 = 0
@@ -710,6 +711,13 @@ priv fn cap_take_delivery_error_cue(mut rt: LiveCaptureRuntime) -> bool {
     let had = rt.delivery_error_cue
     rt.delivery_error_cue = false
     had
+}
+
+/// Consumes the pending capture error message for stderr logging once per `cap_report_error`.
+priv fn cap_take_error_log(mut rt: LiveCaptureRuntime) -> Option<str> {
+    if !rt.error_log_pending { return .None }
+    rt.error_log_pending = false
+    if rt.last_error.is_empty() { .None } else { .Some(rt.last_error.clone()) }
 }
 
 priv fn capture_format_list(root: str) -> str needs { std.sys.Fs } {

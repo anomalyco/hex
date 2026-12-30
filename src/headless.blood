@@ -339,7 +339,7 @@ priv fn cmd_headless_daemon(
                     }
                     CtlCommand.PlayAudio | CtlCommand.StopAudio => "err headless mode\n"
                     CtlCommand.DiffEntry | CtlCommand.UndoEntry | CtlCommand.RetranscribeEntry => "err headless mode\n"
-                    CtlCommand.StateJson | CtlCommand.SettingsJson | CtlCommand.GetSetting | CtlCommand.SetSetting => "err headless mode\n"
+                    CtlCommand.StateJson | CtlCommand.SettingsJson | CtlCommand.Permissions | CtlCommand.GetSetting | CtlCommand.SetSetting => "err headless mode\n"
                     CtlCommand.ShaderStatus => host_shader_status_line(sh)
                     CtlCommand.Take48k => "err take-48k requires live mode\n"
                     CtlCommand.OpenMeetings | CtlCommand.MeetingStart | CtlCommand.MeetingStop => "err live mode only\n"

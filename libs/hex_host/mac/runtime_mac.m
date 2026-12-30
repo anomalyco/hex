@@ -175,6 +175,61 @@ uint64_t hex_mac_chmod_private(const uint8_t *path, uint64_t path_len, uint64_t 
     close(fd);
     return ok ? 1 : 0;
 }
+uint64_t hex_mac_redirect_stderr_if_null(const uint8_t *path, uint64_t path_len) {
+    struct stat err_st;
+    bool is_null = false;
+    if (fstat(STDERR_FILENO, &err_st) != 0) {
+        if (errno == EBADF) is_null = true;
+    } else {
+        struct stat null_st;
+        if (stat("/dev/null", &null_st) == 0 &&
+            err_st.st_dev == null_st.st_dev &&
+            err_st.st_ino == null_st.st_ino) {
+            is_null = true;
+        }
+    }
+    if (!is_null) return 0u;
+    char *p = c_path(path, path_len);
+    if (!p) return 0u;
+    struct stat cur_st;
+    if (lstat(p, &cur_st) == 0) {
+        if (S_ISLNK(cur_st.st_mode) || !S_ISREG(cur_st.st_mode)) { free(p); return 0u; }
+        if (cur_st.st_size > (off_t)(2 * 1024 * 1024)) {
+            size_t plen = strlen(p);
+            char *bak = (char *)malloc(plen + 3u);
+            if (bak) {
+                memcpy(bak, p, plen);
+                bak[plen] = '.';
+                bak[plen + 1u] = '1';
+                bak[plen + 2u] = '\0';
+                (void)rename(p, bak);
+                free(bak);
+            }
+        }
+    }
+    int fd = open(p, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW, 0600);
+    free(p);
+    if (fd < 0) return 0u;
+    struct stat fd_st;
+    if (fstat(fd, &fd_st) != 0 || !S_ISREG(fd_st.st_mode)) {
+        close(fd);
+        return 0u;
+    }
+    (void)fflush(stderr);
+    if (fd != STDERR_FILENO) {
+        if (dup2(fd, STDERR_FILENO) < 0) {
+            close(fd);
+            return 0u;
+        }
+        close(fd);
+    }
+    (void)setvbuf(stderr, NULL, _IONBF, 0);
+    return (uint64_t)getpid();
+}
+
+uint64_t hex_mac_hotkey_listen_access(void) {
+    return CGPreflightListenEventAccess() ? 1u : 0u;
+}
 uint64_t hex_mac_realpath(const uint8_t *path, uint64_t path_len, uint8_t *out, uint64_t out_cap) {
     if (!out || !out_cap) return 0;
     char *p = c_path(path, path_len); if (!p) return 0;
