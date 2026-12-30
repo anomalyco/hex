@@ -205,7 +205,7 @@ pub fn MeetingUiState.set_items(mut ms: MeetingUiState, move rows: Vec<LoadedMee
 }
 
 priv fn meeting_ui_active_index(ms: MeetingUiState) -> Option<u64> {
-    if ms.search.value.trim().len() > 0 {
+    if std.text.trim_view(ms.search.value).len() > 0 {
         if ms.selected_idx >= ms.search_hits.len() { return .None }
         let hit_id = ms.search_hits[ms.selected_idx].meeting_id
         for mi in 0..ms.items.len() {
@@ -266,9 +266,9 @@ priv fn sync_meeting_detail_turns_for(mut ms: MeetingUiState, show: bool) {
 }
 
 priv fn meeting_active_item_index(st: HistoryUiState) -> Option<u64> {
-    if st.meetings.search.value.trim().len() > 0 {
+    if std.text.trim_view(st.meetings.search.value).len() > 0 {
         if st.meetings.selected_idx >= st.meetings.search_hits.len() { return .None }
-        let hit_id = st.meetings.search_hits[st.meetings.selected_idx].meeting_id.clone()
+        let hit_id = st.meetings.search_hits[st.meetings.selected_idx].meeting_id
         for mi in 0..st.meetings.items.len() {
             if st.meetings.items[mi].manifest.id == hit_id { return .Some(mi) }
         }
