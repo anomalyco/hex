@@ -3,10 +3,27 @@ import XCTest
 @testable import HEX
 
 /// The iPhone Duo folded, measured beside Apple's keyboard on its 466 pt cover screen: Apple's
-/// keycaps start 54.5 px of 1375 in at 2.95 px per point, and its bottom row stands on row 3's
-/// columns.
+/// keycaps start 6.5 pt in before iOS 27.3 (20 px left, 19 px right of 1398 px at 3x) and 18.5 pt
+/// in from iOS 27.3 (54.5 px of 1375 at 2.95 px per point, #2334), and its bottom row stands on
+/// row 3's columns.
 final class KeyboardDuoCoverTests: XCTestCase {
     private let screenWidth: CGFloat = 466
+    private var runningSystemMajorVersion = 0
+    private var runningSystemMinorVersion = 0
+
+    override func setUp() {
+        super.setUp()
+        runningSystemMajorVersion = KeyboardLanguage.systemMajorVersion
+        runningSystemMinorVersion = KeyboardLanguage.systemMinorVersion
+        KeyboardLanguage.systemMajorVersion = 27
+        KeyboardLanguage.systemMinorVersion = 3
+    }
+
+    override func tearDown() {
+        KeyboardLanguage.systemMajorVersion = runningSystemMajorVersion
+        KeyboardLanguage.systemMinorVersion = runningSystemMinorVersion
+        super.tearDown()
+    }
 
     /// The two views iOS gives a third-party keyboard on the cover screen: the whole screen,
     /// and an inset platter with the 7 pt the simulator gives.
@@ -17,15 +34,61 @@ final class KeyboardDuoCoverTests: XCTestCase {
         ]
     }
 
-    /// Apple's keycaps start 18.5 pt in from the screen's side, so Hex's do too, counting the
-    /// platter's inset whichever way iOS splits it between the view's frame and its width.
-    func testCoverKeysStartAsFarInAsApples() {
-        for (layout, windowInset) in coverLayouts() {
-            let q = layout.key(.character("q"))!.frame
-            let p = layout.key(.character("p"))!.frame
-            XCTAssertEqual(windowInset + q.minX, 18.5, accuracy: 0.5, "q on the \(layout.width) pt view")
-            XCTAssertEqual(windowInset + p.maxX, screenWidth - 18.5, accuracy: 0.5, "p on the \(layout.width) pt view")
+    /// Before iOS 27.3, Apple's keycaps start 6.5 pt in from the screen's side (matching the
+    /// iPhone's portrait inset). On a 452 pt platter inset 7 pt, Hex's keys run to the view's
+    /// edge (7 pt from the screen's side), and the strip's Hex key follows the same edge.
+    func testCoverKeysStartAsFarInAsApplesBeforeIOS27_3() {
+        for (major, minor) in [(27, 1), (27, 2)] {
+            KeyboardLanguage.systemMajorVersion = major
+            KeyboardLanguage.systemMinorVersion = minor
+            XCTAssertFalse(KeyboardPosture.coverUsesNarrowInset, "iOS \(major).\(minor)")
+            let full = KeyboardLayout(width: 466, showsGlobe: true, posture: .cover)
+            XCTAssertEqual(full.key(.character("q"))!.frame.minX, 6.5, accuracy: 0.001, "iOS \(major).\(minor) 466 q")
+            XCTAssertEqual(full.key(.character("p"))!.frame.maxX, screenWidth - 6.5, accuracy: 0.001, "iOS \(major).\(minor) 466 p")
+            XCTAssertEqual(full.key(.hex)!.frame.maxX, screenWidth - 6.5, accuracy: 0.001, "iOS \(major).\(minor) 466 hex")
+
+            let inset = KeyboardLayout(width: 452, showsGlobe: true, posture: .cover, windowInset: 7)
+            XCTAssertEqual(inset.metrics.side, 0, accuracy: 0.001, "iOS \(major).\(minor) 452 side")
+            XCTAssertEqual(7 + inset.key(.character("q"))!.frame.minX, 6.5, accuracy: 0.5, "iOS \(major).\(minor) 452 q")
+            XCTAssertEqual(7 + inset.key(.character("p"))!.frame.maxX, screenWidth - 6.5, accuracy: 0.5, "iOS \(major).\(minor) 452 p")
+            XCTAssertEqual(inset.key(.hex)!.frame.maxX, 452, accuracy: 0.001, "iOS \(major).\(minor) 452 hex")
         }
+    }
+
+    /// From iOS 27.3, Apple narrows the cover keyboard so its keycaps start 18.5 pt in from the
+    /// screen's side, counting the platter's inset whichever way iOS splits it.
+    func testCoverKeysStartAsFarInAsApples() {
+        for (major, minor) in [(27, 3), (28, 0)] {
+            KeyboardLanguage.systemMajorVersion = major
+            KeyboardLanguage.systemMinorVersion = minor
+            XCTAssertTrue(KeyboardPosture.coverUsesNarrowInset, "iOS \(major).\(minor)")
+            for (layout, windowInset) in coverLayouts() {
+                let q = layout.key(.character("q"))!.frame
+                let p = layout.key(.character("p"))!.frame
+                XCTAssertEqual(windowInset + q.minX, 18.5, accuracy: 0.5, "iOS \(major).\(minor) q on \(layout.width) pt")
+                XCTAssertEqual(windowInset + p.maxX, screenWidth - 18.5, accuracy: 0.5, "iOS \(major).\(minor) p on \(layout.width) pt")
+            }
+        }
+    }
+
+    /// Only the folded portrait cover inset changes at iOS 27.3: cover landscape, unfolded Duo,
+    /// and standard iPhones keep identical side margins.
+    func testOtherPosturesKeepTheirSideInsetAcrossIOS27_3() {
+        func sides() -> [CGFloat] {
+            [
+                KeyboardLayout(width: 528, orientation: .landscape, showsGlobe: true, posture: .cover, windowInset: 75).metrics.side,
+                KeyboardLayout(width: 655, posture: .unfoldedTall, windowInset: 7).metrics.side,
+                KeyboardLayout(width: 801, posture: .unfoldedWide, windowInset: 75).metrics.side,
+                KeyboardLayout(width: 375, phoneSize: .homeButton).metrics.side,
+                KeyboardLayout(width: 402).metrics.side,
+                KeyboardLayout(width: 440, phoneSize: .large).metrics.side,
+            ]
+        }
+        KeyboardLanguage.systemMajorVersion = 27
+        KeyboardLanguage.systemMinorVersion = 2
+        let before = sides()
+        KeyboardLanguage.systemMinorVersion = 3
+        XCTAssertEqual(sides(), before)
     }
 
     /// Folded, Apple's row 4 stands on row 3's columns: 123 from the edge to a gap before z,
