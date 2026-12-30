@@ -25,9 +25,11 @@ use tract_onnx::prelude::*;
 
 mod geometry;
 mod postprocess;
+mod reading_order;
 mod recognize;
 
 use postprocess::{DetParams, DetectedBox, db_postprocess};
+use reading_order::sort_reading_order;
 use recognize::{Charset, REC_HEIGHT, preprocess, rec_preprocess, rec_tensor, rectify_crop};
 
 type Runnable = Arc<TypedRunnableModel>;
@@ -212,17 +214,7 @@ impl OcrEngine {
 
     fn ocr(&self, img: &RgbImage) -> Result<Vec<String>, String> {
         let mut boxes = self.detect(img)?;
-        boxes.sort_by(|a, b| {
-            let ay = a.points.iter().map(|p| p.1).fold(f32::MAX, f32::min);
-            let by = b.points.iter().map(|p| p.1).fold(f32::MAX, f32::min);
-            let ax = a.points.iter().map(|p| p.0).fold(f32::MAX, f32::min);
-            let bx = b.points.iter().map(|p| p.0).fold(f32::MAX, f32::min);
-            if (ay - by).abs() <= 10.0 {
-                ax.total_cmp(&bx)
-            } else {
-                ay.total_cmp(&by)
-            }
-        });
+        sort_reading_order(&mut boxes);
         let mut lines = Vec::new();
         for b in boxes {
             let crop = rectify_crop(img, &b.points);
